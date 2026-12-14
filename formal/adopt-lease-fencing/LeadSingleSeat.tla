@@ -3,10 +3,10 @@
 (* Formal model of read-only Lead single-seat summon fencing and           *)
 (* departed-handle resume-retry zombie-pane cleanup in corex.              *)
 (*                                                                         *)
-(* Sync commit: 7f5b3466038bbcec25792e3d3d8ab957d5649b94                   *)
+(* Sync commit: pending OWL-11 S2 review-fix commit                        *)
 (* Covered Go files:                                                       *)
 (*   - internal/app/summon.go (Summon, seatClaim, seatTaken, leadSeats,    *)
-(*     reserve, planResumeCleanup, dropOrphanResumeTokens,                 *)
+(*     reserve, planResumeCleanup, reapOrphanResumeTokens,                 *)
 (*     reapStaleResume, adoptedInBlockSince, dropToken, resume,            *)
 (*     launchLocked, start)                                                *)
 (*   - internal/app/lead.go (leadRule.holds, sessionLead, claimLead)       *)
@@ -16,6 +16,13 @@
 (*     PendingSummonsFor)                                                  *)
 (*   - internal/app/adopt.go (commitAdoption atomic PutIdentity +          *)
 (*     AcquireLease + DeleteSummon)                                        *)
+(*                                                                         *)
+(* Abstraction note: AdoptSeat requires the launch token to remain in      *)
+(* pendingTokens. In Go, a resumed agent whose probeAdoption ran before a  *)
+(* reap can still commitAdoption after the token is deleted (lineage       *)
+(* resolves its handle and adopt.go checks summoned || SummonToken != ""); *)
+(* Go recovers because Session.holds excludes the closed block, allowing   *)
+(* the replacement launch and AdoptLease takeover to supersede it.         *)
 (***************************************************************************)
 
 EXTENDS Naturals, FiniteSets
@@ -218,11 +225,17 @@ LeadDropTokenOnError(w) ==
 HandleResumeReserve(h) ==
     /\ shState[h] = "idle"
     /\ IF "hDep" \in liveSeats THEN
-          /\ pendingTokens' = {t \in pendingTokens : t.resume # "hDep"}
+          LET stale == {t \in pendingTokens : t.resume = "hDep"}
+              staleOwners == {t.owner : t \in stale}
+              closedPanes == (staleOwners \cap unadoptedPanes) \ livePanes
+          IN
+          /\ pendingTokens' = pendingTokens \ stale
+          /\ unadoptedPanes' = unadoptedPanes \ closedPanes
+          /\ killedLivePane' = (killedLivePane \/ (closedPanes \cap livePanes # {}))
           /\ shState' = [shState EXCEPT ![h] = "delivered"]
-          /\ UNCHANGED <<liveSeats, unadoptedPanes, livePanes, sState, depth1Outcome,
+          /\ UNCHANGED <<liveSeats, livePanes, sState, depth1Outcome,
                          otherAdoptedUsed, roleBeatByHandle, concurrentPairWon, refusedMailed,
-                         ownHarnessLaunched, adoptedBeforeLaunch, killedLivePane>>
+                         ownHarnessLaunched, adoptedBeforeLaunch>>
        ELSE IF \E t \in pendingTokens : t.resume = "hDep" /\ ~t.launched THEN
           /\ shState' = [shState EXCEPT ![h] = "refused"]
           /\ UNCHANGED <<liveSeats, pendingTokens, unadoptedPanes, livePanes, sState,

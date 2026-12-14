@@ -510,7 +510,7 @@ func (e Env) reserve(ctx context.Context, caller agent, s Session, kind string, 
 			}
 			if cur, ok := byHandle[departed.Handle]; ok && cur.Live() && s.holds(cur) {
 				if !dry {
-					e.dropOrphanResumeTokens(allSummons, s.server, departed.Handle)
+					e.reapOrphanResumeTokens(ctx, caller, s, recs, allSummons, departed.Handle)
 				}
 				return nil, errAlreadyLive{agent: cur}
 			}
@@ -622,12 +622,23 @@ func planResumeCleanup(allSummons map[string]store.Summon, server string, launch
 	return stale, "", stalePending
 }
 
-// dropOrphanResumeTokens deletes summon tokens for a handle that is already
-// live in session without touching any pane.
-func (e Env) dropOrphanResumeTokens(allSummons map[string]store.Summon, server string, h core.Handle) {
-	for tok, sm := range allSummons {
-		if sm.Resumes(h) && (sm.Server == "" || sm.Server == server) {
-			_ = e.Store.DeleteSummon(tok)
+// reapOrphanResumeTokens cleans up stale summon tokens for a handle that is
+// already live in s: any unadopted launch pane is closed via reapStaleResume
+// (which leaves panes holding live or adopted agents untouched). Cleanup
+// failures are logged rather than failing the live delivery.
+func (e Env) reapOrphanResumeTokens(ctx context.Context, caller agent, s Session, recs []agent, allSummons map[string]store.Summon, h core.Handle) {
+	keys := make([]string, 0, len(allSummons))
+	for tok := range allSummons {
+		keys = append(keys, tok)
+	}
+	slices.Sort(keys)
+	for _, tok := range keys {
+		sm := allSummons[tok]
+		if !sm.Resumes(h) || (sm.Server != "" && sm.Server != s.server) {
+			continue
+		}
+		if err := e.reapStaleResume(ctx, caller, s, recs, staleResume{token: tok, summon: sm}); err != nil {
+			fmt.Fprintf(Diagnostics, "reap orphan resume token %s of %s: %v\n", tok, h, err)
 		}
 	}
 }

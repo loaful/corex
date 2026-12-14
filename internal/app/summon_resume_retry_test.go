@@ -171,6 +171,57 @@ func TestSummonResumeRetryNeverClosesLiveAdoptedPane(t *testing.T) {
 		}
 	})
 
+	t.Run("target adopted in another pane reaps unadopted prior pane without touching live pane", func(t *testing.T) {
+		e, term, loc := summonWorld(t)
+		now := e.Now()
+		e.Now = func() time.Time { return now }
+		add(t, e, departed(seed{
+			Handle: "codex-02", Kind: core.Codex, Server: "unix:///fake.sock",
+			BlockID: "block:gone", SessionID: "session:s", Role: architectRole,
+			AgentPID: 2, AgentSessionID: "thread-2", AdoptedAt: now.Add(-time.Hour),
+			Cwd: workDir(t, e, "app"),
+		}, now.Add(-time.Minute)))
+
+		first := summon(t, e, loc, "codex-02")
+		if first.Action != "resume" || first.Block != "block:launch-1" {
+			t.Fatalf("first resume: %+v", first)
+		}
+		tok1 := tokenOf(term.launches[0])
+		// Simulate codex-02 resuming manually in block:manual right before reserve
+		// takes LockLifecycle, while block:launch-1 stays open and unadopted.
+		calls := 0
+		term.listing = func(string) {
+			calls++
+			if calls == 2 {
+				term.mu.Lock()
+				term.windows["block:manual"] = "window:1"
+				term.mu.Unlock()
+				if err := putSeed(e.Store, seed{
+					Handle: "codex-02", Kind: core.Codex, Server: "unix:///fake.sock",
+					BlockID: "block:manual", SessionID: "session:s", WindowID: "window:1",
+					Role: architectRole, AgentPID: 24, AgentSessionID: "thread-2",
+					AdoptedAt: now.Add(10 * time.Second), Cwd: workDir(t, e, "app"),
+				}); err != nil {
+					t.Errorf("seed live codex-02 in block:manual: %v", err)
+				}
+			}
+		}
+
+		res := summon(t, e, loc, "codex-02")
+		if res.Action != "deliver" || !res.Mailed || res.Block != "" {
+			t.Fatalf("retry after adoption in another pane: %+v", res)
+		}
+		if !slices.Equal(term.closed, []string{"block:launch-1"}) {
+			t.Fatalf("closed = %v, want [block:launch-1]", term.closed)
+		}
+		if _, ok := term.windows["block:manual"]; !ok {
+			t.Fatal("live adopted block:manual was closed")
+		}
+		if _, ok, err := e.Store.Summon(tok1); err != nil || ok {
+			t.Fatalf("orphan token %s still present: ok=%v err=%v", tok1, ok, err)
+		}
+	})
+
 	t.Run("target adopted between reserve and launchLocked becomes deliver without duplicate pane", func(t *testing.T) {
 		e, term, loc := summonWorld(t)
 		now := e.Now()
