@@ -151,12 +151,14 @@ func (e Env) CollectSession(ctx context.Context, s Session) error {
 	if oerr != nil {
 		return errors.Join(err, oerr)
 	}
+	refreshed := false
 	if parked || !s.loaded {
 		if fresh, lerr := on.loadSession(ctx, s.server, s.id); lerr == nil {
 			s = fresh
+			refreshed = true
 		}
 	}
-	return errors.Join(err, on.followTabs(ctx, s))
+	return errors.Join(err, on.followTabsChecked(ctx, s, !refreshed))
 }
 
 // followMoves records the session and window each agent's block is in now. A

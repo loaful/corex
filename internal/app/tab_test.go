@@ -328,3 +328,82 @@ func TestFollowerTabStaysAutoWhenCollectParksASharedMate(t *testing.T) {
 		t.Errorf("after SetTask the tab shows %q, want %q", got, want)
 	}
 }
+
+// A manual tab rename made between loading a session and CollectSession's
+// followTabs must be preserved rather than overwritten by stale tab labels,
+// both for an existing follower tab whose agent label changed and for a
+// placeholder tab not yet in the ledger.
+func TestFollowerTabPreservesManualRenameBetweenLoadAndCollect(t *testing.T) {
+	t.Run("auto tab", func(t *testing.T) {
+		e, term := tabWorld(t, placeholder, "block:a")
+		ctx := context.Background()
+		a, _ := startPi(t, e, "block:a", "s1")
+		if got := tabOf(term, "window:1"); got != string(a) {
+			t.Fatalf("initial tab %q, want %q", got, a)
+		}
+		s, err := e.FindSession(ctx, "block:a")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Between load and collect, the agent's task updates (so FollowTab
+		// against stale s would want to rename window:1) while the user
+		// manually renames the tab in Rex.
+		if _, err := e.recordTask(ctx, Location{Block: "block:a"}, "fix login"); err != nil {
+			t.Fatal(err)
+		}
+		term.mu.Lock()
+		term.tabs["window:1"] = "my custom tab"
+		renamesBefore := len(term.renamedTabs)
+		term.mu.Unlock()
+
+		if err := e.CollectSession(ctx, s); err != nil {
+			t.Fatal(err)
+		}
+		if got := tabOf(term, "window:1"); got != "my custom tab" {
+			t.Fatalf("tab label was overwritten to %q, want %q", got, "my custom tab")
+		}
+		if len(term.renamedTabs) != renamesBefore {
+			t.Fatalf("unexpected RenameWindow calls: %v", term.renamedTabs[renamesBefore:])
+		}
+		if l := ledgerOf(t, e, "window:1"); l.Mode != core.WindowManual {
+			t.Fatalf("ledger holds %+v, want manual", l)
+		}
+	})
+
+	t.Run("placeholder tab", func(t *testing.T) {
+		e, term := tabWorld(t, "Pair", "block:a")
+		ctx := context.Background()
+		startPi(t, e, "block:a", "s1")
+		startPi(t, e, "block:z", "z1")
+		if err := os.RemoveAll(filepath.Join(e.Paths.Home, "tabs")); err != nil {
+			t.Fatal(err)
+		}
+		term.mu.Lock()
+		term.tabs["window:2"] = "Window 0123abcd"
+		term.renamedTabs = nil
+		term.mu.Unlock()
+
+		s, err := e.FindSession(ctx, "block:a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		// User renames the placeholder tab before CollectSession runs.
+		term.mu.Lock()
+		term.tabs["window:2"] = "scratch notes"
+		term.mu.Unlock()
+
+		if err := e.CollectSession(ctx, s); err != nil {
+			t.Fatal(err)
+		}
+		if got := tabOf(term, "window:2"); got != "scratch notes" {
+			t.Fatalf("tab label was overwritten to %q, want %q", got, "scratch notes")
+		}
+		if len(term.renamedTabs) != 0 {
+			t.Fatalf("unexpected RenameWindow calls: %v", term.renamedTabs)
+		}
+		if tab, ok, err := e.Store.Tab("window:2"); err != nil || ok {
+			t.Fatalf("expected no ledger entry for manually renamed tab, got %+v ok=%v err=%v", tab, ok, err)
+		}
+	})
+}

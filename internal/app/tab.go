@@ -8,6 +8,7 @@ import (
 	"sort"
 
 	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/store"
 )
 
 // A Rex tab (window) is named by whoever the tab ledger (store.Tab) says owns
@@ -49,6 +50,16 @@ func (e Env) followTab(ctx context.Context, server, session, window string) {
 // followTabs follows each window of s's layout (all of them when none is
 // named).
 func (e Env) followTabs(ctx context.Context, s Session, windows ...string) error {
+	return e.followTabsChecked(ctx, s, false, windows...)
+}
+
+// followTabsChecked follows each window of s's layout (all of them when none
+// is named). When refreshOnChange is true, s was loaded before a collection
+// pass and may carry stale tab labels or layout; before renaming any tab or
+// updating the tab ledger, the session layout and labels are re-read once
+// via loadSession and FollowTab is recomputed so a manual rename made in the
+// meantime is preserved while steady-state ticks skip the extra loadSession.
+func (e Env) followTabsChecked(ctx context.Context, s Session, refreshOnChange bool, windows ...string) error {
 	recs, err := e.agents()
 	if err != nil {
 		return err
@@ -59,20 +70,50 @@ func (e Env) followTabs(ctx context.Context, s Session, windows ...string) error
 		}
 		sort.Strings(windows)
 	}
+	refreshed := !refreshOnChange
 	var errs []error
 	for _, w := range windows {
-		if err := e.followTabIn(ctx, s, w, recs); err != nil {
+		t, _, err := e.Store.Tab(w)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("tab %s: %w", w, err))
+			continue
+		}
+		next, rename, ok := planTabFollow(s, w, recs, t)
+		if !ok || (rename == "" && next == t.State()) {
+			continue
+		}
+		if !refreshed {
+			fresh, lerr := e.loadSession(ctx, s.server, s.id)
+			if lerr != nil {
+				errs = append(errs, fmt.Errorf("tab %s: %w", w, lerr))
+				return errors.Join(errs...)
+			}
+			s = fresh
+			refreshed = true
+			if freshRecs, rerr := e.agents(); rerr == nil {
+				recs = freshRecs
+			}
+			if freshTab, _, terr := e.Store.Tab(w); terr == nil {
+				t = freshTab
+			}
+			next, rename, ok = planTabFollow(s, w, recs, t)
+			if !ok {
+				continue
+			}
+		}
+		if err := e.applyTabFollow(ctx, s, w, t, next, rename); err != nil {
 			errs = append(errs, fmt.Errorf("tab %s: %w", w, err))
 		}
 	}
 	return errors.Join(errs...)
 }
 
-// followTabIn follows window by s's layout and the records recs.
-func (e Env) followTabIn(ctx context.Context, s Session, window string, recs []agent) error {
+// planTabFollow computes the next tab ledger state and optional rename for
+// window given s's layout, the agent records recs, and the current ledger t.
+func planTabFollow(s Session, window string, recs []agent, t store.Tab) (core.TabState, string, bool) {
 	label := s.tabs[window]
 	if label == "" { // Rex did not describe it
-		return nil
+		return t.State(), "", false
 	}
 	var blocks []string
 	for b, w := range s.windowOf {
@@ -88,11 +129,11 @@ func (e Env) followTabIn(ctx context.Context, s Session, window string, recs []a
 		agents++
 		want = core.PaneLabel(r.Handle, r.Role, r.Task)
 	}
-	t, _, err := e.Store.Tab(window)
-	if err != nil {
-		return err
-	}
 	next, rename := core.FollowTab(t.State(), label, agents, want)
+	return next, rename, true
+}
+
+func (e Env) applyTabFollow(ctx context.Context, s Session, window string, t store.Tab, next core.TabState, rename string) error {
 	if rename != "" {
 		if err := e.Rex.RenameWindow(ctx, window, rename); err != nil {
 			return err

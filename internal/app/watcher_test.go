@@ -175,16 +175,46 @@ func TestHandBackOnlyTheLeadRecords(t *testing.T) {
 	}
 }
 
+// callStats records total subprocess invocations and peak in-flight concurrency
+// across timedTerm and timedQueue.
+type callStats struct {
+	calls       atomic.Int64
+	inFlight    atomic.Int64
+	maxInFlight atomic.Int64
+}
+
+func (s *callStats) enter() {
+	s.calls.Add(1)
+	cur := s.inFlight.Add(1)
+	for {
+		prev := s.maxInFlight.Load()
+		if cur <= prev || s.maxInFlight.CompareAndSwap(prev, cur) {
+			return
+		}
+	}
+}
+
+func (s *callStats) leave() {
+	s.inFlight.Add(-1)
+}
+
+func (s *callStats) reset() {
+	s.calls.Store(0)
+	s.inFlight.Store(0)
+	s.maxInFlight.Store(0)
+}
+
 // timedTerm wraps a fakeTerm to count every Rex CLI subprocess call and inject
 // a configurable per-call delay outside fakeTerm.mu so parallel calls overlap.
 type timedTerm struct {
 	*fakeTerm
 	delay time.Duration
-	calls *atomic.Int64
+	stats *callStats
 }
 
 func (t timedTerm) step(ctx context.Context) error {
-	t.calls.Add(1)
+	t.stats.enter()
+	defer t.stats.leave()
 	if t.delay <= 0 {
 		return nil
 	}
@@ -288,11 +318,12 @@ func (t timedTerm) Size(ctx context.Context, block string) (rex.Size, error) {
 type timedQueue struct {
 	*amq.Fake
 	delay time.Duration
-	calls *atomic.Int64
+	stats *callStats
 }
 
 func (q timedQueue) step(ctx context.Context) error {
-	q.calls.Add(1)
+	q.stats.enter()
+	defer q.stats.leave()
 	if q.delay <= 0 {
 		return nil
 	}
@@ -353,9 +384,9 @@ func (q timedQueue) Run(ctx context.Context, stdin io.Reader, stdout, stderr io.
 // watchBenchWorld creates a steady-state Epic with n Claude agents (claude-01
 // as the lead keeper plus n-1 supervised peers), each with a live pane, tab,
 // mailbox, and recent Claude transcript so every steady-state watcher probe runs.
-func watchBenchWorld(tb testing.TB, n int, delay time.Duration) (Env, core.SessionKey, []agent, *atomic.Int64) {
+func watchBenchWorld(tb testing.TB, n int, delay time.Duration) (Env, core.SessionKey, []agent, *callStats) {
 	tb.Helper()
-	var calls atomic.Int64
+	var stats callStats
 	home := tb.TempDir()
 	transcriptHome := tb.TempDir()
 	now := time.Date(2026, 11, 10, 2, 0, 0, 0, time.UTC)
@@ -373,9 +404,9 @@ func watchBenchWorld(tb testing.TB, n int, delay time.Duration) (Env, core.Sessi
 		titles:  map[string]string{},
 		fgs:     map[string]rex.Process{},
 	}
-	term := timedTerm{fakeTerm: ft, delay: delay, calls: &calls}
+	term := timedTerm{fakeTerm: ft, delay: delay, stats: &stats}
 	fq := &amq.Fake{OpenObligations: &amq.OpenObligations{}}
-	queue := timedQueue{Fake: fq, delay: delay, calls: &calls}
+	queue := timedQueue{Fake: fq, delay: delay, stats: &stats}
 
 	paths := store.Paths{Home: home}
 	e := Env{
@@ -456,16 +487,19 @@ func watchBenchWorld(tb testing.TB, n int, delay time.Duration) (Env, core.Sessi
 	if err := warm.watchOnce(context.Background(), key, keepers); err != nil {
 		tb.Fatalf("warm-up watchOnce: %v", err)
 	}
-	calls.Store(0)
-	return e, key, keepers, &calls
+	stats.reset()
+	return e, key, keepers, &stats
 }
 
+// BenchmarkWatchOnce measures synthetic steady-state watchOnce throughput with
+// 8 Claude agents and 10 ms simulated latency per fake subprocess call (not
+// live Rex end-to-end latency).
 func BenchmarkWatchOnce(b *testing.B) {
 	const (
 		agents  = 8
 		perCall = 10 * time.Millisecond
 	)
-	e, key, keepers, calls := watchBenchWorld(b, agents, perCall)
+	e, key, keepers, stats := watchBenchWorld(b, agents, perCall)
 	ctx := context.Background()
 
 	b.ResetTimer()
@@ -476,34 +510,34 @@ func BenchmarkWatchOnce(b *testing.B) {
 	}
 	b.StopTimer()
 	if b.N > 0 {
-		b.ReportMetric(float64(calls.Load())/float64(b.N), "subprocs/op")
+		b.ReportMetric(float64(stats.calls.Load())/float64(b.N), "subprocs/op")
 	}
 }
 
-// TestWatchOnceSubprocessCountAndParallelTiming guards both steady-state
-// subprocess deduplication (<= 2 + 4N + 2K) and parallel wave execution for
-// 8 Claude agents and 1 lead so reverting the optimization fails the test.
-func TestWatchOnceSubprocessCountAndParallelTiming(t *testing.T) {
+// TestWatchOnceSubprocessCountAndConcurrencyCap guards steady-state subprocess
+// deduplication (<= 2 + 4N + 2K), parallel probe overlap (peak concurrency >= 2),
+// and the bounded concurrency cap (<= probeConcurrency) without relying on
+// wall-clock timing thresholds.
+func TestWatchOnceSubprocessCountAndConcurrencyCap(t *testing.T) {
 	const (
-		agents      = 8
+		agents      = 10 // > probeConcurrency so the semaphore cap is exercised
 		keepersCnt  = 1
-		maxSubprocs = 2 + 4*agents + 2*keepersCnt // 36
-		perCall     = 15 * time.Millisecond
+		maxSubprocs = 2 + 4*agents + 2*keepersCnt // 44
+		perCall     = 10 * time.Millisecond
 	)
-	e, key, keepers, calls := watchBenchWorld(t, agents, perCall)
-	start := time.Now()
+	e, key, keepers, stats := watchBenchWorld(t, agents, perCall)
 	if err := e.watchOnce(context.Background(), key, keepers); err != nil {
 		t.Fatalf("watchOnce: %v", err)
 	}
-	elapsed := time.Since(start)
-	if got := calls.Load(); got > maxSubprocs {
+	if got := stats.calls.Load(); got > maxSubprocs {
 		t.Fatalf("steady-state watchOnce ran %d subprocesses, want <= %d (2 + 4*%d + 2*%d)", got, maxSubprocs, agents, keepersCnt)
 	}
-	// Serial execution of 36..46 calls at 15ms would take >= 540ms..690ms;
-	// bounded-parallel execution runs in ~7 waves (~105ms + local I/O).
-	const maxElapsed = 350 * time.Millisecond
-	if elapsed >= maxElapsed {
-		t.Fatalf("watchOnce took %v with %v per-call latency (want < %v for parallel waves)", elapsed, perCall, maxElapsed)
+	peak := stats.maxInFlight.Load()
+	if peak < 2 {
+		t.Fatalf("steady-state watchOnce peak in-flight concurrency = %d, want >= 2 (probes should run in parallel)", peak)
+	}
+	if peak > probeConcurrency {
+		t.Fatalf("steady-state watchOnce peak in-flight concurrency = %d, want <= %d (probeConcurrency)", peak, probeConcurrency)
 	}
 }
 
