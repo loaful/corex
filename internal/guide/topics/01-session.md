@@ -77,14 +77,15 @@ Target resolution:
   a departed seat by handle (`corex agent summon <handle>`).
 
 The roles are `architect`, `consultant` (from `consult open`), `implementer`,
-`personal` (a Hub's), and `reviewer`; each role's prompt briefs it, so keep the
-brief to the task, files, and whom to report to. A reviewer starts on another
-model family than yours; `--harness` picks one. `--dry-run` says what it would
-do. Exit 0 means delivered or adopted; 7 (`not_adopted`) carries startup state
-(`trust_screen`, `blocked`: the user's dialog). Prefer a tab; a split under 10
-rows cannot draw the peer's input box.
+`personal` (a Hub's), and `reviewer`; each role's prompt briefs it; keep the
+brief to task, files, and recipient. A reviewer starts on another model family
+than yours; `--harness` picks one. `--dry-run` says what it would do. Exit 0
+means delivered or adopted; 7 (`not_adopted`) carries startup state
+(`trust_screen`, `blocked`: the user's dialog). Prefer a tab; splits under 10
+rows cannot draw the input box.
 
-The guards decide; never retry a refusal (exit 3, or 5 for `cap_reached`):
+The guards decide; never retry a refusal (exit 3, or 5 for `cap_reached`) with
+other words:
 
 - a personal agent, and any agent of a Hub session, never summons: it opens an
   Epic;
