@@ -1,6 +1,8 @@
 package app
 
 import (
+	"bytes"
+	"encoding/binary"
 	"fmt"
 	"strconv"
 	"strings"
@@ -38,4 +40,50 @@ func parseProcStat(s string) (procStat, error) {
 		return procStat{}, fmt.Errorf("starttime: %w", err)
 	}
 	return procStat{Name: s[open+1 : end], PPID: p, StartTime: st}, nil
+}
+
+// parseProcCmdline splits a Linux /proc/<pid>/cmdline NUL-delimited buffer
+// into argv elements.
+func parseProcCmdline(b []byte) []string {
+	b = bytes.TrimRight(b, "\x00")
+	if len(b) == 0 {
+		return nil
+	}
+	parts := bytes.Split(b, []byte{0})
+	args := make([]string, 0, len(parts))
+	for _, p := range parts {
+		args = append(args, string(p))
+	}
+	return args
+}
+
+// parseDarwinProcArgs2 extracts argv from a macOS KERN_PROCARGS2 sysctl
+// buffer: 4-byte native-endian argc, NUL-terminated exec_path, NUL padding,
+// then argc NUL-terminated argv strings.
+func parseDarwinProcArgs2(b []byte) []string {
+	if len(b) < 4 {
+		return nil
+	}
+	argc := int(int32(binary.LittleEndian.Uint32(b[:4])))
+	if argc <= 0 || argc > 4096 {
+		return nil
+	}
+	i := 4
+	for i < len(b) && b[i] != 0 {
+		i++
+	}
+	for i < len(b) && b[i] == 0 {
+		i++
+	}
+	args := make([]string, 0, argc)
+	for len(args) < argc && i < len(b) {
+		end := bytes.IndexByte(b[i:], 0)
+		if end < 0 {
+			args = append(args, string(b[i:]))
+			break
+		}
+		args = append(args, string(b[i:i+end]))
+		i += end + 1
+	}
+	return args
 }

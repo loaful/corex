@@ -541,6 +541,14 @@ func (e Env) commitAdoption(ctx context.Context, p adoptionProbe, kind core.Kind
 	if lease, err = e.Store.AcquireLease(lease, now); err != nil {
 		return c, err
 	}
+	if hasOwn && own.Live() && own.lease != nil && own.lease.Incarnation.PID != lease.Incarnation.PID {
+		if err := e.unregisterAgentFence(own.lease.Incarnation); err != nil {
+			fmt.Fprintf(Diagnostics, "unregister replaced agent fence for %s: %v\n", own.Handle, err)
+		}
+	}
+	if err := e.registerAgentFence(id, lease); err != nil {
+		return c, fmt.Errorf("record %s in the agent fence registry: %w", handle, err)
+	}
 	if takeover {
 		// AcquireLease gave this process the next epoch, so a late release
 		// by the old one is a no-op (I4).

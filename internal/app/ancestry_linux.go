@@ -17,10 +17,22 @@ func processAncestorsOf(pid int) ([]proc, error) {
 		if err != nil {
 			return nil, err
 		}
-		procs = append(procs, proc{PID: pid, Name: st.Name})
+		p := proc{PID: pid, Name: st.Name}
+		if isRuntimeProcess(p.Name) {
+			p.Args = readProcArgs(pid)
+		}
+		procs = append(procs, p)
 		pid = st.PPID
 	}
 	return procs, nil
+}
+
+func readProcArgs(pid int) []string {
+	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
+	if err != nil || len(b) == 0 {
+		return nil
+	}
+	return parseProcCmdline(b)
 }
 
 // processStartTime is when pid started, in clock ticks after boot.

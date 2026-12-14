@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/loaful/corex/internal/app"
 	"github.com/loaful/corex/internal/out"
 )
 
@@ -75,6 +76,7 @@ func TestMain(m *testing.M) {
 	} {
 		os.Setenv(k, v)
 	}
+	app.FenceRoot = filepath.Join(root, "fence")
 	for _, v := range hostVars {
 		os.Unsetenv(v)
 	}
@@ -98,6 +100,9 @@ func isolate(t *testing.T) string {
 	for _, v := range hostVars {
 		t.Setenv(v, "")
 	}
+	prevFence := app.FenceRoot
+	app.FenceRoot = filepath.Join(home, "fence")
+	t.Cleanup(func() { app.FenceRoot = prevFence })
 	// Crews come from the working directory's parents: not the host's.
 	t.Chdir(t.TempDir())
 	return home

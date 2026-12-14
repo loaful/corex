@@ -135,7 +135,7 @@ func TestEpicTitleUnsupportedForCodexAndAgy(t *testing.T) {
 		setTask(t, e, block, "fix login")
 		wantState(t, e, string(c.kind)+" task set", core.TitleState{Status: core.TitleUnsupported, Desired: head + " | [auth-refresh] fix login"})
 		if c.kind == core.Agy {
-			e.Ancestors = func() ([]proc, error) { return []proc{{rec.pid(), "agy"}}, nil }
+			e.Ancestors = func() ([]proc, error) { return []proc{{PID: rec.pid(), Name: "agy"}}, nil }
 			if got := e.PaneTitle(Location{Block: block}, core.Agy, PaneTitleInput{Cwd: "/w/proj"}); got != head+" | fix login" {
 				t.Errorf("agy's window title %q is not its pane label", got)
 			}

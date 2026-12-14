@@ -181,6 +181,11 @@ func (e Env) takeRole(ctx context.Context, loc Location, h core.Handle, session,
 	if err := e.Store.PutIdentity(rec.Identity); err != nil {
 		return agent{}, err
 	}
+	if rec.Live() {
+		if err := e.registerAgentFence(rec.Identity, *rec.lease); err != nil {
+			return agent{}, fmt.Errorf("update %s in the agent fence registry: %w", rec.Handle, err)
+		}
+	}
 	e.refreshTitle(ctx, rec)
 	if err := e.Rex.RenameBlock(ctx, loc.Block, core.PaneLabel(rec.Handle, rec.Role, rec.Task)); err != nil {
 		return rec, fmt.Errorf("the role is recorded, but the pane label could not be set: %w", err)
