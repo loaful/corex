@@ -3,13 +3,16 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/loaful/corex/internal/amq"
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/rex"
 	"github.com/loaful/corex/internal/store"
@@ -565,5 +568,165 @@ func TestJobNamesWithoutAClaudeDirReadsNothing(t *testing.T) {
 			f.Close()
 		}
 		t.Fatal("jobNames read ./daemon/roster.json from the working directory with ClaudeDir unset")
+	}
+}
+
+func TestDepartedCorruptIdentityDoesNotBreakPostToolOrLiveRecordOf(t *testing.T) {
+	w := newJobWorld(t)
+	corrupt := filepath.Join(w.e.Paths.Home, "identities", "claude-departed-corrupt.json")
+	if err := os.WriteFile(corrupt, []byte("{not valid json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := w.e.Hook(ctx, EventPostTool, core.Claude, Location{Block: tuiBlock}, HookInput{SessionID: "tui-session", AgentPID: os.Getpid()}); err != nil {
+		t.Fatalf("PostToolUse failed with corrupt departed identity: %v", err)
+	}
+	rec, ok, err := w.e.liveRecordOf(core.Claude, "tui-session")
+	if err != nil || !ok || rec.BlockID != tuiBlock {
+		t.Fatalf("liveRecordOf = %+v, %v, %v; want live record in %s", rec, ok, err, tuiBlock)
+	}
+}
+
+func TestLiveRecordOfReturnsErrorForOrphanLease(t *testing.T) {
+	paths := store.Paths{Home: t.TempDir()}
+	e := Env{Paths: paths, Store: store.Store{P: paths}}
+	if err := putSeed(e.Store, seed{
+		Handle:         "claude-01",
+		Kind:           core.Claude,
+		Server:         "unix:///fake.sock",
+		BlockID:        "block:1",
+		AgentPID:       101,
+		AgentSessionID: "s1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(paths.Home, "identities", "claude-01.json")); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := e.liveRecordOf(core.Claude, "s1")
+	if err == nil || !strings.Contains(err.Error(), "the lease of claude-01 has no identity") {
+		t.Fatalf("liveRecordOf err = %v; want orphan-lease error", err)
+	}
+}
+
+func TestSessionEndEndsOwnLeaseAndSupervisorDroppedJob(t *testing.T) {
+	w := newJobWorld(t)
+	w.jobHook(t, EventSessionStart)
+	ctx := context.Background()
+
+	// Duplicate pane ending the terminal session's conversation must not end
+	// the incumbent's lease.
+	if _, err := w.e.Hook(ctx, EventSessionEnd, core.Claude, Location{Block: tuiBlock}, HookInput{SessionID: "tui-session", AgentPID: w.jobPID}); err != nil {
+		t.Fatal(err)
+	}
+	if tui := w.tuiRecord(t); !tui.Live() {
+		t.Fatalf("duplicate-pane SessionEnd ended incumbent terminal lease: %+v", tui)
+	}
+
+	// Supervisor drops the job from roster.json before SessionEnd.
+	w.roster(t, map[string]string{})
+
+	// A duplicate pane (wrong PID) still cannot end the job's lease.
+	if _, err := w.e.Hook(ctx, EventSessionEnd, core.Claude, Location{Block: tuiBlock}, HookInput{SessionID: jobSess, AgentPID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := w.e.liveRecordOf(core.Claude, jobSess); err != nil || !ok {
+		t.Fatalf("duplicate-pane SessionEnd ended dropped job's lease: ok=%v err=%v", ok, err)
+	}
+
+	// The job's own process ends its own lease on viewBlock, leaving tuiBlock live.
+	w.jobHook(t, EventSessionEnd)
+	if _, ok, err := w.e.liveRecordOf(core.Claude, jobSess); err != nil || ok {
+		t.Fatalf("dropped job still live after its own SessionEnd: ok=%v err=%v", ok, err)
+	}
+	if tui := w.tuiRecord(t); !tui.Live() {
+		t.Fatalf("dropped job's SessionEnd parked terminal session: %+v", tui)
+	}
+}
+
+func plantDepartedIdentities(tb testing.TB, home, server string, n int) {
+	tb.Helper()
+	dir := filepath.Join(home, "identities")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		tb.Fatal(err)
+	}
+	adoptedAt := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	departedAt := time.Now().Add(-time.Hour).UTC()
+	for i := range n {
+		handle := core.Handle(fmt.Sprintf("claude-dep-%03d", i))
+		place := store.Place{Server: server, BlockID: fmt.Sprintf("block:dep-%03d", i)}
+		id := store.Identity{
+			Handle:         handle,
+			Kind:           core.Claude,
+			FirstAdoptedAt: adoptedAt,
+			Sessions:       []string{fmt.Sprintf("dep-session-%03d", i)},
+			Fence:          store.Fence{Server: server},
+			LastPlacement: &store.Placement{
+				Place:        place,
+				Epoch:        1,
+				AcquiredAt:   adoptedAt,
+				DepartReason: store.DepartSessionEnd,
+				DepartedAt:   departedAt,
+			},
+		}
+		data, err := json.MarshalIndent(id, "", "  ")
+		if err != nil {
+			tb.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, string(handle)+".json"), append(data, '\n'), 0o600); err != nil {
+			tb.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkPostToolUseWithDepartedIdentities(b *testing.B) {
+	for _, departed := range []int{50, 200} {
+		const server = "unix:///fake.sock"
+		paths := store.Paths{Home: b.TempDir()}
+		term := &fakeTerm{state: "idle"}
+		e := Env{
+			Paths:     paths,
+			Store:     store.Store{P: paths},
+			Rex:       term,
+			RexOn:     func(string) Terminal { return term },
+			AMQ:       &amq.Fake{},
+			SelfBin:   "/x/corex",
+			Now:       time.Now,
+			ClaudeDir: b.TempDir(),
+			Ancestors: func() ([]proc, error) {
+				return []proc{{1, "corex"}, {2, "zsh"}, {1001, "claude"}}, nil
+			},
+		}
+		for i := range 6 {
+			handle := core.Handle(fmt.Sprintf("claude-%02d", i+1))
+			if err := putSeed(e.Store, seed{
+				Handle:         handle,
+				Kind:           core.Claude,
+				Server:         server,
+				BlockID:        fmt.Sprintf("block:live-%d", i),
+				AgentPID:       1001 + i,
+				AgentSessionID: fmt.Sprintf("live-session-%d", i),
+			}); err != nil {
+				b.Fatal(err)
+			}
+		}
+		inbox := filepath.Join(paths.Root(), "agents", "claude-01", "inbox", "new")
+		if err := os.MkdirAll(inbox, 0o700); err != nil {
+			b.Fatal(err)
+		}
+		plantDepartedIdentities(b, paths.Home, server, departed)
+		ctx := context.Background()
+		loc := Location{Server: server, Block: "block:live-0"}
+		in := HookInput{SessionID: "live-session-0", AgentPID: 1001}
+		if _, err := e.Hook(ctx, EventPostTool, core.Claude, loc, in); err != nil {
+			b.Fatal(err)
+		}
+		b.Run(fmt.Sprintf("departed=%d", departed), func(b *testing.B) {
+			for range b.N {
+				if _, err := e.Hook(ctx, EventPostTool, core.Claude, loc, in); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
 	}
 }

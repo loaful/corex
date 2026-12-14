@@ -231,17 +231,28 @@ func (e Env) claudeBinding(ctx context.Context, rec agent, b *core.Binding) erro
 
 // liveRecordOf is the live record of session, the identity a background
 // job's tool shell has when its inherited REX_BLOCK names another pane.
+// Leases are read first (matching Env.agents and Env.agentIn): every writer
+// creates an identity before its lease and removes a lease before its
+// identity, so a lock-free reader never sees a lease without an identity.
 func (e Env) liveRecordOf(kind core.Kind, session string) (agent, bool, error) {
 	if session == "" {
 		return agent{}, false, nil
 	}
-	recs, err := e.agents()
+	leases, err := e.Store.Leases()
 	if err != nil {
 		return agent{}, false, err
 	}
-	for _, r := range recs {
-		if r.Live() && r.Kind == kind && r.Session() == session {
-			return r, true, nil
+	for i := range leases {
+		l := leases[i]
+		id, ok, err := e.Store.IdentityOf(l.Handle)
+		if err != nil {
+			return agent{}, false, err
+		}
+		if !ok {
+			return agent{}, false, fmt.Errorf("the lease of %s has no identity", l.Handle)
+		}
+		if id.Kind == kind && id.Session() == session {
+			return newAgent(id, &leases[i]), true, nil
 		}
 	}
 	return agent{}, false, nil
@@ -260,15 +271,18 @@ func (e Env) liveRecordOf(kind core.Kind, session string) (agent, bool, error) {
 // incumbent's. A roster that
 // cannot be read leaves loc as it was, and is reported.
 func (e Env) jobLocation(ctx context.Context, event string, loc Location, in HookInput) (Location, HookInput, bool) {
+	job, isJob, err := e.claudeJob(in.SessionID)
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "Claude Code background session %s: %v\n", in.SessionID, err)
+	}
+	if !isJob && event != EventSessionEnd {
+		return loc, in, true
+	}
 	rec, hasRec, err := e.liveRecordOf(core.Claude, in.SessionID)
 	if err != nil {
 		fmt.Fprintf(Diagnostics, "records of %s: %v\n", in.SessionID, err)
 	}
 	at := func(block string) Location { return Location{Server: loc.Server, Block: block} }
-	job, isJob, err := e.claudeJob(in.SessionID)
-	if err != nil {
-		fmt.Fprintf(Diagnostics, "Claude Code background session %s: %v\n", in.SessionID, err)
-	}
 	if event == EventSessionEnd && hasRec {
 		if !e.endsOwnLease(rec, in) {
 			return loc, in, false

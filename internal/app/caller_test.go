@@ -3,6 +3,9 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -88,5 +91,79 @@ func TestCallerWithNoRexLocationIsNotInRex(t *testing.T) {
 	e := Env{Paths: paths, Store: store.Store{P: paths}, Rex: &fakeTerm{}}
 	if _, err := e.Caller(context.Background(), envOf()); !errors.Is(err, ErrNotInRex) {
 		t.Errorf("err = %v, want ErrNotInRex", err)
+	}
+}
+
+func TestCallerIgnoresCorruptDepartedIdentity(t *testing.T) {
+	const server = "unix:///rec.sock"
+	paths := store.Paths{Home: t.TempDir()}
+	e := Env{
+		Paths:     paths,
+		Store:     store.Store{P: paths},
+		Rex:       &fakeTerm{},
+		ClaudeDir: t.TempDir(),
+		Ancestors: func() ([]proc, error) {
+			return []proc{{1, "corex"}, {2, "zsh"}, {101, "claude"}}, nil
+		},
+	}
+	if err := putSeed(e.Store, seed{
+		Handle:         "claude-01",
+		Kind:           core.Claude,
+		Server:         server,
+		BlockID:        "block:claude",
+		AgentPID:       101,
+		AgentSessionID: "cl",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	corrupt := filepath.Join(paths.Home, "identities", "claude-departed-corrupt.json")
+	if err := os.WriteFile(corrupt, []byte("{not valid json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loc, err := e.Caller(context.Background(), envOf("CLAUDE_CODE_SESSION_ID", "cl"))
+	if err != nil || loc.Block != "block:claude" || loc.Server != server {
+		t.Fatalf("Caller = %+v, %v; want %s on %s", loc, err, "block:claude", server)
+	}
+}
+
+func BenchmarkCallerWithDepartedIdentities(b *testing.B) {
+	for _, departed := range []int{50, 200} {
+		const server = "unix:///fake.sock"
+		paths := store.Paths{Home: b.TempDir()}
+		e := Env{
+			Paths:     paths,
+			Store:     store.Store{P: paths},
+			Rex:       &fakeTerm{},
+			ClaudeDir: b.TempDir(),
+			Ancestors: func() ([]proc, error) {
+				return []proc{{1, "corex"}, {2, "zsh"}, {1006, "claude"}}, nil
+			},
+		}
+		for i := range 6 {
+			if err := putSeed(e.Store, seed{
+				Handle:         core.Handle(fmt.Sprintf("claude-%02d", i+1)),
+				Kind:           core.Claude,
+				Server:         server,
+				BlockID:        fmt.Sprintf("block:live-%d", i),
+				AgentPID:       1001 + i,
+				AgentSessionID: fmt.Sprintf("live-session-%d", i),
+			}); err != nil {
+				b.Fatal(err)
+			}
+		}
+		plantDepartedIdentities(b, paths.Home, server, departed)
+		ctx := context.Background()
+		getenv := envOf("CLAUDE_CODE_SESSION_ID", "live-session-5", "REX_BLOCK", "block:live-5")
+		loc, err := e.Caller(ctx, getenv)
+		if err != nil || loc.Block != "block:live-5" {
+			b.Fatalf("Caller = %+v, %v; want block:live-5", loc, err)
+		}
+		b.Run(fmt.Sprintf("departed=%d", departed), func(b *testing.B) {
+			for range b.N {
+				if _, err := e.Caller(ctx, getenv); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
 	}
 }
