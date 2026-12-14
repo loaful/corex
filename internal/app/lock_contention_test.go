@@ -914,6 +914,160 @@ func TestConfirmLeaseRefreshedAfterSlowWrite(t *testing.T) {
 	}
 }
 
+// TestConfirmLeaseRefreshFailureFallsBackToSerialConfirm verifies that when
+// Rex.Write exhausts the pre-write lease AND refreshing the post-write lease
+// fails on disk, injectLeased keeps LockInject held and completes confirmation
+// serially via confirmLocked so a concurrent injector cannot observe the
+// expired pre-write lease and erase the in-flight doorbell.
+func TestConfirmLeaseRefreshFailureFallsBackToSerialConfirm(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("cannot simulate EACCES on pending directory when running as root")
+	}
+	var clockMu sync.Mutex
+	curNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return curNow
+	}
+	advanceClock := func(d time.Duration) {
+		clockMu.Lock()
+		curNow = curNow.Add(d)
+		clockMu.Unlock()
+	}
+
+	var pendingDir string
+	writeDone := make(chan struct{})
+	inConfirm1 := make(chan struct{})
+	release1 := make(chan struct{})
+	var statusCalls atomic.Int32
+	var confirm1Once sync.Once
+
+	term := &leaseProtocolTerm{
+		oscState: "idle",
+		onWrite: func(call int, block, data string) error {
+			if call == 1 {
+				// 1. Simulate a slow Rex.Write that exhausts the pre-write lease.
+				advanceClock(confirmLeaseFor + 2*time.Second)
+				// 2. Force the post-write SetPendingRecord refresh to fail on disk.
+				if err := os.Chmod(pendingDir, 0o500); err != nil {
+					return err
+				}
+				close(writeDone)
+			}
+			return nil
+		},
+		onStatus: func(block string) (rex.Status, bool, error) {
+			// Calls 1 & 2 are Injector 1's pre-write assessActivity calls;
+			// call 3 is Injector 1's first poll inside confirmLocked.
+			n := statusCalls.Add(1)
+			if n == 3 {
+				confirm1Once.Do(func() { close(inConfirm1) })
+				<-release1
+				return rex.Status{State: "working"}, true, nil
+			}
+			select {
+			case <-release1:
+				return rex.Status{State: "working"}, true, nil
+			default:
+				return rex.Status{State: "idle"}, true, nil
+			}
+		},
+	}
+	e, emptyFixture := seedInjectLeaseWorld(t, term, nowFn)
+	pendingDir = filepath.Join(e.Paths.Home, "pending")
+	t.Cleanup(func() { _ = os.Chmod(pendingDir, 0o700) })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+
+	var o1 core.Outcome
+	var wg1 sync.WaitGroup
+	wg1.Add(1)
+	go func() {
+		defer wg1.Done()
+		o1 = e.Inject(ctx, InjectRequest{Handle: "claude-01", Root: e.Paths.Root()})
+	}()
+
+	<-writeDone
+	<-inConfirm1
+
+	// Confirm the on-disk pending record still holds the expired pre-write lease.
+	rec, ok, err := e.Store.PendingRecord("block:a")
+	if err != nil || !ok || rec.Token == "" {
+		t.Fatalf("expected pre-write PendingDoorbell on disk, got %+v ok=%v err=%v", rec, ok, err)
+	}
+	if rec.Active(nowFn()) {
+		t.Fatalf("expected pre-write lease to be expired after failed refresh: now=%v expires=%v", nowFn(), rec.ExpiresAt)
+	}
+
+	// Put our doorbell in the box so that if a concurrent injector bypassed
+	// LockInject and reached clearLeftover, it would immediately erase it.
+	term.mu.Lock()
+	term.boxText = "❯ " + rec.Doorbell + "\n"
+	term.mu.Unlock()
+
+	// Start a concurrent injector on the same block. Because Injector 1 fell
+	// back to confirmLocked under LockInject, Injector 2 must block until
+	// Injector 1 finishes confirming rather than erasing the doorbell.
+	inj2Done := make(chan core.Outcome, 1)
+	go func() {
+		inj2Done <- e.Inject(ctx, InjectRequest{Handle: "claude-01", Root: e.Paths.Root()})
+	}()
+
+	select {
+	case o2 := <-inj2Done:
+		t.Fatalf("concurrent Inject completed while confirmLocked held LockInject: %+v", o2)
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	term.mu.Lock()
+	writesMid, sendKeysMid := term.writes, term.sendKeys
+	term.mu.Unlock()
+	if writesMid != 1 || sendKeysMid != 0 {
+		t.Fatalf("concurrent Inject interfered during confirmLocked: writes=%d sendKeys=%d, want 1 and 0", writesMid, sendKeysMid)
+	}
+
+	// Restore pending directory writability (transient failure resolved) and
+	// let Injector 1 observe submission and finish confirmation.
+	if err := os.Chmod(pendingDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	term.mu.Lock()
+	term.boxText = emptyFixture
+	term.oscState = "working"
+	term.mu.Unlock()
+	close(release1)
+
+	wg1.Wait()
+	if o1.Progress != core.Accepted {
+		t.Fatalf("Injector 1 outcome = %+v, want Accepted", o1)
+	}
+
+	var o2 core.Outcome
+	select {
+	case o2 = <-inj2Done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("concurrent Inject did not unblock after confirmLocked released LockInject")
+	}
+	if o2.Progress != core.Deferred || o2.Code != core.CodeWorkingUnconfirmed {
+		t.Fatalf("Injector 2 outcome after confirmLocked = %+v, want Deferred %q", o2, core.CodeWorkingUnconfirmed)
+	}
+
+	term.mu.Lock()
+	writes, sendKeys := term.writes, term.sendKeys
+	term.mu.Unlock()
+	if writes != 1 {
+		t.Fatalf("Rex.Write called %d times, want 1", writes)
+	}
+	if sendKeys != 0 {
+		t.Fatalf("Rex.SendKeys called %d times, want 0", sendKeys)
+	}
+	if p, ok, err := e.Store.Pending("block:a"); err != nil || ok {
+		t.Fatalf("expected Pending cleared after confirmLocked, got %q ok=%v err=%v", p, ok, err)
+	}
+}
+
 // TestExpiredConfirmHandoffPreservesSuccessorRecord verifies that an expired
 // confirm never erases, overwrites, or clears a successor's pending record —
 // whether the successor holds a new active lease token or has already been
