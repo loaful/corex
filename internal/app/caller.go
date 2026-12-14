@@ -9,6 +9,7 @@ import (
 
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/store"
 )
 
 // sessionVars are the variables each harness sets afresh in its tool shells,
@@ -104,23 +105,19 @@ func (e Env) callerFromBlock(getenv func(string) string) (Location, error) {
 	if err != nil {
 		return Location{}, consultFenceRefused("%v", err)
 	}
+	leases, err := e.Store.Leases()
+	if err != nil {
+		return Location{}, err
+	}
 	if fenced {
-		if err := e.verifyConsultBlock(f, loc, ancestors); err != nil {
+		if err := e.verifyConsultBlock(f, loc, ancestors, leases); err != nil {
 			return Location{}, err
 		}
 	}
-	target, hasTarget, err := e.agentIn(loc)
-	if err != nil {
-		return Location{}, err
-	}
-	targetLive := hasTarget && target.Live()
-	recs, err := e.agents()
-	if err != nil {
-		return Location{}, err
-	}
-	if anc, ok := localAgentAncestor(ancestors, recs, target, targetLive); ok {
-		if !targetLive || target.Handle != anc.Handle {
-			if targetLive {
+	target, hasTarget := leaseIn(leases, loc)
+	if anc, ok := localAgentAncestor(ancestors, leases, target, hasTarget); ok {
+		if !hasTarget || target.Handle != anc.Handle {
+			if hasTarget {
 				return Location{}, fault.New(fault.PermissionDenied, "%s: this command runs under %s (%s), so it cannot use REX_BLOCK %s (%s)", ErrRefused, anc.Handle, anc.BlockID, loc.Block, target.Handle).
 					WithCause(ErrRefused).With("reason", "agent_mismatch").
 					WithHint("run commands with your own harness session variable set or from your own agent's pane")
@@ -129,12 +126,16 @@ func (e Env) callerFromBlock(getenv func(string) string) (Location, error) {
 				WithCause(ErrRefused).With("reason", "agent_mismatch").
 				WithHint("run commands with your own harness session variable set or from your own agent's pane")
 		}
-		if err := callerUnderAncestors(target, target.Session(), ancestors); err != nil {
+		rec, err := e.agentForLease(target)
+		if err != nil {
+			return Location{}, err
+		}
+		if err := callerUnderAncestors(rec, rec.Session(), ancestors); err != nil {
 			return Location{}, err
 		}
 		return Location{Server: target.Server, Block: target.BlockID}, nil
 	}
-	if !targetLive {
+	if !hasTarget {
 		return loc, nil
 	}
 	if !localServer(target.Server) {
@@ -145,21 +146,26 @@ func (e Env) callerFromBlock(getenv func(string) string) (Location, error) {
 		}
 		return Location{Server: target.Server, Block: target.BlockID}, nil
 	}
-	if target.pid() <= 0 {
+	if target.Incarnation.PID <= 0 {
 		return Location{}, fault.New(fault.NoIdentity, "REX_BLOCK %s holds live agent %s with no recorded process incarnation, so it cannot be verified without a harness session variable", loc.Block, target.Handle).
 			With("reason", "unverified_lease").
 			WithHint("run commands from the agent's tool shell with its harness session variable set")
 	}
-	if err := callerUnderAncestors(target, target.Session(), ancestors); err != nil {
+	rec, err := e.agentForLease(target)
+	if err != nil {
+		return Location{}, err
+	}
+	if err := callerUnderAncestors(rec, rec.Session(), ancestors); err != nil {
 		return Location{}, err
 	}
 	return Location{Server: target.Server, Block: target.BlockID}, nil
 }
 
 // verifyConsultBlock ensures a process descending from a fenced consult only
-// resolves REX_BLOCK when it names that consult's own open, bound pane and
-// live consultant process.
-func (e Env) verifyConsultBlock(f fenceEntry, loc Location, ancestors []proc) error {
+// resolves REX_BLOCK once adoption has completed: its receipt must be open,
+// bound to this process, and name the consultant handle, and that handle must
+// hold an adopted local lease in the consult's bound pane under ancestors.
+func (e Env) verifyConsultBlock(f fenceEntry, loc Location, ancestors []proc, leases []store.Lease) error {
 	r, found, err := e.Store.Consult(f.Receipt)
 	if err != nil {
 		return err
@@ -170,15 +176,19 @@ func (e Env) verifyConsultBlock(f fenceEntry, loc Location, ancestors []proc) er
 	if loc.Block != r.Block || (loc.Server != "" && loc.Server != r.Server) {
 		return consultFenceRefused("this command runs in consult %s's process (pid %d), which cannot use REX_BLOCK %s (its bound block is %s)", f.Receipt, f.Process.PID, loc.Block, r.Block)
 	}
-	rec, ok, err := e.agentIn(Location{Server: r.Server, Block: r.Block})
+	if r.Handle == "" {
+		return consultFenceRefused("this command runs in consult %s's process (pid %d), whose consultant has not been adopted in %s yet", f.Receipt, f.Process.PID, r.Block)
+	}
+	l, ok := leaseIn(leases, Location{Server: r.Server, Block: r.Block})
+	if !ok || l.Handle != r.Handle || l.Adopting {
+		return consultFenceRefused("this command runs in consult %s's process (pid %d), whose bound block %s has no adopted consultant %s", f.Receipt, f.Process.PID, r.Block, r.Handle)
+	}
+	if !localServer(l.Server) || l.Incarnation.PID <= 0 {
+		return consultFenceRefused("this command runs in consult %s's process (pid %d), whose live agent %s cannot be verified on this host", f.Receipt, f.Process.PID, l.Handle)
+	}
+	rec, err := e.agentForLease(l)
 	if err != nil {
 		return err
-	}
-	if !ok || !rec.Live() || (r.Handle != "" && rec.Handle != r.Handle) {
-		return consultFenceRefused("this command runs in consult %s's process (pid %d), whose bound block %s has no live consultant agent", f.Receipt, f.Process.PID, r.Block)
-	}
-	if !localServer(rec.Server) || rec.pid() <= 0 {
-		return consultFenceRefused("this command runs in consult %s's process (pid %d), whose live agent %s cannot be verified on this host", f.Receipt, f.Process.PID, rec.Handle)
 	}
 	if err := callerUnderAncestors(rec, rec.Session(), ancestors); err != nil {
 		return consultFenceRefused("this command runs in consult %s's process (pid %d), which does not run under consultant %s's live process (%v)", f.Receipt, f.Process.PID, rec.Handle, err)
@@ -186,22 +196,44 @@ func (e Env) verifyConsultBlock(f fenceEntry, loc Location, ancestors []proc) er
 	return nil
 }
 
-// localAgentAncestor returns the nearest live local agent in recs whose
+// leaseIn finds the active lease in loc's block (and server, if specified).
+func leaseIn(leases []store.Lease, loc Location) (store.Lease, bool) {
+	for _, l := range leases {
+		if l.BlockID == loc.Block && (loc.Server == "" || l.Server == loc.Server) {
+			return l, true
+		}
+	}
+	return store.Lease{}, false
+}
+
+// agentForLease loads the identity for an active lease on demand.
+func (e Env) agentForLease(l store.Lease) (agent, error) {
+	id, ok, err := e.Store.IdentityOf(l.Handle)
+	if err != nil {
+		return agent{}, err
+	}
+	if !ok {
+		return agent{}, fmt.Errorf("the lease of %s has no identity", l.Handle)
+	}
+	return newAgent(id, &l), nil
+}
+
+// localAgentAncestor returns the nearest live local lease in leases whose
 // recorded process incarnation appears in ancestors. If multiple live local
-// agents share that same nearest ancestor PID and target is among them, target
+// leases share that same nearest ancestor PID and target is among them, target
 // is returned so tie-breaking does not falsely reject a process running under
 // target's own PID.
-func localAgentAncestor(ancestors []proc, recs []agent, target agent, targetLive bool) (agent, bool) {
+func localAgentAncestor(ancestors []proc, leases []store.Lease, target store.Lease, hasTarget bool) (store.Lease, bool) {
 	for _, p := range ancestors {
-		var first agent
+		var first store.Lease
 		found := false
-		for _, r := range recs {
-			if r.Live() && localServer(r.Server) && r.pid() > 1 && r.pid() == p.PID && sameStart(r.lease.Incarnation) {
-				if targetLive && r.Handle == target.Handle {
-					return r, true
+		for _, l := range leases {
+			if localServer(l.Server) && l.Incarnation.PID > 1 && l.Incarnation.PID == p.PID && sameStart(l.Incarnation) {
+				if hasTarget && l.Handle == target.Handle {
+					return l, true
 				}
 				if !found {
-					first, found = r, true
+					first, found = l, true
 				}
 			}
 		}
@@ -209,7 +241,7 @@ func localAgentAncestor(ancestors []proc, recs []agent, target agent, targetLive
 			return first, true
 		}
 	}
-	return agent{}, false
+	return store.Lease{}, false
 }
 
 // sessionRecord is the live record of a harness session a command's

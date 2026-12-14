@@ -274,6 +274,17 @@ func TestCallerRexBlockFallbackEnforcesAncestry(t *testing.T) {
 		}
 	})
 
+	t.Run("empty REX_BLOCK reuses active leases without scanning historical identities", func(t *testing.T) {
+		e := setupEnv(t, under(unrelatedPID, "zsh"))
+		if err := os.WriteFile(filepath.Join(e.Paths.Home, "identities", "departed-corrupt.json"), []byte("{not-json"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		loc, err := e.Caller(context.Background(), envOf("REX_BLOCK", plainBlock, "REX_SERVER", localSrv))
+		if err != nil || loc.Block != plainBlock || loc.Server != localSrv {
+			t.Fatalf("Caller = %+v, %v; want %s on %s without scanning identities/", loc, err, plainBlock, localSrv)
+		}
+	})
+
 	t.Run("unreadable ancestry fails closed", func(t *testing.T) {
 		e := setupEnv(t, func() ([]proc, error) { return nil, errors.New("procfs unavailable") })
 		loc, err := e.Caller(context.Background(), envOf("REX_BLOCK", personalBlock))
@@ -342,7 +353,7 @@ func TestCallerRexBlockFallbackEnforcesConsultFence(t *testing.T) {
 	}
 	consultInc := store.Incarnation{PID: consultPID, StartTime: consultStart}
 
-	setupConsultEnv := func(t *testing.T, receipt store.ConsultReceipt, withConsultAgent bool) Env {
+	setupConsultEnv := func(t *testing.T, receipt store.ConsultReceipt, withConsultAgent bool, adopting bool) Env {
 		t.Helper()
 		paths := store.Paths{Home: t.TempDir()}
 		e := Env{
@@ -359,6 +370,11 @@ func TestCallerRexBlockFallbackEnforcesConsultFence(t *testing.T) {
 		}
 		if err := e.Store.PutConsult(receipt); err != nil {
 			t.Fatal(err)
+		}
+		if receipt.Handle != "" {
+			if err := e.Store.PutConsultHandle(receipt.ID, receipt.Handle); err != nil {
+				t.Fatal(err)
+			}
 		}
 		if err := putSeed(e.Store, seed{
 			Handle:         "claude-personal",
@@ -382,6 +398,7 @@ func TestCallerRexBlockFallbackEnforcesConsultFence(t *testing.T) {
 				BlockID:        consultBlock,
 				AgentPID:       consultPID,
 				AgentSessionID: "consult-sess-1",
+				Adopting:       adopting,
 			}); err != nil {
 				t.Fatal(err)
 			}
@@ -389,7 +406,7 @@ func TestCallerRexBlockFallbackEnforcesConsultFence(t *testing.T) {
 		return e
 	}
 
-	openReceipt := store.ConsultReceipt{
+	adoptedReceipt := store.ConsultReceipt{
 		ID:        receiptID,
 		Server:    localSrv,
 		SessionID: "session:hub",
@@ -397,12 +414,13 @@ func TestCallerRexBlockFallbackEnforcesConsultFence(t *testing.T) {
 		State:     store.ConsultBound,
 		Window:    "window:consult",
 		Block:     consultBlock,
+		Handle:    "codex-consult",
 		Process:   consultInc,
 		OpenedAt:  time.Now().UTC(),
 	}
 
 	t.Run("fenced consultant spoofing personal REX_BLOCK is refused", func(t *testing.T) {
-		e := setupConsultEnv(t, openReceipt, true)
+		e := setupConsultEnv(t, adoptedReceipt, true, false)
 		loc, err := e.Caller(context.Background(), envOf("REX_BLOCK", personalBlock))
 		if err == nil {
 			t.Fatalf("Caller = %+v, nil; want consult fence refusal", loc)
@@ -414,7 +432,7 @@ func TestCallerRexBlockFallbackEnforcesConsultFence(t *testing.T) {
 	})
 
 	t.Run("fenced consultant spoofing empty REX_BLOCK is refused", func(t *testing.T) {
-		e := setupConsultEnv(t, openReceipt, true)
+		e := setupConsultEnv(t, adoptedReceipt, true, false)
 		loc, err := e.Caller(context.Background(), envOf("REX_BLOCK", plainBlock))
 		if err == nil {
 			t.Fatalf("Caller = %+v, nil; want consult fence refusal", loc)
@@ -424,19 +442,56 @@ func TestCallerRexBlockFallbackEnforcesConsultFence(t *testing.T) {
 		}
 	})
 
-	t.Run("fenced consultant using its own bound block and live agent is allowed", func(t *testing.T) {
-		e := setupConsultEnv(t, openReceipt, true)
+	t.Run("fenced consultant after adoption completes is allowed on its own bound block", func(t *testing.T) {
+		e := setupConsultEnv(t, adoptedReceipt, true, false)
 		loc, err := e.Caller(context.Background(), envOf("REX_BLOCK", consultBlock))
 		if err != nil || loc.Block != consultBlock || loc.Server != localSrv {
 			t.Fatalf("Caller = %+v, %v; want %s on %s", loc, err, consultBlock, localSrv)
 		}
 	})
 
+	t.Run("fenced consultant while adopting before receipt handle is recorded is refused", func(t *testing.T) {
+		unrecordedReceipt := adoptedReceipt
+		unrecordedReceipt.Handle = ""
+		e := setupConsultEnv(t, unrecordedReceipt, true, true)
+		loc, err := e.Caller(context.Background(), envOf("REX_BLOCK", consultBlock))
+		if err == nil {
+			t.Fatalf("Caller = %+v, nil; want consult fence refusal", loc)
+		}
+		if f := Classify(err); f.Code != fault.GuardDenied || f.Details["reason"] != GuardConsult {
+			t.Fatalf("err = %v (code %s, details %v), want guard_denied/%s", err, f.Code, f.Details, GuardConsult)
+		}
+	})
+
+	t.Run("fenced consultant while adopting after receipt handle is recorded is refused", func(t *testing.T) {
+		e := setupConsultEnv(t, adoptedReceipt, true, true)
+		loc, err := e.Caller(context.Background(), envOf("REX_BLOCK", consultBlock))
+		if err == nil {
+			t.Fatalf("Caller = %+v, nil; want consult fence refusal", loc)
+		}
+		if f := Classify(err); f.Code != fault.GuardDenied || f.Details["reason"] != GuardConsult {
+			t.Fatalf("err = %v (code %s, details %v), want guard_denied/%s", err, f.Code, f.Details, GuardConsult)
+		}
+	})
+
+	t.Run("fenced consultant with mismatched receipt handle is refused", func(t *testing.T) {
+		mismatchReceipt := adoptedReceipt
+		mismatchReceipt.Handle = "codex-other"
+		e := setupConsultEnv(t, mismatchReceipt, true, false)
+		loc, err := e.Caller(context.Background(), envOf("REX_BLOCK", consultBlock))
+		if err == nil {
+			t.Fatalf("Caller = %+v, nil; want consult fence refusal", loc)
+		}
+		if f := Classify(err); f.Code != fault.GuardDenied || f.Details["reason"] != GuardConsult {
+			t.Fatalf("err = %v (code %s, details %v), want guard_denied/%s", err, f.Code, f.Details, GuardConsult)
+		}
+	})
+
 	t.Run("fenced consultant with closed receipt is refused even on its former block", func(t *testing.T) {
-		closedReceipt := openReceipt
+		closedReceipt := adoptedReceipt
 		closedReceipt.ClosedAt = time.Now().UTC()
 		closedReceipt.Closed = store.ConsultClosed
-		e := setupConsultEnv(t, closedReceipt, true)
+		e := setupConsultEnv(t, closedReceipt, true, false)
 		loc, err := e.Caller(context.Background(), envOf("REX_BLOCK", consultBlock))
 		if err == nil {
 			t.Fatalf("Caller = %+v, nil; want consult fence refusal", loc)
@@ -447,7 +502,9 @@ func TestCallerRexBlockFallbackEnforcesConsultFence(t *testing.T) {
 	})
 
 	t.Run("fenced consultant before adoption (no live agent in bound block) is refused", func(t *testing.T) {
-		e := setupConsultEnv(t, openReceipt, false)
+		preAdoptReceipt := adoptedReceipt
+		preAdoptReceipt.Handle = ""
+		e := setupConsultEnv(t, preAdoptReceipt, false, false)
 		loc, err := e.Caller(context.Background(), envOf("REX_BLOCK", consultBlock))
 		if err == nil {
 			t.Fatalf("Caller = %+v, nil; want consult fence refusal", loc)
