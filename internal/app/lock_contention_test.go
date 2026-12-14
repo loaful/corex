@@ -858,7 +858,7 @@ func TestConfirmLeaseRefreshedAfterSlowWrite(t *testing.T) {
 		o1 = e.Inject(ctx, InjectRequest{Handle: "claude-01", Root: e.Paths.Root()})
 	}()
 
-	<-writeDone
+	waitSignal(t, ctx, writeDone, "Rex.Write")
 	// Wait until writeDoorbell refreshes the lease and releases LockInject.
 	var rec store.PendingDoorbell
 	deadline := time.Now().Add(2 * time.Second)
@@ -989,8 +989,12 @@ func TestConfirmLeaseRefreshFailureFallsBackToSerialConfirm(t *testing.T) {
 		o1 = e.Inject(ctx, InjectRequest{Handle: "claude-01", Root: e.Paths.Root()})
 	}()
 
-	<-writeDone
-	<-inConfirm1
+	var release1Once sync.Once
+	closeRelease1 := func() { release1Once.Do(func() { close(release1) }) }
+	t.Cleanup(closeRelease1)
+
+	waitSignal(t, ctx, writeDone, "Rex.Write")
+	waitSignal(t, ctx, inConfirm1, "confirmLocked status poll")
 
 	// Confirm the on-disk pending record still holds the expired pre-write lease.
 	rec, ok, err := e.Store.PendingRecord("block:a")
@@ -1037,7 +1041,7 @@ func TestConfirmLeaseRefreshFailureFallsBackToSerialConfirm(t *testing.T) {
 	term.boxText = emptyFixture
 	term.oscState = "working"
 	term.mu.Unlock()
-	close(release1)
+	closeRelease1()
 
 	wg1.Wait()
 	if o1.Progress != core.Accepted {
@@ -1145,8 +1149,8 @@ func TestExpiredConfirmHandoffPreservesSuccessorRecord(t *testing.T) {
 			o1 = e.Inject(ctx, InjectRequest{Handle: "claude-01", Root: e.Paths.Root()})
 		}()
 
-		<-write1Done
-		<-inConfirm1
+		waitSignal(t, ctx, write1Done, "Injector 1 Rex.Write")
+		waitSignal(t, ctx, inConfirm1, "Injector 1 confirm status poll")
 		rec1, ok, err := e.Store.PendingRecord("block:a")
 		if err != nil || !ok || rec1.Token == "" {
 			t.Fatalf("expected Injector 1 leased PendingRecord, got %+v ok=%v err=%v", rec1, ok, err)
@@ -1160,7 +1164,7 @@ func TestExpiredConfirmHandoffPreservesSuccessorRecord(t *testing.T) {
 			o2 = e.Inject(ctx, InjectRequest{Handle: "claude-01", Root: e.Paths.Root()})
 		}()
 
-		<-write2Done
+		waitSignal(t, ctx, write2Done, "Injector 2 Rex.Write")
 		var rec2 store.PendingDoorbell
 		deadline := time.Now().Add(2 * time.Second)
 		for time.Now().Before(deadline) {
@@ -1261,8 +1265,8 @@ func TestExpiredConfirmHandoffPreservesSuccessorRecord(t *testing.T) {
 			o1 = e.Inject(ctx, InjectRequest{Handle: "claude-01", Root: e.Paths.Root()})
 		}()
 
-		<-write1Done
-		<-inConfirm1
+		waitSignal(t, ctx, write1Done, "Injector 1 Rex.Write")
+		waitSignal(t, ctx, inConfirm1, "Injector 1 confirm status poll")
 
 		// Expire Injector 1's lease and run Injector 2, which fails Rex.Write and
 		// leaves a demoted (Token == "") pending record on disk.
@@ -1352,6 +1356,15 @@ func TestExpiredConfirmHandoffPreservesSuccessorRecord(t *testing.T) {
 			t.Fatalf("confirm sent %d ctrl+u keystrokes when pending record was already cleared, want 0", sendKeys)
 		}
 	})
+}
+
+func waitSignal(t *testing.T, ctx context.Context, ch <-chan struct{}, desc string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for %s: %v", desc, ctx.Err())
+	}
 }
 
 func cleanEpicEnv(t *testing.T, term Terminal) Env {
