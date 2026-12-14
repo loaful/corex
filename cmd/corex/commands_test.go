@@ -154,6 +154,141 @@ func TestHubNotifyUsage(t *testing.T) {
 	check(t, cases)
 }
 
+// hub notify is GuardHuman: unattended runs, harness sessions, live Epic
+// worker ancestors, and fenced consult processes are refused (exit 6,
+// guard_denied) with and without --dry-run before touching Rex or amq,
+// while an outside producer still exits 0.
+func TestHubNotifyGuard(t *testing.T) {
+	pkgDir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := isolate(t)
+	marker := filepath.Join(t.TempDir(), "touched")
+	stub := filepath.Join(t.TempDir(), "stub")
+	if err := os.WriteFile(stub, []byte("#!/bin/sh\ntouch "+marker+"\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("COREX_REX", stub)
+	t.Setenv("COREX_AMQ", stub)
+
+	runNotify := func(dry bool) (int, envelope) {
+		t.Helper()
+		args := []string{"hub", "notify", "--ref", "inbox:1", "--event-id", "e-guard", "--summary", "hint"}
+		if dry {
+			args = append(args, "--dry-run")
+		}
+		return machine(t, args...)
+	}
+	wantDenied := func(label, wantReason string) {
+		t.Helper()
+		for _, dry := range []bool{false, true} {
+			code, env := runNotify(dry)
+			var reason any
+			if env.Error != nil {
+				reason = env.Error.Details["reason"]
+			}
+			if code != 6 || env.code() != "guard_denied" || reason != wantReason {
+				t.Errorf("%s (dry=%v): exit %d %q reason=%v, want 6 guard_denied %s", label, dry, code, env.code(), reason, wantReason)
+			}
+		}
+		if _, err := os.Stat(marker); err == nil {
+			t.Errorf("%s: refused hub notify called Rex or amq", label)
+		}
+	}
+
+	// Outside producer (clean environment, no agent/harness ancestor, no fence) exits 0.
+	if app.HumanGate(os.Getenv) == nil {
+		for _, dry := range []bool{false, true} {
+			code, env := runNotify(dry)
+			if code != 0 {
+				t.Fatalf("outside producer (dry=%v): exit %d %+v", dry, code, env.Error)
+			}
+			var res map[string]any
+			if err := json.Unmarshal(env.Data, &res); err != nil {
+				t.Fatalf("outside producer (dry=%v): decode %v", dry, err)
+			}
+			if res["status"] != "no_live_personal" {
+				t.Fatalf("outside producer (dry=%v): status %v, want no_live_personal", dry, res["status"])
+			}
+		}
+	}
+
+	// Unattended marker.
+	t.Setenv("ME_UNATTENDED", "1")
+	wantDenied("ME_UNATTENDED=1", app.GuardUnattended)
+	t.Setenv("ME_UNATTENDED", "")
+
+	// Harness session variable.
+	t.Setenv("CODEX_THREAD_ID", "thread-1")
+	wantDenied("CODEX_THREAD_ID", app.GuardHumanOnly)
+	t.Setenv("CODEX_THREAD_ID", "")
+
+	// Live Epic worker ancestor.
+	state := os.Getenv("COREX_HOME")
+	s := store.Store{P: store.Paths{Home: state}}
+	if err := putAgent(s, testAgent{
+		Handle: "codex-02", Kind: core.Codex, Role: "implementer",
+		Server: "unix:///t.sock", BlockID: "block:epic-worker",
+		SessionID: "session:epic", WindowID: "window:1", AgentPID: os.Getppid(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	wantDenied("live Epic worker ancestor", app.GuardHumanOnly)
+
+	// Fenced consult process via the real bootstrap (with and without --dry-run,
+	// under inherited env and env -i).
+	scratch, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	fence := filepath.Join(scratch, "fence")
+	bin := filepath.Join(scratch, "corex-fenced")
+	build := exec.Command("go", "build", "-ldflags", "-X github.com/loaful/corex/internal/app.FenceRoot="+fence, "-o", bin, ".")
+	build.Dir = pkgDir
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build fenced binary: %v\n%s", err, out)
+	}
+	consultState := filepath.Join(scratch, "consult-state")
+	cs := store.Store{P: store.Paths{Home: consultState}}
+	if err := cs.PutConsult(store.ConsultReceipt{
+		ID: "rcpt-notify", State: store.ConsultBound, Server: "unix:///x",
+		SessionID: "session:s", Window: "window:w", Block: "block:b",
+		Harness: "claude", OpenedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	probe := filepath.Join(home, "notify-probe.sh")
+	results := filepath.Join(home, "notify-results")
+	script := "#!/bin/sh\n" +
+		"run() { label=$1; shift; out=$(\"$@\" 2>&1); echo \"$label exit=$? $out\" >>'" + results + "'; }\n" +
+		"run inherited '" + bin + "' hub notify --ref inbox:1 --event-id e-1 --json\n" +
+		"run inherited-dry '" + bin + "' hub notify --ref inbox:1 --event-id e-1 --dry-run --json\n" +
+		"run env-i env -i '" + bin + "' hub notify --ref inbox:1 --event-id e-1 --json\n" +
+		"run env-i-dry env -i '" + bin + "' hub notify --ref inbox:1 --event-id e-1 --dry-run --json\n"
+	if err := os.WriteFile(probe, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(bin, "__internal", "consult-exec", "rcpt-notify", "--", "/bin/sh", probe)
+	cmd.Env = append(os.Environ(), "COREX_HOME="+consultState)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("consult-exec bootstrap: %v\n%s", err, out)
+	}
+	b, err := os.ReadFile(results)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	if len(lines) != 4 {
+		t.Fatalf("unexpected consult probe results:\n%s", b)
+	}
+	for _, l := range lines {
+		if !strings.Contains(l, "exit=6") || !strings.Contains(l, `"code":"guard_denied"`) || !strings.Contains(l, `"reason":"consult_process"`) {
+			t.Errorf("fenced consult hub notify not refused: %s", l)
+		}
+	}
+}
+
 // agent title takes its task as words: a flag-shaped first word is help or
 // a mistake, never a task; `--` lets a task start with a dash.
 func TestTitleTreatsFlagsAsUsage(t *testing.T) {
