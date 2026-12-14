@@ -30,6 +30,17 @@ func (e Env) blocked(ctx context.Context, orch agent, s Session, rec agent) erro
 	if err != nil {
 		return err
 	}
+	return e.blockedFromSnapshot(ctx, orch, s, rec, snap)
+}
+
+func (e Env) blockedWithObservation(ctx context.Context, orch agent, s Session, rec agent, obs watchdogObservation) error {
+	if obs.FullErr != nil {
+		return obs.FullErr
+	}
+	return e.blockedFromSnapshot(ctx, orch, s, rec, obs.Full)
+}
+
+func (e Env) blockedFromSnapshot(ctx context.Context, orch agent, s Session, rec agent, snap activitySnapshot) error {
 	what, permission := "", false
 	if awaiting, ok := snap.Activity.(core.AwaitingUser); ok && !awaiting.SelfDenying {
 		what, permission = awaiting.What, awaiting.Blocker == detect.BlockerPermission

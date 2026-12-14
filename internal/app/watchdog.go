@@ -8,11 +8,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"time"
 
 	"github.com/loaful/corex/internal/amq"
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/detect"
+	"github.com/loaful/corex/internal/transcript"
 )
 
 // The lead's watchdog runs inside the session watcher's tick (watcher.go). For every
@@ -37,15 +39,60 @@ const actBudget = 20 * time.Second
 // settleFor bounds waiting for the agent to redraw after a resize.
 const settleFor = 3 * time.Second
 
-// watchdog runs one look over every live agent in s. Errors are reported and
-// swallowed: a failing watchdog must not stop the session watcher.
+// watchdog runs one look over every live agent in s. Read-only probes
+// (ProgramStatus, CaptureVT, and transcript reads) fan out across live
+// supervised agents with bounded concurrency; all state mutations, locks,
+// mail sends, logs, and desktop alerts run sequentially in deterministic
+// record order. Errors are reported and swallowed: a failing watchdog must
+// not stop the session watcher.
 func (e Env) watchdog(ctx context.Context, orch agent, s Session) {
 	recs, err := e.agents()
 	if err != nil {
 		e.wdLog(orch, agent{}, "records", "", err.Error())
 		return
 	}
-	for _, r := range recs {
+	type watchdogProbe struct {
+		obs     watchdogObservation
+		tail    core.Tail
+		tailOK  bool
+		tailErr error
+	}
+	probes := make([]watchdogProbe, len(recs))
+	now := time.Now()
+	if e.Now != nil {
+		now = e.Now()
+	}
+	dirs := e.harnessDirs()
+	sem := make(chan struct{}, probeConcurrency)
+	var wg sync.WaitGroup
+	for i, r := range recs {
+		if !r.Live() || !s.holds(r) || !core.RoleCaps(r.Role).Supervised {
+			continue
+		}
+		turn := e.readTurn(r)
+		wg.Add(1)
+		go func(i int, r agent, turn *core.TurnLedger) {
+			defer wg.Done()
+			var p watchdogProbe
+			var inner sync.WaitGroup
+			inner.Add(2)
+			go func() {
+				defer inner.Done()
+				p.obs = e.observeWatchdog(ctx, r, sem, turn, now)
+			}()
+			go func() {
+				defer inner.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				p.tail, p.tailOK, p.tailErr = transcript.Read(ctx, dirs, r.Kind, r.Session(), core.TailRows)
+			}()
+			inner.Wait()
+			probes[i] = p
+		}(i, r, turn)
+	}
+	wg.Wait()
+
+	for i, r := range recs {
 		if !r.Live() || !s.holds(r) {
 			continue
 		}
@@ -65,10 +112,11 @@ func (e Env) watchdog(ctx context.Context, orch agent, s Session) {
 				e.wdLog(orch, r, "error", "", err.Error())
 			}
 		}
-		if err := e.health(ctx, orch, s, r); err != nil {
+		p := probes[i]
+		if err := e.healthWithObservation(ctx, orch, s, r, p.tail, p.tailOK, p.tailErr, p.obs); err != nil {
 			e.wdLog(orch, r, "error", "", err.Error())
 		}
-		if err := e.blocked(ctx, orch, s, r); err != nil {
+		if err := e.blockedWithObservation(ctx, orch, s, r, p.obs); err != nil {
 			e.wdLog(orch, r, "error", "", err.Error())
 		}
 	}

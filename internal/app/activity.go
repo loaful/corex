@@ -4,11 +4,16 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/detect"
 )
+
+// probeConcurrency bounds concurrent read-only subprocess spawns in watcher
+// passes so large sessions do not overwhelm OS process limits or the Rex server.
+const probeConcurrency = 8
 
 // ScreenPolicy controls whether assessActivity captures the terminal screen.
 type ScreenPolicy int
@@ -142,6 +147,136 @@ func (e Env) assessActivity(ctx context.Context, req activityRequest) (activityS
 		Verdict:  verdict,
 		VT:       in.VT,
 	}, nil
+}
+
+// watchdogObservation holds the shared read-only probe results for one live
+// supervised agent so health and blocked derive their verdicts from a single
+// ProgramStatus (or jobStatus) and CaptureVT pair.
+type watchdogObservation struct {
+	NoScreen    activitySnapshot
+	NoScreenErr error
+	Full        activitySnapshot
+	FullErr     error
+	VT          string
+	VTOk        bool
+}
+
+// observeWatchdog fetches status (jobStatus or ProgramStatus) and CaptureVT
+// once in parallel for rec (respecting sem when non-nil) and derives both the
+// NoScreen snapshot for health and the FullScreen snapshot plus VT buffer for
+// blocked and stalled/hung health reports.
+func (e Env) observeWatchdog(ctx context.Context, rec agent, sem chan struct{}, turn *core.TurnLedger, now time.Time) watchdogObservation {
+	term := e.Rex
+	block := rec.BlockID
+	kind := rec.Kind
+
+	var (
+		sig    core.ExternalSignal
+		sigErr error
+		vt     string
+		vtErr  error
+	)
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		if sem != nil {
+			sem <- struct{}{}
+			defer func() { <-sem }()
+		}
+		isJob := false
+		if rec.Server == "" || localServer(rec.Server) {
+			var err error
+			sig, isJob, err = e.jobStatus(rec)
+			if err != nil {
+				sigErr = jobStateError{err: err}
+				return
+			}
+		}
+		if !isJob {
+			st, ok, err := term.ProgramStatus(ctx, block)
+			if err != nil {
+				sigErr = err
+				return
+			}
+			if ok {
+				sig = core.ExternalSignal{
+					Source:       core.SignalRexStatus,
+					State:        core.AgentState(st.State),
+					Kind:         st.Kind,
+					App:          st.App,
+					EffectiveApp: st.EffectiveApp,
+					Msg:          st.Msg,
+					UpdatedAt:    st.UpdatedAt,
+				}
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		if sem != nil {
+			sem <- struct{}{}
+			defer func() { <-sem }()
+		}
+		vt, vtErr = term.CaptureVT(ctx, block)
+	}()
+	wg.Wait()
+
+	var obs watchdogObservation
+	if vtErr == nil {
+		obs.VT, obs.VTOk = vt, true
+	}
+	if sigErr != nil {
+		obs.NoScreenErr = sigErr
+		obs.FullErr = sigErr
+		return obs
+	}
+
+	st := detect.Status{State: string(sig.State), Kind: sig.Kind, Msg: sig.Msg, App: sig.App, EffectiveApp: sig.EffectiveApp}
+	if kind == "" {
+		kind = core.Kind(detect.Identify(st))
+	}
+	tuning := detect.TuningFor(string(kind))
+
+	vNo, err := detect.Evaluate(string(kind), detect.Input{Status: st})
+	if err != nil {
+		obs.NoScreenErr = err
+	} else {
+		obs.NoScreen = activitySnapshot{
+			Activity: core.AssessActivity(tuning, core.ActivityEvidence{
+				External: sig,
+				Turn:     turn,
+				Verdict:  vNo,
+				Now:      now,
+			}),
+			External: sig,
+			Turn:     turn,
+			Verdict:  vNo,
+		}
+	}
+
+	if vtErr != nil {
+		obs.FullErr = vtErr
+	} else {
+		vFull, err := detect.Evaluate(string(kind), detect.Input{Status: st, Captured: true, VT: vt})
+		if err != nil {
+			obs.FullErr = err
+		} else {
+			obs.Full = activitySnapshot{
+				Activity: core.AssessActivity(tuning, core.ActivityEvidence{
+					External: sig,
+					Turn:     turn,
+					Verdict:  vFull,
+					Now:      now,
+				}),
+				External: sig,
+				Turn:     turn,
+				Verdict:  vFull,
+				VT:       vt,
+			}
+		}
+	}
+	return obs
 }
 
 // readTurn reads rec's hook turn ledger without locking and discards any

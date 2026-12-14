@@ -46,6 +46,34 @@ func (e Env) health(ctx context.Context, orch agent, s Session, rec agent) error
 	return err
 }
 
+func (e Env) healthWithObservation(ctx context.Context, orch agent, s Session, rec agent, tail core.Tail, ok bool, tailErr error, obs watchdogObservation) error {
+	if tailErr != nil || !ok {
+		return tailErr
+	}
+	working := false
+	if obs.NoScreenErr == nil {
+		switch a := obs.NoScreen.Activity.(type) {
+		case core.InTurn:
+			working = true
+		case core.Unknown:
+			working = a.Why == "stale_quiet"
+		}
+	}
+	h := core.Assess(tail, working, e.Now())
+	if h.Hung == nil && !h.Stalled {
+		return nil
+	}
+	var screen []string
+	if obs.VTOk {
+		screen = lastLines(obs.VT, core.ReportLines)
+	}
+	desktop, err := e.tellFindings(ctx, orch, s, rec, tail, h, screen)
+	for _, text := range desktop {
+		e.desktop("corex", text)
+	}
+	return err
+}
+
 // tellFindings tells each finding of h not yet told about rec's agent run,
 // and records it only once it is sent, so a failed send is tried again on
 // the next poll. Rex is read before and the desktop told after, never under

@@ -23,6 +23,8 @@ type Session struct {
 	// when Rex could not describe the session, so label says nothing.
 	label     string
 	described bool
+	// loaded is true when Session was populated by loadSession for server.
+	loaded bool
 }
 
 // FindSession resolves the session block is in now. Discovery has no global
@@ -57,8 +59,24 @@ func (e Env) SessionByID(ctx context.Context, id string) (Session, error) {
 // ID is the session's Rex id.
 func (s Session) ID() string { return s.id }
 
-// loadSession reads the layout of session id on server.
+// loadSession reads the layout of session id on server. ListBlocks and
+// InspectSession run concurrently; if ListBlocks fails, loadSession returns
+// immediately to preserve rex.ErrNotFound handling, while InspectSession
+// errors are ignored as display-only metadata.
 func (e Env) loadSession(ctx context.Context, server, id string) (Session, error) {
+	inspectCtx, cancelInspect := context.WithCancel(ctx)
+	defer cancelInspect()
+
+	type inspectResult struct {
+		sess rex.Session
+		err  error
+	}
+	inspectCh := make(chan inspectResult, 1)
+	go func() {
+		rs, err := e.Rex.InspectSession(inspectCtx, id)
+		inspectCh <- inspectResult{sess: rs, err: err}
+	}()
+
 	blocks, err := e.Rex.ListBlocks(ctx, id)
 	if err != nil {
 		return Session{}, err
@@ -71,12 +89,12 @@ func (e Env) loadSession(ctx context.Context, server, id string) (Session, error
 	}
 	// Tab labels are for display; a session Rex cannot describe still has
 	// its layout, and its tabs show by id.
-	s := Session{server: server, id: id, windowOf: windowOf, tabs: tabs}
-	if rs, err := e.Rex.InspectSession(ctx, id); err == nil {
-		for _, w := range rs.Windows {
+	s := Session{server: server, id: id, windowOf: windowOf, tabs: tabs, loaded: true}
+	if res := <-inspectCh; res.err == nil {
+		for _, w := range res.sess.Windows {
 			tabs[w.ID] = w.Label
 		}
-		s.label, s.described = rs.Label, true
+		s.label, s.described = res.sess.Label, true
 	}
 	return s, nil
 }
@@ -126,13 +144,17 @@ func (s Session) tab(w string) string {
 // brings the records of s's agents up to date with its layout, and then
 // each follower tab of s to the agent left in it.
 func (e Env) CollectSession(ctx context.Context, s Session) error {
-	err := errors.Join(e.followMoves(ctx, s), e.collect(ctx, s.reconciles))
+	ferr := e.followMoves(ctx, s)
+	parked, cerr := e.collectReporting(ctx, s.reconciles)
+	err := errors.Join(ferr, cerr)
 	on, oerr := e.envOn(s.server)
 	if oerr != nil {
 		return errors.Join(err, oerr)
 	}
-	if fresh, lerr := on.loadSession(ctx, s.server, s.id); lerr == nil {
-		s = fresh
+	if parked || !s.loaded {
+		if fresh, lerr := on.loadSession(ctx, s.server, s.id); lerr == nil {
+			s = fresh
+		}
 	}
 	return errors.Join(err, on.followTabs(ctx, s))
 }

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -219,6 +220,7 @@ func (e Env) superviseWatched(ctx context.Context, key core.SessionKey, keepers 
 		fmt.Fprintf(Diagnostics, "supervise the wakers of %s: %v\n", key.SessionID, err)
 		return
 	}
+	var targets []agent
 	for _, r := range recs {
 		if !r.Live() || r.Server != key.Server || r.SessionID != key.SessionID {
 			continue
@@ -226,8 +228,27 @@ func (e Env) superviseWatched(ctx context.Context, key core.SessionKey, keepers 
 		if r.Adopted() && !slices.ContainsFunc(keepers, func(k agent) bool { return k.Handle == r.Handle }) {
 			continue
 		}
-		if err := e.ensureWaker(ctx, r); err != nil {
-			fmt.Fprintf(Diagnostics, "supervise the waker of %s: %v\n", r.Handle, err)
+		targets = append(targets, r)
+	}
+	if len(targets) == 0 {
+		return
+	}
+	errs := make([]error, len(targets))
+	sem := make(chan struct{}, probeConcurrency)
+	var wg sync.WaitGroup
+	for i, r := range targets {
+		wg.Add(1)
+		go func(i int, r agent) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			errs[i] = e.ensureWaker(ctx, r)
+		}(i, r)
+	}
+	wg.Wait()
+	for i, r := range targets {
+		if errs[i] != nil {
+			fmt.Fprintf(Diagnostics, "supervise the waker of %s: %v\n", r.Handle, errs[i])
 		}
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/loaful/corex/internal/amq"
@@ -159,12 +160,17 @@ func (e Env) Depart(ctx context.Context, loc Location, in HookInput) error {
 // conversation in the same process) is left alone: whatever rec's reader
 // observed was about another one.
 func (e Env) park(ctx context.Context, rec agent, reason string) error {
+	_, err := e.parkReporting(ctx, rec, reason)
+	return err
+}
+
+func (e Env) parkReporting(ctx context.Context, rec agent, reason string) (bool, error) {
 	left, released, err := e.departHeld(ctx, rec, reason)
 	if err != nil || !released {
-		return err
+		return false, err
 	}
 	e.settleDeparture(ctx, left)
-	return nil
+	return true, nil
 }
 
 // departHeld, under rec's handle lock so no waker comes back in between,
@@ -383,20 +389,76 @@ func (e Env) dropExpiredReservations() error {
 // collect reconciles the records covers selects. A failed record does not
 // stop the rest.
 func (e Env) collect(ctx context.Context, covers func(agent) bool) error {
+	_, err := e.collectReporting(ctx, covers)
+	return err
+}
+
+// collectReporting splits reconciliation into a bounded-parallel read-only
+// phase (observeBinding across live agents) and a sequential mutation phase
+// (park, finishDeparture, forgetIfOver) on the main goroutine in original
+// record order. parked reports whether at least one live agent was parked.
+func (e Env) collectReporting(ctx context.Context, covers func(agent) bool) (parked bool, err error) {
 	recs, err := e.agents()
 	if err != nil {
-		return err
+		return false, err
 	}
-	var errs []error
+	var covered []agent
 	for _, rec := range recs {
-		if !covers(rec) {
+		if covers(rec) {
+			covered = append(covered, rec)
+		}
+	}
+	type bindingProbe struct {
+		observed bool
+		binding  core.Binding
+	}
+	probes := make([]bindingProbe, len(covered))
+	sem := make(chan struct{}, probeConcurrency)
+	var wg sync.WaitGroup
+	for i, rec := range covered {
+		if !rec.Live() {
 			continue
 		}
-		if err := e.collectOne(ctx, rec); err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", rec.Handle, err))
+		wg.Add(1)
+		go func(i int, rec agent) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			on, err := e.envOn(rec.Server)
+			if err != nil {
+				return
+			}
+			b, err := on.observeBinding(ctx, rec)
+			if err != nil {
+				return
+			}
+			probes[i] = bindingProbe{observed: true, binding: b}
+		}(i, rec)
+	}
+	wg.Wait()
+
+	var errs []error
+	for i, rec := range covered {
+		if rec.Live() {
+			p := probes[i]
+			if p.observed {
+				if o, bound := core.CheckBinding(p.binding); !bound && o.Progress == core.Failed {
+					didPark, perr := e.parkReporting(ctx, rec, o.Code)
+					if didPark {
+						parked = true
+					}
+					if perr != nil {
+						errs = append(errs, fmt.Errorf("%s: %w", rec.Handle, perr))
+					}
+				}
+			}
+			continue
+		}
+		if cerr := e.collectDeparted(ctx, rec); cerr != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", rec.Handle, cerr))
 		}
 	}
-	return errors.Join(errs...)
+	return parked, errors.Join(errs...)
 }
 
 // collectOne parks the live rec if Rex shows it gone. A departed rec is
@@ -410,6 +472,10 @@ func (e Env) collectOne(ctx context.Context, rec agent) error {
 		_, err := e.parkIfGone(ctx, rec)
 		return err
 	}
+	return e.collectDeparted(ctx, rec)
+}
+
+func (e Env) collectDeparted(ctx context.Context, rec agent) error {
 	if p := rec.departure(); p != nil && p.Unfinished {
 		fctx, cancel := context.WithTimeout(ctx, finishDepartureFor)
 		defer cancel()
