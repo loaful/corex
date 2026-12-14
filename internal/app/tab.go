@@ -88,16 +88,22 @@ func (e Env) followTabsChecked(ctx context.Context, s Session, refreshOnChange b
 				errs = append(errs, fmt.Errorf("tab %s: %w", w, lerr))
 				return errors.Join(errs...)
 			}
+			freshRecs, rerr := e.agents()
+			if rerr != nil {
+				errs = append(errs, fmt.Errorf("tab %s: %w", w, rerr))
+				return errors.Join(errs...)
+			}
 			s = fresh
+			recs = freshRecs
 			refreshed = true
-			if freshRecs, rerr := e.agents(); rerr == nil {
-				recs = freshRecs
+			freshTab, _, terr := e.Store.Tab(w)
+			if terr != nil {
+				errs = append(errs, fmt.Errorf("tab %s: %w", w, terr))
+				continue
 			}
-			if freshTab, _, terr := e.Store.Tab(w); terr == nil {
-				t = freshTab
-			}
+			t = freshTab
 			next, rename, ok = planTabFollow(s, w, recs, t)
-			if !ok {
+			if !ok || (rename == "" && next == t.State()) {
 				continue
 			}
 		}

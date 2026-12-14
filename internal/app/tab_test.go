@@ -407,3 +407,112 @@ func TestFollowerTabPreservesManualRenameBetweenLoadAndCollect(t *testing.T) {
 		}
 	})
 }
+
+type listBlocksHookTerm struct {
+	Terminal
+	onListBlocks func()
+}
+
+func (t listBlocksHookTerm) ListBlocks(ctx context.Context, session string) ([]rex.Block, error) {
+	if t.onListBlocks != nil {
+		t.onListBlocks()
+	}
+	return t.Terminal.ListBlocks(ctx, session)
+}
+
+func TestFollowerTabRefreshReadErrorsSkipWrites(t *testing.T) {
+	t.Run("agents read error", func(t *testing.T) {
+		e, term := tabWorld(t, placeholder, "block:a")
+		ctx := context.Background()
+		a, _ := startPi(t, e, "block:a", "s1")
+		s, err := e.FindSession(ctx, "block:a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.recordTask(ctx, Location{Block: "block:a"}, "new task"); err != nil {
+			t.Fatal(err)
+		}
+		term.mu.Lock()
+		renamesBefore := len(term.renamedTabs)
+		term.mu.Unlock()
+
+		var triggered bool
+		wrapped := listBlocksHookTerm{
+			Terminal: term,
+			onListBlocks: func() {
+				if triggered {
+					return
+				}
+				triggered = true
+				_ = os.WriteFile(filepath.Join(e.Paths.Home, "leases", "corrupt.json"), []byte("{bad"), 0o600)
+			},
+		}
+		e.Rex = wrapped
+		e.RexOn = func(string) Terminal { return wrapped }
+
+		if err := e.CollectSession(ctx, s); err == nil {
+			t.Fatal("CollectSession returned nil error when secondary agents() read failed, want error")
+		}
+		if got := tabOf(term, "window:1"); got != string(a) {
+			t.Fatalf("tab label changed to %q on agents refresh error, want %q", got, a)
+		}
+		if len(term.renamedTabs) != renamesBefore {
+			t.Fatalf("unexpected RenameWindow calls: %v", term.renamedTabs[renamesBefore:])
+		}
+		if l := ledgerOf(t, e, "window:1"); l.Mode != core.WindowAuto || l.LastLabel != string(a) {
+			t.Fatalf("ledger changed to %+v on agents refresh error, want auto/%s", l, a)
+		}
+	})
+
+	t.Run("tab ledger read error", func(t *testing.T) {
+		e, term := tabWorld(t, placeholder, "block:a")
+		ctx := context.Background()
+		a, _ := startPi(t, e, "block:a", "s1")
+		s, err := e.FindSession(ctx, "block:a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.recordTask(ctx, Location{Block: "block:a"}, "new task"); err != nil {
+			t.Fatal(err)
+		}
+		entries, err := os.ReadDir(filepath.Join(e.Paths.Home, "tabs"))
+		if err != nil || len(entries) != 1 {
+			t.Fatalf("expected 1 tab ledger file, got %d (err=%v)", len(entries), err)
+		}
+		tabFile := filepath.Join(e.Paths.Home, "tabs", entries[0].Name())
+		term.mu.Lock()
+		renamesBefore := len(term.renamedTabs)
+		term.mu.Unlock()
+
+		var triggered bool
+		wrapped := listBlocksHookTerm{
+			Terminal: term,
+			onListBlocks: func() {
+				if triggered {
+					return
+				}
+				triggered = true
+				_ = os.WriteFile(tabFile, []byte("{bad"), 0o600)
+			},
+		}
+		e.Rex = wrapped
+		e.RexOn = func(string) Terminal { return wrapped }
+
+		if err := e.CollectSession(ctx, s); err == nil {
+			t.Fatal("CollectSession returned nil error when secondary Store.Tab() read failed, want error")
+		}
+		if got := tabOf(term, "window:1"); got != string(a) {
+			t.Fatalf("tab label changed to %q on tab ledger refresh error, want %q", got, a)
+		}
+		if len(term.renamedTabs) != renamesBefore {
+			t.Fatalf("unexpected RenameWindow calls: %v", term.renamedTabs[renamesBefore:])
+		}
+		raw, err := os.ReadFile(tabFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(raw) != "{bad" {
+			t.Fatalf("tab ledger file was overwritten on refresh error: got %q", string(raw))
+		}
+	})
+}
