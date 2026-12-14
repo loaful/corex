@@ -1948,6 +1948,7 @@ Overridable with `COREX_HOME` (tests use a temporary directory).
 │       ├── links/<personal>__<epic>.json   the same keyed by a Personal session (a link with no Hub)
 │       ├── provenance/<msg_id>.json        sender and recipients (session, generation) at sending, op, system
 │       ├── provenance/pending/<token>.json the same before amq returned the id
+│       ├── provenance/pending/<token>.id   the single message id bound to that pending token (removed on commit)
 │       ├── quarantine/<handle>/<msg_id>.md (+ .json reason)  mail the gateway took out of an inbox
 │       ├── notifications/<sha256(event id)>.json  the doorbell hub notify sent for an event (dedup)
 │       ├── notifications.lock      held while hub notify looks up and sends one event
@@ -2088,10 +2089,20 @@ adapter `amq` subprocesses strip inherited `AM_ROOT`, `AM_ME`, `AM_SESSION`,
 `ParseWakeCheck` treats both `image.status == "outdated"` and `"different"` as
 outdated so wakers hot-replace across `amq` upgrades. What an agent sent from a
 placement it has left is fenced from it too. Each send records its provenance
-under a token in the message's context before amq delivers it, so an arrival
-checked before amq returns the id is judged by it; when amq fails without an
-id and no outbox copy carries the token, delivery cannot be ruled out and the
-pending record stays. Mail sent with `amq` directly has no provenance and is
+under a token in the message's context before amq delivers it, and binds that
+pending record to at most one concrete message id (`provenance/pending/<token>.id`):
+`Env.post` binds the authoritative `sent.ID` as soon as amq returns it (before
+committing `provenance/<msg_id>.json` and removing `pending/<token>.json` then
+`pending/<token>.id`), and an arrival checked earlier anchors unbound pending
+tokens from the sender's earliest matching `outbox/sent` copy (holding eligible
+candidates unread with `Deferred/pending_settling` during the brief pre-outbox
+window while a live sender has not yet written `outbox/sent`, rather than
+auto-claiming an arbitrary id). A forged copy carrying a copied in-flight token
+and a distinct message id fails pending lookup and is judged unverified even
+during the pending window or after a `CommitProvenance` failure; when amq fails
+without an id and no outbox copy carries the token, delivery cannot be ruled out
+and the pending record stays (binding write-once to the first matching message
+once the sender is no longer in flight). Mail sent with `amq` directly has no provenance and is
 judged by its sender's record now, as unverified (`Operation.Unverified`): it
 never reaches a Personal agent (`unverified_sender`), whichever
 handle its header names, so `amq send --me <personal> --to <personal>` is not
