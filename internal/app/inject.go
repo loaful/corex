@@ -182,14 +182,24 @@ func (e Env) inject(ctx context.Context, r InjectRequest, rec agent) core.Outcom
 		held = intersectUnread(held, live)
 		unread = intersectUnread(unread, live)
 	}
-	if len(wakeEligible(held)) > 0 {
-		// A waking reminder candidate is held unread/unexposed while its
-		// live parent Env.post settles exact notice_id provenance: defer
-		// before ringing or accepting even in a mixed cohort with other
-		// admitted waking mail, so amq wake --retry-until injected retains
-		// the cohort and retries instead of marking the cohort injected and
-		// stranding the reminder once ordinary mail is drained.
-		return core.Outcome{Progress: core.Deferred, Code: "reminder_settling", Note: "waiting for parent send to settle reminder provenance"}
+	if heldWake := wakeEligible(held); len(heldWake) > 0 {
+		// A waking reminder or unbound in-flight send candidate is held
+		// unread/unexposed while its live parent Env.post settles exact ID
+		// provenance: defer before ringing or accepting even in a mixed cohort
+		// with other admitted waking mail, so amq wake --retry-until injected
+		// retains the cohort and retries instead of stranding the message.
+		code, note := "reminder_settling", "waiting for parent send to settle reminder provenance"
+		hasReminder := false
+		for _, m := range heldWake {
+			if m.holdReason == "" || m.holdReason == "reminder_settling" {
+				hasReminder = true
+				break
+			}
+		}
+		if !hasReminder {
+			code, note = "pending_settling", "waiting for sender outbox to settle pending provenance"
+		}
+		return core.Outcome{Progress: core.Deferred, Code: code, Note: note}
 	}
 	wake := wakeEligible(unread)
 	if len(wake) == 0 {

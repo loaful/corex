@@ -274,7 +274,7 @@ func (s traceScope) maySeeParty(box string, h amq.Header) bool {
 	}
 	var ac adapterContext
 	h.ContextOf(store.ProvenanceContextKey, &ac)
-	if p, ok, err := s.m.e.Store.ProvenanceOf(h.ID, ac.Token, core.Handle(h.From), h.To); err == nil && ok {
+	if p, ok, _, err := s.m.e.lookupProvenance(h.ID, ac.Token, core.Handle(h.From), h.To); err == nil && ok {
 		for _, to := range p.To {
 			if string(to.Handle) == box {
 				return true

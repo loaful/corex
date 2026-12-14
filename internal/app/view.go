@@ -451,10 +451,14 @@ func controlPlane(p store.Provenance) bool {
 }
 
 // provenanceOf is h's provenance as the adapter recorded it at sending.
-func (e Env) provenanceOf(h amq.Header) (store.Provenance, bool, error) {
+func (e Env) provenanceOf(fileID string, h amq.Header) (store.Provenance, bool, error) {
+	if h.ID == "" || h.ID != fileID {
+		return store.Provenance{}, false, nil
+	}
 	var ac adapterContext
 	h.ContextOf(store.ProvenanceContextKey, &ac)
-	return e.Store.ProvenanceOf(h.ID, ac.Token, core.Handle(h.From), h.To)
+	p, ok, _, err := e.lookupProvenance(fileID, ac.Token, core.Handle(h.From), h.To)
+	return p, ok, err
 }
 
 // gaps collects coverage gaps by kind, in first-seen order.
@@ -590,7 +594,7 @@ func (e Env) buildView(ctx context.Context, key core.SessionKey) (SessionView, e
 	var control []amq.Header
 	for _, m := range msgs {
 		h := cache[m.ID]
-		p, ok, err := e.provenanceOf(h)
+		p, ok, err := e.provenanceOf(m.ID, h)
 		if err != nil {
 			return v, err
 		}
@@ -711,7 +715,7 @@ func (e Env) ReadSessionMessages(ctx context.Context, loc Location, ids []string
 			g.add(GapNotFound, "no agent of this session holds it", id)
 			continue
 		}
-		p, ok, err := e.provenanceOf(h)
+		p, ok, err := e.provenanceOf(id, h)
 		switch {
 		case err != nil:
 			return out, err

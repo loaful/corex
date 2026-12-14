@@ -27,7 +27,8 @@ import (
 //   - provenance/<msg_id>.json: who sent a message, from where, to whom, as
 //     what (Provenance), written by the adapter when it sends.
 //     provenance/pending/<token>.json is the same record before amq gave the
-//     message its id.
+//     message its id, paired with provenance/pending/<token>.id once bound to
+//     one concrete message id.
 //   - quarantine/<handle>/<msg_id>.md: a message the gateway took out of
 //     handle's inbox undelivered, and <msg_id>.json why.
 //   - notifications/: hub notify's dedup records (notify.go).
@@ -150,6 +151,12 @@ func (p Provenance) Operation(h core.Handle) core.Operation {
 // context (the header's "context"), which carries the pending token.
 const ProvenanceContextKey = "corex"
 
+type pendingBinding struct {
+	Token         string `json:"token"`
+	ID            string `json:"id"`
+	Authoritative bool   `json:"authoritative,omitempty"`
+}
+
 func (s Store) provenancePath(id string) string {
 	return filepath.Join(s.P.provenance(), fileKey(id)+".json")
 }
@@ -158,87 +165,77 @@ func (s Store) pendingPath(token string) string {
 	return filepath.Join(s.P.provenance(), "pending", fileKey(token)+".json")
 }
 
+func (s Store) pendingBindPath(token string) string {
+	return filepath.Join(s.P.provenance(), "pending", fileKey(token)+".id")
+}
+
 // PendProvenance records p under its token before the send, so an arrival
 // checked before the send returns finds it.
 func (s Store) PendProvenance(p Provenance) error {
 	if p.Token == "" {
 		return errors.New("pending provenance needs a token")
 	}
-	return writeJSON(s.pendingPath(p.Token), p)
-}
-
-// CommitProvenance records p under the id amq gave the message and drops
-// its pending copy.
-func (s Store) CommitProvenance(p Provenance) error {
-	if p.ID == "" {
-		return errors.New("provenance needs the message id")
-	}
-	if err := writeJSON(s.provenancePath(p.ID), p); err != nil {
+	if err := writeJSON(s.pendingPath(p.Token), p); err != nil {
 		return err
 	}
-	if p.Token != "" {
-		if err := os.Remove(s.pendingPath(p.Token)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
-		}
+	if p.ID != "" {
+		return writeJSON(s.pendingBindPath(p.Token), pendingBinding{Token: p.Token, ID: p.ID, Authoritative: true})
+	}
+	if err := os.Remove(s.pendingBindPath(p.Token)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
 	}
 	return nil
 }
 
-// ProvenanceOf finds the provenance of message id, or of the pending token
-// its header carries. A pending record names no id, so it counts only for a
-// message from its sender to one of its recipients. ok is false when the
-// adapter did not send the message.
-func (s Store) ProvenanceOf(id, token string, from core.Handle, to []string) (Provenance, bool, error) {
-	p, ok, _, err := s.LookupProvenance(id, token, from, to)
-	return p, ok, err
+// BindPendingProvenance authoritatively binds an existing pending provenance
+// record for token to message id, replacing any earlier tentative claim so a
+// forged copy carrying token under another id cannot match. No-op when the
+// pending record has already been removed.
+func (s Store) BindPendingProvenance(token, id string) error {
+	if token == "" || id == "" {
+		return errors.New("binding pending provenance needs token and message id")
+	}
+	p, ok, err := readProvenance(s.pendingPath(token))
+	if err != nil || !ok {
+		return err
+	}
+	if p.Token != token {
+		return fmt.Errorf("pending provenance token mismatch for %s", fileKey(token))
+	}
+	if p.ID != "" && p.ID != id {
+		return fmt.Errorf("pending provenance for %s is already bound to %s", fileKey(token), p.ID)
+	}
+	if err := writeJSON(s.pendingBindPath(token), pendingBinding{Token: token, ID: id, Authoritative: true}); err != nil {
+		return err
+	}
+	// If CommitProvenance removed pending/<token>.json concurrently, drop our
+	// late binding file so no orphan remains.
+	if _, err := os.Stat(s.pendingPath(token)); errors.Is(err, fs.ErrNotExist) {
+		_ = os.Remove(s.pendingBindPath(token))
+	}
+	return nil
 }
 
-// LookupProvenance is ProvenanceOf, additionally reporting committed: true
-// only when the record came from the id-bound committed provenance file for id
-// (provenance/<id>.json with p.ID == id), and false when only a pending token
-// record matched.
-func (s Store) LookupProvenance(id, token string, from core.Handle, to []string) (p Provenance, ok, committed bool, err error) {
-	if id != "" {
-		p, ok, err = readProvenance(s.provenancePath(id))
-		if err != nil {
-			return Provenance{}, false, false, err
-		}
-		if ok && p.ID == id {
-			return p, true, true, nil
-		}
+// CommittedProvenance returns the committed, id-bound provenance record for id
+// (provenance/<id>.json with p.ID == id), without inspecting pending records.
+func (s Store) CommittedProvenance(id string) (Provenance, bool, error) {
+	if id == "" {
+		return Provenance{}, false, nil
 	}
-	if token == "" {
-		return Provenance{}, false, false, nil
-	}
-	p, ok, err = readProvenance(s.pendingPath(token))
+	p, ok, err := readProvenance(s.provenancePath(id))
 	if err != nil {
-		return Provenance{}, false, false, err
+		return Provenance{}, false, err
 	}
-	if !ok {
-		// Committed between the two reads (or never pending).
-		if id == "" {
-			return Provenance{}, false, false, nil
-		}
-		p, ok, err = readProvenance(s.provenancePath(id))
-		if err != nil {
-			return Provenance{}, false, false, err
-		}
-		if ok && p.ID == id {
-			return p, true, true, nil
-		}
-		return Provenance{}, false, false, nil
+	if ok && p.ID == id {
+		return p, true, nil
 	}
-	if p.Token != token || p.From.Handle != from || !sameRecipients(p.To, to) {
-		return Provenance{}, false, false, nil
-	}
-	return p, true, false, nil
+	return Provenance{}, false, nil
 }
 
-// PendingProvenanceOf looks up an in-flight pending provenance record matching
-// token, sender from, and recipients to. Unlike ProvenanceOf, it never falls
-// back to a settled record, so historical sends cannot be replayed once
-// CommitProvenance has completed.
-func (s Store) PendingProvenanceOf(token string, from core.Handle, to []string) (Provenance, bool, error) {
+// UnboundPendingProvenance returns the live pending provenance record for
+// (token, from, to) when it has not yet been bound to any concrete message id
+// (neither in pending/<token>.json nor via pending/<token>.id).
+func (s Store) UnboundPendingProvenance(token string, from core.Handle, to []string) (Provenance, bool, error) {
 	if token == "" {
 		return Provenance{}, false, nil
 	}
@@ -249,21 +246,269 @@ func (s Store) PendingProvenanceOf(token string, from core.Handle, to []string) 
 	if p.Token != token || p.From.Handle != from || !sameRecipients(p.To, to) {
 		return Provenance{}, false, nil
 	}
+	if p.ID != "" {
+		return Provenance{}, false, nil
+	}
+	_, ok, err = readPendingBinding(s.pendingBindPath(token))
+	if err != nil {
+		return Provenance{}, false, err
+	}
+	if ok {
+		return Provenance{}, false, nil
+	}
 	return p, true, nil
+}
+
+// PendingNeedsAuthoritativeBinding reports whether token names a live pending
+// provenance record matching (from, to) that does not yet have an authoritative
+// message-id binding.
+func (s Store) PendingNeedsAuthoritativeBinding(token string, from core.Handle, to []string) (bool, error) {
+	if token == "" {
+		return false, nil
+	}
+	p, ok, err := readProvenance(s.pendingPath(token))
+	if err != nil || !ok {
+		return false, err
+	}
+	if p.Token != token || p.From.Handle != from || !sameRecipients(p.To, to) {
+		return false, nil
+	}
+	if p.ID != "" {
+		return false, nil
+	}
+	b, ok, err := readPendingBinding(s.pendingBindPath(token))
+	if err != nil {
+		return false, err
+	}
+	if ok {
+		if b.Token != token {
+			return false, nil
+		}
+		return !b.Authoritative, nil
+	}
+	return true, nil
+}
+
+// CommitProvenance records p under the id amq gave the message and drops
+// its pending copy and message-id binding.
+func (s Store) CommitProvenance(p Provenance) error {
+	if p.ID == "" {
+		return errors.New("provenance needs the message id")
+	}
+	if p.Token != "" {
+		// Bind pending/<token> to p.ID before writing committed provenance or
+		// removing the pending copy so a failure in either step cannot leave
+		// the pending token unbound and open to forged copies.
+		_ = s.BindPendingProvenance(p.Token, p.ID)
+	}
+	if err := writeJSON(s.provenancePath(p.ID), p); err != nil {
+		return err
+	}
+	if p.Token != "" {
+		if err := os.Remove(s.pendingPath(p.Token)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		if err := os.Remove(s.pendingBindPath(p.Token)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
+}
+
+// ProvenanceOf finds the provenance of message id, or of the pending token
+// its header carries. A pending record binds to at most one concrete message id
+// for its sender and recipients, so a forged copy with a distinct id cannot
+// reuse an in-flight token. ok is false when the adapter did not send the
+// message.
+func (s Store) ProvenanceOf(id, token string, from core.Handle, to []string) (Provenance, bool, error) {
+	p, ok, _, err := s.LookupProvenance(id, token, from, to)
+	return p, ok, err
+}
+
+// LookupProvenance is ProvenanceOf, additionally reporting committed: true
+// only when the record came from the id-bound committed provenance file for id
+// (provenance/<id>.json with p.ID == id), and false when only a pending token
+// record matched. A pending record never matches an empty id or a second
+// distinct id once bound.
+func (s Store) LookupProvenance(id, token string, from core.Handle, to []string) (p Provenance, ok, committed bool, err error) {
+	if p, ok, err = s.CommittedProvenance(id); err != nil || ok {
+		return p, ok, ok, err
+	}
+	if id == "" || token == "" {
+		return Provenance{}, false, false, nil
+	}
+	p, ok, err = readProvenance(s.pendingPath(token))
+	if err != nil {
+		return Provenance{}, false, false, err
+	}
+	if !ok {
+		// Committed between the two reads (or never pending).
+		if p, ok, err = s.CommittedProvenance(id); err != nil || ok {
+			return p, ok, ok, err
+		}
+		return Provenance{}, false, false, nil
+	}
+	if p.Token != token || p.From.Handle != from || !sameRecipients(p.To, to) {
+		return Provenance{}, false, false, nil
+	}
+	boundID, stillPending, err := s.claimPendingBinding(p, token, id)
+	if err != nil {
+		return Provenance{}, false, false, err
+	}
+	if !stillPending || boundID != id {
+		if cp, cok, cerr := s.CommittedProvenance(id); cerr != nil || cok {
+			return cp, cok, cok, cerr
+		}
+		return Provenance{}, false, false, nil
+	}
+	p.ID = boundID
+	return p, true, false, nil
+}
+
+// PendingProvenanceOf looks up an in-flight pending provenance record matching
+// message id, token, sender from, and recipients to. Unlike ProvenanceOf, it
+// never falls back to a settled record, so historical sends cannot be replayed
+// once CommitProvenance has completed.
+func (s Store) PendingProvenanceOf(id, token string, from core.Handle, to []string) (Provenance, bool, error) {
+	if id == "" || token == "" {
+		return Provenance{}, false, nil
+	}
+	p, ok, err := readProvenance(s.pendingPath(token))
+	if err != nil || !ok {
+		return Provenance{}, false, err
+	}
+	if p.Token != token || p.From.Handle != from || !sameRecipients(p.To, to) {
+		return Provenance{}, false, nil
+	}
+	boundID, stillPending, err := s.claimPendingBinding(p, token, id)
+	if err != nil {
+		return Provenance{}, false, err
+	}
+	if !stillPending || boundID != id {
+		return Provenance{}, false, nil
+	}
+	p.ID = boundID
+	return p, true, nil
+}
+
+// claimPendingBinding returns the single message id bound to pending token,
+// atomically claiming it for id via hardlink if still unbound. Every positive
+// answer re-verifies pending/<token>.json still exists so a delayed reader
+// racing past CommitProvenance's removal cannot bind a forged id.
+func (s Store) claimPendingBinding(p Provenance, token, id string) (boundID string, stillPending bool, err error) {
+	if p.ID != "" {
+		if _, serr := os.Stat(s.pendingPath(token)); errors.Is(serr, fs.ErrNotExist) {
+			return "", false, nil
+		} else if serr != nil {
+			return "", false, serr
+		}
+		return p.ID, true, nil
+	}
+	bindPath := s.pendingBindPath(token)
+	b, ok, err := readPendingBinding(bindPath)
+	if err != nil {
+		return "", false, err
+	}
+	if ok {
+		if _, serr := os.Stat(s.pendingPath(token)); errors.Is(serr, fs.ErrNotExist) {
+			return "", false, nil
+		} else if serr != nil {
+			return "", false, serr
+		}
+		if b.Token != token {
+			return "", true, nil
+		}
+		return b.ID, true, nil
+	}
+	dir := filepath.Dir(bindPath)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", false, err
+	}
+	data, err := json.Marshal(pendingBinding{Token: token, ID: id})
+	if err != nil {
+		return "", false, err
+	}
+	data = append(data, '\n')
+	tmp, err := os.CreateTemp(dir, ".bind-*")
+	if err != nil {
+		return "", false, err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return "", false, err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return "", false, err
+	}
+	if err := tmp.Close(); err != nil {
+		return "", false, err
+	}
+	err = os.Link(tmpName, bindPath)
+	if err == nil {
+		if _, serr := os.Stat(s.pendingPath(token)); errors.Is(serr, fs.ErrNotExist) {
+			_ = os.Remove(bindPath)
+			return "", false, nil
+		} else if serr != nil {
+			return "", false, serr
+		}
+		return id, true, nil
+	}
+	if !errors.Is(err, fs.ErrExist) {
+		return "", false, err
+	}
+	b, ok, rerr := readPendingBinding(bindPath)
+	if rerr != nil {
+		return "", false, rerr
+	}
+	if !ok {
+		return "", false, nil
+	}
+	if _, serr := os.Stat(s.pendingPath(token)); errors.Is(serr, fs.ErrNotExist) {
+		return "", false, nil
+	} else if serr != nil {
+		return "", false, serr
+	}
+	if b.Token != token {
+		return "", true, nil
+	}
+	return b.ID, true, nil
+}
+
+func readPendingBinding(path string) (pendingBinding, bool, error) {
+	b, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return pendingBinding{}, false, nil
+	}
+	if err != nil {
+		return pendingBinding{}, false, err
+	}
+	var bind pendingBinding
+	if err := json.Unmarshal(b, &bind); err != nil {
+		return pendingBinding{}, false, fmt.Errorf("decode %s: %w", path, err)
+	}
+	if bind.ID == "" {
+		return pendingBinding{}, false, fmt.Errorf("decode %s: empty bound message id", path)
+	}
+	return bind, true, nil
 }
 
 func sameRecipients(eps []core.Endpoint, to []string) bool {
 	if len(eps) != len(to) {
 		return false
 	}
-	want := map[core.Handle]bool{}
+	want := make(map[core.Handle]int, len(eps))
 	for _, e := range eps {
-		want[e.Handle] = true
+		want[e.Handle]++
 	}
 	for _, h := range to {
-		if !want[core.Handle(h)] {
+		k := core.Handle(h)
+		if want[k] == 0 {
 			return false
 		}
+		want[k]--
 	}
 	return true
 }
