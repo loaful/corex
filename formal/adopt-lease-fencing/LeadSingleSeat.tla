@@ -3,7 +3,7 @@
 (* Formal model of read-only Lead single-seat summon fencing and           *)
 (* departed-handle resume-retry zombie-pane cleanup in corex.              *)
 (*                                                                         *)
-(* Sync commit: pending OWL-11 S2 commit                                   *)
+(* Sync commit: 7f5b3466038bbcec25792e3d3d8ab957d5649b94                   *)
 (* Covered Go files:                                                       *)
 (*   - internal/app/summon.go (Summon, seatClaim, seatTaken, leadSeats,    *)
 (*     reserve, planResumeCleanup, dropOrphanResumeTokens,                 *)
