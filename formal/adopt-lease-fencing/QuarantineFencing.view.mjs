@@ -2,10 +2,12 @@ export const title = "Quarantine Fencing and Pending Provenance Binding";
 
 export const state = (v) => {
   if (v.wrongfulQuarantine) return "Bug: allowed message quarantined";
-  if (v.forgedPC === "authenticated") return "Bug: forged pending copy authenticated";
+  if (v.forgedDistinctPC === "authenticated" || v.forgedReplayPC === "authenticated") {
+    return "Bug: forged pending copy authenticated";
+  }
+  if (v.provBound === "F" || v.provCommittedF) return "Bug: legitimate pending provenance hijacked";
   if (v.gatePC === "aborted_moved") return "Gate aborted (reader moved or replaced)";
   if (v.gatePC === "kept") return "Message kept in inbox";
-  if (v.gatePC === "held") return "Pre-outbox message held unread";
   if (v.gatePC === "done" && v.msgState === "quarantined") return "Denied message quarantined";
   if (v.gatePC === "done") return "Gate done (empty or drained)";
   if (v.gatePC === "prepared") {
@@ -25,8 +27,16 @@ export const state = (v) => {
 };
 
 export const group = (v) => {
-  if (v.wrongfulQuarantine || v.forgedPC === "authenticated") return "violation";
-  if (v.gatePC === "aborted_moved" || v.gatePC === "kept" || v.gatePC === "held" || v.gatePC === "done") return "settled";
+  if (
+    v.wrongfulQuarantine ||
+    v.forgedDistinctPC === "authenticated" ||
+    v.forgedReplayPC === "authenticated" ||
+    v.provBound === "F" ||
+    v.provCommittedF
+  ) {
+    return "violation";
+  }
+  if (v.gatePC === "aborted_moved" || v.gatePC === "kept" || v.gatePC === "done") return "settled";
   if (v.gatePC === "prepared") return "fencing";
   return "active";
 };
@@ -45,11 +55,17 @@ export const step = (action, from, to) => {
     case "CommitRoleChange":
       return "agent becomes the lead";
     case "OperatorRelay":
-      return "Operator posts relay with pending provenance";
-    case "WriteOutbox":
-      return "amq writes sender outbox copy";
+      return "Operator posts relay with send-time content digest";
+    case "WriteOutboxM":
+      return "amq writes genuine outbox copy";
+    case "WriteOutboxF":
+      return "attacker raw-amq writes forged outbox copy";
+    case "SenderGone":
+      return "sending CLI exits (delivery unknown)";
+    case "PostRecoverFromOutbox":
+      return to.provBound === "M" ? "sender recovers genuine outbox copy by content digest" : "sender skips forged outbox copy";
     case "PostBindPending":
-      return "sender binds pending token to real id";
+      return "sender write-once binds pending token to real id";
     case "CommitWriteProvenance":
       return "sender commits id-bound provenance";
     case "CommitRemovePendingJSON":
@@ -62,21 +78,22 @@ export const step = (action, from, to) => {
       return "reader departs or is replaced";
     case "ReaderDrainInbox":
       return "reader drains inbox";
-    case "ForgedReadPending":
-      return to.forgedPC === "denied" ? "forged copy refused before claim" : "forged copy reads pending record";
-    case "ForgedClaimOrReject":
-      return to.forgedPC === "authenticated" ? "forged copy authenticates" : "forged copy rejected by id binding";
+    case "ForgedDistinctCheck":
+      return to.forgedDistinctPC === "authenticated" ? "distinct forged copy authenticates" : "distinct forged copy rejected by content digest";
+    case "ForgedReplayReadOnly":
+      return "read-only lookup on replay leaves binding untouched";
+    case "ForgedReplayReadPending":
+      return to.forgedReplayPC === "denied" ? "replay refused after pending removed" : "replay reads pending record";
+    case "ForgedReplayClaimOrReject":
+      return to.forgedReplayPC === "authenticated" ? "replay authenticates" : "replay rejected by write-once id binding";
     case "GateEmptyInbox":
       return "gate finds inbox empty";
     case "GateJudgeAndPrepare":
-      if (to.gatePC === "kept") return "gate allows message";
-      if (to.gatePC === "held") return "gate holds pre-outbox message";
-      return "gate denies and writes reason";
+      return to.gatePC === "kept" ? "gate verifies digest, claims binding, and allows message" : "gate denies and writes reason";
     case "GateCommitQuarantine":
       if (to.wrongfulQuarantine) return "locked re-check uses stale role and quarantines";
       if (to.gatePC === "aborted_moved") return "locked fence aborts and drops reason";
       if (to.gatePC === "kept") return "locked re-check allows and drops reason";
-      if (to.gatePC === "held") return "locked re-check holds pre-outbox message and drops reason";
       return "locked move finishes";
     case "Done":
       return null;

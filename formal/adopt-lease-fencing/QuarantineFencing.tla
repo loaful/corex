@@ -1,24 +1,26 @@
 ------------------------- MODULE QuarantineFencing -------------------------
 (***************************************************************************)
 (* Formal model of the arrival gate's Quarantine Fencing and Pending       *)
-(* Provenance Message-ID Binding protocol (admitMailWithHeld +             *)
-(* quarantineFenced + placedAsRead + gatewayEndpoint + lookupProvenance +  *)
-(* pendingSendInFlight + CommitProvenance) under concurrent placement      *)
-(* moves, departures/replacements, in-place role transitions, pre-outbox   *)
-(* delivery gaps, failed commits, and forged copies with copied tokens.    *)
+(* Provenance Content-Digest + Write-Once Message-ID Binding protocol      *)
+(* (admitMailWithHeld + quarantineFenced + placedAsRead + gatewayEndpoint  *)
+(* + lookupProvenance + PendingContentDigest + BindPendingProvenance +     *)
+(* CommitProvenance) under concurrent placement moves, departures or       *)
+(* replacements, in-place role transitions, sender exit / delivery-unknown *)
+(* gaps, forged raw-amq outbox writes, failed commits, read-only lookups,  *)
+(* and forged copies carrying copied in-flight tokens.                     *)
 (*                                                                         *)
-(* Sync commit: 819b96c31ebab580076e6a7f88fb1bd44cebe33b (OWL-12)          *)
+(* Sync commit: a9b6269c2fd610e8b01de93316f5e97e5f7534e5 (OWL-12)          *)
 (* Covered Go files:                                                       *)
-(*   - internal/app/gateway.go (gatewayEndpoint L49, judge L126,           *)
-(*     lookupProvenance L157, pendingProvenance L179, pendingSendInFlight  *)
-(*     L207, admitMailWithHeld L340, quarantineFenced L419, placedAsRead   *)
-(*     L487, post L574)                                                    *)
+(*   - internal/app/gateway.go (gatewayEndpoint L50, judge L127,           *)
+(*     lookupProvenance L151, contentDigestAt L179, admitMailWithHeld      *)
+(*     L315, quarantineFenced L383, placedAsRead L445, post L532,          *)
+(*     pendingContentDigestForPost L653, sentHeaderWithToken L701)         *)
 (*   - internal/app/adopt.go (samePlacement L95, commitAdoption L395-530)  *)
 (*   - internal/store/identity.go (AcquireLease, ReleaseLease, Moved)      *)
-(*   - internal/store/gateway.go (PendProvenance, BindPendingProvenance,   *)
-(*     UnboundPendingProvenance, CommitProvenance, LookupProvenance,       *)
-(*     PendingProvenanceOf, PrepareQuarantine, DropQuarantineReason,       *)
-(*     MoveToQuarantine)                                                   *)
+(*   - internal/store/gateway.go (PendingContentDigest, PendProvenance,    *)
+(*     BindPendingProvenance, HasPendingProvenance, CommittedProvenance,   *)
+(*     CommitProvenance, LookupProvenanceForMessage, PendingProvenanceOf,  *)
+(*     PrepareQuarantine, DropQuarantineReason, MoveToQuarantine)          *)
 (*   - internal/core/gateway.go (CanExchange L160)                         *)
 (***************************************************************************)
 
@@ -39,13 +41,16 @@ VARIABLES
     reasonFile,       \* BOOLEAN (quarantine/<h>/<id>.json written by PrepareQuarantine)
 
     \* Pending-to-committed provenance state for message M (store/gateway.go)
-    provPending,      \* BOOLEAN: provenance/pending/<tok>.json exists
-    provBound,        \* {"none", "M", "F"}: provenance/pending/<tok>.id
+    provPending,      \* BOOLEAN: provenance/pending/<tok>.json exists (carries ContentSHA256 = hash(M))
+    provBound,        \* {"none", "M", "F"}: write-once CAS provenance/pending/<tok>.id
     provCommitted,    \* BOOLEAN: provenance/<M>.json exists
-    outboxM,          \* BOOLEAN: sender outbox/sent/<M>.md exists
+    provCommittedF,   \* BOOLEAN: provenance/<F>.json exists (catches forged outbox recovery)
+    outboxM,          \* BOOLEAN: sender outbox/sent/<M>.md exists (digest = hash(M))
+    outboxF,          \* BOOLEAN: attacker raw `amq send --me` wrote outbox/sent/<F>.md (digest # hash(M))
+    senderLive,       \* BOOLEAN: sending Env.post process still live (FALSE models deliveredThenKilled / exit)
 
     \* Concurrent arrival gate for M (Inject / ManagedMail / admitHeld -> admitMailWithHeld -> quarantineFenced)
-    gatePC,           \* {"idle", "snapshotted", "prepared", "held", "kept", "aborted_moved", "done"}
+    gatePC,           \* {"idle", "snapshotted", "prepared", "kept", "aborted_moved", "done"}
     snapLive,         \* rec.Live() captured before LockLifecycle
     snapEpoch,        \* rec.lease.Epoch captured before LockLifecycle
     snapSess,         \* rec.Place.SessionID & rec.Fence.SessionID captured before LockLifecycle
@@ -53,17 +58,24 @@ VARIABLES
     snapRole,         \* rec.Role captured before LockLifecycle
     preLockRole,      \* reader.Role computed in quarantineFenced BEFORE LockLifecycle
 
-    \* Concurrent forged-copy check (forged id F # M carrying copied pending token)
-    forgedPC,         \* {"idle", "read_pending", "denied", "authenticated"}
+    \* Concurrent forged-copy checks (forged id F # M carrying copied pending token):
+    \* 1. Distinct-content forgery (planted 0000-forged or raw amq --me writing outboxF)
+    forgedDistinctPC, \* {"idle", "denied", "authenticated"}
+    \* 2. Read-only lookup on byte-identical replay (exposed / sentHere / view / trace, claim=FALSE)
+    forgedRODone,     \* BOOLEAN: ensures read-only lookup cannot mutate provBound even while unbound
+    \* 3. Claiming lookup on byte-identical replay after M is bound/committed (tests split CommitProvenance race)
+    forgedReplayPC,   \* {"idle", "read_pending", "denied", "authenticated"}
 
     \* Ghost flags recording safety violations
     wrongfulQuarantine,      \* TRUE iff MoveToQuarantine moved M when allowed for live endpoint now
     quarantinedAfterMove     \* TRUE iff MoveToQuarantine moved M after placement/binding changed
 
 vars == <<live, epoch, sess, fenceGen, role, msgState, reasonFile,
-          provPending, provBound, provCommitted, outboxM,
+          provPending, provBound, provCommitted, provCommittedF,
+          outboxM, outboxF, senderLive,
           gatePC, snapLive, snapEpoch, snapSess, snapFenceGen, snapRole,
-          preLockRole, forgedPC, wrongfulQuarantine, quarantinedAfterMove>>
+          preLockRole, forgedDistinctPC, forgedRODone, forgedReplayPC,
+          wrongfulQuarantine, quarantinedAfterMove>>
 
 -----------------------------------------------------------------------------
 (* core.CanExchange for an OpOperatorRelay addressed to ("epicA", 0)    *)
@@ -83,13 +95,10 @@ PlacedAsRead ==
     THEN live /\ epoch = snapEpoch /\ sess = snapSess /\ fenceGen = snapFenceGen
     ELSE ~live /\ sess = snapSess /\ fenceGen = snapFenceGen
 
-\* Whether M's provenance resolves right now (committed, or pending bound to M / anchorable from outboxM).
+\* Whether M's provenance resolves right now: committed provenance/<M>.json, or
+\* active pending/<tok>.json (whose ContentSHA256 matches M) not bound to another id.
 MHasProvenance ==
-    provCommitted \/ (provPending /\ (provBound = "M" \/ outboxM))
-
-\* Whether M is in the pre-outbox unbound live-sender window (pendingSendInFlight holds M unread).
-MPreOutboxHeld ==
-    ~provCommitted /\ provPending /\ provBound = NONE /\ ~outboxM
+    provCommitted \/ (provPending /\ (provBound = NONE \/ provBound = "M"))
 
 -----------------------------------------------------------------------------
 (* Initial state                                                           *)
@@ -106,7 +115,10 @@ Init ==
     /\ provPending = FALSE
     /\ provBound = NONE
     /\ provCommitted = FALSE
+    /\ provCommittedF = FALSE
     /\ outboxM = FALSE
+    /\ outboxF = FALSE
+    /\ senderLive = TRUE
     /\ gatePC = "idle"
     /\ snapLive = TRUE
     /\ snapEpoch = 1
@@ -114,7 +126,9 @@ Init ==
     /\ snapFenceGen = 0
     /\ snapRole = "none"
     /\ preLockRole = "none"
-    /\ forgedPC = "idle"
+    /\ forgedDistinctPC = "idle"
+    /\ forgedRODone = FALSE
+    /\ forgedReplayPC = "idle"
     /\ wrongfulQuarantine = FALSE
     /\ quarantinedAfterMove = FALSE
 
@@ -133,8 +147,10 @@ GateReadSnapshot ==
     /\ snapFenceGen' = fenceGen
     /\ snapRole' = role
     /\ UNCHANGED <<live, epoch, sess, fenceGen, role, msgState, reasonFile,
-                   provPending, provBound, provCommitted, outboxM,
-                   preLockRole, forgedPC, wrongfulQuarantine, quarantinedAfterMove>>
+                   provPending, provBound, provCommitted, provCommittedF,
+                   outboxM, outboxF, senderLive,
+                   preLockRole, forgedDistinctPC, forgedRODone, forgedReplayPC,
+                   wrongfulQuarantine, quarantinedAfterMove>>
 
 \* Repeated commitAdoption or takeRole under LockLifecycle: makes the reader
 \* epicA's lead (claimLead) while AcquireLease keeps the same Epoch, Place, and Fence.
@@ -143,77 +159,140 @@ CommitRoleChange ==
     /\ role = "none"
     /\ role' = "lead"
     /\ UNCHANGED <<live, epoch, sess, fenceGen, msgState, reasonFile,
-                   provPending, provBound, provCommitted, outboxM,
+                   provPending, provBound, provCommitted, provCommittedF,
+                   outboxM, outboxF, senderLive,
                    gatePC, snapLive, snapEpoch, snapSess, snapFenceGen, snapRole,
-                   preLockRole, forgedPC, wrongfulQuarantine, quarantinedAfterMove>>
+                   preLockRole, forgedDistinctPC, forgedRODone, forgedReplayPC,
+                   wrongfulQuarantine, quarantinedAfterMove>>
 
-\* Env.post (gateway.go): writes pending/<tok>.json and amq delivers M to inbox/new
-\* (before outbox/sent/<M>.md is written). Allowed only once reader's live endpoint
-\* is the lead in ("epicA", 0).
+\* Env.post (gateway.go): writes pending/<tok>.json with ContentSHA256 = hash(M)
+\* and amq delivers M to inbox/new (before outbox/sent/<M>.md is written).
+\* Allowed only once reader's live endpoint is the lead in ("epicA", 0).
 OperatorRelay ==
     /\ msgState = "absent"
     /\ AllowedFor(sess, fenceGen, role)
     /\ msgState' = "inbox"
     /\ provPending' = TRUE
     /\ UNCHANGED <<live, epoch, sess, fenceGen, role, reasonFile,
-                   provBound, provCommitted, outboxM,
+                   provBound, provCommitted, provCommittedF,
+                   outboxM, outboxF, senderLive,
                    gatePC, snapLive, snapEpoch, snapSess, snapFenceGen, snapRole,
-                   preLockRole, forgedPC, wrongfulQuarantine, quarantinedAfterMove>>
+                   preLockRole, forgedDistinctPC, forgedRODone, forgedReplayPC,
+                   wrongfulQuarantine, quarantinedAfterMove>>
 
-\* amq writes sender outbox/sent/<M>.md after delivering inbox/new/<M>.md.
-WriteOutbox ==
+\* amq writes sender outbox/sent/<M>.md after delivering inbox/new/<M>.md (while sender is live).
+WriteOutboxM ==
     /\ msgState # "absent"
+    /\ senderLive
     /\ ~outboxM
     /\ outboxM' = TRUE
     /\ UNCHANGED <<live, epoch, sess, fenceGen, role, msgState, reasonFile,
-                   provPending, provBound, provCommitted,
+                   provPending, provBound, provCommitted, provCommittedF,
+                   outboxF, senderLive,
                    gatePC, snapLive, snapEpoch, snapSess, snapFenceGen, snapRole,
-                   preLockRole, forgedPC, wrongfulQuarantine, quarantinedAfterMove>>
+                   preLockRole, forgedDistinctPC, forgedRODone, forgedReplayPC,
+                   wrongfulQuarantine, quarantinedAfterMove>>
 
-\* Env.post BindPendingProvenance(tok, M): authoritatively binds pending/<tok>.id = M
-\* before CommitProvenance (also models CommitProvenance failing after bind).
+\* Attacker copies token from inbox/new and runs raw `amq send --me <sender>`,
+\* writing forged copy F (with distinct content hash(F) # hash(M)) into the
+\* sender's outbox/sent (S1-1 attack vector, possible whether sender is live or gone).
+WriteOutboxF ==
+    /\ msgState # "absent"
+    /\ ~outboxF
+    /\ outboxF' = TRUE
+    /\ UNCHANGED <<live, epoch, sess, fenceGen, role, msgState, reasonFile,
+                   provPending, provBound, provCommitted, provCommittedF,
+                   outboxM, senderLive,
+                   gatePC, snapLive, snapEpoch, snapSess, snapFenceGen, snapRole,
+                   preLockRole, forgedDistinctPC, forgedRODone, forgedReplayPC,
+                   wrongfulQuarantine, quarantinedAfterMove>>
+
+\* Sending Env.post process exits / is killed after delivering M (deliveredThenKilled,
+\* or grace expires): pending/<tok>.json stays on disk with no further Env.post steps.
+SenderGone ==
+    /\ msgState # "absent"
+    /\ senderLive
+    /\ senderLive' = FALSE
+    /\ UNCHANGED <<live, epoch, sess, fenceGen, role, msgState, reasonFile,
+                   provPending, provBound, provCommitted, provCommittedF,
+                   outboxM, outboxF,
+                   gatePC, snapLive, snapEpoch, snapSess, snapFenceGen, snapRole,
+                   preLockRole, forgedDistinctPC, forgedRODone, forgedReplayPC,
+                   wrongfulQuarantine, quarantinedAfterMove>>
+
+\* Env.post post-failure outbox recovery (sentHeaderWithToken, gateway.go:630,664):
+\* scans sender outbox/sent requiring matching ContentSHA256 = hash(M), so outboxF
+\* (hash(F) # hash(M)) is skipped while outboxM recovers M and write-once binds it.
+PostRecoverFromOutbox ==
+    /\ msgState # "absent"
+    /\ provPending
+    /\ ~provCommitted
+    /\ senderLive
+    /\ outboxM \/ outboxF
+    /\ IF outboxM /\ provBound = NONE THEN provBound' = "M" ELSE UNCHANGED provBound
+    /\ UNCHANGED <<live, epoch, sess, fenceGen, role, msgState, reasonFile,
+                   provPending, provCommitted, provCommittedF,
+                   outboxM, outboxF, senderLive,
+                   gatePC, snapLive, snapEpoch, snapSess, snapFenceGen, snapRole,
+                   preLockRole, forgedDistinctPC, forgedRODone, forgedReplayPC,
+                   wrongfulQuarantine, quarantinedAfterMove>>
+
+\* Env.post BindPendingProvenance(tok, M): strict write-once CAS hardlink on
+\* pending/<tok>.id (idempotent for M; refuses to overwrite if already bound to
+\* another id; models CommitProvenance failing after bind as well).
 PostBindPending ==
     /\ msgState # "absent"
     /\ provPending
-    /\ provBound # "M"
+    /\ senderLive
+    /\ provBound = NONE
     /\ provBound' = "M"
     /\ UNCHANGED <<live, epoch, sess, fenceGen, role, msgState, reasonFile,
-                   provPending, provCommitted, outboxM,
+                   provPending, provCommitted, provCommittedF,
+                   outboxM, outboxF, senderLive,
                    gatePC, snapLive, snapEpoch, snapSess, snapFenceGen, snapRole,
-                   preLockRole, forgedPC, wrongfulQuarantine, quarantinedAfterMove>>
+                   preLockRole, forgedDistinctPC, forgedRODone, forgedReplayPC,
+                   wrongfulQuarantine, quarantinedAfterMove>>
 
-\* CommitProvenance step 1+2 (store/gateway.go): binds pending/<tok>.id = M and
-\* atomically writes committed provenance/<M>.json.
+\* CommitProvenance step 1+2 (store/gateway.go): write-once binds pending/<tok>.id
+\* (if unbound) and atomically writes committed provenance/<M>.json.
 CommitWriteProvenance ==
     /\ msgState # "absent"
+    /\ senderLive
     /\ ~provCommitted
     /\ provCommitted' = TRUE
-    /\ IF provPending THEN provBound' = "M" ELSE UNCHANGED provBound
+    /\ IF provPending /\ provBound = NONE THEN provBound' = "M" ELSE UNCHANGED provBound
     /\ UNCHANGED <<live, epoch, sess, fenceGen, role, msgState, reasonFile,
-                   provPending, outboxM,
+                   provPending, provCommittedF, outboxM, outboxF, senderLive,
                    gatePC, snapLive, snapEpoch, snapSess, snapFenceGen, snapRole,
-                   preLockRole, forgedPC, wrongfulQuarantine, quarantinedAfterMove>>
+                   preLockRole, forgedDistinctPC, forgedRODone, forgedReplayPC,
+                   wrongfulQuarantine, quarantinedAfterMove>>
 
 \* CommitProvenance step 3: removes pending/<tok>.json after committed provenance exists.
 CommitRemovePendingJSON ==
     /\ provCommitted
+    /\ senderLive
     /\ provPending
     /\ provPending' = FALSE
     /\ UNCHANGED <<live, epoch, sess, fenceGen, role, msgState, reasonFile,
-                   provBound, provCommitted, outboxM,
+                   provBound, provCommitted, provCommittedF,
+                   outboxM, outboxF, senderLive,
                    gatePC, snapLive, snapEpoch, snapSess, snapFenceGen, snapRole,
-                   preLockRole, forgedPC, wrongfulQuarantine, quarantinedAfterMove>>
+                   preLockRole, forgedDistinctPC, forgedRODone, forgedReplayPC,
+                   wrongfulQuarantine, quarantinedAfterMove>>
 
 \* CommitProvenance step 4: removes pending/<tok>.id only after pending/<tok>.json is gone.
 CommitRemovePendingBind ==
     /\ provCommitted
+    /\ senderLive
     /\ ~provPending
     /\ provBound # NONE
     /\ provBound' = NONE
     /\ UNCHANGED <<live, epoch, sess, fenceGen, role, msgState, reasonFile,
-                   provPending, provCommitted, outboxM,
+                   provPending, provCommitted, provCommittedF,
+                   outboxM, outboxF, senderLive,
                    gatePC, snapLive, snapEpoch, snapSess, snapFenceGen, snapRole,
-                   preLockRole, forgedPC, wrongfulQuarantine, quarantinedAfterMove>>
+                   preLockRole, forgedDistinctPC, forgedRODone, forgedReplayPC,
+                   wrongfulQuarantine, quarantinedAfterMove>>
 
 \* Store.Moved (identity.go, under LockLifecycle): moves reader to epicB, bumps Fence.Generation.
 MoveReader ==
@@ -223,9 +302,11 @@ MoveReader ==
     /\ sess' = "epicB"
     /\ fenceGen' = 1
     /\ UNCHANGED <<live, epoch, role, msgState, reasonFile,
-                   provPending, provBound, provCommitted, outboxM,
+                   provPending, provBound, provCommitted, provCommittedF,
+                   outboxM, outboxF, senderLive,
                    gatePC, snapLive, snapEpoch, snapSess, snapFenceGen, snapRole,
-                   preLockRole, forgedPC, wrongfulQuarantine, quarantinedAfterMove>>
+                   preLockRole, forgedDistinctPC, forgedRODone, forgedReplayPC,
+                   wrongfulQuarantine, quarantinedAfterMove>>
 
 \* ReleaseLease or replacement AcquireLease under LockLifecycle.
 ReplaceOrDepartReader ==
@@ -234,11 +315,13 @@ ReplaceOrDepartReader ==
     /\ \/ (live' = FALSE /\ UNCHANGED epoch)
        \/ (epoch' = 2 /\ UNCHANGED live)
     /\ UNCHANGED <<sess, fenceGen, role, msgState, reasonFile,
-                   provPending, provBound, provCommitted, outboxM,
+                   provPending, provBound, provCommitted, provCommittedF,
+                   outboxM, outboxF, senderLive,
                    gatePC, snapLive, snapEpoch, snapSess, snapFenceGen, snapRole,
-                   preLockRole, forgedPC, wrongfulQuarantine, quarantinedAfterMove>>
+                   preLockRole, forgedDistinctPC, forgedRODone, forgedReplayPC,
+                   wrongfulQuarantine, quarantinedAfterMove>>
 
-\* Reader drains its own unread message concurrently once M has settled provenance.
+\* Reader drains its own unread message concurrently once M has valid provenance.
 ReaderDrainInbox ==
     /\ msgState = "inbox"
     /\ live
@@ -246,59 +329,90 @@ ReaderDrainInbox ==
     /\ AllowedFor(sess, fenceGen, role)
     /\ msgState' = "drained"
     /\ UNCHANGED <<live, epoch, sess, fenceGen, role, reasonFile,
-                   provPending, provBound, provCommitted, outboxM,
+                   provPending, provBound, provCommitted, provCommittedF,
+                   outboxM, outboxF, senderLive,
                    gatePC, snapLive, snapEpoch, snapSess, snapFenceGen, snapRole,
-                   preLockRole, forgedPC, wrongfulQuarantine, quarantinedAfterMove>>
+                   preLockRole, forgedDistinctPC, forgedRODone, forgedReplayPC,
+                   wrongfulQuarantine, quarantinedAfterMove>>
 
-\* Forged copy F # M lookup step 1 (Env.lookupProvenance):
-\* Runs bindPendingFromOutbox (anchoring provBound' = "M" if outboxM exists),
-\* refuses to auto-claim while live sender is pre-outbox unbound, and otherwise
-\* reads pending/<tok>.json before claiming.
-ForgedReadPending ==
+\* Distinct-content forged copy F # M (planted 0000-forged or raw amq --me
+\* writing outboxF) evaluated by Env.lookupProvenance -> LookupProvenanceForMessage:
+\* checks CommittedProvenance(F) first, then PendingContentDigest match against
+\* pending/<tok>.json's ContentSHA256 BEFORE any claimPendingBinding call.
+\* Because hash(F) # hash(M), pending lookup rejects F without mutating provBound
+\* regardless of outboxM, outboxF, senderLive, or provBound.
+ForgedDistinctCheck ==
     /\ msgState # "absent"
-    /\ forgedPC = "idle"
-    /\ IF ~provPending THEN
-          /\ forgedPC' = "denied"
-          /\ UNCHANGED provBound
-       ELSE IF outboxM /\ provBound = NONE THEN
-          /\ provBound' = "M"
-          /\ forgedPC' = "read_pending"
-       ELSE IF provBound = NONE THEN
-          \* Live sender is in flight pre-outbox: lookupProvenance returns ok=false
-          \* without auto-claiming (admit holds instead of binding F).
-          /\ forgedPC' = "denied"
-          /\ UNCHANGED provBound
+    /\ forgedDistinctPC = "idle"
+    /\ IF provCommittedF THEN
+          forgedDistinctPC' = "authenticated"
        ELSE
-          /\ forgedPC' = "read_pending"
-          /\ UNCHANGED provBound
+          \* PendingContentDigest mismatch fails closed before claimPendingBinding.
+          forgedDistinctPC' = "denied"
     /\ UNCHANGED <<live, epoch, sess, fenceGen, role, msgState, reasonFile,
-                   provPending, provCommitted, outboxM,
+                   provPending, provBound, provCommitted, provCommittedF,
+                   outboxM, outboxF, senderLive,
                    gatePC, snapLive, snapEpoch, snapSess, snapFenceGen, snapRole,
-                   preLockRole, wrongfulQuarantine, quarantinedAfterMove>>
+                   preLockRole, forgedRODone, forgedReplayPC,
+                   wrongfulQuarantine, quarantinedAfterMove>>
 
-\* Forged copy F # M lookup step 2 (Store.claimPendingBinding):
+\* Read-only lookup (exposed / sentHere / view.provenanceOf / trace.maySeeParty /
+\* pendingReminderInFlight) on a byte-identical forged copy F_same # M passes
+\* claim=FALSE: even while provBound = NONE and ~senderLive, it NEVER writes
+\* pending/<tok>.id.
+ForgedReplayReadOnly ==
+    /\ msgState # "absent"
+    /\ ~forgedRODone
+    /\ forgedRODone' = TRUE
+    /\ UNCHANGED <<live, epoch, sess, fenceGen, role, msgState, reasonFile,
+                   provPending, provBound, provCommitted, provCommittedF,
+                   outboxM, outboxF, senderLive,
+                   gatePC, snapLive, snapEpoch, snapSess, snapFenceGen, snapRole,
+                   preLockRole, forgedDistinctPC, forgedReplayPC,
+                   wrongfulQuarantine, quarantinedAfterMove>>
+
+\* Claiming lookup (admit, claim=TRUE) on a byte-identical forged copy F_same # M
+\* after M is bound or committed — Step 1: read pending/<tok>.json (lookupPending).
+ForgedReplayReadPending ==
+    /\ msgState # "absent"
+    /\ forgedReplayPC = "idle"
+    /\ (provBound = "M" \/ provCommitted)
+    /\ IF ~provPending THEN
+          forgedReplayPC' = "denied"
+       ELSE
+          forgedReplayPC' = "read_pending"
+    /\ UNCHANGED <<live, epoch, sess, fenceGen, role, msgState, reasonFile,
+                   provPending, provBound, provCommitted, provCommittedF,
+                   outboxM, outboxF, senderLive,
+                   gatePC, snapLive, snapEpoch, snapSess, snapFenceGen, snapRole,
+                   preLockRole, forgedDistinctPC, forgedRODone,
+                   wrongfulQuarantine, quarantinedAfterMove>>
+
+\* Claiming lookup on byte-identical F_same # M — Step 2 (claimPendingBinding):
 \* Even if CommitRemovePendingJSON + CommitRemovePendingBind raced between step 1
 \* and step 2, claimPendingBinding re-checks os.Stat(pending/<tok>.json) (provPending)
-\* and rejects F whenever provPending is FALSE or provBound # "F".
-ForgedClaimOrReject ==
-    /\ forgedPC = "read_pending"
+\* and rejects F_same whenever ~provPending or provBound # "F".
+ForgedReplayClaimOrReject ==
+    /\ forgedReplayPC = "read_pending"
     /\ IF ~provPending THEN
           \* Delayed reader after CommitRemovePendingJSON drops any late link and fails closed.
-          /\ forgedPC' = "denied"
+          /\ forgedReplayPC' = "denied"
           /\ UNCHANGED provBound
        ELSE IF provBound = NONE THEN
           /\ provBound' = "F"
-          /\ forgedPC' = "authenticated"
+          /\ forgedReplayPC' = "authenticated"
        ELSE IF provBound = "F" THEN
-          /\ forgedPC' = "authenticated"
+          /\ forgedReplayPC' = "authenticated"
           /\ UNCHANGED provBound
        ELSE
-          /\ forgedPC' = "denied"
+          /\ forgedReplayPC' = "denied"
           /\ UNCHANGED provBound
     /\ UNCHANGED <<live, epoch, sess, fenceGen, role, msgState, reasonFile,
-                   provPending, provCommitted, outboxM,
+                   provPending, provCommitted, provCommittedF,
+                   outboxM, outboxF, senderLive,
                    gatePC, snapLive, snapEpoch, snapSess, snapFenceGen, snapRole,
-                   preLockRole, wrongfulQuarantine, quarantinedAfterMove>>
+                   preLockRole, forgedDistinctPC, forgedRODone,
+                   wrongfulQuarantine, quarantinedAfterMove>>
 
 \* admitMailWithHeld: no unread message in inbox -> returns immediately without lock.
 GateEmptyInbox ==
@@ -306,91 +420,89 @@ GateEmptyInbox ==
     /\ msgState \in {"absent", "drained"}
     /\ gatePC' = "done"
     /\ UNCHANGED <<live, epoch, sess, fenceGen, role, msgState, reasonFile,
-                   provPending, provBound, provCommitted, outboxM,
+                   provPending, provBound, provCommitted, provCommittedF,
+                   outboxM, outboxF, senderLive,
                    snapLive, snapEpoch, snapSess, snapFenceGen, snapRole,
-                   preLockRole, forgedPC, wrongfulQuarantine, quarantinedAfterMove>>
+                   preLockRole, forgedDistinctPC, forgedRODone, forgedReplayPC,
+                   wrongfulQuarantine, quarantinedAfterMove>>
 
 \* admitMailWithHeld + quarantineFenced pre-lock half:
 \* Computes reader := e.gatewayEndpoint(rec) from caller's rec snapshot, runs
-\* lookupProvenance (binding from outboxM if present), holds M if pre-outbox and
-\* allowed for snap endpoint, and on denial writes PrepareQuarantine (.json).
+\* e.judge(..., claim=TRUE) which verifies ContentSHA256 and write-once claims
+\* provBound = "M" if pending and unbound, and on denial writes PrepareQuarantine.
 GateJudgeAndPrepare ==
     /\ gatePC = "snapshotted"
     /\ msgState = "inbox"
     /\ preLockRole' = snapRole
-    /\ IF provPending /\ outboxM /\ provBound = NONE
+    /\ IF provPending /\ ~provCommitted /\ provBound = NONE
        THEN provBound' = "M"
        ELSE UNCHANGED provBound
     /\ IF MHasProvenance /\ AllowedFor(snapSess, snapFenceGen, snapRole) THEN
           /\ gatePC' = "kept"
           /\ UNCHANGED reasonFile
-       ELSE IF MPreOutboxHeld /\ AllowedFor(snapSess, snapFenceGen, snapRole) THEN
-          /\ gatePC' = "held"
-          /\ UNCHANGED reasonFile
        ELSE
           /\ reasonFile' = TRUE
           /\ gatePC' = "prepared"
     /\ UNCHANGED <<live, epoch, sess, fenceGen, role, msgState,
-                   provPending, provCommitted, outboxM,
+                   provPending, provCommitted, provCommittedF,
+                   outboxM, outboxF, senderLive,
                    snapLive, snapEpoch, snapSess, snapFenceGen, snapRole,
-                   forgedPC, wrongfulQuarantine, quarantinedAfterMove>>
+                   forgedDistinctPC, forgedRODone, forgedReplayPC,
+                   wrongfulQuarantine, quarantinedAfterMove>>
 
 \* quarantineFenced locked half (UNDER LockLifecycle):
 \* 1. Reads live now := e.agentOf(rec.Handle) and checks placedAsRead(now, rec).
-\* 2. Recomputes liveReader := e.gatewayEndpoint(now) and re-judges with e.judge.
+\* 2. Recomputes liveReader := e.gatewayEndpoint(now) and re-judges with e.judge(..., claim=TRUE).
 \* 3. If allowed -> drops reason and keeps M.
-\* 4. If pre-outbox live send would allow liveReader -> drops reason and holds M.
-\* 5. Otherwise refreshes reason if changed and calls MoveToQuarantine.
+\* 4. Otherwise refreshes reason if changed and calls MoveToQuarantine.
 GateCommitQuarantine ==
     /\ gatePC = "prepared"
     /\ IF ~PlacedAsRead THEN
           /\ reasonFile' = FALSE
           /\ gatePC' = "aborted_moved"
           /\ UNCHANGED <<live, epoch, sess, fenceGen, role, msgState,
-                         provPending, provBound, provCommitted, outboxM,
+                         provPending, provBound, provCommitted, provCommittedF,
+                         outboxM, outboxF, senderLive,
                          snapLive, snapEpoch, snapSess, snapFenceGen, snapRole,
-                         preLockRole, forgedPC, wrongfulQuarantine, quarantinedAfterMove>>
-       ELSE IF MHasProvenance /\ AllowedFor(sess, fenceGen, role) THEN
-          /\ IF provPending /\ outboxM /\ provBound = NONE THEN provBound' = "M" ELSE UNCHANGED provBound
-          /\ reasonFile' = FALSE
-          /\ gatePC' = "kept"
-          /\ UNCHANGED <<live, epoch, sess, fenceGen, role, msgState,
-                         provPending, provCommitted, outboxM,
-                         snapLive, snapEpoch, snapSess, snapFenceGen, snapRole,
-                         preLockRole, forgedPC, wrongfulQuarantine, quarantinedAfterMove>>
-       ELSE IF MPreOutboxHeld /\ AllowedFor(sess, fenceGen, role) THEN
-          /\ reasonFile' = FALSE
-          /\ gatePC' = "held"
-          /\ UNCHANGED <<live, epoch, sess, fenceGen, role, msgState,
-                         provPending, provBound, provCommitted, outboxM,
-                         snapLive, snapEpoch, snapSess, snapFenceGen, snapRole,
-                         preLockRole, forgedPC, wrongfulQuarantine, quarantinedAfterMove>>
+                         preLockRole, forgedDistinctPC, forgedRODone, forgedReplayPC,
+                         wrongfulQuarantine, quarantinedAfterMove>>
        ELSE
-          /\ IF provPending /\ outboxM /\ provBound = NONE THEN provBound' = "M" ELSE UNCHANGED provBound
-          /\ IF msgState = "inbox" THEN
-                /\ msgState' = "quarantined"
-                /\ UNCHANGED reasonFile
-                /\ wrongfulQuarantine' = (wrongfulQuarantine \/ AllowedFor(sess, fenceGen, role))
-                /\ quarantinedAfterMove' = (quarantinedAfterMove \/ ~PlacedAsRead)
-             ELSE
+          /\ IF provPending /\ ~provCommitted /\ provBound = NONE
+             THEN provBound' = "M"
+             ELSE UNCHANGED provBound
+          /\ IF MHasProvenance /\ AllowedFor(sess, fenceGen, role) THEN
                 /\ reasonFile' = FALSE
+                /\ gatePC' = "kept"
                 /\ UNCHANGED <<msgState, wrongfulQuarantine, quarantinedAfterMove>>
-          /\ gatePC' = "done"
+             ELSE
+                /\ IF msgState = "inbox" THEN
+                      /\ msgState' = "quarantined"
+                      /\ UNCHANGED reasonFile
+                      /\ wrongfulQuarantine' = (wrongfulQuarantine \/ AllowedFor(sess, fenceGen, role))
+                      /\ quarantinedAfterMove' = (quarantinedAfterMove \/ ~PlacedAsRead)
+                   ELSE
+                      /\ reasonFile' = FALSE
+                      /\ UNCHANGED <<msgState, wrongfulQuarantine, quarantinedAfterMove>>
+                /\ gatePC' = "done"
           /\ UNCHANGED <<live, epoch, sess, fenceGen, role,
-                         provPending, provCommitted, outboxM,
+                         provPending, provCommitted, provCommittedF,
+                         outboxM, outboxF, senderLive,
                          snapLive, snapEpoch, snapSess, snapFenceGen, snapRole,
-                         preLockRole, forgedPC>>
+                         preLockRole, forgedDistinctPC, forgedRODone, forgedReplayPC>>
 
 Done ==
-    /\ gatePC \in {"kept", "held", "aborted_moved", "done"}
-    /\ (msgState = "absent" \/ forgedPC \in {"denied", "authenticated"})
+    /\ gatePC \in {"kept", "aborted_moved", "done"}
+    /\ (msgState = "absent" \/ (forgedDistinctPC \in {"denied", "authenticated"} /\ forgedReplayPC \in {"idle", "denied", "authenticated"}))
     /\ UNCHANGED vars
 
 Next ==
     \/ GateReadSnapshot
     \/ CommitRoleChange
     \/ OperatorRelay
-    \/ WriteOutbox
+    \/ WriteOutboxM
+    \/ WriteOutboxF
+    \/ SenderGone
+    \/ PostRecoverFromOutbox
     \/ PostBindPending
     \/ CommitWriteProvenance
     \/ CommitRemovePendingJSON
@@ -398,8 +510,10 @@ Next ==
     \/ MoveReader
     \/ ReplaceOrDepartReader
     \/ ReaderDrainInbox
-    \/ ForgedReadPending
-    \/ ForgedClaimOrReject
+    \/ ForgedDistinctCheck
+    \/ ForgedReplayReadOnly
+    \/ ForgedReplayReadPending
+    \/ ForgedReplayClaimOrReject
     \/ GateEmptyInbox
     \/ GateJudgeAndPrepare
     \/ GateCommitQuarantine
@@ -413,8 +527,8 @@ Spec == Init /\ [][Next]_vars
 
 \* Core Quarantine Fencing promise:
 \* Legitimate message M is NEVER permanently quarantined when CanExchange allows
-\* it for the reader's live endpoint under LockLifecycle (even during pre-outbox
-\* pending delivery or concurrent CommitProvenance).
+\* it for the reader's live endpoint under LockLifecycle (even across sender
+\* exit, forged raw-amq outbox writes, or concurrent CommitProvenance).
 NoWrongfulQuarantine == ~wrongfulQuarantine
 
 \* A gate whose reader moved or changed binding/epoch never quarantines.
@@ -423,13 +537,22 @@ NoQuarantineAfterMoveOrReplace == ~quarantinedAfterMove
 \* Every quarantined .md file has its prepared .json reason beside it.
 NoQuarantineWithoutReason == (msgState = "quarantined") => reasonFile
 
-\* An aborted, kept, or held gate drops its prepared reason file (no orphan .json).
+\* An aborted or kept gate drops its prepared reason file (no orphan .json).
 NoOrphanReasonAfterAbortOrKeep ==
-    (gatePC \in {"aborted_moved", "kept", "held"}) => ~reasonFile
+    (gatePC \in {"aborted_moved", "kept"}) => ~reasonFile
 
-\* OWL-12: A forged copy F # M carrying a copied in-flight pending token NEVER
-\* authenticates via pending provenance (even across pre-outbox gaps, failed
-\* commits, or concurrent CommitProvenance deletion steps).
-NoForgedPendingAuth == forgedPC # "authenticated"
+\* OWL-12: Neither a distinct-content forged copy (even with raw-amq outboxF
+\* and dead sender) nor a post-bind byte-identical replay (even across split
+\* CommitProvenance deletion steps) ever authenticates via pending provenance.
+NoForgedPendingAuth ==
+    forgedDistinctPC # "authenticated" /\ forgedReplayPC # "authenticated"
+
+\* OWL-12 (S1-1 / S1-3): Pending provenance for delivered M is never hijacked
+\* by a forged copy F (no provBound = "F", no committed provenance for F, and M
+\* stays provably authenticatable while provPending holds).
+LegitPendingNotHijacked ==
+    /\ provBound # "F"
+    /\ ~provCommittedF
+    /\ (msgState = "inbox" /\ provPending) => MHasProvenance
 
 =============================================================================
