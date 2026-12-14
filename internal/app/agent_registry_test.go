@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -327,4 +328,304 @@ func TestParseProcCmdlineAndDarwinProcArgs2(t *testing.T) {
 	if !slices.Equal(gotDarwin, want) {
 		t.Errorf("parseDarwinProcArgs2 = %q, want %q", gotDarwin, want)
 	}
+}
+
+func TestAgentRegistryRemoteReleaseDoesNotDeleteLocalEntry(t *testing.T) {
+	p := store.Paths{Home: t.TempDir()}
+	agentFence := filepath.Join(t.TempDir(), "agents")
+	consultFence := filepath.Join(t.TempDir(), "consult")
+	pid := os.Getpid()
+	st, err := processStartTime(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := Env{
+		Paths:         p,
+		Store:         store.Store{P: p},
+		Now:           time.Now,
+		FenceDir:      consultFence,
+		AgentFenceDir: agentFence,
+		Ancestors:     func() ([]proc, error) { return []proc{{PID: 99999, Name: "corex"}, {PID: pid, Name: "bash"}}, nil },
+	}
+
+	// Register a live local agent at pid.
+	localID := store.Identity{Handle: "claude-local", Kind: core.Claude, Role: implementerRole, Unattended: true, FirstAdoptedAt: time.Now().UTC()}
+	localLease := store.Lease{
+		Handle:      localID.Handle,
+		Place:       store.Place{Server: fakeServer, SessionID: "session:local", WindowID: "win:1", BlockID: "block:local"},
+		Incarnation: incarnation(fakeServer, pid),
+		AcquiredAt:  time.Now().UTC(),
+	}
+	registered, regInc, err := e.registerAgentFence(localID, localLease)
+	if err != nil || !registered || regInc.StartTime != st {
+		t.Fatalf("registerAgentFence local = (%v, %+v, %v), want (true, start=%d, nil)", registered, regInc, err, st)
+	}
+	entryPath := filepath.Join(agentFence, strconv.Itoa(pid)+".json")
+
+	// Seed a remote lease with the exact same PID (remote servers have StartTime == 0).
+	remoteServer := "tcp://remote.example:9000"
+	remoteID := store.Identity{Handle: "claude-remote", Kind: core.Claude, Role: implementerRole, FirstAdoptedAt: time.Now().UTC()}
+	if err := e.Store.PutIdentity(remoteID); err != nil {
+		t.Fatal(err)
+	}
+	remoteLease, err := e.Store.AcquireLease(store.Lease{
+		Handle:      remoteID.Handle,
+		Place:       store.Place{Server: remoteServer, SessionID: "session:remote", WindowID: "win:r", BlockID: "block:remote"},
+		Incarnation: incarnation(remoteServer, pid),
+		AcquiredAt:  time.Now().UTC(),
+	}, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if remoteLease.Incarnation.StartTime != 0 {
+		t.Fatalf("remote incarnation unexpectedly had StartTime %d", remoteLease.Incarnation.StartTime)
+	}
+
+	// Releasing the remote lease must NOT remove the local agent's fence entry.
+	remoteRec, ok, err := e.agentOf(remoteID.Handle)
+	if err != nil || !ok {
+		t.Fatalf("agentOf remote: %v %v", ok, err)
+	}
+	if _, err := e.releaseLease(remoteRec, store.Departure{Reason: store.DepartSessionEnd, At: time.Now()}); err != nil {
+		t.Fatalf("releaseLease remote: %v", err)
+	}
+	if _, err := os.Stat(entryPath); err != nil {
+		t.Fatalf("local agent fence entry was deleted by remote release: %v", err)
+	}
+	if code, reason := faultOf(e.HumanGate(func(string) string { return "" })); code != fault.GuardDenied || reason != GuardHumanOnly {
+		t.Errorf("HumanGate after remote release: got %s/%s, want guard_denied/%s", code, reason, GuardHumanOnly)
+	}
+
+	// Unregistering with a local lease missing StartTime or having a different StartTime must also leave the entry intact.
+	missingStart := localLease
+	missingStart.Incarnation.StartTime = 0
+	if err := e.unregisterAgentFence(missingStart); err != nil {
+		t.Fatalf("unregisterAgentFence missing start time: %v", err)
+	}
+	otherStart := localLease
+	otherStart.Incarnation.StartTime = st + 1234
+	if err := e.unregisterAgentFence(otherStart); err != nil {
+		t.Fatalf("unregisterAgentFence mismatched start time: %v", err)
+	}
+	if _, err := os.Stat(entryPath); err != nil {
+		t.Fatalf("local agent fence entry was deleted by non-matching local lease: %v", err)
+	}
+
+	// Unregistering with the exact matching local lease removes the entry.
+	if err := e.unregisterAgentFence(localLease); err != nil {
+		t.Fatalf("unregisterAgentFence matching local lease: %v", err)
+	}
+	if _, err := os.Stat(entryPath); !os.IsNotExist(err) {
+		t.Errorf("local agent fence entry still exists after exact local unregister: %v", err)
+	}
+}
+
+func TestAgentRegistryRegistrationStatusFailureRollbackAndRetry(t *testing.T) {
+	pid := os.Getpid()
+	st, err := processStartTime(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("explicit status and live start time failure", func(t *testing.T) {
+		p := store.Paths{Home: t.TempDir()}
+		agentFence := filepath.Join(t.TempDir(), "agents")
+		e := Env{
+			Paths:         p,
+			Store:         store.Store{P: p},
+			Now:           time.Now,
+			AgentFenceDir: agentFence,
+		}
+		id := store.Identity{Handle: "claude-01", Kind: core.Claude, Role: implementerRole}
+
+		// Remote server is explicitly unregistered with nil error.
+		reg, inc, err := e.registerAgentFence(id, store.Lease{
+			Handle:      id.Handle,
+			Place:       store.Place{Server: "tcp://remote.example:9000", BlockID: "block:r"},
+			Incarnation: store.Incarnation{PID: pid},
+		})
+		if err != nil || reg || inc != (store.Incarnation{}) {
+			t.Fatalf("remote registerAgentFence = (%v, %+v, %v), want (false, {}, nil)", reg, inc, err)
+		}
+
+		// Gone/non-existent local PID is explicitly unregistered with nil error.
+		reg, inc, err = e.registerAgentFence(id, store.Lease{
+			Handle:      id.Handle,
+			Place:       store.Place{Server: fakeServer, BlockID: "block:dead"},
+			Incarnation: store.Incarnation{PID: exitedPID},
+		})
+		if err != nil || reg || inc != (store.Incarnation{}) {
+			t.Fatalf("gone PID registerAgentFence = (%v, %+v, %v), want (false, {}, nil)", reg, inc, err)
+		}
+
+		// Live local PID whose start time cannot be read must return an error.
+		prevStart := startTimeOf
+		startTimeOf = func(int) (int64, error) { return 0, errors.New("stat unreadable") }
+		t.Cleanup(func() { startTimeOf = prevStart })
+		reg, _, err = e.registerAgentFence(id, store.Lease{
+			Handle:      id.Handle,
+			Place:       store.Place{Server: fakeServer, BlockID: "block:live"},
+			Incarnation: store.Incarnation{PID: pid},
+		})
+		if err == nil || reg {
+			t.Fatalf("live PID with startTimeOf error: got (%v, %v), want (false, non-nil err)", reg, err)
+		}
+		startTimeOf = prevStart
+
+		// Live local PID with readable start time returns registered=true and resolved StartTime.
+		reg, inc, err = e.registerAgentFence(id, store.Lease{
+			Handle:      id.Handle,
+			Place:       store.Place{Server: fakeServer, BlockID: "block:live"},
+			Incarnation: store.Incarnation{PID: pid},
+		})
+		if err != nil || !reg || inc.PID != pid || inc.StartTime != st {
+			t.Fatalf("live PID registerAgentFence = (%v, %+v, %v), want (true, {PID:%d StartTime:%d}, nil)", reg, inc, err, pid, st)
+		}
+	})
+
+	t.Run("fence write failure leaves no lease and retry succeeds", func(t *testing.T) {
+		p := store.Paths{Home: t.TempDir()}
+		agentFence := filepath.Join(t.TempDir(), "agents")
+		// Block directory creation with a regular file so registerAgentFence fails.
+		if err := os.WriteFile(agentFence, []byte("not-a-dir"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		term := &fakeTerm{
+			fgPID:    pid,
+			windows:  map[string]string{"block:w": "win:1"},
+			sessions: map[string]string{"win:1": "session:epic"},
+			fgs:      map[string]rex.Process{"block:w": {PID: pid, Name: "claude"}},
+		}
+		e := Env{
+			Paths:         p,
+			Store:         store.Store{P: p},
+			Rex:           term,
+			AMQ:           &amq.Fake{},
+			Now:           time.Now,
+			FenceDir:      filepath.Join(t.TempDir(), "consult"),
+			AgentFenceDir: agentFence,
+			Ancestors:     func() ([]proc, error) { return []proc{{PID: 99999, Name: "corex"}, {PID: pid, Name: "bash"}}, nil },
+		}
+		if err := e.Store.PutSessionPolicy(store.SessionPolicy{
+			Kind:       store.PolicyEpic,
+			SessionID:  "session:epic",
+			Server:     fakeServer,
+			LeadRole:   implementerRole,
+			LeadHandle: "claude-01",
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// First adopt attempt fails on fence registry write.
+		if _, err := e.Hook(context.Background(), EventSessionStart, core.Claude, Location{Block: "block:w"}, HookInput{
+			SessionID:  "worker-sess",
+			AgentPID:   pid,
+			Unattended: true,
+		}); err == nil {
+			t.Fatal("expected Hook to fail when agent fence registry is unwritable")
+		}
+		leases, err := e.Store.Leases()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(leases) != 0 {
+			t.Fatalf("expected no committed lease after fence write failure, got %+v", leases)
+		}
+		ids, err := e.Store.Identities()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(ids) != 0 {
+			t.Fatalf("expected no committed identity after fence write failure, got %+v", ids)
+		}
+
+		// Fix the fence registry path and retry adoption.
+		if err := os.Remove(agentFence); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.Hook(context.Background(), EventSessionStart, core.Claude, Location{Block: "block:w"}, HookInput{
+			SessionID:  "worker-sess",
+			AgentPID:   pid,
+			Unattended: true,
+		}); err != nil {
+			t.Fatalf("retry Hook after fixing agent fence registry: %v", err)
+		}
+		entryPath := filepath.Join(agentFence, strconv.Itoa(pid)+".json")
+		if _, err := os.Stat(entryPath); err != nil {
+			t.Fatalf("expected agent fence entry after retry: %v", err)
+		}
+		leases, err = e.Store.Leases()
+		if err != nil || len(leases) != 1 {
+			t.Fatalf("expected 1 committed lease after retry, got %d (%v)", len(leases), err)
+		}
+	})
+
+	t.Run("store write failure rolls back fence registration and retry succeeds", func(t *testing.T) {
+		p := store.Paths{Home: t.TempDir()}
+		agentFence := filepath.Join(t.TempDir(), "agents")
+		term := &fakeTerm{
+			fgPID:    pid,
+			windows:  map[string]string{"block:w": "win:1"},
+			sessions: map[string]string{"win:1": "session:epic"},
+			fgs:      map[string]rex.Process{"block:w": {PID: pid, Name: "claude"}},
+		}
+		e := Env{
+			Paths:         p,
+			Store:         store.Store{P: p},
+			Rex:           term,
+			AMQ:           &amq.Fake{},
+			Now:           time.Now,
+			FenceDir:      filepath.Join(t.TempDir(), "consult"),
+			AgentFenceDir: agentFence,
+			Ancestors:     func() ([]proc, error) { return []proc{{PID: 99999, Name: "corex"}, {PID: pid, Name: "bash"}}, nil },
+		}
+		if err := e.Store.PutSessionPolicy(store.SessionPolicy{
+			Kind:       store.PolicyEpic,
+			SessionID:  "session:epic",
+			Server:     fakeServer,
+			LeadRole:   implementerRole,
+			LeadHandle: "claude-01",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		// Make leases directory read-only so e.agents() and registerAgentFence
+		// succeed, then AcquireLease fails and triggers fence rollback.
+		leasesDir := filepath.Join(p.Home, "leases")
+		if err := os.MkdirAll(leasesDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(leasesDir, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(leasesDir, 0o700) })
+		if _, err := e.Hook(context.Background(), EventSessionStart, core.Claude, Location{Block: "block:w"}, HookInput{
+			SessionID:  "worker-sess",
+			AgentPID:   pid,
+			Unattended: true,
+		}); err == nil {
+			t.Fatal("expected Hook to fail when leases dir is read-only")
+		}
+		if _, err := os.Stat(agentFence); err != nil {
+			t.Fatalf("expected registerAgentFence to have run and created %s before AcquireLease failed: %v", agentFence, err)
+		}
+		entryPath := filepath.Join(agentFence, strconv.Itoa(pid)+".json")
+		if _, err := os.Stat(entryPath); !os.IsNotExist(err) {
+			t.Fatalf("expected agent fence entry to be rolled back on store commit failure, got: %v", err)
+		}
+
+		// Restore write permission on leases dir and retry.
+		if err := os.Chmod(leasesDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.Hook(context.Background(), EventSessionStart, core.Claude, Location{Block: "block:w"}, HookInput{
+			SessionID:  "worker-sess",
+			AgentPID:   pid,
+			Unattended: true,
+		}); err != nil {
+			t.Fatalf("retry Hook after fixing leases path: %v", err)
+		}
+		if _, err := os.Stat(entryPath); err != nil {
+			t.Fatalf("expected agent fence entry after retry: %v", err)
+		}
+	})
 }

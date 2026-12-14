@@ -531,23 +531,51 @@ func (e Env) commitAdoption(ctx context.Context, p adoptionProbe, kind core.Kind
 			return c, err
 		}
 	}
+	// Register the local agent process in the per-UID fence before committing
+	// the identity/lease so a fence write failure leaves no half-committed
+	// lease behind and can be retried cleanly. If the subsequent store commit
+	// fails, roll back the fence change.
+	registered, regInc, err := e.registerAgentFence(id, lease)
+	if err != nil {
+		return c, fmt.Errorf("record %s in the agent fence registry: %w", handle, err)
+	}
+	if registered {
+		lease.Incarnation = regInc
+	}
+	sameLocalOwn := hasOwn && own.Live() && own.lease != nil &&
+		localServer(own.lease.Server) && own.lease.Server == lease.Server &&
+		own.lease.Incarnation.PID == lease.Incarnation.PID &&
+		own.lease.Incarnation.StartTime == lease.Incarnation.StartTime
+	rollbackFence := func() {
+		if !registered {
+			return
+		}
+		if sameLocalOwn {
+			if _, _, rerr := e.registerAgentFence(own.Identity, *own.lease); rerr != nil {
+				fmt.Fprintf(Diagnostics, "restore agent fence for %s after commit failure: %v\n", own.Handle, rerr)
+			}
+			return
+		}
+		if rerr := e.unregisterAgentFence(lease); rerr != nil {
+			fmt.Fprintf(Diagnostics, "rollback agent fence for %s after commit failure: %v\n", handle, rerr)
+		}
+	}
 	// Leased before the waker starts: whatever happens next, departure and
 	// collection find this lease and retire the handle's waker, which amq
 	// identifies by the handle its saved target names, and a later hook
 	// finishes the adoption.
 	if err := e.Store.PutIdentity(id); err != nil {
+		rollbackFence()
 		return c, err
 	}
 	if lease, err = e.Store.AcquireLease(lease, now); err != nil {
+		rollbackFence()
 		return c, err
 	}
-	if hasOwn && own.Live() && own.lease != nil && own.lease.Incarnation.PID != lease.Incarnation.PID {
-		if err := e.unregisterAgentFence(own.lease.Incarnation); err != nil {
+	if hasOwn && own.Live() && own.lease != nil && !sameLocalOwn {
+		if err := e.unregisterAgentFence(*own.lease); err != nil {
 			fmt.Fprintf(Diagnostics, "unregister replaced agent fence for %s: %v\n", own.Handle, err)
 		}
-	}
-	if err := e.registerAgentFence(id, lease); err != nil {
-		return c, fmt.Errorf("record %s in the agent fence registry: %w", handle, err)
 	}
 	if takeover {
 		// AcquireLease gave this process the next epoch, so a late release

@@ -177,14 +177,24 @@ func (e Env) takeRole(ctx context.Context, loc Location, h core.Handle, session,
 			return agent{}, err
 		}
 	}
+	prevRole := rec.Role
 	rec.Role = role
-	if err := e.Store.PutIdentity(rec.Identity); err != nil {
-		return agent{}, err
-	}
+	registered := false
 	if rec.Live() {
-		if err := e.registerAgentFence(rec.Identity, *rec.lease); err != nil {
+		var err error
+		if registered, _, err = e.registerAgentFence(rec.Identity, *rec.lease); err != nil {
 			return agent{}, fmt.Errorf("update %s in the agent fence registry: %w", rec.Handle, err)
 		}
+	}
+	if err := e.Store.PutIdentity(rec.Identity); err != nil {
+		if registered {
+			prev := rec.Identity
+			prev.Role = prevRole
+			if _, _, rerr := e.registerAgentFence(prev, *rec.lease); rerr != nil {
+				fmt.Fprintf(Diagnostics, "restore agent fence for %s after join failure: %v\n", rec.Handle, rerr)
+			}
+		}
+		return agent{}, err
 	}
 	e.refreshTitle(ctx, rec)
 	if err := e.Rex.RenameBlock(ctx, loc.Block, core.PaneLabel(rec.Handle, rec.Role, rec.Task)); err != nil {
