@@ -451,14 +451,27 @@ func controlPlane(p store.Provenance) bool {
 }
 
 // provenanceOf is h's provenance as the adapter recorded it at sending.
-func (e Env) provenanceOf(fileID string, h amq.Header) (store.Provenance, bool, error) {
-	if h.ID == "" || h.ID != fileID {
+// It is read-only (never claims an unbound pending token).
+func (e Env) provenanceOf(owner core.Handle, box amq.Box, fileID string, h amq.Header) (store.Provenance, bool, error) {
+	p, ok, _, err := e.lookupProvenance(owner, box, fileID, h, false)
+	return p, ok, err
+}
+
+func (e Env) provenanceInSession(members []agent, fileID string, h amq.Header) (store.Provenance, bool, error) {
+	if fileID == "" || h.ID != fileID {
 		return store.Provenance{}, false, nil
 	}
+	if p, ok, err := e.Store.CommittedProvenance(fileID); err != nil || ok {
+		return p, ok, err
+	}
 	var ac adapterContext
-	h.ContextOf(store.ProvenanceContextKey, &ac)
-	p, ok, _, err := e.lookupProvenance(fileID, ac.Token, core.Handle(h.From), h.To)
-	return p, ok, err
+	if !h.ContextOf(store.ProvenanceContextKey, &ac) || ac.Token == "" {
+		return store.Provenance{}, false, nil
+	}
+	if sm, found := e.findInSession(members, fileID); found {
+		return e.provenanceOf(sm.owner, sm.box, fileID, h)
+	}
+	return store.Provenance{}, false, nil
 }
 
 // gaps collects coverage gaps by kind, in first-seen order.
@@ -594,7 +607,7 @@ func (e Env) buildView(ctx context.Context, key core.SessionKey) (SessionView, e
 	var control []amq.Header
 	for _, m := range msgs {
 		h := cache[m.ID]
-		p, ok, err := e.provenanceOf(m.ID, h)
+		p, ok, err := e.provenanceInSession(members, m.ID, h)
 		if err != nil {
 			return v, err
 		}
@@ -706,16 +719,16 @@ func (e Env) ReadSessionMessages(ctx context.Context, loc Location, ids []string
 	for _, id := range ids {
 		// An id names a file: one that could name another directory is
 		// nobody's message.
-		var h amq.Header
+		var sm sessionMessage
 		found := false
 		if id != "" && !strings.ContainsAny(id, "/\\") && !strings.HasPrefix(id, ".") {
-			h, found = e.findInSession(members, id)
+			sm, found = e.findInSession(members, id)
 		}
 		if !found {
 			g.add(GapNotFound, "no agent of this session holds it", id)
 			continue
 		}
-		p, ok, err := e.provenanceOf(id, h)
+		p, ok, err := e.provenanceOf(sm.owner, sm.box, id, sm.header)
 		switch {
 		case err != nil:
 			return out, err
@@ -724,7 +737,7 @@ func (e Env) ReadSessionMessages(ctx context.Context, loc Location, ids []string
 		case !inSession(p, key):
 			g.add(GapOtherSession, "sent from or to another session, so it is not read", id)
 		default:
-			authorized = append(authorized, h)
+			authorized = append(authorized, sm.header)
 		}
 	}
 	read, missing := e.readBodies(ctx, lead.Handle, agents, authorized, true)
@@ -736,15 +749,21 @@ func (e Env) ReadSessionMessages(ctx context.Context, loc Location, ids []string
 	return out, nil
 }
 
+type sessionMessage struct {
+	owner  core.Handle
+	box    amq.Box
+	header amq.Header
+}
+
 // findInSession finds message id's header in a mailbox of members: a copy
 // received (read or not) or sent.
-func (e Env) findInSession(members []agent, id string) (amq.Header, bool) {
+func (e Env) findInSession(members []agent, id string) (sessionMessage, bool) {
 	for _, r := range members {
 		for _, box := range []amq.Box{amq.BoxUnread, amq.BoxDrained, amq.BoxSent} {
 			if h, err := amq.ReadHeader(e.Paths.Root(), string(r.Handle), box, id); err == nil {
-				return h, true
+				return sessionMessage{owner: r.Handle, box: box, header: h}, true
 			}
 		}
 	}
-	return amq.Header{}, false
+	return sessionMessage{}, false
 }

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/loaful/corex/internal/amq"
@@ -67,12 +68,11 @@ func (e Env) gatewayEndpoint(rec agent) (core.Endpoint, error) {
 // admitted is one unread message kept by the arrival gate, carrying the header
 // metadata and provenance verdict collected in the gate's single pass.
 type admitted struct {
-	id         string
-	priority   string
-	passive    bool
-	readable   bool
-	verdict    core.SenderVerdict
-	holdReason string
+	id       string
+	priority string
+	passive  bool
+	readable bool
+	verdict  core.SenderVerdict
 }
 
 func admittedIDs(msgs []admitted) []string {
@@ -120,20 +120,14 @@ func senderVerdict(p store.Provenance, committed bool) core.SenderVerdict {
 // its filename id, or that the adapter has no record of (sent with amq
 // directly), is judged as an unverified send: its header's labels and sender
 // name prove nothing, so it never reaches a personal or consultant agent and
-// never names a sender (S3). A pending-only provenance record binds to at most
-// one concrete message id for admission, and still never names a sender
-// (Committed == false).
-func (e Env) judge(reader core.Endpoint, fileID string, h amq.Header, links []core.Link) (core.Decision, core.Endpoint, core.SenderVerdict, error) {
-	var p store.Provenance
-	var ok, committed bool
-	var err error
-	if h.ID != "" && h.ID == fileID {
-		var ac adapterContext
-		h.ContextOf(store.ProvenanceContextKey, &ac)
-		p, ok, committed, err = e.lookupProvenance(fileID, ac.Token, core.Handle(h.From), h.To)
-		if err != nil {
-			return core.Decision{}, core.Endpoint{}, core.SenderVerdict{}, err
-		}
+// never names a sender (S3). A pending-only provenance record requires the
+// send-time content digest to match and binds write-once to at most one
+// concrete message id for admission (when claim is true), and still never
+// names a sender (Committed == false).
+func (e Env) judge(reader core.Endpoint, box amq.Box, fileID string, h amq.Header, links []core.Link, claim bool) (core.Decision, core.Endpoint, core.SenderVerdict, error) {
+	p, ok, committed, err := e.lookupProvenance(reader.Handle, box, fileID, h, claim)
+	if err != nil {
+		return core.Decision{}, core.Endpoint{}, core.SenderVerdict{}, err
 	}
 	from, op := p.From, p.Operation(reader.Handle)
 	if !ok {
@@ -149,46 +143,54 @@ func (e Env) judge(reader core.Endpoint, fileID string, h amq.Header, links []co
 	return core.CanExchange(from, reader, op, links), from, senderVerdict(p, committed), nil
 }
 
-// lookupProvenance resolves message provenance for id, preferring committed
-// provenance and anchoring any unbound pending token against the sender's
-// earliest matching outbox copy. While a live local Env.post has not yet
-// written its outbox copy, an unbound pending token is never auto-claimed so a
-// forged copy sorting ahead of the genuine message cannot steal the binding.
-func (e Env) lookupProvenance(id, token string, from core.Handle, to []string) (store.Provenance, bool, bool, error) {
-	if p, ok, err := e.Store.CommittedProvenance(id); err != nil || ok {
+// lookupProvenance resolves message provenance for fileID in owner's box,
+// preferring committed provenance (without reading the message body) and
+// verifying the send-time content digest on any active pending record.
+// Callers on read-only paths pass claim=false so lookups never write
+// pending/<token>.id as a side effect.
+func (e Env) lookupProvenance(owner core.Handle, box amq.Box, fileID string, h amq.Header, claim bool) (store.Provenance, bool, bool, error) {
+	if fileID == "" || h.ID != fileID {
+		return store.Provenance{}, false, false, nil
+	}
+	if p, ok, err := e.Store.CommittedProvenance(fileID); err != nil || ok {
 		return p, ok, ok, err
 	}
-	if id == "" || token == "" {
+	var ac adapterContext
+	if !h.ContextOf(store.ProvenanceContextKey, &ac) || ac.Token == "" {
 		return store.Provenance{}, false, false, nil
 	}
-	if err := e.bindPendingFromOutbox(token, from, to); err != nil {
+	hasPending, err := e.Store.HasPendingProvenance(ac.Token)
+	if err != nil {
 		return store.Provenance{}, false, false, err
 	}
-	if p, unbound, err := e.Store.UnboundPendingProvenance(token, from, to); err != nil {
-		return store.Provenance{}, false, false, err
-	} else if unbound && e.pendingSenderLive(p) {
+	if !hasPending {
+		if p, ok, cerr := e.Store.CommittedProvenance(fileID); cerr != nil || ok {
+			return p, ok, ok, cerr
+		}
 		return store.Provenance{}, false, false, nil
 	}
-	return e.Store.LookupProvenance(id, token, from, to)
+	digest, err := e.contentDigestAt(owner, box, fileID)
+	if err != nil {
+		return store.Provenance{}, false, false, err
+	}
+	return e.Store.LookupProvenanceForMessage(fileID, ac.Token, core.Handle(h.From), h.To, digest, claim)
 }
 
-// pendingProvenance resolves an active pending provenance record for message
-// id, anchoring any unbound pending token against the sender's earliest
-// matching outbox copy first and refusing to auto-claim while a live parent
-// send has not yet written its outbox copy.
-func (e Env) pendingProvenance(id, token string, from core.Handle, to []string) (store.Provenance, bool, error) {
-	if id == "" || token == "" {
-		return store.Provenance{}, false, nil
+func (e Env) contentDigestAt(owner core.Handle, box amq.Box, fileID string) (string, error) {
+	if owner == "" || box == "" || fileID == "" {
+		return "", nil
 	}
-	if err := e.bindPendingFromOutbox(token, from, to); err != nil {
-		return store.Provenance{}, false, err
+	hdr, body, err := amq.ReadMessageBody(e.Paths.Root(), string(owner), box, fileID)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
 	}
-	if p, unbound, err := e.Store.UnboundPendingProvenance(token, from, to); err != nil {
-		return store.Provenance{}, false, err
-	} else if unbound && e.pendingSenderLive(p) {
-		return store.Provenance{}, false, nil
+	if err != nil {
+		return "", err
 	}
-	return e.Store.PendingProvenanceOf(id, token, from, to)
+	if hdr.ID != fileID {
+		return "", nil
+	}
+	return store.PendingContentDigest(hdr.Subject, hdr.Thread, body), nil
 }
 
 func (e Env) pendingSenderLive(p store.Provenance) bool {
@@ -197,41 +199,6 @@ func (e Env) pendingSenderLive(p store.Provenance) bool {
 	}
 	now := e.Now().UTC()
 	return now.Sub(p.At) < pendingReminderGrace && !p.At.After(now.Add(time.Minute))
-}
-
-// pendingSendInFlight reports whether h carries an unbound pending token of a
-// live in-flight Env.post whose send-time provenance would allow reader. While
-// amq is between delivering inbox/new and writing outbox/sent, admit holds
-// such candidates unread and unexposed rather than auto-claiming an arbitrary
-// id or prematurely quarantining the legitimate message.
-func (e Env) pendingSendInFlight(reader core.Endpoint, fileID string, h amq.Header, links []core.Link) bool {
-	if h.ID == "" || h.ID != fileID {
-		return false
-	}
-	var ac adapterContext
-	if !h.ContextOf(store.ProvenanceContextKey, &ac) || ac.Token == "" {
-		return false
-	}
-	p, unbound, err := e.Store.UnboundPendingProvenance(ac.Token, core.Handle(h.From), h.To)
-	if err != nil || !unbound || !e.pendingSenderLive(p) {
-		return false
-	}
-	op := p.Operation(reader.Handle)
-	return op.Addressed != nil && core.CanExchange(p.From, reader, op, links).Allow
-}
-
-func (e Env) bindPendingFromOutbox(token string, from core.Handle, to []string) error {
-	if token == "" || from == "" {
-		return nil
-	}
-	needs, err := e.Store.PendingNeedsAuthoritativeBinding(token, from, to)
-	if err != nil || !needs {
-		return err
-	}
-	if hdr, ok := e.sentHeaderWithToken(from, token, to); ok {
-		return e.Store.BindPendingProvenance(token, hdr.ID)
-	}
-	return nil
 }
 
 // pendingReminderGrace bounds how long admit defers quarantining an unverified
@@ -267,7 +234,7 @@ func (e Env) pendingReminderInFlight(reader core.Endpoint, fileID string, h amq.
 	if !h.ContextOf("follow_up", &fu) || fu.RequestID == "" || fu.To == "" || !slices.Contains(h.Refs, fu.RequestID) {
 		return false
 	}
-	reqHdr, found := e.readReminderParentHeader(reader.Handle, core.Handle(fu.To), fu.RequestID)
+	reqHdr, reqOwner, reqBox, found := e.readReminderParentHeader(reader.Handle, core.Handle(fu.To), fu.RequestID)
 	if !found || reqHdr.ID != fu.RequestID || reqHdr.From != h.From || !slices.Equal(reqHdr.To, []string{fu.To}) {
 		return false
 	}
@@ -283,7 +250,15 @@ func (e Env) pendingReminderInFlight(reader core.Endpoint, fileID string, h amq.
 	if !reqHdr.ContextOf(store.ProvenanceContextKey, &reqAC) || reqAC.Token == "" {
 		return false
 	}
-	reqProv, ok, err := e.pendingProvenance(reqHdr.ID, reqAC.Token, core.Handle(reqHdr.From), reqHdr.To)
+	hasPending, err := e.Store.HasPendingProvenance(reqAC.Token)
+	if err != nil || !hasPending {
+		return false
+	}
+	digest, err := e.contentDigestAt(reqOwner, reqBox, reqHdr.ID)
+	if err != nil {
+		return false
+	}
+	reqProv, ok, err := e.Store.PendingProvenanceOf(reqHdr.ID, reqAC.Token, core.Handle(reqHdr.From), reqHdr.To, digest)
 	if err != nil || !ok {
 		return false
 	}
@@ -302,17 +277,17 @@ func (e Env) pendingReminderInFlight(reader core.Endpoint, fileID string, h amq.
 	return e.pendingSenderLive(reqProv)
 }
 
-func (e Env) readReminderParentHeader(sender, recipient core.Handle, reqID string) (amq.Header, bool) {
+func (e Env) readReminderParentHeader(sender, recipient core.Handle, reqID string) (amq.Header, core.Handle, amq.Box, bool) {
 	root := e.Paths.Root()
 	if hdr, err := amq.ReadHeader(root, string(sender), amq.BoxSent, reqID); err == nil {
-		return hdr, true
+		return hdr, sender, amq.BoxSent, true
 	}
 	for _, box := range []amq.Box{amq.BoxUnread, amq.BoxDrained} {
 		if hdr, err := amq.ReadHeader(root, string(recipient), box, reqID); err == nil {
-			return hdr, true
+			return hdr, recipient, box, true
 		}
 	}
-	return amq.Header{}, false
+	return amq.Header{}, "", "", false
 }
 
 // admit is the arrival gate: it moves the unread mail rec may not receive
@@ -368,7 +343,7 @@ func (e Env) admitMailWithHeld(ctx context.Context, rec agent) ([]admitted, []ad
 		case err != nil:
 			d = core.Decision{Reason: core.ReasonUnreadableHeader}
 		default:
-			if d, from, verdict, err = e.judge(reader, id, hdr, links); err != nil {
+			if d, from, verdict, err = e.judge(reader, amq.BoxUnread, id, hdr, links, true); err != nil {
 				return nil, nil, err
 			}
 		}
@@ -380,23 +355,12 @@ func (e Env) admitMailWithHeld(ctx context.Context, rec agent) ([]admitted, []ad
 			// Parent Env.post is still live and has not yet committed
 			// authoritative notice_id provenance: leave unread and unexposed
 			// instead of admitting an unauthenticated ID or quarantining early.
-			held = append(held, admitted{id: id, priority: hdr.Priority, passive: hdr.Passive(), readable: true, holdReason: "reminder_settling"})
+			held = append(held, admitted{id: id, priority: hdr.Priority, passive: hdr.Passive(), readable: true})
 			continue
 		}
-		if e.pendingSendInFlight(reader, id, hdr, links) {
-			// Parent Env.post is still live between inbox delivery and outbox
-			// write: hold unread and unexposed until outbox or commit anchors
-			// the real message ID.
-			held = append(held, admitted{id: id, priority: hdr.Priority, passive: hdr.Passive(), readable: true, holdReason: "pending_settling"})
-			continue
-		}
-		quarantined, holdReason, liveVerdict, err := e.quarantineFenced(ctx, rec, id, hdr, from, d)
+		quarantined, liveVerdict, err := e.quarantineFenced(ctx, rec, id, hdr, from, d)
 		if err != nil {
 			return nil, nil, err
-		}
-		if holdReason != "" {
-			held = append(held, admitted{id: id, priority: hdr.Priority, passive: hdr.Passive(), readable: true, holdReason: holdReason})
-			continue
 		}
 		if !quarantined {
 			kept = append(kept, admitted{id: id, priority: hdr.Priority, passive: hdr.Passive(), readable: true, verdict: liveVerdict})
@@ -416,52 +380,46 @@ var errReaderMoved = errors.New("the reader's placement changed during the arriv
 // read, and after a readable message is judged again there by the endpoints
 // and links as they are then: one they allow is kept with the re-judged
 // verdict, its reason dropped.
-func (e Env) quarantineFenced(ctx context.Context, rec agent, id string, hdr amq.Header, from core.Endpoint, d core.Decision) (bool, string, core.SenderVerdict, error) {
+func (e Env) quarantineFenced(ctx context.Context, rec agent, id string, hdr amq.Header, from core.Endpoint, d core.Decision) (bool, core.SenderVerdict, error) {
 	root, h := e.Paths.Root(), string(rec.Handle)
 	reader, err := e.gatewayEndpoint(rec)
 	if err != nil {
-		return false, "", core.SenderVerdict{}, err
+		return false, core.SenderVerdict{}, err
 	}
 	q := store.Quarantined{ID: id, Handle: rec.Handle, From: from, To: reader, Decision: d, At: e.Now().UTC()}
 	if err := e.Store.PrepareQuarantine(q); err != nil {
-		return false, "", core.SenderVerdict{}, fmt.Errorf("quarantine %s for %s: %w", id, h, err)
+		return false, core.SenderVerdict{}, fmt.Errorf("quarantine %s for %s: %w", id, h, err)
 	}
 	unlock, err := e.Store.LockLifecycle(ctx)
 	if err != nil {
-		return false, "", core.SenderVerdict{}, err
+		return false, core.SenderVerdict{}, err
 	}
 	defer unlock()
 	now, ok, err := e.agentOf(rec.Handle)
 	if err != nil {
-		return false, "", core.SenderVerdict{}, err
+		return false, core.SenderVerdict{}, err
 	}
 	if !ok || !placedAsRead(now, rec) {
 		_ = e.Store.DropQuarantineReason(rec.Handle, id)
-		return false, "", core.SenderVerdict{}, errReaderMoved
+		return false, core.SenderVerdict{}, errReaderMoved
 	}
 	liveReader, err := e.gatewayEndpoint(now)
 	if err != nil {
-		return false, "", core.SenderVerdict{}, err
+		return false, core.SenderVerdict{}, err
 	}
 	updated := liveReader != q.To
 	q.To = liveReader
 	if d.Reason != core.ReasonUnreadableHeader {
 		links, err := e.Store.Links()
 		if err != nil {
-			return false, "", core.SenderVerdict{}, err
+			return false, core.SenderVerdict{}, err
 		}
-		again, liveFrom, liveVerdict, err := e.judge(liveReader, id, hdr, links)
+		again, liveFrom, liveVerdict, err := e.judge(liveReader, amq.BoxUnread, id, hdr, links, true)
 		if err != nil {
-			return false, "", core.SenderVerdict{}, err
+			return false, core.SenderVerdict{}, err
 		}
 		if again.Allow {
-			return false, "", liveVerdict, e.Store.DropQuarantineReason(rec.Handle, id)
-		}
-		if again.Reason == core.ReasonUnverified && e.pendingReminderInFlight(liveReader, id, hdr) {
-			return false, "reminder_settling", core.SenderVerdict{}, e.Store.DropQuarantineReason(rec.Handle, id)
-		}
-		if e.pendingSendInFlight(liveReader, id, hdr, links) {
-			return false, "pending_settling", core.SenderVerdict{}, e.Store.DropQuarantineReason(rec.Handle, id)
+			return false, liveVerdict, e.Store.DropQuarantineReason(rec.Handle, id)
 		}
 		if again != d || liveFrom != from {
 			q.Decision, q.From = again, liveFrom
@@ -471,14 +429,14 @@ func (e Env) quarantineFenced(ctx context.Context, rec agent, id string, hdr amq
 	if updated {
 		// What decided changed meanwhile: the reason says what did.
 		if err := e.Store.PrepareQuarantine(q); err != nil {
-			return false, "", core.SenderVerdict{}, err
+			return false, core.SenderVerdict{}, err
 		}
 	}
 	if _, err := e.Store.MoveToQuarantine(filepath.Join(amq.Inbox(root, h), id+".md"), q); err != nil {
-		return false, "", core.SenderVerdict{}, fmt.Errorf("quarantine %s for %s: %w", id, h, err)
+		return false, core.SenderVerdict{}, fmt.Errorf("quarantine %s for %s: %w", id, h, err)
 	}
 	fmt.Fprintf(Diagnostics, "quarantined %s for %s from %s: %s\n", id, h, hdr.From, q.Decision.Reason)
-	return true, "", core.SenderVerdict{}, nil
+	return true, core.SenderVerdict{}, nil
 }
 
 // placedAsRead reports whether now, read again, is placed as rec was read:
@@ -578,6 +536,7 @@ func (e Env) post(ctx context.Context, o Outgoing) (amq.Sent, []byte, error) {
 	}
 	to := o.To
 	verb, args := "send", []string{"--me", string(o.From)}
+	var replyOrig amq.Header
 	if o.ReplyTo != "" {
 		verb = "reply"
 		args = append(args, "--id", o.ReplyTo)
@@ -593,6 +552,7 @@ func (e Env) post(ctx context.Context, o Outgoing) (amq.Sent, []byte, error) {
 				return amq.Sent{}, nil, err
 			}
 		}
+		replyOrig = orig.header
 		to = []core.Handle{core.Handle(orig.header.From)}
 		if orig.box == amq.BoxSent {
 			to = handles(orig.header.To)
@@ -618,6 +578,7 @@ func (e Env) post(ctx context.Context, o Outgoing) (amq.Sent, []byte, error) {
 	if p.To, err = e.checkedRecipients(from, to, o, links); err != nil {
 		return amq.Sent{}, nil, err
 	}
+	p.ContentSHA256 = pendingContentDigestForPost(o.From, p.To, o.ReplyTo != "", replyOrig, o.Args)
 	ctxJSON, err := withToken(o.Context, p.Token)
 	if err != nil {
 		return amq.Sent{}, nil, err
@@ -628,8 +589,9 @@ func (e Env) post(ctx context.Context, o Outgoing) (amq.Sent, []byte, error) {
 	sent, out, err := e.AMQ.Post(ctx, e.Paths.Root(), verb, append(append(args, "--context", string(ctxJSON)), o.Args...)...)
 	if err != nil && sent.ID == "" {
 		// amq may have failed after delivering (it delivers before it
-		// writes the outbox copy): the copy carries the token if it exists.
-		if hdr, ok := e.sentHeaderWithToken(o.From, p.Token, endpointHandles(p.To)); ok {
+		// writes the outbox copy): the copy carries the token and matches
+		// the send-time content digest if it exists.
+		if hdr, ok := e.sentHeaderWithToken(o.From, p.Token, endpointHandles(p.To), p.ContentSHA256); ok {
 			sent = amq.Sent{ID: hdr.ID, Thread: hdr.Thread, To: hdr.To}
 		}
 	}
@@ -685,10 +647,58 @@ func (e Env) commitReminderProvenance(from core.Endpoint, sent amq.Sent) {
 	}
 }
 
+// pendingContentDigestForPost computes the send-time content digest of an
+// Outgoing post from its parsed subject, thread (defaulting as amq does), and
+// literal body.
+func pendingContentDigestForPost(from core.Handle, to []core.Endpoint, isReply bool, orig amq.Header, args []string) string {
+	var subject, thread, body string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			break
+		}
+		if !strings.HasPrefix(a, "-") {
+			continue
+		}
+		name, value, inline := strings.Cut(strings.TrimLeft(a, "-"), "=")
+		switch name {
+		case "allow-empty", "allow-self", "strict", "json":
+			continue
+		}
+		if !inline {
+			if i+1 >= len(args) {
+				break
+			}
+			i++
+			value = args[i]
+		}
+		switch name {
+		case "subject":
+			subject = value
+		case "thread":
+			thread = value
+		case "body":
+			body = value
+		}
+	}
+	subject = strings.TrimSpace(subject)
+	thread = strings.TrimSpace(thread)
+	if isReply {
+		thread = orig.Thread
+		if subject == "" {
+			subject = amq.ReplySubject(orig.Subject)
+		}
+	} else if thread == "" && len(to) == 1 {
+		thread = amq.P2PThread(string(from), endpointHandles(to))
+	}
+	return store.PendingContentDigest(subject, thread, []byte(body))
+}
+
 // sentHeaderWithToken finds the earliest message header in h's outbox whose
-// filename matches its embedded id and whose sender, recipients, and adapter
-// context token match the pending send.
-func (e Env) sentHeaderWithToken(h core.Handle, token string, to []string) (amq.Header, bool) {
+// filename matches its embedded id and whose sender, recipients, adapter
+// context token, and (when provided) send-time content digest match the
+// pending send.
+func (e Env) sentHeaderWithToken(h core.Handle, token string, to []string, contentSHA256 string) (amq.Header, bool) {
 	if h == "" || token == "" {
 		return amq.Header{}, false
 	}
@@ -702,9 +712,16 @@ func (e Env) sentHeaderWithToken(h core.Handle, token string, to []string) (amq.
 			continue
 		}
 		var ac adapterContext
-		if hdr.ContextOf(store.ProvenanceContextKey, &ac) && ac.Token == token {
-			return hdr, true
+		if !hdr.ContextOf(store.ProvenanceContextKey, &ac) || ac.Token != token {
+			continue
 		}
+		if contentSHA256 != "" {
+			digest, derr := e.contentDigestAt(h, amq.BoxSent, id)
+			if derr != nil || digest != contentSHA256 {
+				continue
+			}
+		}
+		return hdr, true
 	}
 	return amq.Header{}, false
 }
@@ -815,7 +832,7 @@ func (e Env) exposed(reader core.Handle, m located) error {
 	if err != nil {
 		return err
 	}
-	d, _, _, err := e.judge(ep, m.id, m.header, links)
+	d, _, _, err := e.judge(ep, m.box, m.id, m.header, links, false)
 	if err != nil {
 		return err
 	}
@@ -1003,9 +1020,7 @@ func (e Env) LinksOf(loc Location) ([]core.Link, error) {
 // after rec's last move.
 func (e Env) sentHere(rec agent, fileID string, h amq.Header) bool {
 	if h.ID != "" && h.ID == fileID {
-		var ac adapterContext
-		h.ContextOf(store.ProvenanceContextKey, &ac)
-		p, ok, _, err := e.lookupProvenance(fileID, ac.Token, rec.Handle, h.To)
+		p, ok, _, err := e.lookupProvenance(rec.Handle, amq.BoxSent, fileID, h, false)
 		if err != nil {
 			return false
 		}

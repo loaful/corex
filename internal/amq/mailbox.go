@@ -126,6 +126,76 @@ func readMessage(r io.Reader) (Header, *bufio.Reader, error) {
 	}
 }
 
+// ReadMessageBody reads the full header and body of message id in handle's
+// box (bounded by MaxMessage), checking MailboxSchema and stripping the single
+// newline after the closing "---" header fence (and DLQ envelope for DLQ boxes).
+func ReadMessageBody(root, handle string, box Box, id string) (Header, []byte, error) {
+	path := filepath.Join(root, "agents", handle, filepath.FromSlash(string(box)), id+".md")
+	var r io.Reader
+	if box == BoxDLQNew || box == BoxDLQCur {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return Header{}, nil, err
+		}
+		rest, ok := bytes.CutPrefix(b, []byte("---\n"))
+		if !ok {
+			return Header{}, nil, errors.New("dead letter has no envelope")
+		}
+		_, original, ok := bytes.Cut(rest, []byte("\n---\n"))
+		if !ok {
+			return Header{}, nil, errors.New("dead letter envelope is not closed")
+		}
+		r = bytes.NewReader(original)
+	} else {
+		f, err := os.Open(path)
+		if err != nil {
+			return Header{}, nil, err
+		}
+		defer f.Close()
+		r = f
+	}
+	h, rest, err := readMessage(r)
+	if err != nil {
+		return Header{}, nil, err
+	}
+	if h.Schema != MailboxSchema {
+		return Header{}, nil, fmt.Errorf("message %s has header schema %d; this adapter reads schema %d", path, h.Schema, MailboxSchema)
+	}
+	b, err := io.ReadAll(rest)
+	if err != nil {
+		return Header{}, nil, err
+	}
+	if bytes.HasPrefix(b, []byte("\r\n")) {
+		b = b[2:]
+	} else if bytes.HasPrefix(b, []byte("\n")) {
+		b = b[1:]
+	}
+	return h, b, nil
+}
+
+// P2PThread is amq's default thread for single-recipient mail between from and to.
+func P2PThread(from string, to []string) string {
+	parties := make([]string, 0, 1+len(to))
+	parties = append(parties, from)
+	parties = append(parties, to...)
+	slices.Sort(parties)
+	return "p2p/" + strings.Join(parties, "__")
+}
+
+// ReplySubject is amq's default subject for a reply to a message whose subject
+// is orig.
+func ReplySubject(orig string) string {
+	s := strings.TrimSpace(orig)
+	switch {
+	case s == "":
+		return "Re: (no subject)"
+	case strings.HasPrefix(strings.ToLower(s), "re:"):
+		return s
+	default:
+		return "Re: " + s
+	}
+}
+
 // BodyPrefix is at most max bytes of the body of message id in handle's
 // box: enough for a list's snippet, never the whole of a large message.
 func BodyPrefix(root, handle string, box Box, id string, max int) (string, error) {

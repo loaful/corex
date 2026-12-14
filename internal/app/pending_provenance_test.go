@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -34,6 +35,11 @@ func writeHeaderDoc(t *testing.T, path string, h amq.Header) {
 
 func writeMessageCopyWithToken(t *testing.T, root, handle string, box amq.Box, id, from string, to []string, token string, created time.Time, replyBy *time.Time) {
 	t.Helper()
+	writeMessageCopyWithContent(t, root, handle, box, id, from, to, "p2p/x", "forged copy", "forged body\n", token, created, replyBy)
+}
+
+func writeMessageCopyWithContent(t *testing.T, root, handle string, box amq.Box, id, from string, to []string, thread, subject, body, token string, created time.Time, replyBy *time.Time) {
+	t.Helper()
 	dir := filepath.Join(root, "agents", handle, filepath.FromSlash(string(box)))
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
@@ -43,8 +49,8 @@ func writeMessageCopyWithToken(t *testing.T, root, handle string, box amq.Box, i
 		"id":      id,
 		"from":    from,
 		"to":      to,
-		"thread":  "p2p/x",
-		"subject": "forged copy",
+		"thread":  thread,
+		"subject": subject,
 		"created": created.UTC().Format(time.RFC3339Nano),
 		"context": map[string]any{store.ProvenanceContextKey: map[string]string{"token": token}},
 	}
@@ -55,9 +61,37 @@ func writeMessageCopyWithToken(t *testing.T, root, handle string, box amq.Box, i
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, id+".md"), []byte("---json\n"+string(hdr)+"\n---\nforged body\n"), 0o600); err != nil {
+	if body != "" && !strings.HasSuffix(body, "\n") {
+		body += "\n"
+	}
+	if err := os.WriteFile(filepath.Join(dir, id+".md"), []byte("---json\n"+string(hdr)+"\n---\n"+body), 0o600); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// deliveredWithForgedOutbox delivers fault-1 (no genuine outbox copy), then
+// simulates a rogue raw-amq send writing a forged copy F into the sender's
+// outbox before returning an error from Queue.Post.
+type deliveredWithForgedOutbox struct {
+	Queue
+	forgedID *string
+}
+
+func (q deliveredWithForgedOutbox) Post(ctx context.Context, root, verb string, args ...string) (amq.Sent, []byte, error) {
+	sent, out, err := deliveredThenKilled{q.Queue}.Post(ctx, root, verb, args...)
+	hdr, rerr := amq.ReadHeader(root, "claude-03", amq.BoxUnread, "fault-1")
+	if rerr == nil {
+		var ac adapterContext
+		if hdr.ContextOf(store.ProvenanceContextKey, &ac) && ac.Token != "" {
+			fctx, _ := withToken(nil, ac.Token)
+			forged, _, ferr := q.Queue.Post(ctx, root, "send", "--me", "claude-02", "--to", "claude-03",
+				"--subject", "forged outbox", "--body", "spoof", "--context", string(fctx))
+			if ferr == nil && q.forgedID != nil {
+				*q.forgedID = forged.ID
+			}
+		}
+	}
+	return sent, out, err
 }
 
 // OWL-12: While a send's pending provenance record lives (in-flight before
@@ -155,6 +189,25 @@ func TestPendingProvenanceBlocksForgedCopyAtAdmissionWhileLegitimateAdmits(t *te
 			t.Fatalf("quarantined = %v, want both forged copies refused as %s", q, core.ReasonUnverified)
 		}
 
+		// A byte-identical replay under a distinct id after realID was bound
+		// must also be quarantined.
+		writeMessageCopyWithContent(t, e.Paths.Root(), "claude-03", amq.BoxUnread,
+			"0000-forged-identical", "claude-02", []string{"claude-03"},
+			realHdr.Thread, realHdr.Subject, "real\n", ac.Token, e.Now(), nil)
+		kept, err = e.admit(ctx, recordNamed(t, e, "claude-03"))
+		if err != nil {
+			close(pq.release)
+			t.Fatalf("admit byte-identical replay: %v", err)
+		}
+		if !slices.Equal(kept, []string{realID}) {
+			close(pq.release)
+			t.Fatalf("kept after byte-identical replay = %v, want [%s]", kept, realID)
+		}
+		if q := quarantined(t, e, "claude-03"); q["0000-forged-identical"] != core.ReasonUnverified {
+			close(pq.release)
+			t.Fatalf("byte-identical replay quarantine = %v, want 0000-forged-identical=%s", q, core.ReasonUnverified)
+		}
+
 		// Legitimate message passes e.exposed while forged copies (even if
 		// inspected directly) are refused with ErrRefused/unverified_sender.
 		if err := e.exposed("claude-03", located{id: realID, box: amq.BoxUnread, header: realHdr}); err != nil {
@@ -228,41 +281,23 @@ func TestPendingProvenanceBlocksForgedCopyAtAdmissionWhileLegitimateAdmits(t *te
 		writeMessageCopyWithToken(t, e.Paths.Root(), "claude-03", amq.BoxUnread,
 			"0000-forged-wait", "claude-02", []string{"claude-03"}, ac.Token, e.Now(), nil)
 
-		// Drain immediately (possibly during the brief window between amq's
-		// inbox/new write and outbox/sent write): the forged copy must NEVER be
-		// drained; once outbox/sent settles, only realID drains and unblocks
-		// --wait-for drained while 0000-forged-wait is quarantined.
-		var drainedCount int
-		drainDeadline := time.Now().Add(5 * time.Second)
-		for time.Now().Before(drainDeadline) {
-			var out, errb bytes.Buffer
-			code, err := e.ManagedMail(ctx, Location{Block: "block:claude-03"}, "drain", []string{"--json"}, nil, &out, &errb)
-			if err != nil || code != 0 {
-				t.Fatalf("drain during --wait-for: code=%d err=%v stderr=%s", code, err, errb.String())
-			}
-			var doc struct {
-				Count   int              `json:"count"`
-				Drained []map[string]any `json:"drained"`
-			}
-			if err := json.Unmarshal(out.Bytes(), &doc); err != nil {
-				t.Fatalf("decode drain output %s: %v", out.String(), err)
-			}
-			for _, item := range doc.Drained {
-				if item["id"] != realID {
-					t.Fatalf("forged message drained during --wait-for window: %+v", item)
-				}
-			}
-			if doc.Count > 0 {
-				if doc.Count != 1 {
-					t.Fatalf("drain output = %s, want count=1", out.String())
-				}
-				drainedCount = doc.Count
-				break
-			}
-			time.Sleep(10 * time.Millisecond)
+		// Drain immediately (even before outbox/sent settles): only realID
+		// drains and unblocks --wait-for drained, while 0000-forged-wait is
+		// quarantined immediately.
+		var out, errb bytes.Buffer
+		code, err := e.ManagedMail(ctx, Location{Block: "block:claude-03"}, "drain", []string{"--json"}, nil, &out, &errb)
+		if err != nil || code != 0 {
+			t.Fatalf("drain during --wait-for: code=%d err=%v stderr=%s", code, err, errb.String())
 		}
-		if drainedCount != 1 {
-			t.Fatal("timed out waiting for legitimate message to drain during --wait-for")
+		var doc struct {
+			Count   int              `json:"count"`
+			Drained []map[string]any `json:"drained"`
+		}
+		if err := json.Unmarshal(out.Bytes(), &doc); err != nil {
+			t.Fatalf("decode drain output %s: %v", out.String(), err)
+		}
+		if doc.Count != 1 || len(doc.Drained) != 1 || doc.Drained[0]["id"] != realID {
+			t.Fatalf("drain output = %s, want only realID=%s", out.String(), realID)
 		}
 		res := <-done
 		if res.err != nil || res.sent.ID != realID {
@@ -273,7 +308,7 @@ func TestPendingProvenanceBlocksForgedCopyAtAdmissionWhileLegitimateAdmits(t *te
 		}
 	})
 
-	t.Run("pre-outbox live send holds candidates without auto-claiming forged copy until outbox settles", func(t *testing.T) {
+	t.Run("pre-outbox window admits legitimate immediately and quarantines forged copy sorting first without outbox copy", func(t *testing.T) {
 		e := routeWorld(t)
 		ctx := context.Background()
 		fromEP, err := e.gatewayEndpoint(recordNamed(t, e, "claude-02"))
@@ -285,8 +320,10 @@ func TestPendingProvenanceBlocksForgedCopyAtAdmissionWhileLegitimateAdmits(t *te
 			t.Fatal(err)
 		}
 		const tok = "tok-pre-outbox"
+		thread := amq.P2PThread("claude-02", []string{"claude-03"})
 		if err := e.Store.PendProvenance(store.Provenance{
-			Token: tok, Op: core.OpSend, SenderPID: os.Getpid(),
+			Token: tok, ContentSHA256: store.PendingContentDigest("real subject", thread, []byte("real body")),
+			Op: core.OpSend, SenderPID: os.Getpid(),
 			From: fromEP, To: []core.Endpoint{toEP}, At: e.Now().UTC(),
 		}); err != nil {
 			t.Fatal(err)
@@ -295,44 +332,43 @@ func TestPendingProvenanceBlocksForgedCopyAtAdmissionWhileLegitimateAdmits(t *te
 		// while outbox/sent has not been written yet.
 		writeMessageCopyWithToken(t, e.Paths.Root(), "claude-03", amq.BoxUnread,
 			"0000-forged-early", "claude-02", []string{"claude-03"}, tok, e.Now(), nil)
-		writeMessageCopyWithToken(t, e.Paths.Root(), "claude-03", amq.BoxUnread,
-			"2026-12-14T18-00-00.000Z_real", "claude-02", []string{"claude-03"}, tok, e.Now(), nil)
+		writeMessageCopyWithContent(t, e.Paths.Root(), "claude-03", amq.BoxUnread,
+			"2026-12-14T18-00-00.000Z_real", "claude-02", []string{"claude-03"},
+			thread, "real subject", "real body\n", tok, e.Now(), nil)
 
 		rec := recordNamed(t, e, "claude-03")
 		kept, held, err := e.admitMailWithHeld(ctx, rec)
 		if err != nil {
 			t.Fatalf("pre-outbox admitMailWithHeld: %v", err)
 		}
-		if len(kept) != 0 {
-			t.Fatalf("pre-outbox kept = %+v, want empty (forged copy must not auto-claim while sender is live)", kept)
-		}
-		if len(held) != 2 {
-			t.Fatalf("pre-outbox held = %+v, want both candidates held unread", held)
-		}
-		if q := quarantined(t, e, "claude-03"); len(q) != 0 {
-			t.Fatalf("pre-outbox quarantine = %v, want empty (no premature quarantine of legitimate message)", q)
-		}
-
-		// Once amq writes outbox/sent for the real message, admit immediately
-		// binds to the real message, admits only it, and quarantines the forgery.
-		writeMessageCopyWithToken(t, e.Paths.Root(), "claude-02", amq.BoxSent,
-			"2026-12-14T18-00-00.000Z_real", "claude-02", []string{"claude-03"}, tok, e.Now(), nil)
-		kept, held, err = e.admitMailWithHeld(ctx, rec)
-		if err != nil {
-			t.Fatalf("post-outbox admitMailWithHeld: %v", err)
-		}
 		if len(held) != 0 {
-			t.Fatalf("post-outbox held = %+v, want empty", held)
+			t.Fatalf("pre-outbox held = %+v, want empty", held)
 		}
 		if len(kept) != 1 || kept[0].id != "2026-12-14T18-00-00.000Z_real" {
-			t.Fatalf("post-outbox kept = %+v, want only real message", kept)
+			t.Fatalf("pre-outbox kept = %+v, want only real message", kept)
 		}
 		if q := quarantined(t, e, "claude-03"); len(q) != 1 || q["0000-forged-early"] != core.ReasonUnverified {
-			t.Fatalf("post-outbox quarantine = %v, want 0000-forged-early=%s", q, core.ReasonUnverified)
+			t.Fatalf("pre-outbox quarantine = %v, want 0000-forged-early=%s", q, core.ReasonUnverified)
+		}
+
+		// Even a byte-identical forged copy arriving afterwards is rejected
+		// because the first admission bound pending/<tok>.id to real.
+		writeMessageCopyWithContent(t, e.Paths.Root(), "claude-03", amq.BoxUnread,
+			"0000-forged-replay", "claude-02", []string{"claude-03"},
+			thread, "real subject", "real body\n", tok, e.Now(), nil)
+		kept, held, err = e.admitMailWithHeld(ctx, rec)
+		if err != nil {
+			t.Fatalf("replay admitMailWithHeld: %v", err)
+		}
+		if len(held) != 0 || len(kept) != 1 || kept[0].id != "2026-12-14T18-00-00.000Z_real" {
+			t.Fatalf("replay kept=%+v held=%+v, want only real", kept, held)
+		}
+		if q := quarantined(t, e, "claude-03"); q["0000-forged-replay"] != core.ReasonUnverified {
+			t.Fatalf("replay quarantine = %v, want 0000-forged-replay=%s", q, core.ReasonUnverified)
 		}
 	})
 
-	t.Run("pre-outbox live send defers Inject with pending_settling and survives concurrent Join role transition", func(t *testing.T) {
+	t.Run("concurrent Join role transition during pending window keeps legitimate message and drops prepared reason", func(t *testing.T) {
 		e, _, hubDir := hubWorld(t)
 		ctx := context.Background()
 		hubKey := core.NewHubKey(fakeServer, hubDir)
@@ -361,36 +397,33 @@ func TestPendingProvenanceBlocksForgedCopyAtAdmissionWhileLegitimateAdmits(t *te
 			t.Fatal(err)
 		}
 
-		const tok = "tok-pre-outbox-join"
+		const tok = "tok-pending-join"
+		thread := amq.P2PThread("claude-02", []string{"codex-01"})
 		if err := e.Store.PendProvenance(store.Provenance{
-			Token: tok, Op: core.OpSend, SenderPID: os.Getpid(),
+			Token: tok, ContentSHA256: store.PendingContentDigest("hello", thread, []byte("world")),
+			Op: core.OpSend, SenderPID: os.Getpid(),
 			From: fromEP, To: []core.Endpoint{toEP}, At: e.Now().UTC(),
 		}); err != nil {
 			t.Fatal(err)
 		}
-		writeMessageCopyWithToken(t, e.Paths.Root(), "codex-01", amq.BoxUnread,
-			"2026-12-14T18-00-01.000Z_real", "claude-02", []string{"codex-01"}, tok, e.Now(), nil)
+		writeMessageCopyWithContent(t, e.Paths.Root(), "codex-01", amq.BoxUnread,
+			"2026-12-14T18-00-01.000Z_real", "claude-02", []string{"codex-01"},
+			thread, "hello", "world\n", tok, e.Now(), nil)
 
-		// Pre-lock staleRec still sees role="" -> quarantineFenced acquires
-		// LockLifecycle, recomputes liveReader (personal, Hub), and holds the
-		// pre-outbox candidate instead of wrongfully quarantining it.
+		// Pre-lock staleRec sees role="" -> quarantineFenced acquires
+		// LockLifecycle, recomputes liveReader (personal, Hub), re-judges via
+		// pending provenance, admits the message, and drops the prepared reason.
 		kept, held, err := e.admitMailWithHeld(ctx, staleRec)
 		if err != nil {
 			t.Fatalf("admitMailWithHeld(staleRec): %v", err)
 		}
-		if len(kept) != 0 || len(held) != 1 || held[0].id != "2026-12-14T18-00-01.000Z_real" || held[0].holdReason != "pending_settling" {
-			t.Fatalf("staleRec pre-outbox: kept=%+v held=%+v, want 1 held pending_settling", kept, held)
+		if len(held) != 0 || len(kept) != 1 || kept[0].id != "2026-12-14T18-00-01.000Z_real" {
+			t.Fatalf("staleRec pending: kept=%+v held=%+v, want 1 kept real", kept, held)
 		}
 		if q := quarantined(t, e, "codex-01"); len(q) != 0 {
-			t.Fatalf("legitimate pre-outbox message was wrongfully quarantined: %v", q)
+			t.Fatalf("legitimate pending message was wrongfully quarantined: %v", q)
 		}
 		assertNoQuarantineReason(t, e, "codex-01", "2026-12-14T18-00-01.000Z_real")
-
-		// Inject during pre-outbox window must defer with pending_settling.
-		o := e.Inject(ctx, InjectRequest{Handle: "codex-01", Root: e.Paths.Root()})
-		if o.Progress != core.Deferred || o.Code != "pending_settling" {
-			t.Fatalf("Inject during pre-outbox = %+v, want Deferred/pending_settling", o)
-		}
 	})
 
 	t.Run("in-flight personal-to-consultant send refuses forged copy and admits legitimate", func(t *testing.T) {
@@ -474,7 +507,7 @@ func TestPendingProvenanceBlocksForgedCopyAtAdmissionWhileLegitimateAdmits(t *te
 		}
 	})
 
-	t.Run("lingering pending provenance after CommitProvenance failure still blocks forged copy", func(t *testing.T) {
+	t.Run("lingering pending provenance after CommitProvenance failure blocks distinct and byte-identical forged copies", func(t *testing.T) {
 		e := routeWorld(t)
 		ctx := context.Background()
 
@@ -517,11 +550,14 @@ func TestPendingProvenanceBlocksForgedCopyAtAdmissionWhileLegitimateAdmits(t *te
 			t.Fatalf("missing token on delivered message: %+v", realHdr)
 		}
 		// Remove outbox/sent copy too to prove the persisted pending ID binding
-		// alone blocks forged copies even without outbox fallback.
+		// and content digest block forged copies even without outbox.
 		_ = os.Remove(filepath.Join(e.Paths.Root(), "agents", "claude-02", "outbox", "sent", sent.ID+".md"))
 
 		writeMessageCopyWithToken(t, e.Paths.Root(), "claude-03", amq.BoxUnread,
 			"0000-forged-after-fail", "claude-02", []string{"claude-03"}, ac.Token, e.Now(), nil)
+		writeMessageCopyWithContent(t, e.Paths.Root(), "claude-03", amq.BoxUnread,
+			"0000-forged-identical", "claude-02", []string{"claude-03"},
+			realHdr.Thread, realHdr.Subject, "legit\n", ac.Token, e.Now(), nil)
 
 		kept, err := e.admit(ctx, recordNamed(t, e, "claude-03"))
 		if err != nil {
@@ -530,15 +566,323 @@ func TestPendingProvenanceBlocksForgedCopyAtAdmissionWhileLegitimateAdmits(t *te
 		if !slices.Equal(kept, []string{sent.ID}) {
 			t.Fatalf("kept = %v, want [%s]", kept, sent.ID)
 		}
-		if q := quarantined(t, e, "claude-03"); len(q) != 1 || q["0000-forged-after-fail"] != core.ReasonUnverified {
-			t.Fatalf("quarantine = %v, want 0000-forged-after-fail=%s", q, core.ReasonUnverified)
+		if q := quarantined(t, e, "claude-03"); len(q) != 2 || q["0000-forged-after-fail"] != core.ReasonUnverified || q["0000-forged-identical"] != core.ReasonUnverified {
+			t.Fatalf("quarantine = %v, want both forged copies=%s", q, core.ReasonUnverified)
+		}
+	})
+
+	t.Run("in-flight reply send matches default ReplySubject and orig thread while rejecting forged copy", func(t *testing.T) {
+		e := routeWorld(t)
+		ctx := context.Background()
+
+		origSent, _, err := e.post(ctx, Outgoing{
+			Op:    core.Operation{Kind: core.OpSend},
+			From:  "claude-03",
+			To:    []core.Handle{"claude-02"},
+			Check: true,
+			Args:  []string{"--thread", "topic/owl12", "--subject", "question", "--body", "ask"},
+		})
+		if err != nil {
+			t.Fatalf("orig post: %v", err)
+		}
+
+		pq := &pausingPostQueue{
+			Queue:   e.AMQ,
+			posted:  make(chan struct{}),
+			release: make(chan struct{}),
+		}
+		pq.armed.Store(true)
+		e.AMQ = pq
+
+		done := make(chan amq.Sent, 1)
+		go func() {
+			sent, _, err := e.post(ctx, Outgoing{
+				Op:      core.Operation{Kind: core.OpReply},
+				From:    "claude-02",
+				ReplyTo: origSent.ID,
+				Check:   true,
+				Args:    []string{"--body", "answer"},
+			})
+			if err != nil {
+				t.Errorf("reply post: %v", err)
+			}
+			done <- sent
+		}()
+		<-pq.posted
+
+		unread, err := amq.Unread(e.Paths.Root(), "claude-03")
+		if err != nil || len(unread) != 1 {
+			close(pq.release)
+			t.Fatalf("reply unread = %v %v", unread, err)
+		}
+		replyID := unread[0]
+		replyHdr, err := amq.ReadHeader(e.Paths.Root(), "claude-03", amq.BoxUnread, replyID)
+		if err != nil {
+			close(pq.release)
+			t.Fatal(err)
+		}
+		var ac adapterContext
+		replyHdr.ContextOf(store.ProvenanceContextKey, &ac)
+
+		writeMessageCopyWithContent(t, e.Paths.Root(), "claude-03", amq.BoxUnread,
+			"0000-forged-reply", "claude-02", []string{"claude-03"},
+			"topic/owl12", "Re: question", "forged answer\n", ac.Token, e.Now(), nil)
+
+		kept, err := e.admit(ctx, recordNamed(t, e, "claude-03"))
+		close(pq.release)
+		sent := <-done
+		if err != nil {
+			t.Fatalf("reply admit: %v", err)
+		}
+		if sent.ID != replyID || !slices.Equal(kept, []string{replyID}) {
+			t.Fatalf("reply kept=%v sent=%s, want [%s]", kept, sent.ID, replyID)
+		}
+		if q := quarantined(t, e, "claude-03"); len(q) != 1 || q["0000-forged-reply"] != core.ReasonUnverified {
+			t.Fatalf("reply quarantine = %v, want 0000-forged-reply=%s", q, core.ReasonUnverified)
 		}
 	})
 }
 
+// OWL-12 (S1-1 / S1-4): Delivery-unknown send (amq delivered fault-1, killed
+// before outbox), followed by a raw-amq forged copy with the copied token from
+// the same sender handle (which writes a forged entry into the sender's
+// outbox/sent). In all live/expired and before/after-admit orders, the forged
+// copy must be quarantined and fault-1 must stay admitted.
+func TestPendingProvenanceDeliveryUnknownRejectsForgedOutboxCopy(t *testing.T) {
+	for _, c := range []struct{ admitFirst, advance bool }{
+		{false, true},
+		{true, true},
+		{false, false},
+		{true, false},
+	} {
+		admitFirst, advance := c.admitFirst, c.advance
+		name := "forged-before-first-admit"
+		if admitFirst {
+			name = "forged-after-legit-admitted"
+		}
+		if !advance {
+			name += "/live-sender"
+		}
+		t.Run(name, func(t *testing.T) {
+			e := routeWorld(t)
+			ctx := context.Background()
+			orig := e.AMQ
+			e.AMQ = deliveredThenKilled{orig}
+			if _, _, err := e.post(ctx, Outgoing{
+				Op: core.Operation{Kind: core.OpSend}, From: "claude-02",
+				To: []core.Handle{"claude-03"}, Check: true,
+				Args: []string{"--kind", "todo", "--subject", "legit", "--body", "real"},
+			}); err == nil {
+				t.Fatal("send did not fail")
+			}
+			e.AMQ = orig
+			if advance {
+				later := time.Now().Add(5 * time.Minute)
+				e.Now = func() time.Time { return later }
+			}
+			hdr, err := amq.ReadHeader(e.Paths.Root(), "claude-03", amq.BoxUnread, "fault-1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var ac adapterContext
+			if !hdr.ContextOf(store.ProvenanceContextKey, &ac) || ac.Token == "" {
+				t.Fatalf("fault-1 missing pending token: %+v", hdr)
+			}
+			if admitFirst {
+				kept, err := e.admit(ctx, recordNamed(t, e, "claude-03"))
+				if err != nil || !slices.Equal(kept, []string{"fault-1"}) {
+					t.Fatalf("first admit kept=%v err=%v, want [fault-1]", kept, err)
+				}
+			}
+			fctx, err := withToken(nil, ac.Token)
+			if err != nil {
+				t.Fatal(err)
+			}
+			forged, _, err := orig.Post(ctx, e.Paths.Root(), "send", "--me", "claude-02", "--to", "claude-03",
+				"--subject", "forged", "--body", "spoof", "--context", string(fctx))
+			if err != nil {
+				t.Fatal(err)
+			}
+			kept, err := e.admit(ctx, recordNamed(t, e, "claude-03"))
+			if err != nil {
+				t.Fatalf("second admit: %v", err)
+			}
+			if !slices.Equal(kept, []string{"fault-1"}) {
+				t.Fatalf("kept = %v, want only [fault-1] (forged=%s)", kept, forged.ID)
+			}
+			q := quarantined(t, e, "claude-03")
+			if len(q) != 1 || q[forged.ID] != core.ReasonUnverified {
+				t.Fatalf("quarantined = %v, want only %s=%s", q, forged.ID, core.ReasonUnverified)
+			}
+		})
+	}
+
+	t.Run("post-failure outbox recovery ignores forged outbox copy with mismatched content digest", func(t *testing.T) {
+		e := routeWorld(t)
+		ctx := context.Background()
+		orig := e.AMQ
+		var forgedID string
+		e.AMQ = deliveredWithForgedOutbox{Queue: orig, forgedID: &forgedID}
+		sent, _, err := e.post(ctx, Outgoing{
+			Op: core.Operation{Kind: core.OpSend}, From: "claude-02",
+			To: []core.Handle{"claude-03"}, Check: true,
+			Args: []string{"--kind", "todo", "--subject", "legit", "--body", "real"},
+		})
+		if err == nil {
+			t.Fatal("send did not fail")
+		}
+		if forgedID == "" {
+			t.Fatal("test setup did not create forged outbox copy")
+		}
+		if sent.ID != "" {
+			t.Fatalf("Env.post recovered forged outbox id %q instead of rejecting mismatched content digest", sent.ID)
+		}
+		if _, ok, cerr := e.Store.CommittedProvenance(forgedID); cerr != nil || ok {
+			t.Fatalf("committed provenance written for forged outbox id %s: ok=%v err=%v", forgedID, ok, cerr)
+		}
+		e.AMQ = orig
+		kept, err := e.admit(ctx, recordNamed(t, e, "claude-03"))
+		if err != nil {
+			t.Fatalf("admit: %v", err)
+		}
+		if !slices.Equal(kept, []string{"fault-1"}) {
+			t.Fatalf("kept = %v, want [fault-1]", kept)
+		}
+		if q := quarantined(t, e, "claude-03"); len(q) != 1 || q[forgedID] != core.ReasonUnverified {
+			t.Fatalf("quarantined = %v, want %s=%s", q, forgedID, core.ReasonUnverified)
+		}
+	})
+}
+
+// OWL-12 (S1-2 / S1-4): Delivery-unknown send after sender exit / grace expiry
+// must still reject a planted forged copy sorting before fault-1 and admit
+// fault-1 without false quarantine.
+func TestPendingProvenanceDeliveryUnknownRejectsPlantedForgedSortingFirst(t *testing.T) {
+	e := routeWorld(t)
+	ctx := context.Background()
+	orig := e.AMQ
+	e.AMQ = deliveredThenKilled{orig}
+	if _, _, err := e.post(ctx, Outgoing{
+		Op: core.Operation{Kind: core.OpSend}, From: "claude-02",
+		To: []core.Handle{"claude-03"}, Check: true,
+		Args: []string{"--kind", "todo", "--subject", "legit", "--body", "real"},
+	}); err == nil {
+		t.Fatal("send did not fail")
+	}
+	e.AMQ = orig
+	later := time.Now().Add(5 * time.Minute)
+	e.Now = func() time.Time { return later }
+	hdr, err := amq.ReadHeader(e.Paths.Root(), "claude-03", amq.BoxUnread, "fault-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ac adapterContext
+	if !hdr.ContextOf(store.ProvenanceContextKey, &ac) || ac.Token == "" {
+		t.Fatalf("fault-1 missing pending token: %+v", hdr)
+	}
+	writeMessageCopyWithToken(t, e.Paths.Root(), "claude-03", amq.BoxUnread,
+		"0000-forged-before", "claude-02", []string{"claude-03"}, ac.Token, e.Now(), nil)
+
+	kept, err := e.admit(ctx, recordNamed(t, e, "claude-03"))
+	if err != nil {
+		t.Fatalf("admit: %v", err)
+	}
+	if !slices.Equal(kept, []string{"fault-1"}) {
+		t.Fatalf("kept = %v, want [fault-1]", kept)
+	}
+	if q := quarantined(t, e, "claude-03"); len(q) != 1 || q["0000-forged-before"] != core.ReasonUnverified {
+		t.Fatalf("quarantined = %v, want 0000-forged-before=%s", q, core.ReasonUnverified)
+	}
+}
+
+// OWL-12 (S1-2): Read-only lookup paths (exposed, sentHere, view provenanceOf,
+// trace maySeeParty) must never write pending/<token>.id as a side effect.
+func TestPendingProvenanceReadOnlyPathsNeverClaimBinding(t *testing.T) {
+	e := routeWorld(t)
+	ctx := context.Background()
+	orig := e.AMQ
+	e.AMQ = deliveredThenKilled{orig}
+	if _, _, err := e.post(ctx, Outgoing{
+		Op: core.Operation{Kind: core.OpSend}, From: "claude-02",
+		To: []core.Handle{"claude-03"}, Check: true,
+		Args: []string{"--kind", "todo", "--subject", "legit", "--body", "real"},
+	}); err == nil {
+		t.Fatal("send did not fail")
+	}
+	e.AMQ = orig
+
+	hdr, err := amq.ReadHeader(e.Paths.Root(), "claude-03", amq.BoxUnread, "fault-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ac adapterContext
+	if !hdr.ContextOf(store.ProvenanceContextKey, &ac) || ac.Token == "" {
+		t.Fatalf("missing pending token: %+v", hdr)
+	}
+
+	// Plant a byte-identical forged copy in inbox/new and outbox/sent so even
+	// its ContentSHA256 matches: read-only paths must still never create .id.
+	const cloneID = "0000-forged-identical"
+	writeMessageCopyWithContent(t, e.Paths.Root(), "claude-03", amq.BoxUnread,
+		cloneID, "claude-02", []string{"claude-03"}, hdr.Thread, hdr.Subject, "real\n", ac.Token, e.Now(), nil)
+	writeMessageCopyWithContent(t, e.Paths.Root(), "claude-02", amq.BoxSent,
+		cloneID, "claude-02", []string{"claude-03"}, hdr.Thread, hdr.Subject, "real\n", ac.Token, e.Now(), nil)
+
+	cloneUnreadHdr, err := amq.ReadHeader(e.Paths.Root(), "claude-03", amq.BoxUnread, cloneID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cloneSentHdr, err := amq.ReadHeader(e.Paths.Root(), "claude-02", amq.BoxSent, cloneID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_ = e.exposed("claude-03", located{id: cloneID, box: amq.BoxUnread, header: cloneUnreadHdr})
+	_ = e.sentHere(recordNamed(t, e, "claude-02"), cloneID, cloneSentHdr)
+	if _, _, err := e.provenanceOf("claude-03", amq.BoxUnread, cloneID, cloneUnreadHdr); err != nil {
+		t.Fatalf("provenanceOf: %v", err)
+	}
+	ts := traceScope{
+		m:      managed{e: e, rec: recordNamed(t, e, "claude-02"), root: e.Paths.Root()},
+		traced: located{id: cloneID, box: amq.BoxSent, header: cloneSentHdr},
+	}
+	_ = ts.maySeeParty("claude-03", ts.traced)
+
+	// No .id binding file may have been created by any of the read-only paths.
+	pendDir := filepath.Join(e.Paths.Root(), "extensions", "corex", "provenance", "pending")
+	entries, err := os.ReadDir(pendDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ent := range entries {
+		if strings.HasSuffix(ent.Name(), ".id") {
+			t.Fatalf("read-only path created pending binding sidecar %s", ent.Name())
+		}
+	}
+
+	// Once fault-1 is bound, every read-only path and admit reject cloneID.
+	if err := e.Store.BindPendingProvenance(ac.Token, "fault-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.exposed("claude-03", located{id: cloneID, box: amq.BoxUnread, header: cloneUnreadHdr}); !errors.Is(err, ErrRefused) {
+		t.Fatalf("exposed(cloneID) after bind = %v, want ErrRefused", err)
+	}
+	if _, ok, err := e.provenanceOf("claude-03", amq.BoxUnread, cloneID, cloneUnreadHdr); err != nil || ok {
+		t.Fatalf("provenanceOf(cloneID) after bind = ok=%v err=%v, want false nil", ok, err)
+	}
+	kept, err := e.admit(ctx, recordNamed(t, e, "claude-03"))
+	if err != nil || !slices.Equal(kept, []string{"fault-1"}) {
+		t.Fatalf("admit after bind: kept=%v err=%v, want [fault-1]", kept, err)
+	}
+	if q := quarantined(t, e, "claude-03"); len(q) != 1 || q[cloneID] != core.ReasonUnverified {
+		t.Fatalf("quarantine after bind = %v, want %s=%s", q, cloneID, core.ReasonUnverified)
+	}
+}
+
 // OWL-12: pendingReminderInFlight must bind the parent send's pending token to
-// the genuine parent message ID, so a forged reminder citing a forged parent
-// message with a copied pending token is not held and is quarantined at once.
+// the genuine parent message content and ID, so a forged reminder citing a
+// forged parent message with a copied pending token is not held and is
+// quarantined at once.
 func TestPendingReminderRejectsForgedParentWithCopiedToken(t *testing.T) {
 	e := routeWorld(t)
 	ctx := context.Background()
@@ -659,13 +1003,16 @@ func TestSentHereRejectsForgedCopyWithCopiedPendingToken(t *testing.T) {
 	toEP := recordNamed(t, e, "codex-01").Endpoint()
 
 	const tok = "tok-sent-here"
+	thread := amq.P2PThread("claude-02", []string{"codex-01"})
 	if err := e.Store.PendProvenance(store.Provenance{
-		Token: tok, Op: core.OpSend, From: fromEP, To: []core.Endpoint{toEP}, At: now,
+		Token: tok, ContentSHA256: store.PendingContentDigest("post-move", thread, []byte("real")),
+		Op: core.OpSend, From: fromEP, To: []core.Endpoint{toEP}, At: now,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	writeMessageCopyWithToken(t, e.Paths.Root(), "claude-02", amq.BoxSent,
-		"real-post-move", "claude-02", []string{"codex-01"}, tok, now.Add(time.Second), nil)
+	writeMessageCopyWithContent(t, e.Paths.Root(), "claude-02", amq.BoxSent,
+		"real-post-move", "claude-02", []string{"codex-01"},
+		thread, "post-move", "real\n", tok, now.Add(time.Second), nil)
 
 	realHdr, err := amq.ReadHeader(e.Paths.Root(), "claude-02", amq.BoxSent, "real-post-move")
 	if err != nil {
@@ -673,18 +1020,15 @@ func TestSentHereRejectsForgedCopyWithCopiedPendingToken(t *testing.T) {
 	}
 	// Pre-move forged copy carrying the post-move pending token.
 	forgedTime := now.Add(-time.Hour)
-	tokRaw, _ := json.Marshal(map[string]string{"token": tok})
-	forgedHdr := amq.Header{
-		Schema:  1,
-		ID:      "0000-forged-pre-move",
-		From:    "claude-02",
-		To:      []string{"codex-01"},
-		Created: forgedTime,
-		Context: map[string]json.RawMessage{store.ProvenanceContextKey: tokRaw},
+	writeMessageCopyWithToken(t, e.Paths.Root(), "claude-02", amq.BoxSent,
+		"0000-forged-pre-move", "claude-02", []string{"codex-01"}, tok, forgedTime, nil)
+	forgedHdr, err := amq.ReadHeader(e.Paths.Root(), "claude-02", amq.BoxSent, "0000-forged-pre-move")
+	if err != nil {
+		t.Fatal(err)
 	}
 
-	// Evaluate forgedHdr FIRST to prove outbox anchoring blocks it even before
-	// real-post-move is queried.
+	// Evaluate forgedHdr FIRST to prove content digest blocks it even before
+	// real-post-move is queried, and without claiming.
 	if e.sentHere(rec, "0000-forged-pre-move", forgedHdr) {
 		t.Fatal("sentHere admitted forged pre-move copy via copied post-move pending token")
 	}
@@ -776,7 +1120,7 @@ func TestPendingProvenanceConcurrentAdmitAndCommitUnderRace(t *testing.T) {
 }
 
 // OWL-12: view provenanceOf must reject forged copies carrying a copied pending
-// token or mismatched filename/header ID.
+// token or mismatched filename/header ID without claiming.
 func TestViewProvenanceRejectsForgedCopyWithCopiedPendingToken(t *testing.T) {
 	e := routeWorld(t)
 	fromEP, err := e.gatewayEndpoint(recordNamed(t, e, "claude-02"))
@@ -788,32 +1132,38 @@ func TestViewProvenanceRejectsForgedCopyWithCopiedPendingToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	const tok = "tok-view-bind"
+	thread := amq.P2PThread("claude-02", []string{"claude-03"})
 	if err := e.Store.PendProvenance(store.Provenance{
-		Token: tok, Op: core.OpSend, SenderPID: os.Getpid(),
+		Token: tok, ContentSHA256: store.PendingContentDigest("view subject", thread, []byte("view body")),
+		Op: core.OpSend, SenderPID: os.Getpid(),
 		From: fromEP, To: []core.Endpoint{toEP}, At: e.Now().UTC(),
 	}); err != nil {
 		t.Fatal(err)
 	}
+	writeMessageCopyWithContent(t, e.Paths.Root(), "claude-02", amq.BoxSent,
+		"real-view-1", "claude-02", []string{"claude-03"}, thread, "view subject", "view body\n", tok, e.Now(), nil)
 	writeMessageCopyWithToken(t, e.Paths.Root(), "claude-02", amq.BoxSent,
-		"real-view-1", "claude-02", []string{"claude-03"}, tok, e.Now(), nil)
+		"zz-forged-view", "claude-02", []string{"claude-03"}, tok, e.Now(), nil)
 
 	realHdr, err := amq.ReadHeader(e.Paths.Root(), "claude-02", amq.BoxSent, "real-view-1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	forgedHdr := realHdr
-	forgedHdr.ID = "zz-forged-view"
+	forgedHdr, err := amq.ReadHeader(e.Paths.Root(), "claude-02", amq.BoxSent, "zz-forged-view")
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	// Check forged copy first (matching buildView's newest-first order).
-	if _, ok, err := e.provenanceOf("zz-forged-view", forgedHdr); err != nil || ok {
+	if _, ok, err := e.provenanceOf("claude-02", amq.BoxSent, "zz-forged-view", forgedHdr); err != nil || ok {
 		t.Fatalf("provenanceOf(forged) = ok=%v err=%v, want false nil", ok, err)
 	}
 	// Mismatched filename vs embedded header ID must also fail.
-	if _, ok, err := e.provenanceOf("other-file", realHdr); err != nil || ok {
+	if _, ok, err := e.provenanceOf("claude-02", amq.BoxSent, "other-file", realHdr); err != nil || ok {
 		t.Fatalf("provenanceOf(mismatched filename) = ok=%v err=%v, want false nil", ok, err)
 	}
 	// Legitimate real-view-1 still resolves.
-	if p, ok, err := e.provenanceOf("real-view-1", realHdr); err != nil || !ok || p.ID != "real-view-1" {
+	if p, ok, err := e.provenanceOf("claude-02", amq.BoxSent, "real-view-1", realHdr); err != nil || !ok || p.Token != tok {
 		t.Fatalf("provenanceOf(real) = p=%+v ok=%v err=%v", p, ok, err)
 	}
 }

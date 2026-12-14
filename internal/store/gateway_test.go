@@ -171,7 +171,7 @@ func TestPendingProvenanceBindsToSingleMessageID(t *testing.T) {
 	toA := core.Endpoint{Handle: "codex-02", Server: "unix:///rex.sock", SessionID: "session:a"}
 	toB := core.Endpoint{Handle: "pi-03", Server: "unix:///rex.sock", SessionID: "session:a"}
 
-	t.Run("first claim binds pending record and blocks forged copies", func(t *testing.T) {
+	t.Run("first claim binds pending record write-once and blocks forged copies", func(t *testing.T) {
 		s := Store{P: Paths{Home: t.TempDir()}}
 		p := Provenance{Token: "tok-1", Op: core.OpSend, From: from, To: []core.Endpoint{toA, toB}, At: time.Now().UTC()}
 		if err := s.PendProvenance(p); err != nil {
@@ -182,7 +182,7 @@ func TestPendingProvenanceBindsToSingleMessageID(t *testing.T) {
 		if _, ok, _, err := s.LookupProvenance("", "tok-1", "claude-01", []string{"codex-02", "pi-03"}); err != nil || ok {
 			t.Fatalf("empty id matched pending provenance: ok=%v err=%v", ok, err)
 		}
-		if _, ok, err := s.PendingProvenanceOf("", "tok-1", "claude-01", []string{"codex-02", "pi-03"}); err != nil || ok {
+		if _, ok, err := s.PendingProvenanceOf("", "tok-1", "claude-01", []string{"codex-02", "pi-03"}, ""); err != nil || ok {
 			t.Fatalf("PendingProvenanceOf empty id matched: ok=%v err=%v", ok, err)
 		}
 		if _, ok, _, err := s.LookupProvenance("bad-dup", "tok-1", "claude-01", []string{"codex-02", "codex-02"}); err != nil || ok {
@@ -197,16 +197,24 @@ func TestPendingProvenanceBindsToSingleMessageID(t *testing.T) {
 		if err != nil || !ok || committed || got.ID != "real-1" {
 			t.Fatalf("legitimate pending lookup: got=%+v ok=%v committed=%v err=%v", got, ok, committed, err)
 		}
-		pgot, pok, err := s.PendingProvenanceOf("real-1", "tok-1", "claude-01", []string{"codex-02", "pi-03"})
+		pgot, pok, err := s.PendingProvenanceOf("real-1", "tok-1", "claude-01", []string{"codex-02", "pi-03"}, "")
 		if err != nil || !pok || pgot.ID != "real-1" {
 			t.Fatalf("PendingProvenanceOf(real-1): got=%+v ok=%v err=%v", pgot, pok, err)
+		}
+		// Write-once CAS: BindPendingProvenance is idempotent for real-1 and
+		// refuses to overwrite an existing binding with a different id.
+		if err := s.BindPendingProvenance("tok-1", "real-1"); err != nil {
+			t.Fatalf("idempotent BindPendingProvenance(real-1): %v", err)
+		}
+		if err := s.BindPendingProvenance("tok-1", "forged-2"); err == nil {
+			t.Fatal("BindPendingProvenance overwrote existing binding with forged-2")
 		}
 
 		// Forged copy with copied token and distinct id is refused by both APIs.
 		if _, ok, committed, err := s.LookupProvenance("forged-2", "tok-1", "claude-01", []string{"codex-02", "pi-03"}); err != nil || ok || committed {
 			t.Fatalf("forged copy passed LookupProvenance: ok=%v committed=%v err=%v", ok, committed, err)
 		}
-		if _, ok, err := s.PendingProvenanceOf("forged-2", "tok-1", "claude-01", []string{"codex-02", "pi-03"}); err != nil || ok {
+		if _, ok, err := s.PendingProvenanceOf("forged-2", "tok-1", "claude-01", []string{"codex-02", "pi-03"}, ""); err != nil || ok {
 			t.Fatalf("forged copy passed PendingProvenanceOf: ok=%v err=%v", ok, err)
 		}
 
@@ -229,7 +237,67 @@ func TestPendingProvenanceBindsToSingleMessageID(t *testing.T) {
 		}
 	})
 
-	t.Run("authoritative bind survives CommitProvenance write failure", func(t *testing.T) {
+	t.Run("content digest rejects forged copies and read-only lookups never claim", func(t *testing.T) {
+		s := Store{P: Paths{Home: t.TempDir()}}
+		legitDigest := PendingContentDigest("legit", "p2p/claude-01__codex-02", []byte("real body"))
+		forgedDigest := PendingContentDigest("forged", "p2p/claude-01__codex-02", []byte("spoof"))
+		if legitDigest == forgedDigest {
+			t.Fatal("distinct messages produced identical digest")
+		}
+		// Trailing newline normalization matches amq's body write.
+		if got := PendingContentDigest("  legit  ", " p2p/claude-01__codex-02 ", []byte("real body\n")); got != legitDigest {
+			t.Fatalf("normalized digest mismatch: got %s want %s", got, legitDigest)
+		}
+
+		p := Provenance{Token: "tok-digest", ContentSHA256: legitDigest, Op: core.OpSend, From: from, To: []core.Endpoint{toA}, At: time.Now().UTC()}
+		if err := s.PendProvenance(p); err != nil {
+			t.Fatal(err)
+		}
+		if has, err := s.HasPendingProvenance("tok-digest"); err != nil || !has {
+			t.Fatalf("HasPendingProvenance = %v, %v; want true, nil", has, err)
+		}
+		// Distinct-content forged copy is rejected even with claim=true, and
+		// never creates pending/<tok>.id.
+		if _, ok, _, err := s.LookupProvenanceForMessage("0000-forged", "tok-digest", "claude-01", []string{"codex-02"}, forgedDigest, true); err != nil || ok {
+			t.Fatalf("forged digest matched LookupProvenanceForMessage: ok=%v err=%v", ok, err)
+		}
+		if _, ok, err := s.PendingProvenanceOf("0000-forged", "tok-digest", "claude-01", []string{"codex-02"}, forgedDigest); err != nil || ok {
+			t.Fatalf("forged digest matched PendingProvenanceOf: ok=%v err=%v", ok, err)
+		}
+		if _, err := os.Stat(s.pendingBindPath("tok-digest")); !os.IsNotExist(err) {
+			t.Fatalf("failed forged lookup created binding file: %v", err)
+		}
+
+		// Read-only lookups (claim=false and PendingProvenanceOf) never write
+		// pending/<tok>.id even when the digest matches.
+		if _, ok, _, err := s.LookupProvenanceForMessage("0000-replay", "tok-digest", "claude-01", []string{"codex-02"}, legitDigest, false); err != nil || !ok {
+			t.Fatalf("read-only matching lookup failed: ok=%v err=%v", ok, err)
+		}
+		if _, ok, err := s.PendingProvenanceOf("0000-replay", "tok-digest", "claude-01", []string{"codex-02"}, legitDigest); err != nil || !ok {
+			t.Fatalf("PendingProvenanceOf matching lookup failed: ok=%v err=%v", ok, err)
+		}
+		if _, err := os.Stat(s.pendingBindPath("tok-digest")); !os.IsNotExist(err) {
+			t.Fatalf("read-only lookup mutated binding file: %v", err)
+		}
+
+		// Claiming for real-1 binds pending/<tok>.id write-once; even a
+		// byte-identical copy under another id is now refused everywhere.
+		got, ok, committed, err := s.LookupProvenanceForMessage("real-1", "tok-digest", "claude-01", []string{"codex-02"}, legitDigest, true)
+		if err != nil || !ok || committed || got.ID != "real-1" {
+			t.Fatalf("legit claim failed: got=%+v ok=%v committed=%v err=%v", got, ok, committed, err)
+		}
+		if _, ok, _, err := s.LookupProvenanceForMessage("0000-replay", "tok-digest", "claude-01", []string{"codex-02"}, legitDigest, true); err != nil || ok {
+			t.Fatalf("byte-identical replay passed claiming lookup after bind: ok=%v err=%v", ok, err)
+		}
+		if _, ok, _, err := s.LookupProvenanceForMessage("0000-replay", "tok-digest", "claude-01", []string{"codex-02"}, legitDigest, false); err != nil || ok {
+			t.Fatalf("byte-identical replay passed read-only lookup after bind: ok=%v err=%v", ok, err)
+		}
+		if _, ok, err := s.PendingProvenanceOf("0000-replay", "tok-digest", "claude-01", []string{"codex-02"}, legitDigest); err != nil || ok {
+			t.Fatalf("byte-identical replay passed PendingProvenanceOf after bind: ok=%v err=%v", ok, err)
+		}
+	})
+
+	t.Run("write-once bind survives CommitProvenance write failure", func(t *testing.T) {
 		s := Store{P: Paths{Home: t.TempDir()}}
 		p := Provenance{Token: "tok-fail", Op: core.OpSend, From: from, To: []core.Endpoint{toA}, At: time.Now().UTC()}
 		if err := s.PendProvenance(p); err != nil {
@@ -245,9 +313,12 @@ func TestPendingProvenanceBindsToSingleMessageID(t *testing.T) {
 			t.Fatal("expected CommitProvenance to fail when committed path is a directory")
 		}
 		// CommitProvenance bound pending/tok-fail to real-1 before failing, so
-		// forged-2 is refused while real-1 still matches via pending provenance.
+		// forged-2 is refused and cannot rebind while real-1 still matches.
 		if _, ok, committed, err := s.LookupProvenance("forged-2", "tok-fail", "claude-01", []string{"codex-02"}); err != nil || ok || committed {
 			t.Fatalf("forged copy matched after failed commit: ok=%v committed=%v err=%v", ok, committed, err)
+		}
+		if err := s.BindPendingProvenance("tok-fail", "forged-2"); err == nil {
+			t.Fatal("expected rebind to forged-2 after failed commit to fail")
 		}
 		// Remove directory blocker on provenance/real-1.json so LookupProvenance
 		// can read without EISDIR and verify pending fallback still serves real-1.
@@ -260,24 +331,27 @@ func TestPendingProvenanceBindsToSingleMessageID(t *testing.T) {
 		}
 	})
 
-	t.Run("prebound pending, fileKey collisions, and corrupt binding fail closed", func(t *testing.T) {
+	t.Run("fileKey collisions and corrupt binding fail closed", func(t *testing.T) {
 		s := Store{P: Paths{Home: t.TempDir()}}
-		p := Provenance{ID: "pre-1", Token: "tok:a", Op: core.OpSend, From: from, To: []core.Endpoint{toA}, At: time.Now().UTC()}
+		p := Provenance{Token: "tok:a", Op: core.OpSend, From: from, To: []core.Endpoint{toA}, At: time.Now().UTC()}
 		if err := s.PendProvenance(p); err != nil {
 			t.Fatal(err)
 		}
+		if err := s.BindPendingProvenance("tok:a", "bound-1"); err != nil {
+			t.Fatal(err)
+		}
 		if _, ok, _, err := s.LookupProvenance("forged-2", "tok:a", "claude-01", []string{"codex-02"}); err != nil || ok {
-			t.Fatalf("forged id matched prebound pending record: ok=%v err=%v", ok, err)
+			t.Fatalf("forged id matched bound pending record: ok=%v err=%v", ok, err)
 		}
 		if err := s.BindPendingProvenance("tok:a", "other"); err == nil {
-			t.Fatal("expected rebinding prebound pending provenance to fail")
+			t.Fatal("expected rebinding bound pending provenance to fail")
 		}
-		if _, ok, _, err := s.LookupProvenance("pre-1", "tok_a", "claude-01", []string{"codex-02"}); err != nil || ok {
+		if _, ok, _, err := s.LookupProvenance("bound-1", "tok_a", "claude-01", []string{"codex-02"}); err != nil || ok {
 			t.Fatalf("fileKey collision matched wrong token: ok=%v err=%v", ok, err)
 		}
-		got, ok, committed, err := s.LookupProvenance("pre-1", "tok:a", "claude-01", []string{"codex-02"})
-		if err != nil || !ok || committed || got.ID != "pre-1" {
-			t.Fatalf("prebound pending lookup: got=%+v ok=%v committed=%v err=%v", got, ok, committed, err)
+		got, ok, committed, err := s.LookupProvenance("bound-1", "tok:a", "claude-01", []string{"codex-02"})
+		if err != nil || !ok || committed || got.ID != "bound-1" {
+			t.Fatalf("bound pending lookup: got=%+v ok=%v committed=%v err=%v", got, ok, committed, err)
 		}
 
 		// Corrupt .id sidecar must fail closed with an error rather than re-binding.
@@ -294,43 +368,41 @@ func TestPendingProvenanceBindsToSingleMessageID(t *testing.T) {
 		if err := os.WriteFile(s.pendingBindPath("tok-corrupt"), []byte(`{"token":"tok-corrupt","id":""}`), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if _, ok, err := s.PendingProvenanceOf("m1", "tok-corrupt", "claude-01", []string{"codex-02"}); err == nil || ok {
+		if _, ok, err := s.PendingProvenanceOf("m1", "tok-corrupt", "claude-01", []string{"codex-02"}, ""); err == nil || ok {
 			t.Fatalf("empty-id binding did not fail closed: ok=%v err=%v", ok, err)
 		}
 	})
 
 	t.Run("concurrent lookup and commit never admit forged id or leave orphan bind file", func(t *testing.T) {
 		s := Store{P: Paths{Home: t.TempDir()}}
+		legitDigest := PendingContentDigest("legit", "p2p/claude-01__codex-02", []byte("real"))
+		forgedDigest := PendingContentDigest("forged", "p2p/claude-01__codex-02", []byte("spoof"))
 		for round := 0; round < 30; round++ {
 			tok := "tok-race-" + time.Duration(round).String()
-			p := Provenance{Token: tok, Op: core.OpSend, From: from, To: []core.Endpoint{toA}, At: time.Now().UTC()}
+			p := Provenance{Token: tok, ContentSHA256: legitDigest, Op: core.OpSend, From: from, To: []core.Endpoint{toA}, At: time.Now().UTC()}
 			if err := s.PendProvenance(p); err != nil {
 				t.Fatal(err)
 			}
-			// Anchor real-1 authoritatively before racing forged readers and commit.
-			if err := s.BindPendingProvenance(tok, "real-1"); err != nil {
-				t.Fatal(err)
-			}
 			var wg sync.WaitGroup
-			errCh := make(chan string, 32)
+			errCh := make(chan string, 64)
 			for i := 0; i < 6; i++ {
 				wg.Add(3)
 				go func() {
 					defer wg.Done()
-					got, ok, _, err := s.LookupProvenance("real-1", tok, "claude-01", []string{"codex-02"})
+					got, ok, _, err := s.LookupProvenanceForMessage("real-1", tok, "claude-01", []string{"codex-02"}, legitDigest, true)
 					if err != nil || !ok || got.ID != "real-1" {
 						errCh <- "legitimate lookup failed"
 					}
 				}()
 				go func() {
 					defer wg.Done()
-					if _, ok, _, err := s.LookupProvenance("forged-2", tok, "claude-01", []string{"codex-02"}); err != nil || ok {
-						errCh <- "forged LookupProvenance succeeded"
+					if _, ok, _, err := s.LookupProvenanceForMessage("forged-2", tok, "claude-01", []string{"codex-02"}, forgedDigest, true); err != nil || ok {
+						errCh <- "forged LookupProvenanceForMessage succeeded"
 					}
 				}()
 				go func() {
 					defer wg.Done()
-					if _, ok, err := s.PendingProvenanceOf("forged-2", tok, "claude-01", []string{"codex-02"}); err != nil || ok {
+					if _, ok, err := s.PendingProvenanceOf("forged-2", tok, "claude-01", []string{"codex-02"}, forgedDigest); err != nil || ok {
 						errCh <- "forged PendingProvenanceOf succeeded"
 					}
 				}()
