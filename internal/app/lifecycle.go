@@ -52,15 +52,14 @@ func (e Env) prepareInjector() error {
 	want := "#!/bin/sh\n# Written by corex: amq wake runs this to deliver a doorbell.\nexec " + shellQuote(e.SelfBin) + " \"$@\"\n"
 	path := e.injector()
 	if b, err := os.ReadFile(path); err == nil && string(b) == want {
-		return nil
+		if st, err := os.Stat(path); err == nil && st.Mode().Perm() == 0o700 {
+			return nil
+		}
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	if err := fsutil.WriteAtomic(path, []byte(want)); err != nil {
-		return err
-	}
-	return os.Chmod(path, 0o700)
+	return fsutil.WriteAtomicMode(path, []byte(want), 0o700)
 }
 
 // SuperviseWaker keeps the waker of the agent in loc alive. amq wake has no

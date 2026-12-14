@@ -69,6 +69,12 @@ func flockFD(ctx context.Context, f *os.File, path string, how int) (func(), err
 // WriteAtomic replaces path with data so readers see the old or the new
 // content, never a partial file.
 func WriteAtomic(path string, data []byte) error {
+	return WriteAtomicMode(path, data, 0o600)
+}
+
+// WriteAtomicMode replaces path with data and permissions perm atomically so
+// concurrent readers never observe the file with temporary permissions.
+func WriteAtomicMode(path string, data []byte, perm os.FileMode) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -79,6 +85,10 @@ func WriteAtomic(path string, data []byte) error {
 	}
 	defer os.Remove(tmp.Name()) // no-op after a successful rename
 	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(perm); err != nil {
 		tmp.Close()
 		return err
 	}

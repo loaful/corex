@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -688,6 +689,46 @@ func TestWatchdogDeterministicLogOrder(t *testing.T) {
 	for i, h := range wantHandles {
 		if !strings.Contains(wdLines[i], `"handle":"`+h+`"`) {
 			t.Errorf("watchdog.log line %d = %q, want handle %s", i, wdLines[i], h)
+		}
+	}
+}
+
+// Concurrent prepareInjector calls (as in superviseWatched) must never expose
+// the injector wrapper with non-executable permissions between rename and chmod.
+func TestPrepareInjectorConcurrentAlwaysExecutable(t *testing.T) {
+	home := t.TempDir()
+	e := Env{
+		Paths:   store.Paths{Home: home},
+		SelfBin: "/usr/local/bin/corex",
+	}
+	const workers = 8
+	for iter := 0; iter < 20; iter++ {
+		_ = os.Remove(e.injector())
+		var wg sync.WaitGroup
+		errs := make([]error, workers)
+		for i := 0; i < workers; i++ {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				if err := e.prepareInjector(); err != nil {
+					errs[i] = err
+					return
+				}
+				st, err := os.Stat(e.injector())
+				if err != nil {
+					errs[i] = err
+					return
+				}
+				if st.Mode().Perm() != 0o700 {
+					errs[i] = fmt.Errorf("injector mode = %o, want 0700", st.Mode().Perm())
+				}
+			}(i)
+		}
+		wg.Wait()
+		for i, err := range errs {
+			if err != nil {
+				t.Fatalf("iter %d worker %d: %v", iter, i, err)
+			}
 		}
 	}
 }
