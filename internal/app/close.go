@@ -299,6 +299,18 @@ func (e Env) closeEpic(ctx context.Context, op Operator, r CloseRequest, settle 
 	if err != nil {
 		return res, err
 	}
+	if r.OpID != "" {
+		unlockOp, err := e.Store.LockEpicOp(ctx, store.EpicOpClose, r.OpID)
+		if err != nil {
+			return res, err
+		}
+		defer unlockOp()
+	}
+	unlockSession, err := e.Store.LockEpicSession(ctx, r.Session)
+	if err != nil {
+		return res, err
+	}
+	defer unlockSession()
 	// A recorded close is looked up before the link: the run that recorded
 	// it may have removed the link before it died.
 	if r.OpID != "" {
@@ -306,24 +318,25 @@ func (e Env) closeEpic(ctx context.Context, op Operator, r CloseRequest, settle 
 			return out, err
 		}
 	}
-	unlockEpic, err := e.Store.LockEpicLifecycle(ctx)
-	if err != nil {
-		return res, err
-	}
-	defer unlockEpic()
-	unlock, err := e.Store.LockLifecycle(ctx)
-	if err != nil {
-		return res, err
-	}
-	defer unlock()
-	if done, err := e.closedAlready(c, r, hash, &res, settle); done || err != nil {
-		return res, err
-	}
-	epic, err := e.closeTarget(c, r.Session)
-	if err != nil {
-		return res, err
-	}
-	if err := e.refuseStaleHandBack(epic.SessionID); err != nil {
+	epic, done, err := func() (core.SessionKey, bool, error) {
+		unlockEpic, err := e.Store.LockEpicLifecycle(ctx)
+		if err != nil {
+			return core.SessionKey{}, false, err
+		}
+		defer unlockEpic()
+		if done, err := e.closedAlready(c, r, hash, &res, settle); done || err != nil {
+			return core.SessionKey{}, done, err
+		}
+		epic, err := e.closeTarget(c, r.Session)
+		if err != nil {
+			return core.SessionKey{}, false, err
+		}
+		if err := e.refuseStaleHandBack(epic.SessionID); err != nil {
+			return core.SessionKey{}, false, err
+		}
+		return epic, false, nil
+	}()
+	if done || err != nil {
 		return res, err
 	}
 	on, err := e.rexOf(epic.Server)
@@ -349,33 +362,60 @@ func (e Env) closeEpic(ctx context.Context, op Operator, r CloseRequest, settle 
 		return res, nil
 	}
 	if matchOp != nil {
-		if err := e.bindCreatingOpen(ctx, on, matchOp, epic.SessionID); err != nil {
-			return res, err
-		}
+		e.resolveCreatingOpenLeadBlock(ctx, on, matchOp, epic.SessionID)
 	}
 	var rec *store.EpicOpRecord
-	if r.OpID != "" {
-		prev, found, err := e.Store.EpicOp(store.EpicOpClose, r.OpID)
+	done, err = func() (bool, error) {
+		unlockEpic, err := e.Store.LockEpicLifecycle(ctx)
 		if err != nil {
-			return res, err
+			return false, err
 		}
-		if found {
-			if !opHashMatches(prev, hash) {
-				return res, errOpConflict(store.EpicOpClose, r.OpID)
+		defer unlockEpic()
+		if done, err := e.closedAlready(c, r, hash, &res, settle); done || err != nil {
+			return done, err
+		}
+		if err := e.refuseStaleHandBack(epic.SessionID); err != nil {
+			return false, err
+		}
+		if matchOp != nil {
+			if err := e.bindCreatingOpen(matchOp, epic.SessionID); err != nil {
+				return false, err
 			}
-			rec = &prev // a run of the same close got here meanwhile
-		} else {
-			hubs, err := e.epicHubDirs(epic.SessionID)
+		}
+		if r.OpID != "" {
+			prev, found, err := e.Store.EpicOp(store.EpicOpClose, r.OpID)
 			if err != nil {
-				return res, err
+				return false, err
 			}
-			now := e.Now().UTC()
-			rec = &store.EpicOpRecord{Kind: store.EpicOpClose, OpID: r.OpID, RequestHash: hash, SessionID: epic.SessionID, Server: epic.Server, HubDirs: hubs,
-				PersonalHandle: c.personalHandle(), PersonalSessionID: c.personalSession(), State: store.EpicClosing, CreatedAt: now, UpdatedAt: now}
-			if err := e.Store.PutEpicOp(*rec); err != nil {
-				return res, fmt.Errorf("record the close under --op-id %q: %w", r.OpID, err)
+			if found {
+				if !opHashMatches(prev, hash) {
+					return false, errOpConflict(store.EpicOpClose, r.OpID)
+				}
+				rec = &prev // a run of the same close got here meanwhile
+			} else {
+				hubs, err := e.epicHubDirs(epic.SessionID)
+				if err != nil {
+					return false, err
+				}
+				now := e.Now().UTC()
+				rec = &store.EpicOpRecord{Kind: store.EpicOpClose, OpID: r.OpID, RequestHash: hash, SessionID: epic.SessionID, Server: epic.Server, HubDirs: hubs,
+					PersonalHandle: c.personalHandle(), PersonalSessionID: c.personalSession(), State: store.EpicClosing, CreatedAt: now, UpdatedAt: now}
+				if err := e.Store.PutEpicOp(*rec); err != nil {
+					return false, fmt.Errorf("record the close under --op-id %q: %w", r.OpID, err)
+				}
 			}
 		}
+		closing := store.Closing{At: e.Now()}
+		if rec != nil {
+			closing.OpID = rec.OpID
+		}
+		if err := e.Store.MarkClosing(epic.SessionID, closing); err != nil {
+			return false, fmt.Errorf("fence the Epic's grant before closing it: %w", err)
+		}
+		return false, nil
+	}()
+	if done || err != nil {
+		return res, err
 	}
 	settle.key = epic
 	return e.finishClose(ctx, on, epic, c, rec)
@@ -587,89 +627,92 @@ func (e Env) closedAlready(c closer, r CloseRequest, hash string, res *CloseResu
 // replayClose finishes the close recorded under opID, when there is one: done
 // is false when there is none, and the close goes on as a new one. The op id
 // of another request (another Hub, another session, another --force) is
-// refused.
+// refused. The caller holds LockEpicOp(close, opID) and LockEpicSession(r.Session).
 func (e Env) replayClose(ctx context.Context, c closer, r CloseRequest, hash string, settle *closeSettle) (res CloseResult, done bool, err error) {
 	opID := r.OpID
-	unlockEpic, err := e.Store.LockEpicLifecycle(ctx)
-	if err != nil {
-		return res, true, err
-	}
-	defer unlockEpic()
-	op, found, err := e.Store.EpicOp(store.EpicOpClose, opID)
-	if err != nil || !found {
-		return res, err != nil, err
-	}
-	if !opHashMatches(op, hash) {
-		return CloseResult{OpID: opID}, true, errOpConflict(store.EpicOpClose, opID)
-	}
-	// --hub holds for a replay too: a Hub the Epic was of when its close
-	// was recorded (HubDirs, which outlive the unlink), else one it is of
-	// now by its lifecycle or links (hubAuthorizes), which is added to them
-	// before anything can unlink it.
-	if c.hubDir != "" && !c.personal() && !slices.Contains(op.HubDirs, c.hubDir) {
-		hubs, err := e.epicHubDirs(op.SessionID)
+	var op store.EpicOpRecord
+	res, done, finish, err := func() (res CloseResult, done, finish bool, err error) {
+		unlockEpic, err := e.Store.LockEpicLifecycle(ctx)
 		if err != nil {
-			return CloseResult{OpID: opID}, true, err
+			return res, true, false, err
 		}
-		if !slices.Contains(hubs, c.hubDir) {
-			return CloseResult{OpID: opID}, true, notOfHub(op.SessionID, c.hubDir)
+		defer unlockEpic()
+		var found bool
+		op, found, err = e.Store.EpicOp(store.EpicOpClose, opID)
+		if err != nil || !found {
+			return res, err != nil, false, err
 		}
-		if !r.DryRun {
-			op.HubDirs = append(op.HubDirs, c.hubDir)
-			if err := e.Store.PutEpicOp(op); err != nil {
-				return CloseResult{OpID: opID}, true, fmt.Errorf("record the close under --op-id %q: %w", opID, err)
+		if !opHashMatches(op, hash) {
+			return CloseResult{OpID: opID}, true, false, errOpConflict(store.EpicOpClose, opID)
+		}
+		// --hub holds for a replay too: a Hub the Epic was of when its close
+		// was recorded (HubDirs, which outlive the unlink), else one it is of
+		// now by its lifecycle or links (hubAuthorizes), which is added to them
+		// before anything can unlink it.
+		if c.hubDir != "" && !c.personal() && !slices.Contains(op.HubDirs, c.hubDir) {
+			hubs, err := e.epicHubDirs(op.SessionID)
+			if err != nil {
+				return CloseResult{OpID: opID}, true, false, err
 			}
-		}
-	}
-	if r.DryRun {
-		// What the retry would do, and nothing of it: the record is not
-		// advanced, the session not killed. A close not yet seen through
-		// checks the hand-back as finishClose will.
-		if op.State != store.EpicClosed {
-			if err := e.refuseStaleHandBack(op.SessionID); err != nil {
-				return CloseResult{OpID: opID}, true, err
+			if !slices.Contains(hubs, c.hubDir) {
+				return CloseResult{OpID: opID}, true, false, notOfHub(op.SessionID, c.hubDir)
 			}
-		}
-		res = CloseResult{SessionID: op.SessionID, OpID: opID, Parked: []core.Handle{}, Replayed: true, DryRun: true, Changed: op.State != store.EpicClosed}
-		if op.State == store.EpicClosed {
-			res.LifecycleState, res.Unlinked = store.EpicClosed, true
-		}
-		return res, true, nil
-	}
-	// The op is this caller's own close request: what it closed is settled.
-	settle.key = core.SessionKey{Server: op.Server, SessionID: op.SessionID}
-	if op.State == store.EpicClosed {
-		// Seen through already: the tombstone answers, and nothing is
-		// killed, parked, or unlinked again.
-		return CloseResult{SessionID: op.SessionID, OpID: opID, Parked: []core.Handle{}, Unlinked: true, LifecycleState: store.EpicClosed, Replayed: true}, true, nil
-	}
-	unlock, err := e.Store.LockLifecycle(ctx)
-	if err != nil {
-		return res, true, err
-	}
-	defer unlock()
-	// Another close (another op id, or a tab of the Hub with none) may have
-	// closed the Epic since this one failed: its tombstone answers, so this
-	// op is reconciled to closed and nothing is killed, parked, or unlinked
-	// again.
-	if lc, ok, err := e.Store.EpicLifecycle(op.SessionID); err != nil {
-		return res, true, err
-	} else if ok && lc.State == store.EpicClosed {
-		if len(op.ClosedLinks) > 0 {
-			merged := mergeLinks(lc.ClosedLinks, op.ClosedLinks...)
-			if !slices.Equal(merged, lc.ClosedLinks) {
-				lc.ClosedLinks = merged
-				if err := e.Store.PutEpicLifecycle(lc); err != nil {
-					return res, true, fmt.Errorf("record the Epic's closed grants: %w", err)
+			if !r.DryRun {
+				op.HubDirs = append(op.HubDirs, c.hubDir)
+				if err := e.Store.PutEpicOp(op); err != nil {
+					return CloseResult{OpID: opID}, true, false, fmt.Errorf("record the close under --op-id %q: %w", opID, err)
 				}
 			}
 		}
-		if op.Advance(store.EpicClosed, e.Now().UTC()) {
-			if err := e.Store.PutEpicOp(op); err != nil {
-				return res, true, fmt.Errorf("record the close under --op-id %q: %w", opID, err)
+		if r.DryRun {
+			// What the retry would do, and nothing of it: the record is not
+			// advanced, the session not killed. A close not yet seen through
+			// checks the hand-back as finishClose will.
+			if op.State != store.EpicClosed {
+				if err := e.refuseStaleHandBack(op.SessionID); err != nil {
+					return CloseResult{OpID: opID}, true, false, err
+				}
 			}
+			res = CloseResult{SessionID: op.SessionID, OpID: opID, Parked: []core.Handle{}, Replayed: true, DryRun: true, Changed: op.State != store.EpicClosed}
+			if op.State == store.EpicClosed {
+				res.LifecycleState, res.Unlinked = store.EpicClosed, true
+			}
+			return res, true, false, nil
 		}
-		return CloseResult{SessionID: op.SessionID, OpID: opID, Parked: []core.Handle{}, LifecycleState: store.EpicClosed, Replayed: true}, true, nil
+		// The op is this caller's own close request: what it closed is settled.
+		settle.key = core.SessionKey{Server: op.Server, SessionID: op.SessionID}
+		if op.State == store.EpicClosed {
+			// Seen through already: the tombstone answers, and nothing is
+			// killed, parked, or unlinked again.
+			return CloseResult{SessionID: op.SessionID, OpID: opID, Parked: []core.Handle{}, Unlinked: true, LifecycleState: store.EpicClosed, Replayed: true}, true, false, nil
+		}
+		// Another close (another op id, or a tab of the Hub with none) may have
+		// closed the Epic since this one failed: its tombstone answers, so this
+		// op is reconciled to closed and nothing is killed, parked, or unlinked
+		// again.
+		if lc, ok, err := e.Store.EpicLifecycle(op.SessionID); err != nil {
+			return res, true, false, err
+		} else if ok && lc.State == store.EpicClosed {
+			if len(op.ClosedLinks) > 0 {
+				merged := mergeLinks(lc.ClosedLinks, op.ClosedLinks...)
+				if !slices.Equal(merged, lc.ClosedLinks) {
+					lc.ClosedLinks = merged
+					if err := e.Store.PutEpicLifecycle(lc); err != nil {
+						return res, true, false, fmt.Errorf("record the Epic's closed grants: %w", err)
+					}
+				}
+			}
+			if op.Advance(store.EpicClosed, e.Now().UTC()) {
+				if err := e.Store.PutEpicOp(op); err != nil {
+					return res, true, false, fmt.Errorf("record the close under --op-id %q: %w", opID, err)
+				}
+			}
+			return CloseResult{SessionID: op.SessionID, OpID: opID, Parked: []core.Handle{}, LifecycleState: store.EpicClosed, Replayed: true}, true, false, nil
+		}
+		return res, true, true, nil
+	}()
+	if !finish || err != nil {
+		return res, done, err
 	}
 	on, err := e.rexOf(op.Server)
 	if err != nil {

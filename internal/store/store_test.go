@@ -93,6 +93,74 @@ func TestPendingAndAdoptionFailures(t *testing.T) {
 	if err := s.ClearPending("block:a"); err != nil {
 		t.Fatalf("clearing twice: %v", err)
 	}
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	rec := PendingDoorbell{Doorbell: "check mail", Token: "tok-1", ExpiresAt: now.Add(5 * time.Second)}
+	if err := s.SetPendingRecord("block:a", rec); err != nil {
+		t.Fatal(err)
+	}
+	if d, ok, err := s.Pending("block:a"); !ok || err != nil || d != "check mail" {
+		t.Fatalf("Pending on leased record: %q %v %v", d, ok, err)
+	}
+	got, ok, err := s.PendingRecord("block:a")
+	if !ok || err != nil || got.Doorbell != rec.Doorbell || got.Token != rec.Token || !got.ExpiresAt.Equal(rec.ExpiresAt) {
+		t.Fatalf("PendingRecord: %+v %v %v", got, ok, err)
+	}
+	if !got.Active(now.Add(2 * time.Second)) {
+		t.Fatal("expected active lease before expiry")
+	}
+	if got.Active(now.Add(5 * time.Second)) {
+		t.Fatal("expected expired lease at ExpiresAt")
+	}
+	if err := s.ClearPending("block:a"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLockEpicOpAndLockEpicSession(t *testing.T) {
+	s := Store{P: Paths{Home: t.TempDir()}}
+	ctx := t.Context()
+
+	if _, err := s.LockEpicOp(ctx, "", "op-1"); err == nil {
+		t.Fatal("expected error for empty kind")
+	}
+	if _, err := s.LockEpicOp(ctx, EpicOpOpen, ""); err == nil {
+		t.Fatal("expected error for empty opID")
+	}
+	if _, err := s.LockEpicSession(ctx, ""); err == nil {
+		t.Fatal("expected error for empty sessionID")
+	}
+
+	u1, err := s.LockEpicOp(ctx, EpicOpOpen, "op-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer u1()
+	// Different op ID must not block.
+	u2, err := s.LockEpicOp(ctx, EpicOpOpen, "op-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	u2()
+	// Lock files must not interfere with EpicOps JSON scan.
+	if ops, err := s.EpicOps(EpicOpOpen); err != nil || len(ops) != 0 {
+		t.Fatalf("EpicOps after LockEpicOp: %+v %v", ops, err)
+	}
+
+	s1, err := s.LockEpicSession(ctx, "session:a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s1()
+	// Different session must not block.
+	s2, err := s.LockEpicSession(ctx, "session:b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s2()
+	// Session locks must not create dirs under SessionsDir.
+	if lcs, err := s.EpicLifecycles(); err != nil || len(lcs) != 0 {
+		t.Fatalf("EpicLifecycles after LockEpicSession: %+v %v", lcs, err)
+	}
 }
 
 func TestPathsForRootRoundTrips(t *testing.T) {

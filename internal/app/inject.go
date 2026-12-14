@@ -102,7 +102,8 @@ func (e Env) writeOccupied(ctx context.Context, rec agent, write func() error) e
 }
 
 // injectLeased finds the block r's handle runs in from its lease (spec §4.3),
-// and rings the doorbell there under that block's lock. It only reads the
+// writes the doorbell under LockInject with an in-flight pending lease, and
+// then releases LockInject during the confirm polling loop. It only reads the
 // lease: a holder found gone is the collector's to release. rang is the
 // record whose lease the attempt used, nil when it found none.
 func (e Env) injectLeased(ctx context.Context, r InjectRequest) (o core.Outcome, rang *agent) {
@@ -113,25 +114,49 @@ func (e Env) injectLeased(ctx context.Context, r InjectRequest) (o core.Outcome,
 	if reason, gone := incarnationGone(rec.Server, rec.lease.Incarnation); gone {
 		return core.Outcome{Progress: core.Failed, Code: "holder_gone", Note: "the lease's process is gone (" + reason + "); collection releases it"}, &rec
 	}
-	unlock, err := e.Store.LockInject(ctx, rec.BlockID)
-	if err != nil {
-		return deferredErr("inject_locked", err), &rec
+	var (
+		now      agent
+		on       Env
+		doorbell string
+		token    string
+		pre      confirmBaseline
+		wake     []admitted
+		written  bool
+	)
+	o, rang = func() (core.Outcome, *agent) {
+		unlock, err := e.Store.LockInject(ctx, rec.BlockID)
+		if err != nil {
+			return deferredErr("inject_locked", err), &rec
+		}
+		defer unlock()
+		// The lease may have moved while this waited for the block: the block
+		// locked is then not the agent's, and the doorbell is rung again there.
+		var ok bool
+		now, o, ok = e.leasedAgent(r.Handle)
+		if !ok {
+			return o, nil
+		}
+		if now.Server != rec.Server || now.BlockID != rec.BlockID {
+			return core.Outcome{Progress: core.Deferred, Code: "lease_moved", Note: "the lease moved from " + rec.BlockID + " to " + now.BlockID}, &now
+		}
+		var err2 error
+		on, err2 = e.envOn(now.Server)
+		if err2 != nil {
+			return deferredErr("no_rex_client", err2), &now
+		}
+		doorbell, token, pre, wake, o, written = on.writeDoorbell(ctx, now)
+		return o, &now
+	}()
+	if !written {
+		return o, rang
 	}
-	defer unlock()
-	// The lease may have moved while this waited for the block: the block
-	// locked is then not the agent's, and the doorbell is rung again there.
-	now, o, ok := e.leasedAgent(r.Handle)
-	if !ok {
-		return o, nil
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ConfirmBudget)
+	defer cancel()
+	o = on.confirm(cctx, now, doorbell, token, pre)
+	if o.Progress == core.Accepted {
+		on.markAnnounced(cctx, r.Root, now, admittedIDs(wake))
 	}
-	if now.Server != rec.Server || now.BlockID != rec.BlockID {
-		return core.Outcome{Progress: core.Deferred, Code: "lease_moved", Note: "the lease moved from " + rec.BlockID + " to " + now.BlockID}, &now
-	}
-	on, err := e.envOn(now.Server)
-	if err != nil {
-		return deferredErr("no_rex_client", err), &now
-	}
-	return on.inject(ctx, r, now), &now
+	return o, &now
 }
 
 // leasedAgent is h with its lease; ok is false with the outcome to report
@@ -147,25 +172,25 @@ func (e Env) leasedAgent(h core.Handle) (agent, core.Outcome, bool) {
 	return rec, core.Outcome{}, true
 }
 
-func (e Env) inject(ctx context.Context, r InjectRequest, rec agent) core.Outcome {
+func (e Env) writeDoorbell(ctx context.Context, rec agent) (doorbell, token string, pre confirmBaseline, wake []admitted, o core.Outcome, written bool) {
 	if o, ok := e.checkBinding(ctx, rec); !ok {
-		return o
+		return "", "", pre, nil, o, false
 	}
 	if o, ok := e.clearLeftover(ctx, rec); !ok {
-		return o
+		return "", "", pre, nil, o, false
 	}
 	snap, err := e.assessActivity(ctx, activityRequest{Agent: &rec, Block: rec.BlockID, Policy: FullScreen})
 	if err != nil {
 		var jerr jobStateError
 		if errors.As(err, &jerr) {
-			return deferredErr("state_unreadable", jerr.err)
+			return "", "", pre, nil, deferredErr("state_unreadable", jerr.err), false
 		}
-		return rexOutcome(err)
+		return "", "", pre, nil, rexOutcome(err), false
 	}
 	if o, ok := core.DecideWrite(snap.Activity); !ok {
-		return o
+		return "", "", pre, nil, o, false
 	}
-	pre := confirmBaseline{
+	pre = confirmBaseline{
 		oscWorking: snap.External.Present() && snap.External.State == core.StateWorking,
 		oscReports: snap.External.ReportsStatus(),
 	}
@@ -174,7 +199,7 @@ func (e Env) inject(ctx context.Context, r InjectRequest, rec agent) core.Outcom
 	}
 	unread, held, err := e.admitMailWithHeld(ctx, rec)
 	if err != nil {
-		return deferredErr("inbox_unreadable", err)
+		return "", "", pre, nil, deferredErr("inbox_unreadable", err), false
 	}
 	// Drop any message drained or quarantined since admission with one
 	// directory read (no second header or provenance read).
@@ -189,25 +214,32 @@ func (e Env) inject(ctx context.Context, r InjectRequest, rec agent) core.Outcom
 		// admitted waking mail, so amq wake --retry-until injected retains
 		// the cohort and retries instead of marking the cohort injected and
 		// stranding the reminder once ordinary mail is drained.
-		return core.Outcome{Progress: core.Deferred, Code: "reminder_settling", Note: "waiting for parent send to settle reminder provenance"}
+		return "", "", pre, nil, core.Outcome{Progress: core.Deferred, Code: "reminder_settling", Note: "waiting for parent send to settle reminder provenance"}, false
 	}
-	wake := wakeEligible(unread)
+	wake = wakeEligible(unread)
 	if len(wake) == 0 {
 		note := "the mail was drained before delivery"
 		if len(unread) > 0 {
 			note = "only passive mail unread"
 		}
-		return core.Outcome{Progress: core.Accepted, Code: "nothing_unread", Note: note}
+		return "", "", pre, nil, core.Outcome{Progress: core.Accepted, Code: "nothing_unread", Note: note}, false
 	}
 
-	doorbell, err := e.mailSentence(wake)
+	doorbell, err = e.mailSentence(wake)
 	if err != nil {
-		return core.Outcome{Progress: core.Failed, Code: core.CodeInvalidDoorbell, Note: err.Error()}
+		return "", "", pre, nil, core.Outcome{Progress: core.Failed, Code: core.CodeInvalidDoorbell, Note: err.Error()}, false
 	}
-	// Recorded before the write: if this process dies after writing, the
-	// next attempt still knows which text in the box is ours.
-	if err := e.Store.SetPending(rec.BlockID, doorbell); err != nil {
-		return deferredErr("state_unwritable", err)
+	token, err = newToken()
+	if err != nil {
+		return "", "", pre, nil, deferredErr("state_unwritable", err), false
+	}
+	// Recorded before the write with an in-flight confirm lease: if this
+	// process is confirming outside LockInject, concurrent injectors defer
+	// instead of erasing the active doorbell; if it dies after writing, the
+	// next attempt cleans it up once the lease expires.
+	expiresAt := e.Now().UTC().Add(ConfirmBudget + time.Second)
+	if err := e.Store.SetPendingRecord(rec.BlockID, store.PendingDoorbell{Doorbell: doorbell, Token: token, ExpiresAt: expiresAt}); err != nil {
+		return "", "", pre, nil, deferredErr("state_unwritable", err), false
 	}
 	// Re-check readiness and refresh the edge baseline at the write boundary
 	// (after admission and pending-state sync) so a competing prompt or status
@@ -217,9 +249,9 @@ func (e Env) inject(ctx context.Context, r InjectRequest, rec agent) core.Outcom
 		if _, working := cur.Activity.(core.InTurn); working || (cur.Turn != nil && cur.Turn.Seq > pre.turnSeq) {
 			_ = e.Store.ClearPending(rec.BlockID)
 			if o, ok := core.DecideWrite(cur.Activity); !ok {
-				return o
+				return "", "", pre, nil, o, false
 			}
-			return core.Outcome{Progress: core.Deferred, Code: core.CodeAgentWorking, Note: "the agent started working before the doorbell was written"}
+			return "", "", pre, nil, core.Outcome{Progress: core.Deferred, Code: core.CodeAgentWorking, Note: "the agent started working before the doorbell was written"}, false
 		}
 		pre.oscWorking = cur.External.Present() && cur.External.State == core.StateWorking
 		pre.oscReports = cur.External.ReportsStatus()
@@ -228,20 +260,18 @@ func (e Env) inject(ctx context.Context, r InjectRequest, rec agent) core.Outcom
 		}
 	} else if tr := e.readTurn(rec); tr != nil && (tr.Seq > pre.turnSeq || ((snap.Turn == nil || snap.Turn.Phase != core.TurnWorking) && tr.Phase == core.TurnWorking)) {
 		_ = e.Store.ClearPending(rec.BlockID)
-		return core.Outcome{Progress: core.Deferred, Code: core.CodeAgentWorking, Note: "the agent started working before the doorbell was written"}
+		return "", "", pre, nil, core.Outcome{Progress: core.Deferred, Code: core.CodeAgentWorking, Note: "the agent started working before the doorbell was written"}, false
 	}
 	// One write, bracketed: Codex treats a burst of typed text followed by
 	// Enter as a paste and swallows the Enter.
 	if err := e.Rex.Write(ctx, rec.BlockID, bracketedPasteStart+doorbell+bracketedPasteEnd+"\r"); err != nil {
-		return rexOutcome(err)
+		// Drop the active lease so a retry can clean up immediately without
+		// waiting for expiry, while preserving the pending text in case Rex
+		// accepted the write before failing.
+		_ = e.Store.SetPending(rec.BlockID, doorbell)
+		return "", "", pre, nil, rexOutcome(err), false
 	}
-	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ConfirmBudget)
-	defer cancel()
-	o := e.confirm(cctx, rec, doorbell, pre)
-	if o.Progress == core.Accepted {
-		e.markAnnounced(cctx, r.Root, rec, admittedIDs(wake))
-	}
-	return o
+	return doorbell, token, pre, wake, core.Outcome{}, true
 }
 
 type confirmBaseline struct {
@@ -310,16 +340,21 @@ func (e Env) serverRestarted(ctx context.Context, rec agent) (bool, error) {
 }
 
 // clearLeftover erases a doorbell an earlier attempt left in the box. Text in
-// the box that is not exactly that doorbell is someone's draft and stays.
+// the box that is not exactly that doorbell is someone's draft and stays. When
+// an active in-flight confirm lease is present, the caller defers instead of
+// erasing the active doorbell.
 func (e Env) clearLeftover(ctx context.Context, rec agent) (core.Outcome, bool) {
-	pending, ok, err := e.Store.Pending(rec.BlockID)
+	pending, ok, err := e.Store.PendingRecord(rec.BlockID)
 	if err != nil {
 		return deferredErr("state_unreadable", err), false
 	}
 	if !ok {
 		return core.Outcome{}, true
 	}
-	erased, s, o, ok := e.eraseIfOurs(ctx, rec, pending)
+	if pending.Active(e.Now()) {
+		return core.Outcome{Progress: core.Deferred, Code: "confirm_in_flight", Note: "another doorbell delivery is confirming in this box"}, false
+	}
+	erased, s, o, ok := e.eraseIfOurs(ctx, rec, pending.Doorbell)
 	if !ok {
 		return o, false
 	}
@@ -370,10 +405,10 @@ func (e Env) eraseIfOurs(ctx context.Context, rec agent, expected string) (erase
 	return true, s, core.Outcome{}, true
 }
 
-// confirm waits for causal evidence that the doorbell was submitted, and
-// erases a doorbell left unsubmitted in the box. The pending record is dropped
-// once the doorbell is known to be submitted or erased.
-func (e Env) confirm(ctx context.Context, rec agent, doorbell string, pre confirmBaseline) core.Outcome {
+// confirm waits for causal evidence that the doorbell was submitted (outside
+// LockInject), then briefly re-acquires LockInject to erase an unsubmitted
+// doorbell or clear/demote the pending record owned by token.
+func (e Env) confirm(ctx context.Context, rec agent, doorbell, token string, pre confirmBaseline) core.Outcome {
 	c := core.Confirmation{
 		PreTurnSeq:    pre.turnSeq,
 		PreOSCWorking: pre.oscWorking,
@@ -432,16 +467,30 @@ func (e Env) confirm(ctx context.Context, rec agent, doorbell string, pre confir
 	if !c.Confirmed() {
 		surf, err := e.inspectBox(ctx, e.Rex, rec.Kind, rec.BlockID, doorbell)
 		if err != nil {
+			e.demotePendingLease(ctx, rec.BlockID, doorbell, token)
 			return rexOutcome(err) // pending stays: the next attempt clears it
 		}
 		c.Box = surf.Box
 		c.OursInBox, c.MayRemain = surf.OursInBox, surf.MayHoldDoorbell
 	}
 	o, cleanup := core.DecideConfirm(c)
+	lctx, lcancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer lcancel()
+	unlock, err := e.Store.LockInject(lctx, rec.BlockID)
+	if err != nil {
+		return o
+	}
+	defer unlock()
+	if cur, ok, rerr := e.Store.PendingRecord(rec.BlockID); rerr == nil && ok && cur.Token != "" && cur.Token != token {
+		// Another attempt took over after our lease expired: do not erase or
+		// clear its pending record.
+		return o
+	}
 	if cleanup == core.ClearOurText {
 		erased, fresh, eo, ok := e.eraseIfOurs(ctx, rec, doorbell)
 		if !ok {
-			return eo // pending stays: the next attempt clears it
+			_ = e.Store.SetPending(rec.BlockID, doorbell) // drop active lease; pending stays for next attempt
+			return eo
 		}
 		if !erased {
 			// Between DecideConfirm's capture and the fresh pre-erase capture,
@@ -455,11 +504,28 @@ func (e Env) confirm(ctx context.Context, rec agent, doorbell string, pre confir
 		}
 	}
 	if cleanup == core.KeepPending {
-		return o // the doorbell may still be in the box: its record stays
+		_ = e.Store.SetPending(rec.BlockID, doorbell) // drop active lease; doorbell may still be in the box
+		return o
 	}
 	// Here the doorbell was submitted, erased, or is not in the box.
 	_ = e.Store.ClearPending(rec.BlockID) // a stale pending only costs one extra screen check
 	return o
+}
+
+// demotePendingLease drops the active in-flight lease token while keeping the
+// pending doorbell text on disk (if token still owns it), so the next injector
+// attempt can run clearLeftover immediately without waiting for ExpiresAt.
+func (e Env) demotePendingLease(ctx context.Context, block, doorbell, token string) {
+	lctx, lcancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer lcancel()
+	unlock, err := e.Store.LockInject(lctx, block)
+	if err != nil {
+		return
+	}
+	defer unlock()
+	if cur, ok, rerr := e.Store.PendingRecord(block); rerr == nil && ok && cur.Token == token {
+		_ = e.Store.SetPending(block, doorbell)
+	}
 }
 
 // markAnnounced records ids as announced to rec, keeping only ids still

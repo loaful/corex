@@ -137,41 +137,72 @@ func (e Env) ReviveEpic(ctx context.Context, getenv func(string) string, r Reviv
 	if err != nil {
 		return res, err
 	}
-	var release func()
+	var releaseSession, releaseOp func()
 	if !r.DryRun {
 		// Held until every pane is written: a close cannot kill the session
-		// between the check that it is open and the launches.
-		if release, err = e.Store.LockEpicLifecycle(ctx); err != nil {
+		// between the check that it is open and the launches, without blocking
+		// unrelated Epics on global LockEpicLifecycle.
+		if r.OpID != "" {
+			if releaseOp, err = e.Store.LockEpicOp(ctx, store.EpicOpRevive, r.OpID); err != nil {
+				return res, err
+			}
+			defer func() {
+				if releaseOp != nil {
+					releaseOp()
+				}
+			}()
+		}
+		if releaseSession, err = e.Store.LockEpicSession(ctx, r.Session); err != nil {
 			return res, err
 		}
 		defer func() {
-			if release != nil {
-				release()
+			if releaseSession != nil {
+				releaseSession()
 			}
 		}()
 	}
-	lc, ok, err := e.Store.EpicLifecycle(r.Session)
-	switch {
-	case err != nil:
+	lc, replayed, err := func() (store.EpicLifecycle, bool, error) {
+		if !r.DryRun {
+			unlock, err := e.Store.LockEpicLifecycle(ctx)
+			if err != nil {
+				return store.EpicLifecycle{}, false, err
+			}
+			defer unlock()
+		}
+		lc, ok, err := e.Store.EpicLifecycle(r.Session)
+		switch {
+		case err != nil:
+			return store.EpicLifecycle{}, false, err
+		case !ok:
+			return store.EpicLifecycle{}, false, fault.New(fault.NotFound, "%s is no Epic: it has no lifecycle (`corex epic list` lists the Epics linked to you)", r.Session).With("kind", "session")
+		case lc.State == store.EpicClosed:
+			return store.EpicLifecycle{}, false, fault.New(fault.Conflict, "the Epic %s is closed, and a closed Epic is never revived: open a new one", r.Session).With("reason", "epic_closed")
+		}
+		if _, closing, err := e.Store.ClosingOf(r.Session); err != nil {
+			return store.EpicLifecycle{}, false, err
+		} else if closing {
+			return store.EpicLifecycle{}, false, fault.New(fault.Conflict, "the Epic %s is closed, and a closed Epic is never revived: open a new one", r.Session).With("reason", "epic_closed")
+		}
+		var replayed bool
+		if r.OpID != "" {
+			prev, found, err := e.Store.EpicOp(store.EpicOpRevive, r.OpID)
+			if err != nil {
+				return store.EpicLifecycle{}, false, err
+			}
+			if found {
+				if !opHashMatches(prev, hash) {
+					return store.EpicLifecycle{}, false, errOpConflict(store.EpicOpRevive, r.OpID)
+				}
+			}
+			replayed = found
+		}
+		return lc, replayed, nil
+	}()
+	if err != nil {
 		return res, err
-	case !ok:
-		return res, fault.New(fault.NotFound, "%s is no Epic: it has no lifecycle (`corex epic list` lists the Epics linked to you)", r.Session).With("kind", "session")
-	case lc.State == store.EpicClosed:
-		return res, fault.New(fault.Conflict, "the Epic %s is closed, and a closed Epic is never revived: open a new one", r.Session).With("reason", "epic_closed")
 	}
 	res.LifecycleState = lc.State
-	if r.OpID != "" {
-		prev, found, err := e.Store.EpicOp(store.EpicOpRevive, r.OpID)
-		if err != nil {
-			return res, err
-		}
-		if found {
-			if !opHashMatches(prev, hash) {
-				return res, errOpConflict(store.EpicOpRevive, r.OpID)
-			}
-		}
-		res.Replayed = found
-	}
+	res.Replayed = replayed
 	on, err := e.envOn(lc.Server)
 	if err != nil {
 		return res, err
@@ -232,12 +263,23 @@ func (e Env) ReviveEpic(ctx context.Context, getenv func(string) string, r Reviv
 		now := e.Now().UTC()
 		op := store.EpicOpRecord{Kind: store.EpicOpRevive, OpID: r.OpID, RequestHash: hash, SessionID: key.SessionID, Server: key.Server,
 			PersonalHandle: by.Handle, PersonalSessionID: by.SessionID, State: store.EpicRevived, CreatedAt: now, UpdatedAt: now}
-		if perr := e.Store.PutEpicOp(op); perr != nil {
+		if perr := func() error {
+			unlock, err := e.Store.LockEpicLifecycle(ctx)
+			if err != nil {
+				return err
+			}
+			defer unlock()
+			return e.Store.PutEpicOp(op)
+		}(); perr != nil {
 			err = fmt.Errorf("record the revive under --op-id %q: %w", r.OpID, perr)
 		}
 	}
-	release()
-	release = nil
+	releaseSession()
+	releaseSession = nil
+	if releaseOp != nil {
+		releaseOp()
+		releaseOp = nil
+	}
 	defer func() { e.reviveLog(by, r, res) }()
 	if err != nil {
 		return res, err
@@ -666,33 +708,55 @@ func (e Env) freeShell(ctx context.Context, key core.SessionKey, rec agent) (str
 // profile: revive types into a pane only at a fresh shell's empty prompt.
 const shellProfile = core.Kind("shell")
 
-// launchRevived starts each planned resume, under the lifecycle lock so no
-// adoption takes a block between its check and its write. Every launch runs
-// a one-shot launcher (writeLauncher) and is recorded in pending, with that
-// launcher, before Rex is asked for anything (the caller holds
-// LockEpicLifecycle): a retry after a lost reply, a timeout, or a revive
-// that died part way finds it there and reconciles it (reconcileLaunch)
-// instead of starting the conversation again. In place, the pane is checked
-// once more and the launcher typed into its shell; for a lead
-// whose block was closed, a tab is opened running it. A launch whose reply
-// is an error stays recorded: whether Rex did it is for the retry to tell.
-// A failure to start one is that agent's, and the others go on.
+// launchRevived starts each planned resume. Every launch runs a one-shot
+// launcher (writeLauncher) and is recorded in pending, with that launcher,
+// before Rex is asked for anything (the caller holds LockEpicSession): a retry
+// after a lost reply, a timeout, or a revive that died part way finds it there
+// and reconciles it (reconcileLaunch) instead of starting the conversation
+// again. LockLifecycle is acquired only for local-file lease checks and
+// PutPendingRevives writes; per-block LockPane serialises pane checks,
+// RenameBlock, and Write for in-place resumes.
 func (e Env) launchRevived(ctx context.Context, key core.SessionKey, plans []revivePlan, pending map[core.Handle]store.PendingRevive, instance string) ([]ReviveAgent, error) {
-	unlock, err := e.Store.LockLifecycle(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer unlock()
-	if err := e.Store.PutPendingRevives(key.SessionID, pending); err != nil {
+	if err := func() error {
+		unlock, err := e.Store.LockLifecycle(ctx)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		return e.Store.PutPendingRevives(key.SessionID, pending)
+	}(); err != nil {
 		return nil, fmt.Errorf("record the Epic's pending revives: %w", err)
 	}
 	record := func(h core.Handle, pl store.PendingRevive) error {
+		unlock, err := e.Store.LockLifecycle(ctx)
+		if err != nil {
+			return err
+		}
+		defer unlock()
 		pl.ServerInstance = instance
 		pending[h] = pl
 		if err := e.Store.PutPendingRevives(key.SessionID, pending); err != nil {
 			return fmt.Errorf("record the launch of %s before it: %w", h, err)
 		}
 		return nil
+	}
+	recordInPlace := func(rec agent, pl store.PendingRevive) (string, error) {
+		unlock, err := e.Store.LockLifecycle(ctx)
+		if err != nil {
+			return "", err
+		}
+		defer unlock()
+		if l, ok, err := e.Store.LeaseAt(key.Server, rec.BlockID); err != nil {
+			return "", err
+		} else if ok && l.Handle != rec.Handle {
+			return fmt.Sprintf("%s's block %s runs %s now", rec.Handle, rec.BlockID, l.Handle), nil
+		}
+		pl.ServerInstance = instance
+		pending[rec.Handle] = pl
+		if err := e.Store.PutPendingRevives(key.SessionID, pending); err != nil {
+			return "", fmt.Errorf("record the launch of %s before it: %w", rec.Handle, err)
+		}
+		return "", nil
 	}
 	out := make([]ReviveAgent, 0, len(plans))
 	for _, p := range plans {
@@ -701,7 +765,7 @@ func (e Env) launchRevived(ctx context.Context, key core.SessionKey, plans []rev
 		var err error
 		switch a.Action {
 		case reviveInPlacePlan:
-			if reason, err = e.resumeInPlace(ctx, key, p, record); err == nil && reason == "" {
+			if reason, err = e.resumeInPlace(ctx, key, p, recordInPlace); err == nil && reason == "" {
 				a.Action = ReviveResumedInPlace
 			}
 		case reviveRespawnPlan:
@@ -722,13 +786,15 @@ func (e Env) launchRevived(ctx context.Context, key core.SessionKey, plans []rev
 }
 
 // resumeInPlace types p's launcher into its block's shell, after checking
-// the pane again, once the launch is recorded. The launcher runs with
-// /bin/sh, so whatever shell the user's login shell is (fish quotes
-// otherwise than sh), the agent's argv reaches it as written; it removes
-// itself, and a cd that fails leaves the shell, and the pane, as they were.
-// A write that fails leaves the record: the retry cancels the launcher if
-// the text never ran.
-func (e Env) resumeInPlace(ctx context.Context, key core.SessionKey, p revivePlan, record func(core.Handle, store.PendingRevive) error) (string, error) {
+// the pane again, once the launch is recorded. Per-block LockPane serialises
+// the pane check, RenameBlock, and Write without holding LockLifecycle across
+// Rex calls.
+func (e Env) resumeInPlace(ctx context.Context, key core.SessionKey, p revivePlan, record func(agent, store.PendingRevive) (string, error)) (string, error) {
+	unlockPane, err := e.Store.LockPane(ctx, p.rec.BlockID)
+	if err != nil {
+		return "", err
+	}
+	defer unlockPane()
 	reason, shell, err := e.freeShell(ctx, key, p.rec)
 	if err != nil || reason != "" {
 		return reason, err
@@ -738,9 +804,9 @@ func (e Env) resumeInPlace(ctx context.Context, key core.SessionKey, p revivePla
 		return "", err
 	}
 	pl := store.PendingRevive{Block: p.rec.BlockID, AgentSessionID: p.AgentSessionID, Action: ReviveResumedInPlace, Script: script, ShellPID: shell, At: e.Now().UTC()}
-	if err := record(p.rec.Handle, pl); err != nil {
+	if reason, err := record(p.rec, pl); err != nil || reason != "" {
 		_ = os.Remove(script)
-		return "", err
+		return reason, err
 	}
 	if label := core.PaneLabel(p.rec.Handle, p.rec.Role, p.rec.Task); label != "" {
 		if err := e.Rex.RenameBlock(ctx, p.rec.BlockID, label); err != nil {
@@ -868,7 +934,12 @@ func (e Env) settleRevived(ctx context.Context, key core.SessionKey, res *Revive
 // dropPendingRevives forgets the pending launches of the agents now ready:
 // their adoption took the block. One still starting stays for a retry.
 func (e Env) dropPendingRevives(ctx context.Context, key core.SessionKey, agents []ReviveAgent) error {
-	unlock, err := e.Store.LockEpicLifecycle(ctx)
+	unlockSession, err := e.Store.LockEpicSession(ctx, key.SessionID)
+	if err != nil {
+		return err
+	}
+	defer unlockSession()
+	unlock, err := e.Store.LockLifecycle(ctx)
 	if err != nil {
 		return err
 	}

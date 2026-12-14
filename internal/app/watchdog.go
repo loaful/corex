@@ -277,101 +277,120 @@ func (e Env) settleEpisode(ctx context.Context, orch, rec agent, s Session) erro
 }
 
 // recover detaches rec's block and resizes it, once, under the injector's
-// lock and after re-reading everything the decision rested on.
+// lock and after re-reading everything the decision rested on, then releases
+// LockInject before verify polls (with the persisted Episode as the fence).
 func (e Env) recover(ctx context.Context, orch agent, rec agent, ep *core.Episode, s Session, l look) (v verdict, err error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), actBudget)
 	defer cancel()
-	unlock, err := e.Store.LockInject(ctx, rec.BlockID)
-	if err != nil {
+	readyToVerify, err := func() (bool, error) {
+		unlock, err := e.Store.LockInject(ctx, rec.BlockID)
+		if err != nil {
+			return false, err
+		}
+		defer unlock()
+		// Precondition, re-read under the lock.
+		cur, ok, err := e.agentIn(Location{Server: rec.Server, Block: rec.BlockID})
+		if err != nil {
+			return false, err
+		}
+		if !ok || cur.Handle != rec.Handle || cur.pid() != rec.pid() || cur.Session() != rec.Session() || !cur.Live() {
+			e.wdLog(orch, rec, "abort", ep.ID, "the record changed under the lock")
+			return false, nil
+		}
+		if o, ok := e.checkBinding(ctx, rec); !ok {
+			e.wdLog(orch, rec, "abort", ep.ID, "the pane does not show the agent: "+o.Code)
+			return false, nil
+		}
+		snap, err := e.assessActivity(ctx, activityRequest{Agent: &rec, Block: rec.BlockID, Policy: FullScreen})
+		if err != nil {
+			return false, err
+		}
+		switch snap.Activity.(type) {
+		case core.InTurn:
+			e.wdLog(orch, rec, "abort", ep.ID, "the agent is working")
+			return false, nil
+		case core.AwaitingUser:
+			e.wdLog(orch, rec, "abort", ep.ID, "the agent is blocked")
+			return false, nil
+		}
+		// At this size the box cannot be seen, so a draft cannot be ruled out
+		// here; the capture after the resize is the gate that matters (verify).
+		if snap.Verdict.Box == detect.BoxDraft {
+			e.wdLog(orch, rec, "abort", ep.ID, "a dialog or draft appeared")
+			return false, nil
+		}
+		size, err := e.Rex.Size(ctx, rec.BlockID)
+		if err != nil {
+			return false, err
+		}
+		if !core.TinyPane(size.Columns, size.Rows) {
+			e.wdLog(orch, rec, "abort", ep.ID, fmt.Sprintf("the pane grew to %dx%d on its own", size.Columns, size.Rows))
+			return false, nil
+		}
+		if pending, ok, _ := e.Store.Pending(rec.BlockID); ok && pending != "" {
+			e.wdLog(orch, rec, "abort", ep.ID, "the injector has a doorbell pending in this box")
+			return false, nil
+		}
+		blk, err := e.Rex.InspectBlock(ctx, rec.BlockID)
+		if err != nil {
+			return false, err
+		}
+		if blk.WindowID != l.window {
+			e.wdLog(orch, rec, "abort", ep.ID, "the pane moved between the look and the lock")
+			return false, nil
+		}
+		ep.Window = blk.WindowID
+		// The journal goes down before the detach, so a restart finds the block
+		// either still placed (nothing happened) or detached (continue).
+		if err := e.Store.PutEpisode(*ep); err != nil {
+			return false, err
+		}
+		e.wdLog(orch, rec, "detach", ep.ID, fmt.Sprintf("from %s (was %dx%d, owner %q)", ep.Window, size.Columns, size.Rows, size.Owner))
+		if err := e.Rex.DetachBlock(ctx, s.id, rec.BlockID); err != nil {
+			return false, fmt.Errorf("detach: %w", err)
+		}
+		ep.Placement = core.Detached
+		if err := e.Store.PutEpisode(*ep); err != nil {
+			return false, err
+		}
+		if err := e.resizeBlock(ctx, orch, rec, ep); err != nil {
+			return false, err
+		}
+		return true, nil
+	}()
+	if !readyToVerify || err != nil {
 		return notReady, err
 	}
-	defer unlock()
-	// Precondition, re-read under the lock.
-	cur, ok, err := e.agentIn(Location{Server: rec.Server, Block: rec.BlockID})
-	if err != nil {
-		return notReady, err
-	}
-	if !ok || cur.Handle != rec.Handle || cur.pid() != rec.pid() || cur.Session() != rec.Session() || !cur.Live() {
-		e.wdLog(orch, rec, "abort", ep.ID, "the record changed under the lock")
-		return notReady, nil
-	}
-	if o, ok := e.checkBinding(ctx, rec); !ok {
-		e.wdLog(orch, rec, "abort", ep.ID, "the pane does not show the agent: "+o.Code)
-		return notReady, nil
-	}
-	snap, err := e.assessActivity(ctx, activityRequest{Agent: &rec, Block: rec.BlockID, Policy: FullScreen})
-	if err != nil {
-		return notReady, err
-	}
-	switch snap.Activity.(type) {
-	case core.InTurn:
-		e.wdLog(orch, rec, "abort", ep.ID, "the agent is working")
-		return notReady, nil
-	case core.AwaitingUser:
-		e.wdLog(orch, rec, "abort", ep.ID, "the agent is blocked")
-		return notReady, nil
-	}
-	// At this size the box cannot be seen, so a draft cannot be ruled out
-	// here; the capture after the resize is the gate that matters (verify).
-	if snap.Verdict.Box == detect.BoxDraft {
-		e.wdLog(orch, rec, "abort", ep.ID, "a dialog or draft appeared")
-		return notReady, nil
-	}
-	size, err := e.Rex.Size(ctx, rec.BlockID)
-	if err != nil {
-		return notReady, err
-	}
-	if !core.TinyPane(size.Columns, size.Rows) {
-		e.wdLog(orch, rec, "abort", ep.ID, fmt.Sprintf("the pane grew to %dx%d on its own", size.Columns, size.Rows))
-		return notReady, nil
-	}
-	if pending, ok, _ := e.Store.Pending(rec.BlockID); ok && pending != "" {
-		e.wdLog(orch, rec, "abort", ep.ID, "the injector has a doorbell pending in this box")
-		return notReady, nil
-	}
-	blk, err := e.Rex.InspectBlock(ctx, rec.BlockID)
-	if err != nil {
-		return notReady, err
-	}
-	if blk.WindowID != l.window {
-		e.wdLog(orch, rec, "abort", ep.ID, "the pane moved between the look and the lock")
-		return notReady, nil
-	}
-	ep.Window = blk.WindowID
-	// The journal goes down before the detach, so a restart finds the block
-	// either still placed (nothing happened) or detached (continue).
-	if err := e.Store.PutEpisode(*ep); err != nil {
-		return notReady, err
-	}
-	e.wdLog(orch, rec, "detach", ep.ID, fmt.Sprintf("from %s (was %dx%d, owner %q)", ep.Window, size.Columns, size.Rows, size.Owner))
-	if err := e.Rex.DetachBlock(ctx, s.id, rec.BlockID); err != nil {
-		return notReady, fmt.Errorf("detach: %w", err)
-	}
-	ep.Placement = core.Detached
-	if err := e.Store.PutEpisode(*ep); err != nil {
-		return notReady, err
-	}
-	return e.resize(ctx, orch, rec, ep)
+	return e.verify(ctx, orch, rec, ep.ID)
 }
 
-// resize gives the detached block its recovery size; a terminal still owned
-// by a client would ignore it, so that is checked first.
-func (e Env) resize(ctx context.Context, orch agent, rec agent, ep *core.Episode) (verdict, error) {
+// resizeBlock gives the detached block its recovery size; a terminal still
+// owned by a client would ignore it, so that is checked first.
+func (e Env) resizeBlock(ctx context.Context, orch agent, rec agent, ep *core.Episode) error {
 	size, err := e.Rex.Size(ctx, rec.BlockID)
 	if err != nil {
-		return notReady, err
+		return err
 	}
 	if size.Owner != "" {
-		return notReady, fmt.Errorf("resize: the terminal is still owned by %s after detaching", size.Owner)
+		return fmt.Errorf("resize: the terminal is still owned by %s after detaching", size.Owner)
 	}
 	if err := e.Rex.ResizeBlock(ctx, rec.BlockID, core.RecoverColumns, core.RecoverRows); err != nil {
-		return notReady, fmt.Errorf("resize: %w", err)
+		return fmt.Errorf("resize: %w", err)
 	}
 	ep.Resized = true
 	if err := e.Store.PutEpisode(*ep); err != nil {
-		return notReady, err
+		return err
 	}
 	e.wdLog(orch, rec, "resize", ep.ID, fmt.Sprintf("%dx%d requested", core.RecoverColumns, core.RecoverRows))
+	return nil
+}
+
+// resize gives the detached block its recovery size and verifies that it
+// redraws with an empty input box.
+func (e Env) resize(ctx context.Context, orch agent, rec agent, ep *core.Episode) (verdict, error) {
+	if err := e.resizeBlock(ctx, orch, rec, ep); err != nil {
+		return notReady, err
+	}
 	return e.verify(ctx, orch, rec, ep.ID)
 }
 

@@ -1,0 +1,733 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/loaful/corex/internal/amq"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/rex"
+	"github.com/loaful/corex/internal/store"
+)
+
+type slowKillTerm struct {
+	Terminal
+	mu       sync.Mutex
+	slowSess string
+	delay    time.Duration
+	entered  chan struct{}
+	once     sync.Once
+}
+
+func (s *slowKillTerm) KillSession(ctx context.Context, sessionID string) error {
+	if sessionID == s.slowSess {
+		s.once.Do(func() {
+			if s.entered != nil {
+				close(s.entered)
+			}
+		})
+		select {
+		case <-time.After(s.delay):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return s.Terminal.KillSession(ctx, sessionID)
+}
+
+func benchCloseEnv(b *testing.B, term Terminal) Env {
+	b.Helper()
+	p := store.Paths{Home: b.TempDir()}
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	return Env{
+		Paths:   p,
+		Store:   store.Store{P: p},
+		Rex:     term,
+		RexOn:   func(string) Terminal { return term },
+		AMQ:     &amq.Fake{},
+		Now:     func() time.Time { return now },
+		SelfBin: "corex",
+	}
+}
+
+func seedOpenEpic(tb testing.TB, e Env, sessionID string) {
+	tb.Helper()
+	now := e.Now().UTC()
+	if err := e.Store.PutEpicLifecycle(store.EpicLifecycle{
+		SessionID: sessionID,
+		Server:    fakeServer,
+		State:     store.EpicOpened,
+		OpenedAt:  now,
+		UpdatedAt: now,
+	}); err != nil {
+		tb.Fatal(err)
+	}
+}
+
+func percentileMs(samples []time.Duration, pct float64) float64 {
+	if len(samples) == 0 {
+		return 0
+	}
+	cp := slices.Clone(samples)
+	slices.Sort(cp)
+	idx := int(float64(len(cp)-1) * pct)
+	if idx < 0 {
+		idx = 0
+	}
+	if idx >= len(cp) {
+		idx = len(cp) - 1
+	}
+	return float64(cp[idx].Microseconds()) / 1000.0
+}
+
+// BenchmarkConcurrentEpicLockContention measures wait latency of an unrelated
+// CloseEpicFor (Epic B) and a hook LockLifecycle acquisition while Epic A runs
+// a simulated 500ms KillSession subprocess.
+func BenchmarkConcurrentEpicLockContention(b *testing.B) {
+	const stall = 500 * time.Millisecond
+
+	b.Run("UnrelatedClose", func(b *testing.B) {
+		latencies := make([]time.Duration, 0, b.N)
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			b.StopTimer()
+			base := &fakeTerm{state: "idle", statusGone: true}
+			entered := make(chan struct{})
+			term := &slowKillTerm{
+				Terminal: base,
+				slowSess: "session:epic-a",
+				delay:    stall,
+				entered:  entered,
+			}
+			e := benchCloseEnv(b, term)
+			seedOpenEpic(b, e, "session:epic-a")
+			seedOpenEpic(b, e, "session:epic-b")
+
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			var wg sync.WaitGroup
+			wg.Add(1)
+			var errA error
+			go func() {
+				defer wg.Done()
+				_, errA = e.CloseEpicFor(ctx, Operator{}, CloseRequest{Session: "session:epic-a", Asked: "close a", Force: true})
+			}()
+			<-entered
+
+			b.StartTimer()
+			start := time.Now()
+			_, errB := e.CloseEpicFor(ctx, Operator{}, CloseRequest{Session: "session:epic-b", Asked: "close b", Force: true})
+			dur := time.Since(start)
+			b.StopTimer()
+
+			if errB != nil {
+				b.Fatalf("CloseEpicFor B: %v", errB)
+			}
+			latencies = append(latencies, dur)
+
+			wg.Wait()
+			cancel()
+			if errA != nil {
+				b.Fatalf("CloseEpicFor A: %v", errA)
+			}
+		}
+		b.ReportMetric(percentileMs(latencies, 0.50), "p50-ms")
+		b.ReportMetric(percentileMs(latencies, 0.95), "p95-ms")
+	})
+
+	b.Run("HookLockLifecycle", func(b *testing.B) {
+		latencies := make([]time.Duration, 0, b.N)
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			b.StopTimer()
+			base := &fakeTerm{state: "idle", statusGone: true}
+			entered := make(chan struct{})
+			term := &slowKillTerm{
+				Terminal: base,
+				slowSess: "session:epic-a",
+				delay:    stall,
+				entered:  entered,
+			}
+			e := benchCloseEnv(b, term)
+			seedOpenEpic(b, e, "session:epic-a")
+
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			var wg sync.WaitGroup
+			wg.Add(1)
+			var errA error
+			go func() {
+				defer wg.Done()
+				_, errA = e.CloseEpicFor(ctx, Operator{}, CloseRequest{Session: "session:epic-a", Asked: "close a", Force: true})
+			}()
+			<-entered
+
+			b.StartTimer()
+			start := time.Now()
+			unlock, err := e.Store.LockLifecycle(ctx)
+			dur := time.Since(start)
+			b.StopTimer()
+
+			if err != nil {
+				b.Fatalf("LockLifecycle: %v", err)
+			}
+			unlock()
+			latencies = append(latencies, dur)
+
+			wg.Wait()
+			cancel()
+			if errA != nil {
+				b.Fatalf("CloseEpicFor A: %v", errA)
+			}
+		}
+		b.ReportMetric(percentileMs(latencies, 0.50), "p50-ms")
+		b.ReportMetric(percentileMs(latencies, 0.95), "p95-ms")
+	})
+}
+
+// TestUnrelatedEpicOperationsDoNotBlockBehindStalledEpic verifies that Epic B
+// opens, closes, and revives in under 100ms while Epic A stalls in stubbed
+// git-slot assign or KillSession, and that a hook acquires LockLifecycle in
+// under 100ms.
+func TestUnrelatedEpicOperationsDoNotBlockBehindStalledEpic(t *testing.T) {
+	t.Run("OpenBAndHookWhileAStallsInGitSlot", func(t *testing.T) {
+		e, _, loc, goal, stub := worktreeWorld(t)
+		repo := physical(t, filepath.Dir(goal))
+		marker := filepath.Join(t.TempDir(), "git-slot-entered")
+		wrapper := filepath.Join(t.TempDir(), "slow-git-slot")
+		script := fmt.Sprintf(`#!/bin/sh
+case "$*" in
+  *assign*epic-a*)
+    : > %q
+    sleep 0.5
+    ;;
+esac
+exec %q "$@"
+`, marker, stub.bin)
+		if err := os.WriteFile(wrapper, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		e.Slots = GitSlot{Bin: wrapper}
+
+		// Non-git directory for Epic B so Epic B opens without touching git-slot.
+		dirB := physical(t, t.TempDir())
+		goalB := filepath.Join(dirB, "goal-b.md")
+		if err := os.WriteFile(goalB, []byte("GOAL: b\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		trustAgy(t, e, dirB)
+
+		// Pre-adopt Epic B's lead pane (first session created will be session:epic-1
+		// since Epic A is stalled in git-slot assign before NewSession).
+		adoptPane(t, e, "block:epic-1-1", "claude-09", implementerRole)
+
+		ctxA, cancelA := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancelA()
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			// Short startup wait after NewSession is fine; we only care that
+			// OpenEpicFor A enters git-slot assign and stalls there.
+			_, _ = e.OpenEpic(ctxA, loc, EpicRequest{Name: "epic-a", Dir: repo, Goal: goal, OpID: "op-open-a"})
+		}()
+
+		// Wait until Epic A is inside git-slot assign.
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			if _, err := os.Stat(marker); err == nil {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		if _, err := os.Stat(marker); err != nil {
+			t.Fatalf("Epic A never entered stubbed git-slot assign")
+		}
+
+		// 1. Hook LockLifecycle must acquire in < 100ms.
+		hookStart := time.Now()
+		unlock, err := e.Store.LockLifecycle(ctxA)
+		hookDur := time.Since(hookStart)
+		if err != nil {
+			t.Fatalf("LockLifecycle: %v", err)
+		}
+		unlock()
+		if hookDur >= 100*time.Millisecond {
+			t.Fatalf("hook LockLifecycle took %v, want < 100ms", hookDur)
+		}
+
+		// 2. Unrelated Epic B opens in < 100ms while Epic A stalls in git-slot.
+		ctxB, cancelB := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancelB()
+		openStart := time.Now()
+		resB, err := e.OpenEpic(ctxB, loc, EpicRequest{Name: "epic-b", Dir: dirB, Goal: goalB, OpID: "op-open-b"})
+		openDur := time.Since(openStart)
+		if err != nil {
+			t.Fatalf("OpenEpic B: %v", err)
+		}
+		if resB.SessionID == "" {
+			t.Fatalf("OpenEpic B returned empty session ID: %+v", resB)
+		}
+		if openDur >= 100*time.Millisecond {
+			t.Fatalf("OpenEpic B took %v while Epic A stalled in git-slot, want < 100ms", openDur)
+		}
+
+		cancelA()
+		wg.Wait()
+	})
+
+	t.Run("CloseReviveBAndHookWhileAStallsInKillSession", func(t *testing.T) {
+		base := &fakeTerm{
+			state:      "idle",
+			statusGone: true,
+			windows:    map[string]string{"block:c": "window:c"},
+			sessions:   map[string]string{"window:c": "session:epic-c"},
+		}
+		entered := make(chan struct{})
+		term := &slowKillTerm{
+			Terminal: base,
+			slowSess: "session:epic-a",
+			delay:    500 * time.Millisecond,
+			entered:  entered,
+		}
+		e := cleanEpicEnv(t, term)
+		seedOpenEpic(t, e, "session:epic-a")
+		seedOpenEpic(t, e, "session:epic-b")
+		seedOpenEpic(t, e, "session:epic-c")
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		var wg sync.WaitGroup
+		wg.Add(1)
+		var errA error
+		go func() {
+			defer wg.Done()
+			_, errA = e.CloseEpicFor(ctx, Operator{}, CloseRequest{Session: "session:epic-a", Asked: "close a", Force: true})
+		}()
+		<-entered
+
+		// 1. Hook LockLifecycle acquires in < 100ms.
+		hookStart := time.Now()
+		unlock, err := e.Store.LockLifecycle(ctx)
+		hookDur := time.Since(hookStart)
+		if err != nil {
+			t.Fatalf("LockLifecycle: %v", err)
+		}
+		unlock()
+		if hookDur >= 100*time.Millisecond {
+			t.Fatalf("hook LockLifecycle took %v, want < 100ms", hookDur)
+		}
+
+		// 2. Unrelated Epic B closes in < 100ms.
+		closeStart := time.Now()
+		resB, err := e.CloseEpicFor(ctx, Operator{}, CloseRequest{Session: "session:epic-b", Asked: "close b", Force: true})
+		closeDur := time.Since(closeStart)
+		if err != nil {
+			t.Fatalf("CloseEpicFor B: %v", err)
+		}
+		if resB.LifecycleState != store.EpicClosed {
+			t.Fatalf("CloseEpicFor B state=%q, want closed", resB.LifecycleState)
+		}
+		if closeDur >= 100*time.Millisecond {
+			t.Fatalf("CloseEpicFor B took %v while Epic A stalled in KillSession, want < 100ms", closeDur)
+		}
+
+		// 3. Unrelated Epic C revives in < 100ms.
+		reviveStart := time.Now()
+		_, err = e.ReviveEpic(ctx, func(string) string { return "" }, ReviveRequest{Session: "session:epic-c", Asked: "revive c", Timeout: 50 * time.Millisecond})
+		reviveDur := time.Since(reviveStart)
+		if err != nil {
+			t.Fatalf("ReviveEpic C: %v", err)
+		}
+		if reviveDur >= 100*time.Millisecond {
+			t.Fatalf("ReviveEpic C took %v while Epic A stalled in KillSession, want < 100ms", reviveDur)
+		}
+
+		wg.Wait()
+		if errA != nil {
+			t.Fatalf("CloseEpicFor A: %v", errA)
+		}
+	})
+}
+
+type slowNewSessionTerm struct {
+	Terminal
+	mu    sync.Mutex
+	calls int
+	delay time.Duration
+}
+
+func (s *slowNewSessionTerm) NewSession(ctx context.Context, label string, panes []rex.Pane) (string, []string, []string, error) {
+	s.mu.Lock()
+	s.calls++
+	s.mu.Unlock()
+	select {
+	case <-time.After(s.delay):
+	case <-ctx.Done():
+		return "", nil, nil, ctx.Err()
+	}
+	return s.Terminal.NewSession(ctx, label, panes)
+}
+
+// TestSimultaneousOpenEpicSameOpIDCreatesOneSession verifies that two
+// concurrent OpenEpicFor calls with the same --op-id serialize under LockEpicOp,
+// create exactly one Rex session, and return identical session IDs.
+func TestSimultaneousOpenEpicSameOpIDCreatesOneSession(t *testing.T) {
+	e, baseTerm, loc, goal := openEpicWorld(t)
+	term := &slowNewSessionTerm{Terminal: baseTerm, delay: 80 * time.Millisecond}
+	e.Rex = term
+	e.RexOn = func(string) Terminal { return term }
+	dir := filepath.Dir(goal)
+	adoptPane(t, e, "block:epic-1-1", "claude-03", implementerRole)
+
+	req := EpicRequest{Name: "dedup epic", Dir: dir, Goal: goal, OpID: "same-op-id-race"}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	results := make([]EpicResult, 2)
+	errs := make([]error, 2)
+	for i := range 2 {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			results[idx], errs[idx] = e.OpenEpic(ctx, loc, req)
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("caller %d failed: %v", i, err)
+		}
+	}
+	if results[0].SessionID == "" || results[0].SessionID != results[1].SessionID {
+		t.Fatalf("session IDs differ: %q vs %q", results[0].SessionID, results[1].SessionID)
+	}
+	term.mu.Lock()
+	calls := term.calls
+	term.mu.Unlock()
+	if calls != 1 {
+		t.Fatalf("NewSession called %d times, want 1", calls)
+	}
+	if len(baseTerm.sessions_) != 1 {
+		t.Fatalf("created %d sessions, want 1", len(baseTerm.sessions_))
+	}
+	if results[0].Replayed == results[1].Replayed {
+		t.Fatalf("expected exactly one Replayed=true and one Replayed=false, got %v and %v", results[0].Replayed, results[1].Replayed)
+	}
+}
+
+// TestCloseAndReviveSameSessionSerializeUnderEpicSessionLock verifies that
+// closeEpic and ReviveEpic on the same session serialize cleanly under
+// LockEpicSession without reviving a closed Epic.
+func TestCloseAndReviveSameSessionSerializeUnderEpicSessionLock(t *testing.T) {
+	base := &fakeTerm{
+		state:      "idle",
+		statusGone: true,
+		windows:    map[string]string{"block:lead": "window:lead"},
+		sessions:   map[string]string{"window:lead": "session:epic"},
+	}
+	entered := make(chan struct{})
+	term := &slowKillTerm{
+		Terminal: base,
+		slowSess: "session:epic",
+		delay:    120 * time.Millisecond,
+		entered:  entered,
+	}
+	e := cleanEpicEnv(t, term)
+	seedOpenEpic(t, e, "session:epic")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	var closeRes CloseResult
+	var closeErr error
+	go func() {
+		defer wg.Done()
+		closeRes, closeErr = e.CloseEpicFor(ctx, Operator{}, CloseRequest{Session: "session:epic", Asked: "close it", Force: true})
+	}()
+
+	// Wait until CloseEpicFor is inside KillSession (holding LockEpicSession,
+	// having released LockEpicLifecycle after writing closing.json).
+	<-entered
+
+	reviveStart := time.Now()
+	_, reviveErr := e.ReviveEpic(ctx, func(string) string { return "" }, ReviveRequest{Session: "session:epic", Asked: "revive it", Timeout: 50 * time.Millisecond})
+	reviveWait := time.Since(reviveStart)
+
+	wg.Wait()
+	if closeErr != nil {
+		t.Fatalf("CloseEpicFor failed: %v", closeErr)
+	}
+	if closeRes.LifecycleState != store.EpicClosed {
+		t.Fatalf("close state=%q, want closed", closeRes.LifecycleState)
+	}
+	if reviveErr == nil {
+		t.Fatal("ReviveEpic succeeded on a closing/closed Epic; want conflict refusal")
+	}
+	var fe *fault.Error
+	if !errors.As(reviveErr, &fe) || fe.Code != fault.Conflict {
+		t.Fatalf("ReviveEpic error = %v, want fault.Conflict", reviveErr)
+	}
+	// ReviveEpic must have waited for CloseEpicFor's LockEpicSession rather
+	// than racing ahead during KillSession.
+	if reviveWait < 80*time.Millisecond {
+		t.Fatalf("ReviveEpic returned too quickly (%v), expected serialization behind LockEpicSession", reviveWait)
+	}
+	if len(base.writes) != 0 {
+		t.Fatalf("ReviveEpic wrote to panes on a closed Epic: %+v", base.writes)
+	}
+}
+
+type confirmRaceTerm struct {
+	Terminal
+	mu       sync.Mutex
+	writeCh  chan struct{}
+	writeOnce sync.Once
+	writes   int
+	sendKeys int
+	detaches int
+	resizes  int
+	tiny     bool
+	boxText  string
+	oscState string
+}
+
+func (c *confirmRaceTerm) Write(ctx context.Context, block, data string) error {
+	c.mu.Lock()
+	c.writes++
+	c.mu.Unlock()
+	c.writeOnce.Do(func() {
+		if c.writeCh != nil {
+			close(c.writeCh)
+		}
+	})
+	return c.Terminal.Write(ctx, block, data)
+}
+
+func (c *confirmRaceTerm) SendKeys(ctx context.Context, block string, keys ...string) error {
+	c.mu.Lock()
+	c.sendKeys++
+	c.mu.Unlock()
+	return c.Terminal.SendKeys(ctx, block, keys...)
+}
+
+func (c *confirmRaceTerm) DetachBlock(ctx context.Context, session, block string) error {
+	c.mu.Lock()
+	c.detaches++
+	c.mu.Unlock()
+	return c.Terminal.DetachBlock(ctx, session, block)
+}
+
+func (c *confirmRaceTerm) ResizeBlock(ctx context.Context, block string, cols, rows int) error {
+	c.mu.Lock()
+	c.resizes++
+	c.mu.Unlock()
+	return c.Terminal.ResizeBlock(ctx, block, cols, rows)
+}
+
+func (c *confirmRaceTerm) Size(ctx context.Context, block string) (rex.Size, error) {
+	c.mu.Lock()
+	tiny := c.tiny
+	c.mu.Unlock()
+	if tiny {
+		return rex.Size{Columns: 10, Rows: 4}, nil
+	}
+	return c.Terminal.Size(ctx, block)
+}
+
+func (c *confirmRaceTerm) ProgramStatus(ctx context.Context, block string) (rex.Status, bool, error) {
+	c.mu.Lock()
+	st := c.oscState
+	c.mu.Unlock()
+	if st != "" {
+		return rex.Status{State: st}, true, nil
+	}
+	return c.Terminal.ProgramStatus(ctx, block)
+}
+
+func (c *confirmRaceTerm) CaptureVT(ctx context.Context, block string) (string, error) {
+	c.mu.Lock()
+	box := c.boxText
+	c.mu.Unlock()
+	if box != "" {
+		return box, nil
+	}
+	return c.Terminal.CaptureVT(ctx, block)
+}
+
+// TestConcurrentInjectAndWatchdogDeferDuringConfirm verifies that while an
+// injector is inside confirm (outside LockInject, with an active leased
+// PendingDoorbell), both a concurrent Inject and watchdog.recover complete
+// quickly (<100ms), defer/abort cleanly, and neither erase the active doorbell
+// nor type a second doorbell.
+func TestConcurrentInjectAndWatchdogDeferDuringConfirm(t *testing.T) {
+	emptyFixture, err := os.ReadFile(filepath.Join("..", "detect", "testdata", "claude-empty.ansi"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := &fakeTerm{
+		state:   "idle",
+		fgPID:   os.Getpid(),
+		windows: map[string]string{"block:a": "window:a"},
+		screens: map[string]string{"block:a": string(emptyFixture)},
+	}
+	writeCh := make(chan struct{})
+	term := &confirmRaceTerm{
+		Terminal: base,
+		writeCh:  writeCh,
+		oscState: "idle",
+	}
+	e := realAmqEnv(t, base)
+	e.Rex = term
+	e.RexOn = func(string) Terminal { return term }
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	e.Now = func() time.Time { return now }
+	e.Notify = func(string, string) {}
+	if err := putSeed(e.Store, seed{
+		Handle:    "claude-01",
+		Kind:      core.Claude,
+		Role:      implementerRole,
+		Server:    fakeServer,
+		BlockID:   "block:a",
+		SessionID: "session:epic",
+		WindowID:  "window:a",
+		AgentPID:  os.Getpid(),
+		AdoptedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.AMQ.EnsureMailbox(context.Background(), e.Paths.Root(), "claude-01"); err != nil {
+		t.Fatal(err)
+	}
+	if err := amq.Send(context.Background(), e.AMQ, e.Paths.Root(), "human", "claude-01", "hello", "body"); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+
+	// Start Injector 1: it writes the doorbell, releases LockInject, and enters
+	// confirm polling (box stays with doorbell text until we advance status/empty).
+	var o1 core.Outcome
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		o1 = e.Inject(ctx, InjectRequest{Handle: "claude-01", Root: e.Paths.Root()})
+	}()
+
+	<-writeCh
+	// Wait briefly until LockInject is released and pending record has active token.
+	var hasActive atomic.Bool
+	deadline := time.Now().Add(1 * time.Second)
+	for time.Now().Before(deadline) {
+		if rec, ok, err := e.Store.PendingRecord("block:a"); err == nil && ok && rec.Active(e.Now()) {
+			hasActive.Store(true)
+			term.mu.Lock()
+			term.boxText = "❯ " + rec.Doorbell + "\n"
+			term.mu.Unlock()
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !hasActive.Load() {
+		t.Fatal("expected active leased PendingDoorbell while confirm polls")
+	}
+
+	// 1. Concurrent Inject must acquire LockInject quickly (<100ms), defer with
+	// confirm_in_flight, send zero ctrl+u keystrokes, and not write a second doorbell.
+	inj2Start := time.Now()
+	o2 := e.Inject(ctx, InjectRequest{Handle: "claude-01", Root: e.Paths.Root()})
+	inj2Dur := time.Since(inj2Start)
+	if inj2Dur >= 100*time.Millisecond {
+		t.Fatalf("concurrent Inject took %v during confirm, want < 100ms", inj2Dur)
+	}
+	if o2.Progress != core.Deferred || o2.Code != "confirm_in_flight" {
+		t.Fatalf("concurrent Inject outcome = %+v, want Deferred confirm_in_flight", o2)
+	}
+
+	// 2. Concurrent watchdog.recover on the same block (tiny pane) must acquire
+	// LockInject quickly (<100ms) and abort cleanly without detaching/resizing.
+	term.mu.Lock()
+	term.tiny = true
+	term.mu.Unlock()
+	rec, ok, err := e.agentOf("claude-01")
+	if err != nil || !ok {
+		t.Fatalf("agentOf: %v %v", ok, err)
+	}
+	ep := core.Episode{ID: "ep-1", Block: "block:a", Handle: "claude-01", PID: rec.pid()}
+	wdStart := time.Now()
+	v, werr := e.recover(ctx, rec, rec, &ep, Session{id: "session:epic"}, look{window: "window:a"})
+	wdDur := time.Since(wdStart)
+	if werr != nil {
+		t.Fatalf("watchdog.recover error: %v", werr)
+	}
+	if v != notReady {
+		t.Fatalf("watchdog.recover verdict = %v, want notReady", v)
+	}
+	if wdDur >= 100*time.Millisecond {
+		t.Fatalf("watchdog.recover took %v during confirm, want < 100ms", wdDur)
+	}
+
+	// Now simulate the agent submitting the doorbell (empty box + OSC working)
+	// so Injector 1 confirms cleanly.
+	term.mu.Lock()
+	term.tiny = false
+	term.boxText = string(emptyFixture)
+	term.oscState = "working"
+	term.mu.Unlock()
+
+	wg.Wait()
+	if o1.Progress != core.Accepted {
+		t.Fatalf("Injector 1 outcome = %+v, want Accepted", o1)
+	}
+
+	term.mu.Lock()
+	writes, sendKeys, detaches, resizes := term.writes, term.sendKeys, term.detaches, term.resizes
+	term.mu.Unlock()
+	if writes != 1 {
+		t.Fatalf("Rex.Write called %d times, want 1", writes)
+	}
+	if sendKeys != 0 {
+		t.Fatalf("Rex.SendKeys (ctrl+u) called %d times, want 0", sendKeys)
+	}
+	if detaches != 0 || resizes != 0 {
+		t.Fatalf("watchdog mutated block during confirm: detaches=%d resizes=%d", detaches, resizes)
+	}
+	if p, ok, err := e.Store.Pending("block:a"); err != nil || ok {
+		t.Fatalf("expected Pending cleared after confirm, got %q ok=%v err=%v", p, ok, err)
+	}
+}
+
+func cleanEpicEnv(t *testing.T, term Terminal) Env {
+	t.Helper()
+	p := store.Paths{Home: t.TempDir()}
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	return Env{
+		Paths:   p,
+		Store:   store.Store{P: p},
+		Rex:     term,
+		RexOn:   func(string) Terminal { return term },
+		AMQ:     &amq.Fake{},
+		Now:     func() time.Time { return now },
+		SelfBin: "corex",
+	}
+}
+
+// Keep strings referenced for any future diagnostics formatting.
+var _ = strings.TrimSpace

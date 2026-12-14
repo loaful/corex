@@ -189,8 +189,32 @@ func (p Paths) epicLifecycleLock() string { return filepath.Join(p.Home, "epic-l
 
 func (p Paths) epicOps() string { return filepath.Join(p.Extensions(), "epic-ops") }
 
-// LockEpicLifecycle serialises the Epic lifecycle's writers: opening,
-// closing, and recording hand-backs.
+func (p Paths) epicSessions() string { return filepath.Join(p.Home, "epic-sessions") }
+
+// LockEpicOp serialises operations of kind that share one opID (e.g.
+// concurrent `epic open --op-id`, `epic close --op-id`, or `epic revive
+// --op-id` retries) without blocking unrelated Epics or holding the global
+// epic-lifecycle lock across subprocesses.
+func (s Store) LockEpicOp(ctx context.Context, kind, opID string) (func(), error) {
+	if kind == "" || opID == "" {
+		return nil, errors.New("an Epic op lock needs its kind and op id")
+	}
+	sum := sha256.Sum256([]byte(opID))
+	return fsutil.Flock(ctx, filepath.Join(s.P.epicOps(), "locks", fileKey(kind)+"-"+hex.EncodeToString(sum[:16])+".lock"))
+}
+
+// LockEpicSession serialises lifecycle transitions (close, revive) on one
+// Epic session without holding the global epic-lifecycle lock across Rex or
+// amq subprocesses.
+func (s Store) LockEpicSession(ctx context.Context, sessionID string) (func(), error) {
+	if sessionID == "" {
+		return nil, errors.New("an Epic session lock needs its session id")
+	}
+	return fsutil.Flock(ctx, filepath.Join(s.P.epicSessions(), fileKey(sessionID)+".lock"))
+}
+
+// LockEpicLifecycle serialises fast local-file reads and writes of Epic
+// lifecycle records, op records, links, and grant fences.
 func (s Store) LockEpicLifecycle(ctx context.Context) (func(), error) {
 	return fsutil.Flock(ctx, s.P.epicLifecycleLock())
 }

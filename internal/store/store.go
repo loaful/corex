@@ -275,15 +275,61 @@ func (s Store) SetSentCursor(h core.Handle, id string) error {
 	return fsutil.WriteAtomic(s.sentCursorPath(h), []byte(id))
 }
 
+// PendingDoorbell is a doorbell written into a block and not yet known to be
+// submitted or cleared. When Token is non-empty and ExpiresAt is in the future,
+// an injector is actively confirming this doorbell outside LockInject, so
+// concurrent injectors defer instead of running clearLeftover or typing a
+// second doorbell.
+type PendingDoorbell struct {
+	Doorbell  string    `json:"doorbell"`
+	Token     string    `json:"token,omitempty"`
+	ExpiresAt time.Time `json:"expires_at,omitempty"`
+}
+
+// Active reports whether an injector holds an unexpired in-flight confirm lease
+// for this pending doorbell at now.
+func (p PendingDoorbell) Active(now time.Time) bool {
+	return p.Token != "" && now.Before(p.ExpiresAt)
+}
+
+// PendingRecord reads block's pending doorbell record, decoding both the JSON
+// leased format (SetPendingRecord) and legacy plain-text files (SetPending).
+func (s Store) PendingRecord(block string) (PendingDoorbell, bool, error) {
+	b, err := os.ReadFile(filepath.Join(s.P.pending(), fileKey(block)))
+	if errors.Is(err, fs.ErrNotExist) {
+		return PendingDoorbell{}, false, nil
+	}
+	if err != nil {
+		return PendingDoorbell{}, false, err
+	}
+	if len(b) > 0 && b[0] == '{' {
+		var rec PendingDoorbell
+		if json.Unmarshal(b, &rec) == nil && rec.Doorbell != "" {
+			return rec, true, nil
+		}
+	}
+	return PendingDoorbell{Doorbell: string(b)}, true, nil
+}
+
+// SetPendingRecord records block's pending doorbell with its optional in-flight
+// confirm lease token and expiry timestamp.
+func (s Store) SetPendingRecord(block string, rec PendingDoorbell) error {
+	b, err := json.Marshal(rec)
+	if err != nil {
+		return err
+	}
+	return fsutil.WriteAtomic(filepath.Join(s.P.pending(), fileKey(block)), b)
+}
+
 // Pending is a doorbell written into a block and not yet known to be
 // submitted or cleared. The next delivery attempt erases it from the box
 // first, so a new doorbell never merges with it.
 func (s Store) Pending(block string) (string, bool, error) {
-	b, err := os.ReadFile(filepath.Join(s.P.pending(), fileKey(block)))
-	if errors.Is(err, fs.ErrNotExist) {
-		return "", false, nil
+	rec, ok, err := s.PendingRecord(block)
+	if !ok || err != nil {
+		return "", ok, err
 	}
-	return string(b), err == nil, err
+	return rec.Doorbell, true, nil
 }
 
 func (s Store) SetPending(block, doorbell string) error {

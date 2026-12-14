@@ -461,25 +461,32 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 	}
 	seed := store.EpicLifecycle{Name: name, Dir: physical, Hub: o.hub, PersonalHandle: o.personalHandle(), PersonalSessionID: o.personalSession(), Server: o.server, Crew: crewName, OpenOpID: r.OpID}
 	var rec *store.EpicOpRecord
-	// release frees LockEpicLifecycle when an op id took it: once the new
-	// session is recorded, or on any return before.
+	// release frees LockEpicOp when an op id took it: once the new session is
+	// recorded, or on any return before.
 	release := func() {}
 	defer func() { release() }()
 	if r.OpID != "" {
 		// Held from the look-up until the new session is recorded, so two
-		// runs of one op id create one session between them.
-		unlock, err := e.Store.LockEpicLifecycle(ctx)
+		// runs of one op id create one session between them without blocking
+		// unrelated Epics on global LockEpicLifecycle.
+		unlockOp, err := e.Store.LockEpicOp(ctx, store.EpicOpOpen, r.OpID)
 		if err != nil {
 			return EpicResult{}, err
 		}
-		prev, found, err := e.Store.EpicOp(store.EpicOpOpen, r.OpID)
+		release = unlockOp
+		prev, found, err := func() (store.EpicOpRecord, bool, error) {
+			unlock, err := e.Store.LockEpicLifecycle(ctx)
+			if err != nil {
+				return store.EpicOpRecord{}, false, err
+			}
+			defer unlock()
+			return e.Store.EpicOp(store.EpicOpOpen, r.OpID)
+		}()
 		if err != nil {
-			unlock()
 			return EpicResult{}, err
 		}
 		if found {
 			if err := sameOpenOp(prev, hash, o.server); err != nil {
-				unlock()
 				return EpicResult{OpID: r.OpID}, err
 			}
 		}
@@ -488,16 +495,15 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 			// The first run asked Rex for its session and ended before
 			// recording which: find it, or learn that there is none.
 			if found, err = e.adoptCreated(ctx, &prev, seed, name); err != nil {
-				unlock()
 				return EpicResult{OpID: r.OpID}, err
 			}
 		}
 		if found {
-			unlock()
+			release()
+			release = func() {}
 			seed.SessionID = prev.SessionID
 			return e.reconcileOpen(ctx, o, prev, seed, grant)
 		}
-		release = unlock
 		rec = &store.EpicOpRecord{Kind: store.EpicOpOpen, OpID: r.OpID, RequestHash: hash, Name: name, Server: o.server, PersonalHandle: o.personalHandle(), PersonalSessionID: o.personalSession(), CreatedAt: e.Now().UTC()}
 	}
 	plan, err := precheck()
@@ -580,7 +586,14 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 		if wt != nil {
 			rec.WorktreeDir, rec.WorktreeBranch = wt.Dir, wt.Branch
 		}
-		if err := e.Store.PutEpicOp(*rec); err != nil {
+		if err := func() error {
+			unlock, err := e.Store.LockEpicLifecycle(ctx)
+			if err != nil {
+				return err
+			}
+			defer unlock()
+			return e.Store.PutEpicOp(*rec)
+		}(); err != nil {
 			e.dropReservation(leadRes)
 			return EpicResult{OpID: r.OpID}, abandon(fmt.Errorf("record --op-id %q before creating the Epic's session: %w", r.OpID, err))
 		}
@@ -596,7 +609,10 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 		}
 		unstarted := notAsked || e.noNewSession(ctx, prior)
 		if rec != nil && unstarted {
-			e.dropUnstartedOp(*rec)
+			if unlock, lerr := e.Store.LockEpicLifecycle(context.WithoutCancel(ctx)); lerr == nil {
+				e.dropUnstartedOp(*rec)
+				unlock()
+			}
 		}
 		err = fmt.Errorf("create the Epic's session: %w", err)
 		if unstarted {
@@ -627,7 +643,7 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 	seed.SessionID = session
 	if rec != nil {
 		rec.SessionID, rec.LeadBlock, rec.PriorSessions = session, blocks[0], nil
-		lc, err := e.advanceEpic(seed, store.EpicPartialStart, rec)
+		lc, err := e.lockedAdvanceEpic(ctx, seed, store.EpicPartialStart, rec)
 		release()
 		release = func() {}
 		if err != nil {

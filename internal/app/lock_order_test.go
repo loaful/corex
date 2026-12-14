@@ -41,6 +41,8 @@ var knownFlockSites = map[string]string{
 	"(" + repoModulePath + "/internal/store.Store).LockInject":        "inject",
 	"(" + repoModulePath + "/internal/store.Store).LockHealth":        "health",
 	"(" + repoModulePath + "/internal/store.Store).LockEpicLifecycle": "epic_lifecycle",
+	"(" + repoModulePath + "/internal/store.Store).LockEpicOp":        "epic_op",
+	"(" + repoModulePath + "/internal/store.Store).LockEpicSession":   "epic_session",
 	"(" + repoModulePath + "/internal/store.Store).LockConsume":       "consume",
 	"(" + repoModulePath + "/internal/store.Store).UpdateTurn":        "turn",
 	"(" + repoModulePath + "/internal/store.Store).LockNotify":        "notify",
@@ -111,12 +113,17 @@ func TestFlockLockOrderAcyclic(t *testing.T) {
 		// Sanity-check that real nested lock edges were actually extracted so
 		// the DAG check cannot pass vacuously on an empty graph.
 		requiredEdges := [][2]string{
-			{"epic_lifecycle", "lifecycle"},
-			{"epic_lifecycle", "epic_opening"},
-			{"epic_lifecycle", "handle"},
+			{"epic_op", "epic_session"},
+			{"epic_op", "epic_lifecycle"},
+			{"epic_op", "epic_opening"},
+			{"epic_op", "handle"},
+			{"epic_op", "trust"},
+			{"epic_session", "epic_lifecycle"},
+			{"epic_session", "lifecycle"},
+			{"epic_session", "pane"},
 			{"epic_lifecycle", "hub_inbox"},
-			{"epic_lifecycle", "trust"},
 			{"epic_opening", "lifecycle"},
+			{"pane", "lifecycle"},
 			{"handle", "lifecycle"},
 			{"handle", "amq_registry"},
 			{"handle", "ledger"},
@@ -127,7 +134,6 @@ func TestFlockLockOrderAcyclic(t *testing.T) {
 			{"watch", "inject"},
 			{"watch", "health"},
 			{"inject", "lifecycle"},
-			{"inject", "ledger"},
 			{"consume", "lifecycle"},
 			{"notify", "handle"},
 		}

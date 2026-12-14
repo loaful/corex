@@ -440,21 +440,27 @@ func (e Env) creatingOpenForClose(ctx context.Context, on Terminal, epic core.Se
 	}
 }
 
+// resolveCreatingOpenLeadBlock fills op.LeadBlock from Rex when not yet known,
+// outside LockEpicLifecycle so Rex subprocesses never run under the global lock.
+func (e Env) resolveCreatingOpenLeadBlock(ctx context.Context, on Terminal, op *store.EpicOpRecord, session string) {
+	if op.LeadBlock != "" {
+		return
+	}
+	crewName := ""
+	if p, ok, err := e.Store.SessionPolicy(session); err == nil && ok {
+		crewName = p.Crew
+	}
+	if blocks, err := on.ListBlocks(ctx, session); err == nil {
+		if leads := leadBlocks(blocks, epicLead(crewName)); len(leads) == 1 {
+			op.LeadBlock = leads[0]
+		}
+	}
+}
+
 // bindCreatingOpen durably binds an unfinished EpicCreating open op to session
 // before close kills it, so a later retry reconciles that closed/vanished
 // session instead of creating a second one. The caller holds LockEpicLifecycle.
-func (e Env) bindCreatingOpen(ctx context.Context, on Terminal, op *store.EpicOpRecord, session string) error {
-	if op.LeadBlock == "" {
-		crewName := ""
-		if p, ok, err := e.Store.SessionPolicy(session); err == nil && ok {
-			crewName = p.Crew
-		}
-		if blocks, err := on.ListBlocks(ctx, session); err == nil {
-			if leads := leadBlocks(blocks, epicLead(crewName)); len(leads) == 1 {
-				op.LeadBlock = leads[0]
-			}
-		}
-	}
+func (e Env) bindCreatingOpen(op *store.EpicOpRecord, session string) error {
 	op.SessionID, op.PriorSessions = session, nil
 	op.Advance(store.EpicPartialStart, e.Now().UTC())
 	if err := e.Store.PutEpicOp(*op); err != nil {
@@ -493,14 +499,23 @@ func (e Env) openOpIDForSession(session string) (string, error) {
 // op, its lifecycle moved to partial_start, and found is true. With no new
 // session labelled name, found is false and the op may create it; with new
 // ones and no evidence for any, it is refused and nothing is created (the
-// lead may not have started yet). The caller holds LockEpicLifecycle.
+// lead may not have started yet). The caller holds LockEpicOp; this function
+// acquires LockEpicLifecycle only for the final local record write.
 func (e Env) adoptCreated(ctx context.Context, op *store.EpicOpRecord, seed store.EpicLifecycle, name string) (found bool, err error) {
 	session, bind, err := e.createdSession(ctx, *op, name)
 	if err != nil || session == "" {
 		return false, err
 	}
 	if bind {
-		if err := e.bindCreatingOpen(ctx, e.Rex, op, session); err != nil {
+		e.resolveCreatingOpenLeadBlock(ctx, e.Rex, op, session)
+		if err := func() error {
+			unlock, err := e.Store.LockEpicLifecycle(ctx)
+			if err != nil {
+				return err
+			}
+			defer unlock()
+			return e.bindCreatingOpen(op, session)
+		}(); err != nil {
 			return false, fmt.Errorf("record %s, the session --op-id %q created: %w", session, op.OpID, err)
 		}
 		return true, nil
@@ -516,7 +531,7 @@ func (e Env) adoptCreated(ctx context.Context, op *store.EpicOpRecord, seed stor
 	}
 	op.SessionID, op.LeadBlock, op.PriorSessions = session, leads[0], nil
 	seed.SessionID = session
-	if _, err := e.advanceEpic(seed, store.EpicPartialStart, op); err != nil {
+	if _, err := e.lockedAdvanceEpic(ctx, seed, store.EpicPartialStart, op); err != nil {
 		return false, fmt.Errorf("record %s, the session --op-id %q created: %w", session, op.OpID, err)
 	}
 	return true, nil
@@ -647,8 +662,9 @@ func leadBlocks(blocks []rex.Block, role string) []string {
 // finishClose kills the Epic's session (one already gone is not an error),
 // parks its agents, removes every link to it that grants caller (me), and
 // records the Epic closed, with op when there is one; the closed lifecycle
-// stays as the close's tombstone. The caller holds LockEpicLifecycle and
-// then LockLifecycle.
+// stays as the close's tombstone. The caller holds LockEpicSession(epic.SessionID)
+// (and LockEpicOp when keyed), and holds neither LockEpicLifecycle nor
+// LockLifecycle.
 func (e Env) finishClose(ctx context.Context, on Terminal, epic core.SessionKey, c closer, op *store.EpicOpRecord) (CloseResult, error) {
 	res := CloseResult{SessionID: epic.SessionID, Changed: true}
 	if op != nil {
@@ -662,40 +678,74 @@ func (e Env) finishClose(ctx context.Context, on Terminal, epic core.SessionKey,
 		return res, err
 	}
 	if matchOp != nil {
-		if err := e.bindCreatingOpen(ctx, on, matchOp, epic.SessionID); err != nil {
-			return res, err
-		}
+		e.resolveCreatingOpenLeadBlock(ctx, on, matchOp, epic.SessionID)
 	}
-	// Every close reaches its kill through here, a keyed retry included:
-	// the hand-back it closes on is checked against the grant's head, under
-	// the lock, before the fence.
-	if err := e.refuseStaleHandBack(epic.SessionID); err != nil {
+	// Acquire LockEpicLifecycle briefly to bind any creating open op, re-verify
+	// the hand-back against the grant head, and persist the closing.json fence
+	// before any destructive step.
+	if err := func() error {
+		unlockEpic, err := e.Store.LockEpicLifecycle(ctx)
+		if err != nil {
+			return err
+		}
+		defer unlockEpic()
+		if matchOp != nil {
+			if err := e.bindCreatingOpen(matchOp, epic.SessionID); err != nil {
+				return err
+			}
+		}
+		// Every close reaches its kill through here, a keyed retry included:
+		// the hand-back it closes on is checked against the grant's head, under
+		// the lock, before the fence.
+		if err := e.refuseStaleHandBack(epic.SessionID); err != nil {
+			return err
+		}
+		// The fence before the first destructive step: from here on the
+		// Epic's grant no longer changes (refuseClosed), even if this run dies
+		// before the closed tombstone. A kill that fails keeps it too, failing
+		// closed: the close is run again to finish.
+		closing := store.Closing{At: e.Now()}
+		if op != nil {
+			closing.OpID = op.OpID
+		}
+		if err := e.Store.MarkClosing(epic.SessionID, closing); err != nil {
+			return fmt.Errorf("fence the Epic's grant before closing it: %w", err)
+		}
+		return nil
+	}(); err != nil {
 		return res, err
 	}
-	// The fence before the first destructive step: from here on the
-	// Epic's grant no longer changes (refuseClosed), even if this run dies
-	// before the closed tombstone. A kill that fails keeps it too, failing
-	// closed: the close is run again to finish.
-	closing := store.Closing{At: e.Now()}
-	if op != nil {
-		closing.OpID = op.OpID
-	}
-	if err := e.Store.MarkClosing(epic.SessionID, closing); err != nil {
-		return res, fmt.Errorf("fence the Epic's grant before closing it: %w", err)
-	}
 	// Its pending amendments die with it, each kept void in its Hub's inbox.
+	// Runs under LockEpicSession only: closing.json is already durable.
 	if _, err := e.VoidPending(ctx, epic.SessionID, "epic_closed"); err != nil {
 		return res, fmt.Errorf("void the Epic's pending amendments: %w", err)
 	}
 	// Killed first: parking first would retire the wakers of agents that
-	// stay alive if the kill fails. The lock keeps the session's watcher
-	// and the dying agents' SessionEnd hooks from parking them meanwhile.
+	// stay alive if the kill fails. Runs under LockEpicSession only so
+	// unrelated Epics and hooks never stall behind Rex.
 	if err := on.KillSession(ctx, epic.SessionID); err != nil && !errors.Is(err, rex.ErrNotFound) {
 		return res, fmt.Errorf("kill the Epic's session: %w", err)
 	}
-	if res.Parked, err = e.parkClosed(ctx, epic); err != nil {
+	// Park closed agents under a brief local-file-only LockLifecycle.
+	parked, err := func() ([]core.Handle, error) {
+		unlock, err := e.Store.LockLifecycle(ctx)
+		if err != nil {
+			return nil, err
+		}
+		defer unlock()
+		return e.parkClosed(ctx, epic)
+	}()
+	if err != nil {
 		return res, err
 	}
+	res.Parked = parked
+	// Acquire LockEpicLifecycle briefly to snapshot closed grants, unlink, and
+	// persist the EpicClosed tombstone.
+	unlockEpic, err := e.Store.LockEpicLifecycle(ctx)
+	if err != nil {
+		return res, err
+	}
+	defer unlockEpic()
 	links, err := e.closeLinksFor(c, epic)
 	if err != nil {
 		return res, err
