@@ -253,8 +253,8 @@ func TestDesignConventionsPayloadRules(t *testing.T) {
 		"Never cap or compress proposals or rebuttals to dodge 16 KiB",
 		"send limit is 256 KiB",
 		"16 KiB is a lossless read preview",
-		"read `full_path` or relay with `--max-body-bytes 262144`",
-		"one combined message up to 256 KiB, or one per seat on the same `--thread` if larger",
+		"read `full_path` or `mail read --max-body-bytes 262144`",
+		"one combined message up to 256 KiB, or one per seat on the same `--thread` with round and part count in the subject (e.g. `Broadcast 1/3`); seats start debate only after all parts arrive",
 	} {
 		if !strings.Contains(design.Text, want) {
 			t.Errorf("design conventions lack %q:\n%s", want, design.Text)

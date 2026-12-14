@@ -127,7 +127,7 @@ corex mail read --id <id> --max-body-bytes 262144 --json \
 The pipeline fails on a failed read, a body over 256 KiB, or a failed write.
 Send the file with `--body @<file>` only when it exits 0: a failure can leave
 a partial file behind. If combining several relayed bodies exceeds 256 KiB,
-send each verbatim as its own message on the same `--thread`.
+send each verbatim on the same `--thread` with a subject part count (1/N).
 
 ## Delivery state
 
