@@ -546,6 +546,7 @@ func (e Env) commitAdoption(ctx context.Context, p adoptionProbe, kind core.Kind
 		localServer(own.lease.Server) && own.lease.Server == lease.Server &&
 		own.lease.Incarnation.PID == lease.Incarnation.PID &&
 		own.lease.Incarnation.StartTime == lease.Incarnation.StartTime
+	registeredLease := lease
 	rollbackFence := func() {
 		if !registered {
 			return
@@ -556,7 +557,7 @@ func (e Env) commitAdoption(ctx context.Context, p adoptionProbe, kind core.Kind
 			}
 			return
 		}
-		if rerr := e.unregisterAgentFence(lease); rerr != nil {
+		if rerr := e.unregisterAgentFence(registeredLease); rerr != nil {
 			fmt.Fprintf(Diagnostics, "rollback agent fence for %s after commit failure: %v\n", handle, rerr)
 		}
 	}
@@ -568,10 +569,12 @@ func (e Env) commitAdoption(ctx context.Context, p adoptionProbe, kind core.Kind
 		rollbackFence()
 		return c, err
 	}
-	if lease, err = e.Store.AcquireLease(lease, now); err != nil {
+	acquired, err := e.Store.AcquireLease(lease, now)
+	if err != nil {
 		rollbackFence()
 		return c, err
 	}
+	lease = acquired
 	if hasOwn && own.Live() && own.lease != nil && !sameLocalOwn {
 		if err := e.unregisterAgentFence(*own.lease); err != nil {
 			fmt.Fprintf(Diagnostics, "unregister replaced agent fence for %s: %v\n", own.Handle, err)

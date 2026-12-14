@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -623,6 +624,163 @@ func TestAgentRegistryRegistrationStatusFailureRollbackAndRetry(t *testing.T) {
 			Unattended: true,
 		}); err != nil {
 			t.Fatalf("retry Hook after fixing leases path: %v", err)
+		}
+		if _, err := os.Stat(entryPath); err != nil {
+			t.Fatalf("expected agent fence entry after retry: %v", err)
+		}
+	})
+
+	t.Run("early AcquireLease failure returning empty lease rolls back fence registration", func(t *testing.T) {
+		p := store.Paths{Home: t.TempDir()}
+		agentFence := filepath.Join(t.TempDir(), "agents")
+		term := &fakeTerm{
+			fgPID:    pid,
+			windows:  map[string]string{"block:w": "win:1"},
+			sessions: map[string]string{"win:1": "session:epic"},
+			fgs:      map[string]rex.Process{"block:w": {PID: pid, Name: "claude"}},
+		}
+		e := Env{
+			Paths:         p,
+			Store:         store.Store{P: p},
+			Rex:           term,
+			AMQ:           &amq.Fake{},
+			Now:           time.Now,
+			FenceDir:      filepath.Join(t.TempDir(), "consult"),
+			AgentFenceDir: agentFence,
+			Ancestors:     func() ([]proc, error) { return []proc{{PID: 99999, Name: "corex"}, {PID: pid, Name: "bash"}}, nil },
+		}
+		if err := e.Store.PutSessionPolicy(store.SessionPolicy{
+			Kind:       store.PolicyEpic,
+			SessionID:  "session:epic",
+			Server:     fakeServer,
+			LeadRole:   implementerRole,
+			LeadHandle: "claude-01",
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Force probeAdoption to leave StartTime=0 so registerAgentFence resolves
+		// it right before PutIdentity/AcquireLease, then inject a corrupt lease
+		// file so AcquireLease fails early at s.Leases() and returns Lease{}.
+		realStartTime := startTimeOf
+		t.Cleanup(func() { startTimeOf = realStartTime })
+		corruptLease := filepath.Join(p.Home, "leases", "corrupt.json")
+		calls := 0
+		startTimeOf = func(p int) (int64, error) {
+			if p == pid {
+				calls++
+				if calls == 1 {
+					return 0, errors.New("probe start time unavailable")
+				}
+				if calls == 2 {
+					if err := os.MkdirAll(filepath.Dir(corruptLease), 0o700); err != nil {
+						return 0, err
+					}
+					if err := os.WriteFile(corruptLease, []byte("{corrupt"), 0o600); err != nil {
+						return 0, err
+					}
+				}
+			}
+			return realStartTime(p)
+		}
+
+		_, err := e.Hook(context.Background(), EventSessionStart, core.Claude, Location{Block: "block:w"}, HookInput{
+			SessionID:  "worker-sess",
+			AgentPID:   pid,
+			Unattended: true,
+		})
+		if err == nil {
+			t.Fatal("expected Hook to fail when AcquireLease fails early at s.Leases()")
+		}
+		if !strings.Contains(err.Error(), "corrupt.json") {
+			t.Fatalf("expected early AcquireLease s.Leases() error on corrupt.json, got: %v", err)
+		}
+		if _, err := os.Stat(agentFence); err != nil {
+			t.Fatalf("expected registerAgentFence to have created %s before AcquireLease failed: %v", agentFence, err)
+		}
+		entryPath := filepath.Join(agentFence, strconv.Itoa(pid)+".json")
+		if _, err := os.Stat(entryPath); !os.IsNotExist(err) {
+			t.Fatalf("expected agent fence entry to be rolled back on early AcquireLease failure, got: %v", err)
+		}
+
+		// Remove the corrupt lease file and confirm retry succeeds.
+		if err := os.Remove(corruptLease); err != nil {
+			t.Fatal(err)
+		}
+		startTimeOf = realStartTime
+		if _, err := e.Hook(context.Background(), EventSessionStart, core.Claude, Location{Block: "block:w"}, HookInput{
+			SessionID:  "worker-sess",
+			AgentPID:   pid,
+			Unattended: true,
+		}); err != nil {
+			t.Fatalf("retry Hook after removing corrupt lease: %v", err)
+		}
+		if _, err := os.Stat(entryPath); err != nil {
+			t.Fatalf("expected agent fence entry after retry: %v", err)
+		}
+	})
+
+	t.Run("PutIdentity failure before AcquireLease rolls back fence registration", func(t *testing.T) {
+		p := store.Paths{Home: t.TempDir()}
+		agentFence := filepath.Join(t.TempDir(), "agents")
+		term := &fakeTerm{
+			fgPID:    pid,
+			windows:  map[string]string{"block:w": "win:1"},
+			sessions: map[string]string{"win:1": "session:epic"},
+			fgs:      map[string]rex.Process{"block:w": {PID: pid, Name: "claude"}},
+		}
+		e := Env{
+			Paths:         p,
+			Store:         store.Store{P: p},
+			Rex:           term,
+			AMQ:           &amq.Fake{},
+			Now:           time.Now,
+			FenceDir:      filepath.Join(t.TempDir(), "consult"),
+			AgentFenceDir: agentFence,
+			Ancestors:     func() ([]proc, error) { return []proc{{PID: 99999, Name: "corex"}, {PID: pid, Name: "bash"}}, nil },
+		}
+		if err := e.Store.PutSessionPolicy(store.SessionPolicy{
+			Kind:       store.PolicyEpic,
+			SessionID:  "session:epic",
+			Server:     fakeServer,
+			LeadRole:   implementerRole,
+			LeadHandle: "claude-01",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		identitiesDir := filepath.Join(p.Home, "identities")
+		if err := os.MkdirAll(identitiesDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(identitiesDir, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(identitiesDir, 0o700) })
+
+		if _, err := e.Hook(context.Background(), EventSessionStart, core.Claude, Location{Block: "block:w"}, HookInput{
+			SessionID:  "worker-sess",
+			AgentPID:   pid,
+			Unattended: true,
+		}); err == nil {
+			t.Fatal("expected Hook to fail when identities dir is read-only")
+		}
+		if _, err := os.Stat(agentFence); err != nil {
+			t.Fatalf("expected registerAgentFence to have created %s before PutIdentity failed: %v", agentFence, err)
+		}
+		entryPath := filepath.Join(agentFence, strconv.Itoa(pid)+".json")
+		if _, err := os.Stat(entryPath); !os.IsNotExist(err) {
+			t.Fatalf("expected agent fence entry to be rolled back on PutIdentity failure, got: %v", err)
+		}
+
+		if err := os.Chmod(identitiesDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.Hook(context.Background(), EventSessionStart, core.Claude, Location{Block: "block:w"}, HookInput{
+			SessionID:  "worker-sess",
+			AgentPID:   pid,
+			Unattended: true,
+		}); err != nil {
+			t.Fatalf("retry Hook after restoring identities dir: %v", err)
 		}
 		if _, err := os.Stat(entryPath); err != nil {
 			t.Fatalf("expected agent fence entry after retry: %v", err)
