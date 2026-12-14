@@ -137,8 +137,8 @@ At most 16 artifacts, 256 KiB each, 1 MiB total; a file edited since
 `materialize` is a `conflict` (exit 5) without `--replace`. Keep council seats
 alive after hand-back (no `corex agent retire`; `epic close` cleans up): in
 revision rounds mail live seats or resume departed ones by handle
-(`corex agent summon <handle>`), never `--council`/`--cwd`, which start fresh
-seats.
+(`corex agent summon <handle>`), never `--council --cwd` or `--cwd`, which
+start fresh seats.
 
 ## After a Rex restart: revive
 

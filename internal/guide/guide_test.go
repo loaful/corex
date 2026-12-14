@@ -53,9 +53,10 @@ func TestSessionAndEpicTopicsSeatRetentionAndSummonResolution(t *testing.T) {
 	}
 	flatSession := strings.Join(strings.Fields(session.Markdown), " ")
 	for _, want := range []string{
-		"Departed handle (`corex agent summon <handle>`), or role with no live peer and no `--cwd`: resumes it in its own directory",
+		"Departed handle of this session (`corex agent summon <handle>`), or role with no live peer and no `--cwd`: resumes it in its own directory",
+		"Otherwise (role only; missing handle or 2+ live peers is refused): starts a new agent",
 		"`--cwd <dir>` (role only) always starts a new agent in `<dir>`, never delivering or resuming.",
-		"`--council --cwd <dir>` never resumes departed seats (it starts new ones); resume a departed seat by handle (`corex agent summon <handle>`).",
+		"`--council --cwd <dir>` never resumes departed seats (starts new ones); resume a departed seat by handle (`corex agent summon <handle>`).",
 	} {
 		if !strings.Contains(flatSession, want) {
 			t.Errorf("session topic lacks %q", want)
@@ -72,7 +73,7 @@ func TestSessionAndEpicTopicsSeatRetentionAndSummonResolution(t *testing.T) {
 	flatEpic := strings.Join(strings.Fields(epic.Markdown), " ")
 	for _, want := range []string{
 		"Keep council seats alive after hand-back (no `corex agent retire`; `epic close` cleans up)",
-		"in revision rounds mail live seats or resume departed ones by handle (`corex agent summon <handle>`), never `--council`/`--cwd`, which start fresh seats.",
+		"in revision rounds mail live seats or resume departed ones by handle (`corex agent summon <handle>`), never `--council --cwd` or `--cwd`, which start fresh seats.",
 	} {
 		if !strings.Contains(flatEpic, want) {
 			t.Errorf("epic topic lacks %q", want)

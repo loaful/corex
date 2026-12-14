@@ -65,26 +65,26 @@ corex agent summon reviewer --subject "<task>" --body @brief.md --kind review_re
 Target resolution:
 
 - Live handle, or role with one live peer: delivers mail to it.
-- Departed handle (`corex agent summon <handle>`), or role with no live peer and
-  no `--cwd`: resumes it in its own directory (same handle and conversation).
-- Otherwise: starts a new agent in a new tab (`--split`: beside you, only when
-  the user asked) with the body as its brief and the subject as its task label.
+- Departed handle of this session (`corex agent summon <handle>`), or role with
+  no live peer and no `--cwd`: resumes it in its own directory (same handle and
+  conversation).
+- Otherwise (role only; missing handle or 2+ live peers is refused): starts a
+  new agent in its own tab (`--split`: beside you, if asked), body as brief,
+  subject as task.
 - `--cwd <dir>` (role only) always starts a new agent in `<dir>`, never
   delivering or resuming. `--council` delivers to live seats per harness, but
-  `--council --cwd <dir>` never resumes departed seats (it starts new ones);
-  resume a departed seat by handle (`corex agent summon <handle>`).
+  `--council --cwd <dir>` never resumes departed seats (starts new ones); resume
+  a departed seat by handle (`corex agent summon <handle>`).
 
-The roles are `architect`,
-`consultant` (from `consult open`), `implementer`, `personal` (a Hub's), and
-`reviewer`; each role's prompt briefs it, so keep your brief to the task, the
-files, and whom to report to. A reviewer starts on
-another model family than yours; `--harness` picks one. `--dry-run` says what
-it would do. Exit 0 means delivered or adopted; 7 (`not_adopted`) carries the
-startup state (`trust_screen`, `blocked`: the user's dialog). Prefer a tab;
-a split under 10 rows cannot draw the peer's input box.
+The roles are `architect`, `consultant` (from `consult open`), `implementer`,
+`personal` (a Hub's), and `reviewer`; each role's prompt briefs it, so keep the
+brief to the task, files, and whom to report to. A reviewer starts on another
+model family than yours; `--harness` picks one. `--dry-run` says what it would
+do. Exit 0 means delivered or adopted; 7 (`not_adopted`) carries startup state
+(`trust_screen`, `blocked`: the user's dialog). Prefer a tab; a split under 10
+rows cannot draw the peer's input box.
 
-The guards decide; never retry a refusal (exit 3, or 5 for `cap_reached`) with
-other words:
+The guards decide; never retry a refusal (exit 3, or 5 for `cap_reached`):
 
 - a personal agent, and any agent of a Hub session, never summons: it opens an
   Epic;
