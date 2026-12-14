@@ -373,6 +373,12 @@ ForgedReplayReadOnly ==
 
 \* Claiming lookup (admit, claim=TRUE) on a byte-identical forged copy F_same # M
 \* after M is bound or committed — Step 1: read pending/<tok>.json (lookupPending).
+\* Explicit model assumption (S1-6): a same-content copy (matching subject,
+\* thread, and body, including one differing only in non-digested header fields
+\* such as kind/priority/notify/refs/labels) cannot be judged before M while
+\* unbound — raw-amq timestamp IDs sort after M, and planting an earlier
+\* filename requires direct filesystem write access (which already allows
+\* writing provenance/<id>.json directly, outside the gateway threat model).
 ForgedReplayReadPending ==
     /\ msgState # "absent"
     /\ forgedReplayPC = "idle"

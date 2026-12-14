@@ -2106,9 +2106,13 @@ non-claiming (`claim=false`) so only arrival-gate admission (`admit`) and
 in-flight token and a distinct message id fails pending lookup and is judged
 unverified during the pending window, after a `CommitProvenance` failure, or
 when amq fails without returning an id (even if a rogue `amq send --me` writes
-into the sender's `outbox/sent` or plants a file sorting first); when delivery
-cannot be ruled out, the pending record stays and still vouches for the
-legitimate delivered message. Mail sent with `amq` directly has no provenance and is
+into the sender's `outbox/sent` or plants a distinct-content file sorting
+first); when delivery cannot be ruled out, the pending record stays and still
+vouches for the legitimate delivered message (a same-content copy cannot be
+judged before the genuine message while unbound because raw-`amq` timestamp IDs
+sort after it, and planting an earlier filename requires direct filesystem
+write access outside the gateway threat model; once bound, even a byte-identical
+replay under a distinct id is rejected). Mail sent with `amq` directly has no provenance and is
 judged by its sender's record now, as unverified (`Operation.Unverified`): it
 never reaches a Personal agent (`unverified_sender`), whichever
 handle its header names, so `amq send --me <personal> --to <personal>` is not
