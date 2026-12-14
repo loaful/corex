@@ -5,9 +5,11 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/loaful/corex/internal/blob"
 	"github.com/loaful/corex/internal/cli"
 	"github.com/loaful/corex/internal/guide"
 )
@@ -113,6 +115,55 @@ func TestEpicTopicDefersTheRunToRunGoal(t *testing.T) {
 	for _, want := range []string{"which alone sets how many slices run", "`corex agent summon reviewer --grant <grant file> --kind todo"} {
 		if !strings.Contains(flat, want) {
 			t.Errorf("epic topic lacks %q", want)
+		}
+	}
+}
+
+// OWL-16: the CLI --max-body-bytes flag specs on mail read/drain/thread and
+// epic messages must stay in sync with blob.DefaultMax, cli.BodyMax, and the
+// embedded mail guide.
+func TestMailBodyLimitFlagSpecsMatchConstantsAndGuide(t *testing.T) {
+	wantDefault := strconv.Itoa(blob.DefaultMax)
+	wantCmds := map[string]bool{
+		"mail read":     false,
+		"mail drain":    false,
+		"mail thread":   false,
+		"epic messages": false,
+	}
+	for _, c := range registry().Commands {
+		if _, ok := wantCmds[c.Name()]; !ok {
+			continue
+		}
+		wantCmds[c.Name()] = true
+		var found bool
+		for _, fl := range c.Flags {
+			if fl.Name != "max-body-bytes" {
+				continue
+			}
+			found = true
+			if fl.Default != wantDefault {
+				t.Errorf("%s --max-body-bytes default = %q, want %q (blob.DefaultMax)", c.Name(), fl.Default, wantDefault)
+			}
+			if fl.Value.Max != cli.BodyMax {
+				t.Errorf("%s --max-body-bytes max = %d, want %d (cli.BodyMax)", c.Name(), fl.Value.Max, cli.BodyMax)
+			}
+		}
+		if !found {
+			t.Errorf("%s missing --max-body-bytes flag", c.Name())
+		}
+	}
+	for name, seen := range wantCmds {
+		if !seen {
+			t.Errorf("registry missing command %q", name)
+		}
+	}
+	tp, ok := guide.Find("mail")
+	if !ok {
+		t.Fatal("missing mail topic")
+	}
+	for _, want := range []string{wantDefault, strconv.Itoa(cli.BodyMax)} {
+		if !strings.Contains(tp.Markdown, want) {
+			t.Errorf("mail topic lacks %q matching CLI --max-body-bytes spec", want)
 		}
 	}
 }

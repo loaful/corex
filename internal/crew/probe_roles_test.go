@@ -234,3 +234,30 @@ func TestReviewProtocolInBuiltinRoles(t *testing.T) {
 		t.Error("implementer prompt still has the wontfix vocabulary")
 	}
 }
+
+// OWL-16: design seats must not cap or compress proposals/rebuttals to dodge
+// the 16 KiB read-side inline preview, and combined council broadcasts over
+// 256 KiB fall back to one verbatim message per seat on the same --thread.
+func TestDesignConventionsPayloadRules(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	lib := crew.Load("")
+
+	design, ok, err := lib.Conventions("design")
+	if err != nil || !ok {
+		t.Fatalf("design conventions: ok=%v err=%v", ok, err)
+	}
+	if len(design.Text) > 3000 {
+		t.Errorf("design conventions exceed 3000-byte prompt budget: %d bytes", len(design.Text))
+	}
+	for _, want := range []string{
+		"Never cap or compress proposals or rebuttals to dodge 16 KiB",
+		"send limit is 256 KiB",
+		"16 KiB is a lossless read preview",
+		"read `full_path` or `mail read --max-body-bytes 262144`",
+		"one combined message up to 256 KiB, or one per seat on the same `--thread` with round and part count in the subject (e.g. `Broadcast 1/3`); seats start debate only after all parts arrive",
+	} {
+		if !strings.Contains(design.Text, want) {
+			t.Errorf("design conventions lack %q:\n%s", want, design.Text)
+		}
+	}
+}

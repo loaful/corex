@@ -28,9 +28,10 @@ more unread mail may wait (`--limit`, default 20). With `--for-turn`, passive
 messages arrive as digests pointing to `corex mail read --id <id>`,
 and `remaining` counts admitted unread mail (`urgent`, `eligible`, `passive`).
 
-A body over `--max-body-bytes` (default 16384) comes back cut, with
-`truncated`, `total_bytes`, and `full_path`: the whole body, written once to a
-0600 file. Read that file when the cut part matters.
+`--max-body-bytes` (default 16384, 16 KiB; max 262144) is only the lossless
+read-side inline preview threshold, not a send limit: a longer body spills
+intact to the 0600 file in `full_path` (`truncated`, `total_bytes`). Read
+`full_path` or pass `--max-body-bytes 262144`.
 
 Mid-task, finish the step you are on, then drain. Do not abandon the user's
 task for a message unless the message is part of that task.
@@ -66,11 +67,13 @@ corex mail send --to codex-01 --subject "<short subject>" --body "<request>"
 ```
 
 Several recipients: `--to a,b --thread <topic>/<name>`, one thread they all
-share; without `--thread` the send exits 2. For `--body` (in `mail send`,
-`mail reply`, and `agent summon`), a value that starts with `@` names a file to
-read it from, and `-` reads it from stdin. Send only to a handle
-`corex agent list` shows (the `session` topic). `--dry-run` runs
-every check and sends nothing.
+share; without `--thread` the send exits 2. For `--body` (`mail send`,
+`mail reply`, `agent summon`), the send limit is 256 KiB (262144 bytes,
+`BodyMax`): `@FILE` reads a file (prefer `--body @FILE` for large bodies) and
+`-` reads stdin. Send full bodies rather than compressing them to avoid the
+16 KiB read-side preview default; recipients read `full_path` or pass
+`--max-body-bytes 262144`. Send only to a handle `corex agent list` shows
+(`session` topic). `--dry-run` runs every check and sends nothing.
 
 A personal agent mails only the other personal agents of its Hub: in its Rex
 session (`agent list --all` lists them) or in another session of the same Hub,
@@ -121,9 +124,10 @@ corex mail read --id <id> --max-body-bytes 262144 --json \
   | jq -e -j 'if .ok and (.data.truncated | not) then .data.body else error("unreadable or truncated") end' > <file>
 ```
 
-The pipeline fails on a failed read, an error, a body over 256 KiB, or a failed
-write. Send the file with `--body @<file>` only when it exits 0: a failure can
-leave a partial file behind.
+The pipeline fails on a failed read, a body over 256 KiB, or a failed write.
+Send the file with `--body @<file>` only when it exits 0: a failure can leave
+a partial file behind. If combining several relayed bodies exceeds 256 KiB,
+send each verbatim on the same `--thread` with a subject part count (1/N).
 
 ## Delivery state
 
