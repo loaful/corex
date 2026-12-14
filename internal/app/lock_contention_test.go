@@ -714,6 +714,492 @@ func TestConcurrentInjectAndWatchdogDeferDuringConfirm(t *testing.T) {
 	}
 }
 
+type leaseProtocolTerm struct {
+	Terminal
+	mu           sync.Mutex
+	onWrite      func(call int, block, data string) error
+	onStatus     func(block string) (rex.Status, bool, error)
+	writes       int
+	sendKeys     int
+	boxText      string
+	oscState     string
+}
+
+func (l *leaseProtocolTerm) Write(ctx context.Context, block, data string) error {
+	l.mu.Lock()
+	l.writes++
+	call := l.writes
+	fn := l.onWrite
+	l.mu.Unlock()
+	if fn != nil {
+		if err := fn(call, block, data); err != nil {
+			return err
+		}
+	}
+	return l.Terminal.Write(ctx, block, data)
+}
+
+func (l *leaseProtocolTerm) SendKeys(ctx context.Context, block string, keys ...string) error {
+	l.mu.Lock()
+	l.sendKeys++
+	l.mu.Unlock()
+	return l.Terminal.SendKeys(ctx, block, keys...)
+}
+
+func (l *leaseProtocolTerm) ProgramStatus(ctx context.Context, block string) (rex.Status, bool, error) {
+	l.mu.Lock()
+	fn := l.onStatus
+	st := l.oscState
+	l.mu.Unlock()
+	if fn != nil {
+		return fn(block)
+	}
+	if st != "" {
+		return rex.Status{State: st}, true, nil
+	}
+	return l.Terminal.ProgramStatus(ctx, block)
+}
+
+func (l *leaseProtocolTerm) CaptureVT(ctx context.Context, block string) (string, error) {
+	l.mu.Lock()
+	box := l.boxText
+	l.mu.Unlock()
+	if box != "" {
+		return box, nil
+	}
+	return l.Terminal.CaptureVT(ctx, block)
+}
+
+func seedInjectLeaseWorld(t *testing.T, term Terminal, nowFn func() time.Time) (Env, string) {
+	t.Helper()
+	emptyFixture, err := os.ReadFile(filepath.Join("..", "detect", "testdata", "claude-empty.ansi"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := &fakeTerm{
+		state:   "idle",
+		fgPID:   os.Getpid(),
+		windows: map[string]string{"block:a": "window:a"},
+		screens: map[string]string{"block:a": string(emptyFixture)},
+	}
+	if lt, ok := term.(*leaseProtocolTerm); ok {
+		lt.Terminal = base
+	}
+	e := realAmqEnv(t, base)
+	e.Rex = term
+	e.RexOn = func(string) Terminal { return term }
+	e.Now = nowFn
+	e.Notify = func(string, string) {}
+	if err := putSeed(e.Store, seed{
+		Handle:    "claude-01",
+		Kind:      core.Claude,
+		Role:      implementerRole,
+		Server:    fakeServer,
+		BlockID:   "block:a",
+		SessionID: "session:epic",
+		WindowID:  "window:a",
+		AgentPID:  os.Getpid(),
+		AdoptedAt: nowFn(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.AMQ.EnsureMailbox(context.Background(), e.Paths.Root(), "claude-01"); err != nil {
+		t.Fatal(err)
+	}
+	if err := amq.Send(context.Background(), e.AMQ, e.Paths.Root(), "human", "claude-01", "hello", "body"); err != nil {
+		t.Fatal(err)
+	}
+	return e, string(emptyFixture)
+}
+
+// TestConfirmLeaseRefreshedAfterSlowWrite verifies that when Rex.Write is slow
+// enough to consume the pre-write lease window, writeDoorbell refreshes the
+// PendingDoorbell lease after Rex.Write succeeds and before releasing
+// LockInject so concurrent injectors still defer across ConfirmBudget and the
+// LockInject re-acquisition window.
+func TestConfirmLeaseRefreshedAfterSlowWrite(t *testing.T) {
+	var clockMu sync.Mutex
+	curNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return curNow
+	}
+	advanceClock := func(d time.Duration) time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		curNow = curNow.Add(d)
+		return curNow
+	}
+
+	writeDone := make(chan struct{})
+	var afterWriteTime time.Time
+	term := &leaseProtocolTerm{
+		oscState: "idle",
+		onWrite: func(call int, block, data string) error {
+			if call == 1 {
+				// Simulate a slow Rex.Write that exceeds the pre-write lease.
+				afterWriteTime = advanceClock(confirmLeaseFor + 2*time.Second)
+				close(writeDone)
+			}
+			return nil
+		},
+	}
+	e, emptyFixture := seedInjectLeaseWorld(t, term, nowFn)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+
+	var o1 core.Outcome
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		o1 = e.Inject(ctx, InjectRequest{Handle: "claude-01", Root: e.Paths.Root()})
+	}()
+
+	<-writeDone
+	// Wait until writeDoorbell refreshes the lease and releases LockInject.
+	var rec store.PendingDoorbell
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if r, ok, err := e.Store.PendingRecord("block:a"); err == nil && ok && !r.ExpiresAt.Before(afterWriteTime.Add(confirmLeaseFor)) {
+			rec = r
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if rec.Token == "" {
+		t.Fatalf("expected refreshed PendingDoorbell lease >= %v after slow write", afterWriteTime.Add(confirmLeaseFor))
+	}
+	term.mu.Lock()
+	term.boxText = "❯ " + rec.Doorbell + "\n"
+	term.mu.Unlock()
+
+	// Even near the end of ConfirmBudget + confirmRelockFor, the refreshed lease
+	// must still be active and force a concurrent injector to defer without
+	// entering clearLeftover/eraseIfOurs.
+	advanceClock(ConfirmBudget + confirmRelockFor)
+	if !rec.Active(nowFn()) {
+		t.Fatalf("refreshed lease expired before ConfirmBudget+confirmRelockFor: now=%v expires=%v", nowFn(), rec.ExpiresAt)
+	}
+
+	inj2Start := time.Now()
+	o2 := e.Inject(ctx, InjectRequest{Handle: "claude-01", Root: e.Paths.Root()})
+	if dur := time.Since(inj2Start); dur >= 100*time.Millisecond {
+		t.Fatalf("concurrent Inject took %v during confirm, want < 100ms", dur)
+	}
+	if o2.Progress != core.Deferred || o2.Code != "confirm_in_flight" {
+		t.Fatalf("concurrent Inject outcome = %+v, want Deferred confirm_in_flight", o2)
+	}
+
+	// Let Injector 1 confirm cleanly.
+	term.mu.Lock()
+	term.boxText = emptyFixture
+	term.oscState = "working"
+	term.mu.Unlock()
+
+	wg.Wait()
+	if o1.Progress != core.Accepted {
+		t.Fatalf("Injector 1 outcome = %+v, want Accepted", o1)
+	}
+	term.mu.Lock()
+	writes, sendKeys := term.writes, term.sendKeys
+	term.mu.Unlock()
+	if writes != 1 {
+		t.Fatalf("Rex.Write called %d times, want 1", writes)
+	}
+	if sendKeys != 0 {
+		t.Fatalf("Rex.SendKeys called %d times, want 0", sendKeys)
+	}
+}
+
+// TestExpiredConfirmHandoffPreservesSuccessorRecord verifies that an expired
+// confirm never erases, overwrites, or clears a successor's pending record —
+// whether the successor holds a new active lease token or has already been
+// demoted to a tokenless pending record (or cleared).
+func TestExpiredConfirmHandoffPreservesSuccessorRecord(t *testing.T) {
+	t.Run("ActiveSuccessor", func(t *testing.T) {
+		var clockMu sync.Mutex
+		curNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+		nowFn := func() time.Time {
+			clockMu.Lock()
+			defer clockMu.Unlock()
+			return curNow
+		}
+		advanceClock := func(d time.Duration) {
+			clockMu.Lock()
+			curNow = curNow.Add(d)
+			clockMu.Unlock()
+		}
+
+		write1Done := make(chan struct{})
+		write2Done := make(chan struct{})
+		inConfirm1 := make(chan struct{})
+		release1 := make(chan struct{})
+		release2 := make(chan struct{})
+		var statusCalls atomic.Int32
+		var confirm1Once sync.Once
+
+		term := &leaseProtocolTerm{
+			oscState: "idle",
+			onWrite: func(call int, block, data string) error {
+				switch call {
+				case 1:
+					close(write1Done)
+				case 2:
+					close(write2Done)
+				}
+				return nil
+			},
+			onStatus: func(block string) (rex.Status, bool, error) {
+				// Call 1 & 2 are Injector 1's pre-write assessActivity calls;
+				// call 3 is Injector 1's first poll inside confirm (outside LockInject).
+				n := statusCalls.Add(1)
+				if n == 3 {
+					confirm1Once.Do(func() { close(inConfirm1) })
+					<-release1
+					return rex.Status{State: "working"}, true, nil
+				}
+				// Wait for release2 once Injector 2 enters its confirm loop.
+				select {
+				case <-write2Done:
+					select {
+					case <-release2:
+						return rex.Status{State: "working"}, true, nil
+					default:
+						return rex.Status{State: "idle"}, true, nil
+					}
+				default:
+					return rex.Status{State: "idle"}, true, nil
+				}
+			},
+		}
+		e, emptyFixture := seedInjectLeaseWorld(t, term, nowFn)
+		term.mu.Lock()
+		term.boxText = emptyFixture
+		term.mu.Unlock()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+
+		var o1, o2 core.Outcome
+		var wg1, wg2 sync.WaitGroup
+		wg1.Add(1)
+		go func() {
+			defer wg1.Done()
+			o1 = e.Inject(ctx, InjectRequest{Handle: "claude-01", Root: e.Paths.Root()})
+		}()
+
+		<-write1Done
+		<-inConfirm1
+		rec1, ok, err := e.Store.PendingRecord("block:a")
+		if err != nil || !ok || rec1.Token == "" {
+			t.Fatalf("expected Injector 1 leased PendingRecord, got %+v ok=%v err=%v", rec1, ok, err)
+		}
+
+		// Expire Injector 1's lease and start Injector 2.
+		advanceClock(confirmLeaseFor + time.Second)
+		wg2.Add(1)
+		go func() {
+			defer wg2.Done()
+			o2 = e.Inject(ctx, InjectRequest{Handle: "claude-01", Root: e.Paths.Root()})
+		}()
+
+		<-write2Done
+		var rec2 store.PendingDoorbell
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if r, ok, err := e.Store.PendingRecord("block:a"); err == nil && ok && r.Token != "" && r.Token != rec1.Token {
+				rec2 = r
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		if rec2.Token == "" || rec2.Token == rec1.Token {
+			t.Fatalf("expected Injector 2 to take over with a new token; rec1=%+v rec2=%+v", rec1, rec2)
+		}
+
+		// Let Injector 1 finish confirm and re-acquire LockInject while Injector 2
+		// is still confirming. Injector 1 must not touch Injector 2's record.
+		close(release1)
+		wg1.Wait()
+		if o1.Progress != core.Accepted {
+			t.Fatalf("Injector 1 outcome = %+v, want Accepted", o1)
+		}
+
+		after1, ok, err := e.Store.PendingRecord("block:a")
+		if err != nil || !ok {
+			t.Fatalf("Injector 1 cleared successor pending record: ok=%v err=%v", ok, err)
+		}
+		if after1.Token != rec2.Token || after1.Doorbell != rec2.Doorbell {
+			t.Fatalf("Injector 1 modified successor pending record: got %+v, want %+v", after1, rec2)
+		}
+
+		// Let Injector 2 finish confirm cleanly.
+		close(release2)
+		wg2.Wait()
+		if o2.Progress != core.Accepted {
+			t.Fatalf("Injector 2 outcome = %+v, want Accepted", o2)
+		}
+		term.mu.Lock()
+		sendKeys := term.sendKeys
+		term.mu.Unlock()
+		if sendKeys != 0 {
+			t.Fatalf("unexpected ctrl+u SendKeys during handoff: %d", sendKeys)
+		}
+	})
+
+	t.Run("DemotedSuccessorRecord", func(t *testing.T) {
+		var clockMu sync.Mutex
+		curNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+		nowFn := func() time.Time {
+			clockMu.Lock()
+			defer clockMu.Unlock()
+			return curNow
+		}
+		advanceClock := func(d time.Duration) {
+			clockMu.Lock()
+			curNow = curNow.Add(d)
+			clockMu.Unlock()
+		}
+
+		write1Done := make(chan struct{})
+		inConfirm1 := make(chan struct{})
+		release1 := make(chan struct{})
+		var statusCalls atomic.Int32
+		var confirm1Once sync.Once
+
+		term := &leaseProtocolTerm{
+			oscState: "idle",
+			onWrite: func(call int, block, data string) error {
+				if call == 1 {
+					close(write1Done)
+					return nil
+				}
+				// Injector 2's write fails, causing writeDoorbell to demote
+				// Injector 2's pending record to tokenless plain text via SetPending.
+				return errors.New("transient rex write failure")
+			},
+			onStatus: func(block string) (rex.Status, bool, error) {
+				n := statusCalls.Add(1)
+				if n == 3 {
+					confirm1Once.Do(func() { close(inConfirm1) })
+					<-release1
+					return rex.Status{State: "working"}, true, nil
+				}
+				return rex.Status{State: "idle"}, true, nil
+			},
+		}
+		e, emptyFixture := seedInjectLeaseWorld(t, term, nowFn)
+		term.mu.Lock()
+		term.boxText = emptyFixture
+		term.mu.Unlock()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+
+		var o1 core.Outcome
+		var wg1 sync.WaitGroup
+		wg1.Add(1)
+		go func() {
+			defer wg1.Done()
+			o1 = e.Inject(ctx, InjectRequest{Handle: "claude-01", Root: e.Paths.Root()})
+		}()
+
+		<-write1Done
+		<-inConfirm1
+
+		// Expire Injector 1's lease and run Injector 2, which fails Rex.Write and
+		// leaves a demoted (Token == "") pending record on disk.
+		advanceClock(confirmLeaseFor + time.Second)
+		o2 := e.Inject(ctx, InjectRequest{Handle: "claude-01", Root: e.Paths.Root()})
+		if o2.Progress != core.Deferred || o2.Code != "rex_error" {
+			t.Fatalf("Injector 2 outcome = %+v, want Deferred rex_error", o2)
+		}
+		demoted, ok, err := e.Store.PendingRecord("block:a")
+		if err != nil || !ok || demoted.Token != "" || demoted.Doorbell == "" {
+			t.Fatalf("expected demoted tokenless pending record after Injector 2 write error, got %+v ok=%v err=%v", demoted, ok, err)
+		}
+
+		// Now let Injector 1 finish confirm and re-acquire LockInject.
+		// Because the on-disk record has Token == "" != token1, Injector 1 MUST
+		// NOT clear or overwrite the successor's demoted pending record.
+		close(release1)
+		wg1.Wait()
+		if o1.Progress != core.Accepted {
+			t.Fatalf("Injector 1 outcome = %+v, want Accepted", o1)
+		}
+		after, ok, err := e.Store.PendingRecord("block:a")
+		if err != nil || !ok {
+			t.Fatalf("expired confirm cleared demoted successor pending record: ok=%v err=%v", ok, err)
+		}
+		if after.Token != "" || after.Doorbell != demoted.Doorbell {
+			t.Fatalf("expired confirm altered demoted successor pending record: got %+v, want %+v", after, demoted)
+		}
+		term.mu.Lock()
+		sendKeys := term.sendKeys
+		term.mu.Unlock()
+		if sendKeys != 0 {
+			t.Fatalf("expired confirm sent %d ctrl+u keystrokes against demoted successor, want 0", sendKeys)
+		}
+	})
+
+	t.Run("DemotedAndMissingSkipEraseAndOverwrite", func(t *testing.T) {
+		now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+		term := &leaseProtocolTerm{oscState: "idle"}
+		e, _ := seedInjectLeaseWorld(t, term, func() time.Time { return now })
+		rec, ok, err := e.agentOf("claude-01")
+		if err != nil || !ok {
+			t.Fatalf("agentOf: ok=%v err=%v", ok, err)
+		}
+		const (
+			doorbell1 = "Check amq inbox for claude-01 (old)."
+			doorbell2 = "Check amq inbox for claude-01 (successor)."
+		)
+		// Put doorbell1 in the input box so DecideConfirm chooses ClearOurText.
+		term.mu.Lock()
+		term.boxText = "❯ " + doorbell1 + "\n"
+		term.mu.Unlock()
+
+		// 1. Successor's demoted plain-text record on disk (Token == ""):
+		// expired confirm with token-1 must neither send ctrl+u nor overwrite/clear.
+		if err := e.Store.SetPending("block:a", doorbell2); err != nil {
+			t.Fatal(err)
+		}
+		canceledCtx, cancel := context.WithCancel(context.Background())
+		cancel()
+		_ = e.confirm(canceledCtx, rec, doorbell1, "token-1", confirmBaseline{oscReports: true})
+
+		after, ok, err := e.Store.PendingRecord("block:a")
+		if err != nil || !ok || after.Token != "" || after.Doorbell != doorbell2 {
+			t.Fatalf("confirm touched demoted successor record on ClearOurText path: got %+v ok=%v err=%v", after, ok, err)
+		}
+		term.mu.Lock()
+		sendKeys := term.sendKeys
+		term.mu.Unlock()
+		if sendKeys != 0 {
+			t.Fatalf("confirm sent %d ctrl+u keystrokes when successor record was demoted, want 0", sendKeys)
+		}
+
+		// 2. Pending record already cleared (!ok) on disk:
+		// expired confirm must not send ctrl+u or resurrect a pending record.
+		if err := e.Store.ClearPending("block:a"); err != nil {
+			t.Fatal(err)
+		}
+		_ = e.confirm(canceledCtx, rec, doorbell1, "token-1", confirmBaseline{oscReports: true})
+		if after, ok, err := e.Store.PendingRecord("block:a"); err != nil || ok {
+			t.Fatalf("confirm resurrected cleared pending record: got %+v ok=%v err=%v", after, ok, err)
+		}
+		term.mu.Lock()
+		sendKeys = term.sendKeys
+		term.mu.Unlock()
+		if sendKeys != 0 {
+			t.Fatalf("confirm sent %d ctrl+u keystrokes when pending record was already cleared, want 0", sendKeys)
+		}
+	})
+}
+
 func cleanEpicEnv(t *testing.T, term Terminal) Env {
 	t.Helper()
 	p := store.Paths{Home: t.TempDir()}

@@ -29,9 +29,13 @@ const (
 	// ConfirmBudget bounds confirming and cleaning up after a write. It is
 	// separate from the caller's deadline so a slow observation before the
 	// write cannot leave a doorbell in the box uncleaned.
-	ConfirmBudget = 4 * time.Second
-	confirmFor    = 3 * time.Second
-	pollEvery     = 150 * time.Millisecond
+	ConfirmBudget    = 4 * time.Second
+	confirmFor       = 3 * time.Second
+	confirmRelockFor = 2 * time.Second
+	// confirmLeaseFor covers the full post-write ConfirmBudget plus the
+	// LockInject re-acquisition window (confirmRelockFor) and safety margin.
+	confirmLeaseFor = ConfirmBudget + confirmRelockFor + time.Second
+	pollEvery       = 150 * time.Millisecond
 )
 
 // Inject types a doorbell into an agent at rest and confirms it started.
@@ -237,7 +241,7 @@ func (e Env) writeDoorbell(ctx context.Context, rec agent) (doorbell, token stri
 	// process is confirming outside LockInject, concurrent injectors defer
 	// instead of erasing the active doorbell; if it dies after writing, the
 	// next attempt cleans it up once the lease expires.
-	expiresAt := e.Now().UTC().Add(ConfirmBudget + time.Second)
+	expiresAt := e.Now().UTC().Add(confirmLeaseFor)
 	if err := e.Store.SetPendingRecord(rec.BlockID, store.PendingDoorbell{Doorbell: doorbell, Token: token, ExpiresAt: expiresAt}); err != nil {
 		return "", "", pre, nil, deferredErr("state_unwritable", err), false
 	}
@@ -271,6 +275,11 @@ func (e Env) writeDoorbell(ctx context.Context, rec agent) (doorbell, token stri
 		_ = e.Store.SetPending(rec.BlockID, doorbell)
 		return "", "", pre, nil, rexOutcome(err), false
 	}
+	// Refresh the lease after Rex.Write succeeds and before releasing LockInject
+	// so a slow write cannot consume the post-write ConfirmBudget and re-lock
+	// window.
+	refreshed := e.Now().UTC().Add(confirmLeaseFor)
+	_ = e.Store.SetPendingRecord(rec.BlockID, store.PendingDoorbell{Doorbell: doorbell, Token: token, ExpiresAt: refreshed})
 	return doorbell, token, pre, wake, core.Outcome{}, true
 }
 
@@ -474,16 +483,19 @@ func (e Env) confirm(ctx context.Context, rec agent, doorbell, token string, pre
 		c.OursInBox, c.MayRemain = surf.OursInBox, surf.MayHoldDoorbell
 	}
 	o, cleanup := core.DecideConfirm(c)
-	lctx, lcancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	lctx, lcancel := context.WithTimeout(context.WithoutCancel(ctx), confirmRelockFor)
 	defer lcancel()
 	unlock, err := e.Store.LockInject(lctx, rec.BlockID)
 	if err != nil {
 		return o
 	}
 	defer unlock()
-	if cur, ok, rerr := e.Store.PendingRecord(rec.BlockID); rerr == nil && ok && cur.Token != "" && cur.Token != token {
-		// Another attempt took over after our lease expired: do not erase or
-		// clear its pending record.
+	cur, ok, rerr := e.Store.PendingRecord(rec.BlockID)
+	if rerr != nil || !ok || token == "" || cur.Token != token {
+		// Only erase, clear, or demote when we can positively verify this
+		// attempt still owns the pending record. If reading failed, the record
+		// is gone, or a successor replaced or demoted it after lease expiry,
+		// leave the box and pending record untouched.
 		return o
 	}
 	if cleanup == core.ClearOurText {
@@ -516,14 +528,14 @@ func (e Env) confirm(ctx context.Context, rec agent, doorbell, token string, pre
 // pending doorbell text on disk (if token still owns it), so the next injector
 // attempt can run clearLeftover immediately without waiting for ExpiresAt.
 func (e Env) demotePendingLease(ctx context.Context, block, doorbell, token string) {
-	lctx, lcancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	lctx, lcancel := context.WithTimeout(context.WithoutCancel(ctx), confirmRelockFor)
 	defer lcancel()
 	unlock, err := e.Store.LockInject(lctx, block)
 	if err != nil {
 		return
 	}
 	defer unlock()
-	if cur, ok, rerr := e.Store.PendingRecord(block); rerr == nil && ok && cur.Token == token {
+	if cur, ok, rerr := e.Store.PendingRecord(block); rerr == nil && ok && token != "" && cur.Token == token {
 		_ = e.Store.SetPending(block, doorbell)
 	}
 }
