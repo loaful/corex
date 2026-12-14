@@ -111,6 +111,7 @@ func TestEpicHandbackArgs(t *testing.T) {
 // nothing is started or recorded.
 func TestHubNotifyWithNoLivePersonalExitsZero(t *testing.T) {
 	isolate(t)
+	asTheUser(t)
 	stubTools(t)
 	for _, dry := range []bool{true, false} {
 		args := []string{"hub", "notify", "--ref", "timer:7", "--event-id", "tick-7", "--summary", "stand-up"}
