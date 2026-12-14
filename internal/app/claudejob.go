@@ -242,6 +242,8 @@ func (e Env) liveRecordOf(kind core.Kind, session string) (agent, bool, error) {
 	if err != nil {
 		return agent{}, false, err
 	}
+	var match agent
+	var matched bool
 	for i := range leases {
 		l := leases[i]
 		id, ok, err := e.Store.IdentityOf(l.Handle)
@@ -251,11 +253,12 @@ func (e Env) liveRecordOf(kind core.Kind, session string) (agent, bool, error) {
 		if !ok {
 			return agent{}, false, fmt.Errorf("the lease of %s has no identity", l.Handle)
 		}
-		if id.Kind == kind && id.Session() == session {
-			return newAgent(id, &leases[i]), true, nil
+		if !matched && id.Kind == kind && id.Session() == session {
+			match = newAgent(id, &leases[i])
+			matched = true
 		}
 	}
-	return agent{}, false, nil
+	return match, matched, nil
 }
 
 // jobLocation is where the agent of a Claude hook is, and whether it is a

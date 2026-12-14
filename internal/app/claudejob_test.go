@@ -609,6 +609,38 @@ func TestLiveRecordOfReturnsErrorForOrphanLease(t *testing.T) {
 	}
 }
 
+func TestLiveRecordOfReturnsErrorForOrphanLeaseAfterMatch(t *testing.T) {
+	paths := store.Paths{Home: t.TempDir()}
+	e := Env{Paths: paths, Store: store.Store{P: paths}}
+	if err := putSeed(e.Store, seed{
+		Handle:         "claude-01",
+		Kind:           core.Claude,
+		Server:         "unix:///fake.sock",
+		BlockID:        "block:1",
+		AgentPID:       101,
+		AgentSessionID: "s1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := putSeed(e.Store, seed{
+		Handle:         "claude-02",
+		Kind:           core.Claude,
+		Server:         "unix:///fake.sock",
+		BlockID:        "block:2",
+		AgentPID:       102,
+		AgentSessionID: "s2",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(paths.Home, "identities", "claude-02.json")); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := e.liveRecordOf(core.Claude, "s1")
+	if err == nil || !strings.Contains(err.Error(), "the lease of claude-02 has no identity") {
+		t.Fatalf("liveRecordOf err = %v; want orphan-lease error for claude-02", err)
+	}
+}
+
 func TestSessionEndEndsOwnLeaseAndSupervisorDroppedJob(t *testing.T) {
 	w := newJobWorld(t)
 	w.jobHook(t, EventSessionStart)
