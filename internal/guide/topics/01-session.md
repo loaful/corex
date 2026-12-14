@@ -62,10 +62,19 @@ When the user asks for another agent, summon it by role:
 corex agent summon reviewer --subject "<task>" --body @brief.md --kind review_request --asked "<the user's words>"
 ```
 
-A live agent of that handle or role gets the mail; a departed one of this
-session is resumed; otherwise a new one starts in a tab of its own (`--split`:
-beside you, only when the user asked; `--cwd <dir>`: always new, there) with the body as
-its brief and the subject as its task label. The roles are `architect`,
+Target resolution:
+
+- Live handle, or role with one live peer: delivers mail to it.
+- Departed handle (`corex agent summon <handle>`), or role with no live peer and
+  no `--cwd`: resumes it in its own directory (same handle and conversation).
+- Otherwise: starts a new agent in a new tab (`--split`: beside you, only when
+  the user asked) with the body as its brief and the subject as its task label.
+- `--cwd <dir>` (role only) always starts a new agent in `<dir>`, never
+  delivering or resuming. `--council` delivers to live seats per harness, but
+  `--council --cwd <dir>` never resumes departed seats (it starts new ones);
+  resume a departed seat by handle (`corex agent summon <handle>`).
+
+The roles are `architect`,
 `consultant` (from `consult open`), `implementer`, `personal` (a Hub's), and
 `reviewer`; each role's prompt briefs it, so keep your brief to the task, the
 files, and whom to report to. A reviewer starts on

@@ -121,11 +121,11 @@ asks for comes back to the lead.
 ## Design Epics
 
 With `--crew design` an `architect` leads, read-only, with no `run-goal`. It
-follows the design crew's conventions
-(`corex crew show design --text`): it holds its own harness's seat
-and convenes the rest with `agent summon architect --council --cwd <dir>`, or
-one seat at a time with `--harness <other>`; drafts `spec.md` and goal files
-outside the repository; and hands them back byte for byte:
+follows the design crew's conventions (`corex crew show design --text`): it
+holds its harness's seat, convenes the rest with
+`agent summon architect --council --cwd <dir>` (or one seat at a time with
+`--harness <other>`), drafts `spec.md` and goal files outside the repo, and
+hands them back byte for byte:
 
 ```bash
 corex epic handback @report.md --artifact spec.md=@/tmp/design/spec.md --artifact 01-cache.md=@/tmp/design/01-cache.md
@@ -133,9 +133,12 @@ corex epic artifacts <session_id> --seq 2
 corex epic materialize <session_id> --into <dir> --seq 2   # --seq 0 is the latest
 ```
 
-At most 16 artifacts, 256 KiB each, 1 MiB in all. A file changed since
-`materialize` last wrote it is a `conflict` (exit 5) unless the user says
-`--replace`.
+At most 16 artifacts, 256 KiB each, 1 MiB total; a file edited since
+`materialize` is a `conflict` (exit 5) without `--replace`. Keep council seats
+alive after hand-back (no `corex agent retire`; `epic close` cleans up): in
+revision rounds mail live seats or resume departed ones by handle
+(`corex agent summon <handle>`), never `--council`/`--cwd`, which start fresh
+seats.
 
 ## After a Rex restart: revive
 
