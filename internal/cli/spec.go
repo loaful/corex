@@ -197,6 +197,16 @@ func (in Input) Duration(name string, def time.Duration) time.Duration {
 // DryRun reports whether --dry-run was given.
 func (in Input) DryRun() bool { return in.Bool("dry-run") }
 
+// Preview reports whether the command invocation asks for a dry-run preview,
+// either via --dry-run or via an inline JSON --input object setting dry_run or
+// dry-run to true. It never reads files (@FILE) or stdin (-).
+func (in Input) Preview() bool {
+	if in.DryRun() {
+		return true
+	}
+	return inlineInputDryRun(in.Str("input"))
+}
+
 // Result is what a command returns. Data is its envelope data; a partial
 // failure (exit 7) returns Data with a *fault.Error.
 type Result struct {

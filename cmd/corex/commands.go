@@ -1,10 +1,12 @@
 package main
 
 import (
+	"context"
 	"sync"
 
 	"github.com/loaful/corex/internal/app"
 	"github.com/loaful/corex/internal/cli"
+	"github.com/loaful/corex/internal/fault"
 )
 
 // The registry is the one declaration of every public command: its words,
@@ -63,7 +65,17 @@ var (
 // registry is the CLI's command set, built and checked once.
 func registry() *cli.Registry {
 	registryOnce.Do(func() {
-		r := &cli.Registry{Groups: groups(), Commands: commands(), HumanGate: app.HumanGate, OperatorGate: app.OperatorGate, ApproverGate: app.ApproverGate, Classify: app.Classify}
+		r := &cli.Registry{
+			Groups:       groups(),
+			Commands:     commands(),
+			HumanGate:    app.HumanGate,
+			OperatorGate: app.OperatorGate,
+			ApproverGate: app.ApproverGate,
+			OnGuardDenied: func(ctx context.Context, cmd *cli.Command, in cli.Input, getenv func(string) string, err *fault.Error) *fault.Error {
+				return app.RecordGuardDenied(ctx, cmd.Name(), in.Preview(), getenv, err)
+			},
+			Classify: app.Classify,
+		}
 		if err := r.Finish(); err != nil {
 			panic("registry: " + err.Error())
 		}
@@ -506,6 +518,26 @@ func commands() []*cli.Command {
 			Guardrails: []string{"an approved or void amendment is a conflict; a dropped one again is changed:false"},
 			Examples:   []string{"corex epic amend drop am-7", "corex epic amend drop am-7 --dry-run"},
 			Run:        epicAmendDrop,
+		},
+		{
+			Path: path("epic", "attention"), Summary: "(an Epic lead) flag the Hub that this Epic needs attention, non-escalating and capped",
+			Flags: []cli.Flag{
+				req(enum("reason", app.AttentionReasons, "why the Hub is needed: blocked, stalled, or in_pane_reply")),
+				f("summary", cli.KindSingleLine, "optional short untrusted note (at most 300 characters), quoted in the Hub inbox"),
+			},
+			Tier: cli.TierOutward, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceAgent, Roles: []string{"lead"},
+			Result: "{session_id, hub, by, seq, reason, subject, summary, added, replayed, dry_run}",
+			Guardrails: []string{
+				"verified live Epic lead only (design chair included); members, personal agents, bare REX_BLOCK, nested, ambiguous, and foreign callers are refused (exit 3)",
+				"Hub-less Epics fail with no_hub (exit 5); closing or closed Epics fail with epic_closed (exit 5)",
+				"at most 3 distinct lead_flag_* rows since the Epic's latest external input; a 4th exits 5 cap_reached (replays are checked before the cap; hand-backs do not refill the budget)",
+				"non-escalating: grants, approves, proposes, and releases nothing; never replaces a final blocked epic handback",
+			},
+			Examples: []string{
+				`corex epic attention --reason in_pane_reply --summary "user replied approve for am-7 in pane"`,
+				`corex epic attention --reason blocked --summary "waiting on Hub decision for reserved merge" --dry-run`,
+			},
+			Run: epicAttention,
 		},
 		{
 			Path: path("epic", "handback"), Summary: "(an Epic lead, when its run ends) record its whole final report as the session's hand-back",
