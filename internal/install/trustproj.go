@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"iter"
 	"maps"
 	"os"
 	"path/filepath"
@@ -216,48 +217,53 @@ func TrustCodexProject(config, root string) (changed bool, err error) {
 		return false, nil
 	}
 	_, exists := codexProjects(c.doc)[root]
-	edits := func(lines []string) [][]string { return codexTrustEdits(lines, root, exists) }
+	edits := func(lines []string) iter.Seq[[]string] { return codexTrustEdits(lines, root, exists) }
 	check := func(before map[string]any, text string) error { return checkCodexTrustEdit(before, text, root) }
-	if err := writeCodexEdit(config, edits, check, fmt.Sprintf("add [projects.%s] trust_level = \"trusted\" by hand", strconv.Quote(root))); err != nil {
+	if err := writeCodexConfigEdit(c, edits, check, fmt.Sprintf("add [projects.%s] trust_level = \"trusted\" by hand", strconv.Quote(root))); err != nil {
 		return false, err
 	}
 	return true, nil
 }
 
-var (
-	trustLevelLine = regexp.MustCompile(`^(\s*trust_level\s*=\s*)([^#]*?)(\s*(#.*)?)$`)
-	projectsHeader = regexp.MustCompile(`^\s*\[\s*projects\s*\.`)
-)
+var trustLevelLine = regexp.MustCompile(`^(\s*trust_level\s*=\s*)([^#]*?)(\s*(#.*)?)$`)
 
 // codexTrustEdits are the ways to trust root by lines: rewrite a
-// trust_level line, insert one after a [projects.…] header, or append the
-// table. A candidate in the wrong table changes another project, so
-// checkCodexTrustEdit refuses it and the next is tried. A project the file
-// does not hold yet takes the appended table first: each other candidate
-// costs a parse, and a config holds hundreds of projects.
-func codexTrustEdits(lines []string, root string, exists bool) [][]string {
-	table := slices.Clone(lines)
-	if len(table) > 0 && strings.TrimSpace(table[len(table)-1]) != "" {
-		table = append(table, "")
-	}
-	appended := append(table, "[projects."+strconv.Quote(root)+"]", `trust_level = "trusted"`)
-	if !exists {
-		return [][]string{appended}
-	}
-	var edits [][]string
-	for i, line := range lines {
-		if trustLevelLine.MatchString(line) {
-			edit := slices.Clone(lines)
-			edit[i] = trustLevelLine.ReplaceAllString(line, `${1}"trusted"${3}`)
-			edits = append(edits, edit)
+// trust_level line in [projects.<root>], insert one after a [projects.<root>]
+// header, or append the table. Candidates are scoped by section and yielded
+// lazily; checkCodexTrustEdit validates each candidate. A project the file
+// does not hold yet takes the appended table first.
+func codexTrustEdits(lines []string, root string, exists bool) iter.Seq[[]string] {
+	return func(yield func([]string) bool) {
+		appendTable := func() []string {
+			table := slices.Clone(lines)
+			if len(table) > 0 && strings.TrimSpace(table[len(table)-1]) != "" {
+				table = append(table, "")
+			}
+			return append(table, "[projects."+strconv.Quote(root)+"]", `trust_level = "trusted"`)
 		}
-	}
-	for i, line := range lines {
-		if projectsHeader.MatchString(line) {
-			edits = append(edits, slices.Insert(slices.Clone(lines), i+1, `trust_level = "trusted"`))
+		if !exists {
+			yield(appendTable())
+			return
 		}
+		info := scanTOMLLines(lines)
+		for i, line := range lines {
+			if !info[i].inString && !info[i].header && info[i].section.equal("projects", root) && trustLevelLine.MatchString(line) {
+				edit := slices.Clone(lines)
+				edit[i] = trustLevelLine.ReplaceAllString(line, `${1}"trusted"${3}`)
+				if !yield(edit) {
+					return
+				}
+			}
+		}
+		for i := range lines {
+			if info[i].header && info[i].section.equal("projects", root) {
+				if !yield(slices.Insert(slices.Clone(lines), i+1, `trust_level = "trusted"`)) {
+					return
+				}
+			}
+		}
+		yield(appendTable())
 	}
-	return append(edits, appended)
 }
 
 // checkCodexTrustEdit reports whether text is before with only

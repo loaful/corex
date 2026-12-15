@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
 	"maps"
 	"os"
 	"path/filepath"
@@ -184,9 +185,9 @@ func enableClaudeTasks(settings string) error {
 // --- Codex: tools.update_plan ---
 
 var (
-	updatePlanHeader = regexp.MustCompile(`^\s*\[\s*tools\.update_plan\s*\]\s*(#.*)?$`)
-	toolsHeader      = regexp.MustCompile(`^\s*\[\s*tools\s*\]\s*(#.*)?$`)
-	updatePlanLine   = regexp.MustCompile(`^(\s*(?:(?:tools\.)?update_plan\.)?enabled\s*=\s*)([^#]*?)(\s*(#.*)?)$`)
+	updatePlanEnabledLine      = regexp.MustCompile(`^(\s*enabled\s*=\s*)([^#]*?)(\s*(#.*)?)$`)
+	toolsUpdatePlanEnabledLine = regexp.MustCompile(`^(\s*update_plan\.enabled\s*=\s*)([^#]*?)(\s*(#.*)?)$`)
+	rootUpdatePlanEnabledLine  = regexp.MustCompile(`^(\s*tools\.update_plan\.enabled\s*=\s*)([^#]*?)(\s*(#.*)?)$`)
 )
 
 func codexTasksState(config string) (string, error) {
@@ -230,33 +231,58 @@ func enableCodexUpdatePlan(config string) error {
 // specific first: rewrite an existing enabled line, insert enabled = true into
 // [tools.update_plan], append a [tools.update_plan] table, insert
 // update_plan.enabled = true into [tools], or prepend
-// tools.update_plan.enabled = true before every table. Each candidate is
-// checked with go-toml before use.
-func updatePlanEdits(lines []string) [][]string {
-	var edits [][]string
-	for i, line := range lines {
-		if updatePlanLine.MatchString(line) {
-			edit := slices.Clone(lines)
-			edit[i] = updatePlanLine.ReplaceAllString(line, "${1}true${3}")
-			edits = append(edits, edit)
+// tools.update_plan.enabled = true before every table. Candidates are scoped
+// by section and yielded lazily; each candidate is checked with go-toml before
+// use.
+func updatePlanEdits(lines []string) iter.Seq[[]string] {
+	return func(yield func([]string) bool) {
+		info := scanTOMLLines(lines)
+		for i, line := range lines {
+			if info[i].inString || info[i].header {
+				continue
+			}
+			var re *regexp.Regexp
+			switch {
+			case info[i].section.equal("tools", "update_plan"):
+				re = updatePlanEnabledLine
+			case info[i].section.equal("tools"):
+				re = toolsUpdatePlanEnabledLine
+			case info[i].section.isRoot():
+				re = rootUpdatePlanEnabledLine
+			default:
+				continue
+			}
+			if re.MatchString(line) {
+				edit := slices.Clone(lines)
+				edit[i] = re.ReplaceAllString(line, "${1}true${3}")
+				if !yield(edit) {
+					return
+				}
+			}
 		}
-	}
-	for i, line := range lines {
-		if updatePlanHeader.MatchString(line) {
-			edits = append(edits, slices.Insert(slices.Clone(lines), i+1, codexTasksComment, "enabled = true"))
+		for i := range lines {
+			if info[i].header && info[i].section.equal("tools", "update_plan") {
+				if !yield(slices.Insert(slices.Clone(lines), i+1, codexTasksComment, "enabled = true")) {
+					return
+				}
+			}
 		}
-	}
-	table := slices.Clone(lines)
-	if len(table) > 0 && strings.TrimSpace(table[len(table)-1]) != "" {
-		table = append(table, "")
-	}
-	edits = append(edits, append(table, "[tools.update_plan]", codexTasksComment, "enabled = true"))
-	for i, line := range lines {
-		if toolsHeader.MatchString(line) {
-			edits = append(edits, slices.Insert(slices.Clone(lines), i+1, codexTasksComment, "update_plan.enabled = true"))
+		table := slices.Clone(lines)
+		if len(table) > 0 && strings.TrimSpace(table[len(table)-1]) != "" {
+			table = append(table, "")
 		}
+		if !yield(append(table, "[tools.update_plan]", codexTasksComment, "enabled = true")) {
+			return
+		}
+		for i := range lines {
+			if info[i].header && info[i].section.equal("tools") {
+				if !yield(slices.Insert(slices.Clone(lines), i+1, codexTasksComment, "update_plan.enabled = true")) {
+					return
+				}
+			}
+		}
+		yield(slices.Insert(slices.Clone(lines), 0, codexTasksComment, "tools.update_plan.enabled = true"))
 	}
-	return append(edits, slices.Insert(slices.Clone(lines), 0, codexTasksComment, "tools.update_plan.enabled = true"))
 }
 
 func updatePlanSetting(doc map[string]any) (value any, ok bool) {

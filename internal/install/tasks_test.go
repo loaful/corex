@@ -1,6 +1,7 @@
 package install
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -182,5 +183,91 @@ func TestSetupEnablesCodexUpdatePlan(t *testing.T) {
 	a, _ = tasksAgent(t, core.Codex, "[tools.update_plan]\nenabled = \n")
 	if _, err := setupTasks(a, Options{}); err == nil {
 		t.Error("a config.toml that does not parse was edited")
+	}
+}
+
+// Multi-table enabled keys, [[array]] headers, quoted/literal headers, and
+// fake headers inside multi-line strings are scoped to the exact TOML section
+// and checked in O(1) candidates.
+func TestUpdatePlanEditsSectionScoping(t *testing.T) {
+	t.Run("multi-table enabled keys check O(1) candidates", func(t *testing.T) {
+		var b strings.Builder
+		for i := range 100 {
+			fmt.Fprintf(&b, "[mcp_servers.s%d]\nenabled = false\n\n", i)
+		}
+		b.WriteString("[[items]]\ntools.update_plan.enabled = false\n\n")
+		b.WriteString("[tools.update_plan]\nenabled = false # keep\n")
+		config := filepath.Join(t.TempDir(), "config.toml")
+		if err := os.WriteFile(config, []byte(b.String()), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		c, err := readCodexConfig(config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		checks := 0
+		err = writeCodexConfigEdit(c, updatePlanEdits, func(before map[string]any, text string) error {
+			checks++
+			return checkUpdatePlanEdit(before, text)
+		}, "manual")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if checks != 1 {
+			t.Fatalf("expected 1 candidate check, got %d", checks)
+		}
+		got := read(t, config)
+		if !strings.Contains(got, "[tools.update_plan]\nenabled = true # keep\n") {
+			t.Fatalf("target enabled line not updated:\n%s", got)
+		}
+		if !strings.Contains(got, "[[items]]\ntools.update_plan.enabled = false\n") {
+			t.Fatalf("array table line was modified:\n%s", got)
+		}
+	})
+
+	for _, tc := range []struct {
+		name    string
+		content string
+		force   bool
+		want    string
+	}{
+		{
+			name: "fake header in triple double-quoted string inside update_plan",
+			content: "[mcp_servers.a]\nenabled = false\n\n" +
+				"[tools.update_plan]\nnote = \"\"\"\n[other]\n\"\"\"\nenabled = false\n",
+			force: true,
+			want: "[mcp_servers.a]\nenabled = false\n\n" +
+				"[tools.update_plan]\nnote = \"\"\"\n[other]\n\"\"\"\nenabled = true\n",
+		},
+		{
+			name: "fake header in triple single-quoted string inside tools",
+			content: "[tools]\nnote = '''\n[other]\n'''\nupdate_plan.enabled = false\n",
+			force:   true,
+			want:    "[tools]\nnote = '''\n[other]\n'''\nupdate_plan.enabled = true\n",
+		},
+		{
+			name: "quoted and literal headers",
+			content: "['tools'.\"update_plan\"]\n",
+			force:   false,
+			want:    "['tools'.\"update_plan\"]\n" + codexTasksComment + "\nenabled = true\n",
+		},
+		{
+			name: "root tools.update_plan.enabled ignored inside array table",
+			content: "[[items]]\ntools.update_plan.enabled = false\n",
+			force:   false,
+			want: "[[items]]\ntools.update_plan.enabled = false\n\n" +
+				"[tools.update_plan]\n" + codexTasksComment + "\nenabled = true\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, path := tasksAgent(t, core.Codex, tc.content)
+			it, err := setupTasks(a, Options{Force: tc.force})
+			if err != nil || (it.Change != "created" && it.Change != "updated") {
+				t.Fatalf("setupTasks: %+v %v", it, err)
+			}
+			if got := read(t, path); got != tc.want {
+				t.Fatalf("got:\n%q\nwant:\n%q", got, tc.want)
+			}
+		})
 	}
 }

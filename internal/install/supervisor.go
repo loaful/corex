@@ -5,13 +5,16 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"iter"
 	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	toml "github.com/pelletier/go-toml/v2"
 
@@ -161,8 +164,8 @@ func disableAgentView(settings string) error {
 // duplicate key) is refused rather than leaving Codex a config it rejects.
 
 var (
-	featuresHeader = regexp.MustCompile(`^\s*\[\s*features\s*\]\s*(#.*)?$`)
-	daemonLine     = regexp.MustCompile(`^(\s*(?:features\.)?daemon_auto_start\s*=\s*)([^#]*?)(\s*(#.*)?)$`)
+	daemonKeyLine     = regexp.MustCompile(`^(\s*daemon_auto_start\s*=\s*)([^#]*?)(\s*(#.*)?)$`)
+	rootDaemonKeyLine = regexp.MustCompile(`^(\s*features\.daemon_auto_start\s*=\s*)([^#]*?)(\s*(#.*)?)$`)
 )
 
 // codexConfig is config.toml as read: its path (symlinks resolved), mode,
@@ -223,11 +226,15 @@ func disableCodexDaemon(config string) error {
 	return writeCodexEdit(config, daemonEdits, checkDaemonEdit, "add daemon_auto_start = false to features by hand")
 }
 
-func writeCodexEdit(config string, edits func([]string) [][]string, check func(map[string]any, string) error, manual string) error {
+func writeCodexEdit(config string, edits func([]string) iter.Seq[[]string], check func(map[string]any, string) error, manual string) error {
 	c, err := readCodexConfig(config)
 	if err != nil {
 		return err
 	}
+	return writeCodexConfigEdit(c, edits, check, manual)
+}
+
+func writeCodexConfigEdit(c codexConfig, edits func([]string) iter.Seq[[]string], check func(map[string]any, string) error, manual string) error {
 	eol := "\n"
 	if strings.Contains(c.text, "\r\n") {
 		eol = "\r\n"
@@ -237,7 +244,7 @@ func writeCodexEdit(config string, edits func([]string) [][]string, check func(m
 		lines = strings.Split(strings.TrimSuffix(strings.ReplaceAll(c.text, "\r\n", "\n"), "\n"), "\n")
 	}
 	text, err := "", errors.New("no edit to try")
-	for _, edit := range edits(lines) {
+	for edit := range edits(lines) {
 		text = strings.Join(edit, eol) + eol
 		if err = check(c.doc, text); err == nil {
 			break
@@ -255,32 +262,328 @@ func writeCodexEdit(config string, edits func([]string) [][]string, check func(m
 	return os.Chmod(c.path, c.mode)
 }
 
+type tomlSection struct {
+	path  []string
+	array bool
+}
+
+func (s tomlSection) isRoot() bool {
+	return !s.array && len(s.path) == 0
+}
+
+func (s tomlSection) equal(parts ...string) bool {
+	return !s.array && slices.Equal(s.path, parts)
+}
+
+type tomlLineInfo struct {
+	section  tomlSection
+	header   bool
+	inString bool
+}
+
+// scanTOMLLines scans TOML lines once, tracking the active table path per
+// line while respecting multi-line basic (""") and literal (''') strings and
+// resetting the active section on [[array]] headers.
+func scanTOMLLines(lines []string) []tomlLineInfo {
+	if len(lines) == 0 {
+		return nil
+	}
+	info := make([]tomlLineInfo, len(lines))
+	var cur tomlSection
+	inMultiBasic := false
+	inMultiLiteral := false
+	for i, line := range lines {
+		if inMultiBasic || inMultiLiteral {
+			info[i] = tomlLineInfo{section: cur, inString: true}
+			inMultiBasic, inMultiLiteral = scanTOMLStringState(line, inMultiBasic, inMultiLiteral)
+			continue
+		}
+		if path, isArray, ok := parseTOMLHeader(line); ok {
+			if isArray {
+				cur = tomlSection{array: true}
+				info[i] = tomlLineInfo{section: cur}
+			} else {
+				cur = tomlSection{path: path}
+				info[i] = tomlLineInfo{section: cur, header: true}
+			}
+			continue
+		}
+		info[i] = tomlLineInfo{section: cur}
+		inMultiBasic, inMultiLiteral = scanTOMLStringState(line, false, false)
+	}
+	return info
+}
+
+func scanTOMLStringState(line string, inMultiBasic, inMultiLiteral bool) (bool, bool) {
+	for j := 0; j < len(line); {
+		switch {
+		case inMultiBasic:
+			if line[j] == '\\' {
+				j += 2
+				continue
+			}
+			if strings.HasPrefix(line[j:], `"""`) {
+				for j < len(line) && line[j] == '"' {
+					j++
+				}
+				inMultiBasic = false
+				continue
+			}
+			j++
+		case inMultiLiteral:
+			if strings.HasPrefix(line[j:], `'''`) {
+				for j < len(line) && line[j] == '\'' {
+					j++
+				}
+				inMultiLiteral = false
+				continue
+			}
+			j++
+		default:
+			switch line[j] {
+			case '#':
+				return false, false
+			case '"':
+				if strings.HasPrefix(line[j:], `"""`) {
+					inMultiBasic = true
+					j += 3
+					continue
+				}
+				j++
+				for j < len(line) {
+					if line[j] == '\\' {
+						j += 2
+						continue
+					}
+					if line[j] == '"' {
+						j++
+						break
+					}
+					j++
+				}
+			case '\'':
+				if strings.HasPrefix(line[j:], `'''`) {
+					inMultiLiteral = true
+					j += 3
+					continue
+				}
+				j++
+				for j < len(line) {
+					if line[j] == '\'' {
+						j++
+						break
+					}
+					j++
+				}
+			default:
+				j++
+			}
+		}
+	}
+	return inMultiBasic, inMultiLiteral
+}
+
+func parseTOMLHeader(line string) (path []string, isArray bool, ok bool) {
+	s := skipTOMLWS(line)
+	if !strings.HasPrefix(s, "[") {
+		return nil, false, false
+	}
+	if strings.HasPrefix(s, "[[") {
+		isArray = true
+		s = s[2:]
+	} else {
+		s = s[1:]
+	}
+	for {
+		s = skipTOMLWS(s)
+		key, n, keyOK := parseTOMLKey(s)
+		if !keyOK {
+			return nil, false, false
+		}
+		path = append(path, key)
+		s = skipTOMLWS(s[n:])
+		if strings.HasPrefix(s, ".") {
+			s = s[1:]
+			continue
+		}
+		break
+	}
+	if isArray {
+		if !strings.HasPrefix(s, "]]") {
+			return nil, false, false
+		}
+		s = s[2:]
+	} else {
+		if !strings.HasPrefix(s, "]") {
+			return nil, false, false
+		}
+		s = s[1:]
+	}
+	s = skipTOMLWS(s)
+	if s != "" && s[0] != '#' {
+		return nil, false, false
+	}
+	return path, isArray, true
+}
+
+func skipTOMLWS(s string) string {
+	i := 0
+	for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+		i++
+	}
+	return s[i:]
+}
+
+func parseTOMLKey(s string) (string, int, bool) {
+	if s == "" {
+		return "", 0, false
+	}
+	switch s[0] {
+	case '"':
+		return parseTOMLBasicString(s)
+	case '\'':
+		return parseTOMLLiteralString(s)
+	default:
+		return parseTOMLBareKey(s)
+	}
+}
+
+func parseTOMLBasicString(s string) (string, int, bool) {
+	var b strings.Builder
+	for i := 1; i < len(s); {
+		c := s[i]
+		if c == '"' {
+			return b.String(), i + 1, true
+		}
+		if c == '\\' {
+			i++
+			if i >= len(s) {
+				return "", 0, false
+			}
+			switch s[i] {
+			case 'b':
+				b.WriteByte('\b')
+				i++
+			case 't':
+				b.WriteByte('\t')
+				i++
+			case 'n':
+				b.WriteByte('\n')
+				i++
+			case 'f':
+				b.WriteByte('\f')
+				i++
+			case 'r':
+				b.WriteByte('\r')
+				i++
+			case '"':
+				b.WriteByte('"')
+				i++
+			case '\\':
+				b.WriteByte('\\')
+				i++
+			case 'u':
+				if i+5 > len(s) {
+					return "", 0, false
+				}
+				v, err := strconv.ParseUint(s[i+1:i+5], 16, 32)
+				if err != nil || !utf8.ValidRune(rune(v)) {
+					return "", 0, false
+				}
+				b.WriteRune(rune(v))
+				i += 5
+			case 'U':
+				if i+9 > len(s) {
+					return "", 0, false
+				}
+				v, err := strconv.ParseUint(s[i+1:i+9], 16, 32)
+				if err != nil || !utf8.ValidRune(rune(v)) {
+					return "", 0, false
+				}
+				b.WriteRune(rune(v))
+				i += 9
+			default:
+				return "", 0, false
+			}
+			continue
+		}
+		if (c < 0x20 && c != '\t') || c == 0x7f {
+			return "", 0, false
+		}
+		b.WriteByte(c)
+		i++
+	}
+	return "", 0, false
+}
+
+func parseTOMLLiteralString(s string) (string, int, bool) {
+	idx := strings.IndexByte(s[1:], '\'')
+	if idx < 0 {
+		return "", 0, false
+	}
+	return s[1 : 1+idx], 2 + idx, true
+}
+
+func parseTOMLBareKey(s string) (string, int, bool) {
+	i := 0
+	for i < len(s) && isTOMLBareKeyByte(s[i]) {
+		i++
+	}
+	if i == 0 {
+		return "", 0, false
+	}
+	return s[:i], i, true
+}
+
+func isTOMLBareKeyByte(c byte) bool {
+	return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-'
+}
+
 // daemonEdits are the ways to turn the daemon off by lines, most specific
 // first: rewrite the value of a daemon_auto_start line, add the key after a
 // [features] header, append a [features] table, or add
-// features.daemon_auto_start before every table. A line that only looks like
-// one (inside a multi-line string, in another table) yields an edit that
-// checkDaemonEdit refuses, so the next is tried.
-func daemonEdits(lines []string) [][]string {
-	var edits [][]string
-	for i, line := range lines {
-		if daemonLine.MatchString(line) {
-			edit := slices.Clone(lines)
-			edit[i] = daemonLine.ReplaceAllString(line, "${1}false${3}")
-			edits = append(edits, edit)
+// features.daemon_auto_start before every table. Candidates are scoped by
+// section and yielded lazily; checkDaemonEdit validates each candidate.
+func daemonEdits(lines []string) iter.Seq[[]string] {
+	return func(yield func([]string) bool) {
+		info := scanTOMLLines(lines)
+		for i, line := range lines {
+			if info[i].inString || info[i].header {
+				continue
+			}
+			var re *regexp.Regexp
+			switch {
+			case info[i].section.equal("features"):
+				re = daemonKeyLine
+			case info[i].section.isRoot():
+				re = rootDaemonKeyLine
+			default:
+				continue
+			}
+			if re.MatchString(line) {
+				edit := slices.Clone(lines)
+				edit[i] = re.ReplaceAllString(line, "${1}false${3}")
+				if !yield(edit) {
+					return
+				}
+			}
 		}
-	}
-	for i, line := range lines {
-		if featuresHeader.MatchString(line) {
-			edits = append(edits, slices.Insert(slices.Clone(lines), i+1, codexDaemonComment, "daemon_auto_start = false"))
+		for i := range lines {
+			if info[i].header && info[i].section.equal("features") {
+				if !yield(slices.Insert(slices.Clone(lines), i+1, codexDaemonComment, "daemon_auto_start = false")) {
+					return
+				}
+			}
 		}
+		table := slices.Clone(lines)
+		if len(table) > 0 && strings.TrimSpace(table[len(table)-1]) != "" {
+			table = append(table, "")
+		}
+		if !yield(append(table, "[features]", codexDaemonComment, "daemon_auto_start = false")) {
+			return
+		}
+		yield(slices.Insert(slices.Clone(lines), 0, codexDaemonComment, "features.daemon_auto_start = false"))
 	}
-	table := slices.Clone(lines)
-	if len(table) > 0 && strings.TrimSpace(table[len(table)-1]) != "" {
-		table = append(table, "")
-	}
-	edits = append(edits, append(table, "[features]", codexDaemonComment, "daemon_auto_start = false"))
-	return append(edits, slices.Insert(slices.Clone(lines), 0, codexDaemonComment, "features.daemon_auto_start = false"))
 }
 
 // checkDaemonEdit reports whether text is before with only

@@ -3,6 +3,7 @@ package install
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -145,5 +146,103 @@ func TestSetupTurnsTheCodexDaemonOff(t *testing.T) {
 	a, _ = supervisorAgent(t, core.Codex, "[features]\nhooks = \n")
 	if _, err := setupSupervisor(a, Options{}); err == nil {
 		t.Error("a config.toml that does not parse was edited")
+	}
+}
+
+func TestParseTOMLHeaderAndScanLines(t *testing.T) {
+	for _, tc := range []struct {
+		line    string
+		want    []string
+		isArray bool
+		ok      bool
+	}{
+		{`[features]`, []string{"features"}, false, true},
+		{`  [ features ] # comment`, []string{"features"}, false, true},
+		{`["features"]`, []string{"features"}, false, true},
+		{`['features']`, []string{"features"}, false, true},
+		{`[projects."/work/a"]`, []string{"projects", "/work/a"}, false, true},
+		{`[ projects . '/work/a' ]`, []string{"projects", "/work/a"}, false, true},
+		{`[projects."a\"b\\c\u0020d\U00000021"]`, []string{"projects", `a"b\c d!`}, false, true},
+		{`[[items]]`, []string{"items"}, true, true},
+		{`[[projects."/work/a"]] # arr`, []string{"projects", "/work/a"}, true, true},
+		{`[features] trailing`, nil, false, false},
+		{`[features`, nil, false, false},
+		{`key = "[features]"`, nil, false, false},
+	} {
+		got, isArr, ok := parseTOMLHeader(tc.line)
+		if ok != tc.ok || isArr != tc.isArray || !slices.Equal(got, tc.want) {
+			t.Errorf("parseTOMLHeader(%q) = (%q, %v, %v), want (%q, %v, %v)",
+				tc.line, got, isArr, ok, tc.want, tc.isArray, tc.ok)
+		}
+	}
+
+	// Verify single-line strings/comments with triple quotes do not toggle
+	// multi-line state, and fake headers inside """ / ''' do not change section.
+	lines := []string{
+		`a = '"""' # '''`,
+		`[features]`,
+		`doc1 = """`,
+		`[other]`,
+		`\"\"\" still in string """"`,
+		`daemon_auto_start = true`,
+		`doc2 = '''`,
+		`[another]`,
+		`'''`,
+		`[[arr]]`,
+		`features.daemon_auto_start = true`,
+	}
+	info := scanTOMLLines(lines)
+	if !info[0].section.isRoot() || info[0].inString {
+		t.Fatalf("line 0: %+v", info[0])
+	}
+	if !info[1].header || !info[1].section.equal("features") {
+		t.Fatalf("line 1: %+v", info[1])
+	}
+	if !info[3].inString || !info[3].section.equal("features") {
+		t.Fatalf("line 3 (fake header in basic multiline): %+v", info[3])
+	}
+	if info[5].inString || !info[5].section.equal("features") {
+		t.Fatalf("line 5 (after 4-quote close): %+v", info[5])
+	}
+	if !info[7].inString || !info[7].section.equal("features") {
+		t.Fatalf("line 7 (fake header in literal multiline): %+v", info[7])
+	}
+	if info[10].section.isRoot() || info[10].section.equal("features") || !info[10].section.array {
+		t.Fatalf("line 10 (inside [[arr]]): %+v", info[10])
+	}
+}
+
+func TestDaemonEditsEdgeCases(t *testing.T) {
+	for _, tc := range []struct {
+		name, content, want string
+		force               bool
+	}{
+		{
+			name:    "quoted features header",
+			content: "[\"features\"]\nhooks = true\n",
+			want:    "[\"features\"]\n" + codexDaemonComment + "\ndaemon_auto_start = false\nhooks = true\n",
+		},
+		{
+			name:    "fake header in literal multiline string",
+			content: "[features]\nnote = '''\n[other]\n'''\ndaemon_auto_start = true\n",
+			want:    "[features]\nnote = '''\n[other]\n'''\ndaemon_auto_start = false\n",
+			force:   true,
+		},
+		{
+			name:    "array table resets root before features.daemon_auto_start",
+			content: "[[items]]\nfeatures.daemon_auto_start = true\n",
+			want:    "[[items]]\nfeatures.daemon_auto_start = true\n\n[features]\n" + codexDaemonComment + "\ndaemon_auto_start = false\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, path := supervisorAgent(t, core.Codex, tc.content)
+			it, err := setupSupervisor(a, Options{Force: tc.force})
+			if err != nil || (it.Change != "created" && it.Change != "updated") {
+				t.Fatalf("setupSupervisor: %+v %v", it, err)
+			}
+			if got := read(t, path); got != tc.want {
+				t.Fatalf("got:\n%q\nwant:\n%q", got, tc.want)
+			}
+		})
 	}
 }

@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"iter"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -287,5 +289,189 @@ func TestTrustCodexProjectAppendsANewProjectAtOnce(t *testing.T) {
 	}
 	if ok, _ := CodexProjectTrusted(config, "/p/new"); !ok {
 		t.Fatal("not trusted")
+	}
+}
+
+// Updating an existing untrusted project in a 400-project config checks O(1)
+// candidates instead of scanning every project's trust_level line.
+func TestTrustCodexProjectUpdatesExistingInLargeConfigO1(t *testing.T) {
+	config := filepath.Join(t.TempDir(), "config.toml")
+	var b strings.Builder
+	for i := range 398 {
+		fmt.Fprintf(&b, "[projects.\"/p/%d\"]\ntrust_level = \"trusted\"\n\n", i)
+	}
+	b.WriteString("[projects.\"/p/398\"]\ntrust_level = \"untrusted\" # target\n\n")
+	b.WriteString("[projects.\"/p/399\"]\nhide = true\n")
+	if err := os.WriteFile(config, []byte(b.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify O(1) candidate checks when rewriting an existing trust_level line.
+	c, err := readCodexConfig(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checks := 0
+	err = writeCodexConfigEdit(
+		c,
+		func(lines []string) iter.Seq[[]string] { return codexTrustEdits(lines, "/p/398", true) },
+		func(before map[string]any, text string) error {
+			checks++
+			return checkCodexTrustEdit(before, text, "/p/398")
+		},
+		"manual",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if checks != 1 {
+		t.Fatalf("expected 1 candidate check for rewrite in 400-project config, got %d", checks)
+	}
+	if ok, err := CodexProjectTrusted(config, "/p/398"); err != nil || !ok {
+		t.Fatalf("/p/398 not trusted: %v %v", ok, err)
+	}
+	if data, _ := os.ReadFile(config); !strings.Contains(string(data), `trust_level = "trusted" # target`) {
+		t.Fatalf("inline comment was not preserved")
+	}
+
+	// Verify O(1) candidate checks when inserting into an existing project table without trust_level.
+	c, err = readCodexConfig(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checks = 0
+	err = writeCodexConfigEdit(
+		c,
+		func(lines []string) iter.Seq[[]string] { return codexTrustEdits(lines, "/p/399", true) },
+		func(before map[string]any, text string) error {
+			checks++
+			return checkCodexTrustEdit(before, text, "/p/399")
+		},
+		"manual",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if checks != 1 {
+		t.Fatalf("expected 1 candidate check for header insert in 400-project config, got %d", checks)
+	}
+	if ok, err := CodexProjectTrusted(config, "/p/399"); err != nil || !ok {
+		t.Fatalf("/p/399 not trusted: %v %v", ok, err)
+	}
+}
+
+// Quoted/literal project headers, [[array]] headers, fake headers inside
+// multi-line strings, and inline tables are handled safely.
+func TestTrustCodexProjectHeaderAndStringEdgeCases(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		content string
+		root    string
+		wantSub string
+	}{
+		{
+			name:    "single-quoted literal header",
+			content: "[projects.'/work/lit']\ntrust_level = \"untrusted\"\n",
+			root:    "/work/lit",
+			wantSub: "[projects.'/work/lit']\ntrust_level = \"trusted\"\n",
+		},
+		{
+			name:    "single-quoted literal header insert",
+			content: "[projects.'C:\\Users\\me\\repo']\nhide = true\n",
+			root:    `C:\Users\me\repo`,
+			wantSub: "[projects.'C:\\Users\\me\\repo']\ntrust_level = \"trusted\"\nhide = true\n",
+		},
+		{
+			name:    "double-quoted escaped header with spaces around dot",
+			content: "[ projects . \"/work/a\\\"b\\\\c\" ] # comment\ntrust_level = \"untrusted\"\n",
+			root:    `/work/a"b\c`,
+			wantSub: "[ projects . \"/work/a\\\"b\\\\c\" ] # comment\ntrust_level = \"trusted\"\n",
+		},
+		{
+			name:    "array header resets active section",
+			content: "[projects.\"/work/a\"]\nhide = true\n\n[[items]]\ntrust_level = \"untrusted\"\n",
+			root:    "/work/a",
+			wantSub: "[projects.\"/work/a\"]\ntrust_level = \"trusted\"\nhide = true\n\n[[items]]\ntrust_level = \"untrusted\"\n",
+		},
+		{
+			name: "fake header inside triple double-quoted string",
+			content: "note = \"\"\"\n[projects.\"/work/a\"]\ntrust_level = \"untrusted\"\n\"\"\"\n\n" +
+				"[projects.\"/work/a\"]\ndesc = \"\"\"\n[other]\n\"\"\"\ntrust_level = \"untrusted\"\n",
+			root: "/work/a",
+			wantSub: "note = \"\"\"\n[projects.\"/work/a\"]\ntrust_level = \"untrusted\"\n\"\"\"\n\n" +
+				"[projects.\"/work/a\"]\ndesc = \"\"\"\n[other]\n\"\"\"\ntrust_level = \"trusted\"\n",
+		},
+		{
+			name: "fake header inside triple single-quoted string",
+			content: "note = '''\n[projects.\"/work/a\"]\ntrust_level = \"untrusted\"\n'''\n\n" +
+				"[projects.\"/work/a\"]\ndesc = '''\n[other]\n'''\ntrust_level = \"untrusted\"\n",
+			root: "/work/a",
+			wantSub: "note = '''\n[projects.\"/work/a\"]\ntrust_level = \"untrusted\"\n'''\n\n" +
+				"[projects.\"/work/a\"]\ndesc = '''\n[other]\n'''\ntrust_level = \"trusted\"\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := filepath.Join(t.TempDir(), "config.toml")
+			if err := os.WriteFile(config, []byte(tc.content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			changed, err := TrustCodexProject(config, tc.root)
+			if err != nil || !changed {
+				t.Fatalf("TrustCodexProject: changed=%v err=%v", changed, err)
+			}
+			got, err := os.ReadFile(config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != tc.wantSub {
+				t.Fatalf("got:\n%q\nwant:\n%q", string(got), tc.wantSub)
+			}
+			if ok, err := CodexProjectTrusted(config, tc.root); err != nil || !ok {
+				t.Fatalf("not trusted: %v %v", ok, err)
+			}
+		})
+	}
+
+	t.Run("inline table fails cleanly with errNoSafeEdit", func(t *testing.T) {
+		config := filepath.Join(t.TempDir(), "config.toml")
+		raw := "projects = { \"/work/inline\" = { trust_level = \"untrusted\" } }\n"
+		if err := os.WriteFile(config, []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		changed, err := TrustCodexProject(config, "/work/inline")
+		if changed || !errors.Is(err, errNoSafeEdit) {
+			t.Fatalf("expected errNoSafeEdit, got changed=%v err=%v", changed, err)
+		}
+		if got, _ := os.ReadFile(config); string(got) != raw {
+			t.Fatalf("inline table file was modified:\n%s", got)
+		}
+	})
+}
+
+func BenchmarkCodexTrustScaling(b *testing.B) {
+	for _, n := range []int{20, 100, 200} {
+		b.Run(fmt.Sprintf("projects=%d", n), func(b *testing.B) {
+			var sb strings.Builder
+			for i := range n - 1 {
+				fmt.Fprintf(&sb, "[projects.\"/p/%d\"]\ntrust_level = \"trusted\"\n\n", i)
+			}
+			target := fmt.Sprintf("/p/%d", n-1)
+			fmt.Fprintf(&sb, "[projects.%q]\ntrust_level = \"untrusted\"\n", target)
+			initial := []byte(sb.String())
+
+			config := filepath.Join(b.TempDir(), "config.toml")
+			b.ReportAllocs()
+			for b.Loop() {
+				b.StopTimer()
+				if err := os.WriteFile(config, initial, 0o600); err != nil {
+					b.Fatal(err)
+				}
+				b.StartTimer()
+				changed, err := TrustCodexProject(config, target)
+				if err != nil || !changed {
+					b.Fatalf("changed=%v err=%v", changed, err)
+				}
+			}
+		})
 	}
 }
