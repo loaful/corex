@@ -26,9 +26,10 @@ import (
 // prompt, so these go as mail, which rings a doorbell. One watcher per
 // session reconciles it while its lead is live there.
 
+// watchEvery bounds how late a crash or a closed pane is noticed.
+var watchEvery = 5 * time.Second
+
 const (
-	// watchEvery bounds how late a crash or a closed pane is noticed.
-	watchEvery = 5 * time.Second
 	// watchBudget bounds one look, including waiting for the lifecycle lock.
 	watchBudget = 10 * time.Second
 	// watchGiveUp is how many looks in a row may fail before the watcher
@@ -116,7 +117,7 @@ func isCatchUpAttentionSubject(subject string) bool {
 		return true
 	}
 	switch subject {
-	case attentionGuardDenied, attentionStopThrash, attentionLeadStalled, attentionLeadError, attentionLeadLimit:
+	case attentionGuardDenied, attentionStopThrash, attentionLeadStalled, attentionLeadError, attentionLeadLimit, attentionWatcherStopped:
 		return true
 	}
 	return false
@@ -309,6 +310,7 @@ func (e Env) WatchSession(ctx context.Context, key core.SessionKey) error {
 		if err := e.watchOnceWithTracker(ctx, key, keepers, tracker); err != nil {
 			fmt.Fprintf(Diagnostics, "watch %s: %v\n", key.SessionID, err)
 			if failures++; failures >= watchGiveUp {
+				e.noteWatcherStopped(ctx, keepers, err)
 				return err
 			}
 		} else {
@@ -317,6 +319,29 @@ func (e Env) WatchSession(ctx context.Context, key core.SessionKey) error {
 		if !sleep(ctx, watchEvery) {
 			return ctx.Err()
 		}
+	}
+}
+
+// noteWatcherStopped keeps watcher_stopped in the Epic's Hub inbox as the
+// watcher gives up: departures, the lead's watchdog, and its attention rows
+// stop until the lead's next turn starts a watcher again. It is kept once
+// per lead lease, under the close fence (keepFencedAttentionInHub), so a
+// closing or closed Epic keeps nothing; the row is rung as any other.
+func (e Env) noteWatcherStopped(ctx context.Context, keepers []agent, cause error) {
+	if len(keepers) == 0 {
+		return
+	}
+	lead := keepers[0]
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), watchBudget)
+	defer cancel()
+	body := fmt.Sprintf("The session watcher of Epic %s stopped after %d failed looks in a row (last: %s): departures, the lead's watchdog, and its attention are not reconciled until %s (%s) starts a turn. Check `rex whoami` and `corex epic show %s --fields lifecycle,members`.",
+		lead.SessionID, watchGiveUp, oneLine(cause.Error(), 300), lead.Handle, lead.Role, lead.SessionID)
+	key := lead.adoptedAt().UTC().Format(time.RFC3339Nano)
+	kept, added, err := e.keepFencedAttentionInHub(ctx, lead, attentionWatcherStopped, key, body)
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "keep %s of %s in the Hub's inbox: %v\n", attentionWatcherStopped, lead.Handle, err)
+	} else if kept != nil && added {
+		e.ringHub(ctx, *kept)
 	}
 }
 
