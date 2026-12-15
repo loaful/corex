@@ -54,8 +54,8 @@ func TestMigrateLegacyMovesTheBookOnce(t *testing.T) {
 	g, home := world(t)
 	root := mkdir(t, home, "src")
 	legacyBook(t, g, root)
-	if got := g.LegacyPending(); got != filepath.Join(g.State, "trust.json") {
-		t.Fatalf("LegacyPending = %q", got)
+	if got, err := g.LegacyPending(); err != nil || got != filepath.Join(g.State, "trust.json") {
+		t.Fatalf("LegacyPending = %q, %v", got, err)
 	}
 	did, err := g.MigrateLegacy(context.Background())
 	if err != nil || did != LegacyMoved {
@@ -175,5 +175,96 @@ func TestNoConfigDirectoryRecordsNoTrust(t *testing.T) {
 	}
 	if got := rootPaths(t, g); len(got) != 0 {
 		t.Fatalf("roots %v with no config directory", got)
+	}
+}
+
+// A config directory that is the state directory under another name holds
+// one book, not two: nothing is retired, and the book stays (review S1-1).
+func TestMigrateLegacyKeepsTheOnlyBookWhenBothPathsNameIt(t *testing.T) {
+	g, home := world(t)
+	g.Config = filepath.Join(t.TempDir(), "corex")
+	if err := os.Symlink(g.State, g.Config); err != nil {
+		t.Fatal(err)
+	}
+	root := mkdir(t, home, "src")
+	legacyBook(t, g, root)
+	if got, err := g.LegacyPending(); err != nil || got != "" {
+		t.Fatalf("LegacyPending = %q, %v; want none", got, err)
+	}
+	if did, err := g.MigrateLegacy(context.Background()); err != nil || did != LegacyNone {
+		t.Fatalf("MigrateLegacy = %q, %v", did, err)
+	}
+	if _, err := g.AddRoots(context.Background(), mkdir(t, home, "other")); err != nil {
+		t.Fatal(err)
+	}
+	if got := rootPaths(t, g); len(got) != 2 || got[0] != root {
+		t.Fatalf("roots %v: the one book lost %s", got, root)
+	}
+}
+
+// A legacy book that cannot be looked up is not taken for none: the write
+// fails rather than commit past a book that could later come back
+// (review S1-2).
+func TestLegacyLookupFailureRefusesTheWrite(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads past directory permissions")
+	}
+	g, home := world(t)
+	root := mkdir(t, home, "src")
+	legacyBook(t, g, root)
+	if _, err := g.MigrateLegacy(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	legacyBook(t, g, root) // a move interrupted after the copy
+	if err := os.Chmod(g.State, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(g.State, 0o700) })
+	if _, err := g.LegacyPending(); err == nil {
+		t.Fatal("an unreadable state directory read as no legacy book")
+	}
+	if _, err := g.RemoveRoots(context.Background(), root); err == nil {
+		t.Fatal("RemoveRoots committed past a legacy book it could not look up")
+	}
+	if _, err := g.PreviewRemoveRoots(root); err == nil {
+		t.Fatal("the preview did not fail as the write does")
+	}
+}
+
+// A config book that does not decode supersedes nothing: the legacy book is
+// kept and the move reported as failed (review S1-3).
+func TestUndecodableConfigBookKeepsTheLegacyBook(t *testing.T) {
+	g, home := world(t)
+	legacyBook(t, g, mkdir(t, home, "src"))
+	if err := os.WriteFile(g.bookPath(), []byte("broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if did, err := g.MigrateLegacy(context.Background()); err == nil {
+		t.Fatalf("MigrateLegacy = %q, nil over an undecodable config book", did)
+	}
+	if _, err := os.Stat(filepath.Join(g.State, "trust.json")); err != nil {
+		t.Fatalf("the legacy book was removed: %v", err)
+	}
+}
+
+// A dry run sees the book the write would start from, a legacy one waiting
+// to move included, and writes nothing (review S1-4).
+func TestPreviewSeesTheBookTheWriteWould(t *testing.T) {
+	g, home := world(t)
+	root := mkdir(t, home, "src")
+	legacyBook(t, g, root)
+	left, err := g.PreviewRemoveRoots(root)
+	if err != nil || len(left) != 0 {
+		t.Fatalf("PreviewRemoveRoots = %v, %v; want the legacy root found and none left", left, err)
+	}
+	if _, err := os.Stat(filepath.Join(g.State, "trust.json")); err != nil {
+		t.Fatalf("the preview moved the legacy book: %v", err)
+	}
+	gone(t, g.bookPath())
+	if got := rootPaths(t, g); len(got) != 0 {
+		t.Fatalf("an authorization read consulted the legacy book: %v", got)
+	}
+	if _, err := g.RemoveRoots(context.Background(), root); err != nil {
+		t.Fatalf("the write the preview accepted failed: %v", err)
 	}
 }
