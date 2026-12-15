@@ -326,8 +326,12 @@ func TestStopGateAtRestForcedStopRendersContinueFalse(t *testing.T) {
 		// If Claude ignores continue:false and hits a 3rd forced Stop, report one stop_thrash row.
 		_, out3 := fx.hook(t, EventStop, HookInput{PromptID: "p1", StopHookActive: true})
 		assertContinueFalse(t, out3, "corex: hand-back 1 recorded at grant r1; the run waits on the Hub")
-		if rows := fx.stopThrashRows(t); len(rows) != 1 {
+		rows := fx.stopThrashRows(t)
+		if len(rows) != 1 {
 			t.Fatalf("after 3rd forced Stop ignoring continue:false: got %d stop_thrash rows, want 1", len(rows))
+		}
+		if strings.Contains(rows[0].Body, "corex did not end the turn") {
+			t.Fatalf("GateHalted stop_thrash body falsely claims corex did not end the turn: %q", rows[0].Body)
 		}
 	})
 
