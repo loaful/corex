@@ -174,6 +174,47 @@ func (e Env) inspectBox(ctx context.Context, term Terminal, kind core.Kind, bloc
 	return detect.Evaluate(string(kind), detect.Input{Captured: true, VT: vt, Doorbell: ours})
 }
 
+// inspectShellPrompt reports whether block's screen shows an idle empty shell
+// prompt — either on a fresh screen or on its last non-empty visible line with
+// prior scrollback above it.
+func (e Env) inspectShellPrompt(ctx context.Context, block string) (bool, error) {
+	vt, err := e.Rex.CaptureVT(ctx, block)
+	if err != nil {
+		return false, err
+	}
+	shell, err := detect.Evaluate(string(shellProfile), detect.Input{Captured: true, VT: vt})
+	if err != nil {
+		return false, err
+	}
+	if shell.Box == detect.BoxEmpty {
+		return true, nil
+	}
+	return idleBottomShellPrompt(vt), nil
+}
+
+// idleBottomShellPrompt reports whether vt ends with a recognized empty shell
+// prompt on its last non-empty visible line, even when prior scrollback exists
+// above it. Indented lines (e.g. multi-line edits) and bare ">" (bash/sh PS2
+// continuation prompts) are rejected so unsent input is never clobbered.
+func idleBottomShellPrompt(vt string) bool {
+	lines := strings.Split(detect.PlainText(vt), "\n")
+	rawLast := ""
+	for i := len(lines) - 1; i >= 0; i-- {
+		if strings.TrimSpace(lines[i]) != "" {
+			rawLast = lines[i]
+			break
+		}
+	}
+	if rawLast == "" || rawLast[0] == ' ' || rawLast[0] == '\t' {
+		return false
+	}
+	if strings.TrimSpace(rawLast) == ">" {
+		return false
+	}
+	v, err := detect.Evaluate(string(shellProfile), detect.Input{Captured: true, VT: rawLast})
+	return err == nil && v.Box == detect.BoxEmpty
+}
+
 // screenLines is the last lines of rec's screen for a report (health
 // findings), nil when the capture fails. Display only: no decision reads it.
 func (e Env) screenLines(ctx context.Context, rec agent) []string {
