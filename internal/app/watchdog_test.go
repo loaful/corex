@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -560,4 +561,64 @@ func TestStuckMailDrainedBeforeItsArrivalIsReadIsNotStuck(t *testing.T) {
 	if arrived, left := amq.OldestArrival(e.Paths.Root(), "codex", ids); left != 0 || !arrived.IsZero() {
 		t.Fatalf("OldestArrival of drained mail = %v, %d", arrived, left)
 	}
+}
+
+// drainTerm reads the agent's mail (its inbox emptied) at the first status
+// read of its pane, as the agent draining during the watchdog's look.
+type drainTerm struct {
+	*fakeTerm
+	once  sync.Once
+	drain func()
+}
+
+func (d *drainTerm) ProgramStatus(ctx context.Context, b string) (rex.Status, bool, error) {
+	if b == block {
+		d.once.Do(d.drain)
+	}
+	return d.fakeTerm.ProgramStatus(ctx, b)
+}
+
+// Mail read during the watchdog's look, or a copy replaced by a link that
+// Unread does not count, does not move the pane: the live unread mail is
+// read again under the injector's lock before the detach.
+func TestAPaneIsNotMovedForMailReadDuringTheLook(t *testing.T) {
+	setup := func(t *testing.T) (Env, *fakeTerm, agent, Session, []string) {
+		e, term, orch, s, now := stuckWorld(t, "", "idle", true)
+		arrivedAt(t, e, "codex", now.Add(-time.Hour))
+		*now = now.Add(core.StuckFor)
+		must(t, e.Store.RecordInject("codex", core.Outcome{Progress: core.Deferred, Code: "box_not_found"}, *now))
+		ids, err := amq.Unread(e.Paths.Root(), "codex")
+		if err != nil || len(ids) == 0 {
+			t.Fatalf("unread %v %v", ids, err)
+		}
+		return e, term, orch, s, ids
+	}
+	t.Run("drained at the status read", func(t *testing.T) {
+		e, term, orch, s, ids := setup(t)
+		d := &drainTerm{fakeTerm: term, drain: func() {
+			for _, id := range ids {
+				_ = os.Remove(filepath.Join(amq.Inbox(e.Paths.Root(), "codex"), id+".md"))
+			}
+		}}
+		e.Rex, e.RexOn = d, func(string) Terminal { return d }
+		e.watchdog(context.Background(), orch, s)
+		if len(term.detaches) != 0 {
+			t.Fatalf("mail read during the look moved the pane: %s", acted(term))
+		}
+	})
+	t.Run("replaced by a link", func(t *testing.T) {
+		e, term, _, _, ids := setup(t)
+		inbox := amq.Inbox(e.Paths.Root(), "codex")
+		elsewhere := t.TempDir()
+		for _, id := range ids {
+			p := filepath.Join(inbox, id+".md")
+			must(t, os.Rename(p, filepath.Join(elsewhere, id+".md")))
+			must(t, os.Symlink(filepath.Join(elsewhere, id+".md"), p))
+		}
+		history, err := e.Store.InjectHistory("codex")
+		must(t, err)
+		if l, stuck, err := e.observe(context.Background(), recordNamed(t, e, "codex"), ids, history); stuck || l.unread != 0 {
+			t.Fatalf("links counted as unread: stuck %v unread %d %v; %s", stuck, l.unread, err, acted(term))
+		}
+	})
 }

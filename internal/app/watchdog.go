@@ -334,6 +334,13 @@ func (e Env) recover(ctx context.Context, orch agent, rec agent, ep *core.Episod
 		e.wdLog(orch, rec, "abort", ep.ID, "the injector has a doorbell pending in this box")
 		return notReady, nil
 	}
+	// The mail that made the pane stuck may have been read during the look.
+	if unread, err := amq.Unread(e.Paths.Root(), string(rec.Handle)); err != nil {
+		return notReady, err
+	} else if len(unread) == 0 {
+		e.wdLog(orch, rec, "abort", ep.ID, "the mail was read meanwhile")
+		return notReady, nil
+	}
 	blk, err := e.Rex.InspectBlock(ctx, rec.BlockID)
 	if err != nil {
 		return notReady, err
@@ -701,7 +708,7 @@ func (e Env) watchStuckDelivery(ctx context.Context, orch agent, rec agent, root
 	if err != nil || !notify {
 		return err
 	}
-	detail := fmt.Sprintf("unread=%d, deferred %s since %s", len(unread), code, core.Ago(e.Now().Sub(since)))
+	detail := fmt.Sprintf("unread=%d, deferred %s since %s", left, code, core.Ago(e.Now().Sub(since)))
 	e.desktop("corex", fmt.Sprintf("%s (%s): mail stuck (%s)", rec.Handle, roleLabel(rec.Role), detail))
 	e.wdLog(orch, rec, "report-desktop", epID, reportCode+": "+detail)
 	return nil

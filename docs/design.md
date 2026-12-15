@@ -1146,8 +1146,10 @@ failing look is logged and swallowed, so it never stops the watcher.
    time): new mail behind a run that began for mail since drained waits its
    own 30 s, and mail as old as the run is undelivered however old. The
    count and the arrival come from one look at the inbox: mail drained
-   since it was listed is not waiting, and a copy whose file cannot be read
-   counts without a bound. Only a run of
+   since it was listed, or replaced by anything but a regular file, is not
+   waiting, and a copy whose file cannot be read counts without a bound.
+   Under the injector's lock, before the detach, the inbox is read again:
+   mail read during the look moves nothing. Only a run of
    ledger- or supervisor-backed `agent_working` is exempt: a working agent hears
    of mail through its own hooks and drains it when its step ends, and a
    ledger-backed turn that stays quiet past its profile's `max_quiet` (15 m) degrades
