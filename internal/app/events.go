@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/loaful/corex/internal/amq"
@@ -35,6 +36,12 @@ type envelope struct {
 	Seq    uint64    `json:"seq"`
 	Type   string    `json:"type"`
 	At     time.Time `json:"at"`
+}
+
+type heartbeatFrame struct {
+	envelope
+	Degraded bool              `json:"degraded,omitempty"`
+	Errors   map[string]string `json:"errors,omitempty"`
 }
 
 type snapshotFrame struct {
@@ -99,6 +106,10 @@ type streamer struct {
 	doorbellAt map[core.Handle]time.Time
 	receipts   map[core.Handle]map[string]bool
 	dead       map[string]bool // handle/id
+
+	// health holds active subsystem error summaries keyed by "rex", "local",
+	// or "panel"; cleared on the next successful tick of each subsystem.
+	health map[string]string
 }
 
 // Stream writes the stream of sc to w until ctx ends or a write fails.
@@ -125,6 +136,7 @@ func (e Env) stream(ctx context.Context, w io.Writer, sc Scope, ticks StreamTick
 	s := &streamer{
 		e: e, enc: json.NewEncoder(w), id: hex.EncodeToString(id), scope: sc, start: e.Now().UTC(),
 		headers: headerCache{}, doorbellAt: map[core.Handle]time.Time{}, receipts: map[core.Handle]map[string]bool{}, dead: map[string]bool{},
+		health: map[string]string{},
 	}
 	var err error
 	if s.v, err = e.loadView(ctx, sc); err != nil {
@@ -155,6 +167,11 @@ func (e Env) stream(ctx context.Context, w io.Writer, sc Scope, ticks StreamTick
 	}
 	s.prev = snap
 
+	rexTimeout := min(ticks.Heartbeat/2, 4*time.Second)
+	if rexTimeout <= 0 {
+		rexTimeout = time.Millisecond
+	}
+
 	local, rex, beat := time.NewTicker(ticks.Local), time.NewTicker(ticks.Rex), time.NewTicker(ticks.Heartbeat)
 	defer local.Stop()
 	defer rex.Stop()
@@ -164,18 +181,32 @@ func (e Env) stream(ctx context.Context, w io.Writer, sc Scope, ticks StreamTick
 		case <-ctx.Done():
 			return nil
 		case <-beat.C:
-			if err := s.emit(s.next("heartbeat")); err != nil {
+			if err := s.emit(s.heartbeat()); err != nil {
 				return err
 			}
 			continue
 		case <-rex.C:
-			if v, err := e.loadView(ctx, sc); err != nil {
+			rexCtx, cancel := context.WithTimeout(ctx, rexTimeout)
+			var rexErr error
+			if v, err := e.loadView(rexCtx, sc); err != nil {
 				fmt.Fprintf(Diagnostics, "events: %v\n", err)
+				rexErr = err
 			} else {
 				s.v = v
+				if held, err := s.held(); err == nil {
+					s.activity = e.observeActivity(rexCtx, held, LazyScreen)
+					if rexCtx.Err() != nil && ctx.Err() == nil {
+						rexErr = fmt.Errorf("observe activity: %w", rexCtx.Err())
+						fmt.Fprintf(Diagnostics, "events: %v\n", rexErr)
+					}
+				}
 			}
-			if held, err := s.held(); err == nil {
-				s.activity = e.observeActivity(ctx, held, LazyScreen)
+			cancel()
+			if ctx.Err() != nil {
+				return nil
+			}
+			if err := s.setHealth("rex", rexErr); err != nil {
+				return err
 			}
 		case <-local.C:
 		}
@@ -188,6 +219,47 @@ func (e Env) stream(ctx context.Context, w io.Writer, sc Scope, ticks StreamTick
 func (s *streamer) next(typ string) envelope {
 	s.seq++
 	return envelope{Schema: EventsSchema, Stream: s.id, Seq: s.seq, Type: typ, At: s.e.Now().UTC()}
+}
+
+func (s *streamer) heartbeat() heartbeatFrame {
+	f := heartbeatFrame{envelope: s.next("heartbeat")}
+	if len(s.health) > 0 {
+		f.Degraded = true
+		f.Errors = make(map[string]string, len(s.health))
+		for k, v := range s.health {
+			f.Errors[k] = v
+		}
+	}
+	return f
+}
+
+// setHealth updates subsystem's active error state and emits an immediate
+// heartbeat whenever a subsystem enters or leaves the degraded set.
+func (s *streamer) setHealth(subsystem string, err error) error {
+	if s.health == nil {
+		s.health = map[string]string{}
+	}
+	_, had := s.health[subsystem]
+	if err != nil {
+		s.health[subsystem] = healthSummary(err)
+		if !had {
+			return s.emit(s.heartbeat())
+		}
+		return nil
+	}
+	if had {
+		delete(s.health, subsystem)
+		return s.emit(s.heartbeat())
+	}
+	return nil
+}
+
+func healthSummary(err error) string {
+	msg := strings.Join(strings.Fields(err.Error()), " ")
+	if r := []rune(msg); len(r) > 200 {
+		return string(r[:200]) + "..."
+	}
+	return msg
 }
 
 func (s *streamer) emit(frame any) error { return s.enc.Encode(frame) }
@@ -238,12 +310,15 @@ func (s *streamer) tick() error {
 	held, err := s.held()
 	if err != nil {
 		fmt.Fprintf(Diagnostics, "events: %v\n", err)
-		return nil
+		return s.setHealth("local", err)
 	}
 	snap, obs, err := s.observe(held)
 	if err != nil {
 		fmt.Fprintf(Diagnostics, "events: %v\n", err)
-		return nil
+		return s.setHealth("local", err)
+	}
+	if err := s.setHealth("local", nil); err != nil {
+		return err
 	}
 	for _, f := range core.Diff(s.prev, snap) {
 		if err := s.emit(entityFrame{envelope: s.next(f.Type), Entity: f.Entity, Key: f.Key, Value: f.Value, Changed: f.Changed}); err != nil {

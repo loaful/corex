@@ -59,9 +59,10 @@ type PanelCrew struct {
 // and open obligations wait in it.
 type PanelEpic struct {
 	CockpitEpic
-	ActiveMembers   int `json:"active_members"`
-	OpenAttention   int `json:"open_attention"`
-	OpenObligations int `json:"open_obligations"`
+	ActiveMembers   int    `json:"active_members"`
+	OpenAttention   int    `json:"open_attention"`
+	OpenObligations int    `json:"open_obligations"`
+	Error           string `json:"error,omitempty"`
 }
 
 // panelState is what a panel stream told last.
@@ -117,7 +118,10 @@ func (s *streamer) panelTick(held []agent) error {
 	if err != nil {
 		s.panel.told = before
 		fmt.Fprintf(Diagnostics, "panel: %v\n", err)
-		return nil
+		return s.setHealth("panel", err)
+	}
+	if err := s.setHealth("panel", nil); err != nil {
+		return err
 	}
 	if bytes.Equal(before, s.panel.told) {
 		return nil
@@ -237,19 +241,14 @@ func (e Env) panelCockpit(personal agent, all []agent) ([]PanelEpic, error) {
 	}
 	out := []PanelEpic{}
 	for _, l := range links {
-		c, err := e.cockpitEpic(l.Epic)
+		res, err := e.readCockpitEpic(l.Epic)
+		pe := PanelEpic{CockpitEpic: res.epic}
 		if err != nil {
-			return nil, err
-		}
-		pe := PanelEpic{CockpitEpic: c}
-		if b, ok, err := e.Store.ReadView(l.Epic.SessionID); err != nil {
-			return nil, err
-		} else if ok {
-			var v SessionView
-			if err := json.Unmarshal(b, &v); err != nil {
-				return nil, fmt.Errorf("decode the view of %s: %w", l.Epic.SessionID, err)
-			}
-			pe.OpenObligations = len(v.Obligations)
+			pe.Error = healthSummary(err)
+		} else if res.viewErr != nil {
+			pe.Error = healthSummary(res.viewErr)
+		} else if res.view != nil {
+			pe.OpenObligations = len(res.view.Obligations)
 		}
 		for _, r := range all {
 			if !r.Live() || r.Server != l.Epic.Server || r.SessionID != l.Epic.SessionID {
@@ -260,7 +259,10 @@ func (e Env) panelCockpit(personal agent, all []agent) ([]PanelEpic, error) {
 			}
 			a, err := e.attention(r)
 			if err != nil {
-				return nil, err
+				if pe.Error == "" {
+					pe.Error = healthSummary(err)
+				}
+				continue
 			}
 			pe.OpenAttention += len(a)
 		}

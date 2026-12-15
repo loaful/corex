@@ -6,6 +6,7 @@ import (
 
 	"github.com/loaful/corex/internal/app"
 	"github.com/loaful/corex/internal/cli"
+	"github.com/loaful/corex/internal/out"
 )
 
 // A stream answers in two ways: a failure before its first frame is one v:2
@@ -17,13 +18,28 @@ import (
 type frameCounter struct {
 	w       io.Writer
 	written bool
+	onStart func()
 }
 
 func (f *frameCounter) Write(b []byte) (int, error) {
-	if len(b) > 0 {
+	if len(b) > 0 && !f.written {
 		f.written = true
+		if f.onStart != nil {
+			f.onStart()
+		}
 	}
 	return f.w.Write(b)
+}
+
+func newFrameCounter(c *cli.Ctx) *frameCounter {
+	return &frameCounter{
+		w: c.Out.Frames(),
+		onStart: func() {
+			if c.Out.Mode == out.Machine && c.Warn != nil {
+				c.Warn.Discard()
+			}
+		},
+	}
 }
 
 // streamed is the result of a stream that ended with err: answered on its
@@ -71,7 +87,7 @@ func streamEvents(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if err != nil {
 		return cli.Result{}, err
 	}
-	fc := &frameCounter{w: c.Out.Frames()}
+	fc := newFrameCounter(c)
 	return streamed(c, fc, env.Stream(c, fc, sc, app.StreamTicks{}))
 }
 
@@ -82,6 +98,6 @@ func streamPanel(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if err != nil {
 		return cli.Result{}, err
 	}
-	fc := &frameCounter{w: c.Out.Frames()}
+	fc := newFrameCounter(c)
 	return streamed(c, fc, env.Panel(c, fc, c.Getenv, in.Str("session"), app.StreamTicks{}))
 }

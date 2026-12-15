@@ -584,11 +584,19 @@ func (e Env) cockpitSession(epic core.SessionKey) (json.RawMessage, error) {
 	return append(out, '\n'), err
 }
 
-// cockpitEpic is the summary of the linked (or recently closed) Epic epic.
-func (e Env) cockpitEpic(epic core.SessionKey) (CockpitEpic, error) {
+type cockpitEpicResult struct {
+	epic    CockpitEpic
+	view    *SessionView
+	viewErr error
+}
+
+// readCockpitEpic reads the summary of the linked (or recently closed) Epic
+// epic, along with its decoded view (when present and valid) or any view decode
+// error, so callers that need more fields from view.json read and parse it once.
+func (e Env) readCockpitEpic(epic core.SessionKey) (cockpitEpicResult, error) {
 	c := CockpitEpic{SessionID: epic.SessionID, Server: epic.Server}
 	if lc, ok, err := e.Store.EpicLifecycle(epic.SessionID); err != nil {
-		return c, err
+		return cockpitEpicResult{epic: c}, err
 	} else if ok {
 		c.Lifecycle, c.Name, c.Dir = &lc, lc.Name, lc.Dir
 		if c.Server == "" {
@@ -599,34 +607,42 @@ func (e Env) cockpitEpic(epic core.SessionKey) (CockpitEpic, error) {
 		}
 	}
 	if hb, ok, err := e.Store.HandBack(epic.SessionID); err != nil {
-		return c, err
+		return cockpitEpicResult{epic: c}, err
 	} else if ok {
 		c.HandBack = &hb
 	}
 	if g, ok, err := e.grantHead(epic.SessionID); err != nil {
-		return c, err
+		return cockpitEpicResult{epic: c}, err
 	} else if ok {
 		c.GoalPath, c.GrantRevision = g.Goal, g.Revision
 	}
 	b, ok, err := e.Store.ReadView(epic.SessionID)
 	if err != nil {
-		return c, err
+		return cockpitEpicResult{epic: c}, err
 	}
 	c.HasView = ok
 	if ok {
 		var v SessionView
-		if json.Unmarshal(b, &v) == nil {
-			if c.Name == "" {
-				c.Name = v.Session.Epic
-			}
-			if c.GoalPath == "" {
-				c.GoalPath = v.GoalPath
-			}
-			c.Narrative = v.Narrative
-			c.Progress = v.Progress
+		if err := json.Unmarshal(b, &v); err != nil {
+			return cockpitEpicResult{epic: c, viewErr: fmt.Errorf("decode the view of %s: %w", epic.SessionID, err)}, nil
 		}
+		if c.Name == "" {
+			c.Name = v.Session.Epic
+		}
+		if c.GoalPath == "" {
+			c.GoalPath = v.GoalPath
+		}
+		c.Narrative = v.Narrative
+		c.Progress = v.Progress
+		return cockpitEpicResult{epic: c, view: &v}, nil
 	}
-	return c, nil
+	return cockpitEpicResult{epic: c}, nil
+}
+
+// cockpitEpic is the summary of the linked (or recently closed) Epic epic.
+func (e Env) cockpitEpic(epic core.SessionKey) (CockpitEpic, error) {
+	res, err := e.readCockpitEpic(epic)
+	return res.epic, err
 }
 
 // dirWithin reports whether dir is hub or inside it, symbolic links

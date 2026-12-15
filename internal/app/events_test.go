@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/rex"
 	"github.com/loaful/corex/internal/store"
 )
 
@@ -328,5 +330,183 @@ func TestADoorbellInTheSnapshotIsNotToldAgain(t *testing.T) {
 	obs.Agents[0].Doorbells = append(obs.Agents[0].Doorbells, core.Attempt{At: start.Add(time.Second), Outcome: core.Outcome{Progress: core.Deferred, Code: "agent_working"}})
 	if evs := s.events(nil, obs); len(evs) != 1 || evs[0].Code != "agent_working" {
 		t.Fatalf("a later doorbell: %+v", evs)
+	}
+}
+
+// When loadView or local ticks fail, the stream emits a degraded heartbeat
+// immediately (before the next heartbeat interval) naming the failing
+// subsystem, and clears degraded immediately once the subsystem recovers.
+func TestStreamDegradedHeartbeatOnRexAndLocalErrors(t *testing.T) {
+	e, term := eventsWorld(t)
+	sc := Scope{Kind: ScopeSession, Server: "unix:///fake.sock", SessionID: "session:s"}
+	out := &syncBuffer{}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		// Use a long heartbeat interval so degraded/recovery heartbeats must
+		// come from immediate health transition emission rather than beat.C.
+		done <- e.Stream(ctx, out, sc, StreamTicks{Local: 15 * time.Millisecond, Rex: 25 * time.Millisecond, Heartbeat: 5 * time.Second})
+	}()
+	stop := func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("stream: %v", err)
+		}
+	}
+	t.Cleanup(func() { cancel() })
+
+	await(t, out, "the snapshot", func(f map[string]any) bool { return f["type"] == "snapshot" })
+
+	// Induce a Rex failure via loadView.
+	term.mu.Lock()
+	term.listErr = errors.New("rex socket closed")
+	term.mu.Unlock()
+
+	deg := await(t, out, "degraded rex heartbeat", func(f map[string]any) bool {
+		return f["type"] == "heartbeat" && f["degraded"] == true && strings.Contains(fmt.Sprint(field(f, "errors", "rex")), "rex socket closed")
+	})
+	degSeq := deg["seq"].(float64)
+
+	// Recover Rex: an immediate healthy heartbeat omits degraded and errors.
+	term.mu.Lock()
+	term.listErr = nil
+	term.mu.Unlock()
+
+	rec := await(t, out, "recovered rex heartbeat", func(f map[string]any) bool {
+		return f["type"] == "heartbeat" && f["seq"].(float64) > degSeq && f["degraded"] == nil && f["errors"] == nil
+	})
+	recSeq := rec["seq"].(float64)
+
+	// Induce a local failure via corrupt identity JSON (held() fails).
+	badID := filepath.Join(e.Paths.Home, "identities", "broken.json")
+	if err := os.WriteFile(badID, []byte("{not-json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	degLocal := await(t, out, "degraded local heartbeat", func(f map[string]any) bool {
+		return f["type"] == "heartbeat" && f["seq"].(float64) > recSeq && f["degraded"] == true && field(f, "errors", "local") != nil
+	})
+	degLocalSeq := degLocal["seq"].(float64)
+
+	// Remove corrupt identity file: local recovers immediately.
+	if err := os.Remove(badID); err != nil {
+		t.Fatal(err)
+	}
+	await(t, out, "recovered local heartbeat", func(f map[string]any) bool {
+		return f["type"] == "heartbeat" && f["seq"].(float64) > degLocalSeq && f["degraded"] == nil && f["errors"] == nil
+	})
+
+	stop()
+
+	frames := out.frames(t)
+	for i, f := range frames {
+		if f["seq"] != float64(i+1) {
+			t.Fatalf("frame %d has seq %v", i, f["seq"])
+		}
+	}
+}
+
+type blockingTerm struct {
+	*fakeTerm
+	mu          sync.Mutex
+	blockList   bool
+	blockStatus bool
+	cancelled   int
+}
+
+func (b *blockingTerm) ListBlocks(ctx context.Context, session string) ([]rex.Block, error) {
+	b.mu.Lock()
+	block := b.blockList
+	b.mu.Unlock()
+	if block {
+		<-ctx.Done()
+		b.mu.Lock()
+		b.cancelled++
+		b.mu.Unlock()
+		return nil, ctx.Err()
+	}
+	return b.fakeTerm.ListBlocks(ctx, session)
+}
+
+func (b *blockingTerm) ProgramStatus(ctx context.Context, blockID string) (rex.Status, bool, error) {
+	b.mu.Lock()
+	block := b.blockStatus
+	b.mu.Unlock()
+	if block {
+		<-ctx.Done()
+		b.mu.Lock()
+		b.cancelled++
+		b.mu.Unlock()
+		return rex.Status{}, false, ctx.Err()
+	}
+	return b.fakeTerm.ProgramStatus(ctx, blockID)
+}
+
+// When Rex blocks ListBlocks or ProgramStatus, the per-tick timeout context
+// cancels the call, records a rex error, and beat.C keeps emitting heartbeats.
+func TestStreamRexTimeoutDoesNotStallHeartbeats(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		blockList   bool
+		blockStatus bool
+	}{
+		{"ListBlocks blocks", true, false},
+		{"ProgramStatus blocks", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, base := eventsWorld(t)
+			bt := &blockingTerm{fakeTerm: base}
+			e.Rex = bt
+			e.RexOn = func(string) Terminal { return bt }
+
+			sc := Scope{Kind: ScopeSession, Server: "unix:///fake.sock", SessionID: "session:s"}
+			out := &syncBuffer{}
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan error, 1)
+			go func() {
+				done <- e.Stream(ctx, out, sc, StreamTicks{Local: 15 * time.Millisecond, Rex: 25 * time.Millisecond, Heartbeat: 80 * time.Millisecond})
+			}()
+			stop := func() {
+				cancel()
+				if err := <-done; err != nil {
+					t.Errorf("stream: %v", err)
+				}
+			}
+			t.Cleanup(func() { cancel() })
+
+			await(t, out, "the snapshot", func(f map[string]any) bool { return f["type"] == "snapshot" })
+
+			bt.mu.Lock()
+			bt.blockList = tc.blockList
+			bt.blockStatus = tc.blockStatus
+			bt.mu.Unlock()
+
+			// Wait for at least 3 degraded heartbeats while Rex stays hung,
+			// proving per-tick cancellation and continued beat.C heartbeats.
+			await(t, out, "multiple degraded heartbeats while Rex blocks", func(f map[string]any) bool {
+				count := 0
+				for _, fr := range out.frames(t) {
+					if fr["type"] == "heartbeat" && fr["degraded"] == true && field(fr, "errors", "rex") != nil {
+						count++
+					}
+				}
+				return count >= 3
+			})
+
+			bt.mu.Lock()
+			cancelled := bt.cancelled
+			bt.blockList = false
+			bt.blockStatus = false
+			bt.mu.Unlock()
+			if cancelled == 0 {
+				t.Fatal("blocked Rex call was never cancelled by per-tick context")
+			}
+
+			// Once unblocked, the stream recovers to a healthy heartbeat.
+			lastSeq := out.frames(t)[len(out.frames(t))-1]["seq"].(float64)
+			await(t, out, "recovered heartbeat after Rex unblocks", func(f map[string]any) bool {
+				return f["type"] == "heartbeat" && f["seq"].(float64) > lastSeq && f["degraded"] == nil && f["errors"] == nil
+			})
+			stop()
+		})
 	}
 }

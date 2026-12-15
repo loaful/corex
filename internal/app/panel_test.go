@@ -575,3 +575,103 @@ func TestPanelCrewIsTheBuiltInOne(t *testing.T) {
 		}
 	}
 }
+
+// When panelNow fails on a tick (e.g. the session's own view.json is corrupt),
+// the stream emits a degraded heartbeat naming the "panel" subsystem and
+// clears degraded once the view is readable again.
+func TestPanelDegradedHeartbeatOnPanelNowError(t *testing.T) {
+	e, _ := panelWorld(t)
+	out := &syncBuffer{}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- e.Panel(ctx, out, panelEnv(human), "", StreamTicks{Local: 15 * time.Millisecond, Rex: 30 * time.Millisecond, Heartbeat: 5 * time.Second})
+	}()
+	stop := func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("panel: %v", err)
+		}
+	}
+	t.Cleanup(func() { cancel() })
+
+	await(t, out, "the snapshot", func(f map[string]any) bool { return f["type"] == "snapshot" })
+
+	must(t, os.WriteFile(e.Paths.ViewPath("session:s"), []byte("{corrupt"), 0o600))
+	deg := await(t, out, "degraded panel heartbeat", func(f map[string]any) bool {
+		return f["type"] == "heartbeat" && f["degraded"] == true && field(f, "errors", "panel") != nil
+	})
+	degSeq := deg["seq"].(float64)
+
+	must(t, e.Store.PutView("session:s", panelStoredView(panelT0.Add(time.Minute), "recovered", 65)))
+	await(t, out, "recovered panel heartbeat", func(f map[string]any) bool {
+		return f["type"] == "heartbeat" && f["seq"].(float64) > degSeq && f["degraded"] == nil && f["errors"] == nil
+	})
+	stop()
+}
+
+// One linked Epic with invalid JSON in view.json is isolated on its own
+// PanelEpic entry: panelProjection still succeeds, healthy Epics, Attention,
+// and View continue updating, and the broken Epic carries its error summary.
+func TestPanelCockpitIsolatesBrokenEpic(t *testing.T) {
+	e, _ := panelWorld(t)
+	must(t, e.Store.PutEpicLifecycle(store.EpicLifecycle{SessionID: "session:bad", Server: fakeServer, Name: "broken-epic", State: store.EpicOpened, PersonalHandle: "pi-05", UpdatedAt: panelT0}))
+	must(t, e.Store.PutLink(core.Link{Personal: core.SessionKey{Server: fakeServer, SessionID: "session:p"}, Epic: core.SessionKey{Server: fakeServer, SessionID: "session:bad"}}))
+	must(t, os.MkdirAll(filepath.Dir(e.Paths.ViewPath("session:bad")), 0o700))
+	must(t, os.WriteFile(e.Paths.ViewPath("session:bad"), []byte("{invalid-json"), 0o600))
+
+	recs, err := e.agents()
+	must(t, err)
+	held := []agent{recordOf(t, e, "pi-05")}
+	pp, err := e.panelProjection(Scope{Kind: ScopeSession, Server: fakeServer, SessionID: "session:p"}, "hub", held, recs)
+	if err != nil {
+		t.Fatalf("panelProjection failed on one corrupt Epic view: %v", err)
+	}
+	if len(pp.Cockpit) != 2 {
+		t.Fatalf("cockpit len = %d, want 2: %+v", len(pp.Cockpit), pp.Cockpit)
+	}
+	byID := map[string]PanelEpic{}
+	for _, ep := range pp.Cockpit {
+		byID[ep.SessionID] = ep
+	}
+	bad := byID["session:bad"]
+	if bad.Error == "" || !strings.Contains(bad.Error, "decode the view of session:bad") {
+		t.Errorf("broken Epic missing decode error: %+v", bad)
+	}
+	if bad.Name != "broken-epic" || !bad.HasView {
+		t.Errorf("broken Epic lost lifecycle/has_view metadata: %+v", bad)
+	}
+	good := byID["session:s"]
+	if good.Error != "" || good.Name != "auth-refresh" || good.OpenObligations != 1 || good.ActiveMembers != 3 || good.OpenAttention != 2 {
+		t.Errorf("healthy Epic affected by broken sibling: %+v", good)
+	}
+
+	// Streamed Hub panel continues updating healthy Epics while session:bad stays corrupt.
+	out, stop := startPanel(t, e, nil, "session:p")
+	snap := await(t, out, "the snapshot", func(f map[string]any) bool { return f["type"] == "snapshot" })
+	cockpit := panelOf(t, snap)["cockpit"].([]any)
+	if len(cockpit) != 2 {
+		t.Fatalf("streamed cockpit len = %d, want 2", len(cockpit))
+	}
+	u := expectOneUpsert(t, out, "session:p", "cockpit", func() {
+		must(t, e.Store.PutView("session:s", panelStoredView(panelT0.Add(time.Hour), "still-healthy", 10)))
+	})
+	var sawUpdatedHealthy, sawBrokenErr bool
+	for _, item := range field(u, "value", "cockpit").([]any) {
+		m := item.(map[string]any)
+		switch m["session_id"] {
+		case "session:s":
+			if field(m, "narrative", "text") == "still-healthy" && m["error"] == nil {
+				sawUpdatedHealthy = true
+			}
+		case "session:bad":
+			if m["error"] != nil && strings.Contains(fmt.Sprint(m["error"]), "decode the view of session:bad") {
+				sawBrokenErr = true
+			}
+		}
+	}
+	if !sawUpdatedHealthy || !sawBrokenErr {
+		t.Errorf("cockpit upsert did not preserve healthy update alongside broken error: %v", u)
+	}
+	stop()
+}
