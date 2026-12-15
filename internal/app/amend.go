@@ -773,8 +773,14 @@ func (e Env) ApproveAmendment(ctx context.Context, getenv func(string) string, r
 		via = store.ApprovedOwnerChallenge
 	}
 	if ap.Via == store.ApprovedAttendedPersonal && strings.TrimSpace(r.Asked) == "" {
+		sha := r.ExpectedSHA256
+		if sha == "" {
+			sha = "<proposal_sha256>"
+		}
 		return ApproveResult{}, fault.New(fault.ConfirmationRequired, "%s: a personal agent approves an amendment only on the user's explicit words in this conversation (--asked \"<their words>\"), after showing them `epic amend show %s`", ErrRefused, r.AmID).
-			WithCause(ErrRefused).With("reason", "asked_required")
+			WithCause(ErrRefused).With("reason", "asked_required").
+			WithHint("show the user `corex epic amend show " + r.AmID + "` and relay their explicit approval words verbatim; never write them yourself").
+			WithNext("corex epic amend approve " + r.AmID + " --expected-sha256 " + sha + " --asked \"<the user's words>\"")
 	}
 	if err := ValidOpID(r.OpID); err != nil {
 		return ApproveResult{}, err

@@ -23,11 +23,17 @@ func Classify(err error) *fault.Error {
 		return nil
 	}
 	if f, ok := fault.As(err); ok {
-		if f != err {
+		if f != err || (f.Code == fault.PermissionDenied && f.Hint == "" && errors.Is(err, ErrRefused)) {
 			// Wrapped on its way out (a hint appended): the code and
 			// details are the source's, the message the whole text.
 			whole := *f
-			whole.Message = err.Error()
+			if f != err {
+				whole.Message = err.Error()
+			}
+			if whole.Code == fault.PermissionDenied && whole.Hint == "" && errors.Is(err, ErrRefused) {
+				reason, _ := whole.Details["reason"].(string)
+				applyRefusalHint(&whole, reason)
+			}
 			return &whole
 		}
 		return f
@@ -46,17 +52,33 @@ func Classify(err error) *fault.Error {
 		return fault.Wrap(err, fault.FailedPrecondition).With("reason", "not_in_rex").
 			WithHint("run this from an agent's pane in a Rex terminal")
 	case errors.Is(err, ErrJobNotShown):
-		return fault.Wrap(err, fault.FailedPrecondition).With("reason", "job_not_shown")
+		return fault.Wrap(err, fault.FailedPrecondition).With("reason", "job_not_shown").
+			WithHint("show the Claude Code background session in a single Rex pane, then retry")
 	case errors.Is(err, ErrNoView):
-		return fault.Wrap(err, fault.FailedPrecondition).With("reason", "no_view")
-	case errors.Is(err, ErrCrewTaken), errors.Is(err, store.ErrSessionTaken):
-		return fault.Wrap(err, fault.Conflict)
-	case errors.Is(err, rex.ErrNoBinary), errors.Is(err, rex.ErrUnreachable):
-		return fault.Wrap(err, fault.RexUnavailable)
+		return fault.Wrap(err, fault.FailedPrecondition).With("reason", "no_view").
+			WithHint("this session has no recorded Epic view; inspect linked Epics with `corex epic list`").
+			WithNext("corex epic list")
+	case errors.Is(err, ErrCrewTaken):
+		return fault.Wrap(err, fault.Conflict).
+			WithHint("this Rex session already works as another crew; open a new Epic in its own Rex session for a different crew").
+			WithNext(core.EpicOpenCommand)
+	case errors.Is(err, store.ErrSessionTaken):
+		return fault.Wrap(err, fault.Conflict).
+			WithHint("this agent session already belongs to another handle; inspect live agents or reap stale leases with `corex agent collect`").
+			WithNext("corex agent list --all")
+	case errors.Is(err, rex.ErrNoBinary):
+		return fault.Wrap(err, fault.RexUnavailable).
+			WithHint("install the rex binary on PATH or set COREX_REX, then retry")
+	case errors.Is(err, rex.ErrUnreachable):
+		return fault.Wrap(err, fault.RexUnavailable).
+			WithHint("start the Rex server or check REX_SERVER, then retry")
 	case errors.Is(err, rex.ErrNotFound):
-		return fault.Wrap(err, fault.NotFound).With("kind", "block")
+		return fault.Wrap(err, fault.NotFound).With("kind", "block").
+			WithHint("the Rex block no longer exists; inspect live agents with `corex agent list --all`").
+			WithNext("corex agent list --all")
 	case errors.Is(err, amq.ErrNoBinary):
-		return fault.Wrap(err, fault.AMQUnavailable)
+		return fault.Wrap(err, fault.AMQUnavailable).
+			WithHint("install the amq binary on PATH or set COREX_AMQ, then retry")
 	case errors.As(err, new(*StaleLeaseError)):
 		var stale *StaleLeaseError
 		_ = errors.As(err, &stale)
@@ -67,23 +89,46 @@ func Classify(err error) *fault.Error {
 		}
 		return f
 	case strings.Contains(msg, "no AMQ identity"):
-		return fault.Wrap(err, fault.NoIdentity)
+		return fault.Wrap(err, fault.NoIdentity).
+			WithHint("run this from an adopted agent's pane in Rex, or inspect live agents with `corex agent list --all`").
+			WithNext("corex agent list --all")
 	case errors.Is(err, ErrRefused):
 		f := fault.Wrap(err, fault.PermissionDenied)
+		reason := "refused"
 		if m := reasonRe.FindStringSubmatch(msg); m != nil {
-			f.With("reason", m[1])
-		} else {
-			f.With("reason", "refused")
+			reason = m[1]
 		}
+		f.With("reason", reason)
+		applyRefusalHint(f, reason)
 		return f
 	case errors.Is(err, context.DeadlineExceeded) && strings.HasPrefix(msg, "lock "):
-		return fault.Wrap(err, fault.ResourceLocked).With("retry_after_ms", 1000)
+		return fault.Wrap(err, fault.ResourceLocked).With("retry_after_ms", 1000).
+			WithHint("another corex process holds the lock; retry after the wait interval")
 	case errors.Is(err, context.DeadlineExceeded):
-		return fault.Wrap(err, fault.Timeout)
+		return fault.Wrap(err, fault.Timeout).
+			WithHint("the operation timed out; retry or increase --timeout")
 	case errors.Is(err, context.Canceled):
 		return fault.Wrap(err, fault.Interrupted)
 	}
 	return fault.Wrap(err, fault.Internal)
+}
+
+func applyRefusalHint(f *fault.Error, reason string) {
+	switch reason {
+	case core.ReasonNotLinked:
+		f.WithHint("this Epic is not linked to your Hub; run `corex epic list` to see Epics linked to you")
+		if f.NextAction == "" {
+			f.WithNext("corex epic list")
+		}
+	case core.ReasonCrossEpic:
+		f.WithHint("agents in different Epics cannot message each other directly; coordinate through the Hub's personal agent")
+	case core.ReasonPersonalOnly:
+		f.WithHint("an Epic agent cannot message a personal agent directly; use `corex epic handback` or the Hub inbox")
+	case core.ReasonConsultIsolated:
+		f.WithHint("a consultant can only message its Hub's personal agents")
+	default:
+		f.WithHint("the gateway or policy refused this action; check the reason detail and caller role")
+	}
 }
 
 // reasonRe finds the gateway's reason, which refused() puts last in

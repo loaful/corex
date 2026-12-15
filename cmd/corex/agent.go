@@ -273,7 +273,9 @@ func agentSummon(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 			// A council that failed midway: say which seats were mailed or launched.
 			d := summonData(res)
 			d["seats"] = res.Seats
-			return cli.Result{Data: d}, fault.Wrap(err, fault.SeatFailed)
+			return cli.Result{Data: d}, fault.Wrap(err, fault.SeatFailed).
+				WithHint("inspect which council seats launched or failed in the output and check their panes").
+				WithNext("corex agent list --all")
 		}
 		return cli.Result{}, err
 	}
@@ -314,7 +316,14 @@ func agentSummon(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	d["startup"] = st.Status
 	if st.Status != core.StartupAdopted {
 		// Launched, not adopted: the mail waits, the user must look at the pane.
-		return cli.Result{Data: d}, fault.New(fault.NotAdopted, "%s was launched in %s but not adopted (%s); the user should look at its pane", target, res.Block, st.Status).With("startup", st.Status)
+		next := "corex agent list --all"
+		if res.Block != "" {
+			next = "corex agent await " + res.Block
+		}
+		return cli.Result{Data: d}, fault.New(fault.NotAdopted, "%s was launched in %s but not adopted (%s); the user should look at its pane", target, res.Block, st.Status).
+			With("startup", st.Status).
+			WithHint("inspect the launched pane for prompts or startup errors, then wait for adoption again").
+			WithNext(next)
 	}
 	return cli.Result{Data: d}, nil
 }
@@ -334,7 +343,10 @@ func summonCouncil(c *cli.Ctx, env app.Env, loc app.Location, req app.SummonRequ
 	d["seats"] = res.Seats
 	for _, st := range res.Seats {
 		if st.Block != "" && st.Startup != core.StartupAdopted {
-			return cli.Result{Data: d}, fault.New(fault.SeatFailed, "a council seat launched in %s was not adopted (%s); the user should look at its pane", st.Block, st.Startup)
+			return cli.Result{Data: d}, fault.New(fault.SeatFailed, "a council seat launched in %s was not adopted (%s); the user should look at its pane", st.Block, st.Startup).
+				With("block", st.Block).With("startup", st.Startup).
+				WithHint("inspect the unadopted seat's pane for prompts or startup errors, then wait for adoption again").
+				WithNext("corex agent await " + st.Block)
 		}
 	}
 	return cli.Result{Data: d}, nil
@@ -347,12 +359,16 @@ func agentAwait(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	}
 	ctx, cancel := within(c, in.Duration("timeout", 30*time.Second))
 	defer cancel()
-	s, err := env.AwaitStartup(ctx, in.Arg("block"), "")
+	block := in.Arg("block")
+	s, err := env.AwaitStartup(ctx, block, "")
 	if err != nil {
 		return cli.Result{}, err
 	}
 	if s.Status != core.StartupAdopted {
-		return cli.Result{Data: s}, fault.New(fault.NotAdopted, "the agent in %s was not adopted: %s", in.Arg("block"), s.Status).With("status", s.Status)
+		return cli.Result{Data: s}, fault.New(fault.NotAdopted, "the agent in %s was not adopted: %s", block, s.Status).
+			With("status", s.Status).
+			WithHint("inspect the pane for prompts or startup errors, or wait longer with --timeout").
+			WithNext("corex agent await " + block + " --timeout 2m")
 	}
 	return cli.Result{Data: s}, nil
 }

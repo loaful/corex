@@ -11,8 +11,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"reflect"
 	"regexp"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/loaful/corex/internal/fault"
 )
@@ -142,6 +145,10 @@ func (p Printer) Emit(r Response) int {
 	}
 	if r.Err != nil {
 		p.diag("%s", r.Err.Message)
+		hasRetryAfter := p.emitDetails(r.Err.Details)
+		if r.Err.Retryable() && !hasRetryAfter {
+			p.diag("retryable: yes")
+		}
 		if r.Err.Hint != "" {
 			p.diag("hint: %s", r.Err.Hint)
 		}
@@ -150,6 +157,151 @@ func (p Printer) Emit(r Response) int {
 		}
 	}
 	return code
+}
+
+// skipDetailKeys are metadata or deeply nested keys that add noise in Human
+// mode because their guidance is already conveyed by the message, hint, or
+// next action.
+var skipDetailKeys = map[string]bool{
+	"for":    true,
+	"summon": true,
+}
+
+// emitDetails writes concise, sorted, redacted, Visible-sanitized detail lines
+// to stderr in Human mode. It reports whether a retry_after_ms timing line was
+// emitted.
+func (p Printer) emitDetails(details map[string]any) bool {
+	if len(details) == 0 {
+		return false
+	}
+	keys := make([]string, 0, len(details))
+	for k := range details {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	hasRetryAfter := false
+	for _, k := range keys {
+		if skipDetailKeys[k] {
+			continue
+		}
+		v := details[k]
+		if v == nil {
+			continue
+		}
+		if k == "retry_after_ms" {
+			if ms, ok := detailInt64(v); ok && ms > 0 {
+				p.diag("retry after: %s", time.Duration(ms)*time.Millisecond)
+				hasRetryAfter = true
+			}
+			continue
+		}
+		if formatted, ok := formatDetailValue(v); ok {
+			p.diag("%s: %s", k, Redact(formatted))
+		}
+	}
+	return hasRetryAfter
+}
+
+func detailInt64(v any) (int64, bool) {
+	rv := reflect.ValueOf(v)
+	if !rv.IsValid() {
+		return 0, false
+	}
+	switch rv.Kind() {
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return rv.Int(), true
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		u := rv.Uint()
+		if u > 1<<63-1 {
+			return 0, false
+		}
+		return int64(u), true
+	case reflect.Float32, reflect.Float64:
+		return int64(rv.Float()), true
+	default:
+		return 0, false
+	}
+}
+
+func formatDetailValue(v any) (string, bool) {
+	if v == nil {
+		return "", false
+	}
+	if d, ok := v.(time.Duration); ok {
+		return d.String(), true
+	}
+	rv := reflect.ValueOf(v)
+	if !rv.IsValid() {
+		return "", false
+	}
+	for rv.Kind() == reflect.Interface || rv.Kind() == reflect.Pointer {
+		if rv.IsNil() {
+			return "", false
+		}
+		rv = rv.Elem()
+	}
+	switch rv.Kind() {
+	case reflect.String:
+		s := rv.String()
+		if strings.TrimSpace(s) == "" {
+			return "", false
+		}
+		return s, true
+	case reflect.Bool,
+		reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
+		reflect.Float32, reflect.Float64:
+		return fmt.Sprint(rv.Interface()), true
+	case reflect.Slice, reflect.Array:
+		n := rv.Len()
+		if n == 0 {
+			return "", false
+		}
+		parts := make([]string, 0, n)
+		for i := range n {
+			s, ok := formatDetailScalar(rv.Index(i))
+			if !ok {
+				return "", false
+			}
+			if s != "" {
+				parts = append(parts, s)
+			}
+		}
+		if len(parts) == 0 {
+			return "", false
+		}
+		return strings.Join(parts, ", "), true
+	default:
+		// Omit maps, structs, and other deeply nested objects.
+		return "", false
+	}
+}
+
+func formatDetailScalar(rv reflect.Value) (string, bool) {
+	if !rv.IsValid() {
+		return "", false
+	}
+	for rv.Kind() == reflect.Interface || rv.Kind() == reflect.Pointer {
+		if rv.IsNil() {
+			return "", false
+		}
+		rv = rv.Elem()
+	}
+	switch rv.Kind() {
+	case reflect.String:
+		s := rv.String()
+		if strings.TrimSpace(s) == "" {
+			return "", true
+		}
+		return s, true
+	case reflect.Bool,
+		reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
+		reflect.Float32, reflect.Float64:
+		return fmt.Sprint(rv.Interface()), true
+	default:
+		return "", false
+	}
 }
 
 // Fail prints err as the invocation's failure.

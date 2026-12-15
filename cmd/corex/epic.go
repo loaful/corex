@@ -45,10 +45,23 @@ func epicOpen(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	case res.SessionID == "" && err != nil:
 		return cli.Result{}, err
 	case err != nil:
+		next := "corex epic list"
+		if res.SessionID != "" {
+			next = "corex epic show " + res.SessionID
+		}
 		return cli.Result{Data: res}, fault.New(fault.PartialStart, "the Epic's session %s started, then: %v", res.SessionID, app.Classify(err).Message).
-			With("cause", app.Classify(err).Code)
+			With("cause", app.Classify(err).Code).With("session_id", res.SessionID).
+			WithHint("inspect the partially started Epic's panes and status before retrying or closing it").
+			WithNext(next)
 	case !res.DryRun && !res.Ready():
-		return cli.Result{Data: res}, fault.New(fault.PartialStart, "the Epic's session %s started, but not every agent was adopted or linked; the user should look at its panes", res.SessionID)
+		next := "corex epic list"
+		if res.SessionID != "" {
+			next = "corex epic show " + res.SessionID
+		}
+		return cli.Result{Data: res}, fault.New(fault.PartialStart, "the Epic's session %s started, but not every agent was adopted or linked; the user should look at its panes", res.SessionID).
+			With("session_id", res.SessionID).
+			WithHint("inspect the Epic's panes for prompts or startup errors, then check its status").
+			WithNext(next)
 	}
 	return cli.Result{Data: res}, nil
 }
@@ -131,10 +144,23 @@ func epicRevive(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	case err != nil && !res.Touched():
 		return cli.Result{}, err
 	case err != nil:
+		next := "corex epic list"
+		if res.SessionID != "" {
+			next = "corex epic show " + res.SessionID
+		}
 		return cli.Result{Data: res}, fault.New(fault.PartialStart, "part of the Epic %s was revived, then: %v", res.SessionID, app.Classify(err).Message).
-			With("cause", app.Classify(err).Code)
+			With("cause", app.Classify(err).Code).With("session_id", res.SessionID).
+			WithHint("inspect the Epic's panes and status to see which agents resumed").
+			WithNext(next)
 	case !res.DryRun && !res.Ready():
-		return cli.Result{Data: res}, fault.New(fault.PartialStart, "the Epic %s was revived, but not every agent was adopted within %s; data says what each one's startup showed", res.SessionID, timeout)
+		next := "corex epic list"
+		if res.SessionID != "" {
+			next = "corex epic show " + res.SessionID
+		}
+		return cli.Result{Data: res}, fault.New(fault.PartialStart, "the Epic %s was revived, but not every agent was adopted within %s; data says what each one's startup showed", res.SessionID, timeout).
+			With("session_id", res.SessionID).
+			WithHint("inspect the Epic's panes for prompts or startup errors, then check its status").
+			WithNext(next)
 	}
 	return cli.Result{Data: res}, nil
 }

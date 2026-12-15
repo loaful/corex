@@ -60,7 +60,13 @@ func protect(c *cli.Ctx, f func() int) (code int) {
 				p.Verb = c.Cmd.Name()
 			}
 			path := writeCrash(p.Verb, p.TraceID, r, debug.Stack())
-			code = p.Fail(fault.New(fault.Internal, "corex crashed: %v", r).With("crash_dump", path))
+			f := fault.New(fault.Internal, "corex crashed: %s", out.Redact(fmt.Sprint(r))).With("crash_dump", path)
+			if path != "" {
+				f.WithHint("inspect the crash dump for the stack trace and report this bug")
+			} else {
+				f.WithHint("rerun with --json or report this bug with the command and arguments")
+			}
+			code = p.Fail(f)
 		}
 	}()
 	return f()

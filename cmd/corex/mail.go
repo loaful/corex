@@ -59,9 +59,13 @@ func (m mailbox) runIn(verb string, args []string, stdin string, v any) error {
 			msg = strings.TrimSpace(stdout.String())
 		}
 		if code == 3 {
-			return fault.New(fault.NotFound, "amq %s: %s", verb, msg).With("kind", "message")
+			return fault.New(fault.NotFound, "amq %s: %s", verb, msg).With("kind", "message").
+				WithHint("list messages in your mailbox to verify the message id").
+				WithNext("corex mail list")
 		}
-		return fault.New(fault.Internal, "amq %s exited %d: %s", verb, code, msg)
+		return fault.New(fault.Internal, "amq %s exited %d: %s", verb, code, msg).
+			WithHint("verify amq is installed and your mailbox is healthy, or reconcile agent state with `corex agent collect`").
+			WithNext("corex agent collect")
 	}
 	if v == nil {
 		return nil
@@ -71,7 +75,9 @@ func (m mailbox) runIn(verb string, args []string, stdin string, v any) error {
 		raw = []byte("null")
 	}
 	if err := json.Unmarshal(raw, v); err != nil {
-		return fault.New(fault.Internal, "decode amq %s: %v", verb, err)
+		return fault.New(fault.Internal, "decode amq %s: %v", verb, err).
+			WithHint("check that the amq binary emits valid JSON for `" + verb + "`, or inspect your installation with `corex install status`").
+			WithNext("corex install status")
 	}
 	return nil
 }
@@ -93,9 +99,13 @@ func (m mailbox) runPartial(verb string, args []string, v any) (bool, error) {
 			msg = strings.TrimSpace(stdout.String())
 		}
 		if code == 3 {
-			callErr = fault.New(fault.NotFound, "amq %s: %s", verb, msg).With("kind", "message")
+			callErr = fault.New(fault.NotFound, "amq %s: %s", verb, msg).With("kind", "message").
+				WithHint("list messages in your mailbox to verify the message id").
+				WithNext("corex mail list")
 		} else {
-			callErr = fault.New(fault.Internal, "amq %s exited %d: %s", verb, code, msg)
+			callErr = fault.New(fault.Internal, "amq %s exited %d: %s", verb, code, msg).
+				WithHint("verify amq is installed and your mailbox is healthy, or reconcile agent state with `corex agent collect`").
+				WithNext("corex agent collect")
 		}
 	}
 	if v == nil {
@@ -109,7 +119,9 @@ func (m mailbox) runPartial(verb string, args []string, v any) (bool, error) {
 		if callErr != nil {
 			return false, callErr
 		}
-		return false, fault.New(fault.Internal, "decode amq %s: %v", verb, err)
+		return false, fault.New(fault.Internal, "decode amq %s: %v", verb, err).
+			WithHint("check that the amq binary emits valid JSON for `" + verb + "`, or inspect your installation with `corex install status`").
+			WithNext("corex install status")
 	}
 	return true, callErr
 }

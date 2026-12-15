@@ -43,8 +43,14 @@ func consultOpen(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		return cli.Result{Data: res}, err
 	}
 	if res.Status != app.ConsultAdopted {
+		next := "corex consult list"
+		if res.Block != "" {
+			next = "corex agent await " + res.Block
+		}
 		return cli.Result{Data: res}, fault.New(fault.NotAdopted, "the consult was launched in %s but not adopted (%s); the user should look at its tab", res.Block, st.Status).
-			With("startup", st.Status).With("block", res.Block).With("window", res.Window).With("session_id", res.SessionID)
+			With("startup", st.Status).With("block", res.Block).With("window", res.Window).With("session_id", res.SessionID).
+			WithHint("inspect the consult tab for prompts or startup errors, then wait for adoption or close the tab").
+			WithNext(next)
 	}
 	return cli.Result{Data: res}, nil
 }

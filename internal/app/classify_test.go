@@ -11,6 +11,7 @@ import (
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/fault"
 	"github.com/loaful/corex/internal/rex"
+	"github.com/loaful/corex/internal/store"
 	"github.com/loaful/corex/internal/trust"
 )
 
@@ -64,5 +65,116 @@ func TestClassify(t *testing.T) {
 	}
 	if !strings.Contains(Classify(gateway).Message, "epic handback") {
 		t.Error("the wrapped hint was lost")
+	}
+}
+
+func TestClassifyOperationalHintsAndNextActions(t *testing.T) {
+	cases := []struct {
+		name     string
+		err      error
+		wantCode fault.Code
+		wantNext string
+	}{
+		{
+			name:     "ErrJobNotShown",
+			err:      fmt.Errorf("job: %w", ErrJobNotShown),
+			wantCode: fault.FailedPrecondition,
+		},
+		{
+			name:     "ErrNoView",
+			err:      fmt.Errorf("view: %w", ErrNoView),
+			wantCode: fault.FailedPrecondition,
+			wantNext: "corex epic list",
+		},
+		{
+			name:     "ErrCrewTaken",
+			err:      fmt.Errorf("%w (pair)", ErrCrewTaken),
+			wantCode: fault.Conflict,
+			wantNext: core.EpicOpenCommand,
+		},
+		{
+			name:     "store.ErrSessionTaken",
+			err:      fmt.Errorf("%w: claude-01", store.ErrSessionTaken),
+			wantCode: fault.Conflict,
+			wantNext: "corex agent list --all",
+		},
+		{
+			name:     "rex.ErrNoBinary",
+			err:      fmt.Errorf("%w: rex missing", rex.ErrNoBinary),
+			wantCode: fault.RexUnavailable,
+		},
+		{
+			name:     "rex.ErrUnreachable",
+			err:      fmt.Errorf("%w: socket refused", rex.ErrUnreachable),
+			wantCode: fault.RexUnavailable,
+		},
+		{
+			name:     "rex.ErrNotFound",
+			err:      fmt.Errorf("%w: block:gone", rex.ErrNotFound),
+			wantCode: fault.NotFound,
+			wantNext: "corex agent list --all",
+		},
+		{
+			name:     "amq.ErrNoBinary",
+			err:      fmt.Errorf("%w: amq missing", amq.ErrNoBinary),
+			wantCode: fault.AMQUnavailable,
+		},
+		{
+			name:     "NoIdentity",
+			err:      errors.New("no AMQ identity for this pane"),
+			wantCode: fault.NoIdentity,
+			wantNext: "corex agent list --all",
+		},
+		{
+			name:     "ErrRefused epic_not_linked",
+			err:      fmt.Errorf("%w: Epic session:e is not linked (%s)", ErrRefused, core.ReasonNotLinked),
+			wantCode: fault.PermissionDenied,
+			wantNext: "corex epic list",
+		},
+		{
+			name:     "ErrRefused cross_epic",
+			err:      refused("a to b", core.Decision{Reason: core.ReasonCrossEpic}),
+			wantCode: fault.PermissionDenied,
+		},
+		{
+			name:     "ErrRefused personal_only",
+			err:      refused("a to b", core.Decision{Reason: core.ReasonPersonalOnly}),
+			wantCode: fault.PermissionDenied,
+		},
+		{
+			name:     "ErrRefused consultant_isolated",
+			err:      refused("a to b", core.Decision{Reason: core.ReasonConsultIsolated}),
+			wantCode: fault.PermissionDenied,
+		},
+		{
+			name:     "ErrRefused generic",
+			err:      fmt.Errorf("%w: policy denied", ErrRefused),
+			wantCode: fault.PermissionDenied,
+		},
+		{
+			name:     "ResourceLocked",
+			err:      fmt.Errorf("lock epic.lock: %w", context.DeadlineExceeded),
+			wantCode: fault.ResourceLocked,
+		},
+		{
+			name:     "Timeout",
+			err:      fmt.Errorf("await startup: %w", context.DeadlineExceeded),
+			wantCode: fault.Timeout,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := Classify(tc.err)
+			if f.Code != tc.wantCode {
+				t.Fatalf("Code = %s, want %s", f.Code, tc.wantCode)
+			}
+			if strings.TrimSpace(f.Hint) == "" {
+				t.Fatalf("Hint is empty for %s", tc.name)
+			}
+			if tc.wantNext != "" && f.NextAction != tc.wantNext {
+				t.Fatalf("NextAction = %q, want %q", f.NextAction, tc.wantNext)
+			}
+		})
 	}
 }
