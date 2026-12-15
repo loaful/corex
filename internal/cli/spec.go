@@ -53,6 +53,10 @@ const (
 	// GuardApprover refuses (exit 6) every caller but an attended personal
 	// agent and one past the human gate (app.Env.ResolveApprover).
 	GuardApprover Guard = "approver"
+	// GuardProducer refuses (exit 6) any caller an agent runs, as
+	// GuardHuman does, but admits an outside producer's unattended job
+	// (ME_UNATTENDED=1 with no agent above it: me's timer LaunchAgent).
+	GuardProducer Guard = "outside_producer"
 )
 
 // Value is the declared kind of an argument or flag value.
@@ -194,6 +198,16 @@ func (in Input) Duration(name string, def time.Duration) time.Duration {
 
 // DryRun reports whether --dry-run was given.
 func (in Input) DryRun() bool { return in.Bool("dry-run") }
+
+// Preview reports whether the command invocation asks for a dry-run preview,
+// either via --dry-run or via an inline JSON --input object setting dry_run or
+// dry-run to true. It never reads files (@FILE) or stdin (-).
+func (in Input) Preview() bool {
+	if in.DryRun() {
+		return true
+	}
+	return inlineInputDryRun(in.Str("input"))
+}
 
 // Result is what a command returns. Data is its envelope data; a partial
 // failure (exit 7) returns Data with a *fault.Error.

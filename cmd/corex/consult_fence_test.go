@@ -46,7 +46,10 @@ func TestConsultBootstrapFence(t *testing.T) {
 		"run inherited '" + bin + "'\n" +
 		"run env-i env -i '" + bin + "'\n" +
 		"run other-state env COREX_HOME='" + filepath.Join(home, "other") + "' HOME='" + filepath.Join(home, "other") + "' '" + bin + "'\n" +
-		"( sh -c 'sleep 0' ; run grandchild '" + bin + "' )\n"
+		"( sh -c 'sleep 0' ; run grandchild '" + bin + "' )\n" +
+		"notify() { label=$1; shift; out=$(\"$@\" hub notify --ref inbox:1 --event-id e-1 --json 2>&1); echo \"$label exit=$? $out\" >>'" + results + "'; }\n" +
+		"notify notify-inherited '" + bin + "'\n" +
+		"notify notify-env-i env -i '" + bin + "'\n"
 	if err := os.WriteFile(probe, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -67,12 +70,17 @@ func TestConsultBootstrapFence(t *testing.T) {
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
-	if len(lines) != 4 {
+	if len(lines) != 6 {
 		t.Fatalf("results:\n%s", b)
 	}
 	for _, l := range lines {
 		if !strings.Contains(l, "exit=6") || !strings.Contains(l, `"reason":"consult_process"`) {
 			t.Errorf("not fenced: %s", l)
+		}
+		// hub notify's refusal points at an outside producer, not at a
+		// personal agent, which its guard refuses too.
+		if strings.HasPrefix(l, "notify-") && (!strings.Contains(l, "an outside producer runs this command") || strings.Contains(l, "personal agent runs")) {
+			t.Errorf("hub notify's fence hint: %s", l)
 		}
 	}
 	r, ok, err := s.Consult("rcpt")

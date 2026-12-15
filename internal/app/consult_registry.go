@@ -51,6 +51,10 @@ func (e Env) registryDir() string {
 // and private; an error when it is anything else (another user's, open to
 // others, a symlink), since then it proves nothing.
 func checkedRegistry(dir string) (string, bool, error) {
+	return checkedRegistryFor(dir, "consult fence")
+}
+
+func checkedRegistryFor(dir, label string) (string, bool, error) {
 	st, err := os.Lstat(dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return dir, false, nil
@@ -60,7 +64,7 @@ func checkedRegistry(dir string) (string, bool, error) {
 	}
 	sys, ok := st.Sys().(*syscall.Stat_t)
 	if !st.IsDir() || !ok || int(sys.Uid) != os.Getuid() || st.Mode().Perm()&0o077 != 0 {
-		return dir, false, fmt.Errorf("the consult fence registry %s is not a private directory of this user", dir)
+		return dir, false, fmt.Errorf("the %s registry %s is not a private directory of this user", label, dir)
 	}
 	return dir, true, nil
 }

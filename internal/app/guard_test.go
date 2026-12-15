@@ -63,6 +63,12 @@ func TestGuardEnvMissingStateRefusals(t *testing.T) {
 			wantHint:   humanGuardHint,
 		},
 		{
+			name:       "ProducerGate",
+			run:        func() error { return ProducerGate(noEnv) },
+			wantReason: GuardHumanOnly,
+			wantHint:   producerOwner.hint,
+		},
+		{
 			name:       "OperatorGate",
 			run:        func() error { return OperatorGate(noEnv, false) },
 			wantReason: GuardOperatorOnly,
@@ -126,13 +132,15 @@ func TestGuardEnvConsultFencePrecedence(t *testing.T) {
 
 	noEnv := func(string) string { return "" }
 	cases := []struct {
-		name string
-		run  func() error
+		name     string
+		run      func() error
+		wantHint string
 	}{
-		{"guardEnv", func() error { _, err := guardEnv(GuardHumanOnly, humanGuardHint); return err }},
-		{"HumanGate", func() error { return HumanGate(noEnv) }},
-		{"OperatorGate", func() error { return OperatorGate(noEnv, false) }},
-		{"ApproverGate", func() error { return ApproverGate(noEnv) }},
+		{"guardEnv", func() error { _, err := guardEnv(GuardHumanOnly, humanGuardHint); return err }, ""},
+		{"HumanGate", func() error { return HumanGate(noEnv) }, ""},
+		{"ProducerGate", func() error { return ProducerGate(noEnv) }, producerOwner.hint},
+		{"OperatorGate", func() error { return OperatorGate(noEnv, false) }, ""},
+		{"ApproverGate", func() error { return ApproverGate(noEnv) }, ""},
 	}
 
 	for _, tc := range cases {
@@ -153,6 +161,9 @@ func TestGuardEnvConsultFencePrecedence(t *testing.T) {
 			}
 			if f.Details["reason"] != GuardConsult {
 				t.Fatalf("Details[reason] = %v, want %q", f.Details["reason"], GuardConsult)
+			}
+			if tc.wantHint != "" && f.Hint != tc.wantHint {
+				t.Fatalf("Hint = %q, want %q", f.Hint, tc.wantHint)
 			}
 		})
 	}

@@ -101,7 +101,7 @@ func f14World(t *testing.T, o f14Owner, pid int) (Env, *fakeTerm, agent) {
 // the owner's tool shell ← the owner.
 func nestedAncestry(n f14CLI, o f14Owner, owner int) func() ([]proc, error) {
 	return func() ([]proc, error) {
-		return []proc{{f14Hook, "corex"}, {f14HookShell, "sh"}, {f14Nested, n.proc}, {f14ToolShell, "bash"}, {owner, o.name}, {1, "launchd"}}, nil
+		return []proc{{PID: f14Hook, Name: "corex"}, {PID: f14HookShell, Name: "sh"}, {PID: f14Nested, Name: n.proc}, {PID: f14ToolShell, Name: "bash"}, {PID: owner, Name: o.name}, {PID: 1, Name: "launchd"}}, nil
 	}
 }
 
@@ -158,7 +158,7 @@ func TestF14OwnersOwnHooksStillAnnounce(t *testing.T) {
 		t.Run(string(o.kind), func(t *testing.T) {
 			e, _, _ := f14World(t, o, pid)
 			e.Ancestors = func() ([]proc, error) {
-				return []proc{{f14Hook, "corex"}, {f14HookShell, "sh"}, {pid, o.name}, {1, "launchd"}}, nil
+				return []proc{{PID: f14Hook, Name: "corex"}, {PID: f14HookShell, Name: "sh"}, {PID: pid, Name: o.name}, {PID: 1, Name: "launchd"}}, nil
 			}
 			r, err := e.Hook(context.Background(), EventPostTool, o.kind, Location{Block: block}, o.ownInput(pid))
 			if err != nil || !strings.Contains(r.Notice, "1 unread") {
@@ -188,7 +188,7 @@ func TestF14AHarnessNotUnderTheOwnerStillReplacesIt(t *testing.T) {
 	e, term, owner := f14World(t, f14Owner{core.Claude, "claude"}, pid)
 	term.fgs[block] = rex.Process{PID: f14Nested, Name: "codex"}
 	e.Ancestors = func() ([]proc, error) {
-		return []proc{{f14Hook, "corex"}, {f14HookShell, "zsh"}, {f14Nested, "codex"}, {1, "launchd"}}, nil
+		return []proc{{PID: f14Hook, Name: "corex"}, {PID: f14HookShell, Name: "zsh"}, {PID: f14Nested, Name: "codex"}, {PID: 1, Name: "launchd"}}, nil
 	}
 	ctx := context.Background()
 	if _, err := e.Hook(ctx, EventSessionStart, core.Codex, Location{Block: block}, HookInput{SessionID: "next", TranscriptPath: []byte(`"/tmp/next.jsonl"`)}); err != nil {
@@ -211,22 +211,22 @@ func TestRunsUnderSeesHarnessesStartedInThePane(t *testing.T) {
 		ancestors []proc
 		want      error
 	}{
-		{"claude's own hook", core.Claude, []proc{{self, "corex"}, {sh, "sh"}, {agent, "claude"}}, nil},
-		{"claude under a node launcher", core.Claude, []proc{{self, "corex"}, {sh, "sh"}, {agent, "node"}}, nil},
-		{"claude -p in a claude pane", core.Claude, []proc{{self, "corex"}, {sh, "sh"}, {nested, "claude"}, {tool, "bash"}, {agent, "claude"}}, ErrStartedInPane},
-		{"claude -p started without a shell", core.Claude, []proc{{self, "corex"}, {sh, "sh"}, {nested, "claude"}, {agent, "claude"}}, ErrStartedInPane},
-		{"pi's own hook", core.Pi, []proc{{self, "corex"}, {agent, "pi"}}, nil},
-		{"pi -p in a pi pane", core.Pi, []proc{{self, "corex"}, {nested, "pi"}, {tool, "zsh"}, {agent, "pi"}}, ErrStartedInPane},
-		{"codex exec in a codex pane", core.Codex, []proc{{self, "corex"}, {sh, "zsh"}, {nested, "codex"}, {tool, "zsh"}, {agent, "codex"}}, ErrStartedInPane},
-		{"codex exec in a codex pane under a launcher", core.Codex, []proc{{self, "corex"}, {sh, "sh"}, {nested, "codex"}, {tool, "bash"}, {15, "codex"}, {agent, "node"}}, ErrStartedInPane},
+		{"claude's own hook", core.Claude, []proc{{PID: self, Name: "corex"}, {PID: sh, Name: "sh"}, {PID: agent, Name: "claude"}}, nil},
+		{"claude under a node launcher", core.Claude, []proc{{PID: self, Name: "corex"}, {PID: sh, Name: "sh"}, {PID: agent, Name: "node"}}, nil},
+		{"claude -p in a claude pane", core.Claude, []proc{{PID: self, Name: "corex"}, {PID: sh, Name: "sh"}, {PID: nested, Name: "claude"}, {PID: tool, Name: "bash"}, {PID: agent, Name: "claude"}}, ErrStartedInPane},
+		{"claude -p started without a shell", core.Claude, []proc{{PID: self, Name: "corex"}, {PID: sh, Name: "sh"}, {PID: nested, Name: "claude"}, {PID: agent, Name: "claude"}}, ErrStartedInPane},
+		{"pi's own hook", core.Pi, []proc{{PID: self, Name: "corex"}, {PID: agent, Name: "pi"}}, nil},
+		{"pi -p in a pi pane", core.Pi, []proc{{PID: self, Name: "corex"}, {PID: nested, Name: "pi"}, {PID: tool, Name: "zsh"}, {PID: agent, Name: "pi"}}, ErrStartedInPane},
+		{"codex exec in a codex pane", core.Codex, []proc{{PID: self, Name: "corex"}, {PID: sh, Name: "zsh"}, {PID: nested, Name: "codex"}, {PID: tool, Name: "zsh"}, {PID: agent, Name: "codex"}}, ErrStartedInPane},
+		{"codex exec in a codex pane under a launcher", core.Codex, []proc{{PID: self, Name: "corex"}, {PID: sh, Name: "sh"}, {PID: nested, Name: "codex"}, {PID: tool, Name: "bash"}, {PID: 15, Name: "codex"}, {PID: agent, Name: "node"}}, ErrStartedInPane},
 		// A tool shell that execs its only command leaves no shell between
 		// the two: indistinguishable from Codex's shared daemon, and refused
 		// as one.
 		// A launcher chain that runs Codex through a shell (npx: npm ← sh ←
 		// node ← codex) reads as a command in the pane, and is refused: the
 		// brief's rule that a shell above the harness marks a tool shell.
-		{"codex under npx's shell", core.Codex, []proc{{self, "corex"}, {sh, "sh"}, {nested, "codex"}, {15, "node"}, {tool, "sh"}, {agent, "node"}}, ErrStartedInPane},
-		{"codex exec exec'd by the tool shell", core.Codex, []proc{{self, "corex"}, {sh, "zsh"}, {nested, "codex"}, {agent, "codex"}}, ErrSharedHarness},
+		{"codex under npx's shell", core.Codex, []proc{{PID: self, Name: "corex"}, {PID: sh, Name: "sh"}, {PID: nested, Name: "codex"}, {PID: 15, Name: "node"}, {PID: tool, Name: "sh"}, {PID: agent, Name: "node"}}, ErrStartedInPane},
+		{"codex exec exec'd by the tool shell", core.Codex, []proc{{PID: self, Name: "corex"}, {PID: sh, Name: "zsh"}, {PID: nested, Name: "codex"}, {PID: agent, Name: "codex"}}, ErrSharedHarness},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if err := runsUnder(c.kind, c.ancestors, agent); !errors.Is(err, c.want) || (c.want == nil) != (err == nil) {

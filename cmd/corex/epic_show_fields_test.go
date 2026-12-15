@@ -199,18 +199,6 @@ func TestEpicShowFieldsOmittedAndPopulated(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Register live agents for the in-pane ReadSessionView paths.
-	for _, a := range []testAgent{
-		{Handle: "agy-11", Kind: core.Agy, Role: "implementer", Server: srv, BlockID: "block:narr-sparse", SessionID: sViewSparse, WindowID: "window:1", AgentPID: 999991},
-		{Handle: "agy-15", Kind: core.Agy, Role: "implementer", Server: srv, BlockID: "block:narr-nolc", SessionID: sNoLifecycle, WindowID: "window:2", AgentPID: 999992},
-	} {
-		if err := putAgent(s, a); err != nil {
-			t.Fatal(err)
-		}
-		if err := s.PutSessionPolicy(store.SessionPolicy{Kind: store.PolicyEpic, SessionID: a.SessionID, Server: srv, LeadRole: "implementer", LeadHandle: a.Handle}); err != nil {
-			t.Fatal(err)
-		}
-	}
 	if err := s.PutSessionPolicy(store.SessionPolicy{Kind: store.PolicyHub, SessionID: "session:hub-1", Server: srv, HubKey: hubKey}); err != nil {
 		t.Fatal(err)
 	}
@@ -337,6 +325,19 @@ func TestEpicShowFieldsOmittedAndPopulated(t *testing.T) {
 	}
 
 	// 5. In-pane ReadSessionView path: narrator reading own sparse view.
+	// Register live narrator agents with this process's PID so REX_BLOCK
+	// ancestry verification recognizes the in-pane subprocesses.
+	for _, a := range []testAgent{
+		{Handle: "agy-11", Kind: core.Agy, Role: "implementer", Server: srv, BlockID: "block:narr-sparse", SessionID: sViewSparse, WindowID: "window:1", AgentPID: os.Getpid()},
+		{Handle: "agy-15", Kind: core.Agy, Role: "implementer", Server: srv, BlockID: "block:narr-nolc", SessionID: sNoLifecycle, WindowID: "window:2", AgentPID: os.Getpid()},
+	} {
+		if err := putAgent(s, a); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.PutSessionPolicy(store.SessionPolicy{Kind: store.PolicyEpic, SessionID: a.SessionID, Server: srv, LeadRole: "implementer", LeadHandle: a.Handle}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	t.Setenv("REX_SERVER", srv)
 	t.Setenv("REX_BLOCK", "block:narr-sparse")
 	code, env = machine(t, "epic", "show", "--fields", allOptional)
@@ -376,6 +377,32 @@ func TestEpicShowFieldsOmittedAndPopulated(t *testing.T) {
 	}
 
 	// 7. In-pane ReadSessionView path: personal agent reading linked Epic sparse view.
+	// Release the narrator leases and bind pi-05 to this process so the subprocess
+	// genuinely runs as the personal agent rather than an implementer spoofing REX_BLOCK.
+	for _, h := range []core.Handle{"agy-11", "agy-15"} {
+		if l, ok, err := s.LeaseOf(h); err != nil {
+			t.Fatal(err)
+		} else if ok {
+			if _, err := s.ReleaseLease(h, l.Epoch, store.Departure{Reason: store.DepartSessionEnd, At: now}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if l, ok, err := s.LeaseOf("pi-05"); err != nil {
+		t.Fatal(err)
+	} else if ok {
+		if _, err := s.ReleaseLease("pi-05", l.Epoch, store.Departure{Reason: store.DepartSessionEnd, At: now}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.AcquireLease(store.Lease{
+		Handle:      "pi-05",
+		Place:       store.Place{Server: srv, SessionID: "session:hub-1", WindowID: "window:3", BlockID: "block:personal"},
+		Incarnation: store.Incarnation{PID: os.Getpid()},
+		AcquiredAt:  now,
+	}, now); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("REX_BLOCK", "block:personal")
 	code, env = machine(t, "epic", "show", sViewSparse, "--fields", allOptional)
 	if code != 0 {

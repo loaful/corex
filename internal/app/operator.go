@@ -194,6 +194,17 @@ func (e Env) whoRuns(getenv func(string) string) (runner, error) {
 			}
 		}
 	}
+	fenced, err := e.fencedAgents(ancestors)
+	if err != nil {
+		return runner{}, operatorRefused(GuardOperatorOnly, "%v", err)
+	}
+	for _, f := range fenced {
+		a := f.asAgent()
+		sameSelf := r.rec != nil && f.Handle == r.rec.Handle && f.Role == r.rec.Role && (!f.Unattended || r.rec.Unattended)
+		if !sameSelf && !slices.ContainsFunc(r.others, func(o agent) bool { return o.Handle == a.Handle }) {
+			r.others = append(r.others, a)
+		}
+	}
 	return r, nil
 }
 

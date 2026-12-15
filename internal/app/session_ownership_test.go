@@ -215,7 +215,7 @@ func TestTurnEndRetriesAFailedAdoption(t *testing.T) {
 // from there, so they name the first pane's block and descend from its agent.
 func sharedDaemon(agent int) func() ([]proc, error) {
 	return func() ([]proc, error) {
-		return []proc{{0x3ffffff1, "corex"}, {0x3ffffff2, "zsh"}, {0x3ffffff3, "codex"}, {agent, "codex"}}, nil
+		return []proc{{PID: 0x3ffffff1, Name: "corex"}, {PID: 0x3ffffff2, Name: "zsh"}, {PID: 0x3ffffff3, Name: "codex"}, {PID: agent, Name: "codex"}}, nil
 	}
 }
 
@@ -264,7 +264,7 @@ func TestSharedCodexDaemonThreadIsNotAdopted(t *testing.T) {
 func TestCodexHookUnderItsShellIsAdopted(t *testing.T) {
 	e := realAmqEnv(t, &fakeTerm{state: "working"})
 	e.Ancestors = func() ([]proc, error) {
-		return []proc{{0x3ffffff1, "corex"}, {0x3ffffff2, "zsh"}, {os.Getpid(), "codex"}}, nil
+		return []proc{{PID: 0x3ffffff1, Name: "corex"}, {PID: 0x3ffffff2, Name: "zsh"}, {PID: os.Getpid(), Name: "codex"}}, nil
 	}
 	ctx := context.Background()
 	loc := Location{Block: block}
@@ -293,20 +293,20 @@ func TestRunsUnder(t *testing.T) {
 		ancestors []proc
 		want      error
 	}{
-		{"codex under its shell", core.Codex, []proc{{self, "corex"}, {sh, "zsh"}, {agent, "codex"}, {1, "launchd"}}, nil},
-		{"codex under a login shell", core.Codex, []proc{{self, "corex"}, {sh, "-zsh"}, {agent, "codex"}}, nil},
-		{"codex directly", core.Codex, []proc{{self, "corex"}, {agent, "codex"}}, nil},
-		{"codex shared daemon", core.Codex, []proc{{self, "corex"}, {sh, "zsh"}, {mid, "codex"}, {agent, "codex"}}, ErrSharedHarness},
-		{"codex shared daemon under a launcher", core.Codex, []proc{{self, "corex"}, {sh, "sh"}, {mid, "codex"}, {14, "codex"}, {agent, "node"}}, ErrSharedHarness},
-		{"codex native under its launcher", core.Codex, []proc{{self, "corex"}, {sh, "sh"}, {mid, "codex"}, {agent, "node"}}, nil},
-		{"codex daemon reparented", core.Codex, []proc{{self, "corex"}, {sh, "zsh"}, {mid, "codex"}, {1, "launchd"}}, errNotUnder},
-		{"agy under its shell", core.Agy, []proc{{self, "corex"}, {sh, "sh"}, {agent, "agy"}}, nil},
-		{"agy -p started directly by the pane's program", core.Agy, []proc{{self, "corex"}, {sh, "sh"}, {mid, "agy"}, {agent, "python3"}}, ErrStartedInPane},
-		{"agy -p exec'd by sh -c under the pane's claude", core.Agy, []proc{{self, "corex"}, {sh, "sh"}, {mid, "agy"}, {14, "timeout"}, {agent, "claude"}}, ErrStartedInPane},
-		{"agy -p run by the pane's agy", core.Agy, []proc{{self, "corex"}, {sh, "sh"}, {mid, "agy"}, {14, "bash"}, {agent, "agy"}}, ErrStartedInPane},
-		{"agy -p run by the pane's agy without a shell", core.Agy, []proc{{self, "corex"}, {mid, "agy"}, {agent, "agy"}}, ErrStartedInPane},
-		{"agy -p run by the pane's claude", core.Agy, []proc{{self, "corex"}, {sh, "sh"}, {mid, "agy"}, {14, "timeout"}, {15, "bash"}, {agent, "claude"}}, ErrStartedInPane},
-		{"agy elsewhere", core.Agy, []proc{{self, "corex"}, {mid, "agy"}}, errNotUnder},
+		{"codex under its shell", core.Codex, []proc{{PID: self, Name: "corex"}, {PID: sh, Name: "zsh"}, {PID: agent, Name: "codex"}, {PID: 1, Name: "launchd"}}, nil},
+		{"codex under a login shell", core.Codex, []proc{{PID: self, Name: "corex"}, {PID: sh, Name: "-zsh"}, {PID: agent, Name: "codex"}}, nil},
+		{"codex directly", core.Codex, []proc{{PID: self, Name: "corex"}, {PID: agent, Name: "codex"}}, nil},
+		{"codex shared daemon", core.Codex, []proc{{PID: self, Name: "corex"}, {PID: sh, Name: "zsh"}, {PID: mid, Name: "codex"}, {PID: agent, Name: "codex"}}, ErrSharedHarness},
+		{"codex shared daemon under a launcher", core.Codex, []proc{{PID: self, Name: "corex"}, {PID: sh, Name: "sh"}, {PID: mid, Name: "codex"}, {PID: 14, Name: "codex"}, {PID: agent, Name: "node"}}, ErrSharedHarness},
+		{"codex native under its launcher", core.Codex, []proc{{PID: self, Name: "corex"}, {PID: sh, Name: "sh"}, {PID: mid, Name: "codex"}, {PID: agent, Name: "node"}}, nil},
+		{"codex daemon reparented", core.Codex, []proc{{PID: self, Name: "corex"}, {PID: sh, Name: "zsh"}, {PID: mid, Name: "codex"}, {PID: 1, Name: "launchd"}}, errNotUnder},
+		{"agy under its shell", core.Agy, []proc{{PID: self, Name: "corex"}, {PID: sh, Name: "sh"}, {PID: agent, Name: "agy"}}, nil},
+		{"agy -p started directly by the pane's program", core.Agy, []proc{{PID: self, Name: "corex"}, {PID: sh, Name: "sh"}, {PID: mid, Name: "agy"}, {PID: agent, Name: "python3"}}, ErrStartedInPane},
+		{"agy -p exec'd by sh -c under the pane's claude", core.Agy, []proc{{PID: self, Name: "corex"}, {PID: sh, Name: "sh"}, {PID: mid, Name: "agy"}, {PID: 14, Name: "timeout"}, {PID: agent, Name: "claude"}}, ErrStartedInPane},
+		{"agy -p run by the pane's agy", core.Agy, []proc{{PID: self, Name: "corex"}, {PID: sh, Name: "sh"}, {PID: mid, Name: "agy"}, {PID: 14, Name: "bash"}, {PID: agent, Name: "agy"}}, ErrStartedInPane},
+		{"agy -p run by the pane's agy without a shell", core.Agy, []proc{{PID: self, Name: "corex"}, {PID: mid, Name: "agy"}, {PID: agent, Name: "agy"}}, ErrStartedInPane},
+		{"agy -p run by the pane's claude", core.Agy, []proc{{PID: self, Name: "corex"}, {PID: sh, Name: "sh"}, {PID: mid, Name: "agy"}, {PID: 14, Name: "timeout"}, {PID: 15, Name: "bash"}, {PID: agent, Name: "claude"}}, ErrStartedInPane},
+		{"agy elsewhere", core.Agy, []proc{{PID: self, Name: "corex"}, {PID: mid, Name: "agy"}}, errNotUnder},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if err := runsUnder(c.kind, c.ancestors, agent); !errors.Is(err, c.want) || (c.want == nil) != (err == nil) {

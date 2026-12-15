@@ -345,6 +345,31 @@ func epicGrant(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	return cli.Result{Data: g, Markdown: g.Markdown}, nil
 }
 
+// epicAttention records a manual non-escalating lead flare in the Epic's Hub
+// inbox and rings the Hub's personal agent (app.RecordAttention). Input
+// validation runs strictly before caller resolution or any disk I/O.
+func epicAttention(c *cli.Ctx, in cli.Input) (cli.Result, error) {
+	req, err := app.ParseAttention(app.AttentionRequest{
+		Reason:  in.Str("reason"),
+		Summary: in.Str("summary"),
+		DryRun:  in.DryRun(),
+	})
+	if err != nil {
+		return cli.Result{}, err
+	}
+	env, err := app.NewEnv(c.Getenv("REX_SERVER"))
+	if err != nil {
+		return cli.Result{}, err
+	}
+	ctx, cancel := within(c, 15*time.Second)
+	defer cancel()
+	res, err := env.RecordAttention(ctx, c.Getenv, req)
+	if err != nil {
+		return cli.Result{}, err
+	}
+	return cli.Result{Data: res}, nil
+}
+
 // epicHandback records the lead's whole final report as its session's
 // hand-back, with the artifacts --artifact names snapshot byte for byte
 // before anything is recorded (app.SnapshotArtifacts). The caller is looked

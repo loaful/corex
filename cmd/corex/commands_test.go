@@ -111,6 +111,7 @@ func TestEpicHandbackArgs(t *testing.T) {
 // nothing is started or recorded.
 func TestHubNotifyWithNoLivePersonalExitsZero(t *testing.T) {
 	isolate(t)
+	asAProducer(t)
 	stubTools(t)
 	for _, dry := range []bool{true, false} {
 		args := []string{"hub", "notify", "--ref", "timer:7", "--event-id", "tick-7", "--summary", "stand-up"}
@@ -152,6 +153,88 @@ func TestHubNotifyUsage(t *testing.T) {
 		cases = append(cases, want{append([]string{"hub", "notify"}, args...), 2, "invalid_input"})
 	}
 	check(t, cases)
+}
+
+// hub notify is an outside producer's (GuardProducer): a caller an agent
+// runs is refused (exit 6, guard_denied) with and without --dry-run before
+// Rex or amq is asked anything, ME_UNATTENDED=1 notwithstanding, while me's
+// timer job (ME_UNATTENDED=1, no agent above it) still rings.
+func TestHubNotifyGuard(t *testing.T) {
+	isolate(t)
+	marker := filepath.Join(t.TempDir(), "touched")
+	stub := filepath.Join(t.TempDir(), "stub")
+	if err := os.WriteFile(stub, []byte("#!/bin/sh\ntouch "+marker+"\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("COREX_REX", stub)
+	t.Setenv("COREX_AMQ", stub)
+	var guarded []string
+	for _, cmd := range registry().Commands {
+		if cmd.Guard == cli.GuardProducer {
+			guarded = append(guarded, cmd.Name())
+		}
+	}
+	if !slices.Equal(guarded, []string{"hub notify"}) {
+		t.Fatalf("producer-guarded commands %v, want [hub notify]", guarded)
+	}
+	notify := func(dry bool) (int, envelope) {
+		t.Helper()
+		args := []string{"hub", "notify", "--ref", "inbox:1", "--event-id", "e-guard", "--summary", "hint"}
+		if dry {
+			args = append(args, "--dry-run")
+		}
+		return machine(t, args...)
+	}
+	denied := func(label, want string) {
+		t.Helper()
+		for _, dry := range []bool{false, true} {
+			code, env := notify(dry)
+			var reason any
+			if env.Error != nil {
+				reason = env.Error.Details["reason"]
+			}
+			if code != 6 || env.code() != "guard_denied" || reason != want {
+				t.Errorf("%s (dry=%v): exit %d %q reason=%v, want 6 guard_denied %s", label, dry, code, env.code(), reason, want)
+			}
+		}
+		if _, err := os.Stat(marker); err == nil {
+			t.Fatalf("%s: a refused hub notify asked Rex or amq", label)
+		}
+	}
+
+	// me's timer job: ME_UNATTENDED=1 with no agent above it. Under an agent
+	// harness (a test an agent runs) the gate refuses it for that harness,
+	// which TestProducerGateAdmitsTheTimerAndRefusesAgents covers.
+	t.Setenv("ME_UNATTENDED", "1")
+	if app.ProducerGate(os.Getenv) == nil {
+		for _, dry := range []bool{false, true} {
+			code, env := notify(dry)
+			var res map[string]any
+			if code != 0 || json.Unmarshal(env.Data, &res) != nil || res["status"] != "no_live_personal" {
+				t.Fatalf("the timer job (dry=%v): exit %d %s %+v", dry, code, env.Data, env.Error)
+			}
+		}
+	}
+
+	t.Setenv("CODEX_THREAD_ID", "thread-1")
+	denied("a Codex session with ME_UNATTENDED=1", app.GuardHumanOnly)
+	t.Setenv("CODEX_THREAD_ID", "")
+	t.Setenv("OWL_DISPATCH_RUN", "run-1")
+	denied("an Owl dispatch", app.GuardUnattended)
+	t.Setenv("OWL_DISPATCH_RUN", "")
+
+	// An Epic's worker below its harness, its session variable unset.
+	s := store.Store{P: store.Paths{Home: os.Getenv("COREX_HOME")}}
+	if err := putAgent(s, testAgent{
+		Handle: "codex-02", Kind: core.Codex, Role: "implementer",
+		Server: "unix:///t.sock", BlockID: "block:epic-worker",
+		SessionID: "session:epic", WindowID: "window:1", AgentPID: os.Getppid(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	denied("under a live Epic worker, ME_UNATTENDED=1", app.GuardHumanOnly)
+	t.Setenv("REX_BLOCK", "block:epic-worker")
+	denied("in the worker's pane", app.GuardHumanOnly)
 }
 
 // agent title takes its task as words: a flag-shaped first word is help or

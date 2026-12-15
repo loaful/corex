@@ -1,4 +1,4 @@
-export const title = "Read-Only Lead Single-Seat Summon Fencing";
+export const title = "Read-Only Lead Single-Seat Summon Fencing & Resume Retry Cleanup";
 
 export const state = (v) => {
   const s1 = v.sState.s1.pc;
@@ -10,7 +10,8 @@ export const state = (v) => {
     v.roleBeatByHandle ||
     v.refusedMailed ||
     v.ownHarnessLaunched ||
-    v.adoptedBeforeLaunch
+    v.adoptedBeforeLaunch ||
+    v.killedLivePane
   ) {
     return "Invariant violated";
   }
@@ -18,7 +19,8 @@ export const state = (v) => {
     const hasHandle = v.pendingTokens.some((t) => t.forTarget === "hDep");
     return hasHandle ? "Handle resume pending" : "Lead role seat pending";
   }
-  if ((s1 === "launched" || s1 === "refused") && (s2 === "launched" || s2 === "refused")) {
+  const doneLead = (pc) => pc === "launched" || pc === "reaped" || pc === "refused";
+  if (doneLead(s1) && doneLead(s2)) {
     return "Settled";
   }
   if (s1 === "planned" && s2 === "planned") return "Two lead summons racing";
@@ -30,8 +32,9 @@ export const group = (v) => {
   const pending = v.pendingTokens.length;
   const s1 = v.sState.s1.pc;
   const s2 = v.sState.s2.pc;
+  const doneLead = (pc) => pc === "launched" || pc === "reaped" || pc === "refused";
   if (pending > 0) return "reserved";
-  if ((s1 === "launched" || s1 === "refused") && (s2 === "launched" || s2 === "refused")) return "settled";
+  if (doneLead(s1) && doneLead(s2)) return "settled";
   if (s1 === "planned" || s2 === "planned") return "planning";
   return "idle";
 };
@@ -55,12 +58,18 @@ export const step = (action, from, to) => {
       return "lead mails and starts pane launch";
     case "LeadDropTokenOnError":
       return "pre-launch fails and drops token";
-    case "HandleResumeReserve":
-      return to.shPC === "reserved" ? "handle resume reserves seat" : "handle resume over cap";
+    case "HandleResumeReserve": {
+      const reaped = from.unadoptedPanes.length > to.unadoptedPanes.length;
+      if (reaped) return "handle retry reaps unadopted pane and reserves";
+      if (to.pendingTokens.length > from.pendingTokens.length) return "handle resume reserves seat";
+      return "handle resume delivered or refused";
+    }
     case "HandleResumeLaunch":
       return "handle resume starts pane launch";
     case "AdoptSeat":
       return "launched seat commits adoption";
+    case "OtherAgentAdoptsPane":
+      return "another live agent adopts launch pane";
     case "Depth1SeatAttemptsSummon":
       return "depth-1 seat summon refused";
     case "Done":

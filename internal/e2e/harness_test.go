@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -60,6 +61,7 @@ while read -r line; do
 	status working
 	printf '%s\n' "$line" >>"$DIR/$name.got"
 	case "$line" in
+	"run "*) set -- ${line#run }; /bin/sh "$1" >"$2" 2>&1; echo $? >"$2.tmp"; mv "$2.tmp" "$2.exit" ;;
 	*quit*) hook session-end; exit 0 ;;
 	*crash*) exit 1 ;;
 	"agent "*|"epic "*|"mail "*) "$ADAPTER" $line >>"$DIR/$name.join" 2>&1; echo "exit=$?" >>"$DIR/$name.join" ;;
@@ -90,6 +92,8 @@ type world struct {
 	env     []string
 	// lastBlock is shown when a test fails.
 	lastBlock string
+	// runs numbers the commands adapterIn has a scripted agent run.
+	runs int
 	// restore: the server saves its sessions and restores them when it starts
 	// again (restartServer); otherwise it starts empty and saves nothing.
 	restore bool
@@ -101,6 +105,9 @@ var (
 	adapterBin string
 	adapterErr error
 	buildOnce  sync.Once
+	// fenceRoot is the adapter's build-time FenceRoot: its consult and agent
+	// registries, removed when the tests end.
+	fenceRoot string
 )
 
 func TestMain(m *testing.M) {
@@ -108,6 +115,7 @@ func TestMain(m *testing.M) {
 	if adapterBin != "" {
 		_ = os.Remove(adapterBin)
 	}
+	_ = os.RemoveAll(fenceRoot)
 	os.Exit(code)
 }
 
@@ -148,7 +156,10 @@ func newWorldWith(t *testing.T, restore bool) *world {
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	buildOnce.Do(func() {
 		adapterBin = filepath.Join(os.TempDir(), fmt.Sprintf("rae-adapter-%d", os.Getpid()))
-		if out, err := exec.Command("go", "build", "-o", adapterBin, "github.com/loaful/corex/cmd/corex").CombinedOutput(); err != nil {
+		// The worlds' agents and consults go to a fence root of their own,
+		// never the user's per-UID registries.
+		fenceRoot = filepath.Join(os.TempDir(), fmt.Sprintf("rae-fence-%d", os.Getpid()))
+		if out, err := exec.Command("go", "build", "-ldflags", "-X github.com/loaful/corex/internal/app.FenceRoot="+fenceRoot, "-o", adapterBin, "github.com/loaful/corex/cmd/corex").CombinedOutput(); err != nil {
 			adapterErr = fmt.Errorf("build adapter: %w\n%s", err, out)
 		}
 	})
@@ -319,14 +330,34 @@ func (w *world) killWaker(handle string) {
 // adapterIn runs the adapter as the agent in block would.
 func (w *world) adapterIn(block string, args ...string) (string, int) {
 	w.t.Helper()
-	cmd := exec.Command(w.adapter, args...)
-	cmd.Env = append(w.env[:len(w.env):len(w.env)], "REX_SERVER="+w.server, "REX_BLOCK="+block)
-	out, err := cmd.CombinedOutput()
-	var exit *exec.ExitError
-	if errors.As(err, &exit) {
-		return string(out), exit.ExitCode()
+	// The scripted agent in block runs it, as an agent runs a command in its
+	// tool shell: under its own process, with its pane's REX_BLOCK. A
+	// command the test runs with that REX_BLOCK set is no agent's: the
+	// adapter refuses it the pane's identity.
+	w.runs++
+	script := filepath.Join(w.dir, fmt.Sprintf("run-%d.sh", w.runs))
+	out := script + ".out"
+	line := `exec "$ADAPTER"`
+	for _, a := range args {
+		line += " '" + strings.ReplaceAll(a, "'", `'\''`) + "'"
 	}
-	return string(out), 0
+	w.write(script, line+"\n")
+	w.typeInto(block, "run "+script+" "+out)
+	code := -1
+	w.until("the agent in "+block+" to run corex "+strings.Join(args, " "), 30*time.Second, func() bool {
+		b, err := os.ReadFile(out + ".exit")
+		if err != nil {
+			return false
+		}
+		n, err := strconv.Atoi(strings.TrimSpace(string(b)))
+		code = n
+		return err == nil
+	})
+	b, err := os.ReadFile(out)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return string(b), code
 }
 
 func (w *world) root() string { return filepath.Join(w.home, "amq-root") }
