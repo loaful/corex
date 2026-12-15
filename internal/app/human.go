@@ -2,16 +2,12 @@ package app
 
 import (
 	"fmt"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/fault"
-	"github.com/loaful/corex/internal/store"
 )
 
 // Reasons a guard_denied refusal names in details.reason.
@@ -68,8 +64,10 @@ type owner struct {
 	hint       string
 }
 
+const humanGuardHint = "the user runs this command in a terminal of their own; an agent asks the user instead"
+
 var (
-	humanOwner    = owner{whose: "the human's", unattended: true, hint: "the user runs this command in a terminal of their own; an agent asks the user instead"}
+	humanOwner    = owner{whose: "the human's", unattended: true, hint: humanGuardHint}
 	producerOwner = owner{whose: "an outside producer's (an Inbox entry's or a Timer tick's)", hint: "an outside producer runs this command outside any agent's process tree; an agent tells its lead or the user instead"}
 )
 
@@ -137,33 +135,21 @@ func (e Env) notAgentGate(getenv func(string) string, o owner) error {
 // Rex or amq binary: a refusal must not wait on, or be hidden by, a
 // missing dependency.
 func HumanGate(getenv func(string) string) error {
-	// The fence needs no state directory: a consult's env -i child has none.
-	if err := (Env{}).fenceConsult(); err != nil {
+	e, err := guardEnv(GuardHumanOnly, humanGuardHint)
+	if err != nil {
 		return err
 	}
-	paths, err := store.DefaultPaths()
-	if err != nil {
-		return humanRefused(GuardHumanOnly, "the adapter's state cannot be found (%v), so nothing tells who runs this command", err)
-	}
-	return defaultGateEnv(paths).HumanGate(getenv)
+	return e.HumanGate(getenv)
 }
 
 // ProducerGate is Env.ProducerGate on the default state directory; like
 // HumanGate it needs no Rex or amq binary.
 func ProducerGate(getenv func(string) string) error {
-	if err := (Env{}).fenceConsult(); err != nil {
+	e, err := guardEnv(GuardHumanOnly, producerOwner.hint)
+	if err != nil {
 		return producerOwner.fenced(err)
 	}
-	paths, err := store.DefaultPaths()
-	if err != nil {
-		return producerOwner.refused(GuardHumanOnly, "the adapter's state cannot be found (%v), so nothing tells who runs this command", err)
-	}
-	return defaultGateEnv(paths).ProducerGate(getenv)
-}
-
-// defaultGateEnv is the store-only Env a gate runs on.
-func defaultGateEnv(paths store.Paths) Env {
-	return Env{Paths: paths, Store: store.Store{P: paths}, Now: time.Now, Getenv: os.Getenv, LookPath: exec.LookPath}
+	return e.ProducerGate(getenv)
 }
 
 // isRuntimeProcess reports whether name is a script runtime or wrapper whose
@@ -370,9 +356,7 @@ func humanRefused(reason, format string, a ...any) error {
 }
 
 func (o owner) refused(reason, format string, a ...any) error {
-	return fault.New(fault.GuardDenied, "%s: %s", ErrRefused, fmt.Sprintf(format, a...)).
-		WithCause(ErrRefused).With("reason", reason).
-		WithHint(o.hint)
+	return guardRefused(reason, o.hint, format, a...)
 }
 
 // fenced is a consult fence refusal with the owner's hint: the fence's own

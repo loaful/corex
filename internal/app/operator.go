@@ -4,14 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/fault"
-	"github.com/loaful/corex/internal/store"
 )
 
 // The Operator is the one principal that runs an Epic's lifecycle (epic
@@ -384,24 +381,17 @@ func (e Env) OperatorGate(getenv func(string) string, self bool) error {
 // OperatorGate is Env.OperatorGate on the default state directory. Like
 // HumanGate it needs no Rex or amq binary.
 func OperatorGate(getenv func(string) string, self bool) error {
-	if err := (Env{}).fenceConsult(); err != nil {
+	e, err := guardEnv(GuardOperatorOnly, operatorGuardHint)
+	if err != nil {
 		return err
 	}
-	paths, err := store.DefaultPaths()
-	if err != nil {
-		// No records to decide by (an `env -i` with no HOME): no caller can
-		// be told to be the Operator.
-		return operatorRefused(GuardOperatorOnly, "the adapter's state cannot be found (%v), so nothing tells who runs this command", err)
-	}
-	e := Env{Paths: paths, Store: store.Store{P: paths}, Now: time.Now, Getenv: os.Getenv, LookPath: exec.LookPath,
-		ClaudeDir: core.HarnessDirs(userHome(), os.Getenv).Claude}
 	return e.OperatorGate(getenv, self)
 }
 
+const operatorGuardHint = "an Epic is operated by the user, their personal agent, or a top-level agent they started; an agent working in an Epic asks its lead instead"
+
 func operatorRefused(reason, format string, a ...any) *fault.Error {
-	return fault.New(fault.GuardDenied, "%s: %s", ErrRefused, fmt.Sprintf(format, a...)).
-		WithCause(ErrRefused).With("reason", reason).
-		WithHint("an Epic is operated by the user, their personal agent, or a top-level agent they started; an agent working in an Epic asks its lead instead")
+	return guardRefused(reason, operatorGuardHint, format, a...)
 }
 
 func operatorUnder(rec agent) error {
