@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/loaful/corex/internal/amq"
@@ -24,14 +25,15 @@ var preflightTimeout = 2 * time.Second
 // for until that closes, plus Rex's WaitDelay); status does not wait for it,
 // and the process exits soon after.
 func bounded[T any](ctx context.Context, probe func(context.Context) (T, error)) (T, error) {
-	pctx, cancel := context.WithTimeout(ctx, preflightTimeout)
+	budget := preflightTimeout
+	pctx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
 	type answer struct {
 		v   T
 		err error
 	}
 	done := make(chan answer, 1)
 	go func() {
-		defer cancel()
 		v, err := probe(pctx)
 		done <- answer{v, err}
 	}()
@@ -39,8 +41,13 @@ func bounded[T any](ctx context.Context, probe func(context.Context) (T, error))
 	case a := <-done:
 		return a.v, a.err
 	case <-pctx.Done():
-		var zero T
-		return zero, fmt.Errorf("no answer within %s: %w", preflightTimeout, pctx.Err())
+		select {
+		case a := <-done: // it answered as the time ran out
+			return a.v, a.err
+		default:
+			var zero T
+			return zero, fmt.Errorf("no answer within %s: %w", budget, pctx.Err())
+		}
 	}
 }
 
@@ -151,21 +158,41 @@ func trustBookCheck(gate trust.Gate) runtimeCheck {
 	}
 	book := filepath.Join(gate.Config, "trust.json")
 	legacy, err := gate.LegacyPending()
-	switch {
-	case err != nil:
-		c.Status, c.Summary, c.Fix = "fail", err.Error(), "make the state directory readable, then run `corex install setup`; keep the state directory until it moves the book"
-		return c
-	case legacy != "":
-		c.Status, c.Summary = "warn", fmt.Sprintf("the folder-trust book an earlier version kept at %s is not yet moved to %s", legacy, book)
-		c.Fix = "run `corex install setup`, and remove the state directory only once this check is ok"
+	if err != nil {
+		c.Status, c.Summary, c.Fix = "fail", err.Error(), "repair what it names, then run `corex install setup`; keep the state directory until this check is ok"
 		return c
 	}
 	if _, err := gate.Roots(); err != nil {
 		c.Status, c.Summary, c.Fix = "fail", err.Error(), "repair or remove "+book+" (folder trust is then granted again with `corex trust grant`)"
 		return c
 	}
+	if legacy != "" {
+		c.Status, c.Summary = "warn", fmt.Sprintf("the folder-trust book an earlier version kept at %s is not yet moved to %s", legacy, book)
+		c.Fix = "run `corex install setup`, and remove the state directory only once this check is ok"
+		return c
+	}
+	if dirWithin(gate.Config, gate.State) {
+		c.Status, c.Summary = "warn", fmt.Sprintf("the folder-trust book %s lives in the state directory %s: removing that directory removes the book", book, gate.State)
+		c.Fix = "point XDG_CONFIG_HOME or COREX_HOME elsewhere so the config and state directories are apart"
+		return c
+	}
 	c.Status, c.Summary = "ok", "book "+book
 	return c
+}
+
+// dirWithin reports whether dir is base or inside it, both resolved through
+// symbolic links; false when either cannot be resolved.
+func dirWithin(dir, base string) bool {
+	d, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return false
+	}
+	b, err := filepath.EvalSymlinks(base)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(b, d)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 // setupState is install setup's part in the adapter's own directories: it
@@ -175,14 +202,16 @@ func trustBookCheck(gate trust.Gate) runtimeCheck {
 // reported.
 func setupState(ctx context.Context, paths store.Paths, gate trust.Gate, dryRun bool) []string {
 	var notes []string
-	legacy, err := gate.LegacyPending()
+	legacy, _ := gate.LegacyPending() // MigrateLegacy and PreviewLegacy report a failure
 	book := filepath.Join(gate.Config, "trust.json")
 	if dryRun {
-		switch {
+		switch did, err := gate.PreviewLegacy(); {
 		case err != nil:
-			notes = append(notes, fmt.Sprintf("Would not move the folder-trust book: %v.", err))
-		case legacy != "":
+			notes = append(notes, fmt.Sprintf("Would not move the folder-trust book, and would remove nothing: %v.", err))
+		case did == trust.LegacyMoved:
 			notes = append(notes, fmt.Sprintf("Would move the folder-trust book from %s to %s.", legacy, book))
+		case did == trust.LegacySuperseded:
+			notes = append(notes, fmt.Sprintf("Would remove %s: the folder-trust book at %s supersedes it.", legacy, book))
 		}
 		return notes
 	}

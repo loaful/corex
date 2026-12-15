@@ -254,3 +254,66 @@ func TestRuntimeChecksStopWaitingAtTheBudget(t *testing.T) {
 		}
 	}
 }
+
+// Install status never calls a book ok that removing the state directory
+// would remove, and names a damaged book ahead of the move that waits on
+// it; setup's dry run judges the move as setup does (review S1-1, S1-3,
+// S1-4, second round).
+func TestTrustCheckJudgesTheBooksAsTheMoveDoes(t *testing.T) {
+	t.Run("config inside state", func(t *testing.T) {
+		dir := t.TempDir()
+		state := filepath.Join(dir, "state")
+		if err := os.MkdirAll(state, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		config := filepath.Join(dir, "config")
+		if err := os.Symlink(state, config); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(state, "trust.json"), []byte(`{"roots":[]}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if c := trustBookCheck(trust.Gate{Config: config, State: state}); c.Status != "warn" || !strings.Contains(c.Summary, "state directory") {
+			t.Fatalf("%+v, want a warning that a state wipe removes the book", c)
+		}
+	})
+	damaged := func(t *testing.T) trust.Gate {
+		dir := t.TempDir()
+		g := trust.Gate{Config: filepath.Join(dir, "config"), State: filepath.Join(dir, "state")}
+		for _, d := range []string{g.Config, g.State} {
+			if err := os.MkdirAll(d, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(g.State, "trust.json"), []byte(`{"roots":[]}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(g.Config, "trust.json"), []byte("{broken"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return g
+	}
+	t.Run("damaged config with a legacy book", func(t *testing.T) {
+		if c := trustBookCheck(damaged(t)); c.Status != "fail" {
+			t.Fatalf("%+v, want the damaged book failed ahead of the waiting move", c)
+		}
+	})
+	t.Run("setup dry run", func(t *testing.T) {
+		g := damaged(t)
+		notes := setupState(context.Background(), store.Paths{Home: g.State}, g, true)
+		if got := strings.Join(notes, "\n"); !strings.Contains(got, "Would not move") || strings.Contains(got, "Would move") {
+			t.Fatalf("dry-run notes %q, want the refusal setup would meet", got)
+		}
+	})
+}
+
+// A probe that answered is never reported as one that did not, however its
+// answer and the budget's end race (review S1-5, second round).
+func TestBoundedReturnsAnAnswerThatCame(t *testing.T) {
+	for i := range 20000 {
+		v, err := bounded(context.Background(), func(context.Context) (string, error) { return "0.272.0", nil })
+		if err != nil || v != "0.272.0" {
+			t.Fatalf("iteration %d: %q, %v", i, v, err)
+		}
+	}
+}
