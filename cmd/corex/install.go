@@ -12,6 +12,7 @@ import (
 	"github.com/loaful/corex/internal/cli"
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/install"
+	"github.com/loaful/corex/internal/out"
 )
 
 // installResult is what install setup, status, and remove return.
@@ -95,6 +96,13 @@ func runInstall(c *cli.Ctx, in cli.Input, verb string) (cli.Result, error) {
 }
 
 func (r installResult) text(w io.Writer) error {
+	if len(r.Items) == 0 {
+		fmt.Fprintln(w, "No supported harnesses detected.")
+		for _, n := range r.Notes {
+			fmt.Fprintf(w, "\n%s\n", out.Visible(n))
+		}
+		return nil
+	}
 	home, _ := os.UserHomeDir()
 	last := ""
 	for _, it := range r.Items {

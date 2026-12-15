@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/loaful/corex/internal/amq"
+	"github.com/loaful/corex/internal/app"
 	"github.com/loaful/corex/internal/cli"
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/fault"
@@ -821,3 +823,244 @@ func TestHubInboxReadsWithRexDown(t *testing.T) {
 		t.Error("hub inbox asked Rex or amq")
 	}
 }
+
+func assertNoJSONOrHTMLEscape(t *testing.T, label, s string) {
+	t.Helper()
+	for _, bad := range []string{`\u003c`, `\u003e`, `\u0026`} {
+		if strings.Contains(s, bad) {
+			t.Errorf("%s emitted HTML escape %s:\n%s", label, bad, s)
+		}
+	}
+	trimmed := strings.TrimSpace(s)
+	if strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
+		t.Errorf("%s emitted raw JSON:\n%s", label, s)
+	}
+}
+
+func TestHumanTextRenderingFormatters(t *testing.T) {
+	pkgDir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := isolate(t)
+	stubTools(t)
+	asTheUser(t)
+
+	// 1. schema errors --text: aligned table with literal <state> and <dir>.
+	r := invoke(t, "", "schema", "errors", "--text")
+	if r.code != 0 || r.stderr != "" {
+		t.Fatalf("schema errors --text: exit %d stderr=%q", r.code, r.stderr)
+	}
+	assertNoJSONOrHTMLEscape(t, "schema errors --text", r.stdout)
+	for _, want := range []string{"CODE", "EXIT", "RETRYABLE", "DESCRIPTION", "<state>/logs", "<dir>"} {
+		if !strings.Contains(r.stdout, want) {
+			t.Errorf("schema errors --text missing %q:\n%s", want, r.stdout)
+		}
+	}
+
+	// 2. schema --text and schema <command> --text.
+	r = invoke(t, "", "schema", "--text")
+	if r.code != 0 || r.stderr != "" {
+		t.Fatalf("schema --text: exit %d stderr=%q", r.code, r.stderr)
+	}
+	assertNoJSONOrHTMLEscape(t, "schema --text", r.stdout)
+	for _, want := range []string{"Envelope:", "Groups:", "Commands:", "Errors:", "<state>/logs"} {
+		if !strings.Contains(r.stdout, want) {
+			t.Errorf("schema --text missing %q:\n%s", want, r.stdout)
+		}
+	}
+
+	r = invoke(t, "", "schema", "agent", "list", "--text")
+	if r.code != 0 || r.stderr != "" {
+		t.Fatalf("schema agent list --text: exit %d stderr=%q", r.code, r.stderr)
+	}
+	assertNoJSONOrHTMLEscape(t, "schema agent list --text", r.stdout)
+	for _, want := range []string{"agent list", "Traits:", "Flags:", "Examples:"} {
+		if !strings.Contains(r.stdout, want) {
+			t.Errorf("schema agent list --text missing %q:\n%s", want, r.stdout)
+		}
+	}
+
+	// 3. hub list / add / remove --text.
+	r = invoke(t, "", "hub", "list", "--text")
+	if r.code != 0 || !strings.Contains(r.stdout, "No Hub directories configured.") {
+		t.Fatalf("empty hub list --text: exit %d stdout=%q stderr=%q", r.code, r.stdout, r.stderr)
+	}
+	assertNoJSONOrHTMLEscape(t, "empty hub list --text", r.stdout)
+
+	hubDir := filepath.Join(home, "my-hub")
+	if err := os.MkdirAll(hubDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r = invoke(t, "", "hub", "add", hubDir, "--dry-run", "--text")
+	if r.code != 0 || !strings.Contains(r.stdout, "Would add Hub directory") {
+		t.Fatalf("hub add --dry-run --text: exit %d stdout=%q stderr=%q", r.code, r.stdout, r.stderr)
+	}
+	assertNoJSONOrHTMLEscape(t, "hub add --dry-run --text", r.stdout)
+
+	r = invoke(t, "", "hub", "add", hubDir, "--text")
+	if r.code != 0 || !strings.Contains(r.stdout, "Added Hub directory") {
+		t.Fatalf("hub add --text: exit %d stdout=%q stderr=%q", r.code, r.stdout, r.stderr)
+	}
+	assertNoJSONOrHTMLEscape(t, "hub add --text", r.stdout)
+
+	r = invoke(t, "", "hub", "list", "--text")
+	if r.code != 0 || !strings.Contains(r.stdout, "PATH") || !strings.Contains(r.stdout, "SOURCE") || !strings.Contains(r.stdout, hubDir) {
+		t.Fatalf("hub list --text: exit %d stdout=%q stderr=%q", r.code, r.stdout, r.stderr)
+	}
+	assertNoJSONOrHTMLEscape(t, "hub list --text", r.stdout)
+
+	r = invoke(t, "", "hub", "remove", hubDir, "--text")
+	if r.code != 0 || !strings.Contains(r.stdout, "Removed Hub directory") {
+		t.Fatalf("hub remove --text: exit %d stdout=%q stderr=%q", r.code, r.stdout, r.stderr)
+	}
+	assertNoJSONOrHTMLEscape(t, "hub remove --text", r.stdout)
+
+	// 4. trust root list / add / remove and trust grant --dry-run --text.
+	r = invoke(t, "", "trust", "root", "list", "--text")
+	if r.code != 0 || !strings.Contains(r.stdout, "No trust roots declared.") {
+		t.Fatalf("empty trust root list --text: exit %d stdout=%q stderr=%q", r.code, r.stdout, r.stderr)
+	}
+	assertNoJSONOrHTMLEscape(t, "empty trust root list --text", r.stdout)
+
+	projDir := filepath.Join(home, "projects")
+	if err := os.MkdirAll(projDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r = invoke(t, "", "trust", "root", "add", projDir, "--dry-run", "--text")
+	if r.code != 0 || !strings.Contains(r.stdout, "PATH") || !strings.Contains(r.stdout, projDir) {
+		t.Fatalf("trust root add --dry-run --text: exit %d stdout=%q stderr=%q", r.code, r.stdout, r.stderr)
+	}
+	assertNoJSONOrHTMLEscape(t, "trust root add --dry-run --text", r.stdout)
+
+	r = invoke(t, "", "trust", "root", "add", projDir, "--text")
+	if r.code != 0 || !strings.Contains(r.stdout, "PATH") || !strings.Contains(r.stdout, projDir) {
+		t.Fatalf("trust root add --text: exit %d stdout=%q stderr=%q", r.code, r.stdout, r.stderr)
+	}
+	assertNoJSONOrHTMLEscape(t, "trust root add --text", r.stdout)
+
+	r = invoke(t, "", "trust", "root", "list", "--text")
+	if r.code != 0 || !strings.Contains(r.stdout, "PATH") || !strings.Contains(r.stdout, "ADDED") || !strings.Contains(r.stdout, projDir) {
+		t.Fatalf("trust root list --text: exit %d stdout=%q stderr=%q", r.code, r.stdout, r.stderr)
+	}
+	assertNoJSONOrHTMLEscape(t, "trust root list --text", r.stdout)
+
+	r = invoke(t, "", "trust", "root", "remove", projDir, "--text")
+	if r.code != 0 || !strings.Contains(r.stdout, "No trust roots declared.") {
+		t.Fatalf("trust root remove --text: exit %d stdout=%q stderr=%q", r.code, r.stdout, r.stderr)
+	}
+	assertNoJSONOrHTMLEscape(t, "trust root remove --text", r.stdout)
+
+	r = invoke(t, "", "trust", "grant", projDir, "--dry-run", "--text")
+	if r.code != 0 || !strings.Contains(r.stdout, "STATUS") || !strings.Contains(r.stdout, "would_grant") || !strings.Contains(r.stdout, projDir) {
+		t.Fatalf("trust grant --dry-run --text: exit %d stdout=%q stderr=%q", r.code, r.stdout, r.stderr)
+	}
+	assertNoJSONOrHTMLEscape(t, "trust grant --dry-run --text", r.stdout)
+
+	// 5. install status --text with no installed harnesses prints a clear empty-state line.
+	bin := filepath.Join(t.TempDir(), "corex")
+	buildCmd := exec.Command("go", "build", "-o", bin, ".")
+	buildCmd.Dir = pkgDir
+	if outb, err := buildCmd.CombinedOutput(); err != nil {
+		t.Fatalf("build corex: %v\n%s", err, outb)
+	}
+	emptyHome := filepath.Join(t.TempDir(), "empty-home")
+	if err := os.MkdirAll(emptyHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(bin, "install", "status", "--text")
+	cmd.Env = []string{
+		"HOME=" + emptyHome,
+		"PATH=/usr/bin:/bin",
+		"COREX_HOME=" + filepath.Join(emptyHome, "state"),
+		"XDG_CONFIG_HOME=" + filepath.Join(emptyHome, ".config"),
+		"XDG_STATE_HOME=" + filepath.Join(emptyHome, ".local", "state"),
+		"CLAUDE_CONFIG_DIR=" + filepath.Join(emptyHome, "no-claude"),
+		"CODEX_HOME=" + filepath.Join(emptyHome, "no-codex"),
+		"PI_CODING_AGENT_DIR=" + filepath.Join(emptyHome, "no-pi"),
+	}
+	var instOut, instErr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &instOut, &instErr
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("empty install status --text: %v stdout=%q stderr=%q", err, instOut.String(), instErr.String())
+	}
+	if strings.TrimSpace(instOut.String()) == "" || !strings.Contains(instOut.String(), "No supported harnesses detected.") {
+		t.Fatalf("empty install status --text: stdout=%q stderr=%q", instOut.String(), instErr.String())
+	}
+	assertNoJSONOrHTMLEscape(t, "empty install status --text", instOut.String())
+	for _, verb := range []string{"setup", "remove"} {
+		var buf bytes.Buffer
+		if err := (installResult{verb: verb}).text(&buf); err != nil {
+			t.Fatalf("empty install %s text: %v", verb, err)
+		}
+		if !strings.Contains(buf.String(), "No supported harnesses detected.") {
+			t.Errorf("empty install %s text = %q, want empty-state line", verb, buf.String())
+		}
+	}
+
+	// 6. mail dlq read formatter and mail drain empty-state formatter.
+	var dlqBuf bytes.Buffer
+	err = dlqMessageText(map[string]any{
+		"id":          "dlq-1",
+		"reason":      "bad <header> & \x1b[31mred",
+		"from":        "codex-01",
+		"body":        "hello <world>",
+		"truncated":   true,
+		"total_bytes": 128,
+		"full_path":   "/tmp/blob.txt",
+	})(&dlqBuf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dlqOut := dlqBuf.String()
+	assertNoJSONOrHTMLEscape(t, "dlqMessageText", dlqOut)
+	for _, want := range []string{"id: dlq-1", "reason: bad <header> & \\u001b[31mred", "hello <world>", "[truncated: 128 bytes"} {
+		if !strings.Contains(dlqOut, want) {
+			t.Errorf("dlqMessageText missing %q:\n%s", want, dlqOut)
+		}
+	}
+
+	var drainBuf bytes.Buffer
+	if err := drainedText(mailbox{}, nil, true)(&drainBuf); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(drainBuf.String(), "No unread messages.") {
+		t.Errorf("empty drainedText = %q, want empty-state line", drainBuf.String())
+	}
+	var turnBuf bytes.Buffer
+	if err := drainedForTurnText(nil, nil, app.DrainRemaining{})(&turnBuf); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(turnBuf.String(), "No unread messages.") {
+		t.Errorf("empty drainedForTurnText = %q, want empty-state line", turnBuf.String())
+	}
+}
+
+func TestFieldsTextProjectionOrder(t *testing.T) {
+	whoFixture(t)
+	for _, tc := range []struct {
+		fields string
+		cols   []string
+	}{
+		{"handle,state,unread", []string{"HANDLE", "STATE", "UNREAD"}},
+		{"unread,handle,state", []string{"UNREAD", "HANDLE", "STATE"}},
+	} {
+		code, stdout, stderr := agentText(t, "agent", "list", "--fields", tc.fields)
+		if code != 0 || stderr != "" {
+			t.Fatalf("agent list --fields %s --text: exit %d stderr=%q stdout=%q", tc.fields, code, stderr, stdout)
+		}
+		assertNoJSONOrHTMLEscape(t, "agent list --fields "+tc.fields, stdout)
+		lines := strings.Split(strings.TrimSpace(stdout), "\n")
+		if len(lines) < 2 {
+			t.Fatalf("agent list --fields %s --text: expected header + rows, got:\n%s", tc.fields, stdout)
+		}
+		gotCols := strings.Fields(lines[0])
+		if !slices.Equal(gotCols, tc.cols) {
+			t.Errorf("agent list --fields %s --text: header = %v, want %v\n%s", tc.fields, gotCols, tc.cols, stdout)
+		}
+		if !strings.Contains(stdout, "pi-self") || !strings.Contains(stdout, "live") {
+			t.Errorf("agent list --fields %s --text missing expected row values:\n%s", tc.fields, stdout)
+		}
+	}
+}
+
