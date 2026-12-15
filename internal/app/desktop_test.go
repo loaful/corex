@@ -1,0 +1,79 @@
+package app
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// notifier puts a notify-send on PATH that records its arguments, or fails
+// with fail as its output, and has notifyDesktop show on Linux.
+func notifier(t *testing.T, fail string) (args string) {
+	t.Helper()
+	dir := t.TempDir()
+	args = filepath.Join(dir, "args")
+	script := "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done >'" + args + "'\n"
+	if fail != "" {
+		script += "echo '" + fail + "' >&2\nexit 1\n"
+	}
+	if err := os.WriteFile(filepath.Join(dir, "notify-send"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	t.Setenv("COREX_NO_DESKTOP", "")
+	was := desktopOS
+	desktopOS = "linux"
+	t.Cleanup(func() { desktopOS = was })
+	return args
+}
+
+// On Linux the desktop hears through notify-send, the title and text as
+// arguments after "--", never as options.
+func TestLinuxDesktopNoticesGoThroughNotifySend(t *testing.T) {
+	args := notifier(t, "")
+	if err := notifyDesktop("corex: codex-01", "--urgency=critical turn_error"); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(b), "--app-name=corex\n--\ncorex: codex-01\n--urgency=critical turn_error\n"; got != want {
+		t.Fatalf("notify-send got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// A notice that cannot be shown is an error the caller logs, saying why;
+// COREX_NO_DESKTOP is no error and runs nothing.
+func TestADesktopNoticeNotShownIsLogged(t *testing.T) {
+	args := notifier(t, "cannot open display")
+	err := notifyDesktop("corex", "stalled")
+	if err == nil || !strings.Contains(err.Error(), "cannot open display") {
+		t.Fatalf("a failing notify-send: %v", err)
+	}
+	var diag bytes.Buffer
+	was := Diagnostics
+	Diagnostics = &diag
+	t.Cleanup(func() { Diagnostics = was })
+	Env{}.desktop("corex: lead stalled", "stalled")
+	if !strings.Contains(diag.String(), `desktop notice "corex: lead stalled" not shown`) || !strings.Contains(diag.String(), "cannot open display") {
+		t.Fatalf("the failure was not logged: %q", diag.String())
+	}
+
+	t.Setenv("COREX_NO_DESKTOP", "1")
+	_ = os.Remove(args)
+	if err := notifyDesktop("corex", "stalled"); err != nil {
+		t.Fatalf("COREX_NO_DESKTOP: %v", err)
+	}
+	if _, err := os.Stat(args); !os.IsNotExist(err) {
+		t.Fatal("COREX_NO_DESKTOP ran the notifier")
+	}
+
+	t.Setenv("COREX_NO_DESKTOP", "")
+	desktopOS = "plan9"
+	if err := notifyDesktop("corex", "stalled"); err == nil {
+		t.Fatal("a platform with no notifier said it showed the notice")
+	}
+}

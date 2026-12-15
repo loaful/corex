@@ -361,11 +361,15 @@ func (e Env) sendSystem(ctx context.Context, from, to core.Handle, subject, body
 	return e.sendAs(ctx, from, to, true, "--kind", "status", "--priority", "normal", "--labels", amq.SystemLabel, "--subject", subject, "--body", body)
 }
 
-// desktop reaches the user's desktop through Env.Notify.
+// desktop reaches the user's desktop through Env.Notify. A notification
+// that cannot be shown is logged: the desktop is often the last place an
+// alert goes, so its failure is the one left to read.
 func (e Env) desktop(title, text string) {
 	if e.Notify != nil {
 		e.Notify(title, text)
 		return
 	}
-	notifyDesktop(title, text)
+	if err := notifyDesktop(title, text); err != nil {
+		fmt.Fprintf(Diagnostics, "desktop notice %q not shown: %v\n", title, err)
+	}
 }

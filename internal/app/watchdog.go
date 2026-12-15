@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/loaful/corex/internal/amq"
@@ -574,13 +575,34 @@ func (e Env) report(ctx context.Context, orch agent, s Session, rec agent, ep *c
 	return nil
 }
 
-// notifyDesktop is best effort and macOS only.
-func notifyDesktop(title, text string) {
-	if runtime.GOOS != "darwin" || os.Getenv("COREX_NO_DESKTOP") != "" {
-		return
+// desktopOS is the platform notifyDesktop shows notifications on.
+var desktopOS = runtime.GOOS
+
+// notifyDesktop shows text on the user's desktop: osascript on macOS,
+// notify-send on Linux. COREX_NO_DESKTOP turns it off, which is no error;
+// another platform, or a notifier that fails or does not answer in 5 s, is.
+func notifyDesktop(title, text string) error {
+	if os.Getenv("COREX_NO_DESKTOP") != "" {
+		return nil
 	}
-	script := fmt.Sprintf("display notification %q with title %q", text, title)
-	_ = exec.Command("osascript", "-e", script).Run()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var cmd *exec.Cmd
+	switch desktopOS {
+	case "darwin":
+		cmd = exec.CommandContext(ctx, "osascript", "-e", fmt.Sprintf("display notification %q with title %q", text, title))
+	case "linux":
+		cmd = exec.CommandContext(ctx, "notify-send", "--app-name=corex", "--", title, text)
+	default:
+		return fmt.Errorf("no desktop notifier on %s", desktopOS)
+	}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		if msg := strings.TrimSpace(string(out)); msg != "" {
+			return fmt.Errorf("%s: %w: %s", cmd.Args[0], err, oneLine(msg, 200))
+		}
+		return fmt.Errorf("%s: %w", cmd.Args[0], err)
+	}
+	return nil
 }
 
 // wdLog appends one JSON line per step to logs/watchdog.log: who looked,
