@@ -299,3 +299,34 @@ func TestPreflightTimeoutBound(t *testing.T) {
 		}
 	}
 }
+
+func TestProbeAMQDoesNotReportOKOnFailedProbeStderr(t *testing.T) {
+	cases := []struct {
+		name   string
+		script string
+	}{
+		{
+			name:   "non-zero exit with version on stderr",
+			script: "#!/bin/sh\necho 'error: requires amq >= 0.172.0' >&2\nexit 1\n",
+		},
+		{
+			name:   "non-zero exit with --add on stderr",
+			script: "#!/bin/sh\necho 'error: unknown flag --add' >&2\nexit 2\n",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			bin := filepath.Join(t.TempDir(), "amq")
+			if err := os.WriteFile(bin, []byte(tc.script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			ch := probeAMQ(context.Background(), preflightProbes{
+				resolveAMQ:      func() (string, error) { return bin, nil },
+				checkAMQVersion: amq.CheckVersion,
+			})
+			if ch.Status != "warn" {
+				t.Fatalf("probeAMQ = %+v, want status warn", ch)
+			}
+		})
+	}
+}

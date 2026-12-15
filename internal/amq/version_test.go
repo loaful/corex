@@ -67,6 +67,52 @@ esac`)
 		}
 	})
 
+	t.Run("non-zero exit with version on stderr is not treated as ok or too old", func(t *testing.T) {
+		bin := writeFakeAMQ(t, `
+echo "error: corex requires amq >= 0.172.0" >&2
+exit 1`)
+		ver, err := CheckVersion(context.Background(), bin)
+		if err == nil {
+			t.Fatalf("expected error on non-zero exit, got ver=%q err=nil", ver)
+		}
+		if errors.Is(err, ErrAmqTooOld) {
+			t.Fatalf("expected indeterminate probe error, got ErrAmqTooOld: %v", err)
+		}
+		if ver != "" {
+			t.Fatalf("expected empty version on failed probe, got %q", ver)
+		}
+	})
+
+	t.Run("non-zero exit with --add on stderr is not treated as ok or too old", func(t *testing.T) {
+		bin := writeFakeAMQ(t, `
+case "$*" in
+  *--version*) echo "amq dev" ;;
+  *init*--help*) echo "error: flag provided but not defined: --add" >&2; exit 2 ;;
+esac`)
+		ver, err := CheckVersion(context.Background(), bin)
+		if err == nil {
+			t.Fatalf("expected error on non-zero init --help exit, got ver=%q err=nil", ver)
+		}
+		if errors.Is(err, ErrAmqTooOld) {
+			t.Fatalf("expected indeterminate probe error, got ErrAmqTooOld: %v", err)
+		}
+		if ver != "" {
+			t.Fatalf("expected empty version on failed probe, got %q", ver)
+		}
+	})
+
+	t.Run("empty clean init --help output is indeterminate", func(t *testing.T) {
+		bin := writeFakeAMQ(t, `
+case "$*" in
+  *--version*) echo "amq dev" ;;
+  *init*--help*) exit 0 ;;
+esac`)
+		_, err := CheckVersion(context.Background(), bin)
+		if err == nil || errors.Is(err, ErrAmqTooOld) {
+			t.Fatalf("got err=%v, want non-ErrAmqTooOld indeterminate error", err)
+		}
+	})
+
 	t.Run("bounded by context timeout", func(t *testing.T) {
 		bin := writeFakeAMQ(t, `sleep 10`)
 		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)

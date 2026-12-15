@@ -23,39 +23,61 @@ var (
 // CheckVersion probes amqBin in read-only mode to verify it meets MinVersion
 // (>= 0.172.0) without creating or modifying any queue state. It returns the
 // detected version string (when parseable) and ErrAmqTooOld if the binary is
-// older than MinVersion or lacks `amq init --add`.
+// confirmed older than MinVersion or lacks `amq init --add`. Failed probes
+// return a non-ErrAmqTooOld error so callers can distinguish a confirmed old
+// binary from an indeterminate probe.
 func CheckVersion(ctx context.Context, amqBin string) (string, error) {
-	out, err := runProbe(ctx, amqBin, "--no-update-check", "--version")
-	if ver, ok := parseSemver(out); ok {
-		verStr := fmt.Sprintf("%d.%d.%d", ver[0], ver[1], ver[2])
-		if semverLess(ver, minSemver) {
-			return verStr, fmt.Errorf("%w: found amq %s", ErrAmqTooOld, verStr)
+	stdout, stderr, err := runProbe(ctx, amqBin, "--no-update-check", "--version")
+	if err == nil {
+		if ver, ok := parseSemver(stdout); ok {
+			verStr := fmt.Sprintf("%d.%d.%d", ver[0], ver[1], ver[2])
+			if semverLess(ver, minSemver) {
+				return verStr, fmt.Errorf("%w: found amq %s", ErrAmqTooOld, verStr)
+			}
+			return verStr, nil
 		}
-		return verStr, nil
 	}
 	// Fallback for dev/unversioned builds: check whether `amq init --help`
-	// advertises `--add`.
-	helpOut, helpErr := runProbe(ctx, amqBin, "--no-update-check", "init", "--help")
-	if strings.Contains(helpOut, "--add") {
-		return "", nil
-	}
+	// advertises `--add`, trusting output only on a clean exit.
+	helpStdout, helpStderr, helpErr := runProbe(ctx, amqBin, "--no-update-check", "init", "--help")
 	if helpErr == nil {
-		return "", ErrAmqTooOld
+		helpOut := helpStdout
+		if helpOut == "" {
+			helpOut = helpStderr
+		}
+		if strings.Contains(helpOut, "--add") {
+			return "", nil
+		}
+		if helpOut != "" {
+			return "", ErrAmqTooOld
+		}
+		return "", fmt.Errorf("probe amq version: empty output from `amq init --help`")
 	}
 	if err != nil {
-		return "", fmt.Errorf("probe amq version: %w", err)
+		return "", formatProbeError(err, stderr)
 	}
-	return "", fmt.Errorf("probe amq version: %w", helpErr)
+	return "", formatProbeError(helpErr, helpStderr)
 }
 
-func runProbe(ctx context.Context, amqBin string, args ...string) (string, error) {
+func runProbe(ctx context.Context, amqBin string, args ...string) (stdout, stderr string, err error) {
 	cmd := exec.CommandContext(ctx, amqBin, args...)
 	cmd.WaitDelay = 500 * time.Millisecond
 	cmd.Env = amqEnv()
-	var buf bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &buf, &buf
-	err := cmd.Run()
-	return strings.TrimSpace(buf.String()), err
+	var outBuf, errBuf bytes.Buffer
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &errBuf
+	err = cmd.Run()
+	return strings.TrimSpace(outBuf.String()), strings.TrimSpace(errBuf.String()), err
+}
+
+func formatProbeError(err error, stderr string) error {
+	if stderr == "" {
+		return fmt.Errorf("probe amq version: %w", err)
+	}
+	if i := strings.IndexByte(stderr, '\n'); i >= 0 {
+		stderr = strings.TrimSpace(stderr[:i])
+	}
+	return fmt.Errorf("probe amq version: %w (%s)", err, stderr)
 }
 
 func parseSemver(s string) ([3]int, bool) {
