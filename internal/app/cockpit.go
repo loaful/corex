@@ -645,6 +645,11 @@ func (e Env) cockpitEpicView(epic core.SessionKey) (CockpitEpic, *SessionView, e
 	if err := json.Unmarshal(b, &v); err != nil {
 		return c, nil, viewUndecodable{session: epic.SessionID, err: err}
 	}
+	if v.Schema != ViewSchema {
+		// JSON null, an object that is no view, or another version: what
+		// it says (its obligations) is unknown, not none.
+		return c, nil, viewUndecodable{session: epic.SessionID, err: fmt.Errorf("schema %d, want %d", v.Schema, ViewSchema)}
+	}
 	if c.Name == "" {
 		c.Name = v.Session.Epic
 	}

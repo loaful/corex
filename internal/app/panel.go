@@ -62,6 +62,9 @@ type PanelEpic struct {
 	ActiveMembers   int `json:"active_members"`
 	OpenAttention   int `json:"open_attention"`
 	OpenObligations int `json:"open_obligations"`
+	// link is the link it was read for (never told): the server and
+	// session that key it in panelState.cockpit.
+	link core.SessionKey
 }
 
 // panelState is what a panel stream told last.
@@ -69,9 +72,9 @@ type panelState struct {
 	label string
 	// told is the last panel told, as panelKey compares it.
 	told []byte
-	// cockpit is the last cockpit told: an Epic that cannot be read this
-	// time is shown as it was then (panelCockpit).
-	cockpit []PanelEpic
+	// cockpit is the last cockpit told, by link: an Epic that cannot be
+	// read this time is shown as it was then (panelCockpit).
+	cockpit map[core.SessionKey]PanelEpic
 }
 
 // Panel streams the panel of the caller's Rex session, or of session when
@@ -111,7 +114,10 @@ func (s *streamer) panelNow(held []agent) (PanelProjection, error) {
 	if s.panel.told, err = panelKey(p); err != nil {
 		return p, err
 	}
-	s.panel.cockpit = p.Cockpit
+	s.panel.cockpit = make(map[core.SessionKey]PanelEpic, len(p.Cockpit))
+	for _, pe := range p.Cockpit {
+		s.panel.cockpit[pe.link] = pe
+	}
 	return p, nil
 }
 
@@ -133,7 +139,7 @@ func (s *streamer) panelTick(held []agent) error {
 
 // panelProjection builds the panel of session sc labeled label: held are
 // the records in scope, all every record, and last the cockpit last told.
-func (e Env) panelProjection(sc Scope, label string, held, all []agent, last []PanelEpic) (PanelProjection, error) {
+func (e Env) panelProjection(sc Scope, label string, held, all []agent, last map[core.SessionKey]PanelEpic) (PanelProjection, error) {
 	p := PanelProjection{SessionLabel: label, Attention: map[core.Handle][]string{}}
 	var personal *agent
 	for _, r := range held {
@@ -235,7 +241,7 @@ func (e Env) handBackView(key core.SessionKey) (*SessionView, error) {
 // that does not decode, a record that does not) is reported and shown as
 // last told, or left out when it never was: its counts are not known, and a
 // zero would say nothing waits in it. The other Epics are told as they are.
-func (e Env) panelCockpit(personal agent, all []agent, last []PanelEpic) ([]PanelEpic, error) {
+func (e Env) panelCockpit(personal agent, all []agent, last map[core.SessionKey]PanelEpic) ([]PanelEpic, error) {
 	me, err := e.gatewayEndpoint(personal)
 	if err != nil {
 		return nil, err
@@ -247,10 +253,16 @@ func (e Env) panelCockpit(personal agent, all []agent, last []PanelEpic) ([]Pane
 	out := []PanelEpic{}
 	for _, l := range links {
 		pe, err := e.panelEpic(l.Epic, all)
+		told, wasTold := last[l.Epic]
+		if err == nil && !pe.HasView && wasTold && told.HasView {
+			// A view once told that is gone now says nothing of its
+			// obligations: zero would say nothing waits.
+			err = fmt.Errorf("the view of %s went away", l.Epic.SessionID)
+		}
 		if err != nil {
 			fmt.Fprintf(Diagnostics, "panel: %v\n", err)
-			if i := slices.IndexFunc(last, func(p PanelEpic) bool { return p.SessionID == l.Epic.SessionID }); i >= 0 {
-				out = append(out, last[i])
+			if wasTold {
+				out = append(out, told)
 			}
 			continue
 		}
@@ -267,7 +279,7 @@ func (e Env) panelEpic(epic core.SessionKey, all []agent) (PanelEpic, error) {
 	if err != nil {
 		return PanelEpic{}, err
 	}
-	pe := PanelEpic{CockpitEpic: c}
+	pe := PanelEpic{CockpitEpic: c, link: epic}
 	if v != nil {
 		pe.OpenObligations = len(v.Obligations)
 	}
