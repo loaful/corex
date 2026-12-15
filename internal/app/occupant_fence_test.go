@@ -68,7 +68,6 @@ func TestNoOccupantWriterOutlivesAForget(t *testing.T) {
 		}
 		e.recordTurn(ctx, stale, core.TurnWorking, HookInput{}, true)
 		e.syncTitle(ctx, core.Claude, EventSessionStart, stale, "s-old")
-		e.refreshTitle(ctx, stale)
 		e.askTask(ctx, core.Claude, EventPrompt, stale, "s-old")
 		e.checkableSent(ctx, stale)
 		e.markAnnounced(ctx, e.Paths.Root(), stale, []string{"m1"})

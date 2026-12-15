@@ -113,7 +113,7 @@ func TestPersonalPeerMail(t *testing.T) {
 
 	// Raw amq mail between peers proves no sender.
 	before, _ := amq.Unread(e.Paths.Root(), "claude-02")
-	if err := amq.Send(ctx, e.AMQ, e.Paths.Root(), "claude-03", "claude-02", "raw", "written with amq directly"); err != nil {
+	if err := amqSend(ctx, e.AMQ, e.Paths.Root(), "claude-03", "claude-02", "raw", "written with amq directly"); err != nil {
 		t.Fatal(err)
 	}
 	if kept, err := e.admit(ctx, recordNamed(t, e, "claude-02")); err != nil || len(kept) != len(before) {

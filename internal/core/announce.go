@@ -41,12 +41,10 @@ type AnnounceInput struct {
 const RemindAfter = 5 * time.Minute
 
 // Announcement says what a hook emits. Speak: add the notice to the agent's
-// context; for TurnEnding this means blocking the stop. Fresh counts ids not
-// announced before.
+// context; for TurnEnding this means blocking the stop.
 type Announcement struct {
 	Speak  bool
 	Unread int
-	Fresh  int
 }
 
 // DecideAnnounce tells an agent about mail it has not been told about. On
@@ -62,7 +60,7 @@ func DecideAnnounce(in AnnounceInput) Announcement {
 			fresh++
 		}
 	}
-	a := Announcement{Unread: len(in.Unread), Fresh: fresh}
+	a := Announcement{Unread: len(in.Unread)}
 	switch {
 	case len(in.Unread) == 0:
 	case fresh > 0:

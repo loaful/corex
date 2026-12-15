@@ -54,7 +54,7 @@ func quarantined(t *testing.T, e Env, h core.Handle) map[string]string {
 	}
 	out := map[string]string{}
 	for _, id := range ids {
-		q, err := e.Store.QuarantineReason(h, id)
+		q, err := quarantineReason(e.Store, h, id)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -151,7 +151,7 @@ func TestQuarantineAtSessionStart(t *testing.T) {
 	t.Cleanup(func() { _ = e.Depart(ctx, loc, HookInput{}) })
 	rec, _, _ := e.agentAt(block)
 	put(t, e, seed{Handle: "claude-09", SessionID: "session:elsewhere"})
-	if err := amq.Send(ctx, e.AMQ, e.Paths.Root(), "claude-09", string(rec.Handle), "hi", "from another Epic"); err != nil {
+	if err := amqSend(ctx, e.AMQ, e.Paths.Root(), "claude-09", string(rec.Handle), "hi", "from another Epic"); err != nil {
 		t.Fatal(err)
 	}
 	r, err := e.Hook(ctx, EventSessionStart, core.Agy, loc, HookInput{ConversationID: "c"})
@@ -191,7 +191,7 @@ func TestQuarantineFencesMailAddressedBeforeAMove(t *testing.T) {
 		}
 	}
 	rec := recordNamed(t, e, "claude-02")
-	if err := amq.Send(ctx, e.AMQ, e.Paths.Root(), "codex-01", "claude-02", "after", "raw, sent after the return"); err != nil {
+	if err := amqSend(ctx, e.AMQ, e.Paths.Root(), "codex-01", "claude-02", "after", "raw, sent after the return"); err != nil {
 		t.Fatal(err)
 	}
 	kept, err := e.admit(context.Background(), rec)

@@ -46,7 +46,7 @@ func TestManagedMailDrainTakesOnlyAdmittedMail(t *testing.T) {
 		t.Fatalf("admit %v %v", kept, err)
 	}
 	// Arrives between the gate and the consumption.
-	if err := amq.Send(ctx, e.AMQ, e.Paths.Root(), "claude-09", "claude-02", "late", "cross-Epic, after the gate"); err != nil {
+	if err := amqSend(ctx, e.AMQ, e.Paths.Root(), "claude-09", "claude-02", "late", "cross-Epic, after the gate"); err != nil {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
@@ -66,7 +66,7 @@ func TestManagedMailDrainTakesOnlyAdmittedMail(t *testing.T) {
 	// Through the command: mail arriving between its gate and its reads
 	// stays unread.
 	afterAdmit = func() {
-		if err := amq.Send(ctx, e.AMQ, e.Paths.Root(), "claude-09", "claude-02", "later", "cross-Epic, inside the drain"); err != nil {
+		if err := amqSend(ctx, e.AMQ, e.Paths.Root(), "claude-09", "claude-02", "later", "cross-Epic, inside the drain"); err != nil {
 			t.Error(err)
 		}
 	}
@@ -403,12 +403,12 @@ func TestManagedMailDrainForTurnOrdersAndDigestsThroughGateway(t *testing.T) {
 
 	// Cross-Epic raw mail must be quarantined before ordering and never counted
 	// in drained, passive, or remaining.
-	if err := amq.Send(ctx, e.AMQ, e.Paths.Root(), "claude-09", "claude-02", "other-epic", "secret"); err != nil {
+	if err := amqSend(ctx, e.AMQ, e.Paths.Root(), "claude-09", "claude-02", "other-epic", "secret"); err != nil {
 		t.Fatal(err)
 	}
 	// Late cross-Epic mail arriving after admit must stay untouched until the next admit.
 	afterAdmit = func() {
-		if err := amq.Send(ctx, e.AMQ, e.Paths.Root(), "claude-09", "claude-02", "late-other-epic", "late"); err != nil {
+		if err := amqSend(ctx, e.AMQ, e.Paths.Root(), "claude-09", "claude-02", "late-other-epic", "late"); err != nil {
 			t.Error(err)
 		}
 	}

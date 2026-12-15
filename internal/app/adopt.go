@@ -1185,7 +1185,6 @@ func (e Env) SetTask(ctx context.Context, loc Location, task string) (string, er
 	if err != nil {
 		return "", err
 	}
-	e.refreshTitle(ctx, rec)
 	label, err := e.labelCurrent(ctx, loc.Block, rec.Handle)
 	if err != nil {
 		return "", fmt.Errorf("the task is recorded, but the pane label could not be set: %w", err)

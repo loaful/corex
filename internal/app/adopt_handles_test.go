@@ -3,8 +3,6 @@ package app
 import (
 	"context"
 	"testing"
-
-	"github.com/loaful/corex/internal/amq"
 	"github.com/loaful/corex/internal/core"
 )
 
@@ -26,7 +24,7 @@ func TestANewAgentSkipsAHandleWithUnreadMail(t *testing.T) {
 				t.Fatal(err)
 			}
 			if c.unread {
-				if err := amq.Send(ctx, e.AMQ, e.Paths.Root(), "alice", "agy-01", "hi", "for the agent that left"); err != nil {
+				if err := amqSend(ctx, e.AMQ, e.Paths.Root(), "alice", "agy-01", "hi", "for the agent that left"); err != nil {
 					t.Fatal(err)
 				}
 			}

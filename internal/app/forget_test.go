@@ -20,12 +20,17 @@ import (
 func occupy(t *testing.T, e Env, h core.Handle) {
 	t.Helper()
 	at := time.Now()
+	if err := os.MkdirAll(filepath.Join(e.Paths.Home, "title-state"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(e.Paths.Home, "title-state", string(h)), []byte(`{"desired":"old task"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	for _, err := range []error{
 		e.Store.SetAnnounced(h, []string{"m1"}, at),
 		e.Store.SetSentCursor(h, "m0"),
 		e.Store.RecordInject(h, core.Outcome{Progress: core.Accepted}, at),
 		e.Store.SetTitlesShown(h, map[string]string{"s-old": "old task"}),
-		e.Store.SetTitleState(h, core.TitleState{Desired: "old task"}),
 		e.Store.SetTaskAsked(h, "s-old"),
 		e.Store.PutTurnError(h, store.TurnError{At: at, By: "test"}),
 		e.Store.PutTurn(h, store.TurnRecord{Seq: 1, Phase: core.TurnIdle, At: at}),
@@ -266,44 +271,5 @@ func TestALateInjectionLeavesNoHistoryForTheNextHolder(t *testing.T) {
 	add(t, e, seed{Handle: h, Kind: core.Codex, Server: fakeServer, BlockID: "block:new", SessionID: "session:other", WindowID: "window:new", AdoptedAt: e.Now()})
 	if history, err := e.Store.InjectHistory(h); err != nil || len(history) != 0 {
 		t.Fatalf("the next holder of %s got the old occupant's doorbell history: %+v (%v)", h, history, err)
-	}
-}
-
-// inspectThen runs after once Rex has answered InspectSession.
-type inspectThen struct {
-	Terminal
-	after func()
-}
-
-func (r inspectThen) InspectSession(ctx context.Context, session string) (rex.Session, error) {
-	s, err := r.Terminal.InspectSession(ctx, session)
-	if err == nil && r.after != nil {
-		r.after()
-	}
-	return s, err
-}
-
-// `agent title` that waited on Rex while its pane moved out and its old
-// Epic was force-closed (which parks and forgets the handle) writes no
-// title state for the handle once it is forgotten.
-func TestALateAgentTitleLeavesNoTitleForTheNextHolder(t *testing.T) {
-	ctx := context.Background()
-	e, term, operator := closeWorld(t)
-	target := recordOf(t, e, handleIn(t, e, "block:w"))
-	title := e
-	title.Rex = inspectThen{Terminal: term, after: func() {
-		if err := term.MoveBlock(ctx, "session:other", target.BlockID, "block:x"); err != nil {
-			t.Fatal(err)
-		}
-		res, err := closeEpic(e, operator, CloseRequest{Session: "session:epic", Force: true, Asked: "close the test epic"})
-		if err != nil || !res.Changed || hasIdentity(e, target.Handle) {
-			t.Fatalf("setup: close the Epic: %+v %v", res, err)
-		}
-	}}
-	if _, err := title.SetTask(ctx, Location{Block: target.BlockID}, "old task"); err == nil {
-		t.Fatal("the late `agent title` did not learn its handle was forgotten")
-	}
-	if left := occupantFiles(t, e, target.Handle); len(left) != 0 {
-		t.Fatalf("a late `agent title` outlived the forget: %v", left)
 	}
 }

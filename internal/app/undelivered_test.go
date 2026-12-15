@@ -24,7 +24,7 @@ func sameWindow(blocks ...string) *fakeTerm {
 
 func sendMail(t *testing.T, e Env, from, to core.Handle) {
 	t.Helper()
-	if err := amq.Send(context.Background(), e.AMQ, e.Paths.Root(), string(from), string(to), "subject", "body"); err != nil {
+	if err := amqSend(context.Background(), e.AMQ, e.Paths.Root(), string(from), string(to), "subject", "body"); err != nil {
 		t.Fatal(err)
 	}
 }

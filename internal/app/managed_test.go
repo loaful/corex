@@ -109,7 +109,7 @@ func TestManagedMailReadDrainAndThread(t *testing.T) {
 	}
 	var first amq.Sent
 	_ = json.Unmarshal([]byte(out), &first)
-	if err := amq.Send(ctx, e.AMQ, e.Paths.Root(), "claude-09", "claude-02", "other epic", "raw"); err != nil {
+	if err := amqSend(ctx, e.AMQ, e.Paths.Root(), "claude-09", "claude-02", "other epic", "raw"); err != nil {
 		t.Fatal(err)
 	}
 	out, code, err := run(t, e, ctx, "claude-02", "drain", "--include-body", "--json")
@@ -223,7 +223,7 @@ func TestManagedMailReply(t *testing.T) {
 		t.Fatalf("provenance %+v %v", p, ok)
 	}
 	// A message from another Epic cannot be replied to.
-	if err := amq.Send(ctx, e.AMQ, e.Paths.Root(), "claude-09", "claude-02", "x", "raw"); err != nil {
+	if err := amqSend(ctx, e.AMQ, e.Paths.Root(), "claude-09", "claude-02", "x", "raw"); err != nil {
 		t.Fatal(err)
 	}
 	unread, _ := amq.Unread(e.Paths.Root(), "claude-02")

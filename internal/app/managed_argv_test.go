@@ -23,7 +23,7 @@ func TestManagedMailRejectsHiddenRoutingOverrides(t *testing.T) {
 			args := []string{"--to", "codex-01"}
 			if verb == "reply" {
 				for _, pair := range [][2]string{{"codex-01", "claude-02"}, {"claude-09", "claude-10"}} {
-					if err := amq.Send(ctx, e.AMQ, e.Paths.Root(), pair[0], pair[1], "request", "body"); err != nil {
+					if err := amqSend(ctx, e.AMQ, e.Paths.Root(), pair[0], pair[1], "request", "body"); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -112,7 +112,7 @@ func TestManagedMailHelpNeverReadsStdin(t *testing.T) {
 func TestManagedMailImplicitTerminalBodyIsUsageError(t *testing.T) {
 	e, ctx := managedWorld(t)
 	terminal := managedTerminal(t)
-	if err := amq.Send(ctx, e.AMQ, e.Paths.Root(), "codex-01", "claude-02", "request", "body"); err != nil {
+	if err := amqSend(ctx, e.AMQ, e.Paths.Root(), "codex-01", "claude-02", "request", "body"); err != nil {
 		t.Fatal(err)
 	}
 	ids, err := amq.Unread(e.Paths.Root(), "claude-02")

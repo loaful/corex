@@ -77,29 +77,6 @@ func TestConversationTitleNamesHandle(t *testing.T) {
 	}
 }
 
-// Claude Code and Pi are offered their title once a hook carries it, and
-// want it again when it changes; Codex and agy take none, whatever their
-// terminal shows.
-func TestEpicTitleTracking(t *testing.T) {
-	const want = "reviewer(claude-01) | [auth-refresh] fix login"
-	for _, k := range []Kind{Claude, Pi} {
-		if got := TrackTitle(k, want, ""); got != (TitleState{Status: TitleDesired, Desired: want}) {
-			t.Errorf("%s never offered: %+v", k, got)
-		}
-		if got := TrackTitle(k, want, "reviewer(claude-01)"); got != (TitleState{Status: TitleDesired, Desired: want, Offered: "reviewer(claude-01)"}) {
-			t.Errorf("%s offered an older title: %+v", k, got)
-		}
-		if got := TrackTitle(k, want, want); got != (TitleState{Status: TitleOffered, Desired: want, Offered: want}) {
-			t.Errorf("%s offered it: %+v", k, got)
-		}
-	}
-	for _, k := range []Kind{Codex, Agy} {
-		if got := TrackTitle(k, want, want); got != (TitleState{Status: TitleUnsupported, Desired: want}) {
-			t.Errorf("%s: %+v", k, got)
-		}
-	}
-}
-
 // Agents are told the Rex session label is the human's Epic, whether or not
 // they have a task yet.
 func TestEpicTitleNoticeForbidsSessionRename(t *testing.T) {

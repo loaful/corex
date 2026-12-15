@@ -122,15 +122,15 @@ func TestInputMergesLikeFlags(t *testing.T) {
 	}
 }
 
-// Durations take a Go duration or bare seconds, positive and at most a day.
+// Durations take a Go duration or bare seconds, positive and bounded.
 func TestParseDuration(t *testing.T) {
 	for in, want := range map[string]time.Duration{"60": time.Minute, "90s": 90 * time.Second, "2m": 2 * time.Minute, "1.5": 1500 * time.Millisecond} {
-		if d, err := ParseDuration(in); err != nil || d != want {
+		if d, err := ParseDurationBounded(in, 24*time.Hour); err != nil || d != want {
 			t.Errorf("%q = %v, %v; want %v", in, d, err, want)
 		}
 	}
 	for _, in := range []string{"", "abc", "-5", "0", "-1s", "25h"} {
-		if d, err := ParseDuration(in); err == nil {
+		if d, err := ParseDurationBounded(in, 24*time.Hour); err == nil {
 			t.Errorf("%q accepted as %v", in, d)
 		}
 	}

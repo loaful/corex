@@ -95,25 +95,38 @@ func TestProjectedDelivery(t *testing.T) {
 	}
 }
 
-// who's LAST DOORBELL column reads the projection; it must say what
-// DeliveryStatus says of the same history.
-func TestDoorbellSummaryIsDeliveryStatus(t *testing.T) {
-	now := t0.Add(time.Hour)
-	histories := [][]Attempt{
-		nil,
-		{{At: t0, Outcome: Outcome{Progress: Accepted}}},
-		{{At: t0, Outcome: Outcome{Progress: Deferred, Code: "box_not_found"}}, {At: t0.Add(time.Minute), Outcome: Outcome{Progress: Deferred, Code: "box_not_found"}}},
+// who's LAST DOORBELL column reads the projection: an accepted doorbell stays
+// visible, while an outcome short of accepted is shown only while unread mail
+// waits, with the streak starting at the first identical outcome.
+func TestDoorbellSummary(t *testing.T) {
+	now := t0.Add(30 * time.Minute)
+	at := func(min int, p Progress, code string) Attempt {
+		return Attempt{At: t0.Add(time.Duration(min) * time.Minute), Outcome: Outcome{Progress: p, Code: code}}
 	}
-	for _, h := range histories {
-		for _, unread := range []int{0, 1} {
-			o := agentObs("codex-01")
-			o.Kind = Codex
-			o.Doorbells = h
-			o.Unread = make([]string, unread)
-			got := Project(Observations{Agents: []AgentObservation{o}}).Agents[0].DoorbellSummary(now)
-			if want := DeliveryStatus(h, unread, now); got != want {
-				t.Errorf("history %v unread %d: %q, want %q", h, unread, got, want)
-			}
+	cases := []struct {
+		name    string
+		history []Attempt
+		unread  int
+		want    string
+	}{
+		{"no doorbell yet", nil, 0, "-"},
+		{"no doorbell with unread", nil, 1, "-"},
+		{"accepted stays when drained", []Attempt{at(28, Accepted, "")}, 0, "accepted 2m"},
+		{"accepted with unread", []Attempt{at(28, Accepted, "")}, 1, "accepted 2m"},
+		{"drained after a deferral", []Attempt{at(2, Deferred, "agent_working")}, 0, "-"},
+		{"drained after a failure", []Attempt{at(2, Failed, "block_gone")}, 0, "-"},
+		{"stuck on the same reason", []Attempt{at(1, Accepted, ""), at(7, Deferred, "box_not_found"), at(15, Deferred, "box_not_found"), at(29, Deferred, "box_not_found")}, 2, "deferred box_not_found 23m"},
+		{"a different reason restarts the streak", []Attempt{at(2, Deferred, "agent_working"), at(26, Deferred, "draft_in_box")}, 1, "deferred draft_in_box 4m"},
+		{"seconds", []Attempt{{At: now.Add(-40 * time.Second), Outcome: Outcome{Progress: Failed, Code: "block_gone"}}}, 1, "failed block_gone 40s"},
+	}
+	for _, c := range cases {
+		o := agentObs("codex-01")
+		o.Kind = Codex
+		o.Doorbells = c.history
+		o.Unread = make([]string, c.unread)
+		got := Project(Observations{Agents: []AgentObservation{o}}).Agents[0].DoorbellSummary(now)
+		if got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
 		}
 	}
 }

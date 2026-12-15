@@ -9,8 +9,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/loaful/corex/internal/amq"
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/rex"
 	"github.com/loaful/corex/internal/store"
@@ -175,7 +173,7 @@ func TestDuplicateRefusalChangesNothingAndIsToldAtStartAndPrompt(t *testing.T) {
 		t.Fatal(err)
 	}
 	ids, _ := w.e.Store.Identities()
-	boxes, _ := amq.Agents(w.e.Paths.Root())
+	boxes, _ := amqAgents(w.e.Paths.Root())
 
 	want := "conversation " + sbSession + " is live as " + string(original) + " in " + sbIncumbentBlock + "; this pane has no AMQ identity until that pane closes"
 	for _, c := range []struct{ event, notice string }{
@@ -196,7 +194,7 @@ func TestDuplicateRefusalChangesNothingAndIsToldAtStartAndPrompt(t *testing.T) {
 		t.Errorf("the pane's previous agent was moved: %+v", l)
 	}
 	idsAfter, _ := w.e.Store.Identities()
-	boxesAfter, _ := amq.Agents(w.e.Paths.Root())
+	boxesAfter, _ := amqAgents(w.e.Paths.Root())
 	if len(idsAfter) != len(ids) || !slices.Equal(boxes, boxesAfter) {
 		t.Errorf("the refusal named a handle or made a mailbox: identities %d -> %d, mailboxes %v -> %v", len(ids), len(idsAfter), boxes, boxesAfter)
 	}

@@ -184,7 +184,7 @@ func TestAgyTurnLedgerFixesFrozenOSCDeadlock(t *testing.T) {
 		if _, err := e.Hook(context.Background(), EventStop, core.Agy, loc, HookInput{ConversationID: "conv-42", TerminationReason: "NO_TOOL_CALL"}); err != nil {
 			t.Fatal(err)
 		}
-		if err := amq.Send(context.Background(), e.AMQ, e.Paths.Root(), "orch-01", "agy-42", "task", "ping"); err != nil {
+		if err := amqSend(context.Background(), e.AMQ, e.Paths.Root(), "orch-01", "agy-42", "task", "ping"); err != nil {
 			t.Fatal(err)
 		}
 		// Simulate agy starting Turn 2 right after the doorbell is submitted.
@@ -210,7 +210,7 @@ func TestAgyTurnLedgerFixesFrozenOSCDeadlock(t *testing.T) {
 		if _, err := e.Hook(context.Background(), EventStop, core.Agy, loc, HookInput{ConversationID: "conv-42", TerminationReason: "NO_TOOL_CALL"}); err != nil {
 			t.Fatal(err)
 		}
-		if err := amq.Send(context.Background(), e.AMQ, e.Paths.Root(), "orch-01", "agy-42", "task", "ping"); err != nil {
+		if err := amqSend(context.Background(), e.AMQ, e.Paths.Root(), "orch-01", "agy-42", "task", "ping"); err != nil {
 			t.Fatal(err)
 		}
 		o := e.Inject(context.Background(), InjectRequest{Handle: "agy-42", Root: e.Paths.Root()})
@@ -231,7 +231,7 @@ func TestAgyTurnLedgerFixesFrozenOSCDeadlock(t *testing.T) {
 		if _, err := e.Hook(context.Background(), EventStop, core.Agy, loc, HookInput{ConversationID: "conv-42", TerminationReason: "NO_TOOL_CALL"}); err != nil {
 			t.Fatal(err)
 		}
-		if err := amq.Send(context.Background(), e.AMQ, e.Paths.Root(), "orch-01", "agy-42", "task", "ping"); err != nil {
+		if err := amqSend(context.Background(), e.AMQ, e.Paths.Root(), "orch-01", "agy-42", "task", "ping"); err != nil {
 			t.Fatal(err)
 		}
 		o := e.Inject(context.Background(), InjectRequest{Handle: "agy-42", Root: e.Paths.Root()})
@@ -368,7 +368,7 @@ func TestTurnLedgerHookFiltersContinuingAndIncarnation(t *testing.T) {
 		if _, err := e.Hook(context.Background(), EventPreInvocation, core.Agy, loc, HookInput{ConversationID: "conv-42"}); err != nil {
 			t.Fatal(err)
 		}
-		if err := amq.Send(context.Background(), e.AMQ, e.Paths.Root(), "orch-01", "agy-42", "task", "unread"); err != nil {
+		if err := amqSend(context.Background(), e.AMQ, e.Paths.Root(), "orch-01", "agy-42", "task", "unread"); err != nil {
 			t.Fatal(err)
 		}
 		*now = now.Add(time.Second)
@@ -525,7 +525,7 @@ func TestTurnLedgerHookFiltersContinuingAndIncarnation(t *testing.T) {
 			t.Fatalf("Pi prompt: %+v ok=%v err=%v", tr, ok, err)
 		}
 		// Continuing settle (with unread mail) keeps working.
-		if err := amq.Send(context.Background(), e.AMQ, e.Paths.Root(), "orch-01", "pi-07", "task", "go"); err != nil {
+		if err := amqSend(context.Background(), e.AMQ, e.Paths.Root(), "orch-01", "pi-07", "task", "go"); err != nil {
 			t.Fatal(err)
 		}
 		if r, err := e.Hook(context.Background(), EventSettle, core.Pi, piLoc, HookInput{SessionID: "sid-pi7", AgentPID: os.Getpid(), Outcome: "completed"}); err != nil || r.Notice == "" {
@@ -554,7 +554,7 @@ func TestTurnLedgerHookFiltersContinuingAndIncarnation(t *testing.T) {
 		if _, err := e.Hook(context.Background(), EventStop, core.Agy, loc, HookInput{ConversationID: "conv-42", TerminationReason: "NO_TOOL_CALL"}); err != nil {
 			t.Fatal(err)
 		}
-		if err := amq.Send(context.Background(), e.AMQ, e.Paths.Root(), "orch-01", "agy-42", "task", "ping"); err != nil {
+		if err := amqSend(context.Background(), e.AMQ, e.Paths.Root(), "orch-01", "agy-42", "task", "ping"); err != nil {
 			t.Fatal(err)
 		}
 		fired := false
@@ -598,7 +598,7 @@ func TestTurnLedgerHookFiltersContinuingAndIncarnation(t *testing.T) {
 				errs[0] = err.Error()
 				return
 			}
-			if err := amq.Send(context.Background(), e2.AMQ, e2.Paths.Root(), "orch-01", "agy-42", "task", "ping"); err != nil {
+			if err := amqSend(context.Background(), e2.AMQ, e2.Paths.Root(), "orch-01", "agy-42", "task", "ping"); err != nil {
 				errs[0] = err.Error()
 				return
 			}
@@ -636,7 +636,7 @@ func TestTurnLedgerHookFiltersContinuingAndIncarnation(t *testing.T) {
 				errs[1] = err.Error()
 				return
 			}
-			if err := amq.Send(context.Background(), e3.AMQ, e3.Paths.Root(), "orch-01", "agy-42", "task", "ping"); err != nil {
+			if err := amqSend(context.Background(), e3.AMQ, e3.Paths.Root(), "orch-01", "agy-42", "task", "ping"); err != nil {
 				errs[1] = err.Error()
 				return
 			}
@@ -660,7 +660,7 @@ func TestTurnLedgerHookFiltersContinuingAndIncarnation(t *testing.T) {
 			defer wg.Done()
 			// Case 5: Competing OSC rise during Write with capture error retains Pending.
 			ft5.st = rex.Status{State: "idle", App: "antigravity"}
-			if err := amq.Send(context.Background(), e5.AMQ, e5.Paths.Root(), "orch-01", "agy-42", "task", "ping"); err != nil {
+			if err := amqSend(context.Background(), e5.AMQ, e5.Paths.Root(), "orch-01", "agy-42", "task", "ping"); err != nil {
 				errs[2] = err.Error()
 				return
 			}
@@ -683,7 +683,7 @@ func TestTurnLedgerHookFiltersContinuingAndIncarnation(t *testing.T) {
 		// Case 4: OSC-only competing rise (idle -> working) before Write aborts cleanly.
 		e4, ft4, _, _, _ := frozenAgyWorld(t, false)
 		ft4.st = rex.Status{State: "idle", App: "antigravity"}
-		if err := amq.Send(context.Background(), e4.AMQ, e4.Paths.Root(), "orch-01", "agy-42", "task", "ping"); err != nil {
+		if err := amqSend(context.Background(), e4.AMQ, e4.Paths.Root(), "orch-01", "agy-42", "task", "ping"); err != nil {
 			t.Fatal(err)
 		}
 		flipped := false
@@ -742,7 +742,7 @@ func TestTurnLedgerHookFiltersContinuingAndIncarnation(t *testing.T) {
 		if why, err := e.unrest(context.Background(), ft, rec); err != nil || why != "" {
 			t.Fatalf("unrest after restored I/O with frozen working OSC: why=%q err=%v, want at rest", why, err)
 		}
-		if err := amq.Send(context.Background(), e.AMQ, e.Paths.Root(), "orch-01", "agy-42", "task", "ping"); err != nil {
+		if err := amqSend(context.Background(), e.AMQ, e.Paths.Root(), "orch-01", "agy-42", "task", "ping"); err != nil {
 			t.Fatal(err)
 		}
 		ft.onWrite = func(_, _ string) {
@@ -805,7 +805,7 @@ func TestTurnLedgerHookFiltersContinuingAndIncarnation(t *testing.T) {
 		if why, err := e.unrest(context.Background(), ft, rec); err != nil || why != "" {
 			t.Fatalf("unrest after PaneTitle idle heal: why=%q err=%v, want at rest", why, err)
 		}
-		if err := amq.Send(context.Background(), e.AMQ, e.Paths.Root(), "orch-01", "agy-42", "task", "ping"); err != nil {
+		if err := amqSend(context.Background(), e.AMQ, e.Paths.Root(), "orch-01", "agy-42", "task", "ping"); err != nil {
 			t.Fatal(err)
 		}
 		ft.onWrite = func(_, _ string) {

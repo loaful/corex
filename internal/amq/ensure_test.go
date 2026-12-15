@@ -272,7 +272,7 @@ func TestEnsureMailboxConcurrentMakers(t *testing.T) {
 			if err := errors.Join(errs...); err != nil {
 				t.Fatal(err)
 			}
-			got, err := Agents(root)
+			got, err := amqAgents(root)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -321,7 +321,7 @@ func TestEnsureMailboxSurvivesAnOlderRosterWriter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	snapshot, err := Agents(root)
+	snapshot, err := amqAgents(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -341,7 +341,7 @@ func TestEnsureMailboxSurvivesAnOlderRosterWriter(t *testing.T) {
 	if err := <-added; err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := Agents(root); !slices.Contains(got, "pi-01") || !mailboxPresent(root, "pi-01") {
+	if got, _ := amqAgents(root); !slices.Contains(got, "pi-01") || !mailboxPresent(root, "pi-01") {
 		t.Fatalf("roster %v: pi-01 was lost to the older writer", got)
 	}
 }

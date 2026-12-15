@@ -55,7 +55,7 @@ func TestInjectBlocksClaudeCountdownShadowedByScrollbackBox(t *testing.T) {
 			if err := e.AMQ.EnsureMailbox(context.Background(), e.Paths.Root(), "claude-01"); err != nil {
 				t.Fatal(err)
 			}
-			if err := amq.Send(context.Background(), e.AMQ, e.Paths.Root(), "human", "claude-01", "hi", "body"); err != nil {
+			if err := amqSend(context.Background(), e.AMQ, e.Paths.Root(), "human", "claude-01", "hi", "body"); err != nil {
 				t.Fatal(err)
 			}
 			o := e.Inject(context.Background(), InjectRequest{Handle: "claude-01", Root: e.Paths.Root()})
@@ -125,7 +125,7 @@ func TestConfirmEraseAbortsWhenUserTypesBeforePreEraseCapture(t *testing.T) {
 	if err := e.AMQ.EnsureMailbox(context.Background(), e.Paths.Root(), "codex"); err != nil {
 		t.Fatal(err)
 	}
-	if err := amq.Send(context.Background(), e.AMQ, e.Paths.Root(), "human", "codex", "hi", "body"); err != nil {
+	if err := amqSend(context.Background(), e.AMQ, e.Paths.Root(), "human", "codex", "hi", "body"); err != nil {
 		t.Fatal(err)
 	}
 	o := e.Inject(context.Background(), InjectRequest{Handle: "codex", Root: e.Paths.Root()})
@@ -335,7 +335,7 @@ func TestInjectEscalatesStuckStealthPersonalAndUnsupervisedHandles(t *testing.T)
 		if err := e.AMQ.EnsureMailbox(context.Background(), e.Paths.Root(), "codex-solo"); err != nil {
 			t.Fatal(err)
 		}
-		if err := amq.Send(context.Background(), e.AMQ, e.Paths.Root(), "human", "codex-solo", "hi", "ping"); err != nil {
+		if err := amqSend(context.Background(), e.AMQ, e.Paths.Root(), "human", "codex-solo", "hi", "ping"); err != nil {
 			t.Fatal(err)
 		}
 

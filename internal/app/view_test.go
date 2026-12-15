@@ -104,7 +104,7 @@ func TestSessionViewTwoTierRefresh(t *testing.T) {
 	report := sendID(t, e, "claude-02", "--to", "claude-01", "--kind", "status", "--subject", "done", "--body", "CONTROL: tests pass on token refresh")
 	review := sendID(t, e, "claude-01", "--to", "codex-03", "--kind", "review_request", "--subject", "review token refresh", "--body", "CONTROL: please review")
 	peer := sendID(t, e, "claude-02", "--to", "codex-03", "--subject", "handoff", "--body", "PEER: the diff is on the branch")
-	if err := amq.Send(ctx, e.AMQ, e.Paths.Root(), "codex-03", "claude-02", "raw", "RAW: sent without the adapter"); err != nil {
+	if err := amqSend(ctx, e.AMQ, e.Paths.Root(), "codex-03", "claude-02", "raw", "RAW: sent without the adapter"); err != nil {
 		t.Fatal(err)
 	}
 	raw := unread(t, e, "claude-02")[0]
@@ -227,7 +227,7 @@ func TestSessionViewLeadReadsByID(t *testing.T) {
 	e := viewWorld(t)
 	ctx := context.Background()
 	peer := sendID(t, e, "claude-02", "--to", "codex-03", "--subject", "handoff", "--body", "PEER: the diff is on the branch")
-	if err := amq.Send(ctx, e.AMQ, e.Paths.Root(), "codex-03", "claude-02", "raw", "RAW: sent without the adapter"); err != nil {
+	if err := amqSend(ctx, e.AMQ, e.Paths.Root(), "codex-03", "claude-02", "raw", "RAW: sent without the adapter"); err != nil {
 		t.Fatal(err)
 	}
 	raw := unread(t, e, "claude-02")[0]

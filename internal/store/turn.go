@@ -88,12 +88,3 @@ func (s Store) PutTurn(h core.Handle, rec TurnRecord) error {
 	}
 	return fsutil.WriteAtomic(s.turnPath(h), append(b, '\n'))
 }
-
-// ClearTurn removes h's turn ledger record if present.
-func (s Store) ClearTurn(h core.Handle) error {
-	err := os.Remove(s.turnPath(h))
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	return err
-}

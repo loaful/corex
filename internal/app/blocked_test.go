@@ -7,8 +7,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/loaful/corex/internal/amq"
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/rex"
 	"github.com/loaful/corex/internal/store"
@@ -93,7 +91,7 @@ func TestABlockedOrchestratorIsToldToAnotherFamily(t *testing.T) {
 func TestABlockedPeerWithMailIsReportedOnce(t *testing.T) {
 	e, term, orch, s, now, _ := healthWorld(t)
 	term.states = map[string]rex.Status{block: {State: "blocked", Kind: "permission"}}
-	if err := amq.Send(context.Background(), e.AMQ, e.Paths.Root(), "orch-01", "codex", "task", "do it"); err != nil {
+	if err := amqSend(context.Background(), e.AMQ, e.Paths.Root(), "orch-01", "codex", "task", "do it"); err != nil {
 		t.Fatal(err)
 	}
 	inject(e) // the injector records agent_blocked
@@ -115,7 +113,7 @@ func TestABlockedPeerWithMailIsReportedOnce(t *testing.T) {
 func TestTheOrchestratorBlockedWithMailReachesTheDesktop(t *testing.T) {
 	e, term, orch, s, now, desktop := healthWorld(t)
 	term.states = map[string]rex.Status{"block:g": {State: "blocked", Kind: "question"}}
-	if err := amq.Send(context.Background(), e.AMQ, e.Paths.Root(), "codex", "orch-01", "report", "done"); err != nil {
+	if err := amqSend(context.Background(), e.AMQ, e.Paths.Root(), "codex", "orch-01", "report", "done"); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.Store.RecordInject("orch-01", core.Outcome{Progress: core.Deferred, Code: "agent_blocked"}, e.Now()); err != nil {
@@ -140,7 +138,7 @@ func TestMailDoesNotResetABlock(t *testing.T) {
 	e.watchdog(context.Background(), orch, s)
 	*now = now.Add(core.StuckFor + time.Second)
 	e.watchdog(context.Background(), orch, s)
-	if err := amq.Send(context.Background(), e.AMQ, e.Paths.Root(), "codex", "orch-01", "report", "done"); err != nil {
+	if err := amqSend(context.Background(), e.AMQ, e.Paths.Root(), "codex", "orch-01", "report", "done"); err != nil {
 		t.Fatal(err)
 	}
 	e.watchdog(context.Background(), orch, s)

@@ -373,11 +373,6 @@ func CheckArtifactName(rel string) error {
 	return nil
 }
 
-// ParseDuration reads a positive duration (90s, 2m) or bare seconds (60), up to 24h.
-func ParseDuration(s string) (time.Duration, error) {
-	return ParseDurationBounded(s, 24*time.Hour)
-}
-
 // ParseDurationBounded reads a positive duration (90s, 2m) or bare seconds (60),
 // bounded above by maxD.
 func ParseDurationBounded(s string, maxD time.Duration) (time.Duration, error) {
