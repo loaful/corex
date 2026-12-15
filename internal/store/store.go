@@ -568,8 +568,9 @@ func (s Store) PutHealthMark(block string, m HealthMark) error {
 // in a file of its own, written whole and removed whole, so the hooks need
 // no lock and never wait on the watchdog.
 type TurnError struct {
-	At time.Time `json:"at"`
-	By string    `json:"by"`
+	At     time.Time `json:"at"`
+	By     string    `json:"by"`
+	Detail string    `json:"detail,omitempty"`
 }
 
 func (s Store) turnErrorPath(h core.Handle) string {
@@ -609,16 +610,86 @@ func (s Store) ClearTurnError(h core.Handle) error {
 	return err
 }
 
+// TurnLimit is a stop hook's note that the agent run By (turnKey) of a
+// handle hit a harness turn limit At; that agent's next turn removes it.
+// Kept separate from TurnError so turn_limit never marks an agent flagged
+// for error-recipient routing (F5).
+type TurnLimit struct {
+	At     time.Time `json:"at"`
+	By     string    `json:"by"`
+	Detail string    `json:"detail,omitempty"`
+}
+
+func (s Store) turnLimitPath(h core.Handle) string {
+	return filepath.Join(s.P.Home, "turn-limit", fileKey(string(h))+".json")
+}
+
+// TurnLimit returns h's turn limit mark; ok is false when there is none.
+func (s Store) TurnLimit(h core.Handle) (tl TurnLimit, ok bool, err error) {
+	b, err := os.ReadFile(s.turnLimitPath(h))
+	if errors.Is(err, fs.ErrNotExist) {
+		return TurnLimit{}, false, nil
+	}
+	if err != nil {
+		return TurnLimit{}, false, err
+	}
+	if err := json.Unmarshal(b, &tl); err != nil {
+		return TurnLimit{}, false, fmt.Errorf("%s: %w", s.turnLimitPath(h), err)
+	}
+	return tl, !tl.At.IsZero(), nil
+}
+
+// PutTurnLimit replaces h's turn limit mark.
+func (s Store) PutTurnLimit(h core.Handle, tl TurnLimit) error {
+	b, err := json.Marshal(tl)
+	if err != nil {
+		return err
+	}
+	return fsutil.WriteAtomic(s.turnLimitPath(h), b)
+}
+
+// ClearTurnLimit removes h's turn limit mark.
+func (s Store) ClearTurnLimit(h core.Handle) error {
+	err := os.Remove(s.turnLimitPath(h))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
 // Summon is what a summoner wrote before launching an agent, keyed by the
 // token the launch carries in its environment, for the adoption with that
 // token to copy into its identity. Until then it reserves a place in the
 // session's cap.
 type Summon struct {
-	Parent  core.Handle `json:"parent"`
-	Depth   int         `json:"depth"`
-	For     string      `json:"for"`
-	Session string      `json:"session"`
-	At      time.Time   `json:"at"`
+	Parent core.Handle `json:"parent"`
+	Depth  int         `json:"depth"`
+	For    string      `json:"for"`
+	// Resume is the departed handle this summon is resuming ("" for a start).
+	Resume core.Handle `json:"resume,omitempty"`
+	// Server and Block name the Rex pane opened for this summon once
+	// launchLocked created it ("" until launched).
+	Server  string    `json:"server,omitempty"`
+	Block   string    `json:"block,omitempty"`
+	Session string    `json:"session"`
+	At      time.Time `json:"at"`
+}
+
+// Resumes reports whether sm is a summon resuming handle h: either Resume
+// names h, or (for tokens written before Resume existed) For names h.
+func (sm Summon) Resumes(h core.Handle) bool {
+	if h == "" {
+		return false
+	}
+	if sm.Resume != "" {
+		return sm.Resume == h
+	}
+	return sm.For == string(h)
+}
+
+// Expired reports whether sm no longer holds its pending reservation at now.
+func (sm Summon) Expired(now time.Time) bool {
+	return now.Sub(sm.At) >= PendingSummonFor
 }
 
 // PendingSummonFor is how long an unconsumed summon reserves a place: a
@@ -638,6 +709,17 @@ func (s Store) PutSummon(token string, sm Summon) error {
 		return err
 	}
 	return fsutil.WriteAtomic(s.summonPath(token), b)
+}
+
+// SetSummonBlock records the Rex server and block opened for token once
+// launchLocked created its pane, if token still exists.
+func (s Store) SetSummonBlock(token, server, block string) error {
+	sm, ok, err := s.Summon(token)
+	if err != nil || !ok {
+		return err
+	}
+	sm.Server, sm.Block = server, block
+	return s.PutSummon(token, sm)
 }
 
 // Summon reads the launch under token without consuming its reservation.
@@ -669,6 +751,34 @@ func (s Store) DeleteSummon(token string) error {
 	return err
 }
 
+// Summons lists every recorded summon token of session by its token key,
+// expired ones included. Unreadable or malformed files are skipped.
+func (s Store) Summons(session string) (map[string]Summon, error) {
+	entries, err := os.ReadDir(s.P.summons())
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]Summon{}
+	for _, en := range entries {
+		key, ok := strings.CutSuffix(en.Name(), ".json")
+		if !ok || en.IsDir() {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(s.P.summons(), en.Name()))
+		if err != nil {
+			continue
+		}
+		var sm Summon
+		if json.Unmarshal(b, &sm) == nil && sm.Session == session {
+			out[key] = sm
+		}
+	}
+	return out, nil
+}
+
 // PendingSummons counts the launches of session not yet adopted and not
 // yet expired at now.
 func (s Store) PendingSummons(session string, now time.Time) (int, error) {
@@ -680,25 +790,19 @@ func (s Store) PendingSummons(session string, now time.Time) (int, error) {
 // targets (a role, or a handle), a start or a resume, not yet adopted and
 // not yet expired at now.
 func (s Store) PendingSummonsFor(session string, targets map[string]bool, now time.Time) (int, error) {
-	return s.countPending(session, now, func(sm Summon) bool { return targets[sm.For] })
+	return s.countPending(session, now, func(sm Summon) bool {
+		return targets[sm.For] || (sm.Resume != "" && targets[string(sm.Resume)])
+	})
 }
 
 func (s Store) countPending(session string, now time.Time, keep func(Summon) bool) (int, error) {
-	entries, err := os.ReadDir(s.P.summons())
-	if errors.Is(err, fs.ErrNotExist) {
-		return 0, nil
-	}
+	all, err := s.Summons(session)
 	if err != nil {
 		return 0, err
 	}
 	n := 0
-	for _, en := range entries {
-		b, err := os.ReadFile(filepath.Join(s.P.summons(), en.Name()))
-		if err != nil {
-			continue
-		}
-		var sm Summon
-		if json.Unmarshal(b, &sm) == nil && sm.Session == session && now.Sub(sm.At) < PendingSummonFor && keep(sm) {
+	for _, sm := range all {
+		if !sm.Expired(now) && keep(sm) {
 			n++
 		}
 	}

@@ -258,8 +258,8 @@ func TestDesignBrief(t *testing.T) {
 	if b := designBrief(epicGrant{asked: "pick a queue"}, "/repo"); !strings.Contains(b, "pick a queue") || strings.Contains(b, "/goal") {
 		t.Errorf("brief on the user's words: %q", b)
 	}
-	// Every other crew's lead still runs the goal on a claude harness.
-	if b := leadBrief(core.Claude, epicGrant{goal: "/g.md"}, "dev", "/repo"); !strings.HasPrefix(b, "/goal Load skill run-goal") {
+	// Every other crew's lead still runs the goal without a /goal prefix.
+	if b := leadBrief(epicGrant{goal: "/g.md"}, "dev", "/repo"); !strings.HasPrefix(b, "Load skill run-goal") {
 		t.Errorf("a dev lead's brief: %q", b)
 	}
 }
