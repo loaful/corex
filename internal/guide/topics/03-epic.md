@@ -165,7 +165,7 @@ corex hub notify --ref inbox:42 --event-id inbox-42 --summary "<hint>"
 the whole report), `attention` rows (`waiting_on_the_human`, `lead_departed`),
 and your own messages (`operator`), and rings the Epic's own personal agent
 (the one that opened it, else the one that linked it to the Hub), or the
-Hub's most recently active one when that agent is gone; `--epic` and
+Hub's most recently active one when that agent is gone; `--session` and
 `--kind` narrow it. `hub send` and `hub reply` keep your words and
 mail them to the linked Epic's live lead directly, as a control directive; a
 retry with the same `--op-id` sends it once.

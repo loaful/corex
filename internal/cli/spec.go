@@ -7,6 +7,7 @@ package cli
 import (
 	"context"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -76,10 +77,11 @@ type Arg struct {
 
 // Flag is one --name option. Bool flags take no value.
 type Flag struct {
-	Name     string `json:"name"`
-	Required bool   `json:"required,omitempty"`
-	Repeat   bool   `json:"repeatable,omitempty"`
-	Default  string `json:"default,omitempty"`
+	Name     string   `json:"name"`
+	Aliases  []string `json:"aliases,omitempty"`
+	Required bool     `json:"required,omitempty"`
+	Repeat   bool     `json:"repeatable,omitempty"`
+	Default  string   `json:"default,omitempty"`
 	Value
 	Help string `json:"help"`
 }
@@ -127,7 +129,7 @@ func (c *Command) Name() string { return strings.Join(c.Path, " ") }
 
 func (c *Command) flag(name string) *Flag {
 	for i := range c.Flags {
-		if c.Flags[i].Name == name {
+		if c.Flags[i].Name == name || slices.Contains(c.Flags[i].Aliases, name) {
 			return &c.Flags[i]
 		}
 	}

@@ -10,7 +10,7 @@ A running Epic's grant changes only through an amendment. Mail of any kind
 ```bash
 corex epic amend <session_id> --goal <new goal file> --asked "<the user's words>" --op-id <id>
 corex epic amend <session_id> --release "<item>=<target>" --asked "<the user's words>" --op-id <id>
-corex epic amend list [--epic <session_id>] [--all]
+corex epic amend list [--session <session_id>] [--all]
 corex epic amend show am-7 --text
 corex epic amend approve am-7 --expected-sha256 <proposal_sha256> --asked "<the user's yes, verbatim>"
 corex epic amend drop am-7

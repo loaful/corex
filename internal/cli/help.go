@@ -149,11 +149,19 @@ func (r *Registry) commandHelp(c *Command) Help {
 			if f.Default != "" {
 				def = " (default " + f.Default + ")"
 			}
+			aliases := ""
+			if len(f.Aliases) > 0 {
+				prefixed := make([]string, len(f.Aliases))
+				for i, a := range f.Aliases {
+					prefixed[i] = "--" + a
+				}
+				aliases = " (alias: " + strings.Join(prefixed, ", ") + ")"
+			}
 			kind := string(f.Kind)
 			if f.Kind == KindEnum {
 				kind = strings.Join(f.Enum, "|")
 			}
-			fmt.Fprintf(&b, "  --%s  (%s) %s%s\n", f.Name, kind, f.Help, def)
+			fmt.Fprintf(&b, "  --%s  (%s) %s%s%s\n", f.Name, kind, f.Help, aliases, def)
 		}
 	}
 	b.WriteString("  --json | --text  output mode (default: text on a terminal, JSON otherwise)\n")
@@ -252,7 +260,7 @@ func (r *Registry) Schema() Schema {
 			Version:  out.Version,
 			Success:  `{"ok":true,"v":2,"data":{...},"meta":{"verb":"...","trace_id":"..."},"warnings":[]}`,
 			Failure:  `{"ok":false,"v":2,"data":null,"error":{"code","message","retryable","hint","next_action","details"},"meta":{...},"warnings":[]}`,
-			List:     `data is {"items":[...],"total":N,"truncated":bool,"next_cursor":"..."}; an empty list exits 0`,
+			List:     `list commands (list:true) return {"items":[...],"total":N,"truncated":bool,"next_cursor":"..."} with --limit, --cursor, and --fields (an empty list exits 0); bounded stream/sequence commands (mail drain, mail thread, hub inbox) support --fields and keep their own --limit or --since/next_since pagination`,
 			Partial:  `exit 7: ok:false and data holds what took effect; read data before ok`,
 			Streams:  `machine mode: one JSON line on stdout, nothing on stderr, failures and panics included; stream commands print schema:1 NDJSON frames once connected`,
 			Modes:    `machine off a terminal or with --json; text on a terminal or with --text`,

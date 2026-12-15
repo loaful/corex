@@ -102,7 +102,11 @@ func trustRootList(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if err != nil {
 		return cli.Result{}, err
 	}
-	return rootsResult(roots, false), nil
+	page, err := cli.Page(roots, in, "trust root list")
+	if err != nil {
+		return cli.Result{}, err
+	}
+	return cli.Result{Data: page}, nil
 }
 
 func trustRootAdd(c *cli.Ctx, in cli.Input) (cli.Result, error) { return updateRoots(c, in, true) }

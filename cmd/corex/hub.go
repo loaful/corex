@@ -9,6 +9,14 @@ import (
 	"github.com/loaful/corex/internal/hub"
 )
 
+// hubPage is the paginated list of resolved Hub directories alongside the
+// configured list and config path.
+type hubPage struct {
+	cli.List[hub.Dir]
+	Configured []string `json:"configured"`
+	Config     string   `json:"config"`
+}
+
 // hubList is the resolved Hub directories and the configured list.
 func hubList(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	dirs, err := hub.Dirs(c.Getenv)
@@ -26,7 +34,11 @@ func hubList(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if err != nil {
 		return cli.Result{}, err
 	}
-	return cli.Result{Data: map[string]any{"items": dirs, "total": len(dirs), "truncated": false, "configured": configured, "config": path}}, nil
+	page, err := cli.Page(dirs, in, "hub list")
+	if err != nil {
+		return cli.Result{}, err
+	}
+	return cli.Result{Data: hubPage{List: page, Configured: configured, Config: path}}, nil
 }
 
 func hubAdd(c *cli.Ctx, in cli.Input) (cli.Result, error) {
@@ -85,7 +97,7 @@ func hubInbox(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	ctx, cancel := within(c, wait+30*time.Second)
 	defer cancel()
 	page, err := env.ReadHubInbox(ctx, c.Getenv, app.HubInboxRequest{Hub: in.Str("hub"), Since: int64(in.Int("since")), Wait: wait,
-		Epic: in.Str("epic"), Kind: in.Str("kind"), Limit: in.Int("limit")})
+		Epic: in.Str("session"), Kind: in.Str("kind"), Limit: in.Int("limit")})
 	if err != nil {
 		return cli.Result{}, err
 	}
@@ -104,6 +116,9 @@ func hubReply(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 // hubMessage sends the Operator's message to an Epic's lead
 // (app.SendToLead).
 func hubMessage(c *cli.Ctx, in cli.Input, r app.HubSendRequest) (cli.Result, error) {
+	if in.Str("input") == "-" && in.Str("body") == "-" {
+		return cli.Result{}, cli.Usage(c.Cmd, "--input - and --body - both read stdin: give one of them as a file or text")
+	}
 	body, err := cli.ReadBody(in.Str("body"), c.Stdin)
 	if err != nil {
 		return cli.Result{}, err

@@ -259,6 +259,17 @@ func messageText(msg map[string]any) func(io.Writer) error {
 	}
 }
 
+// mailDrainItem declares the JSON fields of an item returned by mail drain
+// so --fields is validated before any unread mail is moved.
+type mailDrainItem struct {
+	amq.Header
+	Body       string `json:"body,omitempty"`
+	MovedToCur bool   `json:"moved_to_cur,omitempty"`
+	Truncated  bool   `json:"truncated,omitempty"`
+	TotalBytes int    `json:"total_bytes,omitempty"`
+	FullPath   string `json:"full_path,omitempty"`
+}
+
 func mailDrain(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	m, err := openMailbox(c)
 	if err != nil {
@@ -466,11 +477,22 @@ func mailThread(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 }
 
 func mailTrace(c *cli.Ctx, in cli.Input) (cli.Result, error) {
+	flagID, argID := in.Str("id"), in.Arg("id")
+	if flagID != "" && argID != "" {
+		return cli.Result{}, cli.Usage(c.Cmd, "pass the message id as --id or as a positional argument, not both")
+	}
+	id := flagID
+	if id == "" {
+		id = argID
+	}
+	if id == "" {
+		return cli.Result{}, cli.Usage(c.Cmd, "--id is required")
+	}
 	m, err := openMailbox(c)
 	if err != nil {
 		return cli.Result{}, err
 	}
-	args := []string{in.Arg("id"), "--json"}
+	args := []string{id, "--json"}
 	if in.Bool("follow") {
 		args = append(args, "--follow")
 	}
@@ -478,7 +500,7 @@ func mailTrace(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if err := m.run("trace", args, &doc); err != nil {
 		return cli.Result{}, err
 	}
-	return cli.Result{Data: map[string]any{"id": in.Arg("id"), "trace": doc}}, nil
+	return cli.Result{Data: map[string]any{"id": id, "trace": doc}}, nil
 }
 
 func mailDLQList(c *cli.Ctx, in cli.Input) (cli.Result, error) {

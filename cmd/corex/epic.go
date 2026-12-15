@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"time"
@@ -85,6 +86,9 @@ func readText(v string, stdin io.Reader) (string, error) {
 // epicClose closes an Epic for the Operator running it, on the user's words (--asked, the named confirmation, checked before anything
 // else so a missing one is exit 2 anywhere).
 func epicClose(c *cli.Ctx, in cli.Input) (cli.Result, error) {
+	if in.Str("input") == "-" && in.Str("asked") == "-" {
+		return cli.Result{}, cli.Usage(c.Cmd, "--input - and --asked - both read stdin: give one of them as a file or text")
+	}
 	session := in.Arg("session")
 	asked, err := readText(in.Str("asked"), c.Stdin)
 	if err != nil {
@@ -113,6 +117,9 @@ func epicClose(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 // personal agent of a Hub it is linked to or for the user; what it began is
 // in data even when part of it failed, which exits 7 (partial_start).
 func epicRevive(c *cli.Ctx, in cli.Input) (cli.Result, error) {
+	if in.Str("input") == "-" && in.Str("asked") == "-" {
+		return cli.Result{}, cli.Usage(c.Cmd, "--input - and --asked - both read stdin: give one of them as a file or text")
+	}
 	asked, err := readText(in.Str("asked"), c.Stdin)
 	if err != nil {
 		return cli.Result{}, err
@@ -405,7 +412,12 @@ func epicArtifacts(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if err != nil {
 		return cli.Result{}, err
 	}
-	return cli.Result{Data: cli.List[store.Manifest]{Items: ms, Total: len(ms)}}, nil
+	scope := fmt.Sprintf("epic artifacts|%s|%d", in.Arg("session"), in.Int("seq"))
+	page, err := cli.Page(ms, in, scope)
+	if err != nil {
+		return cli.Result{}, err
+	}
+	return cli.Result{Data: page}, nil
 }
 
 // epicMaterialize writes an Epic's artifacts into --into, byte for byte

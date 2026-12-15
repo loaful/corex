@@ -15,8 +15,14 @@ import (
 // Operator (app.ProposeAmendment).
 func epicAmend(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	goal, asked := in.Str("goal"), in.Str("asked")
-	if goal == "-" && asked == "-" {
-		return cli.Result{}, cli.Usage(c.Cmd, "--goal - and --asked - both read stdin: give one of them as a file or text")
+	stdinCount := 0
+	for _, v := range []string{in.Str("input"), goal, asked} {
+		if v == "-" {
+			stdinCount++
+		}
+	}
+	if stdinCount > 1 {
+		return cli.Result{}, cli.Usage(c.Cmd, "only one of --input, --goal, and --asked may read stdin (-)")
 	}
 	text, path, err := amendGoal(goal, c.Stdin)
 	if err != nil {
@@ -69,11 +75,16 @@ func epicAmendList(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if err != nil {
 		return cli.Result{}, err
 	}
-	items, err := env.ListAmendments(c.Getenv, app.AmendListRequest{Hub: in.Str("hub"), Epic: in.Str("epic"), All: in.Bool("all")})
+	items, err := env.ListAmendments(c.Getenv, app.AmendListRequest{Hub: in.Str("hub"), Epic: in.Str("session"), All: in.Bool("all")})
 	if err != nil {
 		return cli.Result{}, err
 	}
-	return cli.Result{Data: map[string]any{"items": items}}, nil
+	scope := fmt.Sprintf("epic amend list|%s|%s|%v", in.Str("hub"), in.Str("session"), in.Bool("all"))
+	page, err := cli.Page(items, in, scope)
+	if err != nil {
+		return cli.Result{}, err
+	}
+	return cli.Result{Data: page}, nil
 }
 
 // epicAmendShow shows one amendment with its diff for the Operator.
@@ -92,6 +103,9 @@ func epicAmendShow(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 // epicAmendApprove approves an amendment for the approver
 // (app.ApproveAmendment).
 func epicAmendApprove(c *cli.Ctx, in cli.Input) (cli.Result, error) {
+	if in.Str("input") == "-" && in.Str("asked") == "-" {
+		return cli.Result{}, cli.Usage(c.Cmd, "--input - and --asked - both read stdin: give one of them as a file or text")
+	}
 	asked, err := readText(in.Str("asked"), c.Stdin)
 	if err != nil {
 		return cli.Result{}, err

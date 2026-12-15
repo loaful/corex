@@ -821,3 +821,319 @@ func TestHubInboxReadsWithRexDown(t *testing.T) {
 		t.Error("hub inbox asked Rex or amq")
 	}
 }
+
+// Registry contract guardrails: every KindSessionID flag uses canonical
+// --session, every newly enabled mutating command accepts --input, stream/
+// sequence commands expose --fields, and corex schema documents both pagination
+// models.
+func TestRegistryContractGuardrails(t *testing.T) {
+	isolate(t)
+	r := registry()
+	for _, cmd := range r.Commands {
+		for _, fl := range cmd.Flags {
+			if fl.Kind == cli.KindSessionID && fl.Name != "session" {
+				t.Errorf("%s: KindSessionID flag --%s is not canonical --session", cmd.Name(), fl.Name)
+			}
+		}
+	}
+	for _, words := range [][]string{
+		{"epic", "close"}, {"epic", "revive"}, {"epic", "amend"}, {"epic", "amend", "approve"},
+		{"hub", "send"}, {"hub", "reply"}, {"hub", "notify"},
+	} {
+		cmd := r.Find(words...)
+		if cmd == nil || !cmd.Input {
+			t.Errorf("%v: expected Input: true", words)
+		}
+	}
+	for _, words := range [][]string{
+		{"epic", "amend", "list"}, {"epic", "artifacts"}, {"hub", "list"}, {"trust", "root", "list"}, {"skill", "list"},
+	} {
+		cmd := r.Find(words...)
+		if cmd == nil || !cmd.List {
+			t.Errorf("%v: expected List: true", words)
+		}
+	}
+	for _, words := range [][]string{{"mail", "drain"}, {"mail", "thread"}, {"hub", "inbox"}} {
+		cmd := r.Find(words...)
+		if cmd == nil || !cmd.Fields {
+			t.Errorf("%v: expected Fields: true", words)
+		}
+	}
+	// mail drain validates --fields before touching Rex or amq (mutating command with FieldModel).
+	check(t, []want{
+		{[]string{"mail", "drain", "--fields", "id,bogus_field"}, 2, "invalid_input"},
+		{[]string{"hub", "inbox", "--fields", "seq,bogus_field"}, 2, "invalid_input"},
+	})
+	code, env := machine(t, "schema")
+	if code != 0 || !strings.Contains(string(env.Data), "next_since") {
+		t.Fatalf("schema missing sequence pagination contract: exit %d %s", code, env.Data)
+	}
+}
+
+// trust root remove uses cli.KindPath so operators can remove a registered
+// trust root after deleting its directory from disk, while unregistered paths
+// still fail with a domain/internal error rather than KindDir invalid_input.
+func TestTrustRootRemoveDeletedDirectory(t *testing.T) {
+	isolate(t)
+	asTheUser(t)
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(base, "deleted-root")
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	check(t, []want{
+		{[]string{"trust", "root", "add", root}, 0, ""},
+	})
+	if err := os.RemoveAll(root); err != nil {
+		t.Fatal(err)
+	}
+	// Dry run succeeds on deleted registered root without removing it.
+	code, env := machine(t, "trust", "root", "remove", root, "--dry-run")
+	if code != 0 {
+		t.Fatalf("trust root remove deleted --dry-run: exit %d %+v", code, env.Error)
+	}
+	if code, env := machine(t, "trust", "root", "list"); code != 0 || !strings.Contains(string(env.Data), root) {
+		t.Fatalf("dry-run removed registered root: exit %d %s", code, env.Data)
+	}
+	// Real remove succeeds on deleted registered root.
+	if code, env := machine(t, "trust", "root", "remove", root); code != 0 {
+		t.Fatalf("trust root remove deleted: exit %d %+v", code, env.Error)
+	}
+	// Removing an unregistered nonexistent path fails with domain error, not invalid_input.
+	code, env = machine(t, "trust", "root", "remove", filepath.Join(base, "never-registered"), "--dry-run")
+	if code == 0 || env.code() == "invalid_input" {
+		t.Fatalf("unregistered nonexistent root: exit %d %q, want non-zero domain error", code, env.code())
+	}
+}
+
+// epic amend list and hub inbox accept canonical --session and legacy --epic
+// interchangeably, returning identical envelopes and rejecting both together.
+func TestSessionFlagAliasEquivalence(t *testing.T) {
+	home := isolate(t)
+	stubTools(t)
+	hub, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := store.Store{P: store.Paths{Home: filepath.Join(home, "state")}}
+	epicID := "session:01a1eac4-f222-7d79-9291-9a8a86d39ec3"
+	key := core.NewHubKey("unix:///t.sock", hub)
+	if err := s.PutLink(core.Link{Hub: key, Epic: core.SessionKey{Server: "unix:///t.sock", SessionID: epicID}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.AppendHubInbox(context.Background(), hub, store.HubInboxEntry{
+		Epic: epicID, HubKey: key, Kind: store.InboxHandBack, By: "agy-01", DedupeKey: "k-alias",
+	}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	// hub inbox: --session and --epic return identical output, --fields projects items.
+	c1, e1 := machine(t, "hub", "inbox", "--hub", hub, "--session", epicID)
+	c2, e2 := machine(t, "hub", "inbox", "--hub", hub, "--epic", epicID)
+	if c1 != 0 || c2 != 0 || !bytes.Equal(e1.Data, e2.Data) {
+		t.Fatalf("hub inbox --session vs --epic: (%d %s) vs (%d %s)", c1, e1.Data, c2, e2.Data)
+	}
+	cf, ef := machine(t, "hub", "inbox", "--hub", hub, "--session", epicID, "--fields", "seq,kind")
+	if cf != 0 || !strings.Contains(string(ef.Data), `"kind":"handback"`) || strings.Contains(string(ef.Data), `"dedupe_key"`) {
+		t.Fatalf("hub inbox --fields: exit %d %s", cf, ef.Data)
+	}
+
+	// epic amend list: --session and --epic return identical paginated list envelopes.
+	a1, ea1 := machine(t, "epic", "amend", "list", "--hub", hub, "--session", epicID)
+	a2, ea2 := machine(t, "epic", "amend", "list", "--hub", hub, "--epic", epicID)
+	if a1 != 0 || a2 != 0 || !bytes.Equal(ea1.Data, ea2.Data) {
+		t.Fatalf("epic amend list --session vs --epic: (%d %s) vs (%d %s)", a1, ea1.Data, a2, ea2.Data)
+	}
+	assertListEnvelope(t, "epic amend list", ea1.Data)
+
+	// Passing both --session and --epic is a usage error on both commands.
+	check(t, []want{
+		{[]string{"epic", "amend", "list", "--hub", hub, "--session", epicID, "--epic", epicID}, 2, "usage"},
+		{[]string{"hub", "inbox", "--hub", hub, "--session", epicID, "--epic", epicID}, 2, "usage"},
+	})
+}
+
+// mail trace accepts canonical --id and legacy positional <id>, rejecting both
+// or neither with exit 2 usage.
+func TestMailTraceFlagAndPositional(t *testing.T) {
+	isolate(t)
+	stubTools(t)
+	id := "2026-11-17T18-41-43.284Z_pid65763_92afbd15"
+	check(t, []want{
+		{[]string{"mail", "trace"}, 2, "usage"},
+		{[]string{"mail", "trace", "--id", id, id}, 2, "usage"},
+		{[]string{"mail", "trace", "--id", "../../etc/passwd"}, 2, "invalid_input"},
+		{[]string{"mail", "trace", "../../etc/passwd"}, 2, "invalid_input"},
+		// Both valid forms pass pre-I/O validation and reach the caller lookup (exit 5 outside Rex).
+		{[]string{"mail", "trace", "--id", id}, 5, "failed_precondition"},
+		{[]string{"mail", "trace", id}, 5, "failed_precondition"},
+	})
+}
+
+// All seven newly enabled mutating commands accept --input - JSON objects and
+// enforce the same validation and guards as CLI flags.
+func TestMutatingCommandsAcceptInputJSON(t *testing.T) {
+	isolate(t)
+	stubTools(t)
+	sid := "session:01a1eac4-f222-7d79-9291-9a8a86d39ec3"
+	sha := strings.Repeat("0a", 32)
+
+	// hub notify --input - succeeds end-to-end (no_live_personal exits 0).
+	r := invoke(t, `{"ref":"timer:7","event-id":"tick-input-7","summary":"standup","dry-run":true}`, "hub", "notify", "--input", "-")
+	env := decode(t, nil, r)
+	if r.code != 0 || !strings.Contains(string(env.Data), `"status":"no_live_personal"`) {
+		t.Fatalf("hub notify --input -: exit %d %s %+v", r.code, env.Data, env.Error)
+	}
+
+	hubDir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Each newly enabled command parses --input - and reaches its domain/precondition check
+	// (not exit 2 usage/invalid_input).
+	cases := []struct {
+		name     string
+		args     []string
+		stdin    string
+		wantCode int
+		wantErr  string
+	}{
+		{"epic close", []string{"epic", "close", "--input", "-"}, `{"session":"` + sid + `","asked":"close it","dry-run":true}`, 4, "not_found"},
+		{"epic revive", []string{"epic", "revive", "--input", "-"}, `{"session":"` + sid + `","asked":"revive it","dry-run":true}`, 4, "not_found"},
+		{"epic amend", []string{"epic", "amend", "--input", "-"}, `{"session":"` + sid + `","hub":"` + hubDir + `","asked":"update","op-id":"op-1","dry-run":true}`, 3, "permission_denied"},
+		{"epic amend approve", []string{"epic", "amend", "approve", "--input", "-"}, `{"am":"am-1","hub":"` + hubDir + `","expected-sha256":"` + sha + `","asked":"yes","dry-run":true}`, 4, "not_found"},
+		{"hub send", []string{"hub", "send", "--input", "-"}, `{"session":"` + sid + `","hub":"` + hubDir + `","body":"hello","dry-run":true}`, 3, "permission_denied"},
+		{"hub reply", []string{"hub", "reply", "--input", "-"}, `{"seq":12,"hub":"` + hubDir + `","body":"yes","dry-run":true}`, 4, "not_found"},
+	}
+	for _, tc := range cases {
+		r := invoke(t, tc.stdin, tc.args...)
+		env := decode(t, tc.args, r)
+		if r.code != tc.wantCode || env.code() != tc.wantErr {
+			t.Errorf("%s --input -: exit %d %q (%+v), want %d %q", tc.name, r.code, env.code(), env.Error, tc.wantCode, tc.wantErr)
+		}
+	}
+
+	// Unknown JSON keys are rejected with exit 2 usage.
+	r = invoke(t, `{"ref":"timer:7","event-id":"e1","unknown_key":true}`, "hub", "notify", "--input", "-")
+	if env := decode(t, nil, r); r.code != 2 || env.code() != "usage" {
+		t.Errorf("unknown key in --input: exit %d %q, want 2 usage", r.code, env.code())
+	}
+
+	// Guards still block --input invocations before execution.
+	t.Setenv("ME_UNATTENDED", "1")
+	r = invoke(t, `{"session":"`+sid+`","body":"hello","dry-run":true}`, "hub", "send", "--input", "-")
+	if env := decode(t, nil, r); r.code != 6 || env.code() != "guard_denied" {
+		t.Errorf("hub send --input - unattended: exit %d %q, want 6 guard_denied", r.code, env.code())
+	}
+}
+
+// Every List: true command returns the standard list envelope with items,
+// total, and truncated, and supports --limit, --cursor, and --fields.
+func TestListCommandsStandardEnvelope(t *testing.T) {
+	home := isolate(t)
+	stubTools(t)
+	asTheUser(t)
+
+	// Seed two trust roots, two hubs, and one epic artifact manifest so pagination is exercised.
+	r1, r2 := t.TempDir(), t.TempDir()
+	check(t, []want{
+		{[]string{"trust", "root", "add", r1, r2}, 0, ""},
+		{[]string{"hub", "add", r1}, 0, ""},
+		{[]string{"hub", "add", r2}, 0, ""},
+	})
+
+	// 1. skill list: pagination + cursor + fields.
+	code, env := machine(t, "skill", "list", "--limit", "2")
+	if code != 0 {
+		t.Fatalf("skill list: exit %d %+v", code, env.Error)
+	}
+	page1 := assertListEnvelope(t, "skill list", env.Data)
+	if page1.Total < 3 || !page1.Truncated || page1.NextCursor == "" || len(page1.Items) != 2 {
+		t.Fatalf("skill list page 1: %+v", page1)
+	}
+	code, env = machine(t, "skill", "list", "--limit", "2", "--cursor", page1.NextCursor, "--fields", "topic")
+	if code != 0 {
+		t.Fatalf("skill list page 2: exit %d %+v", code, env.Error)
+	}
+	assertListEnvelope(t, "skill list page 2", env.Data)
+	if strings.Contains(string(env.Data), `"summary"`) {
+		t.Errorf("skill list --fields topic did not project out summary: %s", env.Data)
+	}
+
+	// 2. trust root list: pagination + fields.
+	code, env = machine(t, "trust", "root", "list", "--limit", "1", "--fields", "path")
+	if code != 0 {
+		t.Fatalf("trust root list: exit %d %+v", code, env.Error)
+	}
+	trPage := assertListEnvelope(t, "trust root list", env.Data)
+	if trPage.Total != 2 || !trPage.Truncated || trPage.NextCursor == "" || len(trPage.Items) != 1 {
+		t.Fatalf("trust root list page 1: %+v", trPage)
+	}
+
+	// 3. hub list: preserves configured and config alongside pagination and --fields.
+	code, env = machine(t, "hub", "list", "--limit", "1", "--fields", "path")
+	if code != 0 {
+		t.Fatalf("hub list: exit %d %+v", code, env.Error)
+	}
+	hubPage := assertListEnvelope(t, "hub list", env.Data)
+	if hubPage.Total != 2 || !hubPage.Truncated || hubPage.NextCursor == "" || len(hubPage.Items) != 1 {
+		t.Fatalf("hub list page 1: %+v", hubPage)
+	}
+	var hubExtra struct {
+		Configured []string `json:"configured"`
+		Config     string   `json:"config"`
+	}
+	if err := json.Unmarshal(env.Data, &hubExtra); err != nil || len(hubExtra.Configured) != 2 || hubExtra.Config == "" {
+		t.Fatalf("hub list missing configured/config: %s (%v)", env.Data, err)
+	}
+
+	// 4. epic amend list: standard list envelope.
+	code, env = machine(t, "epic", "amend", "list", "--hub", r1, "--limit", "1")
+	if code != 0 {
+		t.Fatalf("epic amend list: exit %d %+v", code, env.Error)
+	}
+	assertListEnvelope(t, "epic amend list", env.Data)
+
+	// 5. epic artifacts: standard list envelope with seeded handback manifest.
+	s := store.Store{P: store.Paths{Home: filepath.Join(home, "state")}}
+	epicID := "session:01a1eac4-f222-7d79-9291-9a8a86d39ec3"
+	if err := s.PutEpicLifecycle(store.EpicLifecycle{SessionID: epicID, Server: "unix:///t.sock", State: store.EpicOpened}); err != nil {
+		t.Fatal(err)
+	}
+	code, env = machine(t, "epic", "artifacts", epicID, "--limit", "1")
+	if code != 0 {
+		t.Fatalf("epic artifacts: exit %d %+v", code, env.Error)
+	}
+	assertListEnvelope(t, "epic artifacts", env.Data)
+}
+
+type listEnvelope struct {
+	Items      []json.RawMessage `json:"items"`
+	Total      int               `json:"total"`
+	Truncated  bool              `json:"truncated"`
+	NextCursor string            `json:"next_cursor"`
+}
+
+func assertListEnvelope(t *testing.T, label string, raw json.RawMessage) listEnvelope {
+	t.Helper()
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &keys); err != nil {
+		t.Fatalf("%s: invalid JSON %s: %v", label, raw, err)
+	}
+	for _, k := range []string{"items", "total", "truncated"} {
+		if _, ok := keys[k]; !ok {
+			t.Errorf("%s: list envelope missing %q in %s", label, k, raw)
+		}
+	}
+	var env listEnvelope
+	if err := json.Unmarshal(raw, &env); err != nil {
+		t.Fatalf("%s: decode list envelope %s: %v", label, raw, err)
+	}
+	if env.Items == nil {
+		t.Errorf("%s: items is null, want array in %s", label, raw)
+	}
+	return env
+}

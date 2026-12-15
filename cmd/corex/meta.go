@@ -22,7 +22,11 @@ func skillList(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	for _, t := range guide.Topics() {
 		items = append(items, skillTopic{Topic: t.Name, Summary: t.Summary, Bytes: t.Size})
 	}
-	return cli.Result{Data: cli.List[skillTopic]{Items: items, Total: len(items)}, Human: line(guide.Index("corex"))}, nil
+	page, err := cli.Page(items, in, "skill list")
+	if err != nil {
+		return cli.Result{}, err
+	}
+	return cli.Result{Data: page, Human: line(guide.Index("corex"))}, nil
 }
 
 // skillShow prints one topic, or without a topic the index. A topic the
