@@ -2366,7 +2366,8 @@ Hub (a `--hub` it does not work in is refused); any other Operator to
 `REX_SERVER`'s, else the one `rex` reaches (`whoami`); with no Hub
 configured it opens unlinked (`no_hub`, exit 0 with a diagnostic). It needs a grant as `agent summon` does: a goal contract, which the lead's
 brief runs (make-goal's prompt for a contract in a file, whole, so the run
-ends at either of its exits, `/goal`-prefixed for Claude Code), or the user's
+ends at either of its exits, identical across every harness with no `/goal `
+prefix), or the user's
 own words, which become the brief when there is no contract; both may be
 given. The contract is a regular file, or with `--goal -` non-blank UTF-8 of
 at most 256 KB read from stdin (`EpicGoalMax`), whose digest joins the

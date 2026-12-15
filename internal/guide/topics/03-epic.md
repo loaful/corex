@@ -71,6 +71,8 @@ the review goes and each finding is ruled. What only this adapter adds:
 - Record each stage change in the view (below).
 - End with `corex epic handback @<file>`.
 
+A goal set by hand in a Claude Code lead's pane is cleared with `/goal clear`.
+
 On "council" (a score after it, "council 9", is the bar), fix known issues and
 run the checks first, then:
 
