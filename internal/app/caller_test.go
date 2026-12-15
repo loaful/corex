@@ -174,7 +174,7 @@ func TestCallerRexBlockFallbackEnforcesAncestry(t *testing.T) {
 
 	under := func(pid int, name string) func() ([]proc, error) {
 		return func() ([]proc, error) {
-			return []proc{{os.Getpid(), "corex"}, {999990, "zsh"}, {pid, name}}, nil
+			return []proc{{PID: os.Getpid(), Name: "corex"}, {PID: 999990, Name: "zsh"}, {PID: pid, Name: name}}, nil
 		}
 	}
 
@@ -362,7 +362,7 @@ func TestCallerRexBlockFallbackEnforcesConsultFence(t *testing.T) {
 			Rex:      &fakeTerm{},
 			FenceDir: filepath.Join(t.TempDir(), "fence"),
 			Ancestors: func() ([]proc, error) {
-				return []proc{{os.Getpid(), "corex"}, {999990, "zsh"}, {consultPID, "codex"}}, nil
+				return []proc{{PID: os.Getpid(), Name: "corex"}, {PID: 999990, Name: "zsh"}, {PID: consultPID, Name: "codex"}}, nil
 			},
 		}
 		if err := e.registerFence(receipt.ID, consultInc); err != nil {
