@@ -1869,8 +1869,9 @@ modeled on `rex skill`. `install setup` and `install remove` are the human's
   (`rex.ResolveBin`, then `rex whoami`), `amq` (`amq.ResolveBin`, then
   `amq --no-update-check --version` against 0.172.0), `state` (the state
   directory's `state-version.json`: `current`, absent, unstamped, or another
-  version), and `trust` (the book's place, that it decodes, and a legacy
-  book that waits to move or cannot be looked up), each `ok`, `warn`, or
+  version), and `trust` (the book's place, that it decodes, a legacy
+  book that waits to move or cannot be judged, and a book that removing
+  the state directory would remove), each `ok`, `warn`, or
   `fail` with a `fix`. Each probe has 2 s, after which status reports it as
   not answering and stops waiting for it, even if the subprocess lingers.
   `install setup` runs none of them. It also names a pre-rename
@@ -1886,10 +1887,13 @@ modeled on `rex skill`. `install setup` and `install remove` are the human's
   anything, retires a `trust.json` an earlier version left in the state
   directory under the book's lock: copied to the config directory when no
   book is there yet, then deleted once a book that decodes stands there. It
-  is kept, and the write fails, when either book does not decode or the
-  legacy one cannot be looked up (a permission error is not taken for
-  none); two paths that name one file (the config directory reached through
-  the state directory) are one book and nothing is retired. No read for
+  is kept, and the write fails, when either book is no book (it does not
+  decode, or is not a JSON object, such as `null`) or the legacy one cannot
+  be looked up (a permission error is not taken for none). A state
+  directory that is the config directory holds one book, and nothing is
+  retired; a config book that is a link to the legacy one (hard or
+  symbolic) is first rewritten as a file of its own. A dry run, setup's
+  included, judges both books as the move does. No read for
   trust consults the state directory's copy, so a grant or root removed
   later cannot come back from it; a dry run (`trust root add|remove
   --dry-run`) previews the book the write would start from, the waiting

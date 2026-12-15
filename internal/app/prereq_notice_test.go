@@ -64,3 +64,28 @@ func TestAdoptionRexThatNeverAnswersIsANotice(t *testing.T) {
 		t.Fatalf("Hook = %v, want a Rex that did not answer", err)
 	}
 }
+
+// lingeringWhoami is a Rex whose client outlives the call's context, as
+// rex's does while a wrapper's child holds its output open.
+type lingeringWhoami struct{ *fakeTerm }
+
+func (lingeringWhoami) Whoami(context.Context) (rex.Server, error) {
+	time.Sleep(3 * time.Second)
+	return rex.Server{}, errors.New("rex whoami --json: exit -1: ")
+}
+
+// Adoption stops waiting for Rex at the hook's deadline, so the notice is
+// still told within the harness's timeout (review S1-7, second round).
+func TestAdoptionStopsWaitingForRexAtTheDeadline(t *testing.T) {
+	term := &fakeTerm{state: "idle"}
+	e := fixture(t, term)
+	slow := lingeringWhoami{term}
+	e.Rex, e.RexOn = slow, func(string) Terminal { return slow }
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := e.Hook(ctx, EventSessionStart, core.Codex, Location{Block: "block:new"}, HookInput{SessionID: "s1"})
+	if took := time.Since(start); took > time.Second || !errors.Is(err, rex.ErrUnreachable) {
+		t.Fatalf("Hook = %v after %s, want ErrUnreachable by the deadline", err, took)
+	}
+}

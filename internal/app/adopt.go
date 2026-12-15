@@ -156,18 +156,43 @@ type holderVerdict struct {
 	to *rex.Block
 }
 
+// whoamiBy is adoption's first question to Rex, answered by ctx's deadline
+// even when rex's client lingers past it (a child holding its output open):
+// unanswered by then, Rex is, as far as this agent can tell, not answering,
+// and the hook keeps the time to tell a SessionStart so
+// (PrerequisiteNotice).
+func whoamiBy(ctx context.Context, t Terminal) (rex.Server, error) {
+	type answer struct {
+		srv rex.Server
+		err error
+	}
+	done := make(chan answer, 1)
+	go func() {
+		srv, err := t.Whoami(ctx)
+		done <- answer{srv, err}
+	}()
+	var a answer
+	select {
+	case a = <-done:
+	case <-ctx.Done():
+		select {
+		case a = <-done:
+		default:
+			a.err = ctx.Err()
+		}
+	}
+	if a.err != nil && ctx.Err() != nil {
+		a.err = fmt.Errorf("%w: rex whoami did not answer in time: %w", rex.ErrUnreachable, a.err)
+	}
+	return a.srv, a.err
+}
+
 // probeAdoption asks Rex where the agent of loc runs and what holds its
 // conversation, without the lifecycle lock: each question can take seconds
 // on a loaded server.
 func (e Env) probeAdoption(ctx context.Context, loc Location, kind core.Kind, in HookInput) (adoptionProbe, error) {
 	p := adoptionProbe{loc: loc}
-	srv, err := e.Rex.Whoami(ctx)
-	if err != nil && ctx.Err() != nil {
-		// Rex did not answer the first question before the hook's budget
-		// ran out: as far as this agent can tell, it is not answering
-		// (PrerequisiteNotice tells a SessionStart so).
-		err = fmt.Errorf("%w: rex whoami did not answer in time: %w", rex.ErrUnreachable, err)
-	}
+	srv, err := whoamiBy(ctx, e.Rex)
 	if err != nil {
 		return p, err
 	}
