@@ -21,6 +21,10 @@ import (
 // it decides what they mean. Each finding is told once (store.HealthMark).
 
 func (e Env) health(ctx context.Context, orch agent, s Session, rec agent) error {
+	return e.healthWithTracker(ctx, orch, s, rec, nil)
+}
+
+func (e Env) healthWithTracker(ctx context.Context, orch agent, s Session, rec agent, tracker *attentionRingTracker) error {
 	tail, ok, err := transcript.Read(ctx, e.harnessDirs(), rec.Kind, rec.Session(), core.TailRows)
 	if err != nil || !ok {
 		return err
@@ -43,7 +47,27 @@ func (e Env) health(ctx context.Context, orch agent, s Session, rec agent) error
 	for _, text := range desktop {
 		e.desktop("corex", text)
 	}
+	// Forward a fresh stall of the session's lead to its Hub inbox outside
+	// LockHealth, independent of whether a peer notice succeeded, keyed by
+	// lease epoch and the transcript's last row time (never historical LastStallAt).
+	if h.Stalled && rec.Handle == orch.Handle && !tail.LastAt.IsZero() {
+		e.noteLeadStalled(ctx, rec, tail.LastAt, tracker)
+	}
 	return err
+}
+
+func (e Env) noteLeadStalled(ctx context.Context, rec agent, lastAt time.Time, tracker *attentionRingTracker) {
+	key := fmt.Sprintf("e%d:%s", rec.lease.Epoch, lastAt.UTC().Format(time.RFC3339Nano))
+	body := fmt.Sprintf("%s (%s), lead of Epic %s, appears stalled in its turn (last transcript row at %s). Check `corex epic show %s --fields lifecycle,hand_back,members,progress`.",
+		rec.Handle, rec.Role, rec.SessionID, lastAt.UTC().Format(time.RFC3339), rec.SessionID)
+	kept, added, err := e.keepFencedAttentionInHub(ctx, rec, attentionLeadStalled, key, body)
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "keep %s of %s in the Hub's inbox: %v\n", attentionLeadStalled, rec.Handle, err)
+		return
+	}
+	if kept != nil && added {
+		e.ringTracked(ctx, *kept, tracker)
+	}
 }
 
 // tellFindings tells each finding of h not yet told about rec's agent run,
@@ -165,19 +189,21 @@ func (e Env) codexTurnError(ctx context.Context, loc Location, in HookInput) (de
 	return last.Text, true
 }
 
-// clearTurnError ends the pane agent's error mark when a new turn of it
-// starts or ends normally, touching disk only when one is set. A hook from
-// another agent (a `claude -p` the pane's agent runs, a Codex thread of a
-// shared daemon) leaves it alone.
+// clearTurnError ends the pane agent's error and limit marks when a new turn
+// of it starts or ends normally, touching disk only when one is set. A hook
+// from another agent (a `claude -p` the pane's agent runs, a Codex thread of a
+// shared daemon) leaves them alone.
 func (e Env) clearTurnError(kind core.Kind, loc Location, in HookInput) {
 	rec, ok, err := e.agentIn(loc)
 	if err != nil || !ok || e.recordFit(kind, rec, in) == foreign {
 		return
 	}
-	if _, ok, err := e.Store.TurnError(rec.Handle); err != nil || !ok {
-		return
+	if _, ok, err := e.Store.TurnError(rec.Handle); err == nil && ok {
+		_ = e.Store.ClearTurnError(rec.Handle)
 	}
-	_ = e.Store.ClearTurnError(rec.Handle)
+	if _, ok, err := e.Store.TurnLimit(rec.Handle); err == nil && ok {
+		_ = e.Store.ClearTurnLimit(rec.Handle)
+	}
 }
 
 // reportTurnError tells the agent that should act (core.ErrorRecipient) that
@@ -217,12 +243,17 @@ func (e Env) reportTurnError(ctx context.Context, kind core.Kind, loc Location, 
 	if detail != "" {
 		summary += ": " + detail
 	}
-	if code == core.NoticeTurnError {
-		if err := e.markTurnError(ctx, rec); err != nil {
+	switch code {
+	case core.NoticeTurnError:
+		if err := e.markTurnErrorDetail(ctx, rec, detail); err != nil {
 			// Unmarked, the agent would be routed further error notices
 			// though it may be unable to act: the user hears instead.
 			e.desktop("corex", summary+" (turn-error flag failed: "+err.Error()+")")
 			return err
+		}
+	case core.NoticeTurnLimit:
+		if err := e.markTurnLimit(ctx, rec, detail); err != nil {
+			fmt.Fprintf(Diagnostics, "turn-limit mark for %s: %v\n", rec.Handle, err)
 		}
 	}
 	peers, byHandle, crewLead := e.sessionPeersForError(rec)
@@ -244,8 +275,20 @@ func (e Env) reportTurnError(ctx context.Context, kind core.Kind, loc Location, 
 
 // markTurnError records that rec's turn ended in an error, for flagged.
 func (e Env) markTurnError(ctx context.Context, rec agent) error {
+	return e.markTurnErrorDetail(ctx, rec, "")
+}
+
+func (e Env) markTurnErrorDetail(ctx context.Context, rec agent, detail string) error {
 	return e.writeOccupied(ctx, rec, func() error {
-		return e.Store.PutTurnError(rec.Handle, store.TurnError{At: e.Now().UTC(), By: turnKey(rec)})
+		return e.Store.PutTurnError(rec.Handle, store.TurnError{At: e.Now().UTC(), By: turnKey(rec), Detail: oneLine(detail, 300)})
+	})
+}
+
+// markTurnLimit records that rec's turn hit a harness limit, separate from
+// TurnError so turn_limit never marks an agent flagged for routing (F5).
+func (e Env) markTurnLimit(ctx context.Context, rec agent, detail string) error {
+	return e.writeOccupied(ctx, rec, func() error {
+		return e.Store.PutTurnLimit(rec.Handle, store.TurnLimit{At: e.Now().UTC(), By: turnKey(rec), Detail: oneLine(detail, 300)})
 	})
 }
 

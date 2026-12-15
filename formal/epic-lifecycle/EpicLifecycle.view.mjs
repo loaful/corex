@@ -53,6 +53,9 @@ export const state = (v) => {
   if (v.revivedClosed || v.closeReviveOverlap) {
     return "Close/revive safety broken";
   }
+  if (v.attentionAfterFence) {
+    return "Attention kept after close fence";
+  }
 
   const s1 = v.lcState?.s1 ?? "none";
   const o1St = v.openOpState?.o1 ?? "none";
@@ -68,7 +71,7 @@ export const state = (v) => {
 };
 
 export const group = (v) => {
-  if (hasDuplicateOpen(v) || lostClosedLinks(v) || hasLiveLinkOnClosed(v) || v.hbPanicked || v.hbLostStored || v.revivedClosed || v.closeReviveOverlap) {
+  if (hasDuplicateOpen(v) || lostClosedLinks(v) || hasLiveLinkOnClosed(v) || v.hbPanicked || v.hbLostStored || v.revivedClosed || v.closeReviveOverlap || v.attentionAfterFence) {
     return "Broken";
   }
   if (v.closePC !== "idle") return "Closing";
@@ -143,6 +146,8 @@ export const step = (action, from, to) => {
       return "start revive";
     case "ReviveLaunchAndUnlock":
       return "finish revive";
+    case "KeepAttention":
+      return "keep Hub attention row";
     case "Done":
       return null;
     default:
