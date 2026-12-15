@@ -150,17 +150,59 @@ func (e Env) stampHandBack(ctx context.Context, rec agent, h store.HandBack) {
 		return
 	}
 	nh := numbered(h)
+	inc := rec.lease.Incarnation
+	now := e.now()
 	err := e.writeOccupied(ctx, rec, func() error {
 		return e.Store.UpdateTurn(ctx, rec.Handle, func(prev store.TurnRecord, ok bool) (store.TurnRecord, bool) {
-			if !ok || !sameTurnLease(prev, rec) || prev.Prompt.Gen == 0 {
-				return store.TurnRecord{}, false
+			if ok && sameTurnLease(prev, rec) && prev.Prompt.Gen > 0 {
+				p := *prev.Prompt
+				p.HandBackSeq = nh.Seq
+				p.HandBackDigest = nh.Digest
+				p.HandBackGen = p.Gen
+				prev.Prompt = &p
+				return prev, true
 			}
-			p := *prev.Prompt
-			p.HandBackSeq = nh.Seq
-			p.HandBackDigest = nh.Digest
-			p.HandBackGen = p.Gen
-			prev.Prompt = &p
-			return prev, true
+			// If UserPromptSubmit raced SessionStart during first adoption and
+			// never created TurnRecord before the lead's first tool ran
+			// `epic handback`, initialize the live lease's prompt generation
+			// here so PostToolUse/Stop bind prompt_id onto it without losing
+			// the stamp.
+			seq := uint64(0)
+			if ok {
+				seq = prev.Seq
+			}
+			phase := core.TurnWorking
+			at := now.UTC()
+			sid := rec.Session()
+			if ok && prev.Incarnation.Same(inc) {
+				phase = prev.Phase
+				at = prev.At
+				if prev.SessionID != "" {
+					sid = prev.SessionID
+				}
+			} else {
+				seq++
+			}
+			var pending []store.PendingThrash
+			if ok && len(prev.PendingThrash) > 0 {
+				pending = slices.Clone(prev.PendingThrash)
+			}
+			return store.TurnRecord{
+				Seq:         seq,
+				Phase:       phase,
+				At:          at,
+				Incarnation: inc,
+				SessionID:   sid,
+				Prompt: &store.PromptState{
+					LeaseEpoch:      rec.lease.Epoch,
+					LeaseAcquiredAt: rec.lease.AcquiredAt.UTC(),
+					Gen:             1,
+					HandBackSeq:     nh.Seq,
+					HandBackDigest:  nh.Digest,
+					HandBackGen:     1,
+				},
+				PendingThrash: pending,
+			}, true
 		})
 	})
 	if err != nil {

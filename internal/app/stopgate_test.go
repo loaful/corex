@@ -293,6 +293,25 @@ func TestStopGateAtRestForcedStopRendersContinueFalse(t *testing.T) {
 		assertContinueFalse(t, out2, "corex: hand-back 1 recorded at grant r1; the run waits on the Hub")
 	})
 
+	t.Run("hand-back before any UserPromptSubmit TurnRecord still stamps current prompt and resets on next prompt", func(t *testing.T) {
+		// Reproduces Claude Code 2.1.346 launching with a positional `/goal`
+		// prompt where UserPromptSubmit races SessionStart and times out before
+		// TurnRecord is written, then the first Bash tool runs `epic handback`.
+		fx := stopGateWorld(t)
+		fx.handBack(t, HandBackRequest{Body: "Blocked on me: first-turn race"})
+		fx.hook(t, EventPostTool, HookInput{PromptID: "p1"})
+		if _, out1 := fx.hook(t, EventStop, HookInput{PromptID: "p1", StopHookActive: false}); out1 != "" {
+			t.Fatalf("first Stop rendered %q, want empty", out1)
+		}
+		_, out2 := fx.hook(t, EventStop, HookInput{PromptID: "p1", StopHookActive: true})
+		assertContinueFalse(t, out2, "corex: hand-back 1 recorded at grant r1; the run waits on the Hub")
+
+		// Subsequent prompt p2 (even without UserPromptSubmit) must NOT fire on p1's stamp.
+		if _, out3 := fx.hook(t, EventStop, HookInput{PromptID: "p2", StopHookActive: true}); out3 != "" {
+			t.Fatalf("next prompt p2 rendered %q, want empty", out3)
+		}
+	})
+
 	t.Run("first observed Stop carrying stop_hook_active true requires a prior unblocked Stop", func(t *testing.T) {
 		fx := stopGateWorld(t)
 		fx.hook(t, EventPrompt, HookInput{PromptID: "p1"})
