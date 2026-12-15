@@ -39,7 +39,9 @@ func Classify(err error) *fault.Error {
 		untrustedNext(f, msg)
 		return f
 	case errors.As(err, new(trust.HooksUnapproved)):
-		return fault.Wrap(err, fault.UnapprovedHooks).WithHint("the user approves the adapter's hooks with /hooks in a Codex session")
+		f := fault.Wrap(err, fault.UnapprovedHooks)
+		unapprovedHooksNext(f)
+		return f
 	case errors.Is(err, ErrUsage):
 		return fault.Wrap(err, fault.Usage)
 	case errors.Is(err, ErrNotInRex):
@@ -55,6 +57,11 @@ func Classify(err error) *fault.Error {
 		return fault.Wrap(err, fault.RexUnavailable)
 	case errors.Is(err, rex.ErrNotFound):
 		return fault.Wrap(err, fault.NotFound).With("kind", "block")
+	case errors.Is(err, amq.ErrAmqTooOld):
+		return fault.Wrap(err, fault.AMQUnavailable).
+			With("reason", "amq_too_old").
+			WithHint("corex requires amq >= 0.172.0; upgrade amq and retry").
+			WithNext("brew update && brew upgrade amq")
 	case errors.Is(err, amq.ErrNoBinary):
 		return fault.Wrap(err, fault.AMQUnavailable)
 	case errors.As(err, new(*StaleLeaseError)):
@@ -117,6 +124,9 @@ func SummonRefusal(reason string) *fault.Error {
 	if code == fault.UntrustedFolder {
 		untrustedNext(f, reason)
 	}
+	if code == fault.UnapprovedHooks {
+		unapprovedHooksNext(f)
+	}
 	if why == "personal_summoner" || why == "hub_session" {
 		f.WithNext(core.EpicOpenCommand).WithHint("a question the user wants to watch in a pane is a consult (L2): " + core.ConsultOpenCommand)
 	}
@@ -134,4 +144,11 @@ func untrustedNext(f *fault.Error, msg string) {
 	}
 	f.WithHint("only the user grants folder trust: ask them to run the next action in their own terminal").
 		WithNext("corex trust grant "+dir).With("for", "user")
+}
+
+// unapprovedHooksNext names, as the next action, the /hooks review the user
+// runs in Codex themselves: never an agent.
+func unapprovedHooksNext(f *fault.Error) {
+	f.WithHint("only the user approves Codex hooks: ask them to open a Codex session and run /hooks").
+		WithNext("open a Codex session and run /hooks").With("for", "user")
 }

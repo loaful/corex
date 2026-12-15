@@ -37,6 +37,8 @@ func TestClassify(t *testing.T) {
 		{"rex unreachable", fmt.Errorf("%w: down", rex.ErrUnreachable), fault.RexUnavailable, nil, ""},
 		{"no rex", fmt.Errorf("%w: gone", rex.ErrNoBinary), fault.RexUnavailable, nil, ""},
 		{"no amq", fmt.Errorf("%w: gone", amq.ErrNoBinary), fault.AMQUnavailable, nil, ""},
+		{"amq too old", fmt.Errorf("%w: found 0.160.0", amq.ErrAmqTooOld), fault.AMQUnavailable, map[string]any{"reason": "amq_too_old"}, "brew update && brew upgrade amq"},
+		{"unapproved hooks", trust.HooksUnapproved{File: "/h/.codex/hooks.json"}, fault.UnapprovedHooks, map[string]any{"for": "user"}, "open a Codex session and run /hooks"},
 		{"no block", fmt.Errorf("%w: block:x", rex.ErrNotFound), fault.NotFound, map[string]any{"kind": "block"}, ""},
 		{"untrusted", trust.Untrusted{Dir: "/w/app"}, fault.UntrustedFolder, map[string]any{"for": "user"}, "corex trust grant"},
 		{"timeout", fmt.Errorf("await: %w", context.DeadlineExceeded), fault.Timeout, nil, ""},
@@ -64,5 +66,24 @@ func TestClassify(t *testing.T) {
 	}
 	if !strings.Contains(Classify(gateway).Message, "epic handback") {
 		t.Error("the wrapped hint was lost")
+	}
+	if f := Classify(amq.ErrAmqTooOld); !strings.Contains(f.Hint, "0.172.0") || f.NextAction != "brew update && brew upgrade amq" {
+		t.Errorf("Classify(ErrAmqTooOld) hint=%q next=%q", f.Hint, f.NextAction)
+	}
+	if f := Classify(trust.HooksUnapproved{File: "/h/.codex/hooks.json"}); !strings.Contains(f.Hint, "/hooks") || f.NextAction == "" {
+		t.Errorf("Classify(HooksUnapproved) hint=%q next=%q", f.Hint, f.NextAction)
+	}
+}
+
+func TestSummonRefusalUnapprovedHooks(t *testing.T) {
+	f := SummonRefusal(trust.ReasonUnapprovedHooks + ": codex would stop on Hooks need review")
+	if f.Code != fault.UnapprovedHooks {
+		t.Fatalf("code = %s, want %s", f.Code, fault.UnapprovedHooks)
+	}
+	if f.Details["reason"] != "unapproved_hooks" || f.Details["for"] != "user" {
+		t.Errorf("details = %+v", f.Details)
+	}
+	if !strings.Contains(f.Hint, "/hooks") || !strings.Contains(f.NextAction, "/hooks") {
+		t.Errorf("expected /hooks in hint=%q and next_action=%q", f.Hint, f.NextAction)
 	}
 }

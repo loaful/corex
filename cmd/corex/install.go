@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -16,11 +17,12 @@ import (
 
 // installResult is what install setup, status, and remove return.
 type installResult struct {
-	Binary     string         `json:"binary"`
-	DryRun     bool           `json:"dry_run"`
-	Items      []install.Item `json:"items"`
-	CodexHooks []codexHooks   `json:"codex_hooks,omitempty"`
-	Notes      []string       `json:"notes"`
+	Binary     string           `json:"binary"`
+	DryRun     bool             `json:"dry_run"`
+	Items      []install.Item   `json:"items"`
+	CodexHooks []codexHooks     `json:"codex_hooks,omitempty"`
+	Checks     []preflightCheck `json:"checks,omitempty"`
+	Notes      []string         `json:"notes"`
 	verb       string
 }
 
@@ -68,11 +70,15 @@ func runInstall(c *cli.Ctx, in cli.Input, verb string) (cli.Result, error) {
 		res.Items = []install.Item{}
 	}
 	// Codex runs none of the adapter's hooks until the user approves them
-	// in /hooks: status reports which still wait (read-only).
-	if verb == "status" {
+	// in /hooks: both setup and status report which still wait (read-only)
+	// alongside shared runtime preflight checks.
+	if verb == "status" || verb == "setup" {
 		if res.CodexHooks, err = codexHookApprovals(agents); err != nil {
 			return cli.Result{}, err
 		}
+		res.Checks = runPreflight(context.Background(), agents, res.CodexHooks, defaultPreflightProbes())
+	}
+	if verb == "status" {
 		for _, a := range res.CodexHooks {
 			res.Notes = append(res.Notes, strings.TrimSpace(a.note()))
 		}
@@ -82,7 +88,12 @@ func runInstall(c *cli.Ctx, in cli.Input, verb string) (cli.Result, error) {
 	}
 	switch verb {
 	case "setup":
-		res.Notes = append(res.Notes, setupNotes(agents, items)...)
+		for _, a := range res.CodexHooks {
+			if len(a.Unapproved) > 0 {
+				res.Notes = append(res.Notes, strings.TrimSpace(a.note()))
+			}
+		}
+		res.Notes = append(res.Notes, setupNotesFor(agents, items, in.DryRun())...)
 	case "remove":
 		for _, it := range items {
 			if it.Kind == "hook" && it.Change == "removed" && strings.Contains(it.Path, ".codex") {
@@ -95,7 +106,14 @@ func runInstall(c *cli.Ctx, in cli.Input, verb string) (cli.Result, error) {
 }
 
 func (r installResult) text(w io.Writer) error {
+	if r.DryRun {
+		fmt.Fprintln(w, "Dry run: no files were modified.")
+		fmt.Fprintln(w)
+	}
 	home, _ := os.UserHomeDir()
+	if len(r.Items) == 0 {
+		fmt.Fprintln(w, "No supported agent harnesses detected (claude, codex, agy, pi). Install a harness or pass --agent <claude|codex|agy|pi> to target one explicitly.")
+	}
 	last := ""
 	for _, it := range r.Items {
 		if it.Agent != last {
@@ -110,10 +128,21 @@ func (r installResult) text(w io.Writer) error {
 			col = it.Change
 		}
 		linePath := strings.Replace(it.Path, home, "~", 1)
-		if it.Note != "" && (it.State == "legacy" || strings.Contains(it.Note, "legacy")) {
+		if it.Note != "" {
 			fmt.Fprintf(w, "  %-10s %-10s %s (%s)\n", it.Kind, col, linePath, it.Note)
 		} else {
 			fmt.Fprintf(w, "  %-10s %-10s %s\n", it.Kind, col, linePath)
+		}
+	}
+	if len(r.Checks) > 0 {
+		fmt.Fprintln(w)
+		fmt.Fprintln(w, "Preflight checks")
+		for _, ch := range r.Checks {
+			badge := "[" + ch.Status + "]"
+			fmt.Fprintf(w, "  %-6s %-12s %s\n", badge, ch.Name, ch.Summary)
+			if ch.Fix != "" {
+				fmt.Fprintf(w, "         fix: %s\n", ch.Fix)
+			}
 		}
 	}
 	for _, n := range r.Notes {
@@ -152,10 +181,60 @@ func (c codexHooks) note() string {
 	}
 	var which []string
 	for _, h := range c.Unapproved {
-		which = append(which, "  "+h.Key+" ("+h.Status+")")
+		which = append(which, "  "+formatCodexHookReview(h))
 	}
 	return fmt.Sprintf("\nCodex hooks: %d hook(s) in %s wait for your approval (unapproved_hooks):\n%s\nUntil you approve them with /hooks in a Codex session, every new Codex session stops on \"Hooks need review\", `epic open` and `agent summon --harness codex` refuse Codex, and `agent summon` without --harness starts a review role in another family.\n",
 		len(c.Unapproved), c.File, strings.Join(which, "\n"))
+}
+
+// codexEventDisplayNames maps Codex's hooks.state snake_case event labels to
+// their readable hooks.json event names.
+var codexEventDisplayNames = map[string]string{
+	"pre_tool_use":       "PreToolUse",
+	"permission_request": "PermissionRequest",
+	"post_tool_use":      "PostToolUse",
+	"pre_compact":        "PreCompact",
+	"post_compact":       "PostCompact",
+	"pre_model_request":  "PreModelRequest",
+	"post_model_request": "PostModelRequest",
+	"session_start":      "SessionStart",
+	"session_end":        "SessionEnd",
+	"user_prompt_submit": "UserPromptSubmit",
+	"subagent_start":     "SubagentStart",
+	"subagent_stop":      "SubagentStop",
+	"stop":               "Stop",
+	"interrupt":          "Interrupt",
+}
+
+// formatCodexHookReview turns a Codex hooks.state key
+// ("<file>:<event_label>:<group>:<hook>") into a human-readable event label
+// with its approval status (for example "SessionStart (untrusted)").
+func formatCodexHookReview(h install.CodexHookReview) string {
+	label := h.Key
+	parts := strings.Split(h.Key, ":")
+	if len(parts) >= 4 {
+		raw := parts[len(parts)-3]
+		if pretty, ok := codexEventDisplayNames[raw]; ok {
+			label = pretty
+		} else if raw != "" {
+			label = snakeToPascal(raw)
+		}
+	}
+	return label + " (" + h.Status + ")"
+}
+
+func snakeToPascal(s string) string {
+	var b strings.Builder
+	for _, part := range strings.Split(s, "_") {
+		if part == "" {
+			continue
+		}
+		b.WriteString(strings.ToUpper(part[:1]))
+		if len(part) > 1 {
+			b.WriteString(part[1:])
+		}
+	}
+	return b.String()
 }
 
 func foundOnly(agents []install.Agent) []install.Agent {
@@ -202,6 +281,10 @@ func conflictWhat(kind string) string {
 }
 
 func setupNotes(agents []install.Agent, items []install.Item) []string {
+	return setupNotesFor(agents, items, false)
+}
+
+func setupNotesFor(agents []install.Agent, items []install.Item, dryRun bool) []string {
 	var notes []string
 	for _, it := range items {
 		switch {
@@ -218,5 +301,8 @@ func setupNotes(agents []install.Agent, items []install.Item) []string {
 			notes = append(notes, "Start Codex with --no-daemon in Rex so its hooks and tools inherit the pane's Rex environment. Codex asks before it runs a new or changed hook. Approve the adapter's hooks with /hooks in Codex; until then Codex skips them and the agent is not adopted.")
 		}
 	}
-	return append(notes, "Start a new agent session in a Rex terminal to use it.")
+	if !dryRun && len(agents) > 0 && len(items) > 0 {
+		notes = append(notes, "Start a new agent session in a Rex terminal to use it.")
+	}
+	return notes
 }

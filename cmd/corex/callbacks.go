@@ -92,6 +92,13 @@ func runHook(args []string, s out.Streams, getenv func(string) string, stdin io.
 	}
 	env, err := app.NewEnv(loc.Server)
 	if err != nil {
+		if event == app.EventSessionStart {
+			if notice := app.SessionStartErrorNotice(err); notice != "" {
+				fmt.Fprintf(log, "%v\n", err)
+				reply(app.Reply{Notice: notice})
+				return 0
+			}
+		}
 		reply(app.Reply{})
 		return hookFail(s, log, err)
 	}
@@ -104,6 +111,13 @@ func runHook(args []string, s out.Streams, getenv func(string) string, stdin io.
 	}
 	r, err := env.Hook(ctx, event, kind, loc, in)
 	if err != nil {
+		if event == app.EventSessionStart {
+			if notice := app.SessionStartErrorNotice(err); notice != "" {
+				fmt.Fprintf(log, "%v\n", err)
+				reply(app.Reply{Notice: notice})
+				return 0
+			}
+		}
 		reply(app.Reply{})
 		return hookFail(s, log, err)
 	}

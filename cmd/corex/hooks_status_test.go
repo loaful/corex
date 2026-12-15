@@ -16,10 +16,13 @@ import (
 func TestStatusHookApprovalNote(t *testing.T) {
 	c := codexHooks{File: "/h/.codex/hooks.json", Unapproved: []install.CodexHookReview{{Key: "/h/.codex/hooks.json:pre_tool_use:1:0", Status: install.HookUntrusted}}}
 	note := c.note()
-	for _, want := range []string{"1 hook(s)", "unapproved_hooks", "/h/.codex/hooks.json:pre_tool_use:1:0 (untrusted)", "/hooks", "Hooks need review", "another family"} {
+	for _, want := range []string{"1 hook(s)", "unapproved_hooks", "PreToolUse (untrusted)", "/hooks", "Hooks need review", "another family"} {
 		if !strings.Contains(note, want) {
 			t.Errorf("note lacks %q:\n%s", want, note)
 		}
+	}
+	if strings.Contains(note, ":pre_tool_use:1:0") {
+		t.Errorf("note leaked raw hooks.state key:\n%s", note)
 	}
 	if ok := (codexHooks{File: "/h/.codex/hooks.json"}).note(); !strings.Contains(ok, "every hook") || strings.Contains(ok, "/hooks in") {
 		t.Errorf("approved note: %s", ok)

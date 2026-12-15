@@ -14,6 +14,7 @@ import (
 
 	"github.com/loaful/corex/internal/amq"
 	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/rex"
 	"github.com/loaful/corex/internal/store"
 )
 
@@ -219,6 +220,26 @@ func (e Env) sessionStart(ctx context.Context, kind core.Kind, loc Location, in 
 		e.markAnnounced(ctx, e.Paths.Root(), a.Agent, admittedIDs(unread))
 	}
 	return r, nil
+}
+
+// SessionStartErrorNotice maps known runtime prerequisite failures on
+// SessionStart to a concise, actionable diagnostic notice delivered through
+// Reply{Notice: ...}. It returns "" for errors that should stay log-only.
+func SessionStartErrorNotice(err error) string {
+	switch {
+	case errors.Is(err, amq.ErrNoBinary):
+		return fmt.Sprintf("corex could not adopt this session: amq binary not found (corex requires amq >= %s). Install amq (for example `brew install est7/tap/corex`) or set COREX_AMQ, then start a new session.", amq.MinVersion)
+	case errors.Is(err, amq.ErrAmqTooOld):
+		return fmt.Sprintf("corex could not adopt this session: amq is too old (corex requires amq >= %s). Run `brew update && brew upgrade amq`, then start a new session.", amq.MinVersion)
+	case errors.Is(err, rex.ErrNoBinary):
+		return "corex could not adopt this session: rex binary not found. Install Rex or set COREX_REX, then start a new session."
+	case errors.Is(err, rex.ErrUnreachable):
+		return "corex could not adopt this session: Rex server is unreachable. Check that Rex is running and start this session inside a Rex terminal."
+	case errors.Is(err, ErrSharedHarness):
+		return "corex could not adopt this Codex session: Codex is running under a shared daemon. Stop it with `codex app-server daemon stop` and restart Codex with `codex --no-daemon`."
+	default:
+		return ""
+	}
 }
 
 // announce is the in-band fast path: one record read, two directory reads,
