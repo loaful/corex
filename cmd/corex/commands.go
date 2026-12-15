@@ -503,6 +503,26 @@ func commands() []*cli.Command {
 			Run:        epicAmendDrop,
 		},
 		{
+			Path: path("epic", "attention"), Summary: "(an Epic lead) flag the Hub that this Epic needs attention, non-escalating and capped",
+			Flags: []cli.Flag{
+				req(enum("reason", app.AttentionReasons, "why the Hub is needed: blocked, stalled, or in_pane_reply")),
+				f("summary", cli.KindSingleLine, "optional short untrusted note (at most 300 characters), quoted in the Hub inbox"),
+			},
+			Tier: cli.TierOutward, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceAgent, Roles: []string{"lead"},
+			Result: "{session_id, hub, by, seq, reason, subject, summary, added, replayed, dry_run}",
+			Guardrails: []string{
+				"verified live Epic lead only (design chair included); members, personal agents, bare REX_BLOCK, nested, ambiguous, and foreign callers are refused (exit 3)",
+				"Hub-less Epics fail with no_hub (exit 5); closing or closed Epics fail with epic_closed (exit 5)",
+				"at most 3 distinct lead_flag_* rows since the Epic's latest external input; a 4th exits 5 cap_reached (replays are checked before the cap; hand-backs do not refill the budget)",
+				"non-escalating: grants, approves, proposes, and releases nothing; never replaces a final blocked epic handback",
+			},
+			Examples: []string{
+				`corex epic attention --reason in_pane_reply --summary "user replied approve for am-7 in pane"`,
+				`corex epic attention --reason blocked --summary "waiting on Hub decision for reserved merge" --dry-run`,
+			},
+			Run: epicAttention,
+		},
+		{
 			Path: path("epic", "handback"), Summary: "(an Epic lead, when its run ends) record its whole final report as the session's hand-back",
 			Args: []cli.Arg{a("report", cli.KindBody, true, "the report: text, @FILE, or -")},
 			Flags: []cli.Flag{rep(f("artifact", cli.KindArtifact, "REL=@SRC: a byte-for-byte artifact (design Epics); at most 16, 256 KiB each, 1 MiB in all")),

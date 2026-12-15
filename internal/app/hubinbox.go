@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/fault"
 	"github.com/loaful/corex/internal/store"
 )
 
@@ -103,12 +105,74 @@ func (e Env) noteHandBackRefInHub(ctx context.Context, session string, hub core.
 
 // Attention events the Hub's inbox keeps, once each: a member of an Epic
 // waiting on the user (its attention marks waiting_on_the_human, which a
-// block held for core.StuckFor sets), and the Epic's lead departing other
-// than by retirement or close.
+// block held for core.StuckFor sets), the Epic's lead departing other
+// than by retirement or close, lead flares (lead_flag_*), guard refusals,
+// repeated forced stops, and the lead's fresh stall, turn error, and turn limit.
 const (
-	attentionWaiting  = "waiting_on_the_human"
-	attentionLeadLeft = "lead_departed"
+	attentionWaiting     = "waiting_on_the_human"
+	attentionLeadLeft    = "lead_departed"
+	attentionGuardDenied = "guard_denied"
+	attentionStopThrash  = "stop_thrash"
+	attentionLeadStalled = "lead_stalled"
+	attentionLeadError   = "lead_turn_error"
+	attentionLeadLimit   = "lead_turn_limit"
+	attentionLeadFlagPfx = "lead_flag_"
 )
+
+// attentionDedupeKey builds the canonical Hub inbox dedupe key for an
+// attention event about handle in session for occurrence key.
+func attentionDedupeKey(session string, by core.Handle, event, key string) string {
+	return "attention:" + event + ":" + strconv.Itoa(len(session)) + ":" + session + ":" + string(by) + "@" + key
+}
+
+// hubInboxEventID is the notification event id ringHub uses for entry x.
+func hubInboxEventID(x store.HubInboxEntry) string {
+	return "hub-inbox:" + x.DedupeKey
+}
+
+// isExternalInputEntry reports whether x is an external input to session:
+// an Operator message (hub send / hub reply) or an approved grant amendment.
+// A hand-back is written by the lead itself and never counts as external input.
+func isExternalInputEntry(x store.HubInboxEntry, session string) bool {
+	if x.Epic != session {
+		return false
+	}
+	return x.Kind == store.InboxOperator || (x.Kind == store.InboxAmendment && x.AmendState == store.AmendApproved)
+}
+
+// latestExternalInputSeq returns the highest Hub inbox Seq of an external input
+// for session, or 0 when none has been recorded yet.
+func latestExternalInputSeq(entries []store.HubInboxEntry, session string) int64 {
+	var last int64
+	for _, x := range entries {
+		if isExternalInputEntry(x, session) && x.Seq > last {
+			last = x.Seq
+		}
+	}
+	return last
+}
+
+// countLeadFlagsSince counts manual lead_flag_* attention rows for session
+// recorded strictly after afterSeq.
+func countLeadFlagsSince(entries []store.HubInboxEntry, session string, afterSeq int64) int {
+	n := 0
+	for _, x := range entries {
+		if x.Epic == session && x.Seq > afterSeq && x.Kind == store.InboxAttention && strings.HasPrefix(x.Subject, attentionLeadFlagPfx) {
+			n++
+		}
+	}
+	return n
+}
+
+// isEpicClosedRefusal reports whether err is the epic_closed conflict from refuseClosed.
+func isEpicClosedRefusal(err error) bool {
+	f, ok := fault.As(err)
+	if !ok || f.Code != fault.Conflict {
+		return false
+	}
+	reason, _ := f.Details["reason"].(string)
+	return reason == "epic_closed"
+}
 
 // noteAttentionInHub keeps event about rec in the Epic's Hub inbox
 // (keepAttentionInHub) and rings the Hub's personal agent for it. Callers
@@ -137,12 +201,58 @@ func (e Env) keepAttentionInHub(ctx context.Context, rec agent, event, key, body
 	}
 	x, _, err := e.Store.AppendHubInbox(ctx, hub.Dir(), store.HubInboxEntry{
 		Epic: rec.SessionID, HubKey: hub, Kind: store.InboxAttention, Subject: event, Body: body, By: rec.Handle, HandBackSeq: seq,
-		DedupeKey: "attention:" + event + ":" + strconv.Itoa(len(rec.SessionID)) + ":" + rec.SessionID + ":" + string(rec.Handle) + "@" + key,
+		DedupeKey: attentionDedupeKey(rec.SessionID, rec.Handle, event, key),
 	}, e.Now())
 	if err != nil {
 		return nil, fmt.Errorf("keep %s of %s in the Hub's inbox: %w", event, rec.Handle, err)
 	}
 	return &x, nil
+}
+
+// keepFencedAttentionInHub keeps an automatic attention event about rec in the
+// Epic's Hub inbox under LockEpicLifecycle, skipping closed/fenced or Hub-less
+// Epics silently while failing closed on unreadable state. Callers hold no lock
+// and ring the returned entry after this returns.
+func (e Env) keepFencedAttentionInHub(ctx context.Context, rec agent, event, key, body string) (*store.HubInboxEntry, bool, error) {
+	unlock, err := e.Store.LockEpicLifecycle(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	defer unlock()
+	if err := e.refuseClosed(rec.SessionID); err != nil {
+		if isEpicClosedRefusal(err) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	hub, err := e.epicHub(rec.SessionID)
+	if err != nil || hub == "" {
+		return nil, false, err
+	}
+	seq, err := e.latestHandBackSeq(rec.SessionID)
+	if err != nil {
+		return nil, false, err
+	}
+	x, added, err := e.Store.AppendHubInbox(ctx, hub.Dir(), store.HubInboxEntry{
+		Epic: rec.SessionID, HubKey: hub, Kind: store.InboxAttention, Subject: event, Body: body, By: rec.Handle, HandBackSeq: seq,
+		DedupeKey: attentionDedupeKey(rec.SessionID, rec.Handle, event, key),
+	}, e.Now())
+	if err != nil {
+		return nil, false, fmt.Errorf("keep %s of %s in the Hub's inbox: %w", event, rec.Handle, err)
+	}
+	return &x, added, nil
+}
+
+// ringHubStatus rings a personal agent of x's Hub and returns the NotifyResult
+// and error for callers that track delivery retries.
+func (e Env) ringHubStatus(ctx context.Context, x store.HubInboxEntry) (NotifyResult, error) {
+	if x.HubKey == "" || x.Seq == 0 {
+		return NotifyResult{}, nil
+	}
+	n := Notify{ref: "hub:" + strconv.FormatInt(x.Seq, 10), eventID: hubInboxEventID(x), hub: x.HubKey.Dir(), hubKey: x.HubKey, own: true,
+		summary: oneLine(x.Kind+" "+x.Subject+" from "+x.Epic, notifySummaryMax)}
+	n.prefer, n.preferSince = e.epicOwner(x)
+	return e.NotifyPersonal(ctx, n)
 }
 
 // ringHub rings a personal agent of x's Hub that x, an entry of its inbox,
@@ -156,10 +266,7 @@ func (e Env) ringHub(ctx context.Context, x store.HubInboxEntry) {
 	if x.HubKey == "" || x.Seq == 0 {
 		return
 	}
-	n := Notify{ref: "hub:" + strconv.FormatInt(x.Seq, 10), eventID: "hub-inbox:" + x.DedupeKey, hub: x.HubKey.Dir(), hubKey: x.HubKey, own: true,
-		summary: oneLine(x.Kind+" "+x.Subject+" from "+x.Epic, notifySummaryMax)}
-	n.prefer, n.preferSince = e.epicOwner(x)
-	if _, err := e.NotifyPersonal(ctx, n); err != nil {
+	if _, err := e.ringHubStatus(ctx, x); err != nil {
 		fmt.Fprintf(Diagnostics, "ring the Hub's personal agent for inbox entry %d: %v\n", x.Seq, err)
 	}
 }
