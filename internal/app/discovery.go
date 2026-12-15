@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/rex"
@@ -59,10 +60,28 @@ func (s Session) ID() string { return s.id }
 
 // loadSession reads the layout of session id on server.
 func (e Env) loadSession(ctx context.Context, server, id string) (Session, error) {
-	blocks, err := e.Rex.ListBlocks(ctx, id)
+	callCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	var (
+		rs         rex.Session
+		inspectErr error
+		wg         sync.WaitGroup
+	)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		rs, inspectErr = e.Rex.InspectSession(callCtx, id)
+	}()
+
+	blocks, err := e.Rex.ListBlocks(callCtx, id)
 	if err != nil {
+		cancel()
+		wg.Wait()
 		return Session{}, err
 	}
+	wg.Wait()
+
 	windowOf := make(map[string]string, len(blocks))
 	tabs := map[string]string{}
 	for _, b := range blocks {
@@ -72,7 +91,7 @@ func (e Env) loadSession(ctx context.Context, server, id string) (Session, error
 	// Tab labels are for display; a session Rex cannot describe still has
 	// its layout, and its tabs show by id.
 	s := Session{server: server, id: id, windowOf: windowOf, tabs: tabs}
-	if rs, err := e.Rex.InspectSession(ctx, id); err == nil {
+	if inspectErr == nil {
 		for _, w := range rs.Windows {
 			tabs[w.ID] = w.Label
 		}

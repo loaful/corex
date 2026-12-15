@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"sync"
 	"time"
 
 	"github.com/loaful/corex/internal/amq"
@@ -155,10 +156,28 @@ func (e Env) stream(ctx context.Context, w io.Writer, sc Scope, ticks StreamTick
 	}
 	s.prev = snap
 
-	local, rex, beat := time.NewTicker(ticks.Local), time.NewTicker(ticks.Rex), time.NewTicker(ticks.Heartbeat)
+	local, rexTick, beat := time.NewTicker(ticks.Local), time.NewTicker(ticks.Rex), time.NewTicker(ticks.Heartbeat)
 	defer local.Stop()
-	defer rex.Stop()
+	defer rexTick.Stop()
 	defer beat.Stop()
+
+	type rexRefreshResult struct {
+		v           view
+		vErr        error
+		activity    map[core.Handle]*core.ActivityObservation
+		hasActivity bool
+	}
+
+	refreshCtx, cancelRefresh := context.WithCancel(ctx)
+	var refreshWG sync.WaitGroup
+	defer func() {
+		cancelRefresh()
+		refreshWG.Wait()
+	}()
+
+	refreshCh := make(chan rexRefreshResult, 1)
+	refreshing := false
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -168,14 +187,50 @@ func (e Env) stream(ctx context.Context, w io.Writer, sc Scope, ticks StreamTick
 				return err
 			}
 			continue
-		case <-rex.C:
-			if v, err := e.loadView(ctx, sc); err != nil {
-				fmt.Fprintf(Diagnostics, "events: %v\n", err)
-			} else {
-				s.v = v
+		case <-rexTick.C:
+			if refreshing {
+				continue
 			}
-			if held, err := s.held(); err == nil {
-				s.activity = e.observeActivity(ctx, held, LazyScreen)
+			refreshing = true
+			prevView := s.v
+			refreshWG.Add(1)
+			go func() {
+				defer refreshWG.Done()
+				res := rexRefreshResult{}
+				v, err := e.loadView(refreshCtx, sc)
+				if err != nil {
+					res.vErr = err
+					v = prevView
+				} else {
+					res.v = v
+				}
+				if refreshCtx.Err() == nil {
+					if recs, err := e.agents(); err == nil {
+						var held []agent
+						for _, r := range recs {
+							if v.holds(r) {
+								held = append(held, r)
+							}
+						}
+						res.activity = e.observeActivity(refreshCtx, held, LazyScreen)
+						res.hasActivity = true
+					}
+				}
+				refreshCh <- res
+			}()
+			continue
+		case res := <-refreshCh:
+			refreshing = false
+			if ctx.Err() != nil {
+				return nil
+			}
+			if res.vErr != nil {
+				fmt.Fprintf(Diagnostics, "events: %v\n", res.vErr)
+			} else {
+				s.v = res.v
+			}
+			if res.hasActivity {
+				s.activity = res.activity
 			}
 		case <-local.C:
 		}

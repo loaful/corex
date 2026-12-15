@@ -5,10 +5,15 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"sync"
 
 	"github.com/loaful/corex/internal/amq"
 	"github.com/loaful/corex/internal/core"
 )
+
+// maxRexWorkers bounds concurrent Rex observation fan-out so large workspaces
+// do not exhaust OS process or file descriptor limits.
+const maxRexWorkers = 8
 
 // An observer reads the adapter's state and Rex's layout, and writes nothing:
 // no record, ledger, injector wrapper, or lock. It never collects or
@@ -116,13 +121,59 @@ func (e Env) loadView(ctx context.Context, sc Scope) (view, error) {
 			return v, err
 		}
 	}
-	for _, id := range ids {
-		s, err := e.loadSession(ctx, sc.Server, id)
-		if err != nil {
-			return v, fmt.Errorf("read the layout of %s: %w", id, err)
-		}
-		v.sessions = append(v.sessions, s)
+	if len(ids) == 0 {
+		return v, nil
 	}
+	if len(ids) == 1 {
+		s, err := e.loadSession(ctx, sc.Server, ids[0])
+		if err != nil {
+			return v, fmt.Errorf("read the layout of %s: %w", ids[0], err)
+		}
+		v.sessions = []Session{s}
+		return v, nil
+	}
+
+	sessions := make([]Session, len(ids))
+	gctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	jobs := make(chan int, len(ids))
+	for i := range ids {
+		jobs <- i
+	}
+	close(jobs)
+
+	var (
+		firstErr error
+		errOnce  sync.Once
+		wg       sync.WaitGroup
+	)
+	workers := min(len(ids), maxRexWorkers)
+	wg.Add(workers)
+	for range workers {
+		go func() {
+			defer wg.Done()
+			for i := range jobs {
+				if gctx.Err() != nil {
+					return
+				}
+				s, err := e.loadSession(gctx, sc.Server, ids[i])
+				if err != nil {
+					errOnce.Do(func() {
+						firstErr = fmt.Errorf("read the layout of %s: %w", ids[i], err)
+						cancel()
+					})
+					return
+				}
+				sessions[i] = s
+			}
+		}()
+	}
+	wg.Wait()
+	if firstErr != nil {
+		return v, firstErr
+	}
+	v.sessions = sessions
 	return v, nil
 }
 
@@ -170,29 +221,57 @@ func (e Env) observeAgents(v view, recs []agent, activity map[core.Handle]*core.
 // lazy VT capture only for passive-banner candidates). A failed look is
 // reported as such, not as a state.
 func (e Env) observeActivity(ctx context.Context, recs []agent, policy ScreenPolicy) map[core.Handle]*core.ActivityObservation {
-	out := map[core.Handle]*core.ActivityObservation{}
+	live := make([]agent, 0, len(recs))
 	for _, r := range recs {
-		if !r.Live() {
-			continue
+		if r.Live() {
+			live = append(live, r)
 		}
-		at := e.Now().UTC()
-		term, err := e.rexOf(r.Server)
-		var snap activitySnapshot
-		if err == nil {
-			snap, err = e.assessActivity(ctx, activityRequest{
-				Terminal: term,
-				Agent:    &r,
-				Block:    r.BlockID,
-				Policy:   policy,
-			})
-		}
-		if err != nil {
-			out[r.Handle] = &core.ActivityObservation{Source: string(core.SignalRexStatus), Err: true, At: at}
-			continue
-		}
-		obs := core.ActivityObservationFrom(snap.Activity, at)
-		obs.Rule = snap.Verdict.RuleID
-		out[r.Handle] = obs
+	}
+	out := make(map[core.Handle]*core.ActivityObservation, len(live))
+	if len(live) == 0 {
+		return out
+	}
+
+	results := make([]*core.ActivityObservation, len(live))
+	jobs := make(chan int, len(live))
+	for i := range live {
+		jobs <- i
+	}
+	close(jobs)
+
+	workers := min(len(live), maxRexWorkers)
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for range workers {
+		go func() {
+			defer wg.Done()
+			for i := range jobs {
+				r := live[i]
+				at := e.Now().UTC()
+				term, err := e.rexOf(r.Server)
+				var snap activitySnapshot
+				if err == nil {
+					snap, err = e.assessActivity(ctx, activityRequest{
+						Terminal: term,
+						Agent:    &r,
+						Block:    r.BlockID,
+						Policy:   policy,
+					})
+				}
+				if err != nil {
+					results[i] = &core.ActivityObservation{Source: string(core.SignalRexStatus), Err: true, At: at}
+					continue
+				}
+				obs := core.ActivityObservationFrom(snap.Activity, at)
+				obs.Rule = snap.Verdict.RuleID
+				results[i] = obs
+			}
+		}()
+	}
+	wg.Wait()
+
+	for i, r := range live {
+		out[r.Handle] = results[i]
 	}
 	return out
 }

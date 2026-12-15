@@ -4,10 +4,12 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/detect"
+	"github.com/loaful/corex/internal/rex"
 )
 
 // ScreenPolicy controls whether assessActivity captures the terminal screen.
@@ -79,21 +81,53 @@ func (e Env) assessActivity(ctx context.Context, req activityRequest) (activityS
 			return activitySnapshot{}, jobStateError{err: err}
 		}
 	}
-	if !isJob {
-		st, ok, err := term.ProgramStatus(ctx, block)
-		if err != nil {
-			return activitySnapshot{}, err
-		}
-		if ok {
-			sig = core.ExternalSignal{
-				Source:       core.SignalRexStatus,
-				State:        core.AgentState(st.State),
-				Kind:         st.Kind,
-				App:          st.App,
-				EffectiveApp: st.EffectiveApp,
-				Msg:          st.Msg,
-				UpdatedAt:    st.UpdatedAt,
+	var (
+		rawSt     rex.Status
+		statusOK  bool
+		statusErr error
+		vt        string
+		vtErr     error
+		vtReady   bool
+	)
+	if !isJob && req.Policy == FullScreen {
+		callCtx, cancel := context.WithCancel(ctx)
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			vt, vtErr = term.CaptureVT(callCtx, block)
+			if vtErr != nil {
+				cancel()
 			}
+		}()
+		rawSt, statusOK, statusErr = term.ProgramStatus(callCtx, block)
+		if statusErr != nil {
+			cancel()
+		}
+		wg.Wait()
+		cancel()
+		if statusErr != nil {
+			return activitySnapshot{}, statusErr
+		}
+		if vtErr != nil {
+			return activitySnapshot{}, vtErr
+		}
+		vtReady = true
+	} else if !isJob {
+		rawSt, statusOK, statusErr = term.ProgramStatus(ctx, block)
+		if statusErr != nil {
+			return activitySnapshot{}, statusErr
+		}
+	}
+	if !isJob && statusOK {
+		sig = core.ExternalSignal{
+			Source:       core.SignalRexStatus,
+			State:        core.AgentState(rawSt.State),
+			Kind:         rawSt.Kind,
+			App:          rawSt.App,
+			EffectiveApp: rawSt.EffectiveApp,
+			Msg:          rawSt.Msg,
+			UpdatedAt:    rawSt.UpdatedAt,
 		}
 	}
 
@@ -108,9 +142,11 @@ func (e Env) assessActivity(ctx context.Context, req activityRequest) (activityS
 	in := detect.Input{Status: st, Doorbell: req.Ours}
 	switch req.Policy {
 	case FullScreen:
-		vt, err := term.CaptureVT(ctx, block)
-		if err != nil {
-			return activitySnapshot{}, err
+		if !vtReady {
+			var err error
+			if vt, err = term.CaptureVT(ctx, block); err != nil {
+				return activitySnapshot{}, err
+			}
 		}
 		in.Captured, in.VT = true, vt
 	case LazyScreen:
