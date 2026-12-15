@@ -44,7 +44,8 @@ func rowsOf(t testing.TB, kind, vt string) []string {
 		t.Fatal(err)
 	}
 	lines := decode(vt)
-	b, ok := p.inputBox(look{lines: lines, plain: plainLines(lines)})
+	plain, whole := plainLines(lines)
+	b, ok := p.inputBox(look{lines: lines, plain: plain, whole: whole})
 	if !ok {
 		t.Fatalf("no %s box", kind)
 	}
@@ -64,7 +65,8 @@ func oursUnder(t testing.TB, kind, vt, text string, w wrapModel) bool {
 		t.Fatal(err)
 	}
 	lines := decode(vt)
-	b, ok := p.inputBox(look{lines: lines, plain: plainLines(lines)})
+	plain, whole := plainLines(lines)
+	b, ok := p.inputBox(look{lines: lines, plain: plain, whole: whole})
 	if !ok {
 		t.Fatalf("no %s box", kind)
 	}

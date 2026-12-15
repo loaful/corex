@@ -25,18 +25,52 @@ func TestTheDecoderIsBoundedAndNotATerminalEmulator(t *testing.T) {
 	}
 	// Colon and semicolon SGR forms colour a cell the same.
 	for _, vt := range []string{"\x1b[38;5;8mx", "\x1b[38:5:8mx", "\x1b[2;38:5:8mx"} {
-		if c := decode(vt)[0][0]; c.fg != "5;8" {
-			t.Errorf("%q: fg %q, want 5;8", vt, c.fg)
+		if c := decode(vt)[0][0]; c.fg.String() != "5;8" {
+			t.Errorf("%q: fg %q, want 5;8", vt, c.fg.String())
 		}
 	}
 	for _, vt := range []string{"\x1b[38;2;1;2;3mx", "\x1b[38:2::1:2:3mx", "\x1b[38:2:1:2:3mx"} {
-		if c := decode(vt)[0][0]; c.fg != "2;1;2;3" {
-			t.Errorf("%q: fg %q, want 2;1;2;3", vt, c.fg)
+		if c := decode(vt)[0][0]; c.fg.String() != "2;1;2;3" {
+			t.Errorf("%q: fg %q, want 2;1;2;3", vt, c.fg.String())
 		}
 	}
 	// Bounds: a huge forward move and an unterminated string stay cheap.
 	if got := decode("\x1b[999999999Cx"); len(got[0]) > maxColumn {
 		t.Errorf("row of %d cells", len(got[0]))
+	}
+	// Truncated or non-numeric SGR parameters clear prior fg and do not match valid colours.
+	for _, vt := range []string{
+		"\x1b[38;5;8m\x1b[38;2;1;2mx",
+		"\x1b[38;5;8m\x1b[38;5;999mx",
+		"\x1b[38;5;8m\x1b[38;5;?mx",
+		"\x1b[38;5;8m\x1b[38:2:1:2mx",
+		"\x1b[38;5;8m\x1b[38mx",
+	} {
+		if c := decode(vt)[0][0]; c.fg != 0 {
+			t.Errorf("%q: fg %q, want empty", vt, c.fg.String())
+		}
+	}
+	// Invalid UTF-8 bytes and multi-byte runes in nF escape finals decode like []rune(vt).
+	if got := PlainText("\x1b(─ok"); got != "ok" {
+		t.Errorf("multi-byte nF final: %q, want %q", got, "ok")
+	}
+	if got := PlainText("\xffa"); got != "\ufffda" {
+		t.Errorf("invalid UTF-8: %q, want %q", got, "\ufffda")
+	}
+	// Empty-match regex still reports ok == true.
+	c, err := compilePredicate(predicate{Regex: `^$`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m, ok := c.eval(""); !ok || m != "" {
+		t.Errorf("empty regex match: got (%q, %v), want (\"\", true)", m, ok)
+	}
+	cl, err := compilePredicate(predicate{LineRegex: `^$`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m, ok := cl.eval("abc\n\ndef"); !ok || m != "" {
+		t.Errorf("empty line regex match: got (%q, %v), want (\"\", true)", m, ok)
 	}
 }
 

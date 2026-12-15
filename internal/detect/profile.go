@@ -146,7 +146,7 @@ type profile struct {
 	oscApps  []string
 	tuning   Tuning
 	box      promptBoxSection
-	ignoreFg map[string]bool
+	ignoreFg map[sgrColor]bool
 	chrome   *chrome
 	override []override
 	dialogs  []dialog
@@ -337,9 +337,13 @@ func validateBox(p *profile, claim func(string) error) error {
 	if err := claim(b.ID); err != nil {
 		return fmt.Errorf("[prompt_box]: %w", err)
 	}
-	p.ignoreFg = map[string]bool{}
+	p.ignoreFg = map[sgrColor]bool{}
 	for _, fg := range b.IgnoreFg {
-		p.ignoreFg[fg] = true
+		c, ok := parseSGRColor(fg)
+		if !ok {
+			return fmt.Errorf("[prompt_box] ignore_fg %q: invalid SGR colour", fg)
+		}
+		p.ignoreFg[c] = true
 	}
 	switch b.Recognizer {
 	case recRuled, recGlyphBg:

@@ -10,8 +10,19 @@ import (
 
 // look is one capture decoded once and read by every rule.
 type look struct {
-	lines []line
-	plain []string // plainLines(lines)
+	lines        []line
+	plain        []string // plainLines(lines)
+	whole        string   // strings.Join(plain, "\n")
+	nonEmpty     []string // lazily computed nonEmpty(plain)
+	nonEmptyDone bool
+}
+
+func (l *look) nonEmptyLines() []string {
+	if !l.nonEmptyDone {
+		l.nonEmpty = nonEmpty(l.plain)
+		l.nonEmptyDone = true
+	}
+	return l.nonEmpty
 }
 
 func (p *profile) evaluate(in Input) Verdict {
@@ -19,7 +30,7 @@ func (p *profile) evaluate(in Input) Verdict {
 	var l look
 	if in.Captured && in.VT != "" {
 		l.lines = decode(in.VT)
-		l.plain = plainLines(l.lines)
+		l.plain, l.whole = plainLines(l.lines)
 		box, ok := p.inputBox(l)
 		if ok {
 			v.Box = BoxEmpty
@@ -29,23 +40,25 @@ func (p *profile) evaluate(in Input) Verdict {
 		}
 		// Every dialog is read, in order; a dialog that hides an empty box
 		// (a countdown under its own prompt) does so whichever wins.
-		var matched []int
-		found := map[int]string{}
+		type dialogMatch struct {
+			idx  int
+			text string
+		}
+		var matched []dialogMatch
 		for i, d := range p.dialogs {
-			if t, ok := d.matches(p, l); ok {
-				matched = append(matched, i)
-				found[i] = t
+			if t, ok := d.matches(p, &l); ok {
+				matched = append(matched, dialogMatch{idx: i, text: t})
 				if d.SuppressEmptyBox && v.Box == BoxEmpty {
 					v.Box = BoxMissing
 				}
 			}
 		}
-		for _, i := range matched {
-			d := p.dialogs[i]
+		for _, m := range matched {
+			d := p.dialogs[m.idx]
 			if d.unless[v.Box] {
 				continue
 			}
-			v.Dialog = Dialog{Kind: DialogKind(d.Kind), Trust: d.Trust, SelfDenying: d.SelfDenying, Text: found[i], Rule: d.ID}
+			v.Dialog = Dialog{Kind: DialogKind(d.Kind), Trust: d.Trust, SelfDenying: d.SelfDenying, Text: m.text, Rule: d.ID}
 			break
 		}
 		if v.Box == BoxDraft && in.Doorbell != "" {
@@ -167,7 +180,7 @@ func (p *profile) painted(row line) bool {
 
 // presentation reports a cell the harness paints around typed text.
 func (p *profile) presentation(c cell) bool {
-	return c.bg != "" || c.reverse || (p.box.IgnoreDim && c.dim) || p.ignoreFg[c.fg]
+	return c.bg != 0 || c.reverse || (p.box.IgnoreDim && c.dim) || p.ignoreFg[c.fg]
 }
 
 // wrapModel is what a profile knows about how its renderer wraps typed
@@ -393,7 +406,7 @@ func (p *profile) inputBox(l look) (drawnBox, bool) {
 			return drawnBox{}, false
 		}
 		b := drawnBox{rows: []line{first}, start: start}
-		if bg := lines[at][0].bg; bg != "" {
+		if bg := lines[at][0].bg; bg != 0 {
 			b.width = len(lines[at])
 			for i := at + 1; i < len(lines) && len(lines[i]) > 0 && lines[i][0].bg == bg; i++ {
 				b.rows = append(b.rows, lines[i])
@@ -426,7 +439,7 @@ func (p *profile) inputBox(l look) (drawnBox, bool) {
 func (p *profile) ruledBox(l look, glyph rune) (drawnBox, bool) {
 	lines := l.lines
 	at := lastIndex(lines, func(i int, ln line) bool {
-		return trimmedStarts(ln, string(glyph)) && i > 0 && isTopBorder(lines[i-1], p.box.TitledTop)
+		return trimmedStartsRune(ln, glyph) && i > 0 && isTopBorder(lines[i-1], p.box.TitledTop)
 	})
 	if at < 0 {
 		return drawnBox{}, false
@@ -492,15 +505,15 @@ func (c *chrome) interactive(l string) bool {
 }
 
 // matches evaluates d over its region of l, returning the matched text.
-func (d dialog) matches(p *profile, l look) (string, bool) {
+func (d dialog) matches(p *profile, l *look) (string, bool) {
 	switch d.Region {
 	case regionWhole:
-		return d.match.eval(strings.Join(l.plain, "\n"))
+		return d.match.eval(l.whole)
 	case regionBottomLines:
-		ne := nonEmpty(l.plain)
+		ne := l.nonEmptyLines()
 		return d.match.eval(strings.Join(ne[max(0, len(ne)-d.Lines):], "\n"))
 	case regionFooterDialog:
-		lead, ok := footerLead(p.chrome, *d.FooterDialog, nonEmpty(l.plain))
+		lead, ok := footerLead(p.chrome, *d.FooterDialog, l.nonEmptyLines())
 		if !ok {
 			return "", false
 		}
@@ -559,13 +572,22 @@ func (c compiled) eval(region string) (string, bool) {
 	case c.contains != "":
 		return c.contains, strings.Contains(region, c.contains)
 	case c.re != nil:
-		m := c.re.FindString(region)
-		return m, c.re.MatchString(region)
+		loc := c.re.FindStringIndex(region)
+		if loc == nil {
+			return "", false
+		}
+		return region[loc[0]:loc[1]], true
 	case c.lineRe != nil:
-		for _, l := range strings.Split(region, "\n") {
-			if m := c.lineRe.FindString(l); c.lineRe.MatchString(l) {
-				return m, true
+		rest := region
+		for {
+			l, next, more := strings.Cut(rest, "\n")
+			if loc := c.lineRe.FindStringIndex(l); loc != nil {
+				return l[loc[0]:loc[1]], true
 			}
+			if !more {
+				break
+			}
+			rest = next
 		}
 		return "", false
 	case c.not != nil:
@@ -598,20 +620,55 @@ func (c compiled) eval(region string) (string, bool) {
 func after(l line, glyph rune) (line, int, bool) {
 	for i, c := range l {
 		if c.ch == glyph {
-			return append(line(nil), l[i+1:]...), i + 1, true
+			return l[i+1:], i + 1, true
 		}
 	}
 	return nil, 0, false
 }
 
 func trimmedStarts(l line, prefix string) bool {
-	return strings.HasPrefix(strings.TrimLeftFunc(l.text(), unicode.IsSpace), prefix)
+	i := 0
+	for i < len(l) && unicode.IsSpace(l[i].ch) {
+		i++
+	}
+	for _, r := range prefix {
+		if i >= len(l) || l[i].ch != r {
+			return false
+		}
+		i++
+	}
+	return true
+}
+
+func trimmedStartsRune(l line, ch rune) bool {
+	for _, c := range l {
+		if unicode.IsSpace(c.ch) {
+			continue
+		}
+		return c.ch == ch
+	}
+	return false
 }
 
 // isRule reports a horizontal rule: a line of box-drawing `─` only.
 func isRule(l line) bool {
-	t := strings.TrimSpace(l.text())
-	return utf8.RuneCountInString(t) >= 10 && strings.Trim(t, "─") == ""
+	start := 0
+	for start < len(l) && unicode.IsSpace(l[start].ch) {
+		start++
+	}
+	end := len(l)
+	for end > start && unicode.IsSpace(l[end-1].ch) {
+		end--
+	}
+	if end-start < 10 {
+		return false
+	}
+	for i := start; i < end; i++ {
+		if l[i].ch != '─' {
+			return false
+		}
+	}
+	return true
 }
 
 // isTopBorder reports an input box's top border: a plain rule, or, when
