@@ -107,7 +107,8 @@ func (e Env) noteHandBackRefInHub(ctx context.Context, session string, hub core.
 // waiting on the user (its attention marks waiting_on_the_human, which a
 // block held for core.StuckFor sets), the Epic's lead departing other
 // than by retirement or close, lead flares (lead_flag_*), guard refusals,
-// repeated forced stops, and the lead's fresh stall, turn error, and turn limit.
+// repeated forced stops (stop_thrash, advisory), and the lead's fresh stall,
+// turn error, and turn limit.
 const (
 	attentionWaiting     = "waiting_on_the_human"
 	attentionLeadLeft    = "lead_departed"
@@ -195,16 +196,26 @@ func (e Env) keepAttentionInHub(ctx context.Context, rec agent, event, key, body
 	if err != nil || hub == "" {
 		return nil, err
 	}
-	seq, err := e.latestHandBackSeq(rec.SessionID)
+	return e.keepAttentionInHubFor(ctx, rec.SessionID, hub, rec.Handle, event, key, body)
+}
+
+// keepAttentionInHubFor appends one attention row for session in hub's inbox
+// under its dedupe key. Callers resolve hub (and any close-fence checks)
+// before calling it.
+func (e Env) keepAttentionInHubFor(ctx context.Context, session string, hub core.HubKey, by core.Handle, event, key, body string) (*store.HubInboxEntry, error) {
+	if hub == "" {
+		return nil, nil
+	}
+	seq, err := e.latestHandBackSeq(session)
 	if err != nil {
 		return nil, err
 	}
 	x, _, err := e.Store.AppendHubInbox(ctx, hub.Dir(), store.HubInboxEntry{
-		Epic: rec.SessionID, HubKey: hub, Kind: store.InboxAttention, Subject: event, Body: body, By: rec.Handle, HandBackSeq: seq,
-		DedupeKey: attentionDedupeKey(rec.SessionID, rec.Handle, event, key),
-	}, e.Now())
+		Epic: session, HubKey: hub, Kind: store.InboxAttention, Subject: event, Body: body, By: by, HandBackSeq: seq,
+		DedupeKey: attentionDedupeKey(session, by, event, key),
+	}, e.now())
 	if err != nil {
-		return nil, fmt.Errorf("keep %s of %s in the Hub's inbox: %w", event, rec.Handle, err)
+		return nil, fmt.Errorf("keep %s of %s in the Hub's inbox: %w", event, by, err)
 	}
 	return &x, nil
 }
