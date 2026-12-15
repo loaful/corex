@@ -12,6 +12,8 @@ import (
 	"github.com/loaful/corex/internal/cli"
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/install"
+	"github.com/loaful/corex/internal/store"
+	"github.com/loaful/corex/internal/trust"
 )
 
 // installResult is what install setup, status, and remove return.
@@ -20,8 +22,11 @@ type installResult struct {
 	DryRun     bool           `json:"dry_run"`
 	Items      []install.Item `json:"items"`
 	CodexHooks []codexHooks   `json:"codex_hooks,omitempty"`
-	Notes      []string       `json:"notes"`
-	verb       string
+	// Checks are install status's runtime checks (rex, amq, the state
+	// directory's stamp, the folder-trust book).
+	Checks []runtimeCheck `json:"checks,omitempty"`
+	Notes  []string       `json:"notes"`
+	verb   string
 }
 
 func installSetup(c *cli.Ctx, in cli.Input) (cli.Result, error) { return runInstall(c, in, "setup") }
@@ -80,6 +85,18 @@ func runInstall(c *cli.Ctx, in cli.Input, verb string) (cli.Result, error) {
 			res.Notes = append(res.Notes, "Legacy rex-amq-adapter artifacts remain (marked above); run `corex install setup` to remove them so old and new hooks do not both fire.")
 		}
 	}
+	if verb == "status" || verb == "setup" {
+		paths, gate, err := adapterDirs(c)
+		if err != nil {
+			return cli.Result{}, err
+		}
+		if verb == "status" {
+			res.Checks = runtimeChecks(c, systemProbes(), paths, gate)
+			res.Notes = append(res.Notes, legacyDirNotes(c.Getenv, gate.Config)...)
+		} else {
+			res.Notes = append(res.Notes, setupState(c, paths, gate, in.DryRun())...)
+		}
+	}
 	switch verb {
 	case "setup":
 		res.Notes = append(res.Notes, setupNotes(agents, items)...)
@@ -116,10 +133,30 @@ func (r installResult) text(w io.Writer) error {
 			fmt.Fprintf(w, "  %-10s %-10s %s\n", it.Kind, col, linePath)
 		}
 	}
+	if len(r.Checks) > 0 {
+		fmt.Fprintln(w, "\nruntime")
+		for _, c := range r.Checks {
+			fmt.Fprintf(w, "  %-10s %-10s %s\n", c.Name, c.Status, c.Summary)
+			if c.Fix != "" {
+				fmt.Fprintf(w, "  %-10s %-10s fix: %s\n", "", "", c.Fix)
+			}
+		}
+	}
 	for _, n := range r.Notes {
 		fmt.Fprintf(w, "\n%s\n", n)
 	}
 	return nil
+}
+
+// adapterDirs are the state directory and the folder-trust gate over the
+// config directory, as the hooks resolve them.
+func adapterDirs(c *cli.Ctx) (store.Paths, trust.Gate, error) {
+	paths, err := store.DefaultPaths()
+	if err != nil {
+		return store.Paths{}, trust.Gate{}, err
+	}
+	gate, err := trustGate(c)
+	return paths, gate, err
 }
 
 // codexHooks is a Codex hooks file and the hooks in it the user has not
