@@ -1045,7 +1045,7 @@ func TestListCommandsStandardEnvelope(t *testing.T) {
 		{[]string{"hub", "add", r2}, 0, ""},
 	})
 
-	// 1. skill list: pagination + cursor + fields.
+	// 1. skill list: pagination + cursor + fields + human (--text) consistency.
 	code, env := machine(t, "skill", "list", "--limit", "2")
 	if code != 0 {
 		t.Fatalf("skill list: exit %d %+v", code, env.Error)
@@ -1058,9 +1058,71 @@ func TestListCommandsStandardEnvelope(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("skill list page 2: exit %d %+v", code, env.Error)
 	}
-	assertListEnvelope(t, "skill list page 2", env.Data)
+	page2 := assertListEnvelope(t, "skill list page 2", env.Data)
+	if len(page2.Items) == 0 {
+		t.Fatalf("skill list page 2 empty: %+v", page2)
+	}
 	if strings.Contains(string(env.Data), `"summary"`) {
 		t.Errorf("skill list --fields topic did not project out summary: %s", env.Data)
+	}
+	extractTopics := func(items []json.RawMessage) []string {
+		var out []string
+		for _, raw := range items {
+			var it struct {
+				Topic string `json:"topic"`
+			}
+			if err := json.Unmarshal(raw, &it); err != nil || it.Topic == "" {
+				t.Fatalf("skill list item %s: %v", raw, err)
+			}
+			out = append(out, it.Topic)
+		}
+		return out
+	}
+	p1Topics := extractTopics(page1.Items)
+	p2Topics := extractTopics(page2.Items)
+	seen := map[string]bool{}
+	for _, tp := range p1Topics {
+		seen[tp] = true
+	}
+	for _, tp := range p2Topics {
+		if seen[tp] {
+			t.Errorf("skill list pages overlap on topic %q (page1=%v, page2=%v)", tp, p1Topics, p2Topics)
+		}
+	}
+	// Human mode (--text) must render only page.Items and include a continuation hint.
+	txt1 := invoke(t, "", "skill", "list", "--text", "--limit", "2")
+	if txt1.code != 0 {
+		t.Fatalf("skill list --text --limit 2: exit %d stderr=%s", txt1.code, txt1.stderr)
+	}
+	for _, tp := range p1Topics {
+		if !strings.Contains(txt1.stdout, "`"+tp+"`") {
+			t.Errorf("skill list --text page 1 missing topic %q:\n%s", tp, txt1.stdout)
+		}
+	}
+	for _, tp := range p2Topics {
+		if strings.Contains(txt1.stdout, "`"+tp+"`") {
+			t.Errorf("skill list --text page 1 leaked page 2 topic %q:\n%s", tp, txt1.stdout)
+		}
+	}
+	if !strings.Contains(txt1.stdout, "--cursor "+page1.NextCursor) {
+		t.Errorf("skill list --text page 1 missing continuation hint for cursor %q:\n%s", page1.NextCursor, txt1.stdout)
+	}
+	txt2 := invoke(t, "", "skill", "list", "--text", "--limit", "2", "--cursor", page1.NextCursor)
+	if txt2.code != 0 {
+		t.Fatalf("skill list --text page 2: exit %d stderr=%s", txt2.code, txt2.stderr)
+	}
+	for _, tp := range p2Topics {
+		if !strings.Contains(txt2.stdout, "`"+tp+"`") {
+			t.Errorf("skill list --text page 2 missing topic %q:\n%s", tp, txt2.stdout)
+		}
+	}
+	for _, tp := range p1Topics {
+		if strings.Contains(txt2.stdout, "`"+tp+"`") {
+			t.Errorf("skill list --text page 2 leaked page 1 topic %q:\n%s", tp, txt2.stdout)
+		}
+	}
+	if page2.NextCursor == "" && strings.Contains(txt2.stdout, "--cursor") {
+		t.Errorf("skill list --text final page unexpectedly printed continuation hint:\n%s", txt2.stdout)
 	}
 
 	// 2. trust root list: pagination + fields.

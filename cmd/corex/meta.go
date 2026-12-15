@@ -1,11 +1,14 @@
 package main
 
 import (
+	"fmt"
+	"io"
 	"strings"
 
 	"github.com/loaful/corex/internal/cli"
 	"github.com/loaful/corex/internal/fault"
 	"github.com/loaful/corex/internal/guide"
+	"github.com/loaful/corex/internal/out"
 )
 
 // skillTopic is one topic of the agent guide as `skill list` lists it.
@@ -26,7 +29,24 @@ func skillList(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if err != nil {
 		return cli.Result{}, err
 	}
-	return cli.Result{Data: page, Human: line(guide.Index("corex"))}, nil
+	return cli.Result{Data: page, Human: skillListText(page)}, nil
+}
+
+// skillListText renders the current page of skill topics in the same markdown
+// format as guide.Index, appending a continuation hint when more pages remain.
+func skillListText(page cli.List[skillTopic]) func(io.Writer) error {
+	return func(w io.Writer) error {
+		var b strings.Builder
+		fmt.Fprint(&b, "Run `corex skill show <topic> --text` for one topic:\n\n")
+		for _, t := range page.Items {
+			fmt.Fprintf(&b, "- `%s`: %s\n", t.Topic, t.Summary)
+		}
+		if page.NextCursor != "" {
+			fmt.Fprintf(&b, "\nMore topics: run `corex skill list --text --cursor %s`\n", page.NextCursor)
+		}
+		_, err := io.WriteString(w, out.Visible(b.String()))
+		return err
+	}
 }
 
 // skillShow prints one topic, or without a topic the index. A topic the
