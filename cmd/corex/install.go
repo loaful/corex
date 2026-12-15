@@ -458,10 +458,6 @@ func validateResetDirs(stateDir, configDir, home string) error {
 	return nil
 }
 
-func isResettableEntry(name string) bool {
-	return store.IsRuntimeEntry(name) || name == "trust.json" || name == "trust.lock"
-}
-
 func installReset(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	paths, err := statePaths(c)
 	if err != nil {
@@ -476,8 +472,8 @@ func installReset(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		return cli.Result{}, err
 	}
 
-	entries, err := os.ReadDir(paths.Home)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	plan, err := paths.PlanReset()
+	if err != nil {
 		return cli.Result{}, err
 	}
 	dryRun := in.DryRun()
@@ -494,21 +490,12 @@ func installReset(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		ConfigDir:    configDir,
 		DryRun:       dryRun,
 		Wakers:       []resetWaker{},
-		Removed:      []string{},
+		Removed:      plan.Removed,
+		Skipped:      plan.Skipped,
 		StateVersion: store.StateSchemaVersion,
 		Warnings:     []string{},
 		Notes:        []string{},
 	}
-	for _, en := range entries {
-		name := en.Name()
-		if isResettableEntry(name) {
-			res.Removed = append(res.Removed, name)
-		} else {
-			res.Skipped = append(res.Skipped, name)
-		}
-	}
-	sort.Strings(res.Removed)
-	sort.Strings(res.Skipped)
 
 	if len(handles) > 0 {
 		amqBin, err := amq.ResolveBin()
@@ -570,10 +557,8 @@ func installReset(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		res.MigratedTrust = migrated
 	}
 
-	for _, name := range res.Removed {
-		if err := os.RemoveAll(filepath.Join(paths.Home, name)); err != nil {
-			return cli.Result{}, err
-		}
+	if err := paths.ExecuteReset(plan); err != nil {
+		return cli.Result{}, err
 	}
 	if err := paths.WriteStateVersion(); err != nil {
 		return cli.Result{}, err

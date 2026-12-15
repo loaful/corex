@@ -685,3 +685,157 @@ func TestInstallResetPreservesUnrecognizedFiles(t *testing.T) {
 		t.Fatalf("unrelated dir file altered or removed: %q err=%v", string(b), err)
 	}
 }
+
+func TestInstallResetPreservesUnrelatedFilesInsideKnownDirs(t *testing.T) {
+	t.Run("mixed corex and unrelated files under bin cache logs identities", func(t *testing.T) {
+		isolate(t)
+		asTheUser(t)
+		stateDir := os.Getenv("COREX_HOME")
+
+		// Seed Corex-owned files inside generic and runtime directory names.
+		blobName := strings.Repeat("a", 64) + ".txt"
+		corexFiles := map[string]string{
+			filepath.Join("bin", "inject"):                             "#!/bin/sh\n# Written by corex: amq wake runs this to deliver a doorbell.\nexec /usr/local/bin/corex \"$@\"\n",
+			filepath.Join("cache", "blobs", blobName):                  "cached message body\n",
+			filepath.Join("logs", "hooks.log"):                         "hook line\n",
+			filepath.Join("logs", "trust.log"):                         "trust line\n",
+			filepath.Join("logs", "claude-01.log"):                     "waker line\n",
+			filepath.Join("logs", "watch-session_1.log"):               "watch line\n",
+			filepath.Join("logs", "crash-20261215T000000.000000Z.txt"): "crash dump\n",
+			filepath.Join("identities", "claude-01.json"):              "{}\n",
+		}
+		for rel, body := range corexFiles {
+			p := filepath.Join(stateDir, rel)
+			if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		// Seed unrelated files and subdirectories inside those same known directory names.
+		unrelated := map[string]string{
+			filepath.Join("bin", "other-tool"):          "#!/bin/sh\necho other\n",
+			filepath.Join("cache", "blobs", "keep.txt"): "not a sha256 blob\n",
+			filepath.Join("cache", "other-app", "d.db"): "other cache\n",
+			filepath.Join("logs", "other-app.log"):      "other tool log\n",
+			filepath.Join("logs", "archive", "old.log"): "archived log\n",
+			filepath.Join("identities", "keep.txt"):     "unrelated note\n",
+		}
+		for rel, body := range unrelated {
+			p := filepath.Join(stateDir, rel)
+			if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		wantSkipped := []string{
+			"bin/other-tool",
+			"cache/blobs/keep.txt",
+			"cache/other-app",
+			"identities/keep.txt",
+			"logs/archive",
+			"logs/other-app.log",
+		}
+
+		// 1. Dry-run preview must list only Corex-owned files in removed, report
+		//    unrelated nested entries in skipped, and leave all files untouched.
+		code, env := machine(t, "install", "reset", "--dry-run")
+		if code != 0 {
+			t.Fatalf("install reset --dry-run: exit %d %s", code, env.Data)
+		}
+		var dryRes struct {
+			Removed []string `json:"removed"`
+			Skipped []string `json:"skipped"`
+		}
+		if err := json.Unmarshal(env.Data, &dryRes); err != nil {
+			t.Fatalf("unmarshal dry-run: %v %s", err, env.Data)
+		}
+		if strings.Join(dryRes.Skipped, ",") != strings.Join(wantSkipped, ",") {
+			t.Fatalf("dry-run skipped = %v, want %v", dryRes.Skipped, wantSkipped)
+		}
+		for _, rem := range dryRes.Removed {
+			if rem == "bin" || rem == "cache" || rem == "logs" || rem == "identities" {
+				t.Fatalf("dry-run scheduled whole directory %q for removal despite unrelated contents: %v", rem, dryRes.Removed)
+			}
+		}
+		for rel := range corexFiles {
+			if _, err := os.Stat(filepath.Join(stateDir, rel)); err != nil {
+				t.Fatalf("dry-run deleted %q: %v", rel, err)
+			}
+		}
+
+		// 2. Real reset removes only Corex-owned files and preserves every unrelated
+		//    file and subdirectory inside bin/, cache/, logs/, and identities/.
+		code, env = machine(t, "install", "reset")
+		if code != 0 {
+			t.Fatalf("install reset: exit %d %s", code, env.Data)
+		}
+		var resetRes struct {
+			Removed []string `json:"removed"`
+			Skipped []string `json:"skipped"`
+		}
+		if err := json.Unmarshal(env.Data, &resetRes); err != nil {
+			t.Fatalf("unmarshal reset: %v %s", err, env.Data)
+		}
+		if strings.Join(resetRes.Skipped, ",") != strings.Join(wantSkipped, ",") {
+			t.Fatalf("reset skipped = %v, want %v", resetRes.Skipped, wantSkipped)
+		}
+		for rel := range corexFiles {
+			if _, err := os.Stat(filepath.Join(stateDir, rel)); !os.IsNotExist(err) {
+				t.Fatalf("expected Corex file %q to be removed, stat err=%v", rel, err)
+			}
+		}
+		for rel, wantBody := range unrelated {
+			b, err := os.ReadFile(filepath.Join(stateDir, rel))
+			if err != nil || string(b) != wantBody {
+				t.Fatalf("unrelated file %q altered or removed: got %q err=%v", rel, string(b), err)
+			}
+		}
+		if _, err := os.Stat(filepath.Join(stateDir, "state-version.json")); err != nil {
+			t.Fatalf("state-version.json missing after reset: %v", err)
+		}
+	})
+
+	t.Run("non-corex bin/inject is preserved in dry-run and real reset", func(t *testing.T) {
+		isolate(t)
+		asTheUser(t)
+		stateDir := os.Getenv("COREX_HOME")
+
+		customInject := filepath.Join(stateDir, "bin", "inject")
+		if err := os.MkdirAll(filepath.Dir(customInject), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		const customBody = "#!/bin/sh\necho unrelated tool\n"
+		if err := os.WriteFile(customInject, []byte(customBody), 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		for _, args := range [][]string{{"install", "reset", "--dry-run"}, {"install", "reset"}} {
+			code, env := machine(t, args...)
+			if code != 0 {
+				t.Fatalf("%v: exit %d %s", args, code, env.Data)
+			}
+			var res struct {
+				Removed []string `json:"removed"`
+				Skipped []string `json:"skipped"`
+			}
+			if err := json.Unmarshal(env.Data, &res); err != nil {
+				t.Fatalf("unmarshal %v: %v %s", args, err, env.Data)
+			}
+			if len(res.Removed) != 0 {
+				t.Fatalf("%v unexpectedly scheduled removal: %v", args, res.Removed)
+			}
+			if strings.Join(res.Skipped, ",") != "bin/inject" {
+				t.Fatalf("%v skipped = %v, want [bin/inject]", args, res.Skipped)
+			}
+		}
+		if b, err := os.ReadFile(customInject); err != nil || string(b) != customBody {
+			t.Fatalf("non-corex bin/inject altered or removed: %q err=%v", string(b), err)
+		}
+	})
+}

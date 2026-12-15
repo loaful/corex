@@ -65,51 +65,6 @@ func (p Paths) Logs() string             { return filepath.Join(p.Home, "logs") 
 func (p Paths) Blobs() string            { return filepath.Join(p.Home, "cache", "blobs") }
 func (p Paths) StateVersionFile() string { return filepath.Join(p.Home, "state-version.json") }
 
-// knownRuntimeEntries lists every top-level file and directory owned by corex
-// inside Paths.Home so `corex install reset` removes only runtime state and
-// never deletes unrelated user files in a custom COREX_HOME.
-var knownRuntimeEntries = map[string]bool{
-	"activity":            true,
-	"amq-root":            true,
-	"bin":                 true,
-	"cache":               true,
-	"consults":            true,
-	"epic-lifecycle.lock": true,
-	"epic-opening.lock":   true,
-	"handles":             true,
-	"history-cleaned":     true,
-	"identities":          true,
-	"inject":              true,
-	"leases":              true,
-	"ledger":              true,
-	"lifecycle.lock":      true,
-	"logs":                true,
-	"panes":               true,
-	"pending":             true,
-	"reservations":        true,
-	"revive":              true,
-	"roster-sweep.lock":   true,
-	"roster-swept":        true,
-	"state-version.json":  true,
-	"summons":             true,
-	"tabs":                true,
-	"task-asked":          true,
-	"title":               true,
-	"title-state":         true,
-	"turn":                true,
-	"turn-error":          true,
-	"turn-limit":          true,
-	"watch":               true,
-	"watchdog":            true,
-	"window":              true,
-}
-
-// IsRuntimeEntry reports whether name is a top-level runtime entry owned by
-// corex inside Paths.Home.
-func IsRuntimeEntry(name string) bool {
-	return knownRuntimeEntries[name]
-}
-
 // WriteStateVersion stamps StateSchemaVersion into state-version.json under
 // p.Home.
 func (p Paths) WriteStateVersion() error {

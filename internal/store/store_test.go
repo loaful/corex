@@ -335,3 +335,84 @@ func TestSummonStoreBlockTrackingAndListing(t *testing.T) {
 		t.Fatalf("PendingSummonsFor by handle = %d err=%v, want 1", n, err)
 	}
 }
+
+func TestPlanAndExecuteResetSafety(t *testing.T) {
+	t.Run("clean corex directories are pruned after removing owned files", func(t *testing.T) {
+		p := Paths{Home: t.TempDir()}
+		blobFile := filepath.Join(p.Blobs(), strings.Repeat("b", 64)+".txt")
+		files := map[string]string{
+			filepath.Join(p.Home, "bin", "inject"):        "#!/bin/sh\n# Written by corex: amq wake runs this to deliver a doorbell.\nexec corex \"$@\"\n",
+			blobFile:                                      "blob\n",
+			filepath.Join(p.Logs(), "hooks.log"):          "log\n",
+			filepath.Join(p.Home, "lifecycle.lock"):       "",
+			filepath.Join(p.Home, "identities", "a.json"): "{}\n",
+		}
+		for path, body := range files {
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		plan, err := p.PlanReset()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(plan.Skipped) != 0 {
+			t.Fatalf("clean state had unexpected skipped entries: %v", plan.Skipped)
+		}
+		if err := p.ExecuteReset(plan); err != nil {
+			t.Fatal(err)
+		}
+		entries, err := os.ReadDir(p.Home)
+		if err != nil || len(entries) != 0 {
+			t.Fatalf("expected clean state dir to be empty after ExecuteReset, got %v err=%v", entries, err)
+		}
+	})
+
+	t.Run("symlinks and shared-root plain-key entries are preserved", func(t *testing.T) {
+		p := Paths{Home: t.TempDir()}
+		outside := filepath.Join(t.TempDir(), "outside.log")
+		if err := os.WriteFile(outside, []byte("precious\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// Make root non-exclusive with an unrecognized top-level file.
+		if err := os.WriteFile(filepath.Join(p.Home, "other-tool.conf"), []byte("keep\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(p.Logs(), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(p.Logs(), "hooks.log")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(p.Home, "window"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(p.Home, "window", "unknown-key"), []byte("keep\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		plan, err := p.PlanReset()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if plan.Exclusive {
+			t.Fatal("expected shared root with unrecognized file to report Exclusive=false")
+		}
+		if len(plan.Removed) != 0 {
+			t.Fatalf("expected no removals, got %v", plan.Removed)
+		}
+		if err := p.ExecuteReset(plan); err != nil {
+			t.Fatal(err)
+		}
+		if b, err := os.ReadFile(outside); err != nil || string(b) != "precious\n" {
+			t.Fatalf("symlink target was modified: %q err=%v", string(b), err)
+		}
+		if b, err := os.ReadFile(filepath.Join(p.Home, "window", "unknown-key")); err != nil || string(b) != "keep\n" {
+			t.Fatalf("shared-root window entry was modified: %q err=%v", string(b), err)
+		}
+	})
+}
