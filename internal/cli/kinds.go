@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 	"unicode"
-	"unicode/utf8"
 
 	"github.com/loaful/corex/internal/core"
 )
@@ -94,11 +93,6 @@ func q(s string) string {
 	return strconv.QuoteToASCII(s)
 }
 
-// cfBidi and zeroWidth are the format characters that hide or reorder text.
-func cfBidi(r rune) bool    { return r >= 0x202a && r <= 0x202e || r >= 0x2066 && r <= 0x2069 }
-func zeroWidth(r rune) bool { return r >= 0x200b && r <= 0x200d || r == 0x2060 || r == 0xfeff }
-func c1(r rune) bool        { return r >= 0x80 && r < 0xa0 }
-
 // lineClean refuses what one line of text may not hold: C0 and C1 controls
 // (newlines and ANSI escapes included), bidi controls, and zero-width
 // characters; and invalid UTF-8.
@@ -113,17 +107,8 @@ func lineClean(s string) error {
 // C0 control but tab and newline (a CR too), C1 controls, and bidi
 // controls. Joiners and the LRM/RLM marks stay.
 func bodyClean(s string) error {
-	if !utf8.ValidString(s) {
-		return bad("is not valid UTF-8")
-	}
-	for _, r := range s {
-		switch {
-		case r == '\t' || r == '\n':
-		case r < 0x20 || r == 0x7f || c1(r):
-			return bad("holds a control character (%U)", r)
-		case cfBidi(r):
-			return bad("holds a bidi control (%U)", r)
-		}
+	if err := core.BodyClean(s); err != nil {
+		return invalid{err.Error()}
 	}
 	return nil
 }
@@ -407,7 +392,7 @@ func Snippet(s string, n int) string {
 	space := false
 	count := 0
 	for _, r := range s {
-		if r < 0x20 || r == 0x7f || c1(r) || cfBidi(r) || zeroWidth(r) || unicode.IsSpace(r) {
+		if core.IsUnsafeLineRune(r) || unicode.IsSpace(r) {
 			if r == '\n' || r == '\t' || r == ' ' || unicode.IsSpace(r) {
 				space = b.Len() > 0
 			}
