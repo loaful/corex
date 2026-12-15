@@ -47,6 +47,7 @@ func consultWorld(t *testing.T) (e Env, term *fakeTerm, hubDir string, personal 
 	e, term, hubDir = hubWorld(t)
 	e.TranscriptHome = t.TempDir()
 	e.FenceDir = filepath.Join(t.TempDir(), "fence")
+	e.AgentFenceDir = filepath.Join(t.TempDir(), "agents")
 	trustTemp(t, e)
 	hookAs(t, e, term, "block:a", "s1", "", HookInput{})
 	rec, ok, err := e.agentAt("block:a")

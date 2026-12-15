@@ -279,7 +279,7 @@ func callerWorld(t *testing.T, server string, inc func(pid int) store.Incarnatio
 
 func shellUnder(e Env, pid int) Env {
 	e.Ancestors = func() ([]proc, error) {
-		return []proc{{os.Getpid(), "corex"}, {999990, "zsh"}, {pid, "claude"}, {1, "launchd"}}, nil
+		return []proc{{PID: os.Getpid(), Name: "corex"}, {PID: 999990, Name: "zsh"}, {PID: pid, Name: "claude"}, {PID: 1, Name: "launchd"}}, nil
 	}
 	return e
 }

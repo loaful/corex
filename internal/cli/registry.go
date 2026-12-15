@@ -42,8 +42,12 @@ type Registry struct {
 	// ApproverGate refuses a caller that may not approve an amendment
 	// (GuardApprover); it returns a *fault.Error with code guard_denied.
 	ApproverGate func(getenv func(string) string) error
+	// ProducerGate refuses a caller an agent runs but admits an outside
+	// producer's unattended job (GuardProducer); it returns a *fault.Error
+	// with code guard_denied.
+	ProducerGate func(getenv func(string) string) error
 	// OnGuardDenied, when set, observes a guard_denied refusal from HumanGate,
-	// ApproverGate, or OperatorGate and may adjust the returned fault's hint
+	// ProducerGate, ApproverGate, or OperatorGate and may adjust the returned fault's hint
 	// (preserving exit code, error code, and details.reason).
 	OnGuardDenied func(ctx context.Context, cmd *Command, in Input, getenv func(string) string, err *fault.Error) *fault.Error
 	// Classify maps a command's error to its code; nil keeps fault errors
@@ -257,6 +261,13 @@ func (r *Registry) Execute(ctx *Ctx, args []string) int {
 			return p.Fail(fault.New(fault.Internal, "%s is human-only and no guard is configured", cmd.Name()))
 		}
 		if err := r.HumanGate(ctx.Getenv); err != nil {
+			return r.guardFailed(ctx, cmd, in, err)
+		}
+	case GuardProducer:
+		if r.ProducerGate == nil {
+			return p.Fail(fault.New(fault.Internal, "%s is an outside producer's and no guard is configured", cmd.Name()))
+		}
+		if err := r.ProducerGate(ctx.Getenv); err != nil {
 			return r.guardFailed(ctx, cmd, in, err)
 		}
 	case GuardApprover:

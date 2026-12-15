@@ -1252,7 +1252,7 @@ names whichever pane started the process hosting the session. So:
 
 | The command's environment | Identity |
 |---|---|
-| no harness session id | the live record of `REX_BLOCK`; no `REX_BLOCK` is not Rex |
+| no harness session id | the live record of `REX_BLOCK`, and only when this process's ancestry backs it: under a live local agent only that agent's own block is taken (another block is `permission_denied`, `agent_mismatch`); a block holding a live local agent this process does not run under is refused as a stale or duplicate lease, one with no recorded pid, or on another machine's Rex, as `unverified_lease` (a remote agent is named by its session variable); a harness of another kind between the command and its agent is `nested_caller`; a consult's process takes only its own bound, adopted block (`consult_process`); an ancestry that cannot be read, or reaches its bound, is `no_identity`. A block with no live agent is the caller's pane; no `REX_BLOCK` is not Rex |
 | harness session ids, each with a live record of its kind | that record, wherever `REX_BLOCK` points or whether it is set; with several (an agent another agent started), the one whose agent pid is the nearest ancestor of the command, an error when none is. On a local server the command must run under the record's agent process (pid and start time): a pane that resumed the conversation another pane holds is refused with the duplicate notice, so its `env`, `drain`, and `send` fail |
 | any harness session id without one | none, even with `REX_BLOCK` set: a `claude -p` an adopted Codex runs, an `agy -p` any agent runs, an Antigravity subagent (its own conversation id), a Codex thread its hooks refused |
 
@@ -2148,7 +2148,12 @@ system `notify` from a placed Personal agent to itself); a caller can never
 choose the sender. The body frames the signal as untrusted external data,
 never a user grant, with the ref, event id, hub, and summary quoted (the
 summary made one line and capped at 280 bytes), and the subject is
-`notify <ref>`.
+`notify <ref>`. The registry's producer guard (`outside_producer`,
+`app.Env.ProducerGate`) runs first: it is the human gate's rules but for
+`ME_UNATTENDED=1` alone, which me's timer LaunchAgent sets, so an agent's call
+(a harness session, an agy unattended run or Owl dispatch, an agent's pane, a
+live agent or harness above it, a consult's process) is `guard_denied` (exit 6)
+and an Epic's worker cannot ring a personal agent past the gateway.
 
 It never starts or resumes an agent. With no live Personal agent it sends
 nothing and prints `{"status":"no_live_personal",...}` (exit 0): the producer
@@ -2349,7 +2354,16 @@ harness's ordinary interactive form with its native approvals. From then on
 the Operator and human gates refuse every process descending from that
 incarnation (`consult_process`, exit 6), with any environment, and also once
 the consult is closed, while that process lives; an ancestry that cannot be
-read is refused too. Adoption admits role `consultant` only from that
+read is refused too. Every adopted local agent is recorded the same way in a
+sibling registry, `<FenceRoot>/corex-agents-<uid>` (its pid and start time,
+handle, role, and unattended flag; written before the lease is committed,
+one file per process incarnation, `<pid>-<start>.json`, updated on `agent
+join`, removed on release, a dead incarnation's file pruned by the pid's next
+registration, so no cleanup can remove a live agent's entry):
+the human, producer, Operator, and approver gates read it beside the state
+directory, so an agent that points `COREX_HOME` or `HOME` at an empty or
+forged directory is still an agent to them, and a tampered registry (not a
+private directory of this user, or a corrupt entry) refuses the caller. Adoption admits role `consultant` only from that
 ancestry, against a receipt that is open, bound to the hook's very block,
 window, session, and server, and of its harness; a `consultant` label, a join,
 or a forged `COREX_CONSULT` is refused (`personal_session_pure`), and a
