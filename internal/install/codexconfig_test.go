@@ -244,4 +244,19 @@ func TestCodexKeyEditCheck(t *testing.T) {
 			t.Fatalf("got error %v, want %q", err, "the edit would change other settings")
 		}
 	})
+
+	t.Run("non-comparable array value matches and mismatches without panic", func(t *testing.T) {
+		arrayCheck := codexKeyEditCheck(
+			[]string{"features", "flags"},
+			[]any{"a", "b"},
+			"the edit did not set features.flags",
+		)
+		if err := arrayCheck(map[string]any{}, "[features]\nflags = [\"a\", \"b\"]\n"); err != nil {
+			t.Fatalf("unexpected error for matching array: %v", err)
+		}
+		err := arrayCheck(map[string]any{}, "[features]\nflags = [\"a\", \"c\"]\n")
+		if err == nil || err.Error() != "the edit did not set features.flags" {
+			t.Fatalf("got error %v, want %q", err, "the edit did not set features.flags")
+		}
+	})
 }

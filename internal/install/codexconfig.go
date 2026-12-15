@@ -132,7 +132,7 @@ func codexKeyEditCheck(path []string, want any, notSetMsg string) func(map[strin
 		if err := toml.Unmarshal([]byte(text), &after); err != nil {
 			return fmt.Errorf("the edit would not parse (%v)", err)
 		}
-		if v, ok := codexValue(after, path...); !ok || v != want {
+		if v, ok := codexValue(after, path...); !ok || !reflect.DeepEqual(v, want) {
 			return errors.New(notSetMsg)
 		}
 		if !reflect.DeepEqual(stripCodexPath(before, path...), stripCodexPath(after, path...)) {
