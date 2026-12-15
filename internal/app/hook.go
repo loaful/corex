@@ -53,20 +53,29 @@ type Reply struct {
 	Title string
 }
 
+// Ignored reports whether a hook comes from a session the adapter never
+// seats, decided from the payload alone, before any state is read or any
+// prerequisite is looked for. A session with no transcript cannot establish
+// ownership of this pane: in particular, Codex memory workers inherit Rex's
+// environment and PID but are ephemeral. Deciding from the payload keeps the
+// call independent of which thread starts first or whether startup was
+// missed. Workaround for https://github.com/openai/codex/issues/52442.
+// Remove only after supported Codex versions suppress internal-worker hooks
+// or expose a stable worker discriminator; validate interactive switches too.
+func Ignored(event string, kind core.Kind, in HookInput) bool {
+	if kind != core.Codex || !bytes.Equal(bytes.TrimSpace(in.TranscriptPath), []byte("null")) {
+		return false
+	}
+	if event == EventSessionStart || event == EventSessionEnd {
+		fmt.Fprintf(Diagnostics, "ignored Codex session without transcript %s (%s)\n", in.SessionID, event)
+	}
+	return true
+}
+
 // Hook runs one agent hook.
 func (e Env) Hook(ctx context.Context, event string, kind core.Kind, loc Location, in HookInput) (Reply, error) {
 	in = normalize(kind, in)
-	// A session with no transcript cannot establish ownership of this pane.
-	// In particular, Codex memory workers inherit Rex's environment and PID
-	// but are ephemeral. Decide from the payload before touching shared state,
-	// independent of which thread starts first or whether startup was missed.
-	// Workaround for https://github.com/openai/codex/issues/52442.
-	// Remove only after supported Codex versions suppress internal-worker hooks
-	// or expose a stable worker discriminator; validate interactive switches too.
-	if kind == core.Codex && bytes.Equal(bytes.TrimSpace(in.TranscriptPath), []byte("null")) {
-		if event == EventSessionStart || event == EventSessionEnd {
-			fmt.Fprintf(Diagnostics, "ignored Codex session without transcript %s (%s)\n", in.SessionID, event)
-		}
+	if Ignored(event, kind, in) {
 		return Reply{}, nil
 	}
 	if kind == core.Claude {

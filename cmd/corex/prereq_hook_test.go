@@ -18,11 +18,17 @@ func TestSessionStartPrerequisiteFailureIsANotice(t *testing.T) {
 	stubTools(t)
 	t.Setenv("COREX_AMQ", filepath.Join(home, "no-amq"))
 	t.Setenv("REX_BLOCK", "block:x")
-	hook := func(event string) (int, string) {
+	hookAs := func(event, kind, payload string) (int, string) {
 		t.Helper()
 		var stdout, stderr bytes.Buffer
-		code := runHook([]string{event, "--agent", "claude"}, out.Streams{Stdout: &stdout, Stderr: &stderr}, os.Getenv, strings.NewReader(`{"session_id":"s1"}`))
+		code := runHook([]string{event, "--agent", kind}, out.Streams{Stdout: &stdout, Stderr: &stderr}, os.Getenv, strings.NewReader(payload))
 		return code, stdout.String()
+	}
+	hook := func(event string) (int, string) { return hookAs(event, "claude", `{"session_id":"s1"}`) }
+	// A Codex internal worker (no transcript) is never seated, so it is told
+	// nothing either (review S1-6).
+	if code, reply := hookAs("session-start", "codex", `{"session_id":"w1","transcript_path":null}`); code != 0 || strings.Contains(reply, "did not adopt") {
+		t.Fatalf("a Codex worker's session-start exited %d with reply %q", code, reply)
 	}
 	code, reply := hook("session-start")
 	if code != 0 || !strings.Contains(reply, "did not adopt") || !strings.Contains(reply, "COREX_AMQ") {

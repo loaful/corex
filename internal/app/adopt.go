@@ -162,6 +162,12 @@ type holderVerdict struct {
 func (e Env) probeAdoption(ctx context.Context, loc Location, kind core.Kind, in HookInput) (adoptionProbe, error) {
 	p := adoptionProbe{loc: loc}
 	srv, err := e.Rex.Whoami(ctx)
+	if err != nil && ctx.Err() != nil {
+		// Rex did not answer the first question before the hook's budget
+		// ran out: as far as this agent can tell, it is not answering
+		// (PrerequisiteNotice tells a SessionStart so).
+		err = fmt.Errorf("%w: rex whoami did not answer in time: %w", rex.ErrUnreachable, err)
+	}
 	if err != nil {
 		return p, err
 	}
