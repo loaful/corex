@@ -65,7 +65,7 @@ func stateOf(t *testing.T, e Env) worldState {
 		t.Fatal(err)
 	}
 	s.leases = len(leases)
-	if s.mailboxes, err = amqAgents(e.Paths.Root()); err != nil {
+	if s.mailboxes, err = amq.Agents(e.Paths.Root()); err != nil {
 		t.Fatal(err)
 	}
 	_, s.policy, _ = e.Store.SessionPolicy("session:s")

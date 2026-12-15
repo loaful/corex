@@ -231,6 +231,24 @@ func configExists(root string) (bool, error) {
 	return err == nil, err
 }
 
+// Agents lists the handles registered in root; an uninitialised root has none.
+func Agents(root string) ([]string, error) {
+	b, err := os.ReadFile(configPath(root))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var cfg struct {
+		Agents []string `json:"agents"`
+	}
+	if err := json.Unmarshal(b, &cfg); err != nil {
+		return nil, fmt.Errorf("decode amq config: %w", err)
+	}
+	return cfg.Agents, nil
+}
+
 // listed reports whether configJSON decodes and lists handle.
 func listed(configJSON []byte, handle string) bool {
 	var cfg struct {
@@ -352,6 +370,24 @@ func ResolveBin() (string, error) {
 // Poster sends mail (amq send or reply): CLI and Fake are Posters.
 type Poster interface {
 	Post(ctx context.Context, root, verb string, args ...string) (Sent, []byte, error)
+}
+
+// Send mails body to to, as from, as a status notice.
+func Send(ctx context.Context, p Poster, root, from, to, subject, body string) error {
+	return SendKind(ctx, p, root, from, to, "status", subject, body)
+}
+
+// SendSystem mails body to to, in from's name, as system mail: labelled
+// SystemLabel, so the bounce check never reads it as from's own.
+func SendSystem(ctx context.Context, p Poster, root, from, to, subject, body string) error {
+	_, _, err := p.Post(ctx, root, "send", "--me", from, "--to", to, "--kind", "status", "--priority", "normal", "--labels", SystemLabel, "--subject", subject, "--body", body)
+	return err
+}
+
+// SendKind mails body to to, as from, with an amq message kind.
+func SendKind(ctx context.Context, p Poster, root, from, to, kind, subject, body string) error {
+	_, _, err := p.Post(ctx, root, "send", "--me", from, "--to", to, "--kind", kind, "--priority", "normal", "--subject", subject, "--body", body)
+	return err
 }
 
 // SentReminder is a follow-up or news-within timer armed by amq send/reply.

@@ -86,7 +86,7 @@ func TestQueueContract(t *testing.T) {
 					t.Fatalf("mailbox %s: %v", h, err)
 				}
 			}
-			if got, err := amqAgents(root); err != nil || strings.Join(got, ",") != "bob,alice" {
+			if got, err := Agents(root); err != nil || strings.Join(got, ",") != "bob,alice" {
 				t.Fatalf("registered agents: %v %v (want bob,alice once each, in the order they came)", got, err)
 			}
 			if !mailboxPresent(root, "alice") || !mailboxPresent(root, "bob") {
@@ -392,7 +392,7 @@ func TestRosterRetirementContract(t *testing.T) {
 			if r, err := q.RemoveMailbox(ctx, root, "bob"); err != nil || r.Gone() || r.Refusal == "" || !mailboxPresent(root, "bob") {
 				t.Fatalf("removing bob's mailbox, which holds mail: %+v %v", r, err)
 			}
-			if got, err := amqAgents(root); err != nil || !slices.Contains(got, "carol") || len(got) != 3 {
+			if got, err := Agents(root); err != nil || !slices.Contains(got, "carol") || len(got) != 3 {
 				t.Fatalf("roster after removing carol's mailbox: %v %v (want her entry kept)", got, err)
 			}
 			if r, err := q.RemoveMailbox(ctx, root, "alice"); err != nil || !r.Removed {

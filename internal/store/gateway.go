@@ -567,8 +567,22 @@ func (s Store) quarantineDir(h core.Handle) string {
 	return filepath.Join(s.P.quarantine(), fileKey(string(h)))
 }
 
-// PrepareQuarantine writes q's reason before MoveToQuarantine moves the
-// message under a lock. A reason for a message that is then kept is dropped
+// Quarantine moves the message at src (an inbox file of q.Handle) into the
+// quarantine with q beside it. moved is false when src was gone: another
+// reader drained or quarantined it first. No receipt is written: the
+// recipient never consumed the message.
+func (s Store) Quarantine(src string, q Quarantined) (moved bool, err error) {
+	// The reason first: a crash between the two leaves a reason for a
+	// message still in the inbox, which the next check quarantines again.
+	if err := s.PrepareQuarantine(q); err != nil {
+		return false, err
+	}
+	return s.MoveToQuarantine(src, q)
+}
+
+// PrepareQuarantine writes q's reason (the durable, slow half of
+// Quarantine), so the move that follows can be made quickly under a lock. A
+// reason for a message that is then kept is for nothing and is dropped
 // (DropQuarantineReason); one left by a crash names a message still in the
 // inbox, which the next check judges again.
 func (s Store) PrepareQuarantine(q Quarantined) error {
@@ -626,6 +640,16 @@ func (s Store) QuarantinedIDs(h core.Handle) ([]string, error) {
 // QuarantinedMessagePath is the path of quarantined message id for h.
 func (s Store) QuarantinedMessagePath(h core.Handle, id string) string {
 	return filepath.Join(s.quarantineDir(h), fileKey(id)+".md")
+}
+
+// QuarantineReason reads why message id left h's inbox.
+func (s Store) QuarantineReason(h core.Handle, id string) (Quarantined, error) {
+	var q Quarantined
+	b, err := os.ReadFile(filepath.Join(s.quarantineDir(h), fileKey(id)+".json"))
+	if err != nil {
+		return q, err
+	}
+	return q, json.Unmarshal(b, &q)
 }
 
 // LockConsume serialises the managed commands that take mail out of h's

@@ -12,6 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/loaful/corex/internal/amq"
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/crew"
 	"github.com/loaful/corex/internal/fault"
@@ -157,7 +159,7 @@ func TestHubAutoPersonal(t *testing.T) {
 func TestHubSessionPure(t *testing.T) {
 	e, term, _ := hubWorld(t)
 	hookAs(t, e, term, "block:a", "s1", "", HookInput{})
-	before, err := amqAgents(e.Paths.Root())
+	before, err := amq.Agents(e.Paths.Root())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +178,7 @@ func TestHubSessionPure(t *testing.T) {
 		if _, ok, _ := e.agentAt("block:b"); ok {
 			t.Errorf("%s: got an identity", name)
 		}
-		if after, _ := amqAgents(e.Paths.Root()); !slices.Equal(after, before) {
+		if after, _ := amq.Agents(e.Paths.Root()); !slices.Equal(after, before) {
 			t.Errorf("%s: mailboxes %v, before %v", name, after, before)
 		}
 		leases, _ := e.Store.Leases()

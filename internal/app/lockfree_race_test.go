@@ -670,7 +670,7 @@ func TestAReaderMovedDuringItsArrivalGateLosesNoMail(t *testing.T) {
 	_, _, _ = e.admitHeld(ctx, c)
 	ids, _ := e.Store.QuarantinedIDs(reader)
 	for _, id := range ids {
-		if q, _ := quarantineReason(e.Store, reader, id); q.Decision.Reason != core.ReasonUnreadableHeader {
+		if q, _ := e.Store.QuarantineReason(reader, id); q.Decision.Reason != core.ReasonUnreadableHeader {
 			t.Fatalf("peer mail %s was quarantined (%s) across the move", id, q.Decision.Reason)
 		}
 	}
@@ -791,7 +791,7 @@ func TestAQuarantineReasonNamesItsSender(t *testing.T) {
 	if _, err := e.admit(ctx, recordOf(t, e, "codex-01")); err != nil {
 		t.Fatal(err)
 	}
-	q, err := quarantineReason(e.Store, "codex-01", sent.ID)
+	q, err := e.Store.QuarantineReason("codex-01", sent.ID)
 	if err != nil || q.Decision.Allow || q.From.Handle != "codex-02" {
 		t.Fatalf("quarantine reason %+v %v, want one naming codex-02", q, err)
 	}

@@ -285,7 +285,7 @@ func TestCodexStopReportsTaskCompleteErrorWithoutBlocking(t *testing.T) {
 	)
 	// Put unread mail in codex's inbox: an errored Stop must still return Reply{}
 	// rather than blocking to announce mail.
-	if err := amqSend(context.Background(), e.AMQ, e.Paths.Root(), "orch-01", "codex", "ping", "unread"); err != nil {
+	if err := amq.Send(context.Background(), e.AMQ, e.Paths.Root(), "orch-01", "codex", "ping", "unread"); err != nil {
 		t.Fatal(err)
 	}
 	rawPath := `"` + rollout + `"`
@@ -321,7 +321,7 @@ func TestCodexStopIgnoresAnErrorTheTurnRecoveredFrom(t *testing.T) {
 		`{"timestamp":"2026-11-10T01:59:30.000Z","ordinal":6,"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"retried, all good"}]}}`,
 		`{"timestamp":"2026-11-10T01:59:40.000Z","ordinal":7,"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-ok"}}`,
 	)
-	if err := amqSend(context.Background(), e.AMQ, e.Paths.Root(), "orch-01", "codex", "ping", "unread"); err != nil {
+	if err := amq.Send(context.Background(), e.AMQ, e.Paths.Root(), "orch-01", "codex", "ping", "unread"); err != nil {
 		t.Fatal(err)
 	}
 	r, err := e.Hook(context.Background(), EventStop, core.Codex, Location{Server: "unix:///fake.sock", Block: block}, HookInput{
@@ -404,7 +404,7 @@ func TestAgyStopClassifiesTerminationReasons(t *testing.T) {
 	}
 
 	// 4. NO_TOOL_CALL -> normal stop (clears TurnErroredAt and announces unread mail)
-	if err := amqSend(context.Background(), e.AMQ, e.Paths.Root(), "orch-01", "agy-09", "task", "hello"); err != nil {
+	if err := amq.Send(context.Background(), e.AMQ, e.Paths.Root(), "orch-01", "agy-09", "task", "hello"); err != nil {
 		t.Fatal(err)
 	}
 	r, err := e.Hook(context.Background(), EventStop, core.Agy, loc, HookInput{
@@ -477,7 +477,7 @@ func TestPiSettleClassifiesOutcomes(t *testing.T) {
 	}
 
 	// 3. Outcome: "completed" -> normal announce path (clears TurnErroredAt)
-	if err := amqSend(context.Background(), e.AMQ, e.Paths.Root(), "orch-01", "pi-06", "task", "next"); err != nil {
+	if err := amq.Send(context.Background(), e.AMQ, e.Paths.Root(), "orch-01", "pi-06", "task", "next"); err != nil {
 		t.Fatal(err)
 	}
 	r, err := e.Hook(context.Background(), EventSettle, core.Pi, loc, HookInput{
@@ -496,7 +496,7 @@ func TestPiSettleClassifiesOutcomes(t *testing.T) {
 	}
 
 	// 4. Unknown future outcome -> treated as normal path (no error mail)
-	if err := amqSend(context.Background(), e.AMQ, e.Paths.Root(), "orch-01", "pi-06", "task", "after-unknown"); err != nil {
+	if err := amq.Send(context.Background(), e.AMQ, e.Paths.Root(), "orch-01", "pi-06", "task", "after-unknown"); err != nil {
 		t.Fatal(err)
 	}
 	r, err = e.Hook(context.Background(), EventSettle, core.Pi, loc, HookInput{

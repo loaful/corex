@@ -1,7 +1,6 @@
 package store
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"sync"
@@ -123,22 +122,6 @@ func TestLookupProvenanceDistinguishesCommittedFromPendingAndChecksID(t *testing
 	}
 }
 
-func quarantine(s Store, src string, q Quarantined) (bool, error) {
-	if err := s.PrepareQuarantine(q); err != nil {
-		return false, err
-	}
-	return s.MoveToQuarantine(src, q)
-}
-
-func quarantineReason(s Store, h core.Handle, id string) (Quarantined, error) {
-	var q Quarantined
-	b, err := os.ReadFile(filepath.Join(s.quarantineDir(h), fileKey(id)+".json"))
-	if err != nil {
-		return q, err
-	}
-	return q, json.Unmarshal(b, &q)
-}
-
 func TestQuarantineMovesTheMessage(t *testing.T) {
 	s := Store{P: Paths{Home: t.TempDir()}}
 	inbox := filepath.Join(s.P.Root(), "agents", "codex", "inbox", "new")
@@ -150,7 +133,7 @@ func TestQuarantineMovesTheMessage(t *testing.T) {
 		t.Fatal(err)
 	}
 	q := Quarantined{ID: "m1", Handle: "codex", From: core.Endpoint{Handle: "claude-01"}, Decision: core.Decision{Reason: core.ReasonCrossEpic}}
-	if moved, err := quarantine(s, src, q); err != nil || !moved {
+	if moved, err := s.Quarantine(src, q); err != nil || !moved {
 		t.Fatalf("quarantine: %v %v", moved, err)
 	}
 	if _, err := os.Stat(src); !os.IsNotExist(err) {
@@ -159,12 +142,12 @@ func TestQuarantineMovesTheMessage(t *testing.T) {
 	if ids, _ := s.QuarantinedIDs("codex"); len(ids) != 1 || ids[0] != "m1" {
 		t.Fatalf("quarantined %v", ids)
 	}
-	if r, err := quarantineReason(s, "codex", "m1"); err != nil || r.Decision.Reason != core.ReasonCrossEpic {
+	if r, err := s.QuarantineReason("codex", "m1"); err != nil || r.Decision.Reason != core.ReasonCrossEpic {
 		t.Fatalf("reason %+v %v", r, err)
 	}
 	// Gone already (drained or quarantined by another reader): no move, no
 	// reason left behind.
-	if moved, err := quarantine(s, filepath.Join(inbox, "m2.md"), Quarantined{ID: "m2", Handle: "codex"}); err != nil || moved {
+	if moved, err := s.Quarantine(filepath.Join(inbox, "m2.md"), Quarantined{ID: "m2", Handle: "codex"}); err != nil || moved {
 		t.Fatalf("missing source: %v %v", moved, err)
 	}
 	if ids, _ := s.QuarantinedIDs("codex"); len(ids) != 1 {
@@ -172,10 +155,10 @@ func TestQuarantineMovesTheMessage(t *testing.T) {
 	}
 	// A second check of a message another one already quarantined leaves
 	// that one's reason in place.
-	if moved, err := quarantine(s, src, q); err != nil || moved {
+	if moved, err := s.Quarantine(src, q); err != nil || moved {
 		t.Fatalf("second quarantine: %v %v", moved, err)
 	}
-	if r, err := quarantineReason(s, "codex", "m1"); err != nil || r.Decision.Reason != core.ReasonCrossEpic {
+	if r, err := s.QuarantineReason("codex", "m1"); err != nil || r.Decision.Reason != core.ReasonCrossEpic {
 		t.Fatalf("reason after a second check: %+v %v", r, err)
 	}
 	if _, err := os.Stat(filepath.Join(s.P.Extensions(), "quarantine", "codex", "m2.json")); !os.IsNotExist(err) {

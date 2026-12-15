@@ -162,24 +162,25 @@ func TestDecideAnnounce(t *testing.T) {
 		name  string
 		in    AnnounceInput
 		speak bool
+		fresh int
 	}{
-		{"no mail, no notice", AnnounceInput{Event: ToolFinished}, false},
-		{"new mail mid-turn is announced", AnnounceInput{Event: ToolFinished, Unread: []string{"m1", "m2"}, Announced: ann}, true},
-		{"announced mail is not repeated mid-turn", AnnounceInput{Event: ToolFinished, Unread: []string{"m1"}, Announced: ann}, false},
-		{"announced mail is not repeated on a prompt", AnnounceInput{Event: PromptSubmitted, Unread: []string{"m1"}, Announced: ann}, false},
-		{"stopping with unread mail blocks once", AnnounceInput{Event: TurnEnding, Unread: []string{"m1"}, Announced: ann}, true},
-		{"an active stop block does not loop on the same mail", AnnounceInput{Event: TurnEnding, Unread: []string{"m1"}, Announced: ann, StopHookActive: true}, false},
-		{"an active stop block still announces new mail", AnnounceInput{Event: TurnEnding, Unread: []string{"m1", "m3"}, Announced: ann, StopHookActive: true}, true},
-		{"stopping with no mail does not block", AnnounceInput{Event: TurnEnding, Announced: ann}, false},
-		{"an idle agent is reminded of undrained mail after RemindAfter", AnnounceInput{Event: PromptSubmitted, Unread: []string{"m1"}, Announced: ann, Idle: true, Since: RemindAfter}, true},
-		{"an idle agent is not reminded sooner", AnnounceInput{Event: PromptSubmitted, Unread: []string{"m1"}, Announced: ann, Idle: true, Since: RemindAfter - time.Second}, false},
-		{"a busy agent is not reminded", AnnounceInput{Event: PromptSubmitted, Unread: []string{"m1"}, Announced: ann, Since: time.Hour}, false},
-		{"no mail, no reminder", AnnounceInput{Event: PromptSubmitted, Announced: ann, Idle: true, Since: time.Hour}, false},
+		{"no mail, no notice", AnnounceInput{Event: ToolFinished}, false, 0},
+		{"new mail mid-turn is announced", AnnounceInput{Event: ToolFinished, Unread: []string{"m1", "m2"}, Announced: ann}, true, 1},
+		{"announced mail is not repeated mid-turn", AnnounceInput{Event: ToolFinished, Unread: []string{"m1"}, Announced: ann}, false, 0},
+		{"announced mail is not repeated on a prompt", AnnounceInput{Event: PromptSubmitted, Unread: []string{"m1"}, Announced: ann}, false, 0},
+		{"stopping with unread mail blocks once", AnnounceInput{Event: TurnEnding, Unread: []string{"m1"}, Announced: ann}, true, 0},
+		{"an active stop block does not loop on the same mail", AnnounceInput{Event: TurnEnding, Unread: []string{"m1"}, Announced: ann, StopHookActive: true}, false, 0},
+		{"an active stop block still announces new mail", AnnounceInput{Event: TurnEnding, Unread: []string{"m1", "m3"}, Announced: ann, StopHookActive: true}, true, 1},
+		{"stopping with no mail does not block", AnnounceInput{Event: TurnEnding, Announced: ann}, false, 0},
+		{"an idle agent is reminded of undrained mail after RemindAfter", AnnounceInput{Event: PromptSubmitted, Unread: []string{"m1"}, Announced: ann, Idle: true, Since: RemindAfter}, true, 0},
+		{"an idle agent is not reminded sooner", AnnounceInput{Event: PromptSubmitted, Unread: []string{"m1"}, Announced: ann, Idle: true, Since: RemindAfter - time.Second}, false, 0},
+		{"a busy agent is not reminded", AnnounceInput{Event: PromptSubmitted, Unread: []string{"m1"}, Announced: ann, Since: time.Hour}, false, 0},
+		{"no mail, no reminder", AnnounceInput{Event: PromptSubmitted, Announced: ann, Idle: true, Since: time.Hour}, false, 0},
 	}
 	for _, c := range cases {
 		a := DecideAnnounce(c.in)
-		if a.Speak != c.speak || a.Unread != len(c.in.Unread) {
-			t.Errorf("%s: got %+v, want speak=%v unread=%d", c.name, a, c.speak, len(c.in.Unread))
+		if a.Speak != c.speak || a.Fresh != c.fresh || a.Unread != len(c.in.Unread) {
+			t.Errorf("%s: got %+v, want speak=%v fresh=%d", c.name, a, c.speak, c.fresh)
 		}
 	}
 }
@@ -235,9 +236,31 @@ func TestBlockedNoteNamesTheKindOnlyWhenKnown(t *testing.T) {
 	}
 }
 
-func TestAgo(t *testing.T) {
-	if Ago(40*time.Second) != "40s" || Ago(23*time.Minute) != "23m" || Ago(5*time.Hour) != "5h" || Ago(3*24*time.Hour) != "3d" {
-		t.Errorf("Ago: %s %s %s %s", Ago(40*time.Second), Ago(23*time.Minute), Ago(5*time.Hour), Ago(3*24*time.Hour))
+func TestLastDelivery(t *testing.T) {
+	t0 := time.Date(2026, 10, 19, 9, 0, 0, 0, time.UTC)
+	at := func(min int, p Progress, code string) Attempt {
+		return Attempt{At: t0.Add(time.Duration(min) * time.Minute), Outcome: Outcome{Progress: p, Code: code}}
+	}
+	now := t0.Add(30 * time.Minute)
+	cases := []struct {
+		name    string
+		history []Attempt
+		want    string
+	}{
+		{"no doorbell yet", nil, "-"},
+		{"accepted", []Attempt{at(28, Accepted, "")}, "accepted 2m"},
+		// The streak starts at the first of the identical outcomes, not the last.
+		{"stuck on the same reason", []Attempt{at(1, Accepted, ""), at(7, Deferred, "box_not_found"), at(15, Deferred, "box_not_found"), at(29, Deferred, "box_not_found")}, "deferred box_not_found 23m"},
+		{"a different reason restarts the streak", []Attempt{at(2, Deferred, "agent_working"), at(26, Deferred, "draft_in_box")}, "deferred draft_in_box 4m"},
+		{"seconds", []Attempt{{At: now.Add(-40 * time.Second), Outcome: Outcome{Progress: Failed, Code: "block_gone"}}}, "failed block_gone 40s"},
+	}
+	for _, c := range cases {
+		if got := LastDelivery(c.history, now); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+	}
+	if Ago(3*24*time.Hour) != "3d" || Ago(5*time.Hour) != "5h" {
+		t.Errorf("Ago: %s %s", Ago(3*24*time.Hour), Ago(5*time.Hour))
 	}
 }
 
@@ -294,6 +317,30 @@ func TestBriefNoticeCarriesConventionsThenRole(t *testing.T) {
 	long := strings.Repeat("x", MaxInline+1)
 	if s := BriefNotice(Briefing{Role: "r", RolePrompt: long, RolePath: "/p/r.md"}); strings.Contains(s, long) || !strings.Contains(s, "read /p/r.md") {
 		t.Fatalf("a long file must be named, not inlined: %.80q", s)
+	}
+}
+
+func TestDeliveryStatusOnlyCountsARefusedDoorbellWhileMailWaits(t *testing.T) {
+	now := time.Date(2026, 10, 19, 9, 0, 0, 0, time.UTC)
+	at := func(ago time.Duration, p Progress, code string) []Attempt {
+		return []Attempt{{At: now.Add(-ago), Outcome: Outcome{Progress: p, Code: code}}}
+	}
+	cases := []struct {
+		name    string
+		history []Attempt
+		unread  int
+		want    string
+	}{
+		{"drained after a deferral", at(48*time.Hour, Deferred, "agent_working"), 0, "-"},
+		{"mail still waits", at(23*time.Minute, Deferred, "box_not_found"), 2, "deferred box_not_found 23m"},
+		{"drained after a failure", at(time.Hour, Failed, "block_gone"), 0, "-"},
+		{"an accepted doorbell stays", at(2*time.Minute, Accepted, ""), 0, "accepted 2m"},
+		{"no doorbell yet", nil, 0, "-"},
+	}
+	for _, c := range cases {
+		if got := DeliveryStatus(c.history, c.unread, now); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
 	}
 }
 

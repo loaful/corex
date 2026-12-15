@@ -3,9 +3,6 @@ package amq
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -117,7 +114,7 @@ func TestSendIgnoresAnInheritedRoot(t *testing.T) {
 	}
 	t.Setenv("AM_ROOT", other)
 	t.Setenv("AM_ME", "a")
-	if _, _, err := (CLI{Bin: bin}).Post(ctx, own, "send", "--me", "a", "--to", "b", "--kind", "status", "--priority", "normal", "--subject", "s", "--body", "x"); err != nil {
+	if err := Send(ctx, CLI{Bin: bin}, own, "a", "b", "s", "x"); err != nil {
 		t.Fatalf("send with an inherited AM_ROOT: %v", err)
 	}
 	if ids, err := Unread(own, "b"); err != nil || len(ids) != 1 {
@@ -125,20 +122,38 @@ func TestSendIgnoresAnInheritedRoot(t *testing.T) {
 	}
 }
 
-// amqAgents lists the handles registered in root; an uninitialised root has none.
-func amqAgents(root string) ([]string, error) {
-	b, err := os.ReadFile(configPath(root))
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	}
+// System mail carries the adapter's label in its sent header; an agent's own
+// mail does not.
+func TestSendSystemLabelsTheMessage(t *testing.T) {
+	bin, err := ResolveBin()
 	if err != nil {
-		return nil, err
+		t.Skip("amq is not installed")
 	}
-	var cfg struct {
-		Agents []string `json:"agents"`
+	ctx := context.Background()
+	root := t.TempDir()
+	for _, h := range []string{"a", "b"} {
+		if err := EnsureMailbox(ctx, bin, root, h); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := json.Unmarshal(b, &cfg); err != nil {
-		return nil, fmt.Errorf("decode amq config: %w", err)
+	if err := SendSystem(ctx, CLI{Bin: bin}, root, "a", "b", "watchdog: x", "body"); err != nil {
+		t.Fatal(err)
 	}
-	return cfg.Agents, nil
+	ids, err := SentAfter(root, "a", "")
+	if err != nil || len(ids) != 1 {
+		t.Fatalf("sent %v (%v), want one", ids, err)
+	}
+	if h, err := SentHeader(root, "a", ids[0]); err != nil || !h.System() {
+		t.Fatalf("system mail header %+v (%v): not labelled", h, err)
+	}
+	if err := Send(ctx, CLI{Bin: bin}, root, "a", "b", "s", "x"); err != nil {
+		t.Fatal(err)
+	}
+	ids, err = SentAfter(root, "a", ids[0])
+	if err != nil || len(ids) != 1 {
+		t.Fatalf("sent after %v (%v), want one", ids, err)
+	}
+	if h, err := SentHeader(root, "a", ids[0]); err != nil || h.System() {
+		t.Fatalf("agent mail header %+v (%v): labelled as system", h, err)
+	}
 }

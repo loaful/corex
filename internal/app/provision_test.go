@@ -74,7 +74,7 @@ func countInits(t *testing.T, e *Env) func() int {
 // mailboxMade reports whether h is registered in the root's roster and has
 // its mailbox: what `amq init` makes, which a send to h alone does not.
 func mailboxMade(e Env, h core.Handle) bool {
-	agents, _ := amqAgents(e.Paths.Root())
+	agents, _ := amq.Agents(e.Paths.Root())
 	st, err := os.Stat(amq.Inbox(e.Paths.Root(), string(h)))
 	return err == nil && st.IsDir() && slices.Contains(agents, string(h))
 }

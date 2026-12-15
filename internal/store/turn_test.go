@@ -41,6 +41,23 @@ func TestTurnRecordRoundTripAndForgetIdentityCleanup(t *testing.T) {
 		t.Fatalf("ForgetIdentity left turn record behind: ok=%v err=%v", ok, err)
 	}
 }
+
+func TestTurnRecordClearMissingIsNoOp(t *testing.T) {
+	s := testStore(t)
+	if err := s.ClearTurn("codex-99"); err != nil {
+		t.Fatalf("ClearTurn missing: %v", err)
+	}
+	if err := s.PutTurn("codex-99", TurnRecord{Seq: 1, Phase: core.TurnIdle, At: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ClearTurn("codex-99"); err != nil {
+		t.Fatalf("ClearTurn existing: %v", err)
+	}
+	if _, ok, err := s.Turn("codex-99"); err != nil || ok {
+		t.Fatalf("after ClearTurn: ok=%v err=%v", ok, err)
+	}
+}
+
 func TestTurnRecordPromptStateAndPendingThrashRoundTrip(t *testing.T) {
 	s := testStore(t)
 	acquired := time.Date(2026, 12, 14, 1, 2, 3, 456, time.UTC)

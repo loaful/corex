@@ -124,7 +124,7 @@ func TestSweepRosterTakesOnlyHandlesNeverToBeResumed(t *testing.T) {
 	// The handles it took keep their roster entries (amq's), but a second
 	// sweep looks at none of them again: it asks amq to remove only the
 	// mailboxes that are still there.
-	if got, _ := amqAgents(e.Paths.Root()); !slices.Contains(got, "codex-08") {
+	if got, _ := amq.Agents(e.Paths.Root()); !slices.Contains(got, "codex-08") {
 		t.Errorf("the roster lost codex-08's entry: %v", got)
 	}
 	var removals []string
@@ -277,10 +277,10 @@ func TestMailboxesOutsideTheRosterAreSeenAndKept(t *testing.T) {
 	if err := e.AMQ.EnsureMailbox(ctx, e.Paths.Root(), "helper"); err != nil {
 		t.Fatal(err)
 	}
-	if err := amqSend(ctx, e.AMQ, e.Paths.Root(), "helper", "codex-01", "s", "x"); err != nil {
+	if err := amq.Send(ctx, e.AMQ, e.Paths.Root(), "helper", "codex-01", "s", "x"); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := amqAgents(e.Paths.Root()); slices.Contains(got, "codex-01") {
+	if got, _ := amq.Agents(e.Paths.Root()); slices.Contains(got, "codex-01") {
 		t.Fatalf("setup: roster %v lists codex-01", got)
 	}
 	if ids, err := amq.Unread(e.Paths.Root(), "codex-01"); err != nil || len(ids) != 1 {

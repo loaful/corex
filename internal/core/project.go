@@ -302,9 +302,7 @@ func lastRun(history []Attempt) (last Attempt, since time.Time, ok bool) {
 	return last, since, true
 }
 
-// DoorbellSummary is who's LAST DOORBELL column for a: an accepted doorbell
-// stays visible, while an outcome short of accepted is shown only while unread
-// mail is waiting.
+// DoorbellSummary is who's LAST DOORBELL column for a: see DeliveryStatus.
 func (a Agent) DoorbellSummary(now time.Time) string {
 	if a.Delivery.InProcess {
 		return "in-process" // its extension delivers; no doorbell is typed

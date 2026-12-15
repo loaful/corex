@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/loaful/corex/internal/amq"
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/detect"
 )
@@ -246,7 +248,7 @@ func TestWatchdogReportsUnconfirmedWorkingAndStaleQuiet(t *testing.T) {
 		if _, err := e.Hook(context.Background(), EventPreInvocation, core.Agy, loc, HookInput{ConversationID: "conv-42"}); err != nil {
 			t.Fatal(err)
 		}
-		if err := amqSend(context.Background(), e.AMQ, e.Paths.Root(), "orch-01", "agy-42", "task", "ping"); err != nil {
+		if err := amq.Send(context.Background(), e.AMQ, e.Paths.Root(), "orch-01", "agy-42", "task", "ping"); err != nil {
 			t.Fatal(err)
 		}
 		// Within MaxQuiet: Inject defers with backed CodeAgentWorking.

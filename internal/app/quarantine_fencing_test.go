@@ -18,7 +18,7 @@ import (
 
 func assertNoQuarantineReason(t *testing.T, e Env, h core.Handle, id string) {
 	t.Helper()
-	if q, err := quarantineReason(e.Store, h, id); !errors.Is(err, fs.ErrNotExist) {
+	if q, err := e.Store.QuarantineReason(h, id); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("quarantine reason for %s/%s: got (%+v, %v), want fs.ErrNotExist", h, id, q, err)
 	}
 }
@@ -307,7 +307,7 @@ func TestQuarantineFencedUpdatesReasonForStillDeniedMessageAfterRoleChange(t *te
 		if len(kept) != 0 {
 			t.Fatalf("kept=%v, want empty", kept)
 		}
-		q, err := quarantineReason(e.Store, "codex-01", sent.ID)
+		q, err := e.Store.QuarantineReason("codex-01", sent.ID)
 		if err != nil {
 			t.Fatalf("QuarantineReason: %v", err)
 		}
@@ -341,7 +341,7 @@ func TestQuarantineFencedUpdatesReasonForStillDeniedMessageAfterRoleChange(t *te
 		if len(kept) != 0 {
 			t.Fatalf("kept=%v, want empty", kept)
 		}
-		q, err := quarantineReason(e.Store, "codex-01", "0000-bad")
+		q, err := e.Store.QuarantineReason("codex-01", "0000-bad")
 		if err != nil {
 			t.Fatalf("QuarantineReason: %v", err)
 		}

@@ -149,7 +149,7 @@ func TestRetireRefusesWithoutItsGuards(t *testing.T) {
 		t.Errorf("a working target: %v", err)
 	}
 	term.states = nil
-	if err := amqSend(context.Background(), e.AMQ, e.Paths.Root(), "codex-01", "codex-03", "more", "one more thing"); err != nil {
+	if err := amq.Send(context.Background(), e.AMQ, e.Paths.Root(), "codex-01", "codex-03", "more", "one more thing"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := retire(e, "block:o", "codex-03", false); !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "1 unread") {
@@ -373,7 +373,7 @@ func TestRetireChecksItsGuardsUnderTheLock(t *testing.T) {
 		want   string
 	}{
 		{"mail arrives", "codex-03", func() {
-			if err := amqSend(context.Background(), e.AMQ, e.Paths.Root(), "codex-01", "codex-03", "more", "one more thing"); err != nil {
+			if err := amq.Send(context.Background(), e.AMQ, e.Paths.Root(), "codex-01", "codex-03", "more", "one more thing"); err != nil {
 				t.Error(err)
 			}
 		}, "1 unread"},
