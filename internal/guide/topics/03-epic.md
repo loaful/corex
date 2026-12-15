@@ -35,8 +35,8 @@ The user's words and the contract are notarized read-only (the grant). When
 the lead's start notice says `complete: false`, run
 `corex epic grant <session_id>` and read the whole grant first.
 
-Pass an `--op-id` to `epic open` and `epic close`; retrying with the same id
-never starts a second Epic (`replayed: true`) and finishes a close.
+Give each `epic open` and `epic close` its own `--op-id`; rerun the same
+command with it on retry (`replayed: true`, finishes close).
 
 Closing is two-phase: read `hand_back`, then close as the Hub's standing
 instruction says (such as its `epic-close` skill), or, with none, ask the user
@@ -165,11 +165,11 @@ corex hub notify --ref inbox:42 --event-id inbox-42 --summary "<hint>"
 
 `hub inbox` needs no Rex. It keeps hand-backs (`handback`, whole report),
 `attention` rows (`waiting_on_the_human`, `lead_departed`, `lead_flag_*`,
-`guard_denied`, `lead_stalled`, `lead_turn_error`, `lead_turn_limit`), and
-`operator` rows, ringing the Epic's own personal agent (opener, else linker),
-or the Hub's most recently active one; `--epic` and `--kind` filter it.
-`hub send` and `hub reply` keep your words and mail the linked Epic's live lead
-as a control directive (idempotent on `--op-id`).
+`guard_denied`, `stop_thrash`, `lead_stalled`, `lead_turn_error`,
+`lead_turn_limit`), and `operator` rows, ringing the Epic's own personal agent
+(opener, else linker), or the Hub's most recently active one; `--epic` and
+`--kind` filter it. `hub send` and `hub reply` keep your words and mail the
+linked Epic's live lead as a control directive (idempotent on `--op-id`).
 
 `hub notify` is for an outside producer (an Inbox entry, a Timer tick): it
 rings the most recently active live personal agent and never starts one. Its

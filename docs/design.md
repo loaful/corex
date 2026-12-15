@@ -2244,11 +2244,14 @@ at a trailing line with no newline; the next writer cuts such a line off.
   `lead_flag_<reason>`, capped at 3 per external input under
   `LockEpicLifecycle` + `refuseClosed`), verified live Epic-agent guard
   refusals caught at the CLI registry guard branch (subject `guard_denied`,
-  store-only with no arguments), and the session lead's fresh stall, turn
-  error, and turn limit (`lead_stalled`, `lead_turn_error`,
-  `lead_turn_limit`, kept under `LockEpicLifecycle` + `refuseClosed`). The
-  `dedupe_key` names the event, the Epic, the agent, and the occurrence, so
-  each occurrence is kept once (`keepAttentionInHub` /
+  store-only with no arguments), advisory repeated forced Stops on a Claude
+  Code lead within one prompt generation (subject `stop_thrash`, flushed via
+  `keepStopThrash` under `LockEpicLifecycle` + `refuseClosed`; advisory only,
+  never halts the turn), and the session lead's fresh stall, turn error, and
+  turn limit (`lead_stalled`, `lead_turn_error`, `lead_turn_limit`, kept under
+  `LockEpicLifecycle` + `refuseClosed`). The `dedupe_key` names the event, the
+  Epic, the agent, and the occurrence, so each occurrence is kept once
+  (`keepAttentionInHub` / `keepAttentionInHubFor` /
   `keepFencedAttentionInHub`). The session watcher rings its own active
   Epic's un-rung new attention rows (skipping recorded notifications) with
   bounded retries and exponential backoff.

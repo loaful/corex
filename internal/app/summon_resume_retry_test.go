@@ -222,6 +222,119 @@ func TestSummonResumeRetryNeverClosesLiveAdoptedPane(t *testing.T) {
 		}
 	})
 
+	t.Run("explicit handle retry reaps orphan pane when handle already adopted elsewhere before retry", func(t *testing.T) {
+		e, term, loc := summonWorld(t)
+		now := e.Now()
+		e.Now = func() time.Time { return now }
+		cwd := workDir(t, e, "app")
+		add(t, e, departed(seed{
+			Handle: "codex-02", Kind: core.Codex, Server: "unix:///fake.sock",
+			BlockID: "block:gone", SessionID: "session:s", Role: architectRole,
+			AgentPID: 2, AgentSessionID: "thread-2", AdoptedAt: now.Add(-time.Hour),
+			Cwd: cwd,
+		}, now.Add(-time.Minute)))
+
+		first := summon(t, e, loc, "codex-02")
+		if first.Action != "resume" || first.Block != "block:launch-1" {
+			t.Fatalf("first resume: %+v", first)
+		}
+		tok1 := tokenOf(term.launches[0])
+
+		// Advance clock and adopt codex-02 in a different pane via real Env.Adopt
+		// without consuming tok1 BEFORE the retry begins.
+		now = now.Add(50 * time.Second)
+		term.mu.Lock()
+		term.windows["block:manual"] = "window:1"
+		term.mu.Unlock()
+		adopted, err := e.Adopt(context.Background(), Location{Block: "block:manual"}, core.Codex, HookInput{
+			SessionID: "thread-2",
+		})
+		if err != nil || adopted.Agent.Handle != "codex-02" || adopted.Agent.BlockID != "block:manual" {
+			t.Fatalf("adopt codex-02 in block:manual: %+v err=%v", adopted, err)
+		}
+
+		// Dry-run must not close the orphan pane or delete the orphan token.
+		dry, err := e.Summon(context.Background(), loc, SummonRequest{
+			Target: "codex-02", Kind: "todo", Subject: "dry", Body: "check", DryRun: true,
+		})
+		if err != nil || dry.Action != "deliver" || dry.Mailed {
+			t.Fatalf("dry-run explicit handle deliver: %+v err=%v", dry, err)
+		}
+		if len(term.closed) != 0 {
+			t.Fatalf("dry-run closed panes: %v", term.closed)
+		}
+		if _, ok, err := e.Store.Summon(tok1); err != nil || !ok {
+			t.Fatalf("dry-run removed orphan token %s: ok=%v err=%v", tok1, ok, err)
+		}
+
+		// Live explicit handle delivery must mail codex-02, close the unadopted
+		// prior pane, delete tok1, and leave block:manual intact.
+		res := summon(t, e, loc, "codex-02")
+		if res.Action != "deliver" || !res.Mailed || res.Block != "" {
+			t.Fatalf("retry after prior adoption in another pane: %+v", res)
+		}
+		if !slices.Equal(term.closed, []string{"block:launch-1"}) {
+			t.Fatalf("closed = %v, want [block:launch-1]", term.closed)
+		}
+		if _, ok := term.windows["block:manual"]; !ok {
+			t.Fatal("live adopted block:manual was closed")
+		}
+		if _, ok, err := e.Store.Summon(tok1); err != nil || ok {
+			t.Fatalf("orphan token %s still present: ok=%v err=%v", tok1, ok, err)
+		}
+	})
+
+	t.Run("explicit handle live delivery succeeds even when orphan pane close fails", func(t *testing.T) {
+		e, term, loc := summonWorld(t)
+		now := e.Now()
+		e.Now = func() time.Time { return now }
+		cwd := workDir(t, e, "app")
+		add(t, e, departed(seed{
+			Handle: "codex-02", Kind: core.Codex, Server: "unix:///fake.sock",
+			BlockID: "block:gone", SessionID: "session:s", Role: architectRole,
+			AgentPID: 2, AgentSessionID: "thread-2", AdoptedAt: now.Add(-time.Hour),
+			Cwd: cwd,
+		}, now.Add(-time.Minute)))
+
+		first := summon(t, e, loc, "codex-02")
+		if first.Action != "resume" || first.Block != "block:launch-1" {
+			t.Fatalf("first resume: %+v", first)
+		}
+		tok1 := tokenOf(term.launches[0])
+
+		now = now.Add(50 * time.Second)
+		term.mu.Lock()
+		term.windows["block:manual"] = "window:1"
+		term.mu.Unlock()
+		if _, err := e.Adopt(context.Background(), Location{Block: "block:manual"}, core.Codex, HookInput{
+			SessionID: "thread-2",
+		}); err != nil {
+			t.Fatalf("adopt codex-02: %v", err)
+		}
+
+		term.closeErr = errors.New("rex close transient")
+		res := summon(t, e, loc, "codex-02")
+		if res.Action != "deliver" || !res.Mailed {
+			t.Fatalf("live delivery failed on cleanup error: %+v", res)
+		}
+		// Token stays on disk so a later retry can still close the unadopted pane.
+		if _, ok, err := e.Store.Summon(tok1); err != nil || !ok {
+			t.Fatalf("orphan token %s should stay after CloseBlock error: ok=%v err=%v", tok1, ok, err)
+		}
+		// Once CloseBlock recovers, a subsequent live delivery reaps the pane and token.
+		term.closeErr = nil
+		res2 := summon(t, e, loc, "codex-02")
+		if res2.Action != "deliver" || !res2.Mailed {
+			t.Fatalf("second live delivery after CloseBlock recovery: %+v", res2)
+		}
+		if !slices.Equal(term.closed, []string{"block:launch-1"}) {
+			t.Fatalf("closed after recovery = %v, want [block:launch-1]", term.closed)
+		}
+		if _, ok, err := e.Store.Summon(tok1); err != nil || ok {
+			t.Fatalf("orphan token %s still present after recovery: ok=%v err=%v", tok1, ok, err)
+		}
+	})
+
 	t.Run("target adopted between reserve and launchLocked becomes deliver without duplicate pane", func(t *testing.T) {
 		e, term, loc := summonWorld(t)
 		now := e.Now()

@@ -238,6 +238,9 @@ func (e Env) Summon(ctx context.Context, loc Location, r SummonRequest) (SummonR
 		if r.DryRun {
 			return res, nil
 		}
+		if isHandle && len(live) == 1 {
+			e.reapOrphanResumeForLiveHandle(ctx, caller, s, live[0].Handle)
+		}
 		e.summonLog(caller, r, res)
 		return res, nil
 	}
@@ -620,6 +623,54 @@ func planResumeCleanup(allSummons map[string]store.Summon, server string, launch
 		}
 	}
 	return stale, "", stalePending
+}
+
+// reapOrphanResumeForLiveHandle cleans up same-session orphan resume tokens
+// and their unadopted launch panes on explicit live-handle delivery. It checks
+// the store first so live deliveries with no matching token take no lock and
+// make no Rex call; when one exists, it refreshes placement under LockLifecycle
+// and reuses reapOrphanResumeTokens, logging any error as best-effort.
+func (e Env) reapOrphanResumeForLiveHandle(ctx context.Context, caller agent, s Session, h core.Handle) {
+	allSummons, err := e.Store.Summons(s.id)
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "read summon tokens for %s: %v\n", h, err)
+		return
+	}
+	hasOrphan := false
+	for _, sm := range allSummons {
+		if sm.Resumes(h) && (sm.Server == "" || sm.Server == s.server) {
+			hasOrphan = true
+			break
+		}
+	}
+	if !hasOrphan {
+		return
+	}
+	unlock, err := e.Store.LockLifecycle(ctx)
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "lock lifecycle to reap orphan resume of %s: %v\n", h, err)
+		return
+	}
+	defer unlock()
+	s, err = e.loadSession(ctx, s.server, s.id)
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "refresh session to reap orphan resume of %s: %v\n", h, err)
+		return
+	}
+	recs, err := e.agents()
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "read agents to reap orphan resume of %s: %v\n", h, err)
+		return
+	}
+	if !slices.ContainsFunc(recs, func(rec agent) bool { return rec.Handle == h && rec.Live() && s.holds(rec) }) {
+		return
+	}
+	allSummons, err = e.Store.Summons(s.id)
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "reread summon tokens for %s: %v\n", h, err)
+		return
+	}
+	e.reapOrphanResumeTokens(ctx, caller, s, recs, allSummons, h)
 }
 
 // reapOrphanResumeTokens cleans up stale summon tokens for a handle that is
