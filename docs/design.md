@@ -1304,12 +1304,17 @@ cannot change what happens to an agent. The same projection
   misdetection names the rule that produced it. A new sample of an unchanged
   state is no change: `observed_at`, `source` and `rule` (which depends on
   whether that look captured the screen) are left out of the comparison, so
-  polling alone emits only heartbeats. Each Rex look (the session list, one
-  session's layout, one agent's status) has half a heartbeat, at most 4 s, to
-  answer, so a slow or hung pane delays the next frame by its own look at
-  most; an agent's look that runs out is a failed look (its `activity`
-  reads `observe_failed`). The first layout read is not bounded, so a slow Rex never refuses
-  a stream's start. A failed look is reported and retried; only a failed write ends
+  polling alone emits only heartbeats. Rex is read beside the frames, one
+  poll at a time: heartbeats and what is read locally keep their cadence
+  however long a poll takes, and a poll's result is told when it is in.
+  Each Rex read (the session list, a session's blocks or label, an agent's
+  status or screen) has half a heartbeat, at most 4 s, and the stream stops
+  waiting for it then, even while rex's client lingers; an agent's look
+  with a read that ran out failed (its `activity` reads `observe_failed`).
+  With `--all`, a session whose layout could not be read keeps its last one
+  while the others are read anew. To start, only the session list and the
+  blocks are waited for: a slow Rex never refuses a stream, and a label
+  that does not come shows the session by id. A failed look is reported and retried; only a failed write ends
   the stream. SIGINT or SIGTERM ends it with status 130 (`interrupted`) or 143
   (`terminated`) after the frames already written.
 - Events are told once and only after the stream starts: the injector log is
@@ -1358,9 +1363,11 @@ content hash).
   live agents), and `open_obligations` (in its stored view), counted from
   records and stored files (view.json read once per Epic), without asking
   Rex about another session. A linked Epic that cannot be read on a tick (a
-  view.json that does not decode, a record that does not) is reported on
-  the diagnostics and shown as last told, or left out until it first reads:
-  its counts are unknown, and a zero would say nothing waits in it. The
+  view.json that does not decode or is no view of schema 1, such as `null`;
+  a view once told that went away; a record that does not decode) is
+  reported on the diagnostics and shown as last told, by its link's server
+  and session, or left out until it first reads: its counts are unknown,
+  and a zero would say nothing waits in it. The
   other Epics and the rest of the panel are told as they are; the frames
   gain no key.
 - Frames: `snapshot` gains `panel`; on each local tick (1 s) a changed
