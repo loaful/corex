@@ -52,6 +52,16 @@ func adoptPane(t *testing.T, e Env, block string, h core.Handle, role string) {
 	put(t, e, seed{Handle: h, Kind: core.Claude, Role: role, BlockID: block, SessionID: "session:epic-1", AdoptedAt: time.Now()})
 }
 
+// mustResolveOperator resolves an operator in tests where resolution is expected to succeed.
+func mustResolveOperator(t *testing.T, e Env, getenv func(string) string) Operator {
+	t.Helper()
+	op, err := e.ResolveOperator(getenv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return op
+}
+
 // One command opens the Epic: a session named for it holding its lead (with
 // the goal contract as its brief) and nothing else, links it to the caller,
 // and reports the lead adopted.
@@ -61,10 +71,7 @@ func TestOpenEpicStartsItsLeadAndLinks(t *testing.T) {
 	adoptPane(t, e, "block:epic-1-1", "claude-03", implementerRole)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	op, err := e.ResolveOperator(locEnv(loc))
-	if err != nil {
-		t.Fatal(err)
-	}
+	op := mustResolveOperator(t, e, locEnv(loc))
 	res, err := e.OpenEpicFor(ctx, op, EpicRequest{Name: "login revamp", Dir: dir, Goal: goal})
 	if err != nil {
 		t.Fatal(err)
@@ -129,10 +136,7 @@ func TestOpenEpicRefusesWithoutAGrantOrAPersonalCaller(t *testing.T) {
 	e, term, loc, goal := openEpicWorld(t)
 	dir := filepath.Dir(goal)
 	ctx := context.Background()
-	op, err := e.ResolveOperator(locEnv(loc))
-	if err != nil {
-		t.Fatal(err)
-	}
+	op := mustResolveOperator(t, e, locEnv(loc))
 	for name, r := range map[string]EpicRequest{
 		"no grant":         {Name: "x", Dir: dir},
 		"missing contract": {Name: "x", Dir: dir, Goal: filepath.Join(filepath.Dir(goal), "nope.md")},
@@ -164,10 +168,7 @@ func TestOpenEpicReportsAMidwayFailureWithoutTearingDown(t *testing.T) {
 	dir := filepath.Dir(goal)
 	ctx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
 	defer cancel()
-	op, err := e.ResolveOperator(locEnv(loc))
-	if err != nil {
-		t.Fatal(err)
-	}
+	op := mustResolveOperator(t, e, locEnv(loc))
 	res, err := e.OpenEpicFor(ctx, op, EpicRequest{Name: "x", Dir: dir, Asked: "build the login page", Harness: "codex"})
 	if err != nil {
 		t.Fatal(err)
@@ -203,10 +204,7 @@ func TestOpenEpicKeepsTheWholeNameForTheSession(t *testing.T) {
 	name := "login revamp with SSO, passkeys and account recovery"
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
-	op, err := e.ResolveOperator(locEnv(loc))
-	if err != nil {
-		t.Fatal(err)
-	}
+	op := mustResolveOperator(t, e, locEnv(loc))
 	if _, err := e.OpenEpicFor(ctx, op, EpicRequest{Name: name, Dir: filepath.Dir(goal), Goal: goal}); err != nil {
 		t.Fatal(err)
 	}
@@ -228,10 +226,7 @@ func TestOpenEpicRecordsItsCrew(t *testing.T) {
 	dir := filepath.Dir(goal)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	op, err := e.ResolveOperator(locEnv(loc))
-	if err != nil {
-		t.Fatal(err)
-	}
+	op := mustResolveOperator(t, e, locEnv(loc))
 	if _, err := e.OpenEpicFor(ctx, op, EpicRequest{Name: "x", Dir: dir, Goal: goal, Crew: "nosuch"}); !errors.Is(err, ErrUsage) {
 		t.Fatalf("an unknown crew: %v, want ErrUsage", err)
 	}
@@ -280,10 +275,7 @@ func TestOpenEpicBriefsAnAgentAdoptedAtOnceWithItsCrew(t *testing.T) {
 	trustAgy(t, e, physical(t, dir))
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	op, err := e.ResolveOperator(paneEnv("block:me"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	op := mustResolveOperator(t, e, paneEnv("block:me"))
 	if _, err := e.OpenEpicFor(ctx, op, EpicRequest{Name: "x", Dir: dir, Asked: "open it", Crew: designCrew}); err != nil {
 		t.Fatal(err)
 	}
