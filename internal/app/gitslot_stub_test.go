@@ -307,7 +307,7 @@ func (s *gitSlotStub) calls() []string {
 		s.t.Fatal(err)
 	}
 	var out []string
-	for _, l := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+	for l := range strings.SplitSeq(strings.TrimSpace(string(b)), "\n") {
 		f := strings.Fields(l)
 		for len(f) > 0 && strings.HasPrefix(f[0], "-") {
 			if f[0] == "-C" {

@@ -97,8 +97,7 @@ func (c Client) run(ctx context.Context, stdin []byte, args ...string) ([]byte, 
 	if err == nil {
 		return out.Bytes(), nil
 	}
-	var ee *exec.ExitError
-	if errors.As(err, &ee) {
+	if ee, ok := errors.AsType[*exec.ExitError](err); ok {
 		msg := strings.TrimSpace(errb.String())
 		switch ee.ExitCode() {
 		case 3:

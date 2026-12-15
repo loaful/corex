@@ -228,8 +228,8 @@ func sameStart(inc store.Incarnation) bool {
 // refused pane's hooks run with no identity, and hooks.log is where the user
 // finds why.
 func refusedDuplicate(err error) (*DuplicateSessionError, bool) {
-	var dup *DuplicateSessionError
-	if !errors.As(err, &dup) {
+	dup, ok := errors.AsType[*DuplicateSessionError](err)
+	if !ok {
 		return nil, false
 	}
 	fmt.Fprintf(Diagnostics, "%v\n", dup)

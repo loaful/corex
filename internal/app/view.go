@@ -442,12 +442,7 @@ func controlPlane(p store.Provenance) bool {
 	if lead(p.From) {
 		return true
 	}
-	for _, t := range p.To {
-		if lead(t) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(p.To, lead)
 }
 
 // provenanceOf is h's provenance as the adapter recorded it at sending.

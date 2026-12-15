@@ -262,8 +262,7 @@ func (e Env) Materialize(ctx context.Context, getenv func(string) string, r Mate
 	blobs := make([][]byte, len(m.Artifacts))
 	for i, a := range m.Artifacts {
 		if blobs[i], err = e.Store.ArtifactBytes(r.Session, m.Seq, a); err != nil {
-			var bad *store.CorruptArtifact
-			if errors.As(err, &bad) {
+			if _, ok := errors.AsType[*store.CorruptArtifact](err); ok {
 				return res, fault.New(fault.FailedPrecondition, "%v; nothing was written", err).With("reason", "artifact_corrupt")
 			}
 			return res, fault.New(fault.FailedPrecondition, "%v; nothing was written", err).With("reason", "artifact_missing")

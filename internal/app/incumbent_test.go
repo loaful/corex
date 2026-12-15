@@ -46,8 +46,8 @@ func leaseOf(t *testing.T, e Env, h core.Handle) store.Lease {
 
 func wantDuplicate(t *testing.T, err error, h core.Handle, block string) {
 	t.Helper()
-	var dup *DuplicateSessionError
-	if !errors.As(err, &dup) {
+	dup, ok := errors.AsType[*DuplicateSessionError](err)
+	if !ok {
 		t.Fatalf("want a duplicate-session refusal, got %v", err)
 	}
 	want := "conversation " + sbSession + " is live as " + string(h) + " in " + block + "; this pane has no AMQ identity until that pane closes"
@@ -313,9 +313,9 @@ func TestCallerRunsUnderTheLeasesIncarnation(t *testing.T) {
 		return inc
 	})
 	_, err = shellUnder(e, pid).Caller(context.Background(), env)
-	var stale *StaleLeaseError
-	var dup *DuplicateSessionError
-	if !errors.As(err, &stale) || errors.As(err, &dup) || stale.Handle != "claude-01" || stale.Block != sbIncumbentBlock || stale.Reason != "incarnation_gone" {
+	stale, okStale := errors.AsType[*StaleLeaseError](err)
+	_, isDup := errors.AsType[*DuplicateSessionError](err)
+	if !okStale || isDup || stale.Handle != "claude-01" || stale.Block != sbIncumbentBlock || stale.Reason != "incarnation_gone" {
 		t.Fatalf("reused pid Caller err = %v, want *StaleLeaseError(incarnation_gone) for claude-01 in %s", err, sbIncumbentBlock)
 	}
 

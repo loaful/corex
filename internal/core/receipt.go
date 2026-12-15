@@ -145,7 +145,7 @@ func (r GrantReceipt) Render() string {
 		b.WriteString(" (none relayed: the contract is the whole grant)")
 		return b.String()
 	}
-	for _, line := range strings.Split(r.Asked, "\n") {
+	for line := range strings.SplitSeq(r.Asked, "\n") {
 		b.WriteString("\n> " + EscapeVisible(line))
 	}
 	return b.String()

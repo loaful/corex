@@ -294,8 +294,7 @@ func (e Env) Summon(ctx context.Context, loc Location, r SummonRequest) (SummonR
 	// two summoners racing the cap both see the other's reservation.
 	tokens, err := e.reserve(ctx, caller, s, r.Kind, chain, target, []*agent{departed}, lead, claim, r.DryRun)
 	if err != nil {
-		var refusal core.SummonCheck
-		if errors.As(err, &refusal) {
+		if refusal, ok := errors.AsType[core.SummonCheck](err); ok {
 			res.Action, res.Reason = "refused", refusal.Reason
 			return e.refused(caller, r, res, departed)
 		}
@@ -583,11 +582,10 @@ var errCallerGone = errors.New("no longer a live agent")
 // lifecycle lock, before any pane opened (the Hub guard, or a caller gone),
 // and false for a failure.
 func launchRefusal(err error) (string, bool) {
-	var g core.SummonCheck
-	switch {
-	case errors.As(err, &g):
+	if g, ok := errors.AsType[core.SummonCheck](err); ok {
 		return g.Reason, true
-	case errors.Is(err, errCallerGone):
+	}
+	if errors.Is(err, errCallerGone) {
 		return err.Error(), true
 	}
 	return "", false
@@ -1137,7 +1135,7 @@ func (e Env) Summons(h core.Handle) ([]string, error) {
 		return nil, err
 	}
 	var out []string
-	for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+	for line := range strings.SplitSeq(strings.TrimSpace(string(b)), "\n") {
 		var m map[string]any
 		if json.Unmarshal([]byte(line), &m) != nil || m["summoner"] != string(h) {
 			continue

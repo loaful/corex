@@ -77,8 +77,7 @@ func TestAKilledOpenLeavesNoSlotUnownedOrUnlisted(t *testing.T) {
 				cmd := exec.Command(self, "-test.run", "^TestKilledOpenChild$", "-test.count=1")
 				cmd.Env = append(os.Environ(), killPointEnv+"="+point, killInfoEnv+"="+infoPath, killOpEnv+"="+opID, "TMPDIR="+shared, "GORACE=atexit_sleep_ms=0")
 				out, err := cmd.CombinedOutput()
-				var ee *exec.ExitError
-				if !errors.As(err, &ee) || ee.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
+				if ee, ok := errors.AsType[*exec.ExitError](err); !ok || ee.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
 					t.Fatalf("the child was not killed: %v\n%s", err, out)
 				}
 				var info killInfo

@@ -120,7 +120,7 @@ func parseHeader(text string) (lead string, members []string, body string, err e
 	if !ok {
 		return "", nil, "", errors.New("the header is not closed with ---")
 	}
-	for _, line := range strings.Split(head, "\n") {
+	for line := range strings.SplitSeq(head, "\n") {
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
@@ -132,7 +132,7 @@ func parseHeader(text string) (lead string, members []string, body string, err e
 		case "lead":
 			lead = Name(value)
 		case "members":
-			for _, m := range strings.Split(value, ",") {
+			for m := range strings.SplitSeq(value, ",") {
 				if m := Name(m); m != "" {
 					members = append(members, m)
 				}

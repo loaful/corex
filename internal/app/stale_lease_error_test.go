@@ -44,12 +44,11 @@ func TestCallerDistinguishesDeadStaleLeaseFromLiveDuplicate(t *testing.T) {
 		}
 
 		_, err := e.Caller(context.Background(), envOf("ANTIGRAVITY_CONVERSATION_ID", "conv-61", "REX_BLOCK", "block:new"))
-		var stale *StaleLeaseError
-		var dup *DuplicateSessionError
-		if !errors.As(err, &stale) {
+		stale, ok := errors.AsType[*StaleLeaseError](err)
+		if !ok {
 			t.Fatalf("Caller err = %v (%T), want *StaleLeaseError", err, err)
 		}
-		if errors.As(err, &dup) {
+		if _, ok := errors.AsType[*DuplicateSessionError](err); ok {
 			t.Fatalf("dead local lease must not be *DuplicateSessionError: %v", err)
 		}
 		if stale.Handle != "agy-61" || stale.Block != "block:old" || stale.RexSession != "session:old" || stale.PID != dead || stale.Reason != "agent_gone" {
@@ -72,9 +71,9 @@ func TestCallerDistinguishesDeadStaleLeaseFromLiveDuplicate(t *testing.T) {
 		})
 		e.Rex = nil
 		_, err := shellUnder(e, pid).Caller(context.Background(), envOf("CLAUDE_CODE_SESSION_ID", sbSession, "REX_BLOCK", sbDuplicateBlock))
-		var stale *StaleLeaseError
-		var dup *DuplicateSessionError
-		if !errors.As(err, &stale) || errors.As(err, &dup) {
+		stale, okStale := errors.AsType[*StaleLeaseError](err)
+		_, isDup := errors.AsType[*DuplicateSessionError](err)
+		if !okStale || isDup {
 			t.Fatalf("reused PID Caller err = %v (%T), want *StaleLeaseError (not DuplicateSessionError)", err, err)
 		}
 		if stale.Reason != "incarnation_gone" {
@@ -87,8 +86,7 @@ func TestCallerDistinguishesDeadStaleLeaseFromLiveDuplicate(t *testing.T) {
 		e.Rex = nil
 		other := sbAgent(t)
 		_, err := shellUnder(e, other.Process.Pid).Caller(context.Background(), envOf("CLAUDE_CODE_SESSION_ID", sbSession, "REX_BLOCK", sbDuplicateBlock))
-		var stale *StaleLeaseError
-		if errors.As(err, &stale) {
+		if _, ok := errors.AsType[*StaleLeaseError](err); ok {
 			t.Fatalf("live incumbent must not return StaleLeaseError: %v", err)
 		}
 		wantDuplicate(t, err, "claude-01", sbIncumbentBlock)
@@ -127,9 +125,9 @@ func TestResolveOperatorDistinguishesDeadStaleLeaseFromLiveDuplicateWithoutRexIO
 			if operatorReason(err) != GuardOperatorOnly || !errors.Is(err, ErrRefused) {
 				t.Fatalf("%s err = %v, want GuardOperatorOnly / ErrRefused", name, err)
 			}
-			var stale *StaleLeaseError
-			var dup *DuplicateSessionError
-			if !errors.As(err, &stale) || errors.As(err, &dup) {
+			stale, okStale := errors.AsType[*StaleLeaseError](err)
+			_, isDup := errors.AsType[*DuplicateSessionError](err)
+			if !okStale || isDup {
 				t.Fatalf("%s err = %v, want wrapped *StaleLeaseError (not *DuplicateSessionError)", name, err)
 			}
 			if stale.Reason != "agent_gone" {
@@ -163,9 +161,9 @@ func TestResolveOperatorDistinguishesDeadStaleLeaseFromLiveDuplicateWithoutRexIO
 		e.Ancestors = func() ([]proc, error) { return []proc{{PID: 9001}, {PID: reused.Process.Pid}}, nil }
 
 		_, err := e.ResolveOperator(envOf("ANTIGRAVITY_CONVERSATION_ID", "conv-61"))
-		var stale *StaleLeaseError
-		var dup *DuplicateSessionError
-		if operatorReason(err) != GuardOperatorOnly || !errors.As(err, &stale) || errors.As(err, &dup) || stale.Reason != "incarnation_gone" {
+		stale, okStale := errors.AsType[*StaleLeaseError](err)
+		_, isDup := errors.AsType[*DuplicateSessionError](err)
+		if operatorReason(err) != GuardOperatorOnly || !okStale || isDup || stale.Reason != "incarnation_gone" {
 			t.Fatalf("ResolveOperator reused PID = %v, want GuardOperatorOnly + StaleLeaseError(incarnation_gone)", err)
 		}
 	})
@@ -185,9 +183,9 @@ func TestResolveOperatorDistinguishesDeadStaleLeaseFromLiveDuplicateWithoutRexIO
 		}
 
 		_, err := e.ResolveOperator(envOf("ANTIGRAVITY_CONVERSATION_ID", "conv-61", "REX_BLOCK", "block:dup"))
-		var stale *StaleLeaseError
-		var dup *DuplicateSessionError
-		if operatorReason(err) != GuardOperatorOnly || !errors.Is(err, ErrRefused) || !errors.As(err, &dup) || errors.As(err, &stale) {
+		_, isDup := errors.AsType[*DuplicateSessionError](err)
+		_, isStale := errors.AsType[*StaleLeaseError](err)
+		if operatorReason(err) != GuardOperatorOnly || !errors.Is(err, ErrRefused) || !isDup || isStale {
 			t.Fatalf("ResolveOperator live incumbent = %v, want GuardOperatorOnly + DuplicateSessionError", err)
 		}
 		if !strings.Contains(err.Error(), "is live as agy-61 in block:inc") {

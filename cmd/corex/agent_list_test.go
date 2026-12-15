@@ -197,7 +197,7 @@ func TestAgentListOnlyListsAgentsInCallersSession(t *testing.T) {
 				}
 			}
 			rows := map[string][]string{}
-			for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+			for line := range strings.SplitSeq(strings.TrimSpace(out), "\n") {
 				f := strings.Fields(line)
 				rows[f[0]] = f
 			}

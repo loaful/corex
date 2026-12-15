@@ -172,7 +172,7 @@ func (f *Fake) Post(ctx context.Context, root, verb string, args ...string) (Sen
 	var refs []string
 	switch verb {
 	case "send":
-		for _, to := range strings.Split(fl["to"], ",") {
+		for to := range strings.SplitSeq(fl["to"], ",") {
 			if to = strings.TrimSpace(to); to != "" && !slices.Contains(h.To, to) {
 				if to == h.From && fl["allow-self"] != "true" {
 					return Sent{}, nil, fmt.Errorf("refusing send: recipient %q matches the sender", to)

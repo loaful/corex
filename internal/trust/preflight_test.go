@@ -42,8 +42,7 @@ func TestTrustPreflightGrantsUnderARootOnly(t *testing.T) {
 	repoDir := mkdir(t, side, "app")
 	gitInit(t, repoDir)
 	err := g.Preflight(ctx, repoDir, core.Claude, core.Codex, core.Claude)
-	var u Untrusted
-	if !errors.As(err, &u) || u.Root != repoDir || len(u.Asking) != 2 || !strings.Contains(err.Error(), "untrusted_folder") || !strings.Contains(err.Error(), "corex trust grant "+repoDir) {
+	if u, ok := errors.AsType[Untrusted](err); !ok || u.Root != repoDir || len(u.Asking) != 2 || !strings.Contains(err.Error(), "untrusted_folder") || !strings.Contains(err.Error(), "corex trust grant "+repoDir) {
 		t.Fatalf("%v %+v", err, u)
 	}
 	for _, f := range []string{g.Stores.Claude, g.Stores.Codex, g.logPath()} {
@@ -74,7 +73,8 @@ func TestTrustPreflightGrantsUnderARootOnly(t *testing.T) {
 	}
 	// The root itself is not under itself.
 	gitInit(t, side)
-	if err := g.Preflight(ctx, side, core.Claude); !errors.As(err, &u) {
+	err = g.Preflight(ctx, side, core.Claude)
+	if _, ok := errors.AsType[Untrusted](err); !ok {
 		t.Fatalf("the root itself: %v", err)
 	}
 }
@@ -98,8 +98,7 @@ func TestTrustPreflightNeverOverridesTheUsersNo(t *testing.T) {
 	writeFile(t, g.Stores.Pi, `{"`+piNo+`": false}`)
 	for dir, store := range map[string]string{codexNo: g.Stores.Codex, piNo: g.Stores.Pi} {
 		err := g.Preflight(ctx, dir, core.Claude)
-		var u Untrusted
-		if !errors.As(err, &u) || !strings.HasPrefix(u.Distrusted, store) || !strings.Contains(err.Error(), "do not trust it") || !strings.Contains(err.Error(), "trust grant "+dir) {
+		if u, ok := errors.AsType[Untrusted](err); !ok || !strings.HasPrefix(u.Distrusted, store) || !strings.Contains(err.Error(), "do not trust it") || !strings.Contains(err.Error(), "trust grant "+dir) {
 			t.Fatalf("%s: %v %+v", dir, err, u)
 		}
 		if b, _ := g.readBook(); len(b.Grants) != 0 {
@@ -123,8 +122,8 @@ func TestTrustPreviewPreflightWritesNothing(t *testing.T) {
 	side := mkdir(t, home, "projects", "side")
 	repoDir := mkdir(t, side, "app")
 	gitInit(t, repoDir)
-	var u Untrusted
-	if err := g.PreviewPreflight(repoDir, core.Claude, core.Codex); !errors.As(err, &u) {
+	err := g.PreviewPreflight(repoDir, core.Claude, core.Codex)
+	if _, ok := errors.AsType[Untrusted](err); !ok {
 		t.Fatalf("outside every root: %v", err)
 	}
 	if _, err := g.AddRoots(ctx, side); err != nil {

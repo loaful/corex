@@ -268,8 +268,7 @@ func TestSummonLeadSeatClaimRefusesASeatAdoptedSincePlanned(t *testing.T) {
 	add(t, e, seed{Handle: "codex-04", Kind: core.Codex, Server: "unix:///fake.sock", BlockID: "block:codex-04", SessionID: "session:s", Role: architectRole, Parent: lead.Handle, Depth: 1, AgentPID: 24, AgentSessionID: "codex-04", AdoptedAt: e.Now(), Cwd: lead.Cwd})
 	s, _ = e.FindSession(context.Background(), loc.Block)
 	_, err = e.reserve(context.Background(), lead, s, "brainstorm", []core.Peer{peerOf(lead)}, architectRole, []*agent{nil}, true, claim, true)
-	var refusal core.SummonCheck
-	if !errors.As(err, &refusal) || !strings.Contains(refusal.Reason, "codex-04") {
+	if refusal, ok := errors.AsType[core.SummonCheck](err); !ok || !strings.Contains(refusal.Reason, "codex-04") {
 		t.Fatalf("a seat adopted since planned: %v", err)
 	}
 }

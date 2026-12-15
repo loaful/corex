@@ -158,7 +158,7 @@ func mailSend(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		return cli.Result{}, err
 	}
 	var to []core.Handle
-	for _, h := range strings.Split(in.Str("to"), ",") {
+	for h := range strings.SplitSeq(in.Str("to"), ",") {
 		if !slices.Contains(to, core.Handle(h)) {
 			to = append(to, core.Handle(h))
 		}

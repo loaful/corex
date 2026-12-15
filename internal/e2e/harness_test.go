@@ -322,8 +322,7 @@ func (w *world) adapterIn(block string, args ...string) (string, int) {
 	cmd := exec.Command(w.adapter, args...)
 	cmd.Env = append(w.env[:len(w.env):len(w.env)], "REX_SERVER="+w.server, "REX_BLOCK="+block)
 	out, err := cmd.CombinedOutput()
-	var exit *exec.ExitError
-	if errors.As(err, &exit) {
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok {
 		return string(out), exit.ExitCode()
 	}
 	return string(out), 0
@@ -486,11 +485,10 @@ func (w *world) adapterRunEnv(extra []string, args ...string) (string, int) {
 	cmd := exec.Command(w.adapter, args...)
 	cmd.Env = append(append(w.env[:len(w.env):len(w.env)], "REX_SERVER="+w.server), extra...)
 	out, err := cmd.Output()
-	var exit *exec.ExitError
-	switch {
-	case err == nil:
+	if err == nil {
 		return string(out), 0
-	case errors.As(err, &exit):
+	}
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok {
 		return string(out), exit.ExitCode()
 	}
 	w.t.Fatal(err)

@@ -50,13 +50,12 @@ func RemoveMailbox(ctx context.Context, amqBin, root, handle string) (MailboxRem
 		}
 		return r, fmt.Errorf("amq cleanup --mailbox %s: decode %q: %w", handle, out.String(), err)
 	}
-	var exit *exec.ExitError
-	switch {
-	case runErr == nil:
-	case errors.As(runErr, &exit) && exit.ExitCode() == 6 && r.Refusal != "":
-		// Action required: amq kept the mailbox and says why.
-	default:
-		return r, fmt.Errorf("amq cleanup --mailbox %s: %w: %s", handle, runErr, strings.TrimSpace(errOut.String()))
+	if runErr != nil {
+		if exit, ok := errors.AsType[*exec.ExitError](runErr); ok && exit.ExitCode() == 6 && r.Refusal != "" {
+			// Action required: amq kept the mailbox and says why.
+		} else {
+			return r, fmt.Errorf("amq cleanup --mailbox %s: %w: %s", handle, runErr, strings.TrimSpace(errOut.String()))
+		}
 	}
 	return r, nil
 }

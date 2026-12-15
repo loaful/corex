@@ -65,8 +65,7 @@ func TestStreamFramesAndSignalExits(t *testing.T) {
 			frame(line)
 		}
 		err = cmd.Wait()
-		var exit *exec.ExitError
-		if !errors.As(err, &exit) || exit.ExitCode() != c.exit {
+		if exit, ok := errors.AsType[*exec.ExitError](err); !ok || exit.ExitCode() != c.exit {
 			t.Errorf("%s: %v, want exit %d", c.sig, err, c.exit)
 		}
 	}

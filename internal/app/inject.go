@@ -156,8 +156,7 @@ func (e Env) inject(ctx context.Context, r InjectRequest, rec agent) core.Outcom
 	}
 	snap, err := e.assessActivity(ctx, activityRequest{Agent: &rec, Block: rec.BlockID, Policy: FullScreen})
 	if err != nil {
-		var jerr jobStateError
-		if errors.As(err, &jerr) {
+		if jerr, ok := errors.AsType[jobStateError](err); ok {
 			return deferredErr("state_unreadable", jerr.err)
 		}
 		return rexOutcome(err)

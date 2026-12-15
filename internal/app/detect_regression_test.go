@@ -91,7 +91,7 @@ func (w *wrapTerm) CaptureVT(ctx context.Context, b string) (string, error) {
 	text := w.box
 	w.mu.Unlock()
 	var rows []string
-	for _, para := range strings.Split(text, "\n") { // a newline the user typed
+	for para := range strings.SplitSeq(text, "\n") { // a newline the user typed
 		row := ""
 		for i, m := range wrapWords.FindAllStringSubmatch(para, -1) {
 			spaces, word := m[1], m[2]

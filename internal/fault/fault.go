@@ -191,8 +191,7 @@ func (e *Error) MarshalJSON() ([]byte, error) {
 
 // As is the *Error in err's chain, if any.
 func As(err error) (*Error, bool) {
-	var e *Error
-	if errors.As(err, &e) {
+	if e, ok := errors.AsType[*Error](err); ok {
 		return e, true
 	}
 	return nil, false

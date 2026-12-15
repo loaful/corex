@@ -112,7 +112,7 @@ func piAdmittedLater(t *testing.T, node, admit string) {
 	}
 	phase := ""
 	sent := map[string][]string{}
-	for _, line := range strings.Split(string(out), "\n") {
+	for line := range strings.SplitSeq(string(out), "\n") {
 		switch {
 		case strings.HasPrefix(line, "MARK "):
 			phase = strings.TrimPrefix(line, "MARK ")

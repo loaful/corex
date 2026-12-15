@@ -59,7 +59,7 @@ func startNoticeOf(e Env, rec agent, mates []core.Peer, unread int) string {
 // lineStarts lists the notice's lines that start with prefix.
 func lineStarts(n, prefix string) []string {
 	var out []string
-	for _, l := range strings.Split(n, "\n") {
+	for l := range strings.SplitSeq(n, "\n") {
 		if strings.HasPrefix(l, prefix) {
 			out = append(out, l)
 		}

@@ -128,7 +128,7 @@ func (g Grant) Markdown() string {
 	if g.Asked == "" {
 		b.WriteString("(none relayed: the contract is the whole grant)\n")
 	} else {
-		for _, line := range strings.Split(g.Asked, "\n") {
+		for line := range strings.SplitSeq(g.Asked, "\n") {
 			if line == "" {
 				b.WriteString(">\n")
 				continue

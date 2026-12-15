@@ -160,8 +160,8 @@ func (r *HubRefusal) Unwrap() error { return ErrHubRefused }
 // refusedHub reports err's admission refusal and logs it: the refused pane's
 // hooks run with no identity, and hooks.log is where the user finds why.
 func refusedHub(err error) (*HubRefusal, bool) {
-	var hr *HubRefusal
-	if !errors.As(err, &hr) {
+	hr, ok := errors.AsType[*HubRefusal](err)
+	if !ok {
 		return nil, false
 	}
 	fmt.Fprintf(Diagnostics, "%v\n", hr)

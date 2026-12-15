@@ -288,7 +288,7 @@ func supersedesOf(goal string) []string {
 		rest = strings.TrimSpace(rest)
 		switch {
 		case strings.HasPrefix(rest, "["):
-			for _, v := range strings.Split(strings.Trim(rest, "[]"), ",") {
+			for v := range strings.SplitSeq(strings.Trim(rest, "[]"), ",") {
 				clean(v)
 			}
 		case rest != "":
@@ -554,7 +554,7 @@ func contractSections(raw string) map[string]string {
 		}
 		cur, lines = "", nil
 	}
-	for _, line := range strings.Split(text, "\n") {
+	for line := range strings.SplitSeq(text, "\n") {
 		if m := sectionRe.FindStringSubmatch(line); m != nil {
 			flush()
 			cur = m[1]
@@ -674,7 +674,7 @@ func quote(b *strings.Builder, text, none string) {
 		b.WriteString(none + "\n")
 		return
 	}
-	for _, line := range strings.Split(text, "\n") {
+	for line := range strings.SplitSeq(text, "\n") {
 		b.WriteString(strings.TrimRight("> "+line, " ") + "\n")
 	}
 }

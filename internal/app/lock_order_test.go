@@ -3227,12 +3227,7 @@ func (fe *funcEntry) isLocalVar(v *types.Var) bool {
 }
 
 func (fe *funcEntry) isParam(v *types.Var) bool {
-	for _, p := range fe.params {
-		if p == v {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(fe.params, v)
 }
 
 func isUnlockFuncType(t types.Type) bool {
@@ -3441,8 +3436,8 @@ func (a *lockAnalyzer) discoverDirectSites() {
 		for _, file := range lp.files {
 			var stack []ast.Node
 			enclosingName := func() string {
-				for i := len(stack) - 1; i >= 0; i-- {
-					if fd, ok := stack[i].(*ast.FuncDecl); ok {
+				for _, s := range slices.Backward(stack) {
+					if fd, ok := s.(*ast.FuncDecl); ok {
 						if obj, ok := lp.info.Defs[fd.Name].(*types.Func); ok {
 							return canonicalFuncName(obj)
 						}
@@ -6124,8 +6119,8 @@ func (a *lockAnalyzer) runDefers(fe *funcEntry, states []*execState) []*execStat
 	var finished []*execState
 	for _, st := range states {
 		cur := []*execState{st}
-		for i := len(st.defers) - 1; i >= 0; i-- {
-			item := st.defers[i]
+		for _, item := range slices.Backward(st.defers) {
+
 			if item.unresolvedMsg != "" {
 				a.unresolvedLockReturns[item.unresolvedMsg] = true
 			}
@@ -6863,8 +6858,8 @@ func (a *lockAnalyzer) enclosingDeclName(fe *funcEntry) string {
 	}
 	// Closures inherit the enclosing FuncDecl prefix before "$lit@".
 	s := string(fe.id)
-	if i := strings.Index(s, "$lit@"); i >= 0 {
-		return s[:i]
+	if before, _, ok := strings.Cut(s, "$lit@"); ok {
+		return before
 	}
 	return s
 }

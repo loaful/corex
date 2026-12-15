@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -244,16 +245,14 @@ func (s Value) check(v string) (string, error) {
 			return "", bad("%s is not an integer from %d to %d", q(v), s.Min, s.Max)
 		}
 	case KindEnum:
-		for _, e := range s.Enum {
-			if v == e {
-				return v, nil
-			}
+		if slices.Contains(s.Enum, v) {
+			return v, nil
 		}
 		return "", bad("%s is not one of %s", q(v), strings.Join(s.Enum, ", "))
 	case KindHandles, KindMessageIDs, KindFields:
 		item := map[Kind]Kind{KindHandles: KindHandle, KindMessageIDs: KindMessageID, KindFields: KindFields}[s.Kind]
 		var parts []string
-		for _, p := range strings.Split(v, ",") {
+		for p := range strings.SplitSeq(v, ",") {
 			p = strings.TrimSpace(p)
 			if p == "" {
 				continue

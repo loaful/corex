@@ -187,7 +187,7 @@ func (e Env) screenLines(ctx context.Context, rec agent) []string {
 // lastLines are the last n non-empty plain lines of a screen, for reports.
 func lastLines(vt string, n int) []string {
 	var out []string
-	for _, l := range strings.Split(detect.PlainText(vt), "\n") {
+	for l := range strings.SplitSeq(detect.PlainText(vt), "\n") {
 		if l = strings.TrimSpace(l); l != "" {
 			out = append(out, l)
 		}

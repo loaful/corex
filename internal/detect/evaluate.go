@@ -562,7 +562,7 @@ func (c compiled) eval(region string) (string, bool) {
 		m := c.re.FindString(region)
 		return m, c.re.MatchString(region)
 	case c.lineRe != nil:
-		for _, l := range strings.Split(region, "\n") {
+		for l := range strings.SplitSeq(region, "\n") {
 			if m := c.lineRe.FindString(l); c.lineRe.MatchString(l) {
 				return m, true
 			}
@@ -641,8 +641,8 @@ func isTopBorder(l line, allowTitle bool) bool {
 
 // lastIndex is the last line index matching pred, or -1.
 func lastIndex(lines []line, pred func(int, line) bool) int {
-	for i := len(lines) - 1; i >= 0; i-- {
-		if pred(i, lines[i]) {
+	for i, line := range slices.Backward(lines) {
+		if pred(i, line) {
 			return i
 		}
 	}
@@ -683,8 +683,8 @@ var promptShapes = []struct {
 // should be typed into it.
 func shellPromptEmpty(plain []string) bool {
 	last := -1
-	for i := len(plain) - 1; i >= 0; i-- {
-		if strings.TrimSpace(plain[i]) != "" {
+	for i, p := range slices.Backward(plain) {
+		if strings.TrimSpace(p) != "" {
 			last = i
 			break
 		}

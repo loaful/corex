@@ -496,8 +496,8 @@ func isNotEmpty(err error) bool {
 	if errors.Is(err, syscall.ENOTEMPTY) || errors.Is(err, syscall.EEXIST) {
 		return true
 	}
-	var pe *fs.PathError
-	return errors.As(err, &pe) && strings.Contains(pe.Err.Error(), "not empty")
+	pe, ok := errors.AsType[*fs.PathError](err)
+	return ok && strings.Contains(pe.Err.Error(), "not empty")
 }
 
 func legacySkillDir(a Agent) string {
@@ -549,7 +549,7 @@ func hasLegacyStubFrontmatter(content string) bool {
 	if !ok {
 		return false
 	}
-	for _, line := range strings.Split(head, "\n") {
+	for line := range strings.SplitSeq(head, "\n") {
 		if strings.HasPrefix(strings.TrimSpace(line), legacyStubMarker+":") {
 			return true
 		}

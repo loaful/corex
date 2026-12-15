@@ -1270,13 +1270,14 @@ func (e Env) ShellEnvOf(loc Location) (ShellEnv, error) {
 }
 
 func shellQuote(s string) string {
-	out := "'"
+	var out strings.Builder
+	out.WriteString("'")
 	for _, r := range s {
 		if r == '\'' {
-			out += `'\''`
+			out.WriteString(`'\''`)
 			continue
 		}
-		out += string(r)
+		out.WriteString(string(r))
 	}
-	return out + "'"
+	return out.String() + "'"
 }

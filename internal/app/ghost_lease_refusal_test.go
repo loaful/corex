@@ -216,8 +216,7 @@ func TestLiveEpicAndLiveCrewStillRefusePersonalWithoutPrematureTakeoverLog(t *te
 		before := leaseOf(t, e, "agy-61")
 
 		_, err := e.Adopt(context.Background(), Location{Block: "block:new"}, core.Agy, HookInput{SessionID: "conv-61"})
-		var hr *HubRefusal
-		if !errors.As(err, &hr) || hr.Reason != core.ReasonNoPersonal {
+		if hr, ok := errors.AsType[*HubRefusal](err); !ok || hr.Reason != core.ReasonNoPersonal {
 			t.Fatalf("Adopt err = %v, want HubRefusal %s", err, core.ReasonNoPersonal)
 		}
 		if crew := recordNamed(t, e, "codex-09"); !crew.Live() {
@@ -256,8 +255,7 @@ func TestLiveEpicAndLiveCrewStillRefusePersonalWithoutPrematureTakeoverLog(t *te
 		before := leaseOf(t, e, "agy-61")
 
 		_, err := e.Adopt(context.Background(), Location{Block: "block:new"}, core.Agy, HookInput{SessionID: "conv-61"})
-		var hr *HubRefusal
-		if !errors.As(err, &hr) || hr.Reason != core.ReasonNoPersonal {
+		if hr, ok := errors.AsType[*HubRefusal](err); !ok || hr.Reason != core.ReasonNoPersonal {
 			t.Fatalf("Adopt err = %v, want HubRefusal %s", err, core.ReasonNoPersonal)
 		}
 		if after := leaseOf(t, e, "agy-61"); after.Epoch != before.Epoch || after.BlockID != before.BlockID {
@@ -295,8 +293,7 @@ func TestLiveEpicAndLiveCrewStillRefusePersonalWithoutPrematureTakeoverLog(t *te
 		before := leaseOf(t, e, "agy-61")
 
 		_, err := e.Adopt(context.Background(), Location{Block: "block:new"}, core.Agy, HookInput{SessionID: "conv-61"})
-		var hr *HubRefusal
-		if !errors.As(err, &hr) || hr.Reason != core.ReasonNoPersonal {
+		if hr, ok := errors.AsType[*HubRefusal](err); !ok || hr.Reason != core.ReasonNoPersonal {
 			t.Fatalf("Adopt err = %v, want HubRefusal %s", err, core.ReasonNoPersonal)
 		}
 		if crew := recordNamed(t, e, "codex-09"); !crew.Live() {
@@ -644,8 +641,7 @@ func TestGhostProbeDoesNotEvictFreshLeaseAfterRexRestart(t *testing.T) {
 		e.RexOn = func(string) Terminal { return rt }
 
 		_, err := e.Adopt(context.Background(), Location{Block: "block:new"}, core.Agy, HookInput{SessionID: "conv-61"})
-		var hr *HubRefusal
-		if !errors.As(err, &hr) || hr.Reason != core.ReasonNoPersonal {
+		if hr, ok := errors.AsType[*HubRefusal](err); !ok || hr.Reason != core.ReasonNoPersonal {
 			t.Fatalf("Adopt err = %v, want HubRefusal %s", err, core.ReasonNoPersonal)
 		}
 		crew := recordNamed(t, e, "codex-09")
@@ -686,8 +682,7 @@ func TestGhostProbeDoesNotEvictFreshLeaseAfterRexRestart(t *testing.T) {
 		}
 
 		_, err := e.Adopt(context.Background(), Location{Block: "block:new"}, core.Agy, HookInput{SessionID: "conv-61"})
-		var hr *HubRefusal
-		if !errors.As(err, &hr) || hr.Reason != core.ReasonNoPersonal {
+		if hr, ok := errors.AsType[*HubRefusal](err); !ok || hr.Reason != core.ReasonNoPersonal {
 			t.Fatalf("Adopt err = %v, want HubRefusal %s", err, core.ReasonNoPersonal)
 		}
 		if crew := recordNamed(t, e, "codex-09"); !crew.Live() {
@@ -776,8 +771,7 @@ func TestGhostNotReapedWhenLivePeerMakesAdmissionOutcomeIdentical(t *testing.T) 
 	)
 
 	_, err := e.Adopt(context.Background(), Location{Block: "block:new"}, core.Agy, HookInput{SessionID: "conv-new"})
-	var hr *HubRefusal
-	if !errors.As(err, &hr) || hr.Reason != core.ReasonNoPersonal {
+	if hr, ok := errors.AsType[*HubRefusal](err); !ok || hr.Reason != core.ReasonNoPersonal {
 		t.Fatalf("Adopt beside a live worker = %v, want the personal role refused (%s)", err, core.ReasonNoPersonal)
 	}
 	if ghost := recordNamed(t, e, "agy-79"); !ghost.Live() {

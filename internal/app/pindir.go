@@ -110,7 +110,7 @@ func pinDir(into string) (pinned, error) {
 // components are the names of the clean, absolute path p below /.
 func components(p string) []string {
 	var out []string
-	for _, c := range strings.Split(filepath.Clean(p), "/") {
+	for c := range strings.SplitSeq(filepath.Clean(p), "/") {
 		if c != "" && c != "." {
 			out = append(out, c)
 		}

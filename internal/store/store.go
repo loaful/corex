@@ -192,7 +192,7 @@ func (s Store) InjectHistory(h core.Handle) ([]core.Attempt, error) {
 		return nil, err
 	}
 	var out []core.Attempt
-	for _, line := range strings.Split(string(b), "\n") {
+	for line := range strings.SplitSeq(string(b), "\n") {
 		var a core.Attempt
 		if line != "" && json.Unmarshal([]byte(line), &a) == nil {
 			out = append(out, a)
@@ -328,7 +328,7 @@ func (s Store) TakeWindowNotes(h core.Handle) ([]string, error) {
 		return nil, err
 	}
 	var notes []string
-	for _, line := range strings.Split(string(b), "\n") {
+	for line := range strings.SplitSeq(string(b), "\n") {
 		if line != "" {
 			notes = append(notes, line)
 		}

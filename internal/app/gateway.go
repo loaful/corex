@@ -851,14 +851,14 @@ func handles(ss []string) []core.Handle {
 }
 
 func joinHandles(hs []core.Handle) string {
-	s := ""
+	var s strings.Builder
 	for i, h := range hs {
 		if i > 0 {
-			s += ","
+			s.WriteString(",")
 		}
-		s += string(h)
+		s.WriteString(string(h))
 	}
-	return s
+	return s.String()
 }
 
 // Link grants the Personal agent in loc's session Epic session epic (on the
@@ -1055,9 +1055,9 @@ func (e Env) consultOf(h core.Handle) (store.ConsultReceipt, bool, error) {
 	if err != nil {
 		return store.ConsultReceipt{}, false, err
 	}
-	for i := len(rs) - 1; i >= 0; i-- {
-		if rs[i].Handle == h {
-			return rs[i], true, nil
+	for _, r := range slices.Backward(rs) {
+		if r.Handle == h {
+			return r, true, nil
 		}
 	}
 	return store.ConsultReceipt{}, false, nil

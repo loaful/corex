@@ -833,7 +833,9 @@ func (g Gate) codexHooks() error {
 // HooksUnapproved), which started nothing and is the user's to clear, as
 // opposed to a failure to decide.
 func Refusal(err error) bool {
-	var u Untrusted
-	var h HooksUnapproved
-	return errors.As(err, &u) || errors.As(err, &h)
+	if _, ok := errors.AsType[Untrusted](err); ok {
+		return true
+	}
+	_, ok := errors.AsType[HooksUnapproved](err)
+	return ok
 }

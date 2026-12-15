@@ -476,9 +476,8 @@ func (c *Command) check(in Input, complete bool) error {
 }
 
 func invalidInput(c *Command, field string, kind Kind, err error) *fault.Error {
-	var iv invalid
 	msg := err.Error()
-	if errors.As(err, &iv) {
+	if iv, ok := errors.AsType[invalid](err); ok {
 		msg = iv.why
 	}
 	help := "corex " + c.Name() + " --help"
@@ -815,8 +814,7 @@ func derefType(t reflect.Type) reflect.Type {
 }
 
 func itemsElemStruct(t reflect.Type) (reflect.Type, bool) {
-	for i := 0; i < t.NumField(); i++ {
-		f := t.Field(i)
+	for f := range t.Fields() {
 		if !f.IsExported() {
 			continue
 		}
@@ -846,8 +844,7 @@ func collectStructJSONFields(t reflect.Type, dst map[string]bool) {
 	if t.Kind() != reflect.Struct {
 		return
 	}
-	for i := 0; i < t.NumField(); i++ {
-		f := t.Field(i)
+	for f := range t.Fields() {
 		if !f.IsExported() {
 			continue
 		}

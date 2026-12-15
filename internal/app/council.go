@@ -168,8 +168,7 @@ func (e Env) council(ctx context.Context, loc Location, caller agent, r SummonRe
 			return refuse("your summon chain cannot be checked: an agent that summoned you is no longer recorded, so no seat was mailed or launched")
 		}
 		if tokens, err = e.reserve(ctx, caller, s, r.Kind, chain, role, launches, lead, nil, r.DryRun); err != nil {
-			var refusal core.SummonCheck
-			if errors.As(err, &refusal) {
+			if refusal, ok := errors.AsType[core.SummonCheck](err); ok {
 				return refuse(refusal.Reason + "; no seat was mailed or launched")
 			}
 			return res, err

@@ -103,7 +103,7 @@ func parse(text string) (Topic, error) {
 		return Topic{}, fmt.Errorf("unterminated frontmatter")
 	}
 	t := Topic{Markdown: strings.TrimLeft(body, "\n"), Size: len(text)}
-	for _, line := range strings.Split(head, "\n") {
+	for line := range strings.SplitSeq(head, "\n") {
 		key, value, _ := strings.Cut(line, ":")
 		switch strings.TrimSpace(key) {
 		case "topic":

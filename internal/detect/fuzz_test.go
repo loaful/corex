@@ -402,7 +402,7 @@ func wordWrap(text string, width int) []string {
 	avail := width - 2
 	var rows []string
 	row := ""
-	for _, word := range strings.Split(text, " ") {
+	for word := range strings.SplitSeq(text, " ") {
 		switch {
 		case row == "":
 		case len(row)+1+len(word) <= avail:

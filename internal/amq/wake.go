@@ -331,8 +331,7 @@ func runAmqIn(ctx context.Context, amqBin string, stdin io.Reader, args ...strin
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	err := cmd.Run()
 	if err != nil {
-		var ee *exec.ExitError
-		if errors.As(err, &ee) {
+		if ee, ok := errors.AsType[*exec.ExitError](err); ok {
 			// amq reports refusals as JSON on stdout with a non-zero exit;
 			// callers classify by the decoded status.
 			return out.Bytes(), fmt.Errorf("rc=%d: %s", ee.ExitCode(), strings.TrimSpace(errb.String()))

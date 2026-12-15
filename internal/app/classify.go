@@ -33,13 +33,15 @@ func Classify(err error) *fault.Error {
 		return f
 	}
 	msg := err.Error()
-	switch {
-	case errors.As(err, new(trust.Untrusted)):
+	if _, ok := errors.AsType[trust.Untrusted](err); ok {
 		f := fault.Wrap(err, fault.UntrustedFolder)
 		untrustedNext(f, msg)
 		return f
-	case errors.As(err, new(trust.HooksUnapproved)):
+	}
+	if _, ok := errors.AsType[trust.HooksUnapproved](err); ok {
 		return fault.Wrap(err, fault.UnapprovedHooks).WithHint("the user approves the adapter's hooks with /hooks in a Codex session")
+	}
+	switch {
 	case errors.Is(err, ErrUsage):
 		return fault.Wrap(err, fault.Usage)
 	case errors.Is(err, ErrNotInRex):
@@ -57,15 +59,16 @@ func Classify(err error) *fault.Error {
 		return fault.Wrap(err, fault.NotFound).With("kind", "block")
 	case errors.Is(err, amq.ErrNoBinary):
 		return fault.Wrap(err, fault.AMQUnavailable)
-	case errors.As(err, new(*StaleLeaseError)):
-		var stale *StaleLeaseError
-		_ = errors.As(err, &stale)
+	}
+	if stale, ok := errors.AsType[*StaleLeaseError](err); ok {
 		f := fault.Wrap(err, fault.NoIdentity).With("reason", "stale_lease").
 			WithHint("the previous agent process exited before its lease was released; let the next hook take it over, or run `corex agent collect` in the lease's recorded Rex session or outside Rex")
 		if stale.RexSession != "" {
 			f.With("lease_session", stale.RexSession)
 		}
 		return f
+	}
+	switch {
 	case strings.Contains(msg, "no AMQ identity"):
 		return fault.Wrap(err, fault.NoIdentity)
 	case errors.Is(err, ErrRefused):

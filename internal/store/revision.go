@@ -513,7 +513,7 @@ func quote(b *strings.Builder, text, none string) {
 		b.WriteString(none + "\n")
 		return
 	}
-	for _, line := range strings.Split(text, "\n") {
+	for line := range strings.SplitSeq(text, "\n") {
 		if line == "" {
 			b.WriteString(">\n")
 			continue

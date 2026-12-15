@@ -158,7 +158,7 @@ func (m managed) post(ctx context.Context, verb string, args []string) (int, err
 		if to == "" {
 			return 2, fmt.Errorf("%w: send needs --to", ErrUsage)
 		}
-		for _, h := range strings.Split(to, ",") {
+		for h := range strings.SplitSeq(to, ",") {
 			if h = strings.TrimSpace(h); h != "" && !slices.Contains(o.To, core.Handle(h)) {
 				o.To = append(o.To, core.Handle(h))
 			}
@@ -762,7 +762,7 @@ func (m managed) thread(ctx context.Context, args []string) (int, error) {
 	}
 	restricted := mailFlagPresent(fs, "message-ids")
 	want := map[string]bool{}
-	for _, id := range strings.Split(*only, ",") {
+	for id := range strings.SplitSeq(*only, ",") {
 		want[strings.TrimSpace(id)] = true
 	}
 	if _, err := m.e.admit(ctx, m.rec); err != nil {

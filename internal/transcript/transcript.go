@@ -22,6 +22,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -382,8 +383,8 @@ func readAgy(ctx context.Context, path string, k int) (core.Tail, bool, error) {
 	}
 	t := core.Tail{Source: path, LastAt: last}
 	lines := bytes.Split(bytes.TrimSpace(out), []byte("\n"))
-	for i := len(lines) - 1; i >= 0; i-- {
-		cells := strings.SplitN(string(lines[i]), "\t", 3)
+	for _, line := range slices.Backward(lines) {
+		cells := strings.SplitN(string(line), "\t", 3)
 		if len(cells) < 2 {
 			continue
 		}
@@ -400,8 +401,8 @@ func readAgy(ctx context.Context, path string, k int) (core.Tail, bool, error) {
 // printable keeps the readable runs of a quoted blob (a protobuf with the
 // message text inside), dropping the framing bytes.
 func printable(quoted string) string {
-	if strings.HasPrefix(quoted, "X'") {
-		b, err := hexDecode(strings.TrimSuffix(strings.TrimPrefix(quoted, "X'"), "'"))
+	if after, ok := strings.CutPrefix(quoted, "X'"); ok {
+		b, err := hexDecode(strings.TrimSuffix(after, "'"))
 		if err == nil {
 			quoted = string(b)
 		}

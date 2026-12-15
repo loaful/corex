@@ -37,8 +37,7 @@ trusted_hash = "`+rtkHash+`"
 	before, _ := os.ReadFile(g.Stores.Codex)
 
 	err := g.Preflight(ctx, repoDir, core.Claude, core.Codex)
-	var h HooksUnapproved
-	if !errors.As(err, &h) || len(h.Hooks) != 1 || h.Hooks[0].Key != g.Stores.CodexHooks+":pre_tool_use:1:0" || h.Hooks[0].Status != "untrusted" {
+	if h, ok := errors.AsType[HooksUnapproved](err); !ok || len(h.Hooks) != 1 || h.Hooks[0].Key != g.Stores.CodexHooks+":pre_tool_use:1:0" || h.Hooks[0].Status != "untrusted" {
 		t.Fatalf("refusal %v %+v", err, h)
 	}
 	for _, want := range []string{"unapproved_hooks", "Hooks need review", "/hooks"} {
@@ -65,7 +64,8 @@ trusted_hash = "`+rtkHash+`"
 trusted_hash = "sha256:` + strings.Repeat("0", 64) + `"
 `
 	writeFile(t, g.Stores.Codex, string(before)+approved)
-	if err := g.Preflight(ctx, repoDir, core.Codex); !errors.As(err, &h) || h.Hooks[0].Status != "modified" {
+	err = g.Preflight(ctx, repoDir, core.Codex)
+	if h, ok := errors.AsType[HooksUnapproved](err); !ok || h.Hooks[0].Status != "modified" {
 		t.Fatalf("a stale approval: %v", err)
 	}
 	review, err := g.CodexHooks()

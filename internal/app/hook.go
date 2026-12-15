@@ -274,20 +274,23 @@ func (e Env) announce(ctx context.Context, kind core.Kind, loc Location, in Hook
 			if okRefusal && refusalSurfaced(hook, in) {
 				refusalNotice = hr.Notice
 			}
-		case errors.As(err, new(*DuplicateSessionError)):
-			// A refused process is not the record's agent, whatever the
-			// record's fit: it reads none of its mail. It hears why at each
-			// prompt or Antigravity turn start; any other hook says nothing
-			// (a Stop that spoke would keep the turn going).
-			dup, _ := refusedDuplicate(err)
-			if refusalSurfaced(hook, in) {
-				return Reply{Notice: dup.Error()}, nil
+		default:
+			if dup, ok := refusedDuplicate(err); ok {
+				// A refused process is not the record's agent, whatever the
+				// record's fit: it reads none of its mail. It hears why at each
+				// prompt or Antigravity turn start; any other hook says nothing
+				// (a Stop that spoke would keep the turn going).
+				if refusalSurfaced(hook, in) {
+					return Reply{Notice: dup.Error()}, nil
+				}
+				return Reply{}, nil
 			}
-			return Reply{}, nil
-		case !hasMailbox:
-			return Reply{}, err
-		case err != nil:
-			fmt.Fprintf(Diagnostics, "finish adopting %s: %v\n", rec.Handle, err)
+			if !hasMailbox {
+				return Reply{}, err
+			}
+			if err != nil {
+				fmt.Fprintf(Diagnostics, "finish adopting %s: %v\n", rec.Handle, err)
+			}
 		}
 	}
 	if hook == EventPrompt {

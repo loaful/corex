@@ -777,8 +777,7 @@ func gitRun(ctx context.Context, dir string, env []string, args ...string) (out,
 func gitTopLevel(ctx context.Context, dir string) (top string, ok bool, err error) {
 	out, stderr, err := gitOutput(ctx, dir, "rev-parse", "--show-toplevel")
 	if err != nil {
-		var ee *exec.ExitError
-		if errors.As(err, &ee) && ee.ExitCode() == 128 && (strings.Contains(stderr, "not a git repository") || strings.Contains(stderr, "must be run in a work tree")) {
+		if ee, ok := errors.AsType[*exec.ExitError](err); ok && ee.ExitCode() == 128 && (strings.Contains(stderr, "not a git repository") || strings.Contains(stderr, "must be run in a work tree")) {
 			return "", false, nil
 		}
 		return "", false, fmt.Errorf("find the git work tree of %s: %w: %s", dir, err, strings.TrimSpace(stderr))
@@ -796,8 +795,7 @@ func gitHead(ctx context.Context, dir string) (string, error) {
 	if err == nil {
 		return strings.TrimSpace(out), nil
 	}
-	var ee *exec.ExitError
-	if errors.As(err, &ee) {
+	if _, ok := errors.AsType[*exec.ExitError](err); ok {
 		return "", refusal(fault.FailedPrecondition, "worktree_no_head", "the Epic's worktree: %s has no commit to start from: %v: %s", dir, err, strings.TrimSpace(stderr))
 	}
 	return "", fmt.Errorf("read the HEAD of %s: %w", dir, err)

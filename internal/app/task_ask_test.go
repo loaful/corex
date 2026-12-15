@@ -81,7 +81,7 @@ func TestThePaneLabelLineStandsAlone(t *testing.T) {
 	startPi(t, e, "block:a", "s1")
 	_, n := startPi(t, e, "block:b", "s2")
 	var line string
-	for _, l := range strings.Split(n, "\n") {
+	for l := range strings.SplitSeq(n, "\n") {
 		if strings.HasPrefix(l, "Pane label:") {
 			line = l
 		}

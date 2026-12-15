@@ -167,8 +167,7 @@ func MainCheckout(dir string) (main string, ok bool, err error) {
 		return "", false, nil
 	}
 	if err != nil {
-		var pe *os.PathError
-		if errors.As(err, &pe) && strings.Contains(err.Error(), "is a directory") {
+		if _, ok := errors.AsType[*os.PathError](err); ok && strings.Contains(err.Error(), "is a directory") {
 			return "", false, nil
 		}
 		return "", false, err
