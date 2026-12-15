@@ -509,6 +509,16 @@ func (e Env) commitAdoption(ctx context.Context, p adoptionProbe, kind core.Kind
 	if again && own.pid() == p.agentPID {
 		lease.AcquiredAt = own.adoptedAt()
 	}
+	if kind == core.Pi {
+		// Pi's sessions live where its flags and settings put them; its
+		// extension reports the file (agentTail). A payload without one keeps
+		// the path of the same session.
+		if tp, err := in.transcript(); err == nil && tp != "" {
+			lease.TranscriptPath = tp
+		} else if again && own.lease != nil && own.Session() == in.SessionID {
+			lease.TranscriptPath = own.lease.TranscriptPath
+		}
+	}
 	if cwd != "" {
 		id.Cwd = cwd
 	}

@@ -190,6 +190,10 @@ type Lease struct {
 	// finished: the agent has a mailbox, but no waker or notice yet, and a
 	// later hook finishes it.
 	Adopting bool `json:"adopting,omitempty"`
+	// TranscriptPath is the transcript file the harness reported when the
+	// lease was taken, for a harness whose session directory the adapter
+	// cannot know (Pi honors --session-dir and PI_CODING_AGENT_SESSION_DIR).
+	TranscriptPath string `json:"transcript_path,omitempty"`
 }
 
 // Placement is a lease that ended, kept in its Identity: where the agent

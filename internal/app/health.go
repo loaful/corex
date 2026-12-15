@@ -25,7 +25,7 @@ func (e Env) health(ctx context.Context, orch agent, s Session, rec agent) error
 }
 
 func (e Env) healthWithTracker(ctx context.Context, orch agent, s Session, rec agent, tracker *attentionRingTracker) error {
-	tail, ok, err := transcript.Read(ctx, e.harnessDirs(), rec.Kind, rec.Session(), core.TailRows)
+	tail, ok, err := e.agentTail(ctx, rec)
 	if err != nil || !ok {
 		return err
 	}
@@ -146,6 +146,21 @@ func turnKey(rec agent) string {
 func (e Env) flagged(rec agent) bool {
 	te, ok, err := e.Store.TurnError(rec.Handle)
 	return err == nil && ok && te.By == turnKey(rec) && e.Now().Sub(te.At) < core.StalledFor
+}
+
+// agentTail is rec's transcript tail for the watchdog: the file its harness
+// reported when the lease was taken, else the one its session names in the
+// harness's directories.
+func (e Env) agentTail(ctx context.Context, rec agent) (core.Tail, bool, error) {
+	if l := rec.lease; l != nil && l.TranscriptPath != "" {
+		if t, ok, err := transcript.ReadPath(ctx, l.TranscriptPath, rec.Kind, core.TailRows); err == nil && ok {
+			return t, true, nil
+		}
+		if err := ctx.Err(); err != nil {
+			return core.Tail{}, false, err
+		}
+	}
+	return transcript.Read(ctx, e.harnessDirs(), rec.Kind, rec.Session(), core.TailRows)
 }
 
 func (e Env) readHookTail(ctx context.Context, kind core.Kind, in HookInput, rec agent) (core.Tail, bool) {
