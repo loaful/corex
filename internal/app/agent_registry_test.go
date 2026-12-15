@@ -589,22 +589,34 @@ func TestAgentRegistryRegistrationStatusFailureRollbackAndRetry(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		// Make leases directory read-only so e.agents() and registerAgentFence
-		// succeed, then AcquireLease fails and triggers fence rollback.
-		leasesDir := filepath.Join(p.Home, "leases")
-		if err := os.MkdirAll(leasesDir, 0o700); err != nil {
-			t.Fatal(err)
+		// Inject a regular file at the leases path during registerAgentFence so
+		// e.agents() and registerAgentFence succeed, then AcquireLease fails
+		// deterministically (even in privileged/root test environments) and
+		// triggers fence rollback.
+		realStartTime := startTimeOf
+		t.Cleanup(func() { startTimeOf = realStartTime })
+		leasesPath := filepath.Join(p.Home, "leases")
+		calls := 0
+		startTimeOf = func(p int) (int64, error) {
+			if p == pid {
+				calls++
+				if calls == 1 {
+					return 0, errors.New("probe start time unavailable")
+				}
+				if calls == 2 {
+					if err := os.WriteFile(leasesPath, []byte("not-a-dir"), 0o600); err != nil {
+						return 0, err
+					}
+				}
+			}
+			return realStartTime(p)
 		}
-		if err := os.Chmod(leasesDir, 0o500); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = os.Chmod(leasesDir, 0o700) })
 		if _, err := e.Hook(context.Background(), EventSessionStart, core.Claude, Location{Block: "block:w"}, HookInput{
 			SessionID:  "worker-sess",
 			AgentPID:   pid,
 			Unattended: true,
 		}); err == nil {
-			t.Fatal("expected Hook to fail when leases dir is read-only")
+			t.Fatal("expected Hook to fail when leases path is a regular file")
 		}
 		if _, err := os.Stat(agentFence); err != nil {
 			t.Fatalf("expected registerAgentFence to have run and created %s before AcquireLease failed: %v", agentFence, err)
@@ -614,10 +626,11 @@ func TestAgentRegistryRegistrationStatusFailureRollbackAndRetry(t *testing.T) {
 			t.Fatalf("expected agent fence entry to be rolled back on store commit failure, got: %v", err)
 		}
 
-		// Restore write permission on leases dir and retry.
-		if err := os.Chmod(leasesDir, 0o700); err != nil {
+		// Remove the blocking leases file and retry.
+		if err := os.Remove(leasesPath); err != nil {
 			t.Fatal(err)
 		}
+		startTimeOf = realStartTime
 		if _, err := e.Hook(context.Background(), EventSessionStart, core.Claude, Location{Block: "block:w"}, HookInput{
 			SessionID:  "worker-sess",
 			AgentPID:   pid,
@@ -748,21 +761,41 @@ func TestAgentRegistryRegistrationStatusFailureRollbackAndRetry(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		identitiesDir := filepath.Join(p.Home, "identities")
-		if err := os.MkdirAll(identitiesDir, 0o700); err != nil {
-			t.Fatal(err)
+		// Inject a corrupt identity file during registerAgentFence so e.agents()
+		// and registerAgentFence succeed, then PutIdentity fails deterministically
+		// before AcquireLease (even in privileged/root test environments).
+		realStartTime := startTimeOf
+		t.Cleanup(func() { startTimeOf = realStartTime })
+		corruptIdentity := filepath.Join(p.Home, "identities", "corrupt.json")
+		calls := 0
+		startTimeOf = func(p int) (int64, error) {
+			if p == pid {
+				calls++
+				if calls == 1 {
+					return 0, errors.New("probe start time unavailable")
+				}
+				if calls == 2 {
+					if err := os.MkdirAll(filepath.Dir(corruptIdentity), 0o700); err != nil {
+						return 0, err
+					}
+					if err := os.WriteFile(corruptIdentity, []byte("{corrupt"), 0o600); err != nil {
+						return 0, err
+					}
+				}
+			}
+			return realStartTime(p)
 		}
-		if err := os.Chmod(identitiesDir, 0o500); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = os.Chmod(identitiesDir, 0o700) })
 
-		if _, err := e.Hook(context.Background(), EventSessionStart, core.Claude, Location{Block: "block:w"}, HookInput{
+		_, err := e.Hook(context.Background(), EventSessionStart, core.Claude, Location{Block: "block:w"}, HookInput{
 			SessionID:  "worker-sess",
 			AgentPID:   pid,
 			Unattended: true,
-		}); err == nil {
-			t.Fatal("expected Hook to fail when identities dir is read-only")
+		})
+		if err == nil {
+			t.Fatal("expected Hook to fail when PutIdentity encounters corrupt identity file")
+		}
+		if !strings.Contains(err.Error(), "decode identity corrupt.json") {
+			t.Fatalf("expected PutIdentity error on corrupt.json, got: %v", err)
 		}
 		if _, err := os.Stat(agentFence); err != nil {
 			t.Fatalf("expected registerAgentFence to have created %s before PutIdentity failed: %v", agentFence, err)
@@ -772,9 +805,10 @@ func TestAgentRegistryRegistrationStatusFailureRollbackAndRetry(t *testing.T) {
 			t.Fatalf("expected agent fence entry to be rolled back on PutIdentity failure, got: %v", err)
 		}
 
-		if err := os.Chmod(identitiesDir, 0o700); err != nil {
+		if err := os.Remove(corruptIdentity); err != nil {
 			t.Fatal(err)
 		}
+		startTimeOf = realStartTime
 		if _, err := e.Hook(context.Background(), EventSessionStart, core.Claude, Location{Block: "block:w"}, HookInput{
 			SessionID:  "worker-sess",
 			AgentPID:   pid,
