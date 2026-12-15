@@ -316,7 +316,8 @@ func drainedForTurnText(drained, passive []map[string]any, rem app.DrainRemainin
 		total := len(drained) + len(passive)
 		remTotal := rem.Urgent + rem.Eligible + rem.Passive
 		if total == 0 && remTotal == 0 {
-			return nil
+			_, err := fmt.Fprintln(w, "No unread messages.")
+			return err
 		}
 		field := func(it map[string]any, k string) string {
 			if v, ok := it[k].(string); ok && v != "" {
@@ -353,7 +354,8 @@ func drainedForTurnText(drained, passive []map[string]any, rem app.DrainRemainin
 func drainedText(m mailbox, drained []map[string]any, withBody bool) func(io.Writer) error {
 	return func(w io.Writer) error {
 		if len(drained) == 0 {
-			return nil
+			_, err := fmt.Fprintln(w, "No unread messages.")
+			return err
 		}
 		field := func(it map[string]any, k string) string {
 			if v, ok := it[k].(string); ok && v != "" {
@@ -520,7 +522,64 @@ func mailDLQRead(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 			return cli.Result{}, err
 		}
 	}
-	return cli.Result{Data: doc}, nil
+	return cli.Result{Data: doc, Human: dlqMessageText(doc)}, nil
+}
+
+// dlqMessageText renders one dead letter for a person: its header and failure
+// metadata lines, then its body, every control character made visible.
+func dlqMessageText(doc map[string]any) func(io.Writer) error {
+	return func(w io.Writer) error {
+		if len(doc) == 0 {
+			_, err := fmt.Fprintln(w, "No dead letter found.")
+			return err
+		}
+		printed := map[string]bool{}
+		printKV := func(k string, v any) {
+			if v == nil || printed[k] {
+				return
+			}
+			s := out.Visible(fmt.Sprint(v))
+			if s == "" {
+				return
+			}
+			printed[k] = true
+			fmt.Fprintf(w, "%s: %s\n", out.Visible(k), s)
+		}
+		headerKeys := []string{"id", "from", "to", "thread", "subject", "kind", "priority", "created", "reason", "error", "attempts", "quarantined_at"}
+		if h, ok := doc["header"].(map[string]any); ok {
+			for _, k := range headerKeys {
+				if v, exists := h[k]; exists {
+					printKV(k, v)
+				}
+			}
+		}
+		for _, k := range headerKeys {
+			if v, exists := doc[k]; exists {
+				printKV(k, v)
+			}
+		}
+		var extra []string
+		for k := range doc {
+			switch k {
+			case "header", "body", "truncated", "total_bytes", "full_path":
+				continue
+			}
+			if !printed[k] {
+				extra = append(extra, k)
+			}
+		}
+		slices.Sort(extra)
+		for _, k := range extra {
+			printKV(k, doc[k])
+		}
+		if body, ok := doc["body"]; ok && body != nil {
+			fmt.Fprintf(w, "\n%s\n", out.Visible(fmt.Sprint(body)))
+		}
+		if doc["truncated"] == true {
+			fmt.Fprintf(w, "[truncated: %v bytes in all; the whole body is in %v]\n", doc["total_bytes"], doc["full_path"])
+		}
+		return nil
+	}
 }
 
 func mailDLQRetry(c *cli.Ctx, in cli.Input) (cli.Result, error) {

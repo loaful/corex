@@ -1,12 +1,16 @@
 package main
 
 import (
+	"fmt"
+	"io"
 	"os"
 	"slices"
+	"text/tabwriter"
 	"time"
 
 	"github.com/loaful/corex/internal/cli"
 	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/out"
 	"github.com/loaful/corex/internal/store"
 	"github.com/loaful/corex/internal/trust"
 )
@@ -87,10 +91,54 @@ func trustGrant(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		items = append(items, map[string]any{"dir": r.Dir, "root": r.Root, "status": "granted", "source": r.Source, "claude": r.Claude, "codex": r.Codex})
 	}
 	res.Data = map[string]any{"items": items, "total": len(items), "truncated": false, "dry_run": in.DryRun()}
+	res.Human = trustGrantText(items, in.DryRun())
 	if first != nil && !slices.ContainsFunc(items, func(it map[string]any) bool { return it["status"] != "failed" }) {
 		return res, first
 	}
 	return res, nil
+}
+
+func trustGrantText(items []map[string]any, dryRun bool) func(io.Writer) error {
+	return func(w io.Writer) error {
+		if len(items) == 0 {
+			_, err := fmt.Fprintln(w, "No directories specified.")
+			return err
+		}
+		tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
+		fmt.Fprintln(tw, "STATUS\tDIR\tROOT\tDETAIL")
+		for _, it := range items {
+			status := out.Visible(fmt.Sprint(it["status"]))
+			dir := out.Visible(fmt.Sprint(it["dir"]))
+			root := "-"
+			if r, ok := it["root"].(string); ok && r != "" {
+				root = out.Visible(r)
+			}
+			detail := "-"
+			switch it["status"] {
+			case "failed":
+				if e, ok := it["error"].(string); ok && e != "" {
+					detail = out.Visible(e)
+				}
+			case "would_grant":
+				if g, ok := it["git"].(bool); ok {
+					detail = fmt.Sprintf("git=%v", g)
+				}
+			case "granted":
+				if src, ok := it["source"].(string); ok && src != "" {
+					detail = "source=" + out.Visible(src)
+				}
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", status, dir, root, detail)
+		}
+		if err := tw.Flush(); err != nil {
+			return err
+		}
+		if dryRun {
+			_, err := fmt.Fprintln(w, "\n(dry run; no changes written)")
+			return err
+		}
+		return nil
+	}
 }
 
 func trustRootList(c *cli.Ctx, in cli.Input) (cli.Result, error) {
@@ -150,5 +198,35 @@ func rootsResult(roots []trust.Root, dryRun bool) cli.Result {
 	if dryRun {
 		d["dry_run"] = true
 	}
-	return cli.Result{Data: d}
+	return cli.Result{Data: d, Human: rootsText(roots, dryRun)}
+}
+
+func rootsText(roots []trust.Root, dryRun bool) func(io.Writer) error {
+	return func(w io.Writer) error {
+		if len(roots) == 0 {
+			if dryRun {
+				_, err := fmt.Fprintln(w, "No trust roots declared (dry run).")
+				return err
+			}
+			_, err := fmt.Fprintln(w, "No trust roots declared.")
+			return err
+		}
+		tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
+		fmt.Fprintln(tw, "PATH\tADDED")
+		for _, r := range roots {
+			added := "-"
+			if !r.At.IsZero() {
+				added = r.At.UTC().Format("2006-01-02 15:04Z")
+			}
+			fmt.Fprintf(tw, "%s\t%s\n", out.Visible(r.Path), added)
+		}
+		if err := tw.Flush(); err != nil {
+			return err
+		}
+		if dryRun {
+			_, err := fmt.Fprintln(w, "\n(dry run; no changes written)")
+			return err
+		}
+		return nil
+	}
 }

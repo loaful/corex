@@ -1,12 +1,16 @@
 package main
 
 import (
+	"fmt"
+	"io"
 	"strconv"
+	"text/tabwriter"
 	"time"
 
 	"github.com/loaful/corex/internal/app"
 	"github.com/loaful/corex/internal/cli"
 	"github.com/loaful/corex/internal/hub"
+	"github.com/loaful/corex/internal/out"
 )
 
 // hubList is the resolved Hub directories and the configured list.
@@ -26,7 +30,31 @@ func hubList(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if err != nil {
 		return cli.Result{}, err
 	}
-	return cli.Result{Data: map[string]any{"items": dirs, "total": len(dirs), "truncated": false, "configured": configured, "config": path}}, nil
+	return cli.Result{
+		Data:  map[string]any{"items": dirs, "total": len(dirs), "truncated": false, "configured": configured, "config": path},
+		Human: hubListText(dirs, path),
+	}, nil
+}
+
+func hubListText(dirs []hub.Dir, configPath string) func(io.Writer) error {
+	return func(w io.Writer) error {
+		if len(dirs) == 0 {
+			fmt.Fprintln(w, "No hub directories found.")
+		} else {
+			tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
+			fmt.Fprintln(tw, "PATH\tSOURCE")
+			for _, d := range dirs {
+				fmt.Fprintf(tw, "%s\t%s\n", out.Visible(d.Path), out.Visible(d.Source))
+			}
+			if err := tw.Flush(); err != nil {
+				return err
+			}
+		}
+		if configPath != "" {
+			fmt.Fprintf(w, "Config: %s\n", out.Visible(configPath))
+		}
+		return nil
+	}
 }
 
 func hubAdd(c *cli.Ctx, in cli.Input) (cli.Result, error) {
@@ -34,7 +62,7 @@ func hubAdd(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if err != nil {
 		return cli.Result{}, err
 	}
-	return cli.Result{Data: ch}, nil
+	return cli.Result{Data: ch, Human: hubChangeText(ch, true)}, nil
 }
 
 func hubRemove(c *cli.Ctx, in cli.Input) (cli.Result, error) {
@@ -42,7 +70,40 @@ func hubRemove(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if err != nil {
 		return cli.Result{}, err
 	}
-	return cli.Result{Data: ch}, nil
+	return cli.Result{Data: ch, Human: hubChangeText(ch, false)}, nil
+}
+
+func hubChangeText(ch hub.Change, add bool) func(io.Writer) error {
+	return func(w io.Writer) error {
+		p := out.Visible(ch.Path)
+		cfg := out.Visible(ch.Config)
+		switch {
+		case add && ch.DryRun && ch.Changed:
+			_, err := fmt.Fprintf(w, "Would add hub %s to %s\n", p, cfg)
+			return err
+		case add && ch.DryRun:
+			_, err := fmt.Fprintf(w, "Hub %s is already in %s (dry run)\n", p, cfg)
+			return err
+		case add && ch.Changed:
+			_, err := fmt.Fprintf(w, "Added hub %s to %s\n", p, cfg)
+			return err
+		case add:
+			_, err := fmt.Fprintf(w, "Hub %s is already in %s\n", p, cfg)
+			return err
+		case ch.DryRun && ch.Changed:
+			_, err := fmt.Fprintf(w, "Would remove hub %s from %s\n", p, cfg)
+			return err
+		case ch.DryRun:
+			_, err := fmt.Fprintf(w, "Hub %s is not in %s (dry run)\n", p, cfg)
+			return err
+		case ch.Changed:
+			_, err := fmt.Fprintf(w, "Removed hub %s from %s\n", p, cfg)
+			return err
+		default:
+			_, err := fmt.Fprintf(w, "Hub %s is not in %s\n", p, cfg)
+			return err
+		}
+	}
 }
 
 // hubNotify rings the live personal agent for an outside producer's event

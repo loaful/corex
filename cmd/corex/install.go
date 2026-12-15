@@ -95,6 +95,13 @@ func runInstall(c *cli.Ctx, in cli.Input, verb string) (cli.Result, error) {
 }
 
 func (r installResult) text(w io.Writer) error {
+	if len(r.Items) == 0 {
+		fmt.Fprintln(w, "No supported harnesses found.")
+		for _, n := range r.Notes {
+			fmt.Fprintf(w, "\n%s\n", n)
+		}
+		return nil
+	}
 	home, _ := os.UserHomeDir()
 	last := ""
 	for _, it := range r.Items {

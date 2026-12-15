@@ -347,6 +347,7 @@ func (r *Registry) emit(ctx *Ctx, cmd *Command, in Input, res Result, err error)
 		return 0
 	}
 	data, human := res.Data, res.Human
+	var fieldOrder []string
 	if cmd.Fields {
 		fields, strict := cmd.DefaultFields, false
 		if in.Has("fields") {
@@ -358,9 +359,10 @@ func (r *Registry) emit(ctx *Ctx, cmd *Command, in Input, res Result, err error)
 				return p.Fail(asFault(perr))
 			}
 			data = projected
+			fieldOrder = fields
 		}
 	}
-	return p.Emit(out.Response{Data: data, Warnings: warnings, Incomplete: res.Incomplete, Human: human})
+	return p.Emit(out.Response{Data: data, Warnings: warnings, Incomplete: res.Incomplete, Human: human, Fields: fieldOrder})
 }
 
 // parse turns the words after the command's path into an Input, every

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/loaful/corex/internal/amq"
+	"github.com/loaful/corex/internal/app"
 	"github.com/loaful/corex/internal/cli"
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/fault"
@@ -820,4 +822,189 @@ func TestHubInboxReadsWithRexDown(t *testing.T) {
 	if _, err := os.Stat(marker); err == nil {
 		t.Error("hub inbox asked Rex or amq")
 	}
+}
+
+// Text mode renders structured tables and key-value blocks without raw JSON
+// dumps, HTML escapes, or silent zero-byte empty states, and --fields keeps
+// the requested column order in text mode.
+func TestTextModeFormattersFieldsAndEmptyStates(t *testing.T) {
+	t.Run("schema commands render structured text without HTML escapes", func(t *testing.T) {
+		isolate(t)
+		for _, args := range [][]string{
+			{"schema", "--text"},
+			{"schema", "errors", "--text"},
+			{"schema", "agent", "summon", "--text"},
+		} {
+			r := invoke(t, "", args...)
+			if r.code != 0 || r.stderr != "" {
+				t.Fatalf("%v: code=%d stderr=%q", args, r.code, r.stderr)
+			}
+			for _, bad := range []string{`\u003c`, `\u003e`, `\u0026`, "\x1b"} {
+				if strings.Contains(r.stdout, bad) {
+					t.Errorf("%v contains %q:\n%s", args, bad, r.stdout)
+				}
+			}
+		}
+		errOut := invoke(t, "", "schema", "errors", "--text").stdout
+		if !strings.Contains(errOut, "CODE") || !strings.Contains(errOut, "EXIT") || !strings.Contains(errOut, "RETRYABLE") || !strings.Contains(errOut, "<dir>") {
+			t.Errorf("schema errors --text missing table headers or literal <dir>:\n%s", errOut)
+		}
+		if strings.HasPrefix(strings.TrimSpace(errOut), "{") {
+			t.Errorf("schema errors --text dumped raw JSON:\n%s", errOut)
+		}
+	})
+
+	t.Run("hub list add remove text formatters", func(t *testing.T) {
+		isolate(t)
+		t.Setenv("ME_HUB", "")
+		r := invoke(t, "", "hub", "list", "--text")
+		if r.code != 0 || !strings.Contains(r.stdout, "No hub directories found.") || strings.Contains(r.stdout, "{") {
+			t.Fatalf("empty hub list --text: code=%d stdout=%q stderr=%q", r.code, r.stdout, r.stderr)
+		}
+		dir := t.TempDir()
+		r = invoke(t, "", "hub", "add", dir, "--dry-run", "--text")
+		if r.code != 0 || !strings.Contains(r.stdout, "Would add hub") || strings.Contains(r.stdout, "{") {
+			t.Fatalf("hub add --dry-run --text: code=%d stdout=%q stderr=%q", r.code, r.stdout, r.stderr)
+		}
+		r = invoke(t, "", "hub", "add", dir, "--text")
+		if r.code != 0 || !strings.Contains(r.stdout, "Added hub") || strings.Contains(r.stdout, "{") {
+			t.Fatalf("hub add --text: code=%d stdout=%q stderr=%q", r.code, r.stdout, r.stderr)
+		}
+		r = invoke(t, "", "hub", "list", "--text")
+		if r.code != 0 || !strings.Contains(r.stdout, "PATH") || !strings.Contains(r.stdout, "SOURCE") || strings.Contains(r.stdout, "{") {
+			t.Fatalf("populated hub list --text: code=%d stdout=%q stderr=%q", r.code, r.stdout, r.stderr)
+		}
+		r = invoke(t, "", "hub", "remove", dir, "--dry-run", "--text")
+		if r.code != 0 || !strings.Contains(r.stdout, "Would remove hub") || strings.Contains(r.stdout, "{") {
+			t.Fatalf("hub remove --dry-run --text: code=%d stdout=%q stderr=%q", r.code, r.stdout, r.stderr)
+		}
+		r = invoke(t, "", "hub", "remove", dir, "--text")
+		if r.code != 0 || !strings.Contains(r.stdout, "Removed hub") || strings.Contains(r.stdout, "{") {
+			t.Fatalf("hub remove --text: code=%d stdout=%q stderr=%q", r.code, r.stdout, r.stderr)
+		}
+	})
+
+	t.Run("trust grant and trust root text formatters", func(t *testing.T) {
+		isolate(t)
+		r := invoke(t, "", "trust", "root", "list", "--text")
+		if r.code != 0 || !strings.Contains(r.stdout, "No trust roots declared.") || strings.Contains(r.stdout, "{") {
+			t.Fatalf("empty trust root list --text: code=%d stdout=%q stderr=%q", r.code, r.stdout, r.stderr)
+		}
+		dir := t.TempDir()
+		r = invoke(t, "", "trust", "root", "add", dir, "--dry-run", "--text")
+		if r.code != 0 || !strings.Contains(r.stdout, "PATH") || !strings.Contains(r.stdout, "dry run") || strings.Contains(r.stdout, "{") {
+			t.Fatalf("trust root add --dry-run --text: code=%d stdout=%q stderr=%q", r.code, r.stdout, r.stderr)
+		}
+		r = invoke(t, "", "trust", "root", "add", dir, "--text")
+		if r.code != 0 || !strings.Contains(r.stdout, "PATH") || !strings.Contains(r.stdout, "ADDED") || strings.Contains(r.stdout, "{") {
+			t.Fatalf("trust root add --text: code=%d stdout=%q stderr=%q", r.code, r.stdout, r.stderr)
+		}
+		r = invoke(t, "", "trust", "root", "remove", dir, "--text")
+		if r.code != 0 || !strings.Contains(r.stdout, "No trust roots declared.") || strings.Contains(r.stdout, "{") {
+			t.Fatalf("trust root remove --text: code=%d stdout=%q stderr=%q", r.code, r.stdout, r.stderr)
+		}
+		r = invoke(t, "", "trust", "grant", dir, "--dry-run", "--text")
+		if r.code != 0 || !strings.Contains(r.stdout, "STATUS") || !strings.Contains(r.stdout, "would_grant") || strings.Contains(r.stdout, "{") {
+			t.Fatalf("trust grant --dry-run --text: code=%d stdout=%q stderr=%q", r.code, r.stdout, r.stderr)
+		}
+		r = invoke(t, "", "trust", "grant", dir, "--text")
+		if r.code != 0 || !strings.Contains(r.stdout, "STATUS") || !strings.Contains(r.stdout, "granted") || strings.Contains(r.stdout, "{") {
+			t.Fatalf("trust grant --text: code=%d stdout=%q stderr=%q", r.code, r.stdout, r.stderr)
+		}
+	})
+
+	t.Run("install status empty state prints clear message", func(t *testing.T) {
+		work := t.TempDir()
+		bin := filepath.Join(work, "corex")
+		if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+			t.Fatalf("build corex: %v\n%s", err, out)
+		}
+		home := filepath.Join(work, "home")
+		if err := os.MkdirAll(home, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(bin, "install", "status", "--text")
+		cmd.Env = []string{
+			"HOME=" + home,
+			"PATH=/usr/bin:/bin",
+			"COREX_HOME=" + filepath.Join(work, "state"),
+			"XDG_CONFIG_HOME=" + filepath.Join(home, ".config"),
+			"XDG_STATE_HOME=" + filepath.Join(home, ".local", "state"),
+			"CLAUDE_CONFIG_DIR=" + filepath.Join(home, "absent-claude"),
+			"CODEX_HOME=" + filepath.Join(home, "absent-codex"),
+			"PI_CODING_AGENT_DIR=" + filepath.Join(home, "absent-pi"),
+			"REX_SERVER=unix:///nonexistent/rex.sock",
+		}
+		var outb, errb bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &outb, &errb
+		if err := cmd.Run(); err != nil {
+			t.Fatalf("install status --text: %v stderr=%q", err, errb.String())
+		}
+		if strings.TrimSpace(outb.String()) != "No supported harnesses found." {
+			t.Fatalf("install status --text empty state = %q, want %q", outb.String(), "No supported harnesses found.\n")
+		}
+		for _, verb := range []string{"setup", "remove"} {
+			var buf bytes.Buffer
+			if err := (installResult{verb: verb}).text(&buf); err != nil {
+				t.Fatalf("install %s empty text: %v", verb, err)
+			}
+			if !strings.Contains(buf.String(), "No supported harnesses found.") {
+				t.Fatalf("install %s empty state = %q", verb, buf.String())
+			}
+		}
+	})
+
+	t.Run("agent list --fields renders aligned columns in requested order", func(t *testing.T) {
+		whoFixture(t)
+		r := invoke(t, "", "agent", "list", "--fields", "handle,state,unread", "--text")
+		if r.code != 0 || r.stderr != "" {
+			t.Fatalf("agent list --fields --text: code=%d stderr=%q", r.code, r.stderr)
+		}
+		lines := strings.Split(strings.TrimSpace(r.stdout), "\n")
+		if len(lines) < 2 {
+			t.Fatalf("expected header + rows, got:\n%s", r.stdout)
+		}
+		if got := strings.Join(strings.Fields(lines[0]), ","); got != "HANDLE,STATE,UNREAD" {
+			t.Fatalf("columns = %q, want HANDLE,STATE,UNREAD\nfull:\n%s", got, r.stdout)
+		}
+		if strings.ContainsAny(r.stdout, "{}") {
+			t.Fatalf("agent list --fields --text emitted raw JSON:\n%s", r.stdout)
+		}
+	})
+
+	t.Run("mail dlq read and empty drain text formatters", func(t *testing.T) {
+		var dlqBuf bytes.Buffer
+		doc := map[string]any{
+			"id":      "dlq-1",
+			"from":    "codex-01",
+			"subject": "failed <msg> & retry",
+			"reason":  "parse_error",
+			"body":    "hello \x1b[31mworld\x1b[0m",
+		}
+		if err := dlqMessageText(doc)(&dlqBuf); err != nil {
+			t.Fatal(err)
+		}
+		got := dlqBuf.String()
+		if !strings.Contains(got, "id: dlq-1") || !strings.Contains(got, "subject: failed <msg> & retry") || !strings.Contains(got, "reason: parse_error") {
+			t.Fatalf("dlqMessageText missing fields:\n%s", got)
+		}
+		if strings.Contains(got, `\u003c`) || strings.Contains(got, "\x1b") || strings.Contains(got, "{") {
+			t.Fatalf("dlqMessageText contains escape or JSON:\n%s", got)
+		}
+
+		var drainBuf bytes.Buffer
+		if err := drainedText(mailbox{}, nil, false)(&drainBuf); err != nil {
+			t.Fatal(err)
+		}
+		if strings.TrimSpace(drainBuf.String()) != "No unread messages." {
+			t.Fatalf("drainedText empty = %q", drainBuf.String())
+		}
+		drainBuf.Reset()
+		if err := drainedForTurnText(nil, nil, app.DrainRemaining{})(&drainBuf); err != nil {
+			t.Fatal(err)
+		}
+		if strings.TrimSpace(drainBuf.String()) != "No unread messages." {
+			t.Fatalf("drainedForTurnText empty = %q", drainBuf.String())
+		}
+	})
 }

@@ -82,8 +82,10 @@ type Response struct {
 	// of whose items failed, or one whose items each landed on their own,
 	// so data reports each.
 	Incomplete bool
-	// Human renders Data for a person; nil prints it as indented JSON.
+	// Human renders Data for a person; nil uses the generic text renderer.
 	Human func(w io.Writer) error
+	// Fields, when set, orders columns or keys in generic text rendering.
+	Fields []string
 }
 
 // Printer prints the results of one invocation.
@@ -132,9 +134,8 @@ func (p Printer) Emit(r Response) int {
 			if err := r.Human(p.Stdout); err != nil {
 				p.diag("print: %v", err)
 			}
-		} else {
-			b, _ := json.MarshalIndent(r.Data, "", "  ")
-			fmt.Fprintf(p.Stdout, "%s\n", b)
+		} else if err := RenderText(p.Stdout, r.Data, r.Fields); err != nil {
+			p.diag("print: %v", err)
 		}
 	}
 	for _, w := range r.Warnings {
