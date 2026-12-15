@@ -138,15 +138,32 @@ func (e Env) stream(ctx context.Context, w io.Writer, sc Scope, ticks StreamTick
 		headers: headerCache{}, doorbellAt: map[core.Handle]time.Time{}, receipts: map[core.Handle]map[string]bool{}, dead: map[string]bool{},
 		health: map[string]string{},
 	}
+	rexTimeout := min(ticks.Heartbeat/2, 4*time.Second)
+	if rexTimeout <= 0 {
+		rexTimeout = time.Millisecond
+	}
+
+	initCtx, cancelInit := context.WithTimeout(ctx, rexTimeout)
 	var err error
-	if s.v, err = e.loadView(ctx, sc); err != nil {
+	s.v, err = e.loadView(initCtx, sc)
+	if err != nil {
+		cancelInit()
 		return err
 	}
 	held, err := s.held()
 	if err != nil {
+		cancelInit()
 		return err
 	}
-	s.activity = e.observeActivity(ctx, held, LazyScreen)
+	s.activity = e.observeActivity(initCtx, held, LazyScreen)
+	initErr := initCtx.Err()
+	cancelInit()
+	if initErr != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("observe activity: %w", initErr)
+	}
 	snap, obs, err := s.observe(held)
 	if err != nil {
 		return err
@@ -166,11 +183,6 @@ func (e Env) stream(ctx context.Context, w io.Writer, sc Scope, ticks StreamTick
 		return err
 	}
 	s.prev = snap
-
-	rexTimeout := min(ticks.Heartbeat/2, 4*time.Second)
-	if rexTimeout <= 0 {
-		rexTimeout = time.Millisecond
-	}
 
 	local, rex, beat := time.NewTicker(ticks.Local), time.NewTicker(ticks.Rex), time.NewTicker(ticks.Heartbeat)
 	defer local.Stop()

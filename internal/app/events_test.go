@@ -502,11 +502,59 @@ func TestStreamRexTimeoutDoesNotStallHeartbeats(t *testing.T) {
 			}
 
 			// Once unblocked, the stream recovers to a healthy heartbeat.
-			lastSeq := out.frames(t)[len(out.frames(t))-1]["seq"].(float64)
+			frames := out.frames(t)
+			lastSeq := frames[len(frames)-1]["seq"].(float64)
 			await(t, out, "recovered heartbeat after Rex unblocks", func(f map[string]any) bool {
 				return f["type"] == "heartbeat" && f["seq"].(float64) > lastSeq && f["degraded"] == nil && f["errors"] == nil
 			})
 			stop()
+		})
+	}
+}
+
+// When Rex blocks ListBlocks or ProgramStatus during initial startup, Stream
+// fails within the startup timeout instead of hanging indefinitely and emits
+// no frames.
+func TestStreamRexTimeoutOnStartup(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		blockList   bool
+		blockStatus bool
+	}{
+		{"ListBlocks blocks on startup", true, false},
+		{"ProgramStatus blocks on startup", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, base := eventsWorld(t)
+			bt := &blockingTerm{
+				fakeTerm:    base,
+				blockList:   tc.blockList,
+				blockStatus: tc.blockStatus,
+			}
+			e.Rex = bt
+			e.RexOn = func(string) Terminal { return bt }
+
+			sc := Scope{Kind: ScopeSession, Server: "unix:///fake.sock", SessionID: "session:s"}
+			out := &syncBuffer{}
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+
+			err := e.Stream(ctx, out, sc, StreamTicks{Local: 15 * time.Millisecond, Rex: 25 * time.Millisecond, Heartbeat: 80 * time.Millisecond})
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("Stream error = %v, want context.DeadlineExceeded", err)
+			}
+			if ctx.Err() != nil {
+				t.Fatalf("outer context expired (%v): startup timeout did not bound initial Rex call", ctx.Err())
+			}
+			bt.mu.Lock()
+			cancelled := bt.cancelled
+			bt.mu.Unlock()
+			if cancelled == 0 {
+				t.Fatal("blocked initial Rex call was never cancelled by startup timeout context")
+			}
+			if frames := out.frames(t); len(frames) != 0 {
+				t.Fatalf("expected 0 frames on startup timeout, got %d", len(frames))
+			}
 		})
 	}
 }
