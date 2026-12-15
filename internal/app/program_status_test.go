@@ -328,7 +328,7 @@ func TestTheWatchdogLooksPastAPassiveApprovePlan(t *testing.T) {
 			{At: e.Now().Add(-2 * core.StuckFor), Outcome: core.Outcome{Progress: core.Deferred, Code: "agent_blocked"}},
 			{At: e.Now().Add(-time.Second), Outcome: core.Outcome{Progress: core.Deferred, Code: "agent_blocked"}},
 		}
-		l, stuck, err := e.observe(context.Background(), recordNamed(t, e, "codex"), 1, history)
+		l, stuck, err := e.observe(context.Background(), recordNamed(t, e, "codex"), []string{"m1"}, history)
 		if err != nil || !stuck {
 			t.Fatalf("%s: stuck %v, %v", c.name, stuck, err)
 		}

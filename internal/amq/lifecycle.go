@@ -298,6 +298,23 @@ func Unread(root, handle string) ([]string, error) {
 	return messageIDs(Inbox(root, handle))
 }
 
+// OldestArrival is when the earliest of ids reached handle's inbox (its
+// file's modification time: amq renames a whole file into place); zero when
+// none is there any more.
+func OldestArrival(root, handle string, ids []string) time.Time {
+	var oldest time.Time
+	for _, id := range ids {
+		st, err := os.Stat(filepath.Join(Inbox(root, handle), id+".md"))
+		if err != nil {
+			continue // drained meanwhile
+		}
+		if t := st.ModTime(); oldest.IsZero() || t.Before(oldest) {
+			oldest = t
+		}
+	}
+	return oldest
+}
+
 func outbox(root, handle string) string {
 	return filepath.Join(root, "agents", handle, "outbox", "sent")
 }

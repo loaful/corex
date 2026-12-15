@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -43,6 +45,7 @@ func stuckWorld(t *testing.T, box, state string, history bool) (Env, *fakeTerm, 
 	if err := amq.Send(context.Background(), e.AMQ, e.Paths.Root(), "orch-01", "codex", "brief", "do the thing"); err != nil {
 		t.Fatal(err)
 	}
+	arrivedAt(t, e, "codex", now.Add(-time.Hour))
 	if history {
 		for _, at := range []time.Time{now.Add(-40 * time.Second), now.Add(-10 * time.Second)} {
 			if err := e.Store.RecordInject("codex", core.Outcome{Progress: core.Deferred, Code: "box_not_found"}, at); err != nil {
@@ -55,6 +58,22 @@ func stuckWorld(t *testing.T, box, state string, history bool) (Env, *fakeTerm, 
 		t.Fatal(err)
 	}
 	return e, term, recordNamed(t, e, orch.Handle), s, &now
+}
+
+// arrivedAt dates h's unread mail as having reached its inbox at at: amq
+// stamps it with the wall clock, which a test's fixed clock may precede, and
+// core.Stuck counts a deferral run from no earlier than the mail's arrival.
+func arrivedAt(t *testing.T, e Env, h string, at time.Time) {
+	t.Helper()
+	ids, err := amq.Unread(e.Paths.Root(), h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range ids {
+		if err := os.Chtimes(filepath.Join(amq.Inbox(e.Paths.Root(), h), id+".md"), at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 // putLead records session as an Epic of no crew led by its implementer h.
@@ -358,6 +377,7 @@ func TestWatchdogRecoversTheOrchestratorsOwnPane(t *testing.T) {
 	if err := amq.Send(context.Background(), e.AMQ, e.Paths.Root(), "codex", "orch-01", "brief", "do this"); err != nil {
 		t.Fatal(err)
 	}
+	arrivedAt(t, e, "orch-01", e.Now().Add(-time.Hour))
 	for _, at := range []time.Time{e.Now().Add(-40 * time.Second), e.Now().Add(-10 * time.Second)} {
 		if err := e.Store.RecordInject(orch.Handle, core.Outcome{Progress: core.Deferred, Code: "box_not_found"}, at); err != nil {
 			t.Fatal(err)
@@ -390,6 +410,7 @@ func TestWatchdogReportsTheOrchestratorsOwnPaneElsewhere(t *testing.T) {
 		if err := amq.Send(context.Background(), e.AMQ, e.Paths.Root(), "codex", "orch-01", "brief", "do this"); err != nil {
 			t.Fatal(err)
 		}
+		arrivedAt(t, e, "orch-01", e.Now().Add(-time.Hour))
 		for _, at := range []time.Time{e.Now().Add(-40 * time.Second), e.Now().Add(-10 * time.Second)} {
 			if err := e.Store.RecordInject(orch.Handle, core.Outcome{Progress: core.Deferred, Code: "box_not_found"}, at); err != nil {
 				t.Fatal(err)
@@ -462,6 +483,46 @@ func TestWatchdogReportsTheOrchestratorsOwnPaneElsewhere(t *testing.T) {
 		}
 		if len(*desk) != 1 {
 			t.Fatalf("desktop: %v, want one notice", *desk)
+		}
+	})
+}
+
+// New mail behind a deferral run that began before it arrived waits its own
+// StuckFor, in the lead's watchdog and in the desktop escalation alike: the
+// run counts from the mail's arrival (Stitch PR #33's backlog item, bounded
+// by the oldest unread arrival rather than a fixed gap).
+func TestStuckCountsFromTheMailsArrival(t *testing.T) {
+	t.Run("watchdog", func(t *testing.T) {
+		e, term, orch, s, now := stuckWorld(t, "", "idle", true)
+		arrivedAt(t, e, "codex", now.Add(-10*time.Second))
+		e.watchdog(context.Background(), orch, s)
+		if _, open, _ := e.Store.Episode(block); open || len(term.detaches) != 0 {
+			t.Fatalf("mail 10s old moved the pane: %s", acted(term))
+		}
+		*now = now.Add(core.StuckFor)
+		if err := e.Store.RecordInject("codex", core.Outcome{Progress: core.Deferred, Code: "box_not_found"}, *now); err != nil {
+			t.Fatal(err)
+		}
+		e.watchdog(context.Background(), orch, s)
+		if len(term.detaches) != 1 {
+			t.Fatalf("mail StuckFor old on a tiny pane was not recovered: %s", acted(term))
+		}
+	})
+	t.Run("desktop escalation", func(t *testing.T) {
+		e, _, _, _, now := stuckWorld(t, "", "idle", true)
+		var desk []string
+		e.Notify = func(_, text string) { desk = append(desk, text) }
+		arrivedAt(t, e, "codex", now.Add(-10*time.Second))
+		rec := recordNamed(t, e, "codex")
+		if err := e.watchStuckDelivery(context.Background(), agent{}, rec, e.Paths.Root()); err != nil || len(desk) != 0 {
+			t.Fatalf("mail 10s old alerted: %v %v", desk, err)
+		}
+		*now = now.Add(core.StuckFor)
+		if err := e.Store.RecordInject("codex", core.Outcome{Progress: core.Deferred, Code: "box_not_found"}, *now); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.watchStuckDelivery(context.Background(), agent{}, rec, e.Paths.Root()); err != nil || len(desk) != 1 {
+			t.Fatalf("mail StuckFor old: desktop %v %v, want one alert", desk, err)
 		}
 	})
 }

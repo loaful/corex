@@ -92,10 +92,11 @@ type look struct {
 	window   string // "" when detached
 }
 
-func (e Env) observe(ctx context.Context, rec agent, unread int, history []core.Attempt) (look, bool, error) {
-	l := look{unread: unread}
+func (e Env) observe(ctx context.Context, rec agent, unread []string, history []core.Attempt) (look, bool, error) {
+	l := look{unread: len(unread)}
 	var stuck bool
-	if l.code, l.since, stuck = core.Stuck(history, unread, e.Now()); !stuck {
+	arrived := amq.OldestArrival(e.Paths.Root(), string(rec.Handle), unread)
+	if l.code, l.since, stuck = core.Stuck(history, len(unread), arrived, e.Now()); !stuck {
 		return l, false, nil
 	}
 	snap, err := e.assessActivity(ctx, activityRequest{Agent: &rec, Block: rec.BlockID, Policy: FullScreen})
@@ -164,7 +165,7 @@ func (e Env) stepPeer(ctx context.Context, orch agent, s Session, rec agent) err
 	if open && (len(unread) == 0 || core.Delivered(history)) {
 		return nil // the mail arrived: settling ends the episode
 	}
-	l, stuck, err := e.observe(ctx, rec, len(unread), history)
+	l, stuck, err := e.observe(ctx, rec, unread, history)
 	if err != nil || !stuck {
 		return err
 	}
@@ -676,7 +677,7 @@ func (e Env) watchStuckDelivery(ctx context.Context, orch agent, rec agent, root
 	if len(unread) == 0 || core.Delivered(history) {
 		return e.clearStuckDeliveryEpisode(ctx, orch, rec)
 	}
-	code, since, stuck := core.Stuck(history, len(unread), e.Now())
+	code, since, stuck := core.Stuck(history, len(unread), amq.OldestArrival(root, string(rec.Handle), unread), e.Now())
 	if !stuck {
 		return nil
 	}
