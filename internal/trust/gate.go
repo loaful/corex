@@ -62,11 +62,13 @@ func StoresFor(home string, getenv func(string) string) Stores {
 }
 
 // Gate is folder trust as the adapter keeps it: the harness stores, and its
-// own book (trust.json in its state directory) of what the user granted and
-// which roots they declared, with every grant appended to logs/trust.log.
+// own book (trust.json in its config directory) of what the user granted and
+// which roots they declared, with every grant appended to logs/trust.log in
+// its state directory.
 type Gate struct {
 	Stores Stores
-	State  string // the adapter's state directory
+	Config string // the adapter's config directory ($XDG_CONFIG_HOME/corex); falls back to State when empty
+	State  string // the adapter's state directory (logs/trust.log and legacy trust.json source)
 	Now    func() time.Time
 }
 
@@ -90,9 +92,97 @@ type book struct {
 	Roots  []Root  `json:"roots"`
 }
 
-func (g Gate) bookPath() string { return filepath.Join(g.State, "trust.json") }
-func (g Gate) lockPath() string { return filepath.Join(g.State, "trust.lock") }
-func (g Gate) logPath() string  { return filepath.Join(g.State, "logs", "trust.log") }
+func (g Gate) bookDir() string {
+	if g.Config != "" {
+		return g.Config
+	}
+	return g.State
+}
+
+func (g Gate) logDir() string {
+	if g.State != "" {
+		return g.State
+	}
+	return g.Config
+}
+
+func (g Gate) bookPath() string       { return filepath.Join(g.bookDir(), "trust.json") }
+func (g Gate) lockPath() string       { return filepath.Join(g.bookDir(), "trust.lock") }
+func (g Gate) legacyBookPath() string { return filepath.Join(g.State, "trust.json") }
+func (g Gate) logPath() string        { return filepath.Join(g.logDir(), "logs", "trust.log") }
+
+func (g Gate) hasSeparateLegacy() bool {
+	return g.Config != "" && g.State != "" && filepath.Clean(g.Config) != filepath.Clean(g.State)
+}
+
+// NeedsMigration reports whether a legacy trust.json exists in State while
+// Config does not yet have one.
+func (g Gate) NeedsMigration() bool {
+	if !g.hasSeparateLegacy() {
+		return false
+	}
+	if _, err := os.Stat(g.bookPath()); err == nil {
+		return false
+	}
+	_, err := os.Stat(g.legacyBookPath())
+	return err == nil
+}
+
+// MigrateBook atomically copies State/trust.json into Config/trust.json when
+// the destination does not exist. It reports whether a migration took place.
+func (g Gate) MigrateBook() (bool, error) {
+	if !g.hasSeparateLegacy() {
+		return false, nil
+	}
+	if _, err := os.Stat(g.bookPath()); err == nil {
+		return false, nil
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return false, err
+	}
+	raw, err := os.ReadFile(g.legacyBookPath())
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var b book
+	if err := json.Unmarshal(raw, &b); err != nil {
+		return false, fmt.Errorf("%s: %w", g.legacyBookPath(), err)
+	}
+	return atomicCreateIfAbsent(g.bookPath(), raw)
+}
+
+func atomicCreateIfAbsent(path string, data []byte) (bool, error) {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return false, err
+	}
+	tmp, err := os.CreateTemp(dir, ".tmp-*")
+	if err != nil {
+		return false, err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return false, err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return false, err
+	}
+	if err := tmp.Close(); err != nil {
+		return false, err
+	}
+	if err := os.Link(tmpName, path); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
+}
 
 func (g Gate) now() time.Time {
 	if g.Now == nil {
@@ -102,9 +192,35 @@ func (g Gate) now() time.Time {
 }
 
 func (g Gate) readBook() (book, error) {
+	return g.readBookMode(true)
+}
+
+func (g Gate) readBookMode(migrate bool) (book, error) {
 	var b book
 	raw, err := os.ReadFile(g.bookPath())
 	if errors.Is(err, fs.ErrNotExist) {
+		if !g.hasSeparateLegacy() {
+			return b, nil
+		}
+		legacyRaw, lerr := os.ReadFile(g.legacyBookPath())
+		if errors.Is(lerr, fs.ErrNotExist) {
+			return b, nil
+		}
+		if lerr != nil {
+			return b, lerr
+		}
+		if err := json.Unmarshal(legacyRaw, &b); err != nil {
+			return b, fmt.Errorf("%s: %w", g.legacyBookPath(), err)
+		}
+		if migrate {
+			created, cerr := atomicCreateIfAbsent(g.bookPath(), legacyRaw)
+			if cerr != nil {
+				return b, cerr
+			}
+			if !created {
+				return g.readBookMode(false)
+			}
+		}
 		return b, nil
 	}
 	if err != nil {
@@ -134,14 +250,14 @@ func (g Gate) update(ctx context.Context, f func(*book) error) error {
 // preview applies f to a copy read without the lock and writes nothing.
 func (g Gate) change(ctx context.Context, f func(*book) error, preview bool) error {
 	if preview {
-		b, err := g.readBook()
+		b, err := g.readBookMode(false)
 		if err != nil {
 			return err
 		}
 		return f(&b)
 	}
-	if g.State == "" {
-		return errors.New("no adapter state directory, so trust cannot be recorded")
+	if g.bookDir() == "" {
+		return errors.New("no adapter config or state directory, so trust cannot be recorded")
 	}
 	unlock, err := fsutil.Flock(ctx, g.lockPath())
 	if err != nil {

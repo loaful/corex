@@ -28,6 +28,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/loaful/corex/internal/core"
 )
 
 //go:embed builtin
@@ -275,15 +277,12 @@ func projectDir(dir string) string {
 }
 
 func userDir() string {
-	base := os.Getenv("XDG_CONFIG_HOME")
-	if base == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return ""
-		}
-		base = filepath.Join(home, ".config")
+	home, _ := os.UserHomeDir()
+	dir, err := core.ConfigDir(home, os.Getenv)
+	if err != nil {
+		return ""
 	}
-	return filepath.Join(base, "corex", "crews")
+	return filepath.Join(dir, "crews")
 }
 
 func isDir(p string) bool {

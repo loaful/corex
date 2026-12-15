@@ -441,3 +441,81 @@ func TestTrustRootsAddListRemove(t *testing.T) {
 		t.Fatalf("%+v %v", roots, err)
 	}
 }
+
+func TestTrustConfigDirAndLegacyMigration(t *testing.T) {
+	home, _ := filepath.EvalSymlinks(t.TempDir())
+	cfgDir := filepath.Join(t.TempDir(), "config", "corex")
+	stateDir := filepath.Join(t.TempDir(), "state", "corex")
+	g := Gate{Stores: StoresFor(home, nil), Config: cfgDir, State: stateDir}
+
+	proj := mkdir(t, home, "projects", "demo")
+	gitInit(t, proj)
+	writeFile(t, filepath.Join(proj, ".pi", "settings.json"), "{}\n")
+
+	ctx := context.Background()
+	if _, err := g.AddRoots(ctx, filepath.Dir(proj)); err != nil {
+		t.Fatalf("AddRoots: %v", err)
+	}
+	if _, err := g.Grant(ctx, proj, "explicit"); err != nil {
+		t.Fatalf("Grant: %v", err)
+	}
+
+	// trust.json and trust.lock live in Config; logs/trust.log stays in State; State/trust.json is unused.
+	if _, err := os.Stat(filepath.Join(cfgDir, "trust.json")); err != nil {
+		t.Fatalf("expected trust.json in Config: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(cfgDir, "trust.lock")); err != nil {
+		t.Fatalf("expected trust.lock in Config: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(stateDir, "logs", "trust.log")); err != nil {
+		t.Fatalf("expected logs/trust.log in State: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(stateDir, "trust.json")); err == nil {
+		t.Fatal("State/trust.json should not be created when Config is set")
+	}
+
+	// Automatic migration: seed legacy State/trust.json into a fresh Config/State pair.
+	legacyState := filepath.Join(t.TempDir(), "legacy-state")
+	newCfg := filepath.Join(t.TempDir(), "new-config", "corex")
+	rawBook, err := os.ReadFile(filepath.Join(cfgDir, "trust.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(legacyState, "trust.json"), string(rawBook))
+
+	mg := Gate{Stores: StoresFor(home, nil), Config: newCfg, State: legacyState}
+	if !mg.NeedsMigration() {
+		t.Fatal("expected NeedsMigration() == true")
+	}
+
+	// Preview must read legacy roots without writing Config/trust.json.
+	otherRoot := mkdir(t, home, "other")
+	previewRoots, err := mg.PreviewAddRoots(otherRoot)
+	if err != nil || len(previewRoots) != 2 {
+		t.Fatalf("PreviewAddRoots = %+v %v, want 2 roots", previewRoots, err)
+	}
+	if _, err := os.Stat(filepath.Join(newCfg, "trust.json")); err == nil {
+		t.Fatal("preview should not migrate trust.json to Config")
+	}
+
+	// First real access atomically copies legacy trust.json to Config/trust.json
+	// and preserves roots as well as Antigravity and Pi harness grants.
+	roots, err := mg.Roots()
+	if err != nil || len(roots) != 1 || roots[0].Path != filepath.Dir(proj) {
+		t.Fatalf("migrated Roots = %+v %v", roots, err)
+	}
+	if _, err := os.Stat(filepath.Join(newCfg, "trust.json")); err != nil {
+		t.Fatalf("expected migrated trust.json in Config: %v", err)
+	}
+	if mg.NeedsMigration() {
+		t.Fatal("expected NeedsMigration() == false after migration")
+	}
+	agyArgs := mg.Args(proj, []string{"agy", "--mode", "auto"})
+	if !slices.Contains(agyArgs, "--settings") {
+		t.Fatalf("expected Antigravity --settings after migration, got %v", agyArgs)
+	}
+	piArgs := mg.Args(proj, []string{"pi"})
+	if !slices.Contains(piArgs, "--approve") {
+		t.Fatalf("expected Pi --approve after migration, got %v", piArgs)
+	}
+}

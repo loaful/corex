@@ -22,6 +22,29 @@ import (
 	"github.com/loaful/corex/internal/fsutil"
 )
 
+// StateSchemaVersion is the current on-disk layout version of the runtime
+// state directory (Paths.Home). Bump this whenever a breaking state change
+// requires `corex install reset`.
+const StateSchemaVersion = 1
+
+// StateVersion is the schema version marker persisted in state-version.json
+// under Paths.Home.
+type StateVersion struct {
+	Version int `json:"version"`
+}
+
+// StateVersionStatus describes the state directory's schema version marker:
+//   - "current": state-version.json matches StateSchemaVersion.
+//   - "absent": the state directory does not exist or is empty (no state yet).
+//   - "missing": the state directory has entries but no state-version.json.
+//   - "mismatch": state-version.json is unreadable or records another version.
+type StateVersionStatus struct {
+	Path     string `json:"path"`
+	Status   string `json:"status"`
+	Found    int    `json:"found,omitempty"`
+	Expected int    `json:"expected"`
+}
+
 // Paths locates the state directory.
 type Paths struct{ Home string }
 
@@ -37,9 +60,80 @@ func DefaultPaths() (Paths, error) {
 	return Paths{Home: filepath.Join(home, ".local", "state", "corex")}, nil
 }
 
-func (p Paths) Root() string        { return filepath.Join(p.Home, "amq-root") }
-func (p Paths) Logs() string        { return filepath.Join(p.Home, "logs") }
-func (p Paths) Blobs() string       { return filepath.Join(p.Home, "cache", "blobs") }
+func (p Paths) Root() string             { return filepath.Join(p.Home, "amq-root") }
+func (p Paths) Logs() string             { return filepath.Join(p.Home, "logs") }
+func (p Paths) Blobs() string            { return filepath.Join(p.Home, "cache", "blobs") }
+func (p Paths) StateVersionFile() string { return filepath.Join(p.Home, "state-version.json") }
+
+// WriteStateVersion stamps StateSchemaVersion into state-version.json under
+// p.Home.
+func (p Paths) WriteStateVersion() error {
+	if p.Home == "" {
+		return errors.New("no state directory")
+	}
+	b, err := json.Marshal(StateVersion{Version: StateSchemaVersion})
+	if err != nil {
+		return err
+	}
+	return fsutil.WriteAtomic(p.StateVersionFile(), append(b, '\n'))
+}
+
+// EnsureStateVersion writes state-version.json when initializing a fresh
+// (missing or empty) state directory. An existing marker or a non-empty
+// unversioned directory is left untouched so `corex install status` can flag
+// it for `corex install reset`.
+func (p Paths) EnsureStateVersion() error {
+	if p.Home == "" {
+		return nil
+	}
+	if _, err := os.Stat(p.StateVersionFile()); err == nil {
+		return nil
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	entries, err := os.ReadDir(p.Home)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if len(entries) > 0 {
+		return nil
+	}
+	return p.WriteStateVersion()
+}
+
+// CheckStateVersion inspects state-version.json under p.Home without mutating
+// disk.
+func (p Paths) CheckStateVersion() (StateVersionStatus, error) {
+	st := StateVersionStatus{
+		Path:     p.StateVersionFile(),
+		Expected: StateSchemaVersion,
+	}
+	b, err := os.ReadFile(p.StateVersionFile())
+	if err == nil {
+		var sv StateVersion
+		if jerr := json.Unmarshal(b, &sv); jerr != nil || sv.Version != StateSchemaVersion {
+			st.Status = "mismatch"
+			st.Found = sv.Version
+			return st, nil
+		}
+		st.Status = "current"
+		st.Found = sv.Version
+		return st, nil
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return st, err
+	}
+	entries, rerr := os.ReadDir(p.Home)
+	if errors.Is(rerr, fs.ErrNotExist) || (rerr == nil && len(entries) == 0) {
+		st.Status = "absent"
+		return st, nil
+	}
+	if rerr != nil {
+		return st, rerr
+	}
+	st.Status = "missing"
+	return st, nil
+}
 func (p Paths) ledgers() string     { return filepath.Join(p.Home, "ledger") }
 func (p Paths) injects() string     { return filepath.Join(p.Home, "inject") }
 func (p Paths) lifecycle() string   { return filepath.Join(p.Home, "lifecycle.lock") }
@@ -88,6 +182,7 @@ func (s Store) LockWatch(ctx context.Context, k core.SessionKey) (func(), error)
 // policies. Its holders read and write local files only: a Rex or amq call
 // under it makes every hook on the host wait for that call.
 func (s Store) LockLifecycle(ctx context.Context) (func(), error) {
+	_ = s.P.EnsureStateVersion()
 	return fsutil.Flock(ctx, s.P.lifecycle())
 }
 

@@ -266,6 +266,9 @@ func (s Store) PutIdentity(id Identity) error {
 	if id.Handle == "" {
 		return errors.New("an identity needs a handle")
 	}
+	if err := s.P.EnsureStateVersion(); err != nil {
+		return err
+	}
 	all, err := s.Identities()
 	if err != nil {
 		return err

@@ -64,19 +64,23 @@ when `corex install status` reports an item `outdated` after an upgrade, run
 group-writable directory such as Homebrew's Cellar, and the wrapper's path
 survives the binary moving.
 
-Run one version for every hook. The adapter keeps no compatibility with state
-an earlier version wrote and migrates none: after an upgrade, stop the agents
-and any `amq wake` they left running, remove the state directory
-(`~/.local/state/corex`, or `COREX_HOME`), and start them
-again. The shared AMQ root lives there, so unread mail goes with it. Upgrading
-from a pre-rename install is also clean-slate: `corex` never falls back to the
-pre-rename state directory, config directory, or environment variables, so stop
-any pre-rename `amq wake` processes, move `$XDG_CONFIG_HOME/<pre-rename>/config.toml`
-(`hub_dirs`) and `crews/routing.toml` into `$XDG_CONFIG_HOME/corex/` by hand,
-run `corex install setup` to remove pre-rename hooks/stubs/extensions (and check
-`corex install status`), and remove the old state directory. Upgrading
-past the per-handle records to identities and leases is such an upgrade: a
-waker left over from before is refused by the new injector and types nothing.
+Run one version for every hook. The adapter stamps a schema version marker
+(`state-version.json`) in the runtime state directory (`~/.local/state/corex`,
+or `COREX_HOME`) and does not migrate active mailboxes, leases, or identities
+across breaking state schemas: after an upgrade, stop your agents, check
+`corex install status`, and run `corex install reset` (`--dry-run` to preview).
+`corex install reset` retires active `amq wake` processes, clears disposable
+runtime state (including `amq-root`, so unread mail goes with it), and stamps
+the current schema version while preserving persistent user config and folder
+trust in `$XDG_CONFIG_HOME/corex/` (`config.toml`, `crews/`, and `trust.json`).
+Any existing `~/.local/state/corex/trust.json` from an older release is copied
+to `$XDG_CONFIG_HOME/corex/trust.json` automatically on first access (and before
+a reset). Upgrading from a pre-rename `rex-amq-adapter` install is also
+clean-slate: `corex install status` flags any leftover
+`$XDG_CONFIG_HOME/rex-amq-adapter/` or `~/.local/state/rex-amq-adapter/`
+directories alongside pre-rename hooks/stubs/extensions; move `config.toml`
+(`hub_dirs`) and `crews/routing.toml` into `$XDG_CONFIG_HOME/corex/` if needed,
+run `corex install setup`, and remove the old directories.
 
 The hooks run the binary at the absolute path `install setup` was run from.
 

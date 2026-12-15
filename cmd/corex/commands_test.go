@@ -669,15 +669,19 @@ func TestTrustRootDryRunChecksAsTheUpdateDoes(t *testing.T) {
 	home := isolate(t)
 	asTheUser(t)
 	root := t.TempDir()
-	book := filepath.Join(os.Getenv("COREX_HOME"), "trust.json")
+	configBook := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "corex", "trust.json")
+	stateBook := filepath.Join(os.Getenv("COREX_HOME"), "trust.json")
 	check(t, []want{
 		{[]string{"trust", "root", "add", "/", "--dry-run"}, 1, "internal"},
 		{[]string{"trust", "root", "add", home, "--dry-run"}, 1, "internal"},
 		{[]string{"trust", "root", "remove", root, "--dry-run"}, 1, "internal"},
 		{[]string{"trust", "root", "add", root, "--dry-run"}, 0, ""},
 	})
-	if _, err := os.Stat(book); err == nil {
-		t.Error("a dry run wrote the trust book")
+	if _, err := os.Stat(configBook); err == nil {
+		t.Error("a dry run wrote the trust book in XDG config")
+	}
+	if _, err := os.Stat(stateBook); err == nil {
+		t.Error("a dry run wrote the trust book in state")
 	}
 	check(t, []want{
 		{[]string{"trust", "root", "add", root}, 0, ""},

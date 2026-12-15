@@ -7,21 +7,28 @@ import (
 
 	"github.com/loaful/corex/internal/cli"
 	"github.com/loaful/corex/internal/core"
-	"github.com/loaful/corex/internal/store"
 	"github.com/loaful/corex/internal/trust"
 )
 
 // trustGate is the user's own trust stores and the adapter's book.
 func trustGate(c *cli.Ctx) (trust.Gate, error) {
-	home, err := os.UserHomeDir()
+	home := c.Getenv("HOME")
+	if home == "" {
+		var err error
+		home, err = os.UserHomeDir()
+		if err != nil {
+			return trust.Gate{}, err
+		}
+	}
+	configDir, err := core.ConfigDir(home, c.Getenv)
 	if err != nil {
 		return trust.Gate{}, err
 	}
-	paths, err := store.DefaultPaths()
+	paths, err := statePaths(c)
 	if err != nil {
 		return trust.Gate{}, err
 	}
-	return trust.Gate{Stores: trust.StoresFor(home, c.Getenv), State: paths.Home}, nil
+	return trust.Gate{Stores: trust.StoresFor(home, c.Getenv), Config: configDir, State: paths.Home}, nil
 }
 
 // trustCheck is each harness's folder-trust verdict for DIR, read only,

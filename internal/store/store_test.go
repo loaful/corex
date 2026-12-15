@@ -236,3 +236,56 @@ func TestDefaultPathsAndProtocolConstantsUseCorexWithoutLegacyFallback(t *testin
 		t.Fatalf("Revision.Markdown() recorded_by mismatch:\n%s", md)
 	}
 }
+
+func TestStateSchemaVersionLifecycle(t *testing.T) {
+	// 1. Fresh non-existent state directory reports "absent".
+	fresh := Paths{Home: filepath.Join(t.TempDir(), "fresh")}
+	st, err := fresh.CheckStateVersion()
+	if err != nil || st.Status != "absent" || st.Expected != StateSchemaVersion {
+		t.Fatalf("fresh CheckStateVersion = %+v %v, want absent", st, err)
+	}
+
+	// 2. Initializing fresh state via PutIdentity stamps state-version.json.
+	s := Store{P: fresh}
+	if err := s.PutIdentity(Identity{Handle: "claude-01", Kind: core.Claude}); err != nil {
+		t.Fatal(err)
+	}
+	st, err = fresh.CheckStateVersion()
+	if err != nil || st.Status != "current" || st.Found != StateSchemaVersion {
+		t.Fatalf("initialized CheckStateVersion = %+v %v, want current", st, err)
+	}
+
+	// 3. Populated state directory without state-version.json reports "missing"
+	//    and EnsureStateVersion does not overwrite it.
+	legacy := Paths{Home: t.TempDir()}
+	if err := os.MkdirAll(legacy.Logs(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	st, err = legacy.CheckStateVersion()
+	if err != nil || st.Status != "missing" {
+		t.Fatalf("legacy CheckStateVersion = %+v %v, want missing", st, err)
+	}
+	if err := legacy.EnsureStateVersion(); err != nil {
+		t.Fatal(err)
+	}
+	st, err = legacy.CheckStateVersion()
+	if err != nil || st.Status != "missing" {
+		t.Fatalf("EnsureStateVersion should not stamp populated legacy dir: %+v %v", st, err)
+	}
+
+	// 4. Outdated version reports "mismatch", and WriteStateVersion updates it to "current".
+	if err := os.WriteFile(legacy.StateVersionFile(), []byte(`{"version":0}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, err = legacy.CheckStateVersion()
+	if err != nil || st.Status != "mismatch" || st.Found != 0 || st.Expected != StateSchemaVersion {
+		t.Fatalf("outdated CheckStateVersion = %+v %v, want mismatch", st, err)
+	}
+	if err := legacy.WriteStateVersion(); err != nil {
+		t.Fatal(err)
+	}
+	st, err = legacy.CheckStateVersion()
+	if err != nil || st.Status != "current" || st.Found != StateSchemaVersion {
+		t.Fatalf("stamped CheckStateVersion = %+v %v, want current", st, err)
+	}
+}

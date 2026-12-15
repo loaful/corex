@@ -724,6 +724,13 @@ func commands() []*cli.Command {
 			Examples: []string{"corex install remove --dry-run", "corex install remove --agent pi"},
 			Run:      installRemove,
 		},
+		{
+			Path: path("install", "reset"), Summary: "retire active amq wakers and clear disposable runtime state",
+			Tier: cli.TierUser, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceHuman, Guard: cli.GuardHuman,
+			Result:   "{state_dir, config_dir, dry_run, wakers, removed, state_version, warnings, notes}",
+			Examples: []string{"corex install reset --dry-run", "corex install reset"},
+			Run:      installReset,
+		},
 		// skill
 		{
 			Path: path("skill", "list"), Summary: "the agent guide's topics",
