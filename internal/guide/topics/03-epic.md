@@ -25,21 +25,18 @@ exits 0 once the lead is adopted. The JSON names `session_id`, `lead` (`role`,
 `block`, `status`, `handle`), and `goal_path`. A failure part way exits 7
 with what started in `data`.
 
-A delivery Epic whose `--cwd` is in a git repository starts its lead in a
-git-slot worktree of its own, on a new branch `epic/<name>-<hex>` from the
-freshly fetched default branch of origin (or the only remote), else HEAD
-(`worktree_base` says which and why); the result names it `worktree` (`dir`,
-`branch`); the Epic's `dir` stays `--cwd`. A design Epic, a directory outside
-git, or `git-slot` not on `PATH` starts the lead in `--cwd`, and `no_worktree` says
-which. The slot is not parked when the Epic closes.
+A delivery Epic in git starts its lead in a git-slot worktree on
+`epic/<name>-<hex>` from origin's (or the only remote's) freshly fetched
+default branch, else HEAD (`worktree_base` says which and why; `worktree`:
+`dir`, `branch`; Epic `dir` stays `--cwd`). Design Epics, non-git dirs, or
+missing `git-slot` use `--cwd` (`no_worktree`). Closing does not park the slot.
 
 The user's words and the contract are notarized read-only (the grant). When
 the lead's start notice says `complete: false`, run
 `corex epic grant <session_id>` and read the whole grant first.
 
-Give each `epic open` and `epic close` an `--op-id` of your own and, after a
-timeout or a failure, rerun the same command with it: a retry never starts a
-second Epic (`replayed: true`) and finishes a close.
+Give each `epic open` and `epic close` its own `--op-id`; rerun the same
+command with it on retry (`replayed: true`, finishes close).
 
 Closing is two-phase: read `hand_back`, then close as the Hub's standing
 instruction says (such as its `epic-close` skill), or, with none, ask the user
@@ -69,7 +66,13 @@ the review goes and each finding is ruled. What only this adapter adds:
   `corex agent summon reviewer --grant <grant file> --kind todo --subject "<Slice>" --body @<brief>`,
   naming each branch and its base.
 - Record each stage change in the view (below).
+- When the user types into your pane something only the Hub may do, flag once:
+  `corex epic attention --reason <blocked|stalled|in_pane_reply> [--summary "<at most 300 chars>"]`,
+  say approval happens in the Hub, and wait for the verified revision; never
+  replaces a final blocked hand-back (non-escalating, cap 3 per external input).
 - End with `corex epic handback @<file>`.
+
+A goal set by hand in a Claude Code lead's pane is cleared with `/goal clear`.
 
 On "council" (a score after it, "council 9", is the bar), fix known issues and
 run the checks first, then:
@@ -78,12 +81,11 @@ run the checks first, then:
 corex agent summon reviewer --council --cwd <worktree> --grant <file> --kind review_request --subject "<task>" --body "<the request>"
 ```
 
-One seat per harness of the reviewer's routing, each answering
-`SCORE: <n>/10`; report a missing seat, never substitute one. Edit nothing
-while a seat reads the checkout. Record the scores, seat by round, in the PR
-description; a bar still unmet after run-goal's follow-up goes to the human with the
-open findings. The reply format is in the reviewer's role prompt
-(`corex crew show --role reviewer --text`).
+One seat per reviewer harness, each answering `SCORE: <n>/10`; report a
+missing seat, never substitute. Edit nothing while seats read. Put scores
+(seat by round) in the PR description; an unmet bar after run-goal's
+follow-up goes to the human with open findings. Reply format:
+`corex crew show --role reviewer --text`.
 
 ## The lead's view
 
@@ -154,21 +156,20 @@ revived (exit 5).
 ## Hub
 
 ```bash
-corex hub list                                   # ME_HUB, else config.toml hub_dirs, else ~/me
-corex hub inbox --since <next_since> --wait 5m   # what the Hub's Epics told the Operator
-corex hub send <session_id> --body "<the user's words>" --op-id <id>   # a new topic for the Epic's lead
-corex hub reply <seq> --body "<the user's words>" --op-id <id>   # answer an inbox entry
+corex hub list                                 # ME_HUB, else config.toml hub_dirs, else ~/me
+corex hub inbox --since <next_since> --wait 5m # Hub inbox entries
+corex hub send <session_id> --body "<words>" --op-id <id>  # new topic to the lead
+corex hub reply <seq> --body "<words>" --op-id <id>        # answer an inbox entry
 corex hub notify --ref inbox:42 --event-id inbox-42 --summary "<hint>"
 ```
 
-`hub inbox` needs no Rex. It keeps each hand-back once (`handback`, its body
-the whole report), `attention` rows (`waiting_on_the_human`, `lead_departed`),
-and your own messages (`operator`), and rings the Epic's own personal agent
-(the one that opened it, else the one that linked it to the Hub), or the
-Hub's most recently active one when that agent is gone; `--epic` and
-`--kind` narrow it. `hub send` and `hub reply` keep your words and
-mail them to the linked Epic's live lead directly, as a control directive; a
-retry with the same `--op-id` sends it once.
+`hub inbox` needs no Rex. It keeps hand-backs (`handback`, whole report),
+`attention` rows (`waiting_on_the_human`, `lead_departed`, `lead_flag_*`,
+`guard_denied`, `stop_thrash`, `lead_stalled`, `lead_turn_error`,
+`lead_turn_limit`), and `operator` rows, ringing the Epic's own personal agent
+(opener, else linker), or the Hub's most recently active one; `--epic` and
+`--kind` filter it. `hub send` and `hub reply` keep your words and mail the
+linked Epic's live lead as a control directive (idempotent on `--op-id`).
 
 `hub notify` is for an outside producer (an Inbox entry, a Timer tick): it
 rings the most recently active live personal agent and never starts one. Its
