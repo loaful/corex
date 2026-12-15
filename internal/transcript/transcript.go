@@ -41,34 +41,51 @@ func Read(ctx context.Context, dirs core.Dirs, kind core.Kind, session string, k
 	}
 	switch kind {
 	case core.Claude:
-		return readJSONL(glob, k, claudeRow)
+		return readJSONL(glob, k, decodeClaudeLine)
 	case core.Codex:
-		return readJSONL(glob, k, codexRow)
+		return readJSONL(glob, k, decodeCodexLine)
 	case core.Pi:
-		return readJSONL(glob, k, piRow)
+		return readJSONL(glob, k, decodePiLine)
 	case core.Agy:
 		return readAgy(ctx, glob, k)
 	}
 	return core.Tail{}, false, nil
 }
 
+// baseDir returns the configured root directory for kind under dirs.
+func baseDir(dirs core.Dirs, kind core.Kind) string {
+	switch kind {
+	case core.Claude:
+		return dirs.Claude
+	case core.Codex:
+		return dirs.Codex
+	case core.Pi:
+		return dirs.Pi
+	case core.Agy:
+		return dirs.AgyCLI
+	}
+	return ""
+}
+
 // pattern is the glob of session's transcript for kind under dirs; "" when
 // the kind keeps none there or its directory is unknown. Antigravity's is an
 // exact file path.
 func pattern(dirs core.Dirs, kind core.Kind, session string) string {
-	var base string
+	base := baseDir(dirs, kind)
+	if base == "" {
+		return ""
+	}
 	var elem []string
 	switch kind {
 	case core.Claude:
-		base, elem = dirs.Claude, []string{"projects", "*", session + ".jsonl"}
+		elem = []string{"projects", "*", session + ".jsonl"}
 	case core.Codex:
-		base, elem = dirs.Codex, []string{"sessions", "*", "*", "*", "rollout-*-" + session + ".jsonl"}
+		elem = []string{"sessions", "*", "*", "*", "rollout-*-" + session + ".jsonl"}
 	case core.Pi:
-		base, elem = dirs.Pi, []string{"sessions", "*", "*_" + session + ".jsonl"}
+		elem = []string{"sessions", "*", "*_" + session + ".jsonl"}
 	case core.Agy:
-		base, elem = dirs.AgyCLI, []string{"conversations", session + ".db"}
-	}
-	if base == "" {
+		elem = []string{"conversations", session + ".db"}
+	default:
 		return ""
 	}
 	return filepath.Join(append([]string{base}, elem...)...)
@@ -82,28 +99,62 @@ func ReadPath(ctx context.Context, path string, kind core.Kind, k int) (core.Tai
 	}
 	switch kind {
 	case core.Claude:
-		return readJSONLFile(path, k, claudeRow)
+		return readJSONLFile(path, k, decodeClaudeLine)
 	case core.Codex:
-		return readJSONLFile(path, k, codexRow)
+		return readJSONLFile(path, k, decodeCodexLine)
 	case core.Pi:
-		return readJSONLFile(path, k, piRow)
+		return readJSONLFile(path, k, decodePiLine)
 	case core.Agy:
 		return readAgy(ctx, path, k)
 	}
 	return core.Tail{}, false, nil
 }
 
-// readJSONL reads the last k rows that parse maps of the newest file
-// matching pattern.
-func readJSONL(pattern string, k int, parse func(map[string]any) []core.Row) (core.Tail, bool, error) {
+type textMode uint8
+
+const (
+	textLiteral textMode = iota
+	textModeTextOnly
+	textModeContent
+	textModeContentFallback
+	textModeContentAppendErr
+)
+
+type deferredRow struct {
+	row  core.Row
+	raw  json.RawMessage
+	mode textMode
+}
+
+type lineDecoder func([]byte, func(deferredRow))
+
+func materialize(d deferredRow) core.Row {
+	r := d.row
+	switch d.mode {
+	case textModeTextOnly:
+		r.Text = textOnlyRaw(d.raw)
+	case textModeContent:
+		r.Text = contentTextRaw(d.raw)
+	case textModeContentFallback:
+		if s := contentTextRaw(d.raw); s != "" {
+			r.Text = s
+		}
+	case textModeContentAppendErr:
+		r.Text = strings.TrimSpace(contentTextRaw(d.raw) + " " + r.Text)
+	}
+	return r
+}
+
+// readJSONL reads the last k rows of the newest file matching pattern.
+func readJSONL(pattern string, k int, decode lineDecoder) (core.Tail, bool, error) {
 	matches, err := filepath.Glob(pattern)
 	if err != nil || len(matches) == 0 {
 		return core.Tail{}, false, err
 	}
-	return readJSONLFile(newest(matches), k, parse)
+	return readJSONLFile(newest(matches), k, decode)
 }
 
-func readJSONLFile(path string, k int, parse func(map[string]any) []core.Row) (core.Tail, bool, error) {
+func readJSONLFile(path string, k int, decode lineDecoder) (core.Tail, bool, error) {
 	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return core.Tail{}, false, nil
@@ -125,43 +176,65 @@ func readJSONLFile(path string, k int, parse func(map[string]any) []core.Row) (c
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
 	first := info.Size() > tailBytes // a partial first line is skipped
+
+	var (
+		ring        []deferredRow
+		ringPos     int
+		ringCount   int
+		toolCalls   []core.Row
+		toolResults map[string]struct{}
+	)
+	if k > 0 {
+		ring = make([]deferredRow, k)
+	}
+	emit := func(d deferredRow) {
+		if d.row.Kind == "tool_call" && d.row.ToolID != "" {
+			toolCalls = append(toolCalls, d.row)
+		} else if d.row.Kind == "tool_result" && d.row.ToolID != "" {
+			if toolResults == nil {
+				toolResults = make(map[string]struct{})
+			}
+			toolResults[d.row.ToolID] = struct{}{}
+		}
+		if k > 0 {
+			ring[ringPos] = d
+			ringPos++
+			if ringPos == k {
+				ringPos = 0
+			}
+			ringCount++
+		}
+	}
+
 	for sc.Scan() {
 		if first {
 			first = false
 			continue
 		}
-		var m map[string]any
-		if err := json.Unmarshal(sc.Bytes(), &m); err != nil {
-			continue
-		}
-		t.Rows = append(t.Rows, parse(m)...)
+		decode(sc.Bytes(), emit)
 	}
-	t.Pending = pending(t.Rows)
-	if len(t.Rows) > k {
-		t.Rows = t.Rows[len(t.Rows)-k:]
+
+	for _, c := range toolCalls {
+		if _, done := toolResults[c.ToolID]; !done {
+			t.Pending = append(t.Pending, c)
+		}
+	}
+	if k > 0 && ringCount > 0 {
+		n := ringCount
+		start := 0
+		if n > k {
+			n = k
+			start = ringPos
+		}
+		t.Rows = make([]core.Row, n)
+		for i := 0; i < n; i++ {
+			t.Rows[i] = materialize(ring[(start+i)%k])
+		}
 	}
 	if n := len(t.Rows); n > 0 && t.Rows[n-1].At.After(t.LastAt) {
 		t.LastAt = t.Rows[n-1].At
 	}
 	return t, true, nil
-}
-
-// pending are the tool calls among rows whose result never came, oldest
-// first.
-func pending(rows []core.Row) []core.Row {
-	results := map[string]bool{}
-	for _, r := range rows {
-		if r.Kind == "tool_result" && r.ToolID != "" {
-			results[r.ToolID] = true
-		}
-	}
-	var out []core.Row
-	for _, r := range rows {
-		if r.Kind == "tool_call" && r.ToolID != "" && !results[r.ToolID] {
-			out = append(out, r)
-		}
-	}
-	return out
 }
 
 func newest(paths []string) string {
@@ -184,176 +257,343 @@ func when(s string) time.Time {
 	return t
 }
 
-// textOnly joins the text blocks of a content array or string, leaving tool
-// blocks to their own rows.
-func textOnly(v any) string {
-	switch c := v.(type) {
-	case string:
-		return c
-	case []any:
-		var parts []string
-		for _, item := range c {
-			if m, ok := item.(map[string]any); ok && (str(m, "type") == "text" || str(m, "type") == "input_text" || str(m, "type") == "output_text") {
-				parts = append(parts, str(m, "text"))
-			}
+// textOnlyRaw joins the text blocks of a JSON content array or string, leaving
+// tool blocks to their own rows.
+func textOnlyRaw(raw json.RawMessage) string {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 {
+		return ""
+	}
+	switch raw[0] {
+	case '"':
+		var s string
+		if json.Unmarshal(raw, &s) == nil {
+			return s
 		}
-		return strings.Join(parts, " ")
-	}
-	return ""
-}
-
-// contentText joins the text of a content array or string, and the error
-// fields a harness writes beside it.
-func contentText(v any) string {
-	switch c := v.(type) {
-	case string:
-		return c
-	case []any:
-		var parts []string
-		for _, item := range c {
-			m, ok := item.(map[string]any)
-			if !ok {
-				continue
-			}
-			switch str(m, "type") {
-			case "text", "input_text", "output_text":
-				parts = append(parts, str(m, "text"))
-			case "tool_result":
-				parts = append(parts, contentText(m["content"]))
-			case "tool_use", "toolCall":
-				parts = append(parts, str(m, "name")+"(…)")
-			}
+	case '[':
+		var items []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
 		}
-		return strings.Join(parts, " ")
-	}
-	return ""
-}
-
-// claudeRow: assistant rows carry text and tool_use blocks (isApiErrorMessage
-// marks an API error); user rows carry tool_result blocks (is_error) or the
-// user's text. Each tool block is its own row, so parallel calls keep their
-// pairing.
-func claudeRow(m map[string]any) []core.Row {
-	typ := str(m, "type")
-	if typ != "assistant" && typ != "user" {
-		return nil
-	}
-	msg, _ := m["message"].(map[string]any)
-	id, at := str(m, "uuid"), when(str(m, "timestamp"))
-	var out []core.Row
-	text := textOnly(msg["content"])
-	if e, _ := m["isApiErrorMessage"].(bool); e {
-		return []core.Row{{ID: id, At: at, Kind: "error", Text: text, Error: true}}
-	}
-	n := 0
-	if items, ok := msg["content"].([]any); ok {
+		if json.Unmarshal(raw, &items) != nil {
+			return ""
+		}
+		var parts []string
 		for _, item := range items {
-			b, _ := item.(map[string]any)
-			switch str(b, "type") {
-			case "tool_use":
-				n++
-				out = append(out, core.Row{ID: id + "/" + str(b, "id"), At: at, Kind: "tool_call", Text: str(b, "name") + "(…)", ToolID: str(b, "id")})
+			if item.Type == "text" || item.Type == "input_text" || item.Type == "output_text" {
+				parts = append(parts, item.Text)
+			}
+		}
+		return strings.Join(parts, " ")
+	}
+	return ""
+}
+
+// contentTextRaw joins the text of a JSON content array or string, and the
+// error fields a harness writes beside it.
+func contentTextRaw(raw json.RawMessage) string {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 {
+		return ""
+	}
+	switch raw[0] {
+	case '"':
+		var s string
+		if json.Unmarshal(raw, &s) == nil {
+			return s
+		}
+	case '[':
+		var items []struct {
+			Type    string          `json:"type"`
+			Text    string          `json:"text"`
+			Name    string          `json:"name"`
+			Content json.RawMessage `json:"content"`
+		}
+		if json.Unmarshal(raw, &items) != nil {
+			return ""
+		}
+		var parts []string
+		for _, item := range items {
+			switch item.Type {
+			case "text", "input_text", "output_text":
+				parts = append(parts, item.Text)
 			case "tool_result":
-				n++
-				r := core.Row{ID: id + "/" + str(b, "tool_use_id"), At: at, Kind: "tool_result", Text: contentText(b["content"]), ToolID: str(b, "tool_use_id")}
-				if e, _ := b["is_error"].(bool); e {
-					r.Error = true
-				}
-				out = append(out, r)
+				parts = append(parts, contentTextRaw(item.Content))
+			case "tool_use", "toolCall":
+				parts = append(parts, item.Name+"(…)")
+			}
+		}
+		return strings.Join(parts, " ")
+	}
+	return ""
+}
+
+type claudeLine struct {
+	Type              string `json:"type"`
+	UUID              string `json:"uuid"`
+	Timestamp         string `json:"timestamp"`
+	IsApiErrorMessage bool   `json:"isApiErrorMessage"`
+	Message           struct {
+		Content json.RawMessage `json:"content"`
+	} `json:"message"`
+}
+
+type claudeContentBlock struct {
+	Type      string          `json:"type"`
+	ID        string          `json:"id"`
+	Name      string          `json:"name"`
+	ToolUseID string          `json:"tool_use_id"`
+	IsError   bool            `json:"is_error"`
+	Content   json.RawMessage `json:"content"`
+}
+
+// decodeClaudeLine: assistant rows carry text and tool_use blocks
+// (isApiErrorMessage marks an API error); user rows carry tool_result blocks
+// (is_error) or the user's text. Each tool block is its own row, so parallel
+// calls keep their pairing.
+func decodeClaudeLine(data []byte, emit func(deferredRow)) {
+	var line claudeLine
+	if json.Unmarshal(data, &line) != nil {
+		return
+	}
+	if line.Type != "assistant" && line.Type != "user" {
+		return
+	}
+	id, at := line.UUID, when(line.Timestamp)
+	content := bytes.TrimSpace(line.Message.Content)
+	if line.IsApiErrorMessage {
+		emit(deferredRow{
+			row:  core.Row{ID: id, At: at, Kind: "error", Error: true},
+			raw:  content,
+			mode: textModeTextOnly,
+		})
+		return
+	}
+	var items []claudeContentBlock
+	toolCount := 0
+	sawText := false
+	if len(content) > 0 && content[0] == '[' && json.Unmarshal(content, &items) == nil {
+		for _, b := range items {
+			switch b.Type {
+			case "tool_use", "tool_result":
+				toolCount++
+			case "text", "input_text", "output_text":
+				sawText = true
 			}
 		}
 	}
-	if n == 0 || strings.TrimSpace(text) != "" && typ == "assistant" {
-		out = append([]core.Row{{ID: id, At: at, Kind: "message", Text: text}}, out...)
+	if toolCount == 0 {
+		emit(deferredRow{
+			row:  core.Row{ID: id, At: at, Kind: "message"},
+			raw:  content,
+			mode: textModeTextOnly,
+		})
+		return
 	}
-	return out
-}
-
-// codexRow: response_item rows carry messages, tool calls and their outputs;
-// an event_msg of type error or carrying a non-null error object (such as an
-// aborted task_complete) is the harness's own error flag.
-func codexRow(m map[string]any) []core.Row {
-	p, _ := m["payload"].(map[string]any)
-	if p == nil {
-		return nil
-	}
-	r := core.Row{ID: str(m, "ordinal"), At: when(str(m, "timestamp"))}
-	if r.ID == "" {
-		if n, ok := m["ordinal"].(float64); ok {
-			r.ID = strconv.Itoa(int(n))
+	if line.Type == "assistant" && sawText {
+		if text := textOnlyRaw(content); strings.TrimSpace(text) != "" {
+			emit(deferredRow{
+				row:  core.Row{ID: id, At: at, Kind: "message", Text: text},
+				mode: textLiteral,
+			})
 		}
 	}
-	switch str(m, "type") {
+	for _, b := range items {
+		switch b.Type {
+		case "tool_use":
+			emit(deferredRow{
+				row:  core.Row{ID: id + "/" + b.ID, At: at, Kind: "tool_call", Text: b.Name + "(…)", ToolID: b.ID},
+				mode: textLiteral,
+			})
+		case "tool_result":
+			emit(deferredRow{
+				row:  core.Row{ID: id + "/" + b.ToolUseID, At: at, Kind: "tool_result", Error: b.IsError, ToolID: b.ToolUseID},
+				raw:  b.Content,
+				mode: textModeContent,
+			})
+		}
+	}
+}
+
+type codexOrdinal string
+
+func (o *codexOrdinal) UnmarshalJSON(data []byte) error {
+	data = bytes.TrimSpace(data)
+	if len(data) == 0 || bytes.Equal(data, []byte("null")) {
+		*o = ""
+		return nil
+	}
+	if data[0] == '"' {
+		var s string
+		if err := json.Unmarshal(data, &s); err != nil {
+			return err
+		}
+		*o = codexOrdinal(s)
+		return nil
+	}
+	var n float64
+	if json.Unmarshal(data, &n) == nil {
+		*o = codexOrdinal(strconv.Itoa(int(n)))
+	} else {
+		*o = ""
+	}
+	return nil
+}
+
+type codexLine struct {
+	Type      string          `json:"type"`
+	Timestamp string          `json:"timestamp"`
+	Ordinal   codexOrdinal    `json:"ordinal"`
+	Payload   json.RawMessage `json:"payload"`
+}
+
+type codexPayload struct {
+	Type    string          `json:"type"`
+	Message string          `json:"message"`
+	TurnID  string          `json:"turn_id"`
+	Error   json.RawMessage `json:"error"`
+	Role    string          `json:"role"`
+	Content json.RawMessage `json:"content"`
+	Text    string          `json:"text"`
+	CallID  string          `json:"call_id"`
+	Name    string          `json:"name"`
+	Output  json.RawMessage `json:"output"`
+}
+
+// decodeCodexLine: response_item rows carry messages, tool calls and their
+// outputs; an event_msg of type error or carrying a non-null error object
+// (such as an aborted task_complete) is the harness's own error flag.
+func decodeCodexLine(data []byte, emit func(deferredRow)) {
+	var line codexLine
+	if json.Unmarshal(data, &line) != nil {
+		return
+	}
+	if line.Type != "event_msg" && line.Type != "response_item" {
+		return
+	}
+	payload := bytes.TrimSpace(line.Payload)
+	if len(payload) == 0 || payload[0] != '{' {
+		return
+	}
+	var p codexPayload
+	if json.Unmarshal(payload, &p) != nil {
+		return
+	}
+	r := core.Row{ID: string(line.Ordinal), At: when(line.Timestamp)}
+	switch line.Type {
 	case "event_msg":
-		switch {
-		case str(p, "type") == "error":
-			r.Kind, r.Error, r.Text, r.ToolID = "error", true, str(p, "message"), str(p, "turn_id")
-		default:
-			errObj, _ := p["error"].(map[string]any)
-			msg := str(errObj, "message")
-			if msg == "" {
-				return nil
-			}
-			r.Kind, r.Error, r.Text, r.ToolID = "error", true, msg, str(p, "turn_id")
+		if p.Type == "error" {
+			r.Kind, r.Error, r.Text, r.ToolID = "error", true, p.Message, p.TurnID
+			emit(deferredRow{row: r, mode: textLiteral})
+			return
 		}
+		errRaw := bytes.TrimSpace(p.Error)
+		if len(errRaw) == 0 || errRaw[0] != '{' {
+			return
+		}
+		var errObj struct {
+			Message string `json:"message"`
+		}
+		if json.Unmarshal(errRaw, &errObj) != nil || errObj.Message == "" {
+			return
+		}
+		r.Kind, r.Error, r.Text, r.ToolID = "error", true, errObj.Message, p.TurnID
+		emit(deferredRow{row: r, mode: textLiteral})
 	case "response_item":
-		switch str(p, "type") {
+		switch p.Type {
 		case "message", "agent_message":
-			if role := str(p, "role"); role != "" && role != "user" && role != "assistant" {
-				return nil // developer and system rows are the prompt, not the conversation
+			if p.Role != "" && p.Role != "user" && p.Role != "assistant" {
+				return // developer and system rows are the prompt, not the conversation
 			}
-			r.Kind, r.Text = "message", contentText(p["content"])
-			if r.Text == "" {
-				r.Text = str(p, "text")
-			}
+			r.Kind, r.Text = "message", p.Text
+			emit(deferredRow{row: r, raw: p.Content, mode: textModeContentFallback})
 		case "function_call", "custom_tool_call":
-			r.Kind, r.ToolID, r.Text = "tool_call", str(p, "call_id"), str(p, "name")+"(…)"
+			r.Kind, r.ToolID, r.Text = "tool_call", p.CallID, p.Name+"(…)"
+			emit(deferredRow{row: r, mode: textLiteral})
 		case "function_call_output", "custom_tool_call_output":
-			r.Kind, r.ToolID, r.Text = "tool_result", str(p, "call_id"), contentText(p["output"])
-		default:
-			return nil
+			r.Kind, r.ToolID = "tool_result", p.CallID
+			emit(deferredRow{row: r, raw: p.Output, mode: textModeContent})
 		}
-	default:
-		return nil
 	}
-	return []core.Row{r}
 }
 
-// piRow: message rows carry the role; an assistant message's stopReason
+type piLine struct {
+	Type      string          `json:"type"`
+	ID        string          `json:"id"`
+	Timestamp string          `json:"timestamp"`
+	Message   json.RawMessage `json:"message"`
+}
+
+type piMessage struct {
+	Role         string          `json:"role"`
+	StopReason   string          `json:"stopReason"`
+	ErrorMessage string          `json:"errorMessage"`
+	ToolCallID   string          `json:"toolCallId"`
+	IsError      bool            `json:"isError"`
+	Content      json.RawMessage `json:"content"`
+}
+
+type piToolBlock struct {
+	Type string `json:"type"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// decodePiLine: message rows carry the role; an assistant message's stopReason
 // "error" and errorMessage, and a toolResult's isError, are the flags. Each
 // toolCall block is its own row.
-func piRow(m map[string]any) []core.Row {
-	if str(m, "type") != "message" {
-		return nil
+func decodePiLine(data []byte, emit func(deferredRow)) {
+	var line piLine
+	if json.Unmarshal(data, &line) != nil {
+		return
 	}
-	msg, _ := m["message"].(map[string]any)
-	id, at := str(m, "id"), when(str(m, "timestamp"))
-	switch str(msg, "role") {
+	if line.Type != "message" {
+		return
+	}
+	var msg piMessage
+	if msgRaw := bytes.TrimSpace(line.Message); len(msgRaw) > 0 && msgRaw[0] == '{' {
+		_ = json.Unmarshal(msgRaw, &msg)
+	}
+	id, at := line.ID, when(line.Timestamp)
+	switch msg.Role {
 	case "assistant":
-		r := core.Row{ID: id, At: at, Kind: "message", Text: contentText(msg["content"])}
-		if str(msg, "stopReason") == "error" {
+		r := core.Row{ID: id, At: at, Kind: "message"}
+		if msg.StopReason == "error" {
 			r.Kind, r.Error = "error", true
 		}
-		if e := str(msg, "errorMessage"); e != "" {
-			r.Error, r.Text = true, strings.TrimSpace(r.Text+" "+e)
+		mode := textModeContent
+		if msg.ErrorMessage != "" {
+			r.Error, r.Text = true, msg.ErrorMessage
+			mode = textModeContentAppendErr
 		}
-		out := []core.Row{r}
-		if items, ok := msg["content"].([]any); ok {
-			for _, item := range items {
-				if b, _ := item.(map[string]any); str(b, "type") == "toolCall" {
-					out = append(out, core.Row{ID: id + "/" + str(b, "id"), At: at, Kind: "tool_call", Text: str(b, "name") + "(…)", ToolID: str(b, "id")})
+		emit(deferredRow{row: r, raw: msg.Content, mode: mode})
+		content := bytes.TrimSpace(msg.Content)
+		if len(content) > 0 && content[0] == '[' {
+			var items []piToolBlock
+			if json.Unmarshal(content, &items) == nil {
+				for _, b := range items {
+					if b.Type == "toolCall" {
+						emit(deferredRow{
+							row:  core.Row{ID: id + "/" + b.ID, At: at, Kind: "tool_call", Text: b.Name + "(…)", ToolID: b.ID},
+							mode: textLiteral,
+						})
+					}
 				}
 			}
 		}
-		return out
 	case "toolResult":
-		r := core.Row{ID: id, At: at, Kind: "tool_result", Text: contentText(msg["content"]), ToolID: str(msg, "toolCallId")}
-		if e, _ := msg["isError"].(bool); e {
-			r.Error = true
-		}
-		return []core.Row{r}
+		emit(deferredRow{
+			row:  core.Row{ID: id, At: at, Kind: "tool_result", Error: msg.IsError, ToolID: msg.ToolCallID},
+			raw:  msg.Content,
+			mode: textModeContent,
+		})
+	default:
+		emit(deferredRow{
+			row:  core.Row{ID: id, At: at, Kind: "message"},
+			raw:  msg.Content,
+			mode: textModeContent,
+		})
 	}
-	return []core.Row{{ID: id, At: at, Kind: "message", Text: contentText(msg["content"])}}
 }
 
 // readAgy reads the last k steps of a conversation database: a step with

@@ -21,7 +21,16 @@ import (
 // it decides what they mean. Each finding is told once (store.HealthMark).
 
 func (e Env) health(ctx context.Context, orch agent, s Session, rec agent) error {
-	tail, ok, err := transcript.Read(ctx, e.harnessDirs(), rec.Kind, rec.Session(), core.TailRows)
+	var (
+		tail core.Tail
+		ok   bool
+		err  error
+	)
+	if e.TranscriptCache != nil {
+		tail, ok, err = e.TranscriptCache.Read(ctx, e.harnessDirs(), rec.Kind, rec.Session(), core.TailRows)
+	} else {
+		tail, ok, err = transcript.Read(ctx, e.harnessDirs(), rec.Kind, rec.Session(), core.TailRows)
+	}
 	if err != nil || !ok {
 		return err
 	}

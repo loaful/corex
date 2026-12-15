@@ -16,6 +16,7 @@ import (
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/rex"
 	"github.com/loaful/corex/internal/store"
+	"github.com/loaful/corex/internal/transcript"
 )
 
 // A live Epic lead (sessionLead: a delivery Epic's implementer, a design
@@ -173,6 +174,9 @@ func (e Env) WatchSession(ctx context.Context, key core.SessionKey) error {
 		return nil
 	}
 	defer unlock()
+	if e.TranscriptCache == nil {
+		e.TranscriptCache = transcript.NewCache()
+	}
 	for failures := 0; ; {
 		recs, err := e.agents()
 		if err != nil {

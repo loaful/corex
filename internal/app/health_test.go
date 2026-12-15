@@ -13,6 +13,7 @@ import (
 	"github.com/loaful/corex/internal/crew"
 	"github.com/loaful/corex/internal/rex"
 	"github.com/loaful/corex/internal/store"
+	"github.com/loaful/corex/internal/transcript"
 )
 
 // healthWorld is stuckWorld without stuck mail: the peer codex has a Codex
@@ -921,5 +922,57 @@ func TestAgyPersonalStealthNonErrorStopProducesNoTurnErrorOrDesktopNotice(t *tes
 	}
 	if len(*desktop) != 1 {
 		t.Fatalf("TERMINAL_CUSTOM_HOOK after ERROR emitted extra desktop notice: %v", *desktop)
+	}
+}
+
+// With TranscriptCache enabled, Env.health still runs core.Assess against the
+// current clock on every tick: an unchanged transcript that starts fresh must
+// still report NoticeToolHung and NoticeStalled once e.Now() advances past
+// core.StalledFor.
+func TestHealthWithTranscriptCacheStillReportsStalledAndHungAsTimeAdvances(t *testing.T) {
+	e, term, orch, s, now, _ := healthWorld(t)
+	e.TranscriptCache = transcript.NewCache()
+
+	// Start with a fresh pending tool call at 01:30 and clock at 01:35 (5m < 15m).
+	*now = time.Date(2026, 11, 10, 1, 35, 0, 0, time.UTC)
+	p := writeRollout(t, e.TranscriptHome, codexCall)
+	writeClaude(t, e.TranscriptHome, claudeOK)
+	callAt := time.Date(2026, 11, 10, 1, 30, 0, 0, time.UTC)
+	if err := os.Chtimes(p, callAt, callAt); err != nil {
+		t.Fatal(err)
+	}
+	term.state = "working"
+
+	rec, ok, err := e.agentAt(block)
+	if err != nil || !ok {
+		t.Fatalf("agentAt: ok=%v err=%v", ok, err)
+	}
+
+	// Tick 1: warms the cache; neither stalled nor hung yet.
+	if err := e.health(context.Background(), orch, s, rec); err != nil {
+		t.Fatal(err)
+	}
+	if inbox := inboxOf(t, e, "orch-01"); len(inbox) != 0 {
+		t.Fatalf("unexpected early notices: %v", inbox)
+	}
+
+	// Advance clock by 20 minutes without touching the transcript file.
+	*now = callAt.Add(core.StalledFor + 5*time.Minute)
+
+	// Tick 2: cache hit on unchanged file, but Assess must still fire both notices.
+	if err := e.health(context.Background(), orch, s, rec); err != nil {
+		t.Fatal(err)
+	}
+	inbox := inboxOf(t, e, "orch-01")
+	if len(inbox) != 2 {
+		t.Fatalf("want 2 notices (tool_hung + stalled) after time advance on cached transcript, got %v", inbox)
+	}
+	var bodies []string
+	for _, id := range inbox {
+		bodies = append(bodies, mailBody(t, e, "orch-01", id))
+	}
+	all := strings.Join(bodies, "\n")
+	if !strings.Contains(all, core.NoticeToolHung) || !strings.Contains(all, core.NoticeStalled) {
+		t.Fatalf("notices missing tool_hung or stalled:\n%s", all)
 	}
 }

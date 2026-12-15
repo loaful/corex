@@ -18,6 +18,7 @@ import (
 	"github.com/loaful/corex/internal/crew"
 	"github.com/loaful/corex/internal/rex"
 	"github.com/loaful/corex/internal/store"
+	"github.com/loaful/corex/internal/transcript"
 )
 
 // Terminal is the part of Rex the adapter drives; rex.Client implements it.
@@ -93,7 +94,10 @@ type Env struct {
 	// transcripts under; Notify reaches the user's desktop (nil: macOS
 	// notification center).
 	TranscriptHome string
-	Notify         func(title, text string)
+	// TranscriptCache caches resolved transcript paths and stat-validated
+	// tails across watchdog polls; nil reads statelessly.
+	TranscriptCache *transcript.Cache
+	Notify          func(title, text string)
 	// Ancestors is the calling process and its ancestors, nearest first; nil
 	// reads them from the OS.
 	Ancestors func() ([]proc, error)
