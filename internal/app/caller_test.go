@@ -345,6 +345,13 @@ func TestCallerRexBlockFallbackEnforcesAncestry(t *testing.T) {
 		if f := Classify(err); err == nil || f.Code != fault.PermissionDenied || f.Details["reason"] != "nested_caller" {
 			t.Fatalf("Caller = %+v, %v; want permission_denied nested_caller", loc, err)
 		}
+		// A same-kind agent the worker started in its tool shell is nested too.
+		e.Ancestors = func() ([]proc, error) {
+			return []proc{{os.Getpid(), "corex"}, {999990, "zsh"}, {999991, "codex"}, {999992, "zsh"}, {999993, "codex"}, {workerPID, "node"}}, nil
+		}
+		if loc, err := e.Caller(context.Background(), envOf("REX_BLOCK", workerBlock)); err == nil || Classify(err).Details["reason"] != "nested_caller" {
+			t.Fatalf("Caller under a same-kind nested harness = %+v, %v; want nested_caller", loc, err)
+		}
 		// The worker's own launcher-hosted binary is the worker's.
 		e.Ancestors = func() ([]proc, error) {
 			return []proc{{os.Getpid(), "corex"}, {999990, "zsh"}, {999993, "codex"}, {workerPID, "node"}}, nil
