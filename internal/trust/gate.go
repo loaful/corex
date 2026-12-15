@@ -1,6 +1,7 @@
 package trust
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -119,10 +120,20 @@ func (g Gate) readBook() (book, error) {
 	if err != nil {
 		return b, err
 	}
-	if err := json.Unmarshal(raw, &b); err != nil {
+	if b, err = decodeBook(raw); err != nil {
 		return b, fmt.Errorf("%s: %w", g.bookPath(), err)
 	}
 	return b, nil
+}
+
+// decodeBook decodes a trust book, which is a JSON object: null, or any
+// other value, is no book (encoding/json would read null as an empty one).
+func decodeBook(raw []byte) (book, error) {
+	var b book
+	if t := bytes.TrimSpace(raw); len(t) == 0 || t[0] != '{' {
+		return b, errors.New("not a trust book (a JSON object)")
+	}
+	return b, json.Unmarshal(raw, &b)
 }
 
 func (g Gate) writeBook(b book) error {
@@ -190,32 +201,83 @@ const (
 	LegacySuperseded Legacy = "superseded" // a book was already there: the legacy one was removed unread
 )
 
-// LegacyPending is the path of a book an earlier version left in the state
-// directory, not yet retired; "" when there is none, or when the two paths
-// name one file (the config directory reached through the state directory,
-// by a symlink or a COREX_HOME inside it). An error is a book that cannot be
-// looked up: nothing may write the book past it (consumeLegacy), since a
-// legacy book left behind could bring back trust removed meanwhile.
-func (g Gate) LegacyPending() (string, error) {
+// legacyPlan is what retiring the legacy book would do: none to retire;
+// moved, writing its bytes as the config book; or superseded by the config
+// book, which is first rewritten as a file of its own when the two are
+// links to one file (a hard link, or a symbolic link either way), so that
+// removing the legacy name cannot take the config book with it.
+type legacyPlan struct {
+	path  string // the legacy book; "" when there is none to retire
+	did   Legacy
+	write []byte // what to write as the config book first, if anything
+}
+
+// planLegacy judges the legacy book without the lock and without writing:
+// consumeLegacy carries the plan out under the lock, a preview reads the
+// book the write would start from with it, and install setup's dry run and
+// install status report it. A state directory that is the config directory
+// (by a symbolic link, or a COREX_HOME inside it) holds one book, not two.
+// An error is a book that cannot be looked up or read, or does not decode:
+// nothing is retired past it, since a legacy book left behind could bring
+// back trust removed meanwhile.
+func (g Gate) planLegacy() (legacyPlan, error) {
 	if g.State == "" || g.Config == "" {
-		return "", nil
+		return legacyPlan{}, nil
 	}
-	legacy := g.legacyPath()
+	legacy, book := g.legacyPath(), g.bookPath()
 	li, err := os.Stat(legacy)
 	if errors.Is(err, fs.ErrNotExist) {
-		return "", nil
+		return legacyPlan{}, nil
 	}
 	if err != nil {
-		return "", fmt.Errorf("look up the trust book an earlier version may have left at %s: %w", legacy, err)
+		return legacyPlan{}, fmt.Errorf("look up the trust book an earlier version may have left at %s: %w", legacy, err)
 	}
-	ci, err := os.Stat(g.bookPath())
-	switch {
-	case err == nil && os.SameFile(li, ci):
-		return "", nil
-	case err != nil && !errors.Is(err, fs.ErrNotExist):
-		return "", fmt.Errorf("look up the trust book at %s: %w", g.bookPath(), err)
+	if ld, err := os.Stat(filepath.Dir(legacy)); err == nil {
+		if cd, err := os.Stat(filepath.Dir(book)); err == nil && os.SameFile(ld, cd) {
+			return legacyPlan{}, nil // one directory: the legacy book is the book
+		}
 	}
-	return legacy, nil
+	raw, err := os.ReadFile(legacy)
+	if err != nil {
+		return legacyPlan{}, fmt.Errorf("read the trust book an earlier version left at %s: %w", legacy, err)
+	}
+	if _, err := decodeBook(raw); err != nil {
+		return legacyPlan{}, fmt.Errorf("the trust book an earlier version left at %s does not decode, so it was not moved to %s: %w", legacy, book, err)
+	}
+	ci, err := os.Stat(book)
+	if errors.Is(err, fs.ErrNotExist) {
+		return legacyPlan{path: legacy, did: LegacyMoved, write: raw}, nil
+	}
+	if err != nil {
+		return legacyPlan{}, fmt.Errorf("look up the trust book at %s: %w", book, err)
+	}
+	cur, err := os.ReadFile(book)
+	if err != nil {
+		return legacyPlan{}, fmt.Errorf("read the trust book at %s: %w", book, err)
+	}
+	if _, err := decodeBook(cur); err != nil {
+		return legacyPlan{}, fmt.Errorf("the trust book at %s does not decode, so the one an earlier version left at %s was kept: %w", book, legacy, err)
+	}
+	p := legacyPlan{path: legacy, did: LegacySuperseded}
+	if os.SameFile(li, ci) {
+		p.write = cur
+	}
+	return p, nil
+}
+
+// LegacyPending is the path of a book an earlier version left in the state
+// directory, not yet retired; "" when there is none. An error is a book
+// that cannot be judged (planLegacy).
+func (g Gate) LegacyPending() (string, error) {
+	p, err := g.planLegacy()
+	return p.path, err
+}
+
+// PreviewLegacy is what MigrateLegacy would do now, decided as it would
+// decide, without the lock and without writing.
+func (g Gate) PreviewLegacy() (Legacy, error) {
+	p, err := g.planLegacy()
+	return p.did, err
 }
 
 // MigrateLegacy moves the book an earlier version kept in the state
@@ -230,80 +292,40 @@ func (g Gate) MigrateLegacy(ctx context.Context) (Legacy, error) {
 	return did, err
 }
 
-// consumeLegacy, under the book's lock, retires the legacy book: copied to
-// the config directory when no book is there yet, then removed. Nothing
-// reads it for trust afterwards, so a grant or root the user removes later
-// cannot come back from it. It is removed only once a book that decodes
-// stands in the config directory; a legacy book that does not decode, or a
-// config book that does not, is kept and reported, and the write that found
-// it fails.
+// consumeLegacy, under the book's lock, retires the legacy book as
+// planLegacy decides: the config book written first when the plan says so,
+// then the legacy name removed. Nothing reads it for trust afterwards, so a
+// grant or root the user removes later cannot come back from it. A plan
+// that fails keeps the legacy book, and the write that found it fails.
 func (g Gate) consumeLegacy() (Legacy, error) {
-	legacy, err := g.LegacyPending()
-	if err != nil || legacy == "" {
+	p, err := g.planLegacy()
+	if err != nil || p.path == "" {
 		return LegacyNone, err
 	}
-	raw, err := g.legacyBook(legacy)
-	if err != nil || raw == nil {
-		return LegacyNone, err
-	}
-	did := LegacySuperseded
-	cur, err := os.ReadFile(g.bookPath())
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		if err := fsutil.WriteAtomic(g.bookPath(), raw); err != nil {
+	if p.write != nil {
+		if err := fsutil.WriteAtomic(g.bookPath(), p.write); err != nil {
 			return LegacyNone, err
 		}
-		did = LegacyMoved
-	case err != nil:
-		return LegacyNone, err
-	default:
-		if err := json.Unmarshal(cur, new(book)); err != nil {
-			return LegacyNone, fmt.Errorf("the trust book at %s does not decode, so the one an earlier version left at %s was kept: %w", g.bookPath(), legacy, err)
-		}
 	}
-	if err := os.Remove(legacy); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return did, err
+	if err := os.Remove(p.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return p.did, err
 	}
-	return did, nil
-}
-
-// legacyBook is the legacy book's bytes once they decode as a book; nil when
-// it went meanwhile.
-func (g Gate) legacyBook(legacy string) ([]byte, error) {
-	raw, err := os.ReadFile(legacy)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	if err := json.Unmarshal(raw, new(book)); err != nil {
-		return nil, fmt.Errorf("the trust book an earlier version left at %s does not decode, so it was not moved to %s: %w", legacy, g.bookPath(), err)
-	}
-	return raw, nil
+	return p.did, nil
 }
 
 // previewBook is the book a write would start from, read without the lock
-// and without writing: the config book, or, while a legacy book waits to be
-// moved into an empty config directory, that book as the move would bring it
-// in. Only a preview reads it there; authorization reads the config book
-// alone (readBook).
+// and without writing, after the legacy book is judged as the write judges
+// it: the config book, or, while a legacy book waits to be moved into an
+// empty config directory, that book as the move would bring it in. Only a
+// preview reads it there; authorization reads the config book alone
+// (readBook).
 func (g Gate) previewBook() (book, error) {
-	legacy, err := g.LegacyPending()
+	p, err := g.planLegacy()
 	if err != nil {
 		return book{}, err
 	}
-	if legacy != "" {
-		if _, err := os.Stat(g.bookPath()); errors.Is(err, fs.ErrNotExist) {
-			raw, err := g.legacyBook(legacy)
-			if err != nil {
-				return book{}, err
-			}
-			if raw != nil {
-				var b book
-				return b, json.Unmarshal(raw, &b)
-			}
-		}
+	if p.did == LegacyMoved {
+		return decodeBook(p.write)
 	}
 	return g.readBook()
 }
