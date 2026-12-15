@@ -321,8 +321,8 @@ exit 1
 		t.Fatalf("install reset --dry-run: exit %d %s", code, env.Data)
 	}
 	var dryRes struct {
-		DryRun   bool `json:"dry_run"`
-		Wakers   []struct {
+		DryRun bool `json:"dry_run"`
+		Wakers []struct {
 			Handle string `json:"handle"`
 			Action string `json:"action"`
 			Live   bool   `json:"live"`
@@ -457,5 +457,231 @@ exit 1
 	}
 	if err := json.Unmarshal(uOut.Bytes(), &uEnv); err != nil || uCode != 6 || uEnv.OK || uEnv.Error == nil || uEnv.Error.Code != "guard_denied" {
 		t.Fatalf("unattended install reset = exit %d body=%s, want 6 guard_denied", uCode, uOut.String())
+	}
+}
+
+func TestInstallResetRefusesNestedOrIndeterminableDirs(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(t *testing.T, work string) (stateDir, xdgConfig, configDir string)
+	}{
+		{
+			name: "config nested directly inside state",
+			setup: func(t *testing.T, work string) (string, string, string) {
+				stateDir := filepath.Join(work, "state")
+				xdgConfig := filepath.Join(stateDir, "xdg")
+				return stateDir, xdgConfig, filepath.Join(xdgConfig, "corex")
+			},
+		},
+		{
+			name: "config nested inside state via symlink",
+			setup: func(t *testing.T, work string) (string, string, string) {
+				stateDir := filepath.Join(work, "state")
+				target := filepath.Join(stateDir, "nested-cfg")
+				if err := os.MkdirAll(target, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				link := filepath.Join(work, "xdg-link")
+				if err := os.Symlink(target, link); err != nil {
+					t.Fatal(err)
+				}
+				return stateDir, link, filepath.Join(link, "corex")
+			},
+		},
+		{
+			name: "state nested inside config",
+			setup: func(t *testing.T, work string) (string, string, string) {
+				xdgConfig := filepath.Join(work, "xdg")
+				configDir := filepath.Join(xdgConfig, "corex")
+				stateDir := filepath.Join(configDir, "state")
+				return stateDir, xdgConfig, configDir
+			},
+		},
+		{
+			name: "indeterminable config via dangling symlink",
+			setup: func(t *testing.T, work string) (string, string, string) {
+				stateDir := filepath.Join(work, "state")
+				broken := filepath.Join(work, "broken-xdg")
+				if err := os.Symlink(filepath.Join(work, "does-not-exist"), broken); err != nil {
+					t.Fatal(err)
+				}
+				return stateDir, broken, ""
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			isolate(t)
+			asTheUser(t)
+			work := t.TempDir()
+			stateDir, xdgConfig, configDir := tc.setup(t, work)
+
+			// Seed a live handle, runtime state, and legacy trust.json in stateDir.
+			agentDir := filepath.Join(stateDir, "amq-root", "agents", "claude-01")
+			if err := os.MkdirAll(agentDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			idFile := filepath.Join(stateDir, "identities", "claude-01.json")
+			if err := os.MkdirAll(filepath.Dir(idFile), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(idFile, []byte("{}\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			legacyTrust := filepath.Join(stateDir, "trust.json")
+			if err := os.WriteFile(legacyTrust, []byte(`{"grants":[],"roots":[]}`+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var cfgFile string
+			if configDir != "" {
+				if err := os.MkdirAll(configDir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				cfgFile = filepath.Join(configDir, "config.toml")
+				if err := os.WriteFile(cfgFile, []byte("hub_dirs = [\"/tmp/hub\"]\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			// Fake amq binary that logs any invocation — must never be called when validation aborts.
+			amqLog := filepath.Join(work, "amq.log")
+			fakeAmq := filepath.Join(work, "amq")
+			script := `#!/bin/sh
+echo "$@" >> "` + amqLog + `"
+exit 0
+`
+			if err := os.WriteFile(fakeAmq, []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("COREX_HOME", stateDir)
+			t.Setenv("XDG_CONFIG_HOME", xdgConfig)
+			t.Setenv("COREX_AMQ", fakeAmq)
+
+			for _, args := range [][]string{{"install", "reset", "--dry-run"}, {"install", "reset"}} {
+				code, env := machine(t, args...)
+				if code == 0 || env.OK {
+					t.Fatalf("%v unexpectedly succeeded: code=%d data=%s", args, code, env.Data)
+				}
+			}
+			if _, err := os.Stat(amqLog); err == nil {
+				t.Fatal("amq was invoked despite invalid directory containment")
+			}
+			if _, err := os.Stat(idFile); err != nil {
+				t.Fatalf("runtime state was modified despite abort: %v", err)
+			}
+			if _, err := os.Stat(legacyTrust); err != nil {
+				t.Fatalf("legacy trust.json was removed despite abort: %v", err)
+			}
+			if cfgFile != "" {
+				if _, err := os.Stat(cfgFile); err != nil {
+					t.Fatalf("config.toml was removed despite abort: %v", err)
+				}
+			}
+		})
+	}
+}
+
+func TestInstallResetPreservesUnrecognizedFiles(t *testing.T) {
+	isolate(t)
+	asTheUser(t)
+	stateDir := os.Getenv("COREX_HOME")
+	xdgConfig := os.Getenv("XDG_CONFIG_HOME")
+	corexCfg := filepath.Join(xdgConfig, "corex")
+
+	// Seed known corex runtime entries.
+	for _, rel := range []string{
+		filepath.Join("identities", "claude-01.json"),
+		filepath.Join("logs", "trust.log"),
+		"lifecycle.lock",
+	} {
+		p := filepath.Join(stateDir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("runtime\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(stateDir, "trust.json"), []byte(`{"grants":[],"roots":[]}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed unrelated user files and directories inside stateDir.
+	unrelatedFile := filepath.Join(stateDir, "user-notes.txt")
+	if err := os.WriteFile(unrelatedFile, []byte("do not delete\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unrelatedDirFile := filepath.Join(stateDir, "custom-dir", "keep.txt")
+	if err := os.MkdirAll(filepath.Dir(unrelatedDirFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(unrelatedDirFile, []byte("keep me\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Dry-run preview excludes unrelated entries from removed and lists them in skipped.
+	code, env := machine(t, "install", "reset", "--dry-run")
+	if code != 0 {
+		t.Fatalf("install reset --dry-run: exit %d %s", code, env.Data)
+	}
+	var dryRes struct {
+		Removed []string `json:"removed"`
+		Skipped []string `json:"skipped"`
+		Notes   []string `json:"notes"`
+	}
+	if err := json.Unmarshal(env.Data, &dryRes); err != nil {
+		t.Fatalf("unmarshal dry-run: %v %s", err, env.Data)
+	}
+	for _, name := range dryRes.Removed {
+		if name == "user-notes.txt" || name == "custom-dir" {
+			t.Fatalf("dry-run listed unrecognized entry %q in removed: %v", name, dryRes.Removed)
+		}
+	}
+	if strings.Join(dryRes.Skipped, ",") != "custom-dir,user-notes.txt" {
+		t.Fatalf("dry-run skipped = %v, want [custom-dir user-notes.txt]", dryRes.Skipped)
+	}
+	if _, err := os.Stat(filepath.Join(stateDir, "identities", "claude-01.json")); err != nil {
+		t.Fatal("dry-run must not delete runtime entries")
+	}
+
+	// 2. Real reset removes only known runtime entries and preserves unrecognized files.
+	code, env = machine(t, "install", "reset")
+	if code != 0 {
+		t.Fatalf("install reset: exit %d %s", code, env.Data)
+	}
+	var resetRes struct {
+		MigratedTrust bool     `json:"migrated_trust"`
+		Removed       []string `json:"removed"`
+		Skipped       []string `json:"skipped"`
+	}
+	if err := json.Unmarshal(env.Data, &resetRes); err != nil {
+		t.Fatalf("unmarshal reset: %v %s", err, env.Data)
+	}
+	if !resetRes.MigratedTrust {
+		t.Fatalf("expected legacy trust.json to be migrated: %+v", resetRes)
+	}
+	if strings.Join(resetRes.Skipped, ",") != "custom-dir,user-notes.txt" {
+		t.Fatalf("reset skipped = %v, want [custom-dir user-notes.txt]", resetRes.Skipped)
+	}
+	// Owned runtime entries were removed.
+	for _, rel := range []string{"identities", "logs", "lifecycle.lock", "trust.json"} {
+		if _, err := os.Stat(filepath.Join(stateDir, rel)); !os.IsNotExist(err) {
+			t.Fatalf("expected owned runtime entry %q to be removed, stat err=%v", rel, err)
+		}
+	}
+	// Migrated trust.json and state-version.json exist.
+	if _, err := os.Stat(filepath.Join(corexCfg, "trust.json")); err != nil {
+		t.Fatalf("migrated trust.json missing: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(stateDir, "state-version.json")); err != nil {
+		t.Fatalf("state-version.json missing: %v", err)
+	}
+	// Unrelated files survive completely intact.
+	if b, err := os.ReadFile(unrelatedFile); err != nil || string(b) != "do not delete\n" {
+		t.Fatalf("unrelated file altered or removed: %q err=%v", string(b), err)
+	}
+	if b, err := os.ReadFile(unrelatedDirFile); err != nil || string(b) != "keep me\n" {
+		t.Fatalf("unrelated dir file altered or removed: %q err=%v", string(b), err)
 	}
 }

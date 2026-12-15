@@ -319,6 +319,7 @@ type installResetResult struct {
 	MigratedTrust bool         `json:"migrated_trust,omitempty"`
 	Wakers        []resetWaker `json:"wakers"`
 	Removed       []string     `json:"removed"`
+	Skipped       []string     `json:"skipped,omitempty"`
 	StateVersion  int          `json:"state_version"`
 	Warnings      []string     `json:"warnings"`
 	Notes         []string     `json:"notes"`
@@ -356,6 +357,12 @@ func (r installResetResult) text(w io.Writer) error {
 			fmt.Fprintf(w, "    %s\n", name)
 		}
 	}
+	if len(r.Skipped) > 0 {
+		fmt.Fprintln(w, "  unrecognized entries (left untouched):")
+		for _, name := range r.Skipped {
+			fmt.Fprintf(w, "    %s\n", name)
+		}
+	}
 	fmt.Fprintf(w, "  state schema version: %d\n", r.StateVersion)
 	for _, warn := range r.Warnings {
 		fmt.Fprintf(w, "\nwarning: %s\n", warn)
@@ -366,17 +373,93 @@ func (r installResetResult) text(w io.Writer) error {
 	return nil
 }
 
-func sameCleanPath(a, b string) bool {
-	if a == "" || b == "" {
+// canonicalPath resolves p to an absolute path with all symlinks along its
+// existing prefix evaluated. It fails closed if p is empty or if any existing
+// prefix cannot be inspected or resolved (for example, a broken symlink).
+func canonicalPath(p string) (string, error) {
+	if strings.TrimSpace(p) == "" {
+		return "", errors.New("empty directory path")
+	}
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return "", err
+	}
+	cur := filepath.Clean(abs)
+	var tail []string
+	for {
+		_, err := os.Lstat(cur)
+		if err == nil {
+			realCur, err := filepath.EvalSymlinks(cur)
+			if err != nil {
+				return "", fmt.Errorf("resolve symlinks for %q: %w", cur, err)
+			}
+			for i := len(tail) - 1; i >= 0; i-- {
+				realCur = filepath.Join(realCur, tail[i])
+			}
+			return filepath.Clean(realCur), nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return "", fmt.Errorf("stat %q: %w", cur, err)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return "", fmt.Errorf("cannot resolve ancestor of %q", p)
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+	}
+}
+
+func isSameOrWithin(target, base string) bool {
+	rel, err := filepath.Rel(base, target)
+	if err != nil {
 		return false
 	}
-	ca, cb := filepath.Clean(a), filepath.Clean(b)
-	if ca == cb {
-		return true
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+// validateResetDirs verifies directory ownership and real-path containment
+// relationships before retiring wakers or touching disk. Any indeterminable
+// path or overlap between state, persistent config, and home aborts the reset.
+func validateResetDirs(stateDir, configDir, home string) error {
+	stateReal, err := canonicalPath(stateDir)
+	if err != nil {
+		return fmt.Errorf("cannot verify state directory %q: %w", stateDir, err)
 	}
-	ra, ea := filepath.EvalSymlinks(ca)
-	rb, eb := filepath.EvalSymlinks(cb)
-	return ea == nil && eb == nil && ra == rb
+	if filepath.Dir(stateReal) == stateReal {
+		return fmt.Errorf("refusing to reset filesystem root %q", stateDir)
+	}
+	if info, err := os.Stat(stateReal); err == nil && !info.IsDir() {
+		return fmt.Errorf("refusing to reset state path %q: not a directory", stateDir)
+	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("cannot inspect state directory %q: %w", stateDir, err)
+	}
+
+	configReal, err := canonicalPath(configDir)
+	if err != nil {
+		return fmt.Errorf("cannot verify config directory %q: %w", configDir, err)
+	}
+	if isSameOrWithin(configReal, stateReal) {
+		return fmt.Errorf("refusing to reset state directory %q: persistent config directory %q is equal to or nested inside it", stateDir, configDir)
+	}
+	if isSameOrWithin(stateReal, configReal) {
+		return fmt.Errorf("refusing to reset state directory %q: state directory is nested inside persistent config directory %q", stateDir, configDir)
+	}
+
+	if home != "" {
+		homeReal, err := canonicalPath(home)
+		if err != nil {
+			return fmt.Errorf("cannot verify home directory %q: %w", home, err)
+		}
+		if isSameOrWithin(homeReal, stateReal) {
+			return fmt.Errorf("refusing to reset state directory %q: it is equal to or contains home directory %q", stateDir, home)
+		}
+	}
+	return nil
+}
+
+func isResettableEntry(name string) bool {
+	return store.IsRuntimeEntry(name) || name == "trust.json" || name == "trust.lock"
 }
 
 func installReset(c *cli.Ctx, in cli.Input) (cli.Result, error) {
@@ -385,10 +468,17 @@ func installReset(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		return cli.Result{}, err
 	}
 	home := userHome(c)
-	configDir, _ := core.ConfigDir(home, c.Getenv)
-	cleanState := filepath.Clean(paths.Home)
-	if cleanState == "" || cleanState == "." || cleanState == string(filepath.Separator) || sameCleanPath(cleanState, home) || sameCleanPath(cleanState, configDir) {
-		return cli.Result{}, fmt.Errorf("refusing to reset unsafe state directory %q", paths.Home)
+	configDir, err := core.ConfigDir(home, c.Getenv)
+	if err != nil {
+		return cli.Result{}, fmt.Errorf("cannot resolve persistent config directory: %w", err)
+	}
+	if err := validateResetDirs(paths.Home, configDir, home); err != nil {
+		return cli.Result{}, err
+	}
+
+	entries, err := os.ReadDir(paths.Home)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return cli.Result{}, err
 	}
 	dryRun := in.DryRun()
 	gate := trust.Gate{Config: configDir, State: paths.Home}
@@ -409,6 +499,16 @@ func installReset(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		Warnings:     []string{},
 		Notes:        []string{},
 	}
+	for _, en := range entries {
+		name := en.Name()
+		if isResettableEntry(name) {
+			res.Removed = append(res.Removed, name)
+		} else {
+			res.Skipped = append(res.Skipped, name)
+		}
+	}
+	sort.Strings(res.Removed)
+	sort.Strings(res.Skipped)
 
 	if len(handles) > 0 {
 		amqBin, err := amq.ResolveBin()
@@ -450,23 +550,15 @@ func installReset(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		}
 	}
 
-	entries, err := os.ReadDir(paths.Home)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return cli.Result{}, err
-	}
-	for _, en := range entries {
-		res.Removed = append(res.Removed, en.Name())
-	}
-	sort.Strings(res.Removed)
-
 	if dryRun {
 		res.Warnings = append(res.Warnings, "Unread mail in amq-root is removed with disposable runtime state.")
 		if needsTrustMigration {
 			res.Notes = append(res.Notes, fmt.Sprintf("Legacy trust.json in %s will be migrated to %s before clearing runtime state.", paths.Home, filepath.Join(configDir, "trust.json")))
 		}
-		if configDir != "" {
-			res.Notes = append(res.Notes, fmt.Sprintf("Persistent config and folder trust in %s will be preserved.", configDir))
+		if len(res.Skipped) > 0 {
+			res.Notes = append(res.Notes, fmt.Sprintf("Unrecognized entries in %s will be left untouched: %s.", paths.Home, strings.Join(res.Skipped, ", ")))
 		}
+		res.Notes = append(res.Notes, fmt.Sprintf("Persistent config and folder trust in %s will be preserved.", configDir))
 		return cli.Result{Data: res, Human: res.text}, nil
 	}
 
@@ -486,9 +578,10 @@ func installReset(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if err := paths.WriteStateVersion(); err != nil {
 		return cli.Result{}, err
 	}
-	if configDir != "" {
-		res.Notes = append(res.Notes, fmt.Sprintf("Persistent config and folder trust in %s were preserved.", configDir))
+	if len(res.Skipped) > 0 {
+		res.Notes = append(res.Notes, fmt.Sprintf("Unrecognized entries in %s were left untouched: %s.", paths.Home, strings.Join(res.Skipped, ", ")))
 	}
+	res.Notes = append(res.Notes, fmt.Sprintf("Persistent config and folder trust in %s were preserved.", configDir))
 	return cli.Result{Data: res, Human: res.text}, nil
 }
 
