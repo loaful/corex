@@ -63,12 +63,6 @@ const (
 	AmendVoid     = "void"
 )
 
-// AmendStates are an amendment's states, in the order it can move through
-// them.
-func AmendStates() []string {
-	return []string{AmendProposed, AmendApproved, AmendDropped, AmendVoid}
-}
-
 // Release is a reserved action a revision releases: Item, the exact text
 // of a Reserved: line or a Blocked on me entry, and Target, the exact
 // content it is released for (a merge's repo, PR, base, and head sha; a

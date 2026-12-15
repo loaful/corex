@@ -781,7 +781,7 @@ func (e Env) unrestIn(ctx context.Context, on Terminal, rec *agent, block, name 
 // lifecycle lock, as departed for epic_closed. Unlike a departure (park) it
 // tells nobody: everyone it would tell was in the session that was just
 // killed.
-func (e Env) parkClosed(ctx context.Context, epic core.SessionKey) ([]core.Handle, error) {
+func (e Env) parkClosed(epic core.SessionKey) ([]core.Handle, error) {
 	recs, err := e.agents()
 	if err != nil {
 		return nil, err

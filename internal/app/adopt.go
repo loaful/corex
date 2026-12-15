@@ -263,9 +263,9 @@ func (e Env) probeAdoption(ctx context.Context, loc Location, kind core.Kind, in
 						if !need.Has(core.RoleCaps(r.Role).Standing) {
 							continue
 						}
-						if reason, gone := e.ghostReason(ctx, p.server, r); gone {
+						if reason, gone := e.ghostReason(ctx, r); gone {
 							p.ghosts = append(p.ghosts, holderVerdict{holder: r, reason: reason, gone: true})
-						} else if to, moved := e.movedOut(ctx, p.server, r); moved {
+						} else if to, moved := e.movedOut(ctx, r); moved {
 							p.ghosts = append(p.ghosts, holderVerdict{holder: r, to: &to})
 						}
 					}
@@ -327,7 +327,6 @@ func (e Env) awaitEpicPolicy(ctx context.Context, session string) error {
 type adoptionCommit struct {
 	rec     agent
 	own     agent
-	hasOwn  bool
 	recs    []agent // the records Commit decided on, before its writes
 	arrived bool
 	known   bool
@@ -612,7 +611,7 @@ func (e Env) commitAdoption(ctx context.Context, p adoptionProbe, kind core.Kind
 			return c, fmt.Errorf("consume committed summon %s: %w", in.SummonToken, err)
 		}
 	}
-	c.rec, c.own, c.hasOwn, c.recs = rec, own, hasOwn, recs
+	c.rec, c.own, c.recs = rec, own, recs
 	return c, nil
 }
 
@@ -637,7 +636,7 @@ func (e Env) reconcileAdoption(ctx context.Context, p adoptionProbe, c adoptionC
 	if err := e.ensureSessionWatcher(rec); err != nil {
 		fmt.Fprintf(Diagnostics, "%v\n", err)
 	}
-	decision, err := e.provisionHeld(ctx, rec, c.own.Role)
+	decision, err := e.provisionHeld(ctx, rec)
 	if err != nil {
 		return Adoption{}, err
 	}
@@ -669,12 +668,11 @@ func (e Env) reconcileAdoption(ctx context.Context, p adoptionProbe, c adoptionC
 	return out, nil
 }
 
-// provisionHeld makes rec's mailbox, its doorbell holds (was is the role it
-// had), and its waker follow its lease, under its handle's lock: a roster
-// sweep removes a mailbox only under that lock and only while the lease is
-// not live (roster.go), so a mailbox made here after this adoption's commit
-// is never removed under the agent.
-func (e Env) provisionHeld(ctx context.Context, rec agent, was string) (amq.WakeDecision, error) {
+// provisionHeld makes rec's mailbox and its waker follow its lease, under its
+// handle's lock: a roster sweep removes a mailbox only under that lock and
+// only while the lease is not live (roster.go), so a mailbox made here after
+// this adoption's commit is never removed under the agent.
+func (e Env) provisionHeld(ctx context.Context, rec agent) (amq.WakeDecision, error) {
 	unlock, err := e.Store.LockHandle(ctx, rec.Handle)
 	if err != nil {
 		return 0, err
@@ -944,7 +942,7 @@ func (e Env) admitWithGhostReap(recs []agent, p adoptionProbe, server, session s
 // snapshot), and a live local foreground or Deferred (agent_not_foreground)
 // outcome is never treated as gone, matching Collect's parkIfGone. An
 // unreachable server proves nothing.
-func (e Env) ghostReason(ctx context.Context, server string, r agent) (string, bool) {
+func (e Env) ghostReason(ctx context.Context, r agent) (string, bool) {
 	if reason, gone := incarnationGone(r.Server, r.lease.Incarnation); gone {
 		return reason, true
 	}
@@ -1034,7 +1032,7 @@ func blockers(recs []agent, session core.SessionKey, h core.Handle, layout map[s
 // another session than r's record names: the operator moved its window out
 // (rex window move --to keeps the block, its process, and its agent). An
 // unreachable server, or a block Rex no longer places, proves no move.
-func (e Env) movedOut(ctx context.Context, server string, r agent) (rex.Block, bool) {
+func (e Env) movedOut(ctx context.Context, r agent) (rex.Block, bool) {
 	on, err := e.rexOf(r.Server)
 	if err != nil {
 		return rex.Block{}, false

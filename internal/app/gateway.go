@@ -514,20 +514,6 @@ func (e Env) checkedRecipients(from core.Endpoint, to []core.Handle, o Outgoing,
 	return eps, nil
 }
 
-// admits is post's gateway check of send o, run before anything is sent.
-func (e Env) admits(o Outgoing) error {
-	from, err := e.endpointOf(o.From)
-	if err != nil {
-		return err
-	}
-	links, err := e.Store.Links()
-	if err != nil {
-		return err
-	}
-	_, err = e.checkedRecipients(from, o.To, o, links)
-	return err
-}
-
 func (e Env) post(ctx context.Context, o Outgoing) (amq.Sent, []byte, error) {
 	from, err := e.endpointOf(o.From)
 	if err != nil {
@@ -999,19 +985,6 @@ func (e Env) personalLinked(rec agent, session string) (bool, error) {
 		}
 	}
 	return false, nil
-}
-
-// LinksOf lists the links of the Personal agent in loc.
-func (e Env) LinksOf(loc Location) ([]core.Link, error) {
-	rec, ok, err := e.agentIn(loc)
-	if err != nil || !ok {
-		return nil, err
-	}
-	me, err := e.gatewayEndpoint(rec)
-	if err != nil {
-		return nil, err
-	}
-	return e.linkedEpics(me)
 }
 
 // sentHere reports whether rec sent h from where it is now: its provenance

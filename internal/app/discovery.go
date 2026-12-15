@@ -158,7 +158,7 @@ func (e Env) followMoves(ctx context.Context, s Session) error {
 		if _, placed := s.windowOf[r.BlockID]; !r.Live() || !s.recorded(r) || placed {
 			continue
 		}
-		if to, moved := e.movedOut(ctx, s.server, r); moved {
+		if to, moved := e.movedOut(ctx, r); moved {
 			left[r.Handle] = away{rec: r, to: to}
 		}
 	}

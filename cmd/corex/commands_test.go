@@ -1210,3 +1210,123 @@ body
 		t.Fatalf("zero-prefix for-turn failure lost remaining counts: %+v (%s)", got0, r0.stdout)
 	}
 }
+
+// epic amend is both a declared group and a leaf command: epic --help shows
+// non-empty summaries for both amend and amend ..., epic amend --help lists
+// all four subcommands in text and JSON modes with aligned flags and (required)
+// markers, bare epic amend guides callers to subcommands and the proposal
+// signature, schema exports the epic amend group, and zero-flag commands like
+// version still print the Flags: heading.
+func TestEpicAmendGroupAndHelpRendering(t *testing.T) {
+	isolate(t)
+
+	// epic --help renders both amend and amend ... with non-empty summaries and no duplicates.
+	r := invoke(t, "", "epic", "--help", "--text")
+	if r.code != 0 {
+		t.Fatalf("epic --help: exit %d stderr=%q", r.code, r.stderr)
+	}
+	if count := strings.Count(r.stdout, "\n  amend ..."); count != 1 {
+		t.Fatalf("epic --help expected 1 'amend ...' row, got %d:\n%s", count, r.stdout)
+	}
+	for _, line := range strings.Split(r.stdout, "\n") {
+		if strings.HasPrefix(line, "  amend ...") {
+			rest := strings.TrimSpace(strings.TrimPrefix(line, "  amend ..."))
+			if rest == "" {
+				t.Errorf("epic --help has blank summary for 'amend ...': %q", line)
+			}
+		}
+	}
+
+	// epic amend --help in text mode shows Subcommands, aligned Flags, and (required).
+	r = invoke(t, "", "epic", "amend", "--help", "--text")
+	if r.code != 0 {
+		t.Fatalf("epic amend --help --text: exit %d stderr=%q", r.code, r.stderr)
+	}
+	for _, want := range []string{
+		"\nSubcommands:\n",
+		"  list     ",
+		"  show     ",
+		"  approve  ",
+		"  drop     ",
+		"\nFlags:\n",
+		"  --op-id          (op_id) ",
+		" (required)\n",
+		"  --json | --text  output mode",
+	} {
+		if !strings.Contains(r.stdout, want) {
+			t.Errorf("epic amend --help --text missing %q:\n%s", want, r.stdout)
+		}
+	}
+
+	// epic amend --help in JSON mode populates data.commands with all four subcommands.
+	code, env := machine(t, "epic", "amend", "--help")
+	if code != 0 {
+		t.Fatalf("epic amend --help --json: exit %d %+v", code, env.Error)
+	}
+	var amendHelp struct {
+		Command  string `json:"command"`
+		Help     string `json:"help"`
+		Commands []struct {
+			Name string `json:"name"`
+		} `json:"commands"`
+	}
+	if err := json.Unmarshal(env.Data, &amendHelp); err != nil {
+		t.Fatalf("decode epic amend --help: %v", err)
+	}
+	var subNames []string
+	for _, c := range amendHelp.Commands {
+		subNames = append(subNames, c.Name)
+	}
+	wantSubs := []string{"epic amend list", "epic amend show", "epic amend approve", "epic amend drop"}
+	if !slices.Equal(subNames, wantSubs) {
+		t.Errorf("epic amend --help commands = %v, want %v", subNames, wantSubs)
+	}
+
+	// Bare epic amend reports available subcommands alongside the proposal signature.
+	code, env = machine(t, "epic", "amend")
+	if code != 2 || env.code() != "usage" || env.Error == nil {
+		t.Fatalf("bare epic amend: exit %d %+v", code, env.Error)
+	}
+	for _, want := range []string{"list, show, approve, drop", "corex epic amend <session>"} {
+		if !strings.Contains(env.Error.Message, want) {
+			t.Errorf("bare epic amend message %q missing %q", env.Error.Message, want)
+		}
+	}
+
+	// corex schema exports the epic amend group with a non-empty summary.
+	code, env = machine(t, "schema")
+	if code != 0 {
+		t.Fatalf("schema: exit %d %+v", code, env.Error)
+	}
+	var sch struct {
+		Groups []struct {
+			Name    string `json:"name"`
+			Summary string `json:"summary"`
+		} `json:"groups"`
+	}
+	if err := json.Unmarshal(env.Data, &sch); err != nil {
+		t.Fatalf("decode schema: %v", err)
+	}
+	foundGroup := false
+	for _, g := range sch.Groups {
+		if g.Name == "epic amend" {
+			foundGroup = true
+			if strings.TrimSpace(g.Summary) == "" {
+				t.Errorf("schema epic amend group has empty summary")
+			}
+		}
+	}
+	if !foundGroup {
+		t.Errorf("schema groups missing 'epic amend': %+v", sch.Groups)
+	}
+
+	// version --help prints Flags: heading above --json | --text and omits commands in JSON.
+	r = invoke(t, "", "version", "--help", "--text")
+	if r.code != 0 || !strings.Contains(r.stdout, "\nFlags:\n  --json | --text  output mode") {
+		t.Errorf("version --help --text: exit %d\n%s", r.code, r.stdout)
+	}
+	code, env = machine(t, "version", "--help")
+	if code != 0 || strings.Contains(string(env.Data), `"commands"`) {
+		t.Errorf("version --help --json: exit %d data=%s", code, env.Data)
+	}
+}

@@ -1,10 +1,6 @@
 package app
 
 import (
-	"os"
-	"os/exec"
-	"time"
-
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/fault"
 	"github.com/loaful/corex/internal/store"
@@ -86,21 +82,16 @@ func (e Env) ResolveApprover(getenv func(string) string) (Approver, error) {
 // ApproverGate is GuardApprover on the default state directory, for the
 // command registry. Like HumanGate it needs no Rex or amq binary.
 func ApproverGate(getenv func(string) string) error {
-	if err := (Env{}).fenceConsult(); err != nil {
+	e, err := guardEnv(GuardHumanOnly, humanGuardHint)
+	if err != nil {
 		return err
 	}
-	paths, err := store.DefaultPaths()
-	if err != nil {
-		return humanRefused(GuardHumanOnly, "the adapter's state cannot be found (%v), so nothing tells who runs this command", err)
-	}
-	e := Env{Paths: paths, Store: store.Store{P: paths}, Now: time.Now, Getenv: os.Getenv, LookPath: exec.LookPath,
-		ClaudeDir: core.HarnessDirs(userHome(), os.Getenv).Claude}
 	_, err = e.ResolveApprover(getenv)
 	return err
 }
 
+const approverGuardHint = "an amendment is approved by the user's attended personal agent on their words (--asked), by the WeChat bridge on their challenge reply, or by the user in a terminal of their own"
+
 func approverRefused(reason, format string, a ...any) *fault.Error {
-	return fault.New(fault.GuardDenied, format, a...).
-		WithCause(ErrRefused).With("reason", reason).
-		WithHint("an amendment is approved by the user's attended personal agent on their words (--asked), by the WeChat bridge on their challenge reply, or by the user in a terminal of their own")
+	return guardRefused(reason, approverGuardHint, format, a...)
 }
