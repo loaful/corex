@@ -16,7 +16,8 @@ import (
 
 // occupy gives h the state an occupant leaves behind: its announcement
 // ledger, sent cursor, inject log, titles, task note, turn and turn error,
-// a queued window note, and its activity recency.
+// the Codex error it was told, a queued window note, and its activity
+// recency.
 func occupy(t *testing.T, e Env, h core.Handle) {
 	t.Helper()
 	at := time.Now()
@@ -28,6 +29,7 @@ func occupy(t *testing.T, e Env, h core.Handle) {
 		e.Store.SetTitleState(h, core.TitleState{Desired: "old task"}),
 		e.Store.SetTaskAsked(h, "s-old"),
 		e.Store.PutTurnError(h, store.TurnError{At: at, By: "test"}),
+		e.Store.PutCodexErrorTold(h, store.CodexErrorTold{By: "test", Row: "7", At: at}),
 		e.Store.PutTurn(h, store.TurnRecord{Seq: 1, Phase: core.TurnIdle, At: at}),
 		e.Store.AddWindowNote(h, "claude-02 joined your window"),
 		e.Store.TouchActivity(h, at),

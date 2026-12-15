@@ -184,7 +184,10 @@ func (e Env) readHookTail(ctx context.Context, kind core.Kind, in HookInput, rec
 // Codex runs Stop on normal completion and on a turn error alike, after
 // writing the error row to its rollout; an error it recovered from within
 // the turn is followed by more rows, so only a last row that is the turn's
-// own error counts.
+// own error counts. A Stop after a turn that wrote no row finds the earlier
+// turn's error last again: a row already told for this agent run
+// (store.CodexErrorTold, which the hook alone writes, lock-free) is not an
+// error of this turn.
 func (e Env) codexTurnError(ctx context.Context, loc Location, in HookInput) (detail string, ok bool) {
 	rec, has, _ := e.agentIn(loc)
 	if has && e.recordFit(core.Codex, rec, in) == foreign {
@@ -200,6 +203,15 @@ func (e Env) codexTurnError(ctx context.Context, loc Location, in HookInput) (de
 	}
 	if in.TurnID != "" && last.ToolID != "" && last.ToolID != in.TurnID {
 		return "", false
+	}
+	if rec.Handle != "" && last.ID != "" {
+		told := store.CodexErrorTold{By: turnKey(rec), Row: last.ID, At: last.At}
+		if was, ok, err := e.Store.CodexErrorTold(rec.Handle); err == nil && ok && was.By == told.By && was.Row == told.Row && was.At.Equal(told.At) {
+			return "", false
+		}
+		if err := e.Store.PutCodexErrorTold(rec.Handle, told); err != nil {
+			fmt.Fprintf(Diagnostics, "note the Codex error told for %s: %v\n", rec.Handle, err)
+		}
 	}
 	return last.Text, true
 }
