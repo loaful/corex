@@ -542,15 +542,23 @@ func (s Store) ClearEpisode(block string) error {
 	return err
 }
 
-// HealthMark is what the watchdog last told the session about an agent, so
-// each finding is reported once. Only the watchdog writes it.
+// HealthMark is what the watchdog (and Codex's Stop hook error dedup) last
+// recorded about an agent in a block, so each finding is reported once.
 type HealthMark struct {
-	// HealthBy is the agent run (turnKey) LastHungID and LastStallAt belong
-	// to; another run in the block starts clean.
+	// HealthBy is the agent run (turnKey) LastHungID, LastStallAt,
+	// TranscriptMissLogged, and LastCodexError* belong to; another run in the
+	// block starts clean.
 	HealthBy string `json:"health_by,omitempty"`
 	// LastHungID is the tool call id of the last hung call told.
 	LastHungID  string    `json:"last_hung_id,omitempty"`
 	LastStallAt time.Time `json:"last_stall_at,omitempty"`
+	// TranscriptMissLogged is set once the watchdog logs a missing transcript
+	// diagnostic for HealthBy, and cleared once a transcript is read.
+	TranscriptMissLogged bool `json:"transcript_miss_logged,omitempty"`
+	// LastCodexErrorID and LastCodexErrorAt fingerprint the last Codex rollout
+	// error row reported by Stop so a subsequent silent turn does not repeat it.
+	LastCodexErrorID string    `json:"last_codex_error_id,omitempty"`
+	LastCodexErrorAt time.Time `json:"last_codex_error_at,omitempty"`
 	// BlockedSince is when the agent run BlockedBy (turnKey) was first seen
 	// on a blocked prompt or a trust screen in the current episode;
 	// BlockedTold that it was told. Another run in the block starts its own.

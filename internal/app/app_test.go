@@ -670,8 +670,8 @@ func (f *fakeTerm) Size(_ context.Context, block string) (rex.Size, error) {
 		return rex.Size{}, rex.ErrNotFound
 	}
 	if r, ok := f.rows[block]; ok {
-		c := f.cols[block]
-		if c == 0 {
+		c, hasCols := f.cols[block]
+		if !hasCols {
 			c = 84
 		}
 		return rex.Size{Columns: c, Rows: r, Owner: f.owner[block]}, nil

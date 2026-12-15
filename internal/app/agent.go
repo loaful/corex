@@ -52,6 +52,15 @@ func (a agent) pid() int {
 	return a.lease.Incarnation.PID
 }
 
+// transcriptPath is the harness-reported transcript file path of the current
+// lease; "" when none was recorded or the agent is not running.
+func (a agent) transcriptPath() string {
+	if a.lease == nil {
+		return ""
+	}
+	return a.lease.TranscriptPath
+}
+
 // adoptedAt is when its current lease, else its last one, was acquired.
 func (a agent) adoptedAt() time.Time {
 	switch {

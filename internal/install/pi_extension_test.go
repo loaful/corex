@@ -134,3 +134,78 @@ func piAdmittedLater(t *testing.T, node, admit string) {
 		t.Errorf("idle mail did not wake the admitted Pi: %q\n%s", got, out)
 	}
 }
+
+func TestPiExtensionSendsTranscriptPath(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "payloads.jsonl")
+	stub := filepath.Join(dir, "adapter")
+	stubScript := "#!/bin/sh\n" +
+		"body=$(cat)\n" +
+		"printf '%s\\t%s\\n' \"$2\" \"$body\" >> \"$LOG\"\n" +
+		"echo '{}'\n"
+	if err := os.WriteFile(stub, []byte(stubScript), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ext := filepath.Join(dir, "extension.mjs")
+	if err := os.WriteFile(ext, []byte(piExtension(stub)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	customSessionFile := filepath.Join(dir, "custom-sessions", "2026-11-10_s-custom.jsonl")
+	driver := filepath.Join(dir, "driver.mjs")
+	driverScript := `
+process.env.REX_BLOCK = "block:pi";
+const { default: extension } = await import(process.argv[2]);
+const sessionFile = process.argv[3];
+const handlers = {};
+const pi = {
+	on: (name, fn) => { handlers[name] = fn; },
+	sendMessage: () => {},
+	setSessionName: () => {},
+};
+extension(pi);
+await handlers.session_start({}, {
+	sessionManager: {
+		getSessionId: () => "s-custom",
+		getSessionFile: () => sessionFile,
+	},
+});
+await handlers.before_agent_start({});
+await handlers.agent_before_settle({ outcome: "completed", context: {} });
+process.exit(0);
+`
+	if err := os.WriteFile(driver, []byte(driverScript), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, node, driver, ext, customSessionFile)
+	cmd.Env = append(os.Environ(), "LOG="+logPath)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("node: %v\n%s", err, out)
+	}
+	b, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	if len(lines) < 3 {
+		t.Fatalf("expected 3 hook payloads, got %d:\n%s", len(lines), b)
+	}
+	want := `"transcript_path":"` + customSessionFile + `"`
+	for _, event := range []string{"session-start", "user-prompt-submit", "settle"} {
+		found := false
+		for _, line := range lines {
+			if strings.HasPrefix(line, event+"\t") && strings.Contains(line, want) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("%s payload missing %s:\n%s", event, want, b)
+		}
+	}
+}

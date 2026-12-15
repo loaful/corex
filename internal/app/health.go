@@ -21,10 +21,17 @@ import (
 // it decides what they mean. Each finding is told once (store.HealthMark).
 
 func (e Env) health(ctx context.Context, orch agent, s Session, rec agent) error {
-	tail, ok, err := transcript.Read(ctx, e.harnessDirs(), rec.Kind, rec.Session(), core.TailRows)
-	if err != nil || !ok {
+	tail, ok, err := e.readAgentTail(ctx, rec)
+	if err != nil {
 		return err
 	}
+	if !ok {
+		if logged, lerr := e.markTranscriptMiss(ctx, rec); lerr == nil && logged {
+			e.wdLog(orch, rec, "transcript-missing", "", fmt.Sprintf("kind=%s session=%q path=%q", rec.Kind, rec.Session(), rec.transcriptPath()))
+		}
+		return nil
+	}
+	e.clearTranscriptMiss(ctx, rec)
 	working := false
 	if snap, err := e.assessActivity(ctx, activityRequest{Agent: &rec, Block: rec.BlockID, Policy: NoScreen}); err == nil {
 		switch a := snap.Activity.(type) {
@@ -60,10 +67,7 @@ func (e Env) tellFindings(ctx context.Context, orch agent, s Session, rec agent,
 	if err != nil {
 		return nil, err
 	}
-	if key := turnKey(rec); mark.HealthBy != key {
-		// Another run's findings: this run starts clean.
-		mark.HealthBy, mark.LastHungID, mark.LastStallAt = key, "", time.Time{}
-	}
+	resetHealthMarkForRun(&mark, turnKey(rec))
 	if h.Hung != nil && h.Hung.ToolID != mark.LastHungID {
 		text, err := e.healthNotice(ctx, orch, s, rec, core.NoticeToolHung, tail, h, screen)
 		if err != nil {
@@ -141,11 +145,88 @@ func (e Env) readHookTail(ctx context.Context, kind core.Kind, in HookInput, rec
 	return t, ok
 }
 
+// readAgentTail reads rec's transcript using its persisted TranscriptPath
+// first when present, falling back to transcript.Read by harness dirs.
+func (e Env) readAgentTail(ctx context.Context, rec agent) (core.Tail, bool, error) {
+	if path := rec.transcriptPath(); path != "" {
+		tail, ok, err := transcript.ReadPath(ctx, path, rec.Kind, core.TailRows)
+		if err != nil || ok {
+			return tail, ok, err
+		}
+	}
+	return transcript.Read(ctx, e.harnessDirs(), rec.Kind, rec.Session(), core.TailRows)
+}
+
+func resetHealthMarkForRun(mark *store.HealthMark, key string) {
+	if mark.HealthBy == key {
+		return
+	}
+	mark.HealthBy = key
+	mark.LastHungID = ""
+	mark.LastStallAt = time.Time{}
+	mark.TranscriptMissLogged = false
+	mark.LastCodexErrorID = ""
+	mark.LastCodexErrorAt = time.Time{}
+}
+
+// markTranscriptMiss records that rec's current run had a missing transcript
+// under LockHealth (no Rex or subprocess I/O) and returns true only on the
+// first miss for that run until a transcript appears.
+func (e Env) markTranscriptMiss(ctx context.Context, rec agent) (bool, error) {
+	if rec.BlockID == "" {
+		return false, nil
+	}
+	unlock, err := e.Store.LockHealth(ctx, rec.BlockID)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	mark, err := e.Store.HealthMark(rec.BlockID)
+	if err != nil {
+		return false, err
+	}
+	resetHealthMarkForRun(&mark, turnKey(rec))
+	if mark.TranscriptMissLogged {
+		return false, nil
+	}
+	mark.TranscriptMissLogged = true
+	if err := e.Store.PutHealthMark(rec.BlockID, mark); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// clearTranscriptMiss clears TranscriptMissLogged once a transcript is read,
+// touching the lock only when a miss was previously recorded for this run.
+func (e Env) clearTranscriptMiss(ctx context.Context, rec agent) {
+	if rec.BlockID == "" {
+		return
+	}
+	key := turnKey(rec)
+	mark, err := e.Store.HealthMark(rec.BlockID)
+	if err != nil || mark.HealthBy != key || !mark.TranscriptMissLogged {
+		return
+	}
+	unlock, err := e.Store.LockHealth(ctx, rec.BlockID)
+	if err != nil {
+		return
+	}
+	defer unlock()
+	mark, err = e.Store.HealthMark(rec.BlockID)
+	if err != nil || mark.HealthBy != key || !mark.TranscriptMissLogged {
+		return
+	}
+	mark.TranscriptMissLogged = false
+	_ = e.Store.PutHealthMark(rec.BlockID, mark)
+}
+
 // codexTurnError reports whether a Codex Stop hook is ending an errored turn.
 // Codex runs Stop on normal completion and on a turn error alike, after
 // writing the error row to its rollout; an error it recovered from within
 // the turn is followed by more rows, so only a last row that is the turn's
-// own error counts.
+// own error counts. The last reported error row fingerprint (ID + timestamp)
+// is persisted in store.HealthMark so a subsequent silent turn with empty
+// TurnID or ToolID does not re-report it.
 func (e Env) codexTurnError(ctx context.Context, loc Location, in HookInput) (detail string, ok bool) {
 	rec, has, _ := e.agentIn(loc)
 	if has && e.recordFit(core.Codex, rec, in) == foreign {
@@ -162,7 +243,41 @@ func (e Env) codexTurnError(ctx context.Context, loc Location, in HookInput) (de
 	if in.TurnID != "" && last.ToolID != "" && last.ToolID != in.TurnID {
 		return "", false
 	}
+	if rec.BlockID != "" {
+		skip, err := e.dedupCodexError(ctx, rec, in, last)
+		if err == nil && skip {
+			return "", false
+		}
+	}
 	return last.Text, true
+}
+
+// dedupCodexError checks and updates the last reported Codex error row
+// fingerprint in store.HealthMark under LockHealth (no Rex or subprocess I/O).
+func (e Env) dedupCodexError(ctx context.Context, rec agent, in HookInput, last core.Row) (skip bool, err error) {
+	unlock, err := e.Store.LockHealth(ctx, rec.BlockID)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	mark, err := e.Store.HealthMark(rec.BlockID)
+	if err != nil {
+		return false, err
+	}
+	resetHealthMarkForRun(&mark, turnKey(rec))
+	hasFingerprint := last.ID != "" || !last.At.IsZero()
+	sameRow := hasFingerprint && mark.LastCodexErrorID == last.ID && mark.LastCodexErrorAt.Equal(last.At)
+	if sameRow && (in.TurnID == "" || last.ToolID == "") {
+		return true, nil
+	}
+	if hasFingerprint {
+		mark.LastCodexErrorID = last.ID
+		mark.LastCodexErrorAt = last.At
+		if err := e.Store.PutHealthMark(rec.BlockID, mark); err != nil {
+			return false, err
+		}
+	}
+	return false, nil
 }
 
 // clearTurnError ends the pane agent's error mark when a new turn of it

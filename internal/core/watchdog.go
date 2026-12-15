@@ -21,6 +21,10 @@ const (
 	// StuckFor is how long box_not_found must repeat before the pane counts
 	// as stuck, so one slow redraw does not move a pane.
 	StuckFor = 30 * time.Second
+	// MaxDeferralGap bounds the silence between consecutive deferral attempts
+	// (or since the latest attempt) that still belong to one continuous
+	// deferral run. A longer gap separates stale deferrals from fresh mail.
+	MaxDeferralGap = 15 * time.Minute
 	// OverflowTab is the window the watchdog places recovered panes in.
 	OverflowTab = "overflow"
 	// RecoverColumns and RecoverRows are the size a detached pane is given:
@@ -33,7 +37,7 @@ const (
 
 // TinyPane reports whether a pane of that size cannot draw an input box.
 func TinyPane(columns, rows int) bool {
-	return rows > 0 && rows < TinyRows || columns > 0 && columns < TinyColumns
+	return rows <= 0 || rows < TinyRows || columns <= 0 || columns < TinyColumns
 }
 
 // Stuck reports whether mail is undelivered: it is unread and every doorbell
@@ -57,6 +61,9 @@ func Stuck(history []Attempt, unread int, now time.Time) (code string, since tim
 	if !ok || last.Progress != Deferred || last.Code == CodeAgentWorking {
 		return "", time.Time{}, false
 	}
+	if now.Sub(last.At) > MaxDeferralGap {
+		return "", time.Time{}, false
+	}
 	if now.Sub(since) >= StuckFor {
 		return last.Code, since, true
 	}
@@ -64,6 +71,9 @@ func Stuck(history []Attempt, unread int, now time.Time) (code string, since tim
 	for i := len(history) - 2; i >= 0; i-- {
 		a := history[i]
 		if a.Progress != Deferred || a.Code == CodeAgentWorking {
+			break
+		}
+		if deferredSince.Sub(a.At) > MaxDeferralGap {
 			break
 		}
 		deferredSince = a.At

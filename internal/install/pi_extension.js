@@ -33,6 +33,7 @@ export default function (pi) {
 	if (!process.env.REX_BLOCK) return; // outside Rex the adapter does nothing
 
 	let sessionId = "";
+	let transcriptPath = "";
 	let watcher;
 	let rescan;
 	let debounce;
@@ -40,7 +41,12 @@ export default function (pi) {
 	let continued = false; // this run was already continued for mail
 	let prompting = 0; // dialogs waiting on the user: deliver nothing meanwhile
 
-	const input = (extra) => ({ session_id: sessionId, agent_pid: process.pid, ...extra });
+	const input = (extra) => ({
+		session_id: sessionId,
+		agent_pid: process.pid,
+		...(transcriptPath ? { transcript_path: transcriptPath } : {}),
+		...extra,
+	});
 	// ask runs a hook and shows the title it carries (the agent's pane label)
 	// as this session's name. The adapter sends one only when it changed. A
 	// reply that names the inbox adopted this session: at its start, or at a
@@ -88,6 +94,7 @@ export default function (pi) {
 	pi.on("session_start", async (_event, ctx) => {
 		disarm(); // a reload or session switch starts over
 		sessionId = ctx.sessionManager.getSessionId();
+		transcriptPath = typeof ctx?.sessionManager?.getSessionFile === "function" ? (ctx.sessionManager.getSessionFile() || "") : "";
 		const r = await ask("session-start", {});
 		if (r.notice) pi.sendMessage({ customType: "amq", content: r.notice, display: false });
 	});

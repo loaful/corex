@@ -510,6 +510,11 @@ func (e Env) commitAdoption(ctx context.Context, p adoptionProbe, kind core.Kind
 	if again && own.pid() == p.agentPID {
 		lease.AcquiredAt = own.adoptedAt()
 	}
+	if tp, err := in.transcript(); err == nil && tp != "" {
+		lease.TranscriptPath = tp
+	} else if again && own.lease != nil && (in.SessionID == "" || own.Session() == in.SessionID) {
+		lease.TranscriptPath = own.lease.TranscriptPath
+	}
 	if cwd != "" {
 		id.Cwd = cwd
 	}

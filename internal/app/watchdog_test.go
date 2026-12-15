@@ -295,6 +295,34 @@ func TestWatchdogDoesNotTouchAPaneItShouldNot(t *testing.T) {
 	}
 }
 
+// A collapsed 0x0 pane with box_not_found is recovered (detached, resized to
+// 120x30, delivered to, placed in overflow) instead of reported as large enough,
+// and verify rejects 0x0 as ready.
+func TestWatchdogRecoversZeroDimensionPane(t *testing.T) {
+	e, term, orch, s, _ := stuckWorld(t, "", "idle", true)
+	term.cols[block] = 0
+	term.rows[block] = 0
+	e.watchdog(context.Background(), orch, s)
+	if len(term.detaches) != 1 || len(term.resizes) != 1 || len(term.moves) != 1 || len(term.writes) != 1 {
+		t.Fatalf("0x0 pane was not recovered: %s", acted(term))
+	}
+	if term.windows[block] != "window:overflow" {
+		t.Fatalf("0x0 pane not placed in overflow: window=%q", term.windows[block])
+	}
+	if len(goalInbox(t, e)) != 0 {
+		t.Fatalf("0x0 pane should recover without reporting large enough: inbox=%v", goalInbox(t, e))
+	}
+	// If resize is ignored and the pane stays 0x0, verify must reject it as notReady.
+	e2, term2, orch2, s2, _ := stuckWorld(t, "", "idle", true)
+	term2.cols[block] = 0
+	term2.rows[block] = 0
+	term2.resizeIgnored = true
+	e2.watchdog(context.Background(), orch2, s2)
+	if len(term2.detaches) != 1 || len(term2.writes) != 0 {
+		t.Fatalf("0x0 pane with ignored resize must not deliver: %s", acted(term2))
+	}
+}
+
 // A restart after the detach but before the resize continues with the
 // resize, delivers and places; a pre-detach journal with the block already
 // detached does not detach again.

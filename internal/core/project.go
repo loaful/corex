@@ -297,6 +297,9 @@ func lastRun(history []Attempt) (last Attempt, since time.Time, ok bool) {
 		if a.Progress != last.Progress || a.Code != last.Code {
 			break
 		}
+		if last.Progress == Deferred && since.Sub(a.At) > MaxDeferralGap {
+			break
+		}
 		since = a.At
 	}
 	return last, since, true

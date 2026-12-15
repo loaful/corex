@@ -62,6 +62,93 @@ func TestStuckNeedsAHeldDeferralThatIsNotWork(t *testing.T) {
 	}
 }
 
+func TestStuckIgnoresStaleDeferralsSeparatedByLargeGap(t *testing.T) {
+	now := time.Date(2026, 11, 10, 2, 0, 0, 0, time.UTC)
+	mk := func(ago time.Duration, code string) Attempt {
+		return Attempt{At: now.Add(-ago), Outcome: Outcome{Progress: Deferred, Code: code}}
+	}
+	cases := []struct {
+		name      string
+		history   []Attempt
+		wantStuck bool
+		wantCode  string
+		wantSince time.Time
+	}{
+		{
+			name:      "stale deferral hours ago followed by 5s fresh deferral waits full StuckFor",
+			history:   []Attempt{mk(2*time.Hour, CodeBoxNotFound), mk(5*time.Second, CodeBoxNotFound)},
+			wantStuck: false,
+		},
+		{
+			name:      "stale deferral with no fresh attempt is not stuck",
+			history:   []Attempt{mk(2*time.Hour, CodeBoxNotFound)},
+			wantStuck: false,
+		},
+		{
+			name:      "stale deferral just over MaxDeferralGap followed by 10s fresh deferral is not stuck",
+			history:   []Attempt{mk(MaxDeferralGap+20*time.Second, CodeDraftInBox), mk(10*time.Second, CodeDraftInBox)},
+			wantStuck: false,
+		},
+		{
+			name:      "stale alternating deferrals followed by 10s fresh deferral is not stuck",
+			history:   []Attempt{mk(2*time.Hour, "not_submitted"), mk(10*time.Second, "unconfirmed")},
+			wantStuck: false,
+		},
+		{
+			name:      "stale deferral followed by 35s of fresh deferrals is stuck from fresh run start",
+			history:   []Attempt{mk(2*time.Hour, CodeBoxNotFound), mk(35*time.Second, CodeBoxNotFound), mk(5*time.Second, CodeBoxNotFound)},
+			wantStuck: true,
+			wantCode:  CodeBoxNotFound,
+			wantSince: now.Add(-35 * time.Second),
+		},
+		{
+			name:      "stale deferral followed by 35s of fresh alternating deferrals is stuck from fresh run start",
+			history:   []Attempt{mk(2*time.Hour, "not_submitted"), mk(35*time.Second, "not_submitted"), mk(5*time.Second, "unconfirmed")},
+			wantStuck: true,
+			wantCode:  ReportUndelivered,
+			wantSince: now.Add(-35 * time.Second),
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			code, since, ok := Stuck(tc.history, 1, now)
+			if ok != tc.wantStuck {
+				t.Fatalf("Stuck() = (%q, %v, %v), want stuck=%v", code, since, ok, tc.wantStuck)
+			}
+			if tc.wantStuck && (code != tc.wantCode || !since.Equal(tc.wantSince)) {
+				t.Fatalf("Stuck() = (%q, %v, true), want (%q, %v, true)", code, since, tc.wantCode, tc.wantSince)
+			}
+		})
+	}
+}
+
+func TestTinyPaneAndMayMoveTreatZeroDimensionsAsTiny(t *testing.T) {
+	for _, tc := range []struct {
+		cols, rows int
+		wantTiny   bool
+	}{
+		{0, 0, true},
+		{0, 20, true},
+		{80, 0, true},
+		{-1, 20, true},
+		{80, -1, true},
+		{TinyColumns - 1, TinyRows, true},
+		{TinyColumns, TinyRows - 1, true},
+		{TinyColumns, TinyRows, false},
+		{RecoverColumns, RecoverRows, false},
+	} {
+		if got := TinyPane(tc.cols, tc.rows); got != tc.wantTiny {
+			t.Errorf("TinyPane(%d, %d) = %v, want %v", tc.cols, tc.rows, got, tc.wantTiny)
+		}
+		if got := MayMove(CodeBoxNotFound, tc.cols, tc.rows); got != tc.wantTiny {
+			t.Errorf("MayMove(box_not_found, %d, %d) = %v, want %v", tc.cols, tc.rows, got, tc.wantTiny)
+		}
+		if MayMove(CodeDraftInBox, tc.cols, tc.rows) {
+			t.Errorf("MayMove(draft_in_box, %d, %d) = true, want false", tc.cols, tc.rows)
+		}
+	}
+}
+
 func TestClassifyStopReadsOnlyTheHarnessReason(t *testing.T) {
 	for _, tc := range []struct {
 		reason, outcome string

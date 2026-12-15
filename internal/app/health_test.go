@@ -923,3 +923,193 @@ func TestAgyPersonalStealthNonErrorStopProducesNoTurnErrorOrDesktopNotice(t *tes
 		t.Fatalf("TERMINAL_CUSTOM_HOOK after ERROR emitted extra desktop notice: %v", *desktop)
 	}
 }
+
+// A Pi agent running with a custom session directory reports its transcript_path
+// on session-start; adoption persists it on store.Lease so watchdog health()
+// detects hung tools and stalls via transcript.ReadPath.
+func TestHealthReadsPiTranscriptFromCustomSessionDir(t *testing.T) {
+	e, term, orch, s, now, _ := healthWorld(t)
+	writeClaude(t, e.TranscriptHome, claudeOK)
+
+	customDir := t.TempDir()
+	customFile := filepath.Join(customDir, "2026-11-10_sid-pi-custom.jsonl")
+	piCall := `{"type":"message","id":"m1","timestamp":"2026-11-10T01:30:00.000Z","message":{"role":"assistant","content":[{"type":"toolCall","id":"pi_call_1","name":"bash"}]}}`
+	if err := os.WriteFile(customFile, []byte(piCall+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := now.Add(-20 * time.Minute)
+	if err := os.Chtimes(customFile, old, old); err != nil {
+		t.Fatal(err)
+	}
+
+	term.windows["block:pi-custom"] = "window:1"
+	if term.fgs == nil {
+		term.fgs = map[string]rex.Process{}
+	}
+	term.fgs["block:pi-custom"] = rex.Process{PID: os.Getpid(), Name: "pi", Cwd: "/tmp"}
+	term.state = "working"
+
+	loc := Location{Server: "unix:///fake.sock", Block: "block:pi-custom"}
+	a, err := e.Adopt(context.Background(), loc, core.Pi, HookInput{
+		SessionID:      "sid-pi-custom",
+		AgentPID:       os.Getpid(),
+		TranscriptPath: []byte(`"` + customFile + `"`),
+	})
+	if err != nil {
+		t.Fatalf("Adopt Pi: %v", err)
+	}
+	lease, ok, err := e.Store.LeaseOf(a.Agent.Handle)
+	if err != nil || !ok || lease.TranscriptPath != customFile {
+		t.Fatalf("persisted Lease.TranscriptPath = %q (ok=%v err=%v), want %q", lease.TranscriptPath, ok, err, customFile)
+	}
+
+	s, err = e.FindSession(context.Background(), "block:g")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.watchdog(context.Background(), orch, s)
+	inbox := inboxOf(t, e, "orch-01")
+	var bodies []string
+	for _, id := range inbox {
+		bodies = append(bodies, mailBody(t, e, "orch-01", id))
+	}
+	all := strings.Join(bodies, "\n")
+	if !strings.Contains(all, "tool_hung") || !strings.Contains(all, "stalled") {
+		dumpLog(t, e)
+		t.Fatalf("expected tool_hung and stalled for custom-dir Pi agent, got:\n%s", all)
+	}
+}
+
+// When transcript lookup returns !ok, health() logs a single transcript-missing
+// diagnostic per run instead of spamming watchdog.log on every tick, and resets
+// once a transcript appears.
+func TestHealthLogsTranscriptMissingOncePerRun(t *testing.T) {
+	e, _, orch, s, _, _ := healthWorld(t)
+	writeClaude(t, e.TranscriptHome, claudeOK)
+	// codex has no rollout file yet.
+	countMissing := func() int {
+		b, _ := os.ReadFile(filepath.Join(e.Paths.Logs(), "watchdog.log"))
+		n := 0
+		for _, line := range strings.Split(string(b), "\n") {
+			if strings.Contains(line, `"handle":"codex"`) && strings.Contains(line, `"step":"transcript-missing"`) {
+				n++
+			}
+		}
+		return n
+	}
+
+	e.watchdog(context.Background(), orch, s)
+	e.watchdog(context.Background(), orch, s)
+	e.watchdog(context.Background(), orch, s)
+	if got := countMissing(); got != 1 {
+		dumpLog(t, e)
+		t.Fatalf("transcript-missing logged %d times across 3 ticks, want 1", got)
+	}
+
+	// Once the rollout appears, the miss flag clears so a later disappearance logs once again.
+	p := writeRollout(t, e.TranscriptHome, codexCall, codexOut)
+	e.watchdog(context.Background(), orch, s)
+	if err := os.Remove(p); err != nil {
+		t.Fatal(err)
+	}
+	e.watchdog(context.Background(), orch, s)
+	e.watchdog(context.Background(), orch, s)
+	if got := countMissing(); got != 2 {
+		dumpLog(t, e)
+		t.Fatalf("transcript-missing after reappear+vanish = %d, want 2", got)
+	}
+}
+
+// Codex Stop deduplicates an already-reported rollout error row using its
+// fingerprint (row ID + timestamp) in store.HealthMark even when TurnID or
+// ToolID is empty, while still reporting a new error row on a later turn.
+func TestCodexStopDeduplicatesPriorErrorRowWhenIDsEmpty(t *testing.T) {
+	cases := []struct {
+		name      string
+		errRow1   string
+		errRow2   string
+		turnID1   string
+		turnID2   string
+		turnID3   string
+	}{
+		{
+			name:    "empty ToolID on error row and empty TurnID on subsequent Stop",
+			errRow1: `{"timestamp":"2026-11-10T01:59:00.000Z","ordinal":5,"type":"event_msg","payload":{"type":"error","message":"stream disconnected"}}`,
+			errRow2: `{"timestamp":"2026-11-10T02:01:00.000Z","ordinal":6,"type":"event_msg","payload":{"type":"error","message":"second failure"}}`,
+			turnID1: "",
+			turnID2: "",
+			turnID3: "",
+		},
+		{
+			name:    "empty ToolID on error row with non-empty TurnID on Stop",
+			errRow1: `{"timestamp":"2026-11-10T01:59:00.000Z","ordinal":5,"type":"event_msg","payload":{"type":"error","message":"stream disconnected"}}`,
+			errRow2: `{"timestamp":"2026-11-10T02:01:00.000Z","ordinal":6,"type":"event_msg","payload":{"type":"error","message":"second failure"}}`,
+			turnID1: "turn-1",
+			turnID2: "turn-2",
+			turnID3: "turn-3",
+		},
+		{
+			name:    "non-empty ToolID on error row with empty TurnID on subsequent silent Stop",
+			errRow1: `{"timestamp":"2026-11-10T01:59:00.000Z","ordinal":5,"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-1","error":{"message":"stream disconnected"}}}`,
+			errRow2: `{"timestamp":"2026-11-10T02:01:00.000Z","ordinal":6,"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-3","error":{"message":"second failure"}}}`,
+			turnID1: "turn-1",
+			turnID2: "",
+			turnID3: "turn-3",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e, _, _, _, _, _ := healthWorld(t)
+			writeClaude(t, e.TranscriptHome, claudeOK)
+			rollout := writeRollout(t, e.TranscriptHome, codexCall, codexOut, tc.errRow1)
+			loc := Location{Server: "unix:///fake.sock", Block: block}
+			rawPath := []byte(`"` + rollout + `"`)
+
+			// 1. First Stop reports the error row once.
+			if r, err := e.Hook(context.Background(), EventStop, core.Codex, loc, HookInput{
+				SessionID:      "thread-1",
+				TurnID:         tc.turnID1,
+				TranscriptPath: rawPath,
+			}); err != nil || r.Notice != "" {
+				t.Fatalf("first Stop: r=%+v err=%v", r, err)
+			}
+			if got := len(inboxOf(t, e, "orch-01")); got != 1 {
+				t.Fatalf("after first Stop: got %d notices, want 1", got)
+			}
+
+			// 2. Subsequent silent Stop (no new rollout rows) must NOT re-report it
+			//    and must fall through to normal Stop (clearing turn-error and announcing unread mail).
+			if err := amq.Send(context.Background(), e.AMQ, e.Paths.Root(), "orch-01", "codex", "ping", "unread"); err != nil {
+				t.Fatal(err)
+			}
+			r, err := e.Hook(context.Background(), EventStop, core.Codex, loc, HookInput{
+				SessionID:      "thread-1",
+				TurnID:         tc.turnID2,
+				TranscriptPath: rawPath,
+			})
+			if err != nil {
+				t.Fatalf("second Stop: %v", err)
+			}
+			if got := len(inboxOf(t, e, "orch-01")); got != 1 {
+				t.Fatalf("second silent Stop duplicated error: got %d notices, want 1", got)
+			}
+			if r.Notice == "" {
+				t.Fatal("second silent Stop should have fallen through to announce unread mail")
+			}
+
+			// 3. A later errored turn with a new error row IS reported.
+			writeRollout(t, e.TranscriptHome, codexCall, codexOut, tc.errRow1, tc.errRow2)
+			if r, err := e.Hook(context.Background(), EventStop, core.Codex, loc, HookInput{
+				SessionID:      "thread-1",
+				TurnID:         tc.turnID3,
+				TranscriptPath: rawPath,
+			}); err != nil || r.Notice != "" {
+				t.Fatalf("third Stop: r=%+v err=%v", r, err)
+			}
+			if got := len(inboxOf(t, e, "orch-01")); got != 2 {
+				t.Fatalf("after new error row: got %d notices, want 2", got)
+			}
+		})
+	}
+}
