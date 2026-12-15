@@ -226,13 +226,20 @@ func (e Env) agentForLease(l store.Lease) (agent, error) {
 
 // nestedHarness is a harness process between this command and rec's agent
 // process in ancestors: a nested agent rec started (`codex exec` under a
-// Claude lead), which is not rec. A harness of rec's own kind is rec's
-// (a launcher-hosted Codex records its node launcher, with the codex
-// binary below it), as runsUnder allows.
+// Claude lead, or a second Codex in a Codex worker's tool shell), which is
+// not rec. Only a harness of rec's own kind on its launcher chain, with no
+// shell between it and rec's process, is rec's (a launcher-hosted Codex
+// records its node launcher, with the codex binary right below it), as
+// runsUnder draws the same line.
 func nestedHarness(ancestors []proc, rec agent) (proc, bool) {
 	idx := slices.IndexFunc(ancestors, func(p proc) bool { return p.PID == rec.pid() })
 	for i := 1; i < idx; i++ {
-		if kind, ok := harnessKind(ancestors[i]); ok && kind != rec.Kind {
+		kind, ok := harnessKind(ancestors[i])
+		if !ok {
+			continue
+		}
+		launcher := kind == rec.Kind && !slices.ContainsFunc(ancestors[i+1:idx], func(p proc) bool { return isShell(p.Name) })
+		if !launcher {
 			return ancestors[i], true
 		}
 	}
