@@ -95,14 +95,18 @@ func renderListPayload(w io.Writer, wrapper map[string]any, items []any, fields 
 func truncationFooter(shown int, wrapper map[string]any) string {
 	total, hasTotal := asInt(wrapper["total"])
 	cursor, _ := wrapper["next_cursor"].(string)
+	nextSince, hasNextSince := asInt64(wrapper["next_since"])
 	var b strings.Builder
 	if hasTotal && total > shown {
 		fmt.Fprintf(&b, "Showing %d of %d items (truncated", shown, total)
 	} else {
 		fmt.Fprintf(&b, "Showing %d items (truncated", shown)
 	}
-	if cursor != "" {
+	switch {
+	case cursor != "":
 		fmt.Fprintf(&b, "; use --cursor %s", Visible(cursor))
+	case hasNextSince && nextSince > 0:
+		fmt.Fprintf(&b, "; use --since %d", nextSince)
 	}
 	b.WriteString(").")
 	return b.String()
@@ -374,14 +378,21 @@ func singleLine(s string) string {
 }
 
 func asInt(v any) (int, bool) {
+	n, ok := asInt64(v)
+	return int(n), ok
+}
+
+func asInt64(v any) (int64, bool) {
 	switch n := v.(type) {
 	case json.Number:
 		i, err := n.Int64()
-		return int(i), err == nil
+		return i, err == nil
 	case float64:
-		return int(n), true
-	case int:
+		return int64(n), true
+	case int64:
 		return n, true
+	case int:
+		return int64(n), true
 	}
 	return 0, false
 }
@@ -397,7 +408,7 @@ func structFieldOrder(data any) []string {
 		return nil
 	}
 	var names []string
-	collectStructFields(t, &names)
+	collectStructFields(t, &names, map[reflect.Type]bool{})
 	return names
 }
 
@@ -411,21 +422,28 @@ func listItemFieldOrder(data any) []string {
 	if t == nil || t.Kind() != reflect.Struct {
 		return nil
 	}
+	return listItemFieldOrderType(t, map[reflect.Type]bool{})
+}
+
+func listItemFieldOrderType(t reflect.Type, seen map[reflect.Type]bool) []string {
+	if seen[t] {
+		return nil
+	}
+	seen[t] = true
+	defer delete(seen, t)
 	for i := range t.NumField() {
 		f := t.Field(i)
-		if !f.IsExported() {
+		name, inlineType, skip := jsonTagInfo(f)
+		if skip {
 			continue
 		}
-		if f.Anonymous {
-			if ft := derefType(f.Type); ft != nil && ft.Kind() == reflect.Struct {
-				if cols := listItemFieldOrder(reflect.Zero(ft).Interface()); len(cols) > 0 {
-					return cols
-				}
+		if inlineType != nil {
+			if cols := listItemFieldOrderType(inlineType, seen); len(cols) > 0 {
+				return cols
 			}
 			continue
 		}
-		name, ok := jsonFieldName(f)
-		if !ok || name != "items" {
+		if name != "items" {
 			continue
 		}
 		ft := derefType(f.Type)
@@ -433,7 +451,7 @@ func listItemFieldOrder(data any) []string {
 			elem := derefType(ft.Elem())
 			if elem != nil && elem.Kind() == reflect.Struct {
 				var names []string
-				collectStructFields(elem, &names)
+				collectStructFields(elem, &names, map[reflect.Type]bool{})
 				return names
 			}
 		}
@@ -441,34 +459,59 @@ func listItemFieldOrder(data any) []string {
 	return nil
 }
 
-func collectStructFields(t reflect.Type, out *[]string) {
+func collectStructFields(t reflect.Type, out *[]string, seen map[reflect.Type]bool) {
+	if seen[t] {
+		return
+	}
+	seen[t] = true
+	defer delete(seen, t)
 	for i := range t.NumField() {
 		f := t.Field(i)
-		if !f.IsExported() {
+		name, inlineType, skip := jsonTagInfo(f)
+		if skip {
 			continue
 		}
-		if f.Anonymous {
-			if ft := derefType(f.Type); ft != nil && ft.Kind() == reflect.Struct {
-				collectStructFields(ft, out)
-				continue
-			}
+		if inlineType != nil {
+			collectStructFields(inlineType, out, seen)
+			continue
 		}
-		if name, ok := jsonFieldName(f); ok {
-			*out = append(*out, name)
-		}
+		*out = append(*out, name)
 	}
 }
 
-func jsonFieldName(f reflect.StructField) (string, bool) {
+// jsonTagInfo interprets a struct field's json tag using encoding/json rules:
+// json:"-" is always skipped, anonymous structs with an explicit JSON name are
+// kept as named fields rather than flattened, and only untagged anonymous
+// structs (or pointers to structs) are inlined.
+func jsonTagInfo(f reflect.StructField) (name string, inlineType reflect.Type, skip bool) {
+	isUnexported := !f.IsExported()
+	ft := f.Type
+	if f.Anonymous && ft.Kind() == reflect.Pointer {
+		ft = ft.Elem()
+	}
+	if f.Anonymous {
+		if isUnexported && ft.Kind() != reflect.Struct {
+			return "", nil, true
+		}
+	} else if isUnexported {
+		return "", nil, true
+	}
+
 	tag := f.Tag.Get("json")
 	if tag == "-" {
-		return "", false
+		return "", nil, true
 	}
-	name, _, _ := strings.Cut(tag, ",")
-	if name == "" {
-		name = f.Name
+	tagName, _, _ := strings.Cut(tag, ",")
+	if tagName == "" && f.Anonymous && ft.Kind() == reflect.Struct {
+		return "", ft, false
 	}
-	return name, true
+	if isUnexported {
+		return "", nil, true
+	}
+	if tagName == "" {
+		tagName = f.Name
+	}
+	return tagName, nil, false
 }
 
 func derefType(t reflect.Type) reflect.Type {

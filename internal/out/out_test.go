@@ -116,3 +116,116 @@ func TestGenericTextRendererObjectUnescapedAndSanitized(t *testing.T) {
 		t.Fatalf("machine envelope broken: %v %s", err, stdout.String())
 	}
 }
+
+func TestGenericTextRendererNextSinceTruncationFooter(t *testing.T) {
+	type inboxItem struct {
+		Seq  int64  `json:"seq"`
+		Kind string `json:"kind"`
+	}
+	type inboxPage struct {
+		Hub       string      `json:"hub"`
+		Items     []inboxItem `json:"items"`
+		NextSince int64       `json:"next_since"`
+		Truncated bool        `json:"truncated"`
+	}
+	var stdout, stderr bytes.Buffer
+	p := Printer{Streams: Streams{Stdout: &stdout, Stderr: &stderr}, Mode: Human, Verb: "hub inbox"}
+	code := p.Emit(Response{Data: inboxPage{
+		Hub: "/tmp/hub",
+		Items: []inboxItem{
+			{Seq: 1, Kind: "handback"},
+			{Seq: 2, Kind: "attention"},
+		},
+		NextSince: 2,
+		Truncated: true,
+	}})
+	if code != 0 || stderr.Len() != 0 {
+		t.Fatalf("Emit inbox page: code=%d stderr=%q", code, stderr.String())
+	}
+	got := stdout.String()
+	if !strings.Contains(got, "Showing 2 items (truncated; use --since 2).") {
+		t.Fatalf("missing --since truncation footer:\n%s", got)
+	}
+	if strings.Contains(got, "--cursor") {
+		t.Fatalf("unexpected --cursor in next_since footer:\n%s", got)
+	}
+}
+
+func TestStructFieldOrderMatchesEncodingJSONAnonymousTags(t *testing.T) {
+	type Inlined struct {
+		Promoted string `json:"promoted"`
+	}
+	type unexportedInlined struct {
+		FromUnexported string `json:"from_unexported"`
+	}
+	type Skipped struct {
+		Hidden string `json:"hidden"`
+	}
+	type Named struct {
+		Nested string `json:"nested"`
+	}
+	type Sample struct {
+		First string `json:"first"`
+		Inlined
+		unexportedInlined
+		Skipped `json:"-"`
+		Named   `json:"meta"`
+		Last    string `json:"last"`
+	}
+
+	gotOrder := structFieldOrder(Sample{})
+	wantOrder := []string{"first", "promoted", "from_unexported", "meta", "last"}
+	if strings.Join(gotOrder, ",") != strings.Join(wantOrder, ",") {
+		t.Fatalf("structFieldOrder = %v, want %v", gotOrder, wantOrder)
+	}
+
+	var buf bytes.Buffer
+	err := RenderText(&buf, Sample{
+		First:             "1",
+		Inlined:           Inlined{Promoted: "2"},
+		unexportedInlined: unexportedInlined{FromUnexported: "3"},
+		Skipped:           Skipped{Hidden: "secret"},
+		Named:             Named{Nested: "4"},
+		Last:              "5",
+	}, nil)
+	if err != nil {
+		t.Fatalf("RenderText(Sample): %v", err)
+	}
+	got := buf.String()
+	if strings.Contains(got, "hidden") || strings.Contains(got, "secret") {
+		t.Fatalf("json:\"-\" anonymous struct leaked into output:\n%s", got)
+	}
+	// Verify field order in rendered text matches declaration order:
+	// first -> promoted -> from_unexported -> meta -> last
+	idx := -1
+	for _, key := range []string{"first:", "promoted:", "from_unexported:", "meta:", "last:"} {
+		pos := strings.Index(got, key)
+		if pos < 0 {
+			t.Fatalf("missing key %q in output:\n%s", key, got)
+		}
+		if pos <= idx {
+			t.Fatalf("key %q appeared out of order (pos=%d <= prev=%d):\n%s", key, pos, idx, got)
+		}
+		idx = pos
+	}
+
+	// Ensure a named embedded struct containing `items` does not shadow top-level `items`.
+	type WrongItem struct {
+		Wrong string `json:"wrong"`
+	}
+	type RightItem struct {
+		Seq  int    `json:"seq"`
+		Kind string `json:"kind"`
+	}
+	type NestedItems struct {
+		Items []WrongItem `json:"items"`
+	}
+	type Wrapper struct {
+		NestedItems `json:"other"`
+		Items       []RightItem `json:"items"`
+	}
+	if cols := listItemFieldOrder(Wrapper{}); strings.Join(cols, ",") != "seq,kind" {
+		t.Fatalf("listItemFieldOrder(Wrapper) = %v, want [seq kind]", cols)
+	}
+}
+
