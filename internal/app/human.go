@@ -41,16 +41,54 @@ const (
 //
 // A refusal is guard_denied (exit 6) and still matches ErrRefused.
 func (e Env) HumanGate(getenv func(string) string) error {
+	return e.notAgentGate(getenv, humanOwner)
+}
+
+// ProducerGate is HumanGate for a command an outside producer runs (`hub
+// notify`): an Inbox entry's or a launchd Timer tick's job is no agent, and
+// me's timer LaunchAgent runs it with ME_UNATTENDED=1, so that marker alone
+// is no refusal here. Every other rule holds: a harness session, an agy
+// unattended run or an Owl dispatch, a pane or process tree holding a live
+// agent or a harness, too deep a tree, and a consult's process are refused,
+// so an Epic's worker cannot ring a personal agent past the gateway, which
+// refuses it that mail.
+func (e Env) ProducerGate(getenv func(string) string) error {
+	return e.notAgentGate(getenv, producerOwner)
+}
+
+// owner is whose command a not-agent gate keeps it for, as its refusals say.
+type owner struct {
+	whose string
+	// unattended is whether ME_UNATTENDED=1 alone refuses the caller.
+	unattended bool
+	hint       string
+}
+
+var (
+	humanOwner    = owner{whose: "the human's", unattended: true, hint: "the user runs this command in a terminal of their own; an agent asks the user instead"}
+	producerOwner = owner{whose: "an outside producer's (an Inbox entry's or a Timer tick's)", hint: "an outside producer runs this command outside any agent's process tree; an agent tells its lead or the user instead"}
+)
+
+func (e Env) notAgentGate(getenv func(string) string, o owner) error {
 	if err := e.fenceConsult(); err != nil {
 		return err
 	}
 	for _, v := range sessionVars {
 		if getenv(v.name) != "" {
-			return humanRefused(GuardHumanOnly, "this command is the human's, and it runs in a %s session (%s is set)", v.kind, v.name)
+			return o.refused(GuardHumanOnly, "this command is %s, and it runs in a %s session (%s is set)", o.whose, v.kind, v.name)
 		}
 	}
-	if m := unattendedMarker(getenv); m != "" {
-		return humanRefused(GuardUnattended, "this command is the human's, and it runs unattended (%s)", m)
+	markers := getenv
+	if !o.unattended {
+		markers = func(name string) string {
+			if name == UnattendedEnv {
+				return ""
+			}
+			return getenv(name)
+		}
+	}
+	if m := unattendedMarker(markers); m != "" {
+		return o.refused(GuardUnattended, "this command is %s, and it runs unattended (%s)", o.whose, m)
 	}
 	if block := getenv("REX_BLOCK"); block != "" {
 		rec, ok, err := e.agentAt(block)
@@ -58,7 +96,7 @@ func (e Env) HumanGate(getenv func(string) string) error {
 			return err
 		}
 		if ok && rec.Live() {
-			return agentRefused(rec)
+			return o.agentRefused(rec)
 		}
 	}
 	recs, err := e.agents()
@@ -70,16 +108,16 @@ func (e Env) HumanGate(getenv func(string) string) error {
 		return fmt.Errorf("tell which agent runs this command: %w", err)
 	}
 	if rec, ok := agentAncestor(ancestors, recs, func(agent) bool { return true }); ok {
-		return agentRefused(rec)
+		return o.agentRefused(rec)
 	}
 	if p, ok := harnessAncestor(ancestors); ok {
-		return humanRefused(GuardHumanOnly, "this command is the human's, and it runs under the %s harness (pid %d), recorded as an agent or not", p.Name, p.PID)
+		return o.refused(GuardHumanOnly, "this command is %s, and it runs under the %s harness (pid %d), recorded as an agent or not", o.whose, p.Name, p.PID)
 	}
 	// The walkers stop at maxAncestors without an error, so a full walk may
 	// have left an agent above it unread. A chain that reaches the root in
 	// exactly maxAncestors steps is refused too: no human's pane is that deep.
 	if len(ancestors) >= maxAncestors {
-		return humanRefused(GuardHumanOnly, "this command is the human's, and it runs at least %d processes deep, too deep to tell that no agent started it", maxAncestors)
+		return o.refused(GuardHumanOnly, "this command is %s, and it runs at least %d processes deep, too deep to tell that no agent started it", o.whose, maxAncestors)
 	}
 	return nil
 }
@@ -96,8 +134,25 @@ func HumanGate(getenv func(string) string) error {
 	if err != nil {
 		return humanRefused(GuardHumanOnly, "the adapter's state cannot be found (%v), so nothing tells who runs this command", err)
 	}
-	e := Env{Paths: paths, Store: store.Store{P: paths}, Now: time.Now, Getenv: os.Getenv, LookPath: exec.LookPath}
-	return e.HumanGate(getenv)
+	return defaultGateEnv(paths).HumanGate(getenv)
+}
+
+// ProducerGate is Env.ProducerGate on the default state directory; like
+// HumanGate it needs no Rex or amq binary.
+func ProducerGate(getenv func(string) string) error {
+	if err := (Env{}).fenceConsult(); err != nil {
+		return err
+	}
+	paths, err := store.DefaultPaths()
+	if err != nil {
+		return producerOwner.refused(GuardHumanOnly, "the adapter's state cannot be found (%v), so nothing tells who runs this command", err)
+	}
+	return defaultGateEnv(paths).ProducerGate(getenv)
+}
+
+// defaultGateEnv is the store-only Env a gate runs on.
+func defaultGateEnv(paths store.Paths) Env {
+	return Env{Paths: paths, Store: store.Store{P: paths}, Now: time.Now, Getenv: os.Getenv, LookPath: exec.LookPath}
 }
 
 // harnessProcess reports whether a process of this name is an agent
@@ -119,15 +174,19 @@ func harnessAncestor(ancestors []proc) (proc, bool) {
 }
 
 func humanRefused(reason, format string, a ...any) error {
-	return fault.New(fault.GuardDenied, "%s: %s", ErrRefused, fmt.Sprintf(format, a...)).
-		WithCause(ErrRefused).With("reason", reason).
-		WithHint("the user runs this command in a terminal of their own; an agent asks the user instead")
+	return humanOwner.refused(reason, format, a...)
 }
 
-func agentRefused(rec agent) error {
+func (o owner) refused(reason, format string, a ...any) error {
+	return fault.New(fault.GuardDenied, "%s: %s", ErrRefused, fmt.Sprintf(format, a...)).
+		WithCause(ErrRefused).With("reason", reason).
+		WithHint(o.hint)
+}
+
+func (o owner) agentRefused(rec agent) error {
 	role := rec.Role
 	if role == "" {
 		role = "no role"
 	}
-	return humanRefused(GuardHumanOnly, "this command is the human's, and it runs as or under %s (%s)", rec.Handle, role)
+	return o.refused(GuardHumanOnly, "this command is %s, and it runs as or under %s (%s)", o.whose, rec.Handle, role)
 }

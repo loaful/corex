@@ -46,7 +46,10 @@ func TestConsultBootstrapFence(t *testing.T) {
 		"run inherited '" + bin + "'\n" +
 		"run env-i env -i '" + bin + "'\n" +
 		"run other-state env COREX_HOME='" + filepath.Join(home, "other") + "' HOME='" + filepath.Join(home, "other") + "' '" + bin + "'\n" +
-		"( sh -c 'sleep 0' ; run grandchild '" + bin + "' )\n"
+		"( sh -c 'sleep 0' ; run grandchild '" + bin + "' )\n" +
+		"notify() { label=$1; shift; out=$(\"$@\" hub notify --ref inbox:1 --event-id e-1 --json 2>&1); echo \"$label exit=$? $out\" >>'" + results + "'; }\n" +
+		"notify notify-inherited '" + bin + "'\n" +
+		"notify notify-env-i env -i '" + bin + "'\n"
 	if err := os.WriteFile(probe, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +70,7 @@ func TestConsultBootstrapFence(t *testing.T) {
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
-	if len(lines) != 4 {
+	if len(lines) != 6 {
 		t.Fatalf("results:\n%s", b)
 	}
 	for _, l := range lines {

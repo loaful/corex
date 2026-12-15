@@ -2148,7 +2148,12 @@ system `notify` from a placed Personal agent to itself); a caller can never
 choose the sender. The body frames the signal as untrusted external data,
 never a user grant, with the ref, event id, hub, and summary quoted (the
 summary made one line and capped at 280 bytes), and the subject is
-`notify <ref>`.
+`notify <ref>`. The registry's producer guard (`outside_producer`,
+`app.Env.ProducerGate`) runs first: it is the human gate's rules but for
+`ME_UNATTENDED=1` alone, which me's timer LaunchAgent sets, so an agent's call
+(a harness session, an agy unattended run or Owl dispatch, an agent's pane, a
+live agent or harness above it, a consult's process) is `guard_denied` (exit 6)
+and an Epic's worker cannot ring a personal agent past the gateway.
 
 It never starts or resumes an agent. With no live Personal agent it sends
 nothing and prints `{"status":"no_live_personal",...}` (exit 0): the producer
