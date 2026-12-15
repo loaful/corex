@@ -16,6 +16,7 @@ import (
 
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/crew"
+	"github.com/loaful/corex/internal/rex"
 	"github.com/loaful/corex/internal/store"
 	"github.com/loaful/corex/internal/transcript"
 	"github.com/loaful/corex/internal/trust"
@@ -294,6 +295,17 @@ func (e Env) Summon(ctx context.Context, loc Location, r SummonRequest) (SummonR
 	// two summoners racing the cap both see the other's reservation.
 	tokens, err := e.reserve(ctx, caller, s, r.Kind, chain, target, []*agent{departed}, lead, claim, r.DryRun)
 	if err != nil {
+		var liveNow errAlreadyLive
+		if errors.As(err, &liveNow) {
+			res.Action = "deliver"
+			res.Handles = []core.Handle{liveNow.agent.Handle}
+			res.AgentSessionID, res.Cwd = liveNow.agent.Session(), liveNow.agent.Cwd
+			res.Mailed = !r.DryRun
+			if !r.DryRun {
+				e.summonLog(caller, r, res)
+			}
+			return res, nil
+		}
 		var refusal core.SummonCheck
 		if errors.As(err, &refusal) {
 			res.Action, res.Reason = "refused", refusal.Reason
@@ -433,15 +445,29 @@ func (e Env) chain(recs []agent, rec agent) (chain []core.Peer, complete bool) {
 	return chain, false
 }
 
+// errAlreadyLive reports that a departed agent planned for resume became live
+// in the session before reserve or launchLocked acquired LockLifecycle.
+type errAlreadyLive struct{ agent agent }
+
+func (e errAlreadyLive) Error() string {
+	return fmt.Sprintf("%s was adopted while this summon was planned", e.agent.Handle)
+}
+
+type staleResume struct {
+	token  string
+	summon store.Summon
+}
+
 // reserve runs the guards against the session's live agents plus its
-// pending launches, and on success writes one summon per launch under a
-// fresh token, which reserves a place until adoption consumes it or it
-// expires. Each launch is a resume of the departed agent it names, or a
-// start (nil); either all of them fit the cap or none is reserved. lead
-// says the caller is its Epic's lead seating peers of its own read-only
-// role, a council or one seat (leadSeats, core.GuardSummon); claim, for one
-// seat, is checked here, so of two such summons racing only the first to
-// reserve claims it (seatTaken).
+// pending launches, reaps any prior unadopted resume pane and stale token for
+// the same departed handle(s) on retry, and on success writes one summon per
+// launch under a fresh token, which reserves a place until adoption consumes
+// it or it expires. Each launch is a resume of the departed agent it names, or
+// a start (nil); either all of them fit the cap or none is reserved. lead says
+// the caller is its Epic's lead seating peers of its own read-only role, a
+// council or one seat (leadSeats, core.GuardSummon); claim, for one seat, is
+// checked here, so of two such summons racing only the first to reserve claims
+// it (seatTaken).
 func (e Env) reserve(ctx context.Context, caller agent, s Session, kind string, chain []core.Peer, target string, launches []*agent, lead bool, claim *seatClaim, dry bool) ([]string, error) {
 	unlock, err := e.Store.LockLifecycle(ctx)
 	if err != nil {
@@ -465,6 +491,32 @@ func (e Env) reserve(ctx context.Context, caller agent, s Session, kind string, 
 	} else if g.Refused {
 		return nil, g
 	}
+	now := e.Now()
+	allSummons, err := e.Store.Summons(s.id)
+	if err != nil {
+		return nil, err
+	}
+	// If a departed agent planned for resume adopted before we took the lock,
+	// never close its pane or launch a duplicate. (For claim != nil, seatTaken
+	// handles newly adopted seats below without mailing.)
+	if claim == nil {
+		byHandle := make(map[core.Handle]agent, len(recs))
+		for _, rec := range recs {
+			byHandle[rec.Handle] = rec
+		}
+		for _, departed := range launches {
+			if departed == nil {
+				continue
+			}
+			if cur, ok := byHandle[departed.Handle]; ok && cur.Live() && s.holds(cur) {
+				if !dry {
+					e.reapOrphanResumeTokens(ctx, caller, s, recs, allSummons, departed.Handle)
+				}
+				return nil, errAlreadyLive{agent: cur}
+			}
+		}
+	}
+	stale, inFlight, stalePending := planResumeCleanup(allSummons, s.server, launches, now, claim != nil)
 	live := 0
 	for _, rec := range recs {
 		// Only a crew member takes a worker's place.
@@ -472,11 +524,14 @@ func (e Env) reserve(ctx context.Context, caller agent, s Session, kind string, 
 			live++
 		}
 	}
-	pending, err := e.Store.PendingSummons(s.id, e.Now())
-	if err != nil {
-		return nil, err
+	pending := 0
+	for _, sm := range allSummons {
+		if !sm.Expired(now) && core.RoleCaps(sm.For).Crew() {
+			pending++
+		}
 	}
-	if g := core.GuardSummon(kind, chain, caller.Depth, target, live+pending, lead); g.Refused {
+	effectivePending := pending - stalePending
+	if g := core.GuardSummon(kind, chain, caller.Depth, target, live+effectivePending, lead); g.Refused {
 		return nil, g
 	}
 	if claim != nil {
@@ -486,20 +541,28 @@ func (e Env) reserve(ctx context.Context, caller agent, s Session, kind string, 
 			return nil, core.SummonCheck{Refused: true, Reason: reason}
 		}
 	}
-	if live+pending+len(launches) > core.SummonCap {
-		return nil, core.SummonCheck{Refused: true, Reason: fmt.Sprintf("%d new agents would take the session past its cap of %d: it already holds %d live agents and pending launches; deliver to the live ones or wait for one to finish", len(launches), core.SummonCap, live+pending)}
+	if inFlight != "" {
+		return nil, core.SummonCheck{Refused: true, Reason: fmt.Sprintf("a resume of %s is already in progress; wait for its adoption or %s for its reservation to lapse", inFlight, store.PendingSummonFor)}
+	}
+	if live+effectivePending+len(launches) > core.SummonCap {
+		return nil, core.SummonCheck{Refused: true, Reason: fmt.Sprintf("%d new agents would take the session past its cap of %d: it already holds %d live agents and pending launches; deliver to the live ones or wait for one to finish", len(launches), core.SummonCap, live+effectivePending)}
 	}
 	if dry {
 		return nil, nil
+	}
+	for _, st := range stale {
+		if err := e.reapStaleResume(ctx, caller, s, recs, st); err != nil {
+			return nil, err
+		}
 	}
 	var tokens []string
 	for _, departed := range launches {
 		token, err := newToken()
 		if err == nil {
-			sm := store.Summon{Parent: caller.Handle, Depth: caller.Depth + 1, For: target, Session: s.id, At: e.Now()}
+			sm := store.Summon{Parent: caller.Handle, Depth: caller.Depth + 1, For: target, Server: s.server, Session: s.id, At: now}
 			if departed != nil {
 				// A resumed agent keeps its own lineage; the token only holds its place.
-				sm.Parent, sm.Depth = departed.Parent, departed.Depth
+				sm.Parent, sm.Depth, sm.Resume = departed.Parent, departed.Depth, departed.Handle
 			}
 			err = e.Store.PutSummon(token, sm)
 		}
@@ -510,6 +573,113 @@ func (e Env) reserve(ctx context.Context, caller agent, s Session, kind string, 
 		tokens = append(tokens, token)
 	}
 	return tokens, nil
+}
+
+// planResumeCleanup scans allSummons for tokens resuming any departed handle
+// in launches on server. For lead single-seat claims (expiredOnly == true),
+// non-expired tokens are left to seatTaken; otherwise any already-launched
+// (Block != "") or expired token is marked stale to reap, while a non-expired
+// unlaunched token (Block == "") reports an in-flight resume collision.
+func planResumeCleanup(allSummons map[string]store.Summon, server string, launches []*agent, now time.Time, expiredOnly bool) (stale []staleResume, inFlight core.Handle, stalePending int) {
+	if len(allSummons) == 0 {
+		return nil, "", 0
+	}
+	keys := make([]string, 0, len(allSummons))
+	for k := range allSummons {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	seen := map[string]bool{}
+	for _, departed := range launches {
+		if departed == nil {
+			continue
+		}
+		for _, tok := range keys {
+			if seen[tok] {
+				continue
+			}
+			sm := allSummons[tok]
+			if !sm.Resumes(departed.Handle) {
+				continue
+			}
+			if sm.Server != "" && sm.Server != server {
+				continue
+			}
+			expired := sm.Expired(now)
+			if expiredOnly && !expired {
+				continue
+			}
+			if !expired && sm.Block == "" {
+				return nil, departed.Handle, 0
+			}
+			seen[tok] = true
+			stale = append(stale, staleResume{token: tok, summon: sm})
+			if !expired && core.RoleCaps(sm.For).Crew() {
+				stalePending++
+			}
+		}
+	}
+	return stale, "", stalePending
+}
+
+// reapOrphanResumeTokens cleans up stale summon tokens for a handle that is
+// already live in s: any unadopted launch pane is closed via reapStaleResume
+// (which leaves panes holding live or adopted agents untouched). Cleanup
+// failures are logged rather than failing the live delivery.
+func (e Env) reapOrphanResumeTokens(ctx context.Context, caller agent, s Session, recs []agent, allSummons map[string]store.Summon, h core.Handle) {
+	keys := make([]string, 0, len(allSummons))
+	for tok := range allSummons {
+		keys = append(keys, tok)
+	}
+	slices.Sort(keys)
+	for _, tok := range keys {
+		sm := allSummons[tok]
+		if !sm.Resumes(h) || (sm.Server != "" && sm.Server != s.server) {
+			continue
+		}
+		if err := e.reapStaleResume(ctx, caller, s, recs, staleResume{token: tok, summon: sm}); err != nil {
+			fmt.Fprintf(Diagnostics, "reap orphan resume token %s of %s: %v\n", tok, h, err)
+		}
+	}
+}
+
+// reapStaleResume closes st's prior launch pane only when it is still an
+// unadopted launch pane in s (never closing a pane holding a live agent, a
+// pane adopted since st.summon.At, the caller's pane, or a pane outside s),
+// then deletes the stale summon token. A non-ErrNotFound CloseBlock error
+// aborts before deleting the token so retry does not spawn a duplicate pane.
+func (e Env) reapStaleResume(ctx context.Context, caller agent, s Session, recs []agent, st staleResume) error {
+	sm := st.summon
+	if sm.Block != "" && !sm.At.IsZero() && (sm.Server == "" || sm.Server == s.server) && sm.Block != caller.BlockID {
+		_, inSession := s.windowOf[sm.Block]
+		_, occupied := liveIn(recs, s.server, sm.Block)
+		if inSession && !occupied && !adoptedInBlockSince(recs, s.server, sm.Block, sm.At) {
+			cctx, cancel := context.WithTimeout(ctx, retireRexFor)
+			err := e.Rex.CloseBlock(cctx, sm.Block)
+			cancel()
+			if err != nil && !errors.Is(err, rex.ErrNotFound) {
+				target := string(sm.Resume)
+				if target == "" {
+					target = sm.For
+				}
+				return fmt.Errorf("close prior unadopted resume pane %s of %s: %w", sm.Block, target, err)
+			}
+		}
+	}
+	return e.Store.DeleteSummon(st.token)
+}
+
+// adoptedInBlockSince reports whether any agent's last placement was in
+// (server, block) with a lease acquired at or after since: proof that the
+// pane was adopted after the summon was written, even if the token stayed on
+// disk.
+func adoptedInBlockSince(recs []agent, server, block string, since time.Time) bool {
+	for _, r := range recs {
+		if p := r.LastPlacement; p != nil && p.Server == server && p.BlockID == block && !p.AcquiredAt.Before(since) {
+			return true
+		}
+	}
+	return false
 }
 
 // dropToken gives back the reservation a summon took; a dry run took none.
@@ -563,6 +733,14 @@ func (e Env) resume(ctx context.Context, caller agent, s Session, r SummonReques
 	block, err := e.launchPlanned(ctx, caller, s, r.Split, p, res.Token)
 	if err != nil {
 		e.dropToken(res.Token)
+		var liveNow errAlreadyLive
+		if errors.As(err, &liveNow) {
+			res.Action = "deliver"
+			res.Handles = []core.Handle{liveNow.agent.Handle}
+			res.AgentSessionID, res.Cwd = liveNow.agent.Session(), liveNow.agent.Cwd
+			e.summonLog(caller, r, res)
+			return res, nil
+		}
 		if reason, ok := launchRefusal(err); ok {
 			res.Action, res.Reason = "refused", reason+"; the message waits in "+string(departed.Handle)+"'s mailbox"
 			e.summonLog(caller, r, res)
@@ -692,11 +870,23 @@ func (e Env) launchLocked(ctx context.Context, caller agent, s Session, split bo
 	if s, err = e.loadSession(ctx, s.server, s.id); err != nil {
 		return "", false, err
 	}
+	if p.departed != nil {
+		if cur, ok, err := e.agentOf(p.departed.Handle); err != nil {
+			return "", false, err
+		} else if ok && cur.Live() && s.holds(cur) {
+			return "", false, errAlreadyLive{agent: cur}
+		}
+	}
 	unattended, err := e.launchUnattended(s.id, p.role, caller, p.departed)
 	if err != nil {
 		return "", false, err
 	}
 	block, err = e.launch(ctx, caller, s, split, p.label, p.cwd, token, reservation, unattended, p.launch, p.launch.Args(p.kind, p.cmd))
+	if err == nil && token != "" && block != "" {
+		if rerr := e.Store.SetSummonBlock(token, s.server, block); rerr != nil {
+			fmt.Fprintf(Diagnostics, "record block %s for summon %s: %v\n", block, token, rerr)
+		}
+	}
 	return block, true, err
 }
 
