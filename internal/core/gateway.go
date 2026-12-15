@@ -170,7 +170,7 @@ func DescribeReason(reason string) string {
 	case ReasonFenced:
 		return "this message belongs to an earlier session or pane placement"
 	case ReasonPersonalOnly:
-		return "a personal agent can only exchange mail with other personal agents in its own Hub"
+		return "a personal agent can only exchange direct mail with other personal agents or consultants in its own Hub or session"
 	case ReasonNotLinked:
 		return "this Epic is not linked to your Hub or session"
 	case ReasonUnplaced:

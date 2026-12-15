@@ -47,6 +47,48 @@ func TestDescribeReasonCoversAllConstantsInPlainLanguage(t *testing.T) {
 	}
 }
 
+func TestDescribeReasonPersonalOnlyDoesNotContradictConsultantMail(t *testing.T) {
+	personal := Endpoint{
+		Handle:    "claude-01",
+		Role:      PersonalRole,
+		Server:    "srv",
+		SessionID: "session:hub-1",
+		Hub:       "hub:alpha",
+	}
+	consultant := Endpoint{
+		Handle:    "codex-09",
+		Role:      ConsultantRole,
+		Server:    "srv",
+		SessionID: "session:hub-2",
+		Hub:       "hub:alpha",
+	}
+	worker := Endpoint{
+		Handle:    "codex-02",
+		Role:      "implementer",
+		Server:    "srv",
+		SessionID: "session:epic",
+	}
+	op := Operation{Kind: OpSend}
+
+	allowed := CanExchange(personal, consultant, op, nil)
+	if !allowed.Allow || allowed.Reason != ReasonPersonalConsult {
+		t.Fatalf("CanExchange(personal, consultant) = %+v, want Allow=true Reason=%q", allowed, ReasonPersonalConsult)
+	}
+
+	denied := CanExchange(personal, worker, op, nil)
+	if denied.Allow || denied.Reason != ReasonPersonalOnly {
+		t.Fatalf("CanExchange(personal, worker) = %+v, want Allow=false Reason=%q", denied, ReasonPersonalOnly)
+	}
+
+	desc := strings.ToLower(DescribeReason(denied.Reason))
+	if strings.Contains(desc, "only exchange mail with other personal agents") {
+		t.Errorf("DescribeReason(%q) = %q wrongly excludes consultants", denied.Reason, desc)
+	}
+	if !strings.Contains(desc, "consultant") {
+		t.Errorf("DescribeReason(%q) = %q should not omit allowed consultant mail", denied.Reason, desc)
+	}
+}
+
 func TestTierLabelsAbsentFromSummonAndAdmissionCopy(t *testing.T) {
 	copies := []struct {
 		name string
