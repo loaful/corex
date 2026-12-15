@@ -15,6 +15,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -417,6 +419,93 @@ func (m managed) orderForTurn(kept []string) []queuedMail {
 	return ordered
 }
 
+// drainReadConcurrency caps concurrent `amq read` subprocesses per drain wave.
+const drainReadConcurrency = 8
+
+type drainReadResult struct {
+	attempted bool
+	header    map[string]any
+	body      string
+	stderr    []byte
+	code      int
+	err       error
+	gone      bool
+}
+
+func (m managed) readOne(ctx context.Context, id string) drainReadResult {
+	var out, errb bytes.Buffer
+	c, runErr := m.e.AMQ.Run(ctx, nil, &out, &errb, "read", "--root", m.root, "--me", m.me(), "--id", id, "--json")
+	if runErr != nil {
+		return drainReadResult{attempted: true, code: 1, err: runErr}
+	}
+	if c == 3 {
+		return drainReadResult{attempted: true, code: 3, gone: true}
+	}
+	if c != 0 {
+		return drainReadResult{attempted: true, code: c, err: fmt.Errorf("read %s", id), stderr: errb.Bytes()}
+	}
+	var msg struct {
+		Body   string         `json:"body"`
+		Header map[string]any `json:"header"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &msg); err != nil || msg.Header == nil {
+		return drainReadResult{
+			attempted: true,
+			code:      1,
+			err:       fmt.Errorf("decode amq read of %s: %q", id, out.Bytes()),
+		}
+	}
+	return drainReadResult{
+		attempted: true,
+		header:    msg.Header,
+		body:      msg.Body,
+	}
+}
+
+// readWave reads ids with bounded concurrency, storing each outcome at its
+// original index. Waves of 0 or 1 messages run inline with no goroutines. On
+// the first error, workers stop starting new reads while in-flight reads
+// finish cleanly so no message already moved to inbox/cur is lost.
+func (m managed) readWave(ctx context.Context, ids []string) []drainReadResult {
+	results := make([]drainReadResult, len(ids))
+	if len(ids) == 0 {
+		return results
+	}
+	if len(ids) == 1 {
+		results[0] = m.readOne(ctx, ids[0])
+		return results
+	}
+	workers := min(drainReadConcurrency, len(ids))
+	var (
+		next atomic.Int64
+		stop atomic.Bool
+		wg   sync.WaitGroup
+	)
+	wg.Add(workers)
+	for range workers {
+		go func() {
+			defer wg.Done()
+			for {
+				if stop.Load() {
+					return
+				}
+				idx := int(next.Add(1) - 1)
+				if idx >= len(ids) {
+					return
+				}
+				res := m.readOne(ctx, ids[idx])
+				results[idx] = res
+				if res.err != nil {
+					stop.Store(true)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	return results
+}
+
 // consumeForTurn reads up to limit messages (0 = no limit) from ordered in
 // tier order via amq read (moving each to inbox/cur and emitting its drained
 // receipt), splitting wake-eligible full bodies from compact <=160-char
@@ -424,47 +513,63 @@ func (m managed) orderForTurn(kept []string) []queuedMail {
 func (m managed) consumeForTurn(ctx context.Context, ordered []queuedMail, limit int) (drained, passive []map[string]any, rem DrainRemaining, code int, err error) {
 	drained = []map[string]any{}
 	passive = []map[string]any{}
+	inbox := amq.Inbox(m.root, m.me())
 	claimed := 0
 	nextIdx := 0
-	for i, q := range ordered {
+	for nextIdx < len(ordered) {
 		if limit > 0 && claimed >= limit {
 			break
 		}
-		nextIdx = i + 1
-		if _, statErr := os.Stat(filepath.Join(amq.Inbox(m.root, m.me()), q.id+".md")); statErr != nil {
-			continue
+		capWave := len(ordered) - nextIdx
+		if limit > 0 {
+			capWave = min(capWave, limit-claimed)
 		}
-		var out, errb bytes.Buffer
-		c, runErr := m.e.AMQ.Run(ctx, nil, &out, &errb, "read", "--root", m.root, "--me", m.me(), "--id", q.id, "--json")
-		if runErr != nil {
-			return drained, passive, m.countRemaining(ordered[i:]), 1, runErr
+		waveIDs := make([]string, 0, capWave)
+		waveOrigIdx := make([]int, 0, capWave)
+		for nextIdx < len(ordered) && (limit == 0 || len(waveIDs) < limit-claimed) {
+			i := nextIdx
+			nextIdx++
+			q := ordered[i]
+			if _, statErr := os.Stat(filepath.Join(inbox, q.id+".md")); statErr != nil {
+				continue
+			}
+			waveIDs = append(waveIDs, q.id)
+			waveOrigIdx = append(waveOrigIdx, i)
 		}
-		if c == 3 {
-			continue // gone since
+		if len(waveIDs) == 0 {
+			break
 		}
-		if c != 0 {
-			_, _ = m.stderr.Write(errb.Bytes())
-			return drained, passive, m.countRemaining(ordered[i:]), c, fmt.Errorf("read %s", q.id)
+		results := m.readWave(ctx, waveIDs)
+		var firstFail *drainReadResult
+		firstFailOrigIdx := -1
+		for k := range results {
+			res := &results[k]
+			if res.err != nil && firstFail == nil {
+				firstFail = res
+				firstFailOrigIdx = waveOrigIdx[k]
+			}
+			if !res.attempted || res.gone || res.err != nil {
+				continue
+			}
+			claimed++
+			notify, _ := res.header["notify"].(string)
+			prio, _ := res.header["priority"].(string)
+			if notify == "passive" && prio != "urgent" {
+				passive = append(passive, passiveDigest(res.header, res.body))
+				continue
+			}
+			item := res.header
+			delete(item, "schema")
+			item["body"] = res.body
+			item["moved_to_cur"] = true
+			drained = append(drained, item)
 		}
-		var msg struct {
-			Body   string         `json:"body"`
-			Header map[string]any `json:"header"`
+		if firstFail != nil {
+			if len(firstFail.stderr) > 0 {
+				_, _ = m.stderr.Write(firstFail.stderr)
+			}
+			return drained, passive, m.countRemaining(ordered[firstFailOrigIdx:]), firstFail.code, firstFail.err
 		}
-		if err := json.Unmarshal(out.Bytes(), &msg); err != nil || msg.Header == nil {
-			return drained, passive, m.countRemaining(ordered[i+1:]), 1, fmt.Errorf("decode amq read of %s: %q", q.id, out.Bytes())
-		}
-		claimed++
-		notify, _ := msg.Header["notify"].(string)
-		prio, _ := msg.Header["priority"].(string)
-		if notify == "passive" && prio != "urgent" {
-			passive = append(passive, passiveDigest(msg.Header, msg.Body))
-			continue
-		}
-		item := msg.Header
-		delete(item, "schema")
-		item["body"] = msg.Body
-		item["moved_to_cur"] = true
-		drained = append(drained, item)
 	}
 	return drained, passive, m.countRemaining(ordered[nextIdx:]), 0, nil
 }
@@ -618,41 +723,54 @@ var afterAdmit = func() {}
 // before it.
 func (m managed) consume(ctx context.Context, ids []string, limit int, withBody bool) ([]map[string]any, int, error) {
 	drained := []map[string]any{}
-	for _, id := range ids {
+	inbox := amq.Inbox(m.root, m.me())
+	nextIdx := 0
+	for nextIdx < len(ids) {
 		if limit > 0 && len(drained) >= limit {
 			break
 		}
-		// Still unread: amq read also finds a copy a raw drain moved to
-		// inbox/cur, which is not this drain's to report.
-		if _, err := os.Stat(filepath.Join(amq.Inbox(m.root, m.me()), id+".md")); err != nil {
-			continue
+		capWave := len(ids) - nextIdx
+		if limit > 0 {
+			capWave = min(capWave, limit-len(drained))
 		}
-		var out, errb bytes.Buffer
-		code, err := m.e.AMQ.Run(ctx, nil, &out, &errb, "read", "--root", m.root, "--me", m.me(), "--id", id, "--json")
-		if err != nil {
-			return drained, 1, err
+		wave := make([]string, 0, capWave)
+		for nextIdx < len(ids) && (limit == 0 || len(wave) < limit-len(drained)) {
+			id := ids[nextIdx]
+			nextIdx++
+			// Still unread: amq read also finds a copy a raw drain moved to
+			// inbox/cur, which is not this drain's to report.
+			if _, err := os.Stat(filepath.Join(inbox, id+".md")); err != nil {
+				continue
+			}
+			wave = append(wave, id)
 		}
-		if code == 3 {
-			continue // gone since
+		if len(wave) == 0 {
+			break
 		}
-		if code != 0 {
-			_, _ = m.stderr.Write(errb.Bytes())
-			return drained, code, fmt.Errorf("read %s", id)
+		results := m.readWave(ctx, wave)
+		var firstFail *drainReadResult
+		for k := range results {
+			res := &results[k]
+			if res.err != nil && firstFail == nil {
+				firstFail = res
+			}
+			if !res.attempted || res.gone || res.err != nil {
+				continue
+			}
+			item := res.header
+			delete(item, "schema")
+			if withBody {
+				item["body"] = res.body
+			}
+			item["moved_to_cur"] = true
+			drained = append(drained, item)
 		}
-		var msg struct {
-			Body   string         `json:"body"`
-			Header map[string]any `json:"header"`
+		if firstFail != nil {
+			if len(firstFail.stderr) > 0 {
+				_, _ = m.stderr.Write(firstFail.stderr)
+			}
+			return drained, firstFail.code, firstFail.err
 		}
-		if err := json.Unmarshal(out.Bytes(), &msg); err != nil || msg.Header == nil {
-			return drained, 1, fmt.Errorf("decode amq read of %s: %q", id, out.Bytes())
-		}
-		item := msg.Header
-		delete(item, "schema")
-		if withBody {
-			item["body"] = msg.Body
-		}
-		item["moved_to_cur"] = true
-		drained = append(drained, item)
 	}
 	return drained, 0, nil
 }

@@ -5,14 +5,21 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/loaful/corex/internal/amq"
 	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/store"
 )
 
 // managedWorld is three agents on a real amq: two members of Epic a, one of
@@ -378,3 +385,495 @@ func TestPassiveMailDoesNotBlockStopOrWakeIdleOrInject(t *testing.T) {
 		t.Fatalf("idle Pi did not wake when wake mail arrived: %+v %v", rep, err)
 	}
 }
+
+// concurrentReadingQueue wraps amq.Fake with a thread-safe `read --id`
+// emulator (patterned on sbReadingQueue), optional per-read delay, concurrency
+// tracking, and per-id fault injection.
+type concurrentReadingQueue struct {
+	Queue
+	delay time.Duration
+
+	// hook, if non-nil, runs before reading id and can override the return
+	// values when handled is true.
+	hook func(ctx context.Context, root, me, id string, stdout, stderr io.Writer) (code int, err error, handled bool)
+
+	active   atomic.Int64
+	peak     atomic.Int64
+	readHits atomic.Int64
+	mu       sync.Mutex
+	readIDs  []string
+}
+
+func (q *concurrentReadingQueue) Run(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, args ...string) (int, error) {
+	if len(args) == 0 || args[0] != "read" {
+		return q.Queue.Run(ctx, stdin, stdout, stderr, args...)
+	}
+	cur := q.active.Add(1)
+	for {
+		prev := q.peak.Load()
+		if cur <= prev || q.peak.CompareAndSwap(prev, cur) {
+			break
+		}
+	}
+	defer q.active.Add(-1)
+	q.readHits.Add(1)
+
+	flag := func(name string) string {
+		if i := slices.Index(args, name); i >= 0 && i+1 < len(args) {
+			return args[i+1]
+		}
+		return ""
+	}
+	root, me, id := flag("--root"), flag("--me"), flag("--id")
+	q.mu.Lock()
+	q.readIDs = append(q.readIDs, id)
+	q.mu.Unlock()
+
+	if q.delay > 0 {
+		select {
+		case <-time.After(q.delay):
+		case <-ctx.Done():
+			return 1, ctx.Err()
+		}
+	}
+	if q.hook != nil {
+		if code, err, handled := q.hook(ctx, root, me, id, stdout, stderr); handled {
+			return code, err
+		}
+	}
+
+	newPath := filepath.Join(root, "agents", me, "inbox", "new", id+".md")
+	raw, err := os.ReadFile(newPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return 3, nil
+	}
+	if err != nil {
+		return 1, err
+	}
+	h, err := amq.ReadHeader(root, me, amq.BoxUnread, id)
+	if err != nil {
+		return 1, err
+	}
+	body := ""
+	if _, after, ok := strings.Cut(string(raw), "\n---\n"); ok {
+		body = after
+	}
+	curDir := filepath.Join(root, "agents", me, "inbox", "cur")
+	if err := os.MkdirAll(curDir, 0o700); err != nil {
+		return 1, err
+	}
+	if err := os.Rename(newPath, filepath.Join(curDir, id+".md")); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return 3, nil
+		}
+		return 1, err
+	}
+	b, err := json.Marshal(map[string]any{"header": h, "body": body})
+	if err != nil {
+		return 1, err
+	}
+	_, err = stdout.Write(b)
+	return 0, err
+}
+
+func newConcurrentDrainEnv(tb testing.TB, delay time.Duration) (Env, *concurrentReadingQueue, context.Context) {
+	tb.Helper()
+	term := &fakeTerm{fgPID: os.Getpid()}
+	paths := store.Paths{Home: tb.TempDir()}
+	rq := &concurrentReadingQueue{Queue: &amq.Fake{}, delay: delay}
+	e := Env{
+		Paths:   paths,
+		Store:   store.Store{P: paths},
+		Rex:     term,
+		RexOn:   func(string) Terminal { return term },
+		AMQ:     rq,
+		SelfBin: "/x/corex",
+		Now:     time.Now,
+	}
+	ctx := context.Background()
+	for _, r := range []seed{
+		{Handle: "codex-01", Role: "reviewer", SessionID: "session:a", Server: fakeServer, BlockID: "block:codex-01"},
+		{Handle: "claude-02", Role: "implementer", SessionID: "session:a", Server: fakeServer, BlockID: "block:claude-02"},
+	} {
+		if err := putSeed(e.Store, r); err != nil {
+			tb.Fatal(err)
+		}
+		if err := e.AMQ.EnsureMailbox(ctx, e.Paths.Root(), string(r.Handle)); err != nil {
+			tb.Fatal(err)
+		}
+	}
+	return e, rq, ctx
+}
+
+func BenchmarkManagedMailDrain20(b *testing.B) {
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{name: "drain", args: []string{"--limit", "20", "--json", "--include-body"}},
+		{name: "for_turn", args: []string{"--for-turn", "--limit", "20", "--json"}},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			for i := 0; i < b.N; i++ {
+				b.StopTimer()
+				e, _, ctx := newConcurrentDrainEnv(b, 5*time.Millisecond)
+				for n := range 20 {
+					var sout, serr bytes.Buffer
+					if code, err := e.ManagedMail(ctx, Location{Block: "block:codex-01"}, "send",
+						[]string{"--to", "claude-02", "--subject", fmt.Sprintf("msg-%02d", n), "--body", fmt.Sprintf("body-%02d", n)},
+						nil, &sout, &serr); err != nil || code != 0 {
+						b.Fatalf("send %d: %d %v %s", n, code, err, serr.String())
+					}
+				}
+				var out, errb bytes.Buffer
+				b.StartTimer()
+				code, err := e.ManagedMail(ctx, Location{Block: "block:claude-02"}, "drain", tc.args, strings.NewReader(""), &out, &errb)
+				b.StopTimer()
+				if err != nil || code != 0 {
+					b.Fatalf("drain: code=%d err=%v stderr=%s", code, err, errb.String())
+				}
+			}
+		})
+	}
+}
+
+func sendTestMail(t *testing.T, e Env, ctx context.Context, extra ...string) string {
+	t.Helper()
+	var sout, serr bytes.Buffer
+	args := append([]string{"--to", "claude-02", "--json"}, extra...)
+	code, err := e.ManagedMail(ctx, Location{Block: "block:codex-01"}, "send", args, nil, &sout, &serr)
+	if err != nil || code != 0 {
+		t.Fatalf("send %v: code=%d err=%v stderr=%s", args, code, err, serr.String())
+	}
+	var sent amq.Sent
+	if err := json.Unmarshal(sout.Bytes(), &sent); err != nil || sent.ID == "" {
+		t.Fatalf("decode send output %q: %v", sout.String(), err)
+	}
+	return sent.ID
+}
+
+func TestManagedMailDrainConcurrentWaveOrderAndCap(t *testing.T) {
+	t.Run("drain_unbounded_and_ordered", func(t *testing.T) {
+		e, rq, ctx := newConcurrentDrainEnv(t, 10*time.Millisecond)
+		wantIDs := make([]string, 20)
+		for i := range wantIDs {
+			wantIDs[i] = sendTestMail(t, e, ctx,
+				"--subject", fmt.Sprintf("sub-%02d", i),
+				"--body", fmt.Sprintf("body-%02d", i),
+			)
+		}
+		var out, errb bytes.Buffer
+		code, err := e.ManagedMail(ctx, Location{Block: "block:claude-02"}, "drain",
+			[]string{"--limit", "0", "--json", "--include-body"}, strings.NewReader(""), &out, &errb)
+		if err != nil || code != 0 {
+			t.Fatalf("drain: code=%d err=%v stderr=%s", code, err, errb.String())
+		}
+		peak := rq.peak.Load()
+		if peak <= 1 || peak > drainReadConcurrency {
+			t.Fatalf("peak concurrency = %d, want in (1, %d]", peak, drainReadConcurrency)
+		}
+		var resp struct {
+			Drained []map[string]any `json:"drained"`
+			Count   int              `json:"count"`
+		}
+		if err := json.Unmarshal(out.Bytes(), &resp); err != nil {
+			t.Fatalf("decode drain json: %v (%s)", err, out.String())
+		}
+		if resp.Count != len(wantIDs) || len(resp.Drained) != len(wantIDs) {
+			t.Fatalf("count=%d len=%d, want %d", resp.Count, len(resp.Drained), len(wantIDs))
+		}
+		for i, wantID := range wantIDs {
+			if gotID := resp.Drained[i]["id"]; gotID != wantID {
+				t.Fatalf("drained[%d].id = %v, want %s", i, gotID, wantID)
+			}
+			if gotBody := strings.TrimSpace(fmt.Sprint(resp.Drained[i]["body"])); gotBody != fmt.Sprintf("body-%02d", i) {
+				t.Fatalf("drained[%d].body = %q, want body-%02d", i, gotBody, i)
+			}
+		}
+	})
+
+	t.Run("for_turn_tier_order_and_cap", func(t *testing.T) {
+		e, rq, ctx := newConcurrentDrainEnv(t, 10*time.Millisecond)
+		var urgentIDs, wakeIDs, passiveIDs []string
+		// Interleave tiers so tier ordering is verified under concurrent reads.
+		for i := range 18 {
+			switch i % 3 {
+			case 0:
+				passiveIDs = append(passiveIDs, sendTestMail(t, e, ctx,
+					"--subject", fmt.Sprintf("p-%02d", i),
+					"--body", fmt.Sprintf("passive-body-%02d", i),
+					"--kind", "status", "--notify", "passive",
+				))
+			case 1:
+				wakeIDs = append(wakeIDs, sendTestMail(t, e, ctx,
+					"--subject", fmt.Sprintf("w-%02d", i),
+					"--body", fmt.Sprintf("wake-body-%02d", i),
+					"--kind", "question", "--notify", "wake",
+				))
+			case 2:
+				urgentIDs = append(urgentIDs, sendTestMail(t, e, ctx,
+					"--subject", fmt.Sprintf("u-%02d", i),
+					"--body", fmt.Sprintf("urgent-body-%02d", i),
+					"--kind", "todo", "--priority", "urgent",
+				))
+			}
+		}
+		var out, errb bytes.Buffer
+		code, err := e.ManagedMail(ctx, Location{Block: "block:claude-02"}, "drain",
+			[]string{"--for-turn", "--limit", "18", "--json"}, strings.NewReader(""), &out, &errb)
+		if err != nil || code != 0 {
+			t.Fatalf("drain --for-turn: code=%d err=%v stderr=%s", code, err, errb.String())
+		}
+		peak := rq.peak.Load()
+		if peak <= 1 || peak > drainReadConcurrency {
+			t.Fatalf("peak concurrency = %d, want in (1, %d]", peak, drainReadConcurrency)
+		}
+		var resp struct {
+			Drained   []map[string]any `json:"drained"`
+			Passive   []map[string]any `json:"passive"`
+			Count     int              `json:"count"`
+			Remaining DrainRemaining   `json:"remaining"`
+		}
+		if err := json.Unmarshal(out.Bytes(), &resp); err != nil {
+			t.Fatalf("decode for-turn json: %v (%s)", err, out.String())
+		}
+		wantDrained := append(slices.Clone(urgentIDs), wakeIDs...)
+		if resp.Count != 18 || len(resp.Drained) != len(wantDrained) || len(resp.Passive) != len(passiveIDs) {
+			t.Fatalf("counts: count=%d drained=%d passive=%d", resp.Count, len(resp.Drained), len(resp.Passive))
+		}
+		for i, wantID := range wantDrained {
+			if resp.Drained[i]["id"] != wantID {
+				t.Fatalf("drained[%d].id = %v, want %s", i, resp.Drained[i]["id"], wantID)
+			}
+		}
+		for i, wantID := range passiveIDs {
+			if resp.Passive[i]["id"] != wantID {
+				t.Fatalf("passive[%d].id = %v, want %s", i, resp.Passive[i]["id"], wantID)
+			}
+		}
+		if resp.Remaining != (DrainRemaining{}) {
+			t.Fatalf("remaining = %+v, want zero", resp.Remaining)
+		}
+	})
+}
+
+func TestManagedMailDrainLimitWithCode3Skips(t *testing.T) {
+	for _, forTurn := range []bool{false, true} {
+		name := "drain"
+		if forTurn {
+			name = "for_turn"
+		}
+		t.Run(name+"_strict_limit_no_overdrain", func(t *testing.T) {
+			e, rq, ctx := newConcurrentDrainEnv(t, 5*time.Millisecond)
+			ids := make([]string, 12)
+			for i := range ids {
+				ids[i] = sendTestMail(t, e, ctx, "--subject", fmt.Sprintf("m-%02d", i), "--body", fmt.Sprintf("b-%02d", i))
+			}
+			args := []string{"--limit", "5", "--json"}
+			if forTurn {
+				args = append([]string{"--for-turn"}, args...)
+			}
+			var out, errb bytes.Buffer
+			code, err := e.ManagedMail(ctx, Location{Block: "block:claude-02"}, "drain", args, strings.NewReader(""), &out, &errb)
+			if err != nil || code != 0 {
+				t.Fatalf("drain: code=%d err=%v stderr=%s", code, err, errb.String())
+			}
+			if hits := rq.readHits.Load(); hits != 5 {
+				t.Fatalf("readHits = %d, want 5 (must not over-drain)", hits)
+			}
+			var resp struct {
+				Drained   []map[string]any `json:"drained"`
+				Count     int              `json:"count"`
+				Remaining DrainRemaining   `json:"remaining"`
+			}
+			if err := json.Unmarshal(out.Bytes(), &resp); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			if resp.Count != 5 || len(resp.Drained) != 5 {
+				t.Fatalf("count=%d drained=%d, want 5", resp.Count, len(resp.Drained))
+			}
+			for i := range 5 {
+				if resp.Drained[i]["id"] != ids[i] {
+					t.Fatalf("drained[%d] = %v, want %s", i, resp.Drained[i]["id"], ids[i])
+				}
+			}
+			if forTurn && resp.Remaining.Eligible != 7 {
+				t.Fatalf("remaining = %+v, want Eligible=7", resp.Remaining)
+			}
+			unread, _ := amq.Unread(e.Paths.Root(), "claude-02")
+			if len(unread) != 7 {
+				t.Fatalf("unread = %d, want 7", len(unread))
+			}
+		})
+
+		t.Run(name+"_code3_skips_trigger_followup_wave", func(t *testing.T) {
+			e, rq, ctx := newConcurrentDrainEnv(t, 5*time.Millisecond)
+			ids := make([]string, 12)
+			for i := range ids {
+				ids[i] = sendTestMail(t, e, ctx, "--subject", fmt.Sprintf("m-%02d", i), "--body", fmt.Sprintf("b-%02d", i))
+			}
+			// Simulate ids[1] and ids[3] disappearing right before amq read (exit 3).
+			goneIDs := map[string]bool{ids[1]: true, ids[3]: true}
+			rq.hook = func(_ context.Context, root, me, id string, _, _ io.Writer) (int, error, bool) {
+				if goneIDs[id] {
+					_ = os.Remove(filepath.Join(root, "agents", me, "inbox", "new", id+".md"))
+					return 3, nil, true
+				}
+				return 0, nil, false
+			}
+			args := []string{"--limit", "5", "--json"}
+			if forTurn {
+				args = append([]string{"--for-turn"}, args...)
+			}
+			var out, errb bytes.Buffer
+			code, err := e.ManagedMail(ctx, Location{Block: "block:claude-02"}, "drain", args, strings.NewReader(""), &out, &errb)
+			if err != nil || code != 0 {
+				t.Fatalf("drain: code=%d err=%v stderr=%s", code, err, errb.String())
+			}
+			// Wave 1 reads 5 (2 return code 3 -> 3 claimed), wave 2 reads 2 -> 5 claimed total.
+			if hits := rq.readHits.Load(); hits != 7 {
+				t.Fatalf("readHits = %d, want 7 (5 + 2 follow-up)", hits)
+			}
+			var resp struct {
+				Drained   []map[string]any `json:"drained"`
+				Count     int              `json:"count"`
+				Remaining DrainRemaining   `json:"remaining"`
+			}
+			if err := json.Unmarshal(out.Bytes(), &resp); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			wantIDs := []string{ids[0], ids[2], ids[4], ids[5], ids[6]}
+			if resp.Count != len(wantIDs) || len(resp.Drained) != len(wantIDs) {
+				t.Fatalf("count=%d drained=%d, want %d", resp.Count, len(resp.Drained), len(wantIDs))
+			}
+			for i, wantID := range wantIDs {
+				if resp.Drained[i]["id"] != wantID {
+					t.Fatalf("drained[%d] = %v, want %s", i, resp.Drained[i]["id"], wantID)
+				}
+			}
+			if forTurn && resp.Remaining.Eligible != 5 {
+				t.Fatalf("remaining = %+v, want Eligible=5", resp.Remaining)
+			}
+			unread, _ := amq.Unread(e.Paths.Root(), "claude-02")
+			if len(unread) != 5 {
+				t.Fatalf("unread = %d, want 5", len(unread))
+			}
+		})
+	}
+}
+
+func TestManagedMailDrainPartialFailureReportsInFlightAndLowestError(t *testing.T) {
+	for _, forTurn := range []bool{false, true} {
+		name := "drain"
+		if forTurn {
+			name = "for_turn"
+		}
+		t.Run(name, func(t *testing.T) {
+			e, rq, ctx := newConcurrentDrainEnv(t, 0)
+			ids := make([]string, 16)
+			for i := range ids {
+				ids[i] = sendTestMail(t, e, ctx, "--subject", fmt.Sprintf("m-%02d", i), "--body", fmt.Sprintf("b-%02d", i))
+			}
+			// Coordinate the first 4 workers so ids[0], ids[1], ids[2], ids[3] are
+			// all in-flight together: ids[2] fails with exit 7, ids[4] (if started)
+			// fails with exit 9, while ids[3] finishes slightly later and succeeds.
+			// Workers beyond the initial batch should stop once stop flag is set.
+			inFlight := make(chan struct{}, 4)
+			release := make(chan struct{})
+			var releaseOnce sync.Once
+			rq.hook = func(_ context.Context, _, _, id string, _, stderr io.Writer) (int, error, bool) {
+				switch id {
+				case ids[0], ids[1], ids[3]:
+					inFlight <- struct{}{}
+					<-release
+					if id == ids[3] {
+						time.Sleep(15 * time.Millisecond)
+					}
+					return 0, nil, false
+				case ids[2]:
+					inFlight <- struct{}{}
+					// Wait until all 4 slots are active so ids[3] is guaranteed in-flight.
+					for range 4 {
+						<-inFlight
+					}
+					releaseOnce.Do(func() { close(release) })
+					_, _ = stderr.Write([]byte("boom-2\n"))
+					return 7, nil, true
+				case ids[4]:
+					<-release
+					_, _ = stderr.Write([]byte("boom-4\n"))
+					return 9, nil, true
+				default:
+					<-release
+					time.Sleep(25 * time.Millisecond)
+					return 0, nil, false
+				}
+			}
+
+			args := []string{"--limit", "16", "--json"}
+			if forTurn {
+				args = append([]string{"--for-turn"}, args...)
+			} else {
+				args = append(args, "--include-body")
+			}
+			var out, errb bytes.Buffer
+			code, err := e.ManagedMail(ctx, Location{Block: "block:claude-02"}, "drain", args, strings.NewReader(""), &out, &errb)
+			if err == nil || code != 7 {
+				t.Fatalf("partial failure: code=%d err=%v, want code=7 non-nil err", code, err)
+			}
+			if !strings.Contains(err.Error(), ids[2]) {
+				t.Fatalf("err = %q, want mention of lowest-index failing id %s", err.Error(), ids[2])
+			}
+			if errb.String() != "boom-2\n" {
+				t.Fatalf("stderr = %q, want %q", errb.String(), "boom-2\n")
+			}
+			if hits := rq.readHits.Load(); hits >= int64(len(ids)) {
+				t.Fatalf("readHits = %d, expected stop flag to prevent reading all %d messages", hits, len(ids))
+			}
+
+			var resp struct {
+				Drained   []map[string]any `json:"drained"`
+				Count     int              `json:"count"`
+				Remaining DrainRemaining   `json:"remaining"`
+			}
+			if err := json.Unmarshal(out.Bytes(), &resp); err != nil {
+				t.Fatalf("decode partial drain output: %v (%s)", err, out.String())
+			}
+			gotIDs := make([]string, len(resp.Drained))
+			for i, item := range resp.Drained {
+				gotIDs[i], _ = item["id"].(string)
+			}
+			// Must include ids[0], ids[1], and in-flight sibling ids[3] in ascending order,
+			// and never include failed ids[2] or ids[4].
+			for _, mustHave := range []string{ids[0], ids[1], ids[3]} {
+				if !slices.Contains(gotIDs, mustHave) {
+					t.Fatalf("drained IDs %v missing succeeded message %s", gotIDs, mustHave)
+				}
+			}
+			for _, mustNotHave := range []string{ids[2], ids[4]} {
+				if slices.Contains(gotIDs, mustNotHave) {
+					t.Fatalf("drained IDs %v unexpectedly contains failed message %s", gotIDs, mustNotHave)
+				}
+			}
+			// Verify strictly ascending order matching original ids slice.
+			prevPos := -1
+			for _, gid := range gotIDs {
+				pos := slices.Index(ids, gid)
+				if pos <= prevPos {
+					t.Fatalf("drained IDs out of order: %v", gotIDs)
+				}
+				prevPos = pos
+			}
+			// Every message not in gotIDs must still be unread in inbox/new, and
+			// in --for-turn mode remaining.Eligible must match that exact count.
+			unread, _ := amq.Unread(e.Paths.Root(), "claude-02")
+			if len(unread)+len(gotIDs) != len(ids) {
+				t.Fatalf("conservation failed: unread=%d drained=%d total=%d", len(unread), len(gotIDs), len(ids))
+			}
+			if forTurn && resp.Remaining.Eligible != len(unread) {
+				t.Fatalf("remaining.Eligible = %d, want %d (actual unread)", resp.Remaining.Eligible, len(unread))
+			}
+		})
+	}
+}
+
