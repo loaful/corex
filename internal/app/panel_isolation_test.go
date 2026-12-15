@@ -77,8 +77,12 @@ func TestPanelCockpitIsolatesAnEpicItCannotRead(t *testing.T) {
 // zero (review S2-2).
 func TestPanelCockpitKeepsAnEpicWhoseViewIsNoLongerAView(t *testing.T) {
 	for name, spoil := range map[string]func(e Env, path string){
-		"null":    func(_ Env, path string) { must(t, os.WriteFile(path, []byte("null"), 0o600)) },
-		"empty":   func(_ Env, path string) { must(t, os.WriteFile(path, []byte("{}"), 0o600)) },
+		"null":        func(_ Env, path string) { must(t, os.WriteFile(path, []byte("null"), 0o600)) },
+		"empty":       func(_ Env, path string) { must(t, os.WriteFile(path, []byte("{}"), 0o600)) },
+		"schema only": func(_ Env, path string) { must(t, os.WriteFile(path, []byte(`{"schema":1}`), 0o600)) },
+		"no obligations": func(_ Env, path string) {
+			must(t, os.WriteFile(path, []byte(`{"schema":1,"obligations":null}`), 0o600))
+		},
 		"removed": func(_ Env, path string) { must(t, os.Remove(path)) },
 	} {
 		t.Run(name, func(t *testing.T) {

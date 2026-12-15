@@ -2,7 +2,9 @@ package app
 
 import (
 	"context"
+	"os"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -250,4 +252,67 @@ func (a *agyCaptureStall) CaptureVT(ctx context.Context, block string) (string, 
 		return "", err
 	}
 	return a.agyTerm.CaptureVT(ctx, block)
+}
+
+// The stream's and the panel's own session and tab come from the caller's
+// block, which Rex describes on its own: a session label that never comes
+// does not hold the scope (it held default `stream events` past its 10 s).
+func TestStreamScopeNeedsNoSessionLabel(t *testing.T) {
+	e, l := lingerWorld(t)
+	l.set(func(l *lingerTerm) { l.stall["InspectSession"] = true; l.stall["ListBlocks"] = true })
+	for _, kind := range []string{ScopeSession, ScopeTab} {
+		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		sc, err := e.ResolveScope(ctx, kind, Location{Server: "unix:///fake.sock", Block: "block:b"}, "")
+		cancel()
+		want := Scope{Kind: kind, Server: "unix:///fake.sock", SessionID: "session:s"}
+		if kind == ScopeTab {
+			want.WindowID = "window:2"
+		}
+		if err != nil || sc != want {
+			t.Fatalf("%s scope = %+v, %v; want %+v", kind, sc, err, want)
+		}
+	}
+}
+
+// moveTerm moves an agent to another pane while its status is being read
+// from the old one, which answers working.
+type moveTerm struct {
+	*fakeTerm
+	armed atomic.Bool
+	move  func()
+}
+
+func (m *moveTerm) ProgramStatus(ctx context.Context, block string) (rex.Status, bool, error) {
+	if block == "block:a" && m.armed.CompareAndSwap(true, false) {
+		m.move()
+		return rex.Status{State: "working"}, true, nil
+	}
+	return m.fakeTerm.ProgramStatus(ctx, block)
+}
+
+// A sample is of the pane and lease it was read from: when the agent moved
+// while the poll was out, its old pane's activity is not told of the new one.
+func TestStreamTellsNoActivityOfAPaneTheAgentLeft(t *testing.T) {
+	e, term := eventsWorld(t)
+	term.mu.Lock()
+	term.windows["block:new"] = "window:1"
+	term.mu.Unlock()
+	m := &moveTerm{fakeTerm: term}
+	m.move = func() {
+		must(t, putSeed(e.Store, seed{Handle: "codex-reviewer-01", Kind: core.Codex, Role: "reviewer", BlockID: "block:new", SessionID: "session:s", WindowID: "window:1",
+			Server: "unix:///fake.sock", AgentPID: os.Getpid(), AgentSessionID: "thread:new", AdoptedAt: time.Now().UTC().Add(time.Second)}))
+	}
+	e.Rex, e.RexOn = m, func(string) Terminal { return m }
+	out, stop := streamWith(t, e, Scope{Kind: ScopeSession, Server: "unix:///fake.sock", SessionID: "session:s"}, lookTicks)
+	defer stop()
+	await(t, out, "the snapshot", func(f map[string]any) bool { return f["type"] == "snapshot" })
+	m.armed.Store(true)
+	await(t, out, "the agent in its new pane, idle", func(f map[string]any) bool {
+		return f["key"] == "codex-reviewer-01" && field(f, "value", "block_id") == "block:new" && field(f, "value", "activity", "state") == "idle"
+	})
+	for _, f := range out.frames(t) {
+		if f["key"] == "codex-reviewer-01" && field(f, "value", "block_id") == "block:new" && field(f, "value", "activity", "state") == "working" {
+			t.Fatalf("block:a's working was told of block:new:\n%s", dumpFrames(t, out))
+		}
+	}
 }

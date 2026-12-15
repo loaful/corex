@@ -281,6 +281,11 @@ func (e Env) panelEpic(epic core.SessionKey, all []agent) (PanelEpic, error) {
 	}
 	pe := PanelEpic{CockpitEpic: c, link: epic}
 	if v != nil {
+		if v.Obligations == nil {
+			// The view writer always writes the array, [] for none: without
+			// it the count is unknown, not zero.
+			return PanelEpic{}, viewUndecodable{session: epic.SessionID, err: errors.New("the view lists no obligations")}
+		}
 		pe.OpenObligations = len(v.Obligations)
 	}
 	for _, r := range all {

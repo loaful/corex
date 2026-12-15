@@ -85,6 +85,7 @@ type streamer struct {
 
 	v        view
 	activity map[core.Handle]*core.ActivityObservation
+	sampled  map[core.Handle]string // the binding each activity was read for (sampleOf)
 	headers  headerCache
 	prev     core.Snapshot
 
@@ -140,7 +141,7 @@ func (e Env) stream(ctx context.Context, w io.Writer, sc Scope, ticks StreamTick
 	if err != nil {
 		return err
 	}
-	s.activity = e.lookEnv(0, look).observeActivity(ctx, held, LazyScreen)
+	s.activity, s.sampled = e.lookEnv(0, look).observeActivity(ctx, held, LazyScreen), samplesOf(held)
 	snap, obs, err := s.observe(held)
 	if err != nil {
 		return err
@@ -198,7 +199,7 @@ func (e Env) stream(ctx context.Context, w io.Writer, sc Scope, ticks StreamTick
 				var r rexPoll
 				r.v, r.errs = pollEnv.rereadView(pctx, sc, prev)
 				if herr == nil {
-					r.activity = pollEnv.observeActivity(pctx, held, LazyScreen)
+					r.activity, r.sampled = pollEnv.observeActivity(pctx, held, LazyScreen), samplesOf(held)
 				}
 				select {
 				case polls <- r:
@@ -213,7 +214,7 @@ func (e Env) stream(ctx context.Context, w io.Writer, sc Scope, ticks StreamTick
 			}
 			s.v = r.v
 			if r.activity != nil {
-				s.activity = r.activity
+				s.activity, s.sampled = r.activity, r.sampled
 			}
 		case <-local.C:
 		}
@@ -230,6 +231,34 @@ type rexPoll struct {
 	v        view
 	errs     []error
 	activity map[core.Handle]*core.ActivityObservation
+	sampled  map[core.Handle]string
+}
+
+// sampleOf is the pane and lease an activity sample of r is read from. The
+// agent session is not part of it: a /clear in the same pane keeps the
+// pane's status.
+func sampleOf(r agent) string {
+	return r.Server + "\x00" + r.BlockID + "\x00" + r.adoptedAt().UTC().Format(time.RFC3339Nano)
+}
+
+func samplesOf(recs []agent) map[core.Handle]string {
+	out := make(map[core.Handle]string, len(recs))
+	for _, r := range recs {
+		out[r.Handle] = sampleOf(r)
+	}
+	return out
+}
+
+// current is the activity sampled for held as they are now: an agent that
+// moved to another pane or lease since its sample has none until the next.
+func (s *streamer) current(held []agent) map[core.Handle]*core.ActivityObservation {
+	out := make(map[core.Handle]*core.ActivityObservation, len(held))
+	for _, r := range held {
+		if a, ok := s.activity[r.Handle]; ok && s.sampled[r.Handle] == sampleOf(r) {
+			out[r.Handle] = a
+		}
+	}
+	return out
 }
 
 func (s *streamer) next(typ string) envelope {
@@ -263,7 +292,7 @@ func (s *streamer) held() ([]agent, error) {
 }
 
 func (s *streamer) observe(held []agent) (core.Snapshot, core.Observations, error) {
-	agents, err := s.e.observeAgents(s.v, held, s.activity)
+	agents, err := s.e.observeAgents(s.v, held, s.current(held))
 	if err != nil {
 		return core.Snapshot{}, core.Observations{}, err
 	}

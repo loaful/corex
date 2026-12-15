@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -95,13 +96,19 @@ func (e Env) ResolveScope(ctx context.Context, kind string, loc Location, sessio
 	case session != "":
 		return sc, nil
 	}
-	s, err := e.FindSession(ctx, loc.Block)
+	// The caller's block names its session and tab: the layout, and the
+	// session label that may never come, are the stream's to read, each
+	// under its own bound.
+	blk, err := e.Rex.InspectBlock(ctx, loc.Block)
 	if err != nil {
 		return Scope{}, err
 	}
-	sc.SessionID = s.id
+	if blk.SessionID == "" || blk.WindowID == "" && blk.Placement != "detached" {
+		return Scope{}, errors.New("cannot determine this Rex session")
+	}
+	sc.SessionID = blk.SessionID
 	if kind == ScopeTab {
-		sc.WindowID = s.windowOf[loc.Block]
+		sc.WindowID = blk.WindowID
 	}
 	return sc, nil
 }

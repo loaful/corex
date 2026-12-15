@@ -1314,7 +1314,10 @@ cannot change what happens to an agent. The same projection
   With `--all`, a session whose layout could not be read keeps its last one
   while the others are read anew. To start, only the session list and the
   blocks are waited for: a slow Rex never refuses a stream, and a label
-  that does not come shows the session by id. A failed look is reported and retried; only a failed write ends
+  that does not come shows the session by id. The caller's own session and
+  tab come from its block (`rex inspect`), never from the session's layout.
+  An activity is of the pane and lease it was read from: an agent that
+  moved while the poll was out shows none until it is read in its new pane. A failed look is reported and retried; only a failed write ends
   the stream. SIGINT or SIGTERM ends it with status 130 (`interrupted`) or 143
   (`terminated`) after the frames already written.
 - Events are told once and only after the stream starts: the injector log is
@@ -1363,7 +1366,8 @@ content hash).
   live agents), and `open_obligations` (in its stored view), counted from
   records and stored files (view.json read once per Epic), without asking
   Rex about another session. A linked Epic that cannot be read on a tick (a
-  view.json that does not decode or is no view of schema 1, such as `null`;
+  view.json that does not decode or is no view of schema 1, such as `null`,
+  or that lists no `obligations` array, which the writer always writes;
   a view once told that went away; a record that does not decode) is
   reported on the diagnostics and shown as last told, by its link's server
   and session, or left out until it first reads: its counts are unknown,
