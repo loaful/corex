@@ -341,11 +341,15 @@ func TestPlanAndExecuteResetSafety(t *testing.T) {
 		p := Paths{Home: t.TempDir()}
 		blobFile := filepath.Join(p.Blobs(), strings.Repeat("b", 64)+".txt")
 		files := map[string]string{
-			filepath.Join(p.Home, "bin", "inject"):        "#!/bin/sh\n# Written by corex: amq wake runs this to deliver a doorbell.\nexec corex \"$@\"\n",
-			blobFile:                                      "blob\n",
-			filepath.Join(p.Logs(), "hooks.log"):          "log\n",
-			filepath.Join(p.Home, "lifecycle.lock"):       "",
-			filepath.Join(p.Home, "identities", "a.json"): "{}\n",
+			filepath.Join(p.Home, "bin", "inject"):                                     "#!/bin/sh\n# Written by corex: amq wake runs this to deliver a doorbell.\nexec corex \"$@\"\n",
+			blobFile:                                                                   "blob\n",
+			filepath.Join(p.Logs(), "hooks.log"):                                       "log\n",
+			filepath.Join(p.Home, "lifecycle.lock"):                                    "",
+			filepath.Join(p.Home, "identities", "claude-01.json"):                      `{"handle":"claude-01","kind":"claude"}` + "\n",
+			filepath.Join(p.Root(), "meta", "config.json"):                             `{"version":1,"agents":["claude-01"]}` + "\n",
+			filepath.Join(p.Root(), "agents", "claude-01", ".wake.target"):             `{"inject_via":"/bin/true"}` + "\n",
+			filepath.Join(p.Root(), "agents", "claude-01", "inbox", "new", "msg-1.md"): "body\n",
+			filepath.Join(p.Root(), "extensions", "corex", "links", "s1__e1.json"):     `{"epic":{"session_id":"e1"}}` + "\n",
 		}
 		for path, body := range files {
 			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -369,6 +373,61 @@ func TestPlanAndExecuteResetSafety(t *testing.T) {
 		entries, err := os.ReadDir(p.Home)
 		if err != nil || len(entries) != 0 {
 			t.Fatalf("expected clean state dir to be empty after ExecuteReset, got %v err=%v", entries, err)
+		}
+	})
+
+	t.Run("foreign JSON records and amq-root symlinks are preserved", func(t *testing.T) {
+		p := Paths{Home: t.TempDir()}
+		outside := filepath.Join(t.TempDir(), "outside.txt")
+		if err := os.WriteFile(outside, []byte("precious\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		foreign := map[string]string{
+			filepath.Join(p.Home, "identities", "other.json"):            `{"name":"other"}` + "\n",
+			filepath.Join(p.Home, "tabs", "other.json"):                  `{"title":"other"}` + "\n",
+			filepath.Join(p.Home, "leases", "other.json"):                `{"owner":"other"}` + "\n",
+			filepath.Join(p.Home, "turn-error", "other.json"):            `{"err":"boom"}` + "\n",
+			filepath.Join(p.Home, "summons", "other.json"):               `{"foo":"bar"}` + "\n",
+			filepath.Join(p.Home, "reservations", "other.json"):          `{"seat":1}` + "\n",
+			filepath.Join(p.Home, "ledger", "other.json"):                `{"balance":42}` + "\n",
+			filepath.Join(p.Home, "turn", "other.json"):                  `{"step":3}` + "\n",
+			filepath.Join(p.Home, "watchdog", "other.json"):              `{"alert":true}` + "\n",
+			filepath.Join(p.Home, "consults", "other.json"):              `{"topic":"x"}` + "\n",
+			filepath.Join(p.Root(), "meta.json"):                         `{"not_amq":true}` + "\n",
+			filepath.Join(p.Root(), "extensions", "other-ext", "a.json"): `{"x":1}` + "\n",
+		}
+		for path, body := range foreign {
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.MkdirAll(filepath.Join(p.Root(), "extensions", "corex", "links"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(p.Root(), "extensions", "corex", "links", "link.json")); err != nil {
+			t.Fatal(err)
+		}
+
+		plan, err := p.PlanReset()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(plan.Removed) != 0 {
+			t.Fatalf("expected zero removals for foreign JSON and symlinks, got %v", plan.Removed)
+		}
+		if err := p.ExecuteReset(plan); err != nil {
+			t.Fatal(err)
+		}
+		for path, wantBody := range foreign {
+			if b, err := os.ReadFile(path); err != nil || string(b) != wantBody {
+				t.Fatalf("foreign file %q altered or removed: %q err=%v", path, string(b), err)
+			}
+		}
+		if b, err := os.ReadFile(outside); err != nil || string(b) != "precious\n" {
+			t.Fatalf("symlink target was modified: %q err=%v", string(b), err)
 		}
 	})
 

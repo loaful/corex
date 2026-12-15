@@ -290,7 +290,7 @@ func TestInstallResetDryRunRetiresWakersAndPreservesTrust(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(stateDir, "identities"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(stateDir, "identities", "claude-01.json"), []byte("{}\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(stateDir, "identities", "claude-01.json"), []byte(`{"handle":"claude-01","kind":"claude"}`+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -590,16 +590,17 @@ func TestInstallResetPreservesUnrecognizedFiles(t *testing.T) {
 	corexCfg := filepath.Join(xdgConfig, "corex")
 
 	// Seed known corex runtime entries.
-	for _, rel := range []string{
-		filepath.Join("identities", "claude-01.json"),
-		filepath.Join("logs", "trust.log"),
-		"lifecycle.lock",
-	} {
+	knownRuntime := map[string]string{
+		filepath.Join("identities", "claude-01.json"): `{"handle":"claude-01","kind":"claude"}` + "\n",
+		filepath.Join("logs", "trust.log"):            "runtime\n",
+		"lifecycle.lock":                              "",
+	}
+	for rel, body := range knownRuntime {
 		p := filepath.Join(stateDir, rel)
 		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(p, []byte("runtime\n"), 0o600); err != nil {
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -702,7 +703,7 @@ func TestInstallResetPreservesUnrelatedFilesInsideKnownDirs(t *testing.T) {
 			filepath.Join("logs", "claude-01.log"):                     "waker line\n",
 			filepath.Join("logs", "watch-session_1.log"):               "watch line\n",
 			filepath.Join("logs", "crash-20261215T000000.000000Z.txt"): "crash dump\n",
-			filepath.Join("identities", "claude-01.json"):              "{}\n",
+			filepath.Join("identities", "claude-01.json"):              `{"handle":"claude-01","kind":"claude"}` + "\n",
 		}
 		for rel, body := range corexFiles {
 			p := filepath.Join(stateDir, rel)
@@ -836,6 +837,224 @@ func TestInstallResetPreservesUnrelatedFilesInsideKnownDirs(t *testing.T) {
 		}
 		if b, err := os.ReadFile(customInject); err != nil || string(b) != customBody {
 			t.Fatalf("non-corex bin/inject altered or removed: %q err=%v", string(b), err)
+		}
+	})
+
+	t.Run("mixed-source JSON in identities and tabs preserves foreign JSON", func(t *testing.T) {
+		isolate(t)
+		asTheUser(t)
+		stateDir := os.Getenv("COREX_HOME")
+
+		// Make stateDir a shared (non-exclusive) root with an unrelated top-level file.
+		if err := os.MkdirAll(stateDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(stateDir, "shared-app.conf"), []byte("shared\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		corexFiles := map[string]string{
+			filepath.Join("identities", "claude-01.json"): `{"handle":"claude-01","kind":"claude"}` + "\n",
+			filepath.Join("tabs", "window_1.json"):        `{"window_id":"window:1","session_id":"session:1","mode":"auto","last_label":"claude-01"}` + "\n",
+			filepath.Join("logs", "claude-01.log"):        "corex waker log\n",
+		}
+		foreignFiles := map[string]string{
+			filepath.Join("identities", "other-tool.json"): `{"user":"alice","role":"admin"}` + "\n",
+			filepath.Join("identities", "wrong-name.json"): `{"handle":"claude-99","kind":"claude"}` + "\n",
+			filepath.Join("tabs", "browser-tab.json"):      `{"title":"Docs","url":"https://example.com"}` + "\n",
+			// Foreign JSON in identities/ must NOT register "other-tool" as a Corex handle.
+			filepath.Join("logs", "other-tool.log"): "other tool log\n",
+		}
+		for _, group := range []map[string]string{corexFiles, foreignFiles} {
+			for rel, body := range group {
+				p := filepath.Join(stateDir, rel)
+				if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+
+		wantSkipped := []string{
+			"identities/other-tool.json",
+			"identities/wrong-name.json",
+			"logs/other-tool.log",
+			"shared-app.conf",
+			"tabs/browser-tab.json",
+		}
+		wantRemoved := []string{
+			"identities/claude-01.json",
+			"logs/claude-01.log",
+			"tabs/window_1.json",
+		}
+
+		// 1. Dry-run preview.
+		code, env := machine(t, "install", "reset", "--dry-run")
+		if code != 0 {
+			t.Fatalf("install reset --dry-run: exit %d %s", code, env.Data)
+		}
+		var dryRes struct {
+			Removed []string `json:"removed"`
+			Skipped []string `json:"skipped"`
+		}
+		if err := json.Unmarshal(env.Data, &dryRes); err != nil {
+			t.Fatalf("unmarshal dry-run: %v %s", err, env.Data)
+		}
+		if strings.Join(dryRes.Removed, ",") != strings.Join(wantRemoved, ",") {
+			t.Fatalf("dry-run removed = %v, want %v", dryRes.Removed, wantRemoved)
+		}
+		if strings.Join(dryRes.Skipped, ",") != strings.Join(wantSkipped, ",") {
+			t.Fatalf("dry-run skipped = %v, want %v", dryRes.Skipped, wantSkipped)
+		}
+		for rel := range corexFiles {
+			if _, err := os.Stat(filepath.Join(stateDir, rel)); err != nil {
+				t.Fatalf("dry-run deleted %q: %v", rel, err)
+			}
+		}
+
+		// 2. Real reset removes Corex records and preserves every foreign JSON file.
+		code, env = machine(t, "install", "reset")
+		if code != 0 {
+			t.Fatalf("install reset: exit %d %s", code, env.Data)
+		}
+		var resetRes struct {
+			Removed []string `json:"removed"`
+			Skipped []string `json:"skipped"`
+		}
+		if err := json.Unmarshal(env.Data, &resetRes); err != nil {
+			t.Fatalf("unmarshal reset: %v %s", err, env.Data)
+		}
+		if strings.Join(resetRes.Removed, ",") != strings.Join(wantRemoved, ",") {
+			t.Fatalf("reset removed = %v, want %v", resetRes.Removed, wantRemoved)
+		}
+		if strings.Join(resetRes.Skipped, ",") != strings.Join(wantSkipped, ",") {
+			t.Fatalf("reset skipped = %v, want %v", resetRes.Skipped, wantSkipped)
+		}
+		for rel := range corexFiles {
+			if _, err := os.Stat(filepath.Join(stateDir, rel)); !os.IsNotExist(err) {
+				t.Fatalf("expected Corex file %q to be removed, stat err=%v", rel, err)
+			}
+		}
+		for rel, wantBody := range foreignFiles {
+			b, err := os.ReadFile(filepath.Join(stateDir, rel))
+			if err != nil || string(b) != wantBody {
+				t.Fatalf("foreign file %q altered or removed: got %q err=%v", rel, string(b), err)
+			}
+		}
+	})
+
+	t.Run("amq-root with mixed unrelated files avoids whole-tree deletion", func(t *testing.T) {
+		isolate(t)
+		asTheUser(t)
+		stateDir := os.Getenv("COREX_HOME")
+
+		// Provide a fake amq binary so wake check / retire succeed for claude-01.
+		fakeAmq := filepath.Join(t.TempDir(), "amq")
+		script := `#!/bin/sh
+if [ "$1" = "--no-update-check" ]; then shift; fi
+if [ "$1" = "wake" ] && [ "$2" = "check" ]; then
+  echo '{"schema":2,"wake":{"status":"missing","live":false},"image":{"status":"current"}}'
+  exit 0
+fi
+if [ "$1" = "wake" ] && [ "$2" = "retire" ]; then
+  echo '{"status":"missing"}'
+  exit 0
+fi
+exit 1
+`
+		if err := os.WriteFile(fakeAmq, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("COREX_AMQ", fakeAmq)
+
+		corexAMQFiles := map[string]string{
+			filepath.Join("amq-root", "meta", "config.json"):                             `{"version":1,"agents":["claude-01"]}` + "\n",
+			filepath.Join("amq-root", "agents", "claude-01", ".wake.target"):             `{"inject_via":"/bin/true"}` + "\n",
+			filepath.Join("amq-root", "agents", "claude-01", "inbox", "new", "msg-1.md"): "---\nid: msg-1\n---\nhi\n",
+			filepath.Join("amq-root", "extensions", "corex", "links", "s1__e1.json"):     `{"epic":{"session_id":"e1"}}` + "\n",
+		}
+		unrelatedAMQFiles := map[string]string{
+			filepath.Join("amq-root", "keep.txt"):                                 "keep at root\n",
+			filepath.Join("amq-root", "custom-dir", "data.bin"):                   "custom payload\n",
+			filepath.Join("amq-root", "meta", "other.json"):                       `{"tool":"other"}` + "\n",
+			filepath.Join("amq-root", "agents", "claude-01", "keep.txt"):          "keep in agent dir\n",
+			filepath.Join("amq-root", "agents", "other-dir", "notes.txt"):         "not an amq agent\n",
+			filepath.Join("amq-root", "extensions", "other-ext", "settings.json"): `{"enabled":true}` + "\n",
+		}
+		for _, group := range []map[string]string{corexAMQFiles, unrelatedAMQFiles} {
+			for rel, body := range group {
+				p := filepath.Join(stateDir, rel)
+				if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+
+		wantSkipped := []string{
+			"amq-root/agents/claude-01/keep.txt",
+			"amq-root/agents/other-dir",
+			"amq-root/custom-dir",
+			"amq-root/extensions/other-ext",
+			"amq-root/keep.txt",
+			"amq-root/meta/other.json",
+		}
+
+		// 1. Dry-run preview must NOT schedule "amq-root" as a whole tree.
+		code, env := machine(t, "install", "reset", "--dry-run")
+		if code != 0 {
+			t.Fatalf("install reset --dry-run: exit %d %s", code, env.Data)
+		}
+		var dryRes struct {
+			Removed []string `json:"removed"`
+			Skipped []string `json:"skipped"`
+		}
+		if err := json.Unmarshal(env.Data, &dryRes); err != nil {
+			t.Fatalf("unmarshal dry-run: %v %s", err, env.Data)
+		}
+		for _, rem := range dryRes.Removed {
+			if rem == "amq-root" {
+				t.Fatalf("dry-run scheduled whole amq-root tree despite unrelated contents: %v", dryRes.Removed)
+			}
+		}
+		if strings.Join(dryRes.Skipped, ",") != strings.Join(wantSkipped, ",") {
+			t.Fatalf("dry-run skipped = %v, want %v", dryRes.Skipped, wantSkipped)
+		}
+		for rel := range corexAMQFiles {
+			if _, err := os.Stat(filepath.Join(stateDir, rel)); err != nil {
+				t.Fatalf("dry-run deleted %q: %v", rel, err)
+			}
+		}
+
+		// 2. Real reset removes only verified AMQ/Corex files and preserves all unrelated files.
+		code, env = machine(t, "install", "reset")
+		if code != 0 {
+			t.Fatalf("install reset: exit %d %s", code, env.Data)
+		}
+		var resetRes struct {
+			Removed []string `json:"removed"`
+			Skipped []string `json:"skipped"`
+		}
+		if err := json.Unmarshal(env.Data, &resetRes); err != nil {
+			t.Fatalf("unmarshal reset: %v %s", err, env.Data)
+		}
+		if strings.Join(resetRes.Skipped, ",") != strings.Join(wantSkipped, ",") {
+			t.Fatalf("reset skipped = %v, want %v", resetRes.Skipped, wantSkipped)
+		}
+		for rel := range corexAMQFiles {
+			if _, err := os.Stat(filepath.Join(stateDir, rel)); !os.IsNotExist(err) {
+				t.Fatalf("expected Corex AMQ file %q to be removed, stat err=%v", rel, err)
+			}
+		}
+		for rel, wantBody := range unrelatedAMQFiles {
+			b, err := os.ReadFile(filepath.Join(stateDir, rel))
+			if err != nil || string(b) != wantBody {
+				t.Fatalf("unrelated AMQ file %q altered or removed: got %q err=%v", rel, string(b), err)
+			}
 		}
 	})
 }
