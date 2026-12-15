@@ -196,6 +196,7 @@ type HookInput struct {
 	// Keep raw JSON to distinguish that from older hooks omitting the field.
 	TranscriptPath json.RawMessage `json:"transcript_path"`
 	TurnID         string          `json:"turn_id"`
+	PromptID       string          `json:"prompt_id"`
 	StopHookActive bool            `json:"stop_hook_active"`
 
 	ConversationID string `json:"conversationId"`

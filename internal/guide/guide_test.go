@@ -38,3 +38,45 @@ func TestMailTopicPayloadLimitsAndLosslessPreview(t *testing.T) {
 		}
 	}
 }
+
+// OWL-11: the session topic must separate live delivery, departed handle
+// resume, and --cwd/--council always-new semantics, and the epic topic must
+// tell design leads to keep council seats alive after hand-back and resume
+// departed ones by handle in revision rounds.
+func TestSessionAndEpicTopicsSeatRetentionAndSummonResolution(t *testing.T) {
+	session, ok := guide.Find("session")
+	if !ok {
+		t.Fatal("missing session topic")
+	}
+	if session.Size > guide.MaxTopic {
+		t.Errorf("session topic is %d bytes, over MaxTopic (%d)", session.Size, guide.MaxTopic)
+	}
+	flatSession := strings.Join(strings.Fields(session.Markdown), " ")
+	for _, want := range []string{
+		"Departed handle of this session (`corex agent summon <handle>`), or role with no live peer and no `--cwd`: resumes it in its own directory",
+		"Otherwise (role only; missing handle or 2+ live peers is refused): starts a new agent",
+		"`--cwd <dir>` (role only) always starts a new agent in `<dir>`, never delivering or resuming.",
+		"`--council --cwd <dir>` never resumes departed seats (starts new ones); resume a departed seat by handle (`corex agent summon <handle>`).",
+	} {
+		if !strings.Contains(flatSession, want) {
+			t.Errorf("session topic lacks %q", want)
+		}
+	}
+
+	epic, ok := guide.Find("epic")
+	if !ok {
+		t.Fatal("missing epic topic")
+	}
+	if epic.Size > guide.MaxTopic {
+		t.Errorf("epic topic is %d bytes, over MaxTopic (%d)", epic.Size, guide.MaxTopic)
+	}
+	flatEpic := strings.Join(strings.Fields(epic.Markdown), " ")
+	for _, want := range []string{
+		"Keep council seats alive after hand-back (no `corex agent retire`; `epic close` cleans up)",
+		"in revision rounds mail live seats or resume departed ones by handle (`corex agent summon <handle>`), never `--council --cwd` or `--cwd`, which start fresh seats.",
+	} {
+		if !strings.Contains(flatEpic, want) {
+			t.Errorf("epic topic lacks %q", want)
+		}
+	}
+}

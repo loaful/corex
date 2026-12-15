@@ -1947,7 +1947,8 @@ Overridable with `COREX_HOME` (tests use a temporary directory).
 │       ├── links/hub_<sha256(hub_key)[:16]>__<epic>.json  a Hub linked with an Epic
 │       ├── links/<personal>__<epic>.json   the same keyed by a Personal session (a link with no Hub)
 │       ├── provenance/<msg_id>.json        sender and recipients (session, generation) at sending, op, system
-│       ├── provenance/pending/<token>.json the same before amq returned the id
+│       ├── provenance/pending/<token>.json the same before amq returned the id (includes send-time content_sha256)
+│       ├── provenance/pending/<token>.id   write-once message id bound to that pending token (removed on commit)
 │       ├── quarantine/<handle>/<msg_id>.md (+ .json reason)  mail the gateway took out of an inbox
 │       ├── notifications/<sha256(event id)>.json  the doorbell hub notify sent for an event (dedup)
 │       ├── notifications.lock      held while hub notify looks up and sends one event
@@ -2088,10 +2089,30 @@ adapter `amq` subprocesses strip inherited `AM_ROOT`, `AM_ME`, `AM_SESSION`,
 `ParseWakeCheck` treats both `image.status == "outdated"` and `"different"` as
 outdated so wakers hot-replace across `amq` upgrades. What an agent sent from a
 placement it has left is fenced from it too. Each send records its provenance
-under a token in the message's context before amq delivers it, so an arrival
-checked before amq returns the id is judged by it; when amq fails without an
-id and no outbox copy carries the token, delivery cannot be ruled out and the
-pending record stays. Mail sent with `amq` directly has no provenance and is
+under a token in the message's context before amq delivers it, storing a
+send-time content digest (`content_sha256` over trimmed subject, trimmed thread,
+and canonical body) in `provenance/pending/<token>.json` and binding that
+pending record write-once to at most one concrete message id
+(`provenance/pending/<token>.id` via compare-and-set hardlink): `Env.post` binds
+`sent.ID` as soon as amq returns it (and requires the send-time content digest
+to match on post-failure `outbox/sent` recovery) before committing
+`provenance/<msg_id>.json` and removing `pending/<token>.json` then
+`pending/<token>.id`. Every pending lookup checks committed provenance first
+(reading no message body on committed mail), enforces the send-time content
+digest before matching or claiming a pending record, and leaves read-only paths
+(`exposed`, `sentHere`, `view`, `trace`, `pendingReminderInFlight`)
+non-claiming (`claim=false`) so only arrival-gate admission (`admit`) and
+`Env.post` ever create `pending/<token>.id`. A forged copy carrying a copied
+in-flight token and a distinct message id fails pending lookup and is judged
+unverified during the pending window, after a `CommitProvenance` failure, or
+when amq fails without returning an id (even if a rogue `amq send --me` writes
+into the sender's `outbox/sent` or plants a distinct-content file sorting
+first); when delivery cannot be ruled out, the pending record stays and still
+vouches for the legitimate delivered message (a same-content copy cannot be
+judged before the genuine message while unbound because raw-`amq` timestamp IDs
+sort after it, and planting an earlier filename requires direct filesystem
+write access outside the gateway threat model; once bound, even a byte-identical
+replay under a distinct id is rejected). Mail sent with `amq` directly has no provenance and is
 judged by its sender's record now, as unverified (`Operation.Unverified`): it
 never reaches a Personal agent (`unverified_sender`), whichever
 handle its header names, so `amq send --me <personal> --to <personal>` is not
@@ -2217,13 +2238,23 @@ at a trailing line with no newline; the next writer cuts such a line off.
 - **Attention** (`attention`): each wait of a live Epic member on the user
   (its attention marks `waiting_on_the_human`, the blocked look's told
   episode; subject `waiting_on_the_human`, kept by the session's watcher,
-  `watchAttention`) and each departure of the Epic's lead other than a quiet
+  `watchAttention`), each departure of the Epic's lead other than a quiet
   one settled before the Epic closed (subject `lead_departed`, kept by
-  `finishDeparture`), with a body that
-  names the agent and the command to read or revive the Epic. The
-  `dedupe_key` names the event, the Epic, the agent, and the occurrence (the
-  wait's start, the departure's time), so one wait or one departure is kept
-  once and a later one again (`keepAttentionInHub`).
+  `finishDeparture`), manual lead flares (`corex epic attention`, subject
+  `lead_flag_<reason>`, capped at 3 per external input under
+  `LockEpicLifecycle` + `refuseClosed`), verified live Epic-agent guard
+  refusals caught at the CLI registry guard branch (subject `guard_denied`,
+  store-only with no arguments), advisory repeated forced Stops on a Claude
+  Code lead within one prompt generation (subject `stop_thrash`, flushed via
+  `keepStopThrash` under `LockEpicLifecycle` + `refuseClosed`; advisory only,
+  never halts the turn), and the session lead's fresh stall, turn error, and
+  turn limit (`lead_stalled`, `lead_turn_error`, `lead_turn_limit`, kept under
+  `LockEpicLifecycle` + `refuseClosed`). The `dedupe_key` names the event, the
+  Epic, the agent, and the occurrence, so each occurrence is kept once
+  (`keepAttentionInHub` / `keepAttentionInHubFor` /
+  `keepFencedAttentionInHub`). The session watcher rings its own active
+  Epic's un-rung new attention rows (skipping recorded notifications) with
+  bounded retries and exponential backoff.
 - **The Operator's words** (`operator`): `hub send <session>` and `hub reply
   <seq>` keep the message (`in_reply_to` the entry answered, whose Epic,
   thread, and message a reply takes), then mail it to the Epic's lead as
@@ -2366,7 +2397,8 @@ Hub (a `--hub` it does not work in is refused); any other Operator to
 `REX_SERVER`'s, else the one `rex` reaches (`whoami`); with no Hub
 configured it opens unlinked (`no_hub`, exit 0 with a diagnostic). It needs a grant as `agent summon` does: a goal contract, which the lead's
 brief runs (make-goal's prompt for a contract in a file, whole, so the run
-ends at either of its exits, `/goal`-prefixed for Claude Code), or the user's
+ends at either of its exits, identical across every harness with no `/goal `
+prefix), or the user's
 own words, which become the brief when there is no contract; both may be
 given. The contract is a regular file, or with `--goal -` non-blank UTF-8 of
 at most 256 KB read from stdin (`EpicGoalMax`), whose digest joins the

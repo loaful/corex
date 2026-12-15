@@ -62,17 +62,27 @@ When the user asks for another agent, summon it by role:
 corex agent summon reviewer --subject "<task>" --body @brief.md --kind review_request --asked "<the user's words>"
 ```
 
-A live agent of that handle or role gets the mail; a departed one of this
-session is resumed; otherwise a new one starts in a tab of its own (`--split`:
-beside you, only when the user asked; `--cwd <dir>`: always new, there) with the body as
-its brief and the subject as its task label. The roles are `architect`,
-`consultant` (from `consult open`), `implementer`, `personal` (a Hub's), and
-`reviewer`; each role's prompt briefs it, so keep your brief to the task, the
-files, and whom to report to. A reviewer starts on
-another model family than yours; `--harness` picks one. `--dry-run` says what
-it would do. Exit 0 means delivered or adopted; 7 (`not_adopted`) carries the
-startup state (`trust_screen`, `blocked`: the user's dialog). Prefer a tab;
-a split under 10 rows cannot draw the peer's input box.
+Target resolution:
+
+- Live handle, or role with one live peer: delivers mail to it.
+- Departed handle of this session (`corex agent summon <handle>`), or role with
+  no live peer and no `--cwd`: resumes it in its own directory (same handle and
+  conversation).
+- Otherwise (role only; missing handle or 2+ live peers is refused): starts a
+  new agent in its own tab (`--split`: beside you, if asked), body as brief,
+  subject as task.
+- `--cwd <dir>` (role only) always starts a new agent in `<dir>`, never
+  delivering or resuming. `--council` delivers to live seats per harness, but
+  `--council --cwd <dir>` never resumes departed seats (starts new ones); resume
+  a departed seat by handle (`corex agent summon <handle>`).
+
+The roles are `architect`, `consultant` (from `consult open`), `implementer`,
+`personal` (a Hub's), and `reviewer`; each role's prompt briefs it; keep the
+brief to task, files, and recipient. A reviewer starts on another model family
+than yours; `--harness` picks one. `--dry-run` says what it would do. Exit 0
+means delivered or adopted; 7 (`not_adopted`) carries startup state
+(`trust_screen`, `blocked`: the user's dialog). Prefer a tab; splits under 10
+rows cannot draw the input box.
 
 The guards decide; never retry a refusal (exit 3, or 5 for `cap_reached`) with
 other words:

@@ -40,6 +40,10 @@ const settleFor = 3 * time.Second
 // watchdog runs one look over every live agent in s. Errors are reported and
 // swallowed: a failing watchdog must not stop the session watcher.
 func (e Env) watchdog(ctx context.Context, orch agent, s Session) {
+	e.watchdogWithTracker(ctx, orch, s, nil)
+}
+
+func (e Env) watchdogWithTracker(ctx context.Context, orch agent, s Session, tracker *attentionRingTracker) {
 	recs, err := e.agents()
 	if err != nil {
 		e.wdLog(orch, agent{}, "records", "", err.Error())
@@ -65,7 +69,7 @@ func (e Env) watchdog(ctx context.Context, orch agent, s Session) {
 				e.wdLog(orch, r, "error", "", err.Error())
 			}
 		}
-		if err := e.health(ctx, orch, s, r); err != nil {
+		if err := e.healthWithTracker(ctx, orch, s, r, tracker); err != nil {
 			e.wdLog(orch, r, "error", "", err.Error())
 		}
 		if err := e.blocked(ctx, orch, s, r); err != nil {

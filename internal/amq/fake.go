@@ -138,7 +138,7 @@ func (f *Fake) Post(ctx context.Context, root, verb string, args ...string) (Sen
 	fs := f.state()
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
-	h := Header{Schema: MailboxSchema, From: fl["me"], Subject: fl["subject"], Priority: fl["priority"], Kind: fl["kind"], Notify: fl["notify"]}
+	h := Header{Schema: MailboxSchema, From: fl["me"], Subject: strings.TrimSpace(fl["subject"]), Priority: fl["priority"], Kind: fl["kind"], Notify: fl["notify"]}
 	if h.Notify != "" && h.Notify != "wake" && h.Notify != "passive" {
 		return Sent{}, nil, fmt.Errorf("--notify must be one of: wake, passive")
 	}
@@ -183,12 +183,12 @@ func (f *Fake) Post(ctx context.Context, root, verb string, args ...string) (Sen
 		if len(h.To) == 0 {
 			return Sent{}, nil, errors.New("send needs --to")
 		}
-		h.Thread = fl["thread"]
+		h.Thread = strings.TrimSpace(fl["thread"])
 		if h.Thread == "" {
 			if len(h.To) > 1 {
 				return Sent{}, nil, errors.New("--thread is required when sending to multiple recipients")
 			}
-			h.Thread = p2pThread(h.From, h.To)
+			h.Thread = P2PThread(h.From, h.To)
 		}
 	case "reply":
 		orig, err := findMessage(root, h.From, fl["id"])
@@ -197,7 +197,7 @@ func (f *Fake) Post(ctx context.Context, root, verb string, args ...string) (Sen
 		}
 		h.To, h.Thread = []string{orig.From}, orig.Thread
 		if h.Subject == "" {
-			h.Subject = "Re: " + orig.Subject
+			h.Subject = ReplySubject(orig.Subject)
 		}
 		refs = []string{orig.ID}
 	default:
@@ -321,13 +321,6 @@ func postFlags(verb string, args []string) (map[string]string, error) {
 	return fl, nil
 }
 
-// p2pThread is amq's default thread for mail between two agents.
-func p2pThread(from string, to []string) string {
-	parties := append([]string{from}, to...)
-	sort.Strings(parties)
-	return "p2p/" + strings.Join(parties, "__")
-}
-
 func messageFile(h Header, refs []string, body string) string {
 	head := map[string]any{"schema": h.Schema, "id": h.ID, "from": h.From, "to": h.To, "thread": h.Thread, "subject": h.Subject, "created": h.Created}
 	if h.Priority != "" {
@@ -355,7 +348,10 @@ func messageFile(h Header, refs []string, body string) string {
 		head["refs"] = refs
 	}
 	b, _ := json.MarshalIndent(head, "", "  ")
-	return "---json\n" + string(b) + "\n---\n" + body + "\n"
+	if body != "" && !strings.HasSuffix(body, "\n") {
+		body += "\n"
+	}
+	return "---json\n" + string(b) + "\n---\n" + body
 }
 
 // findMessage finds id among the mail handle received.
