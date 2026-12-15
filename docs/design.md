@@ -1252,7 +1252,7 @@ names whichever pane started the process hosting the session. So:
 
 | The command's environment | Identity |
 |---|---|
-| no harness session id | the live record of `REX_BLOCK`; no `REX_BLOCK` is not Rex |
+| no harness session id | the live record of `REX_BLOCK`, and only when this process's ancestry backs it: under a live local agent only that agent's own block is taken (another block is `permission_denied`, `agent_mismatch`); a block holding a live local agent this process does not run under is refused as a stale or duplicate lease, one with no recorded pid as `unverified_lease`; a remote server's agent needs `REX_SERVER` to name its server; a consult's process takes only its own bound, adopted block (`consult_process`); an ancestry that cannot be read, or reaches its bound, is `no_identity`. A block with no live agent is the caller's pane; no `REX_BLOCK` is not Rex |
 | harness session ids, each with a live record of its kind | that record, wherever `REX_BLOCK` points or whether it is set; with several (an agent another agent started), the one whose agent pid is the nearest ancestor of the command, an error when none is. On a local server the command must run under the record's agent process (pid and start time): a pane that resumed the conversation another pane holds is refused with the duplicate notice, so its `env`, `drain`, and `send` fail |
 | any harness session id without one | none, even with `REX_BLOCK` set: a `claude -p` an adopted Codex runs, an `agy -p` any agent runs, an Antigravity subagent (its own conversation id), a Codex thread its hooks refused |
 
