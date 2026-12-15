@@ -193,3 +193,161 @@ func TestMachineModeEnvelopeUnchanged(t *testing.T) {
 	}
 }
 
+func TestGenericTextRendererNonObjectSlicesSanitized(t *testing.T) {
+	// Pure string slice with ANSI escapes, bidi controls, newlines, tabs, CR,
+	// empty string, and literal angle brackets/ampersands.
+	strSlice := []string{
+		"hello <world> & \x1b[31mred\u202ebidi",
+		"line1\nline2\tcol\rret",
+		"",
+	}
+	code, got, stderr := emitHuman(strSlice, nil)
+	if code != 0 || stderr != "" {
+		t.Fatalf("exit %d stderr=%q", code, stderr)
+	}
+	for _, bad := range []string{"\x1b", "\u202e", "\r", "\t", `\u003c`, `\u003e`, `\u0026`} {
+		if strings.Contains(got, bad) {
+			t.Errorf("string slice output contains forbidden %q:\n%q", bad, got)
+		}
+	}
+	lines := strings.Split(strings.TrimSuffix(got, "\n"), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("string slice want 3 single-line items, got %d:\n%q", len(lines), got)
+	}
+	if lines[0] != `hello <world> & \u001b[31mred\u202ebidi` {
+		t.Errorf("line 0 = %q, want visible-escaped single line", lines[0])
+	}
+	if lines[1] != `line1 line2 col\u000dret` {
+		t.Errorf("line 1 = %q, want collapsed single line", lines[1])
+	}
+	if lines[2] != "-" {
+		t.Errorf("line 2 = %q, want '-'", lines[2])
+	}
+
+	// Mixed slice containing scalars, nil, nested slice, and nested map.
+	mixed := map[string]any{
+		"items": []any{
+			"plain\x1b[32mok\nnext",
+			nil,
+			42,
+			[]any{"a\n1", "b\t\x1b[1m"},
+			map[string]any{"k\x1b": "v\n2\u202e"},
+		},
+		"total":     5,
+		"truncated": false,
+	}
+	code, gotMixed, stderr := emitHuman(mixed, nil)
+	if code != 0 || stderr != "" {
+		t.Fatalf("exit %d stderr=%q", code, stderr)
+	}
+	for _, bad := range []string{"\x1b", "\u202e", "\t", "{", "}"} {
+		if strings.Contains(gotMixed, bad) {
+			t.Errorf("mixed slice output contains forbidden %q:\n%q", bad, gotMixed)
+		}
+	}
+	mixedLines := strings.Split(strings.TrimSuffix(gotMixed, "\n"), "\n")
+	if len(mixedLines) != 5 {
+		t.Fatalf("mixed slice want 5 single-line items, got %d:\n%q", len(mixedLines), gotMixed)
+	}
+	wantMixed := []string{
+		`plain\u001b[32mok next`,
+		`-`,
+		`42`,
+		`a 1, b \u001b[1m`,
+		`k\u001b=v 2\u202e`,
+	}
+	for i, want := range wantMixed {
+		if mixedLines[i] != want {
+			t.Errorf("mixed line %d = %q, want %q", i, mixedLines[i], want)
+		}
+	}
+}
+
+func TestGenericTextRendererListDryRun(t *testing.T) {
+	// Empty list with dry_run: true (both default and with FieldOrder).
+	emptyDry := map[string]any{"items": []any{}, "total": 0, "truncated": false, "dry_run": true}
+	for _, fields := range [][]string{nil, {"dir", "status"}} {
+		code, got, stderr := emitHuman(emptyDry, fields)
+		if code != 0 || stderr != "" {
+			t.Fatalf("empty dry-run (fields=%v): exit %d stderr=%q", fields, code, stderr)
+		}
+		if got != "No items (dry run).\n" {
+			t.Errorf("empty dry-run (fields=%v) = %q, want %q", fields, got, "No items (dry run).\n")
+		}
+	}
+
+	// Non-empty list with dry_run: true (default rendering).
+	nonEmptyDry := map[string]any{
+		"items": []map[string]any{
+			{"dir": "/tmp/a", "status": "would_grant"},
+		},
+		"total":     1,
+		"truncated": false,
+		"dry_run":   true,
+	}
+	code, got, stderr := emitHuman(nonEmptyDry, nil)
+	if code != 0 || stderr != "" {
+		t.Fatalf("non-empty dry-run: exit %d stderr=%q", code, stderr)
+	}
+	if !strings.HasSuffix(got, "\n\n(dry run)\n") {
+		t.Errorf("non-empty dry-run missing '(dry run)' footer:\n%q", got)
+	}
+
+	// Non-empty list with dry_run: true AND explicit --fields projection.
+	code, gotProj, stderr := emitHuman(nonEmptyDry, []string{"status", "dir"})
+	if code != 0 || stderr != "" {
+		t.Fatalf("projected dry-run: exit %d stderr=%q", code, stderr)
+	}
+	lines := strings.Split(strings.TrimSpace(gotProj), "\n")
+	if len(lines) < 3 {
+		t.Fatalf("projected dry-run too few lines:\n%s", gotProj)
+	}
+	if hdr := strings.Fields(lines[0]); strings.Join(hdr, ",") != "STATUS,DIR" {
+		t.Errorf("projected dry-run header = %v, want [STATUS DIR]", hdr)
+	}
+	if !strings.HasSuffix(gotProj, "\n\n(dry run)\n") {
+		t.Errorf("projected dry-run missing '(dry run)' footer:\n%q", gotProj)
+	}
+
+	// Truncated + next_since + dry_run: true preserves both footers.
+	truncDry := map[string]any{
+		"items":      []map[string]any{{"id": "m-1"}},
+		"total":      3,
+		"truncated":  true,
+		"next_since": 42,
+		"dry_run":    true,
+	}
+	_, gotTruncDry, _ := emitHuman(truncDry, nil)
+	for _, want := range []string{"Showing 1 of 3 items (truncated); next since: 42", "\n(dry run)\n"} {
+		if !strings.Contains(gotTruncDry, want) {
+			t.Errorf("truncated dry-run missing %q:\n%q", want, gotTruncDry)
+		}
+	}
+
+	// Machine mode remains unchanged for dry_run list payloads.
+	var stdout, errBuf bytes.Buffer
+	p := Printer{
+		Streams: Streams{Stdout: &stdout, Stderr: &errBuf},
+		Mode:    Machine,
+		Verb:    "trust grant",
+	}
+	mCode := p.Emit(Response{Data: nonEmptyDry, FieldOrder: []string{"status", "dir"}})
+	if mCode != 0 || errBuf.Len() != 0 {
+		t.Fatalf("machine mode dry-run: code=%d stderr=%q", mCode, errBuf.String())
+	}
+	if strings.Contains(stdout.String(), "(dry run)") {
+		t.Errorf("machine mode leaked human dry-run suffix: %s", stdout.String())
+	}
+	var env struct {
+		OK   bool           `json:"ok"`
+		V    int            `json:"v"`
+		Data map[string]any `json:"data"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &env); err != nil {
+		t.Fatalf("machine mode invalid JSON: %v\n%s", err, stdout.String())
+	}
+	if !env.OK || env.V != Version || env.Data["dry_run"] != true {
+		t.Fatalf("unexpected machine envelope for dry_run: %+v", env)
+	}
+}
+

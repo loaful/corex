@@ -134,6 +134,15 @@ func listItems(m *orderedMap) ([]any, bool) {
 }
 
 func renderListPayload(w io.Writer, m *orderedMap, items []any, fieldOrder []string) error {
+	dryRun, _ := m.vals["dry_run"].(bool)
+	if len(items) == 0 {
+		if dryRun {
+			_, err := fmt.Fprintln(w, "No items (dry run).")
+			return err
+		}
+		_, err := fmt.Fprintln(w, "No items.")
+		return err
+	}
 	if err := renderSlice(w, items, fieldOrder, 0); err != nil {
 		return err
 	}
@@ -150,6 +159,11 @@ func renderListPayload(w io.Writer, m *orderedMap, items []any, fieldOrder []str
 			fmt.Fprintf(&footer, "; next since: %d", nextSince)
 		}
 		if _, err := fmt.Fprintf(w, "\n%s\n", footer.String()); err != nil {
+			return err
+		}
+	}
+	if dryRun {
+		if _, err := fmt.Fprintln(w, "\n(dry run)"); err != nil {
 			return err
 		}
 	}
@@ -190,7 +204,7 @@ func renderSlice(w io.Writer, items []any, fieldOrder []string, indent int) erro
 		return tw.Flush()
 	}
 	for _, it := range items {
-		if _, err := fmt.Fprintf(w, "%s%s\n", pad, formatInline(it)); err != nil {
+		if _, err := fmt.Fprintf(w, "%s%s\n", pad, formatCell(it)); err != nil {
 			return err
 		}
 	}
