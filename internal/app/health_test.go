@@ -980,6 +980,90 @@ func TestHealthReadsPiTranscriptFromCustomSessionDir(t *testing.T) {
 	}
 }
 
+// When a persisted TranscriptPath fails with a recoverable read error (such as
+// ENOTDIR) but the default harness directory has a readable transcript for the
+// same session, readAgentTail falls back and health() completes normally. When
+// both fail, readAgentTail reports the original ReadPath error; context
+// cancellation still exits fast without falling back.
+func TestHealthFallsBackToDefaultDirWhenPersistedTranscriptPathErrors(t *testing.T) {
+	e, term, orch, s, now, _ := healthWorld(t)
+	writeClaude(t, e.TranscriptHome, claudeOK)
+
+	// Create a regular file and point TranscriptPath beneath it so os.Open
+	// returns a non-ErrNotExist error (ENOTDIR) regardless of process UID.
+	notADir := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(notADir, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	brokenPath := filepath.Join(notADir, "2026-11-10_sid-pi-fallback.jsonl")
+
+	term.windows["block:pi-fallback"] = "window:1"
+	if term.fgs == nil {
+		term.fgs = map[string]rex.Process{}
+	}
+	term.fgs["block:pi-fallback"] = rex.Process{PID: os.Getpid(), Name: "pi", Cwd: "/tmp"}
+	term.state = "working"
+
+	loc := Location{Server: "unix:///fake.sock", Block: "block:pi-fallback"}
+	a, err := e.Adopt(context.Background(), loc, core.Pi, HookInput{
+		SessionID:      "sid-pi-fallback",
+		AgentPID:       os.Getpid(),
+		TranscriptPath: []byte(`"` + brokenPath + `"`),
+	})
+	if err != nil {
+		t.Fatalf("Adopt Pi: %v", err)
+	}
+
+	// 1. Both persisted path (ENOTDIR) and default dir (missing) fail -> report original ReadPath error.
+	if _, ok, err := e.readAgentTail(context.Background(), a.Agent); err == nil || ok || !strings.Contains(err.Error(), brokenPath) {
+		t.Fatalf("when both fail, want original ReadPath error for %q, got ok=%v err=%v", brokenPath, ok, err)
+	}
+
+	// 2. Populate the default Pi session dir for the same session.
+	defaultFile := filepath.Join(e.TranscriptHome, ".pi", "agent", "sessions", "proj", "2026-11-10_sid-pi-fallback.jsonl")
+	if err := os.MkdirAll(filepath.Dir(defaultFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	piCall := `{"type":"message","id":"m1","timestamp":"2026-11-10T01:30:00.000Z","message":{"role":"assistant","content":[{"type":"toolCall","id":"pi_call_fb","name":"bash"}]}}`
+	if err := os.WriteFile(defaultFile, []byte(piCall+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := now.Add(-20 * time.Minute)
+	if err := os.Chtimes(defaultFile, old, old); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Context cancellation exits fast without falling back to the readable default dir.
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, ok, err := e.readAgentTail(canceledCtx, a.Agent); err != context.Canceled || ok {
+		t.Fatalf("with canceled ctx, want (false, context.Canceled), got ok=%v err=%v", ok, err)
+	}
+
+	// 4. Recoverable ReadPath error falls back to default dir and health() detects tool_hung + stalled.
+	tail, ok, err := e.readAgentTail(context.Background(), a.Agent)
+	if err != nil || !ok || tail.Source != defaultFile {
+		t.Fatalf("fallback readAgentTail = (source=%q, ok=%v, err=%v), want (%q, true, nil)", tail.Source, ok, err, defaultFile)
+	}
+	s, err = e.FindSession(context.Background(), "block:g")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.health(context.Background(), orch, s, a.Agent); err != nil {
+		t.Fatalf("health() with fallback failed: %v", err)
+	}
+	inbox := inboxOf(t, e, "orch-01")
+	var bodies []string
+	for _, id := range inbox {
+		bodies = append(bodies, mailBody(t, e, "orch-01", id))
+	}
+	all := strings.Join(bodies, "\n")
+	if !strings.Contains(all, "tool_hung") || !strings.Contains(all, "stalled") {
+		dumpLog(t, e)
+		t.Fatalf("expected tool_hung and stalled after fallback to default dir, got:\n%s", all)
+	}
+}
+
 // When transcript lookup returns !ok, health() logs a single transcript-missing
 // diagnostic per run instead of spamming watchdog.log on every tick, and resets
 // once a transcript appears.

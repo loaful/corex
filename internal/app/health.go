@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -170,15 +171,37 @@ func (e Env) readHookTail(ctx context.Context, kind core.Kind, in HookInput, rec
 }
 
 // readAgentTail reads rec's transcript using its persisted TranscriptPath
-// first when present, falling back to transcript.Read by harness dirs.
+// first when present, falling back to transcript.Read by harness dirs on a
+// missing file or recoverable read error. Context cancellation exits fast; if
+// both lookups fail, the original ReadPath error is returned.
 func (e Env) readAgentTail(ctx context.Context, rec agent) (core.Tail, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return core.Tail{}, false, err
+	}
+	var pathErr error
 	if path := rec.transcriptPath(); path != "" {
 		tail, ok, err := transcript.ReadPath(ctx, path, rec.Kind, core.TailRows)
-		if err != nil || ok {
-			return tail, ok, err
+		if err == nil && ok {
+			return tail, true, nil
+		}
+		if err != nil {
+			if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return core.Tail{}, false, err
+			}
+			pathErr = err
 		}
 	}
-	return transcript.Read(ctx, e.harnessDirs(), rec.Kind, rec.Session(), core.TailRows)
+	tail, ok, err := transcript.Read(ctx, e.harnessDirs(), rec.Kind, rec.Session(), core.TailRows)
+	if err == nil && ok {
+		return tail, true, nil
+	}
+	if err != nil && (ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+		return core.Tail{}, false, err
+	}
+	if pathErr != nil {
+		return core.Tail{}, false, pathErr
+	}
+	return tail, ok, err
 }
 
 func resetHealthMarkForRun(mark *store.HealthMark, key string) {
