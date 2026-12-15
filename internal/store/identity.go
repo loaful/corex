@@ -494,7 +494,7 @@ func (s Store) ForgetIdentity(h core.Handle) error {
 		return err
 	}
 	var errs []error
-	for _, p := range []string{s.ledgerPath(h), s.sentCursorPath(h), s.injectLog(h), s.titlePath(h), s.titleStatePath(h), s.taskAskedPath(h), s.turnErrorPath(h), s.turnPath(h), s.turnLockPath(h), s.windowPath(h), s.activityPath(h)} {
+	for _, p := range []string{s.ledgerPath(h), s.sentCursorPath(h), s.injectLog(h), s.titlePath(h), s.titleStatePath(h), s.taskAskedPath(h), s.turnErrorPath(h), s.turnLimitPath(h), s.turnPath(h), s.turnLockPath(h), s.windowPath(h), s.activityPath(h)} {
 		if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			errs = append(errs, err)
 		}
