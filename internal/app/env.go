@@ -116,9 +116,37 @@ type Env struct {
 	// lead starts in (worktree.go); the zero one, as when git-slot is not
 	// on PATH, allocates none.
 	Slots GitSlot
+	// Progress reports human-facing operational status updates during long
+	// blocking operations (e.g. startup waits, Epic open/revive, Hub inbox
+	// polling). Nil suppresses progress output (machine mode or tests).
+	Progress func(string)
 	// preview makes the trust preflight read-only: a summon's --dry-run
 	// runs the real selection on a copy of the Env with it set.
 	preview bool
+}
+
+var (
+	progressHeartbeatGrace    = 2 * time.Second
+	startupHeartbeatInterval  = 5 * time.Second
+	hubInboxHeartbeatInterval = 10 * time.Second
+)
+
+// progress emits a formatted progress update when e.Progress is configured
+// and the Env is not in preview (--dry-run) mode.
+func (e Env) progress(format string, a ...any) {
+	if e.Progress == nil || e.preview {
+		return
+	}
+	e.Progress(fmt.Sprintf(format, a...))
+}
+
+// formatElapsed formats an elapsed wait duration as whole seconds for
+// human-facing progress lines.
+func formatElapsed(d time.Duration) string {
+	if d < time.Second {
+		return d.Round(time.Millisecond).String()
+	}
+	return d.Round(time.Second).String()
 }
 
 // harnessDirs is where each harness keeps its files, under TranscriptHome.

@@ -149,6 +149,7 @@ func (e Env) OpenConsult(ctx context.Context, op Operator, r ConsultRequest) (Co
 	}
 	argv := e.consultCommand(rcpt, kind, r.Brief, route.Launch(kind))
 	label := core.ConsultantRole + " | " + core.Task(r.Name)
+	e.progress("opening consult tab (%s) in session %s...", kind, host.session)
 	window, block, err := e.launchConsult(ctx, rcpt, label, argv)
 	res.receipt = id
 	if err != nil {

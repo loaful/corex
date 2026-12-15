@@ -13,6 +13,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/loaful/corex/internal/fault"
 )
@@ -159,6 +160,29 @@ func (p Printer) Fail(err *fault.Error) int { return p.Emit(Response{Err: err}) 
 // made visible so mail text cannot drive the terminal.
 func (p Printer) diag(format string, a ...any) {
 	fmt.Fprintf(p.Stderr, "corex: %s\n", Visible(fmt.Sprintf(format, a...)))
+}
+
+// ProgressReporter returns a thread-safe callback that writes plain-text
+// progress lines ("corex: <message>\n") to Stderr in Human mode, or nil in
+// Machine mode (preserving the zero-byte stderr contract). Every message is
+// sanitized through Visible so agent names or status notes cannot inject
+// terminal control sequences.
+func (p Printer) ProgressReporter() func(string) {
+	if p.Mode != Human || p.Stderr == nil {
+		return nil
+	}
+	var mu sync.Mutex
+	return func(msg string) {
+		msg = strings.TrimSpace(msg)
+		if msg == "" {
+			return
+		}
+		msg = strings.ReplaceAll(msg, "\n", " ")
+		line := fmt.Sprintf("corex: %s\n", Visible(msg))
+		mu.Lock()
+		defer mu.Unlock()
+		_, _ = io.WriteString(p.Stderr, line)
+	}
 }
 
 // Frames is where a stream writes its NDJSON frames once connected.

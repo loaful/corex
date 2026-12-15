@@ -345,6 +345,7 @@ func agentAwait(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if err != nil {
 		return cli.Result{}, err
 	}
+	env.Progress = c.Out.ProgressReporter()
 	ctx, cancel := within(c, in.Duration("timeout", 30*time.Second))
 	defer cancel()
 	s, err := env.AwaitStartup(ctx, in.Arg("block"), "")

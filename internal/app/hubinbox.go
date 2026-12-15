@@ -250,7 +250,7 @@ type HubInboxPage struct {
 }
 
 // hubInboxPoll is how often `hub inbox --wait` reads the inbox again.
-const hubInboxPoll = 200 * time.Millisecond
+var hubInboxPoll = 200 * time.Millisecond
 
 // ReadHubInbox reads, for the Operator (ResolveOperator), the inbox of the
 // Hub in its cockpit's scope (cockpitScope: a personal agent's own Hub,
@@ -277,7 +277,10 @@ func (e Env) ReadHubInbox(ctx context.Context, getenv func(string) string, r Hub
 		}
 	}
 	page := HubInboxPage{Hub: scope.hubDir, Items: []store.HubInboxEntry{}, NextSince: r.Since}
-	deadline := time.Now().Add(r.Wait)
+	start := time.Now()
+	deadline := start.Add(r.Wait)
+	waiting := false
+	lastBeat := start
 	for {
 		all, err := e.hubInbox(scope.hubDir)
 		if err != nil {
@@ -295,7 +298,24 @@ func (e Env) ReadHubInbox(ctx context.Context, getenv func(string) string, r Hub
 			page.NextSince = x.Seq
 		}
 		if len(page.Items) > 0 || r.Wait <= 0 || !time.Now().Before(deadline) {
+			if waiting {
+				if len(page.Items) > 0 {
+					e.progress("hub inbox: received %d message(s)", len(page.Items))
+				} else {
+					e.progress("hub inbox: wait ended with no new messages (%s elapsed)", formatElapsed(time.Since(start)))
+				}
+			}
 			return page, nil
+		}
+		if !waiting {
+			waiting = true
+			e.progress("waiting for hub inbox messages (up to %s)...", formatElapsed(r.Wait))
+		} else {
+			now := time.Now()
+			if elapsed := now.Sub(start); elapsed >= progressHeartbeatGrace && now.Sub(lastBeat) >= hubInboxHeartbeatInterval {
+				e.progress("still waiting for hub inbox messages (%s elapsed)...", formatElapsed(elapsed))
+				lastBeat = now
+			}
 		}
 		select {
 		case <-ctx.Done():

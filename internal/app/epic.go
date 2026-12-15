@@ -512,6 +512,7 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 	if plan.none == "" || r.OpID != "" {
 		// With no worktree planned, a keyed retry still refuses while its
 		// first run's slot is not released.
+		e.progress("allocating worktree for epic %s...", name)
 		wt, acq, wtBase, err = e.acquireWorktree(ctx, by, plan, name, physical, r.OpID, false)
 		if err != nil {
 			return EpicResult{OpID: r.OpID}, err
@@ -585,6 +586,7 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 			return EpicResult{OpID: r.OpID}, abandon(fmt.Errorf("record --op-id %q before creating the Epic's session: %w", r.OpID, err))
 		}
 	}
+	e.progress("creating Rex session for epic %s...", name)
 	session, blocks, policyErr, crewErr, notaryErr, err := e.newEpicSession(ctx, name, panes, crewName, o, grant, r.OpID, acq)
 	if err != nil {
 		// Rex was not asked: the names are free again. After an ambiguous
@@ -643,9 +645,11 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 	}
 	// Linked before the lead is adopted, so the Operator can write to it the
 	// moment it is.
+	e.progress("linking epic %s (%s)...", name, session)
 	if res.Linked, err = e.linkEpic(ctx, o, session); err != nil {
 		errs = append(errs, fmt.Errorf("link: %w", err))
 	}
+	e.progress("waiting for epic %s lead (%s) to be adopted...", name, res.Lead.Block)
 	errs = append(errs, e.awaitEpicAgents(ctx, &res)...)
 	if res.Lead.Status == core.StartupAdopted {
 		if lc, err := e.lockedAdvanceEpic(ctx, seed, store.EpicOpened, rec); err != nil {

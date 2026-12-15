@@ -286,6 +286,16 @@ func handleList(recs []agent) string {
 // was mailed before its launch). res.Handles then names every seat with an
 // agent.
 func (e Env) AwaitCouncil(ctx context.Context, loc Location, r SummonRequest, res *SummonResult, timeout time.Duration) error {
+	env := e
+	if env.Progress != nil {
+		var mu sync.Mutex
+		orig := env.Progress
+		env.Progress = func(msg string) {
+			mu.Lock()
+			defer mu.Unlock()
+			orig(msg)
+		}
+	}
 	var wg sync.WaitGroup
 	errs := make([]error, len(res.Seats))
 	for i := range res.Seats {
@@ -295,9 +305,10 @@ func (e Env) AwaitCouncil(ctx context.Context, loc Location, r SummonRequest, re
 		wg.Add(1)
 		go func(st *SeatResult, err *error) {
 			defer wg.Done()
+			env.progress("council seat %s (%s): waiting for adoption...", st.Harness, st.Block)
 			wctx, cancel := context.WithTimeout(ctx, timeout)
 			defer cancel()
-			up, e2 := e.AwaitStartup(wctx, st.Block, st.Harness)
+			up, e2 := env.AwaitStartup(wctx, st.Block, st.Harness)
 			if e2 != nil {
 				*err = e2
 				return
@@ -305,6 +316,11 @@ func (e Env) AwaitCouncil(ctx context.Context, loc Location, r SummonRequest, re
 			st.Startup = up.Status
 			if up.Handle != "" {
 				st.Handle = up.Handle
+			}
+			if up.Status == core.StartupAdopted {
+				env.progress("council seat %s ready (%s)", st.Harness, up.Handle)
+			} else {
+				env.progress("council seat %s %s", st.Harness, up.Status)
 			}
 		}(&res.Seats[i], &errs[i])
 	}

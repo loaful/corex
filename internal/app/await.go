@@ -9,7 +9,7 @@ import (
 	"github.com/loaful/corex/internal/rex"
 )
 
-const awaitEvery = 250 * time.Millisecond
+var awaitEvery = 250 * time.Millisecond
 
 // AwaitStartup waits for an outcome of the agent started in block, until ctx
 // ends. It is addressed by a block id the caller already holds, so it reveals
@@ -33,21 +33,61 @@ func (e Env) AwaitStartup(ctx context.Context, block string, kind core.Kind) (co
 		return core.Startup{}, errors.New("the Rex server reports no endpoint, so the block's agent cannot be told from another server's")
 	}
 	at := Location{Server: srv.Endpoint, Block: block}
+	target := block
+	if kind != "" {
+		target = string(kind) + " in " + block
+	}
+	e.progress("waiting for %s to be adopted...", target)
+	start := time.Now()
+	lastBeat := start
+	lastState := ""
 	var watch core.StartupWatch
 	for {
 		o, err := e.observeStartup(ctx, at, kind)
 		if err != nil {
 			if ctx.Err() != nil {
+				e.progress("%s startup timed out (%s elapsed)", target, formatElapsed(time.Since(start)))
 				return core.StartupTimedOut(), nil
 			}
 			return core.Startup{}, err
 		}
 		if s, done := watch.Look(o); done {
+			if s.Status == core.StartupAdopted {
+				e.progress("%s adopted as %s", target, s.Handle)
+			} else {
+				e.progress("%s startup %s", target, s.Status)
+			}
 			return s, nil
 		}
+		if state := startupActivityLabel(o.Activity); state != "" && state != lastState {
+			lastState = state
+			e.progress("%s: %s (waiting for adoption...)", target, state)
+		}
+		now := time.Now()
+		if elapsed := now.Sub(start); elapsed >= progressHeartbeatGrace && now.Sub(lastBeat) >= startupHeartbeatInterval {
+			e.progress("still waiting for %s (%s elapsed)...", target, formatElapsed(elapsed))
+			lastBeat = now
+		}
 		if !sleep(ctx, awaitEvery) {
+			e.progress("%s startup timed out (%s elapsed)", target, formatElapsed(time.Since(start)))
 			return core.StartupTimedOut(), nil
 		}
+	}
+}
+
+func startupActivityLabel(act core.AgentActivity) string {
+	switch a := act.(type) {
+	case core.InTurn:
+		return "running"
+	case core.AtPrompt:
+		return "at prompt"
+	case core.AwaitingUser:
+		if a.Kind != "" {
+			return "awaiting user (" + a.Kind + ")"
+		}
+		return "awaiting user"
+	default:
+		return ""
 	}
 }
 
