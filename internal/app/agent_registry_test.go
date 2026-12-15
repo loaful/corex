@@ -589,57 +589,63 @@ func TestAgentRegistryRegistrationStatusFailureRollbackAndRetry(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		// Inject a regular file at the leases path during registerAgentFence so
-		// e.agents() and registerAgentFence succeed, then AcquireLease fails
-		// deterministically (even in privileged/root test environments) and
-		// triggers fence rollback.
-		realStartTime := startTimeOf
-		t.Cleanup(func() { startTimeOf = realStartTime })
-		leasesPath := filepath.Join(p.Home, "leases")
-		calls := 0
-		startTimeOf = func(p int) (int64, error) {
-			if p == pid {
-				calls++
-				if calls == 1 {
-					return 0, errors.New("probe start time unavailable")
-				}
-				if calls == 2 {
-					if err := os.WriteFile(leasesPath, []byte("not-a-dir"), 0o600); err != nil {
-						return 0, err
-					}
-				}
-			}
-			return realStartTime(p)
+		// Keep leases/ as a readable directory so e.agents(), registerAgentFence,
+		// AcquireLease's s.Leases() read, and s.PutIdentity all succeed, then
+		// inject a deterministic error at AcquireLease's final lease write point
+		// (even in privileged/root test environments) and verify fence rollback.
+		leasesDir := filepath.Join(p.Home, "leases")
+		if err := os.MkdirAll(leasesDir, 0o700); err != nil {
+			t.Fatal(err)
 		}
-		if _, err := e.Hook(context.Background(), EventSessionStart, core.Claude, Location{Block: "block:w"}, HookInput{
+		errInjectedLeaseWrite := errors.New("injected final lease write failure")
+		writeAttempts := 0
+		var failedLeasePath string
+		prevBeforeWriteLease := store.BeforeWriteLease
+		t.Cleanup(func() { store.BeforeWriteLease = prevBeforeWriteLease })
+		store.BeforeWriteLease = func(path string) error {
+			writeAttempts++
+			failedLeasePath = path
+			return errInjectedLeaseWrite
+		}
+		_, err := e.Hook(context.Background(), EventSessionStart, core.Claude, Location{Block: "block:w"}, HookInput{
 			SessionID:  "worker-sess",
 			AgentPID:   pid,
 			Unattended: true,
-		}); err == nil {
-			t.Fatal("expected Hook to fail when leases path is a regular file")
+		})
+		if !errors.Is(err, errInjectedLeaseWrite) {
+			t.Fatalf("expected Hook to fail with injected final lease write error, got: %v", err)
+		}
+		if writeAttempts != 1 {
+			t.Fatalf("expected AcquireLease to reach final lease write exactly once, got %d", writeAttempts)
+		}
+		if filepath.Dir(failedLeasePath) != leasesDir {
+			t.Fatalf("expected final lease write path under %s, got %s", leasesDir, failedLeasePath)
 		}
 		if _, err := os.Stat(agentFence); err != nil {
 			t.Fatalf("expected registerAgentFence to have run and created %s before AcquireLease failed: %v", agentFence, err)
 		}
 		entryPath := filepath.Join(agentFence, strconv.Itoa(pid)+".json")
 		if _, err := os.Stat(entryPath); !os.IsNotExist(err) {
-			t.Fatalf("expected agent fence entry to be rolled back on store commit failure, got: %v", err)
+			t.Fatalf("expected agent fence entry to be rolled back on final lease write failure, got: %v", err)
+		}
+		if leases, err := e.Store.Leases(); err != nil || len(leases) != 0 {
+			t.Fatalf("expected no committed lease after final lease write failure, got leases=%v err=%v", leases, err)
 		}
 
-		// Remove the blocking leases file and retry.
-		if err := os.Remove(leasesPath); err != nil {
-			t.Fatal(err)
-		}
-		startTimeOf = realStartTime
+		// Clear the injected write failure and retry.
+		store.BeforeWriteLease = nil
 		if _, err := e.Hook(context.Background(), EventSessionStart, core.Claude, Location{Block: "block:w"}, HookInput{
 			SessionID:  "worker-sess",
 			AgentPID:   pid,
 			Unattended: true,
 		}); err != nil {
-			t.Fatalf("retry Hook after fixing leases path: %v", err)
+			t.Fatalf("retry Hook after clearing lease write failure: %v", err)
 		}
 		if _, err := os.Stat(entryPath); err != nil {
 			t.Fatalf("expected agent fence entry after retry: %v", err)
+		}
+		if leases, err := e.Store.Leases(); err != nil || len(leases) != 1 {
+			t.Fatalf("expected committed lease after retry, got leases=%v err=%v", leases, err)
 		}
 	})
 

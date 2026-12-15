@@ -351,6 +351,10 @@ func (s Store) DepartedFrom(server, block string) (Identity, bool, error) {
 	return last, ok, nil
 }
 
+// BeforeWriteLease, if non-nil, runs immediately before AcquireLease writes the
+// lease file. Intended for deterministic final-write fault injection in tests.
+var BeforeWriteLease func(path string) error
+
 // AcquireLease records that l.Handle's agent runs as l.Incarnation in
 // l.BlockID from at, and returns the lease written. The handle needs an
 // identity. A lease the same process already holds keeps its epoch; any
@@ -394,7 +398,13 @@ func (s Store) AcquireLease(l Lease, at time.Time) (Lease, error) {
 	if err := s.PutIdentity(id); err != nil {
 		return Lease{}, err
 	}
-	return l, writeJSONIndent(s.leasePath(l.Handle), l)
+	path := s.leasePath(l.Handle)
+	if BeforeWriteLease != nil {
+		if err := BeforeWriteLease(path); err != nil {
+			return l, err
+		}
+	}
+	return l, writeJSONIndent(path, l)
 }
 
 // FinishAdoption clears the Adopting mark of h's lease at epoch; a lease
