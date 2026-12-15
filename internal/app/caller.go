@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/fault"
@@ -130,6 +131,11 @@ func (e Env) callerFromBlock(getenv func(string) string) (Location, error) {
 		if err != nil {
 			return Location{}, err
 		}
+		if p, nested := nestedHarness(ancestors, rec); nested {
+			return Location{}, fault.New(fault.PermissionDenied, "%s: this command runs under a nested %s harness (pid %d) below %s, so it cannot use %s's REX_BLOCK %s", ErrRefused, p.Name, p.PID, rec.Handle, rec.Handle, loc.Block).
+				WithCause(ErrRefused).With("reason", "nested_caller").
+				WithHint("a nested agent has no identity of its own until a hook adopts it in a pane; its parent agent runs the command")
+		}
 		if err := callerUnderAncestors(rec, rec.Session(), ancestors); err != nil {
 			return Location{}, err
 		}
@@ -138,13 +144,14 @@ func (e Env) callerFromBlock(getenv func(string) string) (Location, error) {
 	if !hasTarget {
 		return loc, nil
 	}
+	// Another machine's processes cannot be checked here, and REX_SERVER is
+	// the caller's to set: a remote agent's identity comes from its harness
+	// session variable, never from REX_BLOCK alone (as the Operator gate's
+	// verifiedUnder refuses a remote lease).
 	if !localServer(target.Server) {
-		if target.Server != "" && loc.Server != target.Server {
-			return Location{}, fault.New(fault.PermissionDenied, "%s: REX_BLOCK %s belongs to %s on %s, not %q", ErrRefused, loc.Block, target.Handle, target.Server, loc.Server).
-				WithCause(ErrRefused).With("reason", "server_mismatch").
-				WithHint("set REX_SERVER to the remote Rex server or run from that agent's tool shell")
-		}
-		return Location{Server: target.Server, Block: target.BlockID}, nil
+		return Location{}, fault.New(fault.NoIdentity, "REX_BLOCK %s holds live agent %s on another machine's Rex (%s), which this machine cannot verify without a harness session variable", loc.Block, target.Handle, target.Server).
+			With("reason", "unverified_lease").
+			WithHint("run commands from the agent's tool shell with its harness session variable set")
 	}
 	if target.Incarnation.PID <= 0 {
 		return Location{}, fault.New(fault.NoIdentity, "REX_BLOCK %s holds live agent %s with no recorded process incarnation, so it cannot be verified without a harness session variable", loc.Block, target.Handle).
@@ -216,6 +223,21 @@ func (e Env) agentForLease(l store.Lease) (agent, error) {
 		return agent{}, fmt.Errorf("the lease of %s has no identity", l.Handle)
 	}
 	return newAgent(id, &l), nil
+}
+
+// nestedHarness is a harness process between this command and rec's agent
+// process in ancestors: a nested agent rec started (`codex exec` under a
+// Claude lead), which is not rec. A harness of rec's own kind is rec's
+// (a launcher-hosted Codex records its node launcher, with the codex
+// binary below it), as runsUnder allows.
+func nestedHarness(ancestors []proc, rec agent) (proc, bool) {
+	idx := slices.IndexFunc(ancestors, func(p proc) bool { return p.PID == rec.pid() })
+	for i := 1; i < idx; i++ {
+		if p := ancestors[i]; harnessProcess(p.Name) && core.Kind(strings.TrimPrefix(p.Name, "-")) != rec.Kind {
+			return p, true
+		}
+	}
+	return proc{}, false
 }
 
 // localAgentAncestor returns the nearest live local lease in leases whose
