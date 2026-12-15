@@ -38,6 +38,8 @@ func TestHarnessProcessRuntimeArgv(t *testing.T) {
 		{"env claude", proc{PID: 7004, Name: "env", Args: []string{"env", "-u", "FOO", "claude", "-p", "hi"}}, core.Claude},
 		{"npx claude-code", proc{PID: 7004, Name: "npx", Args: []string{"npx", "-y", "@anthropic-ai/claude-code"}}, core.Claude},
 		{"npx claude-code pinned", proc{PID: 7004, Name: "npx", Args: []string{"npx", "-y", "@anthropic-ai/claude-code@2.1.346"}}, core.Claude},
+		{"node pi bundle", proc{PID: 7004, Name: "node", Args: []string{"node", "/opt/homebrew/lib/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"}}, core.Pi},
+		{"npx codex pinned", proc{PID: 7004, Name: "npx", Args: []string{"npx", "@openai/codex@0.200.0", "exec"}}, core.Codex},
 	}
 	for _, tc := range refused {
 		t.Run("refuse/"+tc.name, func(t *testing.T) {
@@ -64,6 +66,9 @@ func TestHarnessProcessRuntimeArgv(t *testing.T) {
 		{"node eval", proc{PID: 7010, Name: "node", Args: []string{"node", "-e", "console.log('pi')"}}},
 		{"node helper in a harness-named checkout", proc{PID: 7010, Name: "node", Args: []string{"node", "/Users/me/pi-coding-agent-tools/bridge.js"}}},
 		{"node helper beside claude-code-router", proc{PID: 7010, Name: "node", Args: []string{"node", "/Users/me/claude-code-router/cli.js"}}},
+		{"node helper in an exactly named checkout", proc{PID: 7010, Name: "node", Args: []string{"node", "/Users/me/pi-coding-agent/bridge.js"}}},
+		{"node script inside the harness package", proc{PID: 7010, Name: "node", Args: []string{"node", "/usr/local/lib/node_modules/@anthropic-ai/claude-code/scripts/postinstall.js"}}},
+		{"npx another package", proc{PID: 7010, Name: "npx", Args: []string{"npx", "-y", "claude-code-router"}}},
 	}
 	for _, tc := range allowed {
 		t.Run("allow/"+tc.name, func(t *testing.T) {

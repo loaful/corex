@@ -299,8 +299,10 @@ func harnessFromPathOrPkg(arg string) (core.Kind, bool) {
 	if slices.Contains(core.Kinds(), core.Kind(base)) {
 		return core.Kind(base), true
 	}
-	// A harness package is a whole path component (a version suffix aside):
-	// a checkout named pi-coding-agent-tools is no harness.
+	// A harness package counts as a whole package spec (`npx
+	// @openai/codex@0.200.0`) or, in a script path, only with one of its
+	// entrypoints right below it: a checkout named pi-coding-agent-tools, or
+	// a helper script that sits in a pi-coding-agent directory, is no harness.
 	var parts []string
 	for _, c := range strings.Split(strings.ToLower(slash), "/") {
 		if i := strings.LastIndex(c, "@"); i > 0 {
@@ -308,25 +310,41 @@ func harnessFromPathOrPkg(arg string) (core.Kind, bool) {
 		}
 		parts = append(parts, c)
 	}
-	has := func(name ...string) bool {
-		for i := 0; i+len(name) <= len(parts); i++ {
-			if slices.Equal(parts[i:i+len(name)], name) {
-				return true
+	script := slices.Contains([]string{".js", ".mjs", ".cjs", ".ts", ".mts", ".cts"}, filepath.Ext(slash)) || strings.HasPrefix(slash, "/") || strings.HasPrefix(slash, ".")
+	for _, h := range harnessPackages {
+		n := len(h.name)
+		if !script {
+			if len(parts) >= n && slices.Equal(parts[len(parts)-n:], h.name) &&
+				(len(parts) == n || len(parts) == n+1 && strings.HasPrefix(parts[0], "@")) {
+				return h.kind, true
+			}
+			continue
+		}
+		for i := 0; i+n <= len(parts); i++ {
+			if !slices.Equal(parts[i:i+n], h.name) {
+				continue
+			}
+			entry := strings.Join(parts[i+n:], "/")
+			entry = strings.TrimSuffix(entry, filepath.Ext(entry))
+			if slices.Contains([]string{"cli", "dist/cli", "dist/bundle/cli", "bin/cli", "bin/" + string(h.kind)}, entry) {
+				return h.kind, true
 			}
 		}
-		return false
-	}
-	switch {
-	case has("claude-code"):
-		return core.Claude, true
-	case has("@openai", "codex"):
-		return core.Codex, true
-	case has("pi-coding-agent") || has("1st-pi"):
-		return core.Pi, true
-	case has("antigravity-cli") || has("agy"):
-		return core.Agy, true
 	}
 	return "", false
+}
+
+// harnessPackages are the npm packages a runtime hosts a harness from, as
+// path components (scope included where the bare name is too generic).
+var harnessPackages = []struct {
+	kind core.Kind
+	name []string
+}{
+	{core.Claude, []string{"claude-code"}},
+	{core.Codex, []string{"@openai", "codex"}},
+	{core.Pi, []string{"pi-coding-agent"}},
+	{core.Pi, []string{"1st-pi"}},
+	{core.Agy, []string{"antigravity-cli"}},
 }
 
 // harnessAncestor is the nearest process above this one that is an agent
