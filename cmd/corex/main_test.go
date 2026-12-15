@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/loaful/corex/internal/app"
 	"github.com/loaful/corex/internal/out"
 )
 
@@ -75,6 +76,7 @@ func TestMain(m *testing.M) {
 	} {
 		os.Setenv(k, v)
 	}
+	app.FenceRoot = filepath.Join(root, "fence")
 	for _, v := range hostVars {
 		os.Unsetenv(v)
 	}
@@ -98,6 +100,9 @@ func isolate(t *testing.T) string {
 	for _, v := range hostVars {
 		t.Setenv(v, "")
 	}
+	prevFence := app.FenceRoot
+	app.FenceRoot = filepath.Join(home, "fence")
+	t.Cleanup(func() { app.FenceRoot = prevFence })
 	// Crews come from the working directory's parents: not the host's.
 	t.Chdir(t.TempDir())
 	return home
@@ -113,6 +118,16 @@ func asTheUser(t *testing.T) {
 	gate := r.HumanGate
 	r.HumanGate = func(func(string) string) error { return nil }
 	t.Cleanup(func() { r.HumanGate = gate })
+}
+
+// asAProducer passes the producer gate (hub notify) as an outside producer
+// would, whatever agent runs the test.
+func asAProducer(t *testing.T) {
+	t.Helper()
+	r := registry()
+	gate := r.ProducerGate
+	r.ProducerGate = func(func(string) string) error { return nil }
+	t.Cleanup(func() { r.ProducerGate = gate })
 }
 
 // stubTools points rex and amq at a script that fails every call, so a
@@ -207,9 +222,15 @@ func TestSubprocessBuildWorksOfflineWithIsolatedHome(t *testing.T) {
 	if _, err := exec.LookPath("go"); err != nil {
 		t.Skip("go not on PATH")
 	}
-	cmd := exec.Command("go", "build", "-o", filepath.Join(t.TempDir(), "corex"), ".")
+	cmd := exec.Command("go", "build", "-ldflags", fenceFlag(), "-o", filepath.Join(t.TempDir(), "corex"), ".")
 	cmd.Env = append(os.Environ(), "GOPROXY=off")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("offline go build under isolated HOME failed: %v\n%s", err, out)
 	}
+}
+
+// fenceFlag builds a test binary on this test's FenceRoot, so the agents and
+// consults it records never reach the user's own per-UID registries.
+func fenceFlag() string {
+	return "-X github.com/loaful/corex/internal/app.FenceRoot=" + app.FenceRoot
 }

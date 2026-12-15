@@ -42,6 +42,14 @@ type Registry struct {
 	// ApproverGate refuses a caller that may not approve an amendment
 	// (GuardApprover); it returns a *fault.Error with code guard_denied.
 	ApproverGate func(getenv func(string) string) error
+	// ProducerGate refuses a caller an agent runs but admits an outside
+	// producer's unattended job (GuardProducer); it returns a *fault.Error
+	// with code guard_denied.
+	ProducerGate func(getenv func(string) string) error
+	// OnGuardDenied, when set, observes a guard_denied refusal from HumanGate,
+	// ProducerGate, ApproverGate, or OperatorGate and may adjust the returned fault's hint
+	// (preserving exit code, error code, and details.reason).
+	OnGuardDenied func(ctx context.Context, cmd *Command, in Input, getenv func(string) string, err *fault.Error) *fault.Error
 	// Classify maps a command's error to its code; nil keeps fault errors
 	// and makes every other error internal.
 	Classify func(error) *fault.Error
@@ -253,21 +261,28 @@ func (r *Registry) Execute(ctx *Ctx, args []string) int {
 			return p.Fail(fault.New(fault.Internal, "%s is human-only and no guard is configured", cmd.Name()))
 		}
 		if err := r.HumanGate(ctx.Getenv); err != nil {
-			return p.Fail(r.classify(err))
+			return r.guardFailed(ctx, cmd, in, err)
+		}
+	case GuardProducer:
+		if r.ProducerGate == nil {
+			return p.Fail(fault.New(fault.Internal, "%s is an outside producer's and no guard is configured", cmd.Name()))
+		}
+		if err := r.ProducerGate(ctx.Getenv); err != nil {
+			return r.guardFailed(ctx, cmd, in, err)
 		}
 	case GuardApprover:
 		if r.ApproverGate == nil {
 			return p.Fail(fault.New(fault.Internal, "%s is an approver's and no guard is configured", cmd.Name()))
 		}
 		if err := r.ApproverGate(ctx.Getenv); err != nil {
-			return p.Fail(r.classify(err))
+			return r.guardFailed(ctx, cmd, in, err)
 		}
 	case GuardOperator, GuardOperatorOrSelf:
 		if r.OperatorGate == nil {
 			return p.Fail(fault.New(fault.Internal, "%s is the Operator's and no guard is configured", cmd.Name()))
 		}
 		if err := r.OperatorGate(ctx.Getenv, cmd.Guard == GuardOperatorOrSelf); err != nil {
-			return p.Fail(r.classify(err))
+			return r.guardFailed(ctx, cmd, in, err)
 		}
 	}
 	if raw := in.Str("input"); raw != "" {
@@ -295,6 +310,38 @@ func checkAllowedFields(fields []string, allowed map[string]bool) error {
 		}
 	}
 	return nil
+}
+
+func (r *Registry) guardFailed(ctx *Ctx, cmd *Command, in Input, err error) int {
+	f := r.classify(err)
+	if r.OnGuardDenied != nil && f.Code == fault.GuardDenied {
+		if next := r.OnGuardDenied(ctx, cmd, in, ctx.Getenv, f); next != nil {
+			f = next
+		}
+	}
+	return ctx.Out.Fail(f)
+}
+
+func inlineInputDryRun(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if !strings.HasPrefix(s, "{") {
+		return false
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(s), &obj); err != nil {
+		return false
+	}
+	for _, k := range []string{"dry_run", "dry-run"} {
+		v, ok := obj[k]
+		if !ok {
+			continue
+		}
+		var b bool
+		if err := json.Unmarshal(v, &b); err == nil && b {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *Registry) classify(err error) *fault.Error {

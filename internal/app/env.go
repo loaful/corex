@@ -100,6 +100,10 @@ type Env struct {
 	// FenceDir is the consult fence registry (consult_registry.go); ""
 	// is the fixed per-user directory, which no environment variable moves.
 	FenceDir string
+	// AgentFenceDir is the per-UID agent process registry (agent_registry.go);
+	// "" is the fixed per-user directory under FenceRoot, which no environment
+	// variable moves.
+	AgentFenceDir string
 	// ClaudeDir is Claude Code's configuration directory, where its
 	// supervisor lists background sessions; "" knows of none.
 	ClaudeDir string
@@ -192,6 +196,7 @@ type HookInput struct {
 	// Keep raw JSON to distinguish that from older hooks omitting the field.
 	TranscriptPath json.RawMessage `json:"transcript_path"`
 	TurnID         string          `json:"turn_id"`
+	PromptID       string          `json:"prompt_id"`
 	StopHookActive bool            `json:"stop_hook_active"`
 
 	ConversationID string `json:"conversationId"`

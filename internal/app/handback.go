@@ -92,7 +92,11 @@ func (e Env) RecordHandBackWith(ctx context.Context, loc Location, r HandBackReq
 	if ierr != nil {
 		err = errors.Join(err, fmt.Errorf("the hand-back is stored; %w (run hand-back again)", ierr))
 	}
+	published := err == nil && e.handBackPublished(rec.SessionID, h, kept)
 	unlock()
+	if published {
+		e.stampHandBack(ctx, rec, h)
+	}
 	// Off the lifecycle lock: ringing mails a personal agent. A retry that
 	// finds the entry kept rings again only if the first ring was not
 	// recorded (ringHub).
