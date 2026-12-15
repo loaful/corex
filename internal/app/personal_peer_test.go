@@ -9,6 +9,7 @@ import (
 
 	"github.com/loaful/corex/internal/amq"
 	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/fault"
 )
 
 // The personal agents of one Hub mail each other through the managed
@@ -53,7 +54,8 @@ func TestPersonalPeerMail(t *testing.T) {
 		return kept
 	}
 	refusedFor := func(err error, reason string) bool {
-		return errors.Is(err, ErrRefused) && strings.Contains(err.Error(), reason)
+		f, ok := fault.As(err)
+		return errors.Is(err, ErrRefused) && ok && f.Details["reason"] == reason
 	}
 
 	// Across the Hub's sessions: a send, its reply.
@@ -178,8 +180,10 @@ func TestPersonalPeerMailMidMove(t *testing.T) {
 	if rec := recordNamed(t, e, "claude-02"); rec.SessionID != "session:claude-02" {
 		t.Fatalf("the lease moved too: %s", rec.SessionID)
 	}
-	if _, err := managedSend(t, e, "block:claude-02", "send", "--to", "claude-03,claude-07", "--thread", "hub/move", "--subject", "s", "--body", "mid-move"); !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), core.ReasonPersonalOnly) {
+	if _, err := managedSend(t, e, "block:claude-02", "send", "--to", "claude-03,claude-07", "--thread", "hub/move", "--subject", "s", "--body", "mid-move"); !errors.Is(err, ErrRefused) {
 		t.Fatalf("a send mid-move to the old Hub's peer and the new session's: %v", err)
+	} else if f, ok := fault.As(err); !ok || f.Details["reason"] != core.ReasonPersonalOnly {
+		t.Fatalf("a send mid-move reason = %v, want %s", err, core.ReasonPersonalOnly)
 	}
 	for _, h := range []string{"claude-03", "claude-07"} {
 		if ids, _ := amq.Unread(e.Paths.Root(), h); len(ids) != 0 {

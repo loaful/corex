@@ -61,7 +61,7 @@ func Classify(err error) *fault.Error {
 		var stale *StaleLeaseError
 		_ = errors.As(err, &stale)
 		f := fault.Wrap(err, fault.NoIdentity).With("reason", "stale_lease").
-			WithHint("the previous agent process exited before its lease was released; let the next hook take it over, or run `corex agent collect` in the lease's recorded Rex session or outside Rex")
+			WithHint("the prior agent exited early before its session was cleaned up; wait for the next hook to take over, or run `corex agent collect` in its recorded Rex session or outside Rex")
 		if stale.RexSession != "" {
 			f.With("lease_session", stale.RexSession)
 		}
@@ -118,7 +118,7 @@ func SummonRefusal(reason string) *fault.Error {
 		untrustedNext(f, reason)
 	}
 	if why == "personal_summoner" || why == "hub_session" {
-		f.WithNext(core.EpicOpenCommand).WithHint("a question the user wants to watch in a pane is a consult (L2): " + core.ConsultOpenCommand)
+		f.WithNext(core.EpicOpenCommand).WithHint("for a question the user wants to watch in a pane, open a consult: " + core.ConsultOpenCommand)
 	}
 	return f
 }

@@ -13,6 +13,7 @@ import (
 
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/crew"
+	"github.com/loaful/corex/internal/fault"
 	"github.com/loaful/corex/internal/store"
 )
 
@@ -128,8 +129,10 @@ func TestEpicLeadHandsBackAndReadsTheView(t *testing.T) {
 	if hb, ok, _ := e.Store.HandBack("session:lead"); !ok || hb.By != "claude-10" {
 		t.Errorf("the lead's hand-back: %+v %v", hb, ok)
 	}
-	if _, err := e.viewReader(ctx, Location{Block: "block:claude-10"}, "session:dev"); !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), core.ReasonCrossEpic) {
+	if _, err := e.viewReader(ctx, Location{Block: "block:claude-10"}, "session:dev"); !errors.Is(err, ErrRefused) {
 		t.Errorf("the lead read another Epic's view: %v", err)
+	} else if f, ok := fault.As(err); !ok || f.Details["reason"] != core.ReasonCrossEpic {
+		t.Errorf("the lead read another Epic's view: reason=%v, want %s", f, core.ReasonCrossEpic)
 	}
 }
 
@@ -160,7 +163,8 @@ func TestEpicLeadAndPersonalDoNotMailEachOther(t *testing.T) {
 		}
 	}
 	_, _, err := run(t, e, ctx, "claude-10", "send", "--to", "claude-01", "--subject", "done", "--body", "b")
-	if !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), core.ReasonPersonalOnly) || !strings.Contains(err.Error(), `report with "corex epic handback @<file>"`) {
+	f, ok := fault.As(err)
+	if !errors.Is(err, ErrRefused) || !ok || f.Details["reason"] != core.ReasonPersonalOnly || !strings.Contains(err.Error(), `report with "corex epic handback @<file>"`) {
 		t.Errorf("the lead mailing the personal agent: %v", err)
 	}
 	if _, _, err := run(t, e, ctx, "claude-01", "send", "--to", "claude-10", "--subject", "s", "--body", "b"); !errors.Is(err, ErrRefused) || strings.Contains(err.Error(), "hand-back") {

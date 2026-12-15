@@ -42,7 +42,7 @@ func GuardSummoner(role string) SummonCheck {
 		return SummonCheck{Refused: true, Reason: "a consultant answers in its pane and starts no peer; the personal agent that opened it opens an Epic for the work"}
 	}
 	if !RoleCaps(role).Summons {
-		return SummonCheck{Refused: true, Reason: "a personal agent coordinates Epics only; open one with '" + EpicOpenCommand + "' (L3), or for a question to watch in a pane '" + ConsultOpenCommand + "' (L2)"}
+		return SummonCheck{Refused: true, Reason: "a personal agent coordinates Epics only; open an Epic for multi-agent work with '" + EpicOpenCommand + "', or open a consult for a question to watch in a pane with '" + ConsultOpenCommand + "'"}
 	}
 	return SummonCheck{}
 }
@@ -51,7 +51,7 @@ func GuardSummoner(role string) SummonCheck {
 // personal agents only, so whatever it would start is work for an Epic.
 func GuardHubSummoner(hub bool) SummonCheck {
 	if hub {
-		return SummonCheck{Refused: true, Reason: "this Rex session is a Hub, for personal agents only; multi-agent work opens an Epic: '" + EpicOpenCommand + "' (L3); a question to watch in a pane is a consult: '" + ConsultOpenCommand + "' (L2)"}
+		return SummonCheck{Refused: true, Reason: "this Rex session is a Hub, for personal agents only; open an Epic for multi-agent work with '" + EpicOpenCommand + "', or open a consult for a question to watch in a pane with '" + ConsultOpenCommand + "'"}
 	}
 	return SummonCheck{}
 }

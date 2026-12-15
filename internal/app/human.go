@@ -119,7 +119,7 @@ func harnessAncestor(ancestors []proc) (proc, bool) {
 }
 
 func humanRefused(reason, format string, a ...any) error {
-	return fault.New(fault.GuardDenied, "%s: %s", ErrRefused, fmt.Sprintf(format, a...)).
+	return fault.New(fault.GuardDenied, format, a...).
 		WithCause(ErrRefused).With("reason", reason).
 		WithHint("the user runs this command in a terminal of their own; an agent asks the user instead")
 }

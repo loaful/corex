@@ -788,7 +788,7 @@ func (e Env) consultAtRest(ctx context.Context, rcpt store.ConsultReceipt) error
 	if why == "" {
 		return nil
 	}
-	return fault.New(fault.Busy, "%s: the consultant is not at rest (%s); wait for it to finish", ErrRefused, why).
+	return fault.New(fault.Busy, "the consultant is not at rest (%s); wait for it to finish", why).
 		WithCause(ErrRefused).With("reason", "not_at_rest").
 		WithHint("--force closes it anyway; use it only when the user says to close it while it works").
 		WithNext("corex consult close " + rcpt.Block + " --force")
@@ -885,6 +885,6 @@ func (e Env) finishConsult(ctx context.Context, id, how string) error {
 }
 
 func consultMoved(format string, a ...any) error {
-	return fault.New(fault.Conflict, "%s: "+format+"; consult close never closes a tab on an old binding, even with --force", append([]any{ErrRefused}, a...)...).
+	return fault.New(fault.Conflict, format+"; consult close never closes a tab on an old binding, even with --force", a...).
 		WithCause(ErrRefused).With("reason", "binding_changed")
 }

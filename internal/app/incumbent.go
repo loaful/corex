@@ -51,9 +51,9 @@ type StaleLeaseError struct {
 
 func (e *StaleLeaseError) Error() string {
 	if e.RexSession != "" {
-		return fmt.Sprintf("conversation %s has a stale lease as %s in %s (session %s, pid %d, %s); this pane has no AMQ identity until the next hook takes it over or `corex agent collect` runs in that Rex session or outside Rex", e.Session, e.Handle, e.Block, e.RexSession, e.PID, e.Reason)
+		return fmt.Sprintf("the prior agent %s for conversation %s in %s (session %s, pid %d) exited early; this pane has no AMQ identity until the next hook takes over or `corex agent collect` runs in that Rex session or outside Rex", e.Handle, e.Session, e.Block, e.RexSession, e.PID)
 	}
-	return fmt.Sprintf("conversation %s has a stale lease as %s in %s (pid %d, %s); this pane has no AMQ identity until the next hook takes it over or `corex agent collect` runs in its Rex session or outside Rex", e.Session, e.Handle, e.Block, e.PID, e.Reason)
+	return fmt.Sprintf("the prior agent %s for conversation %s in %s (pid %d) exited early; this pane has no AMQ identity until the next hook takes over or `corex agent collect` runs in its Rex session or outside Rex", e.Handle, e.Session, e.Block, e.PID)
 }
 
 // staleLeaseOf is the refusal for a caller speaking for session whose lease

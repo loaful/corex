@@ -410,7 +410,7 @@ func (e Env) cockpitScope(op Operator, req CockpitViewRequest) (cockpitScope, er
 	if op.Personal() {
 		caller := *op.Agent
 		if req.Hub != "" && !dirWithin(caller.Cwd, req.Hub) {
-			return cockpitScope{}, fmt.Errorf("%w: %s does not work in %s", ErrRefused, caller.Handle, req.Hub)
+			return cockpitScope{}, refusal(fault.PermissionDenied, "refused", "%s does not work in %s", caller.Handle, req.Hub)
 		}
 		me, err := e.gatewayEndpoint(caller)
 		if err != nil {
@@ -439,14 +439,14 @@ func (e Env) cockpitScope(op Operator, req CockpitViewRequest) (cockpitScope, er
 			}
 		}
 		if named == nil {
-			return cockpitScope{}, fmt.Errorf("%w: no live %s agent is %s", ErrRefused, core.PersonalRole, req.Personal)
+			return cockpitScope{}, refusal(fault.PermissionDenied, "refused", "no live %s agent is %s", core.PersonalRole, req.Personal)
 		}
 		ep, err := e.gatewayEndpoint(*named)
 		if err != nil {
 			return cockpitScope{}, err
 		}
 		if scope.hubDir != "" && ep.Hub.Dir() != scope.hubDir && !dirWithin(named.Cwd, scope.hubDir) {
-			return cockpitScope{}, fmt.Errorf("%w: no live %s agent matches %s", ErrRefused, core.PersonalRole, cockpitTarget(req))
+			return cockpitScope{}, refusal(fault.PermissionDenied, "refused", "no live %s agent matches %s", core.PersonalRole, cockpitTarget(req))
 		}
 		if scope.hubDir == "" {
 			scope.hubDir = ep.Hub.Dir()

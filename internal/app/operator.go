@@ -219,7 +219,7 @@ func verifiedUnder(rec agent, session string, ancestors []proc) error {
 		f := operatorRefused(GuardOperatorOnly, "%v", stale).
 			WithCause(errors.Join(ErrRefused, stale)).
 			With("stale_lease", true).
-			WithHint("the previous agent process exited before its lease was released; let the next hook take it over, or run `corex agent collect` in the lease's recorded Rex session or outside Rex")
+			WithHint("the prior agent exited early before its session was cleaned up; wait for the next hook to take over, or run `corex agent collect` in its recorded Rex session or outside Rex")
 		if stale.RexSession != "" {
 			f.With("lease_session", stale.RexSession)
 		}
@@ -388,7 +388,7 @@ func OperatorGate(getenv func(string) string, self bool) error {
 }
 
 func operatorRefused(reason, format string, a ...any) *fault.Error {
-	return fault.New(fault.GuardDenied, "%s: %s", ErrRefused, fmt.Sprintf(format, a...)).
+	return fault.New(fault.GuardDenied, format, a...).
 		WithCause(ErrRefused).With("reason", reason).
 		WithHint("an Epic is operated by the user, their personal agent, or a top-level agent they started; an agent working in an Epic asks its lead instead")
 }

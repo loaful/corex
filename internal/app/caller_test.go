@@ -48,7 +48,7 @@ func TestCallerIsTheSessionsRecord(t *testing.T) {
 		{"agy without REX_BLOCK", envOf("ANTIGRAVITY_CONVERSATION_ID", "ag"), under(104, "agy"), "block:agy", ""},
 		{"a session over an inherited REX_BLOCK", envOf("CODEX_THREAD_ID", "cx", "REX_BLOCK", stale), under(102, "codex"), "block:codex", ""},
 		{"no session: REX_BLOCK", envOf("REX_BLOCK", stale, "REX_SERVER", server), nil, stale, ""},
-		{"no session, no REX_BLOCK", envOf(), nil, "", "REX_BLOCK is unset"},
+		{"no session, no REX_BLOCK", envOf(), nil, "", "inside a Rex terminal pane"},
 		{"an unadopted claude -p in an adopted codex's shell", envOf("CODEX_THREAD_ID", "cx", "CLAUDE_CODE_SESSION_ID", "nested", "REX_BLOCK", "block:codex"), nested, "", "claude session (nested) has no AMQ identity"},
 		{"an agy subagent", envOf("ANTIGRAVITY_CONVERSATION_ID", "subagent", "REX_BLOCK", "block:agy"), nil, "", "agy session (subagent) has no AMQ identity"},
 		{"a departed session", envOf("CODEX_THREAD_ID", "cx-gone", "REX_BLOCK", "block:gone"), nil, "", "has no AMQ identity"},

@@ -100,13 +100,13 @@ func admissionRefused(f core.SessionFacts, h core.Handle, from, to, reason strin
 		msg = "an agent of no role runs in this Rex session, and a personal agent lives only in a Hub session"
 		reason = core.ReasonNoPersonal
 	}
-	err := fault.New(fault.GuardDenied, "%s: %s", ErrRefused, msg).WithCause(ErrRefused).With("reason", reason)
+	err := fault.New(fault.GuardDenied, "%s", msg).WithCause(ErrRefused).With("reason", reason)
 	if f.Conflict() {
 		err.With("policy_conflict", true)
 	}
 	if reason == core.ReasonSessionPure {
 		err.WithNext(`corex epic open <name> --cwd <dir> --asked "<the user's words>"`).
-			WithHint("a question the user wants to watch in a pane beside the personal agent is a consult: " + core.ConsultOpenCommand + " (L2); an Epic (L3) is for multi-agent work")
+			WithHint("for a question the user wants to watch in a pane beside the personal agent, open a consult: " + core.ConsultOpenCommand + "; for multi-agent work, open an Epic")
 	}
 	return err
 }

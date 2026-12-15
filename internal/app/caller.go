@@ -128,7 +128,7 @@ func (e Env) nearest(recs []agent) (agent, error) {
 }
 
 // ErrNotInRex: the caller's terminal is not a Rex block.
-var ErrNotInRex = errors.New("not running in a Rex terminal (REX_BLOCK is unset)")
+var ErrNotInRex = errors.New("this command must run inside a Rex terminal pane")
 
 // Location is the Rex terminal the caller runs in.
 type Location struct {

@@ -116,7 +116,7 @@ func (e Env) fenceConsult() error {
 }
 
 func consultFenceRefused(format string, a ...any) error {
-	return fault.New(fault.GuardDenied, "%s: "+format, append([]any{ErrRefused}, a...)...).
+	return fault.New(fault.GuardDenied, format, a...).
 		WithCause(ErrRefused).With("reason", GuardConsult).
 		WithHint("a consultant answers in its pane and mails its Hub's personal agents; the user or a personal agent runs this command")
 }

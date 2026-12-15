@@ -887,7 +887,7 @@ func (e Env) admitWithGhostReap(recs []agent, p adoptionProbe, server, session s
 		}
 		left, err := e.releaseLease(r, store.Departure{Reason: t.reason, At: at, Unfinished: true})
 		if err != nil {
-			return "", "", reaped, fmt.Errorf("release stale lease %s: %w", r.Handle, err)
+			return "", "", reaped, fmt.Errorf("clean up exited agent %s: %w", r.Handle, err)
 		}
 		recs[t.idx] = left
 		reaped = append(reaped, left)

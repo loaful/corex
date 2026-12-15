@@ -253,10 +253,10 @@ func validateReminderSend(rec agent, to []core.Handle, hasReminder bool) (int, e
 		return 2, fmt.Errorf("%w: --follow-up and --news-within require exactly one recipient (got %d)", ErrUsage, len(to))
 	}
 	if rec.Role == core.ConsultantRole {
-		return 1, refusal(fault.PermissionDenied, core.ReasonConsultIsolated, "consultant %s cannot arm --follow-up or --news-within (%s)", rec.Handle, core.ReasonConsultIsolated)
+		return 1, refusal(fault.PermissionDenied, core.ReasonConsultIsolated, "consultant %s cannot use --follow-up or --news-within reminders: %s", rec.Handle, core.DescribeReason(core.ReasonConsultIsolated))
 	}
 	if rec.Kind.InProcess() {
-		return 1, fault.New(fault.FailedPrecondition, "in-process harness %s (%s) runs without an amq wake daemon, so --follow-up and --news-within reminders cannot be promoted", rec.Handle, rec.Kind).With("reason", "wakerless_harness")
+		return 1, fault.New(fault.FailedPrecondition, "agent %s (%s) uses a harness that does not support --follow-up or --news-within reminders", rec.Handle, rec.Kind).With("reason", "wakerless_harness")
 	}
 	return 0, nil
 }
@@ -714,7 +714,7 @@ func (m managed) trace(ctx context.Context, args []string) (int, error) {
 		return 1, err
 	}
 	if *from != "" && *from != m.me() && *from != msg.header.From {
-		return 1, fmt.Errorf("%w: --from %s is not the traced message's sender", ErrRefused, *from)
+		return 1, refusal(fault.PermissionDenied, "refused", "--from %s is not the traced message's sender", *from)
 	}
 	var out, errb bytes.Buffer
 	code, err := m.e.AMQ.Run(ctx, nil, &out, &errb, append([]string{"trace", id, "--root", m.root, "--json"}, mailFlagArgs(fs, "follow", "from")...)...)
@@ -848,7 +848,7 @@ func (m managed) dlq(ctx context.Context, args []string) (int, error) {
 			}
 		}
 		if err != nil {
-			return 1, fmt.Errorf("%w: dead letter %s names no sender the gateway can judge: %v", ErrRefused, id, err)
+			return 1, refusal(fault.PermissionDenied, "refused", "dead letter %s names no sender the gateway can judge: %v", id, err)
 		}
 		if err := m.e.exposed(m.rec.Handle, located{id: id, box: amq.BoxDLQNew, header: hdr}); err != nil {
 			return 1, err

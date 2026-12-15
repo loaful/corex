@@ -151,6 +151,47 @@ const (
 	ReasonUnreadableHeader = "unreadable_header"
 )
 
+// DescribeReason returns a plain-language explanation of a gateway decision
+// reason while leaving the machine-readable snake_case constant unchanged.
+func DescribeReason(reason string) string {
+	switch reason {
+	case ReasonSelf:
+		return "self-addressed mail"
+	case ReasonSameEpic:
+		return "both agents are in the same Epic"
+	case ReasonPersonalPeer:
+		return "both personal agents belong to the same Hub"
+	case ReasonPersonalConsult:
+		return "the consultant and personal agent belong to the same Hub"
+	case ReasonConsultIsolated:
+		return "a consultant can only exchange mail with personal agents in its own Hub"
+	case ReasonOutside:
+		return "sender is outside Rex"
+	case ReasonFenced:
+		return "this message belongs to an earlier session or pane placement"
+	case ReasonPersonalOnly:
+		return "a personal agent can only exchange mail with other personal agents in its own Hub"
+	case ReasonNotLinked:
+		return "this Epic is not linked to your Hub or session"
+	case ReasonUnplaced:
+		return "one of the agents is not currently active in a Rex session"
+	case ReasonCrossEpic:
+		return "agents in different Epics cannot exchange mail or read each other's views"
+	case ReasonUnverified:
+		return "the sender could not be verified by the adapter"
+	case ReasonNotify:
+		return "adapter notification to a personal agent"
+	case ReasonOperatorRelay:
+		return "operator relay to a linked Epic's lead"
+	case ReasonRelayNotLinked:
+		return "an operator can only relay messages to the lead of an Epic linked to its Hub"
+	case ReasonUnreadableHeader:
+		return "the message header could not be read"
+	default:
+		return "blocked by mail gateway policy"
+	}
+}
+
 func allow(reason string) Decision { return Decision{Allow: true, Reason: reason} }
 func deny(reason string) Decision  { return Decision{Reason: reason} }
 

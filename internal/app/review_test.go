@@ -17,6 +17,7 @@ import (
 
 	"github.com/loaful/corex/internal/amq"
 	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/fault"
 	"github.com/loaful/corex/internal/store"
 )
 
@@ -247,7 +248,8 @@ func TestManagedMailFencesSentMailAfterAMove(t *testing.T) {
 	moveThrough(t, e, "claude-02", "w", "session:b")
 	for _, id := range []string{before, raw.ID} {
 		_, _, err := run(t, e, ctx, "claude-02", "read", "--id", id)
-		if !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), core.ReasonFenced) {
+		f, ok := fault.As(err)
+		if !errors.Is(err, ErrRefused) || !ok || f.Details["reason"] != core.ReasonFenced {
 			t.Fatalf("read %s after the move: %v", id, err)
 		}
 	}

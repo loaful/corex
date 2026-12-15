@@ -582,7 +582,7 @@ func (e Env) acquireWorktree(ctx context.Context, by acquirer, plan worktreePlan
 		if perr := e.Store.PutSlotAcquisition(a); perr != nil {
 			fmt.Fprintf(Diagnostics, "record the uncertain acquisition %s: %v\n", a.ID, perr)
 		}
-		return nil, &a, nil, fault.New(fault.Conflict, "the Epic's worktree: %v; git-slot changed %s without a lease, so whether it holds an occupancy of this open is unknown; it is listed on `epic list` and never asked for again", slotRefusal(ans), cmp.Or(ans.Slot, "a slot")).
+		return nil, &a, nil, fault.New(fault.Conflict, "the Epic's worktree assignment for %s finished in an uncertain state (%v); it appears in `epic list` and will not be retried automatically", cmp.Or(ans.Slot, "a slot"), slotRefusal(ans)).
 			With("reason", "worktree_uncertain").With("acquisition", a.ID)
 	}
 	if !ans.Attached {

@@ -272,14 +272,17 @@ func TestConsultantRefusedFollowUpAndNewsWithin(t *testing.T) {
 		var out, errb bytes.Buffer
 		code, err := e.ManagedMail(ctx, Location{Block: "block:codex-09"}, "send",
 			[]string{"--to", "claude-02", "--subject", "s", "--body", "b", flag, "30m"}, nil, &out, &errb)
-		if code == 0 || !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), core.ReasonConsultIsolated) {
+		f, ok := fault.As(err)
+		if code == 0 || !errors.Is(err, ErrRefused) || !ok || f.Details["reason"] != core.ReasonConsultIsolated {
 			t.Fatalf("consultant send %s: code=%d err=%v, want ErrRefused (%s)", flag, code, err, core.ReasonConsultIsolated)
 		}
 	}
 	if _, err := e.PreviewPostWithOptions(Location{Block: "block:codex-09"}, PostPreviewOptions{
 		To: []core.Handle{"claude-02"}, HasReminder: true,
-	}); !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), core.ReasonConsultIsolated) {
+	}); !errors.Is(err, ErrRefused) {
 		t.Fatalf("consultant preview with reminder: err=%v, want ErrRefused (%s)", err, core.ReasonConsultIsolated)
+	} else if f, ok := fault.As(err); !ok || f.Details["reason"] != core.ReasonConsultIsolated {
+		t.Fatalf("consultant preview with reminder: err=%v details=%v, want %s", err, f, core.ReasonConsultIsolated)
 	}
 	if unread, _ := amq.Unread(e.Paths.Root(), "claude-02"); len(unread) != 0 {
 		t.Fatalf("refused consultant send delivered mail: %v", unread)

@@ -1,7 +1,6 @@
 package app
 
 import (
-	"fmt"
 	"os"
 	"os/exec"
 	"time"
@@ -101,7 +100,7 @@ func ApproverGate(getenv func(string) string) error {
 }
 
 func approverRefused(reason, format string, a ...any) *fault.Error {
-	return fault.New(fault.GuardDenied, "%s: %s", ErrRefused, fmt.Sprintf(format, a...)).
+	return fault.New(fault.GuardDenied, format, a...).
 		WithCause(ErrRefused).With("reason", reason).
 		WithHint("an amendment is approved by the user's attended personal agent on their words (--asked), by the WeChat bridge on their challenge reply, or by the user in a terminal of their own")
 }

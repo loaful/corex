@@ -453,14 +453,13 @@ func placedAsRead(now, rec agent) bool {
 var ErrRefused = errors.New("refused by the gateway")
 
 func refused(what string, d core.Decision) error {
-	return refusal(fault.PermissionDenied, string(d.Reason), "%s (%s)", what, d.Reason)
+	return refusal(fault.PermissionDenied, string(d.Reason), "%s: %s", what, core.DescribeReason(d.Reason))
 }
 
 // refusal is a refusal carrying its code and details.reason from where it
-// is decided, its message the same "refused by the gateway: …" text, and
-// still matching ErrRefused.
+// is decided, with plain-language text and ErrRefused attached as its cause.
 func refusal(code fault.Code, reason, format string, a ...any) *fault.Error {
-	return fault.New(code, "%s: %s", ErrRefused, fmt.Sprintf(format, a...)).WithCause(ErrRefused).With("reason", reason)
+	return fault.New(code, format, a...).WithCause(ErrRefused).With("reason", reason)
 }
 
 // refusedSend is refused for from's send to to, pointing a member that tried
@@ -816,7 +815,7 @@ func (e Env) exposed(reader core.Handle, m located) error {
 		return err
 	}
 	if !ok {
-		return fmt.Errorf("%w: %s has no record", ErrRefused, reader)
+		return refusal(fault.PermissionDenied, "refused", "%s has no agent record", reader)
 	}
 	if m.box == amq.BoxSent {
 		if !e.sentHere(rec, m.id, m.header) {
@@ -890,7 +889,7 @@ func (e Env) link(ctx context.Context, loc Location, epic string, link, dryRun b
 		return l, false, errors.New("no AMQ identity for this pane")
 	}
 	if rec.Role != core.PersonalRole {
-		return l, false, fmt.Errorf("%w: only a %s agent links Epics, and %s is %q", ErrRefused, core.PersonalRole, rec.Handle, rec.Role)
+		return l, false, refusal(fault.PermissionDenied, "refused", "only a %s agent links Epics, and %s is %q", core.PersonalRole, rec.Handle, rec.Role)
 	}
 	if epic == "" || epic == rec.SessionID {
 		return l, false, fmt.Errorf("%w: name an Epic session other than your own", ErrUsage)
