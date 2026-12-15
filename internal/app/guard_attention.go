@@ -171,7 +171,7 @@ func (e Env) verifyGuardEpicAgent(getenv func(string) string) (rec agent, sessio
 			return agent{}, "", false, false
 		}
 		for i := 1; i < ancIdx; i++ {
-			if harnessProcess(ancestors[i].Name) {
+			if harnessProcess(ancestors[i]) {
 				return agent{}, "", false, false
 			}
 		}
