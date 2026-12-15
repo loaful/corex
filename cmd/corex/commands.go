@@ -71,6 +71,7 @@ func registry() *cli.Registry {
 			HumanGate:    app.HumanGate,
 			OperatorGate: app.OperatorGate,
 			ApproverGate: app.ApproverGate,
+			ProducerGate: app.ProducerGate,
 			OnGuardDenied: func(ctx context.Context, cmd *cli.Command, in cli.Input, getenv func(string) string, err *fault.Error) *fault.Error {
 				return app.RecordGuardDenied(ctx, cmd.Name(), in.Preview(), getenv, err)
 			},
@@ -655,7 +656,7 @@ func commands() []*cli.Command {
 			Flags: []cli.Flag{req(f("ref", cli.KindRef, "inbox:<id> or timer:<id>")), req(f("event-id", cli.KindEventID, "the event's id: a repeat is not sent again")),
 				f("hub", cli.KindDir, "ring only a personal agent working in DIR"), f("personal", cli.KindHandle, "ring only this personal agent"),
 				f("summary", cli.KindSingleLine, "a one-line hint, delivered quoted as untrusted data")},
-			Tier: cli.TierOutward, Mutating: true, Idempotent: true, DryRun: true, Input: true, Audience: cli.AudienceAgent,
+			Tier: cli.TierOutward, Mutating: true, Idempotent: true, DryRun: true, Input: true, Audience: cli.AudienceAgent, Guard: cli.GuardProducer,
 			Result:   "{status: notified|no_live_personal|deduped, to, session_id, message_id}; no_live_personal exits 0",
 			Examples: []string{"corex hub notify --ref inbox:42 --event-id inbox-42", `corex hub notify --ref timer:7 --event-id timer-7-1 --summary "standup in 5" --dry-run`},
 			Run:      hubNotify,

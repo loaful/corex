@@ -140,6 +140,7 @@ var ErrSharedHarness = errors.New("this Codex hook does not run directly under t
 type proc struct {
 	PID  int
 	Name string
+	Args []string
 }
 
 // runsUnder reports whether ancestors, this process first, place the hook

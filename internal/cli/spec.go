@@ -54,6 +54,10 @@ const (
 	// GuardApprover refuses (exit 6) every caller but an attended personal
 	// agent and one past the human gate (app.Env.ResolveApprover).
 	GuardApprover Guard = "approver"
+	// GuardProducer refuses (exit 6) any caller an agent runs, as
+	// GuardHuman does, but admits an outside producer's unattended job
+	// (ME_UNATTENDED=1 with no agent above it: me's timer LaunchAgent).
+	GuardProducer Guard = "outside_producer"
 )
 
 // Value is the declared kind of an argument or flag value.
