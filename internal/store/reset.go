@@ -33,8 +33,23 @@ type ResetPlan struct {
 	// entries (top-level or inside known directories) that will be preserved.
 	Skipped []string
 
-	removeFiles []string
+	removeFiles []plannedFile
 	pruneDirs   []string
+}
+
+type plannedFile struct {
+	path   string
+	info   fs.FileInfo
+	verify func() bool
+}
+
+func (p *ResetPlan) addRemoveFile(path, rel string, info fs.FileInfo, verify func() bool) {
+	p.removeFiles = append(p.removeFiles, plannedFile{
+		path:   path,
+		info:   info,
+		verify: verify,
+	})
+	p.Removed = append(p.Removed, rel)
 }
 
 var knownTopLevelFiles = map[string]bool{
@@ -123,6 +138,7 @@ func (p Paths) PlanReset() (ResetPlan, error) {
 	}
 
 	knownHandles := p.collectKnownHandles()
+	knownSessions := p.collectKnownSessions()
 	plan.Exclusive = p.isExclusiveRoot(entries)
 
 	for _, en := range entries {
@@ -145,8 +161,10 @@ func (p Paths) PlanReset() (ResetPlan, error) {
 
 		if knownTopLevelFiles[name] {
 			if mode.IsRegular() && isOwnedTopLevelFile(name, full, plan.Exclusive) {
-				plan.removeFiles = append(plan.removeFiles, full)
-				plan.Removed = append(plan.Removed, name)
+				n, f, ex := name, full, plan.Exclusive
+				plan.addRemoveFile(full, name, info, func() bool {
+					return isOwnedTopLevelFile(n, f, ex)
+				})
 			} else {
 				plan.Skipped = append(plan.Skipped, name)
 			}
@@ -174,8 +192,8 @@ func (p Paths) PlanReset() (ResetPlan, error) {
 				return plan, err
 			}
 		case "logs":
-			if err := planFlatDir(&plan, full, name, func(childName, _ string, _ fs.FileInfo) bool {
-				return isCorexLogFile(childName, knownHandles)
+			if err := planFlatDir(&plan, full, name, func(childName, childPath string, _ fs.FileInfo) bool {
+				return isCorexLogFile(childName, childPath, plan.Exclusive, knownHandles, knownSessions)
 			}); err != nil {
 				return plan, err
 			}
@@ -330,11 +348,12 @@ func (p Paths) PlanReset() (ResetPlan, error) {
 }
 
 // ExecuteReset applies a ResetPlan produced by PlanReset. Individual owned
-// files are removed with os.Remove, and parent directories are pruned
-// bottom-up with os.Remove only when empty. os.RemoveAll is never used.
+// files are re-verified for file identity and ownership before removal with
+// os.Remove, and parent directories are pruned bottom-up with os.Remove only
+// when empty. os.RemoveAll is never used.
 func (p Paths) ExecuteReset(plan ResetPlan) error {
-	for _, f := range plan.removeFiles {
-		info, err := os.Lstat(f)
+	for _, pf := range plan.removeFiles {
+		info, err := os.Lstat(pf.path)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
@@ -344,7 +363,13 @@ func (p Paths) ExecuteReset(plan ResetPlan) error {
 		if !info.Mode().IsRegular() {
 			continue
 		}
-		if err := os.Remove(f); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if pf.info != nil && !os.SameFile(pf.info, info) {
+			continue
+		}
+		if pf.verify != nil && !pf.verify() {
+			continue
+		}
+		if err := os.Remove(pf.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
 	}
@@ -388,7 +413,7 @@ func (p Paths) collectKnownHandles() map[string]bool {
 			if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
 				continue
 			}
-			if amqAgents[en.Name()] || hasAMQMailboxMarker(agentDir) {
+			if amqAgents[en.Name()] || hasVerifiedAMQWakeFile(agentDir) {
 				handles[en.Name()] = true
 				handles[fileKey(en.Name())] = true
 			}
@@ -423,6 +448,94 @@ func (p Paths) collectKnownHandles() map[string]bool {
 	return handles
 }
 
+func (p Paths) collectKnownSessions() map[string]bool {
+	sessions := map[string]bool{}
+	add := func(sid string) {
+		if sid == "" {
+			return
+		}
+		sessions[sid] = true
+		sessions[fileKey(sid)] = true
+	}
+	if ents, err := os.ReadDir(filepath.Join(p.Home, "tabs")); err == nil {
+		for _, en := range ents {
+			full := filepath.Join(p.Home, "tabs", en.Name())
+			info, err := os.Lstat(full)
+			if err != nil || !info.Mode().IsRegular() {
+				continue
+			}
+			if tab, ok := readVerifiedTab(en.Name(), full); ok {
+				add(tab.SessionID)
+			}
+		}
+	}
+	if ents, err := os.ReadDir(p.identities()); err == nil {
+		for _, en := range ents {
+			full := filepath.Join(p.identities(), en.Name())
+			info, err := os.Lstat(full)
+			if err != nil || !info.Mode().IsRegular() {
+				continue
+			}
+			if id, ok := readVerifiedIdentity(en.Name(), full); ok {
+				add(id.Fence.SessionID)
+				add(id.LaunchedIn.SessionID)
+				if id.LastPlacement != nil {
+					add(id.LastPlacement.SessionID)
+				}
+			}
+		}
+	}
+	if ents, err := os.ReadDir(p.leases()); err == nil {
+		for _, en := range ents {
+			full := filepath.Join(p.leases(), en.Name())
+			info, err := os.Lstat(full)
+			if err != nil || !info.Mode().IsRegular() {
+				continue
+			}
+			if l, ok := readVerifiedLease(en.Name(), full); ok {
+				add(l.SessionID)
+			}
+		}
+	}
+	if ents, err := os.ReadDir(filepath.Join(p.Home, "summons")); err == nil {
+		for _, en := range ents {
+			full := filepath.Join(p.Home, "summons", en.Name())
+			info, err := os.Lstat(full)
+			if err != nil || !info.Mode().IsRegular() {
+				continue
+			}
+			if sm, ok := readVerifiedSummon(en.Name(), full); ok {
+				add(sm.Session)
+			}
+		}
+	}
+	if ents, err := os.ReadDir(filepath.Join(p.Home, "consults")); err == nil {
+		for _, en := range ents {
+			full := filepath.Join(p.Home, "consults", en.Name())
+			info, err := os.Lstat(full)
+			if err != nil || !info.Mode().IsRegular() {
+				continue
+			}
+			if r, ok := readVerifiedConsult(en.Name(), full); ok {
+				add(r.SessionID)
+			}
+		}
+	}
+	if ents, err := os.ReadDir(filepath.Join(p.Home, "turn")); err == nil {
+		for _, en := range ents {
+			full := filepath.Join(p.Home, "turn", en.Name())
+			info, err := os.Lstat(full)
+			if err != nil || !info.Mode().IsRegular() {
+				continue
+			}
+			if rec, ok := readVerifiedTurnRecord(full); ok {
+				add(rec.SessionID)
+			}
+		}
+	}
+	return sessions
+}
+
 func planFlatDir(plan *ResetPlan, dirPath, relDir string, match func(name, fullPath string, info fs.FileInfo) bool) error {
 	entries, err := os.ReadDir(dirPath)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -445,8 +558,10 @@ func planFlatDir(plan *ResetPlan, dirPath, relDir string, match func(name, fullP
 			return err
 		}
 		if info.Mode().IsRegular() && match(name, full, info) {
-			plan.removeFiles = append(plan.removeFiles, full)
-			plan.Removed = append(plan.Removed, rel)
+			n, f, fi := name, full, info
+			plan.addRemoveFile(full, rel, info, func() bool {
+				return match(n, f, fi)
+			})
 			removed++
 		} else {
 			plan.Skipped = append(plan.Skipped, rel)
@@ -527,8 +642,10 @@ func planConsultsDir(plan *ResetPlan, consultsDir string, exclusive bool) error 
 			return err
 		}
 		if info.Mode().IsRegular() && isConsultRecord(name, full) {
-			plan.removeFiles = append(plan.removeFiles, full)
-			plan.Removed = append(plan.Removed, rel)
+			n, f := name, full
+			plan.addRemoveFile(full, rel, info, func() bool {
+				return isConsultRecord(n, f)
+			})
 			removedAny = true
 			continue
 		}
@@ -587,6 +704,7 @@ func planAMQRootDir(plan *ResetPlan, rootDir string, knownHandles map[string]boo
 	}
 
 	amqAgents := readAMQConfigAgents(filepath.Join(rootDir, "meta", "config.json"))
+	amqClean := plan.Exclusive && isCleanAMQRoot(rootDir, entries)
 	removedAny := false
 	skippedAny := false
 
@@ -610,8 +728,10 @@ func planAMQRootDir(plan *ResetPlan, rootDir string, knownHandles map[string]boo
 		switch name {
 		case "meta.json":
 			if info.Mode().IsRegular() && isAMQConfigJSON(full) {
-				plan.removeFiles = append(plan.removeFiles, full)
-				plan.Removed = append(plan.Removed, rel)
+				f := full
+				plan.addRemoveFile(full, rel, info, func() bool {
+					return isAMQConfigJSON(f)
+				})
 				removedAny = true
 			} else {
 				plan.Skipped = append(plan.Skipped, rel)
@@ -635,7 +755,7 @@ func planAMQRootDir(plan *ResetPlan, rootDir string, knownHandles map[string]boo
 				skippedAny = true
 				continue
 			}
-			rem, sk, err := planAMQAgentsDir(plan, full, amqAgents, knownHandles)
+			rem, sk, err := planAMQAgentsDir(plan, full, amqAgents, knownHandles, amqClean)
 			if err != nil {
 				return err
 			}
@@ -689,8 +809,10 @@ func planAMQMetaDir(plan *ResetPlan, metaDir string) (removedAny, skippedAny boo
 			return false, false, err
 		}
 		if info.Mode().IsRegular() && ((name == "config.json" && isAMQConfigJSON(full)) || hasNonEmptySuffix(name, ".lock")) {
-			plan.removeFiles = append(plan.removeFiles, full)
-			plan.Removed = append(plan.Removed, rel)
+			n, f := name, full
+			plan.addRemoveFile(full, rel, info, func() bool {
+				return (n == "config.json" && isAMQConfigJSON(f)) || hasNonEmptySuffix(n, ".lock")
+			})
 			removedAny = true
 		} else {
 			plan.Skipped = append(plan.Skipped, rel)
@@ -703,7 +825,22 @@ func planAMQMetaDir(plan *ResetPlan, metaDir string) (removedAny, skippedAny boo
 	return removedAny, skippedAny, nil
 }
 
-func planAMQAgentsDir(plan *ResetPlan, agentsDir string, amqAgents, knownHandles map[string]bool) (removedAny, skippedAny bool, err error) {
+func isCleanAMQRoot(rootDir string, entries []os.DirEntry) bool {
+	hasConfig := isAMQConfigJSON(filepath.Join(rootDir, "meta", "config.json")) || isAMQConfigJSON(filepath.Join(rootDir, "meta.json"))
+	if !hasConfig {
+		return false
+	}
+	for _, en := range entries {
+		switch en.Name() {
+		case "meta", "meta.json", "agents", "extensions":
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func planAMQAgentsDir(plan *ResetPlan, agentsDir string, amqAgents, knownHandles map[string]bool, amqClean bool) (removedAny, skippedAny bool, err error) {
 	entries, err := os.ReadDir(agentsDir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, false, nil
@@ -732,7 +869,7 @@ func planAMQAgentsDir(plan *ResetPlan, agentsDir string, amqAgents, knownHandles
 			continue
 		}
 		known := amqAgents[name] || knownHandles[name]
-		rem, sk, err := planAMQAgentDir(plan, full, rel, known)
+		rem, sk, err := planAMQAgentDir(plan, full, rel, known, amqClean)
 		if err != nil {
 			return false, false, err
 		}
@@ -745,7 +882,7 @@ func planAMQAgentsDir(plan *ResetPlan, agentsDir string, amqAgents, knownHandles
 	return removedAny, skippedAny, nil
 }
 
-func planAMQAgentDir(plan *ResetPlan, agentDir, relDir string, knownAgent bool) (removedAny, skippedAny bool, err error) {
+func planAMQAgentDir(plan *ResetPlan, agentDir, relDir string, knownAgent, amqClean bool) (removedAny, skippedAny bool, err error) {
 	entries, err := os.ReadDir(agentDir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, false, nil
@@ -761,7 +898,7 @@ func planAMQAgentDir(plan *ResetPlan, agentDir, relDir string, knownAgent bool) 
 		plan.Skipped = append(plan.Skipped, relDir)
 		return false, true, nil
 	}
-	if !knownAgent && !hasAMQMailboxMarker(agentDir) {
+	if !knownAgent && !hasVerifiedAMQWakeFile(agentDir) {
 		plan.Skipped = append(plan.Skipped, relDir)
 		return false, true, nil
 	}
@@ -783,9 +920,11 @@ func planAMQAgentDir(plan *ResetPlan, agentDir, relDir string, knownAgent bool) 
 			continue
 		}
 		if info.Mode().IsRegular() {
-			if isAMQWakeFile(name) {
-				plan.removeFiles = append(plan.removeFiles, full)
-				plan.Removed = append(plan.Removed, rel)
+			if isOwnedAMQWakeFile(name, full) {
+				n, f := name, full
+				plan.addRemoveFile(full, rel, info, func() bool {
+					return isOwnedAMQWakeFile(n, f)
+				})
 				removedAny = true
 			} else {
 				plan.Skipped = append(plan.Skipped, rel)
@@ -814,9 +953,18 @@ func planAMQAgentDir(plan *ResetPlan, agentDir, relDir string, knownAgent bool) 
 			}
 			removedAny = removedAny || rem
 			skippedAny = skippedAny || sk
-		case "receipts", "follow-ups":
-			rem, sk, err := planAMQFlatBox(plan, full, rel, func(child string) bool {
-				return hasNonEmptySuffix(child, ".json")
+		case "receipts":
+			rem, sk, err := planAMQFlatBox(plan, full, rel, func(childName, childPath string) bool {
+				return isAMQReceiptJSON(childName, childPath)
+			})
+			if err != nil {
+				return false, false, err
+			}
+			removedAny = removedAny || rem
+			skippedAny = skippedAny || sk
+		case "follow-ups":
+			rem, sk, err := planAMQFlatBox(plan, full, rel, func(childName, childPath string) bool {
+				return isAMQFollowUpFile(childName, childPath)
 			})
 			if err != nil {
 				return false, false, err
@@ -824,7 +972,9 @@ func planAMQAgentDir(plan *ResetPlan, agentDir, relDir string, knownAgent bool) 
 			removedAny = removedAny || rem
 			skippedAny = skippedAny || sk
 		case "remote-files":
-			rem, sk, err := planAMQFlatBox(plan, full, rel, func(_ string) bool { return true })
+			rem, sk, err := planAMQFlatBox(plan, full, rel, func(_, _ string) bool {
+				return knownAgent && amqClean
+			})
 			if err != nil {
 				return false, false, err
 			}
@@ -870,8 +1020,8 @@ func planAMQMaildir(plan *ResetPlan, dirPath, relDir string, allowedSubdirs map[
 			skippedAny = true
 			continue
 		}
-		rem, sk, err := planAMQFlatBox(plan, full, rel, func(child string) bool {
-			return hasNonEmptySuffix(child, ".md") || hasNonEmptySuffix(child, ".tmp")
+		rem, sk, err := planAMQFlatBox(plan, full, rel, func(childName, _ string) bool {
+			return hasNonEmptySuffix(childName, ".md") || hasNonEmptySuffix(childName, ".tmp")
 		})
 		if err != nil {
 			return false, false, err
@@ -885,7 +1035,7 @@ func planAMQMaildir(plan *ResetPlan, dirPath, relDir string, allowedSubdirs map[
 	return removedAny, skippedAny, nil
 }
 
-func planAMQFlatBox(plan *ResetPlan, dirPath, relDir string, match func(name string) bool) (removedAny, skippedAny bool, err error) {
+func planAMQFlatBox(plan *ResetPlan, dirPath, relDir string, match func(name, fullPath string) bool) (removedAny, skippedAny bool, err error) {
 	entries, err := os.ReadDir(dirPath)
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, false, nil
@@ -908,9 +1058,11 @@ func planAMQFlatBox(plan *ResetPlan, dirPath, relDir string, match func(name str
 			}
 			return false, false, err
 		}
-		if info.Mode().IsRegular() && match(name) {
-			plan.removeFiles = append(plan.removeFiles, full)
-			plan.Removed = append(plan.Removed, rel)
+		if info.Mode().IsRegular() && match(name, full) {
+			n, f := name, full
+			plan.addRemoveFile(full, rel, info, func() bool {
+				return match(n, f)
+			})
 			removedAny = true
 		} else {
 			plan.Skipped = append(plan.Skipped, rel)
@@ -993,8 +1145,7 @@ func planCorexExtensionDir(plan *ResetPlan, corexExtDir string) (removedAny, ski
 			continue
 		}
 		if name == "notifications.lock" && info.Mode().IsRegular() {
-			plan.removeFiles = append(plan.removeFiles, full)
-			plan.Removed = append(plan.Removed, rel)
+			plan.addRemoveFile(full, rel, info, nil)
 			removedAny = true
 			continue
 		}
@@ -1049,8 +1200,7 @@ func planOwnedSubtreeFiles(plan *ResetPlan, dirPath, relDir string) (removedAny,
 			continue
 		}
 		if info.Mode().IsRegular() {
-			plan.removeFiles = append(plan.removeFiles, full)
-			plan.Removed = append(plan.Removed, rel)
+			plan.addRemoveFile(full, rel, info, nil)
 			removedAny = true
 			continue
 		}
@@ -1136,20 +1286,28 @@ func isKnownWindowMode(m core.WindowMode) bool {
 	}
 }
 
-func readVerifiedIdentityHandle(name, fullPath string) (string, bool) {
+func readVerifiedIdentity(name, fullPath string) (Identity, bool) {
 	stem, ok := strings.CutSuffix(name, ".json")
 	if !ok || stem == "" {
-		return "", false
+		return Identity{}, false
 	}
 	b, _, ok := readJSONObject(fullPath)
 	if !ok {
-		return "", false
+		return Identity{}, false
 	}
 	var id Identity
 	if err := json.Unmarshal(b, &id); err != nil {
-		return "", false
+		return Identity{}, false
 	}
 	if id.Handle == "" || fileKey(string(id.Handle)) != stem || !isKnownKind(id.Kind) {
+		return Identity{}, false
+	}
+	return id, true
+}
+
+func readVerifiedIdentityHandle(name, fullPath string) (string, bool) {
+	id, ok := readVerifiedIdentity(name, fullPath)
+	if !ok {
 		return "", false
 	}
 	return string(id.Handle), true
@@ -1160,23 +1318,31 @@ func isIdentityRecord(name, fullPath string) bool {
 	return ok
 }
 
-func readVerifiedLeaseHandle(name, fullPath string) (string, bool) {
+func readVerifiedLease(name, fullPath string) (Lease, bool) {
 	stem, ok := strings.CutSuffix(name, ".json")
 	if !ok || stem == "" {
-		return "", false
+		return Lease{}, false
 	}
 	b, _, ok := readJSONObject(fullPath)
 	if !ok {
-		return "", false
+		return Lease{}, false
 	}
 	var l Lease
 	if err := json.Unmarshal(b, &l); err != nil {
-		return "", false
+		return Lease{}, false
 	}
 	if l.Handle == "" || fileKey(string(l.Handle)) != stem {
-		return "", false
+		return Lease{}, false
 	}
 	if l.BlockID == "" && l.Server == "" && l.Epoch <= 0 && l.AcquiredAt.IsZero() {
+		return Lease{}, false
+	}
+	return l, true
+}
+
+func readVerifiedLeaseHandle(name, fullPath string) (string, bool) {
+	l, ok := readVerifiedLease(name, fullPath)
+	if !ok {
 		return "", false
 	}
 	return string(l.Handle), true
@@ -1195,20 +1361,28 @@ var tabRecordKeys = map[string]bool{
 	"crew":       true, // legacy tab field
 }
 
-func isTabRecord(name, fullPath string) bool {
+func readVerifiedTab(name, fullPath string) (Tab, bool) {
 	stem, ok := strings.CutSuffix(name, ".json")
 	if !ok || stem == "" {
-		return false
+		return Tab{}, false
 	}
 	b, obj, ok := readJSONObject(fullPath)
 	if !ok || !hasOnlyKeys(obj, tabRecordKeys) {
-		return false
+		return Tab{}, false
 	}
 	var tab Tab
 	if err := json.Unmarshal(b, &tab); err != nil {
-		return false
+		return Tab{}, false
 	}
-	return tab.WindowID != "" && fileKey(tab.WindowID) == stem && isKnownWindowMode(tab.Mode)
+	if tab.WindowID == "" || fileKey(tab.WindowID) != stem || !isKnownWindowMode(tab.Mode) {
+		return Tab{}, false
+	}
+	return tab, true
+}
+
+func isTabRecord(name, fullPath string) bool {
+	_, ok := readVerifiedTab(name, fullPath)
+	return ok
 }
 
 var turnMarkKeys = map[string]bool{
@@ -1258,19 +1432,27 @@ var summonRecordKeys = map[string]bool{
 	"at":      true,
 }
 
-func isSummonRecord(name, fullPath string) bool {
+func readVerifiedSummon(name, fullPath string) (Summon, bool) {
 	if !hasNonEmptySuffix(name, ".json") {
-		return false
+		return Summon{}, false
 	}
 	b, obj, ok := readJSONObject(fullPath)
 	if !ok || !hasOnlyKeys(obj, summonRecordKeys) {
-		return false
+		return Summon{}, false
 	}
 	var sm Summon
 	if err := json.Unmarshal(b, &sm); err != nil {
-		return false
+		return Summon{}, false
 	}
-	return sm.Session != "" && !sm.At.IsZero() && (sm.For != "" || sm.Parent != "")
+	if sm.Session == "" || sm.At.IsZero() || (sm.For == "" && sm.Parent == "") {
+		return Summon{}, false
+	}
+	return sm, true
+}
+
+func isSummonRecord(name, fullPath string) bool {
+	_, ok := readVerifiedSummon(name, fullPath)
+	return ok
 }
 
 var reservationRecordKeys = map[string]bool{
@@ -1361,32 +1543,48 @@ var turnRecordKeys = map[string]bool{
 	"pending_thrash": true,
 }
 
-func isTurnRecord(fullPath string) bool {
+func readVerifiedTurnRecord(fullPath string) (TurnRecord, bool) {
 	b, obj, ok := readJSONObject(fullPath)
 	if !ok || !hasOnlyKeys(obj, turnRecordKeys) {
-		return false
+		return TurnRecord{}, false
 	}
 	var rec TurnRecord
 	if err := json.Unmarshal(b, &rec); err != nil {
-		return false
+		return TurnRecord{}, false
 	}
-	return (rec.Phase == core.TurnWorking || rec.Phase == core.TurnIdle) && !rec.At.IsZero()
+	if (rec.Phase != core.TurnWorking && rec.Phase != core.TurnIdle) || rec.At.IsZero() {
+		return TurnRecord{}, false
+	}
+	return rec, true
 }
 
-func isConsultRecord(name, fullPath string) bool {
+func isTurnRecord(fullPath string) bool {
+	_, ok := readVerifiedTurnRecord(fullPath)
+	return ok
+}
+
+func readVerifiedConsult(name, fullPath string) (ConsultReceipt, bool) {
 	stem, ok := strings.CutSuffix(name, ".json")
 	if !ok || stem == "" {
-		return false
+		return ConsultReceipt{}, false
 	}
 	b, _, ok := readJSONObject(fullPath)
 	if !ok {
-		return false
+		return ConsultReceipt{}, false
 	}
 	var r ConsultReceipt
 	if err := json.Unmarshal(b, &r); err != nil {
-		return false
+		return ConsultReceipt{}, false
 	}
-	return r.ID != "" && fileKey(r.ID) == stem && r.SessionID != "" && (r.State == ConsultPending || r.State == ConsultBound)
+	if r.ID == "" || fileKey(r.ID) != stem || r.SessionID == "" || (r.State != ConsultPending && r.State != ConsultBound) {
+		return ConsultReceipt{}, false
+	}
+	return r, true
+}
+
+func isConsultRecord(name, fullPath string) bool {
+	_, ok := readVerifiedConsult(name, fullPath)
+	return ok
 }
 
 func isInjectJSONL(fullPath string) bool {
@@ -1461,32 +1659,103 @@ func readAMQConfigAgents(configPath string) map[string]bool {
 	return out
 }
 
-func hasAMQMailboxMarker(agentDir string) bool {
-	for _, sub := range []string{"inbox", "outbox", "dlq", "receipts"} {
-		if info, err := os.Lstat(filepath.Join(agentDir, sub)); err == nil && info.Mode()&os.ModeSymlink == 0 && info.IsDir() {
-			return true
-		}
+func hasVerifiedAMQWakeFile(agentDir string) bool {
+	targetPath := filepath.Join(agentDir, ".wake.target")
+	if info, err := os.Lstat(targetPath); err == nil && info.Mode().IsRegular() && isAMQWakeTargetJSON(targetPath) {
+		return true
 	}
-	for _, f := range []string{".wake.target", ".wake.settings"} {
-		if info, err := os.Lstat(filepath.Join(agentDir, f)); err == nil && info.Mode().IsRegular() {
-			return true
-		}
+	settingsPath := filepath.Join(agentDir, ".wake.settings")
+	if info, err := os.Lstat(settingsPath); err == nil && info.Mode().IsRegular() && isAMQWakeSettingsJSON(settingsPath) {
+		return true
 	}
 	return false
 }
 
-func isAMQWakeFile(name string) bool {
-	return strings.HasPrefix(name, ".wake.") && len(name) > len(".wake.")
+func isOwnedAMQWakeFile(name, fullPath string) bool {
+	switch name {
+	case ".wake.target":
+		return isAMQWakeTargetJSON(fullPath)
+	case ".wake.settings":
+		return isAMQWakeSettingsJSON(fullPath)
+	default:
+		return strings.HasPrefix(name, ".wake.") && len(name) > len(".wake.")
+	}
 }
 
-func isCorexLogFile(name string, knownHandles map[string]bool) bool {
+func isAMQWakeTargetJSON(fullPath string) bool {
+	b, _, ok := readJSONObject(fullPath)
+	if !ok {
+		return false
+	}
+	var doc struct {
+		InjectVia string `json:"inject_via"`
+	}
+	return json.Unmarshal(b, &doc) == nil && doc.InjectVia != ""
+}
+
+func isAMQWakeSettingsJSON(fullPath string) bool {
+	b, obj, ok := readJSONObject(fullPath)
+	if !ok {
+		return false
+	}
+	if _, hasSettings := obj["settings"]; !hasSettings {
+		return false
+	}
+	var doc struct {
+		Schema int `json:"schema"`
+	}
+	return json.Unmarshal(b, &doc) == nil && doc.Schema == 1
+}
+
+func isAMQReceiptJSON(name, fullPath string) bool {
+	if !hasNonEmptySuffix(name, ".json") || !strings.Contains(name, "__") {
+		return false
+	}
+	b, _, ok := readJSONObject(fullPath)
+	if !ok {
+		return false
+	}
+	var doc struct {
+		Schema   int    `json:"schema"`
+		MsgID    string `json:"msg_id"`
+		Consumer string `json:"consumer"`
+		Stage    string `json:"stage"`
+	}
+	if err := json.Unmarshal(b, &doc); err != nil {
+		return false
+	}
+	return doc.Schema == 1 && doc.MsgID != "" && (doc.Stage != "" || doc.Consumer != "")
+}
+
+func isAMQFollowUpFile(name, fullPath string) bool {
+	if !hasNonEmptySuffix(name, ".json") && !hasNonEmptySuffix(name, ".news") {
+		return false
+	}
+	b, _, ok := readJSONObject(fullPath)
+	if !ok {
+		return false
+	}
+	var doc struct {
+		Schema   int    `json:"schema"`
+		NoticeID string `json:"notice_id"`
+		Due      string `json:"due"`
+		DueAt    string `json:"due_at"`
+	}
+	if err := json.Unmarshal(b, &doc); err != nil {
+		return false
+	}
+	return doc.NoticeID != "" || doc.Due != "" || doc.DueAt != "" || doc.Schema == 1
+}
+
+func isCorexLogFile(name, fullPath string, exclusive bool, knownHandles, knownSessions map[string]bool) bool {
 	if knownCorexLogFiles[name] {
 		return true
 	}
 	if strings.HasPrefix(name, "watch-") && strings.HasSuffix(name, ".log") && len(name) > len("watch-.log") {
-		return true
+		stem := name[len("watch-") : len(name)-len(".log")]
+		return exclusive || knownSessions[stem]
 	}
-	if strings.HasPrefix(name, "crash-") && strings.HasSuffix(name, ".txt") && len(name) > len("crash-.txt") {
+	if isCorexCrashFile(name, fullPath) {
 		return true
 	}
 	if strings.HasSuffix(name, ".log") {
@@ -1496,6 +1765,31 @@ func isCorexLogFile(name string, knownHandles map[string]bool) bool {
 		}
 	}
 	return false
+}
+
+func isCorexCrashFile(name, fullPath string) bool {
+	if !strings.HasPrefix(name, "crash-") || !strings.HasSuffix(name, ".txt") || len(name) <= len("crash-.txt") {
+		return false
+	}
+	ts := name[len("crash-") : len(name)-len(".txt")]
+	if _, err := time.Parse("20060102T150405.999999999Z", ts); err != nil {
+		return false
+	}
+	f, err := os.Open(fullPath)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	buf, err := io.ReadAll(io.LimitReader(f, 512))
+	if err != nil {
+		return false
+	}
+	s := string(buf)
+	return strings.HasPrefix(s, "time: ") &&
+		strings.Contains(s, "\nversion: ") &&
+		strings.Contains(s, "\nverb: ") &&
+		strings.Contains(s, "\ntrace_id: ") &&
+		strings.Contains(s, "\npanic: ")
 }
 
 func hasCorexHeader(path string, prefixes ...string) bool {

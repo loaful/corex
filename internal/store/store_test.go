@@ -474,4 +474,73 @@ func TestPlanAndExecuteResetSafety(t *testing.T) {
 			t.Fatalf("shared-root window entry was modified: %q err=%v", string(b), err)
 		}
 	})
+
+	t.Run("unknown agent receipts, shared-root watch logs, and ExecuteReset re-verification", func(t *testing.T) {
+		p := Paths{Home: t.TempDir()}
+		// Shared root (Exclusive=false).
+		files := map[string]string{
+			filepath.Join(p.Home, "shared.conf"):                                       "shared\n",
+			filepath.Join(p.Root(), "agents", "other-dir", "receipts", "invoice.json"): `{"invoice":"INV-100"}` + "\n",
+			filepath.Join(p.Logs(), "other-dir.log"):                                   "other-dir app log\n",
+			filepath.Join(p.Logs(), "watch-build.log"):                                 "build watch output\n",
+			filepath.Join(p.Home, "tabs", "window_1.json"):                             `{"window_id":"window:1","session_id":"session:1","mode":"auto"}` + "\n",
+			filepath.Join(p.Logs(), "watch-session_1.log"):                             "corex watcher\n",
+			filepath.Join(p.Home, "identities", "claude-01.json"):                      `{"handle":"claude-01","kind":"claude"}` + "\n",
+		}
+		for path, body := range files {
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		plan, err := p.PlanReset()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if plan.Exclusive {
+			t.Fatal("expected Exclusive=false for shared root")
+		}
+		wantRemoved := []string{
+			"identities/claude-01.json",
+			"logs/watch-session_1.log",
+			"tabs/window_1.json",
+		}
+		if strings.Join(plan.Removed, ",") != strings.Join(wantRemoved, ",") {
+			t.Fatalf("plan.Removed = %v, want %v", plan.Removed, wantRemoved)
+		}
+		// Mutate identities/claude-01.json into a foreign JSON file in-place before ExecuteReset
+		// to confirm ExecuteReset re-checks ownership before os.Remove.
+		idPath := filepath.Join(p.Home, "identities", "claude-01.json")
+		const replacedBody = `{"foreign":"replaced-before-exec"}` + "\n"
+		if err := os.WriteFile(idPath, []byte(replacedBody), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := p.ExecuteReset(plan); err != nil {
+			t.Fatal(err)
+		}
+		// Replaced file must survive because ExecuteReset re-verified ownership.
+		if b, err := os.ReadFile(idPath); err != nil || string(b) != replacedBody {
+			t.Fatalf("ExecuteReset deleted file whose ownership was invalidated: got %q err=%v", string(b), err)
+		}
+		// Verified unchanged Corex files were removed.
+		for _, rel := range []string{filepath.Join("tabs", "window_1.json"), filepath.Join("logs", "watch-session_1.log")} {
+			if _, err := os.Stat(filepath.Join(p.Home, rel)); !os.IsNotExist(err) {
+				t.Fatalf("expected %q to be removed, stat err=%v", rel, err)
+			}
+		}
+		// All foreign files remain untouched.
+		for _, rel := range []string{
+			filepath.Join("amq-root", "agents", "other-dir", "receipts", "invoice.json"),
+			filepath.Join("logs", "other-dir.log"),
+			filepath.Join("logs", "watch-build.log"),
+		} {
+			want := files[filepath.Join(p.Home, rel)]
+			if b, err := os.ReadFile(filepath.Join(p.Home, rel)); err != nil || string(b) != want {
+				t.Fatalf("foreign file %q altered or removed: got %q err=%v", rel, string(b), err)
+			}
+		}
+	})
 }

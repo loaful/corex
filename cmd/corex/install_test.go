@@ -702,8 +702,9 @@ func TestInstallResetPreservesUnrelatedFilesInsideKnownDirs(t *testing.T) {
 			filepath.Join("logs", "trust.log"):                         "trust line\n",
 			filepath.Join("logs", "claude-01.log"):                     "waker line\n",
 			filepath.Join("logs", "watch-session_1.log"):               "watch line\n",
-			filepath.Join("logs", "crash-20261215T000000.000000Z.txt"): "crash dump\n",
+			filepath.Join("logs", "crash-20261215T000000.000000Z.txt"): "time: 2026-12-15T00:00:00Z\nversion: v0.1.0\nverb: status\ntrace_id: tr1\npanic: boom\n\nstack\n",
 			filepath.Join("identities", "claude-01.json"):              `{"handle":"claude-01","kind":"claude"}` + "\n",
+			filepath.Join("tabs", "window_1.json"):                     `{"window_id":"window:1","session_id":"session:1","mode":"auto","last_label":"claude-01"}` + "\n",
 		}
 		for rel, body := range corexFiles {
 			p := filepath.Join(stateDir, rel)
@@ -857,6 +858,7 @@ func TestInstallResetPreservesUnrelatedFilesInsideKnownDirs(t *testing.T) {
 			filepath.Join("identities", "claude-01.json"): `{"handle":"claude-01","kind":"claude"}` + "\n",
 			filepath.Join("tabs", "window_1.json"):        `{"window_id":"window:1","session_id":"session:1","mode":"auto","last_label":"claude-01"}` + "\n",
 			filepath.Join("logs", "claude-01.log"):        "corex waker log\n",
+			filepath.Join("logs", "watch-session_1.log"):  "corex watcher log for verified session:1\n",
 		}
 		foreignFiles := map[string]string{
 			filepath.Join("identities", "other-tool.json"): `{"user":"alice","role":"admin"}` + "\n",
@@ -864,6 +866,8 @@ func TestInstallResetPreservesUnrelatedFilesInsideKnownDirs(t *testing.T) {
 			filepath.Join("tabs", "browser-tab.json"):      `{"title":"Docs","url":"https://example.com"}` + "\n",
 			// Foreign JSON in identities/ must NOT register "other-tool" as a Corex handle.
 			filepath.Join("logs", "other-tool.log"): "other tool log\n",
+			// Unrelated watch-*.log in a shared (Exclusive=false) directory without a verified session must be skipped.
+			filepath.Join("logs", "watch-build.log"): "build watcher output\n",
 		}
 		for _, group := range []map[string]string{corexFiles, foreignFiles} {
 			for rel, body := range group {
@@ -881,12 +885,14 @@ func TestInstallResetPreservesUnrelatedFilesInsideKnownDirs(t *testing.T) {
 			"identities/other-tool.json",
 			"identities/wrong-name.json",
 			"logs/other-tool.log",
+			"logs/watch-build.log",
 			"shared-app.conf",
 			"tabs/browser-tab.json",
 		}
 		wantRemoved := []string{
 			"identities/claude-01.json",
 			"logs/claude-01.log",
+			"logs/watch-session_1.log",
 			"tabs/window_1.json",
 		}
 
@@ -970,18 +976,22 @@ exit 1
 		t.Setenv("COREX_AMQ", fakeAmq)
 
 		corexAMQFiles := map[string]string{
-			filepath.Join("amq-root", "meta", "config.json"):                             `{"version":1,"agents":["claude-01"]}` + "\n",
-			filepath.Join("amq-root", "agents", "claude-01", ".wake.target"):             `{"inject_via":"/bin/true"}` + "\n",
-			filepath.Join("amq-root", "agents", "claude-01", "inbox", "new", "msg-1.md"): "---\nid: msg-1\n---\nhi\n",
-			filepath.Join("amq-root", "extensions", "corex", "links", "s1__e1.json"):     `{"epic":{"session_id":"e1"}}` + "\n",
+			filepath.Join("amq-root", "meta", "config.json"):                                            `{"version":1,"agents":["claude-01"]}` + "\n",
+			filepath.Join("amq-root", "agents", "claude-01", ".wake.target"):                            `{"inject_via":"/bin/true"}` + "\n",
+			filepath.Join("amq-root", "agents", "claude-01", "inbox", "new", "msg-1.md"):                "---\nid: msg-1\n---\nhi\n",
+			filepath.Join("amq-root", "agents", "claude-01", "receipts", "m1__claude-01__drained.json"): `{"schema":1,"msg_id":"m1","consumer":"claude-01","stage":"drained"}` + "\n",
+			filepath.Join("amq-root", "extensions", "corex", "links", "s1__e1.json"):                    `{"epic":{"session_id":"e1"}}` + "\n",
 		}
 		unrelatedAMQFiles := map[string]string{
-			filepath.Join("amq-root", "keep.txt"):                                 "keep at root\n",
-			filepath.Join("amq-root", "custom-dir", "data.bin"):                   "custom payload\n",
-			filepath.Join("amq-root", "meta", "other.json"):                       `{"tool":"other"}` + "\n",
-			filepath.Join("amq-root", "agents", "claude-01", "keep.txt"):          "keep in agent dir\n",
-			filepath.Join("amq-root", "agents", "other-dir", "notes.txt"):         "not an amq agent\n",
-			filepath.Join("amq-root", "extensions", "other-ext", "settings.json"): `{"enabled":true}` + "\n",
+			filepath.Join("amq-root", "keep.txt"):                                        "keep at root\n",
+			filepath.Join("amq-root", "custom-dir", "data.bin"):                          "custom payload\n",
+			filepath.Join("amq-root", "meta", "other.json"):                              `{"tool":"other"}` + "\n",
+			filepath.Join("amq-root", "agents", "claude-01", "keep.txt"):                 "keep in agent dir\n",
+			filepath.Join("amq-root", "agents", "claude-01", "receipts", "invoice.json"): `{"invoice_id":"inv-1","amount":99}` + "\n",
+			filepath.Join("amq-root", "agents", "claude-01", "remote-files", "keep.bin"): "unrelated attachment\n",
+			filepath.Join("amq-root", "agents", "other-dir", "notes.txt"):                "not an amq agent\n",
+			filepath.Join("amq-root", "agents", "other-dir", "receipts", "invoice.json"): `{"invoice_id":"inv-2","total":42}` + "\n",
+			filepath.Join("amq-root", "extensions", "other-ext", "settings.json"):        `{"enabled":true}` + "\n",
 		}
 		for _, group := range []map[string]string{corexAMQFiles, unrelatedAMQFiles} {
 			for rel, body := range group {
@@ -997,6 +1007,8 @@ exit 1
 
 		wantSkipped := []string{
 			"amq-root/agents/claude-01/keep.txt",
+			"amq-root/agents/claude-01/receipts/invoice.json",
+			"amq-root/agents/claude-01/remote-files/keep.bin",
 			"amq-root/agents/other-dir",
 			"amq-root/custom-dir",
 			"amq-root/extensions/other-ext",
@@ -1004,7 +1016,7 @@ exit 1
 			"amq-root/meta/other.json",
 		}
 
-		// 1. Dry-run preview must NOT schedule "amq-root" as a whole tree.
+		// 1. Dry-run preview must NOT schedule "amq-root" as a whole tree or any unrelated file.
 		code, env := machine(t, "install", "reset", "--dry-run")
 		if code != 0 {
 			t.Fatalf("install reset --dry-run: exit %d %s", code, env.Data)
@@ -1017,8 +1029,8 @@ exit 1
 			t.Fatalf("unmarshal dry-run: %v %s", err, env.Data)
 		}
 		for _, rem := range dryRes.Removed {
-			if rem == "amq-root" {
-				t.Fatalf("dry-run scheduled whole amq-root tree despite unrelated contents: %v", dryRes.Removed)
+			if rem == "amq-root" || strings.Contains(rem, "invoice.json") || strings.Contains(rem, "other-dir") || strings.Contains(rem, "keep.bin") {
+				t.Fatalf("dry-run scheduled unrelated entry %q for removal: %v", rem, dryRes.Removed)
 			}
 		}
 		if strings.Join(dryRes.Skipped, ",") != strings.Join(wantSkipped, ",") {
