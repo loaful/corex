@@ -1,11 +1,13 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -13,6 +15,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -574,4 +577,340 @@ func TestPanelCrewIsTheBuiltInOne(t *testing.T) {
 			t.Errorf("%s: %+v %v", c.name, pc, err)
 		}
 	}
+}
+
+// newTestPanelStreamer constructs a streamer initialized with a snapshot for
+// sessionID, for deterministic unit tests and benchmarks of panelTick.
+func newTestPanelStreamer(tb testing.TB, e Env, sessionID, label string) (*streamer, *syncBuffer, []agent) {
+	tb.Helper()
+	out := &syncBuffer{}
+	sc := Scope{Kind: ScopeSession, Server: fakeServer, SessionID: sessionID}
+	v, err := e.loadView(context.Background(), sc)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	if len(v.sessions) > 0 {
+		v.sessions[0].label = label
+		v.sessions[0].described = true
+	}
+	s := &streamer{
+		e: e, enc: json.NewEncoder(out), id: "test-stream", scope: sc, start: e.Now().UTC(),
+		v: v, headers: headerCache{}, panel: &panelState{},
+		doorbellAt: map[core.Handle]time.Time{}, receipts: map[core.Handle]map[string]bool{}, dead: map[string]bool{},
+	}
+	held, err := s.held()
+	if err != nil {
+		tb.Fatal(err)
+	}
+	if _, err := s.panelNow(held); err != nil {
+		tb.Fatal(err)
+	}
+	return s, out, held
+}
+
+// Quiet ticks perform zero panelProjection rebuilds, including after a view
+// refresh that changes only as_of and obligation ages (which invalidates once,
+// suppresses the upsert, and keeps subsequent quiet ticks gated).
+func TestPanelTickSkipsQuietRebuildsAndViewNoise(t *testing.T) {
+	e, _ := panelWorld(t)
+	s, out, held := newTestPanelStreamer(t, e, "session:s", "auth-refresh")
+	if s.panel.rebuilds != 1 {
+		t.Fatalf("after snapshot: rebuilds = %d, want 1", s.panel.rebuilds)
+	}
+	for i := 0; i < 10; i++ {
+		must(t, s.panelTick(held))
+	}
+	if s.panel.rebuilds != 1 {
+		t.Fatalf("after 10 quiet ticks: rebuilds = %d, want 1", s.panel.rebuilds)
+	}
+	if ups := panelUpserts(t, out); len(ups) != 0 {
+		t.Fatalf("quiet ticks emitted %d upserts", len(ups))
+	}
+
+	// Refresh view.json changing only as_of and obligation age: must invalidate
+	// once, suppress the upsert, and stay gated on subsequent quiet ticks.
+	must(t, e.Store.PutView("session:s", panelStoredView(panelT0.Add(time.Hour), "quiet", 3605)))
+	// Advance SessionDir mtime explicitly so coarse-resolution filesystems see the change.
+	future := time.Now().Add(2 * time.Second)
+	must(t, os.Chtimes(e.Paths.SessionDir("session:s"), future, future))
+
+	must(t, s.panelTick(held))
+	if s.panel.rebuilds != 2 {
+		t.Fatalf("after view refresh: rebuilds = %d, want 2", s.panel.rebuilds)
+	}
+	if ups := panelUpserts(t, out); len(ups) != 0 {
+		t.Fatalf("view noise emitted %d upserts", len(ups))
+	}
+	for i := 0; i < 5; i++ {
+		must(t, s.panelTick(held))
+	}
+	if s.panel.rebuilds != 2 {
+		t.Fatalf("after subsequent quiet ticks: rebuilds = %d, want 2", s.panel.rebuilds)
+	}
+}
+
+// Creating a previously missing backing directory invalidates PanelStamp, and
+// a failed tick leaves the cached stamp unset so the next tick retries and
+// recovers once the error clears. Corrupt Epic view JSON is surfaced by
+// panelCockpit as "decode the view of <id>: ..." while cockpitEpic ignores it.
+func TestPanelTickStampInvalidationMissingDirAndFailedRetry(t *testing.T) {
+	e, _ := panelWorld(t)
+	// Start a fresh personal session whose own SessionDir and turn-error/watchdog
+	// dirs can be tested from missing -> created.
+	s, out, held := newTestPanelStreamer(t, e, "session:p", "hub")
+	if s.panel.rebuilds != 1 {
+		t.Fatalf("snapshot rebuilds = %d, want 1", s.panel.rebuilds)
+	}
+
+	// Remove turn-error dir if present, rebuild once, then verify creating it
+	// invalidates the stamp.
+	_ = os.RemoveAll(filepath.Join(e.Paths.Home, "turn-error"))
+	s.panel.valid = false
+	must(t, s.panelTick(held))
+	rebuildsBefore := s.panel.rebuilds
+	must(t, s.panelTick(held))
+	if s.panel.rebuilds != rebuildsBefore {
+		t.Fatalf("quiet tick rebuilt: %d -> %d", rebuildsBefore, s.panel.rebuilds)
+	}
+	beforeUps := len(panelUpserts(t, out))
+	must(t, e.Store.PutTurnError("pi-05", store.TurnError{At: panelT0, By: "pi-05/harness-pi-05"}))
+	must(t, s.panelTick(held))
+	if s.panel.rebuilds != rebuildsBefore+1 {
+		t.Fatalf("creating turn-error dir did not invalidate stamp: %d -> %d", rebuildsBefore, s.panel.rebuilds)
+	}
+	if got := len(panelUpserts(t, out)) - beforeUps; got != 1 {
+		t.Fatalf("expected 1 upsert after turn-error created, got %d", got)
+	}
+
+	// Corrupt the linked Epic's view.json: cockpitEpic still ignores the decode
+	// error, while panelCockpit surfaces "decode the view of session:s: ...".
+	epicKey := core.SessionKey{Server: fakeServer, SessionID: "session:s"}
+	must(t, os.WriteFile(e.Paths.ViewPath("session:s"), []byte("{not json"), 0o600))
+	t1 := time.Now().Add(4 * time.Second)
+	must(t, os.Chtimes(e.Paths.SessionDir("session:s"), t1, t1))
+
+	if _, err := e.cockpitEpic(epicKey); err != nil {
+		t.Fatalf("cockpitEpic must ignore corrupt view JSON, got: %v", err)
+	}
+	if _, _, err := e.panelCockpit(held[0], s.recs); err == nil || !strings.Contains(err.Error(), "decode the view of session:s:") {
+		t.Fatalf("panelCockpit error = %v, want 'decode the view of session:s:'", err)
+	}
+
+	// A failed panelTick must leave valid=false so the next tick retries even
+	// without further mtime changes.
+	oldDiag := Diagnostics
+	Diagnostics = io.Discard
+	defer func() { Diagnostics = oldDiag }()
+
+	beforeFail := s.panel.rebuilds
+	must(t, s.panelTick(held))
+	if s.panel.valid {
+		t.Fatal("failed panelTick left s.panel.valid = true")
+	}
+	if s.panel.rebuilds != beforeFail+1 {
+		t.Fatalf("failed tick rebuilds = %d, want %d", s.panel.rebuilds, beforeFail+1)
+	}
+	// Next tick must retry because valid is false.
+	must(t, s.panelTick(held))
+	if s.panel.rebuilds != beforeFail+2 || s.panel.valid {
+		t.Fatalf("retry tick: rebuilds=%d valid=%v", s.panel.rebuilds, s.panel.valid)
+	}
+
+	// Restore valid view.json and verify recovery + re-gating.
+	must(t, e.Store.PutView("session:s", panelStoredView(panelT0, "recovered", 5)))
+	must(t, s.panelTick(held))
+	if !s.panel.valid {
+		t.Fatal("recovered tick did not re-enable s.panel.valid")
+	}
+	afterRecover := s.panel.rebuilds
+	must(t, s.panelTick(held))
+	if s.panel.rebuilds != afterRecover {
+		t.Fatalf("post-recovery quiet tick rebuilt: %d -> %d", afterRecover, s.panel.rebuilds)
+	}
+}
+
+// When an agent has a BlockedSince mark below core.StuckFor, quiet ticks stay
+// gated until e.Now() crosses BlockedSince + core.StuckFor, at which point
+// panelTick rebuilds without any disk write and emits waiting_on_the_human
+// (both in the Epic session's attention and in a personal session's cockpit).
+func TestPanelTickWaitingOnTheHumanTimeThreshold(t *testing.T) {
+	e, _ := panelWorld(t)
+	var mu sync.Mutex
+	now := panelT0.Add(10 * time.Second)
+	e.Now = func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return now
+	}
+	// Mark claude-01 as blocked at panelT0; at panelT0+10s it is below core.StuckFor.
+	must(t, e.Store.PutHealthMark("block:claude-01", store.HealthMark{
+		BlockedSince: panelT0,
+		BlockedBy:    "claude-01/harness-claude-01",
+	}))
+
+	sEpic, outEpic, heldEpic := newTestPanelStreamer(t, e, "session:s", "auth-refresh")
+	sPers, outPers, heldPers := newTestPanelStreamer(t, e, "session:p", "hub")
+
+	// Still before BlockedSince + core.StuckFor: quiet ticks must stay gated.
+	mu.Lock()
+	now = panelT0.Add(core.StuckFor - time.Second)
+	mu.Unlock()
+	must(t, sEpic.panelTick(heldEpic))
+	must(t, sPers.panelTick(heldPers))
+	if sEpic.panel.rebuilds != 1 || sPers.panel.rebuilds != 1 {
+		t.Fatalf("rebuilt before StuckFor deadline: epic=%d personal=%d", sEpic.panel.rebuilds, sPers.panel.rebuilds)
+	}
+	if len(panelUpserts(t, outEpic)) != 0 || len(panelUpserts(t, outPers)) != 0 {
+		t.Fatal("emitted upsert before StuckFor deadline")
+	}
+
+	// Cross BlockedSince + core.StuckFor with zero disk writes.
+	mu.Lock()
+	now = panelT0.Add(core.StuckFor)
+	mu.Unlock()
+	must(t, sEpic.panelTick(heldEpic))
+	must(t, sPers.panelTick(heldPers))
+
+	upsEpic := panelUpserts(t, outEpic)
+	if len(upsEpic) != 1 {
+		t.Fatalf("epic upserts = %d, want 1", len(upsEpic))
+	}
+	if got := fmt.Sprint(field(upsEpic[0], "value", "attention", "claude-01")); !strings.Contains(got, "waiting_on_the_human@2026-11-16T09:00:00Z") {
+		t.Fatalf("epic attention = %s, want waiting_on_the_human", got)
+	}
+
+	upsPers := panelUpserts(t, outPers)
+	if len(upsPers) != 1 {
+		t.Fatalf("personal upserts = %d, want 1", len(upsPers))
+	}
+	ep := field(upsPers[0], "value", "cockpit").([]any)[0].(map[string]any)
+	// Previously 2 open attention marks (claude-02 turn_error, pi-04 stalled); now 3.
+	if ep["open_attention"] != float64(3) {
+		t.Fatalf("personal cockpit open_attention = %v, want 3", ep["open_attention"])
+	}
+
+	// Subsequent ticks after crossing the deadline must be gated again.
+	mu.Lock()
+	now = panelT0.Add(core.StuckFor + 10*time.Second)
+	mu.Unlock()
+	must(t, sEpic.panelTick(heldEpic))
+	must(t, sPers.panelTick(heldPers))
+	if sEpic.panel.rebuilds != 2 || sPers.panel.rebuilds != 2 {
+		t.Fatalf("rebuilt after deadline already fired: epic=%d personal=%d", sEpic.panel.rebuilds, sPers.panel.rebuilds)
+	}
+}
+
+// Verify typed withStoredView + panelViewWith produce exact byte-for-byte JSON
+// equivalence with the legacy withStored / cockpitSession JSON path, including
+// departed member liveness overlay.
+func TestPanelProjectionExactJSONOutput(t *testing.T) {
+	e, _ := panelWorld(t)
+	// Mark claude-01 departed on disk while view.json still lists it live.
+	r := recordOf(t, e, "claude-01")
+	put(t, e, departed(seedOf(r), panelT0.Add(5*time.Minute)))
+
+	all, err := e.agents()
+	must(t, err)
+	byHandle := make(map[core.Handle]agent, len(all))
+	for _, a := range all {
+		byHandle[a.Handle] = a
+	}
+
+	key := core.SessionKey{Server: fakeServer, SessionID: "session:s"}
+	legacyBytes, err := e.cockpitSession(key)
+	must(t, err)
+	typedView, err := e.panelViewWith(key, byHandle)
+	must(t, err)
+	typedBytes, err := json.Marshal(typedView)
+	must(t, err)
+	typedBytes = append(typedBytes, '\n')
+
+	if !bytes.Equal(legacyBytes, typedBytes) {
+		t.Fatalf("typed view JSON differs from cockpitSession:\nlegacy: %s\ntyped:  %s", legacyBytes, typedBytes)
+	}
+	if typedView.Members[0].Live {
+		t.Fatal("departed member still marked live in typed view")
+	}
+}
+
+func benchmarkPanelWorld(b *testing.B, numEpics, agentsPerEpic int) (Env, *streamer, []agent) {
+	b.Helper()
+	term := &fakeTerm{state: "idle", sessionLabel: "hub",
+		windows:  map[string]string{"block:pi-personal": "window:0"},
+		sessions: map[string]string{"window:0": "session:p"}}
+	paths := store.Paths{Home: b.TempDir()}
+	e := Env{Paths: paths, Store: store.Store{P: paths}, Rex: term, RexOn: func(string) Terminal { return term }, SelfBin: "/x/corex", Now: time.Now,
+		Crews:     func(string) crew.Library { return testCrews() },
+		Ancestors: func() ([]proc, error) { return []proc{{PID: 9001}, {PID: 9000}}, nil }}
+	s := e.Store
+	if err := putSeed(s, seed{
+		Handle: "pi-personal", Kind: core.Pi, Role: core.PersonalRole,
+		Server: fakeServer, SessionID: "session:p", WindowID: "window:0", BlockID: "block:pi-personal",
+		AgentPID: 700, AgentSessionID: "harness-pi-personal", AdoptedAt: panelT0,
+	}); err != nil {
+		b.Fatal(err)
+	}
+	for ep := 0; ep < numEpics; ep++ {
+		sid := fmt.Sprintf("session:epic-%02d", ep)
+		var members []ViewMember
+		for a := 0; a < agentsPerEpic; a++ {
+			h := core.Handle(fmt.Sprintf("claude-%02d-%02d", ep, a))
+			role := "implementer"
+			if a == 0 {
+				role = implementerRole
+			}
+			if err := putSeed(s, seed{
+				Handle: h, Kind: core.Claude, Role: role,
+				Server: fakeServer, SessionID: sid, WindowID: fmt.Sprintf("window:%d", ep+1), BlockID: "block:" + string(h),
+				AgentPID: 800 + ep*agentsPerEpic + a, AgentSessionID: "harness-" + string(h), AdoptedAt: panelT0,
+			}); err != nil {
+				b.Fatal(err)
+			}
+			members = append(members, ViewMember{Handle: h, Kind: core.Claude, Role: role, Live: true})
+		}
+		if err := s.PutEpicLifecycle(store.EpicLifecycle{SessionID: sid, Server: fakeServer, Name: fmt.Sprintf("epic-%02d", ep), State: store.EpicOpened, PersonalHandle: "pi-personal", UpdatedAt: panelT0}); err != nil {
+			b.Fatal(err)
+		}
+		if err := s.PutHandBack(sid, store.HandBack{By: members[0].Handle, At: panelT0, Body: "status report", Seq: 1}); err != nil {
+			b.Fatal(err)
+		}
+		v := panelStoredView(panelT0, "working", 12)
+		v.Session.SessionID = sid
+		v.Members = members
+		if err := s.PutView(sid, v); err != nil {
+			b.Fatal(err)
+		}
+		if err := s.PutLink(core.Link{
+			Personal: core.SessionKey{Server: fakeServer, SessionID: "session:p"},
+			Epic:     core.SessionKey{Server: fakeServer, SessionID: sid},
+		}); err != nil {
+			b.Fatal(err)
+		}
+	}
+	st, _, held := newTestPanelStreamer(b, e, "session:p", "hub")
+	return e, st, held
+}
+
+func BenchmarkPanelTick(b *testing.B) {
+	b.Run("quiet", func(b *testing.B) {
+		_, s, held := benchmarkPanelWorld(b, 8, 4)
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			if err := s.panelTick(held); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("dirty", func(b *testing.B) {
+		_, s, held := benchmarkPanelWorld(b, 8, 4)
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			s.panel.valid = false
+			if err := s.panelTick(held); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
 }

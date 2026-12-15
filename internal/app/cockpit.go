@@ -550,45 +550,64 @@ func (e Env) unlinkedEpic(session string) (core.SessionKey, bool, error) {
 // view yet but whose lifecycle is recorded synthesizes a view from those
 // stored records alone.
 func (e Env) cockpitSession(epic core.SessionKey) (json.RawMessage, error) {
-	b, ok, err := e.Store.ReadView(epic.SessionID)
+	v, err := e.cockpitSessionView(epic, nil)
 	if err != nil {
 		return nil, err
 	}
+	out, err := json.Marshal(v)
+	return append(out, '\n'), err
+}
+
+// cockpitSessionView is cockpitSession returning the typed SessionView
+// directly. When byHandle is non-nil, member liveness is looked up in it
+// instead of reading each handle from disk.
+func (e Env) cockpitSessionView(epic core.SessionKey, byHandle map[core.Handle]agent) (SessionView, error) {
+	b, ok, err := e.Store.ReadView(epic.SessionID)
+	if err != nil {
+		return SessionView{}, err
+	}
 	if ok {
-		return e.withStored(epic.SessionID, b)
+		return e.withStoredView(epic.SessionID, b, byHandle)
 	}
 	lc, hasLC, err := e.Store.EpicLifecycle(epic.SessionID)
 	if err != nil {
-		return nil, err
+		return SessionView{}, err
 	}
 	if !hasLC {
-		return nil, ErrNoView
+		return SessionView{}, ErrNoView
 	}
 	v := SessionView{Schema: ViewSchema, Session: ViewSession{Server: epic.Server, SessionID: epic.SessionID, Epic: lc.Name}, Lifecycle: &lc,
 		Members: []ViewMember{}, Obligations: []ViewObligation{}, Activity: []ViewMessage{}, ControlPlane: []ViewMessage{},
 		CoverageGaps: []CoverageGap{{Kind: GapNoView, Note: "the session's watcher has not written the view yet"}},
 		Sources:      []string{"lifecycle.json"}}
 	if hb, ok, err := e.Store.HandBack(epic.SessionID); err != nil {
-		return nil, err
+		return SessionView{}, err
 	} else if ok {
 		v.HandBack = &hb
 		v.Sources = append(v.Sources, "hand-back.json")
 	}
 	if g, ok, err := e.grantHead(epic.SessionID); err != nil {
-		return nil, err
+		return SessionView{}, err
 	} else if ok {
 		v.GoalPath, v.GrantPath, v.GrantRevision = g.Goal, g.Grant, g.Revision
 		v.Sources = append(v.Sources, "grant.json")
 	}
-	out, err := json.Marshal(v)
-	return append(out, '\n'), err
+	return v, nil
 }
 
 // cockpitEpic is the summary of the linked (or recently closed) Epic epic.
 func (e Env) cockpitEpic(epic core.SessionKey) (CockpitEpic, error) {
-	c := CockpitEpic{SessionID: epic.SessionID, Server: epic.Server}
+	c, _, _, err := e.cockpitEpicView(epic)
+	return c, err
+}
+
+// cockpitEpicView is cockpitEpic, also returning the stored view's open
+// obligation count and any JSON decode error on view.json (which cockpitEpic
+// ignores while panelCockpit surfaces).
+func (e Env) cockpitEpicView(epic core.SessionKey) (c CockpitEpic, obligations int, decodeErr error, err error) {
+	c = CockpitEpic{SessionID: epic.SessionID, Server: epic.Server}
 	if lc, ok, err := e.Store.EpicLifecycle(epic.SessionID); err != nil {
-		return c, err
+		return c, 0, nil, err
 	} else if ok {
 		c.Lifecycle, c.Name, c.Dir = &lc, lc.Name, lc.Dir
 		if c.Server == "" {
@@ -599,23 +618,25 @@ func (e Env) cockpitEpic(epic core.SessionKey) (CockpitEpic, error) {
 		}
 	}
 	if hb, ok, err := e.Store.HandBack(epic.SessionID); err != nil {
-		return c, err
+		return c, 0, nil, err
 	} else if ok {
 		c.HandBack = &hb
 	}
 	if g, ok, err := e.grantHead(epic.SessionID); err != nil {
-		return c, err
+		return c, 0, nil, err
 	} else if ok {
 		c.GoalPath, c.GrantRevision = g.Goal, g.Revision
 	}
 	b, ok, err := e.Store.ReadView(epic.SessionID)
 	if err != nil {
-		return c, err
+		return c, 0, nil, err
 	}
 	c.HasView = ok
 	if ok {
 		var v SessionView
-		if json.Unmarshal(b, &v) == nil {
+		if uerr := json.Unmarshal(b, &v); uerr != nil {
+			decodeErr = fmt.Errorf("decode the view of %s: %w", epic.SessionID, uerr)
+		} else {
 			if c.Name == "" {
 				c.Name = v.Session.Epic
 			}
@@ -624,9 +645,10 @@ func (e Env) cockpitEpic(epic core.SessionKey) (CockpitEpic, error) {
 			}
 			c.Narrative = v.Narrative
 			c.Progress = v.Progress
+			obligations = len(v.Obligations)
 		}
 	}
-	return c, nil
+	return c, obligations, decodeErr, nil
 }
 
 // dirWithin reports whether dir is hub or inside it, symbolic links

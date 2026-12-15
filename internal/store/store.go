@@ -602,8 +602,10 @@ type TurnError struct {
 	By string    `json:"by"`
 }
 
+func (p Paths) turnErrors() string { return filepath.Join(p.Home, "turn-error") }
+
 func (s Store) turnErrorPath(h core.Handle) string {
-	return filepath.Join(s.P.Home, "turn-error", fileKey(string(h))+".json")
+	return filepath.Join(s.P.turnErrors(), fileKey(string(h))+".json")
 }
 
 // TurnError returns h's turn error; ok is false when there is none.

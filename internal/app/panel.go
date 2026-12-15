@@ -69,6 +69,17 @@ type panelState struct {
 	label string
 	// told is the last panel told, as panelKey compares it.
 	told []byte
+
+	// Gating state for quiet ticks: when valid is true and every backing
+	// input matches (and e.Now() is before nextBlocked), panelTick skips
+	// panelProjection.
+	valid       bool
+	recsStamp   time.Time
+	dirStamp    store.PanelStamp
+	linkedEpics []string
+	heldLive    []core.Handle
+	nextBlocked time.Time
+	rebuilds    uint64
 }
 
 // Panel streams the panel of the caller's Rex session, or of session when
@@ -94,28 +105,126 @@ func (e Env) Panel(ctx context.Context, w io.Writer, getenv func(string) string,
 	return e.stream(ctx, w, sc, ticks, true)
 }
 
+func (s *streamer) panelLabel() string {
+	if len(s.v.sessions) > 0 && s.v.sessions[0].described {
+		// A session Rex could not describe this time keeps its last label.
+		return s.v.sessions[0].label
+	}
+	return s.panel.label
+}
+
+func sameHeldLive(prev []core.Handle, held []agent) bool {
+	i := 0
+	for _, r := range held {
+		if !r.Live() {
+			continue
+		}
+		if i >= len(prev) || prev[i] != r.Handle {
+			return false
+		}
+		i++
+	}
+	return i == len(prev)
+}
+
+func liveHandles(held []agent) []core.Handle {
+	var out []core.Handle
+	for _, r := range held {
+		if r.Live() {
+			out = append(out, r.Handle)
+		}
+	}
+	return out
+}
+
+func linkedEpicIDs(cockpit []PanelEpic) []string {
+	if len(cockpit) == 0 {
+		return nil
+	}
+	out := make([]string, len(cockpit))
+	for i, ep := range cockpit {
+		out[i] = ep.SessionID
+	}
+	return out
+}
+
+func earlierTime(a, b time.Time) time.Time {
+	if b.IsZero() {
+		return a
+	}
+	if a.IsZero() || b.Before(a) {
+		return b
+	}
+	return a
+}
+
 // panelNow is the panel of the stream's session now; held are its records
 // in scope, and s.recs every record (held reread them).
 func (s *streamer) panelNow(held []agent) (PanelProjection, error) {
-	if len(s.v.sessions) > 0 && s.v.sessions[0].described {
-		// A session Rex could not describe this time keeps its last label.
-		s.panel.label = s.v.sessions[0].label
+	return s.panelNowWithStamp(held, store.PanelStamp{}, false)
+}
+
+func (s *streamer) panelNowWithStamp(held []agent, dirStamp store.PanelStamp, hasStamp bool) (PanelProjection, error) {
+	label := s.panelLabel()
+	if !hasStamp {
+		if st, err := s.e.Store.PanelStamp(s.scope.SessionID, s.panel.linkedEpics); err == nil {
+			dirStamp, hasStamp = st, true
+		}
 	}
-	p, err := s.e.panelProjection(s.scope, s.panel.label, held, s.recs)
+	s.panel.rebuilds++
+	p, nextBlocked, err := s.e.panelProjectionWithDeadline(s.scope, label, held, s.recs)
 	if err != nil {
+		s.panel.valid = false
 		return p, err
 	}
-	s.panel.told, err = panelKey(p)
-	return p, err
+	told, err := panelKey(p)
+	if err != nil {
+		s.panel.valid = false
+		return p, err
+	}
+	linked := linkedEpicIDs(p.Cockpit)
+	if !hasStamp || !slices.Equal(linked, s.panel.linkedEpics) {
+		if st, err := s.e.Store.PanelStamp(s.scope.SessionID, linked); err == nil {
+			dirStamp, hasStamp = st, true
+		} else {
+			hasStamp = false
+		}
+	}
+	s.panel.label = label
+	s.panel.told = told
+	s.panel.recsStamp = s.recsStamp
+	s.panel.dirStamp = dirStamp
+	s.panel.linkedEpics = linked
+	s.panel.heldLive = liveHandles(held)
+	s.panel.nextBlocked = nextBlocked
+	s.panel.valid = hasStamp
+	return p, nil
 }
 
 // panelTick tells the panel when it changed since it was last told. A look
 // that fails is reported and tried again at the next tick.
 func (s *streamer) panelTick(held []agent) error {
+	var (
+		dirStamp store.PanelStamp
+		hasStamp bool
+	)
+	if s.panel.valid {
+		if st, err := s.e.Store.PanelStamp(s.scope.SessionID, s.panel.linkedEpics); err == nil {
+			dirStamp, hasStamp = st, true
+			if s.panelLabel() == s.panel.label &&
+				s.recsStamp.Equal(s.panel.recsStamp) &&
+				sameHeldLive(s.panel.heldLive, held) &&
+				(s.panel.nextBlocked.IsZero() || s.e.Now().Before(s.panel.nextBlocked)) &&
+				dirStamp == s.panel.dirStamp {
+				return nil
+			}
+		}
+	}
 	before := s.panel.told
-	p, err := s.panelNow(held)
+	p, err := s.panelNowWithStamp(held, dirStamp, hasStamp)
 	if err != nil {
 		s.panel.told = before
+		s.panel.valid = false
 		fmt.Fprintf(Diagnostics, "panel: %v\n", err)
 		return nil
 	}
@@ -128,16 +237,25 @@ func (s *streamer) panelTick(held []agent) error {
 // panelProjection builds the panel of session sc labeled label: held are
 // the records in scope, all every record.
 func (e Env) panelProjection(sc Scope, label string, held, all []agent) (PanelProjection, error) {
+	p, _, err := e.panelProjectionWithDeadline(sc, label, held, all)
+	return p, err
+}
+
+func (e Env) panelProjectionWithDeadline(sc Scope, label string, held, all []agent) (PanelProjection, time.Time, error) {
 	p := PanelProjection{SessionLabel: label, Attention: map[core.Handle][]string{}}
-	var personal *agent
+	var (
+		personal    *agent
+		nextBlocked time.Time
+	)
 	for _, r := range held {
 		if !r.Live() {
 			continue
 		}
-		a, err := e.attention(r)
+		a, blockedAt, err := e.attentionWithDeadline(r)
 		if err != nil {
-			return p, err
+			return p, time.Time{}, err
 		}
+		nextBlocked = earlierTime(nextBlocked, blockedAt)
 		if a == nil {
 			a = []string{}
 		}
@@ -146,19 +264,25 @@ func (e Env) panelProjection(sc Scope, label string, held, all []agent) (PanelPr
 			personal = &r
 		}
 	}
+	byHandle := make(map[core.Handle]agent, len(all))
+	for _, r := range all {
+		byHandle[r.Handle] = r
+	}
 	var err error
 	if p.Crew, err = e.panelCrew(sc.SessionID, all); err != nil {
-		return p, err
+		return p, time.Time{}, err
 	}
-	if p.View, err = e.panelView(core.SessionKey{Server: sc.Server, SessionID: sc.SessionID}); err != nil {
-		return p, err
+	if p.View, err = e.panelViewWith(core.SessionKey{Server: sc.Server, SessionID: sc.SessionID}, byHandle); err != nil {
+		return p, time.Time{}, err
 	}
 	if personal != nil {
-		if p.Cockpit, err = e.panelCockpit(*personal, all); err != nil {
-			return p, err
+		var cockpitBlocked time.Time
+		if p.Cockpit, cockpitBlocked, err = e.panelCockpit(*personal, all); err != nil {
+			return p, time.Time{}, err
 		}
+		nextBlocked = earlierTime(nextBlocked, cockpitBlocked)
 	}
-	return p, nil
+	return p, nextBlocked, nil
 }
 
 // panelCrew is session id's crew claim, with its lead and members resolved
@@ -195,16 +319,16 @@ func (e Env) panelCrew(id string, all []agent) (*PanelCrew, error) {
 // (cockpitSession), or, for a session with a hand-back but neither a view
 // nor a lifecycle, that hand-back alone; nil when it has none of the three.
 func (e Env) panelView(key core.SessionKey) (*SessionView, error) {
-	b, err := e.cockpitSession(key)
+	return e.panelViewWith(key, nil)
+}
+
+func (e Env) panelViewWith(key core.SessionKey, byHandle map[core.Handle]agent) (*SessionView, error) {
+	v, err := e.cockpitSessionView(key, byHandle)
 	if errors.Is(err, ErrNoView) {
 		return e.handBackView(key)
 	}
 	if err != nil {
 		return nil, err
-	}
-	var v SessionView
-	if err := json.Unmarshal(b, &v); err != nil {
-		return nil, fmt.Errorf("decode the view of %s: %w", key.SessionID, err)
 	}
 	return &v, nil
 }
@@ -226,48 +350,51 @@ func (e Env) handBackView(key core.SessionKey) (*SessionView, error) {
 // panelCockpit is the summary of every Epic linked to personal's session,
 // sorted by session id, counted from records and stored views: no Epic's
 // Rex session is asked.
-func (e Env) panelCockpit(personal agent, all []agent) ([]PanelEpic, error) {
+func (e Env) panelCockpit(personal agent, all []agent) ([]PanelEpic, time.Time, error) {
 	me, err := e.gatewayEndpoint(personal)
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
 	links, err := e.linkedEpics(me)
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
-	out := []PanelEpic{}
-	for _, l := range links {
-		c, err := e.cockpitEpic(l.Epic)
-		if err != nil {
-			return nil, err
-		}
-		pe := PanelEpic{CockpitEpic: c}
-		if b, ok, err := e.Store.ReadView(l.Epic.SessionID); err != nil {
-			return nil, err
-		} else if ok {
-			var v SessionView
-			if err := json.Unmarshal(b, &v); err != nil {
-				return nil, fmt.Errorf("decode the view of %s: %w", l.Epic.SessionID, err)
-			}
-			pe.OpenObligations = len(v.Obligations)
-		}
+	bySession := make(map[core.SessionKey][]agent, len(links))
+	if len(links) > 0 {
 		for _, r := range all {
-			if !r.Live() || r.Server != l.Epic.Server || r.SessionID != l.Epic.SessionID {
+			if !r.Live() {
 				continue
 			}
+			k := core.SessionKey{Server: r.Server, SessionID: r.SessionID}
+			bySession[k] = append(bySession[k], r)
+		}
+	}
+	var nextBlocked time.Time
+	out := make([]PanelEpic, 0, len(links))
+	for _, l := range links {
+		c, obligations, decodeErr, err := e.cockpitEpicView(l.Epic)
+		if err != nil {
+			return nil, time.Time{}, err
+		}
+		if decodeErr != nil {
+			return nil, time.Time{}, decodeErr
+		}
+		pe := PanelEpic{CockpitEpic: c, OpenObligations: obligations}
+		for _, r := range bySession[l.Epic] {
 			if core.RoleCaps(r.Role).Crew() {
 				pe.ActiveMembers++
 			}
-			a, err := e.attention(r)
+			a, blockedAt, err := e.attentionWithDeadline(r)
 			if err != nil {
-				return nil, err
+				return nil, time.Time{}, err
 			}
+			nextBlocked = earlierTime(nextBlocked, blockedAt)
 			pe.OpenAttention += len(a)
 		}
 		out = append(out, pe)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].SessionID < out[j].SessionID })
-	return out, nil
+	return out, nextBlocked, nil
 }
 
 // panelKey is p as compared for a change: the view's as_of cursor and its

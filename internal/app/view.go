@@ -269,29 +269,49 @@ func (e Env) ReadSessionView(ctx context.Context, loc Location, session string) 
 // grant as recorded, and with each member that departed since shown so.
 // Nothing is written.
 func (e Env) withStored(id string, b json.RawMessage) (json.RawMessage, error) {
-	hb, hasHB, err := e.Store.HandBack(id)
+	v, err := e.withStoredView(id, b, nil)
 	if err != nil {
 		return nil, err
+	}
+	out, err := json.Marshal(v)
+	return append(out, '\n'), err
+}
+
+// withStoredView is withStored returning the typed SessionView directly.
+// When byHandle is non-nil, member liveness is looked up in it instead of
+// reading each handle's identity and lease from disk.
+func (e Env) withStoredView(id string, b json.RawMessage, byHandle map[core.Handle]agent) (SessionView, error) {
+	hb, hasHB, err := e.Store.HandBack(id)
+	if err != nil {
+		return SessionView{}, err
 	}
 	lc, hasLC, err := e.Store.EpicLifecycle(id)
 	if err != nil {
-		return nil, err
+		return SessionView{}, err
 	}
 	g, hasGrant, err := e.grantHead(id)
 	if err != nil {
-		return nil, err
+		return SessionView{}, err
 	}
 	var v SessionView
 	if err := json.Unmarshal(b, &v); err != nil {
-		return nil, fmt.Errorf("decode the view of %s: %w", id, err)
+		return SessionView{}, fmt.Errorf("decode the view of %s: %w", id, err)
 	}
 	// A member's liveness is its record's now: a departure the watcher did
 	// not see (a SessionEnd hook, another collector) is not shown live
 	// until the next rebuild.
 	for i, m := range v.Members {
-		r, ok, err := e.agentOf(m.Handle)
-		if err != nil {
-			return nil, err
+		var (
+			r  agent
+			ok bool
+		)
+		if byHandle != nil {
+			r, ok = byHandle[m.Handle]
+		} else {
+			r, ok, err = e.agentOf(m.Handle)
+			if err != nil {
+				return SessionView{}, err
+			}
 		}
 		if ok && !r.Live() && m.Live {
 			v.Members[i].Live, v.Members[i].DepartedAt, v.Members[i].DepartReason, v.Members[i].Attention = false, r.departedAt(), r.departReason(), nil
@@ -306,8 +326,7 @@ func (e Env) withStored(id string, b json.RawMessage) (json.RawMessage, error) {
 	if hasGrant {
 		v.GoalPath, v.GrantPath, v.GrantRevision = g.Goal, g.Grant, g.Revision
 	}
-	out, err := json.Marshal(v)
-	return append(out, '\n'), err
+	return v, nil
 }
 
 // RefreshRequest is what `epic refresh` asks to update in the lead's view.

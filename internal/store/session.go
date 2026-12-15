@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -159,4 +161,50 @@ func (s Store) PutHandBack(id string, h HandBack) error {
 		return errors.New("a hand-back needs its session, its author, and its body")
 	}
 	return writeJSON(s.P.handBackPath(id), h)
+}
+
+// PanelStamp is a read-only fingerprint of the directories that back a
+// session's panel: the session's own directory and grants, watchdog,
+// turn-error, links, and any linked Epics' directories and grants.
+type PanelStamp [32]byte
+
+// PanelStamp stats the directories backing sessionID's panel (and any
+// linkedEpics) without writing to disk. Missing directories contribute a
+// zero timestamp so newly created directories invalidate the stamp.
+func (s Store) PanelStamp(sessionID string, linkedEpics []string) (PanelStamp, error) {
+	var stack [256]byte
+	buf := stack[:0]
+	statDir := func(dir string) error {
+		st, err := os.Stat(dir)
+		if errors.Is(err, fs.ErrNotExist) {
+			buf = append(buf, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		buf = append(buf, 1)
+		buf = binary.LittleEndian.AppendUint64(buf, uint64(st.ModTime().UnixNano()))
+		return nil
+	}
+	for _, dir := range []string{
+		s.P.SessionDir(sessionID),
+		s.P.grantsDir(sessionID),
+		s.P.watchdog(),
+		s.P.turnErrors(),
+		s.P.links(),
+	} {
+		if err := statDir(dir); err != nil {
+			return PanelStamp{}, err
+		}
+	}
+	for _, id := range linkedEpics {
+		if err := statDir(s.P.SessionDir(id)); err != nil {
+			return PanelStamp{}, err
+		}
+		if err := statDir(s.P.grantsDir(id)); err != nil {
+			return PanelStamp{}, err
+		}
+	}
+	return sha256.Sum256(buf), nil
 }

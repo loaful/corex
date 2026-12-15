@@ -68,15 +68,23 @@ func (e Env) lastMail(h core.Handle) (string, error) {
 // attention is what waits on someone in r's block: its own turn that ended in
 // an error, its own run waiting on the human, a stall.
 func (e Env) attention(r agent) ([]string, error) {
+	out, _, err := e.attentionWithDeadline(r)
+	return out, err
+}
+
+// attentionWithDeadline is attention, also returning the earliest future time
+// when a currently-below-threshold BlockedSince mark will cross core.StuckFor
+// and start emitting waiting_on_the_human (zero when none is pending).
+func (e Env) attentionWithDeadline(r agent) (out []string, pendingBlocked time.Time, err error) {
 	mark, err := e.Store.HealthMark(r.BlockID)
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
 	te, hasErr, err := e.Store.TurnError(r.Handle)
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
-	var out []string
+	now := e.Now()
 	at := func(what string, t time.Time) { out = append(out, what+"@"+t.UTC().Format(time.RFC3339)) }
 	if hasErr && te.By == turnKey(r) {
 		at("turn_error", te.At)
@@ -85,11 +93,15 @@ func (e Env) attention(r agent) ([]string, error) {
 	// a blip. It is the wait's age that says so, not whether the watchdog's
 	// notice to the lead went out (tellBlocked), so a failed send hides no
 	// wait from the Hub.
-	if !mark.BlockedSince.IsZero() && mark.BlockedBy == turnKey(r) && e.Now().Sub(mark.BlockedSince) >= core.StuckFor {
-		at("waiting_on_the_human", mark.BlockedSince)
+	if !mark.BlockedSince.IsZero() && mark.BlockedBy == turnKey(r) {
+		if now.Sub(mark.BlockedSince) >= core.StuckFor {
+			at("waiting_on_the_human", mark.BlockedSince)
+		} else {
+			pendingBlocked = mark.BlockedSince.Add(core.StuckFor)
+		}
 	}
 	if !mark.LastStallAt.IsZero() && (mark.HealthBy == "" || mark.HealthBy == turnKey(r)) {
 		at("stalled", mark.LastStallAt)
 	}
-	return out, nil
+	return out, pendingBlocked, nil
 }
