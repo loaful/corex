@@ -190,10 +190,28 @@ func (e Env) probeAdoption(ctx context.Context, loc Location, kind core.Kind, in
 			return p, fgErr
 		}
 		if !fgOK {
-			return p, fmt.Errorf("block %s reports no foreground process", loc.Block)
+			err := fmt.Errorf("block %s reports no foreground process", loc.Block)
+			e.emitDiagnostic(store.DiagnosticRecord{
+				Severity:    store.SeverityError,
+				Source:      store.SourceHook,
+				BlockID:     loc.Block,
+				Code:        "no_foreground_process",
+				Message:     err.Error(),
+				Remediation: "Ensure an interactive harness process is running in the Rex pane.",
+			})
+			return p, markDiagnosticLogged(err)
 		}
 		if kind == core.Claude && agentPID > 0 && fg.PID != agentPID {
-			return p, fmt.Errorf("the hook's agent (pid %d) is not the foreground of block %s (pid %d), so it is not that pane's agent", agentPID, loc.Block, fg.PID)
+			err := fmt.Errorf("the hook's agent (pid %d) is not the foreground of block %s (pid %d), so it is not that pane's agent", agentPID, loc.Block, fg.PID)
+			e.emitDiagnostic(store.DiagnosticRecord{
+				Severity:    store.SeverityError,
+				Source:      store.SourceHook,
+				BlockID:     loc.Block,
+				Code:        "claude_pid_mismatch",
+				Message:     err.Error(),
+				Remediation: "Run Claude directly as the pane foreground process (not via a subshell or `claude -p`) and verify CLAUDE_PID.",
+			})
+			return p, markDiagnosticLogged(err)
 		}
 		agentPID = fg.PID
 		// A Codex hook reports no pid, and the block is the one its harness
@@ -212,11 +230,37 @@ func (e Env) probeAdoption(ctx context.Context, loc Location, kind core.Kind, in
 				// as before this check: an unreadable ancestry must not leave
 				// the pane's agy without mail (descendsFrom).
 				fmt.Fprintf(Diagnostics, "read this hook's process ancestry: %v\n", err)
+				e.emitDiagnostic(store.DiagnosticRecord{
+					Severity:    store.SeverityWarn,
+					Source:      store.SourceHook,
+					BlockID:     loc.Block,
+					Code:        "ancestry_read_failed",
+					Message:     fmt.Sprintf("read this hook's process ancestry: %v", err),
+					Remediation: "Verify process inspection permissions if Antigravity adoption behaves unexpectedly.",
+				})
 			case err != nil:
-				return p, fmt.Errorf("read this hook's process ancestry: %w", err)
+				werr := fmt.Errorf("read this hook's process ancestry: %w", err)
+				e.emitDiagnostic(store.DiagnosticRecord{
+					Severity:    store.SeverityError,
+					Source:      store.SourceHook,
+					BlockID:     loc.Block,
+					Code:        "ancestry_read_failed",
+					Message:     werr.Error(),
+					Remediation: "Start Codex with `--no-daemon` inside the Rex pane so its process ancestry is visible.",
+				})
+				return p, markDiagnosticLogged(werr)
 			default:
 				if err := runsUnder(kind, ancestors, agentPID); err != nil {
-					return p, fmt.Errorf("block %s: its foreground (pid %d) is not this hook's agent: %w", loc.Block, agentPID, err)
+					werr := fmt.Errorf("block %s: its foreground (pid %d) is not this hook's agent: %w", loc.Block, agentPID, err)
+					e.emitDiagnostic(store.DiagnosticRecord{
+						Severity:    store.SeverityError,
+						Source:      store.SourceHook,
+						BlockID:     loc.Block,
+						Code:        "ancestry_mismatch",
+						Message:     werr.Error(),
+						Remediation: "Start Codex with `--no-daemon` (or run agy directly in the Rex pane) so hooks descend from the pane foreground process.",
+					})
+					return p, markDiagnosticLogged(werr)
 				}
 			}
 		}

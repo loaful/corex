@@ -10,6 +10,7 @@ import (
 
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/detect"
+	"github.com/loaful/corex/internal/store"
 )
 
 // The watchdog's third look, at every live agent of a led session, the
@@ -36,7 +37,11 @@ func (e Env) blocked(ctx context.Context, orch agent, s Session, rec agent) erro
 	}
 	desktop, err := e.tellBlocked(ctx, orch, s, rec, what, permission, snap.VT)
 	for _, text := range desktop {
-		e.desktop("corex", text)
+		e.escalateAlert(ctx, alertContext{
+			Source: store.SourceBlocked,
+			Code:   "agent_blocked",
+			Rec:    rec,
+		}, "corex", text)
 	}
 	return err
 }
@@ -113,4 +118,14 @@ func (e Env) blockedLog(orch, rec agent, what string, since time.Time, lines []s
 	}
 	defer f.Close()
 	fmt.Fprintf(f, "%s since %s: %s (lead %s) %s | %s\n", e.Now().UTC().Format(time.RFC3339), since.UTC().Format(time.RFC3339), rec.Handle, orch.Handle, what, strings.Join(lines, " | "))
+	e.emitDiagnostic(store.DiagnosticRecord{
+		Severity:    store.SeverityWarn,
+		Source:      store.SourceBlocked,
+		SessionID:   rec.SessionID,
+		Handle:      rec.Handle,
+		BlockID:     rec.BlockID,
+		Code:        "agent_blocked",
+		Message:     fmt.Sprintf("%s (lead %s) blocked since %s: %s", rec.Handle, orch.Handle, since.UTC().Format(time.RFC3339), what),
+		Remediation: "Inspect the pane and answer the prompt, or run `corex epic show`.",
+	})
 }

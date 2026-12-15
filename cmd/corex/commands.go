@@ -12,10 +12,12 @@ import (
 // validation, and dispatch all come from it.
 
 var (
-	harnesses     = []string{"claude", "codex", "agy", "pi"}
-	mailKinds     = []string{"brainstorm", "review_request", "review_response", "question", "answer", "decision", "status", "todo"}
-	priorities    = []string{"urgent", "normal", "low"}
-	notifyIntents = []string{"wake", "passive"}
+	harnesses            = []string{"claude", "codex", "agy", "pi"}
+	mailKinds            = []string{"brainstorm", "review_request", "review_response", "question", "answer", "decision", "status", "todo"}
+	priorities           = []string{"urgent", "normal", "low"}
+	notifyIntents        = []string{"wake", "passive"}
+	diagnosticSources    = []string{"hook", "adopt", "hub", "watcher", "watchdog", "blocked", "summon", "alert"}
+	diagnosticSeverities = []string{"info", "warn", "error", "critical"}
 )
 
 func f(name string, k cli.Kind, help string) cli.Flag {
@@ -741,6 +743,35 @@ func commands() []*cli.Command {
 			Run:      skillShow,
 		},
 		// top level
+		{
+			Path: path("logs"), Summary: "read structured diagnostic events from logs/diagnostics.jsonl; read-only",
+			Flags: []cli.Flag{
+				f("session", cli.KindSessionID, "only records for this Rex session"),
+				f("handle", cli.KindHandle, "only records for this agent handle"),
+				f("block", cli.KindBlockID, "only records for this Rex block"),
+				enum("source", diagnosticSources, "only records from this source"),
+				enum("severity", diagnosticSeverities, "only records with this severity"),
+				f("since", cli.KindDuration, "only records within this duration (e.g. 1h, 30m)"),
+				num("limit", "50", 1, 1000, "at most this many newest matching records"),
+			},
+			Tier: cli.TierRead, Audience: cli.AudienceAgent,
+			Result:     "{path, items: [{timestamp, severity, source, session_id, handle, block_id, code, message, remediation}], total, truncated}",
+			Guardrails: []string{"strictly read-only: acquires no LockLifecycle or LockHealth and needs no Rex or amq"},
+			Examples:   []string{"corex logs --source hook --limit 20", "corex logs --block block:01a1eac4-f234-7985-8bef-2ea92c753265 --text"},
+			Run:        logsCmd,
+		},
+		{
+			Path: path("doctor"), Summary: "check hooks, watcher locks, adoption errors, and dropped alerts; read-only",
+			Flags: []cli.Flag{
+				f("session", cli.KindSessionID, "scope watcher and diagnostic checks to this Rex session"),
+				dflt(f("since", cli.KindDuration, "how far back to inspect diagnostics.jsonl (e.g. 24h, 1h)"), "24h"),
+			},
+			Tier: cli.TierRead, Audience: cli.AudienceAgent,
+			Result:     "{healthy, checks: [{name, status, detail}], findings: [{category, severity, code, session_id, handle, block_id, message, remediation, command}]}",
+			Guardrails: []string{"strictly read-only: acquires no LockLifecycle or LockHealth and modifies no state"},
+			Examples:   []string{"corex doctor", "corex doctor --text"},
+			Run:        doctorCmd,
+		},
 		{
 			Path: path("schema"), Summary: "describe every command, one command, or the error codes; offline",
 			Args: []cli.Arg{rest("command", cli.KindCommand, false, "a command's words, or errors")},

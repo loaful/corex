@@ -25,9 +25,10 @@ import (
 // prompt, so these go as mail, which rings a doorbell. One watcher per
 // session reconciles it while its lead is live there.
 
+// watchEvery bounds how late a crash or a closed pane is noticed.
+var watchEvery = 5 * time.Second
+
 const (
-	// watchEvery bounds how late a crash or a closed pane is noticed.
-	watchEvery = 5 * time.Second
 	// watchBudget bounds one look, including waiting for the lifecycle lock.
 	watchBudget = 10 * time.Second
 	// watchGiveUp is how many looks in a row may fail before the watcher
@@ -197,6 +198,7 @@ func (e Env) WatchSession(ctx context.Context, key core.SessionKey) error {
 		if err := e.watchOnce(ctx, key, keepers); err != nil {
 			fmt.Fprintf(Diagnostics, "watch %s: %v\n", key.SessionID, err)
 			if failures++; failures >= watchGiveUp {
+				e.noteWatcherStopped(ctx, key, keepers, err)
 				return err
 			}
 		} else {
@@ -205,6 +207,42 @@ func (e Env) WatchSession(ctx context.Context, key core.SessionKey) error {
 		if !sleep(ctx, watchEvery) {
 			return ctx.Err()
 		}
+	}
+}
+
+// noteWatcherStopped records a deduplicated watcher_stopped attention entry
+// in the Epic's Hub inbox, rings the Hub's personal agent, and writes a
+// critical diagnostic event before WatchSession exits after watchGiveUp.
+func (e Env) noteWatcherStopped(ctx context.Context, key core.SessionKey, keepers []agent, cause error) {
+	var lead agent
+	if len(keepers) > 0 {
+		lead = keepers[0]
+	} else {
+		lead = agent{Server: key.Server, SessionID: key.SessionID}
+	}
+	msg := fmt.Sprintf("session watcher for %s stopped after %d consecutive failures: %v", key.SessionID, watchGiveUp, cause)
+	remediation := "Check Rex connectivity and run `corex doctor` or `corex agent collect` to reconcile and restart supervision."
+	e.emitDiagnostic(store.DiagnosticRecord{
+		Severity:    store.SeverityCritical,
+		Source:      store.SourceWatcher,
+		SessionID:   key.SessionID,
+		Handle:      lead.Handle,
+		BlockID:     lead.BlockID,
+		Code:        attentionWatcherStopped,
+		Message:     msg,
+		Remediation: remediation,
+	})
+	body := fmt.Sprintf("The session watcher for Epic %s stopped after %d consecutive failures (%v). Departures and health checks are no longer reconciled automatically. Run `corex doctor` or `corex agent collect`.", key.SessionID, watchGiveUp, cause)
+	dedupeKey := fmt.Sprintf("%s:%d", key.SessionID, lead.pid())
+	notifyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	x, err := e.keepAttentionInHub(notifyCtx, lead, attentionWatcherStopped, dedupeKey, body)
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "keep watcher_stopped for %s in Hub inbox: %v\n", key.SessionID, err)
+		return
+	}
+	if x != nil {
+		e.ringHub(notifyCtx, *x)
 	}
 }
 

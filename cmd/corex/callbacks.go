@@ -51,6 +51,7 @@ func runHook(args []string, s out.Streams, getenv func(string) string, stdin io.
 	defer func() {
 		if r := recover(); r != nil {
 			fmt.Fprintf(log, "panic: %v\n", r)
+			emitHookDiagnostic(getenv, store.SeverityCritical, "hook_panic", fmt.Sprintf("hook %s panic: %v", event, r), "Inspect logs/hooks.log and run `corex doctor`.")
 			if kind != "" {
 				reply(app.Reply{})
 			}
@@ -62,23 +63,23 @@ func runHook(args []string, s out.Streams, getenv func(string) string, stdin io.
 	defer func() { app.Diagnostics = before }()
 	budget, ok := install.Budget(event)
 	if !ok {
-		return hookFail(s, log, fmt.Errorf("unknown event %q", event))
+		return hookFail(s, log, getenv, event, fmt.Errorf("unknown event %q", event))
 	}
 	fs := flag.NewFlagSet("hook", flag.ContinueOnError)
 	fs.SetOutput(log)
 	agent := fs.String("agent", "", "agent kind: claude, codex, agy, or pi")
 	if err := fs.Parse(args[1:]); err != nil {
-		return hookFail(s, log, err)
+		return hookFail(s, log, getenv, event, err)
 	}
 	k, err := core.ParseKind(*agent)
 	if err != nil {
-		return hookFail(s, log, err)
+		return hookFail(s, log, getenv, event, err)
 	}
 	kind = k
 	in, err := app.ReadHookInput(stdin)
 	if err != nil {
 		reply(app.Reply{})
-		return hookFail(s, log, err)
+		return hookFail(s, log, getenv, event, err)
 	}
 	in.SummonToken = getenv(app.SummonEnv)
 	in.Reservation = getenv(app.ReservationEnv)
@@ -93,7 +94,7 @@ func runHook(args []string, s out.Streams, getenv func(string) string, stdin io.
 	env, err := app.NewEnv(loc.Server)
 	if err != nil {
 		reply(app.Reply{})
-		return hookFail(s, log, err)
+		return hookFail(s, log, getenv, event, err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	defer cancel()
@@ -105,7 +106,7 @@ func runHook(args []string, s out.Streams, getenv func(string) string, stdin io.
 	r, err := env.Hook(ctx, event, kind, loc, in)
 	if err != nil {
 		reply(app.Reply{})
-		return hookFail(s, log, err)
+		return hookFail(s, log, getenv, event, err)
 	}
 	reply(r)
 	return 0
@@ -149,10 +150,36 @@ func (l *hookLog) Close() error {
 	return l.f.Close()
 }
 
-func hookFail(s out.Streams, log *hookLog, err error) int {
+func hookFail(s out.Streams, log *hookLog, getenv func(string) string, event string, err error) int {
 	fmt.Fprintf(log, "%v\n", err)
+	if !app.AlreadyLoggedDiagnostic(err) {
+		emitHookDiagnostic(getenv, store.SeverityError, "hook_error", fmt.Sprintf("hook %s: %v", event, err), "Run `corex doctor` or `corex logs --source hook` for details.")
+	}
 	fmt.Fprintf(s.Stderr, "corex: %v\n", err)
 	return 1
+}
+
+func emitHookDiagnostic(getenv func(string) string, severity, code, msg, remediation string) {
+	var paths store.Paths
+	if h := getenv("COREX_HOME"); h != "" {
+		paths = store.Paths{Home: h}
+	} else {
+		var err error
+		paths, err = store.DefaultPaths()
+		if err != nil {
+			return
+		}
+	}
+	_ = (store.Store{P: paths}).AppendDiagnostic(store.DiagnosticRecord{
+		Timestamp:   time.Now().UTC(),
+		Severity:    severity,
+		Source:      store.SourceHook,
+		SessionID:   getenv("REX_SESSION"),
+		BlockID:     getenv("REX_BLOCK"),
+		Code:        code,
+		Message:     msg,
+		Remediation: remediation,
+	})
 }
 
 // runInject is `inject <handle> <root> <payload>`, amq wake's injector:

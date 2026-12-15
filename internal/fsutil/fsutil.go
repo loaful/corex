@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -34,6 +35,28 @@ func FlockDir(ctx context.Context, dir string) (func(), error) {
 		return nil, err
 	}
 	return flockFD(ctx, f, dir, syscall.LOCK_EX)
+}
+
+// IsLocked reports whether path is currently held under an exclusive flock,
+// without creating the file or blocking.
+func IsLocked(path string) (bool, error) {
+	f, err := os.Open(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	err = syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB)
+	if err == nil {
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		return false, nil
+	}
+	if errors.Is(err, syscall.EWOULDBLOCK) {
+		return true, nil
+	}
+	return false, err
 }
 
 func flock(ctx context.Context, path string, how int) (func(), error) {

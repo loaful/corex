@@ -3,16 +3,19 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/loaful/corex/internal/amq"
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/detect"
+	"github.com/loaful/corex/internal/store"
 )
 
 // The lead's watchdog runs inside the session watcher's tick (watcher.go). For every
@@ -551,7 +554,13 @@ func (e Env) report(ctx context.Context, orch agent, s Session, rec agent, ep *c
 	subject, body := core.WatchdogReport(peerOf(rec), *ep, code, detail, lines)
 	to, ok := e.findingRecipient(s, rec, orch)
 	if !ok {
-		e.desktop("corex", string(rec.Handle)+": "+code+", and no agent of another model family is in the session")
+		msg := string(rec.Handle) + ": " + code + ", and no agent of another model family is in the session"
+		e.escalateAlert(ctx, alertContext{
+			Source:    store.SourceWatchdog,
+			Code:      "watchdog_" + code,
+			Rec:       rec,
+			DedupeKey: ep.ID + ":" + code,
+		}, "corex", msg)
 		e.wdLog(orch, rec, "report-desktop", ep.ID, code+": no other family in the session")
 		ep.Reported[code] = e.Now()
 		return e.Store.PutEpisode(*ep)
@@ -570,13 +579,43 @@ func (e Env) report(ctx context.Context, orch agent, s Session, rec agent, ep *c
 	return nil
 }
 
-// notifyDesktop is best effort and macOS only.
-func notifyDesktop(title, text string) {
-	if runtime.GOOS != "darwin" || os.Getenv("COREX_NO_DESKTOP") != "" {
-		return
+// desktopOS and desktopCommand are seams for deterministic unit tests of
+// cross-platform desktop notification routing.
+var (
+	desktopOS      = runtime.GOOS
+	desktopCommand = exec.Command
+)
+
+var errDesktopDisabled = errors.New("desktop notifications disabled via COREX_NO_DESKTOP")
+
+// notifyDesktop routes desktop notifications to osascript on macOS and
+// notify-send on Linux. It returns an error when notifications are disabled,
+// unsupported on the host OS, or when the notifier command fails.
+func notifyDesktop(title, text string) error {
+	if os.Getenv("COREX_NO_DESKTOP") != "" {
+		return errDesktopDisabled
 	}
-	script := fmt.Sprintf("display notification %q with title %q", text, title)
-	_ = exec.Command("osascript", "-e", script).Run()
+	switch desktopOS {
+	case "darwin":
+		script := fmt.Sprintf("display notification %q with title %q", text, title)
+		if out, err := desktopCommand("osascript", "-e", script).CombinedOutput(); err != nil {
+			if msg := strings.TrimSpace(string(out)); msg != "" {
+				return fmt.Errorf("osascript: %w (%s)", err, msg)
+			}
+			return fmt.Errorf("osascript: %w", err)
+		}
+		return nil
+	case "linux":
+		if out, err := desktopCommand("notify-send", title, text).CombinedOutput(); err != nil {
+			if msg := strings.TrimSpace(string(out)); msg != "" {
+				return fmt.Errorf("notify-send: %w (%s)", err, msg)
+			}
+			return fmt.Errorf("notify-send: %w", err)
+		}
+		return nil
+	default:
+		return fmt.Errorf("desktop notifications unsupported on %s", desktopOS)
+	}
 }
 
 // wdLog appends one JSON line per step to logs/watchdog.log: who looked,
@@ -593,9 +632,23 @@ func (e Env) wdLog(orch, rec agent, step, episode, detail string) {
 			f.Close()
 		}
 	}
-	if step == "error" {
+	sev := store.SeverityInfo
+	switch step {
+	case "error":
+		sev = store.SeverityError
 		fmt.Fprintf(Diagnostics, "watchdog %s: %s\n", rec.Handle, detail)
+	case "report-desktop", "notice-desktop", "blocked", "warn":
+		sev = store.SeverityWarn
 	}
+	e.emitDiagnostic(store.DiagnosticRecord{
+		Severity:  sev,
+		Source:    store.SourceWatchdog,
+		SessionID: rec.SessionID,
+		Handle:    rec.Handle,
+		BlockID:   rec.BlockID,
+		Code:      "watchdog_" + step,
+		Message:   detail,
+	})
 }
 
 // checkUnsupervisedStuck runs after Env.Inject (outside LockInject) so roles no
@@ -693,7 +746,13 @@ func (e Env) watchStuckDelivery(ctx context.Context, orch agent, rec agent, root
 		return err
 	}
 	detail := fmt.Sprintf("unread=%d, deferred %s since %s", len(unread), code, core.Ago(e.Now().Sub(since)))
-	e.desktop("corex", fmt.Sprintf("%s (%s): mail stuck (%s)", rec.Handle, roleLabel(rec.Role), detail))
+	msg := fmt.Sprintf("%s (%s): mail stuck (%s)", rec.Handle, roleLabel(rec.Role), detail)
+	e.escalateAlert(ctx, alertContext{
+		Source:    store.SourceWatchdog,
+		Code:      reportCode,
+		Rec:       rec,
+		DedupeKey: epID + ":" + reportCode,
+	}, "corex", msg)
 	e.wdLog(orch, rec, "report-desktop", epID, reportCode+": "+detail)
 	return nil
 }

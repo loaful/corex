@@ -41,7 +41,11 @@ func (e Env) health(ctx context.Context, orch agent, s Session, rec agent) error
 	screen := e.screenLines(ctx, rec)
 	desktop, err := e.tellFindings(ctx, orch, s, rec, tail, h, screen)
 	for _, text := range desktop {
-		e.desktop("corex", text)
+		e.escalateAlert(ctx, alertContext{
+			Source: store.SourceAlert,
+			Code:   "health_notice",
+			Rec:    rec,
+		}, "corex", text)
 	}
 	return err
 }
@@ -221,7 +225,11 @@ func (e Env) reportTurnError(ctx context.Context, kind core.Kind, loc Location, 
 		if err := e.markTurnError(ctx, rec); err != nil {
 			// Unmarked, the agent would be routed further error notices
 			// though it may be unable to act: the user hears instead.
-			e.desktop("corex", summary+" (turn-error flag failed: "+err.Error()+")")
+			e.escalateAlert(ctx, alertContext{
+				Source: store.SourceAlert,
+				Code:   code,
+				Rec:    rec,
+			}, "corex", summary+" (turn-error flag failed: "+err.Error()+")")
 			return err
 		}
 	}
@@ -231,12 +239,20 @@ func (e Env) reportTurnError(ctx context.Context, kind core.Kind, loc Location, 
 		return ok && e.flagged(cand)
 	})
 	if !found {
-		e.desktop("corex", summary)
+		e.escalateAlert(ctx, alertContext{
+			Source: store.SourceAlert,
+			Code:   code,
+			Rec:    rec,
+		}, "corex", summary)
 		return nil
 	}
 	subject, body := core.ErrorNotice(peerOf(rec), code, detail, why, tail)
 	if err := e.sendSystem(ctx, rec.Handle, to.Handle, subject, body); err != nil {
-		e.desktop("corex", summary+" (mail to "+string(to.Handle)+" failed)")
+		e.escalateAlert(ctx, alertContext{
+			Source: store.SourceAlert,
+			Code:   code,
+			Rec:    rec,
+		}, "corex", summary+" (mail to "+string(to.Handle)+" failed)")
 		return err
 	}
 	return nil
@@ -318,11 +334,123 @@ func (e Env) sendSystem(ctx context.Context, from, to core.Handle, subject, body
 	return e.sendAs(ctx, from, to, true, "--kind", "status", "--priority", "normal", "--labels", amq.SystemLabel, "--subject", subject, "--body", body)
 }
 
-// desktop reaches the user's desktop through Env.Notify.
-func (e Env) desktop(title, text string) {
+type alertContext struct {
+	Source    string
+	Code      string
+	Rec       agent
+	DedupeKey string
+}
+
+// escalateAlert persists an escalation alert to logs/diagnostics.jsonl and the
+// Hub inbox, then attempts desktop delivery via Env.Notify or notifyDesktop.
+// Desktop notifier errors are logged and recorded as diagnostics rather than
+// silently dropped.
+func (e Env) escalateAlert(ctx context.Context, ac alertContext, title, text string) {
+	code := ac.Code
+	if code == "" {
+		code = "desktop_alert"
+	}
+	remediation := "Inspect the alert via `corex logs --source alert` or `corex hub inbox --kind attention`."
+	e.emitDiagnostic(store.DiagnosticRecord{
+		Severity:    store.SeverityWarn,
+		Source:      store.SourceAlert,
+		SessionID:   ac.Rec.SessionID,
+		Handle:      ac.Rec.Handle,
+		BlockID:     ac.Rec.BlockID,
+		Code:        code,
+		Message:     text,
+		Remediation: remediation,
+	})
+	e.persistAlertInHub(ctx, ac, code, text)
+	e.desktopFor(ac.Rec, title, text)
+}
+
+func (e Env) persistAlertInHub(ctx context.Context, ac alertContext, code, text string) {
+	hubKey, hubDir := e.resolveAlertHub(ac.Rec)
+	if hubDir == "" {
+		return
+	}
+	epic := ac.Rec.SessionID
+	if epic == "" {
+		epic = "host"
+	}
+	dedupeSuffix := ac.DedupeKey
+	if dedupeSuffix == "" {
+		now := time.Now().UTC()
+		if e.Now != nil {
+			now = e.Now().UTC()
+		}
+		dedupeSuffix = now.Format(time.RFC3339Nano)
+	}
+	dedupeKey := fmt.Sprintf("attention:alert:%s:%s:%s", code, ac.Rec.Handle, dedupeSuffix)
+	now := time.Now().UTC()
+	if e.Now != nil {
+		now = e.Now().UTC()
+	}
+	notifyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	x, added, err := e.Store.AppendHubInbox(notifyCtx, hubDir, store.HubInboxEntry{
+		Epic:      epic,
+		HubKey:    hubKey,
+		Kind:      store.InboxAttention,
+		Subject:   code,
+		Body:      text,
+		By:        ac.Rec.Handle,
+		DedupeKey: dedupeKey,
+	}, now)
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "persist alert %s in Hub inbox: %v\n", code, err)
+		return
+	}
+	if added && hubKey != "" && ac.Rec.Role != core.PersonalRole {
+		e.ringHub(notifyCtx, x)
+	}
+}
+
+func (e Env) resolveAlertHub(rec agent) (core.HubKey, string) {
+	if rec.SessionID != "" {
+		if hk, err := e.epicHub(rec.SessionID); err == nil && hk != "" {
+			return hk, hk.Dir()
+		}
+		if hk, err := e.hubOfSession(rec.SessionID); err == nil && hk != "" {
+			return hk, hk.Dir()
+		}
+	}
+	if dir, err := e.defaultHubDir(); err == nil && dir != "" {
+		var hk core.HubKey
+		if rec.Server != "" {
+			hk = core.NewHubKey(rec.Server, dir)
+		}
+		return hk, dir
+	}
+	return "", ""
+}
+
+// desktopFor reaches the user's desktop through Env.Notify or notifyDesktop,
+// recording notifier failures to Diagnostics and logs/diagnostics.jsonl with
+// the originating agent's session, handle, and block metadata.
+func (e Env) desktopFor(rec agent, title, text string) {
 	if e.Notify != nil {
 		e.Notify(title, text)
 		return
 	}
-	notifyDesktop(title, text)
+	var err error
+	if e.Getenv != nil && e.Getenv("COREX_NO_DESKTOP") != "" {
+		err = errDesktopDisabled
+	} else {
+		err = notifyDesktop(title, text)
+	}
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "desktop notify (%s): %v\n", title, err)
+		e.emitDiagnostic(store.DiagnosticRecord{
+			Severity:    store.SeverityWarn,
+			Source:      store.SourceAlert,
+			SessionID:   rec.SessionID,
+			Handle:      rec.Handle,
+			BlockID:     rec.BlockID,
+			Code:        "desktop_notify_failed",
+			Message:     fmt.Sprintf("desktop notification failed (%v): %s", err, text),
+			Remediation: "Alert was persisted to logs/diagnostics.jsonl and Hub inbox; run `corex doctor` or `corex logs --source alert`.",
+		})
+	}
 }

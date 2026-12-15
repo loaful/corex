@@ -84,6 +84,12 @@ func (s Store) LockWatch(ctx context.Context, k core.SessionKey) (func(), error)
 	return fsutil.Flock(ctx, filepath.Join(s.P.Home, "watch", sessionKey(k)+".lock"))
 }
 
+// WatchLocked reports whether session k's watcher lock is currently held by
+// a live process, without creating any file or blocking.
+func (s Store) WatchLocked(k core.SessionKey) (bool, error) {
+	return fsutil.IsLocked(filepath.Join(s.P.Home, "watch", sessionKey(k)+".lock"))
+}
+
 // LockLifecycle serialises the writers of identities, leases, and session
 // policies. Its holders read and write local files only: a Rex or amq call
 // under it makes every hook on the host wait for that call.

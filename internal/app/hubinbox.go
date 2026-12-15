@@ -106,8 +106,9 @@ func (e Env) noteHandBackRefInHub(ctx context.Context, session string, hub core.
 // block held for core.StuckFor sets), and the Epic's lead departing other
 // than by retirement or close.
 const (
-	attentionWaiting  = "waiting_on_the_human"
-	attentionLeadLeft = "lead_departed"
+	attentionWaiting        = "waiting_on_the_human"
+	attentionLeadLeft       = "lead_departed"
+	attentionWatcherStopped = "watcher_stopped"
 )
 
 // noteAttentionInHub keeps event about rec in the Epic's Hub inbox

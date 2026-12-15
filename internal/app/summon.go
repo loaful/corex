@@ -1125,6 +1125,23 @@ func (e Env) summonLog(caller agent, r SummonRequest, res SummonResult) {
 	if err := write(); err != nil {
 		fmt.Fprintf(Diagnostics, "summon log: %v\n", err)
 	}
+	sev := store.SeverityInfo
+	if res.Action == "refused" || res.Reason != "" {
+		sev = store.SeverityWarn
+	}
+	msg := fmt.Sprintf("summon %s (%s): action=%s", r.Target, r.Kind, res.Action)
+	if res.Reason != "" {
+		msg += " reason=" + res.Reason
+	}
+	e.emitDiagnostic(store.DiagnosticRecord{
+		Severity:  sev,
+		Source:    store.SourceSummon,
+		SessionID: caller.SessionID,
+		Handle:    caller.Handle,
+		BlockID:   res.Block,
+		Code:      "summon_" + res.Action,
+		Message:   msg,
+	})
 }
 
 // Summons lists the summons a handle made, newest last, for its hand-back.

@@ -191,7 +191,7 @@ func (e Env) sessionStart(ctx context.Context, kind core.Kind, loc Location, in 
 		// identity, and why.
 		return Reply{Notice: dup.Error()}, nil
 	}
-	if hr, ok := refusedHub(err); ok {
+	if hr, ok := e.refusedHub(err, loc.Block); ok {
 		// Refused admission (C25): no identity, and the agent hears why.
 		return Reply{Notice: hr.Notice}, nil
 	}
@@ -264,7 +264,7 @@ func (e Env) announce(ctx context.Context, kind core.Kind, loc Location, in Hook
 			// process (f == own) keeps reading its existing mailbox; a new
 			// process with a stale or foreign record has no admitted identity
 			// here and stops before turn/mail handling.
-			hr, okRefusal := refusedHub(err)
+			hr, okRefusal := e.refusedHub(err, loc.Block)
 			if !hasMailbox || f != own {
 				if okRefusal && refusalSurfaced(hook, in) {
 					return Reply{Notice: hr.Notice}, nil

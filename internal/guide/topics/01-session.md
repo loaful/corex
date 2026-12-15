@@ -168,11 +168,13 @@ expensive or outward. Only a command whose `schema <command>` says
 named: `--asked "<the user's words>"`, `--confirm purge`, `--force`.
 
 ```bash
-corex schema            # every command; `schema errors` the codes
+corex schema # commands; `schema errors`
 corex version
-corex install status    # per harness; `outdated` skill stub, Codex hooks awaiting /hooks
-corex trust root list   # the declared trust roots
-corex stream events --tab   # this session as NDJSON frames
+corex logs # read diagnostics.jsonl
+corex doctor # check hooks, watchers, alerts
+corex install status # hooks and Codex /hooks
+corex trust root list # trust roots
+corex stream events --tab # NDJSON frames
 corex skill list
 corex skill show epic --text
 ```
