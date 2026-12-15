@@ -168,6 +168,9 @@ func (e Env) council(ctx context.Context, loc Location, caller agent, r SummonRe
 			return refuse("your summon chain cannot be checked: an agent that summoned you is no longer recorded, so no seat was mailed or launched")
 		}
 		if tokens, err = e.reserve(ctx, caller, s, r.Kind, chain, role, launches, lead, nil, r.DryRun); err != nil {
+			if liveNow, ok := errors.AsType[errAlreadyLive](err); ok {
+				return refuse(liveNow.Error() + "; summon again; no seat was mailed or launched")
+			}
 			if refusal, ok := errors.AsType[core.SummonCheck](err); ok {
 				return refuse(refusal.Reason + "; no seat was mailed or launched")
 			}
@@ -205,6 +208,11 @@ func (e Env) council(ctx context.Context, loc Location, caller agent, r SummonRe
 		next++
 		block, err := e.launchPlanned(ctx, caller, s, r.Split, *st.plan, token)
 		if err != nil {
+			if _, ok := errors.AsType[errAlreadyLive](err); ok {
+				e.dropToken(token)
+				res.Seats[i].Action = "deliver"
+				continue
+			}
 			e.release(tokens[next-1:])
 			if reason, ok := launchRefusal(err); ok && next == 1 && !mailedAny(res.Seats) {
 				// Refused under the lock before the first pane: nothing
