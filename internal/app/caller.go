@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"slices"
-	"strings"
 
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/fault"
@@ -235,13 +234,13 @@ func (e Env) agentForLease(l store.Lease) (agent, error) {
 func nestedHarness(ancestors []proc, rec agent) (proc, bool) {
 	idx := slices.IndexFunc(ancestors, func(p proc) bool { return p.PID == rec.pid() })
 	for i := 1; i < idx; i++ {
-		p := ancestors[i]
-		if !harnessProcess(p.Name) {
+		kind, ok := harnessKind(ancestors[i])
+		if !ok {
 			continue
 		}
-		launcher := core.Kind(strings.TrimPrefix(p.Name, "-")) == rec.Kind && !slices.ContainsFunc(ancestors[i+1:idx], func(q proc) bool { return isShell(q.Name) })
+		launcher := kind == rec.Kind && !slices.ContainsFunc(ancestors[i+1:idx], func(p proc) bool { return isShell(p.Name) })
 		if !launcher {
-			return p, true
+			return ancestors[i], true
 		}
 	}
 	return proc{}, false

@@ -19,10 +19,22 @@ func processAncestorsOf(pid int) ([]proc, error) {
 		if err != nil {
 			return nil, err
 		}
-		procs = append(procs, proc{PID: pid, Name: unix.ByteSliceToString(k.Proc.P_comm[:])})
+		p := proc{PID: pid, Name: unix.ByteSliceToString(k.Proc.P_comm[:])}
+		if isRuntimeProcess(p.Name) {
+			p.Args = readProcArgs(pid)
+		}
+		procs = append(procs, p)
 		pid = int(k.Eproc.Ppid)
 	}
 	return procs, nil
+}
+
+func readProcArgs(pid int) []string {
+	b, err := unix.SysctlRaw("kern.procargs2", pid)
+	if err != nil || len(b) == 0 {
+		return nil
+	}
+	return parseDarwinProcArgs2(b)
 }
 
 // processStartTime is when pid started, in microseconds of the Unix epoch:

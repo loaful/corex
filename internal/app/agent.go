@@ -196,6 +196,9 @@ func (e Env) releaseLease(a agent, d store.Departure) (agent, error) {
 	if !released {
 		return a, fmt.Errorf("the lease of %s changed before it was released", a.Handle)
 	}
+	if err := e.unregisterAgentFence(*a.lease); err != nil {
+		fmt.Fprintf(Diagnostics, "unregister agent fence for %s: %v\n", a.Handle, err)
+	}
 	p := store.Placement{Place: a.Place, Epoch: a.lease.Epoch, AcquiredAt: a.lease.AcquiredAt, DepartReason: d.Reason, DepartedAt: d.At.UTC(), Unfinished: d.Unfinished}
 	a.LastPlacement, a.lease = &p, nil
 	return a, nil
@@ -207,7 +210,7 @@ func (e Env) releaseLease(a agent, d store.Departure) (agent, error) {
 func incarnation(server string, pid int) store.Incarnation {
 	inc := store.Incarnation{PID: pid}
 	if pid > 0 && localServer(server) {
-		if st, err := processStartTime(pid); err == nil {
+		if st, err := startTimeOf(pid); err == nil {
 			inc.StartTime = st
 		}
 	}

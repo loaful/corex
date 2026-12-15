@@ -2354,7 +2354,16 @@ harness's ordinary interactive form with its native approvals. From then on
 the Operator and human gates refuse every process descending from that
 incarnation (`consult_process`, exit 6), with any environment, and also once
 the consult is closed, while that process lives; an ancestry that cannot be
-read is refused too. Adoption admits role `consultant` only from that
+read is refused too. Every adopted local agent is recorded the same way in a
+sibling registry, `<FenceRoot>/corex-agents-<uid>` (its pid and start time,
+handle, role, and unattended flag; written before the lease is committed,
+one file per process incarnation, `<pid>-<start>.json`, updated on `agent
+join`, removed on release, a dead incarnation's file pruned by the pid's next
+registration, so no cleanup can remove a live agent's entry):
+the human, producer, Operator, and approver gates read it beside the state
+directory, so an agent that points `COREX_HOME` or `HOME` at an empty or
+forged directory is still an agent to them, and a tampered registry (not a
+private directory of this user, or a corrupt entry) refuses the caller. Adoption admits role `consultant` only from that
 ancestry, against a receipt that is open, bound to the hook's very block,
 window, session, and server, and of its harness; a `consultant` label, a join,
 or a forged `COREX_CONSULT` is refused (`personal_session_pure`), and a

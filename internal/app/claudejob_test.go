@@ -266,7 +266,7 @@ func TestCallerOfABackgroundJob(t *testing.T) {
 	// terminal session's under this test process.
 	shell := w.e
 	shell.Ancestors = func() ([]proc, error) {
-		return []proc{{os.Getpid(), "corex"}, {999990, "zsh"}, {w.jobPID, "claude"}}, nil
+		return []proc{{PID: os.Getpid(), Name: "corex"}, {PID: 999990, Name: "zsh"}, {PID: w.jobPID, Name: "claude"}}, nil
 	}
 	if _, err := shell.Caller(ctx, here(jobSess)); err == nil {
 		t.Error("an unadopted job was given a location")

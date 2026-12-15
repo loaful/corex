@@ -36,9 +36,11 @@ func TestCallerIsTheSessionsRecord(t *testing.T) {
 	}
 	// The command runs in a shell of the Claude session that the Codex agent
 	// started (claude-01's process is the nearer ancestor), unless noted.
-	nested := []proc{{1, "corex"}, {2, "zsh"}, {101, "claude"}, {3, "zsh"}, {102, "codex"}}
+	nested := []proc{{PID: 1, Name: "corex"}, {PID: 2, Name: "zsh"}, {PID: 101, Name: "claude"}, {PID: 3, Name: "zsh"}, {PID: 102, Name: "codex"}}
 	// A command in a harness's tool shell runs under the harness's process.
-	under := func(pid int, name string) []proc { return []proc{{1, "corex"}, {2, "zsh"}, {pid, name}} }
+	under := func(pid int, name string) []proc {
+		return []proc{{PID: 1, Name: "corex"}, {PID: 2, Name: "zsh"}, {PID: pid, Name: name}}
+	}
 	for _, c := range []struct {
 		name      string
 		env       func(string) string
@@ -58,7 +60,7 @@ func TestCallerIsTheSessionsRecord(t *testing.T) {
 		{"a departed session", envOf("CODEX_THREAD_ID", "cx-gone", "REX_BLOCK", "block:gone"), nil, "", "has no AMQ identity"},
 		{"an adopted agent another adopted agent started", envOf("CODEX_THREAD_ID", "cx", "CLAUDE_CODE_SESSION_ID", "cl"), nested, "block:claude", ""},
 		{"the nearer agent is the outer harness's kind", envOf("CODEX_THREAD_ID", "cx", "CLAUDE_CODE_SESSION_ID", "cl"),
-			[]proc{{1, "corex"}, {2, "zsh"}, {102, "codex"}, {101, "claude"}}, "block:codex", ""},
+			[]proc{{PID: 1, Name: "corex"}, {PID: 2, Name: "zsh"}, {PID: 102, Name: "codex"}, {PID: 101, Name: "claude"}}, "block:codex", ""},
 		{"several sessions, none an ancestor", envOf("CODEX_THREAD_ID", "cx", "PI_SESSION_ID", "pi"), nested[:2], "", "descends from none"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -174,7 +176,7 @@ func TestCallerRexBlockFallbackEnforcesAncestry(t *testing.T) {
 
 	under := func(pid int, name string) func() ([]proc, error) {
 		return func() ([]proc, error) {
-			return []proc{{os.Getpid(), "corex"}, {999990, "zsh"}, {pid, name}}, nil
+			return []proc{{PID: os.Getpid(), Name: "corex"}, {PID: 999990, Name: "zsh"}, {PID: pid, Name: name}}, nil
 		}
 	}
 
@@ -339,7 +341,7 @@ func TestCallerRexBlockFallbackEnforcesAncestry(t *testing.T) {
 
 	t.Run("a nested harness under the worker, env -i, is not the worker", func(t *testing.T) {
 		e := setupEnv(t, func() ([]proc, error) {
-			return []proc{{os.Getpid(), "corex"}, {999990, "zsh"}, {999991, "claude"}, {999992, "zsh"}, {workerPID, "codex"}}, nil
+			return []proc{{PID: os.Getpid(), Name: "corex"}, {PID: 999990, Name: "zsh"}, {PID: 999991, Name: "claude"}, {PID: 999992, Name: "zsh"}, {PID: workerPID, Name: "codex"}}, nil
 		})
 		loc, err := e.Caller(context.Background(), envOf("REX_BLOCK", workerBlock))
 		if f := Classify(err); err == nil || f.Code != fault.PermissionDenied || f.Details["reason"] != "nested_caller" {
@@ -347,14 +349,14 @@ func TestCallerRexBlockFallbackEnforcesAncestry(t *testing.T) {
 		}
 		// A same-kind agent the worker started in its tool shell is nested too.
 		e.Ancestors = func() ([]proc, error) {
-			return []proc{{os.Getpid(), "corex"}, {999990, "zsh"}, {999991, "codex"}, {999992, "zsh"}, {999993, "codex"}, {workerPID, "node"}}, nil
+			return []proc{{PID: os.Getpid(), Name: "corex"}, {PID: 999990, Name: "zsh"}, {PID: 999991, Name: "codex"}, {PID: 999992, Name: "zsh"}, {PID: 999993, Name: "codex"}, {PID: workerPID, Name: "node"}}, nil
 		}
 		if loc, err := e.Caller(context.Background(), envOf("REX_BLOCK", workerBlock)); err == nil || Classify(err).Details["reason"] != "nested_caller" {
 			t.Fatalf("Caller under a same-kind nested harness = %+v, %v; want nested_caller", loc, err)
 		}
 		// The worker's own launcher-hosted binary is the worker's.
 		e.Ancestors = func() ([]proc, error) {
-			return []proc{{os.Getpid(), "corex"}, {999990, "zsh"}, {999993, "codex"}, {workerPID, "node"}}, nil
+			return []proc{{PID: os.Getpid(), Name: "corex"}, {PID: 999990, Name: "zsh"}, {PID: 999993, Name: "codex"}, {PID: workerPID, Name: "node"}}, nil
 		}
 		if loc, err := e.Caller(context.Background(), envOf("REX_BLOCK", workerBlock)); err != nil || loc.Block != workerBlock {
 			t.Fatalf("Caller under the worker's launcher = %+v, %v; want %s", loc, err, workerBlock)
@@ -388,7 +390,7 @@ func TestCallerRexBlockFallbackEnforcesConsultFence(t *testing.T) {
 			Rex:      &fakeTerm{},
 			FenceDir: filepath.Join(t.TempDir(), "fence"),
 			Ancestors: func() ([]proc, error) {
-				return []proc{{os.Getpid(), "corex"}, {999990, "zsh"}, {consultPID, "codex"}}, nil
+				return []proc{{PID: os.Getpid(), Name: "corex"}, {PID: 999990, Name: "zsh"}, {PID: consultPID, Name: "codex"}}, nil
 			},
 		}
 		if err := e.registerFence(receipt.ID, consultInc); err != nil {

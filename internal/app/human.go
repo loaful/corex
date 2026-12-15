@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -29,15 +30,18 @@ const (
 //     agy unattended run or an Owl dispatch;
 //  3. a REX_BLOCK holding a live agent of any role, personal and lead
 //     included;
-//  4. this process descending from a live agent of any role, so `env -i`
-//     under an agent is refused too; a walk up the process tree that stopped
-//     at its bound (maxAncestors) before the root proves nothing, so it is
-//     refused as well;
+//  4. this process descending from a live agent of any role, in the state
+//     directory or in the environment-independent per-UID agent registry, so
+//     `env -i` or a redirected `COREX_HOME` under an agent is refused too; a
+//     walk up the process tree that stopped at its bound (maxAncestors)
+//     before the root proves nothing, so it is refused as well;
 //  5. this process descending from an agent harness (harnessProcess), whether
 //     or not the adapter recorded it as an agent: `env -i sh -c …` from the
 //     tool shell of a harness no hook adopted (Her's agy, a Desktop app's
-//     agent) is refused too. A harness this process started is no
-//     ancestor, so a program that runs one (Her's bridge) still passes.
+//     agent) is refused too, and so is one a script runtime hosts (`node
+//     …/pi-coding-agent/…/cli.js`, npm's claude or codex), read from its
+//     argv. A harness this process started is no ancestor, so a program that
+//     runs one (Her's bridge) still passes.
 //
 // A refusal is guard_denied (exit 6) and still matches ErrRefused.
 func (e Env) HumanGate(getenv func(string) string) error {
@@ -110,8 +114,15 @@ func (e Env) notAgentGate(getenv func(string) string, o owner) error {
 	if rec, ok := agentAncestor(ancestors, recs, func(agent) bool { return true }); ok {
 		return o.agentRefused(rec)
 	}
-	if p, ok := harnessAncestor(ancestors); ok {
-		return o.refused(GuardHumanOnly, "this command is %s, and it runs under the %s harness (pid %d), recorded as an agent or not", o.whose, p.Name, p.PID)
+	fenced, err := e.fencedAgents(ancestors)
+	if err != nil {
+		return o.refused(GuardHumanOnly, "%v", err)
+	}
+	if len(fenced) > 0 {
+		return o.agentRefused(fenced[0].asAgent())
+	}
+	if p, kind, ok := harnessAncestor(ancestors); ok {
+		return o.refused(GuardHumanOnly, "this command is %s, and it runs under the %s harness (pid %d), recorded as an agent or not", o.whose, kind, p.PID)
 	}
 	// The walkers stop at maxAncestors without an error, so a full walk may
 	// have left an agent above it unread. A chain that reaches the root in
@@ -155,22 +166,203 @@ func defaultGateEnv(paths store.Paths) Env {
 	return Env{Paths: paths, Store: store.Store{P: paths}, Now: time.Now, Getenv: os.Getenv, LookPath: exec.LookPath}
 }
 
-// harnessProcess reports whether a process of this name is an agent
-// harness: the name of a harness kind (core.Kinds), as the process table
-// names the binary.
-func harnessProcess(name string) bool {
-	return slices.Contains(core.Kinds(), core.Kind(strings.TrimPrefix(name, "-")))
+// isRuntimeProcess reports whether name is a script runtime or wrapper whose
+// argv may name a hosted agent harness (for example `node /usr/local/bin/pi`
+// or `node .../claude-code/cli.js`).
+func isRuntimeProcess(name string) bool {
+	switch strings.TrimPrefix(name, "-") {
+	case "node", "nodejs", "bun", "deno", "tsx", "npx", "bunx", "env":
+		return true
+	}
+	return false
+}
+
+// harnessProcess reports whether p is an agent harness: either its process
+// name is a harness kind (core.Kinds), or it is a script runtime/wrapper
+// executing a harness entrypoint.
+func harnessProcess(p proc) bool {
+	_, ok := harnessKind(p)
+	return ok
+}
+
+// harnessKind returns the harness kind p runs, if any.
+func harnessKind(p proc) (core.Kind, bool) {
+	name := strings.TrimPrefix(p.Name, "-")
+	if slices.Contains(core.Kinds(), core.Kind(name)) {
+		return core.Kind(name), true
+	}
+	// Linux names a node process by its main thread (comm "MainThread"), so
+	// the runtime is also read from argv[0].
+	if !isRuntimeProcess(name) && len(p.Args) > 0 {
+		name = strings.TrimPrefix(filepath.Base(p.Args[0]), "-")
+	}
+	if !isRuntimeProcess(name) || len(p.Args) < 2 {
+		return "", false
+	}
+	return harnessInRuntimeArgs(name, p.Args[1:])
+}
+
+func harnessInRuntimeArgs(runtime string, args []string) (core.Kind, bool) {
+	switch runtime {
+	case "env":
+		for i := 0; i < len(args); i++ {
+			a := args[i]
+			if a == "--" {
+				if i+1 < len(args) {
+					return harnessInCommand(args[i+1], args[i+2:])
+				}
+				return "", false
+			}
+			if a == "-u" || a == "-C" || a == "--unset" || a == "--chdir" {
+				i++
+				continue
+			}
+			if strings.HasPrefix(a, "-") || strings.Contains(a, "=") {
+				continue
+			}
+			return harnessInCommand(a, args[i+1:])
+		}
+		return "", false
+	case "npx", "bunx":
+		for i := 0; i < len(args); i++ {
+			a := args[i]
+			if a == "--" {
+				if i+1 < len(args) {
+					return harnessFromPathOrPkg(args[i+1])
+				}
+				return "", false
+			}
+			if a == "-p" || a == "--package" || a == "-c" || a == "--call" {
+				i++
+				continue
+			}
+			if strings.HasPrefix(a, "-") {
+				continue
+			}
+			return harnessFromPathOrPkg(a)
+		}
+		return "", false
+	default:
+		// node, nodejs, bun, deno, tsx: find the first script entrypoint arg,
+		// skipping runtime flags (and their values) without matching trailing
+		// arguments passed to a non-harness script (such as a bridge).
+		for i := 0; i < len(args); i++ {
+			a := args[i]
+			if a == "--" {
+				if i+1 < len(args) {
+					return harnessFromPathOrPkg(args[i+1])
+				}
+				return "", false
+			}
+			if a == "-e" || a == "--eval" || a == "-p" || a == "--print" {
+				return "", false
+			}
+			if runtimeFlagTakesValue(a) {
+				i++
+				continue
+			}
+			if strings.HasPrefix(a, "-") {
+				continue
+			}
+			return harnessFromPathOrPkg(a)
+		}
+		return "", false
+	}
+}
+
+func harnessInCommand(cmd string, rest []string) (core.Kind, bool) {
+	base := strings.TrimPrefix(filepath.Base(cmd), "-")
+	if slices.Contains(core.Kinds(), core.Kind(base)) {
+		return core.Kind(base), true
+	}
+	if isRuntimeProcess(base) && base != "env" {
+		return harnessInRuntimeArgs(base, rest)
+	}
+	return harnessFromPathOrPkg(cmd)
+}
+
+func runtimeFlagTakesValue(flag string) bool {
+	switch flag {
+	case "-r", "--require", "--import", "--loader", "--experimental-loader",
+		"-C", "--conditions", "--env-file", "--env-file-if-exists",
+		"--diagnostic-dir", "--redirect-warnings", "--heapsnapshot-near-heap-limit",
+		"--title", "--config", "--tsconfig":
+		return true
+	}
+	return false
+}
+
+func harnessFromPathOrPkg(arg string) (core.Kind, bool) {
+	if arg == "" {
+		return "", false
+	}
+	slash := filepath.ToSlash(arg)
+	base := filepath.Base(slash)
+	for _, ext := range []string{".js", ".mjs", ".cjs", ".ts", ".mts", ".cts"} {
+		base = strings.TrimSuffix(base, ext)
+	}
+	if slices.Contains(core.Kinds(), core.Kind(base)) {
+		return core.Kind(base), true
+	}
+	// A harness package counts as a whole package spec (`npx
+	// @openai/codex@0.200.0`) or, in a script path, only with one of its
+	// entrypoints right below it: a checkout named pi-coding-agent-tools, or
+	// a helper script that sits in a pi-coding-agent directory, is no harness.
+	var parts []string
+	for _, c := range strings.Split(strings.ToLower(slash), "/") {
+		if i := strings.LastIndex(c, "@"); i > 0 {
+			c = c[:i]
+		}
+		parts = append(parts, c)
+	}
+	script := slices.Contains([]string{".js", ".mjs", ".cjs", ".ts", ".mts", ".cts"}, filepath.Ext(slash)) || strings.HasPrefix(slash, "/") || strings.HasPrefix(slash, ".")
+	for _, h := range harnessPackages {
+		n := len(h.name)
+		if !script {
+			if len(parts) >= n && slices.Equal(parts[len(parts)-n:], h.name) &&
+				(len(parts) == n || len(parts) == n+1 && strings.HasPrefix(parts[0], "@")) {
+				return h.kind, true
+			}
+			continue
+		}
+		for i := 0; i+n <= len(parts); i++ {
+			if !slices.Equal(parts[i:i+n], h.name) {
+				continue
+			}
+			entry := strings.Join(parts[i+n:], "/")
+			entry = strings.TrimSuffix(entry, filepath.Ext(entry))
+			if slices.Contains([]string{"cli", "dist/cli", "dist/bundle/cli", "bin/cli", "bin/" + string(h.kind)}, entry) {
+				return h.kind, true
+			}
+		}
+	}
+	return "", false
+}
+
+// harnessPackages are the npm packages a runtime hosts a harness from, as
+// path components (scope included where the bare name is too generic).
+var harnessPackages = []struct {
+	kind core.Kind
+	name []string
+}{
+	{core.Claude, []string{"claude-code"}},
+	{core.Codex, []string{"@openai", "codex"}},
+	{core.Pi, []string{"pi-coding-agent"}},
+	{core.Pi, []string{"1st-pi"}},
+	{core.Agy, []string{"antigravity-cli"}},
 }
 
 // harnessAncestor is the nearest process above this one that is an agent
 // harness; ok is false when none is.
-func harnessAncestor(ancestors []proc) (proc, bool) {
+func harnessAncestor(ancestors []proc) (proc, core.Kind, bool) {
 	for i, p := range ancestors {
-		if i > 0 && harnessProcess(p.Name) {
-			return p, true
+		if i > 0 {
+			if k, ok := harnessKind(p); ok {
+				return p, k, true
+			}
 		}
 	}
-	return proc{}, false
+	return proc{}, "", false
 }
 
 func humanRefused(reason, format string, a ...any) error {

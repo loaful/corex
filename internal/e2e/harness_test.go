@@ -105,6 +105,9 @@ var (
 	adapterBin string
 	adapterErr error
 	buildOnce  sync.Once
+	// fenceRoot is the adapter's build-time FenceRoot: its consult and agent
+	// registries, removed when the tests end.
+	fenceRoot string
 )
 
 func TestMain(m *testing.M) {
@@ -112,6 +115,7 @@ func TestMain(m *testing.M) {
 	if adapterBin != "" {
 		_ = os.Remove(adapterBin)
 	}
+	_ = os.RemoveAll(fenceRoot)
 	os.Exit(code)
 }
 
@@ -152,7 +156,10 @@ func newWorldWith(t *testing.T, restore bool) *world {
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	buildOnce.Do(func() {
 		adapterBin = filepath.Join(os.TempDir(), fmt.Sprintf("rae-adapter-%d", os.Getpid()))
-		if out, err := exec.Command("go", "build", "-o", adapterBin, "github.com/loaful/corex/cmd/corex").CombinedOutput(); err != nil {
+		// The worlds' agents and consults go to a fence root of their own,
+		// never the user's per-UID registries.
+		fenceRoot = filepath.Join(os.TempDir(), fmt.Sprintf("rae-fence-%d", os.Getpid()))
+		if out, err := exec.Command("go", "build", "-ldflags", "-X github.com/loaful/corex/internal/app.FenceRoot="+fenceRoot, "-o", adapterBin, "github.com/loaful/corex/cmd/corex").CombinedOutput(); err != nil {
 			adapterErr = fmt.Errorf("build adapter: %w\n%s", err, out)
 		}
 	})

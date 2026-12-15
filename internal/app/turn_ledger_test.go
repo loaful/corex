@@ -439,7 +439,7 @@ func TestTurnLedgerHookFiltersContinuingAndIncarnation(t *testing.T) {
 		// Nested `claude -p` under agy must be ignored by startedUnderOwner.
 		eNested := e
 		eNested.Ancestors = func() ([]proc, error) {
-			return []proc{{os.Getpid() + 50, "corex"}, {os.Getpid() + 40, "sh"}, {os.Getpid() + 30, "claude"}, {os.Getpid() + 20, "bash"}, {os.Getpid(), "agy"}}, nil
+			return []proc{{PID: os.Getpid() + 50, Name: "corex"}, {PID: os.Getpid() + 40, Name: "sh"}, {PID: os.Getpid() + 30, Name: "claude"}, {PID: os.Getpid() + 20, Name: "bash"}, {PID: os.Getpid(), Name: "agy"}}, nil
 		}
 		if _, err := eNested.Hook(context.Background(), EventStopFailure, core.Claude, loc, HookInput{SessionID: "nested-c", AgentPID: os.Getpid() + 30, Error: "boom"}); err != nil {
 			t.Fatal(err)
@@ -756,7 +756,7 @@ func TestTurnLedgerHookFiltersContinuingAndIncarnation(t *testing.T) {
 
 	t.Run("PaneTitle agent_state=idle heals stale agy TurnWorking on Esc with active background task", func(t *testing.T) {
 		e, ft, rec, _, now := frozenAgyWorld(t, true)
-		e.Ancestors = func() ([]proc, error) { return []proc{{os.Getpid(), "agy"}}, nil }
+		e.Ancestors = func() ([]proc, error) { return []proc{{PID: os.Getpid(), Name: "agy"}}, nil }
 		// Startup idle before any turn must NOT fabricate a turn ledger.
 		if got := e.PaneTitle(loc, core.Agy, PaneTitleInput{Cwd: "/w/proj", AgentState: "idle", ConversationID: "conv-42"}); got != "agy-42" {
 			t.Fatalf("PaneTitle before turn: %q", got)
@@ -787,7 +787,7 @@ func TestTurnLedgerHookFiltersContinuingAndIncarnation(t *testing.T) {
 			}
 		}
 		eForeign := e
-		eForeign.Ancestors = func() ([]proc, error) { return []proc{{os.Getpid() + 777, "agy"}}, nil }
+		eForeign.Ancestors = func() ([]proc, error) { return []proc{{PID: os.Getpid() + 777, Name: "agy"}}, nil }
 		_ = eForeign.PaneTitle(loc, core.Agy, PaneTitleInput{Cwd: "/w/proj", AgentState: "idle", ConversationID: "conv-42"})
 		if tr, ok, _ := e.Store.Turn("agy-42"); !ok || tr.Phase != core.TurnWorking || tr.Seq != 1 {
 			t.Fatalf("non-descendant PaneTitle mutated ledger: %+v", tr)
@@ -850,7 +850,7 @@ func TestTurnLedgerHookFiltersContinuingAndIncarnation(t *testing.T) {
 		eRace := e
 		eRace.Now = movingNow
 		eHook := eRace
-		eHook.Ancestors = func() ([]proc, error) { return []proc{{os.Getpid(), "agy"}}, nil }
+		eHook.Ancestors = func() ([]proc, error) { return []proc{{PID: os.Getpid(), Name: "agy"}}, nil }
 		interleaved := false
 		eRace.Ancestors = func() ([]proc, error) {
 			if !interleaved {
@@ -859,7 +859,7 @@ func TestTurnLedgerHookFiltersContinuingAndIncarnation(t *testing.T) {
 					t.Errorf("interleaved PreInvocation: %v", err)
 				}
 			}
-			return []proc{{os.Getpid(), "agy"}}, nil
+			return []proc{{PID: os.Getpid(), Name: "agy"}}, nil
 		}
 		if got := eRace.PaneTitle(loc, core.Agy, PaneTitleInput{Cwd: "/w/proj", AgentState: "idle", ConversationID: "conv-42"}); got != "agy-42" {
 			t.Fatalf("interleaved PaneTitle returned %q, want agy-42", got)
