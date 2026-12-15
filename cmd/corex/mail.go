@@ -43,6 +43,17 @@ func (m mailbox) run(verb string, args []string, v any) error {
 	return m.runIn(verb, args, "", v)
 }
 
+func amqExitError(verb string, code int, msg string) error {
+	if code == 3 {
+		return fault.New(fault.NotFound, "amq %s: %s", verb, msg).With("kind", "message").
+			WithHint("list messages in your mailbox to verify the message id").
+			WithNext("corex mail list")
+	}
+	return fault.New(fault.Internal, "amq %s exited %d: %s", verb, code, msg).
+		WithHint("verify amq is installed (`corex install status`) and preview reconciliation with `corex agent collect --dry-run` before running any cleanup").
+		WithNext("corex agent collect --dry-run")
+}
+
 // runIn is run with stdin: a resolved body travels there, under --body -,
 // so no layer below reads its text as @FILE or - again.
 func (m mailbox) runIn(verb string, args []string, stdin string, v any) error {
@@ -58,14 +69,7 @@ func (m mailbox) runIn(verb string, args []string, stdin string, v any) error {
 		if msg == "" {
 			msg = strings.TrimSpace(stdout.String())
 		}
-		if code == 3 {
-			return fault.New(fault.NotFound, "amq %s: %s", verb, msg).With("kind", "message").
-				WithHint("list messages in your mailbox to verify the message id").
-				WithNext("corex mail list")
-		}
-		return fault.New(fault.Internal, "amq %s exited %d: %s", verb, code, msg).
-			WithHint("verify amq is installed and your mailbox is healthy, or reconcile agent state with `corex agent collect`").
-			WithNext("corex agent collect")
+		return amqExitError(verb, code, msg)
 	}
 	if v == nil {
 		return nil
@@ -98,15 +102,7 @@ func (m mailbox) runPartial(verb string, args []string, v any) (bool, error) {
 		if msg == "" {
 			msg = strings.TrimSpace(stdout.String())
 		}
-		if code == 3 {
-			callErr = fault.New(fault.NotFound, "amq %s: %s", verb, msg).With("kind", "message").
-				WithHint("list messages in your mailbox to verify the message id").
-				WithNext("corex mail list")
-		} else {
-			callErr = fault.New(fault.Internal, "amq %s exited %d: %s", verb, code, msg).
-				WithHint("verify amq is installed and your mailbox is healthy, or reconcile agent state with `corex agent collect`").
-				WithNext("corex agent collect")
-		}
+		callErr = amqExitError(verb, code, msg)
 	}
 	if v == nil {
 		return false, callErr

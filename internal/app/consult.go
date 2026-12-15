@@ -344,14 +344,9 @@ func (e Env) consultHost(ctx context.Context, op Operator, r ConsultRequest) (co
 		return consultHost{}, noHubSession("no live Hub session of %s on %s; open the Hub's personal agent first, or name one with --session", dir, server)
 	case len(cands) > 1:
 		slices.Sort(cands)
-		name := r.Name
-		if name == "" {
-			name = "<name>"
-		}
 		return consultHost{}, fault.New(fault.Conflict, "%d live Hub sessions of %s: name one with --session", len(cands), dir).
 			With("reason", "several_hub_sessions").With("candidates", cands).
-			WithHint("rerun `corex consult open` with --session set to one of the candidate Hub sessions").
-			WithNext("corex consult open " + name + " --session " + cands[0])
+			WithHint("rerun the original `corex consult open` command (keeping your request flags and `--op-id`) with `--session <chosen_id>` set to one of the candidate Hub sessions")
 	}
 	p, _, _ := e.Store.SessionPolicy(cands[0])
 	return consultHost{server: server, session: cands[0], hub: p.HubKey}, nil

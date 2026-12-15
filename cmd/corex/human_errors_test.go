@@ -102,7 +102,7 @@ func TestHumanModeEpicAmendApproveWithoutAskedEmitsHintAndNext(t *testing.T) {
 	)
 }
 
-func TestHumanModeConsultOpenMultiHubConflictListsCandidatesAndNext(t *testing.T) {
+func TestHumanModeConsultOpenMultiHubConflictListsCandidatesAndHint(t *testing.T) {
 	home := isolate(t)
 	asTheUser(t)
 	stubTools(t)
@@ -140,8 +140,15 @@ esac
 		"corex: candidates: session:hub-a, session:hub-b",
 		"corex: reason: several_hub_sessions",
 		"corex: hint: ",
-		"corex: next: corex consult open login-design --session session:hub-a",
+		"--session <chosen_id>",
+		"--op-id",
 	)
+	if strings.Contains(r.stderr, "corex: next:") {
+		t.Fatalf("stderr unexpectedly suggested a pre-selected next command:\n%s", r.stderr)
+	}
+	if strings.Contains(r.stderr, "check login") {
+		t.Fatalf("stderr unexpectedly echoed --asked text:\n%s", r.stderr)
+	}
 }
 
 func TestHumanModeAgentAwaitNotAdoptedEmitsHintAndNext(t *testing.T) {
@@ -221,7 +228,8 @@ echo '{"instance_id":"test","endpoint":"unix:///test.sock"}'
 		assertHumanDiag(t, r.stderr,
 			"corex: amq list exited 1: db corrupt",
 			"corex: hint: ",
-			"corex: next: corex agent collect",
+			"corex install status",
+			"corex: next: corex agent collect --dry-run",
 		)
 	})
 
