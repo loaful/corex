@@ -289,3 +289,49 @@ func TestStateSchemaVersionLifecycle(t *testing.T) {
 		t.Fatalf("stamped CheckStateVersion = %+v %v, want current", st, err)
 	}
 }
+
+// OWL-11: summon tokens record the resumed handle and launched block, list all
+// session tokens (including expired ones) for retry cleanup, and match both
+// Resume and legacy For fields.
+func TestSummonStoreBlockTrackingAndListing(t *testing.T) {
+	s := Store{P: Paths{Home: t.TempDir()}}
+	t0 := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+
+	sm := Summon{Parent: "claude-01", Depth: 1, For: "architect", Resume: "codex-02", Server: "unix:///s.sock", Session: "session:s", At: t0}
+	if err := s.PutSummon("tok-resume", sm); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetSummonBlock("tok-resume", "unix:///s.sock", "block:launch-1"); err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err := s.Summon("tok-resume")
+	if err != nil || !ok || got.Block != "block:launch-1" || got.Server != "unix:///s.sock" || !got.Resumes("codex-02") || got.Resumes("codex-03") {
+		t.Fatalf("after SetSummonBlock: %+v ok=%v err=%v", got, ok, err)
+	}
+	// Missing token is a no-op for SetSummonBlock.
+	if err := s.SetSummonBlock("missing-tok", "unix:///s.sock", "block:x"); err != nil {
+		t.Fatalf("SetSummonBlock missing: %v", err)
+	}
+	// Legacy handle token without Resume field still matches via For.
+	legacy := Summon{Parent: "claude-01", Depth: 1, For: "codex-02", Session: "session:s", At: t0.Add(-PendingSummonFor - time.Minute)}
+	if err := s.PutSummon("tok-legacy", legacy); err != nil {
+		t.Fatal(err)
+	}
+	// Token in another session is excluded from Summons("session:s").
+	if err := s.PutSummon("tok-other", Summon{Parent: "claude-01", Depth: 1, For: "codex-02", Resume: "codex-02", Session: "session:other", At: t0}); err != nil {
+		t.Fatal(err)
+	}
+
+	all, err := s.Summons("session:s")
+	if err != nil || len(all) != 2 || all["tok-resume"].Block != "block:launch-1" || !all["tok-legacy"].Resumes("codex-02") {
+		t.Fatalf("Summons(session:s) = %+v err=%v", all, err)
+	}
+	if !all["tok-legacy"].Expired(t0) || all["tok-resume"].Expired(t0) || !all["tok-resume"].Expired(t0.Add(PendingSummonFor)) {
+		t.Fatalf("Expired semantics mismatch: legacy=%v resume@t0=%v resume@+2m=%v",
+			all["tok-legacy"].Expired(t0), all["tok-resume"].Expired(t0), all["tok-resume"].Expired(t0.Add(PendingSummonFor)))
+	}
+	// PendingSummonsFor matches by Resume handle even when For is a role.
+	if n, err := s.PendingSummonsFor("session:s", map[string]bool{"codex-02": true}, t0); err != nil || n != 1 {
+		t.Fatalf("PendingSummonsFor by handle = %d err=%v, want 1", n, err)
+	}
+}
