@@ -57,3 +57,50 @@ func TestTurnRecordClearMissingIsNoOp(t *testing.T) {
 		t.Fatalf("after ClearTurn: ok=%v err=%v", ok, err)
 	}
 }
+
+func TestTurnRecordPromptStateAndPendingThrashRoundTrip(t *testing.T) {
+	s := testStore(t)
+	acquired := time.Date(2026, 12, 14, 1, 2, 3, 456, time.UTC)
+	want := TurnRecord{
+		Seq:         4,
+		Phase:       core.TurnIdle,
+		At:          t0,
+		Incarnation: Incarnation{PID: 5151, StartTime: 123456},
+		SessionID:   "claude-sess-1",
+		Prompt: &PromptState{
+			LeaseEpoch:             2,
+			LeaseAcquiredAt:        acquired,
+			Gen:                    3,
+			PromptID:               "prompt-abc",
+			HandBackSeq:            2,
+			HandBackDigest:         "sha256:deadbeef",
+			HandBackGen:            3,
+			UnblockedStopSeen:      true,
+			LastStopBlockedByCorex: false,
+			ForcedStops:            3,
+			ThrashQueued:           true,
+		},
+		PendingThrash: []PendingThrash{
+			{
+				Key:           "lease:2:123:s:13:claude-sess-1:p:14:pid:prompt-abc",
+				EpicSessionID: "session:e",
+				Role:          "implementer",
+				PromptLabel:   "prompt-abc",
+				Count:         3,
+			},
+		},
+	}
+	if err := s.PutTurn("claude-01", want); err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err := s.Turn("claude-01")
+	if err != nil || !ok {
+		t.Fatalf("Turn: ok=%v err=%v", ok, err)
+	}
+	if got.Prompt == nil || *got.Prompt != *want.Prompt {
+		t.Fatalf("Prompt round trip: got %+v, want %+v", got.Prompt, want.Prompt)
+	}
+	if len(got.PendingThrash) != 1 || got.PendingThrash[0] != want.PendingThrash[0] {
+		t.Fatalf("PendingThrash round trip: got %+v, want %+v", got.PendingThrash, want.PendingThrash)
+	}
+}

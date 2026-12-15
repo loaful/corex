@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -35,9 +36,14 @@ const (
 
 // Reply is what a hook tells the agent. Notice, when set, is added to the
 // agent's context; on a Stop hook it keeps the turn going with Notice as the
-// reason. Render turns it into the harness's output format.
+// reason. StopReason, when set on a Claude Code Stop reply with Notice empty,
+// ends the turn with {"continue":false,"stopReason":...}. Render turns it into
+// the harness's output format.
 type Reply struct {
 	Notice string
+	// StopReason ends a Claude Code Stop turn via continue:false; Render
+	// ignores it for every other harness and event, and whenever Notice is set.
+	StopReason string
 	// Inbox is the directory an in-process integration watches for mail;
 	// set on session-start for such agents.
 	Inbox string
@@ -295,12 +301,16 @@ func (e Env) announce(ctx context.Context, kind core.Kind, loc Location, in Hook
 	}
 	switch hook {
 	case EventPrompt:
-		e.recordTurn(ctx, rec, core.TurnWorking, in, true)
+		if pending := e.recordTurn(ctx, rec, core.TurnWorking, in, true); len(pending) > 0 {
+			e.flushPendingThrash(ctx, rec, pending)
+		}
 	case EventPreInvocation:
 		forceOpen := in.InvocationNum != nil && *in.InvocationNum == 0
 		e.recordTurn(ctx, rec, core.TurnWorking, in, forceOpen)
 	case EventPostTool:
-		e.recordTurn(ctx, rec, core.TurnWorking, in, false)
+		if pending := e.recordTurn(ctx, rec, core.TurnWorking, in, false); len(pending) > 0 {
+			e.flushPendingThrash(ctx, rec, pending)
+		}
 	}
 	var sent []string
 	if may.undelivered {
@@ -312,7 +322,7 @@ func (e Env) announce(ctx context.Context, kind core.Kind, loc Location, in Hook
 	if identity == nil && hook == EventPrompt {
 		reserve = core.ContextLen(core.TaskNotice(rec.Handle, rec.Role, e.SelfBin+" agent title", "")) + 1
 	}
-	r, err := e.announceMail(ctx, rec, in, event, identity, may.window, sent, core.ContextCap-reserve)
+	r, mailMeta, err := e.announceMailWithMeta(ctx, rec, in, event, identity, may.window, sent, core.ContextCap-reserve)
 	switch {
 	case err == nil:
 		r.Title = e.syncTitle(ctx, kind, hook, rec, in.SessionID)
@@ -337,9 +347,12 @@ func (e Env) announce(ctx context.Context, kind core.Kind, loc Location, in Hook
 		fmt.Fprintf(Diagnostics, "announce mail for %s: %v\n", rec.Handle, err)
 		return Reply{Notice: refusalNotice}, nil
 	}
-	// On Stop/Settle, record idle whenever no continuation will be returned,
-	// including when mail announcement errors (runHook replies {} on error).
-	if (hook == EventStop || hook == EventSettle) && (err != nil || r.Notice == "") {
+	// On Claude Code Stop, evaluate the deterministic Stop gate and thrash
+	// detector (recording corex's own block too, even when TurnIdle is not
+	// written). Every other harness and event keeps today's idle record.
+	if kind == core.Claude && hook == EventStop {
+		r = e.finishClaudeStop(ctx, rec, in, r, err, mailMeta)
+	} else if (hook == EventStop || hook == EventSettle) && (err != nil || r.Notice == "") {
 		e.recordTurn(ctx, rec, core.TurnIdle, in, false)
 	}
 	return r, err
@@ -381,20 +394,17 @@ func (e Env) recordTurnIdleAt(ctx context.Context, kind core.Kind, loc Location,
 // concurrent hook and callback writers never interleave or roll back Seq
 // (read paths stay lock-free against WriteAtomic snapshots). Seq increments on
 // turn open (transitioning from absent/idle/other-incarnation to working, or
-// when forceNewTurn signals an explicit new prompt/turn start).
-func (e Env) recordTurn(ctx context.Context, rec agent, phase core.TurnPhase, in HookInput, forceNewTurn bool) {
+// when forceNewTurn signals an explicit new prompt/turn start). Any pending
+// stop_thrash occurrences surviving on the record are returned for the caller
+// to flush after the turn-ledger locks are released.
+func (e Env) recordTurn(ctx context.Context, rec agent, phase core.TurnPhase, in HookInput, forceNewTurn bool) []store.PendingThrash {
 	if rec.lease == nil {
-		return
+		return nil
 	}
 	inc := rec.lease.Incarnation
-	sid := in.SessionID
-	if sid == "" {
-		sid = rec.Session()
-	}
-	now := time.Now()
-	if e.Now != nil {
-		now = e.Now()
-	}
+	sid := hookSessionID(rec, in)
+	now := e.now()
+	var pending []store.PendingThrash
 	next := func(prev store.TurnRecord, ok bool) (store.TurnRecord, bool) {
 		seq := uint64(0)
 		if ok {
@@ -405,17 +415,28 @@ func (e Env) recordTurn(ctx context.Context, rec agent, phase core.TurnPhase, in
 				seq++
 			}
 		}
-		return store.TurnRecord{
+		out := store.TurnRecord{
 			Seq:         seq,
 			Phase:       phase,
 			At:          now.UTC(),
 			Incarnation: inc,
 			SessionID:   sid,
-		}, true
+		}
+		if ok && len(prev.PendingThrash) > 0 {
+			out.PendingThrash = slices.Clone(prev.PendingThrash)
+			pending = slices.Clone(prev.PendingThrash)
+		}
+		if rec.Kind == core.Claude {
+			p := nextPromptState(prev, ok, rec, sid, in.PromptID, forceNewTurn)
+			out.Prompt = &p
+		}
+		return out, true
 	}
 	if err := e.writeOccupied(ctx, rec, func() error { return e.Store.UpdateTurn(ctx, rec.Handle, next) }); err != nil {
 		fmt.Fprintf(Diagnostics, "write turn ledger of %s: %v\n", rec.Handle, err)
+		return nil
 	}
+	return pending
 }
 
 // adoptOnce adopts the agent in loc, reporting whether it was. Adoption
@@ -426,36 +447,54 @@ func (e Env) adoptOnce(ctx context.Context, kind core.Kind, loc Location, in Hoo
 	return a, err == nil, err
 }
 
+// mailAnnounceMeta carries what announceMailWithMeta observed under the ledger
+// lock for the Claude Stop gate: whether rec still held its lease, and whether
+// any wake-eligible unread mail existed in the admitted, still-live set before
+// hold filtering (r.Notice == "" alone does not prove there is none).
+type mailAnnounceMeta struct {
+	leased            bool
+	hasEligibleUnread bool
+}
+
 // announceMail is rec's reply to event: identity's start notice (nil for
 // none), its queued window notes when window is set, and its mail notice,
 // within budget (withWindowNotes). The full reply is composed before the
 // announcement ledger is persisted so a composition failure (such as unreadable
 // window notes) leaves mail unannounced for the next hook (G8).
 func (e Env) announceMail(ctx context.Context, rec agent, in HookInput, event core.HookEvent, identity *core.StartParts, window bool, sent []string, budget int) (Reply, error) {
+	r, _, err := e.announceMailWithMeta(ctx, rec, in, event, identity, window, sent, budget)
+	return r, err
+}
+
+func (e Env) announceMailWithMeta(ctx context.Context, rec agent, in HookInput, event core.HookEvent, identity *core.StartParts, window bool, sent []string, budget int) (Reply, mailAnnounceMeta, error) {
 	// The gate before the ledger lock: its quarantines take the lifecycle
 	// lock, which `agent join` holds while it takes a ledger lock.
 	unread, err := e.admitMail(ctx, rec)
 	if err != nil {
-		return Reply{}, err
+		return Reply{}, mailAnnounceMeta{}, err
 	}
 	unlock, err := e.Store.LockLedger(ctx, rec.Handle)
 	if err != nil {
-		return Reply{}, err
+		return Reply{}, mailAnnounceMeta{}, err
 	}
 	defer unlock()
 	// A hook that outlived its agent's lease (the handle forgotten, or taken
 	// by another) announces nothing and writes nothing for the handle.
 	if held, err := e.stillLeased(rec); err != nil || !held {
-		return Reply{}, err
+		return Reply{}, mailAnnounceMeta{}, err
 	}
 	ledger, err := e.Store.Announced(rec.Handle)
 	if err != nil {
-		return Reply{}, err
+		return Reply{}, mailAnnounceMeta{}, err
 	}
 	allUnread := unread
 	now, live, hasLive, unread := e.holdBack(rec, unread, ledger.IDs)
 	if hasLive {
 		allUnread = intersectUnread(allUnread, live)
+	}
+	meta := mailAnnounceMeta{
+		leased:            true,
+		hasEligibleUnread: len(wakeEligible(allUnread)) > 0,
 	}
 	if event == core.TurnEnding || in.Idle {
 		// Passive-only mail must never block Stop to force a continuation or
@@ -474,17 +513,17 @@ func (e Env) announceMail(ctx context.Context, rec agent, in HookInput, event co
 		if merr != nil {
 			// Refuse a non-printable mail sentence (§1 Outputs / S5) before
 			// consuming queued window notes or marking mail announced.
-			return Reply{}, merr
+			return Reply{}, meta, merr
 		}
 	}
 	mail = joinNotices(e.takeUndelivered(rec, sent), mail)
 	// A Stop hook never blocks only to state the identity.
 	if mail == "" && event == core.TurnEnding {
-		return Reply{}, nil
+		return Reply{}, meta, nil
 	}
 	r, err := e.withWindowNotes(rec.Handle, window, identity, mail, budget)
 	if err != nil {
-		return Reply{}, err
+		return Reply{}, meta, err
 	}
 	if a.Speak {
 		if err := e.Store.SetAnnounced(rec.Handle, core.MergeAnnounced(ledger.IDs, admittedIDs(unread), admittedIDs(allUnread)), now); err != nil {
@@ -494,7 +533,7 @@ func (e Env) announceMail(ctx context.Context, rec agent, in HookInput, event co
 			fmt.Fprintf(Diagnostics, "record announced mail for %s: %v\n", rec.Handle, err)
 		}
 	}
-	return r, nil
+	return r, meta, nil
 }
 
 var errInvalidMailSentence = errors.New("rendered mail sentence contains bytes outside printable ASCII")
@@ -905,6 +944,11 @@ func Render(kind core.Kind, event string, r Reply) (string, error) {
 		v = out
 	case kind == core.Agy && r.Notice == "":
 		return "{}\n", nil
+	case kind == core.Claude && event == EventStop && r.Notice == "" && r.StopReason != "":
+		v = struct {
+			Continue   bool   `json:"continue"`
+			StopReason string `json:"stopReason"`
+		}{Continue: false, StopReason: r.StopReason}
 	case r.Notice == "" && r.Title == "":
 		return "", nil
 	case kind == core.Agy && event == EventStop:
