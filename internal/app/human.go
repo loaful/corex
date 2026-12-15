@@ -2,15 +2,10 @@ package app
 
 import (
 	"fmt"
-	"os"
-	"os/exec"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/loaful/corex/internal/core"
-	"github.com/loaful/corex/internal/fault"
-	"github.com/loaful/corex/internal/store"
 )
 
 // Reasons a guard_denied refusal names in details.reason.
@@ -88,15 +83,10 @@ func (e Env) HumanGate(getenv func(string) string) error {
 // Rex or amq binary: a refusal must not wait on, or be hidden by, a
 // missing dependency.
 func HumanGate(getenv func(string) string) error {
-	// The fence needs no state directory: a consult's env -i child has none.
-	if err := (Env{}).fenceConsult(); err != nil {
+	e, err := guardEnv(GuardHumanOnly, humanGuardHint)
+	if err != nil {
 		return err
 	}
-	paths, err := store.DefaultPaths()
-	if err != nil {
-		return humanRefused(GuardHumanOnly, "the adapter's state cannot be found (%v), so nothing tells who runs this command", err)
-	}
-	e := Env{Paths: paths, Store: store.Store{P: paths}, Now: time.Now, Getenv: os.Getenv, LookPath: exec.LookPath}
 	return e.HumanGate(getenv)
 }
 
@@ -118,10 +108,10 @@ func harnessAncestor(ancestors []proc) (proc, bool) {
 	return proc{}, false
 }
 
+const humanGuardHint = "the user runs this command in a terminal of their own; an agent asks the user instead"
+
 func humanRefused(reason, format string, a ...any) error {
-	return fault.New(fault.GuardDenied, "%s: %s", ErrRefused, fmt.Sprintf(format, a...)).
-		WithCause(ErrRefused).With("reason", reason).
-		WithHint("the user runs this command in a terminal of their own; an agent asks the user instead")
+	return guardRefused(reason, humanGuardHint, format, a...)
 }
 
 func agentRefused(rec agent) error {
