@@ -94,10 +94,26 @@ func (e Env) registerAgentFence(id store.Identity, lease store.Lease) (bool, sto
 	if err != nil {
 		return false, store.Incarnation{}, err
 	}
-	if err := fsutil.WriteAtomic(filepath.Join(dir, strconv.Itoa(inc.PID)+".json"), b); err != nil {
+	if err := fsutil.WriteAtomic(filepath.Join(dir, agentFenceName(inc)), b); err != nil {
 		return false, store.Incarnation{}, err
 	}
+	// Another incarnation's entry for this pid is a dead process's (this one
+	// holds the pid now), so it cannot be a live agent's to lose.
+	if names, err := filepath.Glob(filepath.Join(dir, strconv.Itoa(inc.PID)+"-*.json")); err == nil {
+		for _, n := range names {
+			if filepath.Base(n) != agentFenceName(inc) {
+				_ = os.Remove(n)
+			}
+		}
+	}
 	return true, inc, nil
+}
+
+// agentFenceName is the registry file of one process incarnation. Each
+// incarnation has its own file, so removing a dead incarnation's entry can
+// never remove the one a new process on the reused pid wrote.
+func agentFenceName(inc store.Incarnation) string {
+	return strconv.Itoa(inc.PID) + "-" + strconv.FormatInt(inc.StartTime, 10) + ".json"
 }
 
 // unregisterAgentFence removes lease's entry from the per-UID agent registry
@@ -113,31 +129,17 @@ func (e Env) unregisterAgentFence(lease store.Lease) error {
 	if err != nil || !ok {
 		return err
 	}
-	path := filepath.Join(dir, strconv.Itoa(inc.PID)+".json")
-	b, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	var f agentFenceEntry
-	if err := json.Unmarshal(b, &f); err != nil {
-		return fmt.Errorf("the agent fence entry %s: %w", path, err)
-	}
-	if f.Process.PID != inc.PID || f.Process.StartTime != inc.StartTime {
-		return nil
-	}
-	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := os.Remove(filepath.Join(dir, agentFenceName(inc))); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	return nil
 }
 
 // fencedAgents returns every registered live agent process among ancestors,
-// nearest first: the same pid with the start time it registered. Entries whose
-// PID now belongs to another process (start time mismatch) are pruned. Any
-// registry tamper or corrupt entry returns an error so callers fail closed.
+// nearest first: the entry of the pid's current incarnation (its start time
+// now). A dead incarnation's entry is ignored, never removed here: the pid's
+// next registration prunes it. Any registry tamper or corrupt entry returns
+// an error so callers fail closed.
 func (e Env) fencedAgents(ancestors []proc) ([]agentFenceEntry, error) {
 	dir, ok, err := checkedRegistryFor(e.agentRegistryDir(), "agent fence")
 	if err != nil || !ok {
@@ -148,7 +150,18 @@ func (e Env) fencedAgents(ancestors []proc) ([]agentFenceEntry, error) {
 		if p.PID <= 1 {
 			continue
 		}
-		path := filepath.Join(dir, strconv.Itoa(p.PID)+".json")
+		names, err := filepath.Glob(filepath.Join(dir, strconv.Itoa(p.PID)+"-*.json"))
+		if err != nil {
+			return nil, err
+		}
+		if len(names) == 0 {
+			continue
+		}
+		st, err := startTimeOf(p.PID)
+		if err != nil {
+			continue
+		}
+		path := filepath.Join(dir, agentFenceName(store.Incarnation{PID: p.PID, StartTime: st}))
 		b, err := os.ReadFile(path)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
@@ -160,16 +173,10 @@ func (e Env) fencedAgents(ancestors []proc) ([]agentFenceEntry, error) {
 		if err := json.Unmarshal(b, &f); err != nil {
 			return nil, fmt.Errorf("the agent fence entry %s: %w", path, err)
 		}
-		if f.Process.PID != p.PID || f.Process.StartTime == 0 {
+		if f.Process.PID != p.PID || f.Process.StartTime != st {
 			return nil, fmt.Errorf("the agent fence entry %s is invalid", path)
 		}
-		st, err := startTimeOf(p.PID)
-		switch {
-		case err == nil && st == f.Process.StartTime:
-			found = append(found, f)
-		case err == nil:
-			_ = os.Remove(path) // another process took the pid
-		}
+		found = append(found, f)
 	}
 	return found, nil
 }

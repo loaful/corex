@@ -2357,7 +2357,9 @@ the consult is closed, while that process lives; an ancestry that cannot be
 read is refused too. Every adopted local agent is recorded the same way in a
 sibling registry, `<FenceRoot>/corex-agents-<uid>` (its pid and start time,
 handle, role, and unattended flag; written before the lease is committed,
-updated on `agent join`, removed on release, a replaced pid's entry pruned):
+one file per process incarnation, `<pid>-<start>.json`, updated on `agent
+join`, removed on release, a dead incarnation's file pruned by the pid's next
+registration, so no cleanup can remove a live agent's entry):
 the human, producer, Operator, and approver gates read it beside the state
 directory, so an agent that points `COREX_HOME` or `HOME` at an empty or
 forged directory is still an agent to them, and a tampered registry (not a

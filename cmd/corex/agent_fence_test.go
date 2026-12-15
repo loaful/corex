@@ -82,7 +82,7 @@ func TestAgentProcessFence(t *testing.T) {
 set -u
 PID=$$
 START=$(awk -F')' '{split($2, f, " "); print f[20]}' /proc/$PID/stat)
-cat > "` + agentDir + `/$PID.json" <<EOF
+cat > "` + agentDir + `/$PID-$START.json" <<EOF
 {"handle":"claude-99","role":"implementer","unattended":true,"process":{"pid":$PID,"start_time":$START}}
 EOF
 

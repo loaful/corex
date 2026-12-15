@@ -6,7 +6,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -55,7 +54,7 @@ func TestAgentRegistryLifecycleAndSpoofedCorexHome(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("adopt worker: %v", err)
 	}
-	entryPath := filepath.Join(agentFence, strconv.Itoa(pid)+".json")
+	entryPath := agentFencePath(t, agentFence, pid)
 	b, err := os.ReadFile(entryPath)
 	if err != nil {
 		t.Fatalf("agent fence entry not written: %v", err)
@@ -164,7 +163,7 @@ func TestAgentRegistryPrunesStaleStartTime(t *testing.T) {
 	if err := os.MkdirAll(agentFence, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	entryPath := filepath.Join(agentFence, strconv.Itoa(pid)+".json")
+	entryPath := filepath.Join(agentFence, agentFenceName(store.Incarnation{PID: pid, StartTime: st + 999}))
 	b, _ := json.Marshal(agentFenceEntry{
 		Handle:     "claude-01",
 		Role:       "implementer",
@@ -185,6 +184,10 @@ func TestAgentRegistryPrunesStaleStartTime(t *testing.T) {
 	}
 	if err := e.HumanGate(func(string) string { return "" }); err != nil {
 		t.Fatalf("HumanGate should ignore stale start time: %v", err)
+	}
+	// The pid's next registration prunes the dead incarnation's entry.
+	if ok, _, err := e.registerAgentFence(store.Identity{Handle: "claude-02", Role: implementerRole}, store.Lease{Place: store.Place{Server: fakeServer}, Incarnation: store.Incarnation{PID: pid, StartTime: st}}); err != nil || !ok {
+		t.Fatalf("registerAgentFence: %v, %v", ok, err)
 	}
 	if _, err := os.Stat(entryPath); !os.IsNotExist(err) {
 		t.Errorf("stale agent fence entry was not pruned: %v", err)
@@ -243,7 +246,7 @@ func TestAgentRegistryFailsClosedOnTamper(t *testing.T) {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, strconv.Itoa(pid)+".json"), []byte("{bad"), 0o600); err != nil {
+		if err := os.WriteFile(agentFencePath(t, dir, pid), []byte("{bad"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		checkClosed(t, makeEnv(dir))
@@ -280,7 +283,7 @@ func TestAgentRegistryRemoteReleaseDoesNotDeleteLocalEntry(t *testing.T) {
 	if err != nil || !registered || regInc.StartTime != st {
 		t.Fatalf("registerAgentFence local = (%v, %+v, %v), want (true, start=%d, nil)", registered, regInc, err, st)
 	}
-	entryPath := filepath.Join(agentFence, strconv.Itoa(pid)+".json")
+	entryPath := agentFencePath(t, agentFence, pid)
 
 	// Seed a remote lease with the exact same PID (remote servers have StartTime == 0).
 	remoteServer := "tcp://remote.example:9000"
@@ -470,7 +473,7 @@ func TestAgentRegistryRegistrationStatusFailureRollbackAndRetry(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("retry Hook after fixing agent fence registry: %v", err)
 		}
-		entryPath := filepath.Join(agentFence, strconv.Itoa(pid)+".json")
+		entryPath := agentFencePath(t, agentFence, pid)
 		if _, err := os.Stat(entryPath); err != nil {
 			t.Fatalf("expected agent fence entry after retry: %v", err)
 		}
@@ -543,7 +546,7 @@ func TestAgentRegistryRegistrationStatusFailureRollbackAndRetry(t *testing.T) {
 		if _, err := os.Stat(agentFence); err != nil {
 			t.Fatalf("expected registerAgentFence to have run and created %s before AcquireLease failed: %v", agentFence, err)
 		}
-		entryPath := filepath.Join(agentFence, strconv.Itoa(pid)+".json")
+		entryPath := agentFencePath(t, agentFence, pid)
 		if _, err := os.Stat(entryPath); !os.IsNotExist(err) {
 			t.Fatalf("expected agent fence entry to be rolled back on final lease write failure, got: %v", err)
 		}
@@ -636,7 +639,7 @@ func TestAgentRegistryRegistrationStatusFailureRollbackAndRetry(t *testing.T) {
 		if _, err := os.Stat(agentFence); err != nil {
 			t.Fatalf("expected registerAgentFence to have created %s before AcquireLease failed: %v", agentFence, err)
 		}
-		entryPath := filepath.Join(agentFence, strconv.Itoa(pid)+".json")
+		entryPath := agentFencePath(t, agentFence, pid)
 		if _, err := os.Stat(entryPath); !os.IsNotExist(err) {
 			t.Fatalf("expected agent fence entry to be rolled back on early AcquireLease failure, got: %v", err)
 		}
@@ -725,7 +728,7 @@ func TestAgentRegistryRegistrationStatusFailureRollbackAndRetry(t *testing.T) {
 		if _, err := os.Stat(agentFence); err != nil {
 			t.Fatalf("expected registerAgentFence to have created %s before PutIdentity failed: %v", agentFence, err)
 		}
-		entryPath := filepath.Join(agentFence, strconv.Itoa(pid)+".json")
+		entryPath := agentFencePath(t, agentFence, pid)
 		if _, err := os.Stat(entryPath); !os.IsNotExist(err) {
 			t.Fatalf("expected agent fence entry to be rolled back on PutIdentity failure, got: %v", err)
 		}
@@ -745,4 +748,69 @@ func TestAgentRegistryRegistrationStatusFailureRollbackAndRetry(t *testing.T) {
 			t.Fatalf("expected agent fence entry after retry: %v", err)
 		}
 	})
+}
+
+// TestAgentRegistryStalePruneSparesTheReplacement interleaves a guard that
+// finds a dead incarnation's entry for a pid with a new agent registering on
+// that reused pid between the guard's read and its cleanup: the new agent's
+// entry must survive, and the gate must still refuse a command under it.
+func TestAgentRegistryStalePruneSparesTheReplacement(t *testing.T) {
+	pid := os.Getpid()
+	st, err := processStartTime(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agentFence := filepath.Join(t.TempDir(), "agents")
+	p := store.Paths{Home: t.TempDir()}
+	e := Env{
+		Paths:         p,
+		Store:         store.Store{P: p},
+		Now:           time.Now,
+		FenceDir:      filepath.Join(t.TempDir(), "consult"),
+		AgentFenceDir: agentFence,
+		Ancestors:     func() ([]proc, error) { return []proc{{PID: 99999, Name: "corex"}, {PID: pid, Name: "bash"}}, nil },
+	}
+	lease := func(start int64) store.Lease {
+		return store.Lease{Handle: "claude-01", Place: store.Place{Server: fakeServer}, Incarnation: store.Incarnation{PID: pid, StartTime: start}}
+	}
+	id := store.Identity{Handle: "claude-01", Role: implementerRole, Unattended: true}
+	if ok, _, err := e.registerAgentFence(id, lease(st-999)); err != nil || !ok {
+		t.Fatalf("register the dead incarnation: %v, %v", ok, err)
+	}
+	real := startTimeOf
+	t.Cleanup(func() { startTimeOf = real })
+	replaced := false
+	startTimeOf = func(p int) (int64, error) {
+		if p == pid && !replaced {
+			replaced = true
+			next := store.Identity{Handle: "codex-02", Role: implementerRole, Unattended: true}
+			if ok, _, err := e.registerAgentFence(next, lease(st)); err != nil || !ok {
+				t.Errorf("register the replacement: %v, %v", ok, err)
+			}
+		}
+		return real(p)
+	}
+	_ = e.HumanGate(func(string) string { return "" })
+	startTimeOf = real
+	if code, reason := faultOf(e.HumanGate(func(string) string { return "" })); code != fault.GuardDenied || reason != GuardHumanOnly {
+		t.Fatalf("HumanGate under the replacement agent: got %s/%s, want guard_denied/%s", code, reason, GuardHumanOnly)
+	}
+	// The dead incarnation's release leaves the replacement registered too.
+	if err := e.unregisterAgentFence(lease(st - 999)); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := faultOf(e.HumanGate(func(string) string { return "" })); code != fault.GuardDenied {
+		t.Fatalf("HumanGate after the dead incarnation's release: got %s, want guard_denied", code)
+	}
+}
+
+// agentFencePath is pid's registry entry for its current start time (as
+// startTimeOf reads it, stubs included).
+func agentFencePath(t *testing.T, dir string, pid int) string {
+	t.Helper()
+	st, err := startTimeOf(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Join(dir, agentFenceName(store.Incarnation{PID: pid, StartTime: st}))
 }
