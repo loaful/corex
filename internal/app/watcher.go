@@ -278,36 +278,44 @@ func fileName(id string) string { return strings.NewReplacer(":", "_", "/", "_")
 // and the session's view follows what changed. A second watcher finds
 // the lock held and returns.
 func (e Env) WatchSession(ctx context.Context, key core.SessionKey) error {
-	gaveUp, keepers, err := e.watchSession(ctx, key)
-	if gaveUp {
+	stop, err := e.watchSession(ctx, key)
+	if stop != nil {
 		// After the session's lock is released, so a lead's turn meanwhile
 		// starts the next watcher rather than find this one still there.
-		e.noteWatcherStopped(ctx, key, keepers, err)
+		e.noteWatcherStopped(ctx, key, *stop, err)
 	}
 	return err
 }
 
-// watchSession is WatchSession's loop under the session's lock; gaveUp is
-// true when it ended on watchGiveUp failed looks, with the keepers of the
-// last.
-func (e Env) watchSession(ctx context.Context, key core.SessionKey) (gaveUp bool, keepers []agent, err error) {
+// watcherStop is what a watcher that gave up knows of its outage, read
+// under the session's lock: the next watcher may write a newer answer
+// before this one's row is kept.
+type watcherStop struct {
+	keepers  []agent
+	answered time.Time // store.WatchAnswered as the watcher gave up
+}
+
+// watchSession is WatchSession's loop under the session's lock; stop is
+// set when it ended on watchGiveUp failed looks.
+func (e Env) watchSession(ctx context.Context, key core.SessionKey) (stop *watcherStop, err error) {
 	lockCtx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	unlock, err := e.Store.LockWatch(lockCtx, key)
 	if err != nil {
-		return false, nil, nil
+		return nil, nil
 	}
 	defer unlock()
 	tracker := newAttentionRingTracker()
 	answered := false // a look has succeeded since this watcher's start or its last failure
+	var keepers []agent
 	for failures := 0; ; {
 		recs, err := e.agents()
 		if err != nil {
-			return false, nil, err
+			return nil, err
 		}
 		lead, err := e.leadRuleOf(key)
 		if err != nil {
-			return false, nil, err
+			return nil, err
 		}
 		keepers = keepers[:0]
 		for _, r := range recs {
@@ -316,19 +324,23 @@ func (e Env) watchSession(ctx context.Context, key core.SessionKey) (gaveUp bool
 			}
 		}
 		if len(keepers) == 0 {
-			return false, nil, nil // nobody left to report to
+			return nil, nil // nobody left to report to
 		}
 		// The roster sweep is host-wide and may take a while the first time:
 		// it runs beside the looks, one process at a time (sweepIfDue).
 		go e.sweepIfDue(ctx)
 		if err := e.watchOnceWithTracker(ctx, key, keepers, tracker); err != nil {
 			if ctx.Err() != nil {
-				return false, nil, ctx.Err() // stopped, not failed
+				return nil, ctx.Err() // stopped, not failed
 			}
 			fmt.Fprintf(Diagnostics, "watch %s: %v\n", key.SessionID, err)
 			answered = false
 			if failures++; failures >= watchGiveUp {
-				return true, keepers, err
+				at, aerr := e.Store.WatchAnswered(key)
+				if aerr != nil {
+					fmt.Fprintf(Diagnostics, "watch %s: %v\n", key.SessionID, aerr)
+				}
+				return &watcherStop{keepers: keepers, answered: at}, err
 			}
 		} else {
 			failures = 0
@@ -340,7 +352,7 @@ func (e Env) watchSession(ctx context.Context, key core.SessionKey) (gaveUp bool
 			}
 		}
 		if !sleep(ctx, watchEvery) {
-			return false, nil, ctx.Err()
+			return nil, ctx.Err()
 		}
 	}
 }
@@ -353,17 +365,13 @@ func (e Env) watchSession(ctx context.Context, key core.SessionKey) (gaveUp bool
 // once, and a later outage after a look is told anew. It goes under the
 // close fence (keepFencedAttentionInHub), so a closing or closed Epic keeps
 // nothing; the row is rung as any other, and caught up when that fails.
-func (e Env) noteWatcherStopped(ctx context.Context, key core.SessionKey, keepers []agent, cause error) {
-	if len(keepers) == 0 {
+func (e Env) noteWatcherStopped(ctx context.Context, key core.SessionKey, stop watcherStop, cause error) {
+	if len(stop.keepers) == 0 {
 		return
 	}
-	lead := keepers[0]
+	lead, answered := stop.keepers[0], stop.answered
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), watchBudget)
 	defer cancel()
-	answered, err := e.Store.WatchAnswered(key)
-	if err != nil {
-		fmt.Fprintf(Diagnostics, "watch %s: %v\n", key.SessionID, err)
-	}
 	body := fmt.Sprintf("The session watcher of Epic %s stopped after %d failed looks in a row (last: %s): departures, the lead's watchdog, and its attention are not reconciled until %s (%s) starts a turn. Check `rex whoami` and `corex epic show %s --fields lifecycle,members`.",
 		lead.SessionID, watchGiveUp, oneLine(cause.Error(), 300), lead.Handle, lead.Role, lead.SessionID)
 	occurrence := lead.adoptedAt().UTC().Format(time.RFC3339Nano) + "/" + answered.UTC().Format(time.RFC3339Nano)

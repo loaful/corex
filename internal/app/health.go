@@ -266,11 +266,30 @@ func (e Env) reportTurnError(ctx context.Context, kind core.Kind, loc Location, 
 		return nil
 	}
 	subject, body := core.ErrorNotice(peerOf(rec), code, detail, why, tail)
-	if err := e.sendSystem(ctx, rec.Handle, to.Handle, subject, body); err != nil {
+	// The mail leaves the desktop the end of the hook's budget: a send that
+	// takes it all would leave the fallback none.
+	mctx, cancel := reserveFor(ctx, desktopReserve)
+	err = e.sendSystem(mctx, rec.Handle, to.Handle, subject, body)
+	cancel()
+	if err != nil {
 		e.desktop(ctx, "corex", summary+" (mail to "+string(to.Handle)+" failed)")
 		return err
 	}
 	return nil
+}
+
+// desktopReserve is what a hook keeps of its budget for the desktop when
+// the mail before it fails.
+const desktopReserve = 500 * time.Millisecond
+
+// reserveFor is ctx ending reserve (at most a third of what is left) before
+// ctx's deadline; ctx itself when it has none.
+func reserveFor(ctx context.Context, reserve time.Duration) (context.Context, context.CancelFunc) {
+	dl, ok := ctx.Deadline()
+	if !ok {
+		return context.WithCancel(ctx)
+	}
+	return context.WithDeadline(ctx, dl.Add(-min(reserve, time.Until(dl)/3)))
 }
 
 // markTurnError records that rec's turn ended in an error, for flagged.

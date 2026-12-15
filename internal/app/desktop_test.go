@@ -4,10 +4,15 @@ import (
 	"bytes"
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/loaful/corex/internal/amq"
+	"github.com/loaful/corex/internal/core"
 )
 
 // notifier puts a notify-send on PATH that records its arguments, or fails
@@ -99,5 +104,53 @@ func TestADesktopNotifierThatHangsIsGivenUpAtTheCallersDeadline(t *testing.T) {
 	err := notifyDesktop(ctx, "corex", "turn_error")
 	if took := time.Since(start); took > 1500*time.Millisecond || err == nil {
 		t.Fatalf("notifyDesktop took %s (%v) past a 300 ms budget", took, err)
+	}
+}
+
+// stallSystemMail is a Queue whose system mail waits for its context, as a
+// stalled amq send does.
+type stallSystemMail struct{ Queue }
+
+func (q stallSystemMail) Post(ctx context.Context, root, verb string, args ...string) (amq.Sent, []byte, error) {
+	if slices.Contains(args, amq.SystemLabel) {
+		<-ctx.Done()
+		return amq.Sent{}, nil, ctx.Err()
+	}
+	return q.Queue.Post(ctx, root, verb, args...)
+}
+
+// When the turn_error mail takes the hook's whole budget, the desktop still
+// hears within it: the send leaves it the end of the budget.
+func TestATurnErrorWhoseMailStallsStillReachesTheDesktop(t *testing.T) {
+	e, _, _, _, _, _ := healthWorld(t)
+	e.Notify = nil
+	dir := t.TempDir()
+	args := filepath.Join(dir, "args")
+	if err := os.WriteFile(filepath.Join(dir, "notify-send"), []byte("#!/bin/sh\necho \"$@\" >'"+args+"'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("COREX_NO_DESKTOP", "")
+	// A new script's first exec is slow on macOS (its first check); run it
+	// once so the hook's budget, not that, is what is measured.
+	if err := exec.Command(filepath.Join(dir, "notify-send"), "warm").Run(); err != nil {
+		t.Fatal(err)
+	}
+	must(t, os.Remove(args))
+	was := desktopOS
+	desktopOS = "linux"
+	t.Cleanup(func() { desktopOS = was })
+	e.AMQ = stallSystemMail{e.AMQ}
+	writeClaude(t, e.TranscriptHome, claudeOK)
+	rollout := writeRollout(t, e.TranscriptHome, codexCall, codexOut,
+		`{"timestamp":"2026-11-10T01:59:59.000Z","ordinal":7,"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-bad","error":{"message":"stream disconnected"}}}`)
+	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	defer cancel()
+	_, _ = e.Hook(ctx, EventStop, core.Codex, Location{Server: "unix:///fake.sock", Block: block}, HookInput{
+		SessionID: "thread-1", TurnID: "turn-bad", TranscriptPath: []byte(`"` + rollout + `"`),
+	})
+	b, err := os.ReadFile(args)
+	if err != nil || !strings.Contains(string(b), "codex: turn_error") {
+		t.Fatalf("the desktop heard %q (%v), want the turn_error", b, err)
 	}
 }

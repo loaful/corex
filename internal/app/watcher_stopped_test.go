@@ -188,4 +188,40 @@ func TestAWatcherThatGivesUpIsKeptInTheHub(t *testing.T) {
 			t.Fatal("setup: the good look took the lead for gone")
 		}
 	})
+
+	t.Run("an answer written after the give-up is the next outage's", func(t *testing.T) {
+		e, key, hub := leadAttentionWorld(t)
+		t0 := time.Date(2026, 12, 15, 22, 0, 0, 0, time.UTC)
+		e.Now = func() time.Time { return t0 }
+		term := e.Rex.(*fakeTerm)
+		placeLead(term, key.SessionID)
+		term.listErr = errors.New("rex: no server")
+		stop, err := e.watchSession(context.Background(), key)
+		if stop == nil {
+			t.Fatalf("the first watcher did not give up: %v", err)
+		}
+		// Before its row is kept, the next watcher (a lead's turn) looks
+		// well and records it, as its first good look does.
+		must(t, e.Store.SetWatchAnswered(key, e.Now()))
+		e.noteWatcherStopped(context.Background(), key, *stop, err)
+		// That watcher's own outage follows.
+		term.mu.Lock()
+		term.listErr = nil
+		calls := 0
+		term.listing = func(string) {
+			term.mu.Lock()
+			defer term.mu.Unlock()
+			if calls++; calls > 1 {
+				term.listErr = errors.New("rex: gone again")
+			}
+		}
+		term.mu.Unlock()
+		if err := e.WatchSession(context.Background(), key); err == nil {
+			t.Fatal("the second watcher did not give up")
+		}
+		rows, _ := attentionRows(t, e, hub)
+		if len(rows) != 2 || !strings.Contains(rows[1].Body, "rex: gone again") {
+			t.Fatalf("rows=%+v, want each outage's own row", rows)
+		}
+	})
 }

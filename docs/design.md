@@ -927,7 +927,9 @@ gateway.
   lead's next turn. It is kept once per outage: per lead lease and the last
   successful look (`watch/<session>.answered.json`, written when a watcher
   first looks well after its start or a failure), so watchers that fail one
-  after another tell it once and an outage after a good look is told anew. It costs one process and only sessions with a lead pay it.
+  after another tell it once and an outage after a good look is told anew
+  (the marker is read under the lock as the watcher gives up, so the next
+  watcher's first good look belongs to the next outage). It costs one process and only sessions with a lead pay it.
 - Permission and question dialogs are not events here: the user's notification
   hooks already report them, and a lead must not answer a peer's
   permission dialog.
@@ -1232,7 +1234,8 @@ blocked lead always reaches the desktop as well. The desktop is `osascript`
 on macOS and `notify-send` on Linux (title and text after `--`);
 `COREX_NO_DESKTOP` turns it off. A notice that cannot be shown (another
 platform, a notifier that fails or does not answer within its caller's
-deadline, at most 5 s: a Stop hook's fallback keeps to the hook's budget) is
+deadline, at most 5 s: a Stop hook's fallback keeps to the hook's budget,
+and the turn-error mail before it leaves it the last 500 ms) is
 logged with its reason, since the desktop is often where an alert goes last.
 
 Evidence (**executed**, `internal/app/watchdog_test.go`, `health_test.go`,
