@@ -1,10 +1,12 @@
 package main
 
 import (
+	"context"
 	"sync"
 
 	"github.com/loaful/corex/internal/app"
 	"github.com/loaful/corex/internal/cli"
+	"github.com/loaful/corex/internal/fault"
 )
 
 // The registry is the one declaration of every public command: its words,
@@ -58,7 +60,17 @@ var (
 // registry is the CLI's command set, built and checked once.
 func registry() *cli.Registry {
 	registryOnce.Do(func() {
-		r := &cli.Registry{Groups: groups(), Commands: commands(), HumanGate: app.HumanGate, OperatorGate: app.OperatorGate, ApproverGate: app.ApproverGate, Classify: app.Classify}
+		r := &cli.Registry{
+			Groups:       groups(),
+			Commands:     commands(),
+			HumanGate:    app.HumanGate,
+			OperatorGate: app.OperatorGate,
+			ApproverGate: app.ApproverGate,
+			OnGuardDenied: func(ctx context.Context, cmd *cli.Command, in cli.Input, getenv func(string) string, err *fault.Error) *fault.Error {
+				return app.RecordGuardDenied(ctx, cmd.Name(), in.Preview(), getenv, err)
+			},
+			Classify: app.Classify,
+		}
 		if err := r.Finish(); err != nil {
 			panic("registry: " + err.Error())
 		}

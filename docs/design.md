@@ -2238,13 +2238,20 @@ at a trailing line with no newline; the next writer cuts such a line off.
 - **Attention** (`attention`): each wait of a live Epic member on the user
   (its attention marks `waiting_on_the_human`, the blocked look's told
   episode; subject `waiting_on_the_human`, kept by the session's watcher,
-  `watchAttention`) and each departure of the Epic's lead other than a quiet
+  `watchAttention`), each departure of the Epic's lead other than a quiet
   one settled before the Epic closed (subject `lead_departed`, kept by
-  `finishDeparture`), with a body that
-  names the agent and the command to read or revive the Epic. The
-  `dedupe_key` names the event, the Epic, the agent, and the occurrence (the
-  wait's start, the departure's time), so one wait or one departure is kept
-  once and a later one again (`keepAttentionInHub`).
+  `finishDeparture`), manual lead flares (`corex epic attention`, subject
+  `lead_flag_<reason>`, capped at 3 per external input under
+  `LockEpicLifecycle` + `refuseClosed`), verified live Epic-agent guard
+  refusals caught at the CLI registry guard branch (subject `guard_denied`,
+  store-only with no arguments), and the session lead's fresh stall, turn
+  error, and turn limit (`lead_stalled`, `lead_turn_error`,
+  `lead_turn_limit`, kept under `LockEpicLifecycle` + `refuseClosed`). The
+  `dedupe_key` names the event, the Epic, the agent, and the occurrence, so
+  each occurrence is kept once (`keepAttentionInHub` /
+  `keepFencedAttentionInHub`). The session watcher rings its own active
+  Epic's un-rung new attention rows (skipping recorded notifications) with
+  bounded retries and exponential backoff.
 - **The Operator's words** (`operator`): `hub send <session>` and `hub reply
   <seq>` keep the message (`in_reply_to` the entry answered, whose Epic,
   thread, and message a reply takes), then mail it to the Epic's lead as
