@@ -322,16 +322,35 @@ func TestCallerRexBlockFallbackEnforcesAncestry(t *testing.T) {
 		}
 	})
 
-	t.Run("remote server lease: unrelated process requires matching REX_SERVER", func(t *testing.T) {
+	t.Run("remote server lease: REX_BLOCK alone never takes it, REX_SERVER or not", func(t *testing.T) {
 		e := setupEnv(t, under(unrelatedPID, "zsh"))
-		if loc, err := e.Caller(context.Background(), envOf("REX_BLOCK", remoteBlock)); err == nil {
-			t.Fatalf("Caller without REX_SERVER = %+v, nil; want refusal", loc)
-		} else if f := Classify(err); f.Code != fault.PermissionDenied {
-			t.Fatalf("err = %v (code %s), want permission_denied", err, f.Code)
+		for _, env := range []func(string) string{envOf("REX_BLOCK", remoteBlock), envOf("REX_BLOCK", remoteBlock, "REX_SERVER", remoteSrv)} {
+			loc, err := e.Caller(context.Background(), env)
+			if f := Classify(err); err == nil || f.Code != fault.NoIdentity || f.Details["reason"] != "unverified_lease" {
+				t.Fatalf("Caller = %+v, %v; want no_identity unverified_lease", loc, err)
+			}
 		}
-		loc, err := e.Caller(context.Background(), envOf("REX_BLOCK", remoteBlock, "REX_SERVER", remoteSrv))
+		// Its harness session variable still names it (the session path).
+		loc, err := e.Caller(context.Background(), envOf("CLAUDE_CODE_SESSION_ID", "remote-sess-1", "REX_BLOCK", remoteBlock))
 		if err != nil || loc.Block != remoteBlock || loc.Server != remoteSrv {
-			t.Fatalf("Caller with matching remote REX_SERVER = %+v, %v; want %s on %s", loc, err, remoteBlock, remoteSrv)
+			t.Fatalf("Caller by session = %+v, %v; want %s on %s", loc, err, remoteBlock, remoteSrv)
+		}
+	})
+
+	t.Run("a nested harness under the worker, env -i, is not the worker", func(t *testing.T) {
+		e := setupEnv(t, func() ([]proc, error) {
+			return []proc{{os.Getpid(), "corex"}, {999990, "zsh"}, {999991, "claude"}, {999992, "zsh"}, {workerPID, "codex"}}, nil
+		})
+		loc, err := e.Caller(context.Background(), envOf("REX_BLOCK", workerBlock))
+		if f := Classify(err); err == nil || f.Code != fault.PermissionDenied || f.Details["reason"] != "nested_caller" {
+			t.Fatalf("Caller = %+v, %v; want permission_denied nested_caller", loc, err)
+		}
+		// The worker's own launcher-hosted binary is the worker's.
+		e.Ancestors = func() ([]proc, error) {
+			return []proc{{os.Getpid(), "corex"}, {999990, "zsh"}, {999993, "codex"}, {workerPID, "node"}}, nil
+		}
+		if loc, err := e.Caller(context.Background(), envOf("REX_BLOCK", workerBlock)); err != nil || loc.Block != workerBlock {
+			t.Fatalf("Caller under the worker's launcher = %+v, %v; want %s", loc, err, workerBlock)
 		}
 	})
 }
