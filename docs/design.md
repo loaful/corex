@@ -918,11 +918,16 @@ gateway.
   single; the lead's adoption, `agent join`, the end of its turn (`Stop`,
   Pi's settle), and `epic revive` start it when missing. It exits once the
   lead has left, or after 12 failed looks in a row, since without a
-  Rex server it would otherwise run forever. Giving up, it keeps
-  `watcher_stopped` in the Hub's inbox once per lead lease, under the close
-  fence like every automatic attention row, and rings it: nothing else says
-  departures and the lead's attention are no longer watched until the lead's
-  next turn. It costs one process and only sessions with a lead pay it.
+  Rex server it would otherwise run forever (a watcher that is stopped has
+  not failed). Giving up, it releases the session's lock first, so the
+  lead's next turn can start another, then keeps `watcher_stopped` in the
+  Hub's inbox under the close fence like every automatic attention row, and
+  rings it (caught up later when no personal agent hears it): nothing else
+  says departures and the lead's attention are no longer watched until the
+  lead's next turn. It is kept once per outage: per lead lease and the last
+  successful look (`watch/<session>.answered.json`, written when a watcher
+  first looks well after its start or a failure), so watchers that fail one
+  after another tell it once and an outage after a good look is told anew. It costs one process and only sessions with a lead pay it.
 - Permission and question dialogs are not events here: the user's notification
   hooks already report them, and a lead must not answer a peer's
   permission dialog.
@@ -1226,8 +1231,9 @@ read mail. With none, the transcript finding goes to the desktop instead; a
 blocked lead always reaches the desktop as well. The desktop is `osascript`
 on macOS and `notify-send` on Linux (title and text after `--`);
 `COREX_NO_DESKTOP` turns it off. A notice that cannot be shown (another
-platform, a notifier that fails or takes over 5 s) is logged with its
-reason, since the desktop is often where an alert goes last.
+platform, a notifier that fails or does not answer within its caller's
+deadline, at most 5 s: a Stop hook's fallback keeps to the hook's budget) is
+logged with its reason, since the desktop is often where an alert goes last.
 
 Evidence (**executed**, `internal/app/watchdog_test.go`, `health_test.go`,
 `blocked_test.go`, against a scripted terminal): a tiny pane recovered once, a

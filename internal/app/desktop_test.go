@@ -2,10 +2,12 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // notifier puts a notify-send on PATH that records its arguments, or fails
@@ -33,7 +35,7 @@ func notifier(t *testing.T, fail string) (args string) {
 // arguments after "--", never as options.
 func TestLinuxDesktopNoticesGoThroughNotifySend(t *testing.T) {
 	args := notifier(t, "")
-	if err := notifyDesktop("corex: codex-01", "--urgency=critical turn_error"); err != nil {
+	if err := notifyDesktop(context.Background(), "corex: codex-01", "--urgency=critical turn_error"); err != nil {
 		t.Fatal(err)
 	}
 	b, err := os.ReadFile(args)
@@ -49,7 +51,7 @@ func TestLinuxDesktopNoticesGoThroughNotifySend(t *testing.T) {
 // COREX_NO_DESKTOP is no error and runs nothing.
 func TestADesktopNoticeNotShownIsLogged(t *testing.T) {
 	args := notifier(t, "cannot open display")
-	err := notifyDesktop("corex", "stalled")
+	err := notifyDesktop(context.Background(), "corex", "stalled")
 	if err == nil || !strings.Contains(err.Error(), "cannot open display") {
 		t.Fatalf("a failing notify-send: %v", err)
 	}
@@ -57,14 +59,14 @@ func TestADesktopNoticeNotShownIsLogged(t *testing.T) {
 	was := Diagnostics
 	Diagnostics = &diag
 	t.Cleanup(func() { Diagnostics = was })
-	Env{}.desktop("corex: lead stalled", "stalled")
+	Env{}.desktop(context.Background(), "corex: lead stalled", "stalled")
 	if !strings.Contains(diag.String(), `desktop notice "corex: lead stalled" not shown`) || !strings.Contains(diag.String(), "cannot open display") {
 		t.Fatalf("the failure was not logged: %q", diag.String())
 	}
 
 	t.Setenv("COREX_NO_DESKTOP", "1")
 	_ = os.Remove(args)
-	if err := notifyDesktop("corex", "stalled"); err != nil {
+	if err := notifyDesktop(context.Background(), "corex", "stalled"); err != nil {
 		t.Fatalf("COREX_NO_DESKTOP: %v", err)
 	}
 	if _, err := os.Stat(args); !os.IsNotExist(err) {
@@ -73,7 +75,29 @@ func TestADesktopNoticeNotShownIsLogged(t *testing.T) {
 
 	t.Setenv("COREX_NO_DESKTOP", "")
 	desktopOS = "plan9"
-	if err := notifyDesktop("corex", "stalled"); err == nil {
+	if err := notifyDesktop(context.Background(), "corex", "stalled"); err == nil {
 		t.Fatal("a platform with no notifier said it showed the notice")
+	}
+}
+
+// A notifier that does not answer is given up at the caller's deadline,
+// a Stop hook's budget, even when its child holds its output open.
+func TestADesktopNotifierThatHangsIsGivenUpAtTheCallersDeadline(t *testing.T) {
+	dir := t.TempDir()
+	script := "#!/bin/sh\n/bin/sleep 5 &\nwait\n"
+	if err := os.WriteFile(filepath.Join(dir, "notify-send"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	t.Setenv("COREX_NO_DESKTOP", "")
+	was := desktopOS
+	desktopOS = "linux"
+	t.Cleanup(func() { desktopOS = was })
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	err := notifyDesktop(ctx, "corex", "turn_error")
+	if took := time.Since(start); took > 1500*time.Millisecond || err == nil {
+		t.Fatalf("notifyDesktop took %s (%v) past a 300 ms budget", took, err)
 	}
 }
