@@ -191,6 +191,11 @@ func harnessKind(p proc) (core.Kind, bool) {
 	if slices.Contains(core.Kinds(), core.Kind(name)) {
 		return core.Kind(name), true
 	}
+	// Linux names a node process by its main thread (comm "MainThread"), so
+	// the runtime is also read from argv[0].
+	if !isRuntimeProcess(name) && len(p.Args) > 0 {
+		name = strings.TrimPrefix(filepath.Base(p.Args[0]), "-")
+	}
 	if !isRuntimeProcess(name) || len(p.Args) < 2 {
 		return "", false
 	}

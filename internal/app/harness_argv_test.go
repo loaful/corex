@@ -38,6 +38,7 @@ func TestHarnessProcessRuntimeArgv(t *testing.T) {
 		{"env claude", proc{PID: 7004, Name: "env", Args: []string{"env", "-u", "FOO", "claude", "-p", "hi"}}, core.Claude},
 		{"npx claude-code", proc{PID: 7004, Name: "npx", Args: []string{"npx", "-y", "@anthropic-ai/claude-code"}}, core.Claude},
 		{"npx claude-code pinned", proc{PID: 7004, Name: "npx", Args: []string{"npx", "-y", "@anthropic-ai/claude-code@2.1.346"}}, core.Claude},
+		{"linux node named MainThread", proc{PID: 7004, Name: "MainThread", Args: []string{"/usr/bin/node", "/opt/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"}}, core.Pi},
 		{"node pi bundle", proc{PID: 7004, Name: "node", Args: []string{"node", "/opt/homebrew/lib/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"}}, core.Pi},
 		{"npx codex pinned", proc{PID: 7004, Name: "npx", Args: []string{"npx", "@openai/codex@0.200.0", "exec"}}, core.Codex},
 	}

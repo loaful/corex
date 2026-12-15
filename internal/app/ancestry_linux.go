@@ -17,10 +17,10 @@ func processAncestorsOf(pid int) ([]proc, error) {
 		if err != nil {
 			return nil, err
 		}
-		p := proc{PID: pid, Name: st.Name}
-		if isRuntimeProcess(p.Name) {
-			p.Args = readProcArgs(pid)
-		}
+		// comm does not name a runtime reliably here (node's is
+		// "MainThread"), and /proc/<pid>/cmdline is one small read, so every
+		// ancestor's argv is read.
+		p := proc{PID: pid, Name: st.Name, Args: readProcArgs(pid)}
 		procs = append(procs, p)
 		pid = st.PPID
 	}
