@@ -630,8 +630,8 @@ func TestGhostProbeDoesNotEvictFreshLeaseAfterRexRestart(t *testing.T) {
 					return
 				}
 				if _, err := e.Store.AcquireLease(store.Lease{
-					Handle:         "codex-09",
-					Place:          store.Place{Server: fakeServer, SessionID: "session:solar", WindowID: "window:crew", BlockID: "block:crew"},
+					Handle: "codex-09",
+					Server: fakeServer, SessionID: "session:solar", WindowID: "window:crew", BlockID: "block:crew",
 					ServerInstance: "i-new",
 					Incarnation:    incarnation(fakeServer, liveCrew.Process.Pid),
 					AcquiredAt:     e.Now(),
@@ -676,8 +676,8 @@ func TestGhostProbeDoesNotEvictFreshLeaseAfterRexRestart(t *testing.T) {
 			t.Fatal(err)
 		}
 		if _, err := e.Store.AcquireLease(store.Lease{
-			Handle:         "codex-09",
-			Place:          store.Place{Server: fakeServer, SessionID: "session:solar", WindowID: "window:crew", BlockID: "block:crew"},
+			Handle: "codex-09",
+			Server: fakeServer, SessionID: "session:solar", WindowID: "window:crew", BlockID: "block:crew",
 			ServerInstance: "i-older",
 			Incarnation:    incarnation(fakeServer, liveCrew.Process.Pid),
 			AcquiredAt:     e.Now(),
@@ -717,8 +717,8 @@ func TestGhostProbeDoesNotEvictFreshLeaseAfterRexRestart(t *testing.T) {
 			t.Fatal(err)
 		}
 		if _, err := e.Store.AcquireLease(store.Lease{
-			Handle:         "codex-09",
-			Place:          store.Place{Server: fakeServer, SessionID: "session:solar", WindowID: "window:ghost", BlockID: "block:ghost"},
+			Handle: "codex-09",
+			Server: fakeServer, SessionID: "session:solar", WindowID: "window:ghost", BlockID: "block:ghost",
 			ServerInstance: "i-old",
 			AcquiredAt:     e.Now(),
 		}, e.Now()); err != nil {

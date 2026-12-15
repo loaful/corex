@@ -11,6 +11,7 @@ import (
 	"go/types"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -2558,9 +2559,7 @@ func analyzeSynthetic(t *testing.T, pkgs map[string]map[string]string, sites map
 	all := map[string]map[string]string{
 		"example/fsutil": {"fsutil.go": syntheticFsutilSource},
 	}
-	for ip, files := range pkgs {
-		all[ip] = files
-	}
+	maps.Copy(all, pkgs)
 	fset := token.NewFileSet()
 	checked := map[string]*types.Package{}
 	stdImp := importer.Default()
@@ -2934,7 +2933,7 @@ func analyzeLockOrder(prog *loadedProgram, fsutilPath string, siteMap map[string
 	// Fixed-point passes so locks held across callback invocations (including
 	// multi-hop forwarded callbacks like Gate.Grant -> Gate.update -> Gate.change)
 	// and returned cleanup closure reach propagate to convergence.
-	for pass := 0; pass < 12; pass++ {
+	for range 12 {
 		a.resetPassState()
 		for _, id := range a.sortedFuncIDs() {
 			a.analyzeFunc(a.funcs[id])
@@ -2949,9 +2948,7 @@ func analyzeLockOrder(prog *loadedProgram, fsutilPath string, siteMap map[string
 	// Build final lock-order graph combining direct edges and interprocedural
 	// held-call edges.
 	edges := map[lockEdgeKey]string{}
-	for k, w := range a.directEdges {
-		edges[k] = w
-	}
+	maps.Copy(edges, a.directEdges)
 
 	reachCache := map[funcID]map[string]string{}
 	computeReach := func(start funcID) map[string]string {
@@ -4236,7 +4233,7 @@ func (a *lockAnalyzer) collectLexicalBindings() {
 		markFuncRetUnres(fe.id, idx)
 	}
 
-	for iter := 0; iter < 16; iter++ {
+	for range 16 {
 		changed = false
 		// Package-level var initializers.
 		for _, lp := range a.prog.pkgs {
@@ -4504,9 +4501,7 @@ func (s *execState) clone() *execState {
 		defers:          slices.Clone(s.defers),
 		returned:        s.returned,
 	}
-	for k, v := range s.active {
-		c.active[k] = v
-	}
+	maps.Copy(c.active, s.active)
 	for k, v := range s.tokCleanups {
 		c.tokCleanups[k] = slices.Clone(v)
 	}
@@ -4523,24 +4518,14 @@ func (s *execState) clone() *execState {
 	for k, v := range s.varFsutil {
 		c.varFsutil[k] = slices.Clone(v)
 	}
-	for k, v := range s.varUnresolved {
-		c.varUnresolved[k] = v
-	}
-	for k, v := range s.varHasNonInline {
-		c.varHasNonInline[k] = v
-	}
-	for k, v := range s.varLexUnlock {
-		c.varLexUnlock[k] = v
-	}
+	maps.Copy(c.varUnresolved, s.varUnresolved)
+	maps.Copy(c.varHasNonInline, s.varHasNonInline)
+	maps.Copy(c.varLexUnlock, s.varLexUnlock)
 	for k, v := range s.errGuard {
 		c.errGuard[k] = slices.Clone(v)
 	}
-	for k, v := range s.nilness {
-		c.nilness[k] = v
-	}
-	for k, v := range s.boolFacts {
-		c.boolFacts[k] = v
-	}
+	maps.Copy(c.nilness, s.nilness)
+	maps.Copy(c.boolFacts, s.boolFacts)
 	return c
 }
 
@@ -6364,9 +6349,7 @@ func collapseStatesConservative(dst *execState, states []*execState) {
 		}
 	}
 	for _, other := range states[1:] {
-		for tok, dom := range other.active {
-			m.active[tok] = dom
-		}
+		maps.Copy(m.active, other.active)
 		for tok, cids := range other.tokCleanups {
 			m.tokCleanups[tok] = mergeFuncIDs(m.tokCleanups[tok], cids)
 		}

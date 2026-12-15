@@ -34,7 +34,7 @@ func mustLease(t *testing.T, s Store, l Lease, at time.Time) Lease {
 }
 
 func leaseIn(h core.Handle, block string, pid int) Lease {
-	return Lease{Handle: h, Place: Place{Server: "unix:///rex.sock", SessionID: "session:a", WindowID: "window:1", BlockID: block}, Incarnation: Incarnation{PID: pid, StartTime: int64(pid) * 10}}
+	return Lease{Handle: h, Server: "unix:///rex.sock", SessionID: "session:a", WindowID: "window:1", BlockID: block, Incarnation: Incarnation{PID: pid, StartTime: int64(pid) * 10}}
 }
 
 func TestIdentityRoundTripsAndLists(t *testing.T) {

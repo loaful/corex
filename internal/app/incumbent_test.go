@@ -271,7 +271,7 @@ func callerWorld(t *testing.T, server string, inc func(pid int) store.Incarnatio
 		t.Fatal(err)
 	}
 	pid := agentProc.Process.Pid
-	if _, err := e.Store.AcquireLease(store.Lease{Handle: "claude-01", Place: store.Place{Server: server, BlockID: sbIncumbentBlock}, Incarnation: inc(pid)}, time.Now()); err != nil {
+	if _, err := e.Store.AcquireLease(store.Lease{Handle: "claude-01", Server: server, BlockID: sbIncumbentBlock, Incarnation: inc(pid)}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	return e, pid
@@ -385,7 +385,7 @@ func TestDuplicateOfABackgroundJobReadsNoneOfItsMail(t *testing.T) {
 func TestLeaseHeldElsewhereIsAnotherProcessOrServer(t *testing.T) {
 	const local, remote = "unix:///fake.sock", "tcp://remote.example:7070"
 	held := func(server, block string, inc store.Incarnation) agent {
-		l := store.Lease{Handle: "claude-01", Place: store.Place{Server: server, BlockID: block}, Incarnation: inc}
+		l := store.Lease{Handle: "claude-01", Server: server, BlockID: block, Incarnation: inc}
 		return newAgent(store.Identity{Handle: "claude-01"}, &l)
 	}
 	p := store.Incarnation{PID: 42, StartTime: 7}

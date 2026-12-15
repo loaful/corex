@@ -59,7 +59,7 @@ func targets(t *testing.T) []contractTarget {
 				if err := syscall.Kill(st.PID, syscall.SIGKILL); err != nil {
 					t.Fatal(err)
 				}
-				for i := 0; i < 50; i++ {
+				for range 50 {
 					if st, _ := WakeCheck(context.Background(), bin, root, h); !st.Live {
 						return
 					}

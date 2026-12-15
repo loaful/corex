@@ -190,12 +190,10 @@ func TestNotifyPersonalConcurrentRunsSendOnce(t *testing.T) {
 	results := make([]NotifyResult, 4)
 	errs := make([]error, 4)
 	for i := range results {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			n, _ := ParseNotify(NotifyRequest{Ref: "inbox:1", EventID: "ev-race"})
 			results[i], errs[i] = e.NotifyPersonal(context.Background(), n)
-		}()
+		})
 	}
 	wg.Wait()
 	fresh := 0

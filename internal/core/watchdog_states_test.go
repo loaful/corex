@@ -13,7 +13,7 @@ func TestStuckNeedsAHeldDeferralThatIsNotWork(t *testing.T) {
 	run := func(code string, ago ...time.Duration) []Attempt {
 		var h []Attempt
 		for _, d := range ago {
-			h = append(h, Attempt{At: now.Add(-d), Outcome: Outcome{Progress: Deferred, Code: code}})
+			h = append(h, Attempt{At: now.Add(-d), Progress: Deferred, Code: code})
 		}
 		return h
 	}
@@ -30,17 +30,17 @@ func TestStuckNeedsAHeldDeferralThatIsNotWork(t *testing.T) {
 		"working_unconfirmed for 10s": {run(CodeWorkingUnconfirmed, 10*time.Second), 1, false},
 		"stale_quiet unknown for 40s": {run("agent_state_unknown", 40*time.Second, 10*time.Second), 1, true},
 		"no mail":                     {run("box_not_found", time.Hour), 0, false},
-		"accepted last":               {append(run("box_not_found", time.Hour), Attempt{At: now, Outcome: Outcome{Progress: Accepted}}), 1, false},
+		"accepted last":               {append(run("box_not_found", time.Hour), Attempt{At: now, Progress: Accepted}), 1, false},
 		"work ended, box missing 40s": {append(run(CodeAgentWorking, time.Hour), run("box_not_found", 40*time.Second)...), 1, true},
 		"alternating non-working deferrals for 40s": {[]Attempt{
-			{At: now.Add(-40 * time.Second), Outcome: Outcome{Progress: Deferred, Code: "not_submitted"}},
-			{At: now.Add(-20 * time.Second), Outcome: Outcome{Progress: Deferred, Code: "unconfirmed"}},
-			{At: now.Add(-5 * time.Second), Outcome: Outcome{Progress: Deferred, Code: "not_submitted"}},
+			{At: now.Add(-40 * time.Second), Progress: Deferred, Code: "not_submitted"},
+			{At: now.Add(-20 * time.Second), Progress: Deferred, Code: "unconfirmed"},
+			{At: now.Add(-5 * time.Second), Progress: Deferred, Code: "not_submitted"},
 		}, 1, true},
 		"work ended, alternating non-working deferrals only 15s": {[]Attempt{
-			{At: now.Add(-time.Hour), Outcome: Outcome{Progress: Deferred, Code: CodeAgentWorking}},
-			{At: now.Add(-15 * time.Second), Outcome: Outcome{Progress: Deferred, Code: "not_submitted"}},
-			{At: now.Add(-5 * time.Second), Outcome: Outcome{Progress: Deferred, Code: "unconfirmed"}},
+			{At: now.Add(-time.Hour), Progress: Deferred, Code: CodeAgentWorking},
+			{At: now.Add(-15 * time.Second), Progress: Deferred, Code: "not_submitted"},
+			{At: now.Add(-5 * time.Second), Progress: Deferred, Code: "unconfirmed"},
 		}, 1, false},
 	} {
 		if _, _, got := Stuck(tc.history, tc.unread, now); got != tc.want {
@@ -50,8 +50,8 @@ func TestStuckNeedsAHeldDeferralThatIsNotWork(t *testing.T) {
 	// Alternating deferrals report ReportUndelivered (not CodeBoxNotFound), so
 	// a transient box_not_found after draft_in_box never triggers MayMove.
 	mixed := []Attempt{
-		{At: now.Add(-40 * time.Second), Outcome: Outcome{Progress: Deferred, Code: CodeDraftInBox}},
-		{At: now.Add(-5 * time.Second), Outcome: Outcome{Progress: Deferred, Code: CodeBoxNotFound}},
+		{At: now.Add(-40 * time.Second), Progress: Deferred, Code: CodeDraftInBox},
+		{At: now.Add(-5 * time.Second), Progress: Deferred, Code: CodeBoxNotFound},
 	}
 	code, since, ok := Stuck(mixed, 1, now)
 	if !ok || code != ReportUndelivered || !since.Equal(now.Add(-40*time.Second)) {

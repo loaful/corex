@@ -74,9 +74,9 @@ func TestProjectedDelivery(t *testing.T) {
 	o.Unread = []string{"m1", "m2"}
 	o.Announced = map[string]bool{"m1": true, "gone": true}
 	o.Doorbells = []Attempt{
-		{At: t0, Outcome: Outcome{Progress: Accepted}},
-		{At: t0.Add(time.Minute), Outcome: Outcome{Progress: Deferred, Code: "agent_working"}},
-		{At: t0.Add(2 * time.Minute), Outcome: Outcome{Progress: Deferred, Code: "agent_working"}},
+		{At: t0, Progress: Accepted},
+		{At: t0.Add(time.Minute), Progress: Deferred, Code: "agent_working"},
+		{At: t0.Add(2 * time.Minute), Progress: Deferred, Code: "agent_working"},
 	}
 	d := Project(Observations{Agents: []AgentObservation{o}}).Agents[0].Delivery
 	if d.Unread != 2 || d.Announced != 1 || d.InProcess || !d.PendingDoorbell {
@@ -85,7 +85,7 @@ func TestProjectedDelivery(t *testing.T) {
 	if d.Doorbell == nil || d.Doorbell.Code != "agent_working" || !d.Doorbell.Since.Equal(t0.Add(time.Minute)) {
 		t.Fatalf("doorbell %+v: want the run of agent_working since its first attempt", d.Doorbell)
 	}
-	o.Doorbells = append(o.Doorbells, Attempt{At: t0.Add(3 * time.Minute), Outcome: Outcome{Progress: Accepted}})
+	o.Doorbells = append(o.Doorbells, Attempt{At: t0.Add(3 * time.Minute), Progress: Accepted})
 	if d := Project(Observations{Agents: []AgentObservation{o}}).Agents[0].Delivery; d.PendingDoorbell {
 		t.Error("an accepted doorbell is still pending")
 	}
@@ -101,8 +101,8 @@ func TestDoorbellSummaryIsDeliveryStatus(t *testing.T) {
 	now := t0.Add(time.Hour)
 	histories := [][]Attempt{
 		nil,
-		{{At: t0, Outcome: Outcome{Progress: Accepted}}},
-		{{At: t0, Outcome: Outcome{Progress: Deferred, Code: "box_not_found"}}, {At: t0.Add(time.Minute), Outcome: Outcome{Progress: Deferred, Code: "box_not_found"}}},
+		{{At: t0, Progress: Accepted}},
+		{{At: t0, Progress: Deferred, Code: "box_not_found"}, {At: t0.Add(time.Minute), Progress: Deferred, Code: "box_not_found"}},
 	}
 	for _, h := range histories {
 		for _, unread := range []int{0, 1} {

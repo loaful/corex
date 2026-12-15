@@ -432,7 +432,7 @@ func TestWatchdogReportsTheOrchestratorsOwnPaneElsewhere(t *testing.T) {
 		if err := putSeed(e.Store, seedOf(peer)); err != nil {
 			t.Fatal(err)
 		}
-		for i := 0; i < 2; i++ {
+		for range 2 {
 			if err := e.watchPeer(context.Background(), orch, s, orch); err != nil {
 				t.Fatal(err)
 			}

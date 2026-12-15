@@ -77,8 +77,8 @@ func putSeed(st store.Store, s seed) error {
 		at = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	}
 	l, err := st.AcquireLease(store.Lease{
-		Handle:      s.Handle,
-		Place:       store.Place{Server: s.Server, SessionID: s.SessionID, WindowID: s.WindowID, BlockID: s.BlockID},
+		Handle: s.Handle,
+		Server: s.Server, SessionID: s.SessionID, WindowID: s.WindowID, BlockID: s.BlockID,
 		Incarnation: store.Incarnation{PID: s.AgentPID},
 		AcquiredAt:  s.AdoptedAt,
 		Adopting:    s.Adopting,
@@ -153,10 +153,10 @@ func unplant(st store.Store, h core.Handle) error {
 func (s seed) asAgent() agent {
 	id := s.identity()
 	if s.DepartedAt != nil {
-		id.LastPlacement = &store.Placement{Place: store.Place{Server: s.Server, SessionID: s.SessionID, WindowID: s.WindowID, BlockID: s.BlockID}, AcquiredAt: s.AdoptedAt, DepartReason: s.DepartReason, DepartedAt: *s.DepartedAt, Unfinished: s.Departing}
+		id.LastPlacement = &store.Placement{Server: s.Server, SessionID: s.SessionID, WindowID: s.WindowID, BlockID: s.BlockID, AcquiredAt: s.AdoptedAt, DepartReason: s.DepartReason, DepartedAt: *s.DepartedAt, Unfinished: s.Departing}
 		return newAgent(id, nil)
 	}
-	return newAgent(id, &store.Lease{Handle: s.Handle, Place: store.Place{Server: s.Server, SessionID: s.SessionID, WindowID: s.WindowID, BlockID: s.BlockID}, Incarnation: store.Incarnation{PID: s.AgentPID}, AcquiredAt: s.AdoptedAt, Adopting: s.Adopting})
+	return newAgent(id, &store.Lease{Handle: s.Handle, Server: s.Server, SessionID: s.SessionID, WindowID: s.WindowID, BlockID: s.BlockID, Incarnation: store.Incarnation{PID: s.AgentPID}, AcquiredAt: s.AdoptedAt, Adopting: s.Adopting})
 }
 
 // moveThrough moves h's block through sessions in turn (on its server),

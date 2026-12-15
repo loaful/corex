@@ -99,16 +99,14 @@ func TestManagedMailConcurrentDrainsReportEachMessageOnce(t *testing.T) {
 	e, ctx := managedWorld(t)
 	needsAmq(t, e, "amq's read verb")
 	const n = 6
-	for i := 0; i < n; i++ {
+	for range n {
 		sendJSON(t, e, ctx, "codex-01", "--to", "claude-02", "--subject", "s", "--body", "b", "--kind", "todo", "--priority", "urgent")
 	}
 	var mu sync.Mutex
 	seen := map[string]int{}
 	var wg sync.WaitGroup
-	for i := 0; i < 3; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range 3 {
+		wg.Go(func() {
 			var out bytes.Buffer
 			if _, err := e.ManagedMail(ctx, Location{Block: "block:claude-02"}, "drain", []string{"--json", "--limit", "0"}, nil, &out, &out); err != nil {
 				t.Error(err)
@@ -130,7 +128,7 @@ func TestManagedMailConcurrentDrainsReportEachMessageOnce(t *testing.T) {
 					t.Errorf("item fields %v", it)
 				}
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	if len(seen) != n {
@@ -141,7 +139,7 @@ func TestManagedMailConcurrentDrainsReportEachMessageOnce(t *testing.T) {
 			t.Fatalf("%s reported %d times", id, c)
 		}
 	}
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		sendJSON(t, e, ctx, "codex-01", "--to", "claude-02", "--subject", "s", "--body", "b")
 	}
 	if out, _, err := run(t, e, ctx, "claude-02", "drain", "--json", "--limit", "2"); err != nil || !strings.Contains(out, `"count": 2`) {

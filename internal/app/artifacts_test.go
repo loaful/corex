@@ -201,7 +201,7 @@ func TestHandbackArtifacts(t *testing.T) {
 		many[i] = ArtifactSpec{Name: fmt.Sprintf("a%02d.md", i), Src: goalSrc}
 	}
 	var overTotal []ArtifactSpec
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		overTotal = append(overTotal, ArtifactSpec{Name: fmt.Sprintf("q%d.md", i), Src: quarter})
 	}
 	for name, specs := range map[string][]ArtifactSpec{
@@ -516,5 +516,5 @@ func TestEpicGrantChecksTheContract(t *testing.T) {
 // personalOperator is the personal agent h as the Operator, for a record it
 // relays.
 func personalOperator(h core.Handle) Operator {
-	return Operator{Agent: &agent{Identity: store.Identity{Handle: h, Role: core.PersonalRole}}}
+	return Operator{Agent: &agent{Handle: h, Role: core.PersonalRole}}
 }

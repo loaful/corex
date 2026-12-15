@@ -41,9 +41,7 @@ func TestLeaseReadersDuringReleaseRace(t *testing.T) {
 	mustIdentity(t, s, Identity{Handle: "codex-02", Kind: core.Codex})
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		for {
 			select {
 			case <-stop:
@@ -60,8 +58,8 @@ func TestLeaseReadersDuringReleaseRace(t *testing.T) {
 				return
 			}
 		}
-	}()
-	for i := 0; i < 300; i++ {
+	})
+	for range 300 {
 		if _, err := s.Leases(); err != nil {
 			t.Errorf("a lockless reader racing ReleaseLease failed: %v", err)
 			break
@@ -82,7 +80,7 @@ func TestLeaseReadersDuringReleaseRace(t *testing.T) {
 func TestLeaseAdvancesEpochAcrossServers(t *testing.T) {
 	s := testStore(t)
 	mustIdentity(t, s, Identity{Handle: "claude-01", Kind: core.Claude})
-	old := Lease{Handle: "claude-01", Place: Place{Server: "tcp://old-host", BlockID: "block:old"}, Incarnation: Incarnation{PID: 42}}
+	old := Lease{Handle: "claude-01", Server: "tcp://old-host", BlockID: "block:old", Incarnation: Incarnation{PID: 42}}
 	first := mustLease(t, s, old, t0)
 	moved := old
 	moved.Place = Place{Server: "tcp://new-host", BlockID: "block:new"}

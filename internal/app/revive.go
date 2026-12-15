@@ -329,7 +329,7 @@ func (e Env) planRevive(ctx context.Context, key core.SessionKey, by agent, pend
 		if !reviveCandidate(rec, required) {
 			continue
 		}
-		p := revivePlan{rec: rec, ReviveAgent: ReviveAgent{Handle: rec.Handle, Kind: rec.Kind, Role: rec.Role, Block: rec.BlockID, AgentSessionID: rec.Session(), Cwd: rec.Cwd}}
+		p := revivePlan{rec: rec, Handle: rec.Handle, Kind: rec.Kind, Role: rec.Role, Block: rec.BlockID, AgentSessionID: rec.Session(), Cwd: rec.Cwd}
 		if rec.Live() {
 			delete(pending, rec.Handle)
 			p.Action, p.Status = ReviveAlreadyLive, ReviveReady

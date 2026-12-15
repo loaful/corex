@@ -391,13 +391,11 @@ func TestTrustConcurrentGrantsKeepEveryKey(t *testing.T) {
 	}
 	var wg sync.WaitGroup
 	for _, d := range dirs {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			if _, err := g.Grant(context.Background(), d, "explicit"); err != nil {
 				t.Error(err)
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	for _, d := range dirs {

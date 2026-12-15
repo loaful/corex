@@ -61,8 +61,8 @@ func (e Env) Join(ctx context.Context, loc Location, crewName, role string) (Joi
 	if err := e.ensureSessionWatcher(rec); err != nil {
 		fmt.Fprintf(Diagnostics, "%v\n", err)
 	}
-	out := Joined{Agent: rec, Label: core.PaneLabel(rec.Handle, rec.Role, rec.Task), Crew: c}
-	out.Briefing = joinNotices(core.BriefNotice(e.briefingIn(ctx, rec, rec.Role, e.sessionCrew(blk.SessionID, rec.Role))))
+	out := Joined{Agent: rec, Label: core.PaneLabel(rec.Handle, rec.Role, rec.Task), Crew: c,
+		Briefing: joinNotices(core.BriefNotice(e.briefingIn(ctx, rec, rec.Role, e.sessionCrew(blk.SessionID, rec.Role))))}
 	if !lead.Lead && core.RoleCaps(rec.Role).Announced {
 		if n := core.LeadNotice(mates); n != "" {
 			out.Briefing = strings.TrimSpace(out.Briefing + "\n\n" + n)

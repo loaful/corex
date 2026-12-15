@@ -206,7 +206,7 @@ func TestSummonLeadSeatClaimsTheSeatUnderTheLock(t *testing.T) {
 	}
 	results := make(chan SummonResult, 2)
 	errs := make(chan error, 2)
-	for i := 0; i < 2; i++ {
+	for range 2 {
 		go func() {
 			r := SummonRequest{Target: architectRole, Subject: "s", Body: "b"}
 			leadSeat(dir, "codex")(&r)
@@ -218,7 +218,7 @@ func TestSummonLeadSeatClaimsTheSeatUnderTheLock(t *testing.T) {
 	time.Sleep(300 * time.Millisecond) // both plan and wait at reserve's lock
 	unlock()
 	actions := map[string]int{}
-	for i := 0; i < 2; i++ {
+	for range 2 {
 		if err := <-errs; err != nil {
 			t.Fatal(err)
 		}
@@ -301,7 +301,7 @@ func TestSummonLeadSeatClaimsAResumeBeforeItsMail(t *testing.T) {
 	}
 	results := make(chan SummonResult, 2)
 	errs := make(chan error, 2)
-	for i := 0; i < 2; i++ {
+	for range 2 {
 		go func() {
 			r := SummonRequest{Target: architectRole, Subject: "s", Body: "b"}
 			leadSeat("", "codex")(&r)
@@ -313,7 +313,7 @@ func TestSummonLeadSeatClaimsAResumeBeforeItsMail(t *testing.T) {
 	time.Sleep(300 * time.Millisecond) // both plan and wait at reserve's lock
 	unlock()
 	actions := map[string]int{}
-	for i := 0; i < 2; i++ {
+	for range 2 {
 		if err := <-errs; err != nil {
 			t.Fatal(err)
 		}

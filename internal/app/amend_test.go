@@ -741,7 +741,7 @@ func TestAmendDrop(t *testing.T) {
 // before the Epic closes, or the approval finds it closed (epic_closed)
 // and notarizes nothing.
 func TestAmendApproveRacesClose(t *testing.T) {
-	for i := 0; i < 6; i++ {
+	for i := range 6 {
 		e, _, loc := closeWorld(t)
 		// The test process stands in for the Epic's Pi agents: the
 		// personal agent's commands run under none of them.

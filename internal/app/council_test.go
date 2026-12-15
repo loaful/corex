@@ -203,7 +203,7 @@ func TestSummonCouncilRefusesWithoutPartialLaunch(t *testing.T) {
 		live := seatOn(core.Codex, 12)
 		add(t, e, live)
 		// The caller, the codex seat and three more: two seats to start would make 7.
-		for i := 0; i < 3; i++ {
+		for i := range 3 {
 			add(t, e, seed{Handle: core.Handle(fmt.Sprintf("pi-%02d", i+2)), Kind: core.Pi, Server: "unix:///fake.sock", BlockID: fmt.Sprintf("block:peer-%d", i), SessionID: "session:s", AgentPID: i + 10, AdoptedAt: e.Now()})
 		}
 		nothing(t, e, term, live, summon(t, e, loc, "reviewer", councilOf(asked)), "cap")

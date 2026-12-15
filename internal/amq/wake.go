@@ -169,7 +169,7 @@ func ReadWakeTarget(root, handle string) (WakeTarget, bool, error) {
 // disagree is discarded and retried.
 func WakeCheck(ctx context.Context, amqBin, root, handle string) (WakeState, error) {
 	var last error
-	for attempt := 0; attempt < 4; attempt++ {
+	for range 4 {
 		before, err := wakeCheckOnce(ctx, amqBin, root, handle)
 		if err != nil {
 			return WakeState{}, err

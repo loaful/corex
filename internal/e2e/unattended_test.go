@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -52,9 +53,7 @@ func (w *world) record(name string) map[string]any {
 	if !live {
 		place, _ = r["last_placement"].(map[string]any)
 	}
-	for k, v := range place {
-		r[k] = v
-	}
+	maps.Copy(r, place)
 	return r
 }
 

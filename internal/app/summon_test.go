@@ -330,7 +330,7 @@ func TestSummonSplitsOnlyWhenAskedAndNeverAStealthAgent(t *testing.T) {
 // refused, and the session never exceeds the cap once both would adopt.
 func TestSummonPendingLaunchesCountTowardTheCap(t *testing.T) {
 	e, term, loc := summonWorld(t)
-	for i := 0; i < 4; i++ {
+	for i := range 4 {
 		add(t, e, seed{Handle: core.Handle(fmt.Sprintf("pi-%02d", i+2)), Kind: core.Pi, Server: "unix:///fake.sock", BlockID: fmt.Sprintf("block:peer-%d", i), SessionID: "session:s", AgentPID: i + 10, AdoptedAt: e.Now()})
 	}
 	auth := func(r *SummonRequest) { r.Asked = "start one" }

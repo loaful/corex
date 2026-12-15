@@ -1,6 +1,7 @@
 package detect
 
 import (
+	"maps"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -51,9 +52,7 @@ func TestProfilesAreValidatedStrictly(t *testing.T) {
 	}
 	build := func(edit func(m map[string]string)) error {
 		m := map[string]string{}
-		for k, v := range good {
-			m[k] = v
-		}
+		maps.Copy(m, good)
 		edit(m)
 		fsys := fstest.MapFS{}
 		for k, v := range m {

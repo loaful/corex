@@ -239,7 +239,7 @@ func TestBlockedNoteNamesTheKindOnlyWhenKnown(t *testing.T) {
 func TestLastDelivery(t *testing.T) {
 	t0 := time.Date(2026, 10, 19, 9, 0, 0, 0, time.UTC)
 	at := func(min int, p Progress, code string) Attempt {
-		return Attempt{At: t0.Add(time.Duration(min) * time.Minute), Outcome: Outcome{Progress: p, Code: code}}
+		return Attempt{At: t0.Add(time.Duration(min) * time.Minute), Progress: p, Code: code}
 	}
 	now := t0.Add(30 * time.Minute)
 	cases := []struct {
@@ -252,7 +252,7 @@ func TestLastDelivery(t *testing.T) {
 		// The streak starts at the first of the identical outcomes, not the last.
 		{"stuck on the same reason", []Attempt{at(1, Accepted, ""), at(7, Deferred, "box_not_found"), at(15, Deferred, "box_not_found"), at(29, Deferred, "box_not_found")}, "deferred box_not_found 23m"},
 		{"a different reason restarts the streak", []Attempt{at(2, Deferred, "agent_working"), at(26, Deferred, "draft_in_box")}, "deferred draft_in_box 4m"},
-		{"seconds", []Attempt{{At: now.Add(-40 * time.Second), Outcome: Outcome{Progress: Failed, Code: "block_gone"}}}, "failed block_gone 40s"},
+		{"seconds", []Attempt{{At: now.Add(-40 * time.Second), Progress: Failed, Code: "block_gone"}}, "failed block_gone 40s"},
 	}
 	for _, c := range cases {
 		if got := LastDelivery(c.history, now); got != c.want {
@@ -323,7 +323,7 @@ func TestBriefNoticeCarriesConventionsThenRole(t *testing.T) {
 func TestDeliveryStatusOnlyCountsARefusedDoorbellWhileMailWaits(t *testing.T) {
 	now := time.Date(2026, 10, 19, 9, 0, 0, 0, time.UTC)
 	at := func(ago time.Duration, p Progress, code string) []Attempt {
-		return []Attempt{{At: now.Add(-ago), Outcome: Outcome{Progress: p, Code: code}}}
+		return []Attempt{{At: now.Add(-ago), Progress: p, Code: code}}
 	}
 	cases := []struct {
 		name    string

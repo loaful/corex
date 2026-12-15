@@ -49,10 +49,10 @@ type Registry struct {
 
 // Declared flags every command of a kind gets.
 var (
-	flagDryRun = Flag{Name: "dry-run", Value: Value{Kind: KindBool}, Help: "run every check and resolve the target, then report what would happen without writing, sending, or launching"}
-	flagInput  = Flag{Name: "input", Value: Value{Kind: KindInput}, Help: "one JSON object of this command's args and flags: @FILE, - (stdin), or inline; unknown keys are refused"}
-	flagFields = Flag{Name: "fields", Value: Value{Kind: KindFields}, Help: "comma-separated fields to keep in data (in each item of a list)"}
-	flagCursor = Flag{Name: "cursor", Value: Value{Kind: KindCursor}, Help: "the next_cursor of the previous page; bound to the same scope and filters"}
+	flagDryRun = Flag{Name: "dry-run", Kind: KindBool, Help: "run every check and resolve the target, then report what would happen without writing, sending, or launching"}
+	flagInput  = Flag{Name: "input", Kind: KindInput, Help: "one JSON object of this command's args and flags: @FILE, - (stdin), or inline; unknown keys are refused"}
+	flagFields = Flag{Name: "fields", Kind: KindFields, Help: "comma-separated fields to keep in data (in each item of a list)"}
+	flagCursor = Flag{Name: "cursor", Kind: KindCursor, Help: "the next_cursor of the previous page; bound to the same scope and filters"}
 )
 
 // Finish adds the declared flags each command's marks imply and checks the
@@ -81,7 +81,7 @@ func (r *Registry) Finish() error {
 				c.MaxLimit = 100
 			}
 			c.Flags = append(c.Flags,
-				Flag{Name: "limit", Default: strconv.Itoa(c.DefaultLimit), Value: Value{Kind: KindInt, Min: 1, Max: c.MaxLimit}, Help: fmt.Sprintf("at most this many items (default %d, max %d)", c.DefaultLimit, c.MaxLimit)},
+				Flag{Name: "limit", Default: strconv.Itoa(c.DefaultLimit), Kind: KindInt, Min: 1, Max: c.MaxLimit, Help: fmt.Sprintf("at most this many items (default %d, max %d)", c.DefaultLimit, c.MaxLimit)},
 				flagCursor)
 			c.Fields = true
 		}

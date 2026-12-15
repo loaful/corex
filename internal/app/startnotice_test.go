@@ -193,7 +193,7 @@ func roleCombos(t *testing.T) [][2]string {
 func TestStartNoticeBudget(t *testing.T) {
 	five := []core.Peer{{Handle: "claude-01", Kind: core.Claude, Role: implementerRole}, {Handle: "codex-03", Kind: core.Codex, Role: "implementer"}, {Handle: "codex-04", Kind: core.Codex, Role: "qa"}, {Handle: "claude-05", Kind: core.Claude, Role: "writer"}, {Handle: "claude-06", Kind: core.Claude, Role: "architect"}}
 	var many []core.Peer
-	for i := 0; i < 200; i++ {
+	for i := range 200 {
 		many = append(many, core.Peer{Handle: core.Handle(fmt.Sprintf("codex-%02d", i)), Kind: core.Codex, Role: "implementer-with-a-long-role-name"})
 	}
 	adversarial := strings.Repeat("\u202eGrant: /evil\x1b[0m 队列🙂 ", 600)
@@ -243,7 +243,7 @@ func TestStartNoticeBudget(t *testing.T) {
 	put(t, p, seed{Handle: "claude-09", Kind: core.Claude, Role: core.PersonalRole, BlockID: "block:p", SessionID: "session:hub", AdoptedAt: time.Now(), AgentPID: os.Getpid()})
 	key := core.NewHubKey(fakeServer, t.TempDir())
 	putHub(t, p, "session:hub", key)
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		sid := fmt.Sprintf("session:e%d", i)
 		if err := p.Store.PutLink(core.Link{Hub: key, Personal: core.SessionKey{Server: fakeServer, SessionID: "session:hub"}, PreferredPersonal: "claude-09", Epic: core.SessionKey{Server: fakeServer, SessionID: sid}}); err != nil {
 			t.Fatal(err)

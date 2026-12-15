@@ -319,13 +319,13 @@ func TestADoorbellInTheSnapshotIsNotToldAgain(t *testing.T) {
 	s := &streamer{e: e, start: start, doorbellAt: map[core.Handle]time.Time{}, receipts: map[core.Handle]map[string]bool{}, dead: map[string]bool{}}
 	obs := core.Observations{Agents: []core.AgentObservation{{
 		Handle:    "codex-reviewer-01",
-		Doorbells: []core.Attempt{{At: start.Add(time.Millisecond), Outcome: core.Outcome{Progress: core.Accepted}}},
+		Doorbells: []core.Attempt{{At: start.Add(time.Millisecond), Progress: core.Accepted}},
 	}}}
 	s.seed(nil, obs)
 	if evs := s.events(nil, obs); len(evs) != 0 {
 		t.Fatalf("the snapshot's doorbell was told again: %+v", evs)
 	}
-	obs.Agents[0].Doorbells = append(obs.Agents[0].Doorbells, core.Attempt{At: start.Add(time.Second), Outcome: core.Outcome{Progress: core.Deferred, Code: "agent_working"}})
+	obs.Agents[0].Doorbells = append(obs.Agents[0].Doorbells, core.Attempt{At: start.Add(time.Second), Progress: core.Deferred, Code: "agent_working"})
 	if evs := s.events(nil, obs); len(evs) != 1 || evs[0].Code != "agent_working" {
 		t.Fatalf("a later doorbell: %+v", evs)
 	}

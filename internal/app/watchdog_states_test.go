@@ -62,7 +62,7 @@ func TestWatchdogResizesAPanePlacedBeforeItsResize(t *testing.T) {
 func TestWatchdogReportsAResizeThatFailsWithoutClaimingIt(t *testing.T) {
 	e, term, orch, s, _ := stuckWorld(t, "", "idle", true)
 	term.resizeErr = errors.New("rex busy")
-	for i := 0; i < 2*core.MaxAttempts+1; i++ {
+	for range 2*core.MaxAttempts + 1 {
 		e.watchdog(context.Background(), orch, s)
 	}
 	if len(term.resizes) > core.MaxAttempts || len(term.writes) != 0 || len(term.detaches) != 1 {

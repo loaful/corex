@@ -454,7 +454,7 @@ func TestAnArrivalBacklogDoesNotHoldTheLifecycleLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	inbox := amq.Inbox(e.Paths.Root(), string(c.rec.Handle))
-	for i := 0; i < 600; i++ {
+	for i := range 600 {
 		if err := os.WriteFile(filepath.Join(inbox, fmt.Sprintf("m%05d.md", i)), []byte("not a message"), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -644,7 +644,7 @@ func TestAReaderMovedDuringItsArrivalGateLosesNoMail(t *testing.T) {
 		t.Fatal(err)
 	}
 	const peerMail = 300
-	for i := 0; i < peerMail; i++ {
+	for range peerMail {
 		if _, _, err := e.AMQ.Post(ctx, e.Paths.Root(), "send", "--me", "codex-09", "--to", string(reader), "--subject", "s", "--body", "b"); err != nil {
 			t.Fatal(err)
 		}

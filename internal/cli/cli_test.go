@@ -27,13 +27,13 @@ func file(t *testing.T, text string) string {
 // handle, a repeatable artifact, and --input.
 func command() *Command {
 	return &Command{Path: []string{"t"}, Input: true,
-		Args: []Arg{{Name: "report", Value: Value{Kind: KindBody}}},
+		Args: []Arg{{Name: "report", Kind: KindBody}},
 		Flags: []Flag{
-			{Name: "body", Value: Value{Kind: KindBody}},
-			{Name: "to", Value: Value{Kind: KindHandle}},
-			{Name: "artifact", Repeat: true, Value: Value{Kind: KindArtifact}},
-			{Name: "limit", Value: Value{Kind: KindInt, Min: 1, Max: 5}},
-			{Name: "input", Value: Value{Kind: KindInput}},
+			{Name: "body", Kind: KindBody},
+			{Name: "to", Kind: KindHandle},
+			{Name: "artifact", Repeat: true, Kind: KindArtifact},
+			{Name: "limit", Kind: KindInt, Min: 1, Max: 5},
+			{Name: "input", Kind: KindInput},
 		}}
 }
 
@@ -162,7 +162,7 @@ func TestSnippet(t *testing.T) {
 // A page is --limit items from the cursor's offset, says whether more
 // remain, and its cursor works only for the listing it came from.
 func TestPageAndCursor(t *testing.T) {
-	c := &Command{Path: []string{"t"}, Flags: []Flag{{Name: "limit", Value: Value{Kind: KindInt, Min: 1, Max: 100}}, {Name: "cursor", Value: Value{Kind: KindCursor}}}}
+	c := &Command{Path: []string{"t"}, Flags: []Flag{{Name: "limit", Kind: KindInt, Min: 1, Max: 100}, {Name: "cursor", Kind: KindCursor}}}
 	items := []int{1, 2, 3, 4, 5}
 	in, _ := c.parse([]string{"--limit", "2"})
 	p, err := Page(items, in, "a")
@@ -216,9 +216,9 @@ func TestProject(t *testing.T) {
 func TestInputJSONObjectAndSnakeCaseFlag(t *testing.T) {
 	c := &Command{Path: []string{"t"}, Input: true,
 		Flags: []Flag{
-			{Name: "progress", Value: Value{Kind: KindJSON}},
-			{Name: "clear-progress", Value: Value{Kind: KindBool}},
-			{Name: "input", Value: Value{Kind: KindInput}},
+			{Name: "progress", Kind: KindJSON},
+			{Name: "clear-progress", Kind: KindBool},
+			{Name: "input", Kind: KindInput},
 		}}
 	merge := func(raw string, args ...string) (Input, error) {
 		in, err := c.parse(append(args, "--input", raw))
@@ -294,7 +294,7 @@ func TestSignalledCommandAnswersWithTheSignal(t *testing.T) {
 		var o, e bytes.Buffer
 		ctx, cancel := context.WithCancelCause(context.Background())
 		cancel(fault.New(c.code, "signal"))
-		p := out.Printer{Streams: out.Streams{Stdout: &o, Stderr: &e}, Mode: out.Machine}
+		p := out.Printer{Stdout: &o, Stderr: &e, Mode: out.Machine}
 		code := r.Execute(&Ctx{Context: ctx, Getenv: func(string) string { return "" }, Out: p}, []string{"wait"})
 		if code != c.exit || e.Len() != 0 {
 			t.Errorf("%s stream=%v: exit %d stderr %q", c.code, c.stream, code, e.String())
@@ -312,7 +312,7 @@ func TestSignalledCommandAnswersWithTheSignal(t *testing.T) {
 // value of a flag that takes one, or after --, they are that value.
 func TestGlobalsAreNotFlagValues(t *testing.T) {
 	r := &Registry{Commands: []*Command{{Path: []string{"mail", "send"}, Tier: TierRead, Examples: []string{"a", "b"},
-		Flags: []Flag{{Name: "body", Value: Value{Kind: KindBody}}, {Name: "to", Value: Value{Kind: KindHandle}}, {Name: "dry-run", Value: Value{Kind: KindBool}}},
+		Flags: []Flag{{Name: "body", Kind: KindBody}, {Name: "to", Kind: KindHandle}, {Name: "dry-run", Kind: KindBool}},
 		Run:   func(*Ctx, Input) (Result, error) { return Result{}, nil }}}}
 	if err := r.Finish(); err != nil {
 		t.Fatal(err)
@@ -367,7 +367,7 @@ func TestAllowedFieldsCheckedBeforeGuard(t *testing.T) {
 	}
 	exec := func(args ...string) (int, string) {
 		var o, e bytes.Buffer
-		p := out.Printer{Streams: out.Streams{Stdout: &o, Stderr: &e}, Mode: out.Machine}
+		p := out.Printer{Stdout: &o, Stderr: &e, Mode: out.Machine}
 		code := r.Execute(&Ctx{Context: context.Background(), Getenv: func(string) string { return "" }, Out: p}, args)
 		return code, o.String()
 	}

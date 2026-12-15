@@ -1087,10 +1087,8 @@ func TestPendingProvenanceConcurrentAdmitAndCommitUnderRace(t *testing.T) {
 	rec := recordNamed(t, e, "claude-03")
 	var wg sync.WaitGroup
 	errCh := make(chan error, 8)
-	for i := 0; i < 4; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range 4 {
+		wg.Go(func() {
 			kept, err := e.admit(ctx, rec)
 			if err != nil {
 				errCh <- err
@@ -1099,7 +1097,7 @@ func TestPendingProvenanceConcurrentAdmitAndCommitUnderRace(t *testing.T) {
 			if slices.Contains(kept, "0000-forged-race") {
 				errCh <- errors.New("forged copy admitted under concurrent race")
 			}
-		}()
+		})
 	}
 	close(pq.release)
 	sent := <-done

@@ -325,8 +325,8 @@ func TestTheWatchdogLooksPastAPassiveApprovePlan(t *testing.T) {
 	look := func(c statusCase) core.AgentActivity {
 		e, _ := agyEnv(t, c.kind, c.st, c.vt(t))
 		history := []core.Attempt{
-			{At: e.Now().Add(-2 * core.StuckFor), Outcome: core.Outcome{Progress: core.Deferred, Code: "agent_blocked"}},
-			{At: e.Now().Add(-time.Second), Outcome: core.Outcome{Progress: core.Deferred, Code: "agent_blocked"}},
+			{At: e.Now().Add(-2 * core.StuckFor), Progress: core.Deferred, Code: "agent_blocked"},
+			{At: e.Now().Add(-time.Second), Progress: core.Deferred, Code: "agent_blocked"},
 		}
 		l, stuck, err := e.observe(context.Background(), recordNamed(t, e, "codex"), 1, history)
 		if err != nil || !stuck {

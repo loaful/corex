@@ -144,7 +144,7 @@ func TestPendingCallsKeepTheirPairing(t *testing.T) {
 	rows = append(rows, `{"type":"assistant","uuid":"u1","timestamp":"2026-11-10T01:00:00.000Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"A","name":"Bash"},{"type":"tool_use","id":"B","name":"Read"}]}}`)
 	rows = append(rows, `{"type":"user","uuid":"u2","timestamp":"2026-11-10T01:00:01.000Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"B","content":"b"},{"type":"tool_result","tool_use_id":"A","content":"a"}]}}`)
 	rows = append(rows, `{"type":"assistant","uuid":"u3","timestamp":"2026-11-10T01:00:02.000Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"C","name":"Bash"}]}}`)
-	for i := 0; i < 12; i++ {
+	for i := range 12 {
 		rows = append(rows, `{"type":"assistant","uuid":"m`+string(rune('a'+i))+`","timestamp":"2026-11-10T01:01:00.000Z","message":{"role":"assistant","content":[{"type":"text","text":"chatter"}]}}`)
 	}
 	write(t, filepath.Join(home, ".claude/projects/-Users-x--app/sid-2.jsonl"), strings.Join(rows, "\n")+"\n")

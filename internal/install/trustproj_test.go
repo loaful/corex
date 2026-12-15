@@ -145,13 +145,11 @@ func TestTrustClaudeProjectConcurrentGrantsKeepEveryKey(t *testing.T) {
 	os.WriteFile(file, []byte(claudeJSON), 0o600)
 	var wg sync.WaitGroup
 	for i := range 8 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			if _, err := TrustClaudeProject(context.Background(), file, fmt.Sprintf("/c/%d", i)); err != nil {
 				t.Error(err)
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	trusted, _ := ClaudeTrustedProjects(file)

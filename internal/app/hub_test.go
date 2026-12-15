@@ -471,11 +471,9 @@ func TestEpicCloseRace(t *testing.T) {
 	results := make([]CloseResult, 2)
 	errs := make([]error, 2)
 	for i, l := range []Location{loc, {Block: "block:me2"}} {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			results[i], errs[i] = closeEpic(e, l, CloseRequest{Session: "session:epic", Asked: "close it", OpID: "op-" + string(rune('a'+i))})
-		}()
+		})
 	}
 	wg.Wait()
 	if errs[0] != nil || errs[1] != nil {

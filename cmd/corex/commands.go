@@ -19,17 +19,17 @@ var (
 )
 
 func f(name string, k cli.Kind, help string) cli.Flag {
-	return cli.Flag{Name: name, Value: cli.Value{Kind: k}, Help: help}
+	return cli.Flag{Name: name, Kind: k, Help: help}
 }
 
 func b(name, help string) cli.Flag { return f(name, cli.KindBool, help) }
 
 func enum(name string, vals []string, help string) cli.Flag {
-	return cli.Flag{Name: name, Value: cli.Value{Kind: cli.KindEnum, Enum: vals}, Help: help}
+	return cli.Flag{Name: name, Kind: cli.KindEnum, Enum: vals, Help: help}
 }
 
 func num(name string, def string, min, max int, help string) cli.Flag {
-	return cli.Flag{Name: name, Default: def, Value: cli.Value{Kind: cli.KindInt, Min: min, Max: max}, Help: help}
+	return cli.Flag{Name: name, Default: def, Kind: cli.KindInt, Min: min, Max: max, Help: help}
 }
 
 func req(fl cli.Flag) cli.Flag { fl.Required = true; return fl }
@@ -39,7 +39,7 @@ func dflt(fl cli.Flag, v string) cli.Flag { fl.Default = v; return fl }
 func rep(fl cli.Flag) cli.Flag { fl.Repeat = true; return fl }
 
 func a(name string, k cli.Kind, required bool, help string) cli.Arg {
-	return cli.Arg{Name: name, Required: required, Value: cli.Value{Kind: k}, Help: help}
+	return cli.Arg{Name: name, Required: required, Kind: k, Help: help}
 }
 
 func rest(name string, k cli.Kind, required bool, help string) cli.Arg {
@@ -183,8 +183,8 @@ func commands() []*cli.Command {
 				enum("kind", mailKinds, "the amq kind"),
 				enum("priority", priorities, "the priority"),
 				enum("notify", notifyIntents, "notification intent: wake or passive (default wake; cannot combine passive with --priority urgent)"),
-				{Name: "follow-up", Value: cli.Value{Kind: cli.KindDuration, MaxDuration: "720h"}, Help: "notify you if the recipient has not closed or replied after this duration (e.g. 30m)"},
-				{Name: "news-within", Value: cli.Value{Kind: cli.KindDuration, MaxDuration: "720h"}, Help: "one notice if the recipient sends you nothing about this message within this duration (e.g. 20m)"},
+				{Name: "follow-up", Kind: cli.KindDuration, MaxDuration: "720h", Help: "notify you if the recipient has not closed or replied after this duration (e.g. 30m)"},
+				{Name: "news-within", Kind: cli.KindDuration, MaxDuration: "720h", Help: "one notice if the recipient sends you nothing about this message within this duration (e.g. 20m)"},
 				enum("reminder-notify", notifyIntents, "notification intent of --follow-up and --news-within notices: wake or passive (default wake)"),
 				f("thread", cli.KindThreadID, "the thread; required when --to names more than one distinct handle"),
 				f("refs", cli.KindMessageIDs, "related message ids"),
@@ -203,8 +203,8 @@ func commands() []*cli.Command {
 				enum("kind", mailKinds, "the amq kind"),
 				enum("priority", priorities, "the priority"),
 				enum("notify", notifyIntents, "notification intent: wake or passive (default wake; cannot combine passive with --priority urgent)"),
-				{Name: "follow-up", Value: cli.Value{Kind: cli.KindDuration, MaxDuration: "720h"}, Help: "notify you if the recipient has not closed or replied after this duration (e.g. 30m)"},
-				{Name: "news-within", Value: cli.Value{Kind: cli.KindDuration, MaxDuration: "720h"}, Help: "one notice if the recipient sends you nothing about this message within this duration (e.g. 20m)"},
+				{Name: "follow-up", Kind: cli.KindDuration, MaxDuration: "720h", Help: "notify you if the recipient has not closed or replied after this duration (e.g. 30m)"},
+				{Name: "news-within", Kind: cli.KindDuration, MaxDuration: "720h", Help: "one notice if the recipient sends you nothing about this message within this duration (e.g. 20m)"},
 				enum("reminder-notify", notifyIntents, "notification intent of --follow-up and --news-within notices: wake or passive (default wake)"),
 			},
 			Tier: cli.TierOutward, Mutating: true, DryRun: true, Input: true, Audience: cli.AudienceAgent,
@@ -379,7 +379,7 @@ func commands() []*cli.Command {
 				f("hub", cli.KindDir, "outside a personal agent's pane: the Hub directory (default: the default Hub)"),
 				f("personal", cli.KindHandle, "only Epics this personal agent opened or prefers (outside its pane: names its Hub)"),
 				b("include-closed", "also include recently closed Epics of the Hub from existing lifecycle.json/view.json (default: live only)"),
-				{Name: "closed-within", Value: cli.Value{Kind: cli.KindDuration, MaxDuration: "720h"}, Help: "window for --include-closed (default 24h when --include-closed is set, max 720h; requires --include-closed)"},
+				{Name: "closed-within", Kind: cli.KindDuration, MaxDuration: "720h", Help: "window for --include-closed (default 24h when --include-closed is set, max 720h; requires --include-closed)"},
 			},
 			Tier: cli.TierRead, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardOperator, List: true, FieldModel: epicPage{},
 			Result: "a list of Epics {session_id, name, dir, lifecycle, hand_back, goal_path, narrative, progress, has_view}; progress is null when unrecorded",
@@ -588,7 +588,7 @@ func commands() []*cli.Command {
 		},
 		{
 			Path: path("hub", "reply"), Summary: "(the Operator) answer an entry of the Hub's inbox: its Epic's lead, on its thread",
-			Args: []cli.Arg{{Name: "seq", Required: true, Value: cli.Value{Kind: cli.KindInt, Min: 1, Max: 1000000000}, Help: "the inbox entry answered"}},
+			Args: []cli.Arg{{Name: "seq", Required: true, Kind: cli.KindInt, Min: 1, Max: 1000000000, Help: "the inbox entry answered"}},
 			Flags: []cli.Flag{req(f("body", cli.KindBody, "the answer: text, @FILE, or -")), f("hub", cli.KindDir, "the Hub directory (default: a personal agent's own Hub, else the default Hub)"),
 				f("op-id", cli.KindOpID, "names this answer: a retry sends it once")},
 			Tier: cli.TierOutward, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardOperator,

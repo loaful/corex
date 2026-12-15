@@ -95,16 +95,14 @@ func newReviveWorld(t *testing.T) *reviveWorld {
 		}
 		// Adopted in the background: the revive holds the lifecycle lock
 		// while it types, as the real resumed harness's hook would wait.
-		wg.Add(1)
-		go func() { defer wg.Done(); w.adopt(block, sid) }()
+		wg.Go(func() { w.adopt(block, sid) })
 	}
 	term.started = func(l launch) {
 		sid := launchedSession(l.Command)
 		if sid == "" {
 			return
 		}
-		wg.Add(1)
-		go func() { defer wg.Done(); w.adopt(l.Block, sid) }()
+		wg.Go(func() { w.adopt(l.Block, sid) })
 	}
 	return w
 }
@@ -427,7 +425,7 @@ func TestReviveCommandPerHarness(t *testing.T) {
 		{core.Pi, core.Launch{Effort: "max"}, []string{"pi", "--thinking", "max", "--session", "s-1", "P"}},
 	}
 	for _, c := range cases {
-		rec := agent{Identity: store.Identity{Kind: c.kind, Sessions: []string{"old", "s-1"}}}
+		rec := agent{Kind: c.kind, Sessions: []string{"old", "s-1"}}
 		cmd, ok := reviveCommand(rec, c.launch, "P", true, slices.Clip)
 		if !ok {
 			t.Fatalf("%s: not resumable", c.kind)
@@ -565,14 +563,14 @@ func TestReviveCarriesTheSessionTrustOfAGrantedProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec := recordOf(t, w.e, "pi-03")
-	p := revivePlan{rec: rec, ReviveAgent: ReviveAgent{Cwd: rec.Cwd}}
+	p := revivePlan{rec: rec, Cwd: rec.Cwd}
 	if refusal, err := w.e.planReviveAgent(ctx, key, s, agent{}, false, &p); err != nil || refusal != "" {
 		t.Fatalf("plan: %s %v", refusal, err)
 	}
 	if i := slices.Index(p.cmd, "pi"); i < 0 || !slices.Contains(p.cmd[i:], "--approve") {
 		t.Errorf("pi: %q", p.cmd)
 	}
-	agy := agent{Identity: store.Identity{Kind: core.Agy, Sessions: []string{workerSID}}}
+	agy := agent{Kind: core.Agy, Sessions: []string{workerSID}}
 	cmd, _ := reviveCommand(agy, core.Launch{}, "P", true, func(argv []string) []string { return w.e.trustGate().Args(w.dir, argv) })
 	if i := slices.Index(cmd, "agy"); i < 0 || cmd[i+1] != "--settings" {
 		t.Errorf("agy: %q", cmd)

@@ -461,7 +461,7 @@ func (e Env) commitAdoption(ctx context.Context, p adoptionProbe, kind core.Kind
 			c.replaced = append(c.replaced, left)
 		}
 	}
-	shownAt := agent{Place: store.Place{Server: server, SessionID: blk.SessionID}}
+	shownAt := agent{Server: server, SessionID: blk.SessionID}
 	c.leftOwn = moved && !together(own, shownAt)
 	if !hasOwn {
 		e.seedSentCursor(handle)
@@ -498,8 +498,8 @@ func (e Env) commitAdoption(ctx context.Context, p adoptionProbe, kind core.Kind
 	id.Role = role
 	id = id.WithSession(in.SessionID)
 	lease := store.Lease{
-		Handle:         handle,
-		Place:          store.Place{Server: server, SessionID: blk.SessionID, WindowID: blk.WindowID, BlockID: loc.Block},
+		Handle: handle,
+		Server: server, SessionID: blk.SessionID, WindowID: blk.WindowID, BlockID: loc.Block,
 		ServerInstance: p.srv.InstanceID,
 		Incarnation:    inc,
 		AcquiredAt:     now,
@@ -602,8 +602,8 @@ func (e Env) reconcileAdoption(ctx context.Context, p adoptionProbe, c adoptionC
 	if err != nil {
 		return Adoption{}, err
 	}
-	out := Adoption{Decision: decision, Known: c.known}
-	out.Mates = e.joinSession(ctx, rec, blk, c.recs, c.arrived)
+	out := Adoption{Decision: decision, Known: c.known,
+		Mates: e.joinSession(ctx, rec, blk, c.recs, c.arrived)}
 	if out.LabelErr, err = e.labelPane(ctx, c, p.loc.Block); err != nil {
 		return Adoption{}, err
 	}

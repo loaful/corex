@@ -490,11 +490,9 @@ func TestPutLinkAndCloseEpicForRaceNeverLeavesLiveLinkOnClosedEpic(t *testing.T)
 
 		var linkErr error
 		var wg sync.WaitGroup
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			_, _, linkErr = e.Link(ctx, Location{Block: "block:me2"}, "session:epic", true)
-		}()
+		})
 
 		<-inspectEntered
 		// Start CloseEpicFor concurrently. If Env.Link holds LockEpicLifecycle,

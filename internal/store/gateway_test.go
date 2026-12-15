@@ -377,7 +377,7 @@ func TestPendingProvenanceBindsToSingleMessageID(t *testing.T) {
 		s := Store{P: Paths{Home: t.TempDir()}}
 		legitDigest := PendingContentDigest("legit", "p2p/claude-01__codex-02", []byte("real"))
 		forgedDigest := PendingContentDigest("forged", "p2p/claude-01__codex-02", []byte("spoof"))
-		for round := 0; round < 30; round++ {
+		for round := range 30 {
 			tok := "tok-race-" + time.Duration(round).String()
 			p := Provenance{Token: tok, ContentSHA256: legitDigest, Op: core.OpSend, From: from, To: []core.Endpoint{toA}, At: time.Now().UTC()}
 			if err := s.PendProvenance(p); err != nil {
@@ -385,7 +385,7 @@ func TestPendingProvenanceBindsToSingleMessageID(t *testing.T) {
 			}
 			var wg sync.WaitGroup
 			errCh := make(chan string, 64)
-			for i := 0; i < 6; i++ {
+			for range 6 {
 				wg.Add(3)
 				go func() {
 					defer wg.Done()
@@ -407,15 +407,13 @@ func TestPendingProvenanceBindsToSingleMessageID(t *testing.T) {
 					}
 				}()
 			}
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
+			wg.Go(func() {
 				cp := p
 				cp.ID = "real-1"
 				if err := s.CommitProvenance(cp); err != nil {
 					errCh <- "commit failed: " + err.Error()
 				}
-			}()
+			})
 			wg.Wait()
 			close(errCh)
 			for msg := range errCh {

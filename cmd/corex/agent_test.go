@@ -31,8 +31,8 @@ func putAgent(s store.Store, a testAgent) error {
 		return err
 	}
 	l, err := s.AcquireLease(store.Lease{
-		Handle:      a.Handle,
-		Place:       store.Place{Server: a.Server, SessionID: a.SessionID, WindowID: a.WindowID, BlockID: a.BlockID},
+		Handle: a.Handle,
+		Server: a.Server, SessionID: a.SessionID, WindowID: a.WindowID, BlockID: a.BlockID,
 		Incarnation: store.Incarnation{PID: a.AgentPID},
 		AcquiredAt:  a.AdoptedAt,
 	}, a.AdoptedAt)

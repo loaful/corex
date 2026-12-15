@@ -36,8 +36,8 @@ func TestCallerDistinguishesDeadStaleLeaseFromLiveDuplicate(t *testing.T) {
 			t.Fatal(err)
 		}
 		if _, err := e.Store.AcquireLease(store.Lease{
-			Handle:      "agy-61",
-			Place:       store.Place{Server: "unix:///fake.sock", SessionID: "session:old", BlockID: "block:old"},
+			Handle: "agy-61",
+			Server: "unix:///fake.sock", SessionID: "session:old", BlockID: "block:old",
 			Incarnation: store.Incarnation{PID: dead},
 		}, time.Now()); err != nil {
 			t.Fatal(err)
@@ -111,8 +111,8 @@ func TestResolveOperatorDistinguishesDeadStaleLeaseFromLiveDuplicateWithoutRexIO
 			t.Fatal(err)
 		}
 		if _, err := e.Store.AcquireLease(store.Lease{
-			Handle:      "agy-61",
-			Place:       store.Place{Server: fakeServer, SessionID: "session:old", BlockID: "block:old"},
+			Handle: "agy-61",
+			Server: fakeServer, SessionID: "session:old", BlockID: "block:old",
 			Incarnation: store.Incarnation{PID: dead},
 		}, e.Now()); err != nil {
 			t.Fatal(err)
@@ -154,8 +154,8 @@ func TestResolveOperatorDistinguishesDeadStaleLeaseFromLiveDuplicateWithoutRexIO
 			t.Fatal(err)
 		}
 		if _, err := e.Store.AcquireLease(store.Lease{
-			Handle:      "agy-61",
-			Place:       store.Place{Server: fakeServer, SessionID: "session:old", BlockID: "block:old"},
+			Handle: "agy-61",
+			Server: fakeServer, SessionID: "session:old", BlockID: "block:old",
 			Incarnation: inc,
 		}, e.Now()); err != nil {
 			t.Fatal(err)
@@ -177,8 +177,8 @@ func TestResolveOperatorDistinguishesDeadStaleLeaseFromLiveDuplicateWithoutRexIO
 			t.Fatal(err)
 		}
 		if _, err := e.Store.AcquireLease(store.Lease{
-			Handle:      "agy-61",
-			Place:       store.Place{Server: fakeServer, SessionID: "session:hub", BlockID: "block:inc"},
+			Handle: "agy-61",
+			Server: fakeServer, SessionID: "session:hub", BlockID: "block:inc",
 			Incarnation: realStart(live.Process.Pid),
 		}, e.Now()); err != nil {
 			t.Fatal(err)

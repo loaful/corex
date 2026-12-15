@@ -200,11 +200,9 @@ func TestOpenEpicOpIDRunsAtOnceCreateOneSession(t *testing.T) {
 	results := make([]EpicResult, 2)
 	errs := make([]error, 2)
 	for i := range results {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			results[i], errs[i] = openWithin(e, loc, req, 5*time.Second)
-		}()
+		})
 	}
 	wg.Wait()
 	if errs[0] != nil || errs[1] != nil || results[0].SessionID != results[1].SessionID || results[0].Replayed == results[1].Replayed {

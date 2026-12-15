@@ -262,11 +262,9 @@ func TestEnsureMailboxConcurrentMakers(t *testing.T) {
 			var wg sync.WaitGroup
 			errs := make([]error, len(hs))
 			for i, h := range hs {
-				wg.Add(1)
-				go func() {
-					defer wg.Done()
+				wg.Go(func() {
 					errs[i] = tc.q.EnsureMailbox(ctx, root, h)
-				}()
+				})
 			}
 			wg.Wait()
 			if err := errors.Join(errs...); err != nil {

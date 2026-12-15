@@ -132,7 +132,7 @@ func TestEpicRefreshSchemaAndFieldsProjection(t *testing.T) {
 
 	// --fields as_of,progress works even when Progress is nil (after clear)
 	// because RefreshResult declares progress as a JSON field.
-	cleared := app.RefreshResult{SessionView: app.SessionView{Schema: app.ViewSchema}}
+	cleared := app.RefreshResult{Schema: app.ViewSchema}
 	proj, err := cli.Project(cleared, []string{"as_of", "progress"}, true)
 	if err != nil {
 		t.Fatalf("Project(cleared RefreshResult, as_of,progress) failed: %v", err)
@@ -148,15 +148,13 @@ func TestEpicRefreshSchemaAndFieldsProjection(t *testing.T) {
 	// With progress populated, --fields as_of,progress keeps only those two keys.
 	pct := 30
 	withProg := app.RefreshResult{
-		SessionView: app.SessionView{
-			Schema: app.ViewSchema,
-			Progress: &store.EpicProgress{
-				PlanComplete: true,
-				Slices:       []store.SliceProgress{{ID: "S1", Title: "Core", Stage: store.StageImplementing}},
-				TotalSlices:  1,
-				Percent:      &pct,
-				Revision:     1,
-			},
+		Schema: app.ViewSchema,
+		Progress: &store.EpicProgress{
+			PlanComplete: true,
+			Slices:       []store.SliceProgress{{ID: "S1", Title: "Core", Stage: store.StageImplementing}},
+			TotalSlices:  1,
+			Percent:      &pct,
+			Revision:     1,
 		},
 	}
 	proj2, err := cli.Project(withProg, []string{"as_of", "progress"}, true)

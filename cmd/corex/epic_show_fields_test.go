@@ -218,8 +218,8 @@ func TestEpicShowFieldsOmittedAndPopulated(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := s.AcquireLease(store.Lease{
-		Handle:      "pi-05",
-		Place:       store.Place{Server: srv, SessionID: "session:hub-1", WindowID: "window:3", BlockID: "block:personal"},
+		Handle: "pi-05",
+		Server: srv, SessionID: "session:hub-1", WindowID: "window:3", BlockID: "block:personal",
 		Incarnation: store.Incarnation{PID: 999993},
 		AcquiredAt:  now,
 	}, now); err != nil {

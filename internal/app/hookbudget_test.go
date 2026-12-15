@@ -126,7 +126,7 @@ func TestHookReplyBudget(t *testing.T) {
 func TestHookReplyBoundsQueuedNotes(t *testing.T) {
 	e, _, lead, _ := receiptWorld(t, "design", architectRole, "run it")
 	parts := e.identityParts(context.Background(), Adoption{Agent: lead, Role: lead.Role, Session: lead.SessionID}, "")
-	for i := 0; i < 200; i++ {
+	for i := range 200 {
 		p := core.Peer{Handle: core.Handle("codex-" + strings.Repeat("9", 1+i%5) + string(rune('a'+i%26))), Kind: core.Codex, Role: "implementer"}
 		e.tellMates(context.Background(), p, []core.Peer{peerOf(lead)}, []agent{lead}, core.JoinedNotice(p))
 	}

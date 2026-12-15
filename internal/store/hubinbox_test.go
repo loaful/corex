@@ -95,7 +95,7 @@ func TestHubInboxConcurrentAppends(t *testing.T) {
 			}
 		}
 	}()
-	for i := 0; i < n; i++ {
+	for i := range n {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
@@ -225,7 +225,7 @@ func TestHubInboxUnreadableAndInvalidSidecarsDoNotDowngradeToPending(t *testing.
 	if err != nil || len(got) != 6 {
 		t.Fatalf("HubInbox: %+v %v", got, err)
 	}
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		if got[i].DeliveryState != DeliveryUncertain {
 			t.Errorf("entry %d (%s): DeliveryState = %q, want %q", i, got[i].Delivery, got[i].DeliveryState, DeliveryUncertain)
 		}

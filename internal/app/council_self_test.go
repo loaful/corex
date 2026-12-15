@@ -137,7 +137,7 @@ func TestCouncilSelfSeat(t *testing.T) {
 func TestCouncilSelfSeatCap(t *testing.T) {
 	e, term, loc := designLeadWorld(t)
 	dir := workDir(t, e, "app")
-	for i := 0; i < 4; i++ {
+	for i := range 4 {
 		add(t, e, seed{Handle: core.Handle(fmt.Sprintf("pi-%02d", i+2)), Kind: core.Pi, Server: "unix:///fake.sock", BlockID: fmt.Sprintf("block:peer-%d", i), SessionID: "session:s", AgentPID: i + 10, AdoptedAt: e.Now()})
 	}
 	res := summon(t, e, loc, architectRole, func(r *SummonRequest) {
