@@ -945,21 +945,64 @@ func TestCodexStopTellsAnErrorRowOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	stop("turn-bad")
-	if n := len(inboxOf(t, e, "orch-01")); n != 1 {
-		t.Fatalf("%d turn_error messages after the errored turn, want 1", n)
-	}
 	unlock, err := e.Store.LockHealth(context.Background(), block)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer unlock()
 	start := time.Now()
+	stop("turn-bad")
+	if n := len(inboxOf(t, e, "orch-01")); n != 1 {
+		t.Fatalf("%d turn_error messages after the errored turn, want 1", n)
+	}
 	stop("") // a later turn that wrote nothing, its Stop naming no turn
-	if took := time.Since(start); took > time.Second {
-		t.Fatalf("the Stop hook waited %s on LockHealth", took)
+	if took := time.Since(start); took > 2*time.Second {
+		t.Fatalf("the Stop hooks waited %s on LockHealth", took)
 	}
 	if n := len(inboxOf(t, e, "orch-01")); n != 1 {
 		t.Fatalf("%d turn_error messages, want the earlier error told once", n)
+	}
+}
+
+// A told error row is known by every field its rollout gives it, so a row
+// without an ordinal is told once too, and a later error of the same
+// session, the same words at another time, is told again.
+func TestCodexStopTellsEachErrorRowOnceWithOrWithoutOrdinal(t *testing.T) {
+	row := func(ordinal, at string) string {
+		o := ""
+		if ordinal != "" {
+			o = `"ordinal":` + ordinal + `,`
+		}
+		return `{"timestamp":"` + at + `",` + o + `"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-bad","error":{"message":"stream disconnected before completion"}}}`
+	}
+	for name, ordinal := range map[string]string{"with ordinal": "7", "without ordinal": ""} {
+		t.Run(name, func(t *testing.T) {
+			e, _, _, _, _, _ := healthWorld(t)
+			writeClaude(t, e.TranscriptHome, claudeOK)
+			first := row(ordinal, "2026-11-10T01:59:59.000Z")
+			rollout := writeRollout(t, e.TranscriptHome, codexCall, codexOut, first)
+			stop := func() {
+				t.Helper()
+				if _, err := e.Hook(context.Background(), EventStop, core.Codex, Location{Server: "unix:///fake.sock", Block: block}, HookInput{
+					SessionID: "thread-1", TranscriptPath: []byte(`"` + rollout + `"`),
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			stop()
+			stop()
+			if n := len(inboxOf(t, e, "orch-01")); n != 1 {
+				t.Fatalf("%d turn_error messages for one error row, want 1", n)
+			}
+			again := ordinal
+			if again != "" {
+				again = "9"
+			}
+			writeRollout(t, e.TranscriptHome, codexCall, codexOut, first, codexOut, row(again, "2026-11-10T02:05:00.000Z"))
+			stop()
+			if n := len(inboxOf(t, e, "orch-01")); n != 2 {
+				t.Fatalf("%d turn_error messages after a second error row, want 2", n)
+			}
+		})
 	}
 }

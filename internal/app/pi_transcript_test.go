@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -44,5 +45,35 @@ func TestWatchdogReadsThePiSessionFileTheHarnessReported(t *testing.T) {
 	tail, ok, err := e.agentTail(ctx, rec)
 	if err != nil || !ok || len(tail.Rows) != 2 || tail.Rows[1].ToolID != "tc_1" {
 		t.Fatalf("tail %+v (%v, %v), want the reported file's tool call", tail.Rows, ok, err)
+	}
+}
+
+// The watchdog's transcript look reports what the Pi session file its
+// extension reported shows: a tool call there without a result is told to
+// the orchestrator as tool_hung, though no file of Pi's default directory
+// names the session.
+func TestHealthReportsAHungToolInThePiSessionFileTheHarnessReported(t *testing.T) {
+	e, term, orch, s, _, _ := healthWorld(t)
+	file := filepath.Join(t.TempDir(), "custom-sessions", "2026-11-10T01-00-00-000Z_sid-9.jsonl")
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte(`{"type":"session","id":"sid-9"}
+{"type":"message","id":"m1","timestamp":"2026-11-10T01:30:00.000Z","message":{"role":"assistant","stopReason":"toolUse","content":[{"type":"toolCall","id":"tc_1","name":"bash"}]}}
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	term.windows["block:p"] = "window:1"
+	pi := plant(t, e, seed{Handle: "pi-07", Kind: core.Pi, Server: "unix:///fake.sock", BlockID: "block:p", SessionID: "session:s", WindowID: "window:1",
+		AgentPID: 7, AgentSessionID: "sid-9", AdoptedAt: e.Now(), TranscriptPath: file})
+	if err := e.health(context.Background(), orch, s, pi); err != nil {
+		t.Fatal(err)
+	}
+	var bodies []string
+	for _, id := range inboxOf(t, e, "orch-01") {
+		bodies = append(bodies, mailBody(t, e, "orch-01", id))
+	}
+	if all := strings.Join(bodies, "\n"); !strings.Contains(all, "tool_hung") || !strings.Contains(all, "pi-07") {
+		t.Fatalf("the orchestrator was told:\n%s", all)
 	}
 }

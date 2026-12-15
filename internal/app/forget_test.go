@@ -29,7 +29,7 @@ func occupy(t *testing.T, e Env, h core.Handle) {
 		e.Store.SetTitleState(h, core.TitleState{Desired: "old task"}),
 		e.Store.SetTaskAsked(h, "s-old"),
 		e.Store.PutTurnError(h, store.TurnError{At: at, By: "test"}),
-		e.Store.PutCodexErrorTold(h, store.CodexErrorTold{By: "test", Row: "7", At: at}),
+		e.Store.PutCodexErrorTold(h, store.CodexErrorTold{By: "test", Row: "7", At: at, Digest: "d"}),
 		e.Store.PutTurn(h, store.TurnRecord{Seq: 1, Phase: core.TurnIdle, At: at}),
 		e.Store.AddWindowNote(h, "claude-02 joined your window"),
 		e.Store.TouchActivity(h, at),

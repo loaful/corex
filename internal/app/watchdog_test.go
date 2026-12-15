@@ -526,3 +526,38 @@ func TestStuckCountsFromTheMailsArrival(t *testing.T) {
 		}
 	})
 }
+
+// Mail listed unread and drained before its arrival is read is not mail
+// waiting: the count and the arrival come from one look at the inbox, so a
+// pane is not moved, nor the desktop told, for mail that was read.
+func TestStuckMailDrainedBeforeItsArrivalIsReadIsNotStuck(t *testing.T) {
+	e, term, _, _, now := stuckWorld(t, "", "idle", true)
+	*now = now.Add(core.StuckFor)
+	if err := e.Store.RecordInject("codex", core.Outcome{Progress: core.Deferred, Code: "box_not_found"}, *now); err != nil {
+		t.Fatal(err)
+	}
+	arrivedAt(t, e, "codex", now.Add(-time.Hour))
+	ids, err := amq.Unread(e.Paths.Root(), "codex")
+	if err != nil || len(ids) == 0 {
+		t.Fatalf("unread %v %v", ids, err)
+	}
+	history, err := e.Store.InjectHistory("codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := recordNamed(t, e, "codex")
+	if _, stuck, _ := e.observe(context.Background(), rec, ids, history); !stuck {
+		t.Fatal("setup: the listed mail is not stuck")
+	}
+	for _, id := range ids {
+		if err := os.Remove(filepath.Join(amq.Inbox(e.Paths.Root(), "codex"), id+".md")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if l, stuck, err := e.observe(context.Background(), rec, ids, history); stuck || l.unread != 0 {
+		t.Fatalf("drained mail: stuck %v unread %d err %v; moved: %s", stuck, l.unread, err, acted(term))
+	}
+	if arrived, left := amq.OldestArrival(e.Paths.Root(), "codex", ids); left != 0 || !arrived.IsZero() {
+		t.Fatalf("OldestArrival of drained mail = %v, %d", arrived, left)
+	}
+}

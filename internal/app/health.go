@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"time"
 
@@ -153,11 +155,15 @@ func (e Env) flagged(rec agent) bool {
 // harness's directories.
 func (e Env) agentTail(ctx context.Context, rec agent) (core.Tail, bool, error) {
 	if l := rec.lease; l != nil && l.TranscriptPath != "" {
-		if t, ok, err := transcript.ReadPath(ctx, l.TranscriptPath, rec.Kind, core.TailRows); err == nil && ok {
+		t, ok, err := transcript.ReadPath(ctx, l.TranscriptPath, rec.Kind, core.TailRows)
+		if err == nil && ok {
 			return t, true, nil
 		}
 		if err := ctx.Err(); err != nil {
 			return core.Tail{}, false, err
+		}
+		if err != nil {
+			fmt.Fprintf(Diagnostics, "the session file %s reported: %v; reading its harness's directory\n", rec.Handle, err)
 		}
 	}
 	return transcript.Read(ctx, e.harnessDirs(), rec.Kind, rec.Session(), core.TailRows)
@@ -204,9 +210,12 @@ func (e Env) codexTurnError(ctx context.Context, loc Location, in HookInput) (de
 	if in.TurnID != "" && last.ToolID != "" && last.ToolID != in.TurnID {
 		return "", false
 	}
-	if rec.Handle != "" && last.ID != "" {
-		told := store.CodexErrorTold{By: turnKey(rec), Row: last.ID, At: last.At}
-		if was, ok, err := e.Store.CodexErrorTold(rec.Handle); err == nil && ok && was.By == told.By && was.Row == told.Row && was.At.Equal(told.At) {
+	if rec.Handle != "" {
+		// Every field the rollout gives the row: its ordinal, its time, and
+		// its turn tell two rows apart even when their text is the same.
+		sum := sha256.Sum256([]byte(last.Text))
+		told := store.CodexErrorTold{By: turnKey(rec), Row: last.ID, At: last.At, Turn: last.ToolID, Digest: hex.EncodeToString(sum[:])}
+		if was, ok, err := e.Store.CodexErrorTold(rec.Handle); err == nil && ok && was.By == told.By && was.Row == told.Row && was.At.Equal(told.At) && was.Turn == told.Turn && was.Digest == told.Digest {
 			return "", false
 		}
 		if err := e.Store.PutCodexErrorTold(rec.Handle, told); err != nil {

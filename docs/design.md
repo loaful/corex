@@ -1144,7 +1144,10 @@ failing look is logged and swallowed, so it never stops the watcher.
    deferred with the same reason for 30 s (`core.Stuck`), counted from no
    earlier than the oldest unread message reached the inbox (its file's
    time): new mail behind a run that began for mail since drained waits its
-   own 30 s, and mail as old as the run is undelivered however old. Only a run of
+   own 30 s, and mail as old as the run is undelivered however old. The
+   count and the arrival come from one look at the inbox: mail drained
+   since it was listed is not waiting, and a copy whose file cannot be read
+   counts without a bound. Only a run of
    ledger- or supervisor-backed `agent_working` is exempt: a working agent hears
    of mail through its own hooks and drains it when its step ends, and a
    ledger-backed turn that stays quiet past its profile's `max_quiet` (15 m) degrades
@@ -1195,7 +1198,9 @@ failing look is logged and swallowed, so it never stops the watcher.
    the agent's own transcript (for Pi, the session file its extension
    reported at adoption, `transcript_path` on the lease, since Pi's
    `--session-dir` and settings put it anywhere; else the one the session
-   names in the harness's directory) and pairs tool calls by id, matching no wording.
+   names in the harness's directory; a path that is not a regular file, such
+   as a FIFO, is refused at open without waiting and the directory read
+   instead) and pairs tool calls by id, matching no wording.
    A tool call without a result for 15 minutes is `tool_hung`; a working agent
    whose transcript has not grown for 15 minutes is `stalled`. Antigravity
    steps carry no time, so the conversation database's or its WAL file's
@@ -1548,7 +1553,9 @@ cross-family fallback); its next `SessionStart`, `UserPromptSubmit`,
 minutes. Codex runs Stop after a turn that wrote no row too, and its rollout
 then still ends in the earlier turn's error: the Stop hook notes the error
 row it told for the agent run (`codex-error/<handle>.json`, the hook's own
-file, lock-free like `turn-error/`) and does not tell that row again.
+file, lock-free like `turn-error/`) by every field the rollout gives it (its
+ordinal when it has one, its time, its turn, a digest of its text) and does
+not tell that row again; the same words at another time are told.
 
 **Lazy adoption.** `UserPromptSubmit`, `PostToolUse`, and `Stop` adopt the
 agent first when its block has no live record, and add the identity notice to

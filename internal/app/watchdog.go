@@ -93,10 +93,10 @@ type look struct {
 }
 
 func (e Env) observe(ctx context.Context, rec agent, unread []string, history []core.Attempt) (look, bool, error) {
-	l := look{unread: len(unread)}
+	arrived, left := amq.OldestArrival(e.Paths.Root(), string(rec.Handle), unread)
+	l := look{unread: left}
 	var stuck bool
-	arrived := amq.OldestArrival(e.Paths.Root(), string(rec.Handle), unread)
-	if l.code, l.since, stuck = core.Stuck(history, len(unread), arrived, e.Now()); !stuck {
+	if l.code, l.since, stuck = core.Stuck(history, left, arrived, e.Now()); !stuck {
 		return l, false, nil
 	}
 	snap, err := e.assessActivity(ctx, activityRequest{Agent: &rec, Block: rec.BlockID, Policy: FullScreen})
@@ -677,7 +677,11 @@ func (e Env) watchStuckDelivery(ctx context.Context, orch agent, rec agent, root
 	if len(unread) == 0 || core.Delivered(history) {
 		return e.clearStuckDeliveryEpisode(ctx, orch, rec)
 	}
-	code, since, stuck := core.Stuck(history, len(unread), amq.OldestArrival(root, string(rec.Handle), unread), e.Now())
+	arrived, left := amq.OldestArrival(root, string(rec.Handle), unread)
+	if left == 0 {
+		return e.clearStuckDeliveryEpisode(ctx, orch, rec)
+	}
+	code, since, stuck := core.Stuck(history, left, arrived, e.Now())
 	if !stuck {
 		return nil
 	}

@@ -646,9 +646,11 @@ func (s Store) ClearTurnError(h core.Handle) error {
 // earlier turn's error. Like TurnError it is a file of its own, written
 // whole, so the hook needs no lock and never waits on the watchdog.
 type CodexErrorTold struct {
-	By  string    `json:"by"`
-	Row string    `json:"row"` // the rollout row's id
-	At  time.Time `json:"at"`  // the row's own time
+	By     string    `json:"by"`
+	Row    string    `json:"row,omitempty"`  // the rollout row's id (its ordinal), when it has one
+	At     time.Time `json:"at"`             // the row's own time
+	Turn   string    `json:"turn,omitempty"` // the turn it names
+	Digest string    `json:"digest"`         // sha256 of its text
 }
 
 func (s Store) codexErrorPath(h core.Handle) string {
@@ -668,7 +670,7 @@ func (s Store) CodexErrorTold(h core.Handle) (c CodexErrorTold, ok bool, err err
 	if err := json.Unmarshal(b, &c); err != nil {
 		return CodexErrorTold{}, false, fmt.Errorf("%s: %w", s.codexErrorPath(h), err)
 	}
-	return c, c.Row != "", nil
+	return c, c.Digest != "", nil
 }
 
 // PutCodexErrorTold replaces h's last told Codex error row.

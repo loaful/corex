@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/loaful/corex/internal/amq"
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/detect"
 	"github.com/loaful/corex/internal/rex"
@@ -328,6 +329,12 @@ func TestTheWatchdogLooksPastAPassiveApprovePlan(t *testing.T) {
 			{At: e.Now().Add(-2 * core.StuckFor), Outcome: core.Outcome{Progress: core.Deferred, Code: "agent_blocked"}},
 			{At: e.Now().Add(-time.Second), Outcome: core.Outcome{Progress: core.Deferred, Code: "agent_blocked"}},
 		}
+		// The one unread mail, there since before the deferrals began.
+		inbox := amq.Inbox(e.Paths.Root(), "codex")
+		must(t, os.MkdirAll(inbox, 0o700))
+		must(t, os.WriteFile(filepath.Join(inbox, "m1.md"), nil, 0o600))
+		old := e.Now().Add(-3 * core.StuckFor)
+		must(t, os.Chtimes(filepath.Join(inbox, "m1.md"), old, old))
 		l, stuck, err := e.observe(context.Background(), recordNamed(t, e, "codex"), []string{"m1"}, history)
 		if err != nil || !stuck {
 			t.Fatalf("%s: stuck %v, %v", c.name, stuck, err)
