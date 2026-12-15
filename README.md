@@ -74,7 +74,9 @@ survives: `config.toml`, `crews/`, and the folder-trust book (`trust.json`).
 A version that kept `trust.json` in the state directory is the one exception:
 run the new binary's `corex install setup` before you remove the state
 directory, and it moves the book to the config directory and deletes the old
-copy (`corex install status` warns while one waits). `install setup` stamps the
+copy. Remove the state directory only once `corex install status` reports its
+`trust` check `ok`: it warns while a book waits to move, and fails when the
+book cannot be read, in which case setup kept the old copy. `install setup` stamps the
 state directory with the layout version it writes (`state-version.json`);
 `install status` fails its `state` check when the stamp names another version. Upgrading
 from a pre-rename install is also clean-slate: `corex` never falls back to the

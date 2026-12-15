@@ -1474,10 +1474,12 @@ with a timeout (both harnesses run hook commands through a shell). Outside Rex
 (`REX_BLOCK` unset) every hook exits 0 silently. Hook failures are appended to
 `<state>/logs/hooks.log`, since stderr is discarded. A `SessionStart` that fails
 for a missing prerequisite (no amq, an amq older than 0.172.0, no rex, or a Rex
-server that does not answer) also tells the agent, as its context notice, that
-it was not adopted and what the user installs or starts; that hook exits 0 so
-the harness reads the reply (`app.PrerequisiteNotice`). Every other failure is
-log-only. A shared Codex daemon stays log-only too: its notice would reach
+server that does not answer, refusing or not answering adoption's first
+question within the hook's budget) also tells the agent, as its context
+notice, that it was not adopted and what the user installs or starts; that
+hook exits 0 so the harness reads the reply (`app.PrerequisiteNotice`). A
+Codex internal worker (`transcript_path: null`, `app.Ignored`) is told
+nothing, since it is never seated. Every other failure is log-only. A shared Codex daemon stays log-only too: its notice would reach
 whichever thread fired the hook.
 
 | Hook | Action | Installed timeout / adapter budget |
@@ -1867,8 +1869,10 @@ modeled on `rex skill`. `install setup` and `install remove` are the human's
   (`rex.ResolveBin`, then `rex whoami`), `amq` (`amq.ResolveBin`, then
   `amq --no-update-check --version` against 0.172.0), `state` (the state
   directory's `state-version.json`: `current`, absent, unstamped, or another
-  version), and `trust` (the book's place, and a legacy book that waits to
-  move), each `ok`, `warn`, or `fail` with a `fix`. Each subprocess has 2 s.
+  version), and `trust` (the book's place, that it decodes, and a legacy
+  book that waits to move or cannot be looked up), each `ok`, `warn`, or
+  `fail` with a `fix`. Each probe has 2 s, after which status reports it as
+  not answering and stops waiting for it, even if the subprocess lingers.
   `install setup` runs none of them. It also names a pre-rename
   `rex-amq-adapter` config or state directory still on disk, which nothing
   reads.
@@ -1881,9 +1885,15 @@ modeled on `rex skill`. `install setup` and `install remove` are the human's
   keeps. `install setup`, and every write of the book before it changes
   anything, retires a `trust.json` an earlier version left in the state
   directory under the book's lock: copied to the config directory when no
-  book is there yet, then deleted either way (one that does not decode is
-  left and reported). No read consults the state directory's copy, so a grant
-  or root removed later cannot come back from it. The state directory's old
+  book is there yet, then deleted once a book that decodes stands there. It
+  is kept, and the write fails, when either book does not decode or the
+  legacy one cannot be looked up (a permission error is not taken for
+  none); two paths that name one file (the config directory reached through
+  the state directory) are one book and nothing is retired. No read for
+  trust consults the state directory's copy, so a grant or root removed
+  later cannot come back from it; a dry run (`trust root add|remove
+  --dry-run`) previews the book the write would start from, the waiting
+  legacy book included, and writes nothing. The state directory's old
   `trust.lock` is left in place: unlinking a lock file another process may
   hold fences nothing.
 
@@ -1960,7 +1970,9 @@ modeled on `rex skill`. `install setup` and `install remove` are the human's
   state directory (`~/.local/state/corex`, or
   `COREX_HOME`) before the new binary runs, then runs `install setup`; the
   adapter itself never deletes it (only the legacy `trust.json` in it, once
-  moved). The shared AMQ root lives there, so mail still unread at the
+  moved). A state directory that still holds `trust.json` is deleted only
+  after the new binary's `install setup` moved it and `install status`
+  reports `trust` ok. The shared AMQ root lives there, so mail still unread at the
   upgrade goes with it. Each live agent is adopted afresh at its next hook,
   into `identities/` and `leases/`, under a handle named afresh. Should an old
   waker keep running over a state directory that was not wiped, it calls the
