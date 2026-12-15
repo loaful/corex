@@ -261,3 +261,38 @@ func TestDesignConventionsPayloadRules(t *testing.T) {
 		}
 	}
 }
+
+// OWL-11: design leads must keep council seats alive after handback (no
+// corex agent retire) and in revision rounds mail live seats or resume
+// departed ones by handle rather than re-running --council/--cwd.
+func TestDesignConventionsSeatRetentionAndResumeRules(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	lib := crew.Load("")
+
+	design, ok, err := lib.Conventions("design")
+	if err != nil || !ok {
+		t.Fatalf("design conventions: ok=%v err=%v", ok, err)
+	}
+	if len(design.Text) > 3000 {
+		t.Errorf("design conventions exceed 3000-byte prompt budget: %d bytes", len(design.Text))
+	}
+	for _, want := range []string{
+		"Keep council seats alive after handback until `epic close` (no `corex agent retire`)",
+		"in revision rounds mail live seats or resume departed ones by handle (`corex agent summon <handle>`, never `--council` or `--cwd`)",
+	} {
+		if !strings.Contains(design.Text, want) {
+			t.Errorf("design conventions lack %q:\n%s", want, design.Text)
+		}
+	}
+
+	arch, ok, err := lib.Role("", "architect")
+	if err != nil || !ok {
+		t.Fatalf("architect role: ok=%v err=%v", ok, err)
+	}
+	if len(arch.Text) > 3000 {
+		t.Errorf("architect prompt exceeds 3000-byte budget: %d bytes", len(arch.Text))
+	}
+	if !strings.Contains(arch.Text, "Keep council seats alive after handback (no `corex agent retire`); in revision rounds mail live seats or resume departed ones by handle.") {
+		t.Errorf("architect prompt lacks post-handback seat retention rule:\n%s", arch.Text)
+	}
+}
