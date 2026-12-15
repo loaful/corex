@@ -1064,3 +1064,54 @@ func TestFieldsTextProjectionOrder(t *testing.T) {
 	}
 }
 
+func TestHubInboxTextPagination(t *testing.T) {
+	home := isolate(t)
+	stubTools(t)
+	hub, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := store.Store{P: store.Paths{Home: filepath.Join(home, "state")}}
+	key := core.NewHubKey("unix:///t.sock", hub)
+	if err := s.PutLink(core.Link{
+		Hub:  key,
+		Epic: core.SessionKey{Server: "unix:///t.sock", SessionID: "session:01a1eac4-f222-7d79-9291-9a8a86d39ec3"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for i, kind := range []string{store.InboxHandBack, store.InboxAttention} {
+		if _, _, err := s.AppendHubInbox(context.Background(), hub, store.HubInboxEntry{
+			Epic:      "session:01a1eac4-f222-7d79-9291-9a8a86d39ec3",
+			HubKey:    key,
+			Kind:      kind,
+			By:        "agy-01",
+			DedupeKey: fmt.Sprint("page-k", i),
+		}, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	page1 := invoke(t, "", "hub", "inbox", "--hub", hub, "--limit", "1", "--text")
+	if page1.code != 0 || page1.stderr != "" {
+		t.Fatalf("hub inbox page1 --text: code=%d stderr=%q", page1.code, page1.stderr)
+	}
+	assertNoJSONOrHTMLEscape(t, "hub inbox page1 --text", page1.stdout)
+	if strings.ContainsAny(page1.stdout, "{}") {
+		t.Fatalf("hub inbox page1 --text emitted raw JSON:\n%s", page1.stdout)
+	}
+	if !strings.Contains(page1.stdout, "handback") || !strings.Contains(page1.stdout, "Showing 1 items (truncated); next since: 1") {
+		t.Fatalf("hub inbox page1 --text missing entry or next_since footer:\n%s", page1.stdout)
+	}
+
+	page2 := invoke(t, "", "hub", "inbox", "--hub", hub, "--since", "1", "--limit", "1", "--text")
+	if page2.code != 0 || page2.stderr != "" {
+		t.Fatalf("hub inbox page2 --text: code=%d stderr=%q", page2.code, page2.stderr)
+	}
+	assertNoJSONOrHTMLEscape(t, "hub inbox page2 --text", page2.stdout)
+	if strings.ContainsAny(page2.stdout, "{}") {
+		t.Fatalf("hub inbox page2 --text emitted raw JSON:\n%s", page2.stdout)
+	}
+	if !strings.Contains(page2.stdout, "attention") || strings.Contains(page2.stdout, "handback") || strings.Contains(page2.stdout, "truncated") {
+		t.Fatalf("hub inbox page2 --text unexpected output:\n%s", page2.stdout)
+	}
+}
