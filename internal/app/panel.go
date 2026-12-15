@@ -69,6 +69,9 @@ type panelState struct {
 	label string
 	// told is the last panel told, as panelKey compares it.
 	told []byte
+	// cockpit is the last cockpit told: an Epic that cannot be read this
+	// time is shown as it was then (panelCockpit).
+	cockpit []PanelEpic
 }
 
 // Panel streams the panel of the caller's Rex session, or of session when
@@ -101,12 +104,15 @@ func (s *streamer) panelNow(held []agent) (PanelProjection, error) {
 		// A session Rex could not describe this time keeps its last label.
 		s.panel.label = s.v.sessions[0].label
 	}
-	p, err := s.e.panelProjection(s.scope, s.panel.label, held, s.recs)
+	p, err := s.e.panelProjection(s.scope, s.panel.label, held, s.recs, s.panel.cockpit)
 	if err != nil {
 		return p, err
 	}
-	s.panel.told, err = panelKey(p)
-	return p, err
+	if s.panel.told, err = panelKey(p); err != nil {
+		return p, err
+	}
+	s.panel.cockpit = p.Cockpit
+	return p, nil
 }
 
 // panelTick tells the panel when it changed since it was last told. A look
@@ -126,8 +132,8 @@ func (s *streamer) panelTick(held []agent) error {
 }
 
 // panelProjection builds the panel of session sc labeled label: held are
-// the records in scope, all every record.
-func (e Env) panelProjection(sc Scope, label string, held, all []agent) (PanelProjection, error) {
+// the records in scope, all every record, and last the cockpit last told.
+func (e Env) panelProjection(sc Scope, label string, held, all []agent, last []PanelEpic) (PanelProjection, error) {
 	p := PanelProjection{SessionLabel: label, Attention: map[core.Handle][]string{}}
 	var personal *agent
 	for _, r := range held {
@@ -154,7 +160,7 @@ func (e Env) panelProjection(sc Scope, label string, held, all []agent) (PanelPr
 		return p, err
 	}
 	if personal != nil {
-		if p.Cockpit, err = e.panelCockpit(*personal, all); err != nil {
+		if p.Cockpit, err = e.panelCockpit(*personal, all, last); err != nil {
 			return p, err
 		}
 	}
@@ -225,8 +231,11 @@ func (e Env) handBackView(key core.SessionKey) (*SessionView, error) {
 
 // panelCockpit is the summary of every Epic linked to personal's session,
 // sorted by session id, counted from records and stored views: no Epic's
-// Rex session is asked.
-func (e Env) panelCockpit(personal agent, all []agent) ([]PanelEpic, error) {
+// Rex session is asked. An Epic that cannot be read this time (a view.json
+// that does not decode, a record that does not) is reported and shown as
+// last told, or left out when it never was: its counts are not known, and a
+// zero would say nothing waits in it. The other Epics are told as they are.
+func (e Env) panelCockpit(personal agent, all []agent, last []PanelEpic) ([]PanelEpic, error) {
 	me, err := e.gatewayEndpoint(personal)
 	if err != nil {
 		return nil, err
@@ -237,37 +246,45 @@ func (e Env) panelCockpit(personal agent, all []agent) ([]PanelEpic, error) {
 	}
 	out := []PanelEpic{}
 	for _, l := range links {
-		c, err := e.cockpitEpic(l.Epic)
+		pe, err := e.panelEpic(l.Epic, all)
 		if err != nil {
-			return nil, err
-		}
-		pe := PanelEpic{CockpitEpic: c}
-		if b, ok, err := e.Store.ReadView(l.Epic.SessionID); err != nil {
-			return nil, err
-		} else if ok {
-			var v SessionView
-			if err := json.Unmarshal(b, &v); err != nil {
-				return nil, fmt.Errorf("decode the view of %s: %w", l.Epic.SessionID, err)
+			fmt.Fprintf(Diagnostics, "panel: %v\n", err)
+			if i := slices.IndexFunc(last, func(p PanelEpic) bool { return p.SessionID == l.Epic.SessionID }); i >= 0 {
+				out = append(out, last[i])
 			}
-			pe.OpenObligations = len(v.Obligations)
-		}
-		for _, r := range all {
-			if !r.Live() || r.Server != l.Epic.Server || r.SessionID != l.Epic.SessionID {
-				continue
-			}
-			if core.RoleCaps(r.Role).Crew() {
-				pe.ActiveMembers++
-			}
-			a, err := e.attention(r)
-			if err != nil {
-				return nil, err
-			}
-			pe.OpenAttention += len(a)
+			continue
 		}
 		out = append(out, pe)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].SessionID < out[j].SessionID })
 	return out, nil
+}
+
+// panelEpic is epic's cockpit summary with its live crew, the attention
+// marks on its agents, and the obligations in its view.
+func (e Env) panelEpic(epic core.SessionKey, all []agent) (PanelEpic, error) {
+	c, v, err := e.cockpitEpicView(epic)
+	if err != nil {
+		return PanelEpic{}, err
+	}
+	pe := PanelEpic{CockpitEpic: c}
+	if v != nil {
+		pe.OpenObligations = len(v.Obligations)
+	}
+	for _, r := range all {
+		if !r.Live() || r.Server != epic.Server || r.SessionID != epic.SessionID {
+			continue
+		}
+		if core.RoleCaps(r.Role).Crew() {
+			pe.ActiveMembers++
+		}
+		a, err := e.attention(r)
+		if err != nil {
+			return PanelEpic{}, fmt.Errorf("the attention of %s in %s: %w", r.Handle, epic.SessionID, err)
+		}
+		pe.OpenAttention += len(a)
+	}
+	return pe, nil
 }
 
 // panelKey is p as compared for a change: the view's as_of cursor and its
