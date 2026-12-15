@@ -305,10 +305,10 @@ func (e Env) AwaitCouncil(ctx context.Context, loc Location, r SummonRequest, re
 		wg.Add(1)
 		go func(st *SeatResult, err *error) {
 			defer wg.Done()
-			env.progress("council seat %s (%s): waiting for adoption...", st.Harness, st.Block)
 			wctx, cancel := context.WithTimeout(ctx, timeout)
 			defer cancel()
-			up, e2 := env.AwaitStartup(wctx, st.Block, st.Harness)
+			target := fmt.Sprintf("council seat %s (%s)", st.Harness, st.Block)
+			up, e2 := env.awaitStartup(wctx, st.Block, st.Harness, target)
 			if e2 != nil {
 				*err = e2
 				return
@@ -316,11 +316,6 @@ func (e Env) AwaitCouncil(ctx context.Context, loc Location, r SummonRequest, re
 			st.Startup = up.Status
 			if up.Handle != "" {
 				st.Handle = up.Handle
-			}
-			if up.Status == core.StartupAdopted {
-				env.progress("council seat %s ready (%s)", st.Harness, up.Handle)
-			} else {
-				env.progress("council seat %s %s", st.Harness, up.Status)
 			}
 		}(&res.Seats[i], &errs[i])
 	}

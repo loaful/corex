@@ -425,7 +425,11 @@ func (e Env) consultStatus(ctx context.Context, rcpt store.ConsultReceipt) strin
 // AwaitConsult waits for the consult's adoption: adopted only when this
 // launch's receipt names its consultant, live in its block.
 func (e Env) AwaitConsult(ctx context.Context, res ConsultResult) (ConsultResult, core.Startup, error) {
-	s, err := e.AwaitStartup(ctx, res.Block, res.Harness)
+	target := fmt.Sprintf("consult (%s)", res.Block)
+	if res.Harness != "" {
+		target = fmt.Sprintf("consult %s (%s)", res.Harness, res.Block)
+	}
+	s, err := e.awaitStartup(ctx, res.Block, res.Harness, target)
 	if err != nil {
 		return res, s, err
 	}

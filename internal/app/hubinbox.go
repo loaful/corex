@@ -250,7 +250,7 @@ type HubInboxPage struct {
 }
 
 // hubInboxPoll is how often `hub inbox --wait` reads the inbox again.
-var hubInboxPoll = 200 * time.Millisecond
+const hubInboxPoll = 200 * time.Millisecond
 
 // ReadHubInbox reads, for the Operator (ResolveOperator), the inbox of the
 // Hub in its cockpit's scope (cockpitScope: a personal agent's own Hub,
@@ -281,6 +281,9 @@ func (e Env) ReadHubInbox(ctx context.Context, getenv func(string) string, r Hub
 	deadline := start.Add(r.Wait)
 	waiting := false
 	lastBeat := start
+	grace := e.heartbeatGrace()
+	interval := e.hubInboxHeartbeat()
+	poll := e.hubInboxPollInterval()
 	for {
 		all, err := e.hubInbox(scope.hubDir)
 		if err != nil {
@@ -312,7 +315,7 @@ func (e Env) ReadHubInbox(ctx context.Context, getenv func(string) string, r Hub
 			e.progress("waiting for hub inbox messages (up to %s)...", formatElapsed(r.Wait))
 		} else {
 			now := time.Now()
-			if elapsed := now.Sub(start); elapsed >= progressHeartbeatGrace && now.Sub(lastBeat) >= hubInboxHeartbeatInterval {
+			if elapsed := now.Sub(start); elapsed >= grace && now.Sub(lastBeat) >= interval {
 				e.progress("still waiting for hub inbox messages (%s elapsed)...", formatElapsed(elapsed))
 				lastBeat = now
 			}
@@ -320,7 +323,7 @@ func (e Env) ReadHubInbox(ctx context.Context, getenv func(string) string, r Hub
 		select {
 		case <-ctx.Done():
 			return page, nil
-		case <-time.After(hubInboxPoll):
+		case <-time.After(poll):
 		}
 	}
 }

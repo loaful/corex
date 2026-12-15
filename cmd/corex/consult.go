@@ -38,9 +38,6 @@ func consultOpen(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if res.DryRun || res.Replayed {
 		return cli.Result{Data: res}, nil
 	}
-	if env.Progress != nil {
-		env.Progress("waiting for consult in " + res.Block + " to be adopted...")
-	}
 	res, st, err := env.AwaitConsult(ctx, res)
 	if err != nil {
 		return cli.Result{Data: res}, err

@@ -829,21 +829,18 @@ func (e Env) awaitRevived(ctx context.Context, timeout time.Duration, agents []R
 		if a.Action != ReviveResumedInPlace && a.Action != ReviveRespawned {
 			continue
 		}
-		e.progress("revived agent %s (%s): waiting for adoption...", a.Handle, a.Block)
-		s, err := e.AwaitStartup(ctx, a.Block, a.Kind)
+		target := fmt.Sprintf("revived agent %s (%s)", a.Handle, a.Block)
+		s, err := e.awaitStartup(ctx, a.Block, a.Kind, target)
 		switch {
 		case err != nil:
 			a.Status, a.Note = string(core.StartupTimeout), err.Error()
 			e.progress("revived agent %s failed (%s)", a.Handle, a.Status)
 		case s.Status == core.StartupAdopted && s.Handle == a.Handle:
 			a.Status = ReviveReady
-			e.progress("revived agent %s ready", a.Handle)
 		case s.Status == core.StartupAdopted:
 			a.Status, a.Note = string(s.Status), fmt.Sprintf("the block was adopted as %s, not %s", s.Handle, a.Handle)
-			e.progress("revived agent %s adopted as %s", a.Handle, s.Handle)
 		default:
 			a.Status, a.Note = string(s.Status), s.Note
-			e.progress("revived agent %s %s", a.Handle, a.Status)
 		}
 	}
 }

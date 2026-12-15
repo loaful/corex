@@ -9,7 +9,7 @@ import (
 	"github.com/loaful/corex/internal/rex"
 )
 
-var awaitEvery = 250 * time.Millisecond
+const awaitEvery = 250 * time.Millisecond
 
 // AwaitStartup waits for an outcome of the agent started in block, until ctx
 // ends. It is addressed by a block id the caller already holds, so it reveals
@@ -20,6 +20,17 @@ var awaitEvery = 250 * time.Millisecond
 // One core.StartupWatch judges every look of the wait, so a blocked status
 // is reported only when it holds from one poll to the next.
 func (e Env) AwaitStartup(ctx context.Context, block string, kind core.Kind) (core.Startup, error) {
+	target := block
+	if kind != "" {
+		target = string(kind) + " in " + block
+	}
+	return e.awaitStartup(ctx, block, kind, target)
+}
+
+// awaitStartup is AwaitStartup with a caller-supplied progress label (such as
+// a council seat or revived agent) so start, activity transitions, heartbeats,
+// and completion are emitted once from a single layer.
+func (e Env) awaitStartup(ctx context.Context, block string, kind core.Kind, target string) (core.Startup, error) {
 	// The block is one of the bound server's: a record of another server's
 	// block of the same id is not the agent started here.
 	srv, err := e.Rex.Whoami(ctx)
@@ -33,14 +44,13 @@ func (e Env) AwaitStartup(ctx context.Context, block string, kind core.Kind) (co
 		return core.Startup{}, errors.New("the Rex server reports no endpoint, so the block's agent cannot be told from another server's")
 	}
 	at := Location{Server: srv.Endpoint, Block: block}
-	target := block
-	if kind != "" {
-		target = string(kind) + " in " + block
-	}
 	e.progress("waiting for %s to be adopted...", target)
 	start := time.Now()
 	lastBeat := start
 	lastState := ""
+	grace := e.heartbeatGrace()
+	interval := e.startupHeartbeat()
+	poll := e.awaitPollInterval()
 	var watch core.StartupWatch
 	for {
 		o, err := e.observeStartup(ctx, at, kind)
@@ -64,11 +74,11 @@ func (e Env) AwaitStartup(ctx context.Context, block string, kind core.Kind) (co
 			e.progress("%s: %s (waiting for adoption...)", target, state)
 		}
 		now := time.Now()
-		if elapsed := now.Sub(start); elapsed >= progressHeartbeatGrace && now.Sub(lastBeat) >= startupHeartbeatInterval {
+		if elapsed := now.Sub(start); elapsed >= grace && now.Sub(lastBeat) >= interval {
 			e.progress("still waiting for %s (%s elapsed)...", target, formatElapsed(elapsed))
 			lastBeat = now
 		}
-		if !sleep(ctx, awaitEvery) {
+		if !sleep(ctx, poll) {
 			e.progress("%s startup timed out (%s elapsed)", target, formatElapsed(time.Since(start)))
 			return core.StartupTimedOut(), nil
 		}

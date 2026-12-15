@@ -217,7 +217,7 @@ func (e Env) reconcileOpen(ctx context.Context, o opener, op store.EpicOpRecord,
 	if res.Linked, err = e.linkEpic(ctx, o, op.SessionID); err != nil {
 		errs = append(errs, fmt.Errorf("link: %w", err))
 	}
-	errs = append(errs, e.awaitEpicAgents(ctx, &res)...)
+	errs = append(errs, e.awaitEpicAgents(ctx, seed.Name, &res)...)
 	state := store.EpicPartialStart
 	if res.Lead.Status == core.StartupAdopted {
 		state = store.EpicOpened
@@ -622,10 +622,14 @@ func (e Env) ensureSessionCrew(ctx context.Context, session, crewName string, by
 
 // awaitEpicAgents waits, until ctx ends, for the Epic's lead to be adopted,
 // and fills in how its startup ended.
-func (e Env) awaitEpicAgents(ctx context.Context, res *EpicResult) []error {
+func (e Env) awaitEpicAgents(ctx context.Context, name string, res *EpicResult) []error {
 	var errs []error
 	a := &res.Lead.EpicAgent
-	s, err := e.AwaitStartup(ctx, a.Block, a.harness)
+	target := fmt.Sprintf("epic lead (%s)", a.Block)
+	if name != "" {
+		target = fmt.Sprintf("epic %s lead (%s)", name, a.Block)
+	}
+	s, err := e.awaitStartup(ctx, a.Block, a.harness, target)
 	if err != nil {
 		return append(errs, fmt.Errorf("await %s: %w", a.Block, err))
 	}

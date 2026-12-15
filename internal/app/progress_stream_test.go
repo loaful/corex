@@ -59,6 +59,12 @@ func TestProgressOpenEpicForPhasesAndDryRun(t *testing.T) {
 		t.Fatalf("phase order mismatch: matched %d/%d (%q) in events:\n%s",
 			pos, len(wantOrder), wantOrder[pos], strings.Join(events, "\n"))
 	}
+	if got := countSubstring(events, "waiting for "); got != 1 {
+		t.Fatalf("expected exactly 1 wait-start event, got %d:\n%s", got, strings.Join(events, "\n"))
+	}
+	if got := countSubstring(events, "adopted as claude-03"); got != 1 {
+		t.Fatalf("expected exactly 1 adopted event, got %d:\n%s", got, strings.Join(events, "\n"))
+	}
 }
 
 func TestProgressOpenConsultAndDryRun(t *testing.T) {
@@ -89,20 +95,14 @@ func TestProgressOpenConsultAndDryRun(t *testing.T) {
 func TestProgressAwaitStartupGraceWindowAndHeartbeats(t *testing.T) {
 	// Verify grace window suppresses heartbeats when wait completes in < 2s.
 	t.Run("grace_window_suppresses_heartbeats", func(t *testing.T) {
-		origPoll := awaitEvery
-		origInterval := startupHeartbeatInterval
-		origGrace := progressHeartbeatGrace
-		awaitEvery = 15 * time.Millisecond
-		startupHeartbeatInterval = 25 * time.Millisecond
-		progressHeartbeatGrace = 2 * time.Second
-		t.Cleanup(func() {
-			awaitEvery = origPoll
-			startupHeartbeatInterval = origInterval
-			progressHeartbeatGrace = origGrace
-		})
-
+		t.Parallel()
 		term := &fakeTerm{state: "busy"}
 		e := fixture(t, term)
+		e.progressTiming = progressTiming{
+			awaitPoll:        15 * time.Millisecond,
+			startupHeartbeat: 25 * time.Millisecond,
+			heartbeatGrace:   2 * time.Second,
+		}
 		if err := unplant(e.Store, "codex"); err != nil {
 			t.Fatal(err)
 		}
@@ -125,20 +125,14 @@ func TestProgressAwaitStartupGraceWindowAndHeartbeats(t *testing.T) {
 
 	// Verify state transitions and throttled heartbeats after the grace window.
 	t.Run("state_transition_and_heartbeats", func(t *testing.T) {
-		origPoll := awaitEvery
-		origInterval := startupHeartbeatInterval
-		origGrace := progressHeartbeatGrace
-		awaitEvery = 15 * time.Millisecond
-		startupHeartbeatInterval = 35 * time.Millisecond
-		progressHeartbeatGrace = 20 * time.Millisecond
-		t.Cleanup(func() {
-			awaitEvery = origPoll
-			startupHeartbeatInterval = origInterval
-			progressHeartbeatGrace = origGrace
-		})
-
+		t.Parallel()
 		term := &fakeTerm{states: map[string]rex.Status{block: {State: "working", App: "claude-code"}}}
 		e := fixture(t, term)
+		e.progressTiming = progressTiming{
+			awaitPoll:        15 * time.Millisecond,
+			startupHeartbeat: 35 * time.Millisecond,
+			heartbeatGrace:   20 * time.Millisecond,
+		}
 		if err := unplant(e.Store, "codex"); err != nil {
 			t.Fatal(err)
 		}
@@ -191,12 +185,23 @@ func TestProgressAwaitCouncilConcurrent(t *testing.T) {
 	if err := e.AwaitCouncil(context.Background(), loc, SummonRequest{Kind: "review_request", Subject: "look at #42"}, &res, 2*time.Second); err != nil {
 		t.Fatalf("AwaitCouncil: %v", err)
 	}
+	if len(events) != 6 {
+		t.Fatalf("expected exactly 6 events (1 start + 1 end per seat), got %d:\n%s", len(events), strings.Join(events, "\n"))
+	}
 	for _, k := range []core.Kind{core.Codex, core.Agy, core.Claude} {
-		if !containsSubstring(events, fmt.Sprintf("council seat %s (", k)) {
-			t.Errorf("missing wait-start for seat %s in %v", k, events)
+		startPrefix := fmt.Sprintf("waiting for council seat %s (", k)
+		if got := countSubstring(events, startPrefix); got != 1 {
+			t.Errorf("expected 1 start event for seat %s, got %d in %v", k, got, events)
 		}
-		if !containsSubstring(events, fmt.Sprintf("council seat %s ready", k)) {
-			t.Errorf("missing ready event for seat %s in %v", k, events)
+		endCount := 0
+		seatPrefix := fmt.Sprintf("council seat %s (", k)
+		for _, ev := range events {
+			if strings.HasPrefix(ev, seatPrefix) && strings.Contains(ev, "adopted as ") {
+				endCount++
+			}
+		}
+		if endCount != 1 {
+			t.Errorf("expected 1 end event for seat %s, got %d in %v", k, endCount, events)
 		}
 	}
 	lines := strings.Split(strings.TrimRight(stderr.String(), "\n"), "\n")
@@ -230,14 +235,17 @@ func TestProgressAwaitRevivedPerAgent(t *testing.T) {
 	if agents[0].Status != ReviveReady || agents[1].Status != ReviveReady {
 		t.Fatalf("unexpected statuses: %+v", agents)
 	}
+	if len(events) != 4 {
+		t.Fatalf("expected exactly 4 events (1 start + 1 end per revived agent), got %d:\n%s", len(events), strings.Join(events, "\n"))
+	}
 	for _, want := range []string{
-		"revived agent pi-01 (block:r1): waiting for adoption...",
-		"revived agent pi-01 ready",
-		"revived agent pi-02 (block:r2): waiting for adoption...",
-		"revived agent pi-02 ready",
+		"waiting for revived agent pi-01 (block:r1) to be adopted...",
+		"revived agent pi-01 (block:r1) adopted as pi-01",
+		"waiting for revived agent pi-02 (block:r2) to be adopted...",
+		"revived agent pi-02 (block:r2) adopted as pi-02",
 	} {
-		if !containsSubstring(events, want) {
-			t.Errorf("missing %q in events: %v", want, events)
+		if got := countSubstring(events, want); got != 1 {
+			t.Errorf("expected 1 occurrence of %q, got %d in events: %v", want, got, events)
 		}
 	}
 	if containsSubstring(events, "pi-03") {
@@ -262,17 +270,13 @@ func TestProgressReadHubInboxHeartbeatsAndGrace(t *testing.T) {
 
 	// Short wait within 2s grace window emits wait-start and completion, but zero heartbeats.
 	t.Run("grace_window", func(t *testing.T) {
-		origPoll := hubInboxPoll
-		origInterval := hubInboxHeartbeatInterval
-		origGrace := progressHeartbeatGrace
-		hubInboxPoll = 15 * time.Millisecond
-		hubInboxHeartbeatInterval = 25 * time.Millisecond
-		progressHeartbeatGrace = 2 * time.Second
-		t.Cleanup(func() {
-			hubInboxPoll = origPoll
-			hubInboxHeartbeatInterval = origInterval
-			progressHeartbeatGrace = origGrace
-		})
+		t.Parallel()
+		e, hub := inboxWorld(t)
+		e.progressTiming = progressTiming{
+			hubInboxPoll:      15 * time.Millisecond,
+			hubInboxHeartbeat: 25 * time.Millisecond,
+			heartbeatGrace:    2 * time.Second,
+		}
 
 		var events []string
 		e.Progress = func(msg string) { events = append(events, msg) }
@@ -292,17 +296,13 @@ func TestProgressReadHubInboxHeartbeatsAndGrace(t *testing.T) {
 
 	// Longer wait past grace window emits throttled heartbeats and message arrival.
 	t.Run("heartbeats_and_arrival", func(t *testing.T) {
-		origPoll := hubInboxPoll
-		origInterval := hubInboxHeartbeatInterval
-		origGrace := progressHeartbeatGrace
-		hubInboxPoll = 15 * time.Millisecond
-		hubInboxHeartbeatInterval = 35 * time.Millisecond
-		progressHeartbeatGrace = 20 * time.Millisecond
-		t.Cleanup(func() {
-			hubInboxPoll = origPoll
-			hubInboxHeartbeatInterval = origInterval
-			progressHeartbeatGrace = origGrace
-		})
+		t.Parallel()
+		e, hub := inboxWorld(t)
+		e.progressTiming = progressTiming{
+			hubInboxPoll:      15 * time.Millisecond,
+			hubInboxHeartbeat: 35 * time.Millisecond,
+			heartbeatGrace:    20 * time.Millisecond,
+		}
 
 		var events []string
 		e.Progress = func(msg string) { events = append(events, msg) }
@@ -329,10 +329,15 @@ func TestProgressReadHubInboxHeartbeatsAndGrace(t *testing.T) {
 }
 
 func containsSubstring(items []string, sub string) bool {
+	return countSubstring(items, sub) > 0
+}
+
+func countSubstring(items []string, sub string) int {
+	n := 0
 	for _, s := range items {
 		if strings.Contains(s, sub) {
-			return true
+			n++
 		}
 	}
-	return false
+	return n
 }

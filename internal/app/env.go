@@ -120,16 +120,62 @@ type Env struct {
 	// blocking operations (e.g. startup waits, Epic open/revive, Hub inbox
 	// polling). Nil suppresses progress output (machine mode or tests).
 	Progress func(string)
+	// progressTiming overrides polling and heartbeat cadences in tests so
+	// parallel test cases never mutate package-level timing state.
+	progressTiming progressTiming
 	// preview makes the trust preflight read-only: a summon's --dry-run
 	// runs the real selection on a copy of the Env with it set.
 	preview bool
 }
 
-var (
-	progressHeartbeatGrace    = 2 * time.Second
-	startupHeartbeatInterval  = 5 * time.Second
-	hubInboxHeartbeatInterval = 10 * time.Second
+type progressTiming struct {
+	heartbeatGrace    time.Duration
+	startupHeartbeat  time.Duration
+	hubInboxHeartbeat time.Duration
+	awaitPoll         time.Duration
+	hubInboxPoll      time.Duration
+}
+
+const (
+	defaultProgressHeartbeatGrace    = 2 * time.Second
+	defaultStartupHeartbeatInterval  = 5 * time.Second
+	defaultHubInboxHeartbeatInterval = 10 * time.Second
 )
+
+func (e Env) heartbeatGrace() time.Duration {
+	if e.progressTiming.heartbeatGrace > 0 {
+		return e.progressTiming.heartbeatGrace
+	}
+	return defaultProgressHeartbeatGrace
+}
+
+func (e Env) startupHeartbeat() time.Duration {
+	if e.progressTiming.startupHeartbeat > 0 {
+		return e.progressTiming.startupHeartbeat
+	}
+	return defaultStartupHeartbeatInterval
+}
+
+func (e Env) hubInboxHeartbeat() time.Duration {
+	if e.progressTiming.hubInboxHeartbeat > 0 {
+		return e.progressTiming.hubInboxHeartbeat
+	}
+	return defaultHubInboxHeartbeatInterval
+}
+
+func (e Env) awaitPollInterval() time.Duration {
+	if e.progressTiming.awaitPoll > 0 {
+		return e.progressTiming.awaitPoll
+	}
+	return awaitEvery
+}
+
+func (e Env) hubInboxPollInterval() time.Duration {
+	if e.progressTiming.hubInboxPoll > 0 {
+		return e.progressTiming.hubInboxPoll
+	}
+	return hubInboxPoll
+}
 
 // progress emits a formatted progress update when e.Progress is configured
 // and the Env is not in preview (--dry-run) mode.

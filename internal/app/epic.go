@@ -649,8 +649,7 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 	if res.Linked, err = e.linkEpic(ctx, o, session); err != nil {
 		errs = append(errs, fmt.Errorf("link: %w", err))
 	}
-	e.progress("waiting for epic %s lead (%s) to be adopted...", name, res.Lead.Block)
-	errs = append(errs, e.awaitEpicAgents(ctx, &res)...)
+	errs = append(errs, e.awaitEpicAgents(ctx, name, &res)...)
 	if res.Lead.Status == core.StartupAdopted {
 		if lc, err := e.lockedAdvanceEpic(ctx, seed, store.EpicOpened, rec); err != nil {
 			errs = append(errs, fmt.Errorf("record the lifecycle: %w", err))
