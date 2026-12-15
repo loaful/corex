@@ -51,7 +51,7 @@ var knownFlockSites = map[string]string{
 	"(" + repoModulePath + "/internal/store.Store).LockConsultOp":     "consult_op",
 	"(" + repoModulePath + "/internal/app.Env).sweepIfDue":            "roster_sweep",
 	repoModulePath + "/internal/amq.lockRegistry":                     "amq_registry",
-	"(" + repoModulePath + "/internal/trust.Gate).change":             "trust",
+	"(" + repoModulePath + "/internal/trust.Gate).withLock":           "trust",
 }
 
 // TestFlockLockOrderAcyclic statically parses and type-checks every non-test
