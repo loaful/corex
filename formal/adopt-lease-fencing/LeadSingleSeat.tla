@@ -216,8 +216,9 @@ LeadDropTokenOnError(w) ==
 (* Handle-based resume and retry cleanup (target = "hDep", claim = nil)    *)
 -----------------------------------------------------------------------------
 
-\* UNDER LockLifecycle (reserve):
-\*   1. If hDep is already live: deliver without closing any pane; drop orphan resume tokens.
+\* UNDER LockLifecycle (reserve / live handle delivery):
+\*   1. If hDep is already live: deliver without closing any live pane; drop launched
+\*      orphan resume tokens (preserving non-expired unlaunched reservations).
 \*   2. If an unlaunched resume token for hDep is in flight: refuse (no duplicate launch).
 \*   3. Otherwise, check cap excluding stale launched resume tokens for hDep; on success,
 \*      reap each stale token (closing its pane ONLY when still unadopted and not in livePanes)
@@ -225,7 +226,7 @@ LeadDropTokenOnError(w) ==
 HandleResumeReserve(h) ==
     /\ shState[h] = "idle"
     /\ IF "hDep" \in liveSeats THEN
-          LET stale == {t \in pendingTokens : t.resume = "hDep"}
+          LET stale == {t \in pendingTokens : t.resume = "hDep" /\ t.launched}
               staleOwners == {t.owner : t \in stale}
               closedPanes == (staleOwners \cap unadoptedPanes) \ livePanes
           IN

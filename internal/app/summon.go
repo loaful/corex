@@ -513,7 +513,7 @@ func (e Env) reserve(ctx context.Context, caller agent, s Session, kind string, 
 			}
 			if cur, ok := byHandle[departed.Handle]; ok && cur.Live() && s.holds(cur) {
 				if !dry {
-					e.reapOrphanResumeTokens(ctx, caller, s, recs, allSummons, departed.Handle)
+					e.reapOrphanResumeTokens(ctx, caller, s, recs, allSummons, departed.Handle, now)
 				}
 				return nil, errAlreadyLive{agent: cur}
 			}
@@ -625,20 +625,32 @@ func planResumeCleanup(allSummons map[string]store.Summon, server string, launch
 	return stale, "", stalePending
 }
 
+// isOrphanResumeEligible reports whether sm is an orphan resume token for h in
+// server that may be reaped once h is live: non-expired unlaunched reservations
+// (Block == "") stay intact so an in-flight summoner cannot race a second launch.
+func isOrphanResumeEligible(sm store.Summon, h core.Handle, server string, now time.Time) bool {
+	if !sm.Resumes(h) || (sm.Server != "" && sm.Server != server) {
+		return false
+	}
+	return sm.Block != "" || sm.Expired(now)
+}
+
 // reapOrphanResumeForLiveHandle cleans up same-session orphan resume tokens
 // and their unadopted launch panes on explicit live-handle delivery. It checks
-// the store first so live deliveries with no matching token take no lock and
-// make no Rex call; when one exists, it refreshes placement under LockLifecycle
-// and reuses reapOrphanResumeTokens, logging any error as best-effort.
+// the store first so live deliveries with no eligible orphan token take no lock
+// and make no Rex call; when one exists, it refreshes placement under
+// LockLifecycle and reuses reapOrphanResumeTokens, logging any error as
+// best-effort.
 func (e Env) reapOrphanResumeForLiveHandle(ctx context.Context, caller agent, s Session, h core.Handle) {
 	allSummons, err := e.Store.Summons(s.id)
 	if err != nil {
 		fmt.Fprintf(Diagnostics, "read summon tokens for %s: %v\n", h, err)
 		return
 	}
+	now := e.Now()
 	hasOrphan := false
 	for _, sm := range allSummons {
-		if sm.Resumes(h) && (sm.Server == "" || sm.Server == s.server) {
+		if isOrphanResumeEligible(sm, h, s.server, now) {
 			hasOrphan = true
 			break
 		}
@@ -670,14 +682,16 @@ func (e Env) reapOrphanResumeForLiveHandle(ctx context.Context, caller agent, s 
 		fmt.Fprintf(Diagnostics, "reread summon tokens for %s: %v\n", h, err)
 		return
 	}
-	e.reapOrphanResumeTokens(ctx, caller, s, recs, allSummons, h)
+	e.reapOrphanResumeTokens(ctx, caller, s, recs, allSummons, h, e.Now())
 }
 
-// reapOrphanResumeTokens cleans up stale summon tokens for a handle that is
-// already live in s: any unadopted launch pane is closed via reapStaleResume
-// (which leaves panes holding live or adopted agents untouched). Cleanup
-// failures are logged rather than failing the live delivery.
-func (e Env) reapOrphanResumeTokens(ctx context.Context, caller agent, s Session, recs []agent, allSummons map[string]store.Summon, h core.Handle) {
+// reapOrphanResumeTokens cleans up launched or expired summon tokens for a
+// handle that is already live in s: non-expired unlaunched reservations
+// (Block == "") are preserved for their in-flight summoner, and any unadopted
+// launch pane is closed via reapStaleResume (which leaves panes holding live
+// or adopted agents untouched). Cleanup failures are logged rather than failing
+// the live delivery.
+func (e Env) reapOrphanResumeTokens(ctx context.Context, caller agent, s Session, recs []agent, allSummons map[string]store.Summon, h core.Handle, now time.Time) {
 	keys := make([]string, 0, len(allSummons))
 	for tok := range allSummons {
 		keys = append(keys, tok)
@@ -685,7 +699,7 @@ func (e Env) reapOrphanResumeTokens(ctx context.Context, caller agent, s Session
 	slices.Sort(keys)
 	for _, tok := range keys {
 		sm := allSummons[tok]
-		if !sm.Resumes(h) || (sm.Server != "" && sm.Server != s.server) {
+		if !isOrphanResumeEligible(sm, h, s.server, now) {
 			continue
 		}
 		if err := e.reapStaleResume(ctx, caller, s, recs, staleResume{token: tok, summon: sm}); err != nil {

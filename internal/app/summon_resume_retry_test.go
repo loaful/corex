@@ -335,6 +335,132 @@ func TestSummonResumeRetryNeverClosesLiveAdoptedPane(t *testing.T) {
 		}
 	})
 
+	t.Run("explicit handle live delivery preserves non-expired unlaunched reservation and prevents duplicate launch", func(t *testing.T) {
+		e, term, loc := summonWorld(t)
+		now := e.Now()
+		e.Now = func() time.Time { return now }
+		cwd := workDir(t, e, "app")
+		add(t, e, departed(seed{
+			Handle: "codex-02", Kind: core.Codex, Server: "unix:///fake.sock",
+			BlockID: "block:gone", SessionID: "session:s", Role: architectRole,
+			AgentPID: 2, AgentSessionID: "thread-2", AdoptedAt: now.Add(-time.Hour),
+			Cwd: cwd,
+		}, now.Add(-time.Minute)))
+
+		caller, ok, err := e.agentIn(loc)
+		if err != nil || !ok {
+			t.Fatalf("caller agentIn: ok=%v err=%v", ok, err)
+		}
+		s, err := e.loadSession(context.Background(), caller.Server, caller.SessionID)
+		if err != nil {
+			t.Fatalf("loadSession: %v", err)
+		}
+		dep, ok, err := e.agentOf("codex-02")
+		if err != nil || !ok {
+			t.Fatalf("departed agentOf: ok=%v err=%v", ok, err)
+		}
+
+		// Caller A reserves codex-02 (unlaunched: Block == "") and pauses before Env.resume.
+		tokens, err := e.reserve(context.Background(), caller, s, "todo", nil, "codex-02", []*agent{&dep}, false, nil, false)
+		if err != nil || len(tokens) != 1 {
+			t.Fatalf("reserve A: tokens=%v err=%v", tokens, err)
+		}
+		tokA := tokens[0]
+
+		// codex-02 adopts manually in another pane while A is paused before launch.
+		now = now.Add(10 * time.Second)
+		term.mu.Lock()
+		term.windows["block:manual"] = "window:1"
+		term.mu.Unlock()
+		if _, err := e.Adopt(context.Background(), Location{Block: "block:manual"}, core.Codex, HookInput{
+			SessionID: "thread-2",
+		}); err != nil {
+			t.Fatalf("manual adopt codex-02: %v", err)
+		}
+
+		// Caller B delivers by explicit live handle: must deliver and preserve A's in-flight reservation.
+		resB := summon(t, e, loc, "codex-02")
+		if resB.Action != "deliver" || !resB.Mailed {
+			t.Fatalf("caller B live delivery: %+v", resB)
+		}
+		if _, ok, err := e.Store.Summon(tokA); err != nil || !ok {
+			t.Fatalf("caller B reaped A's active unlaunched reservation %s: ok=%v err=%v", tokA, ok, err)
+		}
+
+		// Manual pane departs before A resumes.
+		now = now.Add(5 * time.Second)
+		if err := e.Depart(context.Background(), Location{Block: "block:manual"}, HookInput{SessionID: "thread-2"}); err != nil {
+			t.Fatalf("depart manual pane: %v", err)
+		}
+
+		// Caller C tries to summon now-departed codex-02: must be refused because A's reservation is still in flight.
+		resC := summon(t, e, loc, "codex-02")
+		if resC.Action != "refused" || !strings.Contains(resC.Reason, "already in progress") {
+			t.Fatalf("caller C should be refused while A is in flight: %+v", resC)
+		}
+
+		// Caller A continues through Env.resume: launches exactly once.
+		resA, err := e.resume(context.Background(), caller, s, SummonRequest{
+			Target: "codex-02", Kind: "todo", Subject: "resume", Body: "go",
+		}, dep, SummonResult{Parent: caller.Handle, Depth: caller.Depth + 1, Token: tokA})
+		if err != nil || resA.Action != "resume" {
+			t.Fatalf("caller A resume: %+v err=%v", resA, err)
+		}
+		if len(term.launches) != 1 {
+			t.Fatalf("launches = %d, want 1", len(term.launches))
+		}
+	})
+
+	t.Run("explicit handle live delivery reaps expired unlaunched reservation", func(t *testing.T) {
+		e, term, loc := summonWorld(t)
+		now := e.Now()
+		e.Now = func() time.Time { return now }
+		cwd := workDir(t, e, "app")
+		add(t, e, departed(seed{
+			Handle: "codex-02", Kind: core.Codex, Server: "unix:///fake.sock",
+			BlockID: "block:gone", SessionID: "session:s", Role: architectRole,
+			AgentPID: 2, AgentSessionID: "thread-2", AdoptedAt: now.Add(-time.Hour),
+			Cwd: cwd,
+		}, now.Add(-time.Minute)))
+
+		caller, ok, err := e.agentIn(loc)
+		if err != nil || !ok {
+			t.Fatalf("caller agentIn: ok=%v err=%v", ok, err)
+		}
+		s, err := e.loadSession(context.Background(), caller.Server, caller.SessionID)
+		if err != nil {
+			t.Fatalf("loadSession: %v", err)
+		}
+		dep, ok, err := e.agentOf("codex-02")
+		if err != nil || !ok {
+			t.Fatalf("departed agentOf: ok=%v err=%v", ok, err)
+		}
+		tokens, err := e.reserve(context.Background(), caller, s, "todo", nil, "codex-02", []*agent{&dep}, false, nil, false)
+		if err != nil || len(tokens) != 1 {
+			t.Fatalf("reserve: tokens=%v err=%v", tokens, err)
+		}
+		tok := tokens[0]
+
+		// Expire the unlaunched reservation and adopt codex-02 in another pane.
+		now = now.Add(store.PendingSummonFor + time.Second)
+		term.mu.Lock()
+		term.windows["block:manual"] = "window:1"
+		term.mu.Unlock()
+		if _, err := e.Adopt(context.Background(), Location{Block: "block:manual"}, core.Codex, HookInput{
+			SessionID: "thread-2",
+		}); err != nil {
+			t.Fatalf("manual adopt codex-02: %v", err)
+		}
+
+		res := summon(t, e, loc, "codex-02")
+		if res.Action != "deliver" || !res.Mailed {
+			t.Fatalf("live delivery: %+v", res)
+		}
+		if _, ok, err := e.Store.Summon(tok); err != nil || ok {
+			t.Fatalf("expired unlaunched reservation %s was not reaped: ok=%v err=%v", tok, ok, err)
+		}
+	})
+
 	t.Run("target adopted between reserve and launchLocked becomes deliver without duplicate pane", func(t *testing.T) {
 		e, term, loc := summonWorld(t)
 		now := e.Now()
