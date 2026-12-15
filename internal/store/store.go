@@ -242,14 +242,10 @@ func (s Store) Announced(h core.Handle) (Ledger, error) {
 func (s Store) SetAnnounced(h core.Handle, ids []string, at time.Time) error {
 	sorted := append([]string{}, ids...)
 	sort.Strings(sorted)
-	b, err := json.Marshal(struct {
+	return writeJSON(s.ledgerPath(h), struct {
 		Announced []string  `json:"announced"`
 		At        time.Time `json:"at"`
 	}{sorted, at.UTC()})
-	if err != nil {
-		return err
-	}
-	return fsutil.WriteAtomic(s.ledgerPath(h), append(b, '\n'))
 }
 
 func (s Store) sentCursorPath(h core.Handle) string {
@@ -367,14 +363,7 @@ func (s Store) TitlesShown(h core.Handle) (map[string]string, error) {
 
 // SetTitlesShown records them.
 func (s Store) SetTitlesShown(h core.Handle, shown map[string]string) error {
-	if err := os.MkdirAll(s.P.titles(), 0o700); err != nil {
-		return err
-	}
-	b, err := json.Marshal(shown)
-	if err != nil {
-		return err
-	}
-	return fsutil.WriteAtomic(s.titlePath(h), append(b, '\n'))
+	return writeJSON(s.titlePath(h), shown)
 }
 
 func (s Store) titlePath(h core.Handle) string {
@@ -401,14 +390,7 @@ func (s Store) TitleState(h core.Handle) (core.TitleState, bool, error) {
 
 // SetTitleState records it.
 func (s Store) SetTitleState(h core.Handle, st core.TitleState) error {
-	if err := os.MkdirAll(s.P.titleStates(), 0o700); err != nil {
-		return err
-	}
-	b, err := json.Marshal(st)
-	if err != nil {
-		return err
-	}
-	return fsutil.WriteAtomic(s.titleStatePath(h), append(b, '\n'))
+	return writeJSON(s.titleStatePath(h), st)
 }
 
 func (s Store) titleStatePath(h core.Handle) string {
@@ -488,11 +470,7 @@ func (s Store) PutTab(t Tab) error {
 	if t.WindowID == "" {
 		return errors.New("a tab ledger entry needs its window")
 	}
-	b, err := json.Marshal(t)
-	if err != nil {
-		return err
-	}
-	return fsutil.WriteAtomic(s.tabPath(t.WindowID), append(b, '\n'))
+	return writeJSON(s.tabPath(t.WindowID), t)
 }
 
 // LockInject serialises the writers of one block's prompt: the injector that
@@ -526,11 +504,7 @@ func (s Store) Episode(block string) (core.Episode, bool, error) {
 // PutEpisode writes an episode before and after each of its steps, so a
 // watchdog that restarts mid-episode continues it instead of repeating it.
 func (s Store) PutEpisode(ep core.Episode) error {
-	b, err := json.Marshal(ep)
-	if err != nil {
-		return err
-	}
-	return fsutil.WriteAtomic(s.episodePath(ep.Block), b)
+	return writeJSON(s.episodePath(ep.Block), ep)
 }
 
 // ClearEpisode ends block's episode.
@@ -586,11 +560,7 @@ func (s Store) HealthMark(block string) (HealthMark, error) {
 }
 
 func (s Store) PutHealthMark(block string, m HealthMark) error {
-	b, err := json.Marshal(m)
-	if err != nil {
-		return err
-	}
-	return fsutil.WriteAtomic(s.healthPath(block), b)
+	return writeJSON(s.healthPath(block), m)
 }
 
 // TurnError is a stop hook's note that the agent run By (turnKey) of a
@@ -623,11 +593,7 @@ func (s Store) TurnError(h core.Handle) (te TurnError, ok bool, err error) {
 
 // PutTurnError replaces h's turn error.
 func (s Store) PutTurnError(h core.Handle, te TurnError) error {
-	b, err := json.Marshal(te)
-	if err != nil {
-		return err
-	}
-	return fsutil.WriteAtomic(s.turnErrorPath(h), b)
+	return writeJSON(s.turnErrorPath(h), te)
 }
 
 // ClearTurnError removes h's turn error.
@@ -663,11 +629,7 @@ func (s Store) summonPath(token string) string {
 
 // PutSummon records a launch about to happen under token.
 func (s Store) PutSummon(token string, sm Summon) error {
-	b, err := json.Marshal(sm)
-	if err != nil {
-		return err
-	}
-	return fsutil.WriteAtomic(s.summonPath(token), b)
+	return writeJSON(s.summonPath(token), sm)
 }
 
 // Summon reads the launch under token without consuming its reservation.
@@ -762,11 +724,7 @@ func (s Store) reservationPath(token string) string {
 
 // PutReservation records r under token.
 func (s Store) PutReservation(token string, r Reservation) error {
-	b, err := json.Marshal(r)
-	if err != nil {
-		return err
-	}
-	return fsutil.WriteAtomic(s.reservationPath(token), b)
+	return writeJSON(s.reservationPath(token), r)
 }
 
 // ReservationOf reads the reservation under token.

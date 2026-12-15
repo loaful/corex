@@ -375,14 +375,7 @@ func (s Store) PutHubInboxDelivery(dir, delivery string, d HubInboxDelivery) err
 		return fmt.Errorf("a Hub inbox delivery record needs attempted, delivered, or hub_only state, not %q", d.State)
 	}
 	path := s.hubInboxDeliveryPath(dir, delivery)
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	b, err := json.Marshal(d)
-	if err != nil {
-		return err
-	}
-	return fsutil.WriteAtomic(path, append(b, '\n'))
+	return writeJSON(path, d)
 }
 
 // ClearHubInboxAttempt removes an unresolved DeliveryAttempted sidecar once

@@ -72,11 +72,7 @@ func (s Store) PutLink(l core.Link) error {
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	b, err := json.Marshal(l)
-	if err != nil {
-		return err
-	}
-	return fsutil.WriteAtomic(path, append(b, '\n'))
+	return writeJSON(path, l)
 }
 
 // DeleteLink removes l; existed is false when there was none.
@@ -539,16 +535,10 @@ func sameRecipients(eps []core.Endpoint, to []string) bool {
 }
 
 func readProvenance(path string) (Provenance, bool, error) {
-	b, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return Provenance{}, false, nil
-	}
-	if err != nil {
-		return Provenance{}, false, err
-	}
 	var p Provenance
-	if err := json.Unmarshal(b, &p); err != nil {
-		return Provenance{}, false, fmt.Errorf("decode %s: %w", path, err)
+	ok, err := readJSON(path, &p)
+	if err != nil || !ok {
+		return Provenance{}, false, err
 	}
 	return p, true, nil
 }
@@ -656,15 +646,4 @@ func (s Store) QuarantineReason(h core.Handle, id string) (Quarantined, error) {
 // inbox, so two of them never both report one message.
 func (s Store) LockConsume(ctx context.Context, h core.Handle) (func(), error) {
 	return fsutil.Flock(ctx, filepath.Join(s.P.ledgers(), "."+fileKey(string(h))+".consume.lock"))
-}
-
-func writeJSON(path string, v any) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	b, err := json.Marshal(v)
-	if err != nil {
-		return err
-	}
-	return fsutil.WriteAtomic(path, append(b, '\n'))
 }

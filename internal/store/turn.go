@@ -82,11 +82,7 @@ func (s Store) PutTurn(h core.Handle, rec TurnRecord) error {
 		return fmt.Errorf("invalid turn phase %q", rec.Phase)
 	}
 	rec.At = rec.At.UTC()
-	b, err := json.Marshal(rec)
-	if err != nil {
-		return err
-	}
-	return fsutil.WriteAtomic(s.turnPath(h), append(b, '\n'))
+	return writeJSON(s.turnPath(h), rec)
 }
 
 // ClearTurn removes h's turn ledger record if present.
