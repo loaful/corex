@@ -62,6 +62,44 @@ func (r *Registry) groupSummary(path []string) string {
 	return ""
 }
 
+type helpRow struct {
+	name    string
+	summary string
+}
+
+func (r *Registry) childRows(prefix []string) ([]helpRow, []CommandInfo) {
+	var rows []helpRow
+	seen := map[string]bool{}
+	var infos []CommandInfo
+	for _, c := range r.Commands {
+		if len(c.Path) <= len(prefix) || !slices.Equal(c.Path[:len(prefix)], prefix) {
+			continue
+		}
+		next := c.Path[len(prefix)]
+		if len(c.Path) == len(prefix)+1 {
+			rows = append(rows, helpRow{next, c.Summary})
+			infos = append(infos, c.Info())
+			continue
+		}
+		if !seen[next] {
+			seen[next] = true
+			rows = append(rows, helpRow{next + " ...", r.groupSummary(append(slices.Clone(prefix), next))})
+		}
+	}
+	return rows, infos
+}
+
+func writeHelpRows(b *strings.Builder, heading string, rows []helpRow) {
+	width := 0
+	for _, rw := range rows {
+		width = max(width, len(rw.name))
+	}
+	fmt.Fprintf(b, "%s:\n", heading)
+	for _, rw := range rows {
+		fmt.Fprintf(b, "  %-*s  %s\n", width, rw.name, rw.summary)
+	}
+}
+
 // groupHelp lists what a group holds: the nouns at the root, a noun's
 // verbs (and sub-nouns) below it.
 func (r *Registry) groupHelp(group []string) Help {
@@ -73,37 +111,12 @@ func (r *Registry) groupHelp(group []string) Help {
 	} else {
 		fmt.Fprintf(&b, "corex %s: %s\n\nUsage: corex %s <verb> [ARGS] [--help]\n\n", name, r.groupSummary(group), name)
 	}
-	type row struct{ name, summary string }
-	var rows []row
-	seen := map[string]bool{}
-	var infos []CommandInfo
-	for _, c := range r.Commands {
-		if len(c.Path) <= len(group) || !slices.Equal(c.Path[:len(group)], group) {
-			continue
-		}
-		next := c.Path[len(group)]
-		if len(c.Path) == len(group)+1 {
-			rows = append(rows, row{next, c.Summary})
-			infos = append(infos, c.Info())
-			continue
-		}
-		if !seen[next] {
-			seen[next] = true
-			rows = append(rows, row{next + " ...", r.groupSummary(append(slices.Clone(group), next))})
-		}
-	}
-	width := 0
-	for _, rw := range rows {
-		width = max(width, len(rw.name))
-	}
+	rows, infos := r.childRows(group)
 	label := "Verbs"
 	if len(group) == 0 {
 		label = "Commands"
 	}
-	fmt.Fprintf(&b, "%s:\n", label)
-	for _, rw := range rows {
-		fmt.Fprintf(&b, "  %-*s  %s\n", width, rw.name, rw.summary)
-	}
+	writeHelpRows(&b, label, rows)
 	if len(group) == 0 {
 		b.WriteString("\nOff a terminal (or with --json) every command prints one v:2 JSON envelope line on stdout\n" +
 			"and nothing on stderr: {ok, v, data, error, meta, warnings}. --text forces text.\n" +
@@ -136,34 +149,10 @@ func (r *Registry) commandHelp(c *Command) Help {
 		traits = append(traits, "for "+strings.Join(c.Roles, ", "))
 	}
 	fmt.Fprintf(&b, "(%s)\n", strings.Join(traits, "; "))
-	type row struct{ name, summary string }
-	var subRows []row
-	seenSub := map[string]bool{}
-	var subInfos []CommandInfo
-	for _, sub := range r.Commands {
-		if len(sub.Path) <= len(c.Path) || !slices.Equal(sub.Path[:len(c.Path)], c.Path) {
-			continue
-		}
-		next := sub.Path[len(c.Path)]
-		if len(sub.Path) == len(c.Path)+1 {
-			subRows = append(subRows, row{next, sub.Summary})
-			subInfos = append(subInfos, sub.Info())
-			continue
-		}
-		if !seenSub[next] {
-			seenSub[next] = true
-			subRows = append(subRows, row{next + " ...", r.groupSummary(append(slices.Clone(c.Path), next))})
-		}
-	}
+	subRows, subInfos := r.childRows(c.Path)
 	if len(subRows) > 0 {
-		width := 0
-		for _, rw := range subRows {
-			width = max(width, len(rw.name))
-		}
-		b.WriteString("\nSubcommands:\n")
-		for _, rw := range subRows {
-			fmt.Fprintf(&b, "  %-*s  %s\n", width, rw.name, rw.summary)
-		}
+		b.WriteByte('\n')
+		writeHelpRows(&b, "Subcommands", subRows)
 	}
 	if len(c.Args) > 0 {
 		b.WriteString("\nArguments:\n")
