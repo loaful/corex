@@ -425,9 +425,9 @@ func verifyProcessLease(rec agent, session string, recs []agent, ancestors []pro
 		}
 	}
 	for i := 1; i < ancIdx; i++ {
-		if harnessProcess(ancestors[i].Name) {
+		if kind, ok := harnessKind(ancestors[i]); ok {
 			return attentionRefused("nested_caller",
-				"this command runs under a nested %s harness (pid %d) below %s", ancestors[i].Name, ancestors[i].PID, rec.Handle)
+				"this command runs under a nested %s harness (pid %d) below %s", kind, ancestors[i].PID, rec.Handle)
 		}
 	}
 	return nil

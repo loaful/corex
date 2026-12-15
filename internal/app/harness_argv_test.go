@@ -1,0 +1,146 @@
+package app
+
+import (
+	"bytes"
+	"encoding/binary"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/store"
+)
+
+func TestHarnessProcessRuntimeArgv(t *testing.T) {
+	p := store.Paths{Home: t.TempDir()}
+	baseEnv := Env{
+		Paths:    p,
+		Store:    store.Store{P: p},
+		Now:      time.Now,
+		FenceDir: filepath.Join(t.TempDir(), "consult"),
+	}
+
+	refused := []struct {
+		name string
+		proc proc
+		want core.Kind
+	}{
+		{"node pi bin", proc{PID: 7004, Name: "node", Args: []string{"node", "/usr/local/bin/pi", "--approve"}}, core.Pi},
+		{"node with flags pi", proc{PID: 7004, Name: "node", Args: []string{"node", "--enable-source-maps", "-r", "dotenv/config", "/opt/homebrew/bin/pi"}}, core.Pi},
+		{"node npm claude-code", proc{PID: 7004, Name: "node", Args: []string{"node", "/usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js"}}, core.Claude},
+		{"node npm codex", proc{PID: 7004, Name: "node", Args: []string{"node", "/usr/local/lib/node_modules/@openai/codex/bin/codex.js"}}, core.Codex},
+		{"node pi-coding-agent", proc{PID: 7004, Name: "node", Args: []string{"node", "/home/u/.npm/node_modules/@mariozechner/pi-coding-agent/dist/cli.js"}}, core.Pi},
+		{"env node pi", proc{PID: 7004, Name: "env", Args: []string{"env", "NODE_OPTIONS=--max-old-space-size=4096", "node", "/usr/local/bin/pi"}}, core.Pi},
+		{"env claude", proc{PID: 7004, Name: "env", Args: []string{"env", "-u", "FOO", "claude", "-p", "hi"}}, core.Claude},
+		{"npx claude-code", proc{PID: 7004, Name: "npx", Args: []string{"npx", "-y", "@anthropic-ai/claude-code"}}, core.Claude},
+	}
+	for _, tc := range refused {
+		t.Run("refuse/"+tc.name, func(t *testing.T) {
+			if got, ok := harnessKind(tc.proc); !ok || got != tc.want {
+				t.Fatalf("harnessKind(%+v) = %q, %v; want %q, true", tc.proc, got, ok, tc.want)
+			}
+			e := baseEnv
+			e.Ancestors = func() ([]proc, error) {
+				return []proc{{PID: 7001, Name: "corex"}, {PID: 7002, Name: "sh"}, tc.proc}, nil
+			}
+			if code, reason := faultOf(e.HumanGate(func(string) string { return "" })); code != fault.GuardDenied || reason != GuardHumanOnly {
+				t.Errorf("HumanGate under %s: got %s/%s, want guard_denied/%s", tc.name, code, reason, GuardHumanOnly)
+			}
+		})
+	}
+
+	allowed := []struct {
+		name string
+		proc proc
+	}{
+		{"plain node no args", proc{PID: 7010, Name: "node"}},
+		{"node bridge", proc{PID: 7010, Name: "node", Args: []string{"node", "/Users/me/her/bridge.js"}}},
+		{"node bridge with claude flag", proc{PID: 7010, Name: "node", Args: []string{"node", "/Users/me/her/bridge.js", "--harness", "claude"}}},
+		{"node eval", proc{PID: 7010, Name: "node", Args: []string{"node", "-e", "console.log('pi')"}}},
+	}
+	for _, tc := range allowed {
+		t.Run("allow/"+tc.name, func(t *testing.T) {
+			if harnessProcess(tc.proc) {
+				t.Fatalf("harnessProcess(%+v) = true, want false", tc.proc)
+			}
+			e := baseEnv
+			e.Ancestors = func() ([]proc, error) {
+				return []proc{{PID: 7001, Name: "corex"}, tc.proc}, nil
+			}
+			if err := e.HumanGate(func(string) string { return "" }); err != nil {
+				t.Errorf("HumanGate under %s: %v", tc.name, err)
+			}
+		})
+	}
+}
+
+func TestParseProcCmdlineAndDarwinProcArgs2(t *testing.T) {
+	got := parseProcCmdline([]byte("node\x00/usr/local/bin/pi\x00--approve\x00"))
+	want := []string{"node", "/usr/local/bin/pi", "--approve"}
+	if !slices.Equal(got, want) {
+		t.Errorf("parseProcCmdline = %q, want %q", got, want)
+	}
+	if got := parseProcCmdline(nil); got != nil {
+		t.Errorf("parseProcCmdline(nil) = %q, want nil", got)
+	}
+
+	var buf bytes.Buffer
+	_ = binary.Write(&buf, binary.LittleEndian, int32(3))
+	buf.WriteString("/usr/local/bin/node\x00\x00\x00")
+	buf.WriteString("node\x00/usr/local/bin/pi\x00--approve\x00")
+	buf.WriteString("HOME=/Users/me\x00PATH=/usr/bin\x00")
+	gotDarwin := parseDarwinProcArgs2(buf.Bytes())
+	if !slices.Equal(gotDarwin, want) {
+		t.Errorf("parseDarwinProcArgs2 = %q, want %q", gotDarwin, want)
+	}
+}
+
+// The process table names a Node.js-hosted harness `node`: the ancestry walk
+// reads its argv (kern.procargs2 on macOS, /proc/<pid>/cmdline on Linux), so
+// a real `node …/pi-coding-agent/…/cli.js` reads as pi, and a plain node
+// script beside it as no harness.
+func TestAncestryReadsARuntimeHarnessArgv(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("no node on PATH")
+	}
+	dir := t.TempDir()
+	pi := filepath.Join(dir, "node_modules", "@earendil-works", "pi-coding-agent", "dist", "bundle", "cli.js")
+	bridge := filepath.Join(dir, "bridge.js")
+	for _, f := range []string{pi, bridge} {
+		if err := os.MkdirAll(filepath.Dir(f), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f, []byte("setTimeout(() => {}, 60000)\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for script, want := range map[string]bool{pi: true, bridge: false} {
+		cmd := exec.Command(node, script)
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+		var p proc
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			procs, err := processAncestorsOf(cmd.Process.Pid)
+			if err == nil && len(procs) > 0 && len(procs[0].Args) > 1 {
+				p = procs[0]
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("the argv of node %s: %+v %v", script, procs, err)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		kind, ok := harnessKind(p)
+		if ok != want || (want && kind != core.Pi) || !slices.Contains(p.Args, script) {
+			t.Errorf("node %s: %+v reads as %q %v, want harness %v", script, p, kind, ok, want)
+		}
+	}
+}

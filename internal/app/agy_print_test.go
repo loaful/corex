@@ -25,7 +25,7 @@ const (
 
 func printRunUnder(agent int, agentName string) func() ([]proc, error) {
 	return func() ([]proc, error) {
-		return []proc{{printAdapter, "corex"}, {printSh, "sh"}, {printAgy, "agy"}, {printTimeout, "timeout"}, {printShell, "bash"}, {agent, agentName}}, nil
+		return []proc{{PID: printAdapter, Name: "corex"}, {PID: printSh, Name: "sh"}, {PID: printAgy, Name: "agy"}, {PID: printTimeout, Name: "timeout"}, {PID: printShell, Name: "bash"}, {PID: agent, Name: agentName}}, nil
 	}
 }
 
@@ -103,8 +103,8 @@ func TestThePanesOwnAgyIsStillAdopted(t *testing.T) {
 		fg        rex.Process
 		ancestors []proc
 	}{
-		{"hook under sh", rex.Process{PID: agy, Name: "agy"}, []proc{{printAdapter, "corex"}, {printSh, "sh"}, {agy, "agy"}}},
-		{"hook run directly", rex.Process{PID: agy, Name: "agy"}, []proc{{printAdapter, "corex"}, {agy, "agy"}}},
+		{"hook under sh", rex.Process{PID: agy, Name: "agy"}, []proc{{PID: printAdapter, Name: "corex"}, {PID: printSh, Name: "sh"}, {PID: agy, Name: "agy"}}},
+		{"hook run directly", rex.Process{PID: agy, Name: "agy"}, []proc{{PID: printAdapter, Name: "corex"}, {PID: agy, Name: "agy"}}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -129,7 +129,7 @@ func TestThePanesOwnAgyIsStillAdopted(t *testing.T) {
 // agyAt places a test's agy hooks under the agy process pid, which an agy
 // hook must run under to adopt pid as its pane's agent.
 func agyAt(pid int) func() ([]proc, error) {
-	return func() ([]proc, error) { return []proc{{os.Getpid(), "corex"}, {pid, "agy"}}, nil }
+	return func() ([]proc, error) { return []proc{{PID: os.Getpid(), Name: "corex"}, {PID: pid, Name: "agy"}}, nil }
 }
 
 // A rejected print run must not hold back the pane's own agy: one /resumed in

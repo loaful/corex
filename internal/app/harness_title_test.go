@@ -159,7 +159,7 @@ func TestPaneTitleIgnoresAnotherProcessesRecord(t *testing.T) {
 	if err := putSeed(e.Store, seed{Handle: "agy-old-01", Kind: core.Agy, Server: "unix:///fake.sock", BlockID: block, AgentPID: 12345, AgentSessionID: "old"}); err != nil {
 		t.Fatal(err)
 	}
-	e.Ancestors = func() ([]proc, error) { return []proc{{20000, "agy"}, {19999, "zsh"}}, nil }
+	e.Ancestors = func() ([]proc, error) { return []proc{{PID: 20000, Name: "agy"}, {PID: 19999, Name: "zsh"}}, nil }
 	if got := e.PaneTitle(Location{Block: block}, core.Agy, PaneTitleInput{Cwd: "/w/proj"}); got != "proj" {
 		t.Errorf("a new agy process was titled with another agent's label %q", got)
 	}
