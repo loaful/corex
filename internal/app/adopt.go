@@ -156,6 +156,21 @@ type holderVerdict struct {
 	to *rex.Block
 }
 
+// probeDiagnosticSession resolves the Rex session ID for a block on adoption
+// rejection/warning paths so `corex doctor --session` and `corex logs --session`
+// can attribute the diagnostic record to its session when known.
+func (e Env) probeDiagnosticSession(ctx context.Context, blockID string, occupant *agent) string {
+	if blockID != "" && e.Rex != nil {
+		if blk, err := e.Rex.InspectBlock(ctx, blockID); err == nil && blk.SessionID != "" {
+			return blk.SessionID
+		}
+	}
+	if occupant != nil && occupant.SessionID != "" {
+		return occupant.SessionID
+	}
+	return ""
+}
+
 // probeAdoption asks Rex where the agent of loc runs and what holds its
 // conversation, without the lifecycle lock: each question can take seconds
 // on a loaded server.
@@ -194,6 +209,7 @@ func (e Env) probeAdoption(ctx context.Context, loc Location, kind core.Kind, in
 			e.emitDiagnostic(store.DiagnosticRecord{
 				Severity:    store.SeverityError,
 				Source:      store.SourceHook,
+				SessionID:   e.probeDiagnosticSession(ctx, loc.Block, p.occupant),
 				BlockID:     loc.Block,
 				Code:        "no_foreground_process",
 				Message:     err.Error(),
@@ -206,6 +222,7 @@ func (e Env) probeAdoption(ctx context.Context, loc Location, kind core.Kind, in
 			e.emitDiagnostic(store.DiagnosticRecord{
 				Severity:    store.SeverityError,
 				Source:      store.SourceHook,
+				SessionID:   e.probeDiagnosticSession(ctx, loc.Block, p.occupant),
 				BlockID:     loc.Block,
 				Code:        "claude_pid_mismatch",
 				Message:     err.Error(),
@@ -233,6 +250,7 @@ func (e Env) probeAdoption(ctx context.Context, loc Location, kind core.Kind, in
 				e.emitDiagnostic(store.DiagnosticRecord{
 					Severity:    store.SeverityWarn,
 					Source:      store.SourceHook,
+					SessionID:   e.probeDiagnosticSession(ctx, loc.Block, p.occupant),
 					BlockID:     loc.Block,
 					Code:        "ancestry_read_failed",
 					Message:     fmt.Sprintf("read this hook's process ancestry: %v", err),
@@ -243,6 +261,7 @@ func (e Env) probeAdoption(ctx context.Context, loc Location, kind core.Kind, in
 				e.emitDiagnostic(store.DiagnosticRecord{
 					Severity:    store.SeverityError,
 					Source:      store.SourceHook,
+					SessionID:   e.probeDiagnosticSession(ctx, loc.Block, p.occupant),
 					BlockID:     loc.Block,
 					Code:        "ancestry_read_failed",
 					Message:     werr.Error(),
@@ -255,6 +274,7 @@ func (e Env) probeAdoption(ctx context.Context, loc Location, kind core.Kind, in
 					e.emitDiagnostic(store.DiagnosticRecord{
 						Severity:    store.SeverityError,
 						Source:      store.SourceHook,
+						SessionID:   e.probeDiagnosticSession(ctx, loc.Block, p.occupant),
 						BlockID:     loc.Block,
 						Code:        "ancestry_mismatch",
 						Message:     werr.Error(),
@@ -476,13 +496,13 @@ func (e Env) commitAdoption(ctx context.Context, p adoptionProbe, kind core.Kind
 	consult, isConsult, err := e.consultOfAdoption(in.Consult, server, blk, kind)
 	switch {
 	case errors.Is(err, ErrConsultForged):
-		return c, &HubRefusal{Reason: core.ReasonSessionPure, Notice: core.HubRefusalNotice}
+		return c, &HubRefusal{Reason: core.ReasonSessionPure, Notice: core.HubRefusalNotice, SessionID: blk.SessionID}
 	case err != nil:
 		return c, err
 	case isConsult:
 		role, admits = core.ConsultantRole, !stays || own.Role != core.ConsultantRole
 		if consult.Handle != "" && consult.Handle != handle {
-			return c, &HubRefusal{Reason: core.ReasonSessionPure, Notice: core.HubRefusalNotice}
+			return c, &HubRefusal{Reason: core.ReasonSessionPure, Notice: core.HubRefusalNotice, SessionID: blk.SessionID}
 		}
 	}
 	now := e.Now().UTC()
@@ -1002,7 +1022,7 @@ func (e Env) evaluateAdmission(recs []agent, server, session string, h core.Hand
 		case reason == core.ReasonNoPersonal:
 			notice = "AMQ: this Rex session is an Epic's, and a personal agent lives only in a Hub session, so this agent got no AMQ identity, mailbox, or lease. Start the personal agent in a Rex session of its own, in the Hub directory."
 		}
-		return admissionOutcome{facts: f, refusal: &HubRefusal{Reason: reason, Notice: notice}}, nil
+		return admissionOutcome{facts: f, refusal: &HubRefusal{Reason: reason, Notice: notice, SessionID: session}}, nil
 	}
 	if p.Hub() && p.HubKey != "" {
 		key = p.HubKey

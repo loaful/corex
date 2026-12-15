@@ -460,20 +460,24 @@ func (e Env) persistAlertInHub(ctx context.Context, ac alertContext, code, text 
 }
 
 func (e Env) resolveAlertHub(rec agent) (core.HubKey, string) {
-	if rec.SessionID != "" {
-		if hk, err := e.epicHub(rec.SessionID); err == nil && hk != "" {
-			return hk, hk.Dir()
-		}
-		if hk, err := e.hubOfSession(rec.SessionID); err == nil && hk != "" {
-			return hk, hk.Dir()
-		}
+	if rec.SessionID == "" {
+		return "", ""
 	}
-	if dir, err := e.defaultHubDir(); err == nil && dir != "" {
-		var hk core.HubKey
-		if rec.Server != "" {
-			hk = core.NewHubKey(rec.Server, dir)
-		}
-		return hk, dir
+	hk, err := e.epicHub(rec.SessionID)
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "resolve alert Hub for session %s: %v\n", rec.SessionID, err)
+		return "", ""
+	}
+	if hk != "" {
+		return hk, hk.Dir()
+	}
+	hk, err = e.hubOfSession(rec.SessionID)
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "resolve alert Hub for session %s: %v\n", rec.SessionID, err)
+		return "", ""
+	}
+	if hk != "" {
+		return hk, hk.Dir()
 	}
 	return "", ""
 }
@@ -502,7 +506,7 @@ func (e Env) desktopFor(rec agent, title, text string) {
 			BlockID:     rec.BlockID,
 			Code:        "desktop_notify_failed",
 			Message:     fmt.Sprintf("desktop notification failed (%v): %s", err, text),
-			Remediation: "Alert was persisted to logs/diagnostics.jsonl and Hub inbox; run `corex doctor` or `corex logs --source alert`.",
+			Remediation: "Alert was persisted to logs/diagnostics.jsonl (and the session's Hub inbox when associated); run `corex doctor` or `corex logs --source alert`.",
 		})
 	}
 }

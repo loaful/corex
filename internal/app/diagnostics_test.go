@@ -11,12 +11,18 @@ import (
 	"time"
 
 	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/hub"
 	"github.com/loaful/corex/internal/store"
 )
 
 func TestAdoptionRejectionsEmitDiagnostics(t *testing.T) {
 	t.Run("claude_pid_mismatch", func(t *testing.T) {
-		term := &fakeTerm{state: "idle", fgPID: 4242}
+		term := &fakeTerm{
+			state:    "idle",
+			fgPID:    4242,
+			windows:  map[string]string{"block:pid-mismatch": "win:1"},
+			sessions: map[string]string{"win:1": "session:pid-mismatch"},
+		}
 		e := realAmqEnv(t, term)
 		_, err := e.probeAdoption(context.Background(), Location{Block: "block:pid-mismatch"}, core.Claude, HookInput{
 			SessionID: "conv-1",
@@ -28,11 +34,14 @@ func TestAdoptionRejectionsEmitDiagnostics(t *testing.T) {
 		if !AlreadyLoggedDiagnostic(err) {
 			t.Fatalf("expected AlreadyLoggedDiagnostic(err) = true, got false for %v", err)
 		}
-		recs, total, _, rerr := e.Store.ReadDiagnostics(store.DiagnosticFilter{Source: store.SourceHook})
+		recs, total, _, rerr := e.Store.ReadDiagnostics(store.DiagnosticFilter{
+			SessionID: "session:pid-mismatch",
+			Source:    store.SourceHook,
+		})
 		if rerr != nil || total != 1 || len(recs) != 1 {
-			t.Fatalf("ReadDiagnostics(source=hook): recs=%+v total=%d err=%v", recs, total, rerr)
+			t.Fatalf("ReadDiagnostics(session=session:pid-mismatch, source=hook): recs=%+v total=%d err=%v", recs, total, rerr)
 		}
-		if recs[0].Code != "claude_pid_mismatch" || recs[0].BlockID != "block:pid-mismatch" || recs[0].Severity != store.SeverityError {
+		if recs[0].Code != "claude_pid_mismatch" || recs[0].BlockID != "block:pid-mismatch" || recs[0].SessionID != "session:pid-mismatch" || recs[0].Severity != store.SeverityError {
 			t.Fatalf("unexpected diagnostic record: %+v", recs[0])
 		}
 		if recs[0].Remediation == "" {
@@ -41,7 +50,12 @@ func TestAdoptionRejectionsEmitDiagnostics(t *testing.T) {
 	})
 
 	t.Run("codex_ancestry_mismatch", func(t *testing.T) {
-		term := &fakeTerm{state: "idle", fgPID: 5151}
+		term := &fakeTerm{
+			state:    "idle",
+			fgPID:    5151,
+			windows:  map[string]string{"block:codex-daemon": "win:2"},
+			sessions: map[string]string{"win:2": "session:codex-daemon"},
+		}
 		e := realAmqEnv(t, term)
 		e.Ancestors = func() ([]proc, error) {
 			return []proc{{PID: 7001, Name: "codex"}, {PID: 1, Name: "init"}}, nil
@@ -55,11 +69,14 @@ func TestAdoptionRejectionsEmitDiagnostics(t *testing.T) {
 		if !AlreadyLoggedDiagnostic(err) {
 			t.Fatalf("expected AlreadyLoggedDiagnostic(err) = true, got false for %v", err)
 		}
-		recs, total, _, rerr := e.Store.ReadDiagnostics(store.DiagnosticFilter{Source: store.SourceHook})
+		recs, total, _, rerr := e.Store.ReadDiagnostics(store.DiagnosticFilter{
+			SessionID: "session:codex-daemon",
+			Source:    store.SourceHook,
+		})
 		if rerr != nil || total != 1 || len(recs) != 1 {
-			t.Fatalf("ReadDiagnostics(source=hook): recs=%+v total=%d err=%v", recs, total, rerr)
+			t.Fatalf("ReadDiagnostics(session=session:codex-daemon, source=hook): recs=%+v total=%d err=%v", recs, total, rerr)
 		}
-		if recs[0].Code != "ancestry_mismatch" || recs[0].BlockID != "block:codex-daemon" || recs[0].Severity != store.SeverityError {
+		if recs[0].Code != "ancestry_mismatch" || recs[0].BlockID != "block:codex-daemon" || recs[0].SessionID != "session:codex-daemon" || recs[0].Severity != store.SeverityError {
 			t.Fatalf("unexpected diagnostic record: %+v", recs[0])
 		}
 		if !strings.Contains(recs[0].Remediation, "--no-daemon") {
@@ -71,18 +88,22 @@ func TestAdoptionRejectionsEmitDiagnostics(t *testing.T) {
 func TestHubAdmissionRefusalEmitsDiagnostic(t *testing.T) {
 	e := agentEnv(t, time.Date(2026, 12, 14, 15, 0, 0, 0, time.UTC))
 	hr := &HubRefusal{
-		Reason: "epic_session_no_personal",
-		Notice: "Open a dedicated Hub window instead of this Epic session.",
+		Reason:    "epic_session_no_personal",
+		Notice:    "Open a dedicated Hub window instead of this Epic session.",
+		SessionID: "session:refused",
 	}
 	got, ok := e.refusedHub(hr, "block:refused")
 	if !ok || got != hr {
 		t.Fatalf("refusedHub returned (%v, %v), want (%v, true)", got, ok, hr)
 	}
-	recs, total, _, err := e.Store.ReadDiagnostics(store.DiagnosticFilter{Source: store.SourceHub})
+	recs, total, _, err := e.Store.ReadDiagnostics(store.DiagnosticFilter{
+		SessionID: "session:refused",
+		Source:    store.SourceHub,
+	})
 	if err != nil || total != 1 || len(recs) != 1 {
-		t.Fatalf("ReadDiagnostics(source=hub): recs=%+v total=%d err=%v", recs, total, err)
+		t.Fatalf("ReadDiagnostics(session=session:refused, source=hub): recs=%+v total=%d err=%v", recs, total, err)
 	}
-	if recs[0].Code != "hub_admission_refused" || recs[0].BlockID != "block:refused" || recs[0].Remediation != hr.Notice {
+	if recs[0].Code != "hub_admission_refused" || recs[0].BlockID != "block:refused" || recs[0].SessionID != "session:refused" || recs[0].Remediation != hr.Notice {
 		t.Fatalf("unexpected hub refusal record: %+v", recs[0])
 	}
 }
@@ -326,6 +347,218 @@ func TestEscalationsPersistToDiagnosticsAndHubInbox(t *testing.T) {
 	}
 }
 
+func TestEscalationDoesNotFallBackToDefaultHub(t *testing.T) {
+	t.Setenv("COREX_NO_DESKTOP", "1")
+	xdg := t.TempDir()
+	hubA := t.TempDir()
+	hubB := t.TempDir()
+
+	setupTwoHubs := func(t *testing.T) (Env, string, string) {
+		t.Helper()
+		term := &fakeTerm{state: "idle", fgPID: os.Getpid(), windows: map[string]string{}}
+		e := realAmqEnv(t, term)
+		e.Notify = nil
+		e.Getenv = func(k string) string {
+			if k == "XDG_CONFIG_HOME" {
+				return xdg
+			}
+			return ""
+		}
+		if _, err := hub.Add(e.Getenv, hubA, false); err != nil {
+			t.Fatalf("hub.Add(hubA): %v", err)
+		}
+		if _, err := hub.Add(e.Getenv, hubB, false); err != nil {
+			t.Fatalf("hub.Add(hubB): %v", err)
+		}
+		canonA, err := hub.Canonical(hubA)
+		if err != nil {
+			t.Fatalf("hub.Canonical(hubA): %v", err)
+		}
+		canonB, err := hub.Canonical(hubB)
+		if err != nil {
+			t.Fatalf("hub.Canonical(hubB): %v", err)
+		}
+		// Register a live personal agent in hubA (the first/default Hub) to
+		// prove alerts for unassociated or unreadable sessions never ring it.
+		if err := e.Store.PutSessionPolicy(store.SessionPolicy{
+			Kind:      store.PolicyHub,
+			SessionID: "session:hub-a",
+			Server:    fakeServer,
+			HubKey:    core.NewHubKey(fakeServer, canonA),
+			CreatedBy: "claude-a",
+			CreatedAt: e.Now(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		add(t, e, seed{
+			Handle:    "claude-a",
+			Kind:      core.Claude,
+			Role:      core.PersonalRole,
+			BlockID:   "block:hub-a",
+			Server:    fakeServer,
+			SessionID: "session:hub-a",
+			AgentPID:  os.Getpid(),
+			AdoptedAt: e.Now(),
+		})
+		return e, canonA, canonB
+	}
+
+	t.Run("unassociated_session_keeps_local_diagnostic_only", func(t *testing.T) {
+		e, canonA, canonB := setupTwoHubs(t)
+		rec := agent{
+			Handle:    "codex-01",
+			Kind:      core.Codex,
+			Role:      implementerRole,
+			Server:    fakeServer,
+			SessionID: "session:no-hub",
+			BlockID:   "block:no-hub",
+		}
+		e.escalateAlert(context.Background(), alertContext{
+			Source:    store.SourceWatchdog,
+			Code:      "delivery_stuck",
+			Rec:       rec,
+			DedupeKey: "ep:no-hub",
+		}, "corex", "codex-01: mail stuck")
+
+		// Local diagnostic must be persisted.
+		recs, _, _, err := e.Store.ReadDiagnostics(store.DiagnosticFilter{
+			SessionID: "session:no-hub",
+			Source:    store.SourceAlert,
+		})
+		if err != nil {
+			t.Fatalf("ReadDiagnostics: %v", err)
+		}
+		foundAlert := false
+		for _, r := range recs {
+			if r.Code == "delivery_stuck" {
+				foundAlert = true
+			}
+		}
+		if !foundAlert {
+			t.Fatalf("expected local delivery_stuck diagnostic, got %+v", recs)
+		}
+
+		// Neither Hub inbox should receive any entry.
+		for name, dir := range map[string]string{"hubA": canonA, "hubB": canonB} {
+			entries, err := e.Store.HubInbox(dir)
+			if err != nil {
+				t.Fatalf("HubInbox(%s): %v", name, err)
+			}
+			if len(entries) != 0 {
+				t.Fatalf("expected 0 inbox entries in %s for unassociated session, got %+v", name, entries)
+			}
+		}
+		// hubA's personal agent must not have been rung.
+		if inbox := unreadMail(t, e, "claude-a"); len(inbox) != 0 {
+			t.Fatalf("expected hubA personal agent not to be rung, got %d mail(s)", len(inbox))
+		}
+	})
+
+	t.Run("ownership_read_error_keeps_local_diagnostic_only", func(t *testing.T) {
+		e, canonA, canonB := setupTwoHubs(t)
+		// Corrupt the lifecycle.json for session:corrupt so epicHub returns a read/parse error.
+		lifecyclePath := filepath.Join(e.Paths.SessionDir("session:corrupt"), "lifecycle.json")
+		if err := os.MkdirAll(filepath.Dir(lifecyclePath), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(lifecyclePath, []byte("{corrupt json"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		rec := agent{
+			Handle:    "codex-02",
+			Kind:      core.Codex,
+			Role:      implementerRole,
+			Server:    fakeServer,
+			SessionID: "session:corrupt",
+			BlockID:   "block:corrupt",
+		}
+		e.escalateAlert(context.Background(), alertContext{
+			Source:    store.SourceBlocked,
+			Code:      "agent_blocked",
+			Rec:       rec,
+			DedupeKey: "ep:corrupt",
+		}, "corex", "codex-02: waiting for permission")
+
+		// Local diagnostic must be persisted.
+		recs, _, _, err := e.Store.ReadDiagnostics(store.DiagnosticFilter{
+			SessionID: "session:corrupt",
+			Source:    store.SourceAlert,
+		})
+		if err != nil {
+			t.Fatalf("ReadDiagnostics: %v", err)
+		}
+		foundAlert := false
+		for _, r := range recs {
+			if r.Code == "agent_blocked" {
+				foundAlert = true
+			}
+		}
+		if !foundAlert {
+			t.Fatalf("expected local agent_blocked diagnostic, got %+v", recs)
+		}
+
+		// Neither Hub inbox should receive any entry.
+		for name, dir := range map[string]string{"hubA": canonA, "hubB": canonB} {
+			entries, err := e.Store.HubInbox(dir)
+			if err != nil {
+				t.Fatalf("HubInbox(%s): %v", name, err)
+			}
+			if len(entries) != 0 {
+				t.Fatalf("expected 0 inbox entries in %s on ownership read error, got %+v", name, entries)
+			}
+		}
+		// hubA's personal agent must not have been rung.
+		if inbox := unreadMail(t, e, "claude-a"); len(inbox) != 0 {
+			t.Fatalf("expected hubA personal agent not to be rung on read error, got %d mail(s)", len(inbox))
+		}
+	})
+
+	t.Run("associated_second_hub_writes_only_to_its_own_inbox", func(t *testing.T) {
+		e, canonA, canonB := setupTwoHubs(t)
+		if err := e.Store.PutEpicLifecycle(store.EpicLifecycle{
+			SessionID: "session:hub-b-epic",
+			Server:    fakeServer,
+			Hub:       core.NewHubKey(fakeServer, canonB),
+			State:     store.EpicOpened,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		rec := agent{
+			Handle:    "codex-03",
+			Kind:      core.Codex,
+			Role:      implementerRole,
+			Server:    fakeServer,
+			SessionID: "session:hub-b-epic",
+			BlockID:   "block:hub-b",
+		}
+		e.escalateAlert(context.Background(), alertContext{
+			Source:    store.SourceWatchdog,
+			Code:      "delivery_stuck",
+			Rec:       rec,
+			DedupeKey: "ep:hub-b",
+		}, "corex", "codex-03: mail stuck")
+
+		entriesA, err := e.Store.HubInbox(canonA)
+		if err != nil {
+			t.Fatalf("HubInbox(hubA): %v", err)
+		}
+		if len(entriesA) != 0 {
+			t.Fatalf("expected 0 entries in hubA, got %+v", entriesA)
+		}
+		entriesB, err := e.Store.HubInbox(canonB)
+		if err != nil {
+			t.Fatalf("HubInbox(hubB): %v", err)
+		}
+		if len(entriesB) != 1 || entriesB[0].Subject != "delivery_stuck" {
+			t.Fatalf("expected 1 delivery_stuck entry in hubB, got %+v", entriesB)
+		}
+		if inbox := unreadMail(t, e, "claude-a"); len(inbox) != 0 {
+			t.Fatalf("expected hubA personal agent not to be rung for hubB epic, got %d mail(s)", len(inbox))
+		}
+	})
+}
+
 func TestExistingLogsAlsoEmitDiagnostics(t *testing.T) {
 	now := time.Date(2026, 12, 14, 17, 0, 0, 0, time.UTC)
 	e := agentEnv(t, now)
@@ -382,7 +615,14 @@ func TestDiagnosticWriteFailureIsBestEffort(t *testing.T) {
 
 func TestRunDoctorDetectsDeadWatcherAdoptionErrorAndAlert(t *testing.T) {
 	now := time.Date(2026, 12, 14, 19, 0, 0, 0, time.UTC)
-	e := agentEnv(t, now)
+	term := &fakeTerm{
+		state:    "idle",
+		fgPID:    4242,
+		windows:  map[string]string{"block:bad-pane": "win:doc"},
+		sessions: map[string]string{"win:doc": "session:doc"},
+	}
+	e := realAmqEnv(t, term)
+	e.Now = func() time.Time { return now }
 	p := epicPolicy("session:doc", fakeServer, "", "claude-90", now)
 	p.LeadHandle = "codex-01"
 	if err := e.Store.PutSessionPolicy(p); err != nil {
@@ -399,16 +639,15 @@ func TestRunDoctorDetectsDeadWatcherAdoptionErrorAndAlert(t *testing.T) {
 		AdoptedAt: now,
 	})
 
-	_ = e.Store.AppendDiagnostic(store.DiagnosticRecord{
-		Timestamp:   now.Add(-5 * time.Minute),
-		Severity:    store.SeverityError,
-		Source:      store.SourceHook,
-		SessionID:   "session:doc",
-		BlockID:     "block:bad-pane",
-		Code:        "claude_pid_mismatch",
-		Message:     "pid mismatch",
-		Remediation: "Run Claude directly in pane.",
-	})
+	// Exercise the real probeAdoption rejection path so SessionID attribution
+	// flows end-to-end into `RunDoctor(DoctorRequest{SessionID: ...})`.
+	if _, err := e.probeAdoption(context.Background(), Location{Block: "block:bad-pane"}, core.Claude, HookInput{
+		SessionID: "conv-doc",
+		AgentPID:  9999,
+	}); err == nil {
+		t.Fatal("expected real probeAdoption PID mismatch error, got nil")
+	}
+
 	_ = e.Store.AppendDiagnostic(store.DiagnosticRecord{
 		Timestamp:   now.Add(-2 * time.Minute),
 		Severity:    store.SeverityWarn,
@@ -445,6 +684,24 @@ func TestRunDoctorDetectsDeadWatcherAdoptionErrorAndAlert(t *testing.T) {
 			t.Errorf("finding %q missing remediation or command: %+v", code, f)
 		}
 	}
+	if f := found["claude_pid_mismatch"]; f.SessionID != "session:doc" || f.BlockID != "block:bad-pane" {
+		t.Errorf("unexpected claude_pid_mismatch finding attribution: %+v", f)
+	}
+
+	// Filtering by another session must not surface session:doc's adoption error.
+	otherRes, err := e.RunDoctor(DoctorRequest{
+		SessionID: "session:other",
+		Since:     time.Hour,
+	})
+	if err != nil {
+		t.Fatalf("RunDoctor(session:other): %v", err)
+	}
+	for _, f := range otherRes.Findings {
+		if f.Code == "claude_pid_mismatch" {
+			t.Errorf("session:other unexpectedly received session:doc's claude_pid_mismatch: %+v", f)
+		}
+	}
+
 	// Verify RunDoctor remained strictly read-only (did not create watch lock dir).
 	if _, err := os.Stat(filepath.Join(e.Paths.Home, "watch")); err == nil {
 		t.Fatalf("RunDoctor created watch directory; expected strictly read-only")

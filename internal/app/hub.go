@@ -150,8 +150,9 @@ var ErrHubRefused = errors.New("refused admission to this Rex session")
 // HubRefusal is an adoption admission refused, with the notice its hook
 // replies.
 type HubRefusal struct {
-	Reason string
-	Notice string
+	Reason    string
+	Notice    string
+	SessionID string
 }
 
 func (r *HubRefusal) Error() string { return ErrHubRefused.Error() + ": " + r.Reason }
@@ -168,6 +169,7 @@ func (e Env) refusedHub(err error, blockID string) (*HubRefusal, bool) {
 	e.emitDiagnostic(store.DiagnosticRecord{
 		Severity:    store.SeverityWarn,
 		Source:      store.SourceHub,
+		SessionID:   hr.SessionID,
 		BlockID:     blockID,
 		Code:        "hub_admission_refused",
 		Message:     hr.Error(),
