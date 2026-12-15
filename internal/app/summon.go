@@ -1011,12 +1011,9 @@ func (e Env) CleanupSummon(ctx context.Context, loc Location, block string, dry 
 	if err != nil {
 		return res, err
 	}
-	tok, sm, found, err := e.Store.SummonByBlock(block)
+	tok, sm, found, err := e.Store.SummonByBlock(caller.Server, caller.SessionID, block)
 	if err != nil {
 		return res, err
-	}
-	if found && sm.Session != caller.SessionID {
-		found, tok, sm = false, "", store.Summon{}
 	}
 	if found {
 		res.Token = tok
@@ -1033,9 +1030,14 @@ func (e Env) CleanupSummon(ctx context.Context, loc Location, block string, dry 
 	case blk.SessionID != caller.SessionID:
 		return res, fault.New(fault.NotFound, "block %s is not in this session", block).With("kind", "block")
 	}
-	if paneGone && !found {
-		res.Action, res.Pane = "already_cleaned", PaneGone
-		return res, nil
+	if !found {
+		if paneGone {
+			res.Action, res.Pane = "already_cleaned", PaneGone
+			return res, nil
+		}
+		return res, fault.New(fault.Conflict, "block %s has no matching pending summon record for this session on %s; refusing to close an unowned pane", block, caller.Server).
+			With("reason", "not_a_pending_summon").
+			WithHint("only panes with a matching unadopted summon record in this session and Rex server can be cleaned up; inspect pane " + block + " in Rex")
 	}
 	res.Action = "cleaned"
 	if dry {
@@ -1061,14 +1063,12 @@ func (e Env) CleanupSummon(ctx context.Context, loc Location, block string, dry 
 			res.Pane = PaneClosed
 		}
 	}
-	if found {
-		if err := e.Store.DeleteSummon(tok); err != nil {
-			return res, fmt.Errorf("delete pending summon %s: %w", tok, err)
-		}
-		if sm.Reservation != "" {
-			if err := e.Store.DeleteReservation(sm.Reservation); err != nil {
-				fmt.Fprintf(Diagnostics, "delete handle reservation %s: %v\n", sm.Reservation, err)
-			}
+	if err := e.Store.DeleteSummon(tok); err != nil {
+		return res, fmt.Errorf("delete pending summon %s: %w", tok, err)
+	}
+	if sm.Reservation != "" {
+		if err := e.Store.DeleteReservation(sm.Reservation); err != nil {
+			fmt.Fprintf(Diagnostics, "delete handle reservation %s: %v\n", sm.Reservation, err)
 		}
 	}
 	return res, nil

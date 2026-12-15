@@ -152,6 +152,125 @@ func TestCleanupSummonUnblocksSeatTakenAndSummonCap(t *testing.T) {
 			t.Fatalf("cleanup of live adopted block: err=%v fault=%+v", err, f)
 		}
 	})
+
+	t.Run("preserves ordinary pane on dry-run and execution", func(t *testing.T) {
+		e, term, loc := summonWorld(t)
+		if term.sessions == nil {
+			term.sessions = map[string]string{}
+		}
+		const ordinary = "block:ordinary-shell"
+		term.windows[ordinary] = "window:ordinary"
+		term.sessions["window:ordinary"] = "session:s"
+
+		for _, dry := range []bool{true, false} {
+			_, err := e.CleanupSummon(ctx, loc, ordinary, dry)
+			f, ok := fault.As(err)
+			if !ok || f.Code != fault.Conflict || f.Details["reason"] != "not_a_pending_summon" {
+				t.Fatalf("cleanup ordinary pane (dry=%v): err=%v fault=%+v", dry, err, f)
+			}
+			if slices.Contains(term.closed, ordinary) {
+				t.Fatalf("ordinary pane %s was closed (dry=%v); closed=%v", ordinary, dry, term.closed)
+			}
+		}
+	})
+
+	t.Run("refuses mismatched summon records and matches server+session+block", func(t *testing.T) {
+		e, term, loc := summonWorld(t)
+		if term.sessions == nil {
+			term.sessions = map[string]string{}
+		}
+		now := e.Now()
+		cases := []struct {
+			name  string
+			token string
+			block string
+			sm    store.Summon
+		}{
+			{
+				name:  "different rex server",
+				token: "tok-other-server",
+				block: "block:other-server",
+				sm:    store.Summon{Parent: "claude-01", Depth: 1, For: "reviewer", Server: "unix:///other-rex.sock", Block: "block:other-server", Session: "session:s", At: now},
+			},
+			{
+				name:  "empty rex server",
+				token: "tok-empty-server",
+				block: "block:empty-server",
+				sm:    store.Summon{Parent: "claude-01", Depth: 1, For: "reviewer", Server: "", Block: "block:empty-server", Session: "session:s", At: now},
+			},
+			{
+				name:  "different session",
+				token: "tok-other-session",
+				block: "block:other-session",
+				sm:    store.Summon{Parent: "claude-01", Depth: 1, For: "reviewer", Server: fakeServer, Block: "block:other-session", Session: "session:other", At: now},
+			},
+		}
+		for _, tc := range cases {
+			term.windows[tc.block] = "window:" + tc.block
+			term.sessions["window:"+tc.block] = "session:s"
+			if err := e.Store.PutSummon(tc.token, tc.sm); err != nil {
+				t.Fatalf("%s: PutSummon: %v", tc.name, err)
+			}
+			for _, dry := range []bool{true, false} {
+				_, err := e.CleanupSummon(ctx, loc, tc.block, dry)
+				f, ok := fault.As(err)
+				if !ok || f.Code != fault.Conflict || f.Details["reason"] != "not_a_pending_summon" {
+					t.Fatalf("%s (dry=%v): err=%v fault=%+v", tc.name, dry, err, f)
+				}
+				if slices.Contains(term.closed, tc.block) {
+					t.Fatalf("%s (dry=%v): pane %s was closed; closed=%v", tc.name, dry, tc.block, term.closed)
+				}
+				if _, exists, err := e.Store.Summon(tc.token); err != nil || !exists {
+					t.Fatalf("%s (dry=%v): mismatched summon %s was deleted (exists=%v err=%v)", tc.name, dry, tc.token, exists, err)
+				}
+			}
+		}
+
+		// When the pane is already gone and only a mismatched record exists,
+		// CleanupSummon returns already_cleaned without deleting the mismatched record.
+		term.mu.Lock()
+		term.gone = true
+		term.mu.Unlock()
+		gone, err := e.CleanupSummon(ctx, loc, "block:other-server", false)
+		term.mu.Lock()
+		term.gone = false
+		term.mu.Unlock()
+		if err != nil || gone.Action != "already_cleaned" || gone.Pane != PaneGone {
+			t.Fatalf("gone pane with mismatched server record: %+v %v", gone, err)
+		}
+		if _, exists, err := e.Store.Summon("tok-other-server"); err != nil || !exists {
+			t.Fatalf("mismatched server record was deleted on gone pane (exists=%v err=%v)", exists, err)
+		}
+
+		// When a mismatched record and a matching record share the same block ID,
+		// CleanupSummon cleans only the matching (server, session, block) record.
+		const sharedBlock = "block:shared-id"
+		term.windows[sharedBlock] = "window:shared"
+		term.sessions["window:shared"] = "session:s"
+		if err := e.Store.PutSummon("00-tok-foreign", store.Summon{
+			Parent: "claude-01", Depth: 1, For: "reviewer", Server: "unix:///other-rex.sock", Block: sharedBlock, Session: "session:s", At: now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.Store.PutSummon("zz-tok-local", store.Summon{
+			Parent: "claude-01", Depth: 1, For: "reviewer", Server: fakeServer, Block: sharedBlock, Session: "session:s", At: now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		cleaned, err := e.CleanupSummon(ctx, loc, sharedBlock, false)
+		if err != nil || cleaned.Action != "cleaned" || cleaned.Pane != PaneClosed || cleaned.Token != "zz-tok-local" {
+			t.Fatalf("cleanup shared block: %+v %v", cleaned, err)
+		}
+		if !slices.Contains(term.closed, sharedBlock) {
+			t.Fatalf("shared block %s was not closed; closed=%v", sharedBlock, term.closed)
+		}
+		if _, exists, err := e.Store.Summon("zz-tok-local"); err != nil || exists {
+			t.Fatalf("local summon was not deleted (exists=%v err=%v)", exists, err)
+		}
+		if _, exists, err := e.Store.Summon("00-tok-foreign"); err != nil || !exists {
+			t.Fatalf("foreign summon was unexpectedly deleted (exists=%v err=%v)", exists, err)
+		}
+	})
 }
 
 // replayConsult populates Hint and NextAction on uncertain_binding, and

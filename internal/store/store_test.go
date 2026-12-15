@@ -281,4 +281,17 @@ func TestSummonStoreBlockTrackingAndListing(t *testing.T) {
 	if n, err := s.PendingSummonsFor("session:s", map[string]bool{"codex-02": true}, t0); err != nil || n != 1 {
 		t.Fatalf("PendingSummonsFor by handle = %d err=%v, want 1", n, err)
 	}
+	// SummonByBlock requires exact server, session, and block match.
+	if tok, got, ok, err := s.SummonByBlock("unix:///s.sock", "session:s", "block:launch-1"); err != nil || !ok || tok != "tok-resume" || got.Block != "block:launch-1" {
+		t.Fatalf("SummonByBlock exact match = %q %+v ok=%v err=%v", tok, got, ok, err)
+	}
+	if _, _, ok, err := s.SummonByBlock("unix:///other.sock", "session:s", "block:launch-1"); err != nil || ok {
+		t.Fatalf("SummonByBlock wrong server: ok=%v err=%v, want false", ok, err)
+	}
+	if _, _, ok, err := s.SummonByBlock("unix:///s.sock", "session:other", "block:launch-1"); err != nil || ok {
+		t.Fatalf("SummonByBlock wrong session: ok=%v err=%v, want false", ok, err)
+	}
+	if _, _, ok, err := s.SummonByBlock("", "session:s", "block:launch-1"); err != nil || ok {
+		t.Fatalf("SummonByBlock empty server: ok=%v err=%v, want false", ok, err)
+	}
 }

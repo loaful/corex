@@ -746,9 +746,9 @@ func (s Store) PutSummon(token string, sm Summon) error {
 	return fsutil.WriteAtomic(s.summonPath(token), b)
 }
 
-// SummonByBlock finds the pending summon record whose Block matches block.
-func (s Store) SummonByBlock(block string) (string, Summon, bool, error) {
-	if block == "" {
+// SummonByBlock finds the pending summon record matching server, session, and block.
+func (s Store) SummonByBlock(server, session, block string) (string, Summon, bool, error) {
+	if server == "" || session == "" || block == "" {
 		return "", Summon{}, false, nil
 	}
 	entries, err := os.ReadDir(s.P.summons())
@@ -767,7 +767,7 @@ func (s Store) SummonByBlock(block string) (string, Summon, bool, error) {
 			continue
 		}
 		var sm Summon
-		if json.Unmarshal(b, &sm) == nil && sm.Block == block {
+		if json.Unmarshal(b, &sm) == nil && sm.Block == block && sm.Session == session && sm.Server == server {
 			tok := sm.Token
 			if tok == "" {
 				tok = strings.TrimSuffix(en.Name(), ".json")
