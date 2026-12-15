@@ -38,7 +38,9 @@ func TestCallerIsTheSessionsRecord(t *testing.T) {
 	// started (claude-01's process is the nearer ancestor), unless noted.
 	nested := []proc{{PID: 1, Name: "corex"}, {PID: 2, Name: "zsh"}, {PID: 101, Name: "claude"}, {PID: 3, Name: "zsh"}, {PID: 102, Name: "codex"}}
 	// A command in a harness's tool shell runs under the harness's process.
-	under := func(pid int, name string) []proc { return []proc{{PID: 1, Name: "corex"}, {PID: 2, Name: "zsh"}, {PID: pid, Name: name}} }
+	under := func(pid int, name string) []proc {
+		return []proc{{PID: 1, Name: "corex"}, {PID: 2, Name: "zsh"}, {PID: pid, Name: name}}
+	}
 	for _, c := range []struct {
 		name      string
 		env       func(string) string

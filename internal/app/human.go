@@ -30,10 +30,11 @@ const (
 //     agy unattended run or an Owl dispatch;
 //  3. a REX_BLOCK holding a live agent of any role, personal and lead
 //     included;
-//  4. this process descending from a live agent of any role, so `env -i`
-//     under an agent is refused too; a walk up the process tree that stopped
-//     at its bound (maxAncestors) before the root proves nothing, so it is
-//     refused as well;
+//  4. this process descending from a live agent of any role, in the state
+//     directory or in the environment-independent per-UID agent registry, so
+//     `env -i` or a redirected `COREX_HOME` under an agent is refused too; a
+//     walk up the process tree that stopped at its bound (maxAncestors)
+//     before the root proves nothing, so it is refused as well;
 //  5. this process descending from an agent harness (harnessProcess), whether
 //     or not the adapter recorded it as an agent: `env -i sh -c …` from the
 //     tool shell of a harness no hook adopted (Her's agy, a Desktop app's
@@ -112,6 +113,13 @@ func (e Env) notAgentGate(getenv func(string) string, o owner) error {
 	}
 	if rec, ok := agentAncestor(ancestors, recs, func(agent) bool { return true }); ok {
 		return o.agentRefused(rec)
+	}
+	fenced, err := e.fencedAgents(ancestors)
+	if err != nil {
+		return o.refused(GuardHumanOnly, "%v", err)
+	}
+	if len(fenced) > 0 {
+		return o.agentRefused(fenced[0].asAgent())
 	}
 	if p, kind, ok := harnessAncestor(ancestors); ok {
 		return o.refused(GuardHumanOnly, "this command is %s, and it runs under the %s harness (pid %d), recorded as an agent or not", o.whose, kind, p.PID)
@@ -291,15 +299,31 @@ func harnessFromPathOrPkg(arg string) (core.Kind, bool) {
 	if slices.Contains(core.Kinds(), core.Kind(base)) {
 		return core.Kind(base), true
 	}
-	lower := strings.ToLower(slash)
+	// A harness package is a whole path component (a version suffix aside):
+	// a checkout named pi-coding-agent-tools is no harness.
+	var parts []string
+	for _, c := range strings.Split(strings.ToLower(slash), "/") {
+		if i := strings.LastIndex(c, "@"); i > 0 {
+			c = c[:i]
+		}
+		parts = append(parts, c)
+	}
+	has := func(name ...string) bool {
+		for i := 0; i+len(name) <= len(parts); i++ {
+			if slices.Equal(parts[i:i+len(name)], name) {
+				return true
+			}
+		}
+		return false
+	}
 	switch {
-	case strings.Contains(lower, "@anthropic-ai/claude-code") || strings.Contains(lower, "/claude-code/"):
+	case has("claude-code"):
 		return core.Claude, true
-	case strings.Contains(lower, "@openai/codex"):
+	case has("@openai", "codex"):
 		return core.Codex, true
-	case strings.Contains(lower, "pi-coding-agent") || strings.Contains(lower, "/1st-pi/"):
+	case has("pi-coding-agent") || has("1st-pi"):
 		return core.Pi, true
-	case strings.Contains(lower, "antigravity-cli") || strings.Contains(lower, "/agy/"):
+	case has("antigravity-cli") || has("agy"):
 		return core.Agy, true
 	}
 	return "", false
