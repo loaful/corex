@@ -77,6 +77,11 @@ func TestConsultBootstrapFence(t *testing.T) {
 		if !strings.Contains(l, "exit=6") || !strings.Contains(l, `"reason":"consult_process"`) {
 			t.Errorf("not fenced: %s", l)
 		}
+		// hub notify's refusal points at an outside producer, not at a
+		// personal agent, which its guard refuses too.
+		if strings.HasPrefix(l, "notify-") && (!strings.Contains(l, "an outside producer runs this command") || strings.Contains(l, "personal agent runs")) {
+			t.Errorf("hub notify's fence hint: %s", l)
+		}
 	}
 	r, ok, err := s.Consult("rcpt")
 	if err != nil || !ok || r.Process.PID == 0 || r.Process.StartTime == 0 {

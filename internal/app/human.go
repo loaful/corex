@@ -71,7 +71,7 @@ var (
 
 func (e Env) notAgentGate(getenv func(string) string, o owner) error {
 	if err := e.fenceConsult(); err != nil {
-		return err
+		return o.fenced(err)
 	}
 	for _, v := range sessionVars {
 		if getenv(v.name) != "" {
@@ -141,7 +141,7 @@ func HumanGate(getenv func(string) string) error {
 // HumanGate it needs no Rex or amq binary.
 func ProducerGate(getenv func(string) string) error {
 	if err := (Env{}).fenceConsult(); err != nil {
-		return err
+		return producerOwner.fenced(err)
 	}
 	paths, err := store.DefaultPaths()
 	if err != nil {
@@ -181,6 +181,15 @@ func (o owner) refused(reason, format string, a ...any) error {
 	return fault.New(fault.GuardDenied, "%s: %s", ErrRefused, fmt.Sprintf(format, a...)).
 		WithCause(ErrRefused).With("reason", reason).
 		WithHint(o.hint)
+}
+
+// fenced is a consult fence refusal with the owner's hint: the fence's own
+// names a personal agent, which the producer gate refuses too.
+func (o owner) fenced(err error) error {
+	if f, ok := fault.As(err); ok && o != humanOwner {
+		return f.WithHint(o.hint)
+	}
+	return err
 }
 
 func (o owner) agentRefused(rec agent) error {

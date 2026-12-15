@@ -17,7 +17,9 @@ import (
 func TestProducerGateAdmitsTheTimerAndRefusesAgents(t *testing.T) {
 	e := agentEnv(t, time.Now())
 	put(t, e, seed{Handle: "codex-02", Kind: core.Codex, Role: implementerRole, SessionID: "session:e", BlockID: "block:w", AgentPID: 7100, Unattended: true})
-	launchd := func() ([]proc, error) { return []proc{{PID: 7001, Name: "corex"}, {PID: 7002, Name: "me"}, {PID: 1, Name: "launchd"}}, nil }
+	launchd := func() ([]proc, error) {
+		return []proc{{PID: 7001, Name: "corex"}, {PID: 7002, Name: "me"}, {PID: 1, Name: "launchd"}}, nil
+	}
 	env := func(kv ...string) func(string) string {
 		m := map[string]string{}
 		for i := 0; i+1 < len(kv); i += 2 {
@@ -52,7 +54,7 @@ func TestProducerGateAdmitsTheTimerAndRefusesAgents(t *testing.T) {
 	refused("the worker's pane", env("REX_BLOCK", "block:w", "ME_UNATTENDED", "1"), GuardHumanOnly)
 
 	e.Ancestors = func() ([]proc, error) {
-		return []proc{{PID: 7001, Name: "corex"}, {PID: 7050, Name: "sh"}, {PID: 7100, Name: "codex"}}, nil
+		return []proc{{PID: 7001, Name: "corex"}, {PID: 7050, Name: "sh"}, {PID: 7100, Name: "worker"}}, nil
 	}
 	refused("under the worker's process, env -i", env(), GuardHumanOnly)
 	refused("under the worker's process, ME_UNATTENDED=1", env("ME_UNATTENDED", "1"), GuardHumanOnly)
