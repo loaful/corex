@@ -598,8 +598,9 @@ func (s Store) PutHealthMark(block string, m HealthMark) error {
 // in a file of its own, written whole and removed whole, so the hooks need
 // no lock and never wait on the watchdog.
 type TurnError struct {
-	At time.Time `json:"at"`
-	By string    `json:"by"`
+	At     time.Time `json:"at"`
+	By     string    `json:"by"`
+	Detail string    `json:"detail,omitempty"`
 }
 
 func (s Store) turnErrorPath(h core.Handle) string {
@@ -633,6 +634,53 @@ func (s Store) PutTurnError(h core.Handle, te TurnError) error {
 // ClearTurnError removes h's turn error.
 func (s Store) ClearTurnError(h core.Handle) error {
 	err := os.Remove(s.turnErrorPath(h))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+// TurnLimit is a stop hook's note that the agent run By (turnKey) of a
+// handle hit a harness turn limit At; that agent's next turn removes it.
+// Kept separate from TurnError so turn_limit never marks an agent flagged
+// for error-recipient routing (F5).
+type TurnLimit struct {
+	At     time.Time `json:"at"`
+	By     string    `json:"by"`
+	Detail string    `json:"detail,omitempty"`
+}
+
+func (s Store) turnLimitPath(h core.Handle) string {
+	return filepath.Join(s.P.Home, "turn-limit", fileKey(string(h))+".json")
+}
+
+// TurnLimit returns h's turn limit mark; ok is false when there is none.
+func (s Store) TurnLimit(h core.Handle) (tl TurnLimit, ok bool, err error) {
+	b, err := os.ReadFile(s.turnLimitPath(h))
+	if errors.Is(err, fs.ErrNotExist) {
+		return TurnLimit{}, false, nil
+	}
+	if err != nil {
+		return TurnLimit{}, false, err
+	}
+	if err := json.Unmarshal(b, &tl); err != nil {
+		return TurnLimit{}, false, fmt.Errorf("%s: %w", s.turnLimitPath(h), err)
+	}
+	return tl, !tl.At.IsZero(), nil
+}
+
+// PutTurnLimit replaces h's turn limit mark.
+func (s Store) PutTurnLimit(h core.Handle, tl TurnLimit) error {
+	b, err := json.Marshal(tl)
+	if err != nil {
+		return err
+	}
+	return fsutil.WriteAtomic(s.turnLimitPath(h), b)
+}
+
+// ClearTurnLimit removes h's turn limit mark.
+func (s Store) ClearTurnLimit(h core.Handle) error {
+	err := os.Remove(s.turnLimitPath(h))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
