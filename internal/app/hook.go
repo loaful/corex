@@ -683,7 +683,7 @@ func (e Env) identityParts(ctx context.Context, a Adoption, unreadMail string) c
 	if lead {
 		r := grantReceipt(g)
 		receipt = &r
-		tail = append(tail, grantLines(g))
+		tail = append(tail, leadAttentionGuidance, grantLines(g))
 	}
 	var kept []string
 	for _, t := range tail {
@@ -738,6 +738,10 @@ func (e Env) grantNotice(rec agent) string {
 	}
 	return grantLines(g)
 }
+
+// leadAttentionGuidance is appended to an Epic lead's start notice before its
+// Goal and Grant lines.
+const leadAttentionGuidance = "If the user types into your pane something only the Hub may do (such as approving an amendment), flag the Hub once with `corex epic attention --reason in_pane_reply --summary \"…\"`, tell the user approval happens in their Hub, and wait for the verified revision (`corex epic grant`). `epic attention` never replaces a final blocked `corex epic handback`."
 
 // grantLines is the Goal and Grant lines naming g, the grant's head.
 func grantLines(g GrantRead) string {
