@@ -136,27 +136,66 @@ func (r *Registry) commandHelp(c *Command) Help {
 		traits = append(traits, "for "+strings.Join(c.Roles, ", "))
 	}
 	fmt.Fprintf(&b, "(%s)\n", strings.Join(traits, "; "))
+	type row struct{ name, summary string }
+	var subRows []row
+	seenSub := map[string]bool{}
+	var subInfos []CommandInfo
+	for _, sub := range r.Commands {
+		if len(sub.Path) <= len(c.Path) || !slices.Equal(sub.Path[:len(c.Path)], c.Path) {
+			continue
+		}
+		next := sub.Path[len(c.Path)]
+		if len(sub.Path) == len(c.Path)+1 {
+			subRows = append(subRows, row{next, sub.Summary})
+			subInfos = append(subInfos, sub.Info())
+			continue
+		}
+		if !seenSub[next] {
+			seenSub[next] = true
+			subRows = append(subRows, row{next + " ...", r.groupSummary(append(slices.Clone(c.Path), next))})
+		}
+	}
+	if len(subRows) > 0 {
+		width := 0
+		for _, rw := range subRows {
+			width = max(width, len(rw.name))
+		}
+		b.WriteString("\nSubcommands:\n")
+		for _, rw := range subRows {
+			fmt.Fprintf(&b, "  %-*s  %s\n", width, rw.name, rw.summary)
+		}
+	}
 	if len(c.Args) > 0 {
 		b.WriteString("\nArguments:\n")
 		for _, a := range c.Args {
 			fmt.Fprintf(&b, "  <%s>  (%s) %s\n", a.Name, a.Kind, a.Help)
 		}
 	}
-	if len(c.Flags) > 0 {
-		b.WriteString("\nFlags:\n")
-		for _, f := range c.Flags {
-			def := ""
-			if f.Default != "" {
-				def = " (default " + f.Default + ")"
-			}
-			kind := string(f.Kind)
-			if f.Kind == KindEnum {
-				kind = strings.Join(f.Enum, "|")
-			}
-			fmt.Fprintf(&b, "  --%s  (%s) %s%s\n", f.Name, kind, f.Help, def)
-		}
+	const globalFlagCol = "--json | --text"
+	flagWidth := len(globalFlagCol)
+	for _, f := range c.Flags {
+		flagWidth = max(flagWidth, len("--"+f.Name))
 	}
-	b.WriteString("  --json | --text  output mode (default: text on a terminal, JSON otherwise)\n")
+	b.WriteString("\nFlags:\n")
+	for _, f := range c.Flags {
+		var meta []string
+		if f.Required {
+			meta = append(meta, "(required)")
+		}
+		if f.Default != "" {
+			meta = append(meta, "(default "+f.Default+")")
+		}
+		suffix := ""
+		if len(meta) > 0 {
+			suffix = " " + strings.Join(meta, " ")
+		}
+		kind := string(f.Kind)
+		if f.Kind == KindEnum {
+			kind = strings.Join(f.Enum, "|")
+		}
+		fmt.Fprintf(&b, "  %-*s  (%s) %s%s\n", flagWidth, "--"+f.Name, kind, f.Help, suffix)
+	}
+	fmt.Fprintf(&b, "  %-*s  output mode (default: text on a terminal, JSON otherwise)\n", flagWidth, globalFlagCol)
 	if len(c.Guardrails) > 0 {
 		b.WriteString("\nGuardrails:\n")
 		for _, g := range c.Guardrails {
@@ -168,7 +207,7 @@ func (r *Registry) commandHelp(c *Command) Help {
 		fmt.Fprintf(&b, "  %s\n", e)
 	}
 	info := c.Info()
-	return Help{Command: c.Name(), Text: b.String(), Spec: &info}
+	return Help{Command: c.Name(), Text: b.String(), Commands: subInfos, Spec: &info}
 }
 
 // CommandInfo is a command as `schema` describes it.
