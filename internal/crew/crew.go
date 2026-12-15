@@ -19,6 +19,7 @@
 package crew
 
 import (
+	"cmp"
 	"embed"
 	"errors"
 	"fmt"
@@ -26,7 +27,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -246,7 +247,7 @@ func (l Library) List() ([]Entry, error) {
 			}
 		}
 	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].Crew < out[j].Crew })
+	slices.SortStableFunc(out, func(a, b Entry) int { return cmp.Compare(a.Crew, b.Crew) })
 	return out, nil
 }
 

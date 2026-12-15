@@ -10,7 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"time"
 
 	"github.com/loaful/corex/internal/core"
@@ -228,6 +228,6 @@ func (s Store) Consults() ([]ConsultReceipt, error) {
 		}
 		out = append(out, r)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].OpenedAt.Before(out[j].OpenedAt) })
+	slices.SortFunc(out, func(a, b ConsultReceipt) int { return a.OpenedAt.Compare(b.OpenedAt) })
 	return out, nil
 }

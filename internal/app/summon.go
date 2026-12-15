@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -1148,7 +1147,7 @@ func (e Env) Summons(h core.Handle) ([]string, error) {
 				hs = append(hs, fmt.Sprint(x))
 			}
 		}
-		sort.Strings(hs)
+		slices.Sort(hs)
 		out = append(out, fmt.Sprintf("%s %s %s -> %s: %s", m["at"], m["action"], m["target"], strings.Join(hs, ","), m["subject"]))
 	}
 	return out, nil

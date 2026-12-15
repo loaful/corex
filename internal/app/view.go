@@ -1,12 +1,12 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -417,7 +417,7 @@ func (e Env) sessionMembers(key core.SessionKey) ([]agent, error) {
 			out = append(out, r)
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Handle < out[j].Handle })
+	slices.SortFunc(out, func(a, b agent) int { return cmp.Compare(a.Handle, b.Handle) })
 	return out, nil
 }
 
@@ -595,7 +595,7 @@ func (e Env) buildView(ctx context.Context, key core.SessionKey) (SessionView, e
 	if err != nil {
 		return v, err
 	}
-	sort.Slice(msgs, func(i, j int) bool { return msgs[i].ID > msgs[j].ID })
+	slices.SortFunc(msgs, func(a, b core.MessageObservation) int { return cmp.Compare(b.ID, a.ID) })
 	if len(msgs) > 0 {
 		v.AsOf.LastMessage = msgs[0].ID
 	}
@@ -678,7 +678,7 @@ func (e Env) readBodies(ctx context.Context, me core.Handle, agents []string, hs
 			}
 		}
 	}
-	sort.Slice(read, func(i, j int) bool { return read[i].Ref > read[j].Ref })
+	slices.SortFunc(read, func(a, b ViewMessage) int { return cmp.Compare(b.Ref, a.Ref) })
 	return read, missing
 }
 

@@ -13,7 +13,6 @@ import (
 	"os"
 	"reflect"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -290,7 +289,7 @@ func checkAllowedFields(fields []string, allowed map[string]bool) error {
 			for k := range allowed {
 				known = append(known, k)
 			}
-			sort.Strings(known)
+			slices.Sort(known)
 			return fault.New(fault.InvalidInput, "--fields: no field %s; there are %s", q(f), strings.Join(known, ", ")).With("field", f).With("available", known)
 		}
 	}
@@ -609,7 +608,7 @@ func (c *Command) mergeInput(in Input, raw []byte) (Input, error) {
 	for k := range obj {
 		keys = append(keys, k)
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	seenFlags := map[string]bool{}
 	for _, key := range keys {
 		val := obj[key]
@@ -779,7 +778,7 @@ func Project(data any, fields []string, strict bool) (any, error) {
 			for k := range knownSet {
 				known = append(known, k)
 			}
-			sort.Strings(known)
+			slices.Sort(known)
 			return nil, fault.New(fault.InvalidInput, "--fields: no field %s; there are %s", q(f), strings.Join(known, ", ")).With("field", f).With("available", known)
 		}
 	}

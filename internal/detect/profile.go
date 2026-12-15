@@ -9,7 +9,6 @@ import (
 	"path"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 	"unicode"
@@ -225,7 +224,7 @@ func load(fsys fs.FS, dir string) (*registry, error) {
 	for k := range r.byKind {
 		have = append(have, k)
 	}
-	sort.Strings(have)
+	slices.Sort(have)
 	if !slices.Equal(have, supported) {
 		return nil, fmt.Errorf("profiles for %v, want exactly %v", have, supported)
 	}

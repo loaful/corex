@@ -5,7 +5,6 @@ import (
 	"io"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 
 	"github.com/loaful/corex/internal/core"
@@ -416,7 +415,7 @@ func renderTrace(w io.Writer, doc any) error {
 	for k := range legs {
 		names = append(names, k)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	for _, k := range names {
 		leg, _ := legs[k].(map[string]any)
 		ev, _ := leg["evidence"].([]any)

@@ -2,13 +2,13 @@ package app
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"slices"
-	"sort"
 	"time"
 
 	"github.com/loaful/corex/internal/core"
@@ -266,7 +266,7 @@ func (e Env) panelCockpit(personal agent, all []agent) ([]PanelEpic, error) {
 		}
 		out = append(out, pe)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].SessionID < out[j].SessionID })
+	slices.SortFunc(out, func(a, b PanelEpic) int { return cmp.Compare(a.SessionID, b.SessionID) })
 	return out, nil
 }
 
@@ -302,6 +302,6 @@ func panelChanged(before, after []byte) []string {
 			out = append(out, k)
 		}
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
