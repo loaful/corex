@@ -15,6 +15,7 @@ import (
 
 	"github.com/loaful/corex/internal/amq"
 	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/rex"
 	"github.com/loaful/corex/internal/store"
 )
 
@@ -225,6 +226,25 @@ func (e Env) sessionStart(ctx context.Context, kind core.Kind, loc Location, in 
 		e.markAnnounced(ctx, e.Paths.Root(), a.Agent, admittedIDs(unread))
 	}
 	return r, nil
+}
+
+// PrerequisiteNotice is what a SessionStart that failed for a missing
+// prerequisite tells the agent, as its context, besides logs/hooks.log: no
+// amq, an amq too old, no rex, or a Rex server it cannot reach. Every other
+// failure stays log-only ("").
+func PrerequisiteNotice(err error) string {
+	const lead = "corex did not adopt this session, so it has no AMQ identity or mail: "
+	switch {
+	case errors.Is(err, amq.ErrAmqTooOld):
+		return lead + "amq is older than " + amq.MinVersion + ". Ask the user to run `brew update && brew upgrade amq`, then start a new session."
+	case errors.Is(err, amq.ErrNoBinary):
+		return lead + "no amq binary was found. Ask the user to install it (`brew install est7/tap/corex`) or set COREX_AMQ, then start a new session."
+	case errors.Is(err, rex.ErrNoBinary):
+		return lead + "no rex binary was found. Ask the user to install Rex or set COREX_REX, then start a new session."
+	case errors.Is(err, rex.ErrUnreachable):
+		return lead + "the Rex server did not answer. Ask the user to check that Rex is running, then start a new session."
+	}
+	return ""
 }
 
 // announce is the in-band fast path: one record read, two directory reads,

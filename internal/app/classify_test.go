@@ -37,6 +37,8 @@ func TestClassify(t *testing.T) {
 		{"rex unreachable", fmt.Errorf("%w: down", rex.ErrUnreachable), fault.RexUnavailable, nil, ""},
 		{"no rex", fmt.Errorf("%w: gone", rex.ErrNoBinary), fault.RexUnavailable, nil, ""},
 		{"no amq", fmt.Errorf("%w: gone", amq.ErrNoBinary), fault.AMQUnavailable, nil, ""},
+		{"amq too old", fmt.Errorf("%w: amq init --add /r: flag provided but not defined: -add", amq.ErrAmqTooOld), fault.AMQUnavailable, map[string]any{"reason": "amq_too_old", "for": "user"}, "brew update && brew upgrade amq"},
+		{"unapproved hooks", trust.HooksUnapproved{File: "/h/.codex/hooks.json"}, fault.UnapprovedHooks, map[string]any{"for": "user"}, ""},
 		{"no block", fmt.Errorf("%w: block:x", rex.ErrNotFound), fault.NotFound, map[string]any{"kind": "block"}, ""},
 		{"untrusted", trust.Untrusted{Dir: "/w/app"}, fault.UntrustedFolder, map[string]any{"for": "user"}, "corex trust grant"},
 		{"timeout", fmt.Errorf("await: %w", context.DeadlineExceeded), fault.Timeout, nil, ""},
@@ -64,5 +66,14 @@ func TestClassify(t *testing.T) {
 	}
 	if !strings.Contains(Classify(gateway).Message, "epic handback") {
 		t.Error("the wrapped hint was lost")
+	}
+}
+
+// A summon refused for unapproved Codex hooks says who approves them, as
+// Classify does for the same refusal raised as an error.
+func TestSummonRefusalUnapprovedHooksIsTheUsers(t *testing.T) {
+	f := SummonRefusal("codex: " + trust.ReasonUnapprovedHooks + ": 2 hooks in /h/.codex/hooks.json")
+	if f.Code != fault.UnapprovedHooks || f.Details["for"] != "user" || !strings.Contains(f.Hint, "/hooks") || f.NextAction != "" {
+		t.Fatalf("%s for=%v hint=%q next=%q", f.Code, f.Details["for"], f.Hint, f.NextAction)
 	}
 }
