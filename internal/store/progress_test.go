@@ -9,8 +9,6 @@ import (
 	"time"
 )
 
-func intPtr(v int) *int { return &v }
-
 func TestParseProgressInputValidAndNormalized(t *testing.T) {
 	raw := []byte(`{
 		"goal_id": "goal-01.v1_a",

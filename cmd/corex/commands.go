@@ -91,6 +91,7 @@ func groups() []cli.Group {
 		{Path: path("mail"), Summary: "AMQ mail as you, through the adapter's gateway"},
 		{Path: path("mail", "dlq"), Summary: "your dead-lettered mail"},
 		{Path: path("epic"), Summary: "Epics: open, close, read, and hand back"},
+		{Path: path("epic", "amend"), Summary: "Epic grant amendments: propose, list, show, approve, and drop"},
 		{Path: path("consult"), Summary: "Hub consults: a consultant in a tab of the live Hub session"},
 		{Path: path("hub"), Summary: "the user's Hub directories, and ringing their personal agent"},
 		{Path: path("crew"), Summary: "crews and the briefings their roles get"},

@@ -62,6 +62,44 @@ func (r *Registry) groupSummary(path []string) string {
 	return ""
 }
 
+type helpRow struct {
+	name    string
+	summary string
+}
+
+func (r *Registry) childRows(prefix []string) ([]helpRow, []CommandInfo) {
+	var rows []helpRow
+	seen := map[string]bool{}
+	var infos []CommandInfo
+	for _, c := range r.Commands {
+		if len(c.Path) <= len(prefix) || !slices.Equal(c.Path[:len(prefix)], prefix) {
+			continue
+		}
+		next := c.Path[len(prefix)]
+		if len(c.Path) == len(prefix)+1 {
+			rows = append(rows, helpRow{next, c.Summary})
+			infos = append(infos, c.Info())
+			continue
+		}
+		if !seen[next] {
+			seen[next] = true
+			rows = append(rows, helpRow{next + " ...", r.groupSummary(append(slices.Clone(prefix), next))})
+		}
+	}
+	return rows, infos
+}
+
+func writeHelpRows(b *strings.Builder, heading string, rows []helpRow) {
+	width := 0
+	for _, rw := range rows {
+		width = max(width, len(rw.name))
+	}
+	fmt.Fprintf(b, "%s:\n", heading)
+	for _, rw := range rows {
+		fmt.Fprintf(b, "  %-*s  %s\n", width, rw.name, rw.summary)
+	}
+}
+
 // groupHelp lists what a group holds: the nouns at the root, a noun's
 // verbs (and sub-nouns) below it.
 func (r *Registry) groupHelp(group []string) Help {
@@ -73,37 +111,12 @@ func (r *Registry) groupHelp(group []string) Help {
 	} else {
 		fmt.Fprintf(&b, "corex %s: %s\n\nUsage: corex %s <verb> [ARGS] [--help]\n\n", name, r.groupSummary(group), name)
 	}
-	type row struct{ name, summary string }
-	var rows []row
-	seen := map[string]bool{}
-	var infos []CommandInfo
-	for _, c := range r.Commands {
-		if len(c.Path) <= len(group) || !slices.Equal(c.Path[:len(group)], group) {
-			continue
-		}
-		next := c.Path[len(group)]
-		if len(c.Path) == len(group)+1 {
-			rows = append(rows, row{next, c.Summary})
-			infos = append(infos, c.Info())
-			continue
-		}
-		if !seen[next] {
-			seen[next] = true
-			rows = append(rows, row{next + " ...", r.groupSummary(append(slices.Clone(group), next))})
-		}
-	}
-	width := 0
-	for _, rw := range rows {
-		width = max(width, len(rw.name))
-	}
+	rows, infos := r.childRows(group)
 	label := "Verbs"
 	if len(group) == 0 {
 		label = "Commands"
 	}
-	fmt.Fprintf(&b, "%s:\n", label)
-	for _, rw := range rows {
-		fmt.Fprintf(&b, "  %-*s  %s\n", width, rw.name, rw.summary)
-	}
+	writeHelpRows(&b, label, rows)
 	if len(group) == 0 {
 		b.WriteString("\nOff a terminal (or with --json) every command prints one v:2 JSON envelope line on stdout\n" +
 			"and nothing on stderr: {ok, v, data, error, meta, warnings}. --text forces text.\n" +
@@ -136,35 +149,49 @@ func (r *Registry) commandHelp(c *Command) Help {
 		traits = append(traits, "for "+strings.Join(c.Roles, ", "))
 	}
 	fmt.Fprintf(&b, "(%s)\n", strings.Join(traits, "; "))
+	subRows, subInfos := r.childRows(c.Path)
+	if len(subRows) > 0 {
+		b.WriteByte('\n')
+		writeHelpRows(&b, "Subcommands", subRows)
+	}
 	if len(c.Args) > 0 {
 		b.WriteString("\nArguments:\n")
 		for _, a := range c.Args {
 			fmt.Fprintf(&b, "  <%s>  (%s) %s\n", a.Name, a.Kind, a.Help)
 		}
 	}
-	if len(c.Flags) > 0 {
-		b.WriteString("\nFlags:\n")
-		for _, f := range c.Flags {
-			def := ""
-			if f.Default != "" {
-				def = " (default " + f.Default + ")"
-			}
-			aliases := ""
-			if len(f.Aliases) > 0 {
-				prefixed := make([]string, len(f.Aliases))
-				for i, a := range f.Aliases {
-					prefixed[i] = "--" + a
-				}
-				aliases = " (alias: " + strings.Join(prefixed, ", ") + ")"
-			}
-			kind := string(f.Kind)
-			if f.Kind == KindEnum {
-				kind = strings.Join(f.Enum, "|")
-			}
-			fmt.Fprintf(&b, "  --%s  (%s) %s%s%s\n", f.Name, kind, f.Help, aliases, def)
-		}
+	const globalFlagCol = "--json | --text"
+	flagWidth := len(globalFlagCol)
+	for _, f := range c.Flags {
+		flagWidth = max(flagWidth, len("--"+f.Name))
 	}
-	b.WriteString("  --json | --text  output mode (default: text on a terminal, JSON otherwise)\n")
+	b.WriteString("\nFlags:\n")
+	for _, f := range c.Flags {
+		var meta []string
+		if f.Required {
+			meta = append(meta, "(required)")
+		}
+		if len(f.Aliases) > 0 {
+			prefixed := make([]string, len(f.Aliases))
+			for i, a := range f.Aliases {
+				prefixed[i] = "--" + a
+			}
+			meta = append(meta, "(alias: "+strings.Join(prefixed, ", ")+")")
+		}
+		if f.Default != "" {
+			meta = append(meta, "(default "+f.Default+")")
+		}
+		suffix := ""
+		if len(meta) > 0 {
+			suffix = " " + strings.Join(meta, " ")
+		}
+		kind := string(f.Kind)
+		if f.Kind == KindEnum {
+			kind = strings.Join(f.Enum, "|")
+		}
+		fmt.Fprintf(&b, "  %-*s  (%s) %s%s\n", flagWidth, "--"+f.Name, kind, f.Help, suffix)
+	}
+	fmt.Fprintf(&b, "  %-*s  output mode (default: text on a terminal, JSON otherwise)\n", flagWidth, globalFlagCol)
 	if len(c.Guardrails) > 0 {
 		b.WriteString("\nGuardrails:\n")
 		for _, g := range c.Guardrails {
@@ -176,7 +203,7 @@ func (r *Registry) commandHelp(c *Command) Help {
 		fmt.Fprintf(&b, "  %s\n", e)
 	}
 	info := c.Info()
-	return Help{Command: c.Name(), Text: b.String(), Spec: &info}
+	return Help{Command: c.Name(), Text: b.String(), Commands: subInfos, Spec: &info}
 }
 
 // CommandInfo is a command as `schema` describes it.

@@ -200,10 +200,6 @@ func lookup(kind string) (*profile, error) {
 	return p, nil
 }
 
-// Check reports whether the embedded profiles load; a binary whose profiles
-// fail validation must not run.
-func Check() error { return loadErr }
-
 // Identify names the harness whose profile claims st's app or effective
 // app, "" when none does or when the two name different harnesses. It is
 // the fallback for a pane nothing launched.

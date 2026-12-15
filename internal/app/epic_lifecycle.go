@@ -693,7 +693,7 @@ func (e Env) finishClose(ctx context.Context, on Terminal, epic core.SessionKey,
 	if err := on.KillSession(ctx, epic.SessionID); err != nil && !errors.Is(err, rex.ErrNotFound) {
 		return res, fmt.Errorf("kill the Epic's session: %w", err)
 	}
-	if res.Parked, err = e.parkClosed(ctx, epic); err != nil {
+	if res.Parked, err = e.parkClosed(epic); err != nil {
 		return res, err
 	}
 	links, err := e.closeLinksFor(c, epic)
