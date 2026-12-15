@@ -335,6 +335,23 @@ func TestRecordAttentionRefusesUnverifiedAndNonLeadCallers(t *testing.T) {
 		}
 	})
 
+	// PID reuse: lead's recorded PID is live and in ancestors, but its start time
+	// does not match the running process's start time -> refused as stale_lease.
+	t.Run("PID reuse (mismatched StartTime on live ancestor PID)", func(t *testing.T) {
+		reuseEnv, _, reuseHub := leadAttentionWorld(t)
+		reacquire(t, reuseEnv, "claude-01", func(l *store.Lease) {
+			l.Incarnation = store.Incarnation{PID: os.Getpid(), StartTime: selfStart(t) - 1}
+		})
+		_, err := reuseEnv.RecordAttention(ctx, envOf("CLAUDE_CODE_SESSION_ID", "s-lead"), AttentionRequest{Reason: AttentionReasonBlocked})
+		code, reason := faultReason(err)
+		if !errors.Is(err, ErrRefused) || code != fault.PermissionDenied || reason != "stale_lease" {
+			t.Fatalf("PID reuse: code=%q reason=%q err=%v; want permission_denied stale_lease", code, reason, err)
+		}
+		if rows, rings := attentionRows(t, reuseEnv, reuseHub); len(rows) != 0 || rings != 0 {
+			t.Fatalf("PID reuse wrote/rang: rows=%+v rings=%d", rows, rings)
+		}
+	})
+
 	if rows, rings := attentionRows(t, e, hub); len(rows) != 0 || rings != 0 {
 		t.Fatalf("refused callers wrote or rang: rows=%+v rings=%d", rows, rings)
 	}
@@ -554,6 +571,36 @@ func TestRecordAttentionRevalidatesLeaseUnderLock(t *testing.T) {
 	}
 	if rows, rings := attentionRows(t, e, hub); len(rows) != 0 || rings != 0 {
 		t.Fatalf("released lead kept/rang: rows=%+v rings=%d", rows, rings)
+	}
+}
+
+// ParseAttention checks LineClean before trimming, then enforces the 300-rune
+// cap on the trimmed summary.
+func TestParseAttentionSummaryTrimAndLineClean(t *testing.T) {
+	maxStr := strings.Repeat("界", AttentionSummaryMax)
+	got, err := ParseAttention(AttentionRequest{
+		Reason:  AttentionReasonBlocked,
+		Summary: "  " + maxStr + "  ",
+	})
+	if err != nil {
+		t.Fatalf("padded 300-rune summary rejected: %v", err)
+	}
+	if got.Summary != maxStr {
+		t.Fatalf("trimmed summary len=%d, want %d", len(got.Summary), len(maxStr))
+	}
+
+	if _, err := ParseAttention(AttentionRequest{
+		Reason:  AttentionReasonBlocked,
+		Summary: "  " + maxStr + "x  ",
+	}); Classify(err).Code != fault.InvalidInput {
+		t.Fatalf("301-rune summary err=%v, want invalid_input", err)
+	}
+
+	if _, err := ParseAttention(AttentionRequest{
+		Reason:  AttentionReasonBlocked,
+		Summary: "hello\n",
+	}); Classify(err).Code != fault.InvalidInput {
+		t.Fatalf("trailing newline summary err=%v, want invalid_input", err)
 	}
 }
 

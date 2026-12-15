@@ -508,7 +508,7 @@ func commands() []*cli.Command {
 				req(enum("reason", app.AttentionReasons, "why the Hub is needed: blocked, stalled, or in_pane_reply")),
 				f("summary", cli.KindSingleLine, "optional short untrusted note (at most 300 characters), quoted in the Hub inbox"),
 			},
-			Tier: cli.TierUndoable, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceAgent, Roles: []string{"lead"},
+			Tier: cli.TierOutward, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceAgent, Roles: []string{"lead"},
 			Result: "{session_id, hub, by, seq, reason, subject, summary, added, replayed, dry_run}",
 			Guardrails: []string{
 				"verified live Epic lead only (design chair included); members, personal agents, bare REX_BLOCK, nested, ambiguous, and foreign callers are refused (exit 3)",

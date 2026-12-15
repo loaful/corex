@@ -26,10 +26,10 @@ exits 0 once the lead is adopted. The JSON names `session_id`, `lead` (`role`,
 with what started in `data`.
 
 A delivery Epic in git starts its lead in a git-slot worktree on
-`epic/<name>-<hex>` from origin's freshly fetched default branch, else HEAD
-(`worktree_base`; `worktree`: `dir`, `branch`; Epic `dir` stays `--cwd`). Design
-Epics, non-git dirs, or missing `git-slot` use `--cwd` (`no_worktree`). Closing
-does not park the slot.
+`epic/<name>-<hex>` from origin's (or the only remote's) freshly fetched
+default branch, else HEAD (`worktree_base` says which and why; `worktree`:
+`dir`, `branch`; Epic `dir` stays `--cwd`). Design Epics, non-git dirs, or
+missing `git-slot` use `--cwd` (`no_worktree`). Closing does not park the slot.
 
 The user's words and the contract are notarized read-only (the grant). When
 the lead's start notice says `complete: false`, run
@@ -153,19 +153,19 @@ revived (exit 5).
 ## Hub
 
 ```bash
-corex hub list                                 # ME_HUB, hub_dirs, or ~/me
+corex hub list                                 # ME_HUB, else config.toml hub_dirs, else ~/me
 corex hub inbox --since <next_since> --wait 5m # Hub inbox entries
-corex hub send <session_id> --body "<words>" --op-id <id>
-corex hub reply <seq> --body "<words>" --op-id <id>
+corex hub send <session_id> --body "<words>" --op-id <id>  # new topic to the lead
+corex hub reply <seq> --body "<words>" --op-id <id>        # answer an inbox entry
 corex hub notify --ref inbox:42 --event-id inbox-42 --summary "<hint>"
 ```
 
-`hub inbox` needs no Rex. It keeps hand-backs (`handback`), `attention` rows
-(`waiting_on_the_human`, `lead_departed`, `lead_flag_*`, `guard_denied`,
-`lead_stalled`, `lead_turn_error`, `lead_turn_limit`), and `operator` rows,
-ringing the Epic's personal agent (else the Hub's most recently active one);
-`--epic` and `--kind` filter it. `hub send` and `hub reply` keep your words and
-mail the linked Epic's live lead as a control directive (idempotent on `--op-id`).
+`hub inbox` needs no Rex. It keeps hand-backs (`handback`, whole report),
+`attention` rows (`waiting_on_the_human`, `lead_departed`, `lead_flag_*`), and
+`operator` rows, ringing the Epic's own personal agent (opener, else linker),
+or the Hub's most recently active one; `--epic` and `--kind` filter it.
+`hub send` and `hub reply` keep your words and mail the linked Epic's live lead
+as a control directive (idempotent on `--op-id`).
 
 `hub notify` is for an outside producer (an Inbox entry, a Timer tick): it
 rings the most recently active live personal agent and never starts one. Its

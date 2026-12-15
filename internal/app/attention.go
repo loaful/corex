@@ -69,12 +69,12 @@ func ParseAttention(r AttentionRequest) (AttentionRequest, error) {
 			return AttentionRequest{}, fault.New(fault.InvalidInput, "--summary %v", err).
 				With("field", "--summary").With("kind", "single_line")
 		}
+		r.Summary = strings.TrimSpace(r.Summary)
 		if n := utf8.RuneCountInString(r.Summary); n > AttentionSummaryMax {
 			return AttentionRequest{}, fault.New(fault.InvalidInput, "--summary is %d characters, at most %d", n, AttentionSummaryMax).
 				With("field", "--summary").With("kind", "single_line")
 		}
 	}
-	r.Summary = strings.TrimSpace(r.Summary)
 	return r, nil
 }
 
@@ -434,7 +434,8 @@ func verifyProcessLease(rec agent, session string, recs []agent, ancestors []pro
 }
 
 // incarnationMatches checks that inc still refers to the same process start
-// time. A synthetic test lease with StartTime == 0 matches by PID alone.
+// time. StartTime == 0 (when unreadable at adoption or in synthetic test
+// leases) matches by PID alone, consistent with store.Incarnation.Same.
 func incarnationMatches(inc store.Incarnation) bool {
 	if inc.StartTime == 0 {
 		return true
