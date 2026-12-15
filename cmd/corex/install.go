@@ -206,8 +206,9 @@ func foundOnly(agents []install.Agent) []install.Agent {
 }
 
 // selfPath is the binary the hooks will run. A `go run` build lives in a
-// temporary directory that disappears, so it is refused.
-func selfPath() (string, error) {
+// temporary directory that disappears, so it is refused. A test names a
+// binary of its own.
+var selfPath = func() (string, error) {
 	self, err := app.SelfPath()
 	if err != nil {
 		return "", err

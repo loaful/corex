@@ -2,12 +2,14 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/loaful/corex/internal/amq"
 	"github.com/loaful/corex/internal/rex"
@@ -155,5 +157,100 @@ func TestLegacyDirNotes(t *testing.T) {
 	n := legacyDirNotes(getenv, "/c")
 	if len(n) != 2 || !strings.Contains(n[0], "config.toml") || !strings.Contains(n[1], "amq wake") {
 		t.Fatalf("notes %q", n)
+	}
+}
+
+// The commands run the checks: install status reports a row for rex, amq,
+// the state stamp, and the trust book, and install setup moves the legacy
+// book and stamps the state directory, which its dry run does not
+// (review S1-8).
+func TestInstallStatusAndSetupRunTheStateChecks(t *testing.T) {
+	home := isolate(t)
+	asTheUser(t)
+	stubTools(t)
+	self := filepath.Join(home, "bin", "corex")
+	prev := selfPath
+	selfPath = func() (string, error) { return self, nil }
+	t.Cleanup(func() { selfPath = prev })
+	state := os.Getenv("COREX_HOME")
+	legacy := filepath.Join(state, "trust.json")
+	book := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "corex", "trust.json")
+	stamp := filepath.Join(state, "state-version.json")
+	if err := os.MkdirAll(state, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(legacy, []byte(`{"roots":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checks := func() map[string]string {
+		t.Helper()
+		code, env := machine(t, "install", "status", "--agent", "pi")
+		var d struct {
+			Checks []runtimeCheck `json:"checks"`
+		}
+		if err := json.Unmarshal(env.Data, &d); code != 0 || err != nil {
+			t.Fatalf("install status: exit %d %v %s %+v", code, err, env.Data, env.Error)
+		}
+		got := map[string]string{}
+		var names []string
+		for _, c := range d.Checks {
+			got[c.Name] = c.Status
+			names = append(names, c.Name)
+		}
+		if strings.Join(names, ",") != "rex,amq,state,trust" {
+			t.Fatalf("checks %v", names)
+		}
+		return got
+	}
+	if got := checks(); got["trust"] != "warn" {
+		t.Fatalf("before setup: %v", got)
+	}
+	if code, env := machine(t, "install", "setup", "--agent", "pi", "--dry-run"); code != 0 || !strings.Contains(string(env.Data), "Would move the folder-trust book") {
+		t.Fatalf("setup --dry-run: exit %d %s", code, env.Data)
+	}
+	for _, p := range []string{book, stamp} {
+		if _, err := os.Stat(p); err == nil {
+			t.Fatalf("the dry run wrote %s", p)
+		}
+	}
+	if code, env := machine(t, "install", "setup", "--agent", "pi"); code != 0 {
+		t.Fatalf("setup: exit %d %s", code, env.Data)
+	}
+	for _, p := range []string{book, stamp} {
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("setup did not write %s: %v", p, err)
+		}
+	}
+	if _, err := os.Stat(legacy); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("setup left the legacy book: %v", err)
+	}
+	if got := checks(); got["trust"] != "ok" || got["state"] != "ok" {
+		t.Fatalf("after setup: %v", got)
+	}
+}
+
+// A probe that does not let go when its budget ends (a binary wrapper whose
+// child holds its output open) does not hold install status past it: each
+// row reports the probe that did not answer (review S1-5).
+func TestRuntimeChecksStopWaitingAtTheBudget(t *testing.T) {
+	prev := preflightTimeout
+	preflightTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { preflightTimeout = prev })
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	p := fakeProbes(nil, nil, nil, "0.272.0", nil)
+	p.rexServer = func(context.Context, string) error { <-release; return nil }
+	p.amqVersion = func(context.Context, string) (string, error) { <-release; return "0.272.0", nil }
+	dir := t.TempDir()
+	paths := store.Paths{Home: filepath.Join(dir, "state")}
+	start := time.Now()
+	checks := runtimeChecks(context.Background(), p, paths, trust.Gate{Config: filepath.Join(dir, "config"), State: paths.Home})
+	if took := time.Since(start); took > time.Second {
+		t.Fatalf("status waited %s on probes past a 50ms budget", took)
+	}
+	for _, name := range []string{"rex", "amq"} {
+		if c := checkNamed(t, checks, name); c.Status != "warn" || !strings.Contains(c.Summary, "no answer within") {
+			t.Errorf("%s: %+v", name, c)
+		}
 	}
 }

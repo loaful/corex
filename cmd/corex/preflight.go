@@ -14,8 +14,35 @@ import (
 	"github.com/loaful/corex/internal/trust"
 )
 
-// preflightTimeout bounds each probe's subprocess.
-const preflightTimeout = 2 * time.Second
+// preflightTimeout bounds each probe: status reports what did not answer
+// by then and goes on (bounded).
+var preflightTimeout = 2 * time.Second
+
+// bounded runs probe under preflightTimeout and returns once it answers or
+// the budget runs out, whichever comes first. A cancelled subprocess can
+// outlive its budget (a wrapper whose child holds its output open is waited
+// for until that closes, plus Rex's WaitDelay); status does not wait for it,
+// and the process exits soon after.
+func bounded[T any](ctx context.Context, probe func(context.Context) (T, error)) (T, error) {
+	pctx, cancel := context.WithTimeout(ctx, preflightTimeout)
+	type answer struct {
+		v   T
+		err error
+	}
+	done := make(chan answer, 1)
+	go func() {
+		defer cancel()
+		v, err := probe(pctx)
+		done <- answer{v, err}
+	}()
+	select {
+	case a := <-done:
+		return a.v, a.err
+	case <-pctx.Done():
+		var zero T
+		return zero, fmt.Errorf("no answer within %s: %w", preflightTimeout, pctx.Err())
+	}
+}
 
 // runtimeCheck is one row of install status's runtime checks: what the
 // hooks need besides the installed files.
@@ -59,9 +86,8 @@ func rexCheck(ctx context.Context, p runtimeProbes) runtimeCheck {
 		c.Status, c.Summary, c.Fix = "fail", "no rex binary: "+err.Error(), "install Rex, or set COREX_REX to its binary"
 		return c
 	}
-	pctx, cancel := context.WithTimeout(ctx, preflightTimeout)
-	defer cancel()
-	switch err := p.rexServer(pctx, bin); {
+	_, err = bounded(ctx, func(ctx context.Context) (struct{}, error) { return struct{}{}, p.rexServer(ctx, bin) })
+	switch {
 	case err == nil:
 		c.Status, c.Summary = "ok", bin+" (server reachable)"
 	case errors.Is(err, rex.ErrNoBinary):
@@ -79,9 +105,7 @@ func amqCheck(ctx context.Context, p runtimeProbes) runtimeCheck {
 		c.Status, c.Summary, c.Fix = "fail", "no amq binary: "+err.Error(), "brew install est7/tap/corex (it pulls in amq), or set COREX_AMQ"
 		return c
 	}
-	pctx, cancel := context.WithTimeout(ctx, preflightTimeout)
-	defer cancel()
-	v, err := p.amqVersion(pctx, bin)
+	v, err := bounded(ctx, func(ctx context.Context) (string, error) { return p.amqVersion(ctx, bin) })
 	switch {
 	case err == nil:
 		c.Status, c.Summary = "ok", fmt.Sprintf("%s %s (needs >= %s)", bin, v, amq.MinVersion)
@@ -126,9 +150,18 @@ func trustBookCheck(gate trust.Gate) runtimeCheck {
 		return c
 	}
 	book := filepath.Join(gate.Config, "trust.json")
-	if legacy := gate.LegacyPending(); legacy != "" {
+	legacy, err := gate.LegacyPending()
+	switch {
+	case err != nil:
+		c.Status, c.Summary, c.Fix = "fail", err.Error(), "make the state directory readable, then run `corex install setup`; keep the state directory until it moves the book"
+		return c
+	case legacy != "":
 		c.Status, c.Summary = "warn", fmt.Sprintf("the folder-trust book an earlier version kept at %s is not yet moved to %s", legacy, book)
-		c.Fix = "run `corex install setup` before you remove the state directory"
+		c.Fix = "run `corex install setup`, and remove the state directory only once this check is ok"
+		return c
+	}
+	if _, err := gate.Roots(); err != nil {
+		c.Status, c.Summary, c.Fix = "fail", err.Error(), "repair or remove "+book+" (folder trust is then granted again with `corex trust grant`)"
 		return c
 	}
 	c.Status, c.Summary = "ok", "book "+book
@@ -142,17 +175,20 @@ func trustBookCheck(gate trust.Gate) runtimeCheck {
 // reported.
 func setupState(ctx context.Context, paths store.Paths, gate trust.Gate, dryRun bool) []string {
 	var notes []string
-	legacy := gate.LegacyPending()
+	legacy, err := gate.LegacyPending()
 	book := filepath.Join(gate.Config, "trust.json")
 	if dryRun {
-		if legacy != "" {
+		switch {
+		case err != nil:
+			notes = append(notes, fmt.Sprintf("Would not move the folder-trust book: %v.", err))
+		case legacy != "":
 			notes = append(notes, fmt.Sprintf("Would move the folder-trust book from %s to %s.", legacy, book))
 		}
 		return notes
 	}
 	switch did, err := gate.MigrateLegacy(ctx); {
 	case err != nil:
-		notes = append(notes, fmt.Sprintf("The folder-trust book at %s was not moved: %v", legacy, err))
+		notes = append(notes, fmt.Sprintf("The folder-trust book was not moved, and nothing was removed: %v. Keep the state directory until `corex install status` reports trust ok.", err))
 	case did == trust.LegacyMoved:
 		notes = append(notes, fmt.Sprintf("Moved the folder-trust book from %s to %s.", legacy, book))
 	case did == trust.LegacySuperseded:
