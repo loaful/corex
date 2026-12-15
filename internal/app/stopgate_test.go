@@ -292,6 +292,58 @@ func TestStopGateAtRestForcedStopRendersContinueFalse(t *testing.T) {
 		_, out2 := fx.hook(t, EventStop, HookInput{PromptID: "p1", StopHookActive: true})
 		assertContinueFalse(t, out2, "corex: hand-back 1 recorded at grant r1; the run waits on the Hub")
 	})
+
+	t.Run("first observed Stop carrying stop_hook_active true requires a prior unblocked Stop", func(t *testing.T) {
+		fx := stopGateWorld(t)
+		fx.hook(t, EventPrompt, HookInput{PromptID: "p1"})
+		fx.handBack(t, HandBackRequest{Body: "Blocked on me: X"})
+		fx.hook(t, EventPostTool, HookInput{PromptID: "p1"})
+
+		// No unblocked Stop has been observed in p1 yet, so even with
+		// stop_hook_active:true the gate must not end the turn on this Stop.
+		if _, out1 := fx.hook(t, EventStop, HookInput{PromptID: "p1", StopHookActive: true}); out1 != "" {
+			t.Fatalf("first Stop (stop_hook_active=true, no prior unblocked Stop) rendered %q, want empty", out1)
+		}
+		// Now an unblocked Stop has been observed in p1; the next forced Stop fires.
+		_, out2 := fx.hook(t, EventStop, HookInput{PromptID: "p1", StopHookActive: true})
+		assertContinueFalse(t, out2, "corex: hand-back 1 recorded at grant r1; the run waits on the Hub")
+	})
+
+	t.Run("persistent loop that ignores continue false still reports stop_thrash on 3rd forced Stop", func(t *testing.T) {
+		fx := stopGateWorld(t)
+		fx.hook(t, EventPrompt, HookInput{PromptID: "p1"})
+		fx.handBack(t, HandBackRequest{Body: "Blocked on me: X"})
+		_, _ = fx.hook(t, EventStop, HookInput{PromptID: "p1", StopHookActive: false})
+
+		// 1st and 2nd forced Stops return continue:false with no stop_thrash row.
+		for i := 1; i <= 2; i++ {
+			_, out := fx.hook(t, EventStop, HookInput{PromptID: "p1", StopHookActive: true})
+			assertContinueFalse(t, out, "corex: hand-back 1 recorded at grant r1; the run waits on the Hub")
+			if rows := fx.stopThrashRows(t); len(rows) != 0 {
+				t.Fatalf("forced Stop #%d wrote stop_thrash early: %+v", i, rows)
+			}
+		}
+		// If Claude ignores continue:false and hits a 3rd forced Stop, report one stop_thrash row.
+		_, out3 := fx.hook(t, EventStop, HookInput{PromptID: "p1", StopHookActive: true})
+		assertContinueFalse(t, out3, "corex: hand-back 1 recorded at grant r1; the run waits on the Hub")
+		if rows := fx.stopThrashRows(t); len(rows) != 1 {
+			t.Fatalf("after 3rd forced Stop ignoring continue:false: got %d stop_thrash rows, want 1", len(rows))
+		}
+	})
+
+	t.Run("intentional halt after two earlier forced Stops emits no stop_thrash row", func(t *testing.T) {
+		fx := stopGateWorld(t)
+		fx.hook(t, EventPrompt, HookInput{PromptID: "p1"})
+		_, _ = fx.hook(t, EventStop, HookInput{PromptID: "p1", StopHookActive: false})
+		_, _ = fx.hook(t, EventStop, HookInput{PromptID: "p1", StopHookActive: true})
+		_, _ = fx.hook(t, EventStop, HookInput{PromptID: "p1", StopHookActive: true})
+		fx.handBack(t, HandBackRequest{Body: "Blocked on me: finished on 2nd retry"})
+		_, out := fx.hook(t, EventStop, HookInput{PromptID: "p1", StopHookActive: true})
+		assertContinueFalse(t, out, "corex: hand-back 1 recorded at grant r1; the run waits on the Hub")
+		if rows := fx.stopThrashRows(t); len(rows) != 0 {
+			t.Fatalf("first intentional halt after earlier forced Stops wrote stop_thrash: %+v", rows)
+		}
+	})
 }
 
 func TestStopGatePreventedByUnreadHeldAnnouncedAndBounceMail(t *testing.T) {
@@ -779,6 +831,71 @@ func TestStopThrashDetectorThirdForcedStopWithToolsAndResets(t *testing.T) {
 	fx.hook(t, EventStop, HookInput{SessionID: "sess-2", PromptID: "p3", StopHookActive: true})
 	if rows := fx.stopThrashRows(t); len(rows) != 2 {
 		t.Fatalf("session reset failed: got %d rows, want 2", len(rows))
+	}
+}
+
+func TestStopGateAndThrashResetOnLeaseReplacementSameIncarnation(t *testing.T) {
+	fx := stopGateWorld(t)
+	// Prompt p1: hand back, observe unblocked Stop (so the gate is armed for p1).
+	fx.hook(t, EventPrompt, HookInput{SessionID: "sess-1", PromptID: "p1"})
+	fx.handBack(t, HandBackRequest{Body: "Blocked on me: pre-lease"})
+	fx.hook(t, EventStop, HookInput{SessionID: "sess-1", PromptID: "p1", StopHookActive: false})
+
+	// Replace the lease while keeping the exact same PID (same Incarnation), session, and prompt_id.
+	lead := recordOf(t, fx.env, "claude-01")
+	if _, err := fx.env.releaseLease(lead, store.Departure{Reason: store.DepartSessionEnd, At: fx.now}); err != nil {
+		t.Fatal(err)
+	}
+	fx.now = fx.now.Add(time.Minute)
+	if _, err := fx.env.Store.AcquireLease(store.Lease{
+		Handle: "claude-01", Place: lead.Place,
+		Incarnation: store.Incarnation{PID: os.Getpid()}, AcquiredAt: fx.now,
+	}, fx.now); err != nil {
+		t.Fatal(err)
+	}
+
+	// Under the new lease, a forced Stop with the SAME session_id and prompt_id must NOT
+	// fire continue:false for the pre-lease hand-back, and must start ForcedStops from 1.
+	if _, out := fx.hook(t, EventStop, HookInput{SessionID: "sess-1", PromptID: "p1", StopHookActive: true}); out != "" {
+		t.Fatalf("post-lease forced Stop under same prompt_id rendered %q, want empty", out)
+	}
+	tr, ok, err := fx.env.Store.Turn("claude-01")
+	if err != nil || !ok || tr.Prompt == nil || tr.Prompt.HandBackGen != 0 || tr.Prompt.ForcedStops != 1 {
+		t.Fatalf("after lease replacement + 1 forced Stop: prompt=%+v (ok=%v err=%v), want HandBackGen=0 ForcedStops=1", tr.Prompt, ok, err)
+	}
+	// A 2nd forced Stop under the new lease still does not fire the gate or thrash (ForcedStops=2).
+	if _, out := fx.hook(t, EventStop, HookInput{SessionID: "sess-1", PromptID: "p1", StopHookActive: true}); out != "" {
+		t.Fatalf("2nd post-lease forced Stop rendered %q, want empty", out)
+	}
+	if rows := fx.stopThrashRows(t); len(rows) != 0 {
+		t.Fatalf("post-lease 2nd forced Stop wrote stop_thrash early: %+v", rows)
+	}
+
+	// Now verify 2 forced Stops before lease replacement + 2 after does not trigger stop_thrash.
+	fx2 := stopGateWorld(t)
+	fx2.hook(t, EventPrompt, HookInput{SessionID: "sess-1", PromptID: "p1"})
+	fx2.hook(t, EventStop, HookInput{SessionID: "sess-1", PromptID: "p1", StopHookActive: true})
+	fx2.hook(t, EventStop, HookInput{SessionID: "sess-1", PromptID: "p1", StopHookActive: true})
+	lead2 := recordOf(t, fx2.env, "claude-01")
+	if _, err := fx2.env.releaseLease(lead2, store.Departure{Reason: store.DepartSessionEnd, At: fx2.now}); err != nil {
+		t.Fatal(err)
+	}
+	fx2.now = fx2.now.Add(time.Minute)
+	if _, err := fx2.env.Store.AcquireLease(store.Lease{
+		Handle: "claude-01", Place: lead2.Place,
+		Incarnation: store.Incarnation{PID: os.Getpid()}, AcquiredAt: fx2.now,
+	}, fx2.now); err != nil {
+		t.Fatal(err)
+	}
+	fx2.hook(t, EventStop, HookInput{SessionID: "sess-1", PromptID: "p1", StopHookActive: true})
+	fx2.hook(t, EventStop, HookInput{SessionID: "sess-1", PromptID: "p1", StopHookActive: true})
+	if rows := fx2.stopThrashRows(t); len(rows) != 0 {
+		t.Fatalf("2 pre-lease + 2 post-lease forced Stops wrote stop_thrash: %+v", rows)
+	}
+	// 3rd post-lease forced Stop triggers stop_thrash cleanly.
+	fx2.hook(t, EventStop, HookInput{SessionID: "sess-1", PromptID: "p1", StopHookActive: true})
+	if rows := fx2.stopThrashRows(t); len(rows) != 1 {
+		t.Fatalf("3rd post-lease forced Stop got %d rows, want 1", len(rows))
 	}
 }
 

@@ -27,6 +27,7 @@ type PromptState struct {
 	HandBackGen            uint64    `json:"hand_back_gen,omitempty"`
 	UnblockedStopSeen      bool      `json:"unblocked_stop_seen,omitempty"`
 	LastStopBlockedByCorex bool      `json:"last_stop_blocked_by_corex,omitempty"`
+	GateHalted             bool      `json:"gate_halted,omitempty"`
 	ForcedStops            int       `json:"forced_stops,omitempty"`
 	ThrashQueued           bool      `json:"thrash_queued,omitempty"`
 }

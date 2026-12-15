@@ -77,6 +77,7 @@ func TestTurnRecordPromptStateAndPendingThrashRoundTrip(t *testing.T) {
 			HandBackGen:            3,
 			UnblockedStopSeen:      true,
 			LastStopBlockedByCorex: false,
+			GateHalted:             true,
 			ForcedStops:            3,
 			ThrashQueued:           true,
 		},

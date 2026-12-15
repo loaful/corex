@@ -307,6 +307,23 @@ func (e Env) finishClaudeStop(ctx context.Context, rec agent, in HookInput, r Re
 			p.UnblockedStopSeen = true
 			if gateMatched {
 				stopReason = fmt.Sprintf("corex: hand-back %d recorded at grant r%d; the run waits on the Hub", cand.Seq, cand.GrantRev)
+				if !p.GateHalted {
+					// First intentional halt in this prompt never emits a
+					// stop_thrash row (spec §5), even if earlier forced Stops
+					// preceded the hand-back; still advance the count up to
+					// threshold-1 so a persistent loop that ignores
+					// continue:false (R1) reports on the 3rd forced Stop.
+					p.GateHalted = true
+					if p.ForcedStops < stopThrashThreshold-1 {
+						p.ForcedStops++
+					}
+				} else {
+					p.ForcedStops++
+					if p.ForcedStops >= stopThrashThreshold && !p.ThrashQueued {
+						p.ThrashQueued = true
+						outPending = appendPendingThrash(outPending, newPendingThrash(rec, sid, p))
+					}
+				}
 			} else if isForced {
 				p.ForcedStops++
 				if p.ForcedStops >= stopThrashThreshold && !p.ThrashQueued {
