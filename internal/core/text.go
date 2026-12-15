@@ -32,8 +32,8 @@ func cleanText(s string, multiline bool) error {
 }
 
 // LineClean refuses what one line of text may not hold: C0 and C1 controls
-// (newlines and ANSI escapes included), bidi controls, zero-width characters,
-// and invalid UTF-8.
+// (newlines and ANSI escapes included), Unicode line/paragraph separators
+// (U+2028, U+2029), bidi controls, zero-width characters, and invalid UTF-8.
 func LineClean(s string) error {
 	return cleanText(s, false)
 }
@@ -45,8 +45,11 @@ func BodyClean(s string) error {
 	return cleanText(s, true)
 }
 
-// IsUnsafeLineRune reports whether r is a control, bidi, or zero-width
-// character that must be stripped from a single-line snippet.
+// IsUnsafeLineRune reports whether r is a C0/DEL/C1 control, bidi control, or
+// zero-width character that must be stripped from a single-line snippet.
+// Unlike LineClean, it returns false for Unicode line and paragraph separators
+// (U+2028, U+2029), which callers such as Snippet handle via unicode.IsSpace;
+// use LineClean for full single-line validation.
 func IsUnsafeLineRune(r rune) bool {
 	return r < 0x20 || r == 0x7f || c1(r) || cfBidi(r) || zeroWidth(r)
 }
