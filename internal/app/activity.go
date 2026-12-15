@@ -8,6 +8,7 @@ import (
 
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/detect"
+	"github.com/loaful/corex/internal/rex"
 )
 
 // ScreenPolicy controls whether assessActivity captures the terminal screen.
@@ -196,4 +197,24 @@ func lastLines(vt string, n int) []string {
 		out = out[len(out)-n:]
 	}
 	return out
+}
+
+// The stream's per-look bound (lookTerm, stream_look.go) on the two pane
+// reads: they stay in this file, the one that reads panes.
+
+type programStatus struct {
+	st rex.Status
+	ok bool
+}
+
+func (t *lookTerm) ProgramStatus(ctx context.Context, block string) (rex.Status, bool, error) {
+	a, err := bounded(ctx, t, t.look, func(ctx context.Context) (programStatus, error) {
+		st, ok, err := t.Terminal.ProgramStatus(ctx, block)
+		return programStatus{st, ok}, err
+	})
+	return a.st, a.ok, err
+}
+
+func (t *lookTerm) CaptureVT(ctx context.Context, block string) (string, error) {
+	return bounded(ctx, t, t.look, func(ctx context.Context) (string, error) { return t.Terminal.CaptureVT(ctx, block) })
 }

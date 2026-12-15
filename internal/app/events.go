@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"sync"
 	"time"
 
 	"github.com/loaful/corex/internal/amq"
@@ -126,21 +127,20 @@ func (e Env) stream(ctx context.Context, w io.Writer, sc Scope, ticks StreamTick
 		e: e, enc: json.NewEncoder(w), id: hex.EncodeToString(id), scope: sc, start: e.Now().UTC(),
 		headers: headerCache{}, doorbellAt: map[core.Handle]time.Time{}, receipts: map[core.Handle]map[string]bool{}, dead: map[string]bool{},
 	}
-	// Each Rex look in the stream has look to answer, so a slow or hung
-	// pane delays the stream by its own look at most. The first layout read
-	// is not bounded: the stream needs it to start, and a slow Rex is not a
-	// reason to refuse one; an agent's look that runs out is a failed look,
-	// never a failed start.
+	// Each Rex read of the stream has look to answer (lookEnv). To start,
+	// the session list and the blocks are waited for: the stream needs
+	// them, and a slow Rex is not a reason to refuse one. A read that runs
+	// out fails its look, never the start.
 	look := streamLook(ticks)
 	var err error
-	if s.v, err = e.loadView(ctx, sc, 0); err != nil {
+	if s.v, err = e.lookEnv(0, look).loadView(ctx, sc); err != nil {
 		return err
 	}
 	held, err := s.held()
 	if err != nil {
 		return err
 	}
-	s.activity = e.observeActivity(ctx, held, LazyScreen, look)
+	s.activity = e.lookEnv(0, look).observeActivity(ctx, held, LazyScreen)
 	snap, obs, err := s.observe(held)
 	if err != nil {
 		return err
@@ -161,6 +161,17 @@ func (e Env) stream(ctx context.Context, w io.Writer, sc Scope, ticks StreamTick
 	}
 	s.prev = snap
 
+	// Rex is read off the emitter, one poll at a time, so heartbeats and
+	// local changes keep their cadence however long Rex takes; a poll's
+	// result is applied, and told, on the emitter.
+	polls := make(chan rexPoll, 1)
+	pctx, stopPolls := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	defer stopPolls()
+	polling := false
+	pollEnv := e.lookEnv(look, look)
+
 	local, rex, beat := time.NewTicker(ticks.Local), time.NewTicker(ticks.Rex), time.NewTicker(ticks.Heartbeat)
 	defer local.Stop()
 	defer rex.Stop()
@@ -175,13 +186,34 @@ func (e Env) stream(ctx context.Context, w io.Writer, sc Scope, ticks StreamTick
 			}
 			continue
 		case <-rex.C:
-			if v, err := e.loadView(ctx, sc, look); err != nil {
-				fmt.Fprintf(Diagnostics, "events: %v\n", err)
-			} else {
-				s.v = v
+			if polling {
+				continue // the last poll is still out
 			}
-			if held, err := s.held(); err == nil {
-				s.activity = e.observeActivity(ctx, held, LazyScreen, look)
+			held, herr := s.held()
+			prev := s.v
+			polling = true
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				var r rexPoll
+				r.v, r.errs = pollEnv.rereadView(pctx, sc, prev)
+				if herr == nil {
+					r.activity = pollEnv.observeActivity(pctx, held, LazyScreen)
+				}
+				select {
+				case polls <- r:
+				case <-pctx.Done():
+				}
+			}()
+			continue
+		case r := <-polls:
+			polling = false
+			for _, err := range r.errs {
+				fmt.Fprintf(Diagnostics, "events: %v\n", err)
+			}
+			s.v = r.v
+			if r.activity != nil {
+				s.activity = r.activity
 			}
 		case <-local.C:
 		}
@@ -191,10 +223,13 @@ func (e Env) stream(ctx context.Context, w io.Writer, sc Scope, ticks StreamTick
 	}
 }
 
-// streamLook is how long one Rex look of a stream may take: half a
-// heartbeat, at most 4 s.
-func streamLook(ticks StreamTicks) time.Duration {
-	return min(ticks.Heartbeat/2, 4*time.Second)
+// rexPoll is one read of Rex: the layout (a session that could not be read
+// kept as it was, with the failures), and each held agent's activity (nil
+// when the records could not be read).
+type rexPoll struct {
+	v        view
+	errs     []error
+	activity map[core.Handle]*core.ActivityObservation
 }
 
 func (s *streamer) next(typ string) envelope {

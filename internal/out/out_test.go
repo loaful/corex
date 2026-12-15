@@ -49,3 +49,23 @@ func TestWarningsDiscard(t *testing.T) {
 		t.Fatalf("human stderr %q", stderr.String())
 	}
 }
+
+// A stream's Rex poll writes diagnostics beside its emitter: the collector
+// takes both (run with -race).
+func TestWarningsTakeConcurrentWriters(t *testing.T) {
+	w := NewWarnings(Printer{Mode: Machine})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 100 {
+			fmt.Fprintf(w, "poll\n")
+		}
+	}()
+	for range 100 {
+		w.Add("emitter")
+	}
+	<-done
+	if got := len(w.Lines()); got != 200 {
+		t.Fatalf("%d lines, want 200", got)
+	}
+}

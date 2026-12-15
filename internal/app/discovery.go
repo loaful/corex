@@ -250,7 +250,7 @@ func (e Env) sessionAgents(ctx context.Context, s Session, all, observe bool) ([
 	}
 	var activity map[core.Handle]*core.ActivityObservation
 	if observe {
-		activity = e.observeActivity(ctx, held, FullScreen, 0)
+		activity = e.observeActivity(ctx, held, FullScreen)
 	}
 	agents, err := e.observeAgents(v, held, activity)
 	if err != nil {
