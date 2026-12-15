@@ -871,20 +871,50 @@ type deliveredThenKilled struct{ Queue }
 
 func (q deliveredThenKilled) Post(_ context.Context, root, verb string, args ...string) (amq.Sent, []byte, error) {
 	flag := map[string]string{}
-	for i := 0; i+1 < len(args); i++ {
-		if strings.HasPrefix(args[i], "--") {
+	for i := 0; i < len(args); i++ {
+		if !strings.HasPrefix(args[i], "--") {
+			continue
+		}
+		if k, v, ok := strings.Cut(args[i], "="); ok {
+			flag[k] = v
+		} else if i+1 < len(args) {
 			flag[args[i]] = args[i+1]
+			i++
 		}
 	}
 	to, me, ctxJSON := flag["--to"], flag["--me"], flag["--context"]
 	if ctxJSON == "" {
 		ctxJSON = "{}"
 	}
-	file := `---json
-{"schema":1,"id":"fault-1","from":"` + me + `","to":["` + to + `"],"thread":"t","subject":"s","created":"2026-11-12T00:00:00Z","context":` + ctxJSON + `}
----
-body
-`
+	subject := strings.TrimSpace(flag["--subject"])
+	if subject == "" {
+		subject = "s"
+	}
+	thread := strings.TrimSpace(flag["--thread"])
+	if thread == "" {
+		thread = amq.P2PThread(me, []string{to})
+	}
+	body, hasBody := flag["--body"]
+	if !hasBody {
+		body = "body"
+	}
+	if body != "" && !strings.HasSuffix(body, "\n") {
+		body += "\n"
+	}
+	hdrJSON, err := json.Marshal(map[string]any{
+		"schema":  1,
+		"id":      "fault-1",
+		"from":    me,
+		"to":      []string{to},
+		"thread":  thread,
+		"subject": subject,
+		"created": "2026-11-12T00:00:00Z",
+		"context": json.RawMessage(ctxJSON),
+	})
+	if err != nil {
+		return amq.Sent{}, nil, err
+	}
+	file := "---json\n" + string(hdrJSON) + "\n---\n" + body
 	dir := filepath.Join(root, "agents", to, "inbox", "new")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return amq.Sent{}, nil, err

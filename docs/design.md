@@ -1947,7 +1947,8 @@ Overridable with `COREX_HOME` (tests use a temporary directory).
 │       ├── links/hub_<sha256(hub_key)[:16]>__<epic>.json  a Hub linked with an Epic
 │       ├── links/<personal>__<epic>.json   the same keyed by a Personal session (a link with no Hub)
 │       ├── provenance/<msg_id>.json        sender and recipients (session, generation) at sending, op, system
-│       ├── provenance/pending/<token>.json the same before amq returned the id
+│       ├── provenance/pending/<token>.json the same before amq returned the id (includes send-time content_sha256)
+│       ├── provenance/pending/<token>.id   write-once message id bound to that pending token (removed on commit)
 │       ├── quarantine/<handle>/<msg_id>.md (+ .json reason)  mail the gateway took out of an inbox
 │       ├── notifications/<sha256(event id)>.json  the doorbell hub notify sent for an event (dedup)
 │       ├── notifications.lock      held while hub notify looks up and sends one event
@@ -2088,10 +2089,30 @@ adapter `amq` subprocesses strip inherited `AM_ROOT`, `AM_ME`, `AM_SESSION`,
 `ParseWakeCheck` treats both `image.status == "outdated"` and `"different"` as
 outdated so wakers hot-replace across `amq` upgrades. What an agent sent from a
 placement it has left is fenced from it too. Each send records its provenance
-under a token in the message's context before amq delivers it, so an arrival
-checked before amq returns the id is judged by it; when amq fails without an
-id and no outbox copy carries the token, delivery cannot be ruled out and the
-pending record stays. Mail sent with `amq` directly has no provenance and is
+under a token in the message's context before amq delivers it, storing a
+send-time content digest (`content_sha256` over trimmed subject, trimmed thread,
+and canonical body) in `provenance/pending/<token>.json` and binding that
+pending record write-once to at most one concrete message id
+(`provenance/pending/<token>.id` via compare-and-set hardlink): `Env.post` binds
+`sent.ID` as soon as amq returns it (and requires the send-time content digest
+to match on post-failure `outbox/sent` recovery) before committing
+`provenance/<msg_id>.json` and removing `pending/<token>.json` then
+`pending/<token>.id`. Every pending lookup checks committed provenance first
+(reading no message body on committed mail), enforces the send-time content
+digest before matching or claiming a pending record, and leaves read-only paths
+(`exposed`, `sentHere`, `view`, `trace`, `pendingReminderInFlight`)
+non-claiming (`claim=false`) so only arrival-gate admission (`admit`) and
+`Env.post` ever create `pending/<token>.id`. A forged copy carrying a copied
+in-flight token and a distinct message id fails pending lookup and is judged
+unverified during the pending window, after a `CommitProvenance` failure, or
+when amq fails without returning an id (even if a rogue `amq send --me` writes
+into the sender's `outbox/sent` or plants a distinct-content file sorting
+first); when delivery cannot be ruled out, the pending record stays and still
+vouches for the legitimate delivered message (a same-content copy cannot be
+judged before the genuine message while unbound because raw-`amq` timestamp IDs
+sort after it, and planting an earlier filename requires direct filesystem
+write access outside the gateway threat model; once bound, even a byte-identical
+replay under a distinct id is rejected). Mail sent with `amq` directly has no provenance and is
 judged by its sender's record now, as unverified (`Operation.Unverified`): it
 never reaches a Personal agent (`unverified_sender`), whichever
 handle its header names, so `amq send --me <personal> --to <personal>` is not

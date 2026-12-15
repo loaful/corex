@@ -8,9 +8,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/loaful/corex/internal/amq"
 	"github.com/loaful/corex/internal/core"
-	"github.com/loaful/corex/internal/store"
 )
 
 // traceScope decides which of amq trace's evidence a managed trace shows.
@@ -142,7 +140,7 @@ func (s traceScope) filterFollow(raw any) map[string]any {
 			continue
 		}
 		seen[handle] = true
-		if handle != s.m.me() && !s.maySeeParty(handle, s.traced.header) {
+		if handle != s.m.me() && !s.maySeeParty(handle, s.traced) {
 			continue
 		}
 		var entry map[string]any
@@ -223,11 +221,11 @@ func (s traceScope) filterFollowReply(rep map[string]any) map[string]any {
 			if id == "" {
 				continue
 			}
-			hdr, ok := s.readable(id)
+			msg, ok := s.readable(id)
 			if !ok {
 				continue
 			}
-			if from, _ := rm["from"].(string); from != "" && from != hdr.From {
+			if from, _ := rm["from"].(string); from != "" && from != msg.header.From {
 				continue
 			}
 			clean := map[string]any{"id": id}
@@ -261,20 +259,19 @@ func (s traceScope) filterFollowReply(rep map[string]any) map[string]any {
 }
 
 // maySeeParty reports whether the caller may inspect delivery/receipt evidence
-// in box's mailbox for message h: always for itself and h's sender (already
-// admitted by readable/exposed), and for a recipient in h.To when adapter
-// provenance vouches for that recipient or current gateway policy allows
-// exchange between the caller and box.
-func (s traceScope) maySeeParty(box string, h amq.Header) bool {
+// in box's mailbox for message m: always for itself and m's sender (already
+// admitted by readable/exposed), and for a recipient in m.header.To when
+// adapter provenance vouches for that recipient or current gateway policy
+// allows exchange between the caller and box.
+func (s traceScope) maySeeParty(box string, m located) bool {
+	h := m.header
 	if box == "" || box == s.m.me() || box == h.From {
 		return true
 	}
 	if !slices.Contains(h.To, box) {
 		return false
 	}
-	var ac adapterContext
-	h.ContextOf(store.ProvenanceContextKey, &ac)
-	if p, ok, err := s.m.e.Store.ProvenanceOf(h.ID, ac.Token, core.Handle(h.From), h.To); err == nil && ok {
+	if p, ok, _, err := s.m.e.lookupProvenance(s.m.rec.Handle, m.box, m.id, h, false); err == nil && ok {
 		for _, to := range p.To {
 			if string(to.Handle) == box {
 				return true
@@ -346,29 +343,29 @@ func (s traceScope) shows(obj map[string]any) bool {
 		return false
 	}
 	for _, id := range ids {
-		h, ok := s.readable(id)
+		msg, ok := s.readable(id)
 		if !ok {
 			return false
 		}
-		if box != "" && !s.maySeeParty(box, h) {
+		if box != "" && !s.maySeeParty(box, msg) {
 			return false // in a mailbox that is not an authorized party of this message
 		}
 	}
 	return box == "" || box == s.m.me() || len(ids) > 0
 }
 
-// readable returns the header of message id when the caller may read it:
-// the traced message, or one in the caller's own mailbox the gateway shows
-// it (exposed: provenance and its placement now).
-func (s traceScope) readable(id string) (amq.Header, bool) {
+// readable returns message id when the caller may read it: the traced message,
+// or one in the caller's own mailbox the gateway shows it (exposed: provenance
+// and its placement now).
+func (s traceScope) readable(id string) (located, bool) {
 	if id == s.traced.id || id == s.traced.header.ID {
-		return s.traced.header, true
+		return s.traced, true
 	}
 	msg, ok, err := s.m.e.findMessage(s.m.rec.Handle, id)
 	if err != nil || !ok || s.m.e.exposed(s.m.rec.Handle, msg) != nil {
-		return amq.Header{}, false
+		return located{}, false
 	}
-	return msg.header, true
+	return msg, true
 }
 
 // evidenceOf names the mailbox an evidence item lies in and the messages it
