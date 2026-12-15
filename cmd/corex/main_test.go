@@ -115,6 +115,16 @@ func asTheUser(t *testing.T) {
 	t.Cleanup(func() { r.HumanGate = gate })
 }
 
+// asAProducer passes the producer gate (hub notify) as an outside producer
+// would, whatever agent runs the test.
+func asAProducer(t *testing.T) {
+	t.Helper()
+	r := registry()
+	gate := r.ProducerGate
+	r.ProducerGate = func(func(string) string) error { return nil }
+	t.Cleanup(func() { r.ProducerGate = gate })
+}
+
 // stubTools points rex and amq at a script that fails every call, so a
 // test proves a command never reached either.
 func stubTools(t *testing.T) {

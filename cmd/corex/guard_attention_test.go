@@ -135,6 +135,33 @@ func TestCLIGuardDeniedLeadAmendApproveAndEpicShow(t *testing.T) {
 		}
 	})
 
+	t.Run("lead GuardProducer hub notify keeps one guard_denied row, ME_UNATTENDED=1 notwithstanding", func(t *testing.T) {
+		s, _, hub := epicAttentionWorld(t, "claude-01")
+		marker := sentinel(t)
+		t.Setenv("CLAUDE_CODE_SESSION_ID", "cli-lead")
+		code, env := machine(t, "hub", "notify", "--ref", "inbox:1", "--event-id", "e-lead", "--summary", "SECRET_SUMMARY")
+		if code != 6 || env.code() != "guard_denied" || env.Error.Details["reason"] != "human_only" || !strings.Contains(env.Error.Hint, "corex epic attention") {
+			t.Fatalf("lead hub notify = exit %d %+v", code, env.Error)
+		}
+		// Its session variable unset, the lead's process tree still refuses it.
+		t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+		t.Setenv("ME_UNATTENDED", "1")
+		code, env = machine(t, "hub", "notify", "--ref", "inbox:1", "--event-id", "e-lead", "--summary", "SECRET_SUMMARY")
+		if code != 6 || env.code() != "guard_denied" || env.Error.Details["reason"] != "human_only" {
+			t.Fatalf("lead hub notify with ME_UNATTENDED=1 = exit %d %+v", code, env.Error)
+		}
+		entries, err := s.HubInbox(hub)
+		if err != nil || len(entries) != 1 {
+			t.Fatalf("want 1 guard_denied row, got %+v err=%v", entries, err)
+		}
+		if row := entries[0]; row.Subject != "guard_denied" || !strings.Contains(row.Body, "`corex hub notify`") || strings.Contains(row.Body, "SECRET_SUMMARY") {
+			t.Fatalf("row = %+v", row)
+		}
+		if _, err := os.Stat(marker); err == nil {
+			t.Fatal("GuardProducer refusal touched COREX_REX or COREX_AMQ")
+		}
+	})
+
 	t.Run("lead epic show and epic grant keep no guard_denied row", func(t *testing.T) {
 		s, session, hub := epicAttentionWorld(t, "claude-01")
 		if _, err := s.PutGrant(store.Grant{SessionID: session, RelayedBy: "claude-09", RelayedRole: "personal", Asked: "run goal"}); err != nil {

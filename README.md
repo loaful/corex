@@ -211,7 +211,10 @@ The exit status says what kind of failure it was; `error.code` names it:
 The commands only you run are `install setup|remove`, `trust grant`, `trust
 root add|remove`, `hub add|remove`, and `stream panel`. Run by an agent, by a
 process under one, or in a shell with `ME_UNATTENDED=1`, they exit 6 with
-`guard_denied` (`human_only`).
+`guard_denied` (`human_only`). `hub notify` is an outside producer's: an
+agent, a process under one, or a run marked `AGY_UNATTENDED` or
+`OWL_DISPATCH_RUN` gets the same refusal, while `ME_UNATTENDED=1` alone (me's
+timer LaunchAgent) passes.
 
 The Epic commands (`epic open|close|revive|list|show|grant|artifacts|materialize`,
 `hub inbox|send|reply`, and `consult open|list|close`) are the Operator's, inside Rex and out alike: a
@@ -766,7 +769,10 @@ summary quoted as untrusted data. It never starts an agent: with none live
 its `data.status` is `no_live_personal` and it exits 0. A repeated
 `--event-id` answers `deduped` with the agent it chose the first time,
 without sending again, and one reused with another `--ref`, `--hub`, or
-`--personal` is a `conflict` (exit 5).
+`--personal` is a `conflict` (exit 5). An agent cannot run it: one in a
+harness session, under a live agent or a harness, in an agent's pane, or in a
+consult's process is refused (exit 6, `guard_denied`), so an Epic's worker
+cannot ring a personal agent the gateway keeps it from mailing.
 
 An agent shows what it is working on after its role and handle in its pane's
 label (`reviewer(claude-01) | fix login redirect`) with `corex agent title
