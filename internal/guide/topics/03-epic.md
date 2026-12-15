@@ -37,9 +37,8 @@ The user's words and the contract are notarized read-only (the grant). When
 the lead's start notice says `complete: false`, run
 `corex epic grant <session_id>` and read the whole grant first.
 
-Give each `epic open` and `epic close` an `--op-id` of your own and, after a
-timeout or a failure, rerun the same command with it: a retry never starts a
-second Epic (`replayed: true`) and finishes a close.
+Pass an `--op-id` to `epic open` and `epic close`; retrying with the same id
+never starts a second Epic (`replayed: true`) and finishes a close.
 
 Closing is two-phase: read `hand_back`, then close as the Hub's standing
 instruction says (such as its `epic-close` skill), or, with none, ask the user
@@ -71,6 +70,8 @@ the review goes and each finding is ruled. What only this adapter adds:
 - Record each stage change in the view (below).
 - End with `corex epic handback @<file>`.
 
+A goal set by hand in a Claude Code lead's pane is cleared with `/goal clear`.
+
 On "council" (a score after it, "council 9", is the bar), fix known issues and
 run the checks first, then:
 
@@ -78,12 +79,11 @@ run the checks first, then:
 corex agent summon reviewer --council --cwd <worktree> --grant <file> --kind review_request --subject "<task>" --body "<the request>"
 ```
 
-One seat per harness of the reviewer's routing, each answering
-`SCORE: <n>/10`; report a missing seat, never substitute one. Edit nothing
-while a seat reads the checkout. Record the scores, seat by round, in the PR
-description; a bar still unmet after run-goal's follow-up goes to the human with the
-open findings. The reply format is in the reviewer's role prompt
-(`corex crew show --role reviewer --text`).
+One seat per reviewer harness, each answering `SCORE: <n>/10`; report a
+missing seat, never substitute. Edit nothing while seats read. Put scores
+(seat by round) in the PR description; an unmet bar after run-goal's
+follow-up goes to the human with open findings. Reply format:
+`corex crew show --role reviewer --text`.
 
 ## The lead's view
 
