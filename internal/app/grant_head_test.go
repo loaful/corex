@@ -24,8 +24,8 @@ func TestGrantReadersNameTheHead(t *testing.T) {
 	p := proposeOK(t, e, userEnv, AmendRequest{Goal: []byte(v2), Asked: "merge it yourself", OpID: "op-1",
 		Releases: []string{"Reserved: merging to main=repo x PR 3 base main head abc123"}})
 	lead := recordNamed(t, e, "agy-05")
-	if n := e.grantNotice(lead); !strings.Contains(n, "Goal: "+goal) || !strings.Contains(n, "Grant: "+e.Paths.GrantPath("session:e")) {
-		t.Fatalf("the start notice at r1: %s", n)
+	if g1, ok := e.leadGrant(lead); !ok || !strings.Contains(grantLines(g1), "Goal: "+goal) || !strings.Contains(grantLines(g1), "Grant: "+e.Paths.GrantPath("session:e")) {
+		t.Fatalf("the start notice at r1: ok=%v %s", ok, grantLines(g1))
 	}
 	if _, err := approve(e, userEnv, p, ""); err != nil {
 		t.Fatal(err)
@@ -35,13 +35,13 @@ func TestGrantReadersNameTheHead(t *testing.T) {
 	if g := grantOf(t, e, "session:e"); g.Revision != 2 || g.GrantPath != md || *g.Contract != snap {
 		t.Errorf("epic grant: %+v", g)
 	}
-	n := e.grantNotice(lead)
-	if !strings.Contains(n, "Goal: "+snap) || !strings.Contains(n, "Grant: "+md+" (revision r2") || strings.Contains(n, goal) {
-		t.Errorf("the start notice: %s", n)
-	}
 	g, ok := e.leadGrant(lead)
 	if !ok {
 		t.Fatal("the lead has no grant")
+	}
+	n := grantLines(g)
+	if !strings.Contains(n, "Goal: "+snap) || !strings.Contains(n, "Grant: "+md+" (revision r2") || strings.Contains(n, goal) {
+		t.Errorf("the start notice: %s", n)
 	}
 	r := grantReceipt(g)
 	if !r.Complete() || !strings.Contains(r.Render(), "revision r2") || !strings.Contains(r.Render(), "> merge it yourself") || !strings.Contains(r.Render(), "- contract_path: "+snap) ||
@@ -256,7 +256,7 @@ func TestKeyedCloseReplayChecksTheHandBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	req := CloseRequest{Session: "session:epic", Asked: "关掉", Force: true, OpID: "close-1"}
-	op, err := e.operatorIn(closeLoc)
+	op, err := e.ResolveOperator(locEnv(closeLoc))
 	if err != nil {
 		t.Fatal(err)
 	}

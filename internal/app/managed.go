@@ -940,16 +940,11 @@ type PostPreviewOptions struct {
 	HasReminder bool
 }
 
-// PreviewPost judges, as a send (to) or a reply (replyTo) by the agent in
-// loc would be judged, every recipient, and sends nothing: `mail send
-// --dry-run` and `mail reply --dry-run`. A refusal is the error the send
-// would return, with the preview.
-func (e Env) PreviewPost(loc Location, to []core.Handle, replyTo string) (PostPreview, error) {
-	return e.PreviewPostWithOptions(loc, PostPreviewOptions{To: to, ReplyTo: replyTo})
-}
-
-// PreviewPostWithOptions is PreviewPost with additional send options such as
-// whether --follow-up or --news-within reminders are requested.
+// PreviewPostWithOptions judges, as a send (opt.To) or a reply (opt.ReplyTo)
+// by the agent in loc would be judged, every recipient, and sends nothing:
+// `mail send --dry-run` and `mail reply --dry-run`, including send options
+// such as whether --follow-up or --news-within reminders are requested. A
+// refusal is the error the send would return, with the preview.
 func (e Env) PreviewPostWithOptions(loc Location, opt PostPreviewOptions) (PostPreview, error) {
 	rec, ok, err := e.agentIn(loc)
 	if err != nil {

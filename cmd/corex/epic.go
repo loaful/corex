@@ -55,7 +55,7 @@ func epicOpen(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 
 // epicGoal is the goal contract --goal names: a file's path as given, or
 // with "-" the text piped in on stdin, read to one byte past app.EpicGoalMax
-// so OpenEpic refuses an oversized one whole rather than a cut one. Empty
+// so OpenEpicFor refuses an oversized one whole rather than a cut one. Empty
 // stdin is refused here: it would leave the Epic with no contract.
 func epicGoal(goal string, stdin io.Reader) (file, text string, err error) {
 	if goal != "-" {

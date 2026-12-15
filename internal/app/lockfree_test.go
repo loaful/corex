@@ -106,7 +106,11 @@ func TestOpenEpicCreatesItsSessionOutsideTheLifecycleLock(t *testing.T) {
 	w := watchLocks(&e)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if _, err := e.OpenEpic(ctx, loc, EpicRequest{Name: "login revamp", Dir: filepath.Dir(goal), Goal: goal}); err != nil {
+	op, err := e.ResolveOperator(locEnv(loc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.OpenEpicFor(ctx, op, EpicRequest{Name: "login revamp", Dir: filepath.Dir(goal), Goal: goal}); err != nil {
 		t.Fatal(err)
 	}
 	assertNoCallsUnderLock(t, w, "opening an Epic")

@@ -21,7 +21,7 @@ import (
 // An Epic is one Rex session: a lead that owns its goal and starts any peers
 // it needs. What the Epic tells the user reaches the Hub's inbox from the
 // adapter itself (hubinbox.go), and the Operator's word reaches the lead the
-// same way (hubsend.go): no agent watches the Epic for the user. OpenEpic is
+// same way (hubsend.go): no agent watches the Epic for the user. OpenEpicFor is
 // the whole start, so a personal agent runs one command and tells the user
 // only that the Epic started.
 
@@ -52,7 +52,7 @@ type EpicRequest struct {
 	DryRun bool
 }
 
-// EpicPlan is what a dry run of OpenEpic would start.
+// EpicPlan is what a dry run of OpenEpicFor would start.
 type EpicPlan struct {
 	Name        string    `json:"name"`
 	Dir         string    `json:"dir"`
@@ -138,7 +138,7 @@ const (
 
 // epicLead is the role of the agent that leads an Epic of crewName: a design
 // Epic's architect, else an implementer.
-// OpenEpic records it as the session's lead_role (store.SessionPolicy).
+// OpenEpicFor records it as the session's lead_role (store.SessionPolicy).
 func epicLead(crewName string) string {
 	if crewName == designCrew {
 		return architectRole
@@ -292,15 +292,6 @@ func (e Env) linkEpic(ctx context.Context, o opener, session string) (linked boo
 	}
 	l := core.Link{Hub: o.hub, Epic: core.SessionKey{Server: o.server, SessionID: session}, CreatedBy: o.op.By(), CreatedAt: e.Now().UTC()}
 	return true, e.Store.PutLink(l)
-}
-
-// OpenEpic is OpenEpicFor the agent in loc, which must be an Operator's.
-func (e Env) OpenEpic(ctx context.Context, loc Location, r EpicRequest) (EpicResult, error) {
-	op, err := e.operatorIn(loc)
-	if err != nil {
-		return EpicResult{}, err
-	}
-	return e.OpenEpicFor(ctx, op, r)
 }
 
 // OpenEpicFor starts an Epic for the Operator op: a session labelled
@@ -772,7 +763,7 @@ func readEpicGrant(r EpicRequest) (epicGrant, error) {
 // leadBrief is the lead's first prompt: run the goal contract, which
 // is its grant, or the user's words as they asked. A piped contract has no
 // path until the session exists, so the lead finds it on the Goal: line of
-// its start notice (grantNotice), which adoption gives it only once the
+// its start notice (grantLines), which adoption gives it only once the
 // grant is notarized. A design Epic's lead runs no goal: it gets the
 // read-only deliberation brief (designBrief) instead.
 func leadBrief(kind core.Kind, g epicGrant, crewName, dir string) string {

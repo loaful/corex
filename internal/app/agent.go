@@ -174,15 +174,6 @@ func (e Env) agentIn(loc Location) (agent, bool, error) {
 	return newAgent(id, nil), true, nil
 }
 
-// liveAt returns the agent running in block; ok is false when none is.
-func (e Env) liveAt(block string) (agent, bool, error) {
-	a, ok, err := e.agentAt(block)
-	if err != nil || !ok || !a.Live() {
-		return agent{}, false, err
-	}
-	return a, true, nil
-}
-
 // releaseLease ends a's lease for d (I4: only the lease a was read with), and
 // returns a as departed.
 func (e Env) releaseLease(a agent, d store.Departure) (agent, error) {

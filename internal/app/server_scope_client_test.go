@@ -28,7 +28,7 @@ func TestAHubEntryRingsNoAgentOfAnotherServersSessionOfTheSameID(t *testing.T) {
 	if err := e.AMQ.EnsureMailbox(ctx, e.Paths.Root(), "claude-10"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.RecordHandBack(ctx, Location{Block: "block:o"}, "## Review queue\nPR #9\n"); err != nil {
+	if _, _, err := e.RecordHandBackWith(ctx, Location{Block: "block:o"}, HandBackRequest{Body: "## Review queue\nPR #9\n"}); err != nil {
 		t.Fatal(err)
 	}
 	rings := func(h core.Handle) (n int) {

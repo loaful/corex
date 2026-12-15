@@ -84,7 +84,11 @@ func TestTheUserOpensAnEpicUnlinkedWithNoHub(t *testing.T) {
 func TestOpenEpicHubFlag(t *testing.T) {
 	e, term, loc, goal := openEpicWorld(t)
 	ctx := context.Background()
-	if _, err := e.OpenEpic(ctx, loc, EpicRequest{Name: "x", Dir: filepath.Dir(goal), Asked: "go", Hub: t.TempDir()}); !errors.Is(err, ErrRefused) {
+	op, err := e.ResolveOperator(locEnv(loc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.OpenEpicFor(ctx, op, EpicRequest{Name: "x", Dir: filepath.Dir(goal), Asked: "go", Hub: t.TempDir()}); !errors.Is(err, ErrRefused) {
 		t.Errorf("a personal agent naming another Hub: %v", err)
 	}
 	if _, err := e.OpenEpicFor(ctx, theUser, EpicRequest{Name: "x", Dir: filepath.Dir(goal), Asked: "go", Hub: filepath.Join(t.TempDir(), "missing"), DryRun: true}); !errors.Is(err, ErrUsage) {
@@ -339,7 +343,11 @@ func TestACloseRecordsOnlyTheHubsItsEpicIsOf(t *testing.T) {
 	term.killErr = errors.New("rex is busy")
 	term.mu.Unlock()
 	req := CloseRequest{Session: "session:epic", Asked: "close it", Hub: parent, OpID: "close-p", Force: true}
-	if _, err := e.CloseEpic(ctx, Location{Block: "block:me"}, req); err == nil {
+	op, err := e.ResolveOperator(paneEnv("block:me"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.CloseEpicFor(ctx, op, req); err == nil {
 		t.Fatal("the injected kill failure passed")
 	}
 	if op, _, _ := e.Store.EpicOp(store.EpicOpClose, "close-p"); !slices.Equal(op.HubDirs, []string{team}) {

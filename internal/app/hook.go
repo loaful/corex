@@ -655,12 +655,6 @@ func (e Env) withWindowNotes(h core.Handle, window bool, identity *core.StartPar
 	return Reply{Notice: core.HookReply(budget, identity, notes, mail)}, nil
 }
 
-// identityNotice tells a newly adopted agent who it is, who is beside it,
-// and what its crew and role ask of it, within core.StartBudget.
-func (e Env) identityNotice(ctx context.Context, a Adoption, unreadMail string) string {
-	return core.StartNotice(e.identityParts(ctx, a, unreadMail))
-}
-
 // identityParts are the parts of a's start notice, for the allocator to
 // compose (core.StartNotice, core.HookReply).
 func (e Env) identityParts(ctx context.Context, a Adoption, unreadMail string) core.StartParts {
@@ -726,17 +720,6 @@ func (e Env) obligationNotice(rec agent) string {
 		}
 	}
 	return core.ObligationNotice(n)
-}
-
-// grantNotice is the Goal and Grant lines of rec's start notice when rec
-// leads an Epic that has a notarized grant (sessionLead); "" for every other
-// agent.
-func (e Env) grantNotice(rec agent) string {
-	g, ok := e.leadGrant(rec)
-	if !ok {
-		return ""
-	}
-	return grantLines(g)
 }
 
 // grantLines is the Goal and Grant lines naming g, the grant's head.
