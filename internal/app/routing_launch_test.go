@@ -209,6 +209,7 @@ func TestOpenEpicLaunchesOnTheRouting(t *testing.T) {
 		{"claude", []string{"claude", "--model", "opus", "--effort", "high"}, "high"},
 		{"agy", []string{"agy", "--model", "gemini-4-carbon-high", "--effort", "high", "--dangerously-skip-permissions", "--mode", "auto", "-i"}, "high"},
 		{"codex", []string{"codex", "-m", "gpt-6.1-sol", "-c", "model_reasoning_effort=high"}, "high"},
+		{"pi", []string{"pi", "--"}, ""},
 	} {
 		t.Run("harness="+tc.harness, func(t *testing.T) {
 			e, term, loc, goal := openEpicWorld(t)
@@ -232,9 +233,114 @@ func TestOpenEpicLaunchesOnTheRouting(t *testing.T) {
 			if ef, ok := launchEnvOf(orch)(LaunchEffortEnv); !ok || ef != tc.effort {
 				t.Errorf("lead env %q", orch)
 			}
-			// Only Claude Code reads the brief as its /goal command.
-			if brief := orch[len(orch)-1]; strings.HasPrefix(brief, "/goal ") != (program(orch)[0] == "claude") {
+			// No harness prefixes the lead's brief with /goal.
+			if brief := orch[len(orch)-1]; strings.HasPrefix(brief, "/goal ") || !strings.HasPrefix(brief, "Load skill run-goal. Execute the goal contract at "+goal+"; it is the grant. ") {
 				t.Errorf("lead brief %q", brief)
+			}
+		})
+	}
+}
+
+// Every epic open route (file contract, piped contract, words only, design
+// crew) launches its lead without a `/goal ` prefix on every harness, and
+// every harness gets the exact same brief bytes.
+func TestOpenEpicLeadBriefHasNoGoalPrefixAcrossRoutesAndHarnesses(t *testing.T) {
+	harnesses := []string{""}
+	for _, k := range core.Kinds() {
+		harnesses = append(harnesses, string(k))
+	}
+	dir := t.TempDir()
+	goal := filepath.Join(dir, "goal.md")
+	writeFile(t, goal, "GOAL: x\n")
+
+	type route struct {
+		name       string
+		role       string
+		req        func(harness string) EpicRequest
+		wantPrefix string
+	}
+	routes := []route{
+		{
+			name: "file_contract",
+			role: implementerRole,
+			req: func(h string) EpicRequest {
+				return EpicRequest{Name: "routed", Dir: dir, Goal: goal, Harness: h}
+			},
+			wantPrefix: "Load skill run-goal. Execute the goal contract at " + goal + "; it is the grant. ",
+		},
+		{
+			name: "piped_contract",
+			role: implementerRole,
+			req: func(h string) EpicRequest {
+				return EpicRequest{Name: "routed", Dir: dir, GoalText: "GOAL: x\nDONE WHEN:\n- `true`\n", Asked: "run it", Harness: h}
+			},
+			wantPrefix: "Load skill run-goal. Execute the goal contract at the path on the `Goal:` line of your AMQ start notice; it is the grant. ",
+		},
+		{
+			name: "words_only",
+			role: implementerRole,
+			req: func(h string) EpicRequest {
+				return EpicRequest{Name: "routed", Dir: dir, Asked: "fix the login bug", Harness: h}
+			},
+			wantPrefix: "fix the login bug You start in " + dir + ":",
+		},
+		{
+			name: "design_crew",
+			role: architectRole,
+			req: func(h string) EpicRequest {
+				return EpicRequest{Name: "routed", Dir: dir, Goal: goal, Crew: designCrew, Asked: "design the cache", Harness: h}
+			},
+			wantPrefix: "You lead a design Epic: a read-only deliberation that ends in drafts, not code. ",
+		},
+	}
+
+	for _, rt := range routes {
+		t.Run(rt.name, func(t *testing.T) {
+			briefs := map[string]string{}
+			for _, h := range harnesses {
+				t.Run("harness="+h, func(t *testing.T) {
+					e, term, loc, _ := openEpicWorld(t)
+					e.Crews = crew.Load
+					trustAgy(t, e, physical(t, dir))
+					adoptPane(t, e, "block:epic-1-1", "claude-03", rt.role)
+					ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+					defer cancel()
+					op, err := e.ResolveOperator(locEnv(loc))
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, err := e.OpenEpicFor(ctx, op, rt.req(h)); err != nil {
+						t.Fatal(err)
+					}
+					if n := len(term.sessions_[0].panes); n != 1 {
+						t.Fatalf("%d panes, want the lead's alone", n)
+					}
+					orch := term.sessions_[0].panes[0].Command
+					wantBin := h
+					if wantBin == "" {
+						wantBin = string(core.Claude)
+					}
+					if got := program(orch)[0]; got != wantBin {
+						t.Errorf("launched binary %q, want %q (argv %q)", got, wantBin, orch)
+					}
+					brief := orch[len(orch)-1]
+					if strings.HasPrefix(brief, "/goal ") {
+						t.Errorf("lead brief has /goal prefix: %q", brief)
+					}
+					if !strings.HasPrefix(brief, rt.wantPrefix) {
+						t.Errorf("lead brief does not open with %q:\n%s", rt.wantPrefix, brief)
+					}
+					briefs[h] = brief
+				})
+			}
+			ref := briefs[string(core.Codex)]
+			if ref == "" {
+				t.Fatal("missing codex reference brief")
+			}
+			for _, h := range harnesses {
+				if briefs[h] != ref {
+					t.Errorf("harness %q brief differs from codex:\ngot:  %q\nwant: %q", h, briefs[h], ref)
+				}
 			}
 		})
 	}
