@@ -126,15 +126,21 @@ func (e Env) stream(ctx context.Context, w io.Writer, sc Scope, ticks StreamTick
 		e: e, enc: json.NewEncoder(w), id: hex.EncodeToString(id), scope: sc, start: e.Now().UTC(),
 		headers: headerCache{}, doorbellAt: map[core.Handle]time.Time{}, receipts: map[core.Handle]map[string]bool{}, dead: map[string]bool{},
 	}
+	// Each Rex look in the stream has look to answer, so a slow or hung
+	// pane delays the stream by its own look at most. The first layout read
+	// is not bounded: the stream needs it to start, and a slow Rex is not a
+	// reason to refuse one; an agent's look that runs out is a failed look,
+	// never a failed start.
+	look := streamLook(ticks)
 	var err error
-	if s.v, err = e.loadView(ctx, sc); err != nil {
+	if s.v, err = e.loadView(ctx, sc, 0); err != nil {
 		return err
 	}
 	held, err := s.held()
 	if err != nil {
 		return err
 	}
-	s.activity = e.observeActivity(ctx, held, LazyScreen)
+	s.activity = e.observeActivity(ctx, held, LazyScreen, look)
 	snap, obs, err := s.observe(held)
 	if err != nil {
 		return err
@@ -169,13 +175,13 @@ func (e Env) stream(ctx context.Context, w io.Writer, sc Scope, ticks StreamTick
 			}
 			continue
 		case <-rex.C:
-			if v, err := e.loadView(ctx, sc); err != nil {
+			if v, err := e.loadView(ctx, sc, look); err != nil {
 				fmt.Fprintf(Diagnostics, "events: %v\n", err)
 			} else {
 				s.v = v
 			}
 			if held, err := s.held(); err == nil {
-				s.activity = e.observeActivity(ctx, held, LazyScreen)
+				s.activity = e.observeActivity(ctx, held, LazyScreen, look)
 			}
 		case <-local.C:
 		}
@@ -183,6 +189,12 @@ func (e Env) stream(ctx context.Context, w io.Writer, sc Scope, ticks StreamTick
 			return err
 		}
 	}
+}
+
+// streamLook is how long one Rex look of a stream may take: half a
+// heartbeat, at most 4 s.
+func streamLook(ticks StreamTicks) time.Duration {
+	return min(ticks.Heartbeat/2, 4*time.Second)
 }
 
 func (s *streamer) next(typ string) envelope {

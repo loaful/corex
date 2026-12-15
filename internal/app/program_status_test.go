@@ -237,7 +237,7 @@ func TestAPassiveApprovePlanIsNoBlockedEpisode(t *testing.T) {
 func TestObservedActivityOfAPassiveApprovePlanIsIdle(t *testing.T) {
 	look := func(c statusCase) (core.AgentState, int) {
 		e, term := agyEnv(t, c.kind, c.st, c.vt(t))
-		a := e.observeActivity(context.Background(), []agent{recordNamed(t, e, "codex")}, LazyScreen)["codex"]
+		a := e.observeActivity(context.Background(), []agent{recordNamed(t, e, "codex")}, LazyScreen, 0)["codex"]
 		if a == nil || a.Err {
 			t.Fatalf("%s: %+v", c.name, a)
 		}

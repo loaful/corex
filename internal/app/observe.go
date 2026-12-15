@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"time"
 
 	"github.com/loaful/corex/internal/amq"
 	"github.com/loaful/corex/internal/core"
@@ -107,17 +108,24 @@ func (e Env) ResolveScope(ctx context.Context, kind string, loc Location, sessio
 }
 
 // loadView reads the layout sc covers now.
-func (e Env) loadView(ctx context.Context, sc Scope) (view, error) {
+// Each Rex look (the session list, one session's layout) gets look to
+// answer; 0 leaves it to ctx.
+func (e Env) loadView(ctx context.Context, sc Scope, look time.Duration) (view, error) {
 	v := view{scope: sc}
 	ids := []string{sc.SessionID}
 	if sc.Kind == ScopeAll {
+		lctx, cancel := within(ctx, look)
 		var err error
-		if ids, err = e.Rex.ListSessions(ctx); err != nil {
+		ids, err = e.Rex.ListSessions(lctx)
+		cancel()
+		if err != nil {
 			return v, err
 		}
 	}
 	for _, id := range ids {
-		s, err := e.loadSession(ctx, sc.Server, id)
+		lctx, cancel := within(ctx, look)
+		s, err := e.loadSession(lctx, sc.Server, id)
+		cancel()
 		if err != nil {
 			return v, fmt.Errorf("read the layout of %s: %w", id, err)
 		}
@@ -168,8 +176,10 @@ func (e Env) observeAgents(v view, recs []agent, activity map[core.Handle]*core.
 // observeActivity asks what each live agent of recs is doing through the
 // unified activity boundary (Claude supervisor or Rex program status, with
 // lazy VT capture only for passive-banner candidates). A failed look is
-// reported as such, not as a state.
-func (e Env) observeActivity(ctx context.Context, recs []agent, policy ScreenPolicy) map[core.Handle]*core.ActivityObservation {
+// reported as such, not as a state. Each agent's look gets look to answer
+// (0 leaves it to ctx): one slow or hung pane costs its own look, never the
+// others', and a look that runs out is a failed look.
+func (e Env) observeActivity(ctx context.Context, recs []agent, policy ScreenPolicy, look time.Duration) map[core.Handle]*core.ActivityObservation {
 	out := map[core.Handle]*core.ActivityObservation{}
 	for _, r := range recs {
 		if !r.Live() {
@@ -179,12 +189,14 @@ func (e Env) observeActivity(ctx context.Context, recs []agent, policy ScreenPol
 		term, err := e.rexOf(r.Server)
 		var snap activitySnapshot
 		if err == nil {
-			snap, err = e.assessActivity(ctx, activityRequest{
+			lctx, cancel := within(ctx, look)
+			snap, err = e.assessActivity(lctx, activityRequest{
 				Terminal: term,
 				Agent:    &r,
 				Block:    r.BlockID,
 				Policy:   policy,
 			})
+			cancel()
 		}
 		if err != nil {
 			out[r.Handle] = &core.ActivityObservation{Source: string(core.SignalRexStatus), Err: true, At: at}
@@ -286,4 +298,12 @@ func (e Env) observeMessages(handles []core.Handle, recs []agent, cache headerCa
 		out = append(out, m)
 	}
 	return out, nil
+}
+
+// within is ctx bounded by d, or ctx itself when d is 0.
+func within(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if d <= 0 {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, d)
 }
