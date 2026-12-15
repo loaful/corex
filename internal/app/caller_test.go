@@ -339,7 +339,7 @@ func TestCallerRexBlockFallbackEnforcesAncestry(t *testing.T) {
 
 	t.Run("a nested harness under the worker, env -i, is not the worker", func(t *testing.T) {
 		e := setupEnv(t, func() ([]proc, error) {
-			return []proc{{os.Getpid(), "corex"}, {999990, "zsh"}, {999991, "claude"}, {999992, "zsh"}, {workerPID, "codex"}}, nil
+			return []proc{{PID: os.Getpid(), Name: "corex"}, {PID: 999990, Name: "zsh"}, {PID: 999991, Name: "claude"}, {PID: 999992, Name: "zsh"}, {PID: workerPID, Name: "codex"}}, nil
 		})
 		loc, err := e.Caller(context.Background(), envOf("REX_BLOCK", workerBlock))
 		if f := Classify(err); err == nil || f.Code != fault.PermissionDenied || f.Details["reason"] != "nested_caller" {
@@ -347,7 +347,7 @@ func TestCallerRexBlockFallbackEnforcesAncestry(t *testing.T) {
 		}
 		// The worker's own launcher-hosted binary is the worker's.
 		e.Ancestors = func() ([]proc, error) {
-			return []proc{{os.Getpid(), "corex"}, {999990, "zsh"}, {999993, "codex"}, {workerPID, "node"}}, nil
+			return []proc{{PID: os.Getpid(), Name: "corex"}, {PID: 999990, Name: "zsh"}, {PID: 999993, Name: "codex"}, {PID: workerPID, Name: "node"}}, nil
 		}
 		if loc, err := e.Caller(context.Background(), envOf("REX_BLOCK", workerBlock)); err != nil || loc.Block != workerBlock {
 			t.Fatalf("Caller under the worker's launcher = %+v, %v; want %s", loc, err, workerBlock)
