@@ -377,6 +377,25 @@ func (e Env) recordTurnIdleAt(ctx context.Context, kind core.Kind, loc Location,
 	e.recordTurn(ctx, rec, core.TurnIdle, in, false)
 }
 
+// turnRefreshInterval is how long an unchanged TurnWorking ledger entry stays
+// fresh before a mid-turn hook (PostToolUse, mid-turn PreInvocation) rewrites
+// At to keep it well below Profile.MaxQuiet (15m).
+const turnRefreshInterval = 30 * time.Second
+
+// turnWorkingFresh reports whether prev already records the same live working
+// turn (incarnation and session) within turnRefreshInterval, so a non-forced
+// TurnWorking hook can skip locking and rewriting the turn ledger.
+func turnWorkingFresh(prev store.TurnRecord, ok bool, phase core.TurnPhase, inc store.Incarnation, sid string, now time.Time, forceNewTurn bool) bool {
+	return ok &&
+		phase == core.TurnWorking &&
+		!forceNewTurn &&
+		prev.Phase == core.TurnWorking &&
+		prev.Incarnation.Same(inc) &&
+		prev.SessionID == sid &&
+		!prev.At.IsZero() &&
+		now.Sub(prev.At) < turnRefreshInterval
+}
+
 // recordTurn updates rec's hook turn ledger under a writer-only flock so
 // concurrent hook and callback writers never interleave or roll back Seq
 // (read paths stay lock-free against WriteAtomic snapshots). Seq increments on
@@ -395,7 +414,15 @@ func (e Env) recordTurn(ctx context.Context, rec agent, phase core.TurnPhase, in
 	if e.Now != nil {
 		now = e.Now()
 	}
+	if phase == core.TurnWorking && !forceNewTurn {
+		if prev, ok, err := e.Store.Turn(rec.Handle); err == nil && turnWorkingFresh(prev, ok, phase, inc, sid, now, forceNewTurn) {
+			return
+		}
+	}
 	next := func(prev store.TurnRecord, ok bool) (store.TurnRecord, bool) {
+		if turnWorkingFresh(prev, ok, phase, inc, sid, now, forceNewTurn) {
+			return store.TurnRecord{}, false
+		}
 		seq := uint64(0)
 		if ok {
 			seq = prev.Seq

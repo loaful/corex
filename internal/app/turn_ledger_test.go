@@ -869,3 +869,241 @@ func TestTurnLedgerHookFiltersContinuingAndIncarnation(t *testing.T) {
 		}
 	})
 }
+
+func TestRecordTurnSkipsUnchangedWorkingWrites(t *testing.T) {
+	turnFile := func(e Env, handle string) string {
+		return filepath.Join(e.Paths.Home, "turn", handle+".json")
+	}
+	claudeWorld := func(t *testing.T) (Env, agent, Location, *time.Time) {
+		t.Helper()
+		at := time.Date(2026, 11, 10, 2, 0, 0, 0, time.UTC)
+		now := &at
+		term := &fakeTerm{
+			fgPID:    os.Getpid(),
+			state:    "working",
+			windows:  map[string]string{"block:c": "window:1"},
+			sessions: map[string]string{"window:1": "session:s"},
+		}
+		paths := store.Paths{Home: t.TempDir()}
+		e := Env{
+			Paths:          paths,
+			Store:          store.Store{P: paths},
+			Rex:            term,
+			RexOn:          func(string) Terminal { return term },
+			AMQ:            &amq.Fake{},
+			SelfBin:        "/x/corex",
+			Now:            func() time.Time { return *now },
+			TranscriptHome: t.TempDir(),
+			Notify:         func(string, string) {},
+		}
+		rec := plant(t, e, seed{
+			Handle: "claude-01", Kind: core.Claude, Role: implementerRole,
+			Server: "unix:///fake.sock", BlockID: "block:c", SessionID: "session:s", WindowID: "window:1",
+			AgentPID: os.Getpid(), AgentSessionID: "sid-c1",
+			AdoptedAt: *now, FirstAdoptedAt: *now,
+		})
+		if err := e.AMQ.EnsureMailbox(context.Background(), e.Paths.Root(), "claude-01"); err != nil {
+			t.Fatal(err)
+		}
+		return e, rec, Location{Server: "unix:///fake.sock", Block: "block:c"}, now
+	}
+
+	t.Run("repeated PostToolUse within refresh interval skips rewrite and preserves Seq and At", func(t *testing.T) {
+		e, _, loc, now := claudeWorld(t)
+		in := HookInput{SessionID: "sid-c1", AgentPID: os.Getpid()}
+		if _, err := e.Hook(context.Background(), EventPrompt, core.Claude, loc, in); err != nil {
+			t.Fatal(err)
+		}
+		first, ok, err := e.Store.Turn("claude-01")
+		if err != nil || !ok || first.Phase != core.TurnWorking || first.Seq != 1 {
+			t.Fatalf("after prompt: %+v ok=%v err=%v", first, ok, err)
+		}
+		fiBefore, err := os.Stat(turnFile(e, "claude-01"))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for _, step := range []time.Duration{5 * time.Second, 10 * time.Second, 14 * time.Second} {
+			*now = now.Add(step)
+			if _, err := e.Hook(context.Background(), EventPostTool, core.Claude, loc, in); err != nil {
+				t.Fatal(err)
+			}
+			got, ok, err := e.Store.Turn("claude-01")
+			if err != nil || !ok {
+				t.Fatalf("after PostToolUse: ok=%v err=%v", ok, err)
+			}
+			if got.Seq != first.Seq || !got.At.Equal(first.At) {
+				t.Fatalf("PostToolUse within refresh interval changed turn: got %+v, want Seq=%d At=%v", got, first.Seq, first.At)
+			}
+			fiAfter, err := os.Stat(turnFile(e, "claude-01"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !os.SameFile(fiBefore, fiAfter) || !fiAfter.ModTime().Equal(fiBefore.ModTime()) {
+				t.Fatalf("PostToolUse within refresh interval rewrote turn file (sameFile=%v mtimeBefore=%v mtimeAfter=%v)",
+					os.SameFile(fiBefore, fiAfter), fiBefore.ModTime(), fiAfter.ModTime())
+			}
+		}
+	})
+
+	t.Run("PostToolUse at or after refresh interval refreshes At without incrementing Seq", func(t *testing.T) {
+		e, rec, loc, now := claudeWorld(t)
+		in := HookInput{SessionID: "sid-c1", AgentPID: os.Getpid()}
+		if _, err := e.Hook(context.Background(), EventPrompt, core.Claude, loc, in); err != nil {
+			t.Fatal(err)
+		}
+		first, ok, err := e.Store.Turn("claude-01")
+		if err != nil || !ok {
+			t.Fatalf("after prompt: ok=%v err=%v", ok, err)
+		}
+		fiBefore, err := os.Stat(turnFile(e, "claude-01"))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		*now = now.Add(turnRefreshInterval)
+		if _, err := e.Hook(context.Background(), EventPostTool, core.Claude, loc, in); err != nil {
+			t.Fatal(err)
+		}
+		refreshed, ok, err := e.Store.Turn("claude-01")
+		if err != nil || !ok {
+			t.Fatalf("after refresh PostToolUse: ok=%v err=%v", ok, err)
+		}
+		if refreshed.Seq != first.Seq || refreshed.Phase != core.TurnWorking {
+			t.Fatalf("refresh changed Seq/Phase: got %+v, want Seq=%d Phase=working", refreshed, first.Seq)
+		}
+		if !refreshed.At.Equal(now.UTC()) {
+			t.Fatalf("refresh did not update At: got %v, want %v", refreshed.At, now.UTC())
+		}
+		fiAfter, err := os.Stat(turnFile(e, "claude-01"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if os.SameFile(fiBefore, fiAfter) {
+			t.Fatalf("expected atomic rewrite after turnRefreshInterval, but inode did not change")
+		}
+
+		// Repeated refreshes over a long-running turn keep AssessActivity backed
+		// and prevent MaxQuiet (15m) degradation.
+		for range 40 {
+			*now = now.Add(turnRefreshInterval)
+			if _, err := e.Hook(context.Background(), EventPostTool, core.Claude, loc, in); err != nil {
+				t.Fatal(err)
+			}
+		}
+		snap, err := e.assessActivity(context.Background(), activityRequest{Agent: &rec, Block: rec.BlockID, Policy: NoScreen})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if it, ok := snap.Activity.(core.InTurn); !ok || !it.Backed {
+			t.Fatalf("long-running active turn degraded past MaxQuiet: got %#v", snap.Activity)
+		}
+		if tr, ok, _ := e.Store.Turn("claude-01"); !ok || tr.Seq != 1 {
+			t.Fatalf("heartbeat refreshes incremented Seq: got %+v", tr)
+		}
+	})
+
+	t.Run("forced turns, Stop, incarnation change, session change, and corrupted turn file write immediately", func(t *testing.T) {
+		e, rec, loc, now := claudeWorld(t)
+		in := HookInput{SessionID: "sid-c1", AgentPID: os.Getpid()}
+
+		// EventPrompt writes immediately and increments Seq even within turnRefreshInterval.
+		if _, err := e.Hook(context.Background(), EventPrompt, core.Claude, loc, in); err != nil {
+			t.Fatal(err)
+		}
+		*now = now.Add(2 * time.Second)
+		if _, err := e.Hook(context.Background(), EventPrompt, core.Claude, loc, in); err != nil {
+			t.Fatal(err)
+		}
+		if tr, ok, err := e.Store.Turn("claude-01"); err != nil || !ok || tr.Seq != 2 || !tr.At.Equal(now.UTC()) {
+			t.Fatalf("second EventPrompt did not write immediately: %+v ok=%v err=%v", tr, ok, err)
+		}
+
+		// EventStop writes idle immediately within turnRefreshInterval.
+		*now = now.Add(2 * time.Second)
+		if _, err := e.Hook(context.Background(), EventStop, core.Claude, loc, in); err != nil {
+			t.Fatal(err)
+		}
+		if tr, ok, err := e.Store.Turn("claude-01"); err != nil || !ok || tr.Phase != core.TurnIdle || tr.Seq != 2 || !tr.At.Equal(now.UTC()) {
+			t.Fatalf("EventStop did not write idle immediately: %+v ok=%v err=%v", tr, ok, err)
+		}
+
+		// PostToolUse from TurnIdle transitions back to TurnWorking immediately.
+		*now = now.Add(2 * time.Second)
+		if _, err := e.Hook(context.Background(), EventPostTool, core.Claude, loc, in); err != nil {
+			t.Fatal(err)
+		}
+		if tr, ok, err := e.Store.Turn("claude-01"); err != nil || !ok || tr.Phase != core.TurnWorking || tr.Seq != 3 {
+			t.Fatalf("PostToolUse from idle did not open working turn: %+v ok=%v err=%v", tr, ok, err)
+		}
+
+		// Session change writes immediately within turnRefreshInterval.
+		*now = now.Add(2 * time.Second)
+		e.recordTurn(context.Background(), rec, core.TurnWorking, HookInput{SessionID: "sid-c2"}, false)
+		if tr, ok, err := e.Store.Turn("claude-01"); err != nil || !ok || tr.SessionID != "sid-c2" || !tr.At.Equal(now.UTC()) {
+			t.Fatalf("session change did not write immediately: %+v ok=%v err=%v", tr, ok, err)
+		}
+
+		// Incarnation change writes immediately and increments Seq within turnRefreshInterval.
+		if err := e.Store.PutTurn("claude-01", store.TurnRecord{
+			Seq:         3,
+			Phase:       core.TurnWorking,
+			At:          now.UTC(),
+			Incarnation: store.Incarnation{PID: os.Getpid() + 9999},
+			SessionID:   "sid-c1",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		*now = now.Add(2 * time.Second)
+		if _, err := e.Hook(context.Background(), EventPostTool, core.Claude, loc, in); err != nil {
+			t.Fatal(err)
+		}
+		if tr, ok, err := e.Store.Turn("claude-01"); err != nil || !ok || !tr.Incarnation.Same(rec.lease.Incarnation) || tr.Seq != 4 {
+			t.Fatalf("incarnation change did not write immediately: %+v ok=%v err=%v", tr, ok, err)
+		}
+
+		// Corrupted turn file falls through to writeOccupied/UpdateTurn and repairs immediately.
+		if err := os.WriteFile(turnFile(e, "claude-01"), []byte("{not-json"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		*now = now.Add(2 * time.Second)
+		if _, err := e.Hook(context.Background(), EventPostTool, core.Claude, loc, in); err != nil {
+			t.Fatal(err)
+		}
+		if tr, ok, err := e.Store.Turn("claude-01"); err != nil || !ok || tr.Phase != core.TurnWorking || tr.Seq != 1 || !tr.At.Equal(now.UTC()) {
+			t.Fatalf("corrupted turn file was not repaired immediately: %+v ok=%v err=%v", tr, ok, err)
+		}
+
+		// Antigravity PreInvocation with InvocationNum == 0 writes immediately and increments Seq
+		// even within turnRefreshInterval; InvocationNum == 1 skips rewrite while fresh.
+		eAgy, _, _, _, nowAgy := frozenAgyWorld(t, true)
+		agyLoc := Location{Server: "unix:///fake.sock", Block: "block:agy"}
+		zero, one := 0, 1
+		if _, err := eAgy.Hook(context.Background(), EventPreInvocation, core.Agy, agyLoc, HookInput{ConversationID: "conv-42", InvocationNum: &zero}); err != nil {
+			t.Fatal(err)
+		}
+		*nowAgy = nowAgy.Add(2 * time.Second)
+		if _, err := eAgy.Hook(context.Background(), EventPreInvocation, core.Agy, agyLoc, HookInput{ConversationID: "conv-42", InvocationNum: &zero}); err != nil {
+			t.Fatal(err)
+		}
+		tr2, ok, err := eAgy.Store.Turn("agy-42")
+		if err != nil || !ok || tr2.Seq != 2 || !tr2.At.Equal(nowAgy.UTC()) {
+			t.Fatalf("PreInvocation(InvocationNum=0) did not write immediately: %+v ok=%v err=%v", tr2, ok, err)
+		}
+		fiAgyBefore, err := os.Stat(turnFile(eAgy, "agy-42"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		*nowAgy = nowAgy.Add(2 * time.Second)
+		if _, err := eAgy.Hook(context.Background(), EventPreInvocation, core.Agy, agyLoc, HookInput{ConversationID: "conv-42", InvocationNum: &one}); err != nil {
+			t.Fatal(err)
+		}
+		fiAgyAfter, err := os.Stat(turnFile(eAgy, "agy-42"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !os.SameFile(fiAgyBefore, fiAgyAfter) {
+			t.Fatalf("PreInvocation(InvocationNum=1) within refresh interval rewrote turn file")
+		}
+	})
+}
