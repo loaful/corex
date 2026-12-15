@@ -384,8 +384,16 @@ func (e Env) replayConsult(ctx context.Context, op Operator, prev store.ConsultR
 			return ConsultResult{}, reused
 		}
 	}
-	if !prev.Bound() {
-		return ConsultResult{}, fault.New(fault.Conflict, "op id %q's launch never got Rex's confirmation, so its tab cannot be told; nothing was opened again", prev.OpID).With("reason", "uncertain_binding")
+	if !prev.Bound() && prev.Open() {
+		next := "corex consult close --op-id " + prev.OpID
+		if prev.OpID == "" {
+			next = "corex consult close --receipt " + prev.ID
+		}
+		return ConsultResult{}, fault.New(fault.Conflict, "op id %q's launch never got Rex's confirmation, so its tab cannot be told; nothing was opened again", prev.OpID).
+			With("reason", "uncertain_binding").
+			With("receipt_id", prev.ID).
+			WithHint("verify in Rex whether a tab opened for this consult and close it there, then dismiss this unbound receipt").
+			WithNext(next)
 	}
 	res := e.consultResult(ctx, prev)
 	res.Replayed = true
@@ -447,6 +455,7 @@ func (e Env) AwaitConsult(ctx context.Context, res ConsultResult) (ConsultResult
 // ConsultEntry is one consult as consult list shows it.
 type ConsultEntry struct {
 	Name     string      `json:"name"`
+	Receipt  string      `json:"receipt_id,omitempty"`
 	Block    string      `json:"block"`
 	Window   string      `json:"window,omitempty"`
 	Session  string      `json:"session_id"`
@@ -480,7 +489,7 @@ func (e Env) ListConsults(ctx context.Context, op Operator, hubFlag string, clos
 		if !closed && (st == store.ConsultClosed || st == store.ConsultExited) {
 			continue
 		}
-		out = append(out, ConsultEntry{Name: r.Name, Block: r.Block, Window: r.Window, Session: r.SessionID, Handle: r.Handle, Owner: r.Opener,
+		out = append(out, ConsultEntry{Name: r.Name, Receipt: r.ID, Block: r.Block, Window: r.Window, Session: r.SessionID, Handle: r.Handle, Owner: r.Opener,
 			Harness: r.Harness, Cwd: r.Cwd, Status: st, OpID: r.OpID, OpenedAt: r.OpenedAt, ClosedAt: r.ClosedAt})
 	}
 	return out, nil
@@ -532,9 +541,11 @@ func (e Env) operatorHub(ctx context.Context, op Operator, hubFlag string) (core
 
 // ConsultCloseResult is what consult close did.
 type ConsultCloseResult struct {
-	Block  string      `json:"block"`
-	Handle core.Handle `json:"handle,omitempty"`
-	Action string      `json:"action"` // closed, already_closed, exited
+	Block   string      `json:"block,omitempty"`
+	Receipt string      `json:"receipt_id,omitempty"`
+	OpID    string      `json:"op_id,omitempty"`
+	Handle  core.Handle `json:"handle,omitempty"`
+	Action  string      `json:"action"` // closed, already_closed, exited
 	// Pane is what became of the consult's block once its process ended:
 	// PaneClosed (Rex removed it), PaneLeftOpen (it stays, showing something
 	// else: PaneNote says what), or PaneUnknown (Rex could not be asked).
@@ -606,6 +617,82 @@ func (e Env) CloseConsult(ctx context.Context, op Operator, block string, force,
 		res.Action, res.Pane, res.PaneNote, how = "closed", pane, note, store.ConsultClosed
 	}
 	return res, e.finishConsult(ctx, rcpt.ID, how)
+}
+
+// DismissUnboundConsult marks an unbound ConsultPending receipt closed by
+// receipt ID or op ID so it no longer deadlocks replay with uncertain_binding.
+// Bound receipts are refused and must be closed by block ID.
+func (e Env) DismissUnboundConsult(ctx context.Context, op Operator, receiptID, opID string, dry bool) (ConsultCloseResult, error) {
+	res := ConsultCloseResult{Receipt: receiptID, OpID: opID, DryRun: dry}
+	var (
+		rcpt store.ConsultReceipt
+		ok   bool
+		err  error
+	)
+	switch {
+	case receiptID != "":
+		rcpt, ok, err = e.Store.Consult(receiptID)
+	case opID != "":
+		rcpt, ok, err = e.Store.ConsultByOp(opID)
+	default:
+		return res, fmt.Errorf("%w: name a consult receipt id or --op-id", ErrUsage)
+	}
+	if err != nil {
+		return res, err
+	}
+	notFound := fault.New(fault.NotFound, "no consult receipt matches the given identifier (`corex consult list` lists them)").With("kind", "block")
+	if !ok {
+		return res, notFound
+	}
+	if op.Personal() {
+		scope, err := e.operatorScope(ctx, op, "")
+		if err != nil {
+			return res, err
+		}
+		if !scope.holds(rcpt) {
+			return res, notFound
+		}
+	} else {
+		srv, err := e.Rex.Whoami(ctx)
+		if err != nil {
+			return res, err
+		}
+		if rcpt.Server != srv.Endpoint {
+			return res, notFound
+		}
+	}
+	unlock, err := e.Store.LockConsult(ctx, rcpt.ID)
+	if err != nil {
+		return res, err
+	}
+	defer unlock()
+	rcpt, ok, err = e.Store.Consult(rcpt.ID)
+	if err != nil {
+		return res, err
+	}
+	if !ok {
+		return res, notFound
+	}
+	res.Receipt, res.OpID, res.Session, res.Block, res.Handle = rcpt.ID, rcpt.OpID, rcpt.SessionID, rcpt.Block, rcpt.Handle
+	if rcpt.Bound() {
+		return res, fault.New(fault.Conflict, "consult receipt %s is bound to block %s; close it by block instead", rcpt.ID, rcpt.Block).
+			With("reason", "consult_bound").With("block", rcpt.Block).
+			WithHint("close a bound consult by its block ID so its tab and process are checked").
+			WithNext("corex consult close " + rcpt.Block)
+	}
+	if !rcpt.Open() {
+		res.Action = "already_" + rcpt.Closed
+		return res, nil
+	}
+	res.Action = "closed"
+	if dry {
+		return res, nil
+	}
+	rcpt.ClosedAt, rcpt.Closed = e.Now().UTC(), store.ConsultClosed
+	if err := e.Store.PutConsult(rcpt); err != nil {
+		return res, fmt.Errorf("stamp the unbound consult receipt closed: %w", err)
+	}
+	return res, nil
 }
 
 // consultEndFor is how long close waits for the consult's process to exit

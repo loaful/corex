@@ -652,14 +652,41 @@ func (e Env) freeShell(ctx context.Context, key core.SessionKey, rec agent) (str
 		}
 		return fmt.Sprintf("%s's block %s runs %s, not an idle shell; nothing was typed into it", rec.Handle, rec.BlockID, name), 0, nil
 	}
-	shell, err := e.inspectBox(ctx, e.Rex, shellProfile, rec.BlockID, "")
+	vt, err := e.Rex.CaptureVT(ctx, rec.BlockID)
 	if err != nil {
 		return "", 0, err
 	}
-	if shell.Box != detect.BoxEmpty {
+	shell, err := detect.Evaluate(string(shellProfile), detect.Input{Captured: true, VT: vt})
+	if err != nil {
+		return "", 0, err
+	}
+	if shell.Box != detect.BoxEmpty && !idleBottomShellPrompt(vt) {
 		return fmt.Sprintf("%s's block %s shows no fresh shell's empty prompt (someone's unsent input, output of a command run there, or a prompt not drawn yet); nothing was typed into it: empty the prompt, clear the pane with Rex's Clear Terminal (it drops the scrollback, which Ctrl+L keeps), and revive again", rec.Handle, rec.BlockID), 0, nil
 	}
 	return "", fg.PID, nil
+}
+
+// idleBottomShellPrompt reports whether vt ends with a recognized empty shell
+// prompt on its last non-empty visible line, even when prior scrollback exists
+// above it. Indented lines (e.g. multi-line edits) and bare ">" (bash/sh PS2
+// continuation prompts) are rejected so unsent input is never clobbered.
+func idleBottomShellPrompt(vt string) bool {
+	lines := strings.Split(detect.PlainText(vt), "\n")
+	rawLast := ""
+	for i := len(lines) - 1; i >= 0; i-- {
+		if strings.TrimSpace(lines[i]) != "" {
+			rawLast = lines[i]
+			break
+		}
+	}
+	if rawLast == "" || rawLast[0] == ' ' || rawLast[0] == '\t' {
+		return false
+	}
+	if strings.TrimSpace(rawLast) == ">" {
+		return false
+	}
+	v, err := detect.Evaluate(string(shellProfile), detect.Input{Captured: true, VT: rawLast})
+	return err == nil && v.Box == detect.BoxEmpty
 }
 
 // shellProfile names detect's profile of a login shell, the one non-agent

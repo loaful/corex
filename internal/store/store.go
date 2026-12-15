@@ -644,11 +644,14 @@ func (s Store) ClearTurnError(h core.Handle) error {
 // token to copy into its identity. Until then it reserves a place in the
 // session's cap.
 type Summon struct {
-	Parent  core.Handle `json:"parent"`
-	Depth   int         `json:"depth"`
-	For     string      `json:"for"`
-	Session string      `json:"session"`
-	At      time.Time   `json:"at"`
+	Token       string      `json:"token,omitempty"`
+	Parent      core.Handle `json:"parent"`
+	Depth       int         `json:"depth"`
+	For         string      `json:"for"`
+	Session     string      `json:"session"`
+	Block       string      `json:"block,omitempty"`
+	Reservation string      `json:"reservation,omitempty"`
+	At          time.Time   `json:"at"`
 }
 
 // PendingSummonFor is how long an unconsumed summon reserves a place: a
@@ -663,11 +666,46 @@ func (s Store) summonPath(token string) string {
 
 // PutSummon records a launch about to happen under token.
 func (s Store) PutSummon(token string, sm Summon) error {
+	if sm.Token == "" {
+		sm.Token = token
+	}
 	b, err := json.Marshal(sm)
 	if err != nil {
 		return err
 	}
 	return fsutil.WriteAtomic(s.summonPath(token), b)
+}
+
+// SummonByBlock finds the pending summon record whose Block matches block.
+func (s Store) SummonByBlock(block string) (string, Summon, bool, error) {
+	if block == "" {
+		return "", Summon{}, false, nil
+	}
+	entries, err := os.ReadDir(s.P.summons())
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", Summon{}, false, nil
+	}
+	if err != nil {
+		return "", Summon{}, false, err
+	}
+	for _, en := range entries {
+		if en.IsDir() || filepath.Ext(en.Name()) != ".json" {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(s.P.summons(), en.Name()))
+		if err != nil {
+			continue
+		}
+		var sm Summon
+		if json.Unmarshal(b, &sm) == nil && sm.Block == block {
+			tok := sm.Token
+			if tok == "" {
+				tok = strings.TrimSuffix(en.Name(), ".json")
+			}
+			return tok, sm, true, nil
+		}
+	}
+	return "", Summon{}, false, nil
 }
 
 // Summon reads the launch under token without consuming its reservation.

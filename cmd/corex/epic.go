@@ -39,18 +39,30 @@ func epicOpen(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	env = onServer(env, c, op.Loc.Server)
 	ctx, cancel := within(c, in.Duration("timeout", 90*time.Second))
 	defer cancel()
+	opID := in.Str("op-id")
 	res, err := env.OpenEpicFor(ctx, op, app.EpicRequest{Name: in.Arg("name"), Dir: in.Str("cwd"), Goal: goalFile, GoalText: goalText,
-		Asked: asked, Harness: in.Str("harness"), Crew: in.Str("crew"), Hub: in.Str("hub"), OpID: in.Str("op-id"), DryRun: in.DryRun()})
+		Asked: asked, Harness: in.Str("harness"), Crew: in.Str("crew"), Hub: in.Str("hub"), OpID: opID, DryRun: in.DryRun()})
 	switch {
 	case res.SessionID == "" && err != nil:
 		return cli.Result{}, err
 	case err != nil:
+		hint, next := epicOpenPartialRecovery(res.SessionID, opID)
 		return cli.Result{Data: res}, fault.New(fault.PartialStart, "the Epic's session %s started, then: %v", res.SessionID, app.Classify(err).Message).
-			With("cause", app.Classify(err).Code)
+			With("cause", app.Classify(err).Code).WithHint(hint).WithNext(next)
 	case !res.DryRun && !res.Ready():
-		return cli.Result{Data: res}, fault.New(fault.PartialStart, "the Epic's session %s started, but not every agent was adopted or linked; the user should look at its panes", res.SessionID)
+		hint, next := epicOpenPartialRecovery(res.SessionID, opID)
+		return cli.Result{Data: res}, fault.New(fault.PartialStart, "the Epic's session %s started, but not every agent was adopted or linked; the user should look at its panes", res.SessionID).
+			WithHint(hint).WithNext(next)
 	}
 	return cli.Result{Data: res}, nil
+}
+
+func epicOpenPartialRecovery(sessionID, opID string) (hint, next string) {
+	closeCmd := "corex epic close " + sessionID + " --asked \"<the user's words>\" --force"
+	if opID != "" {
+		return "inspect the Epic's panes or retry the same epic open command with --op-id " + opID + " to reconcile it; to tear it down, ask the user and run epic close", closeCmd
+	}
+	return "inspect the Epic's panes before retrying (without --op-id a retry opens a new session); to tear it down, ask the user and run epic close", closeCmd
 }
 
 // epicGoal is the goal contract --goal names: a file's path as given, or
@@ -125,18 +137,31 @@ func epicRevive(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	timeout := in.Duration("timeout", 90*time.Second)
 	ctx, cancel := within(c, timeout)
 	defer cancel()
+	opID := in.Str("op-id")
 	res, err := env.ReviveEpic(ctx, c.Getenv, app.ReviveRequest{Session: in.Arg("session"), Asked: strings.TrimSpace(asked),
-		OpID: in.Str("op-id"), Timeout: timeout, DryRun: in.DryRun()})
+		OpID: opID, Timeout: timeout, DryRun: in.DryRun()})
 	switch {
 	case err != nil && !res.Touched():
 		return cli.Result{}, err
 	case err != nil:
+		hint, next := epicRevivePartialRecovery(res.SessionID, opID)
 		return cli.Result{Data: res}, fault.New(fault.PartialStart, "part of the Epic %s was revived, then: %v", res.SessionID, app.Classify(err).Message).
-			With("cause", app.Classify(err).Code)
+			With("cause", app.Classify(err).Code).WithHint(hint).WithNext(next)
 	case !res.DryRun && !res.Ready():
-		return cli.Result{Data: res}, fault.New(fault.PartialStart, "the Epic %s was revived, but not every agent was adopted within %s; data says what each one's startup showed", res.SessionID, timeout)
+		hint, next := epicRevivePartialRecovery(res.SessionID, opID)
+		return cli.Result{Data: res}, fault.New(fault.PartialStart, "the Epic %s was revived, but not every agent was adopted within %s; data says what each one's startup showed", res.SessionID, timeout).
+			WithHint(hint).WithNext(next)
 	}
 	return cli.Result{Data: res}, nil
+}
+
+func epicRevivePartialRecovery(sessionID, opID string) (hint, next string) {
+	closeCmd := "corex epic close " + sessionID + " --asked \"<the user's words>\" --force"
+	if opID != "" {
+		return "inspect the Epic's panes and retry with the same --op-id to resume only what is still down, or ask the user and tear down with `" + closeCmd + "`",
+			"corex epic revive " + sessionID + " --op-id " + opID
+	}
+	return "inspect the Epic's panes and retry `corex epic revive " + sessionID + "`, or ask the user and tear down the Epic with epic close", closeCmd
 }
 
 // epicList lists the Epics linked to a Hub: the caller's, or from outside a

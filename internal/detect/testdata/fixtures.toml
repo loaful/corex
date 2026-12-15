@@ -277,4 +277,5 @@ harness = "shell"
 state = "output"
 vt = "synthetic-shell-output.ansi"
 provenance = "synthetic"
-expect = { box = "missing", rule = "no_box", revive = "busy" }
+note = "prior command output above an idle empty shell prompt: detect shell.prompt still reports missing on the whole screen, while revive accepts the idle bottom prompt"
+expect = { box = "missing", rule = "no_box", revive = "free" }

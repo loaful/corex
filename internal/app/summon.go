@@ -16,6 +16,8 @@ import (
 
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/crew"
+	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/rex"
 	"github.com/loaful/corex/internal/store"
 	"github.com/loaful/corex/internal/transcript"
 	"github.com/loaful/corex/internal/trust"
@@ -697,7 +699,127 @@ func (e Env) launchLocked(ctx context.Context, caller agent, s Session, split bo
 		return "", false, err
 	}
 	block, err = e.launch(ctx, caller, s, split, p.label, p.cwd, token, reservation, unattended, p.launch, p.launch.Args(p.kind, p.cmd))
+	if err == nil && block != "" && token != "" {
+		if sm, ok, rerr := e.Store.Summon(token); rerr == nil && ok {
+			sm.Block = block
+			sm.Reservation = reservation
+			if perr := e.Store.PutSummon(token, sm); perr != nil {
+				fmt.Fprintf(Diagnostics, "record block %s on summon %s: %v\n", block, token, perr)
+			}
+		}
+	}
 	return block, true, err
+}
+
+// CleanupSummonResult is what agent cleanup did for an unadopted summoned block.
+type CleanupSummonResult struct {
+	Block     string `json:"block"`
+	SessionID string `json:"session_id"`
+	Token     string `json:"token,omitempty"`
+	Action    string `json:"action"` // cleaned, already_cleaned
+	Pane      string `json:"pane,omitempty"`
+	DryRun    bool   `json:"dry_run,omitempty"`
+}
+
+// CleanupSummon explicitly closes an unadopted summoned block via Rex.CloseBlock
+// and immediately deletes its pending store.Summon (and handle reservation) so
+// core.SummonCap and seatTaken are unblocked without waiting for PendingSummonFor.
+// It refuses blocks that already hold a live adopted agent (use Retire instead).
+func (e Env) CleanupSummon(ctx context.Context, loc Location, block string, dry bool) (CleanupSummonResult, error) {
+	res := CleanupSummonResult{Block: block, DryRun: dry}
+	if block == "" {
+		return res, fmt.Errorf("%w: name the unadopted block to clean up", ErrUsage)
+	}
+	unlock, err := e.Store.LockLifecycle(ctx)
+	if err != nil {
+		return res, err
+	}
+	defer unlock()
+	caller, ok, err := e.agentIn(loc)
+	if err != nil {
+		return res, err
+	}
+	if !ok || !caller.Live() {
+		return res, errors.New("no AMQ identity for this pane, so nothing can clean up a summon")
+	}
+	res.SessionID = caller.SessionID
+	recs, err := e.agents()
+	if err != nil {
+		return res, err
+	}
+	for _, rec := range recs {
+		if rec.Live() && rec.Server == caller.Server && rec.BlockID == block {
+			return res, fault.New(fault.Conflict, "block %s already holds a live adopted agent (%s); retire it instead", block, rec.Handle).
+				With("reason", "already_adopted").With("handle", rec.Handle).
+				WithHint("use agent retire for an adopted agent").
+				WithNext("corex agent retire " + string(rec.Handle))
+		}
+	}
+	on, err := e.rexOf(caller.Server)
+	if err != nil {
+		return res, err
+	}
+	tok, sm, found, err := e.Store.SummonByBlock(block)
+	if err != nil {
+		return res, err
+	}
+	if found && sm.Session != caller.SessionID {
+		found, tok, sm = false, "", store.Summon{}
+	}
+	if found {
+		res.Token = tok
+	}
+	ictx, icancel := context.WithTimeout(ctx, retireRexFor)
+	blk, ierr := on.InspectBlock(ictx, block)
+	icancel()
+	paneGone := false
+	switch {
+	case errors.Is(ierr, rex.ErrNotFound):
+		paneGone = true
+	case ierr != nil:
+		return res, ierr
+	case blk.SessionID != caller.SessionID:
+		return res, fault.New(fault.NotFound, "block %s is not in this session", block).With("kind", "block")
+	}
+	if paneGone && !found {
+		res.Action, res.Pane = "already_cleaned", PaneGone
+		return res, nil
+	}
+	res.Action = "cleaned"
+	if dry {
+		if paneGone {
+			res.Pane = PaneGone
+		} else {
+			res.Pane = PaneClosed
+		}
+		return res, nil
+	}
+	if paneGone {
+		res.Pane = PaneGone
+	} else {
+		cctx, ccancel := context.WithTimeout(ctx, retireRexFor)
+		err = on.CloseBlock(cctx, block)
+		ccancel()
+		switch {
+		case errors.Is(err, rex.ErrNotFound):
+			res.Pane = PaneGone
+		case err != nil:
+			return res, fmt.Errorf("close unadopted block %s: %w", block, err)
+		default:
+			res.Pane = PaneClosed
+		}
+	}
+	if found {
+		if err := e.Store.DeleteSummon(tok); err != nil {
+			return res, fmt.Errorf("delete pending summon %s: %w", tok, err)
+		}
+		if sm.Reservation != "" {
+			if err := e.Store.DeleteReservation(sm.Reservation); err != nil {
+				fmt.Fprintf(Diagnostics, "delete handle reservation %s: %v\n", sm.Reservation, err)
+			}
+		}
+	}
+	return res, nil
 }
 
 // start launches a new agent for a role (launch), with the message

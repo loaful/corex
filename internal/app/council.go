@@ -34,6 +34,7 @@ type SeatResult struct {
 	Label   string             `json:"label,omitempty"`
 	Mailed  bool               `json:"mailed"`
 	Startup core.StartupStatus `json:"startup,omitempty"`
+	Error   string             `json:"error,omitempty"`
 }
 
 // seat is a council seat planned before anything is mailed or launched.
@@ -283,8 +284,9 @@ func handleList(recs []agent) string {
 // AwaitCouncil waits, for each seat res launched and in parallel, up to
 // timeout for its adoption, records how it started, and mails the council's
 // request to each adopted seat that has no copy yet (a start; a resumed seat
-// was mailed before its launch). res.Handles then names every seat with an
-// agent.
+// was mailed before its launch). Per-seat startup and delivery failures are
+// recorded on each SeatResult instead of aborting the remaining seats, and
+// res.Handles preserves every seat with an agent.
 func (e Env) AwaitCouncil(ctx context.Context, loc Location, r SummonRequest, res *SummonResult, timeout time.Duration) error {
 	var wg sync.WaitGroup
 	errs := make([]error, len(res.Seats))
@@ -299,6 +301,7 @@ func (e Env) AwaitCouncil(ctx context.Context, loc Location, r SummonRequest, re
 			defer cancel()
 			up, e2 := e.AwaitStartup(wctx, st.Block, st.Harness)
 			if e2 != nil {
+				st.Error = e2.Error()
 				*err = e2
 				return
 			}
@@ -309,11 +312,6 @@ func (e Env) AwaitCouncil(ctx context.Context, loc Location, r SummonRequest, re
 		}(&res.Seats[i], &errs[i])
 	}
 	wg.Wait()
-	for _, err := range errs {
-		if err != nil {
-			return err
-		}
-	}
 	res.Handles = nil
 	for i := range res.Seats {
 		st := &res.Seats[i]
@@ -322,13 +320,15 @@ func (e Env) AwaitCouncil(ctx context.Context, loc Location, r SummonRequest, re
 		}
 		if !st.Mailed && st.Startup == core.StartupAdopted {
 			if err := e.Deliver(ctx, loc, st.Handle, r.Kind, r.Subject, res.brief); err != nil {
-				return err
+				st.Error = err.Error()
+				errs = append(errs, fmt.Errorf("%s (%s): %w", st.Harness, st.Handle, err))
+			} else {
+				st.Mailed = true
 			}
-			st.Mailed = true
 		}
 		res.Handles = append(res.Handles, st.Handle)
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // seatSelf is the action of the seat the council's caller holds itself.

@@ -273,7 +273,8 @@ func agentSummon(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 			// A council that failed midway: say which seats were mailed or launched.
 			d := summonData(res)
 			d["seats"] = res.Seats
-			return cli.Result{Data: d}, fault.Wrap(err, fault.SeatFailed)
+			hint, next := councilRecoveryHints(res.Seats)
+			return cli.Result{Data: d}, fault.Wrap(err, fault.SeatFailed).WithHint(hint).WithNext(next)
 		}
 		return cli.Result{}, err
 	}
@@ -314,30 +315,83 @@ func agentSummon(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	d["startup"] = st.Status
 	if st.Status != core.StartupAdopted {
 		// Launched, not adopted: the mail waits, the user must look at the pane.
-		return cli.Result{Data: d}, fault.New(fault.NotAdopted, "%s was launched in %s but not adopted (%s); the user should look at its pane", target, res.Block, st.Status).With("startup", st.Status)
+		return cli.Result{Data: d}, fault.New(fault.NotAdopted, "%s was launched in %s but not adopted (%s); the user should look at its pane", target, res.Block, st.Status).
+			With("startup", st.Status).With("block", res.Block).
+			WithHint("inspect pane " + res.Block + " in Rex, or clean up the unadopted pane and release its summon reservation immediately").
+			WithNext("corex agent cleanup " + res.Block)
 	}
 	return cli.Result{Data: d}, nil
 }
 
 // summonCouncil awaits the seats a council launched and returns every
-// seat's outcome; a launched seat that was not adopted is seat_failed.
+// seat's outcome; any launched seat that was not adopted or failed delivery is
+// seat_failed with partial seats and handles preserved in data.
 func summonCouncil(c *cli.Ctx, env app.Env, loc app.Location, req app.SummonRequest, res app.SummonResult, timeout time.Duration) (cli.Result, error) {
+	var awaitErr error
 	if !res.DryRun {
 		ctx, cancel := within(c, timeout+20*time.Second)
-		err := env.AwaitCouncil(ctx, loc, req, &res, timeout)
+		awaitErr = env.AwaitCouncil(ctx, loc, req, &res, timeout)
 		cancel()
-		if err != nil {
-			return cli.Result{}, err
-		}
 	}
 	d := summonData(res)
 	d["seats"] = res.Seats
+	var failed []string
 	for _, st := range res.Seats {
-		if st.Block != "" && st.Startup != core.StartupAdopted {
-			return cli.Result{Data: d}, fault.New(fault.SeatFailed, "a council seat launched in %s was not adopted (%s); the user should look at its pane", st.Block, st.Startup)
+		switch {
+		case st.Error != "":
+			where := string(st.Handle)
+			if where == "" {
+				where = st.Block
+			}
+			if where != "" {
+				failed = append(failed, fmt.Sprintf("%s (%s): %s", st.Harness, where, st.Error))
+			} else {
+				failed = append(failed, fmt.Sprintf("%s: %s", st.Harness, st.Error))
+			}
+		case st.Block != "" && st.Startup != core.StartupAdopted:
+			failed = append(failed, fmt.Sprintf("%s (%s): not adopted (%s)", st.Harness, st.Block, st.Startup))
 		}
 	}
+	if len(failed) > 0 || awaitErr != nil {
+		msg := "council seat failures: " + strings.Join(failed, "; ")
+		if len(failed) == 0 && awaitErr != nil {
+			msg = awaitErr.Error()
+		}
+		hint, next := councilRecoveryHints(res.Seats)
+		return cli.Result{Data: d}, fault.New(fault.SeatFailed, "%s; inspect data.seats and data.handles for every seat's state", msg).
+			With("failed_seats", failed).
+			WithHint(hint).
+			WithNext(next)
+	}
 	return cli.Result{Data: d}, nil
+}
+
+func councilRecoveryHints(seats []app.SeatResult) (hint, next string) {
+	var unadopted []string
+	var unmailed []core.Handle
+	for _, st := range seats {
+		if st.Block != "" && st.Startup != core.StartupAdopted {
+			unadopted = append(unadopted, st.Block)
+		} else if st.Handle != "" && st.Action != "self" && !st.Mailed {
+			unmailed = append(unmailed, st.Handle)
+		}
+	}
+	switch {
+	case len(unadopted) > 0:
+		next = "corex agent cleanup " + unadopted[0]
+		if len(unadopted) == 1 {
+			hint = "inspect unadopted pane " + unadopted[0] + " in Rex, or clean it up to release its summon reservation before retrying"
+		} else {
+			hint = "inspect unadopted panes (" + strings.Join(unadopted, ", ") + ") in Rex, or run `corex agent cleanup <block>` for each to release their reservations"
+		}
+	case len(unmailed) > 0:
+		next = "corex mail send --to " + string(unmailed[0]) + " --subject \"<subject>\" --body \"<body>\""
+		hint = "adopted seat(s) were not mailed; retry delivery to the unmailed handle(s) or re-run the council"
+	default:
+		next = "corex agent list"
+		hint = "inspect live agents and panes in data.seats before retrying"
+	}
+	return hint, next
 }
 
 func agentAwait(c *cli.Ctx, in cli.Input) (cli.Result, error) {
@@ -347,14 +401,32 @@ func agentAwait(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	}
 	ctx, cancel := within(c, in.Duration("timeout", 30*time.Second))
 	defer cancel()
-	s, err := env.AwaitStartup(ctx, in.Arg("block"), "")
+	block := in.Arg("block")
+	s, err := env.AwaitStartup(ctx, block, "")
 	if err != nil {
 		return cli.Result{}, err
 	}
 	if s.Status != core.StartupAdopted {
-		return cli.Result{Data: s}, fault.New(fault.NotAdopted, "the agent in %s was not adopted: %s", in.Arg("block"), s.Status).With("status", s.Status)
+		return cli.Result{Data: s}, fault.New(fault.NotAdopted, "the agent in %s was not adopted: %s", block, s.Status).
+			With("status", s.Status).With("block", block).
+			WithHint("inspect pane " + block + " in Rex, or clean up the unadopted pane if it came from agent summon").
+			WithNext("corex agent cleanup " + block)
 	}
 	return cli.Result{Data: s}, nil
+}
+
+func agentCleanup(c *cli.Ctx, in cli.Input) (cli.Result, error) {
+	env, loc, err := caller(c)
+	if err != nil {
+		return cli.Result{}, err
+	}
+	ctx, cancel := within(c, 30*time.Second)
+	defer cancel()
+	res, err := env.CleanupSummon(ctx, loc, in.Arg("block"), in.DryRun())
+	if err != nil {
+		return cli.Result{}, err
+	}
+	return cli.Result{Data: res}, nil
 }
 
 func agentRetire(c *cli.Ctx, in cli.Input) (cli.Result, error) {

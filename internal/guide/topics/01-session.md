@@ -105,9 +105,10 @@ verdict, and on `untrusted_folder` tell the user to run
 `corex trust grant <dir>` (`unapproved_hooks`: Codex `/hooks`).
 
 ```bash
-corex agent await <block> --timeout 90s   # wait for a pane's agent: 0 adopted, 7 not_adopted
-corex agent retire <handle>    # close a finished peer you started (not `rex block close`)
-corex agent collect --dry-run  # reconcile records with Rex, bring back dead wakers
+corex agent await <block> --timeout 90s # 0 adopted, 7 not_adopted
+corex agent cleanup <block> # close unadopted pane & reservation
+corex agent retire <handle> # close peer (not `rex block close`)
+corex agent collect --dry-run # reconcile records & wakers
 ```
 
 `agent retire` refuses a busy peer (exit 5) unless the user says `--force`, and
