@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/loaful/corex/internal/core"
@@ -72,6 +73,9 @@ func (e Env) recordGuardDenied(ctx context.Context, cmdName string, preview bool
 
 func guardHinted(err *fault.Error, isLead bool) *fault.Error {
 	cp := *err
+	if !isLead && strings.Contains(cp.Hint, "asks its lead instead") {
+		return &cp
+	}
 	extra := "as an Epic member, tell your Epic's lead instead"
 	if isLead {
 		extra = "as this Epic's lead, flag the Hub with `corex epic attention` instead"
@@ -191,6 +195,10 @@ func (e Env) verifyGuardEpicAgent(getenv func(string) string) (rec agent, sessio
 		return agent{}, "", false, false
 	}
 	if !((hasPol && pol.Epic()) || hasLC) {
+		return agent{}, "", false, false
+	}
+	hub, err := e.epicHub(rec.SessionID)
+	if err != nil || hub == "" {
 		return agent{}, "", false, false
 	}
 	lead, err := e.sessionLead(rec)

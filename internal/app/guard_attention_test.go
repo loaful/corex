@@ -120,7 +120,14 @@ func TestRecordGuardDeniedLeadAndMemberDedupeAndHint(t *testing.T) {
 	if !strings.Contains(memGot.Hint, "tell your Epic's lead") || strings.Contains(memGot.Hint, "corex epic attention") {
 		t.Fatalf("member hint = %q, want tell your Epic's lead", memGot.Hint)
 	}
-	if rows, rings := attentionRows(t, e, hub); len(rows) != 4 || rows[3].By != "codex-02" || rings != ringsAfterHandBack {
+	// When the base hint already tells an Epic agent to ask its lead (operatorRefused),
+	// member hint does not repeat it.
+	opRef := operatorRefused(GuardOperatorOnly, "codex-02 is reviewer")
+	memOp := memberEnv.recordGuardDenied(ctx, "epic close", false, envOf("CODEX_THREAD_ID", "s-member"), opRef)
+	if memOp.Hint != opRef.Hint {
+		t.Fatalf("member operatorRefused hint duplicated: got %q, want %q", memOp.Hint, opRef.Hint)
+	}
+	if rows, rings := attentionRows(t, e, hub); len(rows) != 5 || rows[3].By != "codex-02" || rows[4].By != "codex-02" || rings != ringsAfterHandBack {
 		t.Fatalf("after member refusal: rows=%+v rings=%d (want %d)", rows, rings, ringsAfterHandBack)
 	}
 }
@@ -194,7 +201,7 @@ func TestRecordGuardDeniedRefusesUnverifiedPersonalHublessAndClosed(t *testing.T
 		}
 	})
 
-	t.Run("hub-less Epic keeps nothing", func(t *testing.T) {
+	t.Run("hub-less Epic leaves refusal hint unchanged and keeps nothing", func(t *testing.T) {
 		e, key, _ := leadAttentionWorld(t)
 		if err := e.Store.PutEpicLifecycle(store.EpicLifecycle{
 			SessionID: key.SessionID, Server: fakeServer, State: store.EpicOpened,
@@ -206,8 +213,8 @@ func TestRecordGuardDeniedRefusesUnverifiedPersonalHublessAndClosed(t *testing.T
 			_, _ = e.Store.DeleteLink(l)
 		}
 		got := e.recordGuardDenied(ctx, "epic amend approve", false, envOf("CLAUDE_CODE_SESSION_ID", "s-lead"), baseErr)
-		if !strings.Contains(got.Hint, "corex epic attention") {
-			t.Fatalf("hub-less Epic lead hint = %q", got.Hint)
+		if got.Hint != baseErr.Hint {
+			t.Fatalf("hub-less Epic lead hint changed: got %q, want %q", got.Hint, baseErr.Hint)
 		}
 	})
 }

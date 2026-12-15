@@ -155,7 +155,7 @@ func TestCLIGuardDeniedLeadAmendApproveAndEpicShow(t *testing.T) {
 		}
 	})
 
-	t.Run("member epic show exits 6, hints to tell lead, keeps 1 row", func(t *testing.T) {
+	t.Run("member epic show exits 6 without duplicated hint and trust grant adds tell-lead hint", func(t *testing.T) {
 		s, session, hub := epicAttentionWorld(t, "codex-02")
 		marker := sentinel(t)
 		t.Setenv("CODEX_THREAD_ID", "cli-member")
@@ -164,15 +164,55 @@ func TestCLIGuardDeniedLeadAmendApproveAndEpicShow(t *testing.T) {
 		if code != 6 || env.code() != "guard_denied" || env.Error.Details["reason"] != "operator_only" {
 			t.Fatalf("member epic show = exit %d %+v", code, env.Error)
 		}
-		if !strings.Contains(env.Error.Hint, "tell your Epic's lead") {
-			t.Fatalf("member hint = %q", env.Error.Hint)
+		if !strings.Contains(env.Error.Hint, "asks its lead instead") || strings.Contains(env.Error.Hint, "tell your Epic's lead") {
+			t.Fatalf("member epic show hint duplicated or missing lead pointer: %q", env.Error.Hint)
 		}
+
+		code, hEnv := machine(t, "trust", "grant", t.TempDir())
+		if code != 6 || hEnv.code() != "guard_denied" || hEnv.Error.Details["reason"] != "human_only" {
+			t.Fatalf("member trust grant = exit %d %+v", code, hEnv.Error)
+		}
+		if !strings.Contains(hEnv.Error.Hint, "tell your Epic's lead") {
+			t.Fatalf("member human_only hint lacks tell your Epic's lead: %q", hEnv.Error.Hint)
+		}
+
 		entries, err := s.HubInbox(hub)
-		if err != nil || len(entries) != 1 || entries[0].Subject != "guard_denied" || entries[0].By != "codex-02" {
+		if err != nil || len(entries) != 2 || entries[0].Subject != "guard_denied" || entries[0].By != "codex-02" || entries[1].Subject != "guard_denied" || entries[1].By != "codex-02" {
 			t.Fatalf("member inbox rows = %+v err=%v", entries, err)
 		}
 		if _, err := os.Stat(marker); err == nil {
 			t.Fatal("member refusal touched COREX_REX or COREX_AMQ")
+		}
+	})
+
+	t.Run("hub-less Epic lead refusal keeps original hint unchanged", func(t *testing.T) {
+		s, session, _ := epicAttentionWorld(t, "claude-01")
+		marker := sentinel(t)
+		t.Setenv("CLAUDE_CODE_SESSION_ID", "cli-lead")
+		if err := s.PutEpicLifecycle(store.EpicLifecycle{
+			SessionID: session, Server: "unix:///t.sock", State: store.EpicOpened,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		links, err := s.Links()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, l := range links {
+			if _, err := s.DeleteLink(l); err != nil {
+				t.Fatal(err)
+			}
+		}
+		sha := strings.Repeat("c3", 32)
+		code, env := machine(t, "epic", "amend", "approve", "am-7", "--expected-sha256", sha, "--asked", "ok")
+		if code != 6 || env.code() != "guard_denied" || env.Error.Details["reason"] != "operator_only" {
+			t.Fatalf("hub-less approve = exit %d %+v", code, env.Error)
+		}
+		if strings.Contains(env.Error.Hint, "corex epic attention") {
+			t.Fatalf("hub-less lead hint unexpectedly pointed to epic attention: %q", env.Error.Hint)
+		}
+		if _, err := os.Stat(marker); err == nil {
+			t.Fatal("hub-less refusal touched COREX_REX or COREX_AMQ")
 		}
 	})
 
