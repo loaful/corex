@@ -48,18 +48,20 @@ func partialStartHint(verb, opID string) string {
 }
 
 // epicShowNext is the command that shows a partly started Epic to the
-// Operator that started it. An unlinked Epic gets none: an Operator's view
-// is scoped by its Hub's links. A personal agent's own pane resolves its
-// Hub; from anywhere else the command names the Epic's Hub (--hub), since
-// the default Hub may be another one.
-func epicShowNext(session, hub string, linked, personal bool) string {
+// Operator that started it, "" when none would be let in. An Operator's view
+// is scoped by the Epic's links: a personal agent's pane resolves its Hub;
+// anyone else names the Hub (--hub), since the default Hub may be another
+// one. An Epic opened with no Hub and no personal agent (noHub) is shown by
+// its id alone; one whose link failed is shown to nobody.
+func epicShowNext(session, hub string, linked, noHub, personal bool) string {
+	show := "corex epic show " + session
 	switch {
-	case !linked:
-		return ""
-	case personal || hub == "":
-		return "corex epic show " + session
+	case personal && linked, !personal && linked && hub == "", !personal && noHub:
+		return show
+	case !personal && linked:
+		return show + " --hub " + shellWord(hub)
 	}
-	return "corex epic show " + session + " --hub " + shellWord(hub)
+	return ""
 }
 
 // shellWord is s as one POSIX shell word: as is when it holds only

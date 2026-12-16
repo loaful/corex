@@ -86,7 +86,10 @@ func TestPartialStartPointsAtTheEpicsView(t *testing.T) {
 	unlinked := notReady
 	unlinked.Linked = false
 	r, err = epicOpened(unlinked, errors.New("link: disk full"), "", false)
-	add("open left unlinked", "", "", r, err)
+	add("open whose link failed", "", "", r, err)
+	noHub := app.EpicResult{SessionID: sess, NoHub: true, Lead: app.EpicLead{Status: core.StartupTimeout}}
+	r, err = epicOpened(noHub, nil, "", false)
+	add("open with no Hub", "", "corex epic show "+sess, r, err)
 	r, err = epicRevived(reviveHalf, nil, "", 90*time.Second, false)
 	add("revive not ready", "", view, r, err)
 	r, err = epicRevived(reviveHalf, errors.New("mail the lead: amq down"), "me:revive-1", 90*time.Second, false)

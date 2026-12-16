@@ -78,9 +78,12 @@ type blockFails struct {
 	block string
 }
 
+// errStopped is blockFails' failure.
+var errStopped = errors.New("rex stopped answering")
+
 func (b blockFails) Foreground(ctx context.Context, block string) (rex.Process, bool, error) {
 	if block == b.block {
-		return rex.Process{}, false, errors.New("rex stopped answering")
+		return rex.Process{}, false, errStopped
 	}
 	return b.Terminal.Foreground(ctx, block)
 }
@@ -99,8 +102,8 @@ func TestAwaitCouncilMailsEveryAdoptedSeatPastAFailedOne(t *testing.T) {
 	last := adoptLaunch(t, e, term, term.launches[2], core.Claude, "seat-2")
 	e.Rex = blockFails{Terminal: term, block: res.Seats[1].Block}
 	err := e.AwaitCouncil(context.Background(), loc, SummonRequest{Kind: "review_request", Subject: "look at #42"}, &res, time.Second)
-	if err == nil || err.Error() == "" {
-		t.Fatal("a failed seat's wait was not the council's error")
+	if !errors.Is(err, errStopped) {
+		t.Fatalf("the council's error %v, want the failed seat's wait's", err)
 	}
 	if s := res.Seats[1]; s.Error == "" || s.Mailed {
 		t.Fatalf("the failed seat: %+v", s)

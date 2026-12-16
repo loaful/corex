@@ -386,7 +386,7 @@ func commands() []*cli.Command {
 			Flags: []cli.Flag{f("asked", cli.KindBody, "the user's own words asking to revive it: logged with the revive"), dflt(f("timeout", cli.KindDuration, "how long to wait for the resumed agents to be adopted"), "90s"),
 				f("op-id", cli.KindOpID, "names this request: a retry resumes only what is still down")},
 			Tier: cli.TierLaunch, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardOperator,
-			Result:     "{session_id, op_id, replayed, lifecycle_state, server_instance, linked, agents: [{handle, kind, role, block, agent_session_id, cwd, action, status, reason, note}]}; agents' action is already_live, resumed_in_place, respawned_window, or (--dry-run) resume_in_place/respawn_window; a partial start exits 7 with it in data",
+			Result:     "{session_id, op_id, replayed, lifecycle_state, server_instance, linked, hub, no_hub, agents: [{handle, kind, role, block, agent_session_id, cwd, action, status, reason, note}]}; agents' action is already_live, resumed_in_place, respawned_window, or (--dry-run) resume_in_place/respawn_window; a partial start exits 7 with it in data",
 			Guardrails: []string{"a closed Epic is never revived (exit 5)", "an agent whose block holds another agent's process, a non-shell, or unsent input is refused, not clobbered"},
 			Examples:   []string{`corex epic revive session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --asked "把 Epic 恢复起来"`, `corex epic revive session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --dry-run`},
 			Run:        epicRevive,

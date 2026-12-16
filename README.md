@@ -414,7 +414,9 @@ standalone or Desktop agent, or `user (user)` when you ran it yourself.
 It prints one JSON line and exits 0 once the lead is adopted and the Epic is
 linked; with no Hub configured at all it opens unlinked (`no_hub: true`, read
 it with `epic show <session>`). A failure part way exits 7 (`partial_start` or
-`not_adopted`) with what started in `data`, and tears nothing down.
+`not_adopted`) with what started in `data`, and tears nothing down; its
+`next_action` is the `epic show` that lets you in (with `--hub '<dir>'` from
+outside a personal agent's pane), none when the Epic's link failed.
 Every Epic runs unattended, whoever asked for it: `epic open` records the
 session's external-write policy (`sessions/<id>/policy.json`), and its
 lead and every worker the session starts or resumes

@@ -47,7 +47,7 @@ func epicOpen(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 // epicOpened is epic open's answer to what OpenEpicFor did: a session that
 // started is the result even when part of the open failed (partial_start).
 func epicOpened(res app.EpicResult, err error, opID string, personal bool) (cli.Result, error) {
-	next := epicShowNext(res.SessionID, res.Hub, res.Linked, personal)
+	next := epicShowNext(res.SessionID, res.Hub, res.Linked, res.NoHub, personal)
 	switch {
 	case res.SessionID == "" && err != nil:
 		return cli.Result{}, err
@@ -141,7 +141,7 @@ func epicRevive(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 // into a block or opened a tab, that is the result even when part of it
 // failed (partial_start).
 func epicRevived(res app.ReviveResult, err error, opID string, timeout time.Duration, personal bool) (cli.Result, error) {
-	next := epicShowNext(res.SessionID, res.Hub, res.Linked, personal)
+	next := epicShowNext(res.SessionID, res.Hub, res.Linked, res.NoHub, personal)
 	switch {
 	case err != nil && !res.Touched():
 		return cli.Result{}, err
