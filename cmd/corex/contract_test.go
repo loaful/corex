@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1151,5 +1152,20 @@ func TestFieldsTextKeepsWrapperKeys(t *testing.T) {
 	r := invoke(t, "", "crew", "list", "--fields", "name,lead", "--text")
 	if r.code != 0 || !strings.Contains(r.stdout, "roles:") || !strings.Contains(r.stdout, "reviewer") {
 		t.Fatalf("crew list --fields --text: exit %d stdout:\n%s\nstderr %q", r.code, r.stdout, r.stderr)
+	}
+}
+
+// A truncated message's footer prints its byte count as a number and its
+// spill path made visible, in mail read and mail dlq read alike.
+func TestTruncatedMessageFooterText(t *testing.T) {
+	for name, text := range map[string]func(map[string]any) func(io.Writer) error{"read": messageText, "dlq": dlqMessageText} {
+		var b strings.Builder
+		msg := map[string]any{"body": "x", "truncated": true, "total_bytes": 17, "full_path": "/tmp/a\x1b[2Jb"}
+		if err := text(msg)(&b); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(b.String(), "[truncated: 17 bytes in all;") || strings.Contains(b.String(), "%!") || strings.Contains(b.String(), "\x1b") {
+			t.Errorf("%s: %q", name, b.String())
+		}
 	}
 }
