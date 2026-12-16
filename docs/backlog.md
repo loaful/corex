@@ -28,18 +28,12 @@ watchdog refactor. Five verified items shipped in v0.12.0 (`ToolID` hung dedup,
 match + `jobNames` empty-`ClaudeDir` guard, and splitting hook `store.TurnError`
 from watchdog `store.HealthMark` with lock-external Rex sampling); what remains:
 
-- **Pi's session directory override.** Pi honors `--session-dir`,
-  `PI_CODING_AGENT_SESSION_DIR`, and `settings.sessionDir` (`dist/main.js:551`),
-  writing flat `<dir>/<ts>_<id>.jsonl` files (`dist/core/session-manager.js:1316`).
-  Reading the observer's own env in `core.Dirs` would miss Pi's actual session
-  file; if scheduled later, `pi_extension.js` should report
-  `ctx.sessionManager.getSessionFile()` into `store.Record` for `ReadPath`.
 - Also from that audit, not pursued: two orchestrators in one session share
-  a block's episode without a lock; a stale deferral run from long ago lets
-  new mail skip the 30 s wait; a 0x0 size counts as large enough; the
-  watchdog looks read the viewer block's status, not a Claude background
-  job's; Codex may re-report the previous turn's error when the new turn
-  wrote no row.
+  a block's episode without a lock; the watchdog looks read the viewer
+  block's status, not a Claude background job's. (Pi's session directory,
+  a stale deferral run letting new mail skip the 30 s wait, a 0x0 size, and
+  Codex re-reporting the previous turn's error were addressed with Stitch
+  PR #33's adaptation.)
 
 ## Considered and rejected
 

@@ -93,13 +93,20 @@ type Env struct {
 	// transcripts under; Notify reaches the user's desktop (nil: macOS
 	// notification center).
 	TranscriptHome string
-	Notify         func(title, text string)
+	// ConfigDir is the adapter's config directory (core.ConfigDir), where
+	// the folder-trust book lives; "" records no trust.
+	ConfigDir string
+	Notify    func(title, text string)
 	// Ancestors is the calling process and its ancestors, nearest first; nil
 	// reads them from the OS.
 	Ancestors func() ([]proc, error)
 	// FenceDir is the consult fence registry (consult_registry.go); ""
 	// is the fixed per-user directory, which no environment variable moves.
 	FenceDir string
+	// AgentFenceDir is the per-UID agent process registry (agent_registry.go);
+	// "" is the fixed per-user directory under FenceRoot, which no environment
+	// variable moves.
+	AgentFenceDir string
 	// ClaudeDir is Claude Code's configuration directory, where its
 	// supervisor lists background sessions; "" knows of none.
 	ClaudeDir string
@@ -149,6 +156,9 @@ func NewEnvAt(server string, paths store.Paths) (Env, error) {
 		return Env{}, err
 	}
 	home := userHome()
+	// No config directory leaves trust unrecorded (trust.Gate refuses to
+	// write it); everything else works without one.
+	configDir, _ := core.ConfigDir(os.Getenv)
 	dirs := core.HarnessDirs(home, os.Getenv)
 	agyBrain := ""
 	if dirs.AgyCLI != "" {
@@ -169,6 +179,7 @@ func NewEnvAt(server string, paths store.Paths) (Env, error) {
 		SelfBin:        self,
 		Now:            time.Now,
 		TranscriptHome: home,
+		ConfigDir:      configDir,
 		Getenv:         os.Getenv,
 		LookPath:       exec.LookPath,
 		ClaudeDir:      dirs.Claude,
@@ -192,6 +203,7 @@ type HookInput struct {
 	// Keep raw JSON to distinguish that from older hooks omitting the field.
 	TranscriptPath json.RawMessage `json:"transcript_path"`
 	TurnID         string          `json:"turn_id"`
+	PromptID       string          `json:"prompt_id"`
 	StopHookActive bool            `json:"stop_hook_active"`
 
 	ConversationID string `json:"conversationId"`

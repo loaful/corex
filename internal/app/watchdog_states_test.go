@@ -251,6 +251,7 @@ func TestWatchdogReportsUnconfirmedWorkingAndStaleQuiet(t *testing.T) {
 		if err := amq.Send(context.Background(), e.AMQ, e.Paths.Root(), "orch-01", "agy-42", "task", "ping"); err != nil {
 			t.Fatal(err)
 		}
+		arrivedAt(t, e, "agy-42", *now)
 		// Within MaxQuiet: Inject defers with backed CodeAgentWorking.
 		if o := e.Inject(context.Background(), InjectRequest{Handle: "agy-42", Root: e.Paths.Root()}); o.Progress != core.Deferred || o.Code != core.CodeAgentWorking {
 			t.Fatalf("within MaxQuiet: got %+v, want deferred/agent_working", o)

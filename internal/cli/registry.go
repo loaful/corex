@@ -42,6 +42,14 @@ type Registry struct {
 	// ApproverGate refuses a caller that may not approve an amendment
 	// (GuardApprover); it returns a *fault.Error with code guard_denied.
 	ApproverGate func(getenv func(string) string) error
+	// ProducerGate refuses a caller an agent runs but admits an outside
+	// producer's unattended job (GuardProducer); it returns a *fault.Error
+	// with code guard_denied.
+	ProducerGate func(getenv func(string) string) error
+	// OnGuardDenied, when set, observes a guard_denied refusal from HumanGate,
+	// ProducerGate, ApproverGate, or OperatorGate and may adjust the returned fault's hint
+	// (preserving exit code, error code, and details.reason).
+	OnGuardDenied func(ctx context.Context, cmd *Command, in Input, getenv func(string) string, err *fault.Error) *fault.Error
 	// Classify maps a command's error to its code; nil keeps fault errors
 	// and makes every other error internal.
 	Classify func(error) *fault.Error
@@ -58,12 +66,32 @@ var (
 // Finish adds the declared flags each command's marks imply and checks the
 // declarations; a failure is a bug in the registry itself.
 func (r *Registry) Finish() error {
+	groupSeen := map[string]bool{}
+	for _, g := range r.Groups {
+		if len(g.Path) == 0 {
+			return fmt.Errorf("group has empty path")
+		}
+		name := strings.Join(g.Path, " ")
+		if groupSeen[name] {
+			return fmt.Errorf("duplicate group %q", name)
+		}
+		if strings.TrimSpace(g.Summary) == "" {
+			return fmt.Errorf("group %q: empty summary", name)
+		}
+		groupSeen[name] = true
+	}
 	seen := map[string]bool{}
 	for _, c := range r.Commands {
 		if seen[c.Name()] {
 			return fmt.Errorf("duplicate command %q", c.Name())
 		}
 		seen[c.Name()] = true
+		for i := 1; i < len(c.Path); i++ {
+			prefix := strings.Join(c.Path[:i], " ")
+			if !groupSeen[prefix] {
+				return fmt.Errorf("%s: missing group declaration for %q", c.Name(), prefix)
+			}
+		}
 		if c.Run == nil {
 			return fmt.Errorf("%s: no Run", c.Name())
 		}
@@ -245,6 +273,12 @@ func (r *Registry) Execute(ctx *Ctx, args []string) int {
 	}
 	in, err := cmd.parse(args[n:])
 	if err != nil {
+		if hasNoCommandArgs(args[n:]) {
+			if subs := r.subcommandNames(cmd.Path); len(subs) > 0 {
+				return p.Fail(Usage(cmd, "corex %s takes a subcommand (%s) or %s",
+					cmd.Name(), strings.Join(subs, ", "), cmd.Signature()))
+			}
+		}
 		return p.Fail(asFault(err))
 	}
 	switch cmd.Guard {
@@ -253,21 +287,28 @@ func (r *Registry) Execute(ctx *Ctx, args []string) int {
 			return p.Fail(fault.New(fault.Internal, "%s is human-only and no guard is configured", cmd.Name()))
 		}
 		if err := r.HumanGate(ctx.Getenv); err != nil {
-			return p.Fail(r.classify(err))
+			return r.guardFailed(ctx, cmd, in, err)
+		}
+	case GuardProducer:
+		if r.ProducerGate == nil {
+			return p.Fail(fault.New(fault.Internal, "%s is an outside producer's and no guard is configured", cmd.Name()))
+		}
+		if err := r.ProducerGate(ctx.Getenv); err != nil {
+			return r.guardFailed(ctx, cmd, in, err)
 		}
 	case GuardApprover:
 		if r.ApproverGate == nil {
 			return p.Fail(fault.New(fault.Internal, "%s is an approver's and no guard is configured", cmd.Name()))
 		}
 		if err := r.ApproverGate(ctx.Getenv); err != nil {
-			return p.Fail(r.classify(err))
+			return r.guardFailed(ctx, cmd, in, err)
 		}
 	case GuardOperator, GuardOperatorOrSelf:
 		if r.OperatorGate == nil {
 			return p.Fail(fault.New(fault.Internal, "%s is the Operator's and no guard is configured", cmd.Name()))
 		}
 		if err := r.OperatorGate(ctx.Getenv, cmd.Guard == GuardOperatorOrSelf); err != nil {
-			return p.Fail(r.classify(err))
+			return r.guardFailed(ctx, cmd, in, err)
 		}
 	}
 	if raw := in.Str("input"); raw != "" {
@@ -295,6 +336,38 @@ func checkAllowedFields(fields []string, allowed map[string]bool) error {
 		}
 	}
 	return nil
+}
+
+func (r *Registry) guardFailed(ctx *Ctx, cmd *Command, in Input, err error) int {
+	f := r.classify(err)
+	if r.OnGuardDenied != nil && f.Code == fault.GuardDenied {
+		if next := r.OnGuardDenied(ctx, cmd, in, ctx.Getenv, f); next != nil {
+			f = next
+		}
+	}
+	return ctx.Out.Fail(f)
+}
+
+func inlineInputDryRun(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if !strings.HasPrefix(s, "{") {
+		return false
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(s), &obj); err != nil {
+		return false
+	}
+	for _, k := range []string{"dry_run", "dry-run"} {
+		v, ok := obj[k]
+		if !ok {
+			continue
+		}
+		var b bool
+		if err := json.Unmarshal(v, &b); err == nil && b {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *Registry) classify(err error) *fault.Error {
@@ -950,6 +1023,34 @@ func Visible(s string) string { return out.Visible(s) }
 func groupUsage(group []string, format string, a ...any) *fault.Error {
 	help := strings.Join(append(append([]string{"corex"}, group...), "--help"), " ")
 	return fault.New(fault.Usage, format, a...).WithHint("run `" + help + "`; `corex schema` describes every command").WithNext(help)
+}
+
+func hasNoCommandArgs(words []string) bool {
+	for _, w := range words {
+		switch w {
+		case "--json", "--text":
+			continue
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func (r *Registry) subcommandNames(path []string) []string {
+	var names []string
+	seen := map[string]bool{}
+	for _, c := range r.Commands {
+		if len(c.Path) <= len(path) || !slices.Equal(c.Path[:len(path)], path) {
+			continue
+		}
+		next := c.Path[len(path)]
+		if !seen[next] {
+			seen[next] = true
+			names = append(names, next)
+		}
+	}
+	return names
 }
 
 // Signalled is the interrupted or terminated error ctx was cancelled with,

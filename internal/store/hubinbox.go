@@ -86,7 +86,8 @@ type HubInboxEntry struct {
 	// InReplyTo is the Seq of the entry this one answers, 0 for none.
 	InReplyTo int64 `json:"in_reply_to,omitempty"`
 	// AmendID and AmendState are an amendment entry's am-N and the state it
-	// records (AmendStates). GrantRevision is the revision an approval
+	// records (AmendProposed, AmendApproved, AmendDropped, or AmendVoid).
+	// GrantRevision is the revision an approval
 	// made, or on a handback entry the revision it declared (GrantSHA256
 	// its digest); 0 and "" for an undeclared hand-back.
 	AmendID       string      `json:"amend_id,omitempty"`

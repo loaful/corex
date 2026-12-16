@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"os"
 	"testing"
 )
@@ -14,5 +15,13 @@ func TestMain(m *testing.M) {
 	}
 	os.Unsetenv("AM_ROOT")
 	os.Unsetenv("AM_ME")
-	os.Exit(m.Run())
+	fence, err := os.MkdirTemp("", "corex-app-fence-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	FenceRoot = fence
+	code := m.Run()
+	os.RemoveAll(fence)
+	os.Exit(code)
 }

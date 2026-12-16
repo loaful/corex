@@ -177,7 +177,7 @@ func TestRecordedProcessFurtherUpTheAncestryIsCurrent(t *testing.T) {
 	rec = recordNamed(t, e, rec.Handle)
 	const adapter, shell = 0x3ffffff1, 0x3ffffff2
 	e.Ancestors = func() ([]proc, error) {
-		return []proc{{adapter, "corex"}, {shell, "sh"}, {rec.pid(), "codex"}}, nil
+		return []proc{{PID: adapter, Name: "corex"}, {PID: shell, Name: "sh"}, {PID: rec.pid(), Name: "codex"}}, nil
 	}
 	r, err := e.Hook(context.Background(), EventPostTool, core.Codex, Location{Block: block}, HookInput{SessionID: "s1"})
 	if err != nil {
@@ -254,8 +254,8 @@ func TestProcessAncestorsAreNamed(t *testing.T) {
 func TestRecordFitTrustsAnotherProcessOnlyForTheRecordsOwnSession(t *testing.T) {
 	const agentPID, otherPID = 0x3ffffff1, 0x3ffffff2
 	ancestry := map[bool][]proc{
-		true:  {{0x3ffffff3, "corex"}, {0x3ffffff4, "sh"}, {agentPID, "agent"}},
-		false: {{0x3ffffff3, "corex"}, {0x3ffffff4, "sh"}, {otherPID, "agent"}},
+		true:  {{PID: 0x3ffffff3, Name: "corex"}, {PID: 0x3ffffff4, Name: "sh"}, {PID: agentPID, Name: "agent"}},
+		false: {{PID: 0x3ffffff3, Name: "corex"}, {PID: 0x3ffffff4, Name: "sh"}, {PID: otherPID, Name: "agent"}},
 	}
 	for _, kind := range []core.Kind{core.Claude, core.Codex, core.Pi, core.Agy} {
 		for _, c := range []struct {

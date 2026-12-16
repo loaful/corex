@@ -184,6 +184,7 @@ func TestInjectEscalatesStuckStealthPersonalAndUnsupervisedHandles(t *testing.T)
 			t.Fatal(err)
 		}
 		sendPersonalNotify(t, e, "claude-01")
+		arrivedAt(t, e, "claude-01", now)
 
 		// First deferral at t=0: before StuckFor, zero desktop alerts.
 		o1 := e.Inject(context.Background(), InjectRequest{Handle: "claude-01", Root: e.Paths.Root()})
@@ -258,7 +259,8 @@ func TestInjectEscalatesStuckStealthPersonalAndUnsupervisedHandles(t *testing.T)
 			t.Fatal(err)
 		}
 		sendPersonalNotify(t, e, "agy-01")
-		// Seed first not_submitted deferral 35s ago, then run a real unsubmitted Inject.
+		arrivedAt(t, e, "agy-01", now.Add(-core.StuckFor-5*time.Second))
+		// Seed first not_submitted deferral 35s ago, as the mail arrived, then run a real unsubmitted Inject.
 		if err := e.Store.RecordInject("agy-01", core.Outcome{Progress: core.Deferred, Code: "not_submitted"}, now.Add(-core.StuckFor-5*time.Second)); err != nil {
 			t.Fatal(err)
 		}
@@ -301,6 +303,7 @@ func TestInjectEscalatesStuckStealthPersonalAndUnsupervisedHandles(t *testing.T)
 			t.Fatal(err)
 		}
 		sendPersonalNotify(t, e, "claude-01")
+		arrivedAt(t, e, "claude-01", now)
 
 		o1 := e.Inject(context.Background(), InjectRequest{Handle: "claude-01", Root: e.Paths.Root()})
 		now = now.Add(core.StuckFor + 10*time.Second) // still well within MaxQuiet
@@ -338,6 +341,7 @@ func TestInjectEscalatesStuckStealthPersonalAndUnsupervisedHandles(t *testing.T)
 		if err := amq.Send(context.Background(), e.AMQ, e.Paths.Root(), "human", "codex-solo", "hi", "ping"); err != nil {
 			t.Fatal(err)
 		}
+		arrivedAt(t, e, "codex-solo", now)
 
 		_ = e.Inject(context.Background(), InjectRequest{Handle: "codex-solo", Root: e.Paths.Root()})
 		now = now.Add(core.StuckFor + 5*time.Second)

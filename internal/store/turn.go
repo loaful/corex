@@ -14,16 +14,47 @@ import (
 	"github.com/loaful/corex/internal/fsutil"
 )
 
+// PromptState tracks one prompt generation for a live lease and harness
+// session on TurnRecord. It survives tool calls (which advance TurnRecord.Seq
+// after a Stop) and resets on a new prompt, lease, or harness session.
+type PromptState struct {
+	LeaseEpoch             int64     `json:"lease_epoch,omitempty"`
+	LeaseAcquiredAt        time.Time `json:"lease_acquired_at,omitzero"`
+	Gen                    uint64    `json:"gen,omitempty"`
+	PromptID               string    `json:"prompt_id,omitempty"`
+	HandBackSeq            int       `json:"hand_back_seq,omitempty"`
+	HandBackDigest         string    `json:"hand_back_digest,omitempty"`
+	HandBackGen            uint64    `json:"hand_back_gen,omitempty"`
+	UnblockedStopSeen      bool      `json:"unblocked_stop_seen,omitempty"`
+	LastStopBlockedByCorex bool      `json:"last_stop_blocked_by_corex,omitempty"`
+	GateHalted             bool      `json:"gate_halted,omitempty"`
+	ForcedStops            int       `json:"forced_stops,omitempty"`
+	ThrashQueued           bool      `json:"thrash_queued,omitempty"`
+}
+
+// PendingThrash is a stop_thrash occurrence waiting to be kept in its Epic's
+// Hub inbox after the turn-ledger locks are released. Kept outside PromptState
+// so it survives prompt, lease, and session resets until persisted or settled.
+type PendingThrash struct {
+	Key           string `json:"key"`
+	EpicSessionID string `json:"epic_session_id"`
+	Role          string `json:"role,omitempty"`
+	PromptLabel   string `json:"prompt_label,omitempty"`
+	Count         int    `json:"count"`
+}
+
 // TurnRecord is the per-handle hook-driven turn ledger stored under
 // <home>/turn/<handle>.json. It is written atomically without a read-path
 // flock so hooks and activity readers never block each other. Callers compare
 // Incarnation against the live lease's Incarnation and discard stale records.
 type TurnRecord struct {
-	Seq         uint64         `json:"seq"`
-	Phase       core.TurnPhase `json:"phase"`
-	At          time.Time      `json:"at"`
-	Incarnation Incarnation    `json:"incarnation"`
-	SessionID   string         `json:"session_id,omitempty"`
+	Seq           uint64          `json:"seq"`
+	Phase         core.TurnPhase  `json:"phase"`
+	At            time.Time       `json:"at"`
+	Incarnation   Incarnation     `json:"incarnation"`
+	SessionID     string          `json:"session_id,omitempty"`
+	Prompt        *PromptState    `json:"prompt,omitempty"`
+	PendingThrash []PendingThrash `json:"pending_thrash,omitempty"`
 }
 
 func (p Paths) turns() string { return filepath.Join(p.Home, "turn") }

@@ -372,7 +372,7 @@ func TestPanelCockpitInAPersonalSession(t *testing.T) {
 	stop()
 
 	lonely := newAgent(store.Identity{Handle: "pi-06", Kind: core.Pi, Role: core.PersonalRole}, &store.Lease{Handle: "pi-06", Place: store.Place{Server: fakeServer, SessionID: "session:q", BlockID: "block:pi-06"}})
-	pp, err := e.panelProjection(Scope{Kind: ScopeSession, Server: fakeServer, SessionID: "session:q"}, "", []agent{lonely}, []agent{lonely})
+	pp, err := e.panelProjection(Scope{Kind: ScopeSession, Server: fakeServer, SessionID: "session:q"}, "", []agent{lonely}, []agent{lonely}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

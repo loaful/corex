@@ -1,10 +1,12 @@
 package main
 
 import (
+	"context"
 	"sync"
 
 	"github.com/loaful/corex/internal/app"
 	"github.com/loaful/corex/internal/cli"
+	"github.com/loaful/corex/internal/fault"
 )
 
 // The registry is the one declaration of every public command: its words,
@@ -58,7 +60,18 @@ var (
 // registry is the CLI's command set, built and checked once.
 func registry() *cli.Registry {
 	registryOnce.Do(func() {
-		r := &cli.Registry{Groups: groups(), Commands: commands(), HumanGate: app.HumanGate, OperatorGate: app.OperatorGate, ApproverGate: app.ApproverGate, Classify: app.Classify}
+		r := &cli.Registry{
+			Groups:       groups(),
+			Commands:     commands(),
+			HumanGate:    app.HumanGate,
+			OperatorGate: app.OperatorGate,
+			ApproverGate: app.ApproverGate,
+			ProducerGate: app.ProducerGate,
+			OnGuardDenied: func(ctx context.Context, cmd *cli.Command, in cli.Input, getenv func(string) string, err *fault.Error) *fault.Error {
+				return app.RecordGuardDenied(ctx, cmd.Name(), in.Preview(), getenv, err)
+			},
+			Classify: app.Classify,
+		}
 		if err := r.Finish(); err != nil {
 			panic("registry: " + err.Error())
 		}
@@ -73,6 +86,7 @@ func groups() []cli.Group {
 		{Path: path("mail"), Summary: "AMQ mail as you, through the adapter's gateway"},
 		{Path: path("mail", "dlq"), Summary: "your dead-lettered mail"},
 		{Path: path("epic"), Summary: "Epics: open, close, read, and hand back"},
+		{Path: path("epic", "amend"), Summary: "Epic grant amendments: propose, list, show, approve, and drop"},
 		{Path: path("consult"), Summary: "Hub consults: a consultant in a tab of the live Hub session"},
 		{Path: path("hub"), Summary: "the user's Hub directories, and ringing their personal agent"},
 		{Path: path("crew"), Summary: "crews and the briefings their roles get"},
@@ -503,6 +517,26 @@ func commands() []*cli.Command {
 			Run:        epicAmendDrop,
 		},
 		{
+			Path: path("epic", "attention"), Summary: "(an Epic lead) flag the Hub that this Epic needs attention, non-escalating and capped",
+			Flags: []cli.Flag{
+				req(enum("reason", app.AttentionReasons, "why the Hub is needed: blocked, stalled, or in_pane_reply")),
+				f("summary", cli.KindSingleLine, "optional short untrusted note (at most 300 characters), quoted in the Hub inbox"),
+			},
+			Tier: cli.TierOutward, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceAgent, Roles: []string{"lead"},
+			Result: "{session_id, hub, by, seq, reason, subject, summary, added, replayed, dry_run}",
+			Guardrails: []string{
+				"verified live Epic lead only (design chair included); members, personal agents, bare REX_BLOCK, nested, ambiguous, and foreign callers are refused (exit 3)",
+				"Hub-less Epics fail with no_hub (exit 5); closing or closed Epics fail with epic_closed (exit 5)",
+				"at most 3 distinct lead_flag_* rows since the Epic's latest external input; a 4th exits 5 cap_reached (replays are checked before the cap; hand-backs do not refill the budget)",
+				"non-escalating: grants, approves, proposes, and releases nothing; never replaces a final blocked epic handback",
+			},
+			Examples: []string{
+				`corex epic attention --reason in_pane_reply --summary "user replied approve for am-7 in pane"`,
+				`corex epic attention --reason blocked --summary "waiting on Hub decision for reserved merge" --dry-run`,
+			},
+			Run: epicAttention,
+		},
+		{
 			Path: path("epic", "handback"), Summary: "(an Epic lead, when its run ends) record its whole final report as the session's hand-back",
 			Args: []cli.Arg{a("report", cli.KindBody, true, "the report: text, @FILE, or -")},
 			Flags: []cli.Flag{rep(f("artifact", cli.KindArtifact, "REL=@SRC: a byte-for-byte artifact (design Epics); at most 16, 256 KiB each, 1 MiB in all")),
@@ -618,7 +652,7 @@ func commands() []*cli.Command {
 			Flags: []cli.Flag{req(f("ref", cli.KindRef, "inbox:<id> or timer:<id>")), req(f("event-id", cli.KindEventID, "the event's id: a repeat is not sent again")),
 				f("hub", cli.KindDir, "ring only a personal agent working in DIR"), f("personal", cli.KindHandle, "ring only this personal agent"),
 				f("summary", cli.KindSingleLine, "a one-line hint, delivered quoted as untrusted data")},
-			Tier: cli.TierOutward, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceAgent,
+			Tier: cli.TierOutward, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceAgent, Guard: cli.GuardProducer,
 			Result:   "{status: notified|no_live_personal|deduped, to, session_id, message_id}; no_live_personal exits 0",
 			Examples: []string{"corex hub notify --ref inbox:42 --event-id inbox-42", `corex hub notify --ref timer:7 --event-id timer-7-1 --summary "standup in 5" --dry-run`},
 			Run:      hubNotify,
@@ -701,7 +735,7 @@ func commands() []*cli.Command {
 		},
 		// install
 		{
-			Path: path("install", "setup"), Summary: "install the skill, hooks, and harness settings for every found harness (or --agent)",
+			Path: path("install", "setup"), Summary: "install the skill, hooks, and harness settings for every found harness (or --agent), and stamp the state directory",
 			Flags: []cli.Flag{rep(enum("agent", harnesses, "only this harness (repeatable)")), b("force", "replace what setup did not install")},
 			Tier:  cli.TierUser, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceHuman, Guard: cli.GuardHuman,
 			Result:   "{binary, items, notes}",
@@ -709,10 +743,10 @@ func commands() []*cli.Command {
 			Run:      installSetup,
 		},
 		{
-			Path: path("install", "status"), Summary: "what is installed, per harness, and Codex hooks awaiting approval",
+			Path: path("install", "status"), Summary: "what is installed, per harness, Codex hooks awaiting approval, and the runtime checks (rex, amq, state, trust)",
 			Flags: []cli.Flag{rep(enum("agent", harnesses, "only this harness (repeatable)"))},
 			Tier:  cli.TierRead, Audience: cli.AudienceAgent,
-			Result:   "{binary, items, codex_hooks}",
+			Result:   "{binary, items, codex_hooks, checks}",
 			Examples: []string{"corex install status", "corex install status --agent codex --text"},
 			Run:      installStatus,
 		},

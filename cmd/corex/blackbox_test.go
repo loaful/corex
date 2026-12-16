@@ -23,7 +23,7 @@ import (
 func TestBlackBoxContract(t *testing.T) {
 	work := t.TempDir()
 	bin := filepath.Join(work, "corex")
-	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+	if out, err := exec.Command("go", "build", "-ldflags", fenceFlag(), "-o", bin, ".").CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
 	state := filepath.Join(work, "state")
@@ -163,7 +163,7 @@ func TestBlackBoxContract(t *testing.T) {
 func TestSignalEndsAFiniteCommandWithItsCode(t *testing.T) {
 	work := t.TempDir()
 	bin := filepath.Join(work, "corex")
-	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+	if out, err := exec.Command("go", "build", "-ldflags", fenceFlag(), "-o", bin, ".").CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
 	// The stub marks that the adapter is waiting on it (past its signal
