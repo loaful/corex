@@ -110,12 +110,12 @@ func TestClassifySenderAndMailSentenceAllRowsBothCommandForms(t *testing.T) {
 			absLen:  87,
 		},
 		{
-			name:    "adapter report",
+			name:    "corex report",
 			count:   1,
 			senders: []Sender{adapter},
-			wantFmt: "AMQ: 1 unread from adapter. Run %s mail drain --include-body",
-			bareLen: 63,
-			absLen:  91,
+			wantFmt: "AMQ: 1 unread from corex. Run %s mail drain --include-body",
+			bareLen: 61,
+			absLen:  89,
 		},
 		{
 			name:    "follow-up or no-news reminder",
@@ -198,7 +198,7 @@ func TestMailSentenceOrderingDedupAndEdgeCases(t *testing.T) {
 		t.Fatalf("zero Sender: got %q", got)
 	}
 
-	// Verify full class precedence order: operator, hub, adapter, reminder, handles (ASCII), peer, unverified.
+	// Verify full class precedence order: operator, hub, corex, reminder, handles (ASCII), peer, unverified.
 	mk := func(v SenderVerdict) Sender { return ClassifySender(v) }
 	all := []Sender{
 		mk(SenderVerdict{}), // unverified
@@ -206,7 +206,7 @@ func TestMailSentenceOrderingDedupAndEdgeCases(t *testing.T) {
 		mk(SenderVerdict{Committed: true, Op: OpSend, HasToken: true, From: "pi-02"}),                                          // handle
 		mk(SenderVerdict{Committed: true, Op: OpSend, HasToken: true, From: "agy-01"}),                                         // handle
 		mk(SenderVerdict{Committed: true, Op: OpSend, System: false, HasToken: false, From: "agy-01", To: []Handle{"agy-01"}}), // reminder
-		mk(SenderVerdict{Committed: true, Op: OpSend, System: true, From: "codex-01"}),                                         // adapter
+		mk(SenderVerdict{Committed: true, Op: OpSend, System: true, From: "codex-01"}),                                         // corex
 		mk(SenderVerdict{Committed: true, Op: OpNotify, System: true, From: "claude-01"}),                                      // hub
 		mk(SenderVerdict{Committed: true, Op: OpOperatorRelay, System: true, From: "claude-01"}),                               // operator
 	}
@@ -214,7 +214,7 @@ func TestMailSentenceOrderingDedupAndEdgeCases(t *testing.T) {
 	orig := append([]Sender(nil), all...)
 	dup := append(append([]Sender(nil), all...), all...)
 	got := MailSentence(16, dup, "corex")
-	want := "AMQ: 16 unread from operator, hub, adapter +5. Run corex mail drain --include-body"
+	want := "AMQ: 16 unread from operator, hub, corex +5. Run corex mail drain --include-body"
 	if got != want {
 		t.Fatalf("all classes:\ngot  %q\nwant %q", got, want)
 	}
