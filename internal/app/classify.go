@@ -51,7 +51,10 @@ func Classify(err error) *fault.Error {
 		return fault.Wrap(err, fault.FailedPrecondition).With("reason", "no_view")
 	case errors.Is(err, ErrCrewTaken), errors.Is(err, store.ErrSessionTaken):
 		return fault.Wrap(err, fault.Conflict)
-	case errors.Is(err, rex.ErrNoBinary), errors.Is(err, rex.ErrUnreachable):
+	case errors.Is(err, rex.ErrNoBinary):
+		return fault.Wrap(err, fault.RexUnavailable).
+			WithHint("put rex on PATH, or set COREX_REX to its path")
+	case errors.Is(err, rex.ErrUnreachable):
 		return fault.Wrap(err, fault.RexUnavailable)
 	case errors.Is(err, rex.ErrNotFound):
 		return fault.Wrap(err, fault.NotFound).With("kind", "block")
@@ -60,7 +63,8 @@ func Classify(err error) *fault.Error {
 			WithHint("corex needs amq >= " + amq.MinVersion + ": only the user upgrades it, in their own terminal").
 			WithNext("brew update && brew upgrade amq")
 	case errors.Is(err, amq.ErrNoBinary):
-		return fault.Wrap(err, fault.AMQUnavailable)
+		return fault.Wrap(err, fault.AMQUnavailable).
+			WithHint("put amq on PATH, or set COREX_AMQ to its path")
 	case errors.As(err, new(*StaleLeaseError)):
 		var stale *StaleLeaseError
 		_ = errors.As(err, &stale)

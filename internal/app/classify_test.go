@@ -69,6 +69,26 @@ func TestClassify(t *testing.T) {
 	}
 }
 
+// A missing rex or amq binary names the variable that points at one, and
+// offers no command: installing a binary is the user's, not an agent's.
+func TestMissingBinaryHintsNameTheirVariable(t *testing.T) {
+	for _, c := range []struct {
+		err  error
+		want string
+	}{
+		{fmt.Errorf("%w: not on PATH", rex.ErrNoBinary), "COREX_REX"},
+		{fmt.Errorf("%w: COREX_AMQ=\"/x\" names no amq binary", amq.ErrNoBinary), "COREX_AMQ"},
+	} {
+		f := Classify(c.err)
+		if !strings.Contains(f.Hint, c.want) || f.NextAction != "" {
+			t.Errorf("%v: hint %q next %q, want a hint naming %s and no next_action", c.err, f.Hint, f.NextAction, c.want)
+		}
+	}
+	if f := Classify(fmt.Errorf("%w: down", rex.ErrUnreachable)); strings.Contains(f.Hint, "COREX_REX") {
+		t.Errorf("an unreachable server is not a missing binary: %q", f.Hint)
+	}
+}
+
 // Unapproved Codex hooks are the user's to approve in /hooks, raised as an
 // error or as a summon refusal: a hint, and no next_action an agent would
 // run.

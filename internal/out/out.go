@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 
@@ -147,6 +148,7 @@ func (p Printer) Emit(r Response) int {
 	}
 	if r.Err != nil {
 		p.diag("%s", r.Err.Message)
+		p.errorDetails(r.Err.Details)
 		if r.Err.Hint != "" {
 			p.diag("hint: %s", r.Err.Hint)
 		}
@@ -155,6 +157,41 @@ func (p Printer) Emit(r Response) int {
 		}
 	}
 	return code
+}
+
+// errorDetails prints an error's details for a person, one "key: value"
+// line each in key order, after the message: a refusal's reason, a
+// conflict's candidates. A value that is an object, or a list holding one,
+// is left to --json; so is "for", which says whom the hint addresses.
+func (p Printer) errorDetails(details map[string]any) {
+	if len(details) == 0 {
+		return
+	}
+	val, err := decodeOrdered(details)
+	m, ok := val.(*orderedMap)
+	if err != nil || !ok {
+		return
+	}
+	for _, k := range m.keys {
+		v := m.vals[k]
+		if k == "for" || v == nil || nested(v) {
+			continue
+		}
+		if s := formatCell(v); s != "-" {
+			p.diag("%s: %s", k, Redact(s))
+		}
+	}
+}
+
+// nested reports whether v is an object or a list holding one.
+func nested(v any) bool {
+	switch x := v.(type) {
+	case *orderedMap:
+		return true
+	case []any:
+		return slices.ContainsFunc(x, nested)
+	}
+	return false
 }
 
 // Fail prints err as the invocation's failure.
