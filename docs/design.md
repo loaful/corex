@@ -1293,7 +1293,9 @@ cannot change what happens to an agent. The same projection
   `doorbell` from the injector log, `drained` from amq's receipts,
   `dead_lettered` when a copy reaches a dead-letter box; with `occurred_at`),
   and `heartbeat` every 5 s. Diagnostics go to stderr only in text mode;
-  with `--json` or off a terminal they stay off stderr (the run's warnings).
+  with `--json` or off a terminal they stay off stderr (the run's warnings),
+  and once the first frame is out they are dropped (`out.Warnings.Discard`):
+  a stream ends with no envelope to carry them.
 - Local state is read every second (identities and leases only when their
   directories changed), Rex every two seconds (the layout and each live agent's program
   status). An agent's `activity` also names the detect rule behind it
@@ -1302,7 +1304,20 @@ cannot change what happens to an agent. The same projection
   misdetection names the rule that produced it. A new sample of an unchanged
   state is no change: `observed_at`, `source` and `rule` (which depends on
   whether that look captured the screen) are left out of the comparison, so
-  polling alone emits only heartbeats. A failed look is reported and retried; only a failed write ends
+  polling alone emits only heartbeats. Rex is read beside the frames, one
+  poll at a time: heartbeats and what is read locally keep their cadence
+  however long a poll takes, and a poll's result is told when it is in.
+  Each Rex read (the session list, a session's blocks or label, an agent's
+  status or screen) has half a heartbeat, at most 4 s, and the stream stops
+  waiting for it then, even while rex's client lingers; an agent's look
+  with a read that ran out failed (its `activity` reads `observe_failed`).
+  With `--all`, a session whose layout could not be read keeps its last one
+  while the others are read anew. To start, only the session list and the
+  blocks are waited for: a slow Rex never refuses a stream, and a label
+  that does not come shows the session by id. The caller's own session and
+  tab come from its block (`rex inspect`), never from the session's layout.
+  An activity is of the pane and lease it was read from: an agent that
+  moved while the poll was out shows none until it is read in its new pane. A failed look is reported and retried; only a failed write ends
   the stream. SIGINT or SIGTERM ends it with status 130 (`interrupted`) or 143
   (`terminated`) after the frames already written.
 - Events are told once and only after the stream starts: the injector log is
@@ -1349,7 +1364,16 @@ content hash).
   its lead's `narrative`, `active_members` (its live records, personal
   agents not counted), `open_attention` (attention marks of its
   live agents), and `open_obligations` (in its stored view), counted from
-  records and stored files, without asking Rex about another session.
+  records and stored files (view.json read once per Epic), without asking
+  Rex about another session. A linked Epic that cannot be read on a tick (a
+  view.json that does not decode or is no view of schema 1, such as `null`,
+  or that lists no `obligations` array, which the writer always writes;
+  a view once told that went away; a record that does not decode) is
+  reported on the diagnostics and shown as last told, by its link's server
+  and session, or left out until it first reads: its counts are unknown,
+  and a zero would say nothing waits in it. The
+  other Epics and the rest of the panel are told as they are; the frames
+  gain no key.
 - Frames: `snapshot` gains `panel`; on each local tick (1 s) a changed
   panel is told as `upsert` with `entity: "panel"`, `key` the session id,
   `value` the whole projection, and `changed` its top-level fields that
