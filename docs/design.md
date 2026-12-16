@@ -2529,7 +2529,7 @@ one and a second writer cannot replace it); an `--op-id` replay keeps the
 first run's grant and writes only what is missing. Rex assigns the session id
 in `session.create`, after the lead's command line is fixed, so its brief
 cannot name these files: the lead's start notice does instead
-(`grantNotice`), ending with a grant receipt (`core.GrantReceipt`) and the
+(`grantLines`), ending with a grant receipt (`core.GrantReceipt`) and the
 `Goal: <contract>` and `Grant: <grant.md> (user's words relayed verbatim by
 personal <handle>, recorded by corex)` lines, and a piped
 contract's brief points the lead at that `Goal:` line. Only the Epic's lead
@@ -2730,7 +2730,7 @@ is never void, and nothing commits after a close began.
 Nothing closes an Epic on its own: a hand-back can leave items only the user
 can act on, and a killed session's screens are gone for good. The end has two
 phases. The Epic's lead records its final report, whole, with
-`corex epic handback TEXT|@FILE|-` (`app.Env.RecordHandBack`: a live
+`corex epic handback TEXT|@FILE|-` (`app.Env.RecordHandBackWith`: a live
 lead (`sessionLead`) placed in a session only, a non-empty body of at most 256 KiB,
 refused rather than cut). It is written atomically to
 `sessions/<id>/hand-back.json` (`store.HandBack`: `by`, `at`, `body`,

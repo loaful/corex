@@ -101,7 +101,11 @@ func TestDryRunWritesNothing(t *testing.T) {
 	t.Run("epic close", func(t *testing.T) {
 		e, term, loc := closeWorld(t)
 		before := settledState(t, e)
-		res, err := e.CloseEpic(ctx, loc, CloseRequest{Session: "session:epic", Asked: "close it", DryRun: true})
+		op, err := e.ResolveOperator(locEnv(loc))
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := e.CloseEpicFor(ctx, op, CloseRequest{Session: "session:epic", Asked: "close it", DryRun: true})
 		if err != nil || !res.DryRun {
 			t.Fatalf("preview: %+v %v", res, err)
 		}
@@ -158,11 +162,11 @@ func TestDryRunWritesNothing(t *testing.T) {
 	t.Run("mail send", func(t *testing.T) {
 		e, _ := managedWorld(t)
 		before := settledState(t, e)
-		p, err := e.PreviewPost(Location{Block: "block:claude-02"}, []core.Handle{"codex-01"}, "")
+		p, err := e.PreviewPostWithOptions(Location{Block: "block:claude-02"}, PostPreviewOptions{To: []core.Handle{"codex-01"}})
 		if err != nil || len(p.Recipients) != 1 || !p.Recipients[0].Allow {
 			t.Fatalf("preview: %+v %v", p, err)
 		}
-		if _, err := e.PreviewPost(Location{Block: "block:claude-02"}, []core.Handle{"claude-09"}, ""); err == nil {
+		if _, err := e.PreviewPostWithOptions(Location{Block: "block:claude-02"}, PostPreviewOptions{To: []core.Handle{"claude-09"}}); err == nil {
 			t.Error("a cross-Epic preview was allowed")
 		}
 		sameState(t, "mail send --dry-run", before, stateFiles(t, e))
@@ -198,7 +202,11 @@ func TestDryRunWritesNothing(t *testing.T) {
 			t.Fatal(err)
 		}
 		before := settledState(t, e)
-		res, err := e.OpenEpic(ctx, loc, EpicRequest{Name: "preview", Dir: dir, Asked: "open it", OpID: "op-preview", DryRun: true})
+		op, err := e.ResolveOperator(locEnv(loc))
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := e.OpenEpicFor(ctx, op, EpicRequest{Name: "preview", Dir: dir, Asked: "open it", OpID: "op-preview", DryRun: true})
 		if err != nil || !res.DryRun || res.Plan == nil || res.SessionID != "" || res.Lead.Role != implementerRole {
 			t.Fatalf("preview: %+v %v", res, err)
 		}

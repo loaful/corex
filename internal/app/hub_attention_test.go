@@ -162,14 +162,14 @@ func TestAHandBackIsKeptInTheHubOnceAndRung(t *testing.T) {
 		return n, rings
 	}
 	for range 2 {
-		if _, err := e.RecordHandBack(ctx, Location{Block: "block:o"}, "## Review queue\nPR #9\n"); err != nil {
+		if _, _, err := e.RecordHandBackWith(ctx, Location{Block: "block:o"}, HandBackRequest{Body: "## Review queue\nPR #9\n"}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if n, rings := handBacks(); n != 1 || rings != 1 {
 		t.Fatalf("one report twice: %d rows, %d rings; want 1 and 1", n, rings)
 	}
-	if _, err := e.RecordHandBack(ctx, Location{Block: "block:o"}, "## Review queue\nPR #9 merged\n"); err != nil {
+	if _, _, err := e.RecordHandBackWith(ctx, Location{Block: "block:o"}, HandBackRequest{Body: "## Review queue\nPR #9 merged\n"}); err != nil {
 		t.Fatal(err)
 	}
 	if n, rings := handBacks(); n != 2 || rings != 2 {
@@ -199,7 +199,7 @@ func TestTheWatcherRebuildsTheViewWhenThePulseMoves(t *testing.T) {
 		}
 		return v
 	}
-	if _, err := e.RefreshSessionView(ctx, Location{Block: "block:o"}, "S1 in review"); err != nil {
+	if _, err := e.RefreshSessionViewWith(ctx, Location{Block: "block:o"}, RefreshRequest{Summary: "S1 in review"}); err != nil {
 		t.Fatal(err)
 	}
 	first := view()
@@ -246,7 +246,7 @@ func TestAHubEntryRingsOnlyItsOwnServersHub(t *testing.T) {
 	if err := e.AMQ.EnsureMailbox(ctx, e.Paths.Root(), "claude-10"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.RecordHandBack(ctx, Location{Block: "block:o"}, "## Review queue\nPR #9\n"); err != nil {
+	if _, _, err := e.RecordHandBackWith(ctx, Location{Block: "block:o"}, HandBackRequest{Body: "## Review queue\nPR #9\n"}); err != nil {
 		t.Fatal(err)
 	}
 	rings := func(h core.Handle) (n int) {
@@ -269,7 +269,7 @@ func TestAReplacedHandBackStaysReadableInTheHub(t *testing.T) {
 	ctx := context.Background()
 	reports := []string{"first report\nPR #9\n", "second report\nPR #9 merged\n"}
 	for _, r := range reports {
-		if _, err := e.RecordHandBack(ctx, Location{Block: "block:o"}, r); err != nil {
+		if _, _, err := e.RecordHandBackWith(ctx, Location{Block: "block:o"}, HandBackRequest{Body: r}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -294,7 +294,7 @@ func TestTheViewShowsALeadThatLeftUnseenAsGone(t *testing.T) {
 	e, _, key := watcherWorld(t)
 	noOpenObligations(e)
 	ctx := context.Background()
-	if _, err := e.RefreshSessionView(ctx, Location{Block: "block:o"}, "S1 in review"); err != nil {
+	if _, err := e.RefreshSessionViewWith(ctx, Location{Block: "block:o"}, RefreshRequest{Summary: "S1 in review"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.park(ctx, recordOf(t, e, "codex-01"), store.DepartSessionEnd); err != nil {

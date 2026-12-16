@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -1380,33 +1379,6 @@ func (e Env) summonLog(caller agent, r SummonRequest, res SummonResult) {
 	if err := write(); err != nil {
 		fmt.Fprintf(Diagnostics, "summon log: %v\n", err)
 	}
-}
-
-// Summons lists the summons a handle made, newest last, for its hand-back.
-func (e Env) Summons(h core.Handle) ([]string, error) {
-	b, err := os.ReadFile(filepath.Join(e.Paths.Logs(), "summon.log"))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	var out []string
-	for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
-		var m map[string]any
-		if json.Unmarshal([]byte(line), &m) != nil || m["summoner"] != string(h) {
-			continue
-		}
-		var hs []string
-		if arr, ok := m["handles"].([]any); ok {
-			for _, x := range arr {
-				hs = append(hs, fmt.Sprint(x))
-			}
-		}
-		sort.Strings(hs)
-		out = append(out, fmt.Sprintf("%s %s %s -> %s: %s", m["at"], m["action"], m["target"], strings.Join(hs, ","), m["subject"]))
-	}
-	return out, nil
 }
 
 // sameDir reports whether two paths name one directory; an unknown path matches nothing.

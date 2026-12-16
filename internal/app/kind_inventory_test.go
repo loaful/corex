@@ -60,7 +60,11 @@ func TestUnknownKindRefusedOnEveryLaunchPath(t *testing.T) {
 	})
 	t.Run("epic open", func(t *testing.T) {
 		e, term, loc, goal := openEpicWorld(t)
-		_, err := e.OpenEpic(ctx, loc, EpicRequest{Name: "x", Dir: filepath.Dir(goal), Goal: goal, Harness: string(unknownKind)})
+		op, err := e.ResolveOperator(locEnv(loc))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = e.OpenEpicFor(ctx, op, EpicRequest{Name: "x", Dir: filepath.Dir(goal), Goal: goal, Harness: string(unknownKind)})
 		if !errors.Is(err, ErrUsage) || !strings.Contains(err.Error(), string(unknownKind)) {
 			t.Errorf("epic open on an unknown harness: %v", err)
 		}

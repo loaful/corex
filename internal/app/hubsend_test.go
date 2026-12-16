@@ -122,7 +122,7 @@ func TestOperatorSendReachesTheLead(t *testing.T) {
 func TestOperatorReplyAnswersAnInboxEntry(t *testing.T) {
 	e, hub := relayWorld(t)
 	ctx := context.Background()
-	if _, err := e.RecordHandBack(ctx, Location{Block: "block:agy-05"}, "PR #3 is green: merge it?"); err != nil {
+	if _, _, err := e.RecordHandBackWith(ctx, Location{Block: "block:agy-05"}, HandBackRequest{Body: "PR #3 is green: merge it?"}); err != nil {
 		t.Fatal(err)
 	}
 	q, _ := e.Store.HubInbox(hub)

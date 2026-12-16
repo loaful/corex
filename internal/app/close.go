@@ -61,7 +61,7 @@ type CloseResult struct {
 	Slot *EpicSlot `json:"slot,omitempty"`
 }
 
-// CloseEpic closes the Epic session r.Session for the Operator op: it kills the Rex session, parks every live agent recorded in it as
+// CloseEpicFor closes the Epic session r.Session for the Operator op: it kills the Rex session, parks every live agent recorded in it as
 // departed for epic_closed (handles stay reserved for a resume, ReserveFor),
 // removes every link to it the caller's Hub holds, and records the Epic's
 // lifecycle closed. A personal agent closes an Epic linked to its Hub (or
@@ -207,15 +207,6 @@ func (e Env) settleRelease(ctx context.Context, a store.SlotAcquisition) store.S
 	}
 	e.recordRelease(&cur, rel)
 	return cur
-}
-
-// CloseEpic is CloseEpicFor the agent in loc, which must be an Operator's.
-func (e Env) CloseEpic(ctx context.Context, loc Location, r CloseRequest) (CloseResult, error) {
-	op, err := e.operatorIn(loc)
-	if err != nil {
-		return CloseResult{SessionID: r.Session, OpID: r.OpID}, err
-	}
-	return e.CloseEpicFor(ctx, op, r)
 }
 
 // closer is who closes an Epic: the Operator, with its gateway endpoint

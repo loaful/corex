@@ -44,8 +44,12 @@ func TestDesignLead(t *testing.T) {
 	// The lead's pane is adopted after the open: its record is written by
 	// its first hook below. The open waits for it, so it times out on the
 	// lead alone and still records the policy.
+	op, err := e.ResolveOperator(locEnv(loc))
+	if err != nil {
+		t.Fatal(err)
+	}
 	short, cancelShort := context.WithTimeout(ctx, 300*time.Millisecond)
-	res, err := e.OpenEpic(short, loc, EpicRequest{Name: "design it", Dir: dir, Goal: goal, Crew: designCrew})
+	res, err := e.OpenEpicFor(short, op, EpicRequest{Name: "design it", Dir: dir, Goal: goal, Crew: designCrew})
 	cancelShort()
 	if res.SessionID != "session:epic-1" || res.Lead.Role != architectRole || res.Lead.Block != "block:epic-1-1" {
 		t.Fatalf("result %+v (%v)", res, err)
@@ -110,7 +114,7 @@ func TestDesignLead(t *testing.T) {
 			t.Errorf("%s gateway Lead = %v %v", c.who, ep.Lead, err)
 		}
 		at := Location{Block: rec.BlockID}
-		_, err = e.RecordHandBack(ctx, at, "## Design\nspec drafted")
+		_, _, err = e.RecordHandBackWith(ctx, at, HandBackRequest{Body: "## Design\nspec drafted"})
 		if c.lead != (err == nil) || !c.lead && !errors.Is(err, ErrRefused) {
 			t.Errorf("%s recording a hand-back: %v", c.who, err)
 		}
@@ -126,8 +130,8 @@ func TestDesignLead(t *testing.T) {
 		if _, err := e.viewReader(ctx, at, ""); c.lead != (err == nil) {
 			t.Errorf("%s reading the view: %v", c.who, err)
 		}
-		if g := e.grantNotice(rec); c.lead != strings.Contains(g, "Grant: "+e.Paths.GrantPath(res.SessionID)) {
-			t.Errorf("%s grant notice %q", c.who, g)
+		if gr, ok := e.leadGrant(rec); c.lead != (ok && strings.Contains(grantLines(gr), "Grant: "+e.Paths.GrantPath(res.SessionID))) {
+			t.Errorf("%s grant notice ok=%v %q", c.who, ok, grantLines(gr))
 		}
 	}
 
@@ -223,7 +227,11 @@ func TestDesignBrief(t *testing.T) {
 			adoptPane(t, e, "block:epic-1-1", "claude-03", architectRole)
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			if _, err := e.OpenEpic(ctx, loc, EpicRequest{Name: "design it", Dir: dir, Goal: goal, Crew: designCrew, Harness: harness, Asked: "design the cache"}); err != nil {
+			op, err := e.ResolveOperator(locEnv(loc))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := e.OpenEpicFor(ctx, op, EpicRequest{Name: "design it", Dir: dir, Goal: goal, Crew: designCrew, Harness: harness, Asked: "design the cache"}); err != nil {
 				t.Fatal(err)
 			}
 			cmd := term.sessions_[0].panes[0].Command

@@ -464,7 +464,7 @@ func TestRecordAttentionCapReplayAndExternalInputRefill(t *testing.T) {
 		if err != nil || !res.Added {
 			t.Fatalf("flare %d (%s): res=%+v err=%v", i+1, summary, res, err)
 		}
-		if _, err := e.RecordHandBack(ctx, Location{Block: "block:lead"}, "handback "+summary); err != nil {
+		if _, _, err := e.RecordHandBackWith(ctx, Location{Block: "block:lead"}, HandBackRequest{Body: "handback " + summary}); err != nil {
 			t.Fatalf("handback %d: %v", i+1, err)
 		}
 	}

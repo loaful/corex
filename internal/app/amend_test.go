@@ -58,6 +58,14 @@ func paneEnv(block string, kv ...string) func(string) string {
 	return func(k string) string { return m[k] }
 }
 
+// locEnv is the environment of a command run at loc, with kv set.
+func locEnv(loc Location, kv ...string) func(string) string {
+	if loc.Server != "" {
+		kv = append([]string{"REX_SERVER", loc.Server}, kv...)
+	}
+	return paneEnv(loc.Block, kv...)
+}
+
 func proposeOK(t *testing.T, e Env, getenv func(string) string, r AmendRequest) AmendResult {
 	t.Helper()
 	if r.Session == "" {
