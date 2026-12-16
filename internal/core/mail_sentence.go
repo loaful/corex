@@ -46,7 +46,7 @@ type Sender struct {
 	token string
 }
 
-// Token returns the rendered sender token ("operator", "hub", "adapter",
+// Token returns the rendered sender token ("operator", "hub", "corex",
 // "reminder", a canonical handle, "peer", or "unverified").
 func (s Sender) Token() string { return s.token }
 
@@ -63,7 +63,7 @@ func ClassifySender(v SenderVerdict) Sender {
 	case v.Op == OpNotify && v.System:
 		return Sender{class: senderHub, token: "hub"}
 	case v.System:
-		return Sender{class: senderAdapter, token: "adapter"}
+		return Sender{class: senderAdapter, token: "corex"}
 	case v.Op == OpSend && !v.HasToken && v.From != "" && len(v.To) == 1 && v.To[0] == v.From:
 		return Sender{class: senderReminder, token: "reminder"}
 	case v.Op == OpSend || v.Op == OpReply:

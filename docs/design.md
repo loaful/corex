@@ -136,7 +136,7 @@ announced. A message id is the file name under
 - Ids no longer in `inbox/new` (drained) are pruned on every ledger write.
 
 Mail notices contain no message content: only the unread count, provenance-backed
-sender tokens (`operator`, `hub`, `adapter`, `reminder`, canonical `<kind>-<NN>`
+sender tokens (`operator`, `hub`, `corex`, `reminder`, canonical `<kind>-<NN>`
 handles, `peer`, or `unverified`, never header fields), and the drain command.
 The agent reads content through the adapter's `mail drain`, which marks it as
 message data. Every notice, doorbell, start brief, guide line, and role prompt

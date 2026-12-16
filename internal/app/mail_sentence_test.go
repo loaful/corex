@@ -868,26 +868,26 @@ func TestAllTwelveProducersRenderExpectedSenderToken(t *testing.T) {
 		assertToken(t, e, "claude-01", "hub")
 	})
 
-	t.Run("watchdog -> adapter", func(t *testing.T) {
+	t.Run("watchdog -> corex", func(t *testing.T) {
 		e, _, orch, s, _ := stuckWorld(t, "user draft", "idle", false)
 		rec := recordNamed(t, e, "codex")
 		ep := &core.Episode{ID: "ep-1", Handle: rec.Handle, Block: rec.BlockID, PID: rec.pid(), Session: s.id}
 		if err := e.report(ctx, orch, s, rec, ep, core.ReportDraft, "draft in box", []string{"line"}); err != nil {
 			t.Fatal(err)
 		}
-		assertToken(t, e, orch.Handle, "adapter")
+		assertToken(t, e, orch.Handle, "corex")
 	})
 
-	t.Run("health -> adapter", func(t *testing.T) {
+	t.Run("health -> corex", func(t *testing.T) {
 		e, _, orch, s, _, _ := healthWorld(t)
 		rec := recordNamed(t, e, "codex")
 		if _, err := e.healthNotice(ctx, orch, s, rec, core.NoticeStalled, core.Tail{}, core.Health{}, []string{"screen"}); err != nil {
 			t.Fatal(err)
 		}
-		assertToken(t, e, orch.Handle, "adapter")
+		assertToken(t, e, orch.Handle, "corex")
 	})
 
-	t.Run("blocked -> adapter", func(t *testing.T) {
+	t.Run("blocked -> corex", func(t *testing.T) {
 		e, _, orch, s, now, _ := healthWorld(t)
 		rec := recordNamed(t, e, "codex")
 		// First call records BlockedSince; advance past StuckFor so second call mails the lead.
@@ -898,24 +898,24 @@ func TestAllTwelveProducersRenderExpectedSenderToken(t *testing.T) {
 		if _, err := e.tellBlocked(ctx, orch, s, rec, "permission prompt", true, "screen"); err != nil {
 			t.Fatal(err)
 		}
-		assertToken(t, e, orch.Handle, "adapter")
+		assertToken(t, e, orch.Handle, "corex")
 	})
 
-	t.Run("turn error -> adapter", func(t *testing.T) {
+	t.Run("turn error -> corex", func(t *testing.T) {
 		e, _, orch, _, _, _ := healthWorld(t)
 		if err := e.reportTurnError(ctx, core.Codex, Location{Block: block}, HookInput{SessionID: "thread-1"}, core.NoticeTurnError, "quota exceeded"); err != nil {
 			t.Fatal(err)
 		}
-		assertToken(t, e, orch.Handle, "adapter")
+		assertToken(t, e, orch.Handle, "corex")
 	})
 
-	t.Run("departure -> adapter", func(t *testing.T) {
+	t.Run("departure -> corex", func(t *testing.T) {
 		e, _, orch, _, _, _ := healthWorld(t)
 		rec := recordNamed(t, e, "codex")
 		if _, err := e.wakeForDeparture(ctx, rec); err != nil {
 			t.Fatal(err)
 		}
-		assertToken(t, e, orch.Handle, "adapter")
+		assertToken(t, e, orch.Handle, "corex")
 	})
 
 	t.Run("follow-up timer and no-news timer -> reminder", func(t *testing.T) {
