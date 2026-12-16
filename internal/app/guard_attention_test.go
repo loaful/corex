@@ -68,9 +68,9 @@ func TestRecordGuardDeniedLeadAndMemberDedupeAndHint(t *testing.T) {
 	}
 
 	// A hand-back does NOT advance external input, so retrying still dedupes.
-	// RecordHandBack itself rings the personal agent once for the hand-back;
+	// RecordHandBackWith itself rings the personal agent once for the hand-back;
 	// record that baseline ring count so we verify guard_denied adds 0 rings.
-	if _, err := e.RecordHandBack(ctx, Location{Block: "block:lead"}, "handback 1"); err != nil {
+	if _, _, err := e.RecordHandBackWith(ctx, Location{Block: "block:lead"}, HandBackRequest{Body: "handback 1"}); err != nil {
 		t.Fatal(err)
 	}
 	_, ringsAfterHandBack := attentionRows(t, e, hub)

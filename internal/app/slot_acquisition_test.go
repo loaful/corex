@@ -23,7 +23,7 @@ import (
 // failed open releases exactly that occupancy with a park fenced on its
 // lease, or lists it with its reason on `epic list`; none is left unowned
 // and unlisted, and nothing deletes work. They drive the open through
-// OpenEpic, the entry the CLI calls, against a git-slot stub speaking goal
+// OpenEpicFor, the entry the CLI calls, against a git-slot stub speaking goal
 // 07's envelopes (gitslot_stub_test.go), and read the listing through
 // ReadCockpitView, which `epic list` prints.
 
@@ -187,9 +187,13 @@ func TestACancelledGitLookupIsAnError(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	op, err := e.ResolveOperator(locEnv(loc))
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, dry := range []bool{true, false} {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		res, err := e.OpenEpic(ctx, loc, EpicRequest{Name: "x", Dir: filepath.Dir(goal), Goal: goal, Asked: "go", DryRun: dry})
+		res, err := e.OpenEpicFor(ctx, op, EpicRequest{Name: "x", Dir: filepath.Dir(goal), Goal: goal, Asked: "go", DryRun: dry})
 		cancel()
 		if err == nil || res.NoWorktree == noWorktreeNoGit || res.Plan != nil && res.Plan.NoWorktree == noWorktreeNoGit || len(term.sessions_) != 0 || len(stub.verbs("assign")) != 0 {
 			t.Fatalf("dry run %v, a cancelled lookup: %+v %v; sessions %d", dry, res, err, len(term.sessions_))

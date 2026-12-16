@@ -300,7 +300,11 @@ func TestGitSlotAssignTimeoutScalesWithContext(t *testing.T) {
 		stub.set(func(s *stubState) { s.Assign = "fail:pool_full" })
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 		defer cancel()
-		_, err := e.OpenEpic(ctx, loc, EpicRequest{Name: "big-repo", Dir: repo, Goal: goal, Asked: "go"})
+		op, err := e.ResolveOperator(locEnv(loc))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = e.OpenEpicFor(ctx, op, EpicRequest{Name: "big-repo", Dir: repo, Goal: goal, Asked: "go"})
 		if !hasReason(err, "worktree_pool_full") {
 			t.Fatalf("open: %v", err)
 		}
@@ -318,7 +322,11 @@ func TestGitSlotAssignTimeoutScalesWithContext(t *testing.T) {
 		stub.set(func(s *stubState) { s.Assign = "fail:pool_full" })
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		defer cancel()
-		_, err := e.OpenEpic(ctx, loc, EpicRequest{Name: "default-open", Dir: repo, Goal: goal, Asked: "go"})
+		op, err := e.ResolveOperator(locEnv(loc))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = e.OpenEpicFor(ctx, op, EpicRequest{Name: "default-open", Dir: repo, Goal: goal, Asked: "go"})
 		if !hasReason(err, "worktree_pool_full") {
 			t.Fatalf("open: %v", err)
 		}

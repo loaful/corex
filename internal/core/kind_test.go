@@ -48,14 +48,12 @@ var launchFlags = map[Kind][]string{
 // efforts its CLI takes and the model and effort flags it starts with. The
 // per-kind facts that are documented as absent stay so: a model family of
 // its own (Pi runs whatever its user configured), in-process delivery (Pi
-// only), the turn-end notification (Claude Code and Codex only), and a
-// conversation title (Claude Code and Pi only). A kind outside the inventory
-// takes no effort.
+// only), and the turn-end notification (Claude Code and Codex only). A kind
+// outside the inventory takes no effort.
 func TestKindInventoryCoreContracts(t *testing.T) {
 	noFamily := []Kind{Pi}
 	inProcess := []Kind{Pi}
 	notifies := []Kind{Claude, Codex}
-	titles := []Kind{Claude, Pi}
 	for _, k := range Kinds() {
 		if _, err := ParseLaunch(k, "m-1", "low"); err != nil {
 			t.Errorf("%s: %v", k, err)
@@ -70,8 +68,8 @@ func TestKindInventoryCoreContracts(t *testing.T) {
 		if f := Family(k, ""); (f == "") != slices.Contains(noFamily, k) {
 			t.Errorf("%s: family %q", k, f)
 		}
-		if k.InProcess() != slices.Contains(inProcess, k) || k.Notifies() != slices.Contains(notifies, k) || k.TakesTitle() != slices.Contains(titles, k) {
-			t.Errorf("%s: in-process %v notifies %v title %v", k, k.InProcess(), k.Notifies(), k.TakesTitle())
+		if k.InProcess() != slices.Contains(inProcess, k) || k.Notifies() != slices.Contains(notifies, k) {
+			t.Errorf("%s: in-process %v notifies %v", k, k.InProcess(), k.Notifies())
 		}
 	}
 	if _, err := ParseLaunch("bogus", "", "low"); err == nil {

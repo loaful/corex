@@ -33,7 +33,7 @@ func TestAgentAtPrefersTheLiveAgentOfABlock(t *testing.T) {
 	if got, ok, _ := e.agentAt("block:a"); !ok || got.Handle != "claude-01" || !got.Live() {
 		t.Fatalf("with a live agent: got %+v", got)
 	}
-	if _, ok, _ := e.liveAt("block:none"); ok {
+	if got, ok, _ := e.agentAt("block:none"); ok && got.Live() {
 		t.Fatal("a block nobody ran in has a live agent")
 	}
 }

@@ -295,19 +295,12 @@ so nothing is kept for it; its command also checks that it descends from the
 record's process, because a new agy finds the last one's record still live
 until its first turn.
 
-How far each handle's title got is tracked apart from that dedupe, in
-`title-state/<handle>` (`status`, `desired`, `offered`, under the ledger
-lock): `offered` once a hook reply carried the desired title to the agent's
-current conversation, `desired` while a change made outside such a hook
-(`agent title`, `agent join --role`) waits for the next one, and `unsupported` for Codex
-and agy, whose hooks carry no conversation title; agy's window title is not
-counted as one. The Epic is read from Rex (`session inspect`) only on hooks
-that carry a title (Pi's include its 30 s mail rescan), on `SessionStart` and
-`UserPromptSubmit` of Codex and agy, and on `agent title` and `agent join --role`. The
-hooks that run on every tool or model call (`PostToolUse`, agy's
-`PreInvocation`) ask Rex nothing, so a renamed Epic is seen at the next
-prompt. When Rex cannot be read, the hook is
-given no title and nothing is tracked, rather than a title without the Epic.
+The Epic is read from Rex (`session inspect`) only on hooks that carry a
+conversation title (Claude Code's `SessionStart` and `UserPromptSubmit`, and
+Pi's hooks including its 30 s mail rescan). Codex, agy, and hooks that run on
+every tool or model call (`PostToolUse`, agy's `PreInvocation`) ask Rex
+nothing, so a renamed Epic is seen at the next prompt. When Rex cannot be
+read, the hook is given no title, rather than a title without the Epic.
 Evidence (2026-11-05, **reproduced**): a headless Claude 2.1 run recorded
 `custom-title` `claude-probe-01` and still received the identity notice as
 context; a Pi 0.84 pane's title became `π - pi-probe-01 - work`, then the
@@ -2097,7 +2090,6 @@ Overridable with `COREX_HOME` (tests use a temporary directory).
 ├── window/<handle>           window notes (joins, departures) queued for the next prompt
 ├── tabs/<window>.json        the tab ledger: who names each tab (auto, manual) and its last label
 ├── title/<handle>            the title last given each session's harness (Claude Code, Pi)
-├── title-state/<handle>      the title desired for that harness and whether its conversation was offered it
 ├── task-asked/<handle>       the last Claude Code or Pi session asked for a task at its first prompt
 ├── summons/<token>.json      pending summon launches reserving a place in the session's cap
 ├── reservations/<token>.json handles launchers named for agents not yet adopted (COREX_RESERVATION)
@@ -2548,7 +2540,7 @@ one and a second writer cannot replace it); an `--op-id` replay keeps the
 first run's grant and writes only what is missing. Rex assigns the session id
 in `session.create`, after the lead's command line is fixed, so its brief
 cannot name these files: the lead's start notice does instead
-(`grantNotice`), ending with a grant receipt (`core.GrantReceipt`) and the
+(`grantLines`), ending with a grant receipt (`core.GrantReceipt`) and the
 `Goal: <contract>` and `Grant: <grant.md> (user's words relayed verbatim by
 personal <handle>, recorded by corex)` lines, and a piped
 contract's brief points the lead at that `Goal:` line. Only the Epic's lead
@@ -2749,7 +2741,7 @@ is never void, and nothing commits after a close began.
 Nothing closes an Epic on its own: a hand-back can leave items only the user
 can act on, and a killed session's screens are gone for good. The end has two
 phases. The Epic's lead records its final report, whole, with
-`corex epic handback TEXT|@FILE|-` (`app.Env.RecordHandBack`: a live
+`corex epic handback TEXT|@FILE|-` (`app.Env.RecordHandBackWith`: a live
 lead (`sessionLead`) placed in a session only, a non-empty body of at most 256 KiB,
 refused rather than cut). It is written atomically to
 `sessions/<id>/hand-back.json` (`store.HandBack`: `by`, `at`, `body`,

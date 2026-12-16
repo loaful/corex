@@ -34,7 +34,7 @@ func TestHandBackSeqAndDigestAcrossOverwrites(t *testing.T) {
 	e.Now = func() time.Time { return clock }
 	record := func(body string) store.HandBack {
 		t.Helper()
-		h, err := e.RecordHandBack(ctx, Location{Block: "block:o"}, body)
+		h, _, err := e.RecordHandBackWith(ctx, Location{Block: "block:o"}, HandBackRequest{Body: body})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -93,11 +93,11 @@ func TestHandBackUpgradesALegacyFile(t *testing.T) {
 	if err != nil || !ok || old.Seq != 0 || old.Digest != "" || old.Body != "old report" {
 		t.Fatalf("legacy read %+v %v %v", old, ok, err)
 	}
-	h, err := e.RecordHandBack(ctx, Location{Block: "block:o"}, "old report")
+	h, _, err := e.RecordHandBackWith(ctx, Location{Block: "block:o"}, HandBackRequest{Body: "old report"})
 	if err != nil || h.Seq != 1 || !h.At.Equal(old.At) || h.Digest != store.HandBackDigest("old report") {
 		t.Fatalf("the legacy report again: %+v %v", h, err)
 	}
-	h, err = e.RecordHandBack(ctx, Location{Block: "block:o"}, "new report")
+	h, _, err = e.RecordHandBackWith(ctx, Location{Block: "block:o"}, HandBackRequest{Body: "new report"})
 	if err != nil || h.Seq != 2 {
 		t.Fatalf("after a legacy report: %+v %v", h, err)
 	}
@@ -110,7 +110,11 @@ func TestHandBackUpgradesALegacyFile(t *testing.T) {
 func openWithin(e Env, loc Location, r EpicRequest, d time.Duration) (EpicResult, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), d)
 	defer cancel()
-	return e.OpenEpic(ctx, loc, r)
+	op, err := e.ResolveOperator(locEnv(loc))
+	if err != nil {
+		return EpicResult{}, err
+	}
+	return e.OpenEpicFor(ctx, op, r)
 }
 
 // An `epic --op-id` whose first run timed out with the lead not yet adopted
@@ -602,11 +606,11 @@ func TestHandBackKeepsTheReportItReplacesInTheLifecycle(t *testing.T) {
 	if err := os.MkdirAll(lifecycle, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	first, err := e.RecordHandBack(ctx, orch, "first report")
+	first, _, err := e.RecordHandBackWith(ctx, orch, HandBackRequest{Body: "first report"})
 	if err == nil || first.Seq != 1 || !strings.Contains(err.Error(), "the hand-back is stored") {
 		t.Fatalf("first, its lifecycle unwritable: %+v %v", first, err)
 	}
-	if _, err := e.RecordHandBack(ctx, orch, "updated report"); err == nil || !strings.Contains(err.Error(), "not stored, and 1 stays") {
+	if _, _, err := e.RecordHandBackWith(ctx, orch, HandBackRequest{Body: "updated report"}); err == nil || !strings.Contains(err.Error(), "not stored, and 1 stays") {
 		t.Fatalf("a second report, its lifecycle unwritable: %v", err)
 	}
 	if hb, _, _ := e.Store.HandBack(key.SessionID); hb.Seq != 1 || hb.Digest != first.Digest {
@@ -615,7 +619,7 @@ func TestHandBackKeepsTheReportItReplacesInTheLifecycle(t *testing.T) {
 	if err := os.Remove(lifecycle); err != nil {
 		t.Fatal(err)
 	}
-	second, err := e.RecordHandBack(ctx, orch, "updated report")
+	second, _, err := e.RecordHandBackWith(ctx, orch, HandBackRequest{Body: "updated report"})
 	if err != nil || second.Seq != 2 {
 		t.Fatalf("second: %+v %v", second, err)
 	}
@@ -740,7 +744,7 @@ func handBackStoreFails(t *testing.T) (Env, core.SessionKey, store.HandBack, sto
 	e, _, key := watcherWorld(t)
 	ctx := context.Background()
 	orch := Location{Block: "block:o"}
-	first, err := e.RecordHandBack(ctx, orch, "report one")
+	first, _, err := e.RecordHandBackWith(ctx, orch, HandBackRequest{Body: "report one"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -763,7 +767,7 @@ func handBackStoreFails(t *testing.T) (Env, core.SessionKey, store.HandBack, sto
 		}
 		return clock()
 	}
-	second, err := e.RecordHandBack(ctx, orch, "report two")
+	second, _, err := e.RecordHandBackWith(ctx, orch, HandBackRequest{Body: "report two"})
 	if err == nil || second.Seq != 2 || !strings.Contains(err.Error(), "lists hand-back 2, but storing it failed") {
 		t.Fatalf("second, its store failing: %+v %v", second, err)
 	}
@@ -782,7 +786,7 @@ func handBackStoreFails(t *testing.T) (Env, core.SessionKey, store.HandBack, sto
 // all three.
 func TestHandBackAfterAFailedStoreTakesTheNextSeq(t *testing.T) {
 	e, key, first, second := handBackStoreFails(t)
-	third, err := e.RecordHandBack(context.Background(), Location{Block: "block:o"}, "report three")
+	third, _, err := e.RecordHandBackWith(context.Background(), Location{Block: "block:o"}, HandBackRequest{Body: "report three"})
 	if err != nil || third.Seq != 3 {
 		t.Fatalf("third: %+v %v", third, err)
 	}
@@ -799,7 +803,7 @@ func TestHandBackAfterAFailedStoreTakesTheNextSeq(t *testing.T) {
 // its Seq and time, and nothing new is numbered.
 func TestHandBackRetryStoresTheReportTheLifecycleLists(t *testing.T) {
 	e, key, _, second := handBackStoreFails(t)
-	again, err := e.RecordHandBack(context.Background(), Location{Block: "block:o"}, "report two")
+	again, _, err := e.RecordHandBackWith(context.Background(), Location{Block: "block:o"}, HandBackRequest{Body: "report two"})
 	if err != nil || again.Seq != 2 || again.Digest != second.Digest || !again.At.Equal(second.At) {
 		t.Fatalf("retry of the second: %+v %v; first try %+v", again, err, second)
 	}
@@ -841,7 +845,7 @@ func TestHandBackIsNotReplacedWhenTheLifecycleWriteFails(t *testing.T) {
 	e, _, key := watcherWorld(t)
 	ctx := context.Background()
 	orch := Location{Block: "block:o"}
-	if _, err := e.RecordHandBack(ctx, orch, "report one"); err != nil {
+	if _, _, err := e.RecordHandBackWith(ctx, orch, HandBackRequest{Body: "report one"}); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(e.Paths.SessionDir(key.SessionID), "lifecycle.json")
@@ -856,7 +860,7 @@ func TestHandBackIsNotReplacedWhenTheLifecycleWriteFails(t *testing.T) {
 		}
 		return clock()
 	}
-	if _, err := e.RecordHandBack(ctx, orch, "report two"); err == nil || !strings.Contains(err.Error(), "not stored, and 1 stays") {
+	if _, _, err := e.RecordHandBackWith(ctx, orch, HandBackRequest{Body: "report two"}); err == nil || !strings.Contains(err.Error(), "not stored, and 1 stays") {
 		t.Fatalf("report two, its lifecycle unwritable: %v", err)
 	}
 	if hb, _, _ := e.Store.HandBack(key.SessionID); hb.Seq != 1 || hb.Body != "report one" {

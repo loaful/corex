@@ -90,7 +90,7 @@ func TestSummonCouncilStartsEverySeat(t *testing.T) {
 			t.Fatalf("%s mail: %s", h, b)
 		}
 	}
-	if lines, _ := e.Summons("claude-01"); len(lines) != 1 || !strings.Contains(lines[0], "council reviewer") {
+	if lines, _ := summonLogLines(e, "claude-01"); len(lines) != 1 || !strings.Contains(lines[0], "council reviewer") {
 		t.Fatalf("summon log: %v", lines)
 	}
 }

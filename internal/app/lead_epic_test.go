@@ -37,7 +37,11 @@ func TestEpicOpensItsLeadAlone(t *testing.T) {
 			adoptPane(t, e, "block:epic-1-1", "claude-03", implementerRole)
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			res, err := e.OpenEpic(ctx, loc, EpicRequest{Name: "one slice", Dir: dir, Goal: goal, Harness: tc.harness})
+			op, err := e.ResolveOperator(locEnv(loc))
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := e.OpenEpicFor(ctx, op, EpicRequest{Name: "one slice", Dir: dir, Goal: goal, Harness: tc.harness})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -116,7 +120,7 @@ func TestEpicLeadHandsBackAndReadsTheView(t *testing.T) {
 		{"claude-40", false, ""},
 	} {
 		loc := Location{Block: "block:" + string(c.who)}
-		_, err := e.RecordHandBack(ctx, loc, "## Review queue\n- the Slice")
+		_, _, err := e.RecordHandBackWith(ctx, loc, HandBackRequest{Body: "## Review queue\n- the Slice"})
 		if c.lead != (err == nil) || !c.lead && !errors.Is(err, ErrRefused) {
 			t.Errorf("%s recording a hand-back: %v", c.who, err)
 		}
@@ -198,7 +202,11 @@ func TestEpicRunsItsLeadAndItsReviewerUnattended(t *testing.T) {
 	adoptPane(t, e, "block:epic-1-1", "claude-03", implementerRole)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if _, err := e.OpenEpic(ctx, loc, EpicRequest{Name: "one slice", Dir: filepath.Dir(goal), Goal: goal}); err != nil {
+	op, err := e.ResolveOperator(locEnv(loc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.OpenEpicFor(ctx, op, EpicRequest{Name: "one slice", Dir: filepath.Dir(goal), Goal: goal}); err != nil {
 		t.Fatal(err)
 	}
 	for i, p := range term.sessions_[0].panes {
@@ -277,14 +285,14 @@ func TestEpicLeadHandBackIsNumberedAndBackfilled(t *testing.T) {
 	if err := os.MkdirAll(lifecycle, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	first, err := e.RecordHandBack(ctx, lead, "## Review queue\n- PR #1")
+	first, _, err := e.RecordHandBackWith(ctx, lead, HandBackRequest{Body: "## Review queue\n- PR #1"})
 	if err == nil || first.Seq != 1 || first.Digest != store.HandBackDigest("## Review queue\n- PR #1") {
 		t.Fatalf("first, its lifecycle unwritable: %+v %v", first, err)
 	}
 	if err := os.Remove(lifecycle); err != nil {
 		t.Fatal(err)
 	}
-	second, err := e.RecordHandBack(ctx, lead, "## Review queue\n- PR #1 merged")
+	second, _, err := e.RecordHandBackWith(ctx, lead, HandBackRequest{Body: "## Review queue\n- PR #1 merged"})
 	if err != nil || second.Seq != 2 || second.By != "claude-10" {
 		t.Fatalf("second: %+v %v", second, err)
 	}

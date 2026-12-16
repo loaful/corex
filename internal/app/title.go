@@ -35,15 +35,8 @@ func titleCarried(kind core.Kind, event string) bool {
 // it. Whether the harness then showed it is not known: a hook that dies after
 // this, or an extension that cannot apply it, leaves it unshown until it
 // changes.
-//
-// It also tracks the title (store.TitleState) on the hooks that carry one and
-// on the turn-start hooks of a harness that takes none, so Codex and agy are
-// recorded unsupported. Other hooks run on every tool call and are left
-// alone: reading the Epic asks Rex, and SetTask and join track their changes
-// themselves.
 func (e Env) syncTitle(ctx context.Context, kind core.Kind, event string, rec agent, session string) string {
-	carried := titleCarried(kind, event)
-	if !carried && event != EventSessionStart && event != EventPrompt {
+	if !titleCarried(kind, event) {
 		return ""
 	}
 	want, err := e.conversationTitle(ctx, rec)
@@ -62,39 +55,16 @@ func (e Env) syncTitle(ctx context.Context, kind core.Kind, event string, rec ag
 	}
 	given := ""
 	shown, err := e.Store.TitlesShown(rec.Handle)
-	if err == nil && carried && shown[session] != want {
+	if err == nil && shown[session] != want {
 		shown[session] = want
 		if err = e.Store.SetTitlesShown(rec.Handle, shown); err == nil {
 			given = want
 		}
 	}
-	if err == nil {
-		err = e.Store.SetTitleState(rec.Handle, core.TrackTitle(kind, want, shown[session]))
-	}
 	if err != nil {
 		fmt.Fprintf(Diagnostics, "title of %s: %v\n", rec.Handle, err)
 	}
 	return given
-}
-
-// refreshTitle tracks rec's title after its task or role changed outside a
-// hook: a harness that takes titles now wants one its conversation was not
-// offered yet, until its next hook that carries a title. Advice: a failure is
-// reported.
-func (e Env) refreshTitle(ctx context.Context, rec agent) {
-	want, err := e.conversationTitle(ctx, rec)
-	if err == nil {
-		err = e.writeOccupied(ctx, rec, func() error {
-			shown, err := e.Store.TitlesShown(rec.Handle)
-			if err != nil {
-				return err
-			}
-			return e.Store.SetTitleState(rec.Handle, core.TrackTitle(rec.Kind, want, shown[rec.Session()]))
-		})
-	}
-	if err != nil {
-		fmt.Fprintf(Diagnostics, "title of %s: %v\n", rec.Handle, err)
-	}
 }
 
 // conversationTitle is the title rec's conversation should have: its pane

@@ -531,7 +531,11 @@ func TestCockpitClosedAccessFollowsGrantsAtCloseAndExcludesClosedFromDefault(t *
 		t.Fatalf("Hub A after unlink still sees live %v", got)
 	}
 	// Hub B closes E1.
-	if _, err := e.CloseEpic(ctx, Location{Block: "block:pb"}, CloseRequest{Session: e1.SessionID, Asked: "close e1"}); err != nil {
+	opB, err := e.ResolveOperator(paneEnv("block:pb"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.CloseEpicFor(ctx, opB, CloseRequest{Session: e1.SessionID, Asked: "close e1"}); err != nil {
 		t.Fatalf("Hub B close: %v", err)
 	}
 	// Revoked Hub A MUST NOT regain access via historical opener metadata (both personal and outside-Rex --hub).
@@ -569,7 +573,11 @@ func TestCockpitClosedAccessFollowsGrantsAtCloseAndExcludesClosedFromDefault(t *
 			t.Fatal(err)
 		}
 	}
-	if _, err := e.CloseEpic(ctx, Location{Block: "block:pa"}, CloseRequest{Session: e2.SessionID, Asked: "close e2"}); err != nil {
+	opA, err := e.ResolveOperator(paneEnv("block:pa"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.CloseEpicFor(ctx, opA, CloseRequest{Session: e2.SessionID, Asked: "close e2"}); err != nil {
 		t.Fatalf("Hub A close e2: %v", err)
 	}
 	// Advance clock by 10 seconds so --closed-within 1s excludes E2.
@@ -700,7 +708,11 @@ func TestCloseEpicOpIDPreservesClosedArchiveAcrossCrashAndReplay(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(filepath.Dir(lcPath), 0o700) })
 
 	req1 := CloseRequest{Session: eCrash.SessionID, Asked: "close e-crash", OpID: "close-crash-1"}
-	if _, err := e.CloseEpic(ctx, Location{Block: "block:pc"}, req1); err == nil {
+	opC, err := e.ResolveOperator(paneEnv("block:pc"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.CloseEpicFor(ctx, opC, req1); err == nil {
 		t.Fatal("first close unexpectedly succeeded with read-only session dir")
 	}
 	e.Now = baseNow
@@ -723,7 +735,7 @@ func TestCloseEpicOpIDPreservesClosedArchiveAcrossCrashAndReplay(t *testing.T) {
 	if err := os.Chmod(filepath.Dir(lcPath), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	res1, err := e.CloseEpic(ctx, Location{Block: "block:pc"}, req1)
+	res1, err := e.CloseEpicFor(ctx, opC, req1)
 	if err != nil || !res1.Replayed || res1.LifecycleState != store.EpicClosed {
 		t.Fatalf("replay after lifecycle failure: %+v %v", res1, err)
 	}
@@ -767,7 +779,7 @@ func TestCloseEpicOpIDPreservesClosedArchiveAcrossCrashAndReplay(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	res2, err := e.CloseEpic(ctx, Location{Block: "block:pc"}, req2)
+	res2, err := e.CloseEpicFor(ctx, opC, req2)
 	if err != nil || !res2.Replayed || res2.LifecycleState != store.EpicClosed {
 		t.Fatalf("legacy op replay: %+v %v", res2, err)
 	}

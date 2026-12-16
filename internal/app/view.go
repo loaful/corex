@@ -20,7 +20,7 @@ import (
 // message, writing a receipt, or reading a mailbox as its owner. The
 // session's watcher writes it to view.json whenever the session's pulse
 // moves (refreshView), in two tiers, and a read carries the lead's recorded
-// hand-back whole (RecordHandBack):
+// hand-back whole (RecordHandBackWith):
 //
 //  1. Envelopes: the session's agents and their mail headers (what events
 //     shows) and the open obligations amq finds without reading a body
@@ -327,14 +327,6 @@ type RefreshRequest struct {
 type RefreshResult struct {
 	SessionView
 	DryRun bool `json:"dry_run,omitempty"`
-}
-
-// RefreshSessionView rebuilds the view of the lead's session in loc and
-// writes it whole. summary, when set, replaces the lead's narrative;
-// otherwise the last one is kept, and any recorded progress is preserved.
-func (e Env) RefreshSessionView(ctx context.Context, loc Location, summary string) (SessionView, error) {
-	res, err := e.RefreshSessionViewWith(ctx, loc, RefreshRequest{Summary: summary})
-	return res.SessionView, err
 }
 
 // RefreshSessionViewWith validates req, verifies the caller is the session's

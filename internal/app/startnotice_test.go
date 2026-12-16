@@ -53,7 +53,7 @@ func startNoticeOf(e Env, rec agent, mates []core.Peer, unread int) string {
 	if unread > 0 {
 		mail = core.MailSentence(unread, []core.Sender{core.ClassifySender(core.SenderVerdict{Committed: true, Op: core.OpSend, HasToken: true, From: "codex-03"})}, e.SelfBin)
 	}
-	return e.identityNotice(context.Background(), Adoption{Agent: rec, Role: rec.Role, Session: rec.SessionID, Mates: mates}, mail)
+	return core.StartNotice(e.identityParts(context.Background(), Adoption{Agent: rec, Role: rec.Role, Session: rec.SessionID, Mates: mates}, mail))
 }
 
 // lineStarts lists the notice's lines that start with prefix.
