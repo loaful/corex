@@ -411,8 +411,9 @@ func wordsOf(chain store.GrantChain, k int) string {
 	return ""
 }
 
-// AmendView is a proposal with what became of it: State (store.AmendStates),
-// the Revision an approval made, and the Reason a void one gives. Intact
+// AmendView is a proposal with what became of it: State (store.AmendProposed,
+// store.AmendApproved, store.AmendDropped, or store.AmendVoid), the Revision
+// an approval made, and the Reason a void one gives. Intact
 // says its proposal_sha256 still matches its fields.
 type AmendView struct {
 	store.Amendment

@@ -134,3 +134,62 @@ func piAdmittedLater(t *testing.T, node, admit string) {
 		t.Errorf("idle mail did not wake the admitted Pi: %q\n%s", got, out)
 	}
 }
+
+// The extension reports Pi's session file with every hook, wherever Pi's
+// --session-dir or settings put it, so the watchdog reads that transcript;
+// a Pi whose session manager has no getSessionFile sends none.
+func TestPiExtensionReportsItsSessionFile(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	const driver = `
+process.env.REX_BLOCK = "block:x";
+const { default: extension } = await import(process.argv[2]);
+const handlers = {};
+extension({ on: (name, fn) => { handlers[name] = fn; }, sendMessage: () => {}, setSessionName: () => {} });
+const sm = process.argv[3] === "file"
+	? { getSessionId: () => "s1", getSessionFile: () => "/sessions/2026_s1.jsonl" }
+	: { getSessionId: () => "s1" };
+await handlers.session_start({}, { sessionManager: sm });
+await handlers.before_agent_start({});
+process.exit(0);
+`
+	dir := t.TempDir()
+	stub := filepath.Join(dir, "adapter")
+	if err := os.WriteFile(stub, []byte("#!/bin/sh\ncat >>\"$LOG\"\necho >>\"$LOG\"\necho '{}'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ext := filepath.Join(dir, "extension.mjs")
+	if err := os.WriteFile(ext, []byte(piExtension(stub)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	drv := filepath.Join(dir, "driver.mjs")
+	if err := os.WriteFile(drv, []byte(driver), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ mode, want string }{
+		{"file", `"transcript_path":"/sessions/2026_s1.jsonl"`},
+		{"none", ""},
+	} {
+		log := filepath.Join(dir, c.mode+".log")
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		cmd := exec.CommandContext(ctx, node, drv, ext, c.mode)
+		cmd.Env = append(os.Environ(), "LOG="+log)
+		out, err := cmd.CombinedOutput()
+		cancel()
+		if err != nil {
+			t.Fatalf("%s: node: %v\n%s", c.mode, err, out)
+		}
+		raw, _ := os.ReadFile(log)
+		lines := strings.Fields(strings.TrimSpace(string(raw)))
+		if len(lines) != 2 {
+			t.Fatalf("%s: %d hook payloads, want 2:\n%s", c.mode, len(lines), raw)
+		}
+		for _, l := range lines {
+			if c.want != "" && !strings.Contains(l, c.want) || c.want == "" && strings.Contains(l, "transcript_path") {
+				t.Errorf("%s: payload %s", c.mode, l)
+			}
+		}
+	}
+}

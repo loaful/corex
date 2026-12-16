@@ -90,10 +90,24 @@ func runHook(args []string, s out.Streams, getenv func(string) string, stdin io.
 		reply(app.Reply{})
 		return 0 // outside Rex the adapter does nothing
 	}
-	env, err := app.NewEnv(loc.Server)
-	if err != nil {
+	if app.Ignored(event, kind, in) {
+		reply(app.Reply{}) // no seat, so no prerequisite to tell it of
+		return 0
+	}
+	// A SessionStart that fails for a missing prerequisite also tells the
+	// agent (app.PrerequisiteNotice); every failure is logged.
+	failed := func(err error) int {
+		if notice := app.PrerequisiteNotice(err); notice != "" && event == app.EventSessionStart {
+			fmt.Fprintf(log, "%v\n", err)
+			reply(app.Reply{Notice: notice})
+			return 0
+		}
 		reply(app.Reply{})
 		return hookFail(s, log, err)
+	}
+	env, err := app.NewEnv(loc.Server)
+	if err != nil {
+		return failed(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	defer cancel()
@@ -104,8 +118,7 @@ func runHook(args []string, s out.Streams, getenv func(string) string, stdin io.
 	}
 	r, err := env.Hook(ctx, event, kind, loc, in)
 	if err != nil {
-		reply(app.Reply{})
-		return hookFail(s, log, err)
+		return failed(err)
 	}
 	reply(r)
 	return 0

@@ -200,15 +200,35 @@ func (p Printer) Raw(markdown string) {
 // or forwards them to stderr (human mode). The adapter's Diagnostics goes
 // here, so housekeeping never puts bytes on a machine caller's stderr.
 type Warnings struct {
-	p     Printer
-	lines []string
-	part  string
+	p       Printer
+	mu      sync.Mutex // a stream's Rex poll writes beside its emitter
+	lines   []string
+	part    string
+	discard bool
 }
 
 // NewWarnings is a collector for p.
 func NewWarnings(p Printer) *Warnings { return &Warnings{p: p} }
 
+// Discard, in machine mode, drops the warnings collected so far and every
+// later one: a stream calls it once its first frame is out, since no
+// envelope will carry them, so a long stream holds none in memory. Human
+// mode forwards each line to stderr as it comes and is unchanged.
+func (w *Warnings) Discard() {
+	if w.p.Mode != Machine {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.discard, w.lines, w.part = true, nil, ""
+}
+
 func (w *Warnings) Write(b []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.discard {
+		return len(b), nil
+	}
 	s := w.part + string(b)
 	for {
 		i := strings.IndexByte(s, '\n')
@@ -223,9 +243,16 @@ func (w *Warnings) Write(b []byte) (int, error) {
 }
 
 // Add records one warning.
-func (w *Warnings) Add(line string) { w.add(line) }
+func (w *Warnings) Add(line string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.add(line)
+}
 
 func (w *Warnings) add(line string) {
+	if w.discard {
+		return
+	}
 	if line = strings.TrimSpace(line); line == "" {
 		return
 	}
@@ -238,6 +265,8 @@ func (w *Warnings) add(line string) {
 
 // Lines are the warnings collected so far (machine mode).
 func (w *Warnings) Lines() []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if w.part != "" {
 		w.add(w.part)
 		w.part = ""

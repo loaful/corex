@@ -156,12 +156,43 @@ type holderVerdict struct {
 	to *rex.Block
 }
 
+// whoamiBy is adoption's first question to Rex, answered by ctx's deadline
+// even when rex's client lingers past it (a child holding its output open):
+// unanswered by then, Rex is, as far as this agent can tell, not answering,
+// and the hook keeps the time to tell a SessionStart so
+// (PrerequisiteNotice).
+func whoamiBy(ctx context.Context, t Terminal) (rex.Server, error) {
+	type answer struct {
+		srv rex.Server
+		err error
+	}
+	done := make(chan answer, 1)
+	go func() {
+		srv, err := t.Whoami(ctx)
+		done <- answer{srv, err}
+	}()
+	var a answer
+	select {
+	case a = <-done:
+	case <-ctx.Done():
+		select {
+		case a = <-done:
+		default:
+			a.err = ctx.Err()
+		}
+	}
+	if a.err != nil && ctx.Err() != nil {
+		a.err = fmt.Errorf("%w: rex whoami did not answer in time: %w", rex.ErrUnreachable, a.err)
+	}
+	return a.srv, a.err
+}
+
 // probeAdoption asks Rex where the agent of loc runs and what holds its
 // conversation, without the lifecycle lock: each question can take seconds
 // on a loaded server.
 func (e Env) probeAdoption(ctx context.Context, loc Location, kind core.Kind, in HookInput) (adoptionProbe, error) {
 	p := adoptionProbe{loc: loc}
-	srv, err := e.Rex.Whoami(ctx)
+	srv, err := whoamiBy(ctx, e.Rex)
 	if err != nil {
 		return p, err
 	}
@@ -263,9 +294,9 @@ func (e Env) probeAdoption(ctx context.Context, loc Location, kind core.Kind, in
 						if !need.Has(core.RoleCaps(r.Role).Standing) {
 							continue
 						}
-						if reason, gone := e.ghostReason(ctx, p.server, r); gone {
+						if reason, gone := e.ghostReason(ctx, r); gone {
 							p.ghosts = append(p.ghosts, holderVerdict{holder: r, reason: reason, gone: true})
-						} else if to, moved := e.movedOut(ctx, p.server, r); moved {
+						} else if to, moved := e.movedOut(ctx, r); moved {
 							p.ghosts = append(p.ghosts, holderVerdict{holder: r, to: &to})
 						}
 					}
@@ -327,7 +358,6 @@ func (e Env) awaitEpicPolicy(ctx context.Context, session string) error {
 type adoptionCommit struct {
 	rec     agent
 	own     agent
-	hasOwn  bool
 	recs    []agent // the records Commit decided on, before its writes
 	arrived bool
 	known   bool
@@ -510,6 +540,16 @@ func (e Env) commitAdoption(ctx context.Context, p adoptionProbe, kind core.Kind
 	if again && own.pid() == p.agentPID {
 		lease.AcquiredAt = own.adoptedAt()
 	}
+	if kind == core.Pi {
+		// Pi's sessions live where its flags and settings put them; its
+		// extension reports the file (agentTail). A payload without one keeps
+		// the path of the same session.
+		if tp, err := in.transcript(); err == nil && tp != "" {
+			lease.TranscriptPath = tp
+		} else if again && own.lease != nil && own.Session() == in.SessionID {
+			lease.TranscriptPath = own.lease.TranscriptPath
+		}
+	}
 	if cwd != "" {
 		id.Cwd = cwd
 	}
@@ -531,15 +571,54 @@ func (e Env) commitAdoption(ctx context.Context, p adoptionProbe, kind core.Kind
 			return c, err
 		}
 	}
+	// Register the local agent process in the per-UID fence before committing
+	// the identity/lease so a fence write failure leaves no half-committed
+	// lease behind and can be retried cleanly. If the subsequent store commit
+	// fails, roll back the fence change.
+	registered, regInc, err := e.registerAgentFence(id, lease)
+	if err != nil {
+		return c, fmt.Errorf("record %s in the agent fence registry: %w", handle, err)
+	}
+	if registered {
+		lease.Incarnation = regInc
+	}
+	sameLocalOwn := hasOwn && own.Live() && own.lease != nil &&
+		localServer(own.lease.Server) && own.lease.Server == lease.Server &&
+		own.lease.Incarnation.PID == lease.Incarnation.PID &&
+		own.lease.Incarnation.StartTime == lease.Incarnation.StartTime
+	registeredLease := lease
+	rollbackFence := func() {
+		if !registered {
+			return
+		}
+		if sameLocalOwn {
+			if _, _, rerr := e.registerAgentFence(own.Identity, *own.lease); rerr != nil {
+				fmt.Fprintf(Diagnostics, "restore agent fence for %s after commit failure: %v\n", own.Handle, rerr)
+			}
+			return
+		}
+		if rerr := e.unregisterAgentFence(registeredLease); rerr != nil {
+			fmt.Fprintf(Diagnostics, "rollback agent fence for %s after commit failure: %v\n", handle, rerr)
+		}
+	}
 	// Leased before the waker starts: whatever happens next, departure and
 	// collection find this lease and retire the handle's waker, which amq
 	// identifies by the handle its saved target names, and a later hook
 	// finishes the adoption.
 	if err := e.Store.PutIdentity(id); err != nil {
+		rollbackFence()
 		return c, err
 	}
-	if lease, err = e.Store.AcquireLease(lease, now); err != nil {
+	acquired, err := e.Store.AcquireLease(lease, now)
+	if err != nil {
+		rollbackFence()
 		return c, err
+	}
+	lease = acquired
+	if hasOwn && own.Live() && own.lease != nil && !sameLocalOwn {
+		if err := e.unregisterAgentFence(*own.lease); err != nil {
+			fmt.Fprintf(Diagnostics, "unregister replaced agent fence for %s: %v\n", own.Handle, err)
+		}
 	}
 	if takeover {
 		// AcquireLease gave this process the next epoch, so a late release
@@ -573,7 +652,7 @@ func (e Env) commitAdoption(ctx context.Context, p adoptionProbe, kind core.Kind
 			return c, fmt.Errorf("consume committed summon %s: %w", in.SummonToken, err)
 		}
 	}
-	c.rec, c.own, c.hasOwn, c.recs = rec, own, hasOwn, recs
+	c.rec, c.own, c.recs = rec, own, recs
 	return c, nil
 }
 
@@ -598,7 +677,7 @@ func (e Env) reconcileAdoption(ctx context.Context, p adoptionProbe, c adoptionC
 	if err := e.ensureSessionWatcher(rec); err != nil {
 		fmt.Fprintf(Diagnostics, "%v\n", err)
 	}
-	decision, err := e.provisionHeld(ctx, rec, c.own.Role)
+	decision, err := e.provisionHeld(ctx, rec)
 	if err != nil {
 		return Adoption{}, err
 	}
@@ -630,12 +709,11 @@ func (e Env) reconcileAdoption(ctx context.Context, p adoptionProbe, c adoptionC
 	return out, nil
 }
 
-// provisionHeld makes rec's mailbox, its doorbell holds (was is the role it
-// had), and its waker follow its lease, under its handle's lock: a roster
-// sweep removes a mailbox only under that lock and only while the lease is
-// not live (roster.go), so a mailbox made here after this adoption's commit
-// is never removed under the agent.
-func (e Env) provisionHeld(ctx context.Context, rec agent, was string) (amq.WakeDecision, error) {
+// provisionHeld makes rec's mailbox and its waker follow its lease, under its
+// handle's lock: a roster sweep removes a mailbox only under that lock and
+// only while the lease is not live (roster.go), so a mailbox made here after
+// this adoption's commit is never removed under the agent.
+func (e Env) provisionHeld(ctx context.Context, rec agent) (amq.WakeDecision, error) {
 	unlock, err := e.Store.LockHandle(ctx, rec.Handle)
 	if err != nil {
 		return 0, err
@@ -905,7 +983,7 @@ func (e Env) admitWithGhostReap(recs []agent, p adoptionProbe, server, session s
 // snapshot), and a live local foreground or Deferred (agent_not_foreground)
 // outcome is never treated as gone, matching Collect's parkIfGone. An
 // unreachable server proves nothing.
-func (e Env) ghostReason(ctx context.Context, server string, r agent) (string, bool) {
+func (e Env) ghostReason(ctx context.Context, r agent) (string, bool) {
 	if reason, gone := incarnationGone(r.Server, r.lease.Incarnation); gone {
 		return reason, true
 	}
@@ -995,7 +1073,7 @@ func blockers(recs []agent, session core.SessionKey, h core.Handle, layout map[s
 // another session than r's record names: the operator moved its window out
 // (rex window move --to keeps the block, its process, and its agent). An
 // unreachable server, or a block Rex no longer places, proves no move.
-func (e Env) movedOut(ctx context.Context, server string, r agent) (rex.Block, bool) {
+func (e Env) movedOut(ctx context.Context, r agent) (rex.Block, bool) {
 	on, err := e.rexOf(r.Server)
 	if err != nil {
 		return rex.Block{}, false

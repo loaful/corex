@@ -4,16 +4,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
-	"reflect"
 	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/loaful/corex/internal/core"
-	toml "github.com/pelletier/go-toml/v2"
 )
 
 // --- native task-list tools ---
@@ -223,7 +220,12 @@ func codexTasksState(config string) (string, error) {
 const codexTasksComment = "# corex: expose update_plan on models that leave it off"
 
 func enableCodexUpdatePlan(config string) error {
-	return writeCodexEdit(config, updatePlanEdits, checkUpdatePlanEdit, "add [tools.update_plan] enabled = true by hand")
+	return writeCodexEdit(
+		config,
+		updatePlanEdits,
+		codexKeyEditCheck([]string{"tools", "update_plan", "enabled"}, true, "the edit did not set tools.update_plan.enabled"),
+		"add [tools.update_plan] enabled = true by hand",
+	)
 }
 
 // updatePlanEdits are the ways to enable tools.update_plan by lines, most
@@ -257,48 +259,4 @@ func updatePlanEdits(lines []string) [][]string {
 		}
 	}
 	return append(edits, slices.Insert(slices.Clone(lines), 0, codexTasksComment, "tools.update_plan.enabled = true"))
-}
-
-func updatePlanSetting(doc map[string]any) (value any, ok bool) {
-	tools, _ := doc["tools"].(map[string]any)
-	up, _ := tools["update_plan"].(map[string]any)
-	value, ok = up["enabled"]
-	return value, ok
-}
-
-// checkUpdatePlanEdit reports whether text is before with only
-// tools.update_plan.enabled set to true.
-func checkUpdatePlanEdit(before map[string]any, text string) error {
-	after := map[string]any{}
-	if err := toml.Unmarshal([]byte(text), &after); err != nil {
-		return fmt.Errorf("the edit would not parse (%v)", err)
-	}
-	if v, ok := updatePlanSetting(after); !ok || v != true {
-		return errors.New("the edit did not set tools.update_plan.enabled")
-	}
-	strip := func(doc map[string]any) map[string]any {
-		out := maps.Clone(doc)
-		if tools, ok := out["tools"].(map[string]any); ok {
-			tools = maps.Clone(tools)
-			if up, ok := tools["update_plan"].(map[string]any); ok {
-				up = maps.Clone(up)
-				delete(up, "enabled")
-				if len(up) == 0 {
-					delete(tools, "update_plan")
-				} else {
-					tools["update_plan"] = up
-				}
-			}
-			if len(tools) == 0 {
-				delete(out, "tools")
-			} else {
-				out["tools"] = tools
-			}
-		}
-		return out
-	}
-	if !reflect.DeepEqual(strip(before), strip(after)) {
-		return errors.New("the edit would change other settings")
-	}
-	return nil
 }

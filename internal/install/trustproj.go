@@ -6,17 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"maps"
 	"os"
 	"path/filepath"
-	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
-
-	toml "github.com/pelletier/go-toml/v2"
 
 	"github.com/loaful/corex/internal/fsutil"
 )
@@ -165,27 +161,22 @@ func claudeLock(ctx context.Context, path string) (func(), error) {
 // CodexProjectTrusted reports whether config marks any of keys
 // trust_level = "trusted". A missing file trusts nothing.
 func CodexProjectTrusted(config string, keys ...string) (bool, error) {
-	c, err := readCodexConfig(config)
-	if err != nil {
-		return false, err
-	}
-	for _, k := range keys {
-		if codexTrustLevel(c.doc, k) == "trusted" {
-			return true, nil
-		}
-	}
-	return false, nil
+	return codexProjectHasTrustLevel(config, "trusted", keys...)
 }
 
 // CodexProjectDistrusted reports whether config marks any of keys
 // trust_level = "untrusted": the user's own "no" to that project.
 func CodexProjectDistrusted(config string, keys ...string) (bool, error) {
+	return codexProjectHasTrustLevel(config, "untrusted", keys...)
+}
+
+func codexProjectHasTrustLevel(config, level string, keys ...string) (bool, error) {
 	c, err := readCodexConfig(config)
 	if err != nil {
 		return false, err
 	}
 	for _, k := range keys {
-		if codexTrustLevel(c.doc, k) == "untrusted" {
+		if codexTrustLevel(c.doc, k) == level {
 			return true, nil
 		}
 	}
@@ -198,8 +189,8 @@ func codexProjects(doc map[string]any) map[string]any {
 }
 
 func codexTrustLevel(doc map[string]any, root string) any {
-	project, _ := codexProjects(doc)[root].(map[string]any)
-	return project["trust_level"]
+	v, _ := codexValue(doc, "projects", root, "trust_level")
+	return v
 }
 
 // TrustCodexProject sets projects."<root>".trust_level = "trusted" in
@@ -217,7 +208,7 @@ func TrustCodexProject(config, root string) (changed bool, err error) {
 	}
 	_, exists := codexProjects(c.doc)[root]
 	edits := func(lines []string) [][]string { return codexTrustEdits(lines, root, exists) }
-	check := func(before map[string]any, text string) error { return checkCodexTrustEdit(before, text, root) }
+	check := codexKeyEditCheck([]string{"projects", root, "trust_level"}, "trusted", "the edit did not trust the project")
 	if err := writeCodexEdit(config, edits, check, fmt.Sprintf("add [projects.%s] trust_level = \"trusted\" by hand", strconv.Quote(root))); err != nil {
 		return false, err
 	}
@@ -232,7 +223,7 @@ var (
 // codexTrustEdits are the ways to trust root by lines: rewrite a
 // trust_level line, insert one after a [projects.…] header, or append the
 // table. A candidate in the wrong table changes another project, so
-// checkCodexTrustEdit refuses it and the next is tried. A project the file
+// codexKeyEditCheck refuses it and the next is tried. A project the file
 // does not hold yet takes the appended table first: each other candidate
 // costs a parse, and a config holds hundreds of projects.
 func codexTrustEdits(lines []string, root string, exists bool) [][]string {
@@ -258,43 +249,4 @@ func codexTrustEdits(lines []string, root string, exists bool) [][]string {
 		}
 	}
 	return append(edits, appended)
-}
-
-// checkCodexTrustEdit reports whether text is before with only
-// projects[root].trust_level set to "trusted".
-func checkCodexTrustEdit(before map[string]any, text, root string) error {
-	after := map[string]any{}
-	if err := toml.Unmarshal([]byte(text), &after); err != nil {
-		return fmt.Errorf("the edit would not parse (%v)", err)
-	}
-	if codexTrustLevel(after, root) != "trusted" {
-		return errors.New("the edit did not trust the project")
-	}
-	strip := func(doc map[string]any) map[string]any {
-		out := maps.Clone(doc)
-		projects, ok := out["projects"].(map[string]any)
-		if !ok {
-			return out
-		}
-		projects = maps.Clone(projects)
-		if project, ok := projects[root].(map[string]any); ok {
-			project = maps.Clone(project)
-			delete(project, "trust_level")
-			if len(project) == 0 {
-				delete(projects, root)
-			} else {
-				projects[root] = project
-			}
-		}
-		if len(projects) == 0 {
-			delete(out, "projects")
-		} else {
-			out["projects"] = projects
-		}
-		return out
-	}
-	if !reflect.DeepEqual(strip(before), strip(after)) {
-		return errors.New("the edit would change other settings")
-	}
-	return nil
 }

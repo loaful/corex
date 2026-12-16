@@ -20,7 +20,7 @@ import (
 func TestInstallCLILegacyStatusAndSetupCleanup(t *testing.T) {
 	work := t.TempDir()
 	bin := filepath.Join(work, "corex")
-	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+	if out, err := exec.Command("go", "build", "-ldflags", fenceFlag(), "-o", bin, ".").CombinedOutput(); err != nil {
 		t.Fatalf("build corex: %v\n%s", err, out)
 	}
 	home := filepath.Join(work, "home")

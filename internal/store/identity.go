@@ -190,6 +190,10 @@ type Lease struct {
 	// finished: the agent has a mailbox, but no waker or notice yet, and a
 	// later hook finishes it.
 	Adopting bool `json:"adopting,omitempty"`
+	// TranscriptPath is the transcript file the harness reported when the
+	// lease was taken, for a harness whose session directory the adapter
+	// cannot know (Pi honors --session-dir and PI_CODING_AGENT_SESSION_DIR).
+	TranscriptPath string `json:"transcript_path,omitempty"`
 }
 
 // Placement is a lease that ended, kept in its Identity: where the agent
@@ -351,6 +355,10 @@ func (s Store) DepartedFrom(server, block string) (Identity, bool, error) {
 	return last, ok, nil
 }
 
+// BeforeWriteLease, if non-nil, runs immediately before AcquireLease writes the
+// lease file. Intended for deterministic final-write fault injection in tests.
+var BeforeWriteLease func(path string) error
+
 // AcquireLease records that l.Handle's agent runs as l.Incarnation in
 // l.BlockID from at, and returns the lease written. The handle needs an
 // identity. A lease the same process already holds keeps its epoch; any
@@ -394,7 +402,13 @@ func (s Store) AcquireLease(l Lease, at time.Time) (Lease, error) {
 	if err := s.PutIdentity(id); err != nil {
 		return Lease{}, err
 	}
-	return l, writeJSONIndent(s.leasePath(l.Handle), l)
+	path := s.leasePath(l.Handle)
+	if BeforeWriteLease != nil {
+		if err := BeforeWriteLease(path); err != nil {
+			return l, err
+		}
+	}
+	return l, writeJSONIndent(path, l)
 }
 
 // FinishAdoption clears the Adopting mark of h's lease at epoch; a lease
@@ -491,7 +505,7 @@ func (s Store) ForgetIdentity(h core.Handle) error {
 		return err
 	}
 	var errs []error
-	for _, p := range []string{s.ledgerPath(h), s.sentCursorPath(h), s.injectLog(h), s.titlePath(h), s.titleStatePath(h), s.taskAskedPath(h), s.turnErrorPath(h), s.turnPath(h), s.turnLockPath(h), s.windowPath(h), s.activityPath(h)} {
+	for _, p := range []string{s.ledgerPath(h), s.sentCursorPath(h), s.injectLog(h), s.titlePath(h), s.titleStatePath(h), s.taskAskedPath(h), s.turnErrorPath(h), s.turnLimitPath(h), s.codexErrorPath(h), s.turnPath(h), s.turnLockPath(h), s.windowPath(h), s.activityPath(h)} {
 		if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			errs = append(errs, err)
 		}
