@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -62,32 +63,43 @@ func TestNotAdoptedRecovery(t *testing.T) {
 // started no session is its own error.
 func TestPartialStartPointsAtTheEpicsView(t *testing.T) {
 	const sess = "session:01a1eac4-f222-7d79-9291-9a8a86d39ec3"
-	notReady := app.EpicResult{SessionID: sess, Linked: true, Lead: app.EpicLead{Status: core.StartupTimeout}}
-	reviveHalf := app.ReviveResult{SessionID: sess, Agents: []app.ReviveAgent{{Handle: "codex-02", Action: app.ReviveRespawned, Status: string(core.StartupTrust)}}}
+	const hub = "/Users/u/my hub's dir"
+	const view = "corex epic show " + sess + ` --hub '/Users/u/my hub'\''s dir'`
+	notReady := app.EpicResult{SessionID: sess, Linked: true, Hub: hub, Lead: app.EpicLead{Status: core.StartupTimeout}}
+	reviveHalf := app.ReviveResult{SessionID: sess, Linked: true, Hub: hub, Agents: []app.ReviveAgent{{Handle: "codex-02", Action: app.ReviveRespawned, Status: string(core.StartupTrust)}}}
 	type outcome struct {
-		name string
-		res  cli.Result
-		err  error
-		opID string
+		name, next string
+		res        cli.Result
+		err        error
+		opID       string
 	}
 	var cases []outcome
-	add := func(name, opID string, res cli.Result, err error) {
-		cases = append(cases, outcome{name, res, err, opID})
+	add := func(name, opID, next string, res cli.Result, err error) {
+		cases = append(cases, outcome{name, next, res, err, opID})
 	}
-	r, err := epicOpened(notReady, nil, "")
-	add("open not ready", "", r, err)
-	r, err = epicOpened(notReady, errors.New("link the Epic: disk full"), "me:open-1")
-	add("open then failed", "me:open-1", r, err)
-	r, err = epicRevived(reviveHalf, nil, "", 90*time.Second)
-	add("revive not ready", "", r, err)
-	r, err = epicRevived(reviveHalf, errors.New("mail the lead: amq down"), "me:revive-1", 90*time.Second)
-	add("revive then failed", "me:revive-1", r, err)
+	r, err := epicOpened(notReady, nil, "", false)
+	add("open not ready", "", view, r, err)
+	r, err = epicOpened(notReady, errors.New("link the Epic: disk full"), "me:open-1", false)
+	add("open then failed", "me:open-1", view, r, err)
+	r, err = epicOpened(notReady, nil, "", true)
+	add("open by a personal agent", "", "corex epic show "+sess, r, err)
+	unlinked := notReady
+	unlinked.Linked = false
+	r, err = epicOpened(unlinked, errors.New("link: disk full"), "", false)
+	add("open whose link failed", "", "", r, err)
+	noHub := app.EpicResult{SessionID: sess, NoHub: true, Lead: app.EpicLead{Status: core.StartupTimeout}}
+	r, err = epicOpened(noHub, nil, "", false)
+	add("open with no Hub", "", "corex epic show "+sess, r, err)
+	r, err = epicRevived(reviveHalf, nil, "", 90*time.Second, false)
+	add("revive not ready", "", view, r, err)
+	r, err = epicRevived(reviveHalf, errors.New("mail the lead: amq down"), "me:revive-1", 90*time.Second, false)
+	add("revive then failed", "me:revive-1", view, r, err)
 	for _, c := range cases {
 		f, ok := fault.As(c.err)
 		if !ok || f.Code != fault.PartialStart || f.Exit() != 7 {
 			t.Fatalf("%s: %v, want partial_start", c.name, c.err)
 		}
-		if c.res.Data == nil || f.Details["session_id"] != sess || f.NextAction != "corex epic show "+sess {
+		if c.res.Data == nil || f.Details["session_id"] != sess || f.NextAction != c.next {
 			t.Errorf("%s: data %v details %v next %q", c.name, c.res.Data, f.Details, f.NextAction)
 		}
 		checkRecovery(t, c.name, f.Hint, f.NextAction)
@@ -95,10 +107,10 @@ func TestPartialStartPointsAtTheEpicsView(t *testing.T) {
 			t.Errorf("%s: hint %q and op id %q", c.name, f.Hint, c.opID)
 		}
 	}
-	if _, err := epicOpened(app.EpicResult{}, app.ErrUsage, ""); !errors.Is(err, app.ErrUsage) {
+	if _, err := epicOpened(app.EpicResult{}, app.ErrUsage, "", false); !errors.Is(err, app.ErrUsage) {
 		t.Errorf("an open that started nothing: %v", err)
 	}
-	if r, err := epicRevived(app.ReviveResult{SessionID: sess}, errors.New("refused"), "", time.Second); err == nil || r.Data != nil {
+	if r, err := epicRevived(app.ReviveResult{SessionID: sess}, errors.New("refused"), "", time.Second, false); err == nil || r.Data != nil {
 		t.Errorf("a revive that touched nothing: %+v %v", r, err)
 	}
 }
@@ -176,4 +188,14 @@ func TestConsultCloseNamesOneTarget(t *testing.T) {
 		{[]string{"consult", "close", "--op-id", "op:1", "--force"}, 2, "usage"},
 		{[]string{"consult", "close", "--receipt", "../bad"}, 2, "invalid_input"},
 	})
+}
+
+// shellWord's output is one word that a POSIX shell reads back as its input.
+func TestShellWordRoundTrips(t *testing.T) {
+	for _, s := range []string{"/plain/dir", "/Users/u/my hub's dir", "a b", `$HOME`, "x;rm -rf y", `back\slash`, "tab\there", "'"} {
+		out, err := exec.Command("sh", "-c", `printf '%s|' `+shellWord(s)).Output()
+		if err != nil || string(out) != s+"|" {
+			t.Errorf("%q: %q (%v)", s, out, err)
+		}
+	}
 }

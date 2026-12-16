@@ -390,7 +390,7 @@ func (e Env) replayConsult(ctx context.Context, op Operator, prev store.ConsultR
 		return ConsultResult{}, fault.New(fault.Conflict, "op id %q's launch never got Rex's confirmation, so its tab cannot be told; nothing was opened again", prev.OpID).
 			With("reason", "uncertain_binding").With("receipt_id", prev.ID).
 			WithHint("look in the Hub session for a tab of this consult and close it there, then dismiss the receipt; a new --op-id opens another consult").
-			WithNext("corex consult close --op-id " + prev.OpID)
+			WithNext("corex consult close --receipt " + prev.ID)
 	}
 	res := e.consultResult(ctx, prev)
 	res.Replayed = true
@@ -638,7 +638,7 @@ func (e Env) DismissUnbound(ctx context.Context, op Operator, receipt, opID stri
 	if err != nil {
 		return res, err
 	}
-	notFound := fault.New(fault.NotFound, "no consult receipt is %s (`corex consult list --closed` lists them)", cmp.Or(receipt, "op id "+opID)).With("kind", "consult")
+	notFound := fault.New(fault.NotFound, "no consult receipt is %s (`corex consult list --include-closed --fields name,receipt_id,status` lists them)", cmp.Or(receipt, "op id "+opID)).With("kind", "consult")
 	if !ok {
 		return res, notFound
 	}
