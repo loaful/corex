@@ -53,7 +53,11 @@ func TestOpenEpicRunsItsAgentsUnattended(t *testing.T) {
 			adoptPane(t, e, "block:epic-1-1", "claude-03", implementerRole)
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			if _, err := e.OpenEpic(ctx, loc, req(goal)); err != nil {
+			op, err := e.ResolveOperator(locEnv(loc, UnattendedEnv, os.Getenv(UnattendedEnv)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := e.OpenEpicFor(ctx, op, req(goal)); err != nil {
 				t.Fatal(err)
 			}
 			panes := term.sessions_[0].panes

@@ -17,10 +17,22 @@ func processAncestorsOf(pid int) ([]proc, error) {
 		if err != nil {
 			return nil, err
 		}
-		procs = append(procs, proc{PID: pid, Name: st.Name})
+		// comm does not name a runtime reliably here (node's is
+		// "MainThread"), and /proc/<pid>/cmdline is one small read, so every
+		// ancestor's argv is read.
+		p := proc{PID: pid, Name: st.Name, Args: readProcArgs(pid)}
+		procs = append(procs, p)
 		pid = st.PPID
 	}
 	return procs, nil
+}
+
+func readProcArgs(pid int) []string {
+	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
+	if err != nil || len(b) == 0 {
+		return nil
+	}
+	return parseProcCmdline(b)
 }
 
 // processStartTime is when pid started, in clock ticks after boot.

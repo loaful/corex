@@ -61,7 +61,7 @@ type CloseResult struct {
 	Slot *EpicSlot `json:"slot,omitempty"`
 }
 
-// CloseEpic closes the Epic session r.Session for the Operator op: it kills the Rex session, parks every live agent recorded in it as
+// CloseEpicFor closes the Epic session r.Session for the Operator op: it kills the Rex session, parks every live agent recorded in it as
 // departed for epic_closed (handles stay reserved for a resume, ReserveFor),
 // removes every link to it the caller's Hub holds, and records the Epic's
 // lifecycle closed. A personal agent closes an Epic linked to its Hub (or
@@ -209,15 +209,6 @@ func (e Env) settleRelease(ctx context.Context, a store.SlotAcquisition) store.S
 	return cur
 }
 
-// CloseEpic is CloseEpicFor the agent in loc, which must be an Operator's.
-func (e Env) CloseEpic(ctx context.Context, loc Location, r CloseRequest) (CloseResult, error) {
-	op, err := e.operatorIn(loc)
-	if err != nil {
-		return CloseResult{SessionID: r.Session, OpID: r.OpID}, err
-	}
-	return e.CloseEpicFor(ctx, op, r)
-}
-
 // closer is who closes an Epic: the Operator, with its gateway endpoint
 // when it is a personal agent, and the Hub directory --hub names.
 type closer struct {
@@ -273,7 +264,7 @@ func (e Env) closedPending(epic core.SessionKey) []agent {
 func (e Env) closeEpic(ctx context.Context, op Operator, r CloseRequest, settle *closeSettle) (CloseResult, error) {
 	res := CloseResult{SessionID: r.Session, OpID: r.OpID}
 	if strings.TrimSpace(r.Asked) == "" {
-		return res, fault.New(fault.ConfirmationRequired, "%s: closing an Epic kills its Rex session and what its panes show; it needs the user's own words asking for it (--asked \"<their words>\")", ErrRefused).
+		return res, fault.New(fault.ConfirmationRequired, "closing an Epic kills its Rex session and what its panes show; it needs the user's own words asking for it (--asked \"<their words>\")").
 			WithCause(ErrRefused).WithNext("corex epic close " + r.Session + " --asked \"<the user's words>\"")
 	}
 	if err := ValidOpID(r.OpID); err != nil {
@@ -292,7 +283,7 @@ func (e Env) closeEpic(ctx context.Context, op Operator, r CloseRequest, settle 
 			return res, err
 		}
 		if c.hubDir != "" && c.me.Hub.Dir() != c.hubDir && !dirWithin(op.Agent.Cwd, c.hubDir) {
-			return res, fmt.Errorf("%w: %s does not work in %s", ErrRefused, op.Agent.Handle, r.Hub)
+			return res, refusal(fault.PermissionDenied, "refused", "%s does not work in %s", op.Agent.Handle, r.Hub)
 		}
 	}
 	hash, err := e.closeHash(c, r)
@@ -334,7 +325,7 @@ func (e Env) closeEpic(ctx context.Context, op Operator, r CloseRequest, settle 
 		if busy, err := e.unsettled(ctx, on, epic); err != nil {
 			return res, err
 		} else if len(busy) > 0 {
-			return res, fault.New(fault.Busy, "%s: not every agent of the Epic is at rest (%s); ask the user again", ErrRefused, strings.Join(busy, "; ")).
+			return res, fault.New(fault.Busy, "not every agent of the Epic is at rest (%s); ask the user again", strings.Join(busy, "; ")).
 				WithCause(ErrRefused).With("reason", "not_at_rest").With("busy", busy).
 				WithHint("--force closes it anyway; use it only when the user says to close it while its agents work").
 				WithNext("corex epic close " + r.Session + " --asked \"<the user's words>\" --force")
@@ -467,7 +458,7 @@ func (e Env) closeTarget(c closer, session string) (core.SessionKey, error) {
 		return core.SessionKey{}, err
 	}
 	if hasPolicy && p.Hub() {
-		return core.SessionKey{}, fmt.Errorf("%w: %s is a Hub's Rex session, not an Epic's", ErrRefused, session)
+		return core.SessionKey{}, refusal(fault.PermissionDenied, "refused", "%s is a Hub's Rex session, not an Epic's", session)
 	}
 	links, err := e.linksToEpic(session)
 	if err != nil {
@@ -521,7 +512,7 @@ func (e Env) epicHubDirs(session string) ([]string, error) {
 }
 
 func notOfHub(session, dir string) error {
-	return fmt.Errorf("%w: %s is not an Epic of the Hub %s (`corex epic list --hub %s` lists them)", ErrRefused, session, dir, dir)
+	return refusal(fault.PermissionDenied, "refused", "%s is not an Epic of the Hub %s (`corex epic list --hub %s` lists them)", session, dir, dir)
 }
 
 // linksToEpic is every recorded link to the Epic session.
@@ -692,7 +683,7 @@ func (e Env) linkTo(caller agent, me core.Endpoint, session string) (core.Link, 
 			return l, nil
 		}
 	}
-	return core.Link{}, fmt.Errorf("%w: %s is not an Epic linked to %s or its Hub (`corex epic list` lists them); a session you did not open is the user's to close", ErrRefused, session, caller.Handle)
+	return core.Link{}, refusal(fault.PermissionDenied, "refused", "%s is not an Epic linked to %s or its Hub (`corex epic list` lists them); a session you did not open is the user's to close", session, caller.Handle)
 }
 
 // unsettled names each live agent of epic whose role a close waits for
@@ -781,7 +772,7 @@ func (e Env) unrestIn(ctx context.Context, on Terminal, rec *agent, block, name 
 // lifecycle lock, as departed for epic_closed. Unlike a departure (park) it
 // tells nobody: everyone it would tell was in the session that was just
 // killed.
-func (e Env) parkClosed(ctx context.Context, epic core.SessionKey) ([]core.Handle, error) {
+func (e Env) parkClosed(epic core.SessionKey) ([]core.Handle, error) {
 	recs, err := e.agents()
 	if err != nil {
 		return nil, err

@@ -311,9 +311,12 @@ func TestSignalledCommandAnswersWithTheSignal(t *testing.T) {
 // --json, --text, and --help are global only where a flag stands: as the
 // value of a flag that takes one, or after --, they are that value.
 func TestGlobalsAreNotFlagValues(t *testing.T) {
-	r := &Registry{Commands: []*Command{{Path: []string{"mail", "send"}, Tier: TierRead, Examples: []string{"a", "b"},
-		Flags: []Flag{{Name: "body", Value: Value{Kind: KindBody}}, {Name: "to", Value: Value{Kind: KindHandle}}, {Name: "dry-run", Value: Value{Kind: KindBool}}},
-		Run:   func(*Ctx, Input) (Result, error) { return Result{}, nil }}}}
+	r := &Registry{
+		Groups: []Group{{Path: []string{"mail"}, Summary: "mail commands"}},
+		Commands: []*Command{{Path: []string{"mail", "send"}, Tier: TierRead, Examples: []string{"a", "b"},
+			Flags: []Flag{{Name: "body", Value: Value{Kind: KindBody}}, {Name: "to", Value: Value{Kind: KindHandle}}, {Name: "dry-run", Value: Value{Kind: KindBool}}},
+			Run:   func(*Ctx, Input) (Result, error) { return Result{}, nil }}},
+	}
 	if err := r.Finish(); err != nil {
 		t.Fatal(err)
 	}
@@ -356,6 +359,7 @@ func TestAllowedFieldsCheckedBeforeGuard(t *testing.T) {
 		},
 	}
 	r := &Registry{
+		Groups:   []Group{{Path: []string{"demo"}, Summary: "demo commands"}},
 		Commands: []*Command{cmd},
 		OperatorGate: func(func(string) string, bool) error {
 			guardCalls++
@@ -386,5 +390,263 @@ func TestAllowedFieldsCheckedBeforeGuard(t *testing.T) {
 	r.OperatorGate = func(func(string) string, bool) error { return nil }
 	if code, body := exec("demo", "show", "--input", `{"fields":"id,bogus"}`); code != 2 || !strings.Contains(body, `"code":"invalid_input"`) || runCalls != 0 {
 		t.Fatalf("bad --input fields: code=%d runCalls=%d body=%s", code, runCalls, body)
+	}
+}
+
+func TestRegistryFinishValidatesGroups(t *testing.T) {
+	noop := func(*Ctx, Input) (Result, error) { return Result{}, nil }
+	cmd := func(path ...string) *Command {
+		return &Command{Path: path, Tier: TierRead, Examples: []string{"a", "b"}, Run: noop}
+	}
+
+	// Missing intermediate group prefix fails.
+	r := &Registry{
+		Groups:   []Group{{Path: []string{"epic"}, Summary: "Epics"}},
+		Commands: []*Command{cmd("epic", "amend"), cmd("epic", "amend", "list")},
+	}
+	if err := r.Finish(); err == nil || !strings.Contains(err.Error(), `missing group declaration for "epic amend"`) {
+		t.Fatalf("missing group prefix: got %v, want missing group declaration", err)
+	}
+
+	// Declared group with empty or whitespace summary fails.
+	r = &Registry{
+		Groups: []Group{
+			{Path: []string{"epic"}, Summary: "Epics"},
+			{Path: []string{"epic", "amend"}, Summary: "   "},
+		},
+		Commands: []*Command{cmd("epic", "amend"), cmd("epic", "amend", "list")},
+	}
+	if err := r.Finish(); err == nil || !strings.Contains(err.Error(), `empty summary`) {
+		t.Fatalf("empty group summary: got %v, want empty summary error", err)
+	}
+
+	// Duplicate group fails.
+	r = &Registry{
+		Groups: []Group{
+			{Path: []string{"epic"}, Summary: "Epics"},
+			{Path: []string{"epic"}, Summary: "Duplicate"},
+		},
+		Commands: []*Command{cmd("epic", "list")},
+	}
+	if err := r.Finish(); err == nil || !strings.Contains(err.Error(), `duplicate group`) {
+		t.Fatalf("duplicate group: got %v, want duplicate group error", err)
+	}
+
+	// All prefixes declared with non-empty summaries succeeds.
+	r = &Registry{
+		Groups: []Group{
+			{Path: []string{"epic"}, Summary: "Epics"},
+			{Path: []string{"epic", "amend"}, Summary: "Grant amendments"},
+		},
+		Commands: []*Command{cmd("epic", "amend"), cmd("epic", "amend", "list")},
+	}
+	if err := r.Finish(); err != nil {
+		t.Fatalf("valid multi-level groups failed: %v", err)
+	}
+}
+
+func TestCommandHelpSubcommandsFlagsAndBareParent(t *testing.T) {
+	noop := func(*Ctx, Input) (Result, error) { return Result{}, nil }
+	r := &Registry{
+		Groups: []Group{
+			{Path: []string{"epic"}, Summary: "Epics"},
+			{Path: []string{"epic", "amend"}, Summary: "Grant amendments"},
+		},
+		Commands: []*Command{
+			{
+				Path:     []string{"epic", "amend"},
+				Summary:  "propose an amendment",
+				Args:     []Arg{{Name: "session", Required: true, Value: Value{Kind: KindSessionID}, Help: "the Epic"}},
+				Flags:    []Flag{{Name: "op-id", Required: true, Value: Value{Kind: KindOpID}, Help: "operation id"}, {Name: "hub", Value: Value{Kind: KindDir}, Help: "hub dir"}},
+				Tier:     TierUndoable,
+				Examples: []string{"a", "b"},
+				Run:      noop,
+			},
+			{
+				Path:     []string{"epic", "amend", "list"},
+				Summary:  "list amendments",
+				Tier:     TierRead,
+				Examples: []string{"a", "b"},
+				Run:      noop,
+			},
+			{
+				Path:     []string{"epic", "amend", "approve"},
+				Summary:  "approve an amendment",
+				Tier:     TierOutward,
+				Examples: []string{"a", "b"},
+				Run:      noop,
+			},
+			{
+				Path:     []string{"version"},
+				Summary:  "print version",
+				Tier:     TierRead,
+				Examples: []string{"a", "b"},
+				Run:      noop,
+			},
+		},
+	}
+	if err := r.Finish(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Parent command help renders Subcommands, populates Help.Commands, aligns flags, and marks required flags.
+	amendHelp := r.commandHelp(r.Find("epic", "amend"))
+	if len(amendHelp.Commands) != 2 || amendHelp.Commands[0].Name != "epic amend list" || amendHelp.Commands[1].Name != "epic amend approve" {
+		t.Fatalf("amendHelp.Commands = %+v", amendHelp.Commands)
+	}
+	for _, want := range []string{
+		"\nSubcommands:\n",
+		"  list     list amendments\n",
+		"  approve  approve an amendment\n",
+		"\nFlags:\n",
+		"  --op-id          (op_id) operation id (required)\n",
+		"  --hub            (dir) hub dir\n",
+		"  --json | --text  output mode (default: text on a terminal, JSON otherwise)\n",
+	} {
+		if !strings.Contains(amendHelp.Text, want) {
+			t.Errorf("amendHelp.Text missing %q:\n%s", want, amendHelp.Text)
+		}
+	}
+
+	// Zero-flag leaf command still prints Flags: heading and omits commands in JSON.
+	verHelp := r.commandHelp(r.Find("version"))
+	if len(verHelp.Commands) != 0 {
+		t.Fatalf("leaf command populated Commands: %+v", verHelp.Commands)
+	}
+	raw, err := json.Marshal(verHelp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), `"commands"`) {
+		t.Errorf("leaf command Help JSON should omit commands: %s", raw)
+	}
+	if !strings.Contains(verHelp.Text, "\nFlags:\n  --json | --text  output mode") {
+		t.Errorf("zero-flag command missing Flags heading:\n%s", verHelp.Text)
+	}
+
+	// Bare invocation of parent command reports subcommands and signature; non-bare keeps normal parse error.
+	exec := func(args ...string) (int, string) {
+		var o, e bytes.Buffer
+		p := out.Printer{Streams: out.Streams{Stdout: &o, Stderr: &e}, Mode: out.Machine}
+		code := r.Execute(&Ctx{Context: context.Background(), Getenv: func(string) string { return "" }, Out: p}, args)
+		return code, o.String()
+	}
+	code, body := exec("epic", "amend")
+	var env struct {
+		Error *struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(body), &env); err != nil {
+		t.Fatalf("decode bare epic amend: %v (%s)", err, body)
+	}
+	if code != 2 || env.Error == nil || env.Error.Code != "usage" || !strings.Contains(env.Error.Message, "list, approve") || !strings.Contains(env.Error.Message, "corex epic amend <session>") {
+		t.Errorf("bare epic amend: code=%d err=%+v", code, env.Error)
+	}
+	code, body = exec("epic", "amend", "session:01a1eac4-f222-7d79-9291-9a8a86d39ec3")
+	if code != 2 || !strings.Contains(body, "--op-id is required") {
+		t.Errorf("non-bare epic amend: code=%d body=%s", code, body)
+	}
+}
+
+// A flag answers to its aliases as to its name, on the command line and in
+// --input, never both at once; Finish refuses aliases that collide.
+func TestFlagAliasesAndFinishGuardrails(t *testing.T) {
+	sid := "session:01a1eac4-f222-7d79-9291-9a8a86d39ec3"
+	cmd := &Command{
+		Path:  []string{"demo", "list"},
+		Tier:  TierRead,
+		Input: true,
+		Args:  []Arg{{Name: "seq", Value: Value{Kind: KindInt, Min: 1, Max: 100}}},
+		Flags: []Flag{
+			{Name: "session", Aliases: []string{"epic"}, Value: Value{Kind: KindSessionID}, Help: "filter by session"},
+		},
+		Examples: []string{"corex demo list", "corex demo list --session " + sid},
+		Run:      func(*Ctx, Input) (Result, error) { return Result{}, nil },
+	}
+	r := &Registry{
+		Groups:   []Group{{Path: []string{"demo"}, Summary: "demo commands"}},
+		Commands: []*Command{cmd},
+	}
+	if err := r.Finish(); err != nil {
+		t.Fatalf("Finish: %v", err)
+	}
+
+	// Canonical and alias both populate in.Str("session").
+	inCanon, err := cmd.parse([]string{"--session", sid})
+	if err != nil || inCanon.Str("session") != sid {
+		t.Fatalf("canonical flag: %+v %v", inCanon, err)
+	}
+	inAlias, err := cmd.parse([]string{"--epic", sid})
+	if err != nil || inAlias.Str("session") != sid {
+		t.Fatalf("alias flag: %+v %v", inAlias, err)
+	}
+	// Passing both canonical and alias on the CLI is a usage error.
+	if _, err := cmd.parse([]string{"--session", sid, "--epic", sid}); err == nil {
+		t.Error("passing both --session and --epic on CLI was accepted")
+	} else if f, ok := fault.As(err); !ok || f.Code != fault.Usage {
+		t.Errorf("both --session and --epic: got %v, want usage", err)
+	}
+	// ScanGlobals recognizes aliased value flags so --epic --help is not --help.
+	if g := r.ScanGlobals([]string{"demo", "list", "--epic", "--help"}); g.Help {
+		t.Errorf("ScanGlobals treated aliased flag value --help as global: %+v", g)
+	}
+
+	// mergeInput accepts alias, accepts KindInt positional arg, and rejects canonical+alias duplicates.
+	merge := func(raw string, args ...string) (Input, error) {
+		in, err := cmd.parse(append(args, "--input", raw))
+		if err != nil {
+			return in, err
+		}
+		return cmd.mergeInput(in, []byte(raw))
+	}
+	if in, err := merge(`{"epic":"` + sid + `","seq":42}`); err != nil || in.Str("session") != sid || in.Arg("seq") != "42" {
+		t.Fatalf("mergeInput alias + int arg: %+v %v", in, err)
+	}
+	if _, err := merge(`{"session":"` + sid + `","epic":"` + sid + `"}`); err == nil {
+		t.Error("mergeInput accepted both canonical flag and alias in same JSON object")
+	} else if f, ok := fault.As(err); !ok || f.Code != fault.Usage {
+		t.Errorf("canonical+alias JSON: got %v, want usage", err)
+	}
+	if _, err := merge(`{"session":"`+sid+`"}`, "--epic", sid); err == nil {
+		t.Error("mergeInput accepted alias on CLI and canonical flag in --input")
+	} else if f, ok := fault.As(err); !ok || f.Code != fault.Usage {
+		t.Errorf("CLI alias + JSON canonical: got %v, want usage", err)
+	}
+	if _, err := merge(`{"seq":null}`); err == nil {
+		t.Error("mergeInput accepted null for KindInt positional arg")
+	}
+
+	// Help text names each alias.
+	if h := r.commandHelp(cmd); !strings.Contains(h.Text, "(alias: --epic)") {
+		t.Errorf("commandHelp missing alias note:\n%s", h.Text)
+	}
+
+	// Registry.Finish rejects duplicate, colliding, reserved, and empty aliases.
+	badSpecs := []struct {
+		name  string
+		flags []Flag
+	}{
+		{"duplicate alias on same flag", []Flag{{Name: "session", Aliases: []string{"epic", "epic"}, Value: Value{Kind: KindSessionID}}}},
+		{"alias equals own name", []Flag{{Name: "session", Aliases: []string{"session"}, Value: Value{Kind: KindSessionID}}}},
+		{"alias collides with another flag", []Flag{{Name: "session", Aliases: []string{"hub"}, Value: Value{Kind: KindSessionID}}, {Name: "hub", Value: Value{Kind: KindDir}}}},
+		{"reserved alias", []Flag{{Name: "session", Aliases: []string{"help"}, Value: Value{Kind: KindSessionID}}}},
+		{"empty alias", []Flag{{Name: "session", Aliases: []string{""}, Value: Value{Kind: KindSessionID}}}},
+	}
+	for _, tc := range badSpecs {
+		bad := &Registry{
+			Groups: []Group{{Path: []string{"bad"}, Summary: "bad commands"}},
+			Commands: []*Command{{
+				Path:     []string{"bad", "cmd"},
+				Tier:     TierRead,
+				Flags:    tc.flags,
+				Examples: []string{"a", "b"},
+				Run:      func(*Ctx, Input) (Result, error) { return Result{}, nil },
+			}},
+		}
+		if err := bad.Finish(); err == nil {
+			t.Errorf("Finish accepted %s", tc.name)
+		}
 	}
 }

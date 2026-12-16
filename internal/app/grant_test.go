@@ -56,7 +56,11 @@ func openGrant(t *testing.T, e Env, r EpicRequest) EpicResult {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	res, err := e.OpenEpic(ctx, Location{Block: "block:me"}, r)
+	op, err := e.ResolveOperator(paneEnv("block:me"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := e.OpenEpicFor(ctx, op, r)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,6 +176,10 @@ func TestOpenEpicGrantRefusesAMalformedGoal(t *testing.T) {
 	if err := os.WriteFile(goal, []byte("GOAL: x\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	op, err := e.ResolveOperator(paneEnv("block:me"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	for name, c := range map[string]struct {
 		r    EpicRequest
 		want error
@@ -184,7 +192,7 @@ func TestOpenEpicGrantRefusesAMalformedGoal(t *testing.T) {
 		"nothing":        {EpicRequest{}, ErrRefused},
 	} {
 		c.r.Name, c.r.Dir = "bad", dir
-		if _, err := e.OpenEpic(context.Background(), Location{Block: "block:me"}, c.r); !errors.Is(err, c.want) {
+		if _, err := e.OpenEpicFor(context.Background(), op, c.r); !errors.Is(err, c.want) {
 			t.Errorf("%s: %v, want %v", name, err, c.want)
 		}
 	}

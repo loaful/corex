@@ -106,7 +106,7 @@ func TestPersonalPeerMail(t *testing.T) {
 			t.Errorf("%s got refused mail %v", h, ids)
 		}
 	}
-	if pv, err := e.PreviewPost(Location{Block: "block:claude-02"}, []core.Handle{"claude-03", "claude-07"}, ""); !refusedFor(err, core.ReasonPersonalOnly) ||
+	if pv, err := e.PreviewPostWithOptions(Location{Block: "block:claude-02"}, PostPreviewOptions{To: []core.Handle{"claude-03", "claude-07"}}); !refusedFor(err, core.ReasonPersonalOnly) ||
 		len(pv.Recipients) != 2 || !pv.Recipients[0].Allow || pv.Recipients[0].Reason != core.ReasonPersonalPeer || pv.Recipients[1].Allow {
 		t.Errorf("--dry-run to a peer and another Hub's personal: %+v %v", pv, err)
 	}

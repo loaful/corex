@@ -10,7 +10,7 @@ A running Epic's grant changes only through an amendment. Mail of any kind
 ```bash
 corex epic amend <session_id> --goal <new goal file> --asked "<the user's words>" --op-id <id>
 corex epic amend <session_id> --release "<item>=<target>" --asked "<the user's words>" --op-id <id>
-corex epic amend list [--epic <session_id>] [--all]
+corex epic amend list [--session <session_id>] [--all]
 corex epic amend show am-7 --text
 corex epic amend approve am-7 --expected-sha256 <proposal_sha256> --asked "<the user's yes, verbatim>"
 corex epic amend drop am-7
@@ -64,6 +64,13 @@ The grant is the head revision `corex epic grant` returns:
 are the whole grant, `drift` when the contract moved). Re-read it on a
 `grant r<K>` notice, on resume, and before each reserved step. `epic show`,
 `epic list`, and your start notice name the same head (`grant_revision`).
+
+If the user types into the lead's pane something only the Hub may do (such as
+"approve" on an amendment), flag the Hub once with
+`corex epic attention --reason in_pane_reply --summary "<what waits>"`, tell the
+user approval happens in their Hub/personal agent, and wait for the verified
+revision (`corex epic grant`). `epic attention` never replaces a final blocked
+hand-back.
 
 Declare the revision you verified DONE WHEN against when you hand back:
 

@@ -41,21 +41,40 @@ func epicOpen(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	defer cancel()
 	res, err := env.OpenEpicFor(ctx, op, app.EpicRequest{Name: in.Arg("name"), Dir: in.Str("cwd"), Goal: goalFile, GoalText: goalText,
 		Asked: asked, Harness: in.Str("harness"), Crew: in.Str("crew"), Hub: in.Str("hub"), OpID: in.Str("op-id"), DryRun: in.DryRun()})
+	return epicOpened(res, err, in.Str("op-id"), op.Personal())
+}
+
+// epicOpened is epic open's answer to what OpenEpicFor did: a session that
+// started is the result even when part of the open failed (partial_start).
+func epicOpened(res app.EpicResult, err error, opID string, personal bool) (cli.Result, error) {
+	next := epicShowNext(res.SessionID, res.Hub, res.Linked, res.NoHub, personal)
 	switch {
 	case res.SessionID == "" && err != nil:
 		return cli.Result{}, err
 	case err != nil:
-		return cli.Result{Data: res}, fault.New(fault.PartialStart, "the Epic's session %s started, then: %v", res.SessionID, app.Classify(err).Message).
+		return cli.Result{Data: res}, partialStart("open", res.SessionID, opID, next, "the Epic's session %s started, then: %v", res.SessionID, app.Classify(err).Message).
 			With("cause", app.Classify(err).Code)
 	case !res.DryRun && !res.Ready():
-		return cli.Result{Data: res}, fault.New(fault.PartialStart, "the Epic's session %s started, but not every agent was adopted or linked; the user should look at its panes", res.SessionID)
+		return cli.Result{Data: res}, partialStart("open", res.SessionID, opID, next, "the Epic's session %s started, but not every agent was adopted or linked; the user should look at its panes", res.SessionID)
 	}
 	return cli.Result{Data: res}, nil
 }
 
+// stdinReaders is how many of values read stdin ("-"): only one of a
+// command's --input and its text flags may.
+func stdinReaders(values ...string) int {
+	n := 0
+	for _, v := range values {
+		if v == "-" {
+			n++
+		}
+	}
+	return n
+}
+
 // epicGoal is the goal contract --goal names: a file's path as given, or
 // with "-" the text piped in on stdin, read to one byte past app.EpicGoalMax
-// so OpenEpic refuses an oversized one whole rather than a cut one. Empty
+// so OpenEpicFor refuses an oversized one whole rather than a cut one. Empty
 // stdin is refused here: it would leave the Epic with no contract.
 func epicGoal(goal string, stdin io.Reader) (file, text string, err error) {
 	if goal != "-" {
@@ -85,6 +104,9 @@ func readText(v string, stdin io.Reader) (string, error) {
 // epicClose closes an Epic for the Operator running it, on the user's words (--asked, the named confirmation, checked before anything
 // else so a missing one is exit 2 anywhere).
 func epicClose(c *cli.Ctx, in cli.Input) (cli.Result, error) {
+	if stdinReaders(in.Str("input"), in.Str("asked")) > 1 {
+		return cli.Result{}, cli.Usage(c.Cmd, "--input - and --asked - both read stdin: give one of them as a file or text")
+	}
 	session := in.Arg("session")
 	asked, err := readText(in.Str("asked"), c.Stdin)
 	if err != nil {
@@ -113,6 +135,9 @@ func epicClose(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 // personal agent of a Hub it is linked to or for the user; what it began is
 // in data even when part of it failed, which exits 7 (partial_start).
 func epicRevive(c *cli.Ctx, in cli.Input) (cli.Result, error) {
+	if stdinReaders(in.Str("input"), in.Str("asked")) > 1 {
+		return cli.Result{}, cli.Usage(c.Cmd, "--input - and --asked - both read stdin: give one of them as a file or text")
+	}
 	asked, err := readText(in.Str("asked"), c.Stdin)
 	if err != nil {
 		return cli.Result{}, err
@@ -127,14 +152,22 @@ func epicRevive(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	defer cancel()
 	res, err := env.ReviveEpic(ctx, c.Getenv, app.ReviveRequest{Session: in.Arg("session"), Asked: strings.TrimSpace(asked),
 		OpID: in.Str("op-id"), Timeout: timeout, DryRun: in.DryRun()})
+	return epicRevived(res, err, in.Str("op-id"), timeout, op.Personal())
+}
+
+// epicRevived is epic revive's answer to what ReviveEpic did: once it typed
+// into a block or opened a tab, that is the result even when part of it
+// failed (partial_start).
+func epicRevived(res app.ReviveResult, err error, opID string, timeout time.Duration, personal bool) (cli.Result, error) {
+	next := epicShowNext(res.SessionID, res.Hub, res.Linked, res.NoHub, personal)
 	switch {
 	case err != nil && !res.Touched():
 		return cli.Result{}, err
 	case err != nil:
-		return cli.Result{Data: res}, fault.New(fault.PartialStart, "part of the Epic %s was revived, then: %v", res.SessionID, app.Classify(err).Message).
+		return cli.Result{Data: res}, partialStart("revive", res.SessionID, opID, next, "part of the Epic %s was revived, then: %v", res.SessionID, app.Classify(err).Message).
 			With("cause", app.Classify(err).Code)
 	case !res.DryRun && !res.Ready():
-		return cli.Result{Data: res}, fault.New(fault.PartialStart, "the Epic %s was revived, but not every agent was adopted within %s; data says what each one's startup showed", res.SessionID, timeout)
+		return cli.Result{Data: res}, partialStart("revive", res.SessionID, opID, next, "the Epic %s was revived, but not every agent was adopted within %s; data says what each one's startup showed", res.SessionID, timeout)
 	}
 	return cli.Result{Data: res}, nil
 }
@@ -343,6 +376,31 @@ func epicGrant(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		return cli.Result{}, err
 	}
 	return cli.Result{Data: g, Markdown: g.Markdown}, nil
+}
+
+// epicAttention records a manual non-escalating lead flare in the Epic's Hub
+// inbox and rings the Hub's personal agent (app.RecordAttention). Input
+// validation runs strictly before caller resolution or any disk I/O.
+func epicAttention(c *cli.Ctx, in cli.Input) (cli.Result, error) {
+	req, err := app.ParseAttention(app.AttentionRequest{
+		Reason:  in.Str("reason"),
+		Summary: in.Str("summary"),
+		DryRun:  in.DryRun(),
+	})
+	if err != nil {
+		return cli.Result{}, err
+	}
+	env, err := app.NewEnv(c.Getenv("REX_SERVER"))
+	if err != nil {
+		return cli.Result{}, err
+	}
+	ctx, cancel := within(c, 15*time.Second)
+	defer cancel()
+	res, err := env.RecordAttention(ctx, c.Getenv, req)
+	if err != nil {
+		return cli.Result{}, err
+	}
+	return cli.Result{Data: res}, nil
 }
 
 // epicHandback records the lead's whole final report as its session's

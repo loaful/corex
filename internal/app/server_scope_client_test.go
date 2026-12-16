@@ -28,7 +28,7 @@ func TestAHubEntryRingsNoAgentOfAnotherServersSessionOfTheSameID(t *testing.T) {
 	if err := e.AMQ.EnsureMailbox(ctx, e.Paths.Root(), "claude-10"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.RecordHandBack(ctx, Location{Block: "block:o"}, "## Review queue\nPR #9\n"); err != nil {
+	if _, _, err := e.RecordHandBackWith(ctx, Location{Block: "block:o"}, HandBackRequest{Body: "## Review queue\nPR #9\n"}); err != nil {
 		t.Fatal(err)
 	}
 	rings := func(h core.Handle) (n int) {
@@ -185,7 +185,7 @@ func TestAJobsCallerIsCheckedOnItsRecordsServer(t *testing.T) {
 	w.jobHook(t, EventSessionStart)
 	shell := w.e
 	shell.Ancestors = func() ([]proc, error) {
-		return []proc{{os.Getpid(), "corex"}, {999990, "zsh"}, {w.jobPID, "claude"}}, nil
+		return []proc{{PID: os.Getpid(), Name: "corex"}, {PID: 999990, Name: "zsh"}, {PID: w.jobPID, Name: "claude"}}, nil
 	}
 	shell.Rex = &fakeTerm{gone: true} // the caller's client reaches another server
 	shell.RexOn = func(string) Terminal { return w.term }

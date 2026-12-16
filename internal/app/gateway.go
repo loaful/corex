@@ -457,10 +457,10 @@ func refused(what string, d core.Decision) error {
 }
 
 // refusal is a refusal carrying its code and details.reason from where it
-// is decided, its message the same "refused by the gateway: …" text, and
-// still matching ErrRefused.
+// is decided: its message says what was refused, and ErrRefused is its
+// cause, so errors.Is still matches.
 func refusal(code fault.Code, reason, format string, a ...any) *fault.Error {
-	return fault.New(code, "%s: %s", ErrRefused, fmt.Sprintf(format, a...)).WithCause(ErrRefused).With("reason", reason)
+	return fault.New(code, format, a...).WithCause(ErrRefused).With("reason", reason)
 }
 
 // refusedSend is refused for from's send to to, pointing a member that tried
@@ -513,20 +513,6 @@ func (e Env) checkedRecipients(from core.Endpoint, to []core.Handle, o Outgoing,
 		eps = append(eps, ep)
 	}
 	return eps, nil
-}
-
-// admits is post's gateway check of send o, run before anything is sent.
-func (e Env) admits(o Outgoing) error {
-	from, err := e.endpointOf(o.From)
-	if err != nil {
-		return err
-	}
-	links, err := e.Store.Links()
-	if err != nil {
-		return err
-	}
-	_, err = e.checkedRecipients(from, o.To, o, links)
-	return err
 }
 
 func (e Env) post(ctx context.Context, o Outgoing) (amq.Sent, []byte, error) {
@@ -816,7 +802,7 @@ func (e Env) exposed(reader core.Handle, m located) error {
 		return err
 	}
 	if !ok {
-		return fmt.Errorf("%w: %s has no record", ErrRefused, reader)
+		return refusal(fault.PermissionDenied, "refused", "%s has no record", reader)
 	}
 	if m.box == amq.BoxSent {
 		if !e.sentHere(rec, m.id, m.header) {
@@ -890,7 +876,7 @@ func (e Env) link(ctx context.Context, loc Location, epic string, link, dryRun b
 		return l, false, errors.New("no AMQ identity for this pane")
 	}
 	if rec.Role != core.PersonalRole {
-		return l, false, fmt.Errorf("%w: only a %s agent links Epics, and %s is %q", ErrRefused, core.PersonalRole, rec.Handle, rec.Role)
+		return l, false, refusal(fault.PermissionDenied, "refused", "only a %s agent links Epics, and %s is %q", core.PersonalRole, rec.Handle, rec.Role)
 	}
 	if epic == "" || epic == rec.SessionID {
 		return l, false, fmt.Errorf("%w: name an Epic session other than your own", ErrUsage)
@@ -1000,19 +986,6 @@ func (e Env) personalLinked(rec agent, session string) (bool, error) {
 		}
 	}
 	return false, nil
-}
-
-// LinksOf lists the links of the Personal agent in loc.
-func (e Env) LinksOf(loc Location) ([]core.Link, error) {
-	rec, ok, err := e.agentIn(loc)
-	if err != nil || !ok {
-		return nil, err
-	}
-	me, err := e.gatewayEndpoint(rec)
-	if err != nil {
-		return nil, err
-	}
-	return e.linkedEpics(me)
 }
 
 // sentHere reports whether rec sent h from where it is now: its provenance

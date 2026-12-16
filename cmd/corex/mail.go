@@ -253,7 +253,7 @@ func messageText(msg map[string]any) func(io.Writer) error {
 		}
 		fmt.Fprintf(w, "\n%s\n", out.Visible(fmt.Sprint(msg["body"])))
 		if msg["truncated"] == true {
-			fmt.Fprintf(w, "[truncated: %v bytes in all; the whole body is in %v]\n", msg["total_bytes"], msg["full_path"])
+			fmt.Fprintf(w, "[truncated: %s bytes in all; the whole body is in %s]\n", out.Visible(fmt.Sprint(msg["total_bytes"])), out.Visible(fmt.Sprint(msg["full_path"])))
 		}
 		return nil
 	}
@@ -316,6 +316,7 @@ func drainedForTurnText(drained, passive []map[string]any, rem app.DrainRemainin
 		total := len(drained) + len(passive)
 		remTotal := rem.Urgent + rem.Eligible + rem.Passive
 		if total == 0 && remTotal == 0 {
+			fmt.Fprintln(w, "No unread messages.")
 			return nil
 		}
 		field := func(it map[string]any, k string) string {
@@ -353,6 +354,7 @@ func drainedForTurnText(drained, passive []map[string]any, rem app.DrainRemainin
 func drainedText(m mailbox, drained []map[string]any, withBody bool) func(io.Writer) error {
 	return func(w io.Writer) error {
 		if len(drained) == 0 {
+			fmt.Fprintln(w, "No unread messages.")
 			return nil
 		}
 		field := func(it map[string]any, k string) string {
@@ -466,11 +468,21 @@ func mailThread(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 }
 
 func mailTrace(c *cli.Ctx, in cli.Input) (cli.Result, error) {
+	id := in.Str("id")
+	switch {
+	case id != "" && in.Arg("id") != "":
+		return cli.Result{}, cli.Usage(c.Cmd, "name the message once: --id or the positional id, not both")
+	case id == "":
+		id = in.Arg("id")
+	}
+	if id == "" {
+		return cli.Result{}, cli.Usage(c.Cmd, "name the message to trace (--id)")
+	}
 	m, err := openMailbox(c)
 	if err != nil {
 		return cli.Result{}, err
 	}
-	args := []string{in.Arg("id"), "--json"}
+	args := []string{id, "--json"}
 	if in.Bool("follow") {
 		args = append(args, "--follow")
 	}
@@ -478,7 +490,7 @@ func mailTrace(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if err := m.run("trace", args, &doc); err != nil {
 		return cli.Result{}, err
 	}
-	return cli.Result{Data: map[string]any{"id": in.Arg("id"), "trace": doc}}, nil
+	return cli.Result{Data: map[string]any{"id": id, "trace": doc}}, nil
 }
 
 func mailDLQList(c *cli.Ctx, in cli.Input) (cli.Result, error) {
@@ -520,7 +532,51 @@ func mailDLQRead(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 			return cli.Result{}, err
 		}
 	}
-	return cli.Result{Data: doc}, nil
+	return cli.Result{Data: doc, Human: dlqMessageText(doc)}, nil
+}
+
+// dlqMessageText renders a dead letter for a person: its failure metadata and
+// message header lines, then its body, every control character made visible.
+func dlqMessageText(doc map[string]any) func(io.Writer) error {
+	return func(w io.Writer) error {
+		if doc == nil {
+			fmt.Fprintln(w, "No dead letter found.")
+			return nil
+		}
+		printed := map[string]bool{
+			"header": true, "body": true, "truncated": true, "total_bytes": true, "full_path": true,
+		}
+		for _, k := range []string{"id", "reason", "error", "attempts", "from", "to", "thread", "subject", "kind", "priority", "created", "failed_at", "box"} {
+			if v, ok := doc[k]; ok {
+				printed[k] = true
+				fmt.Fprintf(w, "%s: %s\n", k, out.Visible(fmt.Sprint(v)))
+			}
+		}
+		if h, ok := doc["header"].(map[string]any); ok {
+			for _, k := range []string{"id", "from", "to", "thread", "subject", "kind", "priority", "created"} {
+				if v, ok := h[k]; ok {
+					fmt.Fprintf(w, "%s: %s\n", k, out.Visible(fmt.Sprint(v)))
+				}
+			}
+		}
+		var extra []string
+		for k := range doc {
+			if !printed[k] {
+				extra = append(extra, k)
+			}
+		}
+		slices.Sort(extra)
+		for _, k := range extra {
+			fmt.Fprintf(w, "%s: %s\n", out.Visible(k), out.Visible(fmt.Sprint(doc[k])))
+		}
+		if body, ok := doc["body"]; ok {
+			fmt.Fprintf(w, "\n%s\n", out.Visible(fmt.Sprint(body)))
+		}
+		if doc["truncated"] == true {
+			fmt.Fprintf(w, "[truncated: %s bytes in all; the whole body is in %s]\n", out.Visible(fmt.Sprint(doc["total_bytes"])), out.Visible(fmt.Sprint(doc["full_path"])))
+		}
+		return nil
+	}
 }
 
 func mailDLQRetry(c *cli.Ctx, in cli.Input) (cli.Result, error) {

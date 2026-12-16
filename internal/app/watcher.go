@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -25,16 +26,127 @@ import (
 // prompt, so these go as mail, which rings a doorbell. One watcher per
 // session reconciles it while its lead is live there.
 
+// watchEvery bounds how late a crash or a closed pane is noticed.
+var watchEvery = 5 * time.Second
+
 const (
-	// watchEvery bounds how late a crash or a closed pane is noticed.
-	watchEvery = 5 * time.Second
 	// watchBudget bounds one look, including waiting for the lifecycle lock.
 	watchBudget = 10 * time.Second
 	// watchGiveUp is how many looks in a row may fail before the watcher
 	// exits: without a Rex server it would otherwise run forever. The
 	// next turn of the session's lead starts a new one.
 	watchGiveUp = 12
+
+	// Bounded retry and exponential backoff settings for watcher catch-up
+	// ringing of un-rung new attention rows.
+	attentionRingMaxAttempts = 5
+	attentionRingBaseBackoff = 10 * time.Second
+	attentionRingMaxBackoff  = 5 * time.Minute
 )
+
+type attentionRingState struct {
+	attempts int
+	nextTry  time.Time
+}
+
+// attentionRingTracker bounds catch-up ringing retries and backoff per inbox
+// DedupeKey across watcher ticks.
+type attentionRingTracker struct {
+	rows map[string]attentionRingState
+}
+
+func newAttentionRingTracker() *attentionRingTracker {
+	return &attentionRingTracker{rows: map[string]attentionRingState{}}
+}
+
+func (t *attentionRingTracker) canTry(key string, now time.Time) bool {
+	if t == nil {
+		return true
+	}
+	st, ok := t.rows[key]
+	if !ok {
+		return true
+	}
+	if st.attempts >= attentionRingMaxAttempts {
+		return false
+	}
+	return st.nextTry.IsZero() || !now.Before(st.nextTry)
+}
+
+func (t *attentionRingTracker) recordFailure(key string, now time.Time) {
+	if t == nil {
+		return
+	}
+	st := t.rows[key]
+	st.attempts++
+	shift := st.attempts - 1
+	if shift > 6 {
+		shift = 6
+	}
+	delay := attentionRingBaseBackoff << shift
+	if delay > attentionRingMaxBackoff {
+		delay = attentionRingMaxBackoff
+	}
+	st.nextTry = now.Add(delay)
+	t.rows[key] = st
+}
+
+func (t *attentionRingTracker) clear(key string) {
+	if t == nil {
+		return
+	}
+	delete(t.rows, key)
+}
+
+func (t *attentionRingTracker) prune(active map[string]struct{}) {
+	if t == nil {
+		return
+	}
+	for k := range t.rows {
+		if _, ok := active[k]; !ok {
+			delete(t.rows, k)
+		}
+	}
+}
+
+// isCatchUpAttentionSubject reports whether subject belongs to the new
+// attention subjects eligible for bounded watcher catch-up ringing. Legacy
+// subjects (waiting_on_the_human, lead_departed) are never swept.
+func isCatchUpAttentionSubject(subject string) bool {
+	if strings.HasPrefix(subject, attentionLeadFlagPfx) {
+		return true
+	}
+	switch subject {
+	case attentionGuardDenied, attentionStopThrash, attentionLeadStalled, attentionLeadError, attentionLeadLimit, attentionWatcherStopped:
+		return true
+	}
+	return false
+}
+
+// ringTracked rings x while respecting tracker's retry bound and backoff;
+// when tracker is nil, it falls back to ringHub directly.
+func (e Env) ringTracked(ctx context.Context, x store.HubInboxEntry, tracker *attentionRingTracker) {
+	if x.HubKey == "" || x.Seq == 0 {
+		return
+	}
+	if tracker == nil {
+		e.ringHub(ctx, x)
+		return
+	}
+	now := e.Now()
+	if !tracker.canTry(x.DedupeKey, now) {
+		return
+	}
+	res, err := e.ringHubStatus(ctx, x)
+	if err == nil && res.Status == NotifyNotified {
+		tracker.clear(x.DedupeKey)
+		return
+	}
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "ring the Hub's personal agent for inbox entry %d: %v\n", x.Seq, err)
+	}
+	tracker.recordFailure(x.DedupeKey, now)
+}
 
 // wakeForDeparture tells rec's session that rec departed, when its lead is
 // involved (core.DepartureMail), and keeps a lead's departure in the Epic's
@@ -166,45 +278,108 @@ func fileName(id string) string { return strings.NewReplacer(":", "_", "/", "_")
 // and the session's view follows what changed. A second watcher finds
 // the lock held and returns.
 func (e Env) WatchSession(ctx context.Context, key core.SessionKey) error {
+	stop, err := e.watchSession(ctx, key)
+	if stop != nil {
+		// After the session's lock is released, so a lead's turn meanwhile
+		// starts the next watcher rather than find this one still there.
+		e.noteWatcherStopped(ctx, key, *stop, err)
+	}
+	return err
+}
+
+// watcherStop is what a watcher that gave up knows of its outage, read
+// under the session's lock: the next watcher may write a newer answer
+// before this one's row is kept.
+type watcherStop struct {
+	keepers  []agent
+	answered time.Time // store.WatchAnswered as the watcher gave up
+}
+
+// watchSession is WatchSession's loop under the session's lock; stop is
+// set when it ended on watchGiveUp failed looks.
+func (e Env) watchSession(ctx context.Context, key core.SessionKey) (stop *watcherStop, err error) {
 	lockCtx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	unlock, err := e.Store.LockWatch(lockCtx, key)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	defer unlock()
+	tracker := newAttentionRingTracker()
+	answered := false // a look has succeeded since this watcher's start or its last failure
+	var keepers []agent
 	for failures := 0; ; {
 		recs, err := e.agents()
 		if err != nil {
-			return err
+			return nil, err
 		}
 		lead, err := e.leadRuleOf(key)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		var keepers []agent
+		keepers = keepers[:0]
 		for _, r := range recs {
 			if watches(r, lead) && r.Server == key.Server && r.SessionID == key.SessionID {
 				keepers = append(keepers, r)
 			}
 		}
 		if len(keepers) == 0 {
-			return nil // nobody left to report to
+			return nil, nil // nobody left to report to
 		}
 		// The roster sweep is host-wide and may take a while the first time:
 		// it runs beside the looks, one process at a time (sweepIfDue).
 		go e.sweepIfDue(ctx)
-		if err := e.watchOnce(ctx, key, keepers); err != nil {
+		if err := e.watchOnceWithTracker(ctx, key, keepers, tracker); err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err() // stopped, not failed
+			}
 			fmt.Fprintf(Diagnostics, "watch %s: %v\n", key.SessionID, err)
+			answered = false
 			if failures++; failures >= watchGiveUp {
-				return err
+				at, aerr := e.Store.WatchAnswered(key)
+				if aerr != nil {
+					fmt.Fprintf(Diagnostics, "watch %s: %v\n", key.SessionID, aerr)
+				}
+				return &watcherStop{keepers: keepers, answered: at}, err
 			}
 		} else {
 			failures = 0
+			if !answered {
+				answered = true
+				if err := e.Store.SetWatchAnswered(key, e.Now()); err != nil {
+					fmt.Fprintf(Diagnostics, "watch %s: %v\n", key.SessionID, err)
+				}
+			}
 		}
 		if !sleep(ctx, watchEvery) {
-			return ctx.Err()
+			return nil, ctx.Err()
 		}
+	}
+}
+
+// noteWatcherStopped keeps watcher_stopped in the Epic's Hub inbox as the
+// watcher gives up: departures, the lead's watchdog, and its attention rows
+// stop until the lead's next turn starts a watcher again. It is kept once
+// per outage: per lead lease and the watcher's last successful look, so the
+// watchers that fail one after another without a look between tell it
+// once, and a later outage after a look is told anew. It goes under the
+// close fence (keepFencedAttentionInHub), so a closing or closed Epic keeps
+// nothing; the row is rung as any other, and caught up when that fails.
+func (e Env) noteWatcherStopped(ctx context.Context, key core.SessionKey, stop watcherStop, cause error) {
+	if len(stop.keepers) == 0 {
+		return
+	}
+	lead, answered := stop.keepers[0], stop.answered
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), watchBudget)
+	defer cancel()
+	body := fmt.Sprintf("The session watcher of Epic %s stopped after %d failed looks in a row (last: %s): departures, the lead's watchdog, and its attention are not reconciled until %s (%s) starts a turn. Check `rex whoami` and `corex epic show %s --fields lifecycle,members`.",
+		lead.SessionID, watchGiveUp, oneLine(cause.Error(), 300), lead.Handle, lead.Role, lead.SessionID)
+	occurrence := lead.adoptedAt().UTC().Format(time.RFC3339Nano) + "/" + answered.UTC().Format(time.RFC3339Nano)
+	kept, added, err := e.keepFencedAttentionInHub(ctx, lead, attentionWatcherStopped, occurrence, body)
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "keep %s of %s in the Hub's inbox: %v\n", attentionWatcherStopped, lead.Handle, err)
+	} else if kept != nil && added {
+		e.ringHub(ctx, *kept)
 	}
 }
 
@@ -234,9 +409,14 @@ func (e Env) superviseWatched(ctx context.Context, key core.SessionKey, keepers 
 
 // watchOnce looks at session key once: it reconciles the session, runs the
 // watchdog for its live lead (among keepers), rebuilds the session's view
-// when it moved (refreshMovedView), and keeps each wait on the user in the
-// Epic's Hub inbox (watchAttention).
+// when it moved (refreshMovedView), keeps each wait on the user in the
+// Epic's Hub inbox (watchAttention), forwards the lead's turn errors and turn
+// limits, and rings this Epic's un-rung new attention rows.
 func (e Env) watchOnce(ctx context.Context, key core.SessionKey, keepers []agent) error {
+	return e.watchOnceWithTracker(ctx, key, keepers, newAttentionRingTracker())
+}
+
+func (e Env) watchOnceWithTracker(ctx context.Context, key core.SessionKey, keepers []agent, tracker *attentionRingTracker) error {
 	ctx, cancel := context.WithTimeout(ctx, watchBudget)
 	defer cancel()
 	lead, err := e.leadRuleOf(key)
@@ -259,7 +439,7 @@ func (e Env) watchOnce(ctx context.Context, key core.SessionKey, keepers []agent
 		// The watchdog's own failures are logged, never counted against the
 		// watcher: a layout call that times out must not end the session's watch.
 		if lead.holds(r) {
-			e.watchdog(ctx, r, s)
+			e.watchdogWithTracker(ctx, r, s, tracker)
 		}
 	}
 	// Like the watchdog's, a failed rebuild is logged, never counted against
@@ -267,7 +447,12 @@ func (e Env) watchOnce(ctx context.Context, key core.SessionKey, keepers []agent
 	if err := e.refreshMovedView(ctx, key); err != nil {
 		fmt.Fprintf(Diagnostics, "rebuild the view of %s: %v\n", key.SessionID, err)
 	}
-	return e.watchAttention(ctx, key)
+	attErr := e.watchAttention(ctx, key)
+	// Failures in the new lead-turn and catch-up paths are isolated from
+	// watchGiveUp and from the existing member-wait path above.
+	e.watchLeadTurnAttention(ctx, key, tracker)
+	e.catchUpAttentionRings(ctx, key, tracker)
+	return attErr
 }
 
 // refreshMovedView rebuilds session key's view.json (refreshView, keeping
@@ -318,4 +503,103 @@ func (e Env) watchAttention(ctx context.Context, key core.SessionKey) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// watchLeadTurnAttention forwards the live session lead's TurnError and
+// TurnLimit marks to the Epic's Hub inbox under the close fence (once per
+// occurrence timestamp) and rings the Hub's personal agent. Members stay
+// untouched, and errors are logged rather than returned to watchGiveUp.
+func (e Env) watchLeadTurnAttention(ctx context.Context, key core.SessionKey, tracker *attentionRingTracker) {
+	lead, err := e.leadRuleOf(key)
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "lead turn attention rule for %s: %v\n", key.SessionID, err)
+		return
+	}
+	members, err := e.sessionMembers(key)
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "lead turn attention members for %s: %v\n", key.SessionID, err)
+		return
+	}
+	for _, r := range members {
+		if !r.Live() || !lead.holds(r) {
+			continue
+		}
+		tk := turnKey(r)
+		if te, ok, err := e.Store.TurnError(r.Handle); err != nil {
+			fmt.Fprintf(Diagnostics, "read turn error of %s: %v\n", r.Handle, err)
+		} else if ok && te.By == tk {
+			body := fmt.Sprintf("%s (%s), lead of Epic %s, ended a turn in an error at %s. Check `corex epic show %s --fields lifecycle,hand_back,members,progress`.",
+				r.Handle, r.Role, r.SessionID, te.At.UTC().Format(time.RFC3339), r.SessionID)
+			if te.Detail != "" {
+				body += fmt.Sprintf("\nHarness detail (untrusted, quoted): %s", strconv.Quote(oneLine(te.Detail, 300)))
+			}
+			kept, added, err := e.keepFencedAttentionInHub(ctx, r, attentionLeadError, te.At.UTC().Format(time.RFC3339Nano), body)
+			if err != nil {
+				fmt.Fprintf(Diagnostics, "keep %s of %s in the Hub's inbox: %v\n", attentionLeadError, r.Handle, err)
+			} else if kept != nil && added {
+				e.ringTracked(ctx, *kept, tracker)
+			}
+		}
+		if tl, ok, err := e.Store.TurnLimit(r.Handle); err != nil {
+			fmt.Fprintf(Diagnostics, "read turn limit of %s: %v\n", r.Handle, err)
+		} else if ok && tl.By == tk {
+			body := fmt.Sprintf("%s (%s), lead of Epic %s, hit a harness turn limit at %s. Check `corex epic show %s --fields lifecycle,hand_back,members,progress`.",
+				r.Handle, r.Role, r.SessionID, tl.At.UTC().Format(time.RFC3339), r.SessionID)
+			if tl.Detail != "" {
+				body += fmt.Sprintf("\nHarness detail (untrusted, quoted): %s", strconv.Quote(oneLine(tl.Detail, 300)))
+			}
+			kept, added, err := e.keepFencedAttentionInHub(ctx, r, attentionLeadLimit, tl.At.UTC().Format(time.RFC3339Nano), body)
+			if err != nil {
+				fmt.Fprintf(Diagnostics, "keep %s of %s in the Hub's inbox: %v\n", attentionLeadLimit, r.Handle, err)
+			} else if kept != nil && added {
+				e.ringTracked(ctx, *kept, tracker)
+			}
+		}
+	}
+}
+
+// catchUpAttentionRings rings this active Epic's un-rung new attention rows
+// (such as guard_denied written by a store-only gate Env, or rows whose first
+// ring found no live personal agent), skipping recorded notifications BEFORE
+// calling ringHubStatus, with bounded retries and exponential backoff.
+func (e Env) catchUpAttentionRings(ctx context.Context, key core.SessionKey, tracker *attentionRingTracker) {
+	if err := e.refuseClosed(key.SessionID); err != nil {
+		if !isEpicClosedRefusal(err) {
+			fmt.Fprintf(Diagnostics, "catch-up ring close check for %s: %v\n", key.SessionID, err)
+		}
+		return
+	}
+	hub, err := e.epicHub(key.SessionID)
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "catch-up ring hub lookup for %s: %v\n", key.SessionID, err)
+		return
+	}
+	if hub == "" {
+		return
+	}
+	entries, err := e.Store.HubInbox(hub.Dir())
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "catch-up ring inbox read for %s: %v\n", key.SessionID, err)
+		return
+	}
+	active := map[string]struct{}{}
+	for _, x := range entries {
+		if x.Epic != key.SessionID || x.Kind != store.InboxAttention || !isCatchUpAttentionSubject(x.Subject) {
+			continue
+		}
+		if x.HubKey == "" || x.Seq == 0 || x.DedupeKey == "" {
+			continue
+		}
+		if _, recorded, err := e.Store.Notification(hubInboxEventID(x)); err != nil {
+			active[x.DedupeKey] = struct{}{}
+			fmt.Fprintf(Diagnostics, "catch-up ring notification check for inbox entry %d: %v\n", x.Seq, err)
+			continue
+		} else if recorded {
+			tracker.clear(x.DedupeKey)
+			continue
+		}
+		active[x.DedupeKey] = struct{}{}
+		e.ringTracked(ctx, x, tracker)
+	}
+	tracker.prune(active)
 }

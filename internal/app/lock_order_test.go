@@ -51,7 +51,7 @@ var knownFlockSites = map[string]string{
 	"(" + repoModulePath + "/internal/store.Store).LockConsultOp":     "consult_op",
 	"(" + repoModulePath + "/internal/app.Env).sweepIfDue":            "roster_sweep",
 	repoModulePath + "/internal/amq.lockRegistry":                     "amq_registry",
-	"(" + repoModulePath + "/internal/trust.Gate).change":             "trust",
+	"(" + repoModulePath + "/internal/trust.Gate).withLock":           "trust",
 }
 
 // TestFlockLockOrderAcyclic statically parses and type-checks every non-test
@@ -3223,15 +3223,6 @@ func (fe *funcEntry) isLocalVar(v *types.Var) bool {
 	return false
 }
 
-func (fe *funcEntry) isParam(v *types.Var) bool {
-	for _, p := range fe.params {
-		if p == v {
-			return true
-		}
-	}
-	return false
-}
-
 func isUnlockFuncType(t types.Type) bool {
 	if t == nil || isContextCancelFunc(t) {
 		return false
@@ -4547,17 +4538,6 @@ func (s *execState) activeDomains() []string {
 		set[d] = true
 	}
 	return mapKeys(set)
-}
-
-func (s *execState) releaseVar(v *types.Var) {
-	toks := s.varTok[v]
-	for t := range toks {
-		delete(s.active, t)
-		for _, other := range s.varTok {
-			delete(other, t)
-		}
-	}
-	delete(s.varTok, v)
 }
 
 func (s *execState) releaseToken(t int) {

@@ -6,6 +6,7 @@ import (
 
 	"github.com/loaful/corex/internal/app"
 	"github.com/loaful/corex/internal/cli"
+	"github.com/loaful/corex/internal/out"
 )
 
 // A stream answers in two ways: a failure before its first frame is one v:2
@@ -13,15 +14,25 @@ import (
 // schema:1 frames, so a later failure or a signal ends it with its exit
 // status and no envelope.
 
-// frameCounter remembers whether any frame byte reached stdout.
+// frameCounter remembers whether any frame byte reached stdout. Once one
+// has, the warnings a machine caller's envelope would have carried are
+// dropped (out.Warnings.Discard): the stream ends with no envelope.
 type frameCounter struct {
 	w       io.Writer
+	warn    *out.Warnings
 	written bool
 }
 
+func newFrameCounter(c *cli.Ctx) *frameCounter {
+	return &frameCounter{w: c.Out.Frames(), warn: c.Warn}
+}
+
 func (f *frameCounter) Write(b []byte) (int, error) {
-	if len(b) > 0 {
+	if len(b) > 0 && !f.written {
 		f.written = true
+		if f.warn != nil {
+			f.warn.Discard()
+		}
 	}
 	return f.w.Write(b)
 }
@@ -71,7 +82,7 @@ func streamEvents(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if err != nil {
 		return cli.Result{}, err
 	}
-	fc := &frameCounter{w: c.Out.Frames()}
+	fc := newFrameCounter(c)
 	return streamed(c, fc, env.Stream(c, fc, sc, app.StreamTicks{}))
 }
 
@@ -82,6 +93,6 @@ func streamPanel(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if err != nil {
 		return cli.Result{}, err
 	}
-	fc := &frameCounter{w: c.Out.Frames()}
+	fc := newFrameCounter(c)
 	return streamed(c, fc, env.Panel(c, fc, c.Getenv, in.Str("session"), app.StreamTicks{}))
 }

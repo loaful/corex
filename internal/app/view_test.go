@@ -110,10 +110,10 @@ func TestSessionViewTwoTierRefresh(t *testing.T) {
 	raw := unread(t, e, "claude-02")[0]
 	before := mailTree(t, e)
 
-	if _, err := e.RefreshSessionView(ctx, Location{Block: "block:claude-02"}, ""); !errors.Is(err, ErrRefused) {
+	if _, err := e.RefreshSessionViewWith(ctx, Location{Block: "block:claude-02"}, RefreshRequest{}); !errors.Is(err, ErrRefused) {
 		t.Fatalf("a worker refreshed the view: %v", err)
 	}
-	if _, err := e.RefreshSessionView(ctx, Location{Block: "block:claude-01"}, "implementer done; review pending on codex-03"); err != nil {
+	if _, err := e.RefreshSessionViewWith(ctx, Location{Block: "block:claude-01"}, RefreshRequest{Summary: "implementer done; review pending on codex-03"}); err != nil {
 		t.Fatal(err)
 	}
 	if after := mailTree(t, e); after != before {
@@ -173,7 +173,7 @@ func TestSessionViewTwoTierRefresh(t *testing.T) {
 	}
 
 	// A refresh without a summary keeps the lead's last one.
-	if v2, err := e.RefreshSessionView(ctx, Location{Block: "block:claude-01"}, ""); err != nil || v2.Narrative == nil || v2.Narrative.Text != v.Narrative.Text {
+	if v2, err := e.RefreshSessionViewWith(ctx, Location{Block: "block:claude-01"}, RefreshRequest{}); err != nil || v2.Narrative == nil || v2.Narrative.Text != v.Narrative.Text {
 		t.Fatalf("narrative not kept: %+v %v", v2.Narrative, err)
 	}
 }
@@ -187,7 +187,7 @@ func TestSessionViewReadAccess(t *testing.T) {
 	if _, err := e.ReadSessionView(ctx, Location{Block: "block:pi-05"}, ""); !errors.Is(err, ErrNoView) {
 		t.Fatalf("before any refresh: %v", err)
 	}
-	if _, err := e.RefreshSessionView(ctx, Location{Block: "block:claude-01"}, "quiet"); err != nil {
+	if _, err := e.RefreshSessionViewWith(ctx, Location{Block: "block:claude-01"}, RefreshRequest{Summary: "quiet"}); err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range []struct {
@@ -260,17 +260,17 @@ func TestHandBackInTheViewWhole(t *testing.T) {
 	noOpenObligations(e)
 	ctx := context.Background()
 	body := "## Review queue\n- https://github.com/loaful/corex/pull/18\n## Blocked on me\n- merge #18\n" + strings.Repeat("Found: 一行说明。", viewExcerpt)
-	if _, err := e.RefreshSessionView(ctx, Location{Block: "block:claude-01"}, "before"); err != nil {
+	if _, err := e.RefreshSessionViewWith(ctx, Location{Block: "block:claude-01"}, RefreshRequest{Summary: "before"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.RecordHandBack(ctx, Location{Block: "block:claude-01"}, body); err != nil {
+	if _, _, err := e.RecordHandBackWith(ctx, Location{Block: "block:claude-01"}, HandBackRequest{Body: body}); err != nil {
 		t.Fatal(err)
 	}
 	written, _, _ := e.Store.ReadView("session:a")
 	// Read at once, before the lead refreshes, then after.
 	for i, who := range []string{"pi-05", "claude-01", "claude-01", "pi-05"} {
 		if i == 3 {
-			if _, err := e.RefreshSessionView(ctx, Location{Block: "block:claude-01"}, ""); err != nil {
+			if _, err := e.RefreshSessionViewWith(ctx, Location{Block: "block:claude-01"}, RefreshRequest{}); err != nil {
 				t.Fatal(err)
 			}
 		} else if after, _, _ := e.Store.ReadView("session:a"); string(after) != string(written) {
@@ -289,10 +289,10 @@ func TestHandBackInTheViewWhole(t *testing.T) {
 		}
 	}
 	e.Now = func() time.Time { return time.Now().Add(time.Hour) }
-	if _, err := e.RecordHandBack(ctx, Location{Block: "block:claude-01"}, "Goal 2"); err != nil {
+	if _, _, err := e.RecordHandBackWith(ctx, Location{Block: "block:claude-01"}, HandBackRequest{Body: "Goal 2"}); err != nil {
 		t.Fatal(err)
 	}
-	v, err := e.RefreshSessionView(ctx, Location{Block: "block:claude-01"}, "")
+	v, err := e.RefreshSessionViewWith(ctx, Location{Block: "block:claude-01"}, RefreshRequest{})
 	if err != nil || v.HandBack == nil || v.HandBack.Body != "Goal 2" {
 		t.Fatalf("the next hand-back: %+v %v", v.HandBack, err)
 	}
@@ -338,10 +338,10 @@ func cockpitWorld(t *testing.T) (Env, string) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := e.RefreshSessionView(context.Background(), Location{Block: "block:claude-01"}, "quiet"); err != nil {
+	if _, err := e.RefreshSessionViewWith(context.Background(), Location{Block: "block:claude-01"}, RefreshRequest{Summary: "quiet"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.RecordHandBack(context.Background(), Location{Block: "block:claude-01"}, "## Review queue\nPR #3"); err != nil {
+	if _, _, err := e.RecordHandBackWith(context.Background(), Location{Block: "block:claude-01"}, HandBackRequest{Body: "## Review queue\nPR #3"}); err != nil {
 		t.Fatal(err)
 	}
 	// The test process stands for whatever runs the command: by default no
@@ -555,7 +555,7 @@ func TestSessionViewLeadIsTheControlPlane(t *testing.T) {
 	review := sendID(t, e, "claude-01", "--to", "codex-03", "--kind", "review_request", "--subject", "review", "--body", "CONTROL: please review")
 	report := sendID(t, e, "claude-07", "--to", "claude-01", "--kind", "status", "--subject", "done", "--body", "CONTROL: done")
 	peer := sendID(t, e, "codex-03", "--to", "claude-07", "--subject", "aside", "--body", "PEER: between workers")
-	v, err := e.RefreshSessionView(ctx, Location{Block: "block:claude-01"}, "")
+	v, err := e.RefreshSessionViewWith(ctx, Location{Block: "block:claude-01"}, RefreshRequest{})
 	if err != nil {
 		t.Fatal(err)
 	}

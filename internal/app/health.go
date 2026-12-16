@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"time"
 
@@ -21,7 +23,11 @@ import (
 // it decides what they mean. Each finding is told once (store.HealthMark).
 
 func (e Env) health(ctx context.Context, orch agent, s Session, rec agent) error {
-	tail, ok, err := transcript.Read(ctx, e.harnessDirs(), rec.Kind, rec.Session(), core.TailRows)
+	return e.healthWithTracker(ctx, orch, s, rec, nil)
+}
+
+func (e Env) healthWithTracker(ctx context.Context, orch agent, s Session, rec agent, tracker *attentionRingTracker) error {
+	tail, ok, err := e.agentTail(ctx, rec)
 	if err != nil || !ok {
 		return err
 	}
@@ -41,9 +47,29 @@ func (e Env) health(ctx context.Context, orch agent, s Session, rec agent) error
 	screen := e.screenLines(ctx, rec)
 	desktop, err := e.tellFindings(ctx, orch, s, rec, tail, h, screen)
 	for _, text := range desktop {
-		e.desktop("corex", text)
+		e.desktop(ctx, "corex", text)
+	}
+	// Forward a fresh stall of the session's lead to its Hub inbox outside
+	// LockHealth, independent of whether a peer notice succeeded, keyed by
+	// lease epoch and the transcript's last row time (never historical LastStallAt).
+	if h.Stalled && rec.Handle == orch.Handle && !tail.LastAt.IsZero() {
+		e.noteLeadStalled(ctx, rec, tail.LastAt, tracker)
 	}
 	return err
+}
+
+func (e Env) noteLeadStalled(ctx context.Context, rec agent, lastAt time.Time, tracker *attentionRingTracker) {
+	key := fmt.Sprintf("e%d:%s", rec.lease.Epoch, lastAt.UTC().Format(time.RFC3339Nano))
+	body := fmt.Sprintf("%s (%s), lead of Epic %s, appears stalled in its turn (last transcript row at %s). Check `corex epic show %s --fields lifecycle,hand_back,members,progress`.",
+		rec.Handle, rec.Role, rec.SessionID, lastAt.UTC().Format(time.RFC3339), rec.SessionID)
+	kept, added, err := e.keepFencedAttentionInHub(ctx, rec, attentionLeadStalled, key, body)
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "keep %s of %s in the Hub's inbox: %v\n", attentionLeadStalled, rec.Handle, err)
+		return
+	}
+	if kept != nil && added {
+		e.ringTracked(ctx, *kept, tracker)
+	}
 }
 
 // tellFindings tells each finding of h not yet told about rec's agent run,
@@ -124,6 +150,25 @@ func (e Env) flagged(rec agent) bool {
 	return err == nil && ok && te.By == turnKey(rec) && e.Now().Sub(te.At) < core.StalledFor
 }
 
+// agentTail is rec's transcript tail for the watchdog: the file its harness
+// reported when the lease was taken, else the one its session names in the
+// harness's directories.
+func (e Env) agentTail(ctx context.Context, rec agent) (core.Tail, bool, error) {
+	if l := rec.lease; l != nil && l.TranscriptPath != "" {
+		t, ok, err := transcript.ReadPath(ctx, l.TranscriptPath, rec.Kind, core.TailRows)
+		if err == nil && ok {
+			return t, true, nil
+		}
+		if err := ctx.Err(); err != nil {
+			return core.Tail{}, false, err
+		}
+		if err != nil {
+			fmt.Fprintf(Diagnostics, "the session file %s reported: %v; reading its harness's directory\n", rec.Handle, err)
+		}
+	}
+	return transcript.Read(ctx, e.harnessDirs(), rec.Kind, rec.Session(), core.TailRows)
+}
+
 func (e Env) readHookTail(ctx context.Context, kind core.Kind, in HookInput, rec agent) (core.Tail, bool) {
 	if path, err := in.transcript(); err == nil && path != "" {
 		if t, ok, err := transcript.ReadPath(ctx, path, kind, core.TailRows); err == nil && ok {
@@ -145,7 +190,10 @@ func (e Env) readHookTail(ctx context.Context, kind core.Kind, in HookInput, rec
 // Codex runs Stop on normal completion and on a turn error alike, after
 // writing the error row to its rollout; an error it recovered from within
 // the turn is followed by more rows, so only a last row that is the turn's
-// own error counts.
+// own error counts. A Stop after a turn that wrote no row finds the earlier
+// turn's error last again: a row already told for this agent run
+// (store.CodexErrorTold, which the hook alone writes, lock-free) is not an
+// error of this turn.
 func (e Env) codexTurnError(ctx context.Context, loc Location, in HookInput) (detail string, ok bool) {
 	rec, has, _ := e.agentIn(loc)
 	if has && e.recordFit(core.Codex, rec, in) == foreign {
@@ -162,22 +210,36 @@ func (e Env) codexTurnError(ctx context.Context, loc Location, in HookInput) (de
 	if in.TurnID != "" && last.ToolID != "" && last.ToolID != in.TurnID {
 		return "", false
 	}
+	if rec.Handle != "" {
+		// Every field the rollout gives the row: its ordinal, its time, and
+		// its turn tell two rows apart even when their text is the same.
+		sum := sha256.Sum256([]byte(last.Text))
+		told := store.CodexErrorTold{By: turnKey(rec), Row: last.ID, At: last.At, Turn: last.ToolID, Digest: hex.EncodeToString(sum[:])}
+		if was, ok, err := e.Store.CodexErrorTold(rec.Handle); err == nil && ok && was.By == told.By && was.Row == told.Row && was.At.Equal(told.At) && was.Turn == told.Turn && was.Digest == told.Digest {
+			return "", false
+		}
+		if err := e.Store.PutCodexErrorTold(rec.Handle, told); err != nil {
+			fmt.Fprintf(Diagnostics, "note the Codex error told for %s: %v\n", rec.Handle, err)
+		}
+	}
 	return last.Text, true
 }
 
-// clearTurnError ends the pane agent's error mark when a new turn of it
-// starts or ends normally, touching disk only when one is set. A hook from
-// another agent (a `claude -p` the pane's agent runs, a Codex thread of a
-// shared daemon) leaves it alone.
+// clearTurnError ends the pane agent's error and limit marks when a new turn
+// of it starts or ends normally, touching disk only when one is set. A hook
+// from another agent (a `claude -p` the pane's agent runs, a Codex thread of a
+// shared daemon) leaves them alone.
 func (e Env) clearTurnError(kind core.Kind, loc Location, in HookInput) {
 	rec, ok, err := e.agentIn(loc)
 	if err != nil || !ok || e.recordFit(kind, rec, in) == foreign {
 		return
 	}
-	if _, ok, err := e.Store.TurnError(rec.Handle); err != nil || !ok {
-		return
+	if _, ok, err := e.Store.TurnError(rec.Handle); err == nil && ok {
+		_ = e.Store.ClearTurnError(rec.Handle)
 	}
-	_ = e.Store.ClearTurnError(rec.Handle)
+	if _, ok, err := e.Store.TurnLimit(rec.Handle); err == nil && ok {
+		_ = e.Store.ClearTurnLimit(rec.Handle)
+	}
 }
 
 // reportTurnError tells the agent that should act (core.ErrorRecipient) that
@@ -217,12 +279,17 @@ func (e Env) reportTurnError(ctx context.Context, kind core.Kind, loc Location, 
 	if detail != "" {
 		summary += ": " + detail
 	}
-	if code == core.NoticeTurnError {
-		if err := e.markTurnError(ctx, rec); err != nil {
+	switch code {
+	case core.NoticeTurnError:
+		if err := e.markTurnErrorDetail(ctx, rec, detail); err != nil {
 			// Unmarked, the agent would be routed further error notices
 			// though it may be unable to act: the user hears instead.
-			e.desktop("corex", summary+" (turn-error flag failed: "+err.Error()+")")
+			e.desktop(ctx, "corex", summary+" (turn-error flag failed: "+err.Error()+")")
 			return err
+		}
+	case core.NoticeTurnLimit:
+		if err := e.markTurnLimit(ctx, rec, detail); err != nil {
+			fmt.Fprintf(Diagnostics, "turn-limit mark for %s: %v\n", rec.Handle, err)
 		}
 	}
 	peers, byHandle, crewLead := e.sessionPeersForError(rec)
@@ -231,21 +298,52 @@ func (e Env) reportTurnError(ctx context.Context, kind core.Kind, loc Location, 
 		return ok && e.flagged(cand)
 	})
 	if !found {
-		e.desktop("corex", summary)
+		e.desktop(ctx, "corex", summary)
 		return nil
 	}
 	subject, body := core.ErrorNotice(peerOf(rec), code, detail, why, tail)
-	if err := e.sendSystem(ctx, rec.Handle, to.Handle, subject, body); err != nil {
-		e.desktop("corex", summary+" (mail to "+string(to.Handle)+" failed)")
+	// The mail leaves the desktop the end of the hook's budget: a send that
+	// takes it all would leave the fallback none.
+	mctx, cancel := reserveFor(ctx, desktopReserve)
+	err = e.sendSystem(mctx, rec.Handle, to.Handle, subject, body)
+	cancel()
+	if err != nil {
+		e.desktop(ctx, "corex", summary+" (mail to "+string(to.Handle)+" failed)")
 		return err
 	}
 	return nil
 }
 
+// desktopReserve is what a hook keeps of its budget for the desktop when
+// the mail before it fails.
+const desktopReserve = 500 * time.Millisecond
+
+// reserveFor is ctx ending reserve (at most a third of what is left) before
+// ctx's deadline; ctx itself when it has none.
+func reserveFor(ctx context.Context, reserve time.Duration) (context.Context, context.CancelFunc) {
+	dl, ok := ctx.Deadline()
+	if !ok {
+		return context.WithCancel(ctx)
+	}
+	return context.WithDeadline(ctx, dl.Add(-min(reserve, time.Until(dl)/3)))
+}
+
 // markTurnError records that rec's turn ended in an error, for flagged.
 func (e Env) markTurnError(ctx context.Context, rec agent) error {
+	return e.markTurnErrorDetail(ctx, rec, "")
+}
+
+func (e Env) markTurnErrorDetail(ctx context.Context, rec agent, detail string) error {
 	return e.writeOccupied(ctx, rec, func() error {
-		return e.Store.PutTurnError(rec.Handle, store.TurnError{At: e.Now().UTC(), By: turnKey(rec)})
+		return e.Store.PutTurnError(rec.Handle, store.TurnError{At: e.Now().UTC(), By: turnKey(rec), Detail: oneLine(detail, 300)})
+	})
+}
+
+// markTurnLimit records that rec's turn hit a harness limit, separate from
+// TurnError so turn_limit never marks an agent flagged for routing (F5).
+func (e Env) markTurnLimit(ctx context.Context, rec agent, detail string) error {
+	return e.writeOccupied(ctx, rec, func() error {
+		return e.Store.PutTurnLimit(rec.Handle, store.TurnLimit{At: e.Now().UTC(), By: turnKey(rec), Detail: oneLine(detail, 300)})
 	})
 }
 
@@ -318,11 +416,15 @@ func (e Env) sendSystem(ctx context.Context, from, to core.Handle, subject, body
 	return e.sendAs(ctx, from, to, true, "--kind", "status", "--priority", "normal", "--labels", amq.SystemLabel, "--subject", subject, "--body", body)
 }
 
-// desktop reaches the user's desktop through Env.Notify.
-func (e Env) desktop(title, text string) {
+// desktop reaches the user's desktop through Env.Notify. A notification
+// that cannot be shown is logged: the desktop is often the last place an
+// alert goes, so its failure is the one left to read.
+func (e Env) desktop(ctx context.Context, title, text string) {
 	if e.Notify != nil {
 		e.Notify(title, text)
 		return
 	}
-	notifyDesktop(title, text)
+	if err := notifyDesktop(ctx, title, text); err != nil {
+		fmt.Fprintf(Diagnostics, "desktop notice %q not shown: %v\n", title, err)
+	}
 }

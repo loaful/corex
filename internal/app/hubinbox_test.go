@@ -151,7 +151,7 @@ func TestHandBackIsKeptInTheHubInbox(t *testing.T) {
 	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	first, err := e.RecordHandBack(ctx, Location{Block: "block:o"}, "## Review queue\nPR #9\n")
+	first, _, err := e.RecordHandBackWith(ctx, Location{Block: "block:o"}, HandBackRequest{Body: "## Review queue\nPR #9\n"})
 	if err == nil || first.Seq != 1 {
 		t.Fatalf("a hand-back the inbox could not keep: %+v %v", first, err)
 	}
@@ -167,10 +167,10 @@ func TestHandBackIsKeptInTheHubInbox(t *testing.T) {
 		got[0].By != "codex-01" || got[0].Body != "## Review queue\nPR #9\n" || got[0].HubKey != hub || got[0].DedupeKey != "handback:"+key.SessionID+"#1" {
 		t.Fatalf("inbox after the retry: %+v", got)
 	}
-	if _, err := e.RecordHandBack(ctx, Location{Block: "block:o"}, "## Review queue\nPR #9\n"); err != nil || len(inbox()) != 1 {
+	if _, _, err := e.RecordHandBackWith(ctx, Location{Block: "block:o"}, HandBackRequest{Body: "## Review queue\nPR #9\n"}); err != nil || len(inbox()) != 1 {
 		t.Errorf("an unchanged hand-back kept twice: %v %+v", err, inbox())
 	}
-	second, err := e.RecordHandBack(ctx, Location{Block: "block:o"}, "## Review queue\nPR #9 merged\n")
+	second, _, err := e.RecordHandBackWith(ctx, Location{Block: "block:o"}, HandBackRequest{Body: "## Review queue\nPR #9 merged\n"})
 	if got := inbox(); err != nil || len(got) != 2 || got[1].HandBackSeq != 2 || got[1].Digest != second.Digest || got[1].Seq != 2 {
 		t.Errorf("a new hand-back: %+v %v", got, err)
 	}
@@ -198,7 +198,7 @@ func TestAReplacedHandBackIsStillKept(t *testing.T) {
 		t.Fatal("the inbox could not be written, and the hand-back said nothing")
 	}
 	os.Remove(blocker)
-	second, err := e.RecordHandBack(ctx, Location{Block: "block:o"}, "rev 2")
+	second, _, err := e.RecordHandBackWith(ctx, Location{Block: "block:o"}, HandBackRequest{Body: "rev 2"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,7 +221,7 @@ func TestOnlyStoredHandBacksAreKept(t *testing.T) {
 	if err := e.Store.PutEpicLifecycle(store.EpicLifecycle{SessionID: key.SessionID, Server: key.Server, Hub: hub, State: store.EpicOpened}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.RecordHandBack(ctx, Location{Block: "block:o"}, "rev 1"); err != nil {
+	if _, _, err := e.RecordHandBackWith(ctx, Location{Block: "block:o"}, HandBackRequest{Body: "rev 1"}); err != nil {
 		t.Fatal(err)
 	}
 	// Revision 2 listed, as a run does before it stores, then never stored.
@@ -230,7 +230,7 @@ func TestOnlyStoredHandBacksAreKept(t *testing.T) {
 	if err := e.Store.PutEpicLifecycle(lc); err != nil {
 		t.Fatal(err)
 	}
-	third, err := e.RecordHandBack(ctx, Location{Block: "block:o"}, "rev 3")
+	third, _, err := e.RecordHandBackWith(ctx, Location{Block: "block:o"}, HandBackRequest{Body: "rev 3"})
 	if err != nil || third.Seq != 3 {
 		t.Fatalf("rev 3: %+v %v", third, err)
 	}
@@ -278,14 +278,14 @@ func TestHandBackRecoveredLifecycleKeepsBothInHubInbox(t *testing.T) {
 	if err := os.MkdirAll(lifecycle, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	first, err := e.RecordHandBack(ctx, orch, "first report")
+	first, _, err := e.RecordHandBackWith(ctx, orch, HandBackRequest{Body: "first report"})
 	if err == nil || first.Seq != 1 || !strings.Contains(err.Error(), "the hand-back is stored") {
 		t.Fatalf("first, lifecycle unwritable: %+v %v", first, err)
 	}
 	if err := os.Remove(lifecycle); err != nil {
 		t.Fatal(err)
 	}
-	second, err := e.RecordHandBack(ctx, orch, "updated report")
+	second, _, err := e.RecordHandBackWith(ctx, orch, HandBackRequest{Body: "updated report"})
 	if err != nil || second.Seq != 2 {
 		t.Fatalf("second after lifecycle recovery: %+v %v", second, err)
 	}

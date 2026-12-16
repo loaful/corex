@@ -21,7 +21,7 @@ import (
 // An Epic is one Rex session: a lead that owns its goal and starts any peers
 // it needs. What the Epic tells the user reaches the Hub's inbox from the
 // adapter itself (hubinbox.go), and the Operator's word reaches the lead the
-// same way (hubsend.go): no agent watches the Epic for the user. OpenEpic is
+// same way (hubsend.go): no agent watches the Epic for the user. OpenEpicFor is
 // the whole start, so a personal agent runs one command and tells the user
 // only that the Epic started.
 
@@ -52,7 +52,7 @@ type EpicRequest struct {
 	DryRun bool
 }
 
-// EpicPlan is what a dry run of OpenEpic would start.
+// EpicPlan is what a dry run of OpenEpicFor would start.
 type EpicPlan struct {
 	Name        string    `json:"name"`
 	Dir         string    `json:"dir"`
@@ -138,7 +138,7 @@ const (
 
 // epicLead is the role of the agent that leads an Epic of crewName: a design
 // Epic's architect, else an implementer.
-// OpenEpic records it as the session's lead_role (store.SessionPolicy).
+// OpenEpicFor records it as the session's lead_role (store.SessionPolicy).
 func epicLead(crewName string) string {
 	if crewName == designCrew {
 		return architectRole
@@ -180,7 +180,7 @@ func (e Env) openHubDir(op Operator, flag string) (string, error) {
 		return "", err
 	}
 	if dir != "" && key.Dir() != dir && !dirWithin(op.Agent.Cwd, dir) {
-		return "", fmt.Errorf("%w: %s does not work in %s, and links its Epics to its own Hub", ErrRefused, op.Agent.Handle, flag)
+		return "", refusal(fault.PermissionDenied, "refused", "%s does not work in %s, and links its Epics to its own Hub", op.Agent.Handle, flag)
 	}
 	return key.Dir(), nil
 }
@@ -291,16 +291,10 @@ func (e Env) linkEpic(ctx context.Context, o opener, session string) (linked boo
 		return false, err
 	}
 	l := core.Link{Hub: o.hub, Epic: core.SessionKey{Server: o.server, SessionID: session}, CreatedBy: o.op.By(), CreatedAt: e.Now().UTC()}
-	return true, e.Store.PutLink(l)
-}
-
-// OpenEpic is OpenEpicFor the agent in loc, which must be an Operator's.
-func (e Env) OpenEpic(ctx context.Context, loc Location, r EpicRequest) (EpicResult, error) {
-	op, err := e.operatorIn(loc)
-	if err != nil {
-		return EpicResult{}, err
+	if err := e.Store.PutLink(l); err != nil {
+		return false, err
 	}
-	return e.OpenEpicFor(ctx, op, r)
+	return true, nil
 }
 
 // OpenEpicFor starts an Epic for the Operator op: a session labelled
@@ -359,7 +353,7 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 	if err != nil {
 		return EpicResult{}, err
 	}
-	brief := leadBrief(kind, grant, crewName, dir)
+	brief := leadBrief(grant, crewName, dir)
 	if crewName != "" {
 		if e.Crews == nil {
 			return EpicResult{}, fmt.Errorf("%w: no crews are available", ErrUsage)
@@ -392,7 +386,7 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 		}
 		if err := preflight(); err != nil {
 			if trust.Refusal(err) {
-				return worktreePlan{}, fmt.Errorf("%w: %v", ErrRefused, err)
+				return worktreePlan{}, refusal(fault.PermissionDenied, "refused", "%v", err)
 			}
 			return worktreePlan{}, fmt.Errorf("trust preflight: %w", err)
 		}
@@ -541,7 +535,7 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 	// starts with no dialog in its pane or does not start.
 	if err := e.trustGate().Preflight(ctx, start, kind); err != nil {
 		if trust.Refusal(err) {
-			return EpicResult{OpID: r.OpID}, abandon(fmt.Errorf("%w: %v", ErrRefused, err))
+			return EpicResult{OpID: r.OpID}, abandon(refusal(fault.PermissionDenied, "refused", "%v", err))
 		}
 		return EpicResult{OpID: r.OpID}, abandon(fmt.Errorf("trust preflight: %w", err))
 	}
@@ -756,15 +750,15 @@ func readEpicGrant(r EpicRequest) (epicGrant, error) {
 		}
 		info, err := os.Stat(goal)
 		if err != nil || !info.Mode().IsRegular() {
-			return g, fmt.Errorf("%w: the goal contract %s is not a readable file, so it grants nothing", ErrRefused, r.Goal)
+			return g, refusal(fault.PermissionDenied, "refused", "the goal contract %s is not a readable file, so it grants nothing", r.Goal)
 		}
 		b, err := os.ReadFile(goal)
 		if err != nil {
-			return g, fmt.Errorf("%w: the goal contract %s is not a readable file, so it grants nothing", ErrRefused, r.Goal)
+			return g, refusal(fault.PermissionDenied, "refused", "the goal contract %s is not a readable file, so it grants nothing", r.Goal)
 		}
 		g.goal, g.text = goal, string(b)
 	case r.Asked == "":
-		return g, fmt.Errorf("%w: starting an Epic needs its goal contract (--goal <file>, or --goal - to pipe it in) or the user's own words asking for it (--asked \"<their words>\"), or both", ErrRefused)
+		return g, refusal(fault.PermissionDenied, "refused", "starting an Epic needs its goal contract (--goal <file>, or --goal - to pipe it in) or the user's own words asking for it (--asked \"<their words>\"), or both")
 	}
 	return g, nil
 }
@@ -772,10 +766,10 @@ func readEpicGrant(r EpicRequest) (epicGrant, error) {
 // leadBrief is the lead's first prompt: run the goal contract, which
 // is its grant, or the user's words as they asked. A piped contract has no
 // path until the session exists, so the lead finds it on the Goal: line of
-// its start notice (grantNotice), which adoption gives it only once the
+// its start notice (grantLines), which adoption gives it only once the
 // grant is notarized. A design Epic's lead runs no goal: it gets the
 // read-only deliberation brief (designBrief) instead.
-func leadBrief(kind core.Kind, g epicGrant, crewName, dir string) string {
+func leadBrief(g epicGrant, crewName, dir string) string {
 	if crewName == designCrew {
 		return designBrief(g, dir)
 	}
@@ -793,7 +787,7 @@ func leadBrief(kind core.Kind, g epicGrant, crewName, dir string) string {
 	// rest is only what the adapter knows (how to summon the reviewer, the
 	// hand-back, the view); run-goal alone owns how many Slices run, in what
 	// order, and how review findings are ruled.
-	run := "Load skill run-goal. Execute the goal contract " + at + "; it is the grant. " +
+	return "Load skill run-goal. Execute the goal contract " + at + "; it is the grant. " +
 		"Done when every DONE WHEN line holds on fresh evidence, or when every Slice left is blocked " +
 		"(a thrash fuse, a Boundaries item, or a Slice it builds on) and the hand-back lists each under Blocked on me. " +
 		"run-goal sets the Slices and their review; when it calls for a reviewer, summon it with " +
@@ -801,10 +795,6 @@ func leadBrief(kind core.Kind, g epicGrant, crewName, dir string) string {
 		"and end with `corex epic handback @<file>`. " +
 		"Keep the Epic's view current: when a Slice changes stage, record it with `corex epic refresh` " +
 		"(`corex skill show epic --text`, \"The lead's view\")."
-	if kind == core.Claude {
-		run = "/goal " + run
-	}
-	return run
 }
 
 // designBrief is a design Epic's lead's first prompt. A design Epic writes
@@ -890,8 +880,8 @@ func (e Env) withTrust(dir string, cmd []string) []string {
 	return e.trustGate().Args(dir, cmd)
 }
 
-// trustGate is folder trust under the harnesses' home and the adapter's
-// state directory.
+// trustGate is folder trust under the harnesses' home, the adapter's config
+// directory (its book), and its state directory (logs/trust.log).
 func (e Env) trustGate() trust.Gate {
-	return trust.Gate{Stores: trust.StoresFor(e.TranscriptHome, e.Getenv), State: e.Paths.Home, Now: e.Now}
+	return trust.Gate{Stores: trust.StoresFor(e.TranscriptHome, e.Getenv), Config: e.ConfigDir, State: e.Paths.Home, Now: e.Now}
 }

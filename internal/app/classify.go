@@ -39,7 +39,7 @@ func Classify(err error) *fault.Error {
 		untrustedNext(f, msg)
 		return f
 	case errors.As(err, new(trust.HooksUnapproved)):
-		return fault.Wrap(err, fault.UnapprovedHooks).WithHint("the user approves the adapter's hooks with /hooks in a Codex session")
+		return unapprovedHooksHint(fault.Wrap(err, fault.UnapprovedHooks))
 	case errors.Is(err, ErrUsage):
 		return fault.Wrap(err, fault.Usage)
 	case errors.Is(err, ErrNotInRex):
@@ -51,12 +51,20 @@ func Classify(err error) *fault.Error {
 		return fault.Wrap(err, fault.FailedPrecondition).With("reason", "no_view")
 	case errors.Is(err, ErrCrewTaken), errors.Is(err, store.ErrSessionTaken):
 		return fault.Wrap(err, fault.Conflict)
-	case errors.Is(err, rex.ErrNoBinary), errors.Is(err, rex.ErrUnreachable):
+	case errors.Is(err, rex.ErrNoBinary):
+		return fault.Wrap(err, fault.RexUnavailable).
+			WithHint("put rex on PATH, or set COREX_REX to its path")
+	case errors.Is(err, rex.ErrUnreachable):
 		return fault.Wrap(err, fault.RexUnavailable)
 	case errors.Is(err, rex.ErrNotFound):
 		return fault.Wrap(err, fault.NotFound).With("kind", "block")
+	case errors.Is(err, amq.ErrAmqTooOld):
+		return fault.Wrap(err, fault.AMQUnavailable).With("reason", "amq_too_old").With("for", "user").
+			WithHint("corex needs amq >= " + amq.MinVersion + ": only the user upgrades it, in their own terminal").
+			WithNext("brew update && brew upgrade amq")
 	case errors.Is(err, amq.ErrNoBinary):
-		return fault.Wrap(err, fault.AMQUnavailable)
+		return fault.Wrap(err, fault.AMQUnavailable).
+			WithHint("put amq on PATH, or set COREX_AMQ to its path")
 	case errors.As(err, new(*StaleLeaseError)):
 		var stale *StaleLeaseError
 		_ = errors.As(err, &stale)
@@ -117,6 +125,9 @@ func SummonRefusal(reason string) *fault.Error {
 	if code == fault.UntrustedFolder {
 		untrustedNext(f, reason)
 	}
+	if code == fault.UnapprovedHooks {
+		unapprovedHooksHint(f)
+	}
 	if why == "personal_summoner" || why == "hub_session" {
 		f.WithNext(core.EpicOpenCommand).WithHint("a question the user wants to watch in a pane is a consult (L2): " + core.ConsultOpenCommand)
 	}
@@ -134,4 +145,11 @@ func untrustedNext(f *fault.Error, msg string) {
 	}
 	f.WithHint("only the user grants folder trust: ask them to run the next action in their own terminal").
 		WithNext("corex trust grant "+dir).With("for", "user")
+}
+
+// unapprovedHooksHint says who approves Codex hooks: the user, with /hooks in
+// a Codex session. It names no next_action, which is a command to run, and
+// /hooks runs inside Codex, not in a shell.
+func unapprovedHooksHint(f *fault.Error) *fault.Error {
+	return f.WithHint("only the user approves the adapter's hooks: ask them to run /hooks in a Codex session").With("for", "user")
 }

@@ -100,7 +100,7 @@ func admissionRefused(f core.SessionFacts, h core.Handle, from, to, reason strin
 		msg = "an agent of no role runs in this Rex session, and a personal agent lives only in a Hub session"
 		reason = core.ReasonNoPersonal
 	}
-	err := fault.New(fault.GuardDenied, "%s: %s", ErrRefused, msg).WithCause(ErrRefused).With("reason", reason)
+	err := fault.New(fault.GuardDenied, "%s", msg).WithCause(ErrRefused).With("reason", reason)
 	if f.Conflict() {
 		err.With("policy_conflict", true)
 	}

@@ -7,6 +7,7 @@ package cli
 import (
 	"context"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -53,6 +54,10 @@ const (
 	// GuardApprover refuses (exit 6) every caller but an attended personal
 	// agent and one past the human gate (app.Env.ResolveApprover).
 	GuardApprover Guard = "approver"
+	// GuardProducer refuses (exit 6) any caller an agent runs, as
+	// GuardHuman does, but admits an outside producer's unattended job
+	// (ME_UNATTENDED=1 with no agent above it: me's timer LaunchAgent).
+	GuardProducer Guard = "outside_producer"
 )
 
 // Value is the declared kind of an argument or flag value.
@@ -76,10 +81,11 @@ type Arg struct {
 
 // Flag is one --name option. Bool flags take no value.
 type Flag struct {
-	Name     string `json:"name"`
-	Required bool   `json:"required,omitempty"`
-	Repeat   bool   `json:"repeatable,omitempty"`
-	Default  string `json:"default,omitempty"`
+	Name     string   `json:"name"`
+	Aliases  []string `json:"aliases,omitempty"`
+	Required bool     `json:"required,omitempty"`
+	Repeat   bool     `json:"repeatable,omitempty"`
+	Default  string   `json:"default,omitempty"`
 	Value
 	Help string `json:"help"`
 }
@@ -127,7 +133,7 @@ func (c *Command) Name() string { return strings.Join(c.Path, " ") }
 
 func (c *Command) flag(name string) *Flag {
 	for i := range c.Flags {
-		if c.Flags[i].Name == name {
+		if c.Flags[i].Name == name || slices.Contains(c.Flags[i].Aliases, name) {
 			return &c.Flags[i]
 		}
 	}
@@ -194,6 +200,25 @@ func (in Input) Duration(name string, def time.Duration) time.Duration {
 
 // DryRun reports whether --dry-run was given.
 func (in Input) DryRun() bool { return in.Bool("dry-run") }
+
+// Preview reports whether the command invocation asks for a dry-run preview,
+// either via --dry-run or via an inline JSON --input object setting dry_run or
+// dry-run to true. It never reads files (@FILE) or stdin (-).
+func (in Input) Preview() bool {
+	if in.DryRun() {
+		return true
+	}
+	return inlineInputDryRun(in.Str("input"))
+}
+
+// MayPreview reports whether the invocation is or may be a dry-run
+// preview: Preview, or an --input not read yet (- or @FILE) whose object
+// may set dry_run. A guard refuses before any input is read, so what it
+// records of a refusal must not take such an input for a live one.
+func (in Input) MayPreview() bool {
+	raw := in.Str("input")
+	return in.Preview() || raw == "-" || strings.HasPrefix(raw, "@")
+}
 
 // Result is what a command returns. Data is its envelope data; a partial
 // failure (exit 7) returns Data with a *fault.Error.

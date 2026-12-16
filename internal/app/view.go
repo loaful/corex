@@ -20,7 +20,7 @@ import (
 // message, writing a receipt, or reading a mailbox as its owner. The
 // session's watcher writes it to view.json whenever the session's pulse
 // moves (refreshView), in two tiers, and a read carries the lead's recorded
-// hand-back whole (RecordHandBack):
+// hand-back whole (RecordHandBackWith):
 //
 //  1. Envelopes: the session's agents and their mail headers (what events
 //     shows) and the open obligations amq finds without reading a body
@@ -176,14 +176,14 @@ func (e Env) leadIn(loc Location) (agent, core.SessionKey, error) {
 		return rec, core.SessionKey{}, err
 	}
 	if !ok || !rec.Live() || !placed(rec) {
-		return rec, core.SessionKey{}, fmt.Errorf("%w: only an Epic's lead writes its view or reads its mail", ErrRefused)
+		return rec, core.SessionKey{}, refusal(fault.PermissionDenied, "refused", "only an Epic's lead writes its view or reads its mail")
 	}
 	lead, err := e.sessionLead(rec)
 	if err != nil {
 		return rec, core.SessionKey{}, err
 	}
 	if !lead {
-		return rec, core.SessionKey{}, fmt.Errorf("%w: only an Epic's lead writes its view or reads its mail, and %s is %s", ErrRefused, rec.Handle, whoIs(rec))
+		return rec, core.SessionKey{}, refusal(fault.PermissionDenied, "refused", "only an Epic's lead writes its view or reads its mail, and %s is %s", rec.Handle, whoIs(rec))
 	}
 	return rec, rec.Endpoint().Session(), nil
 }
@@ -204,7 +204,7 @@ func (e Env) viewReader(ctx context.Context, loc Location, session string) (stri
 			return "", err
 		}
 		if session != "" && session != s.id {
-			return "", fmt.Errorf("%w: a pane reads the view of its own session only", ErrRefused)
+			return "", refusal(fault.PermissionDenied, "refused", "a pane reads the view of its own session only")
 		}
 		return s.id, nil
 	}
@@ -244,7 +244,7 @@ func (e Env) viewReader(ctx context.Context, loc Location, session string) (stri
 		}
 		return session, nil
 	}
-	return "", fmt.Errorf("%w: the view of a session is its lead's and a linked personal agent's to read; %s is %q", ErrRefused, rec.Handle, rec.Role)
+	return "", refusal(fault.PermissionDenied, "refused", "the view of a session is its lead's and a linked personal agent's to read; %s is %q", rec.Handle, rec.Role)
 }
 
 // ReadSessionView returns the stored view the caller in loc may read,
@@ -327,14 +327,6 @@ type RefreshRequest struct {
 type RefreshResult struct {
 	SessionView
 	DryRun bool `json:"dry_run,omitempty"`
-}
-
-// RefreshSessionView rebuilds the view of the lead's session in loc and
-// writes it whole. summary, when set, replaces the lead's narrative;
-// otherwise the last one is kept, and any recorded progress is preserved.
-func (e Env) RefreshSessionView(ctx context.Context, loc Location, summary string) (SessionView, error) {
-	res, err := e.RefreshSessionViewWith(ctx, loc, RefreshRequest{Summary: summary})
-	return res.SessionView, err
 }
 
 // RefreshSessionViewWith validates req, verifies the caller is the session's

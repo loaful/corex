@@ -39,13 +39,6 @@ type HandBackRequest struct {
 	GrantSHA256   string
 }
 
-// RecordHandBack records body, with no artifacts, as the hand-back of the
-// live lead of loc's session (RecordHandBackWith).
-func (e Env) RecordHandBack(ctx context.Context, loc Location, body string) (store.HandBack, error) {
-	h, _, err := e.RecordHandBackWith(ctx, loc, HandBackRequest{Body: body})
-	return h, err
-}
-
 // RecordHandBackWith records r as the hand-back of the live lead of loc's
 // session (sessionLead), replacing the one before, and marks the session's
 // Epic lifecycle hand_back. The lifecycle numbers the hand-backs, and a Seq
@@ -92,7 +85,11 @@ func (e Env) RecordHandBackWith(ctx context.Context, loc Location, r HandBackReq
 	if ierr != nil {
 		err = errors.Join(err, fmt.Errorf("the hand-back is stored; %w (run hand-back again)", ierr))
 	}
+	published := err == nil && e.handBackPublished(rec.SessionID, h, kept)
 	unlock()
+	if published {
+		e.stampHandBack(ctx, rec, h)
+	}
 	// Off the lifecycle lock: ringing mails a personal agent. A retry that
 	// finds the entry kept rings again only if the first ring was not
 	// recorded (ringHub).
@@ -304,7 +301,7 @@ func numbered(h store.HandBack) store.HandBack {
 	return h
 }
 
-// PreviewHandBack runs RecordHandBack's checks on the caller and the report
+// PreviewHandBack runs RecordHandBackWith's checks on the caller and the report
 // and records nothing: what --dry-run shows is who would record it, its
 // size, and its digest.
 func (e Env) PreviewHandBack(loc Location, body string) (store.HandBack, error) {
@@ -347,7 +344,7 @@ func (e Env) handBackCaller(loc Location, body string) (agent, error) {
 		return agent{}, err
 	}
 	if !lead {
-		return agent{}, fmt.Errorf("%w: only the Epic's lead (the %s nobody summoned that the session recorded) records its hand-back, and %s is %s", ErrRefused, "agent of its lead role", rec.Handle, whoIs(rec))
+		return agent{}, refusal(fault.PermissionDenied, "refused", "only the Epic's lead (the %s nobody summoned that the session recorded) records its hand-back, and %s is %s", "agent of its lead role", rec.Handle, whoIs(rec))
 	}
 	if strings.TrimSpace(body) == "" {
 		return agent{}, fmt.Errorf("%w: a hand-back needs its report: TEXT, @FILE, or - for stdin", ErrUsage)

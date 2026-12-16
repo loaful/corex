@@ -83,7 +83,7 @@ func waitOnTheHuman(t *testing.T, e Env, key core.SessionKey) {
 func TestHubDoorbellsRingTheEpicsOwnPersonalAgent(t *testing.T) {
 	e, key, hub, diag := ownerWorld(t, "claude-09")
 	ctx := context.Background()
-	if _, err := e.RecordHandBack(ctx, Location{Block: "block:o"}, "## Review queue\nPR #9\n"); err != nil {
+	if _, _, err := e.RecordHandBackWith(ctx, Location{Block: "block:o"}, HandBackRequest{Body: "## Review queue\nPR #9\n"}); err != nil {
 		t.Fatal(err)
 	}
 	wantRings(t, e, diag, 1, 0)
@@ -114,7 +114,7 @@ func TestHubDoorbellFallsBackWithoutALiveOwner(t *testing.T) {
 	ctx := context.Background()
 	handBack := func(t *testing.T, e Env) {
 		t.Helper()
-		if _, err := e.RecordHandBack(ctx, Location{Block: "block:o"}, "## Review queue\nPR #9\n"); err != nil {
+		if _, _, err := e.RecordHandBackWith(ctx, Location{Block: "block:o"}, HandBackRequest{Body: "## Review queue\nPR #9\n"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -208,7 +208,7 @@ func TestHubDoorbellFallsBackWithoutALiveOwner(t *testing.T) {
 func TestAHubDoorbellRetryAfterTheOwnerLeftIsDeduped(t *testing.T) {
 	e, key, hub, diag := ownerWorld(t, "claude-09")
 	ctx := context.Background()
-	if _, err := e.RecordHandBack(ctx, Location{Block: "block:o"}, "## Review queue\nPR #9\n"); err != nil {
+	if _, _, err := e.RecordHandBackWith(ctx, Location{Block: "block:o"}, HandBackRequest{Body: "## Review queue\nPR #9\n"}); err != nil {
 		t.Fatal(err)
 	}
 	wantRings(t, e, diag, 1, 0)

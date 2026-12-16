@@ -190,7 +190,11 @@ func TestAnEpicsLeadStartsWithItsMailboxMade(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	_, _ = e.OpenEpic(ctx, loc, EpicRequest{Name: "login revamp", Dir: filepath.Dir(goal), Goal: goal})
+	op, err := e.ResolveOperator(locEnv(loc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = e.OpenEpicFor(ctx, op, EpicRequest{Name: "login revamp", Dir: filepath.Dir(goal), Goal: goal})
 	if len(made) != 1 || !made[0] {
 		t.Fatalf("mailboxes made when the session started: %v (commands %q)", made, cmds)
 	}
@@ -313,7 +317,11 @@ func TestALauncherThatCannotMakeTheMailboxLaunchesNothing(t *testing.T) {
 func TestAnEpicWhoseMailboxesCannotBeMadeDoesNotOpen(t *testing.T) {
 	e, term, loc, goal := openEpicWorld(t)
 	failInit(&e)
-	if _, err := e.OpenEpic(context.Background(), loc, EpicRequest{Name: "x", Dir: filepath.Dir(goal), Goal: goal}); !errors.Is(err, ErrNotProvisioned) {
+	op, err := e.ResolveOperator(locEnv(loc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.OpenEpicFor(context.Background(), op, EpicRequest{Name: "x", Dir: filepath.Dir(goal), Goal: goal}); !errors.Is(err, ErrNotProvisioned) {
 		t.Fatalf("open: %v, want ErrNotProvisioned", err)
 	}
 	if len(term.sessions_) != 0 {
@@ -364,7 +372,11 @@ func TestAnAmbiguousLaunchKeepsItsReservation(t *testing.T) {
 	}
 	e2, term2, loc2, goal := openEpicWorld(t)
 	term2.createThenFail = errors.New("rex: context deadline exceeded")
-	_, _ = e2.OpenEpic(context.Background(), loc2, EpicRequest{Name: "x", Dir: filepath.Dir(goal), Goal: goal})
+	op2, err := e2.ResolveOperator(locEnv(loc2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = e2.OpenEpicFor(context.Background(), op2, EpicRequest{Name: "x", Dir: filepath.Dir(goal), Goal: goal})
 	for _, p := range term2.sessions_[0].panes {
 		if _, ok, _ := e2.Store.ReservationOf(cmdEnv(p.Command, ReservationEnv)); !ok {
 			t.Fatal("the reservation of an Epic pane Rex may have started was dropped")

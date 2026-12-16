@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -19,9 +20,34 @@ type notifyResult struct {
 	Deduped   bool   `json:"deduped"`
 }
 
+// notify runs hub notify as me's timer job does: with ME_UNATTENDED=1 and
+// detached from this test's process tree (its parent shell gone before it
+// starts), so the producer guard sees no agent above it even when an agent
+// runs the tests.
 func (w *world) notify(args ...string) (notifyResult, int, string) {
 	w.t.Helper()
-	out, code := w.adapterRun(append([]string{"hub", "notify"}, args...)...)
+	dir := w.t.TempDir()
+	outPath, codePath := filepath.Join(dir, "out"), filepath.Join(dir, "code")
+	script := `parent=$$; ( while kill -0 "$parent" 2>/dev/null; do sleep 0.05; done; "$@" >"$OUT" 2>/dev/null; echo $? >"$CODE.tmp"; mv "$CODE.tmp" "$CODE" ) &`
+	cmd := exec.Command("/bin/sh", append([]string{"-c", script, "sh", w.adapter, "hub", "notify"}, args...)...)
+	cmd.Env = append(w.env[:len(w.env):len(w.env)], "REX_SERVER="+w.server, "ME_UNATTENDED=1", "OUT="+outPath, "CODE="+codePath)
+	if err := cmd.Run(); err != nil {
+		w.t.Fatal(err)
+	}
+	var code int
+	w.until("the detached hub notify to exit", 30*time.Second, func() bool {
+		b, err := os.ReadFile(codePath)
+		if err != nil {
+			return false
+		}
+		code, err = strconv.Atoi(strings.TrimSpace(string(b)))
+		return err == nil
+	})
+	b, err := os.ReadFile(outPath)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	out := string(b)
 	var res notifyResult
 	if code == 0 {
 		if err := envelopeData(out, &res); err != nil {

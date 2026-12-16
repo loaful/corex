@@ -63,8 +63,12 @@ func TestAPreV027OpenHashRefusesWithNoEffect(t *testing.T) {
 	adoptPane(t, e, "block:epic-1-1", "claude-03", implementerRole)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	op, err := e.ResolveOperator(locEnv(loc))
+	if err != nil {
+		t.Fatal(err)
+	}
 	req := EpicRequest{Name: "login", Dir: goal[:len(goal)-len("/20261112-epic.md")], Goal: goal, Asked: "run it", OpID: "old-open"}
-	if _, err := e.OpenEpic(ctx, loc, req); err != nil {
+	if _, err := e.OpenEpicFor(ctx, op, req); err != nil {
 		t.Fatal(err)
 	}
 	rec, _, _ := e.Store.EpicOp(store.EpicOpOpen, req.OpID)
@@ -78,7 +82,7 @@ func TestAPreV027OpenHashRefusesWithNoEffect(t *testing.T) {
 		t.Fatal(err)
 	}
 	sessions := len(term.sessions_)
-	again, err := e.OpenEpic(ctx, loc, req)
+	again, err := e.OpenEpicFor(ctx, op, req)
 	if !hasReason(err, "op_id_reused") || again.Replayed || again.SessionID != "" || len(term.sessions_) != sessions {
 		t.Fatalf("the old-hash retry: %+v %v; sessions %d, want %d", again, err, len(term.sessions_), sessions)
 	}

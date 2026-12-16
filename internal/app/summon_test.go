@@ -3,10 +3,13 @@ package app
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +19,33 @@ import (
 	"github.com/loaful/corex/internal/crew"
 	"github.com/loaful/corex/internal/store"
 )
+
+// summonLogLines reads summon.log entries made by handle h, newest last.
+func summonLogLines(e Env, h core.Handle) ([]string, error) {
+	b, err := os.ReadFile(filepath.Join(e.Paths.Logs(), "summon.log"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		var m map[string]any
+		if json.Unmarshal([]byte(line), &m) != nil || m["summoner"] != string(h) {
+			continue
+		}
+		var hs []string
+		if arr, ok := m["handles"].([]any); ok {
+			for _, x := range arr {
+				hs = append(hs, fmt.Sprint(x))
+			}
+		}
+		slices.Sort(hs)
+		out = append(out, fmt.Sprintf("%s %s %s -> %s: %s", m["at"], m["action"], m["target"], strings.Join(hs, ","), m["subject"]))
+	}
+	return out, nil
+}
 
 // summonWorld is a session with the caller claude-01 (the user's agent,
 // depth 0) in block:a, and records the test adds. Mailboxes are real amq.
@@ -191,7 +221,7 @@ func TestSummonStartsARoleOnceAuthorized(t *testing.T) {
 	if n, _ := e.Store.PendingSummons("session:s", e.Now()); n != 0 {
 		t.Fatal("the summon reservation was not consumed")
 	}
-	if lines, _ := e.Summons("claude-01"); len(lines) != 3 || !strings.Contains(lines[2], "start reviewer") {
+	if lines, _ := summonLogLines(e, "claude-01"); len(lines) != 3 || !strings.Contains(lines[2], "start reviewer") {
 		t.Fatalf("summon log: %v", lines)
 	}
 	// A grant file authorizes a start too, and --harness picks the CLI.

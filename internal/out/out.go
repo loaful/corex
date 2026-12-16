@@ -12,7 +12,9 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
+	"sync"
 
 	"github.com/loaful/corex/internal/fault"
 )
@@ -82,8 +84,11 @@ type Response struct {
 	// of whose items failed, or one whose items each landed on their own,
 	// so data reports each.
 	Incomplete bool
-	// Human renders Data for a person; nil prints it as indented JSON.
+	// Human renders Data for a person; nil uses the generic text renderer.
 	Human func(w io.Writer) error
+	// FieldOrder, when non-empty, sets the column or key order for the generic
+	// text renderer (used when --fields is passed in human mode).
+	FieldOrder []string
 }
 
 // Printer prints the results of one invocation.
@@ -133,8 +138,9 @@ func (p Printer) Emit(r Response) int {
 				p.diag("print: %v", err)
 			}
 		} else {
-			b, _ := json.MarshalIndent(r.Data, "", "  ")
-			fmt.Fprintf(p.Stdout, "%s\n", b)
+			if err := renderText(p.Stdout, r.Data, r.FieldOrder); err != nil {
+				p.diag("print: %v", err)
+			}
 		}
 	}
 	for _, w := range r.Warnings {
@@ -142,6 +148,7 @@ func (p Printer) Emit(r Response) int {
 	}
 	if r.Err != nil {
 		p.diag("%s", r.Err.Message)
+		p.errorDetails(r.Err.Details)
 		if r.Err.Hint != "" {
 			p.diag("hint: %s", r.Err.Hint)
 		}
@@ -152,6 +159,41 @@ func (p Printer) Emit(r Response) int {
 	return code
 }
 
+// errorDetails prints an error's details for a person, one "key: value"
+// line each in key order, after the message: a refusal's reason, a
+// conflict's candidates. A value that is an object, or a list holding one,
+// is left to --json; so is "for", which says whom the hint addresses.
+func (p Printer) errorDetails(details map[string]any) {
+	if len(details) == 0 {
+		return
+	}
+	val, err := decodeOrdered(details)
+	m, ok := val.(*orderedMap)
+	if err != nil || !ok {
+		return
+	}
+	for _, k := range m.keys {
+		v := m.vals[k]
+		if k == "for" || v == nil || nested(v) {
+			continue
+		}
+		if s := formatCell(v); s != "-" {
+			p.diag("%s: %s", k, Redact(s))
+		}
+	}
+}
+
+// nested reports whether v is an object or a list holding one.
+func nested(v any) bool {
+	switch x := v.(type) {
+	case *orderedMap:
+		return true
+	case []any:
+		return slices.ContainsFunc(x, nested)
+	}
+	return false
+}
+
 // Fail prints err as the invocation's failure.
 func (p Printer) Fail(err *fault.Error) int { return p.Emit(Response{Err: err}) }
 
@@ -159,6 +201,26 @@ func (p Printer) Fail(err *fault.Error) int { return p.Emit(Response{Err: err}) 
 // made visible so mail text cannot drive the terminal.
 func (p Printer) diag(format string, a ...any) {
 	fmt.Fprintf(p.Stderr, "corex: %s\n", Visible(fmt.Sprintf(format, a...)))
+}
+
+// ProgressReporter is where a long wait reports to a person: one
+// "corex: <line>" on stderr per call, made visible and kept to one line; nil
+// in machine mode, whose stderr stays empty. It is safe for concurrent use
+// (a council's seats wait in parallel).
+func (p Printer) ProgressReporter() func(string) {
+	if p.Mode != Human || p.Stderr == nil {
+		return nil
+	}
+	var mu sync.Mutex
+	return func(msg string) {
+		msg = strings.Join(strings.Fields(msg), " ")
+		if msg == "" {
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		p.diag("%s", msg)
+	}
 }
 
 // Frames is where a stream writes its NDJSON frames once connected.
@@ -176,15 +238,35 @@ func (p Printer) Raw(markdown string) {
 // or forwards them to stderr (human mode). The adapter's Diagnostics goes
 // here, so housekeeping never puts bytes on a machine caller's stderr.
 type Warnings struct {
-	p     Printer
-	lines []string
-	part  string
+	p       Printer
+	mu      sync.Mutex // a stream's Rex poll writes beside its emitter
+	lines   []string
+	part    string
+	discard bool
 }
 
 // NewWarnings is a collector for p.
 func NewWarnings(p Printer) *Warnings { return &Warnings{p: p} }
 
+// Discard, in machine mode, drops the warnings collected so far and every
+// later one: a stream calls it once its first frame is out, since no
+// envelope will carry them, so a long stream holds none in memory. Human
+// mode forwards each line to stderr as it comes and is unchanged.
+func (w *Warnings) Discard() {
+	if w.p.Mode != Machine {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.discard, w.lines, w.part = true, nil, ""
+}
+
 func (w *Warnings) Write(b []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.discard {
+		return len(b), nil
+	}
 	s := w.part + string(b)
 	for {
 		i := strings.IndexByte(s, '\n')
@@ -199,9 +281,16 @@ func (w *Warnings) Write(b []byte) (int, error) {
 }
 
 // Add records one warning.
-func (w *Warnings) Add(line string) { w.add(line) }
+func (w *Warnings) Add(line string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.add(line)
+}
 
 func (w *Warnings) add(line string) {
+	if w.discard {
+		return
+	}
 	if line = strings.TrimSpace(line); line == "" {
 		return
 	}
@@ -214,6 +303,8 @@ func (w *Warnings) add(line string) {
 
 // Lines are the warnings collected so far (machine mode).
 func (w *Warnings) Lines() []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if w.part != "" {
 		w.add(w.part)
 		w.part = ""

@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/loaful/corex/internal/amq"
@@ -40,6 +41,10 @@ const settleFor = 3 * time.Second
 // watchdog runs one look over every live agent in s. Errors are reported and
 // swallowed: a failing watchdog must not stop the session watcher.
 func (e Env) watchdog(ctx context.Context, orch agent, s Session) {
+	e.watchdogWithTracker(ctx, orch, s, nil)
+}
+
+func (e Env) watchdogWithTracker(ctx context.Context, orch agent, s Session, tracker *attentionRingTracker) {
 	recs, err := e.agents()
 	if err != nil {
 		e.wdLog(orch, agent{}, "records", "", err.Error())
@@ -65,7 +70,7 @@ func (e Env) watchdog(ctx context.Context, orch agent, s Session) {
 				e.wdLog(orch, r, "error", "", err.Error())
 			}
 		}
-		if err := e.health(ctx, orch, s, r); err != nil {
+		if err := e.healthWithTracker(ctx, orch, s, r, tracker); err != nil {
 			e.wdLog(orch, r, "error", "", err.Error())
 		}
 		if err := e.blocked(ctx, orch, s, r); err != nil {
@@ -88,10 +93,11 @@ type look struct {
 	window   string // "" when detached
 }
 
-func (e Env) observe(ctx context.Context, rec agent, unread int, history []core.Attempt) (look, bool, error) {
-	l := look{unread: unread}
+func (e Env) observe(ctx context.Context, rec agent, unread []string, history []core.Attempt) (look, bool, error) {
+	arrived, left := amq.OldestArrival(e.Paths.Root(), string(rec.Handle), unread)
+	l := look{unread: left}
 	var stuck bool
-	if l.code, l.since, stuck = core.Stuck(history, unread, e.Now()); !stuck {
+	if l.code, l.since, stuck = core.Stuck(history, left, arrived, e.Now()); !stuck {
 		return l, false, nil
 	}
 	snap, err := e.assessActivity(ctx, activityRequest{Agent: &rec, Block: rec.BlockID, Policy: FullScreen})
@@ -160,7 +166,7 @@ func (e Env) stepPeer(ctx context.Context, orch agent, s Session, rec agent) err
 	if open && (len(unread) == 0 || core.Delivered(history)) {
 		return nil // the mail arrived: settling ends the episode
 	}
-	l, stuck, err := e.observe(ctx, rec, len(unread), history)
+	l, stuck, err := e.observe(ctx, rec, unread, history)
 	if err != nil || !stuck {
 		return err
 	}
@@ -327,6 +333,13 @@ func (e Env) recover(ctx context.Context, orch agent, rec agent, ep *core.Episod
 	}
 	if pending, ok, _ := e.Store.Pending(rec.BlockID); ok && pending != "" {
 		e.wdLog(orch, rec, "abort", ep.ID, "the injector has a doorbell pending in this box")
+		return notReady, nil
+	}
+	// The mail that made the pane stuck may have been read during the look.
+	if unread, err := amq.Unread(e.Paths.Root(), string(rec.Handle)); err != nil {
+		return notReady, err
+	} else if len(unread) == 0 {
+		e.wdLog(orch, rec, "abort", ep.ID, "the mail was read meanwhile")
 		return notReady, nil
 	}
 	blk, err := e.Rex.InspectBlock(ctx, rec.BlockID)
@@ -551,7 +564,7 @@ func (e Env) report(ctx context.Context, orch agent, s Session, rec agent, ep *c
 	subject, body := core.WatchdogReport(peerOf(rec), *ep, code, detail, lines)
 	to, ok := e.findingRecipient(s, rec, orch)
 	if !ok {
-		e.desktop("corex", string(rec.Handle)+": "+code+", and no agent of another model family is in the session")
+		e.desktop(ctx, "corex", string(rec.Handle)+": "+code+", and no agent of another model family is in the session")
 		e.wdLog(orch, rec, "report-desktop", ep.ID, code+": no other family in the session")
 		ep.Reported[code] = e.Now()
 		return e.Store.PutEpisode(*ep)
@@ -570,13 +583,37 @@ func (e Env) report(ctx context.Context, orch agent, s Session, rec agent, ep *c
 	return nil
 }
 
-// notifyDesktop is best effort and macOS only.
-func notifyDesktop(title, text string) {
-	if runtime.GOOS != "darwin" || os.Getenv("COREX_NO_DESKTOP") != "" {
-		return
+// desktopOS is the platform notifyDesktop shows notifications on.
+var desktopOS = runtime.GOOS
+
+// notifyDesktop shows text on the user's desktop: osascript on macOS,
+// notify-send on Linux. COREX_NO_DESKTOP turns it off, which is no error;
+// another platform, or a notifier that fails or does not answer within
+// ctx (at most 5 s), is. A hook's caller passes what is left of its budget.
+// WaitDelay bounds the wait for output a notifier's child still holds.
+func notifyDesktop(ctx context.Context, title, text string) error {
+	if os.Getenv("COREX_NO_DESKTOP") != "" {
+		return nil
 	}
-	script := fmt.Sprintf("display notification %q with title %q", text, title)
-	_ = exec.Command("osascript", "-e", script).Run()
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	var cmd *exec.Cmd
+	switch desktopOS {
+	case "darwin":
+		cmd = exec.CommandContext(ctx, "osascript", "-e", fmt.Sprintf("display notification %q with title %q", text, title))
+	case "linux":
+		cmd = exec.CommandContext(ctx, "notify-send", "--app-name=corex", "--", title, text)
+	default:
+		return fmt.Errorf("no desktop notifier on %s", desktopOS)
+	}
+	cmd.WaitDelay = 100 * time.Millisecond
+	if out, err := cmd.CombinedOutput(); err != nil {
+		if msg := strings.TrimSpace(string(out)); msg != "" {
+			return fmt.Errorf("%s: %w: %s", cmd.Args[0], err, oneLine(msg, 200))
+		}
+		return fmt.Errorf("%s: %w", cmd.Args[0], err)
+	}
+	return nil
 }
 
 // wdLog appends one JSON line per step to logs/watchdog.log: who looked,
@@ -672,7 +709,11 @@ func (e Env) watchStuckDelivery(ctx context.Context, orch agent, rec agent, root
 	if len(unread) == 0 || core.Delivered(history) {
 		return e.clearStuckDeliveryEpisode(ctx, orch, rec)
 	}
-	code, since, stuck := core.Stuck(history, len(unread), e.Now())
+	arrived, left := amq.OldestArrival(root, string(rec.Handle), unread)
+	if left == 0 {
+		return e.clearStuckDeliveryEpisode(ctx, orch, rec)
+	}
+	code, since, stuck := core.Stuck(history, left, arrived, e.Now())
 	if !stuck {
 		return nil
 	}
@@ -692,8 +733,8 @@ func (e Env) watchStuckDelivery(ctx context.Context, orch agent, rec agent, root
 	if err != nil || !notify {
 		return err
 	}
-	detail := fmt.Sprintf("unread=%d, deferred %s since %s", len(unread), code, core.Ago(e.Now().Sub(since)))
-	e.desktop("corex", fmt.Sprintf("%s (%s): mail stuck (%s)", rec.Handle, roleLabel(rec.Role), detail))
+	detail := fmt.Sprintf("unread=%d, deferred %s since %s", left, code, core.Ago(e.Now().Sub(since)))
+	e.desktop(ctx, "corex", fmt.Sprintf("%s (%s): mail stuck (%s)", rec.Handle, roleLabel(rec.Role), detail))
 	e.wdLog(orch, rec, "report-desktop", epID, reportCode+": "+detail)
 	return nil
 }

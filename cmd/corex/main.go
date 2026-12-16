@@ -60,7 +60,9 @@ func protect(c *cli.Ctx, f func() int) (code int) {
 				p.Verb = c.Cmd.Name()
 			}
 			path := writeCrash(p.Verb, p.TraceID, r, debug.Stack())
-			code = p.Fail(fault.New(fault.Internal, "corex crashed: %v", r).With("crash_dump", path))
+			// The panic value may quote a secret it was handed, as the dump
+			// does: the message is redacted the same way.
+			code = p.Fail(fault.New(fault.Internal, "corex crashed: %s", out.Redact(fmt.Sprint(r))).With("crash_dump", path))
 		}
 	}()
 	return f()
@@ -168,6 +170,7 @@ func caller(c *cli.Ctx) (app.Env, app.Location, error) {
 	if err != nil {
 		return app.Env{}, app.Location{}, err
 	}
+	env.Progress = c.Out.ProgressReporter()
 	ctx, cancel := context.WithTimeout(c, 10*time.Second)
 	defer cancel()
 	loc, err := env.Caller(ctx, c.Getenv)
@@ -189,6 +192,7 @@ func operator(c *cli.Ctx) (app.Env, app.Operator, error) {
 	if err != nil {
 		return app.Env{}, app.Operator{}, err
 	}
+	env.Progress = c.Out.ProgressReporter()
 	op, err := env.ResolveOperator(c.Getenv)
 	return env, op, err
 }

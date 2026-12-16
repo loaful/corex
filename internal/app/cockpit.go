@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -407,7 +408,7 @@ func (e Env) cockpitScope(op Operator, req CockpitViewRequest) (cockpitScope, er
 	if op.Personal() {
 		caller := *op.Agent
 		if req.Hub != "" && !dirWithin(caller.Cwd, req.Hub) {
-			return cockpitScope{}, fmt.Errorf("%w: %s does not work in %s", ErrRefused, caller.Handle, req.Hub)
+			return cockpitScope{}, refusal(fault.PermissionDenied, "refused", "%s does not work in %s", caller.Handle, req.Hub)
 		}
 		me, err := e.gatewayEndpoint(caller)
 		if err != nil {
@@ -436,14 +437,14 @@ func (e Env) cockpitScope(op Operator, req CockpitViewRequest) (cockpitScope, er
 			}
 		}
 		if named == nil {
-			return cockpitScope{}, fmt.Errorf("%w: no live %s agent is %s", ErrRefused, core.PersonalRole, req.Personal)
+			return cockpitScope{}, refusal(fault.PermissionDenied, "refused", "no live %s agent is %s", core.PersonalRole, req.Personal)
 		}
 		ep, err := e.gatewayEndpoint(*named)
 		if err != nil {
 			return cockpitScope{}, err
 		}
 		if scope.hubDir != "" && ep.Hub.Dir() != scope.hubDir && !dirWithin(named.Cwd, scope.hubDir) {
-			return cockpitScope{}, fmt.Errorf("%w: no live %s agent matches %s", ErrRefused, core.PersonalRole, cockpitTarget(req))
+			return cockpitScope{}, refusal(fault.PermissionDenied, "refused", "no live %s agent matches %s", core.PersonalRole, cockpitTarget(req))
 		}
 		if scope.hubDir == "" {
 			scope.hubDir = ep.Hub.Dir()
@@ -582,10 +583,34 @@ func (e Env) cockpitSession(epic core.SessionKey) (json.RawMessage, error) {
 }
 
 // cockpitEpic is the summary of the linked (or recently closed) Epic epic.
+// A stored view that does not decode adds nothing to it.
 func (e Env) cockpitEpic(epic core.SessionKey) (CockpitEpic, error) {
+	c, _, err := e.cockpitEpicView(epic)
+	if errors.As(err, new(viewUndecodable)) {
+		return c, nil
+	}
+	return c, err
+}
+
+// viewUndecodable is a stored view.json that does not decode.
+type viewUndecodable struct {
+	session string
+	err     error
+}
+
+func (v viewUndecodable) Error() string {
+	return fmt.Sprintf("decode the view of %s: %v", v.session, v.err)
+}
+
+func (v viewUndecodable) Unwrap() error { return v.err }
+
+// cockpitEpicView is cockpitEpic with the Epic's stored view, read once and
+// decoded: nil when there is none; a view that does not decode is a
+// viewUndecodable error, with the summary built from the rest.
+func (e Env) cockpitEpicView(epic core.SessionKey) (CockpitEpic, *SessionView, error) {
 	c := CockpitEpic{SessionID: epic.SessionID, Server: epic.Server}
 	if lc, ok, err := e.Store.EpicLifecycle(epic.SessionID); err != nil {
-		return c, err
+		return c, nil, err
 	} else if ok {
 		c.Lifecycle, c.Name, c.Dir = &lc, lc.Name, lc.Dir
 		if c.Server == "" {
@@ -596,34 +621,41 @@ func (e Env) cockpitEpic(epic core.SessionKey) (CockpitEpic, error) {
 		}
 	}
 	if hb, ok, err := e.Store.HandBack(epic.SessionID); err != nil {
-		return c, err
+		return c, nil, err
 	} else if ok {
 		c.HandBack = &hb
 	}
 	if g, ok, err := e.grantHead(epic.SessionID); err != nil {
-		return c, err
+		return c, nil, err
 	} else if ok {
 		c.GoalPath, c.GrantRevision = g.Goal, g.Revision
 	}
 	b, ok, err := e.Store.ReadView(epic.SessionID)
 	if err != nil {
-		return c, err
+		return c, nil, err
 	}
 	c.HasView = ok
-	if ok {
-		var v SessionView
-		if json.Unmarshal(b, &v) == nil {
-			if c.Name == "" {
-				c.Name = v.Session.Epic
-			}
-			if c.GoalPath == "" {
-				c.GoalPath = v.GoalPath
-			}
-			c.Narrative = v.Narrative
-			c.Progress = v.Progress
-		}
+	if !ok {
+		return c, nil, nil
 	}
-	return c, nil
+	var v SessionView
+	if err := json.Unmarshal(b, &v); err != nil {
+		return c, nil, viewUndecodable{session: epic.SessionID, err: err}
+	}
+	if v.Schema != ViewSchema {
+		// JSON null, an object that is no view, or another version: what
+		// it says (its obligations) is unknown, not none.
+		return c, nil, viewUndecodable{session: epic.SessionID, err: fmt.Errorf("schema %d, want %d", v.Schema, ViewSchema)}
+	}
+	if c.Name == "" {
+		c.Name = v.Session.Epic
+	}
+	if c.GoalPath == "" {
+		c.GoalPath = v.GoalPath
+	}
+	c.Narrative = v.Narrative
+	c.Progress = v.Progress
+	return c, &v, nil
 }
 
 // dirWithin reports whether dir is hub or inside it, symbolic links

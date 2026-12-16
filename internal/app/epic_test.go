@@ -52,6 +52,16 @@ func adoptPane(t *testing.T, e Env, block string, h core.Handle, role string) {
 	put(t, e, seed{Handle: h, Kind: core.Claude, Role: role, BlockID: block, SessionID: "session:epic-1", AdoptedAt: time.Now()})
 }
 
+// mustResolveOperator resolves an operator in tests where resolution is expected to succeed.
+func mustResolveOperator(t *testing.T, e Env, getenv func(string) string) Operator {
+	t.Helper()
+	op, err := e.ResolveOperator(getenv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return op
+}
+
 // One command opens the Epic: a session named for it holding its lead (with
 // the goal contract as its brief) and nothing else, links it to the caller,
 // and reports the lead adopted.
@@ -61,7 +71,8 @@ func TestOpenEpicStartsItsLeadAndLinks(t *testing.T) {
 	adoptPane(t, e, "block:epic-1-1", "claude-03", implementerRole)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	res, err := e.OpenEpic(ctx, loc, EpicRequest{Name: "login revamp", Dir: dir, Goal: goal})
+	op := mustResolveOperator(t, e, locEnv(loc))
+	res, err := e.OpenEpicFor(ctx, op, EpicRequest{Name: "login revamp", Dir: dir, Goal: goal})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +96,7 @@ func TestOpenEpicStartsItsLeadAndLinks(t *testing.T) {
 	// only what the adapter knows; run-goal owns the Slice count, their
 	// order, and the review rulings, so the brief restates none of them.
 	brief := orch.Command[len(orch.Command)-1]
-	if want := "/goal Load skill run-goal. Execute the goal contract at " + goal + "; it is the grant. " +
+	if want := "Load skill run-goal. Execute the goal contract at " + goal + "; it is the grant. " +
 		"Done when every DONE WHEN line holds on fresh evidence, or when every Slice left is blocked " +
 		"(a thrash fuse, a Boundaries item, or a Slice it builds on) and the hand-back lists each under Blocked on me. "; !strings.HasPrefix(brief, want) {
 		t.Errorf("lead brief does not open with %q:\n%s", want, brief)
@@ -125,18 +136,23 @@ func TestOpenEpicRefusesWithoutAGrantOrAPersonalCaller(t *testing.T) {
 	e, term, loc, goal := openEpicWorld(t)
 	dir := filepath.Dir(goal)
 	ctx := context.Background()
+	op := mustResolveOperator(t, e, locEnv(loc))
 	for name, r := range map[string]EpicRequest{
 		"no grant":         {Name: "x", Dir: dir},
 		"missing contract": {Name: "x", Dir: dir, Goal: filepath.Join(filepath.Dir(goal), "nope.md")},
 		"a directory":      {Name: "x", Dir: dir, Goal: filepath.Dir(goal)},
 		"no name":          {Dir: dir, Asked: "start it"},
 	} {
-		if _, err := e.OpenEpic(ctx, loc, r); err == nil {
+		if _, err := e.OpenEpicFor(ctx, op, r); err == nil {
 			t.Errorf("%s: no refusal", name)
 		}
 	}
 	put(t, e, seed{Handle: "claude-07", Kind: core.Claude, Role: "implementer", BlockID: "block:worker", SessionID: "session:me", AdoptedAt: time.Now()})
-	if _, err := e.OpenEpic(ctx, Location{Block: "block:worker"}, EpicRequest{Name: "x", Dir: dir, Asked: "start it"}); !errors.Is(err, ErrRefused) {
+	if workerOp, err := e.ResolveOperator(paneEnv("block:worker")); err == nil {
+		if _, err := e.OpenEpicFor(ctx, workerOp, EpicRequest{Name: "x", Dir: dir, Asked: "start it"}); !errors.Is(err, ErrRefused) {
+			t.Errorf("a worker opened an Epic: %v", err)
+		}
+	} else if !errors.Is(err, ErrRefused) {
 		t.Errorf("a worker opened an Epic: %v", err)
 	}
 	if len(term.sessions_) != 0 {
@@ -152,7 +168,8 @@ func TestOpenEpicReportsAMidwayFailureWithoutTearingDown(t *testing.T) {
 	dir := filepath.Dir(goal)
 	ctx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
 	defer cancel()
-	res, err := e.OpenEpic(ctx, loc, EpicRequest{Name: "x", Dir: dir, Asked: "build the login page", Harness: "codex"})
+	op := mustResolveOperator(t, e, locEnv(loc))
+	res, err := e.OpenEpicFor(ctx, op, EpicRequest{Name: "x", Dir: dir, Asked: "build the login page", Harness: "codex"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +186,7 @@ func TestOpenEpicReportsAMidwayFailureWithoutTearingDown(t *testing.T) {
 	}
 	// Creating the session failing leaves nothing behind and is an error.
 	term.newSessionErr = errors.New("conflict: too many sessions")
-	if _, err := e.OpenEpic(context.Background(), loc, EpicRequest{Name: "y", Dir: dir, Asked: "go"}); err == nil || slices.ContainsFunc(term.sessions_, func(s fakeSession) bool { return s.label == "y" }) {
+	if _, err := e.OpenEpicFor(context.Background(), op, EpicRequest{Name: "y", Dir: dir, Asked: "go"}); err == nil || slices.ContainsFunc(term.sessions_, func(s fakeSession) bool { return s.label == "y" }) {
 		t.Errorf("session failure: %v, sessions %+v", err, term.sessions_)
 	}
 }
@@ -187,7 +204,8 @@ func TestOpenEpicKeepsTheWholeNameForTheSession(t *testing.T) {
 	name := "login revamp with SSO, passkeys and account recovery"
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
-	if _, err := e.OpenEpic(ctx, loc, EpicRequest{Name: name, Dir: filepath.Dir(goal), Goal: goal}); err != nil {
+	op := mustResolveOperator(t, e, locEnv(loc))
+	if _, err := e.OpenEpicFor(ctx, op, EpicRequest{Name: name, Dir: filepath.Dir(goal), Goal: goal}); err != nil {
 		t.Fatal(err)
 	}
 	s := term.sessions_[0]
@@ -208,14 +226,15 @@ func TestOpenEpicRecordsItsCrew(t *testing.T) {
 	dir := filepath.Dir(goal)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if _, err := e.OpenEpic(ctx, loc, EpicRequest{Name: "x", Dir: dir, Goal: goal, Crew: "nosuch"}); !errors.Is(err, ErrUsage) {
+	op := mustResolveOperator(t, e, locEnv(loc))
+	if _, err := e.OpenEpicFor(ctx, op, EpicRequest{Name: "x", Dir: dir, Goal: goal, Crew: "nosuch"}); !errors.Is(err, ErrUsage) {
 		t.Fatalf("an unknown crew: %v, want ErrUsage", err)
 	}
 	if len(term.sessions_) != 0 {
 		t.Fatalf("an unknown crew created sessions: %+v", term.sessions_)
 	}
 	adoptPane(t, e, "block:epic-1-1", "claude-03", architectRole)
-	if _, err := e.OpenEpic(ctx, loc, EpicRequest{Name: "x", Dir: dir, Goal: goal, Crew: "Design"}); err != nil {
+	if _, err := e.OpenEpicFor(ctx, op, EpicRequest{Name: "x", Dir: dir, Goal: goal, Crew: "Design"}); err != nil {
 		t.Fatal(err)
 	}
 	c, ok, err := e.Store.SessionCrew("session:epic-1")
@@ -256,7 +275,8 @@ func TestOpenEpicBriefsAnAgentAdoptedAtOnceWithItsCrew(t *testing.T) {
 	trustAgy(t, e, physical(t, dir))
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if _, err := e.OpenEpic(ctx, Location{Block: "block:me"}, EpicRequest{Name: "x", Dir: dir, Asked: "open it", Crew: designCrew}); err != nil {
+	op := mustResolveOperator(t, e, paneEnv("block:me"))
+	if _, err := e.OpenEpicFor(ctx, op, EpicRequest{Name: "x", Dir: dir, Asked: "open it", Crew: designCrew}); err != nil {
 		t.Fatal(err)
 	}
 	a := <-done

@@ -1,11 +1,11 @@
 package main
 
 import (
+	"slices"
 	"time"
 
 	"github.com/loaful/corex/internal/app"
 	"github.com/loaful/corex/internal/cli"
-	"github.com/loaful/corex/internal/fault"
 )
 
 // consultOpen opens a consultant in a tab of the live Hub session and waits
@@ -43,7 +43,7 @@ func consultOpen(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		return cli.Result{Data: res}, err
 	}
 	if res.Status != app.ConsultAdopted {
-		return cli.Result{Data: res}, fault.New(fault.NotAdopted, "the consult was launched in %s but not adopted (%s); the user should look at its tab", res.Block, st.Status).
+		return cli.Result{Data: res}, notAdopted(res.Block, st.Status, "the consult was launched in %s but not adopted (%s); the user should look at its tab", res.Block, st.Status).
 			With("startup", st.Status).With("block", res.Block).With("window", res.Window).With("session_id", res.SessionID)
 	}
 	return cli.Result{Data: res}, nil
@@ -71,6 +71,13 @@ func consultList(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 
 // consultClose closes one consult's tab.
 func consultClose(c *cli.Ctx, in cli.Input) (cli.Result, error) {
+	block, receipt, opID := in.Arg("block"), in.Str("receipt"), in.Str("op-id")
+	if n := len(slices.DeleteFunc([]string{block, receipt, opID}, func(v string) bool { return v == "" })); n != 1 {
+		return cli.Result{}, cli.Usage(c.Cmd, "name one of a consult block, --receipt, or --op-id")
+	}
+	if block == "" && in.Bool("force") {
+		return cli.Result{}, cli.Usage(c.Cmd, "--force closes a running consult by its block; an unbound launch has nothing to force")
+	}
 	env, op, err := operator(c)
 	if err != nil {
 		return cli.Result{}, err
@@ -78,6 +85,10 @@ func consultClose(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	env = onServer(env, c, op.Loc.Server)
 	ctx, cancel := within(c, 30*time.Second)
 	defer cancel()
-	res, err := env.CloseConsult(ctx, op, in.Arg("block"), in.Bool("force"), in.DryRun())
+	if block == "" {
+		res, err := env.DismissUnbound(ctx, op, receipt, opID, in.DryRun())
+		return cli.Result{Data: res}, err
+	}
+	res, err := env.CloseConsult(ctx, op, block, in.Bool("force"), in.DryRun())
 	return cli.Result{Data: res}, err
 }

@@ -67,8 +67,18 @@ survives the binary moving.
 Run one version for every hook. The adapter keeps no compatibility with state
 an earlier version wrote and migrates none: after an upgrade, stop the agents
 and any `amq wake` they left running, remove the state directory
-(`~/.local/state/corex`, or `COREX_HOME`), and start them
-again. The shared AMQ root lives there, so unread mail goes with it. Upgrading
+(`~/.local/state/corex`, or `COREX_HOME`), run `corex install setup`, and start
+them again. The shared AMQ root lives there, so unread mail goes with it.
+What you configured lives in `$XDG_CONFIG_HOME/corex` (`~/.config/corex`) and
+survives: `config.toml`, `crews/`, and the folder-trust book (`trust.json`).
+A version that kept `trust.json` in the state directory is the one exception:
+run the new binary's `corex install setup` before you remove the state
+directory, and it moves the book to the config directory and deletes the old
+copy. Remove the state directory only once `corex install status` reports its
+`trust` check `ok`: it warns while a book waits to move, and fails when the
+book cannot be read, in which case setup kept the old copy. `install setup` stamps the
+state directory with the layout version it writes (`state-version.json`);
+`install status` fails its `state` check when the stamp names another version. Upgrading
 from a pre-rename install is also clean-slate: `corex` never falls back to the
 pre-rename state directory, config directory, or environment variables, so stop
 any pre-rename `amq wake` processes, move `$XDG_CONFIG_HOME/<pre-rename>/config.toml`
@@ -110,7 +120,7 @@ the agent guide's topics (see Agent guide). Run it again after moving the binary
   writing it; `epic open` and `agent summon --harness codex` refuse Codex with
   `unapproved_hooks` (exit 3) before any pane, and `agent summon` of a reviewer
   without `--harness` starts it in the next ready family instead.
-- **Claude Code** and **Antigravity** run hooks only in folders you trust, and every harness asks once per project. You create that trust; the adapter carries it. `corex trust grant <dir>...` is your "yes, I trust this folder" for all four harnesses at once: the project's root (its git toplevel, or the main checkout of a linked worktree, by physical path) is recorded in the adapter's `trust.json`, `projects[<root>].hasTrustDialogAccepted` is set in `~/.claude.json` (under Claude's own `.lock`, every other key kept) and `trust_level = "trusted"` in Codex's `config.toml` (comments kept), and an Antigravity or Pi agent the adapter starts there gets it for its session (`agy --settings`, `pi --approve`), so their own files are never written. `corex trust root add <dir>` declares a root (`trust root list` and `trust root remove` list and forget them; never `/` or your home directory): a project under it (by physical path, a repository with no `origin` too) is granted the first time an Epic or a summon needs it, unless you said no to it yourself (`trust_level = "untrusted"` in Codex, a `false` entry in Pi's `trust.json`), which only your own `trust grant` overrides. `epic open` and `agent summon` check every harness they would start before creating any Rex session or pane: a working directory that no longer exists is refused (Rex would open the pane in your home instead), and a project nothing trusts and no root covers is refused with `untrusted_folder`, naming the harnesses that would ask and the `trust grant` command that fixes it, so an unattended Epic never leaves a pane waiting on a trust dialog. Every grant is a line in `logs/trust.log`. `agent summon` also starts an Antigravity peer in a linked worktree of a repository you trust with `--settings`, extending that trust to the worktree for the peer's session, and `corex trust check <dir> --fields settings` prints that value for a peer you start by hand. `trust grant` and `trust root add|remove` are yours alone: an agent, or a shell with `ME_UNATTENDED=1`, gets `guard_denied` (exit 6).
+- **Claude Code** and **Antigravity** run hooks only in folders you trust, and every harness asks once per project. You create that trust; the adapter carries it. `corex trust grant <dir>...` is your "yes, I trust this folder" for all four harnesses at once: the project's root (its git toplevel, or the main checkout of a linked worktree, by physical path) is recorded in the adapter's `trust.json` (in `$XDG_CONFIG_HOME/corex`), `projects[<root>].hasTrustDialogAccepted` is set in `~/.claude.json` (under Claude's own `.lock`, every other key kept) and `trust_level = "trusted"` in Codex's `config.toml` (comments kept), and an Antigravity or Pi agent the adapter starts there gets it for its session (`agy --settings`, `pi --approve`), so their own files are never written. `corex trust root add <dir>` declares a root (`trust root list` and `trust root remove` list and forget them, a root already deleted from disk too; never `/` or your home directory): a project under it (by physical path, a repository with no `origin` too) is granted the first time an Epic or a summon needs it, unless you said no to it yourself (`trust_level = "untrusted"` in Codex, a `false` entry in Pi's `trust.json`), which only your own `trust grant` overrides. `epic open` and `agent summon` check every harness they would start before creating any Rex session or pane: a working directory that no longer exists is refused (Rex would open the pane in your home instead), and a project nothing trusts and no root covers is refused with `untrusted_folder`, naming the harnesses that would ask and the `trust grant` command that fixes it, so an unattended Epic never leaves a pane waiting on a trust dialog. Every grant is a line in `logs/trust.log`. `agent summon` also starts an Antigravity peer in a linked worktree of a repository you trust with `--settings`, extending that trust to the worktree for the peer's session, and `corex trust check <dir> --fields settings` prints that value for a peer you start by hand. `trust grant` and `trust root add|remove` are yours alone: an agent, or a shell with `ME_UNATTENDED=1`, gets `guard_denied` (exit 6).
 - **Antigravity** peers start (and resume) with `agy --dangerously-skip-permissions --mode auto -i "<brief>"`;
   without the skip flag agy stops to ask before every `amq` command it runs,
   and without `--mode auto` it may stop in plan mode for a review no one gives.
@@ -120,8 +130,12 @@ the agent guide's topics (see Agent guide). Run it again after moving the binary
 `corex install status` reports each item as `current`, `outdated`, `missing`,
 `foreign`, or `legacy` (pre-rename adapter artifacts still on disk; a hook file
 holding both `corex` and pre-rename hooks reports `outdated` with a legacy note
-so `corex install setup` removes the duplicate); `corex install remove` deletes
-only what `corex install setup` installed.
+so `corex install setup` removes the duplicate), then its runtime checks:
+`rex` (the binary, and whether its server answers), `amq` (the binary, and
+whether its version is at least 0.172.0), `state` (the state directory's
+version stamp), and `trust` (where the folder-trust book is), each `ok`,
+`warn`, or `fail` with the fix. `corex install remove` deletes only what
+`corex install setup` installed.
 `install setup` and `install remove` are yours alone, like `trust grant`: an
 agent that runs them gets `guard_denied` (exit 6).
 
@@ -211,7 +225,10 @@ The exit status says what kind of failure it was; `error.code` names it:
 The commands only you run are `install setup|remove`, `trust grant`, `trust
 root add|remove`, `hub add|remove`, and `stream panel`. Run by an agent, by a
 process under one, or in a shell with `ME_UNATTENDED=1`, they exit 6 with
-`guard_denied` (`human_only`).
+`guard_denied` (`human_only`). `hub notify` is an outside producer's: an
+agent, a process under one, or a run marked `AGY_UNATTENDED` or
+`OWL_DISPATCH_RUN` gets the same refusal, while `ME_UNATTENDED=1` alone (me's
+timer LaunchAgent) passes.
 
 The Epic commands (`epic open|close|revive|list|show|grant|artifacts|materialize`,
 `hub inbox|send|reply`, and `consult open|list|close`) are the Operator's, inside Rex and out alike: a
@@ -397,7 +414,9 @@ standalone or Desktop agent, or `user (user)` when you ran it yourself.
 It prints one JSON line and exits 0 once the lead is adopted and the Epic is
 linked; with no Hub configured at all it opens unlinked (`no_hub: true`, read
 it with `epic show <session>`). A failure part way exits 7 (`partial_start` or
-`not_adopted`) with what started in `data`, and tears nothing down.
+`not_adopted`) with what started in `data`, and tears nothing down; its
+`next_action` is the `epic show` that lets you in (with `--hub '<dir>'` from
+outside a personal agent's pane), none when the Epic's link failed.
 Every Epic runs unattended, whoever asked for it: `epic open` records the
 session's external-write policy (`sessions/<id>/policy.json`), and its
 lead and every worker the session starts or resumes
@@ -591,6 +610,8 @@ left where it was. The Operator (your personal agent, or your shell) runs:
 corex consult open login-design --cwd ~/projects/x --asked "开个 codex pane 聊聊登录设计" --harness codex --op-id me:consult:login
 corex consult list [--include-closed]
 corex consult close <block> [--force]
+corex consult close --op-id me:consult:login   # or --receipt <id>: a launch Rex never confirmed
+corex consult list --fields name,receipt_id,status   # the receipt_id of a launch opened with no --op-id
 ```
 
 `consult open` never creates a session: with no live Hub session it exits 4
@@ -601,7 +622,9 @@ interactive form (`claude -- <brief>`, `codex --no-daemon -- <brief>`,
 `agy -i <brief>`, `pi -- <brief>`) with its native approvals, so a mail
 approval waits in the tab. The same `--op-id` replays the launch, even after
 close; another request under it, or a launch whose Rex reply was lost, is
-exit 5. Every process of a consult is refused as the Operator and as the
+exit 5 (`uncertain_binding`, with its `receipt_id`). Once you have closed any
+tab it opened in Rex, `consult close --op-id` (or `--receipt`) dismisses that
+launch, and its op id then replays as closed. Every process of a consult is refused as the Operator and as the
 user (`consult_process`, exit 6), whatever its environment.
 
 The consultant mails one actionable summary to the personal agent that opened
@@ -634,7 +657,7 @@ dedupe key, and rings the Hub's personal agent you spoke to last, as `hub
 notify` does; with none live the inbox alone keeps it. Entries of the kinds
 `narrator` and `reply` that older versions wrote still read. It is
 an append-only file per Hub directory, read with no Rex at all:
-`hub inbox [--since SEQ] [--wait 5m] [--epic S] [--kind K]`. `hub send
+`hub inbox [--since SEQ] [--wait 5m] [--session S] [--kind K]`. `hub send
 <session> --body …` starts a topic with an Epic's lead and `hub reply <seq>
 --body …` answers an entry; both keep your words in the inbox and mail them to
 the lead, in its own name, as a control directive under `hub:<seq>`
@@ -739,7 +762,7 @@ refusal is immediate and names its reason:
 ```bash
 corex mail send --to codex-01 --subject S --body B [--notify wake|passive] [--follow-up 30m] [--news-within 20m] [--reminder-notify wake|passive]   # also mail reply (same notify/reminder flags), read, drain, list, thread, trace [--follow], dlq
 corex mail drain --include-body      # take your unread mail, bodies capped at 16 KiB (the rest spills to a 0600 file named in full_path); --for-turn orders urgent -> wake-eligible -> passive digest + remaining counts through the gateway
-corex mail trace <id> --follow       # follow authorized recipients' delivery, receipt, and scoped replies without leaking other Epics or roots
+corex mail trace --id <id> --follow  # follow authorized recipients' delivery, receipt, and scoped replies without leaking other Epics or roots
 corex epic link <epic-session>       # (a personal agent) link that Epic to your Hub: its view, its hand-backs, and your word to its lead
 corex epic unlink <epic-session>     # revoke it
 corex epic show <epic-session> --fields lifecycle,hand_back   # an Epic's view (its lead, or a linked personal agent)
@@ -766,7 +789,10 @@ summary quoted as untrusted data. It never starts an agent: with none live
 its `data.status` is `no_live_personal` and it exits 0. A repeated
 `--event-id` answers `deduped` with the agent it chose the first time,
 without sending again, and one reused with another `--ref`, `--hub`, or
-`--personal` is a `conflict` (exit 5).
+`--personal` is a `conflict` (exit 5). An agent cannot run it: one in a
+harness session, under a live agent or a harness, in an agent's pane, or in a
+consult's process is refused (exit 6, `guard_denied`), so an Epic's worker
+cannot ring a personal agent the gateway keeps it from mailing.
 
 An agent shows what it is working on after its role and handle in its pane's
 label (`reviewer(claude-01) | fix login redirect`) with `corex agent title

@@ -137,22 +137,22 @@ func TestHandBackOnlyTheLeadRecords(t *testing.T) {
 	ctx := context.Background()
 	add(t, e, seed{Handle: "pi-04", Kind: core.Pi, Role: core.PersonalRole, BlockID: "block:p", Server: fakeServer, SessionID: "session:s", AgentPID: os.Getpid(), AdoptedAt: e.Now()})
 	for _, b := range []string{"block:n", "block:w", "block:p"} {
-		if _, err := e.RecordHandBack(ctx, Location{Block: b}, "report"); !errors.Is(err, ErrRefused) {
+		if _, _, err := e.RecordHandBackWith(ctx, Location{Block: b}, HandBackRequest{Body: "report"}); !errors.Is(err, ErrRefused) {
 			t.Fatalf("%s recorded a hand-back: %v", b, err)
 		}
 	}
-	if _, err := e.RecordHandBack(ctx, Location{Block: "block:none"}, "report"); err == nil {
+	if _, _, err := e.RecordHandBackWith(ctx, Location{Block: "block:none"}, HandBackRequest{Body: "report"}); err == nil {
 		t.Fatal("a pane without an agent recorded a hand-back")
 	}
 	for _, body := range []string{"", " \n\t", strings.Repeat("x", handBackMax+1)} {
-		if _, err := e.RecordHandBack(ctx, Location{Block: "block:o"}, body); err == nil {
+		if _, _, err := e.RecordHandBackWith(ctx, Location{Block: "block:o"}, HandBackRequest{Body: body}); err == nil {
 			t.Fatalf("a hand-back of %d bytes was recorded", len(body))
 		}
 	}
 	if _, ok, err := e.Store.HandBack(key.SessionID); ok || err != nil {
 		t.Fatalf("a refused hand-back was stored: %v %v", ok, err)
 	}
-	h, err := e.RecordHandBack(ctx, Location{Block: "block:o"}, "report")
+	h, _, err := e.RecordHandBackWith(ctx, Location{Block: "block:o"}, HandBackRequest{Body: "report"})
 	if err != nil || h.By != "codex-01" || h.Body != "report" || h.At.IsZero() {
 		t.Fatalf("the lead's hand-back: %+v %v", h, err)
 	}
@@ -160,7 +160,7 @@ func TestHandBackOnlyTheLeadRecords(t *testing.T) {
 		t.Fatalf("stored %+v %v %v", got, ok, err)
 	}
 	leave(t, e, "codex-01")
-	if _, err := e.RecordHandBack(ctx, Location{Block: "block:o"}, "late"); err == nil {
+	if _, _, err := e.RecordHandBackWith(ctx, Location{Block: "block:o"}, HandBackRequest{Body: "late"}); err == nil {
 		t.Fatal("a departed lead recorded a hand-back")
 	}
 	if got, _, _ := e.Store.HandBack(key.SessionID); got.Body != "report" {

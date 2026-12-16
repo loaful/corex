@@ -306,8 +306,8 @@ func TestInProcessResumeIntoAHeldConversationIsADuplicate(t *testing.T) {
 	if _, err := w.e.Hook(context.Background(), EventSessionStart, core.Claude, Location{Block: sbDuplicateBlock}, HookInput{SessionID: "fresh-conv", AgentPID: w.duplicate.Process.Pid, Source: "startup"}); err != nil {
 		t.Fatal(err)
 	}
-	prev, ok, err := w.e.liveAt(sbDuplicateBlock)
-	if err != nil || !ok || prev.Handle == original {
+	prev, ok, err := w.e.agentAt(sbDuplicateBlock)
+	if err != nil || !ok || !prev.Live() || prev.Handle == original {
 		t.Fatalf("setup: the duplicate pane's own agent: %+v ok=%v err=%v", prev, ok, err)
 	}
 	r := w.hook(t, EventPrompt, sbDuplicateBlock, w.duplicate, "")

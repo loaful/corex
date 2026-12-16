@@ -40,13 +40,18 @@ func closeWorld(t *testing.T) (Env, *fakeTerm, Location) {
 	if err := e.Store.PutLink(core.Link{Personal: core.SessionKey{Server: fakeServer, SessionID: "session:me"}, Epic: core.SessionKey{Server: fakeServer, SessionID: "session:epic"}}); err != nil {
 		t.Fatal(err)
 	}
+	e.Ancestors = func() ([]proc, error) { return []proc{{PID: 9001}}, nil }
 	return e, term, Location{Block: "block:me"}
 }
 
 func closeEpic(e Env, loc Location, r CloseRequest) (CloseResult, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	return e.CloseEpic(ctx, loc, r)
+	op, err := e.ResolveOperator(locEnv(loc))
+	if err != nil {
+		return CloseResult{SessionID: r.Session, OpID: r.OpID}, err
+	}
+	return e.CloseEpicFor(ctx, op, r)
 }
 
 func handleIn(t *testing.T, e Env, block string) core.Handle {

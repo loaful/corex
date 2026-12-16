@@ -117,11 +117,7 @@ func (s Store) PutConsult(r ConsultReceipt) error {
 	if r.ID == "" || r.SessionID == "" || r.State == "" {
 		return errors.New("a consult receipt needs its id and its session")
 	}
-	b, err := json.Marshal(r)
-	if err != nil {
-		return err
-	}
-	if err := fsutil.WriteAtomic(s.consultPath(r.ID), b); err != nil {
+	if err := writeJSON(s.consultPath(r.ID), r); err != nil {
 		return err
 	}
 	if r.OpID == "" {

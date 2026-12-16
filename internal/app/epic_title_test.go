@@ -2,11 +2,14 @@ package app
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/guide"
+	"github.com/loaful/corex/internal/rex"
 )
 
 // epicWorld is a terminal whose block:a sits in a Rex session labelled epic.
@@ -14,31 +17,22 @@ func epicWorld(epic string) *fakeTerm {
 	return &fakeTerm{label: "reviewer", state: "working", windows: map[string]string{block: "window:1"}, sessionLabel: epic}
 }
 
-// titleState is the tracked conversation title of the agent in block.
-func titleState(t *testing.T, e Env) core.TitleState {
-	t.Helper()
-	rec, ok, err := e.agentAt(block)
-	if err != nil || !ok {
-		t.Fatalf("no record in %s: %v", block, err)
-	}
-	st, ok, err := e.Store.TitleState(rec.Handle)
-	if err != nil || !ok {
-		t.Fatalf("no title state for %s: %v", rec.Handle, err)
-	}
-	return st
+// noInspectSession wraps a Terminal and fails the test if InspectSession is called.
+type noInspectSession struct {
+	Terminal
+	t *testing.T
 }
 
-func wantState(t *testing.T, e Env, step string, want core.TitleState) {
-	t.Helper()
-	if got := titleState(t, e); got != want {
-		t.Errorf("%s: title state %+v, want %+v", step, got, want)
-	}
+func (n noInspectSession) InspectSession(ctx context.Context, session string) (rex.Session, error) {
+	n.t.Helper()
+	n.t.Errorf("unexpected InspectSession(%q) call on harness that does not carry conversation titles", session)
+	return n.Terminal.InspectSession(ctx, session)
 }
 
 // Claude Code is given "<role>(<handle>) | [<epic>] <task>" when its session
-// names an Epic. A task set between turns is desired until the next prompt
-// offers it; PostToolUse cannot carry it. Renaming the Epic retitles the
-// conversation at the next prompt, while the pane label never shows it.
+// names an Epic. A task set between turns is offered at the next prompt;
+// PostToolUse cannot carry it. Renaming the Epic retitles the conversation at
+// the next prompt, while the pane label never shows it.
 func TestEpicTitleClaudeConversationTitle(t *testing.T) {
 	term := epicWorld("auth-refresh")
 	e := realAmqEnv(t, term)
@@ -47,21 +41,16 @@ func TestEpicTitleClaudeConversationTitle(t *testing.T) {
 		t.Fatalf("start: title %q", got)
 	}
 	t.Cleanup(func() { _ = e.Depart(context.Background(), Location{Block: block}, HookInput{}) })
-	wantState(t, e, "start", core.TitleState{Status: core.TitleOffered, Desired: "reviewer(claude-01) | [auth-refresh]", Offered: "reviewer(claude-01) | [auth-refresh]"})
 
 	if label := setTask(t, e, block, "fix login"); label != "reviewer(claude-01) | fix login" {
 		t.Errorf("the pane label carries the Epic: %q", label)
 	}
-	desired := core.TitleState{Status: core.TitleDesired, Desired: "reviewer(claude-01) | [auth-refresh] fix login", Offered: "reviewer(claude-01) | [auth-refresh]"}
-	wantState(t, e, "task set", desired)
 	if got := hookTitle(t, e, core.Claude, EventPostTool, in); got != "" {
 		t.Errorf("PostToolUse carried title %q", got)
 	}
-	wantState(t, e, "after PostToolUse", desired)
 	if got := hookTitle(t, e, core.Claude, EventPrompt, in); got != "reviewer(claude-01) | [auth-refresh] fix login" {
 		t.Errorf("prompt after the task changed: title %q", got)
 	}
-	wantState(t, e, "prompt", core.TitleState{Status: core.TitleOffered, Desired: "reviewer(claude-01) | [auth-refresh] fix login", Offered: "reviewer(claude-01) | [auth-refresh] fix login"})
 	if got := hookTitle(t, e, core.Claude, EventPrompt, in); got != "" {
 		t.Errorf("the same title was given twice: %q", got)
 	}
@@ -74,6 +63,9 @@ func TestEpicTitleClaudeConversationTitle(t *testing.T) {
 	}
 	if term.label != "reviewer(claude-01) | fix login" {
 		t.Errorf("the pane label changed with the Epic: %q", term.label)
+	}
+	if _, err := os.Stat(filepath.Join(e.Paths.Home, "title-state")); !os.IsNotExist(err) {
+		t.Errorf("title-state directory should not be created: %v", err)
 	}
 }
 
@@ -93,8 +85,7 @@ func TestEpicTitlePlaceholderSessionGivesThePaneLabel(t *testing.T) {
 	}
 }
 
-// Pi is offered its title on any hook; a role taken with join is desired
-// until then.
+// Pi is offered its title on any hook after its role changes with join.
 func TestEpicTitlePiOffersOnAnyHook(t *testing.T) {
 	e, term := joinWorld(t, "Window 1a2b")
 	term.mu.Lock()
@@ -105,18 +96,17 @@ func TestEpicTitlePiOffersOnAnyHook(t *testing.T) {
 	}
 	rec, _, _ := e.agentAt(block)
 	want := "reviewer(" + string(rec.Handle) + ") | [auth-refresh]"
-	if st := titleState(t, e); st.Status != core.TitleDesired || st.Desired != want || st.Offered != string(rec.Handle) {
-		t.Errorf("after join: title state %+v, want desired %q over offered %q", st, want, rec.Handle)
-	}
 	if got := hookTitle(t, e, core.Pi, EventMail, HookInput{SessionID: "s1"}); got != want {
 		t.Errorf("mail after join: title %q, want %q", got, want)
 	}
-	wantState(t, e, "mail", core.TitleState{Status: core.TitleOffered, Desired: want, Offered: want})
+	if got := hookTitle(t, e, core.Pi, EventMail, HookInput{SessionID: "s1"}); got != "" {
+		t.Errorf("the same title was given twice: %q", got)
+	}
 }
 
-// Codex and agy take no conversation title: they are tracked unsupported with
-// the title they would have, and agy's terminal window title, which shows the
-// pane label, never counts as one offered.
+// Codex and agy take no conversation title: their hooks carry no title and
+// skip Rex InspectSession queries, while agy's terminal window title still
+// shows its pane label.
 func TestEpicTitleUnsupportedForCodexAndAgy(t *testing.T) {
 	for _, c := range []struct {
 		kind core.Kind
@@ -131,21 +121,28 @@ func TestEpicTitleUnsupportedForCodexAndAgy(t *testing.T) {
 		}
 		rec, _, _ := e.agentAt(block)
 		head := core.PaneHead(rec.Handle, rec.Role)
-		wantState(t, e, string(c.kind)+" start", core.TitleState{Status: core.TitleUnsupported, Desired: head + " | [auth-refresh]"})
 		setTask(t, e, block, "fix login")
-		wantState(t, e, string(c.kind)+" task set", core.TitleState{Status: core.TitleUnsupported, Desired: head + " | [auth-refresh] fix login"})
 		if c.kind == core.Agy {
-			e.Ancestors = func() ([]proc, error) { return []proc{{rec.pid(), "agy"}}, nil }
+			e.Ancestors = func() ([]proc, error) { return []proc{{PID: rec.pid(), Name: "agy"}}, nil }
 			if got := e.PaneTitle(Location{Block: block}, core.Agy, PaneTitleInput{Cwd: "/w/proj"}); got != head+" | fix login" {
 				t.Errorf("agy's window title %q is not its pane label", got)
 			}
 		}
+		noInspect := e
+		noInspect.Rex = noInspectSession{Terminal: e.Rex, t: t}
+		for _, event := range []string{EventSessionStart, EventPrompt, EventPreInvocation, EventPostTool} {
+			if got := noInspect.syncTitle(context.Background(), c.kind, event, rec, "s1"); got != "" {
+				t.Errorf("%s syncTitle(%s) = %q", c.kind, event, got)
+			}
+		}
 		for _, event := range []string{EventPrompt, EventPreInvocation, EventPostTool} {
-			if got := hookTitle(t, e, c.kind, event, c.in); got != "" {
+			if got := hookTitle(t, noInspect, c.kind, event, c.in); got != "" {
 				t.Errorf("%s %s carried title %q", c.kind, event, got)
 			}
 		}
-		wantState(t, e, string(c.kind)+" after its hooks", core.TitleState{Status: core.TitleUnsupported, Desired: head + " | [auth-refresh] fix login"})
+		if _, err := os.Stat(filepath.Join(e.Paths.Home, "title-state")); !os.IsNotExist(err) {
+			t.Errorf("%s created title-state directory: %v", c.kind, err)
+		}
 		_ = e.Depart(context.Background(), Location{Block: block}, HookInput{})
 	}
 }

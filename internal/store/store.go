@@ -84,6 +84,42 @@ func (s Store) LockWatch(ctx context.Context, k core.SessionKey) (func(), error)
 	return fsutil.Flock(ctx, filepath.Join(s.P.Home, "watch", sessionKey(k)+".lock"))
 }
 
+// WatchAnswered is when the session watcher of k last looked successfully
+// after a run of failures or at its start; zero when it never did. A
+// watcher that gives up names its outage by it, so the watchers that fail
+// one after another in one outage tell it once.
+func (s Store) WatchAnswered(k core.SessionKey) (time.Time, error) {
+	b, err := os.ReadFile(s.watchAnsweredPath(k))
+	if errors.Is(err, fs.ErrNotExist) {
+		return time.Time{}, nil
+	}
+	if err != nil {
+		return time.Time{}, err
+	}
+	var w struct {
+		At time.Time `json:"at"`
+	}
+	if err := json.Unmarshal(b, &w); err != nil {
+		return time.Time{}, fmt.Errorf("%s: %w", s.watchAnsweredPath(k), err)
+	}
+	return w.At, nil
+}
+
+// SetWatchAnswered records that the watcher of k looked successfully at at.
+func (s Store) SetWatchAnswered(k core.SessionKey, at time.Time) error {
+	b, err := json.Marshal(struct {
+		At time.Time `json:"at"`
+	}{at.UTC()})
+	if err != nil {
+		return err
+	}
+	return fsutil.WriteAtomic(s.watchAnsweredPath(k), b)
+}
+
+func (s Store) watchAnsweredPath(k core.SessionKey) string {
+	return filepath.Join(s.P.Home, "watch", sessionKey(k)+".answered.json")
+}
+
 // LockLifecycle serialises the writers of identities, leases, and session
 // policies. Its holders read and write local files only: a Rex or amq call
 // under it makes every hook on the host wait for that call.
@@ -242,14 +278,10 @@ func (s Store) Announced(h core.Handle) (Ledger, error) {
 func (s Store) SetAnnounced(h core.Handle, ids []string, at time.Time) error {
 	sorted := append([]string{}, ids...)
 	slices.Sort(sorted)
-	b, err := json.Marshal(struct {
+	return writeJSON(s.ledgerPath(h), struct {
 		Announced []string  `json:"announced"`
 		At        time.Time `json:"at"`
 	}{sorted, at.UTC()})
-	if err != nil {
-		return err
-	}
-	return fsutil.WriteAtomic(s.ledgerPath(h), append(b, '\n'))
 }
 
 func (s Store) sentCursorPath(h core.Handle) string {
@@ -367,48 +399,11 @@ func (s Store) TitlesShown(h core.Handle) (map[string]string, error) {
 
 // SetTitlesShown records them.
 func (s Store) SetTitlesShown(h core.Handle, shown map[string]string) error {
-	if err := os.MkdirAll(s.P.titles(), 0o700); err != nil {
-		return err
-	}
-	b, err := json.Marshal(shown)
-	if err != nil {
-		return err
-	}
-	return fsutil.WriteAtomic(s.titlePath(h), append(b, '\n'))
+	return writeJSON(s.titlePath(h), shown)
 }
 
 func (s Store) titlePath(h core.Handle) string {
 	return filepath.Join(s.P.titles(), fileKey(string(h)))
-}
-
-// TitleState is how far h's conversation title got toward its harness,
-// derived from TitlesShown and the title h should have; ok is false when it
-// was never tracked. The caller holds h's ledger lock.
-func (s Store) TitleState(h core.Handle) (core.TitleState, bool, error) {
-	var st core.TitleState
-	b, err := os.ReadFile(s.titleStatePath(h))
-	if errors.Is(err, fs.ErrNotExist) {
-		return st, false, nil
-	}
-	if err != nil {
-		return st, false, err
-	}
-	if err := json.Unmarshal(b, &st); err != nil {
-		return st, false, fmt.Errorf("decode the title state of %s: %w", h, err)
-	}
-	return st, true, nil
-}
-
-// SetTitleState records it.
-func (s Store) SetTitleState(h core.Handle, st core.TitleState) error {
-	if err := os.MkdirAll(s.P.titleStates(), 0o700); err != nil {
-		return err
-	}
-	b, err := json.Marshal(st)
-	if err != nil {
-		return err
-	}
-	return fsutil.WriteAtomic(s.titleStatePath(h), append(b, '\n'))
 }
 
 func (s Store) titleStatePath(h core.Handle) string {
@@ -488,11 +483,7 @@ func (s Store) PutTab(t Tab) error {
 	if t.WindowID == "" {
 		return errors.New("a tab ledger entry needs its window")
 	}
-	b, err := json.Marshal(t)
-	if err != nil {
-		return err
-	}
-	return fsutil.WriteAtomic(s.tabPath(t.WindowID), append(b, '\n'))
+	return writeJSON(s.tabPath(t.WindowID), t)
 }
 
 // LockInject serialises the writers of one block's prompt: the injector that
@@ -526,11 +517,7 @@ func (s Store) Episode(block string) (core.Episode, bool, error) {
 // PutEpisode writes an episode before and after each of its steps, so a
 // watchdog that restarts mid-episode continues it instead of repeating it.
 func (s Store) PutEpisode(ep core.Episode) error {
-	b, err := json.Marshal(ep)
-	if err != nil {
-		return err
-	}
-	return fsutil.WriteAtomic(s.episodePath(ep.Block), b)
+	return writeJSON(s.episodePath(ep.Block), ep)
 }
 
 // ClearEpisode ends block's episode.
@@ -586,11 +573,7 @@ func (s Store) HealthMark(block string) (HealthMark, error) {
 }
 
 func (s Store) PutHealthMark(block string, m HealthMark) error {
-	b, err := json.Marshal(m)
-	if err != nil {
-		return err
-	}
-	return fsutil.WriteAtomic(s.healthPath(block), b)
+	return writeJSON(s.healthPath(block), m)
 }
 
 // TurnError is a stop hook's note that the agent run By (turnKey) of a
@@ -598,8 +581,9 @@ func (s Store) PutHealthMark(block string, m HealthMark) error {
 // in a file of its own, written whole and removed whole, so the hooks need
 // no lock and never wait on the watchdog.
 type TurnError struct {
-	At time.Time `json:"at"`
-	By string    `json:"by"`
+	At     time.Time `json:"at"`
+	By     string    `json:"by"`
+	Detail string    `json:"detail,omitempty"`
 }
 
 func (s Store) turnErrorPath(h core.Handle) string {
@@ -623,11 +607,7 @@ func (s Store) TurnError(h core.Handle) (te TurnError, ok bool, err error) {
 
 // PutTurnError replaces h's turn error.
 func (s Store) PutTurnError(h core.Handle, te TurnError) error {
-	b, err := json.Marshal(te)
-	if err != nil {
-		return err
-	}
-	return fsutil.WriteAtomic(s.turnErrorPath(h), b)
+	return writeJSON(s.turnErrorPath(h), te)
 }
 
 // ClearTurnError removes h's turn error.
@@ -639,16 +619,124 @@ func (s Store) ClearTurnError(h core.Handle) error {
 	return err
 }
 
+// CodexErrorTold is the Codex Stop hook's note of the last error row it
+// reported for the agent run By (turnKey): Codex runs Stop after a turn
+// that wrote no row of its own, and the rollout then still ends in the
+// earlier turn's error. Like TurnError it is a file of its own, written
+// whole, so the hook needs no lock and never waits on the watchdog.
+type CodexErrorTold struct {
+	By     string    `json:"by"`
+	Row    string    `json:"row,omitempty"`  // the rollout row's id (its ordinal), when it has one
+	At     time.Time `json:"at"`             // the row's own time
+	Turn   string    `json:"turn,omitempty"` // the turn it names
+	Digest string    `json:"digest"`         // sha256 of its text
+}
+
+func (s Store) codexErrorPath(h core.Handle) string {
+	return filepath.Join(s.P.Home, "codex-error", fileKey(string(h))+".json")
+}
+
+// CodexErrorTold returns the last Codex error row told for h; ok is false
+// when there is none.
+func (s Store) CodexErrorTold(h core.Handle) (c CodexErrorTold, ok bool, err error) {
+	b, err := os.ReadFile(s.codexErrorPath(h))
+	if errors.Is(err, fs.ErrNotExist) {
+		return CodexErrorTold{}, false, nil
+	}
+	if err != nil {
+		return CodexErrorTold{}, false, err
+	}
+	if err := json.Unmarshal(b, &c); err != nil {
+		return CodexErrorTold{}, false, fmt.Errorf("%s: %w", s.codexErrorPath(h), err)
+	}
+	return c, c.Digest != "", nil
+}
+
+// PutCodexErrorTold replaces h's last told Codex error row.
+func (s Store) PutCodexErrorTold(h core.Handle, c CodexErrorTold) error {
+	b, err := json.Marshal(c)
+	if err != nil {
+		return err
+	}
+	return fsutil.WriteAtomic(s.codexErrorPath(h), b)
+}
+
+// TurnLimit is a stop hook's note that the agent run By (turnKey) of a
+// handle hit a harness turn limit At; that agent's next turn removes it.
+// Kept separate from TurnError so turn_limit never marks an agent flagged
+// for error-recipient routing (F5).
+type TurnLimit struct {
+	At     time.Time `json:"at"`
+	By     string    `json:"by"`
+	Detail string    `json:"detail,omitempty"`
+}
+
+func (s Store) turnLimitPath(h core.Handle) string {
+	return filepath.Join(s.P.Home, "turn-limit", fileKey(string(h))+".json")
+}
+
+// TurnLimit returns h's turn limit mark; ok is false when there is none.
+func (s Store) TurnLimit(h core.Handle) (tl TurnLimit, ok bool, err error) {
+	b, err := os.ReadFile(s.turnLimitPath(h))
+	if errors.Is(err, fs.ErrNotExist) {
+		return TurnLimit{}, false, nil
+	}
+	if err != nil {
+		return TurnLimit{}, false, err
+	}
+	if err := json.Unmarshal(b, &tl); err != nil {
+		return TurnLimit{}, false, fmt.Errorf("%s: %w", s.turnLimitPath(h), err)
+	}
+	return tl, !tl.At.IsZero(), nil
+}
+
+// PutTurnLimit replaces h's turn limit mark.
+func (s Store) PutTurnLimit(h core.Handle, tl TurnLimit) error {
+	return writeJSON(s.turnLimitPath(h), tl)
+}
+
+// ClearTurnLimit removes h's turn limit mark.
+func (s Store) ClearTurnLimit(h core.Handle) error {
+	err := os.Remove(s.turnLimitPath(h))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
 // Summon is what a summoner wrote before launching an agent, keyed by the
 // token the launch carries in its environment, for the adoption with that
 // token to copy into its identity. Until then it reserves a place in the
 // session's cap.
 type Summon struct {
-	Parent  core.Handle `json:"parent"`
-	Depth   int         `json:"depth"`
-	For     string      `json:"for"`
-	Session string      `json:"session"`
-	At      time.Time   `json:"at"`
+	Parent core.Handle `json:"parent"`
+	Depth  int         `json:"depth"`
+	For    string      `json:"for"`
+	// Resume is the departed handle this summon is resuming ("" for a start).
+	Resume core.Handle `json:"resume,omitempty"`
+	// Server and Block name the Rex pane opened for this summon once
+	// launchLocked created it ("" until launched).
+	Server  string    `json:"server,omitempty"`
+	Block   string    `json:"block,omitempty"`
+	Session string    `json:"session"`
+	At      time.Time `json:"at"`
+}
+
+// Resumes reports whether sm is a summon resuming handle h: either Resume
+// names h, or (for tokens written before Resume existed) For names h.
+func (sm Summon) Resumes(h core.Handle) bool {
+	if h == "" {
+		return false
+	}
+	if sm.Resume != "" {
+		return sm.Resume == h
+	}
+	return sm.For == string(h)
+}
+
+// Expired reports whether sm no longer holds its pending reservation at now.
+func (sm Summon) Expired(now time.Time) bool {
+	return now.Sub(sm.At) >= PendingSummonFor
 }
 
 // PendingSummonFor is how long an unconsumed summon reserves a place: a
@@ -663,11 +751,18 @@ func (s Store) summonPath(token string) string {
 
 // PutSummon records a launch about to happen under token.
 func (s Store) PutSummon(token string, sm Summon) error {
-	b, err := json.Marshal(sm)
-	if err != nil {
+	return writeJSON(s.summonPath(token), sm)
+}
+
+// SetSummonBlock records the Rex server and block opened for token once
+// launchLocked created its pane, if token still exists.
+func (s Store) SetSummonBlock(token, server, block string) error {
+	sm, ok, err := s.Summon(token)
+	if err != nil || !ok {
 		return err
 	}
-	return fsutil.WriteAtomic(s.summonPath(token), b)
+	sm.Server, sm.Block = server, block
+	return s.PutSummon(token, sm)
 }
 
 // Summon reads the launch under token without consuming its reservation.
@@ -699,6 +794,34 @@ func (s Store) DeleteSummon(token string) error {
 	return err
 }
 
+// Summons lists every recorded summon token of session by its token key,
+// expired ones included. Unreadable or malformed files are skipped.
+func (s Store) Summons(session string) (map[string]Summon, error) {
+	entries, err := os.ReadDir(s.P.summons())
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]Summon{}
+	for _, en := range entries {
+		key, ok := strings.CutSuffix(en.Name(), ".json")
+		if !ok || en.IsDir() {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(s.P.summons(), en.Name()))
+		if err != nil {
+			continue
+		}
+		var sm Summon
+		if json.Unmarshal(b, &sm) == nil && sm.Session == session {
+			out[key] = sm
+		}
+	}
+	return out, nil
+}
+
 // PendingSummons counts the launches of session not yet adopted and not
 // yet expired at now.
 func (s Store) PendingSummons(session string, now time.Time) (int, error) {
@@ -710,25 +833,19 @@ func (s Store) PendingSummons(session string, now time.Time) (int, error) {
 // targets (a role, or a handle), a start or a resume, not yet adopted and
 // not yet expired at now.
 func (s Store) PendingSummonsFor(session string, targets map[string]bool, now time.Time) (int, error) {
-	return s.countPending(session, now, func(sm Summon) bool { return targets[sm.For] })
+	return s.countPending(session, now, func(sm Summon) bool {
+		return targets[sm.For] || (sm.Resume != "" && targets[string(sm.Resume)])
+	})
 }
 
 func (s Store) countPending(session string, now time.Time, keep func(Summon) bool) (int, error) {
-	entries, err := os.ReadDir(s.P.summons())
-	if errors.Is(err, fs.ErrNotExist) {
-		return 0, nil
-	}
+	all, err := s.Summons(session)
 	if err != nil {
 		return 0, err
 	}
 	n := 0
-	for _, en := range entries {
-		b, err := os.ReadFile(filepath.Join(s.P.summons(), en.Name()))
-		if err != nil {
-			continue
-		}
-		var sm Summon
-		if json.Unmarshal(b, &sm) == nil && sm.Session == session && now.Sub(sm.At) < PendingSummonFor && keep(sm) {
+	for _, sm := range all {
+		if !sm.Expired(now) && keep(sm) {
 			n++
 		}
 	}
@@ -762,11 +879,7 @@ func (s Store) reservationPath(token string) string {
 
 // PutReservation records r under token.
 func (s Store) PutReservation(token string, r Reservation) error {
-	b, err := json.Marshal(r)
-	if err != nil {
-		return err
-	}
-	return fsutil.WriteAtomic(s.reservationPath(token), b)
+	return writeJSON(s.reservationPath(token), r)
 }
 
 // ReservationOf reads the reservation under token.

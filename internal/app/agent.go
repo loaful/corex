@@ -174,15 +174,6 @@ func (e Env) agentIn(loc Location) (agent, bool, error) {
 	return newAgent(id, nil), true, nil
 }
 
-// liveAt returns the agent running in block; ok is false when none is.
-func (e Env) liveAt(block string) (agent, bool, error) {
-	a, ok, err := e.agentAt(block)
-	if err != nil || !ok || !a.Live() {
-		return agent{}, false, err
-	}
-	return a, true, nil
-}
-
 // releaseLease ends a's lease for d (I4: only the lease a was read with), and
 // returns a as departed.
 func (e Env) releaseLease(a agent, d store.Departure) (agent, error) {
@@ -196,6 +187,9 @@ func (e Env) releaseLease(a agent, d store.Departure) (agent, error) {
 	if !released {
 		return a, fmt.Errorf("the lease of %s changed before it was released", a.Handle)
 	}
+	if err := e.unregisterAgentFence(*a.lease); err != nil {
+		fmt.Fprintf(Diagnostics, "unregister agent fence for %s: %v\n", a.Handle, err)
+	}
 	p := store.Placement{Place: a.Place, Epoch: a.lease.Epoch, AcquiredAt: a.lease.AcquiredAt, DepartReason: d.Reason, DepartedAt: d.At.UTC(), Unfinished: d.Unfinished}
 	a.LastPlacement, a.lease = &p, nil
 	return a, nil
@@ -207,7 +201,7 @@ func (e Env) releaseLease(a agent, d store.Departure) (agent, error) {
 func incarnation(server string, pid int) store.Incarnation {
 	inc := store.Incarnation{PID: pid}
 	if pid > 0 && localServer(server) {
-		if st, err := processStartTime(pid); err == nil {
+		if st, err := startTimeOf(pid); err == nil {
 			inc.StartTime = st
 		}
 	}

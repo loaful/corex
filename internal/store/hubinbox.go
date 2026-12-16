@@ -86,7 +86,8 @@ type HubInboxEntry struct {
 	// InReplyTo is the Seq of the entry this one answers, 0 for none.
 	InReplyTo int64 `json:"in_reply_to,omitempty"`
 	// AmendID and AmendState are an amendment entry's am-N and the state it
-	// records (AmendStates). GrantRevision is the revision an approval
+	// records (AmendProposed, AmendApproved, AmendDropped, or AmendVoid).
+	// GrantRevision is the revision an approval
 	// made, or on a handback entry the revision it declared (GrantSHA256
 	// its digest); 0 and "" for an undeclared hand-back.
 	AmendID       string      `json:"amend_id,omitempty"`
@@ -375,14 +376,7 @@ func (s Store) PutHubInboxDelivery(dir, delivery string, d HubInboxDelivery) err
 		return fmt.Errorf("a Hub inbox delivery record needs attempted, delivered, or hub_only state, not %q", d.State)
 	}
 	path := s.hubInboxDeliveryPath(dir, delivery)
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	b, err := json.Marshal(d)
-	if err != nil {
-		return err
-	}
-	return fsutil.WriteAtomic(path, append(b, '\n'))
+	return writeJSON(path, d)
 }
 
 // ClearHubInboxAttempt removes an unresolved DeliveryAttempted sidecar once
