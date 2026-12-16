@@ -373,12 +373,12 @@ what its pane shows never share a file (`internal/store/identity.go`):
 | Owner | File | Holds | Lives |
 |---|---|---|---|
 | **Identity**: who the agent is | `identities/<handle>.json` | handle, kind, role, task, `parent` / `depth` / `summoned_for`, `launched` / `model` / `effort`, `unattended`, `cwd`, `first_adopted_at`, `sessions` (the agent sessions it ran as, the current one last), `fence`, `last_placement` | from its first adoption until collection forgets the handle (section 6) |
-| **Lease**: where it runs now | `leases/<handle>.json` | handle, `server`, `session_id`, `window_id`, `block_id`, `server_instance`, `incarnation` (pid and start time), `acquired_at`, `epoch`, `adopting` | only while the agent runs; a departure archives it into the identity's `last_placement` and removes the file |
+| **Lease**: where it runs now | `leases/<handle>.json` | handle, `server`, `session_id`, `window_id`, `block_id`, `server_instance`, `incarnation` (pid and start time), `acquired_at`, `epoch`, `adopting`, and for Pi `transcript_path` (the session file its extension reported) | only while the agent runs; a departure archives it into the identity's `last_placement` and removes the file |
 | **Pane state**: one block's input box | keyed by block | the injector's lock (`inject/.<block>.lock`), a doorbell not yet confirmed (`pending/<block>`), the watchdog's episode (`watchdog/<block>.json`) | with the pane |
 
 What belongs to the agent rather than its pane is keyed by handle: the
 announcement ledger and sent cursor, window notes, the inject log, titles,
-and `turn-error/`. In this document an agent's *record* means its identity
+and `turn-error/` and `codex-error/`. In this document an agent's *record* means its identity
 together with its lease: a *live* record is a handle that holds a lease, a
 *departed* one an identity whose `last_placement` says where the agent ran
 and why it left.
@@ -1141,7 +1141,15 @@ failing look is logged and swallowed, so it never stops the watcher.
 
 1. *Undelivered mail* (`watchdog.go`; not Pi, whose extension delivers its own
    mail). Mail counts as undelivered when it is unread and every doorbell has
-   deferred with the same reason for 30 s (`core.Stuck`). Only a run of
+   deferred with the same reason for 30 s (`core.Stuck`), counted from no
+   earlier than the oldest unread message reached the inbox (its file's
+   time): new mail behind a run that began for mail since drained waits its
+   own 30 s, and mail as old as the run is undelivered however old. The
+   count and the arrival come from one look at the inbox: mail drained
+   since it was listed, or replaced by anything but a regular file, is not
+   waiting, and a copy whose file cannot be read counts without a bound.
+   Under the injector's lock, before the detach, the inbox is read again:
+   mail read during the look moves nothing. Only a run of
    ledger- or supervisor-backed `agent_working` is exempt: a working agent hears
    of mail through its own hooks and drains it when its step ends, and a
    ledger-backed turn that stays quiet past its profile's `max_quiet` (15 m) degrades
@@ -1150,8 +1158,8 @@ failing look is logged and swallowed, so it never stops the watcher.
    working defers as `working_unconfirmed`, which is subject to `StuckFor` so a
    frozen OSC signal never defers silently forever (wire `activity.state`
    remains `working` / `idle` / `blocked` / `absent`). The watchdog fixes one shape
-   itself: `box_not_found` on a pane under 8 rows or 40 columns
-   (`core.MayMove`). On 2026-11-09 two Claude panes of 84x3 and 84x4 sat that way
+   itself: `box_not_found` on a pane under 8 rows or 40 columns, a zero
+   size included (`core.MayMove`). On 2026-11-09 two Claude panes of 84x3 and 84x4 sat that way
    for 25 minutes and 2 hours, and drew their box again at 172x17. Under the
    injector's lock it re-reads what the decision rested on: the record, the
    pane's agent, a status that is neither working nor blocked, a still tiny
@@ -1189,7 +1197,12 @@ failing look is logged and swallowed, so it never stops the watcher.
    the one that is stuck.
 2. *Transcript* (`health.go`, `internal/transcript`). This look covers what no
    hook can report because the turn has not ended. It reads the last 512 KB of
-   the agent's own transcript and pairs tool calls by id, matching no wording.
+   the agent's own transcript (for Pi, the session file its extension
+   reported at adoption, `transcript_path` on the lease, since Pi's
+   `--session-dir` and settings put it anywhere; else the one the session
+   names in the harness's directory; a path that is not a regular file, such
+   as a FIFO, is refused at open without waiting and the directory read
+   instead) and pairs tool calls by id, matching no wording.
    A tool call without a result for 15 minutes is `tool_hung`; a working agent
    whose transcript has not grown for 15 minutes is `stalled`. Antigravity
    steps carry no time, so the conversation database's or its WAL file's
@@ -1571,7 +1584,12 @@ watchdog's `store.HealthMark` so hooks need no lock) so it is passed over as a
 recipient (and every skipped flagged owner's model family is excluded from the
 cross-family fallback); its next `SessionStart`, `UserPromptSubmit`,
 `PreInvocation`, or normal stop removes the flag, and it expires after 15
-minutes.
+minutes. Codex runs Stop after a turn that wrote no row too, and its rollout
+then still ends in the earlier turn's error: the Stop hook notes the error
+row it told for the agent run (`codex-error/<handle>.json`, the hook's own
+file, lock-free like `turn-error/`) by every field the rollout gives it (its
+ordinal when it has one, its time, its turn, a digest of its text) and does
+not tell that row again; the same words at another time are told.
 
 **Lazy adoption.** `UserPromptSubmit`, `PostToolUse`, and `Stop` adopt the
 agent first when its block has no live record, and add the identity notice to
@@ -1807,7 +1825,7 @@ the lease archived into `last_placement` with the binding check's code,
 session-mates told it left); an identity whose agent departed more than 7 days
 ago is forgotten (`ForgetIdentity`) with everything its occupant left: its
 ledger, sent cursor, inject log, titles, task note, turn and turn-error mark,
-queued window notes, and activity recency, so the handle can be named afresh
+the Codex error it was told, queued window notes, and activity recency, so the handle can be named afresh
 and its next agent hears nothing of the last. The identity goes last, and only
 once the rest is gone: a forget that fails part-way keeps it, and the next pass
 resumes. The roster's forget is the same one. It runs under the handle's

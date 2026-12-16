@@ -190,6 +190,10 @@ type Lease struct {
 	// finished: the agent has a mailbox, but no waker or notice yet, and a
 	// later hook finishes it.
 	Adopting bool `json:"adopting,omitempty"`
+	// TranscriptPath is the transcript file the harness reported when the
+	// lease was taken, for a harness whose session directory the adapter
+	// cannot know (Pi honors --session-dir and PI_CODING_AGENT_SESSION_DIR).
+	TranscriptPath string `json:"transcript_path,omitempty"`
 }
 
 // Placement is a lease that ended, kept in its Identity: where the agent
@@ -501,7 +505,7 @@ func (s Store) ForgetIdentity(h core.Handle) error {
 		return err
 	}
 	var errs []error
-	for _, p := range []string{s.ledgerPath(h), s.sentCursorPath(h), s.injectLog(h), s.titlePath(h), s.titleStatePath(h), s.taskAskedPath(h), s.turnErrorPath(h), s.turnLimitPath(h), s.turnPath(h), s.turnLockPath(h), s.windowPath(h), s.activityPath(h)} {
+	for _, p := range []string{s.ledgerPath(h), s.sentCursorPath(h), s.injectLog(h), s.titlePath(h), s.titleStatePath(h), s.taskAskedPath(h), s.turnErrorPath(h), s.turnLimitPath(h), s.codexErrorPath(h), s.turnPath(h), s.turnLockPath(h), s.windowPath(h), s.activityPath(h)} {
 		if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			errs = append(errs, err)
 		}

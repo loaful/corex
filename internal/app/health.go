@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"time"
 
@@ -25,7 +27,7 @@ func (e Env) health(ctx context.Context, orch agent, s Session, rec agent) error
 }
 
 func (e Env) healthWithTracker(ctx context.Context, orch agent, s Session, rec agent, tracker *attentionRingTracker) error {
-	tail, ok, err := transcript.Read(ctx, e.harnessDirs(), rec.Kind, rec.Session(), core.TailRows)
+	tail, ok, err := e.agentTail(ctx, rec)
 	if err != nil || !ok {
 		return err
 	}
@@ -148,6 +150,25 @@ func (e Env) flagged(rec agent) bool {
 	return err == nil && ok && te.By == turnKey(rec) && e.Now().Sub(te.At) < core.StalledFor
 }
 
+// agentTail is rec's transcript tail for the watchdog: the file its harness
+// reported when the lease was taken, else the one its session names in the
+// harness's directories.
+func (e Env) agentTail(ctx context.Context, rec agent) (core.Tail, bool, error) {
+	if l := rec.lease; l != nil && l.TranscriptPath != "" {
+		t, ok, err := transcript.ReadPath(ctx, l.TranscriptPath, rec.Kind, core.TailRows)
+		if err == nil && ok {
+			return t, true, nil
+		}
+		if err := ctx.Err(); err != nil {
+			return core.Tail{}, false, err
+		}
+		if err != nil {
+			fmt.Fprintf(Diagnostics, "the session file %s reported: %v; reading its harness's directory\n", rec.Handle, err)
+		}
+	}
+	return transcript.Read(ctx, e.harnessDirs(), rec.Kind, rec.Session(), core.TailRows)
+}
+
 func (e Env) readHookTail(ctx context.Context, kind core.Kind, in HookInput, rec agent) (core.Tail, bool) {
 	if path, err := in.transcript(); err == nil && path != "" {
 		if t, ok, err := transcript.ReadPath(ctx, path, kind, core.TailRows); err == nil && ok {
@@ -169,7 +190,10 @@ func (e Env) readHookTail(ctx context.Context, kind core.Kind, in HookInput, rec
 // Codex runs Stop on normal completion and on a turn error alike, after
 // writing the error row to its rollout; an error it recovered from within
 // the turn is followed by more rows, so only a last row that is the turn's
-// own error counts.
+// own error counts. A Stop after a turn that wrote no row finds the earlier
+// turn's error last again: a row already told for this agent run
+// (store.CodexErrorTold, which the hook alone writes, lock-free) is not an
+// error of this turn.
 func (e Env) codexTurnError(ctx context.Context, loc Location, in HookInput) (detail string, ok bool) {
 	rec, has, _ := e.agentIn(loc)
 	if has && e.recordFit(core.Codex, rec, in) == foreign {
@@ -185,6 +209,18 @@ func (e Env) codexTurnError(ctx context.Context, loc Location, in HookInput) (de
 	}
 	if in.TurnID != "" && last.ToolID != "" && last.ToolID != in.TurnID {
 		return "", false
+	}
+	if rec.Handle != "" {
+		// Every field the rollout gives the row: its ordinal, its time, and
+		// its turn tell two rows apart even when their text is the same.
+		sum := sha256.Sum256([]byte(last.Text))
+		told := store.CodexErrorTold{By: turnKey(rec), Row: last.ID, At: last.At, Turn: last.ToolID, Digest: hex.EncodeToString(sum[:])}
+		if was, ok, err := e.Store.CodexErrorTold(rec.Handle); err == nil && ok && was.By == told.By && was.Row == told.Row && was.At.Equal(told.At) && was.Turn == told.Turn && was.Digest == told.Digest {
+			return "", false
+		}
+		if err := e.Store.PutCodexErrorTold(rec.Handle, told); err != nil {
+			fmt.Fprintf(Diagnostics, "note the Codex error told for %s: %v\n", rec.Handle, err)
+		}
 	}
 	return last.Text, true
 }
