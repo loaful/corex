@@ -149,10 +149,13 @@ func TestSessionViewTwoTierRefresh(t *testing.T) {
 	}
 	var owed bool
 	for _, o := range v.Obligations {
-		owed = owed || o.Ref == review && o.OwedBy == "codex-03" && o.OwedTo == "claude-01" && o.Provenance == "adapter"
+		owed = owed || o.Ref == review && o.OwedBy == "codex-03" && o.OwedTo == "claude-01" && o.Provenance == "corex"
 	}
 	if !owed {
 		t.Fatalf("the open review is missing: %+v", v.Obligations)
+	}
+	if !slices.Contains(v.Sources, "corex records") {
+		t.Fatalf("sources %v do not name corex records", v.Sources)
 	}
 	if got := refs(v.ControlPlane); !slices.Equal(got, []string{review, report}) {
 		t.Fatalf("control-plane bodies %v, want %v", got, []string{review, report})

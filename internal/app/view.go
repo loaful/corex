@@ -118,7 +118,7 @@ type ViewObligation struct {
 	OwedTo     string `json:"owed_to"`
 	State      string `json:"state"`
 	AgeSeconds int64  `json:"age_seconds"`
-	// Provenance is "adapter" when the adapter recorded where the opener
+	// Provenance is "corex" when corex recorded where the opener
 	// was sent from, "unverified" when it did not (sent with amq directly).
 	Provenance string `json:"provenance"`
 }
@@ -499,7 +499,7 @@ func (e Env) buildView(ctx context.Context, key core.SessionKey) (SessionView, e
 		Schema: ViewSchema, Session: ViewSession{Server: key.Server, SessionID: key.SessionID},
 		Members: []ViewMember{}, Obligations: []ViewObligation{}, Activity: []ViewMessage{}, ControlPlane: []ViewMessage{},
 		Limits:  ViewLimits{RecentMessages: viewMessages, ExcerptChars: viewExcerpt},
-		Sources: []string{"adapter records", "mailbox envelopes", "amq thread open", "amq thread --message-ids"},
+		Sources: []string{"corex records", "mailbox envelopes", "amq thread open", "amq thread --message-ids"},
 	}
 	v.AsOf.At = e.Now().UTC()
 	if rs, err := e.Rex.InspectSession(ctx, key.SessionID); err == nil {
@@ -561,7 +561,7 @@ func (e Env) buildView(ctx context.Context, key core.SessionKey) (SessionView, e
 		return v, err
 	}
 	for _, ob := range open.Obligations {
-		o := ViewObligation{Ref: ob.Opener.ID, Thread: ob.Thread, Kind: ob.Opener.Kind, Subject: ob.Opener.Subject, OwedBy: ob.OwedBy.Handle, OwedTo: ob.OwedTo.Handle, State: ob.State, AgeSeconds: ob.AgeSeconds, Provenance: "adapter"}
+		o := ViewObligation{Ref: ob.Opener.ID, Thread: ob.Thread, Kind: ob.Opener.Kind, Subject: ob.Opener.Subject, OwedBy: ob.OwedBy.Handle, OwedTo: ob.OwedTo.Handle, State: ob.State, AgeSeconds: ob.AgeSeconds, Provenance: "corex"}
 		p, ok, err := e.Store.ProvenanceOf(ob.Opener.ID, "", "", nil)
 		switch {
 		case err != nil:

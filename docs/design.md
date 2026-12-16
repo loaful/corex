@@ -3098,7 +3098,7 @@ first member when no lead is recorded):
    --ids`.
 
 What was not read is listed in `coverage_gaps` (`peer_mail_body_not_read`,
-`unverified_provenance` for mail sent without the adapter, `other_session`,
+`unverified_provenance` for mail sent without corex, `other_session`,
 `not_found`, truncation), never guessed. The view (`as_of` cursor, Epic
 label, members, obligations, activity, control-plane excerpts, gaps, limits,
 the lead's narrative, optional declarative
