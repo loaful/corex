@@ -156,12 +156,43 @@ type holderVerdict struct {
 	to *rex.Block
 }
 
+// whoamiBy is adoption's first question to Rex, answered by ctx's deadline
+// even when rex's client lingers past it (a child holding its output open):
+// unanswered by then, Rex is, as far as this agent can tell, not answering,
+// and the hook keeps the time to tell a SessionStart so
+// (PrerequisiteNotice).
+func whoamiBy(ctx context.Context, t Terminal) (rex.Server, error) {
+	type answer struct {
+		srv rex.Server
+		err error
+	}
+	done := make(chan answer, 1)
+	go func() {
+		srv, err := t.Whoami(ctx)
+		done <- answer{srv, err}
+	}()
+	var a answer
+	select {
+	case a = <-done:
+	case <-ctx.Done():
+		select {
+		case a = <-done:
+		default:
+			a.err = ctx.Err()
+		}
+	}
+	if a.err != nil && ctx.Err() != nil {
+		a.err = fmt.Errorf("%w: rex whoami did not answer in time: %w", rex.ErrUnreachable, a.err)
+	}
+	return a.srv, a.err
+}
+
 // probeAdoption asks Rex where the agent of loc runs and what holds its
 // conversation, without the lifecycle lock: each question can take seconds
 // on a loaded server.
 func (e Env) probeAdoption(ctx context.Context, loc Location, kind core.Kind, in HookInput) (adoptionProbe, error) {
 	p := adoptionProbe{loc: loc}
-	srv, err := e.Rex.Whoami(ctx)
+	srv, err := whoamiBy(ctx, e.Rex)
 	if err != nil {
 		return p, err
 	}
@@ -508,6 +539,16 @@ func (e Env) commitAdoption(ctx context.Context, p adoptionProbe, kind core.Kind
 	}
 	if again && own.pid() == p.agentPID {
 		lease.AcquiredAt = own.adoptedAt()
+	}
+	if kind == core.Pi {
+		// Pi's sessions live where its flags and settings put them; its
+		// extension reports the file (agentTail). A payload without one keeps
+		// the path of the same session.
+		if tp, err := in.transcript(); err == nil && tp != "" {
+			lease.TranscriptPath = tp
+		} else if again && own.lease != nil && own.Session() == in.SessionID {
+			lease.TranscriptPath = own.lease.TranscriptPath
+		}
 	}
 	if cwd != "" {
 		id.Cwd = cwd

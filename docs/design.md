@@ -373,12 +373,12 @@ what its pane shows never share a file (`internal/store/identity.go`):
 | Owner | File | Holds | Lives |
 |---|---|---|---|
 | **Identity**: who the agent is | `identities/<handle>.json` | handle, kind, role, task, `parent` / `depth` / `summoned_for`, `launched` / `model` / `effort`, `unattended`, `cwd`, `first_adopted_at`, `sessions` (the agent sessions it ran as, the current one last), `fence`, `last_placement` | from its first adoption until collection forgets the handle (section 6) |
-| **Lease**: where it runs now | `leases/<handle>.json` | handle, `server`, `session_id`, `window_id`, `block_id`, `server_instance`, `incarnation` (pid and start time), `acquired_at`, `epoch`, `adopting` | only while the agent runs; a departure archives it into the identity's `last_placement` and removes the file |
+| **Lease**: where it runs now | `leases/<handle>.json` | handle, `server`, `session_id`, `window_id`, `block_id`, `server_instance`, `incarnation` (pid and start time), `acquired_at`, `epoch`, `adopting`, and for Pi `transcript_path` (the session file its extension reported) | only while the agent runs; a departure archives it into the identity's `last_placement` and removes the file |
 | **Pane state**: one block's input box | keyed by block | the injector's lock (`inject/.<block>.lock`), a doorbell not yet confirmed (`pending/<block>`), the watchdog's episode (`watchdog/<block>.json`) | with the pane |
 
 What belongs to the agent rather than its pane is keyed by handle: the
 announcement ledger and sent cursor, window notes, the inject log, titles,
-and `turn-error/`. In this document an agent's *record* means its identity
+and `turn-error/` and `codex-error/`. In this document an agent's *record* means its identity
 together with its lease: a *live* record is a handle that holds a lease, a
 *departed* one an identity whose `last_placement` says where the agent ran
 and why it left.
@@ -1151,7 +1151,15 @@ failing look is logged and swallowed, so it never stops the watcher.
 
 1. *Undelivered mail* (`watchdog.go`; not Pi, whose extension delivers its own
    mail). Mail counts as undelivered when it is unread and every doorbell has
-   deferred with the same reason for 30 s (`core.Stuck`). Only a run of
+   deferred with the same reason for 30 s (`core.Stuck`), counted from no
+   earlier than the oldest unread message reached the inbox (its file's
+   time): new mail behind a run that began for mail since drained waits its
+   own 30 s, and mail as old as the run is undelivered however old. The
+   count and the arrival come from one look at the inbox: mail drained
+   since it was listed, or replaced by anything but a regular file, is not
+   waiting, and a copy whose file cannot be read counts without a bound.
+   Under the injector's lock, before the detach, the inbox is read again:
+   mail read during the look moves nothing. Only a run of
    ledger- or supervisor-backed `agent_working` is exempt: a working agent hears
    of mail through its own hooks and drains it when its step ends, and a
    ledger-backed turn that stays quiet past its profile's `max_quiet` (15 m) degrades
@@ -1160,8 +1168,8 @@ failing look is logged and swallowed, so it never stops the watcher.
    working defers as `working_unconfirmed`, which is subject to `StuckFor` so a
    frozen OSC signal never defers silently forever (wire `activity.state`
    remains `working` / `idle` / `blocked` / `absent`). The watchdog fixes one shape
-   itself: `box_not_found` on a pane under 8 rows or 40 columns
-   (`core.MayMove`). On 2026-11-09 two Claude panes of 84x3 and 84x4 sat that way
+   itself: `box_not_found` on a pane under 8 rows or 40 columns, a zero
+   size included (`core.MayMove`). On 2026-11-09 two Claude panes of 84x3 and 84x4 sat that way
    for 25 minutes and 2 hours, and drew their box again at 172x17. Under the
    injector's lock it re-reads what the decision rested on: the record, the
    pane's agent, a status that is neither working nor blocked, a still tiny
@@ -1199,7 +1207,12 @@ failing look is logged and swallowed, so it never stops the watcher.
    the one that is stuck.
 2. *Transcript* (`health.go`, `internal/transcript`). This look covers what no
    hook can report because the turn has not ended. It reads the last 512 KB of
-   the agent's own transcript and pairs tool calls by id, matching no wording.
+   the agent's own transcript (for Pi, the session file its extension
+   reported at adoption, `transcript_path` on the lease, since Pi's
+   `--session-dir` and settings put it anywhere; else the one the session
+   names in the harness's directory; a path that is not a regular file, such
+   as a FIFO, is refused at open without waiting and the directory read
+   instead) and pairs tool calls by id, matching no wording.
    A tool call without a result for 15 minutes is `tool_hung`; a working agent
    whose transcript has not grown for 15 minutes is `stalled`. Antigravity
    steps carry no time, so the conversation database's or its WAL file's
@@ -1309,7 +1322,9 @@ cannot change what happens to an agent. The same projection
   `doorbell` from the injector log, `drained` from amq's receipts,
   `dead_lettered` when a copy reaches a dead-letter box; with `occurred_at`),
   and `heartbeat` every 5 s. Diagnostics go to stderr only in text mode;
-  with `--json` or off a terminal they stay off stderr (the run's warnings).
+  with `--json` or off a terminal they stay off stderr (the run's warnings),
+  and once the first frame is out they are dropped (`out.Warnings.Discard`):
+  a stream ends with no envelope to carry them.
 - Local state is read every second (identities and leases only when their
   directories changed), Rex every two seconds (the layout and each live agent's program
   status). An agent's `activity` also names the detect rule behind it
@@ -1318,7 +1333,20 @@ cannot change what happens to an agent. The same projection
   misdetection names the rule that produced it. A new sample of an unchanged
   state is no change: `observed_at`, `source` and `rule` (which depends on
   whether that look captured the screen) are left out of the comparison, so
-  polling alone emits only heartbeats. A failed look is reported and retried; only a failed write ends
+  polling alone emits only heartbeats. Rex is read beside the frames, one
+  poll at a time: heartbeats and what is read locally keep their cadence
+  however long a poll takes, and a poll's result is told when it is in.
+  Each Rex read (the session list, a session's blocks or label, an agent's
+  status or screen) has half a heartbeat, at most 4 s, and the stream stops
+  waiting for it then, even while rex's client lingers; an agent's look
+  with a read that ran out failed (its `activity` reads `observe_failed`).
+  With `--all`, a session whose layout could not be read keeps its last one
+  while the others are read anew. To start, only the session list and the
+  blocks are waited for: a slow Rex never refuses a stream, and a label
+  that does not come shows the session by id. The caller's own session and
+  tab come from its block (`rex inspect`), never from the session's layout.
+  An activity is of the pane and lease it was read from: an agent that
+  moved while the poll was out shows none until it is read in its new pane. A failed look is reported and retried; only a failed write ends
   the stream. SIGINT or SIGTERM ends it with status 130 (`interrupted`) or 143
   (`terminated`) after the frames already written.
 - Events are told once and only after the stream starts: the injector log is
@@ -1365,7 +1393,16 @@ content hash).
   its lead's `narrative`, `active_members` (its live records, personal
   agents not counted), `open_attention` (attention marks of its
   live agents), and `open_obligations` (in its stored view), counted from
-  records and stored files, without asking Rex about another session.
+  records and stored files (view.json read once per Epic), without asking
+  Rex about another session. A linked Epic that cannot be read on a tick (a
+  view.json that does not decode or is no view of schema 1, such as `null`,
+  or that lists no `obligations` array, which the writer always writes;
+  a view once told that went away; a record that does not decode) is
+  reported on the diagnostics and shown as last told, by its link's server
+  and session, or left out until it first reads: its counts are unknown,
+  and a zero would say nothing waits in it. The
+  other Epics and the rest of the panel are told as they are; the frames
+  gain no key.
 - Frames: `snapshot` gains `panel`; on each local tick (1 s) a changed
   panel is told as `upsert` with `entity: "panel"`, `key` the session id,
   `value` the whole projection, and `changed` its top-level fields that
@@ -1488,7 +1525,15 @@ All entry points are agent hooks, installed as
 `'<abs>/corex' hook <event> --agent <kind> 2>/dev/null || true`
 with a timeout (both harnesses run hook commands through a shell). Outside Rex
 (`REX_BLOCK` unset) every hook exits 0 silently. Hook failures are appended to
-`<state>/logs/hooks.log`, since stderr is discarded.
+`<state>/logs/hooks.log`, since stderr is discarded. A `SessionStart` that fails
+for a missing prerequisite (no amq, an amq older than 0.172.0, no rex, or a Rex
+server that does not answer, refusing or not answering adoption's first
+question within the hook's budget) also tells the agent, as its context
+notice, that it was not adopted and what the user installs or starts; that
+hook exits 0 so the harness reads the reply (`app.PrerequisiteNotice`). A
+Codex internal worker (`transcript_path: null`, `app.Ignored`) is told
+nothing, since it is never seated. Every other failure is log-only. A shared Codex daemon stays log-only too: its notice would reach
+whichever thread fired the hook.
 
 | Hook | Action | Installed timeout / adapter budget |
 |---|---|---|
@@ -1555,7 +1600,12 @@ watchdog's `store.HealthMark` so hooks need no lock) so it is passed over as a
 recipient (and every skipped flagged owner's model family is excluded from the
 cross-family fallback); its next `SessionStart`, `UserPromptSubmit`,
 `PreInvocation`, or normal stop removes the flag, and it expires after 15
-minutes.
+minutes. Codex runs Stop after a turn that wrote no row too, and its rollout
+then still ends in the earlier turn's error: the Stop hook notes the error
+row it told for the agent run (`codex-error/<handle>.json`, the hook's own
+file, lock-free like `turn-error/`) by every field the rollout gives it (its
+ordinal when it has one, its time, its turn, a digest of its text) and does
+not tell that row again; the same words at another time are told.
 
 **Lazy adoption.** `UserPromptSubmit`, `PostToolUse`, and `Stop` adopt the
 agent first when its block has no live record, and add the identity notice to
@@ -1791,7 +1841,7 @@ the lease archived into `last_placement` with the binding check's code,
 session-mates told it left); an identity whose agent departed more than 7 days
 ago is forgotten (`ForgetIdentity`) with everything its occupant left: its
 ledger, sent cursor, inject log, titles, task note, turn and turn-error mark,
-queued window notes, and activity recency, so the handle can be named afresh
+the Codex error it was told, queued window notes, and activity recency, so the handle can be named afresh
 and its next agent hears nothing of the last. The identity goes last, and only
 once the rest is gone: a forget that fails part-way keeps it, and the next pass
 resumes. The roster's forget is the same one. It runs under the handle's
@@ -1873,6 +1923,42 @@ modeled on `rex skill`. `install setup` and `install remove` are the human's
 (`human_only`: an agent, a process under one, or `ME_UNATTENDED=1` gets
 `guard_denied`, exit 6); `install status` reads only.
 
+- **Runtime checks**: `install status` adds `checks`, one row each for `rex`
+  (`rex.ResolveBin`, then `rex whoami`), `amq` (`amq.ResolveBin`, then
+  `amq --no-update-check --version` against 0.172.0), `state` (the state
+  directory's `state-version.json`: `current`, absent, unstamped, or another
+  version), and `trust` (the book's place, that it decodes, a legacy
+  book that waits to move or cannot be judged, and a book that removing
+  the state directory would remove), each `ok`, `warn`, or
+  `fail` with a `fix`. Each probe has 2 s, after which status reports it as
+  not answering and stops waiting for it, even if the subprocess lingers.
+  `install setup` runs none of them. It also names a pre-rename
+  `rex-amq-adapter` config or state directory still on disk, which nothing
+  reads.
+- **State stamp**: `install setup` writes `state-version.json`
+  (`{"version": N}`, `store.StateVersion`) into a state directory that has
+  none, whatever it already holds, and keeps a stamp of another version.
+  Raise N when a change makes earlier state unreadable; `install status` then
+  fails its `state` check with the upgrade steps. Nothing else writes it.
+- **Folder-trust book**: it lives in the config directory, which an upgrade
+  keeps. `install setup`, and every write of the book before it changes
+  anything, retires a `trust.json` an earlier version left in the state
+  directory under the book's lock: copied to the config directory when no
+  book is there yet, then deleted once a book that decodes stands there. It
+  is kept, and the write fails, when either book is no book (it does not
+  decode, or is not a JSON object, such as `null`) or the legacy one cannot
+  be looked up (a permission error is not taken for none). A state
+  directory that is the config directory holds one book, and nothing is
+  retired; a config book that is a link to the legacy one (hard or
+  symbolic) is first rewritten as a file of its own. A dry run, setup's
+  included, judges both books as the move does. No read for
+  trust consults the state directory's copy, so a grant or root removed
+  later cannot come back from it; a dry run (`trust root add|remove
+  --dry-run`) previews the book the write would start from, the waiting
+  legacy book included, and writes nothing. The state directory's old
+  `trust.lock` is left in place: unlinking a lock file another process may
+  hold fences nothing.
+
 - **Skill**: a stub `SKILL.md` in `~/.claude/skills/corex` and
   `~/.agents/skills/corex`: frontmatter, the guide's topic index
   (generated from each topic's frontmatter, at most 1.5 KiB), and "Run
@@ -1944,8 +2030,11 @@ modeled on `rex skill`. `install setup` and `install remove` are the human's
   record files, and the waker target names only the handle and root. Whoever
   upgrades stops the adapter's running `amq wake` processes and deletes the
   state directory (`~/.local/state/corex`, or
-  `COREX_HOME`) before the new binary runs; the adapter itself never
-  deletes it. The shared AMQ root lives there, so mail still unread at the
+  `COREX_HOME`) before the new binary runs, then runs `install setup`; the
+  adapter itself never deletes it (only the legacy `trust.json` in it, once
+  moved). A state directory that still holds `trust.json` is deleted only
+  after the new binary's `install setup` moved it and `install status`
+  reports `trust` ok. The shared AMQ root lives there, so mail still unread at the
   upgrade goes with it. Each live agent is adopted afresh at its next hook,
   into `identities/` and `leases/`, under a handle named afresh. Should an old
   waker keep running over a state directory that was not wiped, it calls the
@@ -2002,9 +2091,9 @@ Overridable with `COREX_HOME` (tests use a temporary directory).
 ├── logs/revive.log           one JSON line per epic revive: who, the user's --asked words, each agent's action
 ├── revive/<token>.sh         a one-shot launcher epic revive types into a restored shell; it removes itself
 ├── logs/trust.log            every folder-trust grant (trust grant, a trust root's first need)
+├── state-version.json        the layout version install setup stamped ({"version": N})
 ├── logs/crash-<time>.txt     a redacted dump of a crash
 ├── cache/blobs/<sha256>.txt  a message body past a read's cap, in full (0600)
-├── trust.json                the user's folder-trust grants and declared roots
 ├── window/<handle>           window notes (joins, departures) queued for the next prompt
 ├── tabs/<window>.json        the tab ledger: who names each tab (auto, manual) and its last label
 ├── title/<handle>            the title last given each session's harness (Claude Code, Pi)
@@ -2027,7 +2116,9 @@ Overridable with `COREX_HOME` (tests use a temporary directory).
 
 $XDG_CONFIG_HOME/corex/   (~/.config/corex when unset)
 ├── config.toml               hub_dirs: the Hub directories (hub add, hub remove)
-└── crews/                    the user's crews, roles/, and routing.toml, over the built-in ones
+├── crews/                    the user's crews, roles/, and routing.toml, over the built-in ones
+├── trust.json                the user's folder-trust grants and declared roots
+└── trust.lock                serialises writes of trust.json and of the harness trust stores
 ```
 
 ### Gateway

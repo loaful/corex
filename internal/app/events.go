@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"sync"
 	"time"
 
 	"github.com/loaful/corex/internal/amq"
@@ -84,6 +85,7 @@ type streamer struct {
 
 	v        view
 	activity map[core.Handle]*core.ActivityObservation
+	sampled  map[core.Handle]string // the binding each activity was read for (sampleOf)
 	headers  headerCache
 	prev     core.Snapshot
 
@@ -126,15 +128,20 @@ func (e Env) stream(ctx context.Context, w io.Writer, sc Scope, ticks StreamTick
 		e: e, enc: json.NewEncoder(w), id: hex.EncodeToString(id), scope: sc, start: e.Now().UTC(),
 		headers: headerCache{}, doorbellAt: map[core.Handle]time.Time{}, receipts: map[core.Handle]map[string]bool{}, dead: map[string]bool{},
 	}
+	// Each Rex read of the stream has look to answer (lookEnv). To start,
+	// the session list and the blocks are waited for: the stream needs
+	// them, and a slow Rex is not a reason to refuse one. A read that runs
+	// out fails its look, never the start.
+	look := streamLook(ticks)
 	var err error
-	if s.v, err = e.loadView(ctx, sc); err != nil {
+	if s.v, err = e.lookEnv(0, look).loadView(ctx, sc); err != nil {
 		return err
 	}
 	held, err := s.held()
 	if err != nil {
 		return err
 	}
-	s.activity = e.observeActivity(ctx, held, LazyScreen)
+	s.activity, s.sampled = e.lookEnv(0, look).observeActivity(ctx, held, LazyScreen), samplesOf(held)
 	snap, obs, err := s.observe(held)
 	if err != nil {
 		return err
@@ -155,6 +162,17 @@ func (e Env) stream(ctx context.Context, w io.Writer, sc Scope, ticks StreamTick
 	}
 	s.prev = snap
 
+	// Rex is read off the emitter, one poll at a time, so heartbeats and
+	// local changes keep their cadence however long Rex takes; a poll's
+	// result is applied, and told, on the emitter.
+	polls := make(chan rexPoll, 1)
+	pctx, stopPolls := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	defer stopPolls()
+	polling := false
+	pollEnv := e.lookEnv(look, look)
+
 	local, rex, beat := time.NewTicker(ticks.Local), time.NewTicker(ticks.Rex), time.NewTicker(ticks.Heartbeat)
 	defer local.Stop()
 	defer rex.Stop()
@@ -169,13 +187,34 @@ func (e Env) stream(ctx context.Context, w io.Writer, sc Scope, ticks StreamTick
 			}
 			continue
 		case <-rex.C:
-			if v, err := e.loadView(ctx, sc); err != nil {
-				fmt.Fprintf(Diagnostics, "events: %v\n", err)
-			} else {
-				s.v = v
+			if polling {
+				continue // the last poll is still out
 			}
-			if held, err := s.held(); err == nil {
-				s.activity = e.observeActivity(ctx, held, LazyScreen)
+			held, herr := s.held()
+			prev := s.v
+			polling = true
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				var r rexPoll
+				r.v, r.errs = pollEnv.rereadView(pctx, sc, prev)
+				if herr == nil {
+					r.activity, r.sampled = pollEnv.observeActivity(pctx, held, LazyScreen), samplesOf(held)
+				}
+				select {
+				case polls <- r:
+				case <-pctx.Done():
+				}
+			}()
+			continue
+		case r := <-polls:
+			polling = false
+			for _, err := range r.errs {
+				fmt.Fprintf(Diagnostics, "events: %v\n", err)
+			}
+			s.v = r.v
+			if r.activity != nil {
+				s.activity, s.sampled = r.activity, r.sampled
 			}
 		case <-local.C:
 		}
@@ -183,6 +222,43 @@ func (e Env) stream(ctx context.Context, w io.Writer, sc Scope, ticks StreamTick
 			return err
 		}
 	}
+}
+
+// rexPoll is one read of Rex: the layout (a session that could not be read
+// kept as it was, with the failures), and each held agent's activity (nil
+// when the records could not be read).
+type rexPoll struct {
+	v        view
+	errs     []error
+	activity map[core.Handle]*core.ActivityObservation
+	sampled  map[core.Handle]string
+}
+
+// sampleOf is the pane and lease an activity sample of r is read from. The
+// agent session is not part of it: a /clear in the same pane keeps the
+// pane's status.
+func sampleOf(r agent) string {
+	return r.Server + "\x00" + r.BlockID + "\x00" + r.adoptedAt().UTC().Format(time.RFC3339Nano)
+}
+
+func samplesOf(recs []agent) map[core.Handle]string {
+	out := make(map[core.Handle]string, len(recs))
+	for _, r := range recs {
+		out[r.Handle] = sampleOf(r)
+	}
+	return out
+}
+
+// current is the activity sampled for held as they are now: an agent that
+// moved to another pane or lease since its sample has none until the next.
+func (s *streamer) current(held []agent) map[core.Handle]*core.ActivityObservation {
+	out := make(map[core.Handle]*core.ActivityObservation, len(held))
+	for _, r := range held {
+		if a, ok := s.activity[r.Handle]; ok && s.sampled[r.Handle] == sampleOf(r) {
+			out[r.Handle] = a
+		}
+	}
+	return out
 }
 
 func (s *streamer) next(typ string) envelope {
@@ -216,7 +292,7 @@ func (s *streamer) held() ([]agent, error) {
 }
 
 func (s *streamer) observe(held []agent) (core.Snapshot, core.Observations, error) {
-	agents, err := s.e.observeAgents(s.v, held, s.activity)
+	agents, err := s.e.observeAgents(s.v, held, s.current(held))
 	if err != nil {
 		return core.Snapshot{}, core.Observations{}, err
 	}

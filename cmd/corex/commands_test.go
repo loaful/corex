@@ -752,7 +752,7 @@ func TestTrustRootDryRunChecksAsTheUpdateDoes(t *testing.T) {
 	home := isolate(t)
 	asTheUser(t)
 	root := t.TempDir()
-	book := filepath.Join(os.Getenv("COREX_HOME"), "trust.json")
+	book := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "corex", "trust.json")
 	check(t, []want{
 		{[]string{"trust", "root", "add", "/", "--dry-run"}, 1, "internal"},
 		{[]string{"trust", "root", "add", home, "--dry-run"}, 1, "internal"},
@@ -767,6 +767,9 @@ func TestTrustRootDryRunChecksAsTheUpdateDoes(t *testing.T) {
 		{[]string{"trust", "root", "remove", root, "--dry-run"}, 0, ""},
 		{[]string{"trust", "root", "add", "/"}, 1, "internal"},
 	})
+	if _, err := os.Stat(book); err != nil {
+		t.Errorf("the real update wrote no trust book at %s: %v", book, err)
+	}
 	if code, env := machine(t, "trust", "root", "list"); code != 0 || !strings.Contains(string(env.Data), root) {
 		t.Errorf("the dry remove removed the root: %s", env.Data)
 	}

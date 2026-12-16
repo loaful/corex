@@ -93,10 +93,11 @@ type look struct {
 	window   string // "" when detached
 }
 
-func (e Env) observe(ctx context.Context, rec agent, unread int, history []core.Attempt) (look, bool, error) {
-	l := look{unread: unread}
+func (e Env) observe(ctx context.Context, rec agent, unread []string, history []core.Attempt) (look, bool, error) {
+	arrived, left := amq.OldestArrival(e.Paths.Root(), string(rec.Handle), unread)
+	l := look{unread: left}
 	var stuck bool
-	if l.code, l.since, stuck = core.Stuck(history, unread, e.Now()); !stuck {
+	if l.code, l.since, stuck = core.Stuck(history, left, arrived, e.Now()); !stuck {
 		return l, false, nil
 	}
 	snap, err := e.assessActivity(ctx, activityRequest{Agent: &rec, Block: rec.BlockID, Policy: FullScreen})
@@ -165,7 +166,7 @@ func (e Env) stepPeer(ctx context.Context, orch agent, s Session, rec agent) err
 	if open && (len(unread) == 0 || core.Delivered(history)) {
 		return nil // the mail arrived: settling ends the episode
 	}
-	l, stuck, err := e.observe(ctx, rec, len(unread), history)
+	l, stuck, err := e.observe(ctx, rec, unread, history)
 	if err != nil || !stuck {
 		return err
 	}
@@ -332,6 +333,13 @@ func (e Env) recover(ctx context.Context, orch agent, rec agent, ep *core.Episod
 	}
 	if pending, ok, _ := e.Store.Pending(rec.BlockID); ok && pending != "" {
 		e.wdLog(orch, rec, "abort", ep.ID, "the injector has a doorbell pending in this box")
+		return notReady, nil
+	}
+	// The mail that made the pane stuck may have been read during the look.
+	if unread, err := amq.Unread(e.Paths.Root(), string(rec.Handle)); err != nil {
+		return notReady, err
+	} else if len(unread) == 0 {
+		e.wdLog(orch, rec, "abort", ep.ID, "the mail was read meanwhile")
 		return notReady, nil
 	}
 	blk, err := e.Rex.InspectBlock(ctx, rec.BlockID)
@@ -701,7 +709,11 @@ func (e Env) watchStuckDelivery(ctx context.Context, orch agent, rec agent, root
 	if len(unread) == 0 || core.Delivered(history) {
 		return e.clearStuckDeliveryEpisode(ctx, orch, rec)
 	}
-	code, since, stuck := core.Stuck(history, len(unread), e.Now())
+	arrived, left := amq.OldestArrival(root, string(rec.Handle), unread)
+	if left == 0 {
+		return e.clearStuckDeliveryEpisode(ctx, orch, rec)
+	}
+	code, since, stuck := core.Stuck(history, left, arrived, e.Now())
 	if !stuck {
 		return nil
 	}
@@ -721,7 +733,7 @@ func (e Env) watchStuckDelivery(ctx context.Context, orch agent, rec agent, root
 	if err != nil || !notify {
 		return err
 	}
-	detail := fmt.Sprintf("unread=%d, deferred %s since %s", len(unread), code, core.Ago(e.Now().Sub(since)))
+	detail := fmt.Sprintf("unread=%d, deferred %s since %s", left, code, core.Ago(e.Now().Sub(since)))
 	e.desktop(ctx, "corex", fmt.Sprintf("%s (%s): mail stuck (%s)", rec.Handle, roleLabel(rec.Role), detail))
 	e.wdLog(orch, rec, "report-desktop", epID, reportCode+": "+detail)
 	return nil

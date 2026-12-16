@@ -297,6 +297,7 @@ func fixture(t *testing.T, term *fakeTerm, unread ...string) Env {
 		Rex: term, RexOn: func(string) Terminal { return term },
 		AMQ:     amq.CLI{}, // no binary: an amq call fails as it did with an empty AmqBin
 		SelfBin: "/x/corex", Now: time.Now,
+		ConfigDir:     filepath.Join(t.TempDir(), "config"),
 		FenceDir:      filepath.Join(t.TempDir(), "fence"),
 		AgentFenceDir: filepath.Join(t.TempDir(), "agents"),
 	}

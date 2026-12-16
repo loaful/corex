@@ -298,6 +298,34 @@ func Unread(root, handle string) ([]string, error) {
 	return messageIDs(Inbox(root, handle))
 }
 
+// OldestArrival is when the earliest of ids still in handle's inbox reached
+// it (its file's modification time: amq renames a whole file into place),
+// read in one pass with how many are still there (as Unread counts them:
+// regular files, no links), so a caller judges the same snapshot it counts. A copy whose file cannot be read is counted but
+// of unknown age, which leaves oldest zero (no bound); oldest is zero too
+// when none is left.
+func OldestArrival(root, handle string, ids []string) (oldest time.Time, left int) {
+	unknown := false
+	for _, id := range ids {
+		st, err := os.Lstat(filepath.Join(Inbox(root, handle), id+".md"))
+		if errors.Is(err, fs.ErrNotExist) || err == nil && !st.Mode().IsRegular() {
+			continue // drained meanwhile, or no longer a copy Unread counts
+		}
+		left++
+		if err != nil {
+			unknown = true
+			continue
+		}
+		if t := st.ModTime(); oldest.IsZero() || t.Before(oldest) {
+			oldest = t
+		}
+	}
+	if unknown {
+		oldest = time.Time{}
+	}
+	return oldest, left
+}
+
 func outbox(root, handle string) string {
 	return filepath.Join(root, "agents", handle, "outbox", "sent")
 }

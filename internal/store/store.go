@@ -676,6 +676,48 @@ func (s Store) ClearTurnError(h core.Handle) error {
 	return err
 }
 
+// CodexErrorTold is the Codex Stop hook's note of the last error row it
+// reported for the agent run By (turnKey): Codex runs Stop after a turn
+// that wrote no row of its own, and the rollout then still ends in the
+// earlier turn's error. Like TurnError it is a file of its own, written
+// whole, so the hook needs no lock and never waits on the watchdog.
+type CodexErrorTold struct {
+	By     string    `json:"by"`
+	Row    string    `json:"row,omitempty"`  // the rollout row's id (its ordinal), when it has one
+	At     time.Time `json:"at"`             // the row's own time
+	Turn   string    `json:"turn,omitempty"` // the turn it names
+	Digest string    `json:"digest"`         // sha256 of its text
+}
+
+func (s Store) codexErrorPath(h core.Handle) string {
+	return filepath.Join(s.P.Home, "codex-error", fileKey(string(h))+".json")
+}
+
+// CodexErrorTold returns the last Codex error row told for h; ok is false
+// when there is none.
+func (s Store) CodexErrorTold(h core.Handle) (c CodexErrorTold, ok bool, err error) {
+	b, err := os.ReadFile(s.codexErrorPath(h))
+	if errors.Is(err, fs.ErrNotExist) {
+		return CodexErrorTold{}, false, nil
+	}
+	if err != nil {
+		return CodexErrorTold{}, false, err
+	}
+	if err := json.Unmarshal(b, &c); err != nil {
+		return CodexErrorTold{}, false, fmt.Errorf("%s: %w", s.codexErrorPath(h), err)
+	}
+	return c, c.Digest != "", nil
+}
+
+// PutCodexErrorTold replaces h's last told Codex error row.
+func (s Store) PutCodexErrorTold(h core.Handle, c CodexErrorTold) error {
+	b, err := json.Marshal(c)
+	if err != nil {
+		return err
+	}
+	return fsutil.WriteAtomic(s.codexErrorPath(h), b)
+}
+
 // TurnLimit is a stop hook's note that the agent run By (turnKey) of a
 // handle hit a harness turn limit At; that agent's next turn removes it.
 // Kept separate from TurnError so turn_limit never marks an agent flagged

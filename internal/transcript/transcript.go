@@ -18,12 +18,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/loaful/corex/internal/core"
@@ -104,7 +106,10 @@ func readJSONL(pattern string, k int, parse func(map[string]any) []core.Row) (co
 }
 
 func readJSONLFile(path string, k int, parse func(map[string]any) []core.Row) (core.Tail, bool, error) {
-	f, err := os.Open(path)
+	// Opened without blocking and read only when what opened is a regular
+	// file: a FIFO at a reported path would wait for a writer past any
+	// deadline.
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if errors.Is(err, os.ErrNotExist) {
 		return core.Tail{}, false, nil
 	}
@@ -115,6 +120,9 @@ func readJSONLFile(path string, k int, parse func(map[string]any) []core.Row) (c
 	info, err := f.Stat()
 	if err != nil {
 		return core.Tail{}, false, err
+	}
+	if !info.Mode().IsRegular() {
+		return core.Tail{}, false, fmt.Errorf("%s: not a regular file (%s)", path, info.Mode().Type())
 	}
 	if info.Size() > tailBytes {
 		if _, err := f.Seek(info.Size()-tailBytes, io.SeekStart); err != nil {
