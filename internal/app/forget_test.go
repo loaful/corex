@@ -21,12 +21,17 @@ import (
 func occupy(t *testing.T, e Env, h core.Handle) {
 	t.Helper()
 	at := time.Now()
+	if err := os.MkdirAll(filepath.Join(e.Paths.Home, "title-state"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(e.Paths.Home, "title-state", string(h)), []byte(`{"desired":"old task"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	for _, err := range []error{
 		e.Store.SetAnnounced(h, []string{"m1"}, at),
 		e.Store.SetSentCursor(h, "m0"),
 		e.Store.RecordInject(h, core.Outcome{Progress: core.Accepted}, at),
 		e.Store.SetTitlesShown(h, map[string]string{"s-old": "old task"}),
-		e.Store.SetTitleState(h, core.TitleState{Desired: "old task"}),
 		e.Store.SetTaskAsked(h, "s-old"),
 		e.Store.PutTurnError(h, store.TurnError{At: at, By: "test"}),
 		e.Store.PutCodexErrorTold(h, store.CodexErrorTold{By: "test", Row: "7", At: at, Digest: "d"}),
@@ -271,39 +276,46 @@ func TestALateInjectionLeavesNoHistoryForTheNextHolder(t *testing.T) {
 	}
 }
 
-// inspectThen runs after once Rex has answered InspectSession.
-type inspectThen struct {
-	Terminal
-	after func()
-}
-
-func (r inspectThen) InspectSession(ctx context.Context, session string) (rex.Session, error) {
-	s, err := r.Terminal.InspectSession(ctx, session)
-	if err == nil && r.after != nil {
-		r.after()
-	}
-	return s, err
-}
-
-// `agent title` that waited on Rex while its pane moved out and its old
-// Epic was force-closed (which parks and forgets the handle) writes no
-// title state for the handle once it is forgotten.
-func TestALateAgentTitleLeavesNoTitleForTheNextHolder(t *testing.T) {
+// `agent title` whose label write waited on the pane lock while its pane
+// moved out and its old Epic was force-closed (which parks and forgets the
+// handle) records the task, then says the label could not be set, and
+// leaves nothing of the forgotten occupant behind. The pane lock, held by
+// the test, orders the race: SetTask has recorded its task and waits for
+// the lock when the move and the close run.
+func TestALateAgentTitleLeavesNothingForTheNextHolder(t *testing.T) {
 	ctx := context.Background()
 	e, term, operator := closeWorld(t)
 	target := recordOf(t, e, handleIn(t, e, "block:w"))
-	title := e
-	title.Rex = inspectThen{Terminal: term, after: func() {
-		if err := term.MoveBlock(ctx, "session:other", target.BlockID, "block:x"); err != nil {
-			t.Fatal(err)
+	unlock, err := e.Store.LockPane(ctx, target.BlockID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := e.SetTask(ctx, Location{Block: target.BlockID}, "late task")
+		done <- err
+	}()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		if rec, ok, err := e.agentOf(target.Handle); err == nil && ok && rec.Task == "late task" {
+			break
 		}
-		res, err := closeEpic(e, operator, CloseRequest{Session: "session:epic", Force: true, Asked: "close the test epic"})
-		if err != nil || !res.Changed || hasIdentity(e, target.Handle) {
-			t.Fatalf("setup: close the Epic: %+v %v", res, err)
+		if time.Now().After(deadline) {
+			unlock()
+			t.Fatal("SetTask never recorded its task")
 		}
-	}}
-	if _, err := title.SetTask(ctx, Location{Block: target.BlockID}, "old task"); err == nil {
-		t.Fatal("the late `agent title` did not learn its handle was forgotten")
+	}
+	if err := term.MoveBlock(ctx, "session:other", target.BlockID, "block:x"); err != nil {
+		t.Fatal(err)
+	}
+	res, err := closeEpic(e, operator, CloseRequest{Session: "session:epic", Force: true, Asked: "close the test epic"})
+	if err != nil || !res.Changed || hasIdentity(e, target.Handle) {
+		unlock()
+		t.Fatalf("setup: close the Epic: %+v %v", res, err)
+	}
+	unlock()
+	err = <-done
+	if err == nil || !strings.Contains(err.Error(), "the task is recorded, but the pane label could not be set") || !strings.Contains(err.Error(), "no longer runs in "+target.BlockID) {
+		t.Fatalf("the late `agent title` did not learn its handle was forgotten: %v", err)
 	}
 	if left := occupantFiles(t, e, target.Handle); len(left) != 0 {
 		t.Fatalf("a late `agent title` outlived the forget: %v", left)

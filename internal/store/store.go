@@ -417,36 +417,6 @@ func (s Store) titlePath(h core.Handle) string {
 	return filepath.Join(s.P.titles(), fileKey(string(h)))
 }
 
-// TitleState is how far h's conversation title got toward its harness,
-// derived from TitlesShown and the title h should have; ok is false when it
-// was never tracked. The caller holds h's ledger lock.
-func (s Store) TitleState(h core.Handle) (core.TitleState, bool, error) {
-	var st core.TitleState
-	b, err := os.ReadFile(s.titleStatePath(h))
-	if errors.Is(err, fs.ErrNotExist) {
-		return st, false, nil
-	}
-	if err != nil {
-		return st, false, err
-	}
-	if err := json.Unmarshal(b, &st); err != nil {
-		return st, false, fmt.Errorf("decode the title state of %s: %w", h, err)
-	}
-	return st, true, nil
-}
-
-// SetTitleState records it.
-func (s Store) SetTitleState(h core.Handle, st core.TitleState) error {
-	if err := os.MkdirAll(s.P.titleStates(), 0o700); err != nil {
-		return err
-	}
-	b, err := json.Marshal(st)
-	if err != nil {
-		return err
-	}
-	return fsutil.WriteAtomic(s.titleStatePath(h), append(b, '\n'))
-}
-
 func (s Store) titleStatePath(h core.Handle) string {
 	return filepath.Join(s.P.titleStates(), fileKey(string(h)))
 }

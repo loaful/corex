@@ -1050,24 +1050,25 @@ func TestLedgerInvariantsG8G9AndInjectorCrash(t *testing.T) {
 			fakeTerm: base,
 			onInspectSession: func(string) {
 				// syncTitle calls InspectSession AFTER adopt/finishAdoption (Adopting == false)
-				// and BEFORE sessionStart calls markAnnounced. Ignore the earlier followTab call.
-				rec, ok, _ := e.agentOf("codex-01")
+				// and BEFORE sessionStart calls markAnnounced (for title-carrying hooks such as
+				// Claude SessionStart). Ignore the earlier followTab call.
+				rec, ok, _ := e.agentOf("claude-01")
 				if arrivedLate || !ok || !rec.Adopted() {
 					return
 				}
 				arrivedLate = true
 				// Deliver m2 AFTER adopt/admitHeld rendered m1 and BEFORE sessionStart marks announced.
-				headed(t, e, "codex-01", "m2", "outside-sender")
+				headed(t, e, "claude-01", "m2", "outside-sender")
 			},
 		}
 		e = realAmqEnv(t, base)
 		e.Rex = term
 		e.RexOn = func(string) Terminal { return term }
 		e.SelfBin = "/opt/test/corex"
-		put(t, e, seed{Handle: "codex-01", Kind: core.Codex, Role: "implementer", BlockID: block, SessionID: "session:s", AgentSessionID: "s1", Adopting: true, AgentPID: os.Getpid()})
-		headed(t, e, "codex-01", "m1", "outside-sender")
+		put(t, e, seed{Handle: "claude-01", Kind: core.Claude, Role: "implementer", BlockID: block, SessionID: "session:s", AgentSessionID: "s1", Adopting: true, AgentPID: os.Getpid()})
+		headed(t, e, "claude-01", "m1", "outside-sender")
 
-		r, err := e.Hook(ctx, EventSessionStart, core.Codex, Location{Block: block}, HookInput{SessionID: "s1"})
+		r, err := e.Hook(ctx, EventSessionStart, core.Claude, Location{Block: block}, HookInput{SessionID: "s1"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1079,7 +1080,7 @@ func TestLedgerInvariantsG8G9AndInjectorCrash(t *testing.T) {
 			t.Fatalf("session-start notice:\n%s", r.Notice)
 		}
 		// Ledger must contain m1 ONLY — never m2!
-		ann, err := e.Store.Announced("codex-01")
+		ann, err := e.Store.Announced("claude-01")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1087,7 +1088,7 @@ func TestLedgerInvariantsG8G9AndInjectorCrash(t *testing.T) {
 			t.Fatalf("ledger after session-start = %+v, want only m1 marked", ann.IDs)
 		}
 		// Next hook speaks because m2 is still unannounced!
-		rNext, err := e.Hook(ctx, EventPostTool, core.Codex, Location{Block: block}, HookInput{SessionID: "s1"})
+		rNext, err := e.Hook(ctx, EventPostTool, core.Claude, Location{Block: block}, HookInput{SessionID: "s1"})
 		if err != nil {
 			t.Fatal(err)
 		}
