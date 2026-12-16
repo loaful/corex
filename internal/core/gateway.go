@@ -143,8 +143,8 @@ const (
 	ReasonUnplaced       = "endpoint_not_in_a_session"
 	ReasonCrossEpic      = "cross_epic"
 	ReasonUnverified     = "unverified_sender"
-	ReasonNotify         = "adapter_notify_personal"
-	ReasonOperatorRelay  = "adapter_operator_relay"
+	ReasonNotify         = "corex_notify_personal"
+	ReasonOperatorRelay  = "corex_operator_relay"
 	ReasonRelayNotLinked = "operator_relay_not_linked"
 	// ReasonUnreadableHeader: a file in an inbox whose header cannot be read
 	// names no sender to judge, so it is refused (the gate fails closed).

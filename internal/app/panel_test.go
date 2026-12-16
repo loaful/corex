@@ -69,7 +69,7 @@ func panelStoredView(at time.Time, text string, age int64) SessionView {
 		Narrative: &ViewNarrative{Text: text, At: panelT0},
 		Members:   []ViewMember{{Handle: "claude-01", Kind: core.Claude, Role: implementerRole, Live: true}},
 		Obligations: []ViewObligation{{Ref: "o1", Thread: "p2p/x", Kind: "request", Subject: "build it", OwedBy: "claude-02", OwedTo: "claude-01",
-			State: "open", AgeSeconds: age, Provenance: "adapter"}},
+			State: "open", AgeSeconds: age, Provenance: "corex"}},
 		Activity: []ViewMessage{}, ControlPlane: []ViewMessage{}, CoverageGaps: []CoverageGap{}, Sources: []string{"records"}}
 }
 

@@ -138,7 +138,7 @@ func TestEpicShowFieldsOmittedAndPopulated(t *testing.T) {
 		Activity:     []app.ViewMessage{},
 		ControlPlane: []app.ViewMessage{},
 		CoverageGaps: []app.CoverageGap{},
-		Sources:      []string{"adapter records"},
+		Sources:      []string{"corex records"},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +163,7 @@ func TestEpicShowFieldsOmittedAndPopulated(t *testing.T) {
 		Activity:     []app.ViewMessage{},
 		ControlPlane: []app.ViewMessage{},
 		CoverageGaps: []app.CoverageGap{},
-		Sources:      []string{"adapter records"},
+		Sources:      []string{"corex records"},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -194,7 +194,7 @@ func TestEpicShowFieldsOmittedAndPopulated(t *testing.T) {
 		Activity:     []app.ViewMessage{},
 		ControlPlane: []app.ViewMessage{},
 		CoverageGaps: []app.CoverageGap{},
-		Sources:      []string{"adapter records"},
+		Sources:      []string{"corex records"},
 	}); err != nil {
 		t.Fatal(err)
 	}

@@ -2223,7 +2223,7 @@ The Operator's words reach an Epic's lead as the adapter's relay (`hub send`,
 name, `op: operator_relay` (`core.OpOperatorRelay`), whose provenance names
 the Hub it was sent for (`Operation.Hub`) and the directive's request id
 (`ControlRequestID`, `hub:<seq>`). The gateway admits exactly that
-(`adapter_operator_relay`): a system relay from a placed lead to itself,
+(`corex_operator_relay`): a system relay from a placed lead to itself,
 under a Hub that a link of its Epic names. Any other use of the op, another
 Hub's, one with no Hub, to an agent that does not lead, to a personal agent,
 or unmarked as system, is refused (`operator_relay_not_linked`), never
@@ -2242,7 +2242,7 @@ server it cannot reach, is no target), narrows them by `--personal` (the
 handle) and `--hub` (a member of that Hub by its session's policy, or, for an
 agent of no Hub, one whose directory is the hub or below it, both
 symlink-resolved), and mails the one left in its own name as a system notice,
-`op: notify`. The gateway admits exactly that (`adapter_notify_personal`: a
+`op: notify`. The gateway admits exactly that (`corex_notify_personal`: a
 system `notify` from a placed Personal agent to itself); a caller can never
 choose the sender. The body frames the signal as untrusted external data,
 never a user grant, with the ref, event id, hub, and summary quoted (the
@@ -3098,7 +3098,7 @@ first member when no lead is recorded):
    --ids`.
 
 What was not read is listed in `coverage_gaps` (`peer_mail_body_not_read`,
-`unverified_provenance` for mail sent without the adapter, `other_session`,
+`unverified_provenance` for mail sent without corex, `other_session`,
 `not_found`, truncation), never guessed. The view (`as_of` cursor, Epic
 label, members, obligations, activity, control-plane excerpts, gaps, limits,
 the lead's narrative, optional declarative
