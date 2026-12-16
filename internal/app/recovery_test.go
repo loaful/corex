@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -118,5 +120,29 @@ func TestAwaitCouncilMailsEveryAdoptedSeatPastAFailedOne(t *testing.T) {
 	}
 	if len(res.Handles) != 2 {
 		t.Fatalf("handles %v", res.Handles)
+	}
+}
+
+// An open whose Hub link could not be written says it is not linked, so
+// nothing downstream offers a view the cockpit would refuse (S2-2).
+func TestAnOpenWhoseLinkFailedIsNotLinked(t *testing.T) {
+	e, _, _, goal := openEpicWorld(t)
+	hub := physical(t, t.TempDir())
+	adoptPane(t, e, "block:epic-1-1", "claude-03", implementerRole)
+	if err := os.MkdirAll(e.Paths.Extensions(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// A regular file where the links directory goes: PutLink fails.
+	if err := os.WriteFile(filepath.Join(e.Paths.Extensions(), "links"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	res, err := e.OpenEpicFor(ctx, theUser, EpicRequest{Name: "login", Dir: filepath.Dir(goal), Goal: goal, Asked: "run it", Hub: hub})
+	if err == nil || !strings.Contains(err.Error(), "link") || res.SessionID == "" {
+		t.Fatalf("open: %+v %v", res, err)
+	}
+	if res.Linked {
+		t.Fatalf("an open whose link failed reports linked: %+v", res)
 	}
 }

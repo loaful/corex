@@ -76,19 +76,19 @@ type ReviveAgent struct {
 // OpID found the revive it names already recorded (and resumed again only
 // what is not live); Linked that a Hub link to the Epic exists.
 type ReviveResult struct {
-	SessionID      string        `json:"session_id"`
-	OpID           string        `json:"op_id,omitempty"`
-	Replayed       bool          `json:"replayed,omitempty"`
-	LifecycleState string        `json:"lifecycle_state"`
-	ServerInstance string        `json:"server_instance,omitempty"`
-	Linked         bool          `json:"linked"`
+	SessionID      string `json:"session_id"`
+	OpID           string `json:"op_id,omitempty"`
+	Replayed       bool   `json:"replayed,omitempty"`
+	LifecycleState string `json:"lifecycle_state"`
+	ServerInstance string `json:"server_instance,omitempty"`
+	Linked         bool   `json:"linked"`
 	// Hub is the directory of a Hub the Epic is linked to (the one that
 	// opened it when that link stands); NoHub says the Epic was opened with
 	// no Hub and no personal agent, so the Operator names it alone.
-	Hub   string `json:"hub,omitempty"`
-	NoHub bool   `json:"no_hub,omitempty"`
-	DryRun         bool          `json:"dry_run,omitempty"`
-	Agents         []ReviveAgent `json:"agents"`
+	Hub    string        `json:"hub,omitempty"`
+	NoHub  bool          `json:"no_hub,omitempty"`
+	DryRun bool          `json:"dry_run,omitempty"`
+	Agents []ReviveAgent `json:"agents"`
 }
 
 // Ready reports whether every agent the revive covers runs live in the
