@@ -157,10 +157,10 @@ func (e Env) mayReadGrant(rec agent, session string) error {
 		if self {
 			return nil
 		}
-		return fmt.Errorf("%w: only an Epic's lead, or a personal agent linked to it, reads its grant, and %s is %s", ErrRefused, rec.Handle, whoIs(rec))
+		return refusal(fault.PermissionDenied, "refused", "only an Epic's lead, or a personal agent linked to it, reads its grant, and %s is %s", rec.Handle, whoIs(rec))
 	}
 	if rec.Role != core.PersonalRole {
-		return fmt.Errorf("%w: only a personal agent reads the grant of another session, and %s is %q", ErrRefused, rec.Handle, rec.Role)
+		return refusal(fault.PermissionDenied, "refused", "only a personal agent reads the grant of another session, and %s is %q", rec.Handle, rec.Role)
 	}
 	if ok, err := e.personalLinked(rec, session); err != nil || ok {
 		return err

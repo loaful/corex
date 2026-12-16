@@ -774,7 +774,7 @@ func (e Env) ApproveAmendment(ctx context.Context, getenv func(string) string, r
 		via = store.ApprovedOwnerChallenge
 	}
 	if ap.Via == store.ApprovedAttendedPersonal && strings.TrimSpace(r.Asked) == "" {
-		return ApproveResult{}, fault.New(fault.ConfirmationRequired, "%s: a personal agent approves an amendment only on the user's explicit words in this conversation (--asked \"<their words>\"), after showing them `epic amend show %s`", ErrRefused, r.AmID).
+		return ApproveResult{}, fault.New(fault.ConfirmationRequired, "a personal agent approves an amendment only on the user's explicit words in this conversation (--asked \"<their words>\"), after showing them `epic amend show %s`", r.AmID).
 			WithCause(ErrRefused).With("reason", "asked_required")
 	}
 	if err := ValidOpID(r.OpID); err != nil {

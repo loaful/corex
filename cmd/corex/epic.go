@@ -60,6 +60,18 @@ func epicOpened(res app.EpicResult, err error, opID string, personal bool) (cli.
 	return cli.Result{Data: res}, nil
 }
 
+// stdinReaders is how many of values read stdin ("-"): only one of a
+// command's --input and its text flags may.
+func stdinReaders(values ...string) int {
+	n := 0
+	for _, v := range values {
+		if v == "-" {
+			n++
+		}
+	}
+	return n
+}
+
 // epicGoal is the goal contract --goal names: a file's path as given, or
 // with "-" the text piped in on stdin, read to one byte past app.EpicGoalMax
 // so OpenEpic refuses an oversized one whole rather than a cut one. Empty
@@ -92,6 +104,9 @@ func readText(v string, stdin io.Reader) (string, error) {
 // epicClose closes an Epic for the Operator running it, on the user's words (--asked, the named confirmation, checked before anything
 // else so a missing one is exit 2 anywhere).
 func epicClose(c *cli.Ctx, in cli.Input) (cli.Result, error) {
+	if stdinReaders(in.Str("input"), in.Str("asked")) > 1 {
+		return cli.Result{}, cli.Usage(c.Cmd, "--input - and --asked - both read stdin: give one of them as a file or text")
+	}
 	session := in.Arg("session")
 	asked, err := readText(in.Str("asked"), c.Stdin)
 	if err != nil {
@@ -120,6 +135,9 @@ func epicClose(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 // personal agent of a Hub it is linked to or for the user; what it began is
 // in data even when part of it failed, which exits 7 (partial_start).
 func epicRevive(c *cli.Ctx, in cli.Input) (cli.Result, error) {
+	if stdinReaders(in.Str("input"), in.Str("asked")) > 1 {
+		return cli.Result{}, cli.Usage(c.Cmd, "--input - and --asked - both read stdin: give one of them as a file or text")
+	}
 	asked, err := readText(in.Str("asked"), c.Stdin)
 	if err != nil {
 		return cli.Result{}, err

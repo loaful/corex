@@ -255,7 +255,7 @@ func (e Env) joinPlan(ctx context.Context, loc Location, crewName, role string) 
 			return joinPlan{}, fmt.Errorf("crew %s names no lead: pass --role", name)
 		}
 		if !core.RoleCaps(role).Crew() {
-			return joinPlan{}, fmt.Errorf("%w: a %s or %s agent never joins a crew", ErrRefused, core.PersonalRole, core.ConsultantRole)
+			return joinPlan{}, refusal(fault.PermissionDenied, "refused", "a %s or %s agent never joins a crew", core.PersonalRole, core.ConsultantRole)
 		}
 	}
 	if role == "" {

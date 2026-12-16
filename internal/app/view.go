@@ -176,14 +176,14 @@ func (e Env) leadIn(loc Location) (agent, core.SessionKey, error) {
 		return rec, core.SessionKey{}, err
 	}
 	if !ok || !rec.Live() || !placed(rec) {
-		return rec, core.SessionKey{}, fmt.Errorf("%w: only an Epic's lead writes its view or reads its mail", ErrRefused)
+		return rec, core.SessionKey{}, refusal(fault.PermissionDenied, "refused", "only an Epic's lead writes its view or reads its mail")
 	}
 	lead, err := e.sessionLead(rec)
 	if err != nil {
 		return rec, core.SessionKey{}, err
 	}
 	if !lead {
-		return rec, core.SessionKey{}, fmt.Errorf("%w: only an Epic's lead writes its view or reads its mail, and %s is %s", ErrRefused, rec.Handle, whoIs(rec))
+		return rec, core.SessionKey{}, refusal(fault.PermissionDenied, "refused", "only an Epic's lead writes its view or reads its mail, and %s is %s", rec.Handle, whoIs(rec))
 	}
 	return rec, rec.Endpoint().Session(), nil
 }
@@ -204,7 +204,7 @@ func (e Env) viewReader(ctx context.Context, loc Location, session string) (stri
 			return "", err
 		}
 		if session != "" && session != s.id {
-			return "", fmt.Errorf("%w: a pane reads the view of its own session only", ErrRefused)
+			return "", refusal(fault.PermissionDenied, "refused", "a pane reads the view of its own session only")
 		}
 		return s.id, nil
 	}
@@ -244,7 +244,7 @@ func (e Env) viewReader(ctx context.Context, loc Location, session string) (stri
 		}
 		return session, nil
 	}
-	return "", fmt.Errorf("%w: the view of a session is its lead's and a linked personal agent's to read; %s is %q", ErrRefused, rec.Handle, rec.Role)
+	return "", refusal(fault.PermissionDenied, "refused", "the view of a session is its lead's and a linked personal agent's to read; %s is %q", rec.Handle, rec.Role)
 }
 
 // ReadSessionView returns the stored view the caller in loc may read,

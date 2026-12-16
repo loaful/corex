@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1170,5 +1171,195 @@ func TestTruncatedMessageFooterText(t *testing.T) {
 		if !strings.Contains(b.String(), "[truncated: 17 bytes in all;") || strings.Contains(b.String(), "%!") || strings.Contains(b.String(), "\x1b") {
 			t.Errorf("%s: %q", name, b.String())
 		}
+	}
+}
+
+// trust root remove uses cli.KindPath so operators can remove a registered
+// trust root after deleting its directory from disk, while unregistered paths
+// still fail with a domain/internal error rather than KindDir invalid_input.
+func TestTrustRootRemoveDeletedDirectory(t *testing.T) {
+	isolate(t)
+	asTheUser(t)
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(base, "deleted-root")
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	check(t, []want{
+		{[]string{"trust", "root", "add", root}, 0, ""},
+	})
+	if err := os.RemoveAll(root); err != nil {
+		t.Fatal(err)
+	}
+	// Dry run succeeds on deleted registered root without removing it.
+	code, env := machine(t, "trust", "root", "remove", root, "--dry-run")
+	if code != 0 {
+		t.Fatalf("trust root remove deleted --dry-run: exit %d %+v", code, env.Error)
+	}
+	if code, env := machine(t, "trust", "root", "list"); code != 0 || !strings.Contains(string(env.Data), root) {
+		t.Fatalf("dry-run removed registered root: exit %d %s", code, env.Data)
+	}
+	// Real remove succeeds on deleted registered root.
+	if code, env := machine(t, "trust", "root", "remove", root); code != 0 {
+		t.Fatalf("trust root remove deleted: exit %d %+v", code, env.Error)
+	}
+	// Removing an unregistered nonexistent path fails with domain error, not invalid_input.
+	code, env = machine(t, "trust", "root", "remove", filepath.Join(base, "never-registered"), "--dry-run")
+	if code == 0 || env.code() == "invalid_input" {
+		t.Fatalf("unregistered nonexistent root: exit %d %q, want non-zero domain error", code, env.code())
+	}
+}
+
+// epic amend list and hub inbox accept canonical --session and legacy --epic
+// interchangeably, returning identical envelopes and rejecting both together.
+func TestSessionFlagAliasEquivalence(t *testing.T) {
+	home := isolate(t)
+	stubTools(t)
+	asTheUser(t)
+	hub, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := store.Store{P: store.Paths{Home: filepath.Join(home, "state")}}
+	epicID := "session:01a1eac4-f222-7d79-9291-9a8a86d39ec3"
+	key := core.NewHubKey("unix:///t.sock", hub)
+	if err := s.PutLink(core.Link{Hub: key, Epic: core.SessionKey{Server: "unix:///t.sock", SessionID: epicID}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.AppendHubInbox(context.Background(), hub, store.HubInboxEntry{
+		Epic: epicID, HubKey: key, Kind: store.InboxHandBack, By: "agy-01", DedupeKey: "k-alias",
+	}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	// hub inbox: --session and --epic return identical output, --fields projects items.
+	c1, e1 := machine(t, "hub", "inbox", "--hub", hub, "--session", epicID)
+	c2, e2 := machine(t, "hub", "inbox", "--hub", hub, "--epic", epicID)
+	if c1 != 0 || c2 != 0 || !bytes.Equal(e1.Data, e2.Data) {
+		t.Fatalf("hub inbox --session vs --epic: (%d %s) vs (%d %s)", c1, e1.Data, c2, e2.Data)
+	}
+	if !strings.Contains(string(e1.Data), `"kind":"handback"`) {
+		t.Fatalf("hub inbox --session filtered out its Epic's entry: %s", e1.Data)
+	}
+
+	// epic amend list: --session and --epic return identical envelopes.
+	a1, ea1 := machine(t, "epic", "amend", "list", "--hub", hub, "--session", epicID)
+	a2, ea2 := machine(t, "epic", "amend", "list", "--hub", hub, "--epic", epicID)
+	if a1 != 0 || a2 != 0 || !bytes.Equal(ea1.Data, ea2.Data) {
+		t.Fatalf("epic amend list --session vs --epic: (%d %s) vs (%d %s)", a1, ea1.Data, a2, ea2.Data)
+	}
+
+	// Passing both --session and --epic is a usage error on both commands.
+	check(t, []want{
+		{[]string{"epic", "amend", "list", "--hub", hub, "--session", epicID, "--epic", epicID}, 2, "usage"},
+		{[]string{"hub", "inbox", "--hub", hub, "--session", epicID, "--epic", epicID}, 2, "usage"},
+	})
+}
+
+// mail trace accepts canonical --id and legacy positional <id>, rejecting both
+// or neither with exit 2 usage.
+func TestMailTraceFlagAndPositional(t *testing.T) {
+	isolate(t)
+	stubTools(t)
+	id := "2026-11-17T18-41-43.284Z_pid65763_92afbd15"
+	check(t, []want{
+		{[]string{"mail", "trace"}, 2, "usage"},
+		{[]string{"mail", "trace", "--id", id, id}, 2, "usage"},
+		{[]string{"mail", "trace", "--id", "../../etc/passwd"}, 2, "invalid_input"},
+		{[]string{"mail", "trace", "../../etc/passwd"}, 2, "invalid_input"},
+		// Both valid forms pass pre-I/O validation and reach the caller lookup (exit 5 outside Rex).
+		{[]string{"mail", "trace", "--id", id}, 5, "failed_precondition"},
+		{[]string{"mail", "trace", id}, 5, "failed_precondition"},
+	})
+}
+
+// The seven mutating commands that take --input accept a JSON object on
+// stdin with the validation and guards their flags have. The test runs as
+// the user (asTheUser), as an outside producer for hub notify (asAProducer),
+// and for epic amend approve as an attended personal agent: who may run each
+// is the guards' own tests.
+func TestMutatingCommandsAcceptInputJSON(t *testing.T) {
+	isolate(t)
+	stubTools(t)
+	asTheUser(t)
+	asAProducer(t)
+	sid := "session:01a1eac4-f222-7d79-9291-9a8a86d39ec3"
+	sha := strings.Repeat("0a", 32)
+
+	// hub notify --input - succeeds end-to-end (no_live_personal exits 0).
+	r := invoke(t, `{"ref":"timer:7","event-id":"tick-input-7","summary":"standup","dry-run":true}`, "hub", "notify", "--input", "-")
+	env := decode(t, nil, r)
+	if r.code != 0 || !strings.Contains(string(env.Data), `"status":"no_live_personal"`) {
+		t.Fatalf("hub notify --input -: exit %d %s %+v", r.code, env.Data, env.Error)
+	}
+
+	hubDir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Each newly enabled command parses --input - and reaches its domain/precondition check
+	// (not exit 2 usage/invalid_input).
+	cases := []struct {
+		name     string
+		args     []string
+		stdin    string
+		wantCode int
+		wantErr  string
+	}{
+		{"epic close", []string{"epic", "close", "--input", "-"}, `{"session":"` + sid + `","asked":"close it","dry-run":true}`, 4, "not_found"},
+		{"epic revive", []string{"epic", "revive", "--input", "-"}, `{"session":"` + sid + `","asked":"revive it","dry-run":true}`, 4, "not_found"},
+		{"epic amend", []string{"epic", "amend", "--input", "-"}, `{"session":"` + sid + `","hub":"` + hubDir + `","asked":"update","op-id":"op-1","dry-run":true}`, 3, "permission_denied"},
+		{"hub send", []string{"hub", "send", "--input", "-"}, `{"session":"` + sid + `","hub":"` + hubDir + `","body":"hello","dry-run":true}`, 3, "permission_denied"},
+		{"hub reply", []string{"hub", "reply", "--input", "-"}, `{"seq":12,"hub":"` + hubDir + `","body":"yes","dry-run":true}`, 4, "not_found"},
+	}
+	for _, tc := range cases {
+		r := invoke(t, tc.stdin, tc.args...)
+		env := decode(t, tc.args, r)
+		if r.code != tc.wantCode || env.code() != tc.wantErr {
+			t.Errorf("%s --input -: exit %d %q (%+v), want %d %q", tc.name, r.code, env.code(), env.Error, tc.wantCode, tc.wantErr)
+		}
+	}
+
+	// epic amend approve, from its approver: an attended personal agent in
+	// its own Rex pane (the explicit approver fixture), with no such
+	// amendment.
+	const server = "unix:///t.sock"
+	pid := strconv.Itoa(os.Getpid())
+	fakeRex(t, `*whoami*) echo '{"instance_id":"t","endpoint":"`+server+`"}' ;;
+*"block call -b block:me process"*) echo '{"foreground":{"pid":`+pid+`,"name":"claude"}}' ;;
+*"block inspect block:me"*) echo '{"session_id":"session:hub","block":{"block_id":"block:me","window_id":"window:me","placement":"placed"}}' ;;`)
+	t.Setenv("REX_SERVER", server)
+	t.Setenv("REX_BLOCK", "block:me")
+	t.Setenv("REX_SESSION", "session:hub")
+	st := store.Store{P: store.Paths{Home: os.Getenv("COREX_HOME")}}
+	if err := putAgent(st, testAgent{Handle: "claude-01", Kind: core.Claude, Role: "personal", Server: server, BlockID: "block:me", SessionID: "session:hub", WindowID: "window:me", AgentPID: os.Getpid(), AdoptedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutSessionPolicy(store.SessionPolicy{Kind: store.PolicyHub, SessionID: "session:hub", Server: server, HubKey: core.NewHubKey(server, hubDir), CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	approve := []string{"epic", "amend", "approve", "--input", "-"}
+	r = invoke(t, `{"am":"am-1","expected-sha256":"`+sha+`","asked":"yes","dry-run":true}`, approve...)
+	if env := decode(t, approve, r); r.code != 4 || env.code() != "not_found" {
+		t.Errorf("epic amend approve --input -: exit %d %q (%+v), want 4 not_found", r.code, env.code(), env.Error)
+	}
+	for _, v := range []string{"REX_SERVER", "REX_BLOCK", "REX_SESSION"} {
+		t.Setenv(v, "")
+	}
+
+	// Unknown JSON keys are rejected with exit 2 usage.
+	r = invoke(t, `{"ref":"timer:7","event-id":"e1","unknown_key":true}`, "hub", "notify", "--input", "-")
+	if env := decode(t, nil, r); r.code != 2 || env.code() != "usage" {
+		t.Errorf("unknown key in --input: exit %d %q, want 2 usage", r.code, env.code())
+	}
+
+	// Guards still block --input invocations before execution.
+	t.Setenv("ME_UNATTENDED", "1")
+	r = invoke(t, `{"session":"`+sid+`","body":"hello","dry-run":true}`, "hub", "send", "--input", "-")
+	if env := decode(t, nil, r); r.code != 6 || env.code() != "guard_denied" {
+		t.Errorf("hub send --input - unattended: exit %d %q, want 6 guard_denied", r.code, env.code())
 	}
 }

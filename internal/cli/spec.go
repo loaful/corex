@@ -7,6 +7,7 @@ package cli
 import (
 	"context"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -80,10 +81,11 @@ type Arg struct {
 
 // Flag is one --name option. Bool flags take no value.
 type Flag struct {
-	Name     string `json:"name"`
-	Required bool   `json:"required,omitempty"`
-	Repeat   bool   `json:"repeatable,omitempty"`
-	Default  string `json:"default,omitempty"`
+	Name     string   `json:"name"`
+	Aliases  []string `json:"aliases,omitempty"`
+	Required bool     `json:"required,omitempty"`
+	Repeat   bool     `json:"repeatable,omitempty"`
+	Default  string   `json:"default,omitempty"`
 	Value
 	Help string `json:"help"`
 }
@@ -131,7 +133,7 @@ func (c *Command) Name() string { return strings.Join(c.Path, " ") }
 
 func (c *Command) flag(name string) *Flag {
 	for i := range c.Flags {
-		if c.Flags[i].Name == name {
+		if c.Flags[i].Name == name || slices.Contains(c.Flags[i].Aliases, name) {
 			return &c.Flags[i]
 		}
 	}
@@ -207,6 +209,15 @@ func (in Input) Preview() bool {
 		return true
 	}
 	return inlineInputDryRun(in.Str("input"))
+}
+
+// MayPreview reports whether the invocation is or may be a dry-run
+// preview: Preview, or an --input not read yet (- or @FILE) whose object
+// may set dry_run. A guard refuses before any input is read, so what it
+// records of a refusal must not take such an input for a live one.
+func (in Input) MayPreview() bool {
+	raw := in.Str("input")
+	return in.Preview() || raw == "-" || strings.HasPrefix(raw, "@")
 }
 
 // Result is what a command returns. Data is its envelope data; a partial

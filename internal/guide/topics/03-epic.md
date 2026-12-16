@@ -167,7 +167,7 @@ corex hub notify --ref inbox:42 --event-id inbox-42 --summary "<hint>"
 `attention` rows (`waiting_on_the_human`, `lead_departed`, `lead_flag_*`,
 `guard_denied`, `stop_thrash`, `lead_stalled`, `lead_turn_error`,
 `lead_turn_limit`), and `operator` rows, ringing the Epic's own personal agent
-(opener, else linker), or the Hub's most recently active one; `--epic` and
+(opener, else linker), or the Hub's most recently active one; `--session` and
 `--kind` filter it. `hub send` and `hub reply` keep your words and mail the
 linked Epic's live lead as a control directive (idempotent on `--op-id`).
 
