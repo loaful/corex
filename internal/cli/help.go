@@ -171,6 +171,13 @@ func (r *Registry) commandHelp(c *Command) Help {
 		if f.Required {
 			meta = append(meta, "(required)")
 		}
+		if len(f.Aliases) > 0 {
+			prefixed := make([]string, len(f.Aliases))
+			for i, a := range f.Aliases {
+				prefixed[i] = "--" + a
+			}
+			meta = append(meta, "(alias: "+strings.Join(prefixed, ", ")+")")
+		}
 		if f.Default != "" {
 			meta = append(meta, "(default "+f.Default+")")
 		}

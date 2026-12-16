@@ -101,11 +101,11 @@ not that it acted: wait for its reply.
 ## Read and follow mail
 
 ```bash
-corex mail list --new                   # your mailbox: metadata and a snippet
-corex mail read --id <message-id>       # one message; it stays where it is
-corex mail thread --id <thread> --include-body   # a whole exchange
-corex mail trace <message-id>           # amq's delivery evidence
-corex mail trace <message-id> --follow  # also recipients' delivery, receipts, and replies you may read
+corex mail list --new               # your mailbox: metadata and a snippet
+corex mail read --id <message-id>   # one message; it stays where it is
+corex mail thread --id <thread> --include-body # a whole exchange
+corex mail trace --id <message-id>             # amq's delivery evidence
+corex mail trace --id <message-id> --follow    # also recipients' delivery, receipts, and replies you may read
 ```
 
 Use the id `mail send` printed to trace one message. Its receipts show who

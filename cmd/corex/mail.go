@@ -468,11 +468,21 @@ func mailThread(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 }
 
 func mailTrace(c *cli.Ctx, in cli.Input) (cli.Result, error) {
+	id := in.Str("id")
+	switch {
+	case id != "" && in.Arg("id") != "":
+		return cli.Result{}, cli.Usage(c.Cmd, "name the message once: --id or the positional id, not both")
+	case id == "":
+		id = in.Arg("id")
+	}
+	if id == "" {
+		return cli.Result{}, cli.Usage(c.Cmd, "name the message to trace (--id)")
+	}
 	m, err := openMailbox(c)
 	if err != nil {
 		return cli.Result{}, err
 	}
-	args := []string{in.Arg("id"), "--json"}
+	args := []string{id, "--json"}
 	if in.Bool("follow") {
 		args = append(args, "--follow")
 	}
@@ -480,7 +490,7 @@ func mailTrace(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if err := m.run("trace", args, &doc); err != nil {
 		return cli.Result{}, err
 	}
-	return cli.Result{Data: map[string]any{"id": in.Arg("id"), "trace": doc}}, nil
+	return cli.Result{Data: map[string]any{"id": id, "trace": doc}}, nil
 }
 
 func mailDLQList(c *cli.Ctx, in cli.Input) (cli.Result, error) {

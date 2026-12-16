@@ -549,3 +549,104 @@ func TestCommandHelpSubcommandsFlagsAndBareParent(t *testing.T) {
 		t.Errorf("non-bare epic amend: code=%d body=%s", code, body)
 	}
 }
+
+// A flag answers to its aliases as to its name, on the command line and in
+// --input, never both at once; Finish refuses aliases that collide.
+func TestFlagAliasesAndFinishGuardrails(t *testing.T) {
+	sid := "session:01a1eac4-f222-7d79-9291-9a8a86d39ec3"
+	cmd := &Command{
+		Path:  []string{"demo", "list"},
+		Tier:  TierRead,
+		Input: true,
+		Args:  []Arg{{Name: "seq", Value: Value{Kind: KindInt, Min: 1, Max: 100}}},
+		Flags: []Flag{
+			{Name: "session", Aliases: []string{"epic"}, Value: Value{Kind: KindSessionID}, Help: "filter by session"},
+		},
+		Examples: []string{"corex demo list", "corex demo list --session " + sid},
+		Run:      func(*Ctx, Input) (Result, error) { return Result{}, nil },
+	}
+	r := &Registry{
+		Groups:   []Group{{Path: []string{"demo"}, Summary: "demo commands"}},
+		Commands: []*Command{cmd},
+	}
+	if err := r.Finish(); err != nil {
+		t.Fatalf("Finish: %v", err)
+	}
+
+	// Canonical and alias both populate in.Str("session").
+	inCanon, err := cmd.parse([]string{"--session", sid})
+	if err != nil || inCanon.Str("session") != sid {
+		t.Fatalf("canonical flag: %+v %v", inCanon, err)
+	}
+	inAlias, err := cmd.parse([]string{"--epic", sid})
+	if err != nil || inAlias.Str("session") != sid {
+		t.Fatalf("alias flag: %+v %v", inAlias, err)
+	}
+	// Passing both canonical and alias on the CLI is a usage error.
+	if _, err := cmd.parse([]string{"--session", sid, "--epic", sid}); err == nil {
+		t.Error("passing both --session and --epic on CLI was accepted")
+	} else if f, ok := fault.As(err); !ok || f.Code != fault.Usage {
+		t.Errorf("both --session and --epic: got %v, want usage", err)
+	}
+	// ScanGlobals recognizes aliased value flags so --epic --help is not --help.
+	if g := r.ScanGlobals([]string{"demo", "list", "--epic", "--help"}); g.Help {
+		t.Errorf("ScanGlobals treated aliased flag value --help as global: %+v", g)
+	}
+
+	// mergeInput accepts alias, accepts KindInt positional arg, and rejects canonical+alias duplicates.
+	merge := func(raw string, args ...string) (Input, error) {
+		in, err := cmd.parse(append(args, "--input", raw))
+		if err != nil {
+			return in, err
+		}
+		return cmd.mergeInput(in, []byte(raw))
+	}
+	if in, err := merge(`{"epic":"` + sid + `","seq":42}`); err != nil || in.Str("session") != sid || in.Arg("seq") != "42" {
+		t.Fatalf("mergeInput alias + int arg: %+v %v", in, err)
+	}
+	if _, err := merge(`{"session":"` + sid + `","epic":"` + sid + `"}`); err == nil {
+		t.Error("mergeInput accepted both canonical flag and alias in same JSON object")
+	} else if f, ok := fault.As(err); !ok || f.Code != fault.Usage {
+		t.Errorf("canonical+alias JSON: got %v, want usage", err)
+	}
+	if _, err := merge(`{"session":"`+sid+`"}`, "--epic", sid); err == nil {
+		t.Error("mergeInput accepted alias on CLI and canonical flag in --input")
+	} else if f, ok := fault.As(err); !ok || f.Code != fault.Usage {
+		t.Errorf("CLI alias + JSON canonical: got %v, want usage", err)
+	}
+	if _, err := merge(`{"seq":null}`); err == nil {
+		t.Error("mergeInput accepted null for KindInt positional arg")
+	}
+
+	// Help text names each alias.
+	if h := r.commandHelp(cmd); !strings.Contains(h.Text, "(alias: --epic)") {
+		t.Errorf("commandHelp missing alias note:\n%s", h.Text)
+	}
+
+	// Registry.Finish rejects duplicate, colliding, reserved, and empty aliases.
+	badSpecs := []struct {
+		name  string
+		flags []Flag
+	}{
+		{"duplicate alias on same flag", []Flag{{Name: "session", Aliases: []string{"epic", "epic"}, Value: Value{Kind: KindSessionID}}}},
+		{"alias equals own name", []Flag{{Name: "session", Aliases: []string{"session"}, Value: Value{Kind: KindSessionID}}}},
+		{"alias collides with another flag", []Flag{{Name: "session", Aliases: []string{"hub"}, Value: Value{Kind: KindSessionID}}, {Name: "hub", Value: Value{Kind: KindDir}}}},
+		{"reserved alias", []Flag{{Name: "session", Aliases: []string{"help"}, Value: Value{Kind: KindSessionID}}}},
+		{"empty alias", []Flag{{Name: "session", Aliases: []string{""}, Value: Value{Kind: KindSessionID}}}},
+	}
+	for _, tc := range badSpecs {
+		bad := &Registry{
+			Groups: []Group{{Path: []string{"bad"}, Summary: "bad commands"}},
+			Commands: []*Command{{
+				Path:     []string{"bad", "cmd"},
+				Tier:     TierRead,
+				Flags:    tc.flags,
+				Examples: []string{"a", "b"},
+				Run:      func(*Ctx, Input) (Result, error) { return Result{}, nil },
+			}},
+		}
+		if err := bad.Finish(); err == nil {
+			t.Errorf("Finish accepted %s", tc.name)
+		}
+	}
+}

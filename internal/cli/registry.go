@@ -132,16 +132,26 @@ func (r *Registry) Finish() error {
 		}
 		names := map[string]bool{}
 		for _, f := range c.Flags {
-			if names[f.Name] || f.Name == "json" || f.Name == "text" || f.Name == "help" || f.Name == "yes" {
+			if f.Name == "" || names[f.Name] || isReservedFlag(f.Name) {
 				return fmt.Errorf("%s: flag --%s is reserved or declared twice", c.Name(), f.Name)
 			}
 			names[f.Name] = true
+			for _, alias := range f.Aliases {
+				if alias == "" || names[alias] || isReservedFlag(alias) {
+					return fmt.Errorf("%s: flag alias --%s is invalid, reserved, or declared twice", c.Name(), alias)
+				}
+				names[alias] = true
+			}
 		}
 		if len(c.Examples) < 2 {
 			return fmt.Errorf("%s: declare at least two examples", c.Name())
 		}
 	}
 	return nil
+}
+
+func isReservedFlag(name string) bool {
+	return name == "json" || name == "text" || name == "help" || name == "yes"
 }
 
 // Find is the command whose path is words.
@@ -467,11 +477,12 @@ func (c *Command) parse(words []string) (Input, error) {
 		if f == nil {
 			return in, Usage(c, "unknown flag --%s", Visible(name))
 		}
+		canon := f.Name
 		if f.Kind == KindBool {
 			if hasVal {
 				return in, Usage(c, "--%s takes no value", name)
 			}
-			in.Flags[name] = []string{"true"}
+			in.Flags[canon] = []string{"true"}
 			continue
 		}
 		if !hasVal {
@@ -481,10 +492,10 @@ func (c *Command) parse(words []string) (Input, error) {
 			i++
 			val = words[i]
 		}
-		if !f.Repeat && len(in.Flags[name]) > 0 {
-			return in, Usage(c, "--%s given twice", name)
+		if !f.Repeat && len(in.Flags[canon]) > 0 {
+			return in, Usage(c, "--%s given twice", canon)
 		}
-		in.Flags[name] = append(in.Flags[name], val)
+		in.Flags[canon] = append(in.Flags[canon], val)
 	}
 	for _, a := range c.Args {
 		if a.Rest {
@@ -714,6 +725,20 @@ func (c *Command) mergeInput(in Input, raw []byte) (Input, error) {
 					list = []string{one}
 				}
 				in.Args[key] = list
+				continue
+			}
+			if a.Kind == KindInt {
+				trimmed := bytes.TrimSpace(val)
+				if bytes.Equal(trimmed, []byte("null")) {
+					return in, Usage(c, "--input %s must be an integer", key)
+				}
+				var n json.Number
+				d := json.NewDecoder(bytes.NewReader(trimmed))
+				d.UseNumber()
+				if d.Decode(&n) != nil {
+					return in, Usage(c, "--input %s must be an integer", key)
+				}
+				in.Args[key] = []string{n.String()}
 				continue
 			}
 			var s string

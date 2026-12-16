@@ -122,7 +122,7 @@ func hubInbox(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	ctx, cancel := within(c, wait+30*time.Second)
 	defer cancel()
 	page, err := env.ReadHubInbox(ctx, c.Getenv, app.HubInboxRequest{Hub: in.Str("hub"), Since: int64(in.Int("since")), Wait: wait,
-		Epic: in.Str("epic"), Kind: in.Str("kind"), Limit: in.Int("limit")})
+		Epic: in.Str("session"), Kind: in.Str("kind"), Limit: in.Int("limit")})
 	if err != nil {
 		return cli.Result{}, err
 	}
@@ -141,6 +141,9 @@ func hubReply(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 // hubMessage sends the Operator's message to an Epic's lead
 // (app.SendToLead).
 func hubMessage(c *cli.Ctx, in cli.Input, r app.HubSendRequest) (cli.Result, error) {
+	if stdinReaders(in.Str("input"), in.Str("body")) > 1 {
+		return cli.Result{}, cli.Usage(c.Cmd, "--input - and --body - both read stdin: give one of them as a file or text")
+	}
 	body, err := cli.ReadBody(in.Str("body"), c.Stdin)
 	if err != nil {
 		return cli.Result{}, err

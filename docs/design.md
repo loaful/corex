@@ -2400,8 +2400,9 @@ outside producer never prefers an owner. Lines of the kinds `narrator` and
 `reply`, which older versions wrote, still read as they are (their
 `request_hash` ignored); `--kind` takes only the four kinds above.
 
-`hub inbox [--hub DIR] [--since SEQ] [--wait DUR] [--epic S] [--kind K]
-[--limit N]` reads it for the Operator; `--epic` must be an Epic of the Hub
+`hub inbox [--hub DIR] [--since SEQ] [--wait DUR] [--session S] [--kind K]
+[--limit N]` reads it for the Operator (`--epic` is the older name of
+`--session`, still accepted); `--session` must be an Epic of the Hub
 (a link in scope, or a closed one's lifecycle), and `--wait` polls the file,
 holding no lock, until an entry after `--since` comes.
 
@@ -3195,7 +3196,7 @@ lifecycle alone.
 
 ```
 cmd/corex/   the v:2 nouns (agent, mail, epic, hub, crew, trust, stream, install, skill, schema, version) on one CommandSpec registry (commands.go), plus the internal callbacks hook, inject, and __internal
-internal/cli/          the CommandSpec registry: parsing, pre-I/O validation, the human guard, the three help tiers, schema, --input, --fields, list bounds
+internal/cli/          the CommandSpec registry: parsing (a flag's aliases parse as its name), pre-I/O validation, the human guard, the three help tiers, schema, --input, --fields, list bounds
 internal/out/          the only writer of stdout: the v:2 envelope or text, stream frames, and the internal callbacks' protocol bytes (TestStdoutSingleWriter)
 internal/fault/        the closed set of error codes and the exit status each maps to (schema errors)
 internal/app/          entry points: observe, ask core, act (adopt, inject, announce, depart, collect, discovery, await, session watcher, its Epic view, and watchdog, summon, join, consult open|list|close and its fence, the events and panel streams); who runs a command (Caller); the hook's process ancestry (golang.org/x/sys)

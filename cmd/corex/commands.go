@@ -40,6 +40,12 @@ func dflt(fl cli.Flag, v string) cli.Flag { fl.Default = v; return fl }
 
 func rep(fl cli.Flag) cli.Flag { fl.Repeat = true; return fl }
 
+// alias gives fl other names it answers to, such as an older spelling.
+func alias(fl cli.Flag, names ...string) cli.Flag {
+	fl.Aliases = append(fl.Aliases, names...)
+	return fl
+}
+
 func a(name string, k cli.Kind, required bool, help string) cli.Arg {
 	return cli.Arg{Name: name, Required: required, Value: cli.Value{Kind: k}, Help: help}
 }
@@ -266,11 +272,11 @@ func commands() []*cli.Command {
 		},
 		{
 			Path: path("mail", "trace"), Summary: "amq's delivery evidence for a message you may read",
-			Args:  []cli.Arg{a("id", cli.KindMessageID, true, "the message")},
-			Flags: []cli.Flag{b("follow", "also follow each authorized recipient's delivery, receipt, and replies you may read")},
+			Args:  []cli.Arg{a("id", cli.KindMessageID, false, "the message (the older positional form of --id)")},
+			Flags: []cli.Flag{f("id", cli.KindMessageID, "the message"), b("follow", "also follow each authorized recipient's delivery, receipt, and replies you may read")},
 			Tier:  cli.TierRead, Audience: cli.AudienceAgent,
 			Result:   "amq's trace, scoped to what the gateway lets you see",
-			Examples: []string{"corex mail trace 2026-11-17T18-41-43.284Z_pid65763_92afbd15", "corex mail trace 2026-11-17T18-41-43.284Z_pid65763_92afbd15 --follow --json"},
+			Examples: []string{"corex mail trace --id 2026-11-17T18-41-43.284Z_pid65763_92afbd15", "corex mail trace --id 2026-11-17T18-41-43.284Z_pid65763_92afbd15 --follow --json"},
 			Run:      mailTrace,
 		},
 		{
@@ -374,7 +380,7 @@ func commands() []*cli.Command {
 			Args: []cli.Arg{a("session", cli.KindSessionID, true, "the Epic's Rex session")},
 			Flags: []cli.Flag{f("asked", cli.KindBody, "the user's own words asking to close it: the named confirmation"), b("force", "only when the user says so: close while its agents work"),
 				f("hub", cli.KindDir, "only an Epic of this Hub directory"), f("op-id", cli.KindOpID, "names this request: a retry finishes the close")},
-			Tier: cli.TierRecoverable, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardOperator,
+			Tier: cli.TierRecoverable, Mutating: true, Idempotent: true, DryRun: true, Input: true, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardOperator,
 			Result:     "{session_id, parked, unlinked, op_id, lifecycle_state, replayed}",
 			Guardrails: []string{"without --asked: exit 2 confirmation_required", "--force skips only the busy check, and only the user authorizes it"},
 			Examples:   []string{`corex epic close session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --asked "close it"`, `corex epic close session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --asked "close it" --dry-run`},
@@ -385,7 +391,7 @@ func commands() []*cli.Command {
 			Args: []cli.Arg{a("session", cli.KindSessionID, true, "the Epic's Rex session")},
 			Flags: []cli.Flag{f("asked", cli.KindBody, "the user's own words asking to revive it: logged with the revive"), dflt(f("timeout", cli.KindDuration, "how long to wait for the resumed agents to be adopted"), "90s"),
 				f("op-id", cli.KindOpID, "names this request: a retry resumes only what is still down")},
-			Tier: cli.TierLaunch, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardOperator,
+			Tier: cli.TierLaunch, Mutating: true, Idempotent: true, DryRun: true, Input: true, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardOperator,
 			Result:     "{session_id, op_id, replayed, lifecycle_state, server_instance, linked, hub, no_hub, agents: [{handle, kind, role, block, agent_session_id, cwd, action, status, reason, note}]}; agents' action is already_live, resumed_in_place, respawned_window, or (--dry-run) resume_in_place/respawn_window; a partial start exits 7 with it in data",
 			Guardrails: []string{"a closed Epic is never revived (exit 5)", "an agent whose block holds another agent's process, a non-shell, or unsent input is refused, not clobbered"},
 			Examples:   []string{`corex epic revive session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --asked "把 Epic 恢复起来"`, `corex epic revive session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --dry-run`},
@@ -465,7 +471,7 @@ func commands() []*cli.Command {
 				f("hub", cli.KindDir, "the Hub directory (default: a personal agent's own Hub, else the default Hub)"),
 				req(f("op-id", cli.KindOpID, "names this proposal: a retry with the same input replays it")),
 			},
-			Tier: cli.TierUndoable, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardOperator,
+			Tier: cli.TierUndoable, Mutating: true, Idempotent: true, DryRun: true, Input: true, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardOperator,
 			Result: "{am_id, session_id, hub, base_revision, proposal_sha256, seq, op_id, replayed}; seq is the Hub inbox entry (kind amendment, amend_state proposed)",
 			Guardrails: []string{"needs --goal, --asked, --release, or more than one; words or releases alone never edit the contract",
 				"proposing grants nothing: an approver approves it (epic amend approve)", "a closed Epic is a conflict (epic_closed)",
@@ -477,10 +483,10 @@ func commands() []*cli.Command {
 		{
 			Path: path("epic", "amend", "list"), Summary: "(the Operator) the amendments of a Hub's Epics: the pending ones, or with --all every one",
 			Flags: []cli.Flag{f("hub", cli.KindDir, "the Hub directory (default: a personal agent's own Hub, else the default Hub)"),
-				f("epic", cli.KindSessionID, "only this Epic's amendments"), b("all", "every amendment, approved, dropped, and void included")},
+				alias(f("session", cli.KindSessionID, "only this Epic's amendments"), "epic"), b("all", "every amendment, approved, dropped, and void included")},
 			Tier: cli.TierRead, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardOperator,
 			Result:   "{items: [{am_id, session_id, hub_dir, base_revision, base_grant_sha256, proposed_by, proposed_role, proposed_at, op_id, words, releases, contract_sha256, source_goal_path, proposal_sha256, state, state_at, revision, reason, intact}]}; state is proposed, approved, dropped, or void",
-			Examples: []string{"corex epic amend list", "corex epic amend list --epic session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --all"},
+			Examples: []string{"corex epic amend list", "corex epic amend list --session session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --all"},
 			Run:      epicAmendList,
 		},
 		{
@@ -500,7 +506,7 @@ func commands() []*cli.Command {
 				enum("via", []string{app.ViaHerWeixin}, "the WeChat bridge's label for its approval on the owner's challenge reply; grants nothing"),
 				f("hub", cli.KindDir, "the Hub directory (default: a personal agent's own Hub, else the default Hub)"),
 				f("op-id", cli.KindOpID, "names this approval, kept with it")},
-			Tier: cli.TierOutward, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceAgent, Roles: []string{"personal"}, Guard: cli.GuardApprover,
+			Tier: cli.TierOutward, Mutating: true, Idempotent: true, DryRun: true, Input: true, Audience: cli.AudienceAgent, Roles: []string{"personal"}, Guard: cli.GuardApprover,
 			Result: "{am_id, session_id, hub, revision, grant_path, grant_sha256, contract, contract_sha256, proposal_sha256, proposed_by, proposed_role, words, approved_at, approved_via, approved_by, approved_words, voided, notice {sent, lead, msg_id, reason}, replayed}; approved_via is attended_personal, owner_challenge, or human_gate; voided lists the proposals this call voided (none on a replay)",
 			Guardrails: []string{"a personal agent approves only with --asked: the user's explicit words in this conversation, after showing them epic amend show",
 				"an Epic's agents, unattended runs, and a harness's tool shell are refused (guard_denied); --via grants nothing",
@@ -605,7 +611,7 @@ func commands() []*cli.Command {
 			Flags: []cli.Flag{f("hub", cli.KindDir, "the Hub directory (default: a personal agent's own Hub, else the default Hub)"),
 				num("since", "0", 0, 1000000000, "only entries after this seq (a page's next_since)"),
 				f("wait", cli.KindDuration, "wait up to this long for an entry after --since"),
-				f("epic", cli.KindSessionID, "only this Epic's entries: an Epic of the Hub"),
+				alias(f("session", cli.KindSessionID, "only this Epic's entries: an Epic of the Hub"), "epic"),
 				enum("kind", []string{"handback", "attention", "operator", "amendment"}, "only entries of this kind"),
 				num("limit", "100", 1, 1000, "at most this many entries")},
 			Tier: cli.TierRead, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardOperator,
@@ -618,7 +624,7 @@ func commands() []*cli.Command {
 			Args: []cli.Arg{a("session", cli.KindSessionID, true, "the Epic, linked to the Hub")},
 			Flags: []cli.Flag{req(f("body", cli.KindBody, "the message: text, @FILE, or -")), f("hub", cli.KindDir, "the Hub directory (default: a personal agent's own Hub, else the default Hub)"),
 				f("op-id", cli.KindOpID, "names this message: a retry sends it once")},
-			Tier: cli.TierOutward, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardOperator,
+			Tier: cli.TierOutward, Mutating: true, Idempotent: true, DryRun: true, Input: true, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardOperator,
 			Result:     "{hub, seq, epic, lead, msg_id, thread, control, replayed}; control is hub:<seq>, the directive's request id, which its subject names",
 			Guardrails: []string{"only an Epic linked to the Hub, with a live lead", "the same --op-id with another message is a conflict"},
 			Examples:   []string{`corex hub send session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --body "also cover the logout path"`, `corex hub send session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --body @note.md --op-id me:note-3 --dry-run`},
@@ -629,7 +635,7 @@ func commands() []*cli.Command {
 			Args: []cli.Arg{{Name: "seq", Required: true, Value: cli.Value{Kind: cli.KindInt, Min: 1, Max: 1000000000}, Help: "the inbox entry answered"}},
 			Flags: []cli.Flag{req(f("body", cli.KindBody, "the answer: text, @FILE, or -")), f("hub", cli.KindDir, "the Hub directory (default: a personal agent's own Hub, else the default Hub)"),
 				f("op-id", cli.KindOpID, "names this answer: a retry sends it once")},
-			Tier: cli.TierOutward, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardOperator,
+			Tier: cli.TierOutward, Mutating: true, Idempotent: true, DryRun: true, Input: true, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardOperator,
 			Result:     "{hub, seq, epic, lead, msg_id, thread, in_reply_to, control, replayed}",
 			Guardrails: []string{"only an entry of an Epic still linked to the Hub, with a live lead"},
 			Examples:   []string{`corex hub reply 12 --body "yes, merge it"`, `corex hub reply 12 --body @answer.md --op-id me:answer-12 --dry-run`},
@@ -656,7 +662,7 @@ func commands() []*cli.Command {
 			Flags: []cli.Flag{req(f("ref", cli.KindRef, "inbox:<id> or timer:<id>")), req(f("event-id", cli.KindEventID, "the event's id: a repeat is not sent again")),
 				f("hub", cli.KindDir, "ring only a personal agent working in DIR"), f("personal", cli.KindHandle, "ring only this personal agent"),
 				f("summary", cli.KindSingleLine, "a one-line hint, delivered quoted as untrusted data")},
-			Tier: cli.TierOutward, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceAgent, Guard: cli.GuardProducer,
+			Tier: cli.TierOutward, Mutating: true, Idempotent: true, DryRun: true, Input: true, Audience: cli.AudienceAgent, Guard: cli.GuardProducer,
 			Result:   "{status: notified|no_live_personal|deduped, to, session_id, message_id}; no_live_personal exits 0",
 			Examples: []string{"corex hub notify --ref inbox:42 --event-id inbox-42", `corex hub notify --ref timer:7 --event-id timer-7-1 --summary "standup in 5" --dry-run`},
 			Run:      hubNotify,
@@ -714,7 +720,7 @@ func commands() []*cli.Command {
 		},
 		{
 			Path: path("trust", "root", "remove"), Summary: "drop declared roots",
-			Args: []cli.Arg{rest("dir", cli.KindDir, true, "the roots")},
+			Args: []cli.Arg{rest("dir", cli.KindPath, true, "the roots, which may be deleted already")},
 			Tier: cli.TierUser, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceHuman, Guard: cli.GuardHuman,
 			Result:   "{items: the roots afterwards}",
 			Examples: []string{"corex trust root remove ~/projects", "corex trust root remove ~/projects --dry-run"},
