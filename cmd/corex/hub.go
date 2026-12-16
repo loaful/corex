@@ -1,12 +1,15 @@
 package main
 
 import (
+	"fmt"
+	"io"
 	"strconv"
 	"time"
 
 	"github.com/loaful/corex/internal/app"
 	"github.com/loaful/corex/internal/cli"
 	"github.com/loaful/corex/internal/hub"
+	"github.com/loaful/corex/internal/out"
 )
 
 // hubList is the resolved Hub directories and the configured list.
@@ -34,7 +37,7 @@ func hubAdd(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if err != nil {
 		return cli.Result{}, err
 	}
-	return cli.Result{Data: ch}, nil
+	return cli.Result{Data: ch, Human: hubChangeText("add", ch)}, nil
 }
 
 func hubRemove(c *cli.Ctx, in cli.Input) (cli.Result, error) {
@@ -42,7 +45,40 @@ func hubRemove(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if err != nil {
 		return cli.Result{}, err
 	}
-	return cli.Result{Data: ch}, nil
+	return cli.Result{Data: ch, Human: hubChangeText("remove", ch)}, nil
+}
+
+func hubChangeText(verb string, ch hub.Change) func(io.Writer) error {
+	return func(w io.Writer) error {
+		p := out.Visible(ch.Path)
+		cfg := out.Visible(ch.Config)
+		switch {
+		case verb == "add" && ch.DryRun && ch.Changed:
+			_, err := fmt.Fprintf(w, "Would add Hub directory %s to %s\n", p, cfg)
+			return err
+		case verb == "add" && ch.DryRun:
+			_, err := fmt.Fprintf(w, "Hub directory %s is already in %s (dry run)\n", p, cfg)
+			return err
+		case verb == "add" && ch.Changed:
+			_, err := fmt.Fprintf(w, "Added Hub directory %s to %s\n", p, cfg)
+			return err
+		case verb == "add":
+			_, err := fmt.Fprintf(w, "Hub directory %s is already in %s\n", p, cfg)
+			return err
+		case ch.DryRun && ch.Changed:
+			_, err := fmt.Fprintf(w, "Would remove Hub directory %s from %s\n", p, cfg)
+			return err
+		case ch.DryRun:
+			_, err := fmt.Fprintf(w, "Hub directory %s is not in %s (dry run)\n", p, cfg)
+			return err
+		case ch.Changed:
+			_, err := fmt.Fprintf(w, "Removed Hub directory %s from %s\n", p, cfg)
+			return err
+		default:
+			_, err := fmt.Fprintf(w, "Hub directory %s is not in %s\n", p, cfg)
+			return err
+		}
+	}
 }
 
 // hubNotify rings the live personal agent for an outside producer's event

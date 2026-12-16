@@ -12,6 +12,7 @@ import (
 	"github.com/loaful/corex/internal/cli"
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/install"
+	"github.com/loaful/corex/internal/out"
 	"github.com/loaful/corex/internal/store"
 	"github.com/loaful/corex/internal/trust"
 )
@@ -111,26 +112,40 @@ func runInstall(c *cli.Ctx, in cli.Input, verb string) (cli.Result, error) {
 	return cli.Result{Data: res, Human: res.text}, nil
 }
 
+// text prints r for a person. Every row holds paths, notes, and probe
+// summaries the adapter did not write (a state directory's name, a
+// binary's version line), so the whole text passes through out.Visible.
 func (r installResult) text(w io.Writer) error {
-	home, _ := os.UserHomeDir()
-	last := ""
-	for _, it := range r.Items {
-		if it.Agent != last {
-			if last != "" {
-				fmt.Fprintln(w)
+	var b strings.Builder
+	r.rows(&b)
+	_, err := io.WriteString(w, out.Visible(b.String()))
+	return err
+}
+
+func (r installResult) rows(w io.Writer) {
+	if len(r.Items) == 0 {
+		fmt.Fprintln(w, "No supported harnesses detected.")
+	} else {
+		home, _ := os.UserHomeDir()
+		last := ""
+		for _, it := range r.Items {
+			if it.Agent != last {
+				if last != "" {
+					fmt.Fprintln(w)
+				}
+				fmt.Fprintln(w, it.Agent)
+				last = it.Agent
 			}
-			fmt.Fprintln(w, it.Agent)
-			last = it.Agent
-		}
-		col := it.State
-		if r.verb != "status" {
-			col = it.Change
-		}
-		linePath := strings.Replace(it.Path, home, "~", 1)
-		if it.Note != "" && (it.State == "legacy" || strings.Contains(it.Note, "legacy")) {
-			fmt.Fprintf(w, "  %-10s %-10s %s (%s)\n", it.Kind, col, linePath, it.Note)
-		} else {
-			fmt.Fprintf(w, "  %-10s %-10s %s\n", it.Kind, col, linePath)
+			col := it.State
+			if r.verb != "status" {
+				col = it.Change
+			}
+			linePath := strings.Replace(it.Path, home, "~", 1)
+			if it.Note != "" && (it.State == "legacy" || strings.Contains(it.Note, "legacy")) {
+				fmt.Fprintf(w, "  %-10s %-10s %s (%s)\n", it.Kind, col, linePath, it.Note)
+			} else {
+				fmt.Fprintf(w, "  %-10s %-10s %s\n", it.Kind, col, linePath)
+			}
 		}
 	}
 	if len(r.Checks) > 0 {
@@ -145,7 +160,6 @@ func (r installResult) text(w io.Writer) error {
 	for _, n := range r.Notes {
 		fmt.Fprintf(w, "\n%s\n", n)
 	}
-	return nil
 }
 
 // adapterDirs are the state directory and the folder-trust gate over the
