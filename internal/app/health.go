@@ -47,7 +47,7 @@ func (e Env) healthWithTracker(ctx context.Context, orch agent, s Session, rec a
 	screen := e.screenLines(ctx, rec)
 	desktop, err := e.tellFindings(ctx, orch, s, rec, tail, h, screen)
 	for _, text := range desktop {
-		e.desktop("corex", text)
+		e.desktop(ctx, "corex", text)
 	}
 	// Forward a fresh stall of the session's lead to its Hub inbox outside
 	// LockHealth, independent of whether a peer notice succeeded, keyed by
@@ -284,7 +284,7 @@ func (e Env) reportTurnError(ctx context.Context, kind core.Kind, loc Location, 
 		if err := e.markTurnErrorDetail(ctx, rec, detail); err != nil {
 			// Unmarked, the agent would be routed further error notices
 			// though it may be unable to act: the user hears instead.
-			e.desktop("corex", summary+" (turn-error flag failed: "+err.Error()+")")
+			e.desktop(ctx, "corex", summary+" (turn-error flag failed: "+err.Error()+")")
 			return err
 		}
 	case core.NoticeTurnLimit:
@@ -298,15 +298,34 @@ func (e Env) reportTurnError(ctx context.Context, kind core.Kind, loc Location, 
 		return ok && e.flagged(cand)
 	})
 	if !found {
-		e.desktop("corex", summary)
+		e.desktop(ctx, "corex", summary)
 		return nil
 	}
 	subject, body := core.ErrorNotice(peerOf(rec), code, detail, why, tail)
-	if err := e.sendSystem(ctx, rec.Handle, to.Handle, subject, body); err != nil {
-		e.desktop("corex", summary+" (mail to "+string(to.Handle)+" failed)")
+	// The mail leaves the desktop the end of the hook's budget: a send that
+	// takes it all would leave the fallback none.
+	mctx, cancel := reserveFor(ctx, desktopReserve)
+	err = e.sendSystem(mctx, rec.Handle, to.Handle, subject, body)
+	cancel()
+	if err != nil {
+		e.desktop(ctx, "corex", summary+" (mail to "+string(to.Handle)+" failed)")
 		return err
 	}
 	return nil
+}
+
+// desktopReserve is what a hook keeps of its budget for the desktop when
+// the mail before it fails.
+const desktopReserve = 500 * time.Millisecond
+
+// reserveFor is ctx ending reserve (at most a third of what is left) before
+// ctx's deadline; ctx itself when it has none.
+func reserveFor(ctx context.Context, reserve time.Duration) (context.Context, context.CancelFunc) {
+	dl, ok := ctx.Deadline()
+	if !ok {
+		return context.WithCancel(ctx)
+	}
+	return context.WithDeadline(ctx, dl.Add(-min(reserve, time.Until(dl)/3)))
 }
 
 // markTurnError records that rec's turn ended in an error, for flagged.
@@ -397,11 +416,15 @@ func (e Env) sendSystem(ctx context.Context, from, to core.Handle, subject, body
 	return e.sendAs(ctx, from, to, true, "--kind", "status", "--priority", "normal", "--labels", amq.SystemLabel, "--subject", subject, "--body", body)
 }
 
-// desktop reaches the user's desktop through Env.Notify.
-func (e Env) desktop(title, text string) {
+// desktop reaches the user's desktop through Env.Notify. A notification
+// that cannot be shown is logged: the desktop is often the last place an
+// alert goes, so its failure is the one left to read.
+func (e Env) desktop(ctx context.Context, title, text string) {
 	if e.Notify != nil {
 		e.Notify(title, text)
 		return
 	}
-	notifyDesktop(title, text)
+	if err := notifyDesktop(ctx, title, text); err != nil {
+		fmt.Fprintf(Diagnostics, "desktop notice %q not shown: %v\n", title, err)
+	}
 }

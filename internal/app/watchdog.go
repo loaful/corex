@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/loaful/corex/internal/amq"
@@ -563,7 +564,7 @@ func (e Env) report(ctx context.Context, orch agent, s Session, rec agent, ep *c
 	subject, body := core.WatchdogReport(peerOf(rec), *ep, code, detail, lines)
 	to, ok := e.findingRecipient(s, rec, orch)
 	if !ok {
-		e.desktop("corex", string(rec.Handle)+": "+code+", and no agent of another model family is in the session")
+		e.desktop(ctx, "corex", string(rec.Handle)+": "+code+", and no agent of another model family is in the session")
 		e.wdLog(orch, rec, "report-desktop", ep.ID, code+": no other family in the session")
 		ep.Reported[code] = e.Now()
 		return e.Store.PutEpisode(*ep)
@@ -582,13 +583,37 @@ func (e Env) report(ctx context.Context, orch agent, s Session, rec agent, ep *c
 	return nil
 }
 
-// notifyDesktop is best effort and macOS only.
-func notifyDesktop(title, text string) {
-	if runtime.GOOS != "darwin" || os.Getenv("COREX_NO_DESKTOP") != "" {
-		return
+// desktopOS is the platform notifyDesktop shows notifications on.
+var desktopOS = runtime.GOOS
+
+// notifyDesktop shows text on the user's desktop: osascript on macOS,
+// notify-send on Linux. COREX_NO_DESKTOP turns it off, which is no error;
+// another platform, or a notifier that fails or does not answer within
+// ctx (at most 5 s), is. A hook's caller passes what is left of its budget.
+// WaitDelay bounds the wait for output a notifier's child still holds.
+func notifyDesktop(ctx context.Context, title, text string) error {
+	if os.Getenv("COREX_NO_DESKTOP") != "" {
+		return nil
 	}
-	script := fmt.Sprintf("display notification %q with title %q", text, title)
-	_ = exec.Command("osascript", "-e", script).Run()
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	var cmd *exec.Cmd
+	switch desktopOS {
+	case "darwin":
+		cmd = exec.CommandContext(ctx, "osascript", "-e", fmt.Sprintf("display notification %q with title %q", text, title))
+	case "linux":
+		cmd = exec.CommandContext(ctx, "notify-send", "--app-name=corex", "--", title, text)
+	default:
+		return fmt.Errorf("no desktop notifier on %s", desktopOS)
+	}
+	cmd.WaitDelay = 100 * time.Millisecond
+	if out, err := cmd.CombinedOutput(); err != nil {
+		if msg := strings.TrimSpace(string(out)); msg != "" {
+			return fmt.Errorf("%s: %w: %s", cmd.Args[0], err, oneLine(msg, 200))
+		}
+		return fmt.Errorf("%s: %w", cmd.Args[0], err)
+	}
+	return nil
 }
 
 // wdLog appends one JSON line per step to logs/watchdog.log: who looked,
@@ -709,7 +734,7 @@ func (e Env) watchStuckDelivery(ctx context.Context, orch agent, rec agent, root
 		return err
 	}
 	detail := fmt.Sprintf("unread=%d, deferred %s since %s", left, code, core.Ago(e.Now().Sub(since)))
-	e.desktop("corex", fmt.Sprintf("%s (%s): mail stuck (%s)", rec.Handle, roleLabel(rec.Role), detail))
+	e.desktop(ctx, "corex", fmt.Sprintf("%s (%s): mail stuck (%s)", rec.Handle, roleLabel(rec.Role), detail))
 	e.wdLog(orch, rec, "report-desktop", epID, reportCode+": "+detail)
 	return nil
 }

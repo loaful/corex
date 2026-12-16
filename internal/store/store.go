@@ -84,6 +84,42 @@ func (s Store) LockWatch(ctx context.Context, k core.SessionKey) (func(), error)
 	return fsutil.Flock(ctx, filepath.Join(s.P.Home, "watch", sessionKey(k)+".lock"))
 }
 
+// WatchAnswered is when the session watcher of k last looked successfully
+// after a run of failures or at its start; zero when it never did. A
+// watcher that gives up names its outage by it, so the watchers that fail
+// one after another in one outage tell it once.
+func (s Store) WatchAnswered(k core.SessionKey) (time.Time, error) {
+	b, err := os.ReadFile(s.watchAnsweredPath(k))
+	if errors.Is(err, fs.ErrNotExist) {
+		return time.Time{}, nil
+	}
+	if err != nil {
+		return time.Time{}, err
+	}
+	var w struct {
+		At time.Time `json:"at"`
+	}
+	if err := json.Unmarshal(b, &w); err != nil {
+		return time.Time{}, fmt.Errorf("%s: %w", s.watchAnsweredPath(k), err)
+	}
+	return w.At, nil
+}
+
+// SetWatchAnswered records that the watcher of k looked successfully at at.
+func (s Store) SetWatchAnswered(k core.SessionKey, at time.Time) error {
+	b, err := json.Marshal(struct {
+		At time.Time `json:"at"`
+	}{at.UTC()})
+	if err != nil {
+		return err
+	}
+	return fsutil.WriteAtomic(s.watchAnsweredPath(k), b)
+}
+
+func (s Store) watchAnsweredPath(k core.SessionKey) string {
+	return filepath.Join(s.P.Home, "watch", sessionKey(k)+".answered.json")
+}
+
 // LockLifecycle serialises the writers of identities, leases, and session
 // policies. Its holders read and write local files only: a Rex or amq call
 // under it makes every hook on the host wait for that call.

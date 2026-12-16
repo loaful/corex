@@ -917,9 +917,19 @@ gateway.
   (`watchAttention`). It looks every 5 s. One `flock` per session keeps it
   single; the lead's adoption, `agent join`, the end of its turn (`Stop`,
   Pi's settle), and `epic revive` start it when missing. It exits once the
-  lead has left, or after a minute of failed looks, since without a
-  Rex server it would otherwise run forever. It costs one process and only
-  sessions with a lead pay it.
+  lead has left, or after 12 failed looks in a row, since without a
+  Rex server it would otherwise run forever (a watcher that is stopped has
+  not failed). Giving up, it releases the session's lock first, so the
+  lead's next turn can start another, then keeps `watcher_stopped` in the
+  Hub's inbox under the close fence like every automatic attention row, and
+  rings it (caught up later when no personal agent hears it): nothing else
+  says departures and the lead's attention are no longer watched until the
+  lead's next turn. It is kept once per outage: per lead lease and the last
+  successful look (`watch/<session>.answered.json`, written when a watcher
+  first looks well after its start or a failure), so watchers that fail one
+  after another tell it once and an outage after a good look is told anew
+  (the marker is read under the lock as the watcher gives up, so the next
+  watcher's first good look belongs to the next outage). It costs one process and only sessions with a lead pay it.
 - Permission and question dialogs are not events here: the user's notification
   hooks already report them, and a lead must not answer a peer's
   permission dialog.
@@ -1233,7 +1243,13 @@ failing look is logged and swallowed, so it never stops the watcher.
 A transcript or blocked finding about the lead itself goes to a live,
 unflagged agent of another model family, since a blocked lead cannot
 read mail. With none, the transcript finding goes to the desktop instead; a
-blocked lead always reaches the desktop as well.
+blocked lead always reaches the desktop as well. The desktop is `osascript`
+on macOS and `notify-send` on Linux (title and text after `--`);
+`COREX_NO_DESKTOP` turns it off. A notice that cannot be shown (another
+platform, a notifier that fails or does not answer within its caller's
+deadline, at most 5 s: a Stop hook's fallback keeps to the hook's budget,
+and the turn-error mail before it leaves it the last 500 ms) is
+logged with its reason, since the desktop is often where an alert goes last.
 
 Evidence (**executed**, `internal/app/watchdog_test.go`, `health_test.go`,
 `blocked_test.go`, against a scripted terminal): a tiny pane recovered once, a
@@ -2345,7 +2361,8 @@ at a trailing line with no newline; the next writer cuts such a line off.
   `keepStopThrash` under `LockEpicLifecycle` + `refuseClosed`; advisory only,
   never halts the turn), and the session lead's fresh stall, turn error, and
   turn limit (`lead_stalled`, `lead_turn_error`, `lead_turn_limit`, kept under
-  `LockEpicLifecycle` + `refuseClosed`). The `dedupe_key` names the event, the
+  `LockEpicLifecycle` + `refuseClosed`), and the session watcher giving up
+  (`watcher_stopped`, the same way). The `dedupe_key` names the event, the
   Epic, the agent, and the occurrence, so each occurrence is kept once
   (`keepAttentionInHub` / `keepAttentionInHubFor` /
   `keepFencedAttentionInHub`). The session watcher rings its own active
