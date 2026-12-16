@@ -2509,6 +2509,15 @@ nothing, and a retry finishes one that stopped halfway. Closing the tab or the
 harness exiting ends a consult too: `agent collect` retires its lease, and
 `consult list` shows it exited.
 
+A launch whose Rex reply was lost stays pending and fails its op id closed
+(`uncertain_binding`, naming its `receipt_id`). `consult close --receipt
+<id>` or `--op-id <id>` dismisses it: under the receipt's lock, the one
+`launchConsult` holds across Rex, an open pending receipt is stamped closed
+and nothing is named to Rex; a tab that did open is the user's to close, and
+its bootstrap refuses a closed receipt. A bound receipt is refused
+(`consult_bound`): it closes by its block. The dismissed op id then replays
+as a closed consult.
+
 ### Opening an Epic
 
 `corex epic open <name> --cwd DIR [--goal FILE|-] [--asked "WORDS"] [--crew C] [--hub DIR]`
