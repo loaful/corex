@@ -154,21 +154,20 @@ func renderListPayload(w io.Writer, m *orderedMap, items []any, fieldOrder []str
 			return err
 		}
 	}
-	// --fields names what to show; without it, the wrapper's other keys follow.
-	if len(fieldOrder) == 0 {
-		rest := &orderedMap{vals: m.vals}
-		for _, k := range m.keys {
-			if !listMeta[k] {
-				rest.keys = append(rest.keys, k)
-			}
+	// --fields projects the items only (cli.Project): the wrapper's other
+	// keys follow whether or not it was given.
+	rest := &orderedMap{vals: m.vals}
+	for _, k := range m.keys {
+		if !listMeta[k] {
+			rest.keys = append(rest.keys, k)
 		}
-		if len(rest.keys) > 0 {
-			if _, err := fmt.Fprintln(w); err != nil {
-				return err
-			}
-			if err := renderObject(w, rest, nil, 0); err != nil {
-				return err
-			}
+	}
+	if len(rest.keys) > 0 {
+		if _, err := fmt.Fprintln(w); err != nil {
+			return err
+		}
+		if err := renderObject(w, rest, nil, 0); err != nil {
+			return err
 		}
 	}
 	if footer := listFooter(m, len(items)); footer != "" {
@@ -209,6 +208,22 @@ func renderSlice(w io.Writer, items []any, fieldOrder []string, indent int) erro
 	if len(items) == 0 {
 		_, err := fmt.Fprintf(w, "%sNo items.\n", pad)
 		return err
+	}
+	if allObjects(items) && anyMultiLine(items) {
+		// A table cell holds one line: items with a multi-line value (a hand-
+		// back's body, a mail's) print as key-value blocks instead, so their
+		// lines survive.
+		for i, it := range items {
+			if i > 0 {
+				if _, err := fmt.Fprintln(w); err != nil {
+					return err
+				}
+			}
+			if err := renderObject(w, it.(*orderedMap), fieldOrder, indent); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 	if allObjects(items) {
 		cols := tableColumns(items, fieldOrder)
@@ -337,6 +352,19 @@ func renderObject(w io.Writer, m *orderedMap, fieldOrder []string, indent int) e
 		}
 	}
 	return flush()
+}
+
+// anyMultiLine reports whether an item holds a string of several lines at
+// its top level.
+func anyMultiLine(items []any) bool {
+	for _, it := range items {
+		for _, v := range it.(*orderedMap).vals {
+			if s, ok := v.(string); ok && strings.Contains(strings.TrimRight(s, "\n"), "\n") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func allObjects(items []any) bool {

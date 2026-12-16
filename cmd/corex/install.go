@@ -112,7 +112,17 @@ func runInstall(c *cli.Ctx, in cli.Input, verb string) (cli.Result, error) {
 	return cli.Result{Data: res, Human: res.text}, nil
 }
 
+// text prints r for a person. Every row holds paths, notes, and probe
+// summaries the adapter did not write (a state directory's name, a
+// binary's version line), so the whole text passes through out.Visible.
 func (r installResult) text(w io.Writer) error {
+	var b strings.Builder
+	r.rows(&b)
+	_, err := io.WriteString(w, out.Visible(b.String()))
+	return err
+}
+
+func (r installResult) rows(w io.Writer) {
 	if len(r.Items) == 0 {
 		fmt.Fprintln(w, "No supported harnesses detected.")
 	} else {
@@ -148,9 +158,8 @@ func (r installResult) text(w io.Writer) error {
 		}
 	}
 	for _, n := range r.Notes {
-		fmt.Fprintf(w, "\n%s\n", out.Visible(n))
+		fmt.Fprintf(w, "\n%s\n", n)
 	}
-	return nil
 }
 
 // adapterDirs are the state directory and the folder-trust gate over the
