@@ -291,7 +291,10 @@ func (e Env) linkEpic(ctx context.Context, o opener, session string) (linked boo
 		return false, err
 	}
 	l := core.Link{Hub: o.hub, Epic: core.SessionKey{Server: o.server, SessionID: session}, CreatedBy: o.op.By(), CreatedAt: e.Now().UTC()}
-	return true, e.Store.PutLink(l)
+	if err := e.Store.PutLink(l); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // OpenEpic is OpenEpicFor the agent in loc, which must be an Operator's.
