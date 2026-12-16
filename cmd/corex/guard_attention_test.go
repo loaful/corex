@@ -267,3 +267,49 @@ func TestCLIGuardDeniedLeadAmendApproveAndEpicShow(t *testing.T) {
 		}
 	})
 }
+
+// A refusal whose --input is still unread (stdin or @FILE) may be a dry
+// run: the guard refuses before reading it, so the owner's inbox keeps no
+// guard_denied row for it, a live call so expressed included (the trade-off:
+// it is refused as ever, only not recorded). Inline JSON is read as before.
+func TestCLIGuardDeniedUnreadInputKeepsNoRow(t *testing.T) {
+	s, _, hub := epicAttentionWorld(t, "claude-01")
+	stub := filepath.Join(t.TempDir(), "stub")
+	if err := os.WriteFile(stub, []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("COREX_REX", stub)
+	t.Setenv("COREX_AMQ", stub)
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "cli-lead")
+	sha := strings.Repeat("a1", 32)
+	obj := `{"am":"am-7","expected-sha256":"` + sha + `","asked":"yes","dry-run":true}`
+	file := filepath.Join(t.TempDir(), "in.json")
+	if err := os.WriteFile(file, []byte(obj), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rows := func(what string, want int) {
+		t.Helper()
+		if entries, err := s.HubInbox(hub); err != nil || len(entries) != want {
+			t.Fatalf("%s: %d rows %v, want %d", what, len(entries), err, want)
+		}
+	}
+	for _, c := range []struct {
+		name, stdin string
+		args        []string
+	}{
+		{"stdin", obj, []string{"epic", "amend", "approve", "--input", "-"}},
+		{"@FILE", "", []string{"epic", "amend", "approve", "--input", "@" + file}},
+		{"live stdin", strings.Replace(obj, `,"dry-run":true`, "", 1), []string{"epic", "amend", "approve", "--input", "-"}},
+	} {
+		r := invoke(t, c.stdin, c.args...)
+		if env := decode(t, c.args, r); r.code != 6 || env.code() != "guard_denied" {
+			t.Fatalf("%s: exit %d %+v", c.name, r.code, env.Error)
+		}
+		rows(c.name, 0)
+	}
+	// A live refusal named on the command line is still recorded.
+	if code, env := machine(t, "epic", "amend", "approve", "am-7", "--expected-sha256", sha, "--asked", "yes"); code != 6 || env.code() != "guard_denied" {
+		t.Fatalf("live: exit %d %+v", code, env.Error)
+	}
+	rows("live", 1)
+}

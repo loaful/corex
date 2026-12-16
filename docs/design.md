@@ -2356,7 +2356,8 @@ at a trailing line with no newline; the next writer cuts such a line off.
   `lead_flag_<reason>`, capped at 3 per external input under
   `LockEpicLifecycle` + `refuseClosed`), verified live Epic-agent guard
   refusals caught at the CLI registry guard branch (subject `guard_denied`,
-  store-only with no arguments), advisory repeated forced Stops on a Claude
+  store-only with no arguments; none for a `--dry-run`, or for an `--input`
+  the guard refused before reading, `-` or `@FILE`, which may be one), advisory repeated forced Stops on a Claude
   Code lead within one prompt generation (subject `stop_thrash`, flushed via
   `keepStopThrash` under `LockEpicLifecycle` + `refuseClosed`; advisory only,
   never halts the turn), and the session lead's fresh stall, turn error, and

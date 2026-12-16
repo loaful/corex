@@ -211,6 +211,15 @@ func (in Input) Preview() bool {
 	return inlineInputDryRun(in.Str("input"))
 }
 
+// MayPreview reports whether the invocation is or may be a dry-run
+// preview: Preview, or an --input not read yet (- or @FILE) whose object
+// may set dry_run. A guard refuses before any input is read, so what it
+// records of a refusal must not take such an input for a live one.
+func (in Input) MayPreview() bool {
+	raw := in.Str("input")
+	return in.Preview() || raw == "-" || strings.HasPrefix(raw, "@")
+}
+
 // Result is what a command returns. Data is its envelope data; a partial
 // failure (exit 7) returns Data with a *fault.Error.
 type Result struct {

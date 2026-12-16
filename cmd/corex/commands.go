@@ -74,7 +74,7 @@ func registry() *cli.Registry {
 			ApproverGate: app.ApproverGate,
 			ProducerGate: app.ProducerGate,
 			OnGuardDenied: func(ctx context.Context, cmd *cli.Command, in cli.Input, getenv func(string) string, err *fault.Error) *fault.Error {
-				return app.RecordGuardDenied(ctx, cmd.Name(), in.Preview(), getenv, err)
+				return app.RecordGuardDenied(ctx, cmd.Name(), in.MayPreview(), getenv, err)
 			},
 			Classify: app.Classify,
 		}
