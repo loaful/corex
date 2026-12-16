@@ -151,5 +151,5 @@ func untrustedNext(f *fault.Error, msg string) {
 // a Codex session. It names no next_action, which is a command to run, and
 // /hooks runs inside Codex, not in a shell.
 func unapprovedHooksHint(f *fault.Error) *fault.Error {
-	return f.WithHint("only the user approves the adapter's hooks: ask them to run /hooks in a Codex session").With("for", "user")
+	return f.WithHint("only the user approves corex's hooks: ask them to run /hooks in a Codex session").With("for", "user")
 }

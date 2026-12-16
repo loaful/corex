@@ -57,7 +57,7 @@ func (p Paths) tabs() string        { return filepath.Join(p.Home, "tabs") }
 // nor anything else the adapter set.
 func PathsForRoot(root string) (Paths, error) {
 	if !filepath.IsAbs(root) || filepath.Base(root) != "amq-root" {
-		return Paths{}, fmt.Errorf("%q is not an adapter AMQ root (an absolute path ending in amq-root)", root)
+		return Paths{}, fmt.Errorf("%q is not a corex AMQ root (an absolute path ending in amq-root)", root)
 	}
 	return Paths{Home: filepath.Dir(root)}, nil
 }

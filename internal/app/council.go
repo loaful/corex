@@ -139,7 +139,7 @@ func (e Env) council(ctx context.Context, loc Location, caller agent, r SummonRe
 			}
 			p, ok := e.planStart(caller, route, k, role, r.Subject, res.brief, dir)
 			if reason == "" && !ok {
-				reason = "the adapter cannot start this harness"
+				reason = "corex cannot start this harness"
 			}
 			if reason != "" {
 				missing = append(missing, fmt.Sprintf("%s: %s", k, reason))

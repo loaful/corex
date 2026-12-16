@@ -159,7 +159,7 @@ func ReadMessageBody(root, handle string, box Box, id string) (Header, []byte, e
 		return Header{}, nil, err
 	}
 	if h.Schema != MailboxSchema {
-		return Header{}, nil, fmt.Errorf("message %s has header schema %d; this adapter reads schema %d", path, h.Schema, MailboxSchema)
+		return Header{}, nil, fmt.Errorf("message %s has header schema %d; this corex build reads schema %d", path, h.Schema, MailboxSchema)
 	}
 	b, err := io.ReadAll(rest)
 	if err != nil {
@@ -246,7 +246,7 @@ func ReadFileHeader(path string) (Header, error) {
 	defer f.Close()
 	h, err := readHeader(f)
 	if err == nil && h.Schema != MailboxSchema {
-		err = fmt.Errorf("message %s has header schema %d; this adapter reads schema %d", path, h.Schema, MailboxSchema)
+		err = fmt.Errorf("message %s has header schema %d; this corex build reads schema %d", path, h.Schema, MailboxSchema)
 	}
 	return h, err
 }
@@ -292,7 +292,7 @@ func ReadReceipt(root, handle, name string) (Receipt, error) {
 		return Receipt{}, fmt.Errorf("decode receipt %s: %w", name, err)
 	}
 	if r.Schema != MailboxSchema {
-		return Receipt{}, fmt.Errorf("receipt %s of %s has schema %d; this adapter reads schema %d", name, handle, r.Schema, MailboxSchema)
+		return Receipt{}, fmt.Errorf("receipt %s of %s has schema %d; this corex build reads schema %d", name, handle, r.Schema, MailboxSchema)
 	}
 	return r, nil
 }

@@ -66,7 +66,7 @@ func (w *StartupWatch) Look(o StartupObservation) (Startup, bool) {
 	}
 	switch {
 	case awaiting.Trust == detect.TrustHooks:
-		return Startup{Status: StartupTrust, Note: "Codex stopped on \"Hooks need review\": the user must approve the hooks with /hooks in that pane (nobody approves them for the user); until then it runs none of the adapter's hooks and is never adopted. A summon without --harness passes over a Codex whose hooks are unapproved"}, true
+		return Startup{Status: StartupTrust, Note: "Codex stopped on \"Hooks need review\": the user must approve the hooks with /hooks in that pane (nobody approves them for the user); until then it runs none of corex's hooks and is never adopted. A summon without --harness passes over a Codex whose hooks are unapproved"}, true
 	case awaiting.Trust != "":
 		return Startup{Status: StartupTrust, Note: fmt.Sprintf("the user must answer %q in that pane", awaiting.TrustText)}, true
 	case awaiting.Cause == AwaitStatus && !awaiting.SelfDenying && !(w.pending && w.kind == awaiting.Kind):

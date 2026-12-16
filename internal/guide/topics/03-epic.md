@@ -60,7 +60,7 @@ Outside a personal pane, pass `--hub` or `--personal`.
 
 The lead of a delivery Epic runs its goal contract with skill `run-goal`,
 which alone sets how many Slices run, in what order or side by side, and how
-the review goes and each finding is ruled. What only this adapter adds:
+the review goes and each finding is ruled. What only corex adds:
 
 - When run-goal calls for a reviewer, summon it:
   `corex agent summon reviewer --grant <grant file> --kind todo --subject "<Slice>" --body @<brief>`,

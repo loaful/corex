@@ -89,7 +89,7 @@ func registry() *cli.Registry {
 func groups() []cli.Group {
 	return []cli.Group{
 		{Path: path("agent"), Summary: "agents in this Rex session: list, identity, pane title, roles, summon, retire"},
-		{Path: path("mail"), Summary: "AMQ mail as you, through the adapter's gateway"},
+		{Path: path("mail"), Summary: "AMQ mail as you, through the corex gateway"},
 		{Path: path("mail", "dlq"), Summary: "your dead-lettered mail"},
 		{Path: path("epic"), Summary: "Epics: open, close, read, and hand back"},
 		{Path: path("epic", "amend"), Summary: "Epic grant amendments: propose, list, show, approve, and drop"},
@@ -99,7 +99,7 @@ func groups() []cli.Group {
 		{Path: path("trust"), Summary: "folder trust for every harness"},
 		{Path: path("trust", "root"), Summary: "roots whose projects an Epic or summon trusts on first need"},
 		{Path: path("stream"), Summary: "NDJSON streams of agents and mail"},
-		{Path: path("install"), Summary: "the adapter's hooks, skill, and harness settings"},
+		{Path: path("install"), Summary: "corex's hooks, skill, and harness settings"},
 		{Path: path("skill"), Summary: "the agent guide, by topic"},
 	}
 }
@@ -794,7 +794,7 @@ func commands() []*cli.Command {
 			Run:      schemaCmd,
 		},
 		{
-			Path: path("version"), Summary: "the adapter's version",
+			Path: path("version"), Summary: "the corex version",
 			Tier: cli.TierRead, Audience: cli.AudienceAgent,
 			Result:   "{version}",
 			Examples: []string{"corex version", "corex version --text"},

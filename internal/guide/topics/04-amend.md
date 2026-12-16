@@ -22,8 +22,8 @@ any change to SCOPE, BOUNDARIES, or DONE WHEN needs one; refused otherwise), the
 (`--release "<the exact Reserved: line or Blocked on me entry>=<the exact
 target>"`: a merge's repo, PR, base, and head sha; a push's commit; a command
 line), or several. The proposal is immutable: `am-N` (numbered per Hub) and
-its `proposal_sha256`. The adapter snapshots the `--goal` bytes at once; an
-edit to the file later changes nothing. The Hub inbox keeps it as kind
+its `proposal_sha256`. When the proposal is made, corex snapshots the `--goal`
+bytes; an edit to the file later changes nothing. The Hub inbox keeps it as kind
 `amendment`, `amend_state` `proposed`.
 
 Proposing grants nothing. An approver approves (`epic amend approve`):
