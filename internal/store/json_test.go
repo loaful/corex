@@ -295,6 +295,27 @@ func TestLegacyCompactJSONRoundTrip(t *testing.T) {
 		}
 	})
 
+	t.Run("TurnLimit", func(t *testing.T) {
+		h := core.Handle("claude-01")
+		legacy := TurnLimit{At: t0, By: "turn-1", Detail: "usage limit"}
+		path := s.turnLimitPath(h)
+		writeLegacyCompact(t, path, legacy)
+
+		got, ok, err := s.TurnLimit(h)
+		if err != nil || !ok || !reflect.DeepEqual(got, legacy) {
+			t.Fatalf("TurnLimit(legacy) = (%+v, %v, %v), want %+v", got, ok, err, legacy)
+		}
+		updated := TurnLimit{At: t1, By: "turn-2"}
+		if err := s.PutTurnLimit(h, updated); err != nil {
+			t.Fatalf("PutTurnLimit: %v", err)
+		}
+		assertTrailingNewline(t, path)
+		got, ok, err = s.TurnLimit(h)
+		if err != nil || !ok || !reflect.DeepEqual(got, updated) {
+			t.Fatalf("TurnLimit(updated) = (%+v, %v, %v), want %+v", got, ok, err, updated)
+		}
+	})
+
 	t.Run("Summon", func(t *testing.T) {
 		token := "tok-summon-1"
 		legacy := Summon{
