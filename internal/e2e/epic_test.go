@@ -235,7 +235,7 @@ func TestExternalOperatorOpensAndClosesAnEpic(t *testing.T) {
 // through its Hub's inbox: the lead's hand-back is kept there once,
 // `hub inbox --wait` reads it with no Rex call of its own, and `hub reply`
 // and `hub send` keep the Operator's words and relay them to the lead
-// itself, which takes them as the gateway's adapter_operator_relay.
+// itself, which takes them as the gateway's corex_operator_relay.
 func TestExternalOperatorRunsAnEpicThroughTheHubInbox(t *testing.T) {
 	w := newWorld(t)
 	hub, err := filepath.EvalSymlinks(w.project("hub"))

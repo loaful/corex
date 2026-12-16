@@ -64,7 +64,7 @@ var userEnv = func(string) string { return "" }
 
 // The Operator's message to an Epic of its Hub is kept in the Hub's inbox
 // (kind operator) and mailed to the Epic's lead in its own name, which the
-// gateway admits on arrival as adapter_operator_relay; its subject names
+// gateway admits on arrival as corex_operator_relay; its subject names
 // hub:<seq>, the directive's request id. A retry under the same --op-id
 // sends nothing again; the op id with another message is a conflict.
 // Another Hub's Epic, and an Epic with no live lead, are refused before

@@ -661,7 +661,7 @@ an append-only file per Hub directory, read with no Rex at all:
 <session> --body …` starts a topic with an Epic's lead and `hub reply <seq>
 --body …` answers an entry; both keep your words in the inbox and mail them to
 the lead, in its own name, as a control directive under `hub:<seq>`
-(`adapter_operator_relay`, only for an Epic linked to that Hub, with a live
+(`corex_operator_relay`, only for an Epic linked to that Hub, with a live
 lead). With `--op-id` a retry finds the entry it kept and mails it again
 only when the lead's mailbox holds no copy.
 `hub notify` rings the one you spoke to last. A personal agent's start

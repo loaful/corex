@@ -282,3 +282,16 @@ func TestCanExchangePersonalPeers(t *testing.T) {
 		})
 	}
 }
+
+// The two system allow reasons are named in README.md and docs/design.md;
+// they carry corex's name, not the pre-rename adapter's.
+func TestSystemAllowReasonsNameCorex(t *testing.T) {
+	for got, want := range map[string]string{
+		ReasonNotify:        "corex_notify_personal",
+		ReasonOperatorRelay: "corex_operator_relay",
+	} {
+		if got != want {
+			t.Errorf("reason %q, want %q", got, want)
+		}
+	}
+}
