@@ -402,6 +402,9 @@ func (e Env) ReadHubInbox(ctx context.Context, getenv func(string) string, r Hub
 	for {
 		all, err := e.hubInbox(scope.hubDir)
 		if err != nil {
+			if waiting {
+				e.progress("the wait for the Hub inbox failed after %s", time.Since(start).Round(time.Second))
+			}
 			return page, err
 		}
 		for _, x := range all {
