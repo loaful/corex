@@ -170,6 +170,7 @@ func caller(c *cli.Ctx) (app.Env, app.Location, error) {
 	if err != nil {
 		return app.Env{}, app.Location{}, err
 	}
+	env.Progress = c.Out.ProgressReporter()
 	ctx, cancel := context.WithTimeout(c, 10*time.Second)
 	defer cancel()
 	loc, err := env.Caller(ctx, c.Getenv)
@@ -191,6 +192,7 @@ func operator(c *cli.Ctx) (app.Env, app.Operator, error) {
 	if err != nil {
 		return app.Env{}, app.Operator{}, err
 	}
+	env.Progress = c.Out.ProgressReporter()
 	op, err := env.ResolveOperator(c.Getenv)
 	return env, op, err
 }

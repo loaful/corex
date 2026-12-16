@@ -123,6 +123,10 @@ type Env struct {
 	// lead starts in (worktree.go); the zero one, as when git-slot is not
 	// on PATH, allocates none.
 	Slots GitSlot
+	// Progress tells a person what a long wait is doing (out.Printer's
+	// ProgressReporter): one line as it starts and one as it ends. Nil, as
+	// in machine mode, says nothing.
+	Progress func(string)
 	// preview makes the trust preflight read-only: a summon's --dry-run
 	// runs the real selection on a copy of the Env with it set.
 	preview bool
@@ -277,4 +281,13 @@ func ReadHookInput(r io.Reader) (HookInput, error) {
 		return HookInput{}, fmt.Errorf("decode hook input: %w", err)
 	}
 	return in, nil
+}
+
+// progress reports one line of a wait to e.Progress; a dry run waits for
+// nothing and says nothing.
+func (e Env) progress(format string, a ...any) {
+	if e.Progress == nil || e.preview {
+		return
+	}
+	e.Progress(fmt.Sprintf(format, a...))
 }

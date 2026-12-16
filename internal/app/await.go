@@ -20,6 +20,26 @@ const awaitEvery = 250 * time.Millisecond
 // One core.StartupWatch judges every look of the wait, so a blocked status
 // is reported only when it holds from one poll to the next.
 func (e Env) AwaitStartup(ctx context.Context, block string, kind core.Kind) (core.Startup, error) {
+	what := block
+	if kind != "" {
+		what = string(kind) + " in " + block
+	}
+	e.progress("waiting for %s to be adopted", what)
+	start := time.Now()
+	s, err := e.awaitStartup(ctx, block, kind)
+	switch {
+	case err != nil:
+		e.progress("the wait for %s failed after %s", what, time.Since(start).Round(time.Second))
+	case s.Status == core.StartupAdopted:
+		e.progress("%s adopted as %s", what, s.Handle)
+	default:
+		e.progress("%s not adopted: %s after %s", what, s.Status, time.Since(start).Round(time.Second))
+	}
+	return s, err
+}
+
+// awaitStartup is AwaitStartup's wait, which reports nothing itself.
+func (e Env) awaitStartup(ctx context.Context, block string, kind core.Kind) (core.Startup, error) {
 	// The block is one of the bound server's: a record of another server's
 	// block of the same id is not the agent started here.
 	srv, err := e.Rex.Whoami(ctx)

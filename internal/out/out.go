@@ -203,6 +203,26 @@ func (p Printer) diag(format string, a ...any) {
 	fmt.Fprintf(p.Stderr, "corex: %s\n", Visible(fmt.Sprintf(format, a...)))
 }
 
+// ProgressReporter is where a long wait reports to a person: one
+// "corex: <line>" on stderr per call, made visible and kept to one line; nil
+// in machine mode, whose stderr stays empty. It is safe for concurrent use
+// (a council's seats wait in parallel).
+func (p Printer) ProgressReporter() func(string) {
+	if p.Mode != Human || p.Stderr == nil {
+		return nil
+	}
+	var mu sync.Mutex
+	return func(msg string) {
+		msg = strings.Join(strings.Fields(msg), " ")
+		if msg == "" {
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		p.diag("%s", msg)
+	}
+}
+
 // Frames is where a stream writes its NDJSON frames once connected.
 func (p Printer) Frames() io.Writer { return p.Stdout }
 
