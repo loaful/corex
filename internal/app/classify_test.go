@@ -38,6 +38,8 @@ func TestClassify(t *testing.T) {
 		{"rex unreachable", fmt.Errorf("%w: down", rex.ErrUnreachable), fault.RexUnavailable, nil, ""},
 		{"no rex", fmt.Errorf("%w: gone", rex.ErrNoBinary), fault.RexUnavailable, nil, ""},
 		{"no amq", fmt.Errorf("%w: gone", amq.ErrNoBinary), fault.AMQUnavailable, nil, ""},
+		{"amq too old", fmt.Errorf("%w: amq init --add /r: flag provided but not defined: -add", amq.ErrAmqTooOld), fault.AMQUnavailable, map[string]any{"reason": "amq_too_old", "for": "user"}, "brew update && brew upgrade amq"},
+		{"unapproved hooks", trust.HooksUnapproved{File: "/h/.codex/hooks.json"}, fault.UnapprovedHooks, map[string]any{"for": "user"}, ""},
 		{"no block", fmt.Errorf("%w: block:x", rex.ErrNotFound), fault.NotFound, map[string]any{"kind": "block"}, ""},
 		{"untrusted", trust.Untrusted{Dir: "/w/app"}, fault.UntrustedFolder, map[string]any{"for": "user"}, "corex trust grant"},
 		{"timeout", fmt.Errorf("await: %w", context.DeadlineExceeded), fault.Timeout, nil, ""},
@@ -176,5 +178,19 @@ func TestClassifyOperationalHintsAndNextActions(t *testing.T) {
 				t.Fatalf("NextAction = %q, want %q", f.NextAction, tc.wantNext)
 			}
 		})
+	}
+}
+
+// Unapproved Codex hooks are the user's to approve in /hooks, raised as an
+// error or as a summon refusal: a hint, and no next_action an agent would
+// run.
+func TestUnapprovedHooksAreTheUsers(t *testing.T) {
+	for name, f := range map[string]*fault.Error{
+		"Classify":      Classify(trust.HooksUnapproved{File: "/h/.codex/hooks.json"}),
+		"SummonRefusal": SummonRefusal("codex: " + trust.ReasonUnapprovedHooks + ": 2 hooks in /h/.codex/hooks.json"),
+	} {
+		if f.Code != fault.UnapprovedHooks || f.Details["for"] != "user" || !strings.Contains(f.Hint, "/hooks") || f.NextAction != "" {
+			t.Errorf("%s: %s for=%v hint=%q next=%q", name, f.Code, f.Details["for"], f.Hint, f.NextAction)
+		}
 	}
 }

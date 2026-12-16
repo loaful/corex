@@ -85,7 +85,7 @@ func TestOpenEpicStartsItsLeadAndLinks(t *testing.T) {
 	// only what the adapter knows; run-goal owns the Slice count, their
 	// order, and the review rulings, so the brief restates none of them.
 	brief := orch.Command[len(orch.Command)-1]
-	if want := "/goal Load skill run-goal. Execute the goal contract at " + goal + "; it is the grant. " +
+	if want := "Load skill run-goal. Execute the goal contract at " + goal + "; it is the grant. " +
 		"Done when every DONE WHEN line holds on fresh evidence, or when every Slice left is blocked " +
 		"(a thrash fuse, a Boundaries item, or a Slice it builds on) and the hand-back lists each under Blocked on me. "; !strings.HasPrefix(brief, want) {
 		t.Errorf("lead brief does not open with %q:\n%s", want, brief)

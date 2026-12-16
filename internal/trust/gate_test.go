@@ -17,12 +17,13 @@ import (
 	"github.com/loaful/corex/internal/install"
 )
 
-// world is a home with every harness store under it and an adapter state
-// directory, all in temp directories: nothing reads the user's own.
+// world is a home with every harness store under it and the adapter's
+// config and state directories, all in temp directories: nothing reads the
+// user's own.
 func world(t *testing.T) (Gate, string) {
 	t.Helper()
 	home, _ := filepath.EvalSymlinks(t.TempDir())
-	return Gate{Stores: StoresFor(home, nil), State: t.TempDir()}, home
+	return Gate{Stores: StoresFor(home, nil), Config: t.TempDir(), State: t.TempDir()}, home
 }
 
 func mkdir(t *testing.T, elem ...string) string {

@@ -17,11 +17,15 @@ func trustGate(c *cli.Ctx) (trust.Gate, error) {
 	if err != nil {
 		return trust.Gate{}, err
 	}
+	config, err := core.ConfigDir(c.Getenv)
+	if err != nil {
+		return trust.Gate{}, err
+	}
 	paths, err := store.DefaultPaths()
 	if err != nil {
 		return trust.Gate{}, err
 	}
-	return trust.Gate{Stores: trust.StoresFor(home, c.Getenv), State: paths.Home}, nil
+	return trust.Gate{Stores: trust.StoresFor(home, c.Getenv), Config: config, State: paths.Home}, nil
 }
 
 // trustCheck is each harness's folder-trust verdict for DIR, read only,

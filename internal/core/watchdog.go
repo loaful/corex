@@ -31,9 +31,10 @@ const (
 	ReportLines = 12
 )
 
-// TinyPane reports whether a pane of that size cannot draw an input box.
+// TinyPane reports whether a pane of that size cannot draw an input box. A
+// zero size is the smallest: a pane with no rows or no columns draws nothing.
 func TinyPane(columns, rows int) bool {
-	return rows > 0 && rows < TinyRows || columns > 0 && columns < TinyColumns
+	return rows < TinyRows || columns < TinyColumns
 }
 
 // Stuck reports whether mail is undelivered: it is unread and every doorbell
@@ -49,7 +50,12 @@ func TinyPane(columns, rows int) bool {
 // step ends. Unbacked CodeWorkingUnconfirmed and stale_quiet
 // (agent_state_unknown) deferrals are not exempt, bounding silent working
 // deferrals.
-func Stuck(history []Attempt, unread int, now time.Time) (code string, since time.Time, ok bool) {
+//
+// arrived is when the oldest unread message reached the inbox (zero when
+// unknown). Mail cannot be undelivered for longer than it has been there,
+// so a run counts from no earlier than that: new mail behind a deferral run
+// that began long ago, for mail since drained, still gets its StuckFor.
+func Stuck(history []Attempt, unread int, arrived, now time.Time) (code string, since time.Time, ok bool) {
 	if unread == 0 {
 		return "", time.Time{}, false
 	}
@@ -57,6 +63,7 @@ func Stuck(history []Attempt, unread int, now time.Time) (code string, since tim
 	if !ok || last.Progress != Deferred || last.Code == CodeAgentWorking {
 		return "", time.Time{}, false
 	}
+	since = later(since, arrived)
 	if now.Sub(since) >= StuckFor {
 		return last.Code, since, true
 	}
@@ -68,10 +75,18 @@ func Stuck(history []Attempt, unread int, now time.Time) (code string, since tim
 		}
 		deferredSince = a.At
 	}
+	deferredSince = later(deferredSince, arrived)
 	if now.Sub(deferredSince) >= StuckFor {
 		return ReportUndelivered, deferredSince, true
 	}
 	return last.Code, since, false
+}
+
+func later(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
 }
 
 // MayMove reports whether a stuck pane is the one shape the watchdog fixes

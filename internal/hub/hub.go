@@ -16,6 +16,7 @@ import (
 
 	"github.com/pelletier/go-toml/v2"
 
+	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/fsutil"
 )
 
@@ -34,15 +35,11 @@ type Dir struct {
 
 // ConfigPath is the adapter's config file.
 func ConfigPath(getenv func(string) string) (string, error) {
-	base := getenv("XDG_CONFIG_HOME")
-	if base == "" {
-		home := getenv("HOME")
-		if home == "" {
-			return "", errors.New("neither XDG_CONFIG_HOME nor HOME is set")
-		}
-		base = filepath.Join(home, ".config")
+	dir, err := core.ConfigDir(getenv)
+	if err != nil {
+		return "", err
 	}
-	return filepath.Join(base, "corex", "config.toml"), nil
+	return filepath.Join(dir, "config.toml"), nil
 }
 
 // Canonical is dir made absolute with its symlinks resolved.

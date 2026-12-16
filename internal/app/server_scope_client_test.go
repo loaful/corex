@@ -185,7 +185,7 @@ func TestAJobsCallerIsCheckedOnItsRecordsServer(t *testing.T) {
 	w.jobHook(t, EventSessionStart)
 	shell := w.e
 	shell.Ancestors = func() ([]proc, error) {
-		return []proc{{os.Getpid(), "corex"}, {999990, "zsh"}, {w.jobPID, "claude"}}, nil
+		return []proc{{PID: os.Getpid(), Name: "corex"}, {PID: 999990, Name: "zsh"}, {PID: w.jobPID, Name: "claude"}}, nil
 	}
 	shell.Rex = &fakeTerm{gone: true} // the caller's client reaches another server
 	shell.RexOn = func(string) Terminal { return w.term }

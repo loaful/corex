@@ -111,6 +111,7 @@ func TestEpicHandbackArgs(t *testing.T) {
 // nothing is started or recorded.
 func TestHubNotifyWithNoLivePersonalExitsZero(t *testing.T) {
 	isolate(t)
+	asAProducer(t)
 	stubTools(t)
 	for _, dry := range []bool{true, false} {
 		args := []string{"hub", "notify", "--ref", "timer:7", "--event-id", "tick-7", "--summary", "stand-up"}
@@ -152,6 +153,88 @@ func TestHubNotifyUsage(t *testing.T) {
 		cases = append(cases, want{append([]string{"hub", "notify"}, args...), 2, "invalid_input"})
 	}
 	check(t, cases)
+}
+
+// hub notify is an outside producer's (GuardProducer): a caller an agent
+// runs is refused (exit 6, guard_denied) with and without --dry-run before
+// Rex or amq is asked anything, ME_UNATTENDED=1 notwithstanding, while me's
+// timer job (ME_UNATTENDED=1, no agent above it) still rings.
+func TestHubNotifyGuard(t *testing.T) {
+	isolate(t)
+	marker := filepath.Join(t.TempDir(), "touched")
+	stub := filepath.Join(t.TempDir(), "stub")
+	if err := os.WriteFile(stub, []byte("#!/bin/sh\ntouch "+marker+"\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("COREX_REX", stub)
+	t.Setenv("COREX_AMQ", stub)
+	var guarded []string
+	for _, cmd := range registry().Commands {
+		if cmd.Guard == cli.GuardProducer {
+			guarded = append(guarded, cmd.Name())
+		}
+	}
+	if !slices.Equal(guarded, []string{"hub notify"}) {
+		t.Fatalf("producer-guarded commands %v, want [hub notify]", guarded)
+	}
+	notify := func(dry bool) (int, envelope) {
+		t.Helper()
+		args := []string{"hub", "notify", "--ref", "inbox:1", "--event-id", "e-guard", "--summary", "hint"}
+		if dry {
+			args = append(args, "--dry-run")
+		}
+		return machine(t, args...)
+	}
+	denied := func(label, want string) {
+		t.Helper()
+		for _, dry := range []bool{false, true} {
+			code, env := notify(dry)
+			var reason any
+			if env.Error != nil {
+				reason = env.Error.Details["reason"]
+			}
+			if code != 6 || env.code() != "guard_denied" || reason != want {
+				t.Errorf("%s (dry=%v): exit %d %q reason=%v, want 6 guard_denied %s", label, dry, code, env.code(), reason, want)
+			}
+		}
+		if _, err := os.Stat(marker); err == nil {
+			t.Fatalf("%s: a refused hub notify asked Rex or amq", label)
+		}
+	}
+
+	// me's timer job: ME_UNATTENDED=1 with no agent above it. Under an agent
+	// harness (a test an agent runs) the gate refuses it for that harness,
+	// which TestProducerGateAdmitsTheTimerAndRefusesAgents covers.
+	t.Setenv("ME_UNATTENDED", "1")
+	if app.ProducerGate(os.Getenv) == nil {
+		for _, dry := range []bool{false, true} {
+			code, env := notify(dry)
+			var res map[string]any
+			if code != 0 || json.Unmarshal(env.Data, &res) != nil || res["status"] != "no_live_personal" {
+				t.Fatalf("the timer job (dry=%v): exit %d %s %+v", dry, code, env.Data, env.Error)
+			}
+		}
+	}
+
+	t.Setenv("CODEX_THREAD_ID", "thread-1")
+	denied("a Codex session with ME_UNATTENDED=1", app.GuardHumanOnly)
+	t.Setenv("CODEX_THREAD_ID", "")
+	t.Setenv("OWL_DISPATCH_RUN", "run-1")
+	denied("an Owl dispatch", app.GuardUnattended)
+	t.Setenv("OWL_DISPATCH_RUN", "")
+
+	// An Epic's worker below its harness, its session variable unset.
+	s := store.Store{P: store.Paths{Home: os.Getenv("COREX_HOME")}}
+	if err := putAgent(s, testAgent{
+		Handle: "codex-02", Kind: core.Codex, Role: "implementer",
+		Server: "unix:///t.sock", BlockID: "block:epic-worker",
+		SessionID: "session:epic", WindowID: "window:1", AgentPID: os.Getppid(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	denied("under a live Epic worker, ME_UNATTENDED=1", app.GuardHumanOnly)
+	t.Setenv("REX_BLOCK", "block:epic-worker")
+	denied("in the worker's pane", app.GuardHumanOnly)
 }
 
 // agent title takes its task as words: a flag-shaped first word is help or
@@ -669,7 +752,7 @@ func TestTrustRootDryRunChecksAsTheUpdateDoes(t *testing.T) {
 	home := isolate(t)
 	asTheUser(t)
 	root := t.TempDir()
-	book := filepath.Join(os.Getenv("COREX_HOME"), "trust.json")
+	book := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "corex", "trust.json")
 	check(t, []want{
 		{[]string{"trust", "root", "add", "/", "--dry-run"}, 1, "internal"},
 		{[]string{"trust", "root", "add", home, "--dry-run"}, 1, "internal"},
@@ -684,6 +767,9 @@ func TestTrustRootDryRunChecksAsTheUpdateDoes(t *testing.T) {
 		{[]string{"trust", "root", "remove", root, "--dry-run"}, 0, ""},
 		{[]string{"trust", "root", "add", "/"}, 1, "internal"},
 	})
+	if _, err := os.Stat(book); err != nil {
+		t.Errorf("the real update wrote no trust book at %s: %v", book, err)
+	}
 	if code, env := machine(t, "trust", "root", "list"); code != 0 || !strings.Contains(string(env.Data), root) {
 		t.Errorf("the dry remove removed the root: %s", env.Data)
 	}
@@ -1125,5 +1211,125 @@ body
 	}
 	if got0.Total != 0 || len(got0.Items) != 0 || len(got0.Passive) != 0 || !got0.Truncated || got0.Remaining.Passive != 1 {
 		t.Fatalf("zero-prefix for-turn failure lost remaining counts: %+v (%s)", got0, r0.stdout)
+	}
+}
+
+// epic amend is both a declared group and a leaf command: epic --help shows
+// non-empty summaries for both amend and amend ..., epic amend --help lists
+// all four subcommands in text and JSON modes with aligned flags and (required)
+// markers, bare epic amend guides callers to subcommands and the proposal
+// signature, schema exports the epic amend group, and zero-flag commands like
+// version still print the Flags: heading.
+func TestEpicAmendGroupAndHelpRendering(t *testing.T) {
+	isolate(t)
+
+	// epic --help renders both amend and amend ... with non-empty summaries and no duplicates.
+	r := invoke(t, "", "epic", "--help", "--text")
+	if r.code != 0 {
+		t.Fatalf("epic --help: exit %d stderr=%q", r.code, r.stderr)
+	}
+	if count := strings.Count(r.stdout, "\n  amend ..."); count != 1 {
+		t.Fatalf("epic --help expected 1 'amend ...' row, got %d:\n%s", count, r.stdout)
+	}
+	for _, line := range strings.Split(r.stdout, "\n") {
+		if strings.HasPrefix(line, "  amend ...") {
+			rest := strings.TrimSpace(strings.TrimPrefix(line, "  amend ..."))
+			if rest == "" {
+				t.Errorf("epic --help has blank summary for 'amend ...': %q", line)
+			}
+		}
+	}
+
+	// epic amend --help in text mode shows Subcommands, aligned Flags, and (required).
+	r = invoke(t, "", "epic", "amend", "--help", "--text")
+	if r.code != 0 {
+		t.Fatalf("epic amend --help --text: exit %d stderr=%q", r.code, r.stderr)
+	}
+	for _, want := range []string{
+		"\nSubcommands:\n",
+		"  list     ",
+		"  show     ",
+		"  approve  ",
+		"  drop     ",
+		"\nFlags:\n",
+		"  --op-id          (op_id) ",
+		" (required)\n",
+		"  --json | --text  output mode",
+	} {
+		if !strings.Contains(r.stdout, want) {
+			t.Errorf("epic amend --help --text missing %q:\n%s", want, r.stdout)
+		}
+	}
+
+	// epic amend --help in JSON mode populates data.commands with all four subcommands.
+	code, env := machine(t, "epic", "amend", "--help")
+	if code != 0 {
+		t.Fatalf("epic amend --help --json: exit %d %+v", code, env.Error)
+	}
+	var amendHelp struct {
+		Command  string `json:"command"`
+		Help     string `json:"help"`
+		Commands []struct {
+			Name string `json:"name"`
+		} `json:"commands"`
+	}
+	if err := json.Unmarshal(env.Data, &amendHelp); err != nil {
+		t.Fatalf("decode epic amend --help: %v", err)
+	}
+	var subNames []string
+	for _, c := range amendHelp.Commands {
+		subNames = append(subNames, c.Name)
+	}
+	wantSubs := []string{"epic amend list", "epic amend show", "epic amend approve", "epic amend drop"}
+	if !slices.Equal(subNames, wantSubs) {
+		t.Errorf("epic amend --help commands = %v, want %v", subNames, wantSubs)
+	}
+
+	// Bare epic amend reports available subcommands alongside the proposal signature.
+	code, env = machine(t, "epic", "amend")
+	if code != 2 || env.code() != "usage" || env.Error == nil {
+		t.Fatalf("bare epic amend: exit %d %+v", code, env.Error)
+	}
+	for _, want := range []string{"list, show, approve, drop", "corex epic amend <session>"} {
+		if !strings.Contains(env.Error.Message, want) {
+			t.Errorf("bare epic amend message %q missing %q", env.Error.Message, want)
+		}
+	}
+
+	// corex schema exports the epic amend group with a non-empty summary.
+	code, env = machine(t, "schema")
+	if code != 0 {
+		t.Fatalf("schema: exit %d %+v", code, env.Error)
+	}
+	var sch struct {
+		Groups []struct {
+			Name    string `json:"name"`
+			Summary string `json:"summary"`
+		} `json:"groups"`
+	}
+	if err := json.Unmarshal(env.Data, &sch); err != nil {
+		t.Fatalf("decode schema: %v", err)
+	}
+	foundGroup := false
+	for _, g := range sch.Groups {
+		if g.Name == "epic amend" {
+			foundGroup = true
+			if strings.TrimSpace(g.Summary) == "" {
+				t.Errorf("schema epic amend group has empty summary")
+			}
+		}
+	}
+	if !foundGroup {
+		t.Errorf("schema groups missing 'epic amend': %+v", sch.Groups)
+	}
+
+	// version --help prints Flags: heading above --json | --text and omits commands in JSON.
+	r = invoke(t, "", "version", "--help", "--text")
+	if r.code != 0 || !strings.Contains(r.stdout, "\nFlags:\n  --json | --text  output mode") {
+		t.Errorf("version --help --text: exit %d\n%s", r.code, r.stdout)
+	}
+	code, env = machine(t, "version", "--help")
+	if code != 0 || strings.Contains(string(env.Data), `"commands"`) {
+		t.Errorf("version --help --json: exit %d data=%s", code, env.Data)
 	}
 }

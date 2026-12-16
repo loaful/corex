@@ -45,6 +45,8 @@ type seed struct {
 	// departure still owes notices.
 	Adopting  bool
 	Departing bool
+	// TranscriptPath: the session file the harness reported (Pi), on the lease.
+	TranscriptPath string
 }
 
 func (s seed) Live() bool { return s.DepartedAt == nil }
@@ -77,11 +79,12 @@ func putSeed(st store.Store, s seed) error {
 		at = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	}
 	l, err := st.AcquireLease(store.Lease{
-		Handle:      s.Handle,
-		Place:       store.Place{Server: s.Server, SessionID: s.SessionID, WindowID: s.WindowID, BlockID: s.BlockID},
-		Incarnation: store.Incarnation{PID: s.AgentPID},
-		AcquiredAt:  s.AdoptedAt,
-		Adopting:    s.Adopting,
+		Handle:         s.Handle,
+		Place:          store.Place{Server: s.Server, SessionID: s.SessionID, WindowID: s.WindowID, BlockID: s.BlockID},
+		Incarnation:    store.Incarnation{PID: s.AgentPID},
+		AcquiredAt:     s.AdoptedAt,
+		Adopting:       s.Adopting,
+		TranscriptPath: s.TranscriptPath,
 	}, at)
 	if err != nil || s.DepartedAt == nil {
 		return err
@@ -113,6 +116,9 @@ func seedOf(a agent) seed {
 		Launched: a.Launched, Model: a.Model, Effort: a.Effort, Parent: a.Parent, Depth: a.Depth, SummonedFor: a.SummonedFor,
 		Unattended: a.Unattended, DepartedAt: a.departedAt(), DepartReason: a.departReason(),
 		Adopting: a.Live() && !a.Adopted(), Departing: a.departure() != nil && a.departure().Unfinished,
+	}
+	if a.lease != nil {
+		s.TranscriptPath = a.lease.TranscriptPath
 	}
 	return s
 }

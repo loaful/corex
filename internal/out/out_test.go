@@ -3,6 +3,7 @@ package out
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -180,5 +181,46 @@ func TestPrinterEmitMachineEnvelopeUnchanged(t *testing.T) {
 				t.Fatalf("details = %s, want %s", gotDetails, wantDetails)
 			}
 		})
+	}
+}
+
+// Discard, in machine mode, drops what was collected and every later line,
+// so a stream that will end with no envelope holds none of them; a human's
+// lines keep going to stderr.
+func TestWarningsDiscard(t *testing.T) {
+	m := NewWarnings(Printer{Mode: Machine})
+	fmt.Fprintf(m, "before\npartial")
+	m.Discard()
+	fmt.Fprintf(m, "after\n")
+	m.Add("added")
+	if got := m.Lines(); len(got) != 0 {
+		t.Fatalf("machine lines after Discard %q", got)
+	}
+	var stderr bytes.Buffer
+	h := NewWarnings(Printer{Mode: Human, Streams: Streams{Stderr: &stderr}})
+	h.Discard()
+	fmt.Fprintf(h, "still told\n")
+	if !strings.Contains(stderr.String(), "still told") {
+		t.Fatalf("human stderr %q", stderr.String())
+	}
+}
+
+// A stream's Rex poll writes diagnostics beside its emitter: the collector
+// takes both (run with -race).
+func TestWarningsTakeConcurrentWriters(t *testing.T) {
+	w := NewWarnings(Printer{Mode: Machine})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 100 {
+			fmt.Fprintf(w, "poll\n")
+		}
+	}()
+	for range 100 {
+		w.Add("emitter")
+	}
+	<-done
+	if got := len(w.Lines()); got != 200 {
+		t.Fatalf("%d lines, want 200", got)
 	}
 }

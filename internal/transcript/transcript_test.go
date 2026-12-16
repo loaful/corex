@@ -2,10 +2,12 @@ package transcript
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -336,5 +338,31 @@ func TestReadWithUnknownDirsFindsNothing(t *testing.T) {
 	t.Chdir(cwd)
 	if _, ok, err := Read(context.Background(), core.Dirs{}, core.Claude, "sid", 3); ok || err != nil {
 		t.Fatalf("ok %v err %v, want nothing found", ok, err)
+	}
+}
+
+// A transcript path that names a FIFO (or anything but a regular file) is
+// refused at once: opening one to read would wait for a writer that may
+// never come, past any deadline.
+func TestReadPathRefusesWhatIsNoRegularFile(t *testing.T) {
+	fifo := filepath.Join(t.TempDir(), "session.jsonl")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Skip(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, ok, err := ReadPath(context.Background(), fifo, core.Pi, core.TailRows)
+		if ok {
+			err = errors.New("read a FIFO as a transcript")
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "not a regular file") {
+			t.Fatalf("ReadPath of a FIFO: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("ReadPath waited on a FIFO")
 	}
 }
