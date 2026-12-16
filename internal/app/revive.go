@@ -76,14 +76,19 @@ type ReviveAgent struct {
 // OpID found the revive it names already recorded (and resumed again only
 // what is not live); Linked that a Hub link to the Epic exists.
 type ReviveResult struct {
-	SessionID      string        `json:"session_id"`
-	OpID           string        `json:"op_id,omitempty"`
-	Replayed       bool          `json:"replayed,omitempty"`
-	LifecycleState string        `json:"lifecycle_state"`
-	ServerInstance string        `json:"server_instance,omitempty"`
-	Linked         bool          `json:"linked"`
-	DryRun         bool          `json:"dry_run,omitempty"`
-	Agents         []ReviveAgent `json:"agents"`
+	SessionID      string `json:"session_id"`
+	OpID           string `json:"op_id,omitempty"`
+	Replayed       bool   `json:"replayed,omitempty"`
+	LifecycleState string `json:"lifecycle_state"`
+	ServerInstance string `json:"server_instance,omitempty"`
+	Linked         bool   `json:"linked"`
+	// Hub is the directory of a Hub the Epic is linked to (the one that
+	// opened it when that link stands); NoHub says the Epic was opened with
+	// no Hub and no personal agent, so the Operator names it alone.
+	Hub    string        `json:"hub,omitempty"`
+	NoHub  bool          `json:"no_hub,omitempty"`
+	DryRun bool          `json:"dry_run,omitempty"`
+	Agents []ReviveAgent `json:"agents"`
 }
 
 // Ready reports whether every agent the revive covers runs live in the
@@ -206,9 +211,10 @@ func (e Env) ReviveEpic(ctx context.Context, getenv func(string) string, r Reviv
 	if err != nil {
 		return res, err
 	}
-	if res.Linked, err = e.epicLinked(key); err != nil {
+	if res.Linked, res.Hub, err = e.epicLinked(key, lc.Hub); err != nil {
 		return res, err
 	}
+	res.NoHub = !res.Linked && lc.Hub == "" && lc.PersonalSessionID == ""
 	if r.DryRun {
 		for _, p := range plans {
 			res.Agents = append(res.Agents, p.ReviveAgent)
@@ -275,14 +281,24 @@ func (e Env) reviver(getenv func(string) string, session string) (by agent, hash
 	return rec, requestHash(id), nil
 }
 
-// epicLinked reports whether a link to the Epic exists: the Operator's
-// word reaches its lead only through one.
-func (e Env) epicLinked(key core.SessionKey) (bool, error) {
+// epicLinked reports whether a link to the Epic exists (the Operator's
+// word reaches its lead only through one) and the directory of a Hub it is
+// linked to: opener's when that link stands, else the first that names one.
+func (e Env) epicLinked(key core.SessionKey, opener core.HubKey) (linked bool, hub string, err error) {
 	links, err := e.Store.Links()
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
-	return slices.ContainsFunc(links, func(l core.Link) bool { return l.Epic == key }), nil
+	for _, l := range links {
+		if l.Epic != key {
+			continue
+		}
+		if hub == "" || l.Hub == opener && opener != "" {
+			hub = l.Hub.Dir()
+		}
+		linked = true
+	}
+	return linked, hub, nil
 }
 
 // revivePlan is one agent of the Epic and how it is to be resumed (its

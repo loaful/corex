@@ -707,6 +707,9 @@ func TestPanicAnswersInternal(t *testing.T) {
 	if env.code() != "internal" || env.Meta.Verb != "agent list" {
 		t.Fatalf("envelope %+v", env)
 	}
+	if m := env.Error.Message; strings.Contains(m, "s3cret") || !strings.Contains(m, "token=<redacted>") {
+		t.Errorf("the crash message is not redacted: %q", m)
+	}
 	dump, _ := env.Error.Details["crash_dump"].(string)
 	b, err := os.ReadFile(dump)
 	if err != nil {

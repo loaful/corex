@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"github.com/loaful/corex/internal/fault"
 	"strings"
 	"testing"
 )
@@ -451,5 +452,29 @@ func TestWarningsTakeConcurrentWriters(t *testing.T) {
 	<-done
 	if got := len(w.Lines()); got != 200 {
 		t.Fatalf("%d lines, want 200", got)
+	}
+}
+
+// A human failure prints its details after the message, one line each in
+// key order: lists joined, secrets redacted, control characters visible;
+// objects, lists of objects, and "for" stay in --json. Machine mode keeps
+// them in the envelope only.
+func TestHumanErrorDetails(t *testing.T) {
+	f := fault.New(fault.Conflict, "2 live Hub sessions of /h: name one with --session").
+		With("reason", "several_hub_sessions").With("candidates", []string{"session:a", "session:b"}).
+		With("for", "user").With("summon", map[string]any{"action": "refused"}).
+		With("seats", []map[string]any{{"block": "b"}}).With("note", "token=abc \x1b[31m").
+		WithHint("name one of details.candidates")
+	var o, e bytes.Buffer
+	if code := (Printer{Streams: Streams{Stdout: &o, Stderr: &e}, Mode: Human}).Fail(f); code != f.Exit() {
+		t.Fatalf("exit %d", code)
+	}
+	want := "corex: 2 live Hub sessions of /h: name one with --session\n" +
+		"corex: candidates: session:a, session:b\n" +
+		"corex: note: token=<redacted> \\u001b[31m\n" +
+		"corex: reason: several_hub_sessions\n" +
+		"corex: hint: name one of details.candidates\n"
+	if e.String() != want || o.Len() != 0 {
+		t.Errorf("stderr:\n%s\nwant:\n%s", e.String(), want)
 	}
 }

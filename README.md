@@ -414,7 +414,9 @@ standalone or Desktop agent, or `user (user)` when you ran it yourself.
 It prints one JSON line and exits 0 once the lead is adopted and the Epic is
 linked; with no Hub configured at all it opens unlinked (`no_hub: true`, read
 it with `epic show <session>`). A failure part way exits 7 (`partial_start` or
-`not_adopted`) with what started in `data`, and tears nothing down.
+`not_adopted`) with what started in `data`, and tears nothing down; its
+`next_action` is the `epic show` that lets you in (with `--hub '<dir>'` from
+outside a personal agent's pane), none when the Epic's link failed.
 Every Epic runs unattended, whoever asked for it: `epic open` records the
 session's external-write policy (`sessions/<id>/policy.json`), and its
 lead and every worker the session starts or resumes
@@ -608,6 +610,8 @@ left where it was. The Operator (your personal agent, or your shell) runs:
 corex consult open login-design --cwd ~/projects/x --asked "开个 codex pane 聊聊登录设计" --harness codex --op-id me:consult:login
 corex consult list [--include-closed]
 corex consult close <block> [--force]
+corex consult close --op-id me:consult:login   # or --receipt <id>: a launch Rex never confirmed
+corex consult list --fields name,receipt_id,status   # the receipt_id of a launch opened with no --op-id
 ```
 
 `consult open` never creates a session: with no live Hub session it exits 4
@@ -618,7 +622,9 @@ interactive form (`claude -- <brief>`, `codex --no-daemon -- <brief>`,
 `agy -i <brief>`, `pi -- <brief>`) with its native approvals, so a mail
 approval waits in the tab. The same `--op-id` replays the launch, even after
 close; another request under it, or a launch whose Rex reply was lost, is
-exit 5. Every process of a consult is refused as the Operator and as the
+exit 5 (`uncertain_binding`, with its `receipt_id`). Once you have closed any
+tab it opened in Rex, `consult close --op-id` (or `--receipt`) dismisses that
+launch, and its op id then replays as closed. Every process of a consult is refused as the Operator and as the
 user (`consult_process`, exit 6), whatever its environment.
 
 The consultant mails one actionable summary to the personal agent that opened

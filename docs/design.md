@@ -2509,6 +2509,15 @@ nothing, and a retry finishes one that stopped halfway. Closing the tab or the
 harness exiting ends a consult too: `agent collect` retires its lease, and
 `consult list` shows it exited.
 
+A launch whose Rex reply was lost stays pending and fails its op id closed
+(`uncertain_binding`, naming its `receipt_id`). `consult close --receipt
+<id>` or `--op-id <id>` dismisses it: under the receipt's lock, the one
+`launchConsult` holds across Rex, an open pending receipt is stamped closed
+and nothing is named to Rex; a tab that did open is the user's to close, and
+its bootstrap refuses a closed receipt. A bound receipt is refused
+(`consult_bound`): it closes by its block. The dismissed op id then replays
+as a closed consult.
+
 ### Opening an Epic
 
 `corex epic open <name> --cwd DIR [--goal FILE|-] [--asked "WORDS"] [--crew C] [--hub DIR]`
@@ -2992,7 +3001,10 @@ in their own blocks:
    none runs, which rebuilds the view on its next look. The JSON lists each agent's
    `handle`, `kind`, `role`, `block`, `agent_session_id`, `cwd`, `action`, and
    `status` (`ready`, or how its startup ended); it exits 0 when every agent is
-   `ready`, else 7 (`partial_start`) with all of it in `data`.
+   `ready`, else 7 (`partial_start`) with all of it in `data`, the Hub it is
+   linked to (`hub`; `no_hub` for an Epic opened with none), and as
+   `next_action` the `epic show` its caller's scope admits: `--hub '<dir>'`
+   unless a personal agent asked, none when no link stands.
 
 `--op-id` keeps an `epic-ops/revive-<sha256(ID)>.json` record (state
 `revived`) whose `request_hash` covers the Epic's session and its lifecycle's

@@ -60,7 +60,9 @@ func protect(c *cli.Ctx, f func() int) (code int) {
 				p.Verb = c.Cmd.Name()
 			}
 			path := writeCrash(p.Verb, p.TraceID, r, debug.Stack())
-			code = p.Fail(fault.New(fault.Internal, "corex crashed: %v", r).With("crash_dump", path))
+			// The panic value may quote a secret it was handed, as the dump
+			// does: the message is redacted the same way.
+			code = p.Fail(fault.New(fault.Internal, "corex crashed: %s", out.Redact(fmt.Sprint(r))).With("crash_dump", path))
 		}
 	}()
 	return f()

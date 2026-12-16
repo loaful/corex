@@ -273,7 +273,8 @@ func agentSummon(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 			// A council that failed midway: say which seats were mailed or launched.
 			d := summonData(res)
 			d["seats"] = res.Seats
-			return cli.Result{Data: d}, fault.Wrap(err, fault.SeatFailed)
+			return cli.Result{Data: d}, fault.Wrap(err, fault.SeatFailed).
+				WithHint("data.seats says which seats were mailed or launched; the user should look at the panes of those launched")
 		}
 		return cli.Result{}, err
 	}
@@ -314,27 +315,32 @@ func agentSummon(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	d["startup"] = st.Status
 	if st.Status != core.StartupAdopted {
 		// Launched, not adopted: the mail waits, the user must look at the pane.
-		return cli.Result{Data: d}, fault.New(fault.NotAdopted, "%s was launched in %s but not adopted (%s); the user should look at its pane", target, res.Block, st.Status).With("startup", st.Status)
+		return cli.Result{Data: d}, notAdopted(res.Block, st.Status, "%s was launched in %s but not adopted (%s); the user should look at its pane", target, res.Block, st.Status).With("startup", st.Status)
 	}
 	return cli.Result{Data: d}, nil
 }
 
 // summonCouncil awaits the seats a council launched and returns every
-// seat's outcome; a launched seat that was not adopted is seat_failed.
+// seat's outcome; a launched seat that was not adopted is seat_failed. A
+// wait that failed keeps its own error (and exit code), with the seats and
+// handles it got to in data.
 func summonCouncil(c *cli.Ctx, env app.Env, loc app.Location, req app.SummonRequest, res app.SummonResult, timeout time.Duration) (cli.Result, error) {
+	var err error
 	if !res.DryRun {
 		ctx, cancel := within(c, timeout+20*time.Second)
-		err := env.AwaitCouncil(ctx, loc, req, &res, timeout)
+		err = env.AwaitCouncil(ctx, loc, req, &res, timeout)
 		cancel()
-		if err != nil {
-			return cli.Result{}, err
-		}
 	}
 	d := summonData(res)
 	d["seats"] = res.Seats
+	if err != nil {
+		return cli.Result{Data: d}, err
+	}
 	for _, st := range res.Seats {
 		if st.Block != "" && st.Startup != core.StartupAdopted {
-			return cli.Result{Data: d}, fault.New(fault.SeatFailed, "a council seat launched in %s was not adopted (%s); the user should look at its pane", st.Block, st.Startup)
+			hint, next := notAdoptedRecovery(st.Block, st.Startup)
+			return cli.Result{Data: d}, fault.New(fault.SeatFailed, "a council seat launched in %s was not adopted (%s); the user should look at its pane", st.Block, st.Startup).
+				With("block", st.Block).With("startup", st.Startup).WithHint(hint).WithNext(next)
 		}
 	}
 	return cli.Result{Data: d}, nil
@@ -352,7 +358,9 @@ func agentAwait(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		return cli.Result{}, err
 	}
 	if s.Status != core.StartupAdopted {
-		return cli.Result{Data: s}, fault.New(fault.NotAdopted, "the agent in %s was not adopted: %s", in.Arg("block"), s.Status).With("status", s.Status)
+		// Its own next action would be this same wait: only the hint.
+		hint, _ := notAdoptedRecovery(in.Arg("block"), s.Status)
+		return cli.Result{Data: s}, fault.New(fault.NotAdopted, "the agent in %s was not adopted: %s", in.Arg("block"), s.Status).With("status", s.Status).WithHint(hint)
 	}
 	return cli.Result{Data: s}, nil
 }
