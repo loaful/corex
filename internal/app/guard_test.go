@@ -20,7 +20,7 @@ func TestGuardRefusedFields(t *testing.T) {
 	if !errors.Is(err, ErrRefused) {
 		t.Fatalf("errors.Is(err, ErrRefused) = false, want true")
 	}
-	wantMsg := ErrRefused.Error() + ": blocked worker (42)"
+	wantMsg := "blocked worker (42)"
 	if err.Message != wantMsg {
 		t.Fatalf("Message = %q, want %q", err.Message, wantMsg)
 	}

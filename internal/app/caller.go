@@ -118,11 +118,11 @@ func (e Env) callerFromBlock(getenv func(string) string) (Location, error) {
 	if anc, ok := localAgentAncestor(ancestors, leases, target, hasTarget); ok {
 		if !hasTarget || target.Handle != anc.Handle {
 			if hasTarget {
-				return Location{}, fault.New(fault.PermissionDenied, "%s: this command runs under %s (%s), so it cannot use REX_BLOCK %s (%s)", ErrRefused, anc.Handle, anc.BlockID, loc.Block, target.Handle).
+				return Location{}, fault.New(fault.PermissionDenied, "this command runs under %s (%s), so it cannot use REX_BLOCK %s (%s)", anc.Handle, anc.BlockID, loc.Block, target.Handle).
 					WithCause(ErrRefused).With("reason", "agent_mismatch").
 					WithHint("run commands with your own harness session variable set or from your own agent's pane")
 			}
-			return Location{}, fault.New(fault.PermissionDenied, "%s: this command runs under %s (%s), so it cannot use REX_BLOCK %s", ErrRefused, anc.Handle, anc.BlockID, loc.Block).
+			return Location{}, fault.New(fault.PermissionDenied, "this command runs under %s (%s), so it cannot use REX_BLOCK %s", anc.Handle, anc.BlockID, loc.Block).
 				WithCause(ErrRefused).With("reason", "agent_mismatch").
 				WithHint("run commands with your own harness session variable set or from your own agent's pane")
 		}
@@ -131,7 +131,7 @@ func (e Env) callerFromBlock(getenv func(string) string) (Location, error) {
 			return Location{}, err
 		}
 		if p, nested := nestedHarness(ancestors, rec); nested {
-			return Location{}, fault.New(fault.PermissionDenied, "%s: this command runs under a nested %s harness (pid %d) below %s, so it cannot use %s's REX_BLOCK %s", ErrRefused, p.Name, p.PID, rec.Handle, rec.Handle, loc.Block).
+			return Location{}, fault.New(fault.PermissionDenied, "this command runs under a nested %s harness (pid %d) below %s, so it cannot use %s's REX_BLOCK %s", p.Name, p.PID, rec.Handle, rec.Handle, loc.Block).
 				WithCause(ErrRefused).With("reason", "nested_caller").
 				WithHint("a nested agent has no identity of its own until a hook adopts it in a pane; its parent agent runs the command")
 		}

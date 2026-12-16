@@ -351,7 +351,7 @@ func (e Env) handBackCaller(loc Location, body string) (agent, error) {
 		return agent{}, err
 	}
 	if !lead {
-		return agent{}, fmt.Errorf("%w: only the Epic's lead (the %s nobody summoned that the session recorded) records its hand-back, and %s is %s", ErrRefused, "agent of its lead role", rec.Handle, whoIs(rec))
+		return agent{}, refusal(fault.PermissionDenied, "refused", "only the Epic's lead (the %s nobody summoned that the session recorded) records its hand-back, and %s is %s", "agent of its lead role", rec.Handle, whoIs(rec))
 	}
 	if strings.TrimSpace(body) == "" {
 		return agent{}, fmt.Errorf("%w: a hand-back needs its report: TEXT, @FILE, or - for stdin", ErrUsage)

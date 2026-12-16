@@ -14,7 +14,7 @@ import (
 // guardRefused builds a guard_denied error that wraps ErrRefused, names
 // reason in details.reason, and carries hint.
 func guardRefused(reason, hint, format string, a ...any) *fault.Error {
-	return fault.New(fault.GuardDenied, "%s: %s", ErrRefused, fmt.Sprintf(format, a...)).
+	return fault.New(fault.GuardDenied, "%s", fmt.Sprintf(format, a...)).
 		WithCause(ErrRefused).With("reason", reason).WithHint(hint)
 }
 

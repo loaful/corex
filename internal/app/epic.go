@@ -180,7 +180,7 @@ func (e Env) openHubDir(op Operator, flag string) (string, error) {
 		return "", err
 	}
 	if dir != "" && key.Dir() != dir && !dirWithin(op.Agent.Cwd, dir) {
-		return "", fmt.Errorf("%w: %s does not work in %s, and links its Epics to its own Hub", ErrRefused, op.Agent.Handle, flag)
+		return "", refusal(fault.PermissionDenied, "refused", "%s does not work in %s, and links its Epics to its own Hub", op.Agent.Handle, flag)
 	}
 	return key.Dir(), nil
 }
@@ -392,7 +392,7 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 		}
 		if err := preflight(); err != nil {
 			if trust.Refusal(err) {
-				return worktreePlan{}, fmt.Errorf("%w: %v", ErrRefused, err)
+				return worktreePlan{}, refusal(fault.PermissionDenied, "refused", "%v", err)
 			}
 			return worktreePlan{}, fmt.Errorf("trust preflight: %w", err)
 		}
@@ -541,7 +541,7 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 	// starts with no dialog in its pane or does not start.
 	if err := e.trustGate().Preflight(ctx, start, kind); err != nil {
 		if trust.Refusal(err) {
-			return EpicResult{OpID: r.OpID}, abandon(fmt.Errorf("%w: %v", ErrRefused, err))
+			return EpicResult{OpID: r.OpID}, abandon(refusal(fault.PermissionDenied, "refused", "%v", err))
 		}
 		return EpicResult{OpID: r.OpID}, abandon(fmt.Errorf("trust preflight: %w", err))
 	}
@@ -756,15 +756,15 @@ func readEpicGrant(r EpicRequest) (epicGrant, error) {
 		}
 		info, err := os.Stat(goal)
 		if err != nil || !info.Mode().IsRegular() {
-			return g, fmt.Errorf("%w: the goal contract %s is not a readable file, so it grants nothing", ErrRefused, r.Goal)
+			return g, refusal(fault.PermissionDenied, "refused", "the goal contract %s is not a readable file, so it grants nothing", r.Goal)
 		}
 		b, err := os.ReadFile(goal)
 		if err != nil {
-			return g, fmt.Errorf("%w: the goal contract %s is not a readable file, so it grants nothing", ErrRefused, r.Goal)
+			return g, refusal(fault.PermissionDenied, "refused", "the goal contract %s is not a readable file, so it grants nothing", r.Goal)
 		}
 		g.goal, g.text = goal, string(b)
 	case r.Asked == "":
-		return g, fmt.Errorf("%w: starting an Epic needs its goal contract (--goal <file>, or --goal - to pipe it in) or the user's own words asking for it (--asked \"<their words>\"), or both", ErrRefused)
+		return g, refusal(fault.PermissionDenied, "refused", "starting an Epic needs its goal contract (--goal <file>, or --goal - to pipe it in) or the user's own words asking for it (--asked \"<their words>\"), or both")
 	}
 	return g, nil
 }

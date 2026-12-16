@@ -444,6 +444,6 @@ func incarnationMatches(inc store.Incarnation) bool {
 }
 
 func attentionRefused(reason, format string, a ...any) *fault.Error {
-	return fault.New(fault.PermissionDenied, "%s: %s", ErrRefused, fmt.Sprintf(format, a...)).
+	return fault.New(fault.PermissionDenied, "%s", fmt.Sprintf(format, a...)).
 		WithCause(ErrRefused).With("reason", reason)
 }

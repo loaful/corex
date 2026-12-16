@@ -714,7 +714,7 @@ func (m managed) trace(ctx context.Context, args []string) (int, error) {
 		return 1, err
 	}
 	if *from != "" && *from != m.me() && *from != msg.header.From {
-		return 1, fmt.Errorf("%w: --from %s is not the traced message's sender", ErrRefused, *from)
+		return 1, refusal(fault.PermissionDenied, "refused", "--from %s is not the traced message's sender", *from)
 	}
 	var out, errb bytes.Buffer
 	code, err := m.e.AMQ.Run(ctx, nil, &out, &errb, append([]string{"trace", id, "--root", m.root, "--json"}, mailFlagArgs(fs, "follow", "from")...)...)
@@ -848,7 +848,7 @@ func (m managed) dlq(ctx context.Context, args []string) (int, error) {
 			}
 		}
 		if err != nil {
-			return 1, fmt.Errorf("%w: dead letter %s names no sender the gateway can judge: %v", ErrRefused, id, err)
+			return 1, refusal(fault.PermissionDenied, "refused", "dead letter %s names no sender the gateway can judge: %v", id, err)
 		}
 		if err := m.e.exposed(m.rec.Handle, located{id: id, box: amq.BoxDLQNew, header: hdr}); err != nil {
 			return 1, err

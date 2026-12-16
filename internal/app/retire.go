@@ -134,7 +134,7 @@ func (e Env) retireLocked(ctx context.Context, loc Location, r RetireRequest, re
 		return agent{}, nil, left, errors.New("no AMQ identity for this pane, so nothing can retire an agent")
 	}
 	if !core.RoleCaps(caller.Role).RetiresPeers() {
-		return agent{}, nil, left, fmt.Errorf("%w: %s is a %s agent, which retires nobody", ErrRefused, caller.Handle, caller.Role)
+		return agent{}, nil, left, refusal(fault.PermissionDenied, "refused", "%s is a %s agent, which retires nobody", caller.Handle, caller.Role)
 	}
 	target, err = e.retireTarget(caller, r.Handle)
 	if err != nil {
@@ -156,7 +156,7 @@ func (e Env) retireLocked(ctx context.Context, loc Location, r RetireRequest, re
 			return target, on, left, err
 		}
 		if why != "" {
-			return target, on, left, fault.New(fault.Busy, "%s: %s is not at rest (%s); wait for it to finish", ErrRefused, r.Handle, why).
+			return target, on, left, fault.New(fault.Busy, "%s is not at rest (%s); wait for it to finish", r.Handle, why).
 				WithCause(ErrRefused).With("reason", "not_at_rest").
 				WithHint("--force retires it anyway; use it only when the user says to retire it while it works").
 				WithNext("corex agent retire " + string(r.Handle) + " --force")
@@ -167,10 +167,10 @@ func (e Env) retireLocked(ctx context.Context, loc Location, r RetireRequest, re
 	// never detaches an agent that still runs.
 	pane, note, alive, err := e.paneOfRetired(ctx, on, target)
 	if err != nil {
-		return target, on, left, fmt.Errorf("%w: what %s's pane shows could not be read (%v), so nothing changed; retire it again", ErrRefused, r.Handle, err)
+		return target, on, left, refusal(fault.PermissionDenied, "refused", "what %s's pane shows could not be read (%v), so nothing changed; retire it again", r.Handle, err)
 	}
 	if pane == PaneLeftOpen && alive {
-		return target, on, left, fault.New(fault.Conflict, "%s: %s still runs, but its pane %s shows something else (%s), so nothing changed: end it where it runs, or let it finish, then retire it again", ErrRefused, r.Handle, target.BlockID, note).
+		return target, on, left, fault.New(fault.Conflict, "%s still runs, but its pane %s shows something else (%s), so nothing changed: end it where it runs, or let it finish, then retire it again", r.Handle, target.BlockID, note).
 			WithCause(ErrRefused).With("reason", "binding_changed")
 	}
 	if r.DryRun {
@@ -185,7 +185,7 @@ func (e Env) retireLocked(ctx context.Context, loc Location, r RetireRequest, re
 		case errors.Is(err, rex.ErrNotFound):
 			pane = PaneGone
 		case err != nil:
-			return target, on, left, fmt.Errorf("%w: %s's pane did not close (%v), so it was not retired and still runs; retire it again", ErrRefused, r.Handle, err)
+			return target, on, left, refusal(fault.PermissionDenied, "refused", "%s's pane did not close (%v), so it was not retired and still runs; retire it again", r.Handle, err)
 		default:
 			pane = PaneClosed
 		}
@@ -236,7 +236,7 @@ func (e Env) paneOfRetired(ctx context.Context, on Terminal, rec agent) (pane, n
 // departed one is returned for the no-op.
 func (e Env) retireTarget(caller agent, h core.Handle) (agent, error) {
 	if h == caller.Handle {
-		return agent{}, fmt.Errorf("%w: an agent does not retire itself; end your turn, and whoever briefed you retires you", ErrRefused)
+		return agent{}, refusal(fault.PermissionDenied, "refused", "an agent does not retire itself; end your turn, and whoever briefed you retires you")
 	}
 	target, ok, err := e.recordByHandle(h)
 	if err != nil {
@@ -246,12 +246,12 @@ func (e Env) retireTarget(caller agent, h core.Handle) (agent, error) {
 		return agent{}, refusal(fault.NotFound, "not_in_session", "no agent %s in your Rex session (`corex agent list --all` lists them)", h).With("kind", "agent")
 	}
 	if !core.RoleCaps(target.Role).Retirable {
-		return agent{}, fmt.Errorf("%w: %s is the session's %s agent, which retire does not close", ErrRefused, h, target.Role)
+		return agent{}, refusal(fault.PermissionDenied, "refused", "%s is the session's %s agent, which retire does not close", h, target.Role)
 	}
 	if lead, err := e.sessionLead(target); err != nil {
 		return agent{}, err
 	} else if lead {
-		return agent{}, fmt.Errorf("%w: %s leads its Epic, which retire does not close", ErrRefused, h)
+		return agent{}, refusal(fault.PermissionDenied, "refused", "%s leads its Epic, which retire does not close", h)
 	}
 	return target, nil
 }
