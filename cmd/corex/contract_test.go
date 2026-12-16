@@ -20,6 +20,7 @@ import (
 	"github.com/loaful/corex/internal/cli"
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/install"
 	"github.com/loaful/corex/internal/out"
 	"github.com/loaful/corex/internal/store"
 )
@@ -1086,6 +1087,7 @@ func TestHubInboxTextPagination(t *testing.T) {
 			Kind:      kind,
 			By:        "agy-01",
 			DedupeKey: fmt.Sprint("page-k", i),
+			Body:      fmt.Sprintf("## Entry %d\n\n- first point\n- second point", i),
 		}, time.Now()); err != nil {
 			t.Fatal(err)
 		}
@@ -1114,9 +1116,40 @@ func TestHubInboxTextPagination(t *testing.T) {
 	if !strings.Contains(page2.stdout, "attention") || strings.Contains(page2.stdout, "handback") || strings.Contains(page2.stdout, "truncated") {
 		t.Fatalf("hub inbox page2 --text unexpected output:\n%s", page2.stdout)
 	}
+	// A body keeps its lines on a page, not one flattened cell.
+	if !strings.Contains(page2.stdout, "\n  - first point\n  - second point\n") {
+		t.Fatalf("hub inbox --text flattened a multi-line body:\n%s", page2.stdout)
+	}
 	// The last page is not truncated, yet its next_since is the --since the
 	// next poll reuses (guide topic epic), and the wrapper's hub stays shown.
 	if !strings.Contains(page2.stdout, "next since: 2") || !strings.Contains(page2.stdout, "hub:") {
 		t.Fatalf("hub inbox last page --text lost its cursor or hub:\n%s", page2.stdout)
+	}
+}
+
+// install status --text prints rows built from paths and probe summaries
+// the adapter did not write: none reaches the terminal raw.
+func TestInstallTextIsVisible(t *testing.T) {
+	r := installResult{verb: "status",
+		Items:  []install.Item{{Agent: "claude", Kind: "hook", Path: "/s\u202e/x", State: "legacy", Note: "legacy \x1b[31m"}},
+		Checks: []runtimeCheck{{Name: "state", Status: "warn", Summary: "dir /s\u202e", Fix: "rm \x1b[2J"}},
+		Notes:  []string{"note \u202e"}}
+	var b bytes.Buffer
+	if err := r.text(&b); err != nil {
+		t.Fatal(err)
+	}
+	if strings.ContainsAny(b.String(), "\u202e\x1b") || !strings.Contains(b.String(), `/s\u202e/x`) || !strings.Contains(b.String(), `fix: rm \u001b[2J`) {
+		t.Fatalf("install text:\n%q", b.String())
+	}
+}
+
+// crew list --fields projects its items only: the wrapper's roles still
+// print in text, as they do in --json.
+func TestFieldsTextKeepsWrapperKeys(t *testing.T) {
+	isolate(t)
+	stubTools(t)
+	r := invoke(t, "", "crew", "list", "--fields", "name,lead", "--text")
+	if r.code != 0 || !strings.Contains(r.stdout, "roles:") || !strings.Contains(r.stdout, "reviewer") {
+		t.Fatalf("crew list --fields --text: exit %d stdout:\n%s\nstderr %q", r.code, r.stdout, r.stderr)
 	}
 }

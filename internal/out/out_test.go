@@ -181,10 +181,10 @@ func TestGenericTextRendererKeepsListMetadata(t *testing.T) {
 			t.Errorf("empty page missing %q:\n%s", want, got)
 		}
 	}
-	// --fields chose what shows: the wrapper's other keys stay out, the
-	// cursor stays in.
+	// --fields projects the items only: the wrapper's other keys and the
+	// cursor stay.
 	_, got, _ = emitHuman(last, []string{"seq"})
-	if strings.Contains(got, "hub:") || !strings.Contains(got, "next since: 2") {
+	if !strings.Contains(got, "hub:") || !strings.Contains(got, "next since: 2") {
 		t.Errorf("projected page:\n%s", got)
 	}
 }
@@ -201,6 +201,24 @@ func TestGenericTextRendererMultiLineValue(t *testing.T) {
 	want := "id:  m-1\nbody:\n  first line\n  second \\u001b[31mline\nnext:  x\n"
 	if got != want {
 		t.Errorf("multi-line object:\n got %q\nwant %q", got, want)
+	}
+}
+
+// A list whose items hold a multi-line value prints each item as a block,
+// so a body's lines survive; a list of one-line values stays a table.
+func TestGenericTextRendererMultiLineItems(t *testing.T) {
+	page := map[string]any{"items": []map[string]any{
+		{"seq": 1, "body": "## Review queue\n\n- one\n- two"},
+		{"seq": 2, "body": "## Review queue - one - two"},
+	}, "next_since": 2, "truncated": false}
+	_, got, _ := emitHuman(page, nil)
+	want := "body:\n  ## Review queue\n  \n  - one\n  - two\nseq:  1\n\nbody:  ## Review queue - one - two\nseq:   2\n\nnext since: 2\n"
+	if got != want {
+		t.Errorf("multi-line items:\n got %q\nwant %q", got, want)
+	}
+	_, got, _ = emitHuman(map[string]any{"items": []map[string]any{{"seq": 1, "body": "one line\n"}}}, nil)
+	if !strings.HasPrefix(got, "BODY") {
+		t.Errorf("a trailing newline made a block:\n%s", got)
 	}
 }
 
