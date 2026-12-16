@@ -253,7 +253,7 @@ func messageText(msg map[string]any) func(io.Writer) error {
 		}
 		fmt.Fprintf(w, "\n%s\n", out.Visible(fmt.Sprint(msg["body"])))
 		if msg["truncated"] == true {
-			fmt.Fprintf(w, "[truncated: %s bytes in all; the whole body is in %v]\n", msg["total_bytes"], msg["full_path"])
+			fmt.Fprintf(w, "[truncated: %s bytes in all; the whole body is in %s]\n", out.Visible(fmt.Sprint(msg["total_bytes"])), out.Visible(fmt.Sprint(msg["full_path"])))
 		}
 		return nil
 	}
