@@ -397,7 +397,8 @@ func (e Env) ReadHubInbox(ctx context.Context, getenv func(string) string, r Hub
 		}
 	}
 	page := HubInboxPage{Hub: scope.hubDir, Items: []store.HubInboxEntry{}, NextSince: r.Since}
-	deadline := time.Now().Add(r.Wait)
+	start := time.Now()
+	deadline, waiting := start.Add(r.Wait), false
 	for {
 		all, err := e.hubInbox(scope.hubDir)
 		if err != nil {
@@ -415,14 +416,31 @@ func (e Env) ReadHubInbox(ctx context.Context, getenv func(string) string, r Hub
 			page.NextSince = x.Seq
 		}
 		if len(page.Items) > 0 || r.Wait <= 0 || !time.Now().Before(deadline) {
-			return page, nil
+			return e.inboxWaitEnded(page, waiting, start), nil
+		}
+		if !waiting {
+			waiting = true
+			e.progress("waiting up to %s for the Hub inbox after seq %d", r.Wait, r.Since)
 		}
 		select {
 		case <-ctx.Done():
-			return page, nil
+			return e.inboxWaitEnded(page, waiting, start), nil
 		case <-time.After(hubInboxPoll):
 		}
 	}
+}
+
+// inboxWaitEnded reports how a wait for the Hub inbox ended, once, when
+// there was one, and returns page.
+func (e Env) inboxWaitEnded(page HubInboxPage, waited bool, start time.Time) HubInboxPage {
+	switch {
+	case !waited:
+	case len(page.Items) > 0:
+		e.progress("the Hub inbox has %d new entries", len(page.Items))
+	default:
+		e.progress("no new Hub inbox entry after %s", time.Since(start).Round(time.Second))
+	}
+	return page
 }
 
 // epicInScope reports whether the Epic session is one of the Hub scope

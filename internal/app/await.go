@@ -33,20 +33,34 @@ func (e Env) AwaitStartup(ctx context.Context, block string, kind core.Kind) (co
 		return core.Startup{}, errors.New("the Rex server reports no endpoint, so the block's agent cannot be told from another server's")
 	}
 	at := Location{Server: srv.Endpoint, Block: block}
+	what := block
+	if kind != "" {
+		what = string(kind) + " in " + block
+	}
+	e.progress("waiting for %s to be adopted", what)
+	start := time.Now()
+	ended := func(s core.Startup) (core.Startup, error) {
+		if s.Status == core.StartupAdopted {
+			e.progress("%s adopted as %s", what, s.Handle)
+		} else {
+			e.progress("%s not adopted: %s after %s", what, s.Status, time.Since(start).Round(time.Second))
+		}
+		return s, nil
+	}
 	var watch core.StartupWatch
 	for {
 		o, err := e.observeStartup(ctx, at, kind)
 		if err != nil {
 			if ctx.Err() != nil {
-				return core.StartupTimedOut(), nil
+				return ended(core.StartupTimedOut())
 			}
 			return core.Startup{}, err
 		}
 		if s, done := watch.Look(o); done {
-			return s, nil
+			return ended(s)
 		}
 		if !sleep(ctx, awaitEvery) {
-			return core.StartupTimedOut(), nil
+			return ended(core.StartupTimedOut())
 		}
 	}
 }

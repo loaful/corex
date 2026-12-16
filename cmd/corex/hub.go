@@ -117,6 +117,7 @@ func hubInbox(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if err != nil {
 		return cli.Result{}, err
 	}
+	env.Progress = c.Out.ProgressReporter()
 	wait := in.Duration("wait", 0)
 	ctx, cancel := within(c, wait+30*time.Second)
 	defer cancel()
