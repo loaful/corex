@@ -609,6 +609,7 @@ corex consult open login-design --cwd ~/projects/x --asked "开个 codex pane �
 corex consult list [--include-closed]
 corex consult close <block> [--force]
 corex consult close --op-id me:consult:login   # or --receipt <id>: a launch Rex never confirmed
+corex consult list --fields name,receipt_id,status   # the receipt_id of a launch opened with no --op-id
 ```
 
 `consult open` never creates a session: with no live Hub session it exits 4

@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -32,10 +33,15 @@ func TestDismissUnboundConsult(t *testing.T) {
 	launched := len(term.launches)
 	_, err := e.OpenConsult(ctx, personal, ConsultRequest{Name: "lost", Harness: "claude", Asked: "x", OpID: "op:lost"})
 	f, ok := fault.As(err)
-	if !ok || f.Details["reason"] != "uncertain_binding" || f.NextAction != "corex consult close --op-id op:lost" || f.Details["receipt_id"] == "" || f.Hint == "" {
+	if !ok || f.Details["reason"] != "uncertain_binding" || f.Details["receipt_id"] == "" || f.Hint == "" {
 		t.Fatalf("a retry after a lost reply: %+v", f)
 	}
 	receipt := f.Details["receipt_id"].(string)
+	// The next action names the receipt, one shell word whatever the op id
+	// holds (an op id may hold spaces).
+	if f.NextAction != "corex consult close --receipt "+receipt || strings.ContainsAny(receipt, " '\"\\") {
+		t.Fatalf("next %q for receipt %q", f.NextAction, receipt)
+	}
 
 	if r, err := e.DismissUnbound(ctx, personal, "", "op:lost", true); err != nil || r.Action != "closed" || r.Receipt != receipt || !r.DryRun {
 		t.Fatalf("dry dismissal: %+v %v", r, err)

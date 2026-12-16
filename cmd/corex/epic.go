@@ -41,20 +41,21 @@ func epicOpen(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	defer cancel()
 	res, err := env.OpenEpicFor(ctx, op, app.EpicRequest{Name: in.Arg("name"), Dir: in.Str("cwd"), Goal: goalFile, GoalText: goalText,
 		Asked: asked, Harness: in.Str("harness"), Crew: in.Str("crew"), Hub: in.Str("hub"), OpID: in.Str("op-id"), DryRun: in.DryRun()})
-	return epicOpened(res, err, in.Str("op-id"))
+	return epicOpened(res, err, in.Str("op-id"), op.Personal())
 }
 
 // epicOpened is epic open's answer to what OpenEpicFor did: a session that
 // started is the result even when part of the open failed (partial_start).
-func epicOpened(res app.EpicResult, err error, opID string) (cli.Result, error) {
+func epicOpened(res app.EpicResult, err error, opID string, personal bool) (cli.Result, error) {
+	next := epicShowNext(res.SessionID, res.Hub, res.Linked, personal)
 	switch {
 	case res.SessionID == "" && err != nil:
 		return cli.Result{}, err
 	case err != nil:
-		return cli.Result{Data: res}, partialStart("open", res.SessionID, opID, "the Epic's session %s started, then: %v", res.SessionID, app.Classify(err).Message).
+		return cli.Result{Data: res}, partialStart("open", res.SessionID, opID, next, "the Epic's session %s started, then: %v", res.SessionID, app.Classify(err).Message).
 			With("cause", app.Classify(err).Code)
 	case !res.DryRun && !res.Ready():
-		return cli.Result{Data: res}, partialStart("open", res.SessionID, opID, "the Epic's session %s started, but not every agent was adopted or linked; the user should look at its panes", res.SessionID)
+		return cli.Result{Data: res}, partialStart("open", res.SessionID, opID, next, "the Epic's session %s started, but not every agent was adopted or linked; the user should look at its panes", res.SessionID)
 	}
 	return cli.Result{Data: res}, nil
 }
@@ -133,21 +134,22 @@ func epicRevive(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	defer cancel()
 	res, err := env.ReviveEpic(ctx, c.Getenv, app.ReviveRequest{Session: in.Arg("session"), Asked: strings.TrimSpace(asked),
 		OpID: in.Str("op-id"), Timeout: timeout, DryRun: in.DryRun()})
-	return epicRevived(res, err, in.Str("op-id"), timeout)
+	return epicRevived(res, err, in.Str("op-id"), timeout, op.Personal())
 }
 
 // epicRevived is epic revive's answer to what ReviveEpic did: once it typed
 // into a block or opened a tab, that is the result even when part of it
 // failed (partial_start).
-func epicRevived(res app.ReviveResult, err error, opID string, timeout time.Duration) (cli.Result, error) {
+func epicRevived(res app.ReviveResult, err error, opID string, timeout time.Duration, personal bool) (cli.Result, error) {
+	next := epicShowNext(res.SessionID, res.Hub, res.Linked, personal)
 	switch {
 	case err != nil && !res.Touched():
 		return cli.Result{}, err
 	case err != nil:
-		return cli.Result{Data: res}, partialStart("revive", res.SessionID, opID, "part of the Epic %s was revived, then: %v", res.SessionID, app.Classify(err).Message).
+		return cli.Result{Data: res}, partialStart("revive", res.SessionID, opID, next, "part of the Epic %s was revived, then: %v", res.SessionID, app.Classify(err).Message).
 			With("cause", app.Classify(err).Code)
 	case !res.DryRun && !res.Ready():
-		return cli.Result{Data: res}, partialStart("revive", res.SessionID, opID, "the Epic %s was revived, but not every agent was adopted within %s; data says what each one's startup showed", res.SessionID, timeout)
+		return cli.Result{Data: res}, partialStart("revive", res.SessionID, opID, next, "the Epic %s was revived, but not every agent was adopted within %s; data says what each one's startup showed", res.SessionID, timeout)
 	}
 	return cli.Result{Data: res}, nil
 }

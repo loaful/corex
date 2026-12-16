@@ -3,6 +3,7 @@ package main
 import (
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/fault"
+	"strings"
 )
 
 // One recovery design for every launch that did not end adopted: the hint
@@ -31,23 +32,50 @@ func notAdopted(block string, status core.StartupStatus, format string, a ...any
 	return fault.New(fault.NotAdopted, format, a...).WithHint(hint).WithNext(next)
 }
 
-// partialStartRecovery is the hint and next action for an Epic whose
-// session started (verb open) or revived (verb revive) but not whole: its
-// view shows each agent, and with the same --op-id a retry reconciles this
-// Epic rather than starting another.
-func partialStartRecovery(verb, session, opID string) (hint, next string) {
-	hint = "the session stays up: data says what each agent's startup showed, and the user should look at the panes that did not start"
+// partialStartHint is the hint for an Epic whose session started (verb
+// open) or revived (verb revive) but not whole: data shows each agent, and
+// with the same --op-id a retry reconciles this Epic rather than starting
+// another.
+func partialStartHint(verb, opID string) string {
+	hint := "the session stays up: data says what each agent's startup showed, and the user should look at the panes that did not start"
 	switch {
 	case opID != "":
 		hint += "; epic " + verb + " with the same --op-id " + opID + " finishes what is still down"
 	case verb == "open":
 		hint += "; epic open again without an --op-id opens another Epic"
 	}
-	return hint, "corex epic show " + session
+	return hint
 }
 
-// partialStart is a partial_start failure with its recovery.
-func partialStart(verb, session, opID, format string, a ...any) *fault.Error {
-	hint, next := partialStartRecovery(verb, session, opID)
-	return fault.New(fault.PartialStart, format, a...).With("session_id", session).WithHint(hint).WithNext(next)
+// epicShowNext is the command that shows a partly started Epic to the
+// Operator that started it. An unlinked Epic gets none: an Operator's view
+// is scoped by its Hub's links. A personal agent's own pane resolves its
+// Hub; from anywhere else the command names the Epic's Hub (--hub), since
+// the default Hub may be another one.
+func epicShowNext(session, hub string, linked, personal bool) string {
+	switch {
+	case !linked:
+		return ""
+	case personal || hub == "":
+		return "corex epic show " + session
+	}
+	return "corex epic show " + session + " --hub " + shellWord(hub)
+}
+
+// shellWord is s as one POSIX shell word: as is when it holds only
+// characters no shell treats specially, otherwise single-quoted.
+func shellWord(s string) string {
+	plain := s != "" && strings.IndexFunc(s, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("/._-+,:@%=", r))
+	}) < 0
+	if plain {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// partialStart is a partial_start failure with its recovery: next is
+// epicShowNext's, "" for none.
+func partialStart(verb, session, opID, next, format string, a ...any) *fault.Error {
+	return fault.New(fault.PartialStart, format, a...).With("session_id", session).WithHint(partialStartHint(verb, opID)).WithNext(next)
 }

@@ -82,6 +82,8 @@ type ReviveResult struct {
 	LifecycleState string        `json:"lifecycle_state"`
 	ServerInstance string        `json:"server_instance,omitempty"`
 	Linked         bool          `json:"linked"`
+	// Hub is the Hub directory that opened the Epic, "" for none.
+	Hub string `json:"hub,omitempty"`
 	DryRun         bool          `json:"dry_run,omitempty"`
 	Agents         []ReviveAgent `json:"agents"`
 }
@@ -159,7 +161,7 @@ func (e Env) ReviveEpic(ctx context.Context, getenv func(string) string, r Reviv
 	case lc.State == store.EpicClosed:
 		return res, fault.New(fault.Conflict, "the Epic %s is closed, and a closed Epic is never revived: open a new one", r.Session).With("reason", "epic_closed")
 	}
-	res.LifecycleState = lc.State
+	res.LifecycleState, res.Hub = lc.State, lc.Hub.Dir()
 	if r.OpID != "" {
 		prev, found, err := e.Store.EpicOp(store.EpicOpRevive, r.OpID)
 		if err != nil {
