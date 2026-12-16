@@ -138,7 +138,7 @@ unless the last doorbell was accepted.
 - `accepted 2m`: a turn started after the doorbell, not that the agent read the
   mail.
 - `deferred agent_working` for seconds: normal.
-- `deferred box_not_found` or `deferred rex_error` lasting minutes: the adapter
+- `deferred box_not_found` or `deferred rex_error` lasting minutes: corex
   cannot deliver. Tell the user, quoting the line.
 - `deferred draft_in_box` or `agent_blocked`: the user must clear the peer's
   input box or answer its dialog. Tell the user which pane.
@@ -159,7 +159,7 @@ preview it with `--dry-run` first.
 
 ## Rules
 
-- Use the adapter's mail commands; they find your identity themselves. Never
+- Use corex's mail commands; they find your identity themselves. Never
   `amq init`, never set `AM_ROOT` or `AM_ME` by hand, never start or stop
   `amq wake`. Mail written with `amq` directly never reaches a personal agent.
 - Never type into another agent's pane to talk to it; send mail. Mail never

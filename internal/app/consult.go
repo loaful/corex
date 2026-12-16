@@ -251,7 +251,7 @@ func (e Env) consultHarness(ctx context.Context, cwd, flag string) (core.Kind, [
 	var kinds []core.Kind
 	for _, k := range route.Harnesses {
 		if consultStart(k, "") == nil {
-			cannot = append(cannot, fmt.Sprintf("%s: the adapter cannot start it as a consult", k))
+			cannot = append(cannot, fmt.Sprintf("%s: corex cannot start it as a consult", k))
 			continue
 		}
 		kinds = append(kinds, k)

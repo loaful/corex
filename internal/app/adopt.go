@@ -1339,7 +1339,7 @@ func (e Env) ShellEnvOf(loc Location) (ShellEnv, error) {
 		return ShellEnv{}, err
 	}
 	if !ok || !rec.Live() {
-		return ShellEnv{}, fmt.Errorf("no AMQ identity for this Rex block (%s); it is assigned when an agent's first turn starts here with the adapter's hooks installed", loc.Block)
+		return ShellEnv{}, fmt.Errorf("no AMQ identity for this Rex block (%s); it is assigned when an agent's first turn starts here with corex's hooks installed", loc.Block)
 	}
 	// An unattended agent's shells carry the marker even when its harness
 	// dropped it; nothing here ever clears it (unattended.go).

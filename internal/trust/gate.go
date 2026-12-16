@@ -177,7 +177,7 @@ func (g Gate) change(ctx context.Context, f func(*book) error, preview bool) err
 // replace a book that still waits to be moved. f is told what became of it.
 func (g Gate) withLock(ctx context.Context, f func(Legacy) error) error {
 	if g.Config == "" || g.State == "" {
-		return errors.New("no adapter config or state directory, so trust cannot be recorded")
+		return errors.New("no corex config or state directory, so trust cannot be recorded")
 	}
 	unlock, err := fsutil.Flock(ctx, g.lockPath())
 	if err != nil {
@@ -497,7 +497,7 @@ func (g Gate) agy(p Project) (bool, string, error) {
 	if ok, err := g.granted(p.Root); err != nil || ok {
 		return ok, "granted " + p.Root + ", for its session", err
 	}
-	return false, fmt.Sprintf("%s does not list %s, and the adapter has no grant for %s", g.Stores.Agy, p.Dir, p.Root), nil
+	return false, fmt.Sprintf("%s does not list %s, and corex has no grant for %s", g.Stores.Agy, p.Dir, p.Root), nil
 }
 
 // agyTrusted reads trustedWorkspaces; a missing store trusts nothing.
@@ -977,7 +977,7 @@ func (u HooksUnapproved) Error() string {
 	for _, h := range u.Hooks {
 		which = append(which, h.Key+" ("+h.Status+")")
 	}
-	return fmt.Sprintf("%s: codex would stop on its \"Hooks need review\" screen: %d hook(s) in %s are not approved: %s; the user approves them with /hooks in a Codex session (the adapter never does)",
+	return fmt.Sprintf("%s: codex would stop on its \"Hooks need review\" screen: %d hook(s) in %s are not approved: %s; the user approves them with /hooks in a Codex session (corex never does)",
 		ReasonUnapprovedHooks, len(u.Hooks), u.File, strings.Join(which, ", "))
 }
 

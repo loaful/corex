@@ -166,7 +166,7 @@ type ViewLimits struct {
 }
 
 // ErrNoView is a read of a session the adapter has no record of as an Epic.
-var ErrNoView = errors.New("no view: the session is no Epic the adapter recorded")
+var ErrNoView = errors.New("no view: the session is no Epic corex recorded")
 
 // leadIn is the live lead in loc (sessionLead), which alone records its
 // session's narrative and progress and reads bodies for it.
@@ -571,7 +571,7 @@ func (e Env) buildView(ctx context.Context, key core.SessionKey) (SessionView, e
 			continue
 		case !ok:
 			o.Provenance = "unverified"
-			g.add(GapUnverified, "sent without the adapter, so where it was sent from is not known", ob.Opener.ID)
+			g.add(GapUnverified, "sent without corex, so where it was sent from is not known", ob.Opener.ID)
 		}
 		v.Obligations = append(v.Obligations, o)
 	}
@@ -605,7 +605,7 @@ func (e Env) buildView(ctx context.Context, key core.SessionKey) (SessionView, e
 		}
 		switch {
 		case !ok:
-			g.add(GapUnverified, "sent without the adapter, so where it was sent from is not known", m.ID)
+			g.add(GapUnverified, "sent without corex, so where it was sent from is not known", m.ID)
 		case !inSession(p, key):
 			g.add(GapOtherSession, "sent from or to another session", m.ID)
 			continue
@@ -725,7 +725,7 @@ func (e Env) ReadSessionMessages(ctx context.Context, loc Location, ids []string
 		case err != nil:
 			return out, err
 		case !ok:
-			g.add(GapUnverified, "sent without the adapter, so it is not read", id)
+			g.add(GapUnverified, "sent without corex, so it is not read", id)
 		case !inSession(p, key):
 			g.add(GapOtherSession, "sent from or to another session, so it is not read", id)
 		default:

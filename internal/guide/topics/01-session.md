@@ -7,7 +7,7 @@ summary: Your identity and pane label, peers in your session, summon, rex, and t
 ## Identity
 
 Each Claude Code, Codex, Antigravity (`agy`), or Pi session in a Rex terminal
-gets an AMQ handle (`codex-01`) and maybe a role; the adapter labels its pane
+gets an AMQ handle (`codex-01`) and maybe a role; corex labels its pane
 `<role>(<handle>)`. Mail the handle, never the label. A resumed session gets its
 handle and role back. AMQ skills for other environments (`herdr-amq-adapter`,
 `amq coop`, `amq who`) do not apply here. Load your identity in each shell:

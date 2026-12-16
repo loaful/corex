@@ -267,7 +267,7 @@ func setupNotes(agents []install.Agent, items []install.Item) []string {
 	}
 	for _, a := range agents {
 		if a.Kind == core.Codex {
-			notes = append(notes, "Start Codex with --no-daemon in Rex so its hooks and tools inherit the pane's Rex environment. Codex asks before it runs a new or changed hook. Approve the adapter's hooks with /hooks in Codex; until then Codex skips them and the agent is not adopted.")
+			notes = append(notes, "Start Codex with --no-daemon in Rex so its hooks and tools inherit the pane's Rex environment. Codex asks before it runs a new or changed hook. Approve corex's hooks with /hooks in Codex; until then Codex skips them and the agent is not adopted.")
 		}
 	}
 	return append(notes, "Start a new agent session in a Rex terminal to use it.")

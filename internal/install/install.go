@@ -413,9 +413,9 @@ func stub(self string) string {
 	return "---\nname: " + skillName + "\ndescription: " + yamlQuote(skillDescription) + "\nmetadata:\n  " + stubMarker + ": \"1\"\n---\n" +
 		"<!-- Installed by \"corex install setup\". Remove it with \"corex install remove\". -->\n\n" +
 		"# corex\n\n" +
-		"The guide ships inside the installed adapter, so it matches the version that delivers your mail. " +
+		"The guide ships inside the installed corex binary, so it matches the version that delivers your mail. " +
 		guide.Index(self) +
-		"\nIf the command fails, the adapter is not installed at that path: tell the user to\n" +
+		"\nIf the command fails, corex is not installed at that path: tell the user to\n" +
 		"run `corex install setup` again, and stop.\n"
 }
 

@@ -29,7 +29,7 @@ func guardEnv(missingReason, missingHint string) (Env, error) {
 	}
 	paths, err := store.DefaultPaths()
 	if err != nil {
-		return Env{}, guardRefused(missingReason, missingHint, "the adapter's state cannot be found (%v), so nothing tells who runs this command", err)
+		return Env{}, guardRefused(missingReason, missingHint, "corex's state cannot be found (%v), so nothing tells who runs this command", err)
 	}
 	return Env{
 		Paths:     paths,

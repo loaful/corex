@@ -104,7 +104,7 @@ func TestGuardEnvMissingStateRefusals(t *testing.T) {
 			if f.Hint != tc.wantHint {
 				t.Fatalf("Hint = %q, want %q", f.Hint, tc.wantHint)
 			}
-			if !strings.Contains(f.Message, "the adapter's state cannot be found") {
+			if !strings.Contains(f.Message, "corex's state cannot be found") {
 				t.Fatalf("Message = %q, want missing state message", f.Message)
 			}
 		})

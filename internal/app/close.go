@@ -479,7 +479,7 @@ func (e Env) closeTarget(c closer, session string) (core.SessionKey, error) {
 	case hasPolicy && p.Epic():
 		return core.SessionKey{Server: p.Server, SessionID: session}, nil
 	}
-	return core.SessionKey{}, fault.New(fault.NotFound, "%s is no Epic the adapter knows: it has no lifecycle, link, or policy", session).With("kind", "session")
+	return core.SessionKey{}, fault.New(fault.NotFound, "%s is no Epic corex knows: it has no lifecycle, link, or policy", session).With("kind", "session")
 }
 
 // hubAuthorizes reports whether an Epic, by its lifecycle (when hasLC) and

@@ -1149,7 +1149,7 @@ func (e Env) installed(kind core.Kind) bool {
 // since the trust preflight may record a grant (MAINT-1).
 func (e Env) preflight(ctx context.Context, cwd string, kind core.Kind) (refusal string, err error) {
 	if startCommand(kind, "") == nil {
-		return fmt.Sprintf("the adapter cannot start %s, so no agent was started", kind), nil
+		return fmt.Sprintf("corex cannot start %s, so no agent was started", kind), nil
 	}
 	if cwd == "" {
 		if cwd, err = os.Getwd(); err != nil {
