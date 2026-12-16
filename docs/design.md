@@ -1472,7 +1472,15 @@ All entry points are agent hooks, installed as
 `'<abs>/corex' hook <event> --agent <kind> 2>/dev/null || true`
 with a timeout (both harnesses run hook commands through a shell). Outside Rex
 (`REX_BLOCK` unset) every hook exits 0 silently. Hook failures are appended to
-`<state>/logs/hooks.log`, since stderr is discarded.
+`<state>/logs/hooks.log`, since stderr is discarded. A `SessionStart` that fails
+for a missing prerequisite (no amq, an amq older than 0.172.0, no rex, or a Rex
+server that does not answer, refusing or not answering adoption's first
+question within the hook's budget) also tells the agent, as its context
+notice, that it was not adopted and what the user installs or starts; that
+hook exits 0 so the harness reads the reply (`app.PrerequisiteNotice`). A
+Codex internal worker (`transcript_path: null`, `app.Ignored`) is told
+nothing, since it is never seated. Every other failure is log-only. A shared Codex daemon stays log-only too: its notice would reach
+whichever thread fired the hook.
 
 | Hook | Action | Installed timeout / adapter budget |
 |---|---|---|
@@ -1857,6 +1865,42 @@ modeled on `rex skill`. `install setup` and `install remove` are the human's
 (`human_only`: an agent, a process under one, or `ME_UNATTENDED=1` gets
 `guard_denied`, exit 6); `install status` reads only.
 
+- **Runtime checks**: `install status` adds `checks`, one row each for `rex`
+  (`rex.ResolveBin`, then `rex whoami`), `amq` (`amq.ResolveBin`, then
+  `amq --no-update-check --version` against 0.172.0), `state` (the state
+  directory's `state-version.json`: `current`, absent, unstamped, or another
+  version), and `trust` (the book's place, that it decodes, a legacy
+  book that waits to move or cannot be judged, and a book that removing
+  the state directory would remove), each `ok`, `warn`, or
+  `fail` with a `fix`. Each probe has 2 s, after which status reports it as
+  not answering and stops waiting for it, even if the subprocess lingers.
+  `install setup` runs none of them. It also names a pre-rename
+  `rex-amq-adapter` config or state directory still on disk, which nothing
+  reads.
+- **State stamp**: `install setup` writes `state-version.json`
+  (`{"version": N}`, `store.StateVersion`) into a state directory that has
+  none, whatever it already holds, and keeps a stamp of another version.
+  Raise N when a change makes earlier state unreadable; `install status` then
+  fails its `state` check with the upgrade steps. Nothing else writes it.
+- **Folder-trust book**: it lives in the config directory, which an upgrade
+  keeps. `install setup`, and every write of the book before it changes
+  anything, retires a `trust.json` an earlier version left in the state
+  directory under the book's lock: copied to the config directory when no
+  book is there yet, then deleted once a book that decodes stands there. It
+  is kept, and the write fails, when either book is no book (it does not
+  decode, or is not a JSON object, such as `null`) or the legacy one cannot
+  be looked up (a permission error is not taken for none). A state
+  directory that is the config directory holds one book, and nothing is
+  retired; a config book that is a link to the legacy one (hard or
+  symbolic) is first rewritten as a file of its own. A dry run, setup's
+  included, judges both books as the move does. No read for
+  trust consults the state directory's copy, so a grant or root removed
+  later cannot come back from it; a dry run (`trust root add|remove
+  --dry-run`) previews the book the write would start from, the waiting
+  legacy book included, and writes nothing. The state directory's old
+  `trust.lock` is left in place: unlinking a lock file another process may
+  hold fences nothing.
+
 - **Skill**: a stub `SKILL.md` in `~/.claude/skills/corex` and
   `~/.agents/skills/corex`: frontmatter, the guide's topic index
   (generated from each topic's frontmatter, at most 1.5 KiB), and "Run
@@ -1928,8 +1972,11 @@ modeled on `rex skill`. `install setup` and `install remove` are the human's
   record files, and the waker target names only the handle and root. Whoever
   upgrades stops the adapter's running `amq wake` processes and deletes the
   state directory (`~/.local/state/corex`, or
-  `COREX_HOME`) before the new binary runs; the adapter itself never
-  deletes it. The shared AMQ root lives there, so mail still unread at the
+  `COREX_HOME`) before the new binary runs, then runs `install setup`; the
+  adapter itself never deletes it (only the legacy `trust.json` in it, once
+  moved). A state directory that still holds `trust.json` is deleted only
+  after the new binary's `install setup` moved it and `install status`
+  reports `trust` ok. The shared AMQ root lives there, so mail still unread at the
   upgrade goes with it. Each live agent is adopted afresh at its next hook,
   into `identities/` and `leases/`, under a handle named afresh. Should an old
   waker keep running over a state directory that was not wiped, it calls the
@@ -1986,9 +2033,9 @@ Overridable with `COREX_HOME` (tests use a temporary directory).
 ├── logs/revive.log           one JSON line per epic revive: who, the user's --asked words, each agent's action
 ├── revive/<token>.sh         a one-shot launcher epic revive types into a restored shell; it removes itself
 ├── logs/trust.log            every folder-trust grant (trust grant, a trust root's first need)
+├── state-version.json        the layout version install setup stamped ({"version": N})
 ├── logs/crash-<time>.txt     a redacted dump of a crash
 ├── cache/blobs/<sha256>.txt  a message body past a read's cap, in full (0600)
-├── trust.json                the user's folder-trust grants and declared roots
 ├── window/<handle>           window notes (joins, departures) queued for the next prompt
 ├── tabs/<window>.json        the tab ledger: who names each tab (auto, manual) and its last label
 ├── title/<handle>            the title last given each session's harness (Claude Code, Pi)
@@ -2011,7 +2058,9 @@ Overridable with `COREX_HOME` (tests use a temporary directory).
 
 $XDG_CONFIG_HOME/corex/   (~/.config/corex when unset)
 ├── config.toml               hub_dirs: the Hub directories (hub add, hub remove)
-└── crews/                    the user's crews, roles/, and routing.toml, over the built-in ones
+├── crews/                    the user's crews, roles/, and routing.toml, over the built-in ones
+├── trust.json                the user's folder-trust grants and declared roots
+└── trust.lock                serialises writes of trust.json and of the harness trust stores
 ```
 
 ### Gateway

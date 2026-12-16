@@ -886,8 +886,8 @@ func (e Env) withTrust(dir string, cmd []string) []string {
 	return e.trustGate().Args(dir, cmd)
 }
 
-// trustGate is folder trust under the harnesses' home and the adapter's
-// state directory.
+// trustGate is folder trust under the harnesses' home, the adapter's config
+// directory (its book), and its state directory (logs/trust.log).
 func (e Env) trustGate() trust.Gate {
-	return trust.Gate{Stores: trust.StoresFor(e.TranscriptHome, e.Getenv), State: e.Paths.Home, Now: e.Now}
+	return trust.Gate{Stores: trust.StoresFor(e.TranscriptHome, e.Getenv), Config: e.ConfigDir, State: e.Paths.Home, Now: e.Now}
 }

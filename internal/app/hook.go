@@ -15,6 +15,7 @@ import (
 
 	"github.com/loaful/corex/internal/amq"
 	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/rex"
 	"github.com/loaful/corex/internal/store"
 )
 
@@ -52,20 +53,29 @@ type Reply struct {
 	Title string
 }
 
+// Ignored reports whether a hook comes from a session the adapter never
+// seats, decided from the payload alone, before any state is read or any
+// prerequisite is looked for. A session with no transcript cannot establish
+// ownership of this pane: in particular, Codex memory workers inherit Rex's
+// environment and PID but are ephemeral. Deciding from the payload keeps the
+// call independent of which thread starts first or whether startup was
+// missed. Workaround for https://github.com/openai/codex/issues/52442.
+// Remove only after supported Codex versions suppress internal-worker hooks
+// or expose a stable worker discriminator; validate interactive switches too.
+func Ignored(event string, kind core.Kind, in HookInput) bool {
+	if kind != core.Codex || !bytes.Equal(bytes.TrimSpace(in.TranscriptPath), []byte("null")) {
+		return false
+	}
+	if event == EventSessionStart || event == EventSessionEnd {
+		fmt.Fprintf(Diagnostics, "ignored Codex session without transcript %s (%s)\n", in.SessionID, event)
+	}
+	return true
+}
+
 // Hook runs one agent hook.
 func (e Env) Hook(ctx context.Context, event string, kind core.Kind, loc Location, in HookInput) (Reply, error) {
 	in = normalize(kind, in)
-	// A session with no transcript cannot establish ownership of this pane.
-	// In particular, Codex memory workers inherit Rex's environment and PID
-	// but are ephemeral. Decide from the payload before touching shared state,
-	// independent of which thread starts first or whether startup was missed.
-	// Workaround for https://github.com/openai/codex/issues/52442.
-	// Remove only after supported Codex versions suppress internal-worker hooks
-	// or expose a stable worker discriminator; validate interactive switches too.
-	if kind == core.Codex && bytes.Equal(bytes.TrimSpace(in.TranscriptPath), []byte("null")) {
-		if event == EventSessionStart || event == EventSessionEnd {
-			fmt.Fprintf(Diagnostics, "ignored Codex session without transcript %s (%s)\n", in.SessionID, event)
-		}
+	if Ignored(event, kind, in) {
 		return Reply{}, nil
 	}
 	if kind == core.Claude {
@@ -225,6 +235,25 @@ func (e Env) sessionStart(ctx context.Context, kind core.Kind, loc Location, in 
 		e.markAnnounced(ctx, e.Paths.Root(), a.Agent, admittedIDs(unread))
 	}
 	return r, nil
+}
+
+// PrerequisiteNotice is what a SessionStart that failed for a missing
+// prerequisite tells the agent, as its context, besides logs/hooks.log: no
+// amq, an amq too old, no rex, or a Rex server it cannot reach. Every other
+// failure stays log-only ("").
+func PrerequisiteNotice(err error) string {
+	const lead = "corex did not adopt this session, so it has no AMQ identity or mail: "
+	switch {
+	case errors.Is(err, amq.ErrAmqTooOld):
+		return lead + "amq is older than " + amq.MinVersion + ". Ask the user to run `brew update && brew upgrade amq`, then start a new session."
+	case errors.Is(err, amq.ErrNoBinary):
+		return lead + "no amq binary was found. Ask the user to install it (`brew install est7/tap/corex`) or set COREX_AMQ, then start a new session."
+	case errors.Is(err, rex.ErrNoBinary):
+		return lead + "no rex binary was found. Ask the user to install Rex or set COREX_REX, then start a new session."
+	case errors.Is(err, rex.ErrUnreachable):
+		return lead + "the Rex server did not answer. Ask the user to check that Rex is running, then start a new session."
+	}
+	return ""
 }
 
 // announce is the in-band fast path: one record read, two directory reads,
