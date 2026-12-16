@@ -4,11 +4,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
-	"os"
 	"path/filepath"
 	"time"
 
@@ -57,15 +54,9 @@ func (s Store) LockNotify(ctx context.Context) (func(), error) {
 // event twice.
 func (s Store) Notification(eventID string) (n Notification, ok bool, err error) {
 	path := s.notificationPath(eventID)
-	b, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return n, false, nil
-	}
-	if err != nil {
-		return n, false, err
-	}
-	if err := json.Unmarshal(b, &n); err != nil {
-		return n, false, fmt.Errorf("decode %s: %w", path, err)
+	ok, err = readJSON(path, &n)
+	if err != nil || !ok {
+		return Notification{}, false, err
 	}
 	if n.EventID != eventID {
 		return Notification{}, false, fmt.Errorf("%s records event %q, not %q", path, n.EventID, eventID)

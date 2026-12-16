@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -383,7 +382,6 @@ func HandBackDigest(body string) string {
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
-// readJSON decodes path into v; ok is false when there is no file.
 // EpicOps reads every recorded operation of kind. A record that cannot be
 // read is an error, never skipped: a caller deciding whose a session is must
 // see every op that could claim it.
@@ -419,18 +417,4 @@ func (s Store) DeleteEpicOp(kind, opID string) error {
 		return err
 	}
 	return nil
-}
-
-func readJSON(path string, v any) (bool, error) {
-	b, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	if err := json.Unmarshal(b, v); err != nil {
-		return false, fmt.Errorf("decode %s: %w", path, err)
-	}
-	return true, nil
 }
