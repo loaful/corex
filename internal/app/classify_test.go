@@ -67,6 +67,9 @@ func TestClassify(t *testing.T) {
 	if !strings.Contains(Classify(gateway).Message, "epic handback") {
 		t.Error("the wrapped hint was lost")
 	}
+	if f := Classify(amq.ErrAmqTooOld); !strings.Contains(f.Hint, amq.MinVersion) {
+		t.Errorf("amq too old hint %q does not name MinVersion %s", f.Hint, amq.MinVersion)
+	}
 }
 
 // A missing rex or amq binary names the variable that points at one, and

@@ -2,17 +2,23 @@ package amq
 
 import (
 	"errors"
+	"strings"
 	"testing"
 )
 
 func TestCheckVersion(t *testing.T) {
+	if MinVersion != "0.202.0" {
+		t.Fatalf("MinVersion = %q, want 0.202.0", MinVersion)
+	}
 	for _, c := range []struct {
 		printed, want string
 		tooOld, bad   bool
 	}{
 		{printed: "0.272.0", want: "0.272.0"},
-		{printed: "0.172.0\n", want: "0.172.0"},
+		{printed: "0.202.0\n", want: "0.202.0"},
 		{printed: "v1.0.0-rc.1", want: "1.0.0"},
+		{printed: "0.201.9", want: "0.201.9", tooOld: true},
+		{printed: "0.172.0", want: "0.172.0", tooOld: true},
 		{printed: "0.171.9", want: "0.171.9", tooOld: true},
 		{printed: "0.99.0", want: "0.99.0", tooOld: true},
 		{printed: "dev", bad: true},
@@ -28,6 +34,9 @@ func TestCheckVersion(t *testing.T) {
 		case c.tooOld:
 			if !errors.Is(err, ErrAmqTooOld) || got != c.want {
 				t.Errorf("checkVersion(%q) = %q, %v; want %q too old", c.printed, got, err, c.want)
+			}
+			if !strings.Contains(err.Error(), MinVersion) {
+				t.Errorf("checkVersion(%q) error %q does not name MinVersion %s", c.printed, err, MinVersion)
 			}
 		default:
 			if err != nil || got != c.want {
@@ -45,7 +54,7 @@ func TestNewerThanTested(t *testing.T) {
 		version string
 		want    bool
 	}{
-		{"0.172.0", false},
+		{"0.202.0", false},
 		{"0.272.0", false},
 		{"0.279.0", false},
 		{"0.280.0", false},

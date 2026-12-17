@@ -127,8 +127,8 @@ func TestEnsureMailboxNamesAnAmqTooOldForAdd(t *testing.T) {
 			if err == nil || errors.Is(err, ErrAmqTooOld) != c.tooOld {
 				t.Fatalf("err %v, too old %v, want too old %v", err, errors.Is(err, ErrAmqTooOld), c.tooOld)
 			}
-			if c.tooOld && !strings.Contains(err.Error(), "0.172.0") {
-				t.Errorf("the error names no version to upgrade to: %v", err)
+			if c.tooOld && !strings.Contains(err.Error(), MinVersion) {
+				t.Errorf("the error names no version to upgrade to (want %s): %v", MinVersion, err)
 			}
 		})
 	}

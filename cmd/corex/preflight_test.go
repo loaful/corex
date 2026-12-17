@@ -50,12 +50,13 @@ func TestRuntimeChecks(t *testing.T) {
 		rex, amq, fix string
 	}{
 		{"healthy", fakeProbes(nil, nil, nil, "0.272.0", nil), "ok", "ok", ""},
+		{"at min amq", fakeProbes(nil, nil, nil, amq.MinVersion, nil), "ok", "ok", ""},
 		{"at tested amq", fakeProbes(nil, nil, nil, amq.TestedVersion, nil), "ok", "ok", ""},
 		{"newer than tested amq", fakeProbes(nil, nil, nil, "0.281.0", nil), "ok", "warn", "COREX_REAL=1 go test ./..."},
 		{"no rex", fakeProbes(fmt.Errorf("%w: gone", rex.ErrNoBinary), nil, nil, "0.272.0", nil), "fail", "ok", "COREX_REX"},
 		{"rex down", fakeProbes(nil, fmt.Errorf("%w: refused", rex.ErrUnreachable), nil, "0.272.0", nil), "warn", "ok", "Rex terminal"},
 		{"no amq", fakeProbes(nil, nil, fmt.Errorf("%w on PATH", amq.ErrNoBinary), "", nil), "ok", "fail", "COREX_AMQ"},
-		{"old amq", fakeProbes(nil, nil, nil, "0.171.0", fmt.Errorf("%w (found amq 0.171.0)", amq.ErrAmqTooOld)), "ok", "fail", "brew upgrade amq"},
+		{"old amq", fakeProbes(nil, nil, nil, "0.201.9", fmt.Errorf("%w (found amq 0.201.9)", amq.ErrAmqTooOld)), "ok", "fail", "brew upgrade amq"},
 		{"unknown amq", fakeProbes(nil, nil, nil, "", errors.New("amq --version printed no version")), "ok", "warn", "amq --version"},
 	} {
 		checks := runtimeChecks(ctx, c.p, paths, gate)
@@ -383,6 +384,57 @@ func TestAmqPreflightWarnsWhenNewerThanTestedVersion(t *testing.T) {
 				if !strings.Contains(c.Fix, "changelog") || !strings.Contains(c.Fix, "COREX_REAL=1 go test ./...") {
 					t.Errorf("fix %q lacks changelog / COREX_REAL=1 hint", c.Fix)
 				}
+			}
+		})
+	}
+}
+
+// Preflight enforces amq.MinVersion end-to-end through `corex install status`:
+// versions older than MinVersion (including the previous 0.172.0 floor and
+// 0.201.9) fail naming MinVersion and the upgrade command, while MinVersion
+// itself passes.
+func TestAmqPreflightEnforcesMinVersion(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		ver        string
+		wantStatus string
+	}{
+		{"old floor 0.172.0", "0.172.0", "fail"},
+		{"just below min", "0.201.9", "fail"},
+		{"at min", amq.MinVersion, "ok"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := isolate(t)
+			asTheUser(t)
+			stubTools(t)
+			self := filepath.Join(home, "bin", "corex")
+			prev := selfPath
+			selfPath = func() (string, error) { return self, nil }
+			t.Cleanup(func() { selfPath = prev })
+			fakeAmq := filepath.Join(t.TempDir(), "amq")
+			if err := os.WriteFile(fakeAmq, []byte("#!/bin/sh\necho "+tc.ver+"\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("COREX_AMQ", fakeAmq)
+			code, env := machine(t, "install", "status", "--agent", "pi")
+			var d struct {
+				Checks []runtimeCheck `json:"checks"`
+			}
+			if err := json.Unmarshal(env.Data, &d); code != 0 || err != nil {
+				t.Fatalf("install status (%s): exit %d %v %s %+v", tc.ver, code, err, env.Data, env.Error)
+			}
+			c := checkNamed(t, d.Checks, "amq")
+			if c.Status != tc.wantStatus {
+				t.Fatalf("install status amq=%s: %+v, want status %q", tc.ver, c, tc.wantStatus)
+			}
+			if !strings.Contains(c.Summary, tc.ver) || !strings.Contains(c.Summary, amq.MinVersion) {
+				t.Errorf("summary %q must name both %s and %s", c.Summary, tc.ver, amq.MinVersion)
+			}
+			if tc.wantStatus == "ok" && !strings.Contains(c.Summary, "needs >= "+amq.MinVersion) {
+				t.Errorf("summary %q lacks floor requirement %q", c.Summary, "needs >= "+amq.MinVersion)
+			}
+			if tc.wantStatus == "fail" && !strings.Contains(c.Fix, "brew upgrade amq") {
+				t.Errorf("fix %q lacks brew upgrade amq", c.Fix)
 			}
 		})
 	}
