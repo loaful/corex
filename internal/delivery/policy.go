@@ -1,0 +1,190 @@
+package delivery
+
+import (
+	"fmt"
+	"strings"
+)
+
+// validateOID checks that s is a full Git commit object ID (40-char SHA-1 or
+// 64-char SHA-256 hex) and returns its lowercase form. Branch names and
+// abbreviated hashes are rejected so publication always pins one exact commit.
+func validateOID(s string) (string, error) {
+	if len(s) != 40 && len(s) != 64 {
+		return "", fmt.Errorf("invalid commit OID %q: must be 40 or 64 hex characters", s)
+	}
+	var out strings.Builder
+	out.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c >= '0' && c <= '9', c >= 'a' && c <= 'f':
+			out.WriteByte(c)
+		case c >= 'A' && c <= 'F':
+			out.WriteByte(c + ('a' - 'A'))
+		default:
+			return "", fmt.Errorf("invalid commit OID %q: non-hex character", s)
+		}
+	}
+	return out.String(), nil
+}
+
+// validateFullRef validates ref against git-check-ref-format rules and
+// requires a fully qualified refs/... name with at least two path components.
+func validateFullRef(ref string) error {
+	if !strings.HasPrefix(ref, "refs/") {
+		return fmt.Errorf("invalid ref %q: must start with refs/", ref)
+	}
+	if strings.HasSuffix(ref, "/") || strings.HasSuffix(ref, ".") {
+		return fmt.Errorf("invalid ref %q: trailing slash or dot", ref)
+	}
+	if strings.Contains(ref, "..") || strings.Contains(ref, "//") || strings.Contains(ref, "@{") {
+		return fmt.Errorf("invalid ref %q: forbidden sequence", ref)
+	}
+	for i := 0; i < len(ref); i++ {
+		c := ref[i]
+		if c <= 0x20 || c == 0x7f {
+			return fmt.Errorf("invalid ref %q: control or space character", ref)
+		}
+		switch c {
+		case '~', '^', ':', '?', '*', '[', '\\':
+			return fmt.Errorf("invalid ref %q: forbidden character %q", ref, c)
+		}
+	}
+	parts := strings.Split(ref, "/")
+	if len(parts) < 3 {
+		return fmt.Errorf("invalid ref %q: needs namespace and name", ref)
+	}
+	for _, p := range parts {
+		if p == "" || p == "@" || strings.HasPrefix(p, ".") || strings.HasSuffix(p, ".lock") {
+			return fmt.Errorf("invalid ref %q: invalid component %q", ref, p)
+		}
+	}
+	return nil
+}
+
+// validateRefPrefix checks that prefix is safe for prefix-matching full refs.
+func validateRefPrefix(prefix string) error {
+	if !strings.HasPrefix(prefix, "refs/") {
+		return fmt.Errorf("invalid ref_prefix %q: must start with refs/", prefix)
+	}
+	if strings.Contains(prefix, "..") || strings.Contains(prefix, "//") || strings.Contains(prefix, "@{") {
+		return fmt.Errorf("invalid ref_prefix %q: forbidden sequence", prefix)
+	}
+	for i := 0; i < len(prefix); i++ {
+		c := prefix[i]
+		if c <= 0x20 || c == 0x7f {
+			return fmt.Errorf("invalid ref_prefix %q: control or space character", prefix)
+		}
+		switch c {
+		case '~', '^', ':', '?', '*', '[', '\\':
+			return fmt.Errorf("invalid ref_prefix %q: forbidden character %q", prefix, c)
+		}
+	}
+	return nil
+}
+
+// normalizeAllowance validates all fields of a and returns a copy with
+// lowercase-normalized OIDs.
+func normalizeAllowance(a Allowance) (Allowance, error) {
+	if strings.TrimSpace(a.GrantSHA256) == "" {
+		return Allowance{}, fmt.Errorf("allowance missing grant_sha256")
+	}
+	if a.Revision < 1 {
+		return Allowance{}, fmt.Errorf("allowance revision %d must be >= 1", a.Revision)
+	}
+	switch a.Mode {
+	case ModeNone, ModePropose, ModeLand:
+	default:
+		return Allowance{}, fmt.Errorf("allowance has unsupported mode %q", a.Mode)
+	}
+	if a.Base != "" {
+		if err := validateFullRef(a.Base); err != nil {
+			return Allowance{}, fmt.Errorf("allowance base: %w", err)
+		}
+	}
+	if a.RefPrefix != "" {
+		if err := validateRefPrefix(a.RefPrefix); err != nil {
+			return Allowance{}, fmt.Errorf("allowance: %w", err)
+		}
+	}
+	out := a
+	if a.OpenedBase != "" {
+		oid, err := validateOID(a.OpenedBase)
+		if err != nil {
+			return Allowance{}, fmt.Errorf("allowance opened_base: %w", err)
+		}
+		out.OpenedBase = oid
+	}
+	if a.Mode == ModeLand {
+		if out.Base == "" {
+			return Allowance{}, fmt.Errorf("land allowance requires base")
+		}
+		if out.OpenedBase == "" {
+			return Allowance{}, fmt.Errorf("land allowance requires opened_base")
+		}
+	}
+	if len(a.Preexisting) > 0 {
+		out.Preexisting = make([]string, len(a.Preexisting))
+		for i, raw := range a.Preexisting {
+			oid, err := validateOID(raw)
+			if err != nil {
+				return Allowance{}, fmt.Errorf("allowance preexisting[%d]: %w", i, err)
+			}
+			out.Preexisting[i] = oid
+		}
+	} else {
+		out.Preexisting = nil
+	}
+	return out, nil
+}
+
+// checkAllowanceCovers decides whether a permits publishing to targetRef,
+// returning isBase=true when targetRef is the allowance's base branch and a
+// non-empty refusal reason when not permitted.
+func checkAllowanceCovers(a Allowance, targetRef string) (isBase bool, refusal string) {
+	if a.Mode == ModeNone {
+		return false, "allowance mode is none"
+	}
+	if a.Base != "" && targetRef == a.Base {
+		if a.Mode != ModeLand {
+			return true, fmt.Sprintf("allowance mode %q does not cover base ref %s", a.Mode, targetRef)
+		}
+		return true, ""
+	}
+	if a.RefPrefix != "" && strings.HasPrefix(targetRef, a.RefPrefix) {
+		return false, ""
+	}
+	return false, fmt.Sprintf("ref %s is outside allowance ref_prefix %q", targetRef, a.RefPrefix)
+}
+
+// sameReceiptInput reports whether r records the exact same operation input
+// (grant, revision, target ref, and reviewed commit) as req.
+func sameReceiptInput(r Receipt, grantSHA256 string, revision int, targetRef, reviewed string) bool {
+	return r.GrantSHA256 == grantSHA256 &&
+		r.Revision == revision &&
+		r.Ref == targetRef &&
+		r.New == reviewed
+}
+
+// sameGrantCoveredCommits returns commit OIDs previously published under the
+// same grant (at or before allowance.Revision) so stacked slices built on an
+// earlier receipt of the same grant are recognized as already covered.
+func sameGrantCoveredCommits(receipts []Receipt, a Allowance) []string {
+	var covered []string
+	seen := make(map[string]struct{})
+	for _, r := range receipts {
+		if r.GrantSHA256 != a.GrantSHA256 || r.Revision > a.Revision {
+			continue
+		}
+		oid, err := validateOID(r.New)
+		if err != nil {
+			continue
+		}
+		if _, ok := seen[oid]; ok {
+			continue
+		}
+		seen[oid] = struct{}{}
+		covered = append(covered, oid)
+	}
+	return covered
+}
