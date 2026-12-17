@@ -21,6 +21,7 @@ func TestPrerequisiteNotice(t *testing.T) {
 		err  error
 		want string
 	}{
+		{fmt.Errorf("adopt: %w", fmt.Errorf("%w: amq init --add /r: flag provided but not defined: -add", amq.ErrAmqTooOld)), amq.MinVersion},
 		{fmt.Errorf("adopt: %w", fmt.Errorf("%w: amq init --add /r: flag provided but not defined: -add", amq.ErrAmqTooOld)), "brew upgrade amq"},
 		{fmt.Errorf("%w on PATH, ~/.local/bin, or Homebrew; set COREX_AMQ", amq.ErrNoBinary), "COREX_AMQ"},
 		{fmt.Errorf("%w: not on PATH and no bundled Rex server; set COREX_REX", rex.ErrNoBinary), "COREX_REX"},

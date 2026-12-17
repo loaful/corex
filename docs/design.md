@@ -1040,7 +1040,7 @@ before a handle was added (executed in
 `TestEnsureMailboxSurvivesAnOlderRosterWriter`, seen failing with `--add`
 outside the lock). An amq without `--add` (before 0.172.0, exit 2, `flag
 provided but not defined: -add`) fails with `ErrAmqTooOld`, naming `amq >=
-0.172.0` and `brew update && brew upgrade amq`; nothing falls back to
+0.202.0` and `brew update && brew upgrade amq`; nothing falls back to
 rewriting the roster. A wrapper-script test pins the argv
 (`TestEnsureMailboxAddsToAnExistingRootAndNeverForces`), and holding the
 registry lock does not block the fast path
@@ -1519,11 +1519,13 @@ All entry points are agent hooks, installed as
 with a timeout (both harnesses run hook commands through a shell). Outside Rex
 (`REX_BLOCK` unset) every hook exits 0 silently. Hook failures are appended to
 `<state>/logs/hooks.log`, since stderr is discarded. A `SessionStart` that fails
-for a missing prerequisite (no amq, an amq older than 0.172.0, no rex, or a Rex
+for a missing prerequisite (no amq, an amq lacking `init --add` and thus
+failing with `ErrAmqTooOld` naming `MinVersion` 0.202.0, no rex, or a Rex
 server that does not answer, refusing or not answering adoption's first
 question within the hook's budget) also tells the agent, as its context
 notice, that it was not adopted and what the user installs or starts; that
-hook exits 0 so the harness reads the reply (`app.PrerequisiteNotice`). A
+hook exits 0 so the harness reads the reply (`app.PrerequisiteNotice`; numeric
+version checks against `MinVersion` 0.202.0 run in `corex install status`). A
 Codex internal worker (`transcript_path: null`, `app.Ignored`) is told
 nothing, since it is never seated. Every other failure is log-only. A shared Codex daemon stays log-only too: its notice would reach
 whichever thread fired the hook.
@@ -1918,9 +1920,9 @@ modeled on `rex skill`. `install setup` and `install remove` are the human's
 
 - **Runtime checks**: `install status` adds `checks`, one row each for `rex`
   (`rex.ResolveBin`, then `rex whoami`), `amq` (`amq.ResolveBin`, then
-  `amq --no-update-check --version` against `MinVersion` 0.172.0 and
-  `TestedVersion` 0.280.0, warning without failing when strictly newer than
-  `TestedVersion`), `state` (the state
+  `amq --no-update-check --version` against `MinVersion` 0.202.0, the first
+  release with `amq send --notify`, and `TestedVersion` 0.280.0, warning
+  without failing when strictly newer than `TestedVersion`), `state` (the state
   directory's `state-version.json`: `current`, absent, unstamped, or another
   version), and `trust` (the book's place, that it decodes, a legacy
   book that waits to move or cannot be judged, and a book that removing

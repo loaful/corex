@@ -43,8 +43,8 @@ is erased only when the box holds exactly that doorbell. See
 
 ## Install
 
-Requirements: Rex (macOS), `amq` >= 0.172.0 on `PATH` (tested through 0.280.0; needs
-`amq init --add`, `amq send --labels`, `amq wake check --json-schema 2`, and
+Requirements: Rex (macOS), `amq` >= 0.202.0 on `PATH` (tested through 0.280.0; needs
+`amq init --add`, `amq send --labels`, `amq send --notify`, `amq wake check --json-schema 2`, and
 `retire --if-generation`; an older amq is named as too old with the command to upgrade it,
 and an amq newer than 0.280.0 emits a preflight warning in `install status`),
 Go to build, and Claude Code (2.1.318), Codex (0.166.0), Antigravity CLI
@@ -132,7 +132,7 @@ the agent guide's topics (see Agent guide). Run it again after moving the binary
 holding both `corex` and pre-rename hooks reports `outdated` with a legacy note
 so `corex install setup` removes the duplicate), then its runtime checks:
 `rex` (the binary, and whether its server answers), `amq` (the binary, whether
-its version is at least 0.172.0, and a warning when newer than the tested
+its version is at least 0.202.0, and a warning when newer than the tested
 0.280.0 release), `state` (the state directory's
 version stamp), and `trust` (where the folder-trust book is), each `ok`,
 `warn`, or `fail` with the fix. `corex install remove` deletes only what

@@ -130,9 +130,9 @@ func wakes(t WakeTarget, handle, root string) bool {
 	return len(a) == 3 && a[0] == "inject" && a[1] == handle && canonPath(a[2]) == canonPath(root)
 }
 
-// ErrAmqTooOld is an amq without `init --add`, which the adapter needs to
-// make a mailbox in an existing root.
-var ErrAmqTooOld = errors.New("amq is too old: corex needs amq >= 0.172.0 (amq init --add); run `brew update && brew upgrade amq`")
+// ErrAmqTooOld reports an amq older than MinVersion (missing required flags
+// such as `amq init --add` or `amq send --notify`).
+var ErrAmqTooOld = errors.New("amq is too old: corex needs amq >= " + MinVersion + " (amq init --add, amq send --notify); run `brew update && brew upgrade amq`")
 
 // errNoQueue is `amq init --add` finding no meta/config.json (exit 3).
 var errNoQueue = errors.New("no amq queue at the root")

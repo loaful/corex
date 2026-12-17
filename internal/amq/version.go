@@ -11,8 +11,9 @@ import (
 )
 
 // MinVersion is the oldest amq the adapter runs on: the first with
-// `amq init --add` (ErrAmqTooOld).
-const MinVersion = "0.172.0"
+// `amq send --notify`, which internal `--kind status` sends pass
+// unconditionally (ErrAmqTooOld; also implies `amq init --add` from 0.172.0).
+const MinVersion = "0.202.0"
 
 // TestedVersion is the newest amq release this version of corex has been
 // contract-tested against. Preflight warns (rather than fails) when an
