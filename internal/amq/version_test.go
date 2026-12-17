@@ -34,6 +34,7 @@ func TestCheckVersion(t *testing.T) {
 		case c.tooOld:
 			if !errors.Is(err, ErrAmqTooOld) || got != c.want {
 				t.Errorf("checkVersion(%q) = %q, %v; want %q too old", c.printed, got, err, c.want)
+				continue
 			}
 			if !strings.Contains(err.Error(), MinVersion) {
 				t.Errorf("checkVersion(%q) error %q does not name MinVersion %s", c.printed, err, MinVersion)
@@ -54,6 +55,7 @@ func TestNewerThanTested(t *testing.T) {
 		version string
 		want    bool
 	}{
+		{"0.172.0", false},
 		{"0.202.0", false},
 		{"0.272.0", false},
 		{"0.279.0", false},

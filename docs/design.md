@@ -1519,11 +1519,13 @@ All entry points are agent hooks, installed as
 with a timeout (both harnesses run hook commands through a shell). Outside Rex
 (`REX_BLOCK` unset) every hook exits 0 silently. Hook failures are appended to
 `<state>/logs/hooks.log`, since stderr is discarded. A `SessionStart` that fails
-for a missing prerequisite (no amq, an amq older than 0.202.0, no rex, or a Rex
+for a missing prerequisite (no amq, an amq lacking `init --add` and thus
+failing with `ErrAmqTooOld` naming `MinVersion` 0.202.0, no rex, or a Rex
 server that does not answer, refusing or not answering adoption's first
 question within the hook's budget) also tells the agent, as its context
 notice, that it was not adopted and what the user installs or starts; that
-hook exits 0 so the harness reads the reply (`app.PrerequisiteNotice`). A
+hook exits 0 so the harness reads the reply (`app.PrerequisiteNotice`; numeric
+version checks against `MinVersion` 0.202.0 run in `corex install status`). A
 Codex internal worker (`transcript_path: null`, `app.Ignored`) is told
 nothing, since it is never seated. Every other failure is log-only. A shared Codex daemon stays log-only too: its notice would reach
 whichever thread fired the hook.
