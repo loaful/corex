@@ -244,7 +244,7 @@ func (e Env) notifyPersonal(ctx context.Context, n Notify, dryRun bool) (NotifyR
 	}
 	sent, _, err := e.post(ctx, Outgoing{
 		Op: core.Operation{Kind: core.OpNotify, System: true}, From: target.Handle, To: []core.Handle{target.Handle},
-		Args: []string{"--allow-self", "--kind", "status", "--priority", "normal", "--labels", amq.SystemLabel,
+		Args: []string{"--allow-self", "--kind", "status", "--notify", "wake", "--priority", "normal", "--labels", amq.SystemLabel,
 			"--subject", "notify " + n.ref, "--body", notifyBody(n)},
 	})
 	if sent.ID == "" {

@@ -174,7 +174,7 @@ func (e Env) wakeForDeparture(ctx context.Context, rec agent) (*store.HubInboxEn
 	to, subject, body := core.DepartureMail(left, rec.Session(), others)
 	var errs []error
 	for _, h := range to {
-		if err := e.sendAs(ctx, rec.Handle, h, true, "--kind", "status", "--priority", "normal", "--subject", subject, "--body", body); err != nil {
+		if err := e.sendAs(ctx, rec.Handle, h, true, "--kind", "status", "--notify", "wake", "--priority", "normal", "--subject", subject, "--body", body); err != nil {
 			errs = append(errs, fmt.Errorf("tell %s: %w", h, err))
 		}
 	}

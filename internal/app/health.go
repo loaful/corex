@@ -413,7 +413,7 @@ func (e Env) otherFamily(s Session, rec, orch agent) (agent, bool) {
 // sendSystem mails a report or notice in from's name as system mail
 // (amq.SystemLabel), which the bounce check never reads as from's own.
 func (e Env) sendSystem(ctx context.Context, from, to core.Handle, subject, body string) error {
-	return e.sendAs(ctx, from, to, true, "--kind", "status", "--priority", "normal", "--labels", amq.SystemLabel, "--subject", subject, "--body", body)
+	return e.sendAs(ctx, from, to, true, "--kind", "status", "--notify", "wake", "--priority", "normal", "--labels", amq.SystemLabel, "--subject", subject, "--body", body)
 }
 
 // desktop reaches the user's desktop through Env.Notify. A notification

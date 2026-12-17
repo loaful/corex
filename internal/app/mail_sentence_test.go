@@ -942,7 +942,7 @@ func TestAllTwelveProducersRenderExpectedSenderToken(t *testing.T) {
 			t.Fatalf("drain: %d %v", code, err)
 		}
 		if _, code, err := run(t, e, ctx, "claude-02", "send", "--to", "codex-01",
-			"--kind", "status", "--thread", "t/nn", "--subject", "nn", "--body", "update",
+			"--kind", "status", "--notify", "wake", "--thread", "t/nn", "--subject", "nn", "--body", "update",
 			"--news-within", "1ms", "--reminder-notify", "wake"); err != nil || code != 0 {
 			t.Fatalf("no-news send: %d %v", code, err)
 		}

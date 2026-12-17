@@ -480,7 +480,27 @@ func TestHistoryCleanupContract(t *testing.T) {
 			oldReadPath := writeMsg("inbox/cur", oldReadID, "status", "old read history", oldTime)
 			freshReadPath := writeMsg("inbox/cur", freshReadID, "status", strings.Repeat("x", 200), time.Now().UTC())
 			oldUnreadPath := writeMsg("inbox/new", oldUnreadID, "status", "old unread", oldTime)
-			oldDLQPath := writeMsg("dlq/new", oldDLQID, "status", "old dlq", oldTime)
+			oldDLQPath := filepath.Join(root, "agents", "bob", "dlq", "new", "dlq_1577836802000000000_1_33333333.md")
+			dlqOrig := messageFile(Header{
+				Schema:  MailboxSchema,
+				ID:      oldDLQID,
+				From:    "alice",
+				To:      []string{"bob"},
+				Thread:  "p2p/alice__bob",
+				Subject: oldDLQID,
+				Created: oldTime,
+				Kind:    "status",
+				Notify:  "wake",
+			}, nil, "old dlq")
+			dlqEnv := "---\n" +
+				`{"schema":"amq/dlq/v1","id":"dlq_1577836802000000000_1_33333333","original_id":"` + oldDLQID + `","original_file":"` + oldDLQID + `.md","failure_reason":"parse_error","failure_detail":"test","failure_time":"2020-01-01T00:00:02Z","retry_count":0,"retry_state":"ready","source_dir":"cur"}` +
+				"\n---\n" + dlqOrig
+			if err := writeFile(oldDLQPath, dlqEnv); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chtimes(oldDLQPath, oldTime, oldTime); err != nil {
+				t.Fatal(err)
+			}
 
 			// Seed malformed old history, extension data, and an armed follow-up
 			// timer: both Fake and real amq preserve all three.
@@ -586,9 +606,11 @@ func TestHistoryCleanupContract(t *testing.T) {
 	}
 }
 
-// Send and reply carry amq 0.202.0 notification intent and follow-up/news
-// deadlines consistently across Fake and real amq, and reject invalid
-// combinations before delivering.
+// Send and reply carry amq 0.280.0 notification intent (including status
+// requiring explicit --notify on send and inferred-status replies, with
+// non-urgent --labels done defaulting to passive) and follow-up/news deadlines
+// consistently across Fake and real amq, rejecting invalid combinations before
+// delivering.
 func TestQueueContractNotifyAndFollowUp(t *testing.T) {
 	for _, tc := range targets(t) {
 		t.Run(tc.name, func(t *testing.T) {
@@ -605,6 +627,9 @@ func TestQueueContractNotifyAndFollowUp(t *testing.T) {
 			for _, bad := range [][]string{
 				{"--me", "alice", "--to", "bob", "--subject", "s", "--body", "b", "--priority", "urgent", "--notify", "passive"},
 				{"--me", "alice", "--to", "bob", "--subject", "s", "--body", "b", "--notify", "bogus"},
+				{"--me", "alice", "--to", "bob", "--subject", "s", "--body", "b", "--kind", "status"},
+				{"--me", "alice", "--to", "bob", "--subject", "s", "--body", "b", "--kind", "status", "--labels", "done"},
+				{"--me", "alice", "--to", "bob", "--subject", "s", "--body", "b", "--kind", "status", "--priority", "urgent"},
 				{"--me", "alice", "--to", "bob", "--subject", "s", "--body", "b", "--reminder-notify", "passive"},
 				{"--me", "alice", "--to", "bob", "--subject", "s", "--body", "b", "--follow-up", "-5m"},
 				{"--me", "alice", "--to", "bob,carol", "--thread", "t/m", "--subject", "s", "--body", "b", "--follow-up", "30m"},
@@ -618,7 +643,7 @@ func TestQueueContractNotifyAndFollowUp(t *testing.T) {
 				t.Fatalf("refused sends delivered: %v", ids)
 			}
 
-			// Passive status send.
+			// Passive and wake status sends.
 			passive, _, err := tc.q.Post(ctx, root, "send", "--me", "alice", "--to", "bob", "--kind", "status", "--notify", "passive", "--subject", "fyi", "--body", "quiet")
 			if err != nil || passive.ID == "" {
 				t.Fatalf("passive send: %+v %v", passive, err)
@@ -626,6 +651,21 @@ func TestQueueContractNotifyAndFollowUp(t *testing.T) {
 			ph, err := ReadHeader(root, "bob", BoxUnread, passive.ID)
 			if err != nil || ph.Notify != "passive" || !ph.Passive() {
 				t.Fatalf("passive header: %+v %v", ph, err)
+			}
+
+			wakeStatus, _, err := tc.q.Post(ctx, root, "send", "--me", "alice", "--to", "bob", "--kind", "status", "--notify", "wake", "--subject", "alert", "--body", "act")
+			if err != nil || wakeStatus.ID == "" {
+				t.Fatalf("wake status send: %+v %v", wakeStatus, err)
+			}
+			wsh, err := ReadHeader(root, "bob", BoxUnread, wakeStatus.ID)
+			if err != nil || wsh.Notify != "wake" || wsh.Passive() {
+				t.Fatalf("wake status header: %+v %v", wsh, err)
+			}
+
+			// Todo send for reply inferred-status checks.
+			todo, _, err := tc.q.Post(ctx, root, "send", "--me", "alice", "--to", "bob", "--kind", "todo", "--subject", "task", "--body", "do it")
+			if err != nil || todo.ID == "" {
+				t.Fatalf("todo send: %+v %v", todo, err)
 			}
 
 			// Wake send with follow-up, news-within, and passive reminder-notify.
@@ -637,6 +677,55 @@ func TestQueueContractNotifyAndFollowUp(t *testing.T) {
 			wh, err := ReadHeader(root, "bob", BoxUnread, wake.ID)
 			if err != nil || wh.Notify != "wake" || wh.Passive() || wh.ReplyBy == nil || wh.NewsBy == nil {
 				t.Fatalf("wake follow-up header: %+v %v", wh, err)
+			}
+
+			// Effective-status replies without --notify fail closed (inferred from
+			// todo or status, or explicit --kind status; urgent + done still needs
+			// explicit --notify).
+			for _, badReply := range [][]string{
+				{"--me", "bob", "--id", todo.ID, "--body", "working"},
+				{"--me", "bob", "--id", todo.ID, "--priority", "urgent", "--labels", "done", "--body", "urgent done"},
+				{"--me", "bob", "--id", wakeStatus.ID, "--body", "ack"},
+				{"--me", "bob", "--id", wake.ID, "--kind", "status", "--body", "progress"},
+			} {
+				if _, _, err := tc.q.Post(ctx, root, "reply", badReply...); err == nil {
+					t.Fatalf("expected reply failure for %v", badReply)
+				}
+			}
+			if ids, _ := Unread(root, "alice"); len(ids) != 0 {
+				t.Fatalf("refused replies delivered to alice: %v", ids)
+			}
+
+			// Non-urgent reply --labels done to todo, status, and explicit --kind
+			// status resolves to passive; explicit --notify wake wakes; explicit
+			// non-status kind needs no --notify.
+			for _, doneReply := range [][]string{
+				{"--me", "bob", "--id", todo.ID, "--labels", " done ", "--body", "finished"},
+				{"--me", "bob", "--id", wakeStatus.ID, "--labels", "done", "--body", "noted"},
+				{"--me", "bob", "--id", wake.ID, "--kind", "status", "--labels", "done", "--body", "closed"},
+			} {
+				rep, _, err := tc.q.Post(ctx, root, "reply", doneReply...)
+				if err != nil || rep.ID == "" {
+					t.Fatalf("done reply %v: %+v %v", doneReply, rep, err)
+				}
+				rh, err := ReadHeader(root, "alice", BoxUnread, rep.ID)
+				if err != nil || rh.Notify != "passive" || !rh.Passive() {
+					t.Fatalf("done reply %v header: %+v %v", doneReply, rh, err)
+				}
+			}
+
+			wakeTodoRep, _, err := tc.q.Post(ctx, root, "reply", "--me", "bob", "--id", todo.ID, "--notify", "wake", "--body", "need input")
+			if err != nil || wakeTodoRep.ID == "" {
+				t.Fatalf("wake todo reply: %+v %v", wakeTodoRep, err)
+			}
+			wtrh, err := ReadHeader(root, "alice", BoxUnread, wakeTodoRep.ID)
+			if err != nil || wtrh.Notify != "wake" || wtrh.Passive() {
+				t.Fatalf("wake todo reply header: %+v %v", wtrh, err)
+			}
+
+			ansRep, _, err := tc.q.Post(ctx, root, "reply", "--me", "bob", "--id", todo.ID, "--kind", "answer", "--body", "clarified")
+			if err != nil || ansRep.ID == "" {
+				t.Fatalf("answer reply to todo: %+v %v", ansRep, err)
 			}
 
 			// Reply with passive notify + follow-up + news-within + reminder-notify.

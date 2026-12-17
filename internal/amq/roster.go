@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -75,6 +76,13 @@ type HistoryCleanup struct {
 func CleanupHistory(ctx context.Context, amqBin, root string, olderThan time.Duration, maxSize string) (HistoryCleanup, error) {
 	if err := validateHistoryBounds(olderThan, maxSize); err != nil {
 		return HistoryCleanup{}, err
+	}
+	// amq 0.280.0 exits 1 on a missing delivery root; treat an absent root as a
+	// clean no-op so callers (e.g. `corex agent collect` before first adoption)
+	// preserve the uninitialized-root contract while broken symlinks or non-dir
+	// roots still surface through amq.
+	if _, err := os.Lstat(root); errors.Is(err, os.ErrNotExist) {
+		return HistoryCleanup{}, nil
 	}
 	args := []string{"--no-update-check", "cleanup", "--root", root}
 	if olderThan > 0 {

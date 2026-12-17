@@ -121,7 +121,7 @@ func TestConsultInRex(t *testing.T) {
 	w.until("the consultant to get the user's line", 15*time.Second, func() bool { return strings.Contains(w.got("consult1"), "login flow") })
 
 	// Its summary to its opener, and the other personal agent's question.
-	w.typeInto(c1.Block, "mail send --to "+me+" --kind status --subject summary --body decided")
+	w.typeInto(c1.Block, "mail send --to "+me+" --kind status --notify wake --subject summary --body decided")
 	w.until("the summary to be sent", 20*time.Second, func() bool { return strings.Contains(w.joined("consult1"), "exit=0") })
 	w.until("the opener's doorbell", 20*time.Second, func() bool { return strings.Contains(w.got("me"), "AMQ: 1 unread from ") })
 	w.typeInto(other, "mail send --to "+c1.Handle+" --kind question --subject why --body why")

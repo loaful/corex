@@ -294,7 +294,7 @@ func TestQuarantineFencedUpdatesReasonForStillDeniedMessageAfterRoleChange(t *te
 			From:  "agy-01",
 			To:    []core.Handle{"codex-01"},
 			Check: false,
-			Args:  []string{"--kind", "status", "--subject", "routine", "--body", "still denied"},
+			Args:  []string{"--kind", "status", "--notify", "wake", "--subject", "routine", "--body", "still denied"},
 		})
 		if err != nil {
 			t.Fatalf("seed cross-Epic send: %v", err)

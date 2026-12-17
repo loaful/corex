@@ -162,7 +162,7 @@ func TestManagedMailMultiRecipientThread(t *testing.T) {
 	}
 	send := func(args ...string) amq.Sent {
 		t.Helper()
-		out, code, err := run(t, e, ctx, "claude-02", "send", append(args, "--subject", "ledger", "--body", "round 1", "--kind", "status", "--json")...)
+		out, code, err := run(t, e, ctx, "claude-02", "send", append(args, "--subject", "ledger", "--body", "round 1", "--kind", "status", "--notify", "wake", "--json")...)
 		if err != nil || code != 0 {
 			t.Fatalf("send %q: %d %v %s", args, code, err, out)
 		}
@@ -247,6 +247,8 @@ func TestManagedMailNotifyFollowUpNewsWithin(t *testing.T) {
 	for _, bad := range [][]string{
 		{"send", "--to", "codex-01", "--subject", "s", "--body", "b", "--priority", "urgent", "--notify", "passive"},
 		{"send", "--to", "codex-01", "--subject", "s", "--body", "b", "--notify", "loud"},
+		{"send", "--to", "codex-01", "--subject", "s", "--body", "b", "--kind", "status"},
+		{"send", "--to", "codex-01", "--subject", "s", "--body", "b", "--kind", "status", "--labels", "done"},
 		{"send", "--to", "codex-01", "--subject", "s", "--body", "b", "--reminder-notify", "passive"},
 		{"send", "--to", "codex-01", "--subject", "s", "--body", "b", "--follow-up", "-1m"},
 		{"send", "--to", "codex-01", "--subject", "s", "--body", "b", "--news-within", "-1m"},
@@ -256,8 +258,56 @@ func TestManagedMailNotifyFollowUpNewsWithin(t *testing.T) {
 			t.Fatalf("%v: code=%d err=%v, want exit 2 ErrUsage", bad, code, err)
 		}
 	}
+	if _, err := e.PreviewPostWithOptions(Location{Block: "block:claude-02"}, PostPreviewOptions{
+		To: []core.Handle{"codex-01"}, Kind: "status",
+	}); !errors.Is(err, ErrUsage) {
+		t.Fatalf("preview status send without --notify: err=%v, want ErrUsage", err)
+	}
 	if ids, _ := amq.Unread(e.Paths.Root(), "codex-01"); len(ids) != 0 {
 		t.Fatalf("refused sends delivered: %v", ids)
+	}
+
+	// Reply to a todo infers kind status and requires --notify unless non-urgent
+	// --labels done (which resolves to passive).
+	todoOut, code, err := run(t, e, ctx, "claude-02", "send", "--to", "codex-01", "--kind", "todo", "--subject", "do", "--body", "work", "--json")
+	if err != nil || code != 0 {
+		t.Fatalf("todo send: %d %v %s", code, err, todoOut)
+	}
+	var todo amq.Sent
+	if err := json.Unmarshal([]byte(todoOut), &todo); err != nil || todo.ID == "" {
+		t.Fatalf("todo output: %q", todoOut)
+	}
+	for _, badReply := range [][]string{
+		{"--id", todo.ID, "--body", "progress"},
+		{"--id", todo.ID, "--priority", "urgent", "--labels", "done", "--body", "urgent done"},
+	} {
+		if _, code, err := run(t, e, ctx, "codex-01", "reply", badReply...); !errors.Is(err, ErrUsage) || code != 2 {
+			t.Fatalf("reply %v: code=%d err=%v, want exit 2 ErrUsage", badReply, code, err)
+		}
+	}
+	if _, err := e.PreviewPostWithOptions(Location{Block: "block:codex-01"}, PostPreviewOptions{
+		ReplyTo: todo.ID,
+	}); !errors.Is(err, ErrUsage) {
+		t.Fatalf("preview inferred-status reply without --notify: err=%v, want ErrUsage", err)
+	}
+	if ids, _ := amq.Unread(e.Paths.Root(), "claude-02"); len(ids) != 0 {
+		t.Fatalf("refused inferred-status replies delivered: %v", ids)
+	}
+	doneOut, code, err := run(t, e, ctx, "codex-01", "reply", "--id", todo.ID, "--labels", "done", "--body", "finished", "--json")
+	if err != nil || code != 0 {
+		t.Fatalf("done reply to todo: %d %v %s", code, err, doneOut)
+	}
+	var doneRep amq.Sent
+	if err := json.Unmarshal([]byte(doneOut), &doneRep); err != nil || doneRep.ID == "" {
+		t.Fatalf("done reply output: %q", doneOut)
+	}
+	if drh, err := amq.ReadHeader(e.Paths.Root(), "claude-02", amq.BoxUnread, doneRep.ID); err != nil || drh.Notify != "passive" || !drh.Passive() {
+		t.Fatalf("done reply header: %+v %v", drh, err)
+	}
+	if _, err := e.PreviewPostWithOptions(Location{Block: "block:codex-01"}, PostPreviewOptions{
+		ReplyTo: todo.ID, Notify: "wake",
+	}); err != nil {
+		t.Fatalf("preview todo reply with --notify wake: %v", err)
 	}
 
 	out, code, err := run(t, e, ctx, "claude-02", "send", "--to", "codex-01", "--kind", "question", "--subject", "q", "--body", "check?",

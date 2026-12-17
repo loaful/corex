@@ -217,7 +217,7 @@ func consultStart(kind core.Kind, brief string) []string {
 func (e Env) consultBrief(rcpt store.ConsultReceipt, brief string) string {
 	to := "No personal agent opened this consult: say so at the start, and keep your findings in this pane until a personal agent of the Hub asks you by mail."
 	if rcpt.Opener != "" {
-		to = fmt.Sprintf("The personal agent %s opened this consult. When the user concludes, or asks you to carry the findings forward, send %s one actionable summary with `%s mail send --to %s --kind status --subject \"…\" --body \"…\"`.", rcpt.Opener, rcpt.Opener, e.SelfBin, rcpt.Opener)
+		to = fmt.Sprintf("The personal agent %s opened this consult. When the user concludes, or asks you to carry the findings forward, send %s one actionable summary with `%s mail send --to %s --kind status --notify wake --subject \"…\" --body \"…\"`.", rcpt.Opener, rcpt.Opener, e.SelfBin, rcpt.Opener)
 	}
 	return brief + "\n\nYou are a consultant in a tab of the user's Hub: answer the user in this pane, read-only. " + to
 }

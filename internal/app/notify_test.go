@@ -93,7 +93,7 @@ func TestNotifyPersonalDeliversAdapterMail(t *testing.T) {
 			t.Errorf("message lacks %q:\n%s", want, body)
 		}
 	}
-	if h, err := amq.ReadHeader(e.Paths.Root(), "claude-01", amq.BoxUnread, res.MessageID); err != nil || h.Subject != "notify inbox:42" || h.From != "claude-01" {
+	if h, err := amq.ReadHeader(e.Paths.Root(), "claude-01", amq.BoxUnread, res.MessageID); err != nil || h.Subject != "notify inbox:42" || h.From != "claude-01" || h.Kind != "status" || h.Notify != "wake" {
 		t.Errorf("header %+v %v", h, err)
 	}
 	if strings.Contains(body, "\nUser:") {

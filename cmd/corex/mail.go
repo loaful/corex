@@ -147,6 +147,9 @@ func validatePostFlags(in cli.Input) error {
 	if in.Str("priority") == "urgent" && in.Str("notify") == "passive" {
 		return fault.New(fault.Usage, "--priority urgent cannot be combined with --notify passive")
 	}
+	if strings.TrimSpace(in.Str("kind")) == "status" && in.Str("notify") == "" {
+		return fault.New(fault.Usage, amq.StatusNotifyError)
+	}
 	if in.Str("reminder-notify") != "" && in.Str("follow-up") == "" && in.Str("news-within") == "" {
 		return fault.New(fault.Usage, "--reminder-notify needs --follow-up or --news-within")
 	}
@@ -181,7 +184,9 @@ func mailSend(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		return cli.Result{}, err
 	}
 	if in.DryRun() {
-		p, err := m.env.PreviewPostWithOptions(m.loc, app.PostPreviewOptions{To: to, HasReminder: hasReminder})
+		p, err := m.env.PreviewPostWithOptions(m.loc, app.PostPreviewOptions{
+			To: to, Kind: in.Str("kind"), Priority: in.Str("priority"), Notify: in.Str("notify"), HasReminder: hasReminder,
+		})
 		return cli.Result{Data: map[string]any{"dry_run": true, "would": p, "subject": in.Str("subject"), "body_bytes": len(body)}}, err
 	}
 	var sent map[string]any
@@ -212,7 +217,9 @@ func mailReply(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		return cli.Result{}, err
 	}
 	if in.DryRun() {
-		p, err := m.env.PreviewPostWithOptions(m.loc, app.PostPreviewOptions{ReplyTo: in.Str("id"), HasReminder: hasReminder})
+		p, err := m.env.PreviewPostWithOptions(m.loc, app.PostPreviewOptions{
+			ReplyTo: in.Str("id"), Kind: in.Str("kind"), Priority: in.Str("priority"), Notify: in.Str("notify"), HasReminder: hasReminder,
+		})
 		return cli.Result{Data: map[string]any{"dry_run": true, "would": p, "body_bytes": len(body)}}, err
 	}
 	var sent map[string]any

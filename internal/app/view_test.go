@@ -101,7 +101,7 @@ func TestSessionViewTwoTierRefresh(t *testing.T) {
 	e := viewWorld(t)
 	needsAmq(t, e, "amq's open-obligation scan")
 	ctx := context.Background()
-	report := sendID(t, e, "claude-02", "--to", "claude-01", "--kind", "status", "--subject", "done", "--body", "CONTROL: tests pass on token refresh")
+	report := sendID(t, e, "claude-02", "--to", "claude-01", "--kind", "status", "--notify", "wake", "--subject", "done", "--body", "CONTROL: tests pass on token refresh")
 	review := sendID(t, e, "claude-01", "--to", "codex-03", "--kind", "review_request", "--subject", "review token refresh", "--body", "CONTROL: please review")
 	peer := sendID(t, e, "claude-02", "--to", "codex-03", "--subject", "handoff", "--body", "PEER: the diff is on the branch")
 	if err := amq.Send(ctx, e.AMQ, e.Paths.Root(), "codex-03", "claude-02", "raw", "RAW: sent without the adapter"); err != nil {
@@ -556,7 +556,7 @@ func TestSessionViewLeadIsTheControlPlane(t *testing.T) {
 		t.Fatal(err)
 	}
 	review := sendID(t, e, "claude-01", "--to", "codex-03", "--kind", "review_request", "--subject", "review", "--body", "CONTROL: please review")
-	report := sendID(t, e, "claude-07", "--to", "claude-01", "--kind", "status", "--subject", "done", "--body", "CONTROL: done")
+	report := sendID(t, e, "claude-07", "--to", "claude-01", "--kind", "status", "--notify", "wake", "--subject", "done", "--body", "CONTROL: done")
 	peer := sendID(t, e, "codex-03", "--to", "claude-07", "--subject", "aside", "--body", "PEER: between workers")
 	v, err := e.RefreshSessionViewWith(ctx, Location{Block: "block:claude-01"}, RefreshRequest{})
 	if err != nil {

@@ -52,9 +52,9 @@ the user's call.
 
 ## Reply
 
-Reply when the message asks a question, requests work, or the protocol you are
-in expects a verdict; a terminal acknowledgment ("thanks", "done") needs no
-reply. Reply once per message, inline:
+Reply when a message asks a question, requests work, or expects a verdict; a
+terminal ack ("thanks", "done") needs none. Replying to `todo` or `status`
+infers kind `status`, so pass `--notify wake|passive` (or non-status `--kind`):
 
 ```bash
 corex mail reply --id <message-id> --body "<answer>"
@@ -83,15 +83,14 @@ personal agent is refused with
 with `hub send` (the `epic` topic). A consultant (`consult open`) mails only
 personal agents of its Hub, and they it (`personal_consultant_same_hub`).
 
-A request kind (`question`, `review_request`, `todo`) sent to several
-recipients opens one obligation per recipient: each one owes you an answer.
-Send an FYI as `status` or `decision`. On `mail send` and `mail reply`, pass
-`--notify passive` for non-waking FYIs (not with `--priority urgent`;
-passive-only mail does not block Stop or wake an idle turn),
-`--follow-up <dur>` / `--news-within <dur>` to arm single-recipient sender
-reminder notices (not for consultants or wakerless in-process Pi harnesses),
-and `--reminder-notify wake|passive` for those reminders. `--refs <id>,...`
-names related messages and gives no one the right to read them.
+A request kind (`question`, `review_request`, `todo`) to several recipients
+opens one obligation per recipient. Every `status` send or inferred-status reply
+requires `--notify wake` or `--notify passive` (FYI; never with `--priority
+urgent`; passive-only mail does not block Stop or wake idle turns). Send FYIs as
+`--kind status --notify passive` or `decision`. Use `--follow-up <dur>` /
+`--news-within <dur>` for single-recipient sender reminders (not consultants or
+wakerless Pi harnesses), with `--reminder-notify wake|passive`. `--refs <id>,...`
+names related messages without granting read access.
 
 After you send, end your turn: the reply arrives as a notice, so never sleep or
 poll for it. The only waits inside a turn are bounded ones a check itself
