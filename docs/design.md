@@ -1918,7 +1918,9 @@ modeled on `rex skill`. `install setup` and `install remove` are the human's
 
 - **Runtime checks**: `install status` adds `checks`, one row each for `rex`
   (`rex.ResolveBin`, then `rex whoami`), `amq` (`amq.ResolveBin`, then
-  `amq --no-update-check --version` against 0.172.0), `state` (the state
+  `amq --no-update-check --version` against `MinVersion` 0.172.0 and
+  `TestedVersion` 0.280.0, warning without failing when strictly newer than
+  `TestedVersion`), `state` (the state
   directory's `state-version.json`: `current`, absent, unstamped, or another
   version), and `trust` (the book's place, that it decodes, a legacy
   book that waits to move or cannot be judged, and a book that removing

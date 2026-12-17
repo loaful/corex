@@ -50,6 +50,8 @@ func TestRuntimeChecks(t *testing.T) {
 		rex, amq, fix string
 	}{
 		{"healthy", fakeProbes(nil, nil, nil, "0.272.0", nil), "ok", "ok", ""},
+		{"at tested amq", fakeProbes(nil, nil, nil, amq.TestedVersion, nil), "ok", "ok", ""},
+		{"newer than tested amq", fakeProbes(nil, nil, nil, "0.281.0", nil), "ok", "warn", "COREX_REAL=1 go test ./..."},
 		{"no rex", fakeProbes(fmt.Errorf("%w: gone", rex.ErrNoBinary), nil, nil, "0.272.0", nil), "fail", "ok", "COREX_REX"},
 		{"rex down", fakeProbes(nil, fmt.Errorf("%w: refused", rex.ErrUnreachable), nil, "0.272.0", nil), "warn", "ok", "Rex terminal"},
 		{"no amq", fakeProbes(nil, nil, fmt.Errorf("%w on PATH", amq.ErrNoBinary), "", nil), "ok", "fail", "COREX_AMQ"},
@@ -315,5 +317,73 @@ func TestBoundedReturnsAnAnswerThatCame(t *testing.T) {
 		if err != nil || v != "0.272.0" {
 			t.Fatalf("iteration %d: %q, %v", i, v, err)
 		}
+	}
+}
+
+// Preflight warns (never fails) when installed amq is strictly newer than
+// amq.TestedVersion, naming both versions and hinting to review the amq
+// changelog and run COREX_REAL=1 go test ./...; installed == TestedVersion
+// stays ok through both amqCheck and `corex install status`.
+func TestAmqPreflightWarnsWhenNewerThanTestedVersion(t *testing.T) {
+	ctx := context.Background()
+	for _, newer := range []string{"0.280.1", "0.281.0", "1.0.0"} {
+		c := amqCheck(ctx, fakeProbes(nil, nil, nil, newer, nil))
+		if c.Status != "warn" {
+			t.Fatalf("amq %s: status=%q, want warn (%+v)", newer, c.Status, c)
+		}
+		for _, want := range []string{newer, amq.TestedVersion} {
+			if !strings.Contains(c.Summary, want) {
+				t.Errorf("amq %s summary %q lacks %q", newer, c.Summary, want)
+			}
+		}
+		for _, want := range []string{"changelog", "COREX_REAL=1 go test ./..."} {
+			if !strings.Contains(c.Fix, want) {
+				t.Errorf("amq %s fix %q lacks %q", newer, c.Fix, want)
+			}
+		}
+	}
+
+	// End-to-end via `corex install status --agent pi --json` with fake amq binaries.
+	for _, tc := range []struct {
+		name       string
+		ver        string
+		wantStatus string
+	}{
+		{"tested", amq.TestedVersion, "ok"},
+		{"newer", "0.281.0", "warn"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := isolate(t)
+			asTheUser(t)
+			stubTools(t)
+			self := filepath.Join(home, "bin", "corex")
+			prev := selfPath
+			selfPath = func() (string, error) { return self, nil }
+			t.Cleanup(func() { selfPath = prev })
+			fakeAmq := filepath.Join(t.TempDir(), "amq")
+			if err := os.WriteFile(fakeAmq, []byte("#!/bin/sh\necho "+tc.ver+"\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("COREX_AMQ", fakeAmq)
+			code, env := machine(t, "install", "status", "--agent", "pi")
+			var d struct {
+				Checks []runtimeCheck `json:"checks"`
+			}
+			if err := json.Unmarshal(env.Data, &d); code != 0 || err != nil {
+				t.Fatalf("install status (%s): exit %d %v %s %+v", tc.ver, code, err, env.Data, env.Error)
+			}
+			c := checkNamed(t, d.Checks, "amq")
+			if c.Status != tc.wantStatus {
+				t.Fatalf("install status amq=%s: %+v, want status %q", tc.ver, c, tc.wantStatus)
+			}
+			if tc.wantStatus == "warn" {
+				if !strings.Contains(c.Summary, tc.ver) || !strings.Contains(c.Summary, amq.TestedVersion) {
+					t.Errorf("summary %q must name both %s and %s", c.Summary, tc.ver, amq.TestedVersion)
+				}
+				if !strings.Contains(c.Fix, "changelog") || !strings.Contains(c.Fix, "COREX_REAL=1 go test ./...") {
+					t.Errorf("fix %q lacks changelog / COREX_REAL=1 hint", c.Fix)
+				}
+			}
+		})
 	}
 }

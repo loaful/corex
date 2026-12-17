@@ -2,6 +2,7 @@ package amq
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"os/exec"
@@ -12,6 +13,12 @@ import (
 // MinVersion is the oldest amq the adapter runs on: the first with
 // `amq init --add` (ErrAmqTooOld).
 const MinVersion = "0.172.0"
+
+// TestedVersion is the newest amq release this version of corex has been
+// contract-tested against. Preflight warns (rather than fails) when an
+// installed amq is strictly newer, so upstream breaking changes are surfaced
+// early.
+const TestedVersion = "0.280.0"
 
 // Version runs `amq --version`, which reads and writes no queue, and
 // reports the version it prints. An amq older than MinVersion is
@@ -31,6 +38,17 @@ func Version(ctx context.Context, amqBin string) (string, error) {
 	return checkVersion(strings.TrimSpace(out.String()))
 }
 
+// NewerThanTested reports whether printed parses as a semver strictly newer
+// than TestedVersion. Unparseable strings return false.
+func NewerThanTested(printed string) bool {
+	got, ok := parseVersion(printed)
+	if !ok {
+		return false
+	}
+	tested, ok := parseVersion(TestedVersion)
+	return ok && compareVersion(got, tested) > 0
+}
+
 // checkVersion judges amq's --version output against MinVersion.
 func checkVersion(printed string) (string, error) {
 	got, ok := parseVersion(printed)
@@ -39,15 +57,19 @@ func checkVersion(printed string) (string, error) {
 	}
 	min, _ := parseVersion(MinVersion)
 	v := fmt.Sprintf("%d.%d.%d", got[0], got[1], got[2])
-	for i := range got {
-		if got[i] != min[i] {
-			if got[i] < min[i] {
-				return v, fmt.Errorf("%w (found amq %s)", ErrAmqTooOld, v)
-			}
-			break
-		}
+	if compareVersion(got, min) < 0 {
+		return v, fmt.Errorf("%w (found amq %s)", ErrAmqTooOld, v)
 	}
 	return v, nil
+}
+
+func compareVersion(a, b [3]int) int {
+	for i := range a {
+		if d := cmp.Compare(a[i], b[i]); d != 0 {
+			return d
+		}
+	}
+	return 0
 }
 
 // parseVersion reads the first word of s as MAJOR.MINOR.PATCH, with an
