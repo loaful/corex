@@ -23,10 +23,10 @@ import (
 //
 // It does not do what only amq can: it starts no waker process, so no
 // doorbell is injected; it computes no open obligations (ThreadOpen fails with
-// ErrNotEmulated unless a test sets OpenObligations); it derives no defaults
-// amq reports for a reply other than the status --notify contract (including
-// non-urgent done replies defaulting to passive); and it runs none of amq's
-// own verbs (Run fails with exit status 2).
+// ErrNotEmulated unless a test sets OpenObligations); it derives no priority
+// defaults from a kind (though replies persist their effective kind and enforce
+// amq 0.280.0's status --notify and non-urgent done-passive rules); and it runs
+// none of amq's own verbs (Run fails with exit status 2).
 // A test that needs those runs against amq itself (CLI). The contract tests
 // in this package run the same scenarios against both, so the two cannot
 // drift apart unnoticed.
@@ -207,6 +207,7 @@ func (f *Fake) Post(ctx context.Context, root, verb string, args ...string) (Sen
 		if err != nil {
 			return Sent{}, nil, err
 		}
+		h.Kind = EffectiveReplyKind(h.Kind, orig.Kind)
 		resolvedNotify, err := ResolveStatusNotify("reply", h.Kind, orig.Kind, h.Priority, h.Notify, h.Labels)
 		if err != nil {
 			return Sent{}, nil, err
@@ -643,6 +644,11 @@ func (f *Fake) CleanupHistory(ctx context.Context, root string, olderThan time.D
 		return HistoryCleanup{}, nil
 	} else if err != nil {
 		return HistoryCleanup{}, err
+	}
+	if fi, err := os.Stat(root); err != nil {
+		return HistoryCleanup{}, err
+	} else if !fi.IsDir() {
+		return HistoryCleanup{}, fmt.Errorf("delivery root %s is not a directory", root)
 	}
 	agentsDir := filepath.Join(root, "agents")
 	agents, err := os.ReadDir(agentsDir)

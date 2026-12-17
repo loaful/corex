@@ -437,21 +437,25 @@ func EffectiveReplyKind(explicit, origKind string) string {
 	}
 }
 
-// ResolveStatusNotify enforces amq 0.280.0's status notification contract for
-// send and reply. An effective status without --notify is refused unless it is
-// a non-urgent reply carrying the "done" label, which resolves to "passive".
+// ResolveStatusNotify enforces amq 0.280.0's notification contract for send
+// and reply: any non-urgent reply carrying the "done" label defaults to
+// "passive" when --notify is omitted, and every other effective status send or
+// reply without --notify is refused.
 func ResolveStatusNotify(verb, kind, origKind, priority, notify string, labels []string) (string, error) {
 	effKind := strings.TrimSpace(kind)
 	if verb == "reply" {
 		effKind = EffectiveReplyKind(kind, origKind)
 	}
-	if effKind != "status" || notify != "" {
+	if notify != "" {
 		return notify, nil
 	}
 	if verb == "reply" && strings.TrimSpace(priority) != "urgent" && slices.Contains(labels, "done") {
 		return "passive", nil
 	}
-	return "", errors.New(StatusNotifyError)
+	if effKind == "status" {
+		return "", errors.New(StatusNotifyError)
+	}
+	return "", nil
 }
 
 // Send mails body to to, as from, as a waking status notice.

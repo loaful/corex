@@ -436,10 +436,17 @@ func TestHistoryCleanupContract(t *testing.T) {
 				t.Fatal("CleanupHistory with invalid maxSize unit must fail")
 			}
 
-			// An uninitialized root is a clean no-op.
+			// An uninitialized root is a clean no-op, while a dangling symlink fails.
 			missingRoot := filepath.Join(t.TempDir(), "absent")
 			if rep, err := q.CleanupHistory(ctx, missingRoot, 720*time.Hour, "100MB"); err != nil || rep.Removed != 0 {
 				t.Fatalf("missing root cleanup: %+v %v", rep, err)
+			}
+			danglingRoot := filepath.Join(t.TempDir(), "dangling")
+			if err := os.Symlink(filepath.Join(t.TempDir(), "no-such-target"), danglingRoot); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := q.CleanupHistory(ctx, danglingRoot, 720*time.Hour, "100MB"); err == nil {
+				t.Fatal("CleanupHistory on dangling symlink root must fail")
 			}
 
 			root := filepath.Join(t.TempDir(), "root")
@@ -697,8 +704,9 @@ func TestQueueContractNotifyAndFollowUp(t *testing.T) {
 			}
 
 			// Non-urgent reply --labels done to todo, status, and explicit --kind
-			// status resolves to passive; explicit --notify wake wakes; explicit
-			// non-status kind needs no --notify.
+			// status persists kind=status and resolves to passive; a subsequent
+			// bare reply to that persisted status reply is also refused.
+			var persistedStatusID string
 			for _, doneReply := range [][]string{
 				{"--me", "bob", "--id", todo.ID, "--labels", " done ", "--body", "finished"},
 				{"--me", "bob", "--id", wakeStatus.ID, "--labels", "done", "--body", "noted"},
@@ -709,9 +717,39 @@ func TestQueueContractNotifyAndFollowUp(t *testing.T) {
 					t.Fatalf("done reply %v: %+v %v", doneReply, rep, err)
 				}
 				rh, err := ReadHeader(root, "alice", BoxUnread, rep.ID)
-				if err != nil || rh.Notify != "passive" || !rh.Passive() {
+				if err != nil || rh.Kind != "status" || rh.Notify != "passive" || !rh.Passive() {
 					t.Fatalf("done reply %v header: %+v %v", doneReply, rh, err)
 				}
+				if persistedStatusID == "" {
+					persistedStatusID = rep.ID
+				}
+			}
+
+			bobBefore, _ := Unread(root, "bob")
+			if _, _, err := tc.q.Post(ctx, root, "reply", "--me", "alice", "--id", persistedStatusID, "--body", "bare follow-up"); err == nil {
+				t.Fatalf("expected bare reply to persisted status reply %s to fail", persistedStatusID)
+			}
+			if bobAfter, _ := Unread(root, "bob"); len(bobAfter) != len(bobBefore) {
+				t.Fatalf("refused reply to status reply delivered: before=%v after=%v", bobBefore, bobAfter)
+			}
+
+			// Non-urgent --labels done reply to a question also resolves to
+			// passive while persisting kind=answer; urgent + done stays waking.
+			qDone, _, err := tc.q.Post(ctx, root, "reply", "--me", "bob", "--id", wake.ID, "--labels", "done", "--body", "answered")
+			if err != nil || qDone.ID == "" {
+				t.Fatalf("done reply to question: %+v %v", qDone, err)
+			}
+			qdh, err := ReadHeader(root, "alice", BoxUnread, qDone.ID)
+			if err != nil || qdh.Kind != "answer" || qdh.Notify != "passive" || !qdh.Passive() {
+				t.Fatalf("done reply to question header: %+v %v", qdh, err)
+			}
+			qUrgDone, _, err := tc.q.Post(ctx, root, "reply", "--me", "bob", "--id", wake.ID, "--priority", "urgent", "--labels", "done", "--body", "urgent answer")
+			if err != nil || qUrgDone.ID == "" {
+				t.Fatalf("urgent done reply to question: %+v %v", qUrgDone, err)
+			}
+			qudh, err := ReadHeader(root, "alice", BoxUnread, qUrgDone.ID)
+			if err != nil || qudh.Kind != "answer" || qudh.Passive() {
+				t.Fatalf("urgent done reply to question header: %+v %v", qudh, err)
 			}
 
 			wakeTodoRep, _, err := tc.q.Post(ctx, root, "reply", "--me", "bob", "--id", todo.ID, "--notify", "wake", "--body", "need input")
@@ -719,13 +757,16 @@ func TestQueueContractNotifyAndFollowUp(t *testing.T) {
 				t.Fatalf("wake todo reply: %+v %v", wakeTodoRep, err)
 			}
 			wtrh, err := ReadHeader(root, "alice", BoxUnread, wakeTodoRep.ID)
-			if err != nil || wtrh.Notify != "wake" || wtrh.Passive() {
+			if err != nil || wtrh.Kind != "status" || wtrh.Notify != "wake" || wtrh.Passive() {
 				t.Fatalf("wake todo reply header: %+v %v", wtrh, err)
 			}
 
 			ansRep, _, err := tc.q.Post(ctx, root, "reply", "--me", "bob", "--id", todo.ID, "--kind", "answer", "--body", "clarified")
 			if err != nil || ansRep.ID == "" {
 				t.Fatalf("answer reply to todo: %+v %v", ansRep, err)
+			}
+			if arh, err := ReadHeader(root, "alice", BoxUnread, ansRep.ID); err != nil || arh.Kind != "answer" {
+				t.Fatalf("answer reply to todo header: %+v %v", arh, err)
 			}
 
 			// Reply with passive notify + follow-up + news-within + reminder-notify.

@@ -1082,7 +1082,7 @@ func startAuthorized(r SummonRequest) string {
 // planStart is the launch of a new agent for role on kind in cwd, with body
 // as its brief; false for a harness the adapter cannot start.
 func (e Env) planStart(caller agent, route crew.Route, kind core.Kind, role, subject, body, cwd string) (launchPlan, bool) {
-	brief := body + "\n\nYou were started by " + string(caller.Handle) + " (summon on send). Report back with `" + e.SelfBin + " mail send --to " + string(caller.Handle) + " --subject \"…\" --body \"…\"`; the same request waits in your mailbox once you are adopted, so you can `" + e.SelfBin + " mail reply` to it."
+	brief := body + "\n\nYou were started by " + string(caller.Handle) + " (summon on send). Report back with `" + e.SelfBin + " mail send --to " + string(caller.Handle) + " --subject \"…\" --body \"…\"`; the same request waits in your mailbox once you are adopted, so you can `" + e.SelfBin + " mail reply --id <id> --body \"…\"` to it (add `--notify wake|passive`, `--labels done`, or a non-status `--kind` when replying to `todo` or `status`)."
 	cmd := startCommand(kind, brief)
 	if len(cmd) == 0 {
 		return launchPlan{}, false

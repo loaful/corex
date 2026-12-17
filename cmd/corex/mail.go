@@ -135,7 +135,7 @@ func (m mailbox) capBody(obj map[string]any, key string, max int) error {
 // postArgs are a send's or reply's flags; the body goes on stdin (runIn).
 func postArgs(in cli.Input) []string {
 	var args []string
-	for _, k := range []string{"subject", "kind", "priority", "notify", "follow-up", "news-within", "reminder-notify", "thread", "refs", "control", "op-id"} {
+	for _, k := range []string{"subject", "kind", "priority", "notify", "labels", "follow-up", "news-within", "reminder-notify", "thread", "refs", "control", "op-id"} {
 		if v := in.Str(k); v != "" {
 			args = append(args, "--"+k, v)
 		}
@@ -143,12 +143,14 @@ func postArgs(in cli.Input) []string {
 	return append(args, "--body=-", "--json")
 }
 
-func validatePostFlags(in cli.Input) error {
+func validatePostFlags(verb string, in cli.Input) error {
 	if in.Str("priority") == "urgent" && in.Str("notify") == "passive" {
 		return fault.New(fault.Usage, "--priority urgent cannot be combined with --notify passive")
 	}
-	if strings.TrimSpace(in.Str("kind")) == "status" && in.Str("notify") == "" {
-		return fault.New(fault.Usage, amq.StatusNotifyError)
+	if strings.TrimSpace(in.Str("kind")) == "status" {
+		if _, err := amq.ResolveStatusNotify(verb, in.Str("kind"), "", in.Str("priority"), in.Str("notify"), amq.ParseLabels(in.Str("labels"))); err != nil {
+			return fault.New(fault.Usage, "%s", err.Error())
+		}
 	}
 	if in.Str("reminder-notify") != "" && in.Str("follow-up") == "" && in.Str("news-within") == "" {
 		return fault.New(fault.Usage, "--reminder-notify needs --follow-up or --news-within")
@@ -157,7 +159,7 @@ func validatePostFlags(in cli.Input) error {
 }
 
 func mailSend(c *cli.Ctx, in cli.Input) (cli.Result, error) {
-	if err := validatePostFlags(in); err != nil {
+	if err := validatePostFlags("send", in); err != nil {
 		return cli.Result{}, err
 	}
 	var to []core.Handle
@@ -204,7 +206,7 @@ func mailSend(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 }
 
 func mailReply(c *cli.Ctx, in cli.Input) (cli.Result, error) {
-	if err := validatePostFlags(in); err != nil {
+	if err := validatePostFlags("reply", in); err != nil {
 		return cli.Result{}, err
 	}
 	hasReminder := in.Str("follow-up") != "" || in.Str("news-within") != ""
@@ -218,7 +220,7 @@ func mailReply(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	}
 	if in.DryRun() {
 		p, err := m.env.PreviewPostWithOptions(m.loc, app.PostPreviewOptions{
-			ReplyTo: in.Str("id"), Kind: in.Str("kind"), Priority: in.Str("priority"), Notify: in.Str("notify"), HasReminder: hasReminder,
+			ReplyTo: in.Str("id"), Kind: in.Str("kind"), Priority: in.Str("priority"), Notify: in.Str("notify"), Labels: amq.ParseLabels(in.Str("labels")), HasReminder: hasReminder,
 		})
 		return cli.Result{Data: map[string]any{"dry_run": true, "would": p, "body_bytes": len(body)}}, err
 	}
