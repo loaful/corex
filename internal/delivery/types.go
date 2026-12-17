@@ -68,6 +68,7 @@ func LoadAllowance(path string) (Allowance, error) {
 // Receipt records one completed publication in the append-only receipts log.
 type Receipt struct {
 	OpID        string    `json:"op_id"`
+	Remote      string    `json:"remote,omitempty"`
 	GrantSHA256 string    `json:"grant_sha256"`
 	Revision    int       `json:"revision"`
 	Ref         string    `json:"ref"`

@@ -157,23 +157,30 @@ func checkAllowanceCovers(a Allowance, targetRef string) (isBase bool, refusal s
 	return false, fmt.Sprintf("ref %s is outside allowance ref_prefix %q", targetRef, a.RefPrefix)
 }
 
-// sameReceiptInput reports whether r records the exact same operation input
-// (grant, revision, target ref, and reviewed commit) as req.
-func sameReceiptInput(r Receipt, grantSHA256 string, revision int, targetRef, reviewed string) bool {
-	return r.GrantSHA256 == grantSHA256 &&
-		r.Revision == revision &&
-		r.Ref == targetRef &&
-		r.New == reviewed
+// sameCoreInput reports whether the grant, revision, target ref, and reviewed
+// commit match between an existing receipt/attempt and the incoming request.
+func sameCoreInput(grantA string, revA int, refA, newA string, grantB string, revB int, refB, newB string) bool {
+	return grantA == grantB && revA == revB && refA == refB && newA == newB
+}
+
+// sameRemoteInput checks whether a recorded canonical remote matches the
+// resolved destination endpoint. Legacy receipts without a remote field pass
+// this check and remain verified against the remote ref.
+func sameRemoteInput(recordedRemote, canonicalRemote string) bool {
+	return recordedRemote == "" || recordedRemote == canonicalRemote
 }
 
 // sameGrantCoveredCommits returns commit OIDs previously published under the
-// same grant (at or before allowance.Revision) so stacked slices built on an
-// earlier receipt of the same grant are recognized as already covered.
-func sameGrantCoveredCommits(receipts []Receipt, a Allowance) []string {
+// same grant (at or before allowance.Revision) to the same canonical remote
+// destination so stacked slices inherit coverage only for that destination.
+func sameGrantCoveredCommits(receipts []Receipt, a Allowance, canonicalRemote string) []string {
 	var covered []string
 	seen := make(map[string]struct{})
 	for _, r := range receipts {
 		if r.GrantSHA256 != a.GrantSHA256 || r.Revision > a.Revision {
+			continue
+		}
+		if r.Remote != "" && r.Remote != canonicalRemote {
 			continue
 		}
 		oid, err := validateOID(r.New)
