@@ -85,13 +85,14 @@ with `hub send` (the `epic` topic). A consultant (`consult open`) mails only
 personal agents of its Hub, and they it (`personal_consultant_same_hub`).
 
 A request kind (`question`, `review_request`, `todo`) to several recipients
-opens one obligation per recipient. Every `status` send or inferred-status reply
-requires `--notify wake` or `--notify passive` (FYI; never with `--priority
-urgent`; passive-only mail does not block Stop or wake idle turns). Send FYIs as
-`--kind status --notify passive` or `decision`. Use `--follow-up <dur>` /
-`--news-within <dur>` for single-recipient sender reminders (not consultants or
-wakerless Pi harnesses), with `--reminder-notify wake|passive`. `--refs <id>,...`
-names related messages without granting read access.
+opens one obligation per recipient. Every `status` send (and inferred-status
+reply, except non-urgent `--labels done` above) requires `--notify wake` or
+`--notify passive` (FYI; never with `--priority urgent`; passive-only mail does
+not block Stop or wake idle turns). Send FYIs as `--kind status --notify
+passive` or `decision`. Use `--follow-up <dur>` / `--news-within <dur>` for
+single-recipient sender reminders (not consultants or wakerless Pi harnesses),
+with `--reminder-notify wake|passive`. `--refs <id>,...` names related messages
+without granting read access.
 
 After you send, end your turn: the reply arrives as a notice, so never sleep or
 poll for it. The only waits inside a turn are bounded ones a check itself

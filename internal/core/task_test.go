@@ -59,6 +59,7 @@ func TestSessionNoticeCarriesTheMailCommands(t *testing.T) {
 	for _, want := range []string{
 		"/x/corex mail drain --include-body",
 		"/x/corex mail reply --id <id>",
+		"non-urgent `--labels done`",
 		"/x/corex mail send --to <handle>",
 		"end your turn",
 		"the agent that briefed you",
