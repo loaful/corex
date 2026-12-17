@@ -114,8 +114,12 @@ func amqCheck(ctx context.Context, p runtimeProbes) runtimeCheck {
 	}
 	v, err := bounded(ctx, func(ctx context.Context) (string, error) { return p.amqVersion(ctx, bin) })
 	switch {
+	case err == nil && amq.NewerThanTested(v):
+		c.Status = "warn"
+		c.Summary = fmt.Sprintf("%s %s is newer than tested %s (needs >= %s)", bin, v, amq.TestedVersion, amq.MinVersion)
+		c.Fix = "review amq changelog and run `COREX_REAL=1 go test ./...`"
 	case err == nil:
-		c.Status, c.Summary = "ok", fmt.Sprintf("%s %s (needs >= %s)", bin, v, amq.MinVersion)
+		c.Status, c.Summary = "ok", fmt.Sprintf("%s %s (needs >= %s, tested <= %s)", bin, v, amq.MinVersion, amq.TestedVersion)
 	case errors.Is(err, amq.ErrAmqTooOld):
 		c.Status, c.Summary, c.Fix = "fail", fmt.Sprintf("%s %s is older than %s", bin, v, amq.MinVersion), "brew update && brew upgrade amq"
 	default:

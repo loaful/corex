@@ -36,3 +36,30 @@ func TestCheckVersion(t *testing.T) {
 		}
 	}
 }
+
+func TestNewerThanTested(t *testing.T) {
+	if TestedVersion != "0.280.0" {
+		t.Fatalf("TestedVersion = %q, want 0.280.0", TestedVersion)
+	}
+	for _, c := range []struct {
+		version string
+		want    bool
+	}{
+		{"0.172.0", false},
+		{"0.272.0", false},
+		{"0.279.0", false},
+		{"0.280.0", false},
+		{"v0.280.0-rc.1", false},
+		{"0.280.1", true},
+		{"0.281.0", true},
+		{"1.0.0", true},
+		{"v0.281.0+build", true},
+		{"", false},
+		{"dev", false},
+		{"amq version 0.281.0", false},
+	} {
+		if got := NewerThanTested(c.version); got != c.want {
+			t.Errorf("NewerThanTested(%q) = %v, want %v", c.version, got, c.want)
+		}
+	}
+}
