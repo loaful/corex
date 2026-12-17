@@ -102,7 +102,8 @@ func TestFixtureCLIProposeReplayConflictRefuseLandPreexistingAndUnreachable(t *t
 		Preexisting: []string{},
 	})
 
-	// 1. Propose pushes exact reviewed commit A (not A2) and appends 1 receipt.
+	// 1. Propose pushes exact reviewed commit A (not A2) and appends 1 receipt
+	// to the caller-selected --receipts file.
 	code, res, _ := invokeCLI(t,
 		"--repo", w, "--remote", up, "--allowance", proposeAllow,
 		"--reviewed", commitA, "--ref", "refs/heads/feat/s1", "--op-id", "op1", "--receipts", receipts,
@@ -113,14 +114,25 @@ func TestFixtureCLIProposeReplayConflictRefuseLandPreexistingAndUnreachable(t *t
 	if got := remoteRef(t, up, "refs/heads/feat/s1"); got != commitA {
 		t.Fatalf("remote feat/s1 = %q, want %q", got, commitA)
 	}
+	recs, err := delivery.ReadReceipts(receipts)
+	if err != nil {
+		t.Fatalf("ReadReceipts after publish: %v", err)
+	}
+	if len(recs) != 1 || recs[0].OpID != "op1" || recs[0].GrantSHA256 != "g0" || recs[0].Revision != 1 || recs[0].Ref != "refs/heads/feat/s1" || recs[0].New != commitA {
+		t.Fatalf("unexpected receipts in --receipts file after publish: %+v", recs)
+	}
 
-	// 2. Replay same input -> already_done, exit 0; different commit -> conflict, exit 1.
+	// 2. Replay same input -> already_done, exit 0; different commit -> conflict, exit 1;
+	// caller-selected --receipts file stays unchanged at 1 entry.
 	code, res, _ = invokeCLI(t,
 		"--repo", w, "--remote", up, "--allowance", proposeAllow,
 		"--reviewed", commitA, "--ref", "refs/heads/feat/s1", "--op-id", "op1", "--receipts", receipts,
 	)
 	if code != 0 || res.Status != delivery.StatusAlreadyDone {
 		t.Fatalf("replay: code=%d res=%+v", code, res)
+	}
+	if recs, err = delivery.ReadReceipts(receipts); err != nil || len(recs) != 1 {
+		t.Fatalf("replay modified --receipts file: err=%v recs=%+v", err, recs)
 	}
 	code, res, _ = invokeCLI(t,
 		"--repo", w, "--remote", up, "--allowance", proposeAllow,
@@ -131,6 +143,9 @@ func TestFixtureCLIProposeReplayConflictRefuseLandPreexistingAndUnreachable(t *t
 	}
 	if got := remoteRef(t, up, "refs/heads/feat/s1"); got != commitA {
 		t.Fatalf("conflict mutated remote: %q", got)
+	}
+	if recs, err = delivery.ReadReceipts(receipts); err != nil || len(recs) != 1 || recs[0].New != commitA {
+		t.Fatalf("conflict modified --receipts file: err=%v recs=%+v", err, recs)
 	}
 
 	// 3. Propose refuses base; mode none refuses feature ref.
@@ -254,7 +269,7 @@ func TestFixtureCLIBadUsageAndMalformedAllowanceEmitFailedJSON(t *testing.T) {
 	}
 }
 
-func TestCmdCorexDoesNotImportFixtureCLI(t *testing.T) {
+func TestCmdCorexDoesNotRegisterFixtureOrPublishCommand(t *testing.T) {
 	cmd := exec.Command("go", "list", "-f", "{{join .Imports \"\\n\"}}\n{{join .Deps \"\\n\"}}", "github.com/loaful/corex/cmd/corex")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -262,6 +277,33 @@ func TestCmdCorexDoesNotImportFixtureCLI(t *testing.T) {
 	}
 	if strings.Contains(string(out), "internal/delivery/fixturecli") {
 		t.Fatalf("cmd/corex must not depend on fixturecli:\n%s", string(out))
+	}
+
+	bin := filepath.Join(t.TempDir(), "corex-test")
+	build := exec.Command("go", "build", "-o", bin, "github.com/loaful/corex/cmd/corex")
+	if bOut, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("go build cmd/corex: %v\n%s", err, string(bOut))
+	}
+	schemaOut, err := exec.Command(bin, "schema", "--json").CombinedOutput()
+	if err != nil {
+		t.Fatalf("corex schema --json: %v\n%s", err, string(schemaOut))
+	}
+	var env struct {
+		OK   bool `json:"ok"`
+		Data struct {
+			Commands []struct {
+				Name string `json:"name"`
+			} `json:"commands"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(schemaOut, &env); err != nil || !env.OK || len(env.Data.Commands) == 0 {
+		t.Fatalf("parse corex schema: err=%v ok=%v count=%d raw=%s", err, env.OK, len(env.Data.Commands), string(schemaOut))
+	}
+	for _, c := range env.Data.Commands {
+		lower := strings.ToLower(c.Name)
+		if strings.Contains(lower, "fixturecli") || strings.Contains(lower, "publish") || strings.Contains(lower, "delivery") {
+			t.Fatalf("cmd/corex must not register fixture/publish/delivery verb, found %q", c.Name)
+		}
 	}
 }
 
