@@ -13,10 +13,11 @@ import (
 	"strings"
 
 	"github.com/loaful/corex/internal/delivery"
+	"github.com/loaful/corex/internal/out"
 )
 
 func main() {
-	os.Exit(run(context.Background(), os.Args[1:], os.Stdout))
+	os.Exit(run(context.Background(), os.Args[1:], out.OS().Stdout))
 }
 
 func run(ctx context.Context, args []string, stdout io.Writer) int {
