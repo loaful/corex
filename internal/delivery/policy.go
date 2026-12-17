@@ -171,16 +171,20 @@ func sameRemoteInput(recordedRemote, canonicalRemote string) bool {
 }
 
 // sameGrantCoveredCommits returns commit OIDs previously published under the
-// same grant (at or before allowance.Revision) to the same canonical remote
-// destination so stacked slices inherit coverage only for that destination.
+// same grant (at or before allowance.Revision) to the exact same canonical
+// remote destination. Legacy receipts lacking remote identity never contribute
+// stacked parent coverage across destinations.
 func sameGrantCoveredCommits(receipts []Receipt, a Allowance, canonicalRemote string) []string {
+	if canonicalRemote == "" {
+		return nil
+	}
 	var covered []string
 	seen := make(map[string]struct{})
 	for _, r := range receipts {
 		if r.GrantSHA256 != a.GrantSHA256 || r.Revision > a.Revision {
 			continue
 		}
-		if r.Remote != "" && r.Remote != canonicalRemote {
+		if r.Remote == "" || r.Remote != canonicalRemote {
 			continue
 		}
 		oid, err := validateOID(r.New)

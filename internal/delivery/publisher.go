@@ -106,6 +106,9 @@ func (p Publisher) Publish(ctx context.Context, req Request) Result {
 	// for land, is a merge whose first parent is opened_base.
 	parents, exists, err := g.CommitParents(ctx, req.Repo, reviewed)
 	if err != nil {
+		if errors.Is(err, ErrGraphOverride) {
+			return refuseResult(req, allowance, "", reviewed, err.Error())
+		}
 		return failResultWithMeta(req, allowance, reviewed, err.Error())
 	}
 	if !exists {
@@ -186,15 +189,31 @@ func (p Publisher) Publish(ctx context.Context, req Request) Result {
 		return failResultWithMeta(req, allowance, reviewed, err.Error())
 	}
 
-	// 8. Dispatch one atomic non-force update pinned to pre.remoteOld (even when
-	// pre.remoteOld == reviewed so stale equality snapshots cannot be credited).
+	// 8. Dispatch one atomic non-force ref transaction pinned to pre.remoteOld
+	// and any base-exclusion verify predicates.
 	pushErr := g.Push(ctx, PushRequest{
 		Repo:        req.Repo,
 		Endpoint:    endpoint,
 		Commit:      reviewed,
 		Ref:         req.TargetRef,
 		ExpectedOld: pre.remoteOld,
+		VerifyRefs:  pre.verifyRefs,
 	})
+
+	clearAttempt := func() error {
+		delete(lockedAttempts, req.OpID)
+		return writeAttemptsFile(req.ReceiptsPath, lockedAttempts)
+	}
+
+	// Known pre-commit rejections prove our transaction did not write, regardless
+	// of what another writer may have installed concurrently or whether post-push
+	// observation succeeds.
+	if errors.Is(pushErr, ErrCASMismatch) || errors.Is(pushErr, ErrSymbolicRef) || errors.Is(pushErr, ErrGraphOverride) {
+		if err := clearAttempt(); err != nil {
+			return heldResult(req, allowance, pre.remoteOld, reviewed, fmt.Sprintf("update rejected before commit (%v) and attempt state could not be cleared: %v", pushErr, err))
+		}
+		return refuseResult(req, allowance, pre.remoteOld, reviewed, pushErr.Error())
+	}
 
 	// 9. Independently observe the remote ref and reconcile outcome.
 	afterRefs, obsErr := g.RemoteRefs(ctx, req.Repo, endpoint, req.TargetRef)
@@ -207,19 +226,7 @@ func (p Publisher) Publish(ctx context.Context, req Request) Result {
 	}
 	after := afterRefs[req.TargetRef]
 
-	clearAttempt := func() error {
-		delete(lockedAttempts, req.OpID)
-		return writeAttemptsFile(req.ReceiptsPath, lockedAttempts)
-	}
-
 	switch {
-	case pushErr != nil && errors.Is(pushErr, ErrCASMismatch) && after != reviewed:
-		// Server-side atomic CAS explicitly rejected the update before any write.
-		if err := clearAttempt(); err != nil {
-			return heldResult(req, allowance, pre.remoteOld, reviewed, fmt.Sprintf("update rejected by CAS (%v) and attempt state could not be cleared: %v", pushErr, err))
-		}
-		return refuseResult(req, allowance, after, reviewed, fmt.Sprintf("remote ref changed before update: %v", pushErr))
-
 	case pushErr != nil && after == pre.remoteOld:
 		if err := clearAttempt(); err != nil {
 			return heldResult(req, allowance, pre.remoteOld, reviewed, fmt.Sprintf("push failed with no remote change (%v) and attempt state could not be cleared: %v", pushErr, err))
@@ -274,12 +281,13 @@ func (p Publisher) Publish(ctx context.Context, req Request) Result {
 }
 
 type remotePrecondition struct {
-	remoteOld string
+	remoteOld  string
+	verifyRefs map[string]string
 }
 
 func classifyResolveError(req Request, allowance Allowance, reviewed string, err error) Result {
 	switch {
-	case errors.Is(err, ErrSplitRemote):
+	case errors.Is(err, ErrSplitRemote), errors.Is(err, ErrGraphOverride):
 		return refuseResult(req, allowance, "", reviewed, err.Error())
 	case errors.Is(err, ErrUnsupportedTransport):
 		return heldResult(req, allowance, "", reviewed, err.Error())
@@ -414,16 +422,10 @@ func (p Publisher) resolveUnresolvedAttemptLocked(
 		return heldResult(req, allowance, att.Old, reviewed, fmt.Sprintf("unresolved attempt for op_id %q cannot observe remote: %v", req.OpID, err))
 	}
 	remoteNow := remoteRefs[req.TargetRef]
-	confirmed := false
-	if remoteNow != "" {
-		if att.Old == att.New {
-			// When old == new, a later descendant cannot distinguish whether this
-			// attempt ever completed from pre-existing ancestry.
-			confirmed = remoteNow == att.New
-		} else {
-			confirmed = p.isConfirmedAtOrPast(ctx, g, req.Repo, endpoint, att.New, remoteNow)
-		}
-	}
+	// Only an attempt that was expected to change the ref (att.Old != att.New)
+	// can be proven completed by observing remoteNow at or past att.New. When
+	// att.Old == att.New, remote equality cannot prove our push ever succeeded.
+	confirmed := remoteNow != "" && att.Old != att.New && p.isConfirmedAtOrPast(ctx, g, req.Repo, endpoint, att.New, remoteNow)
 	if confirmed {
 		rec := p.newReceipt(req, endpoint, allowance, att.Old, att.New)
 		if err := appendReceipt(req.ReceiptsPath, lockedRaw, rec); err != nil {
@@ -478,6 +480,9 @@ func (p Publisher) checkRemotePreconditions(
 	} else if remoteOld != "" && remoteOld != reviewed {
 		ok, err := g.IsAncestor(ctx, req.Repo, remoteOld, reviewed)
 		if err != nil {
+			if errors.Is(err, ErrGraphOverride) {
+				return remotePrecondition{}, refuseResult(req, allowance, remoteOld, reviewed, err.Error()), true
+			}
 			return remotePrecondition{}, failResultWithMeta(req, allowance, reviewed, err.Error()), true
 		}
 		if !ok {
@@ -488,6 +493,7 @@ func (p Publisher) checkRemotePreconditions(
 		}
 	}
 
+	var verifyRefs map[string]string
 	if len(allowance.Preexisting) > 0 {
 		excludes := make([]string, 0, 2+len(receipts))
 		if remoteOld != "" {
@@ -500,6 +506,9 @@ func (p Publisher) checkRemotePreconditions(
 
 		outgoing, err := g.OutgoingCommits(ctx, req.Repo, reviewed, excludes)
 		if err != nil {
+			if errors.Is(err, ErrGraphOverride) {
+				return remotePrecondition{}, refuseResult(req, allowance, remoteOld, reviewed, err.Error()), true
+			}
 			return remotePrecondition{}, failResultWithMeta(req, allowance, reviewed, err.Error()), true
 		}
 		preSet := make(map[string]struct{}, len(allowance.Preexisting))
@@ -515,6 +524,9 @@ func (p Publisher) checkRemotePreconditions(
 			// already on the remote's current base/target are not misreported.
 			alreadyOnRemote, err := commitReachableFromRemoteTips(ctx, g, endpoint, oid, remoteOld, remoteBase)
 			if err != nil {
+				if errors.Is(err, ErrGraphOverride) {
+					return remotePrecondition{}, refuseResult(req, allowance, remoteOld, reviewed, err.Error()), true
+				}
 				return remotePrecondition{}, failResultWithMeta(req, allowance, reviewed, err.Error()), true
 			}
 			if alreadyOnRemote {
@@ -525,9 +537,15 @@ func (p Publisher) checkRemotePreconditions(
 				fmt.Sprintf("candidate carries preexisting unpublished commit %s", oid),
 			), true
 		}
+		// Bind the observed remote base into the atomic ref transaction when
+		// preexisting exclusion consulted current base reachability, so a
+		// concurrent base rewind cannot expose an exempted preexisting commit.
+		if !isBase && allowance.Base != "" && remoteBase != "" {
+			verifyRefs = map[string]string{allowance.Base: remoteBase}
+		}
 	}
 
-	return remotePrecondition{remoteOld: remoteOld}, Result{}, false
+	return remotePrecondition{remoteOld: remoteOld, verifyRefs: verifyRefs}, Result{}, false
 }
 
 func commitReachableFromRemoteTips(ctx context.Context, g Git, endpoint RemoteEndpoint, oid string, tips ...string) (bool, error) {

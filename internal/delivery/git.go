@@ -12,7 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
+	"slices"
 	"strings"
 )
 
@@ -29,77 +29,88 @@ var (
 	ErrSymbolicRef = errors.New("remote ref is symbolic")
 
 	// ErrUnsupportedTransport indicates a remote endpoint is outside the local
-	// bare/direct-repo transport that can enforce atomic non-force CAS and
-	// direct-ref verification.
-	ErrUnsupportedTransport = errors.New("remote transport does not support local atomic CAS and direct-ref checks")
+	// bare-repository transport that can enforce atomic non-force CAS,
+	// no-deref ref transactions, and base-predicate verification.
+	ErrUnsupportedTransport = errors.New("remote transport does not support local atomic bare ref transactions")
 
 	// ErrRemoteUnreachable indicates the target remote repository does not
-	// exist or cannot be opened.
+	// exist or is not an exact local bare repository.
 	ErrRemoteUnreachable = errors.New("remote repository unreachable")
 
-	// ErrCASMismatch indicates the remote ref's current value did not match
-	// ExpectedOld at update time.
-	ErrCASMismatch = errors.New("remote ref changed from expected old value")
+	// ErrCASMismatch indicates a ref's current value did not match its expected
+	// value inside the atomic ref transaction.
+	ErrCASMismatch = errors.New("remote ref changed from expected value")
+
+	// ErrGraphOverride indicates a repository has info/grafts or shallow state
+	// that alters git's commit ancestry graph beyond raw commit headers.
+	ErrGraphOverride = errors.New("repository contains graph override (info/grafts or shallow)")
 )
 
-// RemoteEndpoint identifies one canonical local git repository used for both
-// observation and publication.
+// RemoteEndpoint identifies one canonical local bare git repository used for
+// both observation and publication.
 type RemoteEndpoint struct {
 	CanonicalID string
 	GitDir      string
 }
 
 // PushRequest carries the exact verified parameters of one atomic, non-force
-// ref update.
+// ref transaction.
 type PushRequest struct {
 	Repo        string
 	Endpoint    RemoteEndpoint
 	Commit      string
 	Ref         string
 	ExpectedOld string
+	// VerifyRefs holds additional ref -> expected OID predicates bound into the
+	// same atomic ref transaction (e.g., pinning the remote base ref when
+	// preexisting exclusion relied on current base reachability).
+	VerifyRefs map[string]string
 }
 
 // Git is the narrow git inspection and transport boundary used by Publisher.
 type Git interface {
 	// ResolveRemote resolves remote in the context of repo to one canonical
-	// endpoint used for both observation and publication.
+	// local bare repository endpoint used for both observation and publication.
 	ResolveRemote(ctx context.Context, repo, remote string) (RemoteEndpoint, error)
 
-	// CommitParents verifies oid resolves to a commit object in repo (ignoring
-	// git replace refs) and returns its parent OIDs in parent order.
+	// CommitParents verifies oid resolves to a commit object in repo (reading
+	// raw commit headers and rejecting graph overrides) and returns its raw
+	// parent OIDs in parent order.
 	CommitParents(ctx context.Context, repo, oid string) (parents []string, exists bool, err error)
 
 	// IsAncestor reports whether ancestor is an ancestor of descendant in repo
-	// (ignoring git replace refs). Returns false, nil if either commit is not
-	// present locally in a valid repo.
+	// on the unmodified object graph. Returns false, nil if either commit is
+	// not present locally in a valid repo.
 	IsAncestor(ctx context.Context, repo, ancestor, descendant string) (bool, error)
 
 	// RemoteIsAncestor reports whether ancestor is an ancestor of descendant in
-	// endpoint's own object graph (ignoring git replace refs). Returns false,
-	// nil when either commit is absent from the remote repository.
+	// endpoint's own unmodified object graph. Returns false, nil when either
+	// commit is absent from the remote repository.
 	RemoteIsAncestor(ctx context.Context, endpoint RemoteEndpoint, ancestor, descendant string) (bool, error)
 
 	// OutgoingCommits returns every commit reachable from reviewed (following
-	// all parents, ignoring git replace refs) and not reachable from any commit
-	// in excludes that exists locally in repo.
+	// all parents on the unmodified object graph) and not reachable from any
+	// commit in excludes that exists locally in repo.
 	OutgoingCommits(ctx context.Context, repo, reviewed string, excludes []string) ([]string, error)
 
 	// RemoteRefs queries endpoint for the exact direct ref values of refs.
 	// Missing refs are omitted; symbolic refs return ErrSymbolicRef.
 	RemoteRefs(ctx context.Context, repo string, endpoint RemoteEndpoint, refs ...string) (map[string]string, error)
 
-	// Push atomically updates req.Ref on req.Endpoint from req.ExpectedOld to
-	// req.Commit without force (rejecting non-fast-forward updates and deletes).
+	// Push atomically transfers objects and commits a no-deref, non-force ref
+	// transaction updating req.Ref from req.ExpectedOld to req.Commit while
+	// verifying every predicate in req.VerifyRefs.
 	Push(ctx context.Context, req PushRequest) error
 }
 
 // GitCLI implements Git against the local git binary with replace refs
-// disabled and atomic receive-pack CAS for local repositories.
+// disabled, graft/shallow overrides refused, and atomic update-ref transactions
+// for exact local bare repositories (supporting both SHA-1 and SHA-256).
 type GitCLI struct{}
 
-// gitCleanEnv strips outer Git repository/protocol override variables so every
-// invocation targets only the explicit repository and never applies replace
-// refs or prompts interactively.
+// gitCleanEnv strips outer Git repository/graft/protocol override variables so
+// every invocation targets only the explicit repository and never applies
+// replace refs, external graft files, or interactive prompts.
 func gitCleanEnv() []string {
 	strip := map[string]bool{
 		"GIT_DIR":                          true,
@@ -108,6 +119,7 @@ func gitCleanEnv() []string {
 		"GIT_OBJECT_DIRECTORY":             true,
 		"GIT_ALTERNATE_OBJECT_DIRECTORIES": true,
 		"GIT_COMMON_DIR":                   true,
+		"GIT_GRAFT_FILE":                   true,
 		"GIT_TERMINAL_PROMPT":              true,
 		"GIT_NO_REPLACE_OBJECTS":           true,
 		"GIT_PROTOCOL":                     true,
@@ -162,6 +174,41 @@ func (GitCLI) isGitRepo(ctx context.Context, repo string) error {
 	_, stderr, _, err := runGit(ctx, repo, nil, "rev-parse", "--git-dir")
 	if err != nil {
 		return fmt.Errorf("open git repo %s: %s", repo, strings.TrimSpace(stderr))
+	}
+	return nil
+}
+
+// checkNoGraphOverridesInRepo refuses repositories containing info/grafts or
+// shallow files, which alter rev-list / merge-base ancestry even when
+// --no-replace-objects is active.
+func checkNoGraphOverridesInRepo(ctx context.Context, repo string) error {
+	for _, rel := range []string{"info/grafts", "shallow"} {
+		stdout, stderr, _, err := runGit(ctx, repo, nil, "rev-parse", "--path-format=absolute", "--git-path", rel)
+		if err != nil {
+			return fmt.Errorf("inspect %s in %s: %s", rel, repo, strings.TrimSpace(stderr))
+		}
+		p := strings.TrimSpace(stdout)
+		if p != "" {
+			if _, statErr := os.Stat(p); statErr == nil {
+				return fmt.Errorf("%w: %s present in %s", ErrGraphOverride, rel, repo)
+			}
+		}
+	}
+	return nil
+}
+
+func checkNoGraphOverridesInGitDir(ctx context.Context, gitDir string) error {
+	for _, rel := range []string{"info/grafts", "shallow"} {
+		stdout, stderr, _, err := runGitDir(ctx, gitDir, nil, "rev-parse", "--path-format=absolute", "--git-path", rel)
+		if err != nil {
+			return fmt.Errorf("%w: inspect %s in %s: %s", ErrRemoteUnreachable, rel, gitDir, strings.TrimSpace(stderr))
+		}
+		p := strings.TrimSpace(stdout)
+		if p != "" {
+			if _, statErr := os.Stat(p); statErr == nil {
+				return fmt.Errorf("%w: %s present in %s", ErrGraphOverride, rel, gitDir)
+			}
+		}
 	}
 	return nil
 }
@@ -253,14 +300,33 @@ func (g GitCLI) ResolveRemote(ctx context.Context, repo, remote string) (RemoteE
 		}
 		return RemoteEndpoint{}, fmt.Errorf("%w: stat %s: %v", ErrRemoteUnreachable, localPath, err)
 	}
-	gitDirOut, stderr, _, err := runGit(ctx, localPath, nil, "rev-parse", "--path-format=absolute", "--git-dir")
+
+	// Resolve exact git directory WITHOUT parent-directory discovery (-C walkup)
+	// and require an exact local bare repository.
+	resolvedOut, stderr, _, err := execGit(ctx, nil, "--no-replace-objects", "rev-parse", "--resolve-git-dir", localPath)
 	if err != nil {
-		return RemoteEndpoint{}, fmt.Errorf("%w: %s: %s", ErrRemoteUnreachable, localPath, strings.TrimSpace(stderr))
+		return RemoteEndpoint{}, fmt.Errorf("%w: %s is not a git directory: %s", ErrRemoteUnreachable, localPath, strings.TrimSpace(stderr))
 	}
-	absGitDir := strings.TrimSpace(gitDirOut)
+	absGitDir := strings.TrimSpace(resolvedOut)
+	if !filepath.IsAbs(absGitDir) {
+		absGitDir, err = filepath.Abs(absGitDir)
+		if err != nil {
+			return RemoteEndpoint{}, fmt.Errorf("%w: abs %s: %v", ErrRemoteUnreachable, absGitDir, err)
+		}
+	}
+	bareOut, bareErr, _, err := runGitDir(ctx, absGitDir, nil, "rev-parse", "--is-bare-repository")
+	if err != nil {
+		return RemoteEndpoint{}, fmt.Errorf("%w: check bare %s: %s", ErrRemoteUnreachable, absGitDir, strings.TrimSpace(bareErr))
+	}
+	if strings.TrimSpace(bareOut) != "true" {
+		return RemoteEndpoint{}, fmt.Errorf("%w: %s is not a bare repository", ErrRemoteUnreachable, localPath)
+	}
 	canonical, err := filepath.EvalSymlinks(absGitDir)
 	if err != nil {
 		return RemoteEndpoint{}, fmt.Errorf("%w: canonicalize %s: %v", ErrRemoteUnreachable, absGitDir, err)
+	}
+	if err := checkNoGraphOverridesInGitDir(ctx, canonical); err != nil {
+		return RemoteEndpoint{}, err
 	}
 	return RemoteEndpoint{
 		CanonicalID: canonical,
@@ -268,12 +334,34 @@ func (g GitCLI) ResolveRemote(ctx context.Context, repo, remote string) (RemoteE
 	}, nil
 }
 
+// parseRawCommitParents extracts parent OIDs directly from raw `git cat-file
+// commit <oid>` headers, ignoring grafts and replace refs.
+func parseRawCommitParents(raw string) ([]string, error) {
+	var parents []string
+	for _, line := range strings.Split(raw, "\n") {
+		if line == "" {
+			break // end of commit header block
+		}
+		if rest, ok := strings.CutPrefix(line, "parent "); ok {
+			oid, err := validateOID(strings.TrimSpace(rest))
+			if err != nil {
+				return nil, err
+			}
+			parents = append(parents, oid)
+		}
+	}
+	return parents, nil
+}
+
 func (g GitCLI) CommitParents(ctx context.Context, repo, oid string) ([]string, bool, error) {
 	norm, err := validateOID(oid)
 	if err != nil {
 		return nil, false, err
 	}
-	stdout, stderr, _, err := runGit(ctx, repo, nil, "cat-file", "-t", norm)
+	if err := checkNoGraphOverridesInRepo(ctx, repo); err != nil {
+		return nil, false, err
+	}
+	stdout, _, _, err := runGit(ctx, repo, nil, "cat-file", "-t", norm)
 	if err != nil {
 		if repoErr := g.isGitRepo(ctx, repo); repoErr != nil {
 			return nil, false, repoErr
@@ -283,21 +371,13 @@ func (g GitCLI) CommitParents(ctx context.Context, repo, oid string) ([]string, 
 	if strings.TrimSpace(stdout) != "commit" {
 		return nil, false, nil
 	}
-	pOut, pErr, _, err := runGit(ctx, repo, nil, "rev-list", "--parents", "-n", "1", norm)
+	rawCommit, rawErr, _, err := runGit(ctx, repo, nil, "cat-file", "commit", norm)
 	if err != nil {
-		return nil, false, fmt.Errorf("inspect parents of %s: %s", norm, strings.TrimSpace(pErr))
+		return nil, false, fmt.Errorf("read raw commit %s: %s", norm, strings.TrimSpace(rawErr))
 	}
-	fields := strings.Fields(strings.TrimSpace(pOut))
-	if len(fields) == 0 || fields[0] != norm {
-		return nil, false, fmt.Errorf("unexpected rev-list output for %s: %q (stderr: %s)", norm, strings.TrimSpace(pOut), strings.TrimSpace(stderr))
-	}
-	parents := make([]string, 0, len(fields)-1)
-	for _, p := range fields[1:] {
-		pNorm, pErr := validateOID(p)
-		if pErr != nil {
-			return nil, false, fmt.Errorf("invalid parent OID for %s: %w", norm, pErr)
-		}
-		parents = append(parents, pNorm)
+	parents, err := parseRawCommitParents(rawCommit)
+	if err != nil {
+		return nil, false, fmt.Errorf("parse raw parents of %s: %w", norm, err)
 	}
 	return parents, true, nil
 }
@@ -342,6 +422,9 @@ func (g GitCLI) IsAncestor(ctx context.Context, repo, ancestor, descendant strin
 	if err != nil {
 		return false, err
 	}
+	if err := checkNoGraphOverridesInRepo(ctx, repo); err != nil {
+		return false, err
+	}
 	ancOK, err := g.commitExists(ctx, repo, anc)
 	if err != nil {
 		return false, err
@@ -376,6 +459,9 @@ func (GitCLI) RemoteIsAncestor(ctx context.Context, endpoint RemoteEndpoint, anc
 	}
 	desc, err := validateOID(descendant)
 	if err != nil {
+		return false, err
+	}
+	if err := checkNoGraphOverridesInGitDir(ctx, endpoint.GitDir); err != nil {
 		return false, err
 	}
 	ancOK, err := commitExistsInGitDir(ctx, endpoint.GitDir, anc)
@@ -451,6 +537,9 @@ func (g GitCLI) filterExistingCommits(ctx context.Context, repo string, oids []s
 func (g GitCLI) OutgoingCommits(ctx context.Context, repo, reviewed string, excludes []string) ([]string, error) {
 	rev, err := validateOID(reviewed)
 	if err != nil {
+		return nil, err
+	}
+	if err := checkNoGraphOverridesInRepo(ctx, repo); err != nil {
 		return nil, err
 	}
 	validExcludes, err := g.filterExistingCommits(ctx, repo, excludes)
@@ -560,53 +649,73 @@ func (GitCLI) RemoteRefs(ctx context.Context, _ string, endpoint RemoteEndpoint,
 	return found, nil
 }
 
-// buildReceivePackArgs builds the non-force, non-delete git receive-pack
-// command line for atomic CAS delivery into a local repository.
-func buildReceivePackArgs(gitDir string) ([]string, error) {
+func objectFormatForRepo(ctx context.Context, repo string) (string, error) {
+	out, stderr, _, err := runGit(ctx, repo, nil, "rev-parse", "--show-object-format")
+	if err != nil {
+		return "", fmt.Errorf("detect object format for %s: %s", repo, strings.TrimSpace(stderr))
+	}
+	return strings.TrimSpace(out), nil
+}
+
+func objectFormatForGitDir(ctx context.Context, gitDir string) (string, error) {
+	out, stderr, _, err := runGitDir(ctx, gitDir, nil, "rev-parse", "--show-object-format")
+	if err != nil {
+		return "", fmt.Errorf("%w: detect object format for %s: %s", ErrRemoteUnreachable, gitDir, strings.TrimSpace(stderr))
+	}
+	return strings.TrimSpace(out), nil
+}
+
+func expectedOIDLength(objectFormat string) (int, error) {
+	switch objectFormat {
+	case "sha1":
+		return 40, nil
+	case "sha256":
+		return 64, nil
+	default:
+		return 0, fmt.Errorf("unsupported git object format %q", objectFormat)
+	}
+}
+
+// buildUpdateRefArgs constructs the git update-ref --stdin transaction command
+// line (zero force flags, replace objects disabled).
+func buildUpdateRefArgs(gitDir string) ([]string, error) {
 	if strings.TrimSpace(gitDir) == "" {
 		return nil, fmt.Errorf("%w: empty remote git dir", ErrRemoteUnreachable)
 	}
 	return []string{
 		"--no-replace-objects",
-		"-c", "receive.denyNonFastForwards=true",
-		"-c", "receive.denyDeletes=true",
-		"receive-pack",
-		gitDir,
+		"--git-dir", gitDir,
+		"update-ref", "--stdin",
 	}, nil
 }
 
-func formatPktLine(payload []byte) []byte {
-	hdr := fmt.Sprintf("%04x", len(payload)+4)
-	out := make([]byte, 4+len(payload))
-	copy(out[:4], hdr)
-	copy(out[4:], payload)
-	return out
+func allRemoteCommitOIDs(ctx context.Context, gitDir string) ([]string, error) {
+	stdout, stderr, _, err := runGitDir(ctx, gitDir, nil, "for-each-ref", "--format=%(objectname)")
+	if err != nil {
+		return nil, fmt.Errorf("%w: list remote refs %s: %s", ErrRemoteUnreachable, gitDir, strings.TrimSpace(stderr))
+	}
+	var oids []string
+	for _, line := range strings.Split(stdout, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if oid, err := validateOID(line); err == nil {
+			oids = append(oids, oid)
+		}
+	}
+	return oids, nil
 }
 
-func readPktLine(r *bufio.Reader) (payload []byte, flush bool, err error) {
-	var hdr [4]byte
-	if _, err := io.ReadFull(r, hdr[:]); err != nil {
-		return nil, false, err
-	}
-	if string(hdr[:]) == "0000" {
-		return nil, true, nil
-	}
-	n, err := strconv.ParseInt(string(hdr[:]), 16, 32)
-	if err != nil || n < 4 || n > 65520 {
-		return nil, false, fmt.Errorf("invalid pkt-line header %q", string(hdr[:]))
-	}
-	buf := make([]byte, n-4)
-	if _, err := io.ReadFull(r, buf); err != nil {
-		return nil, false, err
-	}
-	return buf, false, nil
-}
-
-// Push atomically updates req.Ref on req.Endpoint from req.ExpectedOld to
-// req.Commit via git receive-pack with receive.denyNonFastForwards=true and
-// receive.denyDeletes=true. ExpectedOld is bound directly into the receive-pack
-// ref transaction so concurrent base movement (even to an ancestor of req.Commit)
-// is rejected atomically without using any force flag.
+// Push transfers objects from req.Repo into req.Endpoint and commits a single
+// atomic, no-deref `git update-ref --stdin` transaction that:
+//  1. verifies object-format compatibility (SHA-1 or SHA-256) and no graph overrides;
+//  2. enforces fast-forward against req.ExpectedOld before touching the bare repo;
+//  3. prepares exclusive ref locks on req.Ref (with ExpectedOld CAS) and every
+//     predicate in req.VerifyRefs (e.g. remote base for preexisting exclusion);
+//  4. checks that req.Ref and all verified refs are direct (non-symbolic) refs
+//     WHILE those exclusive locks are held, aborting if any is symbolic;
+//  5. commits atomically without force.
 func (g GitCLI) Push(ctx context.Context, req PushRequest) error {
 	commit, err := validateOID(req.Commit)
 	if err != nil {
@@ -622,91 +731,89 @@ func (g GitCLI) Push(ctx context.Context, req PushRequest) error {
 			return err
 		}
 	}
-	if err := checkNotSymref(ctx, req.Endpoint.GitDir, req.Ref); err != nil {
+	if err := checkNoGraphOverridesInRepo(ctx, req.Repo); err != nil {
 		return err
 	}
-	rpArgs, err := buildReceivePackArgs(req.Endpoint.GitDir)
-	if err != nil {
+	if err := checkNoGraphOverridesInGitDir(ctx, req.Endpoint.GitDir); err != nil {
 		return err
 	}
 
-	cmd := exec.CommandContext(ctx, "git", rpArgs...)
-	cmd.Env = gitCleanEnv()
-	stdin, err := cmd.StdinPipe()
+	// Enforce matching object format (SHA-1 vs SHA-256) before transferring objects.
+	srcFmt, err := objectFormatForRepo(ctx, req.Repo)
 	if err != nil {
-		return fmt.Errorf("receive-pack stdin pipe: %w", err)
+		return err
 	}
-	stdout, err := cmd.StdoutPipe()
+	dstFmt, err := objectFormatForGitDir(ctx, req.Endpoint.GitDir)
 	if err != nil {
-		return fmt.Errorf("receive-pack stdout pipe: %w", err)
+		return err
 	}
-	var stderrBuf bytes.Buffer
-	cmd.Stderr = &stderrBuf
-
-	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("start receive-pack %s: %w", req.Endpoint.GitDir, err)
+	if srcFmt != dstFmt {
+		return fmt.Errorf("object format mismatch: repo is %s, remote is %s", srcFmt, dstFmt)
+	}
+	oidLen, err := expectedOIDLength(dstFmt)
+	if err != nil {
+		return err
+	}
+	if len(commit) != oidLen {
+		return fmt.Errorf("commit OID %s length %d does not match %s (%d)", commit, len(commit), dstFmt, oidLen)
+	}
+	if expectedOld != "" && len(expectedOld) != oidLen {
+		return fmt.Errorf("expected old OID %s length %d does not match %s (%d)", expectedOld, len(expectedOld), dstFmt, oidLen)
 	}
 
-	abortAndWait := func(cause error) error {
-		_, _ = stdin.Write([]byte("0000"))
-		_ = stdin.Close()
-		_, _ = io.Copy(io.Discard, stdout)
-		_ = cmd.Wait()
-		return cause
-	}
-
-	br := bufio.NewReader(stdout)
-	advertised := make(map[string]string)
-	var haveOIDs []string
-	hasReportStatus := false
-	firstLine := true
-	for {
-		line, flush, err := readPktLine(br)
+	// Defense-in-depth: never allow a non-fast-forward transition even if Push is
+	// called directly.
+	if expectedOld != "" && expectedOld != commit {
+		ok, err := g.IsAncestor(ctx, req.Repo, expectedOld, commit)
 		if err != nil {
-			return abortAndWait(fmt.Errorf("read receive-pack advertisement: %w (stderr: %s)", err, strings.TrimSpace(stderrBuf.String())))
+			return err
 		}
-		if flush {
-			break
-		}
-		raw := string(line)
-		if firstLine {
-			firstLine = false
-			head, caps, hasNul := strings.Cut(raw, "\x00")
-			if hasNul {
-				for _, c := range strings.Fields(caps) {
-					if c == "report-status" {
-						hasReportStatus = true
-					}
-				}
-			}
-			raw = head
-		}
-		raw = strings.TrimRight(raw, "\r\n")
-		oidStr, refName, ok := strings.Cut(raw, " ")
 		if !ok {
-			continue
+			return fmt.Errorf("non-fast-forward update refused: %s is not an ancestor of %s", expectedOld, commit)
 		}
-		if refName == "capabilities^{}" {
-			continue
-		}
-		if normOID, oErr := validateOID(oidStr); oErr == nil {
-			advertised[refName] = normOID
-			haveOIDs = append(haveOIDs, normOID)
-		}
-	}
-	if !hasReportStatus {
-		return abortAndWait(errors.New("receive-pack did not advertise report-status capability"))
-	}
-	if advertised[req.Ref] != expectedOld {
-		return abortAndWait(fmt.Errorf("%w: %s is at %q, expected %q", ErrCASMismatch, req.Ref, advertised[req.Ref], expectedOld))
-	}
-	if err := checkNotSymref(ctx, req.Endpoint.GitDir, req.Ref); err != nil {
-		return abortAndWait(err)
 	}
 
-	validHaves, err := g.filterExistingCommits(ctx, req.Repo, haveOIDs)
+	// Validate and sort any extra verify-only predicates (e.g., base ref).
+	verifyNames := make([]string, 0, len(req.VerifyRefs))
+	verifyClean := make(map[string]string, len(req.VerifyRefs))
+	for ref, oid := range req.VerifyRefs {
+		if ref == "" || ref == req.Ref {
+			continue
+		}
+		if err := validateFullRef(ref); err != nil {
+			return err
+		}
+		normOID, err := validateOID(oid)
+		if err != nil {
+			return err
+		}
+		if len(normOID) != oidLen {
+			return fmt.Errorf("verify ref %s OID %s length does not match %s", ref, normOID, dstFmt)
+		}
+		verifyNames = append(verifyNames, ref)
+		verifyClean[ref] = normOID
+	}
+	slices.Sort(verifyNames)
+
+	// Fast pre-check before transferring objects into the bare repo.
+	if err := checkNotSymref(ctx, req.Endpoint.GitDir, req.Ref); err != nil {
+		return err
+	}
+	for _, ref := range verifyNames {
+		if err := checkNotSymref(ctx, req.Endpoint.GitDir, ref); err != nil {
+			return err
+		}
+	}
+
+	// Transfer commit + reachable objects to the bare repository without
+	// modifying any refs yet.
+	remoteOIDs, err := allRemoteCommitOIDs(ctx, req.Endpoint.GitDir)
 	if err != nil {
-		return abortAndWait(err)
+		return err
+	}
+	validHaves, err := g.filterExistingCommits(ctx, req.Repo, remoteOIDs)
+	if err != nil {
+		return err
 	}
 	var packIn bytes.Buffer
 	packIn.WriteString(commit)
@@ -723,69 +830,141 @@ func (g GitCLI) Push(ctx context.Context, req PushRequest) error {
 	packCmd.Stdout = &packOut
 	packCmd.Stderr = &packErr
 	if err := packCmd.Run(); err != nil {
-		return abortAndWait(fmt.Errorf("pack-objects for %s: %v (%s)", commit, err, strings.TrimSpace(packErr.String())))
+		return fmt.Errorf("pack-objects for %s: %v (%s)", commit, err, strings.TrimSpace(packErr.String()))
+	}
+	if _, idxErr, _, err := runGitDir(ctx, req.Endpoint.GitDir, packOut.Bytes(), "index-pack", "--stdin"); err != nil {
+		return fmt.Errorf("index-pack into %s: %v (%s)", req.Endpoint.GitDir, err, strings.TrimSpace(idxErr))
 	}
 
+	// Execute one atomic no-deref ref transaction:
+	//   start -> option no-deref -> verify predicates -> update target -> prepare
+	// While `prepare` holds exclusive locks on every involved ref, verify none
+	// of them is a symbolic ref, then commit (or abort cleanly with zero writes).
+	return commitAtomicRefUpdate(ctx, req.Endpoint.GitDir, req.Ref, commit, expectedOld, oidLen, verifyNames, verifyClean)
+}
+
+func commitAtomicRefUpdate(
+	ctx context.Context,
+	gitDir, ref, commit, expectedOld string,
+	oidLen int,
+	verifyNames []string,
+	verifyClean map[string]string,
+) error {
+	txArgs, err := buildUpdateRefArgs(gitDir)
+	if err != nil {
+		return err
+	}
+	cmd := exec.CommandContext(ctx, "git", txArgs...)
+	cmd.Env = gitCleanEnv()
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return fmt.Errorf("update-ref stdin pipe: %w", err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return fmt.Errorf("update-ref stdout pipe: %w", err)
+	}
+	var stderrBuf bytes.Buffer
+	cmd.Stderr = &stderrBuf
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("start update-ref %s: %w", gitDir, err)
+	}
+
+	br := bufio.NewReader(stdout)
 	oldWire := expectedOld
 	if oldWire == "" {
-		oldWire = strings.Repeat("0", len(commit))
+		oldWire = strings.Repeat("0", oidLen)
 	}
-	cmdLine := fmt.Sprintf("%s %s %s\x00report-status\n", oldWire, commit, req.Ref)
-	_, writeErr := stdin.Write(formatPktLine([]byte(cmdLine)))
-	if writeErr == nil {
-		_, writeErr = stdin.Write([]byte("0000"))
-	}
-	if writeErr == nil {
-		_, writeErr = stdin.Write(packOut.Bytes())
-	}
-	closeErr := stdin.Close()
 
-	var statusLines []string
-	for {
-		line, flush, rErr := readPktLine(br)
-		if errors.Is(rErr, io.EOF) || flush {
-			break
-		}
-		if rErr != nil {
-			_ = cmd.Wait()
-			return fmt.Errorf("read receive-pack status: %w (stderr: %s)", rErr, strings.TrimSpace(stderrBuf.String()))
-		}
-		statusLines = append(statusLines, strings.TrimRight(string(line), "\r\n"))
+	var txBuf strings.Builder
+	txBuf.WriteString("start\n")
+	txBuf.WriteString("option no-deref\n")
+	for _, vRef := range verifyNames {
+		fmt.Fprintf(&txBuf, "verify %s %s\n", vRef, verifyClean[vRef])
 	}
+	fmt.Fprintf(&txBuf, "update %s %s %s\n", ref, commit, oldWire)
+	txBuf.WriteString("prepare\n")
+
+	if _, wErr := io.WriteString(stdin, txBuf.String()); wErr != nil {
+		_ = stdin.Close()
+		_, _ = io.Copy(io.Discard, br)
+		_ = cmd.Wait()
+		return classifyUpdateRefError(ref, stderrBuf.String(), wErr)
+	}
+
+	startLine, rErr := br.ReadString('\n')
+	if rErr != nil || strings.TrimSpace(startLine) != "start: ok" {
+		_ = stdin.Close()
+		_, _ = io.Copy(io.Discard, br)
+		waitErr := cmd.Wait()
+		return classifyUpdateRefError(ref, stderrBuf.String(), firstErr(rErr, waitErr))
+	}
+
+	prepLine, rErr := br.ReadString('\n')
+	if rErr != nil || strings.TrimSpace(prepLine) != "prepare: ok" {
+		_ = stdin.Close()
+		_, _ = io.Copy(io.Discard, br)
+		waitErr := cmd.Wait()
+		return classifyUpdateRefError(ref, stderrBuf.String(), firstErr(rErr, waitErr))
+	}
+
+	abortTx := func(cause error) error {
+		_, _ = io.WriteString(stdin, "abort\n")
+		_ = stdin.Close()
+		_, _ = io.Copy(io.Discard, br)
+		_ = cmd.Wait()
+		return cause
+	}
+
+	// Exclusive locks are now held on ref and every verified ref: re-check
+	// direct ref identity before committing so no concurrent symref flip can
+	// slip between check and commit.
+	if err := checkNotSymref(ctx, gitDir, ref); err != nil {
+		return abortTx(err)
+	}
+	for _, vRef := range verifyNames {
+		if err := checkNotSymref(ctx, gitDir, vRef); err != nil {
+			return abortTx(err)
+		}
+	}
+
+	if _, wErr := io.WriteString(stdin, "commit\n"); wErr != nil {
+		_ = stdin.Close()
+		_, _ = io.Copy(io.Discard, br)
+		_ = cmd.Wait()
+		return fmt.Errorf("commit update-ref %s: %w (stderr: %s)", ref, wErr, strings.TrimSpace(stderrBuf.String()))
+	}
+	_ = stdin.Close()
+	commitLine, cErr := br.ReadString('\n')
+	_, _ = io.Copy(io.Discard, br)
 	waitErr := cmd.Wait()
-
-	unpackOK := false
-	refOK := false
-	var ngReason string
-	for _, sl := range statusLines {
-		switch {
-		case sl == "unpack ok":
-			unpackOK = true
-		case strings.HasPrefix(sl, "unpack "):
-			return fmt.Errorf("receive-pack unpack failed: %s", sl)
-		case sl == "ok "+req.Ref:
-			refOK = true
-		case strings.HasPrefix(sl, "ng "+req.Ref+" "):
-			ngReason = strings.TrimPrefix(sl, "ng "+req.Ref+" ")
-		}
-	}
-	if ngReason != "" {
-		if strings.Contains(ngReason, "incorrect old value") || strings.Contains(ngReason, "lock ref failed") {
-			return fmt.Errorf("%w: receive-pack rejected %s: %s", ErrCASMismatch, req.Ref, ngReason)
-		}
-		return fmt.Errorf("receive-pack rejected %s: %s", req.Ref, ngReason)
-	}
-	if writeErr != nil {
-		return fmt.Errorf("write receive-pack stream: %w (stderr: %s)", writeErr, strings.TrimSpace(stderrBuf.String()))
-	}
-	if closeErr != nil {
-		return fmt.Errorf("close receive-pack stdin: %w", closeErr)
-	}
-	if waitErr != nil {
-		return fmt.Errorf("receive-pack exited with error: %w (stderr: %s)", waitErr, strings.TrimSpace(stderrBuf.String()))
-	}
-	if !unpackOK || !refOK {
-		return fmt.Errorf("receive-pack missing ok status for %s (lines=%v, stderr=%s)", req.Ref, statusLines, strings.TrimSpace(stderrBuf.String()))
+	if cErr != nil || waitErr != nil || strings.TrimSpace(commitLine) != "commit: ok" {
+		return fmt.Errorf("commit update-ref %s failed: line=%q err=%v (stderr: %s)", ref, strings.TrimSpace(commitLine), firstErr(cErr, waitErr), strings.TrimSpace(stderrBuf.String()))
 	}
 	return nil
+}
+
+func firstErr(a, b error) error {
+	if a != nil {
+		return a
+	}
+	return b
+}
+
+func classifyUpdateRefError(ref, stderr string, cause error) error {
+	msg := strings.TrimSpace(stderr)
+	lower := strings.ToLower(msg)
+	switch {
+	case strings.Contains(lower, "via symref"):
+		return fmt.Errorf("%w: %s", ErrSymbolicRef, msg)
+	case strings.Contains(lower, "but expected "),
+		strings.Contains(lower, "reference already exists"),
+		strings.Contains(lower, "does not exist"):
+		return fmt.Errorf("%w: %s", ErrCASMismatch, msg)
+	default:
+		if msg != "" {
+			return fmt.Errorf("update-ref %s: %s", ref, msg)
+		}
+		return fmt.Errorf("update-ref %s: %w", ref, cause)
+	}
 }

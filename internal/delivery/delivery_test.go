@@ -136,24 +136,21 @@ func (h hookGit) Push(ctx context.Context, req PushRequest) error {
 	return err
 }
 
-func TestBuildReceivePackArgsNeverUsesForce(t *testing.T) {
-	args, err := buildReceivePackArgs("/tmp/up.git")
+func TestBuildUpdateRefArgsNeverUsesForce(t *testing.T) {
+	args, err := buildUpdateRefArgs("/tmp/up.git")
 	if err != nil {
-		t.Fatalf("buildReceivePackArgs: %v", err)
+		t.Fatalf("buildUpdateRefArgs: %v", err)
 	}
 	for _, arg := range args {
 		if arg == "-f" || arg == "--force" || strings.HasPrefix(arg, "--force-with-lease") || strings.HasPrefix(arg, "+") {
-			t.Fatalf("receive-pack args must never use force flags, got %v", args)
+			t.Fatalf("update-ref args must never use force flags, got %v", args)
 		}
 	}
 	if !slices.Contains(args, "--no-replace-objects") {
 		t.Fatalf("expected --no-replace-objects in %v", args)
 	}
-	if !slices.Contains(args, "receive.denyNonFastForwards=true") {
-		t.Fatalf("expected receive.denyNonFastForwards=true in %v", args)
-	}
-	if !slices.Contains(args, "receive.denyDeletes=true") {
-		t.Fatalf("expected receive.denyDeletes=true in %v", args)
+	if !slices.Contains(args, "update-ref") || !slices.Contains(args, "--stdin") {
+		t.Fatalf("expected update-ref --stdin in %v", args)
 	}
 }
 
@@ -626,6 +623,265 @@ func TestProposeRefusesSymbolicDestinationRef(t *testing.T) {
 	}
 	if got := remoteRefOrEmpty(t, f.remote, "refs/heads/main"); got != f.baseB {
 		t.Fatalf("main moved through raced symbolic ref: got %q, want %q", got, f.baseB)
+	}
+
+	// Round 2 S2 regression: even when a direct ref at B is replaced by a
+	// symbolic alias to main (also at B) or to another ref at the exact
+	// transaction boundary, commitAtomicRefUpdate's prepare-locked symref check
+	// aborts with ErrSymbolicRef and leaves both refs untouched.
+	mustGit(t, f.repo, "push", "-q", f.remote, commitA+":refs/heads/seed-obj")
+	mustGit(t, f.remote, "symbolic-ref", "refs/heads/feat/tx-alias", "refs/heads/main")
+	if err := commitAtomicRefUpdate(context.Background(), f.remote, "refs/heads/feat/tx-alias", commitA, f.baseB, 40, nil, nil); !errors.Is(err, ErrSymbolicRef) {
+		t.Fatalf("commitAtomicRefUpdate on symref -> main: got %v, want ErrSymbolicRef", err)
+	}
+	if got := remoteRefOrEmpty(t, f.remote, "refs/heads/main"); got != f.baseB {
+		t.Fatalf("main mutated by commitAtomicRefUpdate on symref: got %q, want %q", got, f.baseB)
+	}
+	symTarget := strings.TrimSpace(mustGit(t, f.remote, "symbolic-ref", "-q", "refs/heads/feat/tx-alias"))
+	if symTarget != "refs/heads/main" {
+		t.Fatalf("aborted symref was modified: got %q, want refs/heads/main", symTarget)
+	}
+}
+
+// Regression for Round 2 S3: .git/info/grafts must not spoof land merge parents
+// or hide preexisting commits from reachability.
+func TestGraftFileCannotSpoofLandParentsOrHidePreexisting(t *testing.T) {
+	f := newBareFixture(t)
+	f.checkoutNew("feat/s1", f.baseB)
+	commitI := f.commit("I")
+	commitC := f.commit("C-single-raw-parent-I")
+
+	// Install .git/info/grafts making single-parent C appear to have parents (B, I).
+	graftPath := filepath.Join(f.repo, ".git", "info", "grafts")
+	if err := os.WriteFile(graftPath, []byte(commitC+" "+f.baseB+" "+commitI+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	receiptsPath := filepath.Join(f.dir, "receipts.jsonl")
+	pub := Publisher{Git: GitCLI{}, Now: fixedClock()}
+	resLand := pub.Publish(context.Background(), Request{
+		Repo: f.repo, Remote: f.remote,
+		Allowance: Allowance{
+			GrantSHA256: "g0", Revision: 1, Mode: ModeLand,
+			RefPrefix: "refs/heads/feat/", Base: "refs/heads/main", OpenedBase: f.baseB,
+		},
+		Reviewed: commitC, TargetRef: "refs/heads/main", OpID: "op-graft-land", ReceiptsPath: receiptsPath,
+	})
+	if resLand.Status != StatusRefused || resLand.ExitCode() != 1 {
+		t.Fatalf("grafted single-parent commit must be refused for land: got %+v", resLand)
+	}
+	if got := remoteRefOrEmpty(t, f.remote, "refs/heads/main"); got != f.baseB {
+		t.Fatalf("main mutated via graft-spoofed commit: got %q, want %q", got, f.baseB)
+	}
+}
+
+// Regression for Round 2 S4: ResolveRemote must not walk up from an ordinary
+// subdirectory inside a worktree and publish into its enclosing .git directory.
+func TestResolveRemoteRefusesNonBareSubdirectory(t *testing.T) {
+	f := newBareFixture(t)
+	f.checkoutNew("feat/s1", f.baseB)
+	commitA := f.commit("A")
+
+	subdir := filepath.Join(f.repo, "nested", "dir")
+	if err := os.MkdirAll(subdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	receiptsPath := filepath.Join(f.dir, "receipts.jsonl")
+	pub := Publisher{Git: GitCLI{}, Now: fixedClock()}
+
+	for _, target := range []string{subdir, f.repo, filepath.Join(f.repo, ".git")} {
+		res := pub.Publish(context.Background(), Request{
+			Repo: f.repo, Remote: target,
+			Allowance: Allowance{
+				GrantSHA256: "g0", Revision: 1, Mode: ModePropose,
+				RefPrefix: "refs/heads/feat/", Base: "refs/heads/main", OpenedBase: f.baseB,
+			},
+			Reviewed: commitA, TargetRef: "refs/heads/feat/walkup", OpID: "op-" + filepath.Base(target), ReceiptsPath: receiptsPath,
+		})
+		if res.Status == StatusPublished || res.ExitCode() == 0 {
+			t.Fatalf("non-bare remote %q must not publish: got %+v", target, res)
+		}
+	}
+	if got := remoteRefOrEmpty(t, filepath.Join(f.repo, ".git"), "refs/heads/feat/walkup"); got != "" {
+		t.Fatalf("source worktree .git received ref via walkup: %q", got)
+	}
+}
+
+// Regression for Round 2 S6: a legacy 7-field receipt lacking remote identity
+// must NOT authorize a stacked parent on another destination.
+func TestLegacyReceiptWithoutRemoteCannotCoverAnotherRemote(t *testing.T) {
+	f := newBareFixture(t)
+	f.checkoutNew("feat/f", f.baseB)
+	commitF := f.commit("F-preexisting")
+	commitChild := f.commit("Child-of-F")
+
+	receiptsPath := filepath.Join(f.dir, "legacy-receipts.jsonl")
+	legacyLine := `{"op_id":"op-legacy","grant_sha256":"g0","revision":1,"ref":"refs/heads/feat/f","old":"","new":"` + commitF + `","time":"2026-12-17T08:30:00Z"}` + "\n"
+	if err := os.WriteFile(receiptsPath, []byte(legacyLine), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	pub := Publisher{Git: GitCLI{}, Now: fixedClock()}
+	res := pub.Publish(context.Background(), Request{
+		Repo: f.repo, Remote: f.remote,
+		Allowance: Allowance{
+			GrantSHA256: "g0", Revision: 1, Mode: ModePropose,
+			RefPrefix: "refs/heads/feat/", Base: "refs/heads/main", OpenedBase: f.baseB,
+			Preexisting: []string{commitF},
+		},
+		Reviewed: commitChild, TargetRef: "refs/heads/feat/child", OpID: "op-child", ReceiptsPath: receiptsPath,
+	})
+	if res.Status != StatusRefused || res.ExitCode() != 1 {
+		t.Fatalf("legacy receipt without remote must not authorize preexisting F: got %+v", res)
+	}
+	if got := remoteRefOrEmpty(t, f.remote, "refs/heads/feat/child"); got != "" {
+		t.Fatalf("remote mutated despite legacy cross-remote receipt: %q", got)
+	}
+}
+
+// Regression for Round 2 S8: a known ErrCASMismatch rejection must NEVER be
+// credited as published even when another writer concurrently installed the
+// exact candidate commit A on the target ref.
+func TestKnownCASRejectNeverCreditedWhenOtherWriterInstallsCandidate(t *testing.T) {
+	f := newBareFixture(t)
+	f.checkoutNew("feat/s1", f.baseB)
+	commitA := f.commit("A")
+
+	receiptsPath := filepath.Join(f.dir, "receipts.jsonl")
+	pub := Publisher{
+		Git: hookGit{
+			beforePush: func(PushRequest) {
+				// Independent writer installs the exact candidate commit A before our CAS runs.
+				mustGit(t, f.repo, "push", "-q", f.remote, commitA+":refs/heads/feat/s1")
+			},
+		},
+		Now: fixedClock(),
+	}
+	res := pub.Publish(context.Background(), Request{
+		Repo: f.repo, Remote: f.remote,
+		Allowance: Allowance{
+			GrantSHA256: "g0", Revision: 1, Mode: ModePropose,
+			RefPrefix: "refs/heads/feat/", Base: "refs/heads/main", OpenedBase: f.baseB,
+		},
+		Reviewed: commitA, TargetRef: "refs/heads/feat/s1", OpID: "op-raced-same", ReceiptsPath: receiptsPath,
+	})
+	if res.Status != StatusRefused || res.ExitCode() != 1 {
+		t.Fatalf("known CAS rejection must return refused even when remote has exact candidate A: got %+v", res)
+	}
+	assertNoPublishedToken(t, res)
+	receipts, err := ReadReceipts(receiptsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(receipts) != 0 {
+		t.Fatalf("known CAS rejection must not write a receipt, got %+v", receipts)
+	}
+}
+
+// Regression for Round 2 S10: SHA-256 source and bare repositories must
+// propose and land cleanly, and SHA-1/SHA-256 mismatches must fail closed.
+func TestSHA256BareRepoProposeAndLand(t *testing.T) {
+	dir := t.TempDir()
+	remote256 := filepath.Join(dir, "up256.git")
+	repo256 := filepath.Join(dir, "w256")
+	mustGit(t, dir, "init", "-q", "--bare", "--object-format=sha256", remote256)
+	mustGit(t, dir, "init", "-q", "-b", "main", "--object-format=sha256", repo256)
+	mustGit(t, repo256, "commit", "-q", "--allow-empty", "-m", "B256")
+	baseB := strings.TrimSpace(mustGit(t, repo256, "rev-parse", "HEAD"))
+	if len(baseB) != 64 {
+		t.Fatalf("expected 64-char SHA-256 OID, got %d (%q)", len(baseB), baseB)
+	}
+	mustGit(t, repo256, "push", "-q", remote256, "main")
+
+	mustGit(t, repo256, "checkout", "-q", "-b", "feat/s1")
+	mustGit(t, repo256, "commit", "-q", "--allow-empty", "-m", "A256")
+	commitA := strings.TrimSpace(mustGit(t, repo256, "rev-parse", "HEAD"))
+	mustGit(t, repo256, "checkout", "-q", "--detach", baseB)
+	mustGit(t, repo256, "merge", "-q", "--no-ff", commitA, "-m", "L256")
+	mergeL := strings.TrimSpace(mustGit(t, repo256, "rev-parse", "HEAD"))
+
+	receiptsPath := filepath.Join(dir, "receipts256.jsonl")
+	pub := Publisher{Git: GitCLI{}, Now: fixedClock()}
+
+	rProp := pub.Publish(context.Background(), Request{
+		Repo: repo256, Remote: remote256,
+		Allowance: Allowance{
+			GrantSHA256: "g256", Revision: 1, Mode: ModePropose,
+			RefPrefix: "refs/heads/feat/", Base: "refs/heads/main", OpenedBase: baseB,
+		},
+		Reviewed: commitA, TargetRef: "refs/heads/feat/s1", OpID: "op-256-propose", ReceiptsPath: receiptsPath,
+	})
+	if rProp.Status != StatusPublished || remoteRefOrEmpty(t, remote256, "refs/heads/feat/s1") != commitA {
+		t.Fatalf("SHA-256 propose failed: %+v", rProp)
+	}
+
+	rLand := pub.Publish(context.Background(), Request{
+		Repo: repo256, Remote: remote256,
+		Allowance: Allowance{
+			GrantSHA256: "g256", Revision: 1, Mode: ModeLand,
+			RefPrefix: "refs/heads/feat/", Base: "refs/heads/main", OpenedBase: baseB,
+		},
+		Reviewed: mergeL, TargetRef: "refs/heads/main", OpID: "op-256-land", ReceiptsPath: receiptsPath,
+	})
+	if rLand.Status != StatusPublished || remoteRefOrEmpty(t, remote256, "refs/heads/main") != mergeL {
+		t.Fatalf("SHA-256 land failed: %+v", rLand)
+	}
+
+	// Mismatched SHA-1 remote with SHA-256 source must fail closed.
+	remote1 := filepath.Join(dir, "up1.git")
+	mustGit(t, dir, "init", "-q", "--bare", "--object-format=sha1", remote1)
+	rMismatch := pub.Publish(context.Background(), Request{
+		Repo: repo256, Remote: remote1,
+		Allowance: Allowance{
+			GrantSHA256: "g256", Revision: 1, Mode: ModePropose,
+			RefPrefix: "refs/heads/feat/", Base: "refs/heads/main", OpenedBase: baseB,
+		},
+		Reviewed: commitA, TargetRef: "refs/heads/feat/s1", OpID: "op-256-mismatch", ReceiptsPath: receiptsPath,
+	})
+	if rMismatch.Status != StatusFailed || rMismatch.ExitCode() != 1 {
+		t.Fatalf("SHA-256/SHA-1 mismatch must fail closed: got %+v", rMismatch)
+	}
+}
+
+// Regression for Round 2 S11: if remote main drops a preexisting commit F after
+// preflight exempted F via remote main reachability, the atomic base verify
+// predicate in update-ref must abort so F is not exposed on the new feature ref.
+func TestBaseRewindDuringProposeAbortsAtomically(t *testing.T) {
+	f := newBareFixture(t)
+	f.checkoutNew("feat/from-f", f.baseB)
+	commitF := f.commit("F-preexisting")
+	commitFeature := f.commit("Feature-on-F")
+
+	// Start with F on remote main so preflight lawfully exempts F via remote main.
+	mustGit(t, f.repo, "push", "-q", f.remote, commitF+":refs/heads/main")
+
+	receiptsPath := filepath.Join(f.dir, "receipts.jsonl")
+	pub := Publisher{
+		Git: hookGit{
+			beforePush: func(PushRequest) {
+				// Independent writer restores remote main back to baseB (off F)
+				// right before our atomic ref transaction executes.
+				mustGit(t, f.remote, "update-ref", "refs/heads/main", f.baseB)
+			},
+		},
+		Now: fixedClock(),
+	}
+
+	res := pub.Publish(context.Background(), Request{
+		Repo: f.repo, Remote: f.remote,
+		Allowance: Allowance{
+			GrantSHA256: "g0", Revision: 1, Mode: ModePropose,
+			RefPrefix: "refs/heads/feat/", Base: "refs/heads/main", OpenedBase: f.baseB,
+			Preexisting: []string{commitF},
+		},
+		Reviewed: commitFeature, TargetRef: "refs/heads/feat/s1", OpID: "op-base-rewind", ReceiptsPath: receiptsPath,
+	})
+	if res.Status != StatusRefused || res.ExitCode() != 1 {
+		t.Fatalf("base rewind dropping preexisting F during propose must abort atomically: got %+v", res)
+	}
+	assertNoPublishedToken(t, res)
+	if got := remoteRefOrEmpty(t, f.remote, "refs/heads/feat/s1"); got != "" {
+		t.Fatalf("feature ref exposing F was created despite base rewind: %q", got)
 	}
 }
 
@@ -1180,19 +1436,22 @@ func TestUnreachableRemoteFailsWithoutReceipt(t *testing.T) {
 	}
 }
 
-func TestPostReceiveRollbackCaughtAsFailed(t *testing.T) {
+func TestPostPushNoChangeObservedAsFailed(t *testing.T) {
 	f := newBareFixture(t)
 	f.checkoutNew("feat/s1", f.baseB)
 	commitA := f.commit("A")
 
-	hookPath := filepath.Join(f.remote, "hooks", "post-receive")
-	hookScript := "#!/bin/sh\ngit update-ref -d refs/heads/feat/s1\nexit 1\n"
-	if err := os.WriteFile(hookPath, []byte(hookScript), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
 	receiptsPath := filepath.Join(f.dir, "receipts.jsonl")
-	pub := Publisher{Git: GitCLI{}, Now: fixedClock()}
+	pub := Publisher{
+		Git: hookGit{
+			afterPush: func(PushRequest) {
+				// Simulate a remote rollback leaving the target ref unchanged
+				// after Push reported nil.
+				mustGit(t, f.remote, "update-ref", "-d", "refs/heads/feat/s1")
+			},
+		},
+		Now: fixedClock(),
+	}
 	res := pub.Publish(context.Background(), Request{
 		Repo:   f.repo,
 		Remote: f.remote,
@@ -1202,11 +1461,11 @@ func TestPostReceiveRollbackCaughtAsFailed(t *testing.T) {
 		},
 		Reviewed:     commitA,
 		TargetRef:    "refs/heads/feat/s1",
-		OpID:         "op-hook",
+		OpID:         "op-rollback",
 		ReceiptsPath: receiptsPath,
 	})
 	if res.Status != StatusFailed || res.ExitCode() != 1 {
-		t.Fatalf("post-receive rollback must fail closed, got %+v", res)
+		t.Fatalf("post-push rollback must fail closed, got %+v", res)
 	}
 	assertNoPublishedToken(t, res)
 	receipts, err := ReadReceipts(receiptsPath)
@@ -1214,7 +1473,7 @@ func TestPostReceiveRollbackCaughtAsFailed(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(receipts) != 0 {
-		t.Fatalf("no receipt may be recorded when post-receive rolled back, got %+v", receipts)
+		t.Fatalf("no receipt may be recorded when target remained unchanged, got %+v", receipts)
 	}
 }
 
@@ -1504,6 +1763,30 @@ func TestUnitHeldReplayReconcilesWithoutSecondPushAndConflictsOnChangedInput(t *
 		r2 := pub.Publish(context.Background(), req)
 		if r1.Status != StatusHeld || r2.Status != StatusHeld || fg.pushCalls != 1 {
 			t.Fatalf("got r1=%s r2=%s pushCalls=%d, want held/held with 1 push", r1.Status, r2.Status, fg.pushCalls)
+		}
+	})
+
+	t.Run("held no-op equality attempt never reconciles from remote equality alone", func(t *testing.T) {
+		fg := &fakeGit{
+			parents: map[string][]string{commitA: {baseB}},
+			remoteSeq: []fakeRemoteResp{
+				{refs: map[string]string{"refs/heads/main": baseB, "refs/heads/feat/s1": commitA}}, // Call 1 preflight: old == new == A
+				{err: errors.New("lost observation")},                                              // Call 1 post-push obs -> held
+				{refs: map[string]string{"refs/heads/feat/s1": commitA}},                           // Call 2 reconcile sees A (same as pre-existing old!)
+			},
+			pushFn: func(PushRequest) error { return errors.New("EOF") },
+		}
+		receiptsPath := filepath.Join(t.TempDir(), "receipts.jsonl")
+		pub := Publisher{Git: fg, Now: fixedClock()}
+		req := Request{
+			Repo: "/fake/repo", Remote: "/fake/up.git", Allowance: allow,
+			Reviewed: commitA, TargetRef: "refs/heads/feat/s1", OpID: "op-held-noop", ReceiptsPath: receiptsPath,
+		}
+
+		r1 := pub.Publish(context.Background(), req)
+		r2 := pub.Publish(context.Background(), req)
+		if r1.Status != StatusHeld || r2.Status != StatusHeld || fg.pushCalls != 1 {
+			t.Fatalf("no-op old==new held attempt must not reconcile from equality alone: r1=%s r2=%s pushCalls=%d", r1.Status, r2.Status, fg.pushCalls)
 		}
 	})
 }
