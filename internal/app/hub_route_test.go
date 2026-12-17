@@ -186,7 +186,7 @@ func TestPersonalPeersFollowUpAndNewsNoticesAdmittedWhileRawQuarantined(t *testi
 			t.Fatalf("initial peer drain: %d %v %s", code, err, errb.String())
 		}
 	}
-	if _, err := managedSend(t, e, "block:claude-03", "send", "--to", "claude-02", "--kind", "status",
+	if _, err := managedSend(t, e, "block:claude-03", "send", "--to", "claude-02", "--kind", "status", "--notify", "wake",
 		"--thread", "t/peer-reminder", "--subject", "update", "--body", "need reply", "--follow-up", "1ms", "--news-within", "1ms", "--reminder-notify", "wake"); err != nil {
 		t.Fatalf("peer send with reminders: %v", err)
 	}
@@ -658,7 +658,7 @@ func TestInFlightWakingReminderDefersInjectUntilSettledThenRingsDoorbell(t *test
 			if tc.addOrdinary {
 				var oOut, oErr bytes.Buffer
 				code, err := e.ManagedMail(ctx, Location{Block: "block:agy-05"}, "send",
-					[]string{"--to", "claude-02", "--kind", "status", "--subject", "ordinary-waking", "--body", "hi", "--json"},
+					[]string{"--to", "claude-02", "--kind", "status", "--notify", "wake", "--subject", "ordinary-waking", "--body", "hi", "--json"},
 					nil, &oOut, &oErr)
 				if err != nil || code != 0 {
 					close(pq.release)

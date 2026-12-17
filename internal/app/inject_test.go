@@ -148,7 +148,7 @@ func sendPersonalNotify(t *testing.T, e Env, h core.Handle) {
 	if _, _, err := e.post(context.Background(), Outgoing{
 		Op:   core.Operation{Kind: core.OpNotify, System: true},
 		From: h, To: []core.Handle{h},
-		Args: []string{"--allow-self", "--kind", "status", "--priority", core.PriorityNormal, "--labels", amq.SystemLabel, "--subject", "notify", "--body", "ping"},
+		Args: []string{"--allow-self", "--kind", "status", "--notify", "wake", "--priority", core.PriorityNormal, "--labels", amq.SystemLabel, "--subject", "notify", "--body", "ping"},
 	}); err != nil {
 		t.Fatal(err)
 	}

@@ -785,16 +785,25 @@ func TestMailSendReplyNotifyFollowUpNewsWithinValidation(t *testing.T) {
 		{[]string{"mail", "send", "--to", "claude-02", "--subject", "s", "--body", "b", "--notify", "bogus"}, 2, "invalid_input"},
 		{[]string{"mail", "send", "--to", "claude-02", "--subject", "s", "--body", "b", "--priority", "urgent", "--notify", "passive"}, 2, "usage"},
 		{[]string{"mail", "send", "--to", "claude-02", "--subject", "s", "--body", "b", "--priority", "urgent", "--notify", "passive", "--dry-run"}, 2, "usage"},
+		{[]string{"mail", "send", "--to", "claude-02", "--subject", "s", "--body", "b", "--kind", "status"}, 2, "usage"},
+		{[]string{"mail", "send", "--to", "claude-02", "--subject", "s", "--body", "b", "--kind", "status", "--dry-run"}, 2, "usage"},
 		{[]string{"mail", "send", "--to", "claude-02", "--subject", "s", "--body", "b", "--reminder-notify", "passive"}, 2, "usage"},
 		{[]string{"mail", "send", "--to", "claude-02", "--subject", "s", "--body", "b", "--follow-up", "0s"}, 2, "invalid_input"},
 		{[]string{"mail", "send", "--to", "claude-02", "--subject", "s", "--body", "b", "--news-within", "-5m"}, 2, "invalid_input"},
 		{[]string{"mail", "reply", "--id", "m-1", "--body", "b", "--priority", "urgent", "--notify", "passive"}, 2, "usage"},
+		{[]string{"mail", "reply", "--id", "m-1", "--body", "b", "--kind", "status"}, 2, "usage"},
+		{[]string{"mail", "reply", "--id", "m-1", "--body", "b", "--kind", "status", "--dry-run"}, 2, "usage"},
+		{[]string{"mail", "reply", "--id", "m-1", "--body", "b", "--kind", "status", "--priority", "urgent", "--labels", "done"}, 2, "usage"},
+		{[]string{"mail", "reply", "--id", "m-1", "--body", "b", "--kind", "status", "--priority", "urgent", "--labels", "done", "--dry-run"}, 2, "usage"},
 		{[]string{"mail", "reply", "--id", "m-1", "--body", "b", "--reminder-notify", "wake"}, 2, "usage"},
 		{[]string{"mail", "send", "--to", "claude-01,claude-02", "--thread", "t/m", "--subject", "s", "--body", "b", "--follow-up", "30m"}, 2, "usage"},
 		{[]string{"mail", "send", "--to", "claude-01,claude-02", "--thread", "t/m", "--subject", "s", "--body", "b", "--follow-up", "30m", "--dry-run"}, 2, "usage"},
 		{[]string{"mail", "send", "--to", "claude-01,claude-02", "--thread", "t/m", "--subject", "s", "--body", "b", "--news-within", "20m"}, 2, "usage"},
 		{[]string{"mail", "send", "--to", "claude-01,claude-02", "--thread", "t/m", "--subject", "s", "--body", "b", "--news-within", "20m", "--dry-run"}, 2, "usage"},
 		// Valid flag combinations pass pre-IO validation and reach the caller check (exit 5 outside Rex).
+		{[]string{"mail", "send", "--to", "claude-02", "--subject", "s", "--body", "b", "--kind", "status", "--notify", "wake"}, 5, "failed_precondition"},
+		{[]string{"mail", "reply", "--id", "m-1", "--body", "b", "--kind", "status", "--notify", "passive"}, 5, "failed_precondition"},
+		{[]string{"mail", "reply", "--id", "m-1", "--body", "b", "--kind", "status", "--labels", "done"}, 5, "failed_precondition"},
 		{[]string{"mail", "send", "--to", "claude-02", "--subject", "s", "--body", "b", "--notify", "passive", "--follow-up", "30m", "--news-within", "20m", "--reminder-notify", "passive"}, 5, "failed_precondition"},
 		{[]string{"mail", "reply", "--id", "m-1", "--body", "b", "--notify", "passive", "--follow-up", "15m", "--news-within", "10m", "--reminder-notify", "wake"}, 5, "failed_precondition"},
 	})
@@ -1331,5 +1340,123 @@ func TestEpicAmendGroupAndHelpRendering(t *testing.T) {
 	code, env = machine(t, "version", "--help")
 	if code != 0 || strings.Contains(string(env.Data), `"commands"`) {
 		t.Errorf("version --help --json: exit %d data=%s", code, env.Data)
+	}
+}
+
+// Adopted-agent CLI contract for mail reply against real amq 0.280.0:
+// inferred status (todo) and explicit --kind status refuse bare replies and
+// urgent --labels done (normal and --dry-run), while non-urgent --labels done
+// resolves to passive and --notify wake wakes.
+func TestMailReplyStatusNotifyAndDoneLabelsCLI(t *testing.T) {
+	bin, err := amq.ResolveBin()
+	if err != nil {
+		if os.Getenv("COREX_REAL") == "1" {
+			t.Fatalf("COREX_REAL=1 but %v", err)
+		}
+		t.Skipf("amq not installed: %v", err)
+	}
+	dir := t.TempDir()
+	clearHarnessSessions(t)
+	rexBin := filepath.Join(dir, "rex")
+	script := `#!/bin/sh
+shift
+if [ "$1" = "-S" ]; then shift 2; fi
+case "$*" in
+  'whoami --json') echo '{"instance_id":"test","endpoint":"unix:///test.sock"}' ;;
+  *) echo '{}' ;;
+esac
+`
+	if err := os.WriteFile(rexBin, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("COREX_REX", rexBin)
+	t.Setenv("COREX_AMQ", bin)
+	t.Setenv("COREX_HOME", dir)
+	t.Setenv("REX_SERVER", "unix:///test.sock")
+	t.Setenv("REX_SESSION", "session:1")
+	t.Setenv("REX_BLOCK", "block:codex-01")
+
+	s := store.Store{P: store.Paths{Home: dir}}
+	for _, a := range []testAgent{
+		{Handle: "codex-01", Kind: core.Codex, Role: "reviewer", Server: "unix:///test.sock", BlockID: "block:codex-01", SessionID: "session:1", WindowID: "window:1", AgentPID: os.Getpid()},
+		{Handle: "claude-02", Kind: core.Claude, Role: "implementer", Server: "unix:///test.sock", BlockID: "block:claude-02", SessionID: "session:1", WindowID: "window:1", AgentPID: os.Getpid()},
+	} {
+		if err := putAgent(s, a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root := store.Paths{Home: dir}.Root()
+	for _, h := range []string{"codex-01", "claude-02"} {
+		if err := amq.EnsureMailbox(t.Context(), bin, root, h); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() {
+		for _, h := range []string{"codex-01", "claude-02"} {
+			_, _ = amq.RetireHandle(context.Background(), bin, root, h)
+		}
+	})
+
+	var todoSent, qSent struct {
+		ID string `json:"id"`
+	}
+	if code, env := machine(t, "mail", "send", "--to", "claude-02", "--kind", "todo", "--subject", "do", "--body", "work"); code != 0 || json.Unmarshal(env.Data, &todoSent) != nil || todoSent.ID == "" {
+		t.Fatalf("send todo: exit %d %+v %s", code, env.Error, env.Data)
+	}
+	if code, env := machine(t, "mail", "send", "--to", "claude-02", "--kind", "question", "--subject", "q", "--body", "why?"); code != 0 || json.Unmarshal(env.Data, &qSent) != nil || qSent.ID == "" {
+		t.Fatalf("send question: exit %d %+v %s", code, env.Error, env.Data)
+	}
+
+	// Switch caller to claude-02 to reply.
+	t.Setenv("REX_BLOCK", "block:claude-02")
+	for _, bad := range [][]string{
+		{"mail", "reply", "--id", todoSent.ID, "--body", "progress"},
+		{"mail", "reply", "--id", todoSent.ID, "--body", "progress", "--dry-run"},
+		{"mail", "reply", "--id", todoSent.ID, "--priority", "urgent", "--labels", "done", "--body", "urgent done"},
+		{"mail", "reply", "--id", todoSent.ID, "--priority", "urgent", "--labels", "done", "--body", "urgent done", "--dry-run"},
+		{"mail", "reply", "--id", qSent.ID, "--kind", "status", "--body", "progress"},
+		{"mail", "reply", "--id", qSent.ID, "--kind", "status", "--body", "progress", "--dry-run"},
+		{"mail", "reply", "--id", qSent.ID, "--kind", "status", "--priority", "urgent", "--labels", "done", "--body", "urgent done"},
+		{"mail", "reply", "--id", qSent.ID, "--kind", "status", "--priority", "urgent", "--labels", "done", "--body", "urgent done", "--dry-run"},
+	} {
+		if code, env := machine(t, bad...); code != 2 || env.code() != "usage" {
+			t.Errorf("%v: exit %d %+v, want 2/usage", bad, code, env.Error)
+		}
+	}
+	if ids, _ := amq.Unread(root, "codex-01"); len(ids) != 0 {
+		t.Fatalf("refused replies delivered to codex-01: %v", ids)
+	}
+
+	// Dry-run and live non-urgent --labels done on inferred status (todo) and explicit status.
+	for _, preview := range [][]string{
+		{"mail", "reply", "--id", todoSent.ID, "--labels", "done", "--body", "finished", "--dry-run"},
+		{"mail", "reply", "--id", todoSent.ID, "--notify", "wake", "--body", "update", "--dry-run"},
+		{"mail", "reply", "--id", qSent.ID, "--kind", "status", "--labels", "done", "--body", "closed", "--dry-run"},
+	} {
+		if code, env := machine(t, preview...); code != 0 {
+			t.Errorf("%v: exit %d %+v", preview, code, env.Error)
+		}
+	}
+
+	var doneRep, wakeRep, qStatusDone struct {
+		ID string `json:"id"`
+	}
+	if code, env := machine(t, "mail", "reply", "--id", todoSent.ID, "--labels", "done", "--body", "finished"); code != 0 || json.Unmarshal(env.Data, &doneRep) != nil || doneRep.ID == "" {
+		t.Fatalf("reply todo --labels done: exit %d %+v %s", code, env.Error, env.Data)
+	}
+	if h, err := amq.ReadHeader(root, "codex-01", amq.BoxUnread, doneRep.ID); err != nil || h.Kind != "status" || h.Notify != "passive" || !h.Passive() || !slices.Contains(h.Labels, "done") {
+		t.Fatalf("todo done reply header: %+v %v", h, err)
+	}
+	if code, env := machine(t, "mail", "reply", "--id", todoSent.ID, "--notify", "wake", "--body", "update"); code != 0 || json.Unmarshal(env.Data, &wakeRep) != nil || wakeRep.ID == "" {
+		t.Fatalf("reply todo --notify wake: exit %d %+v %s", code, env.Error, env.Data)
+	}
+	if h, err := amq.ReadHeader(root, "codex-01", amq.BoxUnread, wakeRep.ID); err != nil || h.Kind != "status" || h.Notify != "wake" || h.Passive() {
+		t.Fatalf("todo wake reply header: %+v %v", h, err)
+	}
+	if code, env := machine(t, "mail", "reply", "--id", qSent.ID, "--kind", "status", "--labels", "done", "--body", "closed"); code != 0 || json.Unmarshal(env.Data, &qStatusDone) != nil || qStatusDone.ID == "" {
+		t.Fatalf("reply question --kind status --labels done: exit %d %+v %s", code, env.Error, env.Data)
+	}
+	if h, err := amq.ReadHeader(root, "codex-01", amq.BoxUnread, qStatusDone.ID); err != nil || h.Kind != "status" || h.Notify != "passive" || !h.Passive() {
+		t.Fatalf("question status done reply header: %+v %v", h, err)
 	}
 }

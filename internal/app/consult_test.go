@@ -494,7 +494,7 @@ func TestConsultMail(t *testing.T) {
 	}
 	refused := func(err error) bool { return errors.Is(err, ErrRefused) }
 
-	sum, err := managedSend(t, e, one.Block, "send", "--to", string(personal.Agent.Handle), "--kind", "status", "--subject", "summary", "--body", "the decision")
+	sum, err := managedSend(t, e, one.Block, "send", "--to", string(personal.Agent.Handle), "--kind", "status", "--notify", "wake", "--subject", "summary", "--body", "the decision")
 	if err != nil {
 		t.Fatalf("summary to the opener: %v", err)
 	}
@@ -1080,10 +1080,17 @@ func TestConsultantIsBriefedByItsRolePrompt(t *testing.T) {
 	res := openConsult(t, e, personal, "brief")
 	c, _ := startConsult(t, &e, term, res, "cb")
 	b := e.briefingIn(context.Background(), c, c.Role, e.sessionCrew(c.SessionID, c.Role))
-	for _, want := range []string{"You are a consultant", "Never mail on an intermediate turn", "mail send --to <opener> --kind status", "mail reply --id"} {
+	for _, want := range []string{"You are a consultant", "Never mail on an intermediate turn", "mail send --to <opener> --kind status --notify wake", "mail reply --id", "non-urgent `--labels done`"} {
 		if !strings.Contains(b.RolePrompt, want) {
 			t.Errorf("the consultant's role prompt lacks %q:\n%s", want, b.RolePrompt)
 		}
+	}
+	rcpt, ok, err := e.Store.Consult(res.Receipt())
+	if err != nil || !ok {
+		t.Fatalf("consult receipt: %v %v", ok, err)
+	}
+	if first := e.consultBrief(rcpt, "brief"); !strings.Contains(first, "--kind status --notify wake") {
+		t.Errorf("consultBrief lacks --kind status --notify wake:\n%s", first)
 	}
 	if b.Crew != "" {
 		t.Errorf("a consultant was briefed with crew %q", b.Crew)

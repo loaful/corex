@@ -170,7 +170,8 @@ func TestAWatcherThatGivesUpIsKeptInTheHub(t *testing.T) {
 		if err := e.WatchSession(context.Background(), key); err == nil {
 			t.Fatal("the watcher did not give up")
 		}
-		if rows, rings := attentionRows(t, e, hub); len(rows) != 1 || rings != 0 {
+		rows, rings := attentionRows(t, e, hub)
+		if len(rows) != 1 || rings != 0 {
 			t.Fatalf("with no personal agent: rows=%+v rings=%d", rows, rings)
 		}
 		must(t, putSeed(e.Store, personal))
@@ -178,9 +179,21 @@ func TestAWatcherThatGivesUpIsKeptInTheHub(t *testing.T) {
 		term.mu.Lock()
 		term.listErr = nil
 		term.mu.Unlock()
-		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = e.WatchSession(ctx, key)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_ = e.WatchSession(ctx, key)
+		}()
+		eventID := hubInboxEventID(rows[0])
+		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(25 * time.Millisecond) {
+			if _, ok, err := e.Store.Notification(eventID); err == nil && ok {
+				break
+			}
+		}
+		cancel()
+		<-done
 		if rows, rings := attentionRows(t, e, hub); len(rows) != 1 || rings != 1 {
 			t.Fatalf("after the personal agent came back: rows=%+v rings=%d, want the row caught up", rows, rings)
 		}

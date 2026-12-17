@@ -400,21 +400,85 @@ type Poster interface {
 	Post(ctx context.Context, root, verb string, args ...string) (Sent, []byte, error)
 }
 
-// Send mails body to to, as from, as a status notice.
+// StatusNotifyError is amq 0.280.0's refusal when an effective status message
+// omits --notify.
+const StatusNotifyError = "status needs --notify. Will the receiver do something now because of this? yes: --notify wake; no: --notify passive, or do not send."
+
+// ParseLabels splits a comma-separated --labels value the way amq does:
+// trimming each token and dropping empty entries.
+func ParseLabels(raw string) []string {
+	if raw == "" {
+		return nil
+	}
+	var out []string
+	for _, s := range strings.Split(raw, ",") {
+		if s = strings.TrimSpace(s); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// EffectiveReplyKind reports the message kind amq reply uses when explicit is
+// empty, based on the original message's kind.
+func EffectiveReplyKind(explicit, origKind string) string {
+	if k := strings.TrimSpace(explicit); k != "" {
+		return k
+	}
+	switch strings.TrimSpace(origKind) {
+	case "review_request":
+		return "review_response"
+	case "question":
+		return "answer"
+	case "todo":
+		return "status"
+	default:
+		return strings.TrimSpace(origKind)
+	}
+}
+
+// ResolveStatusNotify enforces amq 0.280.0's notification contract for send
+// and reply: any non-urgent reply carrying the "done" label defaults to
+// "passive" when --notify is omitted, and every other effective status send or
+// reply without --notify is refused.
+func ResolveStatusNotify(verb, kind, origKind, priority, notify string, labels []string) (string, error) {
+	effKind := strings.TrimSpace(kind)
+	if verb == "reply" {
+		effKind = EffectiveReplyKind(kind, origKind)
+	}
+	if notify != "" {
+		return notify, nil
+	}
+	if verb == "reply" && strings.TrimSpace(priority) != "urgent" && slices.Contains(labels, "done") {
+		return "passive", nil
+	}
+	if effKind == "status" {
+		return "", errors.New(StatusNotifyError)
+	}
+	return "", nil
+}
+
+// Send mails body to to, as from, as a waking status notice.
 func Send(ctx context.Context, p Poster, root, from, to, subject, body string) error {
 	return SendKind(ctx, p, root, from, to, "status", subject, body)
 }
 
-// SendSystem mails body to to, in from's name, as system mail: labelled
+// SendSystem mails body to to, in from's name, as waking system mail: labelled
 // SystemLabel, so the bounce check never reads it as from's own.
 func SendSystem(ctx context.Context, p Poster, root, from, to, subject, body string) error {
-	_, _, err := p.Post(ctx, root, "send", "--me", from, "--to", to, "--kind", "status", "--priority", "normal", "--labels", SystemLabel, "--subject", subject, "--body", body)
+	_, _, err := p.Post(ctx, root, "send", "--me", from, "--to", to, "--kind", "status", "--notify", "wake", "--priority", "normal", "--labels", SystemLabel, "--subject", subject, "--body", body)
 	return err
 }
 
-// SendKind mails body to to, as from, with an amq message kind.
+// SendKind mails body to to, as from, with an amq message kind. A status kind
+// carries --notify wake so it satisfies amq 0.280.0's explicit-notify contract.
 func SendKind(ctx context.Context, p Poster, root, from, to, kind, subject, body string) error {
-	_, _, err := p.Post(ctx, root, "send", "--me", from, "--to", to, "--kind", kind, "--priority", "normal", "--subject", subject, "--body", body)
+	args := []string{"--me", from, "--to", to, "--kind", kind}
+	if strings.TrimSpace(kind) == "status" {
+		args = append(args, "--notify", "wake")
+	}
+	args = append(args, "--priority", "normal", "--subject", subject, "--body", body)
+	_, _, err := p.Post(ctx, root, "send", args...)
 	return err
 }
 

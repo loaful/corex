@@ -72,7 +72,7 @@ func TestPersonalPeerMail(t *testing.T) {
 	if err != nil || !strings.Contains(r.Notice, "1 unread") {
 		t.Fatalf("claude-03's notice %q %v", r.Notice, err)
 	}
-	rep, err := managedSend(t, e, "block:claude-03", "reply", "--id", id, "--body", "on it")
+	rep, err := managedSend(t, e, "block:claude-03", "reply", "--id", id, "--notify", "wake", "--body", "on it")
 	if err != nil {
 		t.Fatalf("claude-03 replies to claude-02: %v", err)
 	}

@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"io/fs"
@@ -101,13 +100,13 @@ func (m managed) post(ctx context.Context, verb string, args []string) (int, err
 	ctxObj := fs.String("context", "", "User JSON context object or @file")
 	asJSON := fs.Bool("json", false, "Emit JSON output")
 	fs.String("subject", "", "Message subject")
-	fs.String("kind", "", "Message kind")
-	fs.String("priority", "", "Message priority")
+	kind := fs.String("kind", "", "Message kind")
+	prio := fs.String("priority", "", "Message priority")
 	notify := fs.String("notify", "", "Notification intent: wake or passive")
 	followUp := fs.Duration("follow-up", 0, "Notify me if unanswered after this duration")
 	newsWithin := fs.Duration("news-within", 0, "Notify me if no news within this duration")
 	reminderNotify := fs.String("reminder-notify", "", "Notification intent for follow-up/news-within notices: wake or passive")
-	fs.String("labels", "", "Labels, comma-separated")
+	labels := fs.String("labels", "", "Labels, comma-separated")
 	fs.Bool("allow-empty", false, "Allow a blank body")
 	fs.Bool("strict", false, "Error on unknown handles")
 	fs.String("wait-for", "", "Wait for a receipt stage")
@@ -118,7 +117,7 @@ func (m managed) post(ctx context.Context, verb string, args []string) (int, err
 		}
 		return 2, err
 	}
-	if err := validatePostNotifyFlags(fs, *notify, *followUp, *newsWithin, *reminderNotify); err != nil {
+	if err := validatePostNotifyFlags(verb, *kind, *prio, *notify, *followUp, *newsWithin, *reminderNotify); err != nil {
 		return 2, err
 	}
 	o := Outgoing{
@@ -129,13 +128,17 @@ func (m managed) post(ctx context.Context, verb string, args []string) (int, err
 		HasNewsWithin: *newsWithin > 0,
 	}
 	hasReminder := o.HasFollowUp || o.HasNewsWithin
+	bodySet := mailFlagPresent(fs, "body")
 	if verb == "reply" {
 		o.Op.Kind = core.OpReply
 		if replyTo == "" {
 			return 2, fmt.Errorf("%w: reply needs --id", ErrUsage)
 		}
+		if !bodySet && terminalInput(m.stdin) {
+			return 2, fmt.Errorf("%w: %s needs --body on a terminal; use --body - to read stdin explicitly", ErrUsage, verb)
+		}
 		o.ReplyTo = replyTo
-		if hasReminder {
+		if hasReminder || *notify == "" {
 			orig, ok, err := m.e.findMessage(m.rec.Handle, replyTo)
 			if err != nil {
 				return 1, err
@@ -146,12 +149,19 @@ func (m managed) post(ctx context.Context, verb string, args []string) (int, err
 			if err := m.e.exposed(m.rec.Handle, orig); err != nil {
 				return 1, err
 			}
-			replyTargets := []core.Handle{core.Handle(orig.header.From)}
-			if orig.box == amq.BoxSent {
-				replyTargets = handles(orig.header.To)
+			if hasReminder {
+				replyTargets := []core.Handle{core.Handle(orig.header.From)}
+				if orig.box == amq.BoxSent {
+					replyTargets = handles(orig.header.To)
+				}
+				if code, err := validateReminderSend(m.rec, replyTargets, true); err != nil {
+					return code, err
+				}
 			}
-			if code, err := validateReminderSend(m.rec, replyTargets, true); err != nil {
-				return code, err
+			if *notify == "" {
+				if _, err := amq.ResolveStatusNotify("reply", *kind, orig.header.Kind, *prio, "", amq.ParseLabels(*labels)); err != nil {
+					return 2, fmt.Errorf("%w: %v", ErrUsage, err)
+				}
 			}
 		}
 	} else {
@@ -166,6 +176,9 @@ func (m managed) post(ctx context.Context, verb string, args []string) (int, err
 		if len(o.To) == 0 {
 			return 2, fmt.Errorf("%w: send needs at least one recipient in --to", ErrUsage)
 		}
+		if !bodySet && terminalInput(m.stdin) {
+			return 2, fmt.Errorf("%w: %s needs --body on a terminal; use --body - to read stdin explicitly", ErrUsage, verb)
+		}
 		if code, err := validateReminderSend(m.rec, o.To, hasReminder); err != nil {
 			return code, err
 		}
@@ -179,10 +192,6 @@ func (m managed) post(ctx context.Context, verb string, args []string) (int, err
 			*ctxObj = string(b)
 		}
 		o.Context = json.RawMessage(*ctxObj)
-	}
-	bodySet := mailFlagPresent(fs, "body")
-	if !bodySet && terminalInput(m.stdin) {
-		return 2, fmt.Errorf("%w: %s needs --body on a terminal; use --body - to read stdin explicitly", ErrUsage, verb)
 	}
 	// Only the flag names a file (@PATH), never text read from stdin.
 	if !bodySet || *body == "-" || *body == "" {
@@ -218,15 +227,20 @@ func (m managed) post(ctx context.Context, verb string, args []string) (int, err
 	return 0, err
 }
 
-func validatePostNotifyFlags(fs *flag.FlagSet, notify string, followUp, newsWithin time.Duration, reminderNotify string) error {
+func validatePostNotifyFlags(verb, kind, prio, notify string, followUp, newsWithin time.Duration, reminderNotify string) error {
 	if notify != "" && notify != "wake" && notify != "passive" {
 		return fmt.Errorf("%w: --notify must be one of: wake, passive", ErrUsage)
 	}
 	if reminderNotify != "" && reminderNotify != "wake" && reminderNotify != "passive" {
 		return fmt.Errorf("%w: --reminder-notify must be one of: wake, passive", ErrUsage)
 	}
-	if prio, _ := flagValue(fs, "priority"); prio == "urgent" && notify == "passive" {
+	if strings.TrimSpace(prio) == "urgent" && notify == "passive" {
 		return fmt.Errorf("%w: --priority urgent cannot be combined with --notify passive", ErrUsage)
+	}
+	if verb == "send" {
+		if _, err := amq.ResolveStatusNotify("send", kind, "", prio, notify, nil); err != nil {
+			return fmt.Errorf("%w: %v", ErrUsage, err)
+		}
 	}
 	if followUp < 0 {
 		return fmt.Errorf("%w: --follow-up must be >= 0", ErrUsage)
@@ -937,6 +951,10 @@ type RecipientDecision struct {
 type PostPreviewOptions struct {
 	To          []core.Handle
 	ReplyTo     string
+	Kind        string
+	Priority    string
+	Notify      string
+	Labels      []string
 	HasReminder bool
 }
 
@@ -960,6 +978,7 @@ func (e Env) PreviewPostWithOptions(loc Location, opt PostPreviewOptions) (PostP
 	if err != nil {
 		return p, err
 	}
+	origKind := ""
 	if replyTo != "" {
 		p.Verb, p.ReplyTo, op.Kind = "reply", replyTo, core.OpReply
 		orig, ok, err := e.findMessage(rec.Handle, replyTo)
@@ -972,6 +991,7 @@ func (e Env) PreviewPostWithOptions(loc Location, opt PostPreviewOptions) (PostP
 		if err := e.exposed(rec.Handle, orig); err != nil {
 			return p, err
 		}
+		origKind = orig.header.Kind
 		to = []core.Handle{core.Handle(orig.header.From)}
 		if orig.box == amq.BoxSent {
 			to = handles(orig.header.To)
@@ -979,6 +999,9 @@ func (e Env) PreviewPostWithOptions(loc Location, opt PostPreviewOptions) (PostP
 	}
 	if _, err := validateReminderSend(rec, to, opt.HasReminder); err != nil {
 		return p, err
+	}
+	if _, err := amq.ResolveStatusNotify(p.Verb, opt.Kind, origKind, opt.Priority, opt.Notify, opt.Labels); err != nil {
+		return p, fmt.Errorf("%w: %v", ErrUsage, err)
 	}
 	links, err := e.Store.Links()
 	if err != nil {

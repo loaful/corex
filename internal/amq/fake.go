@@ -23,9 +23,10 @@ import (
 //
 // It does not do what only amq can: it starts no waker process, so no
 // doorbell is injected; it computes no open obligations (ThreadOpen fails with
-// ErrNotEmulated unless a test sets OpenObligations); it derives no defaults amq reports for a reply (kind answer, a
-// priority from the kind); and it runs none of amq's own verbs (Run fails
-// with exit status 2).
+// ErrNotEmulated unless a test sets OpenObligations); it derives no priority
+// defaults from a kind (though replies persist their effective kind and enforce
+// amq 0.280.0's status --notify and non-urgent done-passive rules); and it runs
+// none of amq's own verbs (Run fails with exit status 2).
 // A test that needs those runs against amq itself (CLI). The contract tests
 // in this package run the same scenarios against both, so the two cannot
 // drift apart unnoticed.
@@ -138,7 +139,15 @@ func (f *Fake) Post(ctx context.Context, root, verb string, args ...string) (Sen
 	fs := f.state()
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
-	h := Header{Schema: MailboxSchema, From: fl["me"], Subject: strings.TrimSpace(fl["subject"]), Priority: fl["priority"], Kind: fl["kind"], Notify: fl["notify"]}
+	h := Header{
+		Schema:   MailboxSchema,
+		From:     fl["me"],
+		Subject:  strings.TrimSpace(fl["subject"]),
+		Priority: strings.TrimSpace(fl["priority"]),
+		Kind:     strings.TrimSpace(fl["kind"]),
+		Notify:   fl["notify"],
+		Labels:   ParseLabels(fl["labels"]),
+	}
 	if h.Notify != "" && h.Notify != "wake" && h.Notify != "passive" {
 		return Sent{}, nil, fmt.Errorf("--notify must be one of: wake, passive")
 	}
@@ -172,6 +181,9 @@ func (f *Fake) Post(ctx context.Context, root, verb string, args ...string) (Sen
 	var refs []string
 	switch verb {
 	case "send":
+		if _, err := ResolveStatusNotify("send", h.Kind, "", h.Priority, h.Notify, h.Labels); err != nil {
+			return Sent{}, nil, err
+		}
 		for _, to := range strings.Split(fl["to"], ",") {
 			if to = strings.TrimSpace(to); to != "" && !slices.Contains(h.To, to) {
 				if to == h.From && fl["allow-self"] != "true" {
@@ -191,11 +203,22 @@ func (f *Fake) Post(ctx context.Context, root, verb string, args ...string) (Sen
 			h.Thread = P2PThread(h.From, h.To)
 		}
 	case "reply":
-		orig, err := findMessage(root, h.From, fl["id"])
+		orig, box, err := findMessage(root, h.From, fl["id"])
 		if err != nil {
 			return Sent{}, nil, err
 		}
-		h.To, h.Thread = []string{orig.From}, orig.Thread
+		h.Kind = EffectiveReplyKind(h.Kind, orig.Kind)
+		resolvedNotify, err := ResolveStatusNotify("reply", h.Kind, orig.Kind, h.Priority, h.Notify, h.Labels)
+		if err != nil {
+			return Sent{}, nil, err
+		}
+		h.Notify = resolvedNotify
+		if box == BoxSent && len(orig.To) > 0 {
+			h.To = []string{orig.To[0]}
+		} else {
+			h.To = []string{orig.From}
+		}
+		h.Thread = orig.Thread
 		if h.Subject == "" {
 			h.Subject = ReplySubject(orig.Subject)
 		}
@@ -211,9 +234,6 @@ func (f *Fake) Post(ctx context.Context, root, verb string, args ...string) (Sen
 	}
 	if r := fl["refs"]; r != "" {
 		refs = append(refs, strings.Split(r, ",")...)
-	}
-	if l := fl["labels"]; l != "" {
-		h.Labels = strings.Split(l, ",")
 	}
 	if c := fl["context"]; c != "" {
 		if err := json.Unmarshal([]byte(c), &h.Context); err != nil {
@@ -354,15 +374,15 @@ func messageFile(h Header, refs []string, body string) string {
 	return "---json\n" + string(b) + "\n---\n" + body
 }
 
-// findMessage finds id among the mail handle received.
-func findMessage(root, handle, id string) (Header, error) {
-	for _, box := range []Box{BoxUnread, BoxDrained} {
+// findMessage finds id in handle's received or sent mail.
+func findMessage(root, handle, id string) (Header, Box, error) {
+	for _, box := range []Box{BoxUnread, BoxDrained, BoxSent} {
 		h, err := ReadHeader(root, handle, box, id)
 		if err == nil {
-			return h, nil
+			return h, box, nil
 		}
 	}
-	return Header{}, fmt.Errorf("message %s not found for %s", id, handle)
+	return Header{}, "", fmt.Errorf("message %s not found for %s", id, handle)
 }
 
 // ConfigureHolds writes handle's .wake.settings as `amq wake config` does.
@@ -620,6 +640,16 @@ func (f *Fake) CleanupHistory(ctx context.Context, root string, olderThan time.D
 	fs := f.state()
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
+	if _, err := os.Lstat(root); errors.Is(err, os.ErrNotExist) {
+		return HistoryCleanup{}, nil
+	} else if err != nil {
+		return HistoryCleanup{}, err
+	}
+	if fi, err := os.Stat(root); err != nil {
+		return HistoryCleanup{}, err
+	} else if !fi.IsDir() {
+		return HistoryCleanup{}, fmt.Errorf("delivery root %s is not a directory", root)
+	}
 	agentsDir := filepath.Join(root, "agents")
 	agents, err := os.ReadDir(agentsDir)
 	if errors.Is(err, os.ErrNotExist) {
