@@ -221,7 +221,7 @@ func TestTakeRolePersonalEnforcesConfiguredHubAndAttended(t *testing.T) {
 		if err := os.WriteFile(cfgPath, []byte(content), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := recordOperatorHubConfig(e.hubRegistryDir(), cfgPath); err != nil {
+		if err := recordOperatorHubConfig(e.HubRegistryDir, cfgPath); err != nil {
 			t.Fatal(err)
 		}
 		return cfgPath
@@ -302,10 +302,10 @@ func TestTakeRolePersonalEnforcesConfiguredHubAndAttended(t *testing.T) {
 
 	t.Run("tampered hub registry fails closed", func(t *testing.T) {
 		e, _, hubDir, _, _ := mkWorld(t)
-		if err := os.MkdirAll(e.hubRegistryDir(), 0o700); err != nil {
+		if err := os.MkdirAll(e.HubRegistryDir, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Symlink("/etc/hosts", filepath.Join(e.hubRegistryDir(), "config.json")); err != nil {
+		if err := os.Symlink("/etc/hosts", filepath.Join(e.HubRegistryDir, "config.json")); err != nil {
 			t.Fatal(err)
 		}
 		put(t, e, seed{Handle: "pi-01", Kind: core.Pi, BlockID: "block:a", WindowID: "window:1", SessionID: "session:s", Cwd: hubDir, AgentPID: os.Getpid()})
@@ -490,6 +490,85 @@ func TestTakeRolePersonalEnforcesConfiguredHubAndAttended(t *testing.T) {
 		}
 		if r := recordOf(t, e, "pi-01"); r.Role != "" {
 			t.Errorf("refused cross-hub join mutated role to %q", r.Role)
+		}
+	})
+
+	t.Run("no-env passwd lookup and durable custom XDG registry", func(t *testing.T) {
+		// 1. Real defaultOperatorHome() ignores a poisoned HOME env variable:
+		// returns the OS account home (not fakeHome) or fails closed if the
+		// passwd database has no entry for the current UID (e.g. osusergo on macOS).
+		fakeHome := t.TempDir()
+		t.Setenv("HOME", fakeHome)
+		gotHome, err := defaultOperatorHome()
+		if err != nil {
+			if !strings.Contains(err.Error(), "no passwd entry") {
+				t.Fatalf("defaultOperatorHome() unexpected err: %v", err)
+			}
+			if gotHome != "" {
+				t.Fatalf("defaultOperatorHome() returned %q alongside error %v", gotHome, err)
+			}
+		} else if gotHome == "" || gotHome == fakeHome {
+			t.Fatalf("defaultOperatorHome() = %q, must not return poisoned HOME %q", gotHome, fakeHome)
+		}
+
+		// 2. Linux CGO_ENABLED=0 passwd parser matches numeric UID and fails closed when absent.
+		passwdData := "# comment\nroot:x:0:0:root:/root:/bin/sh\nalice:x:1001:1001:Alice:/home/alice:/bin/zsh\n"
+		if h, err := lookupPasswdHomeFrom(strings.NewReader(passwdData), 1001); err != nil || h != "/home/alice" {
+			t.Fatalf("lookupPasswdHomeFrom(1001) = %q, %v; want /home/alice", h, err)
+		}
+		if h, err := lookupPasswdHomeFrom(strings.NewReader(passwdData), 9999); err == nil {
+			t.Fatalf("lookupPasswdHomeFrom(9999) = %q, nil; want error for absent UID", h)
+		}
+
+		// 3. Missing account home with no recorded config fails closed even with hostile HOME/ME_HUB/XDG_CONFIG_HOME.
+		e, _, hubDir, outside, xdg := mkWorld(t)
+		e.OperatorHome = func() (string, error) { return "", errors.New("no passwd entry for uid") }
+		e.Getenv = func(k string) string {
+			switch k {
+			case "HOME", "ME_HUB", "XDG_CONFIG_HOME":
+				return outside
+			}
+			return ""
+		}
+		put(t, e, seed{Handle: "pi-01", Kind: core.Pi, BlockID: "block:a", WindowID: "window:1", SessionID: "session:s", Cwd: outside, AgentPID: os.Getpid()})
+		if _, err := e.Join(ctx, Location{Block: "block:a"}, "", core.PersonalRole); err == nil {
+			t.Fatal("missing passwd entry with no recorded config must fail closed")
+		}
+
+		// When an operator config IS recorded, admission works even without a passwd entry.
+		writeHubConfig(t, e, xdg, hubDir)
+		put(t, e, seed{Handle: "pi-02", Kind: core.Pi, BlockID: "block:a", WindowID: "window:1", SessionID: "session:s", Cwd: hubDir, AgentPID: os.Getpid()})
+		if _, err := e.Join(ctx, Location{Block: "block:a"}, "", core.PersonalRole); err != nil {
+			t.Fatalf("recorded operator config without passwd entry: %v", err)
+		}
+
+		// 4. Durable production registry path lives under operator home (outside /tmp), surviving /tmp wipes.
+		opHome, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		durableDir := operatorHubRegistryDirFor(defaultFenceRoot, opHome, nil)
+		wantDurable := filepath.Join(opHome, ".config", "corex", "operator-hub")
+		if durableDir != wantDurable {
+			t.Fatalf("operatorHubRegistryDirFor(/tmp, opHome, nil) = %q, want %q", durableDir, wantDurable)
+		}
+		customXDG := t.TempDir()
+		customCfg := filepath.Join(customXDG, "corex", "config.toml")
+		if err := os.MkdirAll(filepath.Dir(customCfg), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(customCfg, []byte("hub_dirs = [\""+hubDir+"\"]\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := recordOperatorHubConfig(durableDir, customCfg); err != nil {
+			t.Fatalf("recordOperatorHubConfig(durable): %v", err)
+		}
+		e3, _, _, _, _ := mkWorld(t)
+		e3.HubRegistryDir = durableDir
+		e3.OperatorHome = func() (string, error) { return opHome, nil }
+		put(t, e3, seed{Handle: "pi-03", Kind: core.Pi, BlockID: "block:a", WindowID: "window:1", SessionID: "session:s", Cwd: hubDir, AgentPID: os.Getpid()})
+		if _, err := e3.Join(ctx, Location{Block: "block:a"}, "", core.PersonalRole); err != nil {
+			t.Fatalf("Join using durable custom XDG registry: %v", err)
 		}
 	})
 }

@@ -1,40 +1,49 @@
 package app
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
-	"os/user"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 
 	"github.com/loaful/corex/internal/fsutil"
 	"github.com/loaful/corex/internal/hub"
 )
 
-// The per-UID operator Hub configuration registry. Like the consult and agent
-// fence registries (consult_registry.go, agent_registry.go), it lives under
-// build-time FenceRoot with no environment-variable override
-// (/tmp/corex-hubs-<uid>, mode 0700). Human-gated commands (`hub add`,
-// `hub remove`, `install setup`) record the operator's config.toml path here
-// so personal-role admission in Env.takeRole cannot be steered by a caller's
-// ME_HUB, XDG_CONFIG_HOME, or HOME environment variables while still honoring
-// operator-selected custom XDG config locations. When no registry entry exists,
-// admission reads the OS account's real home directory via user.Current()
-// (passwd database, ignoring HOME and XDG_CONFIG_HOME).
+// The per-UID operator Hub configuration registry. Human-gated commands
+// (`hub add`, `hub remove`, `install setup`) record the operator's config.toml
+// path here so personal-role admission in Env.takeRole cannot be steered by a
+// caller's ME_HUB, XDG_CONFIG_HOME, or HOME environment variables while still
+// honoring operator-selected custom XDG config locations.
+//
+// In production (FenceRoot == "/tmp"), the selection is stored durably under
+// the OS account's real home directory (<passwdHome>/.config/corex/operator-hub,
+// mode 0700), surviving /tmp wipes and reboots; if the account has no passwd
+// entry (for example a UID-less Linux container), it falls back to FenceRoot.
+// Test suites isolate FenceRoot or Env.HubRegistryDir so tests never touch the
+// host user's home directory.
 
-func hubRegistryDir() string {
-	return filepath.Join(FenceRoot, "corex-hubs-"+strconv.Itoa(os.Getuid()))
+const defaultFenceRoot = "/tmp"
+
+func operatorHubRegistryDirFor(fenceRoot, home string, homeErr error) string {
+	if fenceRoot == defaultFenceRoot && homeErr == nil && home != "" {
+		return filepath.Join(home, ".config", "corex", "operator-hub")
+	}
+	return filepath.Join(fenceRoot, "corex-hubs-"+strconv.Itoa(os.Getuid()))
 }
 
-func (e Env) hubRegistryDir() string {
+func (e Env) hubRegistryDirWithHome(home string, homeErr error) string {
 	if e.HubRegistryDir != "" {
 		return e.HubRegistryDir
 	}
-	return hubRegistryDir()
+	return operatorHubRegistryDirFor(FenceRoot, home, homeErr)
 }
 
 type hubConfigEntry struct {
@@ -45,7 +54,8 @@ type hubConfigEntry struct {
 // environment-independent per-UID hub registry. Call only from HumanGate-
 // protected commands (hub add, hub remove, install setup).
 func RecordOperatorHubConfig(configPath string) error {
-	return recordOperatorHubConfig(hubRegistryDir(), configPath)
+	home, homeErr := defaultOperatorHome()
+	return recordOperatorHubConfig(operatorHubRegistryDirFor(FenceRoot, home, homeErr), configPath)
 }
 
 func recordOperatorHubConfig(dir, configPath string) error {
@@ -77,8 +87,8 @@ func recordOperatorHubConfig(dir, configPath string) error {
 	return fsutil.WriteAtomic(target, b)
 }
 
-func (e Env) readOperatorHubConfig() (string, bool, error) {
-	dir, ok, err := checkedRegistryFor(e.hubRegistryDir(), "hub config")
+func readOperatorHubConfigFrom(regDir string) (string, bool, error) {
+	dir, ok, err := checkedRegistryFor(regDir, "hub config")
 	if err != nil || !ok {
 		return "", false, err
 	}
@@ -112,22 +122,46 @@ func (e Env) operatorHome() (string, error) {
 	if e.OperatorHome != nil {
 		return e.OperatorHome()
 	}
-	u, err := user.Current()
-	if err != nil {
-		return "", fmt.Errorf("resolve operator home directory: %w", err)
+	return defaultOperatorHome()
+}
+
+// lookupPasswdHomeFrom finds the home directory for numeric uid in an
+// /etc/passwd-formatted stream without consulting any environment variables.
+func lookupPasswdHomeFrom(r io.Reader, uid int) (string, error) {
+	wantUID := strconv.Itoa(uid)
+	sc := bufio.NewScanner(r)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		parts := strings.SplitN(line, ":", 7)
+		if len(parts) < 6 || parts[0] == "" || parts[0][0] == '+' || parts[0][0] == '-' {
+			continue
+		}
+		if parts[2] == wantUID {
+			if parts[5] == "" || !filepath.IsAbs(parts[5]) {
+				return "", fmt.Errorf("passwd entry for uid %d has invalid home directory %q", uid, parts[5])
+			}
+			return parts[5], nil
+		}
 	}
-	return u.HomeDir, nil
+	if err := sc.Err(); err != nil {
+		return "", err
+	}
+	return "", fmt.Errorf("no passwd entry for uid %d", uid)
 }
 
 // operatorHubDirs resolves the operator-authorized Hub directories for role
 // admission without consulting the invoking command's environment (ME_HUB,
 // XDG_CONFIG_HOME, or HOME).
 func (e Env) operatorHubDirs() ([]hub.Dir, error) {
-	regCfg, hasReg, err := e.readOperatorHubConfig()
+	home, homeErr := e.operatorHome()
+	regDir := e.hubRegistryDirWithHome(home, homeErr)
+	regCfg, hasReg, err := readOperatorHubConfigFrom(regDir)
 	if err != nil {
 		return nil, err
 	}
-	home, homeErr := e.operatorHome()
 	if hasReg {
 		if homeErr != nil {
 			home = ""

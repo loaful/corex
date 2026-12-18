@@ -633,7 +633,7 @@ func TestSummonJoinPersonalRaceRefusesBeforeLaunch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := recordOperatorHubConfig(e.hubRegistryDir(), ch.Config); err != nil {
+	if err := recordOperatorHubConfig(e.HubRegistryDir, ch.Config); err != nil {
 		t.Fatal(err)
 	}
 	e.Crews = func(string) crew.Library { return crew.Load("") }
