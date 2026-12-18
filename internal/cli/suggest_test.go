@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/loaful/corex/internal/fault"
 	"github.com/loaful/corex/internal/out"
 )
 
@@ -183,6 +184,12 @@ func TestHybridCommandSuggestsItsVerbs(t *testing.T) {
 	}}
 	if err := r.Finish(); err != nil {
 		t.Fatal(err)
+	}
+	// A word that passes as a reference reaches the resolver, which finds
+	// nothing: the same suggestion, with the resolver's code.
+	r.Resolve = func(*Ctx, Kind, string) (string, error) { return "", fault.New(fault.NotFound, "no session aprove") }
+	if res := execIn(r, out.Machine, "epic", "amend", "aprove"); res.code != 4 || res.env.Error == nil || !strings.Contains(res.env.Error.Hint, "did you mean `corex epic amend approve`?") {
+		t.Errorf("a resolved typo: exit %d %s", res.code, res.stdout)
 	}
 	res := execIn(r, out.Machine, "epic", "amend", "aprove!")
 	if res.code != 2 || res.env.Error == nil || res.env.Error.Code != "invalid_input" || !strings.Contains(res.env.Error.Hint, "did you mean `corex epic amend approve`?") {

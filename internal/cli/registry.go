@@ -361,7 +361,9 @@ func (r *Registry) Execute(ctx *Ctx, args []string) int {
 		}
 	}
 	if err := r.resolveRefs(ctx, cmd, in); err != nil {
-		return p.Fail(r.classify(err))
+		// A word that names no session may be a mistyped verb (epic amend
+		// aprove).
+		return p.Fail(r.childHint(cmd, args[n:], r.classify(err)))
 	}
 	res, err := cmd.Run(ctx, in)
 	return r.emit(ctx, cmd, in, res, err)
