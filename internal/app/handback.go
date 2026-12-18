@@ -259,32 +259,63 @@ func checkDeclarationShape(r HandBackRequest) error {
 	return nil
 }
 
-// checkGrantDeclaration refuses r's declared grant revision unless it is
-// one session's grant chain keeps, with that digest, and holds. An
-// undeclared hand-back passes: it counts as revision 1, which close
-// checks against the head.
+// checkGrantDeclaration refuses r unless the grant revision it declares is
+// the head of session's grant chain, with that digest, and holds. An
+// undeclared hand-back counts as revision 1, so it passes only while the
+// head is r1 (or the session keeps no grant). A hand-back below the head is
+// refused here, before anything is recorded or the Hub is rung, rather than
+// at close (refuseStaleHandBack): the lead learns now, while it can verify
+// DONE WHEN under the head, and the refusal names the head's revision and
+// digest. A retry of an op id recorded under an older head is refused
+// alike, so no lead takes a replay for a current hand-back.
 func (e Env) checkGrantDeclaration(session string, r HandBackRequest) error {
+	var chain store.GrantChain
+	if r.GrantRevision == 0 {
+		c, ok, err := e.Store.GrantChain(session)
+		if err != nil || !ok {
+			return err
+		}
+		chain = c
+	} else {
+		c, err := e.grantChain(session)
+		if err != nil {
+			return err
+		}
+		chain = c
+	}
+	head := chain.Head()
+	declared := max(r.GrantRevision, 1)
+	if declared > head.Revision {
+		return refusal(fault.Conflict, "grant_mismatch", "the grant has no revision r%d: its head is r%d (corex epic grant)", declared, head.Revision).
+			With("head_revision", head.Revision).With("head_grant_sha256", head.SHA256).With("next_action", staleGrantNext(head))
+	}
+	if declared < head.Revision {
+		was := fmt.Sprintf("declared under grant r%d", declared)
+		if r.GrantRevision == 0 {
+			was = "undeclared, so it counts as grant r1"
+		}
+		return refusal(fault.Conflict, "stale_grant", "the hand-back is %s, and the grant's head is r%d: nothing is recorded; %s", was, head.Revision, staleGrantNext(head)).
+			With("head_revision", head.Revision).With("head_grant_sha256", head.SHA256).With("declared_revision", declared).
+			With("next_action", staleGrantNext(head))
+	}
 	if r.GrantRevision == 0 {
 		return nil
-	}
-	chain, err := e.grantChain(session)
-	if err != nil {
-		return err
-	}
-	head := chain.Head().Revision
-	if r.GrantRevision > head {
-		return refusal(fault.Conflict, "grant_mismatch", "the grant has no revision r%d: its head is r%d (corex epic grant)", r.GrantRevision, head).
-			With("head_revision", head)
 	}
 	link := chain.Links[r.GrantRevision-1]
 	if link.SHA256 != r.GrantSHA256 {
 		return refusal(fault.Conflict, "grant_mismatch", "r%d's grant_sha256 is %s, not %s: read it again with corex epic grant", r.GrantRevision, link.SHA256, r.GrantSHA256).
-			With("head_revision", head)
+			With("head_revision", head.Revision).With("head_grant_sha256", head.SHA256).With("next_action", staleGrantNext(head))
 	}
 	if !link.OK {
 		return refusal(fault.Conflict, "chain_broken", "r%d does not verify (%s): stop until the user settles it", r.GrantRevision, link.Note)
 	}
 	return nil
+}
+
+// staleGrantNext is the lead's next action when its hand-back does not
+// declare head, the grant's head revision.
+func staleGrantNext(head store.RevisionLink) string {
+	return fmt.Sprintf("read the grant again (corex epic grant), verify DONE WHEN under r%d, then hand back with --grant-revision %d --grant-sha256 %s", head.Revision, head.Revision, head.SHA256)
 }
 
 func errHandBackOpConflict(opID string) error {

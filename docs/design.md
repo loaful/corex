@@ -2720,7 +2720,8 @@ caller or an agent that ran unattended before.
 A running Epic's grant changes only through an amendment (`app/amend.go`,
 `store/revision.go`); mail steers within it and never widens it. An
 Operator proposes one (`epic amend <session> --goal F | --release
-"<item>=<target>" --asked W --op-id ID`): a replacement contract must have
+"<item>=<target>" --asked W [--op-id ID]`; without an op id the proposal is
+new, named by a fresh `auto:<hex>` the result returns): a replacement contract must have
 GOAL and DONE WHEN and name the contract it replaces in `supersedes:`, and
 its bytes are snapshotted at once. The proposal is `am-N`, numbered per Hub,
 stored under its Hub's directory hash, immutable, and named by its
@@ -2739,9 +2740,11 @@ receipt) names the head revision; `epic grant` also reports whether the
 chain verifies (`chain_ok`), and a chain that does not makes the start
 receipt incomplete.
 
-`epic close` refuses a hand-back declared against a revision below the head,
-or undeclared once the head is above r1 (`stale_hand_back`, which `--force`
-does not pass), and a hand-back the lifecycle lists but that was never
+`epic handback` refuses, before it records anything or rings the Hub, a
+hand-back declared against a revision below the head, or undeclared once the
+head is above r1 (`stale_grant`, naming the head's revision and digest).
+`epic close` refuses a hand-back an approval left below the head
+(`stale_hand_back`, which `--force` does not pass), and a hand-back the lifecycle lists but that was never
 stored (`hand_back_unpublished`). The check runs again in `finishClose`
 under the lock before the fence, so a keyed close retried after an approval
 is held to it too; past the fence a new hand-back is refused (`epic_closed`),
@@ -2759,8 +2762,8 @@ lead (`sessionLead`) placed in a session only, a non-empty body of at most 256 K
 refused rather than cut). It is written atomically to
 `sessions/<id>/hand-back.json` (`store.HandBack`: `by`, `at`, `body`,
 `seq`, `digest`, and with `--grant-revision K --grant-sha256 <hex>` the
-grant revision its lead verified DONE WHEN against, checked against the kept
-revision under the lock (`grant_mismatch`, `chain_broken`) and folded into
+grant revision its lead verified DONE WHEN against, checked against the
+head revision under the lock (`stale_grant`, `grant_mismatch`, `chain_broken`) and folded into
 the digest; absent, it counts as r1), replacing the one before only once the Epic's lifecycle
 lists both (below; a lifecycle that cannot be written keeps the stored one
 and fails the command; a report whose store fails after the lifecycle listed

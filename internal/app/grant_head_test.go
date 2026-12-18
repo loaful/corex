@@ -136,12 +136,12 @@ func headSHA(t *testing.T, e Env, k int) string {
 }
 
 // The hand-back pin (spec 2.5, 2.7): an undeclared hand-back counts as r1,
-// so close takes it while the head is r1 and refuses it at r2. A hand-back
-// declared under r1 is refused at close once r2 commits; the same report
-// declared under r2 with a fresh op id is a new hand-back, which close
-// takes, while the old op id with it is a conflict. A declaration that
-// matches no revision is refused before anything is recorded. Closing
-// voids the amendments still pending.
+// so close takes it while the head is r1 and refuses it at r2. Once r2
+// commits, a hand-back declared under r1 or undeclared is refused at
+// hand-back itself (stale_grant), recorded nowhere and kept in no Hub inbox,
+// with the head's revision and digest to act on; a declaration that matches
+// no revision is refused alike. The same report declared under r2 is a new
+// hand-back, which close takes. Closing voids the amendments still pending.
 func TestCloseRefusesAHandBackBelowTheHead(t *testing.T) {
 	e, personal, lead, closer := handBackWorld(t)
 	const report = "## Review queue\n- S1 merged\n"
@@ -169,6 +169,14 @@ func TestCloseRefusesAHandBackBelowTheHead(t *testing.T) {
 	}
 
 	r1, r2 := headSHA(t, e, 1), headSHA(t, e, 2)
+	stale := func(declared int) func(error) bool {
+		return func(err error) bool {
+			f, ok := fault.As(err)
+			return ok && f.Code == fault.Conflict && reasonOf(err) == "stale_grant" && f.Details["head_revision"] == 2 &&
+				f.Details["head_grant_sha256"] == r2 && f.Details["declared_revision"] == declared &&
+				strings.Contains(fmt.Sprint(f.Details["next_action"]), "--grant-revision 2 --grant-sha256 "+r2)
+		}
+	}
 	for label, c := range map[string]struct {
 		r    HandBackRequest
 		want func(error) bool
@@ -177,6 +185,9 @@ func TestCloseRefusesAHandBackBelowTheHead(t *testing.T) {
 		"a digest without its revision": {HandBackRequest{Body: report, GrantSHA256: r2}, func(err error) bool { return errors.Is(err, ErrUsage) }},
 		"another revision's digest":     {HandBackRequest{Body: report, GrantRevision: 2, GrantSHA256: r1}, func(err error) bool { return reasonOf(err) == "grant_mismatch" }},
 		"a revision past the head":      {HandBackRequest{Body: report, GrantRevision: 3, GrantSHA256: r2}, func(err error) bool { return reasonOf(err) == "grant_mismatch" }},
+		"undeclared at r2":              {HandBackRequest{Body: "another report"}, stale(1)},
+		"undeclared, the same report":   {HandBackRequest{Body: report}, stale(1)},
+		"declared under r1 at r2":       {HandBackRequest{Body: report, OpID: "hb-1", GrantRevision: 1, GrantSHA256: r1}, stale(1)},
 	} {
 		if _, _, err := recordPinned(e, lead, c.r); !c.want(err) {
 			t.Errorf("%s: %v", label, err)
@@ -185,26 +196,28 @@ func TestCloseRefusesAHandBackBelowTheHead(t *testing.T) {
 			t.Errorf("%s, previewed: %v", label, err)
 		}
 	}
-
-	h, changed, err := recordPinned(e, lead, HandBackRequest{Body: report, OpID: "hb-1", GrantRevision: 1, GrantSHA256: r1})
-	if err != nil || !changed || h.Seq != 2 || h.GrantRevision != 1 {
-		t.Fatalf("the report declared under r1: %+v %v", h, err)
+	if lc, _, _ := e.Store.EpicLifecycle("session:epic"); len(lc.HandBacks) != 1 {
+		t.Errorf("a refused hand-back reached the lifecycle: %+v", lc.HandBacks)
+	}
+	if stored, _, _ := e.Store.HandBack("session:epic"); stored.Seq != 1 || stored.GrantRevision != 0 {
+		t.Errorf("a refused hand-back replaced the stored one: %+v", stored)
 	}
 	if reasonOf(dryClose(e, closer)) != "stale_hand_back" {
-		t.Error("close took a hand-back declared under r1 at r2")
+		t.Error("close took the r1 hand-back at r2")
 	}
-	if _, _, err := recordPinned(e, lead, HandBackRequest{Body: report, OpID: "hb-1", GrantRevision: 2, GrantSHA256: r2}); !isCode(err, fault.Conflict) || reasonOf(err) != "op_id_reused" {
-		t.Errorf("the r1 op id re-declared under r2: %v", err)
+
+	h, changed, err := recordPinned(e, lead, HandBackRequest{Body: report, OpID: "hb-2", GrantRevision: 2, GrantSHA256: r2})
+	if err != nil || !changed || h.Seq != 2 || h.GrantRevision != 2 || h.GrantSHA256 != r2 {
+		t.Fatalf("the same report declared under r2: %+v %v", h, err)
 	}
-	h, changed, err = recordPinned(e, lead, HandBackRequest{Body: report, OpID: "hb-2", GrantRevision: 2, GrantSHA256: r2})
-	if err != nil || !changed || h.Seq != 3 || h.GrantRevision != 2 || h.GrantSHA256 != r2 {
-		t.Fatalf("the same report re-declared under r2: %+v %v", h, err)
-	}
-	if again, changed, err := recordPinned(e, lead, HandBackRequest{Body: report, OpID: "hb-2", GrantRevision: 2, GrantSHA256: r2}); err != nil || changed || again.Seq != 3 {
+	if again, changed, err := recordPinned(e, lead, HandBackRequest{Body: report, OpID: "hb-2", GrantRevision: 2, GrantSHA256: r2}); err != nil || changed || again.Seq != 2 {
 		t.Errorf("a retry under hb-2: %+v %v %v", again, changed, err)
 	}
+	if _, _, err := recordPinned(e, lead, HandBackRequest{Body: "another report", OpID: "hb-2", GrantRevision: 2, GrantSHA256: r2}); !isCode(err, fault.Conflict) || reasonOf(err) != "op_id_reused" {
+		t.Errorf("hb-2 with another report: %v", err)
+	}
 	lc, _, _ := e.Store.EpicLifecycle("session:epic")
-	if latest, _ := lc.LatestHandBack(); latest.Seq != 3 || latest.GrantRevision != 2 || latest.GrantSHA256 != r2 {
+	if latest, _ := lc.LatestHandBack(); latest.Seq != 2 || latest.GrantRevision != 2 || latest.GrantSHA256 != r2 {
 		t.Errorf("the lifecycle's latest %+v", latest)
 	}
 	hub := lc.Hub.Dir()
@@ -215,7 +228,7 @@ func TestCloseRefusesAHandBackBelowTheHead(t *testing.T) {
 			rows = append(rows, fmt.Sprintf("%d %d %s", r.HandBackSeq, r.GrantRevision, r.GrantSHA256))
 		}
 	}
-	if want := []string{"1 0 ", "2 1 " + r1, "3 2 " + r2}; !slices.Equal(rows, want) {
+	if want := []string{"1 0 ", "2 2 " + r2}; !slices.Equal(rows, want) {
 		t.Errorf("handback rows %q, want %q", rows, want)
 	}
 
@@ -229,6 +242,31 @@ func TestCloseRefusesAHandBackBelowTheHead(t *testing.T) {
 	all, err := e.ListAmendments(personal, AmendListRequest{All: true})
 	if i := slices.IndexFunc(all, func(v AmendView) bool { return v.AmID == pending.AmID }); err != nil || i < 0 || all[i].State != store.AmendVoid || all[i].Reason != "epic_closed" {
 		t.Errorf("the pending amendment after close: %+v %v", all, err)
+	}
+}
+
+// A retry of a hand-back's op id after an approval moved the head is
+// refused (stale_grant), not answered from the hand-back it recorded: the
+// lead learns its report is below the head when it retries, not at close.
+func TestHandBackRetryAfterAnApprovalIsStale(t *testing.T) {
+	e, personal, lead, _ := handBackWorld(t)
+	r1 := headSHA(t, e, 1)
+	req := HandBackRequest{Body: "done", OpID: "hb-1", GrantRevision: 1, GrantSHA256: r1}
+	if _, changed, err := recordPinned(e, lead, req); err != nil || !changed {
+		t.Fatalf("the hand-back under r1: %v %v", changed, err)
+	}
+	if _, changed, err := recordPinned(e, lead, req); err != nil || changed {
+		t.Fatalf("its retry under r1: %v %v", changed, err)
+	}
+	p, err := e.ProposeAmendment(context.Background(), personal, AmendRequest{Session: "session:epic", Asked: "also cover logout", OpID: "am-op-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.ApproveAmendment(context.Background(), personal, ApproveRequest{AmID: p.AmID, ExpectedSHA256: p.ProposalSHA256, Asked: "批准"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := recordPinned(e, lead, req); reasonOf(err) != "stale_grant" {
+		t.Errorf("the retry after r2: %v", err)
 	}
 }
 

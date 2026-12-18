@@ -171,6 +171,37 @@ func TestAmendProposeReplaysItsOpID(t *testing.T) {
 	}
 }
 
+// --op-id is optional, as on the other mutating commands: a proposal
+// without one is new each time, named by a fresh auto: op id the result
+// returns, and retried with that op id it replays. A dry run without one
+// names none and keeps nothing.
+func TestAmendProposeWithoutAnOpID(t *testing.T) {
+	e, hub, _ := amendWorld(t)
+	r := AmendRequest{Session: "session:e", Asked: "also cover logout"}
+	dry := r
+	dry.DryRun = true
+	if res, err := e.ProposeAmendment(context.Background(), userEnv, dry); err != nil || res.OpID != "" || res.AmID != "" || res.BaseRevision != 1 {
+		t.Fatalf("a dry run without an op id: %+v %v", res, err)
+	}
+	if x, _ := e.Store.HubInbox(hub); len(x) != 0 {
+		t.Fatalf("the dry run kept %+v", x)
+	}
+	a := proposeOK(t, e, userEnv, r)
+	b := proposeOK(t, e, userEnv, r)
+	if !strings.HasPrefix(a.OpID, "auto:") || !strings.HasPrefix(b.OpID, "auto:") || a.OpID == b.OpID || a.AmID == b.AmID || a.Replayed || b.Replayed {
+		t.Fatalf("two proposals without an op id: %+v %+v", a, b)
+	}
+	retry := r
+	retry.OpID = a.OpID
+	again, err := e.ProposeAmendment(context.Background(), userEnv, retry)
+	if err != nil || !again.Replayed || again.AmID != a.AmID || again.ProposalSHA256 != a.ProposalSHA256 {
+		t.Fatalf("a retry with the returned op id: %+v %v", again, err)
+	}
+	if all, _ := e.ListAmendments(userEnv, AmendListRequest{All: true}); len(all) != 2 {
+		t.Errorf("amendments %+v", all)
+	}
+}
+
 // A crash after the revision is notarized, before the lead is told: the
 // revision stands, and approving again replays its receipt and sends the
 // notice, which the lead's arrival gate keeps.

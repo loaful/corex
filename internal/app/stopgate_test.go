@@ -567,8 +567,12 @@ func TestStopGatePreventedByLaterOperatorOrAmendmentOrStaleGrant(t *testing.T) {
 			sgMoveToCur(t, fx.env.Paths.Root(), "claude-01", id)
 		}
 
-		// Undeclared hand-back (counts as r1 < head r2): must NOT trigger gate!
-		fx.handBack(t, HandBackRequest{Body: "Blocked on me: undeclared under r2"})
+		// Undeclared hand-back (counts as r1 < head r2): refused at hand-back
+		// (stale_grant), so the stored r1 hand-back stays and must NOT
+		// trigger the gate!
+		if _, _, err := fx.env.RecordHandBackWith(context.Background(), fx.leadLoc, HandBackRequest{Body: "Blocked on me: undeclared under r2"}); reasonOf(err) != "stale_grant" {
+			t.Fatalf("undeclared hand-back under head r2: %v, want stale_grant", err)
+		}
 		_, _ = fx.hook(t, EventStop, HookInput{PromptID: "p2", StopHookActive: false})
 		_, outStale := fx.hook(t, EventStop, HookInput{PromptID: "p2", StopHookActive: true})
 		if outStale != "" {
@@ -582,7 +586,7 @@ func TestStopGatePreventedByLaterOperatorOrAmendmentOrStaleGrant(t *testing.T) {
 			GrantSHA256:   ap.GrantSHA256,
 		})
 		_, outHead := fx.hook(t, EventStop, HookInput{PromptID: "p2", StopHookActive: true})
-		assertContinueFalse(t, outHead, "corex: hand-back 3 recorded at grant r2; the run waits on the Hub")
+		assertContinueFalse(t, outHead, "corex: hand-back 2 recorded at grant r2; the run waits on the Hub")
 	})
 
 	t.Run("missing Hub inbox handback row fails closed", func(t *testing.T) {
