@@ -188,7 +188,7 @@ func commands() []*cli.Command {
 		{
 			Path: path("agent", "collect"), Summary: "reconcile records with Rex and bring back dead wakers (this session in Rex; every record, roster sweep, and bounded history cleanup outside)",
 			Tier: cli.TierDestructive, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceAgent,
-			Result:     "{scope, session_id} in Rex, or {scope, roster, history} outside; a step that failed is a warning (meta.complete=false); --dry-run adds collect {would_park, would_finish, would_forget, would_drop_reservations, unobserved} and, outside Rex, roster {would_consider}",
+			Result:     "{scope, session_id} in Rex, or {scope, roster, history} outside; a step that failed is a warning (meta.complete=false); --dry-run adds collect {would_park, would_finish, would_forget, would_drop_reservations, unobserved}; outside Rex roster {would_consider} and history {count, candidates, history_bytes}; in Rex not_previewed",
 			Guardrails: []string{"outside Rex, permanently removes retired mailboxes and read/sent history older than 720h or above 100MB per mailbox (unread mail, DLQ, extension data, open obligations, and armed follow-ups stay); inside Rex, reconciles only this session"},
 			Examples:   []string{"corex agent collect", "corex agent collect --dry-run"},
 			Run:        agentCollect,
@@ -300,7 +300,7 @@ func commands() []*cli.Command {
 			Path: path("mail", "dlq", "retry"), Summary: "move dead letters back to your inbox (they meet the gateway again)",
 			Flags: []cli.Flag{f("id", cli.KindMessageID, "the dead letter"), b("all", "every dead letter"), b("force", "retry beyond amq's max retries")},
 			Tier:  cli.TierRecoverable, Mutating: true, DryRun: true, Audience: cli.AudienceAgent,
-			Result:   "amq's retry result; --dry-run: {would, target, handle, force, would_retry: [{id, original_id, failure_reason, failure_time, retry_count, retry_state, box}]}",
+			Result:   "amq's retry result; --dry-run: {would, target, handle, force, would_retry: [{id, original_id, failure_reason, failure_time, retry_count, retry_state, box}], held_back: [the same, reason]}",
 			Examples: []string{"corex mail dlq retry --id 2026-11-17T18-41-43.284Z_pid65763_92afbd15", "corex mail dlq retry --all --dry-run"},
 			Run:      mailDLQRetry,
 		},

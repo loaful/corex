@@ -311,7 +311,13 @@ func (e Env) epicOver(rec agent) bool {
 // mail, dead letters, extension data, open obligations, and armed follow-ups
 // are preserved by amq itself.
 func (e Env) CleanupHistory(ctx context.Context) (amq.HistoryCleanup, error) {
-	return e.AMQ.CleanupHistory(ctx, e.Paths.Root(), historyOlderThan, historyMaxSize)
+	return e.AMQ.CleanupHistory(ctx, e.Paths.Root(), historyOlderThan, historyMaxSize, false)
+}
+
+// PlanHistoryCleanup is what CleanupHistory would remove now: amq cleanup's
+// dry run, under the same bounds.
+func (e Env) PlanHistoryCleanup(ctx context.Context) (amq.HistoryCleanup, error) {
+	return e.AMQ.CleanupHistory(ctx, e.Paths.Root(), historyOlderThan, historyMaxSize, true)
 }
 
 // sweepIfDue sweeps the roster when no sweep ran for rosterSweepEvery and

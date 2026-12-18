@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/loaful/corex/internal/fault"
@@ -11,21 +12,27 @@ import (
 func TestDLQRetryPlan(t *testing.T) {
 	items := []map[string]any{
 		{"id": "dlq_1", "original_id": "a", "failure_reason": "parse_error", "retry_count": 0, "retry_state": "ready", "box": "new", "path": "/x/dlq_1.md", "failure_detail": "d"},
-		{"id": "dlq_2", "original_id": "b", "failure_reason": "unknown_recipient", "retry_count": 3, "retry_state": "pending", "box": "cur"},
+		{"id": "dlq_2", "original_id": "b", "failure_reason": "unknown_recipient", "retry_count": float64(3), "retry_state": "pending", "box": "cur"},
 	}
-	all, err := dlqRetryPlan(items, "", "codex-01")
-	if err != nil || all["target"] != "all" || len(all["would_retry"].([]map[string]any)) != 2 {
+	// One retried amq's max times is held back, unless forced.
+	all, err := dlqRetryPlan(items, "", "codex-01", false)
+	would, _ := all["would_retry"].([]map[string]any)
+	held, _ := all["held_back"].([]map[string]any)
+	if err != nil || all["target"] != "all" || len(would) != 1 || would[0]["id"] != "dlq_1" || would[0]["path"] != nil || len(held) != 1 || held[0]["id"] != "dlq_2" || held[0]["reason"] == nil {
 		t.Fatalf("--all: %v %v", all, err)
 	}
-	one, err := dlqRetryPlan(items, "dlq_2", "codex-01")
-	rows, _ := one["would_retry"].([]map[string]any)
-	if err != nil || len(rows) != 1 || rows[0]["id"] != "dlq_2" || rows[0]["retry_count"] != 3 || rows[0]["path"] != nil {
+	forced, err := dlqRetryPlan(items, "dlq_2", "codex-01", true)
+	rows, _ := forced["would_retry"].([]map[string]any)
+	if err != nil || len(rows) != 1 || rows[0]["id"] != "dlq_2" || rows[0]["retry_count"] != float64(3) || len(forced["held_back"].([]map[string]any)) != 0 {
+		t.Fatalf("--id dlq_2 --force: %v %v", forced, err)
+	}
+	if one, err := dlqRetryPlan(items, "dlq_2", "codex-01", false); err != nil || len(one["would_retry"].([]map[string]any)) != 0 {
 		t.Fatalf("--id dlq_2: %v %v", one, err)
 	}
-	if _, err := dlqRetryPlan(items, "dlq_9", "codex-01"); err == nil || !isNotFound(err) {
+	if _, err := dlqRetryPlan(items, "dlq_9", "codex-01", false); err == nil || !isNotFound(err) {
 		t.Errorf("an unknown id: %v", err)
 	}
-	if empty, err := dlqRetryPlan(nil, "", "codex-01"); err != nil || len(empty["would_retry"].([]map[string]any)) != 0 {
+	if empty, err := dlqRetryPlan(nil, "", "codex-01", false); err != nil || len(empty["would_retry"].([]map[string]any)) != 0 {
 		t.Errorf("an empty queue: %v %v", empty, err)
 	}
 }
@@ -47,4 +54,23 @@ func TestEpicCloseDryRunNeedsNoWords(t *testing.T) {
 func isNotFound(err error) bool {
 	f, ok := fault.As(err)
 	return ok && f.Code == fault.NotFound
+}
+
+// agent collect --dry-run outside Rex previews each of its steps: what the
+// collect, the roster sweep, and amq's history cleanup would change.
+func TestAgentCollectPreviewsEveryStep(t *testing.T) {
+	isolate(t)
+	stubTools(t)
+	t.Setenv("REX_BLOCK", "")
+	code, env := machine(t, "agent", "collect", "--dry-run")
+	var data struct {
+		Collect map[string]any `json:"collect"`
+		Roster  map[string]any `json:"roster"`
+		History *struct {
+			Count int `json:"count"`
+		} `json:"history"`
+	}
+	if code != 0 || json.Unmarshal(env.Data, &data) != nil || data.Collect["would_park"] == nil || data.Roster["would_consider"] == nil || data.History == nil {
+		t.Fatalf("exit %d %s %+v", code, env.Data, env.Error)
+	}
 }

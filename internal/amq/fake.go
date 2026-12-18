@@ -622,7 +622,7 @@ func (f *Fake) RemoveMailbox(ctx context.Context, root, handle string) (MailboxR
 // data, and armed follow-ups untouched. Like the rest of Fake, it does not
 // compute open thread obligations or scan unread bodies for `[image: <path>]`
 // remote-file references (real amq tests cover those upstream contracts).
-func (f *Fake) CleanupHistory(ctx context.Context, root string, olderThan time.Duration, maxSize string) (HistoryCleanup, error) {
+func (f *Fake) CleanupHistory(ctx context.Context, root string, olderThan time.Duration, maxSize string, dryRun bool) (HistoryCleanup, error) {
 	if err := validateHistoryBounds(olderThan, maxSize); err != nil {
 		return HistoryCleanup{}, err
 	}
@@ -660,6 +660,20 @@ func (f *Fake) CleanupHistory(ctx context.Context, root string, olderThan time.D
 	}
 	now := time.Now().UTC()
 	var res HistoryCleanup
+	// remove removes path, or in a dry run names it.
+	remove := func(path string, size int64) error {
+		res.HistoryBytes += size
+		if dryRun {
+			res.Count++
+			res.Candidates = append(res.Candidates, path)
+			return nil
+		}
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		res.Removed++
+		return nil
+	}
 	type entry struct {
 		path  string
 		stamp time.Time
@@ -711,11 +725,9 @@ func (f *Fake) CleanupHistory(ctx context.Context, root string, olderThan time.D
 		var keptBytes int64
 		for _, it := range items {
 			if olderThan > 0 && now.Sub(it.stamp) >= olderThan {
-				if err := os.Remove(it.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				if err := remove(it.path, it.size); err != nil {
 					return res, err
 				}
-				res.Removed++
-				res.HistoryBytes += it.size
 				continue
 			}
 			kept = append(kept, it)
@@ -725,12 +737,10 @@ func (f *Fake) CleanupHistory(ctx context.Context, root string, olderThan time.D
 			for len(kept) > 0 && keptBytes > maxBytes {
 				it := kept[0]
 				kept = kept[1:]
-				if err := os.Remove(it.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				if err := remove(it.path, it.size); err != nil {
 					return res, err
 				}
 				keptBytes -= it.size
-				res.Removed++
-				res.HistoryBytes += it.size
 			}
 		}
 		if olderThan > 0 {
@@ -745,11 +755,9 @@ func (f *Fake) CleanupHistory(ctx context.Context, root string, olderThan time.D
 						continue
 					}
 					if now.Sub(info.ModTime()) >= olderThan {
-						if err := os.Remove(filepath.Join(fuDir, fe.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
+						if err := remove(filepath.Join(fuDir, fe.Name()), info.Size()); err != nil {
 							return res, err
 						}
-						res.Removed++
-						res.HistoryBytes += info.Size()
 					}
 				}
 			}

@@ -17,7 +17,7 @@ import (
 type queue interface {
 	EnsureMailbox(ctx context.Context, root, handle string) error
 	RemoveMailbox(ctx context.Context, root, handle string) (MailboxRemoval, error)
-	CleanupHistory(ctx context.Context, root string, olderThan time.Duration, maxSize string) (HistoryCleanup, error)
+	CleanupHistory(ctx context.Context, root string, olderThan time.Duration, maxSize string, dryRun bool) (HistoryCleanup, error)
 	Ensure(ctx context.Context, w Waker, logDir string) (WakeState, WakeDecision, error)
 	RetireHandle(ctx context.Context, root, handle string) (bool, error)
 	ConfigureHolds(ctx context.Context, root, handle string, normal, low time.Duration) error
@@ -423,29 +423,29 @@ func TestHistoryCleanupContract(t *testing.T) {
 			q := tc.q
 
 			// Unbounded or invalid calls fail closed before touching anything.
-			if _, err := q.CleanupHistory(ctx, filepath.Join(t.TempDir(), "root"), 0, ""); err == nil {
+			if _, err := q.CleanupHistory(ctx, filepath.Join(t.TempDir(), "root"), 0, "", false); err == nil {
 				t.Fatal("CleanupHistory with neither olderThan nor maxSize must fail")
 			}
-			if _, err := q.CleanupHistory(ctx, filepath.Join(t.TempDir(), "root"), -time.Hour, ""); err == nil {
+			if _, err := q.CleanupHistory(ctx, filepath.Join(t.TempDir(), "root"), -time.Hour, "", false); err == nil {
 				t.Fatal("CleanupHistory with negative olderThan must fail")
 			}
-			if _, err := q.CleanupHistory(ctx, filepath.Join(t.TempDir(), "root"), 0, "0B"); err == nil {
+			if _, err := q.CleanupHistory(ctx, filepath.Join(t.TempDir(), "root"), 0, "0B", false); err == nil {
 				t.Fatal("CleanupHistory with 0B maxSize must fail")
 			}
-			if _, err := q.CleanupHistory(ctx, filepath.Join(t.TempDir(), "root"), 0, "100M"); err == nil {
+			if _, err := q.CleanupHistory(ctx, filepath.Join(t.TempDir(), "root"), 0, "100M", false); err == nil {
 				t.Fatal("CleanupHistory with invalid maxSize unit must fail")
 			}
 
 			// An uninitialized root is a clean no-op, while a dangling symlink fails.
 			missingRoot := filepath.Join(t.TempDir(), "absent")
-			if rep, err := q.CleanupHistory(ctx, missingRoot, 720*time.Hour, "100MB"); err != nil || rep.Removed != 0 {
+			if rep, err := q.CleanupHistory(ctx, missingRoot, 720*time.Hour, "100MB", false); err != nil || rep.Removed != 0 {
 				t.Fatalf("missing root cleanup: %+v %v", rep, err)
 			}
 			danglingRoot := filepath.Join(t.TempDir(), "dangling")
 			if err := os.Symlink(filepath.Join(t.TempDir(), "no-such-target"), danglingRoot); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := q.CleanupHistory(ctx, danglingRoot, 720*time.Hour, "100MB"); err == nil {
+			if _, err := q.CleanupHistory(ctx, danglingRoot, 720*time.Hour, "100MB", false); err == nil {
 				t.Fatal("CleanupHistory on dangling symlink root must fail")
 			}
 
@@ -547,8 +547,16 @@ func TestHistoryCleanupContract(t *testing.T) {
 				writeMsg("inbox/new", refUnreadID, "status", "see [image: "+oldRefImagePath+"]", oldTime)
 			}
 
+			// Its dry run names oldReadPath only, and removes nothing.
+			dry, err := q.CleanupHistory(ctx, root, 720*time.Hour, "100MB", true)
+			if err != nil || dry.Removed != 0 || dry.Count != 1 || len(dry.Candidates) != 1 || filepath.Base(dry.Candidates[0]) != filepath.Base(oldReadPath) {
+				t.Fatalf("age cleanup dry run: %+v %v", dry, err)
+			}
+			if _, err := os.Stat(oldReadPath); err != nil {
+				t.Fatalf("the dry run removed old read history: %v", err)
+			}
 			// Age-bounded cleanup removes oldReadPath only.
-			rep, err := q.CleanupHistory(ctx, root, 720*time.Hour, "100MB")
+			rep, err := q.CleanupHistory(ctx, root, 720*time.Hour, "100MB", false)
 			if err != nil || rep.Removed != 1 || rep.HistoryBytes <= 0 {
 				t.Fatalf("age cleanup: %+v %v", rep, err)
 			}
@@ -581,7 +589,7 @@ func TestHistoryCleanupContract(t *testing.T) {
 			// Size-bounded cleanup removes the oversized fresh read message while
 			// still preserving unread, DLQ, malformed history, extension data,
 			// armed follow-ups, open obligations, and unread-referenced remote files.
-			rep, err = q.CleanupHistory(ctx, root, 0, "1B")
+			rep, err = q.CleanupHistory(ctx, root, 0, "1B", false)
 			if err != nil || rep.Removed != 1 || rep.HistoryBytes <= 0 {
 				t.Fatalf("size cleanup: %+v %v", rep, err)
 			}

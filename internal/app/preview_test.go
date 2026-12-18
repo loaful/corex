@@ -123,3 +123,24 @@ func TestAmendPreviewNamesTheGrantHead(t *testing.T) {
 		t.Errorf("proposed on %s, previewed %s", res.BaseGrantSHA256, prev.BaseGrantSHA256)
 	}
 }
+
+// A close of an Epic closed already still releases its worktree slot, so
+// its dry run names the slot, with an op id (a replay) or without.
+func TestClosePreviewOfAClosedEpicNamesItsSlot(t *testing.T) {
+	e, _, loc := closeWorld(t)
+	if _, err := closeEpic(e, loc, CloseRequest{Session: "session:epic", Asked: "close it", OpID: "op-close"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Store.PutSlotAcquisition(store.SlotAcquisition{ID: "acq-1", State: store.AcqKept, Repo: "/r", Slot: "slot-02", Path: "/r.slots/slot-02",
+		Branch: "epic/x", Base: "main", Lease: "l1", Reason: "dirty", SessionID: "session:epic"}); err != nil {
+		t.Fatal(err)
+	}
+	before := settledState(t, e)
+	for _, opID := range []string{"", "op-close"} {
+		prev, err := closeEpic(e, loc, CloseRequest{Session: "session:epic", OpID: opID, DryRun: true})
+		if err != nil || prev.Would == nil || prev.Would.Slot == nil || prev.Would.Slot.Slot != "slot-02" || len(prev.Would.Park) != 0 {
+			t.Errorf("op id %q: %+v %v", opID, prev, err)
+		}
+	}
+	sameState(t, "a closed Epic's close --dry-run", before, stateFiles(t, e))
+}

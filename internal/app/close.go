@@ -581,8 +581,10 @@ func (e Env) closedAlready(c closer, r CloseRequest, hash string, res *CloseResu
 		res.DryRun = r.DryRun
 		if !r.DryRun {
 			authorized()
+			return true, nil
 		}
-		return true, nil
+		res.Would, err = e.previewSettle(r.Session)
+		return true, err
 	}
 	prev, found, err := e.Store.EpicOp(store.EpicOpClose, r.OpID)
 	if err != nil {
@@ -653,8 +655,12 @@ func (e Env) replayClose(ctx context.Context, c closer, r CloseRequest, hash str
 		res = CloseResult{SessionID: op.SessionID, OpID: opID, Parked: []core.Handle{}, Replayed: true, DryRun: true, Changed: op.State != store.EpicClosed}
 		if op.State == store.EpicClosed {
 			res.LifecycleState, res.Unlinked = store.EpicClosed, true
+			res.Would, err = e.previewSettle(op.SessionID)
+			return res, true, err
 		}
-		return res, true, nil
+		// A close not seen through: the retry finishes it (finishClose).
+		res.Would, err = e.previewClose(c, core.SessionKey{Server: op.Server, SessionID: op.SessionID})
+		return res, true, err
 	}
 	// The op is this caller's own close request: what it closed is settled.
 	settle.key = core.SessionKey{Server: op.Server, SessionID: op.SessionID}
@@ -847,17 +853,37 @@ func (e Env) previewClose(c closer, epic core.SessionKey) (*ClosePreview, error)
 		return nil, err
 	}
 	p.Unlink = mergeLinks(p.Unlink, links...)
+	if p.Slot, err = e.openSlotOf(epic.SessionID); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+// previewSettle is what a close that finds the Epic closed already would
+// still do: release its worktree slot, when one is open (closeSlot).
+func (e Env) previewSettle(session string) (*ClosePreview, error) {
+	slot, err := e.openSlotOf(session)
+	if err != nil {
+		return nil, err
+	}
+	return &ClosePreview{Park: []core.Handle{}, Unlink: []core.Link{}, Slot: slot}, nil
+}
+
+// openSlotOf is the Epic session's worktree slot not yet released, as
+// closeSlot would report it before trying to release it; nil for none.
+func (e Env) openSlotOf(session string) (*EpicSlot, error) {
 	all, err := e.Store.SlotAcquisitions()
 	if err != nil {
 		return nil, err
 	}
+	var out *EpicSlot
 	for _, a := range all {
-		if e.slotOf(a, epic.SessionID) && a.Open() {
+		if e.slotOf(a, session) && a.Open() {
 			s := e.epicSlot(a)
-			p.Slot = &s
+			out = &s
 		}
 	}
-	return p, nil
+	return out, nil
 }
 
 // departQuietly releases rec's lease as departed for reason, the caller
