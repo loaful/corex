@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -198,6 +199,32 @@ func TestAmendProposeWithoutAnOpID(t *testing.T) {
 		t.Fatalf("a retry with the returned op id: %+v %v", again, err)
 	}
 	if all, _ := e.ListAmendments(userEnv, AmendListRequest{All: true}); len(all) != 2 {
+		t.Errorf("amendments %+v", all)
+	}
+}
+
+// A proposal without --op-id that is kept but not yet in the Hub's inbox
+// names the op id minted for it, so the retry that finishes it replays it
+// rather than proposing another.
+func TestAmendWithoutAnOpIDNamesItsOpIDWhenItFailsPartWay(t *testing.T) {
+	e, hub, _ := amendWorld(t)
+	inbox := e.Paths.HubInboxPath(hub)
+	if err := os.MkdirAll(inbox, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_, err := e.ProposeAmendment(context.Background(), userEnv, AmendRequest{Session: "session:e", Asked: "also cover logout"})
+	m := regexp.MustCompile(`--op-id (auto:[0-9a-f]{16})`).FindStringSubmatch(fmt.Sprint(err))
+	if err == nil || m == nil || !strings.Contains(err.Error(), "am-1 is kept") {
+		t.Fatalf("a proposal kept part way: %v", err)
+	}
+	if err := os.Remove(inbox); err != nil {
+		t.Fatal(err)
+	}
+	again, err := e.ProposeAmendment(context.Background(), userEnv, AmendRequest{Session: "session:e", Asked: "also cover logout", OpID: m[1]})
+	if err != nil || !again.Replayed || again.AmID != "am-1" || again.Seq == 0 {
+		t.Fatalf("the retry with %s: %+v %v", m[1], again, err)
+	}
+	if all, _ := e.ListAmendments(userEnv, AmendListRequest{All: true}); len(all) != 1 {
 		t.Errorf("amendments %+v", all)
 	}
 }

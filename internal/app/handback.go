@@ -287,16 +287,16 @@ func (e Env) checkGrantDeclaration(session string, r HandBackRequest) error {
 	declared := max(r.GrantRevision, 1)
 	if declared > head.Revision {
 		return refusal(fault.Conflict, "grant_mismatch", "the grant has no revision r%d: its head is r%d (corex epic grant)", declared, head.Revision).
-			With("head_revision", head.Revision).With("head_grant_sha256", head.SHA256).With("next_action", staleGrantNext(head))
+			With("head_revision", head.Revision).With("head_grant_sha256", head.SHA256).WithNext(staleGrantNext(head))
 	}
 	if declared < head.Revision {
 		was := fmt.Sprintf("declared under grant r%d", declared)
 		if r.GrantRevision == 0 {
 			was = "undeclared, so it counts as grant r1"
 		}
-		return refusal(fault.Conflict, "stale_grant", "the hand-back is %s, and the grant's head is r%d: nothing is recorded; %s", was, head.Revision, staleGrantNext(head)).
+		return refusal(fault.Conflict, "stale_grant", "the hand-back is %s, and the grant's head is r%d: nothing is recorded; read the grant again (corex epic grant) and verify DONE WHEN under r%d before you hand back", was, head.Revision, head.Revision).
 			With("head_revision", head.Revision).With("head_grant_sha256", head.SHA256).With("declared_revision", declared).
-			With("next_action", staleGrantNext(head))
+			WithNext(staleGrantNext(head))
 	}
 	if r.GrantRevision == 0 {
 		return nil
@@ -304,7 +304,7 @@ func (e Env) checkGrantDeclaration(session string, r HandBackRequest) error {
 	link := chain.Links[r.GrantRevision-1]
 	if link.SHA256 != r.GrantSHA256 {
 		return refusal(fault.Conflict, "grant_mismatch", "r%d's grant_sha256 is %s, not %s: read it again with corex epic grant", r.GrantRevision, link.SHA256, r.GrantSHA256).
-			With("head_revision", head.Revision).With("head_grant_sha256", head.SHA256).With("next_action", staleGrantNext(head))
+			With("head_revision", head.Revision).With("head_grant_sha256", head.SHA256).WithNext(staleGrantNext(head))
 	}
 	if !link.OK {
 		return refusal(fault.Conflict, "chain_broken", "r%d does not verify (%s): stop until the user settles it", r.GrantRevision, link.Note)
@@ -313,9 +313,11 @@ func (e Env) checkGrantDeclaration(session string, r HandBackRequest) error {
 }
 
 // staleGrantNext is the lead's next action when its hand-back does not
-// declare head, the grant's head revision.
+// declare head, the grant's head revision: once DONE WHEN holds under it,
+// hand back declaring it, under a new op id if the report had one (the same
+// report under another revision is another hand-back).
 func staleGrantNext(head store.RevisionLink) string {
-	return fmt.Sprintf("read the grant again (corex epic grant), verify DONE WHEN under r%d, then hand back with --grant-revision %d --grant-sha256 %s", head.Revision, head.Revision, head.SHA256)
+	return fmt.Sprintf("corex epic handback @<report> --grant-revision %d --grant-sha256 %s --op-id <a new op id>", head.Revision, head.SHA256)
 }
 
 func errHandBackOpConflict(opID string) error {

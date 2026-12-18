@@ -424,14 +424,13 @@ func epicHandback(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if err != nil {
 		return cli.Result{}, err
 	}
-	if _, err := env.PreviewHandBack(loc, body); err != nil {
+	req := app.HandBackRequest{Body: body, OpID: in.Str("op-id"), GrantRevision: in.Int("grant-revision"), GrantSHA256: in.Str("grant-sha256")}
+	if _, err := env.PreviewHandBackWith(loc, req); err != nil {
 		return cli.Result{}, err
 	}
-	blobs, err := app.SnapshotArtifacts(specs)
-	if err != nil {
+	if req.Artifacts, err = app.SnapshotArtifacts(specs); err != nil {
 		return cli.Result{}, err
 	}
-	req := app.HandBackRequest{Body: body, Artifacts: blobs, OpID: in.Str("op-id"), GrantRevision: in.Int("grant-revision"), GrantSHA256: in.Str("grant-sha256")}
 	if in.DryRun() {
 		h, err := env.PreviewHandBackWith(loc, req)
 		if err != nil {

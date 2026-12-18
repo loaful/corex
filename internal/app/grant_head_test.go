@@ -174,7 +174,7 @@ func TestCloseRefusesAHandBackBelowTheHead(t *testing.T) {
 			f, ok := fault.As(err)
 			return ok && f.Code == fault.Conflict && reasonOf(err) == "stale_grant" && f.Details["head_revision"] == 2 &&
 				f.Details["head_grant_sha256"] == r2 && f.Details["declared_revision"] == declared &&
-				strings.Contains(fmt.Sprint(f.Details["next_action"]), "--grant-revision 2 --grant-sha256 "+r2)
+				strings.Contains(f.NextAction, "--grant-revision 2 --grant-sha256 "+r2)
 		}
 	}
 	for label, c := range map[string]struct {
@@ -267,6 +267,15 @@ func TestHandBackRetryAfterAnApprovalIsStale(t *testing.T) {
 	}
 	if _, _, err := recordPinned(e, lead, req); reasonOf(err) != "stale_grant" {
 		t.Errorf("the retry after r2: %v", err)
+	}
+	// The same report re-declared under r2 is another hand-back: under the
+	// op id that recorded it at r1, a conflict.
+	r2 := headSHA(t, e, 2)
+	if _, _, err := recordPinned(e, lead, HandBackRequest{Body: "done", OpID: "hb-1", GrantRevision: 2, GrantSHA256: r2}); !isCode(err, fault.Conflict) || reasonOf(err) != "op_id_reused" {
+		t.Errorf("hb-1 re-declared under r2: %v", err)
+	}
+	if h, changed, err := recordPinned(e, lead, HandBackRequest{Body: "done", OpID: "hb-2", GrantRevision: 2, GrantSHA256: r2}); err != nil || !changed || h.Seq != 2 {
+		t.Errorf("the report under r2 with a new op id: %+v %v %v", h, changed, err)
 	}
 }
 

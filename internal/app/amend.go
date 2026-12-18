@@ -206,7 +206,8 @@ func (e Env) propose(ctx context.Context, want store.Amendment, goal []byte, dry
 		res.Seq = kept.Seq
 	}
 	if err != nil {
-		err = fmt.Errorf("%s is kept; %w (run the same command again)", a.AmID, err)
+		// Only its op id finishes it: without one, a retry proposes another.
+		err = fmt.Errorf("%s is kept; %w (run the same command again with --op-id %s)", a.AmID, err, a.OpID)
 	}
 	return res, kept, err
 }
