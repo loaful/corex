@@ -224,7 +224,14 @@ prints the markdown itself. `stream events` and `stream panel` print the
 on stderr. A command whose `schema <command>` says `"supports_dry_run":
 true` takes `--dry-run`, which runs every check and resolves the target,
 then writes, sends, and launches nothing (a Codex hook check still starts
-Codex's app-server to ask it, as described for Codex above); one whose schema says `"input":
+Codex's app-server to ask it, as described for Codex above). A preview needs
+no named confirmation or `--op-id`, and names what the command would change:
+`epic close --dry-run` lists under `would` the agents it would park, the links
+it would remove, and the worktree slot it would release; `agent collect
+--dry-run` the agents it would park, finish, or forget, and the reservations
+and roster handles it would drop; `mail dlq retry --dry-run` the dead letters
+it would move back; `epic amend --dry-run` the grant revision and
+`base_grant_sha256` a proposal would be made on. One whose schema says `"input":
 true` takes `--input @FILE|-|<json>`, its arguments as one JSON object. Not
 every command that changes state has either: `mail drain` and `agent title`
 take neither flag, and refuse it as `usage` (exit 2).

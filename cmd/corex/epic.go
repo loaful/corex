@@ -112,7 +112,7 @@ func epicClose(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if err != nil {
 		return cli.Result{}, err
 	}
-	if strings.TrimSpace(asked) == "" {
+	if strings.TrimSpace(asked) == "" && !in.DryRun() {
 		return cli.Result{}, fault.New(fault.ConfirmationRequired, "closing an Epic kills its Rex session and what its panes show: it needs the user's own words asking for it (--asked)").
 			WithHint("relay the user's words verbatim; never write them yourself").
 			WithNext("corex epic close " + session + " --asked \"<the user's words>\"")

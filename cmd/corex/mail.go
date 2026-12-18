@@ -597,11 +597,7 @@ func mailDLQRetry(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		return cli.Result{}, err
 	}
 	if in.DryRun() {
-		target := in.Str("id")
-		if in.Bool("all") {
-			target = "all"
-		}
-		return cli.Result{Data: map[string]any{"dry_run": true, "would": "retry", "target": target, "handle": m.me()}}, nil
+		return dlqRetryPreview(m, in.Str("id"), in.Bool("force"))
 	}
 	args := []string{"retry", "--json"}
 	if id := in.Str("id"); id != "" {
@@ -617,6 +613,50 @@ func mailDLQRetry(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		return cli.Result{}, err
 	}
 	return cli.Result{Data: map[string]any{"retried": doc}}, nil
+}
+
+// dlqRetryPreview is mail dlq retry --dry-run: the dead letters a retry
+// would move back to the inbox, as amq lists them now (only id's, when one
+// is named), and nothing moved. A named id the dead-letter queue lacks is
+// not_found, as the retry would fail. Whether amq's max retries holds one
+// back (without --force) amq decides as it retries; retry_count shows how
+// many it had.
+func dlqRetryPreview(m mailbox, id string, force bool) (cli.Result, error) {
+	var items []map[string]any
+	if err := m.run("dlq", []string{"list", "--json"}, &items); err != nil {
+		return cli.Result{}, err
+	}
+	data, err := dlqRetryPlan(items, id, m.me())
+	if err != nil {
+		return cli.Result{}, err
+	}
+	data["force"] = force
+	return cli.Result{Data: data}, nil
+}
+
+// dlqRetryPlan is the preview of retrying id (every dead letter when "")
+// among items, amq's dead-letter list for handle.
+func dlqRetryPlan(items []map[string]any, id, handle string) (map[string]any, error) {
+	would := []map[string]any{}
+	for _, it := range items {
+		if id != "" && it["id"] != id {
+			continue
+		}
+		row := map[string]any{}
+		for _, k := range []string{"id", "original_id", "failure_reason", "failure_time", "retry_count", "retry_state", "box"} {
+			if v, ok := it[k]; ok {
+				row[k] = v
+			}
+		}
+		would = append(would, row)
+	}
+	target := id
+	if id == "" {
+		target = "all"
+	} else if len(would) == 0 {
+		return nil, fault.New(fault.NotFound, "no dead letter %s in %s's queue", id, handle).With("kind", "dead_letter").WithNext("corex mail dlq list")
+	}
+	return map[string]any{"dry_run": true, "would": "retry", "target": target, "handle": handle, "would_retry": would}, nil
 }
 
 // mailDLQPurge deletes dead letters, which nothing brings back: it needs

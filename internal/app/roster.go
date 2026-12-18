@@ -213,13 +213,35 @@ func (e Env) retireEpicRoster(ctx context.Context, epic core.SessionKey) (Roster
 // pulse until then), and mailboxes of handles with no identity that the
 // adapter named (core.LooksLikeHandle). Mailboxes of other names are left.
 func (e Env) SweepRoster(ctx context.Context) (RosterReport, error) {
-	recs, err := e.agents()
+	hs, err := e.rosterCandidates()
 	if err != nil {
 		return RosterReport{}, err
 	}
+	return e.retireRoster(ctx, hs, e.epicOver)
+}
+
+// PlanRosterSweep is the handles SweepRoster would try to retire now; amq
+// keeps each whose mailbox still holds mail, and corex each that runs
+// again or a launch reserved.
+func (e Env) PlanRosterSweep() ([]core.Handle, error) {
+	hs, err := e.rosterCandidates()
+	if hs == nil {
+		hs = []core.Handle{}
+	}
+	return hs, err
+}
+
+// rosterCandidates is SweepRoster's handles: those departed quietly whose
+// mailbox remains or whose Epic is over, and every mailbox the roster does
+// not name.
+func (e Env) rosterCandidates() ([]core.Handle, error) {
+	recs, err := e.agents()
+	if err != nil {
+		return nil, err
+	}
 	boxes, err := mailboxDirs(e.Paths.Root())
 	if err != nil {
-		return RosterReport{}, err
+		return nil, err
 	}
 	var hs []core.Handle
 	known := map[core.Handle]bool{}
@@ -240,7 +262,7 @@ func (e Env) SweepRoster(ctx context.Context) (RosterReport, error) {
 			hs = append(hs, h)
 		}
 	}
-	return e.retireRoster(ctx, hs, e.epicOver)
+	return hs, nil
 }
 
 // mailboxDirs lists the names of the mailbox directories under root
