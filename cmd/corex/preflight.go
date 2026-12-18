@@ -210,19 +210,10 @@ func dirWithin(dir, base string) bool {
 // current (hooks, install.HookDigests) for SessionStart's version guard,
 // and brings every waker under the AMQ root to its lease (sweep), so one
 // an earlier version left behind is replaced or retired. A failure is a
-// note: the files setup wrote stay reported.
+// note: the files setup wrote stay reported. State this binary cannot
+// migrate never gets here (refuseUnmigratable).
 func setupState(ctx context.Context, paths store.Paths, gate trust.Gate, dryRun bool, hooks map[string]string, sweep func(context.Context) (app.WakerSweep, error)) []string {
 	var notes []string
-	// State this binary cannot migrate is refused before anything in it
-	// changes, the trust book's move included.
-	switch st, err := paths.ReadStateStamp(); {
-	case err != nil:
-		return []string{fmt.Sprintf("The state directory %s was not read, and nothing in it was changed: %v.", paths.Home, err)}
-	case st.Status == store.StampNewer:
-		return []string{fmt.Sprintf("The state directory %s holds version %d, which a later corex wrote; nothing in it was changed: run that corex or a later one.", paths.Home, st.Version)}
-	case st.Status == store.StampOther:
-		return []string{fmt.Sprintf("%s does not decode as a state stamp; nothing in the state directory was changed: restore it, or remove it if the state under it is this version's.", st.Path)}
-	}
 	legacy, _ := gate.LegacyPending() // MigrateLegacy and PreviewLegacy report a failure
 	book := filepath.Join(gate.Config, "trust.json")
 	if dryRun {

@@ -65,3 +65,49 @@ func TestInstallSetupUpgradesStateInPlaceKeepingUnreadMail(t *testing.T) {
 		}
 	}
 }
+
+// install setup over state a later corex wrote, or a stamp that does not
+// decode, refuses (exit 5) before it writes anything: no hook, skill, or
+// trust book moves, in a dry run or not (review S3-2, S3-4).
+func TestInstallSetupRefusesStateItCannotMigrateBeforeAnyWrite(t *testing.T) {
+	for _, c := range []struct{ raw, reason string }{{`{"version":99}`, "state_newer"}, {`{`, "state_stamp_undecodable"}} {
+		t.Run(c.reason, func(t *testing.T) {
+			home := isolate(t)
+			asTheUser(t)
+			stubTools(t)
+			self := filepath.Join(home, "bin", "corex")
+			prev := selfPath
+			selfPath = func() (string, error) { return self, nil }
+			t.Cleanup(func() { selfPath = prev })
+			state := os.Getenv("COREX_HOME")
+			if err := os.MkdirAll(state, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			legacy := filepath.Join(state, "trust.json")
+			if err := os.WriteFile(legacy, []byte(`{"grants":[],"roots":[]}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			stamp := filepath.Join(state, "state-version.json")
+			if err := os.WriteFile(stamp, []byte(c.raw), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			for _, args := range [][]string{{"install", "setup", "--agent", "claude", "--dry-run"}, {"install", "setup", "--agent", "claude"}} {
+				code, env := machine(t, args...)
+				if code != 5 || env.Error == nil || env.Error.Code != "failed_precondition" || env.Error.Details["reason"] != c.reason || env.Error.NextAction == nil {
+					t.Fatalf("%v: exit %d %+v", args, code, env.Error)
+				}
+			}
+			for _, p := range []string{filepath.Join(home, ".claude", "settings.json"), filepath.Join(home, ".claude", "skills"), filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "corex", "trust.json")} {
+				if _, err := os.Stat(p); err == nil {
+					t.Errorf("setup wrote %s", p)
+				}
+			}
+			if _, err := os.Stat(legacy); err != nil {
+				t.Errorf("the legacy book moved: %v", err)
+			}
+			if b, _ := os.ReadFile(stamp); string(b) != c.raw {
+				t.Errorf("the stamp changed: %s", b)
+			}
+		})
+	}
+}

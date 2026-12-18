@@ -449,39 +449,3 @@ func TestAmqPreflightEnforcesMinVersion(t *testing.T) {
 		})
 	}
 }
-
-// State a later corex wrote, or a stamp that does not decode, is refused
-// before setup changes anything in it: the legacy trust book stays where
-// it is (review S3-2).
-func TestSetupStateRefusesStateItCannotMigrateFirst(t *testing.T) {
-	for _, raw := range []string{`{"version":99}`, `{`} {
-		dir := t.TempDir()
-		paths := store.Paths{Home: filepath.Join(dir, "state")}
-		gate := trust.Gate{Config: filepath.Join(dir, "config"), State: paths.Home}
-		if err := os.MkdirAll(paths.Home, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		legacy := filepath.Join(paths.Home, "trust.json")
-		if err := os.WriteFile(legacy, []byte(`{"grants":[],"roots":[]}`), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(paths.Home, "state-version.json"), []byte(raw), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		for _, dry := range []bool{true, false} {
-			notes := setupState(context.Background(), paths, gate, dry, map[string]string{"claude": "sha256:x"}, nil)
-			if len(notes) != 1 || !strings.Contains(notes[0], "nothing in") || strings.Contains(notes[0], "Moved") {
-				t.Fatalf("%s dry=%v: notes %q", raw, dry, notes)
-			}
-		}
-		if _, err := os.Stat(legacy); err != nil {
-			t.Fatalf("%s: the legacy book moved: %v", raw, err)
-		}
-		if _, err := os.Stat(filepath.Join(gate.Config, "trust.json")); err == nil {
-			t.Fatalf("%s: a book was written to the config directory", raw)
-		}
-		if b, _ := os.ReadFile(filepath.Join(paths.Home, "state-version.json")); string(b) != raw {
-			t.Fatalf("the stamp changed: %s", b)
-		}
-	}
-}

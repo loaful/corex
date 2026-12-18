@@ -1956,8 +1956,10 @@ modeled on `rex skill`. `install setup` and `install remove` are the human's
   binary's path) of the hook set setup made current; a stamp without it
   decodes as before. Every write of the stamp (migration, hook record) holds
   `state-version.lock`, so two setups never lose each other's record; a
-  read takes no lock. Setup refuses a later or undecodable stamp before it
-  changes anything, the legacy trust move included. `install status`'s
+  read takes no lock. Setup refuses a later or undecodable stamp (exit 5,
+  `failed_precondition`, `state_newer` or `state_stamp_undecodable`) before
+  it writes anything: no hook, skill, or trust book changes, since an older
+  binary's hooks would downgrade a later one's. `install status`'s
   `state` check warns on an unstamped
   or earlier stamp and fails on a later or undecodable one. Nothing else
   writes it.

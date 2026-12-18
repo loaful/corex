@@ -73,7 +73,7 @@ version in `state-version.json` (a directory without a stamp is the first
 layout, stamped as it is), applies one step per version between the stamp and
 its own, and moves the stamp after each, so a setup cut short finishes on the
 next run; a stamp a later corex wrote, or one that does not decode, is left as
-it is and reported, and setup then changes nothing in the state directory. Setup then brings every waker under the AMQ root to its
+it is: setup refuses (exit 5) before it writes anything, hooks included. Setup then brings every waker under the AMQ root to its
 agent's lease, as each hook does for its own: a waker an earlier version
 started for a live agent is replaced with the current one, and one whose agent
 is gone is retired, without touching mail. It also records, per harness, the
