@@ -77,6 +77,7 @@ func registry() *cli.Registry {
 				return app.RecordGuardDenied(ctx, cmd.Name(), in.MayPreview(), getenv, err)
 			},
 			Classify: app.Classify,
+			Resolve:  resolveRef,
 		}
 		if err := r.Finish(); err != nil {
 			panic("registry: " + err.Error())

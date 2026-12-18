@@ -26,8 +26,8 @@ const (
 	KindCrew       Kind = "crew"          // a crew name, strict
 	KindTarget     Kind = "target"        // a handle or a role (summon)
 	KindTopic      Kind = "topic"         // a skill topic
-	KindSessionID  Kind = "session_id"    // session:<uuid>
-	KindBlockID    Kind = "block_id"      // block:<uuid>
+	KindSessionID  Kind = "session_id"    // session:<uuid>, a unique prefix of one, or an Epic's name (name:<name>)
+	KindBlockID    Kind = "block_id"      // block:<uuid>, a unique prefix of one, or a consult's name (name:<name>)
 	KindMessageID  Kind = "message_id"    // an amq message id
 	KindEventID    Kind = "event_id"      // a producer's event id
 	KindThreadID   Kind = "thread_id"     // an amq thread id
@@ -60,19 +60,25 @@ const (
 const BodyMax = 256 << 10
 
 var (
-	handleRe   = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
-	nameRe     = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
-	uuidRe     = `[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`
-	sessionRe  = regexp.MustCompile(`^session:` + uuidRe + `$`)
-	blockRe    = regexp.MustCompile(`^block:` + uuidRe + `$`)
-	idRe       = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z_.:-]{0,127}$`)
-	threadRe   = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}(/[a-z0-9][a-z0-9_.-]{0,127})?$`)
-	fieldRe    = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
-	cursorRe   = regexp.MustCompile(`^[A-Za-z0-9_-]{1,512}$`)
-	artifactRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
-	commandRe  = regexp.MustCompile(`^[a-z][a-z-]{0,31}$`)
-	amendIDRe  = regexp.MustCompile(`^am-[1-9][0-9]{0,8}$`)
-	sha256Re   = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	handleRe  = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
+	nameRe    = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
+	uuidRe    = `[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`
+	sessionRe = regexp.MustCompile(`^session:` + uuidRe + `$`)
+	blockRe   = regexp.MustCompile(`^block:` + uuidRe + `$`)
+	// refRe is a session or block reference that is not a full id: an
+	// Epic's or a consult's name, or a bare prefix of an id's uuid. It
+	// holds no path separator, space, or escape, so a reference is only
+	// ever compared, never used as a path, before it resolves to a full id.
+	refRe        = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+	uuidPrefixRe = regexp.MustCompile(`^[0-9a-f][0-9a-f-]{0,35}$`)
+	idRe         = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z_.:-]{0,127}$`)
+	threadRe     = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}(/[a-z0-9][a-z0-9_.-]{0,127})?$`)
+	fieldRe      = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
+	cursorRe     = regexp.MustCompile(`^[A-Za-z0-9_-]{1,512}$`)
+	artifactRe   = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
+	commandRe    = regexp.MustCompile(`^[a-z][a-z-]{0,31}$`)
+	amendIDRe    = regexp.MustCompile(`^am-[1-9][0-9]{0,8}$`)
+	sha256Re     = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
 // invalid is a value that failed its kind.
@@ -139,12 +145,12 @@ func (s Value) check(v string) (string, error) {
 			return "", bad("%s is neither a handle (claude-02) nor a role (reviewer)", q(v))
 		}
 	case KindSessionID:
-		if !sessionRe.MatchString(v) {
-			return "", bad("%s is not a Rex session id: want session:<uuid>, lowercase hex", q(v))
+		if !IsRef(s.Kind, v) {
+			return "", bad("%s is not a Rex session: want session:<uuid> (lowercase hex), a unique prefix of at least %d of its characters, or an Epic's name (name:<name> when it holds spaces)", q(v), MinRefPrefix)
 		}
 	case KindBlockID:
-		if !blockRe.MatchString(v) {
-			return "", bad("%s is not a Rex block id: want block:<uuid>, lowercase hex", q(v))
+		if !IsRef(s.Kind, v) {
+			return "", bad("%s is not a Rex block: want block:<uuid> (lowercase hex), a unique prefix of at least %d of its characters, or a consult's name (name:<name> when it holds spaces)", q(v), MinRefPrefix)
 		}
 	case KindMessageID, KindEventID:
 		if !idRe.MatchString(v) {
@@ -294,6 +300,72 @@ func (s Value) check(v string) (string, error) {
 		return "", bad("has no declared kind %q", s.Kind)
 	}
 	return v, nil
+}
+
+// IsFullID reports whether v is a full id of kind (KindSessionID:
+// session:<uuid>, KindBlockID: block:<uuid>), which needs no resolving.
+func IsFullID(kind Kind, v string) bool {
+	switch kind {
+	case KindSessionID:
+		return sessionRe.MatchString(v)
+	case KindBlockID:
+		return blockRe.MatchString(v)
+	}
+	return false
+}
+
+// MinRefPrefix is the fewest characters a uuid prefix, or a bare name, may
+// have; a shorter name is given as name:<name>.
+const MinRefPrefix = 4
+
+// Ref is a session or block reference that is no full id, in the forms it
+// may take: Name is the exact name it may be (an Epic's or a consult's),
+// Prefix the uuid prefix it may be. A bare word may be both, so each must
+// be tried; "name:<name>" is a name only (one with spaces, or one that is
+// also a verb), and "<scheme>:<prefix>" a prefix only.
+type Ref struct {
+	Name, Prefix string
+}
+
+// ParseRef reads v as a reference of kind; ok is false when v is a full id
+// or no reference at all (IsRef).
+func ParseRef(kind Kind, v string) (Ref, bool) {
+	scheme := map[Kind]string{KindSessionID: "session:", KindBlockID: "block:"}[kind]
+	if scheme == "" || IsFullID(kind, v) {
+		return Ref{}, false
+	}
+	if n, ok := strings.CutPrefix(v, "name:"); ok {
+		if strings.TrimSpace(n) == "" || len(n) > 4096 || core.LineClean(n) != nil {
+			return Ref{}, false
+		}
+		return Ref{Name: n}, true
+	}
+	if p, ok := strings.CutPrefix(v, scheme); ok {
+		if len(p) < MinRefPrefix || !uuidPrefixRe.MatchString(p) {
+			return Ref{}, false
+		}
+		return Ref{Prefix: p}, true
+	}
+	// A bare word is as long as the shortest prefix, so a stray letter
+	// ("s") stays a malformed id; a shorter name takes name:.
+	if len(v) < MinRefPrefix || !refRe.MatchString(v) {
+		return Ref{}, false
+	}
+	r := Ref{Name: v}
+	if uuidPrefixRe.MatchString(v) {
+		r.Prefix = v
+	}
+	return r, true
+}
+
+// IsRef reports whether v may name a session or block of kind: a full id,
+// or a reference (ParseRef). Anything else is refused before any I/O.
+func IsRef(kind Kind, v string) bool {
+	if IsFullID(kind, v) {
+		return true
+	}
+	_, ok := ParseRef(kind, v)
+	return ok
 }
 
 // atPath checks the file of an @FILE value and keeps the @, so the value
