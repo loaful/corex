@@ -30,7 +30,8 @@ func TestCompletionScripts(t *testing.T) {
 		{"", "agent summon --kind", []string{"review_request", "todo", "brainstorm"}, []string{"open"}},
 		{"", "mail send --priority", []string{"urgent", "normal", "low"}, nil},
 		{"", "epic open --cwd", []string{"@dir"}, nil},
-		{"", "epic handback", []string{"@file"}, nil},
+		{"", "epic handback", []string{"@atfile"}, nil},
+		{"", "epic open --goal", []string{"@file"}, nil},
 		{"", "completion", []string{"bash", "zsh", "fish"}, nil},
 		// A bool flag takes no value: what follows it is a verb's words again.
 		{"--", "agent list --all", []string{"--session"}, nil},
@@ -129,4 +130,87 @@ func TestHelpAndVersionForms(t *testing.T) {
 		t.Errorf("bare epic in text: exit %d %q", r.code, r.stdout)
 	}
 	check(t, []want{{[]string{"epic"}, 2, "usage"}, {[]string{"agnet"}, 2, "usage"}})
+}
+
+// Through each shell's own completion entry (bash's registered function,
+// fish's complete -C), a value after --flag= completes with the flag kept,
+// a file name with spaces is one candidate, and an @FILE operand completes
+// a file after its @ while a bare body offers none.
+func TestCompletionInTheShell(t *testing.T) {
+	isolate(t)
+	stubTools(t)
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "this folder"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "example goal.md"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := func(shell string) string {
+		r := invoke(t, "", "completion", shell)
+		p := filepath.Join(t.TempDir(), "corex."+shell)
+		if r.code != 0 || os.WriteFile(p, []byte(r.stdout), 0o600) != nil {
+			t.Fatalf("completion %s: exit %d", shell, r.code)
+		}
+		return p
+	}
+	run := func(cmd *exec.Cmd) []string {
+		t.Helper()
+		cmd.Dir = dir
+		b, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v: %v\n%s", cmd.Args, err, b)
+		}
+		var lines []string
+		for _, l := range strings.Split(strings.TrimRight(string(b), "\n"), "\n") {
+			if l != "" {
+				lines = append(lines, strings.SplitN(l, "\t", 2)[0])
+			}
+		}
+		return lines
+	}
+	if bin, err := exec.LookPath("bash"); err == nil {
+		p := script("bash")
+		// The words as bash splits them (its COMP_WORDBREAKS holds "="), and
+		// as a COMP_WORDBREAKS without "=" leaves them.
+		for _, c := range []struct {
+			words string
+			want  []string
+		}{
+			{"corex epic open --harness = co", []string{"codex"}},
+			{"corex epic open --harness=co", []string{"--harness=codex"}},
+			{"corex epic open --cwd th", []string{`this\ folder`}},
+			{"corex mail send --body @ex", []string{`@example\ goal.md`}},
+			{"corex mail send --body ex", nil},
+		} {
+			driver := `source "$1"; read -ra COMP_WORDS <<< "$2"; COMP_CWORD=$((${#COMP_WORDS[@]} - 1)); _corex; for w in "${COMPREPLY[@]}"; do printf '%s\n' "$w"; done`
+			if got := run(exec.Command(bin, "-c", driver, "bash", p, c.words)); strings.Join(got, "|") != strings.Join(c.want, "|") {
+				t.Errorf("bash %q: %q, want %q", c.words, got, c.want)
+			}
+		}
+	}
+	if bin, err := exec.LookPath("fish"); err == nil {
+		p := script("fish")
+		for _, c := range []struct {
+			line string
+			want []string
+		}{
+			{"corex epic open --harness=co", []string{"--harness=codex"}},
+			{"corex epic open --harness co", []string{"codex"}},
+			{"corex epic open --cwd th", []string{"this folder/"}},
+			{"corex mail send --body @ex", []string{"@example goal.md"}},
+			{"corex mail send --body ex", nil},
+		} {
+			if got := run(exec.Command(bin, "--no-config", "-c", "source $argv[1]; complete -C $argv[2]", p, c.line)); strings.Join(got, "|") != strings.Join(c.want, "|") {
+				t.Errorf("fish %q: %q, want %q", c.line, got, c.want)
+			}
+		}
+	}
+	if bin, err := exec.LookPath("zsh"); err == nil {
+		// zsh's glue runs only under compinit in a terminal; its syntax is
+		// checked, and its candidates by TestCompletionScripts.
+		if b, err := exec.Command(bin, "-n", script("zsh")).CombinedOutput(); err != nil {
+			t.Errorf("zsh -n: %v\n%s", err, b)
+		}
+	}
 }

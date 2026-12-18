@@ -123,7 +123,7 @@ func (r *Registry) groupHelp(group []string) Help {
 			"`corex <noun> --help` (or `corex help <noun> [verb]`) lists a noun's verbs; `corex schema`\n" +
 			"describes every command offline, and `corex schema errors` lists the error codes and exit\n" +
 			"statuses. `corex --version` prints the version; `corex completion bash|zsh|fish` prints a\n" +
-			"shell completion script.\n")
+			"shell completion script, the script itself in every mode (never an envelope).\n")
 	}
 	return Help{Command: name, Text: b.String(), Commands: infos}
 }

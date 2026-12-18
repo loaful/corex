@@ -90,18 +90,6 @@ func didYouMean(e *fault.Error, suggestions []string) *fault.Error {
 	return e.WithHint(hint).With("suggestions", suggestions)
 }
 
-// childNames are the words that may follow group: its sub-nouns and verbs
-// (the root's nouns and top-level commands).
-func (r *Registry) childNames(group []string) []string {
-	var names []string
-	for _, c := range r.Commands {
-		if len(c.Path) > len(group) && slices.Equal(c.Path[:len(group)], group) && !slices.Contains(names, c.Path[len(group)]) {
-			names = append(names, c.Path[len(group)])
-		}
-	}
-	return names
-}
-
 // unknownWord is the usage error for a word that names nothing under group,
 // with the words it may have meant.
 func (r *Registry) unknownWord(group []string, word string) *fault.Error {
@@ -110,10 +98,40 @@ func (r *Registry) unknownWord(group []string, word string) *fault.Error {
 		kind = "verb for corex " + strings.Join(group, " ")
 	}
 	var full []string
-	for _, s := range suggest(word, r.childNames(group)) {
+	for _, s := range suggest(word, r.subcommandNames(group)) {
 		full = append(full, strings.Join(append(append([]string{"corex"}, group...), s), " "))
 	}
 	return didYouMean(groupUsage(group, "unknown %s %s", kind, q(word)), full)
+}
+
+// unknownGroupFlag is the usage error for flag, given to a group (or to
+// corex itself) that takes no flag but --json, --text, --help, and at the
+// root --version, with those it may have meant.
+func (r *Registry) unknownGroupFlag(group []string, flag string) *fault.Error {
+	cands := []string{"json", "text", "help"}
+	if len(group) == 0 {
+		cands = append(cands, "version")
+	}
+	name, _, _ := strings.Cut(strings.TrimLeft(flag, "-"), "=")
+	var full []string
+	for _, s := range suggest(name, cands) {
+		full = append(full, "--"+s)
+	}
+	return didYouMean(groupUsage(group, "unknown flag %s", Visible(flag)), full)
+}
+
+// childHint adds to err, the failure of c's arguments, the subcommands of
+// c that its first word may have meant (corex epic amend aprove: approve),
+// keeping err's code.
+func (r *Registry) childHint(c *Command, rest []string, err *fault.Error) *fault.Error {
+	if len(rest) == 0 || strings.HasPrefix(rest[0], "-") {
+		return err
+	}
+	var full []string
+	for _, s := range suggest(rest[0], r.subcommandNames(c.Path)) {
+		full = append(full, "corex "+c.Name()+" "+s)
+	}
+	return didYouMean(err, full)
 }
 
 // unknownFlag is the usage error for a flag c does not declare, with the
@@ -165,5 +183,3 @@ func versionFlag(args []string) ([]string, bool) {
 	}
 	return args, false
 }
-
-

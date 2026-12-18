@@ -267,7 +267,18 @@ func (r *Registry) Execute(ctx *Ctx, args []string) int {
 		if len(words) > k {
 			return p.Fail(r.unknownWord(group, words[k]))
 		}
-		if p.Mode == out.Human {
+		bare := true
+		for _, a := range args[len(words):] {
+			if a == "--json" || a == "--text" {
+				continue
+			}
+			if strings.HasPrefix(a, "-") {
+				return p.Fail(r.unknownGroupFlag(group, a))
+			}
+			bare = false
+			break
+		}
+		if p.Mode == out.Human && bare {
 			// A person who types a bare noun (or nothing) wants its verbs.
 			return r.emitHelp(p, r.groupHelp(group))
 		}
@@ -292,7 +303,7 @@ func (r *Registry) Execute(ctx *Ctx, args []string) int {
 					cmd.Name(), strings.Join(subs, ", "), cmd.Signature()))
 			}
 		}
-		return p.Fail(asFault(err))
+		return p.Fail(r.childHint(cmd, args[n:], asFault(err)))
 	}
 	switch cmd.Guard {
 	case GuardHuman:

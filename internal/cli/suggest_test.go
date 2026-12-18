@@ -151,6 +151,45 @@ func TestTypoSuggestions(t *testing.T) {
 	}
 }
 
+// A bare noun with a flag it does not take is no request for help: it is
+// an unknown flag, with what it may have meant.
+func TestBareGroupRefusesStrayFlags(t *testing.T) {
+	r := ergonomicRegistry(t)
+	for _, c := range []struct {
+		args []string
+		want string
+	}{{[]string{"--versoin"}, "--version"}, {[]string{"agent", "--jsno"}, "--json"}, {[]string{"agent", "--text", "--limti"}, ""}} {
+		for _, mode := range []out.Mode{out.Human, out.Machine} {
+			res := execIn(r, mode, c.args...)
+			if res.code != 2 || mode == out.Machine && (res.env.Error == nil || res.env.Error.Code != "usage") {
+				t.Errorf("%q (mode %v): exit %d %s %s", c.args, mode, res.code, res.stdout, res.stderr)
+				continue
+			}
+			if c.want != "" && mode == out.Machine && !strings.Contains(res.env.Error.Hint, "did you mean `"+c.want+"`?") {
+				t.Errorf("%q: hint %q, want %s", c.args, res.env.Error.Hint, c.want)
+			}
+		}
+	}
+}
+
+// A mistyped verb of a command that also takes an argument keeps the
+// argument's error, and says which verb it may have meant.
+func TestHybridCommandSuggestsItsVerbs(t *testing.T) {
+	noop := func(*Ctx, Input) (Result, error) { return Result{Data: map[string]any{}}, nil }
+	r := &Registry{Groups: []Group{{Path: []string{"epic"}, Summary: "epics"}, {Path: []string{"epic", "amend"}, Summary: "amendments"}}, Commands: []*Command{
+		{Path: []string{"epic", "amend"}, Summary: "propose", Tier: TierRead, Examples: []string{"a", "b"}, Run: noop,
+			Args: []Arg{{Name: "session", Required: true, Value: Value{Kind: KindSessionID}}}},
+		{Path: []string{"epic", "amend", "approve"}, Summary: "approve", Tier: TierRead, Examples: []string{"a", "b"}, Run: noop},
+	}}
+	if err := r.Finish(); err != nil {
+		t.Fatal(err)
+	}
+	res := execIn(r, out.Machine, "epic", "amend", "aprove!")
+	if res.code != 2 || res.env.Error == nil || res.env.Error.Code != "invalid_input" || !strings.Contains(res.env.Error.Hint, "did you mean `corex epic amend approve`?") {
+		t.Errorf("exit %d %s", res.code, res.stdout)
+	}
+}
+
 func TestHelpFor(t *testing.T) {
 	r := ergonomicRegistry(t)
 	for _, words := range [][]string{nil, {"agent"}, {"agent", "list"}} {
