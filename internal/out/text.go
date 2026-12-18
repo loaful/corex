@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"text/tabwriter"
+	"unicode/utf8"
 )
 
 // orderedMap preserves JSON key order (struct field declaration order for
@@ -92,7 +94,7 @@ func readJSONValue(dec *json.Decoder) (any, error) {
 // aligned tables (with empty-state and truncation footers) and object payloads
 // render as aligned key-value blocks. When fieldOrder is non-empty, columns or
 // keys follow that exact order.
-func renderText(w io.Writer, data any, fieldOrder []string) error {
+func renderText(w io.Writer, data any, fieldOrder []string, width int) error {
 	val, err := decodeOrdered(data)
 	if err != nil {
 		return err
@@ -102,11 +104,11 @@ func renderText(w io.Writer, data any, fieldOrder []string) error {
 		return nil
 	case *orderedMap:
 		if items, ok := listItems(v); ok {
-			return renderListPayload(w, v, items, fieldOrder)
+			return renderListPayload(w, v, items, fieldOrder, width)
 		}
 		return renderObject(w, v, fieldOrder, 0)
 	case []any:
-		return renderSlice(w, v, fieldOrder, 0)
+		return renderSlice(w, v, fieldOrder, 0, width)
 	default:
 		_, err := fmt.Fprintln(w, Visible(formatScalar(v)))
 		return err
@@ -138,7 +140,7 @@ func listItems(m *orderedMap) ([]any, bool) {
 // after the table, so a list never hides the metadata around its items.
 var listMeta = map[string]bool{"items": true, "total": true, "truncated": true, "next_cursor": true, "next_since": true, "dry_run": true}
 
-func renderListPayload(w io.Writer, m *orderedMap, items []any, fieldOrder []string) error {
+func renderListPayload(w io.Writer, m *orderedMap, items []any, fieldOrder []string, width int) error {
 	dryRun, _ := m.vals["dry_run"].(bool)
 	switch {
 	case len(items) == 0 && dryRun:
@@ -150,7 +152,7 @@ func renderListPayload(w io.Writer, m *orderedMap, items []any, fieldOrder []str
 			return err
 		}
 	default:
-		if err := renderSlice(w, items, fieldOrder, 0); err != nil {
+		if err := renderSlice(w, items, fieldOrder, 0, width); err != nil {
 			return err
 		}
 	}
@@ -187,29 +189,53 @@ func renderListPayload(w io.Writer, m *orderedMap, items []any, fieldOrder []str
 // whether or not the page was truncated: hub inbox's next_since on its last
 // page is the --since a poll reuses.
 func listFooter(m *orderedMap, shown int) string {
+	trunc, _ := m.vals["truncated"].(bool)
+	total, ok := asInt(m.vals["total"])
+	if !ok {
+		total = -1
+	}
+	cur, _ := m.vals["next_cursor"].(string)
+	if cur == "" {
+		if since, ok := asInt(m.vals["next_since"]); ok {
+			return joinFooter(ListFooter(shown, total, trunc, ""), fmt.Sprintf("next since: %d", since))
+		}
+	}
+	return ListFooter(shown, total, trunc, cur)
+}
+
+// ListFooter is the line every list prints under its items in text: how
+// many of how many it shows when the page was truncated (total < 0 when
+// unknown), and the cursor of the next page; "" when there is neither. A
+// command that renders its own list table prints it the same way.
+func ListFooter(shown, total int, truncated bool, nextCursor string) string {
 	var parts []string
-	if trunc, _ := m.vals["truncated"].(bool); trunc {
-		if total, ok := asInt(m.vals["total"]); ok && total > shown {
+	if truncated {
+		if total > shown {
 			parts = append(parts, fmt.Sprintf("Showing %d of %d items (truncated)", shown, total))
 		} else {
 			parts = append(parts, fmt.Sprintf("Showing %d items (truncated)", shown))
 		}
 	}
-	if cur, ok := m.vals["next_cursor"].(string); ok && cur != "" {
-		parts = append(parts, "next cursor: "+sanitizeSingleLine(cur))
-	} else if since, ok := asInt(m.vals["next_since"]); ok {
-		parts = append(parts, fmt.Sprintf("next since: %d", since))
+	if nextCursor != "" {
+		parts = append(parts, "next cursor: "+sanitizeSingleLine(nextCursor))
 	}
 	return strings.Join(parts, "; ")
 }
 
-func renderSlice(w io.Writer, items []any, fieldOrder []string, indent int) error {
+func joinFooter(a, b string) string {
+	if a == "" {
+		return b
+	}
+	return a + "; " + b
+}
+
+func renderSlice(w io.Writer, items []any, fieldOrder []string, indent, width int) error {
 	pad := strings.Repeat("  ", indent)
 	if len(items) == 0 {
 		_, err := fmt.Fprintf(w, "%sNo items.\n", pad)
 		return err
 	}
-	if allObjects(items) && anyMultiLine(items) {
+	if allObjects(items) && anyMultiLine(items, fieldOrder) {
 		// A table cell holds one line: items with a multi-line value (a hand-
 		// back's body, a mail's) print as key-value blocks instead, so their
 		// lines survive.
@@ -245,7 +271,7 @@ func renderSlice(w io.Writer, items []any, fieldOrder []string, indent int) erro
 				if !ok {
 					row[i] = "-"
 				} else {
-					row[i] = formatCell(v)
+					row[i] = cutCell(formatCell(v), width)
 				}
 			}
 			fmt.Fprintf(tw, "%s%s\n", pad, strings.Join(row, "\t"))
@@ -320,7 +346,7 @@ func renderObject(w io.Writer, m *orderedMap, fieldOrder []string, indent int) e
 				if _, err := fmt.Fprintf(w, "%s%s:\n", pad, Visible(k)); err != nil {
 					return err
 				}
-				if err := renderSlice(w, sub, nil, indent+1); err != nil {
+				if err := renderSlice(w, sub, nil, indent+1, 0); err != nil {
 					return err
 				}
 				continue
@@ -355,16 +381,30 @@ func renderObject(w io.Writer, m *orderedMap, fieldOrder []string, indent int) e
 }
 
 // anyMultiLine reports whether an item holds a string of several lines at
-// its top level.
-func anyMultiLine(items []any) bool {
+// its top level, among the fields fieldOrder shows when it names them: a
+// field the table leaves out cannot need the key-value layout.
+func anyMultiLine(items []any, fieldOrder []string) bool {
 	for _, it := range items {
-		for _, v := range it.(*orderedMap).vals {
+		m := it.(*orderedMap)
+		for k, v := range m.vals {
+			if len(fieldOrder) > 0 && !slices.Contains(fieldOrder, k) {
+				continue
+			}
 			if s, ok := v.(string); ok && strings.Contains(strings.TrimRight(s, "\n"), "\n") {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// cutCell is s cut to width runes, its last one "…"; width 0 keeps it.
+func cutCell(s string, width int) string {
+	if width <= 0 || utf8.RuneCountInString(s) <= width {
+		return s
+	}
+	r := []rune(s)
+	return string(r[:width-1]) + "…"
 }
 
 func allObjects(items []any) bool {

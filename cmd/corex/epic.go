@@ -211,7 +211,8 @@ func epicList(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if err != nil {
 		return cli.Result{}, err
 	}
-	return cli.Result{Data: epicPage{List: page, Hub: v.Hub, Personal: string(v.Personal), SessionID: v.SessionID, Slots: v.Slots}}, nil
+	data := epicPage{List: page, Hub: v.Hub, Personal: string(v.Personal), SessionID: v.SessionID, Slots: v.Slots}
+	return cli.Result{Data: data, Human: data.text}, nil
 }
 
 // epicPage is the list of a Hub's Epics, with whose they are, and its Epic
