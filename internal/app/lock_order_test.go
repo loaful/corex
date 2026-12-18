@@ -49,6 +49,7 @@ var knownFlockSites = map[string]string{
 	"(" + repoModulePath + "/internal/store.Store).LockHubInboxOp":    "hub_inbox_op",
 	"(" + repoModulePath + "/internal/store.Store).LockConsult":       "consult",
 	"(" + repoModulePath + "/internal/store.Store).LockConsultOp":     "consult_op",
+	"(" + repoModulePath + "/internal/store.Paths).lockStateStamp":    "state_stamp",
 	"(" + repoModulePath + "/internal/app.Env).sweepIfDue":            "roster_sweep",
 	repoModulePath + "/internal/amq.lockRegistry":                     "amq_registry",
 	"(" + repoModulePath + "/internal/trust.Gate).withLock":           "trust",

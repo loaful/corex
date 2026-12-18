@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/loaful/corex/internal/fsutil"
 )
@@ -50,6 +52,19 @@ type stateStampFile struct {
 
 func (p Paths) stateStamp() string { return filepath.Join(p.Home, "state-version.json") }
 
+// stampLockName is the lock every write of the stamp takes, so that two
+// setups' read, merge, and write of it never lose each other's record.
+const stampLockName = "state-version.lock"
+
+// lockStateStamp serialises the writes of the state stamp (MigrateState,
+// StampHooks); a read needs no lock, since every write is atomic.
+func (p Paths) lockStateStamp(ctx context.Context) (func(), error) {
+	if err := os.MkdirAll(p.Home, 0o700); err != nil {
+		return nil, err
+	}
+	return fsutil.Flock(ctx, filepath.Join(p.Home, stampLockName))
+}
+
 // ReadStateStamp reports the stamp without writing anything.
 func (p Paths) ReadStateStamp() (StateStamp, error) {
 	st := StateStamp{Path: p.stateStamp(), Want: StateVersion}
@@ -79,6 +94,8 @@ func (p Paths) readStateStamp(st StateStamp) (StateStamp, error) {
 		return st, err
 	}
 	entries, err := os.ReadDir(p.Home)
+	// The stamp's own lock is not state.
+	entries = slices.DeleteFunc(entries, func(d fs.DirEntry) bool { return d.Name() == stampLockName })
 	switch {
 	case errors.Is(err, fs.ErrNotExist) || err == nil && len(entries) == 0:
 		st.Status = StampAbsent
@@ -111,11 +128,16 @@ var stateMigrations []stateMigration
 // version 1, and is stamped as it is. A stamp of a later version is left
 // as it is and refused, as is one that does not decode or an earlier
 // version no registered step leads on from: nothing is removed.
-func (p Paths) MigrateState() (StateStamp, []string, error) {
-	return p.migrateState(StateVersion, stateMigrations)
+func (p Paths) MigrateState(ctx context.Context) (StateStamp, []string, error) {
+	return p.migrateState(ctx, StateVersion, stateMigrations)
 }
 
-func (p Paths) migrateState(want int, steps []stateMigration) (StateStamp, []string, error) {
+func (p Paths) migrateState(ctx context.Context, want int, steps []stateMigration) (StateStamp, []string, error) {
+	unlock, err := p.lockStateStamp(ctx)
+	if err != nil {
+		return StateStamp{Path: p.stateStamp(), Want: want}, nil, err
+	}
+	defer unlock()
 	st, err := p.readStateStamp(StateStamp{Path: p.stateStamp(), Want: want})
 	if err != nil {
 		return st, nil, err
@@ -171,7 +193,12 @@ func (p Paths) migrateState(want int, steps []stateMigration) (StateStamp, []str
 // setup installed (install.HookDigest), keeping the other kinds'. The
 // state is stamped current first (MigrateState); it is not written
 // otherwise.
-func (p Paths) StampHooks(digests map[string]string) error {
+func (p Paths) StampHooks(ctx context.Context, digests map[string]string) error {
+	unlock, err := p.lockStateStamp(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	st, err := p.ReadStateStamp()
 	if err != nil {
 		return err

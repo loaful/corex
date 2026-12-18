@@ -73,14 +73,14 @@ version in `state-version.json` (a directory without a stamp is the first
 layout, stamped as it is), applies one step per version between the stamp and
 its own, and moves the stamp after each, so a setup cut short finishes on the
 next run; a stamp a later corex wrote, or one that does not decode, is left as
-it is and reported. Setup then brings every waker under the AMQ root to its
+it is and reported, and setup then changes nothing in the state directory. Setup then brings every waker under the AMQ root to its
 agent's lease, as each hook does for its own: a waker an earlier version
 started for a live agent is replaced with the current one, and one whose agent
 is gone is retired, without touching mail. It also records, per harness, the
 hook set it installed; while the hooks a harness runs are not the ones the
-binary would install (it was upgraded and setup has not run since), each
-`SessionStart` tells the agent to ask you to run setup, and the hooks go on
-working. `corex install status` reports the stamp in its `state` check: `warn`
+binary would install (it was upgraded and setup has not run since), or setup
+has not recorded them yet, each `SessionStart` tells the agent to ask you to
+run setup, and the hooks go on working. `corex install status` reports the stamp in its `state` check: `warn`
 for state setup has yet to stamp or migrate, `fail` for a later version's or an
 undecodable stamp.
 What you configured lives in `$XDG_CONFIG_HOME/corex` (`~/.config/corex`) and

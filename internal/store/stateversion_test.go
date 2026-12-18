@@ -1,7 +1,9 @@
 package store
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -38,7 +40,7 @@ func TestStateStamp(t *testing.T) {
 	if st := read(); st.Status != StampUnstamped {
 		t.Fatalf("a read stamped the directory: %+v", st)
 	}
-	st, applied, err := p.MigrateState()
+	st, applied, err := p.MigrateState(context.Background())
 	if err != nil || st.Status != StampCurrent || st.Version != StateVersion || len(applied) != 0 {
 		t.Fatalf("MigrateState = %+v %q, %v", st, applied, err)
 	}
@@ -48,7 +50,7 @@ func TestStateStamp(t *testing.T) {
 	if err := os.WriteFile(p.stateStamp(), []byte(`{"version":99}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if st, _, err := p.MigrateState(); err == nil || st.Status != StampNewer || st.Version != 99 {
+	if st, _, err := p.MigrateState(context.Background()); err == nil || st.Status != StampNewer || st.Version != 99 {
 		t.Fatalf("MigrateState over a later version = %+v, %v", st, err)
 	}
 	if b, _ := os.ReadFile(p.stateStamp()); string(b) != `{"version":99}` {
@@ -61,7 +63,7 @@ func TestStateStamp(t *testing.T) {
 		if st := read(); st.Status != StampOther {
 			t.Fatalf("undecodable stamp %s: %+v", raw, st)
 		}
-		if _, _, err := p.MigrateState(); err == nil {
+		if _, _, err := p.MigrateState(context.Background()); err == nil {
 			t.Fatalf("MigrateState over %s", raw)
 		}
 		if b, _ := os.ReadFile(p.stateStamp()); string(b) != raw {
@@ -69,7 +71,7 @@ func TestStateStamp(t *testing.T) {
 		}
 	}
 	fresh := Paths{Home: filepath.Join(t.TempDir(), "fresh")}
-	if st, _, err := fresh.MigrateState(); err != nil || st.Status != StampCurrent {
+	if st, _, err := fresh.MigrateState(context.Background()); err != nil || st.Status != StampCurrent {
 		t.Fatalf("a fresh directory: %+v %v", st, err)
 	}
 }
@@ -128,7 +130,7 @@ func TestMigrateStateInPlaceKeepsUnreadMail(t *testing.T) {
 			return os.WriteFile(filepath.Join(p.Home, "z"), []byte("3"), 0o600)
 		}},
 	}
-	st, applied, err := p.migrateState(3, steps)
+	st, applied, err := p.migrateState(context.Background(), 3, steps)
 	if err == nil || st.Version != 2 || !slices.Equal(applied, []string{"rename x to y"}) {
 		t.Fatalf("a step that fails: %+v %q %v", st, applied, err)
 	}
@@ -137,7 +139,7 @@ func TestMigrateStateInPlaceKeepsUnreadMail(t *testing.T) {
 	}
 	mailKept()
 	fail = false
-	st, applied, err = p.migrateState(3, steps)
+	st, applied, err = p.migrateState(context.Background(), 3, steps)
 	if err != nil || st.Version != 3 || st.Status != StampCurrent || !slices.Equal(applied, []string{"add z"}) || !slices.Equal(ran, []int{1, 2, 2}) {
 		t.Fatalf("the rerun: %+v %q %v (ran %v)", st, applied, err, ran)
 	}
@@ -149,7 +151,7 @@ func TestMigrateStateInPlaceKeepsUnreadMail(t *testing.T) {
 	mailKept()
 
 	// No step from version 3 to 4: refused, stamp and state as they were.
-	if st, applied, err := p.migrateState(4, steps); err == nil || st.Version != 3 || len(applied) != 0 {
+	if st, applied, err := p.migrateState(context.Background(), 4, steps); err == nil || st.Version != 3 || len(applied) != 0 {
 		t.Fatalf("a gap in the steps: %+v %q %v", st, applied, err)
 	}
 	mailKept()
@@ -160,7 +162,7 @@ func TestMigrateStateInPlaceKeepsUnreadMail(t *testing.T) {
 func TestMigrateStateFromUnstamped(t *testing.T) {
 	p := Paths{Home: filepath.Join(t.TempDir(), "state")}
 	mailKept := unreadMail(t, p)
-	st, applied, err := p.migrateState(2, []stateMigration{{From: 1, What: "step", Apply: func(Paths) error { return nil }}})
+	st, applied, err := p.migrateState(context.Background(), 2, []stateMigration{{From: 1, What: "step", Apply: func(Paths) error { return nil }}})
 	if err != nil || st.Version != 2 || st.Status != StampCurrent || !slices.Equal(applied, []string{"step"}) {
 		t.Fatalf("from unstamped: %+v %q %v", st, applied, err)
 	}
@@ -171,20 +173,45 @@ func TestMigrateStateFromUnstamped(t *testing.T) {
 // stamp that is not current.
 func TestStampHooks(t *testing.T) {
 	p := Paths{Home: filepath.Join(t.TempDir(), "state")}
-	if err := p.StampHooks(map[string]string{"claude": "sha256:a"}); err == nil {
+	if err := p.StampHooks(context.Background(), map[string]string{"claude": "sha256:a"}); err == nil {
 		t.Fatal("hooks stamped on absent state")
 	}
-	if _, _, err := p.MigrateState(); err != nil {
+	if _, _, err := p.MigrateState(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.StampHooks(map[string]string{"claude": "sha256:a", "codex": "sha256:b"}); err != nil {
+	if err := p.StampHooks(context.Background(), map[string]string{"claude": "sha256:a", "codex": "sha256:b"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.StampHooks(map[string]string{"claude": "sha256:c"}); err != nil {
+	if err := p.StampHooks(context.Background(), map[string]string{"claude": "sha256:c"}); err != nil {
 		t.Fatal(err)
 	}
 	st, err := p.ReadStateStamp()
 	if err != nil || st.Status != StampCurrent || st.Hooks["claude"] != "sha256:c" || st.Hooks["codex"] != "sha256:b" {
 		t.Fatalf("the stamp %+v %v", st, err)
+	}
+}
+
+// Setups for different harnesses that record their hook digests at once
+// keep every one (review S3-3).
+func TestStampHooksConcurrentlyKeepsEveryRecord(t *testing.T) {
+	p := Paths{Home: filepath.Join(t.TempDir(), "state")}
+	if _, _, err := p.MigrateState(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	const n = 16
+	errs := make(chan error, n)
+	for i := range n {
+		go func() {
+			errs <- p.StampHooks(context.Background(), map[string]string{fmt.Sprintf("kind-%02d", i): "sha256:x"})
+		}()
+	}
+	for range n {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+	st, err := p.ReadStateStamp()
+	if err != nil || st.Status != StampCurrent || len(st.Hooks) != n {
+		t.Fatalf("%d of %d records kept: %+v %v", len(st.Hooks), n, st, err)
 	}
 }

@@ -1954,14 +1954,21 @@ modeled on `rex skill`. `install setup` and `install remove` are the human's
   records `hooks`, by harness kind, the digest (`install.HookDigest`: each
   hook's event, command, and timeout, Pi's extension source, without the
   binary's path) of the hook set setup made current; a stamp without it
-  decodes as before. `install status`'s `state` check warns on an unstamped
+  decodes as before. Every write of the stamp (migration, hook record) holds
+  `state-version.lock`, so two setups never lose each other's record; a
+  read takes no lock. Setup refuses a later or undecodable stamp before it
+  changes anything, the legacy trust move included. `install status`'s
+  `state` check warns on an unstamped
   or earlier stamp and fails on a later or undecodable one. Nothing else
   writes it.
 - **Hook version guard**: SessionStart compares the stamp's recorded digest
   for its harness with `install.HookDigest` of the running binary and, when
-  they differ, appends a line asking for `corex install setup` to the start
-  notice and to `logs/hooks.log`; the hook still adopts and exits 0. No
-  record (setup predates it) or a stamp that is not current says nothing.
+  they differ or none is recorded (no stamp, or one an earlier setup wrote
+  without hook versions: the hooks are unverified), adds a line asking for
+  `corex install setup` to the start notice's inline tail, ahead of a
+  lead's Goal and Grant lines, and to `logs/hooks.log`; the hook still
+  adopts and exits 0. A later corex's or an undecodable stamp says nothing
+  here (`install status` fails on it).
 - **Waker sweep**: after the migration `install setup` runs
   `app.Env.SweepWakers`: for each mailbox directory under the AMQ root, under
   the handle's lock, the waker follows the lease exactly as a hook's

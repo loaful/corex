@@ -213,6 +213,16 @@ func dirWithin(dir, base string) bool {
 // note: the files setup wrote stay reported.
 func setupState(ctx context.Context, paths store.Paths, gate trust.Gate, dryRun bool, hooks map[string]string, sweep func(context.Context) (app.WakerSweep, error)) []string {
 	var notes []string
+	// State this binary cannot migrate is refused before anything in it
+	// changes, the trust book's move included.
+	switch st, err := paths.ReadStateStamp(); {
+	case err != nil:
+		return []string{fmt.Sprintf("The state directory %s was not read, and nothing in it was changed: %v.", paths.Home, err)}
+	case st.Status == store.StampNewer:
+		return []string{fmt.Sprintf("The state directory %s holds version %d, which a later corex wrote; nothing in it was changed: run that corex or a later one.", paths.Home, st.Version)}
+	case st.Status == store.StampOther:
+		return []string{fmt.Sprintf("%s does not decode as a state stamp; nothing in the state directory was changed: restore it, or remove it if the state under it is this version's.", st.Path)}
+	}
 	legacy, _ := gate.LegacyPending() // MigrateLegacy and PreviewLegacy report a failure
 	book := filepath.Join(gate.Config, "trust.json")
 	if dryRun {
@@ -237,7 +247,7 @@ func setupState(ctx context.Context, paths store.Paths, gate trust.Gate, dryRun 
 	case did == trust.LegacySuperseded:
 		notes = append(notes, fmt.Sprintf("Removed %s: the folder-trust book at %s supersedes it.", legacy, book))
 	}
-	st, applied, err := paths.MigrateState()
+	st, applied, err := paths.MigrateState(ctx)
 	for _, step := range applied {
 		notes = append(notes, fmt.Sprintf("Migrated the state directory %s: %s.", paths.Home, step))
 	}
@@ -245,7 +255,7 @@ func setupState(ctx context.Context, paths store.Paths, gate trust.Gate, dryRun 
 		return append(notes, fmt.Sprintf("The state directory was not brought to version %d, and nothing in it was removed: %v.", st.Want, err))
 	}
 	if len(hooks) > 0 {
-		if err := paths.StampHooks(hooks); err != nil {
+		if err := paths.StampHooks(ctx, hooks); err != nil {
 			notes = append(notes, fmt.Sprintf("The installed hook versions were not recorded (SessionStart will ask for setup again): %v", err))
 		}
 	}

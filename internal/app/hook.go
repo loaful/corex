@@ -222,11 +222,14 @@ func (e Env) sessionStart(ctx context.Context, kind core.Kind, loc Location, in 
 		// Outputs / S5), report the failure, and leave mail unannounced.
 		fmt.Fprintf(Diagnostics, "render start mail notice for %s: %v\n", a.Agent.Handle, merr)
 	}
-	r := Reply{Notice: core.StartNotice(e.identityParts(ctx, a, mail)), Title: e.syncTitle(ctx, kind, EventSessionStart, a.Agent, in.SessionID)}
+	parts := e.identityParts(ctx, a, mail)
 	if drift := e.hookDrift(kind); drift != "" {
+		// Inline in the tail, ahead of a lead's Goal and Grant lines,
+		// which end the notice.
 		fmt.Fprintf(Diagnostics, "%s\n", drift)
-		r.Notice += "\n\n" + drift
+		parts.Tail = strings.TrimSuffix(drift+"\n\n"+parts.Tail, "\n\n")
 	}
+	r := Reply{Notice: core.StartNotice(parts), Title: e.syncTitle(ctx, kind, EventSessionStart, a.Agent, in.SessionID)}
 	if kind.InProcess() {
 		// The extension delivers waiting mail itself, with a turn of its own,
 		// from the first scan of this inbox; marking it announced here would
@@ -242,22 +245,27 @@ func (e Env) sessionStart(ctx context.Context, kind core.Kind, loc Location, in 
 	return r, nil
 }
 
-// hookDrift is the warning a SessionStart adds when the hooks install setup
-// last recorded for kind are not the ones this binary installs
-// (install.HookDigest): the binary was upgraded and setup has not run
-// since. It only warns: the hooks that did run still answer. A stamp that
-// is not current, or records no digest for kind (setup predates the
-// record), says nothing here; `corex install status` reports the stamp.
+// hookDrift is the warning a SessionStart adds when it cannot confirm that
+// the hooks install setup installed for kind are the ones this binary
+// installs (install.HookDigest): setup recorded another digest (the binary
+// was upgraded and setup has not run since), or none (setup last ran under
+// a corex that recorded none, or never stamped the state directory). It
+// only warns: the hooks that did run still answer. A stamp a later corex
+// wrote, or one that does not decode, says nothing here: `corex install
+// status` fails on it.
 func (e Env) hookDrift(kind core.Kind) string {
 	st, err := e.Paths.ReadStateStamp()
-	if err != nil || st.Status != store.StampCurrent {
+	if err != nil || st.Status == store.StampNewer || st.Status == store.StampOther {
 		return ""
 	}
 	recorded, ok := st.Hooks[string(kind)]
-	if !ok || recorded == install.HookDigest(kind) {
+	switch {
+	case ok && recorded == install.HookDigest(kind):
 		return ""
+	case ok:
+		return fmt.Sprintf("corex: the %s hooks installed are not the ones this corex installs (it was upgraded since `corex install setup` ran); ask the user to run `corex install setup`, then start a new session.", kind)
 	}
-	return fmt.Sprintf("corex: the %s hooks installed are not the ones this corex installs (it was upgraded since `corex install setup` ran); ask the user to run `corex install setup`, then start a new session.", kind)
+	return fmt.Sprintf("corex: the %s hooks installed are unverified (`corex install setup` has not run since this corex was installed, so it recorded no hook version); ask the user to run `corex install setup` once.", kind)
 }
 
 // PrerequisiteNotice is what a SessionStart that failed for a missing
