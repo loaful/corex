@@ -8,6 +8,7 @@ import (
 
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/crew"
+	"github.com/loaful/corex/internal/install"
 	"github.com/loaful/corex/internal/store"
 )
 
@@ -57,9 +58,16 @@ func TestUnnamedTabGivesTheRoleOnly(t *testing.T) {
 	}
 }
 
-// An agent without a role in a tab without a crew hears nothing extra.
+// An agent without a role in a tab without a crew hears nothing extra
+// (setup has recorded its hooks, so no hook warning either).
 func TestNoCrewNoRoleNoBriefing(t *testing.T) {
 	e, _ := briefed(t, "Window 82b616eb", "")
+	if _, _, err := e.Paths.MigrateState(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Paths.StampHooks(context.Background(), map[string]string{string(core.Pi): install.HookDigest(core.Pi)}); err != nil {
+		t.Fatal(err)
+	}
 	_, n := startPi(t, e, "block:a", "s1")
 	if strings.Contains(n, "\n\n") || strings.Contains(n, "role here") {
 		t.Fatalf("start notice:\n%s", n)
