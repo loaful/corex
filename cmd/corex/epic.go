@@ -378,6 +378,23 @@ func epicGrant(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	return cli.Result{Data: g, Markdown: g.Markdown}, nil
 }
 
+// epicDiff shows the Operator what an Epic left in its worktree
+// (app.EpicDiffOf).
+func epicDiff(c *cli.Ctx, in cli.Input) (cli.Result, error) {
+	env, err := app.NewEnv(c.Getenv("REX_SERVER"))
+	if err != nil {
+		return cli.Result{}, err
+	}
+	ctx, cancel := within(c, 60*time.Second)
+	defer cancel()
+	d, err := env.EpicDiffOf(ctx, c.Getenv, app.EpicDiffRequest{Session: in.Arg("session"), Hub: in.Str("hub"), Personal: in.Str("personal"),
+		Patch: in.Bool("patch"), PatchMax: in.Int("max-patch-bytes")})
+	if err != nil {
+		return cli.Result{}, err
+	}
+	return cli.Result{Data: d, Markdown: d.Markdown}, nil
+}
+
 // epicAttention records a manual non-escalating lead flare in the Epic's Hub
 // inbox and rings the Hub's personal agent (app.RecordAttention). Input
 // validation runs strictly before caller resolution or any disk I/O.

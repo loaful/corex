@@ -424,6 +424,19 @@ func commands() []*cli.Command {
 			Run:      epicShow,
 		},
 		{
+			Path: path("epic", "diff"), Summary: "(the Operator) what an Epic left in its worktree: dirty files, unpushed commits, and the diff since its branch started",
+			Args: []cli.Arg{a("session", cli.KindSessionID, true, "the Epic's Rex session (live or closed)")},
+			Flags: []cli.Flag{f("hub", cli.KindDir, "only an Epic worktree of this Hub directory (default: a personal agent's own Hub, else the default Hub)"),
+				f("personal", cli.KindHandle, "outside a personal agent's pane: a live personal agent naming the Hub"),
+				b("patch", "also include the patch against the branch's start (tracked files)"),
+				num("max-patch-bytes", "65536", 1, app.DiffPatchMaxBytes, "cap the patch; a longer one is cut and listed in truncated")},
+			Tier: cli.TierRead, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardOperator,
+			Result:     "{session_id, worktrees: [{acquisition, state, repo, path, branch, head, base, dirty: [{code, path, from}], unpushed: [{sha, subject}], stat: {files, insertions, deletions, text}, patch, truncated, status: {dirty, unpushed, clean, error}, error}]}; read-only: no fetch, no lock, no hook; unpushed is what no remote-tracking ref reaches as of the last fetch; not_found when the Epic has no worktree slot left in scope",
+			Guardrails: []string{"reads only the Epic worktree slots not yet released that epic list shows this Operator", "lists are cut at 200 entries and the patch at --max-patch-bytes, each named in truncated"},
+			Examples:   []string{"corex epic diff session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --text", "corex epic diff session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --patch --max-patch-bytes 200000"},
+			Run:        epicDiff,
+		},
+		{
 			Path: path("epic", "refresh"), Summary: "(the Epic's lead) record its narrative and optional Slice progress in the view, without moving mail",
 			Flags: []cli.Flag{
 				f("summary", cli.KindBody, "the lead's reading of the session: text, @FILE, or -"),
