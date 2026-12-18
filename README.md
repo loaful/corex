@@ -113,13 +113,19 @@ the agent guide's topics (see Agent guide). Run it again after moving the binary
   Codex runs new hooks only after you approve them: run `/hooks` in Codex, or
   accept the review prompt at startup. The first hook that runs adopts the agent.
   Until then every new Codex session stops on "Hooks need review", so
-  `corex install status` lists each hook in `~/.codex/hooks.json` that waits
-  for approval (never approved, or changed since, as after an upgrade rewrote
-  it), comparing the hash Codex records in `config.toml`
-  (`[hooks.state."<file>:<event>:<group>:<hook>"].trusted_hash`) without
-  writing it; `epic open` and `agent summon --harness codex` refuse Codex with
-  `unapproved_hooks` (exit 3) before any pane, and `agent summon` of a reviewer
-  without `--harness` starts it in the next ready family instead.
+  `corex install status` lists each hook that waits for approval (never
+  approved, or changed since, as after an upgrade rewrote it) from every
+  source Codex loads for a session in the current directory: `~/.codex/hooks.json`,
+  `config.toml`, a trusted project's `.codex/`, and each enabled plugin (a
+  plugin update that changes its hooks file asks again for all its hooks).
+  corex asks the installed Codex itself (`codex app-server`, `hooks/list`)
+  rather than recomputing Codex's approval hashes, and never writes an
+  approval. When it cannot ask (no `codex` on `PATH`, a Codex without
+  `hooks/list`, a hook file Codex cannot read), `codex_hooks[].error` says why
+  and `unapproved` is `null`: unknown, never "approved". `epic open` and
+  `agent summon --harness codex` refuse Codex with `unapproved_hooks` (exit 3)
+  before any pane, and `agent summon` of a reviewer without `--harness` starts
+  it in the next ready family instead.
 - **Claude Code** and **Antigravity** run hooks only in folders you trust, and every harness asks once per project. You create that trust; corex carries it. `corex trust grant <dir>...` is your "yes, I trust this folder" for all four harnesses at once: the project's root (its git toplevel, or the main checkout of a linked worktree, by physical path) is recorded in corex's `trust.json` (in `$XDG_CONFIG_HOME/corex`), `projects[<root>].hasTrustDialogAccepted` is set in `~/.claude.json` (under Claude's own `.lock`, every other key kept) and `trust_level = "trusted"` in Codex's `config.toml` (comments kept), and an Antigravity or Pi agent corex starts there gets it for its session (`agy --settings`, `pi --approve`), so their own files are never written. `corex trust root add <dir>` declares a root (`trust root list` and `trust root remove` list and forget them, a root already deleted from disk too; never `/` or your home directory): a project under it (by physical path, a repository with no `origin` too) is granted the first time an Epic or a summon needs it, unless you said no to it yourself (`trust_level = "untrusted"` in Codex, a `false` entry in Pi's `trust.json`), which only your own `trust grant` overrides. `epic open` and `agent summon` check every harness they would start before creating any Rex session or pane: a working directory that no longer exists is refused (Rex would open the pane in your home instead), and a project nothing trusts and no root covers is refused with `untrusted_folder`, naming the harnesses that would ask and the `trust grant` command that fixes it, so an unattended Epic never leaves a pane waiting on a trust dialog. Every grant is a line in `logs/trust.log`. `agent summon` also starts an Antigravity peer in a linked worktree of a repository you trust with `--settings`, extending that trust to the worktree for the peer's session, and `corex trust check <dir> --fields settings` prints that value for a peer you start by hand. `trust grant` and `trust root add|remove` are yours alone: an agent, or a shell with `ME_UNATTENDED=1`, gets `guard_denied` (exit 6).
 - **Antigravity** peers start (and resume) with `agy --dangerously-skip-permissions --mode auto -i "<brief>"`;
   without the skip flag agy stops to ask before every `amq` command it runs,

@@ -1,8 +1,8 @@
 package main
 
 import (
-	"os"
-	"path/filepath"
+	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -11,18 +11,27 @@ import (
 	"github.com/loaful/corex/internal/install"
 )
 
-// status names each Codex hook still waiting for approval, the fix (/hooks),
-// and what waits on it; with none waiting it says so.
+// status names each Codex hook still waiting for approval with where Codex
+// loads it from, the fix (/hooks), and what waits on it; with none waiting
+// it says so, and when Codex could not be asked it says that instead of
+// "approved".
 func TestStatusHookApprovalNote(t *testing.T) {
-	c := codexHooks{File: "/h/.codex/hooks.json", Unapproved: []install.CodexHookReview{{Key: "/h/.codex/hooks.json:pre_tool_use:1:0", Status: install.HookUntrusted}}}
+	c := codexHooks{File: "/h/.codex/hooks.json", Cwd: "/w/app", Unapproved: []install.CodexHookReview{
+		{Key: "/h/.codex/hooks.json:pre_tool_use:1:0", Status: install.HookUntrusted, Source: "user"},
+		{Key: "nowledge-mem@nowledge-community:hooks/hooks.json:stop:0:0", Status: install.HookModified, Source: "plugin", Plugin: "nowledge-mem@nowledge-community"},
+	}}
 	note := c.note()
-	for _, want := range []string{"1 hook(s)", "unapproved_hooks", "/h/.codex/hooks.json:pre_tool_use:1:0 (untrusted)", "/hooks", "Hooks need review", "another family"} {
+	for _, want := range []string{"2 hook(s)", "/w/app", "unapproved_hooks", "/h/.codex/hooks.json:pre_tool_use:1:0 (untrusted, user)", "hooks.json:stop:0:0 (modified, plugin nowledge-mem@nowledge-community)", "/hooks", "Hooks need review", "another family"} {
 		if !strings.Contains(note, want) {
 			t.Errorf("note lacks %q:\n%s", want, note)
 		}
 	}
-	if ok := (codexHooks{File: "/h/.codex/hooks.json"}).note(); !strings.Contains(ok, "every hook") || strings.Contains(ok, "/hooks in") {
+	if ok := (codexHooks{File: "/h/.codex/hooks.json", Cwd: "/w/app", Unapproved: []install.CodexHookReview{}}).note(); !strings.Contains(ok, "every hook") || strings.Contains(ok, "/hooks in") {
 		t.Errorf("approved note: %s", ok)
+	}
+	unknown := (codexHooks{File: "/h/.codex/hooks.json", Cwd: "/w/app", Error: install.ErrNoCodex.Error()}).note()
+	if !strings.Contains(unknown, "unknown") || !strings.Contains(unknown, "not on PATH") || strings.Contains(unknown, "approved") {
+		t.Errorf("unknown note: %s", unknown)
 	}
 }
 
@@ -42,28 +51,24 @@ func TestSummonOutputNamesTheFallbackHarness(t *testing.T) {
 	}
 }
 
-// status reads each Codex agent's hooks (and no other harness's) into its
-// codex_hooks section; runInstall itself refuses a test binary as the hook
-// target, so this covers its read.
-func TestStatusCodexHookApprovalsReadTheAgentsHooks(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	codex := filepath.Join(home, "codex")
-	if err := os.MkdirAll(codex, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("CODEX_HOME", codex)
-	hooks := `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"x"}]}]}}`
-	if err := os.WriteFile(filepath.Join(codex, "hooks.json"), []byte(hooks), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	agents, err := install.Agents([]core.Kind{core.Claude, core.Codex})
+// status asks Codex about the hooks of a session in its own directory, for
+// the Codex agent only; a Codex it cannot ask leaves the hooks unknown
+// (unapproved null, error set), never approved.
+func TestStatusCodexHookApprovalsAskCodex(t *testing.T) {
+	agents := []install.Agent{{Kind: core.Claude, HookFile: "/h/.claude/settings.json"}, {Kind: core.Codex, HookFile: "/h/.codex/hooks.json"}}
+	cwd := t.TempDir()
+	f, err := install.NewFakeCodex(t.TempDir(), install.FakeCodexAnswer(cwd, install.FakeHook{Key: "/h/.codex/hooks.json:stop:0:0", Status: "untrusted", Source: "user"}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := codexHookApprovals(agents)
-	if err != nil || len(got) != 1 || len(got[0].Unapproved) != 1 || !strings.HasSuffix(got[0].Unapproved[0].Key, "hooks.json:stop:0:0") {
-		t.Fatalf("%+v %v", got, err)
+	got := codexHookApprovals(context.Background(), agents, f.Probe(), cwd)
+	if len(got) != 1 || got[0].File != "/h/.codex/hooks.json" || got[0].Cwd != cwd || got[0].Error != "" || len(got[0].Unapproved) != 1 || got[0].Unapproved[0].Key != "/h/.codex/hooks.json:stop:0:0" {
+		t.Fatalf("%+v", got)
+	}
+	got = codexHookApprovals(context.Background(), agents, install.CodexHookProbe{}, cwd)
+	b, _ := json.Marshal(got)
+	if len(got) != 1 || !strings.Contains(string(b), `"unapproved":null`) || !strings.Contains(got[0].Error, "not on PATH") {
+		t.Fatalf("no codex: %s", b)
 	}
 }
 

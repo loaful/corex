@@ -8,20 +8,25 @@ import (
 	"testing"
 
 	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/install"
 )
 
-// unapprovedCodexHook gives the summon world's Codex a hooks.json whose one
-// hook the user never approved in /hooks, as the host had in F8.
-func unapprovedCodexHook(t *testing.T, e Env) {
+// unapprovedCodexHook gives the summon world a Codex that reports one hook
+// the user never approved in /hooks, as the host had in F8.
+func unapprovedCodexHook(t *testing.T, e *Env) {
 	t.Helper()
-	dir := filepath.Join(e.TranscriptHome, ".codex")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	e.Codex = fakeCodex(t, install.FakeHook{Key: filepath.Join(e.TranscriptHome, ".codex", "hooks.json") + ":pre_tool_use:0:0", Status: install.HookUntrusted, Source: "user"})
+}
+
+// fakeCodex is a Codex that reports hooks (none: every hook approved) for
+// any directory.
+func fakeCodex(t *testing.T, hooks ...install.FakeHook) install.CodexHookProbe {
+	t.Helper()
+	f, err := install.NewFakeCodex(t.TempDir(), install.FakeCodexAnswer("", hooks...))
+	if err != nil {
 		t.Fatal(err)
 	}
-	hooks := `{"hooks":{"PreToolUse":[{"hooks":[{"command":"me hook pretooluse --agent codex","type":"command"}],"matcher":"Bash"}]}}`
-	if err := os.WriteFile(filepath.Join(dir, "hooks.json"), []byte(hooks), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	return f.Probe()
 }
 
 func installedOnly(kinds ...core.Kind) func(string) (string, error) {
@@ -49,7 +54,7 @@ func TestSummonReviewerFallsBackPastUnapprovedCodexHooks(t *testing.T) {
 
 	e, term, loc = summonWorld(t)
 	e.LookPath = installedOnly(core.Codex, core.Agy, core.Claude)
-	unapprovedCodexHook(t, e)
+	unapprovedCodexHook(t, &e)
 	res = summon(t, e, loc, "reviewer", func(r *SummonRequest) { r.Asked = "review it" })
 	if res.Action != "start" || res.Harness != core.Agy || len(term.launches) != 1 || launchProgram(term.launches[0])[0] != "agy" {
 		t.Fatalf("Codex hooks unapproved: %+v %+v", res, term.launches)
@@ -63,7 +68,7 @@ func TestSummonReviewerFallsBackPastUnapprovedCodexHooks(t *testing.T) {
 // refused before any pane opens while a Codex hook is unapproved.
 func TestSummonExplicitCodexWithUnapprovedHooksRefusesBeforeAnyPane(t *testing.T) {
 	e, term, loc := summonWorld(t)
-	unapprovedCodexHook(t, e)
+	unapprovedCodexHook(t, &e)
 	res := summon(t, e, loc, "reviewer", func(r *SummonRequest) { r.Asked = "review it"; r.Harness = "codex" })
 	if res.Action != "refused" || !strings.Contains(res.Reason, "unapproved_hooks") || !strings.Contains(res.Reason, "/hooks") {
 		t.Fatalf("%+v", res)
@@ -108,7 +113,7 @@ func TestSummonReviewerDefaultSkipsTheCallersFamily(t *testing.T) {
 func TestSummonReviewerFallbackRefusesWhenNoneIsReady(t *testing.T) {
 	e, term, loc := summonWorld(t)
 	e.LookPath = installedOnly(core.Codex, core.Claude)
-	unapprovedCodexHook(t, e)
+	unapprovedCodexHook(t, &e)
 	res := summon(t, e, loc, "reviewer", func(r *SummonRequest) { r.Asked = "review it" })
 	if res.Action != "refused" || len(term.launches) != 0 {
 		t.Fatalf("%+v %+v", res, term.launches)
@@ -128,7 +133,7 @@ func TestSummonReviewerFallbackRefusesWhenNoneIsReady(t *testing.T) {
 func TestSummonReviewerFallbackLeavesOtherRolesAlone(t *testing.T) {
 	e, term, loc := summonWorld(t)
 	e.LookPath = installedOnly()
-	unapprovedCodexHook(t, e)
+	unapprovedCodexHook(t, &e)
 	res := summon(t, e, loc, "implementer", func(r *SummonRequest) { r.Asked = "build it" })
 	if res.Action != "start" || res.Harness != core.Claude || launchProgram(term.launches[0])[0] != "claude" {
 		t.Fatalf("%+v", res)
@@ -140,7 +145,7 @@ func TestSummonReviewerFallbackLeavesOtherRolesAlone(t *testing.T) {
 func TestSummonFallbackIsLogged(t *testing.T) {
 	e, _, loc := summonWorld(t)
 	e.LookPath = installedOnly(core.Codex, core.Agy)
-	unapprovedCodexHook(t, e)
+	unapprovedCodexHook(t, &e)
 	if res := summon(t, e, loc, "reviewer", func(r *SummonRequest) { r.Asked = "review it" }); res.Action != "start" {
 		t.Fatalf("%+v", res)
 	}
