@@ -87,6 +87,10 @@ func agentList(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	now := env.Now()
 	shown := agents
 	return cli.Result{Data: page, Human: func(w io.Writer) error {
+		if len(page.Items) == 0 {
+			_, err := fmt.Fprintln(w, "No items.")
+			return err
+		}
 		tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
 		fmt.Fprintln(tw, "HANDLE\tKIND\tROLE\tTAB\tSTATE\tUNREAD\tLAST DOORBELL\tBLOCK")
 		byHandle := map[string]core.Agent{}

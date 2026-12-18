@@ -122,6 +122,16 @@ func (r *Registry) Finish() error {
 				return fmt.Errorf("%s: a mutating command with --fields must declare FieldModel", c.Name())
 			}
 		}
+		if len(c.HumanFields) > 0 {
+			if !c.List {
+				return fmt.Errorf("%s: only a list declares HumanFields", c.Name())
+			}
+			for _, f := range c.HumanFields {
+				if len(c.allowedFields) > 0 && !c.allowedFields[f] {
+					return fmt.Errorf("%s: HumanFields names %q, which its FieldModel lacks", c.Name(), f)
+				}
+			}
+		}
 		if c.Mutating && !c.DryRun && c.Tier != TierUndoable {
 			return fmt.Errorf("%s: a mutating command beyond undoable must declare --dry-run", c.Name())
 		}
@@ -447,7 +457,36 @@ func (r *Registry) emit(ctx *Ctx, cmd *Command, in Input, res Result, err error)
 			}
 		}
 	}
+	if p.Mode == out.Human && cmd.List {
+		switch {
+		case human != nil:
+			human = withListFooter(human, res.Data)
+		case fieldOrder == nil:
+			fieldOrder = cmd.HumanFields
+		}
+	}
 	return p.Emit(out.Response{Data: data, Warnings: warnings, Incomplete: res.Incomplete, Human: human, FieldOrder: fieldOrder})
+}
+
+// withListFooter is a list command's own text rendering, followed by the
+// footer the generic one prints (out.ListFooter): a truncated page and its
+// next cursor show whoever draws the table.
+func withListFooter(human func(io.Writer) error, data any) func(io.Writer) error {
+	pg, ok := data.(pager)
+	if !ok {
+		return human
+	}
+	return func(w io.Writer) error {
+		if err := human(w); err != nil {
+			return err
+		}
+		shown, total, truncated, next := pg.pageInfo()
+		if footer := out.ListFooter(shown, total, truncated, next); footer != "" {
+			_, err := fmt.Fprintf(w, "\n%s\n", footer)
+			return err
+		}
+		return nil
+	}
 }
 
 // parse turns the words after the command's path into an Input, every

@@ -86,6 +86,10 @@ func crewList(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 }
 
 func (p crewPage) text(w io.Writer) error {
+	if len(p.Items) == 0 && len(p.Roles) == 0 {
+		_, err := fmt.Fprintln(w, "No items.")
+		return err
+	}
 	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(tw, "CREW\tCONVENTIONS\tLEAD\tMEMBERS\tFROM")
 	for _, c := range p.Items {

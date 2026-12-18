@@ -187,20 +187,44 @@ func renderListPayload(w io.Writer, m *orderedMap, items []any, fieldOrder []str
 // whether or not the page was truncated: hub inbox's next_since on its last
 // page is the --since a poll reuses.
 func listFooter(m *orderedMap, shown int) string {
+	trunc, _ := m.vals["truncated"].(bool)
+	total, ok := asInt(m.vals["total"])
+	if !ok {
+		total = -1
+	}
+	cur, _ := m.vals["next_cursor"].(string)
+	if cur == "" {
+		if since, ok := asInt(m.vals["next_since"]); ok {
+			return joinFooter(ListFooter(shown, total, trunc, ""), fmt.Sprintf("next since: %d", since))
+		}
+	}
+	return ListFooter(shown, total, trunc, cur)
+}
+
+// ListFooter is the line every list prints under its items in text: how
+// many of how many it shows when the page was truncated (total < 0 when
+// unknown), and the cursor of the next page; "" when there is neither. A
+// command that renders its own list table prints it the same way.
+func ListFooter(shown, total int, truncated bool, nextCursor string) string {
 	var parts []string
-	if trunc, _ := m.vals["truncated"].(bool); trunc {
-		if total, ok := asInt(m.vals["total"]); ok && total > shown {
+	if truncated {
+		if total > shown {
 			parts = append(parts, fmt.Sprintf("Showing %d of %d items (truncated)", shown, total))
 		} else {
 			parts = append(parts, fmt.Sprintf("Showing %d items (truncated)", shown))
 		}
 	}
-	if cur, ok := m.vals["next_cursor"].(string); ok && cur != "" {
-		parts = append(parts, "next cursor: "+sanitizeSingleLine(cur))
-	} else if since, ok := asInt(m.vals["next_since"]); ok {
-		parts = append(parts, fmt.Sprintf("next since: %d", since))
+	if nextCursor != "" {
+		parts = append(parts, "next cursor: "+sanitizeSingleLine(nextCursor))
 	}
 	return strings.Join(parts, "; ")
+}
+
+func joinFooter(a, b string) string {
+	if a == "" {
+		return b
+	}
+	return a + "; " + b
 }
 
 func renderSlice(w io.Writer, items []any, fieldOrder []string, indent int) error {

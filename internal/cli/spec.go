@@ -120,6 +120,10 @@ type Command struct {
 	allowedFields map[string]bool // populated in Registry.Finish from FieldModel
 	// DefaultFields is the projection without --fields.
 	DefaultFields []string `json:"default_fields,omitempty"`
+	// HumanFields are a list's columns in text without --fields: the few
+	// a person reads, while the JSON keeps every field. A command whose
+	// Result renders its own text needs none.
+	HumanFields []string `json:"-"`
 	Doc           bool     `json:"document,omitempty"`
 	Stream        bool     `json:"stream,omitempty"`
 	Examples      []string
@@ -252,6 +256,16 @@ type List[T any] struct {
 	Total      int    `json:"total"`
 	Truncated  bool   `json:"truncated"`
 	NextCursor string `json:"next_cursor,omitempty"`
+}
+
+// pager is a list page as its text footer counts it; every List is one,
+// and so is a list type that embeds one.
+type pager interface {
+	pageInfo() (shown, total int, truncated bool, next string)
+}
+
+func (l List[T]) pageInfo() (int, int, bool, string) {
+	return len(l.Items), l.Total, l.Truncated, l.NextCursor
 }
 
 // Usage is a usage error pointing at the command's help.
