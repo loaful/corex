@@ -129,6 +129,9 @@ func (m managed) post(ctx context.Context, verb string, args []string) (int, err
 	}
 	hasReminder := o.HasFollowUp || o.HasNewsWithin
 	bodySet := mailFlagPresent(fs, "body")
+	// resolvedNotify is the intent the adapter settled for a reply that
+	// names no --notify ("" leaves it to amq).
+	var resolvedNotify string
 	if verb == "reply" {
 		o.Op.Kind = core.OpReply
 		if replyTo == "" {
@@ -159,9 +162,11 @@ func (m managed) post(ctx context.Context, verb string, args []string) (int, err
 				}
 			}
 			if *notify == "" {
-				if _, err := amq.ResolveStatusNotify("reply", *kind, orig.header.Kind, *prio, "", amq.ParseLabels(*labels)); err != nil {
+				n, err := replyNotify(orig, *kind, *prio, "", amq.ParseLabels(*labels))
+				if err != nil {
 					return 2, fmt.Errorf("%w: %v", ErrUsage, err)
 				}
+				resolvedNotify = n
 			}
 		}
 	} else {
@@ -204,7 +209,11 @@ func (m managed) post(ctx context.Context, verb string, args []string) (int, err
 		}
 		*body = string(b)
 	}
-	o.Args = append(mailFlagArgs(fs, "subject", "kind", "priority", "notify", "follow-up", "news-within", "reminder-notify", "labels", "allow-empty", "allow-self", "strict", "thread", "refs", "wait-for", "wait-timeout"), "--body="+*body)
+	o.Args = mailFlagArgs(fs, "subject", "kind", "priority", "notify", "follow-up", "news-within", "reminder-notify", "labels", "allow-empty", "allow-self", "strict", "thread", "refs", "wait-for", "wait-timeout")
+	if resolvedNotify != "" {
+		o.Args = append(o.Args, "--notify="+resolvedNotify)
+	}
+	o.Args = append(o.Args, "--body="+*body)
 	sent, out, err := m.e.post(ctx, o)
 	if err != nil {
 		if len(out) > 0 {
@@ -252,6 +261,28 @@ func validatePostNotifyFlags(verb, kind, prio, notify string, followUp, newsWith
 		return fmt.Errorf("%w: --reminder-notify needs --follow-up or --news-within", ErrUsage)
 	}
 	return nil
+}
+
+// requestKinds are the kinds of mail that ask their receiver for an answer,
+// a verdict, or work: the sender waits on the reply.
+var requestKinds = []string{"question", "review_request", "todo"}
+
+// replyNotify is the notification intent of a reply to orig: amq's
+// (amq.ResolveStatusNotify), except that a non-urgent `--labels done` reply
+// naming no --notify to a request someone else sent wakes its sender. amq
+// files every such reply passive, and the requester, idle until it is
+// answered, would never be woken. A reply to one's own sent mail and a
+// reply to status or FYI mail keep amq's passive default. "" leaves the
+// intent to amq.
+func replyNotify(orig located, kind, prio, notify string, labels []string) (string, error) {
+	n, err := amq.ResolveStatusNotify("reply", kind, orig.header.Kind, prio, notify, labels)
+	if err != nil || notify != "" {
+		return n, err
+	}
+	if n == "passive" && orig.box != amq.BoxSent && slices.Contains(requestKinds, strings.TrimSpace(orig.header.Kind)) {
+		return "wake", nil
+	}
+	return n, nil
 }
 
 // validateReminderSend enforces AMQ's single-recipient constraint, gateway
@@ -934,9 +965,13 @@ func (m managed) list(ctx context.Context, args []string) (int, error) {
 // PostPreview is what a send or reply would do: from whom, to whom, and the
 // gateway's decision on each recipient. Nothing is sent or recorded.
 type PostPreview struct {
-	Verb       string              `json:"verb"`
-	From       core.Handle         `json:"from"`
-	ReplyTo    string              `json:"reply_to,omitempty"`
+	Verb    string      `json:"verb"`
+	From    core.Handle `json:"from"`
+	ReplyTo string      `json:"reply_to,omitempty"`
+	// Notify is the notification intent the post would carry: the
+	// caller's --notify, or the one the adapter settles for a reply
+	// (replyNotify); empty when amq's default applies.
+	Notify     string              `json:"notify,omitempty"`
 	Recipients []RecipientDecision `json:"recipients"`
 }
 
@@ -978,10 +1013,11 @@ func (e Env) PreviewPostWithOptions(loc Location, opt PostPreviewOptions) (PostP
 	if err != nil {
 		return p, err
 	}
-	origKind := ""
+	var orig located
 	if replyTo != "" {
 		p.Verb, p.ReplyTo, op.Kind = "reply", replyTo, core.OpReply
-		orig, ok, err := e.findMessage(rec.Handle, replyTo)
+		var ok bool
+		orig, ok, err = e.findMessage(rec.Handle, replyTo)
 		if err != nil {
 			return p, err
 		}
@@ -991,7 +1027,6 @@ func (e Env) PreviewPostWithOptions(loc Location, opt PostPreviewOptions) (PostP
 		if err := e.exposed(rec.Handle, orig); err != nil {
 			return p, err
 		}
-		origKind = orig.header.Kind
 		to = []core.Handle{core.Handle(orig.header.From)}
 		if orig.box == amq.BoxSent {
 			to = handles(orig.header.To)
@@ -1000,7 +1035,12 @@ func (e Env) PreviewPostWithOptions(loc Location, opt PostPreviewOptions) (PostP
 	if _, err := validateReminderSend(rec, to, opt.HasReminder); err != nil {
 		return p, err
 	}
-	if _, err := amq.ResolveStatusNotify(p.Verb, opt.Kind, origKind, opt.Priority, opt.Notify, opt.Labels); err != nil {
+	if replyTo != "" {
+		p.Notify, err = replyNotify(orig, opt.Kind, opt.Priority, opt.Notify, opt.Labels)
+	} else {
+		p.Notify, err = amq.ResolveStatusNotify("send", opt.Kind, "", opt.Priority, opt.Notify, opt.Labels)
+	}
+	if err != nil {
 		return p, fmt.Errorf("%w: %v", ErrUsage, err)
 	}
 	links, err := e.Store.Links()

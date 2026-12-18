@@ -238,6 +238,82 @@ func TestManagedMailReply(t *testing.T) {
 	}
 }
 
+// A non-urgent `--labels done` reply naming no --notify wakes whoever sent a
+// request (question, review_request, todo), where amq alone files it
+// passive and the requester stays idle (the 53-minute stall); a done reply
+// to status mail, an explicit --notify passive, and a reply to one's own
+// sent request keep amq's passive. Dry-run reports the same intent.
+func TestManagedDoneReplyToARequestWakesItsSender(t *testing.T) {
+	e, ctx := managedWorld(t)
+	send := func(kind string) string {
+		t.Helper()
+		args := []string{"--to", "codex-01", "--kind", kind, "--subject", kind, "--body", "b", "--json"}
+		if kind == "status" {
+			args = append(args, "--notify", "wake")
+		}
+		out, code, err := run(t, e, ctx, "claude-02", "send", args...)
+		var s amq.Sent
+		if err != nil || code != 0 || json.Unmarshal([]byte(out), &s) != nil || s.ID == "" {
+			t.Fatalf("send %s: %d %v %s", kind, code, err, out)
+		}
+		return s.ID
+	}
+	reply := func(from core.Handle, id string, extra ...string) amq.Sent {
+		t.Helper()
+		out, code, err := run(t, e, ctx, from, "reply", append([]string{"--id", id, "--labels", "done", "--body", "finished", "--json"}, extra...)...)
+		var s amq.Sent
+		if err != nil || code != 0 || json.Unmarshal([]byte(out), &s) != nil || s.ID == "" {
+			t.Fatalf("reply to %s %v: %d %v %s", id, extra, code, err, out)
+		}
+		return s
+	}
+	preview := func(block, id, notify string) string {
+		t.Helper()
+		p, err := e.PreviewPostWithOptions(Location{Block: block}, PostPreviewOptions{ReplyTo: id, Notify: notify, Labels: []string{"done"}})
+		if err != nil {
+			t.Fatalf("preview reply to %s: %v", id, err)
+		}
+		return p.Notify
+	}
+	for _, c := range []struct {
+		kind, notify, want string
+	}{
+		{"question", "", "wake"},
+		{"review_request", "", "wake"},
+		{"todo", "", "wake"},
+		{"status", "", "passive"},
+		{"todo", "passive", "passive"},
+		{"question", "passive", "passive"},
+	} {
+		id := send(c.kind)
+		var extra []string
+		if c.notify != "" {
+			extra = []string{"--notify", c.notify}
+		}
+		if got := preview("block:codex-01", id, c.notify); got != c.want {
+			t.Errorf("dry-run of a done reply to %s (--notify %q) says notify %q, want %q", c.kind, c.notify, got, c.want)
+		}
+		r := reply("codex-01", id, extra...)
+		h, err := amq.ReadHeader(e.Paths.Root(), "claude-02", amq.BoxUnread, r.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if h.Notify != c.want || h.Passive() != (c.want == "passive") {
+			t.Errorf("done reply to %s (--notify %q) arrived notify %q passive=%v, want %q", c.kind, c.notify, h.Notify, h.Passive(), c.want)
+		}
+	}
+	// The requester itself following up on its own question is no answer:
+	// amq's passive stands.
+	own := send("question")
+	if got := preview("block:claude-02", own, ""); got != "passive" {
+		t.Errorf("dry-run of a done reply to one's own question says notify %q, want passive", got)
+	}
+	r := reply("claude-02", own)
+	if h, err := amq.ReadHeader(e.Paths.Root(), "codex-01", amq.BoxUnread, r.ID); err != nil || h.Notify != "passive" {
+		t.Errorf("done reply to one's own question: %+v %v, want passive", h, err)
+	}
+}
+
 // Managed send and reply pass --notify, --follow-up, --news-within, and
 // --reminder-notify through the gateway and reject invalid combinations before
 // sending.
@@ -268,7 +344,7 @@ func TestManagedMailNotifyFollowUpNewsWithin(t *testing.T) {
 	}
 
 	// Reply to a todo infers kind status and requires --notify unless non-urgent
-	// --labels done (which resolves to passive).
+	// --labels done (which, answering a request, resolves to wake).
 	todoOut, code, err := run(t, e, ctx, "claude-02", "send", "--to", "codex-01", "--kind", "todo", "--subject", "do", "--body", "work", "--json")
 	if err != nil || code != 0 {
 		t.Fatalf("todo send: %d %v %s", code, err, todoOut)
@@ -301,7 +377,7 @@ func TestManagedMailNotifyFollowUpNewsWithin(t *testing.T) {
 	if err := json.Unmarshal([]byte(doneOut), &doneRep); err != nil || doneRep.ID == "" {
 		t.Fatalf("done reply output: %q", doneOut)
 	}
-	if drh, err := amq.ReadHeader(e.Paths.Root(), "claude-02", amq.BoxUnread, doneRep.ID); err != nil || drh.Notify != "passive" || !drh.Passive() {
+	if drh, err := amq.ReadHeader(e.Paths.Root(), "claude-02", amq.BoxUnread, doneRep.ID); err != nil || drh.Notify != "wake" || drh.Passive() {
 		t.Fatalf("done reply header: %+v %v", drh, err)
 	}
 	if _, err := e.PreviewPostWithOptions(Location{Block: "block:codex-01"}, PostPreviewOptions{
