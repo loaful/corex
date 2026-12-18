@@ -27,6 +27,14 @@ func TestSessionAndBlockRefsAreLexical(t *testing.T) {
 		{KindSessionID, "Login_Fix.2", true},
 		{KindBlockID, "block:01a28ae6", true},
 		{KindBlockID, "login-design", true},
+		{KindSessionID, "name:login revamp with SSO, passkeys", true},
+		{KindBlockID, "name:list", true},
+		{KindSessionID, "s", false},
+		{KindSessionID, "name:s", true},
+		{KindSessionID, "name:", false},
+		{KindSessionID, "name:a\x1b[31mb", false},
+		{KindSessionID, "session:01a", false},
+		{KindSessionID, "session:1", false},
 		{KindSessionID, "session:XYZ", false},
 		{KindSessionID, "session:", false},
 		{KindSessionID, "block:01a28ae6", false},
@@ -45,11 +53,24 @@ func TestSessionAndBlockRefsAreLexical(t *testing.T) {
 			t.Errorf("%s %q: err %v, want ok=%v", c.kind, c.v, err, c.ok)
 		}
 	}
-	if p, ok := UUIDPrefix(KindSessionID, "session:01a28ae0"); !ok || p != "01a28ae0" {
-		t.Errorf("UUIDPrefix = %q, %v", p, ok)
+	for _, c := range []struct {
+		v    string
+		want Ref
+	}{
+		{"session:01a28ae0", Ref{Prefix: "01a28ae0"}},
+		{"01a28ae0", Ref{Name: "01a28ae0", Prefix: "01a28ae0"}},
+		{"01a2", Ref{Name: "01a2", Prefix: "01a2"}},
+		{"name:01a", Ref{Name: "01a"}},
+		{"corex-owl-31", Ref{Name: "corex-owl-31"}},
+		{"name:01a28ae0", Ref{Name: "01a28ae0"}},
+		{"name:login design", Ref{Name: "login design"}},
+	} {
+		if got, ok := ParseRef(KindSessionID, c.v); !ok || got != c.want {
+			t.Errorf("ParseRef(%q) = %+v, %v; want %+v", c.v, got, ok, c.want)
+		}
 	}
-	if _, ok := UUIDPrefix(KindSessionID, "corex-owl-31"); ok {
-		t.Error("a name is taken for a uuid prefix")
+	if _, ok := ParseRef(KindSessionID, "session:01a28ae0-9008-7fe3-b4a9-859619a0f489"); ok {
+		t.Error("a full id parsed as a reference")
 	}
 }
 
@@ -82,9 +103,9 @@ func TestRegistryResolvesRefsBeforeTheCommand(t *testing.T) {
 			switch {
 			case ref == "corex-owl-31" && kind == KindSessionID:
 				return full, nil
-			case ref == "tab" && kind == KindBlockID:
+			case ref == "tabs" && kind == KindBlockID:
 				return "block:01a28ae6-3c50-752f-8d65-51cea5a2fb6d", nil
-			case ref == "dup":
+			case ref == "dupe":
 				return "", fault.New(fault.Conflict, "ambiguous").With("reason", "ambiguous_ref")
 			case ref == "liar":
 				return "corex-owl-31", nil
@@ -108,13 +129,13 @@ func TestRegistryResolvesRefsBeforeTheCommand(t *testing.T) {
 		}
 		return code, ""
 	}
-	if code, ec := run("epic", "show", "corex-owl-31", "--block", "tab", "--block", "block:01a28ae6-3c99-7000-8000-000000000002"); code != 0 || ec != "" {
+	if code, ec := run("epic", "show", "corex-owl-31", "--block", "tabs", "--block", "block:01a28ae6-3c99-7000-8000-000000000002"); code != 0 || ec != "" {
 		t.Fatalf("exit %d %s", code, ec)
 	}
 	if want := []string{full, "block:01a28ae6-3c50-752f-8d65-51cea5a2fb6d", "block:01a28ae6-3c99-7000-8000-000000000002"}; strings.Join(seen, ",") != strings.Join(want, ",") {
 		t.Errorf("the command saw %q, want %q", seen, want)
 	}
-	if strings.Join(resolved, ",") != "corex-owl-31,tab" {
+	if strings.Join(resolved, ",") != "corex-owl-31,tabs" {
 		t.Errorf("resolved %q: a full id went to the resolver", resolved)
 	}
 	seen, resolved = nil, nil
@@ -125,7 +146,7 @@ func TestRegistryResolvesRefsBeforeTheCommand(t *testing.T) {
 	for _, c := range []struct {
 		ref, code string
 		exit      int
-	}{{"dup", "conflict", 5}, {"nonesuch", "not_found", 4}, {"liar", "internal", 1}} {
+	}{{"dupe", "conflict", 5}, {"nonesuch", "not_found", 4}, {"liar", "internal", 1}} {
 		if code, ec := run("epic", "show", c.ref); code != c.exit || ec != c.code {
 			t.Errorf("%s: exit %d %s, want %d %s", c.ref, code, ec, c.exit, c.code)
 		}

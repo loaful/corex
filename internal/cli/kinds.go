@@ -26,8 +26,8 @@ const (
 	KindCrew       Kind = "crew"          // a crew name, strict
 	KindTarget     Kind = "target"        // a handle or a role (summon)
 	KindTopic      Kind = "topic"         // a skill topic
-	KindSessionID  Kind = "session_id"    // session:<uuid>, a unique prefix of one, or an Epic's name
-	KindBlockID    Kind = "block_id"      // block:<uuid>, a unique prefix of one, or a consult's name
+	KindSessionID  Kind = "session_id"    // session:<uuid>, a unique prefix of one, or an Epic's name (name:<name>)
+	KindBlockID    Kind = "block_id"      // block:<uuid>, a unique prefix of one, or a consult's name (name:<name>)
 	KindMessageID  Kind = "message_id"    // an amq message id
 	KindEventID    Kind = "event_id"      // a producer's event id
 	KindThreadID   Kind = "thread_id"     // an amq thread id
@@ -146,11 +146,11 @@ func (s Value) check(v string) (string, error) {
 		}
 	case KindSessionID:
 		if !IsRef(s.Kind, v) {
-			return "", bad("%s is not a Rex session: want session:<uuid> (lowercase hex), a unique prefix of one, or an Epic's name", q(v))
+			return "", bad("%s is not a Rex session: want session:<uuid> (lowercase hex), a unique prefix of at least %d of its characters, or an Epic's name (name:<name> when it holds spaces)", q(v), MinRefPrefix)
 		}
 	case KindBlockID:
 		if !IsRef(s.Kind, v) {
-			return "", bad("%s is not a Rex block: want block:<uuid> (lowercase hex), a unique prefix of one, or a consult's name", q(v))
+			return "", bad("%s is not a Rex block: want block:<uuid> (lowercase hex), a unique prefix of at least %d of its characters, or a consult's name (name:<name> when it holds spaces)", q(v), MinRefPrefix)
 		}
 	case KindMessageID, KindEventID:
 		if !idRe.MatchString(v) {
@@ -314,31 +314,58 @@ func IsFullID(kind Kind, v string) bool {
 	return false
 }
 
-// IsRef reports whether v may name a session or block of kind: a full id,
-// the id's scheme ("session:", "block:") and a prefix of its uuid, or a
-// reference (refRe), a name or a bare uuid prefix. Anything else is refused
-// before any I/O.
-func IsRef(kind Kind, v string) bool {
+// MinRefPrefix is the fewest characters a uuid prefix, or a bare name, may
+// have; a shorter name is given as name:<name>.
+const MinRefPrefix = 4
+
+// Ref is a session or block reference that is no full id, in the forms it
+// may take: Name is the exact name it may be (an Epic's or a consult's),
+// Prefix the uuid prefix it may be. A bare word may be both, so each must
+// be tried; "name:<name>" is a name only (one with spaces, or one that is
+// also a verb), and "<scheme>:<prefix>" a prefix only.
+type Ref struct {
+	Name, Prefix string
+}
+
+// ParseRef reads v as a reference of kind; ok is false when v is a full id
+// or no reference at all (IsRef).
+func ParseRef(kind Kind, v string) (Ref, bool) {
 	scheme := map[Kind]string{KindSessionID: "session:", KindBlockID: "block:"}[kind]
-	if scheme == "" {
-		return false
+	if scheme == "" || IsFullID(kind, v) {
+		return Ref{}, false
 	}
+	if n, ok := strings.CutPrefix(v, "name:"); ok {
+		if strings.TrimSpace(n) == "" || len(n) > 4096 || core.LineClean(n) != nil {
+			return Ref{}, false
+		}
+		return Ref{Name: n}, true
+	}
+	if p, ok := strings.CutPrefix(v, scheme); ok {
+		if len(p) < MinRefPrefix || !uuidPrefixRe.MatchString(p) {
+			return Ref{}, false
+		}
+		return Ref{Prefix: p}, true
+	}
+	// A bare word is as long as the shortest prefix, so a stray letter
+	// ("s") stays a malformed id; a shorter name takes name:.
+	if len(v) < MinRefPrefix || !refRe.MatchString(v) {
+		return Ref{}, false
+	}
+	r := Ref{Name: v}
+	if uuidPrefixRe.MatchString(v) {
+		r.Prefix = v
+	}
+	return r, true
+}
+
+// IsRef reports whether v may name a session or block of kind: a full id,
+// or a reference (ParseRef). Anything else is refused before any I/O.
+func IsRef(kind Kind, v string) bool {
 	if IsFullID(kind, v) {
 		return true
 	}
-	if p, ok := strings.CutPrefix(v, scheme); ok {
-		return uuidPrefixRe.MatchString(p)
-	}
-	return refRe.MatchString(v)
-}
-
-// UUIDPrefix is the uuid prefix ref names: ref without its scheme, when
-// what is left can begin a uuid; ok is false for a ref that is no prefix
-// (a name such as login-design).
-func UUIDPrefix(kind Kind, ref string) (string, bool) {
-	scheme := map[Kind]string{KindSessionID: "session:", KindBlockID: "block:"}[kind]
-	p := strings.TrimPrefix(ref, scheme)
-	return p, uuidPrefixRe.MatchString(p)
+	_, ok := ParseRef(kind, v)
+	return ok
 }
 
 // atPath checks the file of an @FILE value and keeps the @, so the value

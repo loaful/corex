@@ -19,11 +19,8 @@ func resolveRef(c *cli.Ctx, kind cli.Kind, ref string) (string, error) {
 	if kind == cli.KindBlockID {
 		k = app.RefBlock
 	}
-	prefix, ok := cli.UUIDPrefix(kind, ref)
-	if !ok {
-		prefix = ""
-	}
+	r, _ := cli.ParseRef(kind, ref)
 	ctx, cancel := within(c, 10*time.Second)
 	defer cancel()
-	return env.ResolveRef(ctx, k, ref, prefix)
+	return env.ResolveRef(ctx, k, ref, r.Name, r.Prefix)
 }

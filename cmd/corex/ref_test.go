@@ -42,6 +42,10 @@ func TestSessionNamesAndPrefixes(t *testing.T) {
 	for _, l := range []store.EpicLifecycle{
 		{SessionID: epic, Name: "login-fix", State: store.EpicOpened},
 		{SessionID: other, Name: "other", State: store.EpicOpened},
+		// Its name is the start of the first Epic's id; its id starts
+		// otherwise.
+		{SessionID: "session:01a1eac5-0000-7000-8000-000000000002", Name: "01a1eac4-f222", State: store.EpicOpened},
+		{SessionID: "session:01a1eac6-0000-7000-8000-000000000003", Name: "login revamp with SSO, passkeys", State: store.EpicOpened},
 	} {
 		if err := s.PutEpicLifecycle(l); err != nil {
 			t.Fatal(err)
@@ -64,8 +68,16 @@ func TestSessionNamesAndPrefixes(t *testing.T) {
 		t.Error("resolving a name asked Rex")
 	}
 	// The alias takes references too.
-	if code, env := machine(t, "hub", "inbox", "--hub", hub, "--epic", "01a1eac4-f222"); code != 0 {
-		t.Errorf("--epic 01a1eac4-f222: exit %d %+v", code, env.Error)
+	if code, env := machine(t, "hub", "inbox", "--hub", hub, "--epic", "01a1eac4-f222-7d"); code != 0 {
+		t.Errorf("--epic 01a1eac4-f222-7d: exit %d %+v", code, env.Error)
+	}
+	// A bare word one Epic is named and another's id starts with is
+	// ambiguous; with its scheme it is the id's prefix alone.
+	if code, env := inbox("01a1eac4-f222"); code != 5 || env.code() != "conflict" || env.Error.Details["reason"] != "ambiguous_ref" {
+		t.Errorf("a name that is another id's prefix: exit %d %+v", code, env.Error)
+	}
+	if code, env := inbox("session:01a1eac4-f222"); code != 0 {
+		t.Errorf("--session session:01a1eac4-f222: exit %d %+v", code, env.Error)
 	}
 	if code, env := inbox("session:01a1eac4-f22"); code != 0 {
 		t.Errorf("--session session:01a1eac4-f22: exit %d %+v", code, env.Error)
@@ -81,6 +93,12 @@ func TestSessionNamesAndPrefixes(t *testing.T) {
 	check(t, []want{
 		{[]string{"hub", "inbox", "--hub", hub, "--session", "nonesuch"}, 4, "not_found"},
 		{[]string{"hub", "inbox", "--hub", hub, "--session", "two words"}, 2, "invalid_input"},
+		{[]string{"hub", "inbox", "--hub", hub, "--session", "login revamp with SSO, passkeys"}, 2, "invalid_input"},
+		{[]string{"hub", "inbox", "--hub", hub, "--session", "abc"}, 2, "invalid_input"},
+		// name: takes any name the open took, spaces and all; it resolves,
+		// and is no Epic of this Hub.
+		{[]string{"hub", "inbox", "--hub", hub, "--session", "name:login revamp with SSO, passkeys"}, 3, "permission_denied"},
+		{[]string{"hub", "inbox", "--hub", hub, "--session", "name:login-fix-x"}, 4, "not_found"},
 		// The other Epic resolves, and is no Epic of this Hub.
 		{[]string{"hub", "inbox", "--hub", hub, "--session", "other"}, 3, "permission_denied"},
 	})

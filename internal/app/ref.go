@@ -2,7 +2,7 @@ package app
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"slices"
 	"sort"
 	"strings"
@@ -15,7 +15,8 @@ import (
 // name or a consult's (the names their open commands took), or a unique
 // prefix of the id's uuid, with or without its scheme (session:01a28ae0,
 // 01a28ae0). The CLI turns each into the full id (ResolveRef) before a
-// command runs, so nothing below it ever sees a reference.
+// command runs, so nothing below it ever sees a reference; cli.ParseRef
+// says which forms a typed reference may be.
 
 // RefKind is what a reference names.
 type RefKind string
@@ -25,49 +26,52 @@ const (
 	RefBlock   RefKind = "block"
 )
 
-// MinRefPrefix is the shortest uuid prefix a reference may be: a shorter
-// one is a name only.
-const MinRefPrefix = 4
-
 // refCandidate is one id a reference may name, with the name it goes by
 // ("" for none), and whether what it names has ended (a closed Epic or
-// consult).
+// consult), which the candidates of an ambiguity say.
 type refCandidate struct {
 	ID, Name string
 	Ended    bool
 }
 
 // ResolveRef is the full id ref names among the sessions (RefSession) or
-// blocks (RefBlock) the records know: for a session, every Epic's (its
-// lifecycle, closed ones included), every consult's host, and, for a
-// prefix, every session of the Env's Rex server; for a block, every
-// consult's tab and every agent's leased pane. An exact name wins over a
-// prefix, and among the Epics or consults of one name the one still open
-// wins over those that ended (names are reused); a prefix (prefix: the uuid part, without the scheme) counts from
-// MinRefPrefix characters. More than one id matching is a conflict naming
-// each (reason ambiguous_ref, details.candidates); none is not_found.
-func (e Env) ResolveRef(ctx context.Context, kind RefKind, ref, prefix string) (string, error) {
+// blocks (RefBlock) corex knows: as name, the exact name of an Epic (its
+// lifecycle, closed ones included) or a consult; as prefix, the start of
+// the uuid of such an Epic's or consult's session or block, of a leased
+// agent's block, or of a session or block of the Env's Rex server, so a
+// pane no agent has adopted yet counts. ref is what the caller typed, for
+// messages; name or prefix may be "" (cli.ParseRef). Every id either form
+// matches counts, so a name that is also another id's prefix, or a name
+// two Epics or consults took, is ambiguous: a conflict naming each
+// candidate (reason ambiguous_ref, details.candidates). None is not_found,
+// unless Rex could not say which panes it has.
+func (e Env) ResolveRef(ctx context.Context, kind RefKind, ref, name, prefix string) (string, error) {
 	cands, err := e.recordedRefs(kind)
 	if err != nil {
 		return "", err
 	}
-	found := matchRefs(cands, func(c refCandidate) bool { return c.Name != "" && c.Name == ref })
-	if open := matchRefs(found, func(c refCandidate) bool { return !c.Ended }); len(found) > 1 && len(open) == 1 {
-		found = open
-	}
 	var rexErr error
-	if len(found) == 0 && len(prefix) >= MinRefPrefix {
-		if kind == RefSession {
-			// Only a prefix asks Rex: a name is a record's.
-			var live []string
-			live, rexErr = e.Rex.ListSessions(ctx)
-			for _, id := range live {
-				cands = append(cands, refCandidate{ID: id})
-			}
+	if prefix != "" {
+		var live []string
+		live, rexErr = e.liveRefs(ctx, kind)
+		for _, id := range live {
+			cands = append(cands, refCandidate{ID: id})
 		}
-		found = matchRefs(cands, func(c refCandidate) bool {
-			return strings.HasPrefix(strings.TrimPrefix(c.ID, string(kind)+":"), prefix)
-		})
+	}
+	scheme := string(kind) + ":"
+	var found []refCandidate
+	for _, c := range cands {
+		if !(name != "" && c.Name == name || prefix != "" && strings.HasPrefix(strings.TrimPrefix(c.ID, scheme), prefix)) {
+			continue
+		}
+		if i := slices.IndexFunc(found, func(o refCandidate) bool { return o.ID == c.ID }); i >= 0 {
+			// The same id from another record: keep what names it.
+			if found[i].Name == "" {
+				found[i].Name, found[i].Ended = c.Name, c.Ended
+			}
+			continue
+		}
+		found = append(found, c)
 	}
 	switch {
 	case len(found) == 1:
@@ -76,7 +80,10 @@ func (e Env) ResolveRef(ctx context.Context, kind RefKind, ref, prefix string) (
 		names := make([]string, len(found))
 		for i, c := range found {
 			names[i] = c.ID
-			if c.Name != "" {
+			switch {
+			case c.Name != "" && c.Ended:
+				names[i] += " (" + c.Name + ", ended)"
+			case c.Name != "":
 				names[i] += " (" + c.Name + ")"
 			}
 		}
@@ -85,8 +92,8 @@ func (e Env) ResolveRef(ctx context.Context, kind RefKind, ref, prefix string) (
 			With("reason", "ambiguous_ref").With("kind", string(kind)).With("candidates", names).
 			WithHint("pass the full " + string(kind) + " id, or a longer prefix of it")
 	case rexErr != nil:
-		// Nothing the records know matched, and Rex could not say which
-		// sessions it has: that is the answer, not "no such session".
+		// Nothing corex recorded matched, and Rex could not say which panes
+		// it has: that is the answer, not "no such session".
 		return "", rexErr
 	}
 	what := "an Epic's name"
@@ -94,26 +101,33 @@ func (e Env) ResolveRef(ctx context.Context, kind RefKind, ref, prefix string) (
 	if kind == RefBlock {
 		what, next = "a consult's name", "corex consult list --include-closed --fields name,block"
 	}
-	msg := fmt.Sprintf("no %s is named %q, and no %s id starts with it", kind, ref, kind)
-	if len(prefix) > 0 && len(prefix) < MinRefPrefix {
-		msg = fmt.Sprintf("no %s is named %q; a prefix of a %s id needs at least %d characters", kind, ref, kind, MinRefPrefix)
-	}
-	return "", fault.New(fault.NotFound, "%s", msg).With("kind", string(kind)).
+	return "", fault.New(fault.NotFound, "no %s is named %q, and no %s id starts with it", kind, ref, kind).With("kind", string(kind)).
 		WithHint("name it by its full id, a unique prefix of it, or " + what).WithNext(next)
 }
 
-// matchRefs are the candidates keep admits, one per id.
-func matchRefs(cands []refCandidate, keep func(refCandidate) bool) []refCandidate {
-	var out []refCandidate
-	for _, c := range cands {
-		if keep(c) && !slices.ContainsFunc(out, func(o refCandidate) bool { return o.ID == c.ID }) {
-			out = append(out, c)
+// liveRefs are the ids of kind the Env's Rex server has now: its sessions,
+// or the blocks of every one of them.
+func (e Env) liveRefs(ctx context.Context, kind RefKind) ([]string, error) {
+	sessions, err := e.Rex.ListSessions(ctx)
+	if err != nil || kind == RefSession {
+		return sessions, err
+	}
+	var blocks []string
+	var errs []error
+	for _, s := range sessions {
+		bs, err := e.Rex.ListBlocks(ctx, s)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		for _, b := range bs {
+			blocks = append(blocks, b.ID)
 		}
 	}
-	return out
+	return blocks, errors.Join(errs...)
 }
 
-// recordedRefs are the ids of kind the records know, each with its name.
+// recordedRefs are the ids of kind corex's records know, each with its name.
 func (e Env) recordedRefs(kind RefKind) ([]refCandidate, error) {
 	consults, err := e.Store.Consults()
 	if err != nil {
