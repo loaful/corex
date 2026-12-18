@@ -126,27 +126,24 @@ func (e Env) whoRuns(getenv func(string) string) (runner, error) {
 		return runner{}, fmt.Errorf("tell which agent runs this command: %w", err)
 	}
 	r := runner{loc: Location{Server: getenv("REX_SERVER"), Block: getenv("REX_BLOCK")}, deep: len(ancestors) >= maxAncestors}
-	var named []agent
-	var sessions []string
-	for _, v := range sessionVars {
-		id := getenv(v.name)
-		if id == "" {
-			continue
-		}
-		if i := slices.IndexFunc(recs, func(a agent) bool { return a.Live() && a.Kind == v.kind && a.Session() == id }); i >= 0 {
-			named, sessions = append(named, recs[i]), append(sessions, id)
-			continue
-		}
-		if v.kind == core.Claude {
-			if _, isJob, err := e.claudeJob(id); err != nil {
-				return runner{}, err
-			} else if isJob {
-				return runner{}, operatorRefused(GuardOperatorOnly, "this command runs in a Claude Code background session (%s) that no pane shows, so it has no identity", id)
-			}
+	res := matchEnvSessions(recs, getenv)
+	if len(res.ambiguous) > 0 {
+		a := res.ambiguous[0]
+		return runner{}, operatorRefused(GuardOperatorOnly, "more than one live agent matches %s=%q", a.envVar, a.session)
+	}
+	for _, u := range res.unadopted {
+		if isJob, err := e.isClaudeBackgroundJob(u.kind, u.session); err != nil {
+			return runner{}, err
+		} else if isJob {
+			return runner{}, operatorRefused(GuardOperatorOnly, "this command runs in a Claude Code background session (%s) that no pane shows, so it has no identity", u.session)
 		}
 		if r.harness == "" {
-			r.harness = v.kind
+			r.harness = u.kind
 		}
+	}
+	named := make([]agent, len(res.matched))
+	for i, m := range res.matched {
+		named[i] = m.rec
 	}
 	var inBlock *agent
 	if r.loc.Block != "" {
@@ -163,12 +160,12 @@ func (e Env) whoRuns(getenv func(string) string) (runner, error) {
 		// not the adopted agent's.
 		return runner{}, operatorRefused(GuardOperatorOnly, "this command runs in a %s session that has no AMQ identity, under %s", r.harness, named[0].Handle)
 	case len(named) > 0:
-		rec, session := named[0], sessions[0]
+		rec, session := res.matched[0].rec, res.matched[0].session
 		if len(named) > 1 {
-			if rec, err = e.nearest(named); err != nil {
+			if rec, err = nearestInAncestors(named, ancestors); err != nil {
 				return runner{}, operatorRefused(GuardOperatorOnly, "%v", err)
 			}
-			session = sessions[slices.IndexFunc(named, func(a agent) bool { return a.Handle == rec.Handle })]
+			session = res.matched[slices.IndexFunc(res.matched, func(m sessionMatch) bool { return m.rec.Handle == rec.Handle })].session
 		}
 		if err := verifiedUnder(rec, session, ancestors); err != nil {
 			return runner{}, err
@@ -182,17 +179,18 @@ func (e Env) whoRuns(getenv func(string) string) (runner, error) {
 	if r.rec != nil {
 		r.loc = Location{Server: r.rec.Server, Block: r.rec.BlockID}
 	}
-	self := func(a agent) bool { return r.rec != nil && a.Handle == r.rec.Handle }
+	var selfHandle core.Handle
+	if r.rec != nil {
+		selfHandle = r.rec.Handle
+	}
 	for _, a := range named {
-		if !self(a) {
+		if a.Handle != selfHandle {
 			r.others = append(r.others, a)
 		}
 	}
-	for _, p := range ancestors {
-		for _, a := range recs {
-			if a.Live() && a.pid() > 1 && a.pid() == p.PID && !self(a) && !slices.ContainsFunc(r.others, func(o agent) bool { return o.Handle == a.Handle }) {
-				r.others = append(r.others, a)
-			}
+	for _, m := range liveAgentAncestors(ancestors, recs, false, selfHandle) {
+		if !slices.ContainsFunc(r.others, func(o agent) bool { return o.Handle == m.rec.Handle }) {
+			r.others = append(r.others, m.rec)
 		}
 	}
 	fenced, err := e.fencedAgents(ancestors)
@@ -220,23 +218,20 @@ func verifiedUnder(rec agent, session string, ancestors []proc) error {
 	if !localServer(rec.Server) || rec.pid() <= 0 {
 		return operatorRefused(GuardOperatorOnly, "the agent this command's session names (%s) runs where this machine cannot tell that the command runs under it", rec.Handle)
 	}
-	if slices.ContainsFunc(ancestors, func(p proc) bool { return p.PID == rec.pid() }) && sameStart(rec.lease.Incarnation) {
+	_, err := checkLocalLeaseAncestry(rec, session, ancestors, false)
+	if err == nil {
 		return nil
 	}
-	if reason, gone := incarnationGone(rec.Server, rec.lease.Incarnation); gone {
-		stale := staleLeaseOf(session, rec, reason)
-		f := operatorRefused(GuardOperatorOnly, "%v", stale).
-			WithCause(errors.Join(ErrRefused, stale)).
-			With("stale_lease", true).
-			WithHint("the previous agent process exited before its lease was released; let the next hook take it over, or run `corex agent collect` in the lease's recorded Rex session or outside Rex")
-		if stale.RexSession != "" {
-			f.With("lease_session", stale.RexSession)
-		}
-		return f
+	var stale *StaleLeaseError
+	if errors.As(err, &stale) {
+		return attachStaleLeaseDetails(
+			operatorRefused(GuardOperatorOnly, "%v", stale).
+				WithHint("the previous agent process exited before its lease was released; let the next hook take it over, or run `corex agent collect` in the lease's recorded Rex session or outside Rex"),
+			stale,
+		)
 	}
-	dup := duplicateOf(session, rec)
-	return operatorRefused(GuardOperatorOnly, "%v", dup).
-		WithCause(errors.Join(ErrRefused, dup))
+	return operatorRefused(GuardOperatorOnly, "%v", err).
+		WithCause(errors.Join(ErrRefused, err))
 }
 
 // operatorOf is r as an Operator, or the guard_denied refusal of the rule

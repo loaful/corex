@@ -212,13 +212,8 @@ func callerUnderAncestors(rec agent, session string, ancestors []proc) error {
 	if !rec.Live() || !localServer(rec.Server) || rec.pid() <= 0 {
 		return nil
 	}
-	if slices.ContainsFunc(ancestors, func(p proc) bool { return p.PID == rec.pid() }) && sameStart(rec.lease.Incarnation) {
-		return nil
-	}
-	if reason, gone := incarnationGone(rec.Server, rec.lease.Incarnation); gone {
-		return staleLeaseOf(session, rec, reason)
-	}
-	return duplicateOf(session, rec)
+	_, err := checkLocalLeaseAncestry(rec, session, ancestors, false)
+	return err
 }
 
 // sameStart reports whether inc's pid, which is alive, is still the process
