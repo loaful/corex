@@ -59,6 +59,18 @@ type CloseResult struct {
 	// or undoes the close: one that did not end the occupancy stays listed
 	// on `epic list`, with its next action.
 	Slot *EpicSlot `json:"slot,omitempty"`
+	// Would is a dry run's preview: what the close would change now.
+	Would *ClosePreview `json:"would,omitempty"`
+}
+
+// ClosePreview is what a close would change, found by the checks the close
+// itself makes: the live agents it would park, the links to the Epic it
+// would remove (a Hub's, or a personal session's), and the Epic's worktree slot it would
+// try to release (nil when it has none open).
+type ClosePreview struct {
+	Park   []core.Handle `json:"park"`
+	Unlink []core.Link   `json:"unlink"`
+	Slot   *EpicSlot     `json:"slot"`
 }
 
 // CloseEpicFor closes the Epic session r.Session for the Operator op: it kills the Rex session, parks every live agent recorded in it as
@@ -167,17 +179,24 @@ func (e Env) closedEpicSlots(ctx context.Context, session string) ([]store.SlotA
 	}
 	var mine []store.SlotAcquisition
 	for _, a := range all {
-		if a.SessionID == "" && e.launchedIn(a, session) {
+		if !e.slotOf(a, session) {
+			continue
+		}
+		if a.SessionID == "" {
 			a.SessionID = session
 			if err := e.Store.PutSlotAcquisition(a); err != nil {
 				fmt.Fprintf(Diagnostics, "record %s's session %s: %v\n", a.ID, session, err)
 			}
 		}
-		if a.SessionID == session {
-			mine = append(mine, a)
-		}
+		mine = append(mine, a)
 	}
 	return mine, nil
+}
+
+// slotOf reports whether acquisition a is the Epic session's: recorded
+// with it, or, unstamped, opened by the launch first adopted in it.
+func (e Env) slotOf(a store.SlotAcquisition, session string) bool {
+	return a.SessionID == session || a.SessionID == "" && e.launchedIn(a, session)
 }
 
 // launchedIn reports whether the lead of acquisition a's open was first
@@ -270,7 +289,9 @@ func (e Env) closedPending(epic core.SessionKey) []agent {
 // leaves to finish with no lock held.
 func (e Env) closeEpic(ctx context.Context, op Operator, r CloseRequest, settle *closeSettle) (CloseResult, error) {
 	res := CloseResult{SessionID: r.Session, OpID: r.OpID}
-	if strings.TrimSpace(r.Asked) == "" {
+	// A dry run changes nothing, so it needs no words: it shows what the
+	// close they would ask for does.
+	if strings.TrimSpace(r.Asked) == "" && !r.DryRun {
 		return res, fault.New(fault.ConfirmationRequired, "closing an Epic kills its Rex session and what its panes show; it needs the user's own words asking for it (--asked \"<their words>\")").
 			WithCause(ErrRefused).WithNext("corex epic close " + r.Session + " --asked \"<the user's words>\"")
 	}
@@ -344,7 +365,8 @@ func (e Env) closeEpic(ctx context.Context, op Operator, r CloseRequest, settle 
 	}
 	if r.DryRun {
 		res.DryRun, res.Parked, res.Changed = true, []core.Handle{}, true
-		return res, nil
+		res.Would, err = e.previewClose(c, epic)
+		return res, err
 	}
 	if matchOp != nil {
 		if err := e.bindCreatingOpen(ctx, on, matchOp, epic.SessionID); err != nil {
@@ -559,8 +581,10 @@ func (e Env) closedAlready(c closer, r CloseRequest, hash string, res *CloseResu
 		res.DryRun = r.DryRun
 		if !r.DryRun {
 			authorized()
+			return true, nil
 		}
-		return true, nil
+		res.Would, err = e.previewSettle(r.Session)
+		return true, err
 	}
 	prev, found, err := e.Store.EpicOp(store.EpicOpClose, r.OpID)
 	if err != nil {
@@ -631,8 +655,12 @@ func (e Env) replayClose(ctx context.Context, c closer, r CloseRequest, hash str
 		res = CloseResult{SessionID: op.SessionID, OpID: opID, Parked: []core.Handle{}, Replayed: true, DryRun: true, Changed: op.State != store.EpicClosed}
 		if op.State == store.EpicClosed {
 			res.LifecycleState, res.Unlinked = store.EpicClosed, true
+			res.Would, err = e.previewSettle(op.SessionID)
+			return res, true, err
 		}
-		return res, true, nil
+		// A close not seen through: the retry finishes it (finishClose).
+		res.Would, err = e.previewClose(c, core.SessionKey{Server: op.Server, SessionID: op.SessionID})
+		return res, true, err
 	}
 	// The op is this caller's own close request: what it closed is settled.
 	settle.key = core.SessionKey{Server: op.Server, SessionID: op.SessionID}
@@ -787,7 +815,7 @@ func (e Env) parkClosed(epic core.SessionKey) ([]core.Handle, error) {
 	var parked []core.Handle
 	var errs []error
 	for _, rec := range recs {
-		if !rec.Live() || rec.Server != epic.Server || rec.SessionID != epic.SessionID {
+		if !closesWith(rec, epic) {
 			continue
 		}
 		if _, err := e.departQuietly(rec, store.DepartEpicClosed); err != nil {
@@ -797,6 +825,65 @@ func (e Env) parkClosed(epic core.SessionKey) ([]core.Handle, error) {
 		parked = append(parked, rec.Handle)
 	}
 	return parked, errors.Join(errs...)
+}
+
+// closesWith reports whether rec is a live agent of epic: one its close
+// parks.
+func closesWith(rec agent, epic core.SessionKey) bool {
+	return rec.Live() && rec.Server == epic.Server && rec.SessionID == epic.SessionID
+}
+
+// previewClose is what closing epic for c would change now (ClosePreview),
+// the caller holding the lifecycle locks: the agents parkClosed would park,
+// the links closeLinksFor would remove, and the open slot closeSlot would
+// release.
+func (e Env) previewClose(c closer, epic core.SessionKey) (*ClosePreview, error) {
+	p := &ClosePreview{Park: []core.Handle{}, Unlink: []core.Link{}}
+	recs, err := e.agents()
+	if err != nil {
+		return nil, err
+	}
+	for _, rec := range recs {
+		if closesWith(rec, epic) {
+			p.Park = append(p.Park, rec.Handle)
+		}
+	}
+	links, err := e.closeLinksFor(c, epic)
+	if err != nil {
+		return nil, err
+	}
+	p.Unlink = mergeLinks(p.Unlink, links...)
+	if p.Slot, err = e.openSlotOf(epic.SessionID); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+// previewSettle is what a close that finds the Epic closed already would
+// still do: release its worktree slot, when one is open (closeSlot).
+func (e Env) previewSettle(session string) (*ClosePreview, error) {
+	slot, err := e.openSlotOf(session)
+	if err != nil {
+		return nil, err
+	}
+	return &ClosePreview{Park: []core.Handle{}, Unlink: []core.Link{}, Slot: slot}, nil
+}
+
+// openSlotOf is the Epic session's worktree slot not yet released, as
+// closeSlot would report it before trying to release it; nil for none.
+func (e Env) openSlotOf(session string) (*EpicSlot, error) {
+	all, err := e.Store.SlotAcquisitions()
+	if err != nil {
+		return nil, err
+	}
+	var out *EpicSlot
+	for _, a := range all {
+		if e.slotOf(a, session) && a.Open() {
+			s := e.epicSlot(a)
+			out = &s
+		}
+	}
+	return out, nil
 }
 
 // departQuietly releases rec's lease as departed for reason, the caller

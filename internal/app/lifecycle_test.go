@@ -95,13 +95,13 @@ func (h hookQueue) RemoveMailbox(ctx context.Context, root, handle string) (amq.
 	return h.Queue.RemoveMailbox(ctx, root, handle)
 }
 
-func (h hookQueue) CleanupHistory(ctx context.Context, root string, olderThan time.Duration, maxSize string) (amq.HistoryCleanup, error) {
+func (h hookQueue) CleanupHistory(ctx context.Context, root string, olderThan time.Duration, maxSize string, dryRun bool) (amq.HistoryCleanup, error) {
 	if h.beforeCleanupHistory != nil {
 		if err := h.beforeCleanupHistory(root, olderThan, maxSize); err != nil {
 			return amq.HistoryCleanup{}, err
 		}
 	}
-	return h.Queue.CleanupHistory(ctx, root, olderThan, maxSize)
+	return h.Queue.CleanupHistory(ctx, root, olderThan, maxSize, dryRun)
 }
 
 func (h hookQueue) RetireHandle(ctx context.Context, root, handle string) (bool, error) {

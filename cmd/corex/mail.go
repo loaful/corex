@@ -597,11 +597,7 @@ func mailDLQRetry(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		return cli.Result{}, err
 	}
 	if in.DryRun() {
-		target := in.Str("id")
-		if in.Bool("all") {
-			target = "all"
-		}
-		return cli.Result{Data: map[string]any{"dry_run": true, "would": "retry", "target": target, "handle": m.me()}}, nil
+		return dlqRetryPreview(m, in.Str("id"), in.Bool("force"))
 	}
 	args := []string{"retry", "--json"}
 	if id := in.Str("id"); id != "" {
@@ -617,6 +613,74 @@ func mailDLQRetry(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		return cli.Result{}, err
 	}
 	return cli.Result{Data: map[string]any{"retried": doc}}, nil
+}
+
+// dlqRetryPreview is mail dlq retry --dry-run: the dead letters a retry
+// would move back to the inbox, as amq lists them now (only id's, when one
+// is named), and nothing moved. A named id the dead-letter queue lacks is
+// not_found, as the retry would fail. Whether amq's max retries holds one
+// back (without --force) amq decides as it retries; retry_count shows how
+// many it had.
+func dlqRetryPreview(m mailbox, id string, force bool) (cli.Result, error) {
+	var items []map[string]any
+	if err := m.run("dlq", []string{"list", "--json"}, &items); err != nil {
+		return cli.Result{}, err
+	}
+	data, err := dlqRetryPlan(items, id, m.me(), force)
+	if err != nil {
+		return cli.Result{}, err
+	}
+	return cli.Result{Data: data}, nil
+}
+
+// dlqMaxRetries is amq's limit on retries of one dead letter: a retry
+// beyond it fails ("max retries (3) exceeded") unless --force.
+const dlqMaxRetries = 3
+
+// dlqRetryPlan is the preview of retrying id (every dead letter when "")
+// among items, amq's dead-letter list for handle: would_retry the ones the
+// retry moves back, held_back those past dlqMaxRetries it refuses without
+// force.
+func dlqRetryPlan(items []map[string]any, id, handle string, force bool) (map[string]any, error) {
+	would, held := []map[string]any{}, []map[string]any{}
+	for _, it := range items {
+		if id != "" && it["id"] != id {
+			continue
+		}
+		row := map[string]any{}
+		for _, k := range []string{"id", "original_id", "failure_reason", "failure_time", "retry_count", "retry_state", "box"} {
+			if v, ok := it[k]; ok {
+				row[k] = v
+			}
+		}
+		if n, ok := retryCount(it["retry_count"]); ok && n >= dlqMaxRetries && !force {
+			row["reason"] = fmt.Sprintf("max retries (%d) reached: --force retries it", dlqMaxRetries)
+			held = append(held, row)
+			continue
+		}
+		would = append(would, row)
+	}
+	target := id
+	if id == "" {
+		target = "all"
+	} else if len(would)+len(held) == 0 {
+		return nil, fault.New(fault.NotFound, "no dead letter %s in %s's queue", id, handle).With("kind", "dead_letter").WithNext("corex mail dlq list")
+	}
+	return map[string]any{"dry_run": true, "would": "retry", "target": target, "handle": handle, "force": force, "would_retry": would, "held_back": held}, nil
+}
+
+// retryCount is a dead letter's retry_count as amq's JSON gives it.
+func retryCount(v any) (int, bool) {
+	switch n := v.(type) {
+	case float64:
+		return int(n), true
+	case int:
+		return n, true
+	case json.Number:
+		i, err := n.Int64()
+		return int(i), err == nil
+	}
+	return 0, false
 }
 
 // mailDLQPurge deletes dead letters, which nothing brings back: it needs

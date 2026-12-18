@@ -64,7 +64,7 @@ type Queue interface {
 	RemoveMailbox(ctx context.Context, root, handle string) (amq.MailboxRemoval, error)
 	// CleanupHistory removes bounded read/sent history under root via
 	// `amq cleanup`, preserving unread mail, DLQ, and open obligations.
-	CleanupHistory(ctx context.Context, root string, olderThan time.Duration, maxSize string) (amq.HistoryCleanup, error)
+	CleanupHistory(ctx context.Context, root string, olderThan time.Duration, maxSize string, dryRun bool) (amq.HistoryCleanup, error)
 	Ensure(ctx context.Context, w amq.Waker, logDir string) (amq.WakeState, amq.WakeDecision, error)
 	RetireHandle(ctx context.Context, root, handle string) (bool, error)
 	ConfigureHolds(ctx context.Context, root, handle string, normal, low time.Duration) error

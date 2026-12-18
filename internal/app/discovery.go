@@ -137,6 +137,13 @@ func (e Env) CollectSession(ctx context.Context, s Session) error {
 	return errors.Join(err, on.followTabs(ctx, s))
 }
 
+// PlanCollectSession is what CollectSession would do now with s's records
+// (CollectPlan); the moves it would record and the follower tabs it would
+// bring along are not part of it.
+func (e Env) PlanCollectSession(ctx context.Context, s Session) (CollectPlan, error) {
+	return e.planCollect(ctx, s.reconciles)
+}
+
 // followMoves records the session and window each agent's block is in now. A
 // departure is told to the recorded session, so a record must not lag a move
 // for longer than it takes someone to look. A block that left s's layout was

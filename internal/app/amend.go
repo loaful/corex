@@ -53,11 +53,14 @@ type AmendRequest struct {
 
 // AmendResult is a proposal kept (or, with DryRun, the one that would be).
 type AmendResult struct {
-	AmID           string `json:"am_id"`
-	SessionID      string `json:"session_id"`
-	Hub            string `json:"hub"`
-	BaseRevision   int    `json:"base_revision"`
-	ProposalSHA256 string `json:"proposal_sha256"`
+	AmID         string `json:"am_id"`
+	SessionID    string `json:"session_id"`
+	Hub          string `json:"hub"`
+	BaseRevision int    `json:"base_revision"`
+	// BaseGrantSHA256 is the grant revision the proposal is made on, which
+	// the user's approval checks is still the head.
+	BaseGrantSHA256 string `json:"base_grant_sha256,omitempty"`
+	ProposalSHA256  string `json:"proposal_sha256"`
 	// Seq is the proposal's entry in the Hub's inbox.
 	Seq      int64  `json:"seq,omitempty"`
 	OpID     string `json:"op_id"`
@@ -89,7 +92,9 @@ func (e Env) ProposeAmendment(ctx context.Context, getenv func(string) string, r
 	if err := ValidOpID(r.OpID); err != nil {
 		return AmendResult{}, err
 	}
-	if r.Goal == nil && strings.TrimSpace(r.Asked) == "" && len(r.Releases) == 0 {
+	// A dry run with nothing to propose still shows the grant head a
+	// proposal would be made on.
+	if r.Goal == nil && strings.TrimSpace(r.Asked) == "" && len(r.Releases) == 0 && !r.DryRun {
 		return AmendResult{}, fmt.Errorf("%w: an amendment needs --goal (a complete new contract), --asked (the user's words), --release, or more than one", ErrUsage)
 	}
 	if r.Goal != nil && (len(r.Goal) == 0 || len(r.Goal) > EpicGoalMax) {
@@ -161,7 +166,7 @@ func (e Env) propose(ctx context.Context, want store.Amendment, goal []byte, dry
 		case ok && !sameProposal(a, want):
 			return res, nil, refusal(fault.Conflict, "op_id_reused", "--op-id %q already proposed %s, with other input", want.OpID, a.AmID)
 		case ok:
-			res.AmID, res.BaseRevision, res.ProposalSHA256, res.Replayed = a.AmID, a.BaseRevision, a.ProposalSHA256, true
+			res.AmID, res.BaseRevision, res.BaseGrantSHA256, res.ProposalSHA256, res.Replayed = a.AmID, a.BaseRevision, a.BaseGrantSHA256, a.ProposalSHA256, true
 			if dryRun {
 				return res, nil, nil
 			}
@@ -180,7 +185,7 @@ func (e Env) propose(ctx context.Context, want store.Amendment, goal []byte, dry
 		return res, nil, err
 	}
 	head := chain.Head()
-	res.BaseRevision = head.Revision
+	res.BaseRevision, res.BaseGrantSHA256 = head.Revision, head.SHA256
 	if goal != nil {
 		if err := checkReplacement(string(goal), chain, head.Revision); err != nil {
 			return res, nil, err

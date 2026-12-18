@@ -67,13 +67,18 @@ func RemoveMailbox(ctx context.Context, amqBin, root, handle string) (MailboxRem
 type HistoryCleanup struct {
 	Removed      int   `json:"removed"`
 	HistoryBytes int64 `json:"history_bytes,omitempty"`
+	// Count and Candidates are a dry run's: how many files, and which, a
+	// cleanup would remove.
+	Count      int      `json:"count,omitempty"`
+	Candidates []string `json:"candidates,omitempty"`
 }
 
 // CleanupHistory bounds read/sent history across every mailbox under root via
 // `amq cleanup`, preserving unread mail, dead letters, extension data, open
 // obligations, and armed follow-ups. At least one positive bound (olderThan or
-// maxSize) must be given.
-func CleanupHistory(ctx context.Context, amqBin, root string, olderThan time.Duration, maxSize string) (HistoryCleanup, error) {
+// maxSize) must be given. A dry run (amq cleanup --dry-run) removes nothing
+// and names the candidates.
+func CleanupHistory(ctx context.Context, amqBin, root string, olderThan time.Duration, maxSize string, dryRun bool) (HistoryCleanup, error) {
 	if err := validateHistoryBounds(olderThan, maxSize); err != nil {
 		return HistoryCleanup{}, err
 	}
@@ -91,7 +96,11 @@ func CleanupHistory(ctx context.Context, amqBin, root string, olderThan time.Dur
 	if s := strings.TrimSpace(maxSize); s != "" {
 		args = append(args, "--history-max-size", s)
 	}
-	args = append(args, "--yes", "--json")
+	if dryRun {
+		args = append(args, "--dry-run", "--json")
+	} else {
+		args = append(args, "--yes", "--json")
+	}
 	cmd := exec.CommandContext(ctx, amqBin, args...)
 	cmd.Env = amqEnv()
 	cmd.WaitDelay = 2 * time.Second

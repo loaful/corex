@@ -237,7 +237,18 @@ in every mode. Warnings travel in `warnings`, not
 on stderr. A command whose `schema <command>` says `"supports_dry_run":
 true` takes `--dry-run`, which runs every check and resolves the target,
 then writes, sends, and launches nothing (a Codex hook check still starts
-Codex's app-server to ask it, as described for Codex above); one whose schema says `"input":
+Codex's app-server to ask it, as described for Codex above). A preview needs
+no named confirmation or `--op-id`, and names what the command would change:
+`epic close --dry-run` lists under `would` the agents it would park, the links
+it would remove, and the worktree slot it would release (also for an Epic
+closed already, whose close still releases it); `agent collect
+--dry-run` the agents it would park, finish, or forget, the reservations it
+would drop, and outside Rex the roster handles it would try to retire and the
+history files amq's cleanup would remove (inside Rex `not_previewed` names what
+it also does: block moves, follower tabs, dead wakers); `mail dlq retry
+--dry-run` the dead letters it would move back, and under `held_back` those
+past amq's 3 retries that need `--force`; `epic amend --dry-run` the grant revision and
+`base_grant_sha256` a proposal would be made on. One whose schema says `"input":
 true` takes `--input @FILE|-|<json>`, its arguments as one JSON object. Not
 every command that changes state has either: `mail drain` and `agent title`
 take neither flag, and refuse it as `usage` (exit 2).

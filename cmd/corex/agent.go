@@ -401,7 +401,21 @@ func agentCollect(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	block := c.Getenv("REX_BLOCK")
 	if block == "" {
 		if in.DryRun() {
-			return cli.Result{Data: map[string]any{"dry_run": true, "scope": "all"}}, nil
+			// What the collect would change, found by its own checks, and
+			// the history amq's cleanup would remove (its own dry run).
+			plan, err := env.PlanCollect(ctx)
+			if err != nil {
+				return cli.Result{}, err
+			}
+			roster, err := env.PlanRosterSweep()
+			if err != nil {
+				return cli.Result{}, err
+			}
+			history, err := env.PlanHistoryCleanup(ctx)
+			if err != nil {
+				return cli.Result{}, err
+			}
+			return cli.Result{Data: map[string]any{"dry_run": true, "scope": "all", "collect": plan, "roster": map[string]any{"would_consider": roster}, "history": history}}, nil
 		}
 		data := map[string]any{"scope": "all"}
 		res := cli.Result{Data: data}
@@ -428,7 +442,13 @@ func agentCollect(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	}
 	data := map[string]any{"scope": "session", "session_id": s.ID()}
 	if in.DryRun() {
-		data["dry_run"] = true
+		plan, err := env.PlanCollectSession(ctx, s)
+		if err != nil {
+			return cli.Result{}, err
+		}
+		data["dry_run"], data["collect"] = true, plan
+		// What the collect also does, and the preview does not foresee.
+		data["not_previewed"] = []string{"the moves of agents' blocks it records", "the follower tabs it brings along", "the dead wakers of live agents it brings back"}
 		return cli.Result{Data: data}, nil
 	}
 	res := cli.Result{Data: data}

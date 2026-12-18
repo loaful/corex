@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/loaful/corex/internal/amq"
@@ -395,6 +396,77 @@ func (e Env) dropExpiredReservations() error {
 	return errors.Join(errs...)
 }
 
+// CollectPlan is what a collect would do now, found by the same checks and
+// changing nothing: the live agents Rex shows gone, each with why; the
+// departures left unfinished; the departed identities past their
+// reservation; and the launch reservations that expired. Unobserved lists
+// the live agents Rex could not say anything about, which a collect leaves
+// alone.
+type CollectPlan struct {
+	Park             []PlannedPark `json:"would_park"`
+	Finish           []core.Handle `json:"would_finish"`
+	Forget           []core.Handle `json:"would_forget"`
+	DropReservations []core.Handle `json:"would_drop_reservations"`
+	Unobserved       []core.Handle `json:"unobserved"`
+}
+
+// PlannedPark is one agent a collect would park, and the reason it would
+// record.
+type PlannedPark struct {
+	Handle core.Handle `json:"handle"`
+	Reason string      `json:"reason"`
+}
+
+// PlanCollect is what Collect would do now (CollectPlan).
+func (e Env) PlanCollect(ctx context.Context) (CollectPlan, error) {
+	plan, err := e.planCollect(ctx, func(agent) bool { return true })
+	if err != nil {
+		return plan, err
+	}
+	rs, err := e.Store.Reservations()
+	if err != nil {
+		return plan, err
+	}
+	for _, r := range rs {
+		if r.Expired(e.Now()) {
+			plan.DropReservations = append(plan.DropReservations, r.Handle)
+		}
+	}
+	slices.Sort(plan.DropReservations)
+	return plan, nil
+}
+
+// planCollect is what collect would do with the records covers selects:
+// collectOne's checks, each answered without its change.
+func (e Env) planCollect(ctx context.Context, covers func(agent) bool) (CollectPlan, error) {
+	plan := CollectPlan{Park: []PlannedPark{}, Finish: []core.Handle{}, Forget: []core.Handle{}, DropReservations: []core.Handle{}, Unobserved: []core.Handle{}}
+	recs, err := e.agents()
+	if err != nil {
+		return plan, err
+	}
+	for _, rec := range recs {
+		if !covers(rec) {
+			continue
+		}
+		if rec.Live() {
+			switch code, gone, observed := e.goneFor(ctx, rec); {
+			case gone:
+				plan.Park = append(plan.Park, PlannedPark{Handle: rec.Handle, Reason: code})
+			case !observed:
+				plan.Unobserved = append(plan.Unobserved, rec.Handle)
+			}
+			continue
+		}
+		if p := rec.departure(); p != nil && p.Unfinished {
+			plan.Finish = append(plan.Finish, rec.Handle)
+		}
+		if e.reservationOver(rec) {
+			plan.Forget = append(plan.Forget, rec.Handle)
+		}
+	}
+	return plan, nil
+}
+
 // collect reconciles the records covers selects. A failed record does not
 // stop the rest.
 func (e Env) collect(ctx context.Context, covers func(agent) bool) error {
@@ -490,16 +562,26 @@ func (e Env) forgetIdentity(ctx context.Context, h core.Handle) error {
 // false when Rex could not say: an unreachable or failing server cannot prove
 // the agent is gone, and the record stands.
 func (e Env) parkIfGone(ctx context.Context, rec agent) (observed bool, err error) {
+	code, gone, observed := e.goneFor(ctx, rec)
+	if gone {
+		return true, e.park(ctx, rec, code)
+	}
+	return observed, nil
+}
+
+// goneFor reports whether Rex shows the live agent of rec gone, and why
+// (code, the departure's reason). observed is false when Rex could not say.
+func (e Env) goneFor(ctx context.Context, rec agent) (code string, gone, observed bool) {
 	on, err := e.envOn(rec.Server)
 	if err != nil {
-		return false, nil
+		return "", false, false
 	}
 	b, err := on.observeBinding(ctx, rec)
 	if err != nil {
-		return false, nil
+		return "", false, false
 	}
 	if o, bound := core.CheckBinding(b); !bound && o.Progress == core.Failed {
-		return true, e.park(ctx, rec, o.Code)
+		return o.Code, true, true
 	}
-	return true, nil
+	return "", false, true
 }
