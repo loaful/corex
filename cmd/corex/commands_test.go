@@ -363,7 +363,8 @@ func TestCrewShowReadsOnlyTheBuiltInPrompt(t *testing.T) {
 	}
 }
 
-// version is the version command; there is no --version flag.
+// version is the version command; --version and -V before any command
+// word are that command, and after one they are an unknown flag.
 func TestVersion(t *testing.T) {
 	isolate(t)
 	code, env := machine(t, "version")
@@ -374,7 +375,10 @@ func TestVersion(t *testing.T) {
 	if r := invoke(t, "", "version", "--text"); r.code != 0 || strings.TrimSpace(r.stdout) != version() {
 		t.Errorf("version --text: %d %q", r.code, r.stdout)
 	}
-	check(t, []want{{[]string{"--version"}, 2, "usage"}})
+	if r := invoke(t, "", "--version", "--text"); r.code != 0 || strings.TrimSpace(r.stdout) != version() {
+		t.Errorf("--version --text: %d %q", r.code, r.stdout)
+	}
+	check(t, []want{{[]string{"version", "--version"}, 2, "usage"}, {[]string{"--version", "extra"}, 2, "usage"}})
 }
 
 // epic open and epic close are usage errors (exit 2) before any caller
