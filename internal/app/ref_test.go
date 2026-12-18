@@ -111,6 +111,27 @@ func TestResolveRef(t *testing.T) {
 			}
 		}
 	}
+	// A pane of a session whose blocks Rex could not list may share an
+	// unrecorded prefix: the one it did list is no unique answer.
+	term.windows["block:01a28af1-0000-7000-8000-0000000000aa"] = "window:other"
+	term.sessions["window:other"] = "session:01a28acd-0000-7000-8000-000000000001"
+	if _, err := e.ResolveRef(ctx, RefBlock, "01a28af1", "01a28af1", "01a28af1"); !isCode(err, fault.Conflict) {
+		t.Errorf("two live panes share a prefix: %v", err)
+	}
+	listErr := errors.New("list blocks failed")
+	term.listing = func(session string) {
+		term.mu.Lock()
+		defer term.mu.Unlock()
+		term.listErr = nil
+		if session == "session:01a28acd-0000-7000-8000-000000000001" {
+			term.listErr = listErr
+		}
+	}
+	if got, err := e.ResolveRef(ctx, RefBlock, "01a28af1", "01a28af1", "01a28af1"); !errors.Is(err, listErr) {
+		t.Errorf("a partial listing: %q, %v; want the listing's error", got, err)
+	}
+	term.listing, term.listErr = nil, nil
+	delete(term.windows, "block:01a28af1-0000-7000-8000-0000000000aa")
 	// A name asks nothing of Rex; a recorded prefix still resolves with Rex
 	// down, and one nothing recorded matches is Rex's failure, not
 	// not_found.

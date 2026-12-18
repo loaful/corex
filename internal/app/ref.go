@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sort"
 	"strings"
@@ -32,6 +33,8 @@ const (
 type refCandidate struct {
 	ID, Name string
 	Ended    bool
+	// Live is a candidate only Rex's listing named, no record.
+	Live bool
 }
 
 // ResolveRef is the full id ref names among the sessions (RefSession) or
@@ -55,7 +58,7 @@ func (e Env) ResolveRef(ctx context.Context, kind RefKind, ref, name, prefix str
 		var live []string
 		live, rexErr = e.liveRefs(ctx, kind)
 		for _, id := range live {
-			cands = append(cands, refCandidate{ID: id})
+			cands = append(cands, refCandidate{ID: id, Live: true})
 		}
 	}
 	scheme := string(kind) + ":"
@@ -69,11 +72,16 @@ func (e Env) ResolveRef(ctx context.Context, kind RefKind, ref, name, prefix str
 			if found[i].Name == "" {
 				found[i].Name, found[i].Ended = c.Name, c.Ended
 			}
+			found[i].Live = found[i].Live && c.Live
 			continue
 		}
 		found = append(found, c)
 	}
 	switch {
+	case len(found) == 1 && found[0].Live && rexErr != nil:
+		// Only a listing Rex could not finish names it: a pane it did not
+		// list may share the prefix.
+		return "", fmt.Errorf("Rex could not list every %s, so %q may name another too (pass the full id): %w", kind, ref, rexErr)
 	case len(found) == 1:
 		return found[0].ID, nil
 	case len(found) > 1:
