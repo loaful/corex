@@ -2837,7 +2837,17 @@ with none, asks the user (or the user reads it in the Hub's inbox). On those wor
    when there are several. This runs on every close that ends with the
    Epic closed (a new close, an `--op-id` replay, a close of an Epic closed
    already), so a release kept or left uncertain is retried by closing
-   again; it never changes the close's result or exit.
+   again; it never changes the close's result or exit. A kept slot's
+   `EpicSlot.worktree` (`WorktreeStatus`) counts its dirty paths and
+   unpushed commits, read after the park with a 10 s bound, and its
+   `next_action` names `corex epic diff <session>` (`app/epic_diff.go`),
+   which reads every Epic worktree not yet released in the Operator's
+   `epic list` scope without writing: `git status --porcelain=v1 -z`, the
+   commits on HEAD no remote-tracking ref reaches (with none, those not in
+   the acquisition's base), and `git diff --stat`/`--numstat` (and with
+   `--patch` the patch) against the base, with `GIT_OPTIONAL_LOCKS=0`,
+   `core.fsmonitor=false`, `--no-ext-diff`, `--no-textconv`, and no fetch.
+   It never runs in `epic list`'s path or under a lock.
 
 ### Epic lifecycle and op ids
 

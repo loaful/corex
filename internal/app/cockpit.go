@@ -262,6 +262,9 @@ type EpicSlot struct {
 	Next           string `json:"next_action,omitempty"`
 	// Record is the acquisition's file.
 	Record string `json:"record"`
+	// Worktree is how many paths are dirty and commits unpushed in a slot
+	// git-slot kept, as epic close found it (epic diff shows them).
+	Worktree *WorktreeStatus `json:"worktree,omitempty"`
 }
 
 // scopeSlots are the Epic worktrees not yet released of scope's Hub, and
@@ -316,7 +319,7 @@ func slotNext(a store.SlotAcquisition, record string) string {
 	case a.State == store.AcqHeld:
 		return "its open ended before recording a session: once no Epic works in " + shellQuote(a.Path) + ", `" + park + "` releases it"
 	case a.State == store.AcqKept && a.SessionID != "":
-		return "git-slot kept it (" + a.Reason + "): settle " + shellQuote(a.Path) + " (commit and push, or approve the hook), then retry `corex epic close " + a.SessionID + " --asked \"<the user's words>\"` or run `" + park + "`"
+		return "git-slot kept it (" + a.Reason + "): `corex epic diff " + a.SessionID + "` shows its dirty files and unpushed commits; settle " + shellQuote(a.Path) + " (commit and push, or approve the hook), then retry `corex epic close " + a.SessionID + " --asked \"<the user's words>\"` or run `" + park + "`"
 	case a.State == store.AcqKept:
 		return "git-slot kept it (" + a.Reason + "): settle " + shellQuote(a.Path) + " (commit and push, or approve the hook), then `" + park + "`"
 	case a.Lease != "":

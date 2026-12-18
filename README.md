@@ -460,9 +460,17 @@ git-slot under the lease its open recorded (`git-slot park <slot> --lease
 slot is no longer the Epic's occupancy (you parked it and git-slot gave it
 to someone else since), so the successor keeps it; `kept` when git-slot
 refused (`dirty`, `unpushed_commits`: the slot and its work stay as they
-are); or `uncertain` when git-slot gave no answer. A kept or uncertain slot
+are, and `slot.worktree` counts its `dirty` paths and `unpushed` commits); or
+`uncertain` when git-slot gave no answer. A kept or uncertain slot
 stays on `epic list` with its next action, and running the close again once
-it is settled releases it. The release never fails or undoes the close, and
+it is settled releases it. `corex epic diff <session>` reads an Epic
+worktree not yet released, live or closed, without changing it: the dirty
+paths (`git status`), the commits no remote-tracking ref reaches as of the
+last fetch (with no remote, those past the branch's start), the stat since
+the branch started, and with `--patch` the patch, cut at
+`--max-patch-bytes` (lists at 200 entries; `truncated` names what was cut).
+Git runs with no optional locks, fsmonitor, external diff, or textconv
+driver, and fetches nothing. The release never fails or undoes the close, and
 the lease holds whatever branch the lead switched to in the slot. A personal agent closes only an Epic linked to its
 Hub or session; another Operator closes any Epic the records know (`--hub DIR`
 narrows it to one Hub's), never a Hub's session. Unless `--force`, it refuses

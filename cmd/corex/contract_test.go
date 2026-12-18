@@ -405,7 +405,7 @@ func TestOperatorGuard(t *testing.T) {
 		names = append(names, c.Name())
 	}
 	slices.Sort(names)
-	if want := []string{"consult close", "consult list", "consult open", "epic amend", "epic amend drop", "epic amend list", "epic amend show", "epic artifacts", "epic close", "epic grant", "epic list", "epic materialize", "epic open", "epic revive", "epic show", "hub inbox", "hub reply", "hub send"}; !slices.Equal(names, want) {
+	if want := []string{"consult close", "consult list", "consult open", "epic amend", "epic amend drop", "epic amend list", "epic amend show", "epic artifacts", "epic close", "epic diff", "epic grant", "epic list", "epic materialize", "epic open", "epic revive", "epic show", "hub inbox", "hub reply", "hub send"}; !slices.Equal(names, want) {
 		t.Fatalf("Operator commands %v, want %v", names, want)
 	}
 	run := func(cmd *cli.Command, dry bool) (int, envelope) {

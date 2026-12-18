@@ -130,6 +130,13 @@ func (e Env) closeSlot(ctx context.Context, session string) *EpicSlot {
 			a = e.settleRelease(ctx, a)
 		}
 		s := e.epicSlot(a)
+		if a.State == store.AcqKept && a.Path != "" {
+			// What git-slot refused to park over, counted (epic diff lists it).
+			sctx, cancel := context.WithTimeout(ctx, worktreeStatusFor)
+			st := WorktreeStatusOf(sctx, a.Path, a.Base)
+			cancel()
+			s.Worktree = &st
+		}
 		// The one not released is the one to report, when there is one.
 		if out == nil || a.Open() {
 			out = &s

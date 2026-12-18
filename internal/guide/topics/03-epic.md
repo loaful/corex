@@ -21,15 +21,16 @@ corex epic close <session_id> --asked "<the user's words>" --op-id <id>   # with
 `implementer` briefed to run the goal contract with skill `run-goal`, or with
 `--crew design` an `architect` (Design Epics below). It links the Epic to your
 Hub (`--hub <dir>`, else yours or the default Hub; with none, `no_hub`) and
-exits 0 once the lead is adopted. The JSON names `session_id`, `lead` (`role`,
-`block`, `status`, `handle`), and `goal_path`. A failure part way exits 7
-with what started in `data`.
+exits 0 once the lead is adopted, naming `session_id`, `lead`, and
+`goal_path`. A failure part way exits 7 with what started in `data`.
 
 A delivery Epic in git starts its lead in a git-slot worktree on
 `epic/<name>-<hex>` from origin's (or the only remote's) freshly fetched
 default branch, else HEAD (`worktree_base` says which and why; `worktree`:
 `dir`, `branch`; Epic `dir` stays `--cwd`). Design Epics, non-git dirs, or
-missing `git-slot` use `--cwd` (`no_worktree`). Closing does not park the slot.
+missing `git-slot` use `--cwd` (`no_worktree`). `epic close` parks the slot; one
+git-slot keeps (dirty, unpushed) stays listed: `corex epic diff <session_id>`
+shows it.
 
 The user's words and the contract are notarized read-only (the grant). When
 the lead's start notice says `complete: false`, run
@@ -98,8 +99,7 @@ The lead keeps `summary` and Slice `progress` current: pipe JSON to
 `epic refresh --input -` with the full `slices[]` (each `id`, `title`,
 `stage`: `queued`, `implementing`, `review`, `rework`, `approved`, `done`,
 `blocked`) whenever a stage changes, `"plan_complete": false` until the split
-is whole. A snapshot holds at most 32 Slices; that is the view's limit, not
-the run's:
+is whole. At most 32 Slices a snapshot (the view's limit, not the run's):
 
 ```json
 {"summary":"S1 in review","progress":{"plan_complete":true,"slices":[{"id":"S1","title":"Core model","stage":"review"}]}}
@@ -109,8 +109,8 @@ At the hand-back mark delivered Slices `done`; never clear progress.
 
 ## Hand-back
 
-When run-goal reaches its hand-back, the lead records its whole final report (review queue with PR links, Blocked on me, Decided for you,
-Changed, Found) as the session's hand-back:
+At run-goal's hand-back, the lead records its whole final report (review
+queue with PR links, Blocked on me, Decided for you, Changed, Found):
 
 ```bash
 corex epic handback @report.md --op-id <id>
