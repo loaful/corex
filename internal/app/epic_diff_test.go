@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -169,5 +170,87 @@ func TestParsePorcelainZ(t *testing.T) {
 	want := []DirtyPath{{Code: " M", Path: "a.txt"}, {Code: "R ", Path: "new.txt", From: "old.txt"}, {Code: "??", Path: "b c.txt"}}
 	if !slices.Equal(got, want) {
 		t.Errorf("parsePorcelainZ = %+v, want %+v", got, want)
+	}
+}
+
+// A slot parked by hand and assigned again holds another Epic's work: epic
+// diff reports it without reading any of its files, and does the same when
+// the lease cannot be checked (review S2-1).
+func TestEpicDiffReadsOnlyASlotItsEpicStillHolds(t *testing.T) {
+	e, stub, session, a := keptSlotWorld(t)
+	stub.set(func(s *stubState) { s.Park = "refuse:dirty" })
+	if _, slot, err := closeOf(t, e, session, "op-close"); err != nil || slot == nil || slot["state"] != "kept" {
+		t.Fatalf("the close: %v %v", slot, err)
+	}
+	stub.set(func(s *stubState) {
+		for i := range s.Slots {
+			s.Slots[i].Lease, s.Slots[i].Branch = "lease-of-the-successor", "successor"
+		}
+	})
+	unread := func(what string, want string) {
+		t.Helper()
+		d, err := e.EpicDiffOf(context.Background(), personalEnv(), EpicDiffRequest{Session: session, Patch: true})
+		if err != nil || len(d.Worktrees) != 1 {
+			t.Fatalf("%s: %+v %v", what, d, err)
+		}
+		w := d.Worktrees[0]
+		if !strings.HasPrefix(w.Error, want) || w.Head != "" || len(w.Dirty) != 0 || len(w.Unpushed) != 0 || w.Patch != "" || w.Stat.Text != "" || w.Status.Clean || strings.Contains(d.Markdown, "notes.txt") {
+			t.Fatalf("%s: the successor's worktree was read: %+v", what, w)
+		}
+	}
+	unread("another lease", "worktree_lease_lost")
+	e.Slots.Bin = ""
+	unread("no git-slot", "worktree_lease_unchecked")
+	if _, err := os.Stat(filepath.Join(a.Path, "notes.txt")); err != nil {
+		t.Fatalf("setup: the worktree's files are gone: %v", err)
+	}
+}
+
+// The unpushed count is every commit, not the listed ones (review S2-3).
+func TestUnpushedCountsEveryCommit(t *testing.T) {
+	dir := t.TempDir()
+	diffGit(t, dir, "init", "-q")
+	diffGit(t, dir, "commit", "-q", "--allow-empty", "-m", "base")
+	base := diffGit(t, dir, "rev-parse", "HEAD")
+	for i := range diffListMax + 5 {
+		diffGit(t, dir, "commit", "-q", "--allow-empty", "-m", "c"+strconv.Itoa(i))
+	}
+	list, total, err := unpushedCommits(context.Background(), dir, base)
+	if err != nil || total != diffListMax+5 || len(list) != diffListMax+1 {
+		t.Fatalf("unpushed: %d listed, %d in all, %v", len(list), total, err)
+	}
+	if st := WorktreeStatusOf(context.Background(), dir, base); st.Unpushed != diffListMax+5 || st.Clean {
+		t.Fatalf("status %+v", st)
+	}
+}
+
+// A read in a partial clone never fetches a missing object: it fails, and
+// the clone's object store is as it was (review S2-2).
+func TestEpicDiffNeverFetchesIntoAPartialClone(t *testing.T) {
+	src := t.TempDir()
+	diffGit(t, src, "init", "-q")
+	diffGit(t, src, "config", "uploadpack.allowFilter", "true")
+	if err := os.WriteFile(filepath.Join(src, "f.txt"), []byte("one\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	diffGit(t, src, "add", "f.txt")
+	diffGit(t, src, "commit", "-q", "-m", "one")
+	base := diffGit(t, src, "rev-parse", "HEAD")
+	if err := os.WriteFile(filepath.Join(src, "f.txt"), []byte("two\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	diffGit(t, src, "commit", "-q", "-am", "two")
+	clone := filepath.Join(t.TempDir(), "clone")
+	diffGit(t, t.TempDir(), "clone", "-q", "--filter=blob:none", "file://"+src, clone)
+	packs := func() []string {
+		m, _ := filepath.Glob(filepath.Join(clone, ".git", "objects", "pack", "*.pack"))
+		return m
+	}
+	before := packs()
+	if _, err := worktreeStat(context.Background(), clone, base); err == nil {
+		t.Error("the stat against a base whose blob is missing answered")
+	}
+	if after := packs(); !slices.Equal(before, after) {
+		t.Fatalf("the read fetched into the clone: %v -> %v", before, after)
 	}
 }

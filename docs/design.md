@@ -2846,8 +2846,14 @@ with none, asks the user (or the user reads it in the Hub's inbox). On those wor
    commits on HEAD no remote-tracking ref reaches (with none, those not in
    the acquisition's base), and `git diff --stat`/`--numstat` (and with
    `--patch` the patch) against the base, with `GIT_OPTIONAL_LOCKS=0`,
-   `core.fsmonitor=false`, `--no-ext-diff`, `--no-textconv`, and no fetch.
-   It never runs in `epic list`'s path or under a lock.
+   `core.fsmonitor=false`, `--no-ext-diff`, `--no-textconv`, and no fetch
+   (`GIT_NO_LAZY_FETCH=1`: a partial clone's missing object is an error).
+   The unpushed count is `git rev-list --count`, exact however many the
+   list shows. Before and after reading a worktree it asks git-slot
+   (`ls`) whether the slot is still attached under the acquisition's lease;
+   a slot parked and assigned again, or one whose lease cannot be checked,
+   is reported (`worktree_lease_lost`, `worktree_lease_unchecked`) without
+   any of its files. It never runs in `epic list`'s path or under a lock.
 
 ### Epic lifecycle and op ids
 
