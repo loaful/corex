@@ -93,6 +93,8 @@ func TestProbeBeforeAskingRulesPresent(t *testing.T) {
 	// reported as a known defect. It never numbers claims or votes.
 	for _, want := range []string{
 		"Members mail only the lead",
+		"`corex agent summon architect --council --cwd <dir> --grant <file> --kind brainstorm --subject S --body @F`",
+		"idle (`rex block call -b <block> program_status`)",
 		"The lead writes and holds its own proposal",
 		"with the brief's `Assume:` lines, to every member",
 		"each relayed verbatim",
@@ -107,7 +109,7 @@ func TestProbeBeforeAskingRulesPresent(t *testing.T) {
 		"if it idles again, the lead drops it",
 		"One closing round on the draft and one after each revision",
 		"only to fix a located factual error, never for a policy dissent",
-		"each revision fixes every located factual error then known",
+		"each revision fixes every one then known",
 		"After three revisions `spec.md` is final",
 		"each factual error still open, verbatim, as a known defect",
 	} {
@@ -256,7 +258,7 @@ func TestDesignConventionsPayloadRules(t *testing.T) {
 	}
 	for _, want := range []string{
 		"Never cap or compress proposals or rebuttals: the 16 KiB read preview is lossless (`mail` guide)",
-		"each relayed verbatim in one message (past 256 KiB, one per seat on the same `--thread`, subject `Broadcast 1/3`); seats debate only after every part arrives",
+		"each relayed verbatim in one message (past 256 KiB, one per seat on that thread, subject `Broadcast 1/3`); seats debate only after every part arrives",
 	} {
 		if !strings.Contains(design.Text, want) {
 			t.Errorf("design conventions lack %q:\n%s", want, design.Text)
@@ -275,8 +277,8 @@ func TestDesignConventionsConciseReport(t *testing.T) {
 		t.Fatalf("design conventions: ok=%v err=%v", ok, err)
 	}
 	for _, want := range []string{
-		"7. Report. The report includes every dissent verbatim, plus the decision, contested splits, and a table of seat, message ID, and verdict per round",
-		"It never inlines proposals or rebuttals (the thread keeps them) or digests (`epic handback --artifact` records them)",
+		"7. Report. The report includes every dissent verbatim, plus the decision, contested splits, and a per-round table of seat, message ID, and verdict",
+		"It never inlines proposals, rebuttals (the thread keeps them), or digests (`epic handback` records them)",
 	} {
 		if !strings.Contains(design.Text, want) {
 			t.Errorf("design conventions lack %q:\n%s", want, design.Text)
