@@ -1225,8 +1225,8 @@ body
 
 // epic amend is both a declared group and a leaf command: epic --help shows
 // non-empty summaries for both amend and amend ..., epic amend --help lists
-// all four subcommands in text and JSON modes with aligned flags and (required)
-// markers, bare epic amend guides callers to subcommands and the proposal
+// all four subcommands in text and JSON modes with aligned flags and no
+// required flag (--op-id is optional), bare epic amend guides callers to subcommands and the proposal
 // signature, schema exports the epic amend group, and zero-flag commands like
 // version still print the Flags: heading.
 func TestEpicAmendGroupAndHelpRendering(t *testing.T) {
@@ -1249,7 +1249,8 @@ func TestEpicAmendGroupAndHelpRendering(t *testing.T) {
 		}
 	}
 
-	// epic amend --help in text mode shows Subcommands, aligned Flags, and (required).
+	// epic amend --help in text mode shows Subcommands and aligned Flags;
+	// --op-id is optional, as on the other mutating commands (OWL-30).
 	r = invoke(t, "", "epic", "amend", "--help", "--text")
 	if r.code != 0 {
 		t.Fatalf("epic amend --help --text: exit %d stderr=%q", r.code, r.stderr)
@@ -1262,12 +1263,14 @@ func TestEpicAmendGroupAndHelpRendering(t *testing.T) {
 		"  drop     ",
 		"\nFlags:\n",
 		"  --op-id          (op_id) ",
-		" (required)\n",
 		"  --json | --text  output mode",
 	} {
 		if !strings.Contains(r.stdout, want) {
 			t.Errorf("epic amend --help --text missing %q:\n%s", want, r.stdout)
 		}
+	}
+	if strings.Contains(r.stdout, " (required)\n") {
+		t.Errorf("epic amend --help --text marks a flag required:\n%s", r.stdout)
 	}
 
 	// epic amend --help in JSON mode populates data.commands with all four subcommands.

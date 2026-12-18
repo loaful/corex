@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -36,7 +38,8 @@ import (
 // the Operator's own), the Epic, and at least one of a new contract (Goal,
 // its bytes, read from GoalPath, "" when piped), the user's words (Asked),
 // and releases ("<item>=<target>"). OpID names it: a retry with the same
-// input replays it.
+// input replays it. With none, the proposal is named by a fresh op id
+// (auto:<hex>) the result returns, which a retry passes to replay it.
 type AmendRequest struct {
 	Hub      string
 	Session  string
@@ -83,9 +86,6 @@ func (e Env) ProposeAmendment(ctx context.Context, getenv func(string) string, r
 	if err != nil {
 		return AmendResult{}, err
 	}
-	if r.OpID == "" {
-		return AmendResult{}, fmt.Errorf("%w: a proposal needs --op-id, so a retry keeps it once", ErrUsage)
-	}
 	if err := ValidOpID(r.OpID); err != nil {
 		return AmendResult{}, err
 	}
@@ -110,6 +110,13 @@ func (e Env) ProposeAmendment(ctx context.Context, getenv func(string) string, r
 	link, err := e.relayLink(scope, r.Session)
 	if err != nil {
 		return AmendResult{}, err
+	}
+	if r.OpID == "" && !r.DryRun {
+		// Like the other mutating commands, --op-id is optional: a proposal
+		// without one is new, named by an op id no other proposal has.
+		if r.OpID, err = autoOpID(); err != nil {
+			return AmendResult{}, err
+		}
 	}
 	want := store.Amendment{SessionID: r.Session, HubDir: link.Hub.Dir(), ProposedBy: op.By(), ProposedRole: op.GrantRole(),
 		OpID: r.OpID, Words: r.Asked, Releases: releases}
@@ -145,7 +152,7 @@ func (e Env) propose(ctx context.Context, want store.Amendment, goal []byte, dry
 		return res, nil, err
 	}
 	amID := ""
-	if i := slices.IndexFunc(index, func(x store.AmendIndexEntry) bool { return x.OpID == want.OpID }); i >= 0 {
+	if i := slices.IndexFunc(index, func(x store.AmendIndexEntry) bool { return want.OpID != "" && x.OpID == want.OpID }); i >= 0 {
 		x := index[i]
 		a, ok, err := e.Store.Amendment(x.SessionID, want.HubDir, x.AmID)
 		switch {
@@ -199,9 +206,20 @@ func (e Env) propose(ctx context.Context, want store.Amendment, goal []byte, dry
 		res.Seq = kept.Seq
 	}
 	if err != nil {
-		err = fmt.Errorf("%s is kept; %w (run the same command again)", a.AmID, err)
+		// Only its op id finishes it: without one, a retry proposes another.
+		err = fmt.Errorf("%s is kept; %w (run the same command again with --op-id %s)", a.AmID, err, a.OpID)
 	}
 	return res, kept, err
+}
+
+// autoOpID is the op id of a proposal made without --op-id: "auto:" and 16
+// random hex digits, so it names that proposal alone.
+func autoOpID() (string, error) {
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return "auto:" + hex.EncodeToString(b), nil
 }
 
 // checkReplacement refuses goal, a proposal's new contract on revision

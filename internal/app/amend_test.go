@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -168,6 +169,63 @@ func TestAmendProposeReplaysItsOpID(t *testing.T) {
 	}
 	if _, err := e.ProposeAmendment(context.Background(), userEnv, AmendRequest{Session: "session:e", Asked: "x", OpID: "op-2"}); reasonOf(err) != "epic_closed" {
 		t.Errorf("a closed Epic: %v", err)
+	}
+}
+
+// --op-id is optional, as on the other mutating commands: a proposal
+// without one is new each time, named by a fresh auto: op id the result
+// returns, and retried with that op id it replays. A dry run without one
+// names none and keeps nothing.
+func TestAmendProposeWithoutAnOpID(t *testing.T) {
+	e, hub, _ := amendWorld(t)
+	r := AmendRequest{Session: "session:e", Asked: "also cover logout"}
+	dry := r
+	dry.DryRun = true
+	if res, err := e.ProposeAmendment(context.Background(), userEnv, dry); err != nil || res.OpID != "" || res.AmID != "" || res.BaseRevision != 1 {
+		t.Fatalf("a dry run without an op id: %+v %v", res, err)
+	}
+	if x, _ := e.Store.HubInbox(hub); len(x) != 0 {
+		t.Fatalf("the dry run kept %+v", x)
+	}
+	a := proposeOK(t, e, userEnv, r)
+	b := proposeOK(t, e, userEnv, r)
+	if !strings.HasPrefix(a.OpID, "auto:") || !strings.HasPrefix(b.OpID, "auto:") || a.OpID == b.OpID || a.AmID == b.AmID || a.Replayed || b.Replayed {
+		t.Fatalf("two proposals without an op id: %+v %+v", a, b)
+	}
+	retry := r
+	retry.OpID = a.OpID
+	again, err := e.ProposeAmendment(context.Background(), userEnv, retry)
+	if err != nil || !again.Replayed || again.AmID != a.AmID || again.ProposalSHA256 != a.ProposalSHA256 {
+		t.Fatalf("a retry with the returned op id: %+v %v", again, err)
+	}
+	if all, _ := e.ListAmendments(userEnv, AmendListRequest{All: true}); len(all) != 2 {
+		t.Errorf("amendments %+v", all)
+	}
+}
+
+// A proposal without --op-id that is kept but not yet in the Hub's inbox
+// names the op id minted for it, so the retry that finishes it replays it
+// rather than proposing another.
+func TestAmendWithoutAnOpIDNamesItsOpIDWhenItFailsPartWay(t *testing.T) {
+	e, hub, _ := amendWorld(t)
+	inbox := e.Paths.HubInboxPath(hub)
+	if err := os.MkdirAll(inbox, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_, err := e.ProposeAmendment(context.Background(), userEnv, AmendRequest{Session: "session:e", Asked: "also cover logout"})
+	m := regexp.MustCompile(`--op-id (auto:[0-9a-f]{16})`).FindStringSubmatch(fmt.Sprint(err))
+	if err == nil || m == nil || !strings.Contains(err.Error(), "am-1 is kept") {
+		t.Fatalf("a proposal kept part way: %v", err)
+	}
+	if err := os.Remove(inbox); err != nil {
+		t.Fatal(err)
+	}
+	again, err := e.ProposeAmendment(context.Background(), userEnv, AmendRequest{Session: "session:e", Asked: "also cover logout", OpID: m[1]})
+	if err != nil || !again.Replayed || again.AmID != "am-1" || again.Seq == 0 {
+		t.Fatalf("the retry with %s: %+v %v", m[1], again, err)
+	}
+	if all, _ := e.ListAmendments(userEnv, AmendListRequest{All: true}); len(all) != 1 {
+		t.Errorf("amendments %+v", all)
 	}
 }
 

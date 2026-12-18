@@ -8,8 +8,8 @@ A running Epic's grant changes only through an amendment. Mail of any kind
 (`hub send`, `hub reply`) steers within the grant and never widens it.
 
 ```bash
-corex epic amend <session_id> --goal <new goal file> --asked "<the user's words>" --op-id <id>
-corex epic amend <session_id> --release "<item>=<target>" --asked "<the user's words>" --op-id <id>
+corex epic amend <session_id> --goal <new goal file> --asked "<the user's words>" [--op-id <id>]
+corex epic amend <session_id> --release "<item>=<target>" --asked "<the user's words>" [--op-id <id>]
 corex epic amend list [--session <session_id>] [--all]
 corex epic amend show am-7 --text
 corex epic amend approve am-7 --expected-sha256 <proposal_sha256> --asked "<the user's yes, verbatim>"
@@ -22,7 +22,8 @@ any change to SCOPE, BOUNDARIES, or DONE WHEN needs one; refused otherwise), the
 (`--release "<the exact Reserved: line or Blocked on me entry>=<the exact
 target>"`: a merge's repo, PR, base, and head sha; a push's commit; a command
 line), or several. The proposal is immutable: `am-N` (numbered per Hub) and
-its `proposal_sha256`. When the proposal is made, corex snapshots the `--goal`
+its `proposal_sha256`. `--op-id` is optional: without one the proposal is
+new and named `auto:<hex>` (`op_id`); retry with that op id to replay it. When the proposal is made, corex snapshots the `--goal`
 bytes; an edit to the file later changes nothing. The Hub inbox keeps it as kind
 `amendment`, `amend_state` `proposed`.
 
@@ -78,10 +79,12 @@ Declare the revision you verified DONE WHEN against when you hand back:
 corex epic handback @hand-back.md --grant-revision 2 --grant-sha256 <grant_sha256> --op-id <id>
 ```
 
-A declaration that matches no kept revision is refused (`grant_mismatch`).
-An undeclared hand-back counts as r1. `epic close` refuses a hand-back below
-the head (`stale_hand_back`), `--force` included: verify again under the
-head and hand back again with a new op id (the same report under a new
-revision is a new hand-back). Closing voids the pending amendments. Once a
+An undeclared hand-back counts as r1. One below the head records nothing
+and rings no Hub (`stale_grant`, exit 5; `head_revision`,
+`head_grant_sha256`, `next_action`): verify DONE WHEN again under the head
+and hand back declaring it, with a new op id (the same report under a new
+revision is a new hand-back). A declaration that matches no kept revision is
+`grant_mismatch`. `epic close` still refuses a hand-back an amendment left
+below the head (`stale_hand_back`), `--force` included. Closing voids the pending amendments. Once a
 close began, the hand-back it checked is final: a new one is refused
 (`epic_closed`).
