@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -137,6 +138,10 @@ func TestHelpAndVersionForms(t *testing.T) {
 // a file name with spaces is one candidate, and an @FILE operand completes
 // a file after its @ while a bare body offers none.
 func TestCompletionInTheShell(t *testing.T) {
+	driver, err := filepath.Abs(filepath.Join("testdata", "complete_pty.py"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	isolate(t)
 	stubTools(t)
 	dir := t.TempDir()
@@ -169,23 +174,35 @@ func TestCompletionInTheShell(t *testing.T) {
 		}
 		return lines
 	}
-	if bin, err := exec.LookPath("bash"); err == nil {
+	// bash: typed on a pty with Tab and Enter, so readline's own word
+	// boundaries (=, and @ kept in the word) decide what is replaced; both
+	// macOS's bash 3.2 and a current bash, when present.
+	py, pyErr := exec.LookPath("python3")
+	var bashes []string
+	if b, err := exec.LookPath("bash"); err == nil {
+		bashes = append(bashes, b)
+	}
+	if _, err := os.Stat("/bin/bash"); err == nil && !slices.Contains(bashes, "/bin/bash") {
+		bashes = append(bashes, "/bin/bash")
+	}
+	if pyErr != nil {
+		bashes = nil
+		t.Log("no python3 for the pty: bash's glue is not run")
+	}
+	for _, bin := range bashes {
 		p := script("bash")
-		// The words as bash splits them (its COMP_WORDBREAKS holds "="), and
-		// as a COMP_WORDBREAKS without "=" leaves them.
-		for _, c := range []struct {
-			words string
-			want  []string
-		}{
-			{"corex epic open --harness = co", []string{"codex"}},
-			{"corex epic open --harness=co", []string{"--harness=codex"}},
-			{"corex epic open --cwd th", []string{`this\ folder`}},
-			{"corex mail send --body @ex", []string{`@example\ goal.md`}},
-			{"corex mail send --body ex", nil},
+		for _, c := range []struct{ line, want string }{
+			{"corex epic open --harness=co", "<epic><open><--harness=codex>"},
+			{"corex epic open --harness co", "<epic><open><--harness><codex>"},
+			{"corex epic open --cwd=th", "<epic><open><--cwd=this folder"},
+			{"corex epic open --cwd th", "<epic><open><--cwd><this folder"},
+			{"corex mail send --body @ex", "<mail><send><--body><@example goal.md>"},
+			{"corex mail send --body=@ex", "<mail><send><--body=@example goal.md>"},
+			{"corex mail send --body ex", "<mail><send><--body><ex>"},
 		} {
-			driver := `source "$1"; read -ra COMP_WORDS <<< "$2"; COMP_CWORD=$((${#COMP_WORDS[@]} - 1)); _corex; for w in "${COMPREPLY[@]}"; do printf '%s\n' "$w"; done`
-			if got := run(exec.Command(bin, "-c", driver, "bash", p, c.words)); strings.Join(got, "|") != strings.Join(c.want, "|") {
-				t.Errorf("bash %q: %q, want %q", c.words, got, c.want)
+			got := strings.Join(run(exec.Command(py, "-I", driver, bin, p, c.line)), "")
+			if !strings.HasPrefix(got, c.want) {
+				t.Errorf("%s %q ran corex with %q, want %q", bin, c.line, got, c.want)
 			}
 		}
 	}

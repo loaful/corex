@@ -188,49 +188,65 @@ func (r *Registry) shCompletion(shell string, tree []completionNode) string {
 
 `)
 	if shell == "bash" {
-		b.WriteString(`# _corex reads one candidate per line, so a file name with spaces stays
-# one; with compopt (bash 4) bash quotes file names, else printf %q does.
+		b.WriteString(`# _corex reads the line up to the cursor itself, since bash 3.2 and 5
+# split COMP_WORDS differently: the token being completed is all of it
+# after the last space, and readline replaces only the part after the last
+# COMP_WORDBREAKS character in it (after "=", or from "@" or "$", which
+# readline keeps in the word: rl_special_prefixes), so each candidate,
+# built for the whole token, is cut to that part. Candidates are read one
+# per line, so a file name with spaces stays one; with compopt (bash 4)
+# bash quotes them, else printf %q does.
 _corex() {
-  local cur="${COMP_WORDS[COMP_CWORD]}" pre="" out line i
-  local -a words
-  for ((i = 1; i < COMP_CWORD; i++)); do
-    [ "${COMP_WORDS[i]}" = "=" ] || words[${#words[@]}]="${COMP_WORDS[i]}"
-  done
-  if [ "$cur" = "=" ]; then
-    cur=""
-  elif [ "$COMP_CWORD" -gt 1 ] && [ "${COMP_WORDS[COMP_CWORD-1]}" = "=" ]; then
-    :
-  else
-    case "$cur" in
-      --*=*) pre="${cur%%=*}="; words[${#words[@]}]="${cur%%=*}"; cur="${cur#*=}" ;;
+  local line="${COMP_LINE:0:COMP_POINT}" tok="" cur rl strip pre="" at="" out item kind i c quote=1
+  local -a words cands
+  read -ra words <<< "$line"
+  case "$line" in
+    *" " | "") ;;
+    *) tok="${words[${#words[@]}-1]}"; unset "words[$((${#words[@]} - 1))]" ;;
+  esac
+  words=("${words[@]:1}")
+  rl="$tok"
+  for ((i = ${#tok} - 1; i >= 0; i--)); do
+    c="${tok:i:1}"
+    case "$c" in
+      '@' | '$') case "$COMP_WORDBREAKS" in *"$c"*) rl="${tok:i}"; break ;; esac ;;
+      *) case "$COMP_WORDBREAKS" in *"$c"*) rl="${tok:i+1}"; break ;; esac ;;
     esac
-  fi
+  done
+  strip="${tok%"$rl"}"
+  cur="$tok"
+  case "$cur" in
+    --*=*) pre="${cur%%=*}="; words[${#words[@]}]="${cur%%=*}"; cur="${cur#*=}" ;;
+  esac
   out="$(__corex_candidates "$cur" "${words[@]}")"
-  COMPREPLY=()
   case "$out" in
     *@dir* | *@file* | *@atfile*)
-      local kind=-f at=""
+      kind=-f
       case "$out" in *@dir*) kind=-d ;; esac
       case "$out" in
         *@atfile*)
-          case "$cur" in @*) at="@"; cur="${cur#@}" ;; *) return 0 ;; esac
+          case "$cur" in @*) at="@"; cur="${cur#@}" ;; *) COMPREPLY=(); return 0 ;; esac
           ;;
       esac
-      local quote=1
-      if [ -z "$pre$at" ] && compopt -o filenames 2>/dev/null; then quote=0; fi
-      while IFS= read -r line; do
-        [ -n "$line" ] || continue
-        if [ "$quote" = 1 ]; then line="$(printf '%q' "$line")"; fi
-        COMPREPLY[${#COMPREPLY[@]}]="$pre$at$line"
+      while IFS= read -r item; do
+        [ -n "$item" ] && cands[${#cands[@]}]="$pre$at$item"
       done < <(compgen "$kind" -- "$cur")
+      if compopt -o filenames 2>/dev/null; then quote=0; fi
       ;;
     *@none*) ;;
     *)
-      while IFS= read -r line; do
-        [ -n "$line" ] && COMPREPLY[${#COMPREPLY[@]}]="$pre$line"
+      quote=0
+      while IFS= read -r item; do
+        [ -n "$item" ] && cands[${#cands[@]}]="$pre$item"
       done < <(compgen -W "$out" -- "$cur")
       ;;
   esac
+  COMPREPLY=()
+  for item in "${cands[@]}"; do
+    item="${item#"$strip"}"
+    if [ "$quote" = 1 ]; then item="$(printf '%q' "$item")"; fi
+    COMPREPLY[${#COMPREPLY[@]}]="$item"
+  done
 }
 complete -F _corex corex
 `)
