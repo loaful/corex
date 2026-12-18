@@ -177,10 +177,11 @@ func TestJoiningNeedsACrewOrARoleThatExists(t *testing.T) {
 
 // C-06: A standalone agent outside any configured Hub must not self-promote to
 // the personal role via fallback to the first Hub directory or via caller-set
-// ME_HUB; an unattended or summoned/launched agent must not take personal even
-// inside a configured Hub; a legitimate attended agent inside a configured Hub
-// (config.toml hub_dirs or $HOME/me) still takes personal and records the Hub
-// policy. PreviewJoin must enforce the same boundary.
+// ME_HUB, XDG_CONFIG_HOME, or HOME; an unattended or summoned/launched agent
+// must not take personal even inside a configured Hub; a legitimate attended
+// agent inside an operator-configured Hub (config.toml hub_dirs or operator
+// home ~/me) still takes personal and preserves nested session Hub policies.
+// PreviewJoin must enforce the same boundary.
 func TestTakeRolePersonalEnforcesConfiguredHubAndAttended(t *testing.T) {
 	ctx := context.Background()
 
@@ -205,7 +206,7 @@ func TestTakeRolePersonalEnforcesConfiguredHubAndAttended(t *testing.T) {
 		return e, term, hubDir, outside, xdg
 	}
 
-	writeHubConfig := func(t *testing.T, xdg string, dirs ...string) {
+	writeHubConfig := func(t *testing.T, e Env, xdg string, dirs ...string) string {
 		t.Helper()
 		cfgDir := filepath.Join(xdg, "corex")
 		if err := os.MkdirAll(cfgDir, 0o700); err != nil {
@@ -215,21 +216,20 @@ func TestTakeRolePersonalEnforcesConfiguredHubAndAttended(t *testing.T) {
 		for _, d := range dirs {
 			quoted = append(quoted, `"`+d+`"`)
 		}
+		cfgPath := filepath.Join(cfgDir, "config.toml")
 		content := "hub_dirs = [" + strings.Join(quoted, ", ") + "]\n"
-		if err := os.WriteFile(filepath.Join(cfgDir, "config.toml"), []byte(content), 0o600); err != nil {
+		if err := os.WriteFile(cfgPath, []byte(content), 0o600); err != nil {
 			t.Fatal(err)
 		}
+		if err := recordOperatorHubConfig(e.hubRegistryDir(), cfgPath); err != nil {
+			t.Fatal(err)
+		}
+		return cfgPath
 	}
 
 	t.Run("outside configured hub refused without fallback to first hub", func(t *testing.T) {
 		e, _, hubDir, outside, xdg := mkWorld(t)
-		writeHubConfig(t, xdg, hubDir)
-		e.Getenv = func(k string) string {
-			if k == "XDG_CONFIG_HOME" {
-				return xdg
-			}
-			return ""
-		}
+		writeHubConfig(t, e, xdg, hubDir)
 		put(t, e, seed{Handle: "pi-01", Kind: core.Pi, BlockID: "block:a", WindowID: "window:1", SessionID: "session:s", Cwd: outside, AgentPID: os.Getpid()})
 
 		if _, err := e.PreviewJoin(ctx, Location{Block: "block:a"}, "", core.PersonalRole); err == nil {
@@ -237,8 +237,8 @@ func TestTakeRolePersonalEnforcesConfiguredHubAndAttended(t *testing.T) {
 		}
 		_, err := e.Join(ctx, Location{Block: "block:a"}, "", core.PersonalRole)
 		code, reason := guardReason(err)
-		if !errors.Is(err, ErrRefused) || code != "guard_denied" || reason != "personal_outside_hub" {
-			t.Fatalf("Join outside hub = %v (code=%q reason=%q), want guard_denied personal_outside_hub", err, code, reason)
+		if !errors.Is(err, ErrRefused) || code != "guard_denied" || reason != core.ReasonPersonalOutsideHub {
+			t.Fatalf("Join outside hub = %v (code=%q reason=%q), want guard_denied %s", err, code, reason, core.ReasonPersonalOutsideHub)
 		}
 		if r := recordOf(t, e, "pi-01"); r.Role != "" {
 			t.Errorf("refused join mutated role to %q", r.Role)
@@ -248,52 +248,85 @@ func TestTakeRolePersonalEnforcesConfiguredHubAndAttended(t *testing.T) {
 		}
 	})
 
-	t.Run("caller-controlled ME_HUB cannot forge Hub membership", func(t *testing.T) {
+	t.Run("caller environment ME_HUB XDG_CONFIG_HOME and HOME cannot forge admission", func(t *testing.T) {
 		e, _, hubDir, outside, xdg := mkWorld(t)
-		writeHubConfig(t, xdg, hubDir)
+		writeHubConfig(t, e, xdg, hubDir)
+
+		// Attacker crafts a hostile XDG_CONFIG_HOME listing outside AND a hostile HOME with me -> outside.
+		evilXDG := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(evilXDG, "corex"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(evilXDG, "corex", "config.toml"), []byte("hub_dirs = [\""+outside+"\"]\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		evilHome := t.TempDir()
+		if err := os.Symlink(outside, filepath.Join(evilHome, "me")); err != nil {
+			t.Fatal(err)
+		}
 		e.Getenv = func(k string) string {
 			switch k {
-			case "XDG_CONFIG_HOME":
-				return xdg
 			case "ME_HUB":
 				return outside
+			case "XDG_CONFIG_HOME":
+				return evilXDG
+			case "HOME":
+				return evilHome
 			}
 			return ""
 		}
 		put(t, e, seed{Handle: "pi-01", Kind: core.Pi, BlockID: "block:a", WindowID: "window:1", SessionID: "session:s", Cwd: outside, AgentPID: os.Getpid()})
 
 		if _, err := e.PreviewJoin(ctx, Location{Block: "block:a"}, "", core.PersonalRole); err == nil {
-			t.Fatal("PreviewJoin trusted caller-controlled ME_HUB")
+			t.Fatal("PreviewJoin trusted caller-controlled environment")
 		}
 		_, err := e.Join(ctx, Location{Block: "block:a"}, "", core.PersonalRole)
 		code, reason := guardReason(err)
-		if !errors.Is(err, ErrRefused) || code != "guard_denied" || reason != "personal_outside_hub" {
-			t.Fatalf("Join with forged ME_HUB = %v (code=%q reason=%q), want guard_denied personal_outside_hub", err, code, reason)
+		if !errors.Is(err, ErrRefused) || code != "guard_denied" || reason != core.ReasonPersonalOutsideHub {
+			t.Fatalf("Join with forged env = %v (code=%q reason=%q), want guard_denied %s", err, code, reason, core.ReasonPersonalOutsideHub)
 		}
 		if r := recordOf(t, e, "pi-01"); r.Role != "" {
-			t.Errorf("refused ME_HUB join mutated role to %q", r.Role)
+			t.Errorf("refused forged-env join mutated role to %q", r.Role)
+		}
+
+		// Even with no hub registry entry, hostile HOME/XDG_CONFIG_HOME/ME_HUB cannot bypass OperatorHome.
+		e2, _, _, outside2, _ := mkWorld(t)
+		e2.Getenv = e.Getenv
+		put(t, e2, seed{Handle: "pi-02", Kind: core.Pi, BlockID: "block:a", WindowID: "window:1", SessionID: "session:s", Cwd: outside2, AgentPID: os.Getpid()})
+		_, err = e2.Join(ctx, Location{Block: "block:a"}, "", core.PersonalRole)
+		code, reason = guardReason(err)
+		if !errors.Is(err, ErrRefused) || code != "guard_denied" || reason != core.ReasonPersonalOutsideHub {
+			t.Fatalf("Join with forged env and no registry = %v (code=%q reason=%q), want guard_denied %s", err, code, reason, core.ReasonPersonalOutsideHub)
+		}
+	})
+
+	t.Run("tampered hub registry fails closed", func(t *testing.T) {
+		e, _, hubDir, _, _ := mkWorld(t)
+		if err := os.MkdirAll(e.hubRegistryDir(), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("/etc/hosts", filepath.Join(e.hubRegistryDir(), "config.json")); err != nil {
+			t.Fatal(err)
+		}
+		put(t, e, seed{Handle: "pi-01", Kind: core.Pi, BlockID: "block:a", WindowID: "window:1", SessionID: "session:s", Cwd: hubDir, AgentPID: os.Getpid()})
+		if _, err := e.Join(ctx, Location{Block: "block:a"}, "", core.PersonalRole); err == nil {
+			t.Fatal("symlinked hub registry entry did not fail closed")
 		}
 	})
 
 	t.Run("symlink under hub pointing outside is refused", func(t *testing.T) {
 		e, _, hubDir, outside, xdg := mkWorld(t)
-		writeHubConfig(t, xdg, hubDir)
+		writeHubConfig(t, e, xdg, hubDir)
 		link := filepath.Join(hubDir, "linked-repo")
 		if err := os.Symlink(outside, link); err != nil {
 			t.Fatal(err)
-		}
-		e.Getenv = func(k string) string {
-			if k == "XDG_CONFIG_HOME" {
-				return xdg
-			}
-			return ""
 		}
 		put(t, e, seed{Handle: "pi-01", Kind: core.Pi, BlockID: "block:a", WindowID: "window:1", SessionID: "session:s", Cwd: link, AgentPID: os.Getpid()})
 
 		_, err := e.Join(ctx, Location{Block: "block:a"}, "", core.PersonalRole)
 		code, reason := guardReason(err)
-		if !errors.Is(err, ErrRefused) || code != "guard_denied" || reason != "personal_outside_hub" {
-			t.Fatalf("Join in symlinked outside dir = %v (code=%q reason=%q), want guard_denied personal_outside_hub", err, code, reason)
+		if !errors.Is(err, ErrRefused) || code != "guard_denied" || reason != core.ReasonPersonalOutsideHub {
+			t.Fatalf("Join in symlinked outside dir = %v (code=%q reason=%q), want guard_denied %s", err, code, reason, core.ReasonPersonalOutsideHub)
 		}
 	})
 
@@ -336,15 +369,10 @@ func TestTakeRolePersonalEnforcesConfiguredHubAndAttended(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				e, _, hubDir, _, xdg := mkWorld(t)
-				writeHubConfig(t, xdg, hubDir)
+				writeHubConfig(t, e, xdg, hubDir)
 				e.Getenv = func(k string) string {
-					switch k {
-					case "XDG_CONFIG_HOME":
-						return xdg
-					case UnattendedEnv:
-						if tc.unattended {
-							return "1"
-						}
+					if k == UnattendedEnv && tc.unattended {
+						return "1"
 					}
 					return ""
 				}
@@ -358,20 +386,18 @@ func TestTakeRolePersonalEnforcesConfiguredHubAndAttended(t *testing.T) {
 		}
 	})
 
-	t.Run("attended agent inside configured hub or HOME/me succeeds", func(t *testing.T) {
-		// Case 1: configured in config.toml hub_dirs (subdirectory of Hub, even with bogus ME_HUB set).
+	t.Run("attended agent inside operator-configured hub or operator home/me succeeds", func(t *testing.T) {
+		// Case 1: configured in operator config.toml hub_dirs (subdirectory of Hub, even with hostile env vars).
 		e, _, hubDir, outside, xdg := mkWorld(t)
 		sub := filepath.Join(hubDir, "notes")
 		if err := os.MkdirAll(sub, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		writeHubConfig(t, xdg, hubDir)
+		writeHubConfig(t, e, xdg, hubDir)
 		e.Getenv = func(k string) string {
 			switch k {
-			case "XDG_CONFIG_HOME":
-				return xdg
-			case "ME_HUB":
-				return outside // ignored by configuredHubOf
+			case "ME_HUB", "XDG_CONFIG_HOME", "HOME":
+				return outside // ignored by operatorHubDirs
 			}
 			return ""
 		}
@@ -392,32 +418,58 @@ func TestTakeRolePersonalEnforcesConfiguredHubAndAttended(t *testing.T) {
 			t.Fatalf("policy = %+v %v %v, want HubKey %s", p, ok, err, core.NewHubKey(fakeServer, hubDir))
 		}
 
-		// Case 2: default $HOME/me when config.toml has no hub_dirs.
-		e2, _, _, _, xdg2 := mkWorld(t)
-		home, err := filepath.EvalSymlinks(t.TempDir())
+		// Case 2: default operatorHome/me when no registry entry or config.toml exists, ignoring caller env.
+		e2, _, _, outside2, _ := mkWorld(t)
+		opHome, err := filepath.EvalSymlinks(t.TempDir())
 		if err != nil {
 			t.Fatal(err)
 		}
-		homeMe := filepath.Join(home, "me")
+		homeMe := filepath.Join(opHome, "me")
 		if err := os.MkdirAll(homeMe, 0o700); err != nil {
 			t.Fatal(err)
 		}
+		e2.OperatorHome = func() (string, error) { return opHome, nil }
 		e2.Getenv = func(k string) string {
 			switch k {
-			case "XDG_CONFIG_HOME":
-				return xdg2
-			case "HOME":
-				return home
+			case "ME_HUB", "XDG_CONFIG_HOME", "HOME":
+				return outside2
 			}
 			return ""
 		}
 		put(t, e2, seed{Handle: "pi-02", Kind: core.Pi, BlockID: "block:a", WindowID: "window:1", SessionID: "session:s", Cwd: homeMe, AgentPID: os.Getpid()})
 		if _, err := e2.Join(ctx, Location{Block: "block:a"}, "", core.PersonalRole); err != nil {
-			t.Fatalf("Join inside $HOME/me: %v", err)
+			t.Fatalf("Join inside operatorHome/me: %v", err)
 		}
 		p2, ok, err := e2.Store.SessionPolicy("session:s")
 		if err != nil || !ok || !p2.Hub() || p2.HubKey != core.NewHubKey(fakeServer, homeMe) {
-			t.Fatalf("HOME/me policy = %+v %v %v", p2, ok, err)
+			t.Fatalf("operatorHome/me policy = %+v %v %v", p2, ok, err)
+		}
+	})
+
+	t.Run("nested configured hub preserves existing session policy when parent appears earlier", func(t *testing.T) {
+		e, _, parentHub, _, xdg := mkWorld(t)
+		nestedHub := filepath.Join(parentHub, "team")
+		if err := os.MkdirAll(nestedHub, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		// Parent listed before nested Hub in config.toml hub_dirs.
+		writeHubConfig(t, e, xdg, parentHub, nestedHub)
+		nestedKey := core.NewHubKey(fakeServer, nestedHub)
+		putHub(t, e, "session:s", nestedKey)
+		put(t, e, seed{Handle: "pi-01", Kind: core.Pi, BlockID: "block:a", WindowID: "window:1", SessionID: "session:s", Cwd: nestedHub, AgentPID: os.Getpid()})
+
+		if _, err := e.PreviewJoin(ctx, Location{Block: "block:a"}, "", core.PersonalRole); err != nil {
+			t.Fatalf("PreviewJoin in nested session hub: %v", err)
+		}
+		j, err := e.Join(ctx, Location{Block: "block:a"}, "", core.PersonalRole)
+		if err != nil {
+			t.Fatalf("Join in nested session hub: %v", err)
+		}
+		if j.Agent.Role != core.PersonalRole {
+			t.Fatalf("role = %q, want personal", j.Agent.Role)
+		}
+		if p, ok, _ := e.Store.SessionPolicy("session:s"); !ok || p.HubKey != nestedKey {
+			t.Fatalf("session policy = %+v %v, want preserved %s", p, ok, nestedKey)
 		}
 	})
 
@@ -427,13 +479,7 @@ func TestTakeRolePersonalEnforcesConfiguredHubAndAttended(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		writeHubConfig(t, xdg, hubDir, otherHub)
-		e.Getenv = func(k string) string {
-			if k == "XDG_CONFIG_HOME" {
-				return xdg
-			}
-			return ""
-		}
+		writeHubConfig(t, e, xdg, hubDir, otherHub)
 		putHub(t, e, "session:s", core.NewHubKey(fakeServer, otherHub))
 		put(t, e, seed{Handle: "pi-01", Kind: core.Pi, BlockID: "block:a", WindowID: "window:1", SessionID: "session:s", Cwd: hubDir, AgentPID: os.Getpid()})
 

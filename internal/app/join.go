@@ -179,18 +179,23 @@ func (e Env) takeRole(ctx context.Context, loc Location, h core.Handle, session,
 			return agent{}, fault.New(fault.GuardDenied, "a personal agent is started by the user, and %s was launched or summoned", rec.Handle).
 				WithCause(ErrRefused).With("reason", core.ReasonNoPersonal)
 		}
-		key, inHub, err := e.configuredHubOf(rec.Server, rec.Cwd)
+		var sessionHub core.HubKey
+		if p.Hub() {
+			sessionHub = p.HubKey
+		}
+		key, inHub, err := e.admitPersonalHub(rec.Server, rec.Cwd, sessionHub)
 		if err != nil {
 			return agent{}, err
 		}
 		if !inHub {
+			if sessionHub != "" {
+				return agent{}, fault.New(fault.GuardDenied, "%s works in %q, which is outside this session's configured Hub %s", rec.Handle, rec.Cwd, sessionHub.Dir()).
+					WithCause(ErrRefused).With("reason", core.ReasonPersonalOutsideHub).
+					WithHint("start the agent inside a configured Hub directory (`corex hub list`) or add the directory with `corex hub add <dir>`")
+			}
 			return agent{}, fault.New(fault.GuardDenied, "%s works in %q, which is outside any configured Hub directory", rec.Handle, rec.Cwd).
 				WithCause(ErrRefused).With("reason", core.ReasonPersonalOutsideHub).
 				WithHint("start the agent inside a configured Hub directory (`corex hub list`) or add the directory with `corex hub add <dir>`")
-		}
-		if p.Hub() && p.HubKey != "" && p.HubKey != key {
-			return agent{}, fault.New(fault.GuardDenied, "this Rex session belongs to Hub %s, and %s works in Hub %s", p.HubKey.Dir(), rec.Handle, key.Dir()).
-				WithCause(ErrRefused).With("reason", core.ReasonPersonalOutsideHub)
 		}
 		hubKey = key
 	}

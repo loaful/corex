@@ -50,7 +50,11 @@ func hubWorld(t *testing.T) (Env, *fakeTerm, string) {
 		}
 		return ""
 	}
-	if _, err := hub.Add(e.Getenv, hubDir, false); err != nil {
+	ch, err := hub.Add(e.Getenv, hubDir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := recordOperatorHubConfig(e.hubRegistryDir(), ch.Config); err != nil {
 		t.Fatal(err)
 	}
 	for _, b := range []string{"block:a", "block:b", "block:c"} {

@@ -67,23 +67,37 @@ func Dirs(getenv func(string) string) ([]Dir, error) {
 // consulting the caller-controlled ME_HUB environment variable: the hub_dirs
 // of config.toml, else $HOME/me when that directory exists.
 func ConfiguredDirs(getenv func(string) string) ([]Dir, error) {
-	configured, err := Configured(getenv)
+	path, err := ConfigPath(getenv)
 	if err != nil {
 		return nil, err
 	}
-	if len(configured) > 0 {
-		out := make([]Dir, 0, len(configured))
-		for _, c := range configured {
-			p, err := Canonical(c)
-			if err != nil {
-				continue // a configured hub that is gone resolves to nothing
-			}
-			out = append(out, Dir{Path: p, Source: SourceConfig})
+	return ConfiguredDirsFrom(path, getenv("HOME"))
+}
+
+// ConfiguredDirsFrom resolves configured Hub directories from explicit paths
+// without reading any environment variable: hub_dirs in configPath (when
+// present and non-empty), else defaultHome/me when that directory exists.
+func ConfiguredDirsFrom(configPath, defaultHome string) ([]Dir, error) {
+	if configPath != "" {
+		c, err := readConfig(configPath)
+		if err != nil {
+			return nil, err
 		}
-		return out, nil
+		configured := c.hubDirs()
+		if len(configured) > 0 {
+			out := make([]Dir, 0, len(configured))
+			for _, dir := range configured {
+				p, err := Canonical(dir)
+				if err != nil {
+					continue // a configured hub that is gone resolves to nothing
+				}
+				out = append(out, Dir{Path: p, Source: SourceConfig})
+			}
+			return out, nil
+		}
 	}
-	if home := getenv("HOME"); home != "" {
-		if p, err := Canonical(filepath.Join(home, "me")); err == nil {
+	if defaultHome != "" {
+		if p, err := Canonical(filepath.Join(defaultHome, "me")); err == nil {
 			if st, err := os.Stat(p); err == nil && st.IsDir() {
 				return []Dir{{Path: p, Source: SourceHome}}, nil
 			}

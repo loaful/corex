@@ -108,6 +108,14 @@ type Env struct {
 	// "" is the fixed per-user directory under FenceRoot, which no environment
 	// variable moves.
 	AgentFenceDir string
+	// HubRegistryDir is the per-UID operator Hub config registry
+	// (hub_registry.go); "" is the fixed per-user directory under FenceRoot,
+	// which no environment variable moves.
+	HubRegistryDir string
+	// OperatorHome resolves the OS account's home directory for operator-
+	// authorized Hub admission; nil queries user.Current() (ignoring HOME,
+	// XDG_CONFIG_HOME, and ME_HUB).
+	OperatorHome func() (string, error)
 	// ClaudeDir is Claude Code's configuration directory, where its
 	// supervisor lists background sessions; "" knows of none.
 	ClaudeDir string

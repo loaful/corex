@@ -292,15 +292,18 @@ const block = "block:a"
 func fixture(t *testing.T, term *fakeTerm, unread ...string) Env {
 	t.Helper()
 	paths := store.Paths{Home: t.TempDir()}
+	opHome := t.TempDir()
 	e := Env{
 		Paths: paths, Store: store.Store{P: paths},
 		Rex: term, RexOn: func(string) Terminal { return term },
 		AMQ:     amq.CLI{}, // no binary: an amq call fails as it did with an empty AmqBin
 		SelfBin: "/x/corex", Now: time.Now,
-		ConfigDir:     filepath.Join(t.TempDir(), "config"),
-		FenceDir:      filepath.Join(t.TempDir(), "fence"),
-		AgentFenceDir: filepath.Join(t.TempDir(), "agents"),
-		Codex:         fakeCodex(t),
+		ConfigDir:      filepath.Join(t.TempDir(), "config"),
+		FenceDir:       filepath.Join(t.TempDir(), "fence"),
+		AgentFenceDir:  filepath.Join(t.TempDir(), "agents"),
+		HubRegistryDir: filepath.Join(t.TempDir(), "hubs"),
+		OperatorHome:   func() (string, error) { return opHome, nil },
+		Codex:          fakeCodex(t),
 	}
 	if term.fgPID == 0 {
 		term.fgPID = os.Getpid()

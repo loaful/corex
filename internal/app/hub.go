@@ -20,23 +20,34 @@ func (e Env) HubDirs() ([]hub.Dir, error) {
 	return hub.Dirs(e.Getenv)
 }
 
-// ConfiguredHubDirs resolves the user's configured Hub directories without
-// consulting caller-controlled ME_HUB: config.toml hub_dirs, else $HOME/me.
-// An Env without Getenv has none.
-func (e Env) ConfiguredHubDirs() ([]hub.Dir, error) {
-	if e.Getenv == nil {
-		return nil, nil
-	}
-	return hub.ConfiguredDirs(e.Getenv)
+// OperatorHubDirs resolves the operator-authorized Hub directories for
+// personal-role admission without consulting the invoking command's
+// environment (ME_HUB, XDG_CONFIG_HOME, or HOME).
+func (e Env) OperatorHubDirs() ([]hub.Dir, error) {
+	return e.operatorHubDirs()
 }
 
-// configuredHubOf returns the HubKey for the configured Hub directory that
-// contains cwd on server (symlinks resolved), without consulting ME_HUB and
-// without falling back to the first Hub directory.
-func (e Env) configuredHubOf(server, cwd string) (key core.HubKey, in bool, err error) {
-	dirs, err := e.ConfiguredHubDirs()
+// admitPersonalHub resolves the operator-configured Hub directory that admits
+// a personal agent working in cwd on server, without trusting caller-controlled
+// environment variables and without falling back to the first Hub directory.
+// When sessionHub is non-empty (the session already has a Hub policy), it
+// checks that exact configured Hub explicitly so a nested Hub listed after its
+// parent in hub_dirs stays admitted while disjoint Hubs are refused.
+func (e Env) admitPersonalHub(server, cwd string, sessionHub core.HubKey) (key core.HubKey, in bool, err error) {
+	dirs, err := e.operatorHubDirs()
 	if err != nil || len(dirs) == 0 {
 		return "", false, err
+	}
+	if sessionHub != "" {
+		for _, d := range dirs {
+			if core.NewHubKey(server, d.Path) == sessionHub {
+				if sameOrWithin(cwd, d.Path) {
+					return sessionHub, true, nil
+				}
+				return "", false, nil
+			}
+		}
+		return "", false, nil
 	}
 	for _, d := range dirs {
 		if sameOrWithin(cwd, d.Path) {
