@@ -340,17 +340,21 @@ func TestManagedMailNotifyFollowUpNewsWithin(t *testing.T) {
 }
 
 func TestPassivePreviewForTurnBoundsAndSanitizes(t *testing.T) {
+	previewOf := func(body string) (string, bool) {
+		d := passiveDigest(map[string]any{"id": "m1"}, body)
+		return d["preview"].(string), d["truncated"].(bool)
+	}
 	exact160 := strings.Repeat("a", 160)
-	if got, trunc := passivePreview(exact160, 160); got != exact160 || trunc {
+	if got, trunc := previewOf(exact160); got != exact160 || trunc {
 		t.Fatalf("exact 160: got len=%d trunc=%v", utf8.RuneCountInString(got), trunc)
 	}
 	over160 := strings.Repeat("中", 165)
-	got, trunc := passivePreview(over160, 160)
+	got, trunc := previewOf(over160)
 	if !trunc || utf8.RuneCountInString(got) != 160 || !strings.HasSuffix(got, "…") {
 		t.Fatalf("over 160 multibyte: trunc=%v runes=%d got=%q", trunc, utf8.RuneCountInString(got), got)
 	}
-	dirty := "  \x1b[32mhello\x1b[0m\u202e\n\tworld\u200b  "
-	if got, trunc := passivePreview(dirty, 160); got != "hello world" || trunc {
+	dirty := "  \x1b[32mhello\x1b[0m\u202e\u200e\n\tworld\u200b\u061c  "
+	if got, trunc := previewOf(dirty); got != "hello world" || trunc {
 		t.Fatalf("sanitized: got=%q trunc=%v", got, trunc)
 	}
 }

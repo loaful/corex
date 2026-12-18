@@ -157,6 +157,7 @@ func TestSanitizeSubject(t *testing.T) {
 		{"line one\nline two\r\n", "line one line two"},
 		{"\x1b[31mred\x1b[0m", "[31mred[0m"},
 		{"a\u0085b\u009bc\x7fd", "abcd"},
+		{"zero\u200bwidth\u200d\ufeffjoin\u2060", "zerowidthjoin"},
 		{"evil‮gnp.exe", "evilgnp.exe"},
 		{"iso⁦late⁩d ‏mark", "isolated mark"},
 		{"bad \xff byte", "bad � byte"},

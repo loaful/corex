@@ -340,9 +340,7 @@ func SanitizeSubject(s string) string {
 		case r == '\n' || r == '\r' || r == '\t' || r == '\v' || r == '\f':
 			space = true
 			continue
-		case r < 0x20 || r == 0x7f || r >= 0x80 && r <= 0x9f:
-			continue
-		case r >= 0x202a && r <= 0x202e, r >= 0x2066 && r <= 0x2069, r == 0x200e, r == 0x200f, r == 0x061c:
+		case IsPreviewStripRune(r):
 			continue
 		}
 		if space && n > 0 {

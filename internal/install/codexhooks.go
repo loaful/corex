@@ -11,9 +11,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
+
+	"github.com/loaful/corex/internal/core"
 )
 
 // Codex asks the user to review every hook it has not approved before a
@@ -277,8 +278,6 @@ func codexAnswer(r *bufio.Reader, id int) (json.RawMessage, error) {
 
 // lastLine is the last line Codex logged, without its terminal colors.
 func lastLine(s string) string {
-	lines := strings.Split(strings.TrimSpace(ansi.ReplaceAllString(s, "")), "\n")
+	lines := strings.Split(strings.TrimSpace(core.StripANSI(s)), "\n")
 	return strings.TrimSpace(lines[len(lines)-1])
 }
-
-var ansi = regexp.MustCompile(`\x1b\[[0-9;]*[A-Za-z]`)
