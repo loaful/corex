@@ -108,9 +108,24 @@ func (e Env) reconcileWaker(ctx context.Context, h core.Handle) (amq.WakeDecisio
 
 // reconcileWakerHeld is reconcileWaker for a caller holding h's lock.
 func (e Env) reconcileWakerHeld(ctx context.Context, h core.Handle) (amq.WakeDecision, error) {
+	o, err := e.followLease(ctx, h)
+	return o.decision, err
+}
+
+// wakerOutcome is what following a lease did to its handle's waker: kept
+// or brought to the lease (follows, with Ensure's decision), or retired
+// for want of a live lease (retired: whether there was one to retire).
+type wakerOutcome struct {
+	follows  bool
+	decision amq.WakeDecision
+	retired  bool
+}
+
+// followLease is reconcileWakerHeld with what it did.
+func (e Env) followLease(ctx context.Context, h core.Handle) (wakerOutcome, error) {
 	rec, ok, err := e.agentOf(h)
 	if err != nil {
-		return 0, err
+		return wakerOutcome{}, err
 	}
 	keep := ok && rec.Live() && !rec.Kind.InProcess()
 	if !ok || !rec.Kind.InProcess() {
@@ -118,15 +133,15 @@ func (e Env) reconcileWakerHeld(ctx context.Context, h core.Handle) (amq.WakeDec
 		// wrapper that was removed (or never written, as when an adoption
 		// failed on it) would make the retire fail and keep the waker.
 		if err := e.prepareInjector(); err != nil {
-			return 0, fmt.Errorf("write the injector wrapper for %s's waker: %w", h, err)
+			return wakerOutcome{}, fmt.Errorf("write the injector wrapper for %s's waker: %w", h, err)
 		}
 	}
 	if !keep {
-		_, err := e.AMQ.RetireHandle(ctx, e.Paths.Root(), string(h))
-		return 0, err
+		retired, err := e.AMQ.RetireHandle(ctx, e.Paths.Root(), string(h))
+		return wakerOutcome{retired: retired}, err
 	}
 	_, decision, err := e.AMQ.Ensure(ctx, e.waker(rec), e.Paths.Logs())
-	return decision, err
+	return wakerOutcome{follows: true, decision: decision}, err
 }
 
 // Depart releases the lease of the agent that ended in loc (by its epoch, I4)

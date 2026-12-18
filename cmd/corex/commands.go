@@ -759,12 +759,13 @@ func commands() []*cli.Command {
 		},
 		// install
 		{
-			Path: path("install", "setup"), Summary: "install the skill, hooks, and harness settings for every found harness (or --agent), and stamp the state directory",
+			Path: path("install", "setup"), Summary: "install the skill, hooks, and harness settings for every found harness (or --agent), migrate the state directory in place, and bring its wakers to their leases",
 			Flags: []cli.Flag{rep(enum("agent", harnesses, "only this harness (repeatable)")), b("force", "replace what setup did not install")},
 			Tier:  cli.TierUser, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceHuman, Guard: cli.GuardHuman,
-			Result:   "{binary, items, notes}",
-			Examples: []string{"corex install setup --dry-run", "corex install setup --agent codex"},
-			Run:      installSetup,
+			Result:     "{binary, items, notes}",
+			Guardrails: []string{"refused (exit 5, failed_precondition, changing nothing) over a state directory a later corex stamped or whose stamp does not decode"},
+			Examples:   []string{"corex install setup --dry-run", "corex install setup --agent codex"},
+			Run:        installSetup,
 		},
 		{
 			Path: path("install", "status"), Summary: "what is installed, per harness, Codex hooks awaiting approval, and the runtime checks (rex, amq, state, trust)",

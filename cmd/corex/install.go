@@ -12,6 +12,7 @@ import (
 	"github.com/loaful/corex/internal/app"
 	"github.com/loaful/corex/internal/cli"
 	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/fault"
 	"github.com/loaful/corex/internal/install"
 	"github.com/loaful/corex/internal/out"
 	"github.com/loaful/corex/internal/store"
@@ -61,6 +62,9 @@ func runInstall(c *cli.Ctx, in cli.Input, verb string) (cli.Result, error) {
 	var items []install.Item
 	switch verb {
 	case "setup":
+		if err := refuseUnmigratable(c); err != nil {
+			return cli.Result{}, err
+		}
 		items, err = install.Setup(agents, opts)
 	case "status":
 		items, err = install.Status(agents, self)
@@ -98,7 +102,7 @@ func runInstall(c *cli.Ctx, in cli.Input, verb string) (cli.Result, error) {
 			res.Checks = runtimeChecks(c, systemProbes(), paths, gate)
 			res.Notes = append(res.Notes, legacyDirNotes(c.Getenv, gate.Config)...)
 		} else {
-			res.Notes = append(res.Notes, setupState(c, paths, gate, in.DryRun())...)
+			res.Notes = append(res.Notes, setupState(c, paths, gate, in.DryRun(), install.HookDigests(agents, items), wakerSweep(c, paths))...)
 		}
 	}
 	switch verb {
@@ -113,6 +117,40 @@ func runInstall(c *cli.Ctx, in cli.Input, verb string) (cli.Result, error) {
 		}
 	}
 	return cli.Result{Data: res, Human: res.text}, nil
+}
+
+// refuseUnmigratable refuses install setup, before it writes anything (a
+// hook, the skill, the trust book), over a state directory this binary
+// cannot migrate: one a later corex stamped, whose hooks setup would
+// downgrade, or one whose stamp does not decode.
+func refuseUnmigratable(c *cli.Ctx) error {
+	paths, _, err := adapterDirs(c)
+	if err != nil {
+		return err
+	}
+	st, err := paths.ReadStateStamp()
+	switch {
+	case err != nil:
+		return err
+	case st.Status == store.StampNewer:
+		return fault.New(fault.FailedPrecondition, "the state directory %s holds version %d, which a later corex wrote (this one writes %d); setup changed nothing: run that corex or a later one", paths.Home, st.Version, st.Want).
+			With("reason", "state_newer").With("state_version", st.Version).WithNext("run `corex install setup` from the corex that wrote the state, or a later one")
+	case st.Status == store.StampOther:
+		return fault.New(fault.FailedPrecondition, "%s does not decode as a state stamp; setup changed nothing", st.Path).
+			With("reason", "state_stamp_undecodable").WithNext("restore " + st.Path + ", or remove it if the state under it is this version's, then run `corex install setup`")
+	}
+	return nil
+}
+
+// wakerSweep is install setup's sweep of the wakers under paths' AMQ root
+// (app.Env.SweepWakers), nil when amq or rex cannot be found: with no amq
+// there is no waker to sweep.
+func wakerSweep(c *cli.Ctx, paths store.Paths) func(context.Context) (app.WakerSweep, error) {
+	env, err := app.NewEnvAt(c.Getenv("REX_SERVER"), paths)
+	if err != nil {
+		return nil
+	}
+	return env.SweepWakers
 }
 
 // text prints r for a person. Every row holds paths, notes, and probe

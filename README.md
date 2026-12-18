@@ -65,22 +65,33 @@ when `corex install status` reports an item `outdated` after an upgrade, run
 group-writable directory such as Homebrew's Cellar, and the wrapper's path
 survives the binary moving.
 
-Run one version for every hook. corex keeps no compatibility with state
-an earlier version wrote and migrates none: after an upgrade, stop the agents
-and any `amq wake` they left running, remove the state directory
-(`~/.local/state/corex`, or `COREX_HOME`), run `corex install setup`, and start
-them again. The shared AMQ root lives there, so unread mail goes with it.
+Run one version for every hook. After an upgrade, run the new binary's
+`corex install setup`: it migrates the state directory (`~/.local/state/corex`,
+or `COREX_HOME`) in place to the layout version it writes, so the shared AMQ
+root under it and its unread mail stay where they are. Setup stamps that
+version in `state-version.json` (a directory without a stamp is the first
+layout, stamped as it is), applies one step per version between the stamp and
+its own, and moves the stamp after each, so a setup cut short finishes on the
+next run; a stamp a later corex wrote, or one that does not decode, is left as
+it is: setup refuses (exit 5) before it writes anything, hooks included. Setup then brings every waker under the AMQ root to its
+agent's lease, as each hook does for its own: a waker an earlier version
+started for a live agent is replaced with the current one, and one whose agent
+is gone is retired, without touching mail. It also records, per harness, the
+hook set it installed; while the hooks a harness runs are not the ones the
+binary would install (it was upgraded and setup has not run since), or setup
+has not recorded them yet, each `SessionStart` tells the agent to ask you to
+run setup, and the hooks go on working. `corex install status` reports the stamp in its `state` check: `warn`
+for state setup has yet to stamp or migrate, `fail` for a later version's or an
+undecodable stamp.
 What you configured lives in `$XDG_CONFIG_HOME/corex` (`~/.config/corex`) and
 survives: `config.toml`, `crews/`, and the folder-trust book (`trust.json`).
 A version that kept `trust.json` in the state directory is the one exception:
-run the new binary's `corex install setup` before you remove the state
-directory, and it moves the book to the config directory and deletes the old
-copy. Remove the state directory only once `corex install status` reports its
-`trust` check `ok`: it warns while a book waits to move, and fails when the
-book cannot be read, in which case setup kept the old copy. `install setup` stamps the
-state directory with the layout version it writes (`state-version.json`);
-`install status` fails its `state` check when the stamp names another version. Upgrading
-from a pre-rename install is also clean-slate: `corex` never falls back to the
+the new binary's `corex install setup` moves the book to the config directory
+and deletes the old copy. Should you remove the state directory anyway, do it
+only once `corex install status` reports its `trust` check `ok`: it warns while
+a book waits to move, and fails when the book cannot be read, in which case
+setup kept the old copy. Upgrading
+from a pre-rename install is clean-slate: `corex` never falls back to the
 pre-rename state directory, config directory, or environment variables, so stop
 any pre-rename `amq wake` processes, move `$XDG_CONFIG_HOME/<pre-rename>/config.toml`
 (`hub_dirs`) and `crews/routing.toml` into `$XDG_CONFIG_HOME/corex/` by hand,
