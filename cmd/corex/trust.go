@@ -7,6 +7,7 @@ import (
 
 	"github.com/loaful/corex/internal/cli"
 	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/install"
 	"github.com/loaful/corex/internal/store"
 	"github.com/loaful/corex/internal/trust"
 )
@@ -25,7 +26,7 @@ func trustGate(c *cli.Ctx) (trust.Gate, error) {
 	if err != nil {
 		return trust.Gate{}, err
 	}
-	return trust.Gate{Stores: trust.StoresFor(home, c.Getenv), Config: config, State: paths.Home}, nil
+	return trust.Gate{Stores: trust.StoresFor(home, c.Getenv), Config: config, State: paths.Home, Codex: install.InstalledCodex()}, nil
 }
 
 // trustCheck is each harness's folder-trust verdict for DIR, read only,

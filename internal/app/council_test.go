@@ -174,7 +174,7 @@ func TestSummonCouncilRefusesWithoutPartialLaunch(t *testing.T) {
 		setup      func(t *testing.T, e *Env)
 	}{
 		{"agy not installed", "agy: not installed", seatOn(core.Codex, 12), func(t *testing.T, e *Env) { e.LookPath = installedOnly(core.Codex, core.Claude) }},
-		{"codex hooks unapproved", "codex: unapproved_hooks", seatOn(core.Claude, 12), func(t *testing.T, e *Env) { unapprovedCodexHook(t, *e) }},
+		{"codex hooks unapproved", "codex: unapproved_hooks", seatOn(core.Claude, 12), func(t *testing.T, e *Env) { unapprovedCodexHook(t, e) }},
 		{"two live codex seats", "codex: 2 live reviewer seats", seatOn(core.Codex, 12), func(t *testing.T, e *Env) { add(t, *e, seatOn(core.Codex, 13)) }},
 		{"no authority to start", "user's own words", seatOn(core.Codex, 12), nil},
 		{"departed agy seat not installed", "agy: not installed", seatOn(core.Codex, 12), func(t *testing.T, e *Env) {

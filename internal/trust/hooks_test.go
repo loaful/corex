@@ -8,19 +8,25 @@ import (
 	"testing"
 
 	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/install"
 )
 
-// rtk's hook and the hash Codex 0.169.0 recorded when the user approved it.
-const (
-	rtkGroup = `{"hooks":[{"command":"rtk hook codex","type":"command"}],"matcher":"Bash"}`
-	rtkHash  = "sha256:be6c6fcb2978ea348dd05101efed0afcf00efcbfb5d7e78949108142c875a77d"
-)
+func fakeCodex(t *testing.T, answers ...string) install.FakeCodex {
+	t.Helper()
+	f, err := install.NewFakeCodex(t.TempDir(), answers...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
 
-// F8: a Codex hook the user has not approved stops every new Codex session
-// on "Hooks need review". The preflight refuses Codex with
+// F8, OWL-29: a hook the user has not approved, from any source Codex loads
+// (here a plugin's, which Codex re-asks about whenever the plugin's hooks
+// file changes), stops every new Codex session on "Hooks need review". The
+// preflight asks Codex about the session's directory and refuses Codex with
 // unapproved_hooks before any pane, and before it grants folder trust
 // under a root, so probing an unready Codex writes nothing; another harness
-// is not affected, and an approval Codex recorded lets Codex through.
+// is not affected, and hooks Codex reports approved let Codex through.
 func TestTrustPreflightRefusesCodexWithUnapprovedHooks(t *testing.T) {
 	g, home := world(t)
 	ctx := context.Background()
@@ -30,18 +36,23 @@ func TestTrustPreflightRefusesCodexWithUnapprovedHooks(t *testing.T) {
 	if _, err := g.AddRoots(ctx, side); err != nil {
 		t.Fatal(err)
 	}
-	writeFile(t, g.Stores.CodexHooks, `{"hooks":{"PreToolUse":[`+rtkGroup+`,`+strings.Replace(rtkGroup, "rtk hook codex", "me hook pretooluse --agent codex", 1)+`]}}`)
-	writeFile(t, g.Stores.Codex, `[hooks.state."`+g.Stores.CodexHooks+`:pre_tool_use:0:0"]
-trusted_hash = "`+rtkHash+`"
-`)
+	plugin := "nowledge-mem@nowledge-community:hooks/hooks.json:stop:0:0"
+	codex := fakeCodex(t, install.FakeCodexAnswer(install.FakeHook{Key: home + "/.codex/hooks.json:pre_tool_use:0:0", Status: "trusted", Source: "user"},
+		install.FakeHook{Key: plugin, Status: "modified", Source: "plugin", Plugin: "nowledge-mem@nowledge-community"},
+	))
+	g.Codex = codex.Probe()
+	writeFile(t, g.Stores.Codex, "model = \"x\"\n")
 	before, _ := os.ReadFile(g.Stores.Codex)
 
 	err := g.Preflight(ctx, repoDir, core.Claude, core.Codex)
 	var h HooksUnapproved
-	if !errors.As(err, &h) || len(h.Hooks) != 1 || h.Hooks[0].Key != g.Stores.CodexHooks+":pre_tool_use:1:0" || h.Hooks[0].Status != "untrusted" {
+	if !errors.As(err, &h) || len(h.Hooks) != 1 || h.Hooks[0].Key != plugin || h.Hooks[0].Status != "modified" || h.Dir != repoDir {
 		t.Fatalf("refusal %v %+v", err, h)
 	}
-	for _, want := range []string{"unapproved_hooks", "Hooks need review", "/hooks"} {
+	if codex.Cwd() != repoDir {
+		t.Errorf("Codex was asked about %q, not the session's %q", codex.Cwd(), repoDir)
+	}
+	for _, want := range []string{"unapproved_hooks", "Hooks need review", "/hooks", plugin + " (modified)"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("refusal lacks %q: %v", want, err)
 		}
@@ -55,42 +66,62 @@ trusted_hash = "`+rtkHash+`"
 	if _, err := os.Stat(g.logPath()); !errors.Is(err, os.ErrNotExist) {
 		t.Error("a refused Codex preflight granted folder trust first")
 	}
-	if err := g.Preflight(ctx, repoDir, core.Claude, core.Agy); err != nil {
-		t.Fatalf("a preflight without Codex read Codex's hooks: %v", err)
+	runs := codex.Runs()
+	if err := g.Preflight(ctx, repoDir, core.Claude, core.Agy); err != nil || codex.Runs() != runs {
+		t.Fatalf("a preflight without Codex asked Codex about hooks: %v", err)
 	}
 
-	// The user approves the second hook in /hooks; Codex writes its hash.
-	approved := `
-[hooks.state."` + g.Stores.CodexHooks + `:pre_tool_use:1:0"]
-trusted_hash = "sha256:` + strings.Repeat("0", 64) + `"
-`
-	writeFile(t, g.Stores.Codex, string(before)+approved)
-	if err := g.Preflight(ctx, repoDir, core.Codex); !errors.As(err, &h) || h.Hooks[0].Status != "modified" {
-		t.Fatalf("a stale approval: %v", err)
-	}
-	review, err := g.CodexHooks()
-	if err != nil || len(review) != 1 {
-		t.Fatalf("CodexHooks %+v %v", review, err)
-	}
-	writeFile(t, g.Stores.Codex, `[hooks.state."`+g.Stores.CodexHooks+`:pre_tool_use:0:0"]
-trusted_hash = "`+rtkHash+`"
-`)
-	writeFile(t, g.Stores.CodexHooks, `{"hooks":{"PreToolUse":[`+rtkGroup+`]}}`)
+	// The user approves it in /hooks; Codex now reports it trusted.
+	g.Codex = fakeCodex(t, install.FakeCodexAnswer(install.FakeHook{Key: plugin, Status: "trusted", Source: "plugin", Plugin: "nowledge-mem@nowledge-community"})).Probe()
 	if err := g.Preflight(ctx, repoDir, core.Claude, core.Codex); err != nil {
 		t.Fatalf("approved hooks: %v", err)
 	}
 }
 
-// CODEX_HOME moves the hooks and keys them by its resolved path.
-func TestTrustHookStoresFollowCodexHome(t *testing.T) {
-	codexHome := t.TempDir()
-	s := StoresFor(t.TempDir(), func(k string) string {
-		if k == "CODEX_HOME" {
-			return codexHome
+// Codex loads a project's own .codex hooks only once it trusts the project,
+// so a preflight that grants folder trust under a root asks Codex again,
+// and refuses Codex when the newly trusted project brings a hook the user
+// has not approved. The grant stands: the user declared the root.
+func TestTrustPreflightAsksAboutProjectHooksAfterAGrant(t *testing.T) {
+	g, home := world(t)
+	ctx := context.Background()
+	side := mkdir(t, home, "projects", "side")
+	repoDir := mkdir(t, side, "app")
+	gitInit(t, repoDir)
+	if _, err := g.AddRoots(ctx, side); err != nil {
+		t.Fatal(err)
+	}
+	project := repoDir + "/.codex/hooks.json:session_start:0:0"
+	codex := fakeCodex(t,
+		install.FakeCodexAnswer(),
+		install.FakeCodexAnswer(install.FakeHook{Key: project, Status: "untrusted", Source: "project", File: repoDir + "/.codex/hooks.json"}),
+	)
+	g.Codex = codex.Probe()
+
+	err := g.Preflight(ctx, repoDir, core.Codex)
+	var h HooksUnapproved
+	if !errors.As(err, &h) || len(h.Hooks) != 1 || h.Hooks[0].Key != project || codex.Runs() != 2 {
+		t.Fatalf("after the grant: %v %+v (%d runs)", err, h, codex.Runs())
+	}
+	if v := check(t, g, core.Codex, repoDir); !v.Trusted {
+		t.Fatalf("the root's grant was undone: %+v", v)
+	}
+}
+
+// A Codex that cannot say which hooks it would ask about fails the
+// preflight to decide: it is neither "approved" nor a refusal the user
+// clears with /hooks, and nothing starts.
+func TestTrustPreflightFailsWhenCodexCannotBeAsked(t *testing.T) {
+	g, home := world(t)
+	repoDir := mkdir(t, home, "app")
+	for name, probe := range map[string]install.CodexHookProbe{
+		"not installed": {},
+		"too old":       fakeCodex(t, `{"id":2,"error":{"code":-32601,"message":"method not found"}}`).Probe(),
+	} {
+		g.Codex = probe
+		err := g.Preflight(context.Background(), repoDir, core.Codex)
+		if err == nil || Refusal(err) || !strings.Contains(err.Error(), "codex hook approvals") {
+			t.Errorf("%s: %v", name, err)
 		}
-		return ""
-	})
-	if s.CodexHooks != codexHome+"/hooks.json" || !s.CodexHomeSet {
-		t.Fatalf("stores %+v", s)
 	}
 }

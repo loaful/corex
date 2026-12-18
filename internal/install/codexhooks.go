@@ -1,341 +1,284 @@
 package install
 
 import (
+	"bufio"
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
-	"maps"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
+	"time"
 )
 
 // Codex asks the user to review every hook it has not approved before a
 // session starts ("Hooks need review"), and runs none of them until they
-// answer in /hooks. It records each approval in config.toml as
-// [hooks.state."<hooks.json>:<event>:<group>:<hook>"] trusted_hash, the hash
-// of the hook's normalized declaration, so a hook rewritten since (an
-// adapter upgrade) asks again. These functions read that state; nothing here
-// writes it, since approving a hook is the user's call.
-//
-// The hash is ported from Codex (codex-rs/hooks/src/engine/discovery.rs
-// hook_hash, codex-rs/config/src/fingerprint.rs version_for_toml):
-// sha256 over the sorted, compact JSON of
-// {event_name, matcher, hooks: [normalized handler]}.
+// answer in /hooks. Which hooks those are depends on every source Codex
+// loads for the session's directory: the user's hooks.json and config.toml,
+// a trusted project's .codex layer, each enabled plugin (approved by the
+// content hash of its whole hooks file, so a plugin upgrade asks again),
+// managed and cloud requirements. Codex keys, hashes and stores each
+// approval by rules that change between its releases, so corex does not
+// port them: it asks the installed Codex, whose app-server lists every hook
+// a session in a directory loads with its trust status (hooks/list). Nothing
+// here writes an approval, since approving a hook is the user's call.
 
-// CodexHookReview is one hook in Codex's hooks.json that would stop a new
-// Codex session on its review screen.
+// CodexHookReview is one hook that would stop a new Codex session on its
+// review screen.
 type CodexHookReview struct {
-	Key    string `json:"key"`    // the hooks.state key Codex approves it under
-	Status string `json:"status"` // HookUntrusted or HookModified
+	Key    string `json:"key"`              // the key Codex approves it under
+	Status string `json:"status"`           // HookUntrusted or HookModified
+	Source string `json:"source,omitempty"` // where Codex loaded it: user, project, plugin, ...
+	Plugin string `json:"plugin,omitempty"` // the plugin that declares it, if one does
+	File   string `json:"file,omitempty"`   // the file that declares it
 }
 
-// Why a hook needs review, as Codex's /hooks names it.
+// Why a hook needs review, as Codex's hooks/list names it. Codex counts both
+// on its review screen whether the hook is enabled or not; a managed hook
+// ("managed") and an approved one ("trusted") ask nothing.
 const (
 	HookUntrusted = "untrusted" // never approved
 	HookModified  = "modified"  // changed since it was approved
 )
 
-// CodexHooksKey is the path Codex keys the hooks of hooksFile by: as given
-// for the default ~/.codex, with every symlink resolved when CODEX_HOME
-// named the directory (Codex canonicalizes an override, not the default).
-func CodexHooksKey(hooksFile string, fromEnv bool) string {
-	if !fromEnv {
-		return filepath.Clean(hooksFile)
-	}
-	// canonicalize makes a relative CODEX_HOME absolute too.
-	abs, err := filepath.Abs(filepath.Dir(hooksFile))
-	if err != nil {
-		return filepath.Clean(hooksFile)
-	}
-	dir, err := filepath.EvalSymlinks(abs)
-	if err != nil {
-		return filepath.Join(abs, filepath.Base(hooksFile))
-	}
-	return filepath.Join(dir, filepath.Base(hooksFile))
+// CodexHookProbe asks one Codex executable which hooks need review.
+type CodexHookProbe struct {
+	// Bin is the codex executable; "" when Codex is not installed.
+	Bin string
+	// Env is the environment Codex runs in: HOME and CODEX_HOME decide
+	// whose approvals it reads, as they do for a session. nil inherits
+	// corex's own.
+	Env []string
+	// Timeout bounds the whole exchange; 0 is codexProbeTimeout.
+	Timeout time.Duration
 }
 
-// CodexHooksNeedingReview lists the hooks in hooksFile that Codex would ask
-// about, keyed under key (CodexHooksKey), against the approvals in config.
-// A hooks file that is missing, empty, or that Codex could not parse holds
-// no hook Codex loads, so nothing needs review; a config that cannot be read
-// is an error, since Codex itself would not start.
-func CodexHooksNeedingReview(hooksFile, key, config string) ([]CodexHookReview, error) {
-	b, err := os.ReadFile(hooksFile)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+// codexProbeTimeout is how long Codex gets to start and list its hooks
+// (well under a second on a warm machine).
+const codexProbeTimeout = 20 * time.Second
+
+// ErrNoCodex is a probe without a Codex to ask.
+var ErrNoCodex = errors.New("codex is not on PATH, so corex cannot ask it which hooks need review")
+
+// NeedingReview lists the hooks a new Codex session started in dir would
+// ask the user to review, as the installed Codex itself reports them. A
+// Codex that cannot be asked, that reports a hook source it failed to read,
+// or whose answer does not say, hook by hook, whether dir's hooks are
+// approved, is an error: which hooks it would ask about is then unknown,
+// which is never "all approved".
+func (p CodexHookProbe) NeedingReview(ctx context.Context, dir string) ([]CodexHookReview, error) {
+	if p.Bin == "" {
+		return nil, ErrNoCodex
 	}
+	if p.Timeout <= 0 {
+		p.Timeout = codexProbeTimeout
+	}
+	dir, err := physicalDir(dir)
 	if err != nil {
 		return nil, err
 	}
-	var file codexHooksFile
-	if json.Unmarshal(b, &file) != nil || !file.loadable() {
-		return nil, nil
-	}
-	c, err := readCodexConfig(config)
+	entries, err := p.list(ctx, dir)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("ask %s which hooks need review (app-server hooks/list): %w", p.Bin, err)
 	}
-	approved := codexHookStates(c.doc)
-	var out []CodexHookReview
-	for _, name := range slices.Sorted(maps.Keys(file.Hooks)) {
-		event, ok := codexEvents[name]
-		if !ok {
-			continue
+	out, err := codexReviews(entries, dir)
+	if err != nil {
+		return nil, fmt.Errorf("%s hooks/list for %s: %w", p.Bin, dir, err)
+	}
+	return out, nil
+}
+
+// physicalDir is the directory a process started in dir runs in. Codex
+// reads a relative cwd against its own directory, and a project it cannot
+// find loads no project hooks; and the OS follows a symlink before a ".."
+// after it, which filepath.Abs, cleaning the path as text, does not.
+func physicalDir(dir string) (string, error) {
+	if !filepath.IsAbs(dir) {
+		wd, err := os.Getwd()
+		if err != nil {
+			return "", err
 		}
-		for g, group := range file.Hooks[name] {
-			matcher := group.Matcher
-			if !event.matches {
-				matcher = nil
-			}
-			if matcher != nil && !codexMatcherCompiles(*matcher) {
-				// Codex warns and skips the whole group, asking nothing.
-				continue
-			}
-			for h, handler := range group.Hooks {
-				id, ok := handler.identity(event, matcher)
-				if !ok {
-					continue
-				}
-				k := fmt.Sprintf("%s:%s:%d:%d", key, event.label, g, h)
-				trusted, found := approved[k]
-				switch {
-				case !found:
-					out = append(out, CodexHookReview{Key: k, Status: HookUntrusted})
-				case trusted != id:
-					out = append(out, CodexHookReview{Key: k, Status: HookModified})
-				}
-			}
+		dir = wd + string(filepath.Separator) + dir
+	}
+	return filepath.EvalSymlinks(dir)
+}
+
+// codexReviews reads the answer for dir: exactly one entry, for dir, every
+// hook in it with a trust status Codex documents.
+func codexReviews(entries []codexHooksEntry, dir string) ([]CodexHookReview, error) {
+	if len(entries) != 1 {
+		return nil, fmt.Errorf("%d entries in the answer, want the one for the directory asked about", len(entries))
+	}
+	e := entries[0]
+	if !sameDir(e.Cwd, dir) {
+		return nil, fmt.Errorf("the answer is for %q", e.Cwd)
+	}
+	if len(e.Errors) > 0 {
+		var broken []string
+		for _, x := range e.Errors {
+			broken = append(broken, x.Path+": "+x.Message)
+		}
+		return nil, fmt.Errorf("codex could not read its hooks: %s", strings.Join(broken, "; "))
+	}
+	if e.Hooks == nil {
+		return nil, errors.New("the answer lists no hooks field")
+	}
+	var out []CodexHookReview
+	for _, h := range *e.Hooks {
+		switch h.TrustStatus {
+		case "trusted", "managed":
+		case HookUntrusted, HookModified:
+			out = append(out, CodexHookReview{Key: h.Key, Status: h.TrustStatus, Source: h.Source, Plugin: h.PluginID, File: h.SourcePath})
+		default:
+			return nil, fmt.Errorf("hook %q has trust status %q, which corex does not know", h.Key, h.TrustStatus)
 		}
 	}
 	return out, nil
 }
 
-// codexHookStates maps each hooks.state key to its trusted_hash.
-func codexHookStates(doc map[string]any) map[string]string {
-	hooks, _ := doc["hooks"].(map[string]any)
-	states, _ := hooks["state"].(map[string]any)
-	out := map[string]string{}
-	for k, v := range states {
-		// Codex trims each key and skips an empty one.
-		k = strings.TrimSpace(k)
-		if k == "" {
-			continue
-		}
-		st, _ := v.(map[string]any)
-		if h, ok := st["trusted_hash"].(string); ok {
-			out[k] = h
-		}
-	}
-	return out
-}
-
-type codexEvent struct {
-	label   string // hook_event_key_label
-	matches bool   // matcher_pattern_for_event keeps the group's matcher
-	// sessionEnd: a timeout defaults to 1 s and is clamped to 1..3 s.
-	sessionEnd bool
-	// context: additionalContextLimit counts for this event.
-	context bool
-}
-
-// codexEvents are the hooks.json event names Codex loads (HookEventsToml).
-var codexEvents = map[string]codexEvent{
-	"PreToolUse":        {label: "pre_tool_use", matches: true, context: true},
-	"PermissionRequest": {label: "permission_request", matches: true},
-	"PostToolUse":       {label: "post_tool_use", matches: true, context: true},
-	"PreCompact":        {label: "pre_compact", matches: true},
-	"PostCompact":       {label: "post_compact", matches: true},
-	"PreModelRequest":   {label: "pre_model_request"},
-	"PostModelRequest":  {label: "post_model_request"},
-	"SessionStart":      {label: "session_start", matches: true, context: true},
-	"SessionEnd":        {label: "session_end", matches: true, sessionEnd: true},
-	"UserPromptSubmit":  {label: "user_prompt_submit", context: true},
-	"SubagentStart":     {label: "subagent_start", matches: true, context: true},
-	"SubagentStop":      {label: "subagent_stop", matches: true},
-	"Stop":              {label: "stop"},
-	"Interrupt":         {label: "interrupt", sessionEnd: true},
-}
-
-type codexHooksFile struct {
-	Hooks map[string][]codexMatcherGroup `json:"hooks"`
-}
-
-type codexMatcherGroup struct {
-	Matcher *string        `json:"matcher"`
-	Hooks   []codexHandler `json:"hooks"`
-}
-
-type codexHandler struct {
-	Type                   string          `json:"type"`
-	Command                *string         `json:"command"`
-	Timeout                *uint64         `json:"timeout"`
-	Async                  bool            `json:"async"`
-	StatusMessage          *string         `json:"statusMessage"`
-	AdditionalContextLimit *uint64         `json:"additionalContextLimit"`
-	Server                 *string         `json:"server"`
-	Tool                   *string         `json:"tool"`
-	Input                  json.RawMessage `json:"input"`
-}
-
-// loadable reports whether Codex's own parse of the file (serde, a tagged
-// handler enum) succeeds: an unknown handler type, a command without its
-// command, an MCP tool without its server or tool, or an MCP input that
-// TOML cannot hold fails the whole file, and Codex then loads none of it.
-func (f codexHooksFile) loadable() bool {
-	for _, groups := range f.Hooks {
-		for _, g := range groups {
-			for _, h := range g.Hooks {
-				switch h.Type {
-				case "command":
-					if h.Command == nil {
-						return false
-					}
-				case "mcp_tool":
-					if h.Server == nil || h.Tool == nil {
-						return false
-					}
-					if _, ok := codexMCPInput(h.Input); !ok {
-						return false
-					}
-				case "prompt", "agent":
-				default:
-					return false
-				}
-			}
-		}
-	}
-	return true
-}
-
-// codexMCPInput decodes an MCP hook's input as Codex does: absent is an
-// empty object; null, a non-object, or a value TOML cannot represent (a
-// null anywhere, an integer past int64) is rejected.
-func codexMCPInput(raw json.RawMessage) (map[string]any, bool) {
-	if len(raw) == 0 {
-		return map[string]any{}, true
-	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	var in map[string]any
-	if err := dec.Decode(&in); err != nil || in == nil {
-		return nil, false
-	}
-	var representable func(any) bool
-	representable = func(v any) bool {
-		switch v := v.(type) {
-		case nil:
-			return false
-		case json.Number:
-			if strings.ContainsAny(string(v), ".eE") {
-				return true
-			}
-			_, err := v.Int64()
-			return err == nil
-		case []any:
-			for _, x := range v {
-				if !representable(x) {
-					return false
-				}
-			}
-		case map[string]any:
-			for _, x := range v {
-				if !representable(x) {
-					return false
-				}
-			}
-		}
+// sameDir reports whether Codex's cwd names dir, as given or physically.
+func sameDir(cwd, dir string) bool {
+	if cwd == dir {
 		return true
 	}
-	for _, v := range in {
-		if !representable(v) {
-			return nil, false
-		}
-	}
-	return in, true
+	a, err1 := filepath.EvalSymlinks(cwd)
+	b, err2 := filepath.EvalSymlinks(dir)
+	return err1 == nil && err2 == nil && a == b
 }
 
-// codexMatcherCompiles is HookMatcher::new succeeding: "", "*", or a plain
-// name list match as they are; anything else must compile as a regex (Go's
-// RE2 syntax stands in for Rust's regex crate, which it nearly matches).
-func codexMatcherCompiles(m string) bool {
-	if m == "" || m == "*" || codexPlainMatcher.MatchString(m) {
-		return true
-	}
-	_, err := regexp.Compile(m)
-	return err == nil
+// codexHooksEntry is one HooksListEntry of the app-server protocol, with the
+// fields corex reads.
+type codexHooksEntry struct {
+	Cwd    string `json:"cwd"`
+	Errors []struct {
+		Path    string `json:"path"`
+		Message string `json:"message"`
+	} `json:"errors"`
+	Hooks *[]struct {
+		Key         string `json:"key"`
+		TrustStatus string `json:"trustStatus"`
+		Source      string `json:"source"`
+		SourcePath  string `json:"sourcePath"`
+		PluginID    string `json:"pluginId"`
+	} `json:"hooks"`
 }
 
-var codexPlainMatcher = regexp.MustCompile(`^[A-Za-z0-9_|]+$`)
-
-// codexDefaultContextLimit is DEFAULT_HOOK_OUTPUT_TOKEN_LIMIT: a limit equal
-// to it is dropped from the hashed declaration.
-const codexDefaultContextLimit = 2500
-
-// identity is the trusted_hash Codex computes for h, and false for a handler
-// Codex skips at load (and so never asks about: an empty command, a prompt
-// or agent hook) or one whose declaration this port does not model.
-func (h codexHandler) identity(e codexEvent, matcher *string) (string, bool) {
-	var handler map[string]any
-	switch h.Type {
-	case "command":
-		if strings.TrimSpace(*h.Command) == "" {
-			return "", false
-		}
-		handler = map[string]any{"type": "command", "command": *h.Command, "timeout": h.timeout(e), "async": h.Async}
-		if e.context && h.AdditionalContextLimit != nil && *h.AdditionalContextLimit != codexDefaultContextLimit {
-			handler["additionalContextLimit"] = *h.AdditionalContextLimit
-		}
-	case "mcp_tool":
-		// Codex loads no MCP hook on SessionEnd, nor one without a server
-		// and a tool.
-		if e.label == "session_end" || strings.TrimSpace(*h.Server) == "" || strings.TrimSpace(*h.Tool) == "" {
-			return "", false
-		}
-		input, _ := codexMCPInput(h.Input)
-		handler = map[string]any{"type": "mcp_tool", "server": *h.Server, "tool": *h.Tool, "input": input, "timeout": h.timeout(e)}
-	default:
-		return "", false
-	}
-	if h.StatusMessage != nil {
-		handler["statusMessage"] = *h.StatusMessage
-	}
-	id := map[string]any{"event_name": e.label, "hooks": []any{handler}}
-	if matcher != nil {
-		id["matcher"] = *matcher
-	}
-	// encoding/json sorts map keys, as serde_json's sort_all_objects does;
-	// unlike serde_json it escapes <, > and & unless told not to.
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(id); err != nil {
-		return "", false
-	}
-	sum := sha256.Sum256(bytes.TrimSuffix(buf.Bytes(), []byte("\n")))
-	return "sha256:" + hex.EncodeToString(sum[:]), true
+type rpcMessage struct {
+	ID     *int            `json:"id"`
+	Result json.RawMessage `json:"result"`
+	Error  *struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+	} `json:"error"`
 }
 
-// timeout is normalize_command_hook: SessionEnd and Interrupt default to
-// 1 s and clamp to 1..3 s; every other event defaults to 600 s, at least 1.
-func (h codexHandler) timeout(e codexEvent) uint64 {
-	var timeout uint64
-	switch {
-	case e.sessionEnd:
-		timeout = 1
-		if h.Timeout != nil {
-			timeout = min(max(*h.Timeout, 1), 3)
-		}
-	case h.Timeout != nil:
-		timeout = max(*h.Timeout, 1)
-	default:
-		timeout = 600
+// list runs `codex app-server` over stdio, initializes it, and returns its
+// hooks/list answer for dir. Closing its stdin ends the server; it is
+// killed if it does not answer within p.Timeout.
+func (p CodexHookProbe) list(ctx context.Context, dir string) ([]codexHooksEntry, error) {
+	ctx, cancel := context.WithTimeout(ctx, p.Timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, p.Bin, "app-server")
+	cmd.Dir = dir
+	cmd.Env = p.Env
+	cmd.WaitDelay = time.Second
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
 	}
-	return timeout
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	entries, err := codexHooksExchange(stdin, bufio.NewReader(stdout), dir)
+	_ = stdin.Close()
+	waitErr := cmd.Wait()
+	if err == nil {
+		return entries, nil
+	}
+	if ctx.Err() != nil {
+		err = fmt.Errorf("no answer within %s", p.Timeout)
+	} else if waitErr != nil && !errors.Is(err, errRPC) {
+		err = fmt.Errorf("%w (%v)", err, waitErr)
+	}
+	if tail := lastLine(stderr.String()); tail != "" {
+		err = fmt.Errorf("%w; codex: %s", err, tail)
+	}
+	return nil, err
 }
+
+// errRPC marks an error Codex answered with, such as an unknown method on a
+// Codex too old to list hooks.
+var errRPC = errors.New("codex refused")
+
+func codexHooksExchange(w io.Writer, r *bufio.Reader, dir string) ([]codexHooksEntry, error) {
+	send := func(m map[string]any) error {
+		b, err := json.Marshal(m)
+		if err != nil {
+			return err
+		}
+		_, err = w.Write(append(b, '\n'))
+		return err
+	}
+	if err := send(map[string]any{"id": 1, "method": "initialize", "params": map[string]any{"clientInfo": map[string]any{"name": "corex", "version": "0"}}}); err != nil {
+		return nil, err
+	}
+	if _, err := codexAnswer(r, 1); err != nil {
+		return nil, fmt.Errorf("initialize: %w", err)
+	}
+	if err := send(map[string]any{"method": "initialized"}); err != nil {
+		return nil, err
+	}
+	if err := send(map[string]any{"id": 2, "method": "hooks/list", "params": map[string]any{"cwds": []string{dir}}}); err != nil {
+		return nil, err
+	}
+	raw, err := codexAnswer(r, 2)
+	if err != nil {
+		return nil, fmt.Errorf("hooks/list: %w", err)
+	}
+	var res struct {
+		Data *[]codexHooksEntry `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &res); err != nil || res.Data == nil {
+		return nil, fmt.Errorf("hooks/list: unexpected answer %.200s", raw)
+	}
+	return *res.Data, nil
+}
+
+// codexAnswer reads messages until the response to id, skipping
+// notifications and server requests.
+func codexAnswer(r *bufio.Reader, id int) (json.RawMessage, error) {
+	for {
+		line, err := r.ReadBytes('\n')
+		if len(bytes.TrimSpace(line)) > 0 {
+			var m rpcMessage
+			if json.Unmarshal(line, &m) == nil && m.ID != nil && *m.ID == id && (m.Result != nil || m.Error != nil) {
+				if m.Error != nil {
+					return nil, fmt.Errorf("%w: %s (code %d)", errRPC, m.Error.Message, m.Error.Code)
+				}
+				return m.Result, nil
+			}
+		}
+		if err != nil {
+			return nil, fmt.Errorf("codex app-server ended before answering: %w", err)
+		}
+	}
+}
+
+// lastLine is the last line Codex logged, without its terminal colors.
+func lastLine(s string) string {
+	lines := strings.Split(strings.TrimSpace(ansi.ReplaceAllString(s, "")), "\n")
+	return strings.TrimSpace(lines[len(lines)-1])
+}
+
+var ansi = regexp.MustCompile(`\x1b\[[0-9;]*[A-Za-z]`)

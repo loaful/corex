@@ -263,7 +263,7 @@ func TestSummonDryRunMatchesTheRealDecision(t *testing.T) {
 	t.Run("falls back past unapproved Codex hooks", func(t *testing.T) {
 		e, term, loc := summonWorld(t)
 		e.LookPath = installedOnly(core.Codex, core.Agy, core.Claude)
-		unapprovedCodexHook(t, e)
+		unapprovedCodexHook(t, &e)
 		before := settledState(t, e)
 		res := summon(t, e, loc, "reviewer", asked, dry)
 		if res.Action != "start" || res.Harness != core.Agy || len(res.Passed) != 1 || !strings.HasPrefix(res.Passed[0], "codex: unapproved_hooks") || !res.DryRun {
@@ -273,7 +273,7 @@ func TestSummonDryRunMatchesTheRealDecision(t *testing.T) {
 	})
 	t.Run("an explicit Codex with unapproved hooks is refused", func(t *testing.T) {
 		e, term, loc := summonWorld(t)
-		unapprovedCodexHook(t, e)
+		unapprovedCodexHook(t, &e)
 		before := settledState(t, e)
 		res := summon(t, e, loc, "reviewer", asked, dry, func(r *SummonRequest) { r.Harness = "codex" })
 		if res.Action != "refused" || !strings.Contains(res.Reason, "unapproved_hooks") {
@@ -314,7 +314,7 @@ func TestSummonDryRunMatchesTheRealDecision(t *testing.T) {
 	t.Run("a council with a seat that cannot start is refused", func(t *testing.T) {
 		e, term, loc := summonWorld(t)
 		e.LookPath = installedOnly(core.Codex, core.Agy, core.Claude)
-		unapprovedCodexHook(t, e)
+		unapprovedCodexHook(t, &e)
 		before := settledState(t, e)
 		res := summon(t, e, loc, "reviewer", councilOf(asked), dry)
 		if res.Action != "refused" || !strings.Contains(res.Reason, "codex: unapproved_hooks") || len(res.Seats) != 0 {

@@ -16,6 +16,7 @@ import (
 	"github.com/loaful/corex/internal/amq"
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/crew"
+	"github.com/loaful/corex/internal/install"
 	"github.com/loaful/corex/internal/rex"
 	"github.com/loaful/corex/internal/store"
 )
@@ -119,6 +120,10 @@ type Env struct {
 	// LookPath finds a harness's CLI, so a default harness that is not
 	// installed is passed over; nil finds every one.
 	LookPath func(string) (string, error)
+	// Codex is the Codex the trust preflight asks which hooks a new session
+	// would stop to review; the zero one, as when codex is not on PATH,
+	// cannot be asked, so a Codex preflight fails to decide.
+	Codex install.CodexHookProbe
 	// Slots is the git-slot that allocates the worktree a delivery Epic's
 	// lead starts in (worktree.go); the zero one, as when git-slot is not
 	// on PATH, allocates none.
@@ -186,6 +191,7 @@ func NewEnvAt(server string, paths store.Paths) (Env, error) {
 		ConfigDir:      configDir,
 		Getenv:         os.Getenv,
 		LookPath:       exec.LookPath,
+		Codex:          install.InstalledCodex(),
 		ClaudeDir:      dirs.Claude,
 		AgyBrainDir:    agyBrain,
 	}, nil

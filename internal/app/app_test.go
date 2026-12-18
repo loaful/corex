@@ -300,6 +300,7 @@ func fixture(t *testing.T, term *fakeTerm, unread ...string) Env {
 		ConfigDir:     filepath.Join(t.TempDir(), "config"),
 		FenceDir:      filepath.Join(t.TempDir(), "fence"),
 		AgentFenceDir: filepath.Join(t.TempDir(), "agents"),
+		Codex:         fakeCodex(t),
 	}
 	if term.fgPID == 0 {
 		term.fgPID = os.Getpid()

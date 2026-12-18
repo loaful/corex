@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -74,11 +75,13 @@ func runInstall(c *cli.Ctx, in cli.Input, verb string) (cli.Result, error) {
 		res.Items = []install.Item{}
 	}
 	// Codex runs none of the adapter's hooks until the user approves them
-	// in /hooks: status reports which still wait (read-only).
+	// in /hooks: status asks Codex which still wait (read-only).
 	if verb == "status" {
-		if res.CodexHooks, err = codexHookApprovals(agents); err != nil {
+		cwd, err := os.Getwd()
+		if err != nil {
 			return cli.Result{}, err
 		}
+		res.CodexHooks = codexHookApprovals(c.Context, agents, install.InstalledCodex(), cwd)
 		for _, a := range res.CodexHooks {
 			res.Notes = append(res.Notes, strings.TrimSpace(a.note()))
 		}
@@ -173,40 +176,58 @@ func adapterDirs(c *cli.Ctx) (store.Paths, trust.Gate, error) {
 	return paths, gate, err
 }
 
-// codexHooks is a Codex hooks file and the hooks in it the user has not
-// approved.
+// codexHooks is what Codex reports about the hooks a new session in Cwd
+// would load: those the user has not approved, or why Codex could not be
+// asked. File is the user's hooks.json, where corex installs its own.
 type codexHooks struct {
-	File       string                    `json:"file"`
+	File string `json:"file"`
+	Cwd  string `json:"cwd"`
+	// Unapproved is null when Error is set: which hooks wait is unknown,
+	// never none.
 	Unapproved []install.CodexHookReview `json:"unapproved"`
+	Error      string                    `json:"error,omitempty"`
 }
 
-func codexHookApprovals(agents []install.Agent) ([]codexHooks, error) {
+func codexHookApprovals(ctx context.Context, agents []install.Agent, codex install.CodexHookProbe, cwd string) []codexHooks {
 	var out []codexHooks
 	for _, a := range agents {
 		if a.Kind != core.Codex {
 			continue
 		}
-		review, err := a.CodexHookReview()
+		c := codexHooks{File: a.HookFile, Cwd: cwd}
+		review, err := codex.NeedingReview(ctx, cwd)
 		if err != nil {
-			return nil, fmt.Errorf("codex hook approvals: %w", err)
+			c.Error = err.Error()
+		} else {
+			c.Unapproved = append([]install.CodexHookReview{}, review...)
 		}
-		out = append(out, codexHooks{File: a.HookFile, Unapproved: append([]install.CodexHookReview{}, review...)})
+		out = append(out, c)
 	}
-	return out, nil
+	return out
 }
 
-// note is the status line for c: approved, or which hooks wait and what
-// that does to Codex sessions and summons until the user approves them.
+// note is the status line for c: approved, which hooks wait and what that
+// does to Codex sessions and summons until the user approves them, or that
+// corex could not tell.
 func (c codexHooks) note() string {
+	if c.Error != "" {
+		return fmt.Sprintf("\nCodex hooks: unknown, corex could not ask Codex which hooks a session in %s would stop to review: %s.\nUntil it can, `epic open` and `agent summon --harness codex` fail to decide for Codex.\n", c.Cwd, c.Error)
+	}
 	if len(c.Unapproved) == 0 {
-		return "\nCodex hooks: every hook in " + c.File + " is approved.\n"
+		return "\nCodex hooks: Codex reports every hook a session in " + c.Cwd + " loads as approved.\n"
 	}
 	var which []string
 	for _, h := range c.Unapproved {
-		which = append(which, "  "+h.Key+" ("+h.Status+")")
+		line := "  " + h.Key + " (" + h.Status
+		if h.Plugin != "" {
+			line += ", plugin " + h.Plugin
+		} else if h.Source != "" {
+			line += ", " + h.Source
+		}
+		which = append(which, line+")")
 	}
-	return fmt.Sprintf("\nCodex hooks: %d hook(s) in %s wait for your approval (unapproved_hooks):\n%s\nUntil you approve them with /hooks in a Codex session, every new Codex session stops on \"Hooks need review\", `epic open` and `agent summon --harness codex` refuse Codex, and `agent summon` without --harness starts a review role in another family.\n",
-		len(c.Unapproved), c.File, strings.Join(which, "\n"))
+	return fmt.Sprintf("\nCodex hooks: %d hook(s) a Codex session in %s loads wait for your approval (unapproved_hooks):\n%s\nUntil you approve them with /hooks in a Codex session, every new Codex session stops on \"Hooks need review\", `epic open` and `agent summon --harness codex` refuse Codex, and `agent summon` without --harness starts a review role in another family.\n",
+		len(c.Unapproved), c.Cwd, strings.Join(which, "\n"))
 }
 
 func foundOnly(agents []install.Agent) []install.Agent {

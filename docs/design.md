@@ -1085,13 +1085,22 @@ explicit `--harness` is never swapped, and for a role without `--cwd` it passes 
 of the role on another harness, live or departed: none is mailed or resumed, and a new agent
 starts on the named one (F10: a stuck Codex reviewer no longer answers for
 `agent summon reviewer --harness agy`). The preflight refuses Codex with
-`unapproved_hooks` when a hook in its `hooks.json` lacks the user's `/hooks`
-approval or changed since (`install.CodexHooksNeedingReview`, a read-only
-port of Codex's `trusted_hash`: sha256 of the sorted compact JSON of the
-event, its matcher, and the normalized handler, keyed by the hooks file's
-path, resolved when `CODEX_HOME` names it), before it grants any folder
-trust; a pane that still stops on "Hooks need review" is `trust_screen`
-with a note naming `/hooks`. Every
+`unapproved_hooks` when a hook a Codex session in the directory would load
+lacks the user's `/hooks` approval or changed since, from any source Codex
+reads (user `hooks.json` and `config.toml`, a trusted project's `.codex/`,
+plugins, managed layers). `install.CodexHookProbe` asks the installed Codex:
+it runs `codex app-server` in the directory, sends `initialize` and
+`hooks/list {cwds: [dir]}`, and counts each hook whose `trustStatus` is
+`untrusted` or `modified`, enabled or not (Codex 0.178.0's review screen
+counts a disabled one too). corex keeps no port of Codex's keys or hashes:
+until OWL-29 it ported `trusted_hash` for `hooks.json` alone, and a plugin
+whose hooks file changed stopped sessions on "9 hooks are new or changed"
+while status said every hook was approved. A Codex that cannot be asked
+fails the preflight to decide (an error, not a refusal). The preflight asks
+before it grants any folder trust, and again after a grant under a root,
+since Codex lists a project's own hooks only once it trusts the project; a
+preview cannot see those. A pane that still stops on "Hooks need review" is
+`trust_screen` with a note naming `/hooks`. Every
 start keeps a brief that starts with a dash a prompt: Claude Code, Codex,
 and Pi take it after `--`, Antigravity as the value of `-i`. Every summon, refusals included, is a JSON
 line in `logs/summon.log` (summoner, parent, depth, target, kind, subject,

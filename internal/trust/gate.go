@@ -27,13 +27,8 @@ type Stores struct {
 	Home   string
 	Claude string // Claude Code's global config, .claude.json
 	Codex  string // config.toml
-	// CodexHooks is Codex's user hooks.json; CodexHomeSet says CODEX_HOME
-	// named its directory, which changes how Codex keys their approvals
-	// (install.CodexHooksKey).
-	CodexHooks   string
-	CodexHomeSet bool
-	Agy          string // Antigravity's settings.json (trustedWorkspaces)
-	Pi           string // Pi's trust.json
+	Agy    string // Antigravity's settings.json (trustedWorkspaces)
+	Pi     string // Pi's trust.json
 }
 
 // StoresFor resolves Stores under home the way each harness does: Claude's
@@ -50,8 +45,6 @@ func StoresFor(home string, getenv func(string) string) Stores {
 	s := Stores{Home: home, Claude: claude}
 	if d.Codex != "" {
 		s.Codex = filepath.Join(d.Codex, "config.toml")
-		s.CodexHooks = filepath.Join(d.Codex, "hooks.json")
-		s.CodexHomeSet = getenv != nil && getenv("CODEX_HOME") != ""
 	}
 	if d.AgyCLI != "" {
 		s.Agy = filepath.Join(d.AgyCLI, "settings.json")
@@ -72,6 +65,9 @@ type Gate struct {
 	Config string // the adapter's config directory (core.ConfigDir): trust.json and trust.lock
 	State  string // the adapter's state directory: logs/trust.log
 	Now    func() time.Time
+	// Codex is the Codex the preflight asks which hooks a new session
+	// would stop to review (HooksUnapproved).
+	Codex install.CodexHookProbe
 }
 
 // Grant is one granted project root, by the user (Source "explicit") or by a
@@ -895,6 +891,8 @@ func (g Gate) distrusted(p Project) (string, error) {
 // dialog, and dir's project lies strictly under a declared root, it grants
 // the project as `trust grant` does (source "root:<root>", logged) and
 // checks again; otherwise it returns Untrusted and changes nothing.
+// Codex loads a project's own hooks only once the project is trusted, so
+// after a grant it asks Codex about hooks again.
 // A root never overrides the user's explicit "no" in a harness's store.
 func (g Gate) Preflight(ctx context.Context, dir string, kinds ...core.Kind) error {
 	return g.preflight(ctx, dir, kinds, false)
@@ -902,13 +900,16 @@ func (g Gate) Preflight(ctx context.Context, dir string, kinds ...core.Kind) err
 
 // PreviewPreflight is Preflight's every check with nothing written: a
 // project a declared root covers passes as the grant Preflight would make.
+// The hooks of a project Codex does not trust yet stay unseen, since Codex
+// lists them only after that grant.
 func (g Gate) PreviewPreflight(dir string, kinds ...core.Kind) error {
 	return g.preflight(context.Background(), dir, kinds, true)
 }
 
 func (g Gate) preflight(ctx context.Context, dir string, kinds []core.Kind, preview bool) error {
-	if slices.Contains(kinds, core.Codex) {
-		if err := g.codexHooks(); err != nil {
+	codex := slices.Contains(kinds, core.Codex)
+	if codex {
+		if err := g.codexHooks(ctx, dir); err != nil {
 			return err
 		}
 	}
@@ -939,10 +940,16 @@ func (g Gate) preflight(ctx context.Context, dir string, kinds []core.Kind, prev
 	if _, err := g.Grant(ctx, dir, "root:"+root); err != nil {
 		return err
 	}
-	if asking, err = g.asking(dir, kinds); err != nil || len(asking) == 0 {
+	if asking, err = g.asking(dir, kinds); err != nil {
 		return err
 	}
-	return Untrusted{Dir: p.Dir, Root: p.Root, Asking: asking}
+	if len(asking) > 0 {
+		return Untrusted{Dir: p.Dir, Root: p.Root, Asking: asking}
+	}
+	if codex {
+		return g.codexHooks(ctx, dir)
+	}
+	return nil
 }
 
 func (g Gate) asking(dir string, kinds []core.Kind) ([]Verdict, error) {
@@ -959,13 +966,14 @@ func (g Gate) asking(dir string, kinds []core.Kind) ([]Verdict, error) {
 	return asking, nil
 }
 
-// HooksUnapproved is the preflight's refusal for Codex: hooks in its
-// hooks.json that the user has not approved (or changed since), on which a
-// new Codex session stops at "Hooks need review" and runs none of the
-// adapter's hooks, so it is never adopted. Only the user approves them, in
-// Codex's /hooks; the adapter never writes that approval.
+// HooksUnapproved is the preflight's refusal for Codex: hooks a new Codex
+// session in Dir would load that the user has not approved (or that changed
+// since), from any source Codex reads (its hooks.json, a plugin, a trusted
+// project's .codex). The session stops at "Hooks need review" and runs none
+// of the adapter's hooks, so it is never adopted. Only the user approves
+// them, in Codex's /hooks; the adapter never writes that approval.
 type HooksUnapproved struct {
-	File  string
+	Dir   string
 	Hooks []install.CodexHookReview
 }
 
@@ -977,26 +985,23 @@ func (u HooksUnapproved) Error() string {
 	for _, h := range u.Hooks {
 		which = append(which, h.Key+" ("+h.Status+")")
 	}
-	return fmt.Sprintf("%s: codex would stop on its \"Hooks need review\" screen: %d hook(s) in %s are not approved: %s; the user approves them with /hooks in a Codex session (corex never does)",
-		ReasonUnapprovedHooks, len(u.Hooks), u.File, strings.Join(which, ", "))
+	return fmt.Sprintf("%s: codex would stop on its \"Hooks need review\" screen: %d hook(s) a Codex session in %s loads are not approved: %s; the user approves them with /hooks in a Codex session (corex never does)",
+		ReasonUnapprovedHooks, len(u.Hooks), u.Dir, strings.Join(which, ", "))
 }
 
-// CodexHooks lists the hooks a new Codex session would ask the user to
-// review, reading Codex's hooks.json and config.toml only.
-func (g Gate) CodexHooks() ([]install.CodexHookReview, error) {
-	if g.Stores.CodexHooks == "" {
-		return nil, nil
-	}
-	return install.CodexHooksNeedingReview(g.Stores.CodexHooks, install.CodexHooksKey(g.Stores.CodexHooks, g.Stores.CodexHomeSet), g.Stores.Codex)
+// CodexHooks lists the hooks a new Codex session in dir would ask the user
+// to review, as the installed Codex reports them (install.CodexHookProbe).
+func (g Gate) CodexHooks(ctx context.Context, dir string) ([]install.CodexHookReview, error) {
+	return g.Codex.NeedingReview(ctx, dir)
 }
 
-func (g Gate) codexHooks() error {
-	review, err := g.CodexHooks()
+func (g Gate) codexHooks(ctx context.Context, dir string) error {
+	review, err := g.CodexHooks(ctx, dir)
 	if err != nil {
 		return fmt.Errorf("codex hook approvals: %w", err)
 	}
 	if len(review) > 0 {
-		return HooksUnapproved{File: g.Stores.CodexHooks, Hooks: review}
+		return HooksUnapproved{Dir: dir, Hooks: review}
 	}
 	return nil
 }

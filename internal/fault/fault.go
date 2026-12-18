@@ -69,7 +69,7 @@ var codes = []Info{
 	{ConfirmationRequired, 2, false, "a named confirmation is missing (--asked, --confirm purge)"},
 	{PermissionDenied, 3, false, "the gateway or a policy refused; details.reason names the rule"},
 	{UntrustedFolder, 3, false, "the directory is not trusted; the user runs `corex trust grant <dir>`"},
-	{UnapprovedHooks, 3, false, "Codex has not approved corex's hooks; the user approves them with /hooks"},
+	{UnapprovedHooks, 3, false, "a Codex session would stop on hooks the user has not approved; the user approves them with /hooks"},
 	{NoIdentity, 3, false, "the caller has no live AMQ identity in this pane"},
 	{NotFound, 4, false, "the named item does not exist; details.kind is agent, session, block, crew, role, message, thread, artifact, topic, or hub"},
 	{Conflict, 5, false, "an id reused for another request, or a target in a state that forbids the change"},

@@ -144,3 +144,96 @@ func TestInstallCLILegacyStatusAndSetupCleanup(t *testing.T) {
 		t.Fatalf("legacy artifacts survived setup:\n%s", afterOut)
 	}
 }
+
+// OWL-29: `install status` reports what the installed Codex would ask
+// about, not what corex can read itself. The host's hooks.json held only
+// hooks Codex had approved (the rtk hook under the hash Codex 0.169.0
+// recorded for it), while a plugin's hooks file had changed and Codex
+// 0.178.0 listed all nine of its hooks as modified: its sessions stopped on
+// "Hooks need review / 9 hooks are new or changed" while status said every
+// hook was approved. Here a fake Codex on PATH gives that recorded answer.
+func TestInstallStatusReportsTheHooksCodexWouldAskAbout(t *testing.T) {
+	// Resolved, so the approval below sits under the key Codex (and the
+	// base's port of it) used for an overridden CODEX_HOME.
+	work, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(work, "corex")
+	if out, err := exec.Command("go", "build", "-ldflags", fenceFlag(), "-o", bin, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build corex: %v\n%s", err, out)
+	}
+	home := filepath.Join(work, "home")
+	codexDir := filepath.Join(home, ".codex")
+	if err := os.MkdirAll(codexDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	hooks := filepath.Join(codexDir, "hooks.json")
+	if err := os.WriteFile(hooks, []byte(`{"hooks":{"PreToolUse":[{"hooks":[{"command":"rtk hook codex","type":"command"}],"matcher":"Bash"}]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	config := "[hooks.state.\"" + hooks + ":pre_tool_use:0:0\"]\ntrusted_hash = \"sha256:be6c6fcb2978ea348dd05101efed0afcf00efcbfb5d7e78949108142c875a77d\"\n"
+	if err := os.WriteFile(filepath.Join(codexDir, "config.toml"), []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	answer, err := os.ReadFile(filepath.Join("..", "..", "internal", "install", "testdata", "codex-0.178.0-hooks-list-plugin-modified.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fakeDir := filepath.Join(work, "bin")
+	if err := os.MkdirAll(fakeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := install.NewFakeCodex(fakeDir, strings.TrimSpace(string(answer))); err != nil {
+		t.Fatal(err)
+	}
+	repo := filepath.Join(work, "repo")
+	if err := os.MkdirAll(repo, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(bin, "install", "status", "--json", "--agent", "codex")
+	cmd.Env = []string{
+		"HOME=" + home,
+		"PATH=" + fakeDir + ":/usr/bin:/bin",
+		"COREX_HOME=" + filepath.Join(work, "state"),
+		"XDG_CONFIG_HOME=" + filepath.Join(home, ".config"),
+		"XDG_STATE_HOME=" + filepath.Join(home, ".local", "state"),
+		"CODEX_HOME=" + codexDir,
+		"REX_SERVER=unix:///nonexistent/rex.sock",
+	}
+	cmd.Dir = repo
+	var outb, errb bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &outb, &errb
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("install status: %v\n%s\n%s", err, outb.String(), errb.String())
+	}
+	var status struct {
+		Data struct {
+			CodexHooks []struct {
+				File       string `json:"file"`
+				Unapproved []struct {
+					Key    string `json:"key"`
+					Status string `json:"status"`
+					Plugin string `json:"plugin"`
+				} `json:"unapproved"`
+			} `json:"codex_hooks"`
+			Notes []string `json:"notes"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(outb.Bytes(), &status); err != nil || len(status.Data.CodexHooks) != 1 {
+		t.Fatalf("%v %s", err, outb.String())
+	}
+	got := status.Data.CodexHooks[0]
+	if got.File != hooks || len(got.Unapproved) != 9 {
+		t.Fatalf("status reports %d unapproved hooks in %s, want the plugin's 9:\n%s", len(got.Unapproved), got.File, outb.String())
+	}
+	for _, h := range got.Unapproved {
+		if h.Status != "modified" || h.Plugin != "nowledge-mem@nowledge-community" {
+			t.Errorf("%+v", h)
+		}
+	}
+	notes := strings.Join(status.Data.Notes, "\n")
+	if !strings.Contains(notes, "9 hook(s)") || strings.Contains(notes, "is approved") || strings.Contains(notes, "as approved") {
+		t.Errorf("notes:\n%s", notes)
+	}
+}
