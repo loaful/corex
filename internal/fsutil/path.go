@@ -2,22 +2,27 @@ package fsutil
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 )
 
 // ResolvePath converts path to an absolute path and resolves all symbolic
-// links. Empty paths are rejected rather than resolved to the working
-// directory.
+// links in filesystem traversal order (without lexically collapsing ".."
+// before following symlinks). Empty paths are rejected rather than resolved to
+// the working directory.
 func ResolvePath(path string) (string, error) {
 	if path == "" {
 		return "", errors.New("empty path")
 	}
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return "", err
+	if !filepath.IsAbs(path) {
+		wd, err := os.Getwd()
+		if err != nil {
+			return "", err
+		}
+		path = wd + string(filepath.Separator) + path
 	}
-	return filepath.EvalSymlinks(abs)
+	return filepath.EvalSymlinks(path)
 }
 
 // RelWithin reports whether path is root or inside root (both non-empty

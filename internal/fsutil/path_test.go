@@ -106,4 +106,27 @@ func TestResolvePathAndContainment(t *testing.T) {
 	if DirWithin("link-out", ".") {
 		t.Error("DirWithin(\"link-out\", \".\") = true, want false")
 	}
+
+	// Symlink followed by ".." must follow the symlink before stepping up, not
+	// lexically collapse "link/.." to its lexical parent.
+	physState := filepath.Join(sibling, "phys-state")
+	physChild := filepath.Join(physState, "child")
+	if err := os.MkdirAll(physChild, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	linkToChild := filepath.Join(root, "jump")
+	if err := os.Symlink(physChild, linkToChild); err != nil {
+		t.Fatal(err)
+	}
+	traversing := linkToChild + string(filepath.Separator) + ".."
+	got, err := ResolvePath(traversing)
+	if err != nil || got != physState {
+		t.Fatalf("ResolvePath(%q) = %q, %v; want %q", traversing, got, err, physState)
+	}
+	if !DirWithin(physChild, traversing) {
+		t.Errorf("DirWithin(%q, %q) = false, want true", physChild, traversing)
+	}
+	if DirWithin(root, traversing) {
+		t.Errorf("DirWithin(%q, %q) = true, want false", root, traversing)
+	}
 }

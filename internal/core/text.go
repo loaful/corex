@@ -23,14 +23,6 @@ func IsControlRune(r rune) bool { return r < 0x20 || r == 0x7f || c1(r) }
 // isolate control (U+202A..U+202E, U+2066..U+2069).
 func IsBidiControl(r rune) bool { return cfBidi(r) }
 
-// IsDirectionalMark reports whether r is an implicit directional mark
-// (LRM U+200E, RLM U+200F, ALM U+061C).
-func IsDirectionalMark(r rune) bool { return dirMark(r) }
-
-// IsZeroWidth reports whether r is a zero-width space/joiner/BOM character
-// (U+200B..U+200D, U+2060, U+FEFF).
-func IsZeroWidth(r rune) bool { return zeroWidth(r) }
-
 // LineClean refuses what one line of text may not hold: C0 and C1 controls
 // (newlines and ANSI escapes included), bidi controls, zero-width characters,
 // and invalid UTF-8.
