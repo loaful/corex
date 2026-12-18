@@ -44,11 +44,7 @@ func ConfigPath(getenv func(string) string) (string, error) {
 
 // Canonical is dir made absolute with its symlinks resolved.
 func Canonical(dir string) (string, error) {
-	abs, err := filepath.Abs(dir)
-	if err != nil {
-		return "", err
-	}
-	return filepath.EvalSymlinks(abs)
+	return fsutil.ResolvePath(dir)
 }
 
 // Dirs resolves the Hub directories: ME_HUB when set, else ConfiguredDirs.

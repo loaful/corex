@@ -15,6 +15,7 @@ import (
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/detect"
 	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/fsutil"
 	"github.com/loaful/corex/internal/rex"
 	"github.com/loaful/corex/internal/store"
 )
@@ -116,7 +117,7 @@ func (e Env) OpenConsult(ctx context.Context, op Operator, r ConsultRequest) (Co
 	if cwd == "" {
 		cwd = host.hub.Dir()
 	}
-	if cwd, err = resolvedDir(cwd); err != nil {
+	if cwd, err = fsutil.ResolvePath(cwd); err != nil {
 		return ConsultResult{}, fmt.Errorf("%w: --cwd %s: %v", ErrUsage, r.Cwd, err)
 	}
 	if st, err := os.Stat(cwd); err != nil || !st.IsDir() {

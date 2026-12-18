@@ -13,6 +13,7 @@ import (
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/crew"
 	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/fsutil"
 	"github.com/loaful/corex/internal/rex"
 	"github.com/loaful/corex/internal/store"
 	"github.com/loaful/corex/internal/trust"
@@ -179,7 +180,7 @@ func (e Env) openHubDir(op Operator, flag string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if dir != "" && key.Dir() != dir && !dirWithin(op.Agent.Cwd, dir) {
+	if dir != "" && key.Dir() != dir && !fsutil.DirWithin(op.Agent.Cwd, dir) {
 		return "", refusal(fault.PermissionDenied, "refused", "%s does not work in %s, and links its Epics to its own Hub", op.Agent.Handle, flag)
 	}
 	return key.Dir(), nil

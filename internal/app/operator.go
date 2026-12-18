@@ -9,6 +9,7 @@ import (
 
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/fsutil"
 )
 
 // The Operator is the one principal that runs an Epic's lifecycle (epic
@@ -325,7 +326,7 @@ func hubFlagDir(flag string) (string, error) {
 	if flag == "" {
 		return "", nil
 	}
-	dir, err := resolvedDir(flag)
+	dir, err := fsutil.ResolvePath(flag)
 	if err != nil {
 		return "", fmt.Errorf("%w: --hub %s: %v", ErrUsage, flag, err)
 	}

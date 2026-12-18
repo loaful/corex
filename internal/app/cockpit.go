@@ -12,6 +12,7 @@ import (
 
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/fsutil"
 	"github.com/loaful/corex/internal/store"
 )
 
@@ -413,7 +414,7 @@ func (e Env) cockpitScope(op Operator, req CockpitViewRequest) (cockpitScope, er
 	}
 	if op.Personal() {
 		caller := *op.Agent
-		if req.Hub != "" && !dirWithin(caller.Cwd, req.Hub) {
+		if req.Hub != "" && !fsutil.DirWithin(caller.Cwd, req.Hub) {
 			return cockpitScope{}, refusal(fault.PermissionDenied, "refused", "%s does not work in %s", caller.Handle, req.Hub)
 		}
 		me, err := e.gatewayEndpoint(caller)
@@ -431,7 +432,7 @@ func (e Env) cockpitScope(op Operator, req CockpitViewRequest) (cockpitScope, er
 	}
 	scope := cockpitScope{personal: core.Handle(req.Personal)}
 	if req.Hub != "" {
-		if scope.hubDir, err = resolvedDir(req.Hub); err != nil {
+		if scope.hubDir, err = fsutil.ResolvePath(req.Hub); err != nil {
 			return cockpitScope{}, fmt.Errorf("%w: --hub %s: %v", ErrUsage, req.Hub, err)
 		}
 	}
@@ -449,7 +450,7 @@ func (e Env) cockpitScope(op Operator, req CockpitViewRequest) (cockpitScope, er
 		if err != nil {
 			return cockpitScope{}, err
 		}
-		if scope.hubDir != "" && ep.Hub.Dir() != scope.hubDir && !dirWithin(named.Cwd, scope.hubDir) {
+		if scope.hubDir != "" && ep.Hub.Dir() != scope.hubDir && !fsutil.DirWithin(named.Cwd, scope.hubDir) {
 			return cockpitScope{}, refusal(fault.PermissionDenied, "refused", "no live %s agent matches %s", core.PersonalRole, cockpitTarget(req))
 		}
 		if scope.hubDir == "" {
@@ -481,7 +482,7 @@ func (e Env) cockpitScope(op Operator, req CockpitViewRequest) (cockpitScope, er
 		if err != nil {
 			return cockpitScope{}, err
 		}
-		if ep.Hub.Dir() == scope.hubDir || ep.Hub == "" && dirWithin(r.Cwd, scope.hubDir) {
+		if ep.Hub.Dir() == scope.hubDir || ep.Hub == "" && fsutil.DirWithin(r.Cwd, scope.hubDir) {
 			scope.members = append(scope.members, ep)
 			scope.self = &recs[i]
 		}
@@ -662,18 +663,4 @@ func (e Env) cockpitEpicView(epic core.SessionKey) (CockpitEpic, *SessionView, e
 	c.Narrative = v.Narrative
 	c.Progress = v.Progress
 	return c, &v, nil
-}
-
-// dirWithin reports whether dir is hub or inside it, symbolic links
-// resolved; a directory that cannot be resolved is in no hub
-// (sameOrWithin, which hub notify's --hub uses too).
-func dirWithin(dir, hub string) bool {
-	if hub == "" {
-		return false
-	}
-	h, err := resolvedDir(hub)
-	if err != nil {
-		return false
-	}
-	return sameOrWithin(dir, h)
 }

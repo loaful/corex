@@ -6,6 +6,7 @@ import (
 
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/fsutil"
 	"github.com/loaful/corex/internal/hub"
 	"github.com/loaful/corex/internal/store"
 )
@@ -41,7 +42,7 @@ func (e Env) admitPersonalHub(server, cwd string, sessionHub core.HubKey) (key c
 	if sessionHub != "" {
 		for _, d := range dirs {
 			if core.NewHubKey(server, d.Path) == sessionHub {
-				if sameOrWithin(cwd, d.Path) {
+				if fsutil.SameOrWithin(cwd, d.Path) {
 					return sessionHub, true, nil
 				}
 				return "", false, nil
@@ -50,7 +51,7 @@ func (e Env) admitPersonalHub(server, cwd string, sessionHub core.HubKey) (key c
 		return "", false, nil
 	}
 	for _, d := range dirs {
-		if sameOrWithin(cwd, d.Path) {
+		if fsutil.SameOrWithin(cwd, d.Path) {
 			return core.NewHubKey(server, d.Path), true, nil
 		}
 	}
@@ -68,7 +69,7 @@ func (e Env) hubOf(server, cwd string) (key core.HubKey, in bool, err error) {
 		return "", false, err
 	}
 	for _, d := range dirs {
-		if sameOrWithin(cwd, d.Path) {
+		if fsutil.SameOrWithin(cwd, d.Path) {
 			return core.NewHubKey(server, d.Path), true, nil
 		}
 	}
