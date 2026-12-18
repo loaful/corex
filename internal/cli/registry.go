@@ -239,6 +239,9 @@ func (r *Registry) Execute(ctx *Ctx, args []string) int {
 	if g.JSON && g.Text {
 		return p.Fail(Usage(nil, "--json and --text pick opposite output modes: give one").WithHint("run `corex --help`"))
 	}
+	if v, ok := versionFlag(args); ok && r.Find("version") != nil {
+		args = v
+	}
 	var words []string
 	for _, a := range args {
 		if strings.HasPrefix(a, "-") {
@@ -262,11 +265,11 @@ func (r *Registry) Execute(ctx *Ctx, args []string) int {
 			return r.emitHelp(p, r.groupHelp(group))
 		}
 		if len(words) > k {
-			kind := "command"
-			if k > 0 {
-				kind = "verb for corex " + strings.Join(group, " ")
-			}
-			return p.Fail(groupUsage(group, "unknown %s %s", kind, q(words[k])))
+			return p.Fail(r.unknownWord(group, words[k]))
+		}
+		if p.Mode == out.Human {
+			// A person who types a bare noun (or nothing) wants its verbs.
+			return r.emitHelp(p, r.groupHelp(group))
 		}
 		if k == 0 {
 			return p.Fail(groupUsage(nil, "corex needs a command"))
@@ -475,7 +478,7 @@ func (c *Command) parse(words []string) (Input, error) {
 		name, val, hasVal := strings.Cut(w[2:], "=")
 		f := c.flag(name)
 		if f == nil {
-			return in, Usage(c, "unknown flag --%s", Visible(name))
+			return in, c.unknownFlag(name)
 		}
 		canon := f.Name
 		if f.Kind == KindBool {

@@ -1,0 +1,132 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// `corex completion <shell>` prints a script, never an envelope, in every
+// mode; sourced into its shell, the script completes every noun, verb,
+// flag, and enum value of the registry, offers directories and files where
+// a value is one, and never the internal callbacks.
+func TestCompletionScripts(t *testing.T) {
+	isolate(t)
+	stubTools(t)
+	type probe struct {
+		cur   string
+		words string // the words typed after corex, before the cursor
+		want  []string
+		not   []string
+	}
+	probes := []probe{
+		{"", "", []string{"agent", "mail", "epic", "consult", "hub", "help", "completion", "version"}, []string{"hook", "inject", "__internal"}},
+		{"", "epic", []string{"open", "close", "amend", "diff"}, []string{"list show approve"}},
+		{"", "epic amend", []string{"list", "show", "approve", "drop"}, []string{"@none"}},
+		{"--s", "agent list", []string{"--session", "--fields", "--limit", "--json"}, nil},
+		{"", "agent summon --kind", []string{"review_request", "todo", "brainstorm"}, []string{"open"}},
+		{"", "mail send --priority", []string{"urgent", "normal", "low"}, nil},
+		{"", "epic open --cwd", []string{"@dir"}, nil},
+		{"", "epic handback", []string{"@file"}, nil},
+		{"", "completion", []string{"bash", "zsh", "fish"}, nil},
+		// A bool flag takes no value: what follows it is a verb's words again.
+		{"--", "agent list --all", []string{"--session"}, nil},
+		{"-", "", []string{"--version", "-V", "--help"}, nil},
+	}
+	shells := map[string]string{
+		"bash": `source "$1"; shift; cur="$1"; shift; __corex_candidates "$cur" $1`,
+		"zsh":  `source "$1" 2>/dev/null; shift; cur="$1"; shift; __corex_candidates "$cur" ${=1}`,
+		"fish": `source $argv[1]; __corex_candidates $argv[2] (string split -n ' ' -- $argv[3])`,
+	}
+	ran := 0
+	for shell, driver := range shells {
+		r := invoke(t, "", "completion", shell, "--json")
+		if r.code != 0 || r.stderr != "" || strings.HasPrefix(r.stdout, "{") {
+			t.Fatalf("completion %s: exit %d, stdout starts %q, stderr %q", shell, r.code, r.stdout[:min(40, len(r.stdout))], r.stderr)
+		}
+		if json.Valid([]byte(r.stdout)) {
+			t.Fatalf("completion %s printed JSON", shell)
+		}
+		bin, err := exec.LookPath(shell)
+		if err != nil {
+			t.Logf("no %s on PATH: its script is generated, not run", shell)
+			continue
+		}
+		script := filepath.Join(t.TempDir(), "corex."+shell)
+		if err := os.WriteFile(script, []byte(r.stdout), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range probes {
+			var cmd *exec.Cmd
+			if shell == "fish" {
+				cmd = exec.Command(bin, "--no-config", "-c", driver, script, p.cur, p.words)
+			} else {
+				cmd = exec.Command(bin, "-c", driver, shell, script, p.cur, p.words)
+			}
+			outb, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Errorf("%s %q %q: %v\n%s", shell, p.words, p.cur, err, outb)
+				continue
+			}
+			got := strings.Fields(string(outb))
+			for _, w := range p.want {
+				if !contains(got, w) {
+					t.Errorf("%s: after %q (cur %q) no %q in %q", shell, p.words, p.cur, w, got)
+				}
+			}
+			for _, w := range p.not {
+				if contains(got, w) || strings.Contains(string(outb), w) && strings.Contains(w, " ") {
+					t.Errorf("%s: after %q (cur %q) %q is offered: %q", shell, p.words, p.cur, w, got)
+				}
+			}
+			ran++
+		}
+	}
+	if ran == 0 {
+		t.Log("no shell ran a probe")
+	}
+	check(t, []want{{[]string{"completion", "tcsh"}, 2, "invalid_input"}, {[]string{"completion"}, 2, "usage"}})
+}
+
+func contains(list []string, w string) bool {
+	for _, x := range list {
+		if x == w {
+			return true
+		}
+	}
+	return false
+}
+
+// `corex help`, --version, and -V answer as their long forms do.
+func TestHelpAndVersionForms(t *testing.T) {
+	isolate(t)
+	stubTools(t)
+	code, env := machine(t, "help", "epic", "close")
+	var h struct {
+		Command string `json:"command"`
+		Help    string `json:"help"`
+	}
+	if code != 0 || json.Unmarshal(env.Data, &h) != nil || h.Command != "epic close" || !strings.HasPrefix(h.Help, "corex epic close <session>") {
+		t.Errorf("help epic close: exit %d %s", code, env.Data)
+	}
+	if r := invoke(t, "", "help", "--text"); r.code != 0 || !strings.Contains(r.stdout, "\n  completion ") || !strings.Contains(r.stdout, "\n  help ") {
+		t.Errorf("help --text: exit %d\n%s", r.code, r.stdout)
+	}
+	code, env = machine(t, "help", "epik")
+	if code != 2 || env.code() != "usage" || !strings.Contains(env.Error.Hint, "corex epic") {
+		t.Errorf("help epik: exit %d %+v", code, env.Error)
+	}
+	_, v := machine(t, "version")
+	for _, flag := range []string{"--version", "-V"} {
+		if code, env := machine(t, flag); code != 0 || string(env.Data) != string(v.Data) {
+			t.Errorf("%s: exit %d %s, want %s", flag, code, env.Data, v.Data)
+		}
+	}
+	if r := invoke(t, "", "epic", "--text"); r.code != 0 || !strings.Contains(r.stdout, "Verbs:") {
+		t.Errorf("bare epic in text: exit %d %q", r.code, r.stdout)
+	}
+	check(t, []want{{[]string{"epic"}, 2, "usage"}, {[]string{"agnet"}, 2, "usage"}})
+}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"io"
 	"strings"
 
 	"github.com/loaful/corex/internal/cli"
@@ -63,4 +64,31 @@ func schemaCmd(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 func versionCmd(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	v := version()
 	return cli.Result{Data: map[string]any{"version": v}, Human: line(v)}, nil
+}
+
+// helpCmd is `corex help [words...]`: the help page `corex <words> --help`
+// prints, and for words that name nothing a usage error with what they may
+// have meant.
+func helpCmd(c *cli.Ctx, in cli.Input) (cli.Result, error) {
+	h, err := registry().HelpFor(in.Rest("command"))
+	if err != nil {
+		return cli.Result{}, err
+	}
+	return cli.Result{Data: h, Human: func(w io.Writer) error {
+		_, err := io.WriteString(w, h.Text)
+		return err
+	}}, nil
+}
+
+// completionCmd prints the shell's completion script, built from the
+// registry, in every mode: it is a script for the shell, never an envelope.
+func completionCmd(c *cli.Ctx, in cli.Input) (cli.Result, error) {
+	script, err := registry().Completion(in.Arg("shell"))
+	if err != nil {
+		return cli.Result{}, cli.Usage(c.Cmd, "%v", err)
+	}
+	if _, err := io.WriteString(c.Out.Frames(), script); err != nil {
+		return cli.Result{Streamed: true}, err
+	}
+	return cli.Result{Streamed: true}, nil
 }
