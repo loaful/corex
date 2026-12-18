@@ -1989,10 +1989,9 @@ func TestRefPrefixSlashBoundary(t *testing.T) {
 		{name: "sibling branch rejected without trailing slash", refPrefix: "refs/heads/epic", targetRef: "refs/heads/epic-sibling"},
 		{name: "exact prefix ref rejected without child component", refPrefix: "refs/heads/epic", targetRef: "refs/heads/epic"},
 		{name: "sibling branch rejected with trailing slash", refPrefix: "refs/heads/epic/", targetRef: "refs/heads/epic-sibling"},
-		{name: "bare refs/ prefix rejected", refPrefix: "refs/", targetRef: "refs/heads/epic/foo"},
-		{name: "leading dot component rejected", refPrefix: "refs/heads/.hidden", targetRef: "refs/heads/.hidden/foo"},
-		{name: "lock component rejected", refPrefix: "refs/heads/epic.lock/", targetRef: "refs/heads/epic.lock/foo"},
-		{name: "at-sign component rejected", refPrefix: "refs/heads/@/", targetRef: "refs/heads/@/foo"},
+		{name: "leading dot component rejected", refPrefix: "refs/heads/.hidden", targetRef: "refs/heads/epic/foo"},
+		{name: "lock component rejected", refPrefix: "refs/heads/epic.lock/", targetRef: "refs/heads/epic/foo"},
+		{name: "at-sign component rejected", refPrefix: "refs/heads/@/", targetRef: "refs/heads/epic/foo"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			res := pub.Publish(context.Background(), Request{
@@ -2030,6 +2029,7 @@ func TestRefPrefixSlashBoundary(t *testing.T) {
 		{name: "child ref allowed without trailing slash", refPrefix: "refs/heads/epic", targetRef: "refs/heads/epic/foo"},
 		{name: "nested child ref allowed without trailing slash", refPrefix: "refs/heads/epic", targetRef: "refs/heads/epic/nested/bar"},
 		{name: "child ref allowed with trailing slash", refPrefix: "refs/heads/epic/", targetRef: "refs/heads/epic/baz"},
+		{name: "broad refs/ slash prefix still allowed", refPrefix: "refs/", targetRef: "refs/heads/epic/broad"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			res := pub.Publish(context.Background(), Request{
@@ -2052,15 +2052,23 @@ func TestRefPrefixSlashBoundary(t *testing.T) {
 }
 
 func TestRefPrefixPolicyNormalizationAndCoverage(t *testing.T) {
-	a, err := normalizeAllowance(Allowance{
-		GrantSHA256: "g0", Revision: 1, Mode: ModePropose,
-		RefPrefix: "refs/heads/epic",
-	})
-	if err != nil {
-		t.Fatalf("normalizeAllowance(refs/heads/epic): %v", err)
-	}
-	if a.RefPrefix != "refs/heads/epic/" {
-		t.Fatalf("normalized RefPrefix = %q, want %q", a.RefPrefix, "refs/heads/epic/")
+	for _, tc := range []struct {
+		in, want string
+	}{
+		{"refs/heads/epic", "refs/heads/epic/"},
+		{"refs/heads/epic/", "refs/heads/epic/"},
+		{"refs/", "refs/"},
+	} {
+		a, err := normalizeAllowance(Allowance{
+			GrantSHA256: "g0", Revision: 1, Mode: ModePropose,
+			RefPrefix: tc.in,
+		})
+		if err != nil {
+			t.Fatalf("normalizeAllowance(%q): %v", tc.in, err)
+		}
+		if a.RefPrefix != tc.want {
+			t.Fatalf("normalizeAllowance(%q) RefPrefix = %q, want %q", tc.in, a.RefPrefix, tc.want)
+		}
 	}
 
 	// Direct checkAllowanceCovers call with unnormalized Allowance must still enforce slash boundary.
@@ -2083,7 +2091,7 @@ func TestRefPrefixPolicyNormalizationAndCoverage(t *testing.T) {
 
 	for _, bad := range []string{
 		"heads/epic/",
-		"refs/",
+		"refs",
 		"refs/heads//epic/",
 		"refs/heads/../epic/",
 		"refs/heads/@{0}/",

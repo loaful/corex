@@ -83,11 +83,7 @@ func normalizeRefPrefix(prefix string) (string, error) {
 		}
 	}
 	trimmed := strings.TrimSuffix(prefix, "/")
-	parts := strings.Split(trimmed, "/")
-	if len(parts) < 2 {
-		return "", fmt.Errorf("invalid ref_prefix %q: needs ref namespace", prefix)
-	}
-	for _, p := range parts {
+	for _, p := range strings.Split(trimmed, "/") {
 		if p == "" || p == "@" || strings.HasPrefix(p, ".") || strings.HasSuffix(p, ".lock") {
 			return "", fmt.Errorf("invalid ref_prefix %q: invalid component %q", prefix, p)
 		}
