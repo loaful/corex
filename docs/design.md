@@ -1932,8 +1932,8 @@ modeled on `rex skill`. `install setup` and `install remove` are the human's
   `amq --no-update-check --version` against `MinVersion` 0.202.0, the first
   release with `amq send --notify`, and `TestedVersion` 0.280.0, warning
   without failing when strictly newer than `TestedVersion`), `state` (the state
-  directory's `state-version.json`: `current`, absent, unstamped, or another
-  version), and `trust` (the book's place, that it decodes, a legacy
+  directory's `state-version.json`: `current`, absent, unstamped, older,
+  newer, or undecodable), and `trust` (the book's place, that it decodes, a legacy
   book that waits to move or cannot be judged, and a book that removing
   the state directory would remove), each `ok`, `warn`, or
   `fail` with a `fix`. Each probe has 2 s, after which status reports it as
@@ -1941,11 +1941,35 @@ modeled on `rex skill`. `install setup` and `install remove` are the human's
   `install setup` runs none of them. It also names a pre-rename
   `rex-amq-adapter` config or state directory still on disk, which nothing
   reads.
-- **State stamp**: `install setup` writes `state-version.json`
-  (`{"version": N}`, `store.StateVersion`) into a state directory that has
-  none, whatever it already holds, and keeps a stamp of another version.
-  Raise N when a change makes earlier state unreadable; `install status` then
-  fails its `state` check with the upgrade steps. Nothing else writes it.
+- **State stamp and migration**: `install setup` migrates the state
+  directory in place (`store.Paths.MigrateState`) to `state-version.json`
+  `{"version": N}`, N `store.StateVersion`: a directory without a stamp is
+  version 1, stamped whatever it already holds; each registered step
+  (`stateMigrations`, one per version) brings version K to K+1, is
+  idempotent, never touches the AMQ root, and moves the stamp once it
+  returns, so a setup cut short resumes from the last version reached. A
+  later version's stamp, an undecodable one, or a version no step leads on
+  from is refused and left as it is. Raise N when a change makes earlier
+  state unreadable, and register its step in the same change. The stamp also
+  records `hooks`, by harness kind, the digest (`install.HookDigest`: each
+  hook's event, command, and timeout, Pi's extension source, without the
+  binary's path) of the hook set setup made current; a stamp without it
+  decodes as before. `install status`'s `state` check warns on an unstamped
+  or earlier stamp and fails on a later or undecodable one. Nothing else
+  writes it.
+- **Hook version guard**: SessionStart compares the stamp's recorded digest
+  for its harness with `install.HookDigest` of the running binary and, when
+  they differ, appends a line asking for `corex install setup` to the start
+  notice and to `logs/hooks.log`; the hook still adopts and exits 0. No
+  record (setup predates it) or a stamp that is not current says nothing.
+- **Waker sweep**: after the migration `install setup` runs
+  `app.Env.SweepWakers`: for each mailbox directory under the AMQ root, under
+  the handle's lock, the waker follows the lease exactly as a hook's
+  reconcile does (`followLease`): kept when current, started, repaired, or
+  replaced (an older amq image, another injector) for a live lease, retired
+  otherwise. It reports kept, replaced, retired, and failed handles as a
+  setup note; mail and mailboxes are never touched, and no process is
+  signalled except through `amq wake`.
 - **Folder-trust book**: it lives in the config directory, which an upgrade
   keeps. `install setup`, and every write of the book before it changes
   anything, retires a `trust.json` an earlier version left in the state
@@ -2097,7 +2121,7 @@ Overridable with `COREX_HOME` (tests use a temporary directory).
 ├── logs/revive.log           one JSON line per epic revive: who, the user's --asked words, each agent's action
 ├── revive/<token>.sh         a one-shot launcher epic revive types into a restored shell; it removes itself
 ├── logs/trust.log            every folder-trust grant (trust grant, a trust root's first need)
-├── state-version.json        the layout version install setup stamped ({"version": N})
+├── state-version.json        the layout version install setup migrated to, and its hook digests ({"version": N, "hooks": {...}})
 ├── logs/crash-<time>.txt     a redacted dump of a crash
 ├── cache/blobs/<sha256>.txt  a message body past a read's cap, in full (0600)
 ├── window/<handle>           window notes (joins, departures) queued for the next prompt

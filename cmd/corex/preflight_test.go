@@ -84,8 +84,18 @@ func TestRuntimeChecks(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(paths.Home, "state-version.json"), []byte(`{"version":99}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if c := stamp("state"); c.Status != "fail" || !strings.Contains(c.Summary, "version 99") || !strings.Contains(c.Fix, "remove "+paths.Home) {
-		t.Errorf("another version's state: %+v", c)
+	// A later version's state is left as it is: never "remove it" (OWL-30).
+	if c := stamp("state"); c.Status != "fail" || !strings.Contains(c.Summary, "version 99") || !strings.Contains(c.Fix, "a later one") || strings.Contains(c.Fix, "remove") {
+		t.Errorf("a later version's state: %+v", c)
+	}
+	if err := os.WriteFile(filepath.Join(paths.Home, "state-version.json"), []byte(`{`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if c := stamp("state"); c.Status != "fail" || !strings.Contains(c.Summary, "does not decode") {
+		t.Errorf("an undecodable stamp: %+v", c)
+	}
+	if err := os.WriteFile(filepath.Join(paths.Home, "state-version.json"), []byte(`{"version":1}`), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	if c := stamp("trust"); c.Status != "ok" {
 		t.Errorf("no legacy book: %+v", c)
@@ -112,8 +122,8 @@ func TestSetupStateMovesTheBookAndStamps(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	notes := setupState(ctx, paths, gate, true)
-	if len(notes) != 1 || !strings.Contains(notes[0], "Would move") {
+	notes := setupState(ctx, paths, gate, true, nil, nil)
+	if len(notes) != 2 || !strings.Contains(notes[0], "Would move") || !strings.Contains(notes[1], "Would migrate the state directory") {
 		t.Fatalf("dry-run notes %q", notes)
 	}
 	if _, err := os.Stat(legacy); err != nil {
@@ -122,7 +132,7 @@ func TestSetupStateMovesTheBookAndStamps(t *testing.T) {
 	if st, _ := paths.ReadStateStamp(); st.Status != store.StampUnstamped {
 		t.Fatalf("the dry run stamped the state directory: %+v", st)
 	}
-	notes = setupState(ctx, paths, gate, false)
+	notes = setupState(ctx, paths, gate, false, nil, nil)
 	if len(notes) != 1 || !strings.Contains(notes[0], "Moved the folder-trust book") {
 		t.Fatalf("notes %q", notes)
 	}
@@ -135,7 +145,7 @@ func TestSetupStateMovesTheBookAndStamps(t *testing.T) {
 	if st, _ := paths.ReadStateStamp(); st.Status != store.StampCurrent {
 		t.Fatalf("setup did not stamp the state directory: %+v", st)
 	}
-	if notes := setupState(ctx, paths, gate, false); len(notes) != 0 {
+	if notes := setupState(ctx, paths, gate, false, nil, nil); len(notes) != 0 {
 		t.Fatalf("a second setup said %q", notes)
 	}
 }
@@ -303,7 +313,7 @@ func TestTrustCheckJudgesTheBooksAsTheMoveDoes(t *testing.T) {
 	})
 	t.Run("setup dry run", func(t *testing.T) {
 		g := damaged(t)
-		notes := setupState(context.Background(), store.Paths{Home: g.State}, g, true)
+		notes := setupState(context.Background(), store.Paths{Home: g.State}, g, true, nil, nil)
 		if got := strings.Join(notes, "\n"); !strings.Contains(got, "Would not move") || strings.Contains(got, "Would move") {
 			t.Fatalf("dry-run notes %q, want the refusal setup would meet", got)
 		}

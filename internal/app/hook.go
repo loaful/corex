@@ -15,6 +15,7 @@ import (
 
 	"github.com/loaful/corex/internal/amq"
 	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/install"
 	"github.com/loaful/corex/internal/rex"
 	"github.com/loaful/corex/internal/store"
 )
@@ -222,6 +223,10 @@ func (e Env) sessionStart(ctx context.Context, kind core.Kind, loc Location, in 
 		fmt.Fprintf(Diagnostics, "render start mail notice for %s: %v\n", a.Agent.Handle, merr)
 	}
 	r := Reply{Notice: core.StartNotice(e.identityParts(ctx, a, mail)), Title: e.syncTitle(ctx, kind, EventSessionStart, a.Agent, in.SessionID)}
+	if drift := e.hookDrift(kind); drift != "" {
+		fmt.Fprintf(Diagnostics, "%s\n", drift)
+		r.Notice += "\n\n" + drift
+	}
 	if kind.InProcess() {
 		// The extension delivers waiting mail itself, with a turn of its own,
 		// from the first scan of this inbox; marking it announced here would
@@ -235,6 +240,24 @@ func (e Env) sessionStart(ctx context.Context, kind core.Kind, loc Location, in 
 		e.markAnnounced(ctx, e.Paths.Root(), a.Agent, admittedIDs(unread))
 	}
 	return r, nil
+}
+
+// hookDrift is the warning a SessionStart adds when the hooks install setup
+// last recorded for kind are not the ones this binary installs
+// (install.HookDigest): the binary was upgraded and setup has not run
+// since. It only warns: the hooks that did run still answer. A stamp that
+// is not current, or records no digest for kind (setup predates the
+// record), says nothing here; `corex install status` reports the stamp.
+func (e Env) hookDrift(kind core.Kind) string {
+	st, err := e.Paths.ReadStateStamp()
+	if err != nil || st.Status != store.StampCurrent {
+		return ""
+	}
+	recorded, ok := st.Hooks[string(kind)]
+	if !ok || recorded == install.HookDigest(kind) {
+		return ""
+	}
+	return fmt.Sprintf("corex: the %s hooks installed are not the ones this corex installs (it was upgraded since `corex install setup` ran); ask the user to run `corex install setup`, then start a new session.", kind)
 }
 
 // PrerequisiteNotice is what a SessionStart that failed for a missing

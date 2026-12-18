@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/loaful/corex/internal/amq"
+	"github.com/loaful/corex/internal/app"
 	"github.com/loaful/corex/internal/rex"
 	"github.com/loaful/corex/internal/store"
 	"github.com/loaful/corex/internal/trust"
@@ -142,14 +143,16 @@ func stateCheck(paths store.Paths) runtimeCheck {
 		c.Status, c.Summary = "ok", paths.Home+" (no state yet)"
 	case store.StampUnstamped:
 		c.Status, c.Summary = "warn", fmt.Sprintf("%s has no version stamp (%s)", paths.Home, filepath.Base(st.Path))
-		c.Fix = "run `corex install setup` to stamp it; state an earlier version wrote goes first (README, Upgrading)"
+		c.Fix = "run `corex install setup` to stamp it in place (README, Upgrading)"
+	case store.StampOlder:
+		c.Status, c.Summary = "warn", fmt.Sprintf("%s holds state version %d; this binary writes version %d", paths.Home, st.Version, st.Want)
+		c.Fix = "run `corex install setup`: it migrates the state in place and keeps unread mail (README, Upgrading)"
+	case store.StampNewer:
+		c.Status, c.Summary = "fail", fmt.Sprintf("%s holds state version %d, which a later corex wrote; this binary writes version %d", paths.Home, st.Version, st.Want)
+		c.Fix = "run that corex or a later one: this one leaves the state as it is"
 	default:
-		found := "a stamp that does not decode"
-		if st.Version != 0 {
-			found = fmt.Sprintf("state version %d", st.Version)
-		}
-		c.Status, c.Summary = "fail", fmt.Sprintf("%s holds %s; this binary writes version %d", paths.Home, found, st.Want)
-		c.Fix = fmt.Sprintf("stop the agents and their amq wake processes, remove %s, then run `corex install setup` (README, Upgrading)", paths.Home)
+		c.Status, c.Summary = "fail", fmt.Sprintf("%s holds a stamp that does not decode; this binary writes version %d", paths.Home, st.Want)
+		c.Fix = fmt.Sprintf("restore %s, or remove it if the state under it is this version's, then run `corex install setup`", st.Path)
 	}
 	return c
 }
@@ -201,10 +204,14 @@ func dirWithin(dir, base string) bool {
 
 // setupState is install setup's part in the adapter's own directories: it
 // moves a folder-trust book an earlier version left in the state directory
-// to the config directory, then stamps the state directory with the version
-// this binary writes. A failure is a note: the files setup wrote stay
-// reported.
-func setupState(ctx context.Context, paths store.Paths, gate trust.Gate, dryRun bool) []string {
+// to the config directory, migrates the state directory in place to the
+// version this binary writes (store.Paths.MigrateState: the AMQ root and
+// its unread mail stay), records the digest of each hook set setup made
+// current (hooks, install.HookDigests) for SessionStart's version guard,
+// and brings every waker under the AMQ root to its lease (sweep), so one
+// an earlier version left behind is replaced or retired. A failure is a
+// note: the files setup wrote stay reported.
+func setupState(ctx context.Context, paths store.Paths, gate trust.Gate, dryRun bool, hooks map[string]string, sweep func(context.Context) (app.WakerSweep, error)) []string {
 	var notes []string
 	legacy, _ := gate.LegacyPending() // MigrateLegacy and PreviewLegacy report a failure
 	book := filepath.Join(gate.Config, "trust.json")
@@ -217,6 +224,9 @@ func setupState(ctx context.Context, paths store.Paths, gate trust.Gate, dryRun 
 		case did == trust.LegacySuperseded:
 			notes = append(notes, fmt.Sprintf("Would remove %s: the folder-trust book at %s supersedes it.", legacy, book))
 		}
+		if st, err := paths.ReadStateStamp(); err == nil && (st.Status == store.StampOlder || st.Status == store.StampUnstamped) {
+			notes = append(notes, fmt.Sprintf("Would migrate the state directory %s in place to version %d, keeping its mail.", paths.Home, st.Want))
+		}
 		return notes
 	}
 	switch did, err := gate.MigrateLegacy(ctx); {
@@ -227,11 +237,30 @@ func setupState(ctx context.Context, paths store.Paths, gate trust.Gate, dryRun 
 	case did == trust.LegacySuperseded:
 		notes = append(notes, fmt.Sprintf("Removed %s: the folder-trust book at %s supersedes it.", legacy, book))
 	}
-	switch st, err := paths.StampState(); {
-	case err != nil:
-		notes = append(notes, fmt.Sprintf("The state directory %s was not stamped: %v", paths.Home, err))
-	case st.Status == store.StampOther:
-		notes = append(notes, fmt.Sprintf("%s holds state another version wrote (%s): stop the agents and their amq wake processes, remove it, and run setup again (README, Upgrading).", paths.Home, filepath.Base(st.Path)))
+	st, applied, err := paths.MigrateState()
+	for _, step := range applied {
+		notes = append(notes, fmt.Sprintf("Migrated the state directory %s: %s.", paths.Home, step))
+	}
+	if err != nil {
+		return append(notes, fmt.Sprintf("The state directory was not brought to version %d, and nothing in it was removed: %v.", st.Want, err))
+	}
+	if len(hooks) > 0 {
+		if err := paths.StampHooks(hooks); err != nil {
+			notes = append(notes, fmt.Sprintf("The installed hook versions were not recorded (SessionStart will ask for setup again): %v", err))
+		}
+	}
+	if sweep == nil {
+		return notes
+	}
+	sw, err := sweep(ctx)
+	if err != nil {
+		return append(notes, fmt.Sprintf("The wakers under %s were not swept: %v", paths.Root(), err))
+	}
+	if n := len(sw.Replaced) + len(sw.Retired); n > 0 {
+		notes = append(notes, fmt.Sprintf("Brought %d waker(s) to their agents' leases: replaced %v, retired %v (mail untouched).", n, sw.Replaced, sw.Retired))
+	}
+	for h, why := range sw.Failed {
+		notes = append(notes, fmt.Sprintf("The waker of %s was not settled (its next hook tries again): %s", h, why))
 	}
 	return notes
 }

@@ -98,7 +98,7 @@ func runInstall(c *cli.Ctx, in cli.Input, verb string) (cli.Result, error) {
 			res.Checks = runtimeChecks(c, systemProbes(), paths, gate)
 			res.Notes = append(res.Notes, legacyDirNotes(c.Getenv, gate.Config)...)
 		} else {
-			res.Notes = append(res.Notes, setupState(c, paths, gate, in.DryRun())...)
+			res.Notes = append(res.Notes, setupState(c, paths, gate, in.DryRun(), install.HookDigests(agents, items), wakerSweep(c, paths))...)
 		}
 	}
 	switch verb {
@@ -113,6 +113,17 @@ func runInstall(c *cli.Ctx, in cli.Input, verb string) (cli.Result, error) {
 		}
 	}
 	return cli.Result{Data: res, Human: res.text}, nil
+}
+
+// wakerSweep is install setup's sweep of the wakers under paths' AMQ root
+// (app.Env.SweepWakers), nil when amq or rex cannot be found: with no amq
+// there is no waker to sweep.
+func wakerSweep(c *cli.Ctx, paths store.Paths) func(context.Context) (app.WakerSweep, error) {
+	env, err := app.NewEnvAt(c.Getenv("REX_SERVER"), paths)
+	if err != nil {
+		return nil
+	}
+	return env.SweepWakers
 }
 
 // text prints r for a person. Every row holds paths, notes, and probe
