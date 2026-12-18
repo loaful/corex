@@ -120,7 +120,9 @@ the agent guide's topics (see Agent guide). Run it again after moving the binary
   plugin update that changes its hooks file asks again for all its hooks).
   corex asks the installed Codex itself (`codex app-server`, `hooks/list`)
   rather than recomputing Codex's approval hashes, and never writes an
-  approval. When it cannot ask (no `codex` on `PATH`, a Codex without
+  approval. Asking starts Codex's app-server in that directory, which, like
+  any Codex start, keeps its own logs and state databases under
+  `CODEX_HOME` and may refresh its plugin catalog. When it cannot ask (no `codex` on `PATH`, a Codex without
   `hooks/list`, a hook file Codex cannot read), `codex_hooks[].error` says why
   and `unapproved` is `null`: unknown, never "approved". `epic open` and
   `agent summon --harness codex` refuse Codex with `unapproved_hooks` (exit 3)
@@ -210,7 +212,8 @@ prints the markdown itself. `stream events` and `stream panel` print the
 `schema: 1` NDJSON frames once connected. Warnings travel in `warnings`, not
 on stderr. A command whose `schema <command>` says `"supports_dry_run":
 true` takes `--dry-run`, which runs every check and resolves the target,
-then writes, sends, and launches nothing; one whose schema says `"input":
+then writes, sends, and launches nothing (a Codex hook check still starts
+Codex's app-server to ask it, as described for Codex above); one whose schema says `"input":
 true` takes `--input @FILE|-|<json>`, its arguments as one JSON object. Not
 every command that changes state has either: `mail drain` and `agent title`
 take neither flag, and refuse it as `usage` (exit 2).

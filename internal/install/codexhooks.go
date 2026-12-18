@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -65,9 +66,10 @@ var ErrNoCodex = errors.New("codex is not on PATH, so corex cannot ask it which 
 
 // NeedingReview lists the hooks a new Codex session started in dir would
 // ask the user to review, as the installed Codex itself reports them. A
-// Codex that cannot be asked, or that reports a hook source it failed to
-// read, is an error: which hooks it would ask about is then unknown, which
-// is never "all approved".
+// Codex that cannot be asked, that reports a hook source it failed to read,
+// or whose answer does not say, hook by hook, whether dir's hooks are
+// approved, is an error: which hooks it would ask about is then unknown,
+// which is never "all approved".
 func (p CodexHookProbe) NeedingReview(ctx context.Context, dir string) ([]CodexHookReview, error) {
 	if p.Bin == "" {
 		return nil, ErrNoCodex
@@ -75,27 +77,64 @@ func (p CodexHookProbe) NeedingReview(ctx context.Context, dir string) ([]CodexH
 	if p.Timeout <= 0 {
 		p.Timeout = codexProbeTimeout
 	}
+	// Codex reads a relative cwd against its own directory, and a project
+	// it cannot find loads no project hooks.
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
 	entries, err := p.list(ctx, dir)
 	if err != nil {
 		return nil, fmt.Errorf("ask %s which hooks need review (app-server hooks/list): %w", p.Bin, err)
 	}
-	var out []CodexHookReview
-	var broken []string
-	for _, e := range entries {
+	out, err := codexReviews(entries, dir)
+	if err != nil {
+		return nil, fmt.Errorf("%s hooks/list for %s: %w", p.Bin, dir, err)
+	}
+	return out, nil
+}
+
+// codexReviews reads the answer for dir: exactly one entry, for dir, every
+// hook in it with a trust status Codex documents.
+func codexReviews(entries []codexHooksEntry, dir string) ([]CodexHookReview, error) {
+	if len(entries) != 1 {
+		return nil, fmt.Errorf("%d entries in the answer, want the one for the directory asked about", len(entries))
+	}
+	e := entries[0]
+	if !sameDir(e.Cwd, dir) {
+		return nil, fmt.Errorf("the answer is for %q", e.Cwd)
+	}
+	if len(e.Errors) > 0 {
+		var broken []string
 		for _, x := range e.Errors {
 			broken = append(broken, x.Path+": "+x.Message)
 		}
-		for _, h := range e.Hooks {
-			if h.TrustStatus != HookUntrusted && h.TrustStatus != HookModified {
-				continue
-			}
+		return nil, fmt.Errorf("codex could not read its hooks: %s", strings.Join(broken, "; "))
+	}
+	if e.Hooks == nil {
+		return nil, errors.New("the answer lists no hooks field")
+	}
+	var out []CodexHookReview
+	for _, h := range *e.Hooks {
+		switch h.TrustStatus {
+		case "trusted", "managed":
+		case HookUntrusted, HookModified:
 			out = append(out, CodexHookReview{Key: h.Key, Status: h.TrustStatus, Source: h.Source, Plugin: h.PluginID, File: h.SourcePath})
+		default:
+			return nil, fmt.Errorf("hook %q has trust status %q, which corex does not know", h.Key, h.TrustStatus)
 		}
 	}
-	if len(broken) > 0 {
-		return nil, fmt.Errorf("codex could not read its hooks for %s: %s", dir, strings.Join(broken, "; "))
-	}
 	return out, nil
+}
+
+// sameDir reports whether Codex's cwd names dir, as given or physically.
+func sameDir(cwd, dir string) bool {
+	if cwd == dir {
+		return true
+	}
+	a, err1 := filepath.EvalSymlinks(cwd)
+	b, err2 := filepath.EvalSymlinks(dir)
+	return err1 == nil && err2 == nil && a == b
 }
 
 // codexHooksEntry is one HooksListEntry of the app-server protocol, with the
@@ -106,7 +145,7 @@ type codexHooksEntry struct {
 		Path    string `json:"path"`
 		Message string `json:"message"`
 	} `json:"errors"`
-	Hooks []struct {
+	Hooks *[]struct {
 		Key         string `json:"key"`
 		TrustStatus string `json:"trustStatus"`
 		Source      string `json:"source"`

@@ -24,7 +24,7 @@ import (
 func world(t *testing.T) (Gate, string) {
 	t.Helper()
 	home, _ := filepath.EvalSymlinks(t.TempDir())
-	return Gate{Stores: StoresFor(home, nil), Config: t.TempDir(), State: t.TempDir(), Codex: fakeCodex(t, install.FakeCodexAnswer(home)).Probe()}, home
+	return Gate{Stores: StoresFor(home, nil), Config: t.TempDir(), State: t.TempDir(), Codex: fakeCodex(t, install.FakeCodexAnswer()).Probe()}, home
 }
 
 func mkdir(t *testing.T, elem ...string) string {

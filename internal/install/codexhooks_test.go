@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/loaful/corex/internal/core"
 )
 
 // codex0178PluginModified is what Codex 0.178.0's app-server answered to
@@ -41,8 +43,11 @@ func fakeCodex(t *testing.T, answer string) FakeCodex {
 // probe asks Codex about the session's own directory.
 func TestCodexHookProbeReportsWhatCodexWouldAskAbout(t *testing.T) {
 	f := fakeCodex(t, codex0178PluginModified(t))
+	// S1-1: asked about a relative directory, Codex is asked about its
+	// absolute path (it reads a relative cwd against its own directory).
 	dir := t.TempDir()
-	got, err := f.Probe().NeedingReview(context.Background(), dir)
+	t.Chdir(filepath.Dir(dir))
+	got, err := f.Probe().NeedingReview(context.Background(), filepath.Base(dir))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,8 +78,7 @@ func TestCodexHookProbeReportsWhatCodexWouldAskAbout(t *testing.T) {
 // (its review screen counted a disabled untrusted hook on 0.178.0); trusted
 // and managed hooks ask nothing.
 func TestCodexHookProbeCountsOnlyUntrustedAndModified(t *testing.T) {
-	f := fakeCodex(t, FakeCodexAnswer("/w",
-		FakeHook{Key: "/h/.codex/hooks.json:stop:0:0", Status: "trusted", Source: "user"},
+	f := fakeCodex(t, FakeCodexAnswer(FakeHook{Key: "/h/.codex/hooks.json:stop:0:0", Status: "trusted", Source: "user"},
 		FakeHook{Key: "/w/.codex/hooks.json:session_start:0:0", Status: "untrusted", Source: "project", File: "/w/.codex/hooks.json"},
 		FakeHook{Key: "managed:pre_tool_use:0:0", Status: "managed", Source: "mdm"},
 		FakeHook{Key: "/h/.codex/config.toml:stop:0:0", Status: "modified", Source: "user"},
@@ -87,7 +91,7 @@ func TestCodexHookProbeCountsOnlyUntrustedAndModified(t *testing.T) {
 	if err != nil || len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
 		t.Fatalf("%+v %v", got, err)
 	}
-	f = fakeCodex(t, FakeCodexAnswer("/w", FakeHook{Key: "/h/.codex/hooks.json:stop:0:0", Status: "trusted", Source: "user"}))
+	f = fakeCodex(t, FakeCodexAnswer(FakeHook{Key: "/h/.codex/hooks.json:stop:0:0", Status: "trusted", Source: "user"}))
 	if got, err := f.Probe().NeedingReview(context.Background(), t.TempDir()); err != nil || len(got) != 0 {
 		t.Fatalf("all trusted: %+v %v", got, err)
 	}
@@ -103,9 +107,16 @@ func TestCodexHookProbeFailsWhenCodexCannotTell(t *testing.T) {
 	}
 	for name, c := range map[string]struct{ answer, want string }{
 		"old codex":  {`{"id":2,"error":{"code":-32601,"message":"method not found: hooks/list"}}`, "method not found"},
-		"bad source": {`{"id":2,"result":{"data":[{"cwd":"/w","hooks":[],"warnings":[],"errors":[{"path":"/h/.codex/hooks.json","message":"expected value at line 1"}]}]}}`, "/h/.codex/hooks.json: expected value"},
+		"bad source": {`{"id":2,"result":{"data":[{"cwd":"@CWD@","hooks":[],"warnings":[],"errors":[{"path":"/h/.codex/hooks.json","message":"expected value at line 1"}]}]}}`, "/h/.codex/hooks.json: expected value"},
 		"no answer":  {``, "ended before answering"},
 		"no data":    {`{"id":2,"result":{}}`, "unexpected answer"},
+		// S1-4: an answer that does not say, hook by hook, whether the
+		// asked directory's hooks are approved.
+		"no entry":       {`{"id":2,"result":{"data":[]}}`, "0 entries"},
+		"other dir":      {`{"id":2,"result":{"data":[{"cwd":"/elsewhere","hooks":[],"warnings":[],"errors":[]}]}}`, `the answer is for "/elsewhere"`},
+		"no hooks":       {`{"id":2,"result":{"data":[{"cwd":"@CWD@","warnings":[],"errors":[]}]}}`, "no hooks field"},
+		"unknown status": {`{"id":2,"result":{"data":[{"cwd":"@CWD@","hooks":[{"key":"k","trustStatus":"pending"}],"warnings":[],"errors":[]}]}}`, `trust status "pending"`},
+		"no status":      {`{"id":2,"result":{"data":[{"cwd":"@CWD@","hooks":[{"key":"k"}],"warnings":[],"errors":[]}]}}`, `trust status ""`},
 	} {
 		f := fakeCodex(t, c.answer)
 		got, err := f.Probe().NeedingReview(ctx, t.TempDir())
@@ -130,5 +141,67 @@ func TestCodexHookProbeFailsWhenCodexCannotTell(t *testing.T) {
 	}
 	if _, err := (CodexHookProbe{Bin: exit}).NeedingReview(ctx, t.TempDir()); err == nil || !strings.Contains(err.Error(), "unknown subcommand app-server") {
 		t.Fatalf("an exiting codex: %v", err)
+	}
+}
+
+// With COREX_REAL=1, the installed Codex itself judges what setup wrote,
+// in a temp HOME and CODEX_HOME: every corex hook is new to it, so each is
+// listed untrusted under the user's hooks.json, and a hook in a trusted
+// project's .codex is listed too. (Codex starts its app-server there, which
+// keeps its own state and may fetch its plugin catalog.)
+func TestRealCodexListsTheHooksSetupInstalls(t *testing.T) {
+	if os.Getenv("COREX_REAL") != "1" {
+		t.Skip("set COREX_REAL=1 to ask the installed codex")
+	}
+	probe := InstalledCodex()
+	if probe.Bin == "" {
+		t.Skip("no codex on PATH")
+	}
+	// A home of its own: setup's shared fixture hooks.json carries fields
+	// Codex refuses, and Codex then loads none of that file's hooks.
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("CODEX_HOME", filepath.Join(dir, ".codex"))
+	if err := os.MkdirAll(filepath.Join(dir, ".codex"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	agents, err := Agents([]core.Kind{core.Codex})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Setup(agents, Options{SelfBin: "/new/corex"}); err != nil {
+		t.Fatal(err)
+	}
+	real, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	project := filepath.Join(real, "work", "app")
+	if err := os.MkdirAll(filepath.Join(project, ".codex"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(project, ".codex", "hooks.json"), []byte(`{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"true"}]}]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := TrustCodexProject(filepath.Join(dir, ".codex", "config.toml"), project); err != nil {
+		t.Fatal(err)
+	}
+	got, err := probe.NeedingReview(context.Background(), project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var user, proj int
+	for _, h := range got {
+		switch {
+		case h.Status == HookUntrusted && h.Source == "user" && strings.HasPrefix(h.Key, filepath.Join(real, ".codex", "hooks.json")+":"):
+			user++
+		case h.Status == HookUntrusted && h.Source == "project" && h.Key == filepath.Join(project, ".codex", "hooks.json")+":stop:0:0":
+			proj++
+		default:
+			t.Errorf("unexpected %+v", h)
+		}
+	}
+	if user == 0 || proj != 1 {
+		t.Fatalf("%d user and %d project hooks untrusted: %+v", user, proj, got)
 	}
 }

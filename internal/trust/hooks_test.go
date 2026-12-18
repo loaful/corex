@@ -37,8 +37,7 @@ func TestTrustPreflightRefusesCodexWithUnapprovedHooks(t *testing.T) {
 		t.Fatal(err)
 	}
 	plugin := "nowledge-mem@nowledge-community:hooks/hooks.json:stop:0:0"
-	codex := fakeCodex(t, install.FakeCodexAnswer(repoDir,
-		install.FakeHook{Key: home + "/.codex/hooks.json:pre_tool_use:0:0", Status: "trusted", Source: "user"},
+	codex := fakeCodex(t, install.FakeCodexAnswer(install.FakeHook{Key: home + "/.codex/hooks.json:pre_tool_use:0:0", Status: "trusted", Source: "user"},
 		install.FakeHook{Key: plugin, Status: "modified", Source: "plugin", Plugin: "nowledge-mem@nowledge-community"},
 	))
 	g.Codex = codex.Probe()
@@ -73,9 +72,7 @@ func TestTrustPreflightRefusesCodexWithUnapprovedHooks(t *testing.T) {
 	}
 
 	// The user approves it in /hooks; Codex now reports it trusted.
-	g.Codex = fakeCodex(t, install.FakeCodexAnswer(repoDir,
-		install.FakeHook{Key: plugin, Status: "trusted", Source: "plugin", Plugin: "nowledge-mem@nowledge-community"},
-	)).Probe()
+	g.Codex = fakeCodex(t, install.FakeCodexAnswer(install.FakeHook{Key: plugin, Status: "trusted", Source: "plugin", Plugin: "nowledge-mem@nowledge-community"})).Probe()
 	if err := g.Preflight(ctx, repoDir, core.Claude, core.Codex); err != nil {
 		t.Fatalf("approved hooks: %v", err)
 	}
@@ -96,8 +93,8 @@ func TestTrustPreflightAsksAboutProjectHooksAfterAGrant(t *testing.T) {
 	}
 	project := repoDir + "/.codex/hooks.json:session_start:0:0"
 	codex := fakeCodex(t,
-		install.FakeCodexAnswer(repoDir),
-		install.FakeCodexAnswer(repoDir, install.FakeHook{Key: project, Status: "untrusted", Source: "project", File: repoDir + "/.codex/hooks.json"}),
+		install.FakeCodexAnswer(),
+		install.FakeCodexAnswer(install.FakeHook{Key: project, Status: "untrusted", Source: "project", File: repoDir + "/.codex/hooks.json"}),
 	)
 	g.Codex = codex.Probe()
 

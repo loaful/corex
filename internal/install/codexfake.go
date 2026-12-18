@@ -14,7 +14,8 @@ import (
 // Codex does, replying to initialize and then to hooks/list with an answer,
 // a whole JSON-RPC response line: its k-th run gives the k-th answer, and
 // every run after the last gives the last one. An empty answer is a Codex
-// that ends without answering. It records the directory it last ran in
+// that ends without answering; @CWD@ in an answer stands for the directory
+// hooks/list asked about. It records the directory it last ran in
 // (Cwd) and every line it read (Requests). It judges no hook itself; a test
 // that needs Codex's own judgment runs Codex.
 type FakeCodex struct {
@@ -40,9 +41,10 @@ IFS= read -r line || exit 1
 printf '%s\n' "$line" >>"$here/requests"
 IFS= read -r line || exit 1
 printf '%s\n' "$line" >>"$here/requests"
+asked=$(printf '%s\n' "$line" | sed -n 's/.*"cwds":\["\([^"]*\)"\].*/\1/p')
 printf '%s\n' '{"method":"configWarning","params":{}}'
 [ -s "$answer" ] || exit 3
-cat "$answer"
+sed "s#@CWD@#$asked#g" "$answer"
 cat >/dev/null
 `
 	for i, a := range answers {
@@ -92,9 +94,9 @@ type FakeHook struct {
 	Key, Status, Source, Plugin, File string
 }
 
-// FakeCodexAnswer is a hooks/list response line listing hooks for cwd, in
-// the shape Codex answers it.
-func FakeCodexAnswer(cwd string, hooks ...FakeHook) string {
+// FakeCodexAnswer is a hooks/list response line listing hooks for the
+// directory asked about, in the shape Codex answers it.
+func FakeCodexAnswer(hooks ...FakeHook) string {
 	list := []map[string]any{}
 	for i, h := range hooks {
 		m := map[string]any{"key": h.Key, "trustStatus": h.Status, "source": h.Source, "sourcePath": h.File,
@@ -108,7 +110,7 @@ func FakeCodexAnswer(cwd string, hooks ...FakeHook) string {
 		list = append(list, m)
 	}
 	b, _ := json.Marshal(map[string]any{"id": 2, "result": map[string]any{"data": []any{
-		map[string]any{"cwd": cwd, "hooks": list, "warnings": []string{}, "errors": []any{}},
+		map[string]any{"cwd": "@CWD@", "hooks": list, "warnings": []string{}, "errors": []any{}},
 	}}})
 	return string(b)
 }

@@ -57,7 +57,7 @@ func TestSummonOutputNamesTheFallbackHarness(t *testing.T) {
 func TestStatusCodexHookApprovalsAskCodex(t *testing.T) {
 	agents := []install.Agent{{Kind: core.Claude, HookFile: "/h/.claude/settings.json"}, {Kind: core.Codex, HookFile: "/h/.codex/hooks.json"}}
 	cwd := t.TempDir()
-	f, err := install.NewFakeCodex(t.TempDir(), install.FakeCodexAnswer(cwd, install.FakeHook{Key: "/h/.codex/hooks.json:stop:0:0", Status: "untrusted", Source: "user"}))
+	f, err := install.NewFakeCodex(t.TempDir(), install.FakeCodexAnswer(install.FakeHook{Key: "/h/.codex/hooks.json:stop:0:0", Status: "untrusted", Source: "user"}))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -22,7 +22,7 @@ func unapprovedCodexHook(t *testing.T, e *Env) {
 // any directory.
 func fakeCodex(t *testing.T, hooks ...install.FakeHook) install.CodexHookProbe {
 	t.Helper()
-	f, err := install.NewFakeCodex(t.TempDir(), install.FakeCodexAnswer("", hooks...))
+	f, err := install.NewFakeCodex(t.TempDir(), install.FakeCodexAnswer(hooks...))
 	if err != nil {
 		t.Fatal(err)
 	}
