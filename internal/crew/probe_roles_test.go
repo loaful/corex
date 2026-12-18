@@ -85,7 +85,9 @@ func TestProbeBeforeAskingRulesPresent(t *testing.T) {
 	// The design crew keeps the seal (carrying the brief's Assume: lines), the
 	// verbatim broadcast, members mailing only the lead, a debate bounded to
 	// one rebuttal round plus one for new facts, the idle-seat drop, and one
-	// closing round bound to the spec's sha256. After a round spec.md changes
+	// closing round per frozen snapshot spec.r<N>.md, answered `sign-off r<N>`
+	// with a waking reply (never a passive `--labels done` one), and the last
+	// snapshot is what is handed back. After a round spec.md changes
 	// only for located factual errors, batched per revision, never for a policy
 	// dissent, and at most three times; what is still open at the cap is
 	// reported as a known defect. It never numbers claims or votes.
@@ -97,12 +99,15 @@ func TestProbeBeforeAskingRulesPresent(t *testing.T) {
 		"one rebuttal round, and one more only when a seat brings a new `file:line` or probe fact",
 		"a split on policy or risk stays a split",
 		"One closing round",
-		"`sign-off <sha256>` or a dissent of at most five lines naming that path and sha256",
+		"round N freezes `spec.md` as `spec.r<N>.md`, never edited after",
+		"each replies with `--notify wake`, no `--labels done`",
+		"`sign-off r<N>` or a dissent of at most five lines naming `r<N>`",
+		"Hand back the last snapshot as `spec.md`",
 		"The report includes every dissent verbatim",
 		"if it idles again, the lead drops it",
 		"One closing round on the draft and one after each revision",
 		"only to fix a located factual error, never for a policy dissent",
-		"each revision fixes every located factual error then known, and needs a new round on its new sha256",
+		"each revision fixes every located factual error then known",
 		"After three revisions `spec.md` is final",
 		"each factual error still open, verbatim, as a known defect",
 	} {
@@ -110,7 +115,7 @@ func TestProbeBeforeAskingRulesPresent(t *testing.T) {
 			t.Errorf("design conventions lack %q: %s", want, design.Text)
 		}
 	}
-	for _, gone := range []string{"C1", "ledger", "Ledger", "third", "Vote", "vote", "once at most"} {
+	for _, gone := range []string{"C1", "ledger", "Ledger", "third", "Vote", "vote", "once at most", "sha256"} {
 		if strings.Contains(design.Text, gone) {
 			t.Errorf("design conventions still have %q", gone)
 		}
@@ -250,11 +255,28 @@ func TestDesignConventionsPayloadRules(t *testing.T) {
 		t.Errorf("design conventions exceed 3000-byte prompt budget: %d bytes", len(design.Text))
 	}
 	for _, want := range []string{
-		"Never cap or compress proposals or rebuttals to dodge 16 KiB",
-		"send limit is 256 KiB",
-		"16 KiB is a lossless read preview",
-		"read `full_path` or `mail read --max-body-bytes 262144`",
-		"one combined message up to 256 KiB, or one per seat on the same `--thread` with round and part count in the subject (e.g. `Broadcast 1/3`); seats start debate only after all parts arrive",
+		"Never cap or compress proposals or rebuttals: the 16 KiB read preview is lossless (`mail` guide)",
+		"each relayed verbatim in one message (past 256 KiB, one per seat on the same `--thread`, subject `Broadcast 1/3`); seats debate only after every part arrives",
+	} {
+		if !strings.Contains(design.Text, want) {
+			t.Errorf("design conventions lack %q:\n%s", want, design.Text)
+		}
+	}
+}
+
+// The report stays far under the 256 KiB artifact cap: every dissent
+// verbatim, the decision, contested splits, and a round table citing seat,
+// message ID, and verdict; proposals and rebuttals stay in the thread, and
+// `epic handback --artifact` records digests.
+func TestDesignConventionsConciseReport(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	design, ok, err := crew.Load("").Conventions("design")
+	if err != nil || !ok {
+		t.Fatalf("design conventions: ok=%v err=%v", ok, err)
+	}
+	for _, want := range []string{
+		"7. Report. The report includes every dissent verbatim, plus the decision, contested splits, and a table of seat, message ID, and verdict per round",
+		"It never inlines proposals or rebuttals (the thread keeps them) or digests (`epic handback --artifact` records them)",
 	} {
 		if !strings.Contains(design.Text, want) {
 			t.Errorf("design conventions lack %q:\n%s", want, design.Text)
