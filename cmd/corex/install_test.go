@@ -210,7 +210,7 @@ func TestInstallStatusReportsTheHooksCodexWouldAskAbout(t *testing.T) {
 	var status struct {
 		Data struct {
 			CodexHooks []struct {
-				File       string                    `json:"file"`
+				File       string `json:"file"`
 				Unapproved []struct {
 					Key    string `json:"key"`
 					Status string `json:"status"`
