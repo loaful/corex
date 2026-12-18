@@ -1982,16 +1982,17 @@ func TestRefPrefixSlashBoundary(t *testing.T) {
 	// sibling refs and exact-prefix refs are refused without touching remote or receipts.
 	refusedReceipts := filepath.Join(f.dir, "refused-receipts.jsonl")
 	for _, tc := range []struct {
-		name      string
-		refPrefix string
-		targetRef string
+		name       string
+		refPrefix  string
+		targetRef  string
+		wantReason string
 	}{
-		{name: "sibling branch rejected without trailing slash", refPrefix: "refs/heads/epic", targetRef: "refs/heads/epic-sibling"},
-		{name: "exact prefix ref rejected without child component", refPrefix: "refs/heads/epic", targetRef: "refs/heads/epic"},
-		{name: "sibling branch rejected with trailing slash", refPrefix: "refs/heads/epic/", targetRef: "refs/heads/epic-sibling"},
-		{name: "leading dot component rejected", refPrefix: "refs/heads/.hidden", targetRef: "refs/heads/epic/foo"},
-		{name: "lock component rejected", refPrefix: "refs/heads/epic.lock/", targetRef: "refs/heads/epic/foo"},
-		{name: "at-sign component rejected", refPrefix: "refs/heads/@/", targetRef: "refs/heads/epic/foo"},
+		{name: "sibling branch rejected without trailing slash", refPrefix: "refs/heads/epic", targetRef: "refs/heads/epic-sibling", wantReason: "outside allowance ref_prefix"},
+		{name: "exact prefix ref rejected without child component", refPrefix: "refs/heads/epic", targetRef: "refs/heads/epic", wantReason: "outside allowance ref_prefix"},
+		{name: "sibling branch rejected with trailing slash", refPrefix: "refs/heads/epic/", targetRef: "refs/heads/epic-sibling", wantReason: "outside allowance ref_prefix"},
+		{name: "leading dot component rejected", refPrefix: "refs/heads/.hidden", targetRef: "refs/heads/epic/foo", wantReason: "invalid ref_prefix"},
+		{name: "lock component rejected", refPrefix: "refs/heads/epic.lock/", targetRef: "refs/heads/epic/foo", wantReason: "invalid ref_prefix"},
+		{name: "at-sign component rejected", refPrefix: "refs/heads/@/", targetRef: "refs/heads/epic/foo", wantReason: "invalid ref_prefix"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			res := pub.Publish(context.Background(), Request{
@@ -2005,6 +2006,9 @@ func TestRefPrefixSlashBoundary(t *testing.T) {
 			})
 			if res.Status != StatusRefused || res.ExitCode() != 1 {
 				t.Fatalf("got status=%s exit=%d reason=%q, want refused", res.Status, res.ExitCode(), res.Reason)
+			}
+			if !strings.Contains(res.Reason, tc.wantReason) {
+				t.Fatalf("reason=%q, want substring %q", res.Reason, tc.wantReason)
 			}
 			assertNoPublishedToken(t, res)
 		})
