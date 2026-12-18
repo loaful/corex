@@ -53,6 +53,12 @@ type Registry struct {
 	// Classify maps a command's error to its code; nil keeps fault errors
 	// and makes every other error internal.
 	Classify func(error) *fault.Error
+	// Resolve turns a session or block reference that is not a full id (an
+	// Epic's or a consult's name, a unique prefix of an id) into the full
+	// id. It runs after the guard and --input, before the command, and
+	// only for a value that is no full id, so a full id costs no I/O. nil
+	// refuses every reference that is not a full id.
+	Resolve func(c *Ctx, kind Kind, ref string) (string, error)
 }
 
 // Declared flags every command of a kind gets.
@@ -330,8 +336,51 @@ func (r *Registry) Execute(ctx *Ctx, args []string) int {
 			return p.Fail(asFault(err))
 		}
 	}
+	if err := r.resolveRefs(ctx, cmd, in); err != nil {
+		return p.Fail(r.classify(err))
+	}
 	res, err := cmd.Run(ctx, in)
 	return r.emit(ctx, cmd, in, res, err)
+}
+
+// resolveRefs replaces, in place, each session or block value of in that
+// is no full id with the full id it names (Registry.Resolve), so a command
+// only ever sees full ids.
+func (r *Registry) resolveRefs(ctx *Ctx, cmd *Command, in Input) error {
+	one := func(field string, kind Kind, vals []string) error {
+		for i, v := range vals {
+			if IsFullID(kind, v) {
+				continue
+			}
+			if r.Resolve == nil {
+				return invalidInput(cmd, field, kind, bad("%s is not a full id, and nothing resolves references here", q(v)))
+			}
+			id, err := r.Resolve(ctx, kind, v)
+			if err != nil {
+				return err
+			}
+			if !IsFullID(kind, id) {
+				return fault.New(fault.Internal, "%s %s resolved to %s, which is no full id", field, q(v), q(id))
+			}
+			vals[i] = id
+		}
+		return nil
+	}
+	for _, a := range cmd.Args {
+		if a.Kind == KindSessionID || a.Kind == KindBlockID {
+			if err := one("<"+a.Name+">", a.Kind, in.Args[a.Name]); err != nil {
+				return err
+			}
+		}
+	}
+	for _, f := range cmd.Flags {
+		if f.Kind == KindSessionID || f.Kind == KindBlockID {
+			if err := one("--"+f.Name, f.Kind, in.Flags[f.Name]); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func checkAllowedFields(fields []string, allowed map[string]bool) error {

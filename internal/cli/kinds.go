@@ -26,8 +26,8 @@ const (
 	KindCrew       Kind = "crew"          // a crew name, strict
 	KindTarget     Kind = "target"        // a handle or a role (summon)
 	KindTopic      Kind = "topic"         // a skill topic
-	KindSessionID  Kind = "session_id"    // session:<uuid>
-	KindBlockID    Kind = "block_id"      // block:<uuid>
+	KindSessionID  Kind = "session_id"    // session:<uuid>, a unique prefix of one, or an Epic's name
+	KindBlockID    Kind = "block_id"      // block:<uuid>, a unique prefix of one, or a consult's name
 	KindMessageID  Kind = "message_id"    // an amq message id
 	KindEventID    Kind = "event_id"      // a producer's event id
 	KindThreadID   Kind = "thread_id"     // an amq thread id
@@ -60,19 +60,25 @@ const (
 const BodyMax = 256 << 10
 
 var (
-	handleRe   = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
-	nameRe     = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
-	uuidRe     = `[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`
-	sessionRe  = regexp.MustCompile(`^session:` + uuidRe + `$`)
-	blockRe    = regexp.MustCompile(`^block:` + uuidRe + `$`)
-	idRe       = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z_.:-]{0,127}$`)
-	threadRe   = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}(/[a-z0-9][a-z0-9_.-]{0,127})?$`)
-	fieldRe    = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
-	cursorRe   = regexp.MustCompile(`^[A-Za-z0-9_-]{1,512}$`)
-	artifactRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
-	commandRe  = regexp.MustCompile(`^[a-z][a-z-]{0,31}$`)
-	amendIDRe  = regexp.MustCompile(`^am-[1-9][0-9]{0,8}$`)
-	sha256Re   = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	handleRe  = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
+	nameRe    = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
+	uuidRe    = `[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`
+	sessionRe = regexp.MustCompile(`^session:` + uuidRe + `$`)
+	blockRe   = regexp.MustCompile(`^block:` + uuidRe + `$`)
+	// refRe is a session or block reference that is not a full id: an
+	// Epic's or a consult's name, or a bare prefix of an id's uuid. It
+	// holds no path separator, space, or escape, so a reference is only
+	// ever compared, never used as a path, before it resolves to a full id.
+	refRe        = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+	uuidPrefixRe = regexp.MustCompile(`^[0-9a-f][0-9a-f-]{0,35}$`)
+	idRe         = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z_.:-]{0,127}$`)
+	threadRe     = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}(/[a-z0-9][a-z0-9_.-]{0,127})?$`)
+	fieldRe      = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
+	cursorRe     = regexp.MustCompile(`^[A-Za-z0-9_-]{1,512}$`)
+	artifactRe   = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
+	commandRe    = regexp.MustCompile(`^[a-z][a-z-]{0,31}$`)
+	amendIDRe    = regexp.MustCompile(`^am-[1-9][0-9]{0,8}$`)
+	sha256Re     = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
 // invalid is a value that failed its kind.
@@ -139,12 +145,12 @@ func (s Value) check(v string) (string, error) {
 			return "", bad("%s is neither a handle (claude-02) nor a role (reviewer)", q(v))
 		}
 	case KindSessionID:
-		if !sessionRe.MatchString(v) {
-			return "", bad("%s is not a Rex session id: want session:<uuid>, lowercase hex", q(v))
+		if !IsRef(s.Kind, v) {
+			return "", bad("%s is not a Rex session: want session:<uuid> (lowercase hex), a unique prefix of one, or an Epic's name", q(v))
 		}
 	case KindBlockID:
-		if !blockRe.MatchString(v) {
-			return "", bad("%s is not a Rex block id: want block:<uuid>, lowercase hex", q(v))
+		if !IsRef(s.Kind, v) {
+			return "", bad("%s is not a Rex block: want block:<uuid> (lowercase hex), a unique prefix of one, or a consult's name", q(v))
 		}
 	case KindMessageID, KindEventID:
 		if !idRe.MatchString(v) {
@@ -294,6 +300,45 @@ func (s Value) check(v string) (string, error) {
 		return "", bad("has no declared kind %q", s.Kind)
 	}
 	return v, nil
+}
+
+// IsFullID reports whether v is a full id of kind (KindSessionID:
+// session:<uuid>, KindBlockID: block:<uuid>), which needs no resolving.
+func IsFullID(kind Kind, v string) bool {
+	switch kind {
+	case KindSessionID:
+		return sessionRe.MatchString(v)
+	case KindBlockID:
+		return blockRe.MatchString(v)
+	}
+	return false
+}
+
+// IsRef reports whether v may name a session or block of kind: a full id,
+// the id's scheme ("session:", "block:") and a prefix of its uuid, or a
+// reference (refRe), a name or a bare uuid prefix. Anything else is refused
+// before any I/O.
+func IsRef(kind Kind, v string) bool {
+	scheme := map[Kind]string{KindSessionID: "session:", KindBlockID: "block:"}[kind]
+	if scheme == "" {
+		return false
+	}
+	if IsFullID(kind, v) {
+		return true
+	}
+	if p, ok := strings.CutPrefix(v, scheme); ok {
+		return uuidPrefixRe.MatchString(p)
+	}
+	return refRe.MatchString(v)
+}
+
+// UUIDPrefix is the uuid prefix ref names: ref without its scheme, when
+// what is left can begin a uuid; ok is false for a ref that is no prefix
+// (a name such as login-design).
+func UUIDPrefix(kind Kind, ref string) (string, bool) {
+	scheme := map[Kind]string{KindSessionID: "session:", KindBlockID: "block:"}[kind]
+	p := strings.TrimPrefix(ref, scheme)
+	return p, uuidPrefixRe.MatchString(p)
 }
 
 // atPath checks the file of an @FILE value and keeps the @, so the value

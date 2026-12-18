@@ -229,6 +229,19 @@ true` takes `--input @FILE|-|<json>`, its arguments as one JSON object. Not
 every command that changes state has either: `mail drain` and `agent title`
 take neither flag, and refuse it as `usage` (exit 2).
 
+Wherever a command takes a session (`epic close <session>`, `--session`), it
+takes the full `session:<uuid>`, a unique prefix of it with or without the
+scheme (`session:01a28ae0-90`, `01a28ae0-90`, four characters at least), or an
+Epic's name (`epic open <name>`); a block (`consult close <block>`, `agent
+await <block>`) takes `block:<uuid>`, a unique prefix, or a consult's name.
+corex resolves each to the full id before the command runs: a name is matched
+exactly, before any prefix, and among Epics or consults of one name the open
+one wins over those that ended. A reference that names more than one exits 5
+`conflict` (`details.reason` `ambiguous_ref`, `details.candidates` each id with
+its name); one that names none exits 4 `not_found`. A name holds only
+`[A-Za-z0-9._-]`, so an Epic named with spaces is reached by its id or a
+prefix; a name that is also a verb (`epic amend list`) is that verb.
+
 The exit status says what kind of failure it was; `error.code` names it:
 
 | Exit | `error.code` | Meaning |
