@@ -109,7 +109,7 @@ func (e Env) notAgentGate(getenv func(string) string, o owner) error {
 		return fmt.Errorf("tell which agent runs this command: %w", err)
 	}
 	if anc := liveAgentAncestors(ancestors, recs, false, ""); len(anc) > 0 {
-		return o.agentRefused(anc[0].rec)
+		return o.agentRefused(anc[0])
 	}
 	fenced, err := e.fencedAgents(ancestors)
 	if err != nil {

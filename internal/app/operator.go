@@ -188,9 +188,9 @@ func (e Env) whoRuns(getenv func(string) string) (runner, error) {
 			r.others = append(r.others, a)
 		}
 	}
-	for _, m := range liveAgentAncestors(ancestors, recs, false, selfHandle) {
-		if !slices.ContainsFunc(r.others, func(o agent) bool { return o.Handle == m.rec.Handle }) {
-			r.others = append(r.others, m.rec)
+	for _, a := range liveAgentAncestors(ancestors, recs, false, selfHandle) {
+		if !slices.ContainsFunc(r.others, func(o agent) bool { return o.Handle == a.Handle }) {
+			r.others = append(r.others, a)
 		}
 	}
 	fenced, err := e.fencedAgents(ancestors)
@@ -210,15 +210,15 @@ func (e Env) whoRuns(getenv func(string) string) (runner, error) {
 // verifiedUnder checks, from this machine's facts alone, that the command
 // runs under rec's agent process, the incarnation its lease records: a pane
 // that resumed the conversation another pane's agent holds names the same
-// session and does not speak for it. Unlike Caller's check (callerUnder),
-// a lease it cannot verify here (on another machine's Rex server, or with
-// no process recorded) is refused: the Operator is decided locally or not
-// at all.
+// session and does not speak for it. Unlike Caller's check
+// (callerUnderAncestors), a lease it cannot verify here (on another machine's
+// Rex server, or with no process recorded) is refused: the Operator is decided
+// locally or not at all.
 func verifiedUnder(rec agent, session string, ancestors []proc) error {
 	if !localServer(rec.Server) || rec.pid() <= 0 {
 		return operatorRefused(GuardOperatorOnly, "the agent this command's session names (%s) runs where this machine cannot tell that the command runs under it", rec.Handle)
 	}
-	_, err := checkLocalLeaseAncestry(rec, session, ancestors, false)
+	err := checkLocalLeaseAncestry(rec, session, ancestors, false)
 	if err == nil {
 		return nil
 	}

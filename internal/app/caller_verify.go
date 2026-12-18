@@ -105,9 +105,11 @@ func (e Env) isClaudeBackgroundJob(kind core.Kind, session string) (bool, error)
 }
 
 // verifyClaudeJobShown checks whether rec (when it is a Claude Code background
-// job for session) is currently shown in its Rex pane. When no Rex client
-// reaches rec's server, it returns (claudeJobNoRex, err) where errors.Is(err,
-// ErrNoRexClient) holds so callers without Rex can fail closed.
+// job for session) is currently shown in its Rex pane. When e has no Rex client
+// configured at all (store-only Env: both Rex and RexOn nil), it returns
+// (claudeJobNoRex, ErrNoRexClient). When e has Rex configured but lacks a
+// client for rec.Server, e.envOn's ErrNoRexClient error is returned with
+// claudeJobNotBackground so callers preserve rex_unavailable.
 func (e Env) verifyClaudeJobShown(ctx context.Context, rec agent, session string) (claudeJobStatus, error) {
 	if rec.Kind != core.Claude || session == "" {
 		return claudeJobNotBackground, nil
@@ -119,11 +121,11 @@ func (e Env) verifyClaudeJobShown(ctx context.Context, rec agent, session string
 	if !isJob {
 		return claudeJobNotBackground, nil
 	}
+	if e.Rex == nil && e.RexOn == nil {
+		return claudeJobNoRex, fault.New(fault.RexUnavailable, "%v: %q", ErrNoRexClient, rec.Server).WithCause(ErrNoRexClient)
+	}
 	on, err := e.envOn(rec.Server)
 	if err != nil {
-		if errors.Is(err, ErrNoRexClient) {
-			return claudeJobNoRex, err
-		}
 		return claudeJobNotBackground, err
 	}
 	if shown, err := on.showsJob(ctx, rec.BlockID, rec, job); err != nil || !shown {
@@ -133,26 +135,26 @@ func (e Env) verifyClaudeJobShown(ctx context.Context, rec agent, session string
 }
 
 // checkLocalLeaseAncestry verifies from ancestors that this command runs under
-// rec's live local process incarnation. It returns the index of rec.pid() in
-// ancestors when verified, or *StaleLeaseError / *DuplicateSessionError when
-// not. Callers handle remote or zero-PID leases before calling.
+// rec's live local process incarnation, returning nil when verified or
+// *StaleLeaseError / *DuplicateSessionError when not. Callers handle remote or
+// zero-PID leases before calling.
 //
 // When strictStart is true, a non-zero StartTime requires a readable matching
 // start time (incarnationMatches / sameStartStrict); when false, an unreadable
 // start time does not fail the match (sameStart).
-func checkLocalLeaseAncestry(rec agent, session string, ancestors []proc, strictStart bool) (int, error) {
-	ancIdx := slices.IndexFunc(ancestors, func(p proc) bool { return p.PID == rec.pid() })
+func checkLocalLeaseAncestry(rec agent, session string, ancestors []proc, strictStart bool) error {
+	hasAnc := slices.ContainsFunc(ancestors, func(p proc) bool { return p.PID == rec.pid() })
 	startOK := sameStart(rec.lease.Incarnation)
 	if strictStart {
 		startOK = incarnationMatches(rec.lease.Incarnation)
 	}
-	if ancIdx >= 0 && startOK {
-		return ancIdx, nil
+	if hasAnc && startOK {
+		return nil
 	}
 	if reason, gone := incarnationGone(rec.Server, rec.lease.Incarnation); gone {
-		return -1, staleLeaseOf(session, rec, reason)
+		return staleLeaseOf(session, rec, reason)
 	}
-	return -1, duplicateOf(session, rec)
+	return duplicateOf(session, rec)
 }
 
 // incarnationMatches checks that inc still refers to the same process start
@@ -205,19 +207,13 @@ func nearestInAncestors(recs []agent, ancestors []proc) (agent, error) {
 	return agent{}, fmt.Errorf("this command's environment names the sessions of %v, and it descends from none of their agents", handles)
 }
 
-// ancestorAgent pairs a live agent record with its index in an ancestors slice.
-type ancestorAgent struct {
-	rec agent
-	idx int
-}
-
 // liveAgentAncestors returns the distinct live records in recs whose recorded
 // agent PID (> 1) appears in ancestors, ordered nearest-first. When localOnly
 // is true, only records on a local Rex server are included. When exclude is
 // non-empty, that handle is omitted.
-func liveAgentAncestors(ancestors []proc, recs []agent, localOnly bool, exclude core.Handle) []ancestorAgent {
-	var out []ancestorAgent
-	for idx, p := range ancestors {
+func liveAgentAncestors(ancestors []proc, recs []agent, localOnly bool, exclude core.Handle) []agent {
+	var out []agent
+	for _, p := range ancestors {
 		for _, a := range recs {
 			if !a.Live() || a.pid() <= 1 || a.pid() != p.PID {
 				continue
@@ -228,10 +224,10 @@ func liveAgentAncestors(ancestors []proc, recs []agent, localOnly bool, exclude 
 			if localOnly && !localServer(a.Server) {
 				continue
 			}
-			if slices.ContainsFunc(out, func(m ancestorAgent) bool { return m.rec.Handle == a.Handle }) {
+			if slices.ContainsFunc(out, func(o agent) bool { return o.Handle == a.Handle }) {
 				continue
 			}
-			out = append(out, ancestorAgent{rec: a, idx: idx})
+			out = append(out, a)
 		}
 	}
 	return out

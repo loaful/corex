@@ -54,9 +54,17 @@ func TestCallerVerifyLauncherHostedAndNestedConsistency(t *testing.T) {
 		}
 		e, hub := setupCodexLead(t, launcherAnc)
 
-		loc, err := e.Caller(ctx, envOf("REX_BLOCK", "block:codex-lead"))
-		if err != nil || loc.Block != "block:codex-lead" {
-			t.Fatalf("Caller(launcher-hosted codex) = %+v, %v; want block:codex-lead", loc, err)
+		for _, tc := range []struct {
+			name string
+			env  func(string) string
+		}{
+			{"REX_BLOCK", envOf("REX_BLOCK", "block:codex-lead")},
+			{"session-var", envOf("CODEX_THREAD_ID", "s-codex-lead")},
+		} {
+			loc, err := e.Caller(ctx, tc.env)
+			if err != nil || loc.Block != "block:codex-lead" {
+				t.Fatalf("Caller(%s, launcher-hosted codex) = %+v, %v; want block:codex-lead", tc.name, loc, err)
+			}
 		}
 		res, err := e.RecordAttention(ctx, envOf("CODEX_THREAD_ID", "s-codex-lead"), AttentionRequest{Reason: AttentionReasonBlocked})
 		if err != nil || !res.Added || res.By != "codex-05" {
@@ -127,8 +135,16 @@ func TestCallerVerifyLauncherHostedAndNestedConsistency(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			e, hub := setupCodexLead(t, tc.ancestors)
 
-			if loc, err := e.Caller(ctx, envOf("REX_BLOCK", "block:codex-lead")); err == nil || Classify(err).Details["reason"] != "nested_caller" {
-				t.Fatalf("Caller = %+v, %v; want nested_caller", loc, err)
+			for _, route := range []struct {
+				name string
+				env  func(string) string
+			}{
+				{"REX_BLOCK", envOf("REX_BLOCK", "block:codex-lead")},
+				{"session-var", envOf("CODEX_THREAD_ID", "s-codex-lead")},
+			} {
+				if loc, err := e.Caller(ctx, route.env); err == nil || Classify(err).Details["reason"] != "nested_caller" {
+					t.Fatalf("Caller(%s) = %+v, %v; want nested_caller", route.name, loc, err)
+				}
 			}
 			if _, err := e.RecordAttention(ctx, envOf("CODEX_THREAD_ID", "s-codex-lead"), AttentionRequest{Reason: AttentionReasonBlocked}); err == nil {
 				t.Fatal("RecordAttention succeeded under nested harness; want nested_caller")
@@ -165,8 +181,16 @@ func TestCallerVerifyLauncherHostedAndNestedConsistency(t *testing.T) {
 		e.Ancestors = func() ([]proc, error) {
 			return []proc{{PID: 9001, Name: "corex"}, {PID: 8500, Name: "agy"}, {PID: leadPID, Name: "node"}}, nil
 		}
-		if loc, err := e.Caller(ctx, envOf("REX_BLOCK", "block:agy-lead")); err == nil || Classify(err).Details["reason"] != "nested_caller" {
-			t.Fatalf("Caller(agy under node) = %+v, %v; want nested_caller", loc, err)
+		for _, route := range []struct {
+			name string
+			env  func(string) string
+		}{
+			{"REX_BLOCK", envOf("REX_BLOCK", "block:agy-lead")},
+			{"session-var", envOf("ANTIGRAVITY_CONVERSATION_ID", "s-agy-lead")},
+		} {
+			if loc, err := e.Caller(ctx, route.env); err == nil || Classify(err).Details["reason"] != "nested_caller" {
+				t.Fatalf("Caller(%s, agy under node) = %+v, %v; want nested_caller", route.name, loc, err)
+			}
 		}
 		if _, err := e.RecordAttention(ctx, envOf("ANTIGRAVITY_CONVERSATION_ID", "s-agy-lead"), AttentionRequest{Reason: AttentionReasonBlocked}); err == nil {
 			t.Fatal("RecordAttention(agy under node) succeeded; want nested_caller")
@@ -266,14 +290,23 @@ func TestCallerVerifyClaudeBackgroundJobFailClosed(t *testing.T) {
 		}
 	}
 
-	// RecordAttention with no Rex client fails closed as foreign_caller.
-	noRex := e
-	noRex.Rex = nil
-	noRex.RexOn = nil
-	if _, err := noRex.RecordAttention(ctx, envOf("CLAUDE_CODE_SESSION_ID", "s-lead"), AttentionRequest{Reason: AttentionReasonBlocked}); err == nil {
-		t.Fatal("RecordAttention(claude background job, no Rex) succeeded; want foreign_caller")
+	// RecordAttention with a store-only Env (no Rex configured) fails closed as
+	// foreign_caller; a configured Env missing a client for rec.Server preserves
+	// rex_unavailable.
+	storeOnly := e
+	storeOnly.Rex = nil
+	storeOnly.RexOn = nil
+	if _, err := storeOnly.RecordAttention(ctx, envOf("CLAUDE_CODE_SESSION_ID", "s-lead"), AttentionRequest{Reason: AttentionReasonBlocked}); err == nil {
+		t.Fatal("RecordAttention(claude background job, store-only Env) succeeded; want foreign_caller")
 	} else if code, reason := faultReason(err); code != fault.PermissionDenied || reason != "foreign_caller" {
-		t.Fatalf("RecordAttention(claude background job, no Rex) = code %q reason %q (%v); want permission_denied foreign_caller", code, reason, err)
+		t.Fatalf("RecordAttention(claude background job, store-only Env) = code %q reason %q (%v); want permission_denied foreign_caller", code, reason, err)
+	}
+	missingServer := e
+	missingServer.RexOn = func(string) Terminal { return nil }
+	if _, err := missingServer.RecordAttention(ctx, envOf("CLAUDE_CODE_SESSION_ID", "s-lead"), AttentionRequest{Reason: AttentionReasonBlocked}); err == nil {
+		t.Fatal("RecordAttention(claude background job, missing server client) succeeded; want rex_unavailable")
+	} else if f := Classify(err); f.Code != fault.RexUnavailable {
+		t.Fatalf("RecordAttention(claude background job, missing server client) = code %q (%v); want rex_unavailable", f.Code, err)
 	}
 	if rows, rings := attentionRows(t, e, hub); len(rows) != 0 || rings != 0 {
 		t.Fatalf("claude background job wrote/rang: rows=%+v rings=%d", rows, rings)

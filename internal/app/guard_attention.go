@@ -119,7 +119,7 @@ func (e Env) verifyGuardEpicAgent(getenv func(string) string) (rec agent, sessio
 		if len(ancAgents) != 1 {
 			return agent{}, "", false, false
 		}
-		rec = ancAgents[0].rec
+		rec = ancAgents[0]
 		if !incarnationMatches(rec.lease.Incarnation) {
 			return agent{}, "", false, false
 		}

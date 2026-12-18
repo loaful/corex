@@ -370,7 +370,7 @@ func verifyProcessLease(rec agent, session string, recs []agent, ancestors []pro
 		return attentionRefused("foreign_caller",
 			"the agent this command's session names (%s) runs where this machine cannot verify its lease", rec.Handle)
 	}
-	if _, err := checkLocalLeaseAncestry(rec, session, ancestors, true); err != nil {
+	if err := checkLocalLeaseAncestry(rec, session, ancestors, true); err != nil {
 		var stale *StaleLeaseError
 		if errors.As(err, &stale) {
 			return attachStaleLeaseDetails(attentionRefused("stale_lease", "%v", stale), stale)
@@ -379,7 +379,7 @@ func verifyProcessLease(rec agent, session string, recs []agent, ancestors []pro
 			WithCause(errors.Join(ErrRefused, err))
 	}
 	if others := liveAgentAncestors(ancestors, recs, false, rec.Handle); len(others) > 0 {
-		a := others[0].rec
+		a := others[0]
 		return attentionRefused("nested_caller",
 			"this command runs under another live agent (%s, %s) besides %s", a.Handle, whoIs(a), rec.Handle)
 	}

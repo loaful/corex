@@ -22,8 +22,10 @@ import (
 // the command is the nearest one's. On this machine the command must run under
 // that agent's process, the incarnation its lease records: a pane that resumed
 // the conversation while another pane's agent holds it names the same session
-// and is refused (callerUnder), so its env, drain, and send fail and never
-// touch the incumbent's mailbox. Only a command no harness runs is located by
+// and is refused (callerUnderAncestors), so its env, drain, and send fail and
+// never touch the incumbent's mailbox. A nested harness running below that
+// local agent is also refused so an unadopted child cannot borrow its parent's
+// session. Only a command no harness runs is located by
 // REX_BLOCK, and even then REX_BLOCK is checked against this process's
 // ancestry, consult fence, and live local leases so a worker, consultant, or
 // unrelated process cannot impersonate another live agent by unsetting
@@ -58,9 +60,21 @@ func (e Env) Caller(ctx context.Context, getenv func(string) string) (Location, 
 			return Location{}, err
 		}
 	}
-	rec, session := res.matched[0].rec, res.matched[0].session
-	if len(res.matched) > 1 {
-		ancestors, err := e.ancestors()
+	var (
+		rec       agent
+		session   string
+		ancestors []proc
+	)
+	if len(res.matched) == 1 {
+		rec, session = res.matched[0].rec, res.matched[0].session
+		if rec.Live() && localServer(rec.Server) && rec.pid() > 0 {
+			ancestors, err = e.ancestors()
+			if err != nil {
+				return Location{}, fmt.Errorf("tell whether this command runs under %s's agent: %w", rec.Handle, err)
+			}
+		}
+	} else {
+		ancestors, err = e.ancestors()
 		if err != nil {
 			return Location{}, fmt.Errorf("tell which of several agents runs this command: %w", err)
 		}
@@ -72,13 +86,16 @@ func (e Env) Caller(ctx context.Context, getenv func(string) string) (Location, 
 			return Location{}, err
 		}
 		session = res.matched[slices.IndexFunc(res.matched, func(m sessionMatch) bool { return m.rec.Handle == rec.Handle })].session
-		if err := callerUnderAncestors(rec, session, ancestors); err != nil {
-			return Location{}, err
-		}
-		return Location{Server: rec.Server, Block: rec.BlockID}, nil
 	}
-	if err := e.callerUnder(rec, session); err != nil {
+	if err := callerUnderAncestors(rec, session, ancestors); err != nil {
 		return Location{}, err
+	}
+	if rec.Live() && localServer(rec.Server) && rec.pid() > 0 {
+		if p, kind, nested := nestedHarness(ancestors, rec); nested {
+			return Location{}, fault.New(fault.PermissionDenied, "this command runs under a nested %s harness (pid %d) below %s, so it cannot use %s's session", kind, p.PID, rec.Handle, rec.Handle).
+				WithCause(ErrRefused).With("reason", "nested_caller").
+				WithHint("a nested agent has no identity of its own until a hook adopts it in a pane; its parent agent runs the command")
+		}
 	}
 	return Location{Server: rec.Server, Block: rec.BlockID}, nil
 }
