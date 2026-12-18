@@ -62,29 +62,53 @@ func validateFullRef(ref string) error {
 	return nil
 }
 
-// validateRefPrefix checks that prefix is safe for prefix-matching full refs.
-func validateRefPrefix(prefix string) error {
+// normalizeRefPrefix validates prefix against git ref rules and returns its
+// slash-terminated namespace form so coverage checks always enforce a path
+// component boundary (for example, "refs/heads/epic" -> "refs/heads/epic/").
+func normalizeRefPrefix(prefix string) (string, error) {
 	if !strings.HasPrefix(prefix, "refs/") {
-		return fmt.Errorf("invalid ref_prefix %q: must start with refs/", prefix)
+		return "", fmt.Errorf("invalid ref_prefix %q: must start with refs/", prefix)
 	}
 	if strings.Contains(prefix, "..") || strings.Contains(prefix, "//") || strings.Contains(prefix, "@{") {
-		return fmt.Errorf("invalid ref_prefix %q: forbidden sequence", prefix)
+		return "", fmt.Errorf("invalid ref_prefix %q: forbidden sequence", prefix)
 	}
 	for i := 0; i < len(prefix); i++ {
 		c := prefix[i]
 		if c <= 0x20 || c == 0x7f {
-			return fmt.Errorf("invalid ref_prefix %q: control or space character", prefix)
+			return "", fmt.Errorf("invalid ref_prefix %q: control or space character", prefix)
 		}
 		switch c {
 		case '~', '^', ':', '?', '*', '[', '\\':
-			return fmt.Errorf("invalid ref_prefix %q: forbidden character %q", prefix, c)
+			return "", fmt.Errorf("invalid ref_prefix %q: forbidden character %q", prefix, c)
 		}
 	}
-	return nil
+	trimmed := strings.TrimSuffix(prefix, "/")
+	parts := strings.Split(trimmed, "/")
+	if len(parts) < 2 {
+		return "", fmt.Errorf("invalid ref_prefix %q: needs ref namespace", prefix)
+	}
+	for _, p := range parts {
+		if p == "" || p == "@" || strings.HasPrefix(p, ".") || strings.HasSuffix(p, ".lock") {
+			return "", fmt.Errorf("invalid ref_prefix %q: invalid component %q", prefix, p)
+		}
+	}
+	return trimmed + "/", nil
+}
+
+// refPrefixMatches reports whether targetRef lies strictly below prefix on a
+// slash component boundary.
+func refPrefixMatches(targetRef, prefix string) bool {
+	if prefix == "" {
+		return false
+	}
+	if !strings.HasSuffix(prefix, "/") {
+		prefix += "/"
+	}
+	return strings.HasPrefix(targetRef, prefix)
 }
 
 // normalizeAllowance validates all fields of a and returns a copy with
-// lowercase-normalized OIDs.
+// slash-normalized RefPrefix and lowercase-normalized OIDs.
 func normalizeAllowance(a Allowance) (Allowance, error) {
 	if strings.TrimSpace(a.GrantSHA256) == "" {
 		return Allowance{}, fmt.Errorf("allowance missing grant_sha256")
@@ -102,12 +126,14 @@ func normalizeAllowance(a Allowance) (Allowance, error) {
 			return Allowance{}, fmt.Errorf("allowance base: %w", err)
 		}
 	}
+	out := a
 	if a.RefPrefix != "" {
-		if err := validateRefPrefix(a.RefPrefix); err != nil {
+		prefix, err := normalizeRefPrefix(a.RefPrefix)
+		if err != nil {
 			return Allowance{}, fmt.Errorf("allowance: %w", err)
 		}
+		out.RefPrefix = prefix
 	}
-	out := a
 	if a.OpenedBase != "" {
 		oid, err := validateOID(a.OpenedBase)
 		if err != nil {
@@ -151,7 +177,7 @@ func checkAllowanceCovers(a Allowance, targetRef string) (isBase bool, refusal s
 		}
 		return true, ""
 	}
-	if a.RefPrefix != "" && strings.HasPrefix(targetRef, a.RefPrefix) {
+	if refPrefixMatches(targetRef, a.RefPrefix) {
 		return false, ""
 	}
 	return false, fmt.Sprintf("ref %s is outside allowance ref_prefix %q", targetRef, a.RefPrefix)
