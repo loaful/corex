@@ -56,12 +56,24 @@ func TestMailListsTextColumns(t *testing.T) {
 				"created": "2026-11-17T18:41:43Z", "box": "new", "kind": "review_response", "priority": "normal", "snippet": strings.Repeat("long body text ", 13)},
 			[]string{"BOX", "CREATED", "FROM", "KIND", "SUBJECT", "ID", "review S1", "2026-11-17T18-41-43.284Z_pid65763_92afbd15"},
 			[]string{"long body text", "p2p/claude-03__codex-02", "SNIPPET"}, "snippet"},
+		// One long subject is cut in its cell; the id beside it stays whole.
+		{[]string{"mail", "list"},
+			map[string]any{"id": "2026-11-17T18-41-43.284Z_pid65763_92afbd15", "from": "codex-02", "subject": "review " + strings.Repeat("s", 1000),
+				"created": "2026-11-17T18:41:43Z", "box": "new", "kind": "review_response"},
+			[]string{"review sss", "s…", "2026-11-17T18-41-43.284Z_pid65763_92afbd15"},
+			[]string{strings.Repeat("s", 60)}, "subject"},
 		{[]string{"mail", "dlq", "list"},
 			map[string]any{"id": "dlq_1797627044453057000_20426_0b9e8408656d", "original_id": "bad", "original_file": "bad.md", "failure_reason": "parse_error",
 				"failure_detail": "missing frontmatter start", "failure_time": "2026-12-18T20:50:44Z", "retry_count": 0, "retry_state": "ready", "retry_pending": false,
 				"retry_delivered": false, "box": "new", "path": "/Users/x/.agent-mail/agents/b/dlq/new/dlq_1797627044453057000_20426_0b9e8408656d.md"},
 			[]string{"FAILURE_REASON", "parse_error", "RETRY_STATE", "dlq_1797627044453057000_20426_0b9e8408656d"},
 			[]string{"/Users/x/.agent-mail", "missing frontmatter start", "RETRY_PENDING"}, "path"},
+		// A detail of several lines the table leaves out keeps the table.
+		{[]string{"mail", "dlq", "list"},
+			map[string]any{"id": "dlq_1", "original_id": "bad", "failure_reason": "parse_error", "failure_detail": "line 1\nline 2",
+				"failure_time": "2026-12-18T20:50:44Z", "retry_count": 0, "retry_state": "ready", "box": "new"},
+			[]string{"FAILURE_REASON", "dlq_1  "},
+			[]string{"id:", "line 1", "failure_reason:"}, "failure_detail"},
 	} {
 		r := declared(t, func(_ *cli.Ctx, in cli.Input) (cli.Result, error) {
 			page, err := cli.Page([]map[string]any{c.item, c.item}, in, "t")
@@ -100,6 +112,8 @@ func TestMailListsTextColumns(t *testing.T) {
 // narrative cut to a clean line, then the worktrees not yet released, and
 // the registry's footer under it.
 func TestEpicListText(t *testing.T) {
+	const slotPath = "/tmp/repository name  with  spaces/corex\x1b[2J"
+	slotNextAction := "the slot still holds a lease for claude-03: once it is released, run git-slot -C '/tmp/repository name  with  spaces/corex' park 'epic/x-2' --json, then corex epic refresh"
 	pct := 50
 	at := time.Date(2026, 12, 18, 9, 30, 0, 0, time.UTC)
 	epics := []app.CockpitEpic{
@@ -112,7 +126,10 @@ func TestEpicListText(t *testing.T) {
 	}
 	r := declared(t, func(_ *cli.Ctx, in cli.Input) (cli.Result, error) {
 		page, err := cli.Page(epics, in, "t")
-		data := epicPage{List: page, Hub: "/Users/x/me", Slots: []app.EpicSlot{{State: "kept", Branch: "epic/x-1", Path: "/w/slot-02", SessionID: "session:01a28acc-955d-7c31-bf31-44eaba648b0e", Next: "corex epic diff"}}}
+		data := epicPage{List: page, Hub: "/Users/x/me", Slots: []app.EpicSlot{
+			{State: "kept", Branch: "epic/x-1", Path: "/w/slot-02", SessionID: "session:01a28acc-955d-7c31-bf31-44eaba648b0e", Next: "corex epic diff"},
+			{State: "held", Branch: "epic/x-2", Path: slotPath, SessionID: "session:01a28acc-955d-7c31-bf31-44eaba648b0e", Next: slotNextAction},
+		}}
 		return cli.Result{Data: data, Human: data.text}, err
 	}, "epic", "list")
 	code, text := runAs(r, out.Human, "epic", "list", "--limit", "2")
@@ -120,7 +137,9 @@ func TestEpicListText(t *testing.T) {
 		t.Fatalf("exit %d %s", code, text)
 	}
 	for _, w := range []string{"NAME", "SESSION", "PROGRESS", "corex-owl-31", "hand_back", "2/4 (50%)", "#3 ", "S1 in review", "owlery-owl-45",
-		"Epic worktrees not yet released:", "epic/x-1", "hub: /Users/x/me", "Showing 2 of 3 items (truncated); next cursor: "} {
+		"Epic worktrees not yet released:", "epic/x-1", "hub: /Users/x/me", "Showing 2 of 3 items (truncated); next cursor: ",
+		// A path and a next action print whole, spaces kept, controls escaped.
+		"    path: /tmp/repository name  with  spaces/corex\\u001b[2J\n", "    next: " + slotNextAction + "\n"} {
 		if !strings.Contains(text, w) {
 			t.Errorf("text lacks %q:\n%s", w, text)
 		}

@@ -441,6 +441,7 @@ func (r *Registry) emit(ctx *Ctx, cmd *Command, in Input, res Result, err error)
 	}
 	data, human := res.Data, res.Human
 	var fieldOrder []string
+	var width int
 	if cmd.Fields {
 		fields, strict := cmd.DefaultFields, false
 		if in.Has("fields") {
@@ -461,11 +462,11 @@ func (r *Registry) emit(ctx *Ctx, cmd *Command, in Input, res Result, err error)
 		switch {
 		case human != nil:
 			human = withListFooter(human, res.Data)
-		case fieldOrder == nil:
-			fieldOrder = cmd.HumanFields
+		case fieldOrder == nil && cmd.HumanFields != nil:
+			fieldOrder, width = cmd.HumanFields, HumanCellWidth
 		}
 	}
-	return p.Emit(out.Response{Data: data, Warnings: warnings, Incomplete: res.Incomplete, Human: human, FieldOrder: fieldOrder})
+	return p.Emit(out.Response{Data: data, Warnings: warnings, Incomplete: res.Incomplete, Human: human, FieldOrder: fieldOrder, CellWidth: width})
 }
 
 // withListFooter is a list command's own text rendering, followed by the

@@ -90,6 +90,10 @@ type Flag struct {
 	Help string `json:"help"`
 }
 
+// HumanCellWidth is the most runes a HumanFields cell shows: a full id fits,
+// and a long subject or reason ends in "…" rather than widen every row.
+const HumanCellWidth = 60
+
 // Command is one public command: its words, declaration, and handler.
 type Command struct {
 	Path       []string `json:"-"`
@@ -121,15 +125,16 @@ type Command struct {
 	// DefaultFields is the projection without --fields.
 	DefaultFields []string `json:"default_fields,omitempty"`
 	// HumanFields are a list's columns in text without --fields: the few
-	// a person reads, while the JSON keeps every field. A command whose
-	// Result renders its own text needs none.
+	// a person reads, each cell cut to HumanCellWidth runes, while the JSON
+	// keeps every field and value. A command whose Result renders its own
+	// text needs none.
 	HumanFields []string `json:"-"`
-	Doc           bool     `json:"document,omitempty"`
-	Stream        bool     `json:"stream,omitempty"`
-	Examples      []string
-	Guardrails    []string
-	Result        string                                 `json:"result"`
-	Run           func(c *Ctx, in Input) (Result, error) `json:"-"`
+	Doc         bool     `json:"document,omitempty"`
+	Stream      bool     `json:"stream,omitempty"`
+	Examples    []string
+	Guardrails  []string
+	Result      string                                 `json:"result"`
+	Run         func(c *Ctx, in Input) (Result, error) `json:"-"`
 }
 
 // Name is the command's words joined: "agent list".

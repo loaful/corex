@@ -89,6 +89,10 @@ type Response struct {
 	// FieldOrder, when non-empty, sets the column or key order for the generic
 	// text renderer (used when --fields is passed in human mode).
 	FieldOrder []string
+	// CellWidth, when non-zero, cuts each cell of the generic text table to
+	// that many runes, ending in "…", so one long free-text value cannot
+	// push the other columns off the screen. The JSON keeps every value.
+	CellWidth int
 }
 
 // Printer prints the results of one invocation.
@@ -138,7 +142,7 @@ func (p Printer) Emit(r Response) int {
 				p.diag("print: %v", err)
 			}
 		} else {
-			if err := renderText(p.Stdout, r.Data, r.FieldOrder); err != nil {
+			if err := renderText(p.Stdout, r.Data, r.FieldOrder, r.CellWidth); err != nil {
 				p.diag("print: %v", err)
 			}
 		}

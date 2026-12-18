@@ -3,9 +3,11 @@ package main
 import (
 	"fmt"
 	"io"
+	"strings"
 	"text/tabwriter"
 
 	"github.com/loaful/corex/internal/cli"
+	"github.com/loaful/corex/internal/out"
 )
 
 // cell is a record's text as one table cell: one clean line of at most n
@@ -16,6 +18,15 @@ func cell(s string, n int) string {
 		return "-"
 	}
 	return s
+}
+
+// whole is s as it is, every rune kept (spaces too), with each control,
+// newline and tab included, escaped so it stays one inert line.
+func whole(s string) string {
+	if s == "" {
+		return "-"
+	}
+	return strings.NewReplacer("\n", `\n`, "\t", `\t`).Replace(out.Visible(s))
 }
 
 // text is epic list for a person: one row per Epic (its name, session,
@@ -52,18 +63,19 @@ func (p epicPage) text(w io.Writer) error {
 		}
 	}
 	if len(p.Slots) > 0 {
+		// A worktree's path and next action are what the operator copies
+		// and runs: each prints whole, on a line of its own.
 		fmt.Fprintln(w, "\nEpic worktrees not yet released:")
-		tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
-		fmt.Fprintln(tw, "  STATE\tBRANCH\tPATH\tSESSION\tNEXT")
 		for _, s := range p.Slots {
-			fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\t%s\n", cell(s.State, 20), cell(s.Branch, 80), cell(s.Path, 200), cell(s.SessionID, 64), cell(s.Next, 120))
-		}
-		if err := tw.Flush(); err != nil {
-			return err
+			fmt.Fprintf(w, "  %s  %s  %s\n", cell(s.State, 20), cell(s.Branch, 80), cell(s.SessionID, 64))
+			fmt.Fprintf(w, "    path: %s\n", whole(s.Path))
+			if s.Next != "" {
+				fmt.Fprintf(w, "    next: %s\n", whole(s.Next))
+			}
 		}
 	}
 	if p.Hub != "" {
-		fmt.Fprintf(w, "\nhub: %s\n", cell(p.Hub, 400))
+		fmt.Fprintf(w, "\nhub: %s\n", whole(p.Hub))
 	}
 	return nil
 }
