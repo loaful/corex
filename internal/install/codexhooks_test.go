@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -59,7 +60,8 @@ func TestCodexHookProbeReportsWhatCodexWouldAskAbout(t *testing.T) {
 			t.Errorf("%+v", h)
 		}
 	}
-	if real, _ := filepath.EvalSymlinks(dir); f.Cwd() != real {
+	real, _ := filepath.EvalSymlinks(dir)
+	if f.Cwd() != real {
 		t.Errorf("codex ran in %q, want %q", f.Cwd(), real)
 	}
 	var list struct {
@@ -69,8 +71,31 @@ func TestCodexHookProbeReportsWhatCodexWouldAskAbout(t *testing.T) {
 		} `json:"params"`
 	}
 	reqs := strings.Split(strings.TrimSpace(f.Requests()), "\n")
-	if len(reqs) != 3 || json.Unmarshal([]byte(reqs[2]), &list) != nil || list.Method != "hooks/list" || len(list.Params.Cwds) != 1 || list.Params.Cwds[0] != dir {
+	if len(reqs) != 3 || json.Unmarshal([]byte(reqs[2]), &list) != nil || list.Method != "hooks/list" || len(list.Params.Cwds) != 1 || list.Params.Cwds[0] != real {
 		t.Fatalf("requests:\n%s", f.Requests())
+	}
+}
+
+// S1-1 follow-up: Codex is asked about the directory the OS resolves, where
+// a symlink is followed before the ".." after it, not the path cleaned as
+// text (here <tmp>/repo, a different directory).
+func TestCodexHookProbeAsksAboutThePhysicalDirectory(t *testing.T) {
+	root, _ := filepath.EvalSymlinks(t.TempDir())
+	for _, d := range []string{"repo", "nested/leaf", "nested/repo"} {
+		if err := os.MkdirAll(filepath.Join(root, d), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(root, "nested", "leaf"), filepath.Join(root, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	f := fakeCodex(t, FakeCodexAnswer())
+	if _, err := f.Probe().NeedingReview(context.Background(), root+"/linked/../repo"); err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(root, "nested", "repo")
+	if f.Cwd() != want || !strings.Contains(f.Requests(), `"cwds":["`+want+`"]`) {
+		t.Fatalf("codex ran in %q and was asked:\n%s\nwant %s", f.Cwd(), f.Requests(), want)
 	}
 }
 
@@ -179,6 +204,10 @@ func TestRealCodexListsTheHooksSetupInstalls(t *testing.T) {
 	project := filepath.Join(real, "work", "app")
 	if err := os.MkdirAll(filepath.Join(project, ".codex"), 0o700); err != nil {
 		t.Fatal(err)
+	}
+	// Its own git root, so a checkout around TMPDIR is not the project.
+	if out, err := exec.Command("git", "init", "-q", project).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
 	}
 	if err := os.WriteFile(filepath.Join(project, ".codex", "hooks.json"), []byte(`{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"true"}]}]}}`), 0o600); err != nil {
 		t.Fatal(err)

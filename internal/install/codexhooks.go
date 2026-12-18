@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -77,9 +78,7 @@ func (p CodexHookProbe) NeedingReview(ctx context.Context, dir string) ([]CodexH
 	if p.Timeout <= 0 {
 		p.Timeout = codexProbeTimeout
 	}
-	// Codex reads a relative cwd against its own directory, and a project
-	// it cannot find loads no project hooks.
-	dir, err := filepath.Abs(dir)
+	dir, err := physicalDir(dir)
 	if err != nil {
 		return nil, err
 	}
@@ -92,6 +91,21 @@ func (p CodexHookProbe) NeedingReview(ctx context.Context, dir string) ([]CodexH
 		return nil, fmt.Errorf("%s hooks/list for %s: %w", p.Bin, dir, err)
 	}
 	return out, nil
+}
+
+// physicalDir is the directory a process started in dir runs in. Codex
+// reads a relative cwd against its own directory, and a project it cannot
+// find loads no project hooks; and the OS follows a symlink before a ".."
+// after it, which filepath.Abs, cleaning the path as text, does not.
+func physicalDir(dir string) (string, error) {
+	if !filepath.IsAbs(dir) {
+		wd, err := os.Getwd()
+		if err != nil {
+			return "", err
+		}
+		dir = wd + string(filepath.Separator) + dir
+	}
+	return filepath.EvalSymlinks(dir)
 }
 
 // codexReviews reads the answer for dir: exactly one entry, for dir, every
