@@ -120,8 +120,10 @@ func (r *Registry) groupHelp(group []string) Help {
 	if len(group) == 0 {
 		b.WriteString("\nOff a terminal (or with --json) every command prints one v:2 JSON envelope line on stdout\n" +
 			"and nothing on stderr: {ok, v, data, error, meta, warnings}. --text forces text.\n" +
-			"`corex <noun> --help` lists a noun's verbs; `corex schema` describes every\n" +
-			"command offline, and `corex schema errors` lists the error codes and exit statuses.\n")
+			"`corex <noun> --help` (or `corex help <noun> [verb]`) lists a noun's verbs; `corex schema`\n" +
+			"describes every command offline, and `corex schema errors` lists the error codes and exit\n" +
+			"statuses. `corex --version` prints the version; `corex completion bash|zsh|fish` prints a\n" +
+			"shell completion script, the script itself in every mode (never an envelope).\n")
 	}
 	return Help{Command: name, Text: b.String(), Commands: infos}
 }

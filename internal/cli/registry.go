@@ -255,6 +255,9 @@ func (r *Registry) Execute(ctx *Ctx, args []string) int {
 	if g.JSON && g.Text {
 		return p.Fail(Usage(nil, "--json and --text pick opposite output modes: give one").WithHint("run `corex --help`"))
 	}
+	if v, ok := versionFlag(args); ok && r.Find("version") != nil {
+		args = v
+	}
 	var words []string
 	for _, a := range args {
 		if strings.HasPrefix(a, "-") {
@@ -278,11 +281,22 @@ func (r *Registry) Execute(ctx *Ctx, args []string) int {
 			return r.emitHelp(p, r.groupHelp(group))
 		}
 		if len(words) > k {
-			kind := "command"
-			if k > 0 {
-				kind = "verb for corex " + strings.Join(group, " ")
+			return p.Fail(r.unknownWord(group, words[k]))
+		}
+		bare := true
+		for _, a := range args[len(words):] {
+			if a == "--json" || a == "--text" {
+				continue
 			}
-			return p.Fail(groupUsage(group, "unknown %s %s", kind, q(words[k])))
+			if strings.HasPrefix(a, "-") {
+				return p.Fail(r.unknownGroupFlag(group, a))
+			}
+			bare = false
+			break
+		}
+		if p.Mode == out.Human && bare {
+			// A person who types a bare noun (or nothing) wants its verbs.
+			return r.emitHelp(p, r.groupHelp(group))
 		}
 		if k == 0 {
 			return p.Fail(groupUsage(nil, "corex needs a command"))
@@ -305,7 +319,7 @@ func (r *Registry) Execute(ctx *Ctx, args []string) int {
 					cmd.Name(), strings.Join(subs, ", "), cmd.Signature()))
 			}
 		}
-		return p.Fail(asFault(err))
+		return p.Fail(r.childHint(cmd, args[n:], asFault(err)))
 	}
 	switch cmd.Guard {
 	case GuardHuman:
@@ -564,7 +578,7 @@ func (c *Command) parse(words []string) (Input, error) {
 		name, val, hasVal := strings.Cut(w[2:], "=")
 		f := c.flag(name)
 		if f == nil {
-			return in, Usage(c, "unknown flag --%s", Visible(name))
+			return in, c.unknownFlag(name)
 		}
 		canon := f.Name
 		if f.Kind == KindBool {

@@ -194,7 +194,19 @@ in `1st-pi`) already expose task tracking with no extra setting.
 Every command is a noun and a verb (`corex agent list`); no
 command keeps an earlier name. `corex --help` lists the nouns,
 `corex <noun> --help` their verbs, and `<noun> <verb> --help` the
-arguments, flags, guardrails, result, and two examples. `corex
+arguments, flags, guardrails, result, and two examples; `corex help <noun>
+[verb]` is the same page, and on a terminal a bare `corex` or `corex <noun>`
+prints it too (off one it stays a `usage` error, exit 2). `corex --version`
+and `-V` are `corex version`. A mistyped noun, verb, or flag stays a `usage`
+error whose hint and `details.suggestions` name what it may have meant
+(`corex agnet` suggests `corex agent`). `corex completion bash|zsh|fish`
+prints a completion script for every noun, verb, flag, and enum value, and
+for files and directories where a value is one (`--flag=value` and `@FILE`
+too); like `agent env --sh` it prints the script itself whatever the mode,
+never an envelope
+(`source <(corex completion bash)`; `corex completion zsh >
+"${fpath[1]}/_corex"`; `corex completion fish >
+~/.config/fish/completions/corex.fish`). `corex
 schema` describes every command offline, `schema <noun> <verb>` one, and
 `schema errors` the error codes.
 
@@ -210,7 +222,7 @@ schema` describes every command offline, `schema <noun> <verb>` one, and
 | `stream` | `events`, `panel` |
 | `install` | `setup`, `status`, `remove` |
 | `skill` | `list`, `show` |
-| top level | `schema`, `version` |
+| top level | `schema`, `version`, `help`, `completion` |
 
 Off a terminal, or with `--json`, a command prints one JSON line on stdout
 and nothing on stderr: `{"ok":true,"v":2,"data":{…},"meta":{"verb":…},"warnings":[]}`,
@@ -220,7 +232,8 @@ is `{items, total, truncated, next_cursor}`, and `--fields` keeps only the
 fields you name. On a terminal a command prints text; `--text` forces text
 anywhere, and for a document (`skill show`, `crew show`, `agent join`) it
 prints the markdown itself. `stream events` and `stream panel` print the
-`schema: 1` NDJSON frames once connected. Warnings travel in `warnings`, not
+`schema: 1` NDJSON frames once connected, and `completion <shell>` its script
+in every mode. Warnings travel in `warnings`, not
 on stderr. A command whose `schema <command>` says `"supports_dry_run":
 true` takes `--dry-run`, which runs every check and resolves the target,
 then writes, sends, and launches nothing (a Codex hook check still starts
