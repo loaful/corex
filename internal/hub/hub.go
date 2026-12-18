@@ -51,7 +51,7 @@ func Canonical(dir string) (string, error) {
 	return filepath.EvalSymlinks(abs)
 }
 
-// Dirs resolves the Hub directories.
+// Dirs resolves the Hub directories: ME_HUB when set, else ConfiguredDirs.
 func Dirs(getenv func(string) string) ([]Dir, error) {
 	if v := getenv("ME_HUB"); v != "" {
 		p, err := Canonical(v)
@@ -60,6 +60,13 @@ func Dirs(getenv func(string) string) ([]Dir, error) {
 		}
 		return []Dir{{Path: p, Source: SourceEnv}}, nil
 	}
+	return ConfiguredDirs(getenv)
+}
+
+// ConfiguredDirs resolves the user's configured Hub directories without
+// consulting the caller-controlled ME_HUB environment variable: the hub_dirs
+// of config.toml, else $HOME/me when that directory exists.
+func ConfiguredDirs(getenv func(string) string) ([]Dir, error) {
 	configured, err := Configured(getenv)
 	if err != nil {
 		return nil, err

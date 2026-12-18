@@ -17,6 +17,7 @@ import (
 	"github.com/loaful/corex/internal/amq"
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/crew"
+	"github.com/loaful/corex/internal/hub"
 	"github.com/loaful/corex/internal/store"
 )
 
@@ -621,6 +622,16 @@ func TestSummonExplicitHarnessSkipsAPeerOfAnotherKind(t *testing.T) {
 // join runs while the harness is looked up (pickHarness), after reserve.
 func TestSummonJoinPersonalRaceRefusesBeforeLaunch(t *testing.T) {
 	e, term, loc := summonWorld(t)
+	xdg := t.TempDir()
+	e.Getenv = func(k string) string {
+		if k == "XDG_CONFIG_HOME" {
+			return xdg
+		}
+		return ""
+	}
+	if _, err := hub.Add(e.Getenv, workDir(t, e, "app"), false); err != nil {
+		t.Fatal(err)
+	}
 	e.Crews = func(string) crew.Library { return crew.Load("") }
 	installed := installedOnly(core.Codex, core.Agy, core.Claude)
 	joined := false

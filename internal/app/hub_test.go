@@ -17,6 +17,7 @@ import (
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/crew"
 	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/hub"
 	"github.com/loaful/corex/internal/rex"
 	"github.com/loaful/corex/internal/store"
 )
@@ -38,12 +39,19 @@ func hubWorld(t *testing.T) (Env, *fakeTerm, string) {
 	}
 	e := realAmqEnv(t, term)
 	e.Crews = func(string) crew.Library { return testCrews() }
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	xdg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", xdg)
 	e.Getenv = func(k string) string {
-		if k == "ME_HUB" {
+		switch k {
+		case "ME_HUB":
 			return hubDir
+		case "XDG_CONFIG_HOME":
+			return xdg
 		}
 		return ""
+	}
+	if _, err := hub.Add(e.Getenv, hubDir, false); err != nil {
+		t.Fatal(err)
 	}
 	for _, b := range []string{"block:a", "block:b", "block:c"} {
 		term.fgs[b] = rex.Process{PID: os.Getpid(), Name: "pi", Cwd: hubDir}

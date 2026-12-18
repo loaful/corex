@@ -20,6 +20,32 @@ func (e Env) HubDirs() ([]hub.Dir, error) {
 	return hub.Dirs(e.Getenv)
 }
 
+// ConfiguredHubDirs resolves the user's configured Hub directories without
+// consulting caller-controlled ME_HUB: config.toml hub_dirs, else $HOME/me.
+// An Env without Getenv has none.
+func (e Env) ConfiguredHubDirs() ([]hub.Dir, error) {
+	if e.Getenv == nil {
+		return nil, nil
+	}
+	return hub.ConfiguredDirs(e.Getenv)
+}
+
+// configuredHubOf returns the HubKey for the configured Hub directory that
+// contains cwd on server (symlinks resolved), without consulting ME_HUB and
+// without falling back to the first Hub directory.
+func (e Env) configuredHubOf(server, cwd string) (key core.HubKey, in bool, err error) {
+	dirs, err := e.ConfiguredHubDirs()
+	if err != nil || len(dirs) == 0 {
+		return "", false, err
+	}
+	for _, d := range dirs {
+		if sameOrWithin(cwd, d.Path) {
+			return core.NewHubKey(server, d.Path), true, nil
+		}
+	}
+	return "", false, nil
+}
+
 // hubOf is the Hub a personal agent working in cwd on server belongs to:
 // the Hub directory cwd is in (symlinks resolved, so a repository linked
 // under the Hub is not in it), else the first Hub directory; in is whether
