@@ -107,12 +107,9 @@ func readMessage(r io.Reader, body func(Header, io.Reader) error) (Header, error
 		headerReaders.Put(br)
 	}()
 	br.Reset(io.LimitReader(r, MaxMessage))
-	line, err := br.ReadSlice('\n')
-	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, bufio.ErrBufferFull) {
+	if ok, err := readOpeningFence(br); err != nil {
 		return Header{}, err
-	}
-	// A first line longer than the buffer is no "---json" line.
-	if err != nil && errors.Is(err, bufio.ErrBufferFull) || string(bytes.TrimRight(line, "\r\n")) != "---json" {
+	} else if !ok {
 		return Header{}, errors.New("message has no JSON header")
 	}
 	dec := json.NewDecoder(br)
@@ -142,6 +139,31 @@ func readMessage(r io.Reader, body func(Header, io.Reader) error) (Header, error
 			return h, nil
 		}
 		return h, body(h, &rest)
+	}
+}
+
+// readOpeningFence reads the first line of a message from br, however long,
+// reporting whether it is "---json" with only CRs before its newline (or
+// the end), as amq writes it.
+func readOpeningFence(br *bufio.Reader) (bool, error) {
+	ok, first := true, true
+	for {
+		chunk, err := br.ReadSlice('\n')
+		if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, bufio.ErrBufferFull) {
+			return false, err
+		}
+		if first {
+			// A buffer holds far more than the fence: it is all in the first chunk.
+			var found bool
+			chunk, found = bytes.CutPrefix(chunk, []byte("---json"))
+			ok, first = found, false
+		}
+		if len(bytes.TrimRight(chunk, "\r\n")) > 0 {
+			ok = false
+		}
+		if !errors.Is(err, bufio.ErrBufferFull) {
+			return ok, nil
+		}
 	}
 }
 

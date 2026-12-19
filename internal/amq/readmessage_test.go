@@ -85,24 +85,28 @@ func TestReadMessageMatchesThePriorRead(t *testing.T) {
 	header := `{"schema":1,"id":"m","from":"codex-01","to":["claude-02"],"thread":"t","subject":"s","created":"2026-12-18T00:00:00Z","labels":["corex"],"context":{"corex":{"token":"abc"}}}`
 	big := `{"schema":1,"id":"m","from":"a","to":["b"],"thread":"t","subject":"` + strings.Repeat("x", 9000) + `","created":"2026-12-18T00:00:00Z","labels":[]}`
 	cases := map[string]string{
-		"plain":                    "---json\n" + header + "\n---\nbody\n",
-		"crlf":                     "---json\r\n" + header + "\r\n---\r\nbody\r\n",
-		"a header over 4 KB":       "---json\n" + big + "\n---\n" + strings.Repeat("b", 5000),
-		"spaces before the fence":  "---json\n" + header + " \t\r\n \n---\nbody",
-		"a body starting with ---": "---json\n" + header + "\n---\n---\nmore",
-		"the fence right after":    "---json\n" + header + "---body",
-		"no body":                  "---json\n" + header + "\n---",
-		"pretty-printed header":    "---json\n{\n  \"schema\": 1,\n  \"id\": \"m\"\n}\n---\n\nbody",
-		"no header":                "hello\n",
-		"empty":                    "",
-		"only the opening line":    "---json",
-		"an unclosed header":       "---json\n" + header + "\n",
-		"a fence of two dashes":    "---json\n" + header + "\n--",
-		"garbage after the header": "---json\n" + header + "\nxx---\n",
-		"bad json":                 "---json\n{\"schema\":\n---\n",
-		"a long first line":        strings.Repeat("-", 5000) + "\n" + header + "\n---\n",
-		"opening line then eof":    "---json\n",
-		"a second object":          "---json\n" + header + header + "\n---\n",
+		"plain":                     "---json\n" + header + "\n---\nbody\n",
+		"crlf":                      "---json\r\n" + header + "\r\n---\r\nbody\r\n",
+		"a header over 4 KB":        "---json\n" + big + "\n---\n" + strings.Repeat("b", 5000),
+		"spaces before the fence":   "---json\n" + header + " \t\r\n \n---\nbody",
+		"a body starting with ---":  "---json\n" + header + "\n---\n---\nmore",
+		"the fence right after":     "---json\n" + header + "---body",
+		"no body":                   "---json\n" + header + "\n---",
+		"pretty-printed header":     "---json\n{\n  \"schema\": 1,\n  \"id\": \"m\"\n}\n---\n\nbody",
+		"no header":                 "hello\n",
+		"empty":                     "",
+		"only the opening line":     "---json",
+		"an unclosed header":        "---json\n" + header + "\n",
+		"a fence of two dashes":     "---json\n" + header + "\n--",
+		"garbage after the header":  "---json\n" + header + "\nxx---\n",
+		"bad json":                  "---json\n{\"schema\":\n---\n",
+		"a long first line":         strings.Repeat("-", 5000) + "\n" + header + "\n---\n",
+		"a fence with many CRs":     "---json" + strings.Repeat("\r", 5000) + "\n" + header + "\n---\nbody",
+		"a long fence then text":    "---json" + strings.Repeat("\r", 5000) + "x\n" + header + "\n---\nbody",
+		"a fence with CRs then eof": "---json" + strings.Repeat("\r", 9000),
+		"a fence with a CR inside":  "---js\ron\n" + header + "\n---\n",
+		"opening line then eof":     "---json\n",
+		"a second object":           "---json\n" + header + header + "\n---\n",
 	}
 	for name, msg := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -113,7 +117,7 @@ func TestReadMessageMatchesThePriorRead(t *testing.T) {
 		})
 	}
 	// And any message built from those parts, cut anywhere.
-	parts := []string{"---json", "\n", "\r\n", header, big, " ", "\t", "---", "--", "-", "body", "{", "}", "x"}
+	parts := []string{"---json", "\n", "\r\n", header, big, " ", "\t", "---", "--", "-", "body", "{", "}", "x", strings.Repeat("\r", 4500)}
 	rng := rand.New(rand.NewPCG(13, 33))
 	for i := 0; i < 3000; i++ {
 		var b strings.Builder
