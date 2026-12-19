@@ -102,7 +102,8 @@ func (e NotGranted) Error() string {
 // under the book's lock, Claude's key is set false and Codex's
 // trust_level = "trusted" is removed, then the grant leaves the book, and a
 // line with "action":"revoke" goes to logs/trust.log. dir is matched by its
-// project root when it exists, else by its absolute path as written. The
+// project root when it exists (or by itself, granted before it was part of
+// a repository), else by its absolute path as written. The
 // book does not record who set a store's key, so a trust the user gave in
 // Claude or Codex before the grant is cleared too. A store that fails
 // leaves the grant in the book, so running it again finishes the job.
@@ -117,19 +118,22 @@ func (g Gate) PreviewRevoke(dir string) (Revocation, error) {
 }
 
 func (g Gate) revoke(ctx context.Context, dir string, preview bool) (Revocation, error) {
-	dir, key, err := grantKey(dir)
+	dir, keys, err := grantKeys(dir)
 	if err != nil {
 		return Revocation{Dir: dir}, err
 	}
-	r := Revocation{Dir: dir, Root: key}
+	r := Revocation{Dir: dir, Root: keys[0]}
 	if g.Stores.Home == "" {
 		return r, errors.New("no home directory, so folder trust cannot be revoked")
 	}
 	err = g.change(ctx, func(b *book) error {
-		if !slices.ContainsFunc(b.Grants, func(gr Grant) bool { return gr.Root == key }) {
-			return NotGranted{Dir: dir, Root: key}
+		i := slices.IndexFunc(keys, func(k string) bool {
+			return slices.ContainsFunc(b.Grants, func(gr Grant) bool { return gr.Root == k })
+		})
+		if i < 0 {
+			return NotGranted{Dir: dir, Root: keys[0]}
 		}
-		got, err := g.revokeGrant(ctx, b, key, preview)
+		got, err := g.revokeGrant(ctx, b, keys[i], preview)
 		got.Dir = dir
 		r = got
 		return err
@@ -140,22 +144,23 @@ func (g Gate) revoke(ctx context.Context, dir string, preview bool) (Revocation,
 	return r, g.logRevoke(r)
 }
 
-// grantKey is dir (physical when it exists) and the root a grant of it is
-// kept under: its project's root when dir exists, else its absolute path
-// as written (a project deleted already).
-func grantKey(dir string) (string, string, error) {
+// grantKeys is dir (physical when it exists) and the roots a grant of it
+// may be kept under, in the order tried: its project's root, then the
+// directory itself (granted before a parent became a repository); for a
+// directory deleted already, its absolute path as written.
+func grantKeys(dir string) (string, []string, error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
-		return dir, "", err
+		return dir, nil, err
 	}
 	if _, err := os.Stat(abs); err != nil {
-		return abs, abs, nil
+		return abs, []string{abs}, nil
 	}
 	p, err := Resolve(abs)
 	if err != nil {
-		return abs, "", err
+		return abs, nil, err
 	}
-	return p.Dir, p.Root, nil
+	return p.Dir, slices.Compact([]string{p.Root, p.Dir}), nil
 }
 
 // revokeGrant revokes root's grant in b, which the caller holds under the

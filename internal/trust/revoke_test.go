@@ -107,9 +107,9 @@ func TestTrustRevokeUndoesAGrant(t *testing.T) {
 		t.Errorf("pi argv %q", pi)
 	}
 	var doc struct {
-		NumStartups int                        `json:"numStartups"`
+		NumStartups int                       `json:"numStartups"`
 		Projects    map[string]map[string]any `json:"projects"`
-		ZLast       string                     `json:"zLast"`
+		ZLast       string                    `json:"zLast"`
 	}
 	raw, _ := os.ReadFile(g.Stores.Claude)
 	if err := json.Unmarshal(raw, &doc); err != nil {
@@ -385,5 +385,26 @@ func TestTrustRootRemoveRevokesOnlyItsGrants(t *testing.T) {
 	rows := logRows(t, g)
 	if n := len(rows); n != 6 || rows[4]["action"] != "revoke" || rows[5]["action"] != "revoke" || rows[4]["dir"] != nil {
 		t.Errorf("log %v", rows)
+	}
+}
+
+// A directory granted on its own before a parent became a repository is
+// still revoked by naming it, though its project root is now the parent's.
+func TestTrustRevokeFindsAGrantMadeBeforeItsRepository(t *testing.T) {
+	g, home := world(t)
+	ctx := context.Background()
+	parent := mkdir(t, home, "p")
+	dir := mkdir(t, parent, "notes")
+	if _, err := g.Grant(ctx, dir, "explicit"); err != nil {
+		t.Fatal(err)
+	}
+	gitInit(t, parent)
+	r, err := g.Revoke(ctx, dir)
+	if err != nil || r.Root != dir || r.Claude != "revoked" {
+		t.Fatalf("%+v %v", r, err)
+	}
+	var ng NotGranted
+	if _, err := g.Revoke(ctx, dir); !errors.As(err, &ng) || ng.Root != parent {
+		t.Fatalf("a second revoke: %v", err)
 	}
 }
