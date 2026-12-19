@@ -80,3 +80,25 @@ func TestSessionAndEpicTopicsSeatRetentionAndSummonResolution(t *testing.T) {
 		}
 	}
 }
+
+// A done-labelled reply to a request wakes the requester, and the wake
+// example no longer suggests `--labels done` defaults to waking (the
+// 53-minute passive stall).
+func TestMailTopicReplyNotifyRules(t *testing.T) {
+	tp, ok := guide.Find("mail")
+	if !ok {
+		t.Fatal("missing mail topic")
+	}
+	flat := strings.Join(strings.Fields(tp.Markdown), " ")
+	if strings.Contains(flat, "(or --labels done)") {
+		t.Error("the mail topic's wake example still says (or --labels done)")
+	}
+	for _, want := range []string{
+		"Without `--notify`, non-urgent `--labels done` wakes the sender of a `question`, `review_request`, or `todo`, else it is passive",
+		"--notify wake --body \"<update>\" # todo/status",
+	} {
+		if !strings.Contains(flat, want) {
+			t.Errorf("mail topic lacks %q", want)
+		}
+	}
+}

@@ -53,12 +53,13 @@ the user's call.
 
 Reply when a message asks a question, requests work, or expects a verdict; a
 terminal ack ("thanks", "done") needs none. Replying to `todo` or `status`
-infers kind `status`, so pass `--notify wake|passive`, non-urgent `--labels done`
-(defaults passive), or a non-status `--kind`:
+infers kind `status`, so pass `--notify wake|passive`, non-urgent `--labels done`,
+or a non-status `--kind`. Without `--notify`, non-urgent `--labels done` wakes
+the sender of a `question`, `review_request`, or `todo`, else it is passive:
 
 ```bash
-corex mail reply --id <id> --body "<answer>"                    # question/review_request
-corex mail reply --id <id> --notify wake --body "<update>"      # todo/status (or --labels done)
+corex mail reply --id <id> --body "<answer>"                # question/review_request
+corex mail reply --id <id> --notify wake --body "<update>"  # todo/status
 ```
 
 ## Send
@@ -85,11 +86,10 @@ with `hub send` (the `epic` topic). A consultant (`consult open`) mails only
 personal agents of its Hub, and they it (`personal_consultant_same_hub`).
 
 A request kind (`question`, `review_request`, `todo`) to several recipients
-opens one obligation per recipient. Every `status` send (and inferred-status
-reply, except non-urgent `--labels done` above) requires `--notify wake` or
-`--notify passive` (FYI; never with `--priority urgent`; passive-only mail does
-not block Stop or wake idle turns). Send FYIs as `--kind status --notify
-passive` or `decision`. Use `--follow-up <dur>` / `--news-within <dur>` for
+opens one obligation per recipient. Any other `status` send or reply
+requires `--notify wake` or `--notify passive` (FYI, or kind `decision`;
+never with `--priority urgent`; passive-only mail does not block Stop or wake
+idle turns). Use `--follow-up <dur>` / `--news-within <dur>` for
 single-recipient sender reminders (not consultants or wakerless Pi harnesses),
 with `--reminder-notify wake|passive`. `--refs <id>,...` names related messages
 without granting read access.

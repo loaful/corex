@@ -130,7 +130,7 @@ holds its harness's seat, convenes the rest with
 hands them back byte for byte:
 
 ```bash
-corex epic handback @report.md --artifact spec.md=@/tmp/design/spec.md --artifact 01-cache.md=@/tmp/design/01-cache.md
+corex epic handback @report.md --artifact spec.md=@/tmp/design/spec.r2.md --artifact 01-cache.md=@/tmp/design/01-cache.md
 corex epic artifacts <session_id> --seq 2
 corex epic materialize <session_id> --into <dir> --seq 2   # --seq 0 is the latest
 ```
