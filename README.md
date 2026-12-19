@@ -984,8 +984,14 @@ credential, or authorization, whatever the JSON value's type, and corex's own
 `Authorization` headers; environment variables whose name holds TOKEN, SECRET,
 PASSWORD, PASSWD, API_KEY, KEY, CREDENTIAL, or AUTH; GitHub, GitLab,
 Anthropic, OpenAI, Slack, and AWS token shapes; private key blocks, across
-lines and across a rotation too), its control characters are shown as escapes, and a line
-over 4 KiB is cut with a marker. `corex logs export --out FILE [NAME...]`
+lines and across a rotation too, and a key body whose BEGIN rotated away
+when its END follows), its control characters are shown as escapes, and a
+line over 4 KiB is cut with a marker. JSON in a line, whole or starting
+anywhere in it, is decoded and redacted by its structure: a secret key's
+whole value at any depth, JSON inside JSON strings, and the value after a
+secret flag in an argv array; JSON that does not decode is hidden from a
+secret-looking key to the end of the line; a quoted value is read to its
+closing quote, escapes honoured. `corex logs export --out FILE [NAME...]`
 writes a `.tar.gz` holding `manifest.json` (the corex version, `created_at`,
 the state directory with your home as `~`, and each file's name, size in the
 bundle and on disk, mtime, and the bundled bytes' sha256) and `logs/<name>`
