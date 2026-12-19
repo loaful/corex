@@ -830,11 +830,9 @@ func (g Gate) Args(dir string, argv []string) []string {
 // physical), if any.
 func Under(roots []Root, path string) (string, bool) {
 	for _, r := range roots {
-		rel, err := filepath.Rel(r.Path, path)
-		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			continue
+		if fsutil.StrictlyWithin(r.Path, path) {
+			return r.Path, true
 		}
-		return r.Path, true
 	}
 	return "", false
 }

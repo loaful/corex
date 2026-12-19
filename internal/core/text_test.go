@@ -1,6 +1,10 @@
 package core
 
-import "testing"
+import (
+	"strings"
+	"testing"
+	"unicode/utf8"
+)
 
 func TestLineClean(t *testing.T) {
 	tests := []struct {
@@ -137,5 +141,46 @@ func TestHidesText(t *testing.T) {
 				t.Fatalf("HidesText(%U) = %v, want %v", tc.r, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestIsPreviewStripRuneUnifiesMarksAndZeroWidth(t *testing.T) {
+	for _, r := range []rune{0x00, '\n', 0x1b, 0x7f, 0x80, 0x9f, 0x200b, 0x200c, 0x200d, 0x200e, 0x200f, 0x061c, 0x202a, 0x202e, 0x2060, 0x2066, 0x2069, 0xfeff} {
+		if !IsPreviewStripRune(r) {
+			t.Errorf("IsPreviewStripRune(%U) = false, want true", r)
+		}
+	}
+	for _, r := range []rune{' ', 'a', 'é', '中', 0x2028, 0x2029} {
+		if IsPreviewStripRune(r) {
+			t.Errorf("IsPreviewStripRune(%U) = true, want false", r)
+		}
+	}
+}
+
+func TestStripANSIAndSingleLinePreviews(t *testing.T) {
+	if got := StripANSI("a\x1b[31mred\x1b[0m \x1b]0;title\x07ok"); got != "ared ok" {
+		t.Fatalf("StripANSI = %q, want %q", got, "ared ok")
+	}
+
+	dirty := "  \x1b[32mhello\x1b[0m\u202e\u200e\u061c\n\tworld\u200b\u200f\ufeff  "
+	if got, trunc := PreviewLine(dirty, 160); got != "hello world" || trunc {
+		t.Fatalf("PreviewLine(dirty) = %q, %v; want %q, false", got, trunc, "hello world")
+	}
+	if got := SnippetLine(dirty, 160); got != "hello world" {
+		t.Fatalf("SnippetLine(dirty) = %q, want %q", got, "hello world")
+	}
+
+	if got, trunc := PreviewLine("abc", 0); got != "" || trunc {
+		t.Fatalf("PreviewLine(0) = %q, %v; want empty, false", got, trunc)
+	}
+	if got, trunc := PreviewLine("ab", 1); got != "…" || !trunc {
+		t.Fatalf("PreviewLine(1) = %q, %v; want …, true", got, trunc)
+	}
+	over := strings.Repeat("中", 165)
+	if got, trunc := PreviewLine(over, 160); !trunc || utf8.RuneCountInString(got) != 160 || !strings.HasSuffix(got, "…") {
+		t.Fatalf("PreviewLine(over) = len=%d trunc=%v got=%q", utf8.RuneCountInString(got), trunc, got)
+	}
+	if got := SnippetLine(over, 160); utf8.RuneCountInString(got) != 160 || strings.HasSuffix(got, "…") {
+		t.Fatalf("SnippetLine(over) = len=%d got=%q", utf8.RuneCountInString(got), got)
 	}
 }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,6 +14,7 @@ import (
 	"github.com/loaful/corex/internal/amq"
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/fsutil"
 	"github.com/loaful/corex/internal/store"
 )
 
@@ -81,7 +81,7 @@ func ParseNotify(r NotifyRequest) (Notify, error) {
 		n.personal = h
 	}
 	if r.Hub != "" {
-		hub, err := resolvedDir(r.Hub)
+		hub, err := fsutil.ResolvePath(r.Hub)
 		if err != nil {
 			return Notify{}, fmt.Errorf("%w: --hub: %v", ErrUsage, err)
 		}
@@ -123,33 +123,6 @@ func oneLine(s string, max int) string {
 		cut--
 	}
 	return s[:cut]
-}
-
-// resolvedDir is dir made absolute with its symlinks resolved.
-func resolvedDir(dir string) (string, error) {
-	abs, err := filepath.Abs(dir)
-	if err != nil {
-		return "", err
-	}
-	return filepath.EvalSymlinks(abs)
-}
-
-// sameOrWithin reports whether path is root or below it, after resolving
-// path's symlinks (root is resolved already). A path that cannot be resolved
-// (its directory is gone) is within nothing.
-func sameOrWithin(path, root string) bool {
-	if path == "" {
-		return false
-	}
-	real, err := resolvedDir(path)
-	if err != nil {
-		return false
-	}
-	rel, err := filepath.Rel(root, real)
-	if err != nil {
-		return false
-	}
-	return rel == "." || rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 // Statuses of a NotifyResult.
@@ -306,7 +279,7 @@ func (e Env) livePersonals(ctx context.Context, n Notify) ([]agent, error) {
 			if err != nil {
 				return nil, err
 			}
-			if hub != "" && hub.Dir() != n.hub || hub == "" && !sameOrWithin(r.Cwd, n.hub) {
+			if hub != "" && hub.Dir() != n.hub || hub == "" && !fsutil.SameOrWithin(r.Cwd, n.hub) {
 				continue
 			}
 			// The entry's Hub is on one server: its personal agents run

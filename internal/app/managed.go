@@ -11,11 +11,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/loaful/corex/internal/fault"
 
@@ -508,7 +506,7 @@ func passiveDigest(header map[string]any, body string) map[string]any {
 		return s
 	}
 	id := str("id")
-	preview, truncated := passivePreview(body, passivePreviewMaxRunes)
+	preview, truncated := core.PreviewLine(body, passivePreviewMaxRunes)
 	digest := map[string]any{
 		"id":        id,
 		"from":      str("from"),
@@ -525,57 +523,6 @@ func passiveDigest(header map[string]any, body string) map[string]any {
 		digest["priority"] = p
 	}
 	return digest
-}
-
-var passiveAnsiRe = regexp.MustCompile(`\x1b(\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\)|[@-Z\\-_])`)
-
-// passivePreview collapses body to a single clean line of at most maxRunes
-// runes (including a trailing ellipsis when truncated), stripping ANSI escapes,
-// control characters, bidi overrides, and zero-width characters.
-func passivePreview(s string, maxRunes int) (string, bool) {
-	if maxRunes <= 0 {
-		return "", false
-	}
-	s = strings.ToValidUTF8(s, "")
-	s = passiveAnsiRe.ReplaceAllString(s, "")
-	clean := make([]rune, 0, min(len(s), maxRunes+1))
-	space := false
-	for _, r := range s {
-		if isStripRune(r) || unicode.IsSpace(r) {
-			if unicode.IsSpace(r) && len(clean) > 0 {
-				space = true
-			}
-			continue
-		}
-		if space {
-			clean = append(clean, ' ')
-			space = false
-			if len(clean) > maxRunes {
-				break
-			}
-		}
-		clean = append(clean, r)
-		if len(clean) > maxRunes {
-			break
-		}
-	}
-	if len(clean) <= maxRunes {
-		return string(clean), false
-	}
-	if maxRunes == 1 {
-		return "…", true
-	}
-	return string(clean[:maxRunes-1]) + "…", true
-}
-
-func isStripRune(r rune) bool {
-	if r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) {
-		return true
-	}
-	if (r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069) || r == 0x200e || r == 0x200f || r == 0x061c {
-		return true
-	}
-	return r == 0x200b || r == 0x200c || r == 0x200d || r == 0x2060 || r == 0xfeff
 }
 
 func (m managed) printDrainedForTurn(drained, passive []map[string]any, rem DrainRemaining, asJSON bool) error {

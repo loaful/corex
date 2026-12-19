@@ -6,11 +6,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/loaful/corex/internal/amq"
 	"github.com/loaful/corex/internal/app"
+	"github.com/loaful/corex/internal/fsutil"
 	"github.com/loaful/corex/internal/rex"
 	"github.com/loaful/corex/internal/store"
 	"github.com/loaful/corex/internal/trust"
@@ -178,28 +178,13 @@ func trustBookCheck(gate trust.Gate) runtimeCheck {
 		c.Fix = "run `corex install setup`, and remove the state directory only once this check is ok"
 		return c
 	}
-	if dirWithin(gate.Config, gate.State) {
+	if fsutil.DirWithin(gate.Config, gate.State) {
 		c.Status, c.Summary = "warn", fmt.Sprintf("the folder-trust book %s lives in the state directory %s: removing that directory removes the book", book, gate.State)
 		c.Fix = "point XDG_CONFIG_HOME or COREX_HOME elsewhere so the config and state directories are apart"
 		return c
 	}
 	c.Status, c.Summary = "ok", "book "+book
 	return c
-}
-
-// dirWithin reports whether dir is base or inside it, both resolved through
-// symbolic links; false when either cannot be resolved.
-func dirWithin(dir, base string) bool {
-	d, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		return false
-	}
-	b, err := filepath.EvalSymlinks(base)
-	if err != nil {
-		return false
-	}
-	rel, err := filepath.Rel(b, d)
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 // setupState is install setup's part in the adapter's own directories: it

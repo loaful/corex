@@ -149,6 +149,7 @@ func TestSnippet(t *testing.T) {
 		"hello\n\nworld":                 "hello world",
 		"a\x1b[31mred\x1b[0m b":          "ared b",
 		"x‮evil​!":                       "xevil!",
+		"a\u200eb\u200fc\u061cd":         "abcd",
 		strings.Repeat("é", 300):         strings.Repeat("é", 200),
 		"  lead\ttab ":                   "lead tab",
 		"bell\x07 and \x1b]0;title\x07x": "bell and x",

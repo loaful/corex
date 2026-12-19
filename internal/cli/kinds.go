@@ -9,7 +9,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/loaful/corex/internal/core"
 )
@@ -456,35 +455,8 @@ func ParseDurationBounded(s string, maxD time.Duration) (time.Duration, error) {
 }
 
 // Snippet is s as one clean line of at most n runes: control, ANSI, bidi,
-// and zero-width characters removed, whitespace runs folded to one space.
+// directional marks, and zero-width characters removed, whitespace runs folded
+// to one space.
 func Snippet(s string, n int) string {
-	s = strings.ToValidUTF8(s, "")
-	s = ansiRe.ReplaceAllString(s, "")
-	var b strings.Builder
-	space := false
-	count := 0
-	for _, r := range s {
-		if core.HidesText(r) || unicode.IsSpace(r) {
-			if r == '\n' || r == '\t' || r == ' ' || unicode.IsSpace(r) {
-				space = b.Len() > 0
-			}
-			continue
-		}
-		if space {
-			if count >= n {
-				break
-			}
-			b.WriteByte(' ')
-			count++
-			space = false
-		}
-		if count >= n {
-			break
-		}
-		b.WriteRune(r)
-		count++
-	}
-	return b.String()
+	return core.SnippetLine(s, n)
 }
-
-var ansiRe = regexp.MustCompile(`\x1b(\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\)|[@-Z\\-_])`)

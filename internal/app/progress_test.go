@@ -14,6 +14,7 @@ import (
 
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/fsutil"
 	"github.com/loaful/corex/internal/store"
 )
 
@@ -279,12 +280,12 @@ func TestCockpitEpicListProgressAndIncludeClosed(t *testing.T) {
 	}
 
 	// Seed closed Epics in Hub A (2h ago, 48h ago), Hub B (1h ago), and unlinked (1h ago).
-	hubAResolved, err := resolvedDir(hubA)
+	hubAResolved, err := fsutil.ResolvePath(hubA)
 	if err != nil {
 		t.Fatal(err)
 	}
 	hubB := t.TempDir()
-	hubBResolved, err := resolvedDir(hubB)
+	hubBResolved, err := fsutil.ResolvePath(hubB)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -462,11 +463,11 @@ func TestCockpitClosedAccessFollowsGrantsAtCloseAndExcludesClosedFromDefault(t *
 	now := time.Date(2026, 11, 27, 15, 0, 0, 0, time.UTC)
 	e.Now = func() time.Time { return now }
 
-	hubA, err := resolvedDir(t.TempDir())
+	hubA, err := fsutil.ResolvePath(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	hubB, err := resolvedDir(t.TempDir())
+	hubB, err := fsutil.ResolvePath(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -665,7 +666,7 @@ func TestCloseEpicOpIDPreservesClosedArchiveAcrossCrashAndReplay(t *testing.T) {
 	now := time.Date(2026, 11, 27, 16, 0, 0, 0, time.UTC)
 	e.Now = func() time.Time { return now }
 
-	hubDir, err := resolvedDir(t.TempDir())
+	hubDir, err := fsutil.ResolvePath(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -795,7 +796,7 @@ func TestCloseEpicOpIDPreservesClosedArchiveAcrossCrashAndReplay(t *testing.T) {
 	// and Hub B both hold links, KillSession fails, Hub B explicitly unlinks
 	// while the Epic is still live, and then the operator retries X. Hub B MUST
 	// NOT regain archived access on retry while Hub A MUST see the archived row.
-	hubD, err := resolvedDir(t.TempDir())
+	hubD, err := fsutil.ResolvePath(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

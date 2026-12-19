@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/fsutil"
 	"github.com/loaful/corex/internal/store"
 )
 
@@ -718,19 +719,19 @@ func (e Env) recordRelease(a *store.SlotAcquisition, rel slotRelease) {
 // as dir is of top, resolved, and refused when it is missing or resolves
 // outside the slot (a symlink the slot's commit tracks).
 func withinSlot(slot, top, dir string) (string, error) {
-	rel, err := filepath.Rel(top, dir)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+	rel, ok := fsutil.RelWithin(top, dir)
+	if !ok {
 		return "", fmt.Errorf("the Epic's dir %s is not inside its repository %s", dir, top)
 	}
-	root, err := filepath.EvalSymlinks(slot)
+	root, err := fsutil.ResolvePath(slot)
 	if err != nil {
 		return "", fmt.Errorf("the Epic's worktree %s: %w", slot, err)
 	}
-	lead, err := filepath.EvalSymlinks(filepath.Join(root, rel))
+	lead, err := fsutil.ResolvePath(filepath.Join(root, rel))
 	if err != nil {
 		return "", refusal(fault.FailedPrecondition, "worktree_dir_missing", "the Epic's dir %s has no counterpart in its worktree %s: %v", rel, root, err)
 	}
-	if lead != root && !strings.HasPrefix(lead, root+string(filepath.Separator)) {
+	if !fsutil.ContainsPath(root, lead) {
 		return "", refusal(fault.FailedPrecondition, "worktree_dir_outside", "the Epic's dir %s resolves to %s in its worktree, outside %s", rel, lead, root)
 	}
 	return lead, nil

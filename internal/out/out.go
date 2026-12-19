@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/fault"
 )
 
@@ -357,7 +358,7 @@ func Visible(s string) string {
 		switch {
 		case r == '\n' || r == '\t':
 			b.WriteRune(r)
-		case r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) || bidi(r):
+		case core.IsControlRune(r) || core.IsBidiControl(r):
 			fmt.Fprintf(&b, "\\u%04x", r)
 		default:
 			b.WriteRune(r)
@@ -365,8 +366,6 @@ func Visible(s string) string {
 	}
 	return b.String()
 }
-
-func bidi(r rune) bool { return r >= 0x202a && r <= 0x202e || r >= 0x2066 && r <= 0x2069 }
 
 var secretRe = regexp.MustCompile(`(?i)((?:token|secret|password|passwd|api[_-]?key|authorization|COREX_SUMMON)\s*[=:]\s*)("[^"]*"|\S+)`)
 

@@ -449,3 +449,26 @@ func TestAmqPreflightEnforcesMinVersion(t *testing.T) {
 		})
 	}
 }
+
+func TestTrustBookCheckFollowsSymlinkBeforeParent(t *testing.T) {
+	base := t.TempDir()
+	physState := filepath.Join(base, "real-state")
+	cfgDir := filepath.Join(physState, "config")
+	lexicalParent := filepath.Join(base, "lexical")
+	for _, d := range []string{cfgDir, lexicalParent} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := filepath.Join(lexicalParent, "link")
+	if err := os.Symlink(cfgDir, link); err != nil {
+		t.Fatal(err)
+	}
+	// State path traverses a symlink before "..": lexically lexicalParent,
+	// physically physState (which contains cfgDir).
+	stateViaSymlink := link + string(filepath.Separator) + ".."
+	c := trustBookCheck(trust.Gate{Config: cfgDir, State: stateViaSymlink})
+	if c.Status != "warn" || !strings.Contains(c.Summary, "lives in the state directory") {
+		t.Fatalf("trustBookCheck(%q in %q) = %+v, want warn about state directory", cfgDir, stateViaSymlink, c)
+	}
+}

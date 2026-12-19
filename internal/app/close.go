@@ -12,6 +12,7 @@ import (
 	"github.com/loaful/corex/internal/amq"
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/detect"
+	"github.com/loaful/corex/internal/fsutil"
 	"github.com/loaful/corex/internal/rex"
 	"github.com/loaful/corex/internal/store"
 )
@@ -310,7 +311,7 @@ func (e Env) closeEpic(ctx context.Context, op Operator, r CloseRequest, settle 
 		if c.me, err = e.gatewayEndpoint(*op.Agent); err != nil {
 			return res, err
 		}
-		if c.hubDir != "" && c.me.Hub.Dir() != c.hubDir && !dirWithin(op.Agent.Cwd, c.hubDir) {
+		if c.hubDir != "" && c.me.Hub.Dir() != c.hubDir && !fsutil.DirWithin(op.Agent.Cwd, c.hubDir) {
 			return res, refusal(fault.PermissionDenied, "refused", "%s does not work in %s", op.Agent.Handle, r.Hub)
 		}
 	}
