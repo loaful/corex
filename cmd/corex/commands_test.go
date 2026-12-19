@@ -1434,14 +1434,26 @@ esac
 		t.Fatalf("refused replies delivered to codex-01: %v", ids)
 	}
 
-	// Dry-run and live non-urgent --labels done on inferred status (todo) and explicit status.
-	for _, preview := range [][]string{
-		{"mail", "reply", "--id", todoSent.ID, "--labels", "done", "--body", "finished", "--dry-run"},
-		{"mail", "reply", "--id", todoSent.ID, "--notify", "wake", "--body", "update", "--dry-run"},
-		{"mail", "reply", "--id", qSent.ID, "--kind", "status", "--labels", "done", "--body", "closed", "--dry-run"},
+	// Dry-run and live non-urgent --labels done on inferred status (todo) and
+	// explicit status: answering a request wakes its sender, and the dry-run
+	// says so.
+	for _, c := range []struct {
+		args   []string
+		notify string
+	}{
+		{[]string{"mail", "reply", "--id", todoSent.ID, "--labels", "done", "--body", "finished", "--dry-run"}, "wake"},
+		{[]string{"mail", "reply", "--id", todoSent.ID, "--notify", "wake", "--body", "update", "--dry-run"}, "wake"},
+		{[]string{"mail", "reply", "--id", todoSent.ID, "--notify", "passive", "--labels", "done", "--body", "fyi", "--dry-run"}, "passive"},
+		{[]string{"mail", "reply", "--id", qSent.ID, "--kind", "status", "--labels", "done", "--body", "closed", "--dry-run"}, "wake"},
 	} {
-		if code, env := machine(t, preview...); code != 0 {
-			t.Errorf("%v: exit %d %+v", preview, code, env.Error)
+		code, env := machine(t, c.args...)
+		var p struct {
+			Would struct {
+				Notify string `json:"notify"`
+			} `json:"would"`
+		}
+		if code != 0 || json.Unmarshal(env.Data, &p) != nil || p.Would.Notify != c.notify {
+			t.Errorf("%v: exit %d %+v %s, want would.notify %q", c.args, code, env.Error, env.Data, c.notify)
 		}
 	}
 
@@ -1451,7 +1463,7 @@ esac
 	if code, env := machine(t, "mail", "reply", "--id", todoSent.ID, "--labels", "done", "--body", "finished"); code != 0 || json.Unmarshal(env.Data, &doneRep) != nil || doneRep.ID == "" {
 		t.Fatalf("reply todo --labels done: exit %d %+v %s", code, env.Error, env.Data)
 	}
-	if h, err := amq.ReadHeader(root, "codex-01", amq.BoxUnread, doneRep.ID); err != nil || h.Kind != "status" || h.Notify != "passive" || !h.Passive() || !slices.Contains(h.Labels, "done") {
+	if h, err := amq.ReadHeader(root, "codex-01", amq.BoxUnread, doneRep.ID); err != nil || h.Kind != "status" || h.Notify != "wake" || h.Passive() || !slices.Contains(h.Labels, "done") {
 		t.Fatalf("todo done reply header: %+v %v", h, err)
 	}
 	if code, env := machine(t, "mail", "reply", "--id", todoSent.ID, "--notify", "wake", "--body", "update"); code != 0 || json.Unmarshal(env.Data, &wakeRep) != nil || wakeRep.ID == "" {
@@ -1463,7 +1475,7 @@ esac
 	if code, env := machine(t, "mail", "reply", "--id", qSent.ID, "--kind", "status", "--labels", "done", "--body", "closed"); code != 0 || json.Unmarshal(env.Data, &qStatusDone) != nil || qStatusDone.ID == "" {
 		t.Fatalf("reply question --kind status --labels done: exit %d %+v %s", code, env.Error, env.Data)
 	}
-	if h, err := amq.ReadHeader(root, "codex-01", amq.BoxUnread, qStatusDone.ID); err != nil || h.Kind != "status" || h.Notify != "passive" || !h.Passive() {
+	if h, err := amq.ReadHeader(root, "codex-01", amq.BoxUnread, qStatusDone.ID); err != nil || h.Kind != "status" || h.Notify != "wake" || h.Passive() {
 		t.Fatalf("question status done reply header: %+v %v", h, err)
 	}
 }
