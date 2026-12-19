@@ -99,8 +99,8 @@ func inboxOf(t *testing.T, e Env, h string) []string {
 }
 
 const (
-	codexCall   = `{"timestamp":"2026-11-10T01:30:00.000Z","ordinal":2,"type":"response_item","payload":{"type":"custom_tool_call","call_id":"call_1","name":"exec","input":"ls"}}`
-	codexOut    = `{"timestamp":"2026-11-10T01:30:01.000Z","ordinal":3,"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"call_1","output":"done"}}`
+	codexCall   = `{"timestamp":"2026-11-10T01:00:00.000Z","ordinal":2,"type":"response_item","payload":{"type":"custom_tool_call","call_id":"call_1","name":"exec","input":"ls"}}`
+	codexOut    = `{"timestamp":"2026-11-10T01:00:01.000Z","ordinal":3,"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"call_1","output":"done"}}`
 	codexError  = `{"timestamp":"2026-11-10T01:59:00.000Z","ordinal":5,"type":"event_msg","payload":{"type":"error","message":"stream disconnected"}}`
 	claudeOK    = `{"type":"assistant","uuid":"g1","timestamp":"2026-11-10T01:58:00.000Z","message":{"role":"assistant","content":[{"type":"text","text":"fine"}]}}`
 	claudeLimit = `{"type":"assistant","uuid":"g2","timestamp":"2026-11-10T01:59:30.000Z","isApiErrorMessage":true,"message":{"role":"assistant","content":[{"type":"text","text":"You've hit your 5-hour limit · resets 11:40am"}]}}`
@@ -126,8 +126,8 @@ func TestWatchdogLeavesTurnErrorsToTheStopHook(t *testing.T) {
 func TestHealthAboutTheOrchestratorGoesToAnotherFamily(t *testing.T) {
 	stallAll := func(t *testing.T, e Env, term *fakeTerm, now *time.Time) {
 		p := writeRollout(t, e.TranscriptHome, codexCall, codexOut)
-		writeClaude(t, e.TranscriptHome, strings.Replace(claudeOK, "01:58:00", "01:30:00", 1))
-		old := now.Add(-20 * time.Minute)
+		writeClaude(t, e.TranscriptHome, strings.Replace(claudeOK, "01:58:00", "01:00:00", 1))
+		old := now.Add(-(core.StalledFor + 5*time.Minute))
 		for _, f := range []string{p, filepath.Join(e.TranscriptHome, ".claude/projects/-Users-x--app/sid-g.jsonl")} {
 			if err := os.Chtimes(f, old, old); err != nil {
 				t.Fatal(err)
@@ -161,9 +161,9 @@ func TestHealthAboutTheOrchestratorGoesToAnotherFamily(t *testing.T) {
 // growing, are each told once.
 func TestHealthReportsAHungToolAndAStall(t *testing.T) {
 	e, term, orch, s, now, _ := healthWorld(t)
-	p := writeRollout(t, e.TranscriptHome, codexCall) // call_1 at 01:30, no output; now is 02:00
+	p := writeRollout(t, e.TranscriptHome, codexCall) // call_1 at 01:00, no output; now is 02:00
 	writeClaude(t, e.TranscriptHome, claudeOK)
-	old := now.Add(-20 * time.Minute)
+	old := now.Add(-(core.StalledFor + 5*time.Minute))
 	if err := os.Chtimes(p, old, old); err != nil {
 		t.Fatal(err)
 	}

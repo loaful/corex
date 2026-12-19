@@ -168,6 +168,36 @@ func TestLeadFreshStallKeptOnceAndRecoveredStallIgnored(t *testing.T) {
 	}
 }
 
+// A lead running a long test suite (e.g. 30m, above the old 15m threshold
+// and below the 45m core.StalledFor threshold) must not fire lead_stalled.
+func TestLeadQuietBelowStalledForDoesNotFireLeadStalled(t *testing.T) {
+	e, term, orch, s, now, hub := hubHealthWorld(t)
+	ctx := context.Background()
+	term.state = "working"
+	claudeFile := filepath.Join(e.TranscriptHome, ".claude/projects/-Users-x--app/sid-g.jsonl")
+	setClaudeAt := func(ts time.Time, text string) {
+		t.Helper()
+		writeClaude(t, e.TranscriptHome, claudeRowAt(ts, text))
+		if err := os.Chtimes(claudeFile, ts, ts); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	setClaudeAt((*now).Add(-30*time.Minute).UTC(), "long test suite running")
+	if err := e.health(ctx, orch, s, orch); err != nil {
+		t.Fatal(err)
+	}
+	if rows, rings := attentionRows(t, e, hub); len(rows) != 0 || rings != 0 {
+		t.Fatalf("lead quiet for 30m fired lead_stalled: rows=%+v rings=%d", rows, rings)
+	}
+
+	setClaudeAt((*now).Add(-core.StalledFor).UTC(), "stalled at 45m threshold")
+	_ = e.health(ctx, orch, s, orch)
+	if rows, rings := attentionRows(t, e, hub); len(rows) != 1 || rows[0].Subject != attentionLeadStalled || rings != 1 {
+		t.Fatalf("lead quiet at %s: rows=%+v rings=%d; want 1 lead_stalled and 1 ring", core.StalledFor, rows, rings)
+	}
+}
+
 // Lead turn_error and turn_limit each keep 1 row per occurrence and ring once;
 // turn_limit stays separate from TurnError (F5); normal stop clears both marks;
 // members' turn_error and turn_limit keep 0 rows; ForgetIdentity cleans up turn-limit.

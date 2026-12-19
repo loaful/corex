@@ -118,3 +118,34 @@ func TestErrorRecipientFindsTheCrewLeadInAnotherTab(t *testing.T) {
 		t.Fatalf("got %q (%q) ok=%v, want the crew lead in w2", to.Handle, why, ok)
 	}
 }
+
+func TestAssessStalledForThreshold(t *testing.T) {
+	if StalledFor != 45*time.Minute {
+		t.Fatalf("StalledFor = %s, want 45m", StalledFor)
+	}
+	now := time.Date(2026, 11, 10, 2, 0, 0, 0, time.UTC)
+	tailAt := func(age time.Duration) Tail {
+		at := now.Add(-age)
+		return Tail{
+			Source:  "/tmp/rollout.jsonl",
+			LastAt:  at,
+			Pending: []Row{{ID: "1", At: at, Kind: "tool_call", ToolID: "call_1", Text: "go test ./..."}},
+		}
+	}
+
+	// Long test runs below 45m (including 20m and 44m59s) must not trigger stalled or hung.
+	for _, age := range []time.Duration{20 * time.Minute, StalledFor - time.Second} {
+		h := Assess(tailAt(age), true, now)
+		if h.Stalled || h.Hung != nil {
+			t.Errorf("age %s (< %s): got stalled=%v hung=%v, want neither", age, StalledFor, h.Stalled, h.Hung)
+		}
+	}
+
+	// At StalledFor (45m), working reports stalled and hung; idle reports hung only.
+	if h := Assess(tailAt(StalledFor), true, now); !h.Stalled || h.Hung == nil || h.Hung.ToolID != "call_1" {
+		t.Errorf("working at %s: got stalled=%v hung=%+v, want stalled and call_1 hung", StalledFor, h.Stalled, h.Hung)
+	}
+	if h := Assess(tailAt(StalledFor), false, now); h.Stalled || h.Hung == nil || h.Hung.ToolID != "call_1" {
+		t.Errorf("not working at %s: got stalled=%v hung=%+v, want not stalled and call_1 hung", StalledFor, h.Stalled, h.Hung)
+	}
+}

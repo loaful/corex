@@ -376,10 +376,10 @@ func TestHealthAndWatchdogRecoverHonorClaudeJobSupervisor(t *testing.T) {
 		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(p, []byte(strings.Replace(claudeOK, "01:58:00", "01:30:00", 1)+"\n"), 0o600); err != nil {
+		if err := os.WriteFile(p, []byte(strings.Replace(claudeOK, "01:58:00", "01:00:00", 1)+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		old := now.Add(-20 * time.Minute)
+		old := now.Add(-(core.StalledFor + 5*time.Minute))
 		if err := os.Chtimes(p, old, old); err != nil {
 			t.Fatal(err)
 		}

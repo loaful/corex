@@ -1222,8 +1222,8 @@ failing look is logged and swallowed, so it never stops the watcher.
    names in the harness's directory; a path that is not a regular file, such
    as a FIFO, is refused at open without waiting and the directory read
    instead) and pairs tool calls by id, matching no wording.
-   A tool call without a result for 15 minutes is `tool_hung`; a working agent
-   whose transcript has not grown for 15 minutes is `stalled`. Antigravity
+   A tool call without a result for 45 minutes is `tool_hung`; a working agent
+   whose transcript has not grown for 45 minutes is `stalled`. Antigravity
    steps carry no time, so the conversation database's or its WAL file's
    modification time stands in. Each finding is told once, keyed by call id or
    last row time (`watchdog/<block>.health.json`). It is sent as the last 8

@@ -21,13 +21,13 @@ const stopBudget = 2500 * time.Millisecond
 // Codex rollout rows without an "ordinal": the row id is empty, so only the
 // call id tells one tool call from the next.
 const (
-	codexCallA = `{"timestamp":"2026-11-10T01:30:00.000Z","type":"response_item","payload":{"type":"function_call","call_id":"call_a","name":"exec","arguments":"{}"}}`
-	codexOutA  = `{"timestamp":"2026-11-10T01:31:00.000Z","type":"response_item","payload":{"type":"function_call_output","call_id":"call_a","output":"ok"}}`
-	codexCallB = `{"timestamp":"2026-11-10T01:35:00.000Z","type":"response_item","payload":{"type":"function_call","call_id":"call_b","name":"exec","arguments":"{}"}}`
-	codexOutB  = `{"timestamp":"2026-11-10T01:36:00.000Z","type":"response_item","payload":{"type":"function_call_output","call_id":"call_b","output":"ok"}}`
-	codexCallC = `{"timestamp":"2026-11-10T01:40:00.000Z","type":"response_item","payload":{"type":"function_call","call_id":"call_c","name":"exec","arguments":"{}"}}`
-	// claudeHung is a Claude tool call at 01:30 with no result; now is 02:00.
-	claudeHung = `{"type":"assistant","uuid":"h1","timestamp":"2026-11-10T01:30:00.000Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{}}]}}`
+	codexCallA = `{"timestamp":"2026-11-10T01:00:00.000Z","type":"response_item","payload":{"type":"function_call","call_id":"call_a","name":"exec","arguments":"{}"}}`
+	codexOutA  = `{"timestamp":"2026-11-10T01:01:00.000Z","type":"response_item","payload":{"type":"function_call_output","call_id":"call_a","output":"ok"}}`
+	codexCallB = `{"timestamp":"2026-11-10T01:05:00.000Z","type":"response_item","payload":{"type":"function_call","call_id":"call_b","name":"exec","arguments":"{}"}}`
+	codexOutB  = `{"timestamp":"2026-11-10T01:06:00.000Z","type":"response_item","payload":{"type":"function_call_output","call_id":"call_b","output":"ok"}}`
+	codexCallC = `{"timestamp":"2026-11-10T01:10:00.000Z","type":"response_item","payload":{"type":"function_call","call_id":"call_c","name":"exec","arguments":"{}"}}`
+	// claudeHung is a Claude tool call at 01:00 with no result; now is 02:00.
+	claudeHung = `{"type":"assistant","uuid":"h1","timestamp":"2026-11-10T01:00:00.000Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{}}]}}`
 )
 
 // noticesWith counts h's unread mail whose text contains what.

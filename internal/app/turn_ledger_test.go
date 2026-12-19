@@ -169,7 +169,7 @@ func frozenAgyWorld(t *testing.T, submit bool) (Env, *frozenAgyTerm, agent, Sess
 // OSC 7501 remains frozen at working. With the turn ledger and edge
 // confirmation, doorbell injection succeeds on a causal edge, catches
 // unsubmitted leftover text instead of false-positive Accepted, health avoids
-// false stalled alerts at 15m, close/retire unrest allows shutdown, and
+// false stalled alerts past StalledFor, close/retire unrest allows shutdown, and
 // Esc-cancel with a newer OSC idle heals TurnWorking to AtPrompt.
 func TestAgyTurnLedgerFixesFrozenOSCDeadlock(t *testing.T) {
 	loc := Location{Server: "unix:///fake.sock", Block: "block:agy"}
@@ -240,7 +240,7 @@ func TestAgyTurnLedgerFixesFrozenOSCDeadlock(t *testing.T) {
 		}
 	})
 
-	t.Run("health does not false-report stalled at 15m after Stop with frozen OSC working", func(t *testing.T) {
+	t.Run("health does not false-report stalled past StalledFor after Stop with frozen OSC working", func(t *testing.T) {
 		if _, err := exec.LookPath("sqlite3"); err != nil {
 			t.Skip("sqlite3 not installed")
 		}
@@ -253,7 +253,7 @@ func TestAgyTurnLedgerFixesFrozenOSCDeadlock(t *testing.T) {
 		if _, err := e.Hook(context.Background(), EventStop, core.Agy, loc, HookInput{ConversationID: "conv-42", TerminationReason: "NO_TOOL_CALL"}); err != nil {
 			t.Fatal(err)
 		}
-		// Write a real agy conversation SQLite DB older than StalledFor (15m).
+		// Write a real agy conversation SQLite DB older than StalledFor.
 		db := filepath.Join(e.TranscriptHome, ".gemini/antigravity-cli/conversations/conv-42.db")
 		if err := os.MkdirAll(filepath.Dir(db), 0o700); err != nil {
 			t.Fatal(err)
@@ -262,11 +262,11 @@ func TestAgyTurnLedgerFixesFrozenOSCDeadlock(t *testing.T) {
 		if out, err := exec.Command("sqlite3", db, sql).CombinedOutput(); err != nil {
 			t.Fatalf("%v %s", err, out)
 		}
-		old := now.Add(-20 * time.Minute)
+		old := now.Add(-(core.StalledFor + 5*time.Minute))
 		if err := os.Chtimes(db, old, old); err != nil {
 			t.Fatal(err)
 		}
-		*now = now.Add(20 * time.Minute)
+		*now = now.Add(core.StalledFor + 5*time.Minute)
 		if err := e.health(context.Background(), orch, s, rec); err != nil {
 			t.Fatal(err)
 		}
