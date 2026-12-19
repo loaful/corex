@@ -1970,3 +1970,146 @@ func TestConcurrentPublishSameOpIDSerializes(t *testing.T) {
 		t.Fatalf("receipts count = %d, want 1", len(receipts))
 	}
 }
+
+func TestRefPrefixSlashBoundary(t *testing.T) {
+	f := newBareFixture(t)
+	f.checkoutNew("epic/foo", f.baseB)
+	commitA := f.commit("A")
+
+	pub := Publisher{Git: GitCLI{}, Now: fixedClock()}
+
+	// RefPrefix without a trailing slash must still enforce a slash boundary:
+	// sibling refs and exact-prefix refs are refused without touching remote or receipts.
+	refusedReceipts := filepath.Join(f.dir, "refused-receipts.jsonl")
+	for _, tc := range []struct {
+		name       string
+		refPrefix  string
+		targetRef  string
+		wantReason string
+	}{
+		{name: "sibling branch rejected without trailing slash", refPrefix: "refs/heads/epic", targetRef: "refs/heads/epic-sibling", wantReason: "outside allowance ref_prefix"},
+		{name: "exact prefix ref rejected without child component", refPrefix: "refs/heads/epic", targetRef: "refs/heads/epic", wantReason: "outside allowance ref_prefix"},
+		{name: "sibling branch rejected with trailing slash", refPrefix: "refs/heads/epic/", targetRef: "refs/heads/epic-sibling", wantReason: "outside allowance ref_prefix"},
+		{name: "leading dot component rejected", refPrefix: "refs/heads/.hidden", targetRef: "refs/heads/epic/foo", wantReason: "invalid ref_prefix"},
+		{name: "lock component rejected", refPrefix: "refs/heads/epic.lock/", targetRef: "refs/heads/epic/foo", wantReason: "invalid ref_prefix"},
+		{name: "at-sign component rejected", refPrefix: "refs/heads/@/", targetRef: "refs/heads/epic/foo", wantReason: "invalid ref_prefix"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := pub.Publish(context.Background(), Request{
+				Repo: f.repo, Remote: f.remote,
+				Allowance: Allowance{
+					GrantSHA256: "g0", Revision: 1, Mode: ModePropose,
+					RefPrefix: tc.refPrefix, Base: "refs/heads/main", OpenedBase: f.baseB,
+				},
+				Reviewed: commitA, TargetRef: tc.targetRef,
+				OpID: "op-refuse-" + tc.name, ReceiptsPath: refusedReceipts,
+			})
+			if res.Status != StatusRefused || res.ExitCode() != 1 {
+				t.Fatalf("got status=%s exit=%d reason=%q, want refused", res.Status, res.ExitCode(), res.Reason)
+			}
+			if !strings.Contains(res.Reason, tc.wantReason) {
+				t.Fatalf("reason=%q, want substring %q", res.Reason, tc.wantReason)
+			}
+			assertNoPublishedToken(t, res)
+		})
+	}
+	if got := remoteRefOrEmpty(t, f.remote, "refs/heads/epic-sibling"); got != "" {
+		t.Fatalf("remote refs/heads/epic-sibling unexpectedly created: %q", got)
+	}
+	if got := remoteRefOrEmpty(t, f.remote, "refs/heads/epic"); got != "" {
+		t.Fatalf("remote refs/heads/epic unexpectedly created: %q", got)
+	}
+	if _, err := os.Stat(refusedReceipts); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected no receipts file created on refusals, stat err=%v", err)
+	}
+
+	// Valid child refs under refs/heads/epic (with or without trailing slash) succeed.
+	okReceipts := filepath.Join(f.dir, "ok-receipts.jsonl")
+	for _, tc := range []struct {
+		name      string
+		refPrefix string
+		targetRef string
+	}{
+		{name: "child ref allowed without trailing slash", refPrefix: "refs/heads/epic", targetRef: "refs/heads/epic/foo"},
+		{name: "nested child ref allowed without trailing slash", refPrefix: "refs/heads/epic", targetRef: "refs/heads/epic/nested/bar"},
+		{name: "child ref allowed with trailing slash", refPrefix: "refs/heads/epic/", targetRef: "refs/heads/epic/baz"},
+		{name: "broad refs/ slash prefix still allowed", refPrefix: "refs/", targetRef: "refs/heads/epic/broad"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := pub.Publish(context.Background(), Request{
+				Repo: f.repo, Remote: f.remote,
+				Allowance: Allowance{
+					GrantSHA256: "g0", Revision: 1, Mode: ModePropose,
+					RefPrefix: tc.refPrefix, Base: "refs/heads/main", OpenedBase: f.baseB,
+				},
+				Reviewed: commitA, TargetRef: tc.targetRef,
+				OpID: "op-ok-" + tc.name, ReceiptsPath: okReceipts,
+			})
+			if res.Status != StatusPublished || res.ExitCode() != 0 {
+				t.Fatalf("got status=%s exit=%d reason=%q, want published", res.Status, res.ExitCode(), res.Reason)
+			}
+			if got := remoteRefOrEmpty(t, f.remote, tc.targetRef); got != commitA {
+				t.Fatalf("remote %s = %q, want %q", tc.targetRef, got, commitA)
+			}
+		})
+	}
+}
+
+func TestRefPrefixPolicyNormalizationAndCoverage(t *testing.T) {
+	for _, tc := range []struct {
+		in, want string
+	}{
+		{"refs/heads/epic", "refs/heads/epic/"},
+		{"refs/heads/epic/", "refs/heads/epic/"},
+		{"refs/", "refs/"},
+	} {
+		a, err := normalizeAllowance(Allowance{
+			GrantSHA256: "g0", Revision: 1, Mode: ModePropose,
+			RefPrefix: tc.in,
+		})
+		if err != nil {
+			t.Fatalf("normalizeAllowance(%q): %v", tc.in, err)
+		}
+		if a.RefPrefix != tc.want {
+			t.Fatalf("normalizeAllowance(%q) RefPrefix = %q, want %q", tc.in, a.RefPrefix, tc.want)
+		}
+	}
+
+	// Direct checkAllowanceCovers call with unnormalized Allowance must still enforce slash boundary.
+	raw := Allowance{GrantSHA256: "g0", Revision: 1, Mode: ModePropose, RefPrefix: "refs/heads/epic"}
+	for _, tc := range []struct {
+		target string
+		allow  bool
+	}{
+		{"refs/heads/epic/foo", true},
+		{"refs/heads/epic/a/b", true},
+		{"refs/heads/epic-sibling", false},
+		{"refs/heads/epic", false},
+		{"refs/heads/other/foo", false},
+	} {
+		_, refusal := checkAllowanceCovers(raw, tc.target)
+		if (refusal == "") != tc.allow {
+			t.Errorf("checkAllowanceCovers(%q, %q) refusal=%q, want allow=%v", raw.RefPrefix, tc.target, refusal, tc.allow)
+		}
+	}
+
+	for _, bad := range []string{
+		"heads/epic/",
+		"refs",
+		"refs/heads//epic/",
+		"refs/heads/../epic/",
+		"refs/heads/@{0}/",
+		"refs/heads/.hidden",
+		"refs/heads/a/.hidden/",
+		"refs/heads/epic.lock",
+		"refs/heads/epic.lock/",
+		"refs/heads/@",
+		"refs/heads/bad space/",
+	} {
+		if _, err := normalizeAllowance(Allowance{
+			GrantSHA256: "g0", Revision: 1, Mode: ModePropose, RefPrefix: bad,
+		}); err == nil {
+			t.Errorf("normalizeAllowance accepted invalid ref_prefix %q", bad)
+		}
+	}
+}
