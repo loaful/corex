@@ -60,6 +60,10 @@ type EpicPlan struct {
 	Crew        string    `json:"crew,omitempty"`
 	Hub         string    `json:"hub,omitempty"`
 	LeadHarness core.Kind `json:"lead_harness"`
+	// LeadModel and LeadEffort are what the lead would start on, from its
+	// role's routing (empty: the CLI's own default).
+	LeadModel  string `json:"lead_model"`
+	LeadEffort string `json:"lead_effort"`
 	// NoWorktree says why the lead would start in the main checkout; ""
 	// means epic open would ask git-slot for a worktree (worktree.go).
 	NoWorktree string `json:"no_worktree,omitempty"`
@@ -419,7 +423,7 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 		// The open's checks in its order, writing nothing: the op id's
 		// record first, then what an allocation needs.
 		preview := EpicResult{OpID: r.OpID, Lead: EpicLead{Role: lead}, DryRun: true,
-			Plan: &EpicPlan{Name: name, Dir: physical, Crew: crewName, Hub: hubDir, LeadHarness: kind}}
+			Plan: &EpicPlan{Name: name, Dir: physical, Crew: crewName, Hub: hubDir, LeadHarness: kind, LeadModel: leadLaunch.Model, LeadEffort: leadLaunch.Effort}}
 		if r.OpID != "" {
 			prev, found, err := e.Store.EpicOp(store.EpicOpOpen, r.OpID)
 			if err != nil {

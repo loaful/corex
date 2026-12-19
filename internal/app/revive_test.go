@@ -252,6 +252,10 @@ func TestReviveDryRunTouchesNothing(t *testing.T) {
 	if got["pi-01"].Block != "block:o" || got["pi-01"].AgentSessionID != orchSID {
 		t.Errorf("lead row %+v", got["pi-01"])
 	}
+	// The preview names what each resume runs on: what it was launched on.
+	if got["pi-01"].Model != "anthropic/claude-opus" || got["pi-01"].Effort != "high" {
+		t.Errorf("lead row launch %q %q, want anthropic/claude-opus high", got["pi-01"].Model, got["pi-01"].Effort)
+	}
 	w.term.mu.Lock()
 	writes, launches := len(w.term.writesTo), len(w.term.launches)
 	w.term.mu.Unlock()

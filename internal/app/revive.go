@@ -63,7 +63,11 @@ type ReviveAgent struct {
 	Block          string      `json:"block"`
 	AgentSessionID string      `json:"agent_session_id"`
 	Cwd            string      `json:"cwd"`
-	Action         string      `json:"action"`
+	// Model and Effort are what a resume launches it on, as it was
+	// launched (empty: the CLI's own default); empty for no resume.
+	Model  string `json:"model,omitempty"`
+	Effort string `json:"effort,omitempty"`
+	Action string `json:"action"`
 	// Status is ReviveReady, how a resumed agent's startup ended
 	// (core.StartupStatus), or ReviveRefused; "" in a dry run.
 	Status string `json:"status,omitempty"`
@@ -580,6 +584,7 @@ func (e Env) planReviveAgent(ctx context.Context, key core.SessionKey, s Session
 	if err != nil {
 		return fmt.Sprintf("%s cannot be resumed on what it was launched on: %v", rec.Handle, err), nil
 	}
+	p.Model, p.Effort = launch.Model, launch.Effort
 	if refusal, err := e.preflight(ctx, p.Cwd, rec.Kind); err != nil || refusal != "" {
 		return refusal, err
 	}

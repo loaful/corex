@@ -81,7 +81,12 @@ type SummonResult struct {
 	// Harness is the CLI a start launched; Passed names each default
 	// harness it passed over, and why (not installed, unapproved_hooks, …).
 	Harness core.Kind `json:"harness,omitempty"`
-	Passed  []string  `json:"passed_over,omitempty"`
+	// Model and Effort are what a resume or start launches it on, from the
+	// role's routing or the departed agent's record (empty: the CLI's own
+	// default).
+	Model  string   `json:"model,omitempty"`
+	Effort string   `json:"effort,omitempty"`
+	Passed []string `json:"passed_over,omitempty"`
 	// Seats is a council's outcome, one per harness of the role's routing.
 	Seats []SeatResult `json:"seats,omitempty"`
 	// DryRun marks a preview: Action is what would happen, nothing did.
@@ -789,7 +794,7 @@ func (e Env) resume(ctx context.Context, caller agent, s Session, r SummonReques
 		e.summonLog(caller, r, res)
 		return res, nil
 	}
-	res.Harness = p.kind
+	res.Harness, res.Model, res.Effort = p.kind, p.launch.Model, p.launch.Effort
 	if r.DryRun {
 		res.Action, res.Label, res.Cwd = "resume", p.label, p.cwd
 		return res, nil
@@ -1026,6 +1031,7 @@ func (e Env) start(ctx context.Context, caller agent, s Session, r SummonRequest
 	if !ok {
 		return refuse(fmt.Sprintf("unsupported harness %q; no agent was started", kind))
 	}
+	res.Model, res.Effort = p.launch.Model, p.launch.Effort
 	if r.DryRun {
 		res.Action, res.Label, res.Cwd = "start", p.label, p.cwd
 		return res, nil

@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	toml "github.com/pelletier/go-toml/v2"
 
@@ -63,6 +64,45 @@ func (l Library) Routing(role string) (Route, error) {
 	return Route{}, fmt.Errorf("no routing for role %q and no [role.%q] in any %s", role, AnyRole, RoutingFile)
 }
 
+// Routes is layer's routing.toml, read and checked as Routing reads it:
+// nil when the layer has none.
+func (layer Layer) Routes() (map[string]Route, error) { return readRouting(layer) }
+
+// RoutingPath is where layer's routing.toml is, or would be: the file's
+// path, or "built-in routing.toml" for the built-in layer.
+func (layer Layer) RoutingPath() string {
+	if layer.Dir == "" {
+		return "built-in " + RoutingFile
+	}
+	return filepath.Join(layer.Dir, RoutingFile)
+}
+
+// RoutedRoles is every role with a routing table of its own in any layer,
+// sorted, without AnyRole.
+func (l Library) RoutedRoles() ([]string, error) {
+	var out []string
+	for _, layer := range l {
+		routes, err := readRouting(layer)
+		if err != nil {
+			return nil, err
+		}
+		for role := range routes {
+			if role != AnyRole && !slices.Contains(out, role) {
+				out = append(out, role)
+			}
+		}
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
+// HasRouting reports whether role has a routing table of its own in any
+// layer (not only the AnyRole fallback).
+func (l Library) HasRouting(role string) (bool, error) {
+	roles, err := l.RoutedRoles()
+	return slices.Contains(roles, role), err
+}
+
 type routingTable struct {
 	Role map[string]roleTable `toml:"role"`
 }
@@ -87,17 +127,30 @@ func readRouting(layer Layer) (map[string]Route, error) {
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
-	path := "built-in " + RoutingFile
-	if layer.Dir != "" {
-		path = filepath.Join(layer.Dir, RoutingFile)
-	}
+	path := layer.RoutingPath()
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if keys := unknownRoutingKeys(b); len(keys) > 0 {
+		return nil, fmt.Errorf("%s: unknown key %s (a [role.<name>] holds harness and claude, codex, agy, pi tables of model and effort)", path, strings.Join(keys, ", "))
 	}
 	var t routingTable
 	dec := toml.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&t); err != nil {
+		var missing *toml.StrictMissingError
+		if errors.As(err, &missing) {
+			var keys []string
+			for _, e := range missing.Errors {
+				keys = append(keys, strings.Join(e.Key(), "."))
+			}
+			return nil, fmt.Errorf("%s: unknown key %s (a [role.<name>] holds harness and claude, codex, agy, pi tables of model and effort)", path, strings.Join(keys, ", "))
+		}
+		var de *toml.DecodeError
+		if errors.As(err, &de) {
+			row, col := de.Position()
+			return nil, fmt.Errorf("%s:%d:%d: %w", path, row, col, err)
+		}
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	out := map[string]Route{}
@@ -113,6 +166,38 @@ func readRouting(layer Layer) (map[string]Route, error) {
 		out[role] = r
 	}
 	return out, nil
+}
+
+// unknownRoutingKeys are the keys of a routing file spelt other than its
+// tables name them: go-toml matches struct keys case-insensitively, so
+// Harness or MODEL would otherwise pass as a second spelling of a key.
+// A file that does not parse is left to the strict decode to report.
+func unknownRoutingKeys(b []byte) []string {
+	var raw map[string]any
+	if toml.Unmarshal(b, &raw) != nil {
+		return nil
+	}
+	var out []string
+	check := func(prefix string, m map[string]any, allowed ...string) {
+		for k := range m {
+			if !slices.Contains(allowed, k) {
+				out = append(out, prefix+k)
+			}
+		}
+	}
+	check("", raw, "role")
+	roles, _ := raw["role"].(map[string]any)
+	for role, v := range roles {
+		rt, _ := v.(map[string]any)
+		check("role."+role+".", rt, "harness", "claude", "codex", "agy", "pi")
+		for _, h := range []string{"claude", "codex", "agy", "pi"} {
+			if lt, ok := rt[h].(map[string]any); ok {
+				check("role."+role+"."+h+".", lt, "model", "effort")
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 func (rt roleTable) route(role string) (Route, error) {

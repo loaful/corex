@@ -161,9 +161,15 @@ func crewShow(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if err != nil {
 		return cli.Result{}, err
 	}
+	routed := false
+	if !ok && name == "" {
+		if routed, err = lib.HasRouting(role); err != nil {
+			return cli.Result{}, err
+		}
+	}
 	switch {
-	case !ok && name == "":
-		return cli.Result{}, fault.New(fault.NotFound, "no prompt for role %s", role).With("kind", "role").WithNext("corex crew list")
+	case !ok && name == "" && !routed:
+		return cli.Result{}, fault.New(fault.NotFound, "no prompt and no [role.%q] routing for role %s", role, role).With("kind", "role").WithNext("corex crew list")
 	case !ok:
 		fmt.Fprintf(&md, "\n## Role %s\n\nno prompt: an agent in this role works from the conventions and its brief\n", role)
 	default:

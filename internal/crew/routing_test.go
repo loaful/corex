@@ -156,3 +156,28 @@ harness = ["pi"]
 		t.Fatalf("Routing read legacy rex-amq-adapter/crews: %+v", r)
 	}
 }
+
+// RoutedRoles is every role with a table of its own in any layer, and
+// HasRouting tells such a role from one only "*" routes; a misspelt key is
+// named in the error with its file.
+func TestRoutedRolesAndUnknownKeys(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	project := t.TempDir()
+	writeRouting(t, filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "corex", "crews"), "[role.qa]\nharness = [\"pi\"]\n")
+	writeRouting(t, filepath.Join(project, ".agents", "crews"), "[role.writer]\nharness = [\"claude\"]\n[role.reviewer]\nharness = [\"agy\"]\n")
+	lib := crew.Load(project)
+	roles, err := lib.RoutedRoles()
+	if err != nil || strings.Join(roles, ",") != "architect,implementer,qa,reviewer,writer" {
+		t.Errorf("RoutedRoles = %v %v", roles, err)
+	}
+	for role, want := range map[string]bool{"qa": true, "writer": true, "personal": false, "explorer": false} {
+		if got, err := lib.HasRouting(role); err != nil || got != want {
+			t.Errorf("HasRouting(%s) = %v %v, want %v", role, got, err, want)
+		}
+	}
+	file := writeRouting(t, filepath.Join(project, ".agents", "crews"), "[role.writer]\nharnes = [\"claude\"]\n")
+	_, err = crew.Load(project).Routing("writer")
+	if err == nil || !strings.Contains(err.Error(), file) || !strings.Contains(err.Error(), "unknown key role.writer.harnes") {
+		t.Errorf("misspelt key: %v", err)
+	}
+}
