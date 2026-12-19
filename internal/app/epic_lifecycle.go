@@ -76,13 +76,17 @@ type openIdentity struct {
 // closeIdentity is what makes two `epic close --op-id` requests the same
 // one: the Hub (a personal agent's own, or its session without one; for any
 // other Operator the Hub the Epic's lifecycle records), the Epic, and
-// --force (closeHashes). Neither changes under the close's own unlink, so a
-// retry after a close that died part way is the same request.
+// --force (closeHashes), and the hand-back it was pinned to, if any. None
+// changes under the close's own unlink, so a retry after a close that died
+// part way is the same request; an unpinned one hashes as it did before
+// pins were kept.
 type closeIdentity struct {
-	HubDir   string          `json:"hub_dir,omitempty"`
-	Personal core.SessionKey `json:"personal,omitzero"`
-	Session  string          `json:"session"`
-	Force    bool            `json:"force,omitempty"`
+	HubDir         string          `json:"hub_dir,omitempty"`
+	Personal       core.SessionKey `json:"personal,omitzero"`
+	Session        string          `json:"session"`
+	Force          bool            `json:"force,omitempty"`
+	ExpectedSeq    int             `json:"expected_seq,omitempty"`
+	ExpectedDigest string          `json:"expected_digest,omitempty"`
 }
 
 // opHashMatches reports whether prev, a recorded op, is the request whose
@@ -652,9 +656,10 @@ func leadBlocks(blocks []rex.Block, role string) []string {
 // finishClose kills the Epic's session (one already gone is not an error),
 // parks its agents, removes every link to it that grants caller (me), and
 // records the Epic closed, with op when there is one; the closed lifecycle
-// stays as the close's tombstone. The caller holds LockEpicLifecycle and
-// then LockLifecycle.
-func (e Env) finishClose(ctx context.Context, on Terminal, epic core.SessionKey, c closer, op *store.EpicOpRecord) (CloseResult, error) {
+// stays as the close's tombstone. pin is the hand-back the close was asked
+// to close on: a keyed close's is its record's. The caller holds
+// LockEpicLifecycle and then LockLifecycle.
+func (e Env) finishClose(ctx context.Context, on Terminal, epic core.SessionKey, c closer, op *store.EpicOpRecord, pin HandBackPin) (CloseResult, error) {
 	res := CloseResult{SessionID: epic.SessionID, Changed: true}
 	if op != nil {
 		res.OpID = op.OpID
@@ -672,9 +677,9 @@ func (e Env) finishClose(ctx context.Context, on Terminal, epic core.SessionKey,
 		}
 	}
 	// Every close reaches its kill through here, a keyed retry included:
-	// the hand-back it closes on is checked against the grant's head, under
-	// the lock, before the fence.
-	if err := e.refuseStaleHandBack(epic.SessionID); err != nil {
+	// the hand-back it closes on is checked against its pin and the grant's
+	// head, under the lock, before the fence.
+	if err := e.refuseStaleHandBack(epic.SessionID, pin); err != nil {
 		return res, err
 	}
 	// The fence before the first destructive step: from here on the
