@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -37,19 +38,38 @@ func realAmqEnv(t *testing.T, term *fakeTerm) Env {
 		t.Fatalf("COREX_REAL=1 but %v", err)
 	}
 	e.AMQ = amq.CLI{Bin: amqBin}
-	// Wakers a test started under its root are stopped with it, so test runs
-	// leave no amq wake processes behind.
+	cleanupRealAmqWakers(t, e.Paths.Root(), amqBin)
+	return e
+}
+
+// cleanupRealAmqWakers stops every amq wake daemon started under root when
+// the test ends, so tests that exercise the real amq binary leave no orphaned
+// wakers behind.
+func cleanupRealAmqWakers(t *testing.T, root, amqBin string) {
+	t.Helper()
 	t.Cleanup(func() {
-		_ = e.prepareInjector()
-		entries, _ := os.ReadDir(filepath.Join(e.Paths.Root(), "agents"))
+		entries, _ := os.ReadDir(filepath.Join(root, "agents"))
 		for _, entry := range entries {
-			_, _ = e.AMQ.RetireHandle(context.Background(), e.Paths.Root(), entry.Name())
-			if st, err := amq.WakeCheck(context.Background(), amqBin, e.Paths.Root(), entry.Name()); err == nil && st.PID > 0 {
-				_ = syscall.Kill(st.PID, syscall.SIGKILL)
+			var pid int
+			if st, err := amq.WakeCheck(context.Background(), amqBin, root, entry.Name()); err == nil && st.PID > 0 {
+				pid = st.PID
+			}
+			_, _ = amq.RetireHandle(context.Background(), amqBin, root, entry.Name())
+			if st, err := amq.WakeCheck(context.Background(), amqBin, root, entry.Name()); err == nil && st.PID > 0 {
+				pid = st.PID
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
+			if pid > 0 {
+				var ws syscall.WaitStatus
+				for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+					n, err := syscall.Wait4(pid, &ws, syscall.WNOHANG, nil)
+					if n == pid || errors.Is(err, syscall.ECHILD) {
+						break
+					}
+				}
 			}
 		}
 	})
-	return e
 }
 
 func unwrapQueue(q Queue) Queue {

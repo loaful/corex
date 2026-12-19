@@ -68,11 +68,11 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	for k, v := range map[string]string{
-		"COREX_HOME": filepath.Join(root, "state"),
-		"HOME":                 filepath.Join(root, "home"),
-		"XDG_CONFIG_HOME":      filepath.Join(root, "config"),
-		"XDG_STATE_HOME":       filepath.Join(root, "xdg-state"),
-		"REX_SERVER":           "unix:///nonexistent/rex.sock",
+		"COREX_HOME":      filepath.Join(root, "state"),
+		"HOME":            filepath.Join(root, "home"),
+		"XDG_CONFIG_HOME": filepath.Join(root, "config"),
+		"XDG_STATE_HOME":  filepath.Join(root, "xdg-state"),
+		"REX_SERVER":      "unix:///nonexistent/rex.sock",
 	} {
 		os.Setenv(k, v)
 	}

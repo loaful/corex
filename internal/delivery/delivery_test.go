@@ -1656,10 +1656,10 @@ func TestUnitHeldReplayReconcilesWithoutSecondPushAndConflictsOnChangedInput(t *
 		fg := &fakeGit{
 			parents: map[string][]string{commitA: {baseB}},
 			remoteSeq: []fakeRemoteResp{
-				{refs: map[string]string{"refs/heads/main": baseB}},           // Call 1 preflight
-				{err: errors.New("network dropped after push")},               // Call 1 post-push obs -> held
-				{refs: map[string]string{"refs/heads/feat/s1": commitA}},      // Call 2 reconcile obs -> published
-				{refs: map[string]string{"refs/heads/feat/s1": commitA}},      // Call 3 receipt confirm -> already_done
+				{refs: map[string]string{"refs/heads/main": baseB}},      // Call 1 preflight
+				{err: errors.New("network dropped after push")},          // Call 1 post-push obs -> held
+				{refs: map[string]string{"refs/heads/feat/s1": commitA}}, // Call 2 reconcile obs -> published
+				{refs: map[string]string{"refs/heads/feat/s1": commitA}}, // Call 3 receipt confirm -> already_done
 			},
 			pushFn: func(PushRequest) error { return nil },
 		}

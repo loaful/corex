@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -28,6 +30,7 @@ func useRealAmq(t *testing.T, e *Env) {
 		t.Skipf("amq binary not installed: %v", err)
 	}
 	e.AMQ = amq.CLI{Bin: bin}
+	cleanupRealAmqWakers(t, e.Paths.Root(), bin)
 }
 
 // screenFor returns an empty input-box VT screen matching kind's detect profile.
@@ -1821,4 +1824,42 @@ func TestS5NonPrintablePathRejectedOnHooksAndSessionStart(t *testing.T) {
 			t.Fatalf("SessionStart marked unrendered mail announced: %+v", ann.IDs)
 		}
 	})
+}
+
+func TestUseRealAmqCleansUpSpawnedWakers(t *testing.T) {
+	ctx := context.Background()
+	bin, err := amq.ResolveBin()
+	if err != nil {
+		t.Skipf("amq binary not installed: %v", err)
+	}
+	var wakerPID int
+	t.Run("spawn", func(t *testing.T) {
+		term := &fakeTerm{state: "idle", submit: true, fgPID: os.Getpid(), windows: map[string]string{block: "window:1"}}
+		e := realAmqEnv(t, term)
+		useRealAmq(t, &e)
+		put(t, e, seed{Handle: "codex-01", Kind: core.Codex, Role: "implementer", BlockID: block, SessionID: "session:a", AgentSessionID: "s1", AgentPID: os.Getpid()})
+		if err := e.AMQ.EnsureMailbox(ctx, e.Paths.Root(), "codex-01"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.Hook(ctx, EventSessionStart, core.Codex, Location{Block: block}, HookInput{SessionID: "s1"}); err != nil {
+			t.Fatal(err)
+		}
+		st, err := amq.WakeCheck(ctx, bin, e.Paths.Root(), "codex-01")
+		if err != nil || st.PID <= 0 {
+			t.Fatalf("expected live waker during subtest, got %+v err=%v", st, err)
+		}
+		wakerPID = st.PID
+	})
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		err := syscall.Kill(wakerPID, 0)
+		if errors.Is(err, syscall.ESRCH) {
+			return
+		}
+		if time.Now().After(deadline) {
+			_ = syscall.Kill(wakerPID, syscall.SIGKILL)
+			t.Fatalf("amq waker pid %d survived test cleanup (kill(0)=%v)", wakerPID, err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
