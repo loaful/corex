@@ -14,7 +14,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -277,7 +277,7 @@ func (s Store) Announced(h core.Handle) (Ledger, error) {
 // pass only ids still unread, so drained ids fall out on every write.
 func (s Store) SetAnnounced(h core.Handle, ids []string, at time.Time) error {
 	sorted := append([]string{}, ids...)
-	sort.Strings(sorted)
+	slices.Sort(sorted)
 	return writeJSON(s.ledgerPath(h), struct {
 		Announced []string  `json:"announced"`
 		At        time.Time `json:"at"`

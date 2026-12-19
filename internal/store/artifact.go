@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -9,7 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -80,7 +81,7 @@ func Entries(blobs []ArtifactBlob) []ArtifactEntry {
 	for i, b := range blobs {
 		out[i] = ArtifactEntry{Name: b.Name, SHA256: RawSHA256(b.Data), Bytes: len(b.Data)}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	slices.SortFunc(out, func(a, b ArtifactEntry) int { return cmp.Compare(a.Name, b.Name) })
 	return out
 }
 
@@ -208,7 +209,7 @@ func (s Store) Manifests(id string) ([]Manifest, error) {
 			out = append(out, m)
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Seq < out[j].Seq })
+	slices.SortFunc(out, func(a, b Manifest) int { return cmp.Compare(a.Seq, b.Seq) })
 	return out, nil
 }
 

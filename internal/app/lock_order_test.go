@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"go/ast"
@@ -15,7 +16,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -2370,7 +2370,7 @@ func loadRepoProgram(repoRoot, modulePath string) (*loadedProgram, error) {
 			repoPaths = append(repoPaths, ip)
 		}
 	}
-	sort.Strings(repoPaths)
+	slices.Sort(repoPaths)
 	for _, ip := range repoPaths {
 		visit(ip)
 	}
@@ -2573,7 +2573,7 @@ func analyzeSynthetic(t *testing.T, pkgs map[string]map[string]string, sites map
 			pkgNames = append(pkgNames, ip)
 		}
 	}
-	sort.Strings(pkgNames)
+	slices.Sort(pkgNames)
 	order := append([]string{"example/fsutil"}, pkgNames...)
 
 	prog := &loadedProgram{fset: fset}
@@ -2583,7 +2583,7 @@ func analyzeSynthetic(t *testing.T, pkgs map[string]map[string]string, sites map
 		for name := range fileMap {
 			names = append(names, name)
 		}
-		sort.Strings(names)
+		slices.Sort(names)
 		files := make([]*ast.File, 0, len(names))
 		for _, name := range names {
 			f, err := parser.ParseFile(fset, ip+"/"+name, fileMap[name], 0)
@@ -2680,7 +2680,7 @@ func (r *lockOrderResult) Domains() []string {
 	for d := range set {
 		out = append(out, d)
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 
@@ -2689,11 +2689,8 @@ func sortedEdgeKeys(edges map[lockEdgeKey]string) []lockEdgeKey {
 	for k := range edges {
 		keys = append(keys, k)
 	}
-	sort.Slice(keys, func(i, j int) bool {
-		if keys[i].Outer != keys[j].Outer {
-			return keys[i].Outer < keys[j].Outer
-		}
-		return keys[i].Inner < keys[j].Inner
+	slices.SortFunc(keys, func(a, b lockEdgeKey) int {
+		return cmp.Or(cmp.Compare(a.Outer, b.Outer), cmp.Compare(a.Inner, b.Inner))
 	})
 	return keys
 }
@@ -2792,7 +2789,7 @@ func (r *lockOrderResult) TopologicalOrder() ([]string, bool) {
 			ready = append(ready, d)
 		}
 	}
-	sort.Strings(ready)
+	slices.Sort(ready)
 	var out []string
 	for len(ready) > 0 {
 		u := ready[0]
@@ -2804,7 +2801,7 @@ func (r *lockOrderResult) TopologicalOrder() ([]string, bool) {
 				ready = append(ready, v)
 			}
 		}
-		sort.Strings(ready)
+		slices.Sort(ready)
 	}
 	return out, len(out) == len(domains)
 }
@@ -2979,7 +2976,7 @@ func analyzeLockOrder(prog *loadedProgram, fsutilPath string, siteMap map[string
 			for next := range a.allCalls[cur.id] {
 				callees = append(callees, next)
 			}
-			sort.Slice(callees, func(i, j int) bool { return callees[i] < callees[j] })
+			slices.Sort(callees)
 			for _, next := range callees {
 				if !visited[next] {
 					visited[next] = true
@@ -3019,11 +3016,11 @@ func analyzeLockOrder(prog *loadedProgram, fsutilPath string, siteMap map[string
 			duplicates = append(duplicates, fmt.Sprintf("%s (%d fsutil.Flock* calls)", name, a.matchedKnown[name]))
 		}
 	}
-	sort.Strings(missing)
-	sort.Strings(duplicates)
-	sort.Strings(a.unclassified)
-	sort.Strings(a.rawViolations)
-	sort.Strings(a.primitiveEscapes)
+	slices.Sort(missing)
+	slices.Sort(duplicates)
+	slices.Sort(a.unclassified)
+	slices.Sort(a.rawViolations)
+	slices.Sort(a.primitiveEscapes)
 	unresolved := mapKeys(a.unresolvedLockReturns)
 	unresolvedCleanups := mapKeys(a.unresolvedCleanupCalls)
 	untransferred := mapKeys(a.untransferredLocks)
@@ -3079,7 +3076,7 @@ func (a *lockAnalyzer) sortedFuncIDs() []funcID {
 	for id := range a.funcs {
 		ids = append(ids, id)
 	}
-	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	slices.Sort(ids)
 	return ids
 }
 
@@ -3328,7 +3325,7 @@ func (a *lockAnalyzer) resolveInterfaceMethod(ifaceMethod *types.Func) []funcID 
 			}
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	slices.Sort(out)
 	a.ifaceImpls[ifaceMethod] = out
 	return out
 }
@@ -4380,7 +4377,7 @@ func (a *lockAnalyzer) propagateCleanupReach() bool {
 	for id := range a.inCleanupReach {
 		queue = append(queue, id)
 	}
-	sort.Slice(queue, func(i, j int) bool { return queue[i] < queue[j] })
+	slices.Sort(queue)
 	for len(queue) > 0 {
 		cur := queue[0]
 		queue = queue[1:]
@@ -4388,7 +4385,7 @@ func (a *lockAnalyzer) propagateCleanupReach() bool {
 		for next := range a.allCalls[cur] {
 			callees = append(callees, next)
 		}
-		sort.Slice(callees, func(i, j int) bool { return callees[i] < callees[j] })
+		slices.Sort(callees)
 		for _, next := range callees {
 			if !a.inCleanupReach[next] {
 				a.inCleanupReach[next] = true
@@ -4567,7 +4564,7 @@ func (s *execState) lockSignature() string {
 			varParts = append(varParts, fmt.Sprintf("%s@%d=%s", v.Name(), v.Pos(), strings.Join(mapKeys(domSet), ",")))
 		}
 	}
-	sort.Strings(varParts)
+	slices.Sort(varParts)
 	if len(varParts) > 0 {
 		parts = append(parts, "V:"+strings.Join(varParts, ";"))
 	}
@@ -4581,7 +4578,7 @@ func (s *execState) lockSignature() string {
 			cleanupParts = append(cleanupParts, dom+"="+strings.Join(cs, ","))
 		}
 	}
-	sort.Strings(cleanupParts)
+	slices.Sort(cleanupParts)
 	if len(cleanupParts) > 0 {
 		parts = append(parts, "K:"+strings.Join(cleanupParts, ";"))
 	}
@@ -4620,7 +4617,7 @@ func (s *execState) lockSignature() string {
 			}
 			fnParts = append(fnParts, fmt.Sprintf("%s@%d=%s:%s", v.Name(), v.Pos(), strings.Join(fs, ","), flags))
 		}
-		sort.Strings(fnParts)
+		slices.Sort(fnParts)
 		if len(fnParts) > 0 {
 			parts = append(parts, "F:"+strings.Join(fnParts, ";"))
 		}
@@ -4703,7 +4700,7 @@ func mergeStates(in []*execState) []*execState {
 		}
 		groups[k] = append(groups[k], s)
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	out := make([]*execState, 0, len(keys))
 	for _, k := range keys {
 		g := groups[k]
@@ -4826,7 +4823,7 @@ func (a *lockAnalyzer) checkLeakedLocks(fe *funcEntry, st *execState, pos token.
 		seen[dom] = true
 		leaked = append(leaked, dom)
 	}
-	sort.Strings(leaked)
+	slices.Sort(leaked)
 	for _, dom := range leaked {
 		msg := fmt.Sprintf("%s:%d in %s: live lock %q escapes function without unlock or tracked return ownership",
 			filepath.Base(pos.Filename), pos.Line, fe.display, dom)
@@ -5723,7 +5720,7 @@ func (a *lockAnalyzer) captureCallArgs(fe *funcEntry, args []ast.Expr, st *execS
 					for t := range toks {
 						captured = append(captured, t)
 					}
-					sort.Ints(captured)
+					slices.Sort(captured)
 					argToks[i] = captured
 				}
 				if fsu := st.varFsutil[argVar]; len(fsu) > 0 {
@@ -5880,7 +5877,7 @@ func (a *lockAnalyzer) captureDefer(fe *funcEntry, call *ast.CallExpr, st *execS
 				for t := range toks {
 					capturedToks = append(capturedToks, t)
 				}
-				sort.Ints(capturedToks)
+				slices.Sort(capturedToks)
 			}
 			fsu := st.varFsutil[v]
 			fns := st.varFunc[v]
@@ -6486,7 +6483,7 @@ func (a *lockAnalyzer) evalCallMulti(fe *funcEntry, call *ast.CallExpr, st *exec
 				for t := range toks {
 					capturedToks = append(capturedToks, t)
 				}
-				sort.Ints(capturedToks)
+				slices.Sort(capturedToks)
 			}
 			fsu := st.varFsutil[v]
 			fns := st.varFunc[v]
@@ -6641,7 +6638,7 @@ func sortedIntKeys(m map[int][]string) []int {
 	for k := range m {
 		keys = append(keys, k)
 	}
-	sort.Ints(keys)
+	slices.Sort(keys)
 	return keys
 }
 
@@ -6938,7 +6935,7 @@ func mapKeys(m map[string]bool) []string {
 	for k := range m {
 		out = append(out, k)
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 
@@ -6965,6 +6962,6 @@ func mergeFuncIDs(a, b []funcID) []funcID {
 	for x := range set {
 		out = append(out, x)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	slices.Sort(out)
 	return out
 }

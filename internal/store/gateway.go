@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -12,7 +13,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -109,7 +110,7 @@ func (s Store) Links() ([]core.Link, error) {
 		}
 		out = append(out, l)
 	}
-	sort.Slice(out, func(i, j int) bool { return sessionKey(out[i].Epic) < sessionKey(out[j].Epic) })
+	slices.SortFunc(out, func(a, b core.Link) int { return cmp.Compare(sessionKey(a.Epic), sessionKey(b.Epic)) })
 	return out, nil
 }
 

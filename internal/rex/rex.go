@@ -5,6 +5,7 @@ package rex
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,7 +15,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -54,7 +54,7 @@ func ResolveBin() (string, error) {
 	if len(matches) == 0 {
 		return "", fmt.Errorf("%w: not on PATH and no bundled Rex server; set COREX_REX", ErrNoBinary)
 	}
-	sort.Slice(matches, func(i, j int) bool { return versionOf(matches[i]) > versionOf(matches[j]) })
+	slices.SortFunc(matches, func(a, b string) int { return cmp.Compare(versionOf(b), versionOf(a)) })
 	return matches[0], nil
 }
 

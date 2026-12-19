@@ -9,7 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -42,7 +42,7 @@ func summonLogLines(e Env, h core.Handle) ([]string, error) {
 				hs = append(hs, fmt.Sprint(x))
 			}
 		}
-		sort.Strings(hs)
+		slices.Sort(hs)
 		out = append(out, fmt.Sprintf("%s %s %s -> %s: %s", m["at"], m["action"], m["target"], strings.Join(hs, ","), m["subject"]))
 	}
 	return out, nil

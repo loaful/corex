@@ -2,7 +2,7 @@ package core
 
 import (
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 )
@@ -138,8 +138,8 @@ func ErrorRecipient(rec Peer, peers []Peer, crewLead, code string, isFlagged fun
 				earlier = append(earlier, p)
 			}
 		}
-		sort.SliceStable(earlier, func(i, j int) bool {
-			return earlier[i].AdoptedAt.Before(earlier[j].AdoptedAt)
+		slices.SortStableFunc(earlier, func(a, b Peer) int {
+			return a.AdoptedAt.Compare(b.AdoptedAt)
 		})
 		for _, p := range earlier {
 			if !flagged(p.Handle) {

@@ -1,11 +1,11 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"slices"
-	"sort"
 
 	"github.com/loaful/corex/internal/amq"
 	"github.com/loaful/corex/internal/core"
@@ -261,7 +261,7 @@ func (e Env) observeMessages(handles []core.Handle, recs []agent, cache headerCa
 			}
 		}
 	}
-	sort.Sort(sort.Reverse(sort.StringSlice(settled)))
+	slices.SortFunc(settled, func(a, b string) int { return cmp.Compare(b, a) })
 	settled = slices.Compact(settled)
 	for n, i := 0, 0; i < len(settled) && n < recentMessages; i++ {
 		if id := settled[i]; !keep[id] {
