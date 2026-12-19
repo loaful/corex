@@ -334,7 +334,7 @@ func TestTakeRolePersonalEnforcesConfiguredHubAndAttended(t *testing.T) {
 		for _, tc := range []struct {
 			name       string
 			seed       func(hubDir string) seed
-			delegated bool
+			delegated  bool
 			wantReason string
 		}{
 			{
@@ -349,7 +349,7 @@ func TestTakeRolePersonalEnforcesConfiguredHubAndAttended(t *testing.T) {
 				seed: func(hubDir string) seed {
 					return seed{Handle: "pi-01", Kind: core.Pi, BlockID: "block:a", WindowID: "window:1", SessionID: "session:s", Cwd: hubDir, AgentPID: os.Getpid()}
 				},
-				delegated: true,
+				delegated:  true,
 				wantReason: GuardDelegated,
 			},
 			{

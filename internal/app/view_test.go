@@ -461,7 +461,7 @@ func TestCockpitViewReadsOnlyThePersonalAgentsLinkedEpics(t *testing.T) {
 		env map[string]string
 		req CockpitViewRequest
 	}{
-		"its pane, delegated":   {map[string]string{"REX_BLOCK": "block:pi-05", "ME_LANE": "delegated"}, CockpitViewRequest{}},
+		"its pane, delegated":    {map[string]string{"REX_BLOCK": "block:pi-05", "ME_LANE": "delegated"}, CockpitViewRequest{}},
 		"its tool shell":         {map[string]string{"PI_SESSION_ID": "harness-pi-05"}, CockpitViewRequest{Personal: "pi-05", Hub: hub}},
 		"outside Rex, by handle": {nil, CockpitViewRequest{Personal: "pi-05"}},
 		"outside Rex, by hub":    {nil, CockpitViewRequest{Hub: hub}},
