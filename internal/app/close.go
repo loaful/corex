@@ -96,15 +96,22 @@ func refuseHandBackMismatch(session string, pin HandBackPin, seq int, digest str
 		WithNext("corex epic show " + session)
 }
 
-// publishedHandBack is the Seq and Digest of session's published
-// hand-back (hand-back.json, numbered), 0 and "" for none.
-func (e Env) publishedHandBack(session string) (int, string, error) {
-	hb, ok, err := e.Store.HandBack(session)
-	if err != nil || !ok {
-		return 0, "", err
+// refusePublishedMismatch is refuseHandBackMismatch against session's
+// published hand-back (hand-back.json, numbered). An unpinned close reads
+// nothing here.
+func (e Env) refusePublishedMismatch(session string, pin HandBackPin) error {
+	if !pin.set() {
+		return nil
 	}
-	n := numbered(hb)
-	return n.Seq, n.Digest, nil
+	hb, ok, err := e.Store.HandBack(session)
+	if err != nil {
+		return err
+	}
+	var n store.HandBack
+	if ok {
+		n = numbered(hb)
+	}
+	return refuseHandBackMismatch(session, pin, n.Seq, n.Digest)
 }
 
 // CloseResult is what was closed. Replayed says a retry of OpID found the
@@ -494,15 +501,7 @@ func (e Env) closeEpic(ctx context.Context, op Operator, r CloseRequest, settle 
 // longer moves and no hand-back replaces the one that close checked, so a
 // retry under the same pin finishes it.
 func (e Env) refuseStaleHandBack(session string, pin HandBackPin) error {
-	stored, hasStored, err := e.Store.HandBack(session)
-	if err != nil {
-		return err
-	}
-	published := numbered(stored)
-	if !hasStored {
-		published = store.HandBack{}
-	}
-	if err := refuseHandBackMismatch(session, pin, published.Seq, published.Digest); err != nil {
+	if err := e.refusePublishedMismatch(session, pin); err != nil {
 		return err
 	}
 	if _, fenced, err := e.Store.ClosingOf(session); err != nil || fenced {
@@ -513,6 +512,11 @@ func (e Env) refuseStaleHandBack(session string, pin HandBackPin) error {
 		return err
 	}
 	head := chain.Head().Revision
+	stored, hasStored, err := e.Store.HandBack(session)
+	if err != nil {
+		return err
+	}
+	published := numbered(stored)
 	lc, hasLC, err := e.Store.EpicLifecycle(session)
 	if err != nil {
 		return err
@@ -732,11 +736,7 @@ func (e Env) replayClose(ctx context.Context, c closer, r CloseRequest, hash str
 	// The hand-back the close was pinned to (its record's) is checked again
 	// before anything of the op is written: a run that died before its
 	// fence left the lock free, and the lead may have handed back since.
-	seq, digest, err := e.publishedHandBack(op.SessionID)
-	if err != nil {
-		return CloseResult{OpID: opID}, true, err
-	}
-	if err := refuseHandBackMismatch(op.SessionID, pinOf(op), seq, digest); err != nil {
+	if err := e.refusePublishedMismatch(op.SessionID, pinOf(op)); err != nil {
 		return CloseResult{OpID: opID}, true, err
 	}
 	if addHub && !r.DryRun {
