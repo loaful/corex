@@ -17,7 +17,7 @@ const (
 	TailRows = 8
 	// StalledFor is how long a working agent may add no transcript row, and
 	// a tool call may wait for its result, before the lead is told.
-	StalledFor = 15 * time.Minute
+	StalledFor = 45 * time.Minute
 )
 
 // Row is one transcript row as the readers normalize it.

@@ -59,7 +59,7 @@ func TestHealthReportsAHungToolInThePiSessionFileTheHarnessReported(t *testing.T
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(file, []byte(`{"type":"session","id":"sid-9"}
-{"type":"message","id":"m1","timestamp":"2026-11-10T01:30:00.000Z","message":{"role":"assistant","stopReason":"toolUse","content":[{"type":"toolCall","id":"tc_1","name":"bash"}]}}
+{"type":"message","id":"m1","timestamp":"2026-11-10T01:00:00.000Z","message":{"role":"assistant","stopReason":"toolUse","content":[{"type":"toolCall","id":"tc_1","name":"bash"}]}}
 `), 0o600); err != nil {
 		t.Fatal(err)
 	}
