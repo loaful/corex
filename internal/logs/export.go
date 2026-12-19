@@ -19,7 +19,7 @@ import (
 
 // ExportRequest asks for a debug bundle of the logs in Dir.
 type ExportRequest struct {
-	Dir       string // the logs directory
+	Logs      *Dir   // the open logs directory
 	StateHome string // the state directory, which Out must lie outside
 	UserHome  string // written as ~ in the manifest's state_dir
 	Out       string // the .tar.gz to create; it must not exist
@@ -68,7 +68,7 @@ func Export(r ExportRequest) (ExportResult, error) {
 	if err != nil {
 		return ExportResult{}, err
 	}
-	files, err := r.Query.files(r.Dir)
+	files, err := r.Query.files(r.Logs)
 	if err != nil {
 		return ExportResult{}, err
 	}
@@ -77,7 +77,7 @@ func Export(r ExportRequest) (ExportResult, error) {
 	for _, f := range files {
 		var b strings.Builder
 		kept := 0
-		err := scan(r.Dir, f, func(_ int, red string, at time.Time, timed bool, handle string, newline bool) {
+		err := r.Logs.scan(f, func(_ int, red string, at time.Time, timed bool, handle string, newline bool) {
 			if !r.Query.selects(f, at, timed, handle) {
 				return
 			}

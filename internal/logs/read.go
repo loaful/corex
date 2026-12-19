@@ -7,7 +7,6 @@ import (
 	"errors"
 	"io"
 	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -82,31 +81,74 @@ func classify(name string) File {
 	return f
 }
 
-// List is every regular file directly in dir, by name; symlinks,
-// directories, and other special files are skipped. A missing dir is an
-// empty list; a dir that is a symlink or not a directory is refused.
-func List(dir string) ([]File, error) {
-	st, err := os.Lstat(dir)
+// Dir is an open logs directory. It is opened once, and every listing and
+// read goes through that open directory, never its path again: a logs
+// directory swapped for a symlink after it was opened changes nothing read.
+// A Dir whose directory was missing lists nothing.
+type Dir struct {
+	path string
+	root *os.Root // nil: the directory was missing
+}
+
+// OpenDir opens the logs directory at path. A missing directory is an
+// empty Dir; one that is a symlink or not a directory is refused, as is one
+// that changed between its check and its opening.
+func OpenDir(path string) (*Dir, error) {
+	st, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return []File{}, nil
+		return &Dir{path: path}, nil
 	}
 	if err != nil {
 		return nil, err
+	}
+	notDir := func() error {
+		return fault.New(fault.FailedPrecondition, "%s is not a directory (a symlink is not followed)", path).
+			With("reason", "logs_not_a_directory").With("path", path)
 	}
 	if !st.IsDir() {
-		return nil, fault.New(fault.FailedPrecondition, "%s is not a directory (a symlink is not followed)", dir).
-			With("reason", "logs_not_a_directory").With("path", dir)
+		return nil, notDir()
 	}
-	entries, err := os.ReadDir(dir)
+	root, err := os.OpenRoot(path)
 	if err != nil {
 		return nil, err
 	}
+	if opened, err := root.Stat("."); err != nil || !os.SameFile(st, opened) {
+		root.Close()
+		return nil, notDir()
+	}
+	return &Dir{path: path, root: root}, nil
+}
+
+// Close releases the open directory.
+func (d *Dir) Close() error {
+	if d.root == nil {
+		return nil
+	}
+	return d.root.Close()
+}
+
+// List is every regular file directly in the directory, by name; symlinks,
+// directories, and other special files are skipped.
+func (d *Dir) List() ([]File, error) {
 	files := []File{}
+	if d.root == nil {
+		return files, nil
+	}
+	f, err := d.root.Open(".")
+	if err != nil {
+		return nil, err
+	}
+	entries, err := f.ReadDir(-1)
+	f.Close()
+	if err != nil {
+		return nil, err
+	}
+	slices.SortFunc(entries, func(a, b os.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
 	for _, e := range entries {
 		if !e.Type().IsRegular() {
 			continue
 		}
-		info, err := e.Info()
+		info, err := d.root.Lstat(e.Name())
 		if err != nil || !info.Mode().IsRegular() {
 			continue // gone or replaced since the read
 		}
@@ -115,6 +157,34 @@ func List(dir string) ([]File, error) {
 		files = append(files, f)
 	}
 	return files, nil
+}
+
+// open opens the regular file name of the directory for reading, without
+// following a symlink or blocking on a FIFO; nil when it is gone or is no
+// longer a regular file.
+func (d *Dir) open(name string) (*os.File, error) {
+	if d.root == nil {
+		return nil, nil
+	}
+	fd, err := d.root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ELOOP) {
+		return nil, nil // rotated away or replaced by a symlink since the listing
+	}
+	if err != nil {
+		return nil, err
+	}
+	// os.Root follows a symlink that stays inside it, O_NOFOLLOW or not: the
+	// file opened must be the regular file the name itself is.
+	st, err := fd.Stat()
+	if err != nil {
+		fd.Close()
+		return nil, err
+	}
+	if named, lerr := d.root.Lstat(name); lerr != nil || !named.Mode().IsRegular() || !os.SameFile(st, named) {
+		fd.Close()
+		return nil, nil
+	}
+	return fd, nil
 }
 
 // Query selects log lines. The zero value selects every line of every file.
@@ -146,10 +216,10 @@ type Line struct {
 	rank  int       // the file's place in the selection
 }
 
-// files resolves q.Names against the listing: each a bare name of a listed
+// files resolves q.Names against d's listing: each a bare name of a listed
 // file, or every listed file when none is named.
-func (q Query) files(dir string) ([]File, error) {
-	all, err := List(dir)
+func (q Query) files(d *Dir) ([]File, error) {
+	all, err := d.List()
 	if err != nil || len(q.Names) == 0 {
 		return all, err
 	}
@@ -195,18 +265,12 @@ func lineMeta(line string) (at time.Time, handle string, ok bool) {
 // block across lines included) before anything else looks at it, and hands
 // each its line's number, redacted text, own time, JSON handle, and
 // whether it ended in a newline.
-func scan(dir string, f File, each func(n int, redacted string, at time.Time, timed bool, handle string, newline bool)) error {
-	fd, err := os.OpenFile(filepath.Join(dir, f.Name), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
-	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ELOOP) {
-		return nil // rotated away or replaced by a symlink since the listing
-	}
-	if err != nil {
+func (d *Dir) scan(f File, each func(n int, redacted string, at time.Time, timed bool, handle string, newline bool)) error {
+	fd, err := d.open(f.Name)
+	if fd == nil || err != nil {
 		return err
 	}
 	defer fd.Close()
-	if st, err := fd.Stat(); err != nil || !st.Mode().IsRegular() {
-		return err
-	}
 	br := bufio.NewReaderSize(fd, 64<<10)
 	var red out.LineRedactor
 	for n := 1; ; n++ {
@@ -246,8 +310,8 @@ func (q Query) selects(f File, at time.Time, timed bool, handle string) bool {
 
 // Show is the lines q selects in dir, oldest first, and how many matched
 // before Tail cut them.
-func Show(dir string, q Query) ([]Line, int, error) {
-	files, err := q.files(dir)
+func (d *Dir) Show(q Query) ([]Line, int, error) {
+	files, err := q.files(d)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -257,7 +321,7 @@ func Show(dir string, q Query) ([]Line, int, error) {
 	for rank, f := range files {
 		var kept []Line // the file's last Tail matches
 		var last, first time.Time
-		err := scan(dir, f, func(n int, red string, at time.Time, timed bool, handle string, _ bool) {
+		err := d.scan(f, func(n int, red string, at time.Time, timed bool, handle string, _ bool) {
 			if timed {
 				last = at
 				if first.IsZero() {

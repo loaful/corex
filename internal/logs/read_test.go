@@ -7,6 +7,16 @@ import (
 	"testing"
 )
 
+func openDir(t *testing.T, path string) *Dir {
+	t.Helper()
+	d, err := OpenDir(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.Close() })
+	return d
+}
+
 // A private key block cut short inside one entry ends at the next entry
 // with a time of its own, while a block that spans untimed lines hides
 // each of them.
@@ -18,7 +28,7 @@ func TestShowEndsACutKeyBlockAtTheNextEntry(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "watchdog.log"), []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	lines, _, err := Show(dir, Query{})
+	lines, _, err := openDir(t, dir).Show(Query{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +71,7 @@ func TestShowAndExportHideEverySecretShape(t *testing.T) {
 		t.Fatal(err)
 	}
 	plantShapes(t, dir)
-	lines, _, err := Show(dir, Query{})
+	lines, _, err := openDir(t, dir).Show(Query{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +79,7 @@ func TestShowAndExportHideEverySecretShape(t *testing.T) {
 	for _, l := range lines {
 		shown.WriteString(l.Text + "\n")
 	}
-	res, err := Export(ExportRequest{Dir: dir, StateHome: state, Out: filepath.Join(t.TempDir(), "b.tar.gz"), DryRun: true})
+	res, err := Export(ExportRequest{Logs: openDir(t, dir), StateHome: state, Out: filepath.Join(t.TempDir(), "b.tar.gz"), DryRun: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,5 +98,64 @@ func TestShowAndExportHideEverySecretShape(t *testing.T) {
 				t.Errorf("%s lacks %q:\n%s", what, keep, text)
 			}
 		}
+	}
+}
+
+// An opened Dir reads the directory it opened: the logs path swapped for a
+// symlink afterwards reads nothing through it, and a file swapped for a
+// symlink (even to a log beside it) is not followed.
+func TestDirReadsTheDirectoryItOpened(t *testing.T) {
+	state := t.TempDir()
+	path := filepath.Join(state, "logs")
+	if err := os.MkdirAll(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(path, "hooks.log"), []byte("2026-12-18T10:00:00Z original\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d := openDir(t, path)
+	// Swap the path: the real directory moves away, and logs becomes a
+	// symlink to a directory of other files.
+	other := filepath.Join(state, "identities")
+	if err := os.MkdirAll(other, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(other, "hooks.log"), []byte("2026-12-18T10:00:00Z through-the-swap\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(other, "swapped.log"), []byte("x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path, path+".real"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, path); err != nil {
+		t.Fatal(err)
+	}
+	files, err := d.List()
+	if err != nil || len(files) != 1 || files[0].Name != "hooks.log" {
+		t.Fatalf("listing after the swap: %+v %v", files, err)
+	}
+	lines, _, err := d.Show(Query{})
+	if err != nil || len(lines) != 1 || !strings.Contains(lines[0].Text, "original") {
+		t.Fatalf("lines after the swap: %+v %v", lines, err)
+	}
+	// A path that is a symlink is refused when opened.
+	if _, err := OpenDir(path); err == nil {
+		t.Error("OpenDir followed a symlink")
+	}
+	// A listed file replaced by a symlink to its neighbour is not followed.
+	real := path + ".real"
+	if err := os.WriteFile(filepath.Join(real, "watchdog.log"), []byte("wd\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(real, "hooks.log")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("watchdog.log", filepath.Join(real, "hooks.log")); err != nil {
+		t.Fatal(err)
+	}
+	if fd, err := d.open("hooks.log"); fd != nil || err != nil {
+		t.Errorf("opened a symlink: %v %v", fd, err)
 	}
 }

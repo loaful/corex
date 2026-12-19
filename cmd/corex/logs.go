@@ -24,7 +24,12 @@ func logsList(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if err != nil {
 		return cli.Result{}, err
 	}
-	files, err := logs.List(paths.Logs())
+	d, err := logs.OpenDir(paths.Logs())
+	if err != nil {
+		return cli.Result{}, err
+	}
+	defer d.Close()
+	files, err := d.List()
 	if err != nil {
 		return cli.Result{}, err
 	}
@@ -66,7 +71,12 @@ func logsShow(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		return cli.Result{}, err
 	}
 	q.Grep, q.Tail = in.Str("grep"), in.Int("tail")
-	lines, matched, err := logs.Show(paths.Logs(), q)
+	d, err := logs.OpenDir(paths.Logs())
+	if err != nil {
+		return cli.Result{}, err
+	}
+	defer d.Close()
+	lines, matched, err := d.Show(q)
 	if err != nil {
 		return cli.Result{}, err
 	}
@@ -96,7 +106,12 @@ func logsExport(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		return cli.Result{}, err
 	}
 	home, _ := os.UserHomeDir()
-	res, err := logs.Export(logs.ExportRequest{Dir: paths.Logs(), StateHome: paths.Home, UserHome: home, Out: in.Str("out"),
+	d, err := logs.OpenDir(paths.Logs())
+	if err != nil {
+		return cli.Result{}, err
+	}
+	defer d.Close()
+	res, err := logs.Export(logs.ExportRequest{Logs: d, StateHome: paths.Home, UserHome: home, Out: in.Str("out"),
 		Version: version(), Now: now, Query: q, DryRun: in.DryRun()})
 	if err != nil {
 		return cli.Result{}, err
