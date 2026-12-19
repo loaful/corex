@@ -10,13 +10,13 @@ import (
 )
 
 // End-to-end CLI tests for registry guard_denied capture:
-// - an Epic lead's `epic amend approve` still exits 6 (guard_denied / operator_only),
-//   touches neither COREX_REX nor COREX_AMQ, includes `corex epic attention` in its
-//   hint, keeps exactly 1 guard_denied row on retry, and never logs command arguments;
-// - --dry-run and inline --input {"dry_run":true} keep nothing;
-// - the lead's own `epic show` and `epic grant` keep no guard_denied row;
-// - an Epic member's `epic show` exits 6, hints to tell its lead, and keeps 1 row;
-// - an unwritable/corrupt inbox produces the exact same refusal envelope and empty warnings.
+//   - an Epic lead's `epic amend approve` still exits 6 (guard_denied / operator_only),
+//     touches neither COREX_REX nor COREX_AMQ, includes `corex epic attention` in its
+//     hint, keeps exactly 1 guard_denied row on retry, and never logs command arguments;
+//   - --dry-run and inline --input {"dry_run":true} keep nothing;
+//   - the lead's own `epic show` and `epic grant` keep no guard_denied row;
+//   - an Epic member's `epic show` exits 6, hints to tell its lead, and keeps 1 row;
+//   - an unwritable/corrupt inbox produces the exact same refusal envelope and empty warnings.
 func TestCLIGuardDeniedLeadAmendApproveAndEpicShow(t *testing.T) {
 	sentinel := func(t *testing.T) string {
 		t.Helper()

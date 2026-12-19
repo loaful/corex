@@ -192,11 +192,13 @@ func removeHubInboxIndex(base string) error {
 	return nil
 }
 
-// hubInboxIndex is an open inbox.idx holding count whole refs.
+// hubInboxIndex is an open inbox.idx holding count whole refs. Each handle is
+// goroutine-local so refBuf can be reused across ref reads without allocating.
 type hubInboxIndex struct {
-	f     *os.File
-	size  int64
-	count int64
+	f      *os.File
+	size   int64
+	count  int64
+	refBuf [hubInboxRefSize]byte
 }
 
 func (ix *hubInboxIndex) close() {
@@ -239,11 +241,10 @@ func openHubInboxIndex(path string, flag int) (ix *hubInboxIndex, ok bool, err e
 
 // ref reads the ref at position i.
 func (ix *hubInboxIndex) ref(i int64) (hubInboxRef, error) {
-	var b [hubInboxRefSize]byte
-	if _, err := ix.f.ReadAt(b[:], hubInboxIndexHeader+i*hubInboxRefSize); err != nil {
+	if _, err := ix.f.ReadAt(ix.refBuf[:], hubInboxIndexHeader+i*hubInboxRefSize); err != nil {
 		return hubInboxRef{}, err
 	}
-	r, ok := hubInboxRefAt(b[:])
+	r, ok := hubInboxRefAt(ix.refBuf[:])
 	if !ok {
 		return hubInboxRef{}, errHubInboxIndexStale
 	}
@@ -363,10 +364,12 @@ func readHubInboxLine(f *os.File, size int64, r hubInboxRef) (HubInboxEntry, err
 	return x, nil
 }
 
-// hubInboxKeys is an open inbox.keys of cap slots.
+// hubInboxKeys is an open inbox.keys of cap slots. Each handle is
+// goroutine-local so slotBuf can be reused across probes without allocating.
 type hubInboxKeys struct {
-	f   *os.File
-	cap int64
+	f       *os.File
+	cap     int64
+	slotBuf [hubInboxSlotSize]byte
 }
 
 func (k *hubInboxKeys) close() {
@@ -431,9 +434,9 @@ func openHubInboxKeys(path string, flag int) (*hubInboxKeys, bool, error) {
 // h, in probe order, until fn returns false or the probe reaches an empty
 // slot, whose index it returns (-1 when fn stopped it).
 func (k *hubInboxKeys) probe(h uint64, fn func(pos int64) (bool, error)) (int64, error) {
-	var b [hubInboxSlotSize]byte
+	b := k.slotBuf[:]
 	for n, i := int64(0), int64(h&uint64(k.cap-1)); n < k.cap; n, i = n+1, (i+1)&(k.cap-1) {
-		if _, err := k.f.ReadAt(b[:], hubInboxKeysHeader+i*hubInboxSlotSize); err != nil {
+		if _, err := k.f.ReadAt(b, hubInboxKeysHeader+i*hubInboxSlotSize); err != nil {
 			return -1, err
 		}
 		if binary.LittleEndian.Uint32(b[16:]) != crc32.Checksum(b[:16], hubInboxCRC)^0x5a5a5a5a {
