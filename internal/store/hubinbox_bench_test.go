@@ -55,33 +55,15 @@ func writeLegacyHubInbox(tb testing.TB, s Store, hub string, n, epics int) {
 // readHubInboxSince is what `hub inbox --since` polls for: the entries
 // after since.
 func readHubInboxSince(s Store, hub string, since int64) ([]HubInboxEntry, error) {
-	all, err := s.HubInbox(hub)
-	if err != nil {
-		return nil, err
-	}
-	var out []HubInboxEntry
-	for _, x := range all {
-		if x.Seq > since {
-			out = append(out, x)
-		}
-	}
-	return out, nil
+	out, _, err := s.QueryHubInbox(hub, HubInboxQuery{Since: since})
+	return out, err
 }
 
 // readHubInboxEpic is what a Stop hook or a watcher reads: one Epic's
 // entries.
 func readHubInboxEpic(s Store, hub, epic string) ([]HubInboxEntry, error) {
-	all, err := s.HubInbox(hub)
-	if err != nil {
-		return nil, err
-	}
-	var out []HubInboxEntry
-	for _, x := range all {
-		if x.Epic == epic {
-			out = append(out, x)
-		}
-	}
-	return out, nil
+	out, _, err := s.QueryHubInbox(hub, HubInboxQuery{Epic: epic})
+	return out, err
 }
 
 // BenchmarkHubInboxPollSince is `hub inbox --wait --since <latest>`'s
@@ -91,6 +73,10 @@ func BenchmarkHubInboxPollSince(b *testing.B) {
 		b.Run(fmt.Sprintf("history=%d", n), func(b *testing.B) {
 			s := Store{P: Paths{Home: b.TempDir()}}
 			writeLegacyHubInbox(b, s, "/hub/bench", n, 50)
+			// The first read after an upgrade may index the history once.
+			if _, err := readHubInboxSince(s, "/hub/bench", int64(n)); err != nil {
+				b.Fatal(err)
+			}
 			b.ReportAllocs()
 			b.ResetTimer()
 			for b.Loop() {
@@ -110,6 +96,9 @@ func BenchmarkHubInboxEpic(b *testing.B) {
 			s := Store{P: Paths{Home: b.TempDir()}}
 			epics := n / 10
 			writeLegacyHubInbox(b, s, "/hub/bench", n, epics)
+			if _, err := readHubInboxEpic(s, "/hub/bench", "session:e1"); err != nil {
+				b.Fatal(err)
+			}
 			b.ReportAllocs()
 			b.ResetTimer()
 			for b.Loop() {
