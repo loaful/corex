@@ -127,7 +127,11 @@ func checkOut(out, stateHome string) (string, error) {
 		return "", fault.New(fault.InvalidInput, "--out %s: its directory does not exist", abs).With("path", abs)
 	}
 	real := filepath.Join(parent, filepath.Base(abs))
-	if state := resolveExisting(stateHome); fsutil.ContainsPath(state, real) || fsutil.ContainsPath(filepath.Clean(stateHome), abs) {
+	stateAbs, err := filepath.Abs(stateHome)
+	if err != nil {
+		return "", err
+	}
+	if fsutil.ContainsPath(resolveExisting(stateAbs), real) || fsutil.ContainsPath(stateAbs, abs) {
 		return "", fault.New(fault.FailedPrecondition, "--out %s is inside the state directory %s; write the bundle elsewhere", abs, stateHome).
 			With("reason", "inside_state_dir").With("path", abs)
 	}
