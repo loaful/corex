@@ -58,6 +58,9 @@ var knownFlockSites = map[string]string{
 	repoModulePath + "/internal/amq.lockRegistry":                  "amq_registry",
 	"(" + repoModulePath + "/internal/trust.Gate).withLock":        "trust",
 	repoModulePath + "/internal/delivery.lockReceipts":             "delivery_receipts",
+	// Every capped log append or open holds its logs directory for one
+	// stat, rename, and write: a leaf.
+	repoModulePath + "/internal/logs.withLock": "logs",
 }
 
 // TestFlockLockOrderAcyclic statically parses and type-checks every non-test

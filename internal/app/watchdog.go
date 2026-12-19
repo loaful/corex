@@ -14,6 +14,7 @@ import (
 	"github.com/loaful/corex/internal/amq"
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/detect"
+	"github.com/loaful/corex/internal/logs"
 )
 
 // The lead's watchdog runs inside the session watcher's tick (watcher.go). For every
@@ -624,12 +625,7 @@ func (e Env) wdLog(orch, rec agent, step, episode, detail string) {
 		entry["episode"] = episode
 	}
 	b, _ := json.Marshal(entry)
-	if err := os.MkdirAll(e.Paths.Logs(), 0o700); err == nil {
-		if f, err := os.OpenFile(filepath.Join(e.Paths.Logs(), "watchdog.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
-			_, _ = f.Write(append(b, '\n'))
-			f.Close()
-		}
-	}
+	_ = logs.Append(filepath.Join(e.Paths.Logs(), "watchdog.log"), b)
 	if step == "error" {
 		fmt.Fprintf(Diagnostics, "watchdog %s: %s\n", rec.Handle, detail)
 	}

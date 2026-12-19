@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -15,6 +14,7 @@ import (
 	"time"
 
 	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/logs"
 	"github.com/loaful/corex/internal/rex"
 	"github.com/loaful/corex/internal/store"
 )
@@ -276,10 +276,7 @@ func (e Env) ensureSessionWatcher(rec agent) error {
 		return nil // held: a watcher runs
 	}
 	unlock()
-	if err := os.MkdirAll(e.Paths.Logs(), 0o700); err != nil {
-		return err
-	}
-	logf, err := os.OpenFile(filepath.Join(e.Paths.Logs(), "watch-"+fileName(rec.SessionID)+".log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	logf, err := logs.Open(filepath.Join(e.Paths.Logs(), "watch-"+fileName(rec.SessionID)+".log"))
 	if err != nil {
 		return err
 	}

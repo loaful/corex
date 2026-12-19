@@ -3,13 +3,13 @@ package app
 import (
 	"context"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/detect"
+	"github.com/loaful/corex/internal/logs"
 )
 
 // The watchdog's third look, at every live agent of a led session, the
@@ -104,13 +104,6 @@ func (e Env) tellBlocked(ctx context.Context, orch agent, s Session, rec agent, 
 // blockedLog keeps one line per blocked episode in logs/blocked.log: when
 // it began, who, what, and the screen's last lines.
 func (e Env) blockedLog(orch, rec agent, what string, since time.Time, lines []string) {
-	if err := os.MkdirAll(e.Paths.Logs(), 0o700); err != nil {
-		return
-	}
-	f, err := os.OpenFile(filepath.Join(e.Paths.Logs(), "blocked.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		return
-	}
-	defer f.Close()
-	fmt.Fprintf(f, "%s since %s: %s (lead %s) %s | %s\n", e.Now().UTC().Format(time.RFC3339), since.UTC().Format(time.RFC3339), rec.Handle, orch.Handle, what, strings.Join(lines, " | "))
+	line := fmt.Sprintf("%s since %s: %s (lead %s) %s | %s", e.Now().UTC().Format(time.RFC3339), since.UTC().Format(time.RFC3339), rec.Handle, orch.Handle, what, strings.Join(lines, " | "))
+	_ = logs.Append(filepath.Join(e.Paths.Logs(), "blocked.log"), []byte(line))
 }

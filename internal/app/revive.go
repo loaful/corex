@@ -14,6 +14,7 @@ import (
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/detect"
 	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/logs"
 	"github.com/loaful/corex/internal/rex"
 	"github.com/loaful/corex/internal/store"
 	"github.com/loaful/corex/internal/transcript"
@@ -910,20 +911,7 @@ func (e Env) reviveLog(by agent, r ReviveRequest, res ReviveResult) {
 		entry["by"] = "human"
 	}
 	b, _ := json.Marshal(entry)
-	if err := appendLine(filepath.Join(e.Paths.Logs(), "revive.log"), b); err != nil {
+	if err := logs.Append(filepath.Join(e.Paths.Logs(), "revive.log"), b); err != nil {
 		fmt.Fprintf(Diagnostics, "revive log: %v\n", err)
 	}
-}
-
-func appendLine(path string, line []byte) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	_, err = f.Write(append(line, '\n'))
-	return err
 }
