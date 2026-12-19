@@ -369,13 +369,6 @@ func (e Env) admitMailWithHeld(ctx context.Context, rec agent) ([]admitted, []ad
 	var kept, held []admitted
 	var cached []store.AdmitCacheEntry
 	dirty := false
-	defer func() {
-		// Best effort, and only when it changed: the next gate reads the
-		// files of whatever is missing from it.
-		if dirty || len(cached) != len(cache) {
-			_ = e.Store.PutAdmitCache(rec.Handle, cached)
-		}
-	}()
 	inbox := amq.Inbox(root, h)
 	for _, id := range ids {
 		if c, ok := cache[id]; ok {
@@ -428,6 +421,11 @@ func (e Env) admitMailWithHeld(ctx context.Context, rec agent) ([]admitted, []ad
 		if !quarantined {
 			kept = append(kept, admitted{id: id, priority: hdr.Priority, passive: hdr.Passive(), readable: true, verdict: liveVerdict})
 		}
+	}
+	if dirty || len(cached) != len(cache) {
+		// Best effort, and only when it changed: the next gate reads the
+		// files of whatever is missing from it.
+		_ = e.Store.PutAdmitCache(rec.Handle, cached)
 	}
 	return kept, held, nil
 }
