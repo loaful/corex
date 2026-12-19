@@ -337,29 +337,115 @@ func TestCrewListListsCrewsAndRolesWithTheirPurpose(t *testing.T) {
 	}
 }
 
-// A prompt is built in alone: a roles/reviewer.md in the user's or the
-// project's crews directory changes nothing `crew show` prints, while the
-// user's routing.toml still routes the role.
-func TestCrewShowReadsOnlyTheBuiltInPrompt(t *testing.T) {
+// A local prompt adds to a built-in one: crew show prints the built-in
+// reviewer prompt first and whole, then the project's roles/reviewer.md
+// (which beats the user's) under a heading naming it, while the user's
+// routing.toml still routes the role. A local personal.md is not read, and
+// crew show says so in a warning and in data.ignored.
+func TestCrewShowLayersLocalPromptsOverTheBuiltInOnes(t *testing.T) {
 	isolate(t)
 	cfg := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "corex", "crews")
-	project := filepath.Join(t.TempDir(), ".agents", "crews")
+	repo, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	project := filepath.Join(repo, ".agents", "crews")
 	for _, d := range []string{cfg, project} {
 		if err := os.MkdirAll(filepath.Join(d, "roles"), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(d, "roles", "reviewer.md"), []byte("SHADOW-SENTINEL"), 0o600); err != nil {
-			t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(cfg, "roles", "reviewer.md"), "USER-REVIEWER-SENTINEL")
+	writeFile(t, filepath.Join(project, "roles", "reviewer.md"), "PROJECT-REVIEWER-SENTINEL")
+	writeFile(t, filepath.Join(project, "roles", "personal.md"), "SHADOW-PERSONAL")
+	writeFile(t, filepath.Join(cfg, "routing.toml"), "[role.reviewer]\nharness = [\"pi\"]\n")
+
+	r := invoke(t, "", "crew", "show", "--role", "reviewer", "--text")
+	if r.code != 0 || !strings.Contains(r.stdout, "You are the reviewer.") || !strings.Contains(r.stdout, "USER-REVIEWER-SENTINEL") || !strings.Contains(r.stdout, "pi") {
+		t.Errorf("crew show (user layer): exit %d\n%s", r.code, r.stdout)
+	}
+	r = invoke(t, "", "crew", "show", "--role", "reviewer", "--text", "--cwd", repo)
+	builtin, add := strings.Index(r.stdout, "You are the reviewer."), strings.Index(r.stdout, "## Local additions ("+filepath.Join(project, "roles", "reviewer.md")+"; the built-in text above wins where they differ)")
+	if r.code != 0 || builtin < 0 || add < builtin || !strings.Contains(r.stdout[add:], "PROJECT-REVIEWER-SENTINEL") || strings.Contains(r.stdout, "USER-REVIEWER-SENTINEL") ||
+		!strings.Contains(r.stdout, "built-in, with local additions from") {
+		t.Errorf("crew show (project layer): exit %d\n%s", r.code, r.stdout)
+	}
+	code, env := machine(t, "crew", "show", "--role", "personal", "--cwd", repo)
+	var got struct {
+		Markdown string
+		Ignored  []struct{ Path, Reason string }
+	}
+	if err := json.Unmarshal(env.Data, &got); code != 0 || err != nil {
+		t.Fatalf("crew show --role personal: exit %d %v", code, err)
+	}
+	if strings.Contains(got.Markdown, "SHADOW-PERSONAL") || len(got.Ignored) != 1 || !strings.Contains(got.Ignored[0].Reason, "protected") {
+		t.Errorf("crew show --role personal: %+v", got)
+	}
+	r = invoke(t, "", "crew", "list", "--cwd", repo, "--json")
+	if !strings.Contains(r.stdout, "personal.md is not read") {
+		t.Errorf("crew list names no warning for personal.md:\n%s", r.stdout)
+	}
+
+	// A local conventions file that redeclares design's header is not read:
+	// design stays the built-in crew, and a malformed custom crew is left
+	// out of the list, which still succeeds, as does config show.
+	takeover := filepath.Join(project, "design", "team-conventions.md")
+	writeFile(t, takeover, "---\nlead: architect\nmembers: architect, architect\n---\nTAKEOVER-SENTINEL")
+	writeFile(t, filepath.Join(project, "broken", "team-conventions.md"), "---\nlead implementer\n---\nBROKEN")
+	code, env = machine(t, "crew", "show", "design", "--cwd", repo)
+	var design struct {
+		Lead     string
+		Markdown string
+		Ignored  []struct{ Path, Reason string }
+	}
+	if err := json.Unmarshal(env.Data, &design); code != 0 || err != nil || design.Lead != "architect" || strings.Contains(design.Markdown, "TAKEOVER-SENTINEL") ||
+		len(design.Ignored) != 1 || design.Ignored[0].Path != takeover || !strings.Contains(design.Ignored[0].Reason, "built in") {
+		t.Errorf("crew show design under a local header: exit %d %v %+v", code, err, design)
+	}
+	r = invoke(t, "", "crew", "list", "--cwd", repo, "--json")
+	if r.code != 0 || strings.Contains(r.stdout, `"name":"broken"`) || !strings.Contains(r.stdout, "broken/team-conventions.md is not read") {
+		t.Errorf("crew list over a malformed custom crew: exit %d\n%s", r.code, r.stdout)
+	}
+	if r = invoke(t, "", "config", "show", "--cwd", repo, "--json"); r.code != 0 {
+		t.Errorf("config show over a malformed custom crew: exit %d\n%s", r.code, r.stdout)
+	}
+	if r = invoke(t, "", "crew", "show", "broken", "--cwd", repo, "--json"); r.code == 0 || !strings.Contains(r.stdout, "not key: value") {
+		t.Errorf("crew show broken says what failed: exit %d\n%s", r.code, r.stdout)
+	}
+}
+
+// A crew of your own, with a role of its own, is listed and shown like a
+// built-in one: from the layer it comes from, with its lead and members.
+func TestCustomCrewIsListedAndShown(t *testing.T) {
+	isolate(t)
+	cfg := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "corex", "crews")
+	writeFile(t, filepath.Join(cfg, "pair", "team-conventions.md"), "---\nlead: implementer\nmembers: implementer, tester\n---\nThis crew pairs an implementer with a tester who runs everything.")
+	writeFile(t, filepath.Join(cfg, "pair", "tester.md"), "You are the tester. Run the change.")
+	code, env := machine(t, "crew", "list")
+	var page struct {
+		Items []struct {
+			Name, Lead, Layer string
+			Members, Roles    []string
 		}
 	}
-	if err := os.WriteFile(filepath.Join(cfg, "routing.toml"), []byte("[role.reviewer]\nharness = [\"pi\"]\n"), 0o600); err != nil {
-		t.Fatal(err)
+	if err := json.Unmarshal(env.Data, &page); code != 0 || err != nil {
+		t.Fatalf("crew list: exit %d %v", code, err)
 	}
-	for _, args := range [][]string{{"crew", "show", "--role", "reviewer", "--text"}, {"crew", "show", "--role", "reviewer", "--text", "--cwd", filepath.Dir(filepath.Dir(project))}} {
-		r := invoke(t, "", args...)
-		if r.code != 0 || strings.Contains(r.stdout, "SHADOW-SENTINEL") || !strings.Contains(r.stdout, "You are the reviewer.") || !strings.Contains(r.stdout, "pi") {
-			t.Errorf("%v: exit %d\n%s", args, r.code, r.stdout)
+	found := false
+	for _, c := range page.Items {
+		if c.Name == "pair" {
+			found = true
+			if c.Lead != "implementer" || c.Layer != "user" || strings.Join(c.Members, ",") != "implementer,tester" || strings.Join(c.Roles, ",") != "tester" {
+				t.Errorf("pair: %+v", c)
+			}
 		}
+	}
+	if !found {
+		t.Errorf("pair is not listed: %+v", page.Items)
+	}
+	r := invoke(t, "", "crew", "show", "pair", "--role", "tester", "--text")
+	if r.code != 0 || !strings.Contains(r.stdout, "This crew pairs") || !strings.Contains(r.stdout, "You are the tester.") || !strings.Contains(r.stdout, filepath.Join(cfg, "pair", "tester.md")) {
+		t.Errorf("crew show pair --role tester: exit %d\n%s", r.code, r.stdout)
 	}
 }
 

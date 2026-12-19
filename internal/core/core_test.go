@@ -320,6 +320,50 @@ func TestBriefNoticeCarriesConventionsThenRole(t *testing.T) {
 	}
 }
 
+// Local additions to a built-in prompt are carried apart, after both
+// built-in prompts, saying those win; when a notice must give something up,
+// the additions become pointers to their files before a built-in prompt is.
+func TestBriefNoticeCarriesLocalAdditionsAfterTheBuiltInPrompts(t *testing.T) {
+	b := Briefing{Crew: "design", Conventions: "BUILTIN-CONV", ConventionsLocal: "LOCAL-CONV", ConventionsLocalPath: "/p/design/team-conventions.md",
+		Role: "architect", RolePrompt: "BUILTIN-ROLE", RoleLocal: "LOCAL-ROLE", RoleLocalPath: "/p/design/architect.md"}
+	s := BriefNotice(b)
+	at := func(sub string) int { return strings.Index(s, sub) }
+	if at("BUILTIN-CONV") < 0 || at("BUILTIN-ROLE") < at("BUILTIN-CONV") || at("LOCAL-CONV") < at("BUILTIN-ROLE") || at("LOCAL-ROLE") < at("LOCAL-CONV") ||
+		!strings.Contains(s, "from /p/design/team-conventions.md; the built-in conventions and role prompt above win where they differ") {
+		t.Fatalf("briefing %q", s)
+	}
+	big := strings.Repeat("y", MaxInline-10)
+	b.ConventionsLocal, b.RoleLocal = big, big
+	b.Conventions, b.RolePrompt = strings.Repeat("c", 2000), strings.Repeat("r", 2000)
+	n := StartNotice(StartParts{Head: "HEAD", Briefing: b, Tail: "TAIL"})
+	if !strings.Contains(n, b.Conventions) || !strings.Contains(n, b.RolePrompt) || strings.Contains(n, big) ||
+		!strings.Contains(n, "read /p/design/team-conventions.md") || !strings.Contains(n, "read /p/design/architect.md") {
+		t.Fatalf("over budget, the local additions are named and the built-in prompts kept: %d units\n%.300q", ContextLen(n), n)
+	}
+}
+
+// Whole local conventions of a custom crew do not win over a built-in role
+// prompt, and are named before it when the notice runs short; between two
+// whole local texts the conventions still win.
+func TestBriefNoticeNeverLetsLocalConventionsOverrideABuiltInRole(t *testing.T) {
+	b := Briefing{Crew: "pair", Conventions: "LOCAL-CONV may edit code", ConventionsPath: "/p/pair/team-conventions.md", Role: "reviewer", RolePrompt: "BUILTIN-REVIEWER"}
+	s := BriefNotice(b)
+	if strings.Contains(s, "differ from your role prompt, they win") || !strings.Contains(s, "from /p/pair/team-conventions.md") || !strings.Contains(s, "the role prompt wins") {
+		t.Fatalf("briefing %q", s)
+	}
+	b.RolePath = "/p/pair/reviewer.md"
+	if s := BriefNotice(b); !strings.Contains(s, "differ from your role prompt, they win") {
+		t.Fatalf("two local texts: %q", s)
+	}
+	b.RolePath = ""
+	// The built-in role prompt is the longer, which alone would be named first.
+	b.Conventions, b.RolePrompt = strings.Repeat("c", 3000), strings.Repeat("r", 3900)
+	n := StartNotice(StartParts{Head: strings.Repeat("h", 2500), Briefing: b, Tail: "TAIL"})
+	if strings.Contains(n, b.Conventions) || !strings.Contains(n, b.RolePrompt) || !strings.Contains(n, "read /p/pair/team-conventions.md") {
+		t.Fatalf("over budget, the local conventions are named and the built-in role kept: %d units\n%.300q", ContextLen(n), n)
+	}
+}
+
 func TestDeliveryStatusOnlyCountsARefusedDoorbellWhileMailWaits(t *testing.T) {
 	now := time.Date(2026, 10, 19, 9, 0, 0, 0, time.UTC)
 	at := func(ago time.Duration, p Progress, code string) []Attempt {

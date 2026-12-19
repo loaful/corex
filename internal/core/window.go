@@ -192,13 +192,20 @@ func reportingPeer(peers []Peer) Peer {
 type Briefing struct {
 	Crew, Conventions, ConventionsPath string
 	Role, RolePrompt, RolePath         string
+	// ConventionsLocal and RoleLocal are what a local file (…LocalPath)
+	// adds to a built-in prompt. The notice carries them apart, after the
+	// built-in prompts, which win where they differ.
+	ConventionsLocal, ConventionsLocalPath string
+	RoleLocal, RoleLocalPath               string
 	// Harness is the agent's harness, whose own quirks (HarnessNote) the
 	// notice adds; role prompts name no harness.
 	Harness Kind
 	// NameConventions and NameRole name a prompt instead of inlining it. The
 	// start notice's allocator sets them as it makes room; a prompt longer
-	// than MaxInline is named whatever they say.
-	NameConventions, NameRole bool
+	// than MaxInline is named whatever they say. NameLocal names the local
+	// texts beneath a built-in one (additions, and localUnder), which the
+	// allocator gives up first.
+	NameConventions, NameRole, NameLocal bool
 }
 
 // MaxInline is the longest prompt a notice carries whole. A longer prompt is
@@ -215,16 +222,39 @@ func BriefNotice(b Briefing) string { return briefNotice(b) }
 // prompt with no file, to the command that prints it.
 func briefNotice(b Briefing) string {
 	var parts []string
+	// A local text (one with a path) never wins over a built-in one: whole
+	// local conventions give way to a built-in role prompt, and a local text
+	// beneath a built-in one is named first when the notice runs short.
+	convUnder, roleUnder := b.localUnder()
 	if b.Conventions != "" {
-		parts = append(parts, prompt(fmt.Sprintf("Team conventions of crew %q, shared by the agents in this Rex session; where they differ from your role prompt, they win", b.Crew), b.Conventions, b.ConventionsPath, b.NameConventions, conventionsPointer(b.Crew)))
+		title := fmt.Sprintf("Team conventions of crew %q, shared by the agents in this Rex session; where they differ from your role prompt, they win", b.Crew)
+		if convUnder {
+			title = fmt.Sprintf("Team conventions of crew %q, from %s, shared by the agents in this Rex session; where they differ from your built-in role prompt below, the role prompt wins", b.Crew, b.ConventionsPath)
+		}
+		parts = append(parts, prompt(title, b.Conventions, b.ConventionsPath, b.NameConventions || b.NameLocal && convUnder, conventionsPointer(b.Crew)))
 	}
 	if b.RolePrompt != "" {
-		parts = append(parts, prompt("Your role here is "+b.Role, b.RolePrompt, b.RolePath, b.NameRole, rolePointer(b.Crew, b.Role)))
+		parts = append(parts, prompt("Your role here is "+b.Role, b.RolePrompt, b.RolePath, b.NameRole || b.NameLocal && roleUnder, rolePointer(b.Crew, b.Role)))
+	}
+	if b.ConventionsLocal != "" {
+		parts = append(parts, prompt(fmt.Sprintf("Local additions to the team conventions of crew %q, from %s; the built-in conventions and role prompt above win where they differ", b.Crew, b.ConventionsLocalPath), b.ConventionsLocal, b.ConventionsLocalPath, b.NameLocal, ""))
+	}
+	if b.RoleLocal != "" {
+		parts = append(parts, prompt(fmt.Sprintf("Local additions to your role prompt, from %s; the built-in conventions and role prompt above win where they differ", b.RoleLocalPath), b.RoleLocal, b.RoleLocalPath, b.NameLocal, ""))
 	}
 	if n := HarnessNote(b.Harness); n != "" && len(parts) > 0 {
 		parts = append(parts, n)
 	}
 	return strings.Join(parts, "\n\n")
+}
+
+// localUnder reports which whole local prompt sits beneath a built-in one:
+// local conventions beside a built-in role prompt, or a local role prompt
+// beside built-in conventions. Two local prompts keep their own order.
+func (b Briefing) localUnder() (conventions, role bool) {
+	conventions = b.ConventionsPath != "" && b.RolePrompt != "" && b.RolePath == ""
+	role = b.RolePath != "" && b.Conventions != "" && b.ConventionsPath == ""
+	return conventions, role
 }
 
 // HarnessNote is what an agent on kind must know of its own harness to
@@ -311,8 +341,9 @@ type StartParts struct {
 // StartNotice is the one allocator of a start notice's StartBudget: head,
 // mates, task, briefing, grant receipt, tail, in that order. Head and tail
 // always stay inline, since an agent cannot do without them. What does not
-// fit is given up in this order: the longer prompt becomes a pointer, then
-// the other, then the mates list becomes a count, then the receipt leaves
+// fit is given up in this order: local texts beneath a built-in one
+// (additions, and Briefing.localUnder) become pointers to their files, then the longer prompt becomes a pointer,
+// then the other, then the mates list becomes a count, then the receipt leaves
 // out the user's words (complete: false, pointing at `epic grant`; it never
 // carries a part of them). A notice still over budget then (no input this
 // adapter writes gets there) is cut before its tail.
@@ -324,6 +355,7 @@ func startSteps(p StartParts) []func(*StartParts) {
 	conventionsFirst := ContextLen(p.Briefing.Conventions) >= ContextLen(p.Briefing.RolePrompt)
 	return []func(*StartParts){
 		func(*StartParts) {},
+		func(q *StartParts) { q.Briefing.NameLocal = true },
 		func(q *StartParts) {
 			q.Briefing.NameConventions, q.Briefing.NameRole = conventionsFirst, !conventionsFirst
 		},

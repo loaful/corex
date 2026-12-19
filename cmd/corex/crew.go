@@ -43,6 +43,8 @@ type roleItem struct {
 type crewPage struct {
 	cli.List[crewItem]
 	Roles []roleItem `json:"roles"`
+	// Ignored is every local prompt file that is not read, and why.
+	Ignored []crew.Ignored `json:"ignored"`
 }
 
 func crewList(c *cli.Ctx, in cli.Input) (cli.Result, error) {
@@ -81,8 +83,12 @@ func crewList(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if err != nil {
 		return cli.Result{}, err
 	}
-	data := crewPage{List: page, Roles: roles}
-	return cli.Result{Data: data, Human: data.text}, nil
+	ignored, err := lib.Ignored()
+	if err != nil {
+		return cli.Result{}, err
+	}
+	data := crewPage{List: page, Roles: roles, Ignored: nonNil(ignored)}
+	return cli.Result{Data: data, Human: data.text, Warnings: ignoredWarnings(ignored)}, nil
 }
 
 func (p crewPage) text(w io.Writer) error {
@@ -155,7 +161,7 @@ func crewShow(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		}
 		data["role"], data["lead"], data["members"] = role, cr.Lead, nonNil(cr.Members)
 		fmt.Fprintf(&md, "crew %s (%s): lead %s; members %s\n", name, from(cr.Conventions), orDash(cr.Lead), orDash(strings.Join(cr.Members, ", ")))
-		fmt.Fprintf(&md, "\n## Team conventions of crew %s\n\n%s\n", name, cr.Conventions.Text)
+		fmt.Fprintf(&md, "\n## Team conventions of crew %s\n\n%s\n", name, cr.Conventions.Full())
 	}
 	p, ok, err := lib.Role(name, role)
 	if err != nil {
@@ -173,7 +179,7 @@ func crewShow(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	case !ok:
 		fmt.Fprintf(&md, "\n## Role %s\n\nno prompt: an agent in this role works from the conventions and its brief\n", role)
 	default:
-		fmt.Fprintf(&md, "\n## Role %s (%s)\n\n%s\n", role, from(p), p.Text)
+		fmt.Fprintf(&md, "\n## Role %s (%s)\n\n%s\n", role, from(p), p.Full())
 	}
 	route, err := lib.Routing(role)
 	if err != nil {
@@ -190,8 +196,12 @@ func crewShow(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		fmt.Fprintf(&md, "- %s: model %s, effort %s\n", k, orDefault(l.Model), orDefault(l.Effort))
 		routing = append(routing, map[string]string{"harness": string(k), "model": l.Model, "effort": l.Effort})
 	}
-	data["routing"], data["markdown"] = routing, md.String()
-	return cli.Result{Data: data, Markdown: md.String()}, nil
+	ignored, err := lib.IgnoredFor(name, role)
+	if err != nil {
+		return cli.Result{}, err
+	}
+	data["routing"], data["markdown"], data["ignored"] = routing, md.String(), nonNil(ignored)
+	return cli.Result{Data: data, Markdown: md.String(), Warnings: ignoredWarnings(ignored)}, nil
 }
 
 func orDefault(s string) string {
@@ -202,8 +212,21 @@ func orDefault(s string) string {
 }
 
 func from(p crew.Prompt) string {
-	if p.Path == "" {
+	switch {
+	case p.Additions != "":
+		return "built-in, with local additions from " + p.Additions
+	case p.Path == "":
 		return "built-in"
 	}
 	return p.Path
+}
+
+// ignoredWarnings are the warnings for local prompt files corex does not
+// read.
+func ignoredWarnings(ignored []crew.Ignored) []string {
+	var out []string
+	for _, ig := range ignored {
+		out = append(out, fmt.Sprintf("%s is not read: %s", ig.Path, ig.Reason))
+	}
+	return out
 }

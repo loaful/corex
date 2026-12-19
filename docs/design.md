@@ -818,13 +818,20 @@ learns both with its identity, at adoption:
   `SessionStart` always briefs, so an agent keeps its briefing across a
   compaction. Lazy adoption briefs only a session new to the handle, or one
   whose adoption never finished.
-- Built in, and built in only: roles `architect`, `consultant`,
-  `implementer`, `personal`, `reviewer`, and crew `design`, rewritten from
-  Runner's examples (MIT, see `internal/crew/builtin/NOTICE.md`). Prompts
-  have one source: `crew.Library`'s `Role`, `Crew`, and `List` read the
-  built-in layer alone, so a `roles/<role>.md` or crew directory in the
-  user's or a project's crews directory is never read; those layers set
-  `routing.toml` only. No prompt names a harness: what a harness needs of
+- Built in: roles `architect`, `consultant`, `implementer`, `personal`,
+  `reviewer`, and crew `design`, rewritten from Runner's examples (MIT, see
+  `internal/crew/builtin/NOTICE.md`); upgrading the binary updates them.
+  The user's and a project's crews directories add to them
+  (`internal/crew/local.go`): a crew or role no built-in one names is read
+  whole from the first layer that has it; a local file for a built-in one
+  follows the built-in text under `## Local additions (<file>)`, so a local
+  copy never freezes or replaces it, and a built-in crew's header stays its
+  own. `personal` and `consultant` (`crew.Protected`: roles that never join
+  a crew) are built in only, and no local crew may name them. A local file
+  is read only when it resolves inside its layer, is a regular file owned by
+  the user and writable by no one else, and is at most 64 KiB
+  (`crew.MaxPrompt`); every other is listed by `crew.Library.Ignored`, which
+  `crew list`, `crew show`, and the briefing report. No prompt names a harness: what a harness needs of
   its own (agy's scratch directory and the tools that wait for a human) is
   `core.HarnessNote`, which the start notice appends for that harness's
   agents only.

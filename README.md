@@ -330,9 +330,8 @@ conventions, shared by every agent of the session, in any tab:
 | role `consultant` | a read-only, interactive agent in a tab of the Hub session that `consult open` started; its prompt (`roles/consultant.md`) keeps it in the pane until the user concludes, then it mails one summary to its opener; it mails only its Hub's personal agents (below) |
 | crew `design` | architects send sealed proposals to the lead (no session-transcript search, `nmem t` or `rex-history`, until they are broadcast verbatim), debate through the lead (one rebuttal round, one more only for a new `file:line` or probe fact), and close with one round in which each signs off on `spec.md`'s sha256 or dissents in at most five lines, kept verbatim in the report; `spec.md` then changes only to fix located factual errors (never for a policy dissent), each revision batching every one known, at most three times, each followed by a new round; a factual error still open after that goes into the report verbatim as a known defect |
 
-These prompts are built into the binary and are their only source: a
-`roles/<role>.md` or a crew directory in `~/.config/corex/crews/`
-or a project's `.agents/crews/` is not read (only `routing.toml` is, below).
+These prompts are built into the binary, so upgrading it updates them, and
+your own crews and roles add to them (Custom crews and roles, below).
 What a harness needs to know of itself (on agy, where scratch notes go and
 which tools wait for a human) is added to its agents' start notice by corex, for that harness only.
 
@@ -800,13 +799,40 @@ reads only, like `stream events`. It is yours alone: a harness session variable,
 `ME_UNATTENDED=1`, a pane holding a live agent of any role (personal
 included), or a process under one is refused before Rex is asked.
 
-Your own crews and roles override the built-in ones by name: a crew is a
-directory holding `team-conventions.md` and, optionally, `<role>.md` for a
-role that works differently in it; `roles/<role>.md` holds roles for any session.
-They are read from `.agents/crews/` in the project (or a parent directory),
-then `~/.config/corex/crews/`. The format follows
-[Runner](https://github.com/yicheng47/runner)'s crew examples, which the
-built-in prompts are rewritten from.
+### Custom crews and roles
+
+Your own crews and roles are read from `.agents/crews/` in the project (or a
+parent directory), then `~/.config/corex/crews/`, the first that has a file
+winning: a crew is a directory holding `team-conventions.md` (optionally with
+a `lead:` / `members:` header) and, optionally, `<role>.md` for a role that
+works differently in it; `roles/<role>.md` holds roles for any session. The
+format follows [Runner](https://github.com/yicheng47/runner)'s crew examples,
+which the built-in prompts are rewritten from.
+
+- A crew or role no built-in one names is read whole: `agent join <crew>`,
+  `epic open --crew <crew>`, and `crew show` take it like a built-in one.
+  A crew of yours is led by an implementer, as its Epic opens: its header
+  may name `lead: implementer` or no lead, and members of any role but the
+  two below. A malformed one is left out of `crew list` with a warning, and
+  `crew show <crew>` says what is wrong.
+- A file for a built-in crew or role adds to it: the built-in text comes
+  first and whole, and yours follows under `## Local additions (<file>)`,
+  so an upgrade still updates the built-in part. An agent's briefing
+  carries your additions apart, after the built-in prompts, which win where
+  they differ, and names their file instead when the notice runs short. A
+  built-in crew's lead and members stay its own: a `team-conventions.md`
+  for it with a header is not read.
+- `personal` and `consultant` are built in only: a file for either is never
+  read, and no crew of yours may name either as its lead or a member.
+- A file is opened only inside its crews directory (a symbolic link out of
+  it is not followed), when it is a regular file you own that no one else
+  can write, of at most 64 KiB, named as a crew or role is spelt (lowercase
+  letters, digits, and dashes; `QA.md` is not `qa.md`). `crew list`
+  (`data.ignored`) and `crew show` warn about every file that is not read,
+  and why, and an agent's briefing logs it to `logs/hooks.log`.
+
+`crew show <crew> --role <role> --text` prints the briefing as an agent gets
+it, naming each file it comes from.
 
 The agent guide covers `corex mail send`, `mail drain`, and `mail reply`, and
 agents open peers themselves: a tab of its own in its session for each peer on the same task

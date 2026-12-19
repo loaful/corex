@@ -894,11 +894,22 @@ func (e Env) briefingIn(ctx context.Context, rec agent, role, name string) core.
 		fmt.Fprintf(Diagnostics, "read the conventions of crew %s: %v\n", b.Crew, err)
 	} else if ok {
 		b.Conventions, b.ConventionsPath = p.Text, p.Path
+		b.ConventionsLocal, b.ConventionsLocalPath = p.Local, p.Additions
 	}
 	if p, ok, err := lib.Role(b.Crew, b.Role); err != nil {
 		fmt.Fprintf(Diagnostics, "read the prompt of role %s: %v\n", b.Role, err)
 	} else if ok {
 		b.RolePrompt, b.RolePath = p.Text, p.Path
+		b.RoleLocal, b.RoleLocalPath = p.Local, p.Additions
+	}
+	// A local prompt file the briefing would read but may not (a protected
+	// role's, an unsafe one) is said, not skipped in silence.
+	if ignored, err := lib.IgnoredFor(b.Crew, b.Role); err != nil {
+		fmt.Fprintf(Diagnostics, "list the local prompt files of role %s: %v\n", b.Role, err)
+	} else {
+		for _, ig := range ignored {
+			fmt.Fprintf(Diagnostics, "%s is not read: %s\n", ig.Path, ig.Reason)
+		}
 	}
 	return b
 }
