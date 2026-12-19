@@ -123,11 +123,14 @@ func updateRoots(c *cli.Ctx, in cli.Input, add bool) (cli.Result, error) {
 	}
 	dirs := in.Rest("dir")
 	if in.DryRun() {
-		preview := g.PreviewRemoveRoots
+		var roots []trust.Root
 		if add {
-			preview = g.PreviewAddRoots
+			roots, err = g.PreviewAddRoots(dirs...)
+		} else {
+			var rm trust.RootRemoval
+			rm, err = g.PreviewRemoveRoots(false, dirs...)
+			roots = rm.Roots
 		}
-		roots, err := preview(dirs...)
 		if err != nil {
 			return cli.Result{}, err
 		}
@@ -139,7 +142,9 @@ func updateRoots(c *cli.Ctx, in cli.Input, add bool) (cli.Result, error) {
 	if add {
 		roots, err = g.AddRoots(ctx, dirs...)
 	} else {
-		roots, err = g.RemoveRoots(ctx, dirs...)
+		var rm trust.RootRemoval
+		rm, err = g.RemoveRoots(ctx, false, dirs...)
+		roots = rm.Roots
 	}
 	if err != nil {
 		return cli.Result{}, err
