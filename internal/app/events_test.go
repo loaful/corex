@@ -30,6 +30,13 @@ func (s *syncBuffer) Write(p []byte) (int, error) {
 	return s.b.Write(p)
 }
 
+// String is what s holds so far, read under its lock.
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
 func (s *syncBuffer) frames(t *testing.T) []map[string]any {
 	t.Helper()
 	s.mu.Lock()

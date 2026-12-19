@@ -1,7 +1,6 @@
 package app
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -42,7 +41,7 @@ type reviveWorld struct {
 	term *fakeTerm
 	dir  string
 	env  map[string]string
-	diag *bytes.Buffer
+	diag *syncBuffer // Diagnostics: the background adoptions write it too
 	mu   sync.Mutex
 	sids map[string]string // block -> the conversation a write there resumes
 }
@@ -60,7 +59,7 @@ func newReviveWorld(t *testing.T) *reviveWorld {
 	}
 	e := realAmqEnv(t, term)
 	e.TranscriptHome = t.TempDir()
-	var diag bytes.Buffer
+	var diag syncBuffer
 	old := Diagnostics
 	Diagnostics = &diag
 	t.Cleanup(func() { Diagnostics = old })
