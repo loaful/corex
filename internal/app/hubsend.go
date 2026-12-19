@@ -88,16 +88,14 @@ func (e Env) SendToLead(ctx context.Context, getenv func(string) string, r HubSe
 	res := HubSendResult{Hub: scope.hubDir, Epic: r.Session, DryRun: r.DryRun}
 	var parent *store.HubInboxEntry
 	if r.ReplyTo > 0 {
-		// Seqs rise through an inbox: the first entry after ReplyTo-1 is
-		// ReplyTo's, if there is one.
-		got, _, err := e.Store.QueryHubInbox(scope.hubDir, store.HubInboxQuery{Since: r.ReplyTo - 1, Limit: 1})
+		got, ok, err := e.Store.HubInboxBySeq(scope.hubDir, r.ReplyTo)
 		if err != nil {
 			return res, err
 		}
-		if len(got) == 0 || got[0].Seq != r.ReplyTo {
+		if !ok {
 			return res, fault.New(fault.NotFound, "the inbox of the Hub %s has no entry %d", scope.hubDir, r.ReplyTo).With("kind", "inbox_entry")
 		}
-		parent, res.Epic, res.InReplyTo = &got[0], got[0].Epic, r.ReplyTo
+		parent, res.Epic, res.InReplyTo = &got, got.Epic, r.ReplyTo
 	}
 	link, err := e.relayLink(scope, res.Epic)
 	if err != nil {

@@ -2,7 +2,9 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -498,5 +500,32 @@ func TestOperatorSendOpIDCorruptSidecarAfterLeadRotationFailsClosed(t *testing.T
 	}
 	if ids, _ := amq.IDs(e.Paths.Root(), "agy-07", amq.BoxUnread); len(ids) != 0 {
 		t.Errorf("new lead agy-07 received duplicate relay %v", ids)
+	}
+}
+
+// A reply finds its entry by seq in an inbox whose seqs do not rise (one
+// edited by hand), as it did by reading every entry.
+func TestOperatorReplyFindsItsEntryInAnInboxOutOfOrder(t *testing.T) {
+	e, hub := relayWorld(t)
+	ctx := context.Background()
+	path := e.Store.P.HubInboxPath(hub)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var log []byte
+	for _, seq := range []int64{5, 3} {
+		line, err := json.Marshal(store.HubInboxEntry{Schema: store.HubInboxSchema, Seq: seq, At: e.Now(), Epic: "session:e", Kind: store.InboxHandBack,
+			Body: fmt.Sprint("entry ", seq), By: "agy-05", DedupeKey: fmt.Sprint("legacy:", seq)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		log = append(append(log, line...), '\n')
+	}
+	if err := os.WriteFile(path, log, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: 3, Body: "yes"})
+	if err != nil || res.InReplyTo != 3 || res.Epic != "session:e" {
+		t.Fatalf("a reply to 3: %+v %v", res, err)
 	}
 }
