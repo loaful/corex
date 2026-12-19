@@ -123,13 +123,29 @@ func ReadConfig(path string) (Config, error) {
 		return Config{}, nil
 	}
 	if err != nil {
-		return Config{}, err
+		return Config{}, invalidConfig(path, "%s: %v", path, err)
 	}
 	return decodeConfig(path, b)
 }
 
 func decodeConfig(path string, b []byte) (Config, error) {
 	var c Config
+	// go-toml matches a struct field's key case-insensitively, so the
+	// exact spelling is checked first: HUB_DIRS is an unknown key, not a
+	// second hub_dirs.
+	var raw map[string]any
+	if err := toml.Unmarshal(b, &raw); err == nil {
+		var unknown []string
+		for k := range raw {
+			if k != "hub_dirs" {
+				unknown = append(unknown, k)
+			}
+		}
+		if len(unknown) > 0 {
+			slices.Sort(unknown)
+			return Config{}, invalidConfig(path, "%s: unknown key %s (config.toml holds only hub_dirs)", path, strings.Join(unknown, ", "))
+		}
+	}
 	dec := toml.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&c); err != nil {
@@ -152,7 +168,7 @@ func decodeConfig(path string, b []byte) (Config, error) {
 		return Config{}, invalidConfig(path, "%s: %v", path, err)
 	}
 	for i, d := range c.HubDirs {
-		if strings.TrimSpace(d) == "" {
+		if d == "" {
 			return Config{}, invalidConfig(path, "%s: hub_dirs[%d] is empty", path, i)
 		}
 	}
@@ -167,17 +183,21 @@ func invalidConfig(path, format string, a ...any) error {
 	return fault.New(fault.FailedPrecondition, format, a...).With("reason", ReasonInvalidConfig).With("file", path).WithNext("corex config validate")
 }
 
-// Problem is one thing Check found in the config file that does not stop it
-// loading: a listed Hub directory that resolves to nothing at runtime.
+// Problem is one thing Check found in a hub_dirs entry that does not stop
+// the file loading. Skipped says the runtime resolves the entry to nothing
+// and leaves it out; otherwise it is used, and Message says what to know.
 type Problem struct {
 	Entry   string `json:"entry"`
+	Skipped bool   `json:"skipped"`
 	Message string `json:"message"`
 }
 
 // Check reads the config file at path as every command does (ReadConfig)
-// and names each hub_dirs entry that resolves to nothing: one that is not
-// an absolute path (`~` is not expanded), or a directory that is gone. Such
-// an entry is skipped at runtime, which Check makes visible.
+// and judges each hub_dirs entry by the rule the runtime applies to it
+// (ConfiguredDirsFrom: Canonical, and the entry is skipped when that
+// fails): an entry that resolves to nothing is skipped; a relative one
+// resolves against each command's working directory (`~` is not expanded);
+// one that resolves to something other than a directory is still used.
 func Check(path string) (Config, []Problem, error) {
 	c, err := ReadConfig(path)
 	if err != nil {
@@ -185,21 +205,39 @@ func Check(path string) (Config, []Problem, error) {
 	}
 	var out []Problem
 	for i, d := range c.HubDirs {
-		entry := fmt.Sprintf("hub_dirs[%d] = %q", i, d)
-		if !filepath.IsAbs(d) {
-			out = append(out, Problem{Entry: entry, Message: "not an absolute path (no ~ or $VAR is expanded), so it names no Hub; `corex hub add <dir>` writes the absolute path"})
-			continue
-		}
+		entry := EntryName(i, d)
 		p, err := Canonical(d)
-		if err != nil {
-			out = append(out, Problem{Entry: entry, Message: fmt.Sprintf("cannot be resolved (%v), so it names no Hub; `corex hub remove %s` drops it", err, d)})
-			continue
-		}
-		if st, err := os.Stat(p); err != nil || !st.IsDir() {
-			out = append(out, Problem{Entry: entry, Message: fmt.Sprintf("%s is not a directory, so it names no Hub; `corex hub remove %s` drops it", p, d)})
+		switch {
+		case err != nil:
+			msg := fmt.Sprintf("resolves to nothing (%v), so it is skipped; `corex hub remove %s` drops it", err, d)
+			if !filepath.IsAbs(d) {
+				msg = fmt.Sprintf("is relative and resolves to nothing from %s (%v), so it is skipped (no ~ or $VAR is expanded); `corex hub add <dir>` writes an absolute path", cwdOr(), err)
+			}
+			out = append(out, Problem{Entry: entry, Skipped: true, Message: msg})
+		default:
+			var says []string
+			if !filepath.IsAbs(d) {
+				says = append(says, fmt.Sprintf("is relative: each command resolves it against its own working directory (here %s); `corex hub add <dir>` writes an absolute path", p))
+			}
+			if st, err := os.Stat(p); err == nil && !st.IsDir() {
+				says = append(says, fmt.Sprintf("%s is not a directory, yet it is listed as a Hub", p))
+			}
+			if len(says) > 0 {
+				out = append(out, Problem{Entry: entry, Message: strings.Join(says, "; ")})
+			}
 		}
 	}
 	return c, out, nil
+}
+
+// EntryName is how Check names hub_dirs entry i.
+func EntryName(i int, d string) string { return fmt.Sprintf("hub_dirs[%d] = %q", i, d) }
+
+func cwdOr() string {
+	if wd, err := os.Getwd(); err == nil {
+		return wd
+	}
+	return "the working directory"
 }
 
 // Configured is the hub_dirs the config file lists, as written there.

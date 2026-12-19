@@ -220,8 +220,9 @@ func agentJoin(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	return cli.Result{Data: map[string]any{"label": j.Label, "crew": j.Crew.Name, "briefing": j.Briefing, "markdown": md.String()}, Markdown: md.String()}, nil
 }
 
-// summonData is the summon result as data: what it did, and for a start the
-// harness it launched and each default it passed over.
+// summonData is the summon result as data: what it did, and for a start or
+// resume the harness, model, and effort it launches on and each default
+// harness it passed over.
 func summonData(res app.SummonResult) map[string]any {
 	d := map[string]any{"action": res.Action, "handles": res.Handles, "block": res.Block, "reason": res.Reason, "parent": res.Parent, "depth": res.Depth, "mailed": res.Mailed}
 	if res.Handles == nil {
@@ -229,6 +230,11 @@ func summonData(res app.SummonResult) map[string]any {
 	}
 	if res.Harness != "" {
 		d["harness"] = res.Harness
+	}
+	// A launch (resume or start, or its preview) names what it runs on; ""
+	// is the CLI's own default.
+	if res.Action == "start" || res.Action == "resume" {
+		d["model"], d["effort"] = res.Model, res.Effort
 	}
 	if len(res.Passed) > 0 {
 		d["passed_over"] = res.Passed

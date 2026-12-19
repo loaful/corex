@@ -11,6 +11,7 @@ import (
 	"text/tabwriter"
 
 	"github.com/loaful/corex/internal/cli"
+	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/crew"
 	"github.com/loaful/corex/internal/fault"
 	"github.com/loaful/corex/internal/hub"
@@ -158,6 +159,9 @@ type routeView struct {
 	Layer     string        `json:"layer"`
 	File      string        `json:"file"`
 	Harnesses []harnessView `json:"harnesses"`
+	// Explicit are the harness tables outside the harness order: used only
+	// when a launch names that harness (--harness).
+	Explicit []harnessView `json:"explicit"`
 }
 
 type harnessView struct {
@@ -166,19 +170,30 @@ type harnessView struct {
 	Effort  string `json:"effort"`
 }
 
+// invalidRouting is a routing.toml that does not read, as config show and
+// config validate classify it: failed_precondition, invalid_config.
+func invalidRouting(l crew.Layer, err error) error {
+	return fault.New(fault.FailedPrecondition, "%v", err).With("reason", hub.ReasonInvalidConfig).With("file", l.RoutingPath()).WithNext("corex config validate")
+}
+
 // routeOf is role's effective routing in lib.
 func routeOf(lib crew.Library, role string) (routeView, error) {
 	r, err := lib.Routing(role)
 	if err != nil {
 		return routeView{}, err
 	}
-	v := routeView{Role: role, Table: r.Role, Layer: r.Layer, File: r.Path, Harnesses: []harnessView{}}
+	v := routeView{Role: role, Table: r.Role, Layer: r.Layer, File: r.Path, Harnesses: []harnessView{}, Explicit: []harnessView{}}
 	if v.File == "" {
 		v.File = "built-in " + crew.RoutingFile
 	}
 	for _, k := range r.Harnesses {
 		l := r.Launch(k)
 		v.Harnesses = append(v.Harnesses, harnessView{Harness: string(k), Model: l.Model, Effort: l.Effort})
+	}
+	for _, k := range []core.Kind{core.Claude, core.Codex, core.Agy, core.Pi} {
+		if l, ok := r.Launches[k]; ok && !slices.Contains(r.Harnesses, k) {
+			v.Explicit = append(v.Explicit, harnessView{Harness: string(k), Model: l.Model, Effort: l.Effort})
+		}
 	}
 	return v, nil
 }
@@ -236,15 +251,14 @@ func configShow(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	_, statErr := os.Stat(path)
 	entries := []hubEntry{}
 	for i, d := range cfg.HubDirs {
-		e := hubEntry{Entry: d, OK: true}
-		want := fmt.Sprintf("hub_dirs[%d] = %q", i, d)
-		for _, p := range problems {
-			if p.Entry == want {
-				e.OK, e.Why = false, p.Message
-			}
+		e := hubEntry{Entry: d}
+		if p, err := hub.Canonical(d); err == nil {
+			e.Path, e.OK = p, true
 		}
-		if e.OK {
-			e.Path, _ = hub.Canonical(d)
+		for _, p := range problems {
+			if p.Entry == hub.EntryName(i, d) {
+				e.Why = p.Message
+			}
 		}
 		entries = append(entries, e)
 	}
@@ -260,7 +274,7 @@ func configShow(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	for _, l := range lib {
 		routes, err := l.Routes()
 		if err != nil {
-			return cli.Result{}, err
+			return cli.Result{}, invalidRouting(l, err)
 		}
 		layers = append(layers, map[string]any{"layer": l.Name, "dir": l.Dir, "routing": l.RoutingPath(), "has_routing": routes != nil})
 	}
@@ -293,9 +307,12 @@ func configShowText(w io.Writer, path string, exists bool, entries []hubEntry, d
 	}
 	fmt.Fprintf(w, "config %s%s\n", path, state)
 	for _, e := range entries {
-		if e.OK {
+		switch {
+		case e.OK && e.Why != "":
+			fmt.Fprintf(w, "  hub_dirs %s -> %s (%s)\n", e.Entry, e.Path, e.Why)
+		case e.OK:
 			fmt.Fprintf(w, "  hub_dirs %s -> %s\n", e.Entry, e.Path)
-		} else {
+		default:
 			fmt.Fprintf(w, "  hub_dirs %s: %s\n", e.Entry, e.Why)
 		}
 	}
@@ -317,12 +334,15 @@ func configShowText(w io.Writer, path string, exists bool, entries []hubEntry, d
 		if r.Table != r.Role {
 			from = fmt.Sprintf("[role.%q] %s", r.Table, from)
 		}
-		for i, h := range r.Harnesses {
-			role := r.Role
+		for i, h := range append(slices.Clone(r.Harnesses), r.Explicit...) {
+			role, harness := r.Role, h.Harness
 			if i > 0 {
 				role, from = "", ""
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", role, h.Harness, cmp.Or(h.Model, "(default)"), cmp.Or(h.Effort, "(default)"), from)
+			if i >= len(r.Harnesses) {
+				harness += " (--harness only)"
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", role, harness, cmp.Or(h.Model, "(default)"), cmp.Or(h.Effort, "(default)"), from)
 		}
 	}
 	return tw.Flush()
