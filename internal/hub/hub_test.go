@@ -137,6 +137,7 @@ func TestReadConfigIsStrict(t *testing.T) {
 		{"hub_dirs = \"" + hubDir + "\"\n", "hub_dirs must be a list of directory paths"},
 		{"hub_dirs = [\"" + hubDir + "\", 3]\n", "hub_dirs must be a list of directory paths"},
 		{"hub_dirs = [\"\"]\n", "hub_dirs[0] is empty"},
+		{"hub_dirs = []\nHUB_DIRS = [\"" + hubDir + "\"]\n", "unknown key HUB_DIRS"},
 		{"hub_dirs = [\n", path + ":"},
 	} {
 		if err := os.WriteFile(path, []byte(bad.body), 0o600); err != nil {
@@ -174,34 +175,63 @@ func TestReadConfigIsStrict(t *testing.T) {
 	}
 }
 
-// Check names every hub_dirs entry that resolves to nothing at runtime: a
-// path that is not absolute, or a directory that is gone; the runtime still
-// skips them.
-func TestCheckNamesHubDirsThatResolveToNothing(t *testing.T) {
+// Check judges each hub_dirs entry by the runtime's own rule: one that
+// resolves to nothing is skipped, which it says; a relative one resolves
+// against the working directory, and one that is not a directory is still
+// used, which it says without claiming either is skipped.
+func TestCheckJudgesHubDirsAsTheRuntimeResolvesThem(t *testing.T) {
 	home, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Chdir(home)
 	hubDir := filepath.Join(home, "hub")
 	if err := os.MkdirAll(hubDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(home, "regular-file"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, " "), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	path := filepath.Join(home, "config.toml")
 	gone := filepath.Join(home, "gone")
-	if err := os.WriteFile(path, []byte("hub_dirs = [\""+hubDir+"\", \"~/me\", \""+gone+"\"]\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte("hub_dirs = [\""+hubDir+"\", \"~/me\", \""+gone+"\", \"hub\", \"regular-file\", \" \"]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	c, problems, err := Check(path)
-	if err != nil || len(c.HubDirs) != 3 {
+	if err != nil || len(c.HubDirs) != 6 {
 		t.Fatalf("Check: %+v %v", c, err)
 	}
-	if len(problems) != 2 || !strings.Contains(problems[0].Entry, "~/me") || !strings.Contains(problems[0].Message, "not an absolute path") ||
-		!strings.Contains(problems[1].Entry, gone) || !strings.Contains(problems[1].Message, "names no Hub") {
+	got := map[string]Problem{}
+	for _, p := range problems {
+		got[p.Entry] = p
+	}
+	if len(problems) != 5 {
 		t.Errorf("problems: %+v", problems)
 	}
+	for entry, want := range map[string]struct {
+		skipped bool
+		says    string
+	}{
+		EntryName(1, "~/me"):         {true, "is relative and resolves to nothing"},
+		EntryName(2, gone):           {true, "so it is skipped"},
+		EntryName(3, "hub"):          {false, "is relative"},
+		EntryName(4, "regular-file"): {false, "is not a directory, yet it is listed"},
+		EntryName(5, " "):            {false, "is relative"},
+	} {
+		if p := got[entry]; p.Skipped != want.skipped || !strings.Contains(p.Message, want.says) {
+			t.Errorf("%s: %+v, want skipped=%v and %q", entry, p, want.skipped, want.says)
+		}
+	}
 	dirs, err := ConfiguredDirsFrom(path, home)
-	if err != nil || len(dirs) != 1 || dirs[0].Path != hubDir {
-		t.Errorf("runtime dirs: %+v %v", dirs, err)
+	var paths []string
+	for _, d := range dirs {
+		paths = append(paths, d.Path)
+	}
+	if err != nil || strings.Join(paths, ",") != strings.Join([]string{hubDir, hubDir, filepath.Join(home, "regular-file"), filepath.Join(home, " ")}, ",") {
+		t.Errorf("runtime dirs: %v %v", paths, err)
 	}
 	if _, problems, err := Check(filepath.Join(home, "absent.toml")); err != nil || len(problems) != 0 {
 		t.Errorf("absent file: %+v %v", problems, err)

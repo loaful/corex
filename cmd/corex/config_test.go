@@ -31,7 +31,7 @@ type configShowData struct {
 	Layers  []struct{ Layer, Routing string }
 	Routing []struct {
 		Role, Table, Layer, File string
-		Harnesses                []struct{ Harness, Model, Effort string }
+		Harnesses, Explicit      []struct{ Harness, Model, Effort string }
 	}
 }
 
@@ -47,7 +47,7 @@ func TestConfigShowMergesRoutingAndResolvesHubDirs(t *testing.T) {
 	gone := filepath.Join(home, "gone")
 	writeFile(t, filepath.Join(home, ".config", "corex", "config.toml"), "hub_dirs = [\""+hubDir+"\", \""+gone+"\"]\n")
 	userRouting := filepath.Join(home, ".config", "corex", "crews", "routing.toml")
-	writeFile(t, userRouting, "[role.reviewer]\nharness = [\"agy\"]\nagy = { model = \"gemini-4-carbon-high\", effort = \"high\" }\n\n[role.qa]\nharness = [\"pi\"]\n")
+	writeFile(t, userRouting, "[role.reviewer]\nharness = [\"agy\"]\nagy = { model = \"gemini-4-carbon-high\", effort = \"high\" }\n\n[role.qa]\nharness = [\"pi\"]\ncodex = { model = \"gpt-6.1-sol\", effort = \"low\" }\n")
 	project := filepath.Join(home, "proj")
 	projectRouting := filepath.Join(project, ".agents", "crews", "routing.toml")
 	writeFile(t, projectRouting, "[role.implementer]\nharness = [\"codex\"]\ncodex = { model = \"gpt-6.1-sol\", effort = \"low\" }\n")
@@ -61,7 +61,7 @@ func TestConfigShowMergesRoutingAndResolvesHubDirs(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !got.Config.Exists || len(got.Config.HubDirs) != 2 || !got.Config.HubDirs[0].OK || got.Config.HubDirs[0].Path != hubDir ||
-		got.Config.HubDirs[1].OK || !strings.Contains(got.Config.HubDirs[1].Why, "names no Hub") {
+		got.Config.HubDirs[1].OK || !strings.Contains(got.Config.HubDirs[1].Why, "skipped") {
 		t.Errorf("hub_dirs: %+v", got.Config.HubDirs)
 	}
 	if len(got.Hub) != 1 || got.Hub[0].Path != hubDir || got.Hub[0].Source != "config" {
@@ -88,7 +88,8 @@ func TestConfigShowMergesRoutingAndResolvesHubDirs(t *testing.T) {
 		t.Errorf("reviewer: %+v", rev)
 	}
 	qa := got.Routing[routes["qa"]]
-	if qa.Table != "qa" || len(qa.Harnesses) != 1 || qa.Harnesses[0].Harness != "pi" || qa.Harnesses[0].Model != "" {
+	if qa.Table != "qa" || len(qa.Harnesses) != 1 || qa.Harnesses[0].Harness != "pi" || qa.Harnesses[0].Model != "" ||
+		len(qa.Explicit) != 1 || qa.Explicit[0].Harness != "codex" || qa.Explicit[0].Effort != "low" {
 		t.Errorf("qa: %+v", qa)
 	}
 	personal := got.Routing[routes["personal"]]
@@ -97,8 +98,16 @@ func TestConfigShowMergesRoutingAndResolvesHubDirs(t *testing.T) {
 	}
 
 	r := invoke(t, "", "config", "show", "--cwd", project, "--text")
-	if r.code != 0 || !strings.Contains(r.stdout, "implementer  codex") || !strings.Contains(r.stdout, "project "+projectRouting) || !strings.Contains(r.stdout, "(default)") {
+	if r.code != 0 || !strings.Contains(r.stdout, "implementer  codex") || !strings.Contains(r.stdout, "project "+projectRouting) || !strings.Contains(r.stdout, "(default)") ||
+		!strings.Contains(r.stdout, "codex (--harness only)") {
 		t.Errorf("config show --text:\n%s", r.stdout)
+	}
+
+	// A routing.toml that does not read fails show as it fails validate.
+	writeFile(t, projectRouting, "[role.implementer]\nharnes = [\"codex\"]\n")
+	code, env = machine(t, "config", "show", "--cwd", project)
+	if code != 5 || env.Error == nil || env.Error.Code != "failed_precondition" || env.Error.Details["reason"] != "invalid_config" || env.Error.Details["file"] != projectRouting {
+		t.Errorf("config show over a bad routing.toml: exit %d %+v", code, env.Error)
 	}
 }
 
@@ -147,11 +156,13 @@ func TestConfigValidateReportsEveryFile(t *testing.T) {
 		t.Errorf("gone hub: %+v", files)
 	}
 	r := invoke(t, "", "config", "validate", "--cwd", project, "--text")
-	if r.code != 0 || !strings.Contains(r.stdout, "names no Hub") {
+	if r.code != 0 || !strings.Contains(r.stdout, "so it is skipped") {
 		t.Errorf("validate --text:\n%s", r.stdout)
 	}
 
-	for _, bad := range []string{"hub_dirs = []\nhubdirs = [\"/x\"]\n", "hub_dirs = \"" + home + "\"\n", "hub_dirs = [\"\"]\n", "hub_dirs = [\n"} {
+	// HUB_DIRS is not a second spelling of hub_dirs (go-toml alone would
+	// match it case-insensitively, and the last one would win).
+	for _, bad := range []string{"hub_dirs = []\nhubdirs = [\"/x\"]\n", "hub_dirs = []\nHUB_DIRS = [\"" + home + "\"]\n", "Hub_Dirs = [\"" + home + "\"]\n", "hub_dirs = \"" + home + "\"\n", "hub_dirs = [\"\"]\n", "hub_dirs = [\n"} {
 		writeFile(t, cfg, bad)
 		if files = validate(5); files[0].Status != "invalid" || !strings.Contains(files[0].Error, cfg) {
 			t.Errorf("%q: %+v", bad, files)
@@ -165,6 +176,10 @@ func TestConfigValidateReportsEveryFile(t *testing.T) {
 	files = validate(5)
 	if len(files) != 3 || files[0].Status != "ok" || files[1].Layer != "project" || files[1].Status != "invalid" || !strings.Contains(files[1].Error, "harnes") {
 		t.Errorf("bad routing: %+v", files)
+	}
+	writeFile(t, filepath.Join(project, ".agents", "crews", "routing.toml"), "[role.reviewer]\nharness = [\"codex\"]\nHarness = [\"agy\"]\ncodex = { MODEL = \"gpt-6.1-sol\" }\n")
+	if files = validate(5); !strings.Contains(files[1].Error, "role.reviewer.Harness") || !strings.Contains(files[1].Error, "role.reviewer.codex.MODEL") {
+		t.Errorf("case-variant routing keys: %+v", files)
 	}
 }
 
@@ -200,7 +215,7 @@ func TestInstallStatusChecksConfig(t *testing.T) {
 		t.Errorf("no config: %s %s", st, sum)
 	}
 	writeFile(t, cfg, "hub_dirs = [\"relative/hub\"]\n")
-	if st, sum := status(); st != "warn" || !strings.Contains(sum, "not an absolute path") {
+	if st, sum := status(); st != "warn" || !strings.Contains(sum, "is relative and resolves to nothing") {
 		t.Errorf("relative hub: %s %s", st, sum)
 	}
 	writeFile(t, cfg, "hub_dir = [\"/x\"]\n")

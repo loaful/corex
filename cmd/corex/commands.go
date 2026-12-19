@@ -708,7 +708,7 @@ func commands() []*cli.Command {
 			Path: path("config", "show"), Summary: "the configuration in effect: config.toml's Hub directories as they resolve, the crews layers, and every role's merged routing",
 			Flags: []cli.Flag{f("cwd", cli.KindDir, "the directory whose crews apply (default: the current one)")},
 			Tier:  cli.TierRead, Audience: cli.AudienceAgent,
-			Result:     "{cwd, config: {file, exists, hub_dirs: [{entry, path, ok, why}]}, hub, layers, routing: [{role, table, layer, file, harnesses: [{harness, model, effort}]}]}",
+			Result:     "{cwd, config: {file, exists, hub_dirs: [{entry, path, ok, why}]}, hub, layers, routing: [{role, table, layer, file, harnesses, explicit: [{harness, model, effort}]}]}; explicit tables apply only with --harness",
 			Guardrails: []string{"pure read; a config.toml or routing.toml that does not read fails it (exit 5, invalid_config): run `config validate`"},
 			Examples:   []string{"corex config show --text", "corex config show --cwd ~/projects/x --fields routing"},
 			Fields:     true,

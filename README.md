@@ -368,13 +368,15 @@ the agent started on, CLI defaults included, whatever the routing says by then. 
 starts with `-`; an effort is one of `off|minimal|low|medium|high|xhigh|max`
 that the CLI takes. A file that breaks either rule, misspells a key, or
 names an unknown harness refuses every launch and names the file (and the
-misspelt key). `corex config show` prints every role's merged routing, the
-table and file each comes from, and `corex config validate` checks every
-`routing.toml` in effect before a launch meets one (exit 5,
-`invalid_config`); `epic open --dry-run` and `agent summon --dry-run`
-name the harness, model, and effort they would start on (`lead_harness`,
-`lead_model`, `lead_effort`; `harness`, `model`, `effort`, also per council
-seat). `crew show --role <R>` shows a role with a routing table and no prompt.
+misspelt key; keys are spelt exactly). `corex config show` prints every
+role's merged routing, the table and file each comes from, and the harness
+tables used only with `--harness` (`explicit`); `corex config validate`
+checks every `routing.toml` in effect before a launch meets one (both exit
+5, `invalid_config`, on a file that does not read). The `--dry-run` of
+`epic open`, `agent summon`, `consult open`, and `epic revive` names the
+harness, model, and effort each launch would run on (`lead_harness`,
+`lead_model`, `lead_effort`; else `harness`, `model`, `effort`, also per
+council seat and revived agent). `crew show --role <R>` shows a role with a routing table and no prompt.
 A model's
 family comes from its name (`claude`, `opus`, `sonnet`, `haiku` Anthropic;
 `gpt`, `o1`, `o3`, `o4` OpenAI; `gemini` Google), else from its harness.
@@ -646,10 +648,11 @@ links resolved. `hub list` prints them. `config.toml` holds `hub_dirs`, a
 list of absolute paths, and nothing else: it is read strictly, so a key corex
 does not know, a value of the wrong type, or an empty entry fails every
 command that reads it (exit 5, `invalid_config`, naming the file) instead of
-being dropped. A listed directory that is gone, or a path that is not
-absolute (`~` is not expanded), names no Hub; `corex config validate` (and
-the `config` check of `install status`) names each such entry, and `hub
-remove` drops it. A Rex session is either a Hub's or
+being dropped; keys are spelt exactly (`HUB_DIRS` is unknown). A listed
+path that resolves to nothing is skipped, a relative one resolves against
+each command's working directory (`~` is not expanded), and one that is not
+a directory is still listed; `corex config validate` (and the `config`
+check of `install status`) warns about each, and `hub remove` drops it. A Rex session is either a Hub's or
 an Epic's, never both:
 
 - An agent started in a Hub directory with no role label, no summon, and no

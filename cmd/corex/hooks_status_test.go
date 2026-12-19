@@ -87,3 +87,21 @@ func TestSummonOutputNamesTheAgentSessionAndCwd(t *testing.T) {
 		t.Fatalf("refusal: %v", out)
 	}
 }
+
+// A launch, or its --dry-run preview, names the model and effort it runs
+// on in the envelope, "" for the CLI's default; a delivery names none.
+func TestSummonOutputNamesTheLaunchModelAndEffort(t *testing.T) {
+	for _, action := range []string{"start", "resume"} {
+		out := summonData(app.SummonResult{Action: action, Harness: core.Codex, Model: "gpt-6-astra", Effort: "xhigh", DryRun: true})
+		b, err := json.Marshal(out)
+		if err != nil || !strings.Contains(string(b), `"model":"gpt-6-astra"`) || !strings.Contains(string(b), `"effort":"xhigh"`) {
+			t.Errorf("%s: %s %v", action, b, err)
+		}
+	}
+	if out := summonData(app.SummonResult{Action: "start", Harness: core.Pi}); out["model"] != "" || out["effort"] != "" {
+		t.Errorf("a start on the CLI's defaults: %+v", out)
+	}
+	if out := summonData(app.SummonResult{Action: "deliver"}); out["model"] != nil || out["effort"] != nil {
+		t.Errorf("a delivery names a launch: %+v", out)
+	}
+}

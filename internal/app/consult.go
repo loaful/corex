@@ -49,13 +49,17 @@ type ConsultResult struct {
 	Handle      core.Handle `json:"handle,omitempty"`
 	OwnerHandle core.Handle `json:"owner_handle,omitempty"`
 	Harness     core.Kind   `json:"harness"`
-	Cwd         string      `json:"cwd"`
-	Status      string      `json:"status"`
-	OpID        string      `json:"op_id,omitempty"`
-	Replayed    bool        `json:"replayed"`
-	PassedOver  []string    `json:"passed_over,omitempty"`
-	DryRun      bool        `json:"dry_run,omitempty"`
-	receipt     string
+	// Model and Effort are what the consultant starts on, from its role's
+	// routing (empty: the CLI's own default).
+	Model      string   `json:"model,omitempty"`
+	Effort     string   `json:"effort,omitempty"`
+	Cwd        string   `json:"cwd"`
+	Status     string   `json:"status"`
+	OpID       string   `json:"op_id,omitempty"`
+	Replayed   bool     `json:"replayed"`
+	PassedOver []string `json:"passed_over,omitempty"`
+	DryRun     bool     `json:"dry_run,omitempty"`
+	receipt    string
 }
 
 // Receipt is the launch receipt's id, for awaiting its adoption.
@@ -128,7 +132,14 @@ func (e Env) OpenConsult(ctx context.Context, op Operator, r ConsultRequest) (Co
 	if err != nil {
 		return ConsultResult{}, err
 	}
-	res := ConsultResult{SessionID: host.session, Harness: kind, Cwd: cwd, OpID: r.OpID, PassedOver: passed}
+	// Read before a dry run returns, so the preview refuses a routing file
+	// the launch would refuse and names what it would start on.
+	route, err := e.route(cwd, core.ConsultantRole)
+	if err != nil {
+		return ConsultResult{}, err
+	}
+	launch := route.Launch(kind)
+	res := ConsultResult{SessionID: host.session, Harness: kind, Model: launch.Model, Effort: launch.Effort, Cwd: cwd, OpID: r.OpID, PassedOver: passed}
 	if host.opener != nil {
 		res.OwnerHandle = host.opener.Handle
 	}
@@ -145,11 +156,7 @@ func (e Env) OpenConsult(ctx context.Context, op Operator, r ConsultRequest) (Co
 	if host.opener != nil {
 		rcpt.Opener = host.opener.Handle
 	}
-	route, err := e.route(cwd, core.ConsultantRole)
-	if err != nil {
-		return res, err
-	}
-	argv := e.consultCommand(rcpt, kind, r.Brief, route.Launch(kind))
+	argv := e.consultCommand(rcpt, kind, r.Brief, launch)
 	label := core.ConsultantRole + " | " + core.Task(r.Name)
 	window, block, err := e.launchConsult(ctx, rcpt, label, argv)
 	res.receipt = id

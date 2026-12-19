@@ -131,6 +131,9 @@ func readRouting(layer Layer) (map[string]Route, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
+	if keys := unknownRoutingKeys(b); len(keys) > 0 {
+		return nil, fmt.Errorf("%s: unknown key %s (a [role.<name>] holds harness and claude, codex, agy, pi tables of model and effort)", path, strings.Join(keys, ", "))
+	}
 	var t routingTable
 	dec := toml.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
@@ -163,6 +166,38 @@ func readRouting(layer Layer) (map[string]Route, error) {
 		out[role] = r
 	}
 	return out, nil
+}
+
+// unknownRoutingKeys are the keys of a routing file spelt other than its
+// tables name them: go-toml matches struct keys case-insensitively, so
+// Harness or MODEL would otherwise pass as a second spelling of a key.
+// A file that does not parse is left to the strict decode to report.
+func unknownRoutingKeys(b []byte) []string {
+	var raw map[string]any
+	if toml.Unmarshal(b, &raw) != nil {
+		return nil
+	}
+	var out []string
+	check := func(prefix string, m map[string]any, allowed ...string) {
+		for k := range m {
+			if !slices.Contains(allowed, k) {
+				out = append(out, prefix+k)
+			}
+		}
+	}
+	check("", raw, "role")
+	roles, _ := raw["role"].(map[string]any)
+	for role, v := range roles {
+		rt, _ := v.(map[string]any)
+		check("role."+role+".", rt, "harness", "claude", "codex", "agy", "pi")
+		for _, h := range []string{"claude", "codex", "agy", "pi"} {
+			if lt, ok := rt[h].(map[string]any); ok {
+				check("role."+role+"."+h+".", lt, "model", "effort")
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 func (rt roleTable) route(role string) (Route, error) {
