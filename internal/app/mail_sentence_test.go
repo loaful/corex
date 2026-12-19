@@ -1827,13 +1827,18 @@ func TestS5NonPrintablePathRejectedOnHooksAndSessionStart(t *testing.T) {
 }
 
 func TestUseRealAmqCleansUpSpawnedWakers(t *testing.T) {
-	ctx := context.Background()
+	// Pin COREX_REAL off so realAmqEnv uses amq.Fake and registers no waker
+	// cleanup of its own; this test specifically guards useRealAmq's cleanup
+	// even when run under COREX_REAL=1.
+	t.Setenv("COREX_REAL", "0")
 	bin, err := amq.ResolveBin()
 	if err != nil {
 		t.Skipf("amq binary not installed: %v", err)
 	}
 	var wakerPID int
-	t.Run("spawn", func(t *testing.T) {
+	ok := t.Run("spawn", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
 		term := &fakeTerm{state: "idle", submit: true, fgPID: os.Getpid(), windows: map[string]string{block: "window:1"}}
 		e := realAmqEnv(t, term)
 		useRealAmq(t, &e)
@@ -1850,6 +1855,12 @@ func TestUseRealAmqCleansUpSpawnedWakers(t *testing.T) {
 		}
 		wakerPID = st.PID
 	})
+	if !ok {
+		return
+	}
+	if wakerPID <= 0 {
+		t.Fatalf("expected positive waker PID, got %d", wakerPID)
+	}
 	deadline := time.Now().Add(2 * time.Second)
 	for {
 		err := syscall.Kill(wakerPID, 0)
