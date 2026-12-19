@@ -241,3 +241,157 @@ func TestExportRefusesADirectoryMovedIntoTheStateDirectory(t *testing.T) {
 		t.Errorf("the bundle was written inside the state directory: %v", err)
 	}
 }
+
+// Searchable-only (0100) ancestors and unsearchable (0000) targets must
+// classify cleanly without surfacing raw EACCES: targets inside state still
+// return failed_precondition (inside_state_dir), targets outside state still
+// return conflict (exists), and symlink hops through state that escape via ..
+// preserve their trailing suffix.
+func TestExportClassifiesSymlinksAcrossSearchOnlyAncestors(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("permission bits are bypassed when running as root")
+	}
+	base := t.TempDir()
+	state := filepath.Join(base, "state")
+	stateSearch := filepath.Join(state, "search")
+	stateSearchChild := filepath.Join(stateSearch, "child")
+	stateNoAccess := filepath.Join(state, "noaccess")
+	outsideSearch := filepath.Join(base, "outside-search")
+	outsideSearchChild := filepath.Join(outsideSearch, "child")
+	outsideNoAccess := filepath.Join(base, "outside-noaccess")
+	for _, p := range []string{
+		filepath.Join(state, "logs"),
+		stateSearchChild,
+		stateNoAccess,
+		outsideSearchChild,
+		outsideNoAccess,
+	} {
+		if err := os.MkdirAll(p, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d := openDir(t, filepath.Join(state, "logs"))
+
+	outsideFile := filepath.Join(outsideSearch, "file.txt")
+	if err := os.WriteFile(outsideFile, []byte("keep-outside"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stateFile := filepath.Join(stateSearch, "secret.log")
+	if err := os.WriteFile(stateFile, []byte("keep-state"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create symlinks before restricting directory permissions.
+	inSearchChildLink := filepath.Join(base, "in-search-child")
+	outSearchChildLink := filepath.Join(base, "out-search-child")
+	inNoAccessLink := filepath.Join(base, "in-noaccess")
+	outNoAccessLink := filepath.Join(base, "out-noaccess")
+	hopIntoState := filepath.Join(base, "hop-state")
+	escapeThroughHop := filepath.Join(base, "escape-through-hop")
+	hopIntoOutside := filepath.Join(base, "hop-outside")
+	enterThroughHop := filepath.Join(base, "enter-through-hop")
+	brokenEscape := filepath.Join(base, "broken-escape")
+	for _, link := range [][2]string{
+		{stateSearchChild, inSearchChildLink},
+		{outsideSearchChild, outSearchChildLink},
+		{stateNoAccess, inNoAccessLink},
+		{outsideNoAccess, outNoAccessLink},
+		{stateSearch, hopIntoState},
+		{"hop-state/../../outside-search/file.txt", escapeThroughHop},
+		{outsideSearch, hopIntoOutside},
+		{"hop-outside/../state/search/secret.log", enterThroughHop},
+		{state + "/missing/../../outside-search/file.txt", brokenEscape},
+	} {
+		if err := os.Symlink(link[0], link[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, dir := range []string{stateSearch, outsideSearch} {
+		dir := dir
+		if err := os.Chmod(dir, 0o100); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	}
+	for _, dir := range []string{stateNoAccess, outsideNoAccess} {
+		dir := dir
+		if err := os.Chmod(dir, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	}
+
+	for _, out := range []string{inSearchChildLink, inNoAccessLink, enterThroughHop} {
+		for _, dry := range []bool{true, false} {
+			_, err := Export(ExportRequest{Logs: d, StateHome: state, Out: out, DryRun: dry})
+			var f *fault.Error
+			if !errors.As(err, &f) || f.Code != fault.FailedPrecondition || f.Details["reason"] != "inside_state_dir" {
+				t.Errorf("--out %s (dry %v): %v, want failed_precondition inside_state_dir", out, dry, err)
+			}
+		}
+	}
+	for _, out := range []string{outSearchChildLink, outNoAccessLink, escapeThroughHop, brokenEscape} {
+		for _, dry := range []bool{true, false} {
+			_, err := Export(ExportRequest{Logs: d, StateHome: state, Out: out, DryRun: dry})
+			var f *fault.Error
+			if !errors.As(err, &f) || f.Code != fault.Conflict || f.Details["reason"] != "exists" {
+				t.Errorf("--out %s (dry %v): %v, want conflict exists", out, dry, err)
+			}
+		}
+	}
+	// A real export into a writable directory under a search-only outside ancestor still succeeds.
+	okOut := filepath.Join(outsideSearchChild, "ok.tar.gz")
+	if res, err := Export(ExportRequest{Logs: d, StateHome: state, Out: okOut}); err != nil || !res.Written {
+		t.Fatalf("export under search-only outside ancestor: %+v %v", res, err)
+	}
+	if b, err := os.ReadFile(outsideFile); err != nil || string(b) != "keep-outside" {
+		t.Errorf("outsideFile modified: %q %v", b, err)
+	}
+	if b, err := os.ReadFile(stateFile); err != nil || string(b) != "keep-state" {
+		t.Errorf("stateFile modified: %q %v", b, err)
+	}
+}
+
+// The post-write check (checkDir) rechecks only the held directory's ancestry,
+// not the current basename: if another actor replaces the basename with a
+// symlink into state after the file was created, checkDir stays clean (and
+// does not remove the replacement link), while moving the directory into state
+// is still caught.
+func TestDestinationCheckDirIgnoresReplacedBasename(t *testing.T) {
+	base := t.TempDir()
+	state := filepath.Join(base, "state")
+	outside := filepath.Join(base, "outside")
+	for _, p := range []string{filepath.Join(state, "logs"), outside} {
+		if err := os.MkdirAll(p, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bundle := filepath.Join(outside, "bundle.tar.gz")
+	dest, err := openOut(bundle, state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dest.close()
+
+	// Simulate another actor replacing the basename with a symlink to state.
+	if err := os.Symlink(state, bundle); err != nil {
+		t.Fatal(err)
+	}
+	if err := dest.checkDir(); err != nil {
+		t.Errorf("checkDir with replaced basename: %v, want nil", err)
+	}
+	var f *fault.Error
+	if err := dest.check(); !errors.As(err, &f) || f.Code != fault.FailedPrecondition || f.Details["reason"] != "inside_state_dir" {
+		t.Errorf("check with replaced basename: %v, want failed_precondition inside_state_dir", err)
+	}
+	// Moving the held directory itself into state is still caught by checkDir.
+	moved := filepath.Join(state, "logs", "moved")
+	if err := os.Rename(outside, moved); err != nil {
+		t.Fatal(err)
+	}
+	f = nil
+	if err := dest.checkDir(); !errors.As(err, &f) || f.Code != fault.FailedPrecondition || f.Details["reason"] != "inside_state_dir" {
+		t.Errorf("checkDir after moving directory into state: %v, want failed_precondition inside_state_dir", err)
+	}
+}

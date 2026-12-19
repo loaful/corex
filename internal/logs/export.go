@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -186,15 +187,28 @@ func openOut(out, stateHome string) (*destination, error) {
 	return d, nil
 }
 
+// checkDir refuses (failed_precondition) when the opened output directory is
+// the state directory or lies below it, failing closed on ancestry errors.
+func (d *destination) checkDir() error {
+	state, ok, err := d.stateStat()
+	if err != nil || !ok {
+		return err
+	}
+	if inside, err := underDir(int(d.dir.Fd()), state); err != nil {
+		return err
+	} else if inside {
+		return d.inside()
+	}
+	return nil
+}
+
 // check refuses (failed_precondition) when the opened directory, or the
 // name in it (following symlinks), is the state directory or lies below it.
 // It walks open directory descriptors (.. after ..), never paths, so a
 // directory renamed into the state directory after it was opened is caught.
 func (d *destination) check() error {
-	var state unix.Stat_t
-	if err := unix.Stat(d.stateAbs, &state); errors.Is(err, unix.ENOENT) {
-		return nil
-	} else if err != nil {
+	state, ok, err := d.stateStat()
+	if err != nil || !ok {
 		return err
 	}
 	dirfd := int(d.dir.Fd())
@@ -209,6 +223,16 @@ func (d *destination) check() error {
 		return d.inside()
 	}
 	return nil
+}
+
+func (d *destination) stateStat() (unix.Stat_t, bool, error) {
+	var state unix.Stat_t
+	if err := unix.Stat(d.stateAbs, &state); errors.Is(err, unix.ENOENT) {
+		return unix.Stat_t{}, false, nil
+	} else if err != nil {
+		return unix.Stat_t{}, false, err
+	}
+	return state, true, nil
 }
 
 func sameFile(a, b unix.Stat_t) bool {
@@ -231,7 +255,7 @@ func underDir(dirfd int, target unix.Stat_t) (bool, error) {
 		if sameFile(st, target) {
 			return true, nil
 		}
-		parent, err := unix.Openat(fd, "..", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+		parent, err := unix.Openat(fd, "..", dirSearchFlags, 0)
 		if err != nil {
 			return false, err
 		}
@@ -249,8 +273,9 @@ func underDir(dirfd int, target unix.Stat_t) (bool, error) {
 }
 
 // nameInside reports whether name inside dirfd is state or resolves to
-// (or inside) state. It follows symlinks relative to dirfd without opening
-// non-directory targets.
+// (or inside) state. For an existing entry whose target ancestry cannot be
+// probed (e.g. permission denied on an unrelated target), it returns false
+// so the caller still refuses the existing name with conflict (exists).
 func nameInside(dirfd int, name string, state unix.Stat_t) (bool, error) {
 	var lst unix.Stat_t
 	if err := unix.Fstatat(dirfd, name, &lst, unix.AT_SYMLINK_NOFOLLOW); errors.Is(err, unix.ENOENT) {
@@ -263,15 +288,16 @@ func nameInside(dirfd int, name string, state unix.Stat_t) (bool, error) {
 	}
 	switch lst.Mode & unix.S_IFMT {
 	case unix.S_IFDIR:
-		tfd, err := unix.Openat(dirfd, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+		tfd, err := unix.Openat(dirfd, name, dirSearchFlags, 0)
 		if err != nil {
-			if errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ENOTDIR) || errors.Is(err, unix.EACCES) {
-				return false, nil
-			}
-			return false, err
+			return false, nil
 		}
 		defer unix.Close(tfd)
-		return underDir(tfd, state)
+		inside, err := underDir(tfd, state)
+		if err != nil {
+			return false, nil
+		}
+		return inside, nil
 	case unix.S_IFLNK:
 		return symlinkInside(dirfd, name, state)
 	default:
@@ -280,141 +306,146 @@ func nameInside(dirfd int, name string, state unix.Stat_t) (bool, error) {
 }
 
 // symlinkInside reports whether the symbolic link name inside dirfd resolves
-// to state or to a path inside state.
+// to state or to a path inside state. Target-inspection failures return
+// false, nil so the existing link is still refused with conflict (exists).
 func symlinkInside(dirfd int, name string, state unix.Stat_t) (bool, error) {
-	// Fast path: let the kernel resolve existing directory targets in one hop.
+	// Fast path: let the kernel resolve existing directory targets directly.
 	var target unix.Stat_t
 	if err := unix.Fstatat(dirfd, name, &target, 0); err == nil {
 		if sameFile(target, state) {
 			return true, nil
 		}
 		if target.Mode&unix.S_IFMT == unix.S_IFDIR {
-			tfd, err := unix.Openat(dirfd, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
-			if err == nil {
+			if tfd, err := unix.Openat(dirfd, name, dirSearchFlags, 0); err == nil {
 				defer unix.Close(tfd)
-				return underDir(tfd, state)
-			}
-			if !errors.Is(err, unix.EACCES) {
-				return false, nil
+				if inside, err := underDir(tfd, state); err == nil {
+					return inside, nil
+				}
 			}
 		}
 	}
-	// Non-directory, dangling, or unreadable targets: follow symlink hops
-	// relative to dirfd to inspect the deepest reachable parent directory.
-	const maxHops = 40
+	// Resolve symlink components relative to dirfd, carrying remaining
+	// suffixes across intermediate symlink expansions so paths that pass
+	// through state and escape via .. are classified at their actual target.
+	const (
+		maxHops    = 40
+		maxPending = 4096
+	)
 	curFD, err := unix.Dup(dirfd)
 	if err != nil {
 		return false, err
 	}
 	defer func() { unix.Close(curFD) }()
-	curName := name
-	for range maxHops {
-		link, err := readlinkat(curFD, curName)
-		if err != nil || link == "" {
-			return false, nil
+
+	pending := []string{name}
+	hops := 0
+	for len(pending) > 0 {
+		comp := pending[0]
+		pending = pending[1:]
+		if comp == "" || comp == "." {
+			continue
 		}
-		parent, last := splitLinkTarget(link)
-		if parent == "/" && last == "" {
-			if err := replaceDirFD(&curFD, "/"); err != nil {
-				return false, err
+		if comp == ".." {
+			if err := replaceDirFD(&curFD, ".."); err != nil {
+				return false, nil
 			}
-			return underDir(curFD, state)
-		}
-		if parent != "" {
-			nextLink, inside, stopped, err := stepParent(&curFD, parent, state)
-			if err != nil || inside {
-				return inside, err
-			}
-			if nextLink != "" {
-				curName = nextLink
-				continue
-			}
-			if stopped {
-				return underDir(curFD, state)
-			}
-		}
-		switch last {
-		case ".":
-			return underDir(curFD, state)
-		case "..":
-			_ = replaceDirFD(&curFD, "..")
-			return underDir(curFD, state)
+			continue
 		}
 		var st unix.Stat_t
-		if err := unix.Fstatat(curFD, last, &st, unix.AT_SYMLINK_NOFOLLOW); err == nil {
+		err := unix.Fstatat(curFD, comp, &st, unix.AT_SYMLINK_NOFOLLOW)
+		if errors.Is(err, unix.ENOENT) || errors.Is(err, unix.EACCES) {
+			if slices.Contains(pending, "..") {
+				return false, nil
+			}
+			var curST unix.Stat_t
+			if unix.Fstat(curFD, &curST) == nil && sameFile(curST, state) {
+				return true, nil
+			}
+			if errors.Is(err, unix.ENOENT) {
+				inside, uerr := underDir(curFD, state)
+				if uerr != nil {
+					return false, nil
+				}
+				return inside, nil
+			}
+			return false, nil
+		}
+		if err != nil {
+			return false, nil
+		}
+		if st.Mode&unix.S_IFMT == unix.S_IFLNK {
+			hops++
+			if hops > maxHops {
+				return false, nil
+			}
+			link, err := readlinkat(curFD, comp)
+			if err != nil || link == "" {
+				return false, nil
+			}
+			if strings.HasPrefix(link, "/") {
+				if err := replaceDirFD(&curFD, "/"); err != nil {
+					return false, nil
+				}
+			}
+			parts := splitLinkParts(link)
+			if len(parts)+len(pending) > maxPending {
+				return false, nil
+			}
+			pending = append(parts, pending...)
+			continue
+		}
+		if len(pending) == 0 {
 			if sameFile(st, state) {
 				return true, nil
 			}
-			if st.Mode&unix.S_IFMT == unix.S_IFLNK {
-				curName = last
-				continue
-			}
 			if st.Mode&unix.S_IFMT == unix.S_IFDIR {
-				_ = replaceDirFD(&curFD, last)
+				if tfd, err := unix.Openat(curFD, comp, dirSearchFlags, 0); err == nil {
+					inside, uerr := underDir(tfd, state)
+					unix.Close(tfd)
+					if uerr == nil {
+						return inside, nil
+					}
+				}
 			}
+			inside, err := underDir(curFD, state)
+			if err != nil {
+				return false, nil
+			}
+			return inside, nil
 		}
-		return underDir(curFD, state)
+		// Intermediate non-symlink component: must be a traversable directory.
+		if err := replaceDirFD(&curFD, comp); err != nil {
+			if sameFile(st, state) && !slices.Contains(pending, "..") {
+				return true, nil
+			}
+			return false, nil
+		}
 	}
-	return false, nil
+	inside, err := underDir(curFD, state)
+	if err != nil {
+		return false, nil
+	}
+	return inside, nil
 }
 
-func splitLinkTarget(link string) (parent, last string) {
-	trimmed := strings.TrimRight(link, "/")
-	if trimmed == "" {
-		return "/", ""
+func splitLinkParts(link string) []string {
+	var parts []string
+	for _, p := range strings.Split(link, "/") {
+		if p != "" && p != "." {
+			parts = append(parts, p)
+		}
 	}
-	idx := strings.LastIndex(trimmed, "/")
-	if idx == 0 {
-		return "/", trimmed[1:]
-	}
-	if idx > 0 {
-		return trimmed[:idx], trimmed[idx+1:]
-	}
-	return "", trimmed
+	return parts
 }
 
 func replaceDirFD(curFD *int, path string) error {
-	nextFD, err := unix.Openat(*curFD, path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	nextFD, err := unix.Openat(*curFD, path, dirSearchFlags, 0)
 	if err != nil {
 		return err
 	}
 	unix.Close(*curFD)
 	*curFD = nextFD
 	return nil
-}
-
-// stepParent advances curFD through parent. It returns inside=true if an
-// unopenable component matches state, nextLink!="" if traversal stops on an
-// intermediate symlink to follow from curFD, or stopped=true if traversal
-// stops at a missing or non-directory component.
-func stepParent(curFD *int, parent string, state unix.Stat_t) (nextLink string, inside, stopped bool, err error) {
-	if err := replaceDirFD(curFD, parent); err == nil {
-		return "", false, false, nil
-	}
-	if strings.HasPrefix(parent, "/") {
-		if err := replaceDirFD(curFD, "/"); err != nil {
-			return "", false, false, err
-		}
-	}
-	for _, p := range strings.Split(parent, "/") {
-		if p == "" || p == "." {
-			continue
-		}
-		if err := replaceDirFD(curFD, p); err == nil {
-			continue
-		}
-		var st unix.Stat_t
-		if ferr := unix.Fstatat(*curFD, p, &st, unix.AT_SYMLINK_NOFOLLOW); ferr == nil {
-			if sameFile(st, state) {
-				return "", true, false, nil
-			}
-			if st.Mode&unix.S_IFMT == unix.S_IFLNK {
-				return p, false, false, nil
-			}
-		}
-		return "", false, true, nil
-	}
-	return "", false, false, nil
 }
 
 func readlinkat(dirfd int, name string) (string, error) {
@@ -484,7 +515,7 @@ func (d *destination) write(m Manifest) (int64, error) {
 	if err := f.Close(); err != nil {
 		return 0, err
 	}
-	if err := d.check(); err != nil {
+	if err := d.checkDir(); err != nil {
 		return 0, err
 	}
 	ok = true
