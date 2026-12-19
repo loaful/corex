@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -89,15 +88,14 @@ func (e Env) SendToLead(ctx context.Context, getenv func(string) string, r HubSe
 	res := HubSendResult{Hub: scope.hubDir, Epic: r.Session, DryRun: r.DryRun}
 	var parent *store.HubInboxEntry
 	if r.ReplyTo > 0 {
-		all, err := e.hubInbox(scope.hubDir)
+		got, ok, err := e.Store.HubInboxBySeq(scope.hubDir, r.ReplyTo)
 		if err != nil {
 			return res, err
 		}
-		i := slices.IndexFunc(all, func(x store.HubInboxEntry) bool { return x.Seq == r.ReplyTo })
-		if i < 0 {
+		if !ok {
 			return res, fault.New(fault.NotFound, "the inbox of the Hub %s has no entry %d", scope.hubDir, r.ReplyTo).With("kind", "inbox_entry")
 		}
-		parent, res.Epic, res.InReplyTo = &all[i], all[i].Epic, r.ReplyTo
+		parent, res.Epic, res.InReplyTo = &got, got.Epic, r.ReplyTo
 	}
 	link, err := e.relayLink(scope, res.Epic)
 	if err != nil {
@@ -159,7 +157,7 @@ func (e Env) SendToLead(ctx context.Context, getenv func(string) string, r HubSe
 	added := false
 	if leadErr != nil {
 		var ok bool
-		if x, ok, err = e.hubInboxEntry(scope.hubDir, key); err != nil {
+		if x, ok, err = e.Store.HubInboxByKey(scope.hubDir, key); err != nil {
 			return res, err
 		} else if !ok {
 			return res, leadErr
@@ -382,7 +380,7 @@ func summaryLine(body string) string {
 // settledRelay is the Hub inbox entry kept under key and its delivery,
 // when that delivery is recorded delivered; ok is false otherwise.
 func (e Env) settledRelay(hubDir, key string) (x store.HubInboxEntry, d store.HubInboxDelivery, ok bool, err error) {
-	x, ok, err = e.hubInboxEntry(hubDir, key)
+	x, ok, err = e.Store.HubInboxByKey(hubDir, key)
 	if err != nil || !ok || x.Delivery == "" {
 		return x, d, false, err
 	}
@@ -391,17 +389,4 @@ func (e Env) settledRelay(hubDir, key string) (x store.HubInboxEntry, d store.Hu
 		return x, d, false, nil
 	}
 	return x, d, true, nil
-}
-
-// hubInboxEntry is the entry of the Hub's inbox kept under key.
-func (e Env) hubInboxEntry(hubDir, key string) (store.HubInboxEntry, bool, error) {
-	all, err := e.hubInbox(hubDir)
-	if err != nil {
-		return store.HubInboxEntry{}, false, err
-	}
-	i := slices.IndexFunc(all, func(x store.HubInboxEntry) bool { return x.DedupeKey == key })
-	if i < 0 {
-		return store.HubInboxEntry{}, false, nil
-	}
-	return all[i], true, nil
 }

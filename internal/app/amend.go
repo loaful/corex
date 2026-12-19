@@ -1212,7 +1212,7 @@ func (e Env) noticeRevision(ctx context.Context, res ApproveResult) LeadNotice {
 		return LeadNotice{Reason: "no_live_lead"}
 	}
 	n := LeadNotice{Lead: lead.Handle}
-	x, ok, err := e.hubInboxEntry(res.Hub, "amendment:"+res.SessionID+":"+res.AmID+":"+store.AmendApproved)
+	x, ok, err := e.Store.HubInboxByKey(res.Hub, "amendment:"+res.SessionID+":"+res.AmID+":"+store.AmendApproved)
 	if err != nil || !ok {
 		n.Reason = "the approval's inbox entry cannot be read"
 		return n

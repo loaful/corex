@@ -1,15 +1,12 @@
 package store
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -158,29 +155,37 @@ func (s Store) AppendHubInbox(ctx context.Context, dir string, e HubInboxEntry, 
 		return e, false, err
 	}
 	defer f.Close()
-	b, err := io.ReadAll(f)
+	whole, err := cutTornHubInboxLine(f)
 	if err != nil {
-		return e, false, err
+		return e, false, fmt.Errorf("cut the torn last line of %s: %w", path, err)
 	}
-	whole := len(b)
-	if i := bytes.LastIndexByte(b, '\n'); i+1 != len(b) {
-		// A line a writer died writing: cut off, never appended to.
-		whole = i + 1
-		if err := f.Truncate(int64(whole)); err != nil {
-			return e, false, fmt.Errorf("cut the torn last line of %s: %w", path, err)
+	ix, old, found, err := openHubInboxIndexer(base, f, whole, e.DedupeKey)
+	if errors.Is(err, errHubInboxIndexStale) {
+		// Damage the check of the last ref did not catch: index the log anew.
+		if err = removeHubInboxIndex(base); err == nil {
+			ix, old, found, err = openHubInboxIndexer(base, f, whole, e.DedupeKey)
 		}
 	}
-	entries, err := parseHubInbox(b[:whole])
+	var logErr hubInboxLogError
+	if errors.As(err, &logErr) {
+		return e, false, logErr.err
+	}
 	if err != nil {
-		return e, false, fmt.Errorf("%s: %w", path, err)
-	}
-	var last int64
-	for _, old := range entries {
-		if old.DedupeKey == e.DedupeKey {
-			return old, false, nil
+		// The index is derived: one that cannot be read or written leaves
+		// the log, read whole, to decide, as before there was an index.
+		ix, old, found, err = unindexedHubInbox(base, f, whole, e.DedupeKey)
+		if errors.As(err, &logErr) {
+			return e, false, logErr.err
 		}
-		last = old.Seq
+		if err != nil {
+			return e, false, err
+		}
 	}
+	defer ix.close()
+	if found {
+		return old, false, nil
+	}
+	last := ix.last
 	e.Schema, e.Seq = HubInboxSchema, last+1
 	if e.At.IsZero() {
 		e.At = now.UTC()
@@ -192,9 +197,13 @@ func (s Store) AppendHubInbox(ctx context.Context, dir string, e HubInboxEntry, 
 	if len(line)+1 > HubInboxMaxLine {
 		return e, false, fmt.Errorf("a Hub inbox entry is at most %d bytes, and this one is %d", HubInboxMaxLine, len(line)+1)
 	}
-	if _, err := f.WriteAt(append(line, '\n'), int64(whole)); err != nil {
+	if _, err := f.WriteAt(append(line, '\n'), whole); err != nil {
 		return e, false, err
 	}
+	if err := f.Sync(); err != nil {
+		return e, false, err
+	}
+	ix.add(e, whole, len(line)+1)
 	if e.Delivery != "" {
 		if e.MsgID != "" {
 			e.DeliveryState = DeliveryDelivered
@@ -202,7 +211,21 @@ func (s Store) AppendHubInbox(ctx context.Context, dir string, e HubInboxEntry, 
 			e.DeliveryState = DeliveryPending
 		}
 	}
-	return e, true, f.Sync()
+	return e, true, nil
+}
+
+// cutTornHubInboxLine cuts off a last line of the log f with no newline, one
+// a writer died writing, and returns the length of its whole lines.
+func cutTornHubInboxLine(f *os.File) (int64, error) {
+	st, err := f.Stat()
+	if err != nil {
+		return 0, err
+	}
+	whole, err := wholeHubInboxLength(f)
+	if err != nil || whole == st.Size() {
+		return whole, err
+	}
+	return whole, f.Truncate(whole)
 }
 
 // LockHubInboxOp serialises lookup, inbox append, amq delivery, and delivery
@@ -221,63 +244,145 @@ func (s Store) LockHubInboxOp(ctx context.Context, dir, epic, opID string) (func
 	return fsutil.Flock(ctx, filepath.Join(base, hex.EncodeToString(sum[:16])+".lock"))
 }
 
-// HubInbox reads the inbox of the Hub directory dir, taking no lock: its
-// entries in Seq order, none for a Hub that has none. A trailing line with
-// no newline is not read.
+// HubInboxQuery selects entries of a Hub's inbox: those after Since, of
+// Epic and of Kind when given, at most Limit (0 for no limit).
+type HubInboxQuery struct {
+	Since int64
+	Epic  string
+	Kind  string
+	Limit int
+}
+
+// QueryHubInbox reads the entries of the inbox of the Hub directory dir
+// that q selects, taking no lock: in Seq order, none for a Hub that has
+// none, truncated when more than q.Limit match. A trailing line with no
+// newline is not read. Through the index it parses only the lines q may
+// select and reads the delivery record only of an entry it returns.
+func (s Store) QueryHubInbox(dir string, q HubInboxQuery) ([]HubInboxEntry, bool, error) {
+	epic, kind := hubInboxHash(q.Epic), hubInboxKindCode(q.Kind)
+	keep := func(r hubInboxRef) bool {
+		return (q.Epic == "" || r.Epic == epic) && (q.Kind == "" || r.Kind == kind || r.Kind == 0)
+	}
+	var out []HubInboxEntry
+	truncated := false
+	err := readHubInbox(s.P.hubInboxDir(dir), q.Since, keep, func() func(HubInboxEntry) bool {
+		out, truncated = nil, false
+		return func(x HubInboxEntry) bool { return takeHubInboxEntry(q, x, &out, &truncated) }
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	for i := range out {
+		s.resolveHubInboxDelivery(dir, &out[i])
+	}
+	return out, truncated, nil
+}
+
+// takeHubInboxEntry adds x to out if q selects it, reporting whether to
+// read on; truncated is set when q.Limit stops the read.
+func takeHubInboxEntry(q HubInboxQuery, x HubInboxEntry, out *[]HubInboxEntry, truncated *bool) bool {
+	if q.Epic != "" && x.Epic != q.Epic || q.Kind != "" && x.Kind != q.Kind {
+		return true
+	}
+	if q.Limit > 0 && len(*out) == q.Limit {
+		*truncated = true
+		return false
+	}
+	*out = append(*out, x)
+	return true
+}
+
+// HubInbox reads every entry of the inbox of the Hub directory dir
+// (QueryHubInbox with no selection).
 func (s Store) HubInbox(dir string) ([]HubInboxEntry, error) {
-	path := s.P.HubInboxPath(dir)
-	b, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	if i := bytes.LastIndexByte(b, '\n'); i+1 != len(b) {
-		b = b[:i+1]
-	}
-	entries, err := parseHubInbox(b)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
-	}
-	for i := range entries {
-		x := &entries[i]
-		if x.Delivery == "" {
-			continue
+	out, _, err := s.QueryHubInbox(dir, HubInboxQuery{})
+	return out, err
+}
+
+// HubInboxByKey reads the entry of the inbox of the Hub directory dir kept
+// under dedupe key key, taking no lock; ok is false for none.
+func (s Store) HubInboxByKey(dir, key string) (HubInboxEntry, bool, error) {
+	if x, found, usable, err := readHubInboxKey(s.P.hubInboxDir(dir), key); err != nil {
+		return HubInboxEntry{}, false, err
+	} else if usable {
+		if !found {
+			return HubInboxEntry{}, false, nil
 		}
-		if x.MsgID != "" {
-			x.DeliveryState = DeliveryDelivered
-			continue
-		}
-		// An unreadable or structurally invalid sidecar stays DeliveryUncertain
-		// (never downgraded to clean DeliveryPending) while keeping its durable
-		// Delivery token intact so callers can reconcile from mailboxes or fail
-		// closed instead of auto-resending.
-		d, ok, err := s.HubInboxDelivery(dir, x.Delivery)
-		switch {
-		case err != nil:
-			x.DeliveryState = DeliveryUncertain
-		case !ok:
-			x.DeliveryState = DeliveryPending
-		case d.State == DeliveryDelivered:
-			x.DeliveryState = DeliveryDelivered
-			x.MsgID = d.MsgID
-			if x.Thread == "" {
-				x.Thread = d.Thread
-			}
-			x.DeliveryRoutedTo = d.RoutedTo
-			x.DeliveryReroutedFrom = d.ReroutedFrom
-		case d.State == DeliveryHubOnly:
-			x.DeliveryState = DeliveryHubOnly
-			x.DeliveryRoutedTo = d.RoutedTo
-			x.DeliveryReroutedFrom = d.ReroutedFrom
-		case d.State == DeliveryAttempted:
-			x.DeliveryState = DeliveryAttempted
-			x.DeliveryRoutedTo = d.RoutedTo
-			x.DeliveryReroutedFrom = d.ReroutedFrom
-		}
+		s.resolveHubInboxDelivery(dir, &x)
+		return x, true, nil
 	}
-	return entries, nil
+	h := hubInboxHash(key)
+	var x HubInboxEntry
+	found := false
+	err := readHubInbox(s.P.hubInboxDir(dir), 0, func(r hubInboxRef) bool { return r.Dedupe == h }, func() func(HubInboxEntry) bool {
+		found = false
+		return func(y HubInboxEntry) bool {
+			x, found = y, y.DedupeKey == key
+			return !found
+		}
+	})
+	if err != nil || !found {
+		return HubInboxEntry{}, false, err
+	}
+	s.resolveHubInboxDelivery(dir, &x)
+	return x, true, nil
+}
+
+// HubInboxBySeq reads the entry of the inbox of the Hub directory dir
+// numbered seq, taking no lock; ok is false for none.
+func (s Store) HubInboxBySeq(dir string, seq int64) (HubInboxEntry, bool, error) {
+	var x HubInboxEntry
+	found := false
+	err := readHubInbox(s.P.hubInboxDir(dir), seq-1, func(r hubInboxRef) bool { return r.Seq == seq }, func() func(HubInboxEntry) bool {
+		found = false
+		return func(y HubInboxEntry) bool {
+			x, found = y, y.Seq == seq
+			return !found
+		}
+	})
+	if err != nil || !found {
+		return HubInboxEntry{}, false, err
+	}
+	s.resolveHubInboxDelivery(dir, &x)
+	return x, true, nil
+}
+
+// resolveHubInboxDelivery sets what became of x's deferred delivery from
+// its delivery record. An unreadable or structurally invalid record stays
+// DeliveryUncertain (never downgraded to clean DeliveryPending) while
+// keeping its durable Delivery token intact so callers can reconcile from
+// mailboxes or fail closed instead of auto-resending.
+func (s Store) resolveHubInboxDelivery(dir string, x *HubInboxEntry) {
+	if x.Delivery == "" {
+		return
+	}
+	if x.MsgID != "" {
+		x.DeliveryState = DeliveryDelivered
+		return
+	}
+	d, ok, err := s.HubInboxDelivery(dir, x.Delivery)
+	switch {
+	case err != nil:
+		x.DeliveryState = DeliveryUncertain
+	case !ok:
+		x.DeliveryState = DeliveryPending
+	case d.State == DeliveryDelivered:
+		x.DeliveryState = DeliveryDelivered
+		x.MsgID = d.MsgID
+		if x.Thread == "" {
+			x.Thread = d.Thread
+		}
+		x.DeliveryRoutedTo = d.RoutedTo
+		x.DeliveryReroutedFrom = d.ReroutedFrom
+	case d.State == DeliveryHubOnly:
+		x.DeliveryState = DeliveryHubOnly
+		x.DeliveryRoutedTo = d.RoutedTo
+		x.DeliveryReroutedFrom = d.ReroutedFrom
+	case d.State == DeliveryAttempted:
+		x.DeliveryState = DeliveryAttempted
+		x.DeliveryRoutedTo = d.RoutedTo
+		x.DeliveryReroutedFrom = d.ReroutedFrom
+	}
 }
 
 // HubInboxDelivery is the delivery record of an entry kept before delivery:
@@ -401,17 +506,9 @@ func (s Store) ClearHubInboxAttempt(dir, delivery string) error {
 // parseHubInbox parses whole lines of an inbox.
 func parseHubInbox(b []byte) ([]HubInboxEntry, error) {
 	var out []HubInboxEntry
-	sc := bufio.NewScanner(bytes.NewReader(b))
-	sc.Buffer(make([]byte, 0, 64<<10), HubInboxMaxLine)
-	for n := 1; sc.Scan(); n++ {
-		if len(bytes.TrimSpace(sc.Bytes())) == 0 {
-			continue
-		}
-		var e HubInboxEntry
-		if err := json.Unmarshal(sc.Bytes(), &e); err != nil {
-			return nil, fmt.Errorf("line %d: %w", n, err)
-		}
-		out = append(out, e)
-	}
-	return out, sc.Err()
+	err := scanHubInboxLines(b, 0, func(x HubInboxEntry, _ int64, _ int) error {
+		out = append(out, x)
+		return nil
+	})
+	return out, err
 }

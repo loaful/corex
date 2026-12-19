@@ -161,7 +161,7 @@ func (e Env) recordAttentionLocked(ctx context.Context, caller verifiedRunner, r
 			With("reason", "no_hub")
 	}
 
-	entries, err := e.Store.HubInbox(hub.Dir())
+	entries, _, err := e.Store.QueryHubInbox(hub.Dir(), store.HubInboxQuery{Epic: cur.SessionID})
 	if err != nil {
 		return nil, AttentionResult{}, err
 	}
@@ -177,8 +177,9 @@ func (e Env) recordAttentionLocked(ctx context.Context, caller verifiedRunner, r
 
 	// Check replay before enforcing the cap so replaying an already-kept flare
 	// stays idempotent even at the cap.
-	if i := slices.IndexFunc(entries, func(x store.HubInboxEntry) bool { return x.DedupeKey == dedupeKey }); i >= 0 {
-		existing := entries[i]
+	if existing, ok, err := e.Store.HubInboxByKey(hub.Dir(), dedupeKey); err != nil {
+		return nil, AttentionResult{}, err
+	} else if ok {
 		return &existing, AttentionResult{
 			SessionID: cur.SessionID,
 			Hub:       hub.Dir(),

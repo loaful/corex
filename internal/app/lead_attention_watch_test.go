@@ -502,3 +502,127 @@ func TestWatcherCatchUpRingingScopeSkipRecordedBackoffBoundAndIsolation(t *testi
 		}
 	})
 }
+
+// A watcher's tick reads only the attention rows after the ones whose rings
+// it has seen recorded: a recorded ring stays recorded, so a long-lived
+// Epic's history is not read again every 5 s.
+func TestWatcherCatchUpReadsOnlyRowsAfterRecordedRings(t *testing.T) {
+	e, key, hub := attentionWorld(t)
+	ctx := context.Background()
+	hubKey := core.NewHubKey(fakeServer, hub)
+	for _, h := range []core.Handle{"codex-01", "codex-02", "codex-03", "claude-09"} {
+		s := seedOf(recordOf(t, e, h))
+		s.AgentPID = os.Getpid()
+		if h == "claude-09" {
+			s.AgentPID = os.Getppid()
+		}
+		_ = putSeed(e.Store, s)
+	}
+	seedRow := func(subject, suffix string) store.HubInboxEntry {
+		t.Helper()
+		x, _, err := e.Store.AppendHubInbox(ctx, hub, store.HubInboxEntry{
+			Epic: key.SessionID, HubKey: hubKey, Kind: store.InboxAttention, Subject: subject,
+			By: "codex-01", Body: "body", DedupeKey: "attention:" + subject + ":" + suffix,
+		}, e.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return x
+	}
+	seedRow(attentionGuardDenied, "a")
+	seedRow(attentionWaiting, "legacy") // never swept: settles at once
+	last := seedRow(attentionStopThrash, "b")
+
+	var diag bytes.Buffer
+	prevDiag := Diagnostics
+	Diagnostics = &diag
+	defer func() { Diagnostics = prevDiag }()
+	tracker := newAttentionRingTracker()
+	e.catchUpAttentionRings(ctx, key, tracker) // rings both
+	e.catchUpAttentionRings(ctx, key, tracker) // sees both recorded
+	if got := tracker.settledThrough(attentionInbox{hub: core.NewHubKey(fakeServer, hub).Dir(), session: key.SessionID}); got != last.Seq {
+		t.Fatalf("settled through %d, want %d", got, last.Seq)
+	}
+	if _, rings := attentionRows(t, e, hub); rings != 2 {
+		t.Fatalf("%d rings, want 2", rings)
+	}
+	// Were the settled rows read again, their damaged records would say so.
+	files, err := filepath.Glob(filepath.Join(e.Paths.Extensions(), "notifications", "*.json"))
+	if err != nil || len(files) != 2 {
+		t.Fatalf("notification records %v %v", files, err)
+	}
+	for _, f := range files {
+		if err := os.WriteFile(f, []byte("{"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.catchUpAttentionRings(ctx, key, tracker)
+	if diag.Len() != 0 {
+		t.Fatalf("a settled row was read again: %q", diag.String())
+	}
+	// A row after them is still rung.
+	next := seedRow(attentionGuardDenied, "c")
+	e.catchUpAttentionRings(ctx, key, tracker)
+	if _, recorded, err := e.Store.Notification(hubInboxEventID(next)); err != nil || !recorded {
+		t.Fatalf("the new row's ring: %v %v", recorded, err)
+	}
+	if diag.Len() != 0 {
+		t.Fatalf("diagnostics: %q", diag.String())
+	}
+}
+
+// Seqs number one Hub's inbox: an Epic whose Hub changes under a running
+// watcher has its rows in the new Hub's inbox rung from that inbox's first
+// row, not from the old inbox's settled seq.
+func TestWatcherCatchUpStartsAnotherHubsInboxFromItsFirstRow(t *testing.T) {
+	e, key, hubA := attentionWorld(t)
+	ctx := context.Background()
+	for _, h := range []core.Handle{"codex-01", "codex-02", "codex-03", "claude-09"} {
+		s := seedOf(recordOf(t, e, h))
+		s.AgentPID = os.Getpid()
+		if h == "claude-09" {
+			s.AgentPID = os.Getppid()
+		}
+		_ = putSeed(e.Store, s)
+	}
+	seedRow := func(hub, subject, suffix string) store.HubInboxEntry {
+		t.Helper()
+		x, _, err := e.Store.AppendHubInbox(ctx, hub, store.HubInboxEntry{
+			Epic: key.SessionID, HubKey: core.NewHubKey(fakeServer, hub), Kind: store.InboxAttention, Subject: subject,
+			By: "codex-01", Body: "body", DedupeKey: "attention:" + subject + ":" + suffix,
+		}, e.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return x
+	}
+	seedRow(hubA, attentionGuardDenied, "a")
+	seedRow(hubA, attentionStopThrash, "b")
+	tracker := newAttentionRingTracker()
+	e.catchUpAttentionRings(ctx, key, tracker)
+	e.catchUpAttentionRings(ctx, key, tracker)
+	if got := tracker.settledThrough(attentionInbox{hub: core.NewHubKey(fakeServer, hubA).Dir(), session: key.SessionID}); got != 2 {
+		t.Fatalf("settled through %d in the first Hub, want 2", got)
+	}
+	hubB := physical(t, t.TempDir())
+	if err := e.Store.PutEpicLifecycle(store.EpicLifecycle{SessionID: key.SessionID, Server: key.Server, Hub: core.NewHubKey(fakeServer, hubB), State: store.EpicOpened}); err != nil {
+		t.Fatal(err)
+	}
+	add(t, e, seed{Handle: "claude-10", Kind: core.Claude, Role: core.PersonalRole, Server: fakeServer, BlockID: "block:p2",
+		SessionID: "session:p2", Cwd: hubB, AgentPID: os.Getppid(), AdoptedAt: e.Now()})
+	if err := e.AMQ.EnsureMailbox(ctx, e.Paths.Root(), "claude-10"); err != nil {
+		t.Fatal(err)
+	}
+	first := seedRow(hubB, attentionGuardDenied, "c")
+	if first.Seq != 1 {
+		t.Fatalf("the new Hub's first row is %d", first.Seq)
+	}
+	var diag bytes.Buffer
+	prevDiag := Diagnostics
+	Diagnostics = &diag
+	defer func() { Diagnostics = prevDiag }()
+	e.catchUpAttentionRings(ctx, key, tracker)
+	if _, recorded, err := e.Store.Notification(hubInboxEventID(first)); err != nil || !recorded {
+		t.Fatalf("the new Hub's first row was not rung: %v %v %q", recorded, err, diag.String())
+	}
+}
