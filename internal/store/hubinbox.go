@@ -161,14 +161,25 @@ func (s Store) AppendHubInbox(ctx context.Context, dir string, e HubInboxEntry, 
 	}
 	ix, old, found, err := openHubInboxIndexer(base, f, whole, e.DedupeKey)
 	if errors.Is(err, errHubInboxIndexStale) {
-		// A ref the check of the last did not catch: index the log anew.
-		if err := os.Remove(hubInboxIndexPath(base)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return e, false, err
+		// Damage the check of the last ref did not catch: index the log anew.
+		if err = removeHubInboxIndex(base); err == nil {
+			ix, old, found, err = openHubInboxIndexer(base, f, whole, e.DedupeKey)
 		}
-		ix, old, found, err = openHubInboxIndexer(base, f, whole, e.DedupeKey)
+	}
+	var logErr hubInboxLogError
+	if errors.As(err, &logErr) {
+		return e, false, logErr.err
 	}
 	if err != nil {
-		return e, false, fmt.Errorf("%s: %w", path, err)
+		// The index is derived: one that cannot be read or written leaves
+		// the log, read whole, to decide, as before there was an index.
+		ix, old, found, err = unindexedHubInbox(base, f, whole, e.DedupeKey)
+		if errors.As(err, &logErr) {
+			return e, false, logErr.err
+		}
+		if err != nil {
+			return e, false, err
+		}
 	}
 	defer ix.close()
 	if found {
@@ -192,9 +203,7 @@ func (s Store) AppendHubInbox(ctx context.Context, dir string, e HubInboxEntry, 
 	if err := f.Sync(); err != nil {
 		return e, false, err
 	}
-	// The line is the record: an index that misses it (or holds part of
-	// its ref) is brought up to the log by the next writer.
-	_ = ix.append(hubInboxRefOf(e, whole, len(line)+1))
+	ix.add(e, whole, len(line)+1)
 	if e.Delivery != "" {
 		if e.MsgID != "" {
 			e.DeliveryState = DeliveryDelivered
@@ -293,6 +302,15 @@ func (s Store) HubInbox(dir string) ([]HubInboxEntry, error) {
 // HubInboxByKey reads the entry of the inbox of the Hub directory dir kept
 // under dedupe key key, taking no lock; ok is false for none.
 func (s Store) HubInboxByKey(dir, key string) (HubInboxEntry, bool, error) {
+	if x, found, usable, err := readHubInboxKey(s.P.hubInboxDir(dir), key); err != nil {
+		return HubInboxEntry{}, false, err
+	} else if usable {
+		if !found {
+			return HubInboxEntry{}, false, nil
+		}
+		s.resolveHubInboxDelivery(dir, &x)
+		return x, true, nil
+	}
 	h := hubInboxHash(key)
 	var x HubInboxEntry
 	found := false
@@ -300,6 +318,25 @@ func (s Store) HubInboxByKey(dir, key string) (HubInboxEntry, bool, error) {
 		found = false
 		return func(y HubInboxEntry) bool {
 			x, found = y, y.DedupeKey == key
+			return !found
+		}
+	})
+	if err != nil || !found {
+		return HubInboxEntry{}, false, err
+	}
+	s.resolveHubInboxDelivery(dir, &x)
+	return x, true, nil
+}
+
+// HubInboxBySeq reads the entry of the inbox of the Hub directory dir
+// numbered seq, taking no lock; ok is false for none.
+func (s Store) HubInboxBySeq(dir string, seq int64) (HubInboxEntry, bool, error) {
+	var x HubInboxEntry
+	found := false
+	err := readHubInbox(s.P.hubInboxDir(dir), seq-1, func(r hubInboxRef) bool { return r.Seq == seq }, func() func(HubInboxEntry) bool {
+		found = false
+		return func(y HubInboxEntry) bool {
+			x, found = y, y.Seq == seq
 			return !found
 		}
 	})

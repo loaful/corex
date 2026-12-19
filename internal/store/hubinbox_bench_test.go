@@ -134,3 +134,32 @@ func BenchmarkHubInboxAppend(b *testing.B) {
 		})
 	}
 }
+
+// BenchmarkHubInboxFirstPage reads the first page of one entry (hub inbox
+// --limit 1) and an entry by seq (a reply's target) and by dedupe key (an
+// append's check) from the oldest history.
+func BenchmarkHubInboxFirstPage(b *testing.B) {
+	for _, n := range hubInboxHistories {
+		b.Run(fmt.Sprintf("history=%d", n), func(b *testing.B) {
+			s := Store{P: Paths{Home: b.TempDir()}}
+			writeLegacyHubInbox(b, s, "/hub/bench", n, 50)
+			if _, _, err := s.QueryHubInbox("/hub/bench", HubInboxQuery{}); err != nil {
+				b.Fatal(err)
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				got, trunc, err := s.QueryHubInbox("/hub/bench", HubInboxQuery{Limit: 1})
+				if err != nil || len(got) != 1 || got[0].Seq != 1 || !trunc {
+					b.Fatalf("%d entries, %v %v", len(got), trunc, err)
+				}
+				if x, ok, err := s.HubInboxBySeq("/hub/bench", 2); err != nil || !ok || x.Seq != 2 {
+					b.Fatalf("by seq: %+v %v %v", x, ok, err)
+				}
+				if x, ok, err := s.HubInboxByKey("/hub/bench", "bench:2"); err != nil || !ok || x.Seq != 2 {
+					b.Fatalf("by key: %+v %v %v", x, ok, err)
+				}
+			}
+		})
+	}
+}
