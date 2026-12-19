@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -86,44 +87,88 @@ const MaxMessage = 10 << 20
 // (a CR before its newline allowed), then one JSON object, then "---". It
 // reads no further than the header.
 func readHeader(r io.Reader) (Header, error) {
-	h, _, err := readMessage(r)
-	return h, err
+	return readMessage(r, nil)
 }
 
-// readMessage reads a message's header and returns the reader positioned
-// at its body.
-func readMessage(r io.Reader) (Header, *bufio.Reader, error) {
-	br := bufio.NewReader(io.LimitReader(r, MaxMessage))
-	line, err := br.ReadString('\n')
-	if err != nil && !errors.Is(err, io.EOF) {
-		return Header{}, nil, err
+// headerReaders are the buffered readers message reads share: a read takes
+// one for its length and puts it back, so a gate reading many headers
+// allocates no buffer for each.
+var headerReaders = sync.Pool{New: func() any { return bufio.NewReader(nil) }}
+
+// readMessage reads a message's header from r and, when body is not nil,
+// calls it with the header and a reader positioned at the body (just after
+// the closing "---"), valid only during the call.
+func readMessage(r io.Reader, body func(Header, io.Reader) error) (Header, error) {
+	br := headerReaders.Get().(*bufio.Reader)
+	defer func() {
+		br.Reset(nil)
+		headerReaders.Put(br)
+	}()
+	br.Reset(io.LimitReader(r, MaxMessage))
+	line, err := br.ReadSlice('\n')
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, bufio.ErrBufferFull) {
+		return Header{}, err
 	}
-	if strings.TrimRight(line, "\r\n") != "---json" {
-		return Header{}, nil, errors.New("message has no JSON header")
+	// A first line longer than the buffer is no "---json" line.
+	if err != nil && errors.Is(err, bufio.ErrBufferFull) || string(bytes.TrimRight(line, "\r\n")) != "---json" {
+		return Header{}, errors.New("message has no JSON header")
 	}
 	dec := json.NewDecoder(br)
 	var h Header
 	if err := dec.Decode(&h); err != nil {
-		return Header{}, nil, fmt.Errorf("decode message header: %w", err)
+		return Header{}, fmt.Errorf("decode message header: %w", err)
 	}
-	rest := bufio.NewReader(io.MultiReader(dec.Buffered(), br))
+	// What the decoder read past the object, then the rest of br: the
+	// closing fence, then the body.
+	rest := headerRest{buffered: dec.Buffered(), br: br}
 	for {
 		b, err := rest.ReadByte()
 		if err != nil {
-			return Header{}, nil, errors.New("message header is not closed")
+			return Header{}, errors.New("message header is not closed")
 		}
 		if b == ' ' || b == '\t' || b == '\r' || b == '\n' {
 			continue
 		}
 		if b != '-' {
-			return Header{}, nil, errors.New("message header is not closed")
+			return Header{}, errors.New("message header is not closed")
 		}
 		var tail [2]byte
-		if _, err := io.ReadFull(rest, tail[:]); err != nil || tail != [2]byte{'-', '-'} {
-			return Header{}, nil, errors.New("message header is not closed")
+		if _, err := io.ReadFull(&rest, tail[:]); err != nil || tail != [2]byte{'-', '-'} {
+			return Header{}, errors.New("message header is not closed")
 		}
-		return h, rest, nil
+		if body == nil {
+			return h, nil
+		}
+		return h, body(h, &rest)
 	}
+}
+
+// headerRest reads what follows a message's JSON header: the bytes the
+// decoder buffered past it, then the rest of br.
+type headerRest struct {
+	buffered io.Reader
+	br       *bufio.Reader
+}
+
+func (r *headerRest) Read(p []byte) (int, error) {
+	if r.buffered != nil {
+		n, err := r.buffered.Read(p)
+		if errors.Is(err, io.EOF) {
+			r.buffered, err = nil, nil
+		}
+		if n > 0 || err != nil {
+			return n, err
+		}
+	}
+	return r.br.Read(p)
+}
+
+func (r *headerRest) ReadByte() (byte, error) {
+	var b [1]byte
+	if _, err := io.ReadFull(r, b[:]); err != nil {
+		return 0, err
+	}
+	return b[0], nil
 }
 
 // ReadMessageBody reads the full header and body of message id in handle's
@@ -154,14 +199,14 @@ func ReadMessageBody(root, handle string, box Box, id string) (Header, []byte, e
 		defer f.Close()
 		r = f
 	}
-	h, rest, err := readMessage(r)
-	if err != nil {
-		return Header{}, nil, err
-	}
-	if h.Schema != MailboxSchema {
-		return Header{}, nil, fmt.Errorf("message %s has header schema %d; this corex build reads schema %d", path, h.Schema, MailboxSchema)
-	}
-	b, err := io.ReadAll(rest)
+	var b []byte
+	h, err := readMessage(r, func(h Header, rest io.Reader) (err error) {
+		if h.Schema != MailboxSchema {
+			return fmt.Errorf("message %s has header schema %d; this corex build reads schema %d", path, h.Schema, MailboxSchema)
+		}
+		b, err = io.ReadAll(rest)
+		return err
+	})
 	if err != nil {
 		return Header{}, nil, err
 	}
@@ -204,11 +249,11 @@ func BodyPrefix(root, handle string, box Box, id string, max int) (string, error
 		return "", err
 	}
 	defer f.Close()
-	_, rest, err := readMessage(f)
-	if err != nil {
-		return "", err
-	}
-	b, err := io.ReadAll(io.LimitReader(rest, int64(max)))
+	var b []byte
+	_, err = readMessage(f, func(_ Header, rest io.Reader) (err error) {
+		b, err = io.ReadAll(io.LimitReader(rest, int64(max)))
+		return err
+	})
 	return string(b), err
 }
 
