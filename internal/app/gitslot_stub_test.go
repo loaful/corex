@@ -26,9 +26,9 @@ const gitSlotStubEnv = "COREX_TEST_GIT_SLOT_STUB"
 
 // slotOpenBudget bounds an open over a git-slot (the stub, a race-built
 // re-exec of this binary, or the real one) and Git: a loaded machine runs
-// several of their calls in it. An open whose lead is never adopted (the
-// fake Rex) spends all of it.
-const slotOpenBudget = 3 * time.Second
+// several of their calls in it, so give subprocesses generous headroom while
+// worktree/slot test worlds bound the fake lead's unadopted await separately.
+const slotOpenBudget = 15 * time.Second
 
 // allCapabilities are those 642fa86 publishes.
 var allCapabilities = []string{"lease_fence", "exclusive_assign", "committed_phase", "exact_delivery", "local_release"}

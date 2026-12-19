@@ -136,6 +136,7 @@ func frozenAgyWorld(t *testing.T, submit bool) (Env, *frozenAgyTerm, agent, Sess
 		Now:            func() time.Time { return *now },
 		TranscriptHome: t.TempDir(),
 		Notify:         func(string, string) {},
+		timings:        testTimings,
 	}
 	orchRec := seed{
 		Handle: "orch-01", Kind: core.Claude, Role: implementerRole,

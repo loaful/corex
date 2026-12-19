@@ -38,6 +38,7 @@ func worktreeWorld(t *testing.T) (Env, *fakeTerm, Location, string, *gitSlotStub
 	root := physical(t, t.TempDir())
 	stub := newGitSlotStub(t, root)
 	e.Slots = GitSlot{Bin: stub.bin}
+	e.timings.awaitEpicMax = 50 * time.Millisecond
 	trustAgy(t, e, repo, filepath.Join(root, "slot-01"), filepath.Join(root, "slot-02"), filepath.Join(root, "slot-03"))
 	// Claude looks no higher than a repository's top for its trust.
 	if _, err := install.TrustClaudeProject(context.Background(), filepath.Join(e.TranscriptHome, ".claude.json"), repo); err != nil {
@@ -132,6 +133,7 @@ func TestAnEpicWithoutAWorktreeSaysWhy(t *testing.T) {
 			if c.slots {
 				e.Slots = GitSlot{Bin: stub.bin}
 			}
+			e.timings.awaitEpicMax = 50 * time.Millisecond
 			res, err := openWithin(e, loc, EpicRequest{Name: "x", Dir: dir, Goal: goal, Crew: c.crew, Asked: "go"}, slotOpenBudget)
 			if res.SessionID == "" || res.Worktree != nil || res.NoWorktree != c.why || len(stub.verbs("assign")) != 0 {
 				t.Fatalf("%+v (%v); git-slot calls %q", res, err, stub.calls())
@@ -190,6 +192,7 @@ func TestASlotIsTrustedThroughItsMainCheckout(t *testing.T) {
 			}
 			stub := newGitSlotStub(t, filepath.Dir(slot))
 			e.Slots = GitSlot{Bin: stub.bin}
+			e.timings.awaitEpicMax = 50 * time.Millisecond
 			res, err := openWithin(e, loc, EpicRequest{Name: "x", Dir: repo, Goal: goal, OpID: "op-trust"}, slotOpenBudget)
 			if !linked {
 				if err == nil || !strings.Contains(err.Error(), "untrusted") || len(term.sessions_) != 0 || len(stub.attached()) != 0 {

@@ -623,6 +623,11 @@ func (e Env) ensureSessionCrew(ctx context.Context, session, crewName string, by
 // awaitEpicAgents waits, until ctx ends, for the Epic's lead to be adopted,
 // and fills in how its startup ended.
 func (e Env) awaitEpicAgents(ctx context.Context, res *EpicResult) []error {
+	if e.timings.awaitEpicMax > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, e.timings.awaitEpicMax)
+		defer cancel()
+	}
 	var errs []error
 	a := &res.Lead.EpicAgent
 	s, err := e.AwaitStartup(ctx, a.Block, a.harness)

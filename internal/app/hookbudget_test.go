@@ -54,19 +54,26 @@ func TestHookReplyBudget(t *testing.T) {
 	// Every asked length whose complete start notice the notes and mail
 	// would push past ContextCap (codex-12's 9,000 + 1,338 among them), the
 	// longest complete notice of each step of the allocator, and lengths
-	// whose receipt fits only withheld.
+	// whose receipt fits only withheld. Evaluate each length once and reuse
+	// the lookahead for n+1 so the exhaustive 1..8000 scan preserves every
+	// selected case identically without doubling StartNotice work under -race.
+	eval := func(n int) (complete bool, length int) {
+		alone := core.StartNotice(withAsked(n))
+		return strings.Contains(alone, "- complete: true"), core.ContextLen(alone)
+	}
 	var cases []int
 	longest := 0
+	curComp, curLen := eval(1)
 	for n := 1; n <= 8000; n++ {
-		alone := core.StartNotice(withAsked(n))
-		complete := strings.Contains(alone, "- complete: true")
-		over := core.ContextLen(alone)+rest > core.ContextCap
-		if complete && core.ContextLen(alone) > longest {
-			longest = core.ContextLen(alone)
+		nextComp, nextLen := eval(n + 1)
+		over := curLen+rest > core.ContextCap
+		if curComp && curLen > longest {
+			longest = curLen
 		}
-		if (complete && over && n%11 == 0) || (complete && !strings.Contains(core.StartNotice(withAsked(n+1)), "- complete: true")) || n%997 == 0 {
+		if (curComp && over && n%11 == 0) || (curComp && !nextComp) || n%997 == 0 {
 			cases = append(cases, n)
 		}
+		curComp, curLen = nextComp, nextLen
 	}
 	if longest != core.StartBudget {
 		t.Fatalf("the longest complete start notice is %d, not StartBudget %d: the cases miss codex-12's", longest, core.StartBudget)

@@ -394,6 +394,10 @@ func baseRemote(ctx context.Context, top string) (remote, why string, err error)
 // asked or fetched, the open goes on from dir's HEAD and Fallback says
 // why. Only the open's own context ending is an error.
 func freshBase(ctx context.Context, top, dir string, dry bool) (WorktreeBase, error) {
+	return freshBaseWithTimeout(ctx, top, dir, dry, baseFetchTimeout)
+}
+
+func freshBaseWithTimeout(ctx context.Context, top, dir string, dry bool, fetchTimeout time.Duration) (WorktreeBase, error) {
 	head := func(why string) (WorktreeBase, error) {
 		if err := ctx.Err(); err != nil {
 			return WorktreeBase{}, err
@@ -411,7 +415,7 @@ func freshBase(ctx context.Context, top, dir string, dry bool) (WorktreeBase, er
 	if why != "" {
 		return head(why)
 	}
-	limit := baseFetchTimeout
+	limit := fetchTimeout
 	if dl, ok := ctx.Deadline(); ok {
 		limit = min(limit, (time.Until(dl)-gitWaitDelay)/3)
 	}
@@ -545,7 +549,7 @@ func (e Env) acquireWorktree(ctx context.Context, by acquirer, plan worktreePlan
 	}
 	// Only a request that asks for a new slot resolves its base: a refused
 	// or resumed one fetches nothing.
-	b, err := freshBase(ctx, plan.top, dir, dry)
+	b, err := freshBaseWithTimeout(ctx, plan.top, dir, dry, e.baseFetchWindow())
 	if err != nil {
 		return nil, nil, nil, err
 	}

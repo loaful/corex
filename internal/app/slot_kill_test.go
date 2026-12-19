@@ -150,6 +150,7 @@ func killedWorld(t *testing.T, info killInfo) (Env, Location) {
 	e.AMQ = &amq.Fake{}
 	e.TranscriptHome = info.Transcript
 	e.Slots = GitSlot{Bin: filepath.Join(info.Stub, "git-slot")}
+	e.timings.awaitEpicMax = 50 * time.Millisecond
 	t.Setenv("XDG_CONFIG_HOME", info.XDG)
 	return e, Location{Block: "block:me"}
 }

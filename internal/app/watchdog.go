@@ -409,7 +409,8 @@ func (e Env) verify(ctx context.Context, orch agent, rec agent, epID string) (ve
 	var size rexSize
 	var box detect.Box
 	// Bounded by polls, not the clock: tests freeze Env.Now.
-	for left := int(settleFor / pollEvery); ; left-- {
+	poll := e.pollInterval()
+	for left := int(e.settleWindow() / poll); ; left-- {
 		sz, err := e.Rex.Size(ctx, rec.BlockID)
 		if err != nil {
 			return notReady, err
@@ -426,7 +427,7 @@ func (e Env) verify(ctx context.Context, orch agent, rec agent, epID string) (ve
 		if !core.TinyPane(size.columns, size.rows) && box == detect.BoxEmpty {
 			break
 		}
-		if left <= 0 || !sleep(ctx, pollEvery) {
+		if left <= 0 || !sleep(ctx, poll) {
 			e.wdLog(orch, rec, "verify", epID, fmt.Sprintf("%dx%d, box %s: not ready", size.columns, size.rows, box))
 			return notReady, nil
 		}

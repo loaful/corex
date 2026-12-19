@@ -4,6 +4,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -143,6 +144,27 @@ type Env struct {
 	// preview makes the trust preflight read-only: a summon's --dry-run
 	// runs the real selection on a copy of the Env with it set.
 	preview bool
+	// timings overrides internal poll/confirmation windows in tests; zero
+	// fields always use the production defaults.
+	timings appTimings
+}
+
+type appTimings struct {
+	confirmBudget    time.Duration
+	confirmPolls     int
+	pollEvery        time.Duration
+	settleFor        time.Duration
+	awaitEvery       time.Duration
+	awaitEpicMax     time.Duration
+	baseFetchTimeout time.Duration
+}
+
+func (e Env) confirmBudget() time.Duration { return cmp.Or(e.timings.confirmBudget, ConfirmBudget) }
+func (e Env) pollInterval() time.Duration  { return cmp.Or(e.timings.pollEvery, pollEvery) }
+func (e Env) settleWindow() time.Duration  { return cmp.Or(e.timings.settleFor, settleFor) }
+func (e Env) awaitInterval() time.Duration { return cmp.Or(e.timings.awaitEvery, awaitEvery) }
+func (e Env) baseFetchWindow() time.Duration {
+	return cmp.Or(e.timings.baseFetchTimeout, baseFetchTimeout)
 }
 
 // harnessDirs is where each harness keeps its files, under TranscriptHome.

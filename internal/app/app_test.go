@@ -287,6 +287,16 @@ func (f *fakeTerm) RenameBlock(_ context.Context, block string, label string) er
 
 const block = "block:a"
 
+// testTimings tightens poll and confirmation waits for in-package tests while
+// preserving poll-loop structure and leaving zero-value production Env defaults
+// untouched.
+var testTimings = appTimings{
+	confirmPolls: 20,
+	pollEvery:    3 * time.Millisecond,
+	settleFor:    60 * time.Millisecond,
+	awaitEvery:   5 * time.Millisecond,
+}
+
 // fixture builds an Env around term with codex adopted in block:a and the
 // given unread message ids in its inbox.
 func fixture(t *testing.T, term *fakeTerm, unread ...string) Env {
@@ -304,6 +314,7 @@ func fixture(t *testing.T, term *fakeTerm, unread ...string) Env {
 		HubRegistryDir: filepath.Join(t.TempDir(), "hubs"),
 		OperatorHome:   func() (string, error) { return opHome, nil },
 		Codex:          fakeCodex(t),
+		timings:        testTimings,
 	}
 	if term.fgPID == 0 {
 		term.fgPID = os.Getpid()
@@ -325,6 +336,31 @@ func fixture(t *testing.T, term *fakeTerm, unread ...string) Env {
 
 func inject(e Env) core.Outcome {
 	return e.Inject(context.Background(), InjectRequest{Handle: "codex", Root: e.Paths.Root()})
+}
+
+func TestEnvZeroTimingsUseProductionDefaults(t *testing.T) {
+	var zero Env
+	if zero.confirmBudget() != ConfirmBudget {
+		t.Errorf("confirmBudget = %s, want %s", zero.confirmBudget(), ConfirmBudget)
+	}
+	if zero.timings.confirmPolls != 0 {
+		t.Errorf("confirmPolls = %d, want 0 (wall-clock confirmFor %s)", zero.timings.confirmPolls, confirmFor)
+	}
+	if zero.pollInterval() != pollEvery {
+		t.Errorf("pollInterval = %s, want %s", zero.pollInterval(), pollEvery)
+	}
+	if zero.settleWindow() != settleFor {
+		t.Errorf("settleWindow = %s, want %s", zero.settleWindow(), settleFor)
+	}
+	if zero.awaitInterval() != awaitEvery {
+		t.Errorf("awaitInterval = %s, want %s", zero.awaitInterval(), awaitEvery)
+	}
+	if zero.baseFetchWindow() != baseFetchTimeout {
+		t.Errorf("baseFetchWindow = %s, want %s", zero.baseFetchWindow(), baseFetchTimeout)
+	}
+	if zero.timings.awaitEpicMax != 0 {
+		t.Errorf("awaitEpicMax = %s, want 0 (unbounded)", zero.timings.awaitEpicMax)
+	}
 }
 
 func TestFakeScreenClassifies(t *testing.T) {
@@ -490,6 +526,40 @@ func TestAgentWithoutStatusNeedsTwoEmptyPolls(t *testing.T) {
 	e := fixture(t, f, "m1")
 	if o := inject(e); o.Progress != core.Accepted || o.Code != "box_emptied" {
 		t.Fatalf("got %+v", o)
+	}
+}
+
+type delayedCaptureTerm struct {
+	*fakeTerm
+	mu          sync.Mutex
+	captures    int
+	delayOnCall int
+	delay       time.Duration
+}
+
+func (d *delayedCaptureTerm) CaptureVT(ctx context.Context, b string) (string, error) {
+	d.mu.Lock()
+	d.captures++
+	call := d.captures
+	d.mu.Unlock()
+	if call == d.delayOnCall {
+		time.Sleep(d.delay)
+	}
+	return d.fakeTerm.CaptureVT(ctx, b)
+}
+
+// A scheduling pause during the first empty-box observation in test mode must
+// not starve EmptiedTwice confirmation before the second poll runs (codex-03 S2-1).
+func TestAgentWithoutStatusSurvivesSchedulingGapBetweenEmptyPolls(t *testing.T) {
+	f := &fakeTerm{submit: true}
+	e := fixture(t, f, "m1")
+	// Call 1: pre-write assessActivity(FullScreen); Call 2: first empty poll
+	// paused 100ms (> 20*3ms = 60ms), which would starve a 60ms wall-clock
+	// loop before Call 3 (the second empty poll) runs.
+	dt := &delayedCaptureTerm{fakeTerm: f, delayOnCall: 2, delay: 100 * time.Millisecond}
+	e.Rex, e.RexOn = dt, func(string) Terminal { return dt }
+	if o := inject(e); o.Progress != core.Accepted || o.Code != "box_emptied" {
+		t.Fatalf("with 100ms pause on first empty poll: got %+v, want accepted/box_emptied", o)
 	}
 }
 
