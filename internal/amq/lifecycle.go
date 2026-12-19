@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/loaful/corex/internal/fsutil"
+	"github.com/loaful/corex/internal/logs"
 )
 
 // WakeArgs is the argv for `amq wake`. --retry-until injected stops
@@ -47,10 +48,7 @@ func (w Waker) WakeArgs() []string {
 // the hook exits). Starting is not adoption: a start that loses amq's lock
 // race exits on its own, so callers must AwaitLive before recording it.
 func Spawn(amqBin string, w Waker, logDir string) error {
-	if err := os.MkdirAll(logDir, 0o700); err != nil {
-		return err
-	}
-	logf, err := os.OpenFile(filepath.Join(logDir, w.Handle+".log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	logf, err := logs.Open(filepath.Join(logDir, w.Handle+".log"))
 	if err != nil {
 		return err
 	}

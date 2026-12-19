@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -366,9 +365,3 @@ func Visible(s string) string {
 	}
 	return b.String()
 }
-
-var secretRe = regexp.MustCompile(`(?i)((?:token|secret|password|passwd|api[_-]?key|authorization|COREX_SUMMON)\s*[=:]\s*)("[^"]*"|\S+)`)
-
-// Redact hides values that look like secrets (token=…, password: …) in s,
-// for crash dumps.
-func Redact(s string) string { return secretRe.ReplaceAllString(s, "${1}<redacted>") }

@@ -7,7 +7,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"strconv"
 	"time"
@@ -15,6 +14,7 @@ import (
 	"github.com/loaful/corex/internal/app"
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/install"
+	"github.com/loaful/corex/internal/logs"
 	"github.com/loaful/corex/internal/out"
 	"github.com/loaful/corex/internal/store"
 )
@@ -36,7 +36,6 @@ func runHook(args []string, s out.Streams, getenv func(string) string, stdin io.
 	}
 	event := args[0]
 	log := openHookLog(event, getenv)
-	defer log.Close()
 	kind := core.Kind("")
 	replied := false
 	reply := func(r app.Reply) {
@@ -124,42 +123,26 @@ func runHook(args []string, s out.Streams, getenv func(string) string, stdin io.
 	return 0
 }
 
-// hookLog appends timestamped lines to logs/hooks.log, opened on first use
-// so a healthy hook touches no file. Hooks run with stderr discarded; this
-// log is the only place their problems can be read.
-type hookLog struct {
-	prefix string
-	f      *os.File
-}
+// hookLog appends timestamped lines to logs/hooks.log (logs.Append: capped
+// and rotated), creating it on first use so a healthy hook touches no
+// file. Hooks run with stderr discarded; this log is the only place their
+// problems can be read.
+type hookLog struct{ prefix string }
 
 func openHookLog(event string, getenv func(string) string) *hookLog {
 	return &hookLog{prefix: event + " block=" + getenv("REX_BLOCK")}
 }
 
 func (l *hookLog) Write(p []byte) (int, error) {
-	if l.f == nil {
-		paths, err := store.DefaultPaths()
-		if err != nil {
-			return 0, err
-		}
-		if err := os.MkdirAll(paths.Logs(), 0o700); err != nil {
-			return 0, err
-		}
-		if l.f, err = os.OpenFile(filepath.Join(paths.Logs(), "hooks.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err != nil {
-			return 0, err
-		}
+	paths, err := store.DefaultPaths()
+	if err != nil {
+		return 0, err
 	}
-	if _, err := fmt.Fprintf(l.f, "%s %s: %s", time.Now().Format(time.RFC3339), l.prefix, p); err != nil {
+	line := fmt.Sprintf("%s %s: %s", time.Now().Format(time.RFC3339), l.prefix, p)
+	if err := logs.Append(filepath.Join(paths.Logs(), "hooks.log"), []byte(line)); err != nil {
 		return 0, err
 	}
 	return len(p), nil
-}
-
-func (l *hookLog) Close() error {
-	if l.f == nil {
-		return nil
-	}
-	return l.f.Close()
 }
 
 func hookFail(s out.Streams, log *hookLog, err error) int {

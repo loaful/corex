@@ -221,6 +221,7 @@ schema` describes every command offline, `schema <noun> <verb>` one, and
 | `config` | `show`, `validate` |
 | `trust` | `check`, `list`, `grant`, `revoke`, `root list\|add\|remove [--revoke]` |
 | `stream` | `events`, `panel` |
+| `logs` | `list`, `show`, `export` |
 | `install` | `setup`, `status`, `remove` |
 | `skill` | `list`, `show` |
 | top level | `schema`, `version`, `help`, `completion` |
@@ -278,7 +279,7 @@ The exit status says what kind of failure it was; `error.code` names it:
 | 1 | `internal`, `rex_unavailable`, `amq_unavailable`, `timeout`, `resource_locked` | a runtime or upstream failure; `retryable` says whether to retry (`resource_locked` after `details.retry_after_ms`); a crash leaves a redacted dump in `<state>/logs` |
 | 2 | `usage`, `invalid_input`, `confirmation_required` | an unknown command or flag, a value that failed validation before any I/O, or a missing named confirmation (`--asked`, `--confirm purge`) |
 | 3 | `permission_denied`, `untrusted_folder`, `unapproved_hooks`, `no_identity` | the gateway or a policy refused (`details.reason`), the folder is not trusted, Codex has not approved the hooks, or the caller has no AMQ identity |
-| 4 | `not_found` | `details.kind` is agent, session, block, crew, role, message, thread, artifact, topic, hub, or grant |
+| 4 | `not_found` | `details.kind` is agent, session, block, crew, role, message, thread, artifact, topic, hub, grant, or log |
 | 5 | `conflict`, `busy`, `cap_reached`, `failed_precondition` | a reused op or event id, a busy agent (`--force` only when you say so), the session's agent cap, or a precondition such as `not_in_rex` |
 | 6 | `guard_denied` | a guard refused the caller; `details.reason` is `human_only`, `operator_only`, `unattended`, `consult_process`, `personal_role_locked`, `personal_session_pure`, or `epic_session_no_personal` |
 | 7 | `partial_start`, `not_adopted`, `seat_failed` | part of a start took effect; `data` holds what did |
@@ -992,9 +993,65 @@ when corex cannot find an agent's input box), `activity/` (when the user
 last spoke to each personal agent), `cache/blobs/` (mail bodies past a read's
 cap, 0600), `watch/` (locks of session watchers), `watchdog/` (open recovery episodes), `logs/watchdog.log`, `logs/<handle>.log` (amq
 wake), `logs/watch-<session>.log` (a session watcher), `logs/hooks.log`
-(hook failures; hooks run with stderr discarded), `logs/crash-<time>.txt`
+(hook failures; hooks run with stderr discarded), `logs/blocked.log`,
+`logs/summon.log`, `logs/revive.log`, `logs/trust.log`, `logs/crash-<time>.txt`
 (a redacted dump of a crash). The Hub directories live in
 `$XDG_CONFIG_HOME/corex/config.toml` (`hub_dirs`).
+
+Every log corex appends to but `trust.log` rotates at 4 MiB. The cap is a
+rotation threshold, not a hard limit: the hooks, watchdog, summon, blocked,
+and revive logs rotate before the line that would take them past it (a single
+line longer than the cap is kept whole in a fresh file), and a waker's or
+session watcher's log, whose file a long-lived child keeps writing, rotates
+only when it is opened for a new child and is past the cap already, so a
+running child keeps writing past it until its next start. Rotation renames
+the log to `<name>.1`, replacing an older `.1`, so each log keeps one previous
+generation; appenders take a lock on the `logs/` directory itself, so
+concurrent writers rotate once and no lock file appears among the logs, and a
+writer that cannot get the lock within 2 s appends (or opens a child's log)
+without rotating rather than drop the line or fail the launch. `corex logs list` lists the regular files
+in `logs/` (symlinks and directories are skipped) with their `kind`
+(`hooks`, `watchdog`, `summon`, `blocked`, `revive`, `trust`, `waker` with its
+`handle`, `watch` with its `session`, `crash`, `rotated` for a `.1`, or
+`other`), `size`, and `modified`; it reads metadata only, so an agent may run
+it. `corex logs show [NAME...]` prints their lines (default: every file) as
+`{file, line, at, text}` items, the last 200 matching over all files ordered
+by time (`--tail N`, up to 10000), filtered by `--since 2h` (a duration, `3d`
+for days, or an RFC 3339 time; a line with no time of its own is kept when
+its file was modified since), `--grep TEXT` (case-insensitive, matched on the
+redacted text), and `--handle H` (the waker log `H.log`, plus JSON lines whose
+`handle` is H); `--text` prints `file:line text`. Every line is redacted
+(`key=value` and JSON keys named like a token, secret, password, API key,
+credential, or authorization, whatever the JSON value's type, and corex's own
+`COREX_SUMMON`, `COREX_RESERVATION`, and `COREX_CONSULT`; flags such as
+`--token X` and `--password=X`; a URL's `user:password@`; `Bearer` tokens and
+`Authorization` headers; environment variables whose name holds TOKEN, SECRET,
+PASSWORD, PASSWD, API_KEY, KEY, CREDENTIAL, or AUTH; GitHub, GitLab,
+Anthropic, OpenAI, Slack, and AWS token shapes; private key blocks, across
+lines and across a rotation too, and a key body whose BEGIN rotated away
+when its END follows), its control characters are shown as escapes, and a
+line over 4 KiB is cut with a marker. JSON in a line, whole or starting
+anywhere in it, is decoded and redacted by its structure: a secret key's
+whole value at any depth, JSON inside JSON strings, and the value after a
+secret flag in an argv array; JSON that does not decode is hidden from a
+secret-looking key to the end of the line; a quoted value is read to its
+closing quote, escapes honoured. `corex logs export --out FILE [NAME...]`
+writes a `.tar.gz` holding `manifest.json` (the corex version, `created_at`,
+the state directory with your home as `~`, and each file's name, size in the
+bundle and on disk, mtime, and the bundled bytes' sha256) and `logs/<name>`
+for each selected log, redacted the same way (not cut), with the same
+`--since` and `--handle` selection as `show`; it creates `FILE` 0600 and
+refuses one inside the state directory, judged by the identity of its
+directory and that directory's ancestors (`failed_precondition`), or one that
+exists (`conflict`), both exit 5, and `--dry-run` lists what it would write.
+`logs show` and `logs export` are yours alone, since the watchdog and blocked
+logs carry other sessions' screen excerpts: an agent, or a shell with
+`ME_UNATTENDED=1`, gets `guard_denied` (exit 6). None of the three writes under
+the state directory: no directory is created, no lock taken, no log rotated,
+and no file read through a symlink (the directory is opened once and every
+file is read through it); a missing `logs/` is an empty list, and a refusal by
+the guard records nothing either. `--tail` keeps the last lines by time over
+every file, a `.1` before its current file at equal times.
 
 ## Development
 

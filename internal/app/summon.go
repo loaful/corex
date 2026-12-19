@@ -15,6 +15,7 @@ import (
 
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/crew"
+	"github.com/loaful/corex/internal/logs"
 	"github.com/loaful/corex/internal/rex"
 	"github.com/loaful/corex/internal/store"
 	"github.com/loaful/corex/internal/transcript"
@@ -1370,19 +1371,7 @@ func (e Env) summonLog(caller agent, r SummonRequest, res SummonResult) {
 		entry["seats"] = res.Seats
 	}
 	b, _ := json.Marshal(entry)
-	write := func() error {
-		if err := os.MkdirAll(e.Paths.Logs(), 0o700); err != nil {
-			return err
-		}
-		f, err := os.OpenFile(filepath.Join(e.Paths.Logs(), "summon.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-		if err != nil {
-			return err
-		}
-		defer f.Close()
-		_, err = f.Write(append(b, '\n'))
-		return err
-	}
-	if err := write(); err != nil {
+	if err := logs.Append(filepath.Join(e.Paths.Logs(), "summon.log"), b); err != nil {
 		fmt.Fprintf(Diagnostics, "summon log: %v\n", err)
 	}
 }

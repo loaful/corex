@@ -75,7 +75,9 @@ func registry() *cli.Registry {
 			ApproverGate: app.ApproverGate,
 			ProducerGate: app.ProducerGate,
 			OnGuardDenied: func(ctx context.Context, cmd *cli.Command, in cli.Input, getenv func(string) string, err *fault.Error) *fault.Error {
-				return app.RecordGuardDenied(ctx, cmd.Name(), in.MayPreview(), getenv, err)
+				// A preview, or a command whose refusal writes no state,
+				// keeps no row; the refusal's hint is the same either way.
+				return app.RecordGuardDenied(ctx, cmd.Name(), in.MayPreview() || cmd.RefusalWritesNoState, getenv, err)
 			},
 			Classify: app.Classify,
 			Resolve:  resolveRef,
@@ -102,6 +104,7 @@ func groups() []cli.Group {
 		{Path: path("trust"), Summary: "folder trust for every harness"},
 		{Path: path("trust", "root"), Summary: "roots whose projects an Epic or summon trusts on first need"},
 		{Path: path("stream"), Summary: "NDJSON streams of agents and mail"},
+		{Path: path("logs"), Summary: "corex's runtime logs: list them, read them redacted, export a debug bundle; never writes the state directory"},
 		{Path: path("install"), Summary: "corex's hooks, skill, and harness settings"},
 		{Path: path("skill"), Summary: "the agent guide, by topic"},
 	}
@@ -802,6 +805,44 @@ func commands() []*cli.Command {
 			Result:   "as stream events, with a panel field on the snapshot and panel upserts",
 			Examples: []string{"corex stream panel", "corex stream panel --session session:01a1eac4-f222-7d79-9291-9a8a86d39ec3"},
 			Run:      streamPanel,
+		},
+		// logs
+		{
+			Path: path("logs", "list"), Summary: "the files in <state>/logs: name, kind, size, modified; metadata only",
+			Tier: cli.TierRead, Audience: cli.AudienceAgent, List: true, DefaultLimit: 50, MaxLimit: 100,
+			Result:     "a list of {name, kind, handle, session, size, modified}; kind is hooks, watchdog, summon, blocked, revive, trust, waker (with handle), watch (with session), crash, rotated (a .1 generation), or other",
+			Guardrails: []string{"read-only: it creates, locks, and rotates nothing; a missing logs directory is an empty list", "symlinks and directories are skipped"},
+			Examples:   []string{"corex logs list", "corex logs list --fields name,kind,size --json"},
+			Run:        logsList,
+		},
+		{
+			Path: path("logs", "show"), Summary: "lines of the logs (default: every file), redacted, oldest first",
+			Args: []cli.Arg{rest("name", cli.KindSingleLine, false, "log files by name, as logs list shows them")},
+			Flags: []cli.Flag{
+				f("since", cli.KindSingleLine, "lines since a duration ago (2h, 30m, 3d) or an RFC 3339 time; a line with no time is kept when its file changed since"),
+				f("grep", cli.KindSingleLine, "lines holding TEXT, ignoring case (matched on the redacted text)"),
+				f("handle", cli.KindHandle, "the waker log <H>.log, plus JSON lines whose handle is H"),
+				num("tail", "200", 1, 10000, "the last N matching lines over all files, by time"),
+			},
+			Tier: cli.TierRead, Audience: cli.AudienceHuman, Guard: cli.GuardHuman, RefusalWritesNoState: true,
+			Result:     "{items: [{file, line, at, text}], total: lines matched, truncated}; --text prints file:line text",
+			Guardrails: []string{"yours alone: the logs hold other sessions' screen excerpts; an agent or ME_UNATTENDED=1 gets guard_denied (exit 6)", "every text is redacted, its control characters shown as escapes, and cut at 4 KiB", "read-only on the state directory"},
+			Examples:   []string{"corex logs show watchdog.log --since 2h", "corex logs show --handle claude-02 --grep error --tail 50 --text"},
+			Run:        logsShow,
+		},
+		{
+			Path: path("logs", "export"), Summary: "write a .tar.gz debug bundle: the selected logs redacted, and manifest.json",
+			Args: []cli.Arg{rest("name", cli.KindSingleLine, false, "log files by name (default: every file)")},
+			Flags: []cli.Flag{
+				req(f("out", cli.KindPath, "the bundle to create, outside the state directory; it must not exist")),
+				f("since", cli.KindSingleLine, "only lines since a duration ago (2h, 3d) or an RFC 3339 time"),
+				f("handle", cli.KindHandle, "only the waker log <H>.log and JSON lines whose handle is H"),
+			},
+			Tier: cli.TierUndoable, Mutating: true, DryRun: true, Audience: cli.AudienceHuman, Guard: cli.GuardHuman, RefusalWritesNoState: true,
+			Result:     "{out, written, files: [{name, size, source_size, mtime, sha256}], bytes}; the manifest holds the corex version, created_at, the state dir (home as ~), and those files",
+			Guardrails: []string{"yours alone: an agent or ME_UNATTENDED=1 gets guard_denied (exit 6)", "an --out inside the state directory is failed_precondition, an existing one conflict (exit 5)", "writes only --out (0600): nothing under the state directory"},
+			Examples:   []string{"corex logs export --out ~/corex-logs.tar.gz", "corex logs export watchdog.log --since 1d --out /tmp/wd.tar.gz --dry-run"},
+			Run:        logsExport,
 		},
 		// install
 		{

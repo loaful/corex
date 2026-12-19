@@ -313,7 +313,7 @@ func TestHumanGate(t *testing.T) {
 		}
 		return n
 	}()
-	for _, want := range []string{"trust grant", "trust revoke", "trust root add", "trust root remove", "hub add", "hub remove", "install setup", "install remove", "stream panel"} {
+	for _, want := range []string{"trust grant", "trust revoke", "trust root add", "trust root remove", "hub add", "hub remove", "install setup", "install remove", "stream panel", "logs show", "logs export"} {
 		if !slices.Contains(names, want) {
 			t.Errorf("%s is not guarded (guarded: %v)", want, names)
 		}
@@ -673,7 +673,7 @@ func TestLegacyVerbsAreUsage(t *testing.T) {
 	if r.code != 0 {
 		t.Fatalf("--help: exit %d", r.code)
 	}
-	for _, noun := range []string{"agent", "mail", "epic", "hub", "crew", "trust", "stream", "install", "skill", "schema", "version"} {
+	for _, noun := range []string{"agent", "mail", "epic", "hub", "crew", "trust", "stream", "logs", "install", "skill", "schema", "version"} {
 		if !strings.Contains(r.stdout, "\n  "+noun+" ") {
 			t.Errorf("root help lacks %s:\n%s", noun, r.stdout)
 		}
