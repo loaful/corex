@@ -86,6 +86,9 @@ type Revocation struct {
 	// Note names a declared root that still covers Root: the next Epic or
 	// summon there grants it again.
 	Note string
+	// Unlogged is why logs/trust.log lacks the line of a revoke that was
+	// done; "" when it was logged (or for a preview).
+	Unlogged string
 }
 
 // NotGranted is a revoke of a directory the book holds no grant for.
@@ -105,8 +108,10 @@ func (e NotGranted) Error() string {
 // project root when it exists (or by itself, granted before it was part of
 // a repository), else by its absolute path as written. The
 // book does not record who set a store's key, so a trust the user gave in
-// Claude or Codex before the grant is cleared too. A store that fails
-// leaves the grant in the book, so running it again finishes the job.
+// Claude or Codex before the grant is cleared too. Both stores' edits are
+// checked before either is written; a write that still fails puts back the
+// one before it and leaves the grant in the book. Once done, a log line
+// that cannot be appended fails nothing: Unlogged says why.
 func (g Gate) Revoke(ctx context.Context, dir string) (Revocation, error) {
 	return g.revoke(ctx, dir, false)
 }
@@ -126,22 +131,33 @@ func (g Gate) revoke(ctx context.Context, dir string, preview bool) (Revocation,
 	if g.Stores.Home == "" {
 		return r, errors.New("no home directory, so folder trust cannot be revoked")
 	}
-	err = g.change(ctx, func(b *book) error {
+	err = g.changeOrUndo(ctx, func(b *book) (undo, error) {
 		i := slices.IndexFunc(keys, func(k string) bool {
 			return slices.ContainsFunc(b.Grants, func(gr Grant) bool { return gr.Root == k })
 		})
 		if i < 0 {
-			return NotGranted{Dir: dir, Root: keys[0]}
+			return nil, NotGranted{Dir: dir, Root: keys[0]}
 		}
-		got, err := g.revokeGrant(ctx, b, keys[i], preview)
-		got.Dir = dir
-		r = got
-		return err
+		p, err := g.planRevoke(keys[i])
+		if err != nil {
+			return nil, err
+		}
+		r = p.result(b)
+		r.Dir = dir
+		var back undo
+		if !preview {
+			if back, err = g.applyRevoke(ctx, p, &r); err != nil {
+				return nil, err
+			}
+		}
+		dropGrant(b, &r)
+		return back, nil
 	}, preview)
 	if err != nil || preview {
 		return r, err
 	}
-	return r, g.logRevoke(r)
+	g.logRevoke(&r)
+	return r, nil
 }
 
 // grantKeys is dir (physical when it exists) and the roots a grant of it
@@ -163,42 +179,93 @@ func grantKeys(dir string) (string, []string, error) {
 	return p.Dir, slices.Compact([]string{p.Root, p.Dir}), nil
 }
 
-// revokeGrant revokes root's grant in b, which the caller holds under the
-// book's lock (or reads for a preview): each store first, so a store that
-// fails keeps the grant, then the book. It takes no lock of the book's
-// own, since its caller holds it.
-func (g Gate) revokeGrant(ctx context.Context, b *book, root string, preview bool) (Revocation, error) {
-	r := Revocation{Root: root}
-	if i := slices.IndexFunc(b.Grants, func(gr Grant) bool { return gr.Root == root }); i >= 0 {
+// revokePlan is what revoking one grant writes, decided by reading both
+// stores and checking the Codex edit before anything is written: a store
+// that would refuse is known before a byte changes.
+type revokePlan struct {
+	root          string
+	claude, codex bool // whether each store trusts root, so would change
+}
+
+func (g Gate) planRevoke(root string) (revokePlan, error) {
+	p := revokePlan{root: root}
+	trusted, err := install.ClaudeTrustedProjects(g.Stores.Claude)
+	if err != nil {
+		return p, fmt.Errorf("claude: %w", err)
+	}
+	p.claude = trusted[root]
+	if p.codex, err = install.PreviewUntrustCodexProject(g.Stores.Codex, root); err != nil {
+		return p, fmt.Errorf("codex: %w", err)
+	}
+	return p, nil
+}
+
+// result is the plan as a preview reports it, with root's source in b.
+func (p revokePlan) result(b *book) Revocation {
+	r := Revocation{Root: p.root, Claude: revoked(p.claude), Codex: revoked(p.codex)}
+	if i := slices.IndexFunc(b.Grants, func(gr Grant) bool { return gr.Root == p.root }); i >= 0 {
 		r.Source = b.Grants[i].Source
 	}
-	var claude, codex bool
-	var err error
-	if preview {
-		var trusted map[string]bool
-		trusted, err = install.ClaudeTrustedProjects(g.Stores.Claude)
-		claude = trusted[root]
-	} else {
-		claude, err = install.UntrustClaudeProject(ctx, g.Stores.Claude, root)
+	return r
+}
+
+// applyRevoke writes the plan, Claude's store then Codex's, recording in r
+// what each did, and returns how to put back what it wrote. A write that
+// fails puts back the ones before it and returns the failure. The caller
+// holds the book's lock; this takes no lock of the book's own.
+func (g Gate) applyRevoke(ctx context.Context, p revokePlan, r *Revocation) (undo, error) {
+	var backs undos
+	if p.claude {
+		changed, err := install.UntrustClaudeProject(ctx, g.Stores.Claude, p.root)
+		if changed {
+			backs = append(backs, func() error {
+				ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+				defer cancel()
+				_, err := install.TrustClaudeProject(ctx, g.Stores.Claude, p.root)
+				return err
+			})
+		}
+		if err != nil {
+			return nil, putBack(fmt.Errorf("claude: %w", err), backs.run)
+		}
+		r.Claude = revoked(changed)
 	}
-	if err != nil {
-		return r, fmt.Errorf("claude: %w", err)
+	if p.codex {
+		changed, err := install.UntrustCodexProject(g.Stores.Codex, p.root)
+		if err != nil {
+			return nil, putBack(fmt.Errorf("codex: %w", err), backs.run)
+		}
+		if changed {
+			backs = append(backs, func() error {
+				_, err := install.TrustCodexProject(g.Stores.Codex, p.root)
+				return err
+			})
+		}
+		r.Codex = revoked(changed)
 	}
-	r.Claude = revoked(claude)
-	if preview {
-		codex, err = install.PreviewUntrustCodexProject(g.Stores.Codex, root)
-	} else {
-		codex, err = install.UntrustCodexProject(g.Stores.Codex, root)
+	return backs.run, nil
+}
+
+// dropGrant takes r's grant out of b and notes a declared root that still
+// covers it.
+func dropGrant(b *book, r *Revocation) {
+	b.Grants = slices.DeleteFunc(b.Grants, func(gr Grant) bool { return gr.Root == r.Root })
+	if cover, ok := Under(b.Roots, r.Root); ok {
+		r.Note = fmt.Sprintf("%s is still a declared trust root: the next Epic or summon in %s grants it again until `corex trust root remove %s`", cover, r.Root, cover)
 	}
-	if err != nil {
-		return r, fmt.Errorf("codex: %w", err)
+}
+
+// undos put back several writes, the last first.
+type undos []undo
+
+func (u undos) run() error {
+	var errs []error
+	for i := len(u) - 1; i >= 0; i-- {
+		if err := u[i](); err != nil {
+			errs = append(errs, err)
+		}
 	}
-	r.Codex = revoked(codex)
-	b.Grants = slices.DeleteFunc(b.Grants, func(gr Grant) bool { return gr.Root == root })
-	if cover, ok := Under(b.Roots, root); ok {
-		r.Note = fmt.Sprintf("%s is still a declared trust root: the next Epic or summon in %s grants it again until `corex trust root remove %s`", cover, root, cover)
-	}
-	return r, nil
+	return errors.Join(errs...)
 }
 
 func revoked(changed bool) string {
@@ -208,10 +275,14 @@ func revoked(changed bool) string {
 	return "absent"
 }
 
-func (g Gate) logRevoke(r Revocation) error {
+// logRevoke appends r's line to logs/trust.log. The revoke is done by
+// then, so a log that cannot be written fails nothing: r.Unlogged says why.
+func (g Gate) logRevoke(r *Revocation) {
 	entry := map[string]any{"at": g.now().Format(time.RFC3339), "action": "revoke", "root": r.Root, "source": r.Source, "claude": r.Claude, "codex": r.Codex}
 	if r.Dir != "" {
 		entry["dir"] = r.Dir
 	}
-	return g.log(entry)
+	if err := g.log(entry); err != nil {
+		r.Unlogged = err.Error()
+	}
 }

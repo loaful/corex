@@ -188,8 +188,9 @@ func TestTrustRevokeKeepsTheUsersNo(t *testing.T) {
 	unchanged(t, "a revoke over the user's no", before)
 }
 
-// A store the revoke cannot edit fails it before the book changes: the
-// grant stays, so a revoke after the fix finishes the job.
+// A store the revoke cannot edit fails it before any store or the book
+// changes: the grant stays, Claude's trust too, so a revoke after the fix
+// does the whole job.
 func TestTrustRevokeThatFailsKeepsTheGrant(t *testing.T) {
 	g, home := world(t)
 	ctx := context.Background()
@@ -211,7 +212,7 @@ func TestTrustRevokeThatFailsKeepsTheGrant(t *testing.T) {
 	}
 	writeFile(t, g.Stores.Codex, "[projects.\""+dir+"\"]\ntrust_level = \"trusted\"\n")
 	r, err := g.Revoke(ctx, dir)
-	if err != nil || r.Claude != "absent" || r.Codex != "revoked" {
+	if err != nil || r.Claude != "revoked" || r.Codex != "revoked" {
 		t.Fatalf("the retry: %+v %v", r, err)
 	}
 }
@@ -406,5 +407,143 @@ func TestTrustRevokeFindsAGrantMadeBeforeItsRepository(t *testing.T) {
 	var ng NotGranted
 	if _, err := g.Revoke(ctx, dir); !errors.As(err, &ng) || ng.Root != parent {
 		t.Fatalf("a second revoke: %v", err)
+	}
+}
+
+// A Codex edit the revoke would refuse is known before any store is
+// written (review S3-1): Claude's file keeps its bytes, and the grant stays.
+// For a root's removal the same holds across its grants: no grant's store
+// is written when a later one's edit would be refused.
+func TestTrustRevokeRefusedByCodexWritesNoStore(t *testing.T) {
+	g, home := world(t)
+	ctx := context.Background()
+	side := mkdir(t, home, "side")
+	plain, dir := mkdir(t, side, "a-notes"), mkdir(t, side, "b-repo")
+	gitInit(t, dir)
+	if _, err := g.AddRoots(ctx, side); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{plain, dir} {
+		if _, err := g.Grant(ctx, d, "root:"+side); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile(t, g.Stores.Codex, "[projects]\n\""+dir+"\" = { trust_level = \"trusted\" }\n")
+	before := snapshot(t, g.bookPath(), g.Stores.Claude, g.Stores.Codex)
+	if _, err := g.Revoke(ctx, dir); err == nil || !strings.Contains(err.Error(), "codex") {
+		t.Fatalf("revoke: %v", err)
+	}
+	unchanged(t, "a revoke Codex refused", before)
+	if _, err := g.RemoveRoots(ctx, true, side); err == nil || !strings.Contains(err.Error(), "codex") {
+		t.Fatalf("root remove --revoke: %v", err)
+	}
+	unchanged(t, "a root removal Codex refused", before)
+}
+
+// A store write that fails after an earlier one was written puts the
+// earlier one back (review S3-1): with Codex's directory read-only, Claude's
+// key reads trusted again and the grant stays; a root's removal puts back
+// every grant it had written.
+func TestTrustRevokeThatFailsMidwayPutsBackWhatItWrote(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes into a read-only directory")
+	}
+	g, home := world(t)
+	ctx := context.Background()
+	side := mkdir(t, home, "side")
+	plain, dir := mkdir(t, side, "a-notes"), mkdir(t, side, "b-repo")
+	gitInit(t, dir)
+	if _, err := g.AddRoots(ctx, side); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{plain, dir} {
+		if _, err := g.Grant(ctx, d, "root:"+side); err != nil {
+			t.Fatal(err)
+		}
+	}
+	codexDir := filepath.Dir(g.Stores.Codex)
+	if err := os.Chmod(codexDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(codexDir, 0o700) })
+	if _, err := g.Revoke(ctx, dir); err == nil || !strings.Contains(err.Error(), "codex") {
+		t.Fatalf("revoke: %v", err)
+	}
+	if v := check(t, g, core.Claude, dir); !v.Trusted {
+		t.Errorf("claude was not put back: %+v", v)
+	}
+	if _, err := g.RemoveRoots(ctx, true, side); err == nil {
+		t.Fatal("root remove --revoke passed a store it could not write")
+	}
+	for _, d := range []string{plain, dir} {
+		if v := check(t, g, core.Claude, d); !v.Trusted {
+			t.Errorf("claude was not put back for %s: %+v", d, v)
+		}
+	}
+	if b, _ := g.readBook(); len(b.Grants) != 2 || len(b.Roots) != 1 {
+		t.Errorf("book %+v", b)
+	}
+}
+
+// Once the book and the stores are written, a log that cannot be appended
+// does not fail what was done (review S3-2): the revoke returns its result
+// with the log failure, for a revoke and for a root's removal alike.
+func TestTrustRevokeDoneButUnloggedIsNotAFailure(t *testing.T) {
+	g, home := world(t)
+	ctx := context.Background()
+	side := mkdir(t, home, "side")
+	a, b := mkdir(t, side, "a"), mkdir(t, side, "b")
+	if _, err := g.AddRoots(ctx, side); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{a, b} {
+		if _, err := g.Grant(ctx, d, "root:"+side); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Remove(g.logPath()); err != nil {
+		t.Fatal(err)
+	}
+	mkdir(t, g.logPath()) // a directory where the log goes
+	r, err := g.Revoke(ctx, a)
+	if err != nil || r.Claude != "revoked" || r.Unlogged == "" {
+		t.Fatalf("revoke: %+v %v", r, err)
+	}
+	rm, err := g.RemoveRoots(ctx, true, side)
+	if err != nil || len(rm.Grants) != 1 || rm.Grants[0].Claude != "revoked" || rm.Grants[0].Unlogged == "" {
+		t.Fatalf("root remove --revoke: %+v %v", rm, err)
+	}
+	if bk, _ := g.readBook(); len(bk.Grants) != 0 || len(bk.Roots) != 0 {
+		t.Errorf("book %+v", bk)
+	}
+}
+
+// A book that cannot be written after the stores were puts the stores
+// back (review S3-1): the grant and both stores' trust stay as they were.
+func TestTrustRevokeWhoseBookFailsPutsBackTheStores(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes into a read-only directory")
+	}
+	g, home := world(t)
+	ctx := context.Background()
+	dir := mkdir(t, home, "r")
+	gitInit(t, dir)
+	if _, err := g.Grant(ctx, dir, "explicit"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(g.Config, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(g.Config, 0o700) })
+	if _, err := g.Revoke(ctx, dir); err == nil {
+		t.Fatal("a revoke passed a book it could not write")
+	}
+	for _, k := range []core.Kind{core.Claude, core.Codex} {
+		if v := check(t, g, k, dir); !v.Trusted {
+			t.Errorf("%s was not put back: %+v", k, v)
+		}
+	}
+	if b, _ := g.readBook(); len(b.Grants) != 1 {
+		t.Errorf("book %+v", b)
 	}
 }

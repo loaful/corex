@@ -149,23 +149,51 @@ func (g Gate) update(ctx context.Context, f func(*book) error) error {
 // change applies f to the book under its lock and writes it, or with
 // preview applies f to a copy read without the lock and writes nothing.
 func (g Gate) change(ctx context.Context, f func(*book) error, preview bool) error {
+	return g.changeOrUndo(ctx, func(b *book) (undo, error) { return nil, f(b) }, preview)
+}
+
+// undo puts back what a change wrote outside the book.
+type undo func() error
+
+// changeOrUndo is change for an f that writes outside the book (a
+// harness store) before the book is written: f returns how to put those
+// writes back, and when the book then cannot be written they are put
+// back, so the book and the stores never disagree. An f that fails puts
+// back its own writes before it returns.
+func (g Gate) changeOrUndo(ctx context.Context, f func(*book) (undo, error), preview bool) error {
 	if preview {
 		b, err := g.previewBook()
 		if err != nil {
 			return err
 		}
-		return f(&b)
+		_, err = f(&b)
+		return err
 	}
 	return g.withLock(ctx, func(Legacy) error {
 		b, err := g.readBook()
 		if err != nil {
 			return err
 		}
-		if err := f(&b); err != nil {
+		back, err := f(&b)
+		if err != nil {
 			return err
 		}
-		return g.writeBook(b)
+		if err := g.writeBook(b); err != nil {
+			return putBack(err, back)
+		}
+		return nil
 	})
+}
+
+// putBack runs back, if any, after err, and reports both.
+func putBack(err error, back undo) error {
+	if back == nil {
+		return err
+	}
+	if uerr := back(); uerr != nil {
+		return fmt.Errorf("%w; putting back what was written first also failed: %v", err, uerr)
+	}
+	return err
 }
 
 // withLock runs f under the book's lock, after moving in a book an earlier
@@ -754,7 +782,7 @@ func (g Gate) removeRoots(ctx context.Context, dirs []string, revoke, preview bo
 		return RootRemoval{}, errors.New("no home directory, so folder trust cannot be revoked")
 	}
 	var out RootRemoval
-	err := g.change(ctx, func(b *book) error {
+	err := g.changeOrUndo(ctx, func(b *book) (undo, error) {
 		out = RootRemoval{}
 		var removed []string
 		for _, d := range dirs {
@@ -768,34 +796,54 @@ func (g Gate) removeRoots(ctx context.Context, dirs []string, revoke, preview bo
 			n := len(b.Roots)
 			b.Roots = slices.DeleteFunc(b.Roots, func(r Root) bool { return r.Path == key })
 			if len(b.Roots) == n {
-				return fmt.Errorf("%s is not a trust root", d)
+				return nil, fmt.Errorf("%s is not a trust root", d)
 			}
 			removed = append(removed, "root:"+key)
 		}
-		for _, gr := range slices.Clone(b.Grants) {
-			if !slices.Contains(removed, gr.Source) {
-				continue
+		var made []Grant
+		for _, gr := range b.Grants {
+			if slices.Contains(removed, gr.Source) {
+				made = append(made, gr)
 			}
-			if !revoke {
+		}
+		out.Roots = b.Roots
+		if !revoke {
+			for _, gr := range made {
 				out.Grants = append(out.Grants, Revocation{Root: gr.Root, Source: gr.Source})
-				continue
 			}
-			r, err := g.revokeGrant(ctx, b, gr.Root, preview)
+			return nil, nil
+		}
+		// Every grant's store edits are checked before any is written.
+		var plans []revokePlan
+		for _, gr := range made {
+			p, err := g.planRevoke(gr.Root)
 			if err != nil {
-				return fmt.Errorf("revoke %s: %w", gr.Root, err)
+				return nil, fmt.Errorf("revoke %s: %w", gr.Root, err)
+			}
+			plans = append(plans, p)
+		}
+		var backs undos
+		for _, p := range plans {
+			r := p.result(b)
+			if !preview {
+				back, err := g.applyRevoke(ctx, p, &r)
+				if err != nil {
+					return nil, putBack(fmt.Errorf("revoke %s: %w", p.root, err), backs.run)
+				}
+				backs = append(backs, back)
 			}
 			out.Grants = append(out.Grants, r)
 		}
-		out.Roots = b.Roots
-		return nil
+		for i := range out.Grants {
+			dropGrant(b, &out.Grants[i])
+		}
+		return backs.run, nil
 	}, preview)
 	if err != nil || preview || !revoke {
 		return out, err
 	}
-	for _, r := range out.Grants {
-		if err := g.logRevoke(r); err != nil {
-			return out, err
-		}
+	for i := range out.Grants {
+		g.logRevoke(&out.Grants[i])
 	}
 	return out, nil
 }

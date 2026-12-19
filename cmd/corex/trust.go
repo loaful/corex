@@ -173,6 +173,7 @@ func trustRevoke(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 			continue
 		}
 		items = append(items, revocationItem(r, in.DryRun()))
+		res.Warnings = appendUnlogged(res.Warnings, r)
 	}
 	res.Data = map[string]any{"items": items, "total": len(items), "truncated": false, "dry_run": in.DryRun()}
 	if first != nil && !slices.ContainsFunc(items, func(it map[string]any) bool { return it["status"] != "failed" }) {
@@ -188,6 +189,15 @@ func revokeFault(err error) error {
 		return fault.New(fault.NotFound, "%s", ng.Error()).With("kind", "grant").WithNext("corex trust list").WithCause(err)
 	}
 	return err
+}
+
+// appendUnlogged warns of a revoke that was done but that logs/trust.log
+// lacks: the command still succeeds, since retrying would find no grant.
+func appendUnlogged(w []string, r trust.Revocation) []string {
+	if r.Unlogged == "" {
+		return w
+	}
+	return append(w, "revoked "+r.Root+", but logs/trust.log did not record it: "+r.Unlogged)
 }
 
 // revocationItem is one revoked grant as trust revoke and trust root remove
@@ -264,6 +274,7 @@ func trustRootRemove(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	res := rootsResult(rm.Roots, in.DryRun())
 	grants := []map[string]any{}
 	for _, r := range rm.Grants {
+		res.Warnings = appendUnlogged(res.Warnings, r)
 		if revoke {
 			grants = append(grants, revocationItem(r, in.DryRun()))
 		} else {

@@ -208,3 +208,41 @@ func TestTrustRootRemoveRevoke(t *testing.T) {
 		t.Errorf("list after the cascade %+v", list)
 	}
 }
+
+// A revoke that was done succeeds even when logs/trust.log cannot take
+// its line (review S3-2): exit 0, the item revoked, and a warning naming
+// the log failure, for trust revoke and trust root remove --revoke.
+func TestTrustRevokeUnloggedIsAWarning(t *testing.T) {
+	home := isolate(t)
+	asTheUser(t)
+	root := filepath.Join(home, "src")
+	a, b := filepath.Join(root, "a"), filepath.Join(root, "b")
+	for _, d := range []string{a, b} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(t, []want{{[]string{"trust", "root", "add", root}, 0, ""}, {[]string{"trust", "grant", a, b}, 0, ""}})
+	book := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "corex", "trust.json")
+	raw, _ := os.ReadFile(book)
+	if err := os.WriteFile(book, bytes.ReplaceAll(raw, []byte(`"source": "explicit"`), []byte(`"source": "root:`+root+`"`)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(os.Getenv("COREX_HOME"), "logs", "trust.log")
+	if err := os.Remove(log); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(log, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"trust", "revoke", a}, {"trust", "root", "remove", root, "--revoke"}} {
+		code, env, d := trustData(t, args...)
+		items := d.Items
+		if args[1] == "root" {
+			items = d.Grants
+		}
+		if code != 0 || len(items) != 1 || items[0].Status != "revoked" || len(env.Warnings) != 1 || !strings.Contains(env.Warnings[0], "trust.log did not record it") {
+			t.Errorf("%v: %d %+v %v", args, code, d, env.Warnings)
+		}
+	}
+}
