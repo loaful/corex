@@ -1,8 +1,8 @@
 package cli
 
 import (
+	"cmp"
 	"slices"
-	"sort"
 	"strings"
 
 	"github.com/loaful/corex/internal/fault"
@@ -32,7 +32,7 @@ func suggest(word string, candidates []string) []string {
 		}
 		hits = append(hits, scored{c, d})
 	}
-	sort.SliceStable(hits, func(i, j int) bool { return hits[i].d < hits[j].d })
+	slices.SortStableFunc(hits, func(a, b scored) int { return cmp.Compare(a.d, b.d) })
 	var out []string
 	for _, h := range hits {
 		if !slices.Contains(out, h.c) {

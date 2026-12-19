@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"sort"
 
 	"github.com/loaful/corex/internal/core"
 )
@@ -57,7 +56,7 @@ func (e Env) followTabs(ctx context.Context, s Session, windows ...string) error
 		for w := range s.tabs {
 			windows = append(windows, w)
 		}
-		sort.Strings(windows)
+		slices.Sort(windows)
 	}
 	var errs []error
 	for _, w := range windows {

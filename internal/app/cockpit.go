@@ -1,12 +1,12 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -227,11 +227,8 @@ func (e Env) ReadCockpitView(ctx context.Context, getenv func(string) string, re
 		for _, a := range archived {
 			closedMatched = append(closedMatched, closedCandidate{epic: a.epic, closedAt: a.closedAt})
 		}
-		sort.Slice(closedMatched, func(i, j int) bool {
-			if !closedMatched[i].closedAt.Equal(closedMatched[j].closedAt) {
-				return closedMatched[i].closedAt.After(closedMatched[j].closedAt)
-			}
-			return closedMatched[i].epic.SessionID < closedMatched[j].epic.SessionID
+		slices.SortFunc(closedMatched, func(a, b closedCandidate) int {
+			return cmp.Or(b.closedAt.Compare(a.closedAt), cmp.Compare(a.epic.SessionID, b.epic.SessionID))
 		})
 		for _, m := range closedMatched {
 			out.Epics = append(out.Epics, m.epic)

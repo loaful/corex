@@ -1,11 +1,11 @@
 package core
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"slices"
-	"sort"
 )
 
 // A session's pulse is who is in it, what each is on, its newest mail, and
@@ -43,9 +43,9 @@ func (p SessionPulse) Normalize() SessionPulse {
 	out := SessionPulse{Members: slices.Clone(p.Members)}
 	for i := range out.Members {
 		out.Members[i].Attention = slices.Clone(out.Members[i].Attention)
-		sort.Strings(out.Members[i].Attention)
+		slices.Sort(out.Members[i].Attention)
 	}
-	sort.Slice(out.Members, func(i, j int) bool { return out.Members[i].Handle < out.Members[j].Handle })
+	slices.SortFunc(out.Members, func(a, b PulseMember) int { return cmp.Compare(a.Handle, b.Handle) })
 	return out
 }
 

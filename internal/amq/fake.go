@@ -2,6 +2,7 @@ package amq
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -715,11 +715,8 @@ func (f *Fake) CleanupHistory(ctx context.Context, root string, olderThan time.D
 				})
 			}
 		}
-		sort.Slice(items, func(i, j int) bool {
-			if !items[i].stamp.Equal(items[j].stamp) {
-				return items[i].stamp.Before(items[j].stamp)
-			}
-			return items[i].path < items[j].path
+		slices.SortFunc(items, func(a, b entry) int {
+			return cmp.Or(a.stamp.Compare(b.stamp), cmp.Compare(a.path, b.path))
 		})
 		var kept []entry
 		var keptBytes int64

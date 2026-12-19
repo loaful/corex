@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -862,5 +863,84 @@ func TestCloseEpicOpIDPreservesClosedArchiveAcrossCrashAndReplay(t *testing.T) {
 		t.Fatal(err)
 	} else if strings.Contains(string(rawDHub), eRetry.SessionID) {
 		t.Errorf("outside-Rex --hub D regained archive after close retry: %s", rawDHub)
+	}
+}
+
+func TestCockpitEpicListClosedOrderTieBreaker(t *testing.T) {
+	e, hubA := cockpitWorld(t)
+	ctx := context.Background()
+	now := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
+	e.Now = func() time.Time { return now }
+
+	hubAResolved, err := fsutil.ResolvePath(hubA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hubAKey := core.NewHubKey(fakeServer, hubAResolved)
+
+	closedNewer := now.Add(-1 * time.Hour)
+	closedSame := now.Add(-2 * time.Hour)
+	closedOlder := now.Add(-3 * time.Hour)
+
+	// Seed two closed Epics with the exact same ClosedAt in reverse SessionID order,
+	// alongside newer and older closed Epics, to lock in descending closedAt and
+	// ascending SessionID tie-breaking.
+	for _, tc := range []struct {
+		id       string
+		name     string
+		closedAt time.Time
+	}{
+		{id: "session:closed-b", name: "older", closedAt: closedOlder},
+		{id: "session:closed-z", name: "same-z", closedAt: closedSame},
+		{id: "session:closed-a", name: "same-a", closedAt: closedSame},
+		{id: "session:closed-m", name: "newer", closedAt: closedNewer},
+	} {
+		closedAt := tc.closedAt
+		lc := store.EpicLifecycle{
+			SessionID:         tc.id,
+			Server:            fakeServer,
+			Hub:               hubAKey,
+			Name:              tc.name,
+			Dir:               "/repo/x",
+			PersonalHandle:    "pi-05",
+			PersonalSessionID: "session:p",
+			State:             store.EpicClosed,
+			ClosedAt:          &closedAt,
+			UpdatedAt:         closedAt,
+			ClosedLinks: []core.Link{{
+				Hub:               hubAKey,
+				Personal:          core.SessionKey{Server: fakeServer, SessionID: "session:p"},
+				PreferredPersonal: "pi-05",
+				Epic:              core.SessionKey{Server: fakeServer, SessionID: tc.id},
+			}},
+		}
+		if err := e.Store.PutEpicLifecycle(lc); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	raw, err := e.ReadCockpitView(ctx, cockpitEnv(nil), CockpitViewRequest{Hub: hubA, IncludeClosed: true})
+	if err != nil {
+		t.Fatalf("ReadCockpitView: %v", err)
+	}
+	var view CockpitView
+	if err := json.Unmarshal(raw, &view); err != nil {
+		t.Fatal(err)
+	}
+
+	var gotClosed []string
+	for _, ep := range view.Epics {
+		if ep.Lifecycle != nil && ep.Lifecycle.State == store.EpicClosed {
+			gotClosed = append(gotClosed, ep.SessionID)
+		}
+	}
+	wantClosed := []string{
+		"session:closed-m",
+		"session:closed-a",
+		"session:closed-z",
+		"session:closed-b",
+	}
+	if !slices.Equal(gotClosed, wantClosed) {
+		t.Fatalf("closed epic order = %v, want %v", gotClosed, wantClosed)
 	}
 }

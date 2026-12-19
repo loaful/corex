@@ -9,7 +9,7 @@ import (
 	"embed"
 	"fmt"
 	"io/fs"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -75,7 +75,7 @@ func mustLoad() []Topic {
 	if err != nil {
 		panic(err)
 	}
-	sort.Strings(paths)
+	slices.Sort(paths)
 	var out []Topic
 	for _, p := range paths {
 		b, err := files.ReadFile(p)

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -10,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -260,7 +260,7 @@ func (s Store) Identities() ([]Identity, error) {
 		out = append(out, id)
 		return nil
 	})
-	sort.Slice(out, func(i, j int) bool { return out[i].Handle < out[j].Handle })
+	slices.SortFunc(out, func(a, b Identity) int { return cmp.Compare(a.Handle, b.Handle) })
 	return out, err
 }
 
@@ -305,7 +305,7 @@ func (s Store) Leases() ([]Lease, error) {
 		out = append(out, l)
 		return nil
 	})
-	sort.Slice(out, func(i, j int) bool { return out[i].Handle < out[j].Handle })
+	slices.SortFunc(out, func(a, b Lease) int { return cmp.Compare(a.Handle, b.Handle) })
 	return out, err
 }
 

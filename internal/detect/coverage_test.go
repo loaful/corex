@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 
@@ -75,7 +75,7 @@ func coverageGaps(states map[string][]StateDecl, fixtures []manifestFixture, exi
 			}
 		}
 	}
-	sort.Strings(gaps)
+	slices.Sort(gaps)
 	return gaps
 }
 
