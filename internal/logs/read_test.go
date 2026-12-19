@@ -159,3 +159,41 @@ func TestDirReadsTheDirectoryItOpened(t *testing.T) {
 		t.Errorf("opened a symlink: %v %v", fd, err)
 	}
 }
+
+// A key block that rotated mid-block (BEGIN in hooks.log.1, the rest in
+// hooks.log) hides its continuation, also when only hooks.log is read.
+func TestKeyBlockAcrossARotationStaysHidden(t *testing.T) {
+	state := t.TempDir()
+	dir := filepath.Join(state, "logs")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old := "2026-12-18T10:00:00Z SessionStart block=b: ok\n2026-12-18T10:01:00Z SessionStart block=b: dump -----BEGIN RSA PRIVATE KEY-----\nMIIErotatedBODY1\n"
+	cur := "MIIErotatedBODY2\n-----END RSA PRIVATE KEY-----\n2026-12-18T10:02:00Z SessionStart block=b: after\n"
+	for name, body := range map[string]string{"hooks.log.1": old, "hooks.log": cur} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d := openDir(t, dir)
+	for _, names := range [][]string{nil, {"hooks.log"}, {"hooks.log", "hooks.log.1"}} {
+		lines, _, err := d.Show(Query{Names: names})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var text strings.Builder
+		for _, l := range lines {
+			text.WriteString(l.File + ": " + l.Text + "\n")
+		}
+		res, err := Export(ExportRequest{Logs: d, StateHome: state, Out: filepath.Join(t.TempDir(), "b.tar.gz"), Query: Query{Names: names}, DryRun: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range res.Files {
+			text.Write(f.data)
+		}
+		if strings.Contains(text.String(), "MIIErotated") || !strings.Contains(text.String(), "after") {
+			t.Errorf("names %q:\n%s", names, text.String())
+		}
+	}
+}

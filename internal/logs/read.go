@@ -265,14 +265,13 @@ func lineMeta(line string) (at time.Time, handle string, ok bool) {
 // block across lines included) before anything else looks at it, and hands
 // each its line's number, redacted text, own time, JSON handle, and
 // whether it ended in a newline.
-func (d *Dir) scan(f File, each func(n int, redacted string, at time.Time, timed bool, handle string, newline bool)) error {
+func (d *Dir) scan(f File, red *out.LineRedactor, each func(n int, redacted string, at time.Time, timed bool, handle string, newline bool)) error {
 	fd, err := d.open(f.Name)
 	if fd == nil || err != nil {
 		return err
 	}
 	defer fd.Close()
 	br := bufio.NewReaderSize(fd, 64<<10)
-	var red out.LineRedactor
 	for n := 1; ; n++ {
 		raw, err := br.ReadString('\n')
 		if len(raw) > 0 {
@@ -282,7 +281,7 @@ func (d *Dir) scan(f File, each func(n int, redacted string, at time.Time, timed
 				// A line with a time of its own is a new entry, never a
 				// key block's body: a block cut short inside an earlier
 				// entry ends there.
-				red = out.LineRedactor{}
+				*red = out.LineRedactor{}
 			}
 			each(n, red.Line(line), at, timed, handle, newline)
 		}
@@ -293,6 +292,52 @@ func (d *Dir) scan(f File, each func(n int, redacted string, at time.Time, timed
 			return err
 		}
 	}
+}
+
+// pass is one file to scan: a selected file to show (emit), or the
+// previous generation of one, scanned only to carry the redactor's state.
+type pass struct {
+	f     File
+	emit  bool
+	fresh bool // starts a new redactor: the first pass of a log's generations
+}
+
+// passes orders the selected files for scanning: each log's previous
+// generation (<name>.1) comes right before it and shares its redactor, so
+// a private key block that rotated mid-block stays hidden; that .1 is read
+// to carry the state even when only the current file is selected.
+func (d *Dir) passes(selected []File) ([]pass, error) {
+	all, err := d.List()
+	if err != nil {
+		return nil, err
+	}
+	listed := map[string]File{}
+	for _, f := range all {
+		listed[f.Name] = f
+	}
+	chosen := map[string]bool{}
+	for _, f := range selected {
+		chosen[f.Name] = true
+	}
+	var ps []pass
+	done := map[string]bool{}
+	for _, f := range selected {
+		cur := f
+		if base, ok := strings.CutSuffix(f.Name, RotatedSuffix); ok && chosen[base] {
+			cur = listed[base] // scanned with its current file, below
+		}
+		if done[cur.Name] {
+			continue
+		}
+		done[cur.Name] = true
+		if prev, ok := listed[cur.Name+RotatedSuffix]; ok && !strings.HasSuffix(cur.Name, RotatedSuffix) {
+			done[prev.Name] = true
+			ps = append(ps, pass{f: prev, emit: chosen[prev.Name], fresh: true}, pass{f: cur, emit: true})
+			continue
+		}
+		ps = append(ps, pass{f: cur, emit: true, fresh: true})
+	}
+	return ps, nil
 }
 
 // selects reports whether q keeps a line of file f.
@@ -315,24 +360,36 @@ func (d *Dir) Show(q Query) ([]Line, int, error) {
 	if err != nil {
 		return nil, 0, err
 	}
+	ps, err := d.passes(files)
+	if err != nil {
+		return nil, 0, err
+	}
 	grep := strings.ToLower(q.Grep)
 	var lines []Line
+	var red out.LineRedactor
 	matched := 0
-	for rank, f := range files {
+	for rank, p := range ps {
+		if p.fresh {
+			red = out.LineRedactor{}
+		}
+		f := p.f
 		var kept []Line // the file's last Tail matches
 		var last, first time.Time
-		err := d.scan(f, func(n int, red string, at time.Time, timed bool, handle string, _ bool) {
+		err := d.scan(f, &red, func(n int, text string, at time.Time, timed bool, handle string, _ bool) {
+			if !p.emit {
+				return
+			}
 			if timed {
 				last = at
 				if first.IsZero() {
 					first = at
 				}
 			}
-			if !q.selects(f, at, timed, handle) || grep != "" && !strings.Contains(strings.ToLower(red), grep) {
+			if !q.selects(f, at, timed, handle) || grep != "" && !strings.Contains(strings.ToLower(text), grep) {
 				return
 			}
 			matched++
-			l := Line{File: f.Name, Line: n, Text: cut(red), order: last, rank: rank}
+			l := Line{File: f.Name, Line: n, Text: cut(text), order: last, rank: rank}
 			if timed {
 				t := at
 				l.At = &t

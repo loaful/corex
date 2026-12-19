@@ -15,6 +15,7 @@ import (
 
 	"github.com/loaful/corex/internal/fault"
 	"github.com/loaful/corex/internal/fsutil"
+	"github.com/loaful/corex/internal/out"
 )
 
 // ExportRequest asks for a debug bundle of the logs in Dir.
@@ -74,15 +75,24 @@ func Export(r ExportRequest) (ExportResult, error) {
 	}
 	filtered := !r.Query.Since.IsZero() || r.Query.Handle != ""
 	res := ExportResult{Out: outPath, Files: []BundledFile{}}
-	for _, f := range files {
+	ps, err := r.Logs.passes(files)
+	if err != nil {
+		return ExportResult{}, err
+	}
+	var red out.LineRedactor
+	for _, p := range ps {
+		if p.fresh {
+			red = out.LineRedactor{}
+		}
+		f := p.f
 		var b strings.Builder
 		kept := 0
-		err := r.Logs.scan(f, func(_ int, red string, at time.Time, timed bool, handle string, newline bool) {
-			if !r.Query.selects(f, at, timed, handle) {
+		err := r.Logs.scan(f, &red, func(_ int, text string, at time.Time, timed bool, handle string, newline bool) {
+			if !p.emit || !r.Query.selects(f, at, timed, handle) {
 				return
 			}
 			kept++
-			b.WriteString(red)
+			b.WriteString(text)
 			if newline {
 				b.WriteByte('\n')
 			}
@@ -90,7 +100,7 @@ func Export(r ExportRequest) (ExportResult, error) {
 		if err != nil {
 			return ExportResult{}, err
 		}
-		if filtered && kept == 0 && len(r.Query.Names) == 0 {
+		if !p.emit || filtered && kept == 0 && len(r.Query.Names) == 0 {
 			continue
 		}
 		data := []byte(b.String())

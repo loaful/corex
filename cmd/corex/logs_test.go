@@ -349,7 +349,7 @@ func TestLogsExport(t *testing.T) {
 		}
 	}
 	wantNames := []string{"manifest.json", "logs/blocked.log", "logs/codex-02.log", "logs/crash-20261218T080000.000000000Z.txt",
-		"logs/watch-session_01a1eac4-f222-7d79-9291-9a8a86d39ec3.log", "logs/watchdog.log", "logs/watchdog.log.1"}
+		"logs/watch-session_01a1eac4-f222-7d79-9291-9a8a86d39ec3.log", "logs/watchdog.log.1", "logs/watchdog.log"}
 	if !slices.Equal(names, wantNames) {
 		t.Errorf("entries %q", names)
 	}
