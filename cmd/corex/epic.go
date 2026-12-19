@@ -118,9 +118,16 @@ func epicClose(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 			WithHint("relay the user's words verbatim; never write them yourself").
 			WithNext("corex epic close " + session + " --asked \"<the user's words>\"")
 	}
-	pin, err := app.ParseHandBackPin(in.Int("expected-seq"), in.Str("expected-digest"))
-	if err != nil {
-		return cli.Result{}, err
+	// A pin is given by its flags' presence, never by their values: an
+	// empty --expected-digest is given, and malformed.
+	if in.Has("expected-seq") != in.Has("expected-digest") {
+		return cli.Result{}, cli.Usage(c.Cmd, "--expected-seq and --expected-digest go together: the hand_back.seq and hand_back.digest epic show printed")
+	}
+	var pin app.HandBackPin
+	if in.Has("expected-seq") {
+		if pin, err = app.ParseHandBackPin(in.Int("expected-seq"), in.Str("expected-digest")); err != nil {
+			return cli.Result{}, err
+		}
 	}
 	env, op, err := operator(c)
 	if err != nil {

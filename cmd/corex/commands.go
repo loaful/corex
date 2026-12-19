@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"math"
 	"sync"
 
 	"github.com/loaful/corex/internal/app"
@@ -389,7 +390,7 @@ func commands() []*cli.Command {
 			Args: []cli.Arg{a("session", cli.KindSessionID, true, "the Epic's Rex session")},
 			Flags: []cli.Flag{f("asked", cli.KindBody, "the user's own words asking to close it: the named confirmation"), b("force", "only when the user says so: close while its agents work"),
 				f("hub", cli.KindDir, "only an Epic of this Hub directory"), f("op-id", cli.KindOpID, "names this request: a retry finishes the close"),
-				num("expected-seq", "", 1, 1000000, "the hand-back you verified: its hand_back.seq from epic show; with --expected-digest"),
+				num("expected-seq", "", 1, math.MaxInt, "the hand-back you verified: its hand_back.seq from epic show; with --expected-digest"),
 				f("expected-digest", cli.KindSingleLine, "that hand-back's hand_back.digest, sha256:<64 lowercase hex> (64 bare hex digits are taken as sha256:<them>)")},
 			Tier: cli.TierRecoverable, Mutating: true, Idempotent: true, DryRun: true, Input: true, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardOperator,
 			Result: "{session_id, parked, unlinked, op_id, lifecycle_state, replayed}; --dry-run: would {park: [handle], unlink: [link], slot}",

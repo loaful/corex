@@ -56,17 +56,14 @@ type HandBackPin struct {
 
 func (p HandBackPin) set() bool { return p != HandBackPin{} }
 
-// ParseHandBackPin is the pin --expected-seq and --expected-digest name:
-// both or neither, the seq 1 or more, and the digest sha256:<64 lowercase
-// hex>, or those 64 hex digits alone, which it prefixes.
+// ParseHandBackPin is the pin --expected-seq and --expected-digest name,
+// given together: the seq 1 or more, and the digest sha256:<64 lowercase
+// hex>, or those 64 hex digits alone, which it prefixes. Whether a pin was
+// given at all is the caller's to tell (both flags present, or neither);
+// an empty digest given is malformed, not "no pin".
 func ParseHandBackPin(seq int, digest string) (HandBackPin, error) {
-	switch {
-	case seq == 0 && digest == "":
-		return HandBackPin{}, nil
-	case seq == 0 || digest == "":
-		return HandBackPin{}, fmt.Errorf("%w: --expected-seq and --expected-digest go together: the hand_back.seq and hand_back.digest epic show printed", ErrUsage)
-	case seq < 0:
-		return HandBackPin{}, fmt.Errorf("%w: --expected-seq is 1 or more", ErrUsage)
+	if seq < 1 {
+		return HandBackPin{}, fault.New(fault.InvalidInput, "--expected-seq %d is not 1 or more", seq).With("field", "--expected-seq")
 	}
 	hexPart := strings.TrimPrefix(digest, "sha256:")
 	if len(hexPart) != 64 || strings.TrimLeft(hexPart, "0123456789abcdef") != "" {
@@ -374,9 +371,12 @@ func (e Env) closeEpic(ctx context.Context, op Operator, r CloseRequest, settle 
 	}
 	var err error
 	// Normalized before it is hashed: the bare digest and the prefixed one
-	// are the same request.
-	if r.Expected, err = ParseHandBackPin(r.Expected.Seq, r.Expected.Digest); err != nil {
-		return res, err
+	// are the same request. A pin with either half set is given, and must
+	// be whole.
+	if r.Expected.set() {
+		if r.Expected, err = ParseHandBackPin(r.Expected.Seq, r.Expected.Digest); err != nil {
+			return res, err
+		}
 	}
 	c := closer{op: op}
 	if op.Personal() && (r.Session == "" || r.Session == op.Agent.SessionID) || r.Session == "" {
@@ -495,11 +495,12 @@ func (e Env) closeEpic(ctx context.Context, op Operator, r CloseRequest, settle 
 // The hand-back judged is the one published (hand-back.json, what the Hub
 // and the Operator read), and it must be the lifecycle's latest: one the
 // lifecycle lists but that was never published (a run that died between
-// the two) is refused until the lead records it again. The pin is checked
-// first, whatever else holds: a pin with no hand-back published is a
-// mismatch. Once a close has fenced the grant (closing.json) the head no
-// longer moves and no hand-back replaces the one that close checked, so a
-// retry under the same pin finishes it.
+// the two) is refused until the lead records it again; for a pinned close
+// whatever the grant, for an unpinned one when the Epic has a grant. The
+// pin is checked first, whatever else holds: a pin with no hand-back
+// published is a mismatch. Once a close has fenced the grant (closing.json)
+// the head no longer moves and no hand-back replaces the one that close
+// checked, so a retry under the same pin finishes it.
 func (e Env) refuseStaleHandBack(session string, pin HandBackPin) error {
 	if err := e.refusePublishedMismatch(session, pin); err != nil {
 		return err
@@ -507,11 +508,10 @@ func (e Env) refuseStaleHandBack(session string, pin HandBackPin) error {
 	if _, fenced, err := e.Store.ClosingOf(session); err != nil || fenced {
 		return err
 	}
-	chain, ok, err := e.Store.GrantChain(session)
-	if err != nil || !ok {
+	chain, hasChain, err := e.Store.GrantChain(session)
+	if err != nil || !hasChain && !pin.set() {
 		return err
 	}
-	head := chain.Head().Revision
 	stored, hasStored, err := e.Store.HandBack(session)
 	if err != nil {
 		return err
@@ -523,13 +523,18 @@ func (e Env) refuseStaleHandBack(session string, pin HandBackPin) error {
 	}
 	latest, hasLatest := lc.LatestHandBack()
 	hasLatest = hasLC && hasLatest
-	if !hasStored && !hasLatest {
+	if hasLatest && (!hasStored || latest.Seq != published.Seq || latest.Digest != published.Digest) {
+		f := refusal(fault.Conflict, "hand_back_unpublished", "the Epic's lifecycle lists hand-back %d, which was never published: the lead records it again (epic handback, the same report and op id) before the Epic closes", latest.Seq).
+			With("hand_back_seq", latest.Seq)
+		if hasChain {
+			f = f.With("head_revision", chain.Head().Revision)
+		}
+		return f
+	}
+	if !hasChain || !hasStored {
 		return nil
 	}
-	if hasLatest && (!hasStored || latest.Seq != published.Seq || latest.Digest != published.Digest) {
-		return refusal(fault.Conflict, "hand_back_unpublished", "the Epic's lifecycle lists hand-back %d, which was never published: the lead records it again (epic handback, the same report and op id) before the Epic closes", latest.Seq).
-			With("head_revision", head).With("hand_back_seq", latest.Seq)
-	}
+	head := chain.Head().Revision
 	seq, rev := published.Seq, stored.DeclaredRevision()
 	if rev >= head {
 		return nil // every hand-back counts as r1 at least
@@ -662,9 +667,9 @@ func (e Env) closedAlready(c closer, r CloseRequest, hash string, res *CloseResu
 		return false, nil
 	}
 	// A pinned request is answered only on the hand-back it names: the
-	// closed Epic's latest one, which its close checked.
-	latest, _ := lc.LatestHandBack()
-	if err := refuseHandBackMismatch(r.Session, r.Expected, latest.Seq, latest.Digest); err != nil {
+	// closed Epic's published one, which its close checked and its replay
+	// checks again.
+	if err := e.refusePublishedMismatch(r.Session, r.Expected); err != nil {
 		return true, err
 	}
 	res.LifecycleState, res.Parked = lc.State, []core.Handle{}

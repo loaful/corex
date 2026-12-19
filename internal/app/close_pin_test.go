@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/fault"
@@ -48,8 +49,9 @@ func notClosed(t *testing.T, e Env, label, opID string) {
 
 const aDigest = "sha256:" + "ab0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcd"
 
-// The pin is both flags or neither, the seq 1 or more, and the digest
-// sha256:<64 lowercase hex>, the bare 64 digits taken as prefixed.
+// A given pin is whole: the seq 1 or more, and the digest sha256:<64
+// lowercase hex>, the bare 64 digits taken as prefixed; an empty digest is
+// malformed, never "no pin".
 func TestParseHandBackPin(t *testing.T) {
 	bare := strings.TrimPrefix(aDigest, "sha256:")
 	for _, c := range []struct {
@@ -58,12 +60,14 @@ func TestParseHandBackPin(t *testing.T) {
 		want   HandBackPin
 		code   fault.Code
 	}{
-		{0, "", HandBackPin{}, ""},
 		{2, aDigest, HandBackPin{Seq: 2, Digest: aDigest}, ""},
 		{2, bare, HandBackPin{Seq: 2, Digest: aDigest}, ""},
-		{2, "", HandBackPin{}, fault.Usage},
-		{0, aDigest, HandBackPin{}, fault.Usage},
-		{-1, aDigest, HandBackPin{}, fault.Usage},
+		{1 << 40, aDigest, HandBackPin{Seq: 1 << 40, Digest: aDigest}, ""},
+		{0, "", HandBackPin{}, fault.InvalidInput},
+		{2, "", HandBackPin{}, fault.InvalidInput},
+		{2, "sha256:", HandBackPin{}, fault.InvalidInput},
+		{0, aDigest, HandBackPin{}, fault.InvalidInput},
+		{-1, aDigest, HandBackPin{}, fault.InvalidInput},
 		{2, strings.ToUpper(bare), HandBackPin{}, fault.InvalidInput},
 		{2, "sha256:" + bare[1:], HandBackPin{}, fault.InvalidInput},
 		{2, "sha1:" + bare, HandBackPin{}, fault.InvalidInput},
@@ -366,5 +370,89 @@ func TestCloseOnThePairEpicShowPrints(t *testing.T) {
 	res, err := closeEpic(e, closer, CloseRequest{Session: "session:epic", Asked: "关掉", Force: true, OpID: "close-1", Expected: pin})
 	if err != nil || res.LifecycleState != store.EpicClosed {
 		t.Errorf("the close on epic show's pair: %+v %v", res, err)
+	}
+}
+
+// splitClosed is handBackWorld's Epic closed on hand-back 1, then left with
+// its lifecycle's hand-back list split from the published hand-back by
+// listed: the refs it lists from then on.
+func splitClosed(t *testing.T, listed func(*store.EpicLifecycle)) (Env, Location, store.HandBack) {
+	t.Helper()
+	e, _, lead, closer := handBackWorld(t)
+	h, _, err := recordPinned(e, lead, HandBackRequest{Body: "done"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := closeEpic(e, closer, CloseRequest{Session: "session:epic", Asked: "关掉", Force: true}); err != nil {
+		t.Fatal(err)
+	}
+	lc, _, _ := e.Store.EpicLifecycle("session:epic")
+	listed(&lc)
+	if err := e.Store.PutEpicLifecycle(lc); err != nil {
+		t.Fatal(err)
+	}
+	return e, closer, h
+}
+
+// A pinned request that finds the Epic closed is checked against the
+// published hand-back, as its replay is: with the lifecycle listing a
+// hand-back 2 that was never published, or listing none, a request pinned
+// to the published 1 is answered, and so is its replay; one pinned to the
+// listed-only 2 is refused and records nothing.
+func TestPinnedCloseOfAClosedEpicReadsThePublishedHandBack(t *testing.T) {
+	for label, listed := range map[string]func(*store.EpicLifecycle){
+		"latest listed 2": func(lc *store.EpicLifecycle) {
+			lc.NoteHandBack(store.HandBack{By: "pi-01", At: time.Now().UTC(), Seq: 2, Digest: aDigest})
+		},
+		"none listed": func(lc *store.EpicLifecycle) { lc.HandBacks = nil },
+	} {
+		e, closer, h := splitClosed(t, listed)
+		published := pinOfHandBack(h)
+		req := CloseRequest{Session: "session:epic", Asked: "关掉", OpID: "close-2", Expected: published}
+		for _, try := range []string{"first", "replay"} {
+			if res, err := closeEpic(e, closer, req); err != nil || res.Changed || res.LifecycleState != store.EpicClosed {
+				t.Errorf("%s, %s request pinned to the published hand-back: %+v %v", label, try, res, err)
+			}
+		}
+		if label == "latest listed 2" {
+			listedOnly := HandBackPin{Seq: 2, Digest: aDigest}
+			_, err := closeEpic(e, closer, CloseRequest{Session: "session:epic", Asked: "关掉", OpID: "close-3", Expected: listedOnly})
+			wantMismatch(t, label+", pinned to the listed-only hand-back", err, listedOnly, h.Seq, h.Digest)
+			if _, found, _ := e.Store.EpicOp(store.EpicOpClose, "close-3"); found {
+				t.Errorf("%s: the refused request was recorded", label)
+			}
+		}
+	}
+}
+
+// With no grant chain, a pinned close is still refused while the
+// lifecycle lists a hand-back newer than the published one
+// (hand_back_unpublished); an unpinned close goes on as before.
+func TestPinnedCloseRefusesAnUnpublishedHandBackWithNoGrant(t *testing.T) {
+	e, _, closer := closeWorld(t)
+	if _, ok, _ := e.Store.GrantChain("session:epic"); ok {
+		t.Fatal("closeWorld keeps a grant")
+	}
+	h := store.HandBack{By: "pi-01", At: e.Now().UTC(), Body: "done", Seq: 1, Digest: store.HandBackDigest("done")}
+	if err := e.Store.PutHandBack("session:epic", h); err != nil {
+		t.Fatal(err)
+	}
+	lc := store.EpicLifecycle{SessionID: "session:epic", Server: fakeServer, State: store.EpicOpened}
+	lc.NoteHandBack(h)
+	lc.NoteHandBack(store.HandBack{By: "pi-01", At: e.Now().UTC(), Seq: 2, Digest: aDigest})
+	if err := e.Store.PutEpicLifecycle(lc); err != nil {
+		t.Fatal(err)
+	}
+	pinned := CloseRequest{Session: "session:epic", Asked: "关掉", Force: true, OpID: "close-1", Expected: pinOfHandBack(h)}
+	dry := pinned
+	dry.DryRun = true
+	for label, r := range map[string]CloseRequest{"previewed": dry, "closed": pinned} {
+		if _, err := closeEpic(e, closer, r); reasonOf(err) != "hand_back_unpublished" {
+			t.Errorf("a pinned close, %s: %v", label, err)
+		}
+		notClosed(t, e, label, "close-1")
+	}
+	if err := dryClose(e, closer); err != nil {
+		t.Errorf("an unpinned close with no grant: %v", err)
 	}
 }

@@ -90,3 +90,46 @@ func TestEpicCloseTakesThePairEpicShowPrints(t *testing.T) {
 		}
 	}
 }
+
+// The pair is decided by presence, not by value: an empty --expected-digest
+// is still given, so alone it is exit 2 usage and beside a seq it is a pin
+// to check (exit 2 invalid_input), never a close with no pin. --input sets
+// the flags as the command line does.
+func TestEpicCloseAnEmptyDigestIsNoPinOfNone(t *testing.T) {
+	isolate(t)
+	stubTools(t)
+	s := "session:01a1eac4-f222-7d79-9291-9a8a86d39ec3"
+	check(t, []want{
+		{[]string{"epic", "close", s, "--dry-run", "--expected-digest="}, 2, "usage"},
+		{[]string{"epic", "close", s, "--asked", "close it", "--expected-digest="}, 2, "usage"},
+		{[]string{"epic", "close", s, "--dry-run", "--expected-seq", "1", "--expected-digest="}, 2, "invalid_input"},
+	})
+	for _, c := range []struct {
+		input string
+		code  int
+		want  string
+	}{
+		{`{"session":"` + s + `","dry-run":true,"expected-digest":""}`, 2, "usage"},
+		{`{"session":"` + s + `","dry-run":true,"expected_digest":""}`, 2, "usage"},
+		{`{"session":"` + s + `","dry-run":true,"expected-seq":1,"expected-digest":""}`, 2, "invalid_input"},
+		{`{"session":"` + s + `","dry-run":true,"expected-seq":1}`, 2, "usage"},
+	} {
+		code, env := machine(t, "epic", "close", "--input", c.input)
+		if code != c.code || env.code() != c.want {
+			t.Errorf("--input %s: exit %d %+v, want %d %s", c.input, code, env.Error, c.code, c.want)
+		}
+	}
+}
+
+// Hand-back numbering has no cap, so neither has --expected-seq: a seq
+// past a million is a pin like any other (the close then finds no Epic).
+func TestEpicCloseTakesAnySeq(t *testing.T) {
+	isolate(t)
+	stubTools(t)
+	s := "session:01a1eac4-f222-7d79-9291-9a8a86d39ec3"
+	digest := "sha256:" + strings.Repeat("ab", 32)
+	check(t, []want{
+		{[]string{"epic", "close", s, "--asked", "close it", "--expected-seq", "1000001", "--expected-digest", digest}, 4, "not_found"},
+		{[]string{"epic", "close", s, "--asked", "close it", "--expected-seq", "9223372036854775807", "--expected-digest", digest}, 4, "not_found"},
+	})
+}
