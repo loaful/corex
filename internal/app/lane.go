@@ -67,24 +67,11 @@ func laneOf(role string, delegated bool, getenv func(string) string) string {
 	return LanePersonal
 }
 
-// launchDelegated reports whether an agent of role launched or resumed in
-// session by caller works in the delegated lane: never a personal agent;
-// otherwise when the session's Epic policy says so, or the caller or the
-// departed agent (nil for a start) is delegated. An unreadable policy is an
-// error, never a personal-lane launch.
-func (e Env) launchDelegated(session, role string, caller agent, departed *agent) (bool, error) {
-	if role == core.PersonalRole {
-		return false, nil
-	}
-	if caller.Delegated || departed != nil && departed.Delegated {
-		return true, nil
-	}
-	p, _, err := e.Store.SessionPolicy(session)
-	if err != nil {
-		return false, fmt.Errorf("read the policy of session %s: %w", session, err)
-	}
-	return p.Epic() && p.Delegated, nil
-}
+// launchDelegated reports whether an agent of role that the adapter
+// launches or resumes (an Epic's lead, a summon, a revive, a consult) works
+// in the delegated lane: every one but a personal agent. Only the user
+// starts an agent in the personal lane, by hand.
+func launchDelegated(role string) bool { return role != core.PersonalRole }
 
 // adoptDelegated reports whether an agent of role, being adopted in
 // session, works in the delegated lane: never a personal agent; otherwise

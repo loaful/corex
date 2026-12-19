@@ -489,7 +489,8 @@ it with `epic show <session>`). A failure part way exits 7 (`partial_start` or
 outside a personal agent's pane), none when the Epic's link failed.
 Every Epic works in the delegated lane, whoever asked for it: `epic open` records the
 session's external-write policy (`sessions/<id>/policy.json`), and its
-lead and every worker the session starts or resumes
+lead and every worker the session starts or resumes (as every agent but a
+personal one that corex starts, summons, revives, or opens a consult for)
 run with `ME_LANE=delegated` set in their own command (an `env` prefix, since
 Rex panes do not inherit corex's environment), so their shell tools
 stage outward writes for you instead of sending them. A personal agent never

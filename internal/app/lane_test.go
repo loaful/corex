@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -90,11 +91,11 @@ func putPolicy(t *testing.T, e Env, session string) {
 	}
 }
 
-// A worker started in an Epic's session runs delegated; so does one an
-// delegated caller starts. A
-// worker an attended caller starts outside any Epic does not. The summon
-// token stays the first assignment, which binds the launch to its adoption.
-func TestSummonStartsUnattendedInAnEpic(t *testing.T) {
+// Every agent but a personal one that the adapter starts works in the
+// delegated lane: in an Epic's session, for a delegated caller, and for a
+// caller outside any Epic alike. The summon token stays the first
+// assignment, which binds the launch to its adoption.
+func TestSummonStartsDelegated(t *testing.T) {
 	asked := func(r *SummonRequest) { r.Asked = "开个 implementer"; r.Harness = "claude" }
 	cases := []struct {
 		name   string
@@ -108,8 +109,8 @@ func TestSummonStartsUnattendedInAnEpic(t *testing.T) {
 			me.Delegated = true
 			add(t, e, seedOf(me))
 		}, "implementer", true},
-		{"attended, no epic", func(*testing.T, Env, Location) {}, "implementer", false},
-		{"another session's epic", func(t *testing.T, e Env, _ Location) { putPolicy(t, e, "session:other") }, "implementer", false},
+		{"no epic", func(*testing.T, Env, Location) {}, "implementer", true},
+		{"another session's epic", func(t *testing.T, e Env, _ Location) { putPolicy(t, e, "session:other") }, "implementer", true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -134,9 +135,10 @@ func TestSummonStartsUnattendedInAnEpic(t *testing.T) {
 	}
 }
 
-// A resumed worker runs delegated when it ran so before, or its session is
-// an Epic's; a resumed personal agent never does, whoever resumes it.
-func TestSummonResumesUnattendedWorkersButNeverAPersonalAgent(t *testing.T) {
+// A resumed worker works in the delegated lane, whether or not it was
+// recorded so and whatever its session; a resumed personal agent never
+// does, whoever resumes it.
+func TestSummonResumesDelegatedWorkersButNeverAPersonalAgent(t *testing.T) {
 	gone := func(e Env, h core.Handle, role string, delegated bool) seed {
 		return departed(seed{Handle: h, Kind: core.Claude, Server: "unix:///fake.sock", BlockID: "block:gone", SessionID: "session:s", Role: role, AgentPID: 7, AgentSessionID: "conv-" + string(h), AdoptedAt: e.Now().Add(-time.Hour), Cwd: workDir(t, e, "app"), Delegated: delegated}, e.Now().Add(-time.Minute))
 	}
@@ -148,6 +150,13 @@ func TestSummonResumesUnattendedWorkersButNeverAPersonalAgent(t *testing.T) {
 		}
 		if l := term.launches[0]; tokenOf(l) == "" || launchProgram(l)[0] != "claude" || !strings.Contains(strings.Join(launchProgram(l), " "), "--resume conv-claude-07") {
 			t.Fatalf("launch %q", l.Command)
+		}
+	})
+	t.Run("worker recorded outside the delegated lane", func(t *testing.T) {
+		e, term, loc := summonWorld(t)
+		add(t, e, gone(e, "claude-07", "implementer", false))
+		if res := summon(t, e, loc, "claude-07"); res.Action != "resume" || !lanePrefix(term.launches[0].Command) {
+			t.Fatalf("%+v launch %q", res, term.launches)
 		}
 	})
 	t.Run("worker in an epic's session", func(t *testing.T) {
@@ -168,11 +177,12 @@ func TestSummonResumesUnattendedWorkersButNeverAPersonalAgent(t *testing.T) {
 	t.Run("personal agent", func(t *testing.T) {
 		e, _, _ := summonWorld(t)
 		putPolicy(t, e, "session:s")
-		p := gone(e, "claude-05", core.PersonalRole, true).asAgent()
-		for _, caller := range []seed{{Role: implementerRole, Delegated: true}, {Role: "reviewer"}} {
-			if got, err := e.launchDelegated("session:s", core.PersonalRole, caller.asAgent(), &p); err != nil || got {
-				t.Errorf("a personal agent resumed by %+v: delegated %v err %v", caller, got, err)
-			}
+		if launchDelegated(core.PersonalRole) {
+			t.Error("a personal agent resumes in the delegated lane")
+		}
+		rec := gone(e, "claude-05", core.PersonalRole, true).asAgent()
+		if cmd, ok := reviveCommand(rec, core.Launch{}, "P", launchDelegated(rec.Role), slices.Clip); !ok || mentionsLane(cmd) {
+			t.Errorf("a personal agent's resume command %q", cmd)
 		}
 	})
 }

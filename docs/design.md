@@ -2740,12 +2740,11 @@ assumed from a pane inheriting the adapter's environment, which Rex panes do
 not:
 
 - `epic open` sets it on the lead's command.
-- `agent summon`'s start and resume (`launchDelegated`) set it on every target
-  that is not `personal` when the caller or the departed agent is recorded
-  delegated, or the session has a delegated policy. An unreadable policy starts nothing (the reservation is
-  released); it never makes a launch personal-lane. `consult open` sets it on
-  the consultant's command. `COREX_SUMMON` stays the
-  first assignment.
+- `agent summon`'s start and resume and `epic revive` (`launchDelegated`) set
+  it on every target that is not `personal`, in an Epic's session or not:
+  only the user starts an agent in the personal lane, by hand. `consult open`
+  sets it on the consultant's command. `COREX_SUMMON` stays the first
+  assignment.
 - Adoption (`adoptDelegated`) records `store.Identity.Delegated` on an agent
   that is not `personal` when its hook's environment carries a non-empty
   `ME_LANE`, the handle was delegated before, or its session's policy is
@@ -2774,9 +2773,7 @@ personal agent whose record is not delegated is not refused as an approver
 run-goal's decision mode, nor a grant's SCOPE, and the trust, dialog, and
 close gates are unchanged. The private-Rex test (`internal/e2e/lane_test.go`)
 reads the variable in each pane's tool shell, after stripping it from the
-test's own environment. In an Epic with no recorded policy, a summon or
-resume gets the marker only from a delegated caller or an agent that was
-delegated before.
+test's own environment.
 
 ### Amending a grant
 
@@ -3035,8 +3032,8 @@ in their own blocks:
    (`resumeLaunch`) and its folder trust preflighted. The command is
    `resumeCommand` with `core.Launch.Args` placing the flags as `summon` does,
    the `COREX_MODEL`/`COREX_EFFORT` env adoption records, and
-   `ME_LANE=delegated` (`launchDelegated`: for an agent recorded delegated,
-   or any agent but a personal one of an Epic whose policy is delegated). Its first prompt names who revived it and
+   `ME_LANE=delegated` (`launchDelegated`: for every agent but a personal
+   one). Its first prompt names who revived it and
    tells it to drain its mail.
 5. Place. When the agent's block is still in the session, `paneFree` decides
    whether it may be typed into: no other handle leases it, its foreground is

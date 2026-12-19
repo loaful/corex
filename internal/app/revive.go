@@ -589,11 +589,7 @@ func (e Env) planReviveAgent(ctx context.Context, key core.SessionKey, s Session
 	if refusal, err := e.preflight(ctx, p.Cwd, rec.Kind); err != nil || refusal != "" {
 		return refusal, err
 	}
-	delegated, err := e.launchDelegated(key.SessionID, rec.Role, agent{}, &rec)
-	if err != nil {
-		return "", err
-	}
-	cmd, ok := reviveCommand(rec, launch, e.revivePrompt(rec, by), delegated || rec.Delegated, func(argv []string) []string { return e.trustGate().Args(p.Cwd, argv) })
+	cmd, ok := reviveCommand(rec, launch, e.revivePrompt(rec, by), launchDelegated(rec.Role), func(argv []string) []string { return e.trustGate().Args(p.Cwd, argv) })
 	if !ok {
 		return fmt.Sprintf("%s (%s) cannot be resumed from outside", rec.Handle, rec.Kind), nil
 	}

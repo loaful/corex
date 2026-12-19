@@ -947,11 +947,7 @@ func (e Env) launchLocked(ctx context.Context, caller agent, s Session, split bo
 			return "", false, errAlreadyLive{agent: cur}
 		}
 	}
-	delegated, err := e.launchDelegated(s.id, p.role, caller, p.departed)
-	if err != nil {
-		return "", false, err
-	}
-	block, err = e.launch(ctx, caller, s, split, p.label, p.cwd, token, reservation, delegated, p.launch, p.launch.Args(p.kind, p.cmd))
+	block, err = e.launch(ctx, caller, s, split, p.label, p.cwd, token, reservation, launchDelegated(p.role), p.launch, p.launch.Args(p.kind, p.cmd))
 	if err == nil && token != "" && block != "" {
 		if rerr := e.Store.SetSummonBlock(token, s.server, block); rerr != nil {
 			fmt.Fprintf(Diagnostics, "record block %s for summon %s: %v\n", block, token, rerr)
