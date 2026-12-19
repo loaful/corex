@@ -764,7 +764,7 @@ func commands() []*cli.Command {
 		// logs
 		{
 			Path: path("logs", "list"), Summary: "the files in <state>/logs: name, kind, size, modified; metadata only",
-			Tier: cli.TierRead, Audience: cli.AudienceAgent, List: true, DefaultLimit: 100, MaxLimit: 1000,
+			Tier: cli.TierRead, Audience: cli.AudienceAgent, List: true, DefaultLimit: 50, MaxLimit: 100,
 			Result:     "a list of {name, kind, handle, session, size, modified}; kind is hooks, watchdog, summon, blocked, revive, trust, waker (with handle), watch (with session), crash, rotated (a .1 generation), or other",
 			Guardrails: []string{"read-only: it creates, locks, and rotates nothing; a missing logs directory is an empty list", "symlinks and directories are skipped"},
 			Examples:   []string{"corex logs list", "corex logs list --fields name,kind,size --json"},
