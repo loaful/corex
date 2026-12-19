@@ -163,17 +163,47 @@ func (e Env) takeRole(ctx context.Context, loc Location, h core.Handle, session,
 			return agent{}, err
 		}
 	}
+	var hubKey core.HubKey
+	if role == core.PersonalRole && rec.Role != core.PersonalRole {
+		if rec.Unattended {
+			return agent{}, fault.New(fault.GuardDenied, "a personal agent is attended, and %s runs unattended", rec.Handle).
+				WithCause(ErrRefused).With("reason", GuardUnattended)
+		}
+		if e.Getenv != nil {
+			if m := unattendedMarker(e.Getenv); m != "" {
+				return agent{}, fault.New(fault.GuardDenied, "a personal agent is attended, and this command runs unattended (%s)", m).
+					WithCause(ErrRefused).With("reason", GuardUnattended)
+			}
+		}
+		if rec.Parent != "" || rec.Depth > 0 || rec.Launched {
+			return agent{}, fault.New(fault.GuardDenied, "a personal agent is started by the user, and %s was launched or summoned", rec.Handle).
+				WithCause(ErrRefused).With("reason", core.ReasonNoPersonal)
+		}
+		var sessionHub core.HubKey
+		if p.Hub() {
+			sessionHub = p.HubKey
+		}
+		key, inHub, err := e.admitPersonalHub(rec.Server, rec.Cwd, sessionHub)
+		if err != nil {
+			return agent{}, err
+		}
+		if !inHub {
+			if sessionHub != "" {
+				return agent{}, fault.New(fault.GuardDenied, "%s works in %q, which is outside this session's configured Hub %s", rec.Handle, rec.Cwd, sessionHub.Dir()).
+					WithCause(ErrRefused).With("reason", core.ReasonPersonalOutsideHub).
+					WithHint("start the agent inside a configured Hub directory (`corex hub list`) or add the directory with `corex hub add <dir>`")
+			}
+			return agent{}, fault.New(fault.GuardDenied, "%s works in %q, which is outside any configured Hub directory", rec.Handle, rec.Cwd).
+				WithCause(ErrRefused).With("reason", core.ReasonPersonalOutsideHub).
+				WithHint("start the agent inside a configured Hub directory (`corex hub list`) or add the directory with `corex hub add <dir>`")
+		}
+		hubKey = key
+	}
 	if preview {
 		return rec, nil
 	}
 	if role == core.PersonalRole && rec.Role != core.PersonalRole {
-		key := p.HubKey
-		if key == "" {
-			if key, _, err = e.hubOf(rec.Server, rec.Cwd); err != nil {
-				return agent{}, err
-			}
-		}
-		if err := e.ensureHubPolicy(rec.SessionID, rec.Server, key, rec.Handle); err != nil {
+		if err := e.ensureHubPolicy(rec.SessionID, rec.Server, hubKey, rec.Handle); err != nil {
 			return agent{}, err
 		}
 	}

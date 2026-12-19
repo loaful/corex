@@ -250,6 +250,11 @@ func setupState(ctx context.Context, paths store.Paths, gate trust.Gate, dryRun 
 			notes = append(notes, fmt.Sprintf("The installed hook versions were not recorded (SessionStart will ask for setup again): %v", err))
 		}
 	}
+	if gate.Config != "" {
+		if err := app.RecordOperatorHubConfig(filepath.Join(gate.Config, "config.toml")); err != nil {
+			notes = append(notes, fmt.Sprintf("The operator Hub config path was not recorded: %v", err))
+		}
+	}
 	if sweep == nil {
 		return notes
 	}

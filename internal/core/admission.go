@@ -30,6 +30,10 @@ const (
 	// An adoption's refusal names it (hooks.log); agent join reports it as
 	// ReasonNoPersonal, the v2 reason it had before.
 	ReasonPlainSession = "plain_session_no_personal"
+	// ReasonPersonalOutsideHub: taking the personal role requires working
+	// inside a configured Hub directory (config.toml hub_dirs or ~/me), not
+	// outside or via caller-controlled ME_HUB.
+	ReasonPersonalOutsideHub = "personal_outside_hub"
 )
 
 // RoleNone is the role of an agent that no label, summon, or record gives

@@ -54,3 +54,54 @@ func TestConfigPathUsesCorexAndIgnoresLegacyConfigDir(t *testing.T) {
 		t.Fatalf("ConfigPath default = %q, want %q", gotDefault, wantDefault)
 	}
 }
+
+func TestConfiguredDirsIgnoresMEHubEnv(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	xdg := filepath.Join(home, "xdg")
+	realHub, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	fakeHub, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{
+		"HOME":            home,
+		"XDG_CONFIG_HOME": xdg,
+		"ME_HUB":          fakeHub,
+	}
+	getenv := func(k string) string { return env[k] }
+
+	// Without config.toml or $HOME/me, ConfiguredDirs ignores ME_HUB and returns empty.
+	dirs, err := ConfiguredDirs(getenv)
+	if err != nil {
+		t.Fatalf("ConfiguredDirs empty: %v", err)
+	}
+	if len(dirs) != 0 {
+		t.Fatalf("ConfiguredDirs returned %+v with only ME_HUB set, want empty", dirs)
+	}
+
+	// With config.toml hub_dirs, ConfiguredDirs returns only the configured Hub.
+	if _, err := Add(getenv, realHub, false); err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	dirs, err = ConfiguredDirs(getenv)
+	if err != nil {
+		t.Fatalf("ConfiguredDirs configured: %v", err)
+	}
+	if len(dirs) != 1 || dirs[0].Path != realHub || dirs[0].Source != SourceConfig {
+		t.Fatalf("ConfiguredDirs = %+v, want [%s (%s)]", dirs, realHub, SourceConfig)
+	}
+	// Dirs still honors ME_HUB for explicit CLI overrides.
+	allDirs, err := Dirs(getenv)
+	if err != nil {
+		t.Fatalf("Dirs: %v", err)
+	}
+	if len(allDirs) != 1 || allDirs[0].Path != fakeHub || allDirs[0].Source != SourceEnv {
+		t.Fatalf("Dirs = %+v, want [%s (%s)]", allDirs, fakeHub, SourceEnv)
+	}
+}

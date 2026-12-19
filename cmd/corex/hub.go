@@ -37,6 +37,11 @@ func hubAdd(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if err != nil {
 		return cli.Result{}, err
 	}
+	if !ch.DryRun {
+		if err := app.RecordOperatorHubConfig(ch.Config); err != nil {
+			return cli.Result{}, err
+		}
+	}
 	return cli.Result{Data: ch, Human: hubChangeText("add", ch)}, nil
 }
 
@@ -44,6 +49,11 @@ func hubRemove(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	ch, err := hub.Remove(c.Getenv, in.Arg("dir"), in.DryRun())
 	if err != nil {
 		return cli.Result{}, err
+	}
+	if !ch.DryRun {
+		if err := app.RecordOperatorHubConfig(ch.Config); err != nil {
+			return cli.Result{}, err
+		}
 	}
 	return cli.Result{Data: ch, Human: hubChangeText("remove", ch)}, nil
 }
