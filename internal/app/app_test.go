@@ -548,17 +548,18 @@ func (d *delayedCaptureTerm) CaptureVT(ctx context.Context, b string) (string, e
 	return d.fakeTerm.CaptureVT(ctx, b)
 }
 
-// A scheduling pause between the first and second empty-box observations in
-// test mode must not starve EmptiedTwice confirmation (codex-03 S2-1).
+// A scheduling pause during the first empty-box observation in test mode must
+// not starve EmptiedTwice confirmation before the second poll runs (codex-03 S2-1).
 func TestAgentWithoutStatusSurvivesSchedulingGapBetweenEmptyPolls(t *testing.T) {
 	f := &fakeTerm{submit: true}
 	e := fixture(t, f, "m1")
-	// Call 1: pre-write assessActivity(FullScreen); Call 2: first empty poll;
-	// Call 3: second empty poll delayed by 100ms (> 20*3ms = 60ms).
-	dt := &delayedCaptureTerm{fakeTerm: f, delayOnCall: 3, delay: 100 * time.Millisecond}
+	// Call 1: pre-write assessActivity(FullScreen); Call 2: first empty poll
+	// paused 100ms (> 20*3ms = 60ms), which would starve a 60ms wall-clock
+	// loop before Call 3 (the second empty poll) runs.
+	dt := &delayedCaptureTerm{fakeTerm: f, delayOnCall: 2, delay: 100 * time.Millisecond}
 	e.Rex, e.RexOn = dt, func(string) Terminal { return dt }
 	if o := inject(e); o.Progress != core.Accepted || o.Code != "box_emptied" {
-		t.Fatalf("with 100ms gap before second empty poll: got %+v, want accepted/box_emptied", o)
+		t.Fatalf("with 100ms pause on first empty poll: got %+v, want accepted/box_emptied", o)
 	}
 }
 
