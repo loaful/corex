@@ -2203,7 +2203,13 @@ preserves any decoded `--for-turn` batch (even with zero committed items so
 `meta.complete=false` and body caps) if a read fails, without invoking raw
 `amq drain --for-turn`.
 Passive-only unread mail does not block Stop/Settle hooks, start an idle Pi
-turn, or trigger doorbell injection. Managed `mail send` and `mail reply` forward `--notify`,
+turn, or trigger doorbell injection. A managed `mail reply` that names no
+`--notify` and carries non-urgent `--labels done` keeps amq's passive default
+except when it answers a request another agent sent (`question`,
+`review_request`, `todo`): the adapter passes `--notify wake` (and its
+`--dry-run` reports `notify`), so the requester is woken instead of left idle
+(`replyNotify`; `amq.ResolveStatusNotify` still mirrors amq 0.280.0).
+Managed `mail send` and `mail reply` forward `--notify`,
 `--follow-up`, `--news-within`, and `--reminder-notify`, enforce AMQ's
 single-recipient constraint for reminders before sending and in `--dry-run`,
 refuse reminders for consultants (`consultant_reaches_only_its_hubs_personal_agents`)

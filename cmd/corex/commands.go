@@ -224,7 +224,7 @@ func commands() []*cli.Command {
 				enum("kind", mailKinds, "the amq kind"),
 				enum("priority", priorities, "the priority"),
 				enum("notify", notifyIntents, "notification intent: wake or passive (required when kind is status, including replies to todo or status, unless non-urgent --labels done; cannot combine passive with --priority urgent)"),
-				f("labels", cli.KindSingleLine, "labels, comma-separated (e.g. done; a non-urgent reply with done defaults to --notify passive)"),
+				f("labels", cli.KindSingleLine, "labels, comma-separated (e.g. done; without --notify a non-urgent done reply wakes the sender of a question, review_request, or todo, and is passive otherwise)"),
 				{Name: "follow-up", Value: cli.Value{Kind: cli.KindDuration, MaxDuration: "720h"}, Help: "notify you if the recipient has not closed or replied after this duration (e.g. 30m)"},
 				{Name: "news-within", Value: cli.Value{Kind: cli.KindDuration, MaxDuration: "720h"}, Help: "one notice if the recipient sends you nothing about this message within this duration (e.g. 20m)"},
 				enum("reminder-notify", notifyIntents, "notification intent of --follow-up and --news-within notices: wake or passive (default wake)"),
