@@ -90,6 +90,10 @@ func TestAnAgyPrintRunInAnAgyPaneKeepsTheParentsIdentity(t *testing.T) {
 			t.Fatalf("%s: the parent's record became %+v, was %+v", event, now, parent)
 		}
 	}
+	if _, err := e.Caller(ctx, envOf("ANTIGRAVITY_CONVERSATION_ID", "parent", "REX_BLOCK", block)); err == nil || Classify(err).Details["reason"] != "nested_caller" {
+		t.Errorf("a command inside agy -p borrowed the parent's session: %v", err)
+	}
+	e.Ancestors = agyAt(os.Getpid())
 	if _, err := e.Caller(ctx, envOf("ANTIGRAVITY_CONVERSATION_ID", "parent", "REX_BLOCK", block)); err != nil {
 		t.Errorf("the parent's tool shell lost its identity: %v", err)
 	}

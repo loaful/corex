@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -102,45 +101,13 @@ func (e Env) verifyGuardEpicAgent(getenv func(string) string) (rec agent, sessio
 		return agent{}, "", false, false
 	}
 
-	type sessionMatch struct {
-		rec     agent
-		session string
-	}
-	var named []sessionMatch
-	var unadopted bool
-	for _, v := range sessionVars {
-		id := getenv(v.name)
-		if id == "" {
-			continue
-		}
-		var hits []agent
-		for _, a := range recs {
-			if a.Live() && a.Kind == v.kind && a.Session() == id {
-				hits = append(hits, a)
-			}
-		}
-		switch {
-		case len(hits) > 1:
-			return agent{}, "", false, false
-		case len(hits) == 1:
-			named = append(named, sessionMatch{rec: hits[0], session: id})
-		default:
-			unadopted = true
-		}
-	}
-	if unadopted || len(named) > 1 {
+	res := matchEnvSessions(recs, getenv)
+	if len(res.ambiguous) > 0 || len(res.unadopted) > 0 || len(res.matched) > 1 {
 		return agent{}, "", false, false
 	}
 
-	if len(named) == 1 {
-		rec, session = named[0].rec, named[0].session
-		if rec.Kind == core.Claude {
-			// Gate Env has no Rex, so a Claude background job cannot be verified
-			// as shown in a Rex pane; fail closed.
-			if _, isJob, err := e.claudeJob(session); err != nil || isJob {
-				return agent{}, "", false, false
-			}
-		}
+	if len(res.matched) == 1 {
+		rec, session = res.matched[0].rec, res.matched[0].session
 		if err := verifyProcessLease(rec, session, recs, ancestors); err != nil {
 			return agent{}, "", false, false
 		}
@@ -148,32 +115,16 @@ func (e Env) verifyGuardEpicAgent(getenv func(string) string) (rec agent, sessio
 		// No harness session variable (for example `env -i` under a live agent):
 		// accept only a unique live local agent in this process's ancestry,
 		// with matching incarnation and no nested harness binary below it.
-		type ancMatch struct {
-			rec agent
-			idx int
-		}
-		var ancAgents []ancMatch
-		for idx, p := range ancestors {
-			for _, a := range recs {
-				if a.Live() && a.pid() > 1 && a.pid() == p.PID && localServer(a.Server) {
-					if !slices.ContainsFunc(ancAgents, func(m ancMatch) bool { return m.rec.Handle == a.Handle }) {
-						ancAgents = append(ancAgents, ancMatch{rec: a, idx: idx})
-					}
-				}
-			}
-		}
+		ancAgents := liveAgentAncestors(ancestors, recs, true, "")
 		if len(ancAgents) != 1 {
 			return agent{}, "", false, false
 		}
-		rec = ancAgents[0].rec
-		ancIdx := ancAgents[0].idx
+		rec = ancAgents[0]
 		if !incarnationMatches(rec.lease.Incarnation) {
 			return agent{}, "", false, false
 		}
-		for i := 1; i < ancIdx; i++ {
-			if harnessProcess(ancestors[i]) {
-				return agent{}, "", false, false
-			}
+		if _, _, nested := nestedHarness(ancestors, rec); nested {
+			return agent{}, "", false, false
 		}
 		if block := getenv("REX_BLOCK"); block != "" && block != rec.BlockID {
 			if blk, hasBlk, err := e.agentAt(block); err != nil || (hasBlk && blk.Live() && blk.Handle != rec.Handle) {
@@ -181,6 +132,12 @@ func (e Env) verifyGuardEpicAgent(getenv func(string) string) (rec agent, sessio
 			}
 		}
 		session = rec.Session()
+	}
+	// Gate Env is store-only (no Rex), so a Claude background job cannot be
+	// verified as shown in a Rex pane; fail closed for both session-var and
+	// process-ancestry callers.
+	if isJob, err := e.isClaudeBackgroundJob(rec.Kind, session); err != nil || isJob {
+		return agent{}, "", false, false
 	}
 
 	if !rec.Live() || !placed(rec) || rec.Role == core.PersonalRole || rec.Role == core.ConsultantRole {
@@ -226,12 +183,7 @@ func (e Env) keepGuardDeniedLocked(ctx context.Context, caller agent, session st
 	defer unlockLC()
 
 	cur, ok, err := e.agentOf(caller.Handle)
-	if err != nil || !ok || !cur.Live() || !placed(cur) ||
-		cur.Place != caller.Place ||
-		cur.lease.Epoch != caller.lease.Epoch ||
-		!cur.lease.Incarnation.Same(caller.lease.Incarnation) ||
-		!incarnationMatches(cur.lease.Incarnation) ||
-		(session != "" && cur.Session() != session) {
+	if err != nil || !ok || !sameLiveLease(cur, caller, session) {
 		return
 	}
 	if err := e.refuseClosed(cur.SessionID); err != nil {

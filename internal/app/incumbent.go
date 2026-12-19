@@ -191,34 +191,17 @@ func incarnationGone(server string, inc store.Incarnation) (reason string, gone 
 	return "", false
 }
 
-// callerUnder checks that this command runs under rec's agent process, the
-// incarnation its lease records (§3.3): a pane that resumed the conversation
-// while rec's agent runs in another pane names the same session in its tool
-// shells, and must not speak for it. A remote server's processes are not
-// this machine's and cannot be checked. A Claude Code background job's lease
-// is its own process (CLAUDE_PID), which its tool shells run under.
-func (e Env) callerUnder(rec agent, session string) error {
-	if !rec.Live() || !localServer(rec.Server) || rec.pid() <= 0 {
-		return nil
-	}
-	ancestors, err := e.ancestors()
-	if err != nil {
-		return fmt.Errorf("tell whether this command runs under %s's agent: %w", rec.Handle, err)
-	}
-	return callerUnderAncestors(rec, session, ancestors)
-}
-
+// callerUnderAncestors checks that this command runs under rec's agent process,
+// the incarnation its lease records (§3.3): a pane that resumed the
+// conversation while rec's agent runs in another pane names the same session in
+// its tool shells, and must not speak for it. A remote server's processes are
+// not this machine's and cannot be checked. A Claude Code background job's
+// lease is its own process (CLAUDE_PID), which its tool shells run under.
 func callerUnderAncestors(rec agent, session string, ancestors []proc) error {
 	if !rec.Live() || !localServer(rec.Server) || rec.pid() <= 0 {
 		return nil
 	}
-	if slices.ContainsFunc(ancestors, func(p proc) bool { return p.PID == rec.pid() }) && sameStart(rec.lease.Incarnation) {
-		return nil
-	}
-	if reason, gone := incarnationGone(rec.Server, rec.lease.Incarnation); gone {
-		return staleLeaseOf(session, rec, reason)
-	}
-	return duplicateOf(session, rec)
+	return checkLocalLeaseAncestry(rec, session, ancestors, false)
 }
 
 // sameStart reports whether inc's pid, which is alive, is still the process

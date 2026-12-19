@@ -136,12 +136,7 @@ func (e Env) recordAttentionLocked(ctx context.Context, caller verifiedRunner, r
 	if err != nil {
 		return nil, AttentionResult{}, err
 	}
-	if !ok || !cur.Live() || !placed(cur) ||
-		cur.Place != caller.agent.Place ||
-		cur.lease.Epoch != caller.agent.lease.Epoch ||
-		!cur.lease.Incarnation.Same(caller.agent.lease.Incarnation) ||
-		!incarnationMatches(cur.lease.Incarnation) ||
-		cur.Session() != caller.session {
+	if !ok || !sameLiveLease(cur, caller.agent, caller.session) {
 		return nil, AttentionResult{}, attentionRefused("lease_changed",
 			"the lead lease of %s changed or ended before the attention row was kept", caller.agent.Handle)
 	}
@@ -301,76 +296,51 @@ func (e Env) resolveVerifiedLead(ctx context.Context, getenv func(string) string
 			"this command runs at least %d processes deep, too deep to verify which agent started it", maxAncestors)
 	}
 
-	type sessionMatch struct {
-		rec     agent
-		session string
+	res := matchEnvSessions(recs, getenv)
+	if len(res.ambiguous) > 0 {
+		a := res.ambiguous[0]
+		return verifiedRunner{}, attentionRefused("ambiguous_caller", "more than one live agent matches %s=%q", a.envVar, a.session)
 	}
-	var named []sessionMatch
 	var unadopted core.Kind
-	for _, v := range sessionVars {
-		id := getenv(v.name)
-		if id == "" {
-			continue
+	for _, u := range res.unadopted {
+		if isJob, err := e.isClaudeBackgroundJob(u.kind, u.session); err != nil {
+			return verifiedRunner{}, err
+		} else if isJob {
+			return verifiedRunner{}, attentionRefused("foreign_caller",
+				"this command runs in a Claude Code background session (%s) with no live AMQ lease", u.session)
 		}
-		var hits []agent
-		for _, a := range recs {
-			if a.Live() && a.Kind == v.kind && a.Session() == id {
-				hits = append(hits, a)
-			}
-		}
-		switch {
-		case len(hits) > 1:
-			return verifiedRunner{}, attentionRefused("ambiguous_caller", "more than one live agent matches %s=%q", v.name, id)
-		case len(hits) == 1:
-			named = append(named, sessionMatch{rec: hits[0], session: id})
-		default:
-			if v.kind == core.Claude {
-				if _, isJob, err := e.claudeJob(id); err != nil {
-					return verifiedRunner{}, err
-				} else if isJob {
-					return verifiedRunner{}, attentionRefused("foreign_caller",
-						"this command runs in a Claude Code background session (%s) with no live AMQ lease", id)
-				}
-			}
-			if unadopted == "" {
-				unadopted = v.kind
-			}
+		if unadopted == "" {
+			unadopted = u.kind
 		}
 	}
 
 	switch {
-	case len(named) == 0 && unadopted != "":
+	case len(res.matched) == 0 && unadopted != "":
 		return verifiedRunner{}, attentionRefused("foreign_caller",
 			"this %s session has no live AMQ identity, so it cannot flag an Epic", unadopted)
-	case len(named) == 0:
+	case len(res.matched) == 0:
 		return verifiedRunner{}, attentionRefused("bare_block",
 			"`corex epic attention` requires a verified live Epic lead in its harness session (bare REX_BLOCK and outside-Rex callers are refused)")
 	case unadopted != "":
 		return verifiedRunner{}, attentionRefused("nested_caller",
-			"this command runs in an unadopted %s session nested under %s", unadopted, named[0].rec.Handle)
-	case len(named) > 1:
+			"this command runs in an unadopted %s session nested under %s", unadopted, res.matched[0].rec.Handle)
+	case len(res.matched) > 1:
 		return verifiedRunner{}, attentionRefused("ambiguous_caller",
 			"this command's environment names more than one adopted harness session")
 	}
 
-	rec, session := named[0].rec, named[0].session
-	if rec.Kind == core.Claude {
-		if job, isJob, err := e.claudeJob(session); err != nil {
-			return verifiedRunner{}, err
-		} else if isJob {
-			if e.Rex == nil {
-				return verifiedRunner{}, attentionRefused("foreign_caller",
-					"cannot verify that a Rex pane shows Claude Code background session %s", session)
-			}
-			on, err := e.envOn(rec.Server)
-			if err != nil {
-				return verifiedRunner{}, err
-			}
-			if shown, err := on.showsJob(ctx, rec.BlockID, rec, job); err != nil || !shown {
-				return verifiedRunner{}, attentionRefused("foreign_caller",
-					"no Rex pane currently shows Claude Code background session %s", session)
-			}
-		}
+	rec, session := res.matched[0].rec, res.matched[0].session
+	status, err := e.verifyClaudeJobShown(ctx, rec, session)
+	switch status {
+	case claudeJobNoRex:
+		return verifiedRunner{}, attentionRefused("foreign_caller",
+			"cannot verify that a Rex pane shows Claude Code background session %s", session)
+	case claudeJobNotShown:
+		return verifiedRunner{}, attentionRefused("foreign_caller",
+			"no Rex pane currently shows Claude Code background session %s", session)
+	}
+	if err != nil {
+		return verifiedRunner{}, err
 	}
 
 	if err := verifyProcessLease(rec, session, recs, ancestors); err != nil {
@@ -400,47 +370,24 @@ func verifyProcessLease(rec agent, session string, recs []agent, ancestors []pro
 		return attentionRefused("foreign_caller",
 			"the agent this command's session names (%s) runs where this machine cannot verify its lease", rec.Handle)
 	}
-	ancIdx := slices.IndexFunc(ancestors, func(p proc) bool { return p.PID == rec.pid() })
-	if ancIdx < 0 || !incarnationMatches(rec.lease.Incarnation) {
-		if reason, gone := incarnationGone(rec.Server, rec.lease.Incarnation); gone {
-			stale := staleLeaseOf(session, rec, reason)
-			f := attentionRefused("stale_lease", "%v", stale).
-				WithCause(errors.Join(ErrRefused, stale)).
-				With("stale_lease", true)
-			if stale.RexSession != "" {
-				f.With("lease_session", stale.RexSession)
-			}
-			return f
+	if err := checkLocalLeaseAncestry(rec, session, ancestors, true); err != nil {
+		var stale *StaleLeaseError
+		if errors.As(err, &stale) {
+			return attachStaleLeaseDetails(attentionRefused("stale_lease", "%v", stale), stale)
 		}
-		dup := duplicateOf(session, rec)
-		return attentionRefused("foreign_caller", "%v", dup).
-			WithCause(errors.Join(ErrRefused, dup))
+		return attentionRefused("foreign_caller", "%v", err).
+			WithCause(errors.Join(ErrRefused, err))
 	}
-	for _, p := range ancestors {
-		for _, a := range recs {
-			if a.Live() && a.Handle != rec.Handle && a.pid() > 1 && a.pid() == p.PID {
-				return attentionRefused("nested_caller",
-					"this command runs under another live agent (%s, %s) besides %s", a.Handle, whoIs(a), rec.Handle)
-			}
-		}
+	if others := liveAgentAncestors(ancestors, recs, false, rec.Handle); len(others) > 0 {
+		a := others[0]
+		return attentionRefused("nested_caller",
+			"this command runs under another live agent (%s, %s) besides %s", a.Handle, whoIs(a), rec.Handle)
 	}
-	for i := 1; i < ancIdx; i++ {
-		if kind, ok := harnessKind(ancestors[i]); ok {
-			return attentionRefused("nested_caller",
-				"this command runs under a nested %s harness (pid %d) below %s", kind, ancestors[i].PID, rec.Handle)
-		}
+	if p, kind, nested := nestedHarness(ancestors, rec); nested {
+		return attentionRefused("nested_caller",
+			"this command runs under a nested %s harness (pid %d) below %s", kind, p.PID, rec.Handle)
 	}
 	return nil
-}
-
-// incarnationMatches checks that inc still refers to the same process start
-// time. StartTime == 0 (when unreadable at adoption or in synthetic test
-// leases) matches by PID alone, consistent with store.Incarnation.Same.
-func incarnationMatches(inc store.Incarnation) bool {
-	if inc.StartTime == 0 {
-		return true
-	}
-	return sameStartStrict(inc)
 }
 
 func attentionRefused(reason, format string, a ...any) *fault.Error {

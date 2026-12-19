@@ -75,10 +75,9 @@ func (e Env) notAgentGate(getenv func(string) string, o owner) error {
 	if err := e.fenceConsult(); err != nil {
 		return o.fenced(err)
 	}
-	for _, v := range sessionVars {
-		if getenv(v.name) != "" {
-			return o.refused(GuardHumanOnly, "this command is %s, and it runs in a %s session (%s is set)", o.whose, v.kind, v.name)
-		}
+	if sessions := envSessions(getenv); len(sessions) > 0 {
+		s := sessions[0]
+		return o.refused(GuardHumanOnly, "this command is %s, and it runs in a %s session (%s is set)", o.whose, s.kind, s.envVar)
 	}
 	markers := getenv
 	if !o.unattended {
@@ -109,8 +108,8 @@ func (e Env) notAgentGate(getenv func(string) string, o owner) error {
 	if err != nil {
 		return fmt.Errorf("tell which agent runs this command: %w", err)
 	}
-	if rec, ok := agentAncestor(ancestors, recs, func(agent) bool { return true }); ok {
-		return o.agentRefused(rec)
+	if anc := liveAgentAncestors(ancestors, recs, false, ""); len(anc) > 0 {
+		return o.agentRefused(anc[0])
 	}
 	fenced, err := e.fencedAgents(ancestors)
 	if err != nil {
@@ -163,6 +162,23 @@ func isRuntimeProcess(name string) bool {
 	return false
 }
 
+// runtimeProcName reports the script runtime or wrapper name p executes, if
+// any. Linux names a node process by its main thread (comm "MainThread"), so
+// argv[0] is also checked.
+func runtimeProcName(p proc) (string, bool) {
+	name := strings.TrimPrefix(p.Name, "-")
+	if isRuntimeProcess(name) {
+		return name, true
+	}
+	if len(p.Args) > 0 {
+		name = strings.TrimPrefix(filepath.Base(p.Args[0]), "-")
+		if isRuntimeProcess(name) {
+			return name, true
+		}
+	}
+	return "", false
+}
+
 // harnessProcess reports whether p is an agent harness: either its process
 // name is a harness kind (core.Kinds), or it is a script runtime/wrapper
 // executing a harness entrypoint.
@@ -177,15 +193,11 @@ func harnessKind(p proc) (core.Kind, bool) {
 	if slices.Contains(core.Kinds(), core.Kind(name)) {
 		return core.Kind(name), true
 	}
-	// Linux names a node process by its main thread (comm "MainThread"), so
-	// the runtime is also read from argv[0].
-	if !isRuntimeProcess(name) && len(p.Args) > 0 {
-		name = strings.TrimPrefix(filepath.Base(p.Args[0]), "-")
-	}
-	if !isRuntimeProcess(name) || len(p.Args) < 2 {
+	runtime, ok := runtimeProcName(p)
+	if !ok || len(p.Args) < 2 {
 		return "", false
 	}
-	return harnessInRuntimeArgs(name, p.Args[1:])
+	return harnessInRuntimeArgs(runtime, p.Args[1:])
 }
 
 func harnessInRuntimeArgs(runtime string, args []string) (core.Kind, bool) {

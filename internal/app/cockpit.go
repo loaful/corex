@@ -510,21 +510,6 @@ func personalRecord(recs []agent, caller agent, me core.Endpoint, h core.Handle)
 	return nil
 }
 
-// agentAncestor is the live record among recs, of those match accepts, whose
-// agent is one of ancestors (this process and its ancestors, nearest first):
-// a command an agent runs, even with its environment stripped (`env -i`),
-// descends from that agent's process.
-func agentAncestor(ancestors []proc, recs []agent, match func(agent) bool) (agent, bool) {
-	for _, p := range ancestors {
-		for _, r := range recs {
-			if r.Live() && r.pid() > 1 && r.pid() == p.PID && match(r) {
-				return r, true
-			}
-		}
-	}
-	return agent{}, false
-}
-
 func cockpitTarget(req CockpitViewRequest) string {
 	var parts []string
 	if req.Personal != "" {

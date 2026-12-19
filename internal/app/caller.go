@@ -7,26 +7,9 @@ import (
 	"os"
 	"slices"
 
-	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/fault"
 	"github.com/loaful/corex/internal/store"
 )
-
-// sessionVars are the variables each harness sets afresh in its tool shells,
-// naming the session that runs the command: an inherited value is
-// overwritten. REX_BLOCK there is inherited, so it names whichever pane
-// started the process that hosts the session: for a Claude Code background
-// job the supervisor's first terminal, for a command run by a nested agent
-// the outer agent's pane.
-var sessionVars = []struct {
-	name string
-	kind core.Kind
-}{
-	{"CLAUDE_CODE_SESSION_ID", core.Claude},
-	{"CODEX_THREAD_ID", core.Codex},
-	{"PI_SESSION_ID", core.Pi},
-	{"ANTIGRAVITY_CONVERSATION_ID", core.Agy},
-}
 
 // Caller is where the agent running a command is, from getenv, the command's
 // environment. A command that runs in a harness's tool shell is that
@@ -39,44 +22,80 @@ var sessionVars = []struct {
 // the command is the nearest one's. On this machine the command must run under
 // that agent's process, the incarnation its lease records: a pane that resumed
 // the conversation while another pane's agent holds it names the same session
-// and is refused (callerUnder), so its env, drain, and send fail and never
-// touch the incumbent's mailbox. Only a command no harness runs is located by
+// and is refused (callerUnderAncestors), so its env, drain, and send fail and
+// never touch the incumbent's mailbox. A nested harness running below that
+// local agent is also refused so an unadopted child cannot borrow its parent's
+// session. Only a command no harness runs is located by
 // REX_BLOCK, and even then REX_BLOCK is checked against this process's
 // ancestry, consult fence, and live local leases so a worker, consultant, or
 // unrelated process cannot impersonate another live agent by unsetting
 // sessionVars.
 func (e Env) Caller(ctx context.Context, getenv func(string) string) (Location, error) {
-	type named struct {
-		kind    core.Kind
-		session string
-	}
-	var sessions []named
-	for _, v := range sessionVars {
-		if id := getenv(v.name); id != "" {
-			sessions = append(sessions, named{v.kind, id})
-		}
-	}
-	if len(sessions) == 0 {
+	if len(envSessions(getenv)) == 0 {
 		return e.callerFromBlock(getenv)
 	}
-	var found []agent
-	for _, s := range sessions {
-		rec, err := e.sessionRecord(ctx, s.kind, s.session)
+	recs, err := e.agents()
+	if err != nil {
+		return Location{}, err
+	}
+	res := matchEnvSessions(recs, getenv)
+	if len(res.ambiguous) > 0 {
+		a := res.ambiguous[0]
+		return Location{}, fmt.Errorf("more than one live agent matches %s=%q", a.envVar, a.session)
+	}
+	for _, u := range res.unadopted {
+		if isJob, err := e.isClaudeBackgroundJob(u.kind, u.session); err != nil {
+			return Location{}, err
+		} else if isJob {
+			return Location{}, fmt.Errorf("%w yet, so it has no AMQ identity; it gets one at its next prompt once a pane shows it", ErrJobNotShown)
+		}
+		return Location{}, fmt.Errorf("this %s session (%s) has no AMQ identity: its hooks have not adopted it, and no other agent's identity is its own", u.kind, u.session)
+	}
+	for _, m := range res.matched {
+		status, err := e.verifyClaudeJobShown(ctx, m.rec, m.session)
+		if status == claudeJobNotShown {
+			return Location{}, fmt.Errorf("%w now (it was last in %s), so it has no AMQ identity until one does", ErrJobNotShown, m.rec.BlockID)
+		}
 		if err != nil {
 			return Location{}, err
 		}
-		found = append(found, rec)
 	}
-	rec, session := found[0], sessions[0].session
-	if len(found) > 1 {
-		var err error
-		if rec, err = e.nearest(found); err != nil {
+	var (
+		rec       agent
+		session   string
+		ancestors []proc
+	)
+	if len(res.matched) == 1 {
+		rec, session = res.matched[0].rec, res.matched[0].session
+		if rec.Live() && localServer(rec.Server) && rec.pid() > 0 {
+			ancestors, err = e.ancestors()
+			if err != nil {
+				return Location{}, fmt.Errorf("tell whether this command runs under %s's agent: %w", rec.Handle, err)
+			}
+		}
+	} else {
+		ancestors, err = e.ancestors()
+		if err != nil {
+			return Location{}, fmt.Errorf("tell which of several agents runs this command: %w", err)
+		}
+		found := make([]agent, len(res.matched))
+		for i, m := range res.matched {
+			found[i] = m.rec
+		}
+		if rec, err = nearestInAncestors(found, ancestors); err != nil {
 			return Location{}, err
 		}
-		session = sessions[slices.IndexFunc(found, func(r agent) bool { return r.Handle == rec.Handle })].session
+		session = res.matched[slices.IndexFunc(res.matched, func(m sessionMatch) bool { return m.rec.Handle == rec.Handle })].session
 	}
-	if err := e.callerUnder(rec, session); err != nil {
+	if err := callerUnderAncestors(rec, session, ancestors); err != nil {
 		return Location{}, err
+	}
+	if rec.Live() && localServer(rec.Server) && rec.pid() > 0 {
+		if p, kind, nested := nestedHarness(ancestors, rec); nested {
+			return Location{}, fault.New(fault.PermissionDenied, "this command runs under a nested %s harness (pid %d) below %s, so it cannot use %s's session", kind, p.PID, rec.Handle, rec.Handle).
+				WithCause(ErrRefused).With("reason", "nested_caller").
+				WithHint("a nested agent has no identity of its own until a hook adopts it in a pane; its parent agent runs the command")
+		}
 	}
 	return Location{Server: rec.Server, Block: rec.BlockID}, nil
 }
@@ -130,7 +149,7 @@ func (e Env) callerFromBlock(getenv func(string) string) (Location, error) {
 		if err != nil {
 			return Location{}, err
 		}
-		if p, nested := nestedHarness(ancestors, rec); nested {
+		if p, _, nested := nestedHarness(ancestors, rec); nested {
 			return Location{}, fault.New(fault.PermissionDenied, "this command runs under a nested %s harness (pid %d) below %s, so it cannot use %s's REX_BLOCK %s", p.Name, p.PID, rec.Handle, rec.Handle, loc.Block).
 				WithCause(ErrRefused).With("reason", "nested_caller").
 				WithHint("a nested agent has no identity of its own until a hook adopts it in a pane; its parent agent runs the command")
@@ -224,28 +243,6 @@ func (e Env) agentForLease(l store.Lease) (agent, error) {
 	return newAgent(id, &l), nil
 }
 
-// nestedHarness is a harness process between this command and rec's agent
-// process in ancestors: a nested agent rec started (`codex exec` under a
-// Claude lead, or a second Codex in a Codex worker's tool shell), which is
-// not rec. Only a harness of rec's own kind on its launcher chain, with no
-// shell between it and rec's process, is rec's (a launcher-hosted Codex
-// records its node launcher, with the codex binary right below it), as
-// runsUnder draws the same line.
-func nestedHarness(ancestors []proc, rec agent) (proc, bool) {
-	idx := slices.IndexFunc(ancestors, func(p proc) bool { return p.PID == rec.pid() })
-	for i := 1; i < idx; i++ {
-		kind, ok := harnessKind(ancestors[i])
-		if !ok {
-			continue
-		}
-		launcher := kind == rec.Kind && !slices.ContainsFunc(ancestors[i+1:idx], func(p proc) bool { return isShell(p.Name) })
-		if !launcher {
-			return ancestors[i], true
-		}
-	}
-	return proc{}, false
-}
-
 // localAgentAncestor returns the nearest live local lease in leases whose
 // recorded process incarnation appears in ancestors. If multiple live local
 // leases share that same nearest ancestor PID and target is among them, target
@@ -270,57 +267,6 @@ func localAgentAncestor(ancestors []proc, leases []store.Lease, target store.Lea
 		}
 	}
 	return store.Lease{}, false
-}
-
-// sessionRecord is the live record of a harness session a command's
-// environment names.
-func (e Env) sessionRecord(ctx context.Context, kind core.Kind, session string) (agent, error) {
-	rec, hasRec, err := e.liveRecordOf(kind, session)
-	if err != nil {
-		return agent{}, err
-	}
-	if kind == core.Claude {
-		job, isJob, err := e.claudeJob(session)
-		if err != nil {
-			return agent{}, err
-		}
-		switch {
-		case isJob && hasRec:
-			on, err := e.envOn(rec.Server)
-			if err != nil {
-				return agent{}, err
-			}
-			if shown, err := on.showsJob(ctx, rec.BlockID, rec, job); err != nil || !shown {
-				return agent{}, fmt.Errorf("%w now (it was last in %s), so it has no AMQ identity until one does", ErrJobNotShown, rec.BlockID)
-			}
-		case isJob:
-			return agent{}, fmt.Errorf("%w yet, so it has no AMQ identity; it gets one at its next prompt once a pane shows it", ErrJobNotShown)
-		}
-	}
-	if !hasRec {
-		return agent{}, fmt.Errorf("this %s session (%s) has no AMQ identity: its hooks have not adopted it, and no other agent's identity is its own", kind, session)
-	}
-	return rec, nil
-}
-
-// nearest is the record in recs of the agent nearest this process: the
-// command runs in that agent's tool shell, and the others are agents it was
-// started under.
-func (e Env) nearest(recs []agent) (agent, error) {
-	ancestors, err := e.ancestors()
-	if err != nil {
-		return agent{}, fmt.Errorf("tell which of several agents runs this command: %w", err)
-	}
-	for _, p := range ancestors {
-		if i := slices.IndexFunc(recs, func(r agent) bool { return r.pid() == p.PID }); i >= 0 {
-			return recs[i], nil
-		}
-	}
-	handles := make([]string, len(recs))
-	for i, r := range recs {
-		handles[i] = string(r.Handle)
-	}
-	return agent{}, fmt.Errorf("this command's environment names the sessions of %v, and it descends from none of their agents", handles)
 }
 
 // ErrNotInRex: the caller's terminal is not a Rex block.
