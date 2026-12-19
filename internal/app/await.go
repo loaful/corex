@@ -65,7 +65,7 @@ func (e Env) awaitStartup(ctx context.Context, block string, kind core.Kind) (co
 		if s, done := watch.Look(o); done {
 			return s, nil
 		}
-		if !sleep(ctx, awaitEvery) {
+		if !sleep(ctx, e.awaitInterval()) {
 			return core.StartupTimedOut(), nil
 		}
 	}

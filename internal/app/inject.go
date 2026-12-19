@@ -235,7 +235,7 @@ func (e Env) inject(ctx context.Context, r InjectRequest, rec agent) core.Outcom
 	if err := e.Rex.Write(ctx, rec.BlockID, bracketedPasteStart+doorbell+bracketedPasteEnd+"\r"); err != nil {
 		return rexOutcome(err)
 	}
-	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ConfirmBudget)
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), e.confirmBudget())
 	defer cancel()
 	o := e.confirm(cctx, rec, doorbell, pre)
 	if o.Progress == core.Accepted {
@@ -357,7 +357,7 @@ func (e Env) eraseIfOurs(ctx context.Context, rec agent, expected string) (erase
 	if err := e.Rex.SendKeys(ctx, rec.BlockID, "ctrl+u"); err != nil {
 		return false, s, rexOutcome(err), false
 	}
-	if !sleep(ctx, pollEvery) {
+	if !sleep(ctx, e.pollInterval()) {
 		return false, s, deferredErr("cleanup_unverified", ctx.Err()), false
 	}
 	after, err := e.inspectBox(ctx, e.Rex, rec.Kind, rec.BlockID, "")
@@ -382,8 +382,8 @@ func (e Env) confirm(ctx context.Context, rec agent, doorbell string, pre confir
 	}
 	needScreen := !c.PreOSCReports || c.PreOSCWorking
 	empties := 0
-	for deadline := time.Now().Add(confirmFor); time.Now().Before(deadline) && !c.Confirmed(); {
-		if !sleep(ctx, pollEvery) {
+	for deadline := time.Now().Add(e.confirmWindow()); time.Now().Before(deadline) && !c.Confirmed(); {
+		if !sleep(ctx, e.pollInterval()) {
 			break
 		}
 		// 1. Causal hook turn-ledger edge (lock-free, independent of Rex RPCs),

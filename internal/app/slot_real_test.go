@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/loaful/corex/internal/install"
 )
@@ -86,6 +87,7 @@ func realWorld(t *testing.T, origin bool) (Env, *fakeTerm, Location, string, str
 	}
 	t.Setenv("GIT_SLOT_STATE_DIR", t.TempDir())
 	e.Slots = GitSlot{Bin: bin}
+	e.timings.awaitEpicMax = 50 * time.Millisecond
 	trustAgy(t, e, repo, repo+".slots/slot-01", repo+".slots/slot-02")
 	if _, err := install.TrustClaudeProject(context.Background(), filepath.Join(e.TranscriptHome, ".claude.json"), repo); err != nil {
 		t.Fatal(err)

@@ -101,7 +101,7 @@ func TestAStartupWaitReportsOnlyAnAuthBlockerThatHolds(t *testing.T) {
 		if got.Status != core.StartupAdopted {
 			t.Errorf("kind %q: auth, idle, auth, idle, adoption: %+v", kind, got)
 		}
-		got, _, _ = awaitScripted(t, kind, time.Second, blip, signingIn)
+		got, _, _ = awaitScripted(t, kind, 150*time.Millisecond, blip, signingIn)
 		if got.Status != core.StartupTimeout {
 			t.Errorf("kind %q: a blip, then a start that is never adopted: %+v, want timeout", kind, got)
 		}

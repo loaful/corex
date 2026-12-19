@@ -138,7 +138,7 @@ func TestTheResultSaysWhichBaseTheLeadsBranchStartedAt(t *testing.T) {
 		}, "HEAD", "asking origin for its default branch failed: ", false},
 		{"silent", func(t *testing.T, repo string) string {
 			gitIn(t, repo, "config", "protocol.ext.allow", "always")
-			gitIn(t, repo, "remote", "add", "origin", "ext::sleep 5")
+			gitIn(t, repo, "remote", "add", "origin", "ext::sleep 30")
 			return ""
 		}, "HEAD", "origin did not answer within ", false},
 		{"fetch fails", func(t *testing.T, repo string) string {
@@ -150,6 +150,9 @@ func TestTheResultSaysWhichBaseTheLeadsBranchStartedAt(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e, _, loc, goal, stub := worktreeWorld(t)
+			if c.name == "silent" {
+				e.timings.baseFetchTimeout = 500 * time.Millisecond
+			}
 			var diag bytes.Buffer
 			old := Diagnostics
 			Diagnostics = &diag

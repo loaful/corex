@@ -287,6 +287,16 @@ func (f *fakeTerm) RenameBlock(_ context.Context, block string, label string) er
 
 const block = "block:a"
 
+// testTimings tightens poll and confirmation waits for in-package tests while
+// preserving poll-loop structure and leaving zero-value production Env defaults
+// untouched.
+var testTimings = appTimings{
+	confirmFor: 60 * time.Millisecond,
+	pollEvery:  3 * time.Millisecond,
+	settleFor:  60 * time.Millisecond,
+	awaitEvery: 5 * time.Millisecond,
+}
+
 // fixture builds an Env around term with codex adopted in block:a and the
 // given unread message ids in its inbox.
 func fixture(t *testing.T, term *fakeTerm, unread ...string) Env {
@@ -304,6 +314,7 @@ func fixture(t *testing.T, term *fakeTerm, unread ...string) Env {
 		HubRegistryDir: filepath.Join(t.TempDir(), "hubs"),
 		OperatorHome:   func() (string, error) { return opHome, nil },
 		Codex:          fakeCodex(t),
+		timings:        testTimings,
 	}
 	if term.fgPID == 0 {
 		term.fgPID = os.Getpid()
@@ -325,6 +336,31 @@ func fixture(t *testing.T, term *fakeTerm, unread ...string) Env {
 
 func inject(e Env) core.Outcome {
 	return e.Inject(context.Background(), InjectRequest{Handle: "codex", Root: e.Paths.Root()})
+}
+
+func TestEnvZeroTimingsUseProductionDefaults(t *testing.T) {
+	var zero Env
+	if zero.confirmBudget() != ConfirmBudget {
+		t.Errorf("confirmBudget = %s, want %s", zero.confirmBudget(), ConfirmBudget)
+	}
+	if zero.confirmWindow() != confirmFor {
+		t.Errorf("confirmWindow = %s, want %s", zero.confirmWindow(), confirmFor)
+	}
+	if zero.pollInterval() != pollEvery {
+		t.Errorf("pollInterval = %s, want %s", zero.pollInterval(), pollEvery)
+	}
+	if zero.settleWindow() != settleFor {
+		t.Errorf("settleWindow = %s, want %s", zero.settleWindow(), settleFor)
+	}
+	if zero.awaitInterval() != awaitEvery {
+		t.Errorf("awaitInterval = %s, want %s", zero.awaitInterval(), awaitEvery)
+	}
+	if zero.baseFetchWindow() != baseFetchTimeout {
+		t.Errorf("baseFetchWindow = %s, want %s", zero.baseFetchWindow(), baseFetchTimeout)
+	}
+	if zero.timings.awaitEpicMax != 0 {
+		t.Errorf("awaitEpicMax = %s, want 0 (unbounded)", zero.timings.awaitEpicMax)
+	}
 }
 
 func TestFakeScreenClassifies(t *testing.T) {

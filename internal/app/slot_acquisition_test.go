@@ -192,7 +192,7 @@ func TestACancelledGitLookupIsAnError(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, dry := range []bool{true, false} {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 		res, err := e.OpenEpicFor(ctx, op, EpicRequest{Name: "x", Dir: filepath.Dir(goal), Goal: goal, Asked: "go", DryRun: dry})
 		cancel()
 		if err == nil || res.NoWorktree == noWorktreeNoGit || res.Plan != nil && res.Plan.NoWorktree == noWorktreeNoGit || len(term.sessions_) != 0 || len(stub.verbs("assign")) != 0 {
@@ -326,7 +326,7 @@ func TestEpicListWithoutAHubListsTheCallersOwnSlots(t *testing.T) {
 	// The test process runs under no agent: its Operator is the user's.
 	put(t, e, seed{Handle: "codex", Kind: core.Codex, Server: fakeServer})
 	term.createThenFail = errors.New("rex: timeout after the server finished")
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), slotOpenBudget)
 	defer cancel()
 	if _, err := e.OpenEpicFor(ctx, theUser, EpicRequest{Name: "mine", Dir: filepath.Dir(goal), Goal: goal, Asked: "go"}); err == nil {
 		t.Fatal("the ambiguous open succeeded")

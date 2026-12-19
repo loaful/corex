@@ -55,19 +55,68 @@ func TestHookReplyBudget(t *testing.T) {
 	// would push past ContextCap (codex-12's 9,000 + 1,338 among them), the
 	// longest complete notice of each step of the allocator, and lengths
 	// whose receipt fits only withheld.
-	var cases []int
-	longest := 0
-	for n := 1; n <= 8000; n++ {
+	//
+	// Because withAsked(n) appends n ASCII runes, StartNotice(withAsked(n)) is
+	// piecewise linear (+1 per n) within each allocator step and drops only at
+	// step transitions. Recursive bisection finds every step transition and the
+	// exact complete->withheld boundary across [1, 8000] without running 16,000
+	// linear iterations under -race.
+	eval := func(n int) (complete, over bool, length int) {
 		alone := core.StartNotice(withAsked(n))
-		complete := strings.Contains(alone, "- complete: true")
-		over := core.ContextLen(alone)+rest > core.ContextCap
-		if complete && core.ContextLen(alone) > longest {
-			longest = core.ContextLen(alone)
-		}
-		if (complete && over && n%11 == 0) || (complete && !strings.Contains(core.StartNotice(withAsked(n+1)), "- complete: true")) || n%997 == 0 {
+		complete = strings.Contains(alone, "- complete: true")
+		length = core.ContextLen(alone)
+		over = length+rest > core.ContextCap
+		return
+	}
+	seen := map[int]bool{}
+	var cases []int
+	addCase := func(n int) {
+		if n >= 1 && n <= 8000 && !seen[n] {
+			seen[n] = true
 			cases = append(cases, n)
 		}
 	}
+	longest := 0
+	var scan func(lo, hi int, loComp, hiComp bool, loLen, hiLen int)
+	scan = func(lo, hi int, loComp, hiComp bool, loLen, hiLen int) {
+		if loComp && loLen > longest {
+			longest = loLen
+		}
+		if hiComp && hiLen > longest {
+			longest = hiLen
+		}
+		if hi-lo <= 1 {
+			if loComp != hiComp || (loComp && hiLen != loLen+(hi-lo)) {
+				addCase(lo)
+				addCase(hi)
+			}
+			return
+		}
+		if loComp == hiComp && hiLen-loLen == hi-lo {
+			return
+		}
+		mid := lo + (hi-lo)/2
+		mc, _, ml := eval(mid)
+		scan(lo, mid, loComp, mc, loLen, ml)
+		scan(mid, hi, mc, hiComp, ml, hiLen)
+	}
+	c1, _, l1 := eval(1)
+	c8, _, l8 := eval(8000)
+	scan(1, 8000, c1, c8, l1, l8)
+	for n := 997; n <= 8000; n += 997 {
+		addCase(n)
+	}
+	// Also sample the complete-and-over-cap plateau right below each boundary.
+	for _, b := range slices.Clone(cases) {
+		for d := 0; d <= rest+100; d += 101 {
+			if n := b - d; n >= 1 {
+				if comp, ov, _ := eval(n); comp && ov {
+					addCase(n)
+				}
+			}
+		}
+	}
+	slices.Sort(cases)
 	if longest != core.StartBudget {
 		t.Fatalf("the longest complete start notice is %d, not StartBudget %d: the cases miss codex-12's", longest, core.StartBudget)
 	}
