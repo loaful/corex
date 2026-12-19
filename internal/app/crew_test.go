@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -109,5 +111,34 @@ func TestARetiredCrewAndRoleBriefNothing(t *testing.T) {
 	h, n := startPi(t, e, "block:a", "s1")
 	if h == "" || strings.Contains(n, "Team conventions") || strings.Contains(n, "Your role here") {
 		t.Fatalf("start notice of %s:\n%s", h, n)
+	}
+}
+
+// On disk, a project's addition to a built-in role reaches the briefing
+// apart from the built-in prompt, after it, with its file named; the
+// built-in prompt stays whole.
+func TestBriefingCarriesALocalAdditionApart(t *testing.T) {
+	term := &fakeTerm{state: "idle", label: "reviewer", cwd: "/work/app",
+		windows: map[string]string{"block:a": "window:1"}, tabs: map[string]string{"window:1": "Window 1"}}
+	e := realAmqEnv(t, term)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	project := filepath.Join(t.TempDir(), "crews")
+	file := filepath.Join(project, "roles", "reviewer.md")
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("PROJECT-REVIEWER-ADDITION"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e.Crews = func(string) crew.Library {
+		return append(crew.Library{{Name: "project", FS: os.DirFS(project), Dir: project}}, testCrews()...)
+	}
+	b := e.briefingIn(context.Background(), agent{Handle: "pi-01", Kind: core.Pi, BlockID: "block:a"}, "reviewer", "")
+	if b.RolePrompt == "" || strings.Contains(b.RolePrompt, "PROJECT-REVIEWER-ADDITION") || b.RoleLocal != "PROJECT-REVIEWER-ADDITION" || b.RoleLocalPath != file {
+		t.Fatalf("briefing %+v", b)
+	}
+	n := core.BriefNotice(b)
+	if strings.Index(n, "PROJECT-REVIEWER-ADDITION") < strings.Index(n, b.RolePrompt) || !strings.Contains(n, "Local additions to your role prompt, from "+file) {
+		t.Fatalf("notice:\n%s", n)
 	}
 }

@@ -320,6 +320,28 @@ func TestBriefNoticeCarriesConventionsThenRole(t *testing.T) {
 	}
 }
 
+// Local additions to a built-in prompt are carried apart, after both
+// built-in prompts, saying those win; when a notice must give something up,
+// the additions become pointers to their files before a built-in prompt is.
+func TestBriefNoticeCarriesLocalAdditionsAfterTheBuiltInPrompts(t *testing.T) {
+	b := Briefing{Crew: "design", Conventions: "BUILTIN-CONV", ConventionsLocal: "LOCAL-CONV", ConventionsLocalPath: "/p/design/team-conventions.md",
+		Role: "architect", RolePrompt: "BUILTIN-ROLE", RoleLocal: "LOCAL-ROLE", RoleLocalPath: "/p/design/architect.md"}
+	s := BriefNotice(b)
+	at := func(sub string) int { return strings.Index(s, sub) }
+	if at("BUILTIN-CONV") < 0 || at("BUILTIN-ROLE") < at("BUILTIN-CONV") || at("LOCAL-CONV") < at("BUILTIN-ROLE") || at("LOCAL-ROLE") < at("LOCAL-CONV") ||
+		!strings.Contains(s, "from /p/design/team-conventions.md; the built-in conventions and role prompt above win where they differ") {
+		t.Fatalf("briefing %q", s)
+	}
+	big := strings.Repeat("y", MaxInline-10)
+	b.ConventionsLocal, b.RoleLocal = big, big
+	b.Conventions, b.RolePrompt = strings.Repeat("c", 2000), strings.Repeat("r", 2000)
+	n := StartNotice(StartParts{Head: "HEAD", Briefing: b, Tail: "TAIL"})
+	if !strings.Contains(n, b.Conventions) || !strings.Contains(n, b.RolePrompt) || strings.Contains(n, big) ||
+		!strings.Contains(n, "read /p/design/team-conventions.md") || !strings.Contains(n, "read /p/design/architect.md") {
+		t.Fatalf("over budget, the local additions are named and the built-in prompts kept: %d units\n%.300q", ContextLen(n), n)
+	}
+}
+
 func TestDeliveryStatusOnlyCountsARefusedDoorbellWhileMailWaits(t *testing.T) {
 	now := time.Date(2026, 10, 19, 9, 0, 0, 0, time.UTC)
 	at := func(ago time.Duration, p Progress, code string) []Attempt {

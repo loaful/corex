@@ -161,7 +161,7 @@ func crewShow(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		}
 		data["role"], data["lead"], data["members"] = role, cr.Lead, nonNil(cr.Members)
 		fmt.Fprintf(&md, "crew %s (%s): lead %s; members %s\n", name, from(cr.Conventions), orDash(cr.Lead), orDash(strings.Join(cr.Members, ", ")))
-		fmt.Fprintf(&md, "\n## Team conventions of crew %s\n\n%s\n", name, cr.Conventions.Text)
+		fmt.Fprintf(&md, "\n## Team conventions of crew %s\n\n%s\n", name, cr.Conventions.Full())
 	}
 	p, ok, err := lib.Role(name, role)
 	if err != nil {
@@ -179,7 +179,7 @@ func crewShow(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	case !ok:
 		fmt.Fprintf(&md, "\n## Role %s\n\nno prompt: an agent in this role works from the conventions and its brief\n", role)
 	default:
-		fmt.Fprintf(&md, "\n## Role %s (%s)\n\n%s\n", role, from(p), p.Text)
+		fmt.Fprintf(&md, "\n## Role %s (%s)\n\n%s\n", role, from(p), p.Full())
 	}
 	route, err := lib.Routing(role)
 	if err != nil {

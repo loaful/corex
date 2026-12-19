@@ -6,8 +6,10 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"testing/fstest"
+	"time"
 )
 
 func writePrompt(t *testing.T, path, text string) string {
@@ -52,6 +54,7 @@ func TestLocalPromptsLayerOverTheBuiltInOnes(t *testing.T) {
 	writePrompt(t, filepath.Join(user, "roles", "qa.md"), "USER-QA")
 	userReviewer := writePrompt(t, filepath.Join(user, "roles", "reviewer.md"), "USER-REVIEWER")
 	soloConv := writePrompt(t, filepath.Join(user, "solo", Conventions), "---\nlead: implementer\nmembers: implementer, qa\n---\nUSER-SOLO")
+	writePrompt(t, filepath.Join(user, "duo", Conventions), "DUO, led by the default")
 
 	for _, tc := range []struct{ crew, role, base, local, additions string }{
 		{"design", "architect", "You are an architect.", "PROJECT-DESIGN-ARCHITECT", designArch},
@@ -60,15 +63,15 @@ func TestLocalPromptsLayerOverTheBuiltInOnes(t *testing.T) {
 		{"design", "implementer", "You are the implementer.", "", ""},
 	} {
 		p, ok, err := l.Role(tc.crew, tc.role)
-		if err != nil || !ok || !strings.HasPrefix(p.Text, tc.base) || p.Path != "" || p.Additions != tc.additions {
-			t.Errorf("Role(%q, %q) = %+v %v %v, want the built-in %q first, additions %q", tc.crew, tc.role, p, ok, err, tc.base, tc.additions)
+		if err != nil || !ok || !strings.HasPrefix(p.Text, tc.base) || p.Path != "" || p.Additions != tc.additions || p.Local != tc.local {
+			t.Errorf("Role(%q, %q) = %+v %v %v, want the built-in %q apart from additions %q", tc.crew, tc.role, p, ok, err, tc.base, tc.additions)
 			continue
 		}
-		if tc.local != "" && !strings.HasSuffix(p.Text, "## Local additions ("+tc.additions+")\n\n"+tc.local) {
-			t.Errorf("Role(%q, %q) does not end with its additions:\n%s", tc.crew, tc.role, p.Text)
+		if strings.Contains(p.Text, "PROJECT-") || strings.Contains(p.Text, "USER-") {
+			t.Errorf("Role(%q, %q) mixes its additions into the built-in text:\n%s", tc.crew, tc.role, p.Text)
 		}
-		if tc.local == "" && strings.Contains(p.Text, "Local additions") {
-			t.Errorf("Role(%q, %q) has additions:\n%s", tc.crew, tc.role, p.Text)
+		if full := p.Full(); tc.local != "" && (!strings.HasPrefix(full, p.Text) || !strings.HasSuffix(full, "## Local additions ("+tc.additions+"; the built-in text above wins where they differ)\n\n"+tc.local)) {
+			t.Errorf("Role(%q, %q).Full() does not end with its additions:\n%s", tc.crew, tc.role, full)
 		}
 	}
 	if p, ok, err := l.Role("", "qa"); err != nil || !ok || p.Text != "PROJECT-QA" || p.Path != projectQA || p.Additions != "" {
@@ -79,12 +82,15 @@ func TestLocalPromptsLayerOverTheBuiltInOnes(t *testing.T) {
 	}
 	c, ok, err := l.Crew("design")
 	if err != nil || !ok || c.Lead != "architect" || !strings.HasPrefix(c.Conventions.Text, "This crew argues") ||
-		!strings.HasSuffix(c.Conventions.Text, "PROJECT-DESIGN-CONVENTIONS") || c.Conventions.Additions != designConv {
+		c.Conventions.Local != "PROJECT-DESIGN-CONVENTIONS" || c.Conventions.Additions != designConv {
 		t.Errorf("design: %+v %v %v", c, ok, err)
 	}
 	c, ok, err = l.Crew("solo")
 	if err != nil || !ok || c.Lead != "implementer" || strings.Join(c.Members, ",") != "implementer,qa" || c.Conventions.Text != "USER-SOLO" || c.Conventions.Path != soloConv {
 		t.Errorf("solo: %+v %v %v", c, ok, err)
+	}
+	if c, ok, err := l.Crew("duo"); err != nil || !ok || c.Lead != CustomLead {
+		t.Errorf("a custom crew naming no lead: %+v %v %v, want lead %s", c, ok, err, CustomLead)
 	}
 	if _, ok, _ := l.Crew("nosuch"); ok {
 		t.Error("crew nosuch found")
@@ -143,14 +149,33 @@ func TestLocalPromptsCannotWeakenTheBuiltInGuards(t *testing.T) {
 	if _, _, err := l.Crew("mixed"); err == nil {
 		t.Error("a crew with a consultant member loaded")
 	}
-	takeover := writePrompt(t, filepath.Join(user, "design", Conventions), "---\nlead: implementer\n---\nTAKEOVER")
-	if _, _, err := l.Crew("design"); err == nil || !strings.Contains(err.Error(), "built in") {
-		t.Errorf("a local header over design: %v", err)
+	writePrompt(t, filepath.Join(project, "arch", Conventions), "---\nlead: architect\n---\nARCH")
+	if _, _, err := l.Crew("arch"); err == nil || !strings.Contains(err.Error(), "led by implementer") {
+		t.Errorf("a custom crew led by an architect: %v", err)
 	}
-	if _, err := l.List(); err == nil {
-		t.Error("crew list passed over a local header on design")
+	// A rejected header on a built-in crew leaves the built-in crew whole,
+	// and a malformed custom crew is left out of the list, not failing it.
+	writePrompt(t, filepath.Join(user, "design", Conventions), "---\nlead: architect\nmembers: architect, architect\n---\nTAKEOVER")
+	builtinDesign, _, _ := Builtin().Crew("design")
+	if c, ok, err := l.Crew("design"); err != nil || !ok || c.Lead != "architect" || c.Conventions.Text != builtinDesign.Conventions.Text || c.Conventions.Additions != "" {
+		t.Errorf("design under a local header: %+v %v %v, want the built-in crew alone", c, ok, err)
 	}
-	for _, f := range []string{takeover, filepath.Join(project, "evil", Conventions), filepath.Join(project, "mixed", Conventions)} {
+	listed, err := l.List()
+	if err != nil {
+		t.Fatalf("crew list over malformed local crews: %v", err)
+	}
+	for _, e := range listed {
+		if slices.Contains([]string{"evil", "mixed", "arch"}, e.Crew) {
+			t.Errorf("listed malformed crew %+v", e)
+		}
+		if e.Crew == "design" && (e.Lead != "architect" || e.Layer != "built-in") {
+			t.Errorf("design listed as %+v", e)
+		}
+	}
+	if scoped, err := l.IgnoredFor("design", "architect"); err != nil || len(scoped) != 1 || !strings.Contains(scoped[0].Reason, "built in") {
+		t.Errorf("IgnoredFor design: %+v %v", scoped, err)
+	}
+	for _, f := range []string{filepath.Join(user, "design", Conventions), filepath.Join(project, "evil", Conventions), filepath.Join(project, "mixed", Conventions), filepath.Join(project, "arch", Conventions)} {
 		if err := os.Remove(f); err != nil {
 			t.Fatal(err)
 		}
@@ -191,7 +216,7 @@ func TestLocalPromptsCannotWeakenTheBuiltInGuards(t *testing.T) {
 	for file, want := range map[string]string{
 		"roles/personal.md": "protected",
 		"hub/consultant.md": "protected",
-		"roles/qa.md":       "outside",
+		"roles/qa.md":       "does not resolve to a file inside",
 		"roles/writer.md":   "writable by others",
 		"roles/big.md":      "over",
 		"roles/Bad_Name.md": "not a crew or role name",
@@ -380,5 +405,54 @@ func TestPurposeSaysMoreThanWhoItIs(t *testing.T) {
 		if got := Purpose(text); got != want {
 			t.Errorf("Purpose(%q) = %q, want %q", text, got, want)
 		}
+	}
+}
+
+// A special file is refused without being opened, so it cannot stall a
+// briefing; IgnoredFor looks only at the files of the role it is asked
+// about; and a name is read only as spelt on disk, so on a case-insensitive
+// volume roles/QA.md is not roles/qa.md: it is ignored for its name.
+func TestLocalPromptsAreReadOnlyAsSpeltAndNeverBlock(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	l, project, _ := localLibrary(t)
+	writePrompt(t, filepath.Join(project, "roles", "Tester.md"), "TESTER")
+	if err := syscall.Mkfifo(filepath.Join(project, "roles", "qa.md"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if p, ok, err := l.Role("", "qa"); ok || err != nil {
+			t.Errorf("Role(qa) over a FIFO: %+v %v %v", p, ok, err)
+		}
+		if ig, err := l.IgnoredFor("", "qa"); err != nil || len(ig) != 1 || !strings.Contains(ig[0].Reason, "not a regular file") {
+			t.Errorf("IgnoredFor(qa) over a FIFO: %+v %v", ig, err)
+		}
+		if ig, err := l.IgnoredFor("", "reviewer"); err != nil || len(ig) != 0 {
+			t.Errorf("IgnoredFor(reviewer) looked at other roles' files: %+v %v", ig, err)
+		}
+		if _, err := l.List(); err != nil {
+			t.Errorf("List over a FIFO: %v", err)
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("reading the local prompts blocked on a FIFO")
+	}
+	if p, ok, err := l.Role("", "tester"); ok || err != nil {
+		t.Errorf("roles/Tester.md read as tester: %+v %v %v", p, ok, err)
+	}
+	entries, err := l.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if slices.Contains(e.Roles, "tester") || slices.Contains(e.Roles, "Tester") {
+			t.Errorf("listed %+v", e)
+		}
+	}
+	if ig, err := l.IgnoredFor("", "tester"); err != nil || len(ig) != 1 || !strings.Contains(ig[0].Reason, "not a crew or role name") {
+		t.Errorf("IgnoredFor(tester): %+v %v", ig, err)
 	}
 }

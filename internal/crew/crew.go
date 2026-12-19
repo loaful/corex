@@ -58,13 +58,24 @@ var notRoles = map[string]bool{Conventions: true, "goal.md": true, "readme.md": 
 
 // Prompt is a prompt's text and where it came from.
 type Prompt struct {
+	// Text is the built-in prompt, or a local file's that is the prompt whole.
 	Text string
 	// Path is the file read for a prompt that is local whole; empty for a
 	// built-in prompt, with or without additions.
 	Path string
-	// Additions is the local file whose text follows the built-in prompt's;
-	// empty for none.
-	Additions string
+	// Local is the text a local file adds to a built-in prompt, and
+	// Additions that file; both empty for none. Where they differ, the
+	// built-in Text wins.
+	Local, Additions string
+}
+
+// Full is the prompt as one text: Text, then any local additions under a
+// heading that names their file.
+func (p Prompt) Full() string {
+	if p.Additions == "" {
+		return p.Text
+	}
+	return p.Text + "\n\n## Local additions (" + p.Additions + "; the built-in text above wins where they differ)\n\n" + p.Local
 }
 
 // Layer is one directory of crews.
@@ -108,8 +119,9 @@ type Crew struct {
 
 // Crew returns crew name: its header and its conventions without it. A
 // built-in crew keeps its own header; a local conventions file for it adds
-// text and may declare nothing. A local crew's header may name no
-// protected role.
+// text and may declare nothing, and one that does is not read (Ignored). A
+// custom crew's header is checked by localHeader, and a header it refuses
+// is the error.
 func (l Library) Crew(name string) (Crew, bool, error) {
 	if name == "" || Name(name) != name {
 		return Crew{}, false, nil
@@ -133,21 +145,18 @@ func (l Library) Crew(name string) (Crew, bool, error) {
 		}
 	}
 	if lok {
-		lead, members, text, err := parseHeader(local.Text)
-		if err != nil {
+		lead, members, text, err := localHeader(name, local.Text, ok)
+		switch {
+		case err != nil && ok:
+			// The built-in crew stands as it is; Ignored names the file.
+			lok = false
+		case err != nil:
 			return Crew{}, false, fmt.Errorf("%s: %w", local.Path, err)
-		}
-		local.Text = text
-		if ok && (lead != "" || len(members) > 0) {
-			return Crew{}, false, fmt.Errorf("%s: crew %s is built in, so its lead and members are its own: a local %s adds text and declares nothing", local.Path, name, Conventions)
-		}
-		for _, r := range append([]string{lead}, members...) {
-			if r != "" && Protected(r) {
-				return Crew{}, false, fmt.Errorf("%s: a crew may not name role %s, which never joins a crew", local.Path, r)
+		default:
+			local.Text = text
+			if !ok {
+				c.Lead, c.Members = lead, members
 			}
-		}
-		if !ok {
-			c.Lead, c.Members = lead, members
 		}
 	}
 	c.Conventions = layered(base, ok, local, lok)
@@ -235,7 +244,7 @@ func (l Library) role(crew, role string) (Prompt, bool, error) {
 func layered(base Prompt, ok bool, local Prompt, lok bool) Prompt {
 	switch {
 	case ok && lok:
-		return Prompt{Text: base.Text + "\n\n## Local additions (" + local.Path + ")\n\n" + local.Text, Additions: local.Path}
+		return Prompt{Text: base.Text, Local: local.Text, Additions: local.Path}
 	case lok:
 		return local
 	}
@@ -302,20 +311,31 @@ type Entry struct {
 // List names every crew and shared role: the built-in ones, then those the
 // local layers add, each once. A crew's Layer is where its conventions come
 // from (built-in, or the first local layer that has them); a role a local
-// layer adds to a crew is listed with it. Files Ignored names are left out.
+// layer adds to a crew is listed with it. Files Ignored names are left out,
+// so a malformed custom crew is left out of the list rather than failing it.
 func (l Library) List() ([]Entry, error) {
 	byCrew := map[string]*Entry{}
 	var order []string
-	for _, layer := range append(l.prose(), l.local()...) {
-		dirs, err := fs.ReadDir(layer.FS, ".")
-		if errors.Is(err, fs.ErrNotExist) && layer.Dir != "" {
-			continue
+	add := func(crew, role, layer string) {
+		e := byCrew[crew]
+		if e == nil {
+			e = &Entry{Crew: crew, Layer: layer}
+			byCrew[crew] = e
+			order = append(order, crew)
 		}
+		if role == "" {
+			e.Conventions = true
+		} else if !slices.Contains(e.Roles, role) {
+			e.Roles = append(e.Roles, role)
+		}
+	}
+	for _, layer := range l.prose() {
+		dirs, err := fs.ReadDir(layer.FS, ".")
 		if err != nil {
 			return nil, err
 		}
 		for _, d := range dirs {
-			if !d.IsDir() || layer.Dir != "" && Name(d.Name()) != d.Name() {
+			if !d.IsDir() {
 				continue
 			}
 			crew := d.Name()
@@ -326,48 +346,37 @@ func (l Library) List() ([]Entry, error) {
 			if err != nil {
 				return nil, err
 			}
-			e := byCrew[crew]
 			for _, f := range files {
 				name := f.Name()
 				if f.IsDir() || !strings.HasSuffix(name, ".md") {
 					continue
 				}
-				if layer.Dir != "" {
-					if _, ok, _, err := layer.readLocal(path.Join(d.Name(), name)); err != nil {
-						return nil, err
-					} else if !ok {
-						continue
-					}
-				}
-				role := strings.TrimSuffix(strings.ToLower(name), ".md")
-				isConv := strings.ToLower(name) == Conventions
-				isRole := !isConv && (crew == "" || !notRoles[strings.ToLower(name)]) && (layer.Dir == "" || Name(role) == role && !Protected(role))
-				if !isConv && !isRole {
-					continue
-				}
-				if e == nil {
-					e = &Entry{Crew: crew, Layer: layer.Name}
-					byCrew[crew] = e
-					order = append(order, crew)
-				}
-				if isConv {
-					e.Conventions = true
-				} else if !slices.Contains(e.Roles, role) {
-					e.Roles = append(e.Roles, role)
+				switch {
+				case crew != "" && name == Conventions:
+					add(crew, "", layer.Name)
+				case crew == "" || !notRoles[name]:
+					add(crew, strings.TrimSuffix(name, ".md"), layer.Name)
 				}
 			}
 		}
+	}
+	err := l.scan(func(string, string) bool { return true }, func(f localFile, _ Prompt, reason string) error {
+		if reason == "" {
+			add(f.crew, f.role, f.layer.Name)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	out := make([]Entry, 0, len(order))
 	for _, crew := range order {
 		e := byCrew[crew]
 		slices.Sort(e.Roles)
 		if e.Conventions {
-			c, _, err := l.Crew(crew)
-			if err != nil {
-				return nil, err
+			if c, _, err := l.Crew(crew); err == nil {
+				e.Lead, e.Members = c.Lead, c.Members
 			}
-			e.Lead, e.Members = c.Lead, c.Members
 		}
 		out = append(out, *e)
 	}

@@ -23,6 +23,11 @@ func TestDesignLeadRoleOfEachCrew(t *testing.T) {
 			t.Errorf("epicLead(%q) = %q, want %q", c, got, want)
 		}
 	}
+	// A custom crew may declare no other lead than the one its Epic opens
+	// with, so the definition, the panel, and the Epic agree.
+	if epicLead("any-custom-crew") != crew.CustomLead {
+		t.Errorf("a custom crew's Epic is led by %s, its definition by %s", epicLead("any-custom-crew"), crew.CustomLead)
+	}
 }
 
 // A design Epic opens like any other: its lead is an architect, recorded
