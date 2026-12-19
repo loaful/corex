@@ -47,13 +47,17 @@ var knownFlockSites = map[string]string{
 	"(" + repoModulePath + "/internal/store.Store).LockView":          "view",
 	"(" + repoModulePath + "/internal/store.Store).AppendHubInbox":    "hub_inbox",
 	"(" + repoModulePath + "/internal/store.Store).LockHubInboxOp":    "hub_inbox_op",
-	"(" + repoModulePath + "/internal/store.Store).LockConsult":       "consult",
-	"(" + repoModulePath + "/internal/store.Store).LockConsultOp":     "consult_op",
-	"(" + repoModulePath + "/internal/store.Paths).lockStateStamp":    "state_stamp",
-	"(" + repoModulePath + "/internal/app.Env).sweepIfDue":            "roster_sweep",
-	repoModulePath + "/internal/amq.lockRegistry":                     "amq_registry",
-	"(" + repoModulePath + "/internal/trust.Gate).withLock":           "trust",
-	repoModulePath + "/internal/delivery.lockReceipts":                "delivery_receipts",
+	// A lock-free Hub inbox read try-locks inbox.lock (never waiting) to
+	// index a log that ran ahead of its index; like an append it holds the
+	// leaf for file I/O alone.
+	repoModulePath + "/internal/store.indexHubInbox":               "hub_inbox",
+	"(" + repoModulePath + "/internal/store.Store).LockConsult":    "consult",
+	"(" + repoModulePath + "/internal/store.Store).LockConsultOp":  "consult_op",
+	"(" + repoModulePath + "/internal/store.Paths).lockStateStamp": "state_stamp",
+	"(" + repoModulePath + "/internal/app.Env).sweepIfDue":         "roster_sweep",
+	repoModulePath + "/internal/amq.lockRegistry":                  "amq_registry",
+	"(" + repoModulePath + "/internal/trust.Gate).withLock":        "trust",
+	repoModulePath + "/internal/delivery.lockReceipts":             "delivery_receipts",
 }
 
 // TestFlockLockOrderAcyclic statically parses and type-checks every non-test
