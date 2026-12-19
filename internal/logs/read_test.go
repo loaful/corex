@@ -3,6 +3,7 @@ package logs
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -194,6 +195,48 @@ func TestKeyBlockAcrossARotationStaysHidden(t *testing.T) {
 		}
 		if strings.Contains(text.String(), "MIIErotated") || !strings.Contains(text.String(), "after") {
 			t.Errorf("names %q:\n%s", names, text.String())
+		}
+	}
+}
+
+// --tail keeps the last lines by time over every file, not by their place
+// in a file; at equal times a .1 generation comes before its current file.
+func TestTailKeepsTheLatestByTime(t *testing.T) {
+	dir := t.TempDir()
+	for name, body := range map[string]string{
+		"summon.log":     `{"at":"2026-12-18T12:00:00Z","target":"late"}` + "\n" + `{"at":"2026-12-18T11:00:00Z","target":"early"}` + "\n",
+		"watchdog.log.1": `{"at":"2026-12-18T09:00:00Z","step":"old"}` + "\n",
+		"watchdog.log":   `{"at":"2026-12-18T09:00:00Z","step":"new"}` + "\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d := openDir(t, dir)
+	pick := func(q Query) []string {
+		t.Helper()
+		lines, _, err := d.Show(q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, l := range lines {
+			got = append(got, l.File+":"+strconv.Itoa(l.Line))
+		}
+		return got
+	}
+	for _, c := range []struct {
+		q    Query
+		want string
+	}{
+		{Query{Tail: 1}, "summon.log:1"},
+		{Query{Tail: 2}, "summon.log:2,summon.log:1"},
+		{Query{Names: []string{"watchdog.log", "watchdog.log.1"}, Tail: 1}, "watchdog.log:1"},
+		{Query{Names: []string{"watchdog.log", "watchdog.log.1"}, Tail: 2}, "watchdog.log.1:1,watchdog.log:1"},
+		{Query{}, "watchdog.log.1:1,watchdog.log:1,summon.log:2,summon.log:1"},
+	} {
+		if got := strings.Join(pick(c.q), ","); got != c.want {
+			t.Errorf("%+v: got %s, want %s", c.q, got, c.want)
 		}
 	}
 }

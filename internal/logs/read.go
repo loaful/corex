@@ -365,25 +365,34 @@ func (d *Dir) Show(q Query) ([]Line, int, error) {
 		return nil, 0, err
 	}
 	grep := strings.ToLower(q.Grep)
-	var lines []Line
+	keep := latest{n: q.Tail}
 	var red out.LineRedactor
 	matched := 0
 	for rank, p := range ps {
 		if p.fresh {
 			red = out.LineRedactor{}
 		}
-		f := p.f
-		var kept []Line // the file's last Tail matches
-		var last, first time.Time
-		err := d.scan(f, &red, func(n int, text string, at time.Time, timed bool, handle string, _ bool) {
-			if !p.emit {
-				return
+		if !p.emit {
+			if err := d.scan(p.f, &red, func(int, string, time.Time, bool, string, bool) {}); err != nil {
+				return nil, 0, err
 			}
+			continue
+		}
+		f := p.f
+		// Lines before the file's first time take that time once it is
+		// known; with none, the file's modification time.
+		lead := latest{n: q.Tail}
+		var last time.Time
+		err := d.scan(f, &red, func(n int, text string, at time.Time, timed bool, handle string, _ bool) {
 			if timed {
-				last = at
-				if first.IsZero() {
-					first = at
+				if last.IsZero() {
+					for _, l := range lead.lines {
+						l.order = at
+						keep.add(l)
+					}
+					lead.lines = nil
 				}
+				last = at
 			}
 			if !q.selects(f, at, timed, handle) || grep != "" && !strings.Contains(strings.ToLower(text), grep) {
 				return
@@ -394,39 +403,53 @@ func (d *Dir) Show(q Query) ([]Line, int, error) {
 				t := at
 				l.At = &t
 			}
-			kept = append(kept, l)
-			if q.Tail > 0 && len(kept) > 2*q.Tail {
-				kept = append(kept[:0], kept[len(kept)-q.Tail:]...)
+			if last.IsZero() {
+				lead.add(l)
+				return
 			}
+			keep.add(l)
 		})
 		if err != nil {
 			return nil, 0, err
 		}
-		if q.Tail > 0 && len(kept) > q.Tail {
-			kept = kept[len(kept)-q.Tail:]
+		for _, l := range lead.lines {
+			l.order = f.Modified
+			keep.add(l)
 		}
-		// Lines before the file's first time take that time; a file with
-		// no time at all orders by its modification.
-		if first.IsZero() {
-			first = f.Modified
-		}
-		for i := range kept {
-			if kept[i].order.IsZero() {
-				kept[i].order = first
-			}
-		}
-		lines = append(lines, kept...)
 	}
-	slices.SortStableFunc(lines, func(a, b Line) int {
+	return keep.result(), matched, nil
+}
+
+// latest keeps the last n lines (all when n is 0) by the order Show prints
+// them in: time, then the file's place (a .1 before its current file), then
+// line number.
+type latest struct {
+	n     int
+	lines []Line
+}
+
+func (k *latest) add(l Line) {
+	k.lines = append(k.lines, l)
+	if k.n > 0 && len(k.lines) > 2*k.n {
+		k.trim()
+	}
+}
+
+func (k *latest) trim() {
+	slices.SortStableFunc(k.lines, func(a, b Line) int {
 		return cmp.Or(a.order.Compare(b.order), cmp.Compare(a.rank, b.rank), cmp.Compare(a.Line, b.Line))
 	})
-	if q.Tail > 0 && len(lines) > q.Tail {
-		lines = lines[len(lines)-q.Tail:]
+	if k.n > 0 && len(k.lines) > k.n {
+		k.lines = append(k.lines[:0], k.lines[len(k.lines)-k.n:]...)
 	}
-	if lines == nil {
-		lines = []Line{}
+}
+
+func (k *latest) result() []Line {
+	k.trim()
+	if k.lines == nil {
+		return []Line{}
 	}
-	return lines, matched, nil
+	return k.lines
 }
 
 // cut is s, cut at MaxLine bytes on a rune boundary with a marker, its
