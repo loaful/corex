@@ -502,3 +502,71 @@ func TestWatcherCatchUpRingingScopeSkipRecordedBackoffBoundAndIsolation(t *testi
 		}
 	})
 }
+
+// A watcher's tick reads only the attention rows after the ones whose rings
+// it has seen recorded: a recorded ring stays recorded, so a long-lived
+// Epic's history is not read again every 5 s.
+func TestWatcherCatchUpReadsOnlyRowsAfterRecordedRings(t *testing.T) {
+	e, key, hub := attentionWorld(t)
+	ctx := context.Background()
+	hubKey := core.NewHubKey(fakeServer, hub)
+	for _, h := range []core.Handle{"codex-01", "codex-02", "codex-03", "claude-09"} {
+		s := seedOf(recordOf(t, e, h))
+		s.AgentPID = os.Getpid()
+		if h == "claude-09" {
+			s.AgentPID = os.Getppid()
+		}
+		_ = putSeed(e.Store, s)
+	}
+	seedRow := func(subject, suffix string) store.HubInboxEntry {
+		t.Helper()
+		x, _, err := e.Store.AppendHubInbox(ctx, hub, store.HubInboxEntry{
+			Epic: key.SessionID, HubKey: hubKey, Kind: store.InboxAttention, Subject: subject,
+			By: "codex-01", Body: "body", DedupeKey: "attention:" + subject + ":" + suffix,
+		}, e.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return x
+	}
+	seedRow(attentionGuardDenied, "a")
+	seedRow(attentionWaiting, "legacy") // never swept: settles at once
+	last := seedRow(attentionStopThrash, "b")
+
+	var diag bytes.Buffer
+	prevDiag := Diagnostics
+	Diagnostics = &diag
+	defer func() { Diagnostics = prevDiag }()
+	tracker := newAttentionRingTracker()
+	e.catchUpAttentionRings(ctx, key, tracker) // rings both
+	e.catchUpAttentionRings(ctx, key, tracker) // sees both recorded
+	if got := tracker.settledThrough(key.SessionID); got != last.Seq {
+		t.Fatalf("settled through %d, want %d", got, last.Seq)
+	}
+	if _, rings := attentionRows(t, e, hub); rings != 2 {
+		t.Fatalf("%d rings, want 2", rings)
+	}
+	// Were the settled rows read again, their damaged records would say so.
+	files, err := filepath.Glob(filepath.Join(e.Paths.Extensions(), "notifications", "*.json"))
+	if err != nil || len(files) != 2 {
+		t.Fatalf("notification records %v %v", files, err)
+	}
+	for _, f := range files {
+		if err := os.WriteFile(f, []byte("{"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.catchUpAttentionRings(ctx, key, tracker)
+	if diag.Len() != 0 {
+		t.Fatalf("a settled row was read again: %q", diag.String())
+	}
+	// A row after them is still rung.
+	next := seedRow(attentionGuardDenied, "c")
+	e.catchUpAttentionRings(ctx, key, tracker)
+	if _, recorded, err := e.Store.Notification(hubInboxEventID(next)); err != nil || !recorded {
+		t.Fatalf("the new row's ring: %v %v", recorded, err)
+	}
+	if diag.Len() != 0 {
+		t.Fatalf("diagnostics: %q", diag.String())
+	}
+}

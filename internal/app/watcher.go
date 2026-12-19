@@ -50,13 +50,32 @@ type attentionRingState struct {
 }
 
 // attentionRingTracker bounds catch-up ringing retries and backoff per inbox
-// DedupeKey across watcher ticks.
+// DedupeKey across watcher ticks, and remembers, per Epic session, the seq
+// through which every attention row needs no more catch-up (its ring
+// recorded, or a row catch-up never rings), so a tick reads only the rows
+// after it.
 type attentionRingTracker struct {
-	rows map[string]attentionRingState
+	rows    map[string]attentionRingState
+	settled map[string]int64
 }
 
 func newAttentionRingTracker() *attentionRingTracker {
-	return &attentionRingTracker{rows: map[string]attentionRingState{}}
+	return &attentionRingTracker{rows: map[string]attentionRingState{}, settled: map[string]int64{}}
+}
+
+// settledThrough is the seq through which session's attention rows need no
+// catch-up, 0 when none is known.
+func (t *attentionRingTracker) settledThrough(session string) int64 {
+	if t == nil {
+		return 0
+	}
+	return t.settled[session]
+}
+
+func (t *attentionRingTracker) settle(session string, seq int64) {
+	if t != nil && seq > t.settled[session] {
+		t.settled[session] = seq
+	}
 }
 
 func (t *attentionRingTracker) canTry(key string, now time.Time) bool {
@@ -577,27 +596,35 @@ func (e Env) catchUpAttentionRings(ctx context.Context, key core.SessionKey, tra
 	if hub == "" {
 		return
 	}
-	entries, err := e.Store.HubInbox(hub.Dir())
+	// A recorded ring stays recorded, so the rows through the last tick's
+	// settled seq are not read again.
+	entries, _, err := e.Store.QueryHubInbox(hub.Dir(), store.HubInboxQuery{Since: tracker.settledThrough(key.SessionID), Epic: key.SessionID, Kind: store.InboxAttention})
 	if err != nil {
 		fmt.Fprintf(Diagnostics, "catch-up ring inbox read for %s: %v\n", key.SessionID, err)
 		return
 	}
 	active := map[string]struct{}{}
+	settled := true // every row read so far needs no more catch-up
 	for _, x := range entries {
-		if x.Epic != key.SessionID || x.Kind != store.InboxAttention || !isCatchUpAttentionSubject(x.Subject) {
-			continue
-		}
-		if x.HubKey == "" || x.Seq == 0 || x.DedupeKey == "" {
+		if !isCatchUpAttentionSubject(x.Subject) || x.HubKey == "" || x.Seq == 0 || x.DedupeKey == "" {
+			if settled {
+				tracker.settle(key.SessionID, x.Seq)
+			}
 			continue
 		}
 		if _, recorded, err := e.Store.Notification(hubInboxEventID(x)); err != nil {
+			settled = false
 			active[x.DedupeKey] = struct{}{}
 			fmt.Fprintf(Diagnostics, "catch-up ring notification check for inbox entry %d: %v\n", x.Seq, err)
 			continue
 		} else if recorded {
 			tracker.clear(x.DedupeKey)
+			if settled {
+				tracker.settle(key.SessionID, x.Seq)
+			}
 			continue
 		}
+		settled = false
 		active[x.DedupeKey] = struct{}{}
 		e.ringTracked(ctx, x, tracker)
 	}

@@ -193,7 +193,7 @@ func (e Env) keepGuardDeniedLocked(ctx context.Context, caller agent, session st
 	if err != nil || hub == "" {
 		return
 	}
-	entries, err := e.Store.HubInbox(hub.Dir())
+	entries, _, err := e.Store.QueryHubInbox(hub.Dir(), store.HubInboxQuery{Epic: cur.SessionID})
 	if err != nil {
 		return
 	}

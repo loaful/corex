@@ -238,7 +238,7 @@ func (e Env) handBackGateCandidate(session string) (stopGateCandidate, bool) {
 		return stopGateCandidate{}, false
 	}
 	if hub != "" {
-		entries, err := e.Store.HubInbox(hub.Dir())
+		entries, _, err := e.Store.QueryHubInbox(hub.Dir(), store.HubInboxQuery{Epic: session})
 		if err != nil {
 			return stopGateCandidate{}, false
 		}

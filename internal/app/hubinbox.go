@@ -343,11 +343,6 @@ func uniqueHandles(groups ...[]core.Handle) []core.Handle {
 	return out
 }
 
-// hubInbox is the inbox of the Hub directory dir (store.HubInbox).
-func (e Env) hubInbox(dir string) ([]store.HubInboxEntry, error) {
-	return e.Store.HubInbox(dir)
-}
-
 // HubInboxRequest is what `hub inbox` asks: the entries after Since, of one
 // Epic and one kind when given, at most Limit; with Wait, until one comes
 // or Wait passes.
@@ -400,23 +395,15 @@ func (e Env) ReadHubInbox(ctx context.Context, getenv func(string) string, r Hub
 	start := time.Now()
 	deadline, waiting := start.Add(r.Wait), false
 	for {
-		all, err := e.hubInbox(scope.hubDir)
+		items, truncated, err := e.Store.QueryHubInbox(scope.hubDir, store.HubInboxQuery{Since: r.Since, Epic: r.Epic, Kind: r.Kind, Limit: r.Limit})
 		if err != nil {
 			if waiting {
 				e.progress("the wait for the Hub inbox failed after %s", time.Since(start).Round(time.Second))
 			}
 			return page, err
 		}
-		for _, x := range all {
-			if x.Seq <= r.Since || r.Epic != "" && x.Epic != r.Epic || r.Kind != "" && x.Kind != r.Kind {
-				continue
-			}
-			if r.Limit > 0 && len(page.Items) == r.Limit {
-				page.Truncated = true
-				break
-			}
-			page.Items = append(page.Items, x)
-			page.NextSince = x.Seq
+		if len(items) > 0 {
+			page.Items, page.NextSince, page.Truncated = items, items[len(items)-1].Seq, truncated
 		}
 		if len(page.Items) > 0 || r.Wait <= 0 || !time.Now().Before(deadline) {
 			return e.inboxWaitEnded(page, waiting, start), nil
