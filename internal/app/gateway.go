@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/loaful/corex/internal/amq"
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/fsutil"
 	"github.com/loaful/corex/internal/store"
 )
 
@@ -125,22 +127,47 @@ func senderVerdict(p store.Provenance, committed bool) core.SenderVerdict {
 // concrete message id for admission (when claim is true), and still never
 // names a sender (Committed == false).
 func (e Env) judge(reader core.Endpoint, box amq.Box, fileID string, h amq.Header, links []core.Link, claim bool) (core.Decision, core.Endpoint, core.SenderVerdict, error) {
+	j, err := e.judgeMessage(reader, box, fileID, h, links, claim)
+	return j.d, j.from, j.verdict, err
+}
+
+// judgement is judge's answer with the provenance it was made from.
+type judgement struct {
+	d         core.Decision
+	from      core.Endpoint
+	verdict   core.SenderVerdict
+	p         store.Provenance
+	committed bool // p is the message's committed provenance
+}
+
+// judgeMessage is judge, also returning the provenance it judged by.
+func (e Env) judgeMessage(reader core.Endpoint, box amq.Box, fileID string, h amq.Header, links []core.Link, claim bool) (judgement, error) {
 	p, ok, committed, err := e.lookupProvenance(reader.Handle, box, fileID, h, claim)
 	if err != nil {
-		return core.Decision{}, core.Endpoint{}, core.SenderVerdict{}, err
+		return judgement{}, err
 	}
-	from, op := p.From, p.Operation(reader.Handle)
-	if !ok {
-		if from, err = e.endpointOf(core.Handle(h.From)); err != nil {
-			return core.Decision{}, core.Endpoint{}, core.SenderVerdict{}, err
-		}
-		op = core.Operation{Kind: core.OpSend, Unverified: true}
-	} else if op.Addressed == nil {
+	if ok {
+		d, from := decideByProvenance(reader, p, links)
+		return judgement{d: d, from: from, verdict: senderVerdict(p, committed), p: p, committed: committed}, nil
+	}
+	from, err := e.endpointOf(core.Handle(h.From))
+	if err != nil {
+		return judgement{}, err
+	}
+	op := core.Operation{Kind: core.OpSend, Unverified: true}
+	return judgement{d: core.CanExchange(from, reader, op, links), from: from, verdict: senderVerdict(p, false)}, nil
+}
+
+// decideByProvenance decides whether reader may see a message the adapter
+// sent as p records, with links as they are.
+func decideByProvenance(reader core.Endpoint, p store.Provenance, links []core.Link) (core.Decision, core.Endpoint) {
+	op := p.Operation(reader.Handle)
+	if op.Addressed == nil {
 		// The adapter sent it to others: it is in this inbox by no send of
 		// the adapter's.
 		op.Addressed = &core.Endpoint{}
 	}
-	return core.CanExchange(from, reader, op, links), from, senderVerdict(p, committed), nil
+	return core.CanExchange(p.From, reader, op, links), p.From
 }
 
 // lookupProvenance resolves message provenance for fileID in owner's box,
@@ -312,11 +339,24 @@ func (e Env) admitMail(ctx context.Context, rec agent) ([]admitted, error) {
 // and provenance verdict in one I/O pass, plus held unverified reminder-shaped
 // candidates deferred while a live parent Env.post has not yet settled
 // authoritative notice_id provenance (kept unread and unexposed).
+//
+// A message it admitted before by committed provenance is not read again
+// while neither its file nor its provenance file has changed (the admission
+// cache, store.AdmitCacheEntry): it is decided again from what was read,
+// with the links and reader as they are now, and read in full only when
+// that decision is not an allow.
 func (e Env) admitMailWithHeld(ctx context.Context, rec agent) ([]admitted, []admitted, error) {
 	root, h := e.Paths.Root(), string(rec.Handle)
 	ids, err := amq.Unread(root, h)
-	if err != nil || len(ids) == 0 {
+	if err != nil {
 		return nil, nil, err
+	}
+	cache := e.Store.AdmitCache(rec.Handle)
+	if len(ids) == 0 {
+		if len(cache) > 0 {
+			_ = e.Store.PutAdmitCache(rec.Handle, nil)
+		}
+		return nil, nil, nil
 	}
 	links, err := e.Store.Links()
 	if err != nil {
@@ -327,11 +367,20 @@ func (e Env) admitMailWithHeld(ctx context.Context, rec agent) ([]admitted, []ad
 		return nil, nil, err
 	}
 	var kept, held []admitted
+	var cached []store.AdmitCacheEntry
+	dirty := false
+	inbox := amq.Inbox(root, h)
 	for _, id := range ids {
+		if c, ok := cache[id]; ok {
+			if m, ok := e.admitCached(reader, links, filepath.Join(inbox, id+".md"), c); ok {
+				kept, cached = append(kept, m), append(cached, c)
+				continue
+			}
+		}
 		var d core.Decision
 		var from core.Endpoint
 		var verdict core.SenderVerdict
-		hdr, err := amq.ReadHeader(root, h, amq.BoxUnread, id)
+		hdr, file, err := amq.ReadHeaderKeyed(root, h, amq.BoxUnread, id)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
 			continue // drained or quarantined by another reader
@@ -343,8 +392,15 @@ func (e Env) admitMailWithHeld(ctx context.Context, rec agent) ([]admitted, []ad
 		case err != nil:
 			d = core.Decision{Reason: core.ReasonUnreadableHeader}
 		default:
-			if d, from, verdict, err = e.judge(reader, amq.BoxUnread, id, hdr, links, true); err != nil {
+			j, err := e.judgeMessage(reader, amq.BoxUnread, id, hdr, links, true)
+			if err != nil {
 				return nil, nil, err
+			}
+			d, from, verdict = j.d, j.from, j.verdict
+			if d.Allow && j.committed && hdr.ID == id {
+				if c, ok := e.admitCacheEntry(id, hdr, file, j.p); ok {
+					cached, dirty = append(cached, c), true
+				}
 			}
 		}
 		if d.Allow {
@@ -366,7 +422,42 @@ func (e Env) admitMailWithHeld(ctx context.Context, rec agent) ([]admitted, []ad
 			kept = append(kept, admitted{id: id, priority: hdr.Priority, passive: hdr.Passive(), readable: true, verdict: liveVerdict})
 		}
 	}
+	if dirty || len(cached) != len(cache) {
+		// Best effort, and only when it changed: the next gate reads the
+		// files of whatever is missing from it.
+		_ = e.Store.PutAdmitCache(rec.Handle, cached)
+	}
 	return kept, held, nil
+}
+
+// admitCached is the admission of the message at path from its cache entry
+// c: while the message file and its committed provenance file are the
+// versions c was read from, the decision made again from c's provenance
+// with links and reader as they are now. ok is false when either file
+// changed or the decision is not an allow; the gate then reads the files.
+func (e Env) admitCached(reader core.Endpoint, links []core.Link, path string, c store.AdmitCacheEntry) (admitted, bool) {
+	if k, err := fsutil.StatKey(path); err != nil || k != c.File {
+		return admitted{}, false
+	}
+	if k, err := e.Store.ProvenanceFileKey(c.ID); err != nil || k != c.ProvenanceFile {
+		return admitted{}, false
+	}
+	if d, _ := decideByProvenance(reader, c.Provenance, links); !d.Allow {
+		return admitted{}, false
+	}
+	return admitted{id: c.ID, priority: c.Priority, passive: c.Passive, readable: true, verdict: senderVerdict(c.Provenance, true)}, true
+}
+
+// admitCacheEntry is the cache entry of message id, admitted by its
+// committed provenance p from header hdr read from file version file: the
+// provenance file is read once more for its version, and only a record
+// equal to p is cached.
+func (e Env) admitCacheEntry(id string, hdr amq.Header, file fsutil.FileKey, p store.Provenance) (store.AdmitCacheEntry, bool) {
+	again, key, ok, err := e.Store.CommittedProvenanceKeyed(id)
+	if err != nil || !ok || !reflect.DeepEqual(again, p) {
+		return store.AdmitCacheEntry{}, false
+	}
+	return store.AdmitCacheEntry{ID: id, File: file, ProvenanceFile: key, Priority: hdr.Priority, Passive: hdr.Passive(), Provenance: p}, true
 }
 
 // errReaderMoved is an arrival gate whose reader was moved, or replaced,
