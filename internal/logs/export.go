@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -233,6 +234,27 @@ func (d *destination) stateStat() (unix.Stat_t, bool, error) {
 		return unix.Stat_t{}, false, err
 	}
 	return state, true, nil
+}
+
+// dirSearchFlags opens a directory for traversal and fstat without requiring
+// read permission: O_SEARCH on Darwin and O_PATH on Linux.
+var dirSearchFlags = openDirSearchFlags()
+
+func openDirSearchFlags() int {
+	const (
+		darwinOSearch = 0x40100000 // <sys/fcntl.h> O_SEARCH (O_EXEC | O_DIRECTORY)
+		linuxOPath    = 0x200000   // <asm-generic/fcntl.h> O_PATH (010000000)
+	)
+	switch runtime.GOOS {
+	case "darwin":
+		return darwinOSearch | unix.O_DIRECTORY | unix.O_CLOEXEC
+	case "linux":
+		switch runtime.GOARCH {
+		case "amd64", "arm64", "386", "arm", "riscv64", "ppc64le", "s390x", "mips64":
+			return linuxOPath | unix.O_DIRECTORY | unix.O_CLOEXEC
+		}
+	}
+	return unix.O_RDONLY | unix.O_DIRECTORY | unix.O_CLOEXEC
 }
 
 func sameFile(a, b unix.Stat_t) bool {
