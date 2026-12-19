@@ -123,9 +123,9 @@ corex agent join design            # claim design for this session and lead it
 ```
 
 The one crew is `design`: architects argue a design to a decision. A session
-works as one crew. Role prompts and crew conventions are built into the
-binary; a project's `.agents/crews/` and `~/.config/corex/crews/` set
-only `routing.toml`. Which crew an Epic gets is the personal agent's call
+works as one crew. Role prompts and crew conventions are built in; a
+project's `.agents/crews/` and `~/.config/corex/crews/` add crews, roles,
+and `routing.toml`. Which crew an Epic gets is the personal agent's call
 (`crew show --role personal --text`).
 
 In a Hub, a question the user wants to watch in a pane is a consult (the

@@ -11,11 +11,24 @@
 //	members: implementer, reviewer
 //	--- roles/<role>.md holds the role prompts used
 //
-// in any session. Every crew and prompt is built in: the binary is their one
-// source, so upgrading it updates what agents read. The project's
-// .agents/crews (from the agent's directory upwards) and the user's
-// ~/.config/corex/crews set only routing.toml (routing.go); a
-// prompt file in either is not read.
+// in any session. The built-in crews and roles ship in the binary, so
+// upgrading it updates what agents read. The project's .agents/crews (from
+// the agent's directory upwards) and the user's ~/.config/corex/crews add to
+// them, highest first (local.go):
+//
+//   - a crew or role no built-in one names is read from the first local
+//     layer that has it, whole;
+//   - a local file for a built-in crew or role adds to it: the built-in text
+//     comes first and stays whole, the local text follows under a heading
+//     naming its file, and a built-in crew's lead and members stay its own;
+//   - a protected role (personal, consultant: Protected) is built in only,
+//     and a local file for it is never read;
+//   - a local file is read only when it is a regular file inside its layer
+//     (symbolic links resolved), owned by the user and writable by no one
+//     else, and at most MaxPrompt bytes; any other is skipped and listed by
+//     Ignored.
+//
+// routing.toml is read from every layer (routing.go).
 package crew
 
 import (
@@ -43,11 +56,15 @@ const Conventions = "team-conventions.md"
 // goal.md describes a mission (Runner's format).
 var notRoles = map[string]bool{Conventions: true, "goal.md": true, "readme.md": true}
 
-// Prompt is a prompt file's text and where it came from.
+// Prompt is a prompt's text and where it came from.
 type Prompt struct {
 	Text string
-	// Path is the file read; empty for a built-in prompt.
+	// Path is the file read for a prompt that is local whole; empty for a
+	// built-in prompt, with or without additions.
 	Path string
+	// Additions is the local file whose text follows the built-in prompt's;
+	// empty for none.
+	Additions string
 }
 
 // Layer is one directory of crews.
@@ -89,20 +106,51 @@ type Crew struct {
 	Conventions Prompt
 }
 
-// Crew returns crew name: its header and its conventions without it.
+// Crew returns crew name: its header and its conventions without it. A
+// built-in crew keeps its own header; a local conventions file for it adds
+// text and may declare nothing. A local crew's header may name no
+// protected role.
 func (l Library) Crew(name string) (Crew, bool, error) {
-	if name == "" {
+	if name == "" || Name(name) != name {
 		return Crew{}, false, nil
 	}
-	p, ok, err := l.prose().find(path.Join(name, Conventions))
-	if !ok || err != nil {
-		return Crew{}, ok, err
+	file := path.Join(name, Conventions)
+	base, ok, err := l.prose().find(file)
+	if err != nil {
+		return Crew{}, false, err
+	}
+	local, lok, err := l.local().find(file)
+	if err != nil {
+		return Crew{}, false, err
+	}
+	if !ok && !lok {
+		return Crew{}, false, nil
 	}
 	c := Crew{Name: name}
-	if c.Lead, c.Members, p.Text, err = parseHeader(p.Text); err != nil {
-		return Crew{}, false, fmt.Errorf("%s: %w", path.Join(name, Conventions), err)
+	if ok {
+		if c.Lead, c.Members, base.Text, err = parseHeader(base.Text); err != nil {
+			return Crew{}, false, fmt.Errorf("%s: %w", file, err)
+		}
 	}
-	c.Conventions = p
+	if lok {
+		lead, members, text, err := parseHeader(local.Text)
+		if err != nil {
+			return Crew{}, false, fmt.Errorf("%s: %w", local.Path, err)
+		}
+		local.Text = text
+		if ok && (lead != "" || len(members) > 0) {
+			return Crew{}, false, fmt.Errorf("%s: crew %s is built in, so its lead and members are its own: a local %s adds text and declares nothing", local.Path, name, Conventions)
+		}
+		for _, r := range append([]string{lead}, members...) {
+			if r != "" && Protected(r) {
+				return Crew{}, false, fmt.Errorf("%s: a crew may not name role %s, which never joins a crew", local.Path, r)
+			}
+		}
+		if !ok {
+			c.Lead, c.Members = lead, members
+		}
+	}
+	c.Conventions = layered(base, ok, local, lok)
 	return c, true, nil
 }
 
@@ -148,21 +196,53 @@ func parseHeader(text string) (lead string, members []string, body string, err e
 }
 
 // Role returns the prompt for role in crew: the crew's own, else the shared
-// one. crew may be empty (a tab that names no crew).
+// one, built in first, with a local file adding to it or, for a role no
+// built-in prompt names, standing alone. crew may be empty (a tab that names
+// no crew). A protected role's prompt is built in only.
 func (l Library) Role(crew, role string) (Prompt, bool, error) {
-	if role == "" {
+	if role == "" || Name(role) != role || crew != "" && Name(crew) != crew {
 		return Prompt{}, false, nil
 	}
-	lib := l.prose()
+	base, ok, err := l.prose().role(crew, role)
+	if err != nil || Protected(role) {
+		return base, ok, err
+	}
+	local, lok, err := l.local().role(crew, role)
+	if err != nil {
+		return Prompt{}, false, err
+	}
+	return layered(base, ok, local, lok), ok || lok, nil
+}
+
+// Protected reports whether role's prompt is built in only: a role that
+// never joins a crew (core.RoleCaps), the personal agent and the
+// consultant, which hold the user's own authority.
+func Protected(role string) bool { return !core.RoleCaps(role).Crew() }
+
+// role is the first of crew/<role>.md and roles/<role>.md in l's layers:
+// a crew's own file in any layer before a shared one.
+func (l Library) role(crew, role string) (Prompt, bool, error) {
 	if crew != "" && !notRoles[role+".md"] {
-		if p, ok, err := lib.find(path.Join(crew, role+".md")); ok || err != nil {
+		if p, ok, err := l.find(path.Join(crew, role+".md")); ok || err != nil {
 			return p, ok, err
 		}
 	}
-	return lib.find(path.Join("roles", role+".md"))
+	return l.find(path.Join("roles", role+".md"))
 }
 
-// prose is the layers prompts are read from: the built-in one alone.
+// layered is a built-in prompt with a local one added after it, either
+// alone, or nothing.
+func layered(base Prompt, ok bool, local Prompt, lok bool) Prompt {
+	switch {
+	case ok && lok:
+		return Prompt{Text: base.Text + "\n\n## Local additions (" + local.Path + ")\n\n" + local.Text, Additions: local.Path}
+	case lok:
+		return local
+	}
+	return base
+}
+
+// prose is the built-in layers, read through their FS.
 func (l Library) prose() Library {
 	var out Library
 	for _, layer := range l {
@@ -173,8 +253,28 @@ func (l Library) prose() Library {
 	return out
 }
 
+// local is the layers on disk, read through readLocal.
+func (l Library) local() Library {
+	var out Library
+	for _, layer := range l {
+		if layer.Dir != "" {
+			out = append(out, layer)
+		}
+	}
+	return out
+}
+
+// find is the first layer's file name: a built-in one read through its
+// FS, a local one through readLocal, which skips a file it may not read.
 func (l Library) find(name string) (Prompt, bool, error) {
 	for _, layer := range l {
+		if layer.Dir != "" {
+			p, ok, _, err := layer.readLocal(name)
+			if ok || err != nil {
+				return p, ok, err
+			}
+			continue
+		}
 		b, err := fs.ReadFile(layer.FS, name)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
@@ -182,11 +282,7 @@ func (l Library) find(name string) (Prompt, bool, error) {
 		if err != nil {
 			return Prompt{}, false, err
 		}
-		p := Prompt{Text: strings.TrimSpace(string(b))}
-		if layer.Dir != "" {
-			p.Path = filepath.Join(layer.Dir, filepath.FromSlash(name))
-		}
-		return p, true, nil
+		return Prompt{Text: strings.TrimSpace(string(b))}, true, nil
 	}
 	return Prompt{}, false, nil
 }
@@ -203,51 +299,77 @@ type Entry struct {
 	Conventions bool
 }
 
-// List names every crew and shared role, all built in.
+// List names every crew and shared role: the built-in ones, then those the
+// local layers add, each once. A crew's Layer is where its conventions come
+// from (built-in, or the first local layer that has them); a role a local
+// layer adds to a crew is listed with it. Files Ignored names are left out.
 func (l Library) List() ([]Entry, error) {
-	seen := map[string]bool{}
-	var out []Entry
-	for _, layer := range l.prose() {
+	byCrew := map[string]*Entry{}
+	var order []string
+	for _, layer := range append(l.prose(), l.local()...) {
 		dirs, err := fs.ReadDir(layer.FS, ".")
+		if errors.Is(err, fs.ErrNotExist) && layer.Dir != "" {
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
 		for _, d := range dirs {
-			if !d.IsDir() {
+			if !d.IsDir() || layer.Dir != "" && Name(d.Name()) != d.Name() {
 				continue
 			}
 			crew := d.Name()
 			if crew == "roles" {
 				crew = ""
 			}
-			e := Entry{Crew: crew, Layer: layer.Name}
 			files, err := fs.ReadDir(layer.FS, d.Name())
 			if err != nil {
 				return nil, err
 			}
+			e := byCrew[crew]
 			for _, f := range files {
-				name := strings.ToLower(f.Name())
-				switch {
-				case f.IsDir() || !strings.HasSuffix(name, ".md"):
-				case name == Conventions:
-					e.Conventions = !seen[crew+"/"+Conventions]
-					seen[crew+"/"+Conventions] = true
-				case (crew == "" || !notRoles[name]) && !seen[crew+"/"+name]:
-					seen[crew+"/"+name] = true
-					e.Roles = append(e.Roles, strings.TrimSuffix(name, ".md"))
+				name := f.Name()
+				if f.IsDir() || !strings.HasSuffix(name, ".md") {
+					continue
 				}
-			}
-			if e.Conventions {
-				c, _, err := l.Crew(crew)
-				if err != nil {
-					return nil, err
+				if layer.Dir != "" {
+					if _, ok, _, err := layer.readLocal(path.Join(d.Name(), name)); err != nil {
+						return nil, err
+					} else if !ok {
+						continue
+					}
 				}
-				e.Lead, e.Members = c.Lead, c.Members
-			}
-			if len(e.Roles) > 0 || e.Conventions {
-				out = append(out, e)
+				role := strings.TrimSuffix(strings.ToLower(name), ".md")
+				isConv := strings.ToLower(name) == Conventions
+				isRole := !isConv && (crew == "" || !notRoles[strings.ToLower(name)]) && (layer.Dir == "" || Name(role) == role && !Protected(role))
+				if !isConv && !isRole {
+					continue
+				}
+				if e == nil {
+					e = &Entry{Crew: crew, Layer: layer.Name}
+					byCrew[crew] = e
+					order = append(order, crew)
+				}
+				if isConv {
+					e.Conventions = true
+				} else if !slices.Contains(e.Roles, role) {
+					e.Roles = append(e.Roles, role)
+				}
 			}
 		}
+	}
+	out := make([]Entry, 0, len(order))
+	for _, crew := range order {
+		e := byCrew[crew]
+		slices.Sort(e.Roles)
+		if e.Conventions {
+			c, _, err := l.Crew(crew)
+			if err != nil {
+				return nil, err
+			}
+			e.Lead, e.Members = c.Lead, c.Members
+		}
+		out = append(out, *e)
 	}
 	slices.SortStableFunc(out, func(a, b Entry) int { return cmp.Compare(a.Crew, b.Crew) })
 	return out, nil
