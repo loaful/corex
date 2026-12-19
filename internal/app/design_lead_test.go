@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -253,12 +254,9 @@ func TestDesignBrief(t *testing.T) {
 				"--kind brainstorm",
 				"`spec.md`", "`NN-<slug>.md`", "never in the repository",
 				"lint_goal.py",
-				"closing round", "`spec.md` path and its sha256", "`sign-off <sha256>` or a dissent of at most five lines",
-				"only to fix located factual errors, every one known in a single revision, never for a policy dissent",
-				"at most three revisions, and each revision needs a new round on its new sha256",
-				"After the round on the last revision `spec.md` is final", "each factual error still open, verbatim, as a known defect",
+				"Close and report exactly as the conventions' Close and Report steps say",
 				"corex epic handback @",
-				"--artifact spec.md=@",
+				"--artifact spec.md=@<draft dir>/spec.r<N>.md", "`spec.md` is the last round's snapshot",
 				goal,
 			} {
 				if !strings.Contains(brief, want) {
@@ -274,5 +272,46 @@ func TestDesignBrief(t *testing.T) {
 	// Every other crew's lead still runs the goal without a /goal prefix.
 	if b := leadBrief(epicGrant{goal: "/g.md"}, "dev", "/repo"); !strings.HasPrefix(b, "Load skill run-goal") {
 		t.Errorf("a dev lead's brief: %q", b)
+	}
+}
+
+// The design crew's conventions are the one copy of the closing-round and
+// report rules: the design lead's brief names their steps and restates none
+// of them, so the two cannot drift (they had, between team-conventions.md
+// and this brief). Each rule below is checked to be in the conventions, so
+// the list cannot go stale while the brief stays clean.
+func TestDesignBriefDefersCloseRulesToTheConventions(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	conv, ok, err := crew.Load("").Conventions(designCrew)
+	if err != nil || !ok {
+		t.Fatalf("design conventions: ok=%v err=%v", ok, err)
+	}
+	for _, step := range strings.Split(designCloseSteps, " and ") {
+		if !regexp.MustCompile(`(?m)^\d+\. ` + regexp.QuoteMeta(step) + `\. `).MatchString(conv.Text) {
+			t.Errorf("the brief points at the conventions' %q step, but they number no such step", step)
+		}
+	}
+	for _, b := range []string{
+		designBrief(epicGrant{goal: "/g/brief.md"}, "/repo"),
+		designBrief(epicGrant{piped: true}, "/repo"),
+		designBrief(epicGrant{asked: "pick a queue"}, "/repo"),
+	} {
+		if !strings.Contains(b, designCloseSteps) {
+			t.Errorf("the design brief does not point at the conventions' %s steps: %q", designCloseSteps, b)
+		}
+		for _, rule := range []string{
+			"sign-off", "dissent of at most five lines", "located factual error", "After three revisions",
+			"never edited after", "--notify wake", "known defect", "contested splits", "message ID",
+		} {
+			if !strings.Contains(conv.Text, rule) {
+				t.Errorf("the conventions no longer say %q; update this list", rule)
+			}
+			if strings.Contains(b, rule) {
+				t.Errorf("the design brief restates the conventions' rule %q: %q", rule, b)
+			}
+		}
+		if strings.Contains(b, "sha256") {
+			t.Errorf("the design brief still asks for a sha256: %q", b)
+		}
 	}
 }
