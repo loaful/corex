@@ -266,15 +266,10 @@ PinMatches(s, p) ==
     IF p = NOPIN THEN TRUE
     ELSE s = PrimarySession /\ storedHBSeq = p[1] /\ storedHBDigest = p[2]
 
-\* LatestPinMatches(s, p): the lifecycle's latest hand-back of s is the one
-\* p names: what closedAlready checks a pinned request against.
-LatestPinMatches(s, p) ==
-    IF p = NOPIN THEN TRUE
-    ELSE s = PrimarySession /\ LatestHBSeq = p[1] /\ lcHBDigest[p[1]] = p[2]
-
 \* HandBackPublished(s): the lifecycle's latest hand-back of s, when it lists
 \* one, is the published one (refuseStaleHandBack's hand_back_unpublished,
-\* checked at every grant revision).
+\* checked at every grant revision, and for a pinned close with no grant
+\* too; the model's Epic always has one).
 HandBackPublished(s) ==
     IF s # PrimarySession \/ LatestHBSeq = 0 THEN TRUE
     ELSE storedHBSeq = LatestHBSeq /\ storedHBDigest = lcHBDigest[LatestHBSeq]
@@ -1242,7 +1237,8 @@ HandBackStoreListed ==
 \* is refused (op_id_reused). A replay checks the record's pin against the
 \* published hand-back before it writes anything (replayClose); a new close
 \* checks p before it records the op (closeEpic); closedAlready checks p
-\* against the lifecycle's latest hand-back before it records the op closed.
+\* against the published hand-back too, before it records the op closed, so
+\* the op's replay answers the same.
 \* Maps to close.go:194-270, 390-528, epic_lifecycle.go:369-512, 651-668.
 CloseStartWithOp(cid, s, p) ==
     /\ epicLock = "free"
@@ -1279,7 +1275,7 @@ CloseStartWithOp(cid, s, p) ==
           /\ closeOpPin' = [closeOpPin EXCEPT ![cid] = p]
           /\ IF lcState[s] = "closed"
              THEN \* closedAlready (close.go:390-428)
-                  /\ LatestPinMatches(s, p)
+                  /\ PinMatches(s, p)
                   /\ closeOpState' = [closeOpState EXCEPT ![cid] = "closed"]
                   /\ closeOpSess' = [closeOpSess EXCEPT ![cid] = s]
                   /\ closeOpLinks' = closeOpLinks
