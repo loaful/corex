@@ -54,3 +54,34 @@ func TestExportRefusesTheStateDirectoryByIdentity(t *testing.T) {
 		t.Errorf("bundle: %v", err)
 	}
 }
+
+// An --out directory outside the state directory when it was checked, then
+// renamed into it before the bundle is written, gets no bundle: the opened
+// directory's ancestry is checked again right before the file is made.
+func TestExportRefusesADirectoryMovedIntoTheStateDirectory(t *testing.T) {
+	base := t.TempDir()
+	state := filepath.Join(base, "state")
+	outside := filepath.Join(base, "outside")
+	for _, p := range []string{filepath.Join(state, "logs"), outside} {
+		if err := os.MkdirAll(p, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dest, err := openOut(filepath.Join(outside, "bundle.tar.gz"), state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dest.close()
+	moved := filepath.Join(state, "logs", "moved")
+	if err := os.Rename(outside, moved); err != nil {
+		t.Fatal(err)
+	}
+	_, err = dest.write(Manifest{})
+	var f *fault.Error
+	if !errors.As(err, &f) || f.Code != fault.FailedPrecondition || f.Details["reason"] != "inside_state_dir" {
+		t.Errorf("write after the move: %v, want failed_precondition inside_state_dir", err)
+	}
+	if _, err := os.Lstat(filepath.Join(moved, "bundle.tar.gz")); !os.IsNotExist(err) {
+		t.Errorf("the bundle was written inside the state directory: %v", err)
+	}
+}

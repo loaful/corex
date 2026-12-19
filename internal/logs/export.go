@@ -11,11 +11,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/loaful/corex/internal/fault"
 	"github.com/loaful/corex/internal/fsutil"
 	"github.com/loaful/corex/internal/out"
+	"golang.org/x/sys/unix"
 )
 
 // ExportRequest asks for a debug bundle of the logs in Dir.
@@ -69,7 +71,7 @@ func Export(r ExportRequest) (ExportResult, error) {
 	if err != nil {
 		return ExportResult{}, err
 	}
-	defer dest.root.Close()
+	defer dest.close()
 	files, err := r.Query.files(r.Logs)
 	if err != nil {
 		return ExportResult{}, err
@@ -129,9 +131,21 @@ func Export(r ExportRequest) (ExportResult, error) {
 // destination is the bundle's place: its directory, opened once, and its
 // name there. Every check and the write go through the opened directory.
 type destination struct {
-	root *os.Root
-	name string
-	path string // as the user named it, made absolute
+	root     *os.Root
+	dir      *os.File // the same directory, for walking its ancestors
+	name     string
+	path     string // as the user named it, made absolute
+	stateAbs string
+}
+
+func (d *destination) close() {
+	d.dir.Close()
+	d.root.Close()
+}
+
+func (d *destination) inside() error {
+	return fault.New(fault.FailedPrecondition, "--out %s is inside the state directory %s; write the bundle elsewhere", d.path, d.stateAbs).
+		With("reason", "inside_state_dir").With("path", d.path)
 }
 
 // openOut opens out's directory and checks the bundle may be made there:
@@ -144,75 +158,81 @@ func openOut(out, stateHome string) (*destination, error) {
 	if err != nil {
 		return nil, err
 	}
-	dir, name := filepath.Dir(abs), filepath.Base(abs)
-	inside := func() error {
-		return fault.New(fault.FailedPrecondition, "--out %s is inside the state directory %s; write the bundle elsewhere", abs, stateHome).
-			With("reason", "inside_state_dir").With("path", abs)
-	}
 	stateAbs, err := filepath.Abs(stateHome)
 	if err != nil {
 		return nil, err
 	}
+	d := &destination{name: filepath.Base(abs), path: abs, stateAbs: stateAbs}
 	if fsutil.ContainsPath(stateAbs, abs) {
-		return nil, inside() // the state directory need not exist yet
+		return nil, d.inside() // the state directory need not exist yet
 	}
-	root, err := os.OpenRoot(dir)
-	if err != nil {
+	dir := filepath.Dir(abs)
+	if d.root, err = os.OpenRoot(dir); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, fault.New(fault.InvalidInput, "--out %s: its directory does not exist", abs).With("path", abs)
 		}
 		return nil, err
 	}
-	d := &destination{root: root, name: name, path: abs}
-	fail := func(err error) (*destination, error) {
-		root.Close()
+	if d.dir, err = d.root.Open("."); err != nil {
+		d.root.Close()
 		return nil, err
 	}
-	state, err := os.Stat(stateAbs)
-	if err == nil {
-		in, err := d.within(dir, state)
-		if err != nil {
-			return fail(err)
-		}
-		if in {
-			return fail(inside())
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return fail(err)
+	if err := d.check(); err != nil {
+		d.close()
+		return nil, err
 	}
-	if _, err := root.Lstat(name); err == nil {
-		return fail(existsError(abs))
+	if _, err := d.root.Lstat(d.name); err == nil {
+		d.close()
+		return nil, existsError(abs)
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return fail(err)
+		d.close()
+		return nil, err
 	}
 	return d, nil
 }
 
-// within reports whether the opened directory (at dir), or the name in it,
-// is state or lies below it, by file identity.
-func (d *destination) within(dir string, state os.FileInfo) (bool, error) {
-	if named, err := d.root.Lstat(d.name); err == nil && os.SameFile(named, state) {
-		return true, nil
+// check refuses (failed_precondition) when the opened directory, or the
+// name in it, is the state directory or lies below it. It walks the opened
+// directory's own ancestors (.. after ..), never its path, so a directory
+// renamed into the state directory after it was opened is caught.
+func (d *destination) check() error {
+	var state unix.Stat_t
+	if err := unix.Stat(d.stateAbs, &state); errors.Is(err, unix.ENOENT) {
+		return nil
+	} else if err != nil {
+		return err
 	}
-	opened, err := d.root.Stat(".")
-	if err != nil {
-		return false, err
-	}
-	real, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		return false, err
-	}
-	// The walk is over the path's directories: it must start at the very
-	// directory opened.
-	if st, err := os.Stat(real); err != nil || !os.SameFile(st, opened) {
-		return false, fault.New(fault.Conflict, "--out's directory %s changed while it was checked; try again", dir).With("reason", "out_dir_changed")
-	}
-	for p := real; ; p = filepath.Dir(p) {
-		if st, err := os.Stat(p); err == nil && os.SameFile(st, state) {
-			return true, nil
+	if named, err := d.root.Lstat(d.name); err == nil {
+		if st, ok := named.Sys().(*syscall.Stat_t); ok && uint64(st.Dev) == uint64(state.Dev) && uint64(st.Ino) == uint64(state.Ino) {
+			return d.inside()
 		}
-		if filepath.Dir(p) == p {
-			return false, nil
+	}
+	fd, err := unix.Dup(int(d.dir.Fd()))
+	if err != nil {
+		return err
+	}
+	defer func() { unix.Close(fd) }()
+	for {
+		var st unix.Stat_t
+		if err := unix.Fstat(fd, &st); err != nil {
+			return err
+		}
+		if uint64(st.Dev) == uint64(state.Dev) && st.Ino == state.Ino {
+			return d.inside()
+		}
+		parent, err := unix.Openat(fd, "..", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+		if err != nil {
+			return err
+		}
+		var ps unix.Stat_t
+		if err := unix.Fstat(parent, &ps); err != nil {
+			unix.Close(parent)
+			return err
+		}
+		unix.Close(fd)
+		fd = parent
+		if uint64(ps.Dev) == uint64(st.Dev) && ps.Ino == st.Ino {
+			return nil // the filesystem's root: its .. is itself
 		}
 	}
 }
@@ -236,9 +256,13 @@ func tildeHome(path, home string) string {
 }
 
 // write creates the bundle in the opened directory (O_EXCL, 0600) and
-// writes the archive to it, removing it through the same directory on any
-// failure; it returns the archive's size.
+// writes the archive to it, checking the directory's ancestry again right
+// before the file is made and after it is written; on any failure the file
+// is removed through the same directory. It returns the archive's size.
 func (d *destination) write(m Manifest) (int64, error) {
+	if err := d.check(); err != nil {
+		return 0, err
+	}
 	f, err := d.root.OpenFile(d.name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if errors.Is(err, os.ErrExist) {
 		return 0, existsError(d.path)
@@ -264,6 +288,9 @@ func (d *destination) write(m Manifest) (int64, error) {
 		return 0, err
 	}
 	if err := f.Close(); err != nil {
+		return 0, err
+	}
+	if err := d.check(); err != nil {
 		return 0, err
 	}
 	ok = true
