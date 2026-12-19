@@ -1610,7 +1610,7 @@ hears. A `turn_error` flags the agent (`store.TurnError` `At` / `By` at
 watchdog's `store.HealthMark` so hooks need no lock) so it is passed over as a
 recipient (and every skipped flagged owner's model family is excluded from the
 cross-family fallback); its next `SessionStart`, `UserPromptSubmit`,
-`PreInvocation`, or normal stop removes the flag, and it expires after 15
+`PreInvocation`, or normal stop removes the flag, and it expires after 45
 minutes. Codex runs Stop after a turn that wrote no row too, and its rollout
 then still ends in the earlier turn's error: the Stop hook notes the error
 row it told for the agent run (`codex-error/<handle>.json`, the hook's own
