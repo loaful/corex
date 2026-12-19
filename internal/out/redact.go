@@ -74,21 +74,80 @@ func textRules(s string) string {
 
 // LineRedactor redacts a text one line at a time, as Redact would redact
 // the whole text: a private key block that opens on one line hides every
-// line up to the one that closes it. The zero value is ready.
-type LineRedactor struct{ inKey bool }
+// line up to the one that closes it. A key block whose BEGIN is not in the
+// text (rotated away) fails closed: lines that look like a key's body are
+// held until what follows decides them, and when an END comes with no
+// BEGIN open, they and the END are hidden. Lines are handed to emit in
+// order, with the tag each came with, possibly after later lines were
+// given. The zero value is ready.
+type LineRedactor[T any] struct {
+	inKey bool
+	held  []heldLine[T]
+}
 
-// Line is line (without its newline) redacted.
-func (r *LineRedactor) Line(line string) string {
+type heldLine[T any] struct {
+	line string
+	tag  T
+}
+
+// maxHeld bounds the body-looking lines held at once; past it the oldest
+// is decided as ordinary text (no private key body is this long).
+const maxHeld = 512
+
+var keyBodyRe = regexp.MustCompile(`^[A-Za-z0-9+/=]+$`)
+
+// Line takes line (without its newline) and hands what it can decide to
+// emit.
+func (r *LineRedactor[T]) Line(line string, tag T, emit func(T, string)) {
 	if r.inKey {
-		loc := keyEndRe.FindStringIndex(line)
-		if loc == nil {
-			return "<redacted>"
-		}
-		r.inKey = false
-		return "<redacted>" + r.Line(line[loc[1]:])
+		emit(tag, r.inside(line))
+		return
 	}
+	if body := strings.TrimSuffix(line, "\r"); keyBodyRe.MatchString(body) && (len(body) >= 16 || len(r.held) > 0) {
+		r.held = append(r.held, heldLine[T]{line, tag})
+		if len(r.held) > maxHeld {
+			emit(r.held[0].tag, Redact(r.held[0].line))
+			r.held = r.held[1:]
+		}
+		return
+	}
+	if end := keyEndRe.FindStringIndex(line); end != nil {
+		if begin := keyBeginRe.FindStringIndex(line); begin == nil || begin[0] > end[0] {
+			// An END with no BEGIN open: what was held was its body.
+			for _, h := range r.held {
+				emit(h.tag, placeholder)
+			}
+			r.held = nil
+			r.inKey = true
+			emit(tag, r.inside(line))
+			return
+		}
+	}
+	r.Reset(emit)
 	r.inKey = keyOpen(line)
-	return Redact(line)
+	emit(tag, Redact(line))
+}
+
+// Reset decides every held line as ordinary text and forgets an open key
+// block: what follows starts a new entry.
+func (r *LineRedactor[T]) Reset(emit func(T, string)) {
+	for _, h := range r.held {
+		emit(h.tag, Redact(h.line))
+	}
+	r.held = nil
+	r.inKey = false
+}
+
+// inside is a line of an open key block: hidden up to its END, the rest
+// redacted (and opening another block, perhaps).
+func (r *LineRedactor[T]) inside(line string) string {
+	loc := keyEndRe.FindStringIndex(line)
+	if loc == nil {
+		return placeholder
+	}
+	rest := line[loc[1]:]
+	r.inKey = keyOpen(rest)
+	return placeholder + Redact(rest)
 }
 
 // keyOpen reports whether s opens a private key block it does not close.

@@ -87,15 +87,34 @@ func TestRedactKeepsOrdinaryLines(t *testing.T) {
 	}
 }
 
+// redactLines runs lines through one LineRedactor and returns what it
+// emitted, in order, by line.
+func redactLines(t *testing.T, lines ...string) []string {
+	t.Helper()
+	var r LineRedactor[int]
+	got := make([]string, len(lines))
+	next := 0
+	emit := func(i int, text string) {
+		if i != next {
+			t.Fatalf("line %d emitted before line %d", i, next)
+		}
+		got[i] = text
+		next++
+	}
+	for i, l := range lines {
+		r.Line(l, i, emit)
+	}
+	r.Reset(emit)
+	if next != len(lines) {
+		t.Fatalf("%d of %d lines emitted", next, len(lines))
+	}
+	return got
+}
+
 // A private key block that spans lines hides every line of it when the
 // text is redacted one line at a time.
 func TestLineRedactorCarriesAKeyBlock(t *testing.T) {
-	var r LineRedactor
-	lines := []string{"before token=x1", "-----BEGIN EC PRIVATE KEY-----", "MHcCAQEEIBody1", "Body2Body2", "-----END EC PRIVATE KEY----- after password=x2", "plain"}
-	var got []string
-	for _, l := range lines {
-		got = append(got, r.Line(l))
-	}
+	got := redactLines(t, "before token=x1", "-----BEGIN EC PRIVATE KEY-----", "MHcCAQEEIBody1", "Body2Body2", "-----END EC PRIVATE KEY----- after password=x2", "plain")
 	joined := strings.Join(got, "\n")
 	for _, secret := range []string{"x1", "MHcCAQEEIBody1", "Body2Body2", "x2"} {
 		if strings.Contains(joined, secret) {
@@ -106,9 +125,23 @@ func TestLineRedactorCarriesAKeyBlock(t *testing.T) {
 		t.Errorf("lines %q", got)
 	}
 	// A block cut short hides the rest of the text.
-	var cut LineRedactor
-	if a, b := cut.Line("x -----BEGIN PRIVATE KEY----- MIIE"), cut.Line("MIIEmore"); strings.Contains(a+b, "MIIE") {
-		t.Errorf("cut block leaked: %q %q", a, b)
+	if got := redactLines(t, "x -----BEGIN PRIVATE KEY----- MIIE", "MIIEmore"); strings.Contains(got[0]+got[1], "MIIE") {
+		t.Errorf("cut block leaked: %q", got)
+	}
+}
+
+// A key block whose BEGIN is gone fails closed: the body-looking lines
+// before an END with no BEGIN, and the END, are hidden; body-looking lines
+// that reach no END, and ordinary lines, are shown.
+func TestLineRedactorHidesABodyBeforeAnOrphanEnd(t *testing.T) {
+	body1, body2 := "MIIEowIBAAKCAQEAorphanBodyLine0001", "QyZXYAbC+/ab=="
+	got := redactLines(t, "plain before", body1, body2, "-----END RSA PRIVATE KEY----- then token=x3", "after")
+	if got[0] != "plain before" || got[1] != "<redacted>" || got[2] != "<redacted>" || got[3] != "<redacted> then token=<redacted>" || got[4] != "after" {
+		t.Errorf("lines %q", got)
+	}
+	// No END follows: a base64-looking line is just a line.
+	if got := redactLines(t, "plain", body1, "next plain"); got[1] != body1 {
+		t.Errorf("lines %q", got)
 	}
 }
 

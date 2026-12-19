@@ -301,3 +301,58 @@ func TestShowAndExportRedactJSONByStructure(t *testing.T) {
 		}
 	}
 }
+
+// A key block that spans more than one rotation, written as appendCapped
+// writes it (a 35-byte cap): its BEGIN is gone, its body runs across
+// hooks.log.1 and hooks.log, and its END is in hooks.log. The body and the
+// END stay hidden however the files are selected; a body after a BEGIN in
+// the same pair that never reaches an END stays hidden too.
+func TestKeyBlockAcrossTwoRotationsFailsClosed(t *testing.T) {
+	write := func(dir string, lines ...string) {
+		t.Helper()
+		for _, l := range lines {
+			if err := appendCapped(filepath.Join(dir, "hooks.log"), []byte(l), 35, lockWait); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	show := func(dir string, names []string) string {
+		t.Helper()
+		d := openDir(t, dir)
+		lines, _, err := d.Show(Query{Names: names})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var b strings.Builder
+		for _, l := range lines {
+			b.WriteString(l.File + ": " + l.Text + "\n")
+		}
+		res, err := Export(ExportRequest{Logs: d, StateHome: filepath.Join(t.TempDir(), "state"), Out: filepath.Join(t.TempDir(), "b.tar.gz"), Query: Query{Names: names}, DryRun: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range res.Files {
+			b.Write(f.data)
+		}
+		return b.String()
+	}
+	orphan := filepath.Join(t.TempDir(), "logs")
+	write(orphan, "-----BEGIN RSA PRIVATE KEY-----", "MIIEorphanBODY01", "MIIEorphanBODY02", "QQ==", "-----END RSA PRIVATE KEY-----")
+	if b, _ := os.ReadFile(filepath.Join(orphan, "hooks.log.1")); string(b) != "MIIEorphanBODY01\nMIIEorphanBODY02\n" {
+		t.Fatalf("hooks.log.1 = %q", b)
+	}
+	if b, _ := os.ReadFile(filepath.Join(orphan, "hooks.log")); string(b) != "QQ==\n-----END RSA PRIVATE KEY-----\n" {
+		t.Fatalf("hooks.log = %q", b)
+	}
+	open := filepath.Join(t.TempDir(), "logs")
+	write(open, "-----BEGIN RSA PRIVATE KEY-----", "MIIEopenBODY0001", "MIIEopenBODY0002")
+	for _, c := range []struct {
+		dir, leak string
+	}{{orphan, "orphan"}, {orphan, "QQ=="}, {orphan, "-----END"}, {open, "MIIEopen"}} {
+		for _, names := range [][]string{nil, {"hooks.log"}, {"hooks.log.1"}} {
+			if text := show(c.dir, names); strings.Contains(text, c.leak) {
+				t.Errorf("names %q leaked %q:\n%s", names, c.leak, text)
+			}
+		}
+	}
+}

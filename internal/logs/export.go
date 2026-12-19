@@ -16,7 +16,6 @@ import (
 
 	"github.com/loaful/corex/internal/fault"
 	"github.com/loaful/corex/internal/fsutil"
-	"github.com/loaful/corex/internal/out"
 	"golang.org/x/sys/unix"
 )
 
@@ -82,31 +81,28 @@ func Export(r ExportRequest) (ExportResult, error) {
 	if err != nil {
 		return ExportResult{}, err
 	}
-	var red out.LineRedactor
-	for _, p := range ps {
-		if p.fresh {
-			red = out.LineRedactor{}
+	bodies := make([]strings.Builder, len(ps))
+	kept := make([]int, len(ps))
+	err = r.Logs.scanAll(ps, func(sc scanned, text string) {
+		p := ps[sc.pass]
+		if !p.emit || !r.Query.selects(p.f, sc.at, sc.timed, sc.handle) {
+			return
 		}
-		f := p.f
-		var b strings.Builder
-		kept := 0
-		err := r.Logs.scan(f, &red, func(_ int, text string, at time.Time, timed bool, handle string, newline bool) {
-			if !p.emit || !r.Query.selects(f, at, timed, handle) {
-				return
-			}
-			kept++
-			b.WriteString(text)
-			if newline {
-				b.WriteByte('\n')
-			}
-		})
-		if err != nil {
-			return ExportResult{}, err
+		kept[sc.pass]++
+		bodies[sc.pass].WriteString(text)
+		if sc.newline {
+			bodies[sc.pass].WriteByte('\n')
 		}
-		if !p.emit || filtered && kept == 0 && len(r.Query.Names) == 0 {
+	})
+	if err != nil {
+		return ExportResult{}, err
+	}
+	for i, p := range ps {
+		if !p.emit || filtered && kept[i] == 0 && len(r.Query.Names) == 0 {
 			continue
 		}
-		data := []byte(b.String())
+		f := p.f
+		data := []byte(bodies[i].String())
 		sum := sha256.Sum256(data)
 		res.Files = append(res.Files, BundledFile{Name: f.Name, Size: int64(len(data)), SourceSize: f.Size,
 			Modified: f.Modified, SHA256: hex.EncodeToString(sum[:]), data: data})

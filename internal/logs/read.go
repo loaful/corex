@@ -261,11 +261,38 @@ func lineMeta(line string) (at time.Time, handle string, ok bool) {
 	return t, "", err == nil
 }
 
-// scan reads f line by line, redacting each whole line (a private key
-// block across lines included) before anything else looks at it, and hands
-// each its line's number, redacted text, own time, JSON handle, and
-// whether it ended in a newline.
-func (d *Dir) scan(f File, red *out.LineRedactor, each func(n int, redacted string, at time.Time, timed bool, handle string, newline bool)) error {
+// scanned is one line as scanAll hands it on: its pass, number, own time,
+// JSON handle, and whether it ended in a newline.
+type scanned struct {
+	pass    int
+	n       int
+	at      time.Time
+	timed   bool
+	handle  string
+	newline bool
+}
+
+// scanAll reads every pass line by line, in order, redacting each whole
+// line before anything else looks at it, and hands each on with its
+// redacted text, in order. The redactor is shared by a log's generations
+// (a fresh pass starts a new one), so a private key block that rotated
+// mid-block stays hidden; a line that may be a key's body is handed on
+// only once what follows it decides (an END with no BEGIN hides it).
+func (d *Dir) scanAll(ps []pass, each func(l scanned, text string)) error {
+	var red out.LineRedactor[scanned]
+	for i, p := range ps {
+		if p.fresh {
+			red.Reset(each)
+		}
+		if err := d.scanFile(p.f, i, &red, each); err != nil {
+			return err
+		}
+	}
+	red.Reset(each)
+	return nil
+}
+
+func (d *Dir) scanFile(f File, pass int, red *out.LineRedactor[scanned], each func(scanned, string)) error {
 	fd, err := d.open(f.Name)
 	if fd == nil || err != nil {
 		return err
@@ -281,9 +308,9 @@ func (d *Dir) scan(f File, red *out.LineRedactor, each func(n int, redacted stri
 				// A line with a time of its own is a new entry, never a
 				// key block's body: a block cut short inside an earlier
 				// entry ends there.
-				*red = out.LineRedactor{}
+				red.Reset(each)
 			}
-			each(n, red.Line(line), at, timed, handle, newline)
+			red.Line(line, scanned{pass: pass, n: n, at: at, timed: timed, handle: handle, newline: newline}, each)
 		}
 		if err == io.EOF {
 			return nil
@@ -304,8 +331,9 @@ type pass struct {
 
 // passes orders the selected files for scanning: each log's previous
 // generation (<name>.1) comes right before it and shares its redactor, so
-// a private key block that rotated mid-block stays hidden; that .1 is read
-// to carry the state even when only the current file is selected.
+// a private key block that rotated mid-block stays hidden. Both are read
+// when either is selected: the .1 carries a block open into the current
+// file, and the current file's END decides the .1's last body lines.
 func (d *Dir) passes(selected []File) ([]pass, error) {
 	all, err := d.List()
 	if err != nil {
@@ -323,16 +351,17 @@ func (d *Dir) passes(selected []File) ([]pass, error) {
 	done := map[string]bool{}
 	for _, f := range selected {
 		cur := f
-		if base, ok := strings.CutSuffix(f.Name, RotatedSuffix); ok && chosen[base] {
-			cur = listed[base] // scanned with its current file, below
+		if base, ok := strings.CutSuffix(f.Name, RotatedSuffix); ok {
+			if b, ok := listed[base]; ok {
+				cur = b // a .1 is read with its current file, which decides its last lines
+			}
 		}
 		if done[cur.Name] {
 			continue
 		}
 		done[cur.Name] = true
-		if prev, ok := listed[cur.Name+RotatedSuffix]; ok && !strings.HasSuffix(cur.Name, RotatedSuffix) {
-			done[prev.Name] = true
-			ps = append(ps, pass{f: prev, emit: chosen[prev.Name], fresh: true}, pass{f: cur, emit: true})
+		if prev, ok := listed[cur.Name+RotatedSuffix]; ok {
+			ps = append(ps, pass{f: prev, emit: chosen[prev.Name], fresh: true}, pass{f: cur, emit: chosen[cur.Name]})
 			continue
 		}
 		ps = append(ps, pass{f: cur, emit: true, fresh: true})
@@ -366,54 +395,54 @@ func (d *Dir) Show(q Query) ([]Line, int, error) {
 	}
 	grep := strings.ToLower(q.Grep)
 	keep := latest{n: q.Tail}
-	var red out.LineRedactor
+	// Per pass: the time of its last timed line, and the lines before its
+	// first time, which take that time once it is known (with none, the
+	// file's modification time).
+	type state struct {
+		last time.Time
+		lead latest
+	}
+	states := make([]state, len(ps))
+	for i := range states {
+		states[i].lead.n = q.Tail
+	}
 	matched := 0
-	for rank, p := range ps {
-		if p.fresh {
-			red = out.LineRedactor{}
-		}
+	err = d.scanAll(ps, func(sc scanned, text string) {
+		p, st := ps[sc.pass], &states[sc.pass]
 		if !p.emit {
-			if err := d.scan(p.f, &red, func(int, string, time.Time, bool, string, bool) {}); err != nil {
-				return nil, 0, err
-			}
-			continue
+			return
 		}
-		f := p.f
-		// Lines before the file's first time take that time once it is
-		// known; with none, the file's modification time.
-		lead := latest{n: q.Tail}
-		var last time.Time
-		err := d.scan(f, &red, func(n int, text string, at time.Time, timed bool, handle string, _ bool) {
-			if timed {
-				if last.IsZero() {
-					for _, l := range lead.lines {
-						l.order = at
-						keep.add(l)
-					}
-					lead.lines = nil
+		if sc.timed {
+			if st.last.IsZero() {
+				for _, l := range st.lead.lines {
+					l.order = sc.at
+					keep.add(l)
 				}
-				last = at
+				st.lead.lines = nil
 			}
-			if !q.selects(f, at, timed, handle) || grep != "" && !strings.Contains(strings.ToLower(text), grep) {
-				return
-			}
-			matched++
-			l := Line{File: f.Name, Line: n, Text: cut(text), order: last, rank: rank}
-			if timed {
-				t := at
-				l.At = &t
-			}
-			if last.IsZero() {
-				lead.add(l)
-				return
-			}
-			keep.add(l)
-		})
-		if err != nil {
-			return nil, 0, err
+			st.last = sc.at
 		}
-		for _, l := range lead.lines {
-			l.order = f.Modified
+		if !q.selects(p.f, sc.at, sc.timed, sc.handle) || grep != "" && !strings.Contains(strings.ToLower(text), grep) {
+			return
+		}
+		matched++
+		l := Line{File: p.f.Name, Line: sc.n, Text: cut(text), order: st.last, rank: sc.pass}
+		if sc.timed {
+			t := sc.at
+			l.At = &t
+		}
+		if st.last.IsZero() {
+			st.lead.add(l)
+			return
+		}
+		keep.add(l)
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+	for i, st := range states {
+		for _, l := range st.lead.lines {
+			l.order = ps[i].f.Modified
 			keep.add(l)
 		}
 	}
