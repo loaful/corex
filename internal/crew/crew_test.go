@@ -142,6 +142,7 @@ func TestLocalPromptsCannotWeakenTheBuiltInGuards(t *testing.T) {
 		}
 	}
 	writePrompt(t, filepath.Join(project, "evil", Conventions), "---\nlead: personal\n---\nEVIL")
+	evilTester := writePrompt(t, filepath.Join(project, "evil", "tester.md"), "EVIL-TESTER")
 	if _, _, err := l.Crew("evil"); err == nil || !strings.Contains(err.Error(), "never joins a crew") {
 		t.Errorf("a crew led by personal: %v", err)
 	}
@@ -175,7 +176,7 @@ func TestLocalPromptsCannotWeakenTheBuiltInGuards(t *testing.T) {
 	if scoped, err := l.IgnoredFor("design", "architect"); err != nil || len(scoped) != 1 || !strings.Contains(scoped[0].Reason, "built in") {
 		t.Errorf("IgnoredFor design: %+v %v", scoped, err)
 	}
-	for _, f := range []string{filepath.Join(user, "design", Conventions), filepath.Join(project, "evil", Conventions), filepath.Join(project, "mixed", Conventions), filepath.Join(project, "arch", Conventions)} {
+	for _, f := range []string{evilTester, filepath.Join(user, "design", Conventions), filepath.Join(project, "evil", Conventions), filepath.Join(project, "mixed", Conventions), filepath.Join(project, "arch", Conventions)} {
 		if err := os.Remove(f); err != nil {
 			t.Fatal(err)
 		}

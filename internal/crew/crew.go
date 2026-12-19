@@ -372,12 +372,17 @@ func (l Library) List() ([]Entry, error) {
 	out := make([]Entry, 0, len(order))
 	for _, crew := range order {
 		e := byCrew[crew]
-		slices.Sort(e.Roles)
-		if e.Conventions {
-			if c, _, err := l.Crew(crew); err == nil {
-				e.Lead, e.Members = c.Lead, c.Members
+		if crew != "" {
+			c, _, err := l.Crew(crew)
+			if err != nil {
+				// A custom crew whose conventions are refused cannot be
+				// shown, joined, or opened: none of it is listed, and
+				// Ignored names the file.
+				continue
 			}
+			e.Lead, e.Members = c.Lead, c.Members
 		}
+		slices.Sort(e.Roles)
 		out = append(out, *e)
 	}
 	slices.SortStableFunc(out, func(a, b Entry) int { return cmp.Compare(a.Crew, b.Crew) })
