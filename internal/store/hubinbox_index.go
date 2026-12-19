@@ -31,8 +31,11 @@ import (
 //     position of its ref, every slot (an empty one too) with a checksum, so
 //     an append finds its key in a probe or two.
 //
-// Only a holder of inbox.lock writes them, a ref after its line is synced
-// and a slot after its ref, and neither is synced: the writes of a process
+// Only a holder of inbox.lock writes them, a ref after its line is in the
+// log (an append syncs its line first; a catch-up indexes whole lines an
+// older writer left, synced or not) and a slot after its ref. Neither file
+// is synced (one rebuilt whole is put in place through a synced temporary
+// file, fsutil.WriteAtomic), and none need be: the writes of a process
 // that dies stay in the page cache, which every process sees in the order
 // they were made, so a whole last ref (or a slot for it) proves every one
 // before it was written. A restart may lose any of them, so each header
@@ -720,6 +723,23 @@ func readHubInboxKey(base, key string) (x HubInboxEntry, found, usable bool, err
 			return HubInboxEntry{}, false, false, nil
 		}
 	}
+	// The lines past the index are parsed first, hit or miss, so a log too
+	// damaged to parse fails the lookup as it fails every read (the caller
+	// reads again from the log), and a long tail is indexed.
+	var tail HubInboxEntry
+	inTail, tailLen := false, 0
+	if err := readHubInboxTail(f, covered, size, func(y HubInboxEntry, _ int64, _ int) error {
+		tailLen++
+		if !inTail && y.DedupeKey == key {
+			tail, inTail = y, true
+		}
+		return nil
+	}); err != nil {
+		return HubInboxEntry{}, false, false, nil
+	}
+	if tailLen >= hubInboxIndexLag {
+		defer indexHubInbox(base, false)
+	}
 	h := hubInboxHash(key)
 	_, err = k.probe(h, func(pos int64) (bool, error) {
 		if pos >= ix.count {
@@ -743,18 +763,9 @@ func readHubInboxKey(base, key string) (x HubInboxEntry, found, usable bool, err
 		return HubInboxEntry{}, false, false, nil
 	}
 	if found {
-		return x, true, true, nil
+		return x, true, true, nil // the indexed lines come before the tail
 	}
-	err = readHubInboxTail(f, covered, size, func(y HubInboxEntry, _ int64, _ int) error {
-		if !found && y.DedupeKey == key {
-			x, found = y, true
-		}
-		return nil
-	})
-	if err != nil {
-		return HubInboxEntry{}, false, false, nil
-	}
-	return x, found, true, nil
+	return tail, inTail, true, nil
 }
 
 // indexHubInbox brings the index in base up to its log (rebuilding it

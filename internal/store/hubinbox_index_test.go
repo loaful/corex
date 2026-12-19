@@ -791,3 +791,43 @@ func allocatedBytes(runs int, fn func()) float64 {
 	runtime.ReadMemStats(&after)
 	return float64(after.TotalAlloc-before.TotalAlloc) / float64(runs)
 }
+
+// A lookup by key reads the lines past the index as a read does: a long
+// tail an older corex wrote is indexed, and a whole line in it that does
+// not parse fails the lookup as it fails a read, hit or miss.
+func TestHubInboxByKeyReadsTheTailAsAReadDoes(t *testing.T) {
+	ctx, now, hub := context.Background(), time.Now(), "/hub/a"
+	s := Store{P: Paths{Home: t.TempDir()}}
+	if _, _, err := s.AppendHubInbox(ctx, hub, HubInboxEntry{Epic: "session:e1", Kind: InboxAttention, By: "x", DedupeKey: "k1"}, now); err != nil {
+		t.Fatal(err)
+	}
+	for i := 2; i <= 50; i++ {
+		appendLegacyHubInbox(t, s, hub, HubInboxEntry{Seq: int64(i), Epic: "session:e1", Kind: InboxAttention, By: "x", DedupeKey: fmt.Sprint("k", i)})
+	}
+	if x, ok, err := s.HubInboxByKey(hub, "k50"); err != nil || !ok || x.Seq != 50 {
+		t.Fatalf("k50: %+v %v %v", x, ok, err)
+	}
+	if n := indexRefs(t, s, hub); n != 50 {
+		t.Fatalf("the index holds %d refs after a lookup, want 50", n)
+	}
+	// Another Hub, its key k1 indexed, and a damaged whole line past it.
+	hub = "/hub/b"
+	if _, _, err := s.AppendHubInbox(ctx, hub, HubInboxEntry{Epic: "session:e1", Kind: InboxAttention, By: "x", DedupeKey: "k1"}, now); err != nil {
+		t.Fatal(err)
+	}
+	appendLegacyHubInbox(t, s, hub, HubInboxEntry{Seq: 2, Epic: "session:e1", Kind: InboxAttention, By: "x", DedupeKey: "k2"})
+	f, err := os.OpenFile(s.P.HubInboxPath(hub), os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.WriteString("{\"seq\":\n")
+	f.Close()
+	if _, _, err := s.QueryHubInbox(hub, HubInboxQuery{}); err == nil {
+		t.Fatal("a read of a log that does not parse succeeded")
+	}
+	for _, key := range []string{"k1", "k2", "absent"} {
+		if _, _, err := s.HubInboxByKey(hub, key); err == nil {
+			t.Errorf("a lookup of %s in a log that does not parse succeeded", key)
+		}
+	}
+}
