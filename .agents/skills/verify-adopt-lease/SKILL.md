@@ -124,6 +124,8 @@ All three TLC models (`AdoptLease`, `QuarantineFencing`, `LeadSingleSeat`) pass 
 
 `LeadSingleSeat.tla` was re-synced at `0aa707cfdde765bc4cd327329654bc21bcc1cb12` (OWL-11): `store.Summon` records `Resume`, `Server`, and `Block` (`SetSummonBlock` in `launchLocked`), `reserve` reaps prior unadopted resume panes and stale tokens for the same departed handle (including orphan unadopted panes when the handle resumed elsewhere) while refusing concurrent unlaunched handle resumes and never closing panes occupied by live adopted agents (`AtMostOnePendingResumeForDeparted`, `AtMostOneUnadoptedPaneForDeparted`, `LiveAdoptedPaneNeverClosed`; `2,370` distinct states). Negative controls removing pane reaping, the live-pane guard, or the in-flight unlaunched guard each violate their respective invariant.
 
+The delegated-lane rename was re-checked at `f6445f4d` (Goal 03 S1). It renamed the persisted `unattended` bit to `delegated` and made `launchLocked` mark every non-personal launch. Neither changes a modeled step: adoption, lease, quarantine, and seat transitions are the same, and no model reads the marker. All three models pass there (`5,168,205`, `67,644`, and `2,370` distinct states) and `TestCanExchangeExhaustive` passes.
+
 `TestCanExchangeExhaustive` was extended after `f50fa2ed` (commit `15a831c`) to cover `ConsultantRole` end-to-end and passes with zero errors across `27,095,040` evaluations (matching unchanged `core.CanExchange` at `f50fa2ed` through `HEAD`).
 
 ## Bounds, assumptions, and out of scope
