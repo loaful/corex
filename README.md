@@ -954,14 +954,18 @@ wake), `logs/watch-<session>.log` (a session watcher), `logs/hooks.log`
 (a redacted dump of a crash). The Hub directories live in
 `$XDG_CONFIG_HOME/corex/config.toml` (`hub_dirs`).
 
-Every log corex appends to but `trust.log` is capped at 4 MiB: the hooks,
-watchdog, summon, blocked, and revive logs rotate before the line that would
-take them past the cap, and a waker's or session watcher's log, whose file a
-long-lived child keeps writing, rotates when it is opened for a new child if
-it is past the cap already. Rotation renames the log to `<name>.1`, replacing
-an older `.1`, so each log keeps one previous generation; appenders take a
-lock on the `logs/` directory itself, so concurrent writers rotate once and
-no lock file appears among the logs. `corex logs list` lists the regular files
+Every log corex appends to but `trust.log` rotates at 4 MiB. The cap is a
+rotation threshold, not a hard limit: the hooks, watchdog, summon, blocked,
+and revive logs rotate before the line that would take them past it (a single
+line longer than the cap is kept whole in a fresh file), and a waker's or
+session watcher's log, whose file a long-lived child keeps writing, rotates
+only when it is opened for a new child and is past the cap already, so a
+running child keeps writing past it until its next start. Rotation renames
+the log to `<name>.1`, replacing an older `.1`, so each log keeps one previous
+generation; appenders take a lock on the `logs/` directory itself, so
+concurrent writers rotate once and no lock file appears among the logs, and a
+writer that cannot get the lock within 2 s appends (or opens a child's log)
+without rotating rather than drop the line or fail the launch. `corex logs list` lists the regular files
 in `logs/` (symlinks and directories are skipped) with their `kind`
 (`hooks`, `watchdog`, `summon`, `blocked`, `revive`, `trust`, `waker` with its
 `handle`, `watch` with its `session`, `crash`, `rotated` for a `.1`, or
@@ -973,23 +977,31 @@ for days, or an RFC 3339 time; a line with no time of its own is kept when
 its file was modified since), `--grep TEXT` (case-insensitive, matched on the
 redacted text), and `--handle H` (the waker log `H.log`, plus JSON lines whose
 `handle` is H); `--text` prints `file:line text`. Every line is redacted
-(`key=value` and JSON keys named like a token, secret, password, API key, or
-authorization; `Bearer` tokens; environment variables named like one; GitHub,
-GitLab, Anthropic, OpenAI, Slack, and AWS token shapes; private key blocks,
-across lines too), its control characters are shown as escapes, and a line
+(`key=value` and JSON keys named like a token, secret, password, API key,
+credential, or authorization, whatever the JSON value's type, and corex's own
+`COREX_SUMMON`, `COREX_RESERVATION`, and `COREX_CONSULT`; flags such as
+`--token X` and `--password=X`; a URL's `user:password@`; `Bearer` tokens and
+`Authorization` headers; environment variables whose name holds TOKEN, SECRET,
+PASSWORD, PASSWD, API_KEY, KEY, CREDENTIAL, or AUTH; GitHub, GitLab,
+Anthropic, OpenAI, Slack, and AWS token shapes; private key blocks, across
+lines and across a rotation too), its control characters are shown as escapes, and a line
 over 4 KiB is cut with a marker. `corex logs export --out FILE [NAME...]`
 writes a `.tar.gz` holding `manifest.json` (the corex version, `created_at`,
 the state directory with your home as `~`, and each file's name, size in the
 bundle and on disk, mtime, and the bundled bytes' sha256) and `logs/<name>`
 for each selected log, redacted the same way (not cut), with the same
 `--since` and `--handle` selection as `show`; it creates `FILE` 0600 and
-refuses one inside the state directory (`failed_precondition`) or one that
+refuses one inside the state directory, judged by the identity of its
+directory and that directory's ancestors (`failed_precondition`), or one that
 exists (`conflict`), both exit 5, and `--dry-run` lists what it would write.
 `logs show` and `logs export` are yours alone, since the watchdog and blocked
 logs carry other sessions' screen excerpts: an agent, or a shell with
 `ME_UNATTENDED=1`, gets `guard_denied` (exit 6). None of the three writes under
 the state directory: no directory is created, no lock taken, no log rotated,
-and no file read through a symlink; a missing `logs/` is an empty list.
+and no file read through a symlink (the directory is opened once and every
+file is read through it); a missing `logs/` is an empty list, and a refusal by
+the guard records nothing either. `--tail` keeps the last lines by time over
+every file, a `.1` before its current file at equal times.
 
 ## Development
 

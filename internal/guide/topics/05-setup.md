@@ -9,8 +9,10 @@ summary: The configuration agents run on: config.toml and routing.toml, validate
 corex keeps its runtime logs in `<state>/logs`: `hooks.log`,
 `watchdog.log`, `summon.log`, `blocked.log`, `revive.log`, `trust.log`,
 `<handle>.log` (a waker), `watch-<session>.log` (a session watcher), and
-`crash-<time>.txt`. Each `.log` but `trust.log` is capped at 4 MiB:
-past that its previous generation is kept as `<name>.1`.
+`crash-<time>.txt`. Each `.log` but `trust.log` rotates at 4 MiB, a
+threshold rather than a hard limit (one long line is kept whole, and a
+running waker or watcher writes past it until its next start); the
+previous generation is kept as `<name>.1`.
 
 `corex logs list` lists those files with their kind, size, and
 modification time. It reads metadata only, never a line, and changes
