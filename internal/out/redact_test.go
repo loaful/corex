@@ -1,0 +1,91 @@
+package out
+
+import (
+	"strings"
+	"testing"
+)
+
+// Each secret shape is hidden, and what names it stays readable.
+func TestRedactHidesEverySecretShape(t *testing.T) {
+	for _, c := range []struct{ in, secret, keep string }{
+		{`token=abc123`, "abc123", "token=<redacted>"},
+		{`password: "hunter two"`, "hunter two", "password: <redacted>"},
+		{`{"token":"tok-json-1","handle":"claude-02"}`, "tok-json-1", `"token":"<redacted>"`},
+		{`{"api_key": "k-json-2"}`, "k-json-2", `"api_key": "<redacted>"`},
+		{`{"Authorization":"Basic dXNlcjpwYXNz"}`, "dXNlcjpwYXNz", `"Authorization":"<redacted>"`},
+		{`{"refresh_token":"r\"t-3"}`, `r\"t-3`, `"refresh_token":"<redacted>"`},
+		{`{"detail":"{\"client_secret\":\"cs-4\"}"}`, "cs-4", `\"client_secret\":\"<redacted>\"`},
+		{`curl -H "Authorization: Bearer eyJhbGciOi.payload.sig"`, "eyJhbGciOi", "Bearer <redacted>"},
+		{`bearer abcdefghij`, "abcdefghij", "bearer <redacted>"},
+		{`GITHUB_TOKEN=gh-env-5 next`, "gh-env-5", "GITHUB_TOKEN=<redacted> next"},
+		{`AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI`, "wJalrXUtnFEMI", "AWS_SECRET_ACCESS_KEY=<redacted>"},
+		{`OPENAI_APIKEY=oa-6`, "oa-6", "OPENAI_APIKEY=<redacted>"},
+		{`DB_PASSWD='p w 7'`, "p w 7", "DB_PASSWD=<redacted>"},
+		{`{"detail":"env GH_TOKEN=\"g h 8\" set"}`, "g h 8", `GH_TOKEN=<redacted>`},
+		{`push with ghp_ABCDEFGHIJKLMNOPQRSTuvwxyz0123456789`, "ABCDEFGHIJKLMNOP", "ghp_<redacted>"},
+		{`gho_ABCDEFGHIJKLMNOPQRST`, "ABCDEFGHIJKLMNOPQRST", "gho_<redacted>"},
+		{`ghs_ABCDEFGHIJKLMNOPQRST`, "ABCDEFGHIJKLMNOPQRST", "ghs_<redacted>"},
+		{`ghu_ABCDEFGHIJKLMNOPQRST`, "ABCDEFGHIJKLMNOPQRST", "ghu_<redacted>"},
+		{`github_pat_11ABCDEFG0123456789_abcdefghijklmnop`, "11ABCDEFG0123456789", "github_pat_<redacted>"},
+		{`glpat-abcdefghij0123456789`, "abcdefghij0123456789", "glpat-<redacted>"},
+		{`key sk-ant-api03-abcdefghijklmnopqrstuv`, "api03-abcdefghij", "sk-ant-<redacted>"},
+		{`key sk-proj0123456789abcdefghij`, "proj0123456789", "sk-<redacted>"},
+		{`slack xoxb-1234567890-abcdefghij`, "1234567890-abcdefghij", "xoxb-<redacted>"},
+		{`slack xoxp-1234567890-abcdefghij`, "1234567890-abcdefghij", "xoxp-<redacted>"},
+		{`aws AKIAIOSFODNN7EXAMPLE id`, "IOSFODNN7EXAMPLE", "AKIA<redacted> id"},
+		{"-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\nabcdef\n-----END RSA PRIVATE KEY-----\nafter", "MIIEowIBAAKCAQEA", "-----BEGIN RSA PRIVATE KEY-----<redacted>\nafter"},
+		{`{"detail":"-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXk\n-----END OPENSSH PRIVATE KEY-----"}`, "b3BlbnNzaC1rZXk", "-----BEGIN OPENSSH PRIVATE KEY-----<redacted>"},
+		{"screen: -----BEGIN PRIVATE KEY----- MIIEvQIBADANBg cut", "MIIEvQIBADANBg", "screen: -----BEGIN PRIVATE KEY-----<redacted>"},
+	} {
+		got := Redact(c.in)
+		if strings.Contains(got, c.secret) || !strings.Contains(got, c.keep) {
+			t.Errorf("Redact(%q) = %q: want %q kept and %q gone", c.in, got, c.keep, c.secret)
+		}
+	}
+}
+
+// Ordinary log lines (handles, block and session ids, paths, counters,
+// words that only start like a token) pass unchanged.
+func TestRedactKeepsOrdinaryLines(t *testing.T) {
+	for _, s := range []string{
+		`{"at":"2026-12-18T10:00:00Z","orchestrator":"claude-01","handle":"codex-02","block":"block:01a1eac4-f234-7985-8bef-2ea92c753265","step":"blocked","detail":"box_not_found"}`,
+		`2026-12-18T10:00:00Z since 2026-12-18T09:59:30Z: codex-02 (lead claude-01) permission | Allow edit? | 1. Yes`,
+		`=== 2026-12-18T10:00:00+08:00 spawn handle=claude-02`,
+		`2026-12-18T10:00:00+08:00 SessionStart block=block:01a1eac4-f234-7985-8bef-2ea92c753265: rex unavailable`,
+		`{"at":"2026-12-18T10:00:00Z","summoner":"claude-01","target":"reviewer","grant":"/Users/me/epics/grant.md","asked":"review it","session":"session:01a1eac4-f222-7d79-9291-9a8a86d39ec3"}`,
+		`/Users/me/.local/state/corex/task-asked/session_01a1eac4-f222-7d79-9291-9a8a86d39ec3 and logs/watch-session_01a1.log`,
+		`{"input_tokens":1234,"output_tokens":56}`,
+		`task-0123456789abcdefghijklmnop risk-0123456789abcdefghijklmnop desk_ghp_0123456789abcdefghij`,
+		`the skill sk-short is fine; AKIA alone too; a BEGIN PUBLIC KEY is not private`,
+		"tab\tseparated line",
+	} {
+		if got := Redact(s); got != s {
+			t.Errorf("Redact changed an ordinary line:\n got %q\nwant %q", got, s)
+		}
+	}
+}
+
+// A private key block that spans lines hides every line of it when the
+// text is redacted one line at a time.
+func TestLineRedactorCarriesAKeyBlock(t *testing.T) {
+	var r LineRedactor
+	lines := []string{"before token=x1", "-----BEGIN EC PRIVATE KEY-----", "MHcCAQEEIBody1", "Body2Body2", "-----END EC PRIVATE KEY----- after password=x2", "plain"}
+	var got []string
+	for _, l := range lines {
+		got = append(got, r.Line(l))
+	}
+	joined := strings.Join(got, "\n")
+	for _, secret := range []string{"x1", "MHcCAQEEIBody1", "Body2Body2", "x2"} {
+		if strings.Contains(joined, secret) {
+			t.Errorf("line redaction leaked %q:\n%s", secret, joined)
+		}
+	}
+	if got[0] != "before token=<redacted>" || got[2] != "<redacted>" || got[4] != "<redacted> after password=<redacted>" || got[5] != "plain" {
+		t.Errorf("lines %q", got)
+	}
+	// A block cut short hides the rest of the text.
+	var cut LineRedactor
+	if a, b := cut.Line("x -----BEGIN PRIVATE KEY----- MIIE"), cut.Line("MIIEmore"); strings.Contains(a+b, "MIIE") {
+		t.Errorf("cut block leaked: %q %q", a, b)
+	}
+}
