@@ -1,12 +1,18 @@
 package main
 
 import (
+	"errors"
+	"fmt"
+	"io"
 	"os"
 	"slices"
+	"strconv"
+	"text/tabwriter"
 	"time"
 
 	"github.com/loaful/corex/internal/cli"
 	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/fault"
 	"github.com/loaful/corex/internal/install"
 	"github.com/loaful/corex/internal/store"
 	"github.com/loaful/corex/internal/trust"
@@ -98,6 +104,119 @@ func trustGrant(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	return res, nil
 }
 
+// trustList is every grant in the book with its live state in Claude's and
+// Codex's stores, read only.
+func trustList(c *cli.Ctx, in cli.Input) (cli.Result, error) {
+	g, err := trustGate(c)
+	if err != nil {
+		return cli.Result{}, err
+	}
+	grants, err := g.List()
+	if err != nil {
+		return cli.Result{}, err
+	}
+	page, err := cli.Page(grants, in, "trust list")
+	if err != nil {
+		return cli.Result{}, err
+	}
+	return cli.Result{Data: page, Human: func(w io.Writer) error { return grantsText(w, page.Items) }}, nil
+}
+
+// grantsText is trust list's table: every root in full, since a path cut
+// short names no grant.
+func grantsText(w io.Writer, grants []trust.GrantState) error {
+	if len(grants) == 0 {
+		_, err := fmt.Fprintln(w, "No items.")
+		return err
+	}
+	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "ROOT\tSOURCE\tEXISTS\tCLAUDE\tCODEX\tROOT_DECLARED")
+	for _, g := range grants {
+		declared := "-"
+		if g.RootDeclared != nil {
+			declared = strconv.FormatBool(*g.RootDeclared)
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%v\t%s\t%s\t%s\n", g.Root, g.Source, g.Exists, g.Claude, g.Codex, declared)
+	}
+	return tw.Flush()
+}
+
+// trustRevoke takes back corex's grant of each directory: one result per
+// directory, as trust grant reports them; a directory with no grant, or
+// whose revoke fails, is reported and the rest go on (meta.complete=false),
+// and when none was revoked the first failure is the command's. --dry-run
+// reports what each store would get and writes nothing.
+func trustRevoke(c *cli.Ctx, in cli.Input) (cli.Result, error) {
+	g, err := trustGate(c)
+	if err != nil {
+		return cli.Result{}, err
+	}
+	ctx, cancel := within(c, 30*time.Second)
+	defer cancel()
+	items := []map[string]any{}
+	res := cli.Result{}
+	var first error
+	for _, d := range in.Rest("dir") {
+		var r trust.Revocation
+		if in.DryRun() {
+			r, err = g.PreviewRevoke(d)
+		} else {
+			r, err = g.Revoke(ctx, d)
+		}
+		if err != nil {
+			err = revokeFault(err)
+			items = append(items, map[string]any{"dir": d, "status": "failed", "error": err.Error()})
+			res.Incomplete = true
+			if first == nil {
+				first = err
+			}
+			continue
+		}
+		items = append(items, revocationItem(r, in.DryRun()))
+		res.Warnings = appendUnlogged(res.Warnings, r)
+	}
+	res.Data = map[string]any{"items": items, "total": len(items), "truncated": false, "dry_run": in.DryRun()}
+	if first != nil && !slices.ContainsFunc(items, func(it map[string]any) bool { return it["status"] != "failed" }) {
+		return res, first
+	}
+	return res, nil
+}
+
+// revokeFault names a directory with no grant as not_found (kind grant).
+func revokeFault(err error) error {
+	var ng trust.NotGranted
+	if errors.As(err, &ng) {
+		return fault.New(fault.NotFound, "%s", ng.Error()).With("kind", "grant").WithNext("corex trust list").WithCause(err)
+	}
+	return err
+}
+
+// appendUnlogged warns of a revoke that was done but that logs/trust.log
+// lacks: the command still succeeds, since retrying would find no grant.
+func appendUnlogged(w []string, r trust.Revocation) []string {
+	if r.Unlogged == "" {
+		return w
+	}
+	return append(w, "revoked "+r.Root+", but logs/trust.log did not record it: "+r.Unlogged)
+}
+
+// revocationItem is one revoked grant as trust revoke and trust root remove
+// --revoke report it.
+func revocationItem(r trust.Revocation, dryRun bool) map[string]any {
+	status := "revoked"
+	if dryRun {
+		status = "would_revoke"
+	}
+	it := map[string]any{"root": r.Root, "status": status, "source": r.Source, "claude": r.Claude, "codex": r.Codex}
+	if r.Dir != "" {
+		it["dir"] = r.Dir
+	}
+	if r.Note != "" {
+		it["note"] = r.Note
+	}
+	return it
+}
+
 func trustRootList(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	g, err := trustGate(c)
 	if err != nil {
@@ -110,24 +229,14 @@ func trustRootList(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	return rootsResult(roots, false), nil
 }
 
-func trustRootAdd(c *cli.Ctx, in cli.Input) (cli.Result, error) { return updateRoots(c, in, true) }
-
-func trustRootRemove(c *cli.Ctx, in cli.Input) (cli.Result, error) { return updateRoots(c, in, false) }
-
-// updateRoots adds or removes declared roots and returns the roots
-// afterwards; --dry-run returns what they would be.
-func updateRoots(c *cli.Ctx, in cli.Input, add bool) (cli.Result, error) {
+func trustRootAdd(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	g, err := trustGate(c)
 	if err != nil {
 		return cli.Result{}, err
 	}
 	dirs := in.Rest("dir")
 	if in.DryRun() {
-		preview := g.PreviewRemoveRoots
-		if add {
-			preview = g.PreviewAddRoots
-		}
-		roots, err := preview(dirs...)
+		roots, err := g.PreviewAddRoots(dirs...)
 		if err != nil {
 			return cli.Result{}, err
 		}
@@ -135,16 +244,45 @@ func updateRoots(c *cli.Ctx, in cli.Input, add bool) (cli.Result, error) {
 	}
 	ctx, cancel := within(c, 30*time.Second)
 	defer cancel()
-	var roots []trust.Root
-	if add {
-		roots, err = g.AddRoots(ctx, dirs...)
-	} else {
-		roots, err = g.RemoveRoots(ctx, dirs...)
-	}
+	roots, err := g.AddRoots(ctx, dirs...)
 	if err != nil {
 		return cli.Result{}, err
 	}
 	return rootsResult(roots, false), nil
+}
+
+// trustRootRemove drops declared roots and returns the roots afterwards
+// and the grants each removed root made; with --revoke it revokes those
+// grants too, reported per grant. --dry-run returns what it would do.
+func trustRootRemove(c *cli.Ctx, in cli.Input) (cli.Result, error) {
+	g, err := trustGate(c)
+	if err != nil {
+		return cli.Result{}, err
+	}
+	dirs, revoke := in.Rest("dir"), in.Bool("revoke")
+	var rm trust.RootRemoval
+	if in.DryRun() {
+		rm, err = g.PreviewRemoveRoots(revoke, dirs...)
+	} else {
+		ctx, cancel := within(c, 30*time.Second)
+		defer cancel()
+		rm, err = g.RemoveRoots(ctx, revoke, dirs...)
+	}
+	if err != nil {
+		return cli.Result{}, err
+	}
+	res := rootsResult(rm.Roots, in.DryRun())
+	grants := []map[string]any{}
+	for _, r := range rm.Grants {
+		res.Warnings = appendUnlogged(res.Warnings, r)
+		if revoke {
+			grants = append(grants, revocationItem(r, in.DryRun()))
+		} else {
+			grants = append(grants, map[string]any{"root": r.Root, "source": r.Source})
+		}
+	}
+	res.Data.(map[string]any)["grants"] = grants
+	return res, nil
 }
 
 func rootsResult(roots []trust.Root, dryRun bool) cli.Result {

@@ -7,6 +7,7 @@ import (
 	"github.com/loaful/corex/internal/app"
 	"github.com/loaful/corex/internal/cli"
 	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/trust"
 )
 
 // The registry is the one declaration of every public command: its words,
@@ -742,6 +743,26 @@ func commands() []*cli.Command {
 			Run:      trustGrant,
 		},
 		{
+			Path: path("trust", "list"), Summary: "every folder-trust grant corex holds, with its live state in Claude's and Codex's stores; changes nothing",
+			Tier: cli.TierRead, Audience: cli.AudienceAgent, List: true, FieldModel: cli.List[trust.GrantState]{},
+			Result:   "a list of grants {root, source: explicit|root:<R>, at, exists, claude: trusted|absent, codex: trusted|untrusted|absent|not_git, root_declared: for a root:<R> grant whether R is still declared, else null}; a store that cannot be read fails it; --text is a table",
+			Examples: []string{"corex trust list", "corex trust list --fields root,claude,codex"},
+			Run:      trustList,
+		},
+		{
+			Path: path("trust", "revoke"), Summary: "take back corex's folder-trust grant for each DIR: from its book, and from Claude's and Codex's stores",
+			Args: []cli.Arg{rest("dir", cli.KindPath, true, "the directories, matched by project root; a project deleted already by its path as granted")},
+			Tier: cli.TierUser, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceHuman, Guard: cli.GuardHuman,
+			Result: "{items: per-directory results {dir, root, status: revoked|would_revoke|failed, source, claude, codex: revoked|absent, note}}",
+			Guardrails: []string{
+				"symmetric with trust grant: it also clears a Claude or Codex trust you gave before corex's grant, since the book does not record who set a key",
+				"never writes Codex's trust_level = \"untrusted\", which is your own \"no\"; Antigravity's and Pi's files are never written (their trust came per session from the grant)",
+				"a project a declared root still covers is granted again by the next Epic or summon there (the item's note) until `corex trust root remove` drops the root",
+			},
+			Examples: []string{"corex trust revoke ~/projects/x", "corex trust revoke ~/projects/x --dry-run"},
+			Run:      trustRevoke,
+		},
+		{
 			Path: path("trust", "root", "list"), Summary: "the declared trust roots",
 			Tier: cli.TierRead, Audience: cli.AudienceAgent,
 			Result:   "{items: [{path, ...}]}",
@@ -757,11 +778,12 @@ func commands() []*cli.Command {
 			Run:      trustRootAdd,
 		},
 		{
-			Path: path("trust", "root", "remove"), Summary: "drop declared roots",
-			Args: []cli.Arg{rest("dir", cli.KindPath, true, "the roots, which may be deleted already")},
-			Tier: cli.TierUser, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceHuman, Guard: cli.GuardHuman,
-			Result:   "{items: the roots afterwards}",
-			Examples: []string{"corex trust root remove ~/projects", "corex trust root remove ~/projects --dry-run"},
+			Path: path("trust", "root", "remove"), Summary: "drop declared roots; what they granted stays granted unless --revoke",
+			Args:  []cli.Arg{rest("dir", cli.KindPath, true, "the roots, which may be deleted already")},
+			Flags: []cli.Flag{b("revoke", "also revoke the grants the removed roots made (source root:<root>), as trust revoke does")},
+			Tier:  cli.TierUser, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceHuman, Guard: cli.GuardHuman,
+			Result:   "{items: the roots afterwards, grants: [{root, source}] the removed roots made; with --revoke each also {status: revoked|would_revoke, claude, codex: revoked|absent, note}}",
+			Examples: []string{"corex trust root remove ~/projects", "corex trust root remove ~/projects --revoke --dry-run"},
 			Run:      trustRootRemove,
 		},
 		// stream

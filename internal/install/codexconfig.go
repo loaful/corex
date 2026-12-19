@@ -55,14 +55,41 @@ func writeCodexEdit(config string, edits func([]string) [][]string, check func(m
 	if err != nil {
 		return err
 	}
+	text, err := planCodexEdit(c, edits, check, manual)
+	if err != nil {
+		return err
+	}
+	return c.write(text)
+}
+
+// write replaces the file with text, keeping its mode.
+func (c codexConfig) write(text string) error {
+	if err := os.MkdirAll(filepath.Dir(c.path), 0o700); err != nil {
+		return err
+	}
+	if err := fsutil.WriteAtomic(c.path, []byte(text)); err != nil {
+		return err
+	}
+	return os.Chmod(c.path, c.mode)
+}
+
+// lines is the file's text as lines without their endings, and the ending
+// it uses.
+func (c codexConfig) lines() ([]string, string) {
 	eol := "\n"
 	if strings.Contains(c.text, "\r\n") {
 		eol = "\r\n"
 	}
-	var lines []string
-	if c.text != "" {
-		lines = strings.Split(strings.TrimSuffix(strings.ReplaceAll(c.text, "\r\n", "\n"), "\n"), "\n")
+	if c.text == "" {
+		return nil, eol
 	}
+	return strings.Split(strings.TrimSuffix(strings.ReplaceAll(c.text, "\r\n", "\n"), "\n"), "\n"), eol
+}
+
+// planCodexEdit is the text writeCodexEdit would write: the first of edits
+// that check accepts, in the file's own line endings, or errNoSafeEdit.
+func planCodexEdit(c codexConfig, edits func([]string) [][]string, check func(map[string]any, string) error, manual string) (string, error) {
+	lines, eol := c.lines()
 	text, err := "", errors.New("no edit to try")
 	for _, edit := range edits(lines) {
 		text = strings.Join(edit, eol) + eol
@@ -71,15 +98,9 @@ func writeCodexEdit(config string, edits func([]string) [][]string, check func(m
 		}
 	}
 	if err != nil {
-		return fmt.Errorf("%w (%v): %s", errNoSafeEdit, err, manual)
+		return "", fmt.Errorf("%w (%v): %s", errNoSafeEdit, err, manual)
 	}
-	if err := os.MkdirAll(filepath.Dir(c.path), 0o700); err != nil {
-		return err
-	}
-	if err := fsutil.WriteAtomic(c.path, []byte(text)); err != nil {
-		return err
-	}
-	return os.Chmod(c.path, c.mode)
+	return text, nil
 }
 
 // codexValue looks up path through nested map[string]any tables in doc.
@@ -134,6 +155,25 @@ func codexKeyEditCheck(path []string, want any, notSetMsg string) func(map[strin
 		}
 		if v, ok := codexValue(after, path...); !ok || !reflect.DeepEqual(v, want) {
 			return errors.New(notSetMsg)
+		}
+		if !reflect.DeepEqual(stripCodexPath(before, path...), stripCodexPath(after, path...)) {
+			return errors.New("the edit would change other settings")
+		}
+		return nil
+	}
+}
+
+// codexKeyRemoveCheck returns a writeCodexEdit verifier that reports whether
+// text parses as before with only path removed (an empty table left behind
+// reads as no table).
+func codexKeyRemoveCheck(path []string, stillMsg string) func(map[string]any, string) error {
+	return func(before map[string]any, text string) error {
+		after := map[string]any{}
+		if err := toml.Unmarshal([]byte(text), &after); err != nil {
+			return fmt.Errorf("the edit would not parse (%v)", err)
+		}
+		if _, ok := codexValue(after, path...); ok {
+			return errors.New(stillMsg)
 		}
 		if !reflect.DeepEqual(stripCodexPath(before, path...), stripCodexPath(after, path...)) {
 			return errors.New("the edit would change other settings")

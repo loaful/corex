@@ -177,5 +177,5 @@ corex skill list
 corex skill show epic --text
 ```
 
-Human-only (exit 6): `install setup|remove`, `trust grant`, `trust root
+Human-only (exit 6): `install setup|remove`, `trust grant|revoke`, `trust root
 add|remove`, `hub add|remove`, `stream panel`. Tell the user the command.

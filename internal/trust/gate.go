@@ -149,23 +149,51 @@ func (g Gate) update(ctx context.Context, f func(*book) error) error {
 // change applies f to the book under its lock and writes it, or with
 // preview applies f to a copy read without the lock and writes nothing.
 func (g Gate) change(ctx context.Context, f func(*book) error, preview bool) error {
+	return g.changeOrUndo(ctx, func(b *book) (undo, error) { return nil, f(b) }, preview)
+}
+
+// undo puts back what a change wrote outside the book.
+type undo func() error
+
+// changeOrUndo is change for an f that writes outside the book (a
+// harness store) before the book is written: f returns how to put those
+// writes back, and when the book then cannot be written they are put
+// back, so the book and the stores never disagree. An f that fails puts
+// back its own writes before it returns.
+func (g Gate) changeOrUndo(ctx context.Context, f func(*book) (undo, error), preview bool) error {
 	if preview {
 		b, err := g.previewBook()
 		if err != nil {
 			return err
 		}
-		return f(&b)
+		_, err = f(&b)
+		return err
 	}
 	return g.withLock(ctx, func(Legacy) error {
 		b, err := g.readBook()
 		if err != nil {
 			return err
 		}
-		if err := f(&b); err != nil {
+		back, err := f(&b)
+		if err != nil {
 			return err
 		}
-		return g.writeBook(b)
+		if err := g.writeBook(b); err != nil {
+			return putBack(err, back)
+		}
+		return nil
 	})
+}
+
+// putBack runs back, if any, after err, and reports both.
+func putBack(err error, back undo) error {
+	if back == nil {
+		return err
+	}
+	if uerr := back(); uerr != nil {
+		return fmt.Errorf("%w; putting back what was written first also failed: %v", err, uerr)
+	}
+	return err
 }
 
 // withLock runs f under the book's lock, after moving in a book an earlier
@@ -725,21 +753,38 @@ func (g Gate) addRoots(ctx context.Context, dirs []string, preview bool) ([]Root
 	return roots, err
 }
 
+// RootRemoval is what removing roots did, or with a preview would do.
+type RootRemoval struct {
+	Roots []Root // the declared roots afterwards
+	// Grants are the grants the removed roots made (source "root:<root>"),
+	// in the book's order: revoked when the removal revokes them, else kept
+	// (their Claude and Codex are "").
+	Grants []Revocation
+}
+
 // RemoveRoots forgets each dir as a trust root, by its physical path when
-// it still exists, else as written. What its roots granted stays granted.
-func (g Gate) RemoveRoots(ctx context.Context, dirs ...string) ([]Root, error) {
-	return g.removeRoots(ctx, dirs, false)
+// it still exists, else as written. What its roots granted stays granted,
+// unless revoke is set: then each grant a removed root made is revoked as
+// Revoke does, under the same lock, and logged. A store that fails fails
+// the whole removal, and the book keeps the roots and their grants.
+func (g Gate) RemoveRoots(ctx context.Context, revoke bool, dirs ...string) (RootRemoval, error) {
+	return g.removeRoots(ctx, dirs, revoke, false)
 }
 
-// PreviewRemoveRoots is RemoveRoots's every check and the roots it would
-// leave, with nothing written.
-func (g Gate) PreviewRemoveRoots(dirs ...string) ([]Root, error) {
-	return g.removeRoots(context.Background(), dirs, true)
+// PreviewRemoveRoots is RemoveRoots's every check and what it would leave
+// and revoke, with nothing written.
+func (g Gate) PreviewRemoveRoots(revoke bool, dirs ...string) (RootRemoval, error) {
+	return g.removeRoots(context.Background(), dirs, revoke, true)
 }
 
-func (g Gate) removeRoots(ctx context.Context, dirs []string, preview bool) ([]Root, error) {
-	var roots []Root
-	err := g.change(ctx, func(b *book) error {
+func (g Gate) removeRoots(ctx context.Context, dirs []string, revoke, preview bool) (RootRemoval, error) {
+	if revoke && g.Stores.Home == "" {
+		return RootRemoval{}, errors.New("no home directory, so folder trust cannot be revoked")
+	}
+	var out RootRemoval
+	err := g.changeOrUndo(ctx, func(b *book) (undo, error) {
+		out = RootRemoval{}
+		var removed []string
 		for _, d := range dirs {
 			key := filepath.Clean(d)
 			if abs, err := filepath.Abs(d); err == nil {
@@ -751,13 +796,56 @@ func (g Gate) removeRoots(ctx context.Context, dirs []string, preview bool) ([]R
 			n := len(b.Roots)
 			b.Roots = slices.DeleteFunc(b.Roots, func(r Root) bool { return r.Path == key })
 			if len(b.Roots) == n {
-				return fmt.Errorf("%s is not a trust root", d)
+				return nil, fmt.Errorf("%s is not a trust root", d)
+			}
+			removed = append(removed, "root:"+key)
+		}
+		var made []Grant
+		for _, gr := range b.Grants {
+			if slices.Contains(removed, gr.Source) {
+				made = append(made, gr)
 			}
 		}
-		roots = b.Roots
-		return nil
+		out.Roots = b.Roots
+		if !revoke {
+			for _, gr := range made {
+				out.Grants = append(out.Grants, Revocation{Root: gr.Root, Source: gr.Source})
+			}
+			return nil, nil
+		}
+		// Every grant's store edits are checked before any is written.
+		var plans []revokePlan
+		for _, gr := range made {
+			p, err := g.planRevoke(gr.Root)
+			if err != nil {
+				return nil, fmt.Errorf("revoke %s: %w", gr.Root, err)
+			}
+			plans = append(plans, p)
+		}
+		var backs undos
+		for _, p := range plans {
+			r := p.result(b)
+			if !preview {
+				back, err := g.applyRevoke(ctx, p, &r)
+				if err != nil {
+					return nil, putBack(fmt.Errorf("revoke %s: %w", p.root, err), backs.run)
+				}
+				backs = append(backs, back)
+			}
+			out.Grants = append(out.Grants, r)
+		}
+		for i := range out.Grants {
+			dropGrant(b, &out.Grants[i])
+		}
+		return backs.run, nil
 	}, preview)
-	return roots, err
+	if err != nil || preview || !revoke {
+		return out, err
+	}
+	for i := range out.Grants {
+		g.logRevoke(&out.Grants[i])
+	}
+	return out, nil
 }
 
 // Roots lists the declared trust roots.

@@ -81,7 +81,7 @@ func TestRemovedRootNeverComesBackFromTheLegacyBook(t *testing.T) {
 	if _, err := g.MigrateLegacy(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := g.RemoveRoots(ctx, root); err != nil {
+	if _, err := g.RemoveRoots(ctx, false, root); err != nil {
 		t.Fatal(err)
 	}
 	if got := rootPaths(t, g); len(got) != 0 {
@@ -223,10 +223,10 @@ func TestLegacyLookupFailureRefusesTheWrite(t *testing.T) {
 	if _, err := g.LegacyPending(); err == nil {
 		t.Fatal("an unreadable state directory read as no legacy book")
 	}
-	if _, err := g.RemoveRoots(context.Background(), root); err == nil {
+	if _, err := g.RemoveRoots(context.Background(), false, root); err == nil {
 		t.Fatal("RemoveRoots committed past a legacy book it could not look up")
 	}
-	if _, err := g.PreviewRemoveRoots(root); err == nil {
+	if _, err := g.PreviewRemoveRoots(false, root); err == nil {
 		t.Fatal("the preview did not fail as the write does")
 	}
 }
@@ -253,8 +253,8 @@ func TestPreviewSeesTheBookTheWriteWould(t *testing.T) {
 	g, home := world(t)
 	root := mkdir(t, home, "src")
 	legacyBook(t, g, root)
-	left, err := g.PreviewRemoveRoots(root)
-	if err != nil || len(left) != 0 {
+	left, err := g.PreviewRemoveRoots(false, root)
+	if err != nil || len(left.Roots) != 0 {
 		t.Fatalf("PreviewRemoveRoots = %v, %v; want the legacy root found and none left", left, err)
 	}
 	if _, err := os.Stat(filepath.Join(g.State, "trust.json")); err != nil {
@@ -264,7 +264,7 @@ func TestPreviewSeesTheBookTheWriteWould(t *testing.T) {
 	if got := rootPaths(t, g); len(got) != 0 {
 		t.Fatalf("an authorization read consulted the legacy book: %v", got)
 	}
-	if _, err := g.RemoveRoots(context.Background(), root); err != nil {
+	if _, err := g.RemoveRoots(context.Background(), false, root); err != nil {
 		t.Fatalf("the write the preview accepted failed: %v", err)
 	}
 }
@@ -331,8 +331,8 @@ func TestPreviewFailsWhereTheWriteFails(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(g.State, "trust.json"), []byte("{broken"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, perr := g.PreviewRemoveRoots(root)
-	_, werr := g.RemoveRoots(context.Background(), root)
+	_, perr := g.PreviewRemoveRoots(false, root)
+	_, werr := g.RemoveRoots(context.Background(), false, root)
 	if perr == nil || werr == nil {
 		t.Fatalf("preview %v, write %v: want both to fail on the undecodable legacy book", perr, werr)
 	}

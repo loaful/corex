@@ -289,3 +289,199 @@ func TestTrustCodexProjectAppendsANewProjectAtOnce(t *testing.T) {
 		t.Fatal("not trusted")
 	}
 }
+
+// Revoking a project in Claude's config sets its hasTrustDialogAccepted to
+// false and keeps every other key, the project's own included, in place;
+// a project not trusted (absent, or already false) writes nothing, not even
+// the lock, and neither does a missing file.
+func TestUntrustClaudeProjectClearsOnlyThatKey(t *testing.T) {
+	file := filepath.Join(t.TempDir(), ".claude.json")
+	if err := os.WriteFile(file, []byte(claudeJSON), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := TrustClaudeProject(context.Background(), file, "/work/old"); err != nil || !changed {
+		t.Fatalf("grant: %v %v", changed, err)
+	}
+	if changed, err := UntrustClaudeProject(context.Background(), file, "/work/old"); err != nil || !changed {
+		t.Fatalf("revoke: %v %v", changed, err)
+	}
+	b, _ := os.ReadFile(file)
+	if !bytes.Equal(b, []byte(claudeJSON)) {
+		t.Fatalf("grant then revoke did not restore the file:\n%s", b)
+	}
+	if st, _ := os.Stat(file); st.Mode().Perm() != 0o640 {
+		t.Errorf("mode %v", st.Mode().Perm())
+	}
+	for _, root := range []string{"/work/old", "/work/none"} {
+		if changed, err := UntrustClaudeProject(context.Background(), file, root); err != nil || changed {
+			t.Errorf("%s: changed %v err %v", root, changed, err)
+		}
+	}
+	if again, _ := os.ReadFile(file); !bytes.Equal(again, b) {
+		t.Fatal("a revoke of an untrusted project rewrote the file")
+	}
+	if _, err := os.Stat(file + ".lock"); !os.IsNotExist(err) {
+		t.Errorf("lock left behind: %v", err)
+	}
+	if changed, err := UntrustClaudeProject(context.Background(), file, "/work/other"); err != nil || !changed {
+		t.Fatalf("revoke /work/other: %v %v", changed, err)
+	}
+	if trusted, _ := ClaudeTrustedProjects(file); len(trusted) != 0 {
+		t.Errorf("still trusted: %v", trusted)
+	}
+	got := readJSON(t, file)
+	if p := got["projects"].(map[string]any)["/work/other"]; !reflect.DeepEqual(p, map[string]any{"hasTrustDialogAccepted": false}) {
+		t.Errorf("/work/other = %v", p)
+	}
+	missing := filepath.Join(t.TempDir(), "none", ".claude.json")
+	if changed, err := UntrustClaudeProject(context.Background(), missing, "/p"); err != nil || changed {
+		t.Fatalf("missing file: %v %v", changed, err)
+	}
+	if _, err := os.Stat(filepath.Dir(missing)); !os.IsNotExist(err) {
+		t.Errorf("a revoke created %s", filepath.Dir(missing))
+	}
+}
+
+// Revoking a project in config.toml drops its trust_level = "trusted" and
+// nothing else: a table holding nothing else leaves with its header, so a
+// grant then a revoke restores the file byte for byte; another project's
+// trust, comments, and the user's own "untrusted" stay; an untrusted or
+// absent project writes nothing; the preview checks the edit and writes
+// nothing.
+func TestUntrustCodexProjectDropsOnlyItsTrust(t *testing.T) {
+	config := filepath.Join(t.TempDir(), "config.toml")
+	text := codexTOML + `
+[projects."/work/c"]
+# kept with the table
+trust_level = "trusted" # gone with the line
+other = 1
+
+[projects."/work/d"]
+trust_level = "trusted"
+`
+	os.WriteFile(config, []byte(text), 0o640)
+	for _, root := range []string{"/work/new", "/work/b"} {
+		if _, err := TrustCodexProject(config, root); err != nil {
+			t.Fatal(err)
+		}
+	}
+	granted, _ := os.ReadFile(config)
+	for _, root := range []string{"/work/a", "/work/none"} {
+		if changed, _, err := UntrustCodexProject(config, root); err != nil || changed {
+			t.Errorf("%s: changed %v err %v", root, changed, err)
+		}
+	}
+	if again, _ := os.ReadFile(config); !bytes.Equal(again, granted) {
+		t.Fatal("revoking an untrusted or absent project rewrote the file")
+	}
+	if would, err := PreviewUntrustCodexProject(config, "/work/c"); err != nil || !would {
+		t.Fatalf("preview: %v %v", would, err)
+	}
+	if again, _ := os.ReadFile(config); !bytes.Equal(again, granted) {
+		t.Fatal("the preview wrote")
+	}
+	for _, root := range []string{"/work/new", "/work/b", "/work/c"} {
+		if changed, _, err := UntrustCodexProject(config, root); err != nil || !changed {
+			t.Fatalf("%s: changed %v err %v", root, changed, err)
+		}
+	}
+	got, _ := os.ReadFile(config)
+	want := codexTOML + `
+[projects."/work/c"]
+# kept with the table
+other = 1
+
+[projects."/work/d"]
+trust_level = "trusted"
+`
+	if string(got) != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+	if st, _ := os.Stat(config); st.Mode().Perm() != 0o640 {
+		t.Errorf("mode %v", st.Mode().Perm())
+	}
+	levels, err := CodexTrustLevels(config)
+	if err != nil || !reflect.DeepEqual(levels, map[string]string{"/work/a": "untrusted", "/work/d": "trusted"}) {
+		t.Errorf("levels %v %v", levels, err)
+	}
+}
+
+// A trust Codex holds in a form no line edit removes alone (an inline
+// table) is refused with the edit to make by hand, and the file is kept.
+func TestUntrustCodexProjectRefusesAnInlineTable(t *testing.T) {
+	config := filepath.Join(t.TempDir(), "config.toml")
+	text := "[projects]\n\"/p\" = { trust_level = \"trusted\", hide = true }\n"
+	os.WriteFile(config, []byte(text), 0o600)
+	if _, _, err := UntrustCodexProject(config, "/p"); err == nil || !strings.Contains(err.Error(), "by hand") {
+		t.Errorf("err %v", err)
+	}
+	if _, err := PreviewUntrustCodexProject(config, "/p"); err == nil || !strings.Contains(err.Error(), "by hand") {
+		t.Errorf("preview err %v", err)
+	}
+	if b, _ := os.ReadFile(config); string(b) != text {
+		t.Fatalf("rewritten: %s", b)
+	}
+}
+
+// A dotted key under [projects] is removed by its line.
+func TestUntrustCodexProjectRemovesADottedKey(t *testing.T) {
+	config := filepath.Join(t.TempDir(), "config.toml")
+	os.WriteFile(config, []byte("[projects]\n\"/q\".trust_level = \"trusted\"\n\"/p\".trust_level = \"trusted\"\n"), 0o600)
+	if changed, _, err := UntrustCodexProject(config, "/p"); err != nil || !changed {
+		t.Fatalf("%v %v", changed, err)
+	}
+	if b, _ := os.ReadFile(config); string(b) != "[projects]\n\"/q\".trust_level = \"trusted\"\n" {
+		t.Fatalf("%q", b)
+	}
+}
+
+// A removal's undo puts the removed lines back in their own table, however
+// its header is spelled, after a concurrent edit elsewhere in the file:
+// the trust comes back, the other key and the new edit stay (review S3-1,
+// round 2). The appended table's undo restores the file byte for byte.
+func TestUntrustCodexProjectUndoPutsItBackInItsOwnTable(t *testing.T) {
+	for name, text := range map[string]string{
+		"quoted":   "# mine\n[\"projects\".\"/p\"]\ntrust_level = \"trusted\"\nother = true\n",
+		"bare":     "# mine\n[projects.\"/p\"]\ntrust_level = \"trusted\" # keep\nother = true\n",
+		"appended": "model = \"m\"\n\n[projects.\"/p\"]\ntrust_level = \"trusted\"\n",
+		"dotted":   "[projects]\n\"/q\".trust_level = \"trusted\"\n\"/p\".trust_level = \"trusted\"\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			config := filepath.Join(t.TempDir(), "config.toml")
+			os.WriteFile(config, []byte(text), 0o600)
+			changed, undo, err := UntrustCodexProject(config, "/p")
+			if err != nil || !changed || undo == nil {
+				t.Fatalf("%v %v", changed, err)
+			}
+			if ok, _ := CodexProjectTrusted(config, "/p"); ok {
+				t.Fatal("still trusted")
+			}
+			if err := undo(); err != nil {
+				t.Fatal(err)
+			}
+			if got, _ := os.ReadFile(config); string(got) != text {
+				t.Fatalf("undo:\n%s\nwant:\n%s", got, text)
+			}
+			if _, undo, err = UntrustCodexProject(config, "/p"); err != nil {
+				t.Fatal(err)
+			}
+			cur, _ := os.ReadFile(config)
+			os.WriteFile(config, append(cur, "\n[tui]\ntheme = \"dark\"\n"...), 0o600)
+			if err := undo(); err != nil {
+				t.Fatal(err)
+			}
+			doc := codexDoc(t, config)
+			if v, _ := codexValue(doc, "projects", "/p", "trust_level"); v != "trusted" {
+				t.Errorf("trust not back: %v", doc)
+			}
+			if v, _ := codexValue(doc, "tui", "theme"); v != "dark" {
+				t.Errorf("the concurrent edit was lost: %v", doc)
+			}
+			if strings.Contains(text, "other") {
+				if v, _ := codexValue(doc, "projects", "/p", "other"); v != true {
+					t.Errorf("other lost: %v", doc)
+				}
+			}
+		})
+	}
+}

@@ -436,10 +436,10 @@ func TestTrustRootsAddListRemove(t *testing.T) {
 	if got, _ := g.Roots(); len(got) != 1 {
 		t.Fatalf("a refused root was kept: %+v", got)
 	}
-	if _, err := g.RemoveRoots(ctx, filepath.Join(home, "nope")); err == nil {
+	if _, err := g.RemoveRoots(ctx, false, filepath.Join(home, "nope")); err == nil {
 		t.Error("an unknown root was removed")
 	}
-	if roots, err := g.RemoveRoots(ctx, alias); err != nil || len(roots) != 0 {
-		t.Fatalf("%+v %v", roots, err)
+	if rm, err := g.RemoveRoots(ctx, false, alias); err != nil || len(rm.Roots) != 0 {
+		t.Fatalf("%+v %v", rm, err)
 	}
 }
