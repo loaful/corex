@@ -65,16 +65,17 @@ type ExportResult struct {
 // again when writing it fails. Nothing under the state directory is
 // written.
 func Export(r ExportRequest) (ExportResult, error) {
-	outPath, err := checkOut(r.Out, r.StateHome)
+	dest, err := openOut(r.Out, r.StateHome)
 	if err != nil {
 		return ExportResult{}, err
 	}
+	defer dest.root.Close()
 	files, err := r.Query.files(r.Logs)
 	if err != nil {
 		return ExportResult{}, err
 	}
 	filtered := !r.Query.Since.IsZero() || r.Query.Handle != ""
-	res := ExportResult{Out: outPath, Files: []BundledFile{}}
+	res := ExportResult{Out: dest.path, Files: []BundledFile{}}
 	ps, err := r.Logs.passes(files)
 	if err != nil {
 		return ExportResult{}, err
@@ -117,7 +118,7 @@ func Export(r ExportRequest) (ExportResult, error) {
 		s := r.Query.Since.UTC()
 		m.Since = &s
 	}
-	n, err := writeBundle(outPath, m)
+	n, err := dest.write(m)
 	if err != nil {
 		return ExportResult{}, err
 	}
@@ -125,52 +126,99 @@ func Export(r ExportRequest) (ExportResult, error) {
 	return res, nil
 }
 
-// checkOut is out made absolute, refused inside the state directory
-// (failed_precondition) or when something is there already (conflict).
-func checkOut(out, stateHome string) (string, error) {
+// destination is the bundle's place: its directory, opened once, and its
+// name there. Every check and the write go through the opened directory.
+type destination struct {
+	root *os.Root
+	name string
+	path string // as the user named it, made absolute
+}
+
+// openOut opens out's directory and checks the bundle may be made there:
+// not inside the state directory (failed_precondition), judged by the
+// identity of the opened directory and each of its ancestors, so neither a
+// symlink nor another spelling on a case-insensitive volume gets in; and
+// not over anything that exists (conflict).
+func openOut(out, stateHome string) (*destination, error) {
 	abs, err := filepath.Abs(out)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	parent, err := filepath.EvalSymlinks(filepath.Dir(abs))
-	if err != nil {
-		return "", fault.New(fault.InvalidInput, "--out %s: its directory does not exist", abs).With("path", abs)
-	}
-	real := filepath.Join(parent, filepath.Base(abs))
-	stateAbs, err := filepath.Abs(stateHome)
-	if err != nil {
-		return "", err
-	}
-	if fsutil.ContainsPath(resolveExisting(stateAbs), real) || fsutil.ContainsPath(stateAbs, abs) {
-		return "", fault.New(fault.FailedPrecondition, "--out %s is inside the state directory %s; write the bundle elsewhere", abs, stateHome).
+	dir, name := filepath.Dir(abs), filepath.Base(abs)
+	inside := func() error {
+		return fault.New(fault.FailedPrecondition, "--out %s is inside the state directory %s; write the bundle elsewhere", abs, stateHome).
 			With("reason", "inside_state_dir").With("path", abs)
 	}
-	if _, err := os.Lstat(abs); err == nil {
-		return "", existsError(abs)
+	stateAbs, err := filepath.Abs(stateHome)
+	if err != nil {
+		return nil, err
 	}
-	return abs, nil
+	if fsutil.ContainsPath(stateAbs, abs) {
+		return nil, inside() // the state directory need not exist yet
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, fault.New(fault.InvalidInput, "--out %s: its directory does not exist", abs).With("path", abs)
+		}
+		return nil, err
+	}
+	d := &destination{root: root, name: name, path: abs}
+	fail := func(err error) (*destination, error) {
+		root.Close()
+		return nil, err
+	}
+	state, err := os.Stat(stateAbs)
+	if err == nil {
+		in, err := d.within(dir, state)
+		if err != nil {
+			return fail(err)
+		}
+		if in {
+			return fail(inside())
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fail(err)
+	}
+	if _, err := root.Lstat(name); err == nil {
+		return fail(existsError(abs))
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fail(err)
+	}
+	return d, nil
+}
+
+// within reports whether the opened directory (at dir), or the name in it,
+// is state or lies below it, by file identity.
+func (d *destination) within(dir string, state os.FileInfo) (bool, error) {
+	if named, err := d.root.Lstat(d.name); err == nil && os.SameFile(named, state) {
+		return true, nil
+	}
+	opened, err := d.root.Stat(".")
+	if err != nil {
+		return false, err
+	}
+	real, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return false, err
+	}
+	// The walk is over the path's directories: it must start at the very
+	// directory opened.
+	if st, err := os.Stat(real); err != nil || !os.SameFile(st, opened) {
+		return false, fault.New(fault.Conflict, "--out's directory %s changed while it was checked; try again", dir).With("reason", "out_dir_changed")
+	}
+	for p := real; ; p = filepath.Dir(p) {
+		if st, err := os.Stat(p); err == nil && os.SameFile(st, state) {
+			return true, nil
+		}
+		if filepath.Dir(p) == p {
+			return false, nil
+		}
+	}
 }
 
 func existsError(path string) error {
 	return fault.New(fault.Conflict, "--out %s exists; name a new file", path).With("reason", "exists").With("path", path)
-}
-
-// resolveExisting is p with symlinks resolved as far as it exists, the
-// rest joined on unresolved.
-func resolveExisting(p string) string {
-	p = filepath.Clean(p)
-	rest := ""
-	for {
-		if r, err := filepath.EvalSymlinks(p); err == nil {
-			return filepath.Join(r, rest)
-		}
-		parent := filepath.Dir(p)
-		if parent == p {
-			return filepath.Join(p, rest)
-		}
-		rest = filepath.Join(filepath.Base(p), rest)
-		p = parent
-	}
 }
 
 // tildeHome writes home's prefix of path as ~.
@@ -187,12 +235,13 @@ func tildeHome(path, home string) string {
 	return path
 }
 
-// writeBundle creates path (O_EXCL, 0600) and writes the archive to it,
-// removing it again on any failure; it returns the archive's size.
-func writeBundle(path string, m Manifest) (int64, error) {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+// write creates the bundle in the opened directory (O_EXCL, 0600) and
+// writes the archive to it, removing it through the same directory on any
+// failure; it returns the archive's size.
+func (d *destination) write(m Manifest) (int64, error) {
+	f, err := d.root.OpenFile(d.name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if errors.Is(err, os.ErrExist) {
-		return 0, existsError(path)
+		return 0, existsError(d.path)
 	}
 	if err != nil {
 		return 0, err
@@ -201,7 +250,7 @@ func writeBundle(path string, m Manifest) (int64, error) {
 	defer func() {
 		if !ok {
 			f.Close()
-			os.Remove(path)
+			d.root.Remove(d.name)
 		}
 	}()
 	if err := archive(f, m); err != nil {
