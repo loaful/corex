@@ -547,3 +547,48 @@ func TestTrustRevokeWhoseBookFailsPutsBackTheStores(t *testing.T) {
 		t.Errorf("book %+v", b)
 	}
 }
+
+// A rollback puts Codex's trust back in the very table the revoke took it
+// from, however that table's header is spelled (review S3-1, round 2): a
+// quoted dotted header ["projects"."<root>"] gets its trust_level again,
+// its other key kept, and the grant stays; the bare spelling too.
+func TestTrustRevokeRollbackRestoresCodexInItsOwnTable(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes into a read-only directory")
+	}
+	for name, header := range map[string]func(string) string{
+		"quoted": func(root string) string { return `["projects"."` + root + `"]` },
+		"bare":   func(root string) string { return `[projects."` + root + `"]` },
+	} {
+		t.Run(name, func(t *testing.T) {
+			g, home := world(t)
+			ctx := context.Background()
+			dir := mkdir(t, home, "r")
+			gitInit(t, dir)
+			if _, err := g.Grant(ctx, dir, "explicit"); err != nil {
+				t.Fatal(err)
+			}
+			text := "# mine\n" + header(dir) + "\ntrust_level = \"trusted\"\nother = true\n"
+			writeFile(t, g.Stores.Codex, text)
+			if _, err := g.PreviewRevoke(dir); err != nil {
+				t.Fatalf("preview: %v", err)
+			}
+			if err := os.Chmod(g.Config, 0o500); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.Chmod(g.Config, 0o700) })
+			if _, err := g.Revoke(ctx, dir); err == nil || strings.Contains(err.Error(), "putting back") {
+				t.Fatalf("revoke: %v", err)
+			}
+			if got, _ := os.ReadFile(g.Stores.Codex); string(got) != text {
+				t.Errorf("codex not put back:\n%s", got)
+			}
+			if v := check(t, g, core.Codex, dir); !v.Trusted {
+				t.Errorf("codex: %+v", v)
+			}
+			if b, _ := g.readBook(); len(b.Grants) != 1 {
+				t.Errorf("book %+v", b)
+			}
+		})
+	}
+}

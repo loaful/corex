@@ -231,15 +231,12 @@ func (g Gate) applyRevoke(ctx context.Context, p revokePlan, r *Revocation) (und
 		r.Claude = revoked(changed)
 	}
 	if p.codex {
-		changed, err := install.UntrustCodexProject(g.Stores.Codex, p.root)
+		changed, back, err := install.UntrustCodexProject(g.Stores.Codex, p.root)
 		if err != nil {
 			return nil, putBack(fmt.Errorf("codex: %w", err), backs.run)
 		}
 		if changed {
-			backs = append(backs, func() error {
-				_, err := install.TrustCodexProject(g.Stores.Codex, p.root)
-				return err
-			})
+			backs = append(backs, back) // the removed lines, back in their own table
 		}
 		r.Codex = revoked(changed)
 	}

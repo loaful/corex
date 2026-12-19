@@ -367,7 +367,7 @@ trust_level = "trusted"
 	}
 	granted, _ := os.ReadFile(config)
 	for _, root := range []string{"/work/a", "/work/none"} {
-		if changed, err := UntrustCodexProject(config, root); err != nil || changed {
+		if changed, _, err := UntrustCodexProject(config, root); err != nil || changed {
 			t.Errorf("%s: changed %v err %v", root, changed, err)
 		}
 	}
@@ -381,7 +381,7 @@ trust_level = "trusted"
 		t.Fatal("the preview wrote")
 	}
 	for _, root := range []string{"/work/new", "/work/b", "/work/c"} {
-		if changed, err := UntrustCodexProject(config, root); err != nil || !changed {
+		if changed, _, err := UntrustCodexProject(config, root); err != nil || !changed {
 			t.Fatalf("%s: changed %v err %v", root, changed, err)
 		}
 	}
@@ -412,10 +412,11 @@ func TestUntrustCodexProjectRefusesAnInlineTable(t *testing.T) {
 	config := filepath.Join(t.TempDir(), "config.toml")
 	text := "[projects]\n\"/p\" = { trust_level = \"trusted\", hide = true }\n"
 	os.WriteFile(config, []byte(text), 0o600)
-	for _, f := range []func(string, string) (bool, error){UntrustCodexProject, PreviewUntrustCodexProject} {
-		if _, err := f(config, "/p"); err == nil || !strings.Contains(err.Error(), "by hand") {
-			t.Errorf("err %v", err)
-		}
+	if _, _, err := UntrustCodexProject(config, "/p"); err == nil || !strings.Contains(err.Error(), "by hand") {
+		t.Errorf("err %v", err)
+	}
+	if _, err := PreviewUntrustCodexProject(config, "/p"); err == nil || !strings.Contains(err.Error(), "by hand") {
+		t.Errorf("preview err %v", err)
 	}
 	if b, _ := os.ReadFile(config); string(b) != text {
 		t.Fatalf("rewritten: %s", b)
@@ -426,10 +427,61 @@ func TestUntrustCodexProjectRefusesAnInlineTable(t *testing.T) {
 func TestUntrustCodexProjectRemovesADottedKey(t *testing.T) {
 	config := filepath.Join(t.TempDir(), "config.toml")
 	os.WriteFile(config, []byte("[projects]\n\"/q\".trust_level = \"trusted\"\n\"/p\".trust_level = \"trusted\"\n"), 0o600)
-	if changed, err := UntrustCodexProject(config, "/p"); err != nil || !changed {
+	if changed, _, err := UntrustCodexProject(config, "/p"); err != nil || !changed {
 		t.Fatalf("%v %v", changed, err)
 	}
 	if b, _ := os.ReadFile(config); string(b) != "[projects]\n\"/q\".trust_level = \"trusted\"\n" {
 		t.Fatalf("%q", b)
+	}
+}
+
+// A removal's undo puts the removed lines back in their own table, however
+// its header is spelled, after a concurrent edit elsewhere in the file:
+// the trust comes back, the other key and the new edit stay (review S3-1,
+// round 2). The appended table's undo restores the file byte for byte.
+func TestUntrustCodexProjectUndoPutsItBackInItsOwnTable(t *testing.T) {
+	for name, text := range map[string]string{
+		"quoted":   "# mine\n[\"projects\".\"/p\"]\ntrust_level = \"trusted\"\nother = true\n",
+		"bare":     "# mine\n[projects.\"/p\"]\ntrust_level = \"trusted\" # keep\nother = true\n",
+		"appended": "model = \"m\"\n\n[projects.\"/p\"]\ntrust_level = \"trusted\"\n",
+		"dotted":   "[projects]\n\"/q\".trust_level = \"trusted\"\n\"/p\".trust_level = \"trusted\"\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			config := filepath.Join(t.TempDir(), "config.toml")
+			os.WriteFile(config, []byte(text), 0o600)
+			changed, undo, err := UntrustCodexProject(config, "/p")
+			if err != nil || !changed || undo == nil {
+				t.Fatalf("%v %v", changed, err)
+			}
+			if ok, _ := CodexProjectTrusted(config, "/p"); ok {
+				t.Fatal("still trusted")
+			}
+			if err := undo(); err != nil {
+				t.Fatal(err)
+			}
+			if got, _ := os.ReadFile(config); string(got) != text {
+				t.Fatalf("undo:\n%s\nwant:\n%s", got, text)
+			}
+			if _, undo, err = UntrustCodexProject(config, "/p"); err != nil {
+				t.Fatal(err)
+			}
+			cur, _ := os.ReadFile(config)
+			os.WriteFile(config, append(cur, "\n[tui]\ntheme = \"dark\"\n"...), 0o600)
+			if err := undo(); err != nil {
+				t.Fatal(err)
+			}
+			doc := codexDoc(t, config)
+			if v, _ := codexValue(doc, "projects", "/p", "trust_level"); v != "trusted" {
+				t.Errorf("trust not back: %v", doc)
+			}
+			if v, _ := codexValue(doc, "tui", "theme"); v != "dark" {
+				t.Errorf("the concurrent edit was lost: %v", doc)
+			}
+			if strings.Contains(text, "other") {
+				if v, _ := codexValue(doc, "projects", "/p", "other"); v != true {
+					t.Errorf("other lost: %v", doc)
+				}
+			}
+		})
 	}
 }

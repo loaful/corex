@@ -59,6 +59,11 @@ func writeCodexEdit(config string, edits func([]string) [][]string, check func(m
 	if err != nil {
 		return err
 	}
+	return c.write(text)
+}
+
+// write replaces the file with text, keeping its mode.
+func (c codexConfig) write(text string) error {
 	if err := os.MkdirAll(filepath.Dir(c.path), 0o700); err != nil {
 		return err
 	}
@@ -68,17 +73,23 @@ func writeCodexEdit(config string, edits func([]string) [][]string, check func(m
 	return os.Chmod(c.path, c.mode)
 }
 
-// planCodexEdit is the text writeCodexEdit would write: the first of edits
-// that check accepts, in the file's own line endings, or errNoSafeEdit.
-func planCodexEdit(c codexConfig, edits func([]string) [][]string, check func(map[string]any, string) error, manual string) (string, error) {
+// lines is the file's text as lines without their endings, and the ending
+// it uses.
+func (c codexConfig) lines() ([]string, string) {
 	eol := "\n"
 	if strings.Contains(c.text, "\r\n") {
 		eol = "\r\n"
 	}
-	var lines []string
-	if c.text != "" {
-		lines = strings.Split(strings.TrimSuffix(strings.ReplaceAll(c.text, "\r\n", "\n"), "\n"), "\n")
+	if c.text == "" {
+		return nil, eol
 	}
+	return strings.Split(strings.TrimSuffix(strings.ReplaceAll(c.text, "\r\n", "\n"), "\n"), "\n"), eol
+}
+
+// planCodexEdit is the text writeCodexEdit would write: the first of edits
+// that check accepts, in the file's own line endings, or errNoSafeEdit.
+func planCodexEdit(c codexConfig, edits func([]string) [][]string, check func(map[string]any, string) error, manual string) (string, error) {
+	lines, eol := c.lines()
 	text, err := "", errors.New("no edit to try")
 	for _, edit := range edits(lines) {
 		text = strings.Join(edit, eol) + eol

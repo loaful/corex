@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	toml "github.com/pelletier/go-toml/v2"
+
 	"github.com/loaful/corex/internal/fsutil"
 )
 
@@ -278,41 +280,116 @@ func TrustCodexProject(config, root string) (changed bool, err error) {
 }
 
 // UntrustCodexProject removes projects."<root>".trust_level = "trusted"
-// from config by lines (writeCodexEdit), keeping the rest of the file and
-// its comments, and the table's header too while it holds anything else;
-// the edit is checked with go-toml before it replaces the file. Any other
-// trust_level, such as the user's own "untrusted", is left as it is.
-// Callers serialize their own writes, as for TrustCodexProject. changed is
-// false when the project was not trusted; nothing is written then.
-func UntrustCodexProject(config, root string) (changed bool, err error) {
+// from config by lines, keeping the rest of the file and its comments, and
+// the table's header too while it holds anything else; the edit is checked
+// with go-toml before it replaces the file. Any other trust_level, such as
+// the user's own "untrusted", is left as it is. Callers serialize their
+// own writes, as for TrustCodexProject. changed is false when the project
+// was not trusted; nothing is written then.
+//
+// undo puts the removed lines back where they were, after the line that
+// preceded them, in whatever the file holds by then: an unrelated edit made
+// meanwhile survives, and go-toml checks that only root's trust_level
+// comes back. A removal whose undo cannot be proved on its own result is
+// refused before anything is written.
+func UntrustCodexProject(config, root string) (changed bool, undo func() error, err error) {
 	return untrustCodex(config, root, true)
 }
 
 // PreviewUntrustCodexProject is UntrustCodexProject's every check, the
-// edit included, with nothing written: changed is whether it would write.
+// edit and its undo included, with nothing written: changed is whether it
+// would write.
 func PreviewUntrustCodexProject(config, root string) (changed bool, err error) {
-	return untrustCodex(config, root, false)
+	changed, _, err = untrustCodex(config, root, false)
+	return changed, err
 }
 
-func untrustCodex(config, root string, write bool) (bool, error) {
+func untrustCodex(config, root string, write bool) (bool, func() error, error) {
 	c, err := readCodexConfig(config)
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 	if codexTrustLevel(c.doc, root) != "trusted" {
-		return false, nil
+		return false, nil, nil
 	}
-	edits := func(lines []string) [][]string { return codexUntrustEdits(lines, root) }
-	check := codexKeyRemoveCheck([]string{"projects", root, "trust_level"}, "the edit did not remove the project's trust")
-	manual := fmt.Sprintf("remove trust_level = \"trusted\" from [projects.%s] by hand", strconv.Quote(root))
+	path := []string{"projects", root, "trust_level"}
+	remove := codexKeyRemoveCheck(path, "the edit did not remove the project's trust")
+	restore := codexKeyEditCheck(path, "trusted", "the undo did not trust the project again")
+	lines, eol := c.lines()
+	var chosen codexRestore
+	text, err := "", errors.New("no edit to try")
+	for _, sp := range codexUntrustSpans(lines, root) {
+		edit := slices.Delete(slices.Clone(lines), sp[0], sp[1])
+		text = strings.Join(edit, eol) + eol
+		if err = remove(c.doc, text); err != nil {
+			continue
+		}
+		chosen = newCodexRestore(lines, sp)
+		after := codexConfig{text: text, doc: map[string]any{}}
+		_ = toml.Unmarshal([]byte(text), &after.doc) // remove parsed it
+		if _, err = planCodexEdit(after, chosen.edits, restore, ""); err == nil {
+			break
+		}
+		err = fmt.Errorf("no undo puts it back: %w", err)
+	}
+	if err != nil {
+		return false, nil, fmt.Errorf("%w (%v): remove trust_level = \"trusted\" from [projects.%s] by hand", errNoSafeEdit, err, strconv.Quote(root))
+	}
 	if !write {
-		_, err := planCodexEdit(c, edits, check, manual)
-		return err == nil, err
+		return true, nil, nil
 	}
-	if err := writeCodexEdit(config, edits, check, manual); err != nil {
-		return false, err
+	if err := c.write(text); err != nil {
+		return false, nil, err
 	}
-	return true, nil
+	undo := func() error {
+		return writeCodexEdit(config, chosen.edits, restore, fmt.Sprintf("add trust_level = \"trusted\" back to [projects.%s] by hand", strconv.Quote(root)))
+	}
+	return true, undo, nil
+}
+
+// codexRestore is the inverse of one removal by lines: the removed lines,
+// and the line before them (anchor) where they go back.
+type codexRestore struct {
+	removed []string
+	anchor  string
+	first   bool // the removal began the file: they go back at its top
+	at      int  // the anchor's index then, to try the nearest first
+}
+
+func newCodexRestore(lines []string, sp [2]int) codexRestore {
+	r := codexRestore{removed: slices.Clone(lines[sp[0]:sp[1]]), first: sp[0] == 0, at: sp[0] - 1}
+	if !r.first {
+		r.anchor = lines[sp[0]-1]
+	}
+	return r
+}
+
+// edits are the ways to put the removed lines back in lines: after each
+// line equal to the anchor, the nearest to where it was first. The check
+// that follows refuses any that lands them in another table.
+func (r codexRestore) edits(lines []string) [][]string {
+	if r.first {
+		return [][]string{slices.Insert(slices.Clone(lines), 0, r.removed...)}
+	}
+	var at []int
+	for i, l := range lines {
+		if l == r.anchor {
+			at = append(at, i)
+		}
+	}
+	slices.SortStableFunc(at, func(a, b int) int { return abs(a-r.at) - abs(b-r.at) })
+	var out [][]string
+	for _, i := range at {
+		out = append(out, slices.Insert(slices.Clone(lines), i+1, r.removed...))
+	}
+	return out
+}
+
+func abs(n int) int {
+	if n < 0 {
+		return -n
+	}
+	return n
 }
 
 var (
@@ -324,14 +401,14 @@ var (
 	tableHeader   = regexp.MustCompile(`^\s*\[`)
 )
 
-// codexUntrustEdits are the ways to drop root's trust_level by lines,
-// cheapest to check first: a table holding nothing else leaves with its
-// header (and the blank line TrustCodexProject put before it); then the
-// trust_level line under a header naming root; then every other one. A
-// candidate that changes another project fails codexKeyRemoveCheck, and
-// the next is tried.
-func codexUntrustEdits(lines []string, root string) [][]string {
-	var whole, named, other [][]string
+// codexUntrustSpans are the line ranges [from, to) whose removal could drop
+// root's trust_level, cheapest to check first: a table holding nothing
+// else leaves with its header (and the blank line TrustCodexProject put
+// before it); then the trust_level line under a header naming root; then
+// every other one. A range that changes another project fails
+// codexKeyRemoveCheck, and the next is tried.
+func codexUntrustSpans(lines []string, root string) [][2]int {
+	var whole, named, other [][2]int
 	header := -1
 	for i, line := range lines {
 		if tableHeader.MatchString(line) {
@@ -347,13 +424,12 @@ func codexUntrustEdits(lines []string, root string) [][]string {
 			if from > 0 && strings.TrimSpace(lines[from-1]) == "" {
 				from--
 			}
-			whole = append(whole, slices.Delete(slices.Clone(lines), from, i+1))
+			whole = append(whole, [2]int{from, i + 1})
 		}
-		edit := slices.Delete(slices.Clone(lines), i, i+1)
 		if mine {
-			named = append(named, edit)
+			named = append(named, [2]int{i, i + 1})
 		} else {
-			other = append(other, edit)
+			other = append(other, [2]int{i, i + 1})
 		}
 	}
 	return slices.Concat(whole, named, other)
