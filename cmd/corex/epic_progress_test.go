@@ -186,7 +186,7 @@ func TestEpicRefreshCLILeadOnlyGuard(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := s.PutSessionPolicy(store.SessionPolicy{Kind: store.PolicyEpic, SessionID: "session:e1", Server: "unix:///t.sock", LeadRole: "implementer", LeadHandle: "agy-01", Unattended: true, CreatedAt: time.Now()}); err != nil {
+	if err := s.PutSessionPolicy(store.SessionPolicy{Kind: store.PolicyEpic, SessionID: "session:e1", Server: "unix:///t.sock", LeadRole: "implementer", LeadHandle: "agy-01", Delegated: true, CreatedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
 	validJSON := `{"plan_complete":true,"slices":[{"id":"S1","title":"Core","stage":"implementing"}]}`

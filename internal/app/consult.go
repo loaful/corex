@@ -201,7 +201,7 @@ func (e Env) launchConsult(ctx context.Context, rcpt store.ConsultReceipt, label
 func (e Env) consultCommand(rcpt store.ConsultReceipt, kind core.Kind, brief string, l core.Launch) []string {
 	harness := l.Args(kind, consultStart(kind, e.consultBrief(rcpt, brief)))
 	harness = e.trustGate().Args(rcpt.Cwd, harness)
-	cmd := withUnattendedEnv(withLaunchEnv(l, append([]string{e.SelfBin, "__internal", "consult-exec", rcpt.ID, "--"}, harness...)))
+	cmd := withLaneEnv(withLaunchEnv(l, append([]string{e.SelfBin, "__internal", "consult-exec", rcpt.ID, "--"}, harness...)))
 	return append([]string{"env", ConsultEnv + "=" + rcpt.ID}, cmd[1:]...)
 }
 

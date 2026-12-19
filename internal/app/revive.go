@@ -132,7 +132,7 @@ type reviveIdentity struct {
 // Rex no longer has. Stale leases are reconciled first (collect), so an
 // agent still live afterwards is left alone (already_live), and a retry
 // resumes only what is still down. Each one is resumed by its latest
-// conversation id, on what it was launched on, unattended as every Epic
+// conversation id, on what it was launched on, delegated as every Epic
 // agent is, in its own block when that block still holds an idle shell with
 // nothing typed on its prompt line; a lead whose block was
 // closed gets a tab of its own. It then waits, up to r.Timeout, for each to
@@ -589,11 +589,11 @@ func (e Env) planReviveAgent(ctx context.Context, key core.SessionKey, s Session
 	if refusal, err := e.preflight(ctx, p.Cwd, rec.Kind); err != nil || refusal != "" {
 		return refusal, err
 	}
-	unattended, err := e.launchUnattended(key.SessionID, rec.Role, agent{}, &rec)
+	delegated, err := e.launchDelegated(key.SessionID, rec.Role, agent{}, &rec)
 	if err != nil {
 		return "", err
 	}
-	cmd, ok := reviveCommand(rec, launch, e.revivePrompt(rec, by), unattended || rec.Unattended, func(argv []string) []string { return e.trustGate().Args(p.Cwd, argv) })
+	cmd, ok := reviveCommand(rec, launch, e.revivePrompt(rec, by), delegated || rec.Delegated, func(argv []string) []string { return e.trustGate().Args(p.Cwd, argv) })
 	if !ok {
 		return fmt.Sprintf("%s (%s) cannot be resumed from outside", rec.Handle, rec.Kind), nil
 	}
@@ -617,16 +617,16 @@ func (e Env) planReviveAgent(ctx context.Context, key core.SessionKey, s Session
 // trust gives the bare argv (agy --settings, pi --approve, which name the
 // program first: trust.Gate.Args, as launch applies it), the model and
 // effort it was launched on, carrying them to its adoption
-// (withLaunchEnv), and ME_UNATTENDED=1 when it runs unattended. false for
+// (withLaunchEnv), and ME_LANE=delegated when it is delegated. false for
 // a harness the adapter cannot resume from outside.
-func reviveCommand(rec agent, l core.Launch, prompt string, unattended bool, trust func([]string) []string) ([]string, bool) {
+func reviveCommand(rec agent, l core.Launch, prompt string, delegated bool, trust func([]string) []string) ([]string, bool) {
 	cmd, ok := resumeCommand(rec.Kind, rec.Session(), prompt)
 	if !ok {
 		return nil, false
 	}
 	cmd = withLaunchEnv(l, trust(l.Args(rec.Kind, cmd)))
-	if unattended {
-		cmd = withUnattendedEnv(cmd)
+	if delegated {
+		cmd = withLaneEnv(cmd)
 	}
 	return cmd, true
 }

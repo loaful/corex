@@ -84,8 +84,8 @@ func TestPersonalAgentOpensAnEpic(t *testing.T) {
 	}
 	// The human's cockpit, from outside Rex, names the personal agent and
 	// reads its linked Epic; run from the lead's pane it is refused.
-	// ME_UNATTENDED is cleared: the agent running the tests may carry it.
-	quiet := []string{"ME_UNATTENDED="}
+	// ME_LANE is cleared: the agent running the tests may carry it.
+	quiet := []string{"ME_LANE="}
 	out, code = w.adapterRunEnv(quiet, "epic", "list", "--personal", w.handleOf("me"))
 	var cockpit struct {
 		Epics []struct {

@@ -12,8 +12,8 @@ import (
 
 // Reasons a guard_denied refusal names in details.reason.
 const (
-	GuardHumanOnly  = "human_only"
-	GuardUnattended = "unattended"
+	GuardHumanOnly = "human_only"
+	GuardDelegated = "delegated"
 )
 
 // HumanGate refuses, failing closed, every caller but the human's, for the
@@ -22,8 +22,7 @@ const (
 // stream panel, and epic list|show from outside Rex):
 //
 //  1. a harness session the environment names (sessionVars), adopted or not;
-//  2. a run that is unattended (unattendedMarker): ME_UNATTENDED=1, or an
-//     agy unattended run or an Owl dispatch;
+//  2. a run in the delegated lane (laneMarker): any non-empty ME_LANE;
 //  3. a REX_BLOCK holding a live agent of any role, personal and lead
 //     included;
 //  4. this process descending from a live agent of any role, in the state
@@ -46,12 +45,12 @@ func (e Env) HumanGate(getenv func(string) string) error {
 
 // ProducerGate is HumanGate for a command an outside producer runs (`hub
 // notify`): an Inbox entry's or a launchd Timer tick's job is no agent, and
-// me's timer LaunchAgent runs it with ME_UNATTENDED=1, so that marker alone
-// is no refusal here. Every other rule holds: a harness session, an agy
-// unattended run or an Owl dispatch, a pane or process tree holding a live
-// agent or a harness, too deep a tree, and a consult's process are refused,
-// so an Epic's worker cannot ring a personal agent past the gateway, which
-// refuses it that mail.
+// me's timer LaunchAgent runs it with ME_LANE=delegated, so that marker
+// alone, with no agent above it, is no refusal here. Every other rule holds:
+// a harness session, a pane or process tree holding a live agent or a
+// harness, too deep a tree, and a consult's process are refused, so an
+// Epic's worker cannot ring a personal agent past the gateway, which refuses
+// it that mail.
 func (e Env) ProducerGate(getenv func(string) string) error {
 	return e.notAgentGate(getenv, producerOwner)
 }
@@ -59,15 +58,16 @@ func (e Env) ProducerGate(getenv func(string) string) error {
 // owner is whose command a not-agent gate keeps it for, as its refusals say.
 type owner struct {
 	whose string
-	// unattended is whether ME_UNATTENDED=1 alone refuses the caller.
-	unattended bool
-	hint       string
+	// laneRefuses is whether the delegated-lane marker alone refuses the
+	// caller.
+	laneRefuses bool
+	hint        string
 }
 
 const humanGuardHint = "the user runs this command in a terminal of their own; an agent asks the user instead"
 
 var (
-	humanOwner    = owner{whose: "the human's", unattended: true, hint: humanGuardHint}
+	humanOwner    = owner{whose: "the human's", laneRefuses: true, hint: humanGuardHint}
 	producerOwner = owner{whose: "an outside producer's (an Inbox entry's or a Timer tick's)", hint: "an outside producer runs this command outside any agent's process tree; an agent tells its lead or the user instead"}
 )
 
@@ -79,17 +79,8 @@ func (e Env) notAgentGate(getenv func(string) string, o owner) error {
 		s := sessions[0]
 		return o.refused(GuardHumanOnly, "this command is %s, and it runs in a %s session (%s is set)", o.whose, s.kind, s.envVar)
 	}
-	markers := getenv
-	if !o.unattended {
-		markers = func(name string) string {
-			if name == UnattendedEnv {
-				return ""
-			}
-			return getenv(name)
-		}
-	}
-	if m := unattendedMarker(markers); m != "" {
-		return o.refused(GuardUnattended, "this command is %s, and it runs unattended (%s)", o.whose, m)
+	if m := laneMarker(getenv); m != "" && o.laneRefuses {
+		return o.refused(GuardDelegated, "this command is %s, and it runs in the delegated lane (%s)", o.whose, m)
 	}
 	if block := getenv("REX_BLOCK"); block != "" {
 		rec, ok, err := e.agentAt(block)

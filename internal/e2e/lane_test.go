@@ -9,21 +9,21 @@ import (
 	"time"
 )
 
-// probed is what the agent called name's tool shell read for ME_UNATTENDED
+// probed is what the agent called name's tool shell read for ME_LANE
 // (agentScript): raw, and after evaluating corex env.
 func (w *world) probed(name string) (raw, afterEnv, env string) {
 	read := func(suffix string) string {
 		b, _ := os.ReadFile(filepath.Join(w.dir, name+suffix))
 		return string(b)
 	}
-	return read(".unattended"), read(".unattended-env"), read(".env")
+	return read(".lane"), read(".lane-env"), read(".env")
 }
 
 func (w *world) wantProbe(name, want string) {
 	w.t.Helper()
 	raw, afterEnv, env := w.probed(name)
 	if raw != want || afterEnv != want {
-		w.t.Errorf("%s's tool shell read ME_UNATTENDED=%q (after env: %q), want %q; env printed %q\n%s", name, raw, afterEnv, want, env, w.dump())
+		w.t.Errorf("%s's tool shell read ME_LANE=%q (after env: %q), want %q; env printed %q\n%s", name, raw, afterEnv, want, env, w.dump())
 	}
 }
 
@@ -78,30 +78,30 @@ func (w *world) newTabWithEnv(name, role string, env ...string) *tab {
 	return &tab{w: w, session: doc.Session, first: w.lastBlock}
 }
 
-// An Epic's agents run unattended in a private Rex server: the tool shells
+// An Epic's agents work in the delegated lane in a private Rex server: the tool shells
 // of its lead, a worker the lead summons, and
-// that worker resumed after it ended all read ME_UNATTENDED=1, which the
+// that worker resumed after it ended all read ME_LANE=delegated, which the
 // test's own environment does not carry. A personal agent's shell reads
 // none, and one that inherited the marker keeps it: env never sets or
 // clears it there.
-func TestAnEpicsAgentsRunUnattendedButNotPersonal(t *testing.T) {
+func TestAnEpicsAgentsAreDelegatedButNotPersonal(t *testing.T) {
 	w := newWorld(t)
 	tb := w.newTab("me", "personal")
 	w.ready("me")
 	w.wantProbe("me", "unset")
-	w.newTabWithEnv("me2", "personal", "ME_UNATTENDED=1")
+	w.newTabWithEnv("me2", "personal", "ME_LANE=delegated")
 	w.ready("me2")
-	w.wantProbe("me2", "1")
+	w.wantProbe("me2", "delegated")
 	for _, name := range []string{"me", "me2"} {
-		if _, _, printed := w.probed(name); strings.Contains(printed, "ME_UNATTENDED") || !strings.HasPrefix(printed, "export AM_ROOT=") {
+		if _, _, printed := w.probed(name); strings.Contains(printed, "ME_LANE") || !strings.HasPrefix(printed, "export AM_ROOT=") {
 			t.Errorf("env for the personal agent %s: %q", name, printed)
 		}
-		if u, _ := w.record(name)["unattended"].(bool); u {
-			t.Errorf("the personal agent %s is recorded unattended", name)
+		if u, _ := w.record(name)["delegated"].(bool); u {
+			t.Errorf("the personal agent %s is recorded delegated", name)
 		}
 	}
 
-	w.typeInto(tb.first, "epic open e2e-unattended --cwd "+w.project("app")+" --asked open-it --timeout 40")
+	w.typeInto(tb.first, "epic open e2e-delegated --cwd "+w.project("app")+" --asked open-it --timeout 40")
 	w.until("the epic command to finish", 50*time.Second, func() bool { return strings.Contains(w.joined("me"), "exit=") })
 	out := w.joined("me")
 	if !strings.Contains(out, "exit=0") {
@@ -116,7 +116,7 @@ func TestAnEpicsAgentsRunUnattendedButNotPersonal(t *testing.T) {
 	}
 	// Adoption, which epic awaits, comes before the probes.
 	w.ready("lead")
-	w.wantProbe("lead", "1")
+	w.wantProbe("lead", "delegated")
 
 	summons := func() int { return strings.Count(w.joined("lead"), "exit=") }
 	w.typeInto(res.Lead.Block, "agent summon reviewer --harness claude --asked start-a-worker --subject work --body e2e-worker")
@@ -125,14 +125,14 @@ func TestAnEpicsAgentsRunUnattendedButNotPersonal(t *testing.T) {
 		t.Fatalf("summon:\n%s\n%s", got, w.dump())
 	}
 	w.ready("worker")
-	w.wantProbe("worker", "1")
-	if u, _ := w.record("worker")["unattended"].(bool); !u {
-		t.Errorf("the worker is not recorded unattended: %v", w.record("worker"))
+	w.wantProbe("worker", "delegated")
+	if u, _ := w.record("worker")["delegated"].(bool); !u {
+		t.Errorf("the worker is not recorded delegated: %v", w.record("worker"))
 	}
 
 	worker := w.handleOf("worker")
 	block, _ := w.record("worker")["block_id"].(string)
-	for _, f := range []string{"worker.ready", "worker.unattended", "worker.unattended-env", "worker.env"} {
+	for _, f := range []string{"worker.ready", "worker.lane", "worker.lane-env", "worker.env"} {
 		_ = os.Remove(filepath.Join(w.dir, f))
 	}
 	w.typeInto(block, "quit")
@@ -146,7 +146,7 @@ func TestAnEpicsAgentsRunUnattendedButNotPersonal(t *testing.T) {
 		t.Fatalf("resume:\n%s\n%s", got, w.dump())
 	}
 	w.ready("worker")
-	w.wantProbe("worker", "1")
+	w.wantProbe("worker", "delegated")
 	if h := w.handleOf("worker"); h != worker {
 		t.Errorf("resumed as %s, want %s", h, worker)
 	}

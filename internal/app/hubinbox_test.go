@@ -84,8 +84,8 @@ func TestReadHubInbox(t *testing.T) {
 	if _, err := e.ReadHubInbox(ctx, user, HubInboxRequest{Hub: hub, Epic: "session:other"}); !errors.Is(err, ErrRefused) {
 		t.Errorf("another Hub's Epic: %v", err)
 	}
-	if _, err := e.ReadHubInbox(ctx, func(k string) string { return map[string]string{"ME_UNATTENDED": "1"}[k] }, HubInboxRequest{Hub: hub}); operatorReason(err) != GuardUnattended {
-		t.Errorf("an unattended caller: %v", err)
+	if _, err := e.ReadHubInbox(ctx, func(k string) string { return map[string]string{"ME_LANE": "delegated"}[k] }, HubInboxRequest{Hub: hub}); operatorReason(err) != GuardDelegated {
+		t.Errorf("an delegated caller: %v", err)
 	}
 }
 

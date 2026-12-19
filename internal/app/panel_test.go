@@ -167,7 +167,7 @@ func (r rexless) Whoami(context.Context) (rex.Server, error) {
 }
 
 // Every agent's caller is refused before any frame or Rex call: a harness
-// session the environment names (adopted or not), an unattended shell, a
+// session the environment names (adopted or not), an delegated shell, a
 // pane holding a live agent of any role, and a process under one, by an
 // injected and by the real process table. The human's pane, and a shell
 // naming the session, are served.
@@ -186,7 +186,7 @@ func TestPanelGateRefusesEveryAgentAndServesTheHuman(t *testing.T) {
 		{"a codex tool shell", map[string]string{"CODEX_THREAD_ID": "harness-claude-02"}, nil},
 		{"a pi tool shell", map[string]string{"PI_SESSION_ID": "harness-pi-05"}, nil},
 		{"an antigravity tool shell", map[string]string{"ANTIGRAVITY_CONVERSATION_ID": "x"}, nil},
-		{"an unattended shell in the human's pane", map[string]string{"REX_BLOCK": "block:human", "ME_UNATTENDED": "1"}, nil},
+		{"an delegated shell in the human's pane", map[string]string{"REX_BLOCK": "block:human", "ME_LANE": "delegated"}, nil},
 		{"the orchestrator's pane", map[string]string{"REX_BLOCK": "block:claude-01"}, nil},
 		{"the implementer's pane", map[string]string{"REX_BLOCK": "block:claude-02"}, nil},
 		{"the narrator's pane", map[string]string{"REX_BLOCK": "block:pi-04"}, nil},

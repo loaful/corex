@@ -952,3 +952,54 @@ func TestAgentEnvSessionIsTheBlocks(t *testing.T) {
 		t.Errorf("agent env --sh: exit %d, stdout %q", r.code, r.stdout)
 	}
 }
+
+// agent env reports the caller's lane, as me's hooks read it (`lane` in the
+// JSON, ME_LANE=delegated in --sh only for the delegated lane): a personal
+// agent's lane is personal whatever marker it inherited, since the
+// environment never claims personal; an Epic member's is delegated by its
+// record though its harness dropped the marker; an agent of no role is
+// delegated only when the command's own environment carries ME_LANE.
+func TestAgentEnvReportsTheLane(t *testing.T) {
+	whoFixture(t)
+	s := store.Store{P: store.Paths{Home: os.Getenv("COREX_HOME")}}
+	for _, c := range []struct {
+		label     string
+		role      string
+		delegated bool
+		lane      string // ME_LANE in the command's environment
+		want      string
+	}{
+		{"a personal agent that inherited ME_LANE", core.PersonalRole, false, "delegated", "personal"},
+		{"a personal agent", core.PersonalRole, false, "", "personal"},
+		{"an Epic member whose marker was removed", "implementer", true, "", "delegated"},
+		{"a reviewer recorded outside any Epic", "reviewer", false, "", "delegated"},
+		{"an agent of no role", "", false, "", "personal"},
+		{"an agent of no role with ME_LANE", "", false, "delegated", "delegated"},
+		{"an agent of no role with a misspelled ME_LANE", "", false, "1", "delegated"},
+		{"an agent of no role recorded delegated", "", true, "", "delegated"},
+	} {
+		if err := putAgent(s, testAgent{Handle: "pi-self", Kind: core.Pi, Role: c.role, Delegated: c.delegated, AgentPID: os.Getpid(),
+			BlockID: "block:self", SessionID: "session:1", WindowID: "window:1", Server: "unix:///test.sock"}); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("ME_LANE", c.lane)
+		code, env := machine(t, "agent", "env")
+		var data map[string]any
+		if code != 0 || json.Unmarshal(env.Data, &data) != nil {
+			t.Fatalf("%s: agent env: exit %d %+v", c.label, code, env.Error)
+		}
+		if data["lane"] != c.want || data["role"] != c.role {
+			t.Errorf("%s: lane %v role %v, want lane %s", c.label, data["lane"], data["role"], c.want)
+		}
+		for k := range data {
+			if strings.Contains(k, "UNATTENDED") {
+				t.Errorf("%s: agent env reports %s", c.label, k)
+			}
+		}
+		r := invoke(t, "", "agent", "env", "--sh")
+		exported := strings.Contains(r.stdout, " ME_LANE=delegated\n")
+		if r.code != 0 || exported != (c.want == "delegated") || strings.Count(r.stdout, "ME_LANE") > 1 {
+			t.Errorf("%s: agent env --sh: exit %d, stdout %q", c.label, r.code, r.stdout)
+		}
+	}
+}

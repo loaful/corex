@@ -358,7 +358,7 @@ func cockpitEnv(vars map[string]string) func(string) string {
 }
 
 // A worker, the lead, a roleless agent, a harness
-// session no hook adopted, an unattended shell, a child an agent started
+// session no hook adopted, an delegated shell, a child an agent started
 // with its environment stripped, and a shell that names no personal agent
 // are all refused the cockpit, with and without --session or a scope that
 // would otherwise match; nothing is read for them.
@@ -381,7 +381,7 @@ func TestCockpitViewRefusesEveryoneButThePersonalScope(t *testing.T) {
 		{"the lead's tool shell", map[string]string{"CLAUDE_CODE_SESSION_ID": "harness-claude-01"}, []proc{{PID: 701}}, scoped, ErrRefused},
 		{"an unadopted claude -p", map[string]string{"CLAUDE_CODE_SESSION_ID": "nobody", "REX_BLOCK": "block:pi-05"}, nil, scoped, ErrRefused},
 		{"a reviewer's session beside the personal agent's", map[string]string{"PI_SESSION_ID": "harness-pi-05", "CODEX_THREAD_ID": "harness-codex-03"}, []proc{{PID: 705}}, scoped, ErrRefused},
-		{"an unattended shell", map[string]string{"ME_UNATTENDED": "1"}, nil, scoped[3:], ErrRefused},
+		{"an delegated shell", map[string]string{"ME_LANE": "delegated"}, nil, scoped[3:], ErrRefused},
 		{"env -i under an implementer", nil, []proc{{PID: 9001}, {PID: 702}, {PID: 1}}, scoped[3:], ErrRefused},
 		{"env -i under a roleless agent", nil, []proc{{PID: 707}}, scoped[3:], ErrRefused},
 		{"a shell naming a session with no Hub", nil, nil, scoped[1:3], ErrUsage},
@@ -448,7 +448,7 @@ func TestCockpitViewRefusesEveryoneButThePersonalScope(t *testing.T) {
 	}
 }
 
-// The personal agent (even carrying an inherited ME_UNATTENDED=1), and the
+// The personal agent (even carrying an inherited ME_LANE=delegated), and the
 // human outside Rex naming it by handle or by hub, read the summary of its
 // linked Epics only, and one of them whole with --session: a view with its
 // stored hand-back and lifecycle, or for an Epic whose lead has not
@@ -461,7 +461,7 @@ func TestCockpitViewReadsOnlyThePersonalAgentsLinkedEpics(t *testing.T) {
 		env map[string]string
 		req CockpitViewRequest
 	}{
-		"its pane, unattended":   {map[string]string{"REX_BLOCK": "block:pi-05", "ME_UNATTENDED": "1"}, CockpitViewRequest{}},
+		"its pane, delegated":   {map[string]string{"REX_BLOCK": "block:pi-05", "ME_LANE": "delegated"}, CockpitViewRequest{}},
 		"its tool shell":         {map[string]string{"PI_SESSION_ID": "harness-pi-05"}, CockpitViewRequest{Personal: "pi-05", Hub: hub}},
 		"outside Rex, by handle": {nil, CockpitViewRequest{Personal: "pi-05"}},
 		"outside Rex, by hub":    {nil, CockpitViewRequest{Hub: hub}},

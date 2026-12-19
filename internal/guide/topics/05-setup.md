@@ -70,6 +70,6 @@ corex logs list --fields name,kind,size --json
 
 `corex logs show` and `corex logs export` read the lines, which hold
 other sessions' screen excerpts. They are the user's: an agent, or a
-shell with `ME_UNATTENDED=1`, gets `guard_denied` (exit 6). When you need
+shell with `ME_LANE=delegated`, gets `guard_denied` (exit 6). When you need
 a log's content, ask the user to run `corex logs show NAME --since 2h`
 or to attach a bundle from `corex logs export --out FILE`.

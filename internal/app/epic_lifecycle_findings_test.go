@@ -238,11 +238,11 @@ func TestFinding2ClosePreservesClosedLinksWhenLifecycleAbsent(t *testing.T) {
 		e, _, loc := closeWorld(t)
 		// PolicyEpic authorizes an unkeyed non-personal operator close even with no lifecycle.json.
 		if err := e.Store.PutSessionPolicy(store.SessionPolicy{
-			Kind:       store.PolicyEpic,
-			SessionID:  "session:epic",
-			Server:     fakeServer,
-			Unattended: true,
-			CreatedAt:  time.Now().UTC(),
+			Kind:      store.PolicyEpic,
+			SessionID: "session:epic",
+			Server:    fakeServer,
+			Delegated: true,
+			CreatedAt: time.Now().UTC(),
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -365,11 +365,11 @@ func TestFinding2ClosePreservesClosedLinksWhenLifecycleAbsent(t *testing.T) {
 	t.Run("UnkeyedClosePreservesClosedLinksAcrossMidCloseCrash", func(t *testing.T) {
 		e, _, loc := closeWorld(t)
 		if err := e.Store.PutSessionPolicy(store.SessionPolicy{
-			Kind:       store.PolicyEpic,
-			SessionID:  "session:epic",
-			Server:     fakeServer,
-			Unattended: true,
-			CreatedAt:  time.Now().UTC(),
+			Kind:      store.PolicyEpic,
+			SessionID: "session:epic",
+			Server:    fakeServer,
+			Delegated: true,
+			CreatedAt: time.Now().UTC(),
 		}); err != nil {
 			t.Fatal(err)
 		}

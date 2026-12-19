@@ -193,7 +193,7 @@ func TestEpicLeadSummonsItsReviewer(t *testing.T) {
 	}
 }
 
-// An Epic runs unattended: its implementer lead carries ME_UNATTENDED=1 in
+// An Epic runs delegated: its implementer lead carries ME_LANE=delegated in
 // its own command, and the reviewer the lead starts in the Epic's session
 // does too.
 func TestEpicRunsItsLeadAndItsReviewerUnattended(t *testing.T) {
@@ -210,8 +210,8 @@ func TestEpicRunsItsLeadAndItsReviewerUnattended(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i, p := range term.sessions_[0].panes {
-		if !unattendedPrefix(p.Command) {
-			t.Errorf("pane %d (%s) %q: want %s=1 in its env prefix", i, p.Label, p.Command, UnattendedEnv)
+		if !lanePrefix(p.Command) {
+			t.Errorf("pane %d (%s) %q: want %s=1 in its env prefix", i, p.Label, p.Command, LaneEnv)
 		}
 	}
 
@@ -225,7 +225,7 @@ func TestEpicRunsItsLeadAndItsReviewerUnattended(t *testing.T) {
 		t.Fatal(err)
 	}
 	res := summon(t, e2, loc2, "reviewer", func(r *SummonRequest) { r.Kind = "todo"; r.Asked = "review the Slice"; r.Harness = "codex" })
-	if res.Action != "start" || !unattendedPrefix(term2.launches[0].Command) {
+	if res.Action != "start" || !lanePrefix(term2.launches[0].Command) {
 		t.Fatalf("the lead's reviewer: %+v %q", res, term2.launches)
 	}
 }
@@ -233,7 +233,7 @@ func TestEpicRunsItsLeadAndItsReviewerUnattended(t *testing.T) {
 // epic --op-id (s1 x s3 x s4): a first run whose op record fails after Rex
 // created the session, and that died before the Epic's policy was written,
 // is reconciled by its retry: the retry finds the session by its lead's
-// launch (the reservation the first run made), starts nothing, reports the lead, and records the unattended policy
+// launch (the reservation the first run made), starts nothing, reports the lead, and records the delegated policy
 // the first run left out.
 func TestEpicOpIDReconcilesItsSessionWithItsLeadAndPolicy(t *testing.T) {
 	e, term, loc, goal := openEpicWorld(t)
@@ -262,7 +262,7 @@ func TestEpicOpIDReconcilesItsSessionWithItsLeadAndPolicy(t *testing.T) {
 		t.Fatalf("retry %+v", again)
 	}
 	p, ok, err := e.Store.SessionPolicy("session:epic-1")
-	if err != nil || !ok || !p.Unattended || p.CreatedBy != "claude-01" || p.Server != fakeServer {
+	if err != nil || !ok || !p.Delegated || p.CreatedBy != "claude-01" || p.Server != fakeServer {
 		t.Fatalf("policy after the retry %+v %v %v", p, ok, err)
 	}
 }

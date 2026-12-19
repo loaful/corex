@@ -464,9 +464,15 @@ func TestApproverHumanGateRefusesAnUnrecordedHarnessAncestor(t *testing.T) {
 	if err != nil || res.ApprovedVia != store.ApprovedOwnerChallenge || res.ApprovedBy != nil || res.ApprovedWords != nil {
 		t.Fatalf("the bridge's approval: %+v %v", res, err)
 	}
-	for _, kv := range [][2]string{{"ME_UNATTENDED", "1"}, {"AGY_UNATTENDED", "1"}, {"OWL_DISPATCH_RUN", "r"}} {
-		if _, err := e.ResolveApprover(paneEnv("", kv[0], kv[1])); operatorReason(err) != GuardUnattended {
-			t.Errorf("%s: %v", kv[0], err)
+	for _, v := range []string{"delegated", "1"} {
+		if _, err := e.ResolveApprover(paneEnv("", "ME_LANE", v)); operatorReason(err) != GuardDelegated {
+			t.Errorf("ME_LANE=%s: %v", v, err)
+		}
+	}
+	// The retired markers are read by no rule.
+	for _, kv := range [][2]string{{"AGY_UNATTENDED", "1"}, {"OWL_DISPATCH_RUN", "r"}, {"OWL_DISPATCH_RUN_ID", "r-1"}} {
+		if ap, err := e.ResolveApprover(paneEnv("", kv[0], kv[1])); err != nil || ap.Via != store.ApprovedHumanGate {
+			t.Errorf("%s: %+v %v", kv[0], ap, err)
 		}
 	}
 }
@@ -513,13 +519,14 @@ func TestAmendAttendedPersonalApprovesOnTheUsersWords(t *testing.T) {
 	}
 }
 
-// Who may not approve: a personal agent without the user's words, run
-// unattended, or recorded unattended; an Epic's lead or member; an agent
-// caller with --via. Nothing is notarized.
+// Who may not approve: a personal agent without the user's words, or
+// recorded delegated; an Epic's lead or member; an agent caller with --via.
+// Nothing is notarized. A live personal agent that only inherited ME_LANE
+// (or carries a retired marker) is no refusal: its record decides its lane.
 func TestAmendApproveRefusals(t *testing.T) {
 	e, _, _ := amendWorld(t)
 	put(t, e, seed{Handle: "codex-07", Kind: core.Codex, Role: "reviewer", SessionID: "session:e", AdoptedAt: time.Now()},
-		seed{Handle: "claude-08", Kind: core.Claude, Role: core.PersonalRole, SessionID: "session:claude-02", AdoptedAt: time.Now(), Unattended: true})
+		seed{Handle: "claude-08", Kind: core.Claude, Role: core.PersonalRole, SessionID: "session:claude-02", AdoptedAt: time.Now(), Delegated: true})
 	p := proposeOK(t, e, userEnv, AmendRequest{Asked: "merge it", OpID: "op-1"})
 	try := func(label string, getenv func(string) string, r ApproveRequest, check func(error) bool) {
 		t.Helper()
@@ -532,9 +539,12 @@ func TestAmendApproveRefusals(t *testing.T) {
 	try("a personal agent without --asked", paneEnv("block:claude-03"), ApproveRequest{}, func(err error) bool {
 		return isCode(err, fault.ConfirmationRequired) && errors.Is(err, ErrRefused)
 	})
-	try("a personal agent run unattended", paneEnv("block:claude-03", "ME_UNATTENDED", "1"), ApproveRequest{Asked: "yes"}, reason(GuardUnattended))
-	try("a personal agent run by an Owl dispatch", paneEnv("block:claude-03", "OWL_DISPATCH_RUN_ID", "r-1"), ApproveRequest{Asked: "yes"}, reason(GuardUnattended))
-	try("a personal agent recorded unattended", paneEnv("block:claude-08"), ApproveRequest{Asked: "yes"}, reason(GuardUnattended))
+	for _, kv := range [][2]string{{"ME_LANE", "delegated"}, {"ME_LANE", "1"}, {"OWL_DISPATCH_RUN_ID", "r-1"}} {
+		if ap, err := e.ResolveApprover(paneEnv("block:claude-03", kv[0], kv[1])); err != nil || ap.Via != store.ApprovedAttendedPersonal || ap.Agent == nil || ap.Agent.Handle != "claude-03" {
+			t.Errorf("a personal agent with %s=%s: %+v %v", kv[0], kv[1], ap, err)
+		}
+	}
+	try("a personal agent recorded delegated", paneEnv("block:claude-08"), ApproveRequest{Asked: "yes"}, reason(GuardDelegated))
 	try("the Epic's lead", paneEnv("block:agy-05"), ApproveRequest{Asked: "yes"}, reason(GuardOperatorOnly))
 	try("an Epic member", paneEnv("block:codex-07"), ApproveRequest{Asked: "yes"}, reason(GuardOperatorOnly))
 	try("the lead with --via", paneEnv("block:agy-05"), ApproveRequest{Via: ViaHerWeixin}, reason(GuardOperatorOnly))

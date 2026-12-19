@@ -26,7 +26,7 @@ func TestRefusalsMatchErrRefusedWithoutTheGatewayPrefix(t *testing.T) {
 	}{
 		{"humanRefused", humanRefused(GuardHumanOnly, "only the user runs this"), fault.GuardDenied, GuardHumanOnly},
 		{"operatorRefused", operatorRefused(GuardOperatorOnly, "an Epic member operates no Epic"), fault.GuardDenied, GuardOperatorOnly},
-		{"approverRefused", approverRefused(GuardUnattended, "cannot approve amendments"), fault.GuardDenied, GuardUnattended},
+		{"approverRefused", approverRefused(GuardDelegated, "cannot approve amendments"), fault.GuardDenied, GuardDelegated},
 		{"consultFenceRefused", consultFenceRefused("a consultant runs no %s", "trust grant"), fault.GuardDenied, GuardConsult},
 		{"admissionRefused", admissionRefused(core.SessionFacts{}, "codex-01", "", "", core.ReasonSessionPure), fault.GuardDenied, core.ReasonSessionPure},
 		{"refusal", refusal(fault.PermissionDenied, "refused", "only the Epic's lead writes its view"), fault.PermissionDenied, "refused"},

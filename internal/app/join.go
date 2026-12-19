@@ -165,14 +165,14 @@ func (e Env) takeRole(ctx context.Context, loc Location, h core.Handle, session,
 	}
 	var hubKey core.HubKey
 	if role == core.PersonalRole && rec.Role != core.PersonalRole {
-		if rec.Unattended {
-			return agent{}, fault.New(fault.GuardDenied, "a personal agent is attended, and %s runs unattended", rec.Handle).
-				WithCause(ErrRefused).With("reason", GuardUnattended)
+		if rec.Delegated {
+			return agent{}, fault.New(fault.GuardDenied, "a personal agent is in the personal lane, and %s is recorded in the delegated lane", rec.Handle).
+				WithCause(ErrRefused).With("reason", GuardDelegated)
 		}
 		if e.Getenv != nil {
-			if m := unattendedMarker(e.Getenv); m != "" {
-				return agent{}, fault.New(fault.GuardDenied, "a personal agent is attended, and this command runs unattended (%s)", m).
-					WithCause(ErrRefused).With("reason", GuardUnattended)
+			if m := laneMarker(e.Getenv); m != "" {
+				return agent{}, fault.New(fault.GuardDenied, "a personal agent is in the personal lane, and this command runs in the delegated lane (%s)", m).
+					WithCause(ErrRefused).With("reason", GuardDelegated)
 			}
 		}
 		if rec.Parent != "" || rec.Depth > 0 || rec.Launched {

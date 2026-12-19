@@ -139,7 +139,7 @@ the agent guide's topics (see Agent guide). Run it again after moving the binary
   `agent summon --harness codex` refuse Codex with `unapproved_hooks` (exit 3)
   before any pane, and `agent summon` of a reviewer without `--harness` starts
   it in the next ready family instead.
-- **Claude Code** and **Antigravity** run hooks only in folders you trust, and every harness asks once per project. You create that trust; corex carries it. `corex trust grant <dir>...` is your "yes, I trust this folder" for all four harnesses at once: the project's root (its git toplevel, or the main checkout of a linked worktree, by physical path) is recorded in corex's `trust.json` (in `$XDG_CONFIG_HOME/corex`), `projects[<root>].hasTrustDialogAccepted` is set in `~/.claude.json` (under Claude's own `.lock`, every other key kept) and `trust_level = "trusted"` in Codex's `config.toml` (comments kept), and an Antigravity or Pi agent corex starts there gets it for its session (`agy --settings`, `pi --approve`), so their own files are never written. `corex trust root add <dir>` declares a root (`trust root list` and `trust root remove` list and forget them, a root already deleted from disk too; never `/` or your home directory): a project under it (by physical path, a repository with no `origin` too) is granted the first time an Epic or a summon needs it, unless you said no to it yourself (`trust_level = "untrusted"` in Codex, a `false` entry in Pi's `trust.json`), which only your own `trust grant` overrides. `epic open` and `agent summon` check every harness they would start before creating any Rex session or pane: a working directory that no longer exists is refused (Rex would open the pane in your home instead), and a project nothing trusts and no root covers is refused with `untrusted_folder`, naming the harnesses that would ask and the `trust grant` command that fixes it, so an unattended Epic never leaves a pane waiting on a trust dialog. Every grant is a line in `logs/trust.log`. `corex trust list` shows every grant corex holds, reading only (no lock, no write): its `root`, `source` (`explicit`, or `root:<R>` when a declared root granted it), `at`, `exists` (the root is still on disk), `claude` (`trusted` or `absent` for that root key in `~/.claude.json`), `codex` (`trusted`, `untrusted`, `absent`, or `not_git` for an existing directory outside git, where Codex never asks), and `root_declared` (for a `root:<R>` grant, whether R is still declared; `null` otherwise); `--text` prints it as a table, and a store that cannot be read fails it. `corex trust revoke <dir>...` takes a grant back: the directory is matched to its grant by project root (or by itself, when it was granted before a parent became a repository; a project already deleted by its path as granted), and under the book's lock `projects[<root>].hasTrustDialogAccepted` becomes `false` in `~/.claude.json` (Claude's `.lock` again, every other key kept) and the project's `trust_level = "trusted"` line leaves Codex's `config.toml` (with its table header when nothing else is in it; comments and other projects kept), then the grant leaves the book and a line with `"action":"revoke"` goes to `logs/trust.log`. Both stores' edits are checked before either is written (a Codex table no line edit can change fails the revoke with nothing written), and a write that still fails puts back what was written before it and keeps the grant; a revoke that is done but that `logs/trust.log` cannot record succeeds with a warning. Each directory reports `claude` and `codex` as `revoked` or `absent`; one with no grant fails alone (`not granted`, `meta.complete=false`, or `not_found` when it is the only one), and `--dry-run` reports `would_revoke` and what each store would get, writing nothing. Revoke is symmetric with grant: corex's book does not record who set a store's key, so it also clears a Claude or Codex trust you gave before corex's grant. It never writes Codex's `trust_level = "untrusted"` (your own "no" stays as you wrote it), and Antigravity's and Pi's files are never written, since their trust came per session from the grant. A project a declared root still covers carries a `note`: the next Epic or summon there grants it again until `trust root remove` drops the root. `trust root remove` lists in `grants` the grants each removed root made (`{root, source}`) and leaves them granted; with `--revoke` it also revokes exactly those (source `root:<removed root>`) as `trust revoke` does, under the same lock, reported per grant, and `--dry-run` previews both. `agent summon` also starts an Antigravity peer in a linked worktree of a repository you trust with `--settings`, extending that trust to the worktree for the peer's session, and `corex trust check <dir> --fields settings` prints that value for a peer you start by hand. `trust grant`, `trust revoke`, and `trust root add|remove` are yours alone: an agent, or a shell with `ME_UNATTENDED=1`, gets `guard_denied` (exit 6); `trust list` and `trust check` are anyone's.
+- **Claude Code** and **Antigravity** run hooks only in folders you trust, and every harness asks once per project. You create that trust; corex carries it. `corex trust grant <dir>...` is your "yes, I trust this folder" for all four harnesses at once: the project's root (its git toplevel, or the main checkout of a linked worktree, by physical path) is recorded in corex's `trust.json` (in `$XDG_CONFIG_HOME/corex`), `projects[<root>].hasTrustDialogAccepted` is set in `~/.claude.json` (under Claude's own `.lock`, every other key kept) and `trust_level = "trusted"` in Codex's `config.toml` (comments kept), and an Antigravity or Pi agent corex starts there gets it for its session (`agy --settings`, `pi --approve`), so their own files are never written. `corex trust root add <dir>` declares a root (`trust root list` and `trust root remove` list and forget them, a root already deleted from disk too; never `/` or your home directory): a project under it (by physical path, a repository with no `origin` too) is granted the first time an Epic or a summon needs it, unless you said no to it yourself (`trust_level = "untrusted"` in Codex, a `false` entry in Pi's `trust.json`), which only your own `trust grant` overrides. `epic open` and `agent summon` check every harness they would start before creating any Rex session or pane: a working directory that no longer exists is refused (Rex would open the pane in your home instead), and a project nothing trusts and no root covers is refused with `untrusted_folder`, naming the harnesses that would ask and the `trust grant` command that fixes it, so a delegated Epic never leaves a pane waiting on a trust dialog. Every grant is a line in `logs/trust.log`. `corex trust list` shows every grant corex holds, reading only (no lock, no write): its `root`, `source` (`explicit`, or `root:<R>` when a declared root granted it), `at`, `exists` (the root is still on disk), `claude` (`trusted` or `absent` for that root key in `~/.claude.json`), `codex` (`trusted`, `untrusted`, `absent`, or `not_git` for an existing directory outside git, where Codex never asks), and `root_declared` (for a `root:<R>` grant, whether R is still declared; `null` otherwise); `--text` prints it as a table, and a store that cannot be read fails it. `corex trust revoke <dir>...` takes a grant back: the directory is matched to its grant by project root (or by itself, when it was granted before a parent became a repository; a project already deleted by its path as granted), and under the book's lock `projects[<root>].hasTrustDialogAccepted` becomes `false` in `~/.claude.json` (Claude's `.lock` again, every other key kept) and the project's `trust_level = "trusted"` line leaves Codex's `config.toml` (with its table header when nothing else is in it; comments and other projects kept), then the grant leaves the book and a line with `"action":"revoke"` goes to `logs/trust.log`. Both stores' edits are checked before either is written (a Codex table no line edit can change fails the revoke with nothing written), and a write that still fails puts back what was written before it and keeps the grant; a revoke that is done but that `logs/trust.log` cannot record succeeds with a warning. Each directory reports `claude` and `codex` as `revoked` or `absent`; one with no grant fails alone (`not granted`, `meta.complete=false`, or `not_found` when it is the only one), and `--dry-run` reports `would_revoke` and what each store would get, writing nothing. Revoke is symmetric with grant: corex's book does not record who set a store's key, so it also clears a Claude or Codex trust you gave before corex's grant. It never writes Codex's `trust_level = "untrusted"` (your own "no" stays as you wrote it), and Antigravity's and Pi's files are never written, since their trust came per session from the grant. A project a declared root still covers carries a `note`: the next Epic or summon there grants it again until `trust root remove` drops the root. `trust root remove` lists in `grants` the grants each removed root made (`{root, source}`) and leaves them granted; with `--revoke` it also revokes exactly those (source `root:<removed root>`) as `trust revoke` does, under the same lock, reported per grant, and `--dry-run` previews both. `agent summon` also starts an Antigravity peer in a linked worktree of a repository you trust with `--settings`, extending that trust to the worktree for the peer's session, and `corex trust check <dir> --fields settings` prints that value for a peer you start by hand. `trust grant`, `trust revoke`, and `trust root add|remove` are yours alone: an agent, or a shell with `ME_LANE=delegated`, gets `guard_denied` (exit 6); `trust list` and `trust check` are anyone's.
 - **Antigravity** peers start (and resume) with `agy --dangerously-skip-permissions --mode auto -i "<brief>"`;
   without the skip flag agy stops to ask before every `amq` command it runs,
   and without `--mode auto` it may stop in plan mode for a review no one gives.
@@ -281,17 +281,17 @@ The exit status says what kind of failure it was; `error.code` names it:
 | 3 | `permission_denied`, `untrusted_folder`, `unapproved_hooks`, `no_identity` | the gateway or a policy refused (`details.reason`), the folder is not trusted, Codex has not approved the hooks, or the caller has no AMQ identity |
 | 4 | `not_found` | `details.kind` is agent, session, block, crew, role, message, thread, artifact, topic, hub, grant, or log |
 | 5 | `conflict`, `busy`, `cap_reached`, `failed_precondition` | a reused op or event id, a busy agent (`--force` only when you say so), the session's agent cap, or a precondition such as `not_in_rex` |
-| 6 | `guard_denied` | a guard refused the caller; `details.reason` is `human_only`, `operator_only`, `unattended`, `consult_process`, `personal_role_locked`, `personal_session_pure`, or `epic_session_no_personal` |
+| 6 | `guard_denied` | a guard refused the caller; `details.reason` is `human_only`, `operator_only`, `delegated`, `consult_process`, `personal_role_locked`, `personal_session_pure`, or `epic_session_no_personal` |
 | 7 | `partial_start`, `not_adopted`, `seat_failed` | part of a start took effect; `data` holds what did |
 | 130, 143 | `interrupted`, `terminated` | SIGINT or SIGTERM, after cleanup |
 
 The commands only you run are `install setup|remove`, `trust grant|revoke`,
 `trust root add|remove`, `hub add|remove`, and `stream panel`. Run by an agent, by a
-process under one, or in a shell with `ME_UNATTENDED=1`, they exit 6 with
-`guard_denied` (`human_only`). `hub notify` is an outside producer's: an
-agent, a process under one, or a run marked `AGY_UNATTENDED` or
-`OWL_DISPATCH_RUN` gets the same refusal, while `ME_UNATTENDED=1` alone (me's
-timer LaunchAgent) passes.
+process under one, or in a shell in the delegated lane (any non-empty
+`ME_LANE`), they exit 6 with `guard_denied` (`human_only`, or `delegated` for
+the lane). `hub notify` is an outside producer's: an agent or a process under
+one gets the same refusal, while `ME_LANE=delegated` alone with no agent above
+it (me's timer LaunchAgent) passes.
 
 The Epic commands (`epic open|close|revive|list|show|grant|artifacts|materialize`,
 `hub inbox|send|reply`, and `consult open|list|close`) are the Operator's, inside Rex and out alike: a
@@ -300,9 +300,8 @@ you started with no role in a session nothing records as a Hub's, an Epic's,
 or a crew's; or you, from a shell outside Rex, a Rex pane with no agent, or a
 Desktop app's agent no hook adopted. Anyone else (an Epic's own agents, a
 summoned or launched agent, a nested `claude -p`, anything under an agent, a
-run marked `ME_UNATTENDED=1`, `AGY_UNATTENDED`, `OWL_DISPATCH_RUN`, or
-`OWL_DISPATCH_RUN_ID`) exits 6 with `guard_denied` (`operator_only` or
-`unattended`), decided from corex's records and the process tree before
+run in the delegated lane, `ME_LANE` set) exits 6 with `guard_denied`
+(`operator_only` or `delegated`), decided from corex's records and the process tree before
 any Rex or amq call. `epic show` and `epic grant` also admit an Epic's own lead
 for its own session. No command takes `-y` or `--yes`.
 
@@ -488,14 +487,17 @@ it with `epic show <session>`). A failure part way exits 7 (`partial_start` or
 `not_adopted`) with what started in `data`, and tears nothing down; its
 `next_action` is the `epic show` that lets you in (with `--hub '<dir>'` from
 outside a personal agent's pane), none when the Epic's link failed.
-Every Epic runs unattended, whoever asked for it: `epic open` records the
+Every Epic works in the delegated lane, whoever asked for it: `epic open` records the
 session's external-write policy (`sessions/<id>/policy.json`), and its
 lead and every worker the session starts or resumes
-run with `ME_UNATTENDED=1` set in their own command (an `env` prefix, since
+run with `ME_LANE=delegated` set in their own command (an `env` prefix, since
 Rex panes do not inherit corex's environment), so their shell tools
 stage outward writes for you instead of sending them. A personal agent never
 gets the marker, and corex never clears one it inherited;
-`corex agent env --sh` exports it to an unattended agent's shells. From then on
+`corex agent env --sh` exports it to a delegated agent's shells, and
+`corex agent env` reports each caller's `lane` (`personal` or `delegated`):
+a personal agent's lane is personal whatever it inherited, since the
+environment never claims personal. From then on
 the personal agent reads the Epic with `epic show <session> --fields lifecycle,obligations,hand_back` and asks or directs it
 only through the Hub: `hub send` and `hub reply` (below) mail your words to
 the lead verbatim; the Epic's workers never see them. The lead's running
@@ -585,7 +587,7 @@ agent of it that died where it ran (its process gone, or its pane taken over)
 rather than leaving; a retired, replaced, or session-ended agent stays down.
 Each resumes its latest conversation (`claude --resume`, `codex --no-daemon
 resume`, `agy --conversation`, `pi --session`) on the model and effort it was
-launched on, with `ME_UNATTENDED=1`, and its handle, mail, and lineage come back
+launched on, with `ME_LANE=delegated`, and its handle, mail, and lineage come back
 with it. The command is typed into a block only when no other agent holds it,
 its foreground is a shell, and its screen shows a fresh shell's empty prompt
 of a common shape (a draft, a command run there since the restart, or a custom
@@ -656,7 +658,7 @@ check of `install status`) warns about each, and `hub remove` drops it. A Rex se
 an Epic's, never both:
 
 - An agent started in a Hub directory with no role label, no summon, and no
-  `ME_UNATTENDED` becomes `personal` by itself, and its session becomes a Hub
+  `ME_LANE` becomes `personal` by itself, and its session becomes a Hub
   session. A Hub session admits personal agents only: a pane labelled with
   another role, or a summoned agent, gets no mailbox, only a notice that
   multi-agent work opens an Epic.
@@ -785,7 +787,7 @@ Hub). The answer does not depend on how many personal agents are live.
 Inside Rex, `epic show` also serves the Epic's lead; any other
 agent is refused, as is a command running under one (`env -i` included, by
 its process ancestry), a harness session no hook adopted, and a shell with
-`ME_UNATTENDED=1` that is not the personal agent's. `epic show` returns the
+`ME_LANE` set that is not the personal agent's. `epic show` returns the
 full view, `hand_back.body` uncut; `--fields` narrows it.
 
 `corex stream panel [--session S]` is the human's panel on a Rex
@@ -797,7 +799,7 @@ agent (`turn_error`, `waiting_on_the_human`, `stalled`), its stored view (or its
 each linked Epic. A change is told as an `upsert` with `entity: "panel"`;
 a view rebuild that moves only the view's cursor is not a change. It
 reads only, like `stream events`. It is yours alone: a harness session variable,
-`ME_UNATTENDED=1`, a pane holding a live agent of any role (personal
+`ME_LANE` set, a pane holding a live agent of any role (personal
 included), or a process under one is refused before Rex is asked.
 
 ### Custom crews and roles
@@ -1046,7 +1048,7 @@ directory and that directory's ancestors (`failed_precondition`), or one that
 exists (`conflict`), both exit 5, and `--dry-run` lists what it would write.
 `logs show` and `logs export` are yours alone, since the watchdog and blocked
 logs carry other sessions' screen excerpts: an agent, or a shell with
-`ME_UNATTENDED=1`, gets `guard_denied` (exit 6). None of the three writes under
+`ME_LANE=delegated`, gets `guard_denied` (exit 6). None of the three writes under
 the state directory: no directory is created, no lock taken, no log rotated,
 and no file read through a symlink (the directory is opened once and every
 file is read through it); a missing `logs/` is an empty list, and a refusal by

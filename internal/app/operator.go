@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"slices"
-	"strings"
 
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/fault"
@@ -19,17 +18,17 @@ import (
 //
 //  1. A live personal agent with no live agent of another role above it.
 //  2. A top-level attended standalone agent: no role, depth 0, no parent,
-//     not launched, not unattended, in a session with no recorded policy,
+//     not launched, not delegated, in a session with no recorded policy,
 //     crew, or Epic lifecycle, and with no other live agent above it. Those
 //     are persisted records only: an Epic whose lead crashed is still an
 //     Epic.
 //  3. No agent at all: a shell outside Rex or in a Rex pane with no live
 //     agent, or a harness session no hook adopted (a Desktop app's agent)
-//     outside any agent's pane; never unattended (unattendedMarker), and
-//     with no live agent above it.
+//     outside any agent's pane; never in the delegated lane (laneMarker),
+//     and with no live agent above it.
 //
 // It is decided from the adapter's records, the environment's session and
-// unattended variables, and this process's ancestors alone, before any Rex
+// lane variable, and this process's ancestors alone, before any Rex
 // or amq I/O, so the refusal of a caller is the same inside Rex and out,
 // and does not wait on, or hide behind, a missing dependency. Nothing reads
 // the command line.
@@ -77,25 +76,6 @@ func (o Operator) GrantRole() string {
 // GuardOperatorOnly is the details.reason of a caller the Operator
 // allowlist does not admit.
 const GuardOperatorOnly = "operator_only"
-
-// unattendedEnvs are the variables, beside UnattendedEnv=1, that mark a run
-// nobody attends (an agy unattended run, an Owl dispatch): set to anything
-// but blanks, they refuse the user's rule.
-var unattendedEnvs = []string{"AGY_UNATTENDED", "OWL_DISPATCH_RUN", "OWL_DISPATCH_RUN_ID"}
-
-// unattendedMarker names the variable that marks this run unattended, ""
-// when none does.
-func unattendedMarker(getenv func(string) string) string {
-	if getenv(UnattendedEnv) == "1" {
-		return UnattendedEnv + "=1"
-	}
-	for _, name := range unattendedEnvs {
-		if strings.TrimSpace(getenv(name)) != "" {
-			return name
-		}
-	}
-	return ""
-}
 
 // runner is who runs a command, as the records and the process tree show.
 type runner struct {
@@ -199,7 +179,7 @@ func (e Env) whoRuns(getenv func(string) string) (runner, error) {
 	}
 	for _, f := range fenced {
 		a := f.asAgent()
-		sameSelf := r.rec != nil && f.Handle == r.rec.Handle && f.Role == r.rec.Role && (!f.Unattended || r.rec.Unattended)
+		sameSelf := r.rec != nil && f.Handle == r.rec.Handle && f.Role == r.rec.Role && (!f.Delegated || r.rec.Delegated)
 		if !sameSelf && !slices.ContainsFunc(r.others, func(o agent) bool { return o.Handle == a.Handle }) {
 			r.others = append(r.others, a)
 		}
@@ -244,8 +224,8 @@ func (e Env) operatorOf(r runner, getenv func(string) string) (Operator, error) 
 		if len(r.others) > 0 {
 			return Operator{}, operatorUnder(r.others[0])
 		}
-		if m := unattendedMarker(getenv); m != "" {
-			return Operator{}, operatorRefused(GuardUnattended, "an Epic's operator is attended, and this command runs unattended (%s)", m)
+		if m := laneMarker(getenv); m != "" {
+			return Operator{}, operatorRefused(GuardDelegated, "an Epic's operator is in the personal lane, and this command runs in the delegated lane (%s)", m)
 		}
 		return Operator{Harness: r.harness, Loc: r.loc}, nil
 	}
@@ -262,11 +242,11 @@ func (e Env) operatorOf(r runner, getenv func(string) string) (Operator, error) 
 	if len(r.others) > 0 {
 		return Operator{}, operatorUnder(r.others[0])
 	}
-	if rec.Unattended {
-		return Operator{}, operatorRefused(GuardUnattended, "an Epic's operator is attended, and %s runs unattended", rec.Handle)
+	if rec.Delegated {
+		return Operator{}, operatorRefused(GuardDelegated, "an Epic's operator is in the personal lane, and %s is recorded in the delegated lane", rec.Handle)
 	}
-	if m := unattendedMarker(getenv); m != "" {
-		return Operator{}, operatorRefused(GuardUnattended, "an Epic's operator is attended, and this command runs unattended (%s)", m)
+	if m := laneMarker(getenv); m != "" {
+		return Operator{}, operatorRefused(GuardDelegated, "an Epic's operator is in the personal lane, and this command runs in the delegated lane (%s)", m)
 	}
 	return Operator{Agent: &rec, Loc: r.loc}, nil
 }

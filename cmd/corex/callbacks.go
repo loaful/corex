@@ -83,7 +83,7 @@ func runHook(args []string, s out.Streams, getenv func(string) string, stdin io.
 	in.Reservation = getenv(app.ReservationEnv)
 	in.Consult = getenv(app.ConsultEnv)
 	in.Launch = app.LaunchFromEnv(func(k string) (string, bool) { v := getenv(k); return v, v != "" })
-	in.Unattended = getenv(app.UnattendedEnv) == "1"
+	in.Delegated = getenv(app.LaneEnv) != ""
 	loc, err := app.Here()
 	if errors.Is(err, app.ErrNotInRex) {
 		reply(app.Reply{})

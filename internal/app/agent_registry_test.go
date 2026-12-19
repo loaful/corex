@@ -48,9 +48,9 @@ func TestAgentRegistryLifecycleAndSpoofedCorexHome(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := e.Hook(context.Background(), EventSessionStart, core.Claude, Location{Block: "block:w"}, HookInput{
-		SessionID:  "worker-sess",
-		AgentPID:   pid,
-		Unattended: true,
+		SessionID: "worker-sess",
+		AgentPID:  pid,
+		Delegated: true,
 	}); err != nil {
 		t.Fatalf("adopt worker: %v", err)
 	}
@@ -63,7 +63,7 @@ func TestAgentRegistryLifecycleAndSpoofedCorexHome(t *testing.T) {
 	if err := json.Unmarshal(b, &entry); err != nil {
 		t.Fatalf("decode agent fence entry: %v", err)
 	}
-	if entry.Handle == "" || !entry.Unattended || entry.Process.PID != pid || entry.Process.StartTime == 0 {
+	if entry.Handle == "" || !entry.Delegated || entry.Process.PID != pid || entry.Process.StartTime == 0 {
 		t.Fatalf("unexpected agent fence entry: %+v", entry)
 	}
 
@@ -116,7 +116,7 @@ func TestAgentRegistryLifecycleAndSpoofedCorexHome(t *testing.T) {
 		SessionID:      "session:fakehub",
 		AgentPID:       pid,
 		AgentSessionID: "fake-personal",
-		Unattended:     false,
+		Delegated:      false,
 	})
 	forgedEnv := func(k string) string {
 		if k == "REX_BLOCK" {
@@ -165,10 +165,10 @@ func TestAgentRegistryPrunesStaleStartTime(t *testing.T) {
 	}
 	entryPath := filepath.Join(agentFence, agentFenceName(store.Incarnation{PID: pid, StartTime: st + 999}))
 	b, _ := json.Marshal(agentFenceEntry{
-		Handle:     "claude-01",
-		Role:       "implementer",
-		Unattended: true,
-		Process:    store.Incarnation{PID: pid, StartTime: st + 999},
+		Handle:    "claude-01",
+		Role:      "implementer",
+		Delegated: true,
+		Process:   store.Incarnation{PID: pid, StartTime: st + 999},
 	})
 	if err := os.WriteFile(entryPath, b, 0o600); err != nil {
 		t.Fatal(err)
@@ -272,7 +272,7 @@ func TestAgentRegistryRemoteReleaseDoesNotDeleteLocalEntry(t *testing.T) {
 	}
 
 	// Register a live local agent at pid.
-	localID := store.Identity{Handle: "claude-local", Kind: core.Claude, Role: implementerRole, Unattended: true, FirstAdoptedAt: time.Now().UTC()}
+	localID := store.Identity{Handle: "claude-local", Kind: core.Claude, Role: implementerRole, Delegated: true, FirstAdoptedAt: time.Now().UTC()}
 	localLease := store.Lease{
 		Handle:      localID.Handle,
 		Place:       store.Place{Server: fakeServer, SessionID: "session:local", WindowID: "win:1", BlockID: "block:local"},
@@ -441,9 +441,9 @@ func TestAgentRegistryRegistrationStatusFailureRollbackAndRetry(t *testing.T) {
 
 		// First adopt attempt fails on fence registry write.
 		if _, err := e.Hook(context.Background(), EventSessionStart, core.Claude, Location{Block: "block:w"}, HookInput{
-			SessionID:  "worker-sess",
-			AgentPID:   pid,
-			Unattended: true,
+			SessionID: "worker-sess",
+			AgentPID:  pid,
+			Delegated: true,
 		}); err == nil {
 			t.Fatal("expected Hook to fail when agent fence registry is unwritable")
 		}
@@ -467,9 +467,9 @@ func TestAgentRegistryRegistrationStatusFailureRollbackAndRetry(t *testing.T) {
 			t.Fatal(err)
 		}
 		if _, err := e.Hook(context.Background(), EventSessionStart, core.Claude, Location{Block: "block:w"}, HookInput{
-			SessionID:  "worker-sess",
-			AgentPID:   pid,
-			Unattended: true,
+			SessionID: "worker-sess",
+			AgentPID:  pid,
+			Delegated: true,
 		}); err != nil {
 			t.Fatalf("retry Hook after fixing agent fence registry: %v", err)
 		}
@@ -530,9 +530,9 @@ func TestAgentRegistryRegistrationStatusFailureRollbackAndRetry(t *testing.T) {
 			return errInjectedLeaseWrite
 		}
 		_, err := e.Hook(context.Background(), EventSessionStart, core.Claude, Location{Block: "block:w"}, HookInput{
-			SessionID:  "worker-sess",
-			AgentPID:   pid,
-			Unattended: true,
+			SessionID: "worker-sess",
+			AgentPID:  pid,
+			Delegated: true,
 		})
 		if !errors.Is(err, errInjectedLeaseWrite) {
 			t.Fatalf("expected Hook to fail with injected final lease write error, got: %v", err)
@@ -557,9 +557,9 @@ func TestAgentRegistryRegistrationStatusFailureRollbackAndRetry(t *testing.T) {
 		// Clear the injected write failure and retry.
 		store.BeforeWriteLease = nil
 		if _, err := e.Hook(context.Background(), EventSessionStart, core.Claude, Location{Block: "block:w"}, HookInput{
-			SessionID:  "worker-sess",
-			AgentPID:   pid,
-			Unattended: true,
+			SessionID: "worker-sess",
+			AgentPID:  pid,
+			Delegated: true,
 		}); err != nil {
 			t.Fatalf("retry Hook after clearing lease write failure: %v", err)
 		}
@@ -626,9 +626,9 @@ func TestAgentRegistryRegistrationStatusFailureRollbackAndRetry(t *testing.T) {
 		}
 
 		_, err := e.Hook(context.Background(), EventSessionStart, core.Claude, Location{Block: "block:w"}, HookInput{
-			SessionID:  "worker-sess",
-			AgentPID:   pid,
-			Unattended: true,
+			SessionID: "worker-sess",
+			AgentPID:  pid,
+			Delegated: true,
 		})
 		if err == nil {
 			t.Fatal("expected Hook to fail when AcquireLease fails early at s.Leases()")
@@ -650,9 +650,9 @@ func TestAgentRegistryRegistrationStatusFailureRollbackAndRetry(t *testing.T) {
 		}
 		startTimeOf = realStartTime
 		if _, err := e.Hook(context.Background(), EventSessionStart, core.Claude, Location{Block: "block:w"}, HookInput{
-			SessionID:  "worker-sess",
-			AgentPID:   pid,
-			Unattended: true,
+			SessionID: "worker-sess",
+			AgentPID:  pid,
+			Delegated: true,
 		}); err != nil {
 			t.Fatalf("retry Hook after removing corrupt lease: %v", err)
 		}
@@ -715,9 +715,9 @@ func TestAgentRegistryRegistrationStatusFailureRollbackAndRetry(t *testing.T) {
 		}
 
 		_, err := e.Hook(context.Background(), EventSessionStart, core.Claude, Location{Block: "block:w"}, HookInput{
-			SessionID:  "worker-sess",
-			AgentPID:   pid,
-			Unattended: true,
+			SessionID: "worker-sess",
+			AgentPID:  pid,
+			Delegated: true,
 		})
 		if err == nil {
 			t.Fatal("expected Hook to fail when PutIdentity encounters corrupt identity file")
@@ -738,9 +738,9 @@ func TestAgentRegistryRegistrationStatusFailureRollbackAndRetry(t *testing.T) {
 		}
 		startTimeOf = realStartTime
 		if _, err := e.Hook(context.Background(), EventSessionStart, core.Claude, Location{Block: "block:w"}, HookInput{
-			SessionID:  "worker-sess",
-			AgentPID:   pid,
-			Unattended: true,
+			SessionID: "worker-sess",
+			AgentPID:  pid,
+			Delegated: true,
 		}); err != nil {
 			t.Fatalf("retry Hook after restoring identities dir: %v", err)
 		}
@@ -773,7 +773,7 @@ func TestAgentRegistryStalePruneSparesTheReplacement(t *testing.T) {
 	lease := func(start int64) store.Lease {
 		return store.Lease{Handle: "claude-01", Place: store.Place{Server: fakeServer}, Incarnation: store.Incarnation{PID: pid, StartTime: start}}
 	}
-	id := store.Identity{Handle: "claude-01", Role: implementerRole, Unattended: true}
+	id := store.Identity{Handle: "claude-01", Role: implementerRole, Delegated: true}
 	if ok, _, err := e.registerAgentFence(id, lease(st-999)); err != nil || !ok {
 		t.Fatalf("register the dead incarnation: %v, %v", ok, err)
 	}
@@ -783,7 +783,7 @@ func TestAgentRegistryStalePruneSparesTheReplacement(t *testing.T) {
 	startTimeOf = func(p int) (int64, error) {
 		if p == pid && !replaced {
 			replaced = true
-			next := store.Identity{Handle: "codex-02", Role: implementerRole, Unattended: true}
+			next := store.Identity{Handle: "codex-02", Role: implementerRole, Delegated: true}
 			if ok, _, err := e.registerAgentFence(next, lease(st)); err != nil || !ok {
 				t.Errorf("register the replacement: %v, %v", ok, err)
 			}
@@ -813,4 +813,17 @@ func agentFencePath(t *testing.T, dir string, pid int) string {
 		t.Fatal(err)
 	}
 	return filepath.Join(dir, agentFenceName(store.Incarnation{PID: pid, StartTime: st}))
+}
+
+// A registry entry written before the delegated bit was renamed decodes it
+// from "unattended"; an entry written now carries only "delegated".
+func TestAgentFenceEntryReadsTheLegacyDelegatedKey(t *testing.T) {
+	var old agentFenceEntry
+	if err := json.Unmarshal([]byte(`{"handle":"claude-99","role":"implementer","unattended":true,"process":{"pid":7,"start_time":70}}`), &old); err != nil || !old.Delegated || old.Handle != "claude-99" || old.Process.PID != 7 {
+		t.Fatalf("a legacy entry: %+v %v", old, err)
+	}
+	b, err := json.Marshal(old)
+	if err != nil || !strings.Contains(string(b), `"delegated":true`) || strings.Contains(string(b), "unattended") {
+		t.Fatalf("an entry written now: %s %v", b, err)
+	}
 }

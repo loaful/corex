@@ -16,9 +16,9 @@ handle and role back. AMQ skills for other environments (`herdr-amq-adapter`,
 eval "$(corex agent env --sh)" && corex agent list
 ```
 
-`corex agent env` reports `AM_ROOT`, `AM_ME`, your role, and your
-pane, and sets `REX_BLOCK` and `REX_SESSION` to yours; an Epic's agent also
-gets `ME_UNATTENDED=1`. The mail commands need none of it. No identity
+`corex agent env` reports `AM_ROOT`, `AM_ME`, your role and `lane`, and
+your pane, and sets `REX_BLOCK` and `REX_SESSION` to yours; an Epic's agent
+also gets `ME_LANE=delegated`. The mail commands need none of it. No identity
 (`no_identity`, exit 3): stop AMQ work; Codex must run with `--no-daemon`
 (resume it in the same pane), otherwise check
 `corex install status` and restart the agent. Start a headless

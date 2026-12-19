@@ -492,12 +492,12 @@ func TestEpicGrantChecksTheContract(t *testing.T) {
 		t.Fatalf("the user: %+v %v", g, err)
 	}
 	if _, err := e.ReadGrantAsOperator(func(k string) string {
-		if k == "ME_UNATTENDED" {
+		if k == "ME_LANE" {
 			return "1"
 		}
 		return ""
 	}, "session:d"); err == nil {
-		t.Error("an unattended caller read the grant as the user")
+		t.Error("an delegated caller read the grant as the user")
 	}
 	if err := os.WriteFile(contract, []byte("GOAL: something wider\n"), 0o600); err != nil {
 		t.Fatal(err)

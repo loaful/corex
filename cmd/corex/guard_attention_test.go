@@ -98,7 +98,7 @@ func TestCLIGuardDeniedLeadAmendApproveAndEpicShow(t *testing.T) {
 		}
 	})
 
-	t.Run("lead GuardHuman captures human_only and unattended (env -i) reasons", func(t *testing.T) {
+	t.Run("lead GuardHuman captures human_only and delegated (env -i) reasons", func(t *testing.T) {
 		s, _, hub := epicAttentionWorld(t, "claude-01")
 		marker := sentinel(t)
 		dir := t.TempDir()
@@ -110,19 +110,19 @@ func TestCLIGuardDeniedLeadAmendApproveAndEpicShow(t *testing.T) {
 			t.Fatalf("human_only trust grant = exit %d %+v", code, env.Error)
 		}
 
-		// unattended via pure ancestry (no session var) + ME_UNATTENDED=1.
+		// delegated via pure ancestry (no session var) + ME_LANE=delegated.
 		t.Setenv("CLAUDE_CODE_SESSION_ID", "")
-		t.Setenv("ME_UNATTENDED", "1")
+		t.Setenv("ME_LANE", "delegated")
 		code, env = machine(t, "trust", "grant", dir)
-		if code != 6 || env.code() != "guard_denied" || env.Error.Details["reason"] != "unattended" || !strings.Contains(env.Error.Hint, "corex epic attention") {
-			t.Fatalf("unattended trust grant = exit %d %+v", code, env.Error)
+		if code != 6 || env.code() != "guard_denied" || env.Error.Details["reason"] != "delegated" || !strings.Contains(env.Error.Hint, "corex epic attention") {
+			t.Fatalf("delegated trust grant = exit %d %+v", code, env.Error)
 		}
 
 		entries, err := s.HubInbox(hub)
 		if err != nil || len(entries) != 2 {
-			t.Fatalf("want 2 guard_denied rows (human_only + unattended), got %+v err=%v", entries, err)
+			t.Fatalf("want 2 guard_denied rows (human_only + delegated), got %+v err=%v", entries, err)
 		}
-		if !strings.Contains(entries[0].Body, "human_only") || !strings.Contains(entries[1].Body, "unattended") {
+		if !strings.Contains(entries[0].Body, "human_only") || !strings.Contains(entries[1].Body, "delegated") {
 			t.Fatalf("unexpected bodies: [0]=%q [1]=%q", entries[0].Body, entries[1].Body)
 		}
 		for _, row := range entries {
@@ -135,7 +135,7 @@ func TestCLIGuardDeniedLeadAmendApproveAndEpicShow(t *testing.T) {
 		}
 	})
 
-	t.Run("lead GuardProducer hub notify keeps one guard_denied row, ME_UNATTENDED=1 notwithstanding", func(t *testing.T) {
+	t.Run("lead GuardProducer hub notify keeps one guard_denied row, ME_LANE=delegated notwithstanding", func(t *testing.T) {
 		s, _, hub := epicAttentionWorld(t, "claude-01")
 		marker := sentinel(t)
 		t.Setenv("CLAUDE_CODE_SESSION_ID", "cli-lead")
@@ -145,10 +145,10 @@ func TestCLIGuardDeniedLeadAmendApproveAndEpicShow(t *testing.T) {
 		}
 		// Its session variable unset, the lead's process tree still refuses it.
 		t.Setenv("CLAUDE_CODE_SESSION_ID", "")
-		t.Setenv("ME_UNATTENDED", "1")
+		t.Setenv("ME_LANE", "delegated")
 		code, env = machine(t, "hub", "notify", "--ref", "inbox:1", "--event-id", "e-lead", "--summary", "SECRET_SUMMARY")
 		if code != 6 || env.code() != "guard_denied" || env.Error.Details["reason"] != "human_only" {
-			t.Fatalf("lead hub notify with ME_UNATTENDED=1 = exit %d %+v", code, env.Error)
+			t.Fatalf("lead hub notify with ME_LANE=delegated = exit %d %+v", code, env.Error)
 		}
 		entries, err := s.HubInbox(hub)
 		if err != nil || len(entries) != 1 {

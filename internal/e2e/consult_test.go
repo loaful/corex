@@ -89,7 +89,7 @@ func TestConsultInRex(t *testing.T) {
 	// The scripted agent's shell runs only agent, epic, and mail lines, so
 	// consult runs as the user's shell in the personal agent's pane (an
 	// Operator in a verified Hub session; its opener is then none).
-	quiet := []string{"ME_UNATTENDED=", "REX_BLOCK=" + tb.first}
+	quiet := []string{"ME_LANE=", "REX_BLOCK=" + tb.first}
 	open := func(n string) consultResult {
 		t.Helper()
 		out, code := w.adapterRunEnv(quiet, "consult", "open", "c"+n, "--cwd", hub, "--harness", "claude", "--asked", "e2e-consult-"+n, "--op-id", "e2e-consult-"+n, "--timeout", "40s")

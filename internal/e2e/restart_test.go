@@ -245,7 +245,7 @@ func (w *world) shellIn(block string) {
 // After a Rex restart, `epic revive` run by the Epic's personal agent
 // resumes the Epic's lead and the worker beside the lead, each
 // in the block it ran in (the same block id), as the same handle on its
-// conversation, under a new lease on the new server instance, unattended. A
+// conversation, under a new lease on the new server instance, delegated. A
 // second revive finds them live and touches nothing.
 func TestEpicReviveResumesInPlaceAfterRexRestart(t *testing.T) {
 	w := newRestartableWorld(t)
@@ -327,9 +327,9 @@ func TestEpicReviveResumesInPlaceAfterRexRestart(t *testing.T) {
 		if got := w.handleOf(want[h].name); got != h {
 			t.Errorf("%s came back as %s", want[h].name, got)
 		}
-		b, err := os.ReadFile(filepath.Join(w.dir, want[h].name+".unattended"))
-		if err != nil || string(b) != "1" {
-			t.Errorf("%s runs attended after the revive: %q %v", h, b, err)
+		b, err := os.ReadFile(filepath.Join(w.dir, want[h].name+".lane"))
+		if err != nil || string(b) != "delegated" {
+			t.Errorf("%s is not in the delegated lane after the revive: %q %v", h, b, err)
 		}
 	}
 

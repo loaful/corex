@@ -23,10 +23,11 @@ type testAgent struct {
 	AdoptedAt      time.Time
 	FirstAdoptedAt time.Time
 	DepartedAt     *time.Time
+	Delegated      bool
 }
 
 func putAgent(s store.Store, a testAgent) error {
-	id := store.Identity{Handle: a.Handle, Kind: a.Kind, Role: a.Role, FirstAdoptedAt: a.FirstAdoptedAt}
+	id := store.Identity{Handle: a.Handle, Kind: a.Kind, Role: a.Role, FirstAdoptedAt: a.FirstAdoptedAt, Delegated: a.Delegated}
 	if err := s.PutIdentity(id.WithSession(a.AgentSessionID)); err != nil {
 		return err
 	}

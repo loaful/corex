@@ -18,7 +18,7 @@ import (
 // (consult_registry.go), it lives under build-time FenceRoot with no
 // environment-variable override (/tmp/corex-agents-<uid>, mode 0700).
 // Every adopted local agent records its process incarnation, handle, role,
-// and unattended flag here when acquiring a lease, and removes it on lease
+// and delegated flag here when acquiring a lease, and removes it on lease
 // release. HumanGate, OperatorGate, and ApproverGate query this registry in
 // addition to e.agents() so redirecting COREX_HOME or HOME to an empty
 // directory cannot bypass principal separation.
@@ -30,18 +30,28 @@ func agentRegistryDir() string {
 
 // agentFenceEntry is one live agent process in the per-UID agent registry.
 type agentFenceEntry struct {
-	Handle     core.Handle       `json:"handle"`
-	Role       string            `json:"role,omitempty"`
-	Unattended bool              `json:"unattended,omitempty"`
-	Process    store.Incarnation `json:"process"`
+	Handle    core.Handle       `json:"handle"`
+	Role      string            `json:"role,omitempty"`
+	Delegated bool              `json:"delegated,omitempty"`
+	Process   store.Incarnation `json:"process"`
+}
+
+// UnmarshalJSON decodes an entry, reading the delegated bit of one written
+// before its rename (store.DecodeDelegated).
+func (f *agentFenceEntry) UnmarshalJSON(b []byte) error {
+	type plain agentFenceEntry
+	if err := json.Unmarshal(b, (*plain)(f)); err != nil {
+		return err
+	}
+	return store.DecodeDelegated(b, &f.Delegated)
 }
 
 func (f agentFenceEntry) asAgent() agent {
 	return agent{
 		Identity: store.Identity{
-			Handle:     f.Handle,
-			Role:       f.Role,
-			Unattended: f.Unattended,
+			Handle:    f.Handle,
+			Role:      f.Role,
+			Delegated: f.Delegated,
 		},
 		lease: &store.Lease{
 			Handle:      f.Handle,
@@ -58,7 +68,7 @@ func (e Env) agentRegistryDir() string {
 }
 
 // registerAgentFence records a live local agent's process incarnation, handle,
-// role, and unattended flag in the per-UID agent registry. It returns
+// role, and delegated flag in the per-UID agent registry. It returns
 // registered=true with the resolved incarnation when an entry was written,
 // registered=false with nil error when the lease is not a live local process
 // (remote server, PID <= 1, or already exited), and an error if a live local
@@ -86,10 +96,10 @@ func (e Env) registerAgentFence(id store.Identity, lease store.Lease) (bool, sto
 		return false, store.Incarnation{}, err
 	}
 	b, err := json.Marshal(agentFenceEntry{
-		Handle:     id.Handle,
-		Role:       id.Role,
-		Unattended: id.Unattended,
-		Process:    inc,
+		Handle:    id.Handle,
+		Role:      id.Role,
+		Delegated: id.Delegated,
+		Process:   inc,
 	})
 	if err != nil {
 		return false, store.Incarnation{}, err

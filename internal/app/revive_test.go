@@ -70,12 +70,12 @@ func newReviveWorld(t *testing.T) *reviveWorld {
 	long := time.Now().Add(-time.Hour)
 	put(t, e,
 		seed{Handle: "claude-01", Kind: core.Claude, Role: core.PersonalRole, BlockID: "block:me", SessionID: "session:me", WindowID: "window:me", AgentPID: os.Getpid(), AdoptedAt: time.Now()},
-		seed{Handle: "pi-01", Kind: core.Pi, Role: implementerRole, BlockID: "block:o", SessionID: reviveSess, WindowID: "window:o", AgentPID: deadPID, AgentSessionID: orchSID, Cwd: w.dir, Unattended: true, Launched: true, Model: "anthropic/claude-opus", Effort: "high", AdoptedAt: long},
-		seed{Handle: "pi-02", Kind: core.Pi, Role: "reviewer", Parent: "pi-01", Depth: 1, BlockID: "block:n", SessionID: reviveSess, WindowID: "window:n", AgentPID: deadPID, AgentSessionID: revSID, Cwd: w.dir, Unattended: true, AdoptedAt: long},
-		parkedFor(seed{Handle: "pi-03", Kind: core.Pi, Role: "implementer", BlockID: "block:w", SessionID: reviveSess, WindowID: "window:w", AgentPID: deadPID, AgentSessionID: workerSID, Cwd: w.dir, Unattended: true, AdoptedAt: long}, "agent_gone"),
-		parkedFor(seed{Handle: "pi-04", Kind: core.Pi, Role: "reviewer", BlockID: "block:r", SessionID: reviveSess, WindowID: "window:r", AgentPID: deadPID, AgentSessionID: retiredSID, Cwd: w.dir, Unattended: true, AdoptedAt: long}, store.DepartRetired),
+		seed{Handle: "pi-01", Kind: core.Pi, Role: implementerRole, BlockID: "block:o", SessionID: reviveSess, WindowID: "window:o", AgentPID: deadPID, AgentSessionID: orchSID, Cwd: w.dir, Delegated: true, Launched: true, Model: "anthropic/claude-opus", Effort: "high", AdoptedAt: long},
+		seed{Handle: "pi-02", Kind: core.Pi, Role: "reviewer", Parent: "pi-01", Depth: 1, BlockID: "block:n", SessionID: reviveSess, WindowID: "window:n", AgentPID: deadPID, AgentSessionID: revSID, Cwd: w.dir, Delegated: true, AdoptedAt: long},
+		parkedFor(seed{Handle: "pi-03", Kind: core.Pi, Role: "implementer", BlockID: "block:w", SessionID: reviveSess, WindowID: "window:w", AgentPID: deadPID, AgentSessionID: workerSID, Cwd: w.dir, Delegated: true, AdoptedAt: long}, "agent_gone"),
+		parkedFor(seed{Handle: "pi-04", Kind: core.Pi, Role: "reviewer", BlockID: "block:r", SessionID: reviveSess, WindowID: "window:r", AgentPID: deadPID, AgentSessionID: retiredSID, Cwd: w.dir, Delegated: true, AdoptedAt: long}, store.DepartRetired),
 	)
-	if err := e.Store.PutSessionPolicy(store.SessionPolicy{Kind: store.PolicyEpic, SessionID: reviveSess, Server: fakeServer, LeadRole: implementerRole, LeadHandle: "pi-01", Unattended: true, CreatedAt: long}); err != nil {
+	if err := e.Store.PutSessionPolicy(store.SessionPolicy{Kind: store.PolicyEpic, SessionID: reviveSess, Server: fakeServer, LeadRole: implementerRole, LeadHandle: "pi-01", Delegated: true, CreatedAt: long}); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.Store.PutEpicLifecycle(store.EpicLifecycle{SessionID: reviveSess, Server: fakeServer, Name: "login revamp", Dir: w.dir, PersonalHandle: "claude-01", State: store.EpicOpened, UpdatedAt: long}); err != nil {
@@ -384,7 +384,7 @@ func TestReviveRespawnsAClosedLeadBlockInANewTab(t *testing.T) {
 
 // The command typed in place runs a launcher script whose exec is the
 // harness's resume with the model and effort the agent was launched on,
-// the launch env adoption records, and ME_UNATTENDED=1.
+// the launch env adoption records, and ME_LANE=delegated.
 func TestReviveLauncherCarriesUnattendedAndLaunchFlags(t *testing.T) {
 	w := newReviveWorld(t)
 	w.term.mu.Lock()
@@ -407,7 +407,7 @@ func TestReviveLauncherCarriesUnattendedAndLaunchFlags(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := string(b)
-	want := "exec 'env' 'ME_UNATTENDED=1' 'COREX_MODEL=anthropic/claude-opus' 'COREX_EFFORT=high' 'pi' '--model' 'anthropic/claude-opus' '--thinking' 'high' '--session' '" + orchSID + "' "
+	want := "exec 'env' 'ME_LANE=delegated' 'COREX_MODEL=anthropic/claude-opus' 'COREX_EFFORT=high' 'pi' '--model' 'anthropic/claude-opus' '--thinking' 'high' '--session' '" + orchSID + "' "
 	if !strings.Contains(body, want) || !strings.Contains(body, "cd -- '"+w.dir+"' || exit 1") || !strings.Contains(body, "rm -- '"+script+"' 2>/dev/null || exit 0") {
 		t.Errorf("launcher:\n%s\nwant %s", body, want)
 	}
@@ -418,7 +418,7 @@ func TestReviveLauncherCarriesUnattendedAndLaunchFlags(t *testing.T) {
 
 // reviveCommand puts each harness's model and effort flags where its CLI
 // takes them on a resume, records them for the adoption, and marks the
-// agent unattended in its own command.
+// agent delegated in its own command.
 func TestReviveCommandPerHarness(t *testing.T) {
 	cases := []struct {
 		kind   core.Kind
@@ -436,11 +436,11 @@ func TestReviveCommandPerHarness(t *testing.T) {
 		if !ok {
 			t.Fatalf("%s: not resumable", c.kind)
 		}
-		env := []string{"env", "ME_UNATTENDED=1", LaunchModelEnv + "=" + c.launch.Model, LaunchEffortEnv + "=" + c.launch.Effort}
+		env := []string{"env", "ME_LANE=delegated", LaunchModelEnv + "=" + c.launch.Model, LaunchEffortEnv + "=" + c.launch.Effort}
 		if !slices.Equal(cmd, append(env, c.want...)) {
 			t.Errorf("%s: %q", c.kind, cmd)
 		}
-		if cmd, _ := reviveCommand(rec, c.launch, "P", false, slices.Clip); slices.Contains(cmd, "ME_UNATTENDED=1") {
+		if cmd, _ := reviveCommand(rec, c.launch, "P", false, slices.Clip); slices.Contains(cmd, "ME_LANE=delegated") {
 			t.Errorf("%s attended: %q", c.kind, cmd)
 		}
 	}

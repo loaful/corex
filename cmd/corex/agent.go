@@ -146,6 +146,7 @@ func agentEnvData(c *cli.Ctx) (map[string]any, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
+	env.Getenv = c.Getenv // a role-less agent's lane reads this command's environment
 	se, err := env.ShellEnvOf(loc)
 	if err != nil {
 		return nil, "", err
@@ -163,7 +164,7 @@ func agentEnvData(c *cli.Ctx) (map[string]any, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	data := map[string]any{"AM_ROOT": se.AMRoot, "AM_ME": se.AMMe, "ME_UNATTENDED": se.Unattended, "role": se.Role, "REX_BLOCK": loc.Block, "REX_SESSION": session}
+	data := map[string]any{"AM_ROOT": se.AMRoot, "AM_ME": se.AMMe, "role": se.Role, "lane": se.Lane, "REX_BLOCK": loc.Block, "REX_SESSION": session}
 	return data, exports + rexOut, nil
 }
 

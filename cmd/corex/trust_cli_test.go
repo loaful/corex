@@ -137,13 +137,13 @@ func TestTrustListAndRevokeCommands(t *testing.T) {
 	})
 }
 
-// trust revoke is the user's: an agent, or a shell with ME_UNATTENDED=1,
+// trust revoke is the user's: an agent, or a shell with ME_LANE=delegated,
 // is refused with guard_denied (exit 6), dry run or not, and nothing is
 // written.
 func TestTrustRevokeIsTheUsers(t *testing.T) {
 	home := isolate(t)
 	dir := t.TempDir()
-	for _, env := range []struct{ k, reason string }{{"CLAUDE_CODE_SESSION_ID", "human_only"}, {"ME_UNATTENDED", "unattended"}} {
+	for _, env := range []struct{ k, reason string }{{"CLAUDE_CODE_SESSION_ID", "human_only"}, {"ME_LANE", "delegated"}} {
 		t.Setenv(env.k, "1")
 		for _, args := range [][]string{{"trust", "revoke", dir}, {"trust", "revoke", dir, "--dry-run"}, {"trust", "root", "remove", dir, "--revoke"}} {
 			code, e := machine(t, args...)

@@ -101,15 +101,15 @@ func TestBlackBoxContract(t *testing.T) {
 			t.Errorf("legacy %s: exit %d %q", v, p.code, errCode(m))
 		}
 	}
-	// Human-only commands under ME_UNATTENDED=1: exit 6.
+	// Human-only commands under ME_LANE=delegated: exit 6.
 	for _, cmd := range registry().Commands {
 		if cmd.Guard != cli.GuardHuman {
 			continue
 		}
 		args := invocation(t, cmd, "", "", "")
-		p := runBin([]string{"ME_UNATTENDED=1"}, args...)
+		p := runBin([]string{"ME_LANE=delegated"}, args...)
 		if m := envelopeOf(args, p); p.code != 6 || errCode(m) != "guard_denied" {
-			t.Errorf("%q unattended: exit %d %q, want 6", args, p.code, errCode(m))
+			t.Errorf("%q delegated: exit %d %q, want 6", args, p.code, errCode(m))
 		}
 	}
 	// The Operator's commands under `env -i`, which leaves no HOME and so no

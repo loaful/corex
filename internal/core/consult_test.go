@@ -42,7 +42,7 @@ func TestConsultAdmission(t *testing.T) {
 	}
 	// A managed launch (summoned or labelled) never becomes personal.
 	if IntendedRole(beside, "implementer", false, false, true) != "implementer" || IntendedRole(beside, RoleNone, true, false, true) != RoleNone || IntendedRole(beside, RoleNone, false, true, true) != RoleNone {
-		t.Error("a labelled, summoned, or unattended start became personal beside consultants")
+		t.Error("a labelled, summoned, or delegated start became personal beside consultants")
 	}
 	// Outside a Hub session, or in a mixed one: never.
 	for name, f := range map[string]SessionFacts{

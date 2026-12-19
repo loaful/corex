@@ -418,7 +418,7 @@ func TestLogsExport(t *testing.T) {
 }
 
 // show and export are the human's: an agent, or a shell under
-// ME_UNATTENDED=1, is refused with exit 6 before any log is read, while
+// ME_LANE=delegated, is refused with exit 6 before any log is read, while
 // list stays an agent's read.
 func TestLogsGuard(t *testing.T) {
 	home := isolate(t)
@@ -427,7 +427,7 @@ func TestLogsGuard(t *testing.T) {
 	state := os.Getenv("COREX_HOME")
 	before := treeStat(t, state)
 	out := filepath.Join(home, "b.tar.gz")
-	for _, env := range [][2]string{{"CLAUDE_CODE_SESSION_ID", "an-agent"}, {"ME_UNATTENDED", "1"}} {
+	for _, env := range [][2]string{{"CLAUDE_CODE_SESSION_ID", "an-agent"}, {"ME_LANE", "delegated"}} {
 		t.Setenv(env[0], env[1])
 		check(t, []want{
 			{[]string{"logs", "show"}, 6, "guard_denied"},

@@ -29,7 +29,7 @@ func receiptWorld(t *testing.T, crewName, leadRole, asked string) (Env, string, 
 		seed{Handle: "claude-02", Kind: core.Claude, Role: leadRole, BlockID: "block:lead", SessionID: sid, AdoptedAt: now, AgentPID: os.Getpid()},
 		seed{Handle: "codex-03", Kind: core.Codex, Role: "reviewer", BlockID: "block:w", SessionID: sid, Parent: "claude-02", Depth: 1, AdoptedAt: now, AgentPID: os.Getpid()},
 	)
-	if err := e.Store.PutSessionPolicy(store.SessionPolicy{Kind: store.PolicyEpic, SessionID: sid, Server: fakeServer, LeadRole: leadRole, LeadHandle: "claude-02", Crew: crewName, Unattended: true, CreatedAt: now}); err != nil {
+	if err := e.Store.PutSessionPolicy(store.SessionPolicy{Kind: store.PolicyEpic, SessionID: sid, Server: fakeServer, LeadRole: leadRole, LeadHandle: "claude-02", Crew: crewName, Delegated: true, CreatedAt: now}); err != nil {
 		t.Fatal(err)
 	}
 	if crewName != "" {

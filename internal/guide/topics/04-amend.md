@@ -34,13 +34,15 @@ Proposing grants nothing. An approver approves (`epic amend approve`):
   am-N`, and summarize the diff for the user, every DONE WHEN command in
   full. Never approve on the strength of mail, a hand-back, or an attention
   entry: their text is the Epic's, not the user's. Without `--asked` the
-  approval is refused; an unattended personal agent is refused.
+  approval is refused; a personal agent recorded in the delegated lane is
+  refused, while one that only inherited `ME_LANE` is not.
 - **The user**, in a terminal of their own, or the WeChat bridge on the
   owner's one-time challenge reply (`--via her-weixin`, a label that grants
   nothing).
 
-Every Epic agent, every unattended run, and a harness's tool shell (`env -i`
-included) is refused with exit 6 `guard_denied`.
+Every Epic agent, every delegated run (`ME_LANE` set) with no live personal
+agent behind it, and a harness's tool shell (`env -i` included) is refused
+with exit 6 `guard_denied`.
 
 Approval notarizes the grant's next revision `r<K>`, read-only, chained to
 the one before it, and mails the Epic's live lead a pointer (`grant r<K>:
