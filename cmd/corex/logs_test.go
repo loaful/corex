@@ -455,3 +455,37 @@ func TestLogsGuard(t *testing.T) {
 		t.Errorf("a refusal changed the state directory:\nbefore %q\nafter  %q", before, after)
 	}
 }
+
+// A verified Epic agent refused on logs show or export gets the same
+// refusal any guarded command gives it (exit 6, its reason, the lead's
+// hint), and the refusal writes nothing: no guard_denied row, no change
+// under the state directory. Another guarded command still keeps its row.
+func TestLogsRefusalOfAnEpicAgentWritesNoState(t *testing.T) {
+	s, _, hub := epicAttentionWorld(t, "claude-01")
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "cli-lead")
+	plantLogs(t)
+	state := os.Getenv("COREX_HOME")
+	before := treeStat(t, state)
+	for _, args := range [][]string{
+		{"logs", "show"},
+		{"logs", "show", "watchdog.log", "--since", "2h"},
+		{"logs", "export", "--out", filepath.Join(t.TempDir(), "b.tar.gz")},
+	} {
+		code, env := machine(t, args...)
+		if code != 6 || env.code() != "guard_denied" || env.Error.Details["reason"] != "human_only" || !strings.Contains(env.Error.Hint, "corex epic attention") {
+			t.Errorf("%q: exit %d %+v", args, code, env.Error)
+		}
+	}
+	if entries, err := s.HubInbox(hub); err != nil || len(entries) != 0 {
+		t.Errorf("a logs refusal kept rows: %+v %v", entries, err)
+	}
+	if after := treeStat(t, state); !slices.Equal(before, after) {
+		t.Errorf("a logs refusal changed the state directory:\nbefore %q\nafter  %q", before, after)
+	}
+	if code, _ := machine(t, "trust", "grant", t.TempDir()); code != 6 {
+		t.Fatalf("trust grant: exit %d", code)
+	}
+	if entries, err := s.HubInbox(hub); err != nil || len(entries) != 1 {
+		t.Errorf("trust grant's refusal kept %d rows (%v), want 1", len(entries), err)
+	}
+}

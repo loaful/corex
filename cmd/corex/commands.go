@@ -74,7 +74,9 @@ func registry() *cli.Registry {
 			ApproverGate: app.ApproverGate,
 			ProducerGate: app.ProducerGate,
 			OnGuardDenied: func(ctx context.Context, cmd *cli.Command, in cli.Input, getenv func(string) string, err *fault.Error) *fault.Error {
-				return app.RecordGuardDenied(ctx, cmd.Name(), in.MayPreview(), getenv, err)
+				// A preview, or a command whose refusal writes no state,
+				// keeps no row; the refusal's hint is the same either way.
+				return app.RecordGuardDenied(ctx, cmd.Name(), in.MayPreview() || cmd.RefusalWritesNoState, getenv, err)
 			},
 			Classify: app.Classify,
 			Resolve:  resolveRef,
@@ -779,7 +781,7 @@ func commands() []*cli.Command {
 				f("handle", cli.KindHandle, "the waker log <H>.log, plus JSON lines whose handle is H"),
 				num("tail", "200", 1, 10000, "the last N matching lines over all files, by time"),
 			},
-			Tier: cli.TierRead, Audience: cli.AudienceHuman, Guard: cli.GuardHuman,
+			Tier: cli.TierRead, Audience: cli.AudienceHuman, Guard: cli.GuardHuman, RefusalWritesNoState: true,
 			Result:     "{items: [{file, line, at, text}], total: lines matched, truncated}; --text prints file:line text",
 			Guardrails: []string{"yours alone: the logs hold other sessions' screen excerpts; an agent or ME_UNATTENDED=1 gets guard_denied (exit 6)", "every text is redacted, its control characters shown as escapes, and cut at 4 KiB", "read-only on the state directory"},
 			Examples:   []string{"corex logs show watchdog.log --since 2h", "corex logs show --handle claude-02 --grep error --tail 50 --text"},
@@ -793,7 +795,7 @@ func commands() []*cli.Command {
 				f("since", cli.KindSingleLine, "only lines since a duration ago (2h, 3d) or an RFC 3339 time"),
 				f("handle", cli.KindHandle, "only the waker log <H>.log and JSON lines whose handle is H"),
 			},
-			Tier: cli.TierUndoable, Mutating: true, DryRun: true, Audience: cli.AudienceHuman, Guard: cli.GuardHuman,
+			Tier: cli.TierUndoable, Mutating: true, DryRun: true, Audience: cli.AudienceHuman, Guard: cli.GuardHuman, RefusalWritesNoState: true,
 			Result:     "{out, written, files: [{name, size, source_size, mtime, sha256}], bytes}; the manifest holds the corex version, created_at, the state dir (home as ~), and those files",
 			Guardrails: []string{"yours alone: an agent or ME_UNATTENDED=1 gets guard_denied (exit 6)", "an --out inside the state directory is failed_precondition, an existing one conflict (exit 5)", "writes only --out (0600): nothing under the state directory"},
 			Examples:   []string{"corex logs export --out ~/corex-logs.tar.gz", "corex logs export watchdog.log --since 1d --out /tmp/wd.tar.gz --dry-run"},

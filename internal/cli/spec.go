@@ -129,12 +129,17 @@ type Command struct {
 	// keeps every field and value. A command whose Result renders its own
 	// text needs none.
 	HumanFields []string `json:"-"`
-	Doc         bool     `json:"document,omitempty"`
-	Stream      bool     `json:"stream,omitempty"`
-	Examples    []string
-	Guardrails  []string
-	Result      string                                 `json:"result"`
-	Run         func(c *Ctx, in Input) (Result, error) `json:"-"`
+	// RefusalWritesNoState says a guard's refusal of this command records
+	// nothing (no guard_denied row for an Epic agent): the refusal itself,
+	// its exit, code, reason, and hint, is unchanged. A command whose whole
+	// promise is to leave the state directory untouched declares it.
+	RefusalWritesNoState bool `json:"-"`
+	Doc                  bool `json:"document,omitempty"`
+	Stream               bool `json:"stream,omitempty"`
+	Examples             []string
+	Guardrails           []string
+	Result               string                                 `json:"result"`
+	Run                  func(c *Ctx, in Input) (Result, error) `json:"-"`
 }
 
 // Name is the command's words joined: "agent list".
