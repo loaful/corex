@@ -111,3 +111,26 @@ func TestLineRedactorCarriesAKeyBlock(t *testing.T) {
 		t.Errorf("cut block leaked: %q %q", a, b)
 	}
 }
+
+// JSON is redacted by structure: whole values of secret keys at any depth
+// and of any type, JSON inside strings, argv arrays; undecodable JSON
+// fails closed; JSON without a secret keeps every byte.
+func TestRedactJSONByStructure(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{`{"a": {"b": 1}, "token": [1, {"x": 2}], "c": "d"}`, `{"a": {"b": 1}, "token": "<redacted>", "c": "d"}`},
+		{`x {"l1":{"l2":{"l3":{"client_secret":{"v":[1,2]}}}}} y`, `x {"l1":{"l2":{"l3":{"client_secret":"<redacted>"}}}} y`},
+		{`{"d":"{\"access_token\":42}"}`, `{"d":"{\"access_token\":\"<redacted>\"}"}`},
+		{`{"d":"{\"w\":\"{\\\"password\\\":7}\"}"}`, `{"d":"{\"w\":\"{\\\"password\\\":\\\"<redacted>\\\"}\"}"}`},
+		{`["tool","--token","a-1","--x"]`, `["tool","--token","<redacted>","--x"]`},
+		{`{"cmd":"tool --token \"a\\\"b c\" --x"}`, `{"cmd":"tool --token <redacted> --x"}`},
+		{`{"at":"t","client_secret":{"v":"cut`, `{"at":"t","client_secret":<redacted>`},
+		{`error parsing "token": unexpected end`, `error parsing "token":<redacted>`},
+		{`token={"a":"b"} rest`, `token="<redacted>" rest`},
+		{`{"tokens":5,"max_tokens":10, "input_tokens" : 3}`, `{"tokens":5,"max_tokens":10, "input_tokens" : 3}`},
+		{`[AMQ] {not json} and [1/3]`, `[AMQ] {not json} and [1/3]`},
+	} {
+		if got := Redact(c.in); got != c.want {
+			t.Errorf("Redact(%s)\n got %s\nwant %s", c.in, got, c.want)
+		}
+	}
+}

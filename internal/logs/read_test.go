@@ -1,6 +1,7 @@
 package logs
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -237,6 +238,66 @@ func TestTailKeepsTheLatestByTime(t *testing.T) {
 	} {
 		if got := strings.Join(pick(c.q), ","); got != c.want {
 			t.Errorf("%+v: got %s, want %s", c.q, got, c.want)
+		}
+	}
+}
+
+// JSON is redacted by its structure, at any depth: a secret key's whole
+// value of any type, JSON inside a JSON string (twice over), and a quoted
+// argv value with escaped quotes; JSON that does not decode hides from a
+// secret key to the end of the line. Lines without a secret keep every byte.
+func TestShowAndExportRedactJSONByStructure(t *testing.T) {
+	enc := func(v any) string {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	inner := enc(map[string]any{"l1": map[string]any{"l2": map[string]any{"password": 31337}}})
+	twice := enc(map[string]any{"wrap": inner})
+	ordinary := `{"at":"2026-12-18T10:07:00Z", "handle": "codex-02",  "input_tokens":1234, "detail":"{\"step\": \"ok\"}"}`
+	body := strings.Join([]string{
+		`{"at":"2026-12-18T10:00:00Z","client_secret":{"inner":{"deep":"NESTEDOBJ1"}},"handle":"codex-02"}`,
+		`{"at":"2026-12-18T10:01:00Z","api_key":[["NESTEDARR2"],{"x":"NESTEDARR3"}]}`,
+		`{"at":"2026-12-18T10:02:00Z","detail":"{\"access_token\":424242,\"x\":1}"}`,
+		`2026-12-18T10:03:00Z run tool --token "a\"QUOTED4 TAIL4 d" --next`,
+		enc(map[string]any{"at": "2026-12-18T10:04:00Z", "cmd": `tool --token "a\"QUOTED5 TAIL5 d" --next`}),
+		enc(map[string]any{"at": "2026-12-18T10:05:00Z", "detail": twice}),
+		`{"at":"2026-12-18T10:06:00Z","client_secret":{"v":"TRUNC6`,
+		ordinary,
+	}, "\n") + "\n"
+	state := t.TempDir()
+	dir := filepath.Join(state, "logs")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "watchdog.log"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d := openDir(t, dir)
+	lines, _, err := d.Show(Query{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var shown []string
+	for _, l := range lines {
+		shown = append(shown, l.Text)
+	}
+	res, err := Export(ExportRequest{Logs: d, StateHome: state, Out: filepath.Join(t.TempDir(), "b.tar.gz"), DryRun: true})
+	if err != nil || len(res.Files) != 1 {
+		t.Fatal(res, err)
+	}
+	for what, text := range map[string]string{"show": strings.Join(shown, "\n"), "export": string(res.Files[0].data)} {
+		for _, s := range []string{"NESTEDOBJ1", "NESTEDARR2", "NESTEDARR3", "424242", "QUOTED4", "TAIL4", "QUOTED5", "TAIL5", "31337", "TRUNC6"} {
+			if strings.Contains(text, s) {
+				t.Errorf("%s leaked %q:\n%s", what, s, text)
+			}
+		}
+		for _, keep := range []string{`"client_secret":"<redacted>","handle":"codex-02"`, `--next`, ordinary, `"l2`} {
+			if !strings.Contains(text, keep) {
+				t.Errorf("%s lacks %q:\n%s", what, keep, text)
+			}
 		}
 	}
 }

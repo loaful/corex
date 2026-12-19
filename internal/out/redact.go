@@ -12,26 +12,18 @@ const secretKeys = `token|secret|password|passwd|api[_-]?key|authorization|priva
 // The words that name a secret in a command-line flag.
 const argvSecretWords = `token|secret|password|passwd|api[_-]?key|auth|credential`
 
-// A JSON key that names a secret by a whole word of it: access_token,
-// client_secret, api_key, but not input_tokens (a count).
-const jsonSecretKey = `"[\w.-]*(?:` + secretKeys + `)(?:[_.-][\w.-]*)?"`
-
-// A value as it appears after a key: a quoted string, a string whose quotes
-// are escaped (a value inside a JSON string), or a word.
-const secretValue = `("[^"]*"|'[^']*'|\\"(?:[^"\\]|\\[^"])*\\"|\S+)`
+// A value as it appears after a key: a double-quoted string to its closing
+// quote, backslash escapes honoured; a single-quoted one; a double-quoted
+// one whose quotes are escaped, as in text that is a JSON string not
+// decoded (\"a\\\"b\"); or a word.
+const secretValue = `("(?:[^"\\]|\\.)*"|'[^']*'|\\"(?:\\\\\\"|\\[^"]|[^\\])*?\\"|\S+)`
 
 var (
 	// A private key block, to its end or, cut short, to the end of the text.
 	privateKeyRe = regexp.MustCompile(`(?s)-----BEGIN ([A-Z0-9 ]*)PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\z)`)
 	keyBeginRe   = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----`)
 	keyEndRe     = regexp.MustCompile(`-----END [A-Z0-9 ]*PRIVATE KEY-----`)
-	// "token": "…" and, inside a JSON string, \"token\": \"…\".
-	jsonSecretRe = regexp.MustCompile(`(?i)("[\w.-]*(?:` + secretKeys + `)[\w.-]*"\s*:\s*)"(?:[^"\\]|\\.)*"`)
-	// The same keys over a number, true/false/null, a flat object, or a
-	// flat array.
-	jsonSecretOtherRe   = regexp.MustCompile(`(?i)(` + jsonSecretKey + `\s*:\s*)(?:\{[^{}]*\}|\[[^\[\]]*\]|[^\s",}\]]+)`)
-	escapedJSONSecretRe = regexp.MustCompile(`(?i)(\\"[\w.-]*(?:` + secretKeys + `)[\w.-]*\\"\s*:\s*)\\"(?:[^"\\]|\\[^"])*\\"`)
-	bearerRe            = regexp.MustCompile(`(?i)\b(Bearer)\s+[A-Za-z0-9._~+/=-]+`)
+	bearerRe     = regexp.MustCompile(`(?i)\b(Bearer)\s+[A-Za-z0-9._~+/=-]+`)
 	// A URL's userinfo: https://user:pass@host, https://token@host.
 	userinfoRe = regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*://)[^/\s@"'<>]+@`)
 	// A command-line flag named like a secret, its value after = or a space:
@@ -54,19 +46,21 @@ var (
 	secretRe = regexp.MustCompile(`(?i)((?:` + secretKeys + `)\s*[=:]\s*)` + secretValue)
 )
 
-// Redact hides values that look like secrets in s: key=value and key: value
-// pairs and JSON keys named like a secret (token, secret, password,
+// Redact hides values that look like secrets in s (JSON by its structure,
+// redact_json.go): key=value and key: value pairs and JSON keys named like
+// a secret (token, secret, password,
 // api_key, authorization, credential, corex's own COREX_SUMMON,
 // COREX_RESERVATION, and COREX_CONSULT), whatever the JSON value's type;
 // command-line flags named like one (--token X); a URL's userinfo; Bearer
 // tokens and Authorization headers; environment variables named like one
 // (FOO_TOKEN=…, AWS_ACCESS_KEY_ID=…); provider token shapes (ghp_…, sk-…,
 // xoxb-…, AKIA…); and private key blocks. Crash dumps and logs go through it.
-func Redact(s string) string {
+func Redact(s string) string { return redactText(s, 0) }
+
+// textRules are the patterns Redact applies to text that is not JSON (and
+// to every JSON string value).
+func textRules(s string) string {
 	s = privateKeyRe.ReplaceAllString(s, "-----BEGIN ${1}PRIVATE KEY-----<redacted>")
-	s = jsonSecretRe.ReplaceAllString(s, `${1}"<redacted>"`)
-	s = escapedJSONSecretRe.ReplaceAllString(s, `${1}\"<redacted>\"`)
-	s = jsonSecretOtherRe.ReplaceAllString(s, `${1}"<redacted>"`)
 	s = bearerRe.ReplaceAllString(s, "${1} <redacted>")
 	s = userinfoRe.ReplaceAllString(s, "${1}<redacted>@")
 	s = argvJSONSecretRe.ReplaceAllString(s, `${1}"<redacted>"`)
