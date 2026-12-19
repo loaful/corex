@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 
 	"github.com/loaful/corex/internal/fault"
@@ -95,7 +94,7 @@ func (e Env) ResolveRef(ctx context.Context, kind RefKind, ref, name, prefix str
 				names[i] += " (" + c.Name + ")"
 			}
 		}
-		sort.Strings(names)
+		slices.Sort(names)
 		return "", fault.New(fault.Conflict, "%s %q names %d %ss: give more of the id, or the full one", kind, ref, len(found), kind).
 			With("reason", "ambiguous_ref").With("kind", string(kind)).With("candidates", names).
 			WithHint("pass the full " + string(kind) + " id, or a longer prefix of it")
