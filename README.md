@@ -811,19 +811,25 @@ which the built-in prompts are rewritten from.
 
 - A crew or role no built-in one names is read whole: `agent join <crew>`,
   `epic open --crew <crew>`, and `crew show` take it like a built-in one.
+  A crew of yours is led by an implementer, as its Epic opens: its header
+  may name `lead: implementer` or no lead, and members of any role but the
+  two below. A malformed one is left out of `crew list` with a warning, and
+  `crew show <crew>` says what is wrong.
 - A file for a built-in crew or role adds to it: the built-in text comes
   first and whole, and yours follows under `## Local additions (<file>)`,
-  so an upgrade still updates the built-in part. A built-in crew's lead and
-  members stay its own: a header in your `team-conventions.md` for it is an
-  error.
+  so an upgrade still updates the built-in part. An agent's briefing
+  carries your additions apart, after the built-in prompts, which win where
+  they differ, and names their file instead when the notice runs short. A
+  built-in crew's lead and members stay its own: a `team-conventions.md`
+  for it with a header is not read.
 - `personal` and `consultant` are built in only: a file for either is never
   read, and no crew of yours may name either as its lead or a member.
-- A file is read only when it resolves inside its crews directory (a
-  symbolic link out of it is not followed), is a regular file you own that
-  no one else can write, is at most 64 KiB, and has a crew or role name
-  (lowercase letters, digits, and dashes). `crew list` (`data.ignored`) and
-  `crew show` warn about every file that is not read, and why, and an
-  agent's briefing logs it to `logs/hooks.log`.
+- A file is opened only inside its crews directory (a symbolic link out of
+  it is not followed), when it is a regular file you own that no one else
+  can write, of at most 64 KiB, named as a crew or role is spelt (lowercase
+  letters, digits, and dashes; `QA.md` is not `qa.md`). `crew list`
+  (`data.ignored`) and `crew show` warn about every file that is not read,
+  and why, and an agent's briefing logs it to `logs/hooks.log`.
 
 `crew show <crew> --role <role> --text` prints the briefing as an agent gets
 it, naming each file it comes from.
