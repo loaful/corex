@@ -798,6 +798,12 @@ func leadBrief(g epicGrant, crewName, dir string) string {
 		"(`corex skill show epic --text`, \"The lead's view\")."
 }
 
+// designCloseSteps names the design crew conventions' steps that hold the
+// closing round and the report. designBrief points at them instead of
+// restating them, so a user's own conventions and the built-in ones are the
+// only copy of those rules.
+const designCloseSteps = "Close and Report"
+
 // designBrief is a design Epic's lead's first prompt. A design Epic writes
 // no product code and runs no goal contract (so never run-goal): its lead
 // chairs the design crew's deliberation, seats a council of architects
@@ -821,8 +827,8 @@ func designBrief(g epicGrant, dir string) string {
 		"2. Convene the council of architects beside you: `corex agent summon architect --council --cwd " + dir + " --grant <the path on the Grant: line of your start notice> --kind brainstorm --subject \"<the question in a few words>\" --body @<the question file>`. You hold your own harness's seat; one architect starts on each other harness.\n" +
 		"3. Edit nothing in " + dir + ", and let no member edit it: read it, and probe only outside it. Draft `spec.md` and one goal file per Goal (`NN-<slug>.md`) in a run directory or a temporary directory of your own, never in the repository.\n" +
 		"4. Check each goal file with make-goal's linter (`python3 <make-goal skill dir>/scripts/lint_goal.py <file>`) and fix every FAIL.\n" +
-		"5. Run the closing round: send every seat the final `spec.md` path and its sha256; each answers `sign-off <sha256>` or a dissent of at most five lines, which the report includes verbatim. Change `spec.md` after it only to fix located factual errors, every one known in a single revision, never for a policy dissent: at most three revisions, and each revision needs a new round on its new sha256. After the round on the last revision `spec.md` is final, and the report lists each factual error still open, verbatim, as a known defect.\n" +
-		"6. Hand back the report and the drafts byte for byte: `corex epic handback @<report file> --artifact spec.md=@<draft dir>/spec.md --artifact 01-<slug>.md=@<draft dir>/01-<slug>.md` (one --artifact per file). The user's personal agent materializes them; a revision the user asks for comes back to you, and you hand back again."
+		"5. Close and report exactly as the conventions' " + designCloseSteps + " steps say; this brief does not restate them.\n" +
+		"6. Hand back the report and the drafts byte for byte: `corex epic handback @<report file> --artifact spec.md=@<draft dir>/spec.r<N>.md --artifact 01-<slug>.md=@<draft dir>/01-<slug>.md` (one --artifact per file; `spec.md` is the last round's snapshot). The user's personal agent materializes them; a revision the user asks for comes back to you, and you hand back again."
 }
 
 // notarize keeps g for session as the personal agent by relayed it: a piped
