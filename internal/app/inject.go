@@ -382,7 +382,15 @@ func (e Env) confirm(ctx context.Context, rec agent, doorbell string, pre confir
 	}
 	needScreen := !c.PreOSCReports || c.PreOSCWorking
 	empties := 0
-	for deadline := time.Now().Add(e.confirmWindow()); time.Now().Before(deadline) && !c.Confirmed(); {
+	deadline := time.Now().Add(confirmFor)
+	for polls := 0; !c.Confirmed(); polls++ {
+		if e.timings.confirmPolls > 0 {
+			if polls >= e.timings.confirmPolls {
+				break
+			}
+		} else if !time.Now().Before(deadline) {
+			break
+		}
 		if !sleep(ctx, e.pollInterval()) {
 			break
 		}

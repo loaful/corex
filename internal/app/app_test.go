@@ -291,10 +291,10 @@ const block = "block:a"
 // preserving poll-loop structure and leaving zero-value production Env defaults
 // untouched.
 var testTimings = appTimings{
-	confirmFor: 60 * time.Millisecond,
-	pollEvery:  3 * time.Millisecond,
-	settleFor:  60 * time.Millisecond,
-	awaitEvery: 5 * time.Millisecond,
+	confirmPolls: 20,
+	pollEvery:    3 * time.Millisecond,
+	settleFor:    60 * time.Millisecond,
+	awaitEvery:   5 * time.Millisecond,
 }
 
 // fixture builds an Env around term with codex adopted in block:a and the
@@ -343,8 +343,8 @@ func TestEnvZeroTimingsUseProductionDefaults(t *testing.T) {
 	if zero.confirmBudget() != ConfirmBudget {
 		t.Errorf("confirmBudget = %s, want %s", zero.confirmBudget(), ConfirmBudget)
 	}
-	if zero.confirmWindow() != confirmFor {
-		t.Errorf("confirmWindow = %s, want %s", zero.confirmWindow(), confirmFor)
+	if zero.timings.confirmPolls != 0 {
+		t.Errorf("confirmPolls = %d, want 0 (wall-clock confirmFor %s)", zero.timings.confirmPolls, confirmFor)
 	}
 	if zero.pollInterval() != pollEvery {
 		t.Errorf("pollInterval = %s, want %s", zero.pollInterval(), pollEvery)
@@ -526,6 +526,39 @@ func TestAgentWithoutStatusNeedsTwoEmptyPolls(t *testing.T) {
 	e := fixture(t, f, "m1")
 	if o := inject(e); o.Progress != core.Accepted || o.Code != "box_emptied" {
 		t.Fatalf("got %+v", o)
+	}
+}
+
+type delayedCaptureTerm struct {
+	*fakeTerm
+	mu          sync.Mutex
+	captures    int
+	delayOnCall int
+	delay       time.Duration
+}
+
+func (d *delayedCaptureTerm) CaptureVT(ctx context.Context, b string) (string, error) {
+	d.mu.Lock()
+	d.captures++
+	call := d.captures
+	d.mu.Unlock()
+	if call == d.delayOnCall {
+		time.Sleep(d.delay)
+	}
+	return d.fakeTerm.CaptureVT(ctx, b)
+}
+
+// A scheduling pause between the first and second empty-box observations in
+// test mode must not starve EmptiedTwice confirmation (codex-03 S2-1).
+func TestAgentWithoutStatusSurvivesSchedulingGapBetweenEmptyPolls(t *testing.T) {
+	f := &fakeTerm{submit: true}
+	e := fixture(t, f, "m1")
+	// Call 1: pre-write assessActivity(FullScreen); Call 2: first empty poll;
+	// Call 3: second empty poll delayed by 100ms (> 20*3ms = 60ms).
+	dt := &delayedCaptureTerm{fakeTerm: f, delayOnCall: 3, delay: 100 * time.Millisecond}
+	e.Rex, e.RexOn = dt, func(string) Terminal { return dt }
+	if o := inject(e); o.Progress != core.Accepted || o.Code != "box_emptied" {
+		t.Fatalf("with 100ms gap before second empty poll: got %+v, want accepted/box_emptied", o)
 	}
 }
 

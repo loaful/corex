@@ -151,7 +151,7 @@ type Env struct {
 
 type appTimings struct {
 	confirmBudget    time.Duration
-	confirmFor       time.Duration
+	confirmPolls     int
 	pollEvery        time.Duration
 	settleFor        time.Duration
 	awaitEvery       time.Duration
@@ -160,7 +160,6 @@ type appTimings struct {
 }
 
 func (e Env) confirmBudget() time.Duration { return cmp.Or(e.timings.confirmBudget, ConfirmBudget) }
-func (e Env) confirmWindow() time.Duration { return cmp.Or(e.timings.confirmFor, confirmFor) }
 func (e Env) pollInterval() time.Duration  { return cmp.Or(e.timings.pollEvery, pollEvery) }
 func (e Env) settleWindow() time.Duration  { return cmp.Or(e.timings.settleFor, settleFor) }
 func (e Env) awaitInterval() time.Duration { return cmp.Or(e.timings.awaitEvery, awaitEvery) }
