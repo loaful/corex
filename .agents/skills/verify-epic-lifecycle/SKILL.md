@@ -17,7 +17,7 @@ This project-local verification skill guards two high-cost concurrency and crash
 
 ## Coverage & Sync Record
 
-- **Sync commit**: `50aeecbb6763f0ab519afe19f5a3e41d73aeea5f`
+- **Sync commit**: `7e5383bd415427a60f9b54cb3b2dfe67b730156f`
 - **Covered Epic lifecycle files & functions**:
   - `internal/store/epic_lifecycle.go`: `EpicLifecycle`, `EpicLifecycle.Advance`, `NoteHandBack`, `NoteHandBackOp`, `LatestHandBack`, `HandBackRef.Accepts`, `EpicOpRecord`, `EpicOpRecord.Advance`, `PutEpicOp`, `DeleteEpicOp`, `EpicOps`, `LockEpicLifecycle`
   - `internal/store/policy.go`: `SessionPolicy` (`OpenOpID`), `SessionPolicy`, `PutSessionPolicy`, `SessionPolicies`
@@ -35,7 +35,7 @@ This project-local verification skill guards two high-cost concurrency and crash
 Before relying on a pass, check whether covered files changed since the sync commit:
 
 ```sh
-git diff 50aeecbb6763f0ab519afe19f5a3e41d73aeea5f -- \
+git diff 7e5383bd415427a60f9b54cb3b2dfe67b730156f -- \
   internal/store/epic_lifecycle.go \
   internal/store/policy.go \
   internal/app/epic.go \
@@ -67,7 +67,7 @@ If any of those files changed, inspect the diff and confirm that `formal/epic-li
 | `SlotRulesHold` | A park never frees another occupancy (`fence`); no second assign while one may have run or a slot is held (`double`); a failed open releases only when no session of it is alive (`live`); a close releases only after its tombstone (`early`, with the close side). | A successor's slot is parked under it, an op takes two slots, or a lead's slot is parked while it works. |
 | `TestFlockLockOrderAcyclic` | Every production `fsutil.Flock*` call site is classified into a lock domain and all nested `L_outer → L_inner` lock edges form a strict DAG (no self-deadlock and no multi-lock cycle). | Concurrent hooks, watchers, or Epic commands deadlock permanently on non-reentrant POSIX `flock`. |
 
-## Status at Sync Commit `50aeecbb6763f0ab519afe19f5a3e41d73aeea5f`
+## Status at Sync Commit `7e5383bd415427a60f9b54cb3b2dfe67b730156f`
 
 The 10 lifecycle invariants (`MonotonicAndClosedIrreversible`, `CloseOpImpliesClosedTombstone`, `AtMostOneSessionPerOpenOp`, `OpenBindsOnlyItsOwnSession`, `HandBackSafety`, `CloseReviveMutualExclusion`, `ClosedLinksPreserved`, `ClosedHasNoActiveLinks`, `NoAttentionAfterCloseFence`, and `ClosePinHonored`), the action properties `HandBackFrozenAfterFence` and `AttentionFrozenAfterFence`, and deadlock freedom pass exhaustively across all six checked-in TLC configurations; `EpicLifecycleGrant.cfg` adds the 5 grant invariants and `GrantHeadMonotonic` (15 invariants in all), and `EpicLifecycleSlots.cfg` adds `SlotOccupancyListed` and `SlotRulesHold` (12). A mutant that drops `PinMatches` at the new keyed close violates `ClosePinHonored` in all six configurations, and one that drops it at the replay violates it in `EpicLifecycle.cfg` and `EpicLifecycleHandBackSeq3.cfg`. `SlotOccupancyListed` and `SlotRulesHold` pass on `EpicLifecycleSlots.cfg` (mutations that let a keyed open assign again after a dispatch, park without the lease fence, skip the dispatch record, let a refusal change a slot, or release at close before the tombstone each violate one), and `TestFlockLockOrderAcyclic` passes with 0 cycles across 25 flock sites (23 domains, 52 edges).
 
