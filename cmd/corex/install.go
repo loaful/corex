@@ -26,7 +26,8 @@ type installResult struct {
 	Items      []install.Item `json:"items"`
 	CodexHooks []codexHooks   `json:"codex_hooks,omitempty"`
 	// Checks are install status's runtime checks (rex, amq, the state
-	// directory's stamp, the folder-trust book).
+	// directory's stamp, the folder-trust book) and its configuration check
+	// (config.toml and the routing.toml in effect for the working directory).
 	Checks []runtimeCheck `json:"checks,omitempty"`
 	Notes  []string       `json:"notes"`
 	verb   string
@@ -100,6 +101,11 @@ func runInstall(c *cli.Ctx, in cli.Input, verb string) (cli.Result, error) {
 		}
 		if verb == "status" {
 			res.Checks = runtimeChecks(c, systemProbes(), paths, gate)
+			cwd, err := os.Getwd()
+			if err != nil {
+				return cli.Result{}, err
+			}
+			res.Checks = append(res.Checks, configCheck(c.Getenv, cwd))
 			res.Notes = append(res.Notes, legacyDirNotes(c.Getenv, gate.Config)...)
 		} else {
 			res.Notes = append(res.Notes, setupState(c, paths, gate, in.DryRun(), install.HookDigests(agents, items), wakerSweep(c, paths))...)

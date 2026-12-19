@@ -210,6 +210,9 @@ func TestDryRunWritesNothing(t *testing.T) {
 		if err != nil || !res.DryRun || res.Plan == nil || res.SessionID != "" || res.Lead.Role != implementerRole {
 			t.Fatalf("preview: %+v %v", res, err)
 		}
+		if p := res.Plan; p.LeadHarness != core.Claude || p.LeadModel != "opus" || p.LeadEffort != "high" {
+			t.Errorf("plan lead %s %q %q, want claude opus high (built-in routing of implementer)", p.LeadHarness, p.LeadModel, p.LeadEffort)
+		}
 		sameState(t, "epic open --dry-run", before, stateFiles(t, e))
 		if len(term.sessions_) != 0 || len(term.launches) != 0 {
 			t.Errorf("sessions %v launches %v", term.sessions_, term.launches)
@@ -269,6 +272,11 @@ func TestSummonDryRunMatchesTheRealDecision(t *testing.T) {
 		if res.Action != "start" || res.Harness != core.Agy || len(res.Passed) != 1 || !strings.HasPrefix(res.Passed[0], "codex: unapproved_hooks") || !res.DryRun {
 			t.Fatalf("%+v", res)
 		}
+		// The preview names what the start would launch on: the reviewer's
+		// routing on agy (built-in routing.toml).
+		if res.Model != "gemini-4-carbon-high" || res.Effort != "high" {
+			t.Errorf("model %q effort %q, want gemini-4-carbon-high/high", res.Model, res.Effort)
+		}
 		nothing(t, e, term, before)
 	})
 	t.Run("an explicit Codex with unapproved hooks is refused", func(t *testing.T) {
@@ -304,6 +312,9 @@ func TestSummonDryRunMatchesTheRealDecision(t *testing.T) {
 		for _, s := range res.Seats {
 			if s.Mailed || s.Block != "" {
 				t.Errorf("seat %+v was mailed or launched", s)
+			}
+			if s.Action == "start" && s.Model == "" {
+				t.Errorf("seat %+v names no model it would start on", s)
 			}
 		}
 		if n := len(unread(t, e, "codex-12")); n != 0 {

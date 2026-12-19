@@ -4,19 +4,24 @@
 // $XDG_CONFIG_HOME/corex/config.toml (which Add and Remove keep),
 // then $HOME/me when that directory exists. Every path is made absolute and
 // has its symlinks resolved, so a repository linked under the hub is not in
-// it.
+// it. config.toml is read strictly (ReadConfig): an unknown key or a value
+// of the wrong type fails every command that reads it, and Check names the
+// listed directories that resolve to nothing.
 package hub
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/pelletier/go-toml/v2"
 
 	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/fault"
 	"github.com/loaful/corex/internal/fsutil"
 )
 
@@ -75,11 +80,11 @@ func ConfiguredDirs(getenv func(string) string) ([]Dir, error) {
 // present and non-empty), else defaultHome/me when that directory exists.
 func ConfiguredDirsFrom(configPath, defaultHome string) ([]Dir, error) {
 	if configPath != "" {
-		c, err := readConfig(configPath)
+		c, err := ReadConfig(configPath)
 		if err != nil {
 			return nil, err
 		}
-		configured := c.hubDirs()
+		configured := c.HubDirs
 		if len(configured) > 0 {
 			out := make([]Dir, 0, len(configured))
 			for _, dir := range configured {
@@ -102,32 +107,99 @@ func ConfiguredDirsFrom(configPath, defaultHome string) ([]Dir, error) {
 	return []Dir{}, nil
 }
 
-type config map[string]any
+// Config is config.toml as corex reads it: hub_dirs, the Hub directories
+// (`hub add`, `hub remove`), and no other key.
+type Config struct {
+	HubDirs []string `toml:"hub_dirs"`
+}
 
-func readConfig(path string) (config, error) {
+// ReadConfig reads the config file strictly: a key corex does not know, a
+// value of the wrong type, or an empty hub_dirs entry is an error naming the
+// file, so a typo fails loudly instead of being dropped. A missing file is
+// an empty config.
+func ReadConfig(path string) (Config, error) {
 	b, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return config{}, nil
+		return Config{}, nil
 	}
 	if err != nil {
-		return nil, err
+		return Config{}, err
 	}
-	c := config{}
-	if err := toml.Unmarshal(b, &c); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+	return decodeConfig(path, b)
+}
+
+func decodeConfig(path string, b []byte) (Config, error) {
+	var c Config
+	dec := toml.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&c); err != nil {
+		var missing *toml.StrictMissingError
+		if errors.As(err, &missing) {
+			var keys []string
+			for _, e := range missing.Errors {
+				keys = append(keys, strings.Join(e.Key(), "."))
+			}
+			return Config{}, invalidConfig(path, "%s: unknown key %s (config.toml holds only hub_dirs)", path, strings.Join(keys, ", "))
+		}
+		var de *toml.DecodeError
+		if errors.As(err, &de) {
+			row, col := de.Position()
+			if strings.Contains(de.Error(), "cannot decode") {
+				return Config{}, invalidConfig(path, "%s:%d:%d: hub_dirs must be a list of directory paths (%s)", path, row, col, de.Error())
+			}
+			return Config{}, invalidConfig(path, "%s:%d:%d: %s", path, row, col, de.Error())
+		}
+		return Config{}, invalidConfig(path, "%s: %v", path, err)
+	}
+	for i, d := range c.HubDirs {
+		if strings.TrimSpace(d) == "" {
+			return Config{}, invalidConfig(path, "%s: hub_dirs[%d] is empty", path, i)
+		}
 	}
 	return c, nil
 }
 
-func (c config) hubDirs() []string {
-	raw, _ := c["hub_dirs"].([]any)
-	var out []string
-	for _, v := range raw {
-		if s, ok := v.(string); ok && s != "" {
-			out = append(out, s)
+// ReasonInvalidConfig is the failed_precondition reason of a config file
+// that does not read.
+const ReasonInvalidConfig = "invalid_config"
+
+func invalidConfig(path, format string, a ...any) error {
+	return fault.New(fault.FailedPrecondition, format, a...).With("reason", ReasonInvalidConfig).With("file", path).WithNext("corex config validate")
+}
+
+// Problem is one thing Check found in the config file that does not stop it
+// loading: a listed Hub directory that resolves to nothing at runtime.
+type Problem struct {
+	Entry   string `json:"entry"`
+	Message string `json:"message"`
+}
+
+// Check reads the config file at path as every command does (ReadConfig)
+// and names each hub_dirs entry that resolves to nothing: one that is not
+// an absolute path (`~` is not expanded), or a directory that is gone. Such
+// an entry is skipped at runtime, which Check makes visible.
+func Check(path string) (Config, []Problem, error) {
+	c, err := ReadConfig(path)
+	if err != nil {
+		return c, nil, err
+	}
+	var out []Problem
+	for i, d := range c.HubDirs {
+		entry := fmt.Sprintf("hub_dirs[%d] = %q", i, d)
+		if !filepath.IsAbs(d) {
+			out = append(out, Problem{Entry: entry, Message: "not an absolute path (no ~ or $VAR is expanded), so it names no Hub; `corex hub add <dir>` writes the absolute path"})
+			continue
+		}
+		p, err := Canonical(d)
+		if err != nil {
+			out = append(out, Problem{Entry: entry, Message: fmt.Sprintf("cannot be resolved (%v), so it names no Hub; `corex hub remove %s` drops it", err, d)})
+			continue
+		}
+		if st, err := os.Stat(p); err != nil || !st.IsDir() {
+			out = append(out, Problem{Entry: entry, Message: fmt.Sprintf("%s is not a directory, so it names no Hub; `corex hub remove %s` drops it", p, d)})
 		}
 	}
-	return out
+	return c, out, nil
 }
 
 // Configured is the hub_dirs the config file lists, as written there.
@@ -136,11 +208,11 @@ func Configured(getenv func(string) string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	c, err := readConfig(path)
+	c, err := ReadConfig(path)
 	if err != nil {
 		return nil, err
 	}
-	return c.hubDirs(), nil
+	return c.HubDirs, nil
 }
 
 // Change is what Add or Remove did, or would do under dry run.
@@ -190,11 +262,11 @@ func update(getenv func(string) string, p string, dryRun bool, f func([]string) 
 	if err != nil {
 		return Change{}, err
 	}
-	c, err := readConfig(path)
+	c, err := ReadConfig(path)
 	if err != nil {
 		return Change{}, err
 	}
-	before := c.hubDirs()
+	before := c.HubDirs
 	after := f(before)
 	ch := Change{Path: p, Config: path, Changed: !slices.Equal(before, after), HubDirs: after, DryRun: dryRun}
 	if ch.HubDirs == nil {
@@ -203,11 +275,7 @@ func update(getenv func(string) string, p string, dryRun bool, f func([]string) 
 	if !ch.Changed || dryRun {
 		return ch, nil
 	}
-	list := make([]any, len(after))
-	for i, d := range after {
-		list[i] = d
-	}
-	c["hub_dirs"] = list
+	c.HubDirs = after
 	b, err := toml.Marshal(c)
 	if err != nil {
 		return ch, err

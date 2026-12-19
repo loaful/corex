@@ -210,7 +210,7 @@ func TestInstallStatusAndSetupRunTheStateChecks(t *testing.T) {
 			got[c.Name] = c.Status
 			names = append(names, c.Name)
 		}
-		if strings.Join(names, ",") != "rex,amq,state,trust" {
+		if strings.Join(names, ",") != "rex,amq,state,trust,config" {
 			t.Fatalf("checks %v", names)
 		}
 		return got

@@ -27,7 +27,11 @@ import (
 
 // SeatResult is one council seat: its harness and what the summon did for it.
 type SeatResult struct {
-	Harness core.Kind          `json:"harness"`
+	Harness core.Kind `json:"harness"`
+	// Model and Effort are what a resume or start launches the seat on
+	// (empty: the CLI's own default).
+	Model   string             `json:"model,omitempty"`
+	Effort  string             `json:"effort,omitempty"`
 	Action  string             `json:"action"` // self, deliver, resume, start
 	Handle  core.Handle        `json:"handle,omitempty"`
 	Block   string             `json:"block,omitempty"`
@@ -362,8 +366,10 @@ func plannedSeat(st seat) SeatResult {
 		out.Action, out.Handle = "deliver", st.live.Handle
 	case st.plan.departed != nil:
 		out.Action, out.Handle, out.Label = "resume", st.plan.departed.Handle, st.plan.label
+		out.Model, out.Effort = st.plan.launch.Model, st.plan.launch.Effort
 	default:
 		out.Action, out.Label = "start", st.plan.label
+		out.Model, out.Effort = st.plan.launch.Model, st.plan.launch.Effort
 	}
 	return out
 }

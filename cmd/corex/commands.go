@@ -97,6 +97,7 @@ func groups() []cli.Group {
 		{Path: path("consult"), Summary: "Hub consults: a consultant in a tab of the live Hub session"},
 		{Path: path("hub"), Summary: "the user's Hub directories, and ringing their personal agent"},
 		{Path: path("crew"), Summary: "crews and the briefings their roles get"},
+		{Path: path("config"), Summary: "corex's configuration: config.toml and routing.toml, validated and in effect"},
 		{Path: path("trust"), Summary: "folder trust for every harness"},
 		{Path: path("trust", "root"), Summary: "roots whose projects an Epic or summon trusts on first need"},
 		{Path: path("stream"), Summary: "NDJSON streams of agents and mail"},
@@ -702,6 +703,26 @@ func commands() []*cli.Command {
 			Examples: []string{"corex crew show design --text", "corex crew show --role reviewer"},
 			Run:      crewShow,
 		},
+		// config
+		{
+			Path: path("config", "show"), Summary: "the configuration in effect: config.toml's Hub directories as they resolve, the crews layers, and every role's merged routing",
+			Flags: []cli.Flag{f("cwd", cli.KindDir, "the directory whose crews apply (default: the current one)")},
+			Tier:  cli.TierRead, Audience: cli.AudienceAgent,
+			Result:     "{cwd, config: {file, exists, hub_dirs: [{entry, path, ok, why}]}, hub, layers, routing: [{role, table, layer, file, harnesses: [{harness, model, effort}]}]}",
+			Guardrails: []string{"pure read; a config.toml or routing.toml that does not read fails it (exit 5, invalid_config): run `config validate`"},
+			Examples:   []string{"corex config show --text", "corex config show --cwd ~/projects/x --fields routing"},
+			Fields:     true,
+			Run:        configShow,
+		},
+		{
+			Path: path("config", "validate"), Summary: "check config.toml and every routing.toml in effect, strictly, as the commands that read them do",
+			Flags: []cli.Flag{f("cwd", cli.KindDir, "the directory whose crews apply (default: the current one)")},
+			Tier:  cli.TierRead, Audience: cli.AudienceAgent,
+			Result:     "{ok, cwd, files: [{file, kind, layer, status: ok|absent|warn|invalid, error, problems}]}; exit 5 invalid_config when a file does not read",
+			Guardrails: []string{"pure read; a listed Hub directory that resolves to nothing is a warning, not a failure"},
+			Examples:   []string{"corex config validate", "corex config validate --cwd ~/projects/x --text"},
+			Run:        configValidate,
+		},
 		// trust
 		{
 			Path: path("trust", "check"), Summary: "each harness's folder-trust verdict for DIR, and the agy settings derived for it",
@@ -771,7 +792,7 @@ func commands() []*cli.Command {
 			Run:        installSetup,
 		},
 		{
-			Path: path("install", "status"), Summary: "what is installed, per harness, Codex hooks awaiting approval, and the runtime checks (rex, amq, state, trust)",
+			Path: path("install", "status"), Summary: "what is installed, per harness, Codex hooks awaiting approval, and the runtime checks (rex, amq, state, trust, config)",
 			Flags: []cli.Flag{rep(enum("agent", harnesses, "only this harness (repeatable)"))},
 			Tier:  cli.TierRead, Audience: cli.AudienceAgent,
 			Result:   "{binary, items, codex_hooks, checks}",
