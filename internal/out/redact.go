@@ -27,8 +27,11 @@ var (
 	// An environment variable whose name says it holds a secret: FOO_TOKEN=…,
 	// AWS_SECRET_ACCESS_KEY=…, OPENAI_API_KEY=….
 	envSecretRe = regexp.MustCompile(`(?i)\b([A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY)[A-Z0-9_]*=)` + secretValue)
-	// token=…, password: …, authorization: [Bearer ]….
-	secretRe = regexp.MustCompile(`(?i)((?:` + secretKeys + `)\s*[=:]\s*(?:Bearer\s+)?)` + secretValue)
+	// An Authorization header, whatever its scheme (Basic, Digest, Token):
+	// the rest of its line, or of the quoted string it sits in.
+	authHeaderRe = regexp.MustCompile(`(?i)\b((?:proxy-)?authorization\s*[=:]\s*)(?:"[^"]*"|[^\r\n"]+)`)
+	// token=…, password: ….
+	secretRe = regexp.MustCompile(`(?i)((?:` + secretKeys + `)\s*[=:]\s*)` + secretValue)
 )
 
 // Redact hides values that look like secrets in s: key=value and key: value
@@ -43,7 +46,8 @@ func Redact(s string) string {
 	s = bearerRe.ReplaceAllString(s, "${1} <redacted>")
 	s = providerTokenRe.ReplaceAllString(s, "${1}${2}${3}${4}<redacted>")
 	s = envSecretRe.ReplaceAllString(s, "${1}<redacted>")
-	return secretRe.ReplaceAllString(s, "${1}<redacted>")
+	s = secretRe.ReplaceAllString(s, "${1}<redacted>")
+	return authHeaderRe.ReplaceAllString(s, "${1}<redacted>")
 }
 
 // LineRedactor redacts a text one line at a time, as Redact would redact

@@ -214,6 +214,12 @@ func scan(dir string, f File, each func(n int, redacted string, at time.Time, ti
 		if len(raw) > 0 {
 			line, newline := strings.CutSuffix(raw, "\n")
 			at, handle, timed := lineMeta(line)
+			if timed {
+				// A line with a time of its own is a new entry, never a
+				// key block's body: a block cut short inside an earlier
+				// entry ends there.
+				red = out.LineRedactor{}
+			}
 			each(n, red.Line(line), at, timed, handle, newline)
 		}
 		if err == io.EOF {
