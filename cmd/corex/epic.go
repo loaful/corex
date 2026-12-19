@@ -102,7 +102,8 @@ func readText(v string, stdin io.Reader) (string, error) {
 }
 
 // epicClose closes an Epic for the Operator running it, on the user's words (--asked, the named confirmation, checked before anything
-// else so a missing one is exit 2 anywhere).
+// else so a missing one is exit 2 anywhere), and, with --expected-seq and --expected-digest (checked as a pair before any caller
+// lookup), only on the published hand-back they name.
 func epicClose(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if stdinReaders(in.Str("input"), in.Str("asked")) > 1 {
 		return cli.Result{}, cli.Usage(c.Cmd, "--input - and --asked - both read stdin: give one of them as a file or text")
@@ -117,6 +118,10 @@ func epicClose(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 			WithHint("relay the user's words verbatim; never write them yourself").
 			WithNext("corex epic close " + session + " --asked \"<the user's words>\"")
 	}
+	pin, err := app.ParseHandBackPin(in.Int("expected-seq"), in.Str("expected-digest"))
+	if err != nil {
+		return cli.Result{}, err
+	}
 	env, op, err := operator(c)
 	if err != nil {
 		return cli.Result{}, err
@@ -124,7 +129,7 @@ func epicClose(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	env = onServer(env, c, op.Loc.Server)
 	ctx, cancel := within(c, 30*time.Second)
 	defer cancel()
-	res, err := env.CloseEpicFor(ctx, op, app.CloseRequest{Session: session, Hub: in.Str("hub"), Asked: asked, Force: in.Bool("force"), OpID: in.Str("op-id"), DryRun: in.DryRun()})
+	res, err := env.CloseEpicFor(ctx, op, app.CloseRequest{Session: session, Hub: in.Str("hub"), Asked: asked, Force: in.Bool("force"), OpID: in.Str("op-id"), DryRun: in.DryRun(), Expected: pin})
 	if err != nil {
 		return cli.Result{}, err
 	}
