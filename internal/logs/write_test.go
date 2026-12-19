@@ -2,12 +2,16 @@ package logs
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/loaful/corex/internal/fsutil"
 )
 
 func read(t *testing.T, path string) string {
@@ -26,7 +30,7 @@ func TestAppendRotatesAtTheCap(t *testing.T) {
 	path := filepath.Join(dir, "watchdog.log")
 	line := strings.Repeat("a", 9) // 10 bytes with its newline
 	for i := 0; i < 10; i++ {
-		if err := appendCapped(path, []byte(line), 30); err != nil {
+		if err := appendCapped(path, []byte(line), 30, lockWait); err != nil {
 			t.Fatal(err)
 		}
 		if st, err := os.Stat(path); err != nil || st.Size() > 30 {
@@ -67,7 +71,7 @@ func TestAppendLines(t *testing.T) {
 		t.Fatalf("%q", got)
 	}
 	big := strings.Repeat("b", 50)
-	if err := appendCapped(path, []byte(big), 20); err != nil {
+	if err := appendCapped(path, []byte(big), 20, lockWait); err != nil {
 		t.Fatal(err)
 	}
 	if read(t, path) != big+"\n" || read(t, path+".1") != "one\ntwo\n" {
@@ -88,7 +92,7 @@ func TestAppendConcurrentRotatesOnce(t *testing.T) {
 		go func(w int) {
 			defer wg.Done()
 			for i := 0; i < each; i++ {
-				if err := appendCapped(path, []byte(fmt.Sprintf("w%02d-line%04d-xxxxx", w, i)), limit); err != nil {
+				if err := appendCapped(path, []byte(fmt.Sprintf("w%02d-line%04d-xxxxx", w, i)), limit, lockWait); err != nil {
 					errs <- err
 				}
 			}
@@ -134,7 +138,7 @@ func TestOpenRotatesAnOversizedLog(t *testing.T) {
 	if err := os.WriteFile(path, []byte(strings.Repeat("x", 40)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	f, err := openCapped(path, 100)
+	f, err := openCapped(path, 100, lockWait)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +150,7 @@ func TestOpenRotatesAnOversizedLog(t *testing.T) {
 	if got := read(t, path); got != strings.Repeat("x", 40)+"y" {
 		t.Fatalf("%q", got)
 	}
-	f, err = openCapped(path, 30)
+	f, err = openCapped(path, 30, lockWait)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,5 +158,39 @@ func TestOpenRotatesAnOversizedLog(t *testing.T) {
 	f.Close()
 	if read(t, path) != "z" || read(t, path+".1") != strings.Repeat("x", 40)+"y" {
 		t.Errorf("current %q, .1 %q", read(t, path), read(t, path+".1"))
+	}
+}
+
+// A writer that cannot get the lock in time still writes: the line is
+// appended (without rotating) and a child's log is opened (without
+// rotating), so a stuck lock never drops a line or fails a launch.
+func TestLockTimeoutStillWrites(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "logs")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "watchdog.log")
+	if err := os.WriteFile(path, []byte(strings.Repeat("x", 40)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := fsutil.FlockDir(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	if err := appendCapped(path, []byte("kept"), 30, 50*time.Millisecond); err != nil {
+		t.Fatalf("append under a held lock: %v", err)
+	}
+	f, err := openCapped(path, 30, 50*time.Millisecond)
+	if err != nil {
+		t.Fatalf("open under a held lock: %v", err)
+	}
+	fmt.Fprint(f, "child")
+	f.Close()
+	if got := read(t, path); got != strings.Repeat("x", 40)+"kept\nchild" {
+		t.Errorf("log %q", got)
+	}
+	if _, err := os.Stat(path + ".1"); !os.IsNotExist(err) {
+		t.Errorf("rotated without the lock: %v", err)
 	}
 }

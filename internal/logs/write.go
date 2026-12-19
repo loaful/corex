@@ -30,23 +30,20 @@ const lockWait = 2 * time.Second
 // line would take the file past Cap, the file first becomes <path>.1. One
 // lock on the log's directory serialises every appender and rotation, so
 // concurrent appenders rotate once and no line is torn or lost from the
-// current file.
-func Append(path string, line []byte) error { return appendCapped(path, line, Cap) }
+// current file; a lock not had in time appends without rotating.
+func Append(path string, line []byte) error { return appendCapped(path, line, Cap, lockWait) }
 
 // Open is the log at path opened for appending (created 0600), for a child
 // process to write to: when it is already past Cap it is first rotated to
 // <path>.1, so a long-lived writer starts on a bounded file.
-func Open(path string) (*os.File, error) { return openCapped(path, Cap) }
+func Open(path string) (*os.File, error) { return openCapped(path, Cap, lockWait) }
 
-func appendCapped(path string, line []byte, limit int64) error {
+func appendCapped(path string, line []byte, limit int64, wait time.Duration) error {
 	if n := len(line); n == 0 || line[n-1] != '\n' {
 		line = append(line[:n:n], '\n')
 	}
-	return withLock(path, func() error {
-		if err := rotateIfOver(path, limit, int64(len(line))); err != nil {
-			return err
-		}
-		f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	write := func() error {
+		f, err := openAppend(path)
 		if err != nil {
 			return err
 		}
@@ -55,20 +52,32 @@ func appendCapped(path string, line []byte, limit int64) error {
 			return err
 		}
 		return f.Close()
-	})
+	}
+	return withLock(path, wait, func() error {
+		if err := rotateIfOver(path, limit, int64(len(line))); err != nil {
+			return err
+		}
+		return write()
+	}, write)
 }
 
-func openCapped(path string, limit int64) (*os.File, error) {
+func openCapped(path string, limit int64, wait time.Duration) (*os.File, error) {
 	var f *os.File
-	err := withLock(path, func() error {
+	open := func() (err error) {
+		f, err = openAppend(path)
+		return err
+	}
+	err := withLock(path, wait, func() error {
 		if err := rotateIfOver(path, limit, 1); err != nil {
 			return err
 		}
-		var err error
-		f, err = os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-		return err
-	})
+		return open()
+	}, open)
 	return f, err
+}
+
+func openAppend(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 }
 
 // rotateIfOver renames path to path.1 when adding next bytes to it would
@@ -92,13 +101,16 @@ func rotateIfOver(path string, limit, next int64) error {
 }
 
 // withLock runs fn under an exclusive lock on the log's directory itself,
-// so no lock file appears among the logs.
-func withLock(path string, fn func() error) error {
-	ctx, cancel := context.WithTimeout(context.Background(), lockWait)
+// so no lock file appears among the logs. When the lock cannot be had in
+// wait (a writer stuck holding it), it runs unlocked instead, which writes
+// with O_APPEND and never rotates: a line is never dropped and a child's
+// launch never fails for the lock.
+func withLock(path string, wait time.Duration, fn, unlocked func() error) error {
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
 	defer cancel()
 	unlock, err := fsutil.FlockDir(ctx, filepath.Dir(path))
 	if err != nil {
-		return err
+		return unlocked()
 	}
 	defer unlock()
 	return fn()
