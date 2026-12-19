@@ -69,8 +69,12 @@ type Store struct{ P Paths }
 // backslash become "_", so no id names another directory. An id that would still name no
 // file of its own ("", ".", "..") is stored under a hash of itself. Every
 // id the adapter stores keeps the key it always had.
+// fileKeyReplacer is shared: a Replacer is safe for concurrent use, and
+// building one for every key was most of what naming a file allocated.
+var fileKeyReplacer = strings.NewReplacer(":", "_", "/", "_", "\\", "_")
+
 func fileKey(id string) string {
-	k := strings.NewReplacer(":", "_", "/", "_", "\\", "_").Replace(id)
+	k := fileKeyReplacer.Replace(id)
 	if k == "" || strings.Trim(k, ".") == "" {
 		sum := sha256.Sum256([]byte(id))
 		return "h_" + hex.EncodeToString(sum[:16])

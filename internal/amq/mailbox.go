@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/loaful/corex/internal/fsutil"
 )
 
 // These read amq's on-disk mailbox format, which the adapter does not own:
@@ -284,16 +286,33 @@ func ReadHeader(root, handle string, box Box, id string) (Header, error) {
 
 // ReadFileHeader reads a message header at path, checking MailboxSchema.
 func ReadFileHeader(path string) (Header, error) {
+	h, _, err := readFileHeader(path, false)
+	return h, err
+}
+
+// ReadHeaderKeyed is ReadHeader, also naming the version of the file it
+// read (fsutil.FileKey), taken from the file it read.
+func ReadHeaderKeyed(root, handle string, box Box, id string) (Header, fsutil.FileKey, error) {
+	return readFileHeader(filepath.Join(root, "agents", handle, filepath.FromSlash(string(box)), id+".md"), true)
+}
+
+func readFileHeader(path string, keyed bool) (Header, fsutil.FileKey, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return Header{}, err
+		return Header{}, fsutil.FileKey{}, err
 	}
 	defer f.Close()
+	var key fsutil.FileKey
+	if keyed {
+		if key, err = fsutil.FileKeyOf(f); err != nil {
+			return Header{}, fsutil.FileKey{}, err
+		}
+	}
 	h, err := readHeader(f)
 	if err == nil && h.Schema != MailboxSchema {
 		err = fmt.Errorf("message %s has header schema %d; this corex build reads schema %d", path, h.Schema, MailboxSchema)
 	}
-	return h, err
+	return h, key, err
 }
 
 // Receipt is amq's record of what happened to a message in a consumer's
