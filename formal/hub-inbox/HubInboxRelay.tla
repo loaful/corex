@@ -4,14 +4,17 @@
  * (`hub send` / `hub reply` with --op-id): the Hub's durable inbox entry and
  * its delivery sidecar's crash-recovery protocol.
  *
- * Sync commit: 79617c0c5e803abf6be47ed596087ce181f70fff
+ * Sync commit: 1d00eee742327a265cd794e1b8adcea707ba5b8c
  *
  * Covered source files and functions:
  *   - internal/store/hubinbox.go:
- *       AppendHubInbox, LockHubInboxOp, HubInbox, normalizeHubInboxDelivery,
+ *       DeliveryUncertain, AppendHubInbox, LockHubInboxOp, HubInbox,
+ *       HubInboxByKey, resolveHubInboxDelivery, normalizeHubInboxDelivery,
  *       HubInboxDelivery, PutHubInboxDelivery, ClearHubInboxAttempt
+ *   - internal/store/hubinbox_index.go (the dedupe-key lookup an append and
+ *     HubInboxByKey take): openHubInboxIndexer, byKey, add, openKeys
  *   - internal/app/hubsend.go:
- *       SendToLead, relayedAlready
+ *       SendToLead, settledRelay, relayedAlready
  *   - internal/app/gateway.go:
  *       Env.post (AMQ.Post and outbox recovery)
  *
@@ -116,7 +119,7 @@ Init ==
     /\ everSettledDelivered = FALSE
 
 (* Helper: what Store.HubInbox / Store.HubInboxDelivery observe on read.
- * Maps to internal/store/hubinbox.go:246-268, 296-342 and internal/app/hubsend.go:156:
+ * Maps to internal/store/hubinbox.go:355-386, 442-461 and internal/app/hubsend.go:177:
  * when readJSON or normalizeHubInboxDelivery fails (sidecarCorrupt),
  * Store.HubInbox marks DeliveryUncertain and HubInboxDelivery returns err != nil. *)
 ObservedSidecar ==
@@ -126,7 +129,7 @@ ObservedAttempted ==
     IF sidecarCorrupt THEN "none" ELSE sidecarAttemptedTarget
 
 (* Helper: mailboxes scanned during retry reconciliation
- * (internal/app/hubsend.go, SendToLead): only
+ * (internal/app/hubsend.go:186-192, SendToLead): only
  * uniqueHandles(d.AttemptedTo, [lead.Handle]). *)
 RetryScanTargets ==
     IF ObservedAttempted = "none"
@@ -137,7 +140,7 @@ RetryTokenPresent ==
     \E t \in RetryScanTargets : amqInbox[t] > 0
 
 (* 1. Torn trailing line in inbox.jsonl from a writer dying mid-WriteAt
- * (internal/store/hubinbox.go:155-161, 184). Never affects already-synced
+ * (internal/store/hubinbox.go:158-161, 200, 219-231). Never affects already-synced
  * entries, and never returns accepted. *)
 AppendTornCrash ==
     /\ callerPc = "idle"
@@ -151,7 +154,7 @@ AppendTornCrash ==
        >>
 
 (* 2a. First accepted AppendHubInbox with a live target
- * (internal/store/hubinbox.go:125-195, hubinbox.go:223-240, hubsend.go:143-151).
+ * (internal/store/hubinbox.go:133-216, hubsend.go:165-166).
  * Truncates any torn tail, syncs complete newline-terminated entry. *)
 AppendFirstLive ==
     /\ callerPc = "idle"
@@ -170,7 +173,7 @@ AppendFirstLive ==
 
 (* 3. Conflicting retry (different RequestHash / payload or caller) refused
  * with fault.Conflict "op_id_reused"
- * (internal/app/hubinbox.go:249-255, internal/app/hubsend.go:148-150). *)
+ * (internal/app/hubsend.go:121-124, 169-171). *)
 RetryConflictRefused ==
     /\ callerPc = "idle"
     /\ inboxEntry /= "none"
@@ -183,7 +186,7 @@ RetryConflictRefused ==
        >>
 
 (* 5a. Persist DeliveryAttempted before spawning AMQ
- * (internal/app/managed.go:275, hubinbox.go:338-348, hubsend.go:181-184). *)
+ * (internal/app/hubsend.go:213-216, store/hubinbox.go:463-489). *)
 NoteAttemptMark ==
     /\ callerPc = "ready_to_attempt"
     /\ sidecar' = "attempted"
@@ -197,7 +200,7 @@ NoteAttemptMark ==
        >>
 
 (* 5b. Persisting DeliveryAttempted fails: --op-id refuses to spawn AMQ
- * (internal/app/managed.go:277-283, internal/app/hubsend.go:185-187). *)
+ * (internal/app/hubsend.go:217-220). *)
 NoteAttemptFail ==
     /\ callerPc = "ready_to_attempt"
     /\ callerPc' = "idle"
@@ -222,7 +225,7 @@ ParentCrashBeforeAMQ ==
        >>
 
 (* 7. Spawn AMQ.Post subprocess carrying the durable Delivery token
- * (internal/app/managed.go:288, hubsend.go:204, gateway.go:338). *)
+ * (internal/app/hubsend.go:236, gateway.go:663-666). *)
 SpawnAMQPost ==
     /\ callerPc = "attempt_marked"
     /\ amqSpawned < 2
@@ -264,7 +267,7 @@ AMQChildFailClean ==
        >>
 
 (* 9b. AMQ child writes recipient inbox, then crashes before outbox/stdout
- * (internal/app/gateway.go:338-349, deliveredThenKilled scenario). *)
+ * (internal/app/gateway.go:666-678, deliveredThenKilled scenario). *)
 AMQChildDeliverInboxThenFail ==
     /\ callerPc = "amq_running"
     /\ amqInFlight[callerTarget] > 0
@@ -280,7 +283,7 @@ AMQChildDeliverInboxThenFail ==
        >>
 
 (* 9c. AMQ child delivers inbox + outbox and returns sent.ID != "" (or Env.post
- * recovers sent.ID from BoxSent at internal/app/gateway.go:342). *)
+ * recovers sent.ID from BoxSent at internal/app/gateway.go:671-673). *)
 AMQChildDeliverAndSucceed ==
     /\ callerPc = "amq_running"
     /\ amqInFlight[callerTarget] > 0
@@ -322,7 +325,7 @@ OrphanAMQFail(t) ==
        >>
 
 (* 11a. Post-error reconciliation finds delivered copy in mailbox
- * (internal/app/managed.go:290-292, internal/app/hubsend.go:207-211). *)
+ * (internal/app/hubsend.go:238-243). *)
 PostFailRecover ==
     /\ callerPc = "post_failed_reconcile"
     /\ amqInbox[callerTarget] > 0
@@ -336,7 +339,7 @@ PostFailRecover ==
 
 (* 11b. Post-error reconciliation sees mailbox read error (uncertain = TRUE):
  * keeps DeliveryAttempted intact on disk
- * (internal/app/managed.go:293-294, internal/app/hubsend.go:213-215). *)
+ * (internal/app/hubsend.go:244-246: no clear when uncertain). *)
 PostFailUncertain ==
     /\ callerPc = "post_failed_reconcile"
     /\ callerPc' = "idle"
@@ -350,7 +353,7 @@ PostFailUncertain ==
 
 (* 11c. Post-error reconciliation confirms clean negative after AMQ exited:
  * ClearHubInboxAttempt removes DeliveryAttempted sidecar
- * (internal/app/managed.go:298, hubsend.go:214, store/hubinbox.go:353-366). *)
+ * (internal/app/hubsend.go:245-247, store/hubinbox.go:491-505). *)
 PostFailCleanNegativeClear ==
     /\ callerPc = "post_failed_reconcile"
     /\ amqInbox[callerTarget] = 0
@@ -368,7 +371,7 @@ PostFailCleanNegativeClear ==
        >>
 
 (* 12a. Persist DeliveryDelivered sidecar after delivery
- * (internal/app/managed.go:351, hubinbox.go:383-400, hubsend.go:225-231). *)
+ * (internal/app/hubsend.go:257-262, store/hubinbox.go:463-489). *)
 NoteDeliveryDelivered ==
     /\ callerPc = "post_delivered"
     /\ sidecar' = "delivered"
@@ -410,8 +413,8 @@ RotateTarget ==
        >>
 
 (* 14. Optional fault: existing sidecar file becomes unreadable or corrupt
- * (readJSON returns sidecarErr != nil; store/hubinbox.go:245,273,
- * hubinbox.go:256, hubsend.go:156). *)
+ * (readJSON returns sidecarErr != nil; store/hubinbox.go:355-386, 442-461,
+ * hubsend.go:177, 387). *)
 CorruptSidecar ==
     /\ AllowSidecarError
     /\ callerPc = "idle"
@@ -427,7 +430,7 @@ CorruptSidecar ==
 
 (* 15a. Retry sees settled sidecar (DeliveryDelivered) ->
  * replays immediately without scanning mailboxes or calling AMQ
- * (internal/app/hubinbox.go:257-259, internal/app/hubsend.go:157-163). *)
+ * (internal/app/hubsend.go:117-128 via settledRelay at 382-392, and 177-184). *)
 RetryReplaySettled ==
     /\ callerPc = "idle"
     /\ inboxEntry = "r1"
@@ -440,8 +443,8 @@ RetryReplaySettled ==
         callerTarget, amqInFlight, amqSpawned, amqInbox, everSettledDelivered
        >>
 
-(* 15b. Retry mailbox reconciliation step (findDeliveredByToken at hubinbox.go:281,
- * relayedAlready at hubsend.go:170): records observed sidecar, true on-disk
+(* 15b. Retry mailbox reconciliation step (relayedAlready at hubsend.go:193,
+ * defined at 311): records observed sidecar, true on-disk
  * sidecar, sidecarErr state, and mailbox scan outcome before deciding. *)
 RetryReconcileFound ==
     /\ callerPc = "idle"
@@ -497,7 +500,7 @@ RetryReconcileCleanNegative ==
        >>
 
 (* 16a. Retry decision: token found in mailbox -> persist DeliveryDelivered and
- * replay without resending (hubinbox.go:272-300, hubsend.go:165-175). *)
+ * replay without resending (hubsend.go:193-203). *)
 RetryRecoverFromMailbox ==
     /\ callerPc = "retry_reconciled"
     /\ reconcileOutcome = "found"
@@ -514,7 +517,7 @@ RetryRecoverFromMailbox ==
        >>
 
 (* 16b. Retry decision: mailbox reconciliation returned uncertain = TRUE ->
- * refuse auto-resend (hubinbox.go:301-306, hubsend.go:176-179). *)
+ * refuse auto-resend (hubsend.go:204-206). *)
 RetryRefuseUncertain ==
     /\ callerPc = "retry_reconciled"
     /\ reconcileOutcome = "uncertain"
@@ -528,7 +531,7 @@ RetryRefuseUncertain ==
        >>
 
 (* 16c. Retry decision: clean negative, but observed DeliveryAttempted ->
- * refuse auto-resend (hubinbox.go:311-316, hubsend.go:181-184). *)
+ * refuse auto-resend (hubsend.go:204-206). *)
 RetryRefuseAttempted ==
     /\ callerPc = "retry_reconciled"
     /\ reconcileOutcome = "clean_negative"
@@ -544,7 +547,7 @@ RetryRefuseAttempted ==
 
 (* 16d. Retry decision: clean negative, but sidecar read returned sidecarErr != nil
  * / DeliveryUncertain -> fail closed and refuse auto-resend
- * (store/hubinbox.go:248-249, 327-342, hubinbox.go:311-316, hubsend.go:156, 181-184). *)
+ * (store/hubinbox.go:442-461, hubsend.go:177, 190-191, 204-206). *)
 RetryRefuseSidecarError ==
     /\ callerPc = "retry_reconciled"
     /\ reconcileOutcome = "clean_negative"
@@ -560,7 +563,7 @@ RetryRefuseSidecarError ==
 
 (* 16e. Retry decision: clean negative, readable sidecar genuinely absent
  * (sidecarErr == nil, DeliveryPending) -> proceed to live AMQ delivery
- * (hubinbox.go:311-317, hubsend.go:181-186). *)
+ * (hubsend.go:204-216). *)
 RetryAllowPendingLive ==
     /\ callerPc = "retry_reconciled"
     /\ reconcileOutcome = "clean_negative"
@@ -674,7 +677,7 @@ NoDuplicateAMQDelivery ==
 
 (* Invariant 5: Every AMQ.Post spawn (including retries after a clean failure)
  * is guarded by a freshly persisted, readable DeliveryAttempted sidecar whose
- * AttemptedTo matches the caller's target (managed.go:272-288, hubsend.go:181-204). *)
+ * AttemptedTo matches the caller's target (hubsend.go:213-236). *)
 AttemptMarkerPrecedesAMQ ==
     callerPc \in {"attempt_marked", "amq_running"} =>
         /\ sidecar = "attempted"
