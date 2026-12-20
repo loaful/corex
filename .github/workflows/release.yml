@@ -1,6 +1,9 @@
 # Builds the release archives for a pushed version tag and publishes them as
-# a GitHub release whose notes are the annotated tag's message. The Homebrew
-# formula in loaful/homebrew-tap is bumped by hand afterwards.
+# a GitHub release whose notes are the annotated tag's message, then asks
+# loaful/homebrew-tap's update-corex.yml workflow to bump the formula. That
+# dispatch needs the HOMEBREW_TAP_TOKEN secret (actions: write on
+# loaful/homebrew-tap); without it the step only logs a notice, and the tap's
+# hourly schedule picks the release up.
 name: release
 
 on:
@@ -56,3 +59,14 @@ jobs:
             exit 1
           fi
           gh release create "$TAG" dist/* --title "$TAG" --notes-file notes.md --verify-tag
+      - name: dispatch-tap
+        env:
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ -z "${TAP_TOKEN:-}" ]; then
+            echo "::notice::HOMEBREW_TAP_TOKEN is not configured; loaful/homebrew-tap's scheduled update-corex.yml workflow will pick up $TAG (or run: gh workflow run update-corex.yml --repo loaful/homebrew-tap -f tag=$TAG)"
+            exit 0
+          fi
+          GH_TOKEN="$TAP_TOKEN" gh workflow run update-corex.yml --repo loaful/homebrew-tap -f "tag=$TAG"

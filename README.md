@@ -1093,8 +1093,14 @@ suite locally against amq too: `COREX_REAL=1 go test ./...`.
 To release, run the tests, then push an annotated tag whose message body is
 the release notes (`git tag -a vX.Y.Z -F notes.txt`, subject line `vX.Y.Z`).
 `.github/workflows/release.yml` builds the four archives and `SHA256SUMS` and
-publishes the release; then bump the formula in
-[loaful/homebrew-tap](https://github.com/loaful/homebrew-tap).
+publishes the release. The `update-corex.yml` workflow in
+[loaful/homebrew-tap](https://github.com/loaful/homebrew-tap) then bumps the
+formula on its own: it runs hourly and on `workflow_dispatch` (input `tag`),
+and `release.yml` dispatches it right after publishing when the
+`HOMEBREW_TAP_TOKEN` secret holds a token with `actions: write` on
+loaful/homebrew-tap. Without that secret the release still succeeds and the
+next hourly run picks it up; to bump it sooner, run
+`gh workflow run update-corex.yml --repo loaful/homebrew-tap -f tag=vX.Y.Z`.
 
 ## Adding another agent
 
