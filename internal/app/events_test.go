@@ -278,11 +278,10 @@ func TestStreamTellsAWriteTheStampHides(t *testing.T) {
 		defer close(done)
 		_ = e.Stream(ctx, w, sc, StreamTicks{Local: 15 * time.Millisecond, Rex: time.Hour, Heartbeat: time.Hour})
 	}()
-	t.Cleanup(func() { cancel(); <-done })
+	t.Cleanup(func() { w.let(); cancel(); <-done })
 	select {
 	case <-w.written: // the snapshot, read at the pinned stamp
 	case <-time.After(3 * time.Second):
-		close(w.release)
 		t.Fatal("no snapshot")
 	}
 
@@ -293,19 +292,22 @@ func TestStreamTellsAWriteTheStampHides(t *testing.T) {
 		t.Fatal(err)
 	}
 	pin()
-	close(w.release)
+	w.let()
 	await(t, out, "the departure", func(f map[string]any) bool {
 		return f["type"] == "upsert" && f["key"] == "pi-01" && field(f, "value", "lifecycle", "state") == "departed"
 	})
 }
 
-// heldWriter holds its first write (a stream's snapshot) open until
-// release is closed, once written says it reached w.
+// heldWriter holds its first write (a stream's snapshot) open until let,
+// once written says it reached w. Cleanup lets it too, so a test that fails
+// while it is held still stops its stream.
 type heldWriter struct {
 	w                io.Writer
-	once             sync.Once
+	once, freed      sync.Once
 	written, release chan struct{}
 }
+
+func (h *heldWriter) let() { h.freed.Do(func() { close(h.release) }) }
 
 func (h *heldWriter) Write(p []byte) (int, error) {
 	n, err := h.w.Write(p)
