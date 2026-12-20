@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"slices"
 	"strings"
 
@@ -897,15 +898,35 @@ func (e Env) unrestIn(ctx context.Context, on Terminal, rec *agent, block, name 
 	default:
 		return fmt.Sprintf("%s: reports no state", name), nil
 	}
+	return e.unreadUnrest(rec, name)
+}
+
+// unreadUnrest says, "<handle>: <n> unread message(s)", that rec has unread
+// mail that would wake it, and is "" for none (or no rec). Non-urgent
+// passive mail (a closing status, a done reply) never wakes an idle agent
+// (wakes), so it leaves the agent at rest: it stays unread for a resume.
+// A message whose header cannot be read counts as waking.
+func (e Env) unreadUnrest(rec *agent, name string) (string, error) {
 	if rec == nil {
 		return "", nil
 	}
-	unread, err := amq.Unread(e.Paths.Root(), string(rec.Handle))
+	root, h := e.Paths.Root(), string(rec.Handle)
+	ids, err := amq.Unread(root, h)
 	if err != nil {
 		return "", err
 	}
-	if len(unread) > 0 {
-		return fmt.Sprintf("%s: %d unread message(s)", name, len(unread)), nil
+	waking := 0
+	for _, id := range ids {
+		hdr, err := amq.ReadHeader(root, h, amq.BoxUnread, id)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // drained meanwhile
+		}
+		if err != nil || wakes(hdr.Passive(), hdr.Priority) {
+			waking++
+		}
+	}
+	if waking > 0 {
+		return fmt.Sprintf("%s: %d unread message(s)", name, waking), nil
 	}
 	return "", nil
 }

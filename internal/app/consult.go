@@ -11,7 +11,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/loaful/corex/internal/amq"
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/detect"
 	"github.com/loaful/corex/internal/fault"
@@ -902,17 +901,7 @@ func (e Env) consultUnrest(ctx context.Context, rcpt store.ConsultReceipt, rec *
 	default:
 		return fmt.Sprintf("%s: reports no state it can be closed in", name), nil
 	}
-	if rec == nil {
-		return "", nil
-	}
-	unread, err := amq.Unread(e.Paths.Root(), string(rec.Handle))
-	if err != nil {
-		return "", err
-	}
-	if len(unread) > 0 {
-		return fmt.Sprintf("%s: %d unread message(s)", name, len(unread)), nil
-	}
-	return "", nil
+	return e.unreadUnrest(rec, name)
 }
 
 // finishConsult ends receipt id, whose block is gone: under the lifecycle

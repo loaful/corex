@@ -643,17 +643,21 @@ func intersectUnread(msgs []admitted, live []string) []admitted {
 }
 
 // wakeEligible filters unread down to messages that are eligible to wake an
-// idle agent or continue a turn: every unread message except non-urgent
-// passive ones (urgent mail is always wake-eligible).
+// idle agent or continue a turn (wakes).
 func wakeEligible(unread []admitted) []admitted {
 	var out []admitted
 	for _, m := range unread {
-		if m.passive && m.priority != core.PriorityUrgent {
-			continue
+		if wakes(m.passive, m.priority) {
+			out = append(out, m)
 		}
-		out = append(out, m)
 	}
 	return out
+}
+
+// wakes reports whether a message wakes an idle agent: every message but a
+// non-urgent passive one (urgent mail always wakes).
+func wakes(passive bool, priority string) bool {
+	return !passive || priority == core.PriorityUrgent
 }
 
 // holdBack leaves out of unread the messages not yet announced while rec's

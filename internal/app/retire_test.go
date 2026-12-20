@@ -436,3 +436,68 @@ func TestRetireBoundsAStalledCloseUnderTheLock(t *testing.T) {
 	}
 	unlock()
 }
+
+// A lead's closing status to an idle reviewer, sent `--notify passive`,
+// never wakes it, so it leaves the reviewer at rest: retire closes it
+// without --force, and the mail stays unread for a resume (live: codex-03
+// on owlery-owl-55 was refused `busy` forever). Mail that would wake it,
+// urgent mail, and a copy whose header cannot be read still refuse.
+func TestRetireTakesPassiveMailForRest(t *testing.T) {
+	post := func(t *testing.T, e Env, to core.Handle, args ...string) {
+		t.Helper()
+		args = append([]string{"--me", "codex-01", "--to", string(to), "--kind", "status", "--subject", "closing", "--body", "thanks, done here"}, args...)
+		if _, _, err := e.AMQ.Post(context.Background(), e.Paths.Root(), "send", args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	busy := func(t *testing.T, e Env, want string) {
+		t.Helper()
+		if _, err := retire(e, "block:o", "codex-03", false); !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), want) {
+			t.Errorf("retire: %v, want refused for %q", err, want)
+		}
+	}
+	t.Run("passive alone", func(t *testing.T) {
+		e, term, _, _ := retireWorld(t)
+		post(t, e, "codex-03", "--notify", "passive")
+		post(t, e, "codex-03", "--notify", "passive", "--labels", "done")
+		res, err := retire(e, "block:o", "codex-03", false)
+		if err != nil || res.Action != RetireRetired || len(term.closed) != 1 {
+			t.Fatalf("retire with passive mail only: %+v %v, closed %v", res, err, term.closed)
+		}
+		if mail := unread(t, e, "codex-03"); len(mail) != 2 {
+			t.Errorf("the passive mail was not kept unread: %v", mail)
+		}
+	})
+	t.Run("waking mail beside passive", func(t *testing.T) {
+		e, _, _, _ := retireWorld(t)
+		post(t, e, "codex-03", "--notify", "passive")
+		post(t, e, "codex-03", "--notify", "wake")
+		busy(t, e, "codex-03: 1 unread message(s)")
+	})
+	t.Run("a request", func(t *testing.T) {
+		e, _, _, _ := retireWorld(t)
+		if err := amq.SendKind(context.Background(), e.AMQ, e.Paths.Root(), "codex-01", "codex-03", "question", "q", "which branch?"); err != nil {
+			t.Fatal(err)
+		}
+		busy(t, e, "1 unread")
+	})
+	t.Run("urgent", func(t *testing.T) {
+		e, _, _, _ := retireWorld(t)
+		if _, _, err := e.AMQ.Post(context.Background(), e.Paths.Root(), "send", "--me", "codex-01", "--to", "codex-03", "--kind", "todo", "--priority", "urgent", "--subject", "now", "--body", "stop"); err != nil {
+			t.Fatal(err)
+		}
+		busy(t, e, "1 unread")
+	})
+	t.Run("an unreadable header", func(t *testing.T) {
+		e, _, _, _ := retireWorld(t)
+		post(t, e, "codex-03", "--notify", "passive")
+		ids := unread(t, e, "codex-03")
+		if len(ids) != 1 {
+			t.Fatalf("setup: %v", ids)
+		}
+		if err := os.WriteFile(filepath.Join(amq.Inbox(e.Paths.Root(), "codex-03"), ids[0]+".md"), []byte("not a message"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		busy(t, e, "1 unread")
+	})
+}
