@@ -1,6 +1,6 @@
 # Builds the release archives for a pushed version tag and publishes them as
 # a GitHub release whose notes are the annotated tag's message. The Homebrew
-# formula in est7/homebrew-tap is bumped by hand afterwards.
+# formula in loaful/homebrew-tap is bumped by hand afterwards.
 name: release
 
 on:

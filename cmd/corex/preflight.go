@@ -110,7 +110,7 @@ func amqCheck(ctx context.Context, p runtimeProbes) runtimeCheck {
 	c := runtimeCheck{Name: "amq"}
 	bin, err := p.amqBin()
 	if err != nil {
-		c.Status, c.Summary, c.Fix = "fail", "no amq binary: "+err.Error(), "brew install est7/tap/corex (it pulls in amq), or set COREX_AMQ"
+		c.Status, c.Summary, c.Fix = "fail", "no amq binary: "+err.Error(), "brew install loaful/tap/corex (it pulls in amq), or set COREX_AMQ"
 		return c
 	}
 	v, err := bounded(ctx, func(ctx context.Context) (string, error) { return p.amqVersion(ctx, bin) })

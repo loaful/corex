@@ -278,7 +278,7 @@ func PrerequisiteNotice(err error) string {
 	case errors.Is(err, amq.ErrAmqTooOld):
 		return lead + "amq is older than " + amq.MinVersion + ". Ask the user to run `brew update && brew upgrade amq`, then start a new session."
 	case errors.Is(err, amq.ErrNoBinary):
-		return lead + "no amq binary was found. Ask the user to install it (`brew install est7/tap/corex`) or set COREX_AMQ, then start a new session."
+		return lead + "no amq binary was found. Ask the user to install it (`brew install loaful/tap/corex`) or set COREX_AMQ, then start a new session."
 	case errors.Is(err, rex.ErrNoBinary):
 		return lead + "no rex binary was found. Ask the user to install Rex or set COREX_REX, then start a new session."
 	case errors.Is(err, rex.ErrUnreachable):

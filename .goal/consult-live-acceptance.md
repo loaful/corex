@@ -48,7 +48,7 @@ and releasing are reserved).
 ## How to run it after merging and installing
 
 ```bash
-brew install est7/tap/corex     # or: go build -o /opt/homebrew/opt/corex/bin/corex ./cmd/corex
+brew install loaful/tap/corex   # or: go build -o /opt/homebrew/opt/corex/bin/corex ./cmd/corex
 corex install setup             # refresh hooks (and remove pre-rename hooks/stubs)
 # in the ~/me Hub, from a personal agent's pane, per harness H in claude codex agy pi:
 corex consult open live-$H --cwd ~/me --harness $H --asked "live acceptance $H" --op-id live:$H
