@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -68,6 +69,9 @@ type Gate struct {
 	// Codex is the Codex the preflight asks which hooks a new session
 	// would stop to review (HooksUnapproved).
 	Codex install.CodexHookProbe
+	// Diagnostics takes the preflight's warning of a grant it made that
+	// logs/trust.log could not record; nil discards it.
+	Diagnostics io.Writer
 }
 
 // Grant is one granted project root, by the user (Source "explicit") or by a
@@ -630,6 +634,9 @@ type GrantResult struct {
 	// "already", or for Codex outside git "not git" (it never asks there).
 	Claude string `json:"claude"`
 	Codex  string `json:"codex"`
+	// Unlogged is why logs/trust.log lacks the line of a grant that was
+	// done; "" when it was logged.
+	Unlogged string `json:"unlogged,omitempty"`
 }
 
 // Grant trusts dir's project for every harness, as the user's "yes, I trust
@@ -637,6 +644,8 @@ type GrantResult struct {
 // Claude's and Codex's stores get its key (Antigravity and Pi get it per
 // session from Args), and a line goes to logs/trust.log. It is idempotent
 // and safe to run concurrently. source is "explicit" or "root:<root>".
+// Once the book and the stores are written, a log line that cannot be
+// appended fails nothing: Unlogged says why.
 func (g Gate) Grant(ctx context.Context, dir, source string) (GrantResult, error) {
 	p, err := Resolve(dir)
 	if err != nil {
@@ -671,7 +680,10 @@ func (g Gate) Grant(ctx context.Context, dir, source string) (GrantResult, error
 	if err != nil {
 		return r, err
 	}
-	return r, g.log(map[string]any{"at": g.now().Format(time.RFC3339), "dir": r.Dir, "root": r.Root, "source": r.Source, "claude": r.Claude, "codex": r.Codex})
+	if err := g.log(map[string]any{"at": g.now().Format(time.RFC3339), "dir": r.Dir, "root": r.Root, "source": r.Source, "claude": r.Claude, "codex": r.Codex}); err != nil {
+		r.Unlogged = err.Error()
+	}
+	return r, nil
 }
 
 func state(changed bool) string {
@@ -1023,8 +1035,10 @@ func (g Gate) preflight(ctx context.Context, dir string, kinds []core.Kind, prev
 	if preview {
 		return g.unbounded(p.Root)
 	}
-	if _, err := g.Grant(ctx, dir, "root:"+root); err != nil {
+	if r, err := g.Grant(ctx, dir, "root:"+root); err != nil {
 		return err
+	} else if r.Unlogged != "" && g.Diagnostics != nil {
+		fmt.Fprintf(g.Diagnostics, "granted %s, but logs/trust.log did not record it: %s\n", r.Root, r.Unlogged)
 	}
 	if asking, err = g.asking(dir, kinds); err != nil {
 		return err

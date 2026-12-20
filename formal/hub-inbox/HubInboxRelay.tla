@@ -4,14 +4,18 @@
  * (`hub send` / `hub reply` with --op-id): the Hub's durable inbox entry and
  * its delivery sidecar's crash-recovery protocol.
  *
- * Sync commit: 79617c0c5e803abf6be47ed596087ce181f70fff
+ * Sync commit: 1d00eee742327a265cd794e1b8adcea707ba5b8c
  *
  * Covered source files and functions:
  *   - internal/store/hubinbox.go:
- *       AppendHubInbox, LockHubInboxOp, HubInbox, normalizeHubInboxDelivery,
+ *       DeliveryUncertain, AppendHubInbox, LockHubInboxOp, HubInbox,
+ *       HubInboxByKey, resolveHubInboxDelivery, normalizeHubInboxDelivery,
  *       HubInboxDelivery, PutHubInboxDelivery, ClearHubInboxAttempt
+ *   - internal/store/hubinbox_index.go (the dedupe-key lookup an append and
+ *     HubInboxByKey take): openHubInboxIndexer, byKey, add, openKeys,
+ *     readHubInboxKey
  *   - internal/app/hubsend.go:
- *       SendToLead, relayedAlready
+ *       SendToLead, settledRelay, relayedAlready
  *   - internal/app/gateway.go:
  *       Env.post (AMQ.Post and outbox recovery)
  *
@@ -24,6 +28,9 @@
  *     request payloads ("r1" first, "r2" conflicting) and two delivery
  *     targets ("t1" initial, "t2" after the lead was revived under another
  *     handle).
+ *   - Models the lead leaving and coming back (leadLive): with no live lead
+ *     a new message is refused, and a retry scans only the AttemptedTo of a
+ *     readable sidecar and never sends.
  *   - Models torn-line writer crashes and repair on inbox.jsonl, LockHubInboxOp
  *     serialization, per-attempt DeliveryAttempted markers, parent SIGKILL
  *     leaving orphan AMQ child processes, partial AMQ writes, explicit
@@ -71,17 +78,19 @@ VARIABLES
     retryTrueSidecar,       \* "none" | SidecarStates: true on-disk sidecar when retry ran
     retrySidecarCorrupt,    \* BOOLEAN: whether retry hit sidecarErr != nil
     attemptIsRetry,         \* BOOLEAN: current delivery attempt originated from retry
+    retryLeadLive,          \* BOOLEAN: the live lead the retry's one liveLead read found
     amqInFlight,            \* [Targets -> 0..2]: live or orphan AMQ child processes
     amqSpawned,             \* 0..2: total AMQ.Post invocations for this opID
     amqInbox,               \* [Targets -> 0..2]: messages written to target's AMQ mailbox
-    everSettledDelivered    \* BOOLEAN: entry settled as DeliveryDelivered
+    everSettledDelivered,   \* BOOLEAN: entry settled as DeliveryDelivered
+    leadLive                \* BOOLEAN: the Epic has a live lead (liveLead, hubsend.go:132)
 
 vars == <<
     tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
     sidecarAttemptedTarget, sidecarCorrupt, currentTarget, callerPc,
     callerTarget, reconcileOutcome, retryObsSidecar, retryTrueSidecar,
-    retrySidecarCorrupt, attemptIsRetry, amqInFlight, amqSpawned, amqInbox,
-    everSettledDelivered
+    retrySidecarCorrupt, attemptIsRetry, retryLeadLive, amqInFlight,
+    amqSpawned, amqInbox, everSettledDelivered, leadLive
 >>
 
 ResetRetryCtx ==
@@ -90,9 +99,10 @@ ResetRetryCtx ==
     /\ retryTrueSidecar' = "none"
     /\ retrySidecarCorrupt' = FALSE
     /\ attemptIsRetry' = FALSE
+    /\ retryLeadLive' = FALSE
 
 KeepRetryCtx ==
-    UNCHANGED <<reconcileOutcome, retryObsSidecar, retryTrueSidecar, retrySidecarCorrupt, attemptIsRetry>>
+    UNCHANGED <<reconcileOutcome, retryObsSidecar, retryTrueSidecar, retrySidecarCorrupt, attemptIsRetry, retryLeadLive>>
 
 Init ==
     /\ tornTail = FALSE
@@ -110,13 +120,15 @@ Init ==
     /\ retryTrueSidecar = "none"
     /\ retrySidecarCorrupt = FALSE
     /\ attemptIsRetry = FALSE
+    /\ retryLeadLive = FALSE
     /\ amqInFlight = [t \in Targets |-> 0]
     /\ amqSpawned = 0
     /\ amqInbox = [t \in Targets |-> 0]
     /\ everSettledDelivered = FALSE
+    /\ leadLive = TRUE
 
 (* Helper: what Store.HubInbox / Store.HubInboxDelivery observe on read.
- * Maps to internal/store/hubinbox.go:246-268, 296-342 and internal/app/hubsend.go:156:
+ * Maps to internal/store/hubinbox.go:355-386, 442-461 and internal/app/hubsend.go:177:
  * when readJSON or normalizeHubInboxDelivery fails (sidecarCorrupt),
  * Store.HubInbox marks DeliveryUncertain and HubInboxDelivery returns err != nil. *)
 ObservedSidecar ==
@@ -126,18 +138,19 @@ ObservedAttempted ==
     IF sidecarCorrupt THEN "none" ELSE sidecarAttemptedTarget
 
 (* Helper: mailboxes scanned during retry reconciliation
- * (internal/app/hubsend.go, SendToLead): only
- * uniqueHandles(d.AttemptedTo, [lead.Handle]). *)
+ * (internal/app/hubsend.go:186-192, SendToLead): only
+ * uniqueHandles(d.AttemptedTo, live), where live is [lead.Handle] when the
+ * Epic has a live lead and empty when it has none; an unreadable sidecar
+ * contributes no AttemptedTo, so with no live lead nothing is scanned. *)
 RetryScanTargets ==
-    IF ObservedAttempted = "none"
-    THEN {currentTarget}
-    ELSE {ObservedAttempted, currentTarget}
+    (IF ObservedAttempted = "none" THEN {} ELSE {ObservedAttempted})
+        \cup (IF leadLive THEN {currentTarget} ELSE {})
 
 RetryTokenPresent ==
     \E t \in RetryScanTargets : amqInbox[t] > 0
 
 (* 1. Torn trailing line in inbox.jsonl from a writer dying mid-WriteAt
- * (internal/store/hubinbox.go:155-161, 184). Never affects already-synced
+ * (internal/store/hubinbox.go:158-161, 200, 219-231). Never affects already-synced
  * entries, and never returns accepted. *)
 AppendTornCrash ==
     /\ callerPc = "idle"
@@ -145,17 +158,19 @@ AppendTornCrash ==
     /\ tornTail' = TRUE
     /\ KeepRetryCtx
     /\ UNCHANGED <<
-        inboxEntry, accepted, acceptedHashes, sidecar,
+        leadLive, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget, callerPc,
         callerTarget, amqInFlight, amqSpawned, amqInbox, everSettledDelivered
        >>
 
 (* 2a. First accepted AppendHubInbox with a live target
- * (internal/store/hubinbox.go:125-195, hubinbox.go:223-240, hubsend.go:143-151).
- * Truncates any torn tail, syncs complete newline-terminated entry. *)
+ * (internal/store/hubinbox.go:133-216, hubsend.go:165-166).
+ * Truncates any torn tail, syncs complete newline-terminated entry. With no
+ * live lead a new message is refused before any append (hubsend.go:158-164). *)
 AppendFirstLive ==
     /\ callerPc = "idle"
     /\ inboxEntry = "none"
+    /\ leadLive
     /\ tornTail' = FALSE
     /\ inboxEntry' = "r1"
     /\ accepted' = TRUE
@@ -164,26 +179,26 @@ AppendFirstLive ==
     /\ callerTarget' = currentTarget
     /\ ResetRetryCtx
     /\ UNCHANGED <<
-        sidecar, sidecarAttemptedTarget, sidecarCorrupt, currentTarget,
+        leadLive, sidecar, sidecarAttemptedTarget, sidecarCorrupt, currentTarget,
         amqInFlight, amqSpawned, amqInbox, everSettledDelivered
        >>
 
-(* 3. Conflicting retry (different RequestHash / payload or caller) refused
+(* 3. Conflicting retry (a different Epic, Body, or InReplyTo) refused
  * with fault.Conflict "op_id_reused"
- * (internal/app/hubinbox.go:249-255, internal/app/hubsend.go:148-150). *)
+ * (internal/app/hubsend.go:121-124, 169-171). *)
 RetryConflictRefused ==
     /\ callerPc = "idle"
     /\ inboxEntry /= "none"
     /\ tornTail' = FALSE
     /\ KeepRetryCtx
     /\ UNCHANGED <<
-        inboxEntry, accepted, acceptedHashes, sidecar,
+        leadLive, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget, callerPc,
         callerTarget, amqInFlight, amqSpawned, amqInbox, everSettledDelivered
        >>
 
 (* 5a. Persist DeliveryAttempted before spawning AMQ
- * (internal/app/managed.go:275, hubinbox.go:338-348, hubsend.go:181-184). *)
+ * (internal/app/hubsend.go:213-216, store/hubinbox.go:463-489). *)
 NoteAttemptMark ==
     /\ callerPc = "ready_to_attempt"
     /\ sidecar' = "attempted"
@@ -192,19 +207,19 @@ NoteAttemptMark ==
     /\ callerPc' = "attempt_marked"
     /\ KeepRetryCtx
     /\ UNCHANGED <<
-        tornTail, inboxEntry, accepted, acceptedHashes, currentTarget,
+        leadLive, tornTail, inboxEntry, accepted, acceptedHashes, currentTarget,
         callerTarget, amqInFlight, amqSpawned, amqInbox, everSettledDelivered
        >>
 
 (* 5b. Persisting DeliveryAttempted fails: --op-id refuses to spawn AMQ
- * (internal/app/managed.go:277-283, internal/app/hubsend.go:185-187). *)
+ * (internal/app/hubsend.go:217-220). *)
 NoteAttemptFail ==
     /\ callerPc = "ready_to_attempt"
     /\ callerPc' = "idle"
     /\ callerTarget' = "none"
     /\ ResetRetryCtx
     /\ UNCHANGED <<
-        tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
+        leadLive, tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget,
         amqInFlight, amqSpawned, amqInbox, everSettledDelivered
        >>
@@ -216,13 +231,13 @@ ParentCrashBeforeAMQ ==
     /\ callerTarget' = "none"
     /\ ResetRetryCtx
     /\ UNCHANGED <<
-        tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
+        leadLive, tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget,
         amqInFlight, amqSpawned, amqInbox, everSettledDelivered
        >>
 
 (* 7. Spawn AMQ.Post subprocess carrying the durable Delivery token
- * (internal/app/managed.go:288, hubsend.go:204, gateway.go:338). *)
+ * (internal/app/hubsend.go:236, gateway.go:663-666). *)
 SpawnAMQPost ==
     /\ callerPc = "attempt_marked"
     /\ amqSpawned < 2
@@ -232,7 +247,7 @@ SpawnAMQPost ==
     /\ callerPc' = "amq_running"
     /\ KeepRetryCtx
     /\ UNCHANGED <<
-        tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
+        leadLive, tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget, callerTarget,
         amqInbox, everSettledDelivered
        >>
@@ -245,7 +260,7 @@ ParentCrashDuringAMQ ==
     /\ callerTarget' = "none"
     /\ ResetRetryCtx
     /\ UNCHANGED <<
-        tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
+        leadLive, tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget,
         amqInFlight, amqSpawned, amqInbox, everSettledDelivered
        >>
@@ -258,13 +273,13 @@ AMQChildFailClean ==
     /\ callerPc' = "post_failed_reconcile"
     /\ ResetRetryCtx
     /\ UNCHANGED <<
-        tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
+        leadLive, tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget, callerTarget,
         amqSpawned, amqInbox, everSettledDelivered
        >>
 
 (* 9b. AMQ child writes recipient inbox, then crashes before outbox/stdout
- * (internal/app/gateway.go:338-349, deliveredThenKilled scenario). *)
+ * (internal/app/gateway.go:666-678, deliveredThenKilled scenario). *)
 AMQChildDeliverInboxThenFail ==
     /\ callerPc = "amq_running"
     /\ amqInFlight[callerTarget] > 0
@@ -274,13 +289,13 @@ AMQChildDeliverInboxThenFail ==
     /\ callerPc' = "post_failed_reconcile"
     /\ ResetRetryCtx
     /\ UNCHANGED <<
-        tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
+        leadLive, tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget, callerTarget,
         amqSpawned, everSettledDelivered
        >>
 
 (* 9c. AMQ child delivers inbox + outbox and returns sent.ID != "" (or Env.post
- * recovers sent.ID from BoxSent at internal/app/gateway.go:342). *)
+ * recovers sent.ID from BoxSent at internal/app/gateway.go:671-673). *)
 AMQChildDeliverAndSucceed ==
     /\ callerPc = "amq_running"
     /\ amqInFlight[callerTarget] > 0
@@ -290,7 +305,7 @@ AMQChildDeliverAndSucceed ==
     /\ callerPc' = "post_delivered"
     /\ ResetRetryCtx
     /\ UNCHANGED <<
-        tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
+        leadLive, tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget, callerTarget,
         amqSpawned, everSettledDelivered
        >>
@@ -304,7 +319,7 @@ OrphanAMQDeliver(t) ==
     /\ amqInbox' = [amqInbox EXCEPT ![t] = @ + 1]
     /\ KeepRetryCtx
     /\ UNCHANGED <<
-        tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
+        leadLive, tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget, callerPc,
         callerTarget, amqSpawned, everSettledDelivered
        >>
@@ -316,41 +331,41 @@ OrphanAMQFail(t) ==
     /\ amqInFlight' = [amqInFlight EXCEPT ![t] = @ - 1]
     /\ KeepRetryCtx
     /\ UNCHANGED <<
-        tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
+        leadLive, tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget, callerPc,
         callerTarget, amqSpawned, amqInbox, everSettledDelivered
        >>
 
 (* 11a. Post-error reconciliation finds delivered copy in mailbox
- * (internal/app/managed.go:290-292, internal/app/hubsend.go:207-211). *)
+ * (internal/app/hubsend.go:238-243). *)
 PostFailRecover ==
     /\ callerPc = "post_failed_reconcile"
     /\ amqInbox[callerTarget] > 0
     /\ callerPc' = "post_delivered"
     /\ KeepRetryCtx
     /\ UNCHANGED <<
-        tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
+        leadLive, tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget, callerTarget,
         amqInFlight, amqSpawned, amqInbox, everSettledDelivered
        >>
 
 (* 11b. Post-error reconciliation sees mailbox read error (uncertain = TRUE):
  * keeps DeliveryAttempted intact on disk
- * (internal/app/managed.go:293-294, internal/app/hubsend.go:213-215). *)
+ * (internal/app/hubsend.go:244-246: no clear when uncertain). *)
 PostFailUncertain ==
     /\ callerPc = "post_failed_reconcile"
     /\ callerPc' = "idle"
     /\ callerTarget' = "none"
     /\ ResetRetryCtx
     /\ UNCHANGED <<
-        tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
+        leadLive, tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget,
         amqInFlight, amqSpawned, amqInbox, everSettledDelivered
        >>
 
 (* 11c. Post-error reconciliation confirms clean negative after AMQ exited:
  * ClearHubInboxAttempt removes DeliveryAttempted sidecar
- * (internal/app/managed.go:298, hubsend.go:214, store/hubinbox.go:353-366). *)
+ * (internal/app/hubsend.go:245-247, store/hubinbox.go:491-505). *)
 PostFailCleanNegativeClear ==
     /\ callerPc = "post_failed_reconcile"
     /\ amqInbox[callerTarget] = 0
@@ -363,12 +378,12 @@ PostFailCleanNegativeClear ==
     /\ callerTarget' = "none"
     /\ ResetRetryCtx
     /\ UNCHANGED <<
-        tornTail, inboxEntry, accepted, acceptedHashes, sidecarCorrupt,
+        leadLive, tornTail, inboxEntry, accepted, acceptedHashes, sidecarCorrupt,
         currentTarget, amqInFlight, amqSpawned, amqInbox, everSettledDelivered
        >>
 
 (* 12a. Persist DeliveryDelivered sidecar after delivery
- * (internal/app/managed.go:351, hubinbox.go:383-400, hubsend.go:225-231). *)
+ * (internal/app/hubsend.go:257-262, store/hubinbox.go:463-489). *)
 NoteDeliveryDelivered ==
     /\ callerPc = "post_delivered"
     /\ sidecar' = "delivered"
@@ -378,7 +393,7 @@ NoteDeliveryDelivered ==
     /\ callerTarget' = "none"
     /\ ResetRetryCtx
     /\ UNCHANGED <<
-        tornTail, inboxEntry, accepted, acceptedHashes,
+        leadLive, tornTail, inboxEntry, accepted, acceptedHashes,
         sidecarAttemptedTarget, currentTarget, amqInFlight, amqSpawned,
         amqInbox
        >>
@@ -391,7 +406,7 @@ NoteDeliverySidecarFail ==
     /\ callerTarget' = "none"
     /\ ResetRetryCtx
     /\ UNCHANGED <<
-        tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
+        leadLive, tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget,
         amqInFlight, amqSpawned, amqInbox, everSettledDelivered
        >>
@@ -402,6 +417,7 @@ RotateTarget ==
     /\ callerPc = "idle"
     /\ currentTarget = "t1"
     /\ currentTarget' = "t2"
+    /\ leadLive' = TRUE
     /\ KeepRetryCtx
     /\ UNCHANGED <<
         tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
@@ -409,9 +425,36 @@ RotateTarget ==
         amqInFlight, amqSpawned, amqInbox, everSettledDelivered
        >>
 
+(* 13b. The lead leaves (its pane closed, its lease released) at any point:
+ * its mailbox, with any relay already in it, stays. A command that reads
+ * liveLead after this sees no live lead (hubsend.go:132, liveLead at 289). *)
+LeadDeparts ==
+    /\ leadLive
+    /\ leadLive' = FALSE
+    /\ UNCHANGED <<
+        tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
+        sidecarAttemptedTarget, sidecarCorrupt, currentTarget, callerPc,
+        callerTarget, reconcileOutcome, retryObsSidecar, retryTrueSidecar,
+        retrySidecarCorrupt, attemptIsRetry, retryLeadLive, amqInFlight,
+        amqSpawned, amqInbox, everSettledDelivered
+       >>
+
+(* 13c. The lead is revived under its own handle (`corex epic revive`). *)
+LeadRevives ==
+    /\ callerPc = "idle"
+    /\ ~leadLive
+    /\ leadLive' = TRUE
+    /\ UNCHANGED <<
+        tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
+        sidecarAttemptedTarget, sidecarCorrupt, currentTarget, callerPc,
+        callerTarget, reconcileOutcome, retryObsSidecar, retryTrueSidecar,
+        retrySidecarCorrupt, attemptIsRetry, retryLeadLive, amqInFlight,
+        amqSpawned, amqInbox, everSettledDelivered
+       >>
+
 (* 14. Optional fault: existing sidecar file becomes unreadable or corrupt
- * (readJSON returns sidecarErr != nil; store/hubinbox.go:245,273,
- * hubinbox.go:256, hubsend.go:156). *)
+ * (readJSON returns sidecarErr != nil; store/hubinbox.go:355-386, 442-461,
+ * hubsend.go:177, 387). *)
 CorruptSidecar ==
     /\ AllowSidecarError
     /\ callerPc = "idle"
@@ -420,14 +463,14 @@ CorruptSidecar ==
     /\ sidecarCorrupt' = TRUE
     /\ KeepRetryCtx
     /\ UNCHANGED <<
-        tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
+        leadLive, tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, currentTarget, callerPc, callerTarget,
         amqInFlight, amqSpawned, amqInbox, everSettledDelivered
        >>
 
 (* 15a. Retry sees settled sidecar (DeliveryDelivered) ->
  * replays immediately without scanning mailboxes or calling AMQ
- * (internal/app/hubinbox.go:257-259, internal/app/hubsend.go:157-163). *)
+ * (internal/app/hubsend.go:117-128 via settledRelay at 382-392, and 177-184). *)
 RetryReplaySettled ==
     /\ callerPc = "idle"
     /\ inboxEntry = "r1"
@@ -435,13 +478,13 @@ RetryReplaySettled ==
     /\ tornTail' = FALSE
     /\ KeepRetryCtx
     /\ UNCHANGED <<
-        inboxEntry, accepted, acceptedHashes, sidecar,
+        leadLive, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget, callerPc,
         callerTarget, amqInFlight, amqSpawned, amqInbox, everSettledDelivered
        >>
 
-(* 15b. Retry mailbox reconciliation step (findDeliveredByToken at hubinbox.go:281,
- * relayedAlready at hubsend.go:170): records observed sidecar, true on-disk
+(* 15b. Retry mailbox reconciliation step (relayedAlready at hubsend.go:193,
+ * defined at 311): records observed sidecar, true on-disk
  * sidecar, sidecarErr state, and mailbox scan outcome before deciding. *)
 RetryReconcileFound ==
     /\ callerPc = "idle"
@@ -454,9 +497,10 @@ RetryReconcileFound ==
     /\ retryTrueSidecar' = sidecar
     /\ retrySidecarCorrupt' = sidecarCorrupt
     /\ attemptIsRetry' = TRUE
+    /\ retryLeadLive' = leadLive
     /\ tornTail' = FALSE
     /\ UNCHANGED <<
-        inboxEntry, accepted, acceptedHashes, sidecar,
+        leadLive, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget, callerTarget,
         amqInFlight, amqSpawned, amqInbox, everSettledDelivered
        >>
@@ -471,9 +515,10 @@ RetryReconcileUncertain ==
     /\ retryTrueSidecar' = sidecar
     /\ retrySidecarCorrupt' = sidecarCorrupt
     /\ attemptIsRetry' = TRUE
+    /\ retryLeadLive' = leadLive
     /\ tornTail' = FALSE
     /\ UNCHANGED <<
-        inboxEntry, accepted, acceptedHashes, sidecar,
+        leadLive, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget, callerTarget,
         amqInFlight, amqSpawned, amqInbox, everSettledDelivered
        >>
@@ -489,15 +534,16 @@ RetryReconcileCleanNegative ==
     /\ retryTrueSidecar' = sidecar
     /\ retrySidecarCorrupt' = sidecarCorrupt
     /\ attemptIsRetry' = TRUE
+    /\ retryLeadLive' = leadLive
     /\ tornTail' = FALSE
     /\ UNCHANGED <<
-        inboxEntry, accepted, acceptedHashes, sidecar,
+        leadLive, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget, callerTarget,
         amqInFlight, amqSpawned, amqInbox, everSettledDelivered
        >>
 
 (* 16a. Retry decision: token found in mailbox -> persist DeliveryDelivered and
- * replay without resending (hubinbox.go:272-300, hubsend.go:165-175). *)
+ * replay without resending (hubsend.go:193-203). *)
 RetryRecoverFromMailbox ==
     /\ callerPc = "retry_reconciled"
     /\ reconcileOutcome = "found"
@@ -508,13 +554,13 @@ RetryRecoverFromMailbox ==
     /\ callerTarget' = "none"
     /\ ResetRetryCtx
     /\ UNCHANGED <<
-        tornTail, inboxEntry, accepted, acceptedHashes,
+        leadLive, tornTail, inboxEntry, accepted, acceptedHashes,
         sidecarAttemptedTarget, currentTarget, amqInFlight, amqSpawned,
         amqInbox
        >>
 
 (* 16b. Retry decision: mailbox reconciliation returned uncertain = TRUE ->
- * refuse auto-resend (hubinbox.go:301-306, hubsend.go:176-179). *)
+ * refuse auto-resend (hubsend.go:204-206). *)
 RetryRefuseUncertain ==
     /\ callerPc = "retry_reconciled"
     /\ reconcileOutcome = "uncertain"
@@ -522,13 +568,13 @@ RetryRefuseUncertain ==
     /\ callerTarget' = "none"
     /\ ResetRetryCtx
     /\ UNCHANGED <<
-        tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
+        leadLive, tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget,
         amqInFlight, amqSpawned, amqInbox, everSettledDelivered
        >>
 
 (* 16c. Retry decision: clean negative, but observed DeliveryAttempted ->
- * refuse auto-resend (hubinbox.go:311-316, hubsend.go:181-184). *)
+ * refuse auto-resend (hubsend.go:204-206). *)
 RetryRefuseAttempted ==
     /\ callerPc = "retry_reconciled"
     /\ reconcileOutcome = "clean_negative"
@@ -537,14 +583,14 @@ RetryRefuseAttempted ==
     /\ callerTarget' = "none"
     /\ ResetRetryCtx
     /\ UNCHANGED <<
-        tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
+        leadLive, tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget,
         amqInFlight, amqSpawned, amqInbox, everSettledDelivered
        >>
 
 (* 16d. Retry decision: clean negative, but sidecar read returned sidecarErr != nil
  * / DeliveryUncertain -> fail closed and refuse auto-resend
- * (store/hubinbox.go:248-249, 327-342, hubinbox.go:311-316, hubsend.go:156, 181-184). *)
+ * (store/hubinbox.go:442-461, hubsend.go:177, 190-191, 204-206). *)
 RetryRefuseSidecarError ==
     /\ callerPc = "retry_reconciled"
     /\ reconcileOutcome = "clean_negative"
@@ -553,24 +599,45 @@ RetryRefuseSidecarError ==
     /\ callerTarget' = "none"
     /\ ResetRetryCtx
     /\ UNCHANGED <<
-        tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
+        leadLive, tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget,
         amqInFlight, amqSpawned, amqInbox, everSettledDelivered
        >>
 
 (* 16e. Retry decision: clean negative, readable sidecar genuinely absent
  * (sidecarErr == nil, DeliveryPending) -> proceed to live AMQ delivery
- * (hubinbox.go:311-317, hubsend.go:181-186). *)
+ * (hubsend.go:204-216). *)
 RetryAllowPendingLive ==
     /\ callerPc = "retry_reconciled"
     /\ reconcileOutcome = "clean_negative"
     /\ retryObsSidecar = "absent"
     /\ ~retrySidecarCorrupt
+    /\ retryLeadLive
     /\ callerPc' = "ready_to_attempt"
     /\ callerTarget' = currentTarget
     /\ KeepRetryCtx
     /\ UNCHANGED <<
-        tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
+        leadLive, tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
+        sidecarAttemptedTarget, sidecarCorrupt, currentTarget,
+        amqInFlight, amqSpawned, amqInbox, everSettledDelivered
+       >>
+
+(* 16f. Retry decision: clean negative, readable sidecar genuinely absent,
+ * but no live lead -> the entry was never sent, and it waits for a live
+ * lead: no send (hubsend.go:209-212). 16e and 16f decide on the lead the
+ * call read once (lead, leadErr at hubsend.go:132), captured when it
+ * reconciled: a departure after that read changes neither. *)
+RetryRefuseNoLiveLead ==
+    /\ callerPc = "retry_reconciled"
+    /\ reconcileOutcome = "clean_negative"
+    /\ retryObsSidecar = "absent"
+    /\ ~retrySidecarCorrupt
+    /\ ~retryLeadLive
+    /\ callerPc' = "idle"
+    /\ callerTarget' = "none"
+    /\ ResetRetryCtx
+    /\ UNCHANGED <<
+        leadLive, tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget,
         amqInFlight, amqSpawned, amqInbox, everSettledDelivered
        >>
@@ -602,6 +669,8 @@ Next ==
     \/ NoteDeliveryDelivered
     \/ NoteDeliverySidecarFail
     \/ RotateTarget
+    \/ LeadDeparts
+    \/ LeadRevives
     \/ CorruptSidecar
     \/ RetryReplaySettled
     \/ RetryReconcileFound
@@ -612,6 +681,7 @@ Next ==
     \/ RetryRefuseAttempted
     \/ RetryRefuseSidecarError
     \/ RetryAllowPendingLive
+    \/ RetryRefuseNoLiveLead
     \/ Done
 
 Spec == Init /\ [][Next]_vars
@@ -634,10 +704,12 @@ TypeOK ==
     /\ retryTrueSidecar \in {"none"} \cup SidecarStates
     /\ retrySidecarCorrupt \in BOOLEAN
     /\ attemptIsRetry \in BOOLEAN
+    /\ retryLeadLive \in BOOLEAN
     /\ amqInFlight \in [Targets -> 0..2]
     /\ amqSpawned \in 0..2
     /\ amqInbox \in [Targets -> 0..2]
     /\ everSettledDelivered \in BOOLEAN
+    /\ leadLive \in BOOLEAN
 
 (* Invariant 1: No silent drop on accepted write.
  * Once AppendHubInbox syncs an entry and returns accepted, it stays durable in
@@ -674,7 +746,7 @@ NoDuplicateAMQDelivery ==
 
 (* Invariant 5: Every AMQ.Post spawn (including retries after a clean failure)
  * is guarded by a freshly persisted, readable DeliveryAttempted sidecar whose
- * AttemptedTo matches the caller's target (managed.go:272-288, hubsend.go:181-204). *)
+ * AttemptedTo matches the caller's target (hubsend.go:213-236). *)
 AttemptMarkerPrecedesAMQ ==
     callerPc \in {"attempt_marked", "amq_running"} =>
         /\ sidecar = "attempted"

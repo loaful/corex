@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -246,6 +247,75 @@ func TestStreamTellsTheSessionsChanges(t *testing.T) {
 			t.Fatalf("frame %d: seq %v stream %v", i, f["seq"], f["stream"])
 		}
 	}
+}
+
+// A filesystem stamps a directory's modification time coarsely (a kernel
+// tick on Linux, a second on some), so a write right after the stream read
+// the agents can leave the stamp it saw unchanged. The stream must still
+// tell that write: here the stamp is pinned when the stream starts and put
+// back after a departure written while the snapshot's write is held, so
+// before the stream's tickers start, as a write in the same filesystem tick
+// would leave it.
+func TestStreamTellsAWriteTheStampHides(t *testing.T) {
+	e, _ := eventsWorld(t)
+	sc := Scope{Kind: ScopeSession, Server: "unix:///fake.sock", SessionID: "session:s"}
+	dirs := []string{filepath.Join(e.Paths.Home, "identities"), filepath.Join(e.Paths.Home, "leases")}
+	pinned := time.Now()
+	pin := func() {
+		t.Helper()
+		for _, d := range dirs {
+			if err := os.Chtimes(d, pinned, pinned); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	pin()
+	out := &syncBuffer{}
+	w := &heldWriter{w: out, written: make(chan struct{}), release: make(chan struct{})}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = e.Stream(ctx, w, sc, StreamTicks{Local: 15 * time.Millisecond, Rex: time.Hour, Heartbeat: time.Hour})
+	}()
+	t.Cleanup(func() { w.let(); cancel(); <-done })
+	select {
+	case <-w.written: // the snapshot, read at the pinned stamp
+	case <-time.After(3 * time.Second):
+		t.Fatal("no snapshot")
+	}
+
+	rec := seedOf(recordNamed(t, e, "pi-01"))
+	gone := time.Now().UTC()
+	rec.DepartedAt, rec.DepartReason = &gone, "block_gone"
+	if err := putSeed(e.Store, rec); err != nil {
+		t.Fatal(err)
+	}
+	pin()
+	w.let()
+	await(t, out, "the departure", func(f map[string]any) bool {
+		return f["type"] == "upsert" && f["key"] == "pi-01" && field(f, "value", "lifecycle", "state") == "departed"
+	})
+}
+
+// heldWriter holds its first write (a stream's snapshot) open until let,
+// once written says it reached w. Cleanup lets it too, so a test that fails
+// while it is held still stops its stream.
+type heldWriter struct {
+	w                io.Writer
+	once, freed      sync.Once
+	written, release chan struct{}
+}
+
+func (h *heldWriter) let() { h.freed.Do(func() { close(h.release) }) }
+
+func (h *heldWriter) Write(p []byte) (int, error) {
+	n, err := h.w.Write(p)
+	h.once.Do(func() {
+		close(h.written)
+		<-h.release
+	})
+	return n, err
 }
 
 func TestStreamOfATab(t *testing.T) {

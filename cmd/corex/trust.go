@@ -96,6 +96,7 @@ func trustGrant(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 			continue
 		}
 		items = append(items, map[string]any{"dir": r.Dir, "root": r.Root, "status": "granted", "source": r.Source, "claude": r.Claude, "codex": r.Codex})
+		res.Warnings = appendUnlogged(res.Warnings, "granted", r.Root, r.Unlogged)
 	}
 	res.Data = map[string]any{"items": items, "total": len(items), "truncated": false, "dry_run": in.DryRun()}
 	if first != nil && !slices.ContainsFunc(items, func(it map[string]any) bool { return it["status"] != "failed" }) {
@@ -173,7 +174,7 @@ func trustRevoke(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 			continue
 		}
 		items = append(items, revocationItem(r, in.DryRun()))
-		res.Warnings = appendUnlogged(res.Warnings, r)
+		res.Warnings = appendUnlogged(res.Warnings, "revoked", r.Root, r.Unlogged)
 	}
 	res.Data = map[string]any{"items": items, "total": len(items), "truncated": false, "dry_run": in.DryRun()}
 	if first != nil && !slices.ContainsFunc(items, func(it map[string]any) bool { return it["status"] != "failed" }) {
@@ -191,13 +192,14 @@ func revokeFault(err error) error {
 	return err
 }
 
-// appendUnlogged warns of a revoke that was done but that logs/trust.log
-// lacks: the command still succeeds, since retrying would find no grant.
-func appendUnlogged(w []string, r trust.Revocation) []string {
-	if r.Unlogged == "" {
+// appendUnlogged warns of a grant or revoke (done names which) of root
+// that was done but that logs/trust.log lacks, for the reason unlogged:
+// the command still succeeds, since the stores already say what it did.
+func appendUnlogged(w []string, done, root, unlogged string) []string {
+	if unlogged == "" {
 		return w
 	}
-	return append(w, "revoked "+r.Root+", but logs/trust.log did not record it: "+r.Unlogged)
+	return append(w, done+" "+root+", but logs/trust.log did not record it: "+unlogged)
 }
 
 // revocationItem is one revoked grant as trust revoke and trust root remove
@@ -274,7 +276,7 @@ func trustRootRemove(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	res := rootsResult(rm.Roots, in.DryRun())
 	grants := []map[string]any{}
 	for _, r := range rm.Grants {
-		res.Warnings = appendUnlogged(res.Warnings, r)
+		res.Warnings = appendUnlogged(res.Warnings, "revoked", r.Root, r.Unlogged)
 		if revoke {
 			grants = append(grants, revocationItem(r, in.DryRun()))
 		} else {

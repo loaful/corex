@@ -3,8 +3,9 @@ name: verify-hub-inbox
 description: >
   Model-check corex's Operator-to-lead relay (`hub send` /
   `hub reply` with --op-id): Hub inbox durability and crash recovery, with
-  TLA+, whenever editing internal/store/hubinbox.go, internal/app/hubsend.go,
-  or the relay's post path in internal/app/gateway.go.
+  TLA+, whenever editing internal/store/hubinbox.go, the dedupe-key lookup in
+  internal/store/hubinbox_index.go, internal/app/hubsend.go, or the relay's
+  post path in internal/app/gateway.go.
 ---
 
 # Verify the Hub Inbox Relay
@@ -13,21 +14,25 @@ Run the TLA+ model checker (`./formal/hub-inbox/check.sh`) whenever a change tou
 
 ## Sync Record
 
-- **Sync commit:** `bfce491612a66566f6f2ddd3649cd089fc0cb867`
+- **Sync commit:** `1d00eee742327a265cd794e1b8adcea707ba5b8c`
 - **Covered files and functions:**
-  - `internal/store/hubinbox.go`: `DeliveryUncertain`, `AppendHubInbox`, `LockHubInboxOp`, `HubInbox`, `normalizeHubInboxDelivery`, `HubInboxDelivery`, `PutHubInboxDelivery`, `ClearHubInboxAttempt`
-  - `internal/app/hubsend.go`: `SendToLead`, `relayedAlready`
+  - `internal/store/hubinbox.go`: `DeliveryUncertain`, `AppendHubInbox`, `LockHubInboxOp`, `HubInbox`, `HubInboxByKey`, `resolveHubInboxDelivery`, `normalizeHubInboxDelivery`, `HubInboxDelivery`, `PutHubInboxDelivery`, `ClearHubInboxAttempt`
+  - `internal/store/hubinbox_index.go`: `openHubInboxIndexer`, `hubInboxIndexer.byKey`, `hubInboxIndexer.add`, `hubInboxIndexer.openKeys` (the append's dedupe-key lookup), `readHubInboxKey` (`HubInboxByKey`'s)
+  - `internal/app/hubsend.go`: `SendToLead`, `settledRelay`, `relayedAlready`
   - `internal/app/gateway.go`: `Env.post` (AMQ.Post and outbox recovery)
 
-`SendToLead` replays an `--op-id` relay whose sidecar is already `DeliveryDelivered` (`settledRelay`) before it requires a live lead, and with no live lead a retry of an entry already kept still runs the mailbox reconciliation over the sidecar's `AttemptedTo` (found: replay; unresolved: fail closed; never attempted: no send). The model has no lead liveness: these are its existing replay and reconciliation steps over a smaller scan set, and they add no AMQ spawn.
+`SendToLead` replays an `--op-id` relay whose sidecar is already `DeliveryDelivered` (`settledRelay`) before it requires a live lead, and with no live lead a retry of an entry already kept still runs the mailbox reconciliation over the sidecar's `AttemptedTo` alone (found: replay; unresolved: fail closed; never attempted: no send), while a new message is refused before any append. The model's `leadLive` follows this: the lead departs at any point and is revived (`LeadDeparts`, `LeadRevives`, or `RotateTarget` under another handle), `RetryScanTargets` adds the live lead only while there is one (so an unreadable sidecar with no live lead scans nothing and fails closed), and `AppendFirstLive` and `RetryAllowPendingLive` need a live lead (`RetryRefuseNoLiveLead` otherwise). A retry decides on the lead its one `liveLead` read found (`retryLeadLive`, captured when it reconciles), so a departure after that read still lets it attempt, as in Go.
+
+Since `bfce491`, the record's previous sync commit, the relay's indivisible steps are unchanged: `AppendHubInbox` still cuts a torn line, appends, and syncs before it returns accepted, now finding a dedupe key through the index rather than by reading the whole log (assumed complete, under Bounds below); `SendToLead` reads the kept entry through `HubInboxByKey`; `Env.post` also binds the outbox recovery to the recipients and content digest, which only turns some recovered sends into the post-failure reconciliation the model already has. At the new sync commit `HubInboxRelay.tla` gains the lead's liveness above (review S4-1 of OWL-56: the model scanned the current lead's mailbox even when it had left) and cites the Go lines of 1d00eee.
 
 The Epic's own Hub inbox rows (hand-backs, `waiting_on_the_human`, `lead_departed`) carry no op id and no delivery sidecar: they are kept once by their dedupe key and covered by Go tests (`internal/app/hubinbox_test.go`, `internal/app/hub_attention_test.go`), not by this model.
 
 Before relying on a pass, check whether covered files changed after the sync commit:
 
 ```sh
-git diff --stat bfce491612a66566f6f2ddd3649cd089fc0cb867..HEAD -- \
-  internal/store/hubinbox.go internal/app/hubsend.go internal/app/gateway.go
+git diff --stat 1d00eee742327a265cd794e1b8adcea707ba5b8c..HEAD -- \
+  internal/store/hubinbox.go internal/store/hubinbox_index.go \
+  internal/app/hubsend.go internal/app/gateway.go
 ```
 
 If any covered file changed, update `formal/hub-inbox/HubInboxRelay.tla` to match the new indivisible Go steps first, then advance the sync commit above only after confirming the model faithfully describes the code at the new commit.
@@ -74,3 +79,4 @@ When `./formal/hub-inbox/check.sh` reports a new violation:
 
 - **Bounds:** one `(Hub, "operator", opID)` scope, two normalized requests (`"r1"`, `"r2"`), two delivery targets (`"t1"`, `"t2"`: the lead revived under another handle), and `amqSpawned <= 2`.
 - **Out of scope:** JSON marshaling and `HubInboxMaxLine` byte limits (covered by Go unit tests in `internal/store/hubinbox_test.go`), and OS/filesystem violations of `flock` or atomic rename semantics.
+- **Assumed, not modeled: the dedupe-key index is complete within a boot.** `AppendHubInbox` and `HubInboxByKey` find an op id's entry through `inbox.keys` (`internal/store/hubinbox_index.go`), not by reading the whole log, so `UniqueRequestHashPerOpScope` and `NoDuplicateAMQDelivery` rest on a miss there meaning the entry is absent. The index is unsynced and derived: its design (the comment at the top of `hubinbox_index.go`) relies on the page cache showing every process a writer's writes in the order made, so a whole last ref or slot proves those before it; each header names its boot, and an index of another boot is rebuilt from the log; an append rebuilds the key table when it does not hold the last ref. Index writes lost out of that order within one boot (a forced unmount, a network or FUSE filesystem) or a partial restore of `inbox.keys` are OS/filesystem violations like those above. The model's `inboxEntry` is that lookup's answer. Go tests in `internal/store/hubinbox_index_test.go` cover the rebuilds.

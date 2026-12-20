@@ -91,6 +91,10 @@ type streamer struct {
 
 	recs      []agent
 	recsStamp time.Time
+	// recsSettled is whether recsStamp was already older than
+	// stampGranularity when recs were read, so that no later write can
+	// leave the same stamp.
+	recsSettled bool
 
 	// panel is the panel's state when the stream is `panel --json`'s; nil
 	// for `events --json`.
@@ -268,19 +272,29 @@ func (s *streamer) next(typ string) envelope {
 
 func (s *streamer) emit(frame any) error { return s.enc.Encode(frame) }
 
-// held are the agents in scope. They are reread only when their identities
-// or leases changed: every write renames a file into their directory.
+// stampGranularity bounds how coarsely a filesystem stamps a directory's
+// modification time: a kernel tick on Linux, a second on HFS+ or ext3, two
+// on FAT. Two writes that close together can leave the same stamp.
+const stampGranularity = 2 * time.Second
+
+// held are the agents in scope. They are reread when their identities or
+// leases changed (every write renames a file into their directory and so
+// moves its stamp), and while the stamp they were read at is too recent to
+// tell a later write apart: one in the same filesystem tick leaves it as
+// it was. The stamp is the filesystem's, so it is compared to the wall
+// clock, not to Env.Now.
 func (s *streamer) held() ([]agent, error) {
+	readAt := time.Now()
 	stamp, err := s.e.Store.AgentsChanged()
 	if err != nil {
 		return nil, err
 	}
-	if s.recs == nil || stamp.IsZero() || !stamp.Equal(s.recsStamp) {
+	if s.recs == nil || !s.recsSettled || stamp.IsZero() || !stamp.Equal(s.recsStamp) {
 		recs, err := s.e.agents()
 		if err != nil {
 			return nil, err
 		}
-		s.recs, s.recsStamp = recs, stamp
+		s.recs, s.recsStamp, s.recsSettled = recs, stamp, stamp.Before(readAt.Add(-stampGranularity))
 	}
 	var out []agent
 	for _, r := range s.recs {

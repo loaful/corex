@@ -533,7 +533,10 @@ func (s Store) ForgetIdentity(h core.Handle) error {
 
 // AgentsChanged is when an identity or a lease was last written or removed:
 // the newer modification time of their directories, which every write moves
-// because it renames a file into place. Zero when neither exists yet.
+// because it renames a file into place. The filesystem stamps it coarsely,
+// so two writes in one of its ticks leave the same stamp: an unchanged
+// stamp proves nothing was written only once it is older than that tick.
+// Zero when neither exists yet.
 func (s Store) AgentsChanged() (time.Time, error) {
 	var newest time.Time
 	for _, dir := range []string{s.P.identities(), s.P.leases()} {

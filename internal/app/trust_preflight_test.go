@@ -88,6 +88,41 @@ func TestOpenEpicTrustRootAutoGrantsAnOriginlessRepo(t *testing.T) {
 	}
 }
 
+// A grant a root makes on first need that logs/trust.log cannot record
+// still lets the Epic start, and says so in the diagnostics (the CLI's
+// warnings): the grant is done, its log line is not.
+func TestOpenEpicTrustRootAutoGrantUnloggedIsAWarning(t *testing.T) {
+	e, term, loc, goal := openEpicWorld(t)
+	side, _ := filepath.EvalSymlinks(t.TempDir())
+	repo := gitRepo(t, side, "me-cli")
+	if _, err := e.trustGate().AddRoots(context.Background(), side); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(e.Paths.Logs(), "trust.log"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var diag strings.Builder
+	was := Diagnostics
+	Diagnostics = &diag
+	t.Cleanup(func() { Diagnostics = was })
+	adoptPane(t, e, "block:epic-1-1", "claude-03", implementerRole)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	op, err := e.ResolveOperator(locEnv(loc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.OpenEpicFor(ctx, op, EpicRequest{Name: "x", Dir: repo, Goal: goal}); err != nil {
+		t.Fatal(err)
+	}
+	if len(term.sessions_) != 1 || !claudeTrusts(t, e, repo) {
+		t.Fatalf("sessions %v, trusted %v", term.sessions_, claudeTrusts(t, e, repo))
+	}
+	if !strings.Contains(diag.String(), "granted "+repo+", but logs/trust.log did not record it") {
+		t.Errorf("diagnostics %q", diag.String())
+	}
+}
+
 // A summon start into an untrusted repository launches nothing and holds no
 // reservation; under a declared root it is granted and starts, for the
 // harness it starts (Codex's store too).
