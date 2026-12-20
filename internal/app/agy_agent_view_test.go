@@ -54,6 +54,15 @@ func TestAnAgyAgentViewConversationKeepsThePanesIdentity(t *testing.T) {
 	if _, err := caller("first"); err != nil {
 		t.Errorf("the first conversation after its own hook: %v", err)
 	}
+	// Its turn ends with no Stop (Esc with a background task running): agy's
+	// idle title for it settles the turn its hook opened.
+	if tr, ok, err := e.Store.Turn(rec.Handle); err != nil || !ok || tr.Phase != core.TurnWorking || tr.SessionID != "first" {
+		t.Fatalf("the first conversation's turn: %+v ok=%v err=%v", tr, ok, err)
+	}
+	e.PaneTitle(loc, core.Agy, PaneTitleInput{Cwd: "/w/proj", AgentState: "idle", ConversationID: "first"})
+	if tr, _, err := e.Store.Turn(rec.Handle); err != nil || tr.Phase != core.TurnIdle {
+		t.Errorf("agy's idle title for the first conversation left its turn %+v, %v", tr, err)
+	}
 	// A conversation no hook adopted (a subagent) has no identity.
 	if _, err := caller("never-adopted"); err == nil || !strings.Contains(err.Error(), "has no AMQ identity") {
 		t.Errorf("an unadopted conversation: %v", err)
