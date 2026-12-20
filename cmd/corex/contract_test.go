@@ -398,7 +398,7 @@ func TestOperatorGuard(t *testing.T) {
 	t.Setenv("COREX_AMQ", stub)
 	var gated []*cli.Command
 	for _, cmd := range registry().Commands {
-		if cmd.Guard == cli.GuardOperator || cmd.Guard == cli.GuardOperatorOrSelf {
+		if cmd.Guard == cli.GuardOperator || cmd.Guard == cli.GuardOperatorOrSelf || cmd.Guard == cli.GuardOperatorOrMember {
 			gated = append(gated, cmd)
 		}
 	}
@@ -491,16 +491,21 @@ func TestOperatorGuard(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	self := func(c *cli.Command) bool { return c.Guard == cli.GuardOperatorOrSelf }
+	// Any live agent of the Epic reads its grant (epic grant); only its lead
+	// reads its view (epic show).
+	member := func(c *cli.Command) bool { return c.Guard == cli.GuardOperatorOrMember }
+	self := func(c *cli.Command) bool { return c.Guard == cli.GuardOperatorOrSelf || member(c) }
 	t.Setenv("REX_BLOCK", "block:worker")
-	refused("an Epic worker's pane", "operator_only", nil)
+	refused("an Epic worker's pane", "operator_only", member)
+	admitted("an Epic worker reading its own Epic's grant", member)
 	// The reviewer of this Epic crashed: its record is gone from the live
 	// ones, and the session's records still make its no-role agent an Epic's.
 	if _, err := s.ReleaseLease("claude-03", 1, store.Departure{Reason: store.DepartSessionEnd, At: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("REX_BLOCK", "block:norole")
-	refused("a no-role agent of an Epic whose reviewer crashed", "operator_only", nil)
+	refused("a no-role agent of an Epic whose reviewer crashed", "operator_only", member)
+	admitted("a no-role agent of an Epic reading its own Epic's grant", member)
 	t.Setenv("REX_BLOCK", "block:worker")
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "nested-claude-p")
 	refused("an unadopted session nested in a worker's pane", "operator_only", nil)

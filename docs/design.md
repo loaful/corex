@@ -2363,9 +2363,10 @@ is refused; an unadopted session named beside an adopted one (a nested
 `claude -p`) is refused; a walk up the process tree that stopped at its bound
 is refused; with no HOME there are no records, and that is refused too. Every
 refusal is `guard_denied` (exit 6, `operator_only` or `delegated`). `epic
-show` and `epic grant` also admit an Epic's own lead
-(`GuardOperatorOrSelf`), whose read stays pinned to its own session
-(`viewReader`, `mayReadGrant`). A personal agent's scope is its own Hub's (or
+show` also admits an Epic's own lead (`GuardOperatorOrSelf`), and `epic
+grant` any live agent of the Epic, its lead, architects, reviewers, and
+implementers alike (`GuardOperatorOrMember`, `epicMember`); either read stays
+pinned to the caller's own session (`viewReader`, `mayReadGrant`). A personal agent's scope is its own Hub's (or
 session's) links, as before; any other Operator's is the Hub `--hub` names,
 else the default Hub (`cockpitScope`). The human-only commands
 (`trust grant`, `trust root add|remove`, `hub add|remove`, `install
@@ -2407,8 +2408,10 @@ at a trailing line with no newline; the next writer cuts such a line off.
   `lead_flag_<reason>`, capped at 3 per external input under
   `LockEpicLifecycle` + `refuseClosed`), verified live Epic-agent guard
   refusals caught at the CLI registry guard branch (subject `guard_denied`,
-  store-only with no arguments; none for a `--dry-run`, or for an `--input`
-  the guard refused before reading, `-` or `@FILE`, which may be one), advisory repeated forced Stops on a Claude
+  store-only with no arguments; none for a `--dry-run`, for a read-only
+  command, whose refusal changed nothing and is answered to its caller, or
+  for an `--input` the guard refused before reading, `-` or `@FILE`, which
+  may be one), advisory repeated forced Stops on a Claude
   Code lead within one prompt generation (subject `stop_thrash`, flushed via
   `keepStopThrash` under `LockEpicLifecycle` + `refuseClosed`; advisory only,
   never halts the turn), and the session lead's fresh stall, turn error, and

@@ -76,9 +76,12 @@ func registry() *cli.Registry {
 			ApproverGate: app.ApproverGate,
 			ProducerGate: app.ProducerGate,
 			OnGuardDenied: func(ctx context.Context, cmd *cli.Command, in cli.Input, getenv func(string) string, err *fault.Error) *fault.Error {
-				// A preview, or a command whose refusal writes no state,
-				// keeps no row; the refusal's hint is the same either way.
-				return app.RecordGuardDenied(ctx, cmd.Name(), in.MayPreview() || cmd.RefusalWritesNoState, getenv, err)
+				// A preview, a read-only command (its refusal changed
+				// nothing, and the caller hears it), or a command whose
+				// refusal writes no state keeps no row, so the Hub wakes
+				// only for a refused change; the refusal's hint is the same
+				// either way.
+				return app.RecordGuardDenied(ctx, cmd.Name(), in.MayPreview() || !cmd.Mutating || cmd.RefusalWritesNoState, getenv, err)
 			},
 			Classify: app.Classify,
 			Resolve:  resolveRef,
@@ -482,7 +485,7 @@ func commands() []*cli.Command {
 		{
 			Path: path("epic", "grant"), Summary: "the Epic's notarized grant at its head revision: the words and the contract, the chain and the contract's sha256 checked again",
 			Args: []cli.Arg{a("session", cli.KindSessionID, false, "the Epic session; default yours")},
-			Tier: cli.TierRead, Audience: cli.AudienceAgent, Roles: []string{"operator", "lead"}, Guard: cli.GuardOperatorOrSelf,
+			Tier: cli.TierRead, Audience: cli.AudienceAgent, Roles: []string{"operator", "lead", "member"}, Guard: cli.GuardOperatorOrMember,
 			Result:   "{session_id, revision, grant_path, grant_sha256, asked, relayed_by, relayed_role, relayed_at, words, releases, contract, contract_sha256, contract_sha256_ok, contract_note, contract_detail, proposal, approval, chain: [{revision, path, sha256, am_id, approved_via, ok, note}], chain_ok, markdown}; authority needs chain_ok and, for a contract, contract_sha256_ok; contract_note is words_only (no contract) or drift; proposal and approval are null for revision 1",
 			Examples: []string{"corex epic grant", "corex epic grant session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --text"},
 			Doc:      true,

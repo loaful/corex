@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/fault"
 	"github.com/loaful/corex/internal/out"
 )
@@ -362,7 +363,7 @@ func TestAllowedFieldsCheckedBeforeGuard(t *testing.T) {
 	r := &Registry{
 		Groups:   []Group{{Path: []string{"demo"}, Summary: "demo commands"}},
 		Commands: []*Command{cmd},
-		OperatorGate: func(func(string) string, bool) error {
+		OperatorGate: func(func(string) string, core.SelfReads) error {
 			guardCalls++
 			return fault.New(fault.GuardDenied, "denied")
 		},
@@ -388,7 +389,7 @@ func TestAllowedFieldsCheckedBeforeGuard(t *testing.T) {
 	}
 
 	// Unknown --fields supplied via --input is rejected after mergeInput, before Run.
-	r.OperatorGate = func(func(string) string, bool) error { return nil }
+	r.OperatorGate = func(func(string) string, core.SelfReads) error { return nil }
 	if code, body := exec("demo", "show", "--input", `{"fields":"id,bogus"}`); code != 2 || !strings.Contains(body, `"code":"invalid_input"`) || runCalls != 0 {
 		t.Fatalf("bad --input fields: code=%d runCalls=%d body=%s", code, runCalls, body)
 	}

@@ -150,14 +150,14 @@ func contractCheck(path, sum string) (ok bool, note, detail string) {
 // personal agent linked to it.
 func (e Env) mayReadGrant(rec agent, session string) error {
 	if session == rec.SessionID {
-		self, err := e.sessionLead(rec)
+		member, err := e.epicMember(rec)
 		if err != nil {
 			return err
 		}
-		if self {
+		if member {
 			return nil
 		}
-		return refusal(fault.PermissionDenied, "refused", "only an Epic's lead, or a personal agent linked to it, reads its grant, and %s is %s", rec.Handle, whoIs(rec))
+		return refusal(fault.PermissionDenied, "refused", "only an Epic's own agents, or a personal agent linked to it, read its grant, and %s is %s", rec.Handle, whoIs(rec))
 	}
 	if rec.Role != core.PersonalRole {
 		return refusal(fault.PermissionDenied, "refused", "only a personal agent reads the grant of another session, and %s is %q", rec.Handle, rec.Role)

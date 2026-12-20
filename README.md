@@ -302,8 +302,8 @@ Desktop app's agent no hook adopted. Anyone else (an Epic's own agents, a
 summoned or launched agent, a nested `claude -p`, anything under an agent, a
 run in the delegated lane, `ME_LANE` set) exits 6 with `guard_denied`
 (`operator_only` or `delegated`), decided from corex's records and the process tree before
-any Rex or amq call. `epic show` and `epic grant` also admit an Epic's own lead
-for its own session. No command takes `-y` or `--yes`.
+any Rex or amq call. `epic show` also admits an Epic's own lead for its own
+session, and `epic grant` any live agent of the Epic for its own Epic. No command takes `-y` or `--yes`.
 
 ## Use
 
