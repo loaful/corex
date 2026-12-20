@@ -248,6 +248,47 @@ func TestStreamTellsTheSessionsChanges(t *testing.T) {
 	}
 }
 
+// A filesystem stamps a directory's modification time coarsely (a kernel
+// tick on Linux, a second on some), so a write right after the stream read
+// the agents can leave the stamp it saw unchanged. The stream must still
+// tell that write: here the stamp is pinned when the stream starts and put
+// back after a departure written before its first local tick, as a write in
+// the same filesystem tick would leave it.
+func TestStreamTellsAWriteTheStampHides(t *testing.T) {
+	e, _ := eventsWorld(t)
+	sc := Scope{Kind: ScopeSession, Server: "unix:///fake.sock", SessionID: "session:s"}
+	dirs := []string{filepath.Join(e.Paths.Home, "identities"), filepath.Join(e.Paths.Home, "leases")}
+	pinned := time.Now()
+	pin := func() {
+		t.Helper()
+		for _, d := range dirs {
+			if err := os.Chtimes(d, pinned, pinned); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	pin()
+	out := &syncBuffer{}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		// The first local tick comes well after the departure is written.
+		_ = e.Stream(ctx, out, sc, StreamTicks{Local: 250 * time.Millisecond, Rex: time.Hour, Heartbeat: time.Hour})
+	}()
+	await(t, out, "the snapshot", func(f map[string]any) bool { return f["type"] == "snapshot" })
+
+	rec := seedOf(recordNamed(t, e, "pi-01"))
+	gone := time.Now().UTC()
+	rec.DepartedAt, rec.DepartReason = &gone, "block_gone"
+	if err := putSeed(e.Store, rec); err != nil {
+		t.Fatal(err)
+	}
+	pin()
+	await(t, out, "the departure", func(f map[string]any) bool {
+		return f["type"] == "upsert" && f["key"] == "pi-01" && field(f, "value", "lifecycle", "state") == "departed"
+	})
+}
+
 func TestStreamOfATab(t *testing.T) {
 	e, _ := eventsWorld(t)
 	out, stop := startStream(t, e, Scope{Kind: ScopeTab, Server: "unix:///fake.sock", SessionID: "session:s", WindowID: "window:2"})
