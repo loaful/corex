@@ -443,3 +443,22 @@ func TestTrustRootsAddListRemove(t *testing.T) {
 		t.Fatalf("%+v %v", rm, err)
 	}
 }
+
+// Once the book and the stores are written, a log that cannot be appended
+// does not fail what was done (as for a revoke, review S3-2): the grant
+// returns its result with the log failure, and the project is trusted.
+func TestTrustGrantDoneButUnloggedIsNotAFailure(t *testing.T) {
+	g, home := world(t)
+	dir := mkdir(t, home, "src", "a")
+	mkdir(t, g.logPath()) // a directory where the log goes
+	r, err := g.Grant(context.Background(), dir, "explicit")
+	if err != nil || r.Claude != "set" || r.Unlogged == "" {
+		t.Fatalf("grant: %+v %v", r, err)
+	}
+	if v, err := g.Check(core.Claude, dir); err != nil || !v.Trusted {
+		t.Errorf("after the grant: %+v %v", v, err)
+	}
+	if bk, _ := g.readBook(); len(bk.Grants) != 1 || bk.Grants[0].Root != r.Root {
+		t.Errorf("book %+v", bk)
+	}
+}

@@ -630,6 +630,9 @@ type GrantResult struct {
 	// "already", or for Codex outside git "not git" (it never asks there).
 	Claude string `json:"claude"`
 	Codex  string `json:"codex"`
+	// Unlogged is why logs/trust.log lacks the line of a grant that was
+	// done; "" when it was logged.
+	Unlogged string `json:"unlogged,omitempty"`
 }
 
 // Grant trusts dir's project for every harness, as the user's "yes, I trust
@@ -637,6 +640,8 @@ type GrantResult struct {
 // Claude's and Codex's stores get its key (Antigravity and Pi get it per
 // session from Args), and a line goes to logs/trust.log. It is idempotent
 // and safe to run concurrently. source is "explicit" or "root:<root>".
+// Once the book and the stores are written, a log line that cannot be
+// appended fails nothing: Unlogged says why.
 func (g Gate) Grant(ctx context.Context, dir, source string) (GrantResult, error) {
 	p, err := Resolve(dir)
 	if err != nil {
@@ -671,7 +676,10 @@ func (g Gate) Grant(ctx context.Context, dir, source string) (GrantResult, error
 	if err != nil {
 		return r, err
 	}
-	return r, g.log(map[string]any{"at": g.now().Format(time.RFC3339), "dir": r.Dir, "root": r.Root, "source": r.Source, "claude": r.Claude, "codex": r.Codex})
+	if err := g.log(map[string]any{"at": g.now().Format(time.RFC3339), "dir": r.Dir, "root": r.Root, "source": r.Source, "claude": r.Claude, "codex": r.Codex}); err != nil {
+		r.Unlogged = err.Error()
+	}
+	return r, nil
 }
 
 func state(changed bool) string {

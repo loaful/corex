@@ -246,3 +246,24 @@ func TestTrustRevokeUnloggedIsAWarning(t *testing.T) {
 		}
 	}
 }
+
+// A grant that was done succeeds even when logs/trust.log cannot take its
+// line: exit 0, the item granted, and a warning naming the log failure.
+func TestTrustGrantUnloggedIsAWarning(t *testing.T) {
+	home := isolate(t)
+	asTheUser(t)
+	a := filepath.Join(home, "src", "a")
+	if err := os.MkdirAll(a, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(os.Getenv("COREX_HOME"), "logs", "trust.log"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	code, env, d := trustData(t, "trust", "grant", a)
+	if code != 0 || len(d.Items) != 1 || d.Items[0].Status != "granted" || len(env.Warnings) != 1 || !strings.Contains(env.Warnings[0], "granted "+d.Items[0].Root+", but logs/trust.log did not record it") {
+		t.Errorf("%d %+v %v", code, d, env.Warnings)
+	}
+	if _, _, list := trustData(t, "trust", "list"); len(list.Items) != 1 || list.Items[0].Claude != "trusted" {
+		t.Errorf("list after the grant %+v", list)
+	}
+}
