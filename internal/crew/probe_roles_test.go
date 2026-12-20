@@ -90,7 +90,11 @@ func TestProbeBeforeAskingRulesPresent(t *testing.T) {
 	// snapshot is what is handed back. After a round spec.md changes
 	// only for located factual errors, batched per revision, never for a policy
 	// dissent, and at most three times; what is still open at the cap is
-	// reported as a known defect. It never numbers claims or votes.
+	// reported as a known defect. A typo or citation nit in a sign-off opens
+	// no revision and stops no sign-off (her-personal-lane-redesign r9 handed
+	// back "unanimous sign-off not met" over three such nits), and a policy
+	// change the Operator asks for is a new draft whose rounds count afresh.
+	// It never numbers claims or votes.
 	for _, want := range []string{
 		"Members mail only the lead",
 		"`corex agent summon architect --council --cwd <dir> --grant <file> --kind brainstorm --subject S --body @F`",
@@ -112,6 +116,8 @@ func TestProbeBeforeAskingRulesPresent(t *testing.T) {
 		"each revision fixes every one then known",
 		"After three revisions `spec.md` is final",
 		"each factual error still open, verbatim, as a known defect",
+		"A nit (typo, stale `file:line`) opens no revision and blocks no sign-off; the report lists it.",
+		"An Operator's policy change restarts the count as a new draft.",
 	} {
 		if !strings.Contains(design.Text, want) {
 			t.Errorf("design conventions lack %q: %s", want, design.Text)
