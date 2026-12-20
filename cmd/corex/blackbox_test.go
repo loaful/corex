@@ -115,7 +115,7 @@ func TestBlackBoxContract(t *testing.T) {
 	// The Operator's commands under `env -i`, which leaves no HOME and so no
 	// records to decide by: exit 6, never internal.
 	for _, cmd := range registry().Commands {
-		if cmd.Guard != cli.GuardOperator && cmd.Guard != cli.GuardOperatorOrSelf {
+		if cmd.Guard != cli.GuardOperator && cmd.Guard != cli.GuardOperatorOrSelf && cmd.Guard != cli.GuardOperatorOrMember {
 			continue
 		}
 		args := invocation(t, cmd, "", "", "")

@@ -140,18 +140,7 @@ func (e Env) verifyGuardEpicAgent(getenv func(string) string) (rec agent, sessio
 		return agent{}, "", false, false
 	}
 
-	if !rec.Live() || !placed(rec) || rec.Role == core.PersonalRole || rec.Role == core.ConsultantRole {
-		return agent{}, "", false, false
-	}
-	pol, hasPol, err := e.Store.SessionPolicy(rec.SessionID)
-	if err != nil || (hasPol && pol.Hub()) {
-		return agent{}, "", false, false
-	}
-	_, hasLC, err := e.Store.EpicLifecycle(rec.SessionID)
-	if err != nil {
-		return agent{}, "", false, false
-	}
-	if !((hasPol && pol.Epic()) || hasLC) {
+	if member, err := e.epicMember(rec); err != nil || !member {
 		return agent{}, "", false, false
 	}
 	hub, err := e.epicHub(rec.SessionID)

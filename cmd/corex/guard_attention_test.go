@@ -15,7 +15,9 @@ import (
 //     hint, keeps exactly 1 guard_denied row on retry, and never logs command arguments;
 //   - --dry-run and inline --input {"dry_run":true} keep nothing;
 //   - the lead's own `epic show` and `epic grant` keep no guard_denied row;
-//   - an Epic member's `epic show` exits 6, hints to tell its lead, and keeps 1 row;
+//   - an Epic member reads its own Epic's grant; its `epic show` exits 6 and hints
+//     to tell its lead, but keeps no row (a refused read wakes no Hub), while its
+//     refused `trust grant` keeps 1;
 //   - an unwritable/corrupt inbox produces the exact same refusal envelope and empty warnings.
 func TestCLIGuardDeniedLeadAmendApproveAndEpicShow(t *testing.T) {
 	sentinel := func(t *testing.T) string {
@@ -184,8 +186,20 @@ func TestCLIGuardDeniedLeadAmendApproveAndEpicShow(t *testing.T) {
 
 	t.Run("member epic show exits 6 without duplicated hint and trust grant adds tell-lead hint", func(t *testing.T) {
 		s, session, hub := epicAttentionWorld(t, "codex-02")
+		if _, err := s.PutGrant(store.Grant{SessionID: session, RelayedBy: "claude-09", RelayedRole: "personal", Asked: "run goal"}); err != nil {
+			t.Fatal(err)
+		}
 		marker := sentinel(t)
 		t.Setenv("CODEX_THREAD_ID", "cli-member")
+
+		// A council member or reviewer runs under its Epic's grant, and
+		// reads it (live: codex-02, an architect, was refused).
+		if code, env := machine(t, "epic", "grant"); code != 0 || !env.OK {
+			t.Fatalf("member epic grant = exit %d %+v", code, env.Error)
+		}
+		if code, env := machine(t, "epic", "grant", "session:01a1eac4-0000-7000-8000-000000000002"); code == 0 || env.code() == "guard_denied" || !strings.Contains(env.Error.Message, "only a personal agent reads the grant of another session") {
+			t.Fatalf("member epic grant of another Epic = exit %d %+v", code, env.Error)
+		}
 
 		code, env := machine(t, "epic", "show", session)
 		if code != 6 || env.code() != "guard_denied" || env.Error.Details["reason"] != "operator_only" {
@@ -203,8 +217,10 @@ func TestCLIGuardDeniedLeadAmendApproveAndEpicShow(t *testing.T) {
 			t.Fatalf("member human_only hint lacks tell your Epic's lead: %q", hEnv.Error.Hint)
 		}
 
+		// Only the refused change (trust grant) wakes the Hub; the refused
+		// read (epic show) is answered to the member alone.
 		entries, err := s.HubInbox(hub)
-		if err != nil || len(entries) != 2 || entries[0].Subject != "guard_denied" || entries[0].By != "codex-02" || entries[1].Subject != "guard_denied" || entries[1].By != "codex-02" {
+		if err != nil || len(entries) != 1 || entries[0].Subject != "guard_denied" || entries[0].By != "codex-02" || !strings.Contains(entries[0].Body, "`corex trust grant`") {
 			t.Fatalf("member inbox rows = %+v err=%v", entries, err)
 		}
 		if _, err := os.Stat(marker); err == nil {

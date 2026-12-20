@@ -17,6 +17,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/fault"
 	"github.com/loaful/corex/internal/out"
 )
@@ -35,9 +36,10 @@ type Registry struct {
 	// *fault.Error with code guard_denied.
 	HumanGate func(getenv func(string) string) error
 	// OperatorGate refuses a caller that is no Epic Operator (GuardOperator)
-	// or, with self, also no Epic's own lead (GuardOperatorOrSelf); it returns a *fault.Error with code
+	// nor, as self says, the Epic's own lead (GuardOperatorOrSelf) or live
+	// agent (GuardOperatorOrMember); it returns a *fault.Error with code
 	// guard_denied.
-	OperatorGate func(getenv func(string) string, self bool) error
+	OperatorGate func(getenv func(string) string, self core.SelfReads) error
 	// ApproverGate refuses a caller that may not approve an amendment
 	// (GuardApprover); it returns a *fault.Error with code guard_denied.
 	ApproverGate func(getenv func(string) string) error
@@ -342,11 +344,12 @@ func (r *Registry) Execute(ctx *Ctx, args []string) int {
 		if err := r.ApproverGate(ctx.Getenv); err != nil {
 			return r.guardFailed(ctx, cmd, in, err)
 		}
-	case GuardOperator, GuardOperatorOrSelf:
+	case GuardOperator, GuardOperatorOrSelf, GuardOperatorOrMember:
 		if r.OperatorGate == nil {
 			return p.Fail(fault.New(fault.Internal, "%s is the Operator's and no guard is configured", cmd.Name()))
 		}
-		if err := r.OperatorGate(ctx.Getenv, cmd.Guard == GuardOperatorOrSelf); err != nil {
+		self := map[Guard]core.SelfReads{GuardOperatorOrSelf: core.LeadSelfReads, GuardOperatorOrMember: core.MemberSelfReads}[cmd.Guard]
+		if err := r.OperatorGate(ctx.Getenv, self); err != nil {
 			return r.guardFailed(ctx, cmd, in, err)
 		}
 	}

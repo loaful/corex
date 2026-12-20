@@ -130,7 +130,8 @@ func TestDesignLead(t *testing.T) {
 		if _, err := e.PreviewHandBack(at, "x"); c.lead != (err == nil) {
 			t.Errorf("%s previewing a hand-back: %v", c.who, err)
 		}
-		if _, err := e.ReadGrant(at, ""); c.lead != (err == nil) {
+		// Every seat runs under its Epic's grant and reads it.
+		if _, err := e.ReadGrant(at, ""); err != nil {
 			t.Errorf("%s reading the grant: %v", c.who, err)
 		}
 		if _, err := e.viewReader(ctx, at, ""); c.lead != (err == nil) {

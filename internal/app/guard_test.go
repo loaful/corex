@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/fault"
 	"github.com/loaful/corex/internal/store"
 )
@@ -70,7 +71,7 @@ func TestGuardEnvMissingStateRefusals(t *testing.T) {
 		},
 		{
 			name:       "OperatorGate",
-			run:        func() error { return OperatorGate(noEnv, false) },
+			run:        func() error { return OperatorGate(noEnv, core.NoSelfReads) },
 			wantReason: GuardOperatorOnly,
 			wantHint:   operatorGuardHint,
 		},
@@ -139,7 +140,7 @@ func TestGuardEnvConsultFencePrecedence(t *testing.T) {
 		{"guardEnv", func() error { _, err := guardEnv(GuardHumanOnly, humanGuardHint); return err }, ""},
 		{"HumanGate", func() error { return HumanGate(noEnv) }, ""},
 		{"ProducerGate", func() error { return ProducerGate(noEnv) }, producerOwner.hint},
-		{"OperatorGate", func() error { return OperatorGate(noEnv, false) }, ""},
+		{"OperatorGate", func() error { return OperatorGate(noEnv, core.NoSelfReads) }, ""},
 		{"ApproverGate", func() error { return ApproverGate(noEnv) }, ""},
 	}
 

@@ -400,7 +400,7 @@ func TestConsultPreAdoptionGuard(t *testing.T) {
 		e.Ancestors = func() ([]proc, error) { return []proc{{PID: os.Getpid()}, {PID: pid}}, nil }
 		defer func() { e.Ancestors = nil }()
 		for name, getenv := range envs {
-			for gate, err := range map[string]error{"operator": e.OperatorGate(getenv, false), "human": e.HumanGate(getenv)} {
+			for gate, err := range map[string]error{"operator": e.OperatorGate(getenv, core.NoSelfReads), "human": e.HumanGate(getenv)} {
 				if code, reason := faultOf(err); code != fault.GuardDenied || fault.ExitCode(code) != 6 || reason != GuardConsult {
 					t.Errorf("%s, %s, %s gate: %v", when, name, gate, err)
 				}
@@ -429,7 +429,7 @@ func TestConsultPreAdoptionGuard(t *testing.T) {
 		"the user's shell": func(string) string { return "" },
 		"a Desktop agent":  func(k string) string { return map[string]string{"CODEX_THREAD_ID": "desktop"}[k] },
 	} {
-		if err := e.OperatorGate(getenv, false); err != nil {
+		if err := e.OperatorGate(getenv, core.NoSelfReads); err != nil {
 			t.Errorf("%s refused as the Operator: %v", name, err)
 		}
 	}

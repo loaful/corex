@@ -311,10 +311,10 @@ func hubFlagDir(flag string) (string, error) {
 	return dir, nil
 }
 
-// OperatorGate admits an Operator (ResolveOperator) and, with self, an
-// Epic's own lead, whose command then reads its own session
-// only. Every other caller is refused with guard_denied.
-func (e Env) OperatorGate(getenv func(string) string, self bool) error {
+// OperatorGate admits an Operator (ResolveOperator) and, as self says, an
+// Epic's own lead or any live agent of it, whose command then reads its own
+// session only. Every other caller is refused with guard_denied.
+func (e Env) OperatorGate(getenv func(string) string, self core.SelfReads) error {
 	if err := e.fenceConsult(); err != nil {
 		return err
 	}
@@ -323,10 +323,14 @@ func (e Env) OperatorGate(getenv func(string) string, self bool) error {
 		return err
 	}
 	_, opErr := e.operatorOf(r, getenv)
-	if opErr == nil || !self || r.rec == nil || r.deep {
+	if opErr == nil || self == core.NoSelfReads || r.rec == nil || r.deep {
 		return opErr
 	}
-	if ok, err := e.sessionLead(*r.rec); err != nil || ok {
+	admit := e.sessionLead
+	if self == core.MemberSelfReads {
+		admit = e.epicMember
+	}
+	if ok, err := admit(*r.rec); err != nil || ok {
 		return err
 	}
 	return opErr
@@ -334,12 +338,31 @@ func (e Env) OperatorGate(getenv func(string) string, self bool) error {
 
 // OperatorGate is Env.OperatorGate on the default state directory. Like
 // HumanGate it needs no Rex or amq binary.
-func OperatorGate(getenv func(string) string, self bool) error {
+func OperatorGate(getenv func(string) string, self core.SelfReads) error {
 	e, err := guardEnv(GuardOperatorOnly, operatorGuardHint)
 	if err != nil {
 		return err
 	}
 	return e.OperatorGate(getenv, self)
+}
+
+// epicMember reports whether rec is a live agent of an Epic, placed in its
+// session: its lead or any agent working in it (an architect, a reviewer,
+// an implementer), never a personal agent or a consultant, and never one
+// in a Hub's session.
+func (e Env) epicMember(rec agent) (bool, error) {
+	if !rec.Live() || !placed(rec) || rec.Role == core.PersonalRole || rec.Role == core.ConsultantRole {
+		return false, nil
+	}
+	pol, hasPol, err := e.Store.SessionPolicy(rec.SessionID)
+	if err != nil || hasPol && pol.Hub() {
+		return false, err
+	}
+	if hasPol && pol.Epic() {
+		return true, nil
+	}
+	_, hasLC, err := e.Store.EpicLifecycle(rec.SessionID)
+	return hasLC, err
 }
 
 const operatorGuardHint = "an Epic is operated by the user, their personal agent, or a top-level agent they started; an agent working in an Epic asks its lead instead"
