@@ -3122,8 +3122,9 @@ retire never detaches an agent that still runs (as `consult close`):
    `personal` agent or consultant (`RoleCaps(role).Retirable`) and not the
    Epic's lead (`sessionLead`). One already departed is a
    no-op (`"action":"already_departed"`, its own `depart_reason`). Unless
-   `--force`, the target must be at rest and hold no unread mail, the same
-   check as an Epic's close (`unrest`); a local Claude Code background job
+   `--force`, the target must be at rest and hold no unread mail that would
+   wake it (`wakes`: non-urgent passive mail never does, and stays unread),
+   the same check as an Epic's close (`unrest`); a local Claude Code background job
    is judged by its supervisor's state, since the client showing it reports
    none of its own or a stale one.
 2. Its block is looked at on the record's server (`observeBinding`). A block

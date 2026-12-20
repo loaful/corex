@@ -185,7 +185,7 @@ func commands() []*cli.Command {
 		{
 			Path: path("agent", "retire"), Summary: "close a finished peer of this Rex session: depart it, retire its waker, close its pane",
 			Args:  []cli.Arg{a("handle", cli.KindHandle, true, "the peer to retire")},
-			Flags: []cli.Flag{b("force", "only when the user says so: retire it while it works or holds unread mail")},
+			Flags: []cli.Flag{b("force", "only when the user says so: retire it while it works or holds unread mail that would wake it (non-urgent passive mail does not)")},
 			Tier:  cli.TierRecoverable, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceAgent,
 			Result:     "{handle, block, action, pane, ...}; not at rest exits 5 (busy)",
 			Guardrails: []string{"never a personal agent, a consultant, an Epic's lead, nor yourself", "--force skips only the busy check, and only the user authorizes it"},
@@ -354,7 +354,7 @@ func commands() []*cli.Command {
 		{
 			Path: path("consult", "close"), Summary: "(the Operator) close one consult's tab by its block: depart the consultant and close that block only; or dismiss a launch Rex never confirmed",
 			Args: []cli.Arg{a("block", cli.KindBlockID, false, "the consult's block, from consult open or consult list")},
-			Flags: []cli.Flag{b("force", "only when the user says so: close while the consultant works, holds a draft, or has unread mail"),
+			Flags: []cli.Flag{b("force", "only when the user says so: close while the consultant works, holds a draft, or has unread mail that would wake it (non-urgent passive mail does not)"),
 				f("receipt", cli.KindMessageID, "instead of a block: dismiss the unbound launch with this receipt_id (consult list --fields name,receipt_id,status)"),
 				f("op-id", cli.KindOpID, "instead of a block: dismiss the unbound launch this op id named (uncertain_binding)")},
 			Tier: cli.TierRecoverable, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardOperator,
