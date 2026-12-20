@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/loaful/corex/internal/core"
@@ -17,6 +18,21 @@ type agent struct {
 	store.Identity
 	store.Place
 	lease *store.Lease
+}
+
+// runsAs reports whether a's agent process runs as session: its current
+// session, and for agy also an earlier conversation of its own that a hook
+// adopted. One agy process keeps several conversations open (Agent View):
+// each one's SessionStart makes it current, and going back to an earlier
+// one fires none, so that one still runs in the process while another is
+// current. An agy subagent is never adopted (agySubagent), so it is none of
+// them. It says nothing about which process asks: callers still check that
+// the command runs under a's (callerUnderAncestors).
+func (a agent) runsAs(session string) bool {
+	if session == "" {
+		return false
+	}
+	return a.Session() == session || a.Kind == core.Agy && slices.Contains(a.Sessions, session)
 }
 
 func newAgent(id store.Identity, l *store.Lease) agent {

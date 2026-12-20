@@ -61,7 +61,8 @@ type envSessionMatches struct {
 }
 
 // matchEnvSessions resolves every harness session variable set in getenv
-// against live agents in recs.
+// against live agents in recs: the agent whose current session it is, or
+// else one whose process runs it as another adopted session (runsAs).
 func matchEnvSessions(recs []agent, getenv func(string) string) envSessionMatches {
 	var out envSessionMatches
 	for _, s := range envSessions(getenv) {
@@ -69,6 +70,13 @@ func matchEnvSessions(recs []agent, getenv func(string) string) envSessionMatche
 		for _, a := range recs {
 			if a.Live() && a.Kind == s.kind && a.Session() == s.session {
 				hits = append(hits, a)
+			}
+		}
+		if len(hits) == 0 {
+			for _, a := range recs {
+				if a.Live() && a.Kind == s.kind && a.runsAs(s.session) {
+					hits = append(hits, a)
+				}
 			}
 		}
 		switch len(hits) {
@@ -189,7 +197,7 @@ func sameLiveLease(cur, prev agent, session string) bool {
 	if !cur.lease.Incarnation.Same(prev.lease.Incarnation) || !incarnationMatches(cur.lease.Incarnation) {
 		return false
 	}
-	return session == "" || cur.Session() == session
+	return session == "" || cur.runsAs(session)
 }
 
 // nearestInAncestors picks the record in recs whose agent process appears
