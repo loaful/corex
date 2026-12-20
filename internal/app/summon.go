@@ -947,11 +947,7 @@ func (e Env) launchLocked(ctx context.Context, caller agent, s Session, split bo
 			return "", false, errAlreadyLive{agent: cur}
 		}
 	}
-	unattended, err := e.launchUnattended(s.id, p.role, caller, p.departed)
-	if err != nil {
-		return "", false, err
-	}
-	block, err = e.launch(ctx, caller, s, split, p.label, p.cwd, token, reservation, unattended, p.launch, p.launch.Args(p.kind, p.cmd))
+	block, err = e.launch(ctx, caller, s, split, p.label, p.cwd, token, reservation, launchDelegated(p.role), p.launch, p.launch.Args(p.kind, p.cmd))
 	if err == nil && token != "" && block != "" {
 		if rerr := e.Store.SetSummonBlock(token, s.server, block); rerr != nil {
 			fmt.Fprintf(Diagnostics, "record block %s for summon %s: %v\n", block, token, rerr)
@@ -1185,19 +1181,19 @@ func (e Env) preflight(ctx context.Context, cwd string, kind core.Kind) (refusal
 // launch opens a tab of its own, which follows the agent's pane label from
 // its adoption on (core.FollowTab), running cmd with the token, the handle
 // reservation of a start (ReservationEnv, "" for a resume), what it is
-// launched on (l, already in cmd's flags) and, when unattended, UnattendedEnv
+// launched on (l, already in cmd's flags) and, when delegated, LaneEnv
 // in its environment; with split, the human's choice, a pane beside the
 // caller instead. A new tab is opened in the background, so the human's view
 // stays where it is.
-func (e Env) launch(ctx context.Context, caller agent, s Session, split bool, label, cwd, token, reservation string, unattended bool, l core.Launch, cmd []string) (string, error) {
+func (e Env) launch(ctx context.Context, caller agent, s Session, split bool, label, cwd, token, reservation string, delegated bool, l core.Launch, cmd []string) (string, error) {
 	if cwd == "" {
 		cwd, _ = os.Getwd()
 	}
 	// Trust Antigravity and Pi keep no route for goes in for the session.
 	cmd = e.trustGate().Args(cwd, cmd)
 	cmd = withLaunchEnv(l, cmd)
-	if unattended {
-		cmd = withUnattendedEnv(cmd)
+	if delegated {
+		cmd = withLaneEnv(cmd)
 	}
 	cmd = withReservation(reservation, cmd)
 	// The token stays the first assignment, where a reader of the command finds it.

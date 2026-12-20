@@ -149,7 +149,7 @@ func TestCallerRexBlockFallbackEnforcesAncestry(t *testing.T) {
 				Handle:         "codex-worker",
 				Kind:           core.Codex,
 				Role:           "implementer",
-				Unattended:     true,
+				Delegated:      true,
 				Server:         localSrv,
 				SessionID:      "session:epic",
 				BlockID:        workerBlock,

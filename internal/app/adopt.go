@@ -284,7 +284,7 @@ func (e Env) probeAdoption(ctx context.Context, loc Location, kind core.Kind, in
 		}
 		if f, _, ferr := e.sessionFacts(core.SessionKey{Server: p.server, SessionID: p.blk.SessionID}, recs, self); ferr == nil {
 			if _, inHub, herr := e.hubOf(p.server, probeCwd); herr == nil {
-				need := contestedStandings(f, probeRole, in.SummonToken != "", in.Unattended, inHub, isConsult)
+				need := contestedStandings(f, probeRole, in.SummonToken != "", in.Delegated, inHub, isConsult)
 				p.probedSession, p.probedStandings = p.blk.SessionID, need
 				if need != 0 {
 					for _, r := range recs {
@@ -473,7 +473,7 @@ func (e Env) commitAdoption(ctx context.Context, p adoptionProbe, kind core.Kind
 	}
 	now := e.Now().UTC()
 	if admits {
-		role, hubKey, c.reaped, err = e.admitWithGhostReap(recs, p, server, blk.SessionID, handle, own, hasOwn, role, cwd, summoned || in.SummonToken != "", in.Unattended, isConsult, now)
+		role, hubKey, c.reaped, err = e.admitWithGhostReap(recs, p, server, blk.SessionID, handle, own, hasOwn, role, cwd, summoned || in.SummonToken != "", in.Delegated, isConsult, now)
 		if err != nil {
 			return c, err
 		}
@@ -558,7 +558,7 @@ func (e Env) commitAdoption(ctx context.Context, p adoptionProbe, kind core.Kind
 	if in.Launch != nil {
 		id.Launched, id.Model, id.Effort = true, in.Launch.Model, in.Launch.Effort
 	}
-	if id.Unattended, err = e.adoptUnattended(id.Role, blk.SessionID, in, hasOwn && own.Unattended); err != nil {
+	if id.Delegated, err = e.adoptDelegated(id.Role, blk.SessionID, in, hasOwn && own.Delegated); err != nil {
 		return c, err
 	}
 	if summoned && !again {
@@ -838,12 +838,12 @@ func needsAdmission(own agent, hasOwn bool, server string, blk rex.Block, isCons
 }
 
 // contestedStandings returns the live standings in f that could block or alter
-// admission of an agent with (role, summoned, unattended, inHub, isConsult),
+// admission of an agent with (role, summoned, delegated, inHub, isConsult),
 // excluding cases already decided by persisted session policy or crew. Only
 // leases whose standing is in this set are probed as potential ghosts during
 // Adopt, so uncontested adoptions perform no extra Rex RPCs and never reap
 // unrelated peers (which collection and undelivered-mail checks own).
-func contestedStandings(f core.SessionFacts, role string, summoned, unattended, inHub, isConsult bool) core.Standings {
+func contestedStandings(f core.SessionFacts, role string, summoned, delegated, inHub, isConsult bool) core.Standings {
 	var need core.Standings
 	// A plain agent (RoleNone) holds the crew row's standing
 	// (core.RoleCaps), so probing StandCrew probes it too.
@@ -852,13 +852,13 @@ func contestedStandings(f core.SessionFacts, role string, summoned, unattended, 
 		switch {
 		case role == core.PersonalRole && worker:
 			need.Add(core.StandCrew)
-		case isConsult && f.Hub() && f.Conflict(), role == core.RoleNone && !isConsult && !summoned && !unattended && (inHub || f.Hub()):
+		case isConsult && f.Hub() && f.Conflict(), role == core.RoleNone && !isConsult && !summoned && !delegated && (inHub || f.Hub()):
 			if worker {
 				need.Add(core.StandCrew)
 			}
 		}
 	}
-	autoPersonalFromHubDir := role == "" && !isConsult && !summoned && !unattended && inHub
+	autoPersonalFromHubDir := role == "" && !isConsult && !summoned && !delegated && inHub
 	if f.Policy != core.HostHub && f.Live.Has(core.StandPersonal) && !isConsult && ((role != core.PersonalRole && !autoPersonalFromHubDir) || summoned) {
 		need.Add(core.StandPersonal)
 	}
@@ -881,7 +881,7 @@ func sameGhost(now, probed agent) bool {
 // clearing them unblocks admission or changes the admitted role/Hub result —
 // preserving C25's zero-mutation refusal guarantee and leaving non-blocking
 // ghosts for Collect.
-func (e Env) admitWithGhostReap(recs []agent, p adoptionProbe, server, session string, h core.Handle, own agent, hasOwn bool, role, cwd string, summoned, unattended, isConsult bool, at time.Time) (string, core.HubKey, []agent, error) {
+func (e Env) admitWithGhostReap(recs []agent, p adoptionProbe, server, session string, h core.Handle, own agent, hasOwn bool, role, cwd string, summoned, delegated, isConsult bool, at time.Time) (string, core.HubKey, []agent, error) {
 	f, _, err := e.sessionFacts(core.SessionKey{Server: server, SessionID: session}, recs, h)
 	if err != nil {
 		return "", "", nil, err
@@ -890,9 +890,9 @@ func (e Env) admitWithGhostReap(recs []agent, p adoptionProbe, server, session s
 	if err != nil {
 		return "", "", nil, fmt.Errorf("resolve the Hub directories: %w", err)
 	}
-	need := contestedStandings(f, role, summoned, unattended, inHub, isConsult)
+	need := contestedStandings(f, role, summoned, delegated, inHub, isConsult)
 	if need == 0 {
-		r, key, err := e.admitAdoption(recs, server, session, h, own, hasOwn, role, cwd, summoned, unattended, isConsult, nil)
+		r, key, err := e.admitAdoption(recs, server, session, h, own, hasOwn, role, cwd, summoned, delegated, isConsult, nil)
 		return r, key, nil, err
 	}
 	if p.probedSession != session || (need&^p.probedStandings) != 0 {
@@ -921,10 +921,10 @@ func (e Env) admitWithGhostReap(recs []agent, p adoptionProbe, server, session s
 		targets = append(targets, ghostTarget{idx: idx, reason: g.reason, to: g.to})
 	}
 	if len(targets) == 0 {
-		r, key, err := e.admitAdoption(recs, server, session, h, own, hasOwn, role, cwd, summoned, unattended, isConsult, p.layout)
+		r, key, err := e.admitAdoption(recs, server, session, h, own, hasOwn, role, cwd, summoned, delegated, isConsult, p.layout)
 		return r, key, nil, err
 	}
-	orig, err := e.evaluateAdmission(recs, server, session, h, own, hasOwn, role, cwd, summoned, unattended, isConsult, p.layout)
+	orig, err := e.evaluateAdmission(recs, server, session, h, own, hasOwn, role, cwd, summoned, delegated, isConsult, p.layout)
 	if err != nil {
 		return "", "", nil, err
 	}
@@ -936,7 +936,7 @@ func (e Env) admitWithGhostReap(recs []agent, p adoptionProbe, server, session s
 		}
 		trialRecs[t.idx].lease = nil
 	}
-	trial, err := e.evaluateAdmission(trialRecs, server, session, h, own, hasOwn, role, cwd, summoned, unattended, isConsult, p.layout)
+	trial, err := e.evaluateAdmission(trialRecs, server, session, h, own, hasOwn, role, cwd, summoned, delegated, isConsult, p.layout)
 	if err != nil {
 		return "", "", nil, err
 	}
@@ -1003,7 +1003,7 @@ type admissionOutcome struct {
 
 // evaluateAdmission computes the admission decision without mutating records
 // or emitting diagnostics.
-func (e Env) evaluateAdmission(recs []agent, server, session string, h core.Handle, own agent, hasOwn bool, role, cwd string, summoned, unattended, consult bool, layout map[string]string) (admissionOutcome, error) {
+func (e Env) evaluateAdmission(recs []agent, server, session string, h core.Handle, own agent, hasOwn bool, role, cwd string, summoned, delegated, consult bool, layout map[string]string) (admissionOutcome, error) {
 	f, p, err := e.sessionFacts(core.SessionKey{Server: server, SessionID: session}, recs, h)
 	if err != nil {
 		return admissionOutcome{}, err
@@ -1013,7 +1013,7 @@ func (e Env) evaluateAdmission(recs []agent, server, session string, h core.Hand
 		return admissionOutcome{}, fmt.Errorf("resolve the Hub directories: %w", err)
 	}
 	if !consult {
-		role = core.IntendedRole(f, role, summoned, unattended, inHub)
+		role = core.IntendedRole(f, role, summoned, delegated, inHub)
 	}
 	from := ""
 	if hasOwn {
@@ -1091,8 +1091,8 @@ func (e Env) movedOut(ctx context.Context, r agent) (rex.Block, bool) {
 // Hub directory (or a Hub session) turns into personal (core.IntendedRole).
 // A summoned agent never enters a Hub session. A refusal is a *HubRefusal;
 // hubKey is the Hub a personal agent joins.
-func (e Env) admitAdoption(recs []agent, server, session string, h core.Handle, own agent, hasOwn bool, role, cwd string, summoned, unattended, consult bool, layout map[string]string) (string, core.HubKey, error) {
-	out, err := e.evaluateAdmission(recs, server, session, h, own, hasOwn, role, cwd, summoned, unattended, consult, layout)
+func (e Env) admitAdoption(recs []agent, server, session string, h core.Handle, own agent, hasOwn bool, role, cwd string, summoned, delegated, consult bool, layout map[string]string) (string, core.HubKey, error) {
+	out, err := e.evaluateAdmission(recs, server, session, h, own, hasOwn, role, cwd, summoned, delegated, consult, layout)
 	if err != nil {
 		return "", "", err
 	}
@@ -1316,23 +1316,25 @@ func (e Env) Exports(loc Location) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	unattended := ""
-	if se.Unattended {
-		unattended = " " + UnattendedEnv + "=1"
+	lane := ""
+	if se.Lane == LaneDelegated {
+		lane = " " + LaneEnv + "=" + LaneDelegated
 	}
-	return fmt.Sprintf("export AM_ROOT=%s AM_ME=%s%s\n", shellQuote(se.AMRoot), shellQuote(se.AMMe), unattended), nil
+	return fmt.Sprintf("export AM_ROOT=%s AM_ME=%s%s\n", shellQuote(se.AMRoot), shellQuote(se.AMMe), lane), nil
 }
 
 // ShellEnv is the AMQ identity an agent's shell takes: its amq root and
-// handle, and whether its shells run unattended.
+// handle, its role, and its lane (laneOf).
 type ShellEnv struct {
-	AMRoot     string `json:"AM_ROOT"`
-	AMMe       string `json:"AM_ME"`
-	Unattended bool   `json:"ME_UNATTENDED"`
-	Role       string `json:"role"`
+	AMRoot string `json:"AM_ROOT"`
+	AMMe   string `json:"AM_ME"`
+	Role   string `json:"role"`
+	Lane   string `json:"lane"`
 }
 
-// ShellEnvOf is the shell identity of the live agent in loc.
+// ShellEnvOf is the shell identity of the live agent in loc. Its lane reads
+// the record and, for an agent of no role, this command's environment
+// (e.Getenv): a hook that asks passes its own.
 func (e Env) ShellEnvOf(loc Location) (ShellEnv, error) {
 	rec, ok, err := e.agentIn(loc)
 	if err != nil {
@@ -1341,9 +1343,9 @@ func (e Env) ShellEnvOf(loc Location) (ShellEnv, error) {
 	if !ok || !rec.Live() {
 		return ShellEnv{}, fmt.Errorf("no AMQ identity for this Rex block (%s); it is assigned when an agent's first turn starts here with corex's hooks installed", loc.Block)
 	}
-	// An unattended agent's shells carry the marker even when its harness
-	// dropped it; nothing here ever clears it (unattended.go).
-	return ShellEnv{AMRoot: e.Paths.Root(), AMMe: string(rec.Handle), Unattended: rec.Unattended && rec.Role != core.PersonalRole, Role: rec.Role}, nil
+	// A delegated agent's shells carry the marker even when its harness
+	// dropped it; nothing here ever clears it (lane.go).
+	return ShellEnv{AMRoot: e.Paths.Root(), AMMe: string(rec.Handle), Role: rec.Role, Lane: laneOf(rec.Role, rec.Delegated, e.Getenv)}, nil
 }
 
 func shellQuote(s string) string {

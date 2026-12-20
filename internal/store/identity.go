@@ -73,11 +73,12 @@ type Identity struct {
 	Launched bool   `json:"launched,omitempty"`
 	Model    string `json:"model,omitempty"`
 	Effort   string `json:"effort,omitempty"`
-	// Unattended is set when the agent runs unattended for an Epic (never on
-	// a personal agent): it was launched with ME_UNATTENDED=1, or adopted in
-	// a session whose EpicPolicy says so. A resume keeps it, and `env`
-	// exports it to the agent's shells.
-	Unattended bool `json:"unattended,omitempty"`
+	// Delegated is set when the agent works in the delegated lane for an
+	// Epic (never on a personal agent): it was launched with
+	// ME_LANE=delegated, or adopted in a session whose EpicPolicy says so. A
+	// resume keeps it, and `env` exports it to the agent's shells. A record
+	// written before the rename carries it as "unattended" (delegated.go).
+	Delegated bool `json:"delegated,omitempty"`
 	// Launch identifies the launch whose reservation named this handle at
 	// its first adoption (a digest of the reservation token, LaunchID); an
 	// agent named afresh has none. A handle a later launch reuses gets that
@@ -238,6 +239,17 @@ func (s Store) identityPath(h core.Handle) string {
 
 func (s Store) leasePath(h core.Handle) string {
 	return filepath.Join(s.P.leases(), fileKey(string(h))+".json")
+}
+
+// UnmarshalJSON decodes an identity, reading the delegated bit of a record
+// written before its rename (DecodeDelegated). agent (internal/app) embeds
+// Identity and so takes this method; nothing decodes an agent from JSON.
+func (id *Identity) UnmarshalJSON(b []byte) error {
+	type plain Identity
+	if err := json.Unmarshal(b, (*plain)(id)); err != nil {
+		return err
+	}
+	return DecodeDelegated(b, &id.Delegated)
 }
 
 // IdentityOf returns h's identity; ok is false when the handle has none.

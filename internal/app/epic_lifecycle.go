@@ -175,7 +175,7 @@ func fill[T comparable](dst *T, v T) {
 
 // reconcileOpen is a retry of the `epic --op-id` op recorded: it starts
 // nothing. It finds the Epic session the first run created, links it again,
-// records the session's unattended policy and crew if the first run could
+// records the session's delegated policy and crew if the first run could
 // not, waits as the first run did for its lead, and moves the lifecycle on.
 func (e Env) reconcileOpen(ctx context.Context, o opener, op store.EpicOpRecord, seed store.EpicLifecycle, grant epicGrant) (EpicResult, error) {
 	res := EpicResult{SessionID: op.SessionID, OpID: op.OpID, Replayed: true, Hub: o.hub.Dir(), NoHub: o.noHub(),
@@ -595,7 +595,7 @@ func (e Env) launchReceipt(op store.EpicOpRecord) (store.Place, bool, error) {
 	return r.LaunchedIn, true, nil
 }
 
-// ensureEpicPolicy records the unattended policy of op's Epic unless one is:
+// ensureEpicPolicy records the delegated policy of op's Epic unless one is:
 // a first run that died between creating the session and writing it
 // (newEpicSession) leaves its agents' later summons without it.
 func (e Env) ensureEpicPolicy(op store.EpicOpRecord, crewName string, by core.Handle) error {

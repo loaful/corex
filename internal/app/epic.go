@@ -545,15 +545,15 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 		return EpicResult{OpID: r.OpID}, abandon(fmt.Errorf("trust preflight: %w", err))
 	}
 	// The lead's tab keeps Rex's placeholder name, so it follows its agent
-	// (core.FollowTab). It runs unattended, named in its own command
-	// (unattended.go). Its handle is reserved and its mailbox made before
+	// (core.FollowTab). It works in the delegated lane, named in its own
+	// command (lane.go). Its handle is reserved and its mailbox made before
 	// the session starts it (provision.go).
 	leadRes, leadHandle, err := e.reserveHandle(ctx, kind)
 	if err != nil {
 		return EpicResult{OpID: r.OpID}, abandon(fmt.Errorf("reserve the %s's handle: %w", lead, err))
 	}
 	panes := []rex.Pane{
-		{Label: lead + core.PaneSeparator + task, Dir: start, Command: withReservation(leadRes, withUnattendedEnv(withLaunchEnv(leadLaunch, e.withTrust(start, leadLaunch.Args(kind, startCommand(kind, brief))))))},
+		{Label: lead + core.PaneSeparator + task, Dir: start, Command: withReservation(leadRes, withLaneEnv(withLaunchEnv(leadLaunch, e.withTrust(start, leadLaunch.Args(kind, startCommand(kind, brief))))))},
 	}
 	if acq != nil {
 		// The lead's launch, so a close finds this slot even if the run
@@ -656,7 +656,7 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 	return res, errors.Join(errs...)
 }
 
-// newEpicSession creates the Epic's session, records its unattended Epic
+// newEpicSession creates the Epic's session, records its delegated Epic
 // policy (every Epic's, whoever asked for it: Claim C23), with crewName
 // records it as the session's crew, and notarizes grant (notarize). The
 // panes' agents start as the session is created, before its id is known
@@ -716,10 +716,10 @@ var errEpicNotAsked = errors.New("Rex was not asked for the session")
 // grant: the lifecycle lock is held for local file I/O only.
 const epicRecordFor = 10 * time.Second
 
-// epicPolicy is the policy of an Epic's session: unattended, led by its
+// epicPolicy is the policy of an Epic's session: delegated, led by its
 // crew's lead role (epicLead).
 func epicPolicy(session, server, crewName string, by core.Handle, at time.Time) store.SessionPolicy {
-	return store.SessionPolicy{Kind: store.PolicyEpic, SessionID: session, Server: server, LeadRole: epicLead(crewName), Crew: crewName, Unattended: true, CreatedBy: by, CreatedAt: at}
+	return store.SessionPolicy{Kind: store.PolicyEpic, SessionID: session, Server: server, LeadRole: epicLead(crewName), Crew: crewName, Delegated: true, CreatedBy: by, CreatedAt: at}
 }
 
 // maxSessionLabel is the longest session label Rex takes (session.create).

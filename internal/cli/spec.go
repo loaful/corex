@@ -42,8 +42,8 @@ type Guard string
 
 const (
 	GuardNone Guard = ""
-	// GuardHuman refuses (exit 6) any caller an agent runs or that runs
-	// unattended (humanGate).
+	// GuardHuman refuses (exit 6) any caller an agent runs or that runs in
+	// the delegated lane (humanGate).
 	GuardHuman Guard = "human_only"
 	// GuardOperator refuses (exit 6) every caller but an Epic's Operator
 	// (app.Env.OperatorGate), inside Rex and out alike.
@@ -55,8 +55,8 @@ const (
 	// agent and one past the human gate (app.Env.ResolveApprover).
 	GuardApprover Guard = "approver"
 	// GuardProducer refuses (exit 6) any caller an agent runs, as
-	// GuardHuman does, but admits an outside producer's unattended job
-	// (ME_UNATTENDED=1 with no agent above it: me's timer LaunchAgent).
+	// GuardHuman does, but admits an outside producer's delegated job
+	// (ME_LANE=delegated with no agent above it: me's timer LaunchAgent).
 	GuardProducer Guard = "outside_producer"
 )
 

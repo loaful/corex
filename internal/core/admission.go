@@ -137,13 +137,13 @@ func roleLocked(role string) bool {
 // IntendedRole resolves the role an arriving agent means to hold, before
 // admission (AdmitRole) decides whether its session may hold it: role, the
 // one its record or pane label gives it, else personal when nothing launched
-// it for another purpose (no summon, not unattended), the session is no
+// it for another purpose (no summon, not delegated), the session is no
 // Epic's by its policy or crew (an Epic opened in the Hub stays an Epic), and
 // it works in a Hub directory or the session is a Hub's already. The
 // session's live agents never change what it intends: a plain agent or a
 // worker running there makes admission refuse it, not demote it (OWL-36).
-func IntendedRole(f SessionFacts, role string, summoned, unattended, inHub bool) string {
-	if role == RoleNone && !summoned && !unattended && f.Policy != HostEpic && !f.Crew && (inHub || f.Hub()) {
+func IntendedRole(f SessionFacts, role string, summoned, delegated, inHub bool) string {
+	if role == RoleNone && !summoned && !delegated && f.Policy != HostEpic && !f.Crew && (inHub || f.Hub()) {
 		return PersonalRole
 	}
 	return role

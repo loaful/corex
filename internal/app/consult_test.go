@@ -681,7 +681,7 @@ func TestConsultAdoptionNeedsTheBoundBlock(t *testing.T) {
 // Review S2-6, S2-7, S2-8, S2-9: an outside Operator closes a consult it
 // opened in another Hub; replay is checked against the caller's host and
 // a pending receipt fails closed; a dry run writes nothing; the launch
-// runs unattended.
+// runs delegated.
 func TestConsultOpenAndCloseContracts(t *testing.T) {
 	e, term, hubDir, personal := consultWorld(t)
 	ctx := context.Background()
@@ -693,8 +693,8 @@ func TestConsultOpenAndCloseContracts(t *testing.T) {
 	if err != nil || res.SessionID != "session:t" {
 		t.Fatalf("open in the second Hub: %+v %v", res, err)
 	}
-	if l := term.launches[len(term.launches)-1]; !slices.Contains(l.Command, UnattendedEnv+"=1") {
-		t.Errorf("the consult does not run unattended: %q", l.Command)
+	if l := term.launches[len(term.launches)-1]; !lanePrefix(l.Command) {
+		t.Errorf("the consult does not run in the delegated lane: %q", l.Command)
 	}
 	pid := orphan(t)
 	if err := e.bindConsultProcess(ctx, res.Receipt(), pid); err != nil {

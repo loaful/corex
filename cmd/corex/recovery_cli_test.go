@@ -56,7 +56,7 @@ func TestEpicRevivePartialStartThroughTheCLI(t *testing.T) {
 	if err := putAgent(s, testAgent{Handle: "pi-01", Kind: core.Pi, Role: "implementer", Server: server, BlockID: "block:gone", SessionID: sess, WindowID: "window:gone", AgentPID: 2147480000, AgentSessionID: "01a1f23a-0000-7000-8000-00000000000a", AdoptedAt: long}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.PutSessionPolicy(store.SessionPolicy{Kind: store.PolicyEpic, SessionID: sess, Server: server, LeadRole: "implementer", LeadHandle: "pi-01", Unattended: true, CreatedAt: long}); err != nil {
+	if err := s.PutSessionPolicy(store.SessionPolicy{Kind: store.PolicyEpic, SessionID: sess, Server: server, LeadRole: "implementer", LeadHandle: "pi-01", Delegated: true, CreatedAt: long}); err != nil {
 		t.Fatal(err)
 	}
 	root := s.P.Root()

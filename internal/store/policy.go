@@ -29,8 +29,8 @@ const (
 // its goal and never a personal agent. A record written before policies had
 // a kind (Kind "") is an Epic's: only epic wrote one then.
 //
-// With Unattended, every agent an Epic's session launches or resumes, other
-// than a personal agent, runs with ME_UNATTENDED=1: a request for
+// With Delegated, every agent an Epic's session launches or resumes, other
+// than a personal agent, runs with ME_LANE=delegated: a request for
 // engineering work authorizes no later outward message, so those stage for
 // the human instead. CreatedBy is the personal agent whose epic opened the
 // session, or the first personal agent a Hub session adopted. HubKey names
@@ -45,9 +45,19 @@ type SessionPolicy struct {
 	LeadHandle core.Handle `json:"lead_handle,omitempty"`
 	Crew       string      `json:"crew,omitempty"`
 	OpenOpID   string      `json:"open_op_id,omitempty"`
-	Unattended bool        `json:"unattended"`
+	Delegated  bool        `json:"delegated"`
 	CreatedBy  core.Handle `json:"created_by,omitempty"`
 	CreatedAt  time.Time   `json:"created_at"`
+}
+
+// UnmarshalJSON decodes a policy, reading the delegated bit of one written
+// before its rename (DecodeDelegated).
+func (p *SessionPolicy) UnmarshalJSON(b []byte) error {
+	type plain SessionPolicy
+	if err := json.Unmarshal(b, (*plain)(p)); err != nil {
+		return err
+	}
+	return DecodeDelegated(b, &p.Delegated)
 }
 
 // Hub reports whether p is a Hub session's policy.

@@ -30,10 +30,10 @@ import (
 // with a noun (`agent ARGS`, `epic ARGS`, `mail ARGS`) runs corex
 // with those words from its shell, its output and exit to <name>.join. With <name>.obey present, a typed AMQ doorbell is obeyed:
 // the command after its "Run " runs from the agent's shell, its output to
-// <name>.drained. Before it reports ready, its tool shell's ME_UNATTENDED
-// ("unset" when it has none) goes to <name>.unattended, the output of
-// corex agent env --sh to <name>.env, and ME_UNATTENDED after evaluating that
-// output to <name>.unattended-env.
+// <name>.drained. Before it reports ready, its tool shell's ME_LANE
+// ("unset" when it has none) goes to <name>.lane, the output of
+// corex agent env --sh to <name>.env, and ME_LANE after evaluating that
+// output to <name>.lane-env.
 const agentScript = `name=$1
 harness=${2:-claude}
 glyph='❯'
@@ -50,10 +50,10 @@ hook() {
 }
 stty -echo
 hook session-start
-probe() { /bin/sh -c 'printf "%s" "${ME_UNATTENDED:-unset}"'; }
-probe >"$DIR/$name.unattended"
+probe() { /bin/sh -c 'printf "%s" "${ME_LANE:-unset}"'; }
+probe >"$DIR/$name.lane"
 "$ADAPTER" agent env --sh >"$DIR/$name.env" 2>&1
-( eval "$(cat "$DIR/$name.env")" 2>/dev/null; probe ) >"$DIR/$name.unattended-env"
+( eval "$(cat "$DIR/$name.env")" 2>/dev/null; probe ) >"$DIR/$name.lane-env"
 status idle
 draw
 : >"$DIR/$name.ready"
@@ -570,11 +570,11 @@ func filterHostEnv(environ []string, binDir string) []string {
 		// CLAUDE* and the other harnesses' session ids: the agent running the
 		// tests may be a harness session, whose pid and session id must not
 		// stand for the scripted agents'.
-		// ME_UNATTENDED and the other unattended markers: the agent running
+		// ME_LANE and the retired delegated markers: the agent running
 		// the tests may be an Epic's, and the marker an agent shell reads
 		// must come from its own launch.
 		switch name {
-		case "HOME", "SHELL", "XDG_CONFIG_HOME", "CODEX_THREAD_ID", "PI_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID", "ME_UNATTENDED",
+		case "HOME", "SHELL", "XDG_CONFIG_HOME", "CODEX_THREAD_ID", "PI_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID", "ME_LANE",
 			"AGY_UNATTENDED", "OWL_DISPATCH_RUN", "OWL_DISPATCH_RUN_ID":
 			continue
 		}

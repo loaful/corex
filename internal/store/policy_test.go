@@ -15,10 +15,10 @@ func TestEpicPolicyStore(t *testing.T) {
 	if _, ok, err := s.SessionPolicy("session:e"); ok || err != nil {
 		t.Fatalf("no policy yet: ok=%v err=%v", ok, err)
 	}
-	if err := s.PutSessionPolicy(SessionPolicy{Kind: PolicyEpic, Unattended: true}); err == nil {
+	if err := s.PutSessionPolicy(SessionPolicy{Kind: PolicyEpic, Delegated: true}); err == nil {
 		t.Error("a policy without its session was recorded")
 	}
-	want := SessionPolicy{Kind: PolicyEpic, SessionID: "session:e", Server: "unix:///s.sock", Unattended: true, CreatedBy: "claude-01", CreatedAt: time.Date(2026, 11, 15, 0, 0, 0, 0, time.UTC)}
+	want := SessionPolicy{Kind: PolicyEpic, SessionID: "session:e", Server: "unix:///s.sock", Delegated: true, CreatedBy: "claude-01", CreatedAt: time.Date(2026, 11, 15, 0, 0, 0, 0, time.UTC)}
 	if err := s.PutSessionPolicy(want); err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +45,7 @@ func TestEpicPolicyStore(t *testing.T) {
 }
 
 // A policy written before policies had a kind (only epic wrote one) reads
-// as an Epic's, unattended as it was; a Hub's reads as a Hub's, and an
+// as an Epic's, delegated as it was; a Hub's reads as a Hub's, and an
 // unknown kind is an error.
 func TestSessionPolicyReadsALegacyEpicPolicy(t *testing.T) {
 	s := Store{P: Paths{Home: t.TempDir()}}
@@ -57,7 +57,7 @@ func TestSessionPolicyReadsALegacyEpicPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	p, ok, err := s.SessionPolicy("session:old")
-	if err != nil || !ok || !p.Epic() || p.Hub() || !p.Unattended || p.Kind != "" {
+	if err != nil || !ok || !p.Epic() || p.Hub() || !p.Delegated || p.Kind != "" {
 		t.Fatalf("legacy policy %+v %v %v", p, ok, err)
 	}
 	hub := SessionPolicy{Kind: PolicyHub, SessionID: "session:h", HubKey: "unix:///s.sock|/me"}
@@ -81,7 +81,7 @@ func TestSessionPoliciesListsRecordedAndPreservesOpenOpID(t *testing.T) {
 		t.Fatalf("empty store policies: %+v err=%v", ps, err)
 	}
 	at := time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC)
-	b := SessionPolicy{Kind: PolicyEpic, SessionID: "session:b", Server: "unix:///s.sock", OpenOpID: "op-b", Unattended: true, CreatedAt: at}
+	b := SessionPolicy{Kind: PolicyEpic, SessionID: "session:b", Server: "unix:///s.sock", OpenOpID: "op-b", Delegated: true, CreatedAt: at}
 	a := SessionPolicy{Kind: PolicyHub, SessionID: "session:a", Server: "unix:///s.sock", HubKey: "unix:///s.sock|/me", CreatedAt: at}
 	if err := s.PutSessionPolicy(b); err != nil {
 		t.Fatal(err)

@@ -177,7 +177,7 @@ func TestJoiningNeedsACrewOrARoleThatExists(t *testing.T) {
 
 // C-06: A standalone agent outside any configured Hub must not self-promote to
 // the personal role via fallback to the first Hub directory or via caller-set
-// ME_HUB, XDG_CONFIG_HOME, or HOME; an unattended or summoned/launched agent
+// ME_HUB, XDG_CONFIG_HOME, or HOME; an delegated or summoned/launched agent
 // must not take personal even inside a configured Hub; a legitimate attended
 // agent inside an operator-configured Hub (config.toml hub_dirs or operator
 // home ~/me) still takes personal and preserves nested session Hub policies.
@@ -330,27 +330,27 @@ func TestTakeRolePersonalEnforcesConfiguredHubAndAttended(t *testing.T) {
 		}
 	})
 
-	t.Run("unattended or launched agent inside configured hub is refused", func(t *testing.T) {
+	t.Run("delegated or launched agent inside configured hub is refused", func(t *testing.T) {
 		for _, tc := range []struct {
 			name       string
 			seed       func(hubDir string) seed
-			unattended bool
+			delegated  bool
 			wantReason string
 		}{
 			{
-				name: "recorded unattended",
+				name: "recorded delegated",
 				seed: func(hubDir string) seed {
-					return seed{Handle: "pi-01", Kind: core.Pi, BlockID: "block:a", WindowID: "window:1", SessionID: "session:s", Cwd: hubDir, Unattended: true, AgentPID: os.Getpid()}
+					return seed{Handle: "pi-01", Kind: core.Pi, BlockID: "block:a", WindowID: "window:1", SessionID: "session:s", Cwd: hubDir, Delegated: true, AgentPID: os.Getpid()}
 				},
-				wantReason: GuardUnattended,
+				wantReason: GuardDelegated,
 			},
 			{
-				name: "env unattended marker",
+				name: "env delegated marker",
 				seed: func(hubDir string) seed {
 					return seed{Handle: "pi-01", Kind: core.Pi, BlockID: "block:a", WindowID: "window:1", SessionID: "session:s", Cwd: hubDir, AgentPID: os.Getpid()}
 				},
-				unattended: true,
-				wantReason: GuardUnattended,
+				delegated:  true,
+				wantReason: GuardDelegated,
 			},
 			{
 				name: "summoned child agent",
@@ -371,7 +371,7 @@ func TestTakeRolePersonalEnforcesConfiguredHubAndAttended(t *testing.T) {
 				e, _, hubDir, _, xdg := mkWorld(t)
 				writeHubConfig(t, e, xdg, hubDir)
 				e.Getenv = func(k string) string {
-					if k == UnattendedEnv && tc.unattended {
+					if k == LaneEnv && tc.delegated {
 						return "1"
 					}
 					return ""

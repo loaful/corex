@@ -11,15 +11,19 @@ import (
 //
 //  1. An attended personal agent: a live personal agent the Operator
 //     allowlist admits (rule 1, so no live agent of another role runs above
-//     it), whose record is not unattended, in a run no unattended marker
-//     names. Its approval also needs the user's words (--asked), which the
-//     approval checks: the guard cannot read flags.
+//     it), whose record is not delegated. A delegated-lane marker the
+//     personal agent's environment inherited (ME_LANE, which the
+//     environment can never use to claim personal) does not refuse it: the
+//     record and the process tree decide who it is. Its approval also needs
+//     the user's words (--asked), which the approval checks: the guard
+//     cannot read flags.
 //  2. A caller past the hardened human gate (HumanGate): the user's shell,
 //     or a program the user runs (the WeChat bridge), with no agent or
 //     harness above it.
 //
 // Every other caller is refused: every agent of an Epic (by role, launch,
-// or session), a top-level agent of no role, every unattended run, and a
+// or session), a top-level agent of no role, every delegated run with no
+// live personal agent's record behind it, and a
 // harness's tool shell, recorded or not. The route that admitted the
 // caller is what the revision records (Approver.Via); no flag chooses it.
 
@@ -70,11 +74,8 @@ func (e Env) ResolveApprover(getenv func(string) string) (Approver, error) {
 	switch {
 	case !op.Personal():
 		return Approver{}, approverRefused(GuardHumanOnly, "%s is %s; an amendment is approved by an attended personal agent on the user's words, or by the user", rec.Handle, whoIs(rec))
-	case rec.Unattended:
-		return Approver{}, approverRefused(GuardUnattended, "an approver is attended, and %s runs unattended", rec.Handle)
-	}
-	if m := unattendedMarker(getenv); m != "" {
-		return Approver{}, approverRefused(GuardUnattended, "an approver is attended, and this command runs unattended (%s)", m)
+	case rec.Delegated:
+		return Approver{}, approverRefused(GuardDelegated, "an approver is in the personal lane, and %s is recorded in the delegated lane", rec.Handle)
 	}
 	return Approver{Via: store.ApprovedAttendedPersonal, Agent: &rec, Loc: op.Loc}, nil
 }

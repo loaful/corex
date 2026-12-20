@@ -16,7 +16,7 @@ import (
 // epic show declares FieldModel: app.SessionView{} so unknown --fields names
 // are rejected pre-I/O with exit 2 (invalid_input) before OperatorGate reads
 // adapter state, invokes Rex/amq, or creates the state directory; valid
-// --fields still reaches OperatorGate and is refused for unattended callers.
+// --fields still reaches OperatorGate and is refused for delegated callers.
 func TestEpicShowFieldsRejectsUnknownPreIO(t *testing.T) {
 	isolate(t)
 	marker := filepath.Join(t.TempDir(), "touched")
@@ -81,9 +81,9 @@ func TestEpicShowFieldsRejectsUnknownPreIO(t *testing.T) {
 	t.Setenv("COREX_HOME", brokenState)
 	checkUnknown("poisoned_leases")
 
-	// Valid --fields still hits OperatorGate and exits 6 guard_denied when unattended.
-	t.Setenv("COREX_HOME", filepath.Join(t.TempDir(), "state-unattended"))
-	t.Setenv("ME_UNATTENDED", "1")
+	// Valid --fields still hits OperatorGate and exits 6 guard_denied when delegated.
+	t.Setenv("COREX_HOME", filepath.Join(t.TempDir(), "state-delegated"))
+	t.Setenv("ME_LANE", "delegated")
 	check(t, []want{{[]string{"epic", "show", s, "--fields", "lifecycle,hand_back"}, 6, "guard_denied"}})
 }
 

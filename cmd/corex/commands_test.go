@@ -157,8 +157,8 @@ func TestHubNotifyUsage(t *testing.T) {
 
 // hub notify is an outside producer's (GuardProducer): a caller an agent
 // runs is refused (exit 6, guard_denied) with and without --dry-run before
-// Rex or amq is asked anything, ME_UNATTENDED=1 notwithstanding, while me's
-// timer job (ME_UNATTENDED=1, no agent above it) still rings.
+// Rex or amq is asked anything, ME_LANE=delegated notwithstanding, while me's
+// timer job (ME_LANE=delegated, no agent above it) still rings.
 func TestHubNotifyGuard(t *testing.T) {
 	isolate(t)
 	marker := filepath.Join(t.TempDir(), "touched")
@@ -202,10 +202,10 @@ func TestHubNotifyGuard(t *testing.T) {
 		}
 	}
 
-	// me's timer job: ME_UNATTENDED=1 with no agent above it. Under an agent
+	// me's timer job: ME_LANE=delegated with no agent above it. Under an agent
 	// harness (a test an agent runs) the gate refuses it for that harness,
 	// which TestProducerGateAdmitsTheTimerAndRefusesAgents covers.
-	t.Setenv("ME_UNATTENDED", "1")
+	t.Setenv("ME_LANE", "delegated")
 	if app.ProducerGate(os.Getenv) == nil {
 		for _, dry := range []bool{false, true} {
 			code, env := notify(dry)
@@ -217,11 +217,8 @@ func TestHubNotifyGuard(t *testing.T) {
 	}
 
 	t.Setenv("CODEX_THREAD_ID", "thread-1")
-	denied("a Codex session with ME_UNATTENDED=1", app.GuardHumanOnly)
+	denied("a Codex session with ME_LANE=delegated", app.GuardHumanOnly)
 	t.Setenv("CODEX_THREAD_ID", "")
-	t.Setenv("OWL_DISPATCH_RUN", "run-1")
-	denied("an Owl dispatch", app.GuardUnattended)
-	t.Setenv("OWL_DISPATCH_RUN", "")
 
 	// An Epic's worker below its harness, its session variable unset.
 	s := store.Store{P: store.Paths{Home: os.Getenv("COREX_HOME")}}
@@ -232,7 +229,7 @@ func TestHubNotifyGuard(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	denied("under a live Epic worker, ME_UNATTENDED=1", app.GuardHumanOnly)
+	denied("under a live Epic worker, ME_LANE=delegated", app.GuardHumanOnly)
 	t.Setenv("REX_BLOCK", "block:epic-worker")
 	denied("in the worker's pane", app.GuardHumanOnly)
 }
@@ -527,7 +524,7 @@ func TestEpicReviveCommands(t *testing.T) {
 		spec.Guard != cli.GuardOperator || !slices.Equal(spec.Roles, []string{"operator"}) {
 		t.Errorf("epic revive's spec: %+v", spec)
 	}
-	t.Setenv("ME_UNATTENDED", "1")
+	t.Setenv("ME_LANE", "delegated")
 	check(t, []want{{[]string{"epic", "revive", s}, 6, "guard_denied"}})
 }
 
@@ -744,7 +741,7 @@ func TestStreamFailsBeforeConnectingWithAnEnvelope(t *testing.T) {
 // From outside Rex, epic list and epic show are the human's cockpit: they
 // name the Hub (or a personal agent of it), refuse a personal agent that is
 // not live, read a Hub with no live personal agent as it is (C26), and
-// refuse an unattended or agent shell.
+// refuse an delegated or agent shell.
 func TestEpicListAndShowOutsideRex(t *testing.T) {
 	isolate(t)
 	stubTools(t)
@@ -756,7 +753,7 @@ func TestEpicListAndShowOutsideRex(t *testing.T) {
 		{[]string{"epic", "show"}, 2, "usage"},
 		{[]string{"epic", "show", s}, 2, "usage"},
 	})
-	t.Setenv("ME_UNATTENDED", "1")
+	t.Setenv("ME_LANE", "delegated")
 	check(t, []want{
 		{[]string{"epic", "list", "--personal", "pi-01"}, 6, "guard_denied"},
 		{[]string{"epic", "show", s}, 6, "guard_denied"},

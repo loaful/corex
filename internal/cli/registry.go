@@ -42,7 +42,7 @@ type Registry struct {
 	// (GuardApprover); it returns a *fault.Error with code guard_denied.
 	ApproverGate func(getenv func(string) string) error
 	// ProducerGate refuses a caller an agent runs but admits an outside
-	// producer's unattended job (GuardProducer); it returns a *fault.Error
+	// producer's delegated job (GuardProducer); it returns a *fault.Error
 	// with code guard_denied.
 	ProducerGate func(getenv func(string) string) error
 	// OnGuardDenied, when set, observes a guard_denied refusal from HumanGate,

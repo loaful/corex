@@ -365,7 +365,7 @@ what its pane shows never share a file (`internal/store/identity.go`):
 
 | Owner | File | Holds | Lives |
 |---|---|---|---|
-| **Identity**: who the agent is | `identities/<handle>.json` | handle, kind, role, task, `parent` / `depth` / `summoned_for`, `launched` / `model` / `effort`, `unattended`, `cwd`, `first_adopted_at`, `sessions` (the agent sessions it ran as, the current one last), `fence`, `last_placement` | from its first adoption until collection forgets the handle (section 6) |
+| **Identity**: who the agent is | `identities/<handle>.json` | handle, kind, role, task, `parent` / `depth` / `summoned_for`, `launched` / `model` / `effort`, `delegated` (read from `unattended` in a record written before the rename), `cwd`, `first_adopted_at`, `sessions` (the agent sessions it ran as, the current one last), `fence`, `last_placement` | from its first adoption until collection forgets the handle (section 6) |
 | **Lease**: where it runs now | `leases/<handle>.json` | handle, `server`, `session_id`, `window_id`, `block_id`, `server_instance`, `incarnation` (pid and start time), `acquired_at`, `epoch`, `adopting`, and for Pi `transcript_path` (the session file its extension reported) | only while the agent runs; a departure archives it into the identity's `last_placement` and removes the file |
 | **Pane state**: one block's input box | keyed by block | the injector's lock (`inject/.<block>.lock`), a doorbell not yet confirmed (`pending/<block>`), the watchdog's episode (`watchdog/<block>.json`) | with the pane |
 
@@ -1278,8 +1278,8 @@ Every command resolves the caller's record itself (`Caller`), so an agent runs
 `corex mail drain`, `mail send` or `mail reply` with no setup. No identity files.
 The same resolution places `agent title`, `agent list`, `agent join`, `stream events` and the
 managed mail verbs. `corex agent env --sh` prints `export AM_ROOT=… AM_ME=…`
-from it, for a person or a script that runs raw `amq`, with `ME_UNATTENDED=1`
-added for an unattended agent (An Epic runs unattended).
+from it, for a person or a script that runs raw `amq`, with `ME_LANE=delegated`
+added for a delegated agent (An Epic works in the delegated lane).
 
 Each harness sets its session id afresh in its tool shells, overwriting an
 inherited value: `CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID`, `PI_SESSION_ID`
@@ -1376,7 +1376,7 @@ content hash).
 - Gate (`panelGate`), checked before the scope is resolved or Rex is asked,
   failing closed with `ErrRefused`: any harness session variable
   (`CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID`, `PI_SESSION_ID`,
-  `ANTIGRAVITY_CONVERSATION_ID`) set, adopted or not; `ME_UNATTENDED=1`; a
+  `ANTIGRAVITY_CONVERSATION_ID`) set, adopted or not; any non-empty `ME_LANE`; a
   `REX_BLOCK` holding a live record of any role, the personal agent's and
   the lead's included (the panel runs in a pane of its own); and an ancestor process that is a live lease's agent process (its `incarnation` pid)
   (`agentAncestor`, which the cockpit's gate 3 shares), so `env -i` under an
@@ -1568,7 +1568,7 @@ parked the live agent (observed 2026-11-04). Every agy hook prints a JSON object
 has nothing to say. Its peers start, and resume, with
 `agy --dangerously-skip-permissions --mode auto -i "<brief>"`: agy otherwise
 asks before each `amq` command, and outside auto mode it may stop in plan
-mode for a review no unattended run gives (F17).
+mode for a review no delegated run gives (F17).
 
 **Pi** has no command hooks. `install setup` installs a small JavaScript extension
 (`~/.pi/agent/extensions/corex.js`, or under `PI_CODING_AGENT_DIR`)
@@ -1931,7 +1931,7 @@ Rex kept:
 
 `corex install setup|status|remove [--agent claude|codex|agy|pi] [--force] [--dry-run]`,
 modeled on `rex skill`. `install setup` and `install remove` are the human's
-(`human_only`: an agent, a process under one, or `ME_UNATTENDED=1` gets
+(`human_only`: an agent, a process under one, or `ME_LANE=delegated` gets
 `guard_denied`, exit 6); `install status` reads only.
 
 - **Runtime checks**: `install status` adds `checks`, one row each for `rex`
@@ -2105,7 +2105,7 @@ Overridable with `COREX_HOME` (tests use a temporary directory).
 │       ├── notifications.lock      held while hub notify looks up and sends one event
 │       ├── sessions/<session_id>/view.json  the session's view, written whole by its watcher, with the lead's narrative and progress (epic refresh)
 │       ├── sessions/<session_id>/crew.json  the crew the session works as (agent join CREW, epic open --crew)
-│       ├── sessions/<session_id>/policy.json the session's policy: Hub or Epic, lead_role and lead_handle, external writes (epic open; ME_UNATTENDED)
+│       ├── sessions/<session_id>/policy.json the session's policy: Hub or Epic, lead_role and lead_handle, external writes (epic open; ME_LANE)
 │       ├── sessions/<session_id>/hand-back.json the lead's latest hand-back, whole, with seq and digest (epic handback)
 │       ├── sessions/<session_id>/artifacts/<seq>/<rel>  a hand-back's artifacts, byte for byte, read-only (epic handback --artifact)
 │       ├── sessions/<session_id>/artifacts/<seq>/manifest.json  that revision's names, sha256, and bytes
@@ -2308,9 +2308,9 @@ never a user grant, with the ref, event id, hub, and summary quoted (the
 summary made one line and capped at 280 bytes), and the subject is
 `notify <ref>`. The registry's producer guard (`outside_producer`,
 `app.Env.ProducerGate`) runs first: it is the human gate's rules but for
-`ME_UNATTENDED=1` alone, which me's timer LaunchAgent sets, so an agent's call
-(a harness session, an agy unattended run or Owl dispatch, an agent's pane, a
-live agent or harness above it, a consult's process) is `guard_denied` (exit 6)
+`ME_LANE=delegated` alone with no agent above it, which me's timer LaunchAgent
+sets, so an agent's call (a harness session, an agent's pane, a live agent or
+harness above it, a consult's process) is `guard_denied` (exit 6)
 and an Epic's worker cannot ring a personal agent past the gateway.
 
 It never starts or resumes an agent. With no live Personal agent it sends
@@ -2340,20 +2340,20 @@ The Epic commands (`epic open|close|revive|list|show|grant|artifacts|materialize
 `hub inbox|send|reply`) are guarded by one principal, the Operator
 (`cli.GuardOperator`, `app.Env.ResolveOperator`), decided the same inside
 Rex and out, from the adapter's records, the environment's harness session
-and unattended variables, and this process's ancestors, before any Rex or
+and lane variables, and this process's ancestors, before any Rex or
 amq call, so a refusal neither waits on nor hides behind a missing
 dependency. It is a positive allowlist, failing closed:
 
 1. a live `personal` agent with no live agent of another role above it;
 2. a top-level attended standalone agent: no role, depth 0, no parent, not
-   launched, not unattended, placed in a session with no recorded policy,
+   launched, not delegated, placed in a session with no recorded policy,
    crew, or Epic lifecycle (persisted records only: an Epic whose lead
    crashed is still an Epic), with no other live agent above it and no
-   unattended marker;
+   delegated-lane marker;
 3. no agent: a shell outside Rex or in a pane with no live agent, or a harness
    session no hook adopted (a Desktop app's agent) outside any agent's pane,
-   with no live agent above it and none of `ME_UNATTENDED=1`,
-   `AGY_UNATTENDED`, `OWL_DISPATCH_RUN`, `OWL_DISPATCH_RUN_ID`.
+   with no live agent above it and no `ME_LANE`, the only delegated-lane
+   marker corex reads.
 
 The command is the nearest adopted session's the environment names, and that
 lease is verified locally (`verifiedUnder`: a unix server, a recorded pid
@@ -2362,7 +2362,7 @@ another's conversation, a lease on another machine's Rex, or one with no pid
 is refused; an unadopted session named beside an adopted one (a nested
 `claude -p`) is refused; a walk up the process tree that stopped at its bound
 is refused; with no HOME there are no records, and that is refused too. Every
-refusal is `guard_denied` (exit 6, `operator_only` or `unattended`). `epic
+refusal is `guard_denied` (exit 6, `operator_only` or `delegated`). `epic
 show` and `epic grant` also admit an Epic's own lead
 (`GuardOperatorOrSelf`), whose read stays pinned to its own session
 (`viewReader`, `mayReadGrant`). A personal agent's scope is its own Hub's (or
@@ -2508,7 +2508,7 @@ default Hub); none is exit 4 `no_hub_session`, several exit 5, and nothing
 is ever created.
 
 The tab runs `corex __internal consult-exec <receipt> -- <harness
-argv>` with `ME_UNATTENDED=1`: the bootstrap records its pid and start time
+argv>` with `ME_LANE=delegated`: the bootstrap records its pid and start time
 on the receipt and in the fence registry (`<FenceRoot>/corex-consult-<uid>`,
 a private directory no environment variable moves), then `exec`s the
 harness's ordinary interactive form with its native approvals. From then on
@@ -2517,7 +2517,7 @@ incarnation (`consult_process`, exit 6), with any environment, and also once
 the consult is closed, while that process lives; an ancestry that cannot be
 read is refused too. Every adopted local agent is recorded the same way in a
 sibling registry, `<FenceRoot>/corex-agents-<uid>` (its pid and start time,
-handle, role, and unattended flag; written before the lease is committed,
+handle, role, and delegated flag; written before the lease is committed,
 one file per process incarnation, `<pid>-<start>.json`, updated on `agent
 join`, removed on release, a dead incarnation's file pruned by the pid's next
 registration, so no cleanup can remove a live agent's entry):
@@ -2725,41 +2725,55 @@ or `session list` shows none beyond the ones it listed before asking
 have created the session, the op record and the held slot both stay. A
 release never makes the open succeed or fail by itself.
 
-### An Epic runs unattended
+### An Epic works in the delegated lane
 
 Every Epic carries a durable external-write policy (Claim C23): asking for
 engineering work authorizes no later outward message, so an Epic's agents
 stage those for the human, who approves them in the attended personal
 flow. `newEpicSession` records `sessions/<id>/policy.json`
-(`store.EpicPolicy`: `session_id`, `server`, `unattended`, `created_by`,
+(`store.EpicPolicy`: `session_id`, `server`, `delegated`, `created_by`,
 `created_at`) as soon as `session.create` returns, for every Epic, whoever
 asked for it; a failure to record it is reported like the crew's, and the
-session stands. The marker is `ME_UNATTENDED=1` (`app.UnattendedEnv`), put
-in each launched command's own `env` prefix (`withUnattendedEnv`), never
+session stands. The marker is `ME_LANE=delegated` (`app.LaneEnv`), put
+in each launched command's own `env` prefix (`withLaneEnv`), never
 assumed from a pane inheriting the adapter's environment, which Rex panes do
 not:
 
 - `epic open` sets it on the lead's command.
-- `agent summon`'s start and resume (`launchUnattended`) set it on every target
-  that is not `personal` when the caller or the departed agent is recorded
-  unattended, or the session has an unattended policy. An unreadable policy starts nothing (the reservation is
-  released); it never makes a launch attended. `COREX_SUMMON` stays the
-  first assignment.
-- Adoption (`adoptUnattended`) records `store.Identity.Unattended` on an agent
-  that is not `personal` when its hook's environment carries the marker, the
-  handle ran unattended before, or its session's policy is unattended.
-- `corex agent env --sh` adds `ME_UNATTENDED=1` to its export line for such a
-  record.
+- `agent summon`'s start and resume and `epic revive` (`launchDelegated`) set
+  it on every target that is not `personal`, in an Epic's session or not:
+  only the user starts an agent in the personal lane, by hand. `consult open`
+  sets it on the consultant's command. `COREX_SUMMON` stays the first
+  assignment.
+- Adoption (`adoptDelegated`) records `store.Identity.Delegated` on an agent
+  that is not `personal` when its hook's environment carries a non-empty
+  `ME_LANE`, the handle was delegated before, or its session's policy is
+  delegated.
+- `corex agent env` reports `lane` (`app.laneOf`): `personal` for a personal
+  agent whose record is not delegated; `delegated` for any other role or a
+  delegated record; for an agent of no role, `delegated` when the command's
+  own environment carries `ME_LANE`, else `personal`. `--sh` adds
+  `ME_LANE=delegated` to its export line only for the delegated lane.
 
-A `personal` agent never gets the marker: nothing sets, reads, or clears it
-for one, and the adapter never changes its own process environment, so a
-personal agent that inherited the marker (a scheduled one) keeps it. This
-guard is not run-goal's attended or supervised decision mode, and the trust,
-dialog, and close gates are unchanged. The private-Rex test
-(`internal/e2e/unattended_test.go`) reads the variable in each pane's tool
-shell, after stripping it from the test's own environment. In an Epic with no
-recorded policy, a summon or resume gets the marker only from an unattended
-caller or an agent that ran unattended before.
+Any non-empty `ME_LANE` counts as delegated wherever corex reads it (a
+misspelled `ME_LANE=1` too, and refusals print the value as set); corex
+writes only `delegated` and reads no other delegated-lane variable. The
+records' bit was persisted as `unattended` before the rename
+(`identities/<handle>.json`, `sessions/<id>/policy.json`, the per-UID agent
+registry); a read takes `delegated` when present and falls back to
+`unattended` only when it is absent (`store.DecodeDelegated`), and every write
+emits only `delegated`.
+
+A `personal` agent never gets the marker: nothing sets or clears it for one,
+and the adapter never changes its own process environment, so a personal
+agent that inherited the marker (a scheduled one) keeps it, and its lane
+stays `personal`: the environment never claims personal, and a live adopted
+personal agent whose record is not delegated is not refused as an approver
+(`ResolveApprover`) for an inherited `ME_LANE` alone. The lane is not
+run-goal's decision mode, nor a grant's SCOPE, and the trust, dialog, and
+close gates are unchanged. The private-Rex test (`internal/e2e/lane_test.go`)
+reads the variable in each pane's tool shell, after stripping it from the
+test's own environment.
 
 ### Amending a grant
 
@@ -2959,7 +2973,7 @@ Hubs its Epic's lifecycle and links proved when it was recorded
   reported, and nothing is claimed or created; every op record is read for
   this, and one that cannot be is an error. A retry of a record that names its
   session starts nothing (`reconcileOpen`): a session Rex no longer has, or
-  an Epic already closed, is reported; otherwise it records the unattended
+  an Epic already closed, is reported; otherwise it records the delegated
   policy and the crew if the first run could not, links the session again, awaits the lead, and
   moves the lifecycle on (`"replayed":true`). Rex lets a session carry no
   marker of its own, so the label and the blocks' roles are the evidence; a
@@ -2985,7 +2999,7 @@ each block comes back as an idle login shell, and `rex whoami` reports a new
 `instance_id`. The adapter's state survives whole: `lifecycle.json`,
 `policy.json`, `crew.json`, `grant.json`, each handle's identity (kind, role,
 task, `sessions` with the current conversation last, model, effort,
-`unattended`, `cwd`, fence, last placement), and the dead agents' leases,
+`delegated`, `cwd`, fence, last placement), and the dead agents' leases,
 which still name the old `server_instance`. `corex epic revive
 <session_id> [--asked "WORDS"] [--timeout 90s] [--op-id ID] [--dry-run]`
 (`app.Env.ReviveEpic`, `internal/app/revive.go`) puts those conversations back
@@ -3018,8 +3032,8 @@ in their own blocks:
    (`resumeLaunch`) and its folder trust preflighted. The command is
    `resumeCommand` with `core.Launch.Args` placing the flags as `summon` does,
    the `COREX_MODEL`/`COREX_EFFORT` env adoption records, and
-   `ME_UNATTENDED=1` (`launchUnattended`: for an agent recorded unattended,
-   or any agent but a personal one of an Epic whose policy is unattended). Its first prompt names who revived it and
+   `ME_LANE=delegated` (`launchDelegated`: for every agent but a personal
+   one). Its first prompt names who revived it and
    tells it to drain its mail.
 5. Place. When the agent's block is still in the session, `paneFree` decides
    whether it may be typed into: no other handle leases it, its foreground is
@@ -3225,7 +3239,7 @@ nothing. A pane or shell with no agent in it is not trusted for being one
 3. No ancestor of the process is the agent process (its lease's `incarnation` pid) of a live
    record of another role, so a command a worker or a lead runs
    with its environment stripped (`env -i`) is still refused.
-4. `ME_UNATTENDED=1` is refused unless the caller is a personal agent,
+4. A non-empty `ME_LANE` is refused unless the caller is a personal agent,
    which may carry it inherited.
 
 A personal caller reads its own scope, and a `--hub` naming another is

@@ -8,7 +8,7 @@ An Epic is a Rex session with one lead, which runs the user's goal. The
 Operator opens, watches, and closes it: a personal agent
 (`agent join --role personal`), a top-level agent the user started with no
 role, or the user outside Rex. Anyone else, an Epic's own agents included,
-gets exit 6 `guard_denied` (`operator_only`, `unattended`).
+gets exit 6 `guard_denied` (`operator_only`, `delegated`).
 
 ## Open and close (the Operator)
 
