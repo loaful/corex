@@ -51,7 +51,7 @@ Go to build, and Claude Code (2.1.318), Codex (0.166.0), Antigravity CLI
 (1.5.1), or Pi (1.4.0) — the versions tested.
 
 ```bash
-brew install est7/tap/corex      # macOS / Linux; pulls in amq
+brew install loaful/tap/corex    # macOS / Linux; pulls in amq
 corex install setup               # skill, hooks, and harness settings for every agent found; --dry-run to preview
 ```
 
@@ -1094,7 +1094,7 @@ To release, run the tests, then push an annotated tag whose message body is
 the release notes (`git tag -a vX.Y.Z -F notes.txt`, subject line `vX.Y.Z`).
 `.github/workflows/release.yml` builds the four archives and `SHA256SUMS` and
 publishes the release; then bump the formula in
-[est7/homebrew-tap](https://github.com/est7/homebrew-tap).
+[loaful/homebrew-tap](https://github.com/loaful/homebrew-tap).
 
 ## Adding another agent
 
