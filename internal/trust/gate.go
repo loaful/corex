@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -68,6 +69,9 @@ type Gate struct {
 	// Codex is the Codex the preflight asks which hooks a new session
 	// would stop to review (HooksUnapproved).
 	Codex install.CodexHookProbe
+	// Diagnostics takes the preflight's warning of a grant it made that
+	// logs/trust.log could not record; nil discards it.
+	Diagnostics io.Writer
 }
 
 // Grant is one granted project root, by the user (Source "explicit") or by a
@@ -1031,8 +1035,10 @@ func (g Gate) preflight(ctx context.Context, dir string, kinds []core.Kind, prev
 	if preview {
 		return g.unbounded(p.Root)
 	}
-	if _, err := g.Grant(ctx, dir, "root:"+root); err != nil {
+	if r, err := g.Grant(ctx, dir, "root:"+root); err != nil {
 		return err
+	} else if r.Unlogged != "" && g.Diagnostics != nil {
+		fmt.Fprintf(g.Diagnostics, "granted %s, but logs/trust.log did not record it: %s\n", r.Root, r.Unlogged)
 	}
 	if asking, err = g.asking(dir, kinds); err != nil {
 		return err
