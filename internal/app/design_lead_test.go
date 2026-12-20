@@ -300,7 +300,7 @@ func TestDesignBriefDefersCloseRulesToTheConventions(t *testing.T) {
 			t.Errorf("the design brief does not point at the conventions' %s steps: %q", designCloseSteps, b)
 		}
 		for _, rule := range []string{
-			"sign-off", "dissent of at most five lines", "located factual error", "After three revisions",
+			"sign-off", "dissent of at most five lines", "located factual error", "After three revisions", "opens no revision and blocks no sign-off", "restarts the count as a new draft",
 			"never edited after", "--notify wake", "known defect", "contested splits", "message ID",
 		} {
 			if !strings.Contains(conv.Text, rule) {
