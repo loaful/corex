@@ -131,7 +131,9 @@ func buildBoxWithDraft(kind, draft, style string) string {
 	styled := style + draft + "\x1b[0m"
 	switch kind {
 	case "claude":
-		return rule + "\n❯ " + styled + "\n" + rule + "\n"
+		// Under the footer whose inks are hint ink (hint_ink_below), none
+		// of them a style a draft is typed in.
+		return rule + "\n❯ " + styled + "\n" + rule + "\n  \x1b[38;2;255;107;128m⏵⏵ bypass permissions on\x1b[38;2;95;95;95m (shift+tab to cycle)\x1b[0m\n"
 	case "agy":
 		return rule + "\n> " + styled + "\n" + rule + "\n"
 	case "codex":

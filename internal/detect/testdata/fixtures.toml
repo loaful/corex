@@ -278,3 +278,12 @@ state = "output"
 vt = "synthetic-shell-output.ansi"
 provenance = "synthetic"
 expect = { box = "missing", rule = "no_box", revive = "busy" }
+
+[[fixture]]
+harness = "claude"
+state = "box_empty"
+vt = "synthetic-claude-prompt-suggestion.ansi"
+provenance = "synthetic"
+note = "rex-claude-empty.ansi with a prompt suggestion in the box, painted as Claude Code 2.1.351 paints one live: undimmed, in the footer's secondary text ink"
+status = { state = "idle", app = "claude-code" }
+expect = { box = "empty", rule = "claude.box", doorbell = "write", close = "at_rest", startup = "", blocked = "none" }

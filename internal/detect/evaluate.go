@@ -1,6 +1,7 @@
 package detect
 
 import (
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -101,12 +102,17 @@ type drawnBox struct {
 	// width is the box's drawn width in cells, 0 when the capture shows
 	// none (then no break between rows can be told to be a wrap).
 	width int
+	// below is the chrome under the box's bottom rule, for a recognizer
+	// that draws one (nil otherwise).
+	below []line
+	// ink is what the harness draws its own text in on this screen.
+	ink ink
 }
 
 // drafted reports whether any row holds typed text.
 func (p *profile) drafted(b drawnBox) bool {
 	for _, row := range b.rows {
-		if strings.TrimSpace(p.typed(row)) != "" {
+		if strings.TrimSpace(b.ink.typed(row)) != "" {
 			return true
 		}
 	}
@@ -130,7 +136,7 @@ func (p *profile) textRows(b drawnBox) []textRow {
 	var out []textRow
 	indent := 0
 	for i, row := range b.rows {
-		t := []rune(p.authored(row))
+		t := []rune(b.ink.authored(row))
 		col, from := 0, 0
 		if i == 0 {
 			col = b.start
@@ -144,21 +150,55 @@ func (p *profile) textRows(b drawnBox) []textRow {
 			}
 		}
 		to := len(t)
-		for to > from && t[to-1] == ' ' && p.presentation(row[to-1]) {
+		for to > from && t[to-1] == ' ' && b.ink.presentation(row[to-1]) {
 			to--
 		}
 		out = append(out, textRow{text: string(t[from:to]), start: col + from, end: col + to})
 	}
-	for len(out) > 1 && out[len(out)-1].text == "" && p.painted(b.rows[len(out)-1]) {
+	for len(out) > 1 && out[len(out)-1].text == "" && b.ink.painted(b.rows[len(out)-1]) {
 		out = out[:len(out)-1]
 	}
 	return out
 }
 
+// ink is what a harness draws its own text in inside its input box on one
+// screen: dim text (a placeholder, a queued-message hint) when the profile
+// says so, and the foregrounds it paints hints in. Typed text is in neither.
+type ink struct {
+	dim bool
+	fg  map[string]bool
+}
+
+// boxInk is the ink of box b on its screen: the profile's own, and with
+// hint_ink_below every foreground the chrome under the box is drawn in.
+// Claude Code paints a prompt suggestion (an undimmed ghost such as "继续")
+// in its theme's secondary text color, the color of its footer's hints, so
+// the footer names that color under any theme. Typed text keeps the default
+// foreground, which is never sampled, and a screen with no footer samples
+// nothing: what it cannot place reads as typed, never as empty.
+func (p *profile) boxInk(b drawnBox) ink {
+	k := ink{dim: p.box.IgnoreDim, fg: p.ignoreFg}
+	if !p.box.HintInkBelow || len(b.below) == 0 {
+		return k
+	}
+	k.fg = maps.Clone(p.ignoreFg)
+	for _, row := range b.below {
+		for _, c := range row {
+			if c.fg != "" && !unicode.IsSpace(c.ch) {
+				k.fg[c.fg] = true
+			}
+		}
+	}
+	return k
+}
+
+// hint reports a cell in the harness's hint ink.
+func (k ink) hint(c cell) bool { return (k.dim && c.dim) || k.fg[c.fg] }
+
 // painted reports a row with cells that are all the harness's presentation.
-func (p *profile) painted(row line) bool {
+func (k ink) painted(row line) bool {
 	for _, c := range row {
-		if !p.presentation(c) {
+		if !k.presentation(c) {
 			return false
 		}
 	}
@@ -166,8 +206,8 @@ func (p *profile) painted(row line) bool {
 }
 
 // presentation reports a cell the harness paints around typed text.
-func (p *profile) presentation(c cell) bool {
-	return c.bg != "" || c.reverse || (p.box.IgnoreDim && c.dim) || p.ignoreFg[c.fg]
+func (k ink) presentation(c cell) bool {
+	return c.bg != "" || c.reverse || k.hint(c)
 }
 
 // wrapModel is what a profile knows about how its renderer wraps typed
@@ -345,11 +385,10 @@ func layout(units []wrapUnit, start, edge int, fill bool) []string {
 // authored is the text in a box's cells as typed, for comparing with the
 // doorbell: hint ink and a harness-drawn cursor on it read as spaces, and
 // every other rune, any whitespace included, is kept as drawn.
-func (p *profile) authored(cells line) string {
-	drawn := func(c cell) bool { return (p.box.IgnoreDim && c.dim) || p.ignoreFg[c.fg] }
+func (k ink) authored(cells line) string {
 	var b strings.Builder
 	for i, c := range cells {
-		if drawn(c) || (c.reverse && i+1 < len(cells) && drawn(cells[i+1])) {
+		if k.hint(c) || (c.reverse && i+1 < len(cells) && k.hint(cells[i+1])) {
 			b.WriteByte(' ')
 			continue
 		}
@@ -360,11 +399,10 @@ func (p *profile) authored(cells line) string {
 
 // typed is the text in a box's cells: not blank, not in ink the harness
 // paints its own hints in, and not a harness-drawn cursor on such a hint.
-func (p *profile) typed(cells line) string {
-	drawn := func(c cell) bool { return (p.box.IgnoreDim && c.dim) || p.ignoreFg[c.fg] }
+func (k ink) typed(cells line) string {
 	var b strings.Builder
 	for i, c := range cells {
-		if drawn(c) || unicode.IsSpace(c.ch) || (c.reverse && i+1 < len(cells) && drawn(cells[i+1])) {
+		if k.hint(c) || unicode.IsSpace(c.ch) || (c.reverse && i+1 < len(cells) && k.hint(cells[i+1])) {
 			b.WriteByte(' ')
 			continue
 		}
@@ -373,7 +411,14 @@ func (p *profile) typed(cells line) string {
 	return b.String()
 }
 
+// inputBox is the box on l as its recognizer finds it, with its ink.
 func (p *profile) inputBox(l look) (drawnBox, bool) {
+	b, ok := p.findBox(l)
+	b.ink = p.boxInk(b)
+	return b, ok
+}
+
+func (p *profile) findBox(l look) (drawnBox, bool) {
 	lines := l.lines
 	switch p.box.Recognizer {
 	case recRuled:
@@ -448,7 +493,7 @@ func (p *profile) ruledBox(l look, glyph rune) (drawnBox, bool) {
 	if !ok {
 		return drawnBox{}, false
 	}
-	return drawnBox{rows: append([]line{first}, lines[at+1:end]...), start: start, width: len(lines[end])}, true
+	return drawnBox{rows: append([]line{first}, lines[at+1:end]...), start: start, width: len(lines[end]), below: lines[end+1:]}, true
 }
 
 // dialogBelow reports whether the rows below a ruled box hold something
