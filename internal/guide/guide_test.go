@@ -32,6 +32,10 @@ func TestMailTopicPayloadLimitsAndLosslessPreview(t *testing.T) {
 		"Send full bodies rather than compressing them to avoid the 16 KiB read-side preview default; recipients read `full_path` or pass `--max-body-bytes 262144`",
 		fmt.Sprintf("corex mail read --id <id> --max-body-bytes %d --json", cli.BodyMax),
 		"If combining several relayed bodies exceeds 256 KiB, send each verbatim on the same `--thread` with a subject part count (1/N)",
+		// Agents that parsed data.messages drained their mail and printed
+		// nothing.
+		"Draining takes them; its JSON lists them in `data.items` (not `data.messages`)",
+		"corex mail list --new # unread mail, not taken",
 	} {
 		if !strings.Contains(flat, want) {
 			t.Errorf("mail topic lacks %q", want)
