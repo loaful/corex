@@ -78,6 +78,7 @@ VARIABLES
     retryTrueSidecar,       \* "none" | SidecarStates: true on-disk sidecar when retry ran
     retrySidecarCorrupt,    \* BOOLEAN: whether retry hit sidecarErr != nil
     attemptIsRetry,         \* BOOLEAN: current delivery attempt originated from retry
+    retryLeadLive,          \* BOOLEAN: the live lead the retry's one liveLead read found
     amqInFlight,            \* [Targets -> 0..2]: live or orphan AMQ child processes
     amqSpawned,             \* 0..2: total AMQ.Post invocations for this opID
     amqInbox,               \* [Targets -> 0..2]: messages written to target's AMQ mailbox
@@ -88,8 +89,8 @@ vars == <<
     tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
     sidecarAttemptedTarget, sidecarCorrupt, currentTarget, callerPc,
     callerTarget, reconcileOutcome, retryObsSidecar, retryTrueSidecar,
-    retrySidecarCorrupt, attemptIsRetry, amqInFlight, amqSpawned, amqInbox,
-    everSettledDelivered, leadLive
+    retrySidecarCorrupt, attemptIsRetry, retryLeadLive, amqInFlight,
+    amqSpawned, amqInbox, everSettledDelivered, leadLive
 >>
 
 ResetRetryCtx ==
@@ -98,9 +99,10 @@ ResetRetryCtx ==
     /\ retryTrueSidecar' = "none"
     /\ retrySidecarCorrupt' = FALSE
     /\ attemptIsRetry' = FALSE
+    /\ retryLeadLive' = FALSE
 
 KeepRetryCtx ==
-    UNCHANGED <<reconcileOutcome, retryObsSidecar, retryTrueSidecar, retrySidecarCorrupt, attemptIsRetry>>
+    UNCHANGED <<reconcileOutcome, retryObsSidecar, retryTrueSidecar, retrySidecarCorrupt, attemptIsRetry, retryLeadLive>>
 
 Init ==
     /\ tornTail = FALSE
@@ -118,6 +120,7 @@ Init ==
     /\ retryTrueSidecar = "none"
     /\ retrySidecarCorrupt = FALSE
     /\ attemptIsRetry = FALSE
+    /\ retryLeadLive = FALSE
     /\ amqInFlight = [t \in Targets |-> 0]
     /\ amqSpawned = 0
     /\ amqInbox = [t \in Targets |-> 0]
@@ -432,8 +435,8 @@ LeadDeparts ==
         tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget, callerPc,
         callerTarget, reconcileOutcome, retryObsSidecar, retryTrueSidecar,
-        retrySidecarCorrupt, attemptIsRetry, amqInFlight, amqSpawned, amqInbox,
-        everSettledDelivered
+        retrySidecarCorrupt, attemptIsRetry, retryLeadLive, amqInFlight,
+        amqSpawned, amqInbox, everSettledDelivered
        >>
 
 (* 13c. The lead is revived under its own handle (`corex epic revive`). *)
@@ -445,8 +448,8 @@ LeadRevives ==
         tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget, callerPc,
         callerTarget, reconcileOutcome, retryObsSidecar, retryTrueSidecar,
-        retrySidecarCorrupt, attemptIsRetry, amqInFlight, amqSpawned, amqInbox,
-        everSettledDelivered
+        retrySidecarCorrupt, attemptIsRetry, retryLeadLive, amqInFlight,
+        amqSpawned, amqInbox, everSettledDelivered
        >>
 
 (* 14. Optional fault: existing sidecar file becomes unreadable or corrupt
@@ -494,6 +497,7 @@ RetryReconcileFound ==
     /\ retryTrueSidecar' = sidecar
     /\ retrySidecarCorrupt' = sidecarCorrupt
     /\ attemptIsRetry' = TRUE
+    /\ retryLeadLive' = leadLive
     /\ tornTail' = FALSE
     /\ UNCHANGED <<
         leadLive, inboxEntry, accepted, acceptedHashes, sidecar,
@@ -511,6 +515,7 @@ RetryReconcileUncertain ==
     /\ retryTrueSidecar' = sidecar
     /\ retrySidecarCorrupt' = sidecarCorrupt
     /\ attemptIsRetry' = TRUE
+    /\ retryLeadLive' = leadLive
     /\ tornTail' = FALSE
     /\ UNCHANGED <<
         leadLive, inboxEntry, accepted, acceptedHashes, sidecar,
@@ -529,6 +534,7 @@ RetryReconcileCleanNegative ==
     /\ retryTrueSidecar' = sidecar
     /\ retrySidecarCorrupt' = sidecarCorrupt
     /\ attemptIsRetry' = TRUE
+    /\ retryLeadLive' = leadLive
     /\ tornTail' = FALSE
     /\ UNCHANGED <<
         leadLive, inboxEntry, accepted, acceptedHashes, sidecar,
@@ -606,7 +612,7 @@ RetryAllowPendingLive ==
     /\ reconcileOutcome = "clean_negative"
     /\ retryObsSidecar = "absent"
     /\ ~retrySidecarCorrupt
-    /\ leadLive
+    /\ retryLeadLive
     /\ callerPc' = "ready_to_attempt"
     /\ callerTarget' = currentTarget
     /\ KeepRetryCtx
@@ -618,13 +624,15 @@ RetryAllowPendingLive ==
 
 (* 16f. Retry decision: clean negative, readable sidecar genuinely absent,
  * but no live lead -> the entry was never sent, and it waits for a live
- * lead: no send (hubsend.go:209-212). *)
+ * lead: no send (hubsend.go:209-212). 16e and 16f decide on the lead the
+ * call read once (lead, leadErr at hubsend.go:132), captured when it
+ * reconciled: a departure after that read changes neither. *)
 RetryRefuseNoLiveLead ==
     /\ callerPc = "retry_reconciled"
     /\ reconcileOutcome = "clean_negative"
     /\ retryObsSidecar = "absent"
     /\ ~retrySidecarCorrupt
-    /\ ~leadLive
+    /\ ~retryLeadLive
     /\ callerPc' = "idle"
     /\ callerTarget' = "none"
     /\ ResetRetryCtx
@@ -696,6 +704,7 @@ TypeOK ==
     /\ retryTrueSidecar \in {"none"} \cup SidecarStates
     /\ retrySidecarCorrupt \in BOOLEAN
     /\ attemptIsRetry \in BOOLEAN
+    /\ retryLeadLive \in BOOLEAN
     /\ amqInFlight \in [Targets -> 0..2]
     /\ amqSpawned \in 0..2
     /\ amqInbox \in [Targets -> 0..2]
