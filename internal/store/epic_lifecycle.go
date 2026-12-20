@@ -284,7 +284,13 @@ type EpicOpRecord struct {
 	// before the first DeleteLink so a retry after a crash still records them
 	// on the closed lifecycle tombstone without snapshotting pre-kill grants
 	// that may later be explicitly unlinked.
-	ClosedLinks       []core.Link `json:"closed_links,omitempty"`
+	ClosedLinks []core.Link `json:"closed_links,omitempty"`
+	// ExpectedSeq and ExpectedDigest are the published hand-back a close
+	// was asked to close on (--expected-seq, --expected-digest): a retry
+	// checks the Epic's hand-back against them again before its fence. 0
+	// and "" for a close that named none.
+	ExpectedSeq       int         `json:"expected_seq,omitempty"`
+	ExpectedDigest    string      `json:"expected_digest,omitempty"`
 	PersonalHandle    core.Handle `json:"personal_handle"`
 	PersonalSessionID string      `json:"personal_session_id"`
 	// LeadBlock is the lead's pane; its key keeps the name records were

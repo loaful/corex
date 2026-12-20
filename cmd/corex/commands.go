@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"math"
 	"sync"
 
 	"github.com/loaful/corex/internal/app"
@@ -388,12 +389,16 @@ func commands() []*cli.Command {
 			Path: path("epic", "close"), Summary: "(the Operator, on the user's words) close an Epic: kill its session, park its agents, unlink it",
 			Args: []cli.Arg{a("session", cli.KindSessionID, true, "the Epic's Rex session")},
 			Flags: []cli.Flag{f("asked", cli.KindBody, "the user's own words asking to close it: the named confirmation"), b("force", "only when the user says so: close while its agents work"),
-				f("hub", cli.KindDir, "only an Epic of this Hub directory"), f("op-id", cli.KindOpID, "names this request: a retry finishes the close")},
+				f("hub", cli.KindDir, "only an Epic of this Hub directory"), f("op-id", cli.KindOpID, "names this request: a retry finishes the close"),
+				num("expected-seq", "", 1, math.MaxInt, "the hand-back you verified: its hand_back.seq from epic show; with --expected-digest"),
+				f("expected-digest", cli.KindSingleLine, "that hand-back's hand_back.digest, sha256:<64 lowercase hex> (64 bare hex digits are taken as sha256:<them>)")},
 			Tier: cli.TierRecoverable, Mutating: true, Idempotent: true, DryRun: true, Input: true, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardOperator,
-			Result:     "{session_id, parked, unlinked, op_id, lifecycle_state, replayed}; --dry-run: would {park: [handle], unlink: [link], slot}",
-			Guardrails: []string{"without --asked: exit 2 confirmation_required (a --dry-run needs none: it changes nothing)", "--force skips only the busy check, and only the user authorizes it"},
-			Examples:   []string{`corex epic close session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --asked "close it"`, `corex epic close session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --dry-run`},
-			Run:        epicClose,
+			Result: "{session_id, parked, unlinked, op_id, lifecycle_state, replayed}; --dry-run: would {park: [handle], unlink: [link], slot}",
+			Guardrails: []string{"without --asked: exit 2 confirmation_required (a --dry-run needs none: it changes nothing)", "--force skips only the busy check, and only the user authorizes it",
+				"--expected-seq and --expected-digest go together (one alone: exit 2 usage); unless the Epic's published hand-back is that one when the close is checked, on a retry too, it exits 5 hand_back_mismatch with expected_seq, expected_digest, hand_back_seq, and hand_back_digest, --force or not"},
+			Examples: []string{`corex epic close session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --asked "close it"`, `corex epic close session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --dry-run`,
+				`corex epic close session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --asked "close it" --expected-seq 2 --expected-digest sha256:<hand_back.digest> --op-id close-<session>-seq-2`},
+			Run: epicClose,
 		},
 		{
 			Path: path("epic", "revive"), Summary: "(on the user's words) resume a live Epic's lead and agents in place after a Rex server or machine restart",
