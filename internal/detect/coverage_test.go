@@ -92,8 +92,13 @@ func TestEveryDeclaredStateHasItsFixture(t *testing.T) {
 	for _, gap := range coverageGaps(states, fixtures, exists) {
 		t.Error(gap)
 	}
-	// The gate fails when a fixture goes missing, or a state loses its entry.
-	if gaps := coverageGaps(states, fixtures[1:], exists); len(gaps) != 1 || !strings.Contains(gaps[0], "declared, with no fixture") {
+	// The gate fails when a fixture goes missing, or a state loses its
+	// entries (a state may have several).
+	first := fixtures[0]
+	dropped := slices.DeleteFunc(slices.Clone(fixtures), func(f manifestFixture) bool {
+		return f.Harness == first.Harness && f.State == first.State
+	})
+	if gaps := coverageGaps(states, dropped, exists); len(gaps) != 1 || !strings.Contains(gaps[0], "declared, with no fixture") {
 		t.Errorf("a dropped entry: %v", gaps)
 	}
 	if gaps := coverageGaps(states, fixtures, func(string) bool { return false }); len(gaps) == 0 {

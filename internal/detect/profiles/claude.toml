@@ -9,12 +9,16 @@ max_quiet = "15m"
 
 # `❯` right under a border (plain, or titled with the session name), continued
 # until the bottom rule. Dim text is a placeholder or the queued-message hint.
+# A prompt suggestion (a ghost such as `继续`) is not dim: Claude Code paints it
+# in its theme's secondary text color, the ink of its footer's hints, so the
+# inks under the box are hint ink too.
 [prompt_box]
 id = "claude.box"
 recognizer = "ruled"
 glyph = "❯"
 titled_top = true
 ignore_dim = true
+hint_ink_below = true
 below_guard = true
 
 [dialog_chrome]

@@ -50,7 +50,11 @@ type promptBoxSection struct {
 	TitledTop  bool     `toml:"titled_top"`
 	IgnoreDim  bool     `toml:"ignore_dim"`
 	IgnoreFg   []string `toml:"ignore_fg"`
-	BelowGuard bool     `toml:"below_guard"`
+	// HintInkBelow says the harness paints hints in its box in the inks of
+	// the chrome below the box (ruled only): every foreground but the
+	// default drawn there is hint ink on that screen (profile.boxInk).
+	HintInkBelow bool `toml:"hint_ink_below"`
+	BelowGuard   bool `toml:"below_guard"`
 	// BreakAfter lists the characters besides a space after which the
 	// harness's renderer may wrap a line (measured from its captures).
 	BreakAfter string `toml:"break_after"`
@@ -339,6 +343,9 @@ func validateBox(p *profile, claim func(string) error) error {
 	p.ignoreFg = map[string]bool{}
 	for _, fg := range b.IgnoreFg {
 		p.ignoreFg[fg] = true
+	}
+	if b.HintInkBelow && b.Recognizer != recRuled {
+		return fmt.Errorf("[prompt_box] hint_ink_below needs the %s recognizer, which draws a bottom rule", recRuled)
 	}
 	switch b.Recognizer {
 	case recRuled, recGlyphBg:

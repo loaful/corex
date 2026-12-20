@@ -163,6 +163,48 @@ func TestMenusAndMultiLineDraftsCountAsTyped(t *testing.T) {
 	}
 }
 
+// Claude Code paints a prompt suggestion (est9 keeps them on) in the box
+// without dim: `\x1b[0m` then its theme's secondary text color, the ink of
+// the footer's hints (live on claude-02/03, Claude Code 2.1.351). That ink
+// is the harness's under any theme and in any language; text typed in the
+// default foreground, or in an ink the footer does not use, is a draft.
+func TestClaudePromptSuggestionIsHintInk(t *testing.T) {
+	rule := strings.Repeat("─", 40)
+	gray := "\x1b[38;2;95;95;95m"
+	footer := "  \x1b[0m\x1b[38;2;255;107;128m⏵⏵ bypass permissions on\x1b[0m" + gray + " (shift+tab to cycle)\x1b[0m\n"
+	screen := func(box, under string) string { return rule + "\n" + box + "\n" + rule + "\n" + under }
+	ghost := "❯ \x1b[0m" + gray + "继续\x1b[0m"
+	for name, tc := range map[string]struct {
+		screen string
+		want   Box
+		rows   []string
+	}{
+		"ghost over the footer's ink":   {screen(ghost, footer), BoxEmpty, []string{""}},
+		"light theme ghost":             {screen("❯ \x1b[0m\x1b[38;2;102;102;102mrun the tests\x1b[0m", "  \x1b[38;2;102;102;102m? for shortcuts\x1b[0m\n"), BoxEmpty, []string{""}},
+		"256-color ghost":               {screen("❯ \x1b[38;5;244mcommit this\x1b[0m", "  \x1b[38;5;244m? for shortcuts\x1b[0m\n"), BoxEmpty, []string{""}},
+		"ghost with no footer to place": {screen(ghost, ""), BoxDraft, []string{"继续"}},
+		"ghost in an ink not below":     {screen(ghost, "  \x1b[38;2;153;153;153m? for shortcuts\x1b[0m\n"), BoxDraft, []string{"继续"}},
+		"typed text over the footer":    {screen("❯ 继续", footer), BoxDraft, []string{"继续"}},
+		"typed text, then a ghost":      {screen("❯ fix the\x1b[0m"+gray+" failing test\x1b[0m", footer), BoxDraft, []string{"fix the"}},
+		"typed text in another ink":     {screen("❯ \x1b[38;2;220;220;220mfix lint\x1b[0m", footer), BoxDraft, []string{"fix lint"}},
+	} {
+		if got := boxOf(t, "claude", tc.screen); got != tc.want {
+			t.Errorf("%s: got %v want %v", name, got, tc.want)
+		}
+		if got := rowsOf(t, "claude", tc.screen); !slices.Equal(got, tc.rows) {
+			t.Errorf("%s: rows %q, want %q", name, got, tc.rows)
+		}
+	}
+	// The doorbell is written over a ghost, and refused over a draft.
+	doorbell := "AMQ: 1 unread from claude-01. Run corex mail drain --include-body"
+	if v := judge(t, "claude", screen(ghost, footer), doorbell); v.Box != BoxEmpty || v.MayHoldDoorbell {
+		t.Errorf("a ghost suggestion: %+v", v)
+	}
+	if v := judge(t, "claude", screen("❯ "+doorbell, footer), doorbell); v.Box != BoxDraft || !v.OursInBox {
+		t.Errorf("our doorbell over the footer: %+v", v)
+	}
+}
+
 // Claude Code shows the session title in the input box's top border
 // (`──── <title> ─`). The box is still found, so a draft there is seen.
 func TestClaudeBoxWithATitledBorder(t *testing.T) {
