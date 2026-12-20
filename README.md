@@ -1101,6 +1101,9 @@ and `release.yml` dispatches it right after publishing when the
 loaful/homebrew-tap. Without that secret the release still succeeds and the
 next hourly run picks it up; to bump it sooner, run
 `gh workflow run update-corex.yml --repo loaful/homebrew-tap -f tag=vX.Y.Z`.
+All of this needs `update-corex.yml` on loaful/homebrew-tap's default branch:
+until it is there, leave `HOMEBREW_TAP_TOKEN` unset (a dispatch to a missing
+workflow fails the release job after publishing) and bump the formula by hand.
 
 ## Adding another agent
 
