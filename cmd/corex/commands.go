@@ -257,8 +257,12 @@ func commands() []*cli.Command {
 				num("max-body-bytes", "16384", 1, 262144, "cap each body; the full text spills to a 0600 file"),
 			},
 			Tier: cli.TierUndoable, Mutating: true, Audience: cli.AudienceAgent,
-			Result:   "{items, total, truncated} (with --for-turn, adds passive digests and remaining {urgent, eligible, passive} counts)",
-			Examples: []string{"corex mail drain --include-body", "corex mail drain --for-turn --limit 10"},
+			Result: "the messages are data.items (there is no data.messages): [{id, from, to, subject, thread, kind, priority, notify, created, refs, context, moved_to_cur, body, truncated, total_bytes, full_path}] (body with --include-body; full_path when the body spilled), with data.total and data.truncated (more unread may wait); with --for-turn, also data.passive digests and data.remaining {urgent, eligible, passive} counts",
+			Guardrails: []string{
+				"takes what it returns: each message moves to read, so a parser that reads the wrong key loses it; read data.items",
+				"to look without taking, `corex mail list --new` (metadata and a 200-character snippet), then `corex mail read --id <id>`",
+			},
+			Examples: []string{"corex mail drain --include-body", "corex mail drain --include-body | jq -r '.data.items[] | \"\\(.id) \\(.from): \\(.subject)\\n\\(.body)\"'", "corex mail drain --for-turn --limit 10"},
 			Run:      mailDrain,
 		},
 		{
