@@ -152,7 +152,7 @@ func (e Env) PaneTitle(loc Location, kind core.Kind, in PaneTitleInput) string {
 		}
 	}
 	if rec, ok, err := e.agentIn(loc); err == nil && ok && rec.Live() && rec.Kind == kind && e.descendsFrom(rec) {
-		if kind == core.Agy && in.AgentState == "idle" && in.ConversationID != "" && in.ConversationID == rec.Session() {
+		if kind == core.Agy && in.AgentState == "idle" && rec.runsAs(in.ConversationID) {
 			e.healTurnIdle(rec, in.ConversationID, observedAt)
 		}
 		return core.PaneLabel(rec.Handle, rec.Role, rec.Task)
