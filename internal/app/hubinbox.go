@@ -256,11 +256,19 @@ func (e Env) keepFencedAttentionInHub(ctx context.Context, rec agent, event, key
 	return &x, added, nil
 }
 
-// ringHubStatus rings a personal agent of x's Hub and returns the NotifyResult
-// and error for callers that track delivery retries.
+// ringSilent is ringHubStatus's status for an entry the Hub's bell keeps
+// silent (rings): nothing is sent, and nothing is left to retry.
+const ringSilent = "silent"
+
+// ringHubStatus rings a personal agent of x's Hub, when the Hub's bell rings
+// for x (rings), and returns the NotifyResult and error for callers that
+// track delivery retries.
 func (e Env) ringHubStatus(ctx context.Context, x store.HubInboxEntry) (NotifyResult, error) {
 	if x.HubKey == "" || x.Seq == 0 {
 		return NotifyResult{}, nil
+	}
+	if !e.rings(x) {
+		return NotifyResult{Status: ringSilent}, nil
 	}
 	n := Notify{ref: "hub:" + strconv.FormatInt(x.Seq, 10), eventID: hubInboxEventID(x), hub: x.HubKey.Dir(), hubKey: x.HubKey, own: true,
 		summary: oneLine(x.Kind+" "+x.Subject+" from "+x.Epic, notifySummaryMax), source: core.SourceEpic}
@@ -273,8 +281,8 @@ func (e Env) ringHubStatus(ctx context.Context, x store.HubInboxEntry) (NotifyRe
 }
 
 // ringHub rings a personal agent of x's Hub that x, an entry of its inbox,
-// is there: the Epic's own (epicOwner) while it is live, else the one the
-// user spoke to last. It rings once per entry (the notification is recorded
+// is there, when the Hub's bell rings for x (rings): the Epic's own
+// (epicOwner) while it is live, else the one the user spoke to last. It rings once per entry (the notification is recorded
 // under the entry's dedupe key, so a retry rings again only when the first
 // ring went unrecorded, and answers from the record even when the owner
 // left since). With no live personal agent nothing rings; the inbox keeps

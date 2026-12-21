@@ -134,13 +134,15 @@ func (t *attentionRingTracker) prune(active map[string]struct{}) {
 
 // isCatchUpAttentionSubject reports whether subject belongs to the new
 // attention subjects eligible for bounded watcher catch-up ringing. Legacy
-// subjects (waiting_on_the_human, lead_departed) are never swept.
+// subjects (waiting_on_the_human, lead_departed) are never swept, and a row
+// the Hub's bell keeps silent (guard_denied) is never rung by any path
+// (rings).
 func isCatchUpAttentionSubject(subject string) bool {
 	if strings.HasPrefix(subject, attentionLeadFlagPfx) {
 		return true
 	}
 	switch subject {
-	case attentionGuardDenied, attentionStopThrash, attentionLeadStalled, attentionLeadError, attentionLeadLimit, attentionWatcherStopped:
+	case attentionStopThrash, attentionLeadStalled, attentionLeadError, attentionLeadLimit, attentionWatcherStopped:
 		return true
 	}
 	return false
@@ -161,7 +163,7 @@ func (e Env) ringTracked(ctx context.Context, x store.HubInboxEntry, tracker *at
 		return
 	}
 	res, err := e.ringHubStatus(ctx, x)
-	if err == nil && res.Status == NotifyNotified {
+	if err == nil && (res.Status == NotifyNotified || res.Status == ringSilent) {
 		tracker.clear(x.DedupeKey)
 		return
 	}
@@ -579,8 +581,7 @@ func (e Env) watchLeadTurnAttention(ctx context.Context, key core.SessionKey, tr
 }
 
 // catchUpAttentionRings rings this active Epic's un-rung new attention rows
-// (such as guard_denied written by a store-only gate Env, or rows whose first
-// ring found no live personal agent), skipping recorded notifications BEFORE
+// (rows whose first ring found no live personal agent), skipping recorded notifications BEFORE
 // calling ringHubStatus, with bounded retries and exponential backoff.
 func (e Env) catchUpAttentionRings(ctx context.Context, key core.SessionKey, tracker *attentionRingTracker) {
 	if err := e.refuseClosed(key.SessionID); err != nil {
