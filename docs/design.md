@@ -1178,7 +1178,13 @@ failing look is logged and swallowed, so it never stops the watcher.
    enters watchdog visibility and transcript stall detection. Unbacked external
    working defers as `working_unconfirmed`, which is subject to `StuckFor` so a
    frozen OSC signal never defers silently forever (wire `activity.state`
-   remains `working` / `idle` / `blocked` / `absent`). The watchdog fixes one shape
+   remains `working` / `idle` / `blocked` / `absent`). A doorbell that cannot
+   ring (`doorbell_too_wide`, `invalid_doorbell`: `core.CannotRing`) is
+   undelivered at once, with no 30 s to wait: amq does not call the injector
+   again for that mail, so no later doorbell would count them. Mail that
+   arrived after the refusal re-arms amq, which rings again. The lead hears
+   `undelivered` naming the code; an unsupervised agent's desktop alert is
+   raised by the very `Inject` that failed (`checkUnsupervisedStuck`). The watchdog fixes one shape
    itself: `box_not_found` on a pane under 8 rows or 40 columns, a zero
    size included (`core.MayMove`). On 2026-11-09 two Claude panes of 84x3 and 84x4 sat that way
    for 25 minutes and 2 hours, and drew their box again at 172x17. Under the
@@ -1531,7 +1537,9 @@ the Homebrew path `/opt/homebrew/opt/corex/bin/corex` fits the count without
 outside printable ASCII (`0x20..0x7E`) fails with `invalid_doorbell`, and a
 command too long for even form 5 (over 41 bytes) fails with
 `doorbell_too_wide`; neither types anything, and the mail stays unread for the
-hooks, the fallback, which say form 1 whole however wide (`core.Doorbell`). Every literal it types is the
+hooks, the fallback, which say form 1 whole however wide (`core.Doorbell`).
+An idle agent fires no hook, so the failure is also surfaced as undelivered
+mail at once (`core.Stuck`, watchdog rule 1). Every literal it types is the
 exact string it compares on confirmation.
 
 amq runs the injector through a wrapper, `<state>/bin/inject`, which execs the

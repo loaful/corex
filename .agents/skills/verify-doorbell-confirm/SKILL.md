@@ -24,14 +24,13 @@ This project-local verification skill pairs two complementary checks:
 
 ## Coverage & Sync Metadata
 
-- **Sync commit**: `06b596ae75cd5337138d8db370ec1479fb71b733`
+- **Sync commit**: `aa0ea94cc422fc5952d0d6f3a6c3d914b95c6cb1`
 - **Model files**:
   - `formal/doorbell-confirm/DoorbellConfirm.tla`
   - `formal/doorbell-confirm/DoorbellConfirm.cfg` (full in-adapter verification across `Roles = {"worker", "stealth"}`, `Profiles = {"agy", "codex"}`, `OSCModes = {"normal", "frozen_working", "absent"}`, `AllowPaneTitle = TRUE`, `AllowDrain = TRUE`, `AllowUserEditDuringErase = FALSE`, `DoorbellFitsModes = {TRUE}`, `AmbiguousWraps = {FALSE, TRUE}`)
   - `formal/doorbell-confirm/DoorbellConfirmStealth.cfg` (dedicated Stealth/unsupervised-role `personal`/`consultant` frozen-OSC verification)
   - `formal/doorbell-confirm/DoorbellConfirmChart.cfg` (compact frozen-OSC `agy` slice under the 500-state chart budget, ambiguous wraps included)
-  - `formal/doorbell-confirm/DoorbellConfirmTooWide.cfg` (an install whose drain command fits no doorbell form, `DoorbellFitsModes = {FALSE}`: safety only, see property 11)
-  - `formal/doorbell-confirm/DoorbellConfirmTooWideLiveness.cfg` (the same install with both liveness properties: expected to fail `NoPermanentSilentStarvation`, exit 13, until Finding 4 is fixed)
+  - `formal/doorbell-confirm/DoorbellConfirmTooWide.cfg` (an install whose drain command fits no doorbell form, `DoorbellFitsModes = {FALSE}`: property 11 and both liveness properties, since Finding 4's fix)
   - `formal/doorbell-confirm/DoorbellConfirmInjectorCrashLiveness.cfg` (crashes take down the injector alone, `CrashKinds = {"injector_only"}`: expected to fail `NoPermanentSilentStarvation`, exit 13, until Finding 5 is fixed)
   - `formal/doorbell-confirm/DoorbellConfirmUnfencedErase.cfg` (explicit external Rex-server RPC gap config with `AllowUserEditDuringErase = TRUE`; intentionally exposes the residual `CaptureVT -> SendKeys("ctrl+u")` IPC boundary)
   - `formal/doorbell-confirm/DoorbellConfirm.view.mjs` (plain-English view labels for statechart rendering)
@@ -50,8 +49,8 @@ This project-local verification skill pairs two complementary checks:
   - `internal/amq/lifecycle.go`: `OldestArrival` (the `arrived` bound and unread count `core.Stuck` is fed), `WakeArgs` (`--retry-until injected`, `--inject-timeout 10s`)
   - `cmd/corex/callbacks.go`: `runInject` (the progress line and exit code amq reads); `cmd/corex/main.go`: `protect` (a panic exits 1 with no progress line)
   - External, not in this repository: amq `wake`'s injector protocol (`amq wake --help`: deferred retries, failed and uncertain are terminal for an unchanged cohort). Re-read it when the amq the install pins changes.
-  - `internal/core/watchdog.go`: `Stuck`, `MayMove`, `Delivered`, `Episode`; `internal/core/project.go`: `lastRun`
-  - `internal/app/watchdog.go`: `watchdog`, `watchdogWithTracker`, `watchPeer`, `stepPeer`, `observe`, `report`, `checkUnsupervisedStuck`, `shouldEscalateFromInject`, `watchStuckDelivery`, `recordStuckDeliveryReport`, `clearStuckDeliveryEpisode`
+  - `internal/core/watchdog.go`: `Stuck`, `CannotRing`, `MayMove`, `Delivered`, `Episode`; `internal/core/project.go`: `lastRun`
+  - `internal/app/watchdog.go`: `watchdog`, `watchdogWithTracker`, `watchPeer`, `stepPeer`, `observe`, `report`, `lastProgress`, `checkUnsupervisedStuck`, `shouldEscalateFromInject`, `watchStuckDelivery`, `recordStuckDeliveryReport`, `clearStuckDeliveryEpisode`
   - `internal/core/role.go`: `RoleCaps`, `Stealth`
   - `internal/core/activity.go`: `AssessActivity` (fed `detect.Verdict` and `detect.Tuning`)
   - `internal/app/activity.go`: `assessActivity`, `readTurn`, `inspectBox`
@@ -63,7 +62,7 @@ This project-local verification skill pairs two complementary checks:
 Check whether your change touches any covered file since the sync commit:
 
 ```bash
-git diff --name-only 06b596ae75cd5337138d8db370ec1479fb71b733..HEAD -- \
+git diff --name-only aa0ea94cc422fc5952d0d6f3a6c3d914b95c6cb1..HEAD -- \
   internal/core/inject.go \
   internal/core/mail_sentence.go \
   internal/app/inject.go \
@@ -129,7 +128,7 @@ fuzz assertion still accurately describes the code at the new commit (or after u
 
 6. **No permanent silent starvation under frozen OSC working (`NoSilentStarvationUnderFrozenOSC` / `NoPermanentSilentStarvation`)**
    - *Property*: Whenever unread mail waits and OSC 7501 stays frozen at `working` (whether the turn ledger is absent, from a dead incarnation, stuck quiet in `TurnWorking` past `MaxQuiet`, or settled in `TurnIdle` on `agy` or `codex`, whether deferrals repeat one code or alternate across non-working deferral codes, and whether an unsubmitted doorbell's layout is ambiguous so that it is kept rather than erased), the mail eventually resolves for **both** supervised non-stealth workers (`role = "worker"`) and Stealth/unsupervised handles (`role = "stealth"`: `personal` / `consultant`): drained concurrently, legitimately `Accepted` (including `Accepted/nothing_unread`), or surfaced via Watchdog / `watchStuckDelivery`.
-   - *Scope*: the default suite checks it where a doorbell form fits (`DoorbellFitsModes = {TRUE}`). Where none fits (`doorbell_too_wide`, `invalid_doorbell`), it **fails on the current code**: the attempt is `Failed`, amq does not retry it, and `core.Stuck` never counts a `Failed` attempt (`internal/core/watchdog.go:63`), so an idle agent's mail is never surfaced. This is an open bug candidate (`FINDINGS.md`, Finding 4), reproducible with `./formal/doorbell-confirm/check.sh formal/doorbell-confirm/DoorbellConfirmTooWideLiveness.cfg` (expected exit 13; the counterexample ends `Failed/doorbell_too_wide`, `unread`, `~wdReported`, then `Stuttering`).
+   - *Scope*: the default suite checks it where a doorbell form fits (`DoorbellFitsModes = {TRUE}`) and where none does (`DoorbellConfirmTooWide.cfg`, `DoorbellFitsModes = {FALSE}`). There the attempt is `Failed` (`doorbell_too_wide`, `invalid_doorbell`) and amq does not retry it, so `core.Stuck` counts the refusal at once (`core.CannotRing`; `IsStuck`'s `failed` disjunct) and the watchdog or the injector's own `checkUnsupervisedStuck` surfaces it (`FINDINGS.md`, Finding 4, fixed). Dropping that disjunct brings back Finding 4's counterexample: `Failed/doorbell_too_wide`, `unread`, `~wdReported`, then `Stuttering` (TLC exit 13).
    - *Retry model*: amq re-calls the injector only after a `deferred` outcome (`--retry-until injected`, `docs/design.md:158`). A `failed` or `uncertain` outcome is terminal for the unchanged cohort until new mail arrives (`docs/design.md:1491`; `amq wake --help`). That includes an injector that exits non-zero with no progress line (a panic, `cmd/corex/main.go:57-66`) or is killed at `--inject-timeout` (amq `internal/cli/wake.go`, `classifyInjectViaResult` and `classifyWakeInjectorOutcome`). The model's one cohort never gains new mail. `amqTerminal` records amq's hold, `AmqCallsInjector` enforces it on both injector entries, and `AmqTerminalStutter` keeps a held cohort from deadlocking. A counterexample that re-enters the injector after a `failed` outcome or an `injector_only` crash is a model defect, not a bug.
    - *Crash scope*: the default configs model a crash as `"wake_restart"`: the wake dies with the injector and its restart re-announces, since amq keeps the terminal cohort in memory. A crash of the injector alone (`"injector_only"`) fails this property on the current code (`FINDINGS.md`, Finding 5): `./formal/doorbell-confirm/check.sh formal/doorbell-confirm/DoorbellConfirmInjectorCrashLiveness.cfg` exits 13 with a trace that ends `InjCrash`, `amqTerminal`, last code `agent_working`, `unread`, `~wdReported`, then `Stuttering`. When the code is fixed, set `CrashKinds` to both kinds in the default configs. When the code is fixed, fold that config's liveness into the default suite.
    - *Harm if broken*: Mail stalls forever in silence (`antigravity-cli#1915` / frozen external status), leaving the peer or stealth assistant idle and nobody notified.
@@ -265,25 +264,24 @@ When a check fails, do **not** weaken the property to make it pass:
     re-wraps a sitting doorbell is not modeled), for both profiles (an over-approximation: only a
     profile with unmeasured geometry, such as codex's `wrap_margin`, and a box under 80 columns makes
     one ambiguous).
-  - `DoorbellFitsModes = {TRUE}` everywhere but the two TooWide configs (`{FALSE}`): whether the
+  - `DoorbellFitsModes = {TRUE}` everywhere but `DoorbellConfirmTooWide.cfg` (`{FALSE}`): whether the
     drain command fits a doorbell form is fixed per install.
   - `MaxSeq = 2` (covers Turn 0 -> Turn 1 -> Turn 2, competing turns, same-sequence `EventPostTool`
     heartbeats at `MaxSeq`, and stale `PaneTitle` CAS); `MaxSeq = 1` in `DoorbellConfirmChart.cfg`
     to stay under the 500-state chart budget.
   - `MaxFaults = 2` (any combination of up to 2 crashes, capture/write/erase/inbox/state/report failures,
     same-sequence heartbeats, async user draft edits, or normal-OSC flips per trace); `MaxFaults = 0` in
-    `DoorbellConfirmChart.cfg`, `DoorbellConfirmStealth.cfg`, and the `DoorbellConfirmTooWideLiveness.cfg`
-    replay, whose counterexample needs no fault.
+    `DoorbellConfirmChart.cfg` and `DoorbellConfirmStealth.cfg`.
   - amq re-calls the injector only after `deferred` (`AmqCallsInjector`): a `failed` cohort, or one
     whose injector died alone, is terminal in the model, as it is in amq until new mail arrives, and
     new mail is not modeled.
-  - `CrashKinds = {"wake_restart"}` in every config that checks liveness and passes; both kinds in
-    `DoorbellConfirmTooWide.cfg` (safety only, but vacuous there: no `Pending` is set, so `InjCrash` never
-    fires); `{"injector_only"}` with `MaxFaults = 1` in the Finding 5 replay. An injector-only crash only
+  - `CrashKinds = {"wake_restart"}` in every config that checks liveness and passes, except
+    `DoorbellConfirmTooWide.cfg`, which has both kinds (vacuous there: no `Pending` is set, so `InjCrash`
+    never fires); `{"injector_only"}` with `MaxFaults = 1` in the Finding 5 replay. An injector-only crash only
     removes retries, so safety under it is covered by `"wake_restart"`. To recheck, run
     `DoorbellConfirm.cfg` with both kinds and no liveness properties in a scratch copy (1,030,366 distinct
     states at 06b596a).
-- **Fairness assumptions for liveness (`DoorbellConfirm.cfg`, `DoorbellConfirmStealth.cfg`)**:
+- **Fairness assumptions for liveness (`DoorbellConfirm.cfg`, `DoorbellConfirmStealth.cfg`, `DoorbellConfirmTooWide.cfg`)**:
   - Weak fairness holds on progress-making protocol steps (`InjClearLeftoverCapture`,
     `InjEraseSendKeys`, `InjEraseVerify`, `InjAssessReady`, `InjAdmitEmpty`, `InjAdmitNonEmpty`,
     `InjSetPending`, `InjWriteBoundaryAbort`, `InjWriteDoorbell`, `InjConfirmPoll*`,
@@ -295,12 +293,12 @@ When a check fails, do **not** weaken the property to make it pass:
     holds even when mail is never drained independently).
   - Environmental disturbances (crashes, transient Rex/inbox/state/notification errors, spontaneous user
     typing, normal-OSC flapping, same-sequence heartbeats) are finite per trace (`MaxFaults`).
-- **Known failing checks kept reproducible**: `--unfenced-erase` (external Rex boundary, `NeverEraseUserDraft`),
-  `DoorbellConfirmTooWideLiveness.cfg` (Finding 4, `NoPermanentSilentStarvation`), and
-  `DoorbellConfirmInjectorCrashLiveness.cfg` (Finding 5, `NoPermanentSilentStarvation`).
+- **Known failing checks kept reproducible**: `--unfenced-erase` (external Rex boundary, `NeverEraseUserDraft`)
+  and `DoorbellConfirmInjectorCrashLiveness.cfg` (Finding 5, `NoPermanentSilentStarvation`).
 - **Explicitly out of scope**:
   - Passive-only (`--notify passive`, non-urgent) unread mail: `DoorbellConfirm.tla`'s `unread` variable abstracts **wake-eligible** admitted unread mail (`len(wakeEligible(unread)) > 0` at `internal/app/inject.go:194-201`, after `intersectUnread` drops mail drained since admission at `inject.go:181-184`). Passive-only unread mail maps to `unread = FALSE` (`InjAdmitEmpty` -> `Accepted/nothing_unread` with no `Pending` or PTY write) and is intentionally excluded from doorbell/watchdog wakeup liveness (covered by Go tests `TestPassiveMailDoesNotBlockStopOrWakeIdleOrInject` and `TestPersonalFailoverPreservesPassiveNotify`). When `admitMailWithHeld` holds any waking reminder candidate during parent `Env.post` settlement (alone or in a mixed cohort with other admitted waking mail), `Inject` returns `Deferred/reminder_settling` at `internal/app/inject.go:185-193` with no `Pending` or PTY write (same transition shape as `InjAdmitFail`, enabled regardless of `unread`, bounded by live `SenderPID` and `pendingReminderGrace`, covered by `TestInFlightWakingReminderDefersInjectUntilSettledThenRingsDoorbell`).
-  - Delivery of a `doorbell_too_wide` / `invalid_doorbell` cohort by the hooks (the designed fallback, not modeled); that nothing escalates it is Finding 4.
+  - Delivery of a `doorbell_too_wide` / `invalid_doorbell` cohort by the hooks (the designed fallback, not modeled); its escalation as undelivered mail is modeled (`IsStuck`, Finding 4).
+  - A ledger lock held past `recordInject`'s 1 s wait (a stalled holder): every `LockLedger` holder does bounded local file I/O only, so the model takes the attempt's log as written (Finding 4, Assumed). Inject's own unsupervised check still counts an unlogged attempt while its lease holds.
   - Early returns before `clearLeftover` (`holder_gone`, `inject_locked`, `lease_moved`, `no_rex_client`, `state_unreadable`, `checkBinding`'s codes) and losing the lease mid-attempt (`recordInject` then logs nothing).
   - The write-boundary abort's exact code: when the re-check sees `Seq` advanced but the agent at rest, Go returns `DecideWrite`'s code for that look (`box_not_found` under `NoScreen`, `inject.go:224-226`), which the model records as `agent_working`.
   - Pre-write user typing during the `assessActivity(FullScreen)` -> `admit()` -> `assessActivity(NoScreen)` -> `Rex.Write` window (separate from the `ctrl+u` erase race captured by Finding 2).

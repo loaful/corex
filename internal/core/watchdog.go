@@ -51,6 +51,12 @@ func TinyPane(columns, rows int) bool {
 // (agent_state_unknown) deferrals are not exempt, bounding silent working
 // deferrals.
 //
+// A doorbell that cannot ring (CannotRing) is stuck at once, its code the
+// reason: amq does not call the injector again for a failed cohort until new
+// mail arrives, and an idle agent fires no hook, so no later attempt would
+// come to count StuckFor on. Mail that arrived after it re-arms amq, which
+// rings again, so that mail waits for that attempt.
+//
 // arrived is when the oldest unread message reached the inbox (zero when
 // unknown). Mail cannot be undelivered for longer than it has been there,
 // so a run counts from no earlier than that: new mail behind a deferral run
@@ -60,6 +66,12 @@ func Stuck(history []Attempt, unread int, arrived, now time.Time) (code string, 
 		return "", time.Time{}, false
 	}
 	last, since, ok := lastRun(history)
+	if ok && CannotRing(last.Outcome) {
+		if last.At.Before(arrived) {
+			return "", time.Time{}, false
+		}
+		return last.Code, later(since, arrived), true
+	}
 	if !ok || last.Progress != Deferred || last.Code == CodeAgentWorking {
 		return "", time.Time{}, false
 	}
@@ -80,6 +92,15 @@ func Stuck(history []Attempt, unread int, arrived, now time.Time) (code string, 
 		return ReportUndelivered, deferredSince, true
 	}
 	return last.Code, since, false
+}
+
+// CannotRing reports whether o is a doorbell no form of which can be typed
+// on this install (CodeDoorbellTooWide, CodeInvalidDoorbell): a Failed
+// attempt that types nothing and leaves the mail unread, and that every
+// later attempt for the same mail would repeat. The agent's other Failed
+// codes (its block, process, or lease gone) are collection's to settle.
+func CannotRing(o Outcome) bool {
+	return o.Progress == Failed && (o.Code == CodeDoorbellTooWide || o.Code == CodeInvalidDoorbell)
 }
 
 func later(a, b time.Time) time.Time {

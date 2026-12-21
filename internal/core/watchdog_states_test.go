@@ -184,3 +184,54 @@ func TestAZeroSizedPaneIsTiny(t *testing.T) {
 		t.Error("a pane large enough counts as tiny")
 	}
 }
+
+// A doorbell no form of which can be typed (doorbell_too_wide,
+// invalid_doorbell) is terminal: amq holds the cohort until new mail and an
+// idle agent fires no hook, so no later attempt comes to count StuckFor on.
+// Mail it failed for is stuck at once (formal/doorbell-confirm FINDINGS.md,
+// Finding 4); mail that arrived after it re-arms amq, which rings again. A
+// Failed attempt about the agent itself (gone, its block closed, no lease) is
+// collection's, never stuck.
+func TestATerminalDoorbellFailureIsStuckAtOnce(t *testing.T) {
+	now := time.Date(2026, 11, 10, 2, 0, 0, 0, time.UTC)
+	failed := func(code string, ago time.Duration) []Attempt {
+		return []Attempt{{At: now.Add(-ago), Outcome: Outcome{Progress: Failed, Code: code}}}
+	}
+	for _, code := range []string{CodeDoorbellTooWide, CodeInvalidDoorbell} {
+		got, since, ok := Stuck(failed(code, 0), 1, now.Add(-time.Minute), now)
+		if !ok || got != code || !since.Equal(now) {
+			t.Errorf("%s just now, mail a minute old: (%q, %v, %v), want (%q, now, true)", code, got, since, ok, code)
+		}
+		if got, _, ok := Stuck(failed(code, 24*time.Hour), 1, time.Time{}, now); !ok || got != code {
+			t.Errorf("%s a day ago, arrival unknown: (%q, %v), want stuck", code, got, ok)
+		}
+		if _, _, ok := Stuck(failed(code, time.Minute), 1, now.Add(-10*time.Second), now); ok {
+			t.Errorf("%s before the oldest unread mail arrived is stuck; amq rings again for that mail", code)
+		}
+		if _, _, ok := Stuck(failed(code, time.Hour), 0, time.Time{}, now); ok {
+			t.Errorf("%s with no unread mail is stuck", code)
+		}
+	}
+	for _, code := range []string{CodeBlockGone, "agent_gone", "agent_left_pane", "holder_gone", "no_lease"} {
+		if _, _, ok := Stuck(failed(code, time.Hour), 1, time.Time{}, now); ok {
+			t.Errorf("failed/%s is stuck; it is collection's", code)
+		}
+	}
+}
+
+// CannotRing names exactly the terminal doorbell failures Stuck reports at
+// once, and the injector's own unsupervised check follows it.
+func TestCannotRingIsTheDoorbellsOwnFailure(t *testing.T) {
+	for o, want := range map[Outcome]bool{
+		{Progress: Failed, Code: CodeDoorbellTooWide}:   true,
+		{Progress: Failed, Code: CodeInvalidDoorbell}:   true,
+		{Progress: Failed, Code: CodeBlockGone}:         false,
+		{Progress: Failed, Code: "no_lease"}:            false,
+		{Progress: Deferred, Code: CodeDoorbellTooWide}: false,
+		{Progress: Accepted}:                            false,
+	} {
+		if got := CannotRing(o); got != want {
+			t.Errorf("CannotRing(%s/%s) = %v, want %v", o.Progress, o.Code, got, want)
+		}
+	}
+}

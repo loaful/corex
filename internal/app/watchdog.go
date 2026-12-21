@@ -60,7 +60,7 @@ func (e Env) watchdogWithTracker(ctx context.Context, orch agent, s Session, tra
 			// and never leaks into worker mail, yet stuck delivery (e.g. frozen
 			// OSC working) still escalates once per episode to the user's desktop.
 			if !r.Kind.InProcess() {
-				if err := e.watchStuckDelivery(ctx, orch, r, e.Paths.Root()); err != nil {
+				if err := e.watchStuckDelivery(ctx, orch, r, e.Paths.Root(), nil); err != nil {
 					e.wdLog(orch, r, "error", "", err.Error())
 				}
 			}
@@ -176,7 +176,7 @@ func (e Env) stepPeer(ctx context.Context, orch agent, s Session, rec agent) err
 		ep = core.Episode{ID: fmt.Sprintf("%s-%d", rec.Handle, now.Unix()), Handle: rec.Handle, Block: rec.BlockID, PID: rec.pid(), Session: s.id, StartedAt: now, Reported: map[string]time.Time{}}
 	}
 	obs := core.ActivityObservationFrom(l.activity, e.Now())
-	e.wdLog(orch, rec, "observe", ep.ID, fmt.Sprintf("unread %d, deferred %s since %s, %dx%d owner %q in %q, status %s/%s, box %s", l.unread, l.code, core.Ago(e.Now().Sub(l.since)), l.columns, l.rows, l.owner, l.window, obs.State, obs.Kind, l.box))
+	e.wdLog(orch, rec, "observe", ep.ID, fmt.Sprintf("unread %d, %s %s since %s, %dx%d owner %q in %q, status %s/%s, box %s", l.unread, lastProgress(history), l.code, core.Ago(e.Now().Sub(l.since)), l.columns, l.rows, l.owner, l.window, obs.State, obs.Kind, l.box))
 
 	_, awaiting := l.activity.(core.AwaitingUser)
 	switch {
@@ -192,6 +192,9 @@ func (e Env) stepPeer(ctx context.Context, orch agent, s Session, rec agent) err
 		return e.continueRecovery(ctx, orch, s, rec, &ep, l)
 	}
 	if !core.MayMove(l.code, l.columns, l.rows) {
+		if last := history[len(history)-1]; core.CannotRing(last.Outcome) {
+			return e.report(ctx, orch, s, rec, &ep, core.ReportUndelivered, fmt.Sprintf("No doorbell can be typed on this install (%s: %s), and amq does not ring again until new mail arrives.", last.Code, last.Note), l.lines)
+		}
 		if l.code == core.CodeBoxNotFound {
 			return e.report(ctx, orch, s, rec, &ep, core.ReportBoxNotFound, fmt.Sprintf("Its pane measures %dx%d, large enough, yet doorbells find no input box.", l.columns, l.rows), l.lines)
 		}
@@ -634,12 +637,21 @@ func (e Env) wdLog(orch, rec agent, step, episode, detail string) {
 
 // checkUnsupervisedStuck runs after Env.Inject (outside LockInject) so roles no
 // watchdog supervises (personal, consultant) and handles in sessions
-// without a live lead never starve silently under frozen OSC working or repeated delivery deferrals.
-func (e Env) checkUnsupervisedStuck(ctx context.Context, r InjectRequest, o core.Outcome) {
+// without a live lead never starve silently under frozen OSC working,
+// repeated delivery deferrals, or a doorbell that cannot ring. The last is
+// told by this very call: amq does not call again for that mail.
+//
+// a is the attempt just made, on the lease rang; logged says whether the
+// handle's inject history holds it. When it does not (the ledger was busy),
+// the check counts it anyway while rang still holds the handle: a doorbell
+// that cannot ring is told by this call or by none, and an attempt on a
+// lease since replaced says nothing about its successor's pane.
+func (e Env) checkUnsupervisedStuck(ctx context.Context, r InjectRequest, a core.Attempt, logged bool, rang *agent) {
 	if ctx.Err() != nil {
 		return
 	}
-	if o.Progress == core.Failed || (o.Progress == core.Deferred && o.Code == core.CodeAgentWorking) {
+	o := a.Outcome
+	if o.Progress == core.Failed && !core.CannotRing(o) || (o.Progress == core.Deferred && o.Code == core.CodeAgentWorking) {
 		return
 	}
 	rec, ok, err := e.agentOf(r.Handle)
@@ -654,7 +666,13 @@ func (e Env) checkUnsupervisedStuck(ctx context.Context, r InjectRequest, o core
 	if root == "" {
 		root = e.Paths.Root()
 	}
-	_ = e.watchStuckDelivery(ctx, agent{}, rec, root)
+	var unlogged *core.Attempt
+	if !logged && rang != nil {
+		if held, _ := e.stillLeased(*rang); held {
+			unlogged = &a
+		}
+	}
+	_ = e.watchStuckDelivery(ctx, agent{}, rec, root, unlogged)
 }
 
 // shouldEscalateFromInject reports whether rec relies on desktop stuck-delivery
@@ -690,8 +708,10 @@ func (e Env) shouldEscalateFromInject(rec agent) bool {
 // watchStuckDelivery escalates undelivered mail stuck for core.StuckFor on
 // unsupervised roles (personal, consultant) and handles. It never moves
 // panes or sends worker or lead mail; it deduplicates once per report code
-// per episode under leaf LockHealth and alerts the user's desktop.
-func (e Env) watchStuckDelivery(ctx context.Context, orch agent, rec agent, root string) error {
+// per episode under leaf LockHealth and alerts the user's desktop. unlogged,
+// when set, is an attempt just made that rec's inject history could not
+// record; it counts as the last.
+func (e Env) watchStuckDelivery(ctx context.Context, orch agent, rec agent, root string, unlogged *core.Attempt) error {
 	if !rec.Live() || rec.BlockID == "" || rec.Kind.InProcess() {
 		return nil
 	}
@@ -702,6 +722,9 @@ func (e Env) watchStuckDelivery(ctx context.Context, orch agent, rec agent, root
 	history, err := e.Store.InjectHistory(rec.Handle)
 	if err != nil {
 		return err
+	}
+	if unlogged != nil {
+		history = append(history, *unlogged)
 	}
 	if len(unread) == 0 || core.Delivered(history) {
 		return e.clearStuckDeliveryEpisode(ctx, orch, rec)
@@ -730,7 +753,7 @@ func (e Env) watchStuckDelivery(ctx context.Context, orch agent, rec agent, root
 	if err != nil || !notify {
 		return err
 	}
-	detail := fmt.Sprintf("unread=%d, deferred %s since %s", left, code, core.Ago(e.Now().Sub(since)))
+	detail := fmt.Sprintf("unread=%d, %s %s since %s", left, lastProgress(history), code, core.Ago(e.Now().Sub(since)))
 	e.desktop(ctx, "corex", fmt.Sprintf("%s (%s): mail stuck (%s)", rec.Handle, roleLabel(rec.Role), detail))
 	e.wdLog(orch, rec, "report-desktop", epID, reportCode+": "+detail)
 	return nil
@@ -796,6 +819,15 @@ func (e Env) clearStuckDeliveryEpisode(ctx context.Context, orch agent, rec agen
 	}
 	e.wdLog(orch, rec, "episode-end", ep.ID, "mail delivered")
 	return e.Store.ClearEpisode(rec.BlockID)
+}
+
+// lastProgress is how the last doorbell in history ended, for a stuck
+// report's detail: deferred, or failed for one that cannot ring.
+func lastProgress(history []core.Attempt) core.Progress {
+	if len(history) == 0 {
+		return core.Deferred
+	}
+	return history[len(history)-1].Progress
 }
 
 func stuckReportCode(code string) string {
