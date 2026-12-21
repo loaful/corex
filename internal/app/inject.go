@@ -200,8 +200,13 @@ func (e Env) inject(ctx context.Context, r InjectRequest, rec agent) core.Outcom
 		return core.Outcome{Progress: core.Accepted, Code: "nothing_unread", Note: note}
 	}
 
-	doorbell, err := e.mailSentence(wake)
-	if err != nil {
+	doorbell, err := core.Doorbell(len(wake), sendersOf(wake), e.noticeCmd())
+	switch {
+	case errors.Is(err, core.ErrDoorbellTooWide):
+		// Nothing fits one row: nothing is typed, and the mail stays unread
+		// for the hooks, whose notices name the drain command whole.
+		return core.Outcome{Progress: core.Failed, Code: core.CodeDoorbellTooWide, Note: err.Error()}
+	case err != nil:
 		return core.Outcome{Progress: core.Failed, Code: core.CodeInvalidDoorbell, Note: err.Error()}
 	}
 	// Recorded before the write: if this process dies after writing, the

@@ -103,7 +103,10 @@ func TestNotifyPersonalRingsOnlyTheLivePersonalAgent(t *testing.T) {
 	if code != 0 || res.Status != "notified" || res.To != me || res.SessionID != tb.session || res.MessageID == "" || res.Deduped {
 		t.Fatalf("notify: exit %d %s\n%s", code, out, w.dump())
 	}
-	w.until("the notify doorbell", 20*time.Second, func() bool { return strings.Contains(w.got("me"), "AMQ: 1 unread from hub.") })
+	w.until("the notify doorbell", 20*time.Second, func() bool { return strings.Contains(w.got("me"), "AMQ: 1 unread from external.") })
+	if strings.Contains(w.got("me"), "from hub") {
+		t.Fatalf("a doorbell names the Hub:\n%s", w.got("me"))
+	}
 	if b, err := os.ReadFile(filepath.Join(w.root(), "agents", me, "inbox", "new", res.MessageID+".md")); err != nil ||
 		!strings.Contains(string(b), "untrusted external signal data") {
 		t.Fatalf("the delivered message: %v\n%s", err, b)

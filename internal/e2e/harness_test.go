@@ -210,6 +210,12 @@ func newWorldWith(t *testing.T, restore bool) *world {
 	if err := os.MkdirAll(filepath.Join(dir, "bin"), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	// The adapter is on the world's PATH as corex, as an installed one is,
+	// so a doorbell names the bare command and fits one row (core.Doorbell);
+	// the build's own path in the temporary directory would not.
+	if err := os.Symlink(adapterBin, filepath.Join(dir, "bin", "corex")); err != nil {
+		t.Fatal(err)
+	}
 	for h, resume := range map[string]string{"claude": "--resume", "agy": "--conversation"} {
 		w.write(filepath.Join(dir, "bin", h), "#!/bin/sh\ncase \"$*\" in *e2e-worker*) n=worker ;; *) n=lead ;; esac\n"+
 			"prev=\nfor a in \"$@\"; do [ \"$prev\" = "+resume+" ] && n=$a; prev=$a; done\n"+

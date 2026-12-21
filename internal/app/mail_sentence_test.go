@@ -137,8 +137,9 @@ func TestOneMailSentenceByteIdenticalAcrossAllSurfacesAndHarnesses(t *testing.T)
 		if s := screenFor(kind); s != "" {
 			term.screens = map[string]string{block: s}
 		}
+		// The injector is on PATH as corex (realAmqEnv): the sentence keeps
+		// its senders within one row (core.MailSentence).
 		e := realAmqEnv(t, term)
-		e.SelfBin = "/opt/test/corex"
 		h := core.Handle(fmt.Sprintf("%s-01", kind))
 		peer := core.Handle("pi-09")
 		if kind == core.Pi {
@@ -198,7 +199,7 @@ func TestOneMailSentenceByteIdenticalAcrossAllSurfacesAndHarnesses(t *testing.T)
 	}
 
 	wantFor := func(peer core.Handle) string {
-		return fmt.Sprintf("AMQ: 2 unread from operator, %s. Run /opt/test/corex mail drain --include-body", peer)
+		return fmt.Sprintf("AMQ: 2 unread from operator, %s. Run corex mail drain --include-body", peer)
 	}
 
 	// 1. Typed doorbell for Claude, Codex, Agy.
@@ -299,7 +300,8 @@ func TestOneMailSentenceByteIdenticalAcrossAllSurfacesAndHarnesses(t *testing.T)
 		if err != nil {
 			t.Fatal(err)
 		}
-		wantWithPassive := "AMQ: 3 unread from operator, codex-05, pi-09. Run /opt/test/corex mail drain --include-body"
+		// Three senders (81 B) and two (77 B) are over one row: one, +2.
+		wantWithPassive := "AMQ: 3 unread from operator +2. Run corex mail drain --include-body"
 		if r.Notice != wantWithPassive {
 			t.Errorf("PromptSubmitted with passive:\ngot  %q\nwant %q", r.Notice, wantWithPassive)
 		}
@@ -601,7 +603,8 @@ func TestS3FilenameIDBindingAndPendingProvenance(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := "AMQ: 2 unread from pi-01, unverified. Run /opt/test/corex mail drain --include-body"; r.Notice != want {
+		// Both senders (83 B) are over one row: pi-01 is named, +1.
+		if want := "AMQ: 2 unread from pi-01 +1. Run /opt/test/corex mail drain --include-body"; r.Notice != want {
 			t.Fatalf("after commit:\ngot  %q\nwant %q", r.Notice, want)
 		}
 	})
@@ -788,6 +791,11 @@ func TestS7PathCommandResolutionInHookAndInject(t *testing.T) {
 				wantCmd = "corex"
 			}
 			want := fmt.Sprintf("AMQ: 1 unread from unverified. Run %s mail drain --include-body", wantCmd)
+			if !tc.wantBare {
+				// The test's absolute path is too long for any form on one
+				// row: the hook says form 5, and nothing is typed.
+				want = fmt.Sprintf("AMQ: Run %s mail drain --include-body", wantCmd)
+			}
 
 			// Inject path
 			f := &fakeTerm{state: "idle", submit: true}
@@ -795,10 +803,13 @@ func TestS7PathCommandResolutionInHookAndInject(t *testing.T) {
 			e.SelfBin = selfBin
 			e.LookPath = exec.LookPath
 			o := inject(e)
-			if o.Progress != core.Accepted || len(f.writes) != 1 {
+			if !tc.wantBare {
+				if o.Progress != core.Failed || o.Code != core.CodeDoorbellTooWide || len(f.writes) != 0 {
+					t.Fatalf("inject with a %d-byte command: %+v %q, want failed/%s and nothing typed", len(selfBin), o, f.writes, core.CodeDoorbellTooWide)
+				}
+			} else if o.Progress != core.Accepted || len(f.writes) != 1 {
 				t.Fatalf("inject: %+v %q", o, f.writes)
-			}
-			if got := stripBracketedPaste(t, f.writes[0]); got != want {
+			} else if got := stripBracketedPaste(t, f.writes[0]); got != want {
 				t.Errorf("inject:\ngot  %q\nwant %q", got, want)
 			}
 
@@ -862,13 +873,21 @@ func TestAllTwelveProducersRenderExpectedSenderToken(t *testing.T) {
 		assertToken(t, e, "agy-05", "operator")
 	})
 
-	t.Run("hub notify -> hub", func(t *testing.T) {
+	t.Run("hub notify -> external", func(t *testing.T) {
 		hub := t.TempDir()
 		e, _ := notifyWorld(t, hub)
 		if _, err := notify(t, e, NotifyRequest{Hub: hub, Ref: "inbox:9", EventID: "ev-9", Summary: "new note"}); err != nil {
 			t.Fatal(err)
 		}
-		assertToken(t, e, "claude-01", "hub")
+		assertToken(t, e, "claude-01", "external")
+	})
+
+	t.Run("Hub ring -> epic", func(t *testing.T) {
+		e, _, _, _ := ownerWorld(t, "claude-09")
+		if _, _, err := e.RecordHandBackWith(ctx, Location{Block: "block:o"}, HandBackRequest{Body: "## Review queue\nPR #9\n"}); err != nil {
+			t.Fatal(err)
+		}
+		assertToken(t, e, "claude-09", "epic")
 	})
 
 	t.Run("watchdog -> corex", func(t *testing.T) {
@@ -1739,12 +1758,14 @@ func TestS7FallbackCommandRunsWithSpaceInInstallPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The temporary path is too long for any form on one row: the hook
+	// still says form 5, the command whole.
 	wantCmd := shellQuote(fakeBin) + " mail drain --include-body"
-	want := "AMQ: 1 unread from unverified. Run " + wantCmd
+	want := "AMQ: Run " + wantCmd
 	if r.Notice != want {
 		t.Fatalf("Hook notice with space in SelfBin:\ngot  %q\nwant %q", r.Notice, want)
 	}
-	_, runCmd, ok := strings.Cut(r.Notice, ". Run ")
+	_, runCmd, ok := strings.Cut(r.Notice, "AMQ: Run ")
 	if !ok {
 		t.Fatalf("missing command in %q", r.Notice)
 	}

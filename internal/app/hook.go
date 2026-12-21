@@ -605,7 +605,9 @@ func (e Env) mailSentence(msgs []admitted) (string, error) {
 	if len(msgs) == 0 {
 		return "", nil
 	}
-	s := core.MailSentence(len(msgs), sendersOf(msgs), e.noticeCmd())
+	// A sentence too wide for a typed doorbell is still said here: the
+	// hooks are where such mail is announced.
+	s, _ := core.MailSentence(len(msgs), sendersOf(msgs), e.noticeCmd())
 	if !core.PrintableASCII(s) {
 		return "", errInvalidMailSentence
 	}

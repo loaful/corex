@@ -119,19 +119,22 @@ func (s Store) Links() ([]core.Link, error) {
 // written once and never changed: a later move of either side does not
 // reclassify the message.
 type Provenance struct {
-	ID               string          `json:"id,omitempty"`
-	Token            string          `json:"token,omitempty"`
-	ContentSHA256    string          `json:"content_sha256,omitempty"`
-	Op               core.OpKind     `json:"op"`
-	ControlRequestID string          `json:"control_request_id,omitempty"`
-	System           bool            `json:"system,omitempty"`
-	Hub              core.HubKey     `json:"hub,omitempty"`
-	HasFollowUp      bool            `json:"has_follow_up,omitempty"`
-	HasNewsWithin    bool            `json:"has_news_within,omitempty"`
-	SenderPID        int             `json:"sender_pid,omitempty"`
-	From             core.Endpoint   `json:"from"`
-	To               []core.Endpoint `json:"to"`
-	At               time.Time       `json:"at"`
+	ID               string      `json:"id,omitempty"`
+	Token            string      `json:"token,omitempty"`
+	ContentSHA256    string      `json:"content_sha256,omitempty"`
+	Op               core.OpKind `json:"op"`
+	ControlRequestID string      `json:"control_request_id,omitempty"`
+	System           bool        `json:"system,omitempty"`
+	Hub              core.HubKey `json:"hub,omitempty"`
+	// Source is a system notify's principal (core.NotifySource); omitted
+	// for every other message and for a notify recorded before it existed.
+	Source        core.NotifySource `json:"source,omitempty"`
+	HasFollowUp   bool              `json:"has_follow_up,omitempty"`
+	HasNewsWithin bool              `json:"has_news_within,omitempty"`
+	SenderPID     int               `json:"sender_pid,omitempty"`
+	From          core.Endpoint     `json:"from"`
+	To            []core.Endpoint   `json:"to"`
+	At            time.Time         `json:"at"`
 }
 
 // PendingContentDigest computes the SHA-256 hex digest binding a pending

@@ -8,12 +8,12 @@ summary: Drain, reply to, send, read, and trace AMQ mail; relay a message verbat
 
 Every mail notice uses one sentence, `AMQ: <n> unread from <senders>. Run <cmd> mail drain --include-body`,
 at turn start, after a tool call, before a turn ends, or typed as an idle
-doorbell (Pi receives it via its extension). `<senders>` comes from corex
-provenance (`operator`, `hub`, `corex`, `reminder`, a handle such as
-`codex-01`, `peer`, or `unverified`). Run the command after `Run`, keeping any
-quotes around `<cmd>` on an absolute fallback, and use `<cmd>` for `--for-turn`
-(if a bare command from a waker fails in your shell, your start notice has the
-absolute path):
+doorbell (Pi gets it via its extension). `<senders>` names who caused it
+(`operator`, `epic`: an Epic of your Hub, `external`: `hub notify`, `corex`,
+`reminder`, a handle (`codex-01`), `peer`, `unverified`); to fit one row a long
+`<cmd>` drops senders, then `Run`. Run its command, quotes kept,
+and use `<cmd>` for `--for-turn` (if a bare command from a waker fails in your
+shell, your start notice has the absolute path):
 
 ```bash
 <cmd> mail drain --include-body

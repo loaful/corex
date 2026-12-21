@@ -263,7 +263,11 @@ func (e Env) ringHubStatus(ctx context.Context, x store.HubInboxEntry) (NotifyRe
 		return NotifyResult{}, nil
 	}
 	n := Notify{ref: "hub:" + strconv.FormatInt(x.Seq, 10), eventID: hubInboxEventID(x), hub: x.HubKey.Dir(), hubKey: x.HubKey, own: true,
-		summary: oneLine(x.Kind+" "+x.Subject+" from "+x.Epic, notifySummaryMax)}
+		summary: oneLine(x.Kind+" "+x.Subject+" from "+x.Epic, notifySummaryMax), source: core.SourceEpic}
+	if x.Kind == store.InboxAmendment {
+		// Only a proposal rings: the Operator who proposed it is its principal.
+		n.source = core.SourceOperator
+	}
 	n.prefer, n.preferSince = e.epicOwner(x)
 	return e.NotifyPersonal(ctx, n)
 }

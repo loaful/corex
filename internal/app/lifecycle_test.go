@@ -29,6 +29,9 @@ func realAmqEnv(t *testing.T, term *fakeTerm) Env {
 		t.Fatal(err)
 	}
 	e.SelfBin = injector
+	// The injector is on PATH as corex, as an installed adapter is, so a
+	// doorbell names the bare command and fits one row (core.Doorbell).
+	e.LookPath = onPathAs(injector)
 	if os.Getenv("COREX_REAL") != "1" {
 		e.AMQ = &amq.Fake{}
 		return e
@@ -40,6 +43,17 @@ func realAmqEnv(t *testing.T, term *fakeTerm) Env {
 	e.AMQ = amq.CLI{Bin: amqBin}
 	cleanupRealAmqWakers(t, e.Paths.Root(), amqBin)
 	return e
+}
+
+// onPathAs is a LookPath that finds self as corex and every other CLI
+// installed, as a nil LookPath assumes.
+func onPathAs(self string) func(string) (string, error) {
+	return func(bin string) (string, error) {
+		if bin == bareAdapterCmd {
+			return self, nil
+		}
+		return "/bin/" + bin, nil
+	}
 }
 
 // cleanupRealAmqWakers stops every amq wake daemon started under root when

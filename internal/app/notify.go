@@ -45,8 +45,12 @@ type Notify struct {
 	// unlike personal they narrow nothing and are no part of the record a
 	// replay is checked against, so a retry after the owner left still
 	// dedupes.
-	own         bool
-	hubKey      core.HubKey
+	own    bool
+	hubKey core.HubKey
+	// source is the principal the mail names (core.NotifySource): the
+	// outside producer for hub notify, the Epic or the remote Operator for
+	// the Hub's own ring.
+	source      core.NotifySource
 	prefer      core.Handle
 	preferSince time.Time
 }
@@ -70,7 +74,7 @@ func ParseNotify(r NotifyRequest) (Notify, error) {
 	if err := checkNotifyID(r.EventID); err != nil {
 		return Notify{}, fmt.Errorf("%w: --event-id %s", ErrUsage, err)
 	}
-	n := Notify{ref: r.Ref, eventID: r.EventID, summary: oneLine(r.Summary, notifySummaryMax)}
+	n := Notify{ref: r.Ref, eventID: r.EventID, summary: oneLine(r.Summary, notifySummaryMax), source: core.SourceExternal}
 	if r.Personal != "" {
 		h, err := core.ParseHandle(r.Personal)
 		if err != nil {
@@ -214,7 +218,7 @@ func (e Env) notifyPersonal(ctx context.Context, n Notify, dryRun bool) (NotifyR
 		return res, nil
 	}
 	sent, _, err := e.post(ctx, Outgoing{
-		Op: core.Operation{Kind: core.OpNotify, System: true}, From: target.Handle, To: []core.Handle{target.Handle},
+		Op: core.Operation{Kind: core.OpNotify, System: true}, From: target.Handle, To: []core.Handle{target.Handle}, Source: n.source,
 		Args: []string{"--allow-self", "--kind", "status", "--notify", "wake", "--priority", "normal", "--labels", amq.SystemLabel,
 			"--subject", "notify " + n.ref, "--body", notifyBody(n)},
 	})
