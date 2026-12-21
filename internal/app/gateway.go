@@ -611,9 +611,31 @@ func (e Env) checkedRecipients(from core.Endpoint, to []core.Handle, o Outgoing,
 }
 
 func (e Env) post(ctx context.Context, o Outgoing) (amq.Sent, []byte, error) {
-	from, err := e.endpointOf(o.From)
+	pp, err := e.preparePost(o)
 	if err != nil {
 		return amq.Sent{}, nil, err
+	}
+	return e.sendPending(ctx, pp)
+}
+
+// pendingPost is a post whose provenance is pended under Token, the one its
+// message will carry: sendPending sends it. A caller that must journal the
+// send before amq can deliver it (ringEntry) does so in between.
+type pendingPost struct {
+	Token string
+	from  core.Endpoint
+	p     store.Provenance
+	verb  string
+	args  []string
+	o     Outgoing
+}
+
+// preparePost resolves o's recipients through the gateway and pends its
+// provenance; nothing is sent.
+func (e Env) preparePost(o Outgoing) (pendingPost, error) {
+	from, err := e.endpointOf(o.From)
+	if err != nil {
+		return pendingPost{}, err
 	}
 	to := o.To
 	verb, args := "send", []string{"--me", string(o.From)}
@@ -623,14 +645,14 @@ func (e Env) post(ctx context.Context, o Outgoing) (amq.Sent, []byte, error) {
 		args = append(args, "--id", o.ReplyTo)
 		orig, ok, err := e.findMessage(o.From, o.ReplyTo)
 		if err != nil {
-			return amq.Sent{}, nil, err
+			return pendingPost{}, err
 		}
 		if !ok {
-			return amq.Sent{}, nil, fault.New(fault.NotFound, "no message %s in the mailbox of %s", o.ReplyTo, o.From).With("kind", "message")
+			return pendingPost{}, fault.New(fault.NotFound, "no message %s in the mailbox of %s", o.ReplyTo, o.From).With("kind", "message")
 		}
 		if o.Check {
 			if err := e.exposed(o.From, orig); err != nil {
-				return amq.Sent{}, nil, err
+				return pendingPost{}, err
 			}
 		}
 		replyOrig = orig.header
@@ -643,11 +665,11 @@ func (e Env) post(ctx context.Context, o Outgoing) (amq.Sent, []byte, error) {
 	}
 	links, err := e.Store.Links()
 	if err != nil {
-		return amq.Sent{}, nil, err
+		return pendingPost{}, err
 	}
 	token, err := newToken()
 	if err != nil {
-		return amq.Sent{}, nil, err
+		return pendingPost{}, err
 	}
 	p := store.Provenance{
 		Token: token, Op: o.Op.Kind, ControlRequestID: o.Op.ControlRequestID,
@@ -657,17 +679,24 @@ func (e Env) post(ctx context.Context, o Outgoing) (amq.Sent, []byte, error) {
 		From:      from, At: e.Now().UTC(),
 	}
 	if p.To, err = e.checkedRecipients(from, to, o, links); err != nil {
-		return amq.Sent{}, nil, err
+		return pendingPost{}, err
 	}
 	p.ContentSHA256 = pendingContentDigestForPost(o.From, p.To, o.ReplyTo != "", replyOrig, o.Args)
 	ctxJSON, err := withToken(o.Context, p.Token)
 	if err != nil {
-		return amq.Sent{}, nil, err
+		return pendingPost{}, err
 	}
 	if err := e.Store.PendProvenance(p); err != nil {
-		return amq.Sent{}, nil, err
+		return pendingPost{}, err
 	}
-	sent, out, err := e.AMQ.Post(ctx, e.Paths.Root(), verb, append(append(args, "--context", string(ctxJSON)), o.Args...)...)
+	return pendingPost{Token: p.Token, from: from, p: p, verb: verb, args: append(args, "--context", string(ctxJSON)), o: o}, nil
+}
+
+// sendPending sends pp through amq: its id, once amq gives it, commits the
+// pended provenance. AMQ.Post returns only once amq's process is reaped.
+func (e Env) sendPending(ctx context.Context, pp pendingPost) (amq.Sent, []byte, error) {
+	from, p, o := pp.from, pp.p, pp.o
+	sent, out, err := e.AMQ.Post(ctx, e.Paths.Root(), pp.verb, append(append([]string(nil), pp.args...), o.Args...)...)
 	if err != nil && sent.ID == "" {
 		// amq may have failed after delivering (it delivers before it
 		// writes the outbox copy): the copy carries the token and matches

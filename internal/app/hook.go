@@ -356,7 +356,9 @@ func (e Env) announce(ctx context.Context, kind core.Kind, loc Location, in Hook
 			fmt.Fprintf(Diagnostics, "finish adopting %s: %v\n", rec.Handle, err)
 		}
 	}
-	if hook == EventPrompt {
+	// Every harness's turn start is recency: Antigravity's is its first
+	// model call after a prompt (preInvocationEvent), not a prompt hook.
+	if event == core.PromptSubmitted {
 		e.touchActivity(ctx, rec)
 	}
 	switch hook {

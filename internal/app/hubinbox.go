@@ -128,11 +128,6 @@ func attentionDedupeKey(session string, by core.Handle, event, key string) strin
 	return "attention:" + event + ":" + strconv.Itoa(len(session)) + ":" + session + ":" + string(by) + "@" + key
 }
 
-// hubInboxEventID is the notification event id ringHub uses for entry x.
-func hubInboxEventID(x store.HubInboxEntry) string {
-	return "hub-inbox:" + x.DedupeKey
-}
-
 // isExternalInputEntry reports whether x is an external input to session:
 // an Operator message (hub send / hub reply) or an approved grant amendment.
 // A hand-back is written by the lead itself and never counts as external input.
@@ -254,46 +249,6 @@ func (e Env) keepFencedAttentionInHub(ctx context.Context, rec agent, event, key
 		return nil, false, fmt.Errorf("keep %s of %s in the Hub's inbox: %w", event, rec.Handle, err)
 	}
 	return &x, added, nil
-}
-
-// ringSilent is ringHubStatus's status for an entry the Hub's bell keeps
-// silent (rings): nothing is sent, and nothing is left to retry.
-const ringSilent = "silent"
-
-// ringHubStatus rings a personal agent of x's Hub, when the Hub's bell rings
-// for x (rings), and returns the NotifyResult and error for callers that
-// track delivery retries.
-func (e Env) ringHubStatus(ctx context.Context, x store.HubInboxEntry) (NotifyResult, error) {
-	if x.HubKey == "" || x.Seq == 0 {
-		return NotifyResult{}, nil
-	}
-	if !e.rings(x) {
-		return NotifyResult{Status: ringSilent}, nil
-	}
-	n := Notify{ref: "hub:" + strconv.FormatInt(x.Seq, 10), eventID: hubInboxEventID(x), hub: x.HubKey.Dir(), hubKey: x.HubKey, own: true,
-		summary: oneLine(x.Kind+" "+x.Subject+" from "+x.Epic, notifySummaryMax), source: core.SourceEpic}
-	if x.Kind == store.InboxAmendment {
-		// Only a proposal rings: the Operator who proposed it is its principal.
-		n.source = core.SourceOperator
-	}
-	n.prefer, n.preferSince = e.epicOwner(x)
-	return e.NotifyPersonal(ctx, n)
-}
-
-// ringHub rings a personal agent of x's Hub that x, an entry of its inbox,
-// is there, when the Hub's bell rings for x (rings): the Epic's own
-// (epicOwner) while it is live, else the one the user spoke to last. It rings once per entry (the notification is recorded
-// under the entry's dedupe key, so a retry rings again only when the first
-// ring went unrecorded, and answers from the record even when the owner
-// left since). With no live personal agent nothing rings; the inbox keeps
-// the entry. A failure is reported, never returned: the entry is kept.
-func (e Env) ringHub(ctx context.Context, x store.HubInboxEntry) {
-	if x.HubKey == "" || x.Seq == 0 {
-		return
-	}
-	if _, err := e.ringHubStatus(ctx, x); err != nil {
-		fmt.Fprintf(Diagnostics, "ring the Hub's personal agent for inbox entry %d: %v\n", x.Seq, err)
-	}
 }
 
 // epicOwner is the personal agent that owns x's Epic: the one that opened

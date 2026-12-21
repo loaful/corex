@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -41,6 +42,9 @@ func hubHealthWorld(t *testing.T) (Env, *fakeTerm, agent, Session, *time.Time, s
 		Handle: "claude-09", Kind: core.Claude, Role: core.PersonalRole, Server: s.server,
 		BlockID: "block:p", SessionID: "session:p", Cwd: hub, AgentPID: os.Getppid(), AdoptedAt: *now,
 	})
+	if err := e.Store.PutSessionPolicy(store.SessionPolicy{Kind: store.PolicyHub, SessionID: "session:p", Server: s.server, HubKey: hubKey, CreatedAt: *now}); err != nil {
+		t.Fatal(err)
+	}
 	if err := e.AMQ.EnsureMailbox(context.Background(), e.Paths.Root(), "claude-09"); err != nil {
 		t.Fatal(err)
 	}
@@ -303,30 +307,53 @@ func TestLeadTurnErrorAndTurnLimitForwardingAndMemberIgnored(t *testing.T) {
 	}
 }
 
-// Watcher catch-up ringing:
-// - rings this active Epic's un-rung new subjects (stop_thrash, lead_turn_error, etc.) once;
-// - never rings guard_denied, which the Hub's bell keeps silent (hubBell);
-// - skips entries whose notification is already recorded BEFORE calling NotifyPersonal/Collect;
-// - never sweeps legacy subjects (waiting_on_the_human, lead_departed) or other Epics;
-// - enforces exponential backoff and max retry bound when no personal agent is live;
-// - skips closed/fenced Epics;
-// - isolates detector errors from watchOnce's returned error (watchGiveUp) and watchAttention.
-func TestWatcherCatchUpRingingScopeSkipRecordedBackoffBoundAndIsolation(t *testing.T) {
-	t.Run("scope, skip recorded notifications, and ignore legacy/other Epics", func(t *testing.T) {
+// openRingStore creates hub's ring store with no cutoff, as a producer's
+// first ring after the upgrade would: every row after it is swept.
+func openRingStore(t *testing.T, e Env, hub string) {
+	t.Helper()
+	if _, err := e.Store.EnsureHubRingMeta(core.NewHubKey(fakeServer, hub), 0, e.Now()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// ringStateOf is x's ring's state in its Hub's ring store ("" for none).
+func ringStateOf(t *testing.T, e Env, x store.HubInboxEntry) string {
+	t.Helper()
+	r, _, err := e.Store.HubRing(x.HubKey, x.Seq, x.DedupeKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r.State()
+}
+
+// liveAttentionAgents keeps attentionWorld's agents on live host PIDs, so
+// collection does not reap them.
+func liveAttentionAgents(t *testing.T, e Env) {
+	t.Helper()
+	for _, h := range []core.Handle{"codex-01", "codex-02", "codex-03", "claude-09"} {
+		s := seedOf(recordOf(t, e, h))
+		s.AgentPID = os.Getpid()
+		if h == "claude-09" {
+			s.AgentPID = os.Getppid()
+		}
+		_ = putSeed(e.Store, s)
+	}
+}
+
+// The watcher's catch-up sweeps its Epic's Hub (sweepHub): every row the
+// bell rings for and no ring settled, of every open Epic of the Hub,
+// once; guard_denied and other silent rows never; a ring an older version
+// recorded under its exact identity counts as delivered, an outside
+// producer's event of that id does not; bounded retries and backoff when
+// no personal agent is live; a closing Epic skipped, a closed one's rows
+// suppressed; and a damaged record isolated from the watcher's own look.
+func TestWatcherCatchUpSweepsTheHub(t *testing.T) {
+	t.Run("every Bell row of every open Epic, legacy records by exact identity", func(t *testing.T) {
 		e, key, hub := attentionWorld(t)
 		ctx := context.Background()
 		hubKey := core.NewHubKey(fakeServer, hub)
-
-		// Keep all agents on live host PIDs so Collect does not reap them.
-		for _, h := range []core.Handle{"codex-01", "codex-02", "codex-03", "claude-09"} {
-			s := seedOf(recordOf(t, e, h))
-			s.AgentPID = os.Getpid()
-			if h == "claude-09" {
-				s.AgentPID = os.Getppid()
-			}
-			_ = putSeed(e.Store, s)
-		}
-
+		liveAttentionAgents(t, e)
+		openRingStore(t, e, hub)
 		seedRow := func(epic, subject, keySuffix string) store.HubInboxEntry {
 			t.Helper()
 			x, _, err := e.Store.AppendHubInbox(ctx, hub, store.HubInboxEntry{
@@ -338,55 +365,83 @@ func TestWatcherCatchUpRingingScopeSkipRecordedBackoffBoundAndIsolation(t *testi
 			}
 			return x
 		}
-
 		_ = seedRow(key.SessionID, attentionGuardDenied, "g1")
 		_ = seedRow(key.SessionID, attentionLeadError, "e1")
 		_ = seedRow(key.SessionID, attentionStopThrash, "t1")
-		already := seedRow(key.SessionID, attentionLeadFlagPfx+"blocked", "f1")
-		// Pre-record notification for `already` with a deliberately different Ref:
-		// if catchUpAttentionRings called ringHubStatus/NotifyPersonal without checking
-		// Store.Notification first, NotifyPersonal would fail with event_id_reused!
+		legacy := seedRow(key.SessionID, attentionLeadFlagPfx+"blocked", "f1")
+		// An older version rang it: its record names the entry's ref and Hub.
 		if err := e.Store.PutNotification(store.Notification{
-			EventID: hubInboxEventID(already), Ref: "hub:999", Handle: "claude-09", SessionID: "session:p", MessageID: "msg-already", At: e.Now(),
+			EventID: hubInboxEventID(legacy), Ref: "hub:" + strconv.FormatInt(legacy.Seq, 10), Hub: hub, Handle: "claude-09", SessionID: "session:p", MessageID: "msg-legacy", At: e.Now(),
 		}); err != nil {
 			t.Fatal(err)
 		}
-		// Legacy subjects (un-rung) and another Epic's guard_denied -> MUST NOT be swept!
-		_ = seedRow(key.SessionID, attentionWaiting, "legacy-w")
-		_ = seedRow(key.SessionID, attentionLeadLeft, "legacy-d")
+		// An outside producer's event that reused the id names its own ref:
+		// it neither settles nor blocks the ring.
+		forged := seedRow(key.SessionID, attentionLeadLimit, "l1")
+		if err := e.Store.PutNotification(store.Notification{
+			EventID: hubInboxEventID(forged), Ref: "inbox:42", Hub: hub, Handle: "claude-09", SessionID: "session:p", MessageID: "msg-forged", At: e.Now(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		_ = seedRow(key.SessionID, attentionWaiting, "w1")
+		_ = seedRow("session:other-epic", attentionLeadError, "other-e")
 		_ = seedRow("session:other-epic", attentionGuardDenied, "other-g")
 
 		var diag bytes.Buffer
 		prevDiag := Diagnostics
 		Diagnostics = &diag
 		defer func() { Diagnostics = prevDiag }()
-
 		tracker := newAttentionRingTracker()
-		e.catchUpAttentionRings(ctx, key, tracker)
-		// Second run: all eligible rows are now recorded and skipped BEFORE ringHubStatus.
-		e.catchUpAttentionRings(ctx, key, tracker)
+		e.catchUpHubRings(ctx, key, tracker)
+		e.catchUpHubRings(ctx, key, tracker)
 		if diag.Len() != 0 {
-			t.Fatalf("unexpected diagnostics (recorded notification was not skipped before ringHubStatus?): %q", diag.String())
+			t.Fatalf("unexpected diagnostics: %q", diag.String())
 		}
-
-		_, rings := attentionRows(t, e, hub)
-		if rings != 2 {
-			t.Fatalf("got %d rings, want exactly 2 (lead_turn_error + stop_thrash; guard_denied stays silent)", rings)
+		// lead_turn_error, stop_thrash, lead_turn_limit, waiting_on_the_human,
+		// and the other Epic's lead_turn_error ring; the legacy row does not
+		// again, and guard_denied never.
+		if _, rings := attentionRows(t, e, hub); rings != 5 {
+			t.Fatalf("got %d rings, want 5", rings)
 		}
-		// Verify legacy and other-Epic rows stayed un-notified.
 		entries, err := e.Store.HubInbox(hub)
 		if err != nil {
 			t.Fatal(err)
 		}
 		for _, x := range entries {
-			_, rec, err := e.Store.Notification(hubInboxEventID(x))
-			if err != nil {
+			want := store.RingDelivered
+			switch {
+			case x.Subject == attentionGuardDenied:
+				want = store.RingNone
+			case x.Seq == legacy.Seq:
+				want = store.RingNone // the older version's record stands
+			}
+			if got := ringStateOf(t, e, x); got != want {
+				t.Errorf("entry %d %s of %s: ring %q, want %q", x.Seq, x.Subject, x.Epic, got, want)
+			}
+		}
+		if m, _, err := e.Store.HubRingMeta(hubKey); err != nil || m.SettledThrough != entries[len(entries)-1].Seq {
+			t.Fatalf("settled through %d (%v), want %d", m.SettledThrough, err, entries[len(entries)-1].Seq)
+		}
+	})
+
+	t.Run("the rows an older version kept before the ring store are never swept", func(t *testing.T) {
+		e, key, hub := attentionWorld(t)
+		ctx := context.Background()
+		liveAttentionAgents(t, e)
+		for _, sfx := range []string{"a", "b"} {
+			if _, _, err := e.Store.AppendHubInbox(ctx, hub, store.HubInboxEntry{
+				Epic: key.SessionID, HubKey: core.NewHubKey(fakeServer, hub), Kind: store.InboxAttention, Subject: attentionWaiting,
+				By: "codex-01", Body: "old", DedupeKey: "attention:old:" + sfx,
+			}, e.Now()); err != nil {
 				t.Fatal(err)
 			}
-			wantRec := x.Epic == key.SessionID && isCatchUpAttentionSubject(x.Subject)
-			if rec != wantRec {
-				t.Errorf("entry seq=%d epic=%s subject=%s recorded=%v, want %v", x.Seq, x.Epic, x.Subject, rec, wantRec)
-			}
+		}
+		e.catchUpHubRings(ctx, key, newAttentionRingTracker())
+		if _, rings := attentionRows(t, e, hub); rings != 0 {
+			t.Fatalf("history rang %d times", rings)
+		}
+		if m, ok, err := e.Store.HubRingMeta(core.NewHubKey(fakeServer, hub)); err != nil || !ok || m.Cutoff != 2 {
+			t.Fatalf("the ring store's cutoff: %+v %v %v, want 2", m, ok, err)
 		}
 	})
 
@@ -396,8 +451,8 @@ func TestWatcherCatchUpRingingScopeSkipRecordedBackoffBoundAndIsolation(t *testi
 		hubKey := core.NewHubKey(fakeServer, hub)
 		now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
 		e.Now = func() time.Time { return now }
-
-		// Remove the personal agent so rings get NotifyNoLivePersonal.
+		openRingStore(t, e, hub)
+		// Remove the personal agent so rings find no live personal agent.
 		if err := unplant(e.Store, "claude-09"); err != nil {
 			t.Fatal(err)
 		}
@@ -411,75 +466,87 @@ func TestWatcherCatchUpRingingScopeSkipRecordedBackoffBoundAndIsolation(t *testi
 
 		tracker := newAttentionRingTracker()
 		// Attempt 1 at t=0 -> nextTry = t+10s.
-		e.catchUpAttentionRings(ctx, key, tracker)
+		e.catchUpHubRings(ctx, key, tracker)
 		if st := tracker.rows[x.DedupeKey]; st.attempts != 1 || !st.nextTry.Equal(now.Add(10*time.Second)) {
 			t.Fatalf("after attempt 1: %+v", st)
 		}
 		// At t+5s (still in backoff): attempts must stay 1.
 		now = now.Add(5 * time.Second)
-		e.catchUpAttentionRings(ctx, key, tracker)
+		e.catchUpHubRings(ctx, key, tracker)
 		if st := tracker.rows[x.DedupeKey]; st.attempts != 1 {
 			t.Fatalf("during backoff at t+5s: attempts=%d, want 1", st.attempts)
 		}
 		// Drive attempts 2..5 at each backoff boundary (10s, 20s, 40s, 80s).
 		for want := 2; want <= attentionRingMaxAttempts; want++ {
 			now = tracker.rows[x.DedupeKey].nextTry
-			e.catchUpAttentionRings(ctx, key, tracker)
+			e.catchUpHubRings(ctx, key, tracker)
 			if st := tracker.rows[x.DedupeKey]; st.attempts != want {
 				t.Fatalf("attempt %d: got %+v", want, st)
 			}
 		}
-		// Bring a personal agent online AFTER max attempts exhausted: must NOT ring anymore!
+		// A personal agent online after the attempts ran out: this watcher
+		// rings no more (an adoption's sweep would).
 		add(t, e, seed{
 			Handle: "claude-09", Kind: core.Claude, Role: core.PersonalRole, Server: fakeServer,
 			BlockID: "block:p", SessionID: "session:p", Cwd: hub, AgentPID: os.Getppid(), AdoptedAt: now,
 		})
 		now = now.Add(time.Hour)
-		e.catchUpAttentionRings(ctx, key, tracker)
+		e.catchUpHubRings(ctx, key, tracker)
 		if _, rings := attentionRows(t, e, hub); rings != 0 {
 			t.Fatalf("exhausted row still rang %d times after max attempts", rings)
 		}
+		// The adoption's own pass rings it.
+		if err := e.HubSweep(ctx, hubKey); err != nil {
+			t.Fatal(err)
+		}
+		if _, rings := attentionRows(t, e, hub); rings != 1 {
+			t.Fatalf("the adoption's sweep rang %d times, want 1", rings)
+		}
 	})
 
-	t.Run("fenced Epic skips catch-up and detector errors isolate from watchGiveUp", func(t *testing.T) {
+	t.Run("a closing Epic is skipped, a closed one suppressed, a damaged record isolated", func(t *testing.T) {
 		e, key, hub := attentionWorld(t)
 		ctx := context.Background()
 		hubKey := core.NewHubKey(fakeServer, hub)
-		for _, h := range []core.Handle{"codex-01", "codex-02", "codex-03", "claude-09"} {
-			s := seedOf(recordOf(t, e, h))
-			s.AgentPID = os.Getpid()
-			if h == "claude-09" {
-				s.AgentPID = os.Getppid()
-			}
-			_ = putSeed(e.Store, s)
-		}
-		if _, _, err := e.Store.AppendHubInbox(ctx, hub, store.HubInboxEntry{
+		liveAttentionAgents(t, e)
+		openRingStore(t, e, hub)
+		x, _, err := e.Store.AppendHubInbox(ctx, hub, store.HubInboxEntry{
 			Epic: key.SessionID, HubKey: hubKey, Kind: store.InboxAttention, Subject: attentionLeadError,
 			By: "codex-01", Body: "turn error", DedupeKey: "attention:lead_turn_error:fence",
-		}, e.Now()); err != nil {
+		}, e.Now())
+		if err != nil {
 			t.Fatal(err)
 		}
 		if err := e.Store.MarkClosing(key.SessionID, store.Closing{At: e.Now()}); err != nil {
 			t.Fatal(err)
 		}
-		e.catchUpAttentionRings(ctx, key, newAttentionRingTracker())
-		if _, rings := attentionRows(t, e, hub); rings != 0 {
-			t.Fatalf("fenced Epic rang %d times", rings)
+		if err := e.sweepHub(ctx, hubKey, newAttentionRingTracker()); err != nil {
+			t.Fatal(err)
+		}
+		if _, rings := attentionRows(t, e, hub); rings != 0 || ringStateOf(t, e, x) != store.RingNone {
+			t.Fatalf("closing Epic rang %d times", rings)
+		}
+		if m, _, _ := e.Store.HubRingMeta(hubKey); m.SettledThrough != 0 {
+			t.Fatalf("settled past a closing Epic's row: %+v", m)
+		}
+		lc, _, _ := e.Store.EpicLifecycle(key.SessionID)
+		lc.State = store.EpicClosed
+		if err := e.Store.PutEpicLifecycle(lc); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.sweepHub(ctx, hubKey, newAttentionRingTracker()); err != nil {
+			t.Fatal(err)
+		}
+		if _, rings := attentionRows(t, e, hub); rings != 0 || ringStateOf(t, e, x) != store.RingSuppressed {
+			t.Fatalf("closed Epic: %d rings, ring %q", rings, ringStateOf(t, e, x))
 		}
 
-		// Corrupt lead's turn-limit file (read only by the new watchLeadTurnAttention)
-		// and a catch-up row's notification file, and verify watchOnceWithTracker still
-		// returns nil (isolated from watchGiveUp) and watchAttention still records waiting_on_the_human.
+		// A damaged ring record and turn-limit file: the watcher's look
+		// still returns nil, and watchAttention still keeps the wait.
 		e2, key2, hub2 := attentionWorld(t)
 		hubKey2 := core.NewHubKey(fakeServer, hub2)
-		for _, h := range []core.Handle{"codex-01", "codex-02", "codex-03", "claude-09"} {
-			s := seedOf(recordOf(t, e2, h))
-			s.AgentPID = os.Getpid()
-			if h == "claude-09" {
-				s.AgentPID = os.Getppid()
-			}
-			_ = putSeed(e2.Store, s)
-		}
+		liveAttentionAgents(t, e2)
+		openRingStore(t, e2, hub2)
 		w := recordOf(t, e2, "codex-03")
 		e2.Rex.(*fakeTerm).states = map[string]rex.Status{w.BlockID: {State: "blocked", Kind: "permission"}}
 		if err := e2.Store.PutHealthMark(w.BlockID, store.HealthMark{
@@ -494,7 +561,6 @@ func TestWatcherCatchUpRingingScopeSkipRecordedBackoffBoundAndIsolation(t *testi
 		if err := os.WriteFile(tlPath, []byte("{corrupt\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		// Also seed a lead_turn_error row and corrupt its notification file so catchUpAttentionRings hits an error.
 		gx, _, err := e2.Store.AppendHubInbox(ctx, hub2, store.HubInboxEntry{
 			Epic: key2.SessionID, HubKey: hubKey2, Kind: store.InboxAttention, Subject: attentionLeadError,
 			By: "codex-01", Body: "turn error", DedupeKey: "attention:lead_turn_error:iso",
@@ -502,22 +568,10 @@ func TestWatcherCatchUpRingingScopeSkipRecordedBackoffBoundAndIsolation(t *testi
 		if err != nil {
 			t.Fatal(err)
 		}
-		// Seed a valid notification then overwrite its directory entry with corrupt JSON.
-		if err := e2.Store.PutNotification(store.Notification{
-			EventID: hubInboxEventID(gx), Ref: "hub:1", Handle: "claude-09", SessionID: "session:p", MessageID: "m1", At: e2.Now(),
-		}); err != nil {
+		if err := e2.Store.PutHubRing(store.HubRing{Hub: hubKey2, Seq: gx.Seq, DedupeKey: gx.DedupeKey, Suppressed: "x"}); err != nil {
 			t.Fatal(err)
 		}
-		notifDir := filepath.Join(e2.Paths.Extensions(), "notifications")
-		nEntries, err := os.ReadDir(notifDir)
-		if err != nil || len(nEntries) == 0 {
-			t.Fatalf("read notifications dir: %v %v", nEntries, err)
-		}
-		for _, ne := range nEntries {
-			if err := os.WriteFile(filepath.Join(notifDir, ne.Name()), []byte("{corrupt\n"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-		}
+		damageRings(t, e2, hubKey2)
 		lead := recordOf(t, e2, "codex-01")
 		if err := e2.watchOnceWithTracker(ctx, key2, []agent{lead}, newAttentionRingTracker()); err != nil {
 			t.Fatalf("corrupt detector state poisoned watchOnce: %v", err)
@@ -535,21 +589,29 @@ func TestWatcherCatchUpRingingScopeSkipRecordedBackoffBoundAndIsolation(t *testi
 	})
 }
 
-// A watcher's tick reads only the attention rows after the ones whose rings
-// it has seen recorded: a recorded ring stays recorded, so a long-lived
-// Epic's history is not read again every 5 s.
-func TestWatcherCatchUpReadsOnlyRowsAfterRecordedRings(t *testing.T) {
+// damageRings overwrites every ring record of hub with a torn one.
+func damageRings(t *testing.T, e Env, hub core.HubKey) {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(e.Paths.Extensions(), "hub-ring", "*", "rings", "*.json"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("ring records %v %v", files, err)
+	}
+	for _, f := range files {
+		if err := os.WriteFile(f, []byte("{"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A sweep reads only the rows after the ring store's settled seq: a
+// settled ring stays settled, so a long-lived Hub's history is not read
+// again every tick, and a row after them is still rung.
+func TestWatcherCatchUpReadsOnlyRowsAfterSettledRings(t *testing.T) {
 	e, key, hub := attentionWorld(t)
 	ctx := context.Background()
 	hubKey := core.NewHubKey(fakeServer, hub)
-	for _, h := range []core.Handle{"codex-01", "codex-02", "codex-03", "claude-09"} {
-		s := seedOf(recordOf(t, e, h))
-		s.AgentPID = os.Getpid()
-		if h == "claude-09" {
-			s.AgentPID = os.Getppid()
-		}
-		_ = putSeed(e.Store, s)
-	}
+	liveAttentionAgents(t, e)
+	openRingStore(t, e, hub)
 	seedRow := func(subject, suffix string) store.HubInboxEntry {
 		t.Helper()
 		x, _, err := e.Store.AppendHubInbox(ctx, hub, store.HubInboxEntry{
@@ -562,99 +624,100 @@ func TestWatcherCatchUpReadsOnlyRowsAfterRecordedRings(t *testing.T) {
 		return x
 	}
 	seedRow(attentionLeadError, "a")
-	seedRow(attentionWaiting, "legacy") // never swept: settles at once
+	seedRow(attentionGuardDenied, "silent") // never rung: settles at once
 	last := seedRow(attentionStopThrash, "b")
 
 	var diag bytes.Buffer
 	prevDiag := Diagnostics
 	Diagnostics = &diag
 	defer func() { Diagnostics = prevDiag }()
-	tracker := newAttentionRingTracker()
-	e.catchUpAttentionRings(ctx, key, tracker) // rings both
-	e.catchUpAttentionRings(ctx, key, tracker) // sees both recorded
-	if got := tracker.settledThrough(attentionInbox{hub: core.NewHubKey(fakeServer, hub).Dir(), session: key.SessionID}); got != last.Seq {
-		t.Fatalf("settled through %d, want %d", got, last.Seq)
+	e.catchUpHubRings(ctx, key, newAttentionRingTracker())
+	if m, _, err := e.Store.HubRingMeta(hubKey); err != nil || m.SettledThrough != last.Seq {
+		t.Fatalf("settled through %d (%v), want %d", m.SettledThrough, err, last.Seq)
 	}
 	if _, rings := attentionRows(t, e, hub); rings != 2 {
 		t.Fatalf("%d rings, want 2", rings)
 	}
-	// Were the settled rows read again, their damaged records would say so.
-	files, err := filepath.Glob(filepath.Join(e.Paths.Extensions(), "notifications", "*.json"))
-	if err != nil || len(files) != 2 {
-		t.Fatalf("notification records %v %v", files, err)
-	}
-	for _, f := range files {
-		if err := os.WriteFile(f, []byte("{"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	e.catchUpAttentionRings(ctx, key, tracker)
+	// Were the settled rows read again, their damaged records would say so,
+	// even by a new watcher.
+	damageRings(t, e, hubKey)
+	e.catchUpHubRings(ctx, key, newAttentionRingTracker())
 	if diag.Len() != 0 {
 		t.Fatalf("a settled row was read again: %q", diag.String())
 	}
-	// A row after them is still rung.
 	next := seedRow(attentionLeadError, "c")
-	e.catchUpAttentionRings(ctx, key, tracker)
-	if _, recorded, err := e.Store.Notification(hubInboxEventID(next)); err != nil || !recorded {
-		t.Fatalf("the new row's ring: %v %v", recorded, err)
+	e.catchUpHubRings(ctx, key, newAttentionRingTracker())
+	if got := ringStateOf(t, e, next); got != store.RingDelivered {
+		t.Fatalf("the new row's ring: %q", got)
 	}
 	if diag.Len() != 0 {
 		t.Fatalf("diagnostics: %q", diag.String())
 	}
 }
 
-// Seqs number one Hub's inbox: an Epic whose Hub changes under a running
-// watcher has its rows in the new Hub's inbox rung from that inbox's first
-// row, not from the old inbox's settled seq.
-func TestWatcherCatchUpStartsAnotherHubsInboxFromItsFirstRow(t *testing.T) {
+// A row of no kind the bell knows is silent: the sweep settles past it and
+// reports it once, not at every tick (review S3-2).
+func TestSweepSettlesPastAnUnknownRowOnce(t *testing.T) {
+	e, key, hub := attentionWorld(t)
+	ctx := context.Background()
+	hubKey := core.NewHubKey(fakeServer, hub)
+	liveAttentionAgents(t, e)
+	openRingStore(t, e, hub)
+	x, _, err := e.Store.AppendHubInbox(ctx, hub, store.HubInboxEntry{
+		Epic: key.SessionID, HubKey: hubKey, Kind: store.InboxAttention, Subject: attentionLeadFlagPfx + "future",
+		By: "codex-01", Body: "body", DedupeKey: "attention:lead_flag_future:a",
+	}, e.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tracker := newAttentionRingTracker()
+	e.catchUpHubRings(ctx, key, tracker)
+	e.catchUpHubRings(ctx, key, tracker)
+	if m, _, _ := e.Store.HubRingMeta(hubKey); m.SettledThrough != x.Seq {
+		t.Fatalf("settled through %d, want %d", m.SettledThrough, x.Seq)
+	}
+	if _, rings := attentionRows(t, e, hub); rings != 0 {
+		t.Fatalf("an unknown row rang %d times", rings)
+	}
+}
+
+// Each Hub has its own ring store, numbered by its own inbox: an Epic whose
+// Hub changes has the new Hub's first row rung.
+func TestWatcherCatchUpRingsAnotherHubsFirstRow(t *testing.T) {
 	e, key, hubA := attentionWorld(t)
 	ctx := context.Background()
-	for _, h := range []core.Handle{"codex-01", "codex-02", "codex-03", "claude-09"} {
-		s := seedOf(recordOf(t, e, h))
-		s.AgentPID = os.Getpid()
-		if h == "claude-09" {
-			s.AgentPID = os.Getppid()
-		}
-		_ = putSeed(e.Store, s)
-	}
-	seedRow := func(hub, subject, suffix string) store.HubInboxEntry {
-		t.Helper()
-		x, _, err := e.Store.AppendHubInbox(ctx, hub, store.HubInboxEntry{
-			Epic: key.SessionID, HubKey: core.NewHubKey(fakeServer, hub), Kind: store.InboxAttention, Subject: subject,
-			By: "codex-01", Body: "body", DedupeKey: "attention:" + subject + ":" + suffix,
-		}, e.Now())
-		if err != nil {
+	liveAttentionAgents(t, e)
+	openRingStore(t, e, hubA)
+	for _, sfx := range []string{"a", "b"} {
+		if _, _, err := e.Store.AppendHubInbox(ctx, hubA, store.HubInboxEntry{
+			Epic: key.SessionID, HubKey: core.NewHubKey(fakeServer, hubA), Kind: store.InboxAttention, Subject: attentionLeadError,
+			By: "codex-01", Body: "body", DedupeKey: "attention:lead_turn_error:" + sfx,
+		}, e.Now()); err != nil {
 			t.Fatal(err)
 		}
-		return x
 	}
-	seedRow(hubA, attentionLeadError, "a")
-	seedRow(hubA, attentionStopThrash, "b")
-	tracker := newAttentionRingTracker()
-	e.catchUpAttentionRings(ctx, key, tracker)
-	e.catchUpAttentionRings(ctx, key, tracker)
-	if got := tracker.settledThrough(attentionInbox{hub: core.NewHubKey(fakeServer, hubA).Dir(), session: key.SessionID}); got != 2 {
-		t.Fatalf("settled through %d in the first Hub, want 2", got)
-	}
+	e.catchUpHubRings(ctx, key, newAttentionRingTracker())
 	hubB := physical(t, t.TempDir())
-	if err := e.Store.PutEpicLifecycle(store.EpicLifecycle{SessionID: key.SessionID, Server: key.Server, Hub: core.NewHubKey(fakeServer, hubB), State: store.EpicOpened}); err != nil {
+	hubKeyB := core.NewHubKey(fakeServer, hubB)
+	if err := e.Store.PutEpicLifecycle(store.EpicLifecycle{SessionID: key.SessionID, Server: key.Server, Hub: hubKeyB, State: store.EpicOpened}); err != nil {
 		t.Fatal(err)
 	}
 	add(t, e, seed{Handle: "claude-10", Kind: core.Claude, Role: core.PersonalRole, Server: fakeServer, BlockID: "block:p2",
 		SessionID: "session:p2", Cwd: hubB, AgentPID: os.Getppid(), AdoptedAt: e.Now()})
+	putHub(t, e, "session:p2", hubKeyB)
 	if err := e.AMQ.EnsureMailbox(ctx, e.Paths.Root(), "claude-10"); err != nil {
 		t.Fatal(err)
 	}
-	first := seedRow(hubB, attentionLeadError, "c")
-	if first.Seq != 1 {
-		t.Fatalf("the new Hub's first row is %d", first.Seq)
+	first, _, err := e.Store.AppendHubInbox(ctx, hubB, store.HubInboxEntry{
+		Epic: key.SessionID, HubKey: hubKeyB, Kind: store.InboxAttention, Subject: attentionLeadError,
+		By: "codex-01", Body: "body", DedupeKey: "attention:lead_turn_error:c",
+	}, e.Now())
+	if err != nil || first.Seq != 1 {
+		t.Fatalf("the new Hub's first row: %+v %v", first, err)
 	}
-	var diag bytes.Buffer
-	prevDiag := Diagnostics
-	Diagnostics = &diag
-	defer func() { Diagnostics = prevDiag }()
-	e.catchUpAttentionRings(ctx, key, tracker)
-	if _, recorded, err := e.Store.Notification(hubInboxEventID(first)); err != nil || !recorded {
-		t.Fatalf("the new Hub's first row was not rung: %v %v %q", recorded, err, diag.String())
+	// Its producer's ring creates the new Hub's store just before it.
+	e.ringHub(ctx, first)
+	if got := ringStateOf(t, e, first); got != store.RingDelivered {
+		t.Fatalf("the new Hub's first row: ring %q", got)
 	}
 }

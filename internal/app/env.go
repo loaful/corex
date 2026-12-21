@@ -99,6 +99,9 @@ type Env struct {
 	// the folder-trust book lives; "" records no trust.
 	ConfigDir string
 	Notify    func(title, text string)
+	// StartHubSweep starts the pass a personal agent's arrival in a Hub owes
+	// the Hub's rings (HubSweep) in a process of its own; nil starts none.
+	StartHubSweep func(hub core.HubKey) error
 	// Ancestors is the calling process and its ancestors, nearest first; nil
 	// reads them from the OS.
 	Ancestors func() ([]proc, error)
@@ -207,7 +210,7 @@ func NewEnvAt(server string, paths store.Paths) (Env, error) {
 	if bin, err := exec.LookPath("git-slot"); err == nil {
 		slots = GitSlot{Bin: bin}
 	}
-	return Env{
+	e := Env{
 		Slots:          slots,
 		Paths:          paths,
 		Store:          store.Store{P: paths},
@@ -224,7 +227,9 @@ func NewEnvAt(server string, paths store.Paths) (Env, error) {
 		Codex:          install.InstalledCodex(),
 		ClaudeDir:      dirs.Claude,
 		AgyBrainDir:    agyBrain,
-	}, nil
+	}
+	e.StartHubSweep = e.spawnHubSweep
+	return e, nil
 }
 
 func userHome() string {

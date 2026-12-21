@@ -189,19 +189,22 @@ func runInject(args []string, s out.Streams) int {
 }
 
 // runInternal is the adapter's own plumbing: `watch <server> <session>`, a
-// session's watcher its lead's hooks start, and
+// session's watcher its lead's hooks start, `hub-sweep <server> <dir>`, the
+// ring sweep a personal agent's arrival in a Hub starts, and
 // `pane-title --agent <kind>`, a harness asking for its window title.
 func runInternal(args []string, s out.Streams, getenv func(string) string, stdin io.Reader) int {
 	switch {
 	case len(args) == 3 && args[0] == "watch":
 		return runWatch(args[1], args[2], s)
+	case len(args) == 3 && args[0] == "hub-sweep":
+		return runHubSweep(args[1], args[2], s)
 	case len(args) == 3 && args[0] == "pane-title" && args[1] == "--agent":
 		out.PaneTitle(s, paneTitle(args[2], stdin))
 		return 0
 	case len(args) >= 4 && args[0] == "consult-exec" && args[2] == "--":
 		return runConsultExec(args[1], args[3:], s)
 	}
-	fmt.Fprintln(s.Stderr, "corex: __internal: want `watch <server> <session>` or `pane-title --agent K`")
+	fmt.Fprintln(s.Stderr, "corex: __internal: want `watch <server> <session>`, `hub-sweep <server> <dir>`, or `pane-title --agent K`")
 	return 1
 }
 
@@ -231,6 +234,28 @@ func runWatch(server, session string, s out.Streams) int {
 	}
 	if err := env.WatchSession(context.Background(), core.SessionKey{Server: server, SessionID: session}); err != nil {
 		out.WatchFailed(s, err)
+		return 1
+	}
+	return 0
+}
+
+// runHubSweep is the ring sweep of the Hub dir on server (app.HubSweep),
+// bounded so a stuck amq cannot keep it running.
+func runHubSweep(server, dir string, s out.Streams) int {
+	hub := core.NewHubKey(server, dir)
+	if server == "" || hub == "" {
+		fmt.Fprintln(s.Stderr, "corex: __internal hub-sweep: want <server> <dir>")
+		return 1
+	}
+	env, err := app.NewEnv(server)
+	if err != nil {
+		fmt.Fprintf(s.Stderr, "corex: hub-sweep: %v\n", err)
+		return 1
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	if err := env.HubSweep(ctx, hub); err != nil {
+		fmt.Fprintf(s.Stderr, "corex: hub-sweep %s: %v\n", hub, err)
 		return 1
 	}
 	return 0

@@ -677,6 +677,9 @@ func (e Env) reconcileAdoption(ctx context.Context, p adoptionProbe, c adoptionC
 	if err := e.ensureSessionWatcher(rec); err != nil {
 		fmt.Fprintf(Diagnostics, "%v\n", err)
 	}
+	// A personal agent's arrival owes its Hub's rings a sweep, in a process
+	// of its own.
+	e.personalMoved(ctx, rec, true)
 	decision, err := e.provisionHeld(ctx, rec)
 	if err != nil {
 		return Adoption{}, err
