@@ -72,7 +72,7 @@ func (e Env) Inject(ctx context.Context, r InjectRequest) core.Outcome {
 	logged := e.recordInject(ctx, r.Handle, rang, a, by.record) // the log is diagnostic; the marker is the contract
 	sctx, scancel := context.WithDeadline(ctx, earlier(time.Now().Add(escalateFor), by.escalate))
 	defer scancel()
-	e.checkUnsupervisedStuck(sctx, r, a, logged)
+	e.checkUnsupervisedStuck(sctx, r, a, logged, rang)
 	return o
 }
 

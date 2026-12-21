@@ -643,10 +643,12 @@ func (e Env) wdLog(orch, rec agent, step, episode, detail string) {
 // repeated delivery deferrals, or a doorbell that cannot ring. The last is
 // told by this very call: amq does not call again for that mail.
 //
-// a is the attempt just made; logged says whether rec's inject history holds
-// it. When it does not (the ledger was busy), the check counts it anyway: a
-// doorbell that cannot ring is told by this call or by none.
-func (e Env) checkUnsupervisedStuck(ctx context.Context, r InjectRequest, a core.Attempt, logged bool) {
+// a is the attempt just made, on the lease rang; logged says whether the
+// handle's inject history holds it. When it does not (the ledger was busy),
+// the check counts it anyway while rang still holds the handle: a doorbell
+// that cannot ring is told by this call or by none, and an attempt on a
+// lease since replaced says nothing about its successor's pane.
+func (e Env) checkUnsupervisedStuck(ctx context.Context, r InjectRequest, a core.Attempt, logged bool, rang *agent) {
 	if ctx.Err() != nil {
 		return
 	}
@@ -667,8 +669,10 @@ func (e Env) checkUnsupervisedStuck(ctx context.Context, r InjectRequest, a core
 		root = e.Paths.Root()
 	}
 	var unlogged *core.Attempt
-	if !logged {
-		unlogged = &a
+	if !logged && rang != nil {
+		if held, _ := e.stillLeased(*rang); held {
+			unlogged = &a
+		}
 	}
 	_ = e.watchStuckDelivery(ctx, agent{}, rec, root, unlogged)
 }
