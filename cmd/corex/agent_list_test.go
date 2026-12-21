@@ -50,6 +50,7 @@ case "$*" in
     if [ "$WHO_TEST_MODE" = "list-failed" ]; then exit 4; fi
     echo '{"blocks":[{"block_id":"block:self","window_id":"window:1"},{"block_id":"block:mate","window_id":"window:1"},{"block_id":"block:moved-in","window_id":"window:1"},{"block_id":"block:other","window_id":"window:2"},{"block_id":"block:moved-out","window_id":"window:2"}]}' ;;
   'block inspect block:closed --json'|'block inspect block:closed-2 --json') exit 3 ;;
+  'block inspect block:other --json'|'block inspect block:moved-out --json') echo '{"session_id":"session:1","block":{"window_id":"window:2"}}' ;;
   'block inspect '* ) echo '{"session_id":"session:1","block":{"window_id":"window:1"}}' ;;
   'session inspect session:1 --json') echo '{"session_id":"session:1","label":"Project","windows":[{"window_id":"window:1","label":"Work"}]}' ;;
   'block call -b block:other process')
