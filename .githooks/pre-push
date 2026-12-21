@@ -1,0 +1,66 @@
+#!/bin/sh
+# Refuses to push a v* tag that has no release notes. release.yml publishes
+# the tag's message body as the release notes and fails the job when it is
+# empty; this hook makes the same check before the tag leaves the machine.
+# Enable it with: git config core.hooksPath .githooks
+#
+# git passes <remote-name> <remote-url> as arguments and one line per ref on
+# stdin: <local ref> <local sha> <remote ref> <remote sha>. Only lines whose
+# remote ref is refs/tags/v* are judged; branches and other tags pass.
+#
+# The body is read the way release.yml reads it (git tag -l TAG
+# --format='%(contents:body)'), on the object the remote ref will point at:
+# - a local tag (git push origin vX.Y.Z, --tags, --follow-tags,
+#   other:refs/tags/vX.Y.Z): that tag's body; for a lightweight tag that is
+#   the body of its commit's message.
+# - any other source (git push origin HEAD:refs/tags/vX.Y.Z): the remote
+#   gets a lightweight tag on that commit, so the commit message's body.
+#   A source that is neither a tag nor a commit is refused: push it by its
+#   tag name.
+# Deleting a remote tag (an all-zero local sha) is always allowed.
+
+zero_sha() {
+	case $1 in
+	*[!0]*) return 1 ;;
+	*) return 0 ;;
+	esac
+}
+
+# body prints the release notes the remote ref would carry.
+body() {
+	case $1 in
+	refs/tags/*) git for-each-ref --format='%(contents:body)' "$1" ;;
+	*) git log -1 --format=%b "$2" ;;
+	esac
+}
+
+refuse() {
+	printf 'pre-push: refusing to push tag %s: %s\n' "$1" "$2" >&2
+	printf 'pre-push: release.yml publishes the tag message body as the release notes.\n' >&2
+	printf 'pre-push: retag with a body, then push again:\n' >&2
+	printf 'pre-push:   git tag -a -f %s -F notes.txt   # line 1: %s, blank line, then the notes\n' "$1" "$1" >&2
+	status=1
+}
+
+status=0
+while read -r local_ref local_sha remote_ref _; do
+	case $remote_ref in
+	refs/tags/v*) ;;
+	*) continue ;;
+	esac
+	zero_sha "$local_sha" && continue
+	tag=${remote_ref#refs/tags/}
+	case $local_ref in
+	refs/tags/*) ;;
+	*)
+		if [ "$(git cat-file -t "$local_sha")" != commit ]; then
+			refuse "$tag" "its source $local_ref is neither a tag nor a commit"
+			continue
+		fi
+		;;
+	esac
+	if ! body "$local_ref" "$local_sha" | grep -q '[^[:space:]]'; then
+		refuse "$tag" "its message has no body"
+	fi
+done
+exit $status

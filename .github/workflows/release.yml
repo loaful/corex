@@ -1,9 +1,10 @@
 # Builds the release archives for a pushed version tag and publishes them as
-# a GitHub release whose notes are the annotated tag's message, then asks
+# a GitHub release whose notes are the tag message's body, then asks
 # loaful/homebrew-tap's update-corex.yml workflow to bump the formula. That
 # dispatch needs the HOMEBREW_TAP_TOKEN secret (actions: write on
 # loaful/homebrew-tap); without it the step only logs a notice, and the tap's
-# hourly schedule picks the release up.
+# hourly schedule picks the release up. A tag whose message has no body fails
+# the job in its first step, before anything is built.
 name: release
 
 on:
@@ -20,6 +21,21 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0 # the tag's message becomes the release notes
+      # Fails within seconds, before the toolchain, vet, test, and build, when
+      # the tag has no release notes; publish uses the notes.md written here.
+      # .githooks/pre-push refuses such a tag before it is pushed.
+      - name: notes
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          # checkout can leave the tag lightweight (actions/checkout#290)
+          git fetch --force origin "refs/tags/$TAG:refs/tags/$TAG"
+          git tag -l "$TAG" --format='%(contents:body)' > notes.md
+          if ! grep -q '[^[:space:]]' notes.md; then
+            echo "the tag $TAG has no message body to use as release notes" >&2
+            exit 1
+          fi
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -49,16 +65,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          # checkout can leave the tag lightweight (actions/checkout#290)
-          git fetch --force origin "refs/tags/$TAG:refs/tags/$TAG"
-          git tag -l "$TAG" --format='%(contents:body)' > notes.md
-          if ! grep -q '[^[:space:]]' notes.md; then
-            echo "the tag $TAG has no message body to use as release notes" >&2
-            exit 1
-          fi
-          gh release create "$TAG" dist/* --title "$TAG" --notes-file notes.md --verify-tag
+        run: gh release create "$TAG" dist/* --title "$TAG" --notes-file notes.md --verify-tag
       - name: dispatch-tap
         env:
           TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}

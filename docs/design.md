@@ -3395,6 +3395,7 @@ internal/blob/         bounds a read's message bodies; the rest spills to cache/
 internal/transcript/   reads the end of an agent's own transcript (Claude Code, Codex, Pi JSONL; Antigravity's SQLite through sqlite3) into rows for the watchdog and turn-error routing, and a departed agent's working directory for a resume
 internal/trust/        folder trust: each harness's rule (Check), the user's grants and declared roots (trust.json, logs/trust.log), Claude/Codex store keys via install, agy --settings / pi --approve per session
 internal/e2e/          scripted agents on a private Rex server and real amq wake
+internal/githooks/     tests of .githooks (pre-push refuses a v* tag without release notes) through real pushes to a scratch remote
 internal/install/      settings.json / hooks.json merge, stub skills, supervisor and task-tool settings (config.toml through go-toml)
 internal/guide/        the agent guide as embedded topics (topics/*.md) and the index generated from their frontmatter (skill list, skill show)
 ```
