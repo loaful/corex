@@ -304,7 +304,8 @@ func TestLeadTurnErrorAndTurnLimitForwardingAndMemberIgnored(t *testing.T) {
 }
 
 // Watcher catch-up ringing:
-// - rings this active Epic's un-rung new subjects (guard_denied, stop_thrash, etc.) once;
+// - rings this active Epic's un-rung new subjects (stop_thrash, lead_turn_error, etc.) once;
+// - never rings guard_denied, which the Hub's bell keeps silent (hubBell);
 // - skips entries whose notification is already recorded BEFORE calling NotifyPersonal/Collect;
 // - never sweeps legacy subjects (waiting_on_the_human, lead_departed) or other Epics;
 // - enforces exponential backoff and max retry bound when no personal agent is live;
@@ -339,6 +340,7 @@ func TestWatcherCatchUpRingingScopeSkipRecordedBackoffBoundAndIsolation(t *testi
 		}
 
 		_ = seedRow(key.SessionID, attentionGuardDenied, "g1")
+		_ = seedRow(key.SessionID, attentionLeadError, "e1")
 		_ = seedRow(key.SessionID, attentionStopThrash, "t1")
 		already := seedRow(key.SessionID, attentionLeadFlagPfx+"blocked", "f1")
 		// Pre-record notification for `already` with a deliberately different Ref:
@@ -369,7 +371,7 @@ func TestWatcherCatchUpRingingScopeSkipRecordedBackoffBoundAndIsolation(t *testi
 
 		_, rings := attentionRows(t, e, hub)
 		if rings != 2 {
-			t.Fatalf("got %d rings, want exactly 2 (guard_denied + stop_thrash only)", rings)
+			t.Fatalf("got %d rings, want exactly 2 (lead_turn_error + stop_thrash; guard_denied stays silent)", rings)
 		}
 		// Verify legacy and other-Epic rows stayed un-notified.
 		entries, err := e.Store.HubInbox(hub)
@@ -400,8 +402,8 @@ func TestWatcherCatchUpRingingScopeSkipRecordedBackoffBoundAndIsolation(t *testi
 			t.Fatal(err)
 		}
 		x, _, err := e.Store.AppendHubInbox(ctx, hub, store.HubInboxEntry{
-			Epic: key.SessionID, HubKey: hubKey, Kind: store.InboxAttention, Subject: attentionGuardDenied,
-			By: "codex-01", Body: "guard refused", DedupeKey: "attention:guard_denied:backoff",
+			Epic: key.SessionID, HubKey: hubKey, Kind: store.InboxAttention, Subject: attentionLeadError,
+			By: "codex-01", Body: "turn error", DedupeKey: "attention:lead_turn_error:backoff",
 		}, now)
 		if err != nil {
 			t.Fatal(err)
@@ -452,8 +454,8 @@ func TestWatcherCatchUpRingingScopeSkipRecordedBackoffBoundAndIsolation(t *testi
 			_ = putSeed(e.Store, s)
 		}
 		if _, _, err := e.Store.AppendHubInbox(ctx, hub, store.HubInboxEntry{
-			Epic: key.SessionID, HubKey: hubKey, Kind: store.InboxAttention, Subject: attentionGuardDenied,
-			By: "codex-01", Body: "guard refused", DedupeKey: "attention:guard_denied:fence",
+			Epic: key.SessionID, HubKey: hubKey, Kind: store.InboxAttention, Subject: attentionLeadError,
+			By: "codex-01", Body: "turn error", DedupeKey: "attention:lead_turn_error:fence",
 		}, e.Now()); err != nil {
 			t.Fatal(err)
 		}
@@ -492,10 +494,10 @@ func TestWatcherCatchUpRingingScopeSkipRecordedBackoffBoundAndIsolation(t *testi
 		if err := os.WriteFile(tlPath, []byte("{corrupt\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		// Also seed a guard_denied row and corrupt its notification file so catchUpAttentionRings hits an error.
+		// Also seed a lead_turn_error row and corrupt its notification file so catchUpAttentionRings hits an error.
 		gx, _, err := e2.Store.AppendHubInbox(ctx, hub2, store.HubInboxEntry{
-			Epic: key2.SessionID, HubKey: hubKey2, Kind: store.InboxAttention, Subject: attentionGuardDenied,
-			By: "codex-01", Body: "guard refused", DedupeKey: "attention:guard_denied:iso",
+			Epic: key2.SessionID, HubKey: hubKey2, Kind: store.InboxAttention, Subject: attentionLeadError,
+			By: "codex-01", Body: "turn error", DedupeKey: "attention:lead_turn_error:iso",
 		}, e2.Now())
 		if err != nil {
 			t.Fatal(err)
@@ -559,7 +561,7 @@ func TestWatcherCatchUpReadsOnlyRowsAfterRecordedRings(t *testing.T) {
 		}
 		return x
 	}
-	seedRow(attentionGuardDenied, "a")
+	seedRow(attentionLeadError, "a")
 	seedRow(attentionWaiting, "legacy") // never swept: settles at once
 	last := seedRow(attentionStopThrash, "b")
 
@@ -591,7 +593,7 @@ func TestWatcherCatchUpReadsOnlyRowsAfterRecordedRings(t *testing.T) {
 		t.Fatalf("a settled row was read again: %q", diag.String())
 	}
 	// A row after them is still rung.
-	next := seedRow(attentionGuardDenied, "c")
+	next := seedRow(attentionLeadError, "c")
 	e.catchUpAttentionRings(ctx, key, tracker)
 	if _, recorded, err := e.Store.Notification(hubInboxEventID(next)); err != nil || !recorded {
 		t.Fatalf("the new row's ring: %v %v", recorded, err)
@@ -626,7 +628,7 @@ func TestWatcherCatchUpStartsAnotherHubsInboxFromItsFirstRow(t *testing.T) {
 		}
 		return x
 	}
-	seedRow(hubA, attentionGuardDenied, "a")
+	seedRow(hubA, attentionLeadError, "a")
 	seedRow(hubA, attentionStopThrash, "b")
 	tracker := newAttentionRingTracker()
 	e.catchUpAttentionRings(ctx, key, tracker)
@@ -643,7 +645,7 @@ func TestWatcherCatchUpStartsAnotherHubsInboxFromItsFirstRow(t *testing.T) {
 	if err := e.AMQ.EnsureMailbox(ctx, e.Paths.Root(), "claude-10"); err != nil {
 		t.Fatal(err)
 	}
-	first := seedRow(hubB, attentionGuardDenied, "c")
+	first := seedRow(hubB, attentionLeadError, "c")
 	if first.Seq != 1 {
 		t.Fatalf("the new Hub's first row is %d", first.Seq)
 	}

@@ -80,7 +80,8 @@ func (e Env) RecordHandBackWith(ctx context.Context, loc Location, r HandBackReq
 		unlock()
 		return h, false, err
 	}
-	h, changed, err = e.recordHandBack(ctx, rec, r)
+	var backfilled *store.HubInboxEntry
+	h, changed, err = e.recordHandBack(ctx, rec, r, &backfilled)
 	kept, ierr := e.noteHandBackInHub(ctx, rec.SessionID)
 	if ierr != nil {
 		err = errors.Join(err, fmt.Errorf("the hand-back is stored; %w (run hand-back again)", ierr))
@@ -92,16 +93,20 @@ func (e Env) RecordHandBackWith(ctx context.Context, loc Location, r HandBackReq
 	}
 	// Off the lifecycle lock: ringing mails a personal agent. A retry that
 	// finds the entry kept rings again only if the first ring was not
-	// recorded (ringHub).
-	if kept != nil {
-		e.ringHub(ctx, *kept)
+	// recorded (ringHub). An earlier hand-back backfilled into the inbox
+	// rings first: it is news the Operator has not heard either.
+	for _, x := range []*store.HubInboxEntry{backfilled, kept} {
+		if x != nil {
+			e.ringHub(ctx, *x)
+		}
 	}
 	return h, changed, err
 }
 
 // recordHandBack is RecordHandBackWith's record of r for the lead rec; the
-// caller holds LockEpicLifecycle.
-func (e Env) recordHandBack(ctx context.Context, rec agent, r HandBackRequest) (h store.HandBack, changed bool, err error) {
+// caller holds LockEpicLifecycle. backfilled is set to the inbox entry of an
+// earlier hand-back it kept first, for the caller to ring off the lock.
+func (e Env) recordHandBack(ctx context.Context, rec agent, r HandBackRequest, backfilled **store.HubInboxEntry) (h store.HandBack, changed bool, err error) {
 	entries := store.Entries(r.Artifacts)
 	digest := store.HandBackWithGrant(store.HandBackWithArtifacts(store.HandBackDigest(r.Body), entries), r.GrantRevision, r.GrantSHA256)
 	opHash := ""
@@ -160,9 +165,11 @@ func (e Env) recordHandBack(ctx context.Context, rec agent, r HandBackRequest) (
 			}
 			prevRef = lc.HandBacks[len(lc.HandBacks)-1]
 		}
-		if _, err := e.noteHandBackRefInHub(ctx, rec.SessionID, lc.Hub, prevRef, prev.Body); err != nil {
+		x, err := e.noteHandBackRefInHub(ctx, rec.SessionID, lc.Hub, prevRef, prev.Body)
+		if err != nil {
 			return h, false, fmt.Errorf("the hand-back is not recorded, and the stored one stays: %w (run hand-back again)", err)
 		}
+		*backfilled = x
 	}
 	// A retry of an op id: the hand-back it recorded, or a conflict.
 	if opHash != "" {

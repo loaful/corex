@@ -2450,8 +2450,9 @@ at a trailing line with no newline; the next writer cuts such a line off.
   Epic, the agent, and the occurrence, so each occurrence is kept once
   (`keepAttentionInHub` / `keepAttentionInHubFor` /
   `keepFencedAttentionInHub`). The session watcher rings its own active
-  Epic's un-rung new attention rows (skipping recorded notifications) with
-  bounded retries and exponential backoff.
+  Epic's un-rung new attention rows but `guard_denied`, which never rings
+  (below), skipping recorded notifications, with bounded retries and
+  exponential backoff.
 - **The Operator's words** (`operator`): `hub send <session>` and `hub reply
   <seq>` keep the message (`in_reply_to` the entry answered, whose Epic,
   thread, and message a reply takes), then mail it to the Epic's lead as
@@ -2471,8 +2472,21 @@ at a trailing line with no newline; the next writer cuts such a line off.
   for an approval the `grant_revision` it made; `dedupe_key`
   `amendment:<session>:<am-N>:<state>` keeps each change once.
 
-Each entry kept for a hand-back as it is recorded, a wait, or a lead's
-departure rings the Epic's own personal agent (the lifecycle's
+Whether an entry rings is the Hub's bell (`hubBell`, read only by
+`ringHub`, from the stored entry alone, so the first ring, a producer's
+retry, and the watcher's catch-up agree): every hand-back (one backfilled
+before a new report included) and every attention row but `guard_denied`
+rings; an amendment rings while `proposed`, unless its sealed, digest-verified
+proposal records a personal agent's (`proposed_role` `personal`: it finishes
+it in its own pane, and a sibling woken for it has nothing to do; a proposal
+that cannot be read or verified rings, reported); `approved`, `dropped`, and
+`void` stay silent, as do the Operator's own `operator` rows and
+`guard_denied` (the refused command already answered its caller in-band).
+A kind, subject, or state the bell does not name (the older `narrator` and
+`reply` rows) stays silent and is reported. Silent entries stay in the inbox
+for `hub inbox`, `/catchup`, and Her.
+
+Each entry that rings rings the Epic's own personal agent (the lifecycle's
 `personal_handle`, else the `preferred_personal` of the Hub's link to the
 Epic; a handle first adopted after the Epic opened, or after the link was
 made, is another agent that took the freed handle) while it is live, else the Hub's personal agent the user spoke to last

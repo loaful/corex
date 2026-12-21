@@ -78,8 +78,10 @@ func waitOnTheHuman(t *testing.T, e Env, key core.SessionKey) {
 }
 
 // The Epic's own personal agent (the one that opened it) hears each of its
-// Hub doorbells (a hand-back, an attention, and an amendment) even when the
-// user spoke to another personal agent of the Hub since.
+// Hub doorbells (a hand-back, an attention, and a remote Operator's
+// amendment) even when the user spoke to another personal agent of the Hub
+// since. A personal agent's own proposal rings neither of the Hub's two live
+// personal agents: it finishes the proposal in its own pane.
 func TestHubDoorbellsRingTheEpicsOwnPersonalAgent(t *testing.T) {
 	e, key, hub, diag := ownerWorld(t, "claude-09")
 	ctx := context.Background()
@@ -99,10 +101,33 @@ func TestHubDoorbellsRingTheEpicsOwnPersonalAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.Ancestors = func() ([]proc, error) { return []proc{{PID: 9001}}, nil }
-	if _, err := e.ProposeAmendment(ctx, paneEnv("block:p"), AmendRequest{Session: key.SessionID, Asked: "merge it", OpID: "op-1"}); err != nil {
+	own, err := e.ProposeAmendment(ctx, paneEnv("block:p"), AmendRequest{Session: key.SessionID, Asked: "merge it", OpID: "op-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a, ok, err := e.Store.Amendment(key.SessionID, hub, own.AmID); err != nil || !ok || a.ProposedRole != core.GrantRolePersonal {
+		t.Fatalf("the pane's proposal %+v %v %v: want a personal agent's", a, ok, err)
+	}
+	wantRings(t, e, diag, 2, 0)
+	// Its replay, from anywhere, rings nobody either: the sealed proposal
+	// decides, never the caller.
+	if _, err := e.ProposeAmendment(ctx, userEnv, AmendRequest{Hub: hub, Session: key.SessionID, Asked: "merge it", OpID: "op-1"}); err != nil {
+		t.Fatal(err)
+	}
+	wantRings(t, e, diag, 2, 0)
+	// An Operator outside Rex (the user's terminal, Her) proposes: its
+	// proposal rings the Epic's own personal agent, from operator.
+	if _, err := e.ProposeAmendment(ctx, userEnv, AmendRequest{Hub: hub, Session: key.SessionID, Asked: "also cover logout", OpID: "op-2"}); err != nil {
 		t.Fatal(err)
 	}
 	wantRings(t, e, diag, 3, 0)
+	kept, err := e.admitMail(ctx, recordNamed(t, e, "claude-09"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := e.mailSentence(kept); err != nil || !strings.HasPrefix(got, "AMQ: 3 unread from operator, epic.") {
+		t.Fatalf("claude-09's notice %q %v, want from operator and epic", got, err)
+	}
 }
 
 // With its owner gone (departed, or its block unreachable), or with no
