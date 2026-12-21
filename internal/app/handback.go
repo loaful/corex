@@ -94,11 +94,13 @@ func (e Env) RecordHandBackWith(ctx context.Context, loc Location, r HandBackReq
 	// Off the lifecycle lock: ringing mails a personal agent. A retry that
 	// finds the entry kept rings again only if the first ring was not
 	// recorded (ringHub). An earlier hand-back backfilled into the inbox
-	// rings first: it is news the Operator has not heard either.
-	for _, x := range []*store.HubInboxEntry{backfilled, kept} {
-		if x != nil {
-			e.ringHub(ctx, *x)
-		}
+	// rings first: it is news the Operator has not heard either. A retry of
+	// that same report keeps the entry it backfilled, which rings once.
+	if backfilled != nil {
+		e.ringHub(ctx, *backfilled)
+	}
+	if kept != nil && (backfilled == nil || kept.HubKey != backfilled.HubKey || kept.Seq != backfilled.Seq) {
+		e.ringHub(ctx, *kept)
 	}
 	return h, changed, err
 }

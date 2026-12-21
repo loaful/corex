@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/loaful/corex/internal/amq"
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/store"
 )
@@ -262,4 +263,62 @@ func TestBackfilledHandBackRings(t *testing.T) {
 		t.Fatalf("Hub inbox: %+v %v", x, err)
 	}
 	wantRings(t, e, diag, 2, 0)
+}
+
+// killFirstPost delivers its first post and then fails as a killed amq
+// would (deliveredThenKilled); later posts go through.
+type killFirstPost struct {
+	Queue
+	n *int
+}
+
+func (q killFirstPost) Post(ctx context.Context, root, verb string, args ...string) (amq.Sent, []byte, error) {
+	if *q.n++; *q.n == 1 {
+		return deliveredThenKilled{q.Queue}.Post(ctx, root, verb, args...)
+	}
+	return q.Queue.Post(ctx, root, verb, args...)
+}
+
+// A retry of the report whose lifecycle write failed backfills and keeps
+// one entry: it is rung once, even when that ring's amq delivered and then
+// failed, leaving no record to dedupe a second ring.
+func TestHandBackRetryRingsItsBackfilledEntryOnce(t *testing.T) {
+	e, key, hub, diag := ownerWorld(t, "claude-09")
+	ctx := context.Background()
+	lifecycle := filepath.Join(e.Paths.SessionDir(key.SessionID), "lifecycle.json")
+	if err := os.Remove(lifecycle); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(lifecycle, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.RecordHandBackWith(ctx, Location{Block: "block:o"}, HandBackRequest{Body: "the report"}); err == nil {
+		t.Fatal("the first record wrote an unwritable lifecycle")
+	}
+	if err := os.Remove(lifecycle); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Store.PutEpicLifecycle(store.EpicLifecycle{SessionID: key.SessionID, Server: key.Server, Hub: core.NewHubKey(fakeServer, hub), PersonalHandle: "claude-09", State: store.EpicOpened}); err != nil {
+		t.Fatal(err)
+	}
+	posts := 0
+	e.AMQ = killFirstPost{e.AMQ, &posts}
+	if _, _, err := e.RecordHandBackWith(ctx, Location{Block: "block:o"}, HandBackRequest{Body: "the report"}); err != nil {
+		t.Fatal(err)
+	}
+	if x, err := e.Store.HubInbox(hub); err != nil || len(x) != 1 {
+		t.Fatalf("Hub inbox: %+v %v", x, err)
+	}
+	// The killed post's copy is written as compact JSON.
+	got := 0
+	for _, h := range []core.Handle{"claude-09", "claude-05"} {
+		for _, m := range unreadMail(t, e, h) {
+			if strings.Contains(m, "notify hub:1") {
+				got++
+			}
+		}
+	}
+	if got != 1 || posts != 1 {
+		t.Fatalf("%d rings from %d posts, want 1 from 1\n%s", got, posts, diag)
+	}
 }

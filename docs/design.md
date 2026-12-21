@@ -2477,8 +2477,8 @@ Whether an entry rings is the Hub's bell (`hubBell`, read only by
 retry, and the watcher's catch-up agree): every hand-back (one backfilled
 before a new report included) and every attention row but `guard_denied`
 rings; an amendment rings while `proposed`, unless its sealed, digest-verified
-proposal records a personal agent's (`proposed_role` `personal`: it finishes
-it in its own pane, and a sibling woken for it has nothing to do; a proposal
+proposal records a personal agent's (`proposed_role` `""`, the role a
+personal agent proposes as, `core.GrantRolePersonal`: it finishes it in its own pane, and a sibling woken for it has nothing to do; a proposal
 that cannot be read or verified rings, reported); `approved`, `dropped`, and
 `void` stay silent, as do the Operator's own `operator` rows and
 `guard_denied` (the refused command already answered its caller in-band).
