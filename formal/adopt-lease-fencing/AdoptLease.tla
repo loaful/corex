@@ -3,7 +3,7 @@
 (* Formal model of Identity/Lease invariants (I1-I4) and 3-phase Adopt     *)
 (* (Probe / Commit / Reconcile) in corex.                        *)
 (*                                                                         *)
-(* Sync commit: 06b596ae75cd5337138d8db370ec1479fb71b733                   *)
+(* Sync commit: 05ad8d27c0b7ef792e4603e5df2b87ef992531ab                   *)
 (* Covered Go files (line anchors at the sync commit):                     *)
 (*   - internal/store/identity.go (PutIdentity, AcquireLease,              *)
 (*     FinishAdoption, ReleaseLease, Moved, ForgetIdentity, Fence.moved)   *)
@@ -17,14 +17,15 @@
 (*     holderGone)                                                         *)
 (*   - internal/app/lifecycle.go (releaseBound, sameBinding, sameLease,    *)
 (*     forgetIfOver, forgetIdentity)                                       *)
-(*   - internal/app/discovery.go (followMoves :153)                        *)
+(*   - internal/app/discovery.go (followMoves :159, blockIn :216,          *)
+(*     unmoved :229)                                                       *)
 (*                                                                         *)
 (* Window moves (5b3d78c, f520b3d): Rex moving a block's window to another *)
 (* session (OperatorMovesWindow) is apart from the record following it.    *)
 (* Two writers record a move with Store.Moved under LockLifecycle:         *)
-(* followMoves (FollowMovesInLayout; FollowMovedOutProbe/Commit, fenced by *)
-(* samePlacement) and commitAdoption's admitWithGhostReap for a contested  *)
-(* lease Probe found moved out (CommitAdoption, ghostTo).                  *)
+(* followMoves (FollowLayoutProbe/Commit and FollowMovedOutProbe/Commit,   *)
+(* each fenced by samePlacement) and commitAdoption's admitWithGhostReap   *)
+(* for a contested lease Probe found moved out (CommitAdoption, ghostTo).  *)
 (*                                                                         *)
 (* Concurrency fidelity note on labelPane (adopt.go:34-36,742-756):        *)
 (*   labelPane holds LockPane(block) (not LockLifecycle), checks           *)
@@ -68,8 +69,7 @@ CONSTANTS
     MaxEpoch,     \* e.g. 3
     MaxGen,       \* e.g. 2
     MaxAttempts,  \* e.g. 3 (matches adoptProbes = 3 in adopt.go:78)
-    ReplayStaleFinish, \* BOOLEAN: track finishes while Rex shows the block elsewhere (Finding 2 replay)
-    ReplayStaleLayout  \* BOOLEAN: let followMoves' in-layout branch use a layout read before the lock (Finding 3 replay)
+    ReplayStaleFinish  \* BOOLEAN: track finishes while Rex shows the block elsewhere (Finding 2, accepted boundary)
 
 NONE == "none"
 
@@ -99,7 +99,7 @@ VARIABLES
     staleFinish,          \* Ghost: TRUE if finishAdoption completed after the recorded Place/Fence moved
     finishedAway,         \* Ghost (ReplayStaleFinish): TRUE if finishAdoption completed while Rex showed the
                           \* block in a session other than the recorded one
-    layoutSnap,           \* [active, sess, blocks] (ReplayStaleLayout): a session layout followMoves read before the lock
+    layoutSnap,           \* [active, sess, snap]: followMoves' pre-lock look-up of a record its session's layout places in sess
     layoutReverted,       \* Ghost: TRUE if an in-layout write recorded a session Rex no longer shows the block in
     occupant              \* [Handles -> BOOLEAN]: the occupant left state named for h (window notes,
                           \* activity recency, ledger, inject log, titles, turn) that ForgetIdentity removes
@@ -202,7 +202,7 @@ SessionConflict(targetH, conv) ==
 
 NoFollow == [active |-> FALSE, snap |-> NoSnap, to |-> NONE]
 
-NoLayout == [active |-> FALSE, sess |-> NONE, blocks |-> {}]
+NoLayout == [active |-> FALSE, sess |-> NONE, snap |-> NoSnap]
 
 EmptyId == [exists |-> FALSE, sessions |-> {}, currentConv |-> NONE,
             fenceSess |-> NONE, fenceGen |-> 0, lastEpoch |-> 0]
@@ -582,62 +582,55 @@ OperatorMovesWindow(h) ==
                    badRelease, stoleLiveInc, staleEvict, staleGhostMove, movedOutMisrecorded, followSnap, reapedLiveGhost,
                    supersededLabelStart, supersededFinish, staleFinish, finishedAway, layoutSnap, layoutReverted, occupant>>
 
-\* followMoves (discovery.go:153-207) records, under LockLifecycle, where Rex
+\* followMoves (discovery.go:159-211) records, under LockLifecycle, where Rex
 \* shows each agent's block (Store.Moved; Fence.moved bumps the generation).
-\* It has two branches.
+\* It has two branches, one rule: a block is looked up in Rex after the
+\* records are read, before the lock, and the move is written under the lock
+\* only while the record is still the one read (unmoved -> samePlacement).
 \*
-\* In-layout branch (discovery.go:191-197): a block in the layout of the
-\* session being collected, whose record names another session, is recorded
-\* in that session. This step reads Rex under the lock, as a collector whose
-\* layout is fresh does. Go reads the layout before the lock and writes it
-\* with no fence (discovery.go:128-129,186-202), so a layout read before a
-\* window move can write the old session back over a move recorded since:
-\* FollowLayoutRead/FollowLayoutCommit, enabled by ReplayStaleLayout
-\* (FINDINGS.md, Finding 3).
-FollowMovesInLayout(h) ==
-    /\ leases[h].live
-    /\ blockSess[leases[h].block] # leases[h].sess
-    /\ LET to == blockSess[leases[h].block]
-       IN
-       /\ identities' = [identities EXCEPT ![h].fenceSess = to, ![h].fenceGen = MovedFenceGen(identities[h], to)]
-       /\ leases' = [leases EXCEPT ![h].sess = to]
-    /\ UNCHANGED <<procAlive, serverInst, blockSess, paneLock, paneLabel, adopter, departSnap, departsDone,
-                   movesDone, badRelease, stoleLiveInc, staleEvict, staleGhostMove, movedOutMisrecorded, followSnap, reapedLiveGhost,
-                   supersededLabelStart, supersededFinish, staleFinish, finishedAway, layoutSnap, layoutReverted, occupant>>
-
-\* In-layout branch with the layout as read before the lock (ReplayStaleLayout).
-\* Step 1 (watcher.go:421-429 -> loadSession, discovery.go:61-71, NO lock):
-\* the blocks Rex lists in session s's layout.
-FollowLayoutRead(s) ==
-    /\ ReplayStaleLayout
+\* In-layout branch, step 1 (discovery.go:182-185 -> blockIn :216, NO lock): a live record
+\* whose block the collected session s's layout lists, and whose record
+\* names another session, is looked up in Rex; it is kept only when Rex
+\* shows the block in s now, with the record as read. The layout, which the
+\* caller read before the records (watcher.go -> loadSession), only picks
+\* the records to look up, so the model takes the record and Rex together
+\* at the look-up: every write the code makes, the model can make (a record
+\* that was unchanged from its read to the lock was unchanged at the
+\* look-up between them, since a recorded move bumps the fence).
+FollowLayoutProbe(h, s) ==
     /\ ~layoutSnap.active
-    /\ layoutSnap' = [active |-> TRUE, sess |-> s, blocks |-> {b \in Blocks : blockSess[b] = s}]
+    /\ leases[h].live
+    /\ leases[h].sess # s
+    /\ blockSess[leases[h].block] = s
+    /\ layoutSnap' = [active |-> TRUE, sess |-> s, snap |-> SnapOf(h)]
     /\ UNCHANGED <<identities, leases, procAlive, serverInst, blockSess, paneLock, paneLabel, adopter, departSnap,
                    departsDone, movesDone, badRelease, stoleLiveInc, staleEvict, staleGhostMove, movedOutMisrecorded,
                    followSnap, reapedLiveGhost, supersededLabelStart, supersededFinish, staleFinish, finishedAway,
                    layoutReverted, occupant>>
 
-\* Step 2 (discovery.go:172-202, UNDER LockLifecycle): every live record whose
-\* block the read layout lists, and whose record names another session, is
-\* recorded in s (Store.Moved, identity.go:487-502), with no samePlacement
-\* check against what Rex shows now.
+\* In-layout branch, step 2 (discovery.go:191-209, UNDER LockLifecycle): the move to s
+\* is recorded (Store.Moved, identity.go) only while the lease is still
+\* live and placed as read (unmoved -> samePlacement); otherwise the record
+\* keeps what changed it, such as a move another session's collector
+\* recorded since the look-up (FINDINGS.md, Finding 3, resolved).
 FollowLayoutCommit ==
     /\ layoutSnap.active
-    /\ LET s   == layoutSnap.sess
-           Upd(k) == leases[k].live /\ leases[k].block \in layoutSnap.blocks /\ leases[k].sess # s
+    /\ LET s == layoutSnap.sess
+           h == layoutSnap.snap.handle
        IN
-       /\ identities' = [k \in Handles |->
-              IF Upd(k) THEN [identities[k] EXCEPT !.fenceSess = s, !.fenceGen = MovedFenceGen(identities[k], s)]
-              ELSE identities[k]]
-       /\ leases' = [k \in Handles |-> IF Upd(k) THEN [leases[k] EXCEPT !.sess = s] ELSE leases[k]]
-       /\ layoutReverted' = (layoutReverted \/ \E k \in Handles : Upd(k) /\ blockSess[leases[k].block] # s)
+       IF leases[h].live /\ SamePlacement(h, layoutSnap.snap) THEN
+          /\ identities' = [identities EXCEPT ![h].fenceSess = s, ![h].fenceGen = MovedFenceGen(identities[h], s)]
+          /\ leases' = [leases EXCEPT ![h].sess = s]
+          /\ layoutReverted' = (layoutReverted \/ blockSess[leases[h].block] # s)
+       ELSE
+          UNCHANGED <<identities, leases, layoutReverted>>
     /\ layoutSnap' = NoLayout
     /\ UNCHANGED <<procAlive, serverInst, blockSess, paneLock, paneLabel, adopter, departSnap,
                    departsDone, movesDone, badRelease, stoleLiveInc, staleEvict, staleGhostMove, movedOutMisrecorded,
                    followSnap, reapedLiveGhost, supersededLabelStart, supersededFinish, staleFinish, finishedAway,
                    occupant>>
 
-\* Moved-out branch, step 1 (discovery.go:155-171, NO lock, 5b3d78c): a live
+\* Moved-out branch, step 1 (discovery.go:175-181, NO lock, 5b3d78c): a live
 \* record of the session being collected whose block left its layout is
 \* asked about (movedOut); Rex shows it in another session's window, to.
 FollowMovedOutProbe(h) ==
@@ -649,9 +642,9 @@ FollowMovedOutProbe(h) ==
                    departsDone, movesDone, badRelease, stoleLiveInc, staleEvict, staleGhostMove, movedOutMisrecorded,
                    reapedLiveGhost, supersededLabelStart, supersededFinish, staleFinish, finishedAway, layoutSnap, layoutReverted, occupant>>
 
-\* Moved-out branch, step 2 (discovery.go:172-202, UNDER LockLifecycle): the
+\* Moved-out branch, step 2 (discovery.go:191-209, UNDER LockLifecycle): the
 \* move is recorded only while the lease is still live and placed as read
-\* (samePlacement, discovery.go:188); otherwise the record keeps what changed it.
+\* (unmoved -> samePlacement, discovery.go:203); otherwise the record keeps what changed it.
 FollowMovedOutCommit ==
     /\ followSnap.active
     /\ LET h  == followSnap.snap.handle
@@ -765,8 +758,7 @@ Next ==
     \/ \E p \in Procs : ProcessDies(p)
     \/ ServerRestarts
     \/ \E h \in Handles : OperatorMovesWindow(h)
-    \/ \E h \in Handles : FollowMovesInLayout(h)
-    \/ \E s \in Sessions : FollowLayoutRead(s)
+    \/ \E h \in Handles, s \in Sessions : FollowLayoutProbe(h, s)
     \/ FollowLayoutCommit
     \/ \E h \in Handles : FollowMovedOutProbe(h)
     \/ FollowMovedOutCommit
@@ -824,16 +816,19 @@ SupersededNeverFinishesAdoption == ~supersededFinish
 RecordedMoveNeverFinishesStale == ~staleFinish
 
 \* finishAdoption never marks adopted a lease while Rex shows its block in a
-\* session other than the recorded one. This fails on the current code
-\* (FINDINGS.md, Finding 2): finishAdoption checks the record only. Checked by
-\* AdoptLeaseMovedFinish.cfg (ReplayStaleFinish = TRUE), an expected-failing
-\* replay outside check.sh's default suite.
+\* session other than the recorded one. corex does not promise this
+\* (FINDINGS.md, Finding 2, accepted 2026-12-21): finishAdoption checks the
+\* record only (RecordedMoveNeverFinishesStale), and followMoves records a Rex
+\* move within a watcher pass. AdoptLeaseMovedFinish.cfg (ReplayStaleFinish =
+\* TRUE) witnesses the boundary; it is expected to fail and stays outside
+\* check.sh's default suite.
 MovedAdoptionNeverFinishesStale == ~finishedAway
 
 \* An in-layout followMoves write never records a session Rex no longer shows
-\* the block in. This fails on the current code (FINDINGS.md, Finding 3);
-\* checked by AdoptLeaseStaleLayout.cfg (ReplayStaleLayout = TRUE), an
-\* expected-failing replay outside check.sh's default suite.
+\* the block in: a collector whose layout predates a window move never writes
+\* the session the window left back over the move (FINDINGS.md, Finding 3,
+\* resolved by fencing the in-layout write; in the default suite). Within
+\* the model's one window move; see FINDINGS.md for a second move.
 LayoutWriteNeverRevertsMove == ~layoutReverted
 
 \* A Commit records the move of a contested lease Probe found moved out only
@@ -845,8 +840,7 @@ GhostMoveNeverRewritesNewerPlacement == ~staleGhostMove
 \* or a Commit's moved-out ghost) names the session Rex shows the lease's
 \* block in when the move is written: a fenced write never puts a lease that
 \* was taken over or replaced in another block into a session that block is
-\* not in. (The unfenced in-layout branch is outside this rule; see
-\* FollowMovesInLayout.)
+\* not in. (The in-layout branch's writes are LayoutWriteNeverRevertsMove's.)
 MovedOutRecordMatchesRex == ~movedOutMisrecorded
 
 \* Final label convergence (conditional on successful RenameBlock, i.e., LabelErr == nil):

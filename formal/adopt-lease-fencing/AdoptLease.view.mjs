@@ -88,12 +88,10 @@ export const step = (action, from, to) => {
       return "Rex server restarts to a new instance";
     case "OperatorMovesWindow":
       return "operator moves the block's window to another Rex session";
-    case "FollowMovesInLayout":
-      return "followMoves records a block its session's layout shows";
-    case "FollowLayoutRead":
-      return "a collector reads its session's layout, without lock";
+    case "FollowLayoutProbe":
+      return "followMoves asks Rex, without lock, about a block its session's layout shows";
     case "FollowLayoutCommit":
-      return "followMoves records that layout under lock, with no fence";
+      return "followMoves records the block in that session under lock if the record is unchanged";
     case "FollowMovedOutProbe":
       return "followMoves asks Rex, without lock, where a block that left went";
     case "FollowMovedOutCommit":
