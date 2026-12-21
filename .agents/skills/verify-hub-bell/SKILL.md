@@ -15,7 +15,7 @@ entry rings, whom it rings, or how a ring is journalled and retried.
 
 ## Sync record
 
-- **Sync commit:** `8dfa1835dd3deb73a2fc9dff172c5742416bb8bc`
+- **Sync commit:** `765b135587527db66617ead48171e30ad70bffb8`
 - **Covered files and functions:**
   - `internal/app/hubring.go`: `ringFresh`, `ringEntry`, `ringLocked`, `sendRing`, `ringCopy`, `pinnedLive`, `hubPersonals`, `ringTarget`, `legacyRing`, `ensureRingStore`, `sweepHub`, `sweepEntry`, `suppressClosed`, `strandedRings`, `stranded`, `reringStranded`, `personalMoved`, `HubSweep`
   - `internal/store/hubring.go`: `HubRing.State`, `HubRing.Rung`, `EnsureHubRingMeta`, `SettleHubRings`, `HubRing`, `PutHubRing`, `HubRings`
@@ -25,7 +25,7 @@ entry rings, whom it rings, or how a ring is journalled and retried.
 Check drift before relying on a pass:
 
 ```sh
-git diff --stat 8dfa1835dd3deb73a2fc9dff172c5742416bb8bc..HEAD -- internal/app/hubring.go internal/store/hubring.go \
+git diff --stat 765b135587527db66617ead48171e30ad70bffb8..HEAD -- internal/app/hubring.go internal/store/hubring.go \
   internal/app/hubbell.go internal/app/gateway.go
 ```
 
@@ -47,7 +47,7 @@ sync commit.
 | `Start` (none, or clean with the lease gone) | `hubPersonals` (exact HubKey) minus `HubRing.Rung`, `ringTarget` |
 | `Attempt` | `sendRing`: `PutHubRing` of the send after `preparePost` (provenance pended) and before `sendPending` |
 | `Post`, `Deliver`, `ChildFails` | `sendPending` -> `AMQ.Post`; amq's child delivers or not |
-| `PostReturns` | `AMQ.Post` returned (child reaped); no id: `ringCopy`, else `Clean` |
+| `PostReturns` | `AMQ.Post` returned (child reaped); no id: `ringCopy`, and `Clean` only when its scan read every box and provenance (else the send stays attempted) |
 | `RecordDelivered` | `sendRing`: `PutHubRing` with the message id, before `ensureWaker` |
 | `Crash` | the process dies at any gap; `LockNotify` is released |
 | `Stranded` | `strandedRings` / `reringStranded`, from `personalMoved` (a departure) and `HubSweep` (an arrival) |

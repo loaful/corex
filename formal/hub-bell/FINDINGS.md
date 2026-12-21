@@ -2,7 +2,7 @@
 
 ## Current status
 
-At sync commit `8dfa1835dd3deb73a2fc9dff172c5742416bb8bc` (see `.agents/skills/verify-hub-bell/SKILL.md`),
+At sync commit `765b135587527db66617ead48171e30ad70bffb8` (see `.agents/skills/verify-hub-bell/SKILL.md`),
 `./formal/hub-bell/check.sh` passes `HubBell.cfg` (187,920 distinct
 states, depth 32) and `HubBellTwoEntries.cfg` (2,249,226 distinct
 states), and the negative control `HubBellNoAttempt.cfg` violates
