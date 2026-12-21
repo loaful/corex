@@ -23,7 +23,7 @@ import (
 //   - A real doorbell inject resolves against the waker's PATH (inherited from
 //     the spawner that started the waker, NOT the recipient agent's shell PATH).
 //   - An absolute path too long for any form on one row (core.MailSentence)
-//     types no doorbell and records doorbell_too_wide; the hook says form 5.
+//     types no doorbell and records doorbell_too_wide; the hook says it whole.
 func TestS7PathCommandResolutionInRealHookAndWakerInject(t *testing.T) {
 	w := newWorld(t)
 
@@ -172,12 +172,13 @@ func TestS7PathCommandResolutionInRealHookAndWakerInject(t *testing.T) {
 			if err := json.Unmarshal([]byte(out), &doc); err != nil {
 				t.Fatalf("decode hook JSON %q: %v", out, err)
 			}
-			want := "AMQ: 1 unread from unverified. Run corex mail drain --include-body"
-			if !tc.wantBare {
-				// The absolute path is too long for any form on one row: the
-				// hook still says form 5, the command whole.
-				want = fmt.Sprintf("AMQ: Run %s mail drain --include-body", selfReal)
+			// An absolute path too long for any form on one row is never
+			// typed; the hook, the fallback, still says it all.
+			wantCmd := selfReal
+			if tc.wantBare {
+				wantCmd = "corex"
 			}
+			want := fmt.Sprintf("AMQ: 1 unread from unverified. Run %s mail drain --include-body", wantCmd)
 			if doc.HookSpecificOutput.AdditionalContext != want {
 				t.Errorf("hook PATH=%q:\ngot  %q\nwant %q", tc.pathEnv, doc.HookSpecificOutput.AdditionalContext, want)
 			}
