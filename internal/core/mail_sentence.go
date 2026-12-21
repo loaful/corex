@@ -138,9 +138,10 @@ const MaxMailSenders = 3
 //  4. AMQ: <n> unread. <cmd> mail drain --include-body
 //  5. AMQ: Run <cmd> mail drain --include-body
 //
-// fits is false when none does, and s is then form 5 regardless: a hook may
-// still say it, but it is never typed (ErrDoorbellTooWide). "" for
-// count <= 0.
+// fits is false when none does, and s is then form 1 with every token it
+// shows (up to three): dropping the count and senders buys no fit, and a
+// hook, which is the fallback for such a command, still says all it can. It
+// is never typed (ErrDoorbellTooWide). "" for count <= 0.
 func MailSentence(count int, senders []Sender, cmd string) (s string, fits bool) {
 	if count <= 0 {
 		return "", true
@@ -160,8 +161,10 @@ func MailSentence(count int, senders []Sender, cmd string) (s string, fits bool)
 			return s, true
 		}
 	}
-	s = fmt.Sprintf("AMQ: Run %s mail drain --include-body", word)
-	return s, len(s) <= DoorbellMax
+	if s := fmt.Sprintf("AMQ: Run %s mail drain --include-body", word); len(s) <= DoorbellMax {
+		return s, true
+	}
+	return withSenders(count, tokens, min(len(tokens), MaxMailSenders), cmd), false
 }
 
 // Doorbell is MailSentence for typing into an agent's box: cmd is checked

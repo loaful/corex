@@ -138,7 +138,8 @@ announced. A message id is the file name under
 Mail notices contain no message content: only the unread count, provenance-backed
 sender tokens (`operator`, `epic`, `external`, `corex`, `reminder`, canonical
 `<kind>-<NN>` handles, `peer`, or `unverified`, never header fields), and the
-drain command, on one row of at most 76 bytes.
+drain command, on one row of at most 76 bytes when typed (a hook's notice for a
+command too long for any form keeps them all; see the doorbell section).
 The agent reads content through the adapter's `mail drain`, which marks it as
 message data. Every notice, doorbell, start brief, guide line, and role prompt
 names the adapter's mail commands (`corex mail drain --include-body`,
@@ -1530,7 +1531,7 @@ the Homebrew path `/opt/homebrew/opt/corex/bin/corex` fits the count without
 outside printable ASCII (`0x20..0x7E`) fails with `invalid_doorbell`, and a
 command too long for even form 5 (over 41 bytes) fails with
 `doorbell_too_wide`; neither types anything, and the mail stays unread for the
-hooks, which still say form 5 (`core.Doorbell`). Every literal it types is the
+hooks, the fallback, which say form 1 whole however wide (`core.Doorbell`). Every literal it types is the
 exact string it compares on confirmation.
 
 amq runs the injector through a wrapper, `<state>/bin/inject`, which execs the

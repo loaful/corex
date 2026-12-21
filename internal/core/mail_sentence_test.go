@@ -427,6 +427,25 @@ func TestDoorbellWidthLadder(t *testing.T) {
 	if got, err := Doorbell(1, []Sender{epic}, fits+"c"); !errors.Is(err, ErrDoorbellTooWide) || got != "" {
 		t.Errorf("a 42-byte command: %q, %v; want ErrDoorbellTooWide", got, err)
 	}
+	// The hooks, the fallback for such a command, still say all they can:
+	// the count, up to three senders with +K, and the command whole.
+	wide := fits + "c"
+	for _, c := range []struct {
+		senders []Sender
+		want    string
+	}{
+		{[]Sender{epic}, "AMQ: 1 unread from epic. Run " + wide + " mail drain --include-body"},
+		{[]Sender{epic, operator, external, corexS}, "AMQ: 4 unread from operator, epic, external +1. Run " + wide + " mail drain --include-body"},
+		{nil, "AMQ: 4 unread. Run " + wide + " mail drain --include-body"},
+	} {
+		n := len(c.senders)
+		if n == 0 {
+			n = 4
+		}
+		if got, ok := MailSentence(n, c.senders, wide); ok || got != c.want {
+			t.Errorf("the hook's notice for a 42-byte command: %q fits %v, want %q", got, ok, c.want)
+		}
+	}
 	// A non-printable command fails closed before its width is weighed.
 	if _, err := Doorbell(1, []Sender{epic}, "/bad\x07dir/corex"); !errors.Is(err, ErrDoorbellNotPrintable) {
 		t.Errorf("a control byte: %v, want ErrDoorbellNotPrintable", err)

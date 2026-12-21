@@ -791,11 +791,8 @@ func TestS7PathCommandResolutionInHookAndInject(t *testing.T) {
 				wantCmd = "corex"
 			}
 			want := fmt.Sprintf("AMQ: 1 unread from unverified. Run %s mail drain --include-body", wantCmd)
-			if !tc.wantBare {
-				// The test's absolute path is too long for any form on one
-				// row: the hook says form 5, and nothing is typed.
-				want = fmt.Sprintf("AMQ: Run %s mail drain --include-body", wantCmd)
-			}
+			// The test's absolute path is too long for any form on one row:
+			// nothing is typed, and the hook, the fallback, says it all.
 
 			// Inject path
 			f := &fakeTerm{state: "idle", submit: true}
@@ -827,6 +824,32 @@ func TestS7PathCommandResolutionInHookAndInject(t *testing.T) {
 			}
 		})
 	}
+
+	// An absolute command that fits a form (Homebrew's, not on PATH) is
+	// typed and said alike: the count without Run, 74 bytes.
+	t.Run("absolute command that fits a form", func(t *testing.T) {
+		const brew = "/opt/homebrew/opt/corex/bin/corex"
+		want := "AMQ: 1 unread. " + brew + " mail drain --include-body"
+		notFound := func(string) (string, error) { return "", exec.ErrNotFound }
+		f := &fakeTerm{state: "idle", submit: true}
+		e := fixture(t, f, "m1")
+		e.SelfBin, e.LookPath = brew, notFound
+		if o := inject(e); o.Progress != core.Accepted || len(f.writes) != 1 {
+			t.Fatalf("inject: %+v %q", o, f.writes)
+		} else if got := stripBracketedPaste(t, f.writes[0]); got != want {
+			t.Errorf("inject:\ngot  %q\nwant %q", got, want)
+		}
+		f2 := &fakeTerm{state: "working"}
+		e2 := fixture(t, f2, "m1")
+		e2.SelfBin, e2.LookPath = brew, notFound
+		r, err := e2.Hook(ctx, EventPostTool, core.Codex, Location{Block: block}, HookInput{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.Notice != want {
+			t.Errorf("hook:\ngot  %q\nwant %q", r.Notice, want)
+		}
+	})
 }
 
 // AC 8: Every real producer renders its exact class token in MailSentence:
@@ -1758,14 +1781,14 @@ func TestS7FallbackCommandRunsWithSpaceInInstallPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The temporary path is too long for any form on one row: the hook
-	// still says form 5, the command whole.
+	// The temporary path is too long for any form on one row: the hook, the
+	// fallback, still says the count, the sender, and the command whole.
 	wantCmd := shellQuote(fakeBin) + " mail drain --include-body"
-	want := "AMQ: Run " + wantCmd
+	want := "AMQ: 1 unread from unverified. Run " + wantCmd
 	if r.Notice != want {
 		t.Fatalf("Hook notice with space in SelfBin:\ngot  %q\nwant %q", r.Notice, want)
 	}
-	_, runCmd, ok := strings.Cut(r.Notice, "AMQ: Run ")
+	_, runCmd, ok := strings.Cut(r.Notice, ". Run ")
 	if !ok {
 		t.Fatalf("missing command in %q", r.Notice)
 	}
