@@ -60,7 +60,7 @@ func (e Env) watchdogWithTracker(ctx context.Context, orch agent, s Session, tra
 			// and never leaks into worker mail, yet stuck delivery (e.g. frozen
 			// OSC working) still escalates once per episode to the user's desktop.
 			if !r.Kind.InProcess() {
-				if err := e.watchStuckDelivery(ctx, orch, r, e.Paths.Root()); err != nil {
+				if err := e.watchStuckDelivery(ctx, orch, r, e.Paths.Root(), nil); err != nil {
 					e.wdLog(orch, r, "error", "", err.Error())
 				}
 			}
@@ -640,10 +640,15 @@ func (e Env) wdLog(orch, rec agent, step, episode, detail string) {
 // without a live lead never starve silently under frozen OSC working,
 // repeated delivery deferrals, or a doorbell that cannot ring. The last is
 // told by this very call: amq does not call again for that mail.
-func (e Env) checkUnsupervisedStuck(ctx context.Context, r InjectRequest, o core.Outcome) {
+//
+// a is the attempt just made; logged says whether rec's inject history holds
+// it. When it does not (the ledger was busy), the check counts it anyway: a
+// doorbell that cannot ring is told by this call or by none.
+func (e Env) checkUnsupervisedStuck(ctx context.Context, r InjectRequest, a core.Attempt, logged bool) {
 	if ctx.Err() != nil {
 		return
 	}
+	o := a.Outcome
 	if o.Progress == core.Failed && !core.CannotRing(o) || (o.Progress == core.Deferred && o.Code == core.CodeAgentWorking) {
 		return
 	}
@@ -659,7 +664,11 @@ func (e Env) checkUnsupervisedStuck(ctx context.Context, r InjectRequest, o core
 	if root == "" {
 		root = e.Paths.Root()
 	}
-	_ = e.watchStuckDelivery(ctx, agent{}, rec, root)
+	var unlogged *core.Attempt
+	if !logged {
+		unlogged = &a
+	}
+	_ = e.watchStuckDelivery(ctx, agent{}, rec, root, unlogged)
 }
 
 // shouldEscalateFromInject reports whether rec relies on desktop stuck-delivery
@@ -695,8 +704,10 @@ func (e Env) shouldEscalateFromInject(rec agent) bool {
 // watchStuckDelivery escalates undelivered mail stuck for core.StuckFor on
 // unsupervised roles (personal, consultant) and handles. It never moves
 // panes or sends worker or lead mail; it deduplicates once per report code
-// per episode under leaf LockHealth and alerts the user's desktop.
-func (e Env) watchStuckDelivery(ctx context.Context, orch agent, rec agent, root string) error {
+// per episode under leaf LockHealth and alerts the user's desktop. unlogged,
+// when set, is an attempt just made that rec's inject history could not
+// record; it counts as the last.
+func (e Env) watchStuckDelivery(ctx context.Context, orch agent, rec agent, root string, unlogged *core.Attempt) error {
 	if !rec.Live() || rec.BlockID == "" || rec.Kind.InProcess() {
 		return nil
 	}
@@ -707,6 +718,9 @@ func (e Env) watchStuckDelivery(ctx context.Context, orch agent, rec agent, root
 	history, err := e.Store.InjectHistory(rec.Handle)
 	if err != nil {
 		return err
+	}
+	if unlogged != nil {
+		history = append(history, *unlogged)
 	}
 	if len(unread) == 0 || core.Delivered(history) {
 		return e.clearStuckDeliveryEpisode(ctx, orch, rec)

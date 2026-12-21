@@ -67,10 +67,11 @@ func (e Env) Inject(ctx context.Context, r InjectRequest) core.Outcome {
 	octx, ocancel := context.WithDeadline(ctx, deadline.Add(-e.afterWrite()))
 	o, rang := e.injectLeased(octx, r)
 	ocancel()
-	e.recordInject(ctx, r.Handle, rang, o) // the log is diagnostic; the marker is the contract
+	a := core.Attempt{At: e.Now(), Outcome: o}
+	logged := e.recordInject(ctx, r.Handle, rang, a) // the log is diagnostic; the marker is the contract
 	sctx, scancel := context.WithTimeout(ctx, escalateFor)
 	defer scancel()
-	e.checkUnsupervisedStuck(sctx, r, o)
+	e.checkUnsupervisedStuck(sctx, r, a, logged)
 	return o
 }
 
@@ -81,27 +82,29 @@ func (e Env) afterWrite() time.Duration {
 	return e.confirmBudget() + recordInjectFor + escalateFor
 }
 
-// recordInject logs o in h's inject history under h's ledger lock, which
-// forgetting h takes, and only while h is still the occupant the attempt
-// saw: holding the lease it rang (rang), or, when it found none, running
-// nowhere still. An attempt that outlived its occupant (the handle forgotten
-// meanwhile) leaves nothing for the handle's next holder.
-func (e Env) recordInject(ctx context.Context, h core.Handle, rang *agent, o core.Outcome) {
+// recordInject logs attempt a in h's inject history under h's ledger lock,
+// which forgetting h takes, and only while h is still the occupant the
+// attempt saw: holding the lease it rang (rang), or, when it found none,
+// running nowhere still. An attempt that outlived its occupant (the handle
+// forgotten meanwhile) leaves nothing for the handle's next holder. It
+// reports whether the history now says what a reader needs: false only when
+// the lock or the write failed for an occupant still there.
+func (e Env) recordInject(ctx context.Context, h core.Handle, rang *agent, a core.Attempt) bool {
 	lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordInjectFor)
 	defer cancel()
 	unlock, err := e.Store.LockLedger(lctx, h)
 	if err != nil {
-		return
+		return false
 	}
 	defer unlock()
 	if rang != nil {
 		if held, _ := e.stillLeased(*rang); !held {
-			return
+			return true
 		}
 	} else if now, ok, err := e.agentOf(h); err != nil || !ok || now.Live() {
-		return
+		return true
 	}
-	_ = e.Store.RecordInject(h, o, e.Now())
+	return e.Store.RecordInject(h, a.Outcome, a.At) == nil
 }
 
 // stillLeased reports whether rec's handle, read again, is live in the
