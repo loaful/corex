@@ -3,7 +3,7 @@
  * Formal TLA+ model of corex's Doorbell Inject, Hook Turn Ledger,
  * and Watchdog Confirmation protocol.
  *
- * Sync commit: 06b596ae75cd5337138d8db370ec1479fb71b733
+ * Sync commit: aa0ea94cc422fc5952d0d6f3a6c3d914b95c6cb1
  *
  * Covered Go implementation:
  *   - internal/core/inject.go       (DecideWrite, decideWriteBox, Confirmation.Confirmed, DecideConfirm)
@@ -194,11 +194,11 @@ DecideWriteCode(act, b) ==
       [] act \in {"at_prompt", "no_signal"} /\ b = "missing" -> "box_not_found"
       [] OTHER -> "none"
 
-\* internal/core/watchdog.go:58-83 & internal/core/project.go:289 (lastRun):
+\* internal/core/watchdog.go (Stuck) & internal/core/project.go:289 (lastRun):
 \* Unbroken streaks of non-working deferrals preserve StuckFor progress even when
 \* deferral codes alternate (e.g. not_submitted <-> unconfirmed); Accepted or
 \* backed CodeAgentWorking resets stuckElapsed, and so does a Failed attempt
-\* (doorbell_too_wide): Stuck counts only a run of Deferred attempts.
+\* (doorbell_too_wide), which IsStuck counts at once instead (core.CannotRing).
 IsNonWorkingDeferred(out, code) ==
     out = "deferred" /\ code /= "agent_working"
 
@@ -209,14 +209,20 @@ RecordOutcome(out, code) ==
                        THEN stuckElapsed
                        ELSE FALSE
 
-\* internal/core/watchdog.go:58-83 (Stuck). Its arrived bound (a run counts from
+\* internal/core/watchdog.go (Stuck). Its arrived bound (a run counts from
 \* no earlier than the oldest unread arrival) is folded into stuckElapsed: the
-\* model's one cohort is unread before every run starts.
+\* model's one cohort is unread before every run starts. A doorbell that
+\* cannot ring (core.CannotRing: Failed/doorbell_too_wide, invalid_doorbell
+\* alike) is stuck at once: amq holds its cohort terminal, so no later attempt
+\* would count StuckFor (FINDINGS.md, Finding 4, resolved). The model's one
+\* cohort was unread before the refusal, so the arrival bound always admits it.
 IsStuck ==
     /\ unread
-    /\ lastOutcome = "deferred"
-    /\ lastCode /= "agent_working"
-    /\ stuckElapsed
+    /\ \/ /\ lastOutcome = "deferred"
+          /\ lastCode /= "agent_working"
+          /\ stuckElapsed
+       \/ /\ lastOutcome = "failed"
+          /\ lastCode = "doorbell_too_wide"
 
 \* internal/app/watchdog.go:44-82, 136-201, 638-779 & internal/app/inject.go:43:
 \* Both supervised workers (watchPeer -> report) and Stealth/unsupervised roles
@@ -1065,7 +1071,7 @@ Done ==
 \* Terminal-cohort stutter: amq holds the cohort terminal (a doorbell_too_wide refusal, or an
 \* injector-only crash) and will not call the injector again for it. When nothing surfaces it,
 \* the behaviour stays here, unresolved, so TLC reports the liveness violation rather than a
-\* deadlock (FINDINGS.md, Findings 4 and 5).
+\* deadlock (FINDINGS.md, Finding 5; a refusal is surfaced by IsStuck since Finding 4's fix).
 AmqTerminalStutter ==
     /\ amqTerminal
     /\ ~Resolved
