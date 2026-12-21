@@ -3,7 +3,7 @@
  * Formal TLA+ model of corex's Doorbell Inject, Hook Turn Ledger,
  * and Watchdog Confirmation protocol.
  *
- * Sync commit: 637dae9fe161c72ae84f706b1e5101446129dbcf
+ * Sync commit: b59aa910989d445fc5a3a42a0b64a93d75d39db1
  *
  * Covered Go implementation:
  *   - internal/core/inject.go       (DecideWrite, decideWriteBox, Confirmation.Confirmed, DecideConfirm)
@@ -72,7 +72,7 @@
  *   - Watchdog & Inject stuck-delivery escalation cover both supervised non-stealth peers
  *     (role = "worker", via watchPeer -> report) and Stealth/unsupervised roles (role = "stealth",
  *     personal/consultant, via watchStuckDelivery + checkUnsupervisedStuck -> desktop alert +
- *     LockHealth Episode dedup, app/watchdog.go:44-82, 649-800, app/inject.go:75), including persistence
+ *     LockHealth Episode dedup, app/watchdog.go:44-82, 651-804, app/inject.go:75), including persistence
  *     or send failure retries (WatchdogReportFail).
  *)
 
@@ -224,7 +224,7 @@ IsStuck ==
        \/ /\ lastOutcome = "failed"
           /\ lastCode = "doorbell_too_wide"
 
-\* internal/app/watchdog.go:44-82, 136-204, 649-800 & internal/app/inject.go:75:
+\* internal/app/watchdog.go:44-82, 136-204, 651-804 & internal/app/inject.go:75:
 \* Both supervised workers (watchPeer -> report) and Stealth/unsupervised roles
 \* (watchStuckDelivery + checkUnsupervisedStuck -> desktop alert + Episode dedup)
 \* escalate IsStuck without touching backed working turns.
@@ -1030,7 +1030,7 @@ ClockAdvanceStuckFor ==
         erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
        >>
 
-\* internal/app/watchdog.go:44-82, 136-204, 563-589, 649-800 & internal/app/inject.go:75 & internal/core/watchdog.go:64-104
+\* internal/app/watchdog.go:44-82, 136-204, 563-589, 651-804 & internal/app/inject.go:75 & internal/core/watchdog.go:64-104
 \* Escalates stuck delivery for both supervised non-stealth peers (orchestrator/other-family/desktop)
 \* and Stealth/unsupervised roles (desktop + LockHealth Episode dedup from watchdog and Inject).
 \* IsStuck reads lastOutcome, the attempt just made; the code reads it from the inject history,
@@ -1051,7 +1051,7 @@ WatchdogReport ==
         erasedUserDraft, falseAccepted, seqRegressed
        >>
 
-\* internal/app/watchdog.go:581-587, 793-798 (watchdog report sendSystem or PutEpisode fails; retried on next tick)
+\* internal/app/watchdog.go:581-587, 797-802 (watchdog report sendSystem or PutEpisode fails; retried on next tick)
 WatchdogReportFail ==
     /\ WatchdogEligible
     /\ IsStuck

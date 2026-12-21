@@ -24,7 +24,7 @@ This project-local verification skill pairs two complementary checks:
 
 ## Coverage & Sync Metadata
 
-- **Sync commit**: `637dae9fe161c72ae84f706b1e5101446129dbcf`
+- **Sync commit**: `b59aa910989d445fc5a3a42a0b64a93d75d39db1`
 - **Model files**:
   - `formal/doorbell-confirm/DoorbellConfirm.tla`
   - `formal/doorbell-confirm/DoorbellConfirm.cfg` (full in-adapter verification across `Roles = {"worker", "stealth"}`, `Profiles = {"agy", "codex"}`, `OSCModes = {"normal", "frozen_working", "absent"}`, `AllowPaneTitle = TRUE`, `AllowDrain = TRUE`, `AllowUserEditDuringErase = FALSE`, `DoorbellFitsModes = {TRUE}`, `AmbiguousWraps = {FALSE, TRUE}`)
@@ -63,7 +63,7 @@ This project-local verification skill pairs two complementary checks:
 Check whether your change touches any covered file since the sync commit:
 
 ```bash
-git diff --name-only 637dae9fe161c72ae84f706b1e5101446129dbcf..HEAD -- \
+git diff --name-only b59aa910989d445fc5a3a42a0b64a93d75d39db1..HEAD -- \
   internal/core/inject.go \
   internal/core/mail_sentence.go \
   internal/app/inject.go \
