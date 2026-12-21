@@ -746,8 +746,8 @@ messages (`operator`). corex keeps each Epic-side entry once, by its
 dedupe key, and rings one personal agent of exactly that Hub once: the
 Epic's own, else the one you spoke to last; with none live, the next one
 adopted in the Hub, or the Epic's watcher, rings it. A guard denial, your
-own messages, a settled amendment, and a personal agent's own proposal ring
-nobody. The ring is mail whose body quotes the entry (at most 2 KiB) and
+own messages, a settled amendment, a personal agent's own proposal, and an
+entry of a kind or subject the bell does not know ring nobody. The ring is mail whose body quotes the entry (at most 2 KiB) and
 ends with its `hub inbox` pointer, so one drain triages it; a hand-back's
 report stays in the inbox. Entries of the kinds
 `narrator` and `reply` that older versions wrote still read. It is
