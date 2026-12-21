@@ -24,7 +24,7 @@ This project-local verification skill pairs two complementary checks:
 
 ## Coverage & Sync Metadata
 
-- **Sync commit**: `75a8f04040f75b92dafe4e47e58975ed4b895870`
+- **Sync commit**: `637dae9fe161c72ae84f706b1e5101446129dbcf`
 - **Model files**:
   - `formal/doorbell-confirm/DoorbellConfirm.tla`
   - `formal/doorbell-confirm/DoorbellConfirm.cfg` (full in-adapter verification across `Roles = {"worker", "stealth"}`, `Profiles = {"agy", "codex"}`, `OSCModes = {"normal", "frozen_working", "absent"}`, `AllowPaneTitle = TRUE`, `AllowDrain = TRUE`, `AllowUserEditDuringErase = FALSE`, `DoorbellFitsModes = {TRUE}`, `AmbiguousWraps = {FALSE, TRUE}`)
@@ -42,11 +42,12 @@ This project-local verification skill pairs two complementary checks:
 - **Covered production files and functions**:
   - `internal/core/inject.go`: `DecideWrite`, `decideWriteBox`, `Confirmation.Confirmed`, `DecideConfirm` (`ClearOurText`, `KeepPending`)
   - `internal/core/mail_sentence.go`: `Doorbell`, `MailSentence` (`doorbell_too_wide`, `invalid_doorbell`)
-  - `internal/app/inject.go`: `Inject` (`InjectBudget`, `afterWrite`), `recordInject`, `injectLeased`, `inject`, `clearLeftover`, `eraseIfOurs`, `confirm`
+  - `internal/app/inject.go`: `Inject` (`InjectBudget`, `injectDeadlines`), `recordInject`, `injectLeased`, `inject`, `clearLeftover`, `eraseIfOurs`, `confirm`
   - `internal/app/gateway.go`: `admitMailWithHeld` (the admission `InjAdmit*` reads)
   - `internal/store/turn.go`: `TurnRecord`, `UpdateTurn`, `Turn`, `PutTurn`, `ClearTurn`
   - `internal/store/store.go`: `Pending`, `SetPending`, `ClearPending`, `RecordInject`, `InjectHistory`, `Episode`, `PutEpisode`
   - `internal/amq/lifecycle.go`: `OldestArrival` (the `arrived` bound and unread count `core.Stuck` is fed), `WakeArgs` (`--retry-until injected`, `--inject-timeout` = `InjectTimeout`, 10 s)
+  - `internal/rex/rex.go`: `CancelGrace` (how long a Rex call outlives its context, inside `Inject`'s step deadlines)
   - `cmd/corex/callbacks.go`: `runInject` (the progress line and exit code amq reads, within `app.InjectBudget` of the process's start); `cmd/corex/main.go`: `protect` (a panic exits 1 with no progress line)
   - External, not in this repository: amq `wake`'s injector protocol (`amq wake --help`: deferred retries, failed and uncertain are terminal for an unchanged cohort). Re-read it when the amq the install pins changes.
   - `internal/core/watchdog.go`: `Stuck`, `CannotRing`, `MayMove`, `Delivered`, `Episode`; `internal/core/project.go`: `lastRun`
@@ -62,7 +63,7 @@ This project-local verification skill pairs two complementary checks:
 Check whether your change touches any covered file since the sync commit:
 
 ```bash
-git diff --name-only 75a8f04040f75b92dafe4e47e58975ed4b895870..HEAD -- \
+git diff --name-only 637dae9fe161c72ae84f706b1e5101446129dbcf..HEAD -- \
   internal/core/inject.go \
   internal/core/mail_sentence.go \
   internal/app/inject.go \
@@ -70,6 +71,7 @@ git diff --name-only 75a8f04040f75b92dafe4e47e58975ed4b895870..HEAD -- \
   internal/store/turn.go \
   internal/store/store.go \
   internal/amq/lifecycle.go \
+  internal/rex/rex.go \
   cmd/corex/callbacks.go \
   cmd/corex/main.go \
   internal/core/watchdog.go \
@@ -130,7 +132,7 @@ fuzz assertion still accurately describes the code at the new commit (or after u
    - *Property*: Whenever unread mail waits and OSC 7501 stays frozen at `working` (whether the turn ledger is absent, from a dead incarnation, stuck quiet in `TurnWorking` past `MaxQuiet`, or settled in `TurnIdle` on `agy` or `codex`, whether deferrals repeat one code or alternate across non-working deferral codes, and whether an unsubmitted doorbell's layout is ambiguous so that it is kept rather than erased), the mail eventually resolves for **both** supervised non-stealth workers (`role = "worker"`) and Stealth/unsupervised handles (`role = "stealth"`: `personal` / `consultant`): drained concurrently, legitimately `Accepted` (including `Accepted/nothing_unread`), or surfaced via Watchdog / `watchStuckDelivery`.
    - *Scope*: the default suite checks it where a doorbell form fits (`DoorbellFitsModes = {TRUE}`) and where none does (`DoorbellConfirmTooWide.cfg`, `DoorbellFitsModes = {FALSE}`). There the attempt is `Failed` (`doorbell_too_wide`, `invalid_doorbell`) and amq does not retry it, so `core.Stuck` counts the refusal at once (`core.CannotRing`; `IsStuck`'s `failed` disjunct) and the watchdog or the injector's own `checkUnsupervisedStuck` surfaces it (`FINDINGS.md`, Finding 4, fixed). Dropping that disjunct brings back Finding 4's counterexample: `Failed/doorbell_too_wide`, `unread`, `~wdReported`, then `Stuttering` (TLC exit 13).
    - *Retry model*: amq re-calls the injector only after a `deferred` outcome (`--retry-until injected`, `docs/design.md:158`). A `failed` or `uncertain` outcome is terminal for the unchanged cohort until new mail arrives (`docs/design.md:1497`; `amq wake --help`). That includes an injector that exits non-zero with no progress line (a panic, `cmd/corex/main.go:57-66`) or is killed at `--inject-timeout` (amq `internal/cli/wake.go`, `classifyInjectViaResult` and `classifyWakeInjectorOutcome`). The model's one cohort never gains new mail. `amqTerminal` records amq's hold, `AmqCallsInjector` enforces it on both injector entries, and `AmqTerminalStutter` keeps a held cohort from deadlocking. A counterexample that re-enters the injector after a `failed` outcome or an `injector_only` crash is a model defect, not a bug.
-   - *Crash scope*: the default configs model a crash as `"wake_restart"`: the wake dies with the injector and its restart re-announces, since amq keeps the terminal cohort in memory. A crash of the injector alone (`"injector_only"`) fails this property on the current code (`FINDINGS.md`, Finding 5): `./formal/doorbell-confirm/check.sh formal/doorbell-confirm/DoorbellConfirmInjectorCrashLiveness.cfg` exits 13 with a trace that ends `InjCrash`, `amqTerminal`, last code `agent_working`, `unread`, `~wdReported`, then `Stuttering`. When the code is fixed, set `CrashKinds` to both kinds in the default configs. When the code is fixed, fold that config's liveness into the default suite. corex's own budget no longer reaches amq's `--inject-timeout`: `Inject` reports within `app.InjectBudget` (`amq.InjectTimeout` less 1 s), with observation given what confirming, logging, and the unsupervised check leave (`FINDINGS.md`, Finding 5, corex side); a kill at the timeout is left to a panic, a stalled process, or a kill from outside.
+   - *Crash scope*: the default configs model a crash as `"wake_restart"`: the wake dies with the injector and its restart re-announces, since amq keeps the terminal cohort in memory. A crash of the injector alone (`"injector_only"`) fails this property on the current code (`FINDINGS.md`, Finding 5): `./formal/doorbell-confirm/check.sh formal/doorbell-confirm/DoorbellConfirmInjectorCrashLiveness.cfg` exits 13 with a trace that ends `InjCrash`, `amqTerminal`, last code `agent_working`, `unread`, `~wdReported`, then `Stuttering`. When the code is fixed, set `CrashKinds` to both kinds in the default configs. When the code is fixed, fold that config's liveness into the default suite. corex's own budget no longer reaches amq's `--inject-timeout`: `Inject` reports within `app.InjectBudget` (`amq.InjectTimeout` less 1 s), each step with a deadline counted back from its end and `rex.CancelGrace` kept inside the steps that end in a Rex call (`FINDINGS.md`, Finding 5, corex side); a kill at the timeout is left to a panic, a stalled process, or a kill from outside.
    - *Harm if broken*: Mail stalls forever in silence (`antigravity-cli#1915` / frozen external status), leaving the peer or stealth assistant idle and nobody notified.
 
 ### Go Native Fuzz Invariants (`internal/detect/fuzz_test.go`)
