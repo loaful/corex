@@ -2532,7 +2532,20 @@ own proposal suppressed (`own_proposal`). The Epic's session watcher
 sweeps its Hub each tick with five tries per entry and backoff; a personal
 agent's arrival in the Hub starts a sweep in a process of its own
 (`corex __internal hub-sweep`). `hub notify` from an outside producer never
-prefers an owner. Lines of the kinds `narrator` and
+prefers an owner.
+
+The ring's mail is a triage frame (`ringBody`), so one drain is enough to
+triage an attention or amendment row: the adapter's fields one per line
+(`hub`, `seq`, `kind`, `subject` or `amend_id` and `amend_state`, `epic`,
+`by`, `at`, a hand-back's `hand_back_seq`, `digest`, and `grant_revision`,
+`body_bytes`, `body_truncated`), each value not from a fixed set quoted
+with `strconv.Quote`; then an attention or amendment row's body, each line
+as `"> "` and its `core.EscapeVisible` text, at most 2 KiB encoded and cut
+after a whole escape with the truncation line inside the cap; then,
+outside the cap, `corex hub inbox --since <seq-1> --limit 1` and for a
+hand-back `corex epic show <session> --fields lifecycle,obligations,hand_back`.
+A hand-back's report is never quoted: `epic-close` reads it through `epic
+show` anyway. The doorbell itself stays content-free. Lines of the kinds `narrator` and
 `reply`, which older versions wrote, still read as they are (their
 `request_hash` ignored); `--kind` takes only the four kinds above.
 

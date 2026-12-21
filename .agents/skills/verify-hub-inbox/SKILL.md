@@ -14,23 +14,25 @@ Run the TLA+ model checker (`./formal/hub-inbox/check.sh`) whenever a change tou
 
 ## Sync Record
 
-- **Sync commit:** `1d00eee742327a265cd794e1b8adcea707ba5b8c`
+- **Sync commit:** `8dfa1835dd3deb73a2fc9dff172c5742416bb8bc` (the model cites the Go lines of `1d00eee742327a265cd794e1b8adcea707ba5b8c`)
 - **Covered files and functions:**
   - `internal/store/hubinbox.go`: `DeliveryUncertain`, `AppendHubInbox`, `LockHubInboxOp`, `HubInbox`, `HubInboxByKey`, `resolveHubInboxDelivery`, `normalizeHubInboxDelivery`, `HubInboxDelivery`, `PutHubInboxDelivery`, `ClearHubInboxAttempt`
   - `internal/store/hubinbox_index.go`: `openHubInboxIndexer`, `hubInboxIndexer.byKey`, `hubInboxIndexer.add`, `hubInboxIndexer.openKeys` (the append's dedupe-key lookup), `readHubInboxKey` (`HubInboxByKey`'s)
   - `internal/app/hubsend.go`: `SendToLead`, `settledRelay`, `relayedAlready`
-  - `internal/app/gateway.go`: `Env.post` (AMQ.Post and outbox recovery)
+  - `internal/app/gateway.go`: `Env.post` = `preparePost` (gateway check, pended provenance) then `sendPending` (AMQ.Post and outbox recovery)
 
 `SendToLead` replays an `--op-id` relay whose sidecar is already `DeliveryDelivered` (`settledRelay`) before it requires a live lead, and with no live lead a retry of an entry already kept still runs the mailbox reconciliation over the sidecar's `AttemptedTo` alone (found: replay; unresolved: fail closed; never attempted: no send), while a new message is refused before any append. The model's `leadLive` follows this: the lead departs at any point and is revived (`LeadDeparts`, `LeadRevives`, or `RotateTarget` under another handle), `RetryScanTargets` adds the live lead only while there is one (so an unreadable sidecar with no live lead scans nothing and fails closed), and `AppendFirstLive` and `RetryAllowPendingLive` need a live lead (`RetryRefuseNoLiveLead` otherwise). A retry decides on the lead its one `liveLead` read found (`retryLeadLive`, captured when it reconciles), so a departure after that read still lets it attempt, as in Go.
 
 Since `bfce491`, the record's previous sync commit, the relay's indivisible steps are unchanged: `AppendHubInbox` still cuts a torn line, appends, and syncs before it returns accepted, now finding a dedupe key through the index rather than by reading the whole log (assumed complete, under Bounds below); `SendToLead` reads the kept entry through `HubInboxByKey`; `Env.post` also binds the outbox recovery to the recipients and content digest, which only turns some recovered sends into the post-failure reconciliation the model already has. At the new sync commit `HubInboxRelay.tla` gains the lead's liveness above (review S4-1 of OWL-56: the model scanned the current lead's mailbox even when it had left) and cites the Go lines of 1d00eee.
+
+At `8dfa1835dd3deb73a2fc9dff172c5742416bb8bc` `Env.post` is split into `preparePost` and `sendPending`, run in sequence with nothing between them, so the relay's steps are unchanged; the split lets the Hub's ring journal its send between the two (skill `verify-hub-bell`). The provenance also records a system notify's `source`, which the relay does not read.
 
 The Epic's own Hub inbox rows (hand-backs, `waiting_on_the_human`, `lead_departed`) carry no op id and no delivery sidecar: they are kept once by their dedupe key and covered by Go tests (`internal/app/hubinbox_test.go`, `internal/app/hub_attention_test.go`), not by this model.
 
 Before relying on a pass, check whether covered files changed after the sync commit:
 
 ```sh
-git diff --stat 1d00eee742327a265cd794e1b8adcea707ba5b8c..HEAD -- \
+git diff --stat 8dfa1835dd3deb73a2fc9dff172c5742416bb8bc..HEAD -- \
   internal/store/hubinbox.go internal/store/hubinbox_index.go \
   internal/app/hubsend.go internal/app/gateway.go
 ```
