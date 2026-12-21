@@ -34,6 +34,32 @@ func TestAnUnsupervisedDoorbellThatCannotRingIsToldAtOnce(t *testing.T) {
 	}
 }
 
+// The alert does not depend on the attempt's log: with h's ledger busy
+// elsewhere the attempt goes unrecorded, and the same Inject still tells the
+// desktop, since nothing later would.
+func TestADoorbellThatCannotRingIsToldWhenItsLogIsBusy(t *testing.T) {
+	f := &fakeTerm{state: "idle", submit: true}
+	e := fixture(t, f, "m1")
+	e.SelfBin = longSelfBin
+	var desk []string
+	e.Notify = func(_, text string) { desk = append(desk, text) }
+	unlock, err := e.Store.LockLedger(context.Background(), "codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := inject(e)
+	unlock()
+	if o.Progress != core.Failed || o.Code != core.CodeDoorbellTooWide {
+		t.Fatalf("setup: inject %+v, want failed/%s", o, core.CodeDoorbellTooWide)
+	}
+	if h, err := e.Store.InjectHistory("codex"); err != nil || len(h) != 0 {
+		t.Fatalf("setup: history %+v (%v), want the attempt unrecorded", h, err)
+	}
+	if len(desk) != 1 || !strings.Contains(desk[0], core.CodeDoorbellTooWide) {
+		t.Fatalf("desktop %q, want one alert naming %s", desk, core.CodeDoorbellTooWide)
+	}
+}
+
 // A lead's watchdog reports a peer's doorbell that cannot ring on its first
 // look after the refusal, with no StuckFor to wait out: no later attempt
 // would come to count it.

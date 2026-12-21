@@ -515,14 +515,14 @@ func TestStuckCountsFromTheMailsArrival(t *testing.T) {
 		e.Notify = func(_, text string) { desk = append(desk, text) }
 		arrivedAt(t, e, "codex", now.Add(-10*time.Second))
 		rec := recordNamed(t, e, "codex")
-		if err := e.watchStuckDelivery(context.Background(), agent{}, rec, e.Paths.Root()); err != nil || len(desk) != 0 {
+		if err := e.watchStuckDelivery(context.Background(), agent{}, rec, e.Paths.Root(), nil); err != nil || len(desk) != 0 {
 			t.Fatalf("mail 10s old alerted: %v %v", desk, err)
 		}
 		*now = now.Add(core.StuckFor)
 		if err := e.Store.RecordInject("codex", core.Outcome{Progress: core.Deferred, Code: "box_not_found"}, *now); err != nil {
 			t.Fatal(err)
 		}
-		if err := e.watchStuckDelivery(context.Background(), agent{}, rec, e.Paths.Root()); err != nil || len(desk) != 1 {
+		if err := e.watchStuckDelivery(context.Background(), agent{}, rec, e.Paths.Root(), nil); err != nil || len(desk) != 1 {
 			t.Fatalf("mail StuckFor old: desktop %v %v, want one alert", desk, err)
 		}
 	})
