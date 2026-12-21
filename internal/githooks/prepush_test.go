@@ -113,9 +113,28 @@ func (r *repo) remoteHas(ref string) bool {
 	return err == nil
 }
 
-func (r *repo) pushAccepted(ref string, args ...string) {
+// push runs git push origin args and fails the test when the hook left a
+// ref of its own behind.
+func (r *repo) push(args ...string) (string, error) {
 	r.t.Helper()
 	out, err := r.run(r.work, append([]string{"push", "origin"}, args...)...)
+	if left := r.git("for-each-ref", "refs/pre-push-check/"); left != "" {
+		r.t.Fatalf("push %v left refs behind:\n%s", args, left)
+	}
+	return out, err
+}
+
+// ciBody is what release.yml reads as the release notes of a tag on sha.
+func (r *repo) ciBody(sha string) string {
+	r.t.Helper()
+	r.git("tag", "ci-parity", sha)
+	defer r.git("tag", "-d", "ci-parity")
+	return r.git("tag", "-l", "ci-parity", "--format=%(contents:body)")
+}
+
+func (r *repo) pushAccepted(ref string, args ...string) {
+	r.t.Helper()
+	out, err := r.push(args...)
 	if err != nil {
 		r.t.Fatalf("push %v was refused: %v\n%s", args, err, out)
 	}
@@ -124,9 +143,10 @@ func (r *repo) pushAccepted(ref string, args ...string) {
 	}
 }
 
-func (r *repo) pushRefused(tag string, args ...string) {
+// pushRefused asserts the hook refused to push tag and returns git's output.
+func (r *repo) pushRefused(tag string, args ...string) string {
 	r.t.Helper()
-	out, err := r.run(r.work, append([]string{"push", "origin"}, args...)...)
+	out, err := r.push(args...)
 	if err == nil {
 		r.t.Fatalf("push %v was accepted\n%s", args, out)
 	}
@@ -136,6 +156,7 @@ func (r *repo) pushRefused(tag string, args ...string) {
 	if r.remoteHas("refs/tags/" + tag) {
 		r.t.Fatalf("push %v was refused but the remote has %s", args, tag)
 	}
+	return out
 }
 
 func TestPrePushRefusesAVersionTagWithoutReleaseNotes(t *testing.T) {
@@ -156,6 +177,39 @@ func TestPrePushRefusesAVersionTagWithoutReleaseNotes(t *testing.T) {
 		r.commit("Start")
 		r.pushRefused("v1.0.0", "HEAD:refs/tags/v1.0.0")
 	})
+	// ref-filter drops a trailing signature-like paragraph from the body,
+	// as release.yml's git tag -l does, where git log's %b keeps it.
+	t.Run("a commit whose only body is a signature block pushed as a tag is refused", func(t *testing.T) {
+		r := newRepo(t)
+		r.commit("Start", "-----BEGIN PGP SIGNATURE-----\n\niQEzBAABCAAdFiEE\n-----END PGP SIGNATURE-----")
+		if body := r.ciBody("HEAD"); strings.TrimSpace(body) != "" {
+			t.Fatalf("CI reads a body %q; the case no longer tests parity", body)
+		}
+		r.pushRefused("v1.0.0", "HEAD:refs/tags/v1.0.0")
+	})
+	t.Run("an annotated tag with release notes pushed by its object id is accepted", func(t *testing.T) {
+		r := newRepo(t)
+		r.commit("Start")
+		r.git("tag", "-a", "notes", "-m", "v1.0.0", "-m", "The notes.")
+		sha := strings.TrimSpace(r.git("rev-parse", "notes"))
+		r.git("tag", "-d", "notes")
+		r.pushAccepted("refs/tags/v1.0.0", sha+":refs/tags/v1.0.0")
+	})
+	t.Run("a tree pushed as a tag is refused", func(t *testing.T) {
+		r := newRepo(t)
+		r.commit("Start", "The notes.")
+		if out := r.pushRefused("v1.0.0", "HEAD^{tree}:refs/tags/v1.0.0"); !strings.Contains(out, "is a tree") {
+			t.Fatalf("the refusal does not name the object's type:\n%s", out)
+		}
+	})
+	t.Run("the suggested retag command quotes the tag name", func(t *testing.T) {
+		r := newRepo(t)
+		r.commit("Start")
+		r.git("tag", "-a", "v1'2", "-m", "v1'2")
+		if out := r.pushRefused("v1'2", "v1'2"); !strings.Contains(out, `git tag -a -f 'v1'\''2' -F notes.txt`) {
+			t.Fatalf("the retag command does not quote the tag name:\n%s", out)
+		}
+	})
 	t.Run("an annotated tag with release notes is accepted", func(t *testing.T) {
 		r := newRepo(t)
 		r.commit("Start")
@@ -173,7 +227,7 @@ func TestPrePushRefusesAVersionTagWithoutReleaseNotes(t *testing.T) {
 		r.pushAccepted("refs/heads/main", "main")
 		// A tag the hook would refuse, put on the remote behind its back.
 		r.must(r.remote, "update-ref", "refs/tags/v1.0.0", strings.TrimSpace(r.git("rev-parse", "HEAD")))
-		out, err := r.run(r.work, "push", "origin", ":refs/tags/v1.0.0")
+		out, err := r.push(":refs/tags/v1.0.0")
 		if err != nil {
 			t.Fatalf("the deletion was refused: %v\n%s", err, out)
 		}
