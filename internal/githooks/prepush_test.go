@@ -34,6 +34,7 @@ type repo struct {
 	t      *testing.T
 	work   string
 	remote string
+	tmp    string // the hooks' TMPDIR
 	env    []string
 }
 
@@ -57,9 +58,13 @@ func newRepo(t *testing.T) *repo {
 		}
 		env = append(env, kv)
 	}
-	env = append(env, "HOME="+home, "XDG_CONFIG_HOME="+home, "GIT_CONFIG_GLOBAL=/dev/null",
+	tmp := filepath.Join(dir, "tmp")
+	if err := os.Mkdir(tmp, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	env = append(env, "HOME="+home, "XDG_CONFIG_HOME="+home, "TMPDIR="+tmp, "GIT_CONFIG_GLOBAL=/dev/null",
 		"GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0")
-	r := &repo{t: t, work: filepath.Join(dir, "work"), remote: filepath.Join(dir, "remote.git"), env: env}
+	r := &repo{t: t, work: filepath.Join(dir, "work"), remote: filepath.Join(dir, "remote.git"), tmp: tmp, env: env}
 	r.must(dir, "init", "-q", "--bare", r.remote)
 	r.must(dir, "init", "-q", "-b", "main", r.work)
 	for _, kv := range [][2]string{
@@ -113,15 +118,70 @@ func (r *repo) remoteHas(ref string) bool {
 	return err == nil
 }
 
-// push runs git push origin args and fails the test when the hook left a
-// ref of its own behind.
+// refs lists the work repository's refs and what each points at.
+func (r *repo) refs() map[string]string {
+	r.t.Helper()
+	m := map[string]string{}
+	for _, line := range strings.Split(strings.TrimSpace(r.git("for-each-ref", "--format=%(refname) %(objectname)")), "\n") {
+		if name, sha, ok := strings.Cut(line, " "); ok {
+			m[name] = sha
+		}
+	}
+	return m
+}
+
+// push runs git push origin args and fails the test when the caller's refs
+// changed beyond the remote-tracking refs the push itself updates, or the
+// hook left scratch files in its TMPDIR.
 func (r *repo) push(args ...string) (string, error) {
 	r.t.Helper()
+	before := r.refs()
 	out, err := r.run(r.work, append([]string{"push", "origin"}, args...)...)
-	if left := r.git("for-each-ref", "refs/pre-push-check/"); left != "" {
-		r.t.Fatalf("push %v left refs behind:\n%s", args, left)
+	if left, _ := os.ReadDir(r.tmp); len(left) > 0 {
+		r.t.Fatalf("push %v left %s in TMPDIR\n%s", args, left[0].Name(), out)
+	}
+	after := r.refs()
+	for name, sha := range after {
+		if before[name] != sha && !strings.HasPrefix(name, "refs/remotes/") {
+			r.t.Fatalf("push %v changed the caller's %s\n%s", args, name, out)
+		}
+	}
+	for name := range before {
+		if _, ok := after[name]; !ok {
+			r.t.Fatalf("push %v deleted the caller's %s\n%s", args, name, out)
+		}
 	}
 	return out, err
+}
+
+// readOnly makes the work repository's git directory unwritable until the
+// test ends, so any write the hook attempts fails.
+func (r *repo) readOnly() {
+	r.t.Helper()
+	if os.Geteuid() == 0 {
+		r.t.Skip("root writes through file modes")
+	}
+	gitDir := filepath.Join(r.work, ".git")
+	var dirs []string
+	err := filepath.WalkDir(gitDir, func(path string, d os.DirEntry, err error) error {
+		if err == nil && d.IsDir() {
+			dirs = append(dirs, path)
+		}
+		return err
+	})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	for _, d := range dirs {
+		if err := os.Chmod(d, 0o555); err != nil {
+			r.t.Fatal(err)
+		}
+	}
+	r.t.Cleanup(func() {
+		for _, d := range dirs {
+			_ = os.Chmod(d, 0o755)
+		}
+	})
 }
 
 // ciBody is what release.yml reads as the release notes of a tag on sha.
@@ -210,6 +270,27 @@ func TestPrePushRefusesAVersionTagWithoutReleaseNotes(t *testing.T) {
 			t.Fatalf("the retag command does not quote the tag name:\n%s", out)
 		}
 	})
+	// The hook reads a body without writing to the caller's repository.
+	t.Run("a tag push from a repository that cannot be written is judged", func(t *testing.T) {
+		r := newRepo(t)
+		r.commit("Start")
+		r.git("tag", "-a", "v1.0.0", "-m", "v1.0.0", "-m", "The notes.")
+		r.git("tag", "-a", "v1.0.1", "-m", "v1.0.1")
+		r.readOnly()
+		r.pushAccepted("refs/tags/v1.0.0", "v1.0.0")
+		r.pushRefused("v1.0.1", "v1.0.1")
+	})
+	t.Run("a tag push from a linked worktree is judged", func(t *testing.T) {
+		r := newRepo(t)
+		r.commit("Start")
+		wt := *r
+		wt.work = filepath.Join(filepath.Dir(r.work), "linked")
+		r.git("worktree", "add", "-q", wt.work)
+		wt.commit("Linked", "The notes.")
+		wt.pushAccepted("refs/tags/v1.0.0", "HEAD:refs/tags/v1.0.0")
+		wt.git("tag", "-a", "v1.0.1", "-m", "v1.0.1")
+		wt.pushRefused("v1.0.1", "v1.0.1")
+	})
 	t.Run("an annotated tag with release notes is accepted", func(t *testing.T) {
 		r := newRepo(t)
 		r.commit("Start")
@@ -246,4 +327,24 @@ func TestPrePushRefusesAVersionTagWithoutReleaseNotes(t *testing.T) {
 		r.git("tag", "-a", "nightly", "-m", "nightly")
 		r.pushAccepted("refs/tags/nightly", "nightly")
 	})
+}
+
+// A branch push writes nothing, so it cannot clobber a caller's ref whose
+// name a temporary ref of the hook's process might take.
+func TestPrePushLeavesTheCallersRefsAloneOnABranchPush(t *testing.T) {
+	r := newRepo(t)
+	r.commit("Start")
+	sha := strings.TrimSpace(r.git("rev-parse", "HEAD"))
+	hook := filepath.Join(hooksDir(t), "pre-push")
+	// exec keeps the shell's PID, the name the old hook's temporary ref took.
+	cmd := exec.Command("sh", "-c", `git update-ref "refs/pre-push-check/$$" HEAD && exec "$0" origin "$1"`, hook, r.remote)
+	cmd.Dir = r.work
+	cmd.Env = r.env
+	cmd.Stdin = strings.NewReader("refs/heads/main " + sha + " refs/heads/main " + strings.Repeat("0", len(sha)) + "\n")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("the hook refused a branch push: %v\n%s", err, out)
+	}
+	if got := r.git("for-each-ref", "--format=%(objectname)", "refs/pre-push-check/"); strings.TrimSpace(got) != sha {
+		t.Fatalf("the caller's refs/pre-push-check/<pid> is gone after a branch push: %q", got)
+	}
 }

@@ -14,12 +14,16 @@
 # with the formatter release.yml uses (git tag -l TAG
 # --format='%(contents:body)'): an annotated tag's message body, or for a
 # commit, which the remote gets as a lightweight tag, its message body.
-# ref-filter needs a ref, so a temporary one under refs/pre-push-check/
-# points at the object while it is read and is deleted on exit. Any other
-# object type is refused.
+# Any other object type is refused.
+#
+# ref-filter reads only refs, and the hook never writes to the caller's
+# repository: the first tag to judge creates a scratch bare repository
+# under $TMPDIR that borrows the caller's objects (objects/info/alternates),
+# and a ref there points at the object while it is read. The scratch
+# repository is removed on exit. Branch and deletion pushes write nothing.
 
-tmp_ref=refs/pre-push-check/$$
-trap 'git update-ref -d "$tmp_ref" 2>/dev/null' EXIT
+scratch=
+trap 'if [ -n "$scratch" ]; then rm -rf "$scratch"; fi' EXIT
 trap 'exit 1' HUP INT TERM
 
 zero_sha() {
@@ -32,6 +36,40 @@ zero_sha() {
 # shell_quote prints $1 quoted for a POSIX shell.
 shell_quote() {
 	printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+
+# scratch_git runs git in the scratch repository, free of the caller's
+# repository environment, with no hooks.
+scratch_git() {
+	(
+		unset GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE GIT_INDEX_FILE \
+			GIT_OBJECT_DIRECTORY GIT_NAMESPACE GIT_PREFIX
+		git --git-dir="$scratch" -c core.hooksPath="$scratch/no-hooks" "$@"
+	)
+}
+
+# make_scratch creates the scratch repository on first use.
+scratch_ready=
+make_scratch() {
+	[ -n "$scratch_ready" ] && return 0
+	objects=$(git rev-parse --git-path objects) &&
+		objects=$(cd "$objects" && pwd -P) || return 1
+	if [ -z "$scratch" ]; then
+		scratch=$(mktemp -d "${TMPDIR:-/tmp}/pre-push.XXXXXX") || return 1
+	fi
+	(
+		unset GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE GIT_INDEX_FILE \
+			GIT_OBJECT_DIRECTORY GIT_NAMESPACE GIT_PREFIX
+		git init -q --bare --template= "$scratch"
+	) || return 1
+	printf '%s\n' "$objects" >"$scratch/objects/info/alternates" || return 1
+	scratch_ready=1
+}
+
+# body prints the message body of object $1 as ref-filter reads it.
+body() {
+	scratch_git update-ref refs/tags/check "$1" &&
+		scratch_git for-each-ref --format='%(contents:body)' refs/tags/check
 }
 
 refuse() {
@@ -58,11 +96,15 @@ while read -r _ local_sha remote_ref _; do
 		continue
 		;;
 	esac
-	if ! git update-ref "$tmp_ref" "$local_sha"; then
-		refuse "$tag" "cannot point $tmp_ref at $local_sha to read its body"
+	if ! make_scratch; then
+		refuse "$tag" "cannot create a scratch repository to read its body"
 		continue
 	fi
-	if ! git for-each-ref --format='%(contents:body)' "$tmp_ref" | grep -q '[^[:space:]]'; then
+	notes=$(body "$local_sha") || {
+		refuse "$tag" "cannot read the body of $local_sha"
+		continue
+	}
+	if ! printf '%s' "$notes" | grep -q '[^[:space:]]'; then
 		refuse "$tag" "its message has no body"
 	fi
 done
