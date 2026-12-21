@@ -60,18 +60,42 @@ fi
 
 overall=0
 
-for spec in "${specs[@]}"; do
+# An argument is a module name (its <Module>.cfg) or the path of another .cfg
+# for a module, such as an expected-failing replay (AdoptLeaseMovedFinish.cfg);
+# a .cfg is checked against the module whose name begins its file name.
+modules=("AdoptLease" "QuarantineFencing" "LeadSingleSeat")
+run=0
+for arg in "${specs[@]}"; do
+  run=$((run + 1))
+  if [[ "${arg}" == *.cfg ]]; then
+    cfg="${arg}"
+    [[ -f "${cfg}" ]] || cfg="${script_dir}/$(basename "${arg}")"
+    cfg="$(cd "$(dirname "${cfg}")" 2>/dev/null && pwd)/$(basename "${cfg}")"
+    spec=""
+    for m in "${modules[@]}"; do
+      if [[ "$(basename "${cfg}" .cfg)" == "${m}"* ]]; then
+        spec="${m}"
+      fi
+    done
+    if [[ -z "${spec}" ]]; then
+      echo "error: no module for config ${arg}" >&2
+      overall=1
+      continue
+    fi
+  else
+    spec="${arg}"
+    cfg="${script_dir}/${spec}.cfg"
+  fi
   tla="${script_dir}/${spec}.tla"
-  cfg="${script_dir}/${spec}.cfg"
   if [[ ! -f "${tla}" || ! -f "${cfg}" ]]; then
-    echo "error: missing spec or config for ${spec} (${tla}, ${cfg})" >&2
+    echo "error: missing spec or config for ${arg} (${tla}, ${cfg})" >&2
     overall=1
     continue
   fi
-  echo "==> Checking ${spec} with TLC"
-  spec_meta="${tmpdir}/${spec}"
+  echo "==> Checking ${spec} ($(basename "${cfg}")) with TLC"
+  spec_meta="${tmpdir}/${run}-${spec}"
   mkdir -p "${spec_meta}"
-  out_file="${tmpdir}/${spec}.out"
+  out_file="${tmpdir}/${run}-${spec}.out"
 
   set +e
   # OffHeapDiskFPSet avoids TLC 2.19's MSBDiskFPSet ArithmeticException during
@@ -93,10 +117,10 @@ for spec in "${specs[@]}"; do
   cat "${out_file}"
 
   if [[ ${rc} -ne 0 ]] || grep -Eq '(^Error:|Invariant .* is violated|Deadlock reached|Temporal properties were violated)' "${out_file}"; then
-    echo "FAIL: ${spec} (exit ${rc})" >&2
+    echo "FAIL: ${spec} ($(basename "${cfg}"), exit ${rc})" >&2
     overall=1
   else
-    echo "PASS: ${spec}"
+    echo "PASS: ${spec} ($(basename "${cfg}"))"
   fi
 done
 

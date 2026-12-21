@@ -9,7 +9,9 @@ export const state = (v) => {
   if (v.reapedLiveGhost) return "Bug: ghost reap evicted live agent";
   if (v.supersededLabelStart) return "Bug: superseded reconcile started label write";
   if (v.supersededFinish) return "Bug: superseded reconcile finished adoption";
-  if (v.staleFinish) return "Bug: finished after move";
+  if (v.staleFinish) return "Bug: finished after a recorded move";
+  if (v.finishedAway) return "Bug: finished while Rex shows the block in another session";
+  if (v.layoutReverted) return "Bug: stale layout wrote the old session back";
   for (const h of ["h1", "h2"]) {
     if (!v.identities[h].exists && v.occupant[h]) return "Bug: forgotten handle kept occupant state";
   }
@@ -42,6 +44,8 @@ export const group = (v) => {
     v.supersededLabelStart ||
     v.supersededFinish ||
     v.staleFinish ||
+    v.finishedAway ||
+    v.layoutReverted ||
     ["h1", "h2"].some((h) => !v.identities[h].exists && v.occupant[h])
   ) {
     return "violation";
@@ -86,6 +90,10 @@ export const step = (action, from, to) => {
       return "operator moves the block's window to another Rex session";
     case "FollowMovesInLayout":
       return "followMoves records a block its session's layout shows";
+    case "FollowLayoutRead":
+      return "a collector reads its session's layout, without lock";
+    case "FollowLayoutCommit":
+      return "followMoves records that layout under lock, with no fence";
     case "FollowMovedOutProbe":
       return "followMoves asks Rex, without lock, where a block that left went";
     case "FollowMovedOutCommit":
