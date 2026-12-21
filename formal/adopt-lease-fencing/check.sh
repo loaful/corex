@@ -75,8 +75,11 @@ for spec in "${specs[@]}"; do
 
   set +e
   # OffHeapDiskFPSet avoids TLC 2.19's MSBDiskFPSet ArithmeticException during
-  # post-check fingerprint collision estimation.
-  "${JAVA_BIN}" -XX:+UseParallelGC \
+  # post-check fingerprint collision estimation. It gets 1 GiB of off-heap
+  # memory: with the 64 MiB TLC otherwise reports, AdoptLease's ~15M
+  # distinct-state count came out higher than MSBDiskFPSet's and varied
+  # with the fingerprint seed; with 1 GiB it matched under every seed tried.
+  "${JAVA_BIN}" -XX:+UseParallelGC -XX:MaxDirectMemorySize=1g \
     -Dtlc2.tool.fp.FPSet.impl=tlc2.tool.fp.OffHeapDiskFPSet \
     -cp "${TLA2TOOLS_JAR}" tlc2.TLC \
     -workers 1 \
