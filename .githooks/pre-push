@@ -6,18 +6,25 @@
 #
 # git passes <remote-name> <remote-url> as arguments and one line per ref on
 # stdin: <local ref> <local sha> <remote ref> <remote sha>. Only lines whose
-# remote ref is refs/tags/v* are judged; branches and other tags pass.
+# remote ref is refs/tags/v* are judged; branches and other tags pass, and
+# deleting a remote tag (an all-zero local sha) is always allowed.
 #
-# The body is read the way release.yml reads it (git tag -l TAG
-# --format='%(contents:body)'), on the object the remote ref will point at:
-# - a local tag (git push origin vX.Y.Z, --tags, --follow-tags,
-#   other:refs/tags/vX.Y.Z): that tag's body; for a lightweight tag that is
-#   the body of its commit's message.
-# - any other source (git push origin HEAD:refs/tags/vX.Y.Z): the remote
-#   gets a lightweight tag on that commit, so the commit message's body.
-#   A source that is neither a tag nor a commit is refused: push it by its
-#   tag name.
-# Deleting a remote tag (an all-zero local sha) is always allowed.
+# The body is read on the exact object the remote ref will point at (the
+# local sha, whatever the local ref names: a tag, HEAD, or an object id),
+# with the formatter release.yml uses (git tag -l TAG
+# --format='%(contents:body)'): an annotated tag's message body, or for a
+# commit, which the remote gets as a lightweight tag, its message body.
+# Any other object type is refused.
+#
+# ref-filter reads only refs, and the hook never writes to the caller's
+# repository: the first tag to judge creates a scratch bare repository
+# under $TMPDIR that borrows the caller's objects (objects/info/alternates),
+# and a ref there points at the object while it is read. The scratch
+# repository is removed on exit. Branch and deletion pushes write nothing.
+
+scratch=
+trap 'if [ -n "$scratch" ]; then rm -rf "$scratch"; fi' EXIT
+trap 'exit 1' HUP INT TERM
 
 zero_sha() {
 	case $1 in
@@ -26,40 +33,78 @@ zero_sha() {
 	esac
 }
 
-# body prints the release notes the remote ref would carry.
+# shell_quote prints $1 quoted for a POSIX shell.
+shell_quote() {
+	printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+
+# scratch_git runs git in the scratch repository, free of the caller's
+# repository environment, with no hooks.
+scratch_git() {
+	(
+		unset GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE GIT_INDEX_FILE \
+			GIT_OBJECT_DIRECTORY GIT_NAMESPACE GIT_PREFIX
+		git --git-dir="$scratch" -c core.hooksPath="$scratch/no-hooks" "$@"
+	)
+}
+
+# make_scratch creates the scratch repository on first use.
+scratch_ready=
+make_scratch() {
+	[ -n "$scratch_ready" ] && return 0
+	objects=$(git rev-parse --git-path objects) &&
+		objects=$(cd "$objects" && pwd -P) || return 1
+	if [ -z "$scratch" ]; then
+		scratch=$(mktemp -d "${TMPDIR:-/tmp}/pre-push.XXXXXX") || return 1
+	fi
+	(
+		unset GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE GIT_INDEX_FILE \
+			GIT_OBJECT_DIRECTORY GIT_NAMESPACE GIT_PREFIX
+		git init -q --bare --template= "$scratch"
+	) || return 1
+	printf '%s\n' "$objects" >"$scratch/objects/info/alternates" || return 1
+	scratch_ready=1
+}
+
+# body prints the message body of object $1 as ref-filter reads it.
 body() {
-	case $1 in
-	refs/tags/*) git for-each-ref --format='%(contents:body)' "$1" ;;
-	*) git log -1 --format=%b "$2" ;;
-	esac
+	scratch_git update-ref refs/tags/check "$1" &&
+		scratch_git for-each-ref --format='%(contents:body)' refs/tags/check
 }
 
 refuse() {
 	printf 'pre-push: refusing to push tag %s: %s\n' "$1" "$2" >&2
 	printf 'pre-push: release.yml publishes the tag message body as the release notes.\n' >&2
-	printf 'pre-push: retag with a body, then push again:\n' >&2
-	printf 'pre-push:   git tag -a -f %s -F notes.txt   # line 1: %s, blank line, then the notes\n' "$1" "$1" >&2
+	printf 'pre-push: retag with a body (line 1 the tag name, a blank line, then the notes), then push again:\n' >&2
+	printf 'pre-push:   git tag -a -f %s -F notes.txt\n' "$(shell_quote "$1")" >&2
 	status=1
 }
 
 status=0
-while read -r local_ref local_sha remote_ref _; do
+while read -r _ local_sha remote_ref _; do
 	case $remote_ref in
 	refs/tags/v*) ;;
 	*) continue ;;
 	esac
 	zero_sha "$local_sha" && continue
 	tag=${remote_ref#refs/tags/}
-	case $local_ref in
-	refs/tags/*) ;;
+	type=$(git cat-file -t "$local_sha")
+	case $type in
+	tag | commit) ;;
 	*)
-		if [ "$(git cat-file -t "$local_sha")" != commit ]; then
-			refuse "$tag" "its source $local_ref is neither a tag nor a commit"
-			continue
-		fi
+		refuse "$tag" "its object $local_sha is a $type, not a tag or a commit"
+		continue
 		;;
 	esac
-	if ! body "$local_ref" "$local_sha" | grep -q '[^[:space:]]'; then
+	if ! make_scratch; then
+		refuse "$tag" "cannot create a scratch repository to read its body"
+		continue
+	fi
+	notes=$(body "$local_sha") || {
+		refuse "$tag" "cannot read the body of $local_sha"
+		continue
+	}
+	if ! printf '%s' "$notes" | grep -q '[^[:space:]]'; then
 		refuse "$tag" "its message has no body"
 	fi
 done
