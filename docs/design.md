@@ -2513,8 +2513,10 @@ A retry of an attempted send reconciles the pinned target only: the
 token's copy in its sent box or inbox, vouched by its provenance, finishes
 it as delivered; anything else is unresolved, reported at each retry, and
 never posted again, since amq may still deliver it. A send whose writer saw
-amq return with no id and no copy (AMQ.Post returns once amq's process is
-reaped) is marked clean and posted again to its pinned target while that
+amq return with no id and no copy, in a scan that read the target's boxes
+and the provenance whole (AMQ.Post returns once amq's process is reaped),
+is marked clean; a scan that could not finish leaves it unresolved. A clean
+send is posted again to its pinned target while that
 lease runs, else to the current choice. A delivered ring whose target's
 lease ended with it unread in `inbox/new` is rung once more for each other
 target when a personal agent arrives in the Hub or departs from it, for an

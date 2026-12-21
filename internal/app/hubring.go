@@ -2,7 +2,9 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -141,15 +143,20 @@ func (e Env) ringLocked(ctx context.Context, x store.HubInboxEntry, r store.HubR
 			return ringOutcome{Status: ringDelivered, To: last.Target.Handle, MessageID: last.MessageID}, nil
 		}
 	case store.RingAttempted:
-		if id, ok := e.ringCopy(last.Target.Handle, last.Token); ok {
+		id, ok, err := e.ringCopy(last.Target.Handle, last.Token)
+		if ok {
 			r.Sends[len(r.Sends)-1].MessageID = id
 			if err := e.Store.PutHubRing(r); err != nil {
 				return ringOutcome{}, err
 			}
 			return ringOutcome{Status: ringDelivered, To: last.Target.Handle, MessageID: id}, nil
 		}
+		why := "its post may still land"
+		if err != nil {
+			why = "its target's mailbox could not be read whole (" + err.Error() + ")"
+		}
 		return ringOutcome{Status: ringUnresolved, To: last.Target.Handle},
-			fmt.Errorf("the ring of inbox entry %d to %s is unresolved: its post may still land, so it is not sent again (the entry stays in the Hub's inbox)", x.Seq, last.Target.Handle)
+			fmt.Errorf("the ring of inbox entry %d to %s is unresolved: %s, so it is not sent again (the entry stays in the Hub's inbox)", x.Seq, last.Target.Handle, why)
 	}
 	var target agent
 	found := false
@@ -192,7 +199,16 @@ func (e Env) sendRing(ctx context.Context, x store.HubInboxEntry, r store.HubRin
 	}
 	sent, _, perr := e.sendPending(ctx, pp)
 	if sent.ID == "" {
-		id, ok := e.ringCopy(target.Handle, pp.Token)
+		id, ok, cerr := e.ringCopy(target.Handle, pp.Token)
+		if cerr != nil {
+			// No copy was found, and none was proven absent: the send
+			// stays attempted, never posted again.
+			if perr == nil {
+				perr = fmt.Errorf("amq returned no message id")
+			}
+			return ringOutcome{Status: ringUnresolved, To: target.Handle},
+				fmt.Errorf("notify %s: %v; the ring of inbox entry %d is unresolved, since its mailbox could not be read whole: %w", target.Handle, perr, x.Seq, cerr)
+		}
 		if !ok {
 			// amq's process is reaped and left no copy: nothing was
 			// delivered, and a retry may post again.
@@ -319,34 +335,51 @@ func (e Env) ringTarget(cands []agent, x store.HubInboxEntry) (agent, bool) {
 // ringCopy finds the message of h's mailbox (its sent copy, unread or read)
 // that carries token, the provenance token of a ring to h, and whose
 // provenance vouches for it: committed under its id with that token, or
-// still pended under it.
-func (e Env) ringCopy(h core.Handle, token string) (string, bool) {
+// still pended under it. Its error says the scan could not finish (a box,
+// a header, or a provenance it could not read), so the copy may be there:
+// absence is proven only by a nil error. A message the scan lists and then
+// cannot find was moved, unread to read, and the later box lists it.
+func (e Env) ringCopy(h core.Handle, token string) (string, bool, error) {
 	if h == "" || token == "" {
-		return "", false
+		return "", false, fmt.Errorf("a ring send with no target or no token")
 	}
 	for _, box := range []amq.Box{amq.BoxSent, amq.BoxUnread, amq.BoxDrained} {
 		ids, err := amq.IDs(e.Paths.Root(), string(h), box)
 		if err != nil {
-			continue
+			return "", false, fmt.Errorf("list %s's %s: %w", h, box, err)
 		}
 		for _, id := range ids {
 			hdr, err := amq.ReadHeader(e.Paths.Root(), string(h), box, id)
-			if err != nil || hdr.ID != id || core.Handle(hdr.From) != h {
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return "", false, fmt.Errorf("read %s's message %s: %w", h, id, err)
+			}
+			if hdr.ID != id || core.Handle(hdr.From) != h {
 				continue
 			}
 			var ac adapterContext
 			if !hdr.ContextOf(store.ProvenanceContextKey, &ac) || ac.Token != token {
 				continue
 			}
-			if p, ok, err := e.Store.CommittedProvenance(id); err == nil && ok && p.Token == token {
-				return id, true
+			p, ok, err := e.Store.CommittedProvenance(id)
+			if err != nil {
+				return "", false, fmt.Errorf("read the provenance of %s: %w", id, err)
 			}
-			if ok, err := e.Store.HasPendingProvenance(token); err == nil && ok {
-				return id, true
+			if ok && p.Token == token {
+				return id, true, nil
+			}
+			pending, err := e.Store.HasPendingProvenance(token)
+			if err != nil {
+				return "", false, fmt.Errorf("read the pending provenance %s: %w", token, err)
+			}
+			if pending {
+				return id, true, nil
 			}
 		}
 	}
-	return "", false
+	return "", false, nil
 }
 
 // legacyRing is the notification an older version recorded for x's ring

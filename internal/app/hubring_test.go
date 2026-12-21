@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -247,6 +248,50 @@ func TestHubRingCleanNegativeRepostsToThePinnedTarget(t *testing.T) {
 	release(t, e, "claude-09")
 	if o, err := e.ringFresh(ctx, y); err != nil || o.To != "claude-05" {
 		t.Fatalf("retry after the pinned target left: %+v %v", o, err)
+	}
+}
+
+// blindingPost runs no amq and leaves dir unreadable: a failed post
+// whose target's mailbox then cannot be scanned.
+type blindingPost struct {
+	Queue
+	dir string
+}
+
+func (b blindingPost) Post(context.Context, string, string, ...string) (amq.Sent, []byte, error) {
+	if err := os.Chmod(b.dir, 0); err != nil {
+		return amq.Sent{}, nil, err
+	}
+	return amq.Sent{}, nil, errors.New("amq: rc=1")
+}
+
+// A failed post whose target's mailbox could not be read whole is no clean
+// negative: the copy may be there, so the send stays attempted and no
+// retry posts it again (review S4-1).
+func TestHubRingUnreadableMailboxIsNotACleanNegative(t *testing.T) {
+	e, key, hub, _ := ownerWorld(t, "claude-09")
+	ctx := context.Background()
+	x := ringRow(t, e, key, hub, "blind")
+	dir := filepath.Join(e.Paths.Root(), "agents", "claude-09", filepath.FromSlash(string(amq.BoxUnread)))
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+	real := e.AMQ
+	e.AMQ = blindingPost{real, dir}
+	o, err := e.ringFresh(ctx, x)
+	if o.Status != ringUnresolved || err == nil || !strings.Contains(err.Error(), "could not be read whole") {
+		t.Fatalf("ring: %+v %v, want unresolved", o, err)
+	}
+	if got := ringStateOf(t, e, x); got != store.RingAttempted {
+		t.Fatalf("ring after an unreadable mailbox: %q, want attempted", got)
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	e.AMQ = real
+	if o, err := e.ringFresh(ctx, x); o.Status != ringUnresolved || err == nil {
+		t.Fatalf("retry: %+v %v, want unresolved", o, err)
+	}
+	if a, b := ringsOf(t, e, "claude-09", "1"), ringsOf(t, e, "claude-05", "1"); a+b != 0 {
+		t.Fatalf("an unresolved ring was posted again: %d, %d", a, b)
 	}
 }
 
