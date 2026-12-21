@@ -54,7 +54,7 @@ An allowed message was moved permanently out of `inbox/new` into `quarantine/<ha
 
 - **Severity**: Low (the record names the old session until `followMoves` records the move)
 - **Model / Invariant violated**: `formal/adopt-lease-fencing/AdoptLease.tla`, `MovedAdoptionNeverFinishesStale` (stated over Rex's truth, `blockSess`), with `AdoptLeaseMovedFinish.cfg` (`ReplayStaleFinish = TRUE`)
-- **Status**: **Open**, found at sync commit `06b596ae75cd5337138d8db370ec1479fb71b733`. This is an expected-failing replay and stays out of `check.sh`'s default suite. The default suite checks the part the code keeps under a new name, `RecordedMoveNeverFinishesStale`: a move that was *recorded* since the Commit makes the adoption retry.
+- **Status**: **Accepted as a narrowed promise** (est9, 2026-12-21), found at sync commit `06b596ae75cd5337138d8db370ec1479fb71b733`. The promise corex keeps is the one the default suite checks, `RecordedMoveNeverFinishesStale`: a move that was *recorded* since the Commit makes the adoption retry. A move that Rex has made and no collector has recorded yet is outside it, and `followMoves` records it within one watcher pass (`watchEvery`, 5 s, `internal/app/watcher.go`). `AdoptLeaseMovedFinish.cfg` stays as the witness of that boundary: it is expected to fail, and stays out of `check.sh`'s default suite.
 - **Introduced**: the code has always behaved this way. Since `ec95262` (three-phase Adopt, 2026-11-23), `finishAdoption` has compared the record and never asked Rex. Before that, adoption read Rex once and then finished, which left the same gap. The models up to `7c36321` hid the gap: their `MoveBlockSession` step moved Rex's block and its record together in one step. So the earlier green `MovedAdoptionNeverFinishesStale` passed on a stale description of the code; it was not a property of the code.
 
 ### Counterexample (8 states, in the code's words)
@@ -65,27 +65,32 @@ An allowed message was moved permanently out of `inbox/new` into `quarantine/<ha
 4. The user runs `rex window move --to s2`. Rex now shows `b1` in `s2`. No collector has run yet: `followMoves` runs only from a session's watcher (`internal/app/watcher.go:421-431` -> `CollectSession`, `internal/app/discovery.go:128-129`).
 5. `admitHeld` (`:776`) and `finishAdoption` (`:800-819`) each call `stillCommitted` (`:761-768`), which compares the record with `samePlacement` (`:95-100`). The record still says `s1`, so both pass. `FinishAdoption` clears `Adopting`, and `Adopt` returns `out.Session = s1` (`:711`).
 
-### Harm
+### Harm (accepted)
 
 The hook reports the adoption done, in session `s1`, which the window has left. Until a watcher's `followMoves` records the move, departure notices and session-scoped mail for the agent go to `s1`.
 
-### Fix space (not decided here)
+### Decision: the promise is narrowed, not chased
 
-Re-reading Rex in `finishAdoption` would narrow the gap but cannot close it: a window move is outside every corex lock, so it can land just after any read. The other option is to retract the promise to what the default suite checks, the recorded placement plus `followMoves` convergence, and delete this replay. That choice belongs to the code owner.
+Re-reading Rex in `finishAdoption` would narrow the gap but cannot close it: a window move is outside every corex lock, so it can land just after any read. est9 decided on 2026-12-21 to accept the gap as an inherent TOCTOU boundary:
+
+- **The promise**: `finishAdoption` never finishes an adoption whose *recorded* placement (Place, Fence, ServerInstance) changed since its Commit (`stillCommitted`, `RecordedMoveNeverFinishesStale`, default suite). It does not promise anything about a Rex window move no collector has recorded yet.
+- **Convergence**: such a move is recorded by the next `followMoves` pass of the session the window left (its moved-out branch) or of the session it entered (its in-layout branch), each fenced by `samePlacement` (Finding 3's fix). A session's watcher runs one every `watchEvery` (5 s), so the record lags Rex by about one pass.
+- **Not done**: no Rex RPC is added inside `finishAdoption`'s `LockLifecycle` to chase a zero-window physical-move fence. It could not close the gap and would put a Rex round trip under the lifecycle lock.
+- **The replay stays**: `AdoptLeaseMovedFinish.cfg` (`ReplayStaleFinish = TRUE`, `MovedAdoptionNeverFinishesStale`) still fails as below. It documents the boundary; it is not a defect to fix.
 
 ### Replay
 
-- `./formal/adopt-lease-fencing/check.sh formal/adopt-lease-fencing/AdoptLeaseMovedFinish.cfg` exits 1 (TLC exit 12): `Invariant MovedAdoptionNeverFinishesStale is violated`, 1,120 distinct states.
+- `./formal/adopt-lease-fencing/check.sh formal/adopt-lease-fencing/AdoptLeaseMovedFinish.cfg` exits 1 (TLC exit 12): `Invariant MovedAdoptionNeverFinishesStale is violated`, 1,120 distinct states at `d599c49` and 1,126 at `05ad8d2`'s model (`c237d83`), with the same 8-state trace.
 - Trace: `StartAdopt`, `ProbeAdoption`, `CommitAdoption`, `ReconcileLabelStart`, `ReconcileLabelDone`, `OperatorMovesWindow`, `ReconcileFinishAdoption`.
 
 ## Finding 3: `followMoves`' in-layout branch can write a moved lease back to the session its window left
 
 - **Severity**: Low (it heals at the next collection that sees the block outside `s1`'s layout)
 - **Model / Invariant violated**: `formal/adopt-lease-fencing/AdoptLease.tla`, `LayoutWriteNeverRevertsMove`, with `AdoptLeaseStaleLayout.cfg` (`ReplayStaleLayout = TRUE`, which enables `FollowLayoutRead`/`FollowLayoutCommit`)
-- **Status**: **Open**, found at sync commit `06b596ae75cd5337138d8db370ec1479fb71b733`. This is an expected-failing replay and stays out of `check.sh`'s default suite. In the default suite, `FollowMovesInLayout` reads Rex under the lock, as a collector with a fresh layout does.
+- **Status**: **Resolved** in `05ad8d27c0b7ef792e4603e5df2b87ef992531ab`, found at sync commit `06b596ae75cd5337138d8db370ec1479fb71b733`. `LayoutWriteNeverRevertsMove` is in `check.sh`'s default suite (`AdoptLease.cfg`), and the replay config `AdoptLeaseStaleLayout.cfg` is gone with the unfenced step it enabled.
 - **Introduced**: `57ade83` (2026-11-01). That commit's `followMoves` already took the session layout its caller loaded before `LockLifecycle`, and wrote from it with no fence. This predates `f50fa2ed`. `5b3d78c` fenced only the new moved-out branch (`samePlacement`, `internal/app/discovery.go:188`) and left the in-layout branch as it was.
 
-### Ordering (in the code's words)
+### Ordering (in the code's words, at `d599c499da2d1191f8e74e8bfcf771fff3e8d33a`)
 
 1. The watcher for `s1` loads `s1`'s layout (`internal/app/watcher.go:421`, `loadSession`, `internal/app/discovery.go:61-71`), which lists `b1`. It then pauses before `CollectSession` (`:429`).
 2. The user runs `rex window move --to s2` for `b1`'s window.
@@ -96,7 +101,14 @@ Re-reading Rex in `finishAdoption` would narrow the gap but cannot close it: a w
 
 The record again names `s1`, a session Rex no longer shows the block in, and the fence generation moves twice. Departure notices and session-scoped mail go to `s1`, and an adoption in flight retries, until the next collection of `s1` (its moved-out branch) or of `s2` records `s2` again.
 
-### Replay
+### Replay (before the fix)
 
-- `./formal/adopt-lease-fencing/check.sh formal/adopt-lease-fencing/AdoptLeaseStaleLayout.cfg` exits 1 (TLC exit 12): `Invariant LayoutWriteNeverRevertsMove is violated`, 2,249 distinct states.
+- At `d599c499da2d1191f8e74e8bfcf771fff3e8d33a`, `./formal/adopt-lease-fencing/check.sh formal/adopt-lease-fencing/AdoptLeaseStaleLayout.cfg` exits 1 (TLC exit 12): `Invariant LayoutWriteNeverRevertsMove is violated`, 2,249 distinct states.
 - Trace: `StartAdopt`, `ProbeAdoption`, `CommitAdoption`, `FollowLayoutRead` (`s1`), `OperatorMovesWindow`, `FollowMovesInLayout`, `FollowLayoutCommit`.
+
+### Resolution (`05ad8d27c0b7ef792e4603e5df2b87ef992531ab`)
+
+- **Product fix (`internal/app/discovery.go`, `followMoves`, `blockIn`, `unmoved`)**: both branches follow one rule. The layout the caller read only picks which records to look at: one whose block left the layout, and one whose block the layout places elsewhere than the record does. Each is looked up in Rex after the records are read and before the lock (`movedOut` for a block that left; `blockIn` for one the layout shows, kept only when Rex shows it in the collected session). Under `LockLifecycle` the move is written only while the record is still the one read (`unmoved`: `samePlacement` for a live record; the same last placement, epoch, and fence for a departed one). A move another session's collector recorded meanwhile is newer than what this collector saw, and is never written back.
+- **Go regression tests (`internal/app/follow_moves_fence_test.go`)**: `TestAStaleLayoutDoesNotWriteAMovedLeaseBack` is Finding 3's ordering: a `Session` loaded before the move, the move recorded by the other session's `CollectSession`, then `CollectSession` with the stale `Session`. It fails at `d599c49` (the record and its fence are written back to `session:s`) and passes after the fix. `TestAMoveRecordedWhileFollowMovesLooksIsKept` records a move between the Rex look-up and the lock; it fails when the `unmoved` fence is dropped.
+- **Formal model**: `AdoptLease.tla` models the in-layout branch as `FollowLayoutProbe` (record and Rex read together, before the lock) and `FollowLayoutCommit` (under the lock, fenced by `SamePlacement`), replacing `FollowMovesInLayout`, `FollowLayoutRead`, and the `ReplayStaleLayout` switch. Taking the record and Rex in one step over-approximates the code: a record unchanged from its read to the lock was unchanged at the look-up between them, since a recorded move bumps the fence. `LayoutWriteNeverRevertsMove` (ghost unchanged) passes in the default suite (`AdoptLease.cfg`, 27,024,395 distinct states, up from 15,365,034); with the `SamePlacement` fence dropped from `FollowLayoutCommit`, TLC violates it in 11 states (a Commit takes the block over between the look-up and the lock).
+- **Bound**: the model has one window move (`s1 -> s2`, never back). A second move between the look-up and the lock, before any collector records it, can still write a session Rex has just left. That is Finding 2's boundary (a Rex move is outside every corex lock); the next collection records it.

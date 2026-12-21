@@ -146,28 +146,47 @@ func (e Env) PlanCollectSession(ctx context.Context, s Session) (CollectPlan, er
 
 // followMoves records the session and window each agent's block is in now. A
 // departure is told to the recorded session, so a record must not lag a move
-// for longer than it takes someone to look. A block that left s's layout was
-// closed or moved to another session (rex window move --to keeps its blocks
-// and their agents running): Rex is asked where it is, before the lock, and
-// a move is recorded unless the record changed meanwhile. A closed block is
-// collect's to find; any other block outside s keeps its record.
+// for longer than it takes someone to look. s's layout, read before this
+// runs, only says which records to look at: one whose block left it (closed,
+// or moved to another session: rex window move --to keeps its blocks and
+// their agents running), and one whose block it places elsewhere than the
+// record does. Each is looked up in Rex after the records are read, before
+// the lock, and written under the lock only while the record is still the
+// one read (unmoved): a move recorded meanwhile, by another session's
+// collector, is newer than what this one saw and is never written back. A
+// closed block is collect's to find; any other block outside s keeps its
+// record.
 func (e Env) followMoves(ctx context.Context, s Session) error {
 	before, err := e.agents()
 	if err != nil {
 		return err
 	}
-	type away struct {
-		rec agent
-		to  rex.Block
+	type move struct {
+		rec             agent
+		session, window string
 	}
-	left := map[core.Handle]away{}
+	moves := map[core.Handle]move{}
 	for _, r := range before {
-		if _, placed := s.windowOf[r.BlockID]; !r.Live() || !s.recorded(r) || placed {
+		if r.Server != s.server {
 			continue
 		}
-		if to, moved := e.movedOut(ctx, r); moved {
-			left[r.Handle] = away{rec: r, to: to}
+		window, placed := s.windowOf[r.BlockID]
+		switch {
+		case !placed:
+			if !r.Live() || !s.recorded(r) {
+				continue
+			}
+			if to, moved := e.movedOut(ctx, r); moved {
+				moves[r.Handle] = move{rec: r, session: to.SessionID, window: to.WindowID}
+			}
+		case r.SessionID != s.id || r.WindowID != window:
+			if b, in := e.blockIn(ctx, r, s.id); in {
+				moves[r.Handle] = move{rec: r, session: s.id, window: b.WindowID}
+			}
 		}
+	}
+	if len(moves) == 0 {
+		return nil
 	}
 	unlock, err := e.Store.LockLifecycle(ctx)
 	if err != nil {
@@ -180,30 +199,39 @@ func (e Env) followMoves(ctx context.Context, s Session) error {
 	}
 	var errs []error
 	for _, r := range recs {
-		if r.Server != s.server {
+		m, ok := moves[r.Handle]
+		if !ok || !unmoved(r, m.rec) || r.SessionID == m.session && r.WindowID == m.window {
 			continue
 		}
-		session, window := s.id, ""
-		if a, ok := left[r.Handle]; ok {
-			if !r.Live() || !samePlacement(r, a.rec) {
-				continue
-			}
-			session, window = a.to.SessionID, a.to.WindowID
-		} else {
-			placed, ok := s.windowOf[r.BlockID]
-			if !ok {
-				continue
-			}
-			window = placed
-		}
-		if r.WindowID == window && r.SessionID == session {
-			continue
-		}
-		if err := e.Store.Moved(r.Handle, session, window, e.Now()); err != nil {
+		if err := e.Store.Moved(r.Handle, m.session, m.window, e.Now()); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", r.Handle, err))
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// blockIn is the block r's agent runs in, or last ran in, as Rex shows it
+// now, when Rex shows it in session (detached there included); in is false
+// when Rex cannot say or shows it elsewhere.
+func (e Env) blockIn(ctx context.Context, r agent, session string) (b rex.Block, in bool) {
+	on, err := e.rexOf(r.Server)
+	if err != nil {
+		return rex.Block{}, false
+	}
+	b, err = on.InspectBlock(ctx, r.BlockID)
+	return b, err == nil && b.SessionID == session
+}
+
+// unmoved reports whether now, a record read under the lifecycle lock, is
+// still read, the record followMoves looked up before the lock: a live one
+// placed as read (samePlacement), or a departed one with the same last
+// placement and fence.
+func unmoved(now, read agent) bool {
+	if read.Live() {
+		return samePlacement(now, read)
+	}
+	return !now.Live() && now.Place == read.Place && now.Fence == read.Fence &&
+		now.LastPlacement != nil && read.LastPlacement != nil && now.LastPlacement.Epoch == read.LastPlacement.Epoch
 }
 
 // SuperviseSession brings back the dead wakers of the live agents s holds. The
