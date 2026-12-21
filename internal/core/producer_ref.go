@@ -6,7 +6,6 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
-	"unicode/utf8"
 )
 
 // ProducerRefMax bounds a `hub notify --ref`: a maximal Owl feed cursor
@@ -24,9 +23,10 @@ var (
 // `hub notify`: inbox:<id> or timer:<id> (an id of 1-128 of
 // [0-9A-Za-z_.:-], starting with a letter or digit), or
 // feed:<source>:<cursor>, where source is [0-9A-Za-z][0-9A-Za-z_.-]* and
-// the cursor is non-empty UTF-8 without control or format characters and
-// may hold ':'. The whole ref is at most ProducerRefMax bytes. Every other
-// kind, hub:<seq> (the adapter's own) included, is refused.
+// the cursor is one non-empty line of UTF-8 (LineClean) without any format
+// character, and may hold ':'. The whole ref is at most ProducerRefMax
+// bytes. Every other kind, hub:<seq> (the adapter's own) included, is
+// refused.
 func CheckProducerRef(ref string) error {
 	if len(ref) > ProducerRefMax {
 		return fmt.Errorf("is longer than %d bytes", ProducerRefMax)
@@ -45,10 +45,15 @@ func CheckProducerRef(ref string) error {
 			return errors.New("is not feed:<source>:<cursor>, a source of [0-9A-Za-z][0-9A-Za-z_.-]*")
 		case cursor == "":
 			return errors.New("is feed:<source>: with no cursor")
-		case !utf8.ValidString(cursor):
-			return errors.New("holds a cursor that is not UTF-8")
-		case strings.ContainsFunc(cursor, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }):
-			return fmt.Errorf("holds a control or format character in its cursor: %q", cursor)
+		}
+		// One line of text (LineClean: no C0 or C1 control, line or
+		// paragraph separator, bidi control, or zero-width character), and
+		// no other format character either.
+		if err := LineClean(cursor); err != nil {
+			return fmt.Errorf("holds a cursor that %v", err)
+		}
+		if strings.ContainsFunc(cursor, func(r rune) bool { return unicode.Is(unicode.Cf, r) }) {
+			return fmt.Errorf("holds a format character in its cursor: %q", cursor)
 		}
 		return nil
 	}

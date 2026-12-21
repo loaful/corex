@@ -125,7 +125,7 @@ func TestNotifyPersonalRingsOnlyTheLivePersonalAgent(t *testing.T) {
 	if res, code, out := w.notify("--ref", feed, "--event-id", "ev-feed"); code != 0 || res.Status != "notified" || res.To != me {
 		t.Fatalf("notify %s: exit %d %s", feed, code, out)
 	}
-	for _, ref := range []string{"hub:1", "feed:owlery:a\x01"} {
+	for _, ref := range []string{"hub:1", "feed:owlery:a\x01", "feed:owlery:a\u2028b"} {
 		if _, code, out := w.notify("--ref", ref, "--event-id", "ev-refused"); code != 2 {
 			t.Fatalf("notify --ref %q: exit %d %s, want 2", ref, code, out)
 		}

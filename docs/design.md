@@ -2327,12 +2327,13 @@ or dropped is refused, so a replay never acknowledges a delivery outside what
 it asked for. The record is written as soon as amq returns the id, before the
 waker is ensured, so delivery is at least once: only a run that dies between
 the two sends again on retry. `--ref` is `inbox:` or `timer:` and an id of 1
-to 128 of `[0-9A-Za-z_.:-]`, or `feed:<source>:<cursor>` (me's Owl feed sends
-`feed:owlery:<instance>:<seq>`): a source of `[0-9A-Za-z][0-9A-Za-z_.-]*` and a
-non-empty cursor that may hold `:` but no control or format character, the
-whole ref at most 256 bytes (`core.CheckProducerRef`); never `hub:`, the
-adapter's own. `--event-id` is at most 256 bytes of UTF-8 without control
-characters; a malformed call exits 2.
+to 128 of `[0-9A-Za-z_.:-]` starting with a letter or digit, or
+`feed:<source>:<cursor>` (me's Owl feed sends `feed:owlery:<instance>:<seq>`):
+a source of `[0-9A-Za-z][0-9A-Za-z_.-]*` and a non-empty cursor that may hold
+`:` but is one line of text with no control, separator, or format character,
+the whole ref at most 256 bytes (`core.CheckProducerRef`); never `hub:`, the
+adapter's own. `--event-id` is an id of 1 to 128 of `[0-9A-Za-z_.:-]` starting
+with a letter or digit; a malformed call exits 2.
 
 This is a policy on the supported paths, not a sandbox: any process of the same
 UNIX user can read and write the mailbox files, and `amq` run directly with

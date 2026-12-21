@@ -10,7 +10,8 @@ import (
 // hold ':' but no control or format character.
 func TestCheckProducerRef(t *testing.T) {
 	instance := strings.Repeat("i", 128)
-	maximal := "feed:owlery:" + instance + ":" + strings.Repeat("9", ProducerRefMax-len("feed:owlery:"+instance+":"))
+	// The spec's bound, written out: 256 bytes are taken, 257 are not.
+	maximal := "feed:owlery:" + instance + ":" + strings.Repeat("9", 256-len("feed:owlery:"+instance+":"))
 	for _, ok := range []string{
 		"inbox:42", "timer:7", "timer:a:b", "inbox:" + strings.Repeat("x", 128),
 		"feed:owlery:" + instance + ":17", "feed:owlery:inst-1:42", "feed:a:b:c:d", "feed:Owl.v2_x-1:é", maximal,
@@ -24,13 +25,13 @@ func TestCheckProducerRef(t *testing.T) {
 		"inbox:" + strings.Repeat("x", 129), "inbox:1\n", "inbox:-1", "inbox:a b",
 		"feed:", "feed:owlery", "feed:owlery:", "feed::1", "feed:-x:1", "feed:ow/lery:1", "feed:ow lery:1",
 		"feed:owlery:a\x01", "feed:owlery:a\nb", "feed:owlery:a\x1b[2J", "feed:owlery:\u202eevil", "feed:owlery:zero\u200bwidth",
-		"feed:owlery:\xff", maximal + "9",
+		"feed:owlery:\xff", "feed:owlery:a\u2028b", "feed:owlery:a\u2029b", "feed:owlery:a\u0085b", "feed:owlery:soft\u00adhyphen", maximal + "9",
 	} {
 		if err := CheckProducerRef(bad); err == nil {
 			t.Errorf("CheckProducerRef(%q) = nil, want a refusal", bad)
 		}
 	}
-	if len(maximal) != ProducerRefMax {
-		t.Fatalf("the maximal ref is %d bytes, want %d", len(maximal), ProducerRefMax)
+	if len(maximal) != 256 {
+		t.Fatalf("the maximal ref is %d bytes, want 256", len(maximal))
 	}
 }
