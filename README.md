@@ -743,8 +743,13 @@ personal agent was live: every hand-back (`handback`, its `seq` and digest),
 each wait of an Epic's agent on you and each departure of its lead
 (`attention`, subject `waiting_on_the_human` or `lead_departed`), and your
 messages (`operator`). corex keeps each Epic-side entry once, by its
-dedupe key, and rings the Hub's personal agent you spoke to last, as `hub
-notify` does; with none live the inbox alone keeps it. Entries of the kinds
+dedupe key, and rings one personal agent of exactly that Hub once: the
+Epic's own, else the one you spoke to last; with none live, the next one
+adopted in the Hub, or the Epic's watcher, rings it. A guard denial, your
+own messages, a settled amendment, and a personal agent's own proposal ring
+nobody. The ring is mail whose body quotes the entry (at most 2 KiB) and
+ends with its `hub inbox` pointer, so one drain triages it; a hand-back's
+report stays in the inbox. Entries of the kinds
 `narrator` and `reply` that older versions wrote still read. It is
 an append-only file per Hub directory, read with no Rex at all:
 `hub inbox [--since SEQ] [--wait 5m] [--session S] [--kind K]`. `hub send
