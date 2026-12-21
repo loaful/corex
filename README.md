@@ -1097,8 +1097,11 @@ suite locally against amq too: `COREX_REAL=1 go test ./...`.
 
 To release, run the tests, then push an annotated tag whose message body is
 the release notes (`git tag -a vX.Y.Z -F notes.txt`, subject line `vX.Y.Z`).
-`.github/workflows/release.yml` builds the four archives and `SHA256SUMS` and
-publishes the release. The `update-corex.yml` workflow in
+`.github/workflows/release.yml` fails in its first step on a tag without a
+body, then builds the four archives and `SHA256SUMS` and publishes the
+release. Enable the repository's hooks once with
+`git config core.hooksPath .githooks`: `.githooks/pre-push` then refuses to
+push a `v*` tag whose message has no body, before CI sees it. The `update-corex.yml` workflow in
 [loaful/homebrew-tap](https://github.com/loaful/homebrew-tap) then bumps the
 formula on its own: it runs hourly and on `workflow_dispatch` (input `tag`),
 and `release.yml` dispatches it right after publishing when the
