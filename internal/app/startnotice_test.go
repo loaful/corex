@@ -51,7 +51,7 @@ func receiptWorld(t *testing.T, crewName, leadRole, asked string) (Env, string, 
 func startNoticeOf(e Env, rec agent, mates []core.Peer, unread int) string {
 	mail := ""
 	if unread > 0 {
-		mail = core.MailSentence(unread, []core.Sender{core.ClassifySender(core.SenderVerdict{Committed: true, Op: core.OpSend, HasToken: true, From: "codex-03"})}, e.SelfBin)
+		mail = sentence(unread, []core.Sender{core.ClassifySender(core.SenderVerdict{Committed: true, Op: core.OpSend, HasToken: true, From: "codex-03"})}, e.SelfBin)
 	}
 	return core.StartNotice(e.identityParts(context.Background(), Adoption{Agent: rec, Role: rec.Role, Session: rec.SessionID, Mates: mates}, mail))
 }

@@ -114,6 +114,7 @@ func senderVerdict(p store.Provenance, committed bool) core.SenderVerdict {
 		HasToken:  p.Token != "",
 		From:      p.From.Handle,
 		To:        to,
+		Source:    p.Source,
 	}
 }
 
@@ -578,6 +579,9 @@ type Outgoing struct {
 	// Check applies the gateway before sending: an agent's own send. The
 	// adapter's notices in an agent's name are judged on arrival only.
 	Check bool
+	// Source is a system notify's principal (core.NotifySource), recorded
+	// in its provenance for the reader's mail notice; "" otherwise.
+	Source core.NotifySource
 	// HasFollowUp and HasNewsWithin record which native AMQ reminder timers
 	// this send requested in pending provenance before AMQ.Post runs.
 	HasFollowUp   bool
@@ -647,7 +651,7 @@ func (e Env) post(ctx context.Context, o Outgoing) (amq.Sent, []byte, error) {
 	}
 	p := store.Provenance{
 		Token: token, Op: o.Op.Kind, ControlRequestID: o.Op.ControlRequestID,
-		System: o.Op.System, Hub: o.Op.Hub,
+		System: o.Op.System, Hub: o.Op.Hub, Source: o.Source,
 		HasFollowUp: o.HasFollowUp, HasNewsWithin: o.HasNewsWithin,
 		SenderPID: os.Getpid(),
 		From:      from, At: e.Now().UTC(),

@@ -22,6 +22,8 @@ import (
 //     absolute path otherwise (stale copy, older build, missing, empty PATH).
 //   - A real doorbell inject resolves against the waker's PATH (inherited from
 //     the spawner that started the waker, NOT the recipient agent's shell PATH).
+//   - An absolute path too long for any form on one row (core.MailSentence)
+//     types no doorbell and records doorbell_too_wide; the hook says it whole.
 func TestS7PathCommandResolutionInRealHookAndWakerInject(t *testing.T) {
 	w := newWorld(t)
 
@@ -170,6 +172,8 @@ func TestS7PathCommandResolutionInRealHookAndWakerInject(t *testing.T) {
 			if err := json.Unmarshal([]byte(out), &doc); err != nil {
 				t.Fatalf("decode hook JSON %q: %v", out, err)
 			}
+			// An absolute path too long for any form on one row is never
+			// typed; the hook, the fallback, still says it all.
 			wantCmd := selfReal
 			if tc.wantBare {
 				wantCmd = "corex"
@@ -190,6 +194,10 @@ func TestS7PathCommandResolutionInRealHookAndWakerInject(t *testing.T) {
 	// the PATH under test, completely independent of alice's shell PATH.
 	for i, tc := range cases {
 		t.Run("waker_inject/"+tc.name, func(t *testing.T) {
+			// Read before the respawn: a fresh waker rings at once for the
+			// mail already unread.
+			hist := filepath.Join(w.home, "inject", alice+".jsonl")
+			had := countIn(hist, `"code":"doorbell_too_wide"`)
 			oldPID := w.wakerPID(alice)
 			// Retire any existing waker cleanly so Ensure takes DecisionStart
 			// (amq.Spawn), inheriting this spawner's exact PATH and REX_* env.
@@ -213,6 +221,19 @@ func TestS7PathCommandResolutionInRealHookAndWakerInject(t *testing.T) {
 			})
 			before := strings.Count(w.got("alice"), "\n")
 			unreadCount++
+			if !tc.wantBare {
+				// No form fits one row with the absolute path: the waker's
+				// inject types nothing and records doorbell_too_wide.
+				w.send("outside", alice, fmt.Sprintf("wake-%d-%s", i, tc.name))
+				pollUntil(t, "doorbell_too_wide for "+tc.name, 20*time.Second, func() bool { return countIn(hist, `"code":"doorbell_too_wide"`) > had })
+				lines := strings.Split(strings.TrimRight(w.got("alice"), "\n"), "\n")
+				for _, l := range lines[min(before, len(lines)):] {
+					if strings.Contains(l, "AMQ: ") {
+						t.Fatalf("a too-wide doorbell was typed for %s: %q", tc.name, l)
+					}
+				}
+				return
+			}
 			w.send("outside", alice, fmt.Sprintf("wake-%d-%s", i, tc.name))
 			var line string
 			pollUntil(t, "doorbell for "+tc.name, 20*time.Second, func() bool {
@@ -229,16 +250,19 @@ func TestS7PathCommandResolutionInRealHookAndWakerInject(t *testing.T) {
 				}
 				return false
 			})
-			wantCmd := selfReal
-			if tc.wantBare {
-				wantCmd = "corex"
-			}
-			want := fmt.Sprintf("AMQ: %d unread from unverified. Run %s mail drain --include-body", unreadCount, wantCmd)
+			want := fmt.Sprintf("AMQ: %d unread from unverified. Run corex mail drain --include-body", unreadCount)
 			if line != want {
 				t.Errorf("waker inject PATH=%q:\ngot  %q\nwant %q", tc.pathEnv, line, want)
 			}
 		})
 	}
+}
+
+// countIn is how many times sub occurs in the file at path; 0 when it
+// cannot be read.
+func countIn(path, sub string) int {
+	b, _ := os.ReadFile(path)
+	return strings.Count(string(b), sub)
 }
 
 // AC 6 (S5) end-to-end on the real binary: running `inject` from a binary path

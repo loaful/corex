@@ -2,6 +2,7 @@ package core
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -11,6 +12,38 @@ import (
 // contains any byte outside printable ASCII (0x20..0x7E), e.g. from a control
 // byte in the adapter's install path (S5).
 const CodeInvalidDoorbell = "invalid_doorbell"
+
+// CodeDoorbellTooWide is the injector failure code when no form of the
+// doorbell fits DoorbellMax (a drain command too long for even the shortest
+// form): nothing is typed, and the mail stays unread for the hooks.
+const CodeDoorbellTooWide = "doorbell_too_wide"
+
+// DoorbellMax is the most bytes a typed doorbell may take: one row at 80
+// columns in every harness's input box (76 cells on claude and agy, 77 on
+// codex).
+const DoorbellMax = 76
+
+// Doorbell refusals: the drain command holds a byte outside printable
+// ASCII, or no form fits DoorbellMax.
+var (
+	ErrDoorbellNotPrintable = errors.New("the doorbell's drain command contains bytes outside printable ASCII")
+	ErrDoorbellTooWide      = fmt.Errorf("no form of the doorbell fits %d bytes", DoorbellMax)
+)
+
+// NotifySource is the principal behind a system notify (OpNotify), as the
+// adapter records it in the message's provenance when it posts: an Epic of
+// the reader's Hub wrote its Hub inbox (the Hub's ring), an Operator outside
+// Rex proposed an amendment (that ring), or an outside producer called
+// `hub notify`. It is written only by the adapter, read only by
+// ClassifySender, never taken from a header, ref, label, or body, and grants
+// nothing. "" (a record from before it existed) renders corex.
+type NotifySource string
+
+const (
+	SourceEpic     NotifySource = "epic"
+	SourceOperator NotifySource = "operator"
+	SourceExternal NotifySource = "external"
+)
 
 // SenderVerdict is the gateway's provenance verdict for one admitted message,
 // derived from adapter provenance alone (never from any amq header field).
@@ -23,13 +56,16 @@ type SenderVerdict struct {
 	HasToken  bool
 	From      Handle
 	To        []Handle
+	// Source is the provenance's NotifySource; only an OpNotify reads it.
+	Source NotifySource
 }
 
 type senderClass int
 
 const (
 	senderOperator senderClass = iota
-	senderHub
+	senderEpic
+	senderExternal
 	senderAdapter
 	senderReminder
 	senderHandle
@@ -46,22 +82,29 @@ type Sender struct {
 	token string
 }
 
-// Token returns the rendered sender token ("operator", "hub", "corex",
-// "reminder", a canonical handle, "peer", or "unverified").
+// Token returns the rendered sender token ("operator", "epic", "external",
+// "corex", "reminder", a canonical handle, "peer", or "unverified").
 func (s Sender) Token() string { return s.token }
 
 // ClassifySender maps one admitted message's provenance verdict to its sender
-// token (top rule first). A missing, mismatched, or pending-only verdict
-// always classifies as unverified.
+// token, the principal that caused the mail (top rule first): the Operator
+// (its relayed words, or a remote Operator's proposal rung to a personal
+// agent), an Epic of the reader's Hub, an outside producer, the adapter
+// itself (any other system mail, a notify with no source included), the
+// reader's own reminder, a peer. A missing, mismatched, or pending-only
+// verdict always classifies as unverified.
 func ClassifySender(v SenderVerdict) Sender {
 	if !v.Committed {
 		return Sender{class: senderUnverified, token: "unverified"}
 	}
+	notify := v.Op == OpNotify && v.System
 	switch {
-	case v.Op == OpOperatorRelay && v.System:
+	case v.Op == OpOperatorRelay && v.System, notify && v.Source == SourceOperator:
 		return Sender{class: senderOperator, token: "operator"}
-	case v.Op == OpNotify && v.System:
-		return Sender{class: senderHub, token: "hub"}
+	case notify && v.Source == SourceEpic:
+		return Sender{class: senderEpic, token: "epic"}
+	case notify && v.Source == SourceExternal:
+		return Sender{class: senderExternal, token: "external"}
 	case v.System:
 		return Sender{class: senderAdapter, token: "corex"}
 	case v.Op == OpSend && !v.HasToken && v.From != "" && len(v.To) == 1 && v.To[0] == v.From:
@@ -82,13 +125,66 @@ const MaxMailSenders = 3
 
 // MailSentence is the one mail notice rendered on every surface (the typed
 // doorbell, every harness hook reply, Pi wakeups, and SessionNotice's unread
-// tail). count is the number of distinct eligible unread messages; senders are
-// their provenance-classified tokens; cmd is the drain command resolved per S7
-// ("corex" when PATH resolves to this binary, else absolute SelfBin).
-func MailSentence(count int, senders []Sender, cmd string) string {
+// tail). count is the number of distinct eligible unread messages; senders
+// are their provenance-classified tokens; cmd is the drain command resolved
+// per S7 ("corex" when PATH resolves to this binary, else absolute SelfBin).
+//
+// It is the first of these forms that fits one row (DoorbellMax bytes, after
+// POSIX quoting of cmd):
+//
+//  1. AMQ: <n> unread from <t1>, <t2>, <t3> [+K]. Run <cmd> mail drain --include-body
+//  2. the same with 2 tokens, then 1, +K counting the tokens left out
+//  3. AMQ: <n> unread. Run <cmd> mail drain --include-body
+//  4. AMQ: <n> unread. <cmd> mail drain --include-body
+//  5. AMQ: Run <cmd> mail drain --include-body
+//
+// fits is false when none does, and s is then form 1 with every token it
+// shows (up to three): dropping the count and senders buys no fit, and a
+// hook, which is the fallback for such a command, still says all it can. It
+// is never typed (ErrDoorbellTooWide). "" for count <= 0.
+func MailSentence(count int, senders []Sender, cmd string) (s string, fits bool) {
 	if count <= 0 {
-		return ""
+		return "", true
 	}
+	tokens := senderTokens(senders)
+	for shown := min(len(tokens), MaxMailSenders); shown > 0; shown-- {
+		if s := withSenders(count, tokens, shown, cmd); len(s) <= DoorbellMax {
+			return s, true
+		}
+	}
+	word := shellCommandWord(cmd)
+	for _, s := range []string{
+		fmt.Sprintf("AMQ: %d unread. Run %s mail drain --include-body", count, word),
+		fmt.Sprintf("AMQ: %d unread. %s mail drain --include-body", count, word),
+	} {
+		if len(s) <= DoorbellMax {
+			return s, true
+		}
+	}
+	if s := fmt.Sprintf("AMQ: Run %s mail drain --include-body", word); len(s) <= DoorbellMax {
+		return s, true
+	}
+	return withSenders(count, tokens, min(len(tokens), MaxMailSenders), cmd), false
+}
+
+// Doorbell is MailSentence for typing into an agent's box: cmd is checked
+// first, so an install path with a non-printable byte fails closed
+// (ErrDoorbellNotPrintable) whatever its length, and a sentence no form of
+// which fits one row is ErrDoorbellTooWide, with nothing to type.
+func Doorbell(count int, senders []Sender, cmd string) (string, error) {
+	if !PrintableASCII(cmd) {
+		return "", ErrDoorbellNotPrintable
+	}
+	s, fits := MailSentence(count, senders, cmd)
+	if !fits {
+		return "", ErrDoorbellTooWide
+	}
+	return s, nil
+}
+
+// senderTokens is senders' distinct non-empty tokens in rendering order:
+// by class, then by token.
+func senderTokens(senders []Sender) []string {
 	var unique []Sender
 	for _, s := range senders {
 		if s.token == "" {
@@ -103,23 +199,20 @@ func MailSentence(count int, senders []Sender, cmd string) string {
 		return cmp.Compare(a.token, b.token)
 	})
 	unique = slices.Compact(unique)
+	tokens := make([]string, len(unique))
+	for i, s := range unique {
+		tokens[i] = s.token
+	}
+	return tokens
+}
 
-	var lead string
-	if len(unique) == 0 {
-		lead = fmt.Sprintf("AMQ: %d unread.", count)
-	} else {
-		shown := unique
-		extra := 0
-		if len(shown) > MaxMailSenders {
-			extra = len(shown) - MaxMailSenders
-			shown = shown[:MaxMailSenders]
-		}
-		tokens := make([]string, len(shown))
-		for i, s := range shown {
-			tokens[i] = s.token
-		}
-		from := strings.Join(tokens, ", ")
-		if extra > 0 {
+// withSenders renders form 1 with the first shown tokens, "+K" counting the
+// rest; with no token shown it is form 3.
+func withSenders(count int, tokens []string, shown int, cmd string) string {
+	lead := fmt.Sprintf("AMQ: %d unread.", count)
+	if shown > 0 {
+		from := strings.Join(tokens[:shown], ", ")
+		if extra := len(tokens) - shown; extra > 0 {
 			from += fmt.Sprintf(" +%d", extra)
 		}
 		lead = fmt.Sprintf("AMQ: %d unread from %s.", count, from)

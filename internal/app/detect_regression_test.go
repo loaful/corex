@@ -135,7 +135,11 @@ func wrapEnv(t *testing.T, box string, submit bool) (Env, *wrapTerm) {
 // doorbell just pasted. A doorbell left soft-wrapped in the box, by either
 // path and at either width, is ours and erased.
 func TestOnlyASoftWrappedDoorbellIsErased(t *testing.T) {
-	left := core.MailSentence(1, []core.Sender{core.ClassifySender(core.SenderVerdict{})}, "/opt/homebrew/bin/corex")
+	// A path short enough for form 1 on one row (core.MailSentence).
+	left := sentence(1, []core.Sender{core.ClassifySender(core.SenderVerdict{})}, "/opt/hb/corex")
+	if !strings.Contains(left, "unread from unverified") {
+		t.Fatalf("the edits need form 1: %q", left)
+	}
 	edits := map[string]struct {
 		cols int
 		edit func(string) string
@@ -209,9 +213,10 @@ func TestAnAmbiguouslyWrappedDoorbellIsNeitherErasedNorTakenForGone(t *testing.T
 	}{
 		{30, "/opt/homebrew/opt/corex/bin/corex", true},
 		{30, "/opt/homebrew/opt/corex/bin/corex", false},
-		// A wrap swallows both spaces of a run in the path.
-		{42, "/Users/alex/Development/Active/Toolchain/Binaries/Rex  Tools/Archive/Experimental/LongNamedBundle/Contents/corex", true},
-		{42, "/Users/alex/Development/Active/Toolchain/Binaries/Rex  Tools/Archive/Experimental/LongNamedBundle/Contents/corex", false},
+		// A wrap swallows both spaces of a run in the path (form 4 of
+		// core.MailSentence: the path is too long for a sender).
+		{24, "/a/b  c/" + strings.Repeat("y", 22), true},
+		{24, "/a/b  c/" + strings.Repeat("y", 22), false},
 	} {
 		rises := tc.rises
 		e, term := wrapEnv(t, "", false)

@@ -30,7 +30,7 @@ func TestHookReplyBudget(t *testing.T) {
 	if base.Receipt == nil {
 		t.Fatal("the design lead has no grant receipt")
 	}
-	mail := core.MailSentence(3, []core.Sender{core.ClassifySender(core.SenderVerdict{Committed: true, Op: core.OpSend, HasToken: true, From: "codex-03"})}, e.SelfBin)
+	mail := sentence(3, []core.Sender{core.ClassifySender(core.SenderVerdict{Committed: true, Op: core.OpSend, HasToken: true, From: "codex-03"})}, e.SelfBin)
 	// The notes tellMates queues (a lead's join adds who coordinates), and with the mail what an unbounded composition would
 	// add to the start notice.
 	queue := func() {
@@ -137,7 +137,7 @@ func TestHookReplyBoundsQueuedNotes(t *testing.T) {
 		p := core.Peer{Handle: core.Handle("codex-" + strings.Repeat("9", 1+i%5) + string(rune('a'+i%26))), Kind: core.Codex, Role: "implementer"}
 		e.tellMates(context.Background(), p, []core.Peer{peerOf(lead)}, []agent{lead}, core.JoinedNotice(p))
 	}
-	mail := core.MailSentence(1, []core.Sender{core.ClassifySender(core.SenderVerdict{Committed: true, Op: core.OpSend, HasToken: true, From: "codex-03"})}, e.SelfBin)
+	mail := sentence(1, []core.Sender{core.ClassifySender(core.SenderVerdict{Committed: true, Op: core.OpSend, HasToken: true, From: "codex-03"})}, e.SelfBin)
 	r, err := e.withWindowNotes(lead.Handle, true, &parts, mail, core.ContextCap)
 	if err != nil {
 		t.Fatal(err)

@@ -136,8 +136,10 @@ announced. A message id is the file name under
 - Ids no longer in `inbox/new` (drained) are pruned on every ledger write.
 
 Mail notices contain no message content: only the unread count, provenance-backed
-sender tokens (`operator`, `hub`, `corex`, `reminder`, canonical `<kind>-<NN>`
-handles, `peer`, or `unverified`, never header fields), and the drain command.
+sender tokens (`operator`, `epic`, `external`, `corex`, `reminder`, canonical
+`<kind>-<NN>` handles, `peer`, or `unverified`, never header fields), and the
+drain command, on one row of at most 76 bytes when typed (a hook's notice for a
+command too long for any form keeps them all; see the doorbell section).
 The agent reads content through the adapter's `mail drain`, which marks it as
 message data. Every notice, doorbell, start brief, guide line, and role prompt
 names the adapter's mail commands (`corex mail drain --include-body`,
@@ -1506,9 +1508,31 @@ with every hook notice and the start notice's unread tail, never amq's payload:
 `AMQ: <n> unread from <senders>. Run <cmd> mail drain --include-body`, where
 `<senders>` lists up to three provenance-classified sender tokens plus `+<k>`,
 and `<cmd>` is bare `corex` when the waker's `PATH` resolves that name
-to this binary, else the absolute binary path. If the rendered sentence contains
-any byte outside printable ASCII (`0x20..0x7E`), injection fails with
-`invalid_doorbell` without typing the new sentence into the pane.
+to this binary, else the absolute binary path. The tokens name one axis, the
+principal that caused the mail (`core.ClassifySender`, top rule first):
+`operator` (a system `operator_relay`, or a system `notify` whose provenance
+`source` is `operator`: a proposal by an Operator outside Rex, rung to a
+personal agent), `epic` (a `notify` with `source: epic`: the Hub's ring for an
+entry an Epic wrote), `external` (`source: external`: `hub notify`), `corex`
+(any other system mail, and a `notify` recorded with no `source`, as every one
+before the field was), `reminder`, a canonical handle, `peer`, `unverified`.
+The adapter writes `source` into the provenance it records when it posts
+(`Outgoing.Source`); it is never read from a header, label, ref, or body, and
+no gateway rule reads it.
+
+The sentence stays on one row at 80 columns: it is the first of these forms
+that is at most 76 bytes after quoting `<cmd>` (`core.DoorbellMax`; 76 cells
+is the one-row box on claude and agy, 77 on codex): form 1 with three tokens,
+then two, then one (`+<k>` counting the rest); `AMQ: <n> unread. Run <cmd>
+mail drain --include-body`; the same without `Run`; `AMQ: Run <cmd> mail drain
+--include-body`. Bare `corex` fits every form with up to three short tokens;
+the Homebrew path `/opt/homebrew/opt/corex/bin/corex` fits the count without
+`Run` (74 bytes) or form 5 (68). The injector checks `<cmd>` first: a byte
+outside printable ASCII (`0x20..0x7E`) fails with `invalid_doorbell`, and a
+command too long for even form 5 (over 41 bytes) fails with
+`doorbell_too_wide`; neither types anything, and the mail stays unread for the
+hooks, the fallback, which say form 1 whole however wide (`core.Doorbell`). Every literal it types is the
+exact string it compares on confirmation.
 
 amq runs the injector through a wrapper, `<state>/bin/inject`, which execs the
 adapter binary and is rewritten whenever the binary's path changes. amq refuses

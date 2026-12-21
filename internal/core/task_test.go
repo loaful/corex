@@ -51,7 +51,7 @@ func TestTaskNoticeAsksForATaskOrSaysWhatThePaneShows(t *testing.T) {
 // sending, ending its turn after a send, and where its result goes. The
 // guide stays the place for starting peers.
 func TestSessionNoticeCarriesTheMailCommands(t *testing.T) {
-	unread := MailSentence(1, []Sender{ClassifySender(SenderVerdict{Committed: true, Op: OpSend, HasToken: true, From: "pi-01"})}, "/x/corex")
+	unread := sentence(1, []Sender{ClassifySender(SenderVerdict{Committed: true, Op: OpSend, HasToken: true, From: "pi-01"})}, "/x/corex")
 	n := SessionNotice("codex-02", "qa", "/x/corex", unread)
 	if bareAmq.MatchString(n) {
 		t.Errorf("notice teaches bare amq mail, which skips the gateway:\n%s", n)

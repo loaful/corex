@@ -146,7 +146,7 @@ func TestOutcomeExitCode(t *testing.T) {
 }
 
 func TestMailSentenceCarriesNoMessageContent(t *testing.T) {
-	d := MailSentence(2, []Sender{ClassifySender(SenderVerdict{Committed: true, Op: OpSend, HasToken: true, From: "claude-02"})}, "/x/corex")
+	d := sentence(2, []Sender{ClassifySender(SenderVerdict{Committed: true, Op: OpSend, HasToken: true, From: "claude-02"})}, "/x/corex")
 	want := `AMQ: 2 unread from claude-02. Run /x/corex mail drain --include-body`
 	if d != want {
 		t.Fatalf("got %q\nwant %q", d, want)
@@ -193,7 +193,7 @@ func TestMergeAnnouncedDropsDrainedIDs(t *testing.T) {
 }
 
 func TestMailSentenceTeachesAdapterDrainNotBareAmq(t *testing.T) {
-	n := MailSentence(3, []Sender{ClassifySender(SenderVerdict{Committed: true, Op: OpSend, HasToken: true, From: "codex-07"})}, "/x/corex")
+	n := sentence(3, []Sender{ClassifySender(SenderVerdict{Committed: true, Op: OpSend, HasToken: true, From: "codex-07"})}, "/x/corex")
 	if bareAmq.MatchString(n) {
 		t.Errorf("notice teaches bare amq mail, which skips the gateway: %q", n)
 	}
@@ -632,7 +632,7 @@ func TestLeadNoticeNamesTheLead(t *testing.T) {
 func startParts(role string) (head, tail string) {
 	mates := []Peer{{Handle: "claude-01", Kind: Claude, Role: "implementer", Lead: true}, {Handle: "codex-03", Kind: Codex, Role: "implementer"}, {Handle: "codex-04", Kind: Codex, Role: "qa"}, {Handle: "claude-05", Kind: Claude, Role: "writer"}, {Handle: "claude-06", Kind: Claude, Role: "architect"}}
 	bin := "/opt/homebrew/opt/corex/bin/corex"
-	mail := MailSentence(1, []Sender{ClassifySender(SenderVerdict{Committed: true, Op: OpSend, HasToken: true, From: "claude-01"})}, bin)
+	mail := sentence(1, []Sender{ClassifySender(SenderVerdict{Committed: true, Op: OpSend, HasToken: true, From: "claude-01"})}, bin)
 	head = SessionNotice("codex-02", role, bin, mail) + " " + MatesNotice(mates) + "\n" + TaskNotice("codex-02", role, bin+" agent title", "review guidance")
 	return head, LeadNotice(mates)
 }
