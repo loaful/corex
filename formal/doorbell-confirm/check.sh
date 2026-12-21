@@ -105,6 +105,7 @@ case "${1:-}" in
 		run_tlc "$script_dir/DoorbellConfirm.cfg" "in-adapter"
 		run_tlc "$script_dir/DoorbellConfirmStealth.cfg" "stealth"
 		run_tlc "$script_dir/DoorbellConfirmChart.cfg" "chart"
+		run_tlc "$script_dir/DoorbellConfirmTooWide.cfg" "too-wide"
 		;;
 	*)
 		run_tlc "$1" "custom"

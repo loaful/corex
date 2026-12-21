@@ -16,7 +16,9 @@ export const state = (v) => {
 
   if (!v.unread) return "Mail drained";
   if (v.lastOutcome === "accepted") return "Doorbell accepted";
+  if (v.lastOutcome === "failed") return "No doorbell fits (left to hooks)";
 
+  if (v.injPC === "assess") return "Leftover kept, assessing";
   if (v.injPC === "admit" || v.injPC === "set_pending" || v.injPC === "pre_write") {
     return "Pending write boundary";
   }
@@ -64,9 +66,9 @@ export const group = (v) => {
 export const step = (action, from, to) => {
   switch (action) {
     case "InjClearLeftoverCapture":
-      return to.injPC === "erase_leftover"
-        ? "leftover matches ours: schedule erase"
-        : "drop stale pending (keep box)";
+      if (to.injPC === "erase_leftover") return "leftover matches ours: schedule erase";
+      if (to.injPC === "assess") return "leftover may be ours, layout ambiguous: keep pending";
+      return "drop stale pending (keep box)";
     case "InjEraseSendKeys":
       return to.erasedUserDraft
         ? "send ctrl+u (erases user draft)"
@@ -90,7 +92,9 @@ export const step = (action, from, to) => {
     case "InjAdmitFail":
       return "admit failed (inbox_unreadable)";
     case "InjAdmitNonEmpty":
-      return "admitted unread mail";
+      return to.lastOutcome === "failed"
+        ? "no doorbell form fits (doorbell_too_wide)"
+        : "admitted unread mail";
     case "InjSetPending":
       return "record pending doorbell";
     case "InjSetPendingFail":
@@ -116,10 +120,12 @@ export const step = (action, from, to) => {
     case "InjConfirmTimeoutCapture":
       if (to.lastOutcome === "accepted") return "confirm via two empty polls";
       if (to.injPC === "pre_erase_timeout") return "timeout: verify before erase";
+      if (from.box === "ours") return "timeout: doorbell may remain (keep pending)";
       if (from.box === "user_draft") return "timeout: leave user draft";
       return "timeout: unconfirmed";
     case "InjPreEraseTimeoutCapture":
       if (to.injPC === "erase_timeout") return "pre-erase matches ours: schedule ctrl+u";
+      if (from.box === "ours") return "pre-erase: doorbell may remain (keep pending)";
       if (from.box === "user_draft") return "pre-erase saw user draft: abort erase";
       return "pre-erase saw box cleared: abort erase";
     case "InjPreEraseTimeoutCaptureFail":
