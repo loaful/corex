@@ -61,7 +61,11 @@ tlc() {
   local label="$1" cfg="$2"
   echo "==> Checking ${label} (HubBell.tla / ${cfg})"
   set +e
-  "$JAVA_CMD" -XX:+UseParallelGC -cp "$TLC_JAR" tlc2.TLC \
+  # OffHeapDiskFPSet avoids TLC 2.19's MSBDiskFPSet ArithmeticException in
+  # reportSuccess's fingerprint-collision estimate, after the check is done.
+  "$JAVA_CMD" -XX:+UseParallelGC \
+    -Dtlc2.tool.fp.FPSet.impl=tlc2.tool.fp.OffHeapDiskFPSet \
+    -cp "$TLC_JAR" tlc2.TLC \
     -workers auto \
     -metadir "$tmpdir/meta-${label}" \
     -cleanup \
