@@ -1557,8 +1557,19 @@ saved target. Neither is the server endpoint: it is the lease's, because the
 waker's environment is not guaranteed to carry `REX_SERVER`, and a lease can
 move.
 
-`amq wake` is started with `--inject-timeout 10s`; the injector has 5 s to
-observe before the write and `app.ConfirmBudget` after it.
+`amq wake` is started with `--inject-timeout 10s` (`amq.InjectTimeout`). amq
+kills an injector still running then and holds its cohort as failed, even
+after a progress line, so the injector reports within `app.InjectBudget`
+(9 s from its start), leaving 1 s for the process around it. Each step has
+a deadline counted back from that end, so a slow step gives up its own share
+and pushes nothing later: the unsupervised stuck check (1 s), logging the
+attempt (1 s, the ledger lock waited for no longer), `app.ConfirmBudget`
+(4 s) to confirm and clean up, and observing before the write gets the rest
+(2 s); an observation that runs out of it defers, and amq rings again. A Rex
+call outlives its context by at most `rex.CancelGrace` (0.5 s, waiting for
+output a wrapper's child may hold), and every step that ends in one keeps
+that grace inside its share. The watchdog's handoff of a pane it found ready
+takes this budget of its own, not what is left of its tick.
 
 ## 6. Lifecycle
 

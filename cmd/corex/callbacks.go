@@ -158,6 +158,10 @@ func hookFail(s out.Streams, log *hookLog, err error) int {
 // when the doorbell fires. It reports on stderr with AMQ_INJECT_PROGRESS
 // and exits 0 or 1.
 func runInject(args []string, s out.Streams) int {
+	// amq wake kills the injector at --inject-timeout (amq.InjectTimeout):
+	// the deadline starts with the process, and Inject reports within it.
+	ctx, cancel := context.WithTimeout(context.Background(), app.InjectBudget)
+	defer cancel()
 	if len(args) != 3 {
 		// The baseline's bytes: the progress line, then the usage line.
 		out.InjectProgress(s, string(core.Failed), "", "")
@@ -181,10 +185,6 @@ func runInject(args []string, s out.Streams) int {
 	if err != nil {
 		return report(core.Outcome{Progress: core.Deferred, Code: "environment", Note: err.Error()})
 	}
-	// amq wake runs the injector with --inject-timeout 10s. Observation before
-	// the write gets 5 s; confirming after it has its own app.ConfirmBudget.
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
 	return report(env.Inject(ctx, app.InjectRequest{Handle: h, Root: root}))
 }
 

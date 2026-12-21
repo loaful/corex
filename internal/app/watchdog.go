@@ -248,7 +248,9 @@ func (e Env) handOff(ctx context.Context, orch agent, rec agent, ep *core.Episod
 	if v != ready {
 		return nil
 	}
-	o := e.Inject(ctx, InjectRequest{Handle: rec.Handle, Root: e.Paths.Root()})
+	// Like recover, the delivery takes a budget of its own (Inject's), not
+	// what is left of the watcher's tick: a pane just made ready is rung.
+	o := e.Inject(context.WithoutCancel(ctx), InjectRequest{Handle: rec.Handle, Root: e.Paths.Root()})
 	e.wdLog(orch, rec, "inject", ep.ID, string(o.Progress)+" "+o.Code)
 	return nil
 }

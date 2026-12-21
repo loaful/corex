@@ -34,30 +34,85 @@ const (
 	pollEvery     = 150 * time.Millisecond
 )
 
+// Inject's deadline. amq wake kills an injector still running at its
+// --inject-timeout (amq.InjectTimeout) and holds the cohort as failed, even
+// after a progress line, so every outcome must be reported, and the process
+// gone, before it.
+const (
+	// InjectBudget bounds one Inject run whole: observing before the write,
+	// typing, confirming and cleaning up, logging the attempt, and the
+	// unsupervised stuck check.
+	InjectBudget = amq.InjectTimeout - injectHeadroom
+	// injectHeadroom is what InjectBudget leaves of amq's timeout for the
+	// rest of the process: starting, loading its environment, printing the
+	// progress line, and exiting.
+	injectHeadroom = time.Second
+	// recordInjectFor bounds taking h's ledger lock to log an attempt.
+	recordInjectFor = time.Second
+	// escalateFor bounds the unsupervised stuck check after the attempt is
+	// logged (checkUnsupervisedStuck): a desktop alert at most.
+	escalateFor = time.Second
+)
+
 // Inject types a doorbell into an agent at rest and confirms it started.
 // Every outcome, including errors, is reported as a progress marker: amq
-// needs one to decide whether to retry.
+// needs one to decide whether to retry. It ends within InjectBudget, or by
+// ctx's deadline when that comes first. Each step has a deadline counted
+// back from that end (injectDeadlines), so a slow step defers or gives up
+// its own share instead of pushing the confirmation past amq's timeout.
 func (e Env) Inject(ctx context.Context, r InjectRequest) core.Outcome {
-	o, rang := e.injectLeased(ctx, r)
+	ctx, cancel := context.WithTimeout(ctx, InjectBudget)
+	defer cancel()
+	end, _ := ctx.Deadline()
+	by := e.injectDeadlines(end)
+	octx, ocancel := context.WithDeadline(ctx, by.write)
+	o, rang := e.injectLeased(octx, r)
+	ocancel()
 	a := core.Attempt{At: e.Now(), Outcome: o}
-	logged := e.recordInject(ctx, r.Handle, rang, a) // the log is diagnostic; the marker is the contract
-	e.checkUnsupervisedStuck(ctx, r, a, logged, rang)
+	logged := e.recordInject(ctx, r.Handle, rang, a, by.record) // the log is diagnostic; the marker is the contract
+	sctx, scancel := context.WithDeadline(ctx, earlier(time.Now().Add(escalateFor), by.escalate))
+	defer scancel()
+	e.checkUnsupervisedStuck(sctx, r, a, logged, rang)
 	return o
 }
 
-// recordInjectFor bounds taking h's ledger lock to log an attempt, whatever
-// is left of the caller's deadline.
-const recordInjectFor = time.Second
+// injectDeadlines is when each step of an Inject ending at end must be done,
+// counted back from end. A Rex call may outlive its context by
+// rex.CancelGrace, so a step that ends in one keeps that grace before the
+// next step's share.
+type injectDeadlines struct {
+	write    time.Time // observing before the write, and the write
+	confirm  time.Time // confirming and cleaning up after it
+	record   time.Time // logging the attempt (recordInjectFor at most)
+	escalate time.Time // the unsupervised stuck check (escalateFor at most)
+}
+
+func (e Env) injectDeadlines(end time.Time) injectDeadlines {
+	var by injectDeadlines
+	by.escalate = end.Add(-rex.CancelGrace)
+	by.record = end.Add(-escalateFor)
+	by.confirm = by.record.Add(-recordInjectFor - rex.CancelGrace)
+	by.write = by.confirm.Add(-e.confirmBudget() - rex.CancelGrace)
+	return by
+}
+
+func earlier(a, b time.Time) time.Time {
+	if b.Before(a) {
+		return b
+	}
+	return a
+}
 
 // recordInject logs attempt a in h's inject history under h's ledger lock,
 // which forgetting h takes, and only while h is still the occupant the
 // attempt saw: holding the lease it rang (rang), or, when it found none,
 // running nowhere still. An attempt that outlived its occupant (the handle
-// forgotten meanwhile) leaves nothing for the handle's next holder. It
-// reports whether the history now says what a reader needs: false only when
-// the lock or the write failed for an occupant still there.
-func (e Env) recordInject(ctx context.Context, h core.Handle, rang *agent, a core.Attempt) bool {
-	lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordInjectFor)
+// forgotten meanwhile) leaves nothing for the handle's next holder. It waits
+// for the lock recordInjectFor at most, and never past by. It reports
+// whether the history now says what a reader needs: false only when the
+// lock or the write failed for an occupant still there.
+func (e Env) recordInject(ctx context.Context, h core.Handle, rang *agent, a core.Attempt, by time.Time) bool {
+	lctx, cancel := context.WithDeadline(context.WithoutCancel(ctx), earlier(time.Now().Add(recordInjectFor), by))
 	defer cancel()
 	unlock, err := e.Store.LockLedger(lctx, h)
 	if err != nil {
@@ -243,13 +298,24 @@ func (e Env) inject(ctx context.Context, r InjectRequest, rec agent) core.Outcom
 	if err := e.Rex.Write(ctx, rec.BlockID, bracketedPasteStart+doorbell+bracketedPasteEnd+"\r"); err != nil {
 		return rexOutcome(err)
 	}
-	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), e.confirmBudget())
+	cctx, cancel := context.WithDeadline(context.WithoutCancel(ctx), e.confirmBy(ctx))
 	defer cancel()
 	o := e.confirm(cctx, rec, doorbell, pre)
 	if o.Progress == core.Accepted {
 		e.markAnnounced(cctx, r.Root, rec, admittedIDs(wake))
 	}
 	return o
+}
+
+// confirmBy is when confirming a write made under ctx must end: on a
+// context of its own, so a slow observation cannot leave a doorbell in the
+// box uncleaned, and confirmBudget after the write's own deadline (the
+// write may have taken until then, and rex.CancelGrace past it).
+func (e Env) confirmBy(ctx context.Context) time.Time {
+	if d, ok := ctx.Deadline(); ok {
+		return d.Add(rex.CancelGrace + e.confirmBudget())
+	}
+	return time.Now().Add(e.confirmBudget())
 }
 
 type confirmBaseline struct {

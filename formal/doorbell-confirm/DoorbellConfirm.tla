@@ -3,7 +3,7 @@
  * Formal TLA+ model of corex's Doorbell Inject, Hook Turn Ledger,
  * and Watchdog Confirmation protocol.
  *
- * Sync commit: aa0ea94cc422fc5952d0d6f3a6c3d914b95c6cb1
+ * Sync commit: b59aa910989d445fc5a3a42a0b64a93d75d39db1
  *
  * Covered Go implementation:
  *   - internal/core/inject.go       (DecideWrite, decideWriteBox, Confirmation.Confirmed, DecideConfirm)
@@ -34,19 +34,19 @@
  *     (codex.toml wrap_margin) cannot tell it from an edit: MayHoldDoorbell
  *     without OursInBox. Every fence still treats the box as ours
  *     (Confirmation.MayRemain), but nothing erases it: confirm returns
- *     not_submitted with KeepPending (core/inject.go:221-222, app/inject.go:470-472)
- *     and clearLeftover keeps the record and goes on (app/inject.go:331-333).
+ *     not_submitted with KeepPending (core/inject.go:221-222, app/inject.go:539-541)
+ *     and clearLeftover keeps the record and goes on (app/inject.go:400-402).
  * The ambiguity is chosen when the doorbell is written (AmbiguousWraps) and
  * holds while it stays in the box (no pane resize while it sits).
  *
  * Indivisible RPC / step boundaries modeled faithfully:
- *   - clearLeftover calls eraseIfOurs (app/inject.go:319-376):
+ *   - clearLeftover calls eraseIfOurs (app/inject.go:388-445):
  *       1) inspectBox(CaptureVT) + OursInBox (InjClearLeftoverCapture); a MayHoldDoorbell box
  *          that is not OursInBox keeps Pending and goes on to assessActivity (injPC = "assess")
  *       2) SendKeys("ctrl+u") (InjEraseSendKeys) — derives erasedUserDraft from actual box at keypress
  *       3) CaptureVT verification (InjEraseVerify / InjEraseVerifyCaptureFail -> rex_error /
  *          InjEraseVerifyInterrupted -> cleanup_unverified) — clears Pending only when box verified empty
- *   - confirm-timeout cleanup calls inspectBox -> DecideConfirm -> eraseIfOurs (app/inject.go:445-475):
+ *   - confirm-timeout cleanup calls inspectBox -> DecideConfirm -> eraseIfOurs (app/inject.go:514-544):
  *       1) timeout inspectBox + DecideConfirm (InjConfirmTimeoutCapture -> pre_erase_timeout on
  *          ClearOurText, or not_submitted with Pending kept on KeepPending)
  *       2) immediate pre-erase inspectBox + OursInBox (InjPreEraseTimeoutCapture -> erase_timeout,
@@ -72,7 +72,7 @@
  *   - Watchdog & Inject stuck-delivery escalation cover both supervised non-stealth peers
  *     (role = "worker", via watchPeer -> report) and Stealth/unsupervised roles (role = "stealth",
  *     personal/consultant, via watchStuckDelivery + checkUnsupervisedStuck -> desktop alert +
- *     LockHealth Episode dedup, app/watchdog.go:44-82, 638-779, app/inject.go:43), including persistence
+ *     LockHealth Episode dedup, app/watchdog.go:44-82, 651-804, app/inject.go:75), including persistence
  *     or send failure retries (WatchdogReportFail).
  *)
 
@@ -105,7 +105,7 @@ VARIABLES
 
     \* External environment & terminal state
     unread,            \* BOOLEAN: wake-eligible admitted unread mail waits (len(wakeEligible(admit())) > 0);
-                       \* passive-only non-urgent unread mail abstracts to unread = FALSE (inject.go:194-201)
+                       \* passive-only non-urgent unread mail abstracts to unread = FALSE (inject.go:252-259)
     box,               \* "empty" | "user_draft" | "ours" | "missing"
     oursAmbiguous,     \* BOOLEAN: box = "ours" holds MayHoldDoorbell but not OursInBox (never erased)
     oscWorking,        \* BOOLEAN: OSC 7501 state == working
@@ -224,7 +224,7 @@ IsStuck ==
        \/ /\ lastOutcome = "failed"
           /\ lastCode = "doorbell_too_wide"
 
-\* internal/app/watchdog.go:44-82, 136-201, 638-779 & internal/app/inject.go:43:
+\* internal/app/watchdog.go:44-82, 136-204, 651-804 & internal/app/inject.go:75:
 \* Both supervised workers (watchPeer -> report) and Stealth/unsupervised roles
 \* (watchStuckDelivery + checkUnsupervisedStuck -> desktop alert + Episode dedup)
 \* escalate IsStuck without touching backed working turns.
@@ -237,8 +237,8 @@ Resolved ==
     \/ wdReported
 
 \* amq wake --retry-until injected re-calls the injector while it reports deferred
-\* (docs/design.md:158; internal/amq/lifecycle.go:23-25). A failed or uncertain outcome is
-\* terminal for the unchanged cohort until new mail arrives (docs/design.md:1491; `amq wake --help`),
+\* (docs/design.md:158; internal/amq/lifecycle.go:29-31). A failed or uncertain outcome is
+\* terminal for the unchanged cohort until new mail arrives (docs/design.md:1497; `amq wake --help`),
 \* and that includes an injector that exits without a progress marker or is killed at
 \* --inject-timeout (amq internal/cli/wake.go classifyInjectViaResult, injectVia,
 \* isTerminalInjectorOutcome). The model's one cohort never gains new mail, so amqTerminal stays set.
@@ -344,10 +344,10 @@ Init ==
 \* Injector actions (internal/app/inject.go & internal/core/inject.go)
 \* ---------------------------------------------------------------------------
 
-\* Step 1 of clearLeftover -> eraseIfOurs — internal/app/inject.go:319-361 (CaptureVT + OursInBox).
+\* Step 1 of clearLeftover -> eraseIfOurs — internal/app/inject.go:388-430 (CaptureVT + OursInBox).
 \* If OursInBox matches, transitions to erase_leftover; SendKeys("ctrl+u") is a separate Rex RPC.
 \* A box that may still hold the doorbell but is not OursInBox (oursAmbiguous) is left alone with
-\* its Pending kept, and inject goes on to assessActivity (inject.go:331-333, 157).
+\* its Pending kept, and inject goes on to assessActivity (inject.go:400-402, 215).
 \* Otherwise leaves the box untouched and clears Pending.
 InjClearLeftoverCapture ==
     /\ AmqCallsInjector
@@ -369,7 +369,7 @@ InjClearLeftoverCapture ==
         erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
        >>
 
-\* Step 2 of eraseIfOurs (shared by clearLeftover and confirm-timeout) — internal/app/inject.go:362 (SendKeys("ctrl+u")).
+\* Step 2 of eraseIfOurs (shared by clearLeftover and confirm-timeout) — internal/app/inject.go:431 (SendKeys("ctrl+u")).
 \* Derives erasedUserDraft directly from the actual terminal box when ctrl+u arrives.
 InjEraseSendKeys ==
     /\ injPC \in {"erase_leftover", "erase_timeout"}
@@ -385,7 +385,7 @@ InjEraseSendKeys ==
         falseAccepted, seqRegressed, wdFalseWorking
        >>
 
-\* Step 2 failure — internal/app/inject.go:362-364 (SendKeys fails -> rex_error, Pending kept).
+\* Step 2 failure — internal/app/inject.go:431-433 (SendKeys fails -> rex_error, Pending kept).
 InjEraseSendKeysFail ==
     /\ faultsLeft > 0
     /\ injPC \in {"erase_leftover", "erase_timeout"}
@@ -400,7 +400,7 @@ InjEraseSendKeysFail ==
         erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
        >>
 
-\* Step 3 of eraseIfOurs — internal/app/inject.go:368-375, 334, 474 (CaptureVT verification + ClearPending).
+\* Step 3 of eraseIfOurs — internal/app/inject.go:437-444, 403, 543 (CaptureVT verification + ClearPending).
 \* Only clears Pending if detect's Verdict.Box == BoxEmpty; otherwise returns deferred/cleanup_unverified with Pending kept.
 InjEraseVerify ==
     /\ injPC \in {"verify_erase_leftover", "verify_erase_timeout"}
@@ -425,7 +425,7 @@ InjEraseVerify ==
         erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
        >>
 
-\* Step 3 failure A — internal/app/inject.go:368-371, 455-457 (CaptureVT RPC fails during erase verify -> rex_error, Pending kept).
+\* Step 3 failure A — internal/app/inject.go:437-440, 524-526 (CaptureVT RPC fails during erase verify -> rex_error, Pending kept).
 InjEraseVerifyCaptureFail ==
     /\ faultsLeft > 0
     /\ injPC \in {"verify_erase_leftover", "verify_erase_timeout"}
@@ -440,7 +440,7 @@ InjEraseVerifyCaptureFail ==
         erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
        >>
 
-\* Step 3 failure B — internal/app/inject.go:365-367 (sleep wait interrupted by ctx.Done() -> cleanup_unverified, Pending kept).
+\* Step 3 failure B — internal/app/inject.go:434-436 (sleep wait interrupted by ctx.Done() -> cleanup_unverified, Pending kept).
 InjEraseVerifyInterrupted ==
     /\ faultsLeft > 0
     /\ injPC \in {"verify_erase_leftover", "verify_erase_timeout"}
@@ -455,7 +455,7 @@ InjEraseVerifyInterrupted ==
         erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
        >>
 
-\* internal/app/inject.go:157-174 (assessActivity(FullScreen) + DecideWrite; captures baseline before admit).
+\* internal/app/inject.go:215-232 (assessActivity(FullScreen) + DecideWrite; captures baseline before admit).
 \* Runs on a fresh attempt with no Pending, or right after clearLeftover kept an ambiguous
 \* doorbell's Pending (injPC = "assess"), in which case the same inject call goes on whatever
 \* the mailbox did meanwhile.
@@ -482,7 +482,7 @@ InjAssessReady ==
         erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
        >>
 
-\* internal/app/inject.go:175-201 (admitMailWithHeld + intersectUnread + wakeEligible finds 0 wake-eligible unread -> Accepted/nothing_unread with NO Pending and NO PTY write)
+\* internal/app/inject.go:233-259 (admitMailWithHeld + intersectUnread + wakeEligible finds 0 wake-eligible unread -> Accepted/nothing_unread with NO Pending and NO PTY write)
 InjAdmitEmpty ==
     /\ injPC = "admit"
     /\ ~unread
@@ -497,7 +497,7 @@ InjAdmitEmpty ==
         erasedUserDraft, seqRegressed, wdFalseWorking
        >>
 
-\* internal/app/inject.go:175-193 (admitMailWithHeld fails reading inbox -> Deferred/inbox_unreadable, or any held waking reminder settling -> Deferred/reminder_settling even in mixed cohorts, with NO Pending and NO PTY write)
+\* internal/app/inject.go:233-251 (admitMailWithHeld fails reading inbox -> Deferred/inbox_unreadable, or any held waking reminder settling -> Deferred/reminder_settling even in mixed cohorts, with NO Pending and NO PTY write)
 InjAdmitFail ==
     /\ faultsLeft > 0
     /\ injPC = "admit"
@@ -512,7 +512,7 @@ InjAdmitFail ==
         erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
        >>
 
-\* internal/app/inject.go:175-211 (admitMailWithHeld + wakeEligible returns non-empty wake-eligible IDs;
+\* internal/app/inject.go:233-269 (admitMailWithHeld + wakeEligible returns non-empty wake-eligible IDs;
 \* core.Doorbell, a pure function of the cohort and the drain command, renders the text before SetPending).
 \* When no form fits DoorbellMax (internal/core/mail_sentence.go:174-184; invalid_doorbell has the
 \* same shape) the attempt is Failed/doorbell_too_wide: nothing typed, no Pending, mail left unread.
@@ -535,7 +535,7 @@ InjAdmitNonEmpty ==
         erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
        >>
 
-\* internal/app/inject.go:214-216 (Store.SetPending succeeds -> Pending recorded before write-boundary check)
+\* internal/app/inject.go:272-274 (Store.SetPending succeeds -> Pending recorded before write-boundary check)
 InjSetPending ==
     /\ injPC = "set_pending"
     /\ pending' = TRUE
@@ -548,7 +548,7 @@ InjSetPending ==
         erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
        >>
 
-\* internal/app/inject.go:214-216 (Store.SetPending fails -> Deferred/state_unwritable with NO Pending and NO PTY write)
+\* internal/app/inject.go:272-274 (Store.SetPending fails -> Deferred/state_unwritable with NO Pending and NO PTY write)
 InjSetPendingFail ==
     /\ faultsLeft > 0
     /\ injPC = "set_pending"
@@ -563,7 +563,7 @@ InjSetPendingFail ==
         erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
        >>
 
-\* internal/app/inject.go:221-237 (write-boundary re-check aborts before typing)
+\* internal/app/inject.go:279-295 (write-boundary re-check aborts before typing)
 InjWriteBoundaryAbort ==
     /\ injPC = "pre_write"
     /\ LET act == AssessActivity IN
@@ -579,7 +579,7 @@ InjWriteBoundaryAbort ==
         erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
        >>
 
-\* internal/app/inject.go:221-245 (refresh baseline + Rex.Write bracketed paste + \r).
+\* internal/app/inject.go:279-303 (refresh baseline + Rex.Write bracketed paste + \r).
 \* Whether the renderer wraps the doorbell where OursInBox cannot hold is the pane's (AmbiguousWraps).
 InjWriteDoorbell ==
     /\ injPC = "pre_write"
@@ -601,7 +601,7 @@ InjWriteDoorbell ==
         erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
        >>
 
-\* internal/app/inject.go:240-242 (Rex.Write fails -> rex_error, Pending kept)
+\* internal/app/inject.go:298-300 (Rex.Write fails -> rex_error, Pending kept)
 InjWriteDoorbellFail ==
     /\ faultsLeft > 0
     /\ injPC = "pre_write"
@@ -618,7 +618,7 @@ InjWriteDoorbellFail ==
         erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
        >>
 
-\* internal/app/inject.go:402-417 (confirm poll branch 1: causal hook turn-ledger edge + live surface fence;
+\* internal/app/inject.go:471-486 (confirm poll branch 1: causal hook turn-ledger edge + live surface fence;
 \* the fence reads MayHoldDoorbell, so an ambiguous "ours" holds it off like an unambiguous one)
 InjConfirmPollTurnSeq ==
     /\ injPC = "confirming"
@@ -640,7 +640,7 @@ InjConfirmPollTurnSeq ==
         erasedUserDraft, seqRegressed, wdFalseWorking
        >>
 
-\* internal/app/inject.go:418-433 (confirm poll branch 2: causal OSC rising edge + live surface fence on MayHoldDoorbell)
+\* internal/app/inject.go:487-502 (confirm poll branch 2: causal OSC rising edge + live surface fence on MayHoldDoorbell)
 InjConfirmPollOSCRise ==
     /\ injPC = "confirming"
     /\ OSCPresent /\ oscWorking /\ ~preOSCWorking
@@ -661,7 +661,7 @@ InjConfirmPollOSCRise ==
         erasedUserDraft, seqRegressed, wdFalseWorking
        >>
 
-\* internal/app/inject.go:434-443 (confirm poll branch 3: two-empty-box fallback when ~PreOSCReports or PreOSCWorking)
+\* internal/app/inject.go:503-512 (confirm poll branch 3: two-empty-box fallback when ~PreOSCReports or PreOSCWorking)
 InjConfirmPollEmptyBox ==
     /\ injPC = "confirming"
     /\ (~preOSCReports \/ preOSCWorking)
@@ -686,17 +686,17 @@ InjConfirmPollEmptyBox ==
         erasedUserDraft, seqRegressed, wdFalseWorking
        >>
 
-\* internal/app/inject.go:445-475 & internal/core/inject.go:217-240 (confirm timeout -> live capture -> DecideConfirm).
+\* internal/app/inject.go:514-544 & internal/core/inject.go:217-240 (confirm timeout -> live capture -> DecideConfirm).
 \* If box = "ours" with OursInBox (ClearOurText), enters pre_erase_timeout where eraseIfOurs re-verifies
 \* immediately before ctrl+u. If it is ours only by MayHoldDoorbell (KeepPending), the attempt is
-\* not_submitted, nothing is erased, and Pending stays (inject.go:470-472).
+\* not_submitted, nothing is erased, and Pending stays (inject.go:539-541).
 InjConfirmTimeoutCapture ==
     /\ injPC = "confirming"
     /\ ~(EffectiveTurnSeq > preTurnSeq /\ box /= "ours")
     /\ ~(OSCPresent /\ oscWorking /\ ~preOSCWorking /\ box /= "ours")
     /\ ~((~preOSCReports \/ preOSCWorking) /\ box = "empty" /\ empties < 2)
     /\ CASE box = "ours" /\ ~oursAmbiguous ->
-            \* DecideConfirm -> ClearOurText; enters eraseIfOurs fresh pre-erase capture (inject.go:454-455)
+            \* DecideConfirm -> ClearOurText; enters eraseIfOurs fresh pre-erase capture (inject.go:523-524)
             /\ injPC' = "pre_erase_timeout"
             /\ ResetConfirmLocals
             /\ UNCHANGED <<pending, lastOutcome, lastCode, stuckElapsed, falseAccepted>>
@@ -732,7 +732,7 @@ InjConfirmTimeoutCapture ==
         erasedUserDraft, seqRegressed, wdFalseWorking
        >>
 
-\* internal/app/inject.go:355-361, 454-475 (eraseIfOurs immediate pre-erase CaptureVT + OursInBox).
+\* internal/app/inject.go:424-430, 523-544 (eraseIfOurs immediate pre-erase CaptureVT + OursInBox).
 \* If box still holds ours, proceeds directly to SendKeys("ctrl+u"); if the user typed a draft
 \* or the box emptied since InjConfirmTimeoutCapture, aborts with zero keystrokes and re-classifies
 \* conservatively (EmptiedTwice cleared) before dropping Pending; a box ours only by
@@ -762,7 +762,7 @@ InjPreEraseTimeoutCapture ==
         erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
        >>
 
-\* internal/app/inject.go:355-358 (eraseIfOurs pre-erase CaptureVT fails -> rex_error, Pending retained)
+\* internal/app/inject.go:424-427 (eraseIfOurs pre-erase CaptureVT fails -> rex_error, Pending retained)
 InjPreEraseTimeoutCaptureFail ==
     /\ faultsLeft > 0
     /\ injPC = "pre_erase_timeout"
@@ -777,7 +777,7 @@ InjPreEraseTimeoutCaptureFail ==
         erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
        >>
 
-\* internal/app/inject.go:445-449 (confirm final CaptureVT fails -> rex_error, Pending retained)
+\* internal/app/inject.go:514-518 (confirm final CaptureVT fails -> rex_error, Pending retained)
 InjConfirmCaptureFail ==
     /\ faultsLeft > 0
     /\ injPC = "confirming"
@@ -1030,7 +1030,7 @@ ClockAdvanceStuckFor ==
         erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
        >>
 
-\* internal/app/watchdog.go:44-82, 136-201, 558-584, 638-779 & internal/app/inject.go:43 & internal/core/watchdog.go:58-83
+\* internal/app/watchdog.go:44-82, 136-204, 563-589, 651-804 & internal/app/inject.go:75 & internal/core/watchdog.go:64-104
 \* Escalates stuck delivery for both supervised non-stealth peers (orchestrator/other-family/desktop)
 \* and Stealth/unsupervised roles (desktop + LockHealth Episode dedup from watchdog and Inject).
 \* IsStuck reads lastOutcome, the attempt just made; the code reads it from the inject history,
@@ -1051,7 +1051,7 @@ WatchdogReport ==
         erasedUserDraft, falseAccepted, seqRegressed
        >>
 
-\* internal/app/watchdog.go:576-582, 772-777 (watchdog report sendSystem or PutEpisode fails; retried on next tick)
+\* internal/app/watchdog.go:581-587, 797-802 (watchdog report sendSystem or PutEpisode fails; retried on next tick)
 WatchdogReportFail ==
     /\ WatchdogEligible
     /\ IsStuck
@@ -1173,7 +1173,7 @@ TurnSeqMonotonic == ~seqRegressed
 
 WatchdogRespectsBackedWorking == ~wdFalseWorking
 
-\* internal/app/inject.go:203-211 & docs/design.md:1530-1534: when no form of the
+\* internal/app/inject.go:261-269 & docs/design.md:1536-1541: when no form of the
 \* doorbell fits one row, the injector types nothing and records no Pending.
 NoDoorbellTypedWhenNoneFits == ~doorbellFits => (box /= "ours" /\ ~pending)
 
@@ -1181,7 +1181,7 @@ NoDoorbellTypedWhenNoneFits == ~doorbellFits => (box /= "ours" /\ ~pending)
 \* (recordTurn, the Stop gate, stampHandBack, healTurnIdleCAS): Seq never decreases.
 TurnSeqNeverDecreases == [][turnSeq' >= turnSeq]_turnSeq
 
-\* internal/app/inject.go:331-333, 355-362 & internal/core/inject.go:217-240: a box that holds our
+\* internal/app/inject.go:400-402, 424-431 & internal/core/inject.go:217-240: a box that holds our
 \* doorbell only by MayHoldDoorbell (not OursInBox) never receives ctrl+u; clearLeftover, the confirm
 \* timeout, and the pre-erase recheck all leave it in place with its Pending kept.
 NeverEraseAmbiguous == [][~(InjEraseSendKeys /\ box = "ours" /\ oursAmbiguous)]_vars
