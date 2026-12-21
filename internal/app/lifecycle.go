@@ -275,12 +275,14 @@ func (e Env) settleDeparture(ctx context.Context, left agent) {
 // one departure do not interleave, and only for the departure rec read
 // (sameDeparture): a handle taken back, or forgotten and named afresh, since
 // owes nothing for it. The Hub's personal agent is rung after the lock is
-// released.
+// released, and a personal agent's departure rings its Hub's rings it left
+// unread again (strandedRings).
 func (e Env) finishDeparture(ctx context.Context, rec agent) error {
 	ring, err := e.finishDepartureLocked(ctx, rec)
 	if ring != nil {
 		e.ringHub(ctx, *ring)
 	}
+	e.personalMoved(ctx, rec, false)
 	return err
 }
 

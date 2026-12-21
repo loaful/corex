@@ -24,6 +24,9 @@ func attentionWorld(t *testing.T) (Env, core.SessionKey, string) {
 	}
 	add(t, e, seed{Handle: "claude-09", Kind: core.Claude, Role: core.PersonalRole, Server: fakeServer, BlockID: "block:p",
 		SessionID: "session:p", Cwd: hub, AgentPID: os.Getpid(), AdoptedAt: e.Now()})
+	// The Hub's ring reaches only a personal agent whose session policy is
+	// the Hub's.
+	putHub(t, e, "session:p", core.NewHubKey(fakeServer, hub))
 	if err := e.AMQ.EnsureMailbox(context.Background(), e.Paths.Root(), "claude-09"); err != nil {
 		t.Fatal(err)
 	}

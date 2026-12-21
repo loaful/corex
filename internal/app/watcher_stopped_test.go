@@ -186,9 +186,8 @@ func TestAWatcherThatGivesUpIsKeptInTheHub(t *testing.T) {
 			defer close(done)
 			_ = e.WatchSession(ctx, key)
 		}()
-		eventID := hubInboxEventID(rows[0])
 		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(25 * time.Millisecond) {
-			if _, ok, err := e.Store.Notification(eventID); err == nil && ok {
+			if r, ok, err := e.Store.HubRing(rows[0].HubKey, rows[0].Seq, rows[0].DedupeKey); err == nil && ok && r.State() == store.RingDelivered {
 				break
 			}
 		}

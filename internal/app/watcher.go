@@ -49,37 +49,36 @@ type attentionRingState struct {
 	nextTry  time.Time
 }
 
-// attentionRingTracker bounds catch-up ringing retries and backoff per inbox
-// DedupeKey across watcher ticks, and remembers, per Epic session and the
-// Hub inbox its rows are in, the seq through which every attention row
-// needs no more catch-up (its ring recorded, or a row catch-up never
-// rings), so a tick reads only the rows after it. Seqs number one Hub's
-// inbox: an Epic linked to another Hub starts from that inbox's first row.
+// attentionRingTracker bounds a watcher's ringing retries and backoff per
+// inbox DedupeKey across its ticks, and remembers the rows it saw settled
+// (rung, suppressed, or silent), so a tick behind a row still owed a ring
+// does not read their records again. The Hub's ring store keeps the seq
+// through which every row is settled (store.HubRingMeta).
 type attentionRingTracker struct {
 	rows    map[string]attentionRingState
-	settled map[attentionInbox]int64
+	settled map[string]struct{}
 }
-
-// attentionInbox is one Epic session's rows in one Hub's inbox.
-type attentionInbox struct{ hub, session string }
 
 func newAttentionRingTracker() *attentionRingTracker {
-	return &attentionRingTracker{rows: map[string]attentionRingState{}, settled: map[attentionInbox]int64{}}
+	return &attentionRingTracker{rows: map[string]attentionRingState{}, settled: map[string]struct{}{}}
 }
 
-// settledThrough is the seq through which in's attention rows need no
-// catch-up, 0 when none is known.
-func (t *attentionRingTracker) settledThrough(in attentionInbox) int64 {
+// settledRow reports whether the row of key was seen settled.
+func (t *attentionRingTracker) settledRow(key string) bool {
 	if t == nil {
-		return 0
+		return false
 	}
-	return t.settled[in]
+	_, ok := t.settled[key]
+	return ok
 }
 
-func (t *attentionRingTracker) settle(in attentionInbox, seq int64) {
-	if t != nil && seq > t.settled[in] {
-		t.settled[in] = seq
+// settle marks the row of key settled, its backoff cleared.
+func (t *attentionRingTracker) settle(key string) {
+	if t == nil {
+		return
 	}
+	delete(t.rows, key)
+	t.settled[key] = struct{}{}
 }
 
 func (t *attentionRingTracker) canTry(key string, now time.Time) bool {
@@ -114,13 +113,6 @@ func (t *attentionRingTracker) recordFailure(key string, now time.Time) {
 	t.rows[key] = st
 }
 
-func (t *attentionRingTracker) clear(key string) {
-	if t == nil {
-		return
-	}
-	delete(t.rows, key)
-}
-
 func (t *attentionRingTracker) prune(active map[string]struct{}) {
 	if t == nil {
 		return
@@ -132,28 +124,9 @@ func (t *attentionRingTracker) prune(active map[string]struct{}) {
 	}
 }
 
-// isCatchUpAttentionSubject reports whether subject belongs to the new
-// attention subjects eligible for bounded watcher catch-up ringing. Legacy
-// subjects (waiting_on_the_human, lead_departed) are never swept, and a row
-// the Hub's bell keeps silent (guard_denied) is never rung by any path
-// (rings).
-func isCatchUpAttentionSubject(subject string) bool {
-	if strings.HasPrefix(subject, attentionLeadFlagPfx) {
-		return true
-	}
-	switch subject {
-	case attentionStopThrash, attentionLeadStalled, attentionLeadError, attentionLeadLimit, attentionWatcherStopped:
-		return true
-	}
-	return false
-}
-
-// ringTracked rings x while respecting tracker's retry bound and backoff;
-// when tracker is nil, it falls back to ringHub directly.
+// ringTracked rings x, an entry a watcher just kept, while respecting
+// tracker's retry bound and backoff; with no tracker it rings once.
 func (e Env) ringTracked(ctx context.Context, x store.HubInboxEntry, tracker *attentionRingTracker) {
-	if x.HubKey == "" || x.Seq == 0 {
-		return
-	}
 	if tracker == nil {
 		e.ringHub(ctx, x)
 		return
@@ -162,13 +135,13 @@ func (e Env) ringTracked(ctx context.Context, x store.HubInboxEntry, tracker *at
 	if !tracker.canTry(x.DedupeKey, now) {
 		return
 	}
-	res, err := e.ringHubStatus(ctx, x)
-	if err == nil && (res.Status == NotifyNotified || res.Status == ringSilent) {
-		tracker.clear(x.DedupeKey)
-		return
-	}
+	o, err := e.ringFresh(ctx, x)
 	if err != nil {
 		fmt.Fprintf(Diagnostics, "ring the Hub's personal agent for inbox entry %d: %v\n", x.Seq, err)
+	}
+	if o.settled() {
+		tracker.settle(x.DedupeKey)
+		return
 	}
 	tracker.recordFailure(x.DedupeKey, now)
 }
@@ -473,7 +446,7 @@ func (e Env) watchOnceWithTracker(ctx context.Context, key core.SessionKey, keep
 	// Failures in the new lead-turn and catch-up paths are isolated from
 	// watchGiveUp and from the existing member-wait path above.
 	e.watchLeadTurnAttention(ctx, key, tracker)
-	e.catchUpAttentionRings(ctx, key, tracker)
+	e.catchUpHubRings(ctx, key, tracker)
 	return attErr
 }
 
@@ -580,10 +553,10 @@ func (e Env) watchLeadTurnAttention(ctx context.Context, key core.SessionKey, tr
 	}
 }
 
-// catchUpAttentionRings rings this active Epic's un-rung new attention rows
-// (rows whose first ring found no live personal agent), skipping recorded notifications BEFORE
-// calling ringHubStatus, with bounded retries and exponential backoff.
-func (e Env) catchUpAttentionRings(ctx context.Context, key core.SessionKey, tracker *attentionRingTracker) {
+// catchUpHubRings sweeps this active Epic's Hub (sweepHub): every entry
+// still owed a ring there, of any open Epic of the Hub, with bounded retries
+// and exponential backoff.
+func (e Env) catchUpHubRings(ctx context.Context, key core.SessionKey, tracker *attentionRingTracker) {
 	if err := e.refuseClosed(key.SessionID); err != nil {
 		if !isEpicClosedRefusal(err) {
 			fmt.Fprintf(Diagnostics, "catch-up ring close check for %s: %v\n", key.SessionID, err)
@@ -595,41 +568,7 @@ func (e Env) catchUpAttentionRings(ctx context.Context, key core.SessionKey, tra
 		fmt.Fprintf(Diagnostics, "catch-up ring hub lookup for %s: %v\n", key.SessionID, err)
 		return
 	}
-	if hub == "" {
-		return
+	if err := e.sweepHub(ctx, hub, tracker); err != nil {
+		fmt.Fprintf(Diagnostics, "catch-up ring sweep of %s: %v\n", hub, err)
 	}
-	// A recorded ring stays recorded, so the rows through the last tick's
-	// settled seq are not read again.
-	inbox := attentionInbox{hub: hub.Dir(), session: key.SessionID}
-	entries, _, err := e.Store.QueryHubInbox(hub.Dir(), store.HubInboxQuery{Since: tracker.settledThrough(inbox), Epic: key.SessionID, Kind: store.InboxAttention})
-	if err != nil {
-		fmt.Fprintf(Diagnostics, "catch-up ring inbox read for %s: %v\n", key.SessionID, err)
-		return
-	}
-	active := map[string]struct{}{}
-	settled := true // every row read so far needs no more catch-up
-	for _, x := range entries {
-		if !isCatchUpAttentionSubject(x.Subject) || x.HubKey == "" || x.Seq == 0 || x.DedupeKey == "" {
-			if settled {
-				tracker.settle(inbox, x.Seq)
-			}
-			continue
-		}
-		if _, recorded, err := e.Store.Notification(hubInboxEventID(x)); err != nil {
-			settled = false
-			active[x.DedupeKey] = struct{}{}
-			fmt.Fprintf(Diagnostics, "catch-up ring notification check for inbox entry %d: %v\n", x.Seq, err)
-			continue
-		} else if recorded {
-			tracker.clear(x.DedupeKey)
-			if settled {
-				tracker.settle(inbox, x.Seq)
-			}
-			continue
-		}
-		settled = false
-		active[x.DedupeKey] = struct{}{}
-		e.ringTracked(ctx, x, tracker)
-	}
-	tracker.prune(active)
 }

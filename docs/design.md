@@ -2126,7 +2126,9 @@ Overridable with `COREX_HOME` (tests use a temporary directory).
 │       ├── provenance/pending/<token>.id   write-once message id bound to that pending token (removed on commit)
 │       ├── quarantine/<handle>/<msg_id>.md (+ .json reason)  mail the gateway took out of an inbox
 │       ├── notifications/<sha256(event id)>.json  the doorbell hub notify sent for an event (dedup)
-│       ├── notifications.lock      held while hub notify looks up and sends one event
+│       ├── notifications.lock      held while hub notify, or the Hub's ring, looks up and sends one event
+│       ├── hub-ring/<sha256(hub_key)[:16]>/meta.json  the Hub's ring store: cutoff, settled_through
+│       ├── hub-ring/<sha256(hub_key)[:16]>/rings/<sha256(seq, dedupe_key)>.json  one inbox entry's ring: suppressed, or its pinned sends
 │       ├── sessions/<session_id>/view.json  the session's view, written whole by its watcher, with the lead's narrative and progress (epic refresh)
 │       ├── sessions/<session_id>/crew.json  the crew the session works as (agent join CREW, epic open --crew)
 │       ├── sessions/<session_id>/policy.json the session's policy: Hub or Epic, lead_role and lead_handle, external writes (epic open; ME_LANE)
@@ -2486,15 +2488,51 @@ A kind, subject, or state the bell does not name (the older `narrator` and
 `reply` rows) stays silent and is reported. Silent entries stay in the inbox
 for `hub inbox`, `/catchup`, and Her.
 
-Each entry that rings rings the Epic's own personal agent (the lifecycle's
+Each entry that rings mails one personal agent of the Hub once, after
+every lock its producer held is released (`ringEntry`, under
+`notifications.lock`, which `hub notify` holds too). Its candidates are
+the live, placed personal agents whose session policy is the entry's exact
+`hub_key` (a policy-less agent working in the Hub's directory is none), in
+a block Rex shows; it rings the Epic's own (the lifecycle's
 `personal_handle`, else the `preferred_personal` of the Hub's link to the
 Epic; a handle first adopted after the Epic opened, or after the link was
-made, is another agent that took the freed handle) while it is live, else the Hub's personal agent the user spoke to last
-(`ringHub`, through `hub notify`'s path with the entry's dedupe key as its
-event id; the owner is a preference outside the replay record, so a retry
-after the owner left still dedupes), after every lock is released; with
-none live nothing rings, and the inbox keeps the entry. `hub notify` from an
-outside producer never prefers an owner. Lines of the kinds `narrator` and
+made, is another agent that took the freed handle) while it is live, else
+the one the user spoke to last (recency: its last turn start, Antigravity's
+first model call of a turn included, or its lease). With none live nothing
+rings, and the inbox keeps the entry.
+
+The ring is journalled in the Hub's ring store, apart from `hub notify`'s
+`notifications/`, so an outside producer's `--event-id hub-inbox:...`
+neither settles nor blocks it; a record an older version wrote there under
+`hub-inbox:<dedupe_key>` counts as delivered only by its exact identity (the
+entry's `hub:<seq>` ref and Hub). The attempted send, its target pinned
+(handle, lease epoch, server, session, generation, role) with the
+provenance token of its message, is written after the provenance is pended
+and before amq runs; the message id once amq gives it, before the waker.
+A retry of an attempted send reconciles the pinned target only: the
+token's copy in its sent box or inbox, vouched by its provenance, finishes
+it as delivered; anything else is unresolved, reported at each retry, and
+never posted again, since amq may still deliver it. A send whose writer saw
+amq return with no id and no copy, in a scan that read the target's boxes
+and the provenance whole (AMQ.Post returns once amq's process is reaped),
+is marked clean; a scan that could not finish leaves it unresolved. A clean
+send is posted again to its pinned target while that
+lease runs, else to the current choice. A delivered ring whose target's
+lease ended with it unread in `inbox/new` is rung once more for each other
+target when a personal agent arrives in the Hub or departs from it, for an
+Epic neither closed nor closing; the copy left behind stays.
+
+A sweep (`sweepHub`) rings every entry the bell rings for that no ring
+settled, after the store's `cutoff` (the inbox's last seq when the store was
+made, or the seq before a producer's own new entry, so history an older
+version kept is never rung) and its `settled_through`, which advances past
+the leading entries needing nothing more. An entry of a closing Epic is
+skipped, one of a closed Epic suppressed (`epic_closed`), a personal agent's
+own proposal suppressed (`own_proposal`). The Epic's session watcher
+sweeps its Hub each tick with five tries per entry and backoff; a personal
+agent's arrival in the Hub starts a sweep in a process of its own
+(`corex __internal hub-sweep`). `hub notify` from an outside producer never
+prefers an owner. Lines of the kinds `narrator` and
 `reply`, which older versions wrote, still read as they are (their
 `request_hash` ignored); `--kind` takes only the four kinds above.
 
