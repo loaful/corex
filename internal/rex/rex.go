@@ -71,6 +71,12 @@ func versionOf(p string) int {
 	return -1
 }
 
+// CancelGrace bounds how long a call outlives its context: a cancelled rex
+// is killed, and its output, which a wrapper's child may still hold, is
+// waited for at most this long. A caller with a hard deadline (Inject) keeps
+// it in its budget.
+const CancelGrace = 500 * time.Millisecond
+
 func (c Client) run(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {
 	full := []string{"--autostart=false"}
 	if c.Server != "" {
@@ -78,8 +84,7 @@ func (c Client) run(ctx context.Context, stdin []byte, args ...string) ([]byte, 
 	}
 	full = append(full, args...)
 	cmd := exec.CommandContext(ctx, c.Bin, full...)
-	// A cancelled call waits at most this long for rex's output to close.
-	cmd.WaitDelay = 2 * time.Second
+	cmd.WaitDelay = CancelGrace
 	// rex resolves block/window/client targets within the caller's pane scope
 	// when these variables are inherited (in rex 1.0.0-preview.1+, REX_BLOCK
 	// alone narrows cross-session `rex block inspect` / `block call` / `window`

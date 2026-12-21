@@ -77,7 +77,7 @@ func TestNoOccupantWriterOutlivesAForget(t *testing.T) {
 		if _, err := e.announceMail(ctx, stale, HookInput{}, core.PromptSubmitted, nil, true, nil, core.ContextCap); err != nil {
 			t.Fatal(err)
 		}
-		e.recordInject(ctx, h, &stale, core.Attempt{At: e.Now(), Outcome: core.Outcome{Progress: core.Accepted}})
+		e.recordInject(ctx, h, &stale, core.Attempt{At: e.Now(), Outcome: core.Outcome{Progress: core.Accepted}}, time.Now().Add(time.Minute))
 		// The new holder's own identity and lease are all there is.
 		left := slices.DeleteFunc(occupantFiles(t, e, h), func(p string) bool {
 			return retaken && (p == filepath.Join("identities", "claude-05.json") || p == filepath.Join("leases", "claude-05.json"))
