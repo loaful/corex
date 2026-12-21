@@ -1557,8 +1557,14 @@ saved target. Neither is the server endpoint: it is the lease's, because the
 waker's environment is not guaranteed to carry `REX_SERVER`, and a lease can
 move.
 
-`amq wake` is started with `--inject-timeout 10s`; the injector has 5 s to
-observe before the write and `app.ConfirmBudget` after it.
+`amq wake` is started with `--inject-timeout 10s` (`amq.InjectTimeout`). amq
+kills an injector still running then and holds its cohort as failed, even
+after a progress line, so the injector reports within `app.InjectBudget`
+(9 s from its start), leaving 1 s for the process around it. The steps after
+the write keep their share of the budget: `app.ConfirmBudget` (4 s) to
+confirm and clean up, 1 s to log the attempt, and 1 s for the unsupervised
+stuck check. Observing before the write gets the rest (3 s); an observation
+that runs out of it defers, and amq rings again.
 
 ## 6. Lifecycle
 

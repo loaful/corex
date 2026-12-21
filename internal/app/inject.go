@@ -34,19 +34,52 @@ const (
 	pollEvery     = 150 * time.Millisecond
 )
 
+// Inject's deadline. amq wake kills an injector still running at its
+// --inject-timeout (amq.InjectTimeout) and holds the cohort as failed, even
+// after a progress line, so every outcome must be reported, and the process
+// gone, before it.
+const (
+	// InjectBudget bounds one Inject run whole: observing before the write,
+	// typing, confirming and cleaning up, logging the attempt, and the
+	// unsupervised stuck check.
+	InjectBudget = amq.InjectTimeout - injectHeadroom
+	// injectHeadroom is what InjectBudget leaves of amq's timeout for the
+	// rest of the process: starting, loading its environment, printing the
+	// progress line, and exiting.
+	injectHeadroom = time.Second
+	// recordInjectFor bounds taking h's ledger lock to log an attempt.
+	recordInjectFor = time.Second
+	// escalateFor bounds the unsupervised stuck check after the attempt is
+	// logged (checkUnsupervisedStuck): a desktop alert at most.
+	escalateFor = time.Second
+)
+
 // Inject types a doorbell into an agent at rest and confirms it started.
 // Every outcome, including errors, is reported as a progress marker: amq
-// needs one to decide whether to retry.
+// needs one to decide whether to retry. It ends within InjectBudget, or by
+// ctx's deadline when that comes first: observing before the write gets what
+// the steps after it (afterWrite) leave, so a slow observation defers
+// instead of pushing the confirmation past amq's timeout.
 func (e Env) Inject(ctx context.Context, r InjectRequest) core.Outcome {
-	o, rang := e.injectLeased(ctx, r)
+	ctx, cancel := context.WithTimeout(ctx, InjectBudget)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	octx, ocancel := context.WithDeadline(ctx, deadline.Add(-e.afterWrite()))
+	o, rang := e.injectLeased(octx, r)
+	ocancel()
 	e.recordInject(ctx, r.Handle, rang, o) // the log is diagnostic; the marker is the contract
-	e.checkUnsupervisedStuck(ctx, r, o)
+	sctx, scancel := context.WithTimeout(ctx, escalateFor)
+	defer scancel()
+	e.checkUnsupervisedStuck(sctx, r, o)
 	return o
 }
 
-// recordInjectFor bounds taking h's ledger lock to log an attempt, whatever
-// is left of the caller's deadline.
-const recordInjectFor = time.Second
+// afterWrite is the part of Inject's budget kept for the steps after a
+// write: confirming and cleaning up (confirmBudget, on a context of its own
+// from the write on), logging the attempt, and the unsupervised stuck check.
+func (e Env) afterWrite() time.Duration {
+	return e.confirmBudget() + recordInjectFor + escalateFor
+}
 
 // recordInject logs o in h's inject history under h's ledger lock, which
 // forgetting h takes, and only while h is still the occupant the attempt

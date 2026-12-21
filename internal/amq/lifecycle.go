@@ -20,10 +20,15 @@ import (
 	"github.com/loaful/corex/internal/logs"
 )
 
+// InjectTimeout is amq wake's --inject-timeout for the injector: amq kills
+// an injector still running then and holds its cohort as failed, whatever
+// progress line it printed. It leaves the injector room to confirm that the
+// agent started after a typed doorbell; app.InjectBudget fits inside it.
+const InjectTimeout = 10 * time.Second
+
 // WakeArgs is the argv for `amq wake`. --retry-until injected stops
 // re-announcing a cohort once the injector proves acceptance; deferred keeps
-// it on amq's ladder. The inject timeout leaves the injector room to confirm
-// that the agent started after a typed doorbell.
+// it on amq's ladder.
 func (w Waker) WakeArgs() []string {
 	t := w.Target()
 	args := []string{
@@ -37,7 +42,7 @@ func (w Waker) WakeArgs() []string {
 	}
 	return append(args,
 		"--retry-until", t.RetryUntil,
-		"--inject-timeout", "10s",
+		"--inject-timeout", InjectTimeout.String(),
 		"--interrupt-cmd", "none",
 		"--no-self-upgrade",
 	)
