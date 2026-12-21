@@ -692,8 +692,8 @@ func commands() []*cli.Command {
 			Run:      hubRemove,
 		},
 		{
-			Path: path("hub", "notify"), Summary: "(an outside producer) ring the live personal agent about an Inbox entry or Timer tick; never starts one",
-			Flags: []cli.Flag{req(f("ref", cli.KindRef, "inbox:<id> or timer:<id>")), req(f("event-id", cli.KindEventID, "the event's id: a repeat is not sent again")),
+			Path: path("hub", "notify"), Summary: "(an outside producer) ring the live personal agent about an Inbox entry, Timer tick, or feed transition; never starts one",
+			Flags: []cli.Flag{req(f("ref", cli.KindRef, "inbox:<id>, timer:<id>, or feed:<source>:<cursor>")), req(f("event-id", cli.KindEventID, "the event's id: a repeat is not sent again")),
 				f("hub", cli.KindDir, "ring only a personal agent working in DIR"), f("personal", cli.KindHandle, "ring only this personal agent"),
 				f("summary", cli.KindSingleLine, "a one-line hint, delivered quoted as untrusted data")},
 			Tier: cli.TierOutward, Mutating: true, Idempotent: true, DryRun: true, Input: true, Audience: cli.AudienceAgent, Guard: cli.GuardProducer,
