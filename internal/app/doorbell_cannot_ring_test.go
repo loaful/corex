@@ -1,0 +1,59 @@
+package app
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/loaful/corex/internal/core"
+)
+
+// longSelfBin is an install path too long for any form of the doorbell, with
+// no corex on PATH: core.Doorbell refuses it (doorbell_too_wide).
+var longSelfBin = "/opt/" + strings.Repeat("a-very-long-install-directory/", 3) + "corex"
+
+// An unsupervised agent's doorbell that no form fits is told to the user's
+// desktop by the same Inject that failed: amq holds the failed cohort until
+// new mail arrives and an idle agent fires no hook, so nothing would call
+// again to notice (formal/doorbell-confirm FINDINGS.md, Finding 4).
+func TestAnUnsupervisedDoorbellThatCannotRingIsToldAtOnce(t *testing.T) {
+	f := &fakeTerm{state: "idle", submit: true}
+	e := fixture(t, f, "m1")
+	e.SelfBin = longSelfBin
+	var desk []string
+	e.Notify = func(_, text string) { desk = append(desk, text) }
+	o := inject(e)
+	if o.Progress != core.Failed || o.Code != core.CodeDoorbellTooWide || len(f.writes) != 0 {
+		t.Fatalf("setup: inject %+v writes %q, want failed/%s and nothing typed", o, f.writes, core.CodeDoorbellTooWide)
+	}
+	if len(desk) != 1 || !strings.Contains(desk[0], core.CodeDoorbellTooWide) {
+		t.Fatalf("desktop %q, want one alert naming %s", desk, core.CodeDoorbellTooWide)
+	}
+	if o := inject(e); o.Code != core.CodeDoorbellTooWide || len(desk) != 1 {
+		t.Fatalf("a second refusal for the same mail: %+v, desktop %q, want the one alert", o, desk)
+	}
+}
+
+// A lead's watchdog reports a peer's doorbell that cannot ring on its first
+// look after the refusal, with no StuckFor to wait out: no later attempt
+// would come to count it.
+func TestTheWatchdogReportsADoorbellThatCannotRing(t *testing.T) {
+	e, term, orch, s, _ := stuckWorld(t, "", "idle", false)
+	term.rows[block] = 24
+	e.SelfBin = longSelfBin
+	if o := inject(e); o.Progress != core.Failed || o.Code != core.CodeDoorbellTooWide {
+		t.Fatalf("setup: inject %+v, want failed/%s", o, core.CodeDoorbellTooWide)
+	}
+	e.watchdog(context.Background(), orch, s)
+	if len(term.writes) != 0 || len(term.detaches) != 0 || len(term.moves) != 0 {
+		t.Fatalf("acted: %s", acted(term))
+	}
+	inbox := goalInbox(t, e)
+	if len(inbox) != 1 || reported(t, e)[core.ReportUndelivered].IsZero() {
+		t.Fatalf("orchestrator reports: %v, reported %v, want one %s", inbox, reported(t, e), core.ReportUndelivered)
+	}
+	e.watchdog(context.Background(), orch, s)
+	if len(goalInbox(t, e)) != 1 {
+		t.Fatalf("reported again: %v", goalInbox(t, e))
+	}
+}

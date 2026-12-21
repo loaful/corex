@@ -176,7 +176,7 @@ func (e Env) stepPeer(ctx context.Context, orch agent, s Session, rec agent) err
 		ep = core.Episode{ID: fmt.Sprintf("%s-%d", rec.Handle, now.Unix()), Handle: rec.Handle, Block: rec.BlockID, PID: rec.pid(), Session: s.id, StartedAt: now, Reported: map[string]time.Time{}}
 	}
 	obs := core.ActivityObservationFrom(l.activity, e.Now())
-	e.wdLog(orch, rec, "observe", ep.ID, fmt.Sprintf("unread %d, deferred %s since %s, %dx%d owner %q in %q, status %s/%s, box %s", l.unread, l.code, core.Ago(e.Now().Sub(l.since)), l.columns, l.rows, l.owner, l.window, obs.State, obs.Kind, l.box))
+	e.wdLog(orch, rec, "observe", ep.ID, fmt.Sprintf("unread %d, %s %s since %s, %dx%d owner %q in %q, status %s/%s, box %s", l.unread, lastProgress(history), l.code, core.Ago(e.Now().Sub(l.since)), l.columns, l.rows, l.owner, l.window, obs.State, obs.Kind, l.box))
 
 	_, awaiting := l.activity.(core.AwaitingUser)
 	switch {
@@ -192,6 +192,9 @@ func (e Env) stepPeer(ctx context.Context, orch agent, s Session, rec agent) err
 		return e.continueRecovery(ctx, orch, s, rec, &ep, l)
 	}
 	if !core.MayMove(l.code, l.columns, l.rows) {
+		if last := history[len(history)-1]; core.CannotRing(last.Outcome) {
+			return e.report(ctx, orch, s, rec, &ep, core.ReportUndelivered, fmt.Sprintf("No doorbell can be typed on this install (%s: %s), and amq does not ring again until new mail arrives.", last.Code, last.Note), l.lines)
+		}
 		if l.code == core.CodeBoxNotFound {
 			return e.report(ctx, orch, s, rec, &ep, core.ReportBoxNotFound, fmt.Sprintf("Its pane measures %dx%d, large enough, yet doorbells find no input box.", l.columns, l.rows), l.lines)
 		}
@@ -634,12 +637,14 @@ func (e Env) wdLog(orch, rec agent, step, episode, detail string) {
 
 // checkUnsupervisedStuck runs after Env.Inject (outside LockInject) so roles no
 // watchdog supervises (personal, consultant) and handles in sessions
-// without a live lead never starve silently under frozen OSC working or repeated delivery deferrals.
+// without a live lead never starve silently under frozen OSC working,
+// repeated delivery deferrals, or a doorbell that cannot ring. The last is
+// told by this very call: amq does not call again for that mail.
 func (e Env) checkUnsupervisedStuck(ctx context.Context, r InjectRequest, o core.Outcome) {
 	if ctx.Err() != nil {
 		return
 	}
-	if o.Progress == core.Failed || (o.Progress == core.Deferred && o.Code == core.CodeAgentWorking) {
+	if o.Progress == core.Failed && !core.CannotRing(o) || (o.Progress == core.Deferred && o.Code == core.CodeAgentWorking) {
 		return
 	}
 	rec, ok, err := e.agentOf(r.Handle)
@@ -730,7 +735,7 @@ func (e Env) watchStuckDelivery(ctx context.Context, orch agent, rec agent, root
 	if err != nil || !notify {
 		return err
 	}
-	detail := fmt.Sprintf("unread=%d, deferred %s since %s", left, code, core.Ago(e.Now().Sub(since)))
+	detail := fmt.Sprintf("unread=%d, %s %s since %s", left, lastProgress(history), code, core.Ago(e.Now().Sub(since)))
 	e.desktop(ctx, "corex", fmt.Sprintf("%s (%s): mail stuck (%s)", rec.Handle, roleLabel(rec.Role), detail))
 	e.wdLog(orch, rec, "report-desktop", epID, reportCode+": "+detail)
 	return nil
@@ -796,6 +801,15 @@ func (e Env) clearStuckDeliveryEpisode(ctx context.Context, orch agent, rec agen
 	}
 	e.wdLog(orch, rec, "episode-end", ep.ID, "mail delivered")
 	return e.Store.ClearEpisode(rec.BlockID)
+}
+
+// lastProgress is how the last doorbell in history ended, for a stuck
+// report's detail: deferred, or failed for one that cannot ring.
+func lastProgress(history []core.Attempt) core.Progress {
+	if len(history) == 0 {
+		return core.Deferred
+	}
+	return history[len(history)-1].Progress
 }
 
 func stuckReportCode(code string) string {
