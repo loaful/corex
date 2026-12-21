@@ -80,7 +80,7 @@ Re-reading Rex in `finishAdoption` would narrow the gap but cannot close it: a w
 
 ### Replay
 
-- `./formal/adopt-lease-fencing/check.sh formal/adopt-lease-fencing/AdoptLeaseMovedFinish.cfg` exits 1 (TLC exit 12): `Invariant MovedAdoptionNeverFinishesStale is violated`, 1,120 distinct states.
+- `./formal/adopt-lease-fencing/check.sh formal/adopt-lease-fencing/AdoptLeaseMovedFinish.cfg` exits 1 (TLC exit 12): `Invariant MovedAdoptionNeverFinishesStale is violated`, 1,120 distinct states at `d599c49` and 1,126 at `05ad8d2`'s model (`c237d83`), with the same 8-state trace.
 - Trace: `StartAdopt`, `ProbeAdoption`, `CommitAdoption`, `ReconcileLabelStart`, `ReconcileLabelDone`, `OperatorMovesWindow`, `ReconcileFinishAdoption`.
 
 ## Finding 3: `followMoves`' in-layout branch can write a moved lease back to the session its window left
