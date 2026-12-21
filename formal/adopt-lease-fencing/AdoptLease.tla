@@ -3,32 +3,41 @@
 (* Formal model of Identity/Lease invariants (I1-I4) and 3-phase Adopt     *)
 (* (Probe / Commit / Reconcile) in corex.                        *)
 (*                                                                         *)
-(* Sync commit: f50fa2ed428eecf251419fe2f0f6faead47860fc                   *)
-(* ForgetIdentity (two-step forget) re-synced at:                          *)
-(*   968c75b03e0ef960bd4e73164ab018b16716c952                              *)
-(* Covered Go files:                                                       *)
+(* Sync commit: 06b596ae75cd5337138d8db370ec1479fb71b733                   *)
+(* Covered Go files (line anchors at the sync commit):                     *)
 (*   - internal/store/identity.go (PutIdentity, AcquireLease,              *)
 (*     FinishAdoption, ReleaseLease, Moved, ForgetIdentity, Fence.moved)   *)
-(*   - internal/app/adopt.go (Adopt, samePlacement, liveIn, probeAdoption, *)
-(*     commitAdoption, reconcileAdoption, labelPane, stillCommitted,       *)
-(*     admitHeld, finishAdoption)                                          *)
+(*   - internal/app/adopt.go (Adopt :53, samePlacement :95, liveIn :104,   *)
+(*     probeAdoption :193 (ghostReason / movedOut ghosts :297-319),        *)
+(*     commitAdoption :378, admitWithGhostReap :887, sameGhost :874,       *)
+(*     ghostReason :989, movedOut :1079, reconcileAdoption :663,           *)
+(*     labelPane :742, stillCommitted :761, admitHeld :776,                *)
+(*     finishAdoption :800)                                                *)
 (*   - internal/app/incumbent.go (resolveIdentity, heldElsewhere,          *)
 (*     holderGone)                                                         *)
-(*   - internal/app/lifecycle.go (releaseBound, sameBinding, sameLease)    *)
-(*   - internal/app/discovery.go (followMoves)                             *)
+(*   - internal/app/lifecycle.go (releaseBound, sameBinding, sameLease,    *)
+(*     forgetIfOver, forgetIdentity)                                       *)
+(*   - internal/app/discovery.go (followMoves :153)                        *)
 (*                                                                         *)
-(* Concurrency fidelity note on labelPane (adopt.go:31-33,494,552-568):    *)
+(* Window moves (5b3d78c, f520b3d): Rex moving a block's window to another *)
+(* session (OperatorMovesWindow) is apart from the record following it.    *)
+(* Two writers record a move with Store.Moved under LockLifecycle:         *)
+(* followMoves (FollowMovesInLayout; FollowMovedOutProbe/Commit, fenced by *)
+(* samePlacement) and commitAdoption's admitWithGhostReap for a contested  *)
+(* lease Probe found moved out (CommitAdoption, ghostTo).                  *)
+(*                                                                         *)
+(* Concurrency fidelity note on labelPane (adopt.go:34-36,742-756):        *)
 (*   labelPane holds LockPane(block) (not LockLifecycle), checks           *)
-(*   sameBinding(now, c.rec) at :564, and then calls Rex.RenameBlock at    *)
-(*   :567 while still holding LockPane. Two Go realities are modeled:      *)
-(*   1. A competing commitAdoption holds LockLifecycle (:266) and can      *)
+(*   sameBinding(now, c.rec) at :752, and then calls Rex.RenameBlock at    *)
+(*   :755 while still holding LockPane. Two Go realities are modeled:      *)
+(*   1. A competing commitAdoption holds LockLifecycle (:380) and can      *)
 (*      replace the lease while RenameBlock is in flight, so the old       *)
 (*      RenameBlock CAN finish writing late; LockPane serializes the       *)
 (*      replacement's labelPane after it to restore the pane label         *)
-(*      (lockfree_race_test.go:577-623), and finishAdoption (:622) still   *)
-(*      returns errSuperseded.                                             *)
+(*      (TestAReplacementRelabelsAPaneASupersededAdoptionWroteLate), and   *)
+(*      finishAdoption (:800) still returns errSuperseded.                 *)
 (*   2. Rex.RenameBlock errors (Adoption.LabelErr) are nonfatal by design  *)
-(*      (adopt.go:31-33,494,552): adoption still proceeds through          *)
+(*      (adopt.go:34-36,689,742): adoption still proceeds through          *)
 (*      finishAdoption with the previous handle displayed until a later    *)
 (*      rename succeeds. ReconcileLabelDone (success) and                  *)
 (*      ReconcileLabelFail (nonfatal LabelErr) model both outcomes, so     *)
@@ -58,7 +67,9 @@ CONSTANTS
     Procs,        \* e.g. {"p1", "p2"} (OS process incarnations)
     MaxEpoch,     \* e.g. 3
     MaxGen,       \* e.g. 2
-    MaxAttempts   \* e.g. 3 (matches adoptProbes = 3 in adopt.go:71)
+    MaxAttempts,  \* e.g. 3 (matches adoptProbes = 3 in adopt.go:78)
+    ReplayStaleFinish, \* BOOLEAN: track finishes while Rex shows the block elsewhere (Finding 2 replay)
+    ReplayStaleLayout  \* BOOLEAN: let followMoves' in-layout branch use a layout read before the lock (Finding 3 replay)
 
 NONE == "none"
 
@@ -69,26 +80,33 @@ VARIABLES
     leases,               \* [Handles -> [live, block, sess, proc, epoch, srvInst, adopting, labelOK]]
     procAlive,            \* [Procs -> BOOLEAN]
     serverInst,           \* 1..2 (Rex server instance; increments once on ServerRestarts)
-    blockSess,            \* [Blocks -> Sessions] (ground-truth Rex session of each block)
-    paneLock,             \* [Blocks -> Adopters \cup {NONE}] (e.Store.LockPane at adopt.go:555)
+    blockSess,            \* [Blocks -> Sessions] (Rex's truth: the session whose window shows each block)
+    paneLock,             \* [Blocks -> Adopters \cup {NONE}] (e.Store.LockPane at adopt.go:743)
     paneLabel,            \* [Blocks -> Handles \cup {NONE}]
     adopter,              \* [Adopters -> adopter state]
     departSnap,           \* [active, handle, block, proc, epoch, conv] (in-flight SessionEnd / Depart)
     departsDone,          \* 0..1 bound on Depart snapshots
-    movesDone,            \* 0..1 bound on Store.Moved
+    movesDone,            \* 0..1 bound on Rex window moves (OperatorMovesWindow)
     badRelease,           \* Ghost: TRUE if stale-epoch ReleaseLease or mismatched releaseBound succeeded
     stoleLiveInc,         \* Ghost: TRUE if Commit stole a live provably-alive incumbent in another block
     staleEvict,           \* Ghost: TRUE if Commit evicted a newer occupant not matching probe
+    staleGhostMove,       \* Ghost: TRUE if Commit recorded a move for a lease other than the probed one
+    movedOutMisrecorded,  \* Ghost: TRUE if a moved-out record move wrote a session Rex does not show its block in
+    followSnap,           \* [active, snap, to]: followMoves' pre-lock read of a lease whose block left its session
     reapedLiveGhost,      \* Ghost: TRUE if Commit reaped a live ghost on the current Rex server instance
-    supersededLabelStart, \* Ghost: TRUE if labelPane started RenameBlock when !sameBinding at adopt.go:564
-    supersededFinish,     \* Ghost: TRUE if finishAdoption completed when !sameBinding at adopt.go:622
-    staleFinish,          \* Ghost: TRUE if finishAdoption completed after Place/Fence moved
+    supersededLabelStart, \* Ghost: TRUE if labelPane started RenameBlock when !sameBinding at adopt.go:752
+    supersededFinish,     \* Ghost: TRUE if finishAdoption completed when !sameBinding at adopt.go:800-814
+    staleFinish,          \* Ghost: TRUE if finishAdoption completed after the recorded Place/Fence moved
+    finishedAway,         \* Ghost (ReplayStaleFinish): TRUE if finishAdoption completed while Rex showed the
+                          \* block in a session other than the recorded one
+    layoutSnap,           \* [active, sess, blocks] (ReplayStaleLayout): a session layout followMoves read before the lock
+    layoutReverted,       \* Ghost: TRUE if an in-layout write recorded a session Rex no longer shows the block in
     occupant              \* [Handles -> BOOLEAN]: the occupant left state named for h (window notes,
                           \* activity recency, ledger, inject log, titles, turn) that ForgetIdentity removes
 
 vars == <<identities, leases, procAlive, serverInst, blockSess, paneLock, paneLabel, adopter, departSnap,
-          departsDone, movesDone, badRelease, stoleLiveInc, staleEvict, reapedLiveGhost,
-          supersededLabelStart, supersededFinish, staleFinish, occupant>>
+          departsDone, movesDone, badRelease, stoleLiveInc, staleEvict, staleGhostMove, movedOutMisrecorded, followSnap, reapedLiveGhost,
+          supersededLabelStart, supersededFinish, staleFinish, finishedAway, layoutSnap, layoutReverted, occupant>>
 
 -----------------------------------------------------------------------------
 (* Snapshot & matching helpers mirroring Go predicates                     *)
@@ -109,7 +127,7 @@ SnapOf(h) ==
      fenceSess |-> identities[h].fenceSess,
      fenceGen  |-> identities[h].fenceGen]
 
-\* internal/app/lifecycle.go:227 sameBinding + sameLease
+\* internal/app/lifecycle.go:243 sameBinding + :249 sameLease
 SameBinding(h, snap) ==
     /\ snap.present
     /\ h = snap.handle
@@ -119,7 +137,7 @@ SameBinding(h, snap) ==
     /\ leases[h].proc = snap.proc
     /\ identities[h].currentConv = snap.conv
 
-\* internal/app/adopt.go:88 samePlacement (includes ServerInstance)
+\* internal/app/adopt.go:95 samePlacement (includes ServerInstance)
 SamePlacement(h, snap) ==
     /\ SameBinding(h, snap)
     /\ leases[h].sess = snap.sess
@@ -130,13 +148,13 @@ SamePlacement(h, snap) ==
 \* internal/app/adopt.go sameGhost (Role is outside AdoptLease's role-free state)
 SameGhost(h, snap) == SamePlacement(h, snap)
 
-\* internal/app/adopt.go:93 liveIn (returns matching handle or NONE)
+\* internal/app/adopt.go:104 liveIn (returns matching handle or NONE)
 LiveIn(b) ==
     IF \E h \in Handles : leases[h].live /\ leases[h].block = b
     THEN CHOOSE h \in Handles : leases[h].live /\ leases[h].block = b
     ELSE NONE
 
-\* internal/app/incumbent.go:55 resolveIdentity
+\* internal/app/incumbent.go:83 resolveIdentity
 \* 1) Identity containing conv in Sessions; 2) live lease of same proc in block.
 ResolveIdentity(b, p, c) ==
     IF \E h \in Handles : identities[h].exists /\ c \in identities[h].sessions
@@ -145,7 +163,7 @@ ResolveIdentity(b, p, c) ==
          THEN CHOOSE h \in Handles : leases[h].live /\ leases[h].block = b /\ leases[h].proc = p
          ELSE NONE
 
-\* internal/app/incumbent.go:74 heldElsewhere
+\* internal/app/incumbent.go:102 heldElsewhere
 HeldElsewhere(h, p) ==
     /\ h # NONE
     /\ leases[h].live
@@ -157,13 +175,13 @@ FreeHandle ==
     THEN CHOOSE h \in Handles : ~identities[h].exists
     ELSE NONE
 
-\* internal/store/identity.go:134 Fence.moved
+\* internal/store/identity.go:145 Fence.moved
 MovedFenceGen(id, newSess) ==
     IF id.fenceSess # NONE /\ id.fenceSess # newSess
     THEN id.fenceGen + 1
     ELSE id.fenceGen
 
-\* internal/store/identity.go:367-376 AcquireLease epoch computation
+\* internal/store/identity.go:398-404 AcquireLease epoch computation
 NextEpoch(h, p) ==
     LET base == IF identities[h].exists /\ identities[h].lastEpoch > 0
                 THEN identities[h].lastEpoch + 1
@@ -174,13 +192,17 @@ NextEpoch(h, p) ==
             THEN IF leases[h].epoch + 1 > base THEN leases[h].epoch + 1 ELSE base
             ELSE base
 
-\* internal/store/identity.go:255 PutIdentity I1 guard
+\* internal/store/identity.go:289-297 PutIdentity I1 guard
 SessionConflict(targetH, conv) ==
     \E o \in Handles : o # targetH /\ identities[o].exists /\ conv \in identities[o].sessions
 
 -----------------------------------------------------------------------------
 (* Initial state                                                           *)
 -----------------------------------------------------------------------------
+
+NoFollow == [active |-> FALSE, snap |-> NoSnap, to |-> NONE]
+
+NoLayout == [active |-> FALSE, sess |-> NONE, blocks |-> {}]
 
 EmptyId == [exists |-> FALSE, sessions |-> {}, currentConv |-> NONE,
             fenceSess |-> NONE, fenceGen |-> 0, lastEpoch |-> 0]
@@ -198,6 +220,7 @@ InitAdopter(a) ==
      holderSnap |-> NoSnap,
      holderGone |-> FALSE,
      ghostSnap  |-> NoSnap,
+     ghostTo    |-> NONE,
      committed  |-> NoSnap,
      attempts   |-> 0]
 
@@ -217,20 +240,26 @@ Init ==
     /\ badRelease           = FALSE
     /\ stoleLiveInc         = FALSE
     /\ staleEvict           = FALSE
+    /\ staleGhostMove       = FALSE
+    /\ movedOutMisrecorded  = FALSE
+    /\ followSnap           = NoFollow
     /\ reapedLiveGhost      = FALSE
     /\ supersededLabelStart = FALSE
     /\ supersededFinish     = FALSE
     /\ staleFinish          = FALSE
+    /\ finishedAway         = FALSE
+    /\ layoutSnap           = NoLayout
+    /\ layoutReverted       = FALSE
     /\ occupant             = [h \in Handles |-> FALSE]
 
 \* Helper: canonical terminal adopter state (drops transient probe/commit snapshots)
 TermAdopter(a, terminalPC) ==
     [adopter[a] EXCEPT !.pc = terminalPC, !.probedOcc = NoSnap,
                        !.holderSnap = NoSnap, !.holderGone = FALSE,
-                       !.ghostSnap = NoSnap, !.committed = NoSnap, !.attempts = 0]
+                       !.ghostSnap = NoSnap, !.ghostTo = NONE, !.committed = NoSnap, !.attempts = 0]
 
 -----------------------------------------------------------------------------
-(* Phase 1: Start & Probe (adopt.go:134 probeAdoption, NO lock)            *)
+(* Phase 1: Start & Probe (adopt.go:193 probeAdoption, NO lock)            *)
 -----------------------------------------------------------------------------
 
 StartAdopt(a, blk, conv) ==
@@ -242,11 +271,11 @@ StartAdopt(a, blk, conv) ==
           [@ EXCEPT !.pc = "probing", !.block = blk, !.conv = conv,
                     !.sess = blockSess[blk], !.attempts = 1]]
     /\ UNCHANGED <<identities, leases, procAlive, serverInst, blockSess, paneLock, paneLabel, departSnap,
-                   departsDone, movesDone, badRelease, stoleLiveInc, staleEvict, reapedLiveGhost,
-                   supersededLabelStart, supersededFinish, staleFinish, occupant>>
+                   departsDone, movesDone, badRelease, stoleLiveInc, staleEvict, staleGhostMove, movedOutMisrecorded, followSnap, reapedLiveGhost,
+                   supersededLabelStart, supersededFinish, staleFinish, finishedAway, layoutSnap, layoutReverted, occupant>>
 
 \* Same process p1 switches conversation in b1 (/clear: c1 -> c2), keeping its epoch
-\* (adopt.go:380, incumbent.go:61-65, identity.go:373-374). Tests sameBinding's conv check
+\* (adopt.go:505, incumbent.go:84-88, identity.go:400-401). Tests sameBinding's conv check
 \* against a late SessionEnd of c1.
 StartClear ==
     /\ adopter["a1"].pc = "done"
@@ -257,13 +286,16 @@ StartClear ==
           [@ EXCEPT !.pc = "probing", !.block = "b1", !.conv = "c2",
                     !.sess = blockSess["b1"], !.attempts = 1]]
     /\ UNCHANGED <<identities, leases, procAlive, serverInst, blockSess, paneLock, paneLabel, departSnap,
-                   departsDone, movesDone, badRelease, stoleLiveInc, staleEvict, reapedLiveGhost,
-                   supersededLabelStart, supersededFinish, staleFinish, occupant>>
+                   departsDone, movesDone, badRelease, stoleLiveInc, staleEvict, staleGhostMove, movedOutMisrecorded, followSnap, reapedLiveGhost,
+                   supersededLabelStart, supersededFinish, staleFinish, finishedAway, layoutSnap, layoutReverted, occupant>>
 
-\* probeAdoption (adopt.go:134-255): reads agents, occupant in block,
-\* holderGone verdict when heldElsewhere, and any provably dead/pre-restart
-\* ghost lease in the target session (sampling current serverInst AFTER
-\* reading leases, matching observeBinding -> serverRestarted).
+\* probeAdoption (adopt.go:193-341): reads agents, occupant in block,
+\* holderGone verdict when heldElsewhere, and the other live leases recorded
+\* in the target session (adopt.go:291-319): each is a ghost Probe proved
+\* dead or pre-restart (ghostReason, sampling current serverInst AFTER
+\* reading leases, matching observeBinding -> serverRestarted), or else one
+\* whose block Rex now shows in another session's window (movedOut, kept
+\* only while the session's layout lacks the block); ghostTo is that session.
 ProbeAdoption(a) ==
     /\ adopter[a].pc = "probing"
     /\ LET blk    == adopter[a].block
@@ -276,24 +308,28 @@ ProbeAdoption(a) ==
            hSnap  == IF held THEN SnapOf(ownH) ELSE NoSnap
            hGone  == IF held THEN ~procAlive[leases[ownH].proc] \/ leases[ownH].srvInst # serverInst ELSE FALSE
            curSess == blockSess[blk]
-           ghostH == IF \E h \in Handles :
-                           h # ownH /\ leases[h].live /\ leases[h].sess = curSess /\
-                           (~procAlive[leases[h].proc] \/ leases[h].srvInst # serverInst)
-                     THEN CHOOSE h \in Handles :
-                           h # ownH /\ leases[h].live /\ leases[h].sess = curSess /\
-                           (~procAlive[leases[h].proc] \/ leases[h].srvInst # serverInst)
+           Contests(h) == h # ownH /\ leases[h].live /\ leases[h].sess = curSess
+           Dead(h)  == ~procAlive[leases[h].proc] \/ leases[h].srvInst # serverInst
+           MovedOut(h) == blockSess[leases[h].block] # leases[h].sess
+           deadH  == IF \E h \in Handles : Contests(h) /\ Dead(h)
+                     THEN CHOOSE h \in Handles : Contests(h) /\ Dead(h)
                      ELSE NONE
+           movedH == IF \E h \in Handles : Contests(h) /\ ~Dead(h) /\ MovedOut(h)
+                     THEN CHOOSE h \in Handles : Contests(h) /\ ~Dead(h) /\ MovedOut(h)
+                     ELSE NONE
+           ghostH == IF deadH # NONE THEN deadH ELSE movedH
            gSnap  == IF ghostH # NONE THEN SnapOf(ghostH) ELSE NoSnap
+           gTo    == IF deadH = NONE /\ movedH # NONE THEN blockSess[leases[movedH].block] ELSE NONE
        IN adopter' = [adopter EXCEPT ![a] =
              [@ EXCEPT !.pc = "probed", !.sess = curSess,
                        !.probedOcc = occS, !.holderSnap = hSnap, !.holderGone = hGone,
-                       !.ghostSnap = gSnap]]
+                       !.ghostSnap = gSnap, !.ghostTo = gTo]]
     /\ UNCHANGED <<identities, leases, procAlive, serverInst, blockSess, paneLock, paneLabel, departSnap,
-                   departsDone, movesDone, badRelease, stoleLiveInc, staleEvict, reapedLiveGhost,
-                   supersededLabelStart, supersededFinish, staleFinish, occupant>>
+                   departsDone, movesDone, badRelease, stoleLiveInc, staleEvict, staleGhostMove, movedOutMisrecorded, followSnap, reapedLiveGhost,
+                   supersededLabelStart, supersededFinish, staleFinish, finishedAway, layoutSnap, layoutReverted, occupant>>
 
 -----------------------------------------------------------------------------
-(* Phase 2: Commit (adopt.go:264 commitAdoption, UNDER LockLifecycle)      *)
+(* Phase 2: Commit (adopt.go:378 commitAdoption, UNDER LockLifecycle)      *)
 (* Note: Commit holds LockLifecycle, NOT LockPane, so it may interleave    *)
 (* while another adopter is inside ReconcileLabelDone (RenameBlock RPC).   *)
 -----------------------------------------------------------------------------
@@ -306,18 +342,20 @@ CommitAdoption(a) ==
            sess   == adopter[a].sess
            occH   == LiveIn(blk)
            pOcc   == adopter[a].probedOcc
-           \* adopt.go:278 stale occupant check
+           \* adopt.go:392 stale occupant check
            occStale == (occH # NONE) # pOcc.present \/ (occH # NONE /\ ~SamePlacement(occH, pOcc))
            ownH   == ResolveIdentity(blk, p, conv)
            held   == HeldElsewhere(ownH, p)
            hSnap  == adopter[a].holderSnap
-           \* adopt.go:285 stale incumbent verdict check
+           \* adopt.go:399 stale incumbent verdict check
            incStale == held /\ (~hSnap.present \/ ~SamePlacement(ownH, hSnap))
-           \* adopt.go:288 incumbent still alive -> DuplicateSessionError
+           \* adopt.go:403 incumbent still alive -> DuplicateSessionError
            incAlive == held /\ ~incStale /\ ~adopter[a].holderGone
            gSnap  == adopter[a].ghostSnap
            gH     == gSnap.handle
-           \* adopt.go admitWithGhostReap: probed ghost still live but state changed -> errStaleProbe
+           gTo    == adopter[a].ghostTo
+           \* adopt.go:918-920 admitWithGhostReap: a probed ghost (dead or moved out) still
+           \* live but no longer the lease Probe judged (sameGhost) -> errStaleProbe
            ghostStale == gSnap.present /\ gH # ownH /\ leases[gH].live /\ ~SameGhost(gH, gSnap)
        IN
        IF occStale \/ incStale \/ ghostStale THEN
@@ -325,16 +363,16 @@ CommitAdoption(a) ==
              THEN adopter' = [adopter EXCEPT ![a] =
                     [@ EXCEPT !.pc = "probing", !.probedOcc = NoSnap,
                               !.holderSnap = NoSnap, !.holderGone = FALSE,
-                              !.ghostSnap = NoSnap, !.committed = NoSnap, !.attempts = @ + 1]]
+                              !.ghostSnap = NoSnap, !.ghostTo = NONE, !.committed = NoSnap, !.attempts = @ + 1]]
              ELSE adopter' = [adopter EXCEPT ![a] = TermAdopter(a, "failed")]
           /\ UNCHANGED <<identities, leases, procAlive, serverInst, blockSess, paneLock, paneLabel, departSnap,
-                         departsDone, movesDone, badRelease, stoleLiveInc, staleEvict, reapedLiveGhost,
-                         supersededLabelStart, supersededFinish, staleFinish, occupant>>
+                         departsDone, movesDone, badRelease, stoleLiveInc, staleEvict, staleGhostMove, movedOutMisrecorded, followSnap, reapedLiveGhost,
+                         supersededLabelStart, supersededFinish, staleFinish, finishedAway, layoutSnap, layoutReverted, occupant>>
        ELSE IF incAlive THEN
           /\ adopter' = [adopter EXCEPT ![a] = TermAdopter(a, "refused")]
           /\ UNCHANGED <<identities, leases, procAlive, serverInst, blockSess, paneLock, paneLabel, departSnap,
-                         departsDone, movesDone, badRelease, stoleLiveInc, staleEvict, reapedLiveGhost,
-                         supersededLabelStart, supersededFinish, staleFinish, occupant>>
+                         departsDone, movesDone, badRelease, stoleLiveInc, staleEvict, staleGhostMove, movedOutMisrecorded, followSnap, reapedLiveGhost,
+                         supersededLabelStart, supersededFinish, staleFinish, finishedAway, layoutSnap, layoutReverted, occupant>>
        ELSE
           LET targetH == IF ownH # NONE THEN ownH ELSE FreeHandle
           IN
@@ -365,7 +403,12 @@ CommitAdoption(a) ==
                               srvInst  |-> serverInst,
                               adopting |-> adoptingFlag,
                               labelOK  |-> FALSE]
-                 canReap == gSnap.present /\ gH # targetH /\ leases[gH].live /\ SameGhost(gH, gSnap)
+                 \* adopt.go:956-976: a contested ghost still the probed lease is released
+                 \* (dead: releaseLease) or has its move recorded (moved out: Store.Moved,
+                 \* keeping its lease, handle, and mail), only when that changes admission.
+                 canGhost == gSnap.present /\ gH # targetH /\ leases[gH].live /\ SameGhost(gH, gSnap)
+                 canReap == canGhost /\ gTo = NONE
+                 canMove == canGhost /\ gTo # NONE
                  commitSnap == [present   |-> TRUE,
                                 handle    |-> targetH,
                                 block     |-> blk,
@@ -377,35 +420,42 @@ CommitAdoption(a) ==
                                 fenceSess |-> sess,
                                 fenceGen  |-> fg]
              IN
-             \* Model both reaping an admission-blocking ghost (reapGhost=TRUE)
-             \* and leaving a non-blocking ghost untouched (reapGhost=FALSE).
-             \E reapGhost \in IF canReap THEN {TRUE, FALSE} ELSE {FALSE} :
-                LET reapH == IF reapGhost THEN gH ELSE NONE
+             \* Model both acting on an admission-blocking ghost (reapGhost=TRUE: reap
+             \* a dead one, record a moved one's move) and leaving a non-blocking ghost
+             \* untouched (reapGhost=FALSE).
+             \E reapGhost \in IF canReap \/ canMove THEN {TRUE, FALSE} ELSE {FALSE} :
+                LET reapH == IF reapGhost /\ canReap THEN gH ELSE NONE
+                    moveH == IF reapGhost /\ canMove THEN gH ELSE NONE
                     repH  == IF occH # NONE /\ occH # targetH /\ occH # reapH THEN occH ELSE NONE
                 IN
                 /\ identities' = [h \in Handles |->
                        IF h = targetH THEN newId
                        ELSE IF h = reapH \/ h = repH THEN [identities[h] EXCEPT !.lastEpoch = leases[h].epoch]
+                       ELSE IF h = moveH THEN [identities[h] EXCEPT !.fenceSess = gTo,
+                                                   !.fenceGen = MovedFenceGen(identities[h], gTo)]
                        ELSE identities[h]]
                 /\ leases' = [h \in Handles |->
                        IF h = targetH THEN newLease
                        ELSE IF h = reapH \/ h = repH THEN EmptyLease
+                       ELSE IF h = moveH THEN [leases[h] EXCEPT !.sess = gTo]
                        ELSE leases[h]]
                 /\ adopter' = [adopter EXCEPT ![a] =
                        [@ EXCEPT !.pc = "reconcile_label", !.probedOcc = NoSnap,
                                  !.holderSnap = NoSnap, !.holderGone = FALSE,
-                                 !.ghostSnap = NoSnap, !.committed = commitSnap]]
+                                 !.ghostSnap = NoSnap, !.ghostTo = NONE, !.committed = commitSnap]]
                 /\ stoleLiveInc' = (stoleLiveInc \/ (held /\ procAlive[leases[ownH].proc] /\ leases[ownH].srvInst = serverInst))
                 /\ staleEvict' = (staleEvict \/ (repH # NONE /\ (~pOcc.present \/ ~SamePlacement(repH, pOcc))))
+                /\ staleGhostMove' = (staleGhostMove \/ (moveH # NONE /\ ~SameGhost(moveH, gSnap)))
+                /\ movedOutMisrecorded' = (movedOutMisrecorded \/ (moveH # NONE /\ gTo # blockSess[leases[moveH].block]))
                 /\ reapedLiveGhost' = (reapedLiveGhost \/ (reapH # NONE /\ procAlive[leases[reapH].proc] /\ leases[reapH].srvInst = serverInst))
                 /\ UNCHANGED <<procAlive, serverInst, blockSess, paneLock, paneLabel, departSnap, departsDone, movesDone,
-                               badRelease, supersededLabelStart, supersededFinish, staleFinish, occupant>>
+                               badRelease, followSnap, supersededLabelStart, supersededFinish, staleFinish, finishedAway, layoutSnap, layoutReverted, occupant>>
 
 -----------------------------------------------------------------------------
-(* Phase 3: Reconcile (adopt.go:474, NO LockLifecycle except finish)       *)
+(* Phase 3: Reconcile (adopt.go:663, NO LockLifecycle except finish)       *)
 -----------------------------------------------------------------------------
 
-\* labelPane step 1 (adopt.go:555-566): acquire LockPane(block), re-read record,
+\* labelPane step 1 (adopt.go:743-754): acquire LockPane(block), re-read record,
 \* check sameBinding. If stale, release LockPane and return errSuperseded;
 \* otherwise hold LockPane while RenameBlock RPC runs.
 ReconcileLabelStart(a) ==
@@ -417,17 +467,17 @@ ReconcileLabelStart(a) ==
        /\ IF ~SameBinding(h, c) THEN
              /\ adopter' = [adopter EXCEPT ![a] = TermAdopter(a, "superseded")]
              /\ UNCHANGED <<identities, leases, procAlive, serverInst, blockSess, paneLock, paneLabel, departSnap,
-                            departsDone, movesDone, badRelease, stoleLiveInc, staleEvict, reapedLiveGhost,
-                            supersededLabelStart, supersededFinish, staleFinish, occupant>>
+                            departsDone, movesDone, badRelease, stoleLiveInc, staleEvict, staleGhostMove, movedOutMisrecorded, followSnap, reapedLiveGhost,
+                            supersededLabelStart, supersededFinish, staleFinish, finishedAway, layoutSnap, layoutReverted, occupant>>
           ELSE
              /\ paneLock' = [paneLock EXCEPT ![c.block] = a]
              /\ adopter' = [adopter EXCEPT ![a] = [@ EXCEPT !.pc = "reconcile_label_rpc"]]
              /\ supersededLabelStart' = (supersededLabelStart \/ ~SameBinding(h, c))
              /\ UNCHANGED <<identities, leases, procAlive, serverInst, blockSess, paneLabel, departSnap,
-                            departsDone, movesDone, badRelease, stoleLiveInc, staleEvict, reapedLiveGhost,
-                            supersededFinish, staleFinish, occupant>>
+                            departsDone, movesDone, badRelease, stoleLiveInc, staleEvict, staleGhostMove, movedOutMisrecorded, followSnap, reapedLiveGhost,
+                            supersededFinish, staleFinish, finishedAway, layoutSnap, layoutReverted, occupant>>
 
-\* labelPane step 2a (adopt.go:567): RenameBlock RPC succeeds (LabelErr == nil)
+\* labelPane step 2a (adopt.go:755): RenameBlock RPC succeeds (LabelErr == nil)
 \* and releases LockPane. Because LockLifecycle was NOT held during the RPC, a
 \* replacement may have committed in between, so this write may land late; LockPane
 \* forces the replacement's labelPane to run afterward and converge paneLabel[c.block]
@@ -445,10 +495,10 @@ ReconcileLabelDone(a) ==
        /\ paneLock' = [paneLock EXCEPT ![c.block] = NONE]
        /\ adopter' = [adopter EXCEPT ![a] = [@ EXCEPT !.pc = "reconcile_finish"]]
        /\ UNCHANGED <<identities, procAlive, serverInst, blockSess, departSnap,
-                      departsDone, movesDone, badRelease, stoleLiveInc, staleEvict, reapedLiveGhost,
-                      supersededLabelStart, supersededFinish, staleFinish, occupant>>
+                      departsDone, movesDone, badRelease, stoleLiveInc, staleEvict, staleGhostMove, movedOutMisrecorded, followSnap, reapedLiveGhost,
+                      supersededLabelStart, supersededFinish, staleFinish, finishedAway, layoutSnap, layoutReverted, occupant>>
 
-\* labelPane step 2b (adopt.go:31-33,494,552,567): RenameBlock RPC fails with a
+\* labelPane step 2b (adopt.go:34-36,689,742,755): RenameBlock RPC fails with a
 \* nonfatal Rex error (LabelErr != nil) and releases LockPane. paneLabel stays as
 \* it was (possibly showing an earlier handle), labelOK stays FALSE, and Reconcile
 \* still proceeds to admitHeld and finishAdoption.
@@ -460,12 +510,14 @@ ReconcileLabelFail(a) ==
        /\ paneLock' = [paneLock EXCEPT ![c.block] = NONE]
        /\ adopter' = [adopter EXCEPT ![a] = [@ EXCEPT !.pc = "reconcile_finish"]]
        /\ UNCHANGED <<identities, leases, procAlive, serverInst, blockSess, paneLabel, departSnap,
-                      departsDone, movesDone, badRelease, stoleLiveInc, staleEvict, reapedLiveGhost,
-                      supersededLabelStart, supersededFinish, staleFinish, occupant>>
+                      departsDone, movesDone, badRelease, stoleLiveInc, staleEvict, staleGhostMove, movedOutMisrecorded, followSnap, reapedLiveGhost,
+                      supersededLabelStart, supersededFinish, staleFinish, finishedAway, layoutSnap, layoutReverted, occupant>>
 
-\* admitHeld + finishAdoption (adopt.go:588-632):
+\* admitHeld + finishAdoption (adopt.go:761-820):
 \* stillCommitted checks samePlacement (nil), sameBinding (errStaleProbe), else errSuperseded.
 \* Under LockLifecycle, clears Adopting via FinishAdoption(h, epoch).
+\* Both compare the record only; neither asks Rex where the block is now
+\* (FINDINGS.md, Finding 2).
 ReconcileFinishAdoption(a) ==
     /\ adopter[a].pc = "reconcile_finish"
     /\ LET c == adopter[a].committed
@@ -475,23 +527,24 @@ ReconcileFinishAdoption(a) ==
           /\ leases' = [leases EXCEPT ![h].adopting = FALSE]
           /\ adopter' = [adopter EXCEPT ![a] = TermAdopter(a, "done")]
           /\ staleFinish' = (staleFinish \/ ~SamePlacement(h, c))
+          /\ finishedAway' = (finishedAway \/ (ReplayStaleFinish /\ blockSess[leases[h].block] # leases[h].sess))
           /\ supersededFinish' = (supersededFinish \/ ~SameBinding(h, c))
           /\ UNCHANGED <<identities, procAlive, serverInst, blockSess, paneLock, paneLabel, departSnap,
-                         departsDone, movesDone, badRelease, stoleLiveInc, staleEvict, reapedLiveGhost,
-                         supersededLabelStart, occupant>>
+                         departsDone, movesDone, badRelease, stoleLiveInc, staleEvict, staleGhostMove, movedOutMisrecorded, followSnap, reapedLiveGhost,
+                         supersededLabelStart, layoutSnap, layoutReverted, occupant>>
        ELSE IF SameBinding(h, c) THEN
           /\ IF adopter[a].attempts < MaxAttempts
              THEN adopter' = [adopter EXCEPT ![a] =
                     [@ EXCEPT !.pc = "probing", !.committed = NoSnap, !.attempts = @ + 1]]
              ELSE adopter' = [adopter EXCEPT ![a] = TermAdopter(a, "failed")]
           /\ UNCHANGED <<identities, leases, procAlive, serverInst, blockSess, paneLock, paneLabel, departSnap,
-                         departsDone, movesDone, badRelease, stoleLiveInc, staleEvict, reapedLiveGhost,
-                         supersededLabelStart, supersededFinish, staleFinish, occupant>>
+                         departsDone, movesDone, badRelease, stoleLiveInc, staleEvict, staleGhostMove, movedOutMisrecorded, followSnap, reapedLiveGhost,
+                         supersededLabelStart, supersededFinish, staleFinish, finishedAway, layoutSnap, layoutReverted, occupant>>
        ELSE
           /\ adopter' = [adopter EXCEPT ![a] = TermAdopter(a, "superseded")]
           /\ UNCHANGED <<identities, leases, procAlive, serverInst, blockSess, paneLock, paneLabel, departSnap,
-                         departsDone, movesDone, badRelease, stoleLiveInc, staleEvict, reapedLiveGhost,
-                         supersededLabelStart, supersededFinish, staleFinish, occupant>>
+                         departsDone, movesDone, badRelease, stoleLiveInc, staleEvict, staleGhostMove, movedOutMisrecorded, followSnap, reapedLiveGhost,
+                         supersededLabelStart, supersededFinish, staleFinish, finishedAway, layoutSnap, layoutReverted, occupant>>
 
 -----------------------------------------------------------------------------
 (* Concurrent lifecycle actions: process crash, Rex restart, Store.Moved,  *)
@@ -504,34 +557,121 @@ ProcessDies(p) ==
     /\ \E h \in Handles : leases[h].live /\ leases[h].proc = p
     /\ procAlive' = [procAlive EXCEPT ![p] = FALSE]
     /\ UNCHANGED <<identities, leases, serverInst, blockSess, paneLock, paneLabel, adopter, departSnap,
-                   departsDone, movesDone, badRelease, stoleLiveInc, staleEvict, reapedLiveGhost,
-                   supersededLabelStart, supersededFinish, staleFinish, occupant>>
+                   departsDone, movesDone, badRelease, stoleLiveInc, staleEvict, staleGhostMove, movedOutMisrecorded, followSnap, reapedLiveGhost,
+                   supersededLabelStart, supersededFinish, staleFinish, finishedAway, layoutSnap, layoutReverted, occupant>>
 
 ServerRestarts ==
     /\ serverInst = 1
     /\ \E h \in Handles : leases[h].live
     /\ serverInst' = 2
     /\ UNCHANGED <<identities, leases, procAlive, blockSess, paneLock, paneLabel, adopter, departSnap,
-                   departsDone, movesDone, badRelease, stoleLiveInc, staleEvict, reapedLiveGhost,
-                   supersededLabelStart, supersededFinish, staleFinish, occupant>>
+                   departsDone, movesDone, badRelease, stoleLiveInc, staleEvict, staleGhostMove, movedOutMisrecorded, followSnap, reapedLiveGhost,
+                   supersededLabelStart, supersededFinish, staleFinish, finishedAway, layoutSnap, layoutReverted, occupant>>
 
-\* followMoves -> Store.Moved (discovery.go:142, identity.go:439, UNDER LockLifecycle)
-MoveBlockSession(h) ==
+\* The operator moves the window of h's block to another Rex session
+\* (`rex window move --to`): Rex's truth changes, the block, its process, and
+\* its agent keep running, and no record changes yet.
+OperatorMovesWindow(h) ==
     /\ movesDone < 1
     /\ leases[h].live
     /\ leases[h].sess = "s1"
-    /\ LET newGen == MovedFenceGen(identities[h], "s2")
-           blk == leases[h].block
-       IN
-       /\ identities' = [identities EXCEPT ![h].fenceSess = "s2", ![h].fenceGen = newGen]
-       /\ leases' = [leases EXCEPT ![h].sess = "s2"]
-       /\ blockSess' = [blockSess EXCEPT ![blk] = "s2"]
-       /\ movesDone' = movesDone + 1
-       /\ UNCHANGED <<procAlive, serverInst, paneLock, paneLabel, adopter, departSnap, departsDone,
-                      badRelease, stoleLiveInc, staleEvict, reapedLiveGhost,
-                      supersededLabelStart, supersededFinish, staleFinish, occupant>>
+    /\ blockSess[leases[h].block] = "s1"
+    /\ blockSess' = [blockSess EXCEPT ![leases[h].block] = "s2"]
+    /\ movesDone' = movesDone + 1
+    /\ UNCHANGED <<identities, leases, procAlive, serverInst, paneLock, paneLabel, adopter, departSnap, departsDone,
+                   badRelease, stoleLiveInc, staleEvict, staleGhostMove, movedOutMisrecorded, followSnap, reapedLiveGhost,
+                   supersededLabelStart, supersededFinish, staleFinish, finishedAway, layoutSnap, layoutReverted, occupant>>
 
-\* Depart / SessionEnd reads binding outside LockLifecycle (lifecycle.go:132-184)
+\* followMoves (discovery.go:153-207) records, under LockLifecycle, where Rex
+\* shows each agent's block (Store.Moved; Fence.moved bumps the generation).
+\* It has two branches.
+\*
+\* In-layout branch (discovery.go:191-197): a block in the layout of the
+\* session being collected, whose record names another session, is recorded
+\* in that session. This step reads Rex under the lock, as a collector whose
+\* layout is fresh does. Go reads the layout before the lock and writes it
+\* with no fence (discovery.go:128-129,186-202), so a layout read before a
+\* window move can write the old session back over a move recorded since:
+\* FollowLayoutRead/FollowLayoutCommit, enabled by ReplayStaleLayout
+\* (FINDINGS.md, Finding 3).
+FollowMovesInLayout(h) ==
+    /\ leases[h].live
+    /\ blockSess[leases[h].block] # leases[h].sess
+    /\ LET to == blockSess[leases[h].block]
+       IN
+       /\ identities' = [identities EXCEPT ![h].fenceSess = to, ![h].fenceGen = MovedFenceGen(identities[h], to)]
+       /\ leases' = [leases EXCEPT ![h].sess = to]
+    /\ UNCHANGED <<procAlive, serverInst, blockSess, paneLock, paneLabel, adopter, departSnap, departsDone,
+                   movesDone, badRelease, stoleLiveInc, staleEvict, staleGhostMove, movedOutMisrecorded, followSnap, reapedLiveGhost,
+                   supersededLabelStart, supersededFinish, staleFinish, finishedAway, layoutSnap, layoutReverted, occupant>>
+
+\* In-layout branch with the layout as read before the lock (ReplayStaleLayout).
+\* Step 1 (watcher.go:421-429 -> loadSession, discovery.go:61-71, NO lock):
+\* the blocks Rex lists in session s's layout.
+FollowLayoutRead(s) ==
+    /\ ReplayStaleLayout
+    /\ ~layoutSnap.active
+    /\ layoutSnap' = [active |-> TRUE, sess |-> s, blocks |-> {b \in Blocks : blockSess[b] = s}]
+    /\ UNCHANGED <<identities, leases, procAlive, serverInst, blockSess, paneLock, paneLabel, adopter, departSnap,
+                   departsDone, movesDone, badRelease, stoleLiveInc, staleEvict, staleGhostMove, movedOutMisrecorded,
+                   followSnap, reapedLiveGhost, supersededLabelStart, supersededFinish, staleFinish, finishedAway,
+                   layoutReverted, occupant>>
+
+\* Step 2 (discovery.go:172-202, UNDER LockLifecycle): every live record whose
+\* block the read layout lists, and whose record names another session, is
+\* recorded in s (Store.Moved, identity.go:487-502), with no samePlacement
+\* check against what Rex shows now.
+FollowLayoutCommit ==
+    /\ layoutSnap.active
+    /\ LET s   == layoutSnap.sess
+           Upd(k) == leases[k].live /\ leases[k].block \in layoutSnap.blocks /\ leases[k].sess # s
+       IN
+       /\ identities' = [k \in Handles |->
+              IF Upd(k) THEN [identities[k] EXCEPT !.fenceSess = s, !.fenceGen = MovedFenceGen(identities[k], s)]
+              ELSE identities[k]]
+       /\ leases' = [k \in Handles |-> IF Upd(k) THEN [leases[k] EXCEPT !.sess = s] ELSE leases[k]]
+       /\ layoutReverted' = (layoutReverted \/ \E k \in Handles : Upd(k) /\ blockSess[leases[k].block] # s)
+    /\ layoutSnap' = NoLayout
+    /\ UNCHANGED <<procAlive, serverInst, blockSess, paneLock, paneLabel, adopter, departSnap,
+                   departsDone, movesDone, badRelease, stoleLiveInc, staleEvict, staleGhostMove, movedOutMisrecorded,
+                   followSnap, reapedLiveGhost, supersededLabelStart, supersededFinish, staleFinish, finishedAway,
+                   occupant>>
+
+\* Moved-out branch, step 1 (discovery.go:155-171, NO lock, 5b3d78c): a live
+\* record of the session being collected whose block left its layout is
+\* asked about (movedOut); Rex shows it in another session's window, to.
+FollowMovedOutProbe(h) ==
+    /\ ~followSnap.active
+    /\ leases[h].live
+    /\ blockSess[leases[h].block] # leases[h].sess
+    /\ followSnap' = [active |-> TRUE, snap |-> SnapOf(h), to |-> blockSess[leases[h].block]]
+    /\ UNCHANGED <<identities, leases, procAlive, serverInst, blockSess, paneLock, paneLabel, adopter, departSnap,
+                   departsDone, movesDone, badRelease, stoleLiveInc, staleEvict, staleGhostMove, movedOutMisrecorded,
+                   reapedLiveGhost, supersededLabelStart, supersededFinish, staleFinish, finishedAway, layoutSnap, layoutReverted, occupant>>
+
+\* Moved-out branch, step 2 (discovery.go:172-202, UNDER LockLifecycle): the
+\* move is recorded only while the lease is still live and placed as read
+\* (samePlacement, discovery.go:188); otherwise the record keeps what changed it.
+FollowMovedOutCommit ==
+    /\ followSnap.active
+    /\ LET h  == followSnap.snap.handle
+           to == followSnap.to
+       IN
+       IF leases[h].live /\ SamePlacement(h, followSnap.snap) THEN
+          /\ identities' = [identities EXCEPT ![h].fenceSess = to, ![h].fenceGen = MovedFenceGen(identities[h], to)]
+          /\ leases' = [leases EXCEPT ![h].sess = to]
+          /\ movedOutMisrecorded' = (movedOutMisrecorded \/ to # blockSess[leases[h].block])
+          /\ followSnap' = NoFollow
+          /\ UNCHANGED <<procAlive, serverInst, blockSess, paneLock, paneLabel, adopter, departSnap, departsDone,
+                         movesDone, badRelease, stoleLiveInc, staleEvict, staleGhostMove, reapedLiveGhost,
+                         supersededLabelStart, supersededFinish, staleFinish, finishedAway, layoutSnap, layoutReverted, occupant>>
+       ELSE
+          /\ followSnap' = NoFollow
+          /\ UNCHANGED <<identities, leases, procAlive, serverInst, blockSess, paneLock, paneLabel, adopter, departSnap,
+                         departsDone, movesDone, badRelease, stoleLiveInc, staleEvict, staleGhostMove, movedOutMisrecorded,
+                         reapedLiveGhost, supersededLabelStart, supersededFinish, staleFinish, finishedAway, layoutSnap, layoutReverted, occupant>>
+
+\* Depart / SessionEnd reads binding outside LockLifecycle (lifecycle.go:154-184)
 SnapshotDepart(h) ==
     /\ ~departSnap.active
     /\ departsDone < 1
@@ -541,10 +681,10 @@ SnapshotDepart(h) ==
                       conv |-> identities[h].currentConv]
     /\ departsDone' = departsDone + 1
     /\ UNCHANGED <<identities, leases, procAlive, serverInst, blockSess, paneLock, paneLabel, adopter,
-                   movesDone, badRelease, stoleLiveInc, staleEvict, reapedLiveGhost,
-                   supersededLabelStart, supersededFinish, staleFinish, occupant>>
+                   movesDone, badRelease, stoleLiveInc, staleEvict, staleGhostMove, movedOutMisrecorded, followSnap, reapedLiveGhost,
+                   supersededLabelStart, supersededFinish, staleFinish, finishedAway, layoutSnap, layoutReverted, occupant>>
 
-\* releaseBound -> ReleaseLease (lifecycle.go:209, identity.go:405, UNDER LockLifecycle)
+\* releaseBound -> ReleaseLease (lifecycle.go:225, identity.go:441, UNDER LockLifecycle)
 CommitDepart ==
     /\ departSnap.active
     /\ LET h == departSnap.handle
@@ -560,12 +700,12 @@ CommitDepart ==
           /\ departSnap' = cleared
           /\ badRelease' = (badRelease \/ ~SameBinding(h, snap) \/ leases[h].epoch # departSnap.epoch)
           /\ UNCHANGED <<procAlive, serverInst, blockSess, paneLock, paneLabel, adopter, departsDone, movesDone,
-                         stoleLiveInc, staleEvict, reapedLiveGhost, supersededLabelStart, supersededFinish, staleFinish, occupant>>
+                         stoleLiveInc, staleEvict, staleGhostMove, movedOutMisrecorded, followSnap, reapedLiveGhost, supersededLabelStart, supersededFinish, staleFinish, finishedAway, layoutSnap, layoutReverted, occupant>>
        ELSE
           /\ departSnap' = cleared
           /\ UNCHANGED <<identities, leases, procAlive, serverInst, blockSess, paneLock, paneLabel, adopter, departsDone,
-                         movesDone, badRelease, stoleLiveInc, staleEvict, reapedLiveGhost,
-                         supersededLabelStart, supersededFinish, staleFinish, occupant>>
+                         movesDone, badRelease, stoleLiveInc, staleEvict, staleGhostMove, movedOutMisrecorded, followSnap, reapedLiveGhost,
+                         supersededLabelStart, supersededFinish, staleFinish, finishedAway, layoutSnap, layoutReverted, occupant>>
 
 \* An occupant leaves state named for its handle while it runs: window notes,
 \* activity recency (a personal agent's prompt), its ledger, inject log,
@@ -579,20 +719,23 @@ OccupantWrites(h) ==
     /\ ~occupant[h]
     /\ occupant' = [occupant EXCEPT ![h] = TRUE]
     /\ UNCHANGED <<identities, leases, procAlive, serverInst, blockSess, paneLock, paneLabel, adopter, departSnap,
-                   departsDone, movesDone, badRelease, stoleLiveInc, staleEvict, reapedLiveGhost,
-                   supersededLabelStart, supersededFinish, staleFinish>>
+                   departsDone, movesDone, badRelease, stoleLiveInc, staleEvict, staleGhostMove, movedOutMisrecorded, followSnap, reapedLiveGhost,
+                   supersededLabelStart, supersededFinish, staleFinish, finishedAway, layoutSnap, layoutReverted>>
 
-\* ForgetIdentity (identity.go:483-512), first step: refuses a live handle and
+\* ForgetIdentity (identity.go:512-533), first step: refuses a live handle and
 \* removes every occupant-owned file. A removal that fails is a stutter here:
-\* the identity stays and a later pass tries again.
+\* the identity stays and a later pass tries again. Its caller (forgetIfOver
+\* and forgetIdentity, lifecycle.go:534-566) holds LockLifecycle and h's ledger
+\* lock, and also skips a handle whose departure is unfinished (2b8932d): a
+\* stricter precondition than this step's, so the step over-approximates it.
 ForgetOccupantState(h) ==
     /\ identities[h].exists
     /\ ~leases[h].live
     /\ occupant[h]
     /\ occupant' = [occupant EXCEPT ![h] = FALSE]
     /\ UNCHANGED <<identities, leases, procAlive, serverInst, blockSess, paneLock, paneLabel, adopter, departSnap,
-                   departsDone, movesDone, badRelease, stoleLiveInc, staleEvict, reapedLiveGhost,
-                   supersededLabelStart, supersededFinish, staleFinish>>
+                   departsDone, movesDone, badRelease, stoleLiveInc, staleEvict, staleGhostMove, movedOutMisrecorded, followSnap, reapedLiveGhost,
+                   supersededLabelStart, supersededFinish, staleFinish, finishedAway, layoutSnap, layoutReverted>>
 
 \* ForgetIdentity, commit point: the identity goes last, only once nothing
 \* of the occupant is left.
@@ -602,8 +745,8 @@ ForgetDepartedIdentity(h) ==
     /\ ~occupant[h]
     /\ identities' = [identities EXCEPT ![h] = EmptyId]
     /\ UNCHANGED <<leases, procAlive, serverInst, blockSess, paneLock, paneLabel, adopter, departSnap, departsDone,
-                   movesDone, badRelease, stoleLiveInc, staleEvict, reapedLiveGhost,
-                   supersededLabelStart, supersededFinish, staleFinish, occupant>>
+                   movesDone, badRelease, stoleLiveInc, staleEvict, staleGhostMove, movedOutMisrecorded, followSnap, reapedLiveGhost,
+                   supersededLabelStart, supersededFinish, staleFinish, finishedAway, layoutSnap, layoutReverted, occupant>>
 
 Done ==
     /\ \A a \in Adopters : adopter[a].pc \in {"done", "refused", "superseded", "failed"}
@@ -621,7 +764,12 @@ Next ==
     \/ \E a \in Adopters : ReconcileFinishAdoption(a)
     \/ \E p \in Procs : ProcessDies(p)
     \/ ServerRestarts
-    \/ \E h \in Handles : MoveBlockSession(h)
+    \/ \E h \in Handles : OperatorMovesWindow(h)
+    \/ \E h \in Handles : FollowMovesInLayout(h)
+    \/ \E s \in Sessions : FollowLayoutRead(s)
+    \/ FollowLayoutCommit
+    \/ \E h \in Handles : FollowMovedOutProbe(h)
+    \/ FollowMovedOutCommit
     \/ \E h \in Handles : SnapshotDepart(h)
     \/ CommitDepart
     \/ \E h \in Handles : OccupantWrites(h)
@@ -670,13 +818,42 @@ SupersededNeverStartsLabelWrite == ~supersededLabelStart
 \* earlier RenameBlock finished late while a replacement committed concurrently).
 SupersededNeverFinishesAdoption == ~supersededFinish
 
-MovedAdoptionNeverFinishesStale == ~staleFinish
+\* finishAdoption never marks adopted a lease whose recorded placement (Place,
+\* Fence, ServerInstance) changed since its Commit, as followMoves or a
+\* Commit's moved-out ghost records a window move: it retries from Probe.
+RecordedMoveNeverFinishesStale == ~staleFinish
+
+\* finishAdoption never marks adopted a lease while Rex shows its block in a
+\* session other than the recorded one. This fails on the current code
+\* (FINDINGS.md, Finding 2): finishAdoption checks the record only. Checked by
+\* AdoptLeaseMovedFinish.cfg (ReplayStaleFinish = TRUE), an expected-failing
+\* replay outside check.sh's default suite.
+MovedAdoptionNeverFinishesStale == ~finishedAway
+
+\* An in-layout followMoves write never records a session Rex no longer shows
+\* the block in. This fails on the current code (FINDINGS.md, Finding 3);
+\* checked by AdoptLeaseStaleLayout.cfg (ReplayStaleLayout = TRUE), an
+\* expected-failing replay outside check.sh's default suite.
+LayoutWriteNeverRevertsMove == ~layoutReverted
+
+\* A Commit records the move of a contested lease Probe found moved out only
+\* while that lease is still the one Probe judged (sameGhost, adopt.go:918):
+\* it never rewrites the placement of a lease taken, moved, or replaced since.
+GhostMoveNeverRewritesNewerPlacement == ~staleGhostMove
+
+\* A move recorded for a lease found moved out (followMoves' moved-out branch,
+\* or a Commit's moved-out ghost) names the session Rex shows the lease's
+\* block in when the move is written: a fenced write never puts a lease that
+\* was taken over or replaced in another block into a session that block is
+\* not in. (The unfenced in-layout branch is outside this rule; see
+\* FollowMovesInLayout.)
+MovedOutRecordMatchesRex == ~movedOutMisrecorded
 
 \* Final label convergence (conditional on successful RenameBlock, i.e., LabelErr == nil):
 \* Once all adopters settle, LockPane is released unconditionally, and for every live
 \* adopted handle whose RenameBlock succeeded (labelOK = TRUE), paneLabel[b] equals that
 \* live handle (never stays on an earlier superseded late write). When RenameBlock fails
-\* with a nonfatal LabelErr (adopt.go:31-33,494), adoption still completes with the prior
+\* with a nonfatal LabelErr (adopt.go:34-36,689), adoption still completes with the prior
 \* label displayed.
 PaneLabelMatchesLiveAdopted ==
     (\A a \in Adopters : adopter[a].pc \in {"idle", "done", "refused", "superseded", "failed"}) =>

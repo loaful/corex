@@ -114,11 +114,18 @@ run_one() {
 	# full TLC safety and deadlock checking identical across all JVMs.
 	# -Djava.io.tmpdir isolates each invocation's extracted TLA+ standard modules
 	# so concurrent TLC runs never collide in /tmp.
+	# -XX:MaxDirectMemorySize gives OffHeapDiskFPSet room for every config's
+	# fingerprints (MultiOpen's ~12.6M need ~100MB; TLC otherwise gets 64MB
+	# and flushes to disk). On one unchanged spec, 4-worker JBR 21 runs with
+	# 64MB reported 12,683,882 and 12,733,460 distinct MultiOpen states;
+	# runs with 2g, one with 1 worker, and one on Temurin 25 all report
+	# 12,612,093.
 	set +e
 	(
 		cd "$run_dir"
 		"$java_bin" \
 			-XX:+UseParallelGC \
+			-XX:MaxDirectMemorySize=2g \
 			-Djava.io.tmpdir="$java_tmp" \
 			-Dtlc2.tool.fp.FPSet.impl=tlc2.tool.fp.OffHeapDiskFPSet \
 			-cp "$jar_path" \

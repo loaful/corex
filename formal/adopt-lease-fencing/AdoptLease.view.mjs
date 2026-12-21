@@ -4,10 +4,14 @@ export const state = (v) => {
   if (v.badRelease) return "Bug: bad release (I4)";
   if (v.stoleLiveInc) return "Bug: stole live incumbent";
   if (v.staleEvict) return "Bug: stale probe evicted occupant";
+  if (v.staleGhostMove) return "Bug: commit moved a newer lease than it probed";
+  if (v.movedOutMisrecorded) return "Bug: move recorded a session the block is not in";
   if (v.reapedLiveGhost) return "Bug: ghost reap evicted live agent";
   if (v.supersededLabelStart) return "Bug: superseded reconcile started label write";
   if (v.supersededFinish) return "Bug: superseded reconcile finished adoption";
-  if (v.staleFinish) return "Bug: finished after move";
+  if (v.staleFinish) return "Bug: finished after a recorded move";
+  if (v.finishedAway) return "Bug: finished while Rex shows the block in another session";
+  if (v.layoutReverted) return "Bug: stale layout wrote the old session back";
   for (const h of ["h1", "h2"]) {
     if (!v.identities[h].exists && v.occupant[h]) return "Bug: forgotten handle kept occupant state";
   }
@@ -34,10 +38,14 @@ export const group = (v) => {
     v.badRelease ||
     v.stoleLiveInc ||
     v.staleEvict ||
+    v.staleGhostMove ||
+    v.movedOutMisrecorded ||
     v.reapedLiveGhost ||
     v.supersededLabelStart ||
     v.supersededFinish ||
     v.staleFinish ||
+    v.finishedAway ||
+    v.layoutReverted ||
     ["h1", "h2"].some((h) => !v.identities[h].exists && v.occupant[h])
   ) {
     return "violation";
@@ -63,7 +71,7 @@ export const step = (action, from, to) => {
     case "StartClear":
       return "same process runs /clear";
     case "ProbeAdoption":
-      return "probe reads Rex without lock";
+      return "probe reads Rex without lock, judging dead or moved-out ghosts";
     case "CommitAdoption":
       return "commit writes identity and lease under lock";
     case "ReconcileLabelStart":
@@ -78,8 +86,18 @@ export const step = (action, from, to) => {
       return "incumbent process exits";
     case "ServerRestarts":
       return "Rex server restarts to a new instance";
-    case "MoveBlockSession":
-      return "block moves to new Rex session";
+    case "OperatorMovesWindow":
+      return "operator moves the block's window to another Rex session";
+    case "FollowMovesInLayout":
+      return "followMoves records a block its session's layout shows";
+    case "FollowLayoutRead":
+      return "a collector reads its session's layout, without lock";
+    case "FollowLayoutCommit":
+      return "followMoves records that layout under lock, with no fence";
+    case "FollowMovedOutProbe":
+      return "followMoves asks Rex, without lock, where a block that left went";
+    case "FollowMovedOutCommit":
+      return "followMoves records the move under lock if the record is unchanged";
     case "SnapshotDepart":
       return "SessionEnd snapshots binding";
     case "CommitDepart":

@@ -49,3 +49,54 @@ An allowed message was moved permanently out of `inbox/new` into `quarantine/<ha
 - **Product fix (`internal/app/gateway.go:177-205`)**: Under `LockLifecycle`, after confirming `placedAsRead(now, rec)`, `quarantineFenced` now recomputes `liveReader, err := e.gatewayEndpoint(now)` (capturing live `Role`, `Lead`, and `Hub` without introducing any new locks) and re-judges readable mail with `e.judge(liveReader, hdr, links)`. If `again.Allow`, it drops the prepared `.json` reason file and keeps the message in the inbox. If the message remains denied (readable or `ReasonUnreadableHeader`) and any of `q.To`, `q.Decision`, or `q.From` changed, it rewrites the prepared quarantine reason with the live values before calling `MoveToQuarantine`. `samePlacement` (`internal/app/adopt.go:88`) remains focused on lease/block/fence placement so 3-phase `Adopt` and `AdoptLease.tla` stay unchanged.
 - **Go regression tests (`internal/app/quarantine_fencing_test.go`)**: Added 6 race-enabled regression tests (7 cases) covering `Adopt` role transition, `Join` orchestrator role transition, `Join` personal/Hub transition, `Join` pair-crew `Lead` transition (role unchanged), still-denied readable and unreadable-header reason updates (`q.To` and `q.Decision`), and a concurrent `Adopt` race firing inside `quarantineFenced` before `LockLifecycle`. All failed RED before `76cbc796f08ddbdc1bdcfd7b1229a27e3a91f2ec` and pass GREEN with `go test -race`.
 - **Formal model verification**: Updated `QuarantineFencing.tla` (`GateCommitQuarantine`) to re-evaluate `AllowedFor(sess, fenceGen, role)` under `LockLifecycle` matching `internal/app/gateway.go:177-205`. `./formal/adopt-lease-fencing/check.sh` now passes all three TLC models with zero errors (`AdoptLease`: 321,730 distinct states; `QuarantineFencing`: 260 distinct states across all 4 invariants; `LeadSingleSeat`: 302 distinct states), and `TestCanExchangeExhaustive` passes all 16,727,040 evaluations.
+
+## Finding 2: `finishAdoption` marks a lease adopted while Rex shows its block in another session
+
+- **Severity**: Low (the record names the old session until `followMoves` records the move)
+- **Model / Invariant violated**: `formal/adopt-lease-fencing/AdoptLease.tla`, `MovedAdoptionNeverFinishesStale` (stated over Rex's truth, `blockSess`), with `AdoptLeaseMovedFinish.cfg` (`ReplayStaleFinish = TRUE`)
+- **Status**: **Open**, found at sync commit `06b596ae75cd5337138d8db370ec1479fb71b733`. This is an expected-failing replay and stays out of `check.sh`'s default suite. The default suite checks the part the code keeps under a new name, `RecordedMoveNeverFinishesStale`: a move that was *recorded* since the Commit makes the adoption retry.
+- **Introduced**: the code has always behaved this way. Since `ec95262` (three-phase Adopt, 2026-11-23), `finishAdoption` has compared the record and never asked Rex. Before that, adoption read Rex once and then finished, which left the same gap. The models up to `7c36321` hid the gap: their `MoveBlockSession` step moved Rex's block and its record together in one step. So the earlier green `MovedAdoptionNeverFinishesStale` passed on a stale description of the code; it was not a property of the code.
+
+### Counterexample (8 states, in the code's words)
+
+1. A SessionStart hook runs `Adopt` for block `b1`. `probeAdoption` (`internal/app/adopt.go:193`) reads Rex and finds `b1` in session `s1`.
+2. `commitAdoption` (`internal/app/adopt.go:378`), under `LockLifecycle`, writes the identity and the lease with `Place{SessionID: s1}`, `Adopting: true`.
+3. `reconcileAdoption` (`internal/app/adopt.go:663`) labels the pane (`labelPane`, `:742`).
+4. The user runs `rex window move --to s2`. Rex now shows `b1` in `s2`. No collector has run yet: `followMoves` runs only from a session's watcher (`internal/app/watcher.go:421-431` -> `CollectSession`, `internal/app/discovery.go:128-129`).
+5. `admitHeld` (`:776`) and `finishAdoption` (`:800-819`) each call `stillCommitted` (`:761-768`), which compares the record with `samePlacement` (`:95-100`). The record still says `s1`, so both pass. `FinishAdoption` clears `Adopting`, and `Adopt` returns `out.Session = s1` (`:711`).
+
+### Harm
+
+The hook reports the adoption done, in session `s1`, which the window has left. Until a watcher's `followMoves` records the move, departure notices and session-scoped mail for the agent go to `s1`.
+
+### Fix space (not decided here)
+
+Re-reading Rex in `finishAdoption` would narrow the gap but cannot close it: a window move is outside every corex lock, so it can land just after any read. The other option is to retract the promise to what the default suite checks, the recorded placement plus `followMoves` convergence, and delete this replay. That choice belongs to the code owner.
+
+### Replay
+
+- `./formal/adopt-lease-fencing/check.sh formal/adopt-lease-fencing/AdoptLeaseMovedFinish.cfg` exits 1 (TLC exit 12): `Invariant MovedAdoptionNeverFinishesStale is violated`, 1,120 distinct states.
+- Trace: `StartAdopt`, `ProbeAdoption`, `CommitAdoption`, `ReconcileLabelStart`, `ReconcileLabelDone`, `OperatorMovesWindow`, `ReconcileFinishAdoption`.
+
+## Finding 3: `followMoves`' in-layout branch can write a moved lease back to the session its window left
+
+- **Severity**: Low (it heals at the next collection that sees the block outside `s1`'s layout)
+- **Model / Invariant violated**: `formal/adopt-lease-fencing/AdoptLease.tla`, `LayoutWriteNeverRevertsMove`, with `AdoptLeaseStaleLayout.cfg` (`ReplayStaleLayout = TRUE`, which enables `FollowLayoutRead`/`FollowLayoutCommit`)
+- **Status**: **Open**, found at sync commit `06b596ae75cd5337138d8db370ec1479fb71b733`. This is an expected-failing replay and stays out of `check.sh`'s default suite. In the default suite, `FollowMovesInLayout` reads Rex under the lock, as a collector with a fresh layout does.
+- **Introduced**: `57ade83` (2026-11-01). That commit's `followMoves` already took the session layout its caller loaded before `LockLifecycle`, and wrote from it with no fence. This predates `f50fa2ed`. `5b3d78c` fenced only the new moved-out branch (`samePlacement`, `internal/app/discovery.go:188`) and left the in-layout branch as it was.
+
+### Ordering (in the code's words)
+
+1. The watcher for `s1` loads `s1`'s layout (`internal/app/watcher.go:421`, `loadSession`, `internal/app/discovery.go:61-71`), which lists `b1`. It then pauses before `CollectSession` (`:429`).
+2. The user runs `rex window move --to s2` for `b1`'s window.
+3. The watcher for `s2` collects with a fresh layout. Its in-layout branch (`internal/app/discovery.go:191-197`) records `b1`'s lease in `s2` (`Store.Moved`, `internal/store/identity.go:487-502`, which bumps `Fence`).
+4. The `s1` collector resumes. Under `LockLifecycle` it reads the current lease (`internal/app/discovery.go:172-180`). It takes the target session and window from its pre-move layout (`:186`, `:192-202`) with no `samePlacement` check. `Store.Moved` writes the fence and the lease back to `s1`.
+
+### Harm
+
+The record again names `s1`, a session Rex no longer shows the block in, and the fence generation moves twice. Departure notices and session-scoped mail go to `s1`, and an adoption in flight retries, until the next collection of `s1` (its moved-out branch) or of `s2` records `s2` again.
+
+### Replay
+
+- `./formal/adopt-lease-fencing/check.sh formal/adopt-lease-fencing/AdoptLeaseStaleLayout.cfg` exits 1 (TLC exit 12): `Invariant LayoutWriteNeverRevertsMove is violated`, 2,249 distinct states.
+- Trace: `StartAdopt`, `ProbeAdoption`, `CommitAdoption`, `FollowLayoutRead` (`s1`), `OperatorMovesWindow`, `FollowMovesInLayout`, `FollowLayoutCommit`.

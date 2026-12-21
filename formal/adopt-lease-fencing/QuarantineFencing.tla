@@ -9,19 +9,33 @@
 (* gaps, forged raw-amq outbox writes, failed commits, read-only lookups,  *)
 (* and forged copies carrying copied in-flight tokens.                     *)
 (*                                                                         *)
-(* Sync commit: a9b6269c2fd610e8b01de93316f5e97e5f7534e5 (OWL-12)          *)
-(* Covered Go files:                                                       *)
-(*   - internal/app/gateway.go (gatewayEndpoint L50, judge L127,           *)
-(*     lookupProvenance L151, contentDigestAt L179, admitMailWithHeld      *)
-(*     L315, quarantineFenced L383, placedAsRead L445, post L532,          *)
-(*     pendingContentDigestForPost L653, sentHeaderWithToken L701)         *)
-(*   - internal/app/adopt.go (samePlacement L95, commitAdoption L395-530)  *)
+(* Sync commit: 06b596ae75cd5337138d8db370ec1479fb71b733                   *)
+(* Covered Go files (line anchors at the sync commit):                     *)
+(*   - internal/app/gateway.go (gatewayEndpoint L52, judge L130,           *)
+(*     judgeMessage L145, decideByProvenance L164, lookupProvenance L179,  *)
+(*     contentDigestAt L207, admitMailWithHeld L349, admitCached L439,     *)
+(*     admitCacheEntry L456, quarantineFenced L475, placedAsRead L537,     *)
+(*     post L613, preparePost L635, sendPending L697,                      *)
+(*     pendingContentDigestForPost L763, sentHeaderWithToken L811)         *)
+(*   - internal/app/adopt.go (samePlacement L95, commitAdoption L378-660)  *)
+(*   - internal/app/join.go (Join L40, takeRole L132)                      *)
+(*   - internal/app/lead.go (sessionLead L70, claimLead L86)               *)
 (*   - internal/store/identity.go (AcquireLease, ReleaseLease, Moved)      *)
 (*   - internal/store/gateway.go (PendingContentDigest, PendProvenance,    *)
 (*     BindPendingProvenance, HasPendingProvenance, CommittedProvenance,   *)
 (*     CommitProvenance, LookupProvenanceForMessage, PendingProvenanceOf,  *)
 (*     PrepareQuarantine, DropQuarantineReason, MoveToQuarantine)          *)
 (*   - internal/core/gateway.go (CanExchange L160)                         *)
+(*                                                                         *)
+(* Admission cache (8032088, ee1a3df): admitCached keeps a message only    *)
+(* when its file and committed provenance file are unchanged and           *)
+(* decideByProvenance allows it for the reader and links as they are now;  *)
+(* anything else is judged in full. It writes no gate state and never      *)
+(* quarantines, so it is one way to the kept branch of GateJudgeAndPrepare *)
+(* (MHasProvenance /\ AllowedFor on the snapshot), which covers it.        *)
+(* placedAsRead's samePlacement also fences ServerInstance, which this     *)
+(* model does not track: Go aborts in more states than PlacedAsRead, and   *)
+(* an abort quarantines nothing.                                           *)
 (***************************************************************************)
 
 EXTENDS Naturals
@@ -165,8 +179,10 @@ CommitRoleChange ==
                    preLockRole, forgedDistinctPC, forgedRODone, forgedReplayPC,
                    wrongfulQuarantine, quarantinedAfterMove>>
 
-\* Env.post (gateway.go): writes pending/<tok>.json with ContentSHA256 = hash(M)
-\* and amq delivers M to inbox/new (before outbox/sent/<M>.md is written).
+\* Env.post (gateway.go: preparePost pends pending/<tok>.json with ContentSHA256 =
+\* hash(M), then sendPending's amq delivers M to inbox/new before
+\* outbox/sent/<M>.md is written). The split leaves a pended token with no
+\* message yet; this step makes both at once, as before the split.
 \* Allowed only once reader's live endpoint is the lead in ("epicA", 0).
 OperatorRelay ==
     /\ msgState = "absent"
@@ -220,7 +236,7 @@ SenderGone ==
                    preLockRole, forgedDistinctPC, forgedRODone, forgedReplayPC,
                    wrongfulQuarantine, quarantinedAfterMove>>
 
-\* Env.post post-failure outbox recovery (sentHeaderWithToken, gateway.go:630,664):
+\* Env.post post-failure outbox recovery (sendPending -> sentHeaderWithToken, gateway.go:704,811):
 \* scans sender outbox/sent requiring matching ContentSHA256 = hash(M), so outboxF
 \* (hash(F) # hash(M)) is skipped while outboxM recovers M and write-once binds it.
 PostRecoverFromOutbox ==
@@ -433,7 +449,8 @@ GateEmptyInbox ==
                    wrongfulQuarantine, quarantinedAfterMove>>
 
 \* admitMailWithHeld + quarantineFenced pre-lock half:
-\* Computes reader := e.gatewayEndpoint(rec) from caller's rec snapshot, runs
+\* Computes reader := e.gatewayEndpoint(rec) from caller's rec snapshot, keeps
+\* a cached admission (admitCached: committed provenance, allowed now) or runs
 \* e.judge(..., claim=TRUE) which verifies ContentSHA256 and write-once claims
 \* provBound = "M" if pending and unbound, and on denial writes PrepareQuarantine.
 GateJudgeAndPrepare ==

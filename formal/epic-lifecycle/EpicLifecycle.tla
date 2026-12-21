@@ -1,7 +1,7 @@
 --------------------------- MODULE EpicLifecycle ---------------------------
 (***************************************************************************)
 (* Formal model of corex's Epic lifecycle protocol at            *)
-(* sync commit 58060f2c873ba43e8f25c1cef754d6ee2c36a65a.                   *)
+(* sync commit 06b596ae75cd5337138d8db370ec1479fb71b733.                   *)
 (*                                                                         *)
 (* Covered Go sources:                                                     *)
 (*   - internal/store/epic_lifecycle.go (EpicLifecycle, Advance,           *)
@@ -28,7 +28,9 @@
 (*       closing.json); Amends # {}                                        *)
 (*   - internal/app/attention.go, internal/app/hubinbox.go (OWL-4 Goal 3:  *)
 (*       Hub attention keeps under LockEpicLifecycle gated by refuseClosed *)
-(*       before the close fence); MaxAttention >= 1                        *)
+(*       before the close fence; also guard_attention.go                   *)
+(*       keepGuardDeniedLocked, stopgate.go keepStopThrash);               *)
+(*       MaxAttention >= 1                                                 *)
 (*                                                                         *)
 (* Indivisibility correspondence:                                          *)
 (*   Each TLA+ action corresponds to one indivisible Go step: acquiring    *)
@@ -59,7 +61,7 @@ CONSTANTS
 
 NONE == "none"
 
-\* Lifecycle state ranks matching internal/store/epic_lifecycle.go:47
+\* Lifecycle state ranks matching internal/store/epic_lifecycle.go:34-46 (the states, epicRank)
 LCStates == {NONE, "partial_start", "opened", "hand_back", "closed"}
 LCRank(st) ==
     CASE st = NONE            -> 0
@@ -68,7 +70,7 @@ LCRank(st) ==
       [] st = "hand_back"     -> 3
       [] st = "closed"        -> 4
 
-\* Open op states matching internal/store/epic_lifecycle.go:296
+\* Open op states matching internal/store/epic_lifecycle.go:259-265, 322-326 (EpicCreating, opRank)
 OpenOpStates == {NONE, "creating", "partial_start", "opened"}
 OpenOpRank(st) ==
     CASE st = NONE            -> 0
@@ -76,7 +78,7 @@ OpenOpRank(st) ==
       [] st = "partial_start" -> 2
       [] st = "opened"        -> 3
 
-\* Close op states matching internal/store/epic_lifecycle.go:297
+\* Close op states matching internal/store/epic_lifecycle.go:259-265, 322-326 (EpicClosing, opRank)
 CloseOpStates == {NONE, "closing", "closed"}
 CloseOpRank(st) ==
     CASE st = NONE      -> 0
@@ -287,7 +289,7 @@ PickSession ==
     IF PrimarySession \in AvailableSessions THEN PrimarySession
     ELSE CHOOSE s \in AvailableSessions : TRUE
 
-\* Candidate sessions matching adoptCreated (internal/app/epic_lifecycle.go:307-343)
+\* Candidate sessions matching adoptCreated (internal/app/epic_lifecycle.go:501-527, via createdSession 534-572 and liveOpenCandidates 265-298)
 AdoptFresh(op) ==
     { s \in rexSessions :
         /\ s \notin openOpPrior[op]
@@ -295,14 +297,14 @@ AdoptFresh(op) ==
         /\ ~(lcExists[s] /\ lcOpenOp[s] # op /\ (lcOpenOp[s] # NONE \/ lcOpenedAt[s]))
     }
 
-\* Persisted session matching open op-id (recordedSessionForOpenOp, epic_lifecycle.go:338-361)
+\* Persisted session matching open op-id (recordedSessionForOpenOp, epic_lifecycle.go:304-327)
 RecordedSessionForOpen(op) ==
     { s \in Sessions :
         \/ (lcExists[s] /\ lcOpenOp[s] = op)
         \/ (s \in epicPolicy /\ epicPolicyOpenOp[s] = op)
     }
 
-\* Open op-id recorded for session (openOpIDForSession, epic_lifecycle.go:516-532)
+\* Open op-id recorded for session (openOpIDForSession, epic_lifecycle.go:472-488)
 OwnerOpenOp(s) ==
     IF s \in epicPolicy /\ epicPolicyOpenOp[s] # NONE THEN epicPolicyOpenOp[s]
     ELSE IF \E o \in OpenOps : openOpSess[o] = s
@@ -310,14 +312,14 @@ OwnerOpenOp(s) ==
          ELSE NONE
 
 \* Whether session s is already owned by a recorded open op or open-written lifecycle
-\* (creatingOpenForClose, epic_lifecycle.go:377-395)
+\* (creatingOpenForClose, epic_lifecycle.go:343-361)
 AlreadyOwnedByOpen(s) ==
     \/ \E o \in OpenOps : openOpSess[o] = s
     \/ (lcExists[s] /\ lcOpenOp[s] # NONE /\ openOpState[lcOpenOp[s]] # "creating")
     \/ (lcExists[s] /\ lcOpenedAt[s])
 
 \* Unfinished EpicCreating open ops that could own session s before close kills it
-\* (creatingOpenForClose, epic_lifecycle.go:369-452)
+\* (creatingOpenForClose, epic_lifecycle.go:362-418)
 CreatingOpenCandidatesForClose(s) ==
     IF AlreadyOwnedByOpen(s) THEN {}
     ELSE IF lcExists[s] /\ lcOpenOp[s] # NONE /\ openOpState[lcOpenOp[s]] = "creating" /\ openOpSess[lcOpenOp[s]] = NONE
@@ -332,7 +334,7 @@ CloseHasExactOpenOwner(s) ==
     \/ (lcExists[s] /\ lcOpenOp[s] # NONE)
     \/ (s \in epicPolicy /\ epicPolicyOpenOp[s] # NONE)
 
-\* Ambiguity refusal before close kills a session (creatingOpenForClose, epic_lifecycle.go:453-478)
+\* Ambiguity refusal before close kills a session (creatingOpenForClose, epic_lifecycle.go:419-444)
 CloseAmbiguousCreatingOpen(s) ==
     LET cands == CreatingOpenCandidatesForClose(s)
     IN \/ Cardinality(cands) > 1
@@ -341,7 +343,7 @@ CloseAmbiguousCreatingOpen(s) ==
           /\ s \in rexSessions
           /\ \E o \in cands : AdoptFresh(o) \ {s} # {}
 
-\* Whether a session is a valid close target (internal/app/close.go:291-323)
+\* Whether a session is a valid close target (closeTarget, internal/app/close.go:574-606)
 IsCloseTarget(s) ==
     activeLinks[s] # {} \/ lcExists[s] \/ s \in epicPolicy
 
@@ -480,13 +482,13 @@ SettledBelow(k) ==
                       ELSE amState[b]]
 
 \* =========================================================================
-\* 1. OPEN EPIC + --op-id (epic.go:360-519, epic_lifecycle.go:227-379)
+\* 1. OPEN EPIC + --op-id (OpenEpicFor epic.go:316-657, epic_lifecycle.go:118-260, 501-572)
 \* =========================================================================
 
 \* OpenStartNew: OpenEpicFor(op) takes LockEpicLifecycle, sees no existing
 \* open op (or creating op whose adoptCreated found 0 fresh sessions!),
 \* snapshots PriorSessions and writes EpicCreating before asking Rex.
-\* Maps to epic.go:371-455 + epic_lifecycle.go:344-346.
+\* Maps to epic.go:467-499, 570-586 + createdSession epic_lifecycle.go:553-561.
 OpenStartNew(op) ==
     /\ epicLock = "free"
     /\ openPC = "idle"
@@ -521,7 +523,7 @@ OpenStartNew(op) ==
 
 \* OpenFailBeforeRex: newEpicSession fails before Rex creates any session;
 \* dropUnstartedOp deletes the EpicCreating record when no new session exists,
-\* and releases LockEpicLifecycle. Maps to epic.go:457-468, epic_lifecycle.go:282-294.
+\* and releases LockEpicLifecycle. Maps to epic.go:587-606, epic_lifecycle.go:240-260.
 OpenFailBeforeRex ==
     /\ epicLock = "open"
     /\ openPC = "creating"
@@ -554,7 +556,7 @@ OpenFailBeforeRex ==
     /\ UNCHANGED <<grantVars, attentionVars, pinVars>>
 
 \* OpenRexCreate: Rex.NewSession creates the new Epic session s while
-\* OpenEpicFor still holds LockEpicLifecycle. Maps to epic.go:537.
+\* OpenEpicFor still holds LockEpicLifecycle. Maps to newEpicSession, epic.go:675.
 OpenRexCreate ==
     /\ epicLock = "open"
     /\ openPC = "creating"
@@ -585,7 +587,7 @@ OpenRexCreate ==
 
 \* OpenWritePolicy: newEpicSession writes sessions/<id>/policy.json (PolicyEpic
 \* stamped with OpenOpID) under LockEpicOpening -> LockLifecycle.
-\* Maps to epic.go:584-587.
+\* Maps to newEpicSession, epic.go:670-706.
 OpenWritePolicy ==
     /\ epicLock = "open"
     /\ openPC = "created_unpolicied"
@@ -607,7 +609,7 @@ OpenWritePolicy ==
 \* OpenCrashBeforeOpRecord: Ambiguous NewSession timeout (created_unpolicied)
 \* or PutEpicOp failure/crash after policy write (policied): op stays in
 \* EpicCreating with SessionID = NONE and LockEpicLifecycle is released.
-\* Maps to epic.go:457-468, 491-498.
+\* Maps to epic.go:587-606, 627-635.
 OpenCrashBeforeOpRecord ==
     /\ epicLock = "open"
     /\ openPC \in {"created_unpolicied", "policied"}
@@ -628,7 +630,7 @@ OpenCrashBeforeOpRecord ==
        >>
 
 \* OpenRecordOpPartial: advanceEpic writes PutEpicOp(EpicPartialStart, SessionID)
-\* FIRST (epic_lifecycle.go:197-201).
+\* FIRST (epic_lifecycle.go:155-159, from epic.go:629).
 OpenRecordOpPartial ==
     /\ epicLock = "open"
     /\ openPC = "policied"
@@ -651,7 +653,7 @@ OpenRecordOpPartial ==
        >>
 
 \* OpenCrashAfterOpWrite: crash between PutEpicOp(partial_start|opened) and
-\* PutEpicLifecycle(partial_start|opened) (epic_lifecycle.go:198-202).
+\* PutEpicLifecycle(partial_start|opened) (epic_lifecycle.go:155-160).
 OpenCrashAfterOpWrite ==
     /\ epicLock = "open"
     /\ openPC \in {"op_written", "opened_op_written"}
@@ -673,7 +675,7 @@ OpenCrashAfterOpWrite ==
 
 \* OpenRecordLCPartialAndUnlock: advanceEpic writes PutEpicLifecycle(partial_start),
 \* releases LockEpicLifecycle, and moves to post-lock linking/awaiting.
-\* Maps to epic_lifecycle.go:160-203 + epic.go:491-493 + adoptCreated:375.
+\* Maps to advanceEpic epic_lifecycle.go:118-161 (PutEpicLifecycle at 160) + epic.go:629-631 + adoptCreated epic_lifecycle.go:523.
 OpenRecordLCPartialAndUnlock ==
     /\ epicLock = "open"
     /\ openPC = "op_written"
@@ -702,7 +704,7 @@ OpenRecordLCPartialAndUnlock ==
 
 \* OpenAdoptWriteOp: retry of an EpicCreating open op acquires LockEpicLifecycle,
 \* reconciles the unique unambiguous fresh Epic session found in Rex, and writes
-\* PutEpicOp(EpicPartialStart, SessionID) FIRST (epic_lifecycle.go:197-201, 375).
+\* PutEpicOp(EpicPartialStart, SessionID) FIRST (epic_lifecycle.go:155-159, from adoptCreated 521-525).
 \* Reuses openPC = "op_written" so OpenCrashAfterOpWrite and
 \* OpenRecordLCPartialAndUnlock model the separate PutEpicLifecycle write and
 \* intervening crash window identically to initial OpenRecordOpPartial (S4-5).
@@ -749,7 +751,7 @@ OpenAdoptWriteOp(op) ==
 \* (recordedSessionForOpenOp) that Rex no longer shows as a new session,
 \* whatever strangers of its label it does show, binds op to that session via bindCreatingOpen,
 \* and releases LockEpicLifecycle so reconcileOpen fails closed without creating
-\* a second Rex session. Maps to epic_lifecycle.go:338-361, 558-571.
+\* a second Rex session. Maps to epic_lifecycle.go:304-327, 549-550, 506-511.
 OpenAdoptRecorded(op) ==
     /\ epicLock = "free"
     /\ openPC = "idle"
@@ -773,10 +775,10 @@ OpenAdoptRecorded(op) ==
         slotVars, grantVars, attentionVars, pinVars
        >>
 
-\* OpenLinkSession: linkEpic (epic.go:248-270) / Env.link (gateway.go:547-565)
+\* OpenLinkSession: linkEpic (epic.go:278-303) / Env.link (gateway.go:994-1053)
 \* acquires LockEpicLifecycle, checks Store.EpicLifecycle (lcState # "closed")
 \* and Rex.InspectSession (s \in rexSessions) via checkLinkableEpic, and writes
-\* Store.PutLink atomically against CloseEpicFor. Maps to epic.go:230-270, 535.
+\* Store.PutLink atomically against CloseEpicFor. Maps to epic.go:263-303, 645, epic_lifecycle.go:221.
 OpenLinkSession(op, l) ==
     /\ epicLock = "free"
     /\ openOpSess[op] # NONE
@@ -800,7 +802,7 @@ OpenLinkSession(op, l) ==
 
 \* ManualLinkSession: direct Env.Link(ctx, loc, s, true) on any live non-closed
 \* session s (including one whose open op crashed before PutEpicOp), serialized
-\* under LockEpicLifecycle via checkLinkableEpic. Maps to gateway.go:547-565.
+\* under LockEpicLifecycle via checkLinkableEpic. Maps to gateway.go:994-1053.
 ManualLinkSession(s, l) ==
     /\ epicLock = "free"
     /\ s \in rexSessions
@@ -822,7 +824,7 @@ ManualLinkSession(s, l) ==
 
 \* OpenAdvanceOpOpened: post-lock lockedAdvanceEpic(EpicOpened) acquires
 \* LockEpicLifecycle and writes PutEpicOp(EpicOpened) FIRST before writing
-\* PutEpicLifecycle(EpicOpened) (epic.go:515, epic_lifecycle.go:197-202, 269) (S4-5).
+\* PutEpicLifecycle(EpicOpened) (epic.go:650, epic_lifecycle.go:164-171, 155-160, 229) (S4-5).
 OpenAdvanceOpOpened(op) ==
     /\ epicLock = "free"
     /\ openPC = "idle"
@@ -847,7 +849,7 @@ OpenAdvanceOpOpened(op) ==
 
 \* OpenRecordLCOpenedAndUnlock: second durable write of lockedAdvanceEpic(EpicOpened):
 \* persists PutEpicLifecycle(AdvanceLC(lcState[s], "opened")) and releases lock.
-\* Maps to epic_lifecycle.go:202.
+\* Maps to epic_lifecycle.go:160.
 OpenRecordLCOpenedAndUnlock ==
     /\ epicLock = "open"
     /\ openPC = "opened_op_written"
@@ -875,11 +877,11 @@ OpenRecordLCOpenedAndUnlock ==
        >>
 
 \* OpenRecordLCRetry: reconcileOpen replay passes closed/session checks
-\* (epic_lifecycle.go:238-245), re-evaluates both panes' readiness independently
-\* of openOpState[op] (ready \in {TRUE, FALSE}, lines 264-268), and when
+\* (epic_lifecycle.go:198-205), re-evaluates both panes' readiness independently
+\* of openOpState[op] (ready \in {TRUE, FALSE}, lines 224-228), and when
 \* op.Advance(target) is false (op rank >= target rank), executes
 \* PutEpicLifecycle(AdvanceLC(lcState[s], target)) directly under
-\* LockEpicLifecycle (lines 197-202, 269). Even when openOpState[op] = "opened",
+\* LockEpicLifecycle (lines 155-160, 229). Even when openOpState[op] = "opened",
 \* an unready pane (ready = FALSE) requests "partial_start", while AdvanceLC
 \* still preserves monotonic lcState rank when lifecycle.json already exists.
 OpenRecordLCRetry(op, ready) ==
@@ -935,7 +937,7 @@ StrangerCreate(isEpic) ==
        >>
 
 \* StrangerClose: operator manually closes an unrelated stranger session in Rex
-\* (as epic_lifecycle_test.go:498 advises: "close the ones that are not its Epic").
+\* (as createdSession's op_id_unproven refusal, epic_lifecycle.go:569, advises: "close the ones that are not its Epic").
 StrangerClose(s) ==
     /\ AllowStranger
     /\ epicLock = "free"
@@ -957,17 +959,17 @@ StrangerClose(s) ==
        >>
 
 \* =========================================================================
-\* 2. HAND-BACK (handback.go:62-208, store/epic_lifecycle.go:134-174)
+\* 2. HAND-BACK (handback.go:60-240, store/epic_lifecycle.go:141-181)
 \* =========================================================================
 \* Runs on PrimarySession once PrimarySession has been created (including
 \* racing after Close when handBackCaller passed before Close took the lock).
 \* Each step that starts one (hbPC = "idle") is refused once closing.json
-\* stands (refuseHandBackAfterFence, handback.go, under the same lock).
+\* stands (refuseHandBackAfterFence, handback.go:71-78, under the same lock).
 
 \* HandBackBackfill: if storedHB exists on disk (e.g., first hand-back whose
 \* PutEpicLifecycle failed) and is not yet listed under (seq, digest) in
 \* lcHBDigest, recordHandBack backfills it into lifecycle.json BEFORE any
-\* new report can replace it. Maps to handback.go:127-141.
+\* new report can replace it. Maps to handback.go:154-175.
 HandBackBackfill ==
     /\ epicLock = "free"
     /\ hbPC = "idle"
@@ -1007,9 +1009,9 @@ HandBackBackfill ==
        >>
 
 \* HandBackFirstStore: !hasLatest (lifecycle lists no hand-backs yet) and no
-\* unbackfilled storedHB: writes hand-back.json at Seq 1 FIRST (handback.go:165-171).
+\* unbackfilled storedHB: writes hand-back.json at Seq 1 FIRST (handback.go:196-202).
 \* Admits eligible live-lead / legacy Epics even when lifecycle.json is absent
-\* (handback.go:118-120 seeds lifecycle from absence after storing Seq 1) (S4-4).
+\* (handback.go:146-148 seeds lifecycle from absence after storing Seq 1) (S4-4).
 HandBackFirstStore(d, hop) ==
     /\ epicLock = "free"
     /\ hbPC = "idle"
@@ -1040,7 +1042,7 @@ HandBackFirstStore(d, hop) ==
        >>
 
 \* HandBackFirstRecordLC: completes first hand-back by calling NoteHandBack(1)
-\* and PutEpicLifecycle (handback.go:172-176).
+\* and PutEpicLifecycle (handback.go:203-207).
 HandBackFirstRecordLC ==
     /\ epicLock = "handback"
     /\ hbPC = "first_stored"
@@ -1104,7 +1106,7 @@ HandBackCrashMidOp ==
 
 \* HandBackSameReportBindOp: same digest as latest and already stored at latest.Seq;
 \* binds hop to latest.Seq (NoteHandBackOp) without changing Seq or storedHB.
-\* Maps to handback.go:147-158, 177-189.
+\* Maps to handback.go:176-189, 208-220.
 HandBackSameReportBindOp(d, hop) ==
     /\ epicLock = "free"
     /\ hbPC = "idle"
@@ -1117,7 +1119,7 @@ HandBackSameReportBindOp(d, hop) ==
           /\ storedHBDigest = d
           /\ hop # NONE
           /\ hop \notin lcHBOps[latest]
-          \* Op-id check (handback.go:147-158): refuse if hop bound to another digest
+          \* Op-id check (handback.go:176-189): refuse if hop bound to another digest
           /\ ~\E q \in SeqRange : hop \in lcHBOps[q] /\ lcHBDigest[q] # d
           /\ ~\E q \in SeqRange : hop \in lcHBOps[q] /\ q # latest
           /\ lcHBOps' = [lcHBOps EXCEPT ![latest] = @ \cup {hop}]
@@ -1140,14 +1142,14 @@ HandBackSameReportBindOp(d, hop) ==
 \* HandBackListInLifecycle: subsequent hand-back (either retrying an unstored
 \* latest.Digest at latest.Seq, or numbering a new digest at latest.Seq + 1):
 \* lists it in lifecycle.json FIRST (NoteHandBack + NoteHandBackOp + PutEpicLifecycle)
-\* before overwriting hand-back.json. Maps to handback.go:147-203.
+\* before overwriting hand-back.json. Maps to handback.go:176-189, 221-235.
 HandBackListInLifecycle(d, hop) ==
     /\ epicLock = "free"
     /\ hbPC = "idle"
     /\ ~closingFence
     /\ LatestHBSeq > 0
     /\ (storedHBSeq = 0 \/ HasHB(storedHBSeq, storedHBDigest))
-    \* Op-id check (handback.go:147-158): if hop already accepted for any Seq,
+    \* Op-id check (handback.go:176-189): if hop already accepted for any Seq,
     \* mismatch is refused and replaced earlier Seq returns without modifying state.
     /\ (hop = NONE \/ ~\E q \in SeqRange : hop \in lcHBOps[q] /\ (lcHBDigest[q] # d \/ q # LatestHBSeq))
     /\ LET latest == LatestHBSeq
@@ -1189,7 +1191,7 @@ HandBackListInLifecycle(d, hop) ==
        >>
 
 \* HandBackStoreListed: stores the already-listed hand-back into hand-back.json
-\* and releases LockEpicLifecycle. Maps to handback.go:204-207.
+\* and releases LockEpicLifecycle. Maps to handback.go:236-239.
 HandBackStoreListed ==
     /\ epicLock = "handback"
     /\ hbPC = "next_listed"
@@ -1217,13 +1219,13 @@ HandBackStoreListed ==
        >>
 
 \* =========================================================================
-\* 3. CLOSE EPIC + --op-id & ClosedLinks (close.go, epic_lifecycle.go:424-487)
+\* 3. CLOSE EPIC + --op-id & ClosedLinks (close.go, finishClose epic_lifecycle.go:662-776)
 \* =========================================================================
 
 \* CloseStartWithOp: closeEpic / replayClose with --op-id acquires LockEpicLifecycle.
 \* - If op exists in "closing" and lcState[s] = "closed":
 \*     (1) if closeOpLinks[cid] has grants missing from lcClosedLinks[s], merges
-\*         them onto lifecycle.json FIRST (close.go:506-515);
+\*         them onto lifecycle.json FIRST (replayClose, close.go:791-800);
 \*     (2) once lcClosedLinks[s] contains closeOpLinks[cid], advances op to "closed".
 \* - If op exists in "closing" and lcState[s] # "closed": refuses on ambiguous
 \*   creating open ops, binds any unique creating open op before KillSession, and
@@ -1239,7 +1241,7 @@ HandBackStoreListed ==
 \* checks p before it records the op (closeEpic); closedAlready checks p
 \* against the published hand-back too, before it records the op closed, so
 \* the op's replay answers the same.
-\* Maps to close.go:194-270, 390-528, epic_lifecycle.go:369-512, 651-668.
+\* Maps to closeEpic close.go:362-487, closedAlready 662-707, replayClose 713-815, epic_lifecycle.go:335-468, 670-678.
 CloseStartWithOp(cid, s, p) ==
     /\ epicLock = "free"
     /\ closePC = "idle"
@@ -1274,7 +1276,7 @@ CloseStartWithOp(cid, s, p) ==
        \/ /\ closeOpState[cid] = NONE
           /\ closeOpPin' = [closeOpPin EXCEPT ![cid] = p]
           /\ IF lcState[s] = "closed"
-             THEN \* closedAlready (close.go:390-428)
+             THEN \* closedAlready (close.go:662-707)
                   /\ PinMatches(s, p)
                   /\ closeOpState' = [closeOpState EXCEPT ![cid] = "closed"]
                   /\ closeOpSess' = [closeOpSess EXCEPT ![cid] = s]
@@ -1315,7 +1317,7 @@ CloseStartWithOp(cid, s, p) ==
 \* Refuses on ambiguous creating open ops and binds any unique creating open op
 \* before KillSession. Its pin p is checked before anything is written
 \* (closeEpic), and kept for the fence (finishClose).
-\* Maps to close.go:199-270, epic_lifecycle.go:369-512.
+\* Maps to closeEpic close.go:362-487, epic_lifecycle.go:335-468.
 CloseStartNoOp(s, p) ==
     /\ AllowCloseNoOp
     /\ epicLock = "free"
@@ -1411,7 +1413,7 @@ CloseSettle ==
 
 \* CloseKillAndPark: finishClose kills session s in Rex (idempotent if already
 \* gone) and parks its agents under LockEpicLifecycle -> LockLifecycle.
-\* Maps to epic_lifecycle.go:432-438.
+\* Maps to epic_lifecycle.go:703-708.
 CloseKillAndPark ==
     /\ epicLock = "close"
     /\ closePC = "settled"
@@ -1436,7 +1438,7 @@ CloseKillAndPark ==
 \* persists them to op.ClosedLinks (when keyed) AND to lifecycle.json BEFORE
 \* the first DeleteLink — materializing a minimal partial_start lifecycle.json
 \* (OpenedAt zero) when lifecycle.json was initially absent and merged is
-\* non-empty. Maps to epic_lifecycle.go:676-725.
+\* non-empty. Maps to epic_lifecycle.go:709-759.
 ClosePersistClosedLinks ==
     /\ epicLock = "close"
     /\ closePC = "killed"
@@ -1472,7 +1474,7 @@ ClosePersistClosedLinks ==
        >>
 
 \* CloseDeleteOneLink: finishClose deletes one active link at a time so
-\* crashes can occur mid-unlink. Maps to epic_lifecycle.go:726-730.
+\* crashes can occur mid-unlink. Maps to epic_lifecycle.go:760-765.
 CloseDeleteOneLink(l) ==
     /\ epicLock = "close"
     /\ closePC = "links_persisted"
@@ -1493,7 +1495,7 @@ CloseDeleteOneLink(l) ==
 
 \* CloseWriteTombstone: after all links are unlinked, advanceEpic(EpicClosed)
 \* persists lifecycle.json (State = closed, ClosedLinks merged, OpenOpID filled)
-\* FIRST before marking the close op complete. Maps to epic_lifecycle.go:183-189, 732-736.
+\* FIRST before marking the close op complete. Maps to epic_lifecycle.go:766-775, 141-147.
 CloseWriteTombstone ==
     /\ epicLock = "close"
     /\ closePC = "links_persisted"
@@ -1527,7 +1529,7 @@ CloseWriteTombstone ==
        >>
 
 \* CloseFinishOp: marks the close op record "closed" AFTER lifecycle.json is
-\* durable, and releases LockEpicLifecycle. Maps to epic_lifecycle.go:190-195.
+\* durable, and releases LockEpicLifecycle. Maps to epic_lifecycle.go:148-152.
 CloseFinishOp ==
     /\ epicLock = "close"
     /\ closePC = "tombstone_written"
@@ -1574,12 +1576,12 @@ CloseCrashMidOp ==
        >>
 
 \* =========================================================================
-\* 4. REVIVE EPIC (revive.go:132-251)
+\* 4. REVIVE EPIC (ReviveEpic, revive.go:141-259)
 \* =========================================================================
 
 \* ReviveAcquireAndCheck: ReviveEpic acquires LockEpicLifecycle, verifies
 \* lc.exists /\ lc.state # "closed" /\ s \in rexSessions, and enters launch.
-\* Maps to revive.go:142-187.
+\* Maps to revive.go:150-194.
 ReviveAcquireAndCheck(s) ==
     /\ epicLock = "free"
     /\ revivePC = "idle"
@@ -1604,7 +1606,7 @@ ReviveAcquireAndCheck(s) ==
 
 \* ReviveLaunchAndUnlock: launchRevived writes PendingRevives & resumes panes
 \* while holding LockEpicLifecycle (and LockLifecycle), then releases lock.
-\* Maps to revive.go:232-243, 680-722.
+\* Maps to revive.go:240-251, launchRevived 698-740.
 ReviveLaunchAndUnlock ==
     /\ epicLock = "revive"
     /\ revivePC = "launching"
@@ -1841,8 +1843,9 @@ GrantDrop(a) ==
 \* =========================================================================
 \* 8. HUB ATTENTION KEEPS (OWL-4 Goal 3; internal/app/attention.go, hubinbox.go)
 \* =========================================================================
-\* KeepAttention models every new Hub attention write (corex epic attention,
-\* guard_denied, lead_stalled, lead_turn_error, lead_turn_limit): it takes
+\* KeepAttention models every new Hub attention write that is fenced
+\* (corex epic attention, guard_denied, lead_stalled, watcher_stopped,
+\* lead_turn_error, lead_turn_limit, stop_thrash): it takes
 \* LockEpicLifecycle, checks refuseClosed (~closingFence /\ lcState # "closed"),
 \* appends one attention row, and releases LockEpicLifecycle in one step.
 \* Lifecycle, grant, hand-back, and slot variables stutter. Covers neither
