@@ -41,7 +41,7 @@ func (e Env) Inject(ctx context.Context, r InjectRequest) core.Outcome {
 	o, rang := e.injectLeased(ctx, r)
 	a := core.Attempt{At: e.Now(), Outcome: o}
 	logged := e.recordInject(ctx, r.Handle, rang, a) // the log is diagnostic; the marker is the contract
-	e.checkUnsupervisedStuck(ctx, r, a, logged)
+	e.checkUnsupervisedStuck(ctx, r, a, logged, rang)
 	return o
 }
 

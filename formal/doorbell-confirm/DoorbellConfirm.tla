@@ -1033,9 +1033,10 @@ ClockAdvanceStuckFor ==
 \* internal/app/watchdog.go:44-82, 136-201, 558-584, 638-779 & internal/app/inject.go:43 & internal/core/watchdog.go:58-83
 \* Escalates stuck delivery for both supervised non-stealth peers (orchestrator/other-family/desktop)
 \* and Stealth/unsupervised roles (desktop + LockHealth Episode dedup from watchdog and Inject).
-\* IsStuck reads lastOutcome, the attempt just made: Inject's own check counts that attempt even
-\* when its log write failed (checkUnsupervisedStuck's unlogged attempt), so the history the code
-\* reads is never older than the model's lastOutcome.
+\* IsStuck reads lastOutcome, the attempt just made; the code reads it from the inject history,
+\* which recordInject writes under the ledger lock. Assume: every LockLedger holder does bounded
+\* local file I/O only, so that write does not time out; a stalled holder is outside the model.
+\* Inject's own unsupervised check still counts an unlogged attempt while its lease holds.
 WatchdogReport ==
     /\ WatchdogEligible
     /\ IsStuck

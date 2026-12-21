@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/loaful/corex/internal/core"
 )
@@ -57,6 +58,33 @@ func TestADoorbellThatCannotRingIsToldWhenItsLogIsBusy(t *testing.T) {
 	}
 	if len(desk) != 1 || !strings.Contains(desk[0], core.CodeDoorbellTooWide) {
 		t.Fatalf("desktop %q, want one alert naming %s", desk, core.CodeDoorbellTooWide)
+	}
+}
+
+// An unlogged attempt counts only for the lease it rang: once the handle is
+// held by another lease (adopted again, in another block), the refusal says
+// nothing about the new holder's pane, and no alert is pinned on it.
+func TestAnUnloggedAttemptIsNotPinnedOnTheNextLease(t *testing.T) {
+	f := &fakeTerm{state: "idle", submit: true}
+	e := fixture(t, f, "m1")
+	var desk []string
+	e.Notify = func(_, text string) { desk = append(desk, text) }
+	rec, ok, err := e.agentOf("codex")
+	if err != nil || !ok || rec.lease == nil {
+		t.Fatalf("setup: agentOf codex: %v %v", ok, err)
+	}
+	refused := core.Attempt{At: e.Now(), Outcome: core.Outcome{Progress: core.Failed, Code: core.CodeDoorbellTooWide}}
+	earlier := rec
+	lease := *rec.lease
+	lease.AcquiredAt = lease.AcquiredAt.Add(-time.Hour)
+	earlier.lease = &lease
+	e.checkUnsupervisedStuck(context.Background(), InjectRequest{Handle: "codex", Root: e.Paths.Root()}, refused, false, &earlier)
+	if len(desk) != 0 {
+		t.Fatalf("desktop %q: an earlier lease's refusal was told for the handle's holder now", desk)
+	}
+	e.checkUnsupervisedStuck(context.Background(), InjectRequest{Handle: "codex", Root: e.Paths.Root()}, refused, false, &rec)
+	if len(desk) != 1 {
+		t.Fatalf("desktop %q: the holder's own unlogged refusal was not told", desk)
 	}
 }
 
