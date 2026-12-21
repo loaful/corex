@@ -251,15 +251,6 @@ func ringSource(x store.HubInboxEntry) core.NotifySource {
 	return core.SourceEpic
 }
 
-// ringBody frames x's ring as data: the adapter's own words and a pointer
-// to the entry, which the reader looks up.
-func ringBody(x store.HubInboxEntry) string {
-	summary := oneLine(x.Kind+" "+x.Subject+" from "+x.Epic, notifySummaryMax)
-	seq := strconv.FormatInt(x.Seq, 10)
-	return fmt.Sprintf("An Epic of your Hub wrote entry %s of the Hub's inbox (%s). Read it, a hand-back's report whole, with `corex hub inbox --since %s --limit 1`.\n",
-		seq, summary, strconv.FormatInt(x.Seq-1, 10))
-}
-
 // ringPin is the target a ring to a pins: its handle and lease.
 func ringPin(a agent) store.RingTarget {
 	var epoch int64
