@@ -1,9 +1,13 @@
 package e2e
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -101,6 +105,57 @@ func (w *world) relaunch(block, name string) {
 
 func (w *world) doorbells(name string) int { return strings.Count(w.got(name), "AMQ: ") }
 
+// departureSettled reports whether handle h runs nowhere and its last
+// departure owes no more notices: whoever it told, it has told.
+func (w *world) departureSettled(h string) bool {
+	w.t.Helper()
+	if w.leaseOf(h) != nil {
+		return false
+	}
+	b, err := os.ReadFile(filepath.Join(w.home, "identities", h+".json"))
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	var id struct {
+		Last *struct {
+			Unfinished bool `json:"unfinished"`
+		} `json:"last_placement"`
+	}
+	if err := json.Unmarshal(b, &id); err != nil {
+		w.t.Fatal(err)
+	}
+	return id.Last != nil && !id.Last.Unfinished
+}
+
+// unreadMail is handle h's unread mail: each message's subject and body.
+func (w *world) unreadMail(h string) []struct{ subject, body string } {
+	w.t.Helper()
+	dir := filepath.Join(w.root(), "agents", h, "inbox", "new")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	var out []struct{ subject, body string }
+	for _, e := range entries {
+		b, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			w.t.Fatal(err)
+		}
+		head, body, ok := bytes.Cut(bytes.TrimPrefix(b, []byte("---json\n")), []byte("\n---\n"))
+		var hdr struct {
+			Subject string `json:"subject"`
+		}
+		if !ok || json.Unmarshal(head, &hdr) != nil {
+			w.t.Fatalf("message %s: %q", e.Name(), b)
+		}
+		out = append(out, struct{ subject, body string }{hdr.Subject, strings.TrimSpace(string(body))})
+	}
+	return out
+}
+
+// toldUnread matches the count a hook notice or doorbell announces.
+var toldUnread = regexp.MustCompile(`AMQ: (\d+) unread from `)
+
 func asInt(v any) int {
 	f, _ := v.(float64)
 	return int(f)
@@ -112,6 +167,13 @@ func asInt(v any) int {
 // the Epic's lifecycle untouched, and doorbells reaching it again through the
 // handle's waker. The mail comes from a peer in the Epic's session: the
 // gateway fences the personal agent off from the lead.
+//
+// The restart kills the peer too, and the session watcher parks it on its
+// next look, every few seconds. Parked while the lead is live again, the
+// peer's departure is mailed to the lead (core.LeadPeerLeft); parked before,
+// together with the lead's own dead holder, it is mailed to nobody. Which
+// look comes first is the watcher's timing, so the test waits for the peer's
+// departure to settle and counts the lead's mail with what it told.
 func TestRexRestartKeepsTheHandleMailAndEpic(t *testing.T) {
 	w := newRestartableWorld(t)
 	tb := w.newTab("me", "personal")
@@ -152,6 +214,9 @@ func TestRexRestartKeepsTheHandleMailAndEpic(t *testing.T) {
 	}
 	hooked := len(w.hookOutput("lead"))
 	w.relaunch(block, "lead")
+	w.until("the peer, which died with the server, to be parked and its departure told", 30*time.Second, func() bool {
+		return w.departureSettled(peer)
+	})
 
 	if h := w.handleOf("lead"); h != orch {
 		t.Fatalf("the orchestrator came back as %s, not %s", h, orch)
@@ -163,26 +228,48 @@ func TestRexRestartKeepsTheHandleMailAndEpic(t *testing.T) {
 	if fs, gen := w.fenceOf(orch); fs != session || gen != 0 {
 		t.Errorf("fence after a restart in the same session: %s gen %d", fs, gen)
 	}
-	if n := w.unread(orch); n != 1 {
-		t.Errorf("unread after the restart: %d", n)
+	// The kept message, and at most the peer's departure beside it.
+	kept, departures := 0, 0
+	for _, m := range w.unreadMail(orch) {
+		switch {
+		case m.body == "before the restart":
+			kept++
+		case m.subject == peer+" left your Rex session":
+			departures++
+		default:
+			t.Errorf("unexpected unread mail after the restart: %q %q", m.subject, m.body)
+		}
 	}
-	if told := w.hookOutput("lead")[hooked:]; !strings.Contains(told, "AMQ: 1 unread from ") {
+	if kept != 1 || departures > 1 {
+		t.Errorf("unread after the restart: %d kept, %d departures of %s", kept, departures, peer)
+	}
+	// Its hook told what was unread then: the kept message, and the peer's
+	// departure if that came first.
+	told := w.hookOutput("lead")[hooked:]
+	if m := toldUnread.FindStringSubmatch(told); m == nil {
 		t.Errorf("the relaunched orchestrator was not told of its mail:\n%s", told)
+	} else if n, _ := strconv.Atoi(m[1]); n < kept || n > kept+departures {
+		t.Errorf("the relaunched orchestrator was told of %d unread, with %d kept and %d departures:\n%s", n, kept, departures, told)
 	}
 	if now, err := os.ReadFile(lifecycles[0]); err != nil || string(now) != string(lifecycle) {
 		t.Errorf("the Epic's lifecycle changed:\n%s\nthen\n%s (%v)", lifecycle, now, err)
 	}
-	// The dead holder's departure retired its waker before the relaunch took
-	// the handle back (retire on release), so a new waker rings for it now.
+	// A waker rings for the handle again. Its pid says which way the lease
+	// came back: the relaunch took it over from the dead holder, and the
+	// handle's waker, which follows the handle, was kept; or the watcher
+	// parked the dead holder first and retired its waker (retire on release),
+	// and the relaunch started a new one.
 	wakerAfter := w.wakerPID(orch)
 	t.Logf("waker of %s: pid %d before the restart, %d after", orch, wakerBefore, wakerAfter)
 	if wakerAfter <= 0 {
 		t.Fatalf("no waker after the relaunch\n%s", w.dump())
 	}
-	// Only the new mail on top of the kept one rings for two.
+	// The new mail rings with everything unread on top of it: the peer's
+	// departure is settled, so nothing else arrives meanwhile.
 	w.send(peer, orch, "after the restart")
-	w.until("a doorbell for both messages after the restart", 20*time.Second, func() bool {
-		return strings.Contains(w.got("lead"), "AMQ: 2 unread from ")
+	want := fmt.Sprintf("AMQ: %d unread from ", kept+departures+1)
+	w.until("a doorbell for every unread message after the restart ("+want+")", 20*time.Second, func() bool {
+		return strings.Contains(w.got("lead"), want)
 	})
 }
 
