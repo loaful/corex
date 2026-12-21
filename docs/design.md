@@ -2291,7 +2291,7 @@ admitted as a self-send; the fence of prior placements still comes first.
 
 ### hub notify
 
-`corex hub notify --ref inbox:<id>|timer:<id> --event-id <id>
+`corex hub notify --ref inbox:<id>|timer:<id>|feed:<source>:<cursor> --event-id <id>
 [--hub DIR] [--personal HANDLE] [--summary TEXT] [--dry-run]` is the one way a producer
 outside Rex (an Inbox entry, a launchd Timer tick) reaches a Personal agent
 (spec claim C16). It acts as no agent and resolves no caller: the adapter
@@ -2326,9 +2326,14 @@ when that agent has left since; the id with any of the three changed, given,
 or dropped is refused, so a replay never acknowledges a delivery outside what
 it asked for. The record is written as soon as amq returns the id, before the
 waker is ensured, so delivery is at least once: only a run that dies between
-the two sends again on retry. `--ref` is `inbox:` or `timer:` and a non-empty
-id; `--ref` and `--event-id` are at most 256 bytes of UTF-8 without control
-characters; a malformed call exits 2.
+the two sends again on retry. `--ref` is `inbox:` or `timer:` and an id of 1
+to 128 of `[0-9A-Za-z_.:-]` starting with a letter or digit, or
+`feed:<source>:<cursor>` (me's Owl feed sends `feed:owlery:<instance>:<seq>`):
+a source of `[0-9A-Za-z][0-9A-Za-z_.-]*` and a non-empty cursor that may hold
+`:` but is one line of text with no control, separator, or format character,
+the whole ref at most 256 bytes (`core.CheckProducerRef`); never `hub:`, the
+adapter's own. `--event-id` is an id of 1 to 128 of `[0-9A-Za-z_.:-]` starting
+with a letter or digit; a malformed call exits 2.
 
 This is a policy on the supported paths, not a sandbox: any process of the same
 UNIX user can read and write the mailbox files, and `amq` run directly with

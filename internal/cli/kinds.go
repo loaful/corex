@@ -41,7 +41,7 @@ const (
 	KindFileOrDash Kind = "file_or_stdin" // an existing regular file, or - for stdin
 	KindOutDir     Kind = "out_dir"       // a directory to write, created if absent
 	KindArtifact   Kind = "artifact"      // REL=@SRC, REL an artifact name
-	KindRef        Kind = "ref"           // inbox:<id> or timer:<id>
+	KindRef        Kind = "ref"           // inbox:<id>, timer:<id>, or feed:<source>:<cursor> (core.CheckProducerRef)
 	KindDuration   Kind = "duration"      // 90s, 2m, or seconds
 	KindInt        Kind = "int"           // a bounded integer
 	KindEnum       Kind = "enum"          // one of Enum
@@ -212,9 +212,8 @@ func (s Value) check(v string) (string, error) {
 		}
 		return rel + "=@" + abs, nil
 	case KindRef:
-		prefix, id, ok := strings.Cut(v, ":")
-		if !ok || (prefix != "inbox" && prefix != "timer") || !idRe.MatchString(id) {
-			return "", bad("%s is not inbox:<id> or timer:<id>", q(v))
+		if err := core.CheckProducerRef(v); err != nil {
+			return "", bad("%s %v", q(v), err)
 		}
 	case KindDuration:
 		maxD := 24 * time.Hour

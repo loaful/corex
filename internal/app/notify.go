@@ -58,19 +58,17 @@ const (
 	notifySummaryMax = 280
 )
 
-// ParseNotify checks r: --ref is inbox:<id> or timer:<id>, --event-id is
-// non-empty, both are at most 256 bytes of UTF-8 without control
-// characters, --personal is a handle, and --hub a directory that exists.
-// The summary is made one line and capped. Every refusal is ErrUsage.
+// ParseNotify checks r: --ref is inbox:<id>, timer:<id>, or
+// feed:<source>:<cursor> (core.CheckProducerRef), --event-id is non-empty
+// and at most 256 bytes of UTF-8 without control characters, --personal is
+// a handle, and --hub a directory that exists. The summary is made one line
+// and capped. Every refusal is ErrUsage.
 func ParseNotify(r NotifyRequest) (Notify, error) {
-	kind, id, _ := strings.Cut(r.Ref, ":")
-	if kind != "inbox" && kind != "timer" || id == "" {
-		return Notify{}, fmt.Errorf("%w: --ref must be inbox:<id> or timer:<id>, not %q", ErrUsage, r.Ref)
+	if err := core.CheckProducerRef(r.Ref); err != nil {
+		return Notify{}, fmt.Errorf("%w: --ref %q %v", ErrUsage, r.Ref, err)
 	}
-	for _, f := range [][2]string{{"--ref", r.Ref}, {"--event-id", r.EventID}} {
-		if err := checkNotifyID(f[1]); err != nil {
-			return Notify{}, fmt.Errorf("%w: %s %s", ErrUsage, f[0], err)
-		}
+	if err := checkNotifyID(r.EventID); err != nil {
+		return Notify{}, fmt.Errorf("%w: --event-id %s", ErrUsage, err)
 	}
 	n := Notify{ref: r.Ref, eventID: r.EventID, summary: oneLine(r.Summary, notifySummaryMax)}
 	if r.Personal != "" {

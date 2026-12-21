@@ -118,6 +118,21 @@ func TestNotifyPersonalRingsOnlyTheLivePersonalAgent(t *testing.T) {
 	if left, _ := os.ReadDir(filepath.Join(w.root(), "agents", me, "inbox", "new")); len(left) != 1 {
 		t.Fatalf("%d unread messages, want the one doorbell", len(left))
 	}
+	// me's Owl feed rings name a transition by its cursor, which may be a
+	// 128-byte instance and a seq; the adapter's own hub: ref and a control
+	// byte are refused before anything is sent.
+	feed := "feed:owlery:" + strings.Repeat("i", 128) + ":17"
+	if res, code, out := w.notify("--ref", feed, "--event-id", "ev-feed"); code != 0 || res.Status != "notified" || res.To != me {
+		t.Fatalf("notify %s: exit %d %s", feed, code, out)
+	}
+	for _, ref := range []string{"hub:1", "feed:owlery:a\x01", "feed:owlery:a\u2028b"} {
+		if _, code, out := w.notify("--ref", ref, "--event-id", "ev-refused"); code != 2 {
+			t.Fatalf("notify --ref %q: exit %d %s, want 2", ref, code, out)
+		}
+	}
+	if left, _ := os.ReadDir(filepath.Join(w.root(), "agents", me, "inbox", "new")); len(left) != 2 {
+		t.Fatalf("%d unread messages, want the inbox and feed doorbells", len(left))
+	}
 
 	sessions := w.sessionCount()
 	w.typeInto(tb.first, "crash")
