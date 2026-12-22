@@ -154,8 +154,10 @@ export const step = (action, from, to) => {
       return "turn quiet exceeds MaxQuiet";
     case "UserTypesDraft":
       return "user types draft";
+    case "OSCBackgroundWork":
+      return "OSC says only background work still runs";
     case "OSCRiseNormal":
-      return "OSC rises to working";
+      return from.oscBackground ? "new turn clears the background-work message" : "OSC rises to working";
     case "OSCHealIdleNormal":
       return "OSC settles idle";
     case "ClockAdvanceStuckFor":

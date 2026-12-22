@@ -3,7 +3,7 @@
  * Formal TLA+ model of corex's Doorbell Inject, Hook Turn Ledger,
  * and Watchdog Confirmation protocol.
  *
- * Sync commit: b59aa910989d445fc5a3a42a0b64a93d75d39db1
+ * Sync commit: db4a0dbd84df28cce0ee895d8d2fa993dc49e89e
  *
  * Covered Go implementation:
  *   - internal/core/inject.go       (DecideWrite, decideWriteBox, Confirmation.Confirmed, DecideConfirm)
@@ -15,8 +15,8 @@
  *   - internal/app/watchdog.go      (watchdog, watchPeer, stepPeer, observe, report, watchStuckDelivery, checkUnsupervisedStuck)
  *   - internal/core/role.go         (RoleCaps, Stealth)
  *   - internal/core/activity.go     (AssessActivity, fed detect's Verdict and the profile's Tuning)
- *   - internal/app/activity.go      (assessActivity, readTurn, inspectBox)
- *   - internal/detect/evaluate.go   (Evaluate: Verdict.Box, OursInBox, MayHoldDoorbell)
+ *   - internal/app/activity.go      (assessActivity, statusWorking, readTurn, inspectBox)
+ *   - internal/detect/evaluate.go   (Evaluate: Verdict.Box, OursInBox, MayHoldDoorbell, BackgroundWork)
  *   - internal/app/hook.go          (Hook, announce, recordTurn, recordTurnIdleAt, wakeEligible, intersectUnread)
  *   - internal/app/stopgate.go      (finishClaudeStop, stampHandBack, flushPendingThrash: turn-ledger writers)
  *   - internal/app/title.go         (PaneTitle, healTurnIdle, healTurnIdleCAS)
@@ -80,7 +80,7 @@ EXTENDS Integers, Sequences
 
 CONSTANTS
     OSCModes,                 \* Subset of {"normal", "frozen_working", "absent"}
-    Profiles,                 \* Subset of {"agy", "codex"} ("agy": OSCWorkingIsTurn=FALSE; "codex": TRUE)
+    Profiles,                 \* Subset of {"agy", "claude"} ("agy": OSCWorkingIsTurn=FALSE; "claude": TRUE, codex and pi too)
     Roles,                    \* Subset of {"worker", "stealth"} ("stealth": personal/consultant)
     InitBoxes,                \* Subset of {"empty", "user_draft", "missing"}
     InitTurnPhases,           \* Subset of {"absent", "stale_inc", "working", "idle"}
@@ -95,7 +95,7 @@ CONSTANTS
 
 VARIABLES
     \* Fixed scenario parameters chosen at Init
-    profile,           \* "agy" | "codex"
+    profile,           \* "agy" | "claude"
     oscMode,           \* "normal" | "frozen_working" | "absent"
     role,              \* "worker" | "stealth"
     doorbellFits,      \* BOOLEAN: core.Doorbell renders a form within DoorbellMax for this install's drain command
@@ -110,6 +110,8 @@ VARIABLES
     oursAmbiguous,     \* BOOLEAN: box = "ours" holds MayHoldDoorbell but not OursInBox (never erased)
     oscWorking,        \* BOOLEAN: OSC 7501 state == working
     oscNewerThanTurn,  \* BOOLEAN: ext.UpdatedAt.After(turn.At)
+    oscBackground,     \* BOOLEAN: oscWorking reports only commands a turn that is over left running: Claude's
+                       \* "<n> shell still running" (detect Verdict.BackgroundWork, claude.toml background_work_msg)
 
     \* Hook turn ledger (internal/store/turn.go)
     turnPhase,         \* "absent" | "stale_inc" | "working" | "idle"
@@ -147,7 +149,7 @@ VARIABLES
 
 vars == <<
     profile, doorbellFits, amqTerminal, oursAmbiguous,
-    oscMode, role, unread, box, oscWorking, oscNewerThanTurn,
+    oscMode, role, unread, box, oscWorking, oscNewerThanTurn, oscBackground,
     turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
     pending, injPC, preTurnSeq, preOSCWorking, preOSCReports, empties, sawOurs,
     lastOutcome, lastCode, stuckElapsed, wdReported,
@@ -159,15 +161,18 @@ vars == <<
 \* Pure core helpers matching internal/core/activity.go, inject.go, watchdog.go
 \* ---------------------------------------------------------------------------
 
-OSCWorkingIsTurn == profile = "codex"
+\* "claude" without oscBackground is also codex and pi, which declare no background_work_msg.
+OSCWorkingIsTurn == profile = "claude"
 OSCReports == oscMode /= "absent"
 OSCPresent == OSCReports
+\* internal/app/activity.go (activitySnapshot.statusWorking): confirm's baseline and rising edge
+OSCTurnWorking == oscWorking /\ ~oscBackground
 
-\* internal/app/activity.go:150-163 (readTurn discards absent or mismatched incarnation)
+\* internal/app/activity.go:157-170 (readTurn discards absent or mismatched incarnation)
 EffectiveTurnAbsent == turnPhase \in {"absent", "stale_inc"}
 EffectiveTurnSeq == IF EffectiveTurnAbsent THEN 0 ELSE turnSeq
 
-\* internal/core/activity.go:138-251 (AssessActivity: steps 4-5, the turn ledger and the nil-ledger fallback)
+\* internal/core/activity.go:138-252 (AssessActivity: steps 4-5, the turn ledger and the nil-ledger fallback)
 AssessActivity ==
     IF ~EffectiveTurnAbsent THEN
         IF turnPhase = "working" THEN
@@ -175,7 +180,7 @@ AssessActivity ==
             ELSE IF turnQuietStale THEN "stale_quiet"
             ELSE "in_turn_backed"
         ELSE \* turnPhase = "idle"
-            IF OSCWorkingIsTurn /\ OSCPresent /\ oscWorking /\ oscNewerThanTurn THEN "in_turn_unbacked"
+            IF OSCWorkingIsTurn /\ OSCPresent /\ OSCTurnWorking /\ oscNewerThanTurn THEN "in_turn_unbacked"
             ELSE "at_prompt"
     ELSE \* nil ledger fallback
         IF ~OSCPresent THEN "no_signal"
@@ -271,6 +276,8 @@ TypeOK ==
     /\ (oursAmbiguous => box = "ours")
     /\ oscWorking \in BOOLEAN
     /\ oscNewerThanTurn \in BOOLEAN
+    /\ oscBackground \in BOOLEAN
+    /\ (oscBackground => (oscWorking /\ profile = "claude"))
     /\ turnPhase \in {"absent", "stale_inc", "working", "idle"}
     /\ turnSeq \in 0..MaxSeq
     /\ turnQuietStale \in BOOLEAN
@@ -315,11 +322,14 @@ Init ==
     /\ unread = TRUE
     /\ box \in InitBoxes
     /\ oursAmbiguous = FALSE
-    /\ oscWorking = CASE oscMode = "frozen_working" -> TRUE
-                      [] oscMode = "absent"         -> FALSE
-                      [] OTHER                      -> FALSE
-    /\ oscNewerThanTurn \in IF (oscMode = "frozen_working" /\ profile = "codex") THEN {FALSE, TRUE} ELSE {FALSE}
     /\ turnPhase \in InitTurnPhases
+    \* A frozen status may be stuck on either message; a normal one shows background work of a settled turn.
+    /\ oscBackground \in IF profile = "claude" /\ (oscMode = "frozen_working" \/ (oscMode = "normal" /\ turnPhase = "idle"))
+                          THEN {FALSE, TRUE} ELSE {FALSE}
+    /\ oscWorking = (oscMode = "frozen_working" \/ oscBackground)
+    /\ oscNewerThanTurn \in CASE oscMode = "frozen_working" /\ profile = "claude" -> {FALSE, TRUE}
+                              [] oscMode = "normal" /\ oscBackground -> {TRUE}
+                              [] OTHER -> {FALSE}
     /\ turnSeq = IF turnPhase \in {"working", "idle"} THEN 1 ELSE 0
     /\ turnQuietStale = FALSE
     /\ pendingHealSeq = 0
@@ -362,7 +372,7 @@ InjClearLeftoverCapture ==
            /\ pending' = FALSE
            /\ UNCHANGED <<injPC>>
     /\ UNCHANGED <<
-        profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, unread, box, oscWorking, oscNewerThanTurn,
+        profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, unread, box, oscWorking, oscNewerThanTurn, oscBackground,
         turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
         preTurnSeq, preOSCWorking, preOSCReports, empties, sawOurs,
         lastOutcome, lastCode, stuckElapsed, wdReported, faultsLeft,
@@ -378,7 +388,7 @@ InjEraseSendKeys ==
     /\ oursAmbiguous' = IF box \in {"ours", "user_draft"} THEN FALSE ELSE oursAmbiguous
     /\ injPC' = IF injPC = "erase_leftover" THEN "verify_erase_leftover" ELSE "verify_erase_timeout"
     /\ UNCHANGED <<
-        profile, doorbellFits, amqTerminal, oscMode, role, unread, oscWorking, oscNewerThanTurn,
+        profile, doorbellFits, amqTerminal, oscMode, role, unread, oscWorking, oscNewerThanTurn, oscBackground,
         turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
         pending, preTurnSeq, preOSCWorking, preOSCReports, empties, sawOurs,
         lastOutcome, lastCode, stuckElapsed, wdReported, faultsLeft,
@@ -394,7 +404,7 @@ InjEraseSendKeysFail ==
     /\ ResetConfirmLocals
     /\ RecordOutcome("deferred", "rex_error")
     /\ UNCHANGED <<
-        profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, unread, box, oscWorking, oscNewerThanTurn,
+        profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, unread, box, oscWorking, oscNewerThanTurn, oscBackground,
         turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
         pending, wdReported,
         erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
@@ -419,7 +429,7 @@ InjEraseVerify ==
            /\ RecordOutcome("deferred", "cleanup_unverified")
            /\ UNCHANGED <<pending>>
     /\ UNCHANGED <<
-        profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, unread, box, oscWorking, oscNewerThanTurn,
+        profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, unread, box, oscWorking, oscNewerThanTurn, oscBackground,
         turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
         wdReported, faultsLeft,
         erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
@@ -434,7 +444,7 @@ InjEraseVerifyCaptureFail ==
     /\ ResetConfirmLocals
     /\ RecordOutcome("deferred", "rex_error")
     /\ UNCHANGED <<
-        profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, unread, box, oscWorking, oscNewerThanTurn,
+        profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, unread, box, oscWorking, oscNewerThanTurn, oscBackground,
         turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
         pending, wdReported,
         erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
@@ -449,7 +459,7 @@ InjEraseVerifyInterrupted ==
     /\ ResetConfirmLocals
     /\ RecordOutcome("deferred", "cleanup_unverified")
     /\ UNCHANGED <<
-        profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, unread, box, oscWorking, oscNewerThanTurn,
+        profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, unread, box, oscWorking, oscNewerThanTurn, oscBackground,
         turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
         pending, wdReported,
         erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
@@ -471,12 +481,12 @@ InjAssessReady ==
            /\ UNCHANGED <<preTurnSeq, preOSCWorking, preOSCReports>>
        ELSE
            /\ preTurnSeq' = EffectiveTurnSeq
-           /\ preOSCWorking' = oscWorking
+           /\ preOSCWorking' = OSCTurnWorking
            /\ preOSCReports' = OSCReports
            /\ injPC' = "admit"
            /\ UNCHANGED <<lastOutcome, lastCode, stuckElapsed>>
     /\ UNCHANGED <<
-        profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, unread, box, oscWorking, oscNewerThanTurn,
+        profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, unread, box, oscWorking, oscNewerThanTurn, oscBackground,
         turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
         pending, empties, sawOurs, wdReported, faultsLeft,
         erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
@@ -491,7 +501,7 @@ InjAdmitEmpty ==
     /\ ResetConfirmLocals
     /\ RecordOutcome("accepted", "nothing_unread")
     /\ UNCHANGED <<
-        profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, unread, box, oscWorking, oscNewerThanTurn,
+        profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, unread, box, oscWorking, oscNewerThanTurn, oscBackground,
         turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
         pending, wdReported, faultsLeft,
         erasedUserDraft, seqRegressed, wdFalseWorking
@@ -506,7 +516,7 @@ InjAdmitFail ==
     /\ ResetConfirmLocals
     /\ RecordOutcome("deferred", "inbox_unreadable")
     /\ UNCHANGED <<
-        profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, unread, box, oscWorking, oscNewerThanTurn,
+        profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, unread, box, oscWorking, oscNewerThanTurn, oscBackground,
         turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
         pending, wdReported,
         erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
@@ -529,7 +539,7 @@ InjAdmitNonEmpty ==
            /\ RecordOutcome("failed", "doorbell_too_wide")
     /\ amqTerminal' = (amqTerminal \/ ~doorbellFits)
     /\ UNCHANGED <<
-        profile, doorbellFits, oursAmbiguous, oscMode, role, unread, box, oscWorking, oscNewerThanTurn,
+        profile, doorbellFits, oursAmbiguous, oscMode, role, unread, box, oscWorking, oscNewerThanTurn, oscBackground,
         turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
         pending, wdReported, faultsLeft,
         erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
@@ -541,7 +551,7 @@ InjSetPending ==
     /\ pending' = TRUE
     /\ injPC' = "pre_write"
     /\ UNCHANGED <<
-        profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, unread, box, oscWorking, oscNewerThanTurn,
+        profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, unread, box, oscWorking, oscNewerThanTurn, oscBackground,
         turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
         preTurnSeq, preOSCWorking, preOSCReports, empties, sawOurs,
         lastOutcome, lastCode, stuckElapsed, wdReported, faultsLeft,
@@ -557,7 +567,7 @@ InjSetPendingFail ==
     /\ ResetConfirmLocals
     /\ RecordOutcome("deferred", "state_unwritable")
     /\ UNCHANGED <<
-        profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, unread, box, oscWorking, oscNewerThanTurn,
+        profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, unread, box, oscWorking, oscNewerThanTurn, oscBackground,
         turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
         pending, wdReported,
         erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
@@ -573,7 +583,7 @@ InjWriteBoundaryAbort ==
        /\ ResetConfirmLocals
        /\ RecordOutcome("deferred", IF act = "in_turn_unbacked" THEN "working_unconfirmed" ELSE "agent_working")
     /\ UNCHANGED <<
-        profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, unread, box, oscWorking, oscNewerThanTurn,
+        profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, unread, box, oscWorking, oscNewerThanTurn, oscBackground,
         turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
         wdReported, faultsLeft,
         erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
@@ -586,7 +596,7 @@ InjWriteDoorbell ==
     /\ LET act == AssessActivity IN
        /\ ~(act \in {"in_turn_backed", "in_turn_unbacked"} \/ EffectiveTurnSeq > preTurnSeq)
        /\ preTurnSeq' = EffectiveTurnSeq
-       /\ preOSCWorking' = oscWorking
+       /\ preOSCWorking' = OSCTurnWorking
        /\ preOSCReports' = OSCReports
        /\ box' = "ours"
        /\ oursAmbiguous' \in AmbiguousWraps
@@ -594,7 +604,7 @@ InjWriteDoorbell ==
        /\ empties' = 0
        /\ sawOurs' = FALSE
     /\ UNCHANGED <<
-        profile, doorbellFits, amqTerminal, oscMode, role, unread, oscWorking, oscNewerThanTurn,
+        profile, doorbellFits, amqTerminal, oscMode, role, unread, oscWorking, oscNewerThanTurn, oscBackground,
         turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
         pending, lastOutcome, lastCode, stuckElapsed,
         wdReported, faultsLeft,
@@ -612,7 +622,7 @@ InjWriteDoorbellFail ==
     /\ ResetConfirmLocals
     /\ RecordOutcome("deferred", "rex_error")
     /\ UNCHANGED <<
-        profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, unread, box, oscWorking, oscNewerThanTurn,
+        profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, unread, box, oscWorking, oscNewerThanTurn, oscBackground,
         turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
         pending, wdReported,
         erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
@@ -634,7 +644,7 @@ InjConfirmPollTurnSeq ==
            /\ ResetConfirmLocals
            /\ RecordOutcome("accepted", "none")
     /\ UNCHANGED <<
-        profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, unread, box, oscWorking, oscNewerThanTurn,
+        profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, unread, box, oscWorking, oscNewerThanTurn, oscBackground,
         turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
         wdReported, faultsLeft,
         erasedUserDraft, seqRegressed, wdFalseWorking
@@ -643,7 +653,7 @@ InjConfirmPollTurnSeq ==
 \* internal/app/inject.go:487-502 (confirm poll branch 2: causal OSC rising edge + live surface fence on MayHoldDoorbell)
 InjConfirmPollOSCRise ==
     /\ injPC = "confirming"
-    /\ OSCPresent /\ oscWorking /\ ~preOSCWorking
+    /\ OSCPresent /\ OSCTurnWorking /\ ~preOSCWorking
     /\ IF box = "ours" THEN
            /\ ~sawOurs
            /\ sawOurs' = TRUE
@@ -655,7 +665,7 @@ InjConfirmPollOSCRise ==
            /\ ResetConfirmLocals
            /\ RecordOutcome("accepted", "none")
     /\ UNCHANGED <<
-        profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, unread, box, oscWorking, oscNewerThanTurn,
+        profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, unread, box, oscWorking, oscNewerThanTurn, oscBackground,
         turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
         wdReported, faultsLeft,
         erasedUserDraft, seqRegressed, wdFalseWorking
@@ -680,7 +690,7 @@ InjConfirmPollEmptyBox ==
            /\ empties' = 2
            /\ UNCHANGED <<pending, injPC, preTurnSeq, preOSCWorking, preOSCReports, sawOurs, lastOutcome, lastCode, stuckElapsed, falseAccepted>>
     /\ UNCHANGED <<
-        profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, unread, box, oscWorking, oscNewerThanTurn,
+        profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, unread, box, oscWorking, oscNewerThanTurn, oscBackground,
         turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
         wdReported, faultsLeft,
         erasedUserDraft, seqRegressed, wdFalseWorking
@@ -693,7 +703,7 @@ InjConfirmPollEmptyBox ==
 InjConfirmTimeoutCapture ==
     /\ injPC = "confirming"
     /\ ~(EffectiveTurnSeq > preTurnSeq /\ box /= "ours")
-    /\ ~(OSCPresent /\ oscWorking /\ ~preOSCWorking /\ box /= "ours")
+    /\ ~(OSCPresent /\ OSCTurnWorking /\ ~preOSCWorking /\ box /= "ours")
     /\ ~((~preOSCReports \/ preOSCWorking) /\ box = "empty" /\ empties < 2)
     /\ CASE box = "ours" /\ ~oursAmbiguous ->
             \* DecideConfirm -> ClearOurText; enters eraseIfOurs fresh pre-erase capture (inject.go:523-524)
@@ -726,7 +736,7 @@ InjConfirmTimeoutCapture ==
             /\ RecordOutcome("deferred", "unconfirmed")
             /\ UNCHANGED <<falseAccepted>>
     /\ UNCHANGED <<
-        profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, unread, box, oscWorking, oscNewerThanTurn,
+        profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, unread, box, oscWorking, oscNewerThanTurn, oscBackground,
         turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
         wdReported, faultsLeft,
         erasedUserDraft, seqRegressed, wdFalseWorking
@@ -755,7 +765,7 @@ InjPreEraseTimeoutCapture ==
             /\ injPC' = "idle"
             /\ RecordOutcome("deferred", "unconfirmed")
     /\ UNCHANGED <<
-        profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, unread, box, oscWorking, oscNewerThanTurn,
+        profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, unread, box, oscWorking, oscNewerThanTurn, oscBackground,
         turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
         preTurnSeq, preOSCWorking, preOSCReports, empties, sawOurs,
         wdReported, faultsLeft,
@@ -771,7 +781,7 @@ InjPreEraseTimeoutCaptureFail ==
     /\ ResetConfirmLocals
     /\ RecordOutcome("deferred", "rex_error")
     /\ UNCHANGED <<
-        profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, unread, box, oscWorking, oscNewerThanTurn,
+        profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, unread, box, oscWorking, oscNewerThanTurn, oscBackground,
         turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
         pending, wdReported,
         erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
@@ -786,7 +796,7 @@ InjConfirmCaptureFail ==
     /\ ResetConfirmLocals
     /\ RecordOutcome("deferred", "rex_error")
     /\ UNCHANGED <<
-        profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, unread, box, oscWorking, oscNewerThanTurn,
+        profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, unread, box, oscWorking, oscNewerThanTurn, oscBackground,
         turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
         pending, wdReported,
         erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
@@ -807,7 +817,7 @@ InjCrash ==
     /\ ResetConfirmLocals
     /\ \E kind \in CrashKinds : amqTerminal' = (kind = "injector_only")
     /\ UNCHANGED <<
-        profile, doorbellFits, oursAmbiguous, oscMode, role, unread, box, oscWorking, oscNewerThanTurn,
+        profile, doorbellFits, oursAmbiguous, oscMode, role, unread, box, oscWorking, oscNewerThanTurn, oscBackground,
         turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
         pending, lastOutcome, lastCode, stuckElapsed, wdReported,
         erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
@@ -824,7 +834,7 @@ MailboxDrain ==
     /\ ~Resolved
     /\ unread' = FALSE
     /\ UNCHANGED <<
-        profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, box, oscWorking, oscNewerThanTurn,
+        profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, box, oscWorking, oscNewerThanTurn, oscBackground,
         turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
         pending, injPC, preTurnSeq, preOSCWorking, preOSCReports, empties, sawOurs,
         lastOutcome, lastCode, stuckElapsed, wdReported, faultsLeft,
@@ -838,6 +848,7 @@ AgentSubmitDoorbell ==
     /\ oursAmbiguous' = FALSE
     /\ oscWorking' = IF oscMode = "normal" THEN TRUE ELSE oscWorking
     /\ oscNewerThanTurn' = IF oscMode = "normal" THEN TRUE ELSE oscNewerThanTurn
+    /\ oscBackground' = IF oscMode = "normal" THEN FALSE ELSE oscBackground
     /\ UNCHANGED <<
         profile, doorbellFits, amqTerminal, oscMode, role, unread,
         turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
@@ -860,6 +871,7 @@ HookOpenTurn ==
        /\ turnQuietStale' = FALSE
        /\ oscNewerThanTurn' = FALSE
        /\ oscWorking' = IF oscMode = "normal" THEN TRUE ELSE oscWorking
+       /\ oscBackground' = IF oscMode = "normal" THEN FALSE ELSE oscBackground
     /\ UNCHANGED <<
         profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, unread, box, pendingHealSeq,
         pending, injPC, preTurnSeq, preOSCWorking, preOSCReports, empties, sawOurs,
@@ -879,7 +891,7 @@ HookWorkingHeartbeat ==
     /\ turnQuietStale' = FALSE
     /\ oscNewerThanTurn' = FALSE
     /\ UNCHANGED <<
-        profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, unread, box, oscWorking,
+        profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, unread, box, oscWorking, oscBackground,
         turnPhase, turnSeq, pendingHealSeq,
         pending, injPC, preTurnSeq, preOSCWorking, preOSCReports, empties, sawOurs,
         lastOutcome, lastCode, stuckElapsed, wdReported,
@@ -894,7 +906,12 @@ HookStopSettled ==
     /\ turnPhase' = "idle"
     /\ turnQuietStale' = FALSE
     /\ oscNewerThanTurn' = FALSE
-    /\ oscWorking' = IF oscMode = "normal" THEN FALSE ELSE oscWorking
+    \* A claude that leaves commands running keeps the turn's working status, now older than the ledger,
+    \* until OSCBackgroundWork.
+    /\ oscWorking' \in CASE oscMode = "normal" /\ profile = "claude" -> {FALSE, oscWorking}
+                          [] oscMode = "normal" -> {FALSE}
+                          [] OTHER -> {oscWorking}
+    /\ oscBackground' = IF oscMode = "normal" THEN FALSE ELSE oscBackground
     /\ UNCHANGED <<
         profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, unread, box, turnSeq, pendingHealSeq,
         pending, injPC, preTurnSeq, preOSCWorking, preOSCReports, empties, sawOurs,
@@ -912,7 +929,7 @@ PaneTitleObserveWorking ==
     /\ pendingHealSeq = 0
     /\ pendingHealSeq' = turnSeq
     /\ UNCHANGED <<
-        profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, unread, box, oscWorking, oscNewerThanTurn,
+        profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, unread, box, oscWorking, oscNewerThanTurn, oscBackground,
         turnPhase, turnSeq, turnQuietStale,
         pending, injPC, preTurnSeq, preOSCWorking, preOSCReports, empties, sawOurs,
         lastOutcome, lastCode, stuckElapsed, wdReported, faultsLeft,
@@ -932,7 +949,7 @@ PaneTitleHealIdleCAS ==
        ELSE
            /\ UNCHANGED <<turnPhase, turnQuietStale>>
     /\ UNCHANGED <<
-        profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, unread, box, oscWorking, oscNewerThanTurn,
+        profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, unread, box, oscWorking, oscNewerThanTurn, oscBackground,
         turnSeq, pending, injPC, preTurnSeq, preOSCWorking, preOSCReports, empties, sawOurs,
         lastOutcome, lastCode, stuckElapsed, wdReported, faultsLeft,
         erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
@@ -945,7 +962,7 @@ QuietTimeoutMaxQuiet ==
     /\ ~Resolved
     /\ turnQuietStale' = TRUE
     /\ UNCHANGED <<
-        profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, unread, box, oscWorking, oscNewerThanTurn,
+        profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, unread, box, oscWorking, oscNewerThanTurn, oscBackground,
         turnPhase, turnSeq, pendingHealSeq,
         pending, injPC, preTurnSeq, preOSCWorking, preOSCReports, empties, sawOurs,
         lastOutcome, lastCode, stuckElapsed, wdReported, faultsLeft,
@@ -971,22 +988,44 @@ UserTypesDraft ==
     /\ oursAmbiguous' = FALSE
     /\ empties' = 0
     /\ UNCHANGED <<
-        profile, doorbellFits, amqTerminal, oscMode, role, unread, oscWorking, oscNewerThanTurn,
+        profile, doorbellFits, amqTerminal, oscMode, role, unread, oscWorking, oscNewerThanTurn, oscBackground,
         turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
         pending, injPC, preTurnSeq, preOSCWorking, preOSCReports, sawOurs,
         lastOutcome, lastCode, stuckElapsed, wdReported,
         erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
        >>
 
-\* Normal OSC 7501 status transitions (disabled when oscMode = "frozen_working" or "absent")
+\* Claude Code, about 40 ms after a Stop hook that did not block returned, with commands of the turn still
+\* running: the status stays working and gains the message "<n> shell still running"
+\* (internal/app/testdata/claude-status).
+OSCBackgroundWork ==
+    /\ ~Resolved
+    /\ oscMode = "normal"
+    /\ profile = "claude"
+    /\ turnPhase = "idle"
+    /\ OSCTurnWorking
+    /\ ~oscNewerThanTurn
+    /\ oscBackground' = TRUE
+    /\ oscNewerThanTurn' = TRUE
+    /\ UNCHANGED <<
+        profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, unread, box, oscWorking,
+        turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
+        pending, injPC, preTurnSeq, preOSCWorking, preOSCReports, empties, sawOurs,
+        lastOutcome, lastCode, stuckElapsed, wdReported, faultsLeft,
+        erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
+       >>
+
+\* Normal OSC 7501 status transitions (disabled when oscMode = "frozen_working" or "absent").
+\* A turn that starts over background work clears its message, about 30 ms before its first hook begins.
 OSCRiseNormal ==
     /\ ~Resolved
     /\ oscMode = "normal"
     /\ faultsLeft > 0
-    /\ ~oscWorking
+    /\ ~OSCTurnWorking
     /\ faultsLeft' = faultsLeft - 1
     /\ oscWorking' = TRUE
     /\ oscNewerThanTurn' = TRUE
+    /\ oscBackground' = FALSE
     /\ UNCHANGED <<
         profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, unread, box,
         turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
@@ -1003,6 +1042,7 @@ OSCHealIdleNormal ==
     /\ faultsLeft' = faultsLeft - 1
     /\ oscWorking' = FALSE
     /\ oscNewerThanTurn' = TRUE
+    /\ oscBackground' = FALSE
     /\ UNCHANGED <<
         profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, unread, box,
         turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
@@ -1023,7 +1063,7 @@ ClockAdvanceStuckFor ==
     /\ ~Resolved
     /\ stuckElapsed' = TRUE
     /\ UNCHANGED <<
-        profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, unread, box, oscWorking, oscNewerThanTurn,
+        profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, unread, box, oscWorking, oscNewerThanTurn, oscBackground,
         turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
         pending, injPC, preTurnSeq, preOSCWorking, preOSCReports, empties, sawOurs,
         lastOutcome, lastCode, wdReported, faultsLeft,
@@ -1044,7 +1084,7 @@ WatchdogReport ==
     /\ wdFalseWorking' = (wdFalseWorking \/ lastCode = "agent_working")
     /\ wdReported' = TRUE
     /\ UNCHANGED <<
-        profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, unread, box, oscWorking, oscNewerThanTurn,
+        profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, unread, box, oscWorking, oscNewerThanTurn, oscBackground,
         turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
         pending, injPC, preTurnSeq, preOSCWorking, preOSCReports, empties, sawOurs,
         lastOutcome, lastCode, stuckElapsed, faultsLeft,
@@ -1059,7 +1099,7 @@ WatchdogReportFail ==
     /\ faultsLeft > 0
     /\ faultsLeft' = faultsLeft - 1
     /\ UNCHANGED <<
-        profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, unread, box, oscWorking, oscNewerThanTurn,
+        profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, unread, box, oscWorking, oscNewerThanTurn, oscBackground,
         turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
         pending, injPC, preTurnSeq, preOSCWorking, preOSCReports, empties, sawOurs,
         lastOutcome, lastCode, stuckElapsed, wdReported,
@@ -1126,6 +1166,7 @@ Next ==
     \/ PaneTitleHealIdleCAS
     \/ QuietTimeoutMaxQuiet
     \/ UserTypesDraft
+    \/ OSCBackgroundWork
     \/ OSCRiseNormal
     \/ OSCHealIdleNormal
     \/ ClockAdvanceStuckFor
@@ -1185,6 +1226,21 @@ TurnSeqNeverDecreases == [][turnSeq' >= turnSeq]_turnSeq
 \* doorbell only by MayHoldDoorbell (not OursInBox) never receives ctrl+u; clearLeftover, the confirm
 \* timeout, and the pre-erase recheck all leave it in place with its Pending kept.
 NeverEraseAmbiguous == [][~(InjEraseSendKeys /\ box = "ours" /\ oursAmbiguous)]_vars
+
+\* A settled turn whose commands still run leaves the agent at its prompt, so its mail rings.
+BackgroundWorkIsAtPrompt ==
+    (turnPhase = "idle" /\ oscBackground) => AssessActivity = "at_prompt"
+
+\* A turn whose status rose but whose first hook has not written the ledger yet: working, newer than the
+\* settled turn, and no background work.
+TurnBeforeItsHook ==
+    /\ OSCWorkingIsTurn
+    /\ turnPhase = "idle"
+    /\ oscWorking /\ ~oscBackground /\ oscNewerThanTurn
+
+\* No doorbell is typed into such a turn, nor into one the ledger holds open and not quiet.
+NeverRingIntoATurn ==
+    [][InjWriteDoorbell => ~(TurnBeforeItsHook \/ (turnPhase = "working" /\ ~turnQuietStale /\ (oscWorking \/ ~oscNewerThanTurn)))]_vars
 
 \* ---------------------------------------------------------------------------
 \* Temporal liveness properties
