@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -270,4 +271,20 @@ func TestAWatchersSweepEndsWithIt(t *testing.T) {
 		t.Fatal("the watcher returned while its roster sweep still ran")
 	}
 	unlock()
+}
+
+// A sweep the watcher cut short leaves the next watcher one that is due.
+func TestASweepCutShortIsStillDue(t *testing.T) {
+	e := fixture(t, &fakeTerm{})
+	stamp := filepath.Join(e.Paths.Home, "roster-swept")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	e.sweepIfDue(ctx)
+	if _, err := os.Stat(stamp); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a cancelled sweep left its stamp (%v): the next watcher waits out the interval", err)
+	}
+	e.sweepIfDue(context.Background())
+	if _, err := os.Stat(stamp); err != nil {
+		t.Fatalf("a finished sweep left no stamp: %v", err)
+	}
 }
