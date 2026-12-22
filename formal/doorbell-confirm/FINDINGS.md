@@ -25,6 +25,7 @@ Sync commit audited: `f431e7bf9eb7ffc067b0c5c254eeb621385ccf79` (prior baseline 
 - **Finding 3 (Stealth roles `narrator` / `personal` & unsupervised handles frozen-OSC starvation, plus alternating non-working deferral reset in `core.Stuck`)**: **Fixed** in `ec2d4ef` and `f431e7b` (`internal/app/watchdog.go`, `internal/app/inject.go`, `internal/core/watchdog.go`). Both `DoorbellConfirm.cfg` (`Roles = {"worker", "stealth"}`, 653,632 distinct states, 2,553,604 generated) and `DoorbellConfirmStealth.cfg` (`Roles = {"stealth"}`, 2,069 distinct states) pass all 6 safety invariants and both temporal liveness properties cleanly.
 - **Finding 4 (`doorbell_too_wide` / `invalid_doorbell` leave an idle agent's mail unsurfaced)**: **Fixed** in `aa0ea94cc422fc5952d0d6f3a6c3d914b95c6cb1`. The injector still returns `Failed` and types nothing; `core.Stuck` counts such a refusal at once (`core.CannotRing`), so the lead's watchdog reports it as `undelivered` and an unsupervised agent's desktop alert is raised by the very `Inject` that failed. `DoorbellConfirmTooWide.cfg` (default suite) now checks both liveness properties with `DoorbellFitsModes = {FALSE}`, faults, and both crash kinds; it subsumes the old replay `DoorbellConfirmTooWideLiveness.cfg`, which is gone.
 - **Finding 5 (an injector that dies alone leaves its cohort unsurfaced)**: **Open bug candidate**, hidden until the S3 review by a model that re-called the injector after every crash. amq holds a cohort terminal after a marker-less non-zero exit or an `--inject-timeout` kill, and the crash writes no inject history, so `core.Stuck` sees only what came before. The default suite keeps `CrashKinds = {"wake_restart"}` (the wake dies too and its restart re-announces); `DoorbellConfirmInjectorCrashLiveness.cfg` reproduces the gap (expected exit 13). corex's side is narrowed in `75a8f04040f75b92dafe4e47e58975ed4b895870` and `637dae9fe161c72ae84f706b1e5101446129dbcf`: its own budget now ends every `Inject` 1 s inside amq's `--inject-timeout`, so an overrun no longer comes from corex's split of the deadline.
+- **Finding 6 (`program_status` -> `Rex.Write` race)**: **Open, external Rex boundary**. A turn that starts after the injector's last look and before Rex applies the write still gets the doorbell, on every harness.
 - **Finding 2 (`CaptureVT` -> `SendKeys("ctrl+u")` erase race)**: **Structurally narrowed in-adapter** in `ec2d4ef` (`internal/app/inject.go`, sole `eraseIfOurs` guard with immediate pre-erase `CaptureVT` + `OursInBox` check and abort without `ctrl+u` if the box changed), with the **residual external Rex server RPC boundary documented explicitly** below and kept reproducible via `./formal/doorbell-confirm/check.sh --unfenced-erase` (`DoorbellConfirmUnfencedErase.cfg`).
 
 ---
@@ -178,3 +179,27 @@ Finding 5 stays open: a panic or a kill still leaves no trace `core.Stuck` reads
 - **Now**: `amq.InjectTimeout` (10 s) is the one constant `WakeArgs` passes. `app.InjectBudget` is `amq.InjectTimeout` minus 1 s of headroom (process start, environment, progress line, exit), and `runInject` takes that deadline when the process starts. Within it each step of `Inject` has a deadline counted back from the end (`injectDeadlines`): the unsupervised stuck check by the end, logging the attempt 1 s before it (the ledger lock waited for no longer), confirming and cleaning up (`ConfirmBudget`, 4 s) before that, and observing and writing in what is left (2 s). A step that runs slow gives up its own share and pushes nothing later; an observation that runs out defers, and amq rings again. A Rex call outlives its context by at most `rex.CancelGrace` (0.5 s, down from a 2 s `WaitDelay`: the wait for output a wrapper's child still holds), and each step that ends in a Rex call keeps that grace inside its share. The watchdog's handoff of a ready pane takes the budget of its own, as `recover` does, rather than what is left of the watcher's tick. Raising `--inject-timeout` instead was rejected: the waker's saved target does not include it, so live wakers would keep the old value until they restart.
 - **Evidence**: `TestTheSlowestInjectReportsWithinItsBudget` (`internal/app/inject_deadline_test.go`) runs the production budgets against a Rex whose calls before the write answer as late as their context allows, and whose calls after it are real `rex.Client` calls through a wrapper whose child holds rex's output open, so each ends only at its context's end plus the grace; the ledger lock is held elsewhere so logging waits its whole bound. The doorbell is written, and `Inject` returns `deferred/rex_error` in 8.0 s, within its 9 s budget. The same test against the first version of this change (`74ff4224`, each step's budget counted from its own start and the 2 s `WaitDelay`) takes 9.86 s and fails (review S3-1). `TestInjectBudgetFitsAmqsInjectTimeout` checks that `WakeArgs` passes `amq.InjectTimeout`, that the budget leaves at least 1 s of it, that observation keeps at least 2 s and confirming its `ConfirmBudget` after a write that took its grace, and that the step deadlines are ordered and end by the budget's end. `TestAReadyHandOffLateInATickStillRings` rings a ready pane with 1 s of the tick left; with the tick's context passed through it writes nothing (review S3-2).
 
+---
+
+## Finding 6: `program_status` -> `Rex.Write` TOCTOU Window (`NeverRingIntoATurn`)
+
+- **Severity**: Low (the doorbell and its Enter reach a turn that has just begun)
+- **Status**: **Open; external Rex server RPC boundary.** Older than the background-work rule (OWL-66): at `e398ec0` a Claude Code pane whose status is `done` takes the doorbell the same way.
+- **Location**: `internal/app/inject.go` (`inject`): the write-boundary `assessActivity(NoScreen)`, then `Rex.Write`, two Rex calls.
+
+### Counterexample, in the code's steps
+
+1. The agent is at its prompt with an idle ledger (`done`, or `working` with `1 shell still running`). The first look, admission, and `SetPending` pass.
+2. The last look reads the same status and lets the doorbell through (`InjWriteBoundaryReady`).
+3. The user, or a background command that ended, starts a turn. Its status is a bare `working`; its first hook has not written the ledger.
+4. `Rex.Write` types the doorbell into that turn (`InjWriteDoorbell`).
+
+### What corex Holds
+
+- The last look sits right before the write, with only local work between them.
+- When that look fails or finds no status, Claude Code gets nothing typed (`InjWriteBoundaryReadFail`, `TestADoorbellWaitsWhenItsLastLookReadsNoStatus`): until its first hook runs, only the status shows a Claude turn.
+- `NeverClearedToRingIntoATurn` checks both in the default suite.
+
+### What Is Missing
+
+A Rex write that applies only if the block's `program_status` is unchanged (its root record's `updated_at` still the one the caller read). One more look only narrows the window. `./formal/doorbell-confirm/check.sh --unfenced-write` keeps the counterexample reproducible (exit 13).

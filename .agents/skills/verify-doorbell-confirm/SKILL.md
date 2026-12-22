@@ -24,7 +24,7 @@ This project-local verification skill pairs two complementary checks:
 
 ## Coverage & Sync Metadata
 
-- **Sync commit**: `db4a0dbd84df28cce0ee895d8d2fa993dc49e89e`
+- **Sync commit**: `981aa86ade6b08cfd2eaa73d1226523fc510db48`
 - **Model files**:
   - `formal/doorbell-confirm/DoorbellConfirm.tla`
   - `formal/doorbell-confirm/DoorbellConfirm.cfg` (full in-adapter verification across `Roles = {"worker", "stealth"}`, `Profiles = {"agy", "claude"}`, `OSCModes = {"normal", "frozen_working", "absent"}`, `AllowPaneTitle = TRUE`, `AllowDrain = TRUE`, `AllowUserEditDuringErase = FALSE`, `DoorbellFitsModes = {TRUE}`, `AmbiguousWraps = {FALSE, TRUE}`)
@@ -33,6 +33,7 @@ This project-local verification skill pairs two complementary checks:
   - `formal/doorbell-confirm/DoorbellConfirmTooWide.cfg` (an install whose drain command fits no doorbell form, `DoorbellFitsModes = {FALSE}`: property 11 and both liveness properties, since Finding 4's fix)
   - `formal/doorbell-confirm/DoorbellConfirmInjectorCrashLiveness.cfg` (crashes take down the injector alone, `CrashKinds = {"injector_only"}`: expected to fail `NoPermanentSilentStarvation`, exit 13, until Finding 5 is fixed)
   - `formal/doorbell-confirm/DoorbellConfirmUnfencedErase.cfg` (explicit external Rex-server RPC gap config with `AllowUserEditDuringErase = TRUE`; intentionally exposes the residual `CaptureVT -> SendKeys("ctrl+u")` IPC boundary)
+  - `formal/doorbell-confirm/DoorbellConfirmUnfencedWrite.cfg` (the same kind of gap at the write: a turn that starts between the last `program_status` look and `Rex.Write`; intentionally fails `NeverRingIntoATurn`)
   - `formal/doorbell-confirm/DoorbellConfirm.view.mjs` (plain-English view labels for statechart rendering)
   - `formal/doorbell-confirm/check.sh` (reproducible TLC runner)
   - `formal/doorbell-confirm/FINDINGS.md` (resolved defects, the documented external Rex RPC boundary, and the doorbell-too-wide design boundary)
@@ -63,7 +64,7 @@ This project-local verification skill pairs two complementary checks:
 Check whether your change touches any covered file since the sync commit:
 
 ```bash
-git diff --name-only db4a0dbd84df28cce0ee895d8d2fa993dc49e89e..HEAD -- \
+git diff --name-only 981aa86ade6b08cfd2eaa73d1226523fc510db48..HEAD -- \
   internal/core/inject.go \
   internal/core/mail_sentence.go \
   internal/app/inject.go \
@@ -165,8 +166,9 @@ fuzz assertion still accurately describes the code at the new commit (or after u
    - *Property*: With the ledger at `TurnIdle` and Claude Code's status `working` only for commands the turn left running (`Verdict.BackgroundWork`), `AssessActivity` is `AtPrompt`, so an empty box gets the doorbell. In every config. Reading any newer `working` as a turn (the rule before OWL-66) fails it in an initial state.
    - *Harm if broken*: Mail for an idle agent waits until its last background command ends.
 
-13. **No doorbell is typed into a turn under way (`NeverRingIntoATurn`)**
-   - *Property*: The action property says `InjWriteDoorbell` never happens while a turn whose first hook has not written the ledger shows (`TurnBeforeItsHook`: `working`, newer than the settled turn, no background-work message), nor while the ledger holds a turn open that is not quiet. It covers a turn that starts over background work between the first look and the write-boundary recheck. In every config; `DoorbellConfirmStealth.cfg` is enough to see it fail when every `working` is taken for background work.
+13. **No Claude doorbell is cleared to be typed while a turn is under way (`NeverClearedToRingIntoATurn`)**
+   - *Property*: The action property says the last look before a write (`pre_write` to `write`) never lets a Claude Code doorbell through while a turn whose first hook has not written the ledger shows (`TurnBeforeItsHook`: `working`, newer than the settled turn, no background-work message), nor while the ledger holds a turn open that is not quiet. It covers a turn that starts over background work between the first look and the last, and a last look that fails (`InjWriteBoundaryReadFail`: Claude types nothing; the other harnesses decide on the ledger alone). In every config that passes.
+   - *Not covered*: a turn that starts after the last look and before Rex applies the write. `NeverRingIntoATurn` states the absolute form and fails in `DoorbellConfirmUnfencedWrite.cfg` (`FINDINGS.md`, Finding 6).
    - *Harm if broken*: The doorbell and its Enter land in a turn that is running.
 
 ## How to Run
@@ -185,6 +187,12 @@ Reproduce the documented external Rex server RPC gap (`AllowUserEditDuringErase 
 
 ```bash
 ./formal/doorbell-confirm/check.sh --unfenced-erase
+```
+
+Reproduce the same kind of gap at the write (expected to fail `NeverRingIntoATurn`, exit 13, until Rex has a write conditional on the status):
+
+```bash
+./formal/doorbell-confirm/check.sh --unfenced-write
 ```
 
 Run any single config directly:
@@ -302,7 +310,7 @@ When a check fails, do **not** weaken the property to make it pass:
 - **Fairness assumptions for liveness (`DoorbellConfirm.cfg`, `DoorbellConfirmStealth.cfg`, `DoorbellConfirmTooWide.cfg`)**:
   - Weak fairness holds on progress-making protocol steps (`InjClearLeftoverCapture`,
     `InjEraseSendKeys`, `InjEraseVerify`, `InjAssessReady`, `InjAdmitEmpty`, `InjAdmitNonEmpty`,
-    `InjSetPending`, `InjWriteBoundaryAbort`, `InjWriteDoorbell`, `InjConfirmPoll*`,
+    `InjSetPending`, `InjWriteBoundaryAbort`, `InjWriteBoundaryReady`, `InjWriteDoorbell`, `InjConfirmPoll*`,
     `InjConfirmTimeoutCapture`, `InjPreEraseTimeoutCapture`, `QuietTimeoutMaxQuiet`,
     `ClockAdvanceStuckFor`, `WatchdogReport`).
   - Liveness holds for both supervised non-stealth participants (`role = "worker"`) and Stealth /
@@ -311,7 +319,8 @@ When a check fails, do **not** weaken the property to make it pass:
     holds even when mail is never drained independently).
   - Environmental disturbances (crashes, transient Rex/inbox/state/notification errors, spontaneous user
     typing, normal-OSC flapping, same-sequence heartbeats) are finite per trace (`MaxFaults`).
-- **Known failing checks kept reproducible**: `--unfenced-erase` (external Rex boundary, `NeverEraseUserDraft`)
+- **Known failing checks kept reproducible**: `--unfenced-erase` (external Rex boundary, `NeverEraseUserDraft`),
+  `--unfenced-write` (external Rex boundary, `NeverRingIntoATurn`),
   and `DoorbellConfirmInjectorCrashLiveness.cfg` (Finding 5, `NoPermanentSilentStarvation`).
 - **Explicitly out of scope**:
   - Passive-only (`--notify passive`, non-urgent) unread mail: `DoorbellConfirm.tla`'s `unread` variable abstracts **wake-eligible** admitted unread mail (`len(wakeEligible(unread)) > 0` at `internal/app/inject.go:194-201`, after `intersectUnread` drops mail drained since admission at `inject.go:181-184`). Passive-only unread mail maps to `unread = FALSE` (`InjAdmitEmpty` -> `Accepted/nothing_unread` with no `Pending` or PTY write) and is intentionally excluded from doorbell/watchdog wakeup liveness (covered by Go tests `TestPassiveMailDoesNotBlockStopOrWakeIdleOrInject` and `TestPersonalFailoverPreservesPassiveNotify`). When `admitMailWithHeld` holds any waking reminder candidate during parent `Env.post` settlement (alone or in a mixed cohort with other admitted waking mail), `Inject` returns `Deferred/reminder_settling` at `internal/app/inject.go:185-193` with no `Pending` or PTY write (same transition shape as `InjAdmitFail`, enabled regardless of `unread`, bounded by live `SenderPID` and `pendingReminderGrace`, covered by `TestInFlightWakingReminderDefersInjectUntilSettledThenRingsDoorbell`).

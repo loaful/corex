@@ -101,6 +101,9 @@ case "${1:-}" in
 	--unfenced-erase)
 		run_tlc "$script_dir/DoorbellConfirmUnfencedErase.cfg" "unfenced-erase"
 		;;
+	--unfenced-write)
+		run_tlc "$script_dir/DoorbellConfirmUnfencedWrite.cfg" "unfenced-write"
+		;;
 	""|--scoped)
 		run_tlc "$script_dir/DoorbellConfirm.cfg" "in-adapter"
 		run_tlc "$script_dir/DoorbellConfirmStealth.cfg" "stealth"

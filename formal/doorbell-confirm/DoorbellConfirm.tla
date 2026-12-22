@@ -3,7 +3,7 @@
  * Formal TLA+ model of corex's Doorbell Inject, Hook Turn Ledger,
  * and Watchdog Confirmation protocol.
  *
- * Sync commit: db4a0dbd84df28cce0ee895d8d2fa993dc49e89e
+ * Sync commit: 981aa86ade6b08cfd2eaa73d1226523fc510db48
  *
  * Covered Go implementation:
  *   - internal/core/inject.go       (DecideWrite, decideWriteBox, Confirmation.Confirmed, DecideConfirm)
@@ -124,7 +124,7 @@ VARIABLES
 
     \* Injector control & confirmation state (internal/app/inject.go)
     injPC,             \* "idle" | "erase_leftover" | "verify_erase_leftover" | "assess"
-                       \* | "admit" | "set_pending" | "pre_write" | "confirming"
+                       \* | "admit" | "set_pending" | "pre_write" | "write" | "confirming"
                        \* | "pre_erase_timeout" | "erase_timeout" | "verify_erase_timeout"
     preTurnSeq,        \* 0..MaxSeq
     preOSCWorking,     \* BOOLEAN
@@ -285,7 +285,7 @@ TypeOK ==
     /\ pending \in BOOLEAN
     /\ injPC \in {
         "idle", "erase_leftover", "verify_erase_leftover", "assess",
-        "admit", "set_pending", "pre_write", "confirming",
+        "admit", "set_pending", "pre_write", "write", "confirming",
         "pre_erase_timeout", "erase_timeout", "verify_erase_timeout"
        }
     /\ preTurnSeq \in 0..MaxSeq
@@ -589,34 +589,69 @@ InjWriteBoundaryAbort ==
         erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
        >>
 
-\* internal/app/inject.go:279-303 (refresh baseline + Rex.Write bracketed paste + \r).
-\* Whether the renderer wraps the doorbell where OursInBox cannot hold is the pane's (AmbiguousWraps).
-InjWriteDoorbell ==
+\* internal/app/inject.go, the write-boundary re-check: it sees no turn and refreshes the edge baseline.
+\* The look and Rex.Write are separate Rex calls, so a turn can start between them (injPC = "write").
+InjWriteBoundaryReady ==
     /\ injPC = "pre_write"
     /\ LET act == AssessActivity IN
        /\ ~(act \in {"in_turn_backed", "in_turn_unbacked"} \/ EffectiveTurnSeq > preTurnSeq)
        /\ preTurnSeq' = EffectiveTurnSeq
        /\ preOSCWorking' = OSCTurnWorking
        /\ preOSCReports' = OSCReports
-       /\ box' = "ours"
-       /\ oursAmbiguous' \in AmbiguousWraps
-       /\ injPC' = "confirming"
-       /\ empties' = 0
-       /\ sawOurs' = FALSE
+       /\ injPC' = "write"
     /\ UNCHANGED <<
-        profile, doorbellFits, amqTerminal, oscMode, role, unread, oscWorking, oscNewerThanTurn, oscBackground,
+        profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, unread, box, oscWorking, oscNewerThanTurn, oscBackground,
         turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
-        pending, lastOutcome, lastCode, stuckElapsed,
+        pending, empties, sawOurs, lastOutcome, lastCode, stuckElapsed,
         wdReported, faultsLeft,
         erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
        >>
 
-\* internal/app/inject.go:298-300 (Rex.Write fails -> rex_error, Pending kept)
-InjWriteDoorbellFail ==
+\* The re-check's status read fails, or finds no status where the first look found one. Claude types nothing.
+\* The others decide on the turn ledger alone and keep the first look's baseline; a ledger that already said
+\* working at the first look (healed there by the status) does not stop them, so that case may go either way.
+\* codex and pi take agy's branch here, though profile "claude" stands for them elsewhere.
+InjWriteBoundaryReadFail ==
     /\ faultsLeft > 0
     /\ injPC = "pre_write"
-    /\ LET act == AssessActivity IN
-       ~(act \in {"in_turn_backed", "in_turn_unbacked"} \/ EffectiveTurnSeq > preTurnSeq)
+    /\ faultsLeft' = faultsLeft - 1
+    /\ \/ /\ profile = "claude" \/ EffectiveTurnSeq > preTurnSeq \/ turnPhase = "working"
+          /\ pending' = FALSE
+          /\ injPC' = "idle"
+          /\ ResetConfirmLocals
+          /\ RecordOutcome("deferred", IF profile = "claude" THEN "rex_error" ELSE "agent_working")
+       \/ /\ profile /= "claude"
+          /\ EffectiveTurnSeq <= preTurnSeq
+          /\ injPC' = "write"
+          /\ UNCHANGED <<pending, preTurnSeq, preOSCWorking, preOSCReports, empties, sawOurs, lastOutcome, lastCode, stuckElapsed>>
+    /\ UNCHANGED <<
+        profile, doorbellFits, amqTerminal, oursAmbiguous, oscMode, role, unread, box, oscWorking, oscNewerThanTurn, oscBackground,
+        turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
+        wdReported,
+        erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
+       >>
+
+\* internal/app/inject.go (Rex.Write: bracketed paste + \r).
+\* Whether the renderer wraps the doorbell where OursInBox cannot hold is the pane's (AmbiguousWraps).
+InjWriteDoorbell ==
+    /\ injPC = "write"
+    /\ box' = "ours"
+    /\ oursAmbiguous' \in AmbiguousWraps
+    /\ injPC' = "confirming"
+    /\ empties' = 0
+    /\ sawOurs' = FALSE
+    /\ UNCHANGED <<
+        profile, doorbellFits, amqTerminal, oscMode, role, unread, oscWorking, oscNewerThanTurn, oscBackground,
+        turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
+        pending, preTurnSeq, preOSCWorking, preOSCReports, lastOutcome, lastCode, stuckElapsed,
+        wdReported, faultsLeft,
+        erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
+       >>
+
+\* internal/app/inject.go (Rex.Write fails -> rex_error, Pending kept)
+InjWriteDoorbellFail ==
+    /\ faultsLeft > 0
+    /\ injPC = "write"
     /\ faultsLeft' = faultsLeft - 1
     /\ injPC' = "idle"
     /\ ResetConfirmLocals
@@ -811,7 +846,7 @@ InjConfirmCaptureFail ==
 \*   and holds the cohort terminal (AmqCallsInjector).
 InjCrash ==
     /\ faultsLeft > 0
-    /\ injPC \in {"pre_write", "confirming", "pre_erase_timeout", "erase_leftover", "verify_erase_leftover", "erase_timeout", "verify_erase_timeout"}
+    /\ injPC \in {"pre_write", "write", "confirming", "pre_erase_timeout", "erase_leftover", "verify_erase_leftover", "erase_timeout", "verify_erase_timeout"}
     /\ faultsLeft' = faultsLeft - 1
     /\ injPC' = "idle"
     /\ ResetConfirmLocals
@@ -1147,6 +1182,8 @@ Next ==
     \/ InjSetPending
     \/ InjSetPendingFail
     \/ InjWriteBoundaryAbort
+    \/ InjWriteBoundaryReady
+    \/ InjWriteBoundaryReadFail
     \/ InjWriteDoorbell
     \/ InjWriteDoorbellFail
     \/ InjConfirmPollTurnSeq
@@ -1188,6 +1225,7 @@ Fairness ==
     /\ WF_vars(InjAdmitNonEmpty)
     /\ WF_vars(InjSetPending)
     /\ WF_vars(InjWriteBoundaryAbort)
+    /\ WF_vars(InjWriteBoundaryReady)
     /\ WF_vars(InjWriteDoorbell)
     /\ WF_vars(InjConfirmPollTurnSeq)
     /\ WF_vars(InjConfirmPollOSCRise)
@@ -1238,9 +1276,23 @@ TurnBeforeItsHook ==
     /\ turnPhase = "idle"
     /\ oscWorking /\ ~oscBackground /\ oscNewerThanTurn
 
-\* No doorbell is typed into such a turn, nor into one the ledger holds open and not quiet.
+\* A claude turn under way as the terminal and the ledger show it: before its hook, or held open and not quiet.
+ClaudeTurnUnderWay ==
+    \/ TurnBeforeItsHook
+    \/ /\ profile = "claude"
+       /\ turnPhase = "working"
+       /\ ~turnQuietStale
+       /\ (oscWorking \/ ~oscNewerThanTurn)
+
+\* The last look before a write never clears a claude doorbell to be typed while such a turn is under way,
+\* whether the look succeeds or fails.
+NeverClearedToRingIntoATurn ==
+    [][(injPC = "pre_write" /\ injPC' = "write") => ~ClaudeTurnUnderWay]_vars
+
+\* No doorbell reaches such a turn. False: a turn can start after the last look and before Rex applies the
+\* write (FINDINGS.md, Finding 6). Checked only in DoorbellConfirmUnfencedWrite.cfg, which is expected to fail.
 NeverRingIntoATurn ==
-    [][InjWriteDoorbell => ~(TurnBeforeItsHook \/ (turnPhase = "working" /\ ~turnQuietStale /\ (oscWorking \/ ~oscNewerThanTurn)))]_vars
+    [][InjWriteDoorbell => ~ClaudeTurnUnderWay]_vars
 
 \* ---------------------------------------------------------------------------
 \* Temporal liveness properties
