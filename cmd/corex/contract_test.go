@@ -861,6 +861,12 @@ func TestHubInboxReadsWithRexDown(t *testing.T) {
 // is an ok page with no items and its own --since back, as ever.
 func TestHubInboxPageNamesItsStore(t *testing.T) {
 	home := isolate(t)
+	stub := filepath.Join(t.TempDir(), "stub") // a runner has neither installed
+	if err := os.WriteFile(stub, []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("COREX_REX", stub)
+	t.Setenv("COREX_AMQ", stub)
 	hub, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
