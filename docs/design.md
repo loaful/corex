@@ -2454,10 +2454,11 @@ file. An empty inbox gets an id, and an empty log to tie it to, at its first
 page and keeps it when its first entry comes; an inbox an older corex wrote
 gets one at its first page. A log copied or restored from a backup is another
 store, since it gives out again the seqs given out after the copy was made: a
-consumer reads it again from 0. Two histories leave no trace to tell by and
-keep the id: earlier content written back into the same files in place (or a
-whole volume rolled back), and a log emptied in place that a corex older than
-the id starts again with the same first line. A reader takes `inbox.lock`
+consumer reads it again from 0. Three histories go unnoticed and keep the id:
+earlier content written back into the same files in place (or a whole volume
+rolled back), a log emptied in place that a corex older than the id starts
+again with the same first line, and a log cut back in place to an earlier
+whole line, whose later seqs are then given out again. A reader takes `inbox.lock`
 only to settle an id. A page's entries are read from the very log its id is
 tied to, with the id the same after them, or read again: a page never pairs
 one store's id with another's entries.

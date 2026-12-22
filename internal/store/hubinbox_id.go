@@ -78,7 +78,8 @@ type HubInboxPage struct {
 // PageHubInbox reads the entries of the inbox of the Hub directory dir that q
 // selects (QueryHubInbox) with the id of their store: never "", an inbox with
 // no entry included, the same as long as its log is, and another one once
-// numbering starts over. It writes only when the id is not settled yet.
+// numbering starts over. It writes only when the id is not settled yet. A
+// store replaced during the read is read again, until ctx ends.
 func (s Store) PageHubInbox(ctx context.Context, dir string, q HubInboxQuery) (HubInboxPage, error) {
 	store, err := s.hubInboxStore(ctx, dir)
 	if err != nil {
@@ -99,6 +100,9 @@ func (s Store) PageHubInbox(ctx context.Context, dir string, q HubInboxQuery) (H
 		// again has lost for good. Else the store was replaced: read again.
 		if log == store.Log && after.StoreID == store.StoreID {
 			return HubInboxPage{StoreID: store.StoreID, Items: items, Truncated: truncated}, nil
+		}
+		if err := ctx.Err(); err != nil {
+			return HubInboxPage{}, fmt.Errorf("the Hub inbox of %s was replaced while it was read: %w", dir, err)
 		}
 		store = after
 	}

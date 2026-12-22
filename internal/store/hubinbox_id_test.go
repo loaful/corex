@@ -246,11 +246,11 @@ func TestHubInboxStoreIDOfARestoredCopy(t *testing.T) {
 // A page names the store its entries are from when the store is replaced
 // inside its one read, after its id was read and before its log is: by other
 // files, by others with the first store back in place before the read ends, or
-// by its own log emptied in place and started again. The read is held where it
-// opens the index, and then where it opens the last entry's delivery record,
-// by a FIFO at each.
+// by its own log emptied in place and started again. A read whose ctx ended
+// meanwhile is not made again. The read is held where it opens the index, and
+// then where it opens the last entry's delivery record, by a FIFO at each.
 func TestPageHubInboxNamesAStoreReplacedDuringTheRead(t *testing.T) {
-	for _, how := range []string{"replaced", "replaced and back", "emptied"} {
+	for _, how := range []string{"replaced", "replaced and back", "emptied", "replaced and cancelled"} {
 		t.Run(how, func(t *testing.T) {
 			for try := range 5 {
 				if pageReplacedDuringTheRead(t, how, time.Duration(try+1)*100*time.Millisecond) {
@@ -267,7 +267,9 @@ func TestPageHubInboxNamesAStoreReplacedDuringTheRead(t *testing.T) {
 func pageReplacedDuringTheRead(t *testing.T, how string, wait time.Duration) bool {
 	t.Helper()
 	back := how == "replaced and back"
-	ctx, dir, hub := context.Background(), t.TempDir(), "/hub/a"
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	dir, hub := t.TempDir(), "/hub/a"
 	s := Store{P: Paths{Home: filepath.Join(dir, "state")}}
 	must := func(err error) {
 		t.Helper()
@@ -304,12 +306,15 @@ func pageReplacedDuringTheRead(t *testing.T, how string, wait time.Duration) boo
 	for i := range 3 {
 		appendNote(t, s, hub, fmt.Sprint("new", i))
 	}
-	_, _, err := s.AppendHubInbox(ctx, hub, HubInboxEntry{Epic: "session:e", Kind: InboxOperator, By: "agy-01", DedupeKey: "new3", Delivery: "d"}, time.Now())
+	_, _, err := s.AppendHubInbox(context.Background(), hub, HubInboxEntry{Epic: "session:e", Kind: InboxOperator, By: "agy-01", DedupeKey: "new3", Delivery: "d"}, time.Now())
 	must(err)
 	record := s.hubInboxDeliveryPath(hub, "d")
 	if back {
 		must(os.MkdirAll(filepath.Dir(record), 0o700))
 		must(unix.Mkfifo(record, 0o600))
+	}
+	if how == "replaced and cancelled" {
+		cancel()
 	}
 	// Opening the write end lets the held read go on; with none held there
 	// (ENXIO) the read came too late to show anything.
@@ -319,21 +324,51 @@ func pageReplacedDuringTheRead(t *testing.T, how string, wait time.Duration) boo
 		must(err)
 		must(unix.Close(fd))
 	}
-	if back {
-		// Opens once the read is at the new store's last entry.
-		w, err := os.OpenFile(record, os.O_WRONLY, 0)
+	// A read, held before or late, ends by itself or comes to the new store's
+	// last entry, where it waits for its record. No open here waits for it: a
+	// late one may have ended before the record was a FIFO.
+	var r read
+	written, swapped := false, false
+	for ended, deadline := false, time.Now().Add(20*time.Second); !ended; {
+		select {
+		case r = <-done:
+			ended = true
+			continue
+		case <-time.After(time.Millisecond):
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the read did not end")
+		}
+		if !back || written {
+			continue
+		}
+		fd, err := unix.Open(record, unix.O_WRONLY|unix.O_NONBLOCK, 0)
+		if errors.Is(err, unix.ENXIO) {
+			continue
+		}
 		must(err)
-		must(os.Remove(index))
-		must(os.Rename(base, filepath.Join(dir, "replacement")))
-		must(os.Rename(aside, base))
-		_, err = w.WriteString(`{"state":"hub_only"}`)
+		if written = true; held {
+			swapped = true
+			must(os.Remove(index))
+			must(os.Rename(base, filepath.Join(dir, "replacement")))
+			must(os.Rename(aside, base))
+		}
+		_, err = unix.Write(fd, []byte(`{"state":"hub_only"}`))
 		must(err)
-		must(w.Close())
+		must(unix.Close(fd))
 	}
-	r := <-done
-	must(r.err)
 	if !held {
 		return false
+	}
+	if how == "replaced and cancelled" {
+		if !errors.Is(r.err, context.Canceled) {
+			t.Errorf("a cancelled read went on to %+v (%v)", r.page, r.err)
+		}
+		return true
+	}
+	must(r.err)
+	if back && !swapped {
+		t.Fatal("the read did not come to the new store's record")
 	}
 	now := storeID(t, s, hub)
 	if r.page.StoreID != now || (now == first) != back {
