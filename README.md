@@ -752,7 +752,9 @@ ends with its `hub inbox` pointer, so one drain triages it; a hand-back's
 report stays in the inbox. Entries of the kinds
 `narrator` and `reply` that older versions wrote still read. It is
 an append-only file per Hub directory, read with no Rex at all:
-`hub inbox [--since SEQ] [--wait 5m] [--session S] [--kind K]`. `hub send
+`hub inbox [--since SEQ] [--wait 5m] [--session S] [--kind K]`. Each page's
+`store_id` names the store its seqs number: when it is not the one you kept
+with your `--since`, numbering started over, so read from 0. `hub send
 <session> --body …` starts a topic with an Epic's lead and `hub reply <seq>
 --body …` answers an entry; both keep your words in the inbox and mail them to
 the lead, in its own name, as a control directive under `hub:<seq>`

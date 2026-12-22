@@ -14,7 +14,7 @@ Run the TLA+ model checker (`./formal/hub-inbox/check.sh`) whenever a change tou
 
 ## Sync Record
 
-- **Sync commit:** `8dfa1835dd3deb73a2fc9dff172c5742416bb8bc` (the model cites the Go lines of `1d00eee742327a265cd794e1b8adcea707ba5b8c`)
+- **Sync commit:** `d7ab127ff9e362c23ce518db7758ebd06432bff4` (the model cites the Go lines of `1d00eee742327a265cd794e1b8adcea707ba5b8c`)
 - **Covered files and functions:**
   - `internal/store/hubinbox.go`: `DeliveryUncertain`, `AppendHubInbox`, `LockHubInboxOp`, `HubInbox`, `HubInboxByKey`, `resolveHubInboxDelivery`, `normalizeHubInboxDelivery`, `HubInboxDelivery`, `PutHubInboxDelivery`, `ClearHubInboxAttempt`
   - `internal/store/hubinbox_index.go`: `openHubInboxIndexer`, `hubInboxIndexer.byKey`, `hubInboxIndexer.add`, `hubInboxIndexer.openKeys` (the append's dedupe-key lookup), `readHubInboxKey` (`HubInboxByKey`'s)
@@ -27,12 +27,14 @@ Since `bfce491`, the record's previous sync commit, the relay's indivisible step
 
 At `8dfa1835dd3deb73a2fc9dff172c5742416bb8bc` `Env.post` is split into `preparePost` and `sendPending`, run in sequence with nothing between them, so the relay's steps are unchanged; the split lets the Hub's ring journal its send between the two (skill `verify-hub-bell`). The provenance also records a system notify's `source`, which the relay does not read.
 
+At `d7ab127ff9e362c23ce518db7758ebd06432bff4` `AppendHubInbox` no longer writes `hub.json` when it is absent; starting a log, it settles the store id there before it appends (a failure refuses the append, nothing written, as a failed `hub.json` write did) and ties the id to the first line after the line is synced (best effort, so never a refusal of an accepted entry). Both are under the same `inbox.lock` and touch no line of the log and no sidecar (a page of an inbox with no log creates it empty, which an append reads as no log), so the relay's steps are unchanged. `readHubInbox` also returns the log file it read, which only a page's read (`PageHubInbox`) uses. The store id itself (`internal/store/hubinbox_id.go`) is not modeled: Go tests in `internal/store/hubinbox_id_test.go` cover it.
+
 The Epic's own Hub inbox rows (hand-backs, `waiting_on_the_human`, `lead_departed`) carry no op id and no delivery sidecar: they are kept once by their dedupe key and covered by Go tests (`internal/app/hubinbox_test.go`, `internal/app/hub_attention_test.go`), not by this model.
 
 Before relying on a pass, check whether covered files changed after the sync commit:
 
 ```sh
-git diff --stat 8dfa1835dd3deb73a2fc9dff172c5742416bb8bc..HEAD -- \
+git diff --stat d7ab127ff9e362c23ce518db7758ebd06432bff4..HEAD -- \
   internal/store/hubinbox.go internal/store/hubinbox_index.go \
   internal/app/hubsend.go internal/app/gateway.go
 ```

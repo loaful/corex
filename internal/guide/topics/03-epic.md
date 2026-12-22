@@ -14,7 +14,7 @@ gets exit 6 `guard_denied` (`operator_only`, `delegated`).
 
 ```bash
 corex epic open <name> --cwd <dir> --goal <file|-> --asked "<the user's words>" --op-id <id> [--crew design]
-corex epic close <session_id> --asked "<the user's words>" --op-id <id>   # with no standing instruction of the Hub's, only on the user's words
+corex epic close <session_id> --asked "<the user's words>" --op-id <id> # with no standing instruction of the Hub's, only on the user's words
 ```
 
 `epic open` creates the Epic's Rex session with one agent, its lead: an
@@ -51,8 +51,8 @@ unread mail, unless the user says `--force`.
 corex epic list --fields session_id,name,dir,lifecycle,hand_back,narrative,progress
 corex epic list --include-closed --closed-within 24h --fields session_id,name,lifecycle,progress
 corex epic show <session_id> --fields lifecycle,obligations,hand_back
-corex epic link <session_id>        # link an Epic to this session's Hub
-corex epic unlink <session_id>      # revoke that link
+corex epic link <session_id> # link an Epic to this session's Hub
+corex epic unlink <session_id>
 ```
 
 Outside a personal pane, pass `--hub` or `--personal`.
@@ -91,8 +91,8 @@ follow-up goes to the human with open findings. Reply format:
 ## The lead's view
 
 ```bash
-corex epic refresh --input - --fields as_of,progress     # also --progress, --summary, --dry-run
-corex epic messages --ids <id>,<id> --max-body-bytes 4096   # read session mail, receipt-free
+corex epic refresh --input - --fields as_of,progress # also --progress, --summary, --dry-run
+corex epic messages --ids <id>,<id> --max-body-bytes 4096 # read session mail, receipt-free
 ```
 
 The lead keeps `summary` and Slice `progress` current: pipe JSON to
@@ -132,7 +132,7 @@ hands them back byte for byte:
 ```bash
 corex epic handback @report.md --artifact spec.md=@/tmp/design/spec.r2.md --artifact 01-cache.md=@/tmp/design/01-cache.md
 corex epic artifacts <session_id> --seq 2
-corex epic materialize <session_id> --into <dir> --seq 2   # --seq 0 is the latest
+corex epic materialize <session_id> --into <dir> --seq 2 # --seq 0 is the latest
 ```
 
 At most 16 artifacts, 256 KiB each, 1 MiB total; a file edited since
@@ -145,7 +145,7 @@ start fresh seats.
 ## After a Rex restart: revive
 
 ```bash
-corex epic revive <session_id> --dry-run   # who would resume where; nothing written
+corex epic revive <session_id> --dry-run # who would resume where; nothing written
 corex epic revive <session_id> --asked "<the user's words>" --op-id <id>
 ```
 
@@ -156,10 +156,10 @@ revived (exit 5).
 ## Hub
 
 ```bash
-corex hub list                                 # ME_HUB, else config.toml hub_dirs, else ~/me
-corex hub inbox --since <next_since> --wait 5m # Hub inbox entries
-corex hub send <session_id> --body "<words>" --op-id <id>  # new topic to the lead
-corex hub reply <seq> --body "<words>" --op-id <id>        # answer an inbox entry
+corex hub list # ME_HUB, else config.toml hub_dirs, else ~/me
+corex hub inbox --since <next_since> --wait 5m
+corex hub send <session_id> --body "<words>" --op-id <id> # new topic
+corex hub reply <seq> --body "<words>" --op-id <id>
 corex hub notify --ref inbox:42 --event-id inbox-42 --summary "<hint>"
 ```
 
@@ -171,6 +171,9 @@ agent of exactly this Hub once, quoting the row: the Epic's own, else the
 last spoken to, else the next adopted. `hub send` and `hub reply` keep your
 words and mail the linked Epic's live lead as a control directive
 (idempotent on `--op-id`).
+
+Keep a page's `store_id` with its `next_since`: another `store_id` is a new
+store, numbered from 1 again, so read it from `--since 0`.
 
 `hub notify` is for an outside producer (refs `inbox:`, `timer:`,
 `feed:<source>:<cursor>`): it rings the live personal agent last spoken to,
