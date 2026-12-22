@@ -3,11 +3,13 @@ package app
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/loaful/corex/internal/fsutil"
 	"github.com/loaful/corex/internal/store"
 )
 
@@ -208,7 +210,7 @@ func TestAWatcherThatGivesUpIsKeptInTheHub(t *testing.T) {
 		term := e.Rex.(*fakeTerm)
 		placeLead(term, key.SessionID)
 		term.listErr = errors.New("rex: no server")
-		stop, err := e.watchSession(context.Background(), key)
+		stop, err := e.watchSession(context.Background(), key, func() {})
 		if stop == nil {
 			t.Fatalf("the first watcher did not give up: %v", err)
 		}
@@ -236,4 +238,36 @@ func TestAWatcherThatGivesUpIsKeptInTheHub(t *testing.T) {
 			t.Fatalf("rows=%+v, want each outage's own row", rows)
 		}
 	})
+}
+
+// The roster sweep a watcher starts beside its looks ends with the watcher:
+// nothing of it writes to the state directory once WatchSession returned.
+func TestAWatchersSweepEndsWithIt(t *testing.T) {
+	was := watchEvery
+	watchEvery = time.Millisecond
+	t.Cleanup(func() { watchEvery = was })
+
+	e, key, _ := leadAttentionWorld(t)
+	e.Rex.(*fakeTerm).listErr = errors.New("rex: no server")
+	sweeping := make(chan struct{})
+	e.AMQ = hookQueue{
+		Queue: e.AMQ,
+		beforeCleanupHistory: func(string, time.Duration, string) error {
+			close(sweeping)
+			time.Sleep(500 * time.Millisecond) // a sweep slower than the watcher's looks
+			return nil
+		},
+	}
+	// The watcher's first look fails only once its sweep is under way.
+	e.Rex.(*fakeTerm).listing = func(string) { <-sweeping }
+	if err := e.WatchSession(context.Background(), key); err == nil {
+		t.Fatal("the watcher did not give up")
+	}
+	once, cancel := context.WithCancel(context.Background())
+	cancel() // a cancelled context tries the lock once
+	unlock, err := fsutil.Flock(once, filepath.Join(e.Paths.Home, "roster-sweep.lock"))
+	if err != nil {
+		t.Fatal("the watcher returned while its roster sweep still ran")
+	}
+	unlock()
 }

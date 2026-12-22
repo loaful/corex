@@ -54,9 +54,7 @@ func TestDesignLead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	short, cancelShort := context.WithTimeout(ctx, 300*time.Millisecond)
-	res, err := e.OpenEpicFor(short, op, EpicRequest{Name: "design it", Dir: dir, Goal: goal, Crew: designCrew})
-	cancelShort()
+	res, err := openUnadopted(t, e, op, "block:epic-1-1", EpicRequest{Name: "design it", Dir: dir, Goal: goal, Crew: designCrew})
 	if res.SessionID != "session:epic-1" || res.Lead.Role != architectRole || res.Lead.Block != "block:epic-1-1" {
 		t.Fatalf("result %+v (%v)", res, err)
 	}

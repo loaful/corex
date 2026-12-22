@@ -52,6 +52,37 @@ func adoptPane(t *testing.T, e Env, block string, h core.Handle, role string) {
 	put(t, e, seed{Handle: h, Kind: core.Claude, Role: role, BlockID: block, SessionID: "session:epic-1", AdoptedAt: time.Now()})
 }
 
+// leadWatched is a Terminal that says when the startup wait first looks at
+// block.
+type leadWatched struct {
+	Terminal
+	block string
+	look  func()
+}
+
+func (l leadWatched) ProgramStatus(ctx context.Context, block string) (rex.Status, bool, error) {
+	if block == l.block {
+		l.look()
+	}
+	return l.Terminal.ProgramStatus(ctx, block)
+}
+
+// openUnadopted opens r, whose lead in block is never adopted. The caller's
+// time runs out as the open first looks at the lead: while it waits for the
+// adoption, however long the steps before took on this machine.
+func openUnadopted(t *testing.T, e Env, op Operator, block string, r EpicRequest) (EpicResult, error) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	looked := false
+	e.Rex = leadWatched{Terminal: e.Rex, block: block, look: func() { looked = true; cancel() }}
+	res, err := e.OpenEpicFor(ctx, op, r)
+	if !looked {
+		t.Fatalf("the open never waited for its lead in %s: %+v %v", block, res, err)
+	}
+	return res, err
+}
+
 // mustResolveOperator resolves an operator in tests where resolution is expected to succeed.
 func mustResolveOperator(t *testing.T, e Env, getenv func(string) string) Operator {
 	t.Helper()
@@ -166,10 +197,8 @@ func TestOpenEpicRefusesWithoutAGrantOrAPersonalCaller(t *testing.T) {
 func TestOpenEpicReportsAMidwayFailureWithoutTearingDown(t *testing.T) {
 	e, term, loc, goal := openEpicWorld(t)
 	dir := filepath.Dir(goal)
-	ctx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
-	defer cancel()
 	op := mustResolveOperator(t, e, locEnv(loc))
-	res, err := e.OpenEpicFor(ctx, op, EpicRequest{Name: "x", Dir: dir, Asked: "build the login page", Harness: "codex"})
+	res, err := openUnadopted(t, e, op, "block:epic-1-1", EpicRequest{Name: "x", Dir: dir, Asked: "build the login page", Harness: "codex"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,10 +231,8 @@ type fakeSession struct {
 func TestOpenEpicKeepsTheWholeNameForTheSession(t *testing.T) {
 	e, term, loc, goal := openEpicWorld(t)
 	name := "login revamp with SSO, passkeys and account recovery"
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-	defer cancel()
 	op := mustResolveOperator(t, e, locEnv(loc))
-	if _, err := e.OpenEpicFor(ctx, op, EpicRequest{Name: name, Dir: filepath.Dir(goal), Goal: goal}); err != nil {
+	if _, err := openUnadopted(t, e, op, "block:epic-1-1", EpicRequest{Name: name, Dir: filepath.Dir(goal), Goal: goal}); err != nil {
 		t.Fatal(err)
 	}
 	s := term.sessions_[0]

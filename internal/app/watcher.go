@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -271,9 +272,15 @@ func fileName(id string) string { return strings.NewReplacer(":", "_", "/", "_")
 // WatchSession reconciles session key until its lead is no longer live in
 // it, so departures are noticed without a hook, the lead's watchdog runs,
 // and the session's view follows what changed. A second watcher finds
-// the lock held and returns.
+// the lock held and returns. The roster sweeps it starts end with it.
 func (e Env) WatchSession(ctx context.Context, key core.SessionKey) error {
-	stop, err := e.watchSession(ctx, key)
+	sweepCtx, stopSweeps := context.WithCancel(ctx)
+	var sweeps sync.WaitGroup
+	defer sweeps.Wait()
+	defer stopSweeps()
+	stop, err := e.watchSession(ctx, key, func() {
+		sweeps.Go(func() { e.sweepIfDue(sweepCtx) })
+	})
 	if stop != nil {
 		// After the session's lock is released, so a lead's turn meanwhile
 		// starts the next watcher rather than find this one still there.
@@ -290,9 +297,10 @@ type watcherStop struct {
 	answered time.Time // store.WatchAnswered as the watcher gave up
 }
 
-// watchSession is WatchSession's loop under the session's lock; stop is
-// set when it ended on watchGiveUp failed looks.
-func (e Env) watchSession(ctx context.Context, key core.SessionKey) (stop *watcherStop, err error) {
+// watchSession is WatchSession's loop under the session's lock; sweep starts
+// a roster sweep beside it, and stop is set when it ended on watchGiveUp
+// failed looks.
+func (e Env) watchSession(ctx context.Context, key core.SessionKey, sweep func()) (stop *watcherStop, err error) {
 	lockCtx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	unlock, err := e.Store.LockWatch(lockCtx, key)
@@ -323,7 +331,7 @@ func (e Env) watchSession(ctx context.Context, key core.SessionKey) (stop *watch
 		}
 		// The roster sweep is host-wide and may take a while the first time:
 		// it runs beside the looks, one process at a time (sweepIfDue).
-		go e.sweepIfDue(ctx)
+		sweep()
 		if err := e.watchOnceWithTracker(ctx, key, keepers, tracker); err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err() // stopped, not failed
