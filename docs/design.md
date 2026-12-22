@@ -2441,6 +2441,20 @@ nothing. A line longer than `HubInboxMaxLine` (2 MiB) is refused before it is
 written, so every line is one a reader reads. Readers take no lock and stop
 at a trailing line with no newline; the next writer cuts such a line off.
 
+A seq means something only in the log that gave it, so every page of `hub
+inbox` names its store in `store_id` (`store.HubInboxStoreID`): the same
+across processes, corex upgrades, and restarts while the entries and their
+numbering last, and another once numbering starts over (the state directory
+replaced, `inbox.jsonl` recreated). It is a random id in `hub.json` beside the
+log (`dir`, `store_id`, `head`), tied by `head` to a digest of the log's
+first line (its first 4 KiB), `""` while there is none. An id beside a log
+with another first line, or with none left, is replaced; one given to an
+empty inbox stays when its first entry comes. A writer that starts a log
+settles the id before it appends, since a hand-back kept again can write the
+first line the old log had. An inbox an older corex wrote gets its id at its
+first page. A reader takes `inbox.lock` only to settle an id. A log put back
+from a backup keeps its id though its last seqs are gone.
+
 - **Hand-backs** (`handback`): under `epic-lifecycle.lock`, before a new
   hand-back is recorded and after, any stored hand-back not yet in the
   lifecycle is backfilled into it and kept as `handback:<session>#<seq>`
@@ -2571,8 +2585,10 @@ show` anyway. The doorbell itself stays content-free. Lines of the kinds `narrat
 `hub inbox [--hub DIR] [--since SEQ] [--wait DUR] [--session S] [--kind K]
 [--limit N]` reads it for the Operator (`--epic` is the older name of
 `--session`, still accepted); `--session` must be an Epic of the Hub
-(a link in scope, or a closed one's lifecycle), and `--wait` polls the file,
-holding no lock, until an entry after `--since` comes.
+(a link in scope, or a closed one's lifecycle), and `--wait` polls the files,
+holding no lock between reads, until an entry after `--since` comes. A
+consumer keeps a page's `store_id` with its `next_since` and, when a page has
+another `store_id`, reads again from `--since 0`.
 
 ### Role capabilities
 

@@ -856,6 +856,57 @@ func TestHubInboxReadsWithRexDown(t *testing.T) {
 	}
 }
 
+// Every `hub inbox` page names its store in data.store_id, an empty one too,
+// so a consumer whose --since is of a store since replaced can tell: that read
+// is an ok page with no items and its own --since back, as ever.
+func TestHubInboxPageNamesItsStore(t *testing.T) {
+	home := isolate(t)
+	hub, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := store.Store{P: store.Paths{Home: filepath.Join(home, "state")}}
+	add := func(n int) {
+		t.Helper()
+		for i := range n {
+			if _, _, err := s.AppendHubInbox(context.Background(), hub, store.HubInboxEntry{Epic: "session:e", Kind: store.InboxAttention, By: "agy-01", DedupeKey: fmt.Sprint("k", i)}, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	type page struct {
+		StoreID   string            `json:"store_id"`
+		Items     []json.RawMessage `json:"items"`
+		NextSince int64             `json:"next_since"`
+	}
+	read := func(since string) page {
+		t.Helper()
+		code, env := machine(t, "hub", "inbox", "--hub", hub, "--since", since)
+		var p page
+		if code != 0 || json.Unmarshal(env.Data, &p) != nil || p.StoreID == "" {
+			t.Fatalf("--since %s: exit %d %s %+v", since, code, env.Data, env.Error)
+		}
+		return p
+	}
+	never := read("0") // no inbox yet
+	add(3)
+	old := read("0")
+	if len(old.Items) != 3 || old.NextSince != 3 || old.StoreID != never.StoreID || read("3").StoreID != old.StoreID {
+		t.Fatalf("one store, several ids: %+v, empty %+v", old, never)
+	}
+	if err := os.RemoveAll(s.P.Home); err != nil {
+		t.Fatal(err)
+	}
+	add(1)
+	stale := read("3")
+	if len(stale.Items) != 0 || stale.NextSince != 3 || stale.StoreID == old.StoreID {
+		t.Errorf("the old cursor on the replaced store: %+v, old store %s", stale, old.StoreID)
+	}
+	if r := invoke(t, "", "hub", "inbox", "--hub", hub, "--text"); r.code != 0 || !strings.Contains(r.stdout, stale.StoreID) {
+		t.Errorf("--text hides the store: exit %d %s", r.code, r.stdout)
+	}
+}
+
 func assertNoJSONOrHTMLEscape(t *testing.T, label, s string) {
 	t.Helper()
 	for _, bad := range []string{`\u003c`, `\u003e`, `\u0026`} {

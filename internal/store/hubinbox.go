@@ -120,12 +120,6 @@ func (p Paths) HubInboxPath(dir string) string {
 	return filepath.Join(p.hubInboxDir(dir), "inbox.jsonl")
 }
 
-// hubInboxMeta names the directory an inbox is the Hub's, for a person
-// reading the state directory.
-type hubInboxMeta struct {
-	Dir string `json:"dir"`
-}
-
 // AppendHubInbox appends e to the inbox of the Hub directory dir unless an
 // entry with its DedupeKey is there already, which it returns with added
 // false. A new entry gets the next Seq, the schema, and its time (e.At,
@@ -143,12 +137,6 @@ func (s Store) AppendHubInbox(ctx context.Context, dir string, e HubInboxEntry, 
 		return e, false, err
 	}
 	defer unlock()
-	if _, err := os.Stat(filepath.Join(base, "hub.json")); errors.Is(err, fs.ErrNotExist) {
-		b, _ := json.Marshal(hubInboxMeta{Dir: dir})
-		if err := fsutil.WriteAtomic(filepath.Join(base, "hub.json"), append(b, '\n')); err != nil {
-			return e, false, err
-		}
-	}
 	path := filepath.Join(base, "inbox.jsonl")
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
@@ -158,6 +146,13 @@ func (s Store) AppendHubInbox(ctx context.Context, dir string, e HubInboxEntry, 
 	whole, err := cutTornHubInboxLine(f)
 	if err != nil {
 		return e, false, fmt.Errorf("cut the torn last line of %s: %w", path, err)
+	}
+	if whole == 0 {
+		// Numbering starts here: an id left by a log that was here before is
+		// replaced while this one is still seen to be empty.
+		if _, err := settleHubInboxID(base, dir); err != nil {
+			return e, false, fmt.Errorf("name the store of %s: %w", path, err)
+		}
 	}
 	ix, old, found, err := openHubInboxIndexer(base, f, whole, e.DedupeKey)
 	if errors.Is(err, errHubInboxIndexStale) {
@@ -204,6 +199,11 @@ func (s Store) AppendHubInbox(ctx context.Context, dir string, e HubInboxEntry, 
 		return e, false, err
 	}
 	ix.add(e, whole, len(line)+1)
+	if whole == 0 {
+		// Ties the id to the line just written. Best effort: the line is the
+		// record, and the next read ties the same id to it.
+		_, _ = settleHubInboxID(base, dir)
+	}
 	if e.Delivery != "" {
 		if e.MsgID != "" {
 			e.DeliveryState = DeliveryDelivered

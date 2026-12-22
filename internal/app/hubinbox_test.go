@@ -111,6 +111,74 @@ func TestReadHubInboxWaits(t *testing.T) {
 	}
 }
 
+// Every page names the store it was read from: one with entries, one with
+// none after --since, a wait that ended with nothing, and one of a Hub with no
+// inbox at all. A cursor from a store since replaced still reads no entry, and
+// the page's other id is what tells.
+func TestReadHubInboxNamesItsStore(t *testing.T) {
+	e, hub := inboxWorld(t)
+	ctx := context.Background()
+	user := func(string) string { return "" }
+	page := func(r HubInboxRequest) HubInboxPage {
+		t.Helper()
+		p, err := e.ReadHubInbox(ctx, user, r)
+		if err != nil || p.StoreID == "" {
+			t.Fatalf("%+v: store id %q (%v)", r, p.StoreID, err)
+		}
+		return p
+	}
+	old := page(HubInboxRequest{Hub: hub})
+	for _, r := range []HubInboxRequest{
+		{Hub: hub, Since: 1, Limit: 1},
+		{Hub: hub, Since: old.NextSince},
+		{Hub: hub, Since: old.NextSince, Wait: 50 * time.Millisecond},
+		{Hub: hub, Epic: "session:closed", Kind: store.InboxOperator},
+	} {
+		if p := page(r); p.StoreID != old.StoreID {
+			t.Errorf("%+v: store %s, want %s", r, p.StoreID, old.StoreID)
+		}
+	}
+	if p := page(HubInboxRequest{Hub: physical(t, t.TempDir())}); len(p.Items) != 0 || p.StoreID == old.StoreID {
+		t.Errorf("a Hub with no inbox: %+v", p)
+	}
+	if err := os.Remove(e.Store.P.HubInboxPath(hub)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.Store.AppendHubInbox(ctx, hub, store.HubInboxEntry{Epic: "session:a", Kind: store.InboxAttention, By: "claude-01", DedupeKey: "after"}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	stale := page(HubInboxRequest{Hub: hub, Since: old.NextSince})
+	if len(stale.Items) != 0 || stale.StoreID == old.StoreID {
+		t.Fatalf("the old cursor on the new store: %+v", stale)
+	}
+	if p := page(HubInboxRequest{Hub: hub}); len(p.Items) != 1 || p.Items[0].Seq != 1 || p.StoreID != stale.StoreID {
+		t.Errorf("the new store from its start: %+v", p)
+	}
+}
+
+// A store replaced during a wait is the one the page that ends it names.
+func TestReadHubInboxNamesTheStoreItsWaitEndedOn(t *testing.T) {
+	e, hub := inboxWorld(t)
+	ctx := context.Background()
+	user := func(string) string { return "" }
+	old, err := e.ReadHubInbox(ctx, user, HubInboxRequest{Hub: hub})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var once sync.Once
+	e.Progress = func(string) {
+		once.Do(func() { // the wait has read the old store
+			if err := os.Remove(e.Store.P.HubInboxPath(hub)); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	p, err := e.ReadHubInbox(ctx, user, HubInboxRequest{Hub: hub, Since: old.NextSince, Wait: 2 * hubInboxPoll})
+	if err != nil || len(p.Items) != 0 || p.StoreID == "" || p.StoreID == old.StoreID {
+		t.Fatalf("%+v %v, want another store than %s", p, err, old.StoreID)
+	}
+}
+
 func equalSeqs(a, b []int64) bool {
 	if len(a) != len(b) {
 		return false

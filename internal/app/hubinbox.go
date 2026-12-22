@@ -323,9 +323,12 @@ type HubInboxRequest struct {
 }
 
 // HubInboxPage is a read of a Hub's inbox. NextSince is the --since that
-// reads what comes after it.
+// reads what comes after it, in the store StoreID names
+// (store.HubInboxStoreID): a page of another StoreID numbers other entries,
+// and is read from --since 0.
 type HubInboxPage struct {
 	Hub       string                `json:"hub"`
+	StoreID   string                `json:"store_id"`
 	Items     []store.HubInboxEntry `json:"items"`
 	NextSince int64                 `json:"next_since"`
 	Truncated bool                  `json:"truncated"`
@@ -337,8 +340,9 @@ const hubInboxPoll = 200 * time.Millisecond
 // ReadHubInbox reads, for the Operator (ResolveOperator), the inbox of the
 // Hub in its cockpit's scope (cockpitScope: a personal agent's own Hub,
 // else --hub or the default Hub). An --epic must be an Epic of that Hub. It
-// reads the inbox file alone, holding no lock, so it works with Rex down;
-// with r.Wait it reads again until an entry comes or the wait ends.
+// reads the inbox's files alone, so it works with Rex down, and holds no lock
+// while it waits: with r.Wait it reads again, the store's id included, until
+// an entry comes or the wait ends.
 func (e Env) ReadHubInbox(ctx context.Context, getenv func(string) string, r HubInboxRequest) (HubInboxPage, error) {
 	op, err := e.ResolveOperator(getenv)
 	if err != nil {
@@ -362,7 +366,14 @@ func (e Env) ReadHubInbox(ctx context.Context, getenv func(string) string, r Hub
 	start := time.Now()
 	deadline, waiting := start.Add(r.Wait), false
 	for {
-		items, truncated, err := e.Store.QueryHubInbox(scope.hubDir, store.HubInboxQuery{Since: r.Since, Epic: r.Epic, Kind: r.Kind, Limit: r.Limit})
+		// The id before the entries (store.HubInboxStoreID).
+		id, err := e.Store.HubInboxStoreID(ctx, scope.hubDir)
+		var items []store.HubInboxEntry
+		var truncated bool
+		if err == nil {
+			page.StoreID = id
+			items, truncated, err = e.Store.QueryHubInbox(scope.hubDir, store.HubInboxQuery{Since: r.Since, Epic: r.Epic, Kind: r.Kind, Limit: r.Limit})
+		}
 		if err != nil {
 			if waiting {
 				e.progress("the wait for the Hub inbox failed after %s", time.Since(start).Round(time.Second))
