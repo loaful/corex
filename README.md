@@ -1095,7 +1095,8 @@ several concurrent suites fail the test instead of retrying.
 without the race detector plus `govulncheck` on every push to `main` and every
 pull request. The app tests run there against `amq.Fake`; the few that need
 amq itself, and the Rex end-to-end tests, skip. Before a release run the full
-suite locally against amq too: `COREX_REAL=1 go test ./...`.
+suite locally against amq too: `COREX_REAL=1 go test -timeout 30m ./...`
+(`internal/app` alone can pass `go test`'s default of 10 minutes).
 
 To release, run the tests, then push an annotated tag whose message body is
 the release notes (`git tag -a vX.Y.Z -F notes.txt`, subject line `vX.Y.Z`).
