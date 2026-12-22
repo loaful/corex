@@ -20,13 +20,18 @@ func jobAncestors() ([]proc, error) {
 	return []proc{{PID: 7001, Name: "corex"}, {PID: 7002, Name: "me"}, {PID: 1, Name: "launchd"}}, nil
 }
 
-// tree is every file under dir with its content's digest.
+// tree is every file under dir with its content's digest, or its type when it
+// is no regular file: amq keeps a waker's socket in its agent's mailbox.
 func tree(t *testing.T, dir string) map[string]string {
 	t.Helper()
 	out := map[string]string{}
 	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
+		}
+		if !d.Type().IsRegular() {
+			out[p] = d.Type().String()
+			return nil
 		}
 		b, err := os.ReadFile(p)
 		out[p] = fmt.Sprintf("%x", sha256.Sum256(b))
