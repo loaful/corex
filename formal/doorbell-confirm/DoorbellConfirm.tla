@@ -80,7 +80,7 @@ EXTENDS Integers, Sequences
 
 CONSTANTS
     OSCModes,                 \* Subset of {"normal", "frozen_working", "absent"}
-    Profiles,                 \* Subset of {"agy", "claude"} ("agy": OSCWorkingIsTurn=FALSE; "claude": TRUE, codex and pi too)
+    Profiles,                 \* Subset of {"agy", "claude", "codex"} ("agy": OSCWorkingIsTurn=FALSE; the others TRUE; "codex" is pi too)
     Roles,                    \* Subset of {"worker", "stealth"} ("stealth": personal/consultant)
     InitBoxes,                \* Subset of {"empty", "user_draft", "missing"}
     InitTurnPhases,           \* Subset of {"absent", "stale_inc", "working", "idle"}
@@ -95,7 +95,7 @@ CONSTANTS
 
 VARIABLES
     \* Fixed scenario parameters chosen at Init
-    profile,           \* "agy" | "claude"
+    profile,           \* "agy" | "claude" | "codex"
     oscMode,           \* "normal" | "frozen_working" | "absent"
     role,              \* "worker" | "stealth"
     doorbellFits,      \* BOOLEAN: core.Doorbell renders a form within DoorbellMax for this install's drain command
@@ -161,8 +161,8 @@ vars == <<
 \* Pure core helpers matching internal/core/activity.go, inject.go, watchdog.go
 \* ---------------------------------------------------------------------------
 
-\* "claude" without oscBackground is also codex and pi, which declare no background_work_msg.
-OSCWorkingIsTurn == profile = "claude"
+\* "codex" (pi too) declares no background_work_msg, and falls back to the ledger when the last look fails.
+OSCWorkingIsTurn == profile \in {"claude", "codex"}
 OSCReports == oscMode /= "absent"
 OSCPresent == OSCReports
 \* internal/app/activity.go (activitySnapshot.statusWorking): confirm's baseline and rising edge
@@ -327,7 +327,7 @@ Init ==
     /\ oscBackground \in IF profile = "claude" /\ (oscMode = "frozen_working" \/ (oscMode = "normal" /\ turnPhase = "idle"))
                           THEN {FALSE, TRUE} ELSE {FALSE}
     /\ oscWorking = (oscMode = "frozen_working" \/ oscBackground)
-    /\ oscNewerThanTurn \in CASE oscMode = "frozen_working" /\ profile = "claude" -> {FALSE, TRUE}
+    /\ oscNewerThanTurn \in CASE oscMode = "frozen_working" /\ OSCWorkingIsTurn -> {FALSE, TRUE}
                               [] oscMode = "normal" /\ oscBackground -> {TRUE}
                               [] OTHER -> {FALSE}
     /\ turnSeq = IF turnPhase \in {"working", "idle"} THEN 1 ELSE 0
@@ -610,7 +610,6 @@ InjWriteBoundaryReady ==
 \* The re-check's status read fails, or finds no status where the first look found one. Claude types nothing.
 \* The others decide on the turn ledger alone and keep the first look's baseline; a ledger that already said
 \* working at the first look (healed there by the status) does not stop them, so that case may go either way.
-\* codex and pi take agy's branch here, though profile "claude" stands for them elsewhere.
 InjWriteBoundaryReadFail ==
     /\ faultsLeft > 0
     /\ injPC = "pre_write"
@@ -1269,10 +1268,10 @@ NeverEraseAmbiguous == [][~(InjEraseSendKeys /\ box = "ours" /\ oursAmbiguous)]_
 BackgroundWorkIsAtPrompt ==
     (turnPhase = "idle" /\ oscBackground) => AssessActivity = "at_prompt"
 
-\* A turn whose status rose but whose first hook has not written the ledger yet: working, newer than the
+\* A claude turn whose status rose but whose first hook has not written the ledger yet: working, newer than the
 \* settled turn, and no background work.
 TurnBeforeItsHook ==
-    /\ OSCWorkingIsTurn
+    /\ profile = "claude"
     /\ turnPhase = "idle"
     /\ oscWorking /\ ~oscBackground /\ oscNewerThanTurn
 

@@ -28,6 +28,7 @@ This project-local verification skill pairs two complementary checks:
 - **Model files**:
   - `formal/doorbell-confirm/DoorbellConfirm.tla`
   - `formal/doorbell-confirm/DoorbellConfirm.cfg` (full in-adapter verification across `Roles = {"worker", "stealth"}`, `Profiles = {"agy", "claude"}`, `OSCModes = {"normal", "frozen_working", "absent"}`, `AllowPaneTitle = TRUE`, `AllowDrain = TRUE`, `AllowUserEditDuringErase = FALSE`, `DoorbellFitsModes = {TRUE}`, `AmbiguousWraps = {FALSE, TRUE}`)
+  - `formal/doorbell-confirm/DoorbellConfirmCodex.cfg` (`codex` and `pi`: OSC `working` is a turn when the last look succeeds, the ledger alone decides when it fails)
   - `formal/doorbell-confirm/DoorbellConfirmStealth.cfg` (dedicated Stealth/unsupervised-role `personal`/`consultant` frozen-OSC verification)
   - `formal/doorbell-confirm/DoorbellConfirmChart.cfg` (compact frozen-OSC `agy` slice under the 500-state chart budget, ambiguous wraps included)
   - `formal/doorbell-confirm/DoorbellConfirmTooWide.cfg` (an install whose drain command fits no doorbell form, `DoorbellFitsModes = {FALSE}`: property 11 and both liveness properties, since Finding 4's fix)
@@ -175,7 +176,7 @@ fuzz assertion still accurately describes the code at the new commit (or after u
 
 ### 1. Run the TLA+ safety and liveness model checks
 
-Run the default suite (`DoorbellConfirm.cfg` with `Roles = {"worker", "stealth"}`, `DoorbellConfirmStealth.cfg`,
+Run the default suite (`DoorbellConfirm.cfg` with `Roles = {"worker", "stealth"}`, `DoorbellConfirmCodex.cfg`, `DoorbellConfirmStealth.cfg`,
 `DoorbellConfirmChart.cfg`, and `DoorbellConfirmTooWide.cfg`; 2 to 10 minutes on one TLC worker,
 depending on load):
 
@@ -269,8 +270,9 @@ When a check fails, do **not** weaken the property to make it pass:
     covered by Slice 2's adopt/lease verification and `internal/app/inject_lease_test.go`; the
     `stillLeased` / `writeOccupied` fences that drop a write after the handle is forgotten are not modeled).
   - `Profiles = {"agy", "claude"}` (`agy` exercises `OSCWorkingIsTurn = false` + `PaneTitle` CAS heal;
-    `claude` exercises `OSCWorkingIsTurn = true` and background work (`oscBackground`). Its behaviours
-    without background work are also `codex` and `pi`'s, which declare no `background_work_msg`).
+    `claude` exercises `OSCWorkingIsTurn = true` and background work (`oscBackground`)), and
+    `Profiles = {"codex"}` in `DoorbellConfirmCodex.cfg`: `codex` and `pi` share `OSCWorkingIsTurn = true`, declare no
+    `background_work_msg`, and fall back to the turn ledger when the last look before a write fails.
   - `oscBackground` is the status the harness reports, so the model trusts Claude Code to set the message only
     after a settled turn and to clear it before the next turn's first hook. That is observed, not proven here:
     `internal/app/testdata/claude-status/README.md` names the captures and the version. A background *agent*
