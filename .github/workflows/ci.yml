@@ -2,7 +2,7 @@
 # short test suite with and without the race detector, and a scan for known
 # vulnerabilities. The app tests drive amq.Fake here; the few that need amq
 # itself, and the Rex end-to-end tests, skip on this runner. Run
-# `COREX_REAL=1 go test ./...` locally before tagging a release.
+# `COREX_REAL=1 go test -timeout 30m ./...` locally before tagging a release.
 name: ci
 
 on:
