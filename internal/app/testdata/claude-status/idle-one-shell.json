@@ -1,0 +1,27 @@
+{
+  "records": [
+    {
+      "state": "working",
+      "app": "claude-code",
+      "effective_app": "claude-code",
+      "msg": "1 shell still running",
+      "updated_at": "2026-12-20T22:05:33.949636-08:00",
+      "owner": {
+        "pid": 4904,
+        "name": "claude"
+      }
+    },
+    {
+      "id": "belf3zy2e",
+      "state": "working",
+      "app": "claude-code",
+      "effective_app": "claude-code",
+      "title": "Wait for host load to drop below 12",
+      "updated_at": "2026-12-20T22:05:28.148824-08:00",
+      "owner": {
+        "pid": 4904,
+        "name": "claude"
+      }
+    }
+  ]
+}

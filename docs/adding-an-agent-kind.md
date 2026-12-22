@@ -161,7 +161,9 @@ Make the changes in this order; each step has tests before the next.
    kind to `supported` in `internal/detect/profile.go` (`[harness]`: the OSC
    app names that identify an unlaunched pane, `osc_working_is_turn` (whether
    OSC 7501 `working` strictly implies a foreground turn rather than
-   background tasks) and `max_quiet`; `[[status_overrides]]` for a passive
+   background tasks), `background_work_msg` (when it does, a regex for the
+   whole message of the `working` it leaves after a turn whose commands still
+   run, if it says so) and `max_quiet`; `[[status_overrides]]` for a passive
    banner, `[[dialogs]]` for its trust and self-denying dialogs, and
    `[[states]]` for every state it can show). The profile is validated
    strictly when the binary starts; every rule id starts with `<kind>.`. All

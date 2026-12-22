@@ -6,6 +6,13 @@ kind = "claude"
 osc_apps = ["claude-code"]
 osc_working_is_turn = true
 max_quiet = "15m"
+# A turn that ends while commands it started still run leaves the status at
+# working, with this message, written once its Stop hooks returned and none of
+# them blocked: "1 shell still running", "2 shells still running", "1 shell, 1
+# monitor still running". The next turn clears the message before its
+# UserPromptSubmit hook starts (Claude Code 2.1.354; the records are in
+# internal/app/testdata/claude-status).
+background_work_msg = '^\d+ [a-z][a-z ]*(, \d+ [a-z][a-z ]*)* still running$'
 
 # `❯` right under a border (plain, or titled with the session name), continued
 # until the bottom rule. Dim text is a placeholder or the queued-message hint.
@@ -84,6 +91,10 @@ name = "box_empty"
 name = "box_draft"
 [[states]]
 name = "working"
+[[states]]
+name = "background_work"
+[[states]]
+name = "new_turn_over_background_work"
 [[states]]
 name = "question"
 [[states]]

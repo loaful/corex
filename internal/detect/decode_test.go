@@ -103,6 +103,12 @@ func TestProfilesAreValidatedStrictly(t *testing.T) {
 		"foreign rule id": func(m map[string]string) {
 			m["codex"] = strings.Replace(m["codex"], `"codex.trust_decision"`, `"claude.trust_decision"`, 1)
 		},
+		"background work where working is no turn": func(m map[string]string) {
+			m["agy"] = strings.Replace(m["agy"], "osc_working_is_turn = false", "osc_working_is_turn = false\nbackground_work_msg = '^x$'", 1)
+		},
+		"background work, part of the message": func(m map[string]string) {
+			m["claude"] = strings.Replace(m["claude"], ` still running$'`, ` still running'`, 1)
+		},
 		"duplicate state": func(m map[string]string) { m["pi"] += "\n[[states]]\nname = \"working\"\n" },
 	} {
 		if err := build(edit); err == nil {

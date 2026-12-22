@@ -214,17 +214,13 @@ func (e Env) inject(ctx context.Context, r InjectRequest, rec agent) core.Outcom
 	}
 	snap, err := e.assessActivity(ctx, activityRequest{Agent: &rec, Block: rec.BlockID, Policy: FullScreen})
 	if err != nil {
-		var jerr jobStateError
-		if errors.As(err, &jerr) {
-			return deferredErr("state_unreadable", jerr.err)
-		}
-		return rexOutcome(err)
+		return unassessed(err)
 	}
 	if o, ok := core.DecideWrite(snap.Activity); !ok {
 		return o
 	}
 	pre := confirmBaseline{
-		oscWorking: snap.External.Present() && snap.External.State == core.StateWorking,
+		oscWorking: snap.statusWorking(),
 		oscReports: snap.External.ReportsStatus(),
 	}
 	if snap.Turn != nil {
@@ -276,7 +272,18 @@ func (e Env) inject(ctx context.Context, r InjectRequest, rec agent) core.Outcom
 	// (after admission and pending-state sync) so a competing prompt or status
 	// rise submitted meanwhile aborts before typing instead of spoofing a
 	// post-write transition.
-	if cur, err := e.assessActivity(ctx, activityRequest{Agent: &rec, Block: rec.BlockID, Policy: NoScreen}); err == nil {
+	cur, err := e.assessActivity(ctx, activityRequest{Agent: &rec, Block: rec.BlockID, Policy: NoScreen})
+	if rec.Kind == core.Claude && (err != nil || snap.External.Present() && !cur.External.Present()) {
+		// Until its first hook writes, only the status shows a new Claude
+		// turn, so a look without one types nothing. The other harnesses
+		// fall back to the ledger alone.
+		_ = e.Store.ClearPending(rec.BlockID)
+		if err != nil {
+			return unassessed(err)
+		}
+		return core.Outcome{Progress: core.Deferred, Code: "agent_state_unknown", Note: "the program status was gone right before the doorbell was written"}
+	}
+	if err == nil {
 		if _, working := cur.Activity.(core.InTurn); working || (cur.Turn != nil && cur.Turn.Seq > pre.turnSeq) {
 			_ = e.Store.ClearPending(rec.BlockID)
 			if o, ok := core.DecideWrite(cur.Activity); !ok {
@@ -284,7 +291,7 @@ func (e Env) inject(ctx context.Context, r InjectRequest, rec agent) core.Outcom
 			}
 			return core.Outcome{Progress: core.Deferred, Code: core.CodeAgentWorking, Note: "the agent started working before the doorbell was written"}
 		}
-		pre.oscWorking = cur.External.Present() && cur.External.State == core.StateWorking
+		pre.oscWorking = cur.statusWorking()
 		pre.oscReports = cur.External.ReportsStatus()
 		if cur.Turn != nil {
 			pre.turnSeq = cur.Turn.Seq
@@ -305,6 +312,15 @@ func (e Env) inject(ctx context.Context, r InjectRequest, rec agent) core.Outcom
 		e.markAnnounced(cctx, r.Root, rec, admittedIDs(wake))
 	}
 	return o
+}
+
+// unassessed is the outcome of an attempt whose look at the agent failed.
+func unassessed(err error) core.Outcome {
+	var jerr jobStateError
+	if errors.As(err, &jerr) {
+		return deferredErr("state_unreadable", jerr.err)
+	}
+	return rexOutcome(err)
 }
 
 // confirmBy is when confirming a write made under ctx must end: on a
@@ -487,7 +503,7 @@ func (e Env) confirm(ctx context.Context, rec agent, doorbell string, pre confir
 		// 2. Causal external status rising edge, using the same live surface
 		// fence so a competing rise or capture error cannot drop Pending.
 		if snap, err := e.assessActivity(ctx, activityRequest{Agent: &rec, Block: rec.BlockID, Policy: NoScreen}); err == nil {
-			if snap.External.Present() && snap.External.State == core.StateWorking && !c.PreOSCWorking {
+			if snap.statusWorking() && !c.PreOSCWorking {
 				if surf, err := e.inspectBox(ctx, e.Rex, rec.Kind, rec.BlockID, doorbell); err == nil {
 					if surf.Box == detect.BoxDraft && surf.MayHoldDoorbell {
 						c.Box, c.OursInBox, c.MayRemain = surf.Box, surf.OursInBox, true

@@ -36,7 +36,7 @@ uses them so that typing is the last resort, not the only channel.
 
 | Primitive | What it gives | Evidence |
 |---|---|---|
-| OSC 7501 program status, read with `rex block call -b B program_status` | The agent's own report of `idle` / `working` / `done` / `blocked` (+ `kind`, `msg`, `owner.pid`) | executed: Claude reports `app=claude-code`, Codex `app=codex`; Claude ends a turn in `done`, Codex in `idle`; Claude reports `blocked kind=question` with the question text while AskUserQuestion is open |
+| OSC 7501 program status, read with `rex block call -b B program_status` | The agent's own report of `idle` / `working` / `done` / `blocked` (+ `kind`, `msg`, `owner.pid`) | executed: Claude reports `app=claude-code`, Codex `app=codex`; Claude ends a turn in `done`, or in `working` with the message `1 shell still running` (`2 shells`, `1 shell, 1 monitor`) while commands the turn started still run; Codex ends one in `idle`; Claude reports `blocked kind=question` with the question text while AskUserQuestion is open |
 | `rex block call -b B process` | Foreground pid, name, argv, cwd of the block | executed |
 | `rex capture --format=vt` | Screen with SGR styling; a gap between words is a cursor-forward move (`ESC[1C`), not a space | executed: detect's decoder reads the moves as spaces (bounded), so its box recognizers see placeholder text as `empty` and a draft as `draft`, and its dialog rules match text with the gaps in place |
 | `rex block call -b B write {"data":…}` / `rex send` | Raw bytes to the pty; no bracketed paste is added | executed |
@@ -1474,10 +1474,20 @@ lease is collection's.
    external status and degraded to `Unknown(stale_quiet)` past `MaxQuiet`);
    `TurnIdle` → `AtPrompt` (unless the profile's `osc_working_is_turn` is true and
    external `working` is strictly newer than `Turn.At`, yielding unbacked
-   `working_unconfirmed`); nil ledger falls back to external status with
+   `working_unconfirmed`; a `working` whose message matches the profile's
+   `background_work_msg` (`Verdict.BackgroundWork`) is no turn: Claude Code
+   leaves `1 shell still running` once a turn is over and commands it started
+   still run, and clears it as the next turn starts, before that turn's first
+   hook); nil ledger falls back to external status with
    `Backed:false`. Only `AtPrompt{BoxEmpty}` or `Unknown(no_signal, BoxEmpty)`
    proceeds to write; right before writing, the injector re-checks readiness
-   against competing turns.
+   against competing turns. When that last look cannot read Claude Code's
+   status, nothing is written, since only the status shows a Claude turn
+   whose first hook has not run; the other harnesses fall back to the turn
+   ledger. A turn that starts after the look and before Rex applies the write
+   still gets the doorbell, on every harness: Rex has no write that is
+   conditional on the status (`formal/doorbell-confirm/FINDINGS.md`,
+   Finding 6).
 3. **Write** one `write`: `ESC[200~` + notice + `ESC[201~` + `\r`.
 4. **Confirm (causal edge, `core.DecideConfirm`).** Capture pre-write
    `(PreTurnSeq, PreOSCWorking, PreOSCReports)` and poll every 150 ms for up to
@@ -3001,7 +3011,9 @@ with none, asks the user (or the user reads it in the Hub's inbox). On those wor
    waits for (`RoleCaps(role).Unrest`) must be at rest (its program status `idle`, `done`, or
    `error`) and hold no unread mail; one working, blocked on a dialog, or
    reporting no state (which cannot be told from working) is named in the
-   refusal. An agent whose block Rex no longer has is not in the way.
+   refusal, and so is a Claude Code agent at its prompt whose status says
+   commands of its last turn still run, which a close would kill (it can also
+   say `done` over a command an earlier turn started; that one is not seen). An agent whose block Rex no longer has is not in the way.
 2. Under the lifecycle lock, `rex session kill` ends the session first, so a
    kill that fails leaves every agent live with its waker; a session already
    gone is not an error. The lock keeps the session's watcher and the dying

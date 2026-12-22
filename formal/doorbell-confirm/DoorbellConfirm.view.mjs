@@ -19,7 +19,7 @@ export const state = (v) => {
   if (v.lastOutcome === "failed") return "No doorbell fits (left to hooks)";
 
   if (v.injPC === "assess") return "Leftover kept, assessing";
-  if (v.injPC === "admit" || v.injPC === "set_pending" || v.injPC === "pre_write") {
+  if (v.injPC === "admit" || v.injPC === "set_pending" || v.injPC === "pre_write" || v.injPC === "write") {
     return "Pending write boundary";
   }
   if (v.injPC === "confirming") {
@@ -101,6 +101,10 @@ export const step = (action, from, to) => {
       return "SetPending failed (state_unwritable)";
     case "InjWriteBoundaryAbort":
       return "abort write (turn started)";
+    case "InjWriteBoundaryReady":
+      return "last look sees no turn";
+    case "InjWriteBoundaryReadFail":
+      return to.injPC === "write" ? "last look failed: trust the ledger" : "last look failed: type nothing";
     case "InjWriteDoorbell":
       return "paste doorbell + Enter";
     case "InjWriteDoorbellFail":
@@ -154,8 +158,10 @@ export const step = (action, from, to) => {
       return "turn quiet exceeds MaxQuiet";
     case "UserTypesDraft":
       return "user types draft";
+    case "OSCBackgroundWork":
+      return "OSC says only background work still runs";
     case "OSCRiseNormal":
-      return "OSC rises to working";
+      return from.oscBackground ? "new turn clears the background-work message" : "OSC rises to working";
     case "OSCHealIdleNormal":
       return "OSC settles idle";
     case "ClockAdvanceStuckFor":

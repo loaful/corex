@@ -876,6 +876,11 @@ func (e Env) unrestIn(ctx context.Context, on Terminal, rec *agent, block, name 
 		if a.Box == detect.BoxDraft {
 			return fmt.Sprintf("%s: draft in input box", name), nil
 		}
+		// At its prompt, yet a close would kill what its last turn left
+		// running.
+		if snap.Verdict.BackgroundWork {
+			return fmt.Sprintf("%s: %s", name, snap.External.Msg), nil
+		}
 		// When TurnIdle overrides a non-at-rest external status (such as
 		// frozen OSC working), require a successful empty-box check before
 		// allowing shutdown so a draft or hidden dialog cannot be discarded.

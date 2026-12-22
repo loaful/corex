@@ -24,15 +24,17 @@ This project-local verification skill pairs two complementary checks:
 
 ## Coverage & Sync Metadata
 
-- **Sync commit**: `b59aa910989d445fc5a3a42a0b64a93d75d39db1`
+- **Sync commit**: `981aa86ade6b08cfd2eaa73d1226523fc510db48`
 - **Model files**:
   - `formal/doorbell-confirm/DoorbellConfirm.tla`
-  - `formal/doorbell-confirm/DoorbellConfirm.cfg` (full in-adapter verification across `Roles = {"worker", "stealth"}`, `Profiles = {"agy", "codex"}`, `OSCModes = {"normal", "frozen_working", "absent"}`, `AllowPaneTitle = TRUE`, `AllowDrain = TRUE`, `AllowUserEditDuringErase = FALSE`, `DoorbellFitsModes = {TRUE}`, `AmbiguousWraps = {FALSE, TRUE}`)
+  - `formal/doorbell-confirm/DoorbellConfirm.cfg` (full in-adapter verification across `Roles = {"worker", "stealth"}`, `Profiles = {"agy", "claude"}`, `OSCModes = {"normal", "frozen_working", "absent"}`, `AllowPaneTitle = TRUE`, `AllowDrain = TRUE`, `AllowUserEditDuringErase = FALSE`, `DoorbellFitsModes = {TRUE}`, `AmbiguousWraps = {FALSE, TRUE}`)
+  - `formal/doorbell-confirm/DoorbellConfirmCodex.cfg` (`codex` and `pi`: OSC `working` is a turn when the last look succeeds, the ledger alone decides when it fails)
   - `formal/doorbell-confirm/DoorbellConfirmStealth.cfg` (dedicated Stealth/unsupervised-role `personal`/`consultant` frozen-OSC verification)
   - `formal/doorbell-confirm/DoorbellConfirmChart.cfg` (compact frozen-OSC `agy` slice under the 500-state chart budget, ambiguous wraps included)
   - `formal/doorbell-confirm/DoorbellConfirmTooWide.cfg` (an install whose drain command fits no doorbell form, `DoorbellFitsModes = {FALSE}`: property 11 and both liveness properties, since Finding 4's fix)
   - `formal/doorbell-confirm/DoorbellConfirmInjectorCrashLiveness.cfg` (crashes take down the injector alone, `CrashKinds = {"injector_only"}`: expected to fail `NoPermanentSilentStarvation`, exit 13, until Finding 5 is fixed)
   - `formal/doorbell-confirm/DoorbellConfirmUnfencedErase.cfg` (explicit external Rex-server RPC gap config with `AllowUserEditDuringErase = TRUE`; intentionally exposes the residual `CaptureVT -> SendKeys("ctrl+u")` IPC boundary)
+  - `formal/doorbell-confirm/DoorbellConfirmUnfencedWrite.cfg` (the same kind of gap at the write: a turn that starts between the last `program_status` look and `Rex.Write`; intentionally fails `NeverRingIntoATurn`)
   - `formal/doorbell-confirm/DoorbellConfirm.view.mjs` (plain-English view labels for statechart rendering)
   - `formal/doorbell-confirm/check.sh` (reproducible TLC runner)
   - `formal/doorbell-confirm/FINDINGS.md` (resolved defects, the documented external Rex RPC boundary, and the doorbell-too-wide design boundary)
@@ -54,16 +56,16 @@ This project-local verification skill pairs two complementary checks:
   - `internal/app/watchdog.go`: `watchdog`, `watchdogWithTracker`, `watchPeer`, `stepPeer`, `observe`, `report`, `lastProgress`, `checkUnsupervisedStuck`, `shouldEscalateFromInject`, `watchStuckDelivery`, `recordStuckDeliveryReport`, `clearStuckDeliveryEpisode`
   - `internal/core/role.go`: `RoleCaps`, `Stealth`
   - `internal/core/activity.go`: `AssessActivity` (fed `detect.Verdict` and `detect.Tuning`)
-  - `internal/app/activity.go`: `assessActivity`, `readTurn`, `inspectBox`
+  - `internal/app/activity.go`: `assessActivity`, `statusWorking`, `readTurn`, `inspectBox`
   - `internal/app/hook.go`: `Hook`, `announce`, `recordTurn`, `recordTurnIdleAt`, `wakeEligible`, `intersectUnread`
   - `internal/app/stopgate.go`: `finishClaudeStop`, `stampHandBack`, `flushPendingThrash` (turn-ledger writers)
   - `internal/app/title.go`: `PaneTitle`, `healTurnIdle`, `healTurnIdleCAS`; `internal/app/agent.go`: `runsAs`
-  - `internal/detect/evaluate.go`, `internal/detect/decode.go`, `internal/detect/profile.go`, `internal/detect/profiles/*.toml`: `Evaluate`, `PlainText`, `inputBox`, `ruledBox`, `dialogBelow`, `textRows`, `boxInk` (`hint_ink_below`), `softWrapped`, `brokenCopy` (`MayHoldDoorbell`), `shellPromptEmpty`, and the claude profile's `claude.permission_countdown` dialog
+  - `internal/detect/evaluate.go`, `internal/detect/decode.go`, `internal/detect/profile.go`, `internal/detect/profiles/*.toml`: `Evaluate`, `PlainText`, `inputBox`, `ruledBox`, `dialogBelow`, `textRows`, `boxInk` (`hint_ink_below`), `softWrapped`, `brokenCopy` (`MayHoldDoorbell`), `shellPromptEmpty`, `backgroundWork` (`background_work_msg`), and the claude profile's `claude.permission_countdown` dialog
 
 Check whether your change touches any covered file since the sync commit:
 
 ```bash
-git diff --name-only b59aa910989d445fc5a3a42a0b64a93d75d39db1..HEAD -- \
+git diff --name-only 981aa86ade6b08cfd2eaa73d1226523fc510db48..HEAD -- \
   internal/core/inject.go \
   internal/core/mail_sentence.go \
   internal/app/inject.go \
@@ -129,7 +131,7 @@ fuzz assertion still accurately describes the code at the new commit (or after u
 ### TLA+ Temporal Liveness Properties (Under Fairness)
 
 6. **No permanent silent starvation under frozen OSC working (`NoSilentStarvationUnderFrozenOSC` / `NoPermanentSilentStarvation`)**
-   - *Property*: Whenever unread mail waits and OSC 7501 stays frozen at `working` (whether the turn ledger is absent, from a dead incarnation, stuck quiet in `TurnWorking` past `MaxQuiet`, or settled in `TurnIdle` on `agy` or `codex`, whether deferrals repeat one code or alternate across non-working deferral codes, and whether an unsubmitted doorbell's layout is ambiguous so that it is kept rather than erased), the mail eventually resolves for **both** supervised non-stealth workers (`role = "worker"`) and Stealth/unsupervised handles (`role = "stealth"`: `personal` / `consultant`): drained concurrently, legitimately `Accepted` (including `Accepted/nothing_unread`), or surfaced via Watchdog / `watchStuckDelivery`.
+   - *Property*: Whenever unread mail waits and OSC 7501 stays frozen at `working` (whether the turn ledger is absent, from a dead incarnation, stuck quiet in `TurnWorking` past `MaxQuiet`, or settled in `TurnIdle` on `agy` or `claude`, whether deferrals repeat one code or alternate across non-working deferral codes, and whether an unsubmitted doorbell's layout is ambiguous so that it is kept rather than erased), the mail eventually resolves for **both** supervised non-stealth workers (`role = "worker"`) and Stealth/unsupervised handles (`role = "stealth"`: `personal` / `consultant`): drained concurrently, legitimately `Accepted` (including `Accepted/nothing_unread`), or surfaced via Watchdog / `watchStuckDelivery`.
    - *Scope*: the default suite checks it where a doorbell form fits (`DoorbellFitsModes = {TRUE}`) and where none does (`DoorbellConfirmTooWide.cfg`, `DoorbellFitsModes = {FALSE}`). There the attempt is `Failed` (`doorbell_too_wide`, `invalid_doorbell`) and amq does not retry it, so `core.Stuck` counts the refusal at once (`core.CannotRing`; `IsStuck`'s `failed` disjunct) and the watchdog or the injector's own `checkUnsupervisedStuck` surfaces it (`FINDINGS.md`, Finding 4, fixed). Dropping that disjunct brings back Finding 4's counterexample: `Failed/doorbell_too_wide`, `unread`, `~wdReported`, then `Stuttering` (TLC exit 13).
    - *Retry model*: amq re-calls the injector only after a `deferred` outcome (`--retry-until injected`, `docs/design.md:158`). A `failed` or `uncertain` outcome is terminal for the unchanged cohort until new mail arrives (`docs/design.md:1497`; `amq wake --help`). That includes an injector that exits non-zero with no progress line (a panic, `cmd/corex/main.go:57-66`) or is killed at `--inject-timeout` (amq `internal/cli/wake.go`, `classifyInjectViaResult` and `classifyWakeInjectorOutcome`). The model's one cohort never gains new mail. `amqTerminal` records amq's hold, `AmqCallsInjector` enforces it on both injector entries, and `AmqTerminalStutter` keeps a held cohort from deadlocking. A counterexample that re-enters the injector after a `failed` outcome or an `injector_only` crash is a model defect, not a bug.
    - *Crash scope*: the default configs model a crash as `"wake_restart"`: the wake dies with the injector and its restart re-announces, since amq keeps the terminal cohort in memory. A crash of the injector alone (`"injector_only"`) fails this property on the current code (`FINDINGS.md`, Finding 5): `./formal/doorbell-confirm/check.sh formal/doorbell-confirm/DoorbellConfirmInjectorCrashLiveness.cfg` exits 13 with a trace that ends `InjCrash`, `amqTerminal`, last code `agent_working`, `unread`, `~wdReported`, then `Stuttering`. When the code is fixed, set `CrashKinds` to both kinds in the default configs. When the code is fixed, fold that config's liveness into the default suite. corex's own budget no longer reaches amq's `--inject-timeout`: `Inject` reports within `app.InjectBudget` (`amq.InjectTimeout` less 1 s), each step with a deadline counted back from its end and `rex.CancelGrace` kept inside the steps that end in a Rex call (`FINDINGS.md`, Finding 5, corex side); a kill at the timeout is left to a panic, a stalled process, or a kill from outside.
@@ -159,11 +161,22 @@ fuzz assertion still accurately describes the code at the new commit (or after u
    - *Property*: When `core.Doorbell` finds no form within `DoorbellMax` (76 bytes) for the install's drain command (`doorbell_too_wide`; a non-printable command, `invalid_doorbell`, has the same shape), `Inject` records `Failed` with no `Pending` and writes nothing to the box. Checked in `DoorbellConfirmTooWide.cfg`; trivially true in the other configs.
    - *Harm if broken*: A doorbell wider than one row is typed and wraps, or a stale `Pending` names text that was never written.
 
+### TLA+ Properties for Background Work
+
+12. **A settled turn whose commands still run leaves the agent at its prompt (`BackgroundWorkIsAtPrompt`)**
+   - *Property*: With the ledger at `TurnIdle` and Claude Code's status `working` only for commands the turn left running (`Verdict.BackgroundWork`), `AssessActivity` is `AtPrompt`, so an empty box gets the doorbell. In every config. Reading any newer `working` as a turn (the rule before OWL-66) fails it in an initial state.
+   - *Harm if broken*: Mail for an idle agent waits until its last background command ends.
+
+13. **No doorbell is cleared to be typed while a turn is under way (`NeverClearedToRingIntoATurn`)**
+   - *Property*: The action property says the last look before a write (`pre_write` to `write`) never lets a doorbell through on a harness whose OSC `working` is a turn (Claude Code, Codex, Pi) while a turn whose first hook has not written the ledger shows (`TurnBeforeItsHook`: `working`, newer than the settled turn, no background-work message), nor while the ledger holds a turn open that is not quiet. It covers a turn that starts over background work between the first look and the last, and a last look that fails (`InjWriteBoundaryReadFail`: Claude types nothing; Codex and Pi decide on the ledger alone, so there the property covers only a look that succeeds). In every config that passes.
+   - *Not covered*: a turn that starts after the last look and before Rex applies the write. `NeverRingIntoATurn` states the absolute form and fails in `DoorbellConfirmUnfencedWrite.cfg` (`FINDINGS.md`, Finding 6).
+   - *Harm if broken*: The doorbell and its Enter land in a turn that is running.
+
 ## How to Run
 
 ### 1. Run the TLA+ safety and liveness model checks
 
-Run the default suite (`DoorbellConfirm.cfg` with `Roles = {"worker", "stealth"}`, `DoorbellConfirmStealth.cfg`,
+Run the default suite (`DoorbellConfirm.cfg` with `Roles = {"worker", "stealth"}`, `DoorbellConfirmCodex.cfg`, `DoorbellConfirmStealth.cfg`,
 `DoorbellConfirmChart.cfg`, and `DoorbellConfirmTooWide.cfg`; 2 to 10 minutes on one TLC worker,
 depending on load):
 
@@ -175,6 +188,12 @@ Reproduce the documented external Rex server RPC gap (`AllowUserEditDuringErase 
 
 ```bash
 ./formal/doorbell-confirm/check.sh --unfenced-erase
+```
+
+Reproduce the same kind of gap at the write (expected to fail `NeverRingIntoATurn`, exit 13, until Rex has a write conditional on the status):
+
+```bash
+./formal/doorbell-confirm/check.sh --unfenced-write
 ```
 
 Run any single config directly:
@@ -250,8 +269,15 @@ When a check fails, do **not** weaken the property to make it pass:
   - Single handle / single block / single live lease (cross-block lease migration and `LockInject` mutual exclusion are
     covered by Slice 2's adopt/lease verification and `internal/app/inject_lease_test.go`; the
     `stillLeased` / `writeOccupied` fences that drop a write after the handle is forgotten are not modeled).
-  - `Profiles = {"agy", "codex"}` (`agy` exercises `OSCWorkingIsTurn = false` + `PaneTitle` CAS heal;
-    `codex` exercises `OSCWorkingIsTurn = true`, which also represents `claude` and `pi`'s OSC rule).
+  - `Profiles = {"agy", "claude"}` (`agy` exercises `OSCWorkingIsTurn = false` + `PaneTitle` CAS heal;
+    `claude` exercises `OSCWorkingIsTurn = true` and background work (`oscBackground`)), and
+    `Profiles = {"codex"}` in `DoorbellConfirmCodex.cfg`: `codex` and `pi` share `OSCWorkingIsTurn = true`, declare no
+    `background_work_msg`, and fall back to the turn ledger when the last look before a write fails.
+  - `oscBackground` is the status the harness reports, so the model trusts Claude Code to set the message only
+    after a settled turn and to clear it before the next turn's first hook. That is observed, not proven here:
+    `internal/app/testdata/claude-status/README.md` names the captures and the version. A background *agent*
+    leaves a bare `working` with no message, older than the ledger; the model has it as the state between
+    `HookStopSettled` and `OSCBackgroundWork`.
   - `OSCModes = {"normal", "frozen_working", "absent"}`.
   - `Roles = {"worker", "stealth"}` in `DoorbellConfirm.cfg` (verifies both supervised non-stealth
     Epic peers and Stealth/unsupervised roles `personal` / `consultant`).
@@ -286,7 +312,7 @@ When a check fails, do **not** weaken the property to make it pass:
 - **Fairness assumptions for liveness (`DoorbellConfirm.cfg`, `DoorbellConfirmStealth.cfg`, `DoorbellConfirmTooWide.cfg`)**:
   - Weak fairness holds on progress-making protocol steps (`InjClearLeftoverCapture`,
     `InjEraseSendKeys`, `InjEraseVerify`, `InjAssessReady`, `InjAdmitEmpty`, `InjAdmitNonEmpty`,
-    `InjSetPending`, `InjWriteBoundaryAbort`, `InjWriteDoorbell`, `InjConfirmPoll*`,
+    `InjSetPending`, `InjWriteBoundaryAbort`, `InjWriteBoundaryReady`, `InjWriteDoorbell`, `InjConfirmPoll*`,
     `InjConfirmTimeoutCapture`, `InjPreEraseTimeoutCapture`, `QuietTimeoutMaxQuiet`,
     `ClockAdvanceStuckFor`, `WatchdogReport`).
   - Liveness holds for both supervised non-stealth participants (`role = "worker"`) and Stealth /
@@ -295,7 +321,8 @@ When a check fails, do **not** weaken the property to make it pass:
     holds even when mail is never drained independently).
   - Environmental disturbances (crashes, transient Rex/inbox/state/notification errors, spontaneous user
     typing, normal-OSC flapping, same-sequence heartbeats) are finite per trace (`MaxFaults`).
-- **Known failing checks kept reproducible**: `--unfenced-erase` (external Rex boundary, `NeverEraseUserDraft`)
+- **Known failing checks kept reproducible**: `--unfenced-erase` (external Rex boundary, `NeverEraseUserDraft`),
+  `--unfenced-write` (external Rex boundary, `NeverRingIntoATurn`),
   and `DoorbellConfirmInjectorCrashLiveness.cfg` (Finding 5, `NoPermanentSilentStarvation`).
 - **Explicitly out of scope**:
   - Passive-only (`--notify passive`, non-urgent) unread mail: `DoorbellConfirm.tla`'s `unread` variable abstracts **wake-eligible** admitted unread mail (`len(wakeEligible(unread)) > 0` at `internal/app/inject.go:194-201`, after `intersectUnread` drops mail drained since admission at `inject.go:181-184`). Passive-only unread mail maps to `unread = FALSE` (`InjAdmitEmpty` -> `Accepted/nothing_unread` with no `Pending` or PTY write) and is intentionally excluded from doorbell/watchdog wakeup liveness (covered by Go tests `TestPassiveMailDoesNotBlockStopOrWakeIdleOrInject` and `TestPersonalFailoverPreservesPassiveNotify`). When `admitMailWithHeld` holds any waking reminder candidate during parent `Env.post` settlement (alone or in a mixed cohort with other admitted waking mail), `Inject` returns `Deferred/reminder_settling` at `internal/app/inject.go:185-193` with no `Pending` or PTY write (same transition shape as `InjAdmitFail`, enabled regardless of `unread`, bounded by live `SenderPID` and `pendingReminderGrace`, covered by `TestInFlightWakingReminderDefersInjectUntilSettledThenRingsDoorbell`).
