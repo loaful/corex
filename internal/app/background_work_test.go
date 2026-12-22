@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,6 +22,12 @@ type capturedClaude struct {
 	*fakeTerm
 	// statuses are what its looks read, one each; the last one holds.
 	statuses []rex.Status
+	// unreadable, when set, is what every look after the first finds instead
+	// of a status: this error, or no status at all (errNoStatus).
+	unreadable error
+	looked     bool
+	// drained: a written doorbell leaves the box, and the status stays.
+	drained bool
 	// turn is the status of the turn a submitted doorbell opens.
 	turn rex.Status
 	vt   string
@@ -32,6 +39,13 @@ type capturedClaude struct {
 func (p *capturedClaude) ProgramStatus(context.Context, string) (rex.Status, bool, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.unreadable != nil && p.looked {
+		if errors.Is(p.unreadable, errNoStatus) {
+			return rex.Status{}, false, nil
+		}
+		return rex.Status{}, false, p.unreadable
+	}
+	p.looked = true
 	st := p.statuses[0]
 	if len(p.statuses) > 1 {
 		p.statuses = p.statuses[1:]
@@ -55,6 +69,9 @@ func (p *capturedClaude) Write(_ context.Context, _ string, data string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.writes = append(p.writes, data)
+	if p.drained {
+		return nil
+	}
 	if p.stuck {
 		p.typed = strings.TrimSuffix(strings.TrimPrefix(data, bracketedPasteStart), bracketedPasteEnd+"\r")
 	} else {
@@ -69,6 +86,8 @@ func (p *capturedClaude) SendKeys(_ context.Context, _ string, keys ...string) e
 	p.keys, p.typed = append(p.keys, keys...), ""
 	return nil
 }
+
+var errNoStatus = errors.New("no program status")
 
 const (
 	oneShell     = "idle-one-shell"
@@ -153,6 +172,24 @@ func TestADoorbellWaitsForAClaudeTurnBeforeItsHook(t *testing.T) {
 	})
 }
 
+// Only the status tells a new Claude turn from background work until its hook
+// writes, so a doorbell whose last look before the write reads none waits.
+func TestADoorbellWaitsWhenItsLastLookReadsNoStatus(t *testing.T) {
+	for _, c := range []struct {
+		unreadable error
+		code       string
+	}{{errors.New("rex: broken pipe"), "rex_error"}, {errNoStatus, "agent_state_unknown"}} {
+		e, pane := claudeWithMail(t, core.Claude, core.TurnIdle, rootUpdatedAt(t, oneShell).Add(-50*time.Millisecond), oneShell)
+		pane.unreadable = c.unreadable
+		if o := inject(e); o.Progress != core.Deferred || o.Code != c.code || len(pane.writes) != 0 {
+			t.Errorf("%v: %+v, writes %d; want deferred %s", c.unreadable, o, len(pane.writes), c.code)
+		}
+		if text, pending, err := e.Store.Pending(block); err != nil || pending {
+			t.Errorf("%v: a doorbell never written is still pending: %q (%v)", c.unreadable, text, err)
+		}
+	}
+}
+
 // Background shells that outlive a new turn change nothing of it: its hooks
 // announce mail while it runs, whatever message the status still shows, and
 // the doorbell rings once it is over.
@@ -178,6 +215,16 @@ func TestBackgroundWorkConfirmsNoDoorbell(t *testing.T) {
 	pane.stuck = true
 	if o := inject(e); o.Progress != core.Deferred || o.Code != "not_submitted" || len(pane.writes) != 1 || len(pane.keys) != 1 {
 		t.Fatalf("%+v, writes %d, keys %v; want deferred not_submitted, erased", o, len(pane.writes), pane.keys)
+	}
+}
+
+// Nor is background work a rise of the status: a doorbell gone from the box
+// with neither a turn nor a new status is unconfirmed.
+func TestBackgroundWorkIsNoStatusRise(t *testing.T) {
+	e, pane := claudeWithMail(t, core.Claude, core.TurnIdle, rootUpdatedAt(t, oneShell).Add(-50*time.Millisecond), oneShell)
+	pane.drained = true
+	if o := inject(e); o.Progress != core.Deferred || o.Code != "unconfirmed" || len(pane.writes) != 1 {
+		t.Fatalf("%+v, writes %d; want deferred unconfirmed", o, len(pane.writes))
 	}
 }
 

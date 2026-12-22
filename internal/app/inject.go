@@ -214,11 +214,7 @@ func (e Env) inject(ctx context.Context, r InjectRequest, rec agent) core.Outcom
 	}
 	snap, err := e.assessActivity(ctx, activityRequest{Agent: &rec, Block: rec.BlockID, Policy: FullScreen})
 	if err != nil {
-		var jerr jobStateError
-		if errors.As(err, &jerr) {
-			return deferredErr("state_unreadable", jerr.err)
-		}
-		return rexOutcome(err)
+		return unassessed(err)
 	}
 	if o, ok := core.DecideWrite(snap.Activity); !ok {
 		return o
@@ -276,7 +272,18 @@ func (e Env) inject(ctx context.Context, r InjectRequest, rec agent) core.Outcom
 	// (after admission and pending-state sync) so a competing prompt or status
 	// rise submitted meanwhile aborts before typing instead of spoofing a
 	// post-write transition.
-	if cur, err := e.assessActivity(ctx, activityRequest{Agent: &rec, Block: rec.BlockID, Policy: NoScreen}); err == nil {
+	cur, err := e.assessActivity(ctx, activityRequest{Agent: &rec, Block: rec.BlockID, Policy: NoScreen})
+	if rec.Kind == core.Claude && (err != nil || snap.External.Present() && !cur.External.Present()) {
+		// Until its first hook writes, only the status shows a new Claude
+		// turn, so a look without one types nothing. The other harnesses
+		// fall back to the ledger alone.
+		_ = e.Store.ClearPending(rec.BlockID)
+		if err != nil {
+			return unassessed(err)
+		}
+		return core.Outcome{Progress: core.Deferred, Code: "agent_state_unknown", Note: "the program status was gone right before the doorbell was written"}
+	}
+	if err == nil {
 		if _, working := cur.Activity.(core.InTurn); working || (cur.Turn != nil && cur.Turn.Seq > pre.turnSeq) {
 			_ = e.Store.ClearPending(rec.BlockID)
 			if o, ok := core.DecideWrite(cur.Activity); !ok {
@@ -305,6 +312,15 @@ func (e Env) inject(ctx context.Context, r InjectRequest, rec agent) core.Outcom
 		e.markAnnounced(cctx, r.Root, rec, admittedIDs(wake))
 	}
 	return o
+}
+
+// unassessed is the outcome of an attempt whose look at the agent failed.
+func unassessed(err error) core.Outcome {
+	var jerr jobStateError
+	if errors.As(err, &jerr) {
+		return deferredErr("state_unreadable", jerr.err)
+	}
+	return rexOutcome(err)
 }
 
 // confirmBy is when confirming a write made under ctx must end: on a

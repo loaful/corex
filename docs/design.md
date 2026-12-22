@@ -1481,7 +1481,13 @@ lease is collection's.
    hook); nil ledger falls back to external status with
    `Backed:false`. Only `AtPrompt{BoxEmpty}` or `Unknown(no_signal, BoxEmpty)`
    proceeds to write; right before writing, the injector re-checks readiness
-   against competing turns.
+   against competing turns. When that last look cannot read Claude Code's
+   status, nothing is written, since only the status shows a Claude turn
+   whose first hook has not run; the other harnesses fall back to the turn
+   ledger. A turn that starts after the look and before Rex applies the write
+   still gets the doorbell, on every harness: Rex has no write that is
+   conditional on the status (`formal/doorbell-confirm/FINDINGS.md`,
+   Finding 6).
 3. **Write** one `write`: `ESC[200~` + notice + `ESC[201~` + `\r`.
 4. **Confirm (causal edge, `core.DecideConfirm`).** Capture pre-write
    `(PreTurnSeq, PreOSCWorking, PreOSCReports)` and poll every 150 ms for up to
@@ -3005,8 +3011,9 @@ with none, asks the user (or the user reads it in the Hub's inbox). On those wor
    waits for (`RoleCaps(role).Unrest`) must be at rest (its program status `idle`, `done`, or
    `error`) and hold no unread mail; one working, blocked on a dialog, or
    reporting no state (which cannot be told from working) is named in the
-   refusal, and so is a Claude Code agent at its prompt whose last turn left
-   commands running, which a close would kill. An agent whose block Rex no longer has is not in the way.
+   refusal, and so is a Claude Code agent at its prompt whose status says
+   commands of its last turn still run, which a close would kill (it can also
+   say `done` over a command an earlier turn started; that one is not seen). An agent whose block Rex no longer has is not in the way.
 2. Under the lifecycle lock, `rex session kill` ends the session first, so a
    kill that fails leaves every agent live with its waker; a session already
    gone is not an error. The lock keeps the session's watcher and the dying
