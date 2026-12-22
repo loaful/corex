@@ -305,7 +305,7 @@ run in the delegated lane, `ME_LANE` set) exits 6 with `guard_denied`
 any Rex or amq call. The ones that only read (`epic list|show|diff|grant|artifacts`,
 `epic amend list|show`, `hub inbox`, `consult list`) also admit your own background job:
 `ME_LANE=delegated` with no agent or harness above it, such as the LaunchAgent that runs
-`me work sync`. It reads as you do and changes nothing; every other command here refuses it.
+`me work sync`. It reads as you do, and every other command here refuses it.
 `epic show` also admits an Epic's own lead for its own
 session, and `epic grant` any live agent of the Epic for its own Epic. No command takes `-y` or `--yes`.
 

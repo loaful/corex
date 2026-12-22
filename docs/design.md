@@ -2429,7 +2429,9 @@ Operator, or the user's own background job: the caller `hub notify`'s producer
 gate admits (above), in the delegated lane (`backgroundJob`). A LaunchAgent
 that runs `me work sync` is one: est9 exports `ME_LANE=delegated` in every
 background launcher, and rule 3 refuses it for that marker alone. It reads as
-the user does (`--hub`, else the default Hub) and changes nothing. The Reader
+the user does (`--hub`, else the default Hub), and every command of the
+Operator's that writes, mails, or rings refuses it; what it may send is what
+`hub notify` already lets it, as an outside producer. The Reader
 guards keep every Operator command of tier `read` (`epic
 list|show|diff|grant|artifacts`, `epic amend list|show`, `hub inbox`, `consult
 list`) and no other: `Registry.Finish` refuses a Reader guard on a command
@@ -2440,9 +2442,13 @@ takes an `Operator`, cannot be handed one. Every agent stays refused as the
 Operator allowlist refuses it, with the same reason: a harness session, a live
 agent or a harness process above the command, an Epic's member, and a
 consult's process are no background job, whatever they set. `agent list` has
-no guard, so the job runs it with `--session`. The first read of a Hub inbox
-no one has read or written yet settles its store id (The Hub inbox, below),
-whoever reads; that is the store's own bookkeeping and no entry.
+no guard, so the job runs it with `--session`. `hub inbox` keeps its own
+bookkeeping whoever reads, the job included: the first read of an inbox whose
+store id is not settled settles it (`hub.json`, an empty `inbox.jsonl` when
+there is none, `inbox.lock`), and one that finds the index behind or stale
+brings it up to the log (`inbox.idx`, `inbox.keys`). No read adds, changes, or
+drops an entry. A read that wrote neither could not name its store, and a
+consumer starts over on a page that names none.
 `scripts/check-background-reads.sh` checks all this on a fresh build, run as
 such a job.
 

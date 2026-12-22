@@ -37,7 +37,7 @@ import (
 // A Reader is who may read a Hub's Epics: the Operator, or the user's own
 // background job (backgroundJob: a LaunchAgent's `me work sync`), which
 // rule 3 refuses for its lane alone. The job reads as the user does and
-// changes nothing: no Reader is an Operator (they are two types), and every
+// changes no record of an Epic's or a Hub's: no Reader is an Operator (they are two types), and every
 // command that writes, mails, or rings resolves an Operator.
 
 // Operator is a caller the allowlist admits.

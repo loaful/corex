@@ -71,7 +71,7 @@ const (
 
 // ReaderRule is the guardrail Finish adds to every command a Reader guard
 // keeps, so help and schema say who may read in the same words.
-const ReaderRule = "who may read: the Operator, and the user's own background job (ME_LANE=delegated, with no agent or harness above it), which reads as the user and is refused by every command that writes, mails, or rings"
+const ReaderRule = "who may read: the Operator, and the user's own background job (ME_LANE=delegated, with no agent or harness above it), which reads as the user; every command of the Operator's that writes, mails, or rings refuses that job"
 
 // reads reports whether g is a Reader guard.
 func (g Guard) reads() bool {

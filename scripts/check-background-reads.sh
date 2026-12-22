@@ -3,7 +3,7 @@
 # freshly built corex, as the user's own background job runs it: a LaunchAgent
 # with ME_LANE=delegated and no agent above it. Exits 0 only when every read
 # answers with what is there, every write is refused, and no file of the state
-# directory changed.
+# directory changed but the bookkeeping a first `hub inbox` of a Hub keeps.
 #
 # A run from an agent's pane has that agent above it, so the checks run in a
 # process orphaned first (its parent is init), with an environment built from
@@ -136,6 +136,18 @@ orphaned() {
 	else
 		fail "the job changed the files above"
 	fi
+
+	# A Hub whose inbox no one has read: the job's read settles its store id,
+	# as any reader's does, and writes no entry.
+	state=$dir/state
+	reads '"items":[]' hub inbox --hub="$dir/unread"
+	files >"$dir/cold"
+	new=$({ diff "$dir/after" "$dir/cold" || true; } | sed -n 's/^[<>].*\/hub-inbox\/[^/]*\///p' | sort | tr '\n' ' ')
+	if [ "$new" = "hub.json inbox.jsonl inbox.lock " ] && grep -q "^$(printf '' | shasum -a 256 | cut -d ' ' -f 1) .*/inbox.jsonl\$" "$dir/cold"; then
+		echo "ok: a first inbox read writes only its store id"
+	else
+		fail "a first inbox read wrote: $new"
+	fi
 	return "$failed"
 }
 
@@ -165,7 +177,7 @@ root=$(cd "$(dirname "$0")/.." && pwd -P)
 self=$root/scripts/$(basename "$0")
 dir=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/corex-background-reads.XXXXXX")" && pwd -P)
 trap 'rm -rf "$dir"' EXIT
-mkdir -p "$dir/home" "$dir/hub" "$dir/fence"
+mkdir -p "$dir/home" "$dir/hub" "$dir/unread" "$dir/fence"
 
 # FenceRoot is where corex keeps its per-user registries (/tmp when released).
 (cd "$root" && go build -ldflags "-X github.com/loaful/corex/internal/app.FenceRoot=$dir/fence" -o "$dir/corex" ./cmd/corex)
