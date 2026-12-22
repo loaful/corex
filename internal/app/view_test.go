@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -400,11 +401,13 @@ func TestCockpitViewRefusesEveryoneButThePersonalScope(t *testing.T) {
 	}
 	// With no agent above it, that shell is the user's background job, which
 	// reads what the user does.
+	sessions := regexp.MustCompile(`session:[a-z]+`)
 	for _, r := range scoped[3:] {
 		user, uerr := e.ReadCockpitView(ctx, cockpitEnv(nil), r)
 		job, jerr := e.ReadCockpitView(ctx, cockpitEnv(map[string]string{"ME_LANE": "delegated"}), r)
-		if uerr != nil || jerr != nil || len(job) == 0 || len(job) != len(user) {
-			t.Errorf("the background job %+v: %d bytes %v; the user: %d bytes %v", r, len(job), jerr, len(user), uerr)
+		got, want := sessions.FindAllString(string(job), -1), sessions.FindAllString(string(user), -1)
+		if uerr != nil || jerr != nil || !slices.Contains(want, "session:a") || !slices.Equal(got, want) {
+			t.Errorf("the background job %+v reads %q (%v); the user %q (%v)", r, got, jerr, want, uerr)
 		}
 	}
 	// The personal agent's own scope is its own: another hub, and an Epic
