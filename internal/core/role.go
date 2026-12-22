@@ -162,11 +162,11 @@ func (s *Standings) Add(p Standing) { *s |= 1 << p }
 func (s Standings) Has(p Standing) bool { return s&(1<<p) != 0 }
 
 // SelfReads is which of an Epic's own agents a gate that admits the
-// Operator also admits, each to read its own Epic's session only.
+// Reader also admits, each to read its own Epic's session only.
 type SelfReads int
 
 const (
-	// NoSelfReads admits the Operator alone.
+	// NoSelfReads admits the Reader alone.
 	NoSelfReads SelfReads = iota
 	// LeadSelfReads also admits the Epic's lead (its view, `epic show`).
 	LeadSelfReads

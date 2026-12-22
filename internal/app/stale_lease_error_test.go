@@ -120,9 +120,9 @@ func TestResolveOperatorDistinguishesDeadStaleLeaseFromLiveDuplicateWithoutRexIO
 		getenv := envOf("ANTIGRAVITY_CONVERSATION_ID", "conv-61", "REX_BLOCK", "block:new")
 
 		for name, err := range map[string]error{
-			"ResolveOperator":   func() error { _, err := e.ResolveOperator(getenv); return err }(),
-			"OperatorGate":      e.OperatorGate(getenv, core.NoSelfReads),
-			"OperatorGate self": e.OperatorGate(getenv, core.LeadSelfReads),
+			"ResolveOperator": func() error { _, err := e.ResolveOperator(getenv); return err }(),
+			"OperatorGate":    e.OperatorGate(getenv),
+			"ReaderGate self": e.ReaderGate(getenv, core.LeadSelfReads),
 		} {
 			if operatorReason(err) != GuardOperatorOnly || !errors.Is(err, ErrRefused) {
 				t.Fatalf("%s err = %v, want GuardOperatorOnly / ErrRefused", name, err)

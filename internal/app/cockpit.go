@@ -16,15 +16,15 @@ import (
 	"github.com/loaful/corex/internal/store"
 )
 
-// The cockpit is the Operator's read of a Hub's Epics (`epic list`, `epic
-// show`, ResolveOperator): the user's, from outside Rex, a pane with no
+// The cockpit is the Reader's read of a Hub's Epics (`epic list`, `epic
+// show`, ResolveReader): the user's or their background job's, from outside Rex, a pane with no
 // agent, or a Desktop agent no hook adopted; a personal agent's, from its
 // own pane; or a top-level standalone agent's. It reads only: no mail
 // moves, no receipt is written, nothing is started. Its scope is the Epics
 // linked to one Hub (core.LinkMatchesPersonal), never another Epic, and it
 // does not depend on which of the Hub's personal agents are live, or how
-// many. A caller that is no Operator, however its environment was trimmed,
-// is refused by ResolveOperator. An Operator that is no personal agent
+// many. A caller that is no Reader, however its environment was trimmed,
+// is refused by ResolveReader. A Reader that is no personal agent
 // reads the Hub it names (--hub), the Hub of the personal agent it names
 // (--personal), or the default Hub.
 
@@ -133,13 +133,13 @@ func (e Env) ReadCockpitView(ctx context.Context, getenv func(string) string, re
 	if req.ClosedWithin < 0 {
 		return nil, fault.New(fault.InvalidInput, "--closed-within must be positive")
 	}
-	op, err := e.ResolveOperator(getenv)
+	rd, err := e.ResolveReader(getenv)
 	if err != nil {
 		return nil, err
 	}
-	if !op.Personal() && req.Session != "" && req.Hub == "" && req.Personal == "" {
+	if !rd.Personal() && req.Session != "" && req.Hub == "" && req.Personal == "" {
 		// An Epic of no Hub (opened with none configured, NoHub) is no
-		// Hub's to scope: the Operator names it.
+		// Hub's to scope: the Reader names it.
 		if key, ok, err := e.unlinkedEpic(req.Session); err != nil || ok {
 			if err != nil {
 				return nil, err
@@ -147,9 +147,9 @@ func (e Env) ReadCockpitView(ctx context.Context, getenv func(string) string, re
 			return e.cockpitSession(key)
 		}
 	}
-	scope, err := e.cockpitScope(op, req)
-	if err == nil && op.Agent != nil {
-		scope.agentSession = op.Agent.SessionID
+	scope, err := e.cockpitScope(rd, req)
+	if err == nil && rd.Agent != nil {
+		scope.agentSession = rd.Agent.SessionID
 	}
 	if err != nil {
 		return nil, err
@@ -393,24 +393,24 @@ func cockpitWhose(s cockpitScope) string {
 	return "this caller"
 }
 
-// cockpitScope is the Hub whose linked Epics op, the Operator
-// (ResolveOperator), may read.
+// cockpitScope is the Hub whose linked Epics rd may read. An Operator's
+// write takes the same scope, as Reader(op).
 //
 // A personal agent reads its own Hub, by its own endpoint alone
 // (core.LinkMatchesPersonal); --personal only narrows that to the Epics the
 // named personal agent opened or prefers, live or not (§4.2(8)), so naming
 // one outside the scope reads nothing; a directory it does not work in is
-// refused. Any other Operator reads the Hub --hub names, else the Hub of
+// refused. Any other Reader reads the Hub --hub names, else the Hub of
 // the live personal agent --personal names, else the default Hub; with none
 // of them, it names one. However many of the Hub's personal agents are
 // live, none, one, or several, the scope is the same Hub.
-func (e Env) cockpitScope(op Operator, req CockpitViewRequest) (cockpitScope, error) {
+func (e Env) cockpitScope(rd Reader, req CockpitViewRequest) (cockpitScope, error) {
 	recs, err := e.agents()
 	if err != nil {
 		return cockpitScope{}, err
 	}
-	if op.Personal() {
-		caller := *op.Agent
+	if rd.Personal() {
+		caller := *rd.Agent
 		if req.Hub != "" && !fsutil.DirWithin(caller.Cwd, req.Hub) {
 			return cockpitScope{}, refusal(fault.PermissionDenied, "refused", "%s does not work in %s", caller.Handle, req.Hub)
 		}

@@ -108,8 +108,8 @@ type WorktreeStatus struct {
 }
 
 // EpicDiffOf reads the worktrees not yet released of the Epic r.Session
-// for the Operator (ResolveOperator), in its scope the way epic list shows
-// them (scopeSlots): an Epic worktree of the Operator's Hub, or one opened
+// for a Reader (ResolveReader), in its scope the way epic list shows
+// them (scopeSlots): an Epic worktree of the Reader's Hub, or one opened
 // with no Hub from the agent's own session (the user's: any). No such
 // worktree is not_found.
 func (e Env) EpicDiffOf(ctx context.Context, getenv func(string) string, r EpicDiffRequest) (EpicDiff, error) {
@@ -119,16 +119,16 @@ func (e Env) EpicDiffOf(ctx context.Context, getenv func(string) string, r EpicD
 	if r.PatchMax < 1 || r.PatchMax > DiffPatchMaxBytes {
 		return EpicDiff{}, fmt.Errorf("%w: --max-patch-bytes is 1 to %d", ErrUsage, DiffPatchMaxBytes)
 	}
-	op, err := e.ResolveOperator(getenv)
+	rd, err := e.ResolveReader(getenv)
 	if err != nil {
 		return EpicDiff{}, err
 	}
-	scope, err := e.cockpitScope(op, CockpitViewRequest{Hub: r.Hub, Personal: r.Personal})
+	scope, err := e.cockpitScope(rd, CockpitViewRequest{Hub: r.Hub, Personal: r.Personal})
 	if err != nil {
 		return EpicDiff{}, err
 	}
-	if op.Agent != nil {
-		scope.agentSession = op.Agent.SessionID
+	if rd.Agent != nil {
+		scope.agentSession = rd.Agent.SessionID
 	}
 	all, err := e.Store.SlotAcquisitions()
 	if err != nil {

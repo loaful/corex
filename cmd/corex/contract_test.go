@@ -380,6 +380,15 @@ func TestHumanGate(t *testing.T) {
 	try("under a live agent", "human_only")
 }
 
+// operatorFamily reports whether cmd is one of the Operator's commands: a
+// write (GuardOperator) or a read (the Reader guards).
+func operatorFamily(cmd *cli.Command) bool { return cmd.Guard == cli.GuardOperator || readsOnly(cmd) }
+
+// readsOnly reports whether a Reader guard keeps cmd.
+func readsOnly(cmd *cli.Command) bool {
+	return cmd.Guard == cli.GuardReader || cmd.Guard == cli.GuardReaderOrSelf || cmd.Guard == cli.GuardReaderOrMember
+}
+
 // The Operator guard admits only an Epic's Operator (the user, a personal
 // agent, a top-level attended standalone agent) to the Epic lifecycle and
 // cockpit commands, inside Rex and out alike: everyone else is refused with
@@ -398,7 +407,7 @@ func TestOperatorGuard(t *testing.T) {
 	t.Setenv("COREX_AMQ", stub)
 	var gated []*cli.Command
 	for _, cmd := range registry().Commands {
-		if cmd.Guard == cli.GuardOperator || cmd.Guard == cli.GuardOperatorOrSelf || cmd.Guard == cli.GuardOperatorOrMember {
+		if operatorFamily(cmd) {
 			gated = append(gated, cmd)
 		}
 	}
@@ -456,7 +465,10 @@ func TestOperatorGuard(t *testing.T) {
 	}
 	for _, v := range []string{"delegated", "1"} {
 		t.Setenv("ME_LANE", v)
-		refused("ME_LANE="+v, "delegated", nil)
+		// The reads admit the user's background job, which this test is or
+		// is not by who runs it: TestBackgroundJob and app's reader tests
+		// say for whom.
+		refused("ME_LANE="+v, "delegated", readsOnly)
 		t.Setenv("ME_LANE", "")
 	}
 	// A Desktop app's agent outside Rex: a harness session no hook adopted.
@@ -493,8 +505,8 @@ func TestOperatorGuard(t *testing.T) {
 	}
 	// Any live agent of the Epic reads its grant (epic grant); only its lead
 	// reads its view (epic show).
-	member := func(c *cli.Command) bool { return c.Guard == cli.GuardOperatorOrMember }
-	self := func(c *cli.Command) bool { return c.Guard == cli.GuardOperatorOrSelf || member(c) }
+	member := func(c *cli.Command) bool { return c.Guard == cli.GuardReaderOrMember }
+	self := func(c *cli.Command) bool { return c.Guard == cli.GuardReaderOrSelf || member(c) }
 	t.Setenv("REX_BLOCK", "block:worker")
 	refused("an Epic worker's pane", "operator_only", member)
 	admitted("an Epic worker reading its own Epic's grant", member)
@@ -528,6 +540,13 @@ func TestOperatorGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 	refused("under a live agent", "operator_only", nil)
+	// The background job's marker buys an agent nothing.
+	t.Setenv("ME_LANE", "delegated")
+	refused("under a live agent, ME_LANE=delegated", "operator_only", nil)
+	t.Setenv("REX_BLOCK", "block:worker")
+	refused("an Epic worker's pane, ME_LANE=delegated", "operator_only", member)
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "nested-claude-p")
+	refused("an unadopted session in a worker's pane, ME_LANE=delegated", "operator_only", nil)
 }
 
 // The approver guard (epic amend approve) refuses, before it asks Rex or

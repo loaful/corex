@@ -2396,8 +2396,8 @@ another `--me` names any sender. `events` only reads and applies no gate.
 
 ### The Operator
 
-The Epic commands (`epic open|close|revive|list|show|grant|artifacts|materialize`,
-`hub inbox|send|reply`) are guarded by one principal, the Operator
+The Epic commands (`epic open|close|revive|amend|materialize`,
+`hub send|reply`, `consult open|close`, and the reads below) are guarded by one principal, the Operator
 (`cli.GuardOperator`, `app.Env.ResolveOperator`), decided the same inside
 Rex and out, from the adapter's records, the environment's harness session
 and lane variables, and this process's ancestors, before any Rex or
@@ -2422,12 +2422,35 @@ another's conversation, a lease on another machine's Rex, or one with no pid
 is refused; an unadopted session named beside an adopted one (a nested
 `claude -p`) is refused; a walk up the process tree that stopped at its bound
 is refused; with no HOME there are no records, and that is refused too. Every
-refusal is `guard_denied` (exit 6, `operator_only` or `delegated`). `epic
-show` also admits an Epic's own lead (`GuardOperatorOrSelf`), and `epic
+refusal is `guard_denied` (exit 6, `operator_only` or `delegated`).
+
+**Who may read.** A Reader (`cli.GuardReader`, `app.Env.ResolveReader`) is the
+Operator, or the user's own background job: the caller `hub notify`'s producer
+gate admits (above), in the delegated lane (`backgroundJob`). A LaunchAgent
+that runs `me work sync` is one: est9 exports `ME_LANE=delegated` in every
+background launcher, and rule 3 refuses it for that marker alone. It reads as
+the user does (`--hub`, else the default Hub) and changes nothing. The Reader
+guards keep every Operator command of tier `read` (`epic
+list|show|diff|grant|artifacts`, `epic amend list|show`, `hub inbox`, `consult
+list`) and no other: `Registry.Finish` refuses a Reader guard on a command
+that does more than read and the Operator guard on one that only reads, and
+adds the rule (`cli.ReaderRule`) to each one's help and schema. In code a
+Reader is a type of its own, so a command that writes, mails, or rings, which
+takes an `Operator`, cannot be handed one. Every agent stays refused as the
+Operator allowlist refuses it, with the same reason: a harness session, a live
+agent or a harness process above the command, an Epic's member, and a
+consult's process are no background job, whatever they set. `agent list` has
+no guard, so the job runs it with `--session`. The first read of a Hub inbox
+no one has read or written yet settles its store id (The Hub inbox, below),
+whoever reads; that is the store's own bookkeeping and no entry.
+`scripts/check-background-reads.sh` checks all this on a fresh build, run as
+such a job.
+
+`epic show` also admits an Epic's own lead (`GuardReaderOrSelf`), and `epic
 grant` any live agent of the Epic, its lead, architects, reviewers, and
-implementers alike (`GuardOperatorOrMember`, `epicMember`); either read stays
+implementers alike (`GuardReaderOrMember`, `epicMember`); either read stays
 pinned to the caller's own session (`viewReader`, `mayReadGrant`). A personal agent's scope is its own Hub's (or
-session's) links, as before; any other Operator's is the Hub `--hub` names,
+session's) links, as before; any other Reader's is the Hub `--hub` names,
 else the default Hub (`cockpitScope`). The human-only commands
 (`trust grant`, `trust root add|remove`, `hub add|remove`, `install
 setup|remove`, `stream panel`) keep `GuardHuman`.
@@ -2601,7 +2624,7 @@ show` anyway. The doorbell itself stays content-free. Lines of the kinds `narrat
 `request_hash` ignored); `--kind` takes only the four kinds above.
 
 `hub inbox [--hub DIR] [--since SEQ] [--wait DUR] [--session S] [--kind K]
-[--limit N]` reads it for the Operator (`--epic` is the older name of
+[--limit N]` reads it for a Reader (`--epic` is the older name of
 `--session`, still accepted); `--session` must be an Epic of the Hub
 (a link in scope, or a closed one's lifecycle), and `--wait` polls the files,
 holding no lock between reads, until an entry after `--since` comes. A

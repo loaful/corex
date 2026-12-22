@@ -78,7 +78,7 @@ func (e Env) SendToLead(ctx context.Context, getenv func(string) string, r HubSe
 	if strings.TrimSpace(r.Body) == "" {
 		return HubSendResult{}, fmt.Errorf("%w: a message to the Epic's lead needs a body", ErrUsage)
 	}
-	scope, err := e.cockpitScope(op, CockpitViewRequest{Hub: r.Hub})
+	scope, err := e.cockpitScope(Reader(op), CockpitViewRequest{Hub: r.Hub})
 	if err != nil {
 		return HubSendResult{}, err
 	}

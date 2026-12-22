@@ -490,10 +490,10 @@ func TestEpicGrantChecksTheContract(t *testing.T) {
 			t.Errorf("%s reading another session's grant: %v", h, err)
 		}
 	}
-	if g, err := e.ReadGrantAsOperator(outsideRex, "session:d"); err != nil || !g.ContractSHA256OK || g.Asked != "design it" {
+	if g, err := e.ReadGrantAsReader(outsideRex, "session:d"); err != nil || !g.ContractSHA256OK || g.Asked != "design it" {
 		t.Fatalf("the user: %+v %v", g, err)
 	}
-	if _, err := e.ReadGrantAsOperator(func(k string) string {
+	if _, err := e.ReadGrantAsReader(func(k string) string {
 		if k == "ME_LANE" {
 			return "1"
 		}
@@ -510,7 +510,7 @@ func TestEpicGrantChecksTheContract(t *testing.T) {
 	if err := e.notarize("session:w", personalOperator("claude-01"), epicGrant{asked: "just words"}); err != nil {
 		t.Fatal(err)
 	}
-	if g, err := e.ReadGrantAsOperator(outsideRex, "session:w"); err != nil || g.ContractSHA256OK || g.ContractNote != ContractWordsOnly {
+	if g, err := e.ReadGrantAsReader(outsideRex, "session:w"); err != nil || g.ContractSHA256OK || g.ContractNote != ContractWordsOnly {
 		t.Errorf("a grant with no contract: %+v %v", g, err)
 	}
 }

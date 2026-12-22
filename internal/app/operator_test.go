@@ -139,10 +139,10 @@ func TestOperatorGateAdmitsTheEpicsOwnLead(t *testing.T) {
 	}
 	for block, admitted := range map[string]bool{"block:lead": true, "block:worker": false} {
 		getenv := func(k string) string { return map[string]string{"REX_BLOCK": block}[k] }
-		if err := e.OperatorGate(getenv, core.NoSelfReads); operatorReason(err) != GuardOperatorOnly {
+		if err := e.OperatorGate(getenv); operatorReason(err) != GuardOperatorOnly {
 			t.Errorf("%s as the Operator: %v", block, err)
 		}
-		err := e.OperatorGate(getenv, core.LeadSelfReads)
+		err := e.ReaderGate(getenv, core.LeadSelfReads)
 		if admitted && err != nil || !admitted && operatorReason(err) != GuardOperatorOnly {
 			t.Errorf("%s reading its own session: %v (admitted %v)", block, err, admitted)
 		}

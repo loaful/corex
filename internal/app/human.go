@@ -50,7 +50,8 @@ func (e Env) HumanGate(getenv func(string) string) error {
 // a harness session, a pane or process tree holding a live agent or a
 // harness, too deep a tree, and a consult's process are refused, so an
 // Epic's worker cannot ring a personal agent past the gateway, which refuses
-// it that mail.
+// it that mail. The same caller, in the delegated lane, reads a Hub's Epics
+// (backgroundJob).
 func (e Env) ProducerGate(getenv func(string) string) error {
 	return e.notAgentGate(getenv, producerOwner)
 }
