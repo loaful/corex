@@ -44,6 +44,13 @@ type activitySnapshot struct {
 	VT      string
 }
 
+// statusWorking reports whether the external status reports a turn: working,
+// and not merely the background work of a turn that is over. A doorbell is
+// confirmed by its rise, so work left by the last turn never hides it.
+func (s activitySnapshot) statusWorking() bool {
+	return s.External.Present() && s.External.State == core.StateWorking && !s.Verdict.BackgroundWork
+}
+
 // jobStateError marks a failure reading Claude Code's local supervisor files,
 // distinct from a Rex terminal error.
 type jobStateError struct{ err error }

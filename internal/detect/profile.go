@@ -41,6 +41,11 @@ type harnessSection struct {
 	OSCApps          []string `toml:"osc_apps"`
 	OSCWorkingIsTurn bool     `toml:"osc_working_is_turn"`
 	MaxQuiet         string   `toml:"max_quiet"`
+	// BackgroundWorkMsg matches the whole message of the working status the
+	// harness leaves once its turn is over and only commands it started still
+	// run (Verdict.BackgroundWork). It needs osc_working_is_turn: where
+	// working never implies a turn, there is nothing to tell apart.
+	BackgroundWorkMsg string `toml:"background_work_msg"`
 }
 
 type promptBoxSection struct {
@@ -154,6 +159,8 @@ type profile struct {
 	override []override
 	dialogs  []dialog
 	states   []stateDecl
+	// background is background_work_msg compiled, nil when undeclared.
+	background *regexp.Regexp
 }
 
 type chrome struct {
@@ -258,6 +265,18 @@ func parseProfile(b []byte) (*profile, error) {
 			return nil, fmt.Errorf("[harness] max_quiet %q: want a positive duration", h.MaxQuiet)
 		}
 		p.tuning.MaxQuiet = d
+	}
+	if h.BackgroundWorkMsg != "" {
+		if !h.OSCWorkingIsTurn {
+			return nil, errors.New("[harness] background_work_msg needs osc_working_is_turn")
+		}
+		if !strings.HasPrefix(h.BackgroundWorkMsg, "^") || !strings.HasSuffix(h.BackgroundWorkMsg, "$") {
+			return nil, errors.New("[harness] background_work_msg must match the whole message (^...$)")
+		}
+		var err error
+		if p.background, err = compileRe(h.BackgroundWorkMsg, "[harness] background_work_msg"); err != nil {
+			return nil, err
+		}
 	}
 	ids := map[string]bool{}
 	claim := func(id string) error {

@@ -125,7 +125,7 @@ func TestEachFixtureGetsTheVerdictItClaims(t *testing.T) {
 		if v.Dialog.Trust != "" {
 			dialog += ":" + v.Dialog.Trust
 		}
-		got := map[string]string{"box": v.Box.String(), "dialog": dialog, "override": string(v.Override), "blocker": string(v.Blocker), "rule": v.RuleID}
+		got := map[string]string{"box": v.Box.String(), "dialog": dialog, "override": string(v.Override), "blocker": string(v.Blocker), "rule": v.RuleID, "background_work": map[bool]string{true: "true"}[v.BackgroundWork]}
 		for k, have := range got {
 			if f.Expect[k] != have {
 				t.Errorf("%s/%s (%s): %s %q, want %q", f.Harness, f.State, f.VT, k, have, f.Expect[k])

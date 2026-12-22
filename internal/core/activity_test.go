@@ -245,6 +245,25 @@ func TestAssessActivity(t *testing.T) {
 			t.Errorf("codex TurnIdle with older OSC working must remain AtPrompt: got %#v", got)
 		}
 
+		// Rule 3b: background work of a settled turn leaves the agent at its
+		// prompt, opens no turn of its own, and ends none that is open.
+		background := func(turn *TurnLedger) AgentActivity {
+			return AssessActivity(detect.TuningFor(string(Claude)), ActivityEvidence{
+				External: ExternalSignal{Source: SignalRexStatus, State: StateWorking, UpdatedAt: t2},
+				Turn:     turn,
+				Verdict:  detect.Verdict{Screen: true, Box: detect.BoxEmpty, BackgroundWork: true},
+			})
+		}
+		if got := background(&TurnLedger{Seq: 1, Phase: TurnIdle, At: t1}); got != (AtPrompt{Box: detect.BoxEmpty, Source: SignalTurnLedger, RawState: StateIdle}) {
+			t.Errorf("background work after TurnIdle must be AtPrompt: got %#v", got)
+		}
+		if got, ok := background(&TurnLedger{Seq: 1, Phase: TurnWorking, At: t1}).(InTurn); !ok || !got.Backed {
+			t.Errorf("background work must not end TurnWorking: got %#v", got)
+		}
+		if got, ok := background(nil).(InTurn); !ok || got.Backed {
+			t.Errorf("background work with no ledger backs no prompt: got %#v", got)
+		}
+
 		// Rule 2b (MaxQuiet): TurnWorking quiet past the tuning's MaxQuiet degrades
 		// to Unknown{Why:"stale_quiet"} and projects to backwards-compatible absent.
 		agyProf := detect.TuningFor(string(Agy))

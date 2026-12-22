@@ -1,0 +1,51 @@
+{
+  "records": [
+    {
+      "state": "working",
+      "app": "claude-code",
+      "effective_app": "claude-code",
+      "msg": "1 monitor still running",
+      "updated_at": "2026-12-21T22:43:49.113613-08:00",
+      "owner": {
+        "pid": 35743,
+        "name": "claude"
+      }
+    },
+    {
+      "id": "b60mvl0um",
+      "state": "working",
+      "app": "claude-code",
+      "effective_app": "claude-code",
+      "title": "Sleep 200 seconds monitor",
+      "updated_at": "2026-12-21T22:42:26.533486-08:00",
+      "owner": {
+        "pid": 35743,
+        "name": "claude"
+      }
+    },
+    {
+      "id": "b7deoyvi6",
+      "state": "working",
+      "app": "claude-code",
+      "effective_app": "claude-code",
+      "title": "Run sleep 100 in the background",
+      "updated_at": "2026-12-21T22:43:38.839996-08:00",
+      "owner": {
+        "pid": 35743,
+        "name": "claude"
+      }
+    },
+    {
+      "id": "by3bhzwkm",
+      "state": "working",
+      "app": "claude-code",
+      "effective_app": "claude-code",
+      "title": "Run sleep 200 in the background",
+      "updated_at": "2026-12-21T22:42:25.35346-08:00",
+      "owner": {
+        "pid": 35743,
+        "name": "claude"
+      }
+    }
+  ]
+}

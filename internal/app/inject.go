@@ -224,7 +224,7 @@ func (e Env) inject(ctx context.Context, r InjectRequest, rec agent) core.Outcom
 		return o
 	}
 	pre := confirmBaseline{
-		oscWorking: snap.External.Present() && snap.External.State == core.StateWorking,
+		oscWorking: snap.statusWorking(),
 		oscReports: snap.External.ReportsStatus(),
 	}
 	if snap.Turn != nil {
@@ -284,7 +284,7 @@ func (e Env) inject(ctx context.Context, r InjectRequest, rec agent) core.Outcom
 			}
 			return core.Outcome{Progress: core.Deferred, Code: core.CodeAgentWorking, Note: "the agent started working before the doorbell was written"}
 		}
-		pre.oscWorking = cur.External.Present() && cur.External.State == core.StateWorking
+		pre.oscWorking = cur.statusWorking()
 		pre.oscReports = cur.External.ReportsStatus()
 		if cur.Turn != nil {
 			pre.turnSeq = cur.Turn.Seq
@@ -487,7 +487,7 @@ func (e Env) confirm(ctx context.Context, rec agent, doorbell string, pre confir
 		// 2. Causal external status rising edge, using the same live surface
 		// fence so a competing rise or capture error cannot drop Pending.
 		if snap, err := e.assessActivity(ctx, activityRequest{Agent: &rec, Block: rec.BlockID, Policy: NoScreen}); err == nil {
-			if snap.External.Present() && snap.External.State == core.StateWorking && !c.PreOSCWorking {
+			if snap.statusWorking() && !c.PreOSCWorking {
 				if surf, err := e.inspectBox(ctx, e.Rex, rec.Kind, rec.BlockID, doorbell); err == nil {
 					if surf.Box == detect.BoxDraft && surf.MayHoldDoorbell {
 						c.Box, c.OursInBox, c.MayRemain = surf.Box, surf.OursInBox, true

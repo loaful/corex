@@ -220,8 +220,9 @@ func AssessActivity(tuning detect.Tuning, ev ActivityEvidence) AgentActivity {
 		case TurnIdle:
 			// For harnesses whose OSC working implies an active foreground turn
 			// (Claude/Codex, never agy), a strictly newer working signal overrides
-			// idle before the next hook writes working.
-			if tuning.OSCWorkingIsTurn && ext.Present() && ext.State == StateWorking && !ext.UpdatedAt.IsZero() && ext.UpdatedAt.After(ev.Turn.At) {
+			// idle before the next hook writes working. A status that is only
+			// the settled turn's background work opens no turn.
+			if tuning.OSCWorkingIsTurn && !ev.Verdict.BackgroundWork && ext.Present() && ext.State == StateWorking && !ext.UpdatedAt.IsZero() && ext.UpdatedAt.After(ev.Turn.At) {
 				return InTurn{Since: ext.UpdatedAt, Backed: false, Source: ext.Source}
 			}
 			raw := StateIdle

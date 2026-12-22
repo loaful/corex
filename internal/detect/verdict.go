@@ -152,6 +152,10 @@ type Verdict struct {
 	MayHoldDoorbell bool
 	Dialog          Dialog
 	Override        Override
+	// BackgroundWork: the status reports working only because commands of a
+	// turn that is over still run. It is read from the status alone, so an
+	// uncaptured look holds it too.
+	BackgroundWork bool
 	// Blocker is set when the agent waits on the user: a blocked status no
 	// override reads as at rest, or a self-denying countdown.
 	Blocker Blocker
@@ -179,7 +183,8 @@ type Input struct {
 // Tuning is a harness's observation tuning, used by activity fusion.
 type Tuning struct {
 	// OSCWorkingIsTurn: OSC working implies an active foreground turn even
-	// after a turn-closing hook recorded idle.
+	// after a turn-closing hook recorded idle, unless the verdict reads the
+	// status as BackgroundWork.
 	OSCWorkingIsTurn bool
 	// MaxQuiet is how long a ledger-backed turn may stay quiet before the
 	// verdict degrades to unknown; 0 never.

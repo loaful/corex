@@ -38,6 +38,24 @@ expect = { box = "empty", rule = "claude.box", doorbell = "working_unconfirmed",
 
 [[fixture]]
 harness = "claude"
+state = "background_work"
+vt = "rex-claude-background-work.ansi"
+provenance = "rex-captured"
+note = "no turn ledger here, so nothing backs that the turn ended; internal/app/background_work_test.go rings it over an idle one"
+status = { state = "working", msg = "1 shell, 1 monitor still running", app = "claude-code" }
+expect = { box = "empty", rule = "claude.box", background_work = "true", doorbell = "working_unconfirmed", close = "working", startup = "", blocked = "none" }
+
+[[fixture]]
+harness = "claude"
+state = "new_turn_over_background_work"
+vt = "rex-claude-new-turn-background-work.ansi"
+provenance = "rex-captured"
+note = "the turn's UserPromptSubmit hook still runs"
+status = { state = "working", app = "claude-code" }
+expect = { box = "empty", rule = "claude.box", doorbell = "working_unconfirmed", close = "working", startup = "", blocked = "none" }
+
+[[fixture]]
+harness = "claude"
 state = "question"
 vt = "rex-claude-question.ansi"
 provenance = "rex-captured"

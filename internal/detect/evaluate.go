@@ -16,7 +16,7 @@ type look struct {
 }
 
 func (p *profile) evaluate(in Input) Verdict {
-	v := Verdict{Kind: p.kind, Screen: in.Captured}
+	v := Verdict{Kind: p.kind, Screen: in.Captured, BackgroundWork: p.backgroundWork(in.Status)}
 	var l look
 	if in.Captured && in.VT != "" {
 		l.lines = decode(in.VT)
@@ -86,6 +86,16 @@ func (p *profile) evaluate(in Input) Verdict {
 
 // statusBlocked is the OSC state of an agent waiting on the user.
 const statusBlocked = "blocked"
+
+// statusWorking is the OSC state of an agent running a turn or, after one,
+// commands it started (Verdict.BackgroundWork).
+const statusWorking = "working"
+
+// backgroundWork reports whether st is the working status the harness leaves
+// after a turn while only commands it started still run.
+func (p *profile) backgroundWork(st Status) bool {
+	return p.background != nil && st.State == statusWorking && p.background.MatchString(st.Msg)
+}
 
 func (o override) statusMatches(st Status) bool {
 	return st.State == o.State &&

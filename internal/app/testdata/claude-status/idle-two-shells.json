@@ -1,0 +1,39 @@
+{
+  "records": [
+    {
+      "state": "working",
+      "msg": "2 shells still running",
+      "updated_at": "2026-12-21T22:40:49.39532-08:00",
+      "app": "claude-code",
+      "effective_app": "claude-code",
+      "owner": {
+        "pid": 35743,
+        "name": "claude"
+      }
+    },
+    {
+      "id": "bdkxkuhf2",
+      "state": "working",
+      "title": "Run sleep 101 in the background",
+      "updated_at": "2026-12-21T22:40:46.148077-08:00",
+      "app": "claude-code",
+      "effective_app": "claude-code",
+      "owner": {
+        "pid": 35743,
+        "name": "claude"
+      }
+    },
+    {
+      "id": "bwtqlpgjk",
+      "state": "working",
+      "title": "Run sleep 100 in the background",
+      "updated_at": "2026-12-21T22:40:45.898271-08:00",
+      "app": "claude-code",
+      "effective_app": "claude-code",
+      "owner": {
+        "pid": 35743,
+        "name": "claude"
+      }
+    }
+  ]
+}
