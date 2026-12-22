@@ -343,6 +343,14 @@ func (e Env) sweepIfDue(ctx context.Context) {
 	if rep, err := e.SweepRoster(ctx); err != nil || len(rep.Pruned) > 0 {
 		fmt.Fprintf(Diagnostics, "swept the roster: pruned %d, forgot %d, kept %d: %v\n", len(rep.Pruned), len(rep.Forgotten), len(rep.Kept), err)
 	}
+	if ctx.Err() != nil {
+		// Cut short by the watcher that started it: the next one sweeps
+		// again rather than wait out rosterSweepEvery.
+		if err := os.Remove(stamp); err != nil {
+			fmt.Fprintf(Diagnostics, "sweep the roster: %v\n", err)
+		}
+		return
+	}
 	e.cleanupHistoryIfDue(ctx)
 }
 
