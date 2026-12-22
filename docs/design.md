@@ -2458,8 +2458,9 @@ consumer reads it again from 0. Two histories leave no trace to tell by and
 keep the id: earlier content written back into the same files in place (or a
 whole volume rolled back), and a log emptied in place that a corex older than
 the id starts again with the same first line. A reader takes `inbox.lock`
-only to settle an id, and reads the id before and after a page's entries, so
-a page never pairs one store's id with another's entries.
+only to settle an id. A page's entries are read from the very log its id is
+tied to, with the id the same after them, or read again: a page never pairs
+one store's id with another's entries.
 
 - **Hand-backs** (`handback`): under `epic-lifecycle.lock`, before a new
   hand-back is recorded and after, any stored hand-back not yet in the

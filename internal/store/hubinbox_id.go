@@ -80,75 +80,68 @@ type HubInboxPage struct {
 // no entry included, the same as long as its log is, and another one once
 // numbering starts over. It writes only when the id is not settled yet.
 func (s Store) PageHubInbox(ctx context.Context, dir string, q HubInboxQuery) (HubInboxPage, error) {
-	id, err := s.hubInboxStoreID(ctx, dir)
+	store, err := s.hubInboxStore(ctx, dir)
 	if err != nil {
 		return HubInboxPage{}, err
 	}
 	for {
-		items, truncated, err := s.QueryHubInbox(dir, q)
+		items, truncated, log, err := s.queryHubInbox(dir, q)
 		if err != nil {
 			return HubInboxPage{}, err
 		}
-		// An id never comes back, so the entries are its store's when it is
-		// the id before and after them; else the store was replaced meanwhile.
-		after, err := s.hubInboxStoreID(ctx, dir)
+		after, err := s.hubInboxStore(ctx, dir)
 		if err != nil {
 			return HubInboxPage{}, err
 		}
-		if after == id {
-			return HubInboxPage{StoreID: id, Items: items, Truncated: truncated}, nil
+		// The entries are the store's when they came from its very log, which
+		// another in its place for the length of the read is not, and its id
+		// is the same after them, which one emptied meanwhile and started
+		// again has lost for good. Else the store was replaced: read again.
+		if log == store.Log && after.StoreID == store.StoreID {
+			return HubInboxPage{StoreID: store.StoreID, Items: items, Truncated: truncated}, nil
 		}
-		id = after
+		store = after
 	}
 }
 
-// hubInboxStoreID is the store id of the inbox of the Hub directory dir,
-// settled first when it is not.
-func (s Store) hubInboxStoreID(ctx context.Context, dir string) (string, error) {
+// hubInboxStore is the settled hub.json of the inbox of the Hub directory
+// dir: its store id and the log that is tied to.
+func (s Store) hubInboxStore(ctx context.Context, dir string) (hubInboxMeta, error) {
 	base := s.P.hubInboxDir(dir)
 	meta, tie, err := readHubInboxIdentity(base)
-	if err != nil {
-		return "", err
-	}
-	if meta.names(tie) {
-		return meta.StoreID, nil
+	if err != nil || meta.names(tie) {
+		return meta, err
 	}
 	unlock, err := fsutil.Flock(ctx, filepath.Join(base, "inbox.lock"))
 	if err != nil {
-		return "", err
+		return hubInboxMeta{}, err
 	}
 	defer unlock()
 	return settleHubInboxID(base, dir)
 }
 
-// settleHubInboxID returns the id of the log in base, creating the log when
-// there is none, and first giving it an id or tying its id to its first line
-// where hub.json does not. The caller holds inbox.lock.
-func settleHubInboxID(base, dir string) (string, error) {
+// settleHubInboxID returns hub.json in base once its id names the log there:
+// creating the log when there is none, and first giving it an id or tying its
+// id to its first line where hub.json does not. The caller holds inbox.lock.
+func settleHubInboxID(base, dir string) (hubInboxMeta, error) {
 	f, err := os.OpenFile(hubInboxLogPath(base), os.O_RDONLY|os.O_CREATE, 0o600)
 	if err != nil {
-		return "", err
+		return hubInboxMeta{}, err
 	}
 	f.Close()
 	meta, tie, err := readHubInboxIdentity(base)
-	if err != nil {
-		return "", err
-	}
-	if meta.names(tie) {
-		return meta.StoreID, nil
+	if err != nil || meta.names(tie) {
+		return meta, err
 	}
 	if firstLine := meta.Log == tie.Log && meta.Head == ""; meta.StoreID == "" || !firstLine {
 		b := make([]byte, 16)
 		if _, err := rand.Read(b); err != nil {
-			return "", err
+			return hubInboxMeta{}, err
 		}
 		meta.StoreID = hex.EncodeToString(b)
 	}
 	meta.Dir, meta.hubInboxTie = dir, tie
-	if err := writeJSON(hubInboxMetaPath(base), meta); err != nil {
-		return "", err
-	}
-	return meta.StoreID, nil
+	return meta, writeJSON(hubInboxMetaPath(base), meta)
 }
 
 // readHubInboxIdentity reads hub.json in base and the tie of the log beside

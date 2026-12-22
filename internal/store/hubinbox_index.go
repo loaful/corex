@@ -599,10 +599,11 @@ func wholeHubInboxLength(f *os.File) (int64, error) {
 // and the lines of those keep takes, and parses the lines past the last
 // ref; when the index is unusable or proves stale it parses the whole log.
 // A read that parsed many lines past the index, or found it stale, then
-// indexes the log (indexHubInbox).
-func readHubInbox(base string, since int64, keep func(hubInboxRef) bool, pass func() func(HubInboxEntry) bool) error {
+// indexes the log (indexHubInbox). It returns the log it read, the zero
+// FileInstance for none.
+func readHubInbox(base string, since int64, keep func(hubInboxRef) bool, pass func() func(HubInboxEntry) bool) (fsutil.FileInstance, error) {
 	for _, useIndex := range []bool{true, false} {
-		tail, err := readHubInboxOnce(base, since, keep, pass(), useIndex)
+		log, tail, err := readHubInboxOnce(base, since, keep, pass(), useIndex)
 		stale := errors.Is(err, errHubInboxIndexStale)
 		if stale || tail >= hubInboxIndexLag {
 			indexHubInbox(base, stale)
@@ -610,17 +611,17 @@ func readHubInbox(base string, since int64, keep func(hubInboxRef) bool, pass fu
 		if !stale {
 			var logErr hubInboxLogError
 			if errors.As(err, &logErr) {
-				return logErr.err
+				return log, logErr.err
 			}
-			return err
+			return log, err
 		}
 	}
-	return errHubInboxIndexStale
+	return fsutil.FileInstance{}, errHubInboxIndexStale
 }
 
-// readHubInboxOnce is one pass of readHubInbox, returning how many entries
-// it parsed past the index.
-func readHubInboxOnce(base string, since int64, keep func(hubInboxRef) bool, fn func(HubInboxEntry) bool, useIndex bool) (int, error) {
+// readHubInboxOnce is one pass of readHubInbox, returning the log it opened
+// and how many entries it parsed past the index.
+func readHubInboxOnce(base string, since int64, keep func(hubInboxRef) bool, fn func(HubInboxEntry) bool, useIndex bool) (log fsutil.FileInstance, parsed int, err error) {
 	var ix *hubInboxIndex
 	if useIndex {
 		// The index is sized before the log: every line a ref names was
@@ -632,15 +633,18 @@ func readHubInboxOnce(base string, since int64, keep func(hubInboxRef) bool, fn 
 	}
 	f, err := os.Open(hubInboxLogPath(base))
 	if errors.Is(err, fs.ErrNotExist) {
-		return 0, nil
+		return log, 0, nil
 	}
 	if err != nil {
-		return 0, err
+		return log, 0, err
 	}
 	defer f.Close()
+	if log, err = fsutil.InstanceOf(f); err != nil {
+		return log, 0, err
+	}
 	st, err := f.Stat()
 	if err != nil {
-		return 0, err
+		return log, 0, err
 	}
 	size := st.Size()
 	var covered int64
@@ -658,12 +662,12 @@ func readHubInboxOnce(base string, since int64, keep func(hubInboxRef) bool, fn 
 		tail = append(tail, x)
 		return nil
 	}); err != nil {
-		return 0, err
+		return log, 0, err
 	}
 	if ix != nil {
 		start, err := ix.search(since)
 		if err != nil {
-			return len(tail), err
+			return log, len(tail), err
 		}
 		stopped := false
 		err = ix.scan(start, ix.count, func(_ int64, r hubInboxRef) (bool, error) {
@@ -678,7 +682,7 @@ func readHubInboxOnce(base string, since int64, keep func(hubInboxRef) bool, fn 
 			return !stopped, nil
 		})
 		if err != nil || stopped {
-			return len(tail), err
+			return log, len(tail), err
 		}
 	}
 	for _, x := range tail {
@@ -686,7 +690,7 @@ func readHubInboxOnce(base string, since int64, keep func(hubInboxRef) bool, fn 
 			break
 		}
 	}
-	return len(tail), nil
+	return log, len(tail), nil
 }
 
 // readHubInboxKey finds the entry of the inbox in base kept under dedupe

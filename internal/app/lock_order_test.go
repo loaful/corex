@@ -53,14 +53,14 @@ var knownFlockSites = map[string]string{
 	repoModulePath + "/internal/store.indexHubInbox": "hub_inbox",
 	// The first reads of a Hub inbox whose store id is not settled take
 	// inbox.lock to settle it: hub.json and the log's first line alone.
-	"(" + repoModulePath + "/internal/store.Store).hubInboxStoreID": "hub_inbox",
-	"(" + repoModulePath + "/internal/store.Store).LockConsult":     "consult",
-	"(" + repoModulePath + "/internal/store.Store).LockConsultOp":   "consult_op",
-	"(" + repoModulePath + "/internal/store.Paths).lockStateStamp":  "state_stamp",
-	"(" + repoModulePath + "/internal/app.Env).sweepIfDue":          "roster_sweep",
-	repoModulePath + "/internal/amq.lockRegistry":                   "amq_registry",
-	"(" + repoModulePath + "/internal/trust.Gate).withLock":         "trust",
-	repoModulePath + "/internal/delivery.lockReceipts":              "delivery_receipts",
+	"(" + repoModulePath + "/internal/store.Store).hubInboxStore":  "hub_inbox",
+	"(" + repoModulePath + "/internal/store.Store).LockConsult":    "consult",
+	"(" + repoModulePath + "/internal/store.Store).LockConsultOp":  "consult_op",
+	"(" + repoModulePath + "/internal/store.Paths).lockStateStamp": "state_stamp",
+	"(" + repoModulePath + "/internal/app.Env).sweepIfDue":         "roster_sweep",
+	repoModulePath + "/internal/amq.lockRegistry":                  "amq_registry",
+	"(" + repoModulePath + "/internal/trust.Gate).withLock":        "trust",
+	repoModulePath + "/internal/delivery.lockReceipts":             "delivery_receipts",
 	// Every capped log append or open holds its logs directory for one
 	// stat, rename, and write: a leaf.
 	repoModulePath + "/internal/logs.withLock": "logs",

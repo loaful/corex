@@ -259,23 +259,29 @@ type HubInboxQuery struct {
 // newline is not read. Through the index it parses only the lines q may
 // select and reads the delivery record only of an entry it returns.
 func (s Store) QueryHubInbox(dir string, q HubInboxQuery) ([]HubInboxEntry, bool, error) {
+	out, truncated, _, err := s.queryHubInbox(dir, q)
+	return out, truncated, err
+}
+
+// queryHubInbox is QueryHubInbox, returning the log it read too.
+func (s Store) queryHubInbox(dir string, q HubInboxQuery) ([]HubInboxEntry, bool, fsutil.FileInstance, error) {
 	epic, kind := hubInboxHash(q.Epic), hubInboxKindCode(q.Kind)
 	keep := func(r hubInboxRef) bool {
 		return (q.Epic == "" || r.Epic == epic) && (q.Kind == "" || r.Kind == kind || r.Kind == 0)
 	}
 	var out []HubInboxEntry
 	truncated := false
-	err := readHubInbox(s.P.hubInboxDir(dir), q.Since, keep, func() func(HubInboxEntry) bool {
+	log, err := readHubInbox(s.P.hubInboxDir(dir), q.Since, keep, func() func(HubInboxEntry) bool {
 		out, truncated = nil, false
 		return func(x HubInboxEntry) bool { return takeHubInboxEntry(q, x, &out, &truncated) }
 	})
 	if err != nil {
-		return nil, false, err
+		return nil, false, log, err
 	}
 	for i := range out {
 		s.resolveHubInboxDelivery(dir, &out[i])
 	}
-	return out, truncated, nil
+	return out, truncated, log, nil
 }
 
 // takeHubInboxEntry adds x to out if q selects it, reporting whether to
@@ -314,7 +320,7 @@ func (s Store) HubInboxByKey(dir, key string) (HubInboxEntry, bool, error) {
 	h := hubInboxHash(key)
 	var x HubInboxEntry
 	found := false
-	err := readHubInbox(s.P.hubInboxDir(dir), 0, func(r hubInboxRef) bool { return r.Dedupe == h }, func() func(HubInboxEntry) bool {
+	_, err := readHubInbox(s.P.hubInboxDir(dir), 0, func(r hubInboxRef) bool { return r.Dedupe == h }, func() func(HubInboxEntry) bool {
 		found = false
 		return func(y HubInboxEntry) bool {
 			x, found = y, y.DedupeKey == key
@@ -333,7 +339,7 @@ func (s Store) HubInboxByKey(dir, key string) (HubInboxEntry, bool, error) {
 func (s Store) HubInboxBySeq(dir string, seq int64) (HubInboxEntry, bool, error) {
 	var x HubInboxEntry
 	found := false
-	err := readHubInbox(s.P.hubInboxDir(dir), seq-1, func(r hubInboxRef) bool { return r.Seq == seq }, func() func(HubInboxEntry) bool {
+	_, err := readHubInbox(s.P.hubInboxDir(dir), seq-1, func(r hubInboxRef) bool { return r.Seq == seq }, func() func(HubInboxEntry) bool {
 		found = false
 		return func(y HubInboxEntry) bool {
 			x, found = y, y.Seq == seq

@@ -18,11 +18,11 @@ import (
 
 func storeID(t testing.TB, s Store, hub string) string {
 	t.Helper()
-	id, err := s.hubInboxStoreID(context.Background(), hub)
-	if err != nil || id == "" {
-		t.Fatalf("the store id of %s: %q %v", hub, id, err)
+	m, err := s.hubInboxStore(context.Background(), hub)
+	if err != nil || m.StoreID == "" {
+		t.Fatalf("the store id of %s: %+v %v", hub, m, err)
 	}
-	return id
+	return m.StoreID
 }
 
 func appendNote(t testing.TB, s Store, hub, key string) HubInboxEntry {
@@ -243,59 +243,106 @@ func TestHubInboxStoreIDOfARestoredCopy(t *testing.T) {
 	}
 }
 
-// A store replaced inside one page read, after its id was read and before its
-// log is, is not named by the page that holds the new one's entries. The read
-// is held at its open of the index, a FIFO here, while the store is replaced.
+// A page names the store its entries are from when the store is replaced
+// inside its one read, after its id was read and before its log is: by other
+// files, by others with the first store back in place before the read ends, or
+// by its own log emptied in place and started again. The read is held where it
+// opens the index, and then where it opens the last entry's delivery record,
+// by a FIFO at each.
 func TestPageHubInboxNamesAStoreReplacedDuringTheRead(t *testing.T) {
-	for try := range 5 {
-		s, hub := Store{P: Paths{Home: filepath.Join(t.TempDir(), "state")}}, "/hub/a"
-		appendNote(t, s, hub, "k1")
-		old := storeID(t, s, hub)
-		base, aside := s.P.hubInboxDir(hub), filepath.Join(t.TempDir(), "aside")
-		if err := removeHubInboxIndex(base); err != nil {
-			t.Fatal(err)
-		}
-		if err := unix.Mkfifo(hubInboxIndexPath(base), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		type read struct {
-			page HubInboxPage
-			err  error
-		}
-		done := make(chan read, 1)
-		go func() {
-			p, err := s.PageHubInbox(context.Background(), hub, HubInboxQuery{Since: 3})
-			done <- read{p, err}
-		}()
-		time.Sleep(time.Duration(try+1) * 100 * time.Millisecond)
-		if err := os.Rename(base, aside); err != nil {
-			t.Fatal(err)
-		}
-		for i := range 4 {
-			appendNote(t, s, hub, fmt.Sprint("new", i))
-		}
-		// Opening the write end lets the held read go on; with no reader held
-		// there (ENXIO) the read came too late to show anything.
-		fd, err := unix.Open(hubInboxIndexPath(aside), unix.O_WRONLY|unix.O_NONBLOCK, 0)
-		if err == nil {
-			unix.Close(fd)
-		}
-		r := <-done
-		if errors.Is(err, unix.ENXIO) {
-			continue
-		}
-		if err != nil || r.err != nil {
-			t.Fatal(err, r.err)
-		}
-		if len(r.page.Items) != 1 || r.page.Items[0].Seq != 4 {
-			t.Fatalf("the held read did not go on to the new store: %+v", r.page)
-		}
-		if want := storeID(t, s, hub); r.page.StoreID != want || want == old {
-			t.Errorf("the page names %s, want the new store %s (old %s)", r.page.StoreID, want, old)
-		}
-		return
+	for _, how := range []string{"replaced", "replaced and back", "emptied"} {
+		t.Run(how, func(t *testing.T) {
+			for try := range 5 {
+				if pageReplacedDuringTheRead(t, how, time.Duration(try+1)*100*time.Millisecond) {
+					return
+				}
+			}
+			t.Fatal("no read was held at the index")
+		})
 	}
-	t.Fatal("no read was held at the index")
+}
+
+// pageReplacedDuringTheRead is one try at the above, false when the read was
+// not at the index yet after wait.
+func pageReplacedDuringTheRead(t *testing.T, how string, wait time.Duration) bool {
+	t.Helper()
+	back := how == "replaced and back"
+	ctx, dir, hub := context.Background(), t.TempDir(), "/hub/a"
+	s := Store{P: Paths{Home: filepath.Join(dir, "state")}}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 3 {
+		appendNote(t, s, hub, fmt.Sprint("old", i))
+	}
+	first := storeID(t, s, hub)
+	base, aside := s.P.hubInboxDir(hub), filepath.Join(dir, "aside")
+	must(removeHubInboxIndex(base))
+	must(unix.Mkfifo(hubInboxIndexPath(base), 0o600))
+	type read struct {
+		page HubInboxPage
+		err  error
+	}
+	done := make(chan read, 1)
+	go func() {
+		p, err := s.PageHubInbox(ctx, hub, HubInboxQuery{Since: 3})
+		done <- read{p, err}
+	}()
+	time.Sleep(wait)
+
+	index := hubInboxIndexPath(aside) // where the FIFO is from now on
+	if how == "emptied" {
+		index = filepath.Join(dir, "index")
+		must(os.Rename(hubInboxIndexPath(base), index))
+		must(os.Truncate(s.P.HubInboxPath(hub), 0))
+	} else {
+		must(os.Rename(base, aside))
+	}
+	for i := range 3 {
+		appendNote(t, s, hub, fmt.Sprint("new", i))
+	}
+	_, _, err := s.AppendHubInbox(ctx, hub, HubInboxEntry{Epic: "session:e", Kind: InboxOperator, By: "agy-01", DedupeKey: "new3", Delivery: "d"}, time.Now())
+	must(err)
+	record := s.hubInboxDeliveryPath(hub, "d")
+	if back {
+		must(os.MkdirAll(filepath.Dir(record), 0o700))
+		must(unix.Mkfifo(record, 0o600))
+	}
+	// Opening the write end lets the held read go on; with none held there
+	// (ENXIO) the read came too late to show anything.
+	fd, err := unix.Open(index, unix.O_WRONLY|unix.O_NONBLOCK, 0)
+	held := !errors.Is(err, unix.ENXIO)
+	if held {
+		must(err)
+		must(unix.Close(fd))
+	}
+	if back {
+		// Opens once the read is at the new store's last entry.
+		w, err := os.OpenFile(record, os.O_WRONLY, 0)
+		must(err)
+		must(os.Remove(index))
+		must(os.Rename(base, filepath.Join(dir, "replacement")))
+		must(os.Rename(aside, base))
+		_, err = w.WriteString(`{"state":"hub_only"}`)
+		must(err)
+		must(w.Close())
+	}
+	r := <-done
+	must(r.err)
+	if !held {
+		return false
+	}
+	now := storeID(t, s, hub)
+	if r.page.StoreID != now || (now == first) != back {
+		t.Errorf("the page names %s, want %s (first %s)", r.page.StoreID, now, first)
+	}
+	if want := map[bool]int{false: 1, true: 0}[back]; len(r.page.Items) != want {
+		t.Errorf("a page of %s has %d entries after 3, want %d: %+v", now, len(r.page.Items), want, r.page.Items)
+	}
+	return true
 }
 
 // A damaged hub.json costs the store its id, never its entries.
