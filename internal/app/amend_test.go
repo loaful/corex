@@ -94,7 +94,7 @@ func reasonOf(err error) string {
 
 func grantOf(t *testing.T, e Env, session string) GrantRead {
 	t.Helper()
-	g, err := e.ReadGrantAsOperator(userEnv, session)
+	g, err := e.ReadGrantAsReader(userEnv, session)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -239,7 +239,7 @@ func TestAmendReplayAfterACrashBeforeTheNotice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	scope, err := e.amendScope(Operator{}, "")
+	scope, err := e.amendScope(Reader{}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -269,7 +269,7 @@ func TestAmendReplayAfterACrashBeforeTheNotice(t *testing.T) {
 
 func mustHub(t *testing.T, e Env) string {
 	t.Helper()
-	scope, err := e.amendScope(Operator{}, "")
+	scope, err := e.amendScope(Reader{}, "")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -293,7 +293,7 @@ the lane). `hub notify` is an outside producer's: an agent or a process under
 one gets the same refusal, while `ME_LANE=delegated` alone with no agent above
 it (me's timer LaunchAgent) passes.
 
-The Epic commands (`epic open|close|revive|list|show|grant|artifacts|materialize`,
+The Epic commands (`epic open|close|revive|list|show|diff|grant|amend|artifacts|materialize`,
 `hub inbox|send|reply`, and `consult open|list|close`) are the Operator's, inside Rex and out alike: a
 live personal agent with no agent of another role above it; a top-level agent
 you started with no role in a session nothing records as a Hub's, an Epic's,
@@ -302,7 +302,11 @@ Desktop app's agent no hook adopted. Anyone else (an Epic's own agents, a
 summoned or launched agent, a nested `claude -p`, anything under an agent, a
 run in the delegated lane, `ME_LANE` set) exits 6 with `guard_denied`
 (`operator_only` or `delegated`), decided from corex's records and the process tree before
-any Rex or amq call. `epic show` also admits an Epic's own lead for its own
+any Rex or amq call. The ones that only read (`epic list|show|diff|grant|artifacts`,
+`epic amend list|show`, `hub inbox`, `consult list`) also admit your own background job:
+`ME_LANE=delegated` with no agent or harness above it, such as the LaunchAgent that runs
+`me work sync`. It reads as you do, and every other command here refuses it.
+`epic show` also admits an Epic's own lead for its own
 session, and `epic grant` any live agent of the Epic for its own Epic. No command takes `-y` or `--yes`.
 
 ## Use

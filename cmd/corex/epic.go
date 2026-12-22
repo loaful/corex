@@ -239,15 +239,15 @@ type epicPage struct {
 
 // epicShow is a session's view: for a personal agent a linked Epic's, for
 // the user in a Rex pane of no agent that pane's session's (ReadSessionView),
-// for any other Operator a Hub's Epic's, by name (the cockpit); and for an
-// Epic's own lead, whom the guard admits beside the Operator,
+// for any other Reader a Hub's Epic's, by name (the cockpit); and for an
+// Epic's own lead, whom the guard admits beside the Reader,
 // its own session's.
 func epicShow(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	session := in.Arg("session")
 	ctx, cancel := within(c, 60*time.Second)
 	defer cancel()
-	env, op, err := operator(c)
-	inPane := err == nil && (op.Personal() || op.Agent == nil && op.Harness == "" && op.Loc.Block != "" && session == "")
+	env, rd, err := reader(c)
+	inPane := err == nil && (rd.Personal() || rd.Agent == nil && rd.Harness == "" && rd.Loc.Block != "" && session == "")
 	var raw json.RawMessage
 	if errors.Is(err, app.ErrRefused) || inPane {
 		env, loc, err := caller(c)
@@ -362,11 +362,11 @@ func epicMessages(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 }
 
 // epicGrant is an Epic's notarized grant, its contract digest checked
-// again: for the Operator, who names the session (a personal agent one
-// linked to it), or for the Epic's own lead, whom the guard admits beside it.
+// again: for a Reader, who names the session (a personal agent one
+// linked to it), or for the Epic's own agents, whom the guard admits beside it.
 func epicGrant(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	session := in.Arg("session")
-	env, _, err := operator(c)
+	env, _, err := reader(c)
 	if errors.Is(err, app.ErrRefused) {
 		env, loc, err := caller(c)
 		if err != nil {
@@ -384,14 +384,14 @@ func epicGrant(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if session == "" {
 		return cli.Result{}, cli.Usage(c.Cmd, "name the Epic session whose grant to read")
 	}
-	g, err := env.ReadGrantAsOperator(c.Getenv, session)
+	g, err := env.ReadGrantAsReader(c.Getenv, session)
 	if err != nil {
 		return cli.Result{}, err
 	}
 	return cli.Result{Data: g, Markdown: g.Markdown}, nil
 }
 
-// epicDiff shows the Operator what an Epic left in its worktree
+// epicDiff shows a Reader what an Epic left in its worktree
 // (app.EpicDiffOf).
 func epicDiff(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	env, err := app.NewEnv(c.Getenv("REX_SERVER"))

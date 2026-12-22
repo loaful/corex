@@ -463,7 +463,7 @@ func TestMaterializeConflict(t *testing.T) {
 
 // epic grant: the Epic's own agents (its lead and narrator, a council
 // architect, a reviewer) and its linked personal agent read the notarized
-// grant, the user outside Rex too; another Hub's personal agent, and an
+// grant, the user outside Rex and their background job too; another Hub's personal agent, and an
 // Epic's agent reading another session's, are refused. contract_sha256_ok is checked
 // against the contract's bytes now: true while they are as notarized,
 // false once they change, and false for a grant that names no contract.
@@ -490,16 +490,17 @@ func TestEpicGrantChecksTheContract(t *testing.T) {
 			t.Errorf("%s reading another session's grant: %v", h, err)
 		}
 	}
-	if g, err := e.ReadGrantAsOperator(outsideRex, "session:d"); err != nil || !g.ContractSHA256OK || g.Asked != "design it" {
+	if g, err := e.ReadGrantAsReader(outsideRex, "session:d"); err != nil || !g.ContractSHA256OK || g.Asked != "design it" {
 		t.Fatalf("the user: %+v %v", g, err)
 	}
-	if _, err := e.ReadGrantAsOperator(func(k string) string {
-		if k == "ME_LANE" {
-			return "1"
-		}
-		return ""
-	}, "session:d"); err == nil {
-		t.Error("an delegated caller read the grant as the user")
+	delegated := func(k string) string { return map[string]string{"ME_LANE": "delegated"}[k] }
+	if g, err := e.ReadGrantAsReader(delegated, "session:d"); err != nil || g.Asked != "design it" {
+		t.Errorf("the background job: %+v %v", g, err)
+	}
+	if _, err := e.ReadGrantAsReader(func(k string) string {
+		return map[string]string{"ME_LANE": "delegated", "CLAUDE_CODE_SESSION_ID": "headless"}[k]
+	}, "session:d"); operatorReason(err) != GuardDelegated {
+		t.Errorf("a delegated harness session read the grant as the user: %v", err)
 	}
 	if err := os.WriteFile(contract, []byte("GOAL: something wider\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -510,7 +511,7 @@ func TestEpicGrantChecksTheContract(t *testing.T) {
 	if err := e.notarize("session:w", personalOperator("claude-01"), epicGrant{asked: "just words"}); err != nil {
 		t.Fatal(err)
 	}
-	if g, err := e.ReadGrantAsOperator(outsideRex, "session:w"); err != nil || g.ContractSHA256OK || g.ContractNote != ContractWordsOnly {
+	if g, err := e.ReadGrantAsReader(outsideRex, "session:w"); err != nil || g.ContractSHA256OK || g.ContractNote != ContractWordsOnly {
 		t.Errorf("a grant with no contract: %+v %v", g, err)
 	}
 }

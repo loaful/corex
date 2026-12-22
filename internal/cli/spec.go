@@ -46,15 +46,20 @@ const (
 	// the delegated lane (humanGate).
 	GuardHuman Guard = "human_only"
 	// GuardOperator refuses (exit 6) every caller but an Epic's Operator
-	// (app.Env.OperatorGate), inside Rex and out alike.
+	// (app.Env.OperatorGate), inside Rex and out alike. It keeps every
+	// Operator command that writes, mails, or rings.
 	GuardOperator Guard = "operator"
-	// GuardOperatorOrSelf is GuardOperator that also admits an Epic's own
+	// GuardReader refuses (exit 6) every caller but the Operator and the
+	// user's own background job (app.Env.ReaderGate). It keeps every
+	// Operator command that only reads, and no other: Finish checks both.
+	GuardReader Guard = "reader"
+	// GuardReaderOrSelf is GuardReader that also admits an Epic's own
 	// lead, whose command reads its own session only.
-	GuardOperatorOrSelf Guard = "operator_or_epic_self"
-	// GuardOperatorOrMember is GuardOperator that also admits any live
+	GuardReaderOrSelf Guard = "reader_or_epic_self"
+	// GuardReaderOrMember is GuardReader that also admits any live
 	// agent of an Epic (its lead, an architect, a reviewer, an
 	// implementer), whose command reads its own Epic only.
-	GuardOperatorOrMember Guard = "operator_or_epic_member"
+	GuardReaderOrMember Guard = "reader_or_epic_member"
 	// GuardApprover refuses (exit 6) every caller but an attended personal
 	// agent and one past the human gate (app.Env.ResolveApprover).
 	GuardApprover Guard = "approver"
@@ -63,6 +68,15 @@ const (
 	// (ME_LANE=delegated with no agent above it: me's timer LaunchAgent).
 	GuardProducer Guard = "outside_producer"
 )
+
+// ReaderRule is the guardrail Finish adds to every command a Reader guard
+// keeps, so help and schema say who may read in the same words.
+const ReaderRule = "who may read: the Operator, and the user's own background job (ME_LANE=delegated, with no agent or harness above it), which reads as the user; every command of the Operator's that writes, mails, or rings refuses that job"
+
+// reads reports whether g is a Reader guard.
+func (g Guard) reads() bool {
+	return g == GuardReader || g == GuardReaderOrSelf || g == GuardReaderOrMember
+}
 
 // Value is the declared kind of an argument or flag value.
 type Value struct {

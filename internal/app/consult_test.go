@@ -366,11 +366,11 @@ func TestConsultClose(t *testing.T) {
 	if _, err := e.CloseConsult(ctx, personal, "block:nope", false, false); !errors.Is(err, ErrRefused) && func() bool { c, _ := faultOf(err); return c != fault.NotFound }() {
 		t.Fatalf("an unknown block: %v", err)
 	}
-	list, err := e.ListConsults(ctx, personal, "", true)
+	list, err := e.ListConsults(ctx, Reader(personal), "", true)
 	if err != nil || len(list) != 3 {
 		t.Fatalf("list --include-closed: %+v %v", list, err)
 	}
-	if open, _ := e.ListConsults(ctx, personal, "", false); len(open) != 0 {
+	if open, _ := e.ListConsults(ctx, Reader(personal), "", false); len(open) != 0 {
 		t.Fatalf("list of open consults: %+v", open)
 	}
 }
@@ -400,7 +400,7 @@ func TestConsultPreAdoptionGuard(t *testing.T) {
 		e.Ancestors = func() ([]proc, error) { return []proc{{PID: os.Getpid()}, {PID: pid}}, nil }
 		defer func() { e.Ancestors = nil }()
 		for name, getenv := range envs {
-			for gate, err := range map[string]error{"operator": e.OperatorGate(getenv, core.NoSelfReads), "human": e.HumanGate(getenv)} {
+			for gate, err := range map[string]error{"operator": e.OperatorGate(getenv), "human": e.HumanGate(getenv)} {
 				if code, reason := faultOf(err); code != fault.GuardDenied || fault.ExitCode(code) != 6 || reason != GuardConsult {
 					t.Errorf("%s, %s, %s gate: %v", when, name, gate, err)
 				}
@@ -429,7 +429,7 @@ func TestConsultPreAdoptionGuard(t *testing.T) {
 		"the user's shell": func(string) string { return "" },
 		"a Desktop agent":  func(k string) string { return map[string]string{"CODEX_THREAD_ID": "desktop"}[k] },
 	} {
-		if err := e.OperatorGate(getenv, core.NoSelfReads); err != nil {
+		if err := e.OperatorGate(getenv); err != nil {
 			t.Errorf("%s refused as the Operator: %v", name, err)
 		}
 	}

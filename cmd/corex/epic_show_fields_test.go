@@ -81,9 +81,11 @@ func TestEpicShowFieldsRejectsUnknownPreIO(t *testing.T) {
 	t.Setenv("COREX_HOME", brokenState)
 	checkUnknown("poisoned_leases")
 
-	// Valid --fields still hits OperatorGate and exits 6 guard_denied when delegated.
+	// Valid --fields still hits ReaderGate and exits 6 guard_denied for a
+	// delegated agent's session.
 	t.Setenv("COREX_HOME", filepath.Join(t.TempDir(), "state-delegated"))
 	t.Setenv("ME_LANE", "delegated")
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "headless")
 	check(t, []want{{[]string{"epic", "show", s, "--fields", "lifecycle,hand_back"}, 6, "guard_denied"}})
 }
 

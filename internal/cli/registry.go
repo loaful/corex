@@ -35,11 +35,14 @@ type Registry struct {
 	// HumanGate refuses a caller an agent runs (GuardHuman); it returns a
 	// *fault.Error with code guard_denied.
 	HumanGate func(getenv func(string) string) error
-	// OperatorGate refuses a caller that is no Epic Operator (GuardOperator)
-	// nor, as self says, the Epic's own lead (GuardOperatorOrSelf) or live
-	// agent (GuardOperatorOrMember); it returns a *fault.Error with code
-	// guard_denied.
-	OperatorGate func(getenv func(string) string, self core.SelfReads) error
+	// OperatorGate refuses a caller that is no Epic Operator
+	// (GuardOperator); it returns a *fault.Error with code guard_denied.
+	OperatorGate func(getenv func(string) string) error
+	// ReaderGate refuses a caller that is no Reader, the Operator or the
+	// user's background job (GuardReader), nor, as self says, the Epic's own
+	// lead (GuardReaderOrSelf) or live agent (GuardReaderOrMember); it
+	// returns a *fault.Error with code guard_denied.
+	ReaderGate func(getenv func(string) string, self core.SelfReads) error
 	// ApproverGate refuses a caller that may not approve an amendment
 	// (GuardApprover); it returns a *fault.Error with code guard_denied.
 	ApproverGate func(getenv func(string) string) error
@@ -48,7 +51,7 @@ type Registry struct {
 	// with code guard_denied.
 	ProducerGate func(getenv func(string) string) error
 	// OnGuardDenied, when set, observes a guard_denied refusal from HumanGate,
-	// ProducerGate, ApproverGate, or OperatorGate and may adjust the returned fault's hint
+	// ProducerGate, ApproverGate, OperatorGate, or ReaderGate and may adjust the returned fault's hint
 	// (preserving exit code, error code, and details.reason).
 	OnGuardDenied func(ctx context.Context, cmd *Command, in Input, getenv func(string) string, err *fault.Error) *fault.Error
 	// Classify maps a command's error to its code; nil keeps fault errors
@@ -101,6 +104,15 @@ func (r *Registry) Finish() error {
 		}
 		if c.Run == nil {
 			return fmt.Errorf("%s: no Run", c.Name())
+		}
+		readOnly := c.Tier == TierRead && !c.Mutating
+		if c.Guard.reads() {
+			if !readOnly {
+				return fmt.Errorf("%s: guard %s admits the user's background job, which changes nothing: a command that does more than read takes guard %s", c.Name(), c.Guard, GuardOperator)
+			}
+			c.Guardrails = append(c.Guardrails, ReaderRule)
+		} else if c.Guard == GuardOperator && readOnly {
+			return fmt.Errorf("%s: an Operator command that only reads takes guard %s", c.Name(), GuardReader)
 		}
 		if c.DryRun {
 			c.Flags = append(c.Flags, flagDryRun)
@@ -344,12 +356,19 @@ func (r *Registry) Execute(ctx *Ctx, args []string) int {
 		if err := r.ApproverGate(ctx.Getenv); err != nil {
 			return r.guardFailed(ctx, cmd, in, err)
 		}
-	case GuardOperator, GuardOperatorOrSelf, GuardOperatorOrMember:
+	case GuardOperator:
 		if r.OperatorGate == nil {
 			return p.Fail(fault.New(fault.Internal, "%s is the Operator's and no guard is configured", cmd.Name()))
 		}
-		self := map[Guard]core.SelfReads{GuardOperatorOrSelf: core.LeadSelfReads, GuardOperatorOrMember: core.MemberSelfReads}[cmd.Guard]
-		if err := r.OperatorGate(ctx.Getenv, self); err != nil {
+		if err := r.OperatorGate(ctx.Getenv); err != nil {
+			return r.guardFailed(ctx, cmd, in, err)
+		}
+	case GuardReader, GuardReaderOrSelf, GuardReaderOrMember:
+		if r.ReaderGate == nil {
+			return p.Fail(fault.New(fault.Internal, "%s is the Reader's and no guard is configured", cmd.Name()))
+		}
+		self := map[Guard]core.SelfReads{GuardReaderOrSelf: core.LeadSelfReads, GuardReaderOrMember: core.MemberSelfReads}[cmd.Guard]
+		if err := r.ReaderGate(ctx.Getenv, self); err != nil {
 			return r.guardFailed(ctx, cmd, in, err)
 		}
 	}

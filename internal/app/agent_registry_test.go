@@ -81,11 +81,11 @@ func TestAgentRegistryLifecycleAndSpoofedCorexHome(t *testing.T) {
 	if code, reason := faultOf(spoofed.HumanGate(emptyEnv)); code != fault.GuardDenied || reason != GuardHumanOnly {
 		t.Errorf("HumanGate with empty COREX_HOME: got %s/%s, want guard_denied/%s", code, reason, GuardHumanOnly)
 	}
-	if code, reason := faultOf(spoofed.OperatorGate(emptyEnv, core.NoSelfReads)); code != fault.GuardDenied || reason != GuardOperatorOnly {
+	if code, reason := faultOf(spoofed.OperatorGate(emptyEnv)); code != fault.GuardDenied || reason != GuardOperatorOnly {
 		t.Errorf("OperatorGate with empty COREX_HOME: got %s/%s, want guard_denied/%s", code, reason, GuardOperatorOnly)
 	}
-	if code, reason := faultOf(spoofed.OperatorGate(emptyEnv, core.LeadSelfReads)); code != fault.GuardDenied || reason != GuardOperatorOnly {
-		t.Errorf("OperatorGate(self) with empty COREX_HOME: got %s/%s, want guard_denied/%s", code, reason, GuardOperatorOnly)
+	if code, reason := faultOf(spoofed.ReaderGate(emptyEnv, core.LeadSelfReads)); code != fault.GuardDenied || reason != GuardOperatorOnly {
+		t.Errorf("ReaderGate(self) with empty COREX_HOME: got %s/%s, want guard_denied/%s", code, reason, GuardOperatorOnly)
 	}
 	if _, err := spoofed.ResolveApprover(emptyEnv); operatorReason(err) != GuardHumanOnly {
 		t.Errorf("ResolveApprover with empty COREX_HOME: got %v, want guard_denied/%s", err, GuardHumanOnly)
@@ -94,7 +94,7 @@ func TestAgentRegistryLifecycleAndSpoofedCorexHome(t *testing.T) {
 	// reads as a session no hook adopted (a Desktop app's agent, which the
 	// Operator gate admits), so only the registry tells it is an Epic's.
 	sessionEnv := func(k string) string { return map[string]string{"CLAUDE_CODE_SESSION_ID": "worker-sess"}[k] }
-	if code, reason := faultOf(spoofed.OperatorGate(sessionEnv, core.NoSelfReads)); code != fault.GuardDenied || reason != GuardOperatorOnly {
+	if code, reason := faultOf(spoofed.OperatorGate(sessionEnv)); code != fault.GuardDenied || reason != GuardOperatorOnly {
 		t.Errorf("OperatorGate with empty COREX_HOME and the worker's session variable: got %s/%s, want guard_denied/%s", code, reason, GuardOperatorOnly)
 	}
 
@@ -124,7 +124,7 @@ func TestAgentRegistryLifecycleAndSpoofedCorexHome(t *testing.T) {
 		}
 		return ""
 	}
-	if code, reason := faultOf(forged.OperatorGate(forgedEnv, core.NoSelfReads)); code != fault.GuardDenied || reason != GuardOperatorOnly {
+	if code, reason := faultOf(forged.OperatorGate(forgedEnv)); code != fault.GuardDenied || reason != GuardOperatorOnly {
 		t.Errorf("OperatorGate with forged personal COREX_HOME: got %s/%s, want guard_denied/%s", code, reason, GuardOperatorOnly)
 	}
 	if _, err := forged.ResolveApprover(forgedEnv); operatorReason(err) != GuardOperatorOnly {
@@ -145,7 +145,7 @@ func TestAgentRegistryLifecycleAndSpoofedCorexHome(t *testing.T) {
 	if err := spoofed.HumanGate(emptyEnv); err != nil {
 		t.Errorf("HumanGate after release: %v", err)
 	}
-	if err := spoofed.OperatorGate(emptyEnv, core.NoSelfReads); err != nil {
+	if err := spoofed.OperatorGate(emptyEnv); err != nil {
 		t.Errorf("OperatorGate after release: %v", err)
 	}
 	if _, err := spoofed.ResolveApprover(emptyEnv); err != nil {
@@ -213,7 +213,7 @@ func TestAgentRegistryFailsClosedOnTamper(t *testing.T) {
 		if code, _ := faultOf(e.HumanGate(emptyEnv)); code != fault.GuardDenied {
 			t.Errorf("HumanGate did not fail closed: %s", code)
 		}
-		if code, _ := faultOf(e.OperatorGate(emptyEnv, core.NoSelfReads)); code != fault.GuardDenied {
+		if code, _ := faultOf(e.OperatorGate(emptyEnv)); code != fault.GuardDenied {
 			t.Errorf("OperatorGate did not fail closed: %s", code)
 		}
 		if _, err := e.ResolveApprover(emptyEnv); operatorReason(err) == "" {

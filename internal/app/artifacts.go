@@ -136,26 +136,29 @@ func snapshotFile(path string) ([]byte, error) {
 	return b, nil
 }
 
-// artifactReader authorizes a read or materialization of session's
-// artifacts: the Operator (ResolveOperator), a personal agent only for an
-// Epic linked to it (core.LinkMatchesPersonal).
-func (e Env) artifactReader(getenv func(string) string, session string) error {
-	op, err := e.ResolveOperator(getenv)
-	if err != nil || !op.Personal() {
-		return err
+// mayReadArtifacts allows rd session's artifacts, to read or, for an
+// Operator, to materialize: a personal agent only those of an Epic linked
+// to it (core.LinkMatchesPersonal).
+func (e Env) mayReadArtifacts(rd Reader, session string) error {
+	if !rd.Personal() {
+		return nil
 	}
-	rec := *op.Agent
+	rec := *rd.Agent
 	if linked, err := e.personalLinked(rec, session); err != nil || linked {
 		return err
 	}
 	return refused(fmt.Sprintf("%s reading the artifacts of %s", rec.Handle, session), core.Decision{Reason: core.ReasonNotLinked})
 }
 
-// Artifacts returns the manifests of session's artifacts, for its linked
-// personal agent or the user (artifactReader): every revision, or with seq
+// Artifacts returns the manifests of session's artifacts, for a Reader
+// (ResolveReader, mayReadArtifacts): every revision, or with seq
 // only that one. Nothing is written.
 func (e Env) Artifacts(ctx context.Context, getenv func(string) string, session string, seq int) ([]store.Manifest, error) {
-	if err := e.artifactReader(getenv, session); err != nil {
+	rd, err := e.ResolveReader(getenv)
+	if err != nil {
+		return nil, err
+	}
+	if err := e.mayReadArtifacts(rd, session); err != nil {
 		return nil, err
 	}
 	if seq > 0 {
@@ -223,7 +226,7 @@ type MaterializeResult struct {
 }
 
 // Materialize writes revision r.Seq of r.Session's artifacts into r.Into,
-// for its linked personal agent or the user (artifactReader). Every stored
+// for the Operator (ResolveOperator, mayReadArtifacts). Every stored
 // artifact is checked against its manifest's sha256 first (a mismatch is
 // failed_precondition, and nothing is written). r.Into, and every directory
 // above it, may not be a symbolic link an agent could have planted (only a
@@ -246,7 +249,11 @@ type MaterializeResult struct {
 // Files are written 0644, never the store's 0444.
 func (e Env) Materialize(ctx context.Context, getenv func(string) string, r MaterializeRequest) (MaterializeResult, error) {
 	res := MaterializeResult{SessionID: r.Session, DryRun: r.DryRun, Items: []MaterializedItem{}}
-	if err := e.artifactReader(getenv, r.Session); err != nil {
+	op, err := e.ResolveOperator(getenv)
+	if err != nil {
+		return res, err
+	}
+	if err := e.mayReadArtifacts(Reader(op), r.Session); err != nil {
 		return res, err
 	}
 	into, err := filepath.Abs(r.Into)

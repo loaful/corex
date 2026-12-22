@@ -753,7 +753,10 @@ func TestEpicListAndShowOutsideRex(t *testing.T) {
 		{[]string{"epic", "show"}, 2, "usage"},
 		{[]string{"epic", "show", s}, 2, "usage"},
 	})
+	// A headless agent's session in the delegated lane; with no agent at all
+	// it is the user's background job, which reads (TestBackgroundJob).
 	t.Setenv("ME_LANE", "delegated")
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "headless")
 	check(t, []want{
 		{[]string{"epic", "list", "--personal", "pi-01"}, 6, "guard_denied"},
 		{[]string{"epic", "show", s}, 6, "guard_denied"},
