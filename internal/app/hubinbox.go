@@ -324,7 +324,7 @@ type HubInboxRequest struct {
 
 // HubInboxPage is a read of a Hub's inbox. NextSince is the --since that
 // reads what comes after it, in the store StoreID names
-// (store.HubInboxStoreID): a page of another StoreID numbers other entries,
+// (store.PageHubInbox): a page of another StoreID numbers other entries,
 // and is read from --since 0.
 type HubInboxPage struct {
 	Hub       string                `json:"hub"`
@@ -366,22 +366,16 @@ func (e Env) ReadHubInbox(ctx context.Context, getenv func(string) string, r Hub
 	start := time.Now()
 	deadline, waiting := start.Add(r.Wait), false
 	for {
-		// The id before the entries (store.HubInboxStoreID).
-		id, err := e.Store.HubInboxStoreID(ctx, scope.hubDir)
-		var items []store.HubInboxEntry
-		var truncated bool
-		if err == nil {
-			page.StoreID = id
-			items, truncated, err = e.Store.QueryHubInbox(scope.hubDir, store.HubInboxQuery{Since: r.Since, Epic: r.Epic, Kind: r.Kind, Limit: r.Limit})
-		}
+		read, err := e.Store.PageHubInbox(ctx, scope.hubDir, store.HubInboxQuery{Since: r.Since, Epic: r.Epic, Kind: r.Kind, Limit: r.Limit})
 		if err != nil {
 			if waiting {
 				e.progress("the wait for the Hub inbox failed after %s", time.Since(start).Round(time.Second))
 			}
 			return page, err
 		}
-		if len(items) > 0 {
-			page.Items, page.NextSince, page.Truncated = items, items[len(items)-1].Seq, truncated
+		page.StoreID = read.StoreID
+		if n := len(read.Items); n > 0 {
+			page.Items, page.NextSince, page.Truncated = read.Items, read.Items[n-1].Seq, read.Truncated
 		}
 		if len(page.Items) > 0 || r.Wait <= 0 || !time.Now().Before(deadline) {
 			return e.inboxWaitEnded(page, waiting, start), nil

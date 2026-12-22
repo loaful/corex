@@ -2442,18 +2442,24 @@ written, so every line is one a reader reads. Readers take no lock and stop
 at a trailing line with no newline; the next writer cuts such a line off.
 
 A seq means something only in the log that gave it, so every page of `hub
-inbox` names its store in `store_id` (`store.HubInboxStoreID`): the same
-across processes, corex upgrades, and restarts while the entries and their
-numbering last, and another once numbering starts over (the state directory
-replaced, `inbox.jsonl` recreated). It is a random id in `hub.json` beside the
-log (`dir`, `store_id`, `head`), tied by `head` to a digest of the log's
-first line (its first 4 KiB), `""` while there is none. An id beside a log
-with another first line, or with none left, is replaced; one given to an
-empty inbox stays when its first entry comes. A writer that starts a log
-settles the id before it appends, since a hand-back kept again can write the
-first line the old log had. An inbox an older corex wrote gets its id at its
-first page. A reader takes `inbox.lock` only to settle an id. A log put back
-from a backup keeps its id though its last seqs are gone.
+inbox` names its store in `store_id` (`store.PageHubInbox`): the same across
+processes, corex upgrades, and restarts while the log goes on, and another
+once numbering starts over (the state directory replaced, `inbox.jsonl`
+recreated). It is a random id in `hub.json` beside the log (`dir`,
+`store_id`, `log`, `head`), tied to the log's file (`log`: inode and birth
+time) and its first line (`head`: a digest of its first 4 KiB). An id beside
+another file or another first line is replaced: a hand-back kept again can
+write the first line the old log had, and a log emptied in place is the same
+file. An empty inbox gets an id, and an empty log to tie it to, at its first
+page and keeps it when its first entry comes; an inbox an older corex wrote
+gets one at its first page. A log copied or restored from a backup is another
+store, since it gives out again the seqs given out after the copy was made: a
+consumer reads it again from 0. Two histories leave no trace to tell by and
+keep the id: earlier content written back into the same files in place (or a
+whole volume rolled back), and a log emptied in place that a corex older than
+the id starts again with the same first line. A reader takes `inbox.lock`
+only to settle an id, and reads the id before and after a page's entries, so
+a page never pairs one store's id with another's entries.
 
 - **Hand-backs** (`handback`): under `epic-lifecycle.lock`, before a new
   hand-back is recorded and after, any stored hand-back not yet in the

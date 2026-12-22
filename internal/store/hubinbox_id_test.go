@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -11,11 +12,13 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 func storeID(t testing.TB, s Store, hub string) string {
 	t.Helper()
-	id, err := s.HubInboxStoreID(context.Background(), hub)
+	id, err := s.hubInboxStoreID(context.Background(), hub)
 	if err != nil || id == "" {
 		t.Fatalf("the store id of %s: %q %v", hub, id, err)
 	}
@@ -62,7 +65,7 @@ func TestHubInboxStoreIDOfAnExistingStore(t *testing.T) {
 }
 
 // The id lasts as long as the entries: across Stores, later entries, a torn
-// last line, the loss of the derived index, and a move of the state directory.
+// last line, the loss of the derived index, and a rename of the state directory.
 func TestHubInboxStoreIDLastsWithItsEntries(t *testing.T) {
 	home, hub := filepath.Join(t.TempDir(), "state"), "/hub/a"
 	s := Store{P: Paths{Home: home}}
@@ -92,15 +95,15 @@ func TestHubInboxStoreIDLastsWithItsEntries(t *testing.T) {
 	}
 	same("with no index")
 	moved := filepath.Join(t.TempDir(), "state")
-	if err := os.CopyFS(moved, os.DirFS(home)); err != nil {
+	if err := os.Rename(home, moved); err != nil {
 		t.Fatal(err)
 	}
 	s = Store{P: Paths{Home: moved}}
-	same("in a copy of the state directory")
+	same("in a moved state directory")
 	if x := appendNote(t, s, hub, "k3"); x.Seq != 3 {
-		t.Fatalf("the copy numbers its next entry %d, want 3", x.Seq)
+		t.Fatalf("the moved store numbers its next entry %d, want 3", x.Seq)
 	}
-	same("after the copy's next entry")
+	same("after the moved store's next entry")
 }
 
 // A first line longer than the part its id is tied to, still being written,
@@ -176,18 +179,123 @@ func TestHubInboxStoreIDOfARecreatedStore(t *testing.T) {
 	}
 }
 
-// A log an older corex recreated, which knows no id, is another store too.
+// A log an older corex recreated, which knows no id, is another store too,
+// the first line it writes the old log's (a hand-back kept again) or not.
 func TestHubInboxStoreIDOfALogRecreatedByAnOlderCorex(t *testing.T) {
-	s, hub := Store{P: Paths{Home: t.TempDir()}}, "/hub/a"
-	appendNote(t, s, hub, "k1")
-	old := storeID(t, s, hub)
-	if err := os.Remove(s.P.HubInboxPath(hub)); err != nil {
-		t.Fatal(err)
+	for _, sameLine := range []bool{false, true} {
+		t.Run(fmt.Sprintf("same first line %v", sameLine), func(t *testing.T) {
+			s, hub := Store{P: Paths{Home: t.TempDir()}}, "/hub/a"
+			first := appendNote(t, s, hub, "k1")
+			appendNote(t, s, hub, "k2")
+			old := storeID(t, s, hub)
+			if err := os.Remove(s.P.HubInboxPath(hub)); err != nil {
+				t.Fatal(err)
+			}
+			pastBirthTick()
+			if !sameLine {
+				first.DedupeKey = "other"
+			}
+			appendLegacyHubInbox(t, s, hub, first)
+			if got := storeID(t, s, hub); got == old {
+				t.Error("the recreated log kept the old id")
+			}
+		})
 	}
-	appendLegacyHubInbox(t, s, hub, HubInboxEntry{Seq: 1, At: time.Now(), Epic: "session:e", Kind: InboxAttention, By: "agy-01", DedupeKey: "other"})
-	if got := storeID(t, s, hub); got == old {
-		t.Error("the recreated log kept the old id")
+}
+
+// pastBirthTick waits past the clock tick a filesystem may keep birth times
+// in, for one that gives a removed file's inode number out again at once.
+func pastBirthTick() { time.Sleep(20 * time.Millisecond) }
+
+// A state directory put back from a copy gives out again the seqs given out
+// after the copy was made, so it is another store, whether the copy was made
+// before the first entry or after some.
+func TestHubInboxStoreIDOfARestoredCopy(t *testing.T) {
+	for _, before := range []int{0, 2} {
+		t.Run(fmt.Sprintf("copied at %d entries", before), func(t *testing.T) {
+			dir, hub := t.TempDir(), "/hub/a"
+			home, backup := filepath.Join(dir, "state"), filepath.Join(dir, "backup")
+			s := Store{P: Paths{Home: home}}
+			for i := range before {
+				appendNote(t, s, hub, fmt.Sprint("k", i))
+			}
+			old := storeID(t, s, hub)
+			if err := os.CopyFS(backup, os.DirFS(home)); err != nil {
+				t.Fatal(err)
+			}
+			lost := appendNote(t, s, hub, "lost")
+			if got := storeID(t, s, hub); got != old {
+				t.Fatalf("the store's own id moved: %s, want %s", got, old)
+			}
+			if err := os.RemoveAll(home); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(backup, home); err != nil {
+				t.Fatal(err)
+			}
+			if x := appendNote(t, s, hub, "again"); x.Seq != lost.Seq {
+				t.Fatalf("the restored store gives out %d, want %d again", x.Seq, lost.Seq)
+			}
+			if got := storeID(t, s, hub); got == old {
+				t.Error("the restored store kept the id its later seqs were given out under")
+			}
+		})
 	}
+}
+
+// A store replaced inside one page read, after its id was read and before its
+// log is, is not named by the page that holds the new one's entries. The read
+// is held at its open of the index, a FIFO here, while the store is replaced.
+func TestPageHubInboxNamesAStoreReplacedDuringTheRead(t *testing.T) {
+	for try := range 5 {
+		s, hub := Store{P: Paths{Home: filepath.Join(t.TempDir(), "state")}}, "/hub/a"
+		appendNote(t, s, hub, "k1")
+		old := storeID(t, s, hub)
+		base, aside := s.P.hubInboxDir(hub), filepath.Join(t.TempDir(), "aside")
+		if err := removeHubInboxIndex(base); err != nil {
+			t.Fatal(err)
+		}
+		if err := unix.Mkfifo(hubInboxIndexPath(base), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		type read struct {
+			page HubInboxPage
+			err  error
+		}
+		done := make(chan read, 1)
+		go func() {
+			p, err := s.PageHubInbox(context.Background(), hub, HubInboxQuery{Since: 3})
+			done <- read{p, err}
+		}()
+		time.Sleep(time.Duration(try+1) * 100 * time.Millisecond)
+		if err := os.Rename(base, aside); err != nil {
+			t.Fatal(err)
+		}
+		for i := range 4 {
+			appendNote(t, s, hub, fmt.Sprint("new", i))
+		}
+		// Opening the write end lets the held read go on; with no reader held
+		// there (ENXIO) the read came too late to show anything.
+		fd, err := unix.Open(hubInboxIndexPath(aside), unix.O_WRONLY|unix.O_NONBLOCK, 0)
+		if err == nil {
+			unix.Close(fd)
+		}
+		r := <-done
+		if errors.Is(err, unix.ENXIO) {
+			continue
+		}
+		if err != nil || r.err != nil {
+			t.Fatal(err, r.err)
+		}
+		if len(r.page.Items) != 1 || r.page.Items[0].Seq != 4 {
+			t.Fatalf("the held read did not go on to the new store: %+v", r.page)
+		}
+		if want := storeID(t, s, hub); r.page.StoreID != want || want == old {
+			t.Errorf("the page names %s, want the new store %s (old %s)", r.page.StoreID, want, old)
+		}
+		return
+	}
+	t.Fatal("no read was held at the index")
 }
 
 // A damaged hub.json costs the store its id, never its entries.

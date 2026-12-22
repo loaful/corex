@@ -53,7 +53,7 @@ var knownFlockSites = map[string]string{
 	repoModulePath + "/internal/store.indexHubInbox": "hub_inbox",
 	// The first reads of a Hub inbox whose store id is not settled take
 	// inbox.lock to settle it: hub.json and the log's first line alone.
-	"(" + repoModulePath + "/internal/store.Store).HubInboxStoreID": "hub_inbox",
+	"(" + repoModulePath + "/internal/store.Store).hubInboxStoreID": "hub_inbox",
 	"(" + repoModulePath + "/internal/store.Store).LockConsult":     "consult",
 	"(" + repoModulePath + "/internal/store.Store).LockConsultOp":   "consult_op",
 	"(" + repoModulePath + "/internal/store.Paths).lockStateStamp":  "state_stamp",
