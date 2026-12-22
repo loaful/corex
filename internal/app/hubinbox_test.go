@@ -49,8 +49,8 @@ func inboxWorld(t *testing.T) (Env, string) {
 
 // The Operator reads its Hub's inbox from its records alone: after --since,
 // narrowed to one Epic of the Hub (a closed one too) and one kind, at most
-// --limit. An --epic of another Hub is refused, and so is a caller that is
-// no Operator.
+// --limit. The user's background job reads the same. An --epic of another Hub
+// is refused, and so is a caller that is no Reader.
 func TestReadHubInbox(t *testing.T) {
 	e, hub := inboxWorld(t)
 	ctx := context.Background()
@@ -84,8 +84,15 @@ func TestReadHubInbox(t *testing.T) {
 	if _, err := e.ReadHubInbox(ctx, user, HubInboxRequest{Hub: hub, Epic: "session:other"}); !errors.Is(err, ErrRefused) {
 		t.Errorf("another Hub's Epic: %v", err)
 	}
-	if _, err := e.ReadHubInbox(ctx, func(k string) string { return map[string]string{"ME_LANE": "delegated"}[k] }, HubInboxRequest{Hub: hub}); operatorReason(err) != GuardDelegated {
-		t.Errorf("an delegated caller: %v", err)
+	delegated := func(k string) string { return map[string]string{"ME_LANE": "delegated"}[k] }
+	if p, err := e.ReadHubInbox(ctx, delegated, HubInboxRequest{Hub: hub}); err != nil || !equalSeqs(seqs(p), []int64{1, 2, 3}) {
+		t.Errorf("the background job: %v (%v)", seqs(p), err)
+	}
+	session := func(k string) string {
+		return map[string]string{"ME_LANE": "delegated", "CLAUDE_CODE_SESSION_ID": "headless"}[k]
+	}
+	if _, err := e.ReadHubInbox(ctx, session, HubInboxRequest{Hub: hub}); operatorReason(err) != GuardDelegated {
+		t.Errorf("a delegated harness session: %v", err)
 	}
 }
 
