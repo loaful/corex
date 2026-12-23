@@ -529,7 +529,7 @@ func commands() []*cli.Command {
 			Args:  []cli.Arg{a("am", cli.KindAmendID, true, "the amendment, am-<n>")},
 			Flags: []cli.Flag{f("hub", cli.KindDir, "the Hub directory (default: a personal agent's own Hub, else the default Hub)")},
 			Tier:  cli.TierRead, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardReader, Doc: true,
-			Result:   "{am_id, session_id, ..., proposal_sha256, state, intact, base {revision, contract, contract_sha256, contract_sha256_ok, words}, sections: [{section, old, new, changed}], goal, markdown}; sections are GOAL, SCOPE, MODE, BOUNDARIES, DONE WHEN",
+			Result:   "{am_id, session_id, ..., proposal_sha256, state, intact, base {revision, contract, contract_sha256, contract_sha256_ok, words}, sections: [{section, old, new, changed}], goal, markdown}; sections are GOAL, SCOPE, BOUNDARIES, DONE WHEN",
 			Examples: []string{"corex epic amend show am-7", "corex epic amend show am-7 --text"},
 			Run:      epicAmendShow,
 		},
