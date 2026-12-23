@@ -535,8 +535,8 @@ type SectionDiff struct {
 
 // AmendShow is `epic amend show`: the proposal, what became of it, and the
 // structured diff from its base revision: each contract section (GOAL,
-// SCOPE, BOUNDARIES with Reserved, DONE WHEN with its commands in full), the
-// releases, and the words. Goal is the whole new contract, nil when the
+// CONTEXT, SCOPE, BOUNDARIES with Reserved, DONE WHEN with its commands in
+// full), the releases, and the words. Goal is the whole new contract, nil when the
 // proposal carries none.
 type AmendShow struct {
 	AmendView
@@ -546,10 +546,11 @@ type AmendShow struct {
 	Markdown string        `json:"markdown"`
 }
 
-// diffSections are the contract sections a diff shows.
-var diffSections = []string{"GOAL", "SCOPE", "BOUNDARIES", "DONE WHEN"}
+// sectionNames are the sections of a goal contract in its order: those a
+// goal file is parsed into, and those a diff shows.
+var sectionNames = []string{"GOAL", "CONTEXT", "SCOPE", "BOUNDARIES", "DONE WHEN"}
 
-var sectionRe = regexp.MustCompile(`^(GOAL|CONTEXT|SCOPE|BOUNDARIES|DONE WHEN):[ \t]?(.*)$`)
+var sectionRe = regexp.MustCompile(`^(` + strings.Join(sectionNames, "|") + `):[ \t]?(.*)$`)
 
 // contractText is the part of a goal file that is its contract, as
 // make-goal's runner reads it (done_when.py contract_text): the first
@@ -642,7 +643,7 @@ func (e Env) ShowAmendment(getenv func(string) string, hub, am string) (AmendSho
 		out.Goal = &newText
 	}
 	olds, news := contractSections(oldText), contractSections(newText)
-	for _, s := range diffSections {
+	for _, s := range sectionNames {
 		out.Sections = append(out.Sections, SectionDiff{Section: s, Old: olds[s], New: news[s], Changed: olds[s] != news[s]})
 	}
 	out.Markdown = amendMarkdown(out)

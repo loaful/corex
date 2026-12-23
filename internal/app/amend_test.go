@@ -687,12 +687,38 @@ func TestAmendShowHasNoModeSection(t *testing.T) {
 	}
 	want := []SectionDiff{
 		{Section: "GOAL", Old: "ship the cache", New: "ship the cache"},
+		{Section: "CONTEXT"},
 		{Section: "SCOPE", Old: "propose", New: "propose\nMODE: attended", Changed: true},
 		{Section: "BOUNDARIES", Old: "- Reserved: merging to main", New: "- Reserved: merging to main"},
 		{Section: "DONE WHEN", Old: "- `go test ./...`", New: "- `go test ./...`"},
 	}
 	if !slices.Equal(show.Sections, want) {
 		t.Errorf("sections\n got %+v\nwant %+v", show.Sections, want)
+	}
+}
+
+// An amendment that changes only CONTEXT says so: its diff shows the CONTEXT
+// it adds, and every other section as unchanged.
+func TestAmendShowsAContextOnlyChange(t *testing.T) {
+	e, _, _ := amendWorld(t)
+	v2 := strings.NewReplacer("SCOPE:", "CONTEXT:\n- Base: main at 2222222\n\nSCOPE:", "title: v1", "title: v2\nsupersedes: [goal.md]").Replace(amendContract)
+	p := proposeOK(t, e, userEnv, AmendRequest{Goal: []byte(v2), Asked: "start from the new main", OpID: "op-1"})
+	show, err := e.ShowAmendment(userEnv, "", p.AmID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []SectionDiff{
+		{Section: "GOAL", Old: "ship the cache", New: "ship the cache"},
+		{Section: "CONTEXT", New: "- Base: main at 2222222", Changed: true},
+		{Section: "SCOPE", Old: "propose", New: "propose"},
+		{Section: "BOUNDARIES", Old: "- Reserved: merging to main", New: "- Reserved: merging to main"},
+		{Section: "DONE WHEN", Old: "- `go test ./...`", New: "- `go test ./...`"},
+	}
+	if !slices.Equal(show.Sections, want) {
+		t.Errorf("sections\n got %+v\nwant %+v", show.Sections, want)
+	}
+	if shown := "### CONTEXT (changed)\n\nOld:\n\n(none)\n\nNew:\n\n```text\n- Base: main at 2222222\n```\n"; !strings.Contains(show.Markdown, shown) {
+		t.Errorf("the markdown does not show the CONTEXT change:\n%s", show.Markdown)
 	}
 }
 
