@@ -676,7 +676,7 @@ func TestAmendReadsTheFirstContractBlock(t *testing.T) {
 }
 
 // MODE is not a contract section: a `MODE:` line in a goal file is text of the
-// section it stands in, so the diff names no MODE and still shows the line.
+// section it stands in, here SCOPE, and the diff names no MODE.
 func TestAmendShowHasNoModeSection(t *testing.T) {
 	e, _, _ := amendWorld(t)
 	v2 := strings.NewReplacer("SCOPE: propose\n", "SCOPE: propose\nMODE: attended\n", "title: v1", "title: v2\nsupersedes: [goal.md]").Replace(amendContract)
