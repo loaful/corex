@@ -535,9 +535,9 @@ type SectionDiff struct {
 
 // AmendShow is `epic amend show`: the proposal, what became of it, and the
 // structured diff from its base revision: each contract section (GOAL,
-// SCOPE, MODE, BOUNDARIES with Reserved, DONE WHEN with its commands in
-// full), the releases, and the words. Goal is the whole new contract, nil
-// when the proposal carries none.
+// SCOPE, BOUNDARIES with Reserved, DONE WHEN with its commands in full), the
+// releases, and the words. Goal is the whole new contract, nil when the
+// proposal carries none.
 type AmendShow struct {
 	AmendView
 	Base     AmendSide     `json:"base"`
@@ -547,9 +547,9 @@ type AmendShow struct {
 }
 
 // diffSections are the contract sections a diff shows.
-var diffSections = []string{"GOAL", "SCOPE", "MODE", "BOUNDARIES", "DONE WHEN"}
+var diffSections = []string{"GOAL", "SCOPE", "BOUNDARIES", "DONE WHEN"}
 
-var sectionRe = regexp.MustCompile(`^(GOAL|CONTEXT|SCOPE|MODE|BOUNDARIES|DONE WHEN):[ \t]?(.*)$`)
+var sectionRe = regexp.MustCompile(`^(GOAL|CONTEXT|SCOPE|BOUNDARIES|DONE WHEN):[ \t]?(.*)$`)
 
 // contractText is the part of a goal file that is its contract, as
 // make-goal's runner reads it (done_when.py contract_text): the first

@@ -675,6 +675,27 @@ func TestAmendReadsTheFirstContractBlock(t *testing.T) {
 	}
 }
 
+// MODE is not a contract section: a `MODE:` line in a goal file is text of the
+// section it stands in, so the diff names no MODE and still shows the line.
+func TestAmendShowHasNoModeSection(t *testing.T) {
+	e, _, _ := amendWorld(t)
+	v2 := strings.NewReplacer("SCOPE: propose\n", "SCOPE: propose\nMODE: attended\n", "title: v1", "title: v2\nsupersedes: [goal.md]").Replace(amendContract)
+	p := proposeOK(t, e, userEnv, AmendRequest{Goal: []byte(v2), Asked: "stay with me", OpID: "op-1"})
+	show, err := e.ShowAmendment(userEnv, "", p.AmID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []SectionDiff{
+		{Section: "GOAL", Old: "ship the cache", New: "ship the cache"},
+		{Section: "SCOPE", Old: "propose", New: "propose\nMODE: attended", Changed: true},
+		{Section: "BOUNDARIES", Old: "- Reserved: merging to main", New: "- Reserved: merging to main"},
+		{Section: "DONE WHEN", Old: "- `go test ./...`", New: "- `go test ./...`"},
+	}
+	if !slices.Equal(show.Sections, want) {
+		t.Errorf("sections\n got %+v\nwant %+v", show.Sections, want)
+	}
+}
+
 // A revision committed by a run that died before it recorded the outcome
 // stays approved: a later approval that voids its siblings records its
 // approval instead, and approving it again replays its receipt.

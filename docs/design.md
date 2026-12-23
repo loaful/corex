@@ -864,8 +864,8 @@ A session normally has the user present: they see an agent
 stop, so the adapter adds nothing. An Epic's lead changes
 that. It owns a goal and coordinates the session, so it is who to tell: peers
 take to it what they would take to the user, and the watcher wakes it when an
-agent departs. Whether the user stays is the goal contract's to say, not the
-adapter's.
+agent departs. Which decisions the user keeps is the goal contract's to say
+(its `Reserved:` lines), not the adapter's.
 
 Who leads is one fact of the session's policy (`store.SessionPolicy`,
 `leadRuleOf`): `lead_role`, written when `epic open` creates the session
@@ -2949,8 +2949,7 @@ agent that inherited the marker (a scheduled one) keeps it, and its lane
 stays `personal`: the environment never claims personal, and a live adopted
 personal agent whose record is not delegated is not refused as an approver
 (`ResolveApprover`) for an inherited `ME_LANE` alone. The lane is not
-run-goal's decision mode, nor a grant's SCOPE, and the trust, dialog, and
-close gates are unchanged. The private-Rex test (`internal/e2e/lane_test.go`)
+a grant's SCOPE, and the trust, dialog, and close gates are unchanged. The private-Rex test (`internal/e2e/lane_test.go`)
 reads the variable in each pane's tool shell, after stripping it from the
 test's own environment.
 
