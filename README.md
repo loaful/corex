@@ -1071,8 +1071,8 @@ every file, a `.1` before its current file at equal times.
 ## Development
 
 ```bash
-go test ./...                              # includes internal/e2e: scripted agents on a private Rex server and real amq wake
-go test -short ./...                       # skips internal/e2e
+go test -timeout 30m ./...                 # includes internal/e2e: scripted agents on a private Rex server and real amq wake
+go test -timeout 30m -short ./...          # skips internal/e2e
 COREX_LIVE=1 go test ./internal/rex/     # inside a Rex terminal: the rex CLI client against the live server
 ```
 
@@ -1092,6 +1092,10 @@ ported in part from the classifier of
 [herdr-amq-adapter](https://github.com/est7/herdr-amq-adapter) and herdr-projects.
 `docs/design.md` §9 lists every package.
 
+Keep the `-timeout`: `internal/app` alone runs for about 9 minutes on a Mac,
+`-short` included, and longer on a loaded one, and `go test` kills a package
+after 10 minutes by default.
+
 Run one test suite at a time: e2e hooks that exceed their budget under
 several concurrent suites fail the test instead of retrying.
 
@@ -1099,8 +1103,7 @@ several concurrent suites fail the test instead of retrying.
 without the race detector plus `govulncheck` on every push to `main` and every
 pull request. The app tests run there against `amq.Fake`; the few that need
 amq itself, and the Rex end-to-end tests, skip. Before a release run the full
-suite locally against amq too: `COREX_REAL=1 go test -timeout 30m ./...`
-(`internal/app` alone can pass `go test`'s default of 10 minutes).
+suite locally against amq too: `COREX_REAL=1 go test -timeout 30m ./...`.
 
 To release, run the tests, then push an annotated tag whose message body is
 the release notes (`git tag -a vX.Y.Z -F notes.txt`, subject line `vX.Y.Z`).
