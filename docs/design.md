@@ -3095,7 +3095,7 @@ with none, asks the user (or the user reads it in the Hub's inbox). On those wor
    the way. A close that began earlier (its op recorded, or `closing.json`
    written) and did not finish is refused over it too while Rex still shows
    the session, since its kill may have failed; with the session gone it
-   finishes. `--dry-run` runs the same check and previews the
+   finishes. Rex is asked that before the locks too. `--dry-run` runs the same check and previews the
    release as `would.slot_release`.
 2. Under the lifecycle lock, `rex session kill` ends the session first, so a
    kill that fails leaves every agent live with its waker; a session already

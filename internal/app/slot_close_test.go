@@ -12,6 +12,7 @@ import (
 
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/rex"
 	"github.com/loaful/corex/internal/store"
 )
 
@@ -559,5 +560,114 @@ func TestAnUnauthorizedCloseAsksGitSlotNothing(t *testing.T) {
 	}
 	if n := len(stub.calls()); n != asked {
 		t.Fatalf("git-slot was asked %q", stub.calls()[asked:])
+	}
+}
+
+// begunClose is an Epic whose unforced close under op-1 failed to kill the
+// session, and whose worktree has been dirty since.
+func begunClose(t *testing.T) (Env, *gitSlotStub, *fakeTerm, string) {
+	t.Helper()
+	e, stub, session, _ := openedWithSlot(t)
+	term := e.Rex.(*fakeTerm)
+	term.killErr = errors.New("rex went away mid-kill")
+	if _, _, err := closeOf(t, e, session, "op-1"); err == nil {
+		t.Fatal("the close finished despite its kill failing")
+	}
+	term.killErr = nil
+	stub.set(func(s *stubState) { s.Plan, s.Park = "refuse:dirty", "refuse:dirty" })
+	return e, stub, term, session
+}
+
+// An op another close overtook is previewed as its retry is answered: from
+// the closed Epic's tombstone, with nothing asked of Rex.
+func TestAnOvertakenOpIsPreviewedFromTheTombstone(t *testing.T) {
+	e, _, _, session := begunClose(t)
+	if res, _, err := closeWith(t, e, CloseRequest{Session: session, Asked: "close it", OpID: "op-2", Force: true}); err != nil || res["lifecycle_state"] != "closed" {
+		t.Fatalf("the forced close: %v %v", res, err)
+	}
+	down := &goneTerm{Terminal: e.Rex, inspect: func(context.Context) error { return errors.New("rex is down") }}
+	e.Rex, e.RexOn = down, func(string) Terminal { return down }
+	for _, dry := range []bool{true, false} {
+		res, _, err := closeWith(t, e, CloseRequest{Session: session, Asked: "close it", OpID: "op-1", DryRun: dry})
+		if err != nil || res["lifecycle_state"] != "closed" || res["changed"] != false || res["replayed"] != true {
+			t.Fatalf("the overtaken op (dry run %v): %v %v", dry, res, err)
+		}
+	}
+}
+
+// goneTerm is a Terminal whose InspectSession answers inspect's error.
+type goneTerm struct {
+	Terminal
+	inspect func(context.Context) error
+}
+
+func (g *goneTerm) InspectSession(ctx context.Context, _ string) (rex.Session, error) {
+	return rex.Session{}, g.inspect(ctx)
+}
+
+// While a retry waits for Rex to say whether the session is gone, the
+// lifecycle locks are free for every other command and hook.
+func TestARetryWaitsForRexWithNoLockHeld(t *testing.T) {
+	e, _, term, session := begunClose(t)
+	asked, answer := make(chan struct{}), make(chan struct{})
+	slow := &goneTerm{Terminal: term, inspect: func(ctx context.Context) error {
+		close(asked)
+		select {
+		case <-answer:
+		case <-ctx.Done():
+		}
+		return errors.New("rex cannot say")
+	}}
+	e.Rex, e.RexOn = slow, func(string) Terminal { return slow }
+	done := make(chan error, 1)
+	go func() {
+		_, err := e.CloseEpicFor(context.Background(), Operator{}, CloseRequest{Session: session, Asked: "close it", OpID: "op-1"})
+		done <- err
+	}()
+	select {
+	case <-asked:
+	case err := <-done:
+		t.Fatalf("the retry asked Rex nothing: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	unlockEpic, err := e.Store.LockEpicLifecycle(ctx)
+	if err == nil {
+		var unlock func()
+		if unlock, err = e.Store.LockLifecycle(ctx); err == nil {
+			unlock()
+		}
+		unlockEpic()
+	}
+	close(answer)
+	if err != nil {
+		t.Errorf("a lifecycle lock was held while Rex was asked: %v", err)
+	}
+	if err := <-done; !hasReason(err, "worktree_dirty") || len(term.killed) != 0 {
+		t.Errorf("the retry Rex could not answer for: %v, killed %v", err, term.killed)
+	}
+}
+
+// A replay its worktree refuses changes nothing, the Hub that would have
+// admitted it included.
+func TestARefusedReplayRecordsNoHub(t *testing.T) {
+	e, _, term, session := begunClose(t)
+	op, ok, err := e.Store.EpicOp(store.EpicOpClose, "op-1")
+	if err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	op.HubDirs = nil
+	if err := e.Store.PutEpicOp(op); err != nil {
+		t.Fatal(err)
+	}
+	hub := physical(t, t.TempDir())
+	if err := e.Store.PutLink(core.Link{Hub: core.NewHubKey(fakeServer, hub), Epic: core.SessionKey{Server: op.Server, SessionID: session}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := closeWith(t, e, CloseRequest{Session: session, Hub: hub, Asked: "close it", OpID: "op-1"}); !hasReason(err, "worktree_dirty") || len(term.killed) != 0 {
+		t.Fatalf("the replay: %v", err)
+	}
+	if op, _, err := e.Store.EpicOp(store.EpicOpClose, "op-1"); err != nil || len(op.HubDirs) != 0 {
+		t.Fatalf("the refused replay recorded %q (%v)", op.HubDirs, err)
 	}
 }
