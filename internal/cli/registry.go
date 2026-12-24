@@ -686,7 +686,31 @@ func (c *Command) check(in Input, complete bool) error {
 			return err
 		}
 	}
-	return nil
+	return c.checkStdin(in)
+}
+
+// checkStdin refuses an invocation in which more than one value reads stdin
+// (-): the first would take it all, and the others read nothing. --input
+// counts too, also against the values its object sets.
+func (c *Command) checkStdin(in Input) error {
+	var readers []string
+	add := func(name string, k Kind, vals []string) {
+		for _, v := range vals {
+			if v == "-" && k.readsStdin() {
+				readers = append(readers, name)
+			}
+		}
+	}
+	for _, a := range c.Args {
+		add("<"+a.Name+">", a.Kind, in.Args[a.Name])
+	}
+	for _, f := range c.Flags {
+		add("--"+f.Name, f.Kind, in.Flags[f.Name])
+	}
+	if len(readers) < 2 {
+		return nil
+	}
+	return Usage(c, "%s each read stdin (-), and only one can: give the others as text or a file", strings.Join(readers, " and "))
 }
 
 func invalidInput(c *Command, field string, kind Kind, err error) *fault.Error {

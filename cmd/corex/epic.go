@@ -22,9 +22,6 @@ func epicOpen(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if goal == "" && asked == "" {
 		return cli.Result{}, cli.Usage(c.Cmd, "an Epic needs --goal (the contract), --asked (the user's own words), or both")
 	}
-	if goal == "-" && asked == "-" {
-		return cli.Result{}, cli.Usage(c.Cmd, "--goal - and --asked - both read stdin: give one of them as a file or text")
-	}
 	goalFile, goalText, err := epicGoal(goal, c.Stdin)
 	if err != nil {
 		return cli.Result{}, err
@@ -60,18 +57,6 @@ func epicOpened(res app.EpicResult, err error, opID string, personal bool) (cli.
 	return cli.Result{Data: res}, nil
 }
 
-// stdinReaders is how many of values read stdin ("-"): only one of a
-// command's --input and its text flags may.
-func stdinReaders(values ...string) int {
-	n := 0
-	for _, v := range values {
-		if v == "-" {
-			n++
-		}
-	}
-	return n
-}
-
 // epicGoal is the goal contract --goal names: a file's path as given, or
 // with "-" the text piped in on stdin, read to one byte past app.EpicGoalMax
 // so OpenEpicFor refuses an oversized one whole rather than a cut one. Empty
@@ -105,9 +90,6 @@ func readText(v string, stdin io.Reader) (string, error) {
 // else so a missing one is exit 2 anywhere), and, with --expected-seq and --expected-digest (checked as a pair before any caller
 // lookup), only on the published hand-back they name.
 func epicClose(c *cli.Ctx, in cli.Input) (cli.Result, error) {
-	if stdinReaders(in.Str("input"), in.Str("asked")) > 1 {
-		return cli.Result{}, cli.Usage(c.Cmd, "--input - and --asked - both read stdin: give one of them as a file or text")
-	}
 	session := in.Arg("session")
 	asked, err := readText(in.Str("asked"), c.Stdin)
 	if err != nil {
@@ -147,9 +129,6 @@ func epicClose(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 // personal agent of a Hub it is linked to or for the user; what it began is
 // in data even when part of it failed, which exits 7 (partial_start).
 func epicRevive(c *cli.Ctx, in cli.Input) (cli.Result, error) {
-	if stdinReaders(in.Str("input"), in.Str("asked")) > 1 {
-		return cli.Result{}, cli.Usage(c.Cmd, "--input - and --asked - both read stdin: give one of them as a file or text")
-	}
 	asked, err := readText(in.Str("asked"), c.Stdin)
 	if err != nil {
 		return cli.Result{}, err
@@ -281,15 +260,6 @@ func epicShow(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 // narrative and optional Slice progress snapshot. Input validation happens
 // strictly before caller resolution or any disk I/O.
 func epicRefresh(c *cli.Ctx, in cli.Input) (cli.Result, error) {
-	stdinCount := 0
-	for _, flag := range []string{"input", "summary", "progress"} {
-		if in.Str(flag) == "-" {
-			stdinCount++
-		}
-	}
-	if stdinCount > 1 {
-		return cli.Result{}, cli.Usage(c.Cmd, "only one of --input, --summary, and --progress may read stdin (-)")
-	}
 	clearProgress := in.Bool("clear-progress")
 	hasProgress := in.Has("progress")
 	if hasProgress && clearProgress {
