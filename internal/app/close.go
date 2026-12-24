@@ -261,7 +261,7 @@ type slotCheck struct {
 	slot    *EpicSlot
 	release *SlotForecast
 	// gone says Rex showed the Epic's session gone, looked at only when the
-	// slot blocks a close it could still refuse.
+	// slot blocks an unforced close that has begun.
 	gone bool
 }
 
@@ -270,18 +270,18 @@ type slotCheck struct {
 // every hook on the host needs those. It asks only of an Epic the records
 // say c may close (closeTarget, or its own op or tombstone), and only for
 // what uses the answer: git-slot for an unforced close not yet finished and
-// any preview, Rex for that close and its preview alone (heldWorkRefusal).
+// any preview, Rex only once such a close has begun (heldWorkRefusal).
 // closeEpic decides who may close again, under the locks.
 func (e Env) checkWorktree(ctx context.Context, c closer, r CloseRequest, hash string) slotCheck {
 	if r.Force && !r.DryRun {
 		return slotCheck{}
 	}
-	epic, asks, closed := e.closingNow(c, r, hash)
+	epic, asks, begun := e.closingNow(c, r, hash)
 	if !asks {
 		return slotCheck{}
 	}
 	w := e.checkSlots(ctx, epic.SessionID)
-	if w.blocks() && !closed && !r.Force {
+	if w.blocks() && begun && !r.Force {
 		w.gone = e.sessionGone(ctx, epic)
 	}
 	return w
@@ -305,10 +305,12 @@ const sessionGoneFor = 5 * time.Second
 
 // closingNow is the Epic the records let c make the close r of, when its
 // worktree is to be asked about (asks): not when the close is done already,
-// by this op or another (closed), unless a preview shows what is left. A
-// record that cannot be read asks nothing: the close meets the same error
-// under its locks.
-func (e Env) closingNow(c closer, r CloseRequest, hash string) (epic core.SessionKey, asks, closed bool) {
+// by this op or another, unless a preview shows what is left. begun says a
+// close of it got as far as its record or its fence and is not done; one that
+// begins after this look is not seen, and its worktree still refuses. A
+// record that cannot be read asks nothing, and a fence that cannot be read is
+// no begun close: the close meets the same error under its locks.
+func (e Env) closingNow(c closer, r CloseRequest, hash string) (epic core.SessionKey, asks, begun bool) {
 	var op store.EpicOpRecord
 	replay := false
 	if r.OpID != "" {
@@ -321,17 +323,21 @@ func (e Env) closingNow(c closer, r CloseRequest, hash string) (epic core.Sessio
 	if err != nil {
 		return epic, false, false
 	}
-	closed = ok && lc.State == store.EpicClosed || replay && op.State == store.EpicClosed
+	closed := ok && lc.State == store.EpicClosed
 	switch {
 	case replay:
+		closed = closed || op.State == store.EpicClosed
 		_, err := e.replayHub(c, op)
 		return core.SessionKey{Server: op.Server, SessionID: op.SessionID},
-			err == nil && opHashMatches(op, hash) && (r.DryRun || !closed), closed
+			err == nil && opHashMatches(op, hash) && (r.DryRun || !closed), !closed
 	case closed:
-		return core.SessionKey{Server: lc.Server, SessionID: r.Session}, r.DryRun && c.owns(lc), closed
+		return core.SessionKey{Server: lc.Server, SessionID: r.Session}, r.DryRun && c.owns(lc), false
 	}
-	epic, err = e.closeTarget(c, r.Session)
-	return epic, err == nil, false
+	if epic, err = e.closeTarget(c, r.Session); err != nil {
+		return epic, false, false
+	}
+	_, begun, err = e.Store.ClosingOf(epic.SessionID)
+	return epic, true, begun && err == nil
 }
 
 // checkSlots is the slotCheck of the Epic session: of its open slot, or,

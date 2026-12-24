@@ -596,34 +596,53 @@ func TestAnOvertakenOpIsPreviewedFromTheTombstone(t *testing.T) {
 	}
 }
 
-// A preview asks Rex whether the session is gone only when the answer could
-// refuse it: not of an Epic already closed, by whichever op, nor under
-// --force. It still says what became of the slot.
-func TestAPreviewNothingCanRefuseAsksRexNothing(t *testing.T) {
+// quietRex is e with a Rex that fails the test when it is asked for a
+// session.
+func quietRex(t *testing.T, e Env) Env {
+	quiet := &goneTerm{Terminal: e.Rex, inspect: func(context.Context) error {
+		t.Error("Rex was asked for the session")
+		return errors.New("rex is down")
+	}}
+	e.Rex, e.RexOn = quiet, func(string) Terminal { return quiet }
+	return e
+}
+
+// Rex is asked whether the session is gone only when the answer could let a
+// close through: not for one that has not begun, which the worktree refuses
+// either way, nor for a preview under --force or of an Epic already closed,
+// by whichever op, which nothing refuses and which still says what became of
+// the slot.
+func TestRexIsAskedOnlyOfACloseThatHasBegun(t *testing.T) {
+	first, stub, session, _ := openedWithSlot(t)
+	stub.set(func(s *stubState) { s.Plan, s.Park = "refuse:dirty", "refuse:dirty" })
+	for _, opID := range []string{"", "op-1"} {
+		for _, dry := range []bool{true, false} {
+			r := CloseRequest{Session: session, Asked: "close it", OpID: opID, DryRun: dry}
+			if _, _, err := closeWith(t, quietRex(t, first), r); !hasReason(err, "worktree_dirty") {
+				t.Errorf("a first close under op id %q (dry run %v): %v", opID, dry, err)
+			}
+		}
+	}
+
 	e, _, _, session := begunClose(t)
 	forced := CloseRequest{Session: session, Asked: "close it", OpID: "op-2", Force: true}
-	preview := func(e Env, r CloseRequest) {
+	preview := func(r CloseRequest) {
 		t.Helper()
-		quiet := &goneTerm{Terminal: e.Rex, inspect: func(context.Context) error {
-			t.Errorf("the preview under op id %q (forced %v) asked Rex for the session", r.OpID, r.Force)
-			return errors.New("rex is down")
-		}}
-		e.Rex, e.RexOn = quiet, func(string) Terminal { return quiet }
 		r.DryRun = true
-		res, _, err := closeWith(t, e, r)
+		res, _, err := closeWith(t, quietRex(t, e), r)
 		would, _ := res["would"].(map[string]any)
 		rel, _ := would["slot_release"].(map[string]any)
 		if err != nil || rel["outcome"] != "kept" || rel["reason"] != "dirty" {
 			t.Errorf("the preview under op id %q (forced %v): %v %v", r.OpID, r.Force, res, err)
 		}
 	}
-	preview(e, forced)
+	preview(forced)
 	if _, _, err := closeWith(t, e, forced); err != nil {
 		t.Fatal(err)
 	}
-	preview(e, forced)
+	preview(forced)
 	for _, opID := range []string{"", "op-1", "op-other"} {
-		preview(e, CloseRequest{Session: session, Asked: "close it", OpID: opID})
+		preview(CloseRequest{Session: session, Asked: "close it", OpID: opID})
 	}
 }
 
