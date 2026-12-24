@@ -646,16 +646,19 @@ func worktreeStat(ctx context.Context, repo *safegit.View, base string, more []s
 	return s, nil
 }
 
-// cutText is the first at most max bytes of s, never ending inside a UTF-8
-// character. A patch may hold bytes that are no UTF-8 at all: only the
-// character at the cut is looked at, so such bytes cost nothing more.
+// cutText is the first max bytes of s, less the start of a UTF-8 character
+// the cut would split. A patch may hold bytes that are no UTF-8 at all; they
+// split nothing, and are cut at max.
 func cutText(s string, max int) string {
 	if len(s) <= max {
 		return s
 	}
-	for n := max; n >= 0 && n > max-utf8.UTFMax; n-- {
+	for n := max - 1; n >= 0 && n > max-utf8.UTFMax; n-- {
 		if utf8.RuneStart(s[n]) {
-			return s[:n]
+			if _, size := utf8.DecodeRuneInString(s[n:]); n+size > max {
+				return s[:n]
+			}
+			break
 		}
 	}
 	return s[:max]

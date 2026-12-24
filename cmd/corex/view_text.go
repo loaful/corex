@@ -31,29 +31,32 @@ func when(t time.Time) string {
 }
 
 // body prints an agent's text under pad, its lines and their indentation
-// kept, no control in it reaching the terminal, and returns how many lines
-// the bounds left out.
-func body(w io.Writer, pad, text string) (left int) {
+// kept, no control in it reaching the terminal; when a bound left some of it
+// out, a last line says what, and all is the command that prints it whole.
+func body(w io.Writer, pad, text, all string) {
 	lines := strings.Split(strings.Trim(strings.ReplaceAll(text, "\r\n", "\n"), "\n"), "\n")
-	for i, ln := range lines {
-		if i == bodyLines {
-			return len(lines) - i
-		}
+	var left []string
+	if n := len(lines) - bodyLines; n > 0 {
+		lines, left = lines[:bodyLines], append(left, fmt.Sprintf("%d more line(s)", n))
+	}
+	cut := 0
+	for _, ln := range lines {
 		ln = out.Visible(strings.ReplaceAll(ln, "\t", "    "))
 		if utf8.RuneCountInString(ln) > bodyWidth {
-			ln = string([]rune(ln)[:bodyWidth]) + "…"
+			ln, cut = string([]rune(ln)[:bodyWidth])+"…", cut+1
 		}
 		fmt.Fprintln(w, strings.TrimRight(pad+ln, " "))
 	}
-	return 0
-}
-
-// more says what body or a table left out, and the command that shows it.
-func more(w io.Writer, pad string, left int, what, cmd string) {
-	if left > 0 {
-		fmt.Fprintf(w, "%s… %d more %s: %s\n", pad, left, what, cmd)
+	if cut > 0 {
+		left = append(left, fmt.Sprintf("%d long line(s) cut", cut))
+	}
+	if len(left) > 0 {
+		more(w, pad, strings.Join(left, ", "), all)
 	}
 }
+
+// more says what a view left out, and the command that shows it.
+func more(w io.Writer, pad, left, cmd string) { fmt.Fprintf(w, "%s… %s: %s\n", pad, left, cmd) }
 
 // table prints rows under a title and a header, each cell already clean.
 func table(w io.Writer, title, header string, rows []string) error {
@@ -71,10 +74,17 @@ func row(cells ...string) string { return strings.Join(cells, "\t") }
 // sessionText is epic show for a person: what the Epic is and how far, the
 // lead's narrative, its Slices, who is in it, what is owed, its newest mail,
 // what the view does not cover, and last the hand-back's first lines. The
-// JSON and --fields keep every field and value.
-func sessionText(v app.SessionView) func(io.Writer) error {
+// JSON and --fields keep every field and value. hub and personal are the
+// --hub and --personal it was read with: the commands it names need them too.
+func sessionText(v app.SessionView, hub, personal string) func(io.Writer) error {
 	return func(w io.Writer) error {
 		show := "corex epic show " + cell(v.Session.SessionID, 64)
+		if hub != "" {
+			show += " --hub " + quoted(hub)
+		}
+		if personal != "" {
+			show += " --personal " + quoted(personal)
+		}
 		name, state, dir := v.Session.Epic, "-", ""
 		if lc := v.Lifecycle; lc != nil {
 			state, dir = cell(lc.State, 20), lc.Dir
@@ -95,7 +105,7 @@ func sessionText(v app.SessionView) func(io.Writer) error {
 		fmt.Fprintf(w, "as of: %s\n", when(v.AsOf.At))
 		if n := v.Narrative; n != nil {
 			fmt.Fprintf(w, "\nNarrative (%s):\n", when(n.At))
-			more(w, "  ", body(w, "  ", n.Text), "line(s)", show+" --fields narrative")
+			body(w, "  ", n.Text, show+" --fields narrative")
 		}
 		if err := slicesText(w, v.Progress); err != nil {
 			return err
@@ -125,7 +135,7 @@ func sessionText(v app.SessionView) func(io.Writer) error {
 				fmt.Fprintf(w, "  artifacts: %d (corex epic artifacts %s)\n", n, cell(v.Session.SessionID, 64))
 			}
 			fmt.Fprintln(w)
-			more(w, "  ", body(w, "  ", h.Body), "line(s)", show+" --fields hand_back")
+			body(w, "  ", h.Body, show+" --fields hand_back")
 		}
 		return nil
 	}
@@ -194,7 +204,9 @@ func mailText(w io.Writer, mail []app.ViewMessage, show string) error {
 	if err := table(w, "Recent mail", "AT\tFROM\tTO\tKIND\tSUBJECT\tMESSAGE", rows); err != nil {
 		return err
 	}
-	more(w, "  ", len(mail)-len(rows), "message(s)", show+" --fields activity")
+	if n := len(mail) - len(rows); n > 0 {
+		more(w, "  ", fmt.Sprintf("%d more message(s)", n), show+" --fields activity")
+	}
 	return nil
 }
 
@@ -210,17 +222,14 @@ func inboxText(p app.HubInboxPage) func(io.Writer) error {
 			if i > 0 {
 				fmt.Fprintln(w)
 			}
-			epic := cell(e.Epic, 64)
-			fmt.Fprintf(w, "#%d  %s  %s  %s  by %s\n", e.Seq, when(e.At), inboxKind(e), epic, cell(string(e.By), 40))
+			fmt.Fprintf(w, "#%d  %s  %s  %s  by %s\n", e.Seq, when(e.At), inboxKind(e), cell(e.Epic, 64), cell(string(e.By), 40))
 			if e.Subject != "" {
 				fmt.Fprintf(w, "  subject: %s\n", cell(e.Subject, 160))
 			}
-			all := "corex hub inbox --hub " + quoted(p.Hub) + " --since " + fmt.Sprint(e.Seq-1) + " --limit 1 --json"
-			if e.Kind == store.InboxHandBack {
-				all = "corex epic show " + epic + " --fields hand_back"
-			}
 			if strings.TrimSpace(e.Body) != "" {
-				more(w, "  ", body(w, "  ", e.Body), "line(s)", all)
+				// The entry itself, by its number: the Epic's own view holds
+				// its latest hand-back, which may be another one.
+				body(w, "  ", e.Body, fmt.Sprintf("corex hub inbox --hub %s --since %d --limit 1 --json", quoted(p.Hub), e.Seq-1))
 			}
 		}
 		fmt.Fprintf(w, "\nhub: %s\nstore: %s\n\n", whole(p.Hub), cell(p.StoreID, 80))
@@ -291,7 +300,7 @@ func amendsText(items []app.AmendView) func(io.Writer) error {
 			show := "corex epic amend show " + cell(a.AmID, 20) + " --hub " + quoted(a.HubDir)
 			if strings.TrimSpace(a.Words) != "" {
 				fmt.Fprintln(w, "  words:")
-				more(w, "    ", body(w, "    ", a.Words), "line(s)", show)
+				body(w, "    ", a.Words, show)
 			}
 			fmt.Fprintf(w, "  diff: %s\n", show)
 		}
@@ -300,4 +309,4 @@ func amendsText(items []app.AmendView) func(io.Writer) error {
 }
 
 // quoted is s as one shell word on one inert line.
-func quoted(s string) string { return whole("'" + strings.ReplaceAll(s, "'", `'\''`) + "'") }
+func quoted(s string) string { return whole(shellWord(s)) }
