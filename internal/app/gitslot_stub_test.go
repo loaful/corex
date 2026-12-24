@@ -60,6 +60,10 @@ type stubState struct {
 	// the stub's directory, then refuses like "refuse:" once the file "go"
 	// exists there (a late answer).
 	Park string `json:"park"`
+	// Plan is what a park's --dry-run says, apart from Park, so a test can
+	// change the slot between a close's check and its release: "" would
+	// release; "refuse:<code>" refuses; "die" exits with no envelope.
+	Plan string `json:"plan"`
 	// Version: "" answers; "die" exits with no envelope.
 	Version string `json:"version"`
 }
@@ -216,7 +220,10 @@ func runGitSlotStub(dir string, args []string) int {
 		if s.State == "broken" {
 			return out(5, stubEnvelope(false, 5, false, nil, "slot_broken", args[1]+" is broken", nil))
 		}
-		mode := st.Park
+		mode, dry := st.Park, slices.Contains(args, "--dry-run")
+		if dry {
+			mode = st.Plan
+		}
 		if mode == "die" {
 			return 1
 		}
@@ -233,6 +240,9 @@ func runGitSlotStub(dir string, args []string) int {
 			return out(5, stubEnvelope(false, 5, false, nil, code, args[1]+" refused: "+code, map[string]any{"branch": s.Branch}))
 		}
 		branch := s.Branch
+		if dry {
+			return out(0, stubEnvelope(true, 0, true, map[string]any{"slot": s.N, "slot_id": args[1], "path": s.Path, "state": "attached", "branch": branch, "released": false, "changed": true, "dry_run": true}, "", "", nil))
+		}
 		s.State, s.Branch, s.Lease = "free", "", ""
 		save()
 		data := map[string]any{"slot": s.N, "slot_id": args[1], "path": s.Path, "state": "attached", "branch": branch, "released": true, "changed": true}
@@ -320,11 +330,12 @@ func (s *gitSlotStub) calls() []string {
 	return out
 }
 
-// verbs are the calls whose command is verb.
+// verbs are the calls whose command is verb, the dry runs, which change
+// nothing, left out.
 func (s *gitSlotStub) verbs(verb string) []string {
 	var out []string
 	for _, c := range s.calls() {
-		if c == verb || strings.HasPrefix(c, verb+" ") {
+		if (c == verb || strings.HasPrefix(c, verb+" ")) && !strings.HasSuffix(c, " --dry-run") {
 			out = append(out, c)
 		}
 	}

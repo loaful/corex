@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,8 @@ import (
 	"time"
 
 	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/store"
 )
 
 // Closing an Epic gives its worktree slot back to git-slot under the lease
@@ -35,9 +38,15 @@ func openedWithSlot(t *testing.T) (Env, *gitSlotStub, string, stubSlot) {
 // caller reads its JSON, with its `slot`.
 func closeOf(t *testing.T, e Env, session, opID string) (map[string]any, map[string]any, error) {
 	t.Helper()
+	return closeWith(t, e, CloseRequest{Session: session, Asked: "close it", OpID: opID})
+}
+
+// closeWith is closeOf for any request.
+func closeWith(t *testing.T, e Env, r CloseRequest) (map[string]any, map[string]any, error) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	res, err := e.CloseEpicFor(ctx, Operator{}, CloseRequest{Session: session, Asked: "close it", OpID: opID})
+	res, err := e.CloseEpicFor(ctx, Operator{}, r)
 	b, _ := json.Marshal(res)
 	var m map[string]any
 	if json.Unmarshal(b, &m) != nil {
@@ -349,5 +358,117 @@ func TestACloseNeverTakesASlotByItsBoundOpAlone(t *testing.T) {
 	}
 	if listed := listedSlots(t, e); len(listed) != 1 {
 		t.Fatalf("listed %+v", listed)
+	}
+}
+
+// A close asks git-slot how the release of the Epic's worktree would go
+// before it ends anything: one git-slot would refuse, or does not answer
+// for, refuses the close, previewed or not, with the Epic running, nothing
+// recorded, and the same op id good for the close that follows. --force
+// closes over it, and the slot stays, listed, with its work.
+func TestACloseChecksItsWorktreeBeforeItEndsTheEpic(t *testing.T) {
+	for _, c := range []struct {
+		plan, reason string
+		outcome      string
+		retryable    bool
+	}{
+		{"refuse:dirty", "worktree_dirty", "kept", false},
+		{"refuse:unpushed_commits", "worktree_unpushed_commits", "kept", false},
+		{"refuse:git_failed", "worktree_git_failed", "uncertain", false},
+		{"die", "worktree_unchecked", "uncertain", true},
+	} {
+		t.Run(c.plan, func(t *testing.T) {
+			e, stub, session, held := openedWithSlot(t)
+			term := e.Rex.(*fakeTerm)
+			stub.set(func(s *stubState) { s.Plan = c.plan })
+			r := CloseRequest{Session: session, Asked: "close it", OpID: "op-close"}
+			for _, dry := range []bool{true, false} {
+				r.DryRun = dry
+				_, _, err := closeWith(t, e, r)
+				f, ok := fault.As(err)
+				if !ok || f.Code != fault.Conflict || !hasReason(err, c.reason) || f.Retryable() != c.retryable || !errors.Is(err, ErrRefused) ||
+					f.Details["path"] != held.Path || !strings.Contains(f.Hint, "--force") {
+					t.Fatalf("the close (dry run %v): %+v", dry, f)
+				}
+			}
+			lc, _, err := e.Store.EpicLifecycle(session)
+			if err != nil || lc.State == store.EpicClosed || len(term.killed) != 0 || len(parksOf(stub)) != 0 {
+				t.Fatalf("a refused close: lifecycle %+v %v, killed %v, parks %q", lc, err, term.killed, parksOf(stub))
+			}
+			if _, found, err := e.Store.EpicOp(store.EpicOpClose, "op-close"); found || err != nil {
+				t.Fatalf("a refused close was recorded: %v %v", found, err)
+			}
+			if _, fenced, err := e.Store.ClosingOf(session); fenced || err != nil {
+				t.Fatalf("a refused close fenced the grant: %v %v", fenced, err)
+			}
+
+			r.Force, r.DryRun = true, true
+			res, _, err := closeWith(t, e, r)
+			would, _ := res["would"].(map[string]any)
+			release, _ := would["slot_release"].(map[string]any)
+			if err != nil || release["outcome"] != c.outcome || would["slot"] == nil || len(term.killed) != 0 {
+				t.Fatalf("the forced close, previewed: %v %v", res, err)
+			}
+			stub.set(func(s *stubState) { s.Park = c.plan })
+			r.DryRun = false
+			res, slot, err := closeWith(t, e, r)
+			if err != nil || res["lifecycle_state"] != "closed" || slot == nil || slot["state"] != c.outcome || len(term.killed) != 1 {
+				t.Fatalf("the forced close: %v %v", res, err)
+			}
+			if a := stub.attached(); len(a) != 1 || a[0].Lease != held.Lease || len(listedSlots(t, e)) != 1 {
+				t.Fatalf("the slot: %+v, listed %+v", a, listedSlots(t, e))
+			}
+		})
+	}
+}
+
+// The refusal counts what is in the worktree, as epic diff lists it, and so
+// does the preview of a forced close; a clean one previews its release.
+func TestACloseCountsWhatItsWorktreeHolds(t *testing.T) {
+	e, stub, session, _ := keptSlotWorld(t)
+	stub.set(func(s *stubState) { s.Plan = "refuse:dirty" })
+	r := CloseRequest{Session: session, Asked: "close it", DryRun: true}
+	_, _, err := closeWith(t, e, r)
+	f, _ := fault.As(err)
+	if f == nil || f.Details["dirty"] != 2 || f.Details["unpushed"] != 1 || f.NextAction != "corex epic diff "+session {
+		t.Fatalf("the refusal: %+v", f)
+	}
+	r.Force = true
+	res, _, err := closeWith(t, e, r)
+	would, _ := res["would"].(map[string]any)
+	slot, _ := would["slot"].(map[string]any)
+	wt, _ := slot["worktree"].(map[string]any)
+	release, _ := would["slot_release"].(map[string]any)
+	if err != nil || wt["dirty"] != float64(2) || wt["unpushed"] != float64(1) || release["reason"] != "dirty" {
+		t.Fatalf("the preview: %v %v", res, err)
+	}
+	stub.set(func(s *stubState) { s.Plan = "" })
+	r.Force = false
+	res, _, err = closeWith(t, e, r)
+	would, _ = res["would"].(map[string]any)
+	release, _ = would["slot_release"].(map[string]any)
+	if err != nil || release["outcome"] != "released" {
+		t.Fatalf("the preview of a clean one: %v %v", res, err)
+	}
+}
+
+// A close that ended the session and died finishes on its retry, with or
+// without its op id, whatever its worktree holds by then: no agent is left
+// to settle it.
+func TestAFencedCloseFinishesOverItsWorktree(t *testing.T) {
+	for _, opID := range []string{"", "op-close"} {
+		t.Run("op="+opID, func(t *testing.T) {
+			e, stub, session, _ := openedWithSlot(t)
+			term := e.Rex.(*fakeTerm)
+			term.killErr = errors.New("rex went away mid-kill")
+			if _, _, err := closeOf(t, e, session, opID); err == nil {
+				t.Fatal("the close finished despite its kill failing")
+			}
+			term.killErr = nil
+			stub.set(func(s *stubState) { s.Plan, s.Park = "refuse:dirty", "refuse:dirty" })
+			if res, slot, err := closeOf(t, e, session, opID); err != nil || res["lifecycle_state"] != "closed" || slot == nil || slot["state"] != "kept" {
+				t.Fatalf("the retry: %v %v", res, err)
+			}
+		})
 	}
 }
