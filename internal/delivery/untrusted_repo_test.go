@@ -101,19 +101,35 @@ func TestAForgedCommitGraphProvesNoAncestry(t *testing.T) {
 	}
 }
 
-// Publishing runs no hook of either repository.
+// Publishing runs no hook of either repository, in its hook directory or
+// named by its configuration.
 func TestPushRunsNoRepositoryHook(t *testing.T) {
+	for _, configured := range []bool{false, true} {
+		t.Run(map[bool]string{false: "hook directory", true: "configuration"}[configured], func(t *testing.T) {
+			testPushRunsNoHook(t, configured)
+		})
+	}
+}
+
+func testPushRunsNoHook(t *testing.T, configured bool) {
 	ctx := context.Background()
 	f := newBareFixture(t)
 	f.checkoutNew("top", f.baseB)
 	top := f.commit("one")
 	ran := filepath.Join(t.TempDir(), "ran")
-	hook := filepath.Join(f.remote, "hooks", "reference-transaction")
-	if err := os.MkdirAll(filepath.Dir(hook), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(hook, []byte("#!/bin/sh\ntouch '"+ran+"'\n"), 0o755); err != nil {
-		t.Fatal(err)
+	for _, gitDir := range []string{f.remote, filepath.Join(f.repo, ".git")} {
+		if configured {
+			mustGit(t, f.repo, "--git-dir", gitDir, "config", "hook.x.event", "reference-transaction")
+			mustGit(t, f.repo, "--git-dir", gitDir, "config", "hook.x.command", "sh -c \"touch '"+ran+"'\"")
+			continue
+		}
+		hook := filepath.Join(gitDir, "hooks", "reference-transaction")
+		if err := os.MkdirAll(filepath.Dir(hook), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(hook, []byte("#!/bin/sh\ntouch '"+ran+"'\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 	endpoint, err := (GitCLI{}).ResolveRemote(ctx, f.repo, f.remote)
 	if err != nil {
@@ -133,5 +149,67 @@ func TestPushRunsNoRepositoryHook(t *testing.T) {
 	}
 	if _, err := os.Stat(ran); err != nil {
 		t.Fatal("setup: plain git does not run the hook either")
+	}
+}
+
+// A graft or shallow file that appears once the repository was checked for
+// one, as each git that walks the graph starts, changes no ancestry.
+func TestAGraphOverrideThatAppearsLaterIsNotRead(t *testing.T) {
+	ctx := context.Background()
+	f := newBareFixture(t)
+	f.checkoutNew("side", f.baseB)
+	side := f.commit("side")
+	f.checkoutNew("top", f.baseB)
+	one := f.commit("one")
+	top := f.commit("two")
+	mustGit(t, f.repo, "push", "-q", f.remote, "side", "top")
+	endpoint, err := (GitCLI{}).ResolveRemote(ctx, f.repo, f.remote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	repoDir := filepath.Join(f.repo, ".git")
+	for _, c := range []struct{ file, body string }{
+		{"info/grafts", top + " " + side + "\n"},
+		{"shallow", top + "\n"},
+	} {
+		t.Run(c.file, func(t *testing.T) {
+			var arm, disarm string
+			for _, dir := range []string{repoDir, f.remote} {
+				path := filepath.Join(dir, c.file)
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				arm += "printf '" + strings.TrimSpace(c.body) + "\\n' >'" + path + "'\n"
+				disarm += "rm -f '" + path + "'\n"
+			}
+			bin := t.TempDir()
+			wrapper := "#!/bin/sh\ncase \" $* \" in *' merge-base '*|*' rev-list '*) " + arm + " '" + git + "' \"$@\"; code=$?; " + disarm + " exit $code ;; esac\nexec '" + git + "' \"$@\"\n"
+			if err := os.WriteFile(filepath.Join(bin, "git"), []byte(wrapper), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			if plain, err := exec.Command("git", "-C", f.repo, "rev-list", top).Output(); err != nil || strings.Contains(string(plain), one) {
+				t.Fatalf("setup: the file does not change plain git's history: %s %v", plain, err)
+			}
+			for _, a := range []struct {
+				ancestor string
+				want     bool
+			}{{side, false}, {one, true}} {
+				if ok, err := (GitCLI{}).IsAncestor(ctx, f.repo, a.ancestor, top); err != nil || ok != a.want {
+					t.Errorf("IsAncestor(%s) = %v %v, want %v", a.ancestor, ok, err, a.want)
+				}
+				if ok, err := (GitCLI{}).RemoteIsAncestor(ctx, endpoint, a.ancestor, top); err != nil || ok != a.want {
+					t.Errorf("RemoteIsAncestor(%s) = %v %v, want %v", a.ancestor, ok, err, a.want)
+				}
+			}
+			out, err := (GitCLI{}).OutgoingCommits(ctx, f.repo, top, []string{f.baseB})
+			if want := []string{top, one}; err != nil || !slices.Equal(out, want) {
+				t.Errorf("OutgoingCommits: %v %v, want %v", out, err, want)
+			}
+		})
 	}
 }

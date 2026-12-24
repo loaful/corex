@@ -9,11 +9,11 @@
 //
 // Command is enough for plumbing that reads objects, refs, and paths: what
 // it can still run is a fixed list, turned off by name. Everything that
-// reads the work tree or talks to a remote runs in a View, where the
-// repository's configuration is not read at all: names that select a
-// program there are the repository's to invent, so no list of them is
-// complete. The user's own (global and system) configuration applies in
-// both.
+// reads the work tree, writes a ref, or talks to a remote runs in a View,
+// where the repository's configuration is not read at all: names that
+// select a program there are the repository's to invent (a filter's, a
+// configured hook's), so no list of them is complete. The user's own
+// (global and system) configuration applies in both.
 package safegit
 
 import (
@@ -51,11 +51,12 @@ var repoVars = []string{
 }
 
 // fixedVars are set for every git: its messages in English, no question on
-// the terminal, no optional write to the index, no replace refs, and no
-// fetch of a partial clone's missing object, which would run the
+// the terminal, no optional write to the index, no grafts or replace refs,
+// and no fetch of a partial clone's missing object, which would run the
 // repository's remote.
 var fixedVars = []string{
 	"LC_ALL=C",
+	"GIT_GRAFT_FILE=",
 	"GIT_NO_LAZY_FETCH=1",
 	"GIT_NO_REPLACE_OBJECTS=1",
 	"GIT_OPTIONAL_LOCKS=0",
@@ -67,8 +68,8 @@ var fixedVars = []string{
 // every protocol.* setting; a user who set it keeps their own.
 const protocols = "GIT_ALLOW_PROTOCOL=file:git:http:https:ssh"
 
-// fixedArgs turn off what a repository can make plumbing run (hooks,
-// fsmonitor) or believe (a commit-graph, an untracked cache).
+// fixedArgs turn off what a repository can make plumbing run (the hooks in
+// its hook directory, fsmonitor) or believe (a commit-graph, an untracked cache).
 var fixedArgs = []string{
 	"--no-pager",
 	"--no-replace-objects",
@@ -79,8 +80,8 @@ var fixedArgs = []string{
 }
 
 // Command is git with args, for plumbing that reads objects, refs, and
-// paths, or writes objects and refs. Commands that read the work tree, show
-// commits, or talk to a remote need a View.
+// paths, or writes objects. Commands that read the work tree, write a ref,
+// show commits, or talk to a remote need a View.
 func Command(ctx context.Context, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, "git", slices.Concat(fixedArgs, args)...)
 	cmd.Env = environ(os.Environ())
@@ -111,62 +112,140 @@ func environ(base []string) []string {
 // the configuration left out. Nothing in it is racy: the repository's
 // configuration can change, and git does not read it.
 type View struct {
-	// Top is the physical top level of the work tree.
+	// Top is the physical top level of the work tree; "" for a bare
+	// repository.
 	Top    string
 	dir    string
 	gitDir string
 	common string // the private common directory
 }
 
+// ErrNoWorkTree is Git's own answer that a directory is in no work tree.
+var ErrNoWorkTree = errors.New("not in a git work tree")
+
+// TopLevel is the physical top level of the work tree dir is in: the
+// directory whose .git leads to the repository git finds from dir. The
+// repository's core.worktree, which names any directory it likes, does not
+// move it.
+func TopLevel(ctx context.Context, dir string) (string, error) {
+	r, err := discover(ctx, dir)
+	return r.top, err
+}
+
+type repository struct{ top, gitDir, common string }
+
+func discover(ctx context.Context, dir string) (repository, error) {
+	out, err := output(Command(ctx, "-C", dir, "rev-parse", "--path-format=absolute", "--is-inside-git-dir", "--git-dir", "--git-common-dir"))
+	if err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) && ee.ExitCode() == 128 && strings.Contains(err.Error(), "not a git repository") {
+			err = fmt.Errorf("%w: %w", ErrNoWorkTree, err)
+		}
+		return repository{}, fmt.Errorf("find the repository of %s: %w", dir, err)
+	}
+	lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
+	if len(lines) != 3 {
+		return repository{}, fmt.Errorf("find the repository of %s: git answered %q", dir, out)
+	}
+	r := repository{gitDir: lines[1], common: lines[2]}
+	if lines[0] == "true" {
+		return repository{}, fmt.Errorf("find the work tree of %s: %w: it is inside %s", dir, ErrNoWorkTree, r.gitDir)
+	}
+	git, err := os.Stat(r.gitDir)
+	if err != nil {
+		return repository{}, fmt.Errorf("find the repository of %s: %w", dir, err)
+	}
+	top, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return repository{}, fmt.Errorf("find the work tree of %s: %w", dir, err)
+	}
+	if top, err = filepath.Abs(top); err != nil {
+		return repository{}, err
+	}
+	for ; ; top = filepath.Dir(top) {
+		if fi, err := os.Stat(linked(top)); err == nil && os.SameFile(fi, git) {
+			r.top = top
+			return r, nil
+		}
+		if top == filepath.Dir(top) {
+			return repository{}, fmt.Errorf("find the work tree of %s: %w: no .git above it leads to %s", dir, ErrNoWorkTree, r.gitDir)
+		}
+	}
+}
+
+// linked is the git directory top's .git is, or names when it is a file (a
+// linked worktree's, a submodule's).
+func linked(top string) string {
+	path := filepath.Join(top, ".git")
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return path
+	}
+	name, ok := strings.CutPrefix(strings.TrimRight(string(b), "\r\n"), "gitdir: ")
+	if ok && !filepath.IsAbs(name) {
+		return filepath.Join(top, name)
+	}
+	return name
+}
+
 // Open makes a View of the repository whose work tree dir is in.
 func Open(ctx context.Context, dir string) (*View, error) {
-	out, err := output(Command(ctx, "-C", dir, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir"))
+	r, err := discover(ctx, dir)
 	if err != nil {
-		return nil, fmt.Errorf("find the repository of %s: %w", dir, err)
+		return nil, err
 	}
-	paths := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
-	if len(paths) != 3 {
-		return nil, fmt.Errorf("find the repository of %s: git answered %q", dir, out)
-	}
-	v := &View{dir: dir, gitDir: paths[1]}
-	if v.Top, err = filepath.EvalSymlinks(paths[0]); err != nil {
-		return nil, fmt.Errorf("find the repository of %s: %w", dir, err)
-	}
+	return view(ctx, &View{Top: r.top, dir: dir, gitDir: r.gitDir}, r.common, "")
+}
+
+// OpenBare makes a View of the bare repository gitDir, whose refs it can
+// write: a ref is locked and changed where it is.
+func OpenBare(ctx context.Context, gitDir string) (*View, error) {
+	return view(ctx, &View{gitDir: gitDir}, gitDir, "[core]\n\tbare = true\n")
+}
+
+// view fills v, whose repository's common directory is common; more is
+// configuration the repository does not choose.
+func view(ctx context.Context, v *View, common, more string) (*View, error) {
+	var err error
 	if v.common, err = os.MkdirTemp("", "corex-git-"); err != nil {
 		return nil, err
 	}
-	if err := v.fill(ctx, paths[2]); err != nil {
+	if err := v.fill(ctx, common, more); err != nil {
 		v.Close()
-		return nil, fmt.Errorf("read the repository of %s: %w", dir, err)
+		return nil, fmt.Errorf("read the repository %s: %w", v.gitDir, err)
 	}
 	return v, nil
 }
 
 // shared are the parts of a repository's common directory a View shows as
-// they are. info/grafts and hooks are not among them.
+// they are, each whether it exists yet or not: a lock or a file git makes
+// through the link is the repository's. info/grafts and hooks are not among
+// them.
 var shared = []string{"objects", "refs", "packed-refs", "reftable", "shallow", "info/attributes", "info/exclude"}
 
-func (v *View) fill(ctx context.Context, common string) error {
+func (v *View) fill(ctx context.Context, common, more string) error {
 	if err := os.Mkdir(filepath.Join(v.common, "info"), 0o700); err != nil {
 		return err
 	}
-	for _, name := range shared {
-		real := filepath.Join(common, name)
-		if _, err := os.Lstat(real); errors.Is(err, fs.ErrNotExist) {
-			continue
-		} else if err != nil {
-			return err
-		}
-		if err := os.Symlink(real, filepath.Join(v.common, name)); err != nil {
+	names := shared
+	// Git cannot make a directory through a link that leads nowhere.
+	if _, err := os.Stat(filepath.Join(common, "logs")); err == nil {
+		names = append(slices.Clone(shared), "logs")
+	}
+	for _, name := range names {
+		if err := os.Symlink(filepath.Join(common, name), filepath.Join(v.common, name)); err != nil {
 			return err
 		}
 	}
-	settings, err := v.settings(ctx, filepath.Join(common, "config"))
+	config := filepath.Join(common, "config")
+	settings, err := v.settings(ctx, config)
 	if err != nil {
 		return err
 	}
 	// A linked worktree, or a sparse one, keeps settings of its own.
-	if slices.ContainsFunc(settings, func(s setting) bool { return s.key == "extensions.worktreeconfig" && s.isTrue() }) {
+	if perWorktree, err := v.worktreeConfig(ctx, config); err != nil {
+		return err
+	} else if perWorktree {
 		own, err := v.settings(ctx, filepath.Join(v.gitDir, "config.worktree"))
 		if err != nil {
 			return err
@@ -174,6 +253,7 @@ func (v *View) fill(ctx context.Context, common string) error {
 		settings = append(settings, own...)
 	}
 	var b strings.Builder
+	b.WriteString(more)
 	for _, s := range settings {
 		if s.kept() {
 			s.write(&b)
@@ -203,10 +283,30 @@ func (v *View) settings(ctx context.Context, path string) ([]setting, error) {
 	return all, nil
 }
 
+// worktreeConfig is whether git reads a config.worktree too, by git's own
+// reading of the configuration file at path.
+func (v *View) worktreeConfig(ctx context.Context, path string) (bool, error) {
+	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	out, err := output(Command(ctx, "-C", v.common, "config", "--file", path, "--no-includes", "--type=bool", "--get", "extensions.worktreeConfig"))
+	var ee *exec.ExitError
+	if errors.As(err, &ee) && ee.ExitCode() == 1 {
+		return false, nil // not set
+	}
+	return strings.TrimSpace(out) == "true", err
+}
+
 // Command is git with args in the View's directory.
 func (v *View) Command(ctx context.Context, args ...string) *exec.Cmd {
-	cmd := Command(ctx, slices.Concat([]string{"-C", v.dir}, args)...)
-	cmd.Env = append(cmd.Env, "GIT_DIR="+v.gitDir, "GIT_COMMON_DIR="+v.common, "GIT_WORK_TREE="+v.Top)
+	if v.Top != "" {
+		args = slices.Concat([]string{"-C", v.dir}, args)
+	}
+	cmd := Command(ctx, args...)
+	cmd.Env = append(cmd.Env, "GIT_DIR="+v.gitDir, "GIT_COMMON_DIR="+v.common)
+	if v.Top != "" {
+		cmd.Env = append(cmd.Env, "GIT_WORK_TREE="+v.Top)
+	}
 	return cmd
 }
 
@@ -230,43 +330,42 @@ type setting struct {
 	valued     bool
 }
 
-func (s setting) isTrue() bool {
-	switch strings.ToLower(s.value) {
-	case "true", "yes", "on", "1":
-		return true
-	}
-	return !s.valued
-}
-
-func (s setting) split() (section, sub, name string) {
+// split is s's section, its subsection when it has one (one can be named
+// ""), and its name.
+func (s setting) split() (section string, sub *string, name string) {
 	first, last := strings.IndexByte(s.key, '.'), strings.LastIndexByte(s.key, '.')
 	if first < 0 {
-		return s.key, "", ""
+		return s.key, nil, ""
 	}
 	if first < last {
-		sub = s.key[first+1 : last]
+		named := s.key[first+1 : last]
+		sub = &named
 	}
 	return s.key[:first], sub, s.key[last+1:]
 }
 
-// describesData are the settings a View keeps: how the repository's objects,
-// index, and files are laid out and compared, and where its remotes are.
+// describesData are the settings a View keeps, "section" or, with a
+// subsection, "section.*": how the repository's objects, index, refs, and
+// files are laid out and compared, and where its remotes are.
 // None names a program. A setting not listed here is not the repository's
 // to make in a View; the user can still make it in their own configuration.
 var describesData = map[string][]string{
 	"core": {
 		"abbrev", "attributesfile", "autocrlf", "checkstat", "eol", "excludesfile", "filemode", "ignorecase",
-		"precomposeunicode", "protecthfs", "protectntfs", "quotepath", "repositoryformatversion", "safecrlf",
-		"sparsecheckout", "sparsecheckoutcone", "symlinks", "trustctime",
+		"logallrefupdates", "precomposeunicode", "protecthfs", "protectntfs", "quotepath", "repositoryformatversion",
+		"safecrlf", "sharedrepository", "sparsecheckout", "sparsecheckoutcone", "symlinks", "trustctime",
 	},
 	"extensions": {"compatobjectformat", "objectformat", "partialclone", "refstorage"},
 	"index":      {"sparse"},
-	"remote":     {"fetch", "partialclonefilter", "promisor", "url"},
-	"url":        {"insteadof"},
+	"remote.*":   {"fetch", "partialclonefilter", "promisor", "url"},
+	"url.*":      {"insteadof"},
 }
 
 func (s setting) kept() bool {
-	section, _, name := s.split()
+	section, sub, name := s.split()
+	if sub != nil {
+		section += ".*"
+	}
 	return slices.Contains(describesData[section], name)
 }
 
@@ -276,8 +375,8 @@ var quoted = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`, "\t", `\t`, "
 func (s setting) write(b *strings.Builder) {
 	section, sub, name := s.split()
 	b.WriteString("[" + section)
-	if sub != "" {
-		b.WriteString(` "` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(sub) + `"`)
+	if sub != nil {
+		b.WriteString(` "` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(*sub) + `"`)
 	}
 	b.WriteString("]\n\t" + name)
 	if s.valued {

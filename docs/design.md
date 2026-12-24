@@ -3093,7 +3093,8 @@ with none, asks the user (or the user reads it in the Hub's inbox). On those wor
    (`GIT_NO_LAZY_FETCH=1`: a partial clone's missing object is an error),
    in a `safegit.View` (*Git in repositories an agent writes*, below). A
    submodule's own changes are read in a View of that submodule, never by
-   the git that git starts inside it.
+   the git that git starts inside it, and marked in the patch and the stat as
+   git marks them (`-dirty`).
    The unpushed count is `git rev-list --count`, exact however many the
    list shows. Before and after reading a worktree it asks git-slot
    (`ls`) whether the slot is still attached under the acquisition's lease;
@@ -3112,19 +3113,29 @@ credential helper, `gpg.program`), and its object store can hold a
 commit-graph that gives a commit parents it does not have. `internal/safegit`
 is the only place the adapter starts git, in two forms:
 
-- `Command`, for plumbing that reads objects, refs, and paths. What it could
-  still run or believe is a fixed list, turned off by name: hooks,
-  fsmonitor, the untracked cache, the commit-graph, replace refs, a lazy
-  fetch, and any transport git does not implement itself (`ext::`, a
-  `git-remote-*` helper).
-- `View`, for what reads the work tree, shows commits, or talks to a remote.
-  A driver's name is the repository's to invent, so no list of overrides is
+- `Command`, for plumbing that reads objects, refs, and paths, or writes
+  objects. What it could still run or believe is a fixed list, turned off by
+  name: the hook directory, fsmonitor, the untracked cache, the commit-graph,
+  grafts, replace refs, a lazy fetch, and any transport git does not
+  implement itself (`ext::`, a `git-remote-*` helper).
+- `View`, for what reads the work tree, writes a ref, shows commits, or talks
+  to a remote. The name of a driver or of a configured hook
+  (`hook.<name>.command`, which `core.hooksPath` does not turn off) is the
+  repository's to invent, so no list of overrides is
   complete; git is instead given a private common directory
-  (`GIT_COMMON_DIR`) that links the real objects, refs, and `info/exclude`
-  and `info/attributes`, with a copy of only the settings that describe data
-  (`describesData`: object format, line endings, sparse checkout, remote
-  URLs). The repository's configuration is never read, so changing it while
-  git runs gains nothing.
+  (`GIT_COMMON_DIR`) that links the real objects, refs, reflogs, and
+  `info/exclude` and `info/attributes`, with a copy of only the settings that
+  describe data (`describesData`: object format, line endings, sparse
+  checkout, remote URLs). The repository's configuration is never read, so
+  changing it while git runs gains nothing. `OpenBare` is the View
+  `internal/delivery` commits its ref transaction in: a ref is locked and
+  changed in the repository itself, through the links.
+
+A work tree is where its `.git` is (`TopLevel`), whatever directory
+`core.worktree` names, and `epic diff` and `epic close` read a slot only while
+it is the top of its own. `internal/delivery` refuses a repository with a
+graft or shallow file, and the git that then walks the graph reads neither, so
+one that appears in between changes no ancestry.
 
 The user's own configuration applies in both, `includeIf` rules for a
 remote's URL included, so an ssh key chosen per account still is. What a

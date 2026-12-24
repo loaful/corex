@@ -5,8 +5,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/loaful/corex/internal/store"
 )
 
 // marker is a file that a program named by a repository creates when it
@@ -38,27 +41,79 @@ func TestReadingAnEpicsWorktreeRunsNoneOfItsPrograms(t *testing.T) {
 	ctx := context.Background()
 	_, _, _, a := keptSlotWorld(t)
 	ran, command := marker(t)
-	armFilter(t, a.Path, "feature.txt", command)
+	armFilter(t, a.Path, "*", command)
+	// Git has to read a file as long as the one it knows, through its
+	// filter, to tell whether it changed.
+	same := filepath.Join(a.Path, "same.txt")
+	if err := os.WriteFile(same, []byte("one\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	diffGit(t, a.Path, "-c", "filter.x.clean=cat", "add", "same.txt")
+	if err := os.WriteFile(same, []byte("two\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	d := readWorktreeDiff(ctx, a, true, DiffPatchByDefault)
-	if d.Error != "" || !strings.Contains(d.Patch, "+second line") || d.Stat.Files != 1 {
+	if d.Error != "" || !strings.Contains(d.Patch, "+second line") || !strings.Contains(d.Patch, "+two") || d.Stat.Files != 2 {
 		t.Errorf("the diff: %+v", d)
 	}
-	if st := WorktreeStatusOf(ctx, a.Path, a.Base); st.Error != "" || st.Dirty != 3 || st.Unpushed != 1 {
+	if st := WorktreeStatusOf(ctx, a.Path, a.Base); st.Error != "" || st.Dirty != 4 || st.Unpushed != 1 {
 		t.Errorf("the status: %+v", st)
 	}
 	if exists(ran) {
 		t.Fatal("the worktree's filter ran")
 	}
-	diffGit(t, a.Path, "status")
-	if !exists(ran) {
-		t.Fatal("setup: plain git does not run the filter either")
+	for _, args := range [][]string{{"status"}, {"diff", a.Base}} {
+		_ = os.Remove(ran)
+		diffGit(t, a.Path, args...)
+		if !exists(ran) {
+			t.Fatalf("setup: plain git %v does not run the filter either", args)
+		}
+	}
+}
+
+// The worktree read is the one at the acquisition's path: the repository's
+// configuration does not send the Operator to another directory, and a
+// worktree whose .git is gone is not read as part of a repository around it.
+func TestAnEpicsWorktreeIsReadWhereItIs(t *testing.T) {
+	ctx := context.Background()
+	_, _, _, a := keptSlotWorld(t)
+	other := t.TempDir()
+	if err := os.WriteFile(filepath.Join(other, "feature.txt"), []byte("not this Epic's\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	want := readWorktreeDiff(ctx, a, true, DiffPatchByDefault)
+	diffGit(t, a.Repo, "config", "extensions.worktreeConfig", "true")
+	diffGit(t, a.Path, "config", "--worktree", "core.worktree", other)
+	if plain := diffGit(t, a.Path, "diff", a.Base); !strings.Contains(plain, "not this Epic's") {
+		t.Fatalf("setup: plain git reads the worktree still:\n%s", plain)
+	}
+	if d := readWorktreeDiff(ctx, a, true, DiffPatchByDefault); d.Error != "" || d.Patch != want.Patch || d.Status != want.Status {
+		t.Errorf("the diff with core.worktree set: %+v\nwant %+v", d, want)
+	}
+	if st := WorktreeStatusOf(ctx, a.Path, a.Base); st != want.Status {
+		t.Errorf("the status with core.worktree set: %+v, want %+v", st, want.Status)
+	}
+
+	if err := os.Remove(filepath.Join(a.Path, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	diffGit(t, filepath.Dir(a.Path), "init", "-q")
+	diffGit(t, filepath.Dir(a.Path), "commit", "-q", "--allow-empty", "-m", "around it")
+	if d := readWorktreeDiff(ctx, a, true, DiffPatchByDefault); d.Error == "" || d.Patch != "" || len(d.Dirty) != 0 {
+		t.Errorf("a directory of the repository around it was read: %+v", d)
 	}
 }
 
 // A submodule is a repository of its own, with configuration of its own:
 // its changes are still seen, and its programs not run.
 func TestADirtySubmoduleIsSeenWithoutItsPrograms(t *testing.T) {
+	for _, name := range []string{"sub", "a sub", "s\u00fcb \"q\""} {
+		t.Run(name, func(t *testing.T) { testDirtySubmodule(t, name) })
+	}
+}
+
+func testDirtySubmodule(t *testing.T, name string) {
 	ctx := context.Background()
 	src, dir := t.TempDir(), physical(t, t.TempDir())
 	for _, r := range []string{src, dir} {
@@ -69,14 +124,14 @@ func TestADirtySubmoduleIsSeenWithoutItsPrograms(t *testing.T) {
 	}
 	diffGit(t, src, "add", ".")
 	diffGit(t, src, "commit", "-q", "-m", "one")
-	diffGit(t, dir, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", src, "sub")
+	diffGit(t, dir, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", src, name)
 	diffGit(t, dir, "commit", "-q", "-m", "sub")
 	base := diffGit(t, dir, "rev-parse", "HEAD")
 	if st := WorktreeStatusOf(ctx, dir, base); !st.Clean {
 		t.Fatalf("a clean submodule: %+v", st)
 	}
 
-	sub := filepath.Join(dir, "sub")
+	sub := filepath.Join(dir, name)
 	ran, command := marker(t)
 	diffGit(t, sub, "config", "filter.x.clean", command+"; cat")
 	gitDir := diffGit(t, sub, "rev-parse", "--absolute-git-dir")
@@ -89,22 +144,45 @@ func TestADirtySubmoduleIsSeenWithoutItsPrograms(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(sub, "s.txt"), []byte("two\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	dirty, err := dirtyPaths(ctx, viewOf(t, dir))
-	if err != nil || len(dirty) != 1 || dirty[0] != (DirtyPath{Code: " M", Path: "sub"}) {
-		t.Errorf("dirty %+v %v, want sub modified", dirty, err)
-	}
-	if _, err := worktreeStat(ctx, viewOf(t, dir), base); err != nil {
-		t.Error(err)
+	a := store.SlotAcquisition{Path: dir, Base: base}
+	d := readWorktreeDiff(ctx, a, true, DiffPatchByDefault)
+	if d.Error != "" || !slices.Equal(d.Dirty, []DirtyPath{{Code: " M", Path: name}}) {
+		t.Errorf("dirty %+v %s, want the submodule modified", d.Dirty, d.Error)
 	}
 	if exists(ran) {
 		t.Fatal("the submodule's filter ran")
 	}
-	if got := diffGit(t, dir, "status", "--porcelain=v1"); got != "M sub" {
-		t.Errorf("setup: plain git says %q", got)
+	// The patch and the totals are plain git's, the submodule's mark
+	// included, whether or not its commit changed too.
+	asGit := func(d WorktreeDiff) {
+		t.Helper()
+		if want := rawGit(t, dir, "diff", "--default-prefix", base); d.Patch != want {
+			t.Errorf("patch:\n%s\nplain git:\n%s", d.Patch, want)
+		}
+		if want := rawGit(t, dir, "diff", "--stat=120", base); d.Stat.Text != want || d.Stat.Files != 1 {
+			t.Errorf("stat %+v, plain git:\n%s", d.Stat, want)
+		}
 	}
+	asGit(d)
 	if !exists(ran) {
 		t.Fatal("setup: plain git does not run the filter either")
 	}
+	diffGit(t, sub, "commit", "-q", "--allow-empty", "-m", "two")
+	d = readWorktreeDiff(ctx, a, true, DiffPatchByDefault)
+	if d.Error != "" || !strings.Contains(d.Patch, "-dirty\n") {
+		t.Errorf("a submodule at another commit, its files changed: %+v", d)
+	}
+	asGit(d)
+}
+
+// rawGit is plain git's output, byte for byte.
+func rawGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(out)
 }
 
 // userGitConfig replaces the user's git configuration with body.

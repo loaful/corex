@@ -106,9 +106,10 @@ type Git interface {
 }
 
 // GitCLI implements Git against the local git binary with replace refs,
-// commit-graph files, and the repositories' hooks off (safegit.Command),
-// graft/shallow overrides refused, and atomic update-ref transactions for
-// exact local bare repositories (supporting both SHA-1 and SHA-256).
+// commit-graph files, and the repositories' hooks off (package safegit),
+// graft/shallow overrides refused, and never read by the git that walks the
+// graph either, and atomic update-ref transactions for exact local bare
+// repositories (supporting both SHA-1 and SHA-256).
 type GitCLI struct{}
 
 func runGit(ctx context.Context, repo string, stdin []byte, args ...string) (stdout, stderr string, exitCode int, err error) {
@@ -120,7 +121,7 @@ func runGitDir(ctx context.Context, gitDir string, stdin []byte, args ...string)
 }
 
 func execGit(ctx context.Context, stdin []byte, fullArgs ...string) (stdout, stderr string, exitCode int, err error) {
-	cmd := safegit.Command(ctx, fullArgs...)
+	cmd := wholeGraph(safegit.Command(ctx, fullArgs...))
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)
 	}
@@ -138,6 +139,14 @@ func execGit(ctx context.Context, stdin []byte, fullArgs ...string) (stdout, std
 	return outBuf.String(), errBuf.String(), -1, runErr
 }
 
+// wholeGraph is cmd reading no shallow file: one that appears after the
+// repository was checked for it ends no history early. A repository that is
+// shallow lacks the parents, and the walk fails.
+func wholeGraph(cmd *exec.Cmd) *exec.Cmd {
+	cmd.Env = append(cmd.Env, "GIT_SHALLOW_FILE=")
+	return cmd
+}
+
 func (GitCLI) isGitRepo(ctx context.Context, repo string) error {
 	_, stderr, _, err := runGit(ctx, repo, nil, "rev-parse", "--git-dir")
 	if err != nil {
@@ -150,35 +159,32 @@ func (GitCLI) isGitRepo(ctx context.Context, repo string) error {
 // shallow files, which alter rev-list / merge-base ancestry even when
 // --no-replace-objects is active.
 func checkNoGraphOverridesInRepo(ctx context.Context, repo string) error {
+	stdout, stderr, _, err := runGit(ctx, repo, nil, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil {
+		return fmt.Errorf("inspect %s: %s", repo, strings.TrimSpace(stderr))
+	}
+	return noGraphOverrides(strings.TrimSuffix(stdout, "\n"), repo)
+}
+
+// noGraphOverrides refuses the common directory of the repository called
+// name when it holds one.
+func noGraphOverrides(common, name string) error {
 	for _, rel := range []string{"info/grafts", "shallow"} {
-		stdout, stderr, _, err := runGit(ctx, repo, nil, "rev-parse", "--path-format=absolute", "--git-path", rel)
-		if err != nil {
-			return fmt.Errorf("inspect %s in %s: %s", rel, repo, strings.TrimSpace(stderr))
-		}
-		p := strings.TrimSpace(stdout)
-		if p != "" {
-			if _, statErr := os.Stat(p); statErr == nil {
-				return fmt.Errorf("%w: %s present in %s", ErrGraphOverride, rel, repo)
-			}
+		if _, err := os.Lstat(filepath.Join(common, rel)); err == nil {
+			return fmt.Errorf("%w: %s present in %s", ErrGraphOverride, rel, name)
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("inspect %s in %s: %w", rel, name, err)
 		}
 	}
 	return nil
 }
 
 func checkNoGraphOverridesInGitDir(ctx context.Context, gitDir string) error {
-	for _, rel := range []string{"info/grafts", "shallow"} {
-		stdout, stderr, _, err := runGitDir(ctx, gitDir, nil, "rev-parse", "--path-format=absolute", "--git-path", rel)
-		if err != nil {
-			return fmt.Errorf("%w: inspect %s in %s: %s", ErrRemoteUnreachable, rel, gitDir, strings.TrimSpace(stderr))
-		}
-		p := strings.TrimSpace(stdout)
-		if p != "" {
-			if _, statErr := os.Stat(p); statErr == nil {
-				return fmt.Errorf("%w: %s present in %s", ErrGraphOverride, rel, gitDir)
-			}
-		}
+	stdout, stderr, _, err := runGitDir(ctx, gitDir, nil, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil {
+		return fmt.Errorf("%w: inspect %s: %s", ErrRemoteUnreachable, gitDir, strings.TrimSpace(stderr))
 	}
-	return nil
+	return noGraphOverrides(strings.TrimSuffix(stdout, "\n"), gitDir)
 }
 
 func splitNonEmptyLines(s string) []string {
@@ -791,7 +797,7 @@ func (g GitCLI) Push(ctx context.Context, req PushRequest) error {
 		packIn.WriteString(h)
 		packIn.WriteByte('\n')
 	}
-	packCmd := safegit.Command(ctx, "-C", req.Repo, "pack-objects", "--stdout", "--revs", "--quiet")
+	packCmd := wholeGraph(safegit.Command(ctx, "-C", req.Repo, "pack-objects", "--stdout", "--revs", "--quiet"))
 	packCmd.Stdin = &packIn
 	var packOut, packErr bytes.Buffer
 	packCmd.Stdout = &packOut
@@ -821,7 +827,13 @@ func commitAtomicRefUpdate(
 	if err != nil {
 		return err
 	}
-	cmd := safegit.Command(ctx, txArgs...)
+	// A ref transaction runs the hooks the repository's configuration names.
+	view, err := safegit.OpenBare(ctx, gitDir)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrRemoteUnreachable, err)
+	}
+	defer view.Close()
+	cmd := view.Command(ctx, txArgs...)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return fmt.Errorf("update-ref stdin pipe: %w", err)

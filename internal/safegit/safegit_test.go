@@ -2,6 +2,7 @@ package safegit
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -53,7 +54,8 @@ func userConfig(t *testing.T, body string) {
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 }
 
-// newRepo is a repository of two commits, its f.txt changed since.
+// newRepo is a repository of two commits, its f.txt changed since to
+// another text as long, which git must read, through its filter, to tell.
 func newRepo(t *testing.T, initArgs ...string) string {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "repo")
@@ -64,7 +66,7 @@ func newRepo(t *testing.T, initArgs ...string) string {
 	write(t, filepath.Join(dir, "g.txt"), "g\n")
 	plain(t, dir, "add", ".")
 	plain(t, dir, "commit", "-q", "-m", "two")
-	write(t, filepath.Join(dir, "f.txt"), "changed\n")
+	write(t, filepath.Join(dir, "f.txt"), "two\n")
 	return dir
 }
 
@@ -176,6 +178,164 @@ func TestAViewReachesARemoteWithoutTheRepositorysPrograms(t *testing.T) {
 			_ = exec.Command("git", "-C", dir, "ls-remote", "origin").Run()
 			if _, err := os.Stat(ran); err != nil {
 				t.Fatal("setup: plain git does not run it either")
+			}
+		})
+	}
+}
+
+// The work tree is where its .git is, whatever directory the repository's
+// core.worktree names, and a submodule, whose core.worktree is git's own,
+// is found as git finds it.
+func TestTheRepositoryDoesNotMoveItsWorkTree(t *testing.T) {
+	ctx := context.Background()
+	userConfig(t, "")
+	physical := func(dir string) string {
+		t.Helper()
+		p, err := filepath.EvalSymlinks(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	other := physical(t.TempDir())
+	write(t, filepath.Join(other, "f.txt"), "elsewhere\n")
+	repo := physical(newRepo(t))
+	write(t, filepath.Join(repo, "sub", "s.txt"), "s\n")
+	linkedTree := filepath.Join(physical(t.TempDir()), "wt")
+	plain(t, repo, "worktree", "add", "-q", "-b", "side", linkedTree)
+	write(t, filepath.Join(linkedTree, "f.txt"), "two\n")
+	super := physical(newRepo(t))
+	plain(t, super, "submodule", "--quiet", "add", repo, "mod")
+
+	plain(t, repo, "config", "core.worktree", other)
+	plain(t, repo, "config", "extensions.worktreeConfig", "true")
+	plain(t, linkedTree, "config", "--worktree", "core.worktree", other)
+	for _, c := range []struct{ dir, top string }{
+		{repo, repo},
+		{filepath.Join(repo, "sub"), repo},
+		{linkedTree, linkedTree},
+		{filepath.Join(super, "mod"), filepath.Join(super, "mod")},
+	} {
+		if top, err := TopLevel(ctx, c.dir); err != nil || top != c.top {
+			t.Errorf("TopLevel(%s) = %q %v, want %q", c.dir, top, err, c.top)
+		}
+		if got := viewed(t, c.dir, "diff", "HEAD", "--"); strings.Contains(got, "elsewhere") {
+			t.Errorf("a view of %s shows another directory's file:\n%s", c.dir, got)
+		}
+	}
+	for _, dir := range []string{repo, linkedTree} {
+		if got := strings.TrimSpace(plain(t, dir, "rev-parse", "--show-toplevel")); got != other {
+			t.Fatalf("setup: plain git reads %s, not the directory core.worktree names", got)
+		}
+	}
+
+	bare := filepath.Join(t.TempDir(), "r.git")
+	plain(t, t.TempDir(), "init", "-q", "--bare", bare)
+	for _, dir := range []string{t.TempDir(), bare, filepath.Join(super, ".git", "refs")} {
+		if top, err := TopLevel(ctx, dir); !errors.Is(err, ErrNoWorkTree) {
+			t.Errorf("TopLevel(%s) = %q %v, want none", dir, top, err)
+		}
+	}
+	ended, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := TopLevel(ended, super); err == nil || errors.Is(err, ErrNoWorkTree) {
+		t.Errorf("a lookup that never ran: %v", err)
+	}
+}
+
+// A ref written in a bare repository's View is the repository's own: its
+// locks hold, its packed refs and reflog are kept, and no hook runs, one the
+// repository's configuration names included.
+func TestABareViewWritesTheRepositorysRefsAndRunsNoHook(t *testing.T) {
+	ctx := context.Background()
+	for _, format := range []string{"files", "reftable"} {
+		t.Run(format, func(t *testing.T) {
+			userConfig(t, "")
+			src := newRepo(t)
+			one, two := strings.TrimSpace(plain(t, src, "rev-parse", "HEAD~1")), strings.TrimSpace(plain(t, src, "rev-parse", "HEAD"))
+			bare := filepath.Join(t.TempDir(), "r.git")
+			plain(t, t.TempDir(), "init", "-q", "--bare", "--ref-format="+format, bare)
+			plain(t, src, "push", "-q", bare, one+":refs/heads/main", two+":refs/heads/two")
+			plain(t, bare, "update-ref", "-d", "refs/heads/two")
+			plain(t, bare, "pack-refs", "--all")
+			plain(t, bare, "config", "core.logAllRefUpdates", "true")
+			plain(t, bare, "update-ref", "refs/heads/logged", one)
+			ran := filepath.Join(t.TempDir(), "ran")
+			plain(t, bare, "config", "hook.x.event", "reference-transaction")
+			plain(t, bare, "config", "hook.x.command", "sh -c \"touch '"+ran+"'\"")
+			write(t, filepath.Join(bare, "hooks", "reference-transaction"), "#!/bin/sh\ntouch '"+ran+"'\n")
+
+			update := func(args ...string) error {
+				t.Helper()
+				v, err := OpenBare(ctx, bare)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer v.Close()
+				return v.Command(ctx, append([]string{"update-ref"}, args...)...).Run()
+			}
+			if err := update("refs/heads/main", two, one); err != nil {
+				t.Fatal(err)
+			}
+			if err := update("refs/heads/main", one, one); err == nil {
+				t.Error("an update from a value the ref no longer has was made")
+			}
+			if err := update("refs/heads/new", two, ""); err != nil {
+				t.Error(err)
+			}
+			if err := update("-d", "refs/heads/logged"); err != nil {
+				t.Error(err)
+			}
+			if _, err := os.Stat(ran); err == nil {
+				t.Fatal("the repository's hook ran")
+			}
+			if got, want := plain(t, bare, "for-each-ref", "--format=%(refname) %(objectname)"), "refs/heads/main "+two+"\nrefs/heads/new "+two+"\n"; got != want {
+				t.Errorf("refs:\n%swant:\n%s", got, want)
+			}
+			if got := plain(t, bare, "reflog", "show", "--format=%H", "refs/heads/main"); !strings.HasPrefix(got, two) {
+				t.Errorf("the update is not in the reflog: %q", got)
+			}
+			if format == "files" {
+				write(t, filepath.Join(bare, "refs", "heads", "main.lock"), "")
+				if err := update("refs/heads/main", one, two); err == nil {
+					t.Error("a locked ref was updated")
+				}
+				if err := os.Remove(filepath.Join(bare, "refs", "heads", "main.lock")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			plain(t, bare, "update-ref", "refs/heads/again", two)
+			if _, err := os.Stat(ran); err != nil {
+				t.Fatal("setup: plain git does not run the hook either")
+			}
+		})
+	}
+}
+
+// Whether config.worktree counts is git's own reading of the setting, and a
+// setting git reads under another name than it seems is not kept.
+func TestAViewReadsSettingsAsGitDoes(t *testing.T) {
+	for _, c := range []struct{ name, config string }{
+		{"a number", "[extensions]\n\tworktreeConfig = 2\n"},
+		{"no value", "[extensions]\n\tworktreeConfig\n"},
+		{"set again to false", "[extensions]\n\tworktreeConfig = true\n[extensions]\n\tworktreeConfig = false\n"},
+		{"zero", "[extensions]\n\tworktreeConfig = 0\n"},
+		{"an empty subsection", "[core \"\"]\n\tautocrlf = true\n"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			userConfig(t, "")
+			dir := newRepo(t)
+			config := filepath.Join(dir, ".git", "config")
+			b, err := os.ReadFile(config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			write(t, config, string(b)+c.config)
+			write(t, filepath.Join(dir, ".git", "config.worktree"), "[core]\n\tautocrlf = true\n")
+			write(t, filepath.Join(dir, "f.txt"), "one\r\n")
+			args := []string{"diff", "HEAD", "--"}
+			if got, want := viewed(t, dir, args...), plain(t, dir, args...); got != want {
+				t.Errorf("in a view:\n%s\nplain git:\n%s", got, want)
 			}
 		})
 	}

@@ -784,19 +784,11 @@ func gitRun(ctx context.Context, cmd *exec.Cmd) (out, stderr string, err error) 
 // is false only on Git's own answer that dir is in none. A lookup that did
 // not finish (cancelled, killed, any other failure) is an error.
 func gitTopLevel(ctx context.Context, dir string) (top string, ok bool, err error) {
-	out, stderr, err := gitOutput(ctx, dir, "rev-parse", "--show-toplevel")
-	if err != nil {
-		var ee *exec.ExitError
-		if errors.As(err, &ee) && ee.ExitCode() == 128 && (strings.Contains(stderr, "not a git repository") || strings.Contains(stderr, "must be run in a work tree")) {
-			return "", false, nil
-		}
-		return "", false, fmt.Errorf("find the git work tree of %s: %w: %s", dir, err, strings.TrimSpace(stderr))
+	top, err = safegit.TopLevel(ctx, dir)
+	if errors.Is(err, safegit.ErrNoWorkTree) && ctx.Err() == nil {
+		return "", false, nil
 	}
-	top, err = filepath.EvalSymlinks(strings.TrimSpace(out))
-	if err != nil || top == "" {
-		return "", false, fmt.Errorf("find the git work tree of %s: %q: %v", dir, strings.TrimSpace(out), err)
-	}
-	return top, true, nil
+	return top, err == nil, err
 }
 
 // gitHead is the commit dir's HEAD is at: where the Epic's branch starts.

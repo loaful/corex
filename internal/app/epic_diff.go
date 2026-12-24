@@ -234,7 +234,7 @@ func (d *WorktreeDiff) read(ctx context.Context, a store.SlotAcquisition, patch 
 		}
 		return fmt.Errorf("the worktree %s: %w", a.Path, err)
 	}
-	repo, err := safegit.Open(ctx, a.Path)
+	repo, err := openWorktree(ctx, a.Path)
 	if err != nil {
 		return err
 	}
@@ -244,7 +244,7 @@ func (d *WorktreeDiff) read(ctx context.Context, a store.SlotAcquisition, patch 
 		return err
 	}
 	d.Head = strings.TrimSpace(head)
-	dirty, err := dirtyPaths(ctx, repo)
+	dirty, subs, err := dirtyPaths(ctx, repo)
 	if err != nil {
 		return err
 	}
@@ -254,28 +254,46 @@ func (d *WorktreeDiff) read(ctx context.Context, a store.SlotAcquisition, patch 
 		return err
 	}
 	d.Unpushed, d.unpushedTotal = unpushed, total
-	if d.Stat, err = worktreeStat(ctx, repo, a.Base); err != nil {
-		return err
-	}
-	if patch {
-		if d.Patch, err = readGit(ctx, repo, diffArgs(a.Base, "--no-color")...); err != nil {
-			d.Patch = ""
+	var diff string
+	if patch || len(subs) > 0 {
+		if diff, err = readGit(ctx, repo, diffArgs(a.Base, "--no-color")...); err != nil {
 			return err
 		}
 	}
+	diff, more := withDirtySubmodules(diff, subs)
+	if d.Stat, err = worktreeStat(ctx, repo, a.Base, more); err != nil {
+		return err
+	}
+	if patch {
+		d.Patch = diff
+	}
 	return nil
+}
+
+// openWorktree is a View of the worktree whose top level is path: one whose
+// .git is gone would otherwise be read as part of the repository around it.
+func openWorktree(ctx context.Context, path string) (*safegit.View, error) {
+	repo, err := safegit.Open(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	if real, err := filepath.EvalSymlinks(path); err != nil || real != repo.Top {
+		repo.Close()
+		return nil, fmt.Errorf("%s is not the top of a git worktree (%s is)", path, repo.Top)
+	}
+	return repo, nil
 }
 
 // WorktreeStatusOf is the short status of the worktree at path, whose
 // branch started at base: what epic close reports with a slot git-slot
 // kept.
 func WorktreeStatusOf(ctx context.Context, path, base string) WorktreeStatus {
-	repo, err := safegit.Open(ctx, path)
+	repo, err := openWorktree(ctx, path)
 	if err != nil {
 		return WorktreeStatus{Error: err.Error()}
 	}
 	defer repo.Close()
-	dirty, err := dirtyPaths(ctx, repo)
+	dirty, _, err := dirtyPaths(ctx, repo)
 	if err != nil {
 		return WorktreeStatus{Error: err.Error()}
 	}
@@ -300,22 +318,23 @@ func readGit(ctx context.Context, repo *safegit.View, args ...string) (string, e
 // opts. It runs no program a file's attributes name, and no git inside a
 // submodule, which would read that repository's configuration.
 func diffArgs(base string, opts ...string) []string {
-	return slices.Concat([]string{"diff", "--no-ext-diff", "--no-textconv", "--submodule=short", "--ignore-submodules=dirty"}, opts, []string{base, "--"})
+	return slices.Concat([]string{"diff", "--no-ext-diff", "--no-textconv", "--default-prefix", "--submodule=short", "--ignore-submodules=dirty"}, opts, []string{base, "--"})
 }
 
 // dirtyPaths is git status of repo, untracked files listed one by one. A
 // submodule whose own files changed is one modified path. Git would find
 // that by running itself inside the submodule, under the submodule's
-// configuration, so each is asked here in a View of its own.
-func dirtyPaths(ctx context.Context, repo *safegit.View) ([]DirtyPath, error) {
+// configuration, so each is asked here in a View of its own; subs are those
+// that changed.
+func dirtyPaths(ctx context.Context, repo *safegit.View) (paths []DirtyPath, subs []dirtySubmodule, err error) {
 	out, err := readGit(ctx, repo, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=dirty")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	paths := parsePorcelainZ(out)
-	index, err := readGit(ctx, repo, "ls-files", "--stage", "-z", "--", ":/")
+	paths = parsePorcelainZ(out)
+	index, err := readGit(ctx, repo, "ls-files", "--full-name", "--stage", "-z", "--", ":/")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for entry := range strings.SplitSeq(index, "\x00") {
 		meta, path, ok := strings.Cut(entry, "\t")
@@ -323,17 +342,64 @@ func dirtyPaths(ctx context.Context, repo *safegit.View) ([]DirtyPath, error) {
 			continue
 		}
 		if dirty, err := submoduleDirty(ctx, filepath.Join(repo.Top, path)); err != nil {
-			return nil, err
+			return nil, nil, err
 		} else if !dirty {
 			continue
 		}
+		// Listed again for its name as a patch writes it.
+		shown, err := readGit(ctx, repo, "ls-files", "--full-name", "--stage", "--", ":(top,literal)"+path)
+		if err != nil {
+			return nil, nil, err
+		}
+		meta, name, _ := strings.Cut(strings.TrimSuffix(shown, "\n"), "\t")
+		subs = append(subs, dirtySubmodule{name: name, commit: strings.Fields(meta)[1]})
 		if i := slices.IndexFunc(paths, func(p DirtyPath) bool { return p.Path == path }); i < 0 {
 			paths = append(paths, DirtyPath{Code: " M", Path: path})
 		} else if paths[i].Code[1] == ' ' {
 			paths[i].Code = paths[i].Code[:1] + "M"
 		}
 	}
-	return paths, nil
+	return paths, subs, nil
+}
+
+// dirtySubmodule is a submodule whose own files changed: its path as git
+// prints it, quoted when it must be, and the commit the index has of it.
+type dirtySubmodule struct{ name, commit string }
+
+// withDirtySubmodules is diff, made without a look inside the submodules,
+// with subs marked as git marks them: the commit checked out is "-dirty".
+// more are those diff did not list, at the same commit as before.
+func withDirtySubmodules(diff string, subs []dirtySubmodule) (marked string, more []string) {
+	for _, s := range subs {
+		side := func(prefix string) string {
+			if quoted, ok := strings.CutPrefix(s.name, `"`); ok {
+				return `"` + prefix + quoted
+			}
+			return prefix + s.name
+		}
+		header := "diff --git " + side("a/") + " " + side("b/") + "\n"
+		at := strings.Index("\n"+diff, "\n"+header)
+		if at < 0 {
+			end := "\n"
+			if strings.Contains(s.name, " ") {
+				end = "\t\n"
+			}
+			diff += header + "--- " + side("a/") + end + "+++ " + side("b/") + end +
+				"@@ -1 +1 @@\n-Subproject commit " + s.commit + "\n+Subproject commit " + s.commit + "-dirty\n"
+			more = append(more, s.name)
+			continue
+		}
+		body := at + len(header)
+		next := len(diff)
+		if i := strings.Index(diff[body:], "\ndiff --git "); i >= 0 {
+			next = body + i + 1
+		}
+		if i := strings.Index(diff[body:next], "\n+Subproject commit "); i >= 0 {
+			eol := body + i + 1 + strings.IndexByte(diff[body+i+1:], '\n')
+			diff = diff[:eol] + "-dirty" + diff[eol:]
+		}
+	}
+	return diff, more
 }
 
 // submoduleDirty reports whether the submodule checked out at dir has
@@ -342,16 +408,18 @@ func submoduleDirty(ctx context.Context, dir string) (bool, error) {
 	if _, err := os.Lstat(filepath.Join(dir, ".git")); err != nil {
 		return false, nil
 	}
-	top, ok, err := gitTopLevel(ctx, dir)
-	if err != nil || !ok || top != dir {
-		return false, err
-	}
 	sub, err := safegit.Open(ctx, dir)
+	if errors.Is(err, safegit.ErrNoWorkTree) && ctx.Err() == nil {
+		return false, nil
+	}
 	if err != nil {
 		return false, err
 	}
 	defer sub.Close()
-	dirty, err := dirtyPaths(ctx, sub)
+	if sub.Top != dir {
+		return false, nil
+	}
+	dirty, _, err := dirtyPaths(ctx, sub)
 	return len(dirty) > 0, err
 }
 
@@ -409,9 +477,28 @@ func unpushedCommits(ctx context.Context, repo *safegit.View, base string) ([]Co
 	return commits, total, nil
 }
 
+// totals is s's last line, as git diff --stat writes it.
+func (s WorktreeStat) totals() string {
+	count := func(n int, one, many string) string {
+		if n == 1 {
+			return "1 " + one
+		}
+		return strconv.Itoa(n) + " " + many
+	}
+	line := " " + count(s.Files, "file changed", "files changed")
+	if s.Insertions > 0 || s.Deletions == 0 {
+		line += ", " + count(s.Insertions, "insertion(+)", "insertions(+)")
+	}
+	if s.Deletions > 0 || s.Insertions == 0 {
+		line += ", " + count(s.Deletions, "deletion(-)", "deletions(-)")
+	}
+	return line
+}
+
 // worktreeStat is git diff --stat of repo's worktree (tracked files) against
 // base, with its totals from --numstat (a binary file counts no lines).
-func worktreeStat(ctx context.Context, repo *safegit.View, base string) (WorktreeStat, error) {
+// more are changed paths git did not list, with no line of their own.
+func worktreeStat(ctx context.Context, repo *safegit.View, base string, more []string) (WorktreeStat, error) {
 	var s WorktreeStat
 	text, err := readGit(ctx, repo, diffArgs(base, "--no-color", "--stat=120")...)
 	if err != nil {
@@ -420,10 +507,6 @@ func worktreeStat(ctx context.Context, repo *safegit.View, base string) (Worktre
 	num, err := readGit(ctx, repo, diffArgs(base, "--numstat", "-z")...)
 	if err != nil {
 		return s, err
-	}
-	s.Text = text
-	if len(s.Text) > 16<<10 {
-		s.Text = s.Text[:16<<10]
 	}
 	fields := strings.Split(num, "\x00")
 	for i := 0; i < len(fields); i++ {
@@ -442,6 +525,16 @@ func worktreeStat(ctx context.Context, repo *safegit.View, base string) (Worktre
 			i += 2 // a rename: "added\tdeleted\t\0from\0to"
 		}
 	}
+	if len(more) > 0 {
+		s.Files += len(more)
+		rows := strings.SplitAfter(text, "\n")
+		text = strings.Join(rows[:max(0, len(rows)-2)], "") // without git's totals
+		for _, name := range more {
+			text += " " + name + " | 0\n"
+		}
+		text += s.totals() + "\n"
+	}
+	s.Text = text[:min(len(text), 16<<10)]
 	return s, nil
 }
 

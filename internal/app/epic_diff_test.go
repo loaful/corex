@@ -258,7 +258,7 @@ func TestEpicDiffNeverFetchesIntoAPartialClone(t *testing.T) {
 		return m
 	}
 	before := packs()
-	if _, err := worktreeStat(context.Background(), viewOf(t, clone), base); err == nil {
+	if _, err := worktreeStat(context.Background(), viewOf(t, clone), base, nil); err == nil {
 		t.Error("the stat against a base whose blob is missing answered")
 	}
 	if after := packs(); !slices.Equal(before, after) {

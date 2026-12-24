@@ -182,7 +182,7 @@ func TestACancelledGitLookupIsAnError(t *testing.T) {
 		t.Fatal(err)
 	}
 	bin := t.TempDir()
-	wrapper := "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = --show-toplevel ] && exec sleep 30; done\nexec " + realGit + " \"$@\"\n"
+	wrapper := "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = --git-common-dir ] && exec sleep 30; done\nexec " + realGit + " \"$@\"\n"
 	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(wrapper), 0o700); err != nil {
 		t.Fatal(err)
 	}
