@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -595,6 +596,37 @@ func TestAnOvertakenOpIsPreviewedFromTheTombstone(t *testing.T) {
 	}
 }
 
+// A preview asks Rex whether the session is gone only when the answer could
+// refuse it: not of an Epic already closed, by whichever op, nor under
+// --force. It still says what became of the slot.
+func TestAPreviewNothingCanRefuseAsksRexNothing(t *testing.T) {
+	e, _, _, session := begunClose(t)
+	forced := CloseRequest{Session: session, Asked: "close it", OpID: "op-2", Force: true}
+	preview := func(e Env, r CloseRequest) {
+		t.Helper()
+		quiet := &goneTerm{Terminal: e.Rex, inspect: func(context.Context) error {
+			t.Errorf("the preview under op id %q (forced %v) asked Rex for the session", r.OpID, r.Force)
+			return errors.New("rex is down")
+		}}
+		e.Rex, e.RexOn = quiet, func(string) Terminal { return quiet }
+		r.DryRun = true
+		res, _, err := closeWith(t, e, r)
+		would, _ := res["would"].(map[string]any)
+		rel, _ := would["slot_release"].(map[string]any)
+		if err != nil || rel["outcome"] != "kept" || rel["reason"] != "dirty" {
+			t.Errorf("the preview under op id %q (forced %v): %v %v", r.OpID, r.Force, res, err)
+		}
+	}
+	preview(e, forced)
+	if _, _, err := closeWith(t, e, forced); err != nil {
+		t.Fatal(err)
+	}
+	preview(e, forced)
+	for _, opID := range []string{"", "op-1", "op-other"} {
+		preview(e, CloseRequest{Session: session, Asked: "close it", OpID: opID})
+	}
+}
+
 // goneTerm is a Terminal whose InspectSession answers inspect's error.
 type goneTerm struct {
 	Terminal
@@ -660,6 +692,10 @@ func TestARefusedReplayRecordsNoHub(t *testing.T) {
 	if err := e.Store.PutEpicOp(op); err != nil {
 		t.Fatal(err)
 	}
+	before, ok, err := e.Store.EpicOp(store.EpicOpClose, "op-1")
+	if err != nil || !ok || len(before.HubDirs) != 0 {
+		t.Fatal(before, ok, err)
+	}
 	hub := physical(t, t.TempDir())
 	if err := e.Store.PutLink(core.Link{Hub: core.NewHubKey(fakeServer, hub), Epic: core.SessionKey{Server: op.Server, SessionID: session}}); err != nil {
 		t.Fatal(err)
@@ -667,7 +703,7 @@ func TestARefusedReplayRecordsNoHub(t *testing.T) {
 	if _, _, err := closeWith(t, e, CloseRequest{Session: session, Hub: hub, Asked: "close it", OpID: "op-1"}); !hasReason(err, "worktree_dirty") || len(term.killed) != 0 {
 		t.Fatalf("the replay: %v", err)
 	}
-	if op, _, err := e.Store.EpicOp(store.EpicOpClose, "op-1"); err != nil || len(op.HubDirs) != 0 {
-		t.Fatalf("the refused replay recorded %q (%v)", op.HubDirs, err)
+	if after, ok, err := e.Store.EpicOp(store.EpicOpClose, "op-1"); err != nil || !ok || !reflect.DeepEqual(after, before) {
+		t.Fatalf("the refused replay changed its record: %+v (found %v, %v), was %+v", after, ok, err, before)
 	}
 }
