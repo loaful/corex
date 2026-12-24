@@ -89,6 +89,9 @@ func TestAForeignHookIsNeverThePanesAgent(t *testing.T) {
 					if turn, has, _ := e.Store.Turn(owner.Handle); has != hadTurn || !reflect.DeepEqual(turn, beforeTurn) {
 						t.Errorf("its turn record changed: %+v", turn)
 					}
+					if wakerLive(t, e, string(owner.Handle)) {
+						t.Error("the hook started its waker")
+					}
 					if ledger, _ := e.Store.Announced(owner.Handle); len(ledger.IDs) != 0 {
 						t.Errorf("its mail was marked announced: %v", ledger.IDs)
 					}

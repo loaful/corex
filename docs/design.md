@@ -517,7 +517,11 @@ Claude Code the process that opened the foreground program (an editor) or that
 the foreground launched. A worker that names the Hub's pane, with the Hub's
 pid, its own, or none, is refused and changes nothing there. A foreground Rex
 cannot tell is a refusal too, since a caller can point its own command at a
-Rex that does not answer (executed in `foreign_hook_test.go`).
+Rex that does not answer (executed in `foreign_hook_test.go`). What Rex does
+answer is believed: the binary and the server are the caller's to choose
+(`COREX_REX`, `REX_SERVER`), and a process that puts its own in their place is
+not told from Rex. It gains nothing it lacks, since Rex lets any process of
+the user write to, label, and close any pane.
 
 The ancestry is read with sysctl (Linux: `/proc`), about 80 µs, so the fast
 path still starts no subprocess. An ancestry that could be read part way
@@ -1625,7 +1629,7 @@ whichever thread fired the hook.
 |---|---|---|
 | `SessionStart` | Garbage-collect, adopt this block (handle, mailbox, identity and lease, waker, session-mates), print identity, unread count, session-mates, and the crew and role briefing as context | 5 s / 4.5 s |
 | `UserPromptSubmit`, `PostToolUse` | Announce new ids from the ledger; `UserPromptSubmit` also delivers queued window notes. Filesystem only, no subprocess, unless the agent must be adopted first or has just sent mail (measured p50 6.8 ms, max 16.7 ms over 30 runs, before the outbox check) | 3 s / 2.5 s |
-| `Stop` | Block once per section 3, then supervise the waker: one `amq wake check` (about 60 ms), and `Ensure` when it is dead or runs an older binary; a lead's missing session watcher is started here too. A turn that ended in an error or a limit is never held: it is reported instead (below) | 3 s / 2.5 s (supervision bounded to 1.5 s) |
+| `Stop` | Block once per section 3, then supervise the waker, for the pane agent's own hook alone: one `amq wake check` (about 60 ms), and `Ensure` when it is dead or runs an older binary; a lead's missing session watcher is started here too. A turn that ended in an error or a limit is never held: it is reported instead (below) | 3 s / 2.5 s (supervision bounded to 1.5 s) |
 | `StopFailure` (Claude Code only) | Report the turn error (below), then supervise the waker | 3 s / 2.5 s |
 | `SessionEnd` | Only from the process that holds the session's lease, and only while that lease still runs the conversation that ended: retire the handle's waker, release the lease at its epoch into `last_placement` with `depart_reason` `session_end`, drop the agent's undelivered window notes, queue "left" notes for its session-mates, and mail the Epic's lead if the session has one (a lead's own departure is kept in its Hub's inbox); nothing for a handle that holds no lease, as a retired peer or a pane refused as a duplicate does (Retiring a peer) | 3 s / 2.5 s (Codex clamps to 3 s) |
 
@@ -2446,8 +2450,9 @@ another's conversation, a lease on another machine's Rex, or one with no pid
 is refused; an unadopted session named beside an adopted one (a nested
 `claude -p`) is refused; so is a command that names a pane whose agent it does
 not run in: under another agent (another Hub's personal agent included), under
-none, or in a harness of another kind that the pane's agent started
-(`verifiedInBlock`). A pane whose agent crashed is refused the same way until
+none, or in a harness with no identity that the pane's agent started, which
+naming the agent's session does not change either (`verifiedInBlock`,
+`verifiedUnder`). A pane whose agent crashed is refused the same way until
 the next hook or `corex agent collect` takes its lease, and says so. A walk up the process tree that stopped at its bound
 is refused; with no HOME there are no records, and that is refused too. Every
 refusal is `guard_denied` (exit 6, `operator_only` or `delegated`).

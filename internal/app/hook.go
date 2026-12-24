@@ -122,7 +122,7 @@ func (e Env) Hook(ctx context.Context, event string, kind core.Kind, loc Locatio
 			fmt.Fprintf(Diagnostics, "report turn error: %v\n", err)
 		}
 		e.recordTurnIdleAt(ctx, kind, loc, in)
-		if err := e.SuperviseWaker(ctx, loc); err != nil {
+		if err := e.SuperviseWaker(ctx, kind, loc, in); err != nil {
 			fmt.Fprintf(Diagnostics, "supervise waker: %v\n", err)
 		}
 		return Reply{}, nil
@@ -134,7 +134,7 @@ func (e Env) Hook(ctx context.Context, event string, kind core.Kind, loc Locatio
 				}
 			}
 			e.recordTurnIdleAt(ctx, kind, loc, in)
-			if err := e.SuperviseWaker(ctx, loc); err != nil {
+			if err := e.SuperviseWaker(ctx, kind, loc, in); err != nil {
 				fmt.Fprintf(Diagnostics, "supervise waker: %v\n", err)
 			}
 			return Reply{}, nil
@@ -145,7 +145,7 @@ func (e Env) Hook(ctx context.Context, event string, kind core.Kind, loc Locatio
 			return r, err
 		}
 		// Supervision is housekeeping: its failure must not change the reply.
-		if err := e.SuperviseWaker(ctx, loc); err != nil {
+		if err := e.SuperviseWaker(ctx, kind, loc, in); err != nil {
 			fmt.Fprintf(Diagnostics, "supervise waker: %v\n", err)
 		}
 		return r, nil

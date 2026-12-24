@@ -217,24 +217,20 @@ func (e Env) whoRuns(getenv func(string) string) (runner, error) {
 // unsets its harness's session variable and names another agent's pane (a
 // personal agent another Hub's, whose Epics it would then run) is not that
 // agent. As Caller's callerFromBlock, the nearest live agent above the
-// command must be rec, with no harness of another kind in between.
+// command must be rec.
 func verifiedInBlock(rec agent, recs []agent, ancestors []proc) error {
 	if above := liveAgentAncestors(ancestors, recs, true, ""); len(above) > 0 && above[0].pid() != rec.pid() {
 		return operatorRefused(GuardOperatorOnly, "this command runs under %s (%s), and REX_BLOCK names %s's pane (%s)", above[0].Handle, whoIs(above[0]), rec.Handle, rec.BlockID)
 	}
-	if err := verifiedUnder(rec, rec.Session(), ancestors); err != nil {
-		return err
-	}
-	if p, kind, nested := nestedHarness(ancestors, rec); nested {
-		return operatorRefused(GuardOperatorOnly, "this command runs in a %s (pid %d) that has no AMQ identity, under %s", kind, p.PID, rec.Handle)
-	}
-	return nil
+	return verifiedUnder(rec, rec.Session(), ancestors)
 }
 
 // verifiedUnder checks, from this machine's facts alone, that the command
 // runs under rec's agent process, the incarnation its lease records: a pane
 // that resumed the conversation another pane's agent holds names the same
-// session and does not speak for it. Unlike Caller's check
+// session and does not speak for it. Nor does a harness no hook adopted that
+// rec started, whose commands inherit rec's session variable and can drop
+// their own (nestedHarness). Unlike Caller's check
 // (callerUnderAncestors), a lease it cannot verify here (on another machine's
 // Rex server, or with no process recorded) is refused: the Operator is decided
 // locally or not at all.
@@ -244,6 +240,9 @@ func verifiedUnder(rec agent, session string, ancestors []proc) error {
 	}
 	err := checkLocalLeaseAncestry(rec, session, ancestors, false)
 	if err == nil {
+		if p, kind, nested := nestedHarness(ancestors, rec); nested {
+			return operatorRefused(GuardOperatorOnly, "this command runs in a %s (pid %d) that has no AMQ identity, under %s", kind, p.PID, rec.Handle)
+		}
 		return nil
 	}
 	var stale *StaleLeaseError

@@ -91,7 +91,7 @@ func TestStopSupervisionCallsNoAmqUnderTheLifecycleLock(t *testing.T) {
 	killWaker(t, e, "codex-01")
 	plain := e // reads the fake amq
 	w := watchLocks(&e)
-	if err := e.SuperviseWaker(ctx, Location{Block: block}); err != nil {
+	if err := e.SuperviseWaker(ctx, core.Codex, Location{Block: block}, HookInput{SessionID: "s1"}); err != nil {
 		t.Fatal(err)
 	}
 	if !wakerLive(t, plain, "codex-01") {

@@ -77,6 +77,8 @@ func TestResolveOperatorAllowlist(t *testing.T) {
 		{"a personal agent under another of its Hub", map[string]string{"CLAUDE_CODE_SESSION_ID": "s-personal"}, []proc{{PID: 9001}, {PID: 701}, {PID: 713}}, "claude-01"},
 		{"a standalone agent's pane", map[string]string{"REX_BLOCK": "block:alone"}, nil, "codex-02"},
 		{"a standalone agent's tool shell", map[string]string{"CODEX_THREAD_ID": "s-alone"}, []proc{{PID: 9001}, {PID: 702}}, "codex-02"},
+		{"the personal agent's own tool shell", map[string]string{"CLAUDE_CODE_SESSION_ID": "s-personal"}, []proc{{PID: 9001}, {PID: 9003, Name: "zsh"}, {PID: 701, Name: "claude"}}, "claude-01"},
+		{"a codex binary under the launcher its lease names", map[string]string{"CODEX_THREAD_ID": "s-alone"}, []proc{{PID: 9001}, {PID: 9003, Name: "zsh"}, {PID: 9002, Name: "codex"}, {PID: 702, Name: "node", Args: []string{"node", "/usr/local/bin/codex"}}}, "codex-02"},
 
 		{"the user's shell with the retired AGY_UNATTENDED", map[string]string{"AGY_UNATTENDED": "yes"}, nil, "user"},
 		{"the user's shell with the retired OWL_DISPATCH_RUN_ID", map[string]string{"OWL_DISPATCH_RUN_ID": "r1"}, nil, "user"},
@@ -109,6 +111,8 @@ func TestResolveOperatorAllowlist(t *testing.T) {
 		{"a standalone agent under another agent", map[string]string{"REX_BLOCK": "block:alone"}, []proc{{PID: 702}, {PID: 701}}, GuardOperatorOnly},
 		{"a worker's session named beside the personal agent's", map[string]string{"CLAUDE_CODE_SESSION_ID": "s-personal", "CODEX_THREAD_ID": "s-alone"}, []proc{{PID: 701}, {PID: 702}}, GuardOperatorOnly},
 		{"a pane resuming the personal agent's conversation", map[string]string{"CLAUDE_CODE_SESSION_ID": "s-personal"}, nil, GuardOperatorOnly},
+		{"a harness under the personal agent that dropped its own session", map[string]string{"CLAUDE_CODE_SESSION_ID": "s-personal"}, []proc{{PID: 9001}, {PID: 9002, Name: "codex"}, {PID: 9003, Name: "zsh"}, {PID: 701, Name: "claude"}}, GuardOperatorOnly},
+		{"a claude -p under the personal agent that names its session", map[string]string{"CLAUDE_CODE_SESSION_ID": "s-personal", "REX_BLOCK": "block:personal"}, []proc{{PID: 9001}, {PID: 9002, Name: "claude"}, {PID: 9003, Name: "zsh"}, {PID: 701, Name: "claude"}}, GuardOperatorOnly},
 		{"an unadopted codex nested under the personal agent", map[string]string{"CLAUDE_CODE_SESSION_ID": "s-personal", "CODEX_THREAD_ID": "nested"}, []proc{{PID: 9001}, {PID: 701}}, GuardOperatorOnly},
 		{"a personal agent on another machine's Rex", map[string]string{"CLAUDE_CODE_SESSION_ID": "s-remote"}, []proc{{PID: 9001}, {PID: 710}}, GuardOperatorOnly},
 		{"a personal agent whose lease records no process", map[string]string{"CLAUDE_CODE_SESSION_ID": "s-nopid"}, nil, GuardOperatorOnly},

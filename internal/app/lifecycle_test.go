@@ -388,7 +388,7 @@ func TestWakerStartsWhenTheBinaryLivesInAGroupWritableDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.SelfBin = moved
-	if err := e.SuperviseWaker(ctx, Location{Block: block}); err != nil {
+	if err := e.SuperviseWaker(ctx, core.Codex, Location{Block: block}, HookInput{}); err != nil {
 		t.Fatal(err)
 	}
 	if again := wakeState(t, e, "codex-01"); !again.Live || again.Generation != st.Generation {
