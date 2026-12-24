@@ -425,23 +425,17 @@ func agentCollect(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 			return cli.Result{Data: map[string]any{"dry_run": true, "scope": "all", "collect": plan, "roster": map[string]any{"would_consider": roster}, "history": history}}, nil
 		}
 		data := map[string]any{"scope": "all"}
-		res := cli.Result{Data: data}
-		if err := env.Collect(ctx); err != nil {
-			res.Warnings, res.Incomplete = []string{"collect: " + err.Error()}, true
-		}
+		steps := collectSteps{}
+		steps.done("collect", env.Collect(ctx))
 		// Then the handles that will never be resumed leave the amq root.
 		rep, err := env.SweepRoster(ctx)
 		data["roster"] = rep
-		if err != nil {
-			res.Warnings, res.Incomplete = append(res.Warnings, "roster: "+err.Error()), true
-		}
+		steps.done("roster", err)
 		// Bound read/sent history without touching unread mail or open obligations.
 		hrep, err := env.CleanupHistory(ctx)
 		data["history"] = hrep
-		if err != nil {
-			res.Warnings, res.Incomplete = append(res.Warnings, "history: "+err.Error()), true
-		}
-		return res, nil
+		steps.done("history", err)
+		return steps.result(data)
 	}
 	s, err := env.FindSession(ctx, block)
 	if err != nil {
@@ -458,12 +452,30 @@ func agentCollect(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		data["not_previewed"] = []string{"the moves of agents' blocks it records", "the follower tabs it brings along", "the dead wakers of live agents it brings back"}
 		return cli.Result{Data: data}, nil
 	}
-	res := cli.Result{Data: data}
-	if err := env.CollectSession(ctx, s); err != nil {
-		res.Warnings, res.Incomplete = append(res.Warnings, "collect: "+err.Error()), true
+	steps := collectSteps{}
+	steps.done("collect", env.CollectSession(ctx, s))
+	steps.done("supervise", env.SuperviseSession(ctx, s))
+	return steps.result(data)
+}
+
+// collectSteps are the steps of an agent collect, each run whether or not
+// the one before it failed. A step goes on past a record it cannot settle,
+// so one that failed did the rest of its work: any failure is a partial
+// one, and the step's warning names each record.
+type collectSteps struct {
+	batch
+	warnings []string
+}
+
+func (c *collectSteps) done(name string, err error) {
+	c.total++
+	if err != nil {
+		c.fail(name, err)
+		c.warnings = append(c.warnings, name+": "+err.Error())
 	}
-	if err := env.SuperviseSession(ctx, s); err != nil {
-		res.Warnings, res.Incomplete = append(res.Warnings, "supervise: "+err.Error()), true
-	}
-	return res, nil
+}
+
+func (c *collectSteps) result(data any) (cli.Result, error) {
+	c.what = "steps"
+	return c.partial(cli.Result{Data: data, Warnings: c.warnings}, "the warnings name what each could not settle, and the rest was settled")
 }

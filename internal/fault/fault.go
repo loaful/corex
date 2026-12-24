@@ -43,6 +43,8 @@ const (
 	PartialStart Code = "partial_start"
 	NotAdopted   Code = "not_adopted"
 	SeatFailed   Code = "seat_failed"
+	// PartialFailure: part of a batch failed, and the rest took effect.
+	PartialFailure Code = "partial_failure"
 	// Signals, after cleanup.
 	Interrupted Code = "interrupted"
 	Terminated  Code = "terminated"
@@ -80,6 +82,7 @@ var codes = []Info{
 	{PartialStart, 7, false, "part of the start took effect; data holds what did"},
 	{NotAdopted, 7, false, "an agent was launched but not adopted; data holds its startup"},
 	{SeatFailed, 7, false, "a council seat could not be seated; data holds each seat"},
+	{PartialFailure, 7, false, "part of a batch failed and the rest took effect; data reports it, and details.failed names what failed"},
 	{Interrupted, 130, false, "SIGINT, after cleanup"},
 	{Terminated, 143, false, "SIGTERM, after cleanup"},
 }

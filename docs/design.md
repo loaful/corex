@@ -697,8 +697,10 @@ left the session's layout, which is closed or moved to another session
 reveal its agents through error output; the one exception is an agent recorded
 here that moved to another session, died, and could not be parked.
 Reconciliation is housekeeping: a failure, including a lifecycle lock that
-cannot be taken, is a warning in `agent collect`'s `warnings[]`
-(`meta.complete=false`), and the remaining records are still reconciled.
+cannot be taken, is a warning in `agent collect`'s `warnings[]`, and the
+remaining records are still reconciled; the collect then exits 7
+(`partial_failure`, `meta.complete=false`), in text as in JSON, naming the
+failed steps in `details.failed`.
 The shared AMQ root is transport, not a discovery scope; the agent guide
 uses the adapter's `agent list` instead of the global `amq who` directory.
 Rex publishes layout events (`session_view_changed`, `block_closed`,

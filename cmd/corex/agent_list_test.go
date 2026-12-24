@@ -375,7 +375,7 @@ func TestAgentListFieldsAndPage(t *testing.T) {
 func TestAgentCollectDoesNotExposeAnotherSession(t *testing.T) {
 	whoFixture(t) // amq fails, so an attempt to park is a warning
 	whoAgent(t, testAgent{Handle: "pi-away", BlockID: "block:away", SessionID: "session:2", WindowID: "window:9"})
-	if code, warnings := collect(t); code != 0 || strings.Contains(warnings, "pi-away") {
+	if code, warnings := collect(t); code != 7 || strings.Contains(warnings, "pi-away") {
 		t.Fatalf("another session's broken waker affected collection: code=%d warnings=%q", code, warnings)
 	}
 }
@@ -385,7 +385,7 @@ func TestAgentCollectDoesNotExposeAnotherSession(t *testing.T) {
 func TestAgentCollectReconcilesAnotherTabOfTheSession(t *testing.T) {
 	whoFixture(t) // amq fails, so an attempt to park is a warning
 	t.Setenv("WHO_TEST_MODE", "other-gone")
-	if code, warnings := collect(t); code != 0 || !strings.Contains(warnings, "pi-other") {
+	if code, warnings := collect(t); code != 7 || !strings.Contains(warnings, "pi-other") {
 		t.Fatalf("another tab's agent was not reconciled: code=%d warnings=%q", code, warnings)
 	}
 }
@@ -493,7 +493,7 @@ func TestAgentCollectLeavesAClosedBlockInAnotherSessionAlone(t *testing.T) {
 	} {
 		whoAgent(t, r)
 	}
-	if code, warnings := collect(t); code != 0 || strings.Contains(warnings, "pi-closed") {
+	if code, warnings := collect(t); code != 7 || strings.Contains(warnings, "pi-closed") {
 		t.Fatalf("another session's closed block was collected: code=%d warnings=%q", code, warnings)
 	}
 	if !whoRecord(t, "pi-closed").Live() {
@@ -557,14 +557,46 @@ func TestAgentCollectReportsAFailedWakerRetire(t *testing.T) {
 	whoFixture(t) // amq fails
 	whoAgent(t, testAgent{Handle: "pi-closed", BlockID: "block:closed"})
 	code, warnings := collect(t)
-	if code != 0 {
-		t.Fatalf("a failed retire failed the collection: code=%d warnings=%q", code, warnings)
+	if code != 7 {
+		t.Fatalf("a failed retire is a partial collection: code=%d warnings=%q", code, warnings)
 	}
 	if !strings.Contains(warnings, "pi-closed") {
 		t.Fatalf("the failure was not reported: warnings=%q", warnings)
 	}
 	if !whoRecord(t, "pi-closed").Live() {
 		t.Fatal("an agent whose waker survived was parked")
+	}
+}
+
+// A collect that could not settle something answers partial_failure (exit 7)
+// in both output modes: the envelope names the failed steps beside its data
+// and warnings, and a person reads the same on stderr.
+func TestAgentCollectFailureIsAPartialFailure(t *testing.T) {
+	for _, c := range []struct{ name, block, steps string }{
+		{"in Rex", "block:me", "collect,supervise"},
+		{"outside Rex", "", "collect"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			whoFixture(t) // amq fails
+			if c.block == "" {
+				t.Setenv("REX_BLOCK", "")
+			}
+			whoAgent(t, testAgent{Handle: "pi-closed", BlockID: "block:closed"})
+			code, env := machine(t, "agent", "collect")
+			var failed []string
+			if env.Error != nil {
+				for _, f := range env.Error.Details["failed"].([]any) {
+					failed = append(failed, f.(string))
+				}
+			}
+			if code != 7 || env.code() != "partial_failure" || !strings.HasPrefix(strings.Join(failed, ",")+",", c.steps) || !strings.Contains(string(env.Data), `"scope":`) || len(env.Warnings) != len(failed) {
+				t.Fatalf("collect: exit %d %+v failed %v data %s warnings %q", code, env.Error, failed, env.Data, env.Warnings)
+			}
+			r := invoke(t, "", "agent", "collect", "--text")
+			if r.code != 7 || !strings.Contains(r.stdout, "scope:") || !strings.Contains(r.stderr, "corex: warning: collect: pi-closed") || !strings.Contains(r.stderr, " steps failed: ") {
+				t.Fatalf("collect --text: exit %d %q %q", r.code, r.stdout, r.stderr)
+			}
+		})
 	}
 }
 
@@ -586,7 +618,7 @@ func TestAgentCollectReportsAnUnusableLifecycleLock(t *testing.T) {
 	if err := os.WriteFile(lock, nil, 0o400); err != nil {
 		t.Fatal(err)
 	}
-	if code, warnings := collect(t); code != 0 || !strings.Contains(warnings, "lifecycle.lock") {
+	if code, warnings := collect(t); code != 7 || !strings.Contains(warnings, "lifecycle.lock") {
 		t.Fatalf("the failure was not reported: code=%d warnings=%q", code, warnings)
 	}
 	code, out, errout := agentText(t, "agent", "list")
