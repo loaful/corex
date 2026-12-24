@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/loaful/corex/internal/fault"
 	"github.com/loaful/corex/internal/safegit"
@@ -222,7 +223,7 @@ func readWorktreeDiff(ctx context.Context, a store.SlotAcquisition, patch bool, 
 		d.Unpushed, d.Cut = d.Unpushed[:diffListMax], append(d.Cut, "unpushed")
 	}
 	if len(d.Patch) > patchMax {
-		d.Patch, d.Cut = d.Patch[:patchMax], append(d.Cut, "patch")
+		d.Patch, d.Cut = cutText(d.Patch, patchMax), append(d.Cut, "patch")
 	}
 	return d
 }
@@ -641,8 +642,23 @@ func worktreeStat(ctx context.Context, repo *safegit.View, base string, more []s
 		}
 		text += s.totals() + "\n"
 	}
-	s.Text = text[:min(len(text), 16<<10)]
+	s.Text = cutText(text, 16<<10)
 	return s, nil
+}
+
+// cutText is the first at most max bytes of s, never ending inside a UTF-8
+// character. A patch may hold bytes that are no UTF-8 at all: only the
+// character at the cut is looked at, so such bytes cost nothing more.
+func cutText(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	for n := max; n >= 0 && n > max-utf8.UTFMax; n-- {
+		if utf8.RuneStart(s[n]) {
+			return s[:n]
+		}
+	}
+	return s[:max]
 }
 
 // markdown is the diff as text for a terminal.

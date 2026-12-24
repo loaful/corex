@@ -1,0 +1,303 @@
+package main
+
+import (
+	"fmt"
+	"io"
+	"strings"
+	"text/tabwriter"
+	"time"
+	"unicode/utf8"
+
+	"github.com/loaful/corex/internal/app"
+	"github.com/loaful/corex/internal/out"
+	"github.com/loaful/corex/internal/store"
+)
+
+// Bounds of the text views: a body prints its first bodyLines lines, each
+// cut to bodyWidth runes, and epic show its viewMail newest messages. What
+// they leave out is counted, beside the command that prints it whole.
+const (
+	bodyLines = 20
+	bodyWidth = 400
+	viewMail  = 10
+)
+
+// when is t in the reader's own time, to the minute; "-" for none.
+func when(t time.Time) string {
+	if t.IsZero() {
+		return "-"
+	}
+	return t.Local().Format("01-02 15:04")
+}
+
+// body prints an agent's text under pad, its lines and their indentation
+// kept, no control in it reaching the terminal, and returns how many lines
+// the bounds left out.
+func body(w io.Writer, pad, text string) (left int) {
+	lines := strings.Split(strings.Trim(strings.ReplaceAll(text, "\r\n", "\n"), "\n"), "\n")
+	for i, ln := range lines {
+		if i == bodyLines {
+			return len(lines) - i
+		}
+		ln = out.Visible(strings.ReplaceAll(ln, "\t", "    "))
+		if utf8.RuneCountInString(ln) > bodyWidth {
+			ln = string([]rune(ln)[:bodyWidth]) + "…"
+		}
+		fmt.Fprintln(w, strings.TrimRight(pad+ln, " "))
+	}
+	return 0
+}
+
+// more says what body or a table left out, and the command that shows it.
+func more(w io.Writer, pad string, left int, what, cmd string) {
+	if left > 0 {
+		fmt.Fprintf(w, "%s… %d more %s: %s\n", pad, left, what, cmd)
+	}
+}
+
+// table prints rows under a title and a header, each cell already clean.
+func table(w io.Writer, title, header string, rows []string) error {
+	fmt.Fprintf(w, "\n%s:\n", title)
+	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "  "+header)
+	for _, r := range rows {
+		fmt.Fprintln(tw, "  "+r)
+	}
+	return tw.Flush()
+}
+
+func row(cells ...string) string { return strings.Join(cells, "\t") }
+
+// sessionText is epic show for a person: what the Epic is and how far, the
+// lead's narrative, its Slices, who is in it, what is owed, its newest mail,
+// what the view does not cover, and last the hand-back's first lines. The
+// JSON and --fields keep every field and value.
+func sessionText(v app.SessionView) func(io.Writer) error {
+	return func(w io.Writer) error {
+		show := "corex epic show " + cell(v.Session.SessionID, 64)
+		name, state, dir := v.Session.Epic, "-", ""
+		if lc := v.Lifecycle; lc != nil {
+			state, dir = cell(lc.State, 20), lc.Dir
+			if name == "" {
+				name = lc.Name
+			}
+		}
+		fmt.Fprintf(w, "%s  %s  %s\n", cell(name, 80), cell(v.Session.SessionID, 64), state)
+		if dir != "" {
+			fmt.Fprintf(w, "dir: %s\n", whole(dir))
+		}
+		if v.GoalPath != "" {
+			fmt.Fprintf(w, "goal: %s\n", whole(v.GoalPath))
+		}
+		if v.GrantPath != "" {
+			fmt.Fprintf(w, "grant: %s (r%d)\n", whole(v.GrantPath), max(v.GrantRevision, 1))
+		}
+		fmt.Fprintf(w, "as of: %s\n", when(v.AsOf.At))
+		if n := v.Narrative; n != nil {
+			fmt.Fprintf(w, "\nNarrative (%s):\n", when(n.At))
+			more(w, "  ", body(w, "  ", n.Text), "line(s)", show+" --fields narrative")
+		}
+		if err := slicesText(w, v.Progress); err != nil {
+			return err
+		}
+		if err := membersText(w, v.Members); err != nil {
+			return err
+		}
+		if err := obligationsText(w, v.Obligations); err != nil {
+			return err
+		}
+		if err := mailText(w, v.Activity, show); err != nil {
+			return err
+		}
+		if len(v.CoverageGaps) > 0 {
+			fmt.Fprint(w, "\nNot covered:\n")
+			for _, g := range v.CoverageGaps {
+				fmt.Fprintf(w, "  %s: %s", cell(g.Kind, 40), cell(g.Note, 160))
+				if n := len(g.Refs); n > 0 {
+					fmt.Fprintf(w, " (%d message(s))", n)
+				}
+				fmt.Fprintln(w)
+			}
+		}
+		if h := v.HandBack; h != nil {
+			fmt.Fprintf(w, "\nHand-back #%d (%s, by %s, grant r%d):\n  digest: %s\n", h.Seq, when(h.At), cell(string(h.By), 40), h.DeclaredRevision(), cell(h.Digest, 80))
+			if n := len(h.Artifacts); n > 0 {
+				fmt.Fprintf(w, "  artifacts: %d (corex epic artifacts %s)\n", n, cell(v.Session.SessionID, 64))
+			}
+			fmt.Fprintln(w)
+			more(w, "  ", body(w, "  ", h.Body), "line(s)", show+" --fields hand_back")
+		}
+		return nil
+	}
+}
+
+func slicesText(w io.Writer, p *store.EpicProgress) error {
+	if p == nil || len(p.Slices) == 0 {
+		return nil
+	}
+	title := fmt.Sprintf("Slices, %d of %d done", p.DoneSlices, p.TotalSlices)
+	if p.Percent != nil {
+		title += fmt.Sprintf(" (%d%%)", *p.Percent)
+	}
+	if !p.PlanComplete {
+		title += ", plan not complete"
+	}
+	var rows []string
+	for _, s := range p.Slices {
+		rows = append(rows, row(cell(s.ID, 20), cell(string(s.Stage), 20), cell(s.Title, 80), cell(s.Note, 80)))
+	}
+	return table(w, title, "ID\tSTAGE\tTITLE\tNOTE", rows)
+}
+
+func membersText(w io.Writer, members []app.ViewMember) error {
+	if len(members) == 0 {
+		return nil
+	}
+	var rows []string
+	for _, m := range members {
+		state := "live"
+		if !m.Live {
+			state = "departed"
+			if m.DepartReason != "" {
+				state += " (" + cell(m.DepartReason, 40) + ")"
+			}
+		}
+		if len(m.Attention) > 0 {
+			state += ", needs attention: " + cell(strings.Join(m.Attention, ", "), 80)
+		}
+		rows = append(rows, row(cell(string(m.Handle), 40), cell(m.Role, 20), cell(string(m.Kind), 10), state, cell(m.Task, 60)))
+	}
+	return table(w, "Members", "HANDLE\tROLE\tKIND\tSTATE\tTASK", rows)
+}
+
+func obligationsText(w io.Writer, open []app.ViewObligation) error {
+	if len(open) == 0 {
+		_, err := fmt.Fprintln(w, "\nOpen obligations: none")
+		return err
+	}
+	var rows []string
+	for _, o := range open {
+		rows = append(rows, row(cell(o.OwedBy, 40), cell(o.OwedTo, 40), cell(o.Kind, 20), (time.Duration(o.AgeSeconds)*time.Second).String(), cell(o.Subject, 60), cell(o.Ref, 80)))
+	}
+	return table(w, "Open obligations", "OWED BY\tOWED TO\tKIND\tAGE\tSUBJECT\tMESSAGE", rows)
+}
+
+// mailText lists the newest of the view's messages (newest first in it).
+func mailText(w io.Writer, mail []app.ViewMessage, show string) error {
+	if len(mail) == 0 {
+		return nil
+	}
+	var rows []string
+	for _, m := range mail[:min(viewMail, len(mail))] {
+		rows = append(rows, row(when(m.Created), cell(m.From, 40), cell(strings.Join(m.To, ","), 40), cell(m.Kind, 20), cell(m.Subject, 60), cell(m.Ref, 80)))
+	}
+	if err := table(w, "Recent mail", "AT\tFROM\tTO\tKIND\tSUBJECT\tMESSAGE", rows); err != nil {
+		return err
+	}
+	more(w, "  ", len(mail)-len(rows), "message(s)", show+" --fields activity")
+	return nil
+}
+
+// inboxText is hub inbox for a person: a block per entry (its number, time,
+// kind, Epic, and author, then its subject and the first lines of its body),
+// then the inbox it is of and the --since that reads on.
+func inboxText(p app.HubInboxPage) func(io.Writer) error {
+	return func(w io.Writer) error {
+		if len(p.Items) == 0 {
+			fmt.Fprintln(w, "No items.")
+		}
+		for i, e := range p.Items {
+			if i > 0 {
+				fmt.Fprintln(w)
+			}
+			epic := cell(e.Epic, 64)
+			fmt.Fprintf(w, "#%d  %s  %s  %s  by %s\n", e.Seq, when(e.At), inboxKind(e), epic, cell(string(e.By), 40))
+			if e.Subject != "" {
+				fmt.Fprintf(w, "  subject: %s\n", cell(e.Subject, 160))
+			}
+			all := "corex hub inbox --hub " + quoted(p.Hub) + " --since " + fmt.Sprint(e.Seq-1) + " --limit 1 --json"
+			if e.Kind == store.InboxHandBack {
+				all = "corex epic show " + epic + " --fields hand_back"
+			}
+			if strings.TrimSpace(e.Body) != "" {
+				more(w, "  ", body(w, "  ", e.Body), "line(s)", all)
+			}
+		}
+		fmt.Fprintf(w, "\nhub: %s\nstore: %s\n\n", whole(p.Hub), cell(p.StoreID, 80))
+		if f := out.ListFooter(len(p.Items), -1, p.Truncated, ""); f != "" {
+			fmt.Fprint(w, f+"; ")
+		}
+		_, err := fmt.Fprintf(w, "next since: %d\n", p.NextSince)
+		return err
+	}
+}
+
+// inboxKind is e's kind and what it is of: the hand-back's number, the
+// amendment and its state, the entry it answers.
+func inboxKind(e store.HubInboxEntry) string {
+	kind := cell(e.Kind, 20)
+	switch {
+	case e.Kind == store.InboxHandBack && e.HandBackSeq > 0:
+		kind += fmt.Sprintf(" #%d", e.HandBackSeq)
+	case e.AmendID != "":
+		kind += " " + cell(e.AmendID, 20) + " " + cell(e.AmendState, 20)
+	}
+	if e.GrantRevision > 0 {
+		kind += fmt.Sprintf(" (r%d)", e.GrantRevision)
+	}
+	if e.InReplyTo > 0 {
+		kind += fmt.Sprintf(" (answers #%d)", e.InReplyTo)
+	}
+	return kind
+}
+
+// amendsText is epic amend list for a person: a block per amendment, what
+// it would change, and the command that shows its diff.
+func amendsText(items []app.AmendView) func(io.Writer) error {
+	return func(w io.Writer) error {
+		if len(items) == 0 {
+			_, err := fmt.Fprintln(w, "No items.")
+			return err
+		}
+		for i, a := range items {
+			if i > 0 {
+				fmt.Fprintln(w)
+			}
+			state := cell(a.State, 20)
+			if a.Revision > 0 {
+				state += fmt.Sprintf(" as r%d", a.Revision)
+			}
+			if a.StateAt != nil {
+				state += " " + when(*a.StateAt)
+			}
+			if a.Reason != "" {
+				state += " (" + cell(a.Reason, 80) + ")"
+			}
+			fmt.Fprintf(w, "%s  %s  %s\n", cell(a.AmID, 20), cell(a.SessionID, 64), state)
+			if !a.Intact {
+				fmt.Fprintln(w, "  NOT INTACT: its record no longer matches its digest")
+			}
+			fmt.Fprintf(w, "  proposed: %s by %s, on r%d\n", when(a.ProposedAt), cell(string(a.ProposedBy), 40), a.BaseRevision)
+			if a.ContractSHA256 != nil {
+				from := "stdin"
+				if a.SourceGoalPath != nil {
+					from = whole(*a.SourceGoalPath)
+				}
+				fmt.Fprintf(w, "  new contract: %s\n", from)
+			}
+			for _, r := range a.Releases {
+				fmt.Fprintf(w, "  releases: %s = %s\n", whole(r.Item), whole(r.Target))
+			}
+			show := "corex epic amend show " + cell(a.AmID, 20) + " --hub " + quoted(a.HubDir)
+			if strings.TrimSpace(a.Words) != "" {
+				fmt.Fprintln(w, "  words:")
+				more(w, "    ", body(w, "    ", a.Words), "line(s)", show)
+			}
+			fmt.Fprintf(w, "  diff: %s\n", show)
+		}
+		return nil
+	}
+}
+
+// quoted is s as one shell word on one inert line.
+func quoted(s string) string { return whole("'" + strings.ReplaceAll(s, "'", `'\''`) + "'") }

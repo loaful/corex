@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/loaful/corex/internal/fault"
 	"github.com/loaful/corex/internal/safegit"
@@ -263,5 +264,49 @@ func TestEpicDiffNeverFetchesIntoAPartialClone(t *testing.T) {
 	}
 	if after := packs(); !slices.Equal(before, after) {
 		t.Fatalf("the read fetched into the clone: %v -> %v", before, after)
+	}
+}
+
+// A cut patch or stat never ends inside a character, whatever byte the cap
+// falls on, loses less than one character to that, and never passes the
+// cap; bytes that are no UTF-8 are cut at the cap.
+func TestCutTextEndsOnACharacter(t *testing.T) {
+	const s = "+é直播🎉ok\n"
+	for max := range len(s) + 2 {
+		got := cutText(s, max)
+		if !utf8.ValidString(got) || !strings.HasPrefix(s, got) || len(got) > max || len(got) < min(max, len(s))-3 {
+			t.Errorf("cut at %d: %q", max, got)
+		}
+	}
+	raw := "a" + strings.Repeat("\x80", 20)
+	if got := cutText(raw, 12); got != raw[:12] {
+		t.Errorf("bytes that are no UTF-8: %q", got)
+	}
+}
+
+// epic diff --patch cuts a patch of multi-byte text to whole characters at
+// every cap, and still says it was cut.
+func TestEpicDiffCutsAPatchOnACharacter(t *testing.T) {
+	e, _, session, a := keptSlotWorld(t)
+	if err := os.WriteFile(filepath.Join(a.Path, "feature.txt"), []byte("直播间🎉\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	read := func(max int) WorktreeDiff {
+		t.Helper()
+		d, err := asPane(e, "block:me").EpicDiffOf(context.Background(), personalEnv(), EpicDiffRequest{Session: session, Patch: true, PatchMax: max})
+		if err != nil || len(d.Worktrees) != 1 || d.Worktrees[0].Error != "" {
+			t.Fatalf("epic diff: %+v %v", d, err)
+		}
+		return d.Worktrees[0]
+	}
+	all := read(DiffPatchMaxBytes).Patch
+	at := strings.Index(all, "直播间🎉")
+	if at < 0 {
+		t.Fatalf("the patch lacks the text: %q", all)
+	}
+	for max, want := range map[int]int{at + 1: at, at + 2: at, at + 3: at + 3, at + 12: at + 9, at + 13: at + 13} {
+		if w := read(max); w.Patch != all[:want] || !slices.Contains(w.Cut, "patch") {
+			t.Errorf("cut at %d: %q truncated %v, want %d bytes", max-at, w.Patch[min(at, len(w.Patch)):], w.Cut, want-at)
+		}
 	}
 }

@@ -253,7 +253,7 @@ func epicShow(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if err := json.Unmarshal(raw, &v); err != nil {
 		return cli.Result{}, err
 	}
-	return cli.Result{Data: v}, nil
+	return cli.Result{Data: v, Human: sessionText(v)}, nil
 }
 
 // epicRefresh rebuilds the lead's session view, keeping or replacing its
