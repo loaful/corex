@@ -13,8 +13,9 @@ import (
 )
 
 // A consult list cursor holds for the listing it came from alone: with
-// --include-closed added or dropped the list has other rows, so the cursor
-// is refused (exit 2) instead of a page shifted by them.
+// --include-closed added or dropped, or another default Hub, the list has
+// other rows, so the cursor is refused (exit 2) instead of a page shifted
+// by them. Naming the default Hub with --hub is the same listing.
 func TestConsultListCursorIsBoundToItsFilters(t *testing.T) {
 	isolate(t)
 	asTheUser(t)
@@ -37,9 +38,10 @@ func TestConsultListCursorIsBoundToItsFilters(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	t.Setenv("ME_HUB", hub)
 	list := func(args ...string) (int, envelope, []string, string) {
 		t.Helper()
-		code, env := machine(t, append([]string{"consult", "list", "--hub", hub, "--fields", "name"}, args...)...)
+		code, env := machine(t, append([]string{"consult", "list", "--fields", "name"}, args...)...)
 		var d struct {
 			Items []struct{ Name string }
 			Next  string `json:"next_cursor"`
@@ -69,5 +71,17 @@ func TestConsultListCursorIsBoundToItsFilters(t *testing.T) {
 		if code, env, rest, _ := list(append([]string{"--cursor", next}, c.other...)...); code != 2 || env.code() != "invalid_input" {
 			t.Errorf("%s: its cursor under the other filter: exit %d %v %+v, want 2 invalid_input", c.name, code, rest, env.Error)
 		}
+	}
+	_, _, _, next := list("--limit", "2")
+	if code, env, rest, _ := list("--cursor", next, "--hub", hub); code != 0 || len(rest) != 1 {
+		t.Errorf("the same Hub named: exit %d %v %+v", code, rest, env.Error)
+	}
+	other, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ME_HUB", other)
+	if code, env, rest, _ := list("--cursor", next); code != 2 || env.code() != "invalid_input" {
+		t.Errorf("under another default Hub: exit %d %v %+v, want 2 invalid_input", code, rest, env.Error)
 	}
 }

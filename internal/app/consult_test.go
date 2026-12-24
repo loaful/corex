@@ -366,11 +366,11 @@ func TestConsultClose(t *testing.T) {
 	if _, err := e.CloseConsult(ctx, personal, "block:nope", false, false); !errors.Is(err, ErrRefused) && func() bool { c, _ := faultOf(err); return c != fault.NotFound }() {
 		t.Fatalf("an unknown block: %v", err)
 	}
-	list, err := e.ListConsults(ctx, Reader(personal), "", true)
+	list, _, err := e.ListConsults(ctx, Reader(personal), "", true)
 	if err != nil || len(list) != 3 {
 		t.Fatalf("list --include-closed: %+v %v", list, err)
 	}
-	if open, _ := e.ListConsults(ctx, Reader(personal), "", false); len(open) != 0 {
+	if open, _, _ := e.ListConsults(ctx, Reader(personal), "", false); len(open) != 0 {
 		t.Fatalf("list of open consults: %+v", open)
 	}
 }
