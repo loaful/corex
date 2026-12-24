@@ -326,21 +326,29 @@ func diffArgs(base string, opts ...string) []string {
 // submodule whose own files changed is one modified path. Git would find
 // that by running itself inside the submodule, under the submodule's
 // configuration, so each is asked here in a View of its own; subs are those
-// that changed.
+// that changed. The index is read for them once, so nothing that replaces a
+// submodule there meanwhile is taken for it.
 func dirtyPaths(ctx context.Context, repo *safegit.View) (paths []DirtyPath, subs []dirtySubmodule, err error) {
 	out, err := readGit(ctx, repo, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=dirty")
 	if err != nil {
 		return nil, nil, err
 	}
 	paths = parsePorcelainZ(out)
-	index, err := readGit(ctx, repo, "ls-files", "--full-name", "--stage", "-z", "--", ":/")
+	index, err := readGit(ctx, repo, "ls-files", "--full-name", "--stage", "--", ":/")
 	if err != nil {
 		return nil, nil, err
 	}
-	for entry := range strings.SplitSeq(index, "\x00") {
-		meta, path, ok := strings.Cut(entry, "\t")
-		if !ok || !strings.HasPrefix(meta, "160000 ") {
+	var last string
+	for entry := range strings.SplitSeq(index, "\n") {
+		meta, name, _ := strings.Cut(entry, "\t")
+		// One in a merge conflict has an entry for each side, in a row.
+		if !strings.HasPrefix(meta, "160000 ") || name == last {
 			continue
+		}
+		last = name
+		path, err := unquotePath(name)
+		if err != nil {
+			return nil, nil, fmt.Errorf("git ls-files in %s: %q: %w", repo.Top, entry, err)
 		}
 		dirty, commit, err := submoduleDirty(ctx, filepath.Join(repo.Top, path))
 		if err != nil {
@@ -348,15 +356,6 @@ func dirtyPaths(ctx context.Context, repo *safegit.View) (paths []DirtyPath, sub
 		}
 		if !dirty {
 			continue
-		}
-		// Listed again for its name as a patch writes it.
-		shown, err := readGit(ctx, repo, "ls-files", "--full-name", "--stage", "--", ":(top,literal)"+path)
-		if err != nil {
-			return nil, nil, err
-		}
-		_, name, ok := strings.Cut(strings.TrimSuffix(shown, "\n"), "\t")
-		if !ok {
-			return nil, nil, fmt.Errorf("the index of %s changed while it was read: %s is gone from it", repo.Top, path)
 		}
 		subs = append(subs, dirtySubmodule{name: name, commit: commit})
 		if i := slices.IndexFunc(paths, func(p DirtyPath) bool { return p.Path == path }); i < 0 {
@@ -366,6 +365,24 @@ func dirtyPaths(ctx context.Context, repo *safegit.View) (paths []DirtyPath, sub
 		}
 	}
 	return paths, subs, nil
+}
+
+// unquotePath is the path git prints as name, in C quotes when it holds a
+// character git quotes. Go's quotes read the same, but for a byte that is
+// not UTF-8, which core.quotePath=false leaves as it is.
+func unquotePath(name string) (string, error) {
+	if !strings.HasPrefix(name, `"`) {
+		return name, nil
+	}
+	var ascii strings.Builder
+	for _, b := range []byte(name) {
+		if b < 0x80 {
+			ascii.WriteByte(b)
+		} else {
+			fmt.Fprintf(&ascii, `\%03o`, b)
+		}
+	}
+	return strconv.Unquote(ascii.String())
 }
 
 // dirtySubmodule is a submodule whose own files changed: its path as git

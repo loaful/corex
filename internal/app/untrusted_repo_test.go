@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -188,32 +189,119 @@ func testDirtySubmodule(t *testing.T, name string) {
 	asGit(d)
 }
 
-// A submodule that leaves the index between the two reads of it is told as
-// the change it is.
-func TestASubmoduleGoneWhileReadIsAnError(t *testing.T) {
+// submoduleIn is a repository, committed, with a submodule of one commit at
+// name, one of whose files has changed.
+func submoduleIn(t *testing.T, name string) (dir string) {
+	t.Helper()
 	src, dir := t.TempDir(), physical(t, t.TempDir())
 	for _, r := range []string{src, dir} {
-		diffGit(t, r, "init", "-q")
+		diffGit(t, r, "init", "-q", "-b", "main")
 	}
-	diffGit(t, src, "commit", "-q", "--allow-empty", "-m", "one")
-	diffGit(t, dir, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", src, "sub")
+	if err := os.WriteFile(filepath.Join(src, "s.txt"), []byte("one\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	diffGit(t, src, "add", ".")
+	diffGit(t, src, "commit", "-q", "-m", "one")
+	diffGit(t, dir, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", src, name)
 	diffGit(t, dir, "commit", "-q", "-m", "sub")
-	base := diffGit(t, dir, "rev-parse", "HEAD")
-	if err := os.WriteFile(filepath.Join(dir, "sub", "new.txt"), []byte("x\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, name, "s.txt"), []byte("two\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	git, err := exec.LookPath("git")
-	if err != nil {
-		t.Fatal(err)
+	return dir
+}
+
+// A submodule in a merge conflict has an entry in the index for each side;
+// it is one changed path still, marked as git marks it.
+func TestAConflictedSubmoduleIsOnePath(t *testing.T) {
+	for _, name := range []string{"sub", "a sub", "s\u00fcb \"q\"\tt"} {
+		t.Run(name, func(t *testing.T) {
+			dir := submoduleIn(t, name)
+			sub := filepath.Join(dir, name)
+			one := diffGit(t, sub, "rev-parse", "HEAD")
+			side := func(msg string) string {
+				return diffGit(t, sub, "commit-tree", "-p", one, "-m", msg, "HEAD^{tree}")
+			}
+			base := diffGit(t, dir, "rev-parse", "HEAD")
+			var stages string
+			for i, oid := range []string{one, side("ours"), side("theirs")} {
+				stages += "160000 " + oid + " " + strconv.Itoa(i+1) + "\t" + name + "\x00"
+			}
+			diffGit(t, dir, "rm", "-q", "--cached", name)
+			cmd := exec.Command("git", "-C", dir, "update-index", "-z", "--index-info")
+			cmd.Stdin = strings.NewReader(stages)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("%v: %s", err, out)
+			}
+
+			d := readWorktreeDiff(context.Background(), store.SlotAcquisition{Path: dir, Base: base}, true, DiffPatchByDefault)
+			if d.Error != "" || !slices.Equal(d.Dirty, []DirtyPath{{Code: "UU", Path: name}}) || d.Status.Dirty != 1 || d.Stat.Files != 1 {
+				t.Errorf("dirty %q, %d files, %s; want the submodule once", d.Dirty, d.Stat.Files, d.Error)
+			}
+			if want := rawGit(t, dir, "diff", "--default-prefix", base); d.Patch != want || strings.Count(want, "-dirty\n") != 1 {
+				t.Errorf("patch:\n%s\nplain git:\n%s", d.Patch, want)
+			}
+		})
 	}
-	bin := t.TempDir()
-	wrapper := "#!/bin/sh\ncase \"$*\" in *'ls-files --full-name --stage -- '*) exit 0 ;; esac\nexec '" + git + "' \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(wrapper), 0o700); err != nil {
-		t.Fatal(err)
+}
+
+// What the index holds in a submodule's place after its entries were read is
+// not taken for the submodule: the patch is git's own before the change or
+// after it, never a mix of the two.
+func TestASubmoduleReplacedWhileReadIsNotMistaken(t *testing.T) {
+	for name, replace := range map[string]string{
+		"gone":                  "",
+		"by a file":             "sub",
+		"by a file's directory": "sub/file",
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := submoduleIn(t, "sub")
+			base := diffGit(t, dir, "rev-parse", "HEAD")
+			blob := diffGit(t, dir, "rev-parse", "HEAD:.gitmodules")
+			before := rawGit(t, dir, "diff", "--default-prefix", base)
+			git, err := exec.LookPath("git")
+			if err != nil {
+				t.Fatal(err)
+			}
+			real := "'" + git + "'"
+			edit := real + " -C '" + dir + "' rm -q --cached sub"
+			if replace != "" {
+				edit += "; " + real + " -C '" + dir + "' update-index --add --cacheinfo 100644," + blob + "," + replace
+			}
+			bin := t.TempDir()
+			done := filepath.Join(bin, "done")
+			wrapper := "#!/bin/sh\ncase \" $* \" in *' ls-files '*) if [ ! -e '" + done + "' ]; then : >'" + done + "'; " + real + " \"$@\"; code=$?; (unset GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE; " + edit + ") >/dev/null 2>&1; exit $code; fi ;; esac\nexec " + real + " \"$@\"\n"
+			if err := os.WriteFile(filepath.Join(bin, "git"), []byte(wrapper), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+			d := readWorktreeDiff(context.Background(), store.SlotAcquisition{Path: dir, Base: base}, true, DiffPatchByDefault)
+			if !exists(done) || strings.Contains(diffGit(t, dir, "ls-files", "--stage"), "160000 ") {
+				t.Fatal("setup: the index still has the submodule")
+			}
+			if d.Error != "" || !slices.Equal(d.Dirty, []DirtyPath{{Code: " M", Path: "sub"}}) {
+				t.Errorf("dirty %q %s, want the submodule modified", d.Dirty, d.Error)
+			}
+			if after := rawGit(t, dir, "diff", "--default-prefix", base); d.Patch != before && d.Patch != after || d.Stat.Files != 1 {
+				t.Errorf("%d files, patch:\n%s\nplain git before:\n%s\nafter:\n%s", d.Stat.Files, d.Patch, before, after)
+			}
+		})
 	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	if st := WorktreeStatusOf(context.Background(), dir, base); !strings.Contains(st.Error, "changed while it was read") {
-		t.Errorf("status %+v, want the change told", st)
+}
+
+// A path git quotes is read back byte for byte.
+func TestUnquotePath(t *testing.T) {
+	for name, want := range map[string]string{
+		`plain name`:                  "plain name",
+		`"q\"b\\"`:                    `q"b\`,
+		`"\a\b\t\n\v\f\r\001\177"`:    "\a\b\t\n\v\f\r\x01\x7f",
+		`"s\303\274b"`:                "s\u00fcb",
+		"\"s\u00fcb \\\"\"":           "s\u00fcb \"",
+		"\"not utf-8 \xff\xfe \\\"\"": "not utf-8 \xff\xfe \"",
+	} {
+		if got, err := unquotePath(name); err != nil || got != want {
+			t.Errorf("unquotePath(%s) = %q %v, want %q", name, got, err, want)
+		}
 	}
 }
 
