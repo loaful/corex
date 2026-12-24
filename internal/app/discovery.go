@@ -250,10 +250,11 @@ func unmoved(now, read agent) bool {
 
 // SuperviseSession brings back the dead wakers of the live agents s holds. The
 // Stop hook cannot: an idle agent runs no hooks, so mail to it would wait unseen
-// until the agent's next turn. `agent collect` runs it for its session.
+// until the agent's next turn. `agent collect` runs it for its session, under
+// its own deadline: superviseFor is what a hook or a send can spare, too
+// little for each agent of a busy host, and running out of it would fail a
+// collect that had nothing wrong to report.
 func (e Env) SuperviseSession(ctx context.Context, s Session) error {
-	ctx, cancel := context.WithTimeout(ctx, superviseFor)
-	defer cancel()
 	recs, err := e.agents()
 	if err != nil {
 		return err
