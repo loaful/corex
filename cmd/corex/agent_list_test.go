@@ -600,6 +600,26 @@ func TestAgentCollectFailureIsAPartialFailure(t *testing.T) {
 	}
 }
 
+// A collect that Rex answered nothing settled nothing: each live agent it
+// could not see is named, its record stands, and the collect fails as one
+// that could not settle a record does, never exit 0 in silence.
+func TestAgentCollectNamesTheAgentsRexCouldNotSee(t *testing.T) {
+	whoFixture(t)
+	whoWorkingAmq(t)
+	t.Setenv("REX_BLOCK", "")
+	t.Setenv("COREX_REX", "/usr/bin/false")
+	code, warnings := collect(t)
+	if code != 7 || !strings.Contains(warnings, "pi-self: Rex could not say whether it still runs: ") || !strings.Contains(warnings, "pi-other-server: Rex could not say") {
+		t.Fatalf("collect with Rex down: exit %d warnings %q", code, warnings)
+	}
+	if r := invoke(t, "", "agent", "collect", "--text"); r.code != 7 || !strings.Contains(r.stderr, "pi-self: Rex could not say") || !strings.Contains(r.stderr, " steps failed: ") {
+		t.Fatalf("collect --text with Rex down: exit %d %q", r.code, r.stderr)
+	}
+	if !whoRecord(t, "pi-self").Live() {
+		t.Fatal("an agent Rex could not see was parked")
+	}
+}
+
 func TestAgentCollectReconcilesEveryRecordPastAFailure(t *testing.T) {
 	whoFixture(t) // amq fails
 	whoAgent(t, testAgent{Handle: "pi-closed-1", BlockID: "block:closed"})

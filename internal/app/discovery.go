@@ -124,17 +124,31 @@ func (s Session) tab(w string) string {
 
 // CollectSession reconciles records with Rex as Collect does, for s only,
 // brings the records of s's agents up to date with its layout, and then
-// each follower tab of s to the agent left in it.
+// each follower tab of s to the agent left in it. Like Collect it is
+// housekeeping; ReconcileSession is the same for a caller that asked for it.
 func (e Env) CollectSession(ctx context.Context, s Session) error {
-	err := errors.Join(e.followMoves(ctx, s), e.collect(ctx, s.reconciles))
+	_, err := e.collectSession(ctx, s)
+	return err
+}
+
+// ReconcileSession is CollectSession as Reconcile is Collect.
+func (e Env) ReconcileSession(ctx context.Context, s Session) error {
+	unseen, err := e.collectSession(ctx, s)
+	return errors.Join(err, unseen)
+}
+
+func (e Env) collectSession(ctx context.Context, s Session) (unseen, err error) {
+	moved := e.followMoves(ctx, s)
+	unseen, err = e.collect(ctx, s.reconciles)
+	err = errors.Join(moved, err)
 	on, oerr := e.envOn(s.server)
 	if oerr != nil {
-		return errors.Join(err, oerr)
+		return unseen, errors.Join(err, oerr)
 	}
 	if fresh, lerr := on.loadSession(ctx, s.server, s.id); lerr == nil {
 		s = fresh
 	}
-	return errors.Join(err, on.followTabs(ctx, s))
+	return unseen, errors.Join(err, on.followTabs(ctx, s))
 }
 
 // PlanCollectSession is what CollectSession would do now with s's records

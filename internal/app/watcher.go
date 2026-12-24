@@ -429,7 +429,8 @@ func (e Env) watchOnceWithTracker(ctx context.Context, key core.SessionKey, keep
 	s, err := e.loadSession(ctx, key.Server, key.SessionID)
 	if errors.Is(err, rex.ErrNotFound) {
 		// The session itself is gone: its agents' blocks went with it.
-		return e.collect(ctx, func(r agent) bool { return r.Server == key.Server && r.SessionID == key.SessionID })
+		_, err := e.collect(ctx, func(r agent) bool { return r.Server == key.Server && r.SessionID == key.SessionID })
+		return err
 	}
 	if err != nil {
 		return err

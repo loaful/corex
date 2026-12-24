@@ -204,7 +204,7 @@ func (e Env) ReviveEpic(ctx context.Context, getenv func(string) string, r Reviv
 	if !r.DryRun {
 		// Leases of agents that died with the server are released, as the
 		// session's watcher would, so what is still live afterwards is.
-		if err := on.collect(ctx, func(a agent) bool { return a.Server == key.Server && a.SessionID == key.SessionID }); err != nil {
+		if _, err := on.collect(ctx, func(a agent) bool { return a.Server == key.Server && a.SessionID == key.SessionID }); err != nil {
 			return res, fmt.Errorf("reconcile the Epic's leases: %w", err)
 		}
 	}

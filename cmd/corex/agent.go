@@ -396,8 +396,8 @@ func agentRetire(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 // requiring a valid adopted AMQ identity, so a stale or duplicate session
 // lease never deadlocks the command invoked to reap it), or every record from
 // outside Rex, which also sweeps the amq roster of handles never to be resumed
-// and cleans bounded history. A record that fails does not stop the rest; it
-// is reported.
+// and cleans bounded history. A record that fails, or that Rex cannot say
+// anything about, does not stop the rest; it is reported.
 func agentCollect(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	ctx, cancel := within(c, 30*time.Second)
 	defer cancel()
@@ -426,7 +426,7 @@ func agentCollect(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		}
 		data := map[string]any{"scope": "all"}
 		steps := collectSteps{}
-		steps.done("collect", env.Collect(ctx))
+		steps.done("collect", env.Reconcile(ctx))
 		// Then the handles that will never be resumed leave the amq root.
 		rep, err := env.SweepRoster(ctx)
 		data["roster"] = rep
@@ -453,7 +453,7 @@ func agentCollect(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		return cli.Result{Data: data}, nil
 	}
 	steps := collectSteps{}
-	steps.done("collect", env.CollectSession(ctx, s))
+	steps.done("collect", env.ReconcileSession(ctx, s))
 	steps.done("supervise", env.SuperviseSession(ctx, s))
 	return steps.result(data)
 }
