@@ -50,7 +50,7 @@ func TestDesignLead(t *testing.T) {
 	// The lead's pane is adopted after the open: its record is written by
 	// its first hook below. The open waits for it, so it times out on the
 	// lead alone and still records the policy.
-	op, err := e.ResolveOperator(locEnv(loc))
+	op, err := asPane(e, loc.Block).ResolveOperator(locEnv(loc))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +73,7 @@ func TestDesignLead(t *testing.T) {
 	term.label = panes[0].Label
 	term.windows["block:epic-1-1"] = "window:epic-1-1"
 	term.mu.Unlock()
-	if _, err := e.Hook(ctx, EventSessionStart, core.Claude, Location{Block: "block:epic-1-1"}, HookInput{SessionID: "lead-session", AgentPID: term.fgPID}); err != nil {
+	if _, err := asAgent(e, term.fgPID).Hook(ctx, EventSessionStart, core.Claude, Location{Block: "block:epic-1-1"}, HookInput{SessionID: "lead-session", AgentPID: term.fgPID}); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = e.Depart(context.Background(), Location{Block: "block:epic-1-1"}, HookInput{}) })
@@ -232,7 +232,7 @@ func TestDesignBrief(t *testing.T) {
 			adoptPane(t, e, "block:epic-1-1", "claude-03", architectRole)
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			op, err := e.ResolveOperator(locEnv(loc))
+			op, err := asPane(e, loc.Block).ResolveOperator(locEnv(loc))
 			if err != nil {
 				t.Fatal(err)
 			}

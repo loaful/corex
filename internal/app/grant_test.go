@@ -26,7 +26,7 @@ func grantWorld(t *testing.T) (Env, *fakeTerm, chan adoptedNotice) {
 	trustTemp(t, e)
 	e.Crews = func(string) crew.Library { return crew.Load("") }
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	put(t, e, seed{Handle: "claude-01", Kind: core.Claude, Role: core.PersonalRole, BlockID: "block:me", SessionID: "session:me", WindowID: "window:me", AdoptedAt: time.Now()})
+	put(t, e, seed{Handle: "claude-01", Kind: core.Claude, Role: core.PersonalRole, BlockID: "block:me", SessionID: "session:me", WindowID: "window:me", AgentPID: agentProcess(t), AdoptedAt: time.Now()})
 	done := make(chan adoptedNotice, 1)
 	term.sessionStarted = func(_ string, blocks []string) {
 		// The lead's pane label, which adoption reads its role from.
@@ -56,7 +56,7 @@ func openGrant(t *testing.T, e Env, r EpicRequest) EpicResult {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	op, err := e.ResolveOperator(paneEnv("block:me"))
+	op, err := asPane(e, "block:me").ResolveOperator(paneEnv("block:me"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +176,7 @@ func TestOpenEpicGrantRefusesAMalformedGoal(t *testing.T) {
 	if err := os.WriteFile(goal, []byte("GOAL: x\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	op, err := e.ResolveOperator(paneEnv("block:me"))
+	op, err := asPane(e, "block:me").ResolveOperator(paneEnv("block:me"))
 	if err != nil {
 		t.Fatal(err)
 	}

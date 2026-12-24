@@ -101,7 +101,7 @@ func TestDryRunWritesNothing(t *testing.T) {
 	t.Run("epic close", func(t *testing.T) {
 		e, term, loc := closeWorld(t)
 		before := settledState(t, e)
-		op, err := e.ResolveOperator(locEnv(loc))
+		op, err := asPane(e, loc.Block).ResolveOperator(locEnv(loc))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -202,7 +202,7 @@ func TestDryRunWritesNothing(t *testing.T) {
 			t.Fatal(err)
 		}
 		before := settledState(t, e)
-		op, err := e.ResolveOperator(locEnv(loc))
+		op, err := asPane(e, loc.Block).ResolveOperator(locEnv(loc))
 		if err != nil {
 			t.Fatal(err)
 		}

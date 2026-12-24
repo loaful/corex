@@ -417,7 +417,7 @@ func TestEpicListHubScope(t *testing.T) {
 		if n > 0 {
 			h := core.Handle([]string{"", "claude-01", "claude-02", "claude-03"}[n])
 			session := "session:p" + string(rune('0'+n))
-			put(t, e, seed{Handle: h, Role: core.PersonalRole, SessionID: session, Cwd: hubDir})
+			put(t, e, seed{Handle: h, Role: core.PersonalRole, SessionID: session, Cwd: hubDir, AgentPID: 700 + n})
 			putHub(t, e, session, key)
 		}
 		if n == 2 {
@@ -441,7 +441,7 @@ func TestEpicListHubScope(t *testing.T) {
 		t.Errorf("--personal claude-02: %+v %v", v, err)
 	}
 	// Inside Rex, any personal agent of the Hub reads all of them.
-	v2, err := e.ReadCockpitView(context.Background(), cockpitEnv(map[string]string{"REX_BLOCK": "block:claude-03"}), CockpitViewRequest{})
+	v2, err := asPane(e, "block:claude-03").ReadCockpitView(context.Background(), cockpitEnv(map[string]string{"REX_BLOCK": "block:claude-03"}), CockpitViewRequest{})
 	if err != nil || !strings.Contains(string(v2), "session:e1") || !strings.Contains(string(v2), "session:e2") {
 		t.Errorf("claude-03 inside Rex: %s %v", v2, err)
 	}
@@ -469,7 +469,7 @@ func TestEpicCloseRace(t *testing.T) {
 	key := core.NewHubKey(fakeServer, "/hub")
 	putHub(t, e, "session:me", key)
 	putHub(t, e, "session:me2", key)
-	put(t, e, seed{Handle: "claude-02", Kind: core.Claude, Role: core.PersonalRole, BlockID: "block:me2", SessionID: "session:me2", WindowID: "window:me2", AdoptedAt: time.Now()})
+	put(t, e, seed{Handle: "claude-02", Kind: core.Claude, Role: core.PersonalRole, BlockID: "block:me2", SessionID: "session:me2", WindowID: "window:me2", AgentPID: agentProcess(t), AdoptedAt: time.Now()})
 	links, _ := e.Store.Links()
 	for _, l := range links {
 		if _, err := e.Store.DeleteLink(l); err != nil {
@@ -589,8 +589,8 @@ func hubCockpitWorld(t *testing.T) (Env, string) {
 	}
 	key, other := core.NewHubKey(fakeServer, hubDir), core.NewHubKey(fakeServer, "/other")
 	put(t, e,
-		seed{Handle: "claude-01", Role: core.PersonalRole, SessionID: "session:p1", Cwd: hubDir},
-		seed{Handle: "claude-02", Role: core.PersonalRole, SessionID: "session:p2", Cwd: hubDir},
+		seed{Handle: "claude-01", Role: core.PersonalRole, SessionID: "session:p1", Cwd: hubDir, AgentPID: 701},
+		seed{Handle: "claude-02", Role: core.PersonalRole, SessionID: "session:p2", Cwd: hubDir, AgentPID: 702},
 		seed{Handle: "claude-09", Role: core.PersonalRole, SessionID: "session:p9", Cwd: "/other"})
 	putHub(t, e, "session:p1", key)
 	putHub(t, e, "session:p2", key)
@@ -612,7 +612,7 @@ func hubCockpitWorld(t *testing.T) (Env, string) {
 
 func cockpitIDs(t *testing.T, e Env, env map[string]string, req CockpitViewRequest) ([]string, error) {
 	t.Helper()
-	b, err := e.ReadCockpitView(context.Background(), cockpitEnv(env), req)
+	b, err := asCommand(e, cockpitEnv(env)).ReadCockpitView(context.Background(), cockpitEnv(env), req)
 	if err != nil {
 		return nil, err
 	}
@@ -638,7 +638,7 @@ func TestCockpitPersonalScopeIsItsOwnEndpoint(t *testing.T) {
 	if err != nil || !slices.Equal(ids, []string{"session:e1", "session:e2"}) {
 		t.Errorf("claude-01 inside Rex: %v %v", ids, err)
 	}
-	if _, err := e.ReadCockpitView(context.Background(), cockpitEnv(map[string]string{"REX_BLOCK": "block:claude-01"}), CockpitViewRequest{Session: "session:legacy"}); !errors.Is(err, ErrRefused) {
+	if _, err := asPane(e, "block:claude-01").ReadCockpitView(context.Background(), cockpitEnv(map[string]string{"REX_BLOCK": "block:claude-01"}), CockpitViewRequest{Session: "session:legacy"}); !errors.Is(err, ErrRefused) {
 		t.Errorf("claude-01 reading another session's legacy link: %v", err)
 	}
 	// The legacy link's own session still reads it.
@@ -669,17 +669,17 @@ func TestCockpitPersonalFilterInsideRex(t *testing.T) {
 			t.Errorf("claude-01 --personal %s: %v %v", c.personal, ids, err)
 		}
 	}
-	if b, err := e.ReadCockpitView(context.Background(), cockpitEnv(in), CockpitViewRequest{Personal: "claude-02", Session: "session:e2"}); err != nil || !strings.Contains(string(b), `"session_id":"session:e2"`) {
+	if b, err := asCommand(e, cockpitEnv(in)).ReadCockpitView(context.Background(), cockpitEnv(in), CockpitViewRequest{Personal: "claude-02", Session: "session:e2"}); err != nil || !strings.Contains(string(b), `"session_id":"session:e2"`) {
 		t.Errorf("claude-01 --personal claude-02 --session session:e2: %v", err)
 	}
-	if _, err := e.ReadCockpitView(context.Background(), cockpitEnv(in), CockpitViewRequest{Personal: "claude-02", Session: "session:e1"}); !errors.Is(err, ErrRefused) {
+	if _, err := asCommand(e, cockpitEnv(in)).ReadCockpitView(context.Background(), cockpitEnv(in), CockpitViewRequest{Personal: "claude-02", Session: "session:e1"}); !errors.Is(err, ErrRefused) {
 		t.Errorf("an Epic the filter leaves out: %v", err)
 	}
 	for _, p := range []string{"claude-09", "claude-99"} {
 		if ids, err := cockpitIDs(t, e, in, CockpitViewRequest{Personal: p}); err != nil || len(ids) != 0 {
 			t.Errorf("claude-01 --personal %s: %v %v; want the empty subset", p, ids, err)
 		}
-		if _, err := e.ReadCockpitView(context.Background(), cockpitEnv(in), CockpitViewRequest{Personal: p, Session: "session:e1"}); !errors.Is(err, ErrRefused) {
+		if _, err := asCommand(e, cockpitEnv(in)).ReadCockpitView(context.Background(), cockpitEnv(in), CockpitViewRequest{Personal: p, Session: "session:e1"}); !errors.Is(err, ErrRefused) {
 			t.Errorf("claude-01 --personal %s --session session:e1: %v", p, err)
 		}
 	}
@@ -691,7 +691,7 @@ func TestCockpitPersonalFilterInsideRex(t *testing.T) {
 	if ids, err := cockpitIDs(t, e, in, CockpitViewRequest{Personal: "claude-02"}); err != nil || !slices.Equal(ids, []string{"session:e2"}) {
 		t.Errorf("claude-01 --personal claude-02 after claude-02 departed: %v %v", ids, err)
 	}
-	if b, err := e.ReadCockpitView(context.Background(), cockpitEnv(in), CockpitViewRequest{Personal: "claude-02", Session: "session:e2"}); err != nil || !strings.Contains(string(b), `"session_id":"session:e2"`) {
+	if b, err := asCommand(e, cockpitEnv(in)).ReadCockpitView(context.Background(), cockpitEnv(in), CockpitViewRequest{Personal: "claude-02", Session: "session:e2"}); err != nil || !strings.Contains(string(b), `"session_id":"session:e2"`) {
 		t.Errorf("claude-01 --personal claude-02 --session session:e2 after claude-02 departed: %v", err)
 	}
 }

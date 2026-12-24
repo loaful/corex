@@ -121,7 +121,8 @@ type Env struct {
 	// XDG_CONFIG_HOME, and ME_HUB).
 	OperatorHome func() (string, error)
 	// ClaudeDir is Claude Code's configuration directory, where its
-	// supervisor lists background sessions; "" knows of none.
+	// supervisor lists background sessions and each session has its
+	// transcript; "" knows of none.
 	ClaudeDir string
 	// AgyBrainDir is Antigravity's conversation store, where a conversation
 	// lists the subagents it started; "" knows of none.

@@ -190,7 +190,11 @@ agent. Adoption, in order:
    or its block's foreground is no longer it nor a process it started (an
    editor, a pager, a shell escape; a job: its pane no longer shows it). A server that cannot be reached proves nothing. The lineage is the agent's own session
    and, for a Claude session with no record, the other session ids in the
-   entries its transcript copied from the conversation it continues. An
+   entries its transcript copied from the conversation it continues. That
+   transcript counts only as Claude Code's own record of the session,
+   `<configuration directory>/projects/<project>/<session id>.jsonl`, a
+   regular file no link leads out of (`ownTranscript`): the path is the hook
+   payload's, and any other file could claim any agent's past. An
    official `--fork-session` leaves no such entries (executed 2026-11-01,
    Claude Code 2.1.316), so a fork is a new agent. The transcript format is
    Claude Code's own: a lineage that cannot be read is reported and the agent
@@ -483,8 +487,11 @@ epoch (Rex restarts, section 6).
 
 The lease is taken at adoption,
 and a harness that announces no change leaves it stale. A hook
-is first-hand evidence of three facts: the kind it was installed for, the
-session in its payload, and the process it descends from. The announcing hooks
+is first-hand evidence of one fact, the process it descends from. Its block
+(`REX_BLOCK`), its agent's pid (`CLAUDE_PID`, Pi's `process.pid`), and its
+session are what its caller wrote, and any agent on the machine can write
+another's: they say which record to look at, and the ancestry says whether it
+is the hook's (`hookRunsUnder`). The announcing hooks
 (`UserPromptSubmit`, `PostToolUse`, `PreInvocation`, `Stop`, Pi's mail and
 settle) compare them with the block's record (`recordFit`) and adopt again
 when they disagree; `SessionStart` always adopts, and `SessionEnd` departs only
@@ -494,15 +501,29 @@ refused as a duplicate holds none, so its end ends nothing):
 | The record | Means | Then |
 |---|---|---|
 | is of another kind | another harness replaced the agent, possibly with its pid | adopt; while adoption fails, the record's mail is not this agent's to hear |
-| names a process the hook does not descend from (local server, positive pid) | the session was resumed in a new process, or the pid now belongs to another program | adopt; another session as well makes the record another agent's, as above |
+| names a process the hook does not descend from (local server, positive pid), or another pid than the hook reports | the session was resumed in a new process, the pid now belongs to another program, or an agent elsewhere named this pane | adopt, as above: until that succeeds the hook hears none of the record's mail and touches none of its marks, whatever session it names |
 | matches | | trust it |
 
 A record on a remote server, or one without a pid, cannot be checked against
-this machine's processes and is trusted as before.
+this machine's processes and is trusted unless the hook reports another pid;
+a `SessionEnd` ends a remote lease only when it reports the lease's pid and
+runs under it.
+
+Adoption asks for both halves of the same proof (`probeAdoption`), whatever
+the harness: the pid the hook reports, or else the block's foreground, must be
+the hook's own agent by its ancestry, and it must be what the block shows
+(`holdsForeground`): the foreground process, or for a harness other than
+Claude Code the process that opened the foreground program (an editor) or that
+the foreground launched. A worker that names the Hub's pane, with the Hub's
+pid, its own, or none, is refused and changes nothing there. A foreground Rex
+cannot tell is a refusal too, since a caller can point its own command at a
+Rex that does not answer (executed in `foreign_hook_test.go`).
 
 The ancestry is read with sysctl (Linux: `/proc`), about 80 µs, so the fast
-path still starts no subprocess. An ancestry that cannot be read does not
-confirm the record: the hook adopts again. Every harness's hooks descend from
+path still starts no subprocess. An ancestry that could be read part way
+proves what it reached; one that stops before the agent confirms neither the
+record nor an adoption, for every harness, and the hook fails with the reason
+in `hooks.log`. Every harness's hooks descend from
 its pane's foreground process (Claude through two shells; executed for all four
 by agent-post's probes, 2026-11-03), except Codex's shared daemon, whose
 chain runs through the first pane's TUI; hence `--no-daemon`.
@@ -535,7 +556,7 @@ allowed: one that spawns agy without a shell (a program's subprocess, `sh -c`
 exec'ing its only command) looks the same as the pane's agent running
 `agy -p`, and agy is a native binary the pane runs directly. A refused print
 run says so in `hooks.log` and changes nothing of the pane's agent's
-adoption; an ancestry that cannot be read adopts the foreground, as above.
+adoption.
 
 The same holds for every kind (`runsUnder`): above the hook's own shells the
 first process is its harness, which must be the agent or a launcher of the
@@ -551,9 +572,10 @@ returns nothing, successfully: no adoption, no park as `replaced` or
 adoption recorded. On 2026-11-15 a live orchestrator's `codex exec` probe took
 its pane as `codex-13`..`codex-15`, parked it as `replaced`, and its narrator
 told the personal agent the orchestrator had left. The check needs no Rex call
-and fails open: an ancestry that cannot be read, a remote record, or an owner
-that is not an ancestor (one that exited, or a harness the pane now shows)
-lets the hook through as before. A tool shell that execs its only command
+and only decides who is answered with silence: an ancestry that cannot be
+read, a remote record, or an owner that is not an ancestor (one that exited, or
+a harness the pane now shows) goes on to the checks above, which refuse what
+they cannot prove. A tool shell that execs its only command
 (`zsh -c 'codex exec …'`) leaves no shell between a nested Codex and a Codex
 agent: that is refused as the shared daemon, which still keeps the pane's
 record (`env -u REX_BLOCK -u REX_SESSION` avoids both).
@@ -594,7 +616,7 @@ last drew), or before that a job's current name
 | Case | What the adapter does |
 |---|---|
 | A hook whose session is a job (a worker in `~/.claude/daemon/roster.json`) | Ignores `REX_BLOCK`. The job is where its live record is; hooks that run once a turn check that the pane still shows it, and otherwise find the one block whose foreground is a `claude` client titled with it. A job seen first is adopted only at SessionStart or a prompt, where it is told who it is. A job seen in another pane moves there in one adoption: its lease moves to that block under the same epoch, its handle, mailbox, and waker stay as they are, and only a move to another session tells either session. No such block: the hook does nothing |
-| Adopting a Claude session | Its pid is `CLAUDE_PID`, the harness process. A job is adopted only into a pane whose title shows it, whatever hook asks: a hook on every tool call trusts the block of the job's record, which may be stale or an older adapter's (found on the real system after the v0.8.0 upgrade). A terminal session must be its pane's foreground, so a `claude -p` another program runs in the pane is not the pane's agent and reads none of its mail (`recordFit` compares pids exactly when the hook reports one) |
+| Adopting a Claude session | Its pid is `CLAUDE_PID`, the harness process. A job is adopted only into a pane whose title shows it, whatever hook asks: a hook on every tool call trusts the block of the job's record, which may be stale or an older adapter's (found on the real system after the v0.8.0 upgrade). A terminal session must be its pane's foreground, so a `claude -p` another program runs in the pane is not the pane's agent and reads none of its mail (`recordFit` compares pids exactly when the hook reports one, and the hook must run under it) |
 | The doorbell for a job | Typed only while the pane's foreground is a `claude` client whose title names the job, and while the job's supervisor state is not `working`: the client reports no OSC 7501 of its own, so an emptied box confirms it |
 | A terminal session whose pane title is agent view (`claude agents`, `<n> awaiting input · claude agents`) or another conversation (a job's name, another record's handle) | Its process is now a client and its conversation moved to the background for good: it departs (`agent_left_pane`) |
 | A command in a harness's tool shell (`agent env`, `agent title`, `agent list`, `agent join`, `stream events`) | See **How an agent finds its identity** below; for a job, its record counts only while its pane shows it. A job no pane shows has no identity, and its failing `agent env --sh` also unsets the Rex variables |
@@ -2404,7 +2426,8 @@ and lane variables, and this process's ancestors, before any Rex or
 amq call, so a refusal neither waits on nor hides behind a missing
 dependency. It is a positive allowlist, failing closed:
 
-1. a live `personal` agent with no live agent of another role above it;
+1. a live `personal` agent with no live agent of another role, and no
+   personal agent of another Hub (`sameHub`), above it;
 2. a top-level attended standalone agent: no role, depth 0, no parent, not
    launched, not delegated, placed in a session with no recorded policy,
    crew, or Epic lifecycle (persisted records only: an Epic whose lead
@@ -2415,12 +2438,17 @@ dependency. It is a positive allowlist, failing closed:
    with no live agent above it and no `ME_LANE`, the only delegated-lane
    marker corex reads.
 
-The command is the nearest adopted session's the environment names, and that
+The command is the nearest adopted session's the environment names, else the
+live agent's in the pane `REX_BLOCK` names, and either way that
 lease is verified locally (`verifiedUnder`: a unix server, a recorded pid
 that is this process's ancestor, its start time), so a pane that resumed
 another's conversation, a lease on another machine's Rex, or one with no pid
 is refused; an unadopted session named beside an adopted one (a nested
-`claude -p`) is refused; a walk up the process tree that stopped at its bound
+`claude -p`) is refused; so is a command that names a pane whose agent it does
+not run in: under another agent (another Hub's personal agent included), under
+none, or in a harness of another kind that the pane's agent started
+(`verifiedInBlock`). A pane whose agent crashed is refused the same way until
+the next hook or `corex agent collect` takes its lease, and says so. A walk up the process tree that stopped at its bound
 is refused; with no HOME there are no records, and that is refused too. Every
 refusal is `guard_denied` (exit 6, `operator_only` or `delegated`).
 
@@ -3593,7 +3621,8 @@ and Claude Code 2.1.316, adapter state isolated by `COREX_HOME`:
 | Rex upgrade moves the rex binary | Resolved at run time, never baked into the waker target |
 | A hook or command in one Rex session sees every agent or block in another as gone | rex resolves block/window targets within inherited `$REX_SESSION`/`$REX_BLOCK` (in rex 1.0.0-preview.1+, `$REX_BLOCK` alone narrows cross-session `block inspect`, `block call`, `capture`, and `window` lookups to the caller's session, causing live agents of another session to read as gone and `epic open` to report `partial_start`). Every rex call names its target by explicit id or operates server-wide, so the client drops `REX_SESSION`, `REX_WINDOW`, `REX_BLOCK`, and `REX_CLIENT` (executed in `internal/rex/rex_test.go` and real-Rex `internal/e2e`) |
 | A parked record is re-adopted by its own still-running session, and the agent is told its identity again | The identity notice goes only to a session that did not hold the handle before. Pi's mail watcher turns any notice into a turn of its own, so a repeated identity cost Pi a whole turn (reproduced; executed in `resume_test.go`) |
-| A conversation changes session id and its restart loses the handle | Claude's transcript proves the lineage, read only for a session with no record; a parent running elsewhere keeps its handle and pane, and the resumed pane gets none until it is gone (executed in `lineage_test.go`, `incumbent_test.go`, and read-only against the real 2026-11-01 transcript) |
+| A hook or command names another agent's pane, pid, or transcript and is taken for that agent | The hook's or command's own process ancestry decides, never what it names (executed in `foreign_hook_test.go` and `operator_test.go`) |
+| A conversation changes session id and its restart loses the handle | Claude's transcript, in Claude Code's own directory, proves the lineage, read only for a session with no record; a parent running elsewhere keeps its handle and pane, and the resumed pane gets none until it is gone (executed in `lineage_test.go`, `incumbent_test.go`, and read-only against the real 2026-11-01 transcript) |
 | Mail goes to a departed handle and nobody notices | The sender's next hook checks its outbox and says so once, naming who took the pane (executed in `undelivered_test.go`) |
 | A new agent inherits stale mail | New names skip mailboxes with undrained mail and reserved handles |
 | A hook trusts a record that is no longer its agent's: an agy conversation resumed in a new process (collection then parked the live agent), another kind in the pane before its SessionStart, a reused pid | Each announcing hook compares the record's kind and, for a local record with a pid, its process with its own, and adopts again on a mismatch; while that adoption fails, a record found to be another agent's is not read (executed in `lease_test.go`, each check ablated). Remote records are not checked |

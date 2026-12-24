@@ -222,13 +222,13 @@ func TestRetireAfterAFailedCloseFinishesOnASecondRun(t *testing.T) {
 	if _, err := retire(e, "block:o", worker, false); err == nil || !strings.Contains(err.Error(), "retire it again") {
 		t.Fatalf("a failed close: %v", err)
 	}
-	if _, err := e.Hook(ctx, EventPrompt, core.Pi, Location{Block: "block:w"}, HookInput{SessionID: "w1", AgentPID: os.Getpid()}); err != nil {
+	if _, err := asAgent(e, os.Getpid()).Hook(ctx, EventPrompt, core.Pi, Location{Block: "block:w"}, HookInput{SessionID: "w1", AgentPID: os.Getpid()}); err != nil {
 		t.Fatal(err)
 	}
 	if r := recordOf(t, e, worker); !r.Live() {
 		t.Fatalf("the running agent's next turn did not take its handle back: %+v", r)
 	}
-	if _, err := e.Hook(ctx, EventSettle, core.Pi, Location{Block: "block:w"}, HookInput{SessionID: "w1", AgentPID: os.Getpid(), Outcome: "completed"}); err != nil {
+	if _, err := asAgent(e, os.Getpid()).Hook(ctx, EventSettle, core.Pi, Location{Block: "block:w"}, HookInput{SessionID: "w1", AgentPID: os.Getpid(), Outcome: "completed"}); err != nil {
 		t.Fatal(err)
 	}
 	term.closeErr = rex.ErrNotFound
@@ -322,7 +322,7 @@ func TestRetireLeavesAPaneThatNoLongerShowsTheAgentOpen(t *testing.T) {
 	}
 	w.term.titles[viewBlock] = "✳ " + jobName
 	w.e.ClaudeDir = t.TempDir() // the job is gone from the supervisor; claude-01 runs on
-	if _, err := w.e.Hook(context.Background(), EventSessionStart, core.Claude, Location{Block: viewBlock}, HookInput{SessionID: "viewer-session", AgentPID: 1}); err != nil {
+	if _, err := asAgent(w.e, 1).Hook(context.Background(), EventSessionStart, core.Claude, Location{Block: viewBlock}, HookInput{SessionID: "viewer-session", AgentPID: 1}); err != nil {
 		t.Fatal(err)
 	}
 	w.term.titles[tuiBlock] = "2 awaiting input · claude agents"

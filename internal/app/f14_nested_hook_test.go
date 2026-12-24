@@ -168,16 +168,20 @@ func TestF14OwnersOwnHooksStillAnnounce(t *testing.T) {
 	}
 }
 
-// An ancestry that cannot be read proves nothing: the guard lets the hook
-// through rather than mute the pane's own agent.
-func TestF14UnreadableAncestryDoesNotMuteTheOwner(t *testing.T) {
+// An ancestry that cannot be read proves nothing, and a payload that names the
+// owner's pid and session is only a claim: the hook hears none of the owner's
+// mail and marks none of it announced, and its failure is reported.
+func TestF14UnreadableAncestryHearsNoneOfTheOwnersMail(t *testing.T) {
 	pid := liveProcess(t)
 	o := f14Owner{core.Claude, "claude"}
-	e, _, _ := f14World(t, o, pid)
+	e, _, owner := f14World(t, o, pid)
 	e.Ancestors = func() ([]proc, error) { return nil, errors.New("sysctl: no such process") }
 	r, err := e.Hook(context.Background(), EventPostTool, o.kind, Location{Block: block}, o.ownInput(pid))
-	if err != nil || !strings.Contains(r.Notice, "1 unread") {
-		t.Fatalf("the owner's own hook with unreadable ancestry: %+v %v", r, err)
+	if !errors.Is(err, errAncestryUnread) || r != (Reply{}) {
+		t.Fatalf("a hook with unreadable ancestry: %+v %v, want nothing and %v", r, err, errAncestryUnread)
+	}
+	if ledger, _ := e.Store.Announced(owner.Handle); len(ledger.IDs) != 0 {
+		t.Errorf("the owner's mail was marked announced: %v", ledger.IDs)
 	}
 }
 

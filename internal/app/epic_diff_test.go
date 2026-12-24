@@ -83,7 +83,7 @@ func TestEpicDiffShowsWhatAKeptSlotHolds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d, err := e.EpicDiffOf(context.Background(), personalEnv(), EpicDiffRequest{Session: session, Patch: true})
+	d, err := asPane(e, "block:me").EpicDiffOf(context.Background(), personalEnv(), EpicDiffRequest{Session: session, Patch: true})
 	if err != nil || len(d.Worktrees) != 1 {
 		t.Fatalf("epic diff: %+v %v", d, err)
 	}
@@ -111,11 +111,11 @@ func TestEpicDiffShowsWhatAKeptSlotHolds(t *testing.T) {
 		t.Errorf("epic diff wrote the index: %v -> %v (%v)", before.ModTime(), after.ModTime(), err)
 	}
 
-	cut, err := e.EpicDiffOf(context.Background(), personalEnv(), EpicDiffRequest{Session: session, Patch: true, PatchMax: 10})
+	cut, err := asPane(e, "block:me").EpicDiffOf(context.Background(), personalEnv(), EpicDiffRequest{Session: session, Patch: true, PatchMax: 10})
 	if err != nil || len(cut.Worktrees[0].Patch) != 10 || !slices.Contains(cut.Worktrees[0].Cut, "patch") {
 		t.Errorf("a patch over its cap: %+v %v", cut.Worktrees, err)
 	}
-	if _, err := e.EpicDiffOf(context.Background(), personalEnv(), EpicDiffRequest{Session: session, PatchMax: DiffPatchMaxBytes + 1}); err == nil {
+	if _, err := asPane(e, "block:me").EpicDiffOf(context.Background(), personalEnv(), EpicDiffRequest{Session: session, PatchMax: DiffPatchMaxBytes + 1}); err == nil {
 		t.Error("a cap over the most was taken")
 	}
 
@@ -125,7 +125,7 @@ func TestEpicDiffShowsWhatAKeptSlotHolds(t *testing.T) {
 	if _, slot, err := closeOf(t, e, session, "op-close"); err != nil || slot == nil || slot["state"] != "released" || slot["worktree"] != nil {
 		t.Fatalf("the close once settled: %v %v", slot, err)
 	}
-	if _, err := e.EpicDiffOf(context.Background(), personalEnv(), EpicDiffRequest{Session: session}); !isCode(err, fault.NotFound) {
+	if _, err := asPane(e, "block:me").EpicDiffOf(context.Background(), personalEnv(), EpicDiffRequest{Session: session}); !isCode(err, fault.NotFound) {
 		t.Errorf("epic diff of a released slot: %v", err)
 	}
 }
@@ -137,7 +137,7 @@ func TestEpicDiffReportsAWorktreeItCannotRead(t *testing.T) {
 	if err := os.RemoveAll(a.Path); err != nil {
 		t.Fatal(err)
 	}
-	d, err := e.EpicDiffOf(context.Background(), personalEnv(), EpicDiffRequest{Session: session})
+	d, err := asPane(e, "block:me").EpicDiffOf(context.Background(), personalEnv(), EpicDiffRequest{Session: session})
 	if err != nil || len(d.Worktrees) != 1 || d.Worktrees[0].Error == "" || d.Worktrees[0].Status.Clean || d.Worktrees[0].Status.Error == "" {
 		t.Fatalf("epic diff of a missing worktree: %+v %v", d, err)
 	}
@@ -150,14 +150,14 @@ func TestEpicDiffKeepsToTheOperatorsScope(t *testing.T) {
 	if a.Hub != "" || a.OpenerSessionID != "session:me" {
 		t.Fatalf("the fixture's acquisition %+v", a)
 	}
-	if d, err := e.EpicDiffOf(context.Background(), personalEnv(), EpicDiffRequest{Session: session}); err != nil || len(d.Worktrees) != 1 {
+	if d, err := asPane(e, "block:me").EpicDiffOf(context.Background(), personalEnv(), EpicDiffRequest{Session: session}); err != nil || len(d.Worktrees) != 1 {
 		t.Fatalf("the agent that opened it: %+v %v", d, err)
 	}
 	a.OpenerSessionID = "session:someone-else"
 	if err := e.Store.PutSlotAcquisition(a); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.EpicDiffOf(context.Background(), personalEnv(), EpicDiffRequest{Session: session}); !isCode(err, fault.NotFound) {
+	if _, err := asPane(e, "block:me").EpicDiffOf(context.Background(), personalEnv(), EpicDiffRequest{Session: session}); !isCode(err, fault.NotFound) {
 		t.Errorf("an agent that did not open it: %v", err)
 	}
 	if d, err := e.EpicDiffOf(context.Background(), userEnv, EpicDiffRequest{Session: session}); err != nil || len(d.Worktrees) != 1 {
@@ -189,7 +189,7 @@ func TestEpicDiffReadsOnlyASlotItsEpicStillHolds(t *testing.T) {
 	})
 	unread := func(what string, want string) {
 		t.Helper()
-		d, err := e.EpicDiffOf(context.Background(), personalEnv(), EpicDiffRequest{Session: session, Patch: true})
+		d, err := asPane(e, "block:me").EpicDiffOf(context.Background(), personalEnv(), EpicDiffRequest{Session: session, Patch: true})
 		if err != nil || len(d.Worktrees) != 1 {
 			t.Fatalf("%s: %+v %v", what, d, err)
 		}

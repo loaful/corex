@@ -190,7 +190,7 @@ func TestAnEpicsLeadStartsWithItsMailboxMade(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	op, err := e.ResolveOperator(locEnv(loc))
+	op, err := asPane(e, loc.Block).ResolveOperator(locEnv(loc))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -317,7 +317,7 @@ func TestALauncherThatCannotMakeTheMailboxLaunchesNothing(t *testing.T) {
 func TestAnEpicWhoseMailboxesCannotBeMadeDoesNotOpen(t *testing.T) {
 	e, term, loc, goal := openEpicWorld(t)
 	failInit(&e)
-	op, err := e.ResolveOperator(locEnv(loc))
+	op, err := asPane(e, loc.Block).ResolveOperator(locEnv(loc))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -372,7 +372,7 @@ func TestAnAmbiguousLaunchKeepsItsReservation(t *testing.T) {
 	}
 	e2, term2, loc2, goal := openEpicWorld(t)
 	term2.createThenFail = errors.New("rex: context deadline exceeded")
-	op2, err := e2.ResolveOperator(locEnv(loc2))
+	op2, err := asPane(e2, loc2.Block).ResolveOperator(locEnv(loc2))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -184,7 +184,7 @@ func TestResolveReaderAdmitsNoAgent(t *testing.T) {
 	for _, c := range []caller{
 		{"the user's shell", nil, under()},
 		{"a Desktop app's agent", map[string]string{"CODEX_THREAD_ID": "desktop"}, under()},
-		{"a personal agent with ME_LANE", map[string]string{"REX_BLOCK": "block:personal", "ME_LANE": "delegated"}, under()},
+		{"a personal agent with ME_LANE", map[string]string{"REX_BLOCK": "block:personal", "ME_LANE": "delegated"}, under(proc{PID: 701})},
 	} {
 		if _, err, opErr := resolve(c); err != nil || opErr != nil {
 			t.Errorf("%s: %v, as the Operator %v", c.name, err, opErr)
@@ -193,9 +193,9 @@ func TestResolveReaderAdmitsNoAgent(t *testing.T) {
 
 	refused := []caller{
 		{"a tree too deep to read", nil, deep},
-		{"an Epic's lead's pane", map[string]string{"REX_BLOCK": "block:lead"}, under()},
-		{"an Epic's member's pane", map[string]string{"REX_BLOCK": "block:member"}, under()},
-		{"a delegated agent of no role", map[string]string{"REX_BLOCK": "block:delegated"}, under()},
+		{"an Epic's lead's pane", map[string]string{"REX_BLOCK": "block:lead"}, under(proc{PID: 702})},
+		{"an Epic's member's pane", map[string]string{"REX_BLOCK": "block:member"}, under(proc{PID: 703})},
+		{"a delegated agent of no role", map[string]string{"REX_BLOCK": "block:delegated"}, under(proc{PID: 704})},
 		{"the lead's tool shell", map[string]string{"CLAUDE_CODE_SESSION_ID": "s-lead"}, under(proc{PID: 702, Name: "claude"})},
 		{"a process under the lead, its environment dropped", nil, under(proc{PID: 7003, Name: "sh"}, proc{PID: 702, Name: "claude"})},
 		{"a process under a member, its environment dropped", nil, under(proc{PID: 7003, Name: "sh"}, proc{PID: 703, Name: "sh"})},

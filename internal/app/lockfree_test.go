@@ -106,7 +106,7 @@ func TestOpenEpicCreatesItsSessionOutsideTheLifecycleLock(t *testing.T) {
 	w := watchLocks(&e)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	op, err := e.ResolveOperator(locEnv(loc))
+	op, err := asPane(e, loc.Block).ResolveOperator(locEnv(loc))
 	if err != nil {
 		t.Fatal(err)
 	}

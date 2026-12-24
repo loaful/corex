@@ -153,11 +153,11 @@ func TestCloseRefusesAHandBackBelowTheHead(t *testing.T) {
 		t.Fatalf("close on an undeclared hand-back at r1: %v", err)
 	}
 
-	p, err := e.ProposeAmendment(context.Background(), personal, AmendRequest{Session: "session:epic", Asked: "also cover logout", OpID: "am-op-1"})
+	p, err := asPane(e, "block:me").ProposeAmendment(context.Background(), personal, AmendRequest{Session: "session:epic", Asked: "also cover logout", OpID: "am-op-1"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.ApproveAmendment(context.Background(), personal, ApproveRequest{AmID: p.AmID, ExpectedSHA256: p.ProposalSHA256, Asked: "批准"}); err != nil {
+	if _, err := asPane(e, "block:me").ApproveAmendment(context.Background(), personal, ApproveRequest{AmID: p.AmID, ExpectedSHA256: p.ProposalSHA256, Asked: "批准"}); err != nil {
 		t.Fatal(err)
 	}
 	err = dryClose(e, closer)
@@ -232,14 +232,14 @@ func TestCloseRefusesAHandBackBelowTheHead(t *testing.T) {
 		t.Errorf("handback rows %q, want %q", rows, want)
 	}
 
-	pending, err := e.ProposeAmendment(context.Background(), personal, AmendRequest{Session: "session:epic", Asked: "and the audit log", OpID: "am-op-2"})
+	pending, err := asPane(e, "block:me").ProposeAmendment(context.Background(), personal, AmendRequest{Session: "session:epic", Asked: "and the audit log", OpID: "am-op-2"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := closeEpic(e, closer, CloseRequest{Session: "session:epic", Asked: "关掉", Force: true}); err != nil {
 		t.Fatalf("close on the r2 hand-back: %v", err)
 	}
-	all, err := e.ListAmendments(personal, AmendListRequest{All: true})
+	all, err := asPane(e, "block:me").ListAmendments(personal, AmendListRequest{All: true})
 	if i := slices.IndexFunc(all, func(v AmendView) bool { return v.AmID == pending.AmID }); err != nil || i < 0 || all[i].State != store.AmendVoid || all[i].Reason != "epic_closed" {
 		t.Errorf("the pending amendment after close: %+v %v", all, err)
 	}
@@ -258,11 +258,11 @@ func TestHandBackRetryAfterAnApprovalIsStale(t *testing.T) {
 	if _, changed, err := recordPinned(e, lead, req); err != nil || changed {
 		t.Fatalf("its retry under r1: %v %v", changed, err)
 	}
-	p, err := e.ProposeAmendment(context.Background(), personal, AmendRequest{Session: "session:epic", Asked: "also cover logout", OpID: "am-op-1"})
+	p, err := asPane(e, "block:me").ProposeAmendment(context.Background(), personal, AmendRequest{Session: "session:epic", Asked: "also cover logout", OpID: "am-op-1"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.ApproveAmendment(context.Background(), personal, ApproveRequest{AmID: p.AmID, ExpectedSHA256: p.ProposalSHA256, Asked: "批准"}); err != nil {
+	if _, err := asPane(e, "block:me").ApproveAmendment(context.Background(), personal, ApproveRequest{AmID: p.AmID, ExpectedSHA256: p.ProposalSHA256, Asked: "批准"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := recordPinned(e, lead, req); reasonOf(err) != "stale_grant" {
@@ -303,7 +303,7 @@ func TestKeyedCloseReplayChecksTheHandBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	req := CloseRequest{Session: "session:epic", Asked: "关掉", Force: true, OpID: "close-1"}
-	op, err := e.ResolveOperator(locEnv(closeLoc))
+	op, err := asPane(e, closeLoc.Block).ResolveOperator(locEnv(closeLoc))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -325,11 +325,11 @@ func TestKeyedCloseReplayChecksTheHandBack(t *testing.T) {
 		PersonalHandle: op.Agent.Handle, PersonalSessionID: op.Agent.SessionID, State: store.EpicClosing, CreatedAt: now, UpdatedAt: now}); err != nil {
 		t.Fatal(err)
 	}
-	p, err := e.ProposeAmendment(context.Background(), personal, AmendRequest{Session: "session:epic", Asked: "also cover logout", OpID: "am-op-1"})
+	p, err := asPane(e, "block:me").ProposeAmendment(context.Background(), personal, AmendRequest{Session: "session:epic", Asked: "also cover logout", OpID: "am-op-1"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.ApproveAmendment(context.Background(), personal, ApproveRequest{AmID: p.AmID, ExpectedSHA256: p.ProposalSHA256, Asked: "批准"}); err != nil {
+	if _, err := asPane(e, "block:me").ApproveAmendment(context.Background(), personal, ApproveRequest{AmID: p.AmID, ExpectedSHA256: p.ProposalSHA256, Asked: "批准"}); err != nil {
 		t.Fatal(err)
 	}
 	dry := req
@@ -360,11 +360,11 @@ func TestCloseRefusesAnUnpublishedHandBack(t *testing.T) {
 	if _, _, err := recordPinned(e, lead, HandBackRequest{Body: "done"}); err != nil {
 		t.Fatal(err)
 	}
-	p, err := e.ProposeAmendment(context.Background(), personal, AmendRequest{Session: "session:epic", Asked: "also cover logout", OpID: "am-op-1"})
+	p, err := asPane(e, "block:me").ProposeAmendment(context.Background(), personal, AmendRequest{Session: "session:epic", Asked: "also cover logout", OpID: "am-op-1"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.ApproveAmendment(context.Background(), personal, ApproveRequest{AmID: p.AmID, ExpectedSHA256: p.ProposalSHA256, Asked: "批准"}); err != nil {
+	if _, err := asPane(e, "block:me").ApproveAmendment(context.Background(), personal, ApproveRequest{AmID: p.AmID, ExpectedSHA256: p.ProposalSHA256, Asked: "批准"}); err != nil {
 		t.Fatal(err)
 	}
 	r2 := headSHA(t, e, 2)
@@ -392,11 +392,11 @@ func TestCloseRefusesAnUnpublishedHandBack(t *testing.T) {
 // refused, so the retry closes on the one it checked.
 func TestAFencedCloseKeepsItsHandBack(t *testing.T) {
 	e, term, personal, lead, closer := handBackWorldTerm(t)
-	p, err := e.ProposeAmendment(context.Background(), personal, AmendRequest{Session: "session:epic", Asked: "also cover logout", OpID: "am-op-1"})
+	p, err := asPane(e, "block:me").ProposeAmendment(context.Background(), personal, AmendRequest{Session: "session:epic", Asked: "also cover logout", OpID: "am-op-1"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.ApproveAmendment(context.Background(), personal, ApproveRequest{AmID: p.AmID, ExpectedSHA256: p.ProposalSHA256, Asked: "批准"}); err != nil {
+	if _, err := asPane(e, "block:me").ApproveAmendment(context.Background(), personal, ApproveRequest{AmID: p.AmID, ExpectedSHA256: p.ProposalSHA256, Asked: "批准"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := recordPinned(e, lead, HandBackRequest{Body: "done", GrantRevision: 2, GrantSHA256: headSHA(t, e, 2)}); err != nil {

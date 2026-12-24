@@ -139,7 +139,8 @@ func parkedFor(s seed, reason string) seed {
 func (w *reviveWorld) adopt(block, sid string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if _, err := w.e.Hook(ctx, EventSessionStart, core.Pi, Location{Block: block}, HookInput{SessionID: sid, AgentPID: 1}); err != nil {
+	defer showing(w.term, block, 1)()
+	if _, err := asAgent(w.e, 1).Hook(ctx, EventSessionStart, core.Pi, Location{Block: block}, HookInput{SessionID: sid, AgentPID: 1}); err != nil {
 		w.t.Errorf("adopt %s in %s: %v", sid, block, err)
 	}
 }

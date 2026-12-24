@@ -17,7 +17,8 @@ import (
 // allowlist, failing closed: everything it does not name is refused,
 // whatever its environment says.
 //
-//  1. A live personal agent with no live agent of another role above it.
+//  1. A live personal agent with no live agent of another role, and none of
+//     another Hub, above it.
 //  2. A top-level attended standalone agent: no role, depth 0, no parent,
 //     not launched, not delegated, in a session with no recorded policy,
 //     crew, or Epic lifecycle, and with no other live agent above it. Those
@@ -113,7 +114,8 @@ type runner struct {
 // whoRuns identifies the caller from getenv, the records, and the process
 // tree. The command is the nearest adopted session's the environment names
 // (as Caller decides, with its incarnation checked), else REX_BLOCK's live
-// agent; a harness session no hook adopted is no agent, and refused in a
+// agent, whose process it must run under just the same (verifiedInBlock);
+// a harness session no hook adopted is no agent, and refused in a
 // live agent's pane (a worker's nested `claude -p`). A Claude Code
 // background job with no record is refused: no pane shows it.
 func (e Env) whoRuns(getenv func(string) string) (runner, error) {
@@ -174,6 +176,9 @@ func (e Env) whoRuns(getenv func(string) string) (runner, error) {
 	case r.harness != "" && inBlock != nil:
 		return runner{}, operatorRefused(GuardOperatorOnly, "this %s session has no AMQ identity and runs in %s's pane (%s)", r.harness, inBlock.Handle, whoIs(*inBlock))
 	case inBlock != nil:
+		if err := verifiedInBlock(*inBlock, recs, ancestors); err != nil {
+			return runner{}, err
+		}
 		r.rec = inBlock
 	}
 	if r.rec != nil {
@@ -205,6 +210,25 @@ func (e Env) whoRuns(getenv func(string) string) (runner, error) {
 		}
 	}
 	return r, nil
+}
+
+// verifiedInBlock checks that the command runs as rec, the live agent of the
+// pane REX_BLOCK names. The variable is the caller's to set: an agent that
+// unsets its harness's session variable and names another agent's pane (a
+// personal agent another Hub's, whose Epics it would then run) is not that
+// agent. As Caller's callerFromBlock, the nearest live agent above the
+// command must be rec, with no harness of another kind in between.
+func verifiedInBlock(rec agent, recs []agent, ancestors []proc) error {
+	if above := liveAgentAncestors(ancestors, recs, true, ""); len(above) > 0 && above[0].pid() != rec.pid() {
+		return operatorRefused(GuardOperatorOnly, "this command runs under %s (%s), and REX_BLOCK names %s's pane (%s)", above[0].Handle, whoIs(above[0]), rec.Handle, rec.BlockID)
+	}
+	if err := verifiedUnder(rec, rec.Session(), ancestors); err != nil {
+		return err
+	}
+	if p, kind, nested := nestedHarness(ancestors, rec); nested {
+		return operatorRefused(GuardOperatorOnly, "this command runs in a %s (pid %d) that has no AMQ identity, under %s", kind, p.PID, rec.Handle)
+	}
+	return nil
 }
 
 // verifiedUnder checks, from this machine's facts alone, that the command
@@ -251,8 +275,12 @@ func (e Env) operatorOf(r runner, getenv func(string) string) (Operator, error) 
 	}
 	rec := *r.rec
 	if rec.Role == core.PersonalRole {
-		if i := slices.IndexFunc(r.others, func(a agent) bool { return a.Role != core.PersonalRole }); i >= 0 {
-			return Operator{}, operatorUnder(r.others[i])
+		for _, a := range r.others {
+			if same, err := e.sameHub(rec, a); err != nil {
+				return Operator{}, err
+			} else if a.Role != core.PersonalRole || !same {
+				return Operator{}, operatorUnder(a)
+			}
 		}
 		return Operator{Agent: &rec, Loc: r.loc}, nil
 	}
@@ -269,6 +297,20 @@ func (e Env) operatorOf(r runner, getenv func(string) string) (Operator, error) 
 		return Operator{}, operatorRefused(GuardDelegated, "an Epic's operator is in the personal lane, and this command runs in the delegated lane (%s)", m)
 	}
 	return Operator{Agent: &rec, Loc: r.loc}, nil
+}
+
+// sameHub reports whether the personal agents a and b speak for the same Hub:
+// their sessions' (hubOfSession), or, with no Hub, the same session.
+func (e Env) sameHub(a, b agent) (bool, error) {
+	if a.SessionID != "" && a.SessionID == b.SessionID {
+		return true, nil
+	}
+	ha, err := e.hubOfSession(a.SessionID)
+	if err != nil || ha == "" {
+		return false, err
+	}
+	hb, err := e.hubOfSession(b.SessionID)
+	return ha == hb, err
 }
 
 // standalone admits rec, an agent that is not a personal one, under rule 2:

@@ -311,8 +311,9 @@ func (e Env) announce(ctx context.Context, kind core.Kind, loc Location, in Hook
 		f = e.recordFit(kind, rec, in)
 	}
 	if !ok || !rec.Adopted() || f != own {
-		// The record's mailbox is this agent's own unless the record belongs
-		// to another agent: then a failed adoption leaves it nothing to read.
+		// The record's mailbox is this agent's own once the hook is proven to
+		// run in the record's process: otherwise a failed adoption leaves it
+		// nothing to read, whatever session it names.
 		hasMailbox := ok && rec.Live() && f != foreign
 		a, adopted, err := e.adoptOnce(ctx, kind, loc, in)
 		switch {

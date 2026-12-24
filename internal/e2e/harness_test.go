@@ -340,17 +340,29 @@ func (w *world) adapterIn(block string, args ...string) (string, int) {
 	// tool shell: under its own process, with its pane's REX_BLOCK. A
 	// command the test runs with that REX_BLOCK set is no agent's: the
 	// adapter refuses it the pane's identity.
-	w.runs++
-	script := filepath.Join(w.dir, fmt.Sprintf("run-%d.sh", w.runs))
-	out := script + ".out"
-	line := `exec "$ADAPTER"`
+	return w.execIn(block, `exec "$ADAPTER"`+shellQuoted(args...))
+}
+
+// shellQuoted is args as words of a shell command line, each after a space.
+func shellQuoted(args ...string) string {
+	var line string
 	for _, a := range args {
 		line += " '" + strings.ReplaceAll(a, "'", `'\''`) + "'"
 	}
+	return line
+}
+
+// execIn has the scripted agent in block run the shell command line from its
+// tool shell, and returns its output, stderr included, and its exit code.
+func (w *world) execIn(block, line string) (string, int) {
+	w.t.Helper()
+	w.runs++
+	script := filepath.Join(w.dir, fmt.Sprintf("run-%d.sh", w.runs))
+	out := script + ".out"
 	w.write(script, line+"\n")
 	w.typeInto(block, "run "+script+" "+out)
 	code := -1
-	w.until("the agent in "+block+" to run corex "+strings.Join(args, " "), 30*time.Second, func() bool {
+	w.until("the agent in "+block+" to run "+line, 60*time.Second, func() bool {
 		b, err := os.ReadFile(out + ".exit")
 		if err != nil {
 			return false

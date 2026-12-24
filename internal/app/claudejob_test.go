@@ -96,7 +96,7 @@ func writeJSON(t *testing.T, path string, v any) {
 func (w jobWorld) jobHook(t *testing.T, event string) Reply {
 	t.Helper()
 	// The job's hook carries the supervisor's REX_BLOCK: block:tui.
-	r, err := w.e.Hook(context.Background(), event, core.Claude, Location{Block: tuiBlock}, HookInput{SessionID: jobSess, AgentPID: w.jobPID})
+	r, err := asAgent(w.e, w.jobPID).Hook(context.Background(), event, core.Claude, Location{Block: tuiBlock}, HookInput{SessionID: jobSess, AgentPID: w.jobPID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -413,7 +413,7 @@ func TestAJobMoveThatFailsIsFinishedLater(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Remove(dir) })
-	if _, err := w.e.Hook(context.Background(), EventPrompt, core.Claude, Location{Block: tuiBlock}, HookInput{SessionID: jobSess, AgentPID: w.jobPID}); err == nil {
+	if _, err := asAgent(w.e, w.jobPID).Hook(context.Background(), EventPrompt, core.Claude, Location{Block: tuiBlock}, HookInput{SessionID: jobSess, AgentPID: w.jobPID}); err == nil {
 		t.Fatal("setup: the move should fail")
 	}
 	if rec, _, _ := w.e.liveRecordOf(core.Claude, jobSess); rec.BlockID != next || rec.unfinished() != adopting {
@@ -446,7 +446,7 @@ func TestADepartureAfterAFailedMoveRetiresTheWaker(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Remove(dir) })
 	breakInjector()
-	if _, err := w.e.Hook(context.Background(), EventPrompt, core.Claude, Location{Block: tuiBlock}, HookInput{SessionID: jobSess, AgentPID: w.jobPID}); err == nil {
+	if _, err := asAgent(w.e, w.jobPID).Hook(context.Background(), EventPrompt, core.Claude, Location{Block: tuiBlock}, HookInput{SessionID: jobSess, AgentPID: w.jobPID}); err == nil {
 		t.Fatal("setup: the first move should fail")
 	}
 	if err := os.Remove(dir); err != nil {
@@ -462,7 +462,7 @@ func TestADepartureAfterAFailedMoveRetiresTheWaker(t *testing.T) {
 	w.term.titles[third] = w.term.titles[next]
 	w.term.titles[next] = "claude agents"
 	breakInjector()
-	if _, err := w.e.Hook(context.Background(), EventPrompt, core.Claude, Location{Block: tuiBlock}, HookInput{SessionID: jobSess, AgentPID: w.jobPID}); err == nil {
+	if _, err := asAgent(w.e, w.jobPID).Hook(context.Background(), EventPrompt, core.Claude, Location{Block: tuiBlock}, HookInput{SessionID: jobSess, AgentPID: w.jobPID}); err == nil {
 		t.Fatal("setup: the second move should fail")
 	}
 	if err := os.Remove(dir); err != nil {

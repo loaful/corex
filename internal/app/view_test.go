@@ -388,7 +388,7 @@ func TestCockpitViewRefusesEveryoneButThePersonalScope(t *testing.T) {
 		{"a shell naming a session with no Hub", nil, nil, scoped[1:3], ErrUsage},
 		{"a shell naming an unknown agent", nil, nil, []CockpitViewRequest{{Personal: "pi-99"}}, ErrRefused},
 	} {
-		e := e
+		e := asCommand(e, cockpitEnv(c.env))
 		if c.ancestors != nil {
 			e.Ancestors = func() ([]proc, error) { return c.ancestors, nil }
 		}
@@ -415,11 +415,11 @@ func TestCockpitViewRefusesEveryoneButThePersonalScope(t *testing.T) {
 	// filter inside that scope (§4.2(8)), so another's handle reads the
 	// empty subset, never that agent's Epics.
 	for _, r := range []CockpitViewRequest{{Hub: t.TempDir()}, {Session: "session:c"}, {Session: "session:q"}, {Personal: "pi-06", Session: "session:c"}} {
-		if _, err := e.ReadCockpitView(ctx, cockpitEnv(map[string]string{"REX_BLOCK": "block:pi-05"}), r); !errors.Is(err, ErrRefused) {
+		if _, err := asPane(e, "block:pi-05").ReadCockpitView(ctx, cockpitEnv(map[string]string{"REX_BLOCK": "block:pi-05"}), r); !errors.Is(err, ErrRefused) {
 			t.Errorf("pi-05 reading %+v: %v", r, err)
 		}
 	}
-	if b, err := e.ReadCockpitView(ctx, cockpitEnv(map[string]string{"REX_BLOCK": "block:pi-05"}), CockpitViewRequest{Personal: "pi-06"}); err != nil || !strings.Contains(string(b), `"epics": []`) {
+	if b, err := asPane(e, "block:pi-05").ReadCockpitView(ctx, cockpitEnv(map[string]string{"REX_BLOCK": "block:pi-05"}), CockpitViewRequest{Personal: "pi-06"}); err != nil || !strings.Contains(string(b), `"epics": []`) {
 		t.Errorf("pi-05 --personal pi-06: %s %v; want the empty subset", b, err)
 	}
 	// A shell with no agent names one even when only one personal agent is
@@ -479,7 +479,7 @@ func TestCockpitViewReadsOnlyThePersonalAgentsLinkedEpics(t *testing.T) {
 		"outside Rex, by hub":    {nil, CockpitViewRequest{Hub: hub}},
 		"a plain Rex pane":       {map[string]string{"REX_BLOCK": "block:shell"}, CockpitViewRequest{Hub: hub}},
 	} {
-		on := e
+		on := asCommand(e, cockpitEnv(c.env))
 		if c.env["PI_SESSION_ID"] != "" {
 			// Its tool shell runs under its harness's process (pid 705).
 			on.Ancestors = func() ([]proc, error) { return []proc{{PID: 9001}, {PID: 705, Name: "pi"}, {PID: 9000}}, nil }

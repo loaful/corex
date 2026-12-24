@@ -92,7 +92,7 @@ func sbClock() func() time.Time {
 
 func (w *sbWorld) hook(t *testing.T, event, blk string, agent *exec.Cmd, source string) Reply {
 	t.Helper()
-	r, err := w.e.Hook(context.Background(), event, core.Claude, Location{Block: blk}, HookInput{SessionID: sbSession, AgentPID: agent.Process.Pid, Source: source})
+	r, err := asAgent(w.e, agent.Process.Pid).Hook(context.Background(), event, core.Claude, Location{Block: blk}, HookInput{SessionID: sbSession, AgentPID: agent.Process.Pid, Source: source})
 	if err != nil {
 		t.Fatalf("%s in %s: %v", event, blk, err)
 	}
@@ -365,7 +365,7 @@ func TestSessionBindingDdDuplicateShellCannotReadIncumbentMail(t *testing.T) {
 	peer := sbAgent(t)
 	w.term.windows[sbPeerBlock] = "window:3"
 	w.term.fgs[sbPeerBlock] = rex.Process{PID: peer.Process.Pid, Name: "claude"}
-	if _, err := w.e.Hook(context.Background(), EventSessionStart, core.Claude, Location{Block: sbPeerBlock}, HookInput{SessionID: "peer-session", AgentPID: peer.Process.Pid, Source: "startup"}); err != nil {
+	if _, err := asAgent(w.e, peer.Process.Pid).Hook(context.Background(), EventSessionStart, core.Claude, Location{Block: sbPeerBlock}, HookInput{SessionID: "peer-session", AgentPID: peer.Process.Pid, Source: "startup"}); err != nil {
 		t.Fatal(err)
 	}
 	var sent bytes.Buffer

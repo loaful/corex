@@ -11,13 +11,14 @@ import (
 // subprocess (about 80 µs for five levels).
 func processAncestors() ([]proc, error) { return processAncestorsOf(os.Getpid()) }
 
-// processAncestorsOf is pid and its ancestors, nearest first.
+// processAncestorsOf is pid and its ancestors, nearest first; with an error,
+// those read before it.
 func processAncestorsOf(pid int) ([]proc, error) {
 	var procs []proc
 	for pid > 1 && len(procs) < maxAncestors {
 		k, err := unix.SysctlKinfoProc("kern.proc.pid", pid)
 		if err != nil {
-			return nil, err
+			return procs, err
 		}
 		p := proc{PID: pid, Name: unix.ByteSliceToString(k.Proc.P_comm[:])}
 		if isRuntimeProcess(p.Name) {

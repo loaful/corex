@@ -84,7 +84,7 @@ func TestTheUserOpensAnEpicUnlinkedWithNoHub(t *testing.T) {
 func TestOpenEpicHubFlag(t *testing.T) {
 	e, term, loc, goal := openEpicWorld(t)
 	ctx := context.Background()
-	op, err := e.ResolveOperator(locEnv(loc))
+	op, err := asPane(e, loc.Block).ResolveOperator(locEnv(loc))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -343,7 +343,7 @@ func TestACloseRecordsOnlyTheHubsItsEpicIsOf(t *testing.T) {
 	term.killErr = errors.New("rex is busy")
 	term.mu.Unlock()
 	req := CloseRequest{Session: "session:epic", Asked: "close it", Hub: parent, OpID: "close-p", Force: true}
-	op, err := e.ResolveOperator(paneEnv("block:me"))
+	op, err := asPane(e, "block:me").ResolveOperator(paneEnv("block:me"))
 	if err != nil {
 		t.Fatal(err)
 	}

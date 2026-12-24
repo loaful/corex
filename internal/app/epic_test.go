@@ -34,7 +34,7 @@ func openEpicWorld(t *testing.T) (Env, *fakeTerm, Location, string) {
 	if err := unplant(e.Store, "codex"); err != nil {
 		t.Fatal(err)
 	}
-	put(t, e, seed{Handle: "claude-01", Kind: core.Claude, Role: core.PersonalRole, BlockID: "block:me", SessionID: "session:me", WindowID: "window:me", AdoptedAt: time.Now()})
+	put(t, e, seed{Handle: "claude-01", Kind: core.Claude, Role: core.PersonalRole, BlockID: "block:me", SessionID: "session:me", WindowID: "window:me", AgentPID: agentProcess(t), AdoptedAt: time.Now()})
 	goal := filepath.Join(t.TempDir(), "20261112-epic.md")
 	if err := os.WriteFile(goal, []byte("GOAL: x\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -86,7 +86,7 @@ func openUnadopted(t *testing.T, e Env, op Operator, block string, r EpicRequest
 // mustResolveOperator resolves an operator in tests where resolution is expected to succeed.
 func mustResolveOperator(t *testing.T, e Env, getenv func(string) string) Operator {
 	t.Helper()
-	op, err := e.ResolveOperator(getenv)
+	op, err := asPane(e, getenv("REX_BLOCK")).ResolveOperator(getenv)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +179,7 @@ func TestOpenEpicRefusesWithoutAGrantOrAPersonalCaller(t *testing.T) {
 		}
 	}
 	put(t, e, seed{Handle: "claude-07", Kind: core.Claude, Role: "implementer", BlockID: "block:worker", SessionID: "session:me", AdoptedAt: time.Now()})
-	if workerOp, err := e.ResolveOperator(paneEnv("block:worker")); err == nil {
+	if workerOp, err := asPane(e, "block:worker").ResolveOperator(paneEnv("block:worker")); err == nil {
 		if _, err := e.OpenEpicFor(ctx, workerOp, EpicRequest{Name: "x", Dir: dir, Asked: "start it"}); !errors.Is(err, ErrRefused) {
 			t.Errorf("a worker opened an Epic: %v", err)
 		}
@@ -280,7 +280,7 @@ func TestOpenEpicBriefsAnAgentAdoptedAtOnceWithItsCrew(t *testing.T) {
 	trustTemp(t, e)
 	e.Crews = func(string) crew.Library { return crew.Load("") }
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	put(t, e, seed{Handle: "claude-01", Kind: core.Claude, Role: core.PersonalRole, BlockID: "block:me", SessionID: "session:me", WindowID: "window:me", AdoptedAt: time.Now()})
+	put(t, e, seed{Handle: "claude-01", Kind: core.Claude, Role: core.PersonalRole, BlockID: "block:me", SessionID: "session:me", WindowID: "window:me", AgentPID: agentProcess(t), AdoptedAt: time.Now()})
 	type adopted struct {
 		notice string
 		err    error

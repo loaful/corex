@@ -86,13 +86,14 @@ func TestConsultInRex(t *testing.T) {
 	sessions := w.sessionCount()
 	tabs := len(w.tabsOf(tb.session))
 
-	// The scripted agent's shell runs only agent, epic, and mail lines, so
-	// consult runs as the user's shell in the personal agent's pane (an
-	// Operator in a verified Hub session; its opener is then none).
-	quiet := []string{"ME_LANE=", "REX_BLOCK=" + tb.first}
+	// The personal agent opens them from its own tool shell: a command that
+	// only names its pane is no Operator.
+	if out, code := w.adapterRunEnv([]string{"ME_LANE=", "REX_BLOCK=" + tb.first}, "consult", "list"); code != 6 || !strings.Contains(out, `"code":"guard_denied"`) {
+		t.Fatalf("consult list outside the pane it names: exit %d\n%s", code, out)
+	}
 	open := func(n string) consultResult {
 		t.Helper()
-		out, code := w.adapterRunEnv(quiet, "consult", "open", "c"+n, "--cwd", hub, "--harness", "claude", "--asked", "e2e-consult-"+n, "--op-id", "e2e-consult-"+n, "--timeout", "40s")
+		out, code := w.adapterIn(tb.first, "consult", "open", "c"+n, "--cwd", hub, "--harness", "claude", "--asked", "e2e-consult-"+n, "--op-id", "e2e-consult-"+n, "--timeout", "40s")
 		var res consultResult
 		if code != 0 || envelopeData(out, &res) != nil || res.Status != "adopted" || res.Session != tb.session {
 			t.Fatalf("consult open %s: exit %d\n%s\n%s", n, code, out, w.dump())
@@ -171,11 +172,11 @@ func TestConsultInRex(t *testing.T) {
 	// changed tab, and once the user closes the split, it closes the consult
 	// alone.
 	split := firstBlock(w, []byte(w.rex("split", "-b", c1.Block, "--split=right", "--shell=none", "--focus=false", "-c", w.dir, "--json", "--", "/bin/cat")))
-	if out, code := w.adapterRunEnv(quiet, "consult", "close", c1.Block, "--force"); code != 5 || !strings.Contains(out, `"binding_changed"`) {
+	if out, code := w.adapterIn(tb.first, "consult", "close", c1.Block, "--force"); code != 5 || !strings.Contains(out, `"binding_changed"`) {
 		t.Fatalf("consult close beside a split: exit %d\n%s", code, out)
 	}
 	w.rex("block", "close", split)
-	if out, code := w.adapterRunEnv(quiet, "consult", "close", c1.Block, "--force"); code != 0 || !strings.Contains(out, `"action":"closed"`) {
+	if out, code := w.adapterIn(tb.first, "consult", "close", c1.Block, "--force"); code != 0 || !strings.Contains(out, `"action":"closed"`) {
 		t.Fatalf("consult close: exit %d\n%s\n%s", code, out, w.dump())
 	}
 	w.typeInto(c2.Block, "quit")
@@ -188,7 +189,7 @@ func TestConsultInRex(t *testing.T) {
 			t.Fatalf("a personal tab went: %v", err)
 		}
 	}
-	list, code := w.adapterRunEnv(quiet, "consult", "list", "--include-closed", "--fields", "block,status")
+	list, code := w.adapterIn(tb.first, "consult", "list", "--include-closed", "--fields", "block,status")
 	if code != 0 || !strings.Contains(list, `"status":"closed"`) || !strings.Contains(list, `"status":"exited"`) {
 		t.Errorf("consult list:\n%s", list)
 	}

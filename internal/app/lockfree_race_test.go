@@ -48,7 +48,7 @@ func TestAStaleProbeOfThePaneDoesNotEvictItsNewerAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	claudePane(term, block, newPID)
-	a, err := e.Adopt(ctx, Location{Block: block}, core.Claude, HookInput{SessionID: "new", AgentPID: newPID})
+	a, err := asAgent(e, newPID).Adopt(ctx, Location{Block: block}, core.Claude, HookInput{SessionID: "new", AgentPID: newPID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +78,7 @@ func TestASupersededReconcileLeavesTheReplacementAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	claudePane(term, block, newPID)
-	a, err := e.Adopt(ctx, Location{Block: block}, core.Claude, HookInput{SessionID: "new", AgentPID: newPID})
+	a, err := asAgent(e, newPID).Adopt(ctx, Location{Block: block}, core.Claude, HookInput{SessionID: "new", AgentPID: newPID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,7 +224,7 @@ func TestAnEpicCreatedJustBeforeItsOpenerGivesUpStillGetsItsPolicy(t *testing.T)
 		cancel()
 	}
 	e.Crews = func(string) crew.Library { return testCrews() }
-	op, err := e.ResolveOperator(locEnv(loc))
+	op, err := asPane(e, loc.Block).ResolveOperator(locEnv(loc))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -556,7 +556,7 @@ func TestAReplacementRelabelsAPaneASupersededAdoptionWroteLate(t *testing.T) {
 			term.label = core.PaneLabel("claude-02", "", "")
 			term.mu.Unlock()
 			go func() {
-				_, err := e.Adopt(ctx, Location{Block: block}, core.Claude, HookInput{SessionID: "new", AgentPID: newPID})
+				_, err := asAgent(e, newPID).Adopt(ctx, Location{Block: block}, core.Claude, HookInput{SessionID: "new", AgentPID: newPID})
 				replaced <- err
 			}()
 			time.Sleep(300 * time.Millisecond)
