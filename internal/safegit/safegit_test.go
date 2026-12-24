@@ -416,6 +416,16 @@ func TestAViewReadsWhatGitReads(t *testing.T) {
 			write(t, filepath.Join(dir, "sub", "new.txt"), "n\n")
 			return filepath.Join(dir, "sub")
 		}},
+		{"a line break in its path", func(t *testing.T) string {
+			dir := filepath.Join(filepath.Dir(newRepo(t)), "a\nb\n\nc")
+			if err := os.Rename(filepath.Join(filepath.Dir(dir), "repo"), dir); err != nil {
+				t.Fatal(err)
+			}
+			wt := filepath.Join(t.TempDir(), "w\nt")
+			plain(t, dir, "worktree", "add", "-q", "-b", "side", wt)
+			write(t, filepath.Join(wt, "f.txt"), "side\n")
+			return wt
+		}},
 		{"linked worktree", func(t *testing.T) string {
 			dir := newRepo(t)
 			plain(t, dir, "config", "extensions.worktreeConfig", "true")

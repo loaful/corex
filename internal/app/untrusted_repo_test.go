@@ -244,6 +244,72 @@ func TestAConflictedSubmoduleIsOnePath(t *testing.T) {
 	}
 }
 
+// A changed submodule is marked in the entry git has for it, whatever that
+// is: a rename, a new submodule, one in place of a file, or none.
+func TestADirtySubmoduleIsMarkedWhereGitHasIt(t *testing.T) {
+	commit := func(t *testing.T, dir, name string) {
+		diffGit(t, filepath.Join(dir, name), "commit", "-q", "--allow-empty", "-m", "another")
+	}
+	for name, c := range map[string]struct {
+		change func(t *testing.T, dir string)
+		asNew  bool // since a base without the submodule
+	}{
+		"renamed":               {change: func(t *testing.T, dir string) { diffGit(t, dir, "mv", "sub", "re named") }},
+		"renamed, to be quoted": {change: func(t *testing.T, dir string) { diffGit(t, dir, "mv", "sub", "s\u00fcb \"q\"") }},
+		"renamed, at another commit": {change: func(t *testing.T, dir string) {
+			diffGit(t, dir, "mv", "sub", "renamed")
+			commit(t, dir, "renamed")
+		}},
+		"renamed, another commit staged": {change: func(t *testing.T, dir string) {
+			diffGit(t, dir, "mv", "sub", "renamed")
+			commit(t, dir, "renamed")
+			diffGit(t, dir, "add", "renamed")
+		}},
+		"copied": {change: func(t *testing.T, dir string) {
+			diffGit(t, dir, "config", "--file", os.Getenv("GIT_CONFIG_GLOBAL"), "diff.renames", "copies")
+			diffGit(t, dir, "-c", "protocol.file.allow=always", "clone", "-q", filepath.Join(dir, "sub"), filepath.Join(dir, "copy"))
+			if err := os.WriteFile(filepath.Join(dir, "copy", "s.txt"), []byte("two\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			diffGit(t, dir, "add", "copy")
+			commit(t, dir, "sub")
+		}},
+		"added":              {change: func(*testing.T, string) {}, asNew: true},
+		"in place of a file": {change: func(t *testing.T, dir string) { diffGit(t, dir, "mv", "sub", "file") }, asNew: true},
+		"beside a line that reads like its entry": {change: func(t *testing.T, dir string) {
+			if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("++ b/sub\n+Subproject commit x\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			diffGit(t, dir, "add", "a.txt")
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			userGitConfig(t, "")
+			dir := submoduleIn(t, "sub")
+			base := diffGit(t, dir, "rev-parse", "HEAD")
+			if c.asNew {
+				blob := diffGit(t, dir, "rev-parse", "HEAD:.gitmodules")
+				tree := exec.Command("git", "-C", dir, "mktree")
+				tree.Stdin = strings.NewReader("100644 blob " + blob + "\tfile\n")
+				out, err := tree.Output()
+				if err != nil {
+					t.Fatal(err)
+				}
+				base = diffGit(t, dir, "commit-tree", "-m", "before", strings.TrimSpace(string(out)))
+			}
+			c.change(t, dir)
+			d := readWorktreeDiff(context.Background(), store.SlotAcquisition{Path: dir, Base: base}, true, DiffPatchByDefault)
+			want := rawGit(t, dir, "diff", "--default-prefix", base)
+			if d.Error != "" || d.Patch != want || !strings.Contains(want, "-dirty\n") {
+				t.Errorf("%s patch:\n%s\nplain git:\n%s", d.Error, d.Patch, want)
+			}
+			if rows := strings.Count(rawGit(t, dir, "diff", "--stat=120", base), " | "); d.Stat.Files != rows {
+				t.Errorf("%d files, plain git has %d", d.Stat.Files, rows)
+			}
+		})
+	}
+}
+
 // What the index holds in a submodule's place after its entries were read is
 // not taken for the submodule: the patch is git's own before the change or
 // after it, never a mix of the two.

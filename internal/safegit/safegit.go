@@ -135,7 +135,13 @@ func TopLevel(ctx context.Context, dir string) (string, error) {
 type repository struct{ top, gitDir, common string }
 
 func discover(ctx context.Context, dir string) (repository, error) {
-	out, err := output(Command(ctx, "-C", dir, "rev-parse", "--path-format=absolute", "--is-inside-git-dir", "--git-dir", "--git-common-dir"))
+	// One path to an answer, whose last line break alone is git's: a path can
+	// hold others.
+	ask := func(args ...string) (string, error) {
+		out, err := output(Command(ctx, append([]string{"-C", dir, "rev-parse", "--path-format=absolute"}, args...)...))
+		return strings.TrimSuffix(out, "\n"), err
+	}
+	out, err := ask("--is-inside-git-dir", "--git-dir")
 	if err != nil {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) && ee.ExitCode() == 128 && strings.Contains(err.Error(), "not a git repository") {
@@ -143,13 +149,13 @@ func discover(ctx context.Context, dir string) (repository, error) {
 		}
 		return repository{}, fmt.Errorf("find the repository of %s: %w", dir, err)
 	}
-	lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
-	if len(lines) != 3 {
-		return repository{}, fmt.Errorf("find the repository of %s: git answered %q", dir, out)
+	inside, gitDir, _ := strings.Cut(out, "\n")
+	if inside == "true" {
+		return repository{}, fmt.Errorf("find the work tree of %s: %w: it is inside %s", dir, ErrNoWorkTree, gitDir)
 	}
-	r := repository{gitDir: lines[1], common: lines[2]}
-	if lines[0] == "true" {
-		return repository{}, fmt.Errorf("find the work tree of %s: %w: it is inside %s", dir, ErrNoWorkTree, r.gitDir)
+	r := repository{gitDir: gitDir}
+	if r.common, err = ask("--git-common-dir"); err != nil {
+		return repository{}, fmt.Errorf("find the repository of %s: %w", dir, err)
 	}
 	git, err := os.Stat(r.gitDir)
 	if err != nil {

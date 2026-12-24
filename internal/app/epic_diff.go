@@ -391,38 +391,91 @@ type dirtySubmodule struct{ name, commit string }
 
 // withDirtySubmodules is diff, made without a look inside the submodules,
 // with subs marked as git marks them: the commit checked out is "-dirty".
-// more are those diff did not list, at the same commit as before.
+// more are those diff has no entry for, at the same commit and place as
+// before. One that diff says is gone, or is no submodule now, left the index
+// after subs were read, and diff stands.
 func withDirtySubmodules(diff string, subs []dirtySubmodule) (marked string, more []string) {
+	entries := patchEntries(diff)
 	for _, s := range subs {
-		side := func(prefix string) string {
-			if quoted, ok := strings.CutPrefix(s.name, `"`); ok {
-				return `"` + prefix + quoted
+		i := slices.IndexFunc(entries, func(e string) bool { _, ok := s.entryFrom(e); return ok })
+		if i < 0 {
+			header := "diff --git " + side("a/", s.name) + " " + side("b/", s.name) + "\n"
+			if slices.ContainsFunc(entries, func(e string) bool { return strings.HasPrefix(e, header) }) {
+				continue
 			}
-			return prefix + s.name
-		}
-		header := "diff --git " + side("a/") + " " + side("b/") + "\n"
-		at := strings.Index("\n"+diff, "\n"+header)
-		if at < 0 {
-			end := "\n"
-			if strings.Contains(s.name, " ") {
-				end = "\t\n"
-			}
-			diff += header + "--- " + side("a/") + end + "+++ " + side("b/") + end +
-				"@@ -1 +1 @@\n-Subproject commit " + s.commit + "\n+Subproject commit " + s.commit + "-dirty\n"
+			entries = append(entries, header+s.hunk(s.name))
 			more = append(more, s.name)
 			continue
 		}
-		body := at + len(header)
-		next := len(diff)
-		if i := strings.Index(diff[body:], "\ndiff --git "); i >= 0 {
-			next = body + i + 1
+		if from, _ := s.entryFrom(entries[i]); from != "" {
+			entries[i] += s.hunk(from) // moved as it was: git's entry has no hunk
+			continue
 		}
-		if i := strings.Index(diff[body:next], "\n+Subproject commit "); i >= 0 {
-			eol := body + i + 1 + strings.IndexByte(diff[body+i+1:], '\n')
-			diff = diff[:eol] + "-dirty" + diff[eol:]
+		const commit = "\n+Subproject commit "
+		if at := strings.Index(entries[i], commit); at >= 0 {
+			eol := at + 1 + strings.IndexByte(entries[i][at+1:], '\n')
+			entries[i] = entries[i][:eol] + "-dirty" + entries[i][eol:]
 		}
 	}
-	return diff, more
+	return strings.Join(entries, ""), more
+}
+
+// patchEntries is patch cut before each file's "diff --git" line. No line of
+// a file's text starts so: each has a mark before it.
+func patchEntries(patch string) []string {
+	var entries []string
+	for patch != "" {
+		next := strings.Index(patch, "\ndiff --git ") + 1
+		if next == 0 {
+			next = len(patch)
+		}
+		entries, patch = append(entries, patch[:next]), patch[next:]
+	}
+	return entries
+}
+
+// entryFrom reports whether entry, of a patch, is for what is at s's path
+// now. from is the path it was moved or copied from, when that is all the
+// entry says.
+func (s dirtySubmodule) entryFrom(entry string) (from string, ok bool) {
+	for line := range strings.Lines(entry) {
+		line = strings.TrimSuffix(line, "\n")
+		if strings.HasPrefix(line, "@@ ") {
+			break // the file's text from here on
+		}
+		if after, is := strings.CutPrefix(line, "+++ "); is {
+			return "", strings.TrimSuffix(after, "\t") == side("b/", s.name)
+		}
+		for _, how := range []string{"rename ", "copy "} {
+			if name, is := strings.CutPrefix(line, how+"from "); is {
+				from = name
+			}
+			if name, is := strings.CutPrefix(line, how+"to "); is {
+				ok = name == s.name
+			}
+		}
+	}
+	return from, ok
+}
+
+// hunk is the part of a patch that marks s, at the commit it had at from.
+func (s dirtySubmodule) hunk(from string) string {
+	line := func(mark, name string) string {
+		if strings.Contains(name, " ") {
+			name += "\t"
+		}
+		return mark + name + "\n"
+	}
+	return line("--- ", side("a/", from)) + line("+++ ", side("b/", s.name)) +
+		"@@ -1 +1 @@\n-Subproject commit " + s.commit + "\n+Subproject commit " + s.commit + "-dirty\n"
+}
+
+// side is name, a path as git prints it, under a patch's a/ or b/.
+func side(prefix, name string) string {
+	if quoted, ok := strings.CutPrefix(name, `"`); ok {
+		return `"` + prefix + quoted
+	}
+	return prefix + name
 }
 
 // submoduleDirty reports whether the submodule checked out at dir has
