@@ -70,7 +70,7 @@ func epicAmendList(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if err != nil {
 		return cli.Result{}, err
 	}
-	return cli.Result{Data: map[string]any{"items": items}}, nil
+	return cli.Result{Data: map[string]any{"items": items}, Human: amendsText(items)}, nil
 }
 
 // epicAmendShow shows one amendment with its diff for a Reader.

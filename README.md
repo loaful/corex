@@ -806,7 +806,10 @@ Inside Rex, `epic show` also serves the Epic's lead; any other
 agent is refused, as is a command running under one (`env -i` included, by
 its process ancestry), a harness session no hook adopted, and a shell with
 `ME_LANE` set that is not the personal agent's. `epic show` returns the
-full view, `hand_back.body` uncut; `--fields` narrows it.
+full view, `hand_back.body` uncut; `--fields` narrows it. In text, `epic show`,
+`hub inbox`, and `epic amend list` print a summary for a person: a long body
+stops at 20 lines and `epic show`'s mail at the 10 newest, each with the
+command that prints the rest.
 
 `corex stream panel [--session S]` is the human's panel on a Rex
 session (the floating `rex-amq-ui` reads it): the `stream events` stream of

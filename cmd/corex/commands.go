@@ -440,7 +440,7 @@ func commands() []*cli.Command {
 			Args:  []cli.Arg{a("session", cli.KindSessionID, false, "the Epic session (a personal agent's linked Epic); default yours")},
 			Flags: []cli.Flag{f("hub", cli.KindDir, "outside Rex: the Hub the Epic is linked to (default: the default Hub)"), f("personal", cli.KindHandle, "outside Rex: a live personal agent of that Hub")},
 			Tier:  cli.TierRead, Audience: cli.AudienceAgent, Roles: []string{"operator", "lead"}, Guard: cli.GuardReaderOrSelf, Fields: true, FieldModel: app.SessionView{},
-			Result:   "the view; narrow it with --fields lifecycle,obligations,hand_back",
+			Result:   "the view; narrow it with --fields lifecycle,obligations,hand_back; text without --fields is a summary",
 			Examples: []string{"corex epic show --fields lifecycle,obligations,hand_back", "corex epic show session:01a1eac4-f222-7d79-9291-9a8a86d39ec3"},
 			Run:      epicShow,
 		},

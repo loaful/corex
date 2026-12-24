@@ -136,7 +136,7 @@ func hubInbox(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if err != nil {
 		return cli.Result{}, err
 	}
-	return cli.Result{Data: page}, nil
+	return cli.Result{Data: page, Human: inboxText(page)}, nil
 }
 
 func hubSend(c *cli.Ctx, in cli.Input) (cli.Result, error) {
