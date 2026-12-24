@@ -798,7 +798,7 @@ func commands() []*cli.Command {
 			Args:  []cli.Arg{rest("dir", cli.KindPath, true, "the roots, which may be deleted already")},
 			Flags: []cli.Flag{b("revoke", "also revoke the grants the removed roots made (source root:<root>), as trust revoke does")},
 			Tier:  cli.TierUser, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceHuman, Guard: cli.GuardHuman,
-			Result:   "{items: the roots afterwards, grants: [{root, source}] the removed roots made; with --revoke each also {status: revoked|would_revoke, claude, codex: revoked|absent, note}}; a failed directory exits as trust grant's does",
+			Result:   "{items: the roots afterwards, grants: [{root, source}] the removed roots made; with --revoke each also {status: revoked|would_revoke, claude, codex: revoked|absent, note}}",
 			Examples: []string{"corex trust root remove ~/projects", "corex trust root remove ~/projects --revoke --dry-run"},
 			Run:      trustRootRemove,
 		},

@@ -149,7 +149,7 @@ func TestAConcurrentResumeOwesNothing(t *testing.T) {
 	if !resumed.Live() {
 		t.Fatal("setup: the handle was not resumed")
 	}
-	if err := e.collectOne(ctx, stale); err != nil {
+	if _, err := e.collectOne(ctx, stale); err != nil {
 		t.Fatal(err)
 	}
 	if n := unreadOf(t, e, "claude-orch-01"); n != 0 {
