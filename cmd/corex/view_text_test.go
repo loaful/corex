@@ -66,7 +66,7 @@ func TestEpicShowText(t *testing.T) {
 		v.Activity = append(v.Activity, app.ViewMessage{Ref: fmt.Sprintf("m-%d", 100-i), From: "agy-01", To: []string{"claude-02", "codex-03"}, Subject: fmt.Sprintf("mail %d", i), Created: at, Kind: "status"})
 	}
 	r := declared(t, func(*cli.Ctx, cli.Input) (cli.Result, error) {
-		return cli.Result{Data: v, Human: sessionText(v)}, nil
+		return cli.Result{Data: v, Human: sessionText(v, "/h/my hub", "agy-01")}, nil
 	}, "epic", "show")
 	code, text := runAs(r, out.Human, "epic", "show")
 	if code != 0 {
@@ -75,9 +75,9 @@ func TestEpicShowText(t *testing.T) {
 	checkText(t, "epic show", text, []string{
 		"login  " + textSession + "  hand_back\n", "dir: /w/repo with space\n", "goal: /me/goal.md\n", "grant: /state/grant.md (r2)\n",
 		"\nNarrative (", "\n  S1 done\n  S2 evil", "Slices, 1 of 2 done (50%):", "S2  review", "claude-02  implementer  claude  live", "departed (process_exited)",
-		"Open obligations:", "answer me", "1m30s", "mail 0", "mail 9", "… 3 more message(s): corex epic show " + textSession + " --fields activity",
+		"Open obligations:", "answer me", "1m30s", "mail 0", "mail 9", "… 3 more message(s): corex epic show " + textSession + " --hub '/h/my hub' --personal agy-01 --fields activity",
 		"unverified_provenance: sent without corex (2 message(s))", "Hand-back #1 (", "digest: sha256:abc", "report line 0\n  - item\\u001b[31m red\n", "report line 19\n",
-		"… 30 more line(s): corex epic show " + textSession + " --fields hand_back"},
+		"… 30 more line(s): corex epic show " + textSession + " --hub '/h/my hub' --personal agy-01 --fields hand_back"},
 		[]string{"mail 10", "report line 20", "ophash", "777", "pulse-digest", "\\u000d"})
 	if _, text := runAs(r, out.Human, "epic", "show", "--fields", "hand_back"); !strings.Contains(text, "report line 49") {
 		t.Errorf("--fields hand_back cut the report:\n%s", text)
@@ -87,7 +87,7 @@ func TestEpicShowText(t *testing.T) {
 	}
 	empty := app.SessionView{Session: app.ViewSession{SessionID: textSession}}
 	r = declared(t, func(*cli.Ctx, cli.Input) (cli.Result, error) {
-		return cli.Result{Data: empty, Human: sessionText(empty)}, nil
+		return cli.Result{Data: empty, Human: sessionText(empty, "", "")}, nil
 	}, "epic", "show")
 	if code, text := runAs(r, out.Human, "epic", "show"); code != 0 || !strings.HasPrefix(text, "-  "+textSession+"  -\n") || !strings.HasSuffix(text, "Open obligations: none\n") {
 		t.Errorf("a view of the records alone: exit %d\n%s", code, text)
@@ -99,10 +99,12 @@ func TestEpicShowText(t *testing.T) {
 // the store its numbers belong to, and the --since that reads on.
 func TestHubInboxText(t *testing.T) {
 	at := time.Date(2026, 12, 18, 9, 30, 0, 0, time.UTC)
-	p := app.HubInboxPage{Hub: "/Users/x/my me", StoreID: "store-1", NextSince: 9, Truncated: true, Items: []store.HubInboxEntry{
+	p := app.HubInboxPage{Hub: "/Users/x/my me", StoreID: "store-1", NextSince: 10, Truncated: true, Items: []store.HubInboxEntry{
 		{Schema: 1, Seq: 7, At: at, Epic: textSession, Kind: store.InboxHandBack, HandBackSeq: 2, GrantRevision: 1, Body: strings.Repeat("line\n", 60), By: "claude-02", Digest: "sha256:feed", DedupeKey: "dedupe"},
 		{Schema: 1, Seq: 8, At: at, Epic: textSession, Kind: "amendment", AmendID: "am-3", AmendState: "approved", GrantRevision: 2, By: "agy-01", DedupeKey: "dedupe"},
 		{Schema: 1, Seq: 9, At: at, Epic: textSession, Kind: "operator", Subject: hostileCell, Body: "wait\x1b[2J\n" + strings.Repeat("x", 1000) + strings.Repeat("\nmore", 30), InReplyTo: 7, By: "agy-01", DedupeKey: "dedupe"},
+		// One line cut short, and nothing after it: still named.
+		{Schema: 1, Seq: 10, At: at, Epic: textSession, Kind: "operator", Body: strings.Repeat("y", 401), By: "agy-01", DedupeKey: "dedupe"},
 	}}
 	r := declared(t, func(*cli.Ctx, cli.Input) (cli.Result, error) {
 		return cli.Result{Data: p, Human: inboxText(p)}, nil
@@ -112,10 +114,11 @@ func TestHubInboxText(t *testing.T) {
 		t.Fatalf("exit %d %s", code, text)
 	}
 	checkText(t, "hub inbox", text, []string{
-		"#7  ", "handback #2 (r1)  " + textSession + "  by claude-02\n", "… 40 more line(s): corex epic show " + textSession + " --fields hand_back",
+		"#7  ", "handback #2 (r1)  " + textSession + "  by claude-02\n", "… 40 more line(s): corex hub inbox --hub '/Users/x/my me' --since 6 --limit 1 --json",
 		"amendment am-3 approved (r2)", "operator (answers #7)", "  subject: evil", "  wait\\u001b[2J\n", "xxx…\n",
-		"… 12 more line(s): corex hub inbox --hub '/Users/x/my me' --since 8 --limit 1 --json",
-		"\nhub: /Users/x/my me\nstore: store-1\n", "Showing 3 items (truncated); next since: 9\n"},
+		"… 12 more line(s), 1 long line(s) cut: corex hub inbox --hub '/Users/x/my me' --since 8 --limit 1 --json",
+		"yyy…\n  … 1 long line(s) cut: corex hub inbox --hub '/Users/x/my me' --since 9 --limit 1 --json\n",
+		"\nhub: /Users/x/my me\nstore: store-1\n", "Showing 4 items (truncated); next since: 10\n"},
 		[]string{"dedupe", "sha256:feed", strings.Repeat("x", 500), "schema"})
 	if _, raw := runAs(r, out.Machine, "hub", "inbox"); !strings.Contains(raw, `"dedupe_key":"dedupe"`) || !strings.Contains(raw, strings.Repeat("x", 1000)) {
 		t.Errorf("the JSON lost a field: %s", raw)
@@ -144,7 +147,7 @@ func TestAmendListText(t *testing.T) {
 	}
 	checkText(t, "epic amend list", text, []string{
 		"am-1  " + textSession + "  proposed\n", " by agy-01, on r1\n", "new contract: /me/goal v2.md\n", "releases: Reserved: merge = repo x PR 12\n",
-		"    also cover\n    evil", "diff: corex epic amend show am-1 --hub '/h'\n", "am-2  " + textSession + "  approved as r2 ", "NOT INTACT", "new contract: stdin\n"},
+		"    also cover\n    evil", "diff: corex epic amend show am-1 --hub /h\n", "am-2  " + textSession + "  approved as r2 ", "NOT INTACT", "new contract: stdin\n"},
 		[]string{sha, "op-secret-1"})
 	if strings.Count(text, "NOT INTACT") != 1 {
 		t.Errorf("an intact amendment is called changed:\n%s", text)

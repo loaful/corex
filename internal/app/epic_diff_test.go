@@ -278,9 +278,15 @@ func TestCutTextEndsOnACharacter(t *testing.T) {
 			t.Errorf("cut at %d: %q", max, got)
 		}
 	}
-	raw := "a" + strings.Repeat("\x80", 20)
-	if got := cutText(raw, 12); got != raw[:12] {
-		t.Errorf("bytes that are no UTF-8: %q", got)
+	// é in Latin-1, a stray continuation byte, a run of them, and the start
+	// of a character that never comes.
+	for _, raw := range []string{"abc\x80z", "ab\xe9 cd\xe9", "a" + strings.Repeat("\x80", 20), "ab\xf0\x9fcd", "é\x80\x80é"} {
+		for max := range len(raw) {
+			got := cutText(raw, max)
+			if want := raw[:max]; got != want && !(strings.HasPrefix(raw[len(got):], "é") && len(got) == max-1) {
+				t.Errorf("%q cut at %d: %q, want %q", raw, max, got, want)
+			}
+		}
 	}
 }
 
