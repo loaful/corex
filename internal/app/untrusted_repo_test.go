@@ -310,46 +310,59 @@ func TestADirtySubmoduleIsMarkedWhereGitHasIt(t *testing.T) {
 	}
 }
 
-// What the index holds in a submodule's place after its entries were read is
-// not taken for the submodule: the patch is git's own before the change or
-// after it, never a mix of the two.
+// What takes a submodule's place after the submodules were read is not taken
+// for it. The patch is git's own before the change or after it, at most
+// without the mark on a submodule that is elsewhere now.
 func TestASubmoduleReplacedWhileReadIsNotMistaken(t *testing.T) {
-	for name, replace := range map[string]string{
-		"gone":                  "",
-		"by a file":             "sub",
-		"by a file's directory": "sub/file",
+	const drop = "GIT rm -q --cached sub"
+	for name, c := range map[string]struct {
+		change string // GIT is git in the worktree, BLOB a file's content
+		asNew  bool   // since a base without the submodule
+	}{
+		"gone":                  {change: drop},
+		"by a file":             {change: drop + "; GIT update-index --add --cacheinfo 100644,BLOB,sub"},
+		"by a file's directory": {change: drop + "; GIT update-index --add --cacheinfo 100644,BLOB,sub/file"},
+		"moved":                 {change: "GIT mv sub moved"},
+		"new, then gone":        {change: drop, asNew: true},
+		"new, then moved":       {change: "GIT mv sub moved", asNew: true},
+		"new, then deleted":     {change: "rm -rf DIR/sub", asNew: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := submoduleIn(t, "sub")
 			base := diffGit(t, dir, "rev-parse", "HEAD")
-			blob := diffGit(t, dir, "rev-parse", "HEAD:.gitmodules")
+			if c.asNew {
+				base = diffGit(t, dir, "commit-tree", "-m", "before", diffGit(t, dir, "hash-object", "-t", "tree", "-w", "/dev/null"))
+			}
 			before := rawGit(t, dir, "diff", "--default-prefix", base)
 			git, err := exec.LookPath("git")
 			if err != nil {
 				t.Fatal(err)
 			}
 			real := "'" + git + "'"
-			edit := real + " -C '" + dir + "' rm -q --cached sub"
-			if replace != "" {
-				edit += "; " + real + " -C '" + dir + "' update-index --add --cacheinfo 100644," + blob + "," + replace
-			}
+			change := strings.NewReplacer("GIT", real+" -C '"+dir+"'", "DIR", "'"+dir+"'", "BLOB", diffGit(t, dir, "rev-parse", "HEAD:.gitmodules")).Replace(c.change)
 			bin := t.TempDir()
 			done := filepath.Join(bin, "done")
-			wrapper := "#!/bin/sh\ncase \" $* \" in *' ls-files '*) if [ ! -e '" + done + "' ]; then : >'" + done + "'; " + real + " \"$@\"; code=$?; (unset GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE; " + edit + ") >/dev/null 2>&1; exit $code; fi ;; esac\nexec " + real + " \"$@\"\n"
+			// Before the first diff, when the submodules have been read.
+			wrapper := "#!/bin/sh\ncase \" $* \" in *' diff '*) if [ ! -e '" + done + "' ]; then (unset GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE; " + change + ") >/dev/null 2>&1 && : >'" + done + "'; fi ;; esac\nexec " + real + " \"$@\"\n"
 			if err := os.WriteFile(filepath.Join(bin, "git"), []byte(wrapper), 0o700); err != nil {
 				t.Fatal(err)
 			}
 			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 			d := readWorktreeDiff(context.Background(), store.SlotAcquisition{Path: dir, Base: base}, true, DiffPatchByDefault)
-			if !exists(done) || strings.Contains(diffGit(t, dir, "ls-files", "--stage"), "160000 ") {
-				t.Fatal("setup: the index still has the submodule")
+			if !exists(done) {
+				t.Fatal("setup: the submodule was not changed")
 			}
-			if d.Error != "" || !slices.Equal(d.Dirty, []DirtyPath{{Code: " M", Path: "sub"}}) {
-				t.Errorf("dirty %q %s, want the submodule modified", d.Dirty, d.Error)
+			if d.Error != "" || !slices.ContainsFunc(d.Dirty, func(p DirtyPath) bool { return p.Path == "sub" }) {
+				t.Errorf("dirty %q %s, want the submodule", d.Dirty, d.Error)
 			}
-			if after := rawGit(t, dir, "diff", "--default-prefix", base); d.Patch != before && d.Patch != after || d.Stat.Files != 1 {
-				t.Errorf("%d files, patch:\n%s\nplain git before:\n%s\nafter:\n%s", d.Stat.Files, d.Patch, before, after)
+			after := rawGit(t, dir, "diff", "--default-prefix", base)
+			unmarked := rawGit(t, dir, "diff", "--default-prefix", "--ignore-submodules=dirty", base)
+			if d.Patch != before && d.Patch != after && d.Patch != unmarked {
+				t.Errorf("patch:\n%s\nplain git before:\n%s\nafter:\n%s", d.Patch, before, after)
+			}
+			if n := strings.Count(d.Patch, "diff --git "); d.Stat.Files != n {
+				t.Errorf("%d files in the totals, %d in the patch", d.Stat.Files, n)
 			}
 		})
 	}

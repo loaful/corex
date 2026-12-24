@@ -261,6 +261,11 @@ func (d *WorktreeDiff) read(ctx context.Context, a store.SlotAcquisition, patch 
 			return err
 		}
 	}
+	for i := range subs {
+		if subs[i].inBase, err = inBase(ctx, repo, a.Base, subs[i]); err != nil {
+			return err
+		}
+	}
 	diff, more := withDirtySubmodules(diff, subs)
 	if d.Stat, err = worktreeStat(ctx, repo, a.Base, more); err != nil {
 		return err
@@ -357,7 +362,7 @@ func dirtyPaths(ctx context.Context, repo *safegit.View) (paths []DirtyPath, sub
 		if !dirty {
 			continue
 		}
-		subs = append(subs, dirtySubmodule{name: name, commit: commit})
+		subs = append(subs, dirtySubmodule{path: path, name: name, commit: commit})
 		if i := slices.IndexFunc(paths, func(p DirtyPath) bool { return p.Path == path }); i < 0 {
 			paths = append(paths, DirtyPath{Code: " M", Path: path})
 		} else if paths[i].Code[1] == ' ' {
@@ -385,25 +390,34 @@ func unquotePath(name string) (string, error) {
 	return strconv.Unquote(ascii.String())
 }
 
-// dirtySubmodule is a submodule whose own files changed: its path as git
-// prints it, quoted when it must be, and the commit checked out in it.
-type dirtySubmodule struct{ name, commit string }
+// dirtySubmodule is a submodule whose own files changed: its path, the same
+// as git prints it, quoted when it must be, the commit checked out in it,
+// and whether the base has that commit at that path.
+type dirtySubmodule struct {
+	path, name, commit string
+	inBase             bool
+}
+
+// inBase reports whether base has s where it is, at the same commit.
+func inBase(ctx context.Context, repo *safegit.View, base string, s dirtySubmodule) (bool, error) {
+	out, err := readGit(ctx, repo, "ls-tree", "-z", "--full-tree", base, "--", ":(literal)"+s.path)
+	return strings.HasPrefix(out, "160000 commit "+s.commit+"\t"), err
+}
 
 // withDirtySubmodules is diff, made without a look inside the submodules,
 // with subs marked as git marks them: the commit checked out is "-dirty".
-// more are those diff has no entry for, at the same commit and place as
-// before. One that diff says is gone, or is no submodule now, left the index
-// after subs were read, and diff stands.
+// more are those diff has no entry for because they are as in the base. Any
+// other that diff does not have was replaced after subs were read, and diff
+// stands.
 func withDirtySubmodules(diff string, subs []dirtySubmodule) (marked string, more []string) {
 	entries := patchEntries(diff)
 	for _, s := range subs {
 		i := slices.IndexFunc(entries, func(e string) bool { _, ok := s.entryFrom(e); return ok })
 		if i < 0 {
-			header := "diff --git " + side("a/", s.name) + " " + side("b/", s.name) + "\n"
-			if slices.ContainsFunc(entries, func(e string) bool { return strings.HasPrefix(e, header) }) {
+			if !s.inBase || slices.ContainsFunc(entries, s.leftIn) {
 				continue
 			}
-			entries = append(entries, header+s.hunk(s.name))
+			entries = append(entries, "diff --git "+side("a/", s.name)+" "+side("b/", s.name)+"\n"+s.hunk(s.name))
 			more = append(more, s.name)
 			continue
 		}
@@ -456,6 +470,14 @@ func (s dirtySubmodule) entryFrom(entry string) (from string, ok bool) {
 		}
 	}
 	return from, ok
+}
+
+// leftIn reports whether entry, of a patch, takes what was at s's path away
+// from it.
+func (s dirtySubmodule) leftIn(entry string) bool {
+	head, _, _ := strings.Cut(entry, "\n@@ ")
+	return strings.HasPrefix(entry, "diff --git "+side("a/", s.name)+" "+side("b/", s.name)+"\n") ||
+		strings.Contains(head+"\n", "\nrename from "+s.name+"\n")
 }
 
 // hunk is the part of a patch that marks s, at the commit it had at from.
