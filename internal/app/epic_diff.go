@@ -5,11 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/safegit"
 	"github.com/loaful/corex/internal/store"
 )
 
@@ -17,8 +20,9 @@ import (
 // worktree: the files not committed, the commits no remote has, and what
 // changed since the branch started, without opening the slot by hand. It
 // reads only: git runs with no optional locks, no external diff or textconv
-// driver, no fsmonitor, and no pager, and nothing is fetched, so what it
-// calls unpushed is as of the worktree's last fetch.
+// driver, no fsmonitor, no pager, and none of the repository's own
+// configuration (safegit.View), and nothing is fetched, so what it calls
+// unpushed is as of the worktree's last fetch.
 
 // Diff limits: a list longer than diffListMax is cut and marked truncated,
 // and so is a patch over the request's byte cap.
@@ -230,26 +234,31 @@ func (d *WorktreeDiff) read(ctx context.Context, a store.SlotAcquisition, patch 
 		}
 		return fmt.Errorf("the worktree %s: %w", a.Path, err)
 	}
-	head, err := readGit(ctx, a.Path, "rev-parse", "--verify", "HEAD^{commit}")
+	repo, err := safegit.Open(ctx, a.Path)
+	if err != nil {
+		return err
+	}
+	defer repo.Close()
+	head, err := readGit(ctx, repo, "rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil {
 		return err
 	}
 	d.Head = strings.TrimSpace(head)
-	dirty, err := dirtyPaths(ctx, a.Path)
+	dirty, err := dirtyPaths(ctx, repo)
 	if err != nil {
 		return err
 	}
 	d.Dirty = dirty
-	unpushed, total, err := unpushedCommits(ctx, a.Path, a.Base)
+	unpushed, total, err := unpushedCommits(ctx, repo, a.Base)
 	if err != nil {
 		return err
 	}
 	d.Unpushed, d.unpushedTotal = unpushed, total
-	if d.Stat, err = worktreeStat(ctx, a.Path, a.Base); err != nil {
+	if d.Stat, err = worktreeStat(ctx, repo, a.Base); err != nil {
 		return err
 	}
 	if patch {
-		if d.Patch, err = readGit(ctx, a.Path, "diff", "--no-ext-diff", "--no-textconv", "--no-color", a.Base, "--"); err != nil {
+		if d.Patch, err = readGit(ctx, repo, diffArgs(a.Base, "--no-color")...); err != nil {
 			d.Patch = ""
 			return err
 		}
@@ -261,37 +270,89 @@ func (d *WorktreeDiff) read(ctx context.Context, a store.SlotAcquisition, patch 
 // branch started at base: what epic close reports with a slot git-slot
 // kept.
 func WorktreeStatusOf(ctx context.Context, path, base string) WorktreeStatus {
-	dirty, err := dirtyPaths(ctx, path)
+	repo, err := safegit.Open(ctx, path)
 	if err != nil {
 		return WorktreeStatus{Error: err.Error()}
 	}
-	_, total, err := unpushedCommits(ctx, path, base)
+	defer repo.Close()
+	dirty, err := dirtyPaths(ctx, repo)
+	if err != nil {
+		return WorktreeStatus{Error: err.Error()}
+	}
+	_, total, err := unpushedCommits(ctx, repo, base)
 	if err != nil {
 		return WorktreeStatus{Dirty: len(dirty), Error: err.Error()}
 	}
 	return WorktreeStatus{Dirty: len(dirty), Unpushed: total, Clean: len(dirty) == 0 && total == 0}
 }
 
-// readGit runs a read-only git command in dir: no optional locks (so a
-// status never writes the index), no fsmonitor or untracked cache, no
-// pager, and no lazy fetch (a partial clone's missing object is an error,
-// never a fetch into its object store).
-func readGit(ctx context.Context, dir string, args ...string) (string, error) {
-	argv := append([]string{"-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "--no-pager"}, args...)
-	out, stderr, err := gitRun(ctx, dir, []string{"GIT_OPTIONAL_LOCKS=0", "GIT_NO_LAZY_FETCH=1", "GIT_TERMINAL_PROMPT=0", "GIT_PAGER=cat"}, argv...)
+// readGit runs a read-only git command in repo, whose own configuration
+// git does not read: an agent wrote it, and the Operator runs this.
+func readGit(ctx context.Context, repo *safegit.View, args ...string) (string, error) {
+	out, stderr, err := gitRun(ctx, repo.Command(ctx, args...))
 	if err != nil {
-		return out, fmt.Errorf("git %s in %s: %w: %s", args[0], dir, err, strings.TrimSpace(stderr))
+		return out, fmt.Errorf("git %s in %s: %w: %s", args[0], repo.Top, err, strings.TrimSpace(stderr))
 	}
 	return out, nil
 }
 
-// dirtyPaths is git status of dir, untracked files listed one by one.
-func dirtyPaths(ctx context.Context, dir string) ([]DirtyPath, error) {
-	out, err := readGit(ctx, dir, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none")
+// diffArgs is git diff of the work tree's tracked files against base, with
+// opts. It runs no program a file's attributes name, and no git inside a
+// submodule, which would read that repository's configuration.
+func diffArgs(base string, opts ...string) []string {
+	return slices.Concat([]string{"diff", "--no-ext-diff", "--no-textconv", "--submodule=short", "--ignore-submodules=dirty"}, opts, []string{base, "--"})
+}
+
+// dirtyPaths is git status of repo, untracked files listed one by one. A
+// submodule whose own files changed is one modified path. Git would find
+// that by running itself inside the submodule, under the submodule's
+// configuration, so each is asked here in a View of its own.
+func dirtyPaths(ctx context.Context, repo *safegit.View) ([]DirtyPath, error) {
+	out, err := readGit(ctx, repo, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=dirty")
 	if err != nil {
 		return nil, err
 	}
-	return parsePorcelainZ(out), nil
+	paths := parsePorcelainZ(out)
+	index, err := readGit(ctx, repo, "ls-files", "--stage", "-z", "--", ":/")
+	if err != nil {
+		return nil, err
+	}
+	for entry := range strings.SplitSeq(index, "\x00") {
+		meta, path, ok := strings.Cut(entry, "\t")
+		if !ok || !strings.HasPrefix(meta, "160000 ") {
+			continue
+		}
+		if dirty, err := submoduleDirty(ctx, filepath.Join(repo.Top, path)); err != nil {
+			return nil, err
+		} else if !dirty {
+			continue
+		}
+		if i := slices.IndexFunc(paths, func(p DirtyPath) bool { return p.Path == path }); i < 0 {
+			paths = append(paths, DirtyPath{Code: " M", Path: path})
+		} else if paths[i].Code[1] == ' ' {
+			paths[i].Code = paths[i].Code[:1] + "M"
+		}
+	}
+	return paths, nil
+}
+
+// submoduleDirty reports whether the submodule checked out at dir has
+// changed or untracked files; one that is not checked out has none.
+func submoduleDirty(ctx context.Context, dir string) (bool, error) {
+	if _, err := os.Lstat(filepath.Join(dir, ".git")); err != nil {
+		return false, nil
+	}
+	top, ok, err := gitTopLevel(ctx, dir)
+	if err != nil || !ok || top != dir {
+		return false, err
+	}
+	sub, err := safegit.Open(ctx, dir)
+	if err != nil {
+		return false, err
+	}
+	defer sub.Close()
+	dirty, err := dirtyPaths(ctx, sub)
+	return len(dirty) > 0, err
 }
 
 // parsePorcelainZ reads git status --porcelain=v1 -z: "XY path\0", and for
@@ -314,11 +375,11 @@ func parsePorcelainZ(out string) []DirtyPath {
 	return paths
 }
 
-// unpushedCommits is the newest diffListMax+1 commits on dir's HEAD that
+// unpushedCommits is the newest diffListMax+1 commits on repo's HEAD that
 // no remote-tracking ref reaches (when the repository has none, those not
 // in base), and how many such commits there are in all.
-func unpushedCommits(ctx context.Context, dir, base string) ([]CommitLine, int, error) {
-	refs, err := readGit(ctx, dir, "for-each-ref", "--count=1", "--format=%(refname)", "refs/remotes/")
+func unpushedCommits(ctx context.Context, repo *safegit.View, base string) ([]CommitLine, int, error) {
+	refs, err := readGit(ctx, repo, "for-each-ref", "--count=1", "--format=%(refname)", "refs/remotes/")
 	if err != nil {
 		return nil, 0, err
 	}
@@ -326,15 +387,15 @@ func unpushedCommits(ctx context.Context, dir, base string) ([]CommitLine, int, 
 	if strings.TrimSpace(refs) == "" {
 		since = []string{"HEAD", "--not", base}
 	}
-	count, err := readGit(ctx, dir, append([]string{"rev-list", "--count"}, since...)...)
+	count, err := readGit(ctx, repo, append([]string{"rev-list", "--count"}, since...)...)
 	if err != nil {
 		return nil, 0, err
 	}
 	total, err := strconv.Atoi(strings.TrimSpace(count))
 	if err != nil {
-		return nil, 0, fmt.Errorf("git rev-list --count in %s: %q", dir, count)
+		return nil, 0, fmt.Errorf("git rev-list --count in %s: %q", repo.Top, count)
 	}
-	out, err := readGit(ctx, dir, append([]string{"log", "--no-color", "--format=%H%x1f%s", "--max-count=" + strconv.Itoa(diffListMax+1)}, since...)...)
+	out, err := readGit(ctx, repo, append([]string{"log", "--no-color", "--format=%H%x1f%s", "--max-count=" + strconv.Itoa(diffListMax+1)}, since...)...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -348,15 +409,15 @@ func unpushedCommits(ctx context.Context, dir, base string) ([]CommitLine, int, 
 	return commits, total, nil
 }
 
-// worktreeStat is git diff --stat of dir's worktree (tracked files) against
+// worktreeStat is git diff --stat of repo's worktree (tracked files) against
 // base, with its totals from --numstat (a binary file counts no lines).
-func worktreeStat(ctx context.Context, dir, base string) (WorktreeStat, error) {
+func worktreeStat(ctx context.Context, repo *safegit.View, base string) (WorktreeStat, error) {
 	var s WorktreeStat
-	text, err := readGit(ctx, dir, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--stat=120", base, "--")
+	text, err := readGit(ctx, repo, diffArgs(base, "--no-color", "--stat=120")...)
 	if err != nil {
 		return s, err
 	}
-	num, err := readGit(ctx, dir, "diff", "--no-ext-diff", "--no-textconv", "--numstat", "-z", base, "--")
+	num, err := readGit(ctx, repo, diffArgs(base, "--numstat", "-z")...)
 	if err != nil {
 		return s, err
 	}

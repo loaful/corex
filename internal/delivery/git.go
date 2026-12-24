@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/loaful/corex/internal/safegit"
 )
 
 // Sentinel errors classifying transport and remote boundary failures.
@@ -103,56 +105,22 @@ type Git interface {
 	Push(ctx context.Context, req PushRequest) error
 }
 
-// GitCLI implements Git against the local git binary with replace refs
-// disabled, graft/shallow overrides refused, and atomic update-ref transactions
-// for exact local bare repositories (supporting both SHA-1 and SHA-256).
+// GitCLI implements Git against the local git binary with replace refs,
+// commit-graph files, and the repositories' hooks off (safegit.Command),
+// graft/shallow overrides refused, and atomic update-ref transactions for
+// exact local bare repositories (supporting both SHA-1 and SHA-256).
 type GitCLI struct{}
 
-// gitCleanEnv strips outer Git repository/graft/protocol override variables so
-// every invocation targets only the explicit repository and never applies
-// replace refs, external graft files, or interactive prompts.
-func gitCleanEnv() []string {
-	strip := map[string]bool{
-		"GIT_DIR":                          true,
-		"GIT_WORK_TREE":                    true,
-		"GIT_INDEX_FILE":                   true,
-		"GIT_OBJECT_DIRECTORY":             true,
-		"GIT_ALTERNATE_OBJECT_DIRECTORIES": true,
-		"GIT_COMMON_DIR":                   true,
-		"GIT_GRAFT_FILE":                   true,
-		"GIT_TERMINAL_PROMPT":              true,
-		"GIT_NO_REPLACE_OBJECTS":           true,
-		"GIT_PROTOCOL":                     true,
-	}
-	env := os.Environ()
-	out := make([]string, 0, len(env)+2)
-	for _, kv := range env {
-		k, _, _ := strings.Cut(kv, "=")
-		if strip[k] {
-			continue
-		}
-		out = append(out, kv)
-	}
-	return append(out, "GIT_TERMINAL_PROMPT=0", "GIT_NO_REPLACE_OBJECTS=1")
-}
-
 func runGit(ctx context.Context, repo string, stdin []byte, args ...string) (stdout, stderr string, exitCode int, err error) {
-	fullArgs := make([]string, 0, len(args)+3)
-	fullArgs = append(fullArgs, "--no-replace-objects", "-C", repo)
-	fullArgs = append(fullArgs, args...)
-	return execGit(ctx, stdin, fullArgs...)
+	return execGit(ctx, stdin, slices.Concat([]string{"-C", repo}, args)...)
 }
 
 func runGitDir(ctx context.Context, gitDir string, stdin []byte, args ...string) (stdout, stderr string, exitCode int, err error) {
-	fullArgs := make([]string, 0, len(args)+3)
-	fullArgs = append(fullArgs, "--no-replace-objects", "--git-dir", gitDir)
-	fullArgs = append(fullArgs, args...)
-	return execGit(ctx, stdin, fullArgs...)
+	return execGit(ctx, stdin, slices.Concat([]string{"--git-dir", gitDir}, args)...)
 }
 
 func execGit(ctx context.Context, stdin []byte, fullArgs ...string) (stdout, stderr string, exitCode int, err error) {
-	cmd := exec.CommandContext(ctx, "git", fullArgs...)
-	cmd.Env = gitCleanEnv()
+	cmd := safegit.Command(ctx, fullArgs...)
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)
 	}
@@ -303,7 +271,7 @@ func (g GitCLI) ResolveRemote(ctx context.Context, repo, remote string) (RemoteE
 
 	// Resolve exact git directory WITHOUT parent-directory discovery (-C walkup)
 	// and require an exact local bare repository.
-	resolvedOut, stderr, _, err := execGit(ctx, nil, "--no-replace-objects", "rev-parse", "--resolve-git-dir", localPath)
+	resolvedOut, stderr, _, err := execGit(ctx, nil, "rev-parse", "--resolve-git-dir", localPath)
 	if err != nil {
 		return RemoteEndpoint{}, fmt.Errorf("%w: %s is not a git directory: %s", ErrRemoteUnreachable, localPath, strings.TrimSpace(stderr))
 	}
@@ -823,8 +791,7 @@ func (g GitCLI) Push(ctx context.Context, req PushRequest) error {
 		packIn.WriteString(h)
 		packIn.WriteByte('\n')
 	}
-	packCmd := exec.CommandContext(ctx, "git", "--no-replace-objects", "-C", req.Repo, "pack-objects", "--stdout", "--revs", "--quiet")
-	packCmd.Env = gitCleanEnv()
+	packCmd := safegit.Command(ctx, "-C", req.Repo, "pack-objects", "--stdout", "--revs", "--quiet")
 	packCmd.Stdin = &packIn
 	var packOut, packErr bytes.Buffer
 	packCmd.Stdout = &packOut
@@ -854,8 +821,7 @@ func commitAtomicRefUpdate(
 	if err != nil {
 		return err
 	}
-	cmd := exec.CommandContext(ctx, "git", txArgs...)
-	cmd.Env = gitCleanEnv()
+	cmd := safegit.Command(ctx, txArgs...)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return fmt.Errorf("update-ref stdin pipe: %w", err)

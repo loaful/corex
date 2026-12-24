@@ -539,7 +539,9 @@ last fetch (with no remote, those past the branch's start), the stat since
 the branch started, and with `--patch` the patch, cut at
 `--max-patch-bytes` (lists at 200 entries; `truncated` names what was cut).
 Git runs with no optional locks, fsmonitor, external diff, or textconv
-driver, and fetches nothing. The release never fails or undoes the close, and
+driver, and fetches nothing. It does not read the repository's own
+configuration, which the Epic's agents can write: a filter or driver defined
+only in `.git/config` is not run (one in your own `~/.gitconfig` is). The release never fails or undoes the close, and
 the lease holds whatever branch the lead switched to in the slot. A personal agent closes only an Epic linked to its
 Hub or session; another Operator closes any Epic the records know (`--hub DIR`
 narrows it to one Hub's), never a Hub's session. Unless `--force`, it refuses

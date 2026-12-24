@@ -3089,14 +3089,50 @@ with none, asks the user (or the user reads it in the Hub's inbox). On those wor
    commits on HEAD no remote-tracking ref reaches (with none, those not in
    the acquisition's base), and `git diff --stat`/`--numstat` (and with
    `--patch` the patch) against the base, with `GIT_OPTIONAL_LOCKS=0`,
-   `core.fsmonitor=false`, `--no-ext-diff`, `--no-textconv`, and no fetch
-   (`GIT_NO_LAZY_FETCH=1`: a partial clone's missing object is an error).
+   `--no-ext-diff`, `--no-textconv`, and no fetch
+   (`GIT_NO_LAZY_FETCH=1`: a partial clone's missing object is an error),
+   in a `safegit.View` (*Git in repositories an agent writes*, below). A
+   submodule's own changes are read in a View of that submodule, never by
+   the git that git starts inside it.
    The unpushed count is `git rev-list --count`, exact however many the
    list shows. Before and after reading a worktree it asks git-slot
    (`ls`) whether the slot is still attached under the acquisition's lease;
    a slot parked and assigned again, or one whose lease cannot be checked,
    is reported (`worktree_lease_lost`, `worktree_lease_unchecked`) without
    any of its files. It never runs in `epic list`'s path or under a lock.
+
+### Git in repositories an agent writes
+
+The Operator's commands read repositories the Epic's agents can write:
+`epic open` asks one for its base, `epic diff` and `epic close` read a
+worktree, and `internal/delivery` rests a push on one's history. A
+repository's `.git/config` can name a program for almost everything git does
+(filters, diff and textconv drivers, hooks, an ssh command, `upload-pack`, a
+credential helper, `gpg.program`), and its object store can hold a
+commit-graph that gives a commit parents it does not have. `internal/safegit`
+is the only place the adapter starts git, in two forms:
+
+- `Command`, for plumbing that reads objects, refs, and paths. What it could
+  still run or believe is a fixed list, turned off by name: hooks,
+  fsmonitor, the untracked cache, the commit-graph, replace refs, a lazy
+  fetch, and any transport git does not implement itself (`ext::`, a
+  `git-remote-*` helper).
+- `View`, for what reads the work tree, shows commits, or talks to a remote.
+  A driver's name is the repository's to invent, so no list of overrides is
+  complete; git is instead given a private common directory
+  (`GIT_COMMON_DIR`) that links the real objects, refs, and `info/exclude`
+  and `info/attributes`, with a copy of only the settings that describe data
+  (`describesData`: object format, line endings, sparse checkout, remote
+  URLs). The repository's configuration is never read, so changing it while
+  git runs gains nothing.
+
+The user's own configuration applies in both, `includeIf` rules for a
+remote's URL included, so an ssh key chosen per account still is. What a
+repository alone configured is not: with `core.sshCommand` only in
+`.git/config`, the base is asked for with the user's ssh, and falls back to
+HEAD with its reason when that fails; a file only a repository-local filter
+cleans can show as changed. git-slot is a program of its own, and what it
+runs in a repository is its own decision.
 
 ### Epic lifecycle and op ids
 
@@ -3469,6 +3505,7 @@ internal/app/          entry points: observe, ask core, act (adopt, inject, anno
 internal/core/         pure policy: the gateway (CanExchange), Hub keys and session admission (AdmitRole, AdmitConsultant), role capabilities (RoleCaps), handle choice, roles and pane labels, inject decision, announce decision, session-mates, notice text and its budget, the lead's grant receipt, the observer's projection and diff
 internal/crew/         crew and role prompt lookup across project, user, and built-in layers; crew headers (lead, members); built-in prompts; routing.toml, each role's harnesses, models, and efforts
 internal/fsutil/       flock and atomic replace
+internal/safegit/      every git the adapter runs: plumbing with the repository's hooks, fsmonitor, and commit-graph off (Command), and work-tree reads and remotes without the repository's configuration (View)
 internal/rex/          rex CLI client: process, program_status, capture, write, block and window labels, whoami, block list, new window
 internal/amq/          wake check/start/repair/retire, mailbox registration, inbox listing (ported); read-only mailbox, header, and receipt readers
 internal/detect/       pure detection: a bounded VT decoder, one embedded TOML profile per harness (claude, codex, agy, pi, shell) with box recognizers, status overrides and dialogs, Evaluate -> Verdict with its rule id; fixtures.toml is the per-state coverage contract (ported in part from herdr-projects)

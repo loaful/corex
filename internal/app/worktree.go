@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -20,6 +19,7 @@ import (
 
 	"github.com/loaful/corex/internal/fault"
 	"github.com/loaful/corex/internal/fsutil"
+	"github.com/loaful/corex/internal/safegit"
 	"github.com/loaful/corex/internal/store"
 )
 
@@ -741,26 +741,30 @@ func withinSlot(slot, top, dir string) (string, error) {
 	return lead, nil
 }
 
-// gitOutput runs git in dir with Git's messages in English, so its own
-// answers can be told from failures.
+// gitOutput runs git plumbing in dir (safegit.Command).
 func gitOutput(ctx context.Context, dir string, args ...string) (out, stderr string, err error) {
-	return gitRun(ctx, dir, nil, args...)
+	return gitRun(ctx, safegit.Command(ctx, slices.Concat([]string{"-C", dir}, args)...))
 }
 
-// gitNetOutput is gitOutput for a command that talks to a remote: Git asks
-// for no credentials on the terminal, so a remote that wants a login fails
-// at once instead of waiting out its timeout.
+// gitNetOutput runs a git command that talks to a remote of dir's
+// repository, in a View: which program reaches the remote (an ssh command, a
+// credential or remote helper) is the user's to configure, never the
+// repository's. Git asks for no credentials on the terminal, so a remote
+// that wants a login fails at once instead of waiting out its timeout.
 func gitNetOutput(ctx context.Context, dir string, args ...string) (out, stderr string, err error) {
-	return gitRun(ctx, dir, []string{"GIT_TERMINAL_PROMPT=0"}, args...)
+	v, err := safegit.Open(ctx, dir)
+	if err != nil {
+		return "", "", err
+	}
+	defer v.Close()
+	return gitRun(ctx, v.Command(ctx, args...))
 }
 
 // gitWaitDelay bounds how long gitRun waits for a killed git's pipes.
 const gitWaitDelay = time.Second
 
-// gitRun runs git in dir with Git's messages in English and env added.
-func gitRun(ctx context.Context, dir string, env []string, args ...string) (out, stderr string, err error) {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
-	cmd.Env = append(append(os.Environ(), "LC_ALL=C"), env...)
+// gitRun runs cmd, a git of safegit's made with ctx.
+func gitRun(ctx context.Context, cmd *exec.Cmd) (out, stderr string, err error) {
 	// A git killed at ctx's end takes its children (ssh, a remote helper)
 	// with it, its process group, so none keeps its pipes open; any that
 	// escaped the group is waited for at most gitWaitDelay.

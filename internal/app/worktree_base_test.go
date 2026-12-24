@@ -35,6 +35,18 @@ func pushAhead(t *testing.T, url, branch string) string {
 	return gitOut(t, other, "rev-parse", "HEAD")
 }
 
+// silentOrigin gives repo an origin that never answers: the user's ssh
+// connects to it and hangs.
+func silentOrigin(t *testing.T, repo string) {
+	t.Helper()
+	ssh := filepath.Join(t.TempDir(), "ssh")
+	if err := os.WriteFile(ssh, []byte("#!/bin/sh\nsleep 30\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_SSH_COMMAND", ssh)
+	gitIn(t, repo, "remote", "add", "origin", "ssh://host.invalid/r")
+}
+
 // behindOrigin leaves repo's main checkout behind its origin: origin (a
 // bare repository, made when repo has none), whose default branch is main,
 // gets a commit repo has never fetched, so repo's main and its origin/main
@@ -137,8 +149,7 @@ func TestTheResultSaysWhichBaseTheLeadsBranchStartedAt(t *testing.T) {
 			return ""
 		}, "HEAD", "asking origin for its default branch failed: ", false},
 		{"silent", func(t *testing.T, repo string) string {
-			gitIn(t, repo, "config", "protocol.ext.allow", "always")
-			gitIn(t, repo, "remote", "add", "origin", "ext::sleep 30")
+			silentOrigin(t, repo)
 			return ""
 		}, "HEAD", "origin did not answer within ", false},
 		{"fetch fails", func(t *testing.T, repo string) string {
@@ -226,15 +237,14 @@ func readOnlyTree(t *testing.T, root string) {
 func TestASilentRemoteLeavesTimeToFallBack(t *testing.T) {
 	repo := physical(t, t.TempDir())
 	gitCommitted(t, repo)
-	gitIn(t, repo, "config", "protocol.ext.allow", "always")
-	gitIn(t, repo, "remote", "add", "origin", "ext::sleep 5")
+	silentOrigin(t, repo)
 	for _, budget := range []time.Duration{900 * time.Millisecond, 1500 * time.Millisecond, 3 * time.Second} {
 		ctx, cancel := context.WithTimeout(context.Background(), budget)
 		began := time.Now()
 		b, err := freshBase(ctx, repo, repo, false)
 		took := time.Since(began)
 		cancel()
-		if err != nil || b.From != "HEAD" || b.Fallback == "" || took >= budget {
+		if err != nil || b.From != "HEAD" || !strings.Contains(b.Fallback, "did not answer within") && !strings.Contains(b.Fallback, "was not asked") || took >= budget {
 			t.Fatalf("budget %s: %+v %v after %s", budget, b, err, took)
 		}
 	}
