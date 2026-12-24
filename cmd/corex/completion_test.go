@@ -44,6 +44,12 @@ func TestCompletionScripts(t *testing.T) {
 		{"--s", "-h agent --json list", []string{"--session", "--limit"}, nil},
 		{"", "--json agent summon --kind", []string{"review_request", "todo"}, []string{"open"}},
 		{"", "epic --text open --cwd", []string{"@dir"}, nil},
+		// A flag of the command's own ends its words, as routing has it: a
+		// verb offered after it would run as an argument.
+		{"", "epic amend --dry-run", []string{"@none"}, []string{"list", "approve"}},
+		{"", "epic --json amend --dry-run --text", []string{"@none"}, []string{"list", "approve"}},
+		{"", "epic bogus", nil, []string{"open", "list"}},
+		{"", "epic amend --dry-run --goal", []string{"@file"}, []string{"list"}},
 	}
 	shells := map[string]string{
 		"bash": `source "$1"; shift; cur="$1"; shift; __corex_candidates "$cur" $1`,
@@ -203,6 +209,7 @@ func TestCompletionInTheShell(t *testing.T) {
 			{"corex epic open --harness co", "<epic><open><--harness><codex>"},
 			{"corex --json epic open --harness=co", "<--json><epic><open><--harness=codex>"},
 			{"corex epic --text cl", "<epic><--text><close>"},
+			{"corex epic --json amend --dry-run l", "<epic><--json><amend><--dry-run><l>"},
 			{"corex epic open --cwd=th", "<epic><open><--cwd=this folder"},
 			{"corex epic open --cwd th", "<epic><open><--cwd><this folder"},
 			{"corex mail send --body @ex", "<mail><send><--body><@example goal.md>"},
@@ -225,6 +232,7 @@ func TestCompletionInTheShell(t *testing.T) {
 			{"corex epic open --harness co", []string{"codex"}},
 			{"corex epic open --cwd th", []string{"this folder/"}},
 			{"corex --json epic --text cl", []string{"close"}},
+			{"corex epic --json amend --dry-run l", nil},
 			{"corex mail send --body @ex", []string{"@example goal.md"}},
 			{"corex mail send --body ex", nil},
 		} {
