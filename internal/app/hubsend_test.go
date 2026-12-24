@@ -31,10 +31,10 @@ func relayWorld(t *testing.T) (Env, string) {
 	old := time.Now().Add(-time.Hour)
 	for _, h := range []core.Handle{"claude-02", "claude-03"} {
 		session := "session:" + string(h)
-		put(t, e, seed{Handle: h, Kind: core.Claude, Role: core.PersonalRole, SessionID: session, AdoptedAt: old})
+		put(t, e, seed{Handle: h, Kind: core.Claude, Role: core.PersonalRole, SessionID: session, AgentPID: agentProcess(t), AdoptedAt: old})
 		putHub(t, e, session, key)
 	}
-	put(t, e, seed{Handle: "agy-05", Kind: core.Agy, Role: implementerRole, SessionID: "session:e", AdoptedAt: old},
+	put(t, e, seed{Handle: "agy-05", Kind: core.Agy, Role: implementerRole, SessionID: "session:e", AgentPID: agentProcess(t), AdoptedAt: old},
 		seed{Handle: "agy-06", Kind: core.Agy, Role: implementerRole, SessionID: "session:x", AdoptedAt: old})
 	for session, lead := range map[string]core.Handle{"session:e": "agy-05", "session:x": "agy-06"} {
 		p := epicPolicy(session, fakeServer, "", "claude-02", old)

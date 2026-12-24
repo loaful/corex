@@ -153,9 +153,11 @@ func TestCodexNewProcessCanReplaceSessionInSamePane(t *testing.T) {
 	ctx := context.Background()
 	loc := Location{Block: block}
 	// A previous PID that has exited, with a replacement CLI in the foreground.
-	if _, err := e.Adopt(ctx, loc, core.Codex, HookInput{SessionID: "previous", AgentPID: 0x3ffffff0}); err != nil {
+	replaced := showing(term, block, exitedPID)
+	if _, err := asAgent(e, exitedPID).Adopt(ctx, loc, core.Codex, HookInput{SessionID: "previous", AgentPID: exitedPID}); err != nil {
 		t.Fatal(err)
 	}
+	replaced()
 	t.Cleanup(func() { _ = e.Depart(ctx, loc, HookInput{}) })
 	if _, err := e.Hook(ctx, EventSessionStart, core.Codex, loc, HookInput{SessionID: "replacement", Source: "startup"}); err != nil {
 		t.Fatal(err)

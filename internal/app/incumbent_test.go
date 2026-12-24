@@ -32,7 +32,7 @@ func captureDiagnostics(t *testing.T) *bytes.Buffer {
 
 func (w *sbWorld) adoptDuplicate(t *testing.T) (Adoption, error) {
 	t.Helper()
-	return w.e.Adopt(context.Background(), Location{Block: sbDuplicateBlock}, core.Claude, HookInput{SessionID: sbSession, AgentPID: w.duplicate.Process.Pid, Source: "resume"})
+	return asAgent(w.e, w.duplicate.Process.Pid).Adopt(context.Background(), Location{Block: sbDuplicateBlock}, core.Claude, HookInput{SessionID: sbSession, AgentPID: w.duplicate.Process.Pid, Source: "resume"})
 }
 
 func leaseOf(t *testing.T, e Env, h core.Handle) store.Lease {
@@ -184,7 +184,7 @@ func TestDuplicateRefusalChangesNothingAndIsToldAtStartAndPrompt(t *testing.T) {
 		{EventPostTool, ""},
 		{EventStop, ""},
 	} {
-		r, err := w.e.Hook(context.Background(), c.event, core.Claude, Location{Block: sbDuplicateBlock}, HookInput{SessionID: sbSession, AgentPID: w.duplicate.Process.Pid, Source: "resume"})
+		r, err := asAgent(w.e, w.duplicate.Process.Pid).Hook(context.Background(), c.event, core.Claude, Location{Block: sbDuplicateBlock}, HookInput{SessionID: sbSession, AgentPID: w.duplicate.Process.Pid, Source: "resume"})
 		if err != nil || r.Notice != c.notice {
 			t.Errorf("%s: notice %q err %v; want %q", c.event, r.Notice, err, c.notice)
 		}
@@ -215,7 +215,7 @@ func TestDuplicateSessionEndKeepsTheIncumbentsLeaseAndEpoch(t *testing.T) {
 	ctx := context.Background()
 	for name, end := range map[string]func() error{
 		"its SessionEnd hook": func() error {
-			_, err := w.e.Hook(ctx, EventSessionEnd, core.Claude, Location{Block: sbDuplicateBlock}, HookInput{SessionID: sbSession, AgentPID: w.duplicate.Process.Pid})
+			_, err := asAgent(w.e, w.duplicate.Process.Pid).Hook(ctx, EventSessionEnd, core.Claude, Location{Block: sbDuplicateBlock}, HookInput{SessionID: sbSession, AgentPID: w.duplicate.Process.Pid})
 			return err
 		},
 		// A hook without CLAUDE_PID is placed by its ancestry, which runs
@@ -227,7 +227,7 @@ func TestDuplicateSessionEndKeepsTheIncumbentsLeaseAndEpoch(t *testing.T) {
 		},
 		// Wherever it is routed, the release is the lease process's alone.
 		"a departure in the incumbent's block": func() error {
-			return w.e.Depart(ctx, Location{Block: sbIncumbentBlock}, HookInput{SessionID: sbSession, AgentPID: w.duplicate.Process.Pid})
+			return asAgent(w.e, w.duplicate.Process.Pid).Depart(ctx, Location{Block: sbIncumbentBlock}, HookInput{SessionID: sbSession, AgentPID: w.duplicate.Process.Pid})
 		},
 	} {
 		if err := end(); err != nil {
@@ -358,7 +358,7 @@ func TestDuplicateOfABackgroundJobReadsNoneOfItsMail(t *testing.T) {
 	w.term.mu.Unlock()
 	want := "conversation " + jobSess + " is live as " + string(job.Handle) + " in " + viewBlock + "; this pane has no AMQ identity until that pane closes"
 	for _, event := range []string{EventPrompt, EventPostTool, EventStop} {
-		r, err := w.e.Hook(ctx, event, core.Claude, Location{Block: dupBlock}, HookInput{SessionID: jobSess, AgentPID: dup.Process.Pid})
+		r, err := asAgent(w.e, dup.Process.Pid).Hook(ctx, event, core.Claude, Location{Block: dupBlock}, HookInput{SessionID: jobSess, AgentPID: dup.Process.Pid})
 		if err != nil {
 			t.Fatalf("%s: %v", event, err)
 		}

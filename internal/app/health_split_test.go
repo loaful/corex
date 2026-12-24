@@ -160,7 +160,7 @@ func TestASlowWatchdogPollDoesNotHoldUpTheStopHook(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), stopBudget)
 			defer cancel()
 			start := time.Now()
-			_, err = e.Hook(ctx, EventStopFailure, core.Claude, Location{Server: "unix:///fake.sock", Block: "block:c"},
+			_, err = asAgent(e, 42).Hook(ctx, EventStopFailure, core.Claude, Location{Server: "unix:///fake.sock", Block: "block:c"},
 				HookInput{SessionID: "sid-c4", AgentPID: 42, Error: "rate_limit"})
 			took := time.Since(start)
 			if err != nil {
@@ -206,7 +206,7 @@ func TestAStopHookThatCannotMarkTheErrorTellsTheDesktop(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
-	if _, err := e.Hook(context.Background(), EventStopFailure, core.Claude, Location{Server: "unix:///fake.sock", Block: "block:c"},
+	if _, err := asAgent(e, 42).Hook(context.Background(), EventStopFailure, core.Claude, Location{Server: "unix:///fake.sock", Block: "block:c"},
 		HookInput{SessionID: "sid-c4", AgentPID: 42, Error: "rate_limit"}); err != nil {
 		t.Fatal(err)
 	}

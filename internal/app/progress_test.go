@@ -404,7 +404,7 @@ func TestCockpitEpicListProgressAndIncludeClosed(t *testing.T) {
 		if envMap == nil {
 			req.Hub = hubA
 		}
-		rawClosed, err := e.ReadCockpitView(ctx, cockpitEnv(envMap), req)
+		rawClosed, err := asCommand(e, cockpitEnv(envMap)).ReadCockpitView(ctx, cockpitEnv(envMap), req)
 		if err != nil {
 			t.Fatalf("%s include-closed: %v", name, err)
 		}
@@ -488,7 +488,7 @@ func TestCockpitClosedAccessFollowsGrantsAtCloseAndExcludesClosedFromDefault(t *
 
 	listIDs := func(block string, req CockpitViewRequest) []string {
 		t.Helper()
-		b, err := e.ReadCockpitView(ctx, cockpitEnv(map[string]string{"REX_BLOCK": block}), req)
+		b, err := asPane(e, block).ReadCockpitView(ctx, cockpitEnv(map[string]string{"REX_BLOCK": block}), req)
 		if err != nil {
 			t.Fatalf("list %s %+v: %v", block, req, err)
 		}
@@ -533,7 +533,7 @@ func TestCockpitClosedAccessFollowsGrantsAtCloseAndExcludesClosedFromDefault(t *
 		t.Fatalf("Hub A after unlink still sees live %v", got)
 	}
 	// Hub B closes E1.
-	opB, err := e.ResolveOperator(paneEnv("block:pb"))
+	opB, err := asPane(e, "block:pb").ResolveOperator(paneEnv("block:pb"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -575,7 +575,7 @@ func TestCockpitClosedAccessFollowsGrantsAtCloseAndExcludesClosedFromDefault(t *
 			t.Fatal(err)
 		}
 	}
-	opA, err := e.ResolveOperator(paneEnv("block:pa"))
+	opA, err := asPane(e, "block:pa").ResolveOperator(paneEnv("block:pa"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -710,7 +710,7 @@ func TestCloseEpicOpIDPreservesClosedArchiveAcrossCrashAndReplay(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(filepath.Dir(lcPath), 0o700) })
 
 	req1 := CloseRequest{Session: eCrash.SessionID, Asked: "close e-crash", OpID: "close-crash-1"}
-	opC, err := e.ResolveOperator(paneEnv("block:pc"))
+	opC, err := asPane(e, "block:pc").ResolveOperator(paneEnv("block:pc"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -745,7 +745,7 @@ func TestCloseEpicOpIDPreservesClosedArchiveAcrossCrashAndReplay(t *testing.T) {
 	if opRec.State != store.EpicClosed {
 		t.Fatalf("op after replay = %q, want closed", opRec.State)
 	}
-	raw, err := e.ReadCockpitView(ctx, cockpitEnv(map[string]string{"REX_BLOCK": "block:pc"}), CockpitViewRequest{IncludeClosed: true})
+	raw, err := asPane(e, "block:pc").ReadCockpitView(ctx, cockpitEnv(map[string]string{"REX_BLOCK": "block:pc"}), CockpitViewRequest{IncludeClosed: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -785,7 +785,7 @@ func TestCloseEpicOpIDPreservesClosedArchiveAcrossCrashAndReplay(t *testing.T) {
 	if err != nil || !res2.Replayed || res2.LifecycleState != store.EpicClosed {
 		t.Fatalf("legacy op replay: %+v %v", res2, err)
 	}
-	raw2, err := e.ReadCockpitView(ctx, cockpitEnv(map[string]string{"REX_BLOCK": "block:pc"}), CockpitViewRequest{IncludeClosed: true})
+	raw2, err := asPane(e, "block:pc").ReadCockpitView(ctx, cockpitEnv(map[string]string{"REX_BLOCK": "block:pc"}), CockpitViewRequest{IncludeClosed: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -848,13 +848,13 @@ func TestCloseEpicOpIDPreservesClosedArchiveAcrossCrashAndReplay(t *testing.T) {
 		t.Fatalf("retry close after Hub D unlink: %+v %v", res3, err)
 	}
 	// Hub C (whose link was removed by close) sees the archived row.
-	if rawC, err := e.ReadCockpitView(ctx, cockpitEnv(map[string]string{"REX_BLOCK": "block:pc"}), CockpitViewRequest{IncludeClosed: true}); err != nil {
+	if rawC, err := asPane(e, "block:pc").ReadCockpitView(ctx, cockpitEnv(map[string]string{"REX_BLOCK": "block:pc"}), CockpitViewRequest{IncludeClosed: true}); err != nil {
 		t.Fatal(err)
 	} else if !strings.Contains(string(rawC), eRetry.SessionID) || !strings.Contains(string(rawC), "sensitive retry narrative") {
 		t.Errorf("Hub C missing archived row after retry: %s", rawC)
 	}
 	// Revoked Hub D MUST NOT regain archived access (neither personal nor --hub).
-	if rawD, err := e.ReadCockpitView(ctx, cockpitEnv(map[string]string{"REX_BLOCK": "block:pd"}), CockpitViewRequest{IncludeClosed: true}); err != nil {
+	if rawD, err := asPane(e, "block:pd").ReadCockpitView(ctx, cockpitEnv(map[string]string{"REX_BLOCK": "block:pd"}), CockpitViewRequest{IncludeClosed: true}); err != nil {
 		t.Fatal(err)
 	} else if strings.Contains(string(rawD), eRetry.SessionID) || strings.Contains(string(rawD), "sensitive retry narrative") {
 		t.Errorf("revoked Hub D regained archive after close retry: %s", rawD)

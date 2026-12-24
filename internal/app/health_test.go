@@ -220,7 +220,7 @@ func TestClaudeStopFailureReportsOnceAndMarksTheAgentRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	loc := Location{Server: "unix:///fake.sock", Block: "block:c"}
-	r, err := e.Hook(context.Background(), EventStopFailure, core.Claude, loc, HookInput{SessionID: "sid-c4", AgentPID: 42, Error: "rate_limit", ErrorDetails: "5h limit"})
+	r, err := asAgent(e, 42).Hook(context.Background(), EventStopFailure, core.Claude, loc, HookInput{SessionID: "sid-c4", AgentPID: 42, Error: "rate_limit", ErrorDetails: "5h limit"})
 	if err != nil || r.Notice != "" {
 		t.Fatalf("StopFailure reply=%+v err=%v", r, err)
 	}
@@ -256,7 +256,7 @@ func TestClaudeStopFailureReportsOnceAndMarksTheAgentRun(t *testing.T) {
 		t.Fatal("a new agent in the pane inherited the error mark")
 	}
 	// Its next turn ends the mark.
-	if _, err := e.Hook(context.Background(), EventPrompt, core.Claude, loc, HookInput{SessionID: "sid-c4", AgentPID: 42}); err != nil {
+	if _, err := asAgent(e, 42).Hook(context.Background(), EventPrompt, core.Claude, loc, HookInput{SessionID: "sid-c4", AgentPID: 42}); err != nil {
 		t.Fatal(err)
 	}
 	if m, ok, _ := e.Store.TurnError("claude-04"); e.flagged(rec) || ok {
@@ -647,7 +647,7 @@ func TestFirstAdoptedAtPreservedAcrossResumeWhileAdoptedAtUpdates(t *testing.T) 
 	e.Now = func() time.Time { return now }
 
 	// 1. Adopt owner in block:owner at t=1:00.
-	a1, err := e.Adopt(context.Background(), Location{Server: "unix:///fake.sock", Block: "block:owner"}, core.Claude, HookInput{
+	a1, err := asAgent(e, 100).Adopt(context.Background(), Location{Server: "unix:///fake.sock", Block: "block:owner"}, core.Claude, HookInput{
 		SessionID: "sess-owner",
 		AgentPID:  100,
 	})
@@ -658,7 +658,7 @@ func TestFirstAdoptedAtPreservedAcrossResumeWhileAdoptedAtUpdates(t *testing.T) 
 
 	// 2. Adopt peer in block:peer at t=1:05.
 	now = now.Add(5 * time.Minute)
-	a2, err := e.Adopt(context.Background(), Location{Server: "unix:///fake.sock", Block: "block:peer"}, core.Codex, HookInput{
+	a2, err := asAgent(e, 200).Adopt(context.Background(), Location{Server: "unix:///fake.sock", Block: "block:peer"}, core.Codex, HookInput{
 		SessionID: "sess-peer",
 		AgentPID:  200,
 	})
@@ -674,7 +674,7 @@ func TestFirstAdoptedAtPreservedAcrossResumeWhileAdoptedAtUpdates(t *testing.T) 
 	now = now.Add(5 * time.Minute)
 	tOwnerResume := now
 	term.fgs["block:owner"] = rex.Process{PID: 101, Name: "claude", Cwd: "/tmp"}
-	a1Resumed, err := e.Adopt(context.Background(), Location{Server: "unix:///fake.sock", Block: "block:owner"}, core.Claude, HookInput{
+	a1Resumed, err := asAgent(e, 101).Adopt(context.Background(), Location{Server: "unix:///fake.sock", Block: "block:owner"}, core.Claude, HookInput{
 		SessionID: "sess-owner",
 		AgentPID:  101,
 	})
@@ -722,7 +722,7 @@ func TestTurnErrorHooksFromAnotherAgentInThePaneAreIgnored(t *testing.T) {
 	nested := HookInput{SessionID: "sid-nested", AgentPID: 99}
 	failure := nested
 	failure.Error = "rate_limit"
-	if _, err := e.Hook(context.Background(), EventStopFailure, core.Claude, loc, failure); err != nil {
+	if _, err := asAgent(e, failure.AgentPID).Hook(context.Background(), EventStopFailure, core.Claude, loc, failure); err != nil {
 		t.Fatal(err)
 	}
 	if len(inboxOf(t, e, "orch-01")) != 0 || len(inboxOf(t, e, "codex")) != 0 || len(*desktop) != 0 {
@@ -733,7 +733,7 @@ func TestTurnErrorHooksFromAnotherAgentInThePaneAreIgnored(t *testing.T) {
 	if !e.flagged(rec) {
 		t.Fatal("a nested session's prompt cleared claude-04's error mark")
 	}
-	if _, err := e.Hook(context.Background(), EventPrompt, core.Claude, loc, HookInput{SessionID: "sid-c4", AgentPID: live.Process.Pid}); err != nil {
+	if _, err := asAgent(e, live.Process.Pid).Hook(context.Background(), EventPrompt, core.Claude, loc, HookInput{SessionID: "sid-c4", AgentPID: live.Process.Pid}); err != nil {
 		t.Fatal(err)
 	}
 	if e.flagged(rec) {
@@ -753,7 +753,7 @@ func TestTurnErrorRoutingThroughTheHook(t *testing.T) {
 	if err := e.markTurnError(context.Background(), orch); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.Hook(context.Background(), EventStopFailure, core.Claude, loc, failure); err != nil {
+	if _, err := asAgent(e, failure.AgentPID).Hook(context.Background(), EventStopFailure, core.Claude, loc, failure); err != nil {
 		t.Fatal(err)
 	}
 	if len(inboxOf(t, e, "orch-01")) != 0 || len(inboxOf(t, e, "codex")) != 1 || len(*desktop) != 0 {
@@ -781,7 +781,7 @@ func TestTurnErrorRoutingThroughTheHook(t *testing.T) {
 	if err := e2.AMQ.EnsureMailbox(context.Background(), e2.Paths.Root(), "agy-07"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e2.Hook(context.Background(), EventStopFailure, core.Claude, loc, failure); err != nil {
+	if _, err := asAgent(e2, failure.AgentPID).Hook(context.Background(), EventStopFailure, core.Claude, loc, failure); err != nil {
 		t.Fatal(err)
 	}
 	if len(inboxOf(t, e2, "agy-07")) != 1 || len(inboxOf(t, e2, "orch-01")) != 0 {
@@ -798,7 +798,7 @@ func TestTurnErrorRoutingThroughTheHook(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := e3.Hook(context.Background(), EventStopFailure, core.Claude, loc, failure); err != nil {
+	if _, err := asAgent(e3, failure.AgentPID).Hook(context.Background(), EventStopFailure, core.Claude, loc, failure); err != nil {
 		t.Fatal(err)
 	}
 	if len(*desktop3) != 1 || !strings.Contains((*desktop3)[0], "claude-04: turn_error") {
@@ -833,7 +833,7 @@ func TestTurnErrorHooksNamingNoSessionFromAnotherProcessAreIgnored(t *testing.T)
 	nameless := HookInput{AgentPID: 99}
 	failure := nameless
 	failure.Error = "rate_limit"
-	if _, err := e.Hook(context.Background(), EventStopFailure, core.Claude, loc, failure); err != nil {
+	if _, err := asAgent(e, failure.AgentPID).Hook(context.Background(), EventStopFailure, core.Claude, loc, failure); err != nil {
 		t.Fatal(err)
 	}
 	if len(inboxOf(t, e, "orch-01")) != 0 || len(inboxOf(t, e, "codex")) != 0 || len(*desktop) != 0 {

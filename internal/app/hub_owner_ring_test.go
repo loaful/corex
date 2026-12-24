@@ -95,13 +95,18 @@ func TestHubDoorbellsRingTheEpicsOwnPersonalAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The Hub's Operator proposes to an Epic linked to it, from claude-09's
-	// pane, under no agent's process.
+	// pane.
 	if err := e.Store.PutLink(core.Link{Hub: core.NewHubKey(fakeServer, hub), Personal: core.SessionKey{Server: fakeServer, SessionID: "session:p"},
 		PreferredPersonal: "claude-09", Epic: key}); err != nil {
 		t.Fatal(err)
 	}
+	// The test process stands for the Epic's lead too, so the pane's agent is
+	// a process of its own.
+	pane := seedOf(recordOf(t, e, "claude-09"))
+	pane.AgentPID = agentProcess(t)
+	put(t, e, pane)
 	e.Ancestors = func() ([]proc, error) { return []proc{{PID: 9001}}, nil }
-	own, err := e.ProposeAmendment(ctx, paneEnv("block:p"), AmendRequest{Session: key.SessionID, Asked: "merge it", OpID: "op-1"})
+	own, err := asPane(e, "block:p").ProposeAmendment(ctx, paneEnv("block:p"), AmendRequest{Session: key.SessionID, Asked: "merge it", OpID: "op-1"})
 	if err != nil {
 		t.Fatal(err)
 	}

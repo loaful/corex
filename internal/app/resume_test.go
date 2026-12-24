@@ -16,7 +16,17 @@ func adoptIn(t *testing.T, e Env, b, session string, pid int) agent {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	a, err := e.Adopt(ctx, Location{Block: b}, core.Codex, HookInput{SessionID: session, AgentPID: pid})
+	if pid > 0 {
+		term, ok := e.Rex.(*fakeTerm)
+		if f, wrapped := e.Rex.(*failingFg); wrapped {
+			term, ok = f.fakeTerm, true
+		}
+		if !ok {
+			t.Fatalf("adoptIn cannot show pid %d on a %T", pid, e.Rex)
+		}
+		defer showing(term, b, pid)()
+	}
+	a, err := asAgent(e, pid).Adopt(ctx, Location{Block: b}, core.Codex, HookInput{SessionID: session, AgentPID: pid})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,13 +137,13 @@ func TestReadoptionOfTheSameSessionRepeatsNoIdentity(t *testing.T) {
 	ctx := context.Background()
 	loc := Location{Block: block}
 	pid := os.Getpid()
-	if _, err := e.Hook(ctx, EventSessionStart, core.Pi, loc, HookInput{SessionID: "s1", AgentPID: pid}); err != nil {
+	if _, err := asAgent(e, pid).Hook(ctx, EventSessionStart, core.Pi, loc, HookInput{SessionID: "s1", AgentPID: pid}); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = e.Depart(ctx, loc, HookInput{}) })
 	depart(t, e, block, "s1")
 
-	r, err := e.Hook(ctx, EventMail, core.Pi, loc, HookInput{SessionID: "s1", AgentPID: pid, Idle: true})
+	r, err := asAgent(e, pid).Hook(ctx, EventMail, core.Pi, loc, HookInput{SessionID: "s1", AgentPID: pid, Idle: true})
 	if err != nil || r.Notice != "" {
 		t.Fatalf("re-adopting the same session: notice %q, err %v", r.Notice, err)
 	}
@@ -142,7 +152,7 @@ func TestReadoptionOfTheSameSessionRepeatsNoIdentity(t *testing.T) {
 	}
 
 	depart(t, e, block, "s1")
-	r, err = e.Hook(ctx, EventMail, core.Pi, loc, HookInput{SessionID: "s2", AgentPID: pid, Idle: true})
+	r, err = asAgent(e, pid).Hook(ctx, EventMail, core.Pi, loc, HookInput{SessionID: "s2", AgentPID: pid, Idle: true})
 	if err != nil || !strings.Contains(r.Notice, "you are pi-02") {
 		t.Fatalf("a new session in the pane must learn its handle: notice %q, err %v", r.Notice, err)
 	}

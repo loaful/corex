@@ -72,7 +72,8 @@ func TestAdoptRetainsSummonOnRecordFailure(t *testing.T) {
 			t.Fatal(err)
 		}
 	}}
-	if _, err := e.Adopt(context.Background(), Location{Block: child}, core.Pi, HookInput{AgentPID: 12345, SessionID: "retry-child", SummonToken: token}); err == nil {
+	defer showing(term, child, 12345)()
+	if _, err := asAgent(e, 12345).Adopt(context.Background(), Location{Block: child}, core.Pi, HookInput{AgentPID: 12345, SessionID: "retry-child", SummonToken: token}); err == nil {
 		t.Fatal("record write unexpectedly succeeded")
 	}
 	pending, err := e.Store.PendingSummons("session:s", e.Now())
@@ -82,7 +83,7 @@ func TestAdoptRetainsSummonOnRecordFailure(t *testing.T) {
 	if err := os.Remove(bad); err != nil {
 		t.Fatal(err)
 	}
-	a, err := e.Adopt(context.Background(), Location{Block: child}, core.Pi, HookInput{AgentPID: 12345, SessionID: "retry-child", SummonToken: token})
+	a, err := asAgent(e, 12345).Adopt(context.Background(), Location{Block: child}, core.Pi, HookInput{AgentPID: 12345, SessionID: "retry-child", SummonToken: token})
 	if err != nil {
 		t.Fatal(err)
 	}

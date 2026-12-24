@@ -8,9 +8,12 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/fsutil"
 )
 
 // lineage is the session ids that make up in's conversation, its own first,
@@ -20,9 +23,11 @@ import (
 // with the old entries under their old id. An official fork rewrites those
 // entries and so has no ancestors here; it is a new agent.
 //
-// The transcript format is Claude Code's own, so a lineage that cannot be read
-// is reported and left out: the agent is named afresh, as without this check.
-func lineage(recs []agent, kind core.Kind, in HookInput) []string {
+// The transcript is proof only as the harness's own record of this session
+// (ownTranscript): a payload can name any file. Its format is Claude Code's
+// own, so a lineage that cannot be read is reported and left out: the agent is
+// named afresh, as without this check.
+func (e Env) lineage(recs []agent, kind core.Kind, in HookInput) []string {
 	if in.SessionID == "" {
 		return nil
 	}
@@ -30,7 +35,7 @@ func lineage(recs []agent, kind core.Kind, in HookInput) []string {
 	if kind != core.Claude || sessionRecorded(recs, kind, in.SessionID) {
 		return sessions
 	}
-	path, err := in.transcript()
+	path, err := e.ownTranscript(in)
 	if err == nil && path != "" {
 		var ancestors []string
 		if ancestors, err = transcriptAncestors(path, in.SessionID); err == nil {
@@ -41,6 +46,42 @@ func lineage(recs []agent, kind core.Kind, in HookInput) []string {
 		fmt.Fprintf(Diagnostics, "read the lineage of session %s: %v\n", in.SessionID, err)
 	}
 	return sessions
+}
+
+// ownTranscript is the transcript in's payload names, physical, when it is
+// the file Claude Code keeps for in's own session:
+// <configuration directory>/projects/<project>/<session id>.jsonl, a regular
+// file with no link leading out of there. "" when the payload names none, or
+// one not written yet; any other file is an error.
+func (e Env) ownTranscript(in HookInput) (string, error) {
+	path, err := in.transcript()
+	if err != nil || path == "" {
+		return "", err
+	}
+	physical, err := fsutil.ResolvePath(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if e.ClaudeDir == "" {
+		return "", fmt.Errorf("transcript %s: Claude Code's directory is unknown", path)
+	}
+	projects, err := fsutil.ResolvePath(filepath.Join(e.ClaudeDir, "projects"))
+	if err != nil {
+		return "", err
+	}
+	rel, ok := fsutil.RelWithin(projects, physical)
+	if project, name := filepath.Split(rel); !ok || project == "" || strings.Contains(filepath.Clean(project), string(filepath.Separator)) || name != in.SessionID+".jsonl" {
+		return "", fmt.Errorf("transcript %s is not session %s's in %s", path, in.SessionID, projects)
+	}
+	if fi, err := os.Lstat(physical); err != nil {
+		return "", err
+	} else if !fi.Mode().IsRegular() {
+		return "", fmt.Errorf("transcript %s is not a regular file", path)
+	}
+	return physical, nil
 }
 
 func sessionRecorded(recs []agent, kind core.Kind, session string) bool {

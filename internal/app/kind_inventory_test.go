@@ -60,7 +60,7 @@ func TestUnknownKindRefusedOnEveryLaunchPath(t *testing.T) {
 	})
 	t.Run("epic open", func(t *testing.T) {
 		e, term, loc, goal := openEpicWorld(t)
-		op, err := e.ResolveOperator(locEnv(loc))
+		op, err := asPane(e, loc.Block).ResolveOperator(locEnv(loc))
 		if err != nil {
 			t.Fatal(err)
 		}

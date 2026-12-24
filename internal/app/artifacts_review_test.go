@@ -103,7 +103,7 @@ func TestReviewerMaterializeAncestorSwap(t *testing.T) {
 			wait := &reviewerWaitContext{Context: ctx, entered: make(chan struct{})}
 			done := make(chan error, 1)
 			go func() {
-				_, err := e.Materialize(wait, in("claude-01"), MaterializeRequest{Session: "session:d", Into: into})
+				_, err := asPane(e, "block:claude-01").Materialize(wait, in("claude-01"), MaterializeRequest{Session: "session:d", Into: into})
 				done <- err
 			}()
 			select {
@@ -186,7 +186,7 @@ func TestReviewerMaterializePartialReceipt(t *testing.T) {
 	record("v1")
 	into := t.TempDir()
 	req := MaterializeRequest{Session: "session:d", Into: into}
-	if _, err := e.Materialize(t.Context(), in("claude-01"), req); err != nil {
+	if _, err := asPane(e, "block:claude-01").Materialize(t.Context(), in("claude-01"), req); err != nil {
 		t.Fatal(err)
 	}
 	record("v2")
@@ -195,7 +195,7 @@ func TestReviewerMaterializePartialReceipt(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(nested, 0o755) })
-	res, err := e.Materialize(t.Context(), in("claude-01"), req)
+	res, err := asPane(e, "block:claude-01").Materialize(t.Context(), in("claude-01"), req)
 	t.Logf("partial result: complete=%v items=%+v err=%v", res.Complete, res.Items, err)
 	if err == nil || res.Complete {
 		t.Fatal("failure injection did not work")
@@ -207,7 +207,7 @@ func TestReviewerMaterializePartialReceipt(t *testing.T) {
 	if err := os.Chmod(nested, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	res, err = e.Materialize(t.Context(), in("claude-01"), req)
+	res, err = asPane(e, "block:claude-01").Materialize(t.Context(), in("claude-01"), req)
 	if err != nil {
 		t.Fatalf("retry after restoring writable directory: items=%+v err=%v; want successful replacement of unchanged v1 file", res.Items, err)
 	}
@@ -234,7 +234,7 @@ func TestMaterializePartialReceiptNewFile(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(nested, 0o755) })
 	req := MaterializeRequest{Session: "session:d", Into: into}
-	if res, err := e.Materialize(t.Context(), in("claude-01"), req); err == nil || res.Complete || res.Items[1].Status != MatFailed {
+	if res, err := asPane(e, "block:claude-01").Materialize(t.Context(), in("claude-01"), req); err == nil || res.Complete || res.Items[1].Status != MatFailed {
 		t.Fatalf("failure injection: %+v %v", res, err)
 	}
 	r, _ := e.Store.Materialized("session:d")
@@ -244,7 +244,7 @@ func TestMaterializePartialReceiptNewFile(t *testing.T) {
 	if err := os.Chmod(nested, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	res, err := e.Materialize(t.Context(), in("claude-01"), req)
+	res, err := asPane(e, "block:claude-01").Materialize(t.Context(), in("claude-01"), req)
 	if err != nil || res.Items[0].Status != MatUnchanged || res.Items[1].Status != MatCreated {
 		t.Fatalf("retry %+v %v", res, err)
 	}

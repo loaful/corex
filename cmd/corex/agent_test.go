@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"testing"
 	"time"
 
 	"github.com/loaful/corex/internal/core"
@@ -42,6 +44,31 @@ func putAgent(s store.Store, a testAgent) error {
 	}
 	_, err = s.ReleaseLease(a.Handle, l.Epoch, store.Departure{Reason: store.DepartSessionEnd, At: *a.DepartedAt})
 	return err
+}
+
+// runInPane makes the commands the test runs those of block's pane: REX_BLOCK
+// names it, and the test process is its agent's, and no other recorded
+// agent's. With no block they are run outside every pane.
+func runInPane(t *testing.T, s store.Store, block string) {
+	t.Helper()
+	leases, err := s.Leases()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range leases {
+		pid := 999999 // no process
+		if block != "" && l.BlockID == block {
+			pid = os.Getpid()
+		}
+		if l.Incarnation.PID == pid {
+			continue
+		}
+		l.Incarnation = store.Incarnation{PID: pid}
+		if _, err := s.AcquireLease(l, l.AcquiredAt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("REX_BLOCK", block)
 }
 
 // placed is where h runs, or last ran, and whether it runs now.

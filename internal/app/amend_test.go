@@ -72,7 +72,7 @@ func proposeOK(t *testing.T, e Env, getenv func(string) string, r AmendRequest) 
 	if r.Session == "" {
 		r.Session = "session:e"
 	}
-	res, err := e.ProposeAmendment(context.Background(), getenv, r)
+	res, err := asCommand(e, getenv).ProposeAmendment(context.Background(), getenv, r)
 	if err != nil || res.AmID == "" || res.ProposalSHA256 == "" {
 		t.Fatalf("propose %+v: %+v %v", r, res, err)
 	}
@@ -80,7 +80,7 @@ func proposeOK(t *testing.T, e Env, getenv func(string) string, r AmendRequest) 
 }
 
 func approve(e Env, getenv func(string) string, p AmendResult, asked string) (ApproveResult, error) {
-	return e.ApproveAmendment(context.Background(), getenv, ApproveRequest{AmID: p.AmID, ExpectedSHA256: p.ProposalSHA256, Asked: asked})
+	return asCommand(e, getenv).ApproveAmendment(context.Background(), getenv, ApproveRequest{AmID: p.AmID, ExpectedSHA256: p.ProposalSHA256, Asked: asked})
 }
 
 func reasonOf(err error) string {
@@ -525,13 +525,13 @@ func TestAmendAttendedPersonalApprovesOnTheUsersWords(t *testing.T) {
 // (or carries a retired marker) is no refusal: its record decides its lane.
 func TestAmendApproveRefusals(t *testing.T) {
 	e, _, _ := amendWorld(t)
-	put(t, e, seed{Handle: "codex-07", Kind: core.Codex, Role: "reviewer", SessionID: "session:e", AdoptedAt: time.Now()},
-		seed{Handle: "claude-08", Kind: core.Claude, Role: core.PersonalRole, SessionID: "session:claude-02", AdoptedAt: time.Now(), Delegated: true})
+	put(t, e, seed{Handle: "codex-07", Kind: core.Codex, Role: "reviewer", SessionID: "session:e", AgentPID: agentProcess(t), AdoptedAt: time.Now()},
+		seed{Handle: "claude-08", Kind: core.Claude, Role: core.PersonalRole, SessionID: "session:claude-02", AgentPID: agentProcess(t), AdoptedAt: time.Now(), Delegated: true})
 	p := proposeOK(t, e, userEnv, AmendRequest{Asked: "merge it", OpID: "op-1"})
 	try := func(label string, getenv func(string) string, r ApproveRequest, check func(error) bool) {
 		t.Helper()
 		r.AmID, r.ExpectedSHA256 = p.AmID, p.ProposalSHA256
-		if _, err := e.ApproveAmendment(context.Background(), getenv, r); !check(err) {
+		if _, err := asCommand(e, getenv).ApproveAmendment(context.Background(), getenv, r); !check(err) {
 			t.Errorf("%s: %v", label, err)
 		}
 	}
@@ -540,7 +540,7 @@ func TestAmendApproveRefusals(t *testing.T) {
 		return isCode(err, fault.ConfirmationRequired) && errors.Is(err, ErrRefused)
 	})
 	for _, kv := range [][2]string{{"ME_LANE", "delegated"}, {"ME_LANE", "1"}, {"OWL_DISPATCH_RUN_ID", "r-1"}} {
-		if ap, err := e.ResolveApprover(paneEnv("block:claude-03", kv[0], kv[1])); err != nil || ap.Via != store.ApprovedAttendedPersonal || ap.Agent == nil || ap.Agent.Handle != "claude-03" {
+		if ap, err := asPane(e, "block:claude-03").ResolveApprover(paneEnv("block:claude-03", kv[0], kv[1])); err != nil || ap.Via != store.ApprovedAttendedPersonal || ap.Agent == nil || ap.Agent.Handle != "claude-03" {
 			t.Errorf("a personal agent with %s=%s: %+v %v", kv[0], kv[1], ap, err)
 		}
 	}
@@ -819,7 +819,7 @@ func TestAmendRefusedOnceACloseBegan(t *testing.T) {
 		t.Fatal(err)
 	}
 	personal := paneEnv("block:me")
-	p, err := e.ProposeAmendment(context.Background(), personal, AmendRequest{Session: "session:epic", Asked: "merge it", OpID: "op-1"})
+	p, err := asPane(e, "block:me").ProposeAmendment(context.Background(), personal, AmendRequest{Session: "session:epic", Asked: "merge it", OpID: "op-1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -830,10 +830,10 @@ func TestAmendRefusedOnceACloseBegan(t *testing.T) {
 	if lc, _, _ := e.Store.EpicLifecycle("session:epic"); lc.State == store.EpicClosed {
 		t.Fatal("the close left its tombstone")
 	}
-	if _, err := e.ApproveAmendment(context.Background(), personal, ApproveRequest{AmID: p.AmID, ExpectedSHA256: p.ProposalSHA256, Asked: "批准"}); reasonOf(err) != "epic_closed" {
+	if _, err := asPane(e, "block:me").ApproveAmendment(context.Background(), personal, ApproveRequest{AmID: p.AmID, ExpectedSHA256: p.ProposalSHA256, Asked: "批准"}); reasonOf(err) != "epic_closed" {
 		t.Errorf("approve after the close began: %v", err)
 	}
-	if _, err := e.ProposeAmendment(context.Background(), personal, AmendRequest{Session: "session:epic", Asked: "x", OpID: "op-2"}); reasonOf(err) != "epic_closed" {
+	if _, err := asPane(e, "block:me").ProposeAmendment(context.Background(), personal, AmendRequest{Session: "session:epic", Asked: "x", OpID: "op-2"}); reasonOf(err) != "epic_closed" {
 		t.Errorf("propose after the close began: %v", err)
 	}
 	if c, _, _ := e.Store.GrantChain("session:epic"); len(c.Links) != 1 {
@@ -855,7 +855,7 @@ func TestAmendDrop(t *testing.T) {
 	if _, err := approve(e, userEnv, p, ""); reasonOf(err) != "amend_dropped" {
 		t.Errorf("approve a dropped proposal: %v", err)
 	}
-	if _, err := e.DropAmendment(context.Background(), paneEnv("block:agy-05"), "", p.AmID, false); operatorReason(err) != GuardOperatorOnly {
+	if _, err := asPane(e, "block:agy-05").DropAmendment(context.Background(), paneEnv("block:agy-05"), "", p.AmID, false); operatorReason(err) != GuardOperatorOnly {
 		t.Errorf("the lead drops: %v", err)
 	}
 }
@@ -883,13 +883,13 @@ func TestAmendApproveRacesClose(t *testing.T) {
 			t.Fatal(err)
 		}
 		personal := paneEnv("block:me")
-		p, err := e.ProposeAmendment(context.Background(), personal, AmendRequest{Session: "session:epic", Asked: "merge it", OpID: "op-1"})
+		p, err := asPane(e, "block:me").ProposeAmendment(context.Background(), personal, AmendRequest{Session: "session:epic", Asked: "merge it", OpID: "op-1"})
 		if err != nil {
 			t.Fatal(err)
 		}
 		var aerr, cerr error
 		approveIt := func() {
-			_, aerr = e.ApproveAmendment(context.Background(), personal, ApproveRequest{AmID: p.AmID, ExpectedSHA256: p.ProposalSHA256, Asked: "批准"})
+			_, aerr = asPane(e, "block:me").ApproveAmendment(context.Background(), personal, ApproveRequest{AmID: p.AmID, ExpectedSHA256: p.ProposalSHA256, Asked: "批准"})
 		}
 		// Forced: the lead's notice of an approval that came first is mail
 		// it has not read, which an unforced close waits on.
@@ -919,7 +919,7 @@ func TestAmendApproveRacesClose(t *testing.T) {
 			t.Fatalf("order %d: approve %v", i%3, aerr)
 		case aerr == nil && len(c.Links) == 2:
 		case reasonOf(aerr) == "epic_closed" && len(c.Links) == 1:
-			if v, _ := e.ListAmendments(personal, AmendListRequest{All: true}); len(v) != 1 || v[0].State != store.AmendVoid {
+			if v, _ := asPane(e, "block:me").ListAmendments(personal, AmendListRequest{All: true}); len(v) != 1 || v[0].State != store.AmendVoid {
 				t.Errorf("a proposal refused at close: %+v", v)
 			}
 		default:

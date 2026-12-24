@@ -276,7 +276,7 @@ func TestMaterializeBytes(t *testing.T) {
 	base := t.TempDir()
 	into := filepath.Join(base, "design")
 
-	plan, err := e.Materialize(ctx, in("claude-01"), MaterializeRequest{Session: "session:d", Into: into, DryRun: true})
+	plan, err := asPane(e, "block:claude-01").Materialize(ctx, in("claude-01"), MaterializeRequest{Session: "session:d", Into: into, DryRun: true})
 	if err != nil || !plan.DryRun || len(plan.Items) != 2 || plan.Items[0].Status != MatCreated {
 		t.Fatalf("dry run %+v %v", plan, err)
 	}
@@ -284,7 +284,7 @@ func TestMaterializeBytes(t *testing.T) {
 		t.Fatal("the dry run created the directory")
 	}
 
-	res, err := e.Materialize(ctx, in("claude-01"), MaterializeRequest{Session: "session:d", Into: into})
+	res, err := asPane(e, "block:claude-01").Materialize(ctx, in("claude-01"), MaterializeRequest{Session: "session:d", Into: into})
 	if err != nil || !res.Changed || !res.Atomic || !res.Complete || res.Seq != 1 {
 		t.Fatalf("materialize %+v %v", res, err)
 	}

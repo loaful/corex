@@ -127,7 +127,7 @@ func (fx *stopGateFixture) hook(t *testing.T, event string, in HookInput) (Reply
 	if in.SessionID == "" {
 		in.SessionID = "sess-1"
 	}
-	r, err := fx.env.Hook(context.Background(), event, core.Claude, fx.leadLoc, in)
+	r, err := asAgent(fx.env, os.Getpid()).Hook(context.Background(), event, core.Claude, fx.leadLoc, in)
 	if err != nil {
 		t.Fatalf("Hook(%s, %+v): %v", event, in, err)
 	}
@@ -723,7 +723,7 @@ func TestStopGateNonClaudeHarnessesAndNonLeadNeverRenderContinueFalse(t *testing
 	fx.hook(t, EventPrompt, HookInput{PromptID: "p1"})
 	fx.handBack(t, HandBackRequest{Body: "Blocked on me: lead report"})
 	for _, forced := range []bool{false, true, true, true} {
-		r, err := fx.env.Hook(context.Background(), EventStop, core.Claude, fx.revLoc, HookInput{
+		r, err := asAgent(fx.env, os.Getpid()).Hook(context.Background(), EventStop, core.Claude, fx.revLoc, HookInput{
 			SessionID: "sess-rev", PromptID: "rev-p1", StopHookActive: forced,
 		})
 		if err != nil {
@@ -755,14 +755,14 @@ func TestStopGateNonClaudeHarnessesAndNonLeadNeverRenderContinueFalse(t *testing
 		t.Fatal(err)
 	}
 	codexLoc := Location{Server: fakeServer, Block: "block:codex"}
-	if _, err := fx2.env.Hook(context.Background(), EventPrompt, core.Codex, codexLoc, HookInput{SessionID: "codex-sess-1", PromptID: "cp1"}); err != nil {
+	if _, err := asAgent(fx2.env, os.Getpid()).Hook(context.Background(), EventPrompt, core.Codex, codexLoc, HookInput{SessionID: "codex-sess-1", PromptID: "cp1"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := fx2.env.RecordHandBackWith(context.Background(), codexLoc, HandBackRequest{Body: "Blocked on me: codex"}); err != nil {
 		t.Fatal(err)
 	}
 	for _, forced := range []bool{false, true, true, true} {
-		r, err := fx2.env.Hook(context.Background(), EventStop, core.Codex, codexLoc, HookInput{
+		r, err := asAgent(fx2.env, os.Getpid()).Hook(context.Background(), EventStop, core.Codex, codexLoc, HookInput{
 			SessionID: "codex-sess-1", PromptID: "cp1", StopHookActive: forced,
 		})
 		if err != nil {

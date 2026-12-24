@@ -36,7 +36,7 @@ func closeWorld(t *testing.T) (Env, *fakeTerm, Location) {
 		startPiAs(t, e, term, p.block, p.session, p.label)
 	}
 	putLead(t, e, "session:epic", handleIn(t, e, "block:o"))
-	put(t, e, seed{Handle: "claude-01", Kind: core.Claude, Role: core.PersonalRole, BlockID: "block:me", SessionID: "session:me", WindowID: "window:me", AdoptedAt: time.Now()})
+	put(t, e, seed{Handle: "claude-01", Kind: core.Claude, Role: core.PersonalRole, BlockID: "block:me", SessionID: "session:me", WindowID: "window:me", AgentPID: agentProcess(t), AdoptedAt: time.Now()})
 	if err := e.Store.PutLink(core.Link{Personal: core.SessionKey{Server: fakeServer, SessionID: "session:me"}, Epic: core.SessionKey{Server: fakeServer, SessionID: "session:epic"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +47,7 @@ func closeWorld(t *testing.T) (Env, *fakeTerm, Location) {
 func closeEpic(e Env, loc Location, r CloseRequest) (CloseResult, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	op, err := e.ResolveOperator(locEnv(loc))
+	op, err := asPane(e, loc.Block).ResolveOperator(locEnv(loc))
 	if err != nil {
 		return CloseResult{SessionID: r.Session, OpID: r.OpID}, err
 	}

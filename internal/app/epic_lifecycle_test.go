@@ -110,7 +110,7 @@ func TestHandBackUpgradesALegacyFile(t *testing.T) {
 func openWithin(e Env, loc Location, r EpicRequest, d time.Duration) (EpicResult, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), d)
 	defer cancel()
-	op, err := e.ResolveOperator(locEnv(loc))
+	op, err := asPane(e, loc.Block).ResolveOperator(locEnv(loc))
 	if err != nil {
 		return EpicResult{}, err
 	}
@@ -324,7 +324,7 @@ func TestCloseEpicOpIDRecoversAfterTheUnlink(t *testing.T) {
 	if _, ok, _ := e.Store.EpicOp(store.EpicOpClose, "close-3"); ok {
 		t.Error("a refused close recorded its op id")
 	}
-	put(t, e, seed{Handle: "claude-09", Kind: core.Claude, Role: core.PersonalRole, BlockID: "block:me2", SessionID: "session:me2", AdoptedAt: time.Now()})
+	put(t, e, seed{Handle: "claude-09", Kind: core.Claude, Role: core.PersonalRole, BlockID: "block:me2", SessionID: "session:me2", AgentPID: agentProcess(t), AdoptedAt: time.Now()})
 	if _, err := closeEpic(e, Location{Block: "block:me2"}, CloseRequest{Session: "session:epic", Asked: "close it", OpID: "close-2"}); !errors.Is(err, ErrRefused) {
 		t.Errorf("another personal agent replayed the close: %v", err)
 	}

@@ -30,7 +30,7 @@ func TestATurnErrorIsNeverRoutedToAnotherServersSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	failure := HookInput{SessionID: "sid-c4", AgentPID: 42, Error: "rate_limit"}
-	if _, err := e.Hook(context.Background(), EventStopFailure, core.Claude, Location{Server: fakeServer, Block: "block:c"}, failure); err != nil {
+	if _, err := asAgent(e, failure.AgentPID).Hook(context.Background(), EventStopFailure, core.Claude, Location{Server: fakeServer, Block: "block:c"}, failure); err != nil {
 		t.Fatal(err)
 	}
 	if got := inboxOf(t, e, "codex-77"); len(got) != 0 {

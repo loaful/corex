@@ -283,7 +283,8 @@ func TestCollectParksOnlyProvablyGoneAgents(t *testing.T) {
 // Pi delivers in-process: adopting it starts no waker, and retires one an
 // earlier agent left in the same block so nothing types into Pi.
 func TestPiAdoptionHasNoWaker(t *testing.T) {
-	e := realAmqEnv(t, &fakeTerm{})
+	term := &fakeTerm{}
+	e := realAmqEnv(t, term)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	if _, err := e.Adopt(ctx, Location{Block: block}, core.Codex, HookInput{}); err != nil {
@@ -293,7 +294,8 @@ func TestPiAdoptionHasNoWaker(t *testing.T) {
 	if !wakerLive(t, e, "codex-01") {
 		t.Fatal("setup: codex waker not live")
 	}
-	a, err := e.Adopt(ctx, Location{Block: block}, core.Pi, HookInput{AgentPID: 4242})
+	defer showing(term, block, 4242)()
+	a, err := asAgent(e, 4242).Adopt(ctx, Location{Block: block}, core.Pi, HookInput{AgentPID: 4242})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -386,7 +388,7 @@ func TestWakerStartsWhenTheBinaryLivesInAGroupWritableDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.SelfBin = moved
-	if err := e.SuperviseWaker(ctx, Location{Block: block}); err != nil {
+	if err := e.SuperviseWaker(ctx, core.Codex, Location{Block: block}, HookInput{}); err != nil {
 		t.Fatal(err)
 	}
 	if again := wakeState(t, e, "codex-01"); !again.Live || again.Generation != st.Generation {

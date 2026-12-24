@@ -309,6 +309,7 @@ func fixture(t *testing.T, term *fakeTerm, unread ...string) Env {
 		AMQ:     amq.CLI{}, // no binary: an amq call fails as it did with an empty AmqBin
 		SelfBin: "/x/corex", Now: time.Now,
 		ConfigDir:      filepath.Join(t.TempDir(), "config"),
+		ClaudeDir:      t.TempDir(),
 		FenceDir:       filepath.Join(t.TempDir(), "fence"),
 		AgentFenceDir:  filepath.Join(t.TempDir(), "agents"),
 		HubRegistryDir: filepath.Join(t.TempDir(), "hubs"),

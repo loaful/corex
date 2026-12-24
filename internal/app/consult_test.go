@@ -130,7 +130,7 @@ func startConsult(t *testing.T, e *Env, term *fakeTerm, res ConsultResult, sessi
 	prev := e.Ancestors
 	e.Ancestors = func() ([]proc, error) { return []proc{{PID: pid}}, nil }
 	defer func() { e.Ancestors = prev }()
-	a, err := e.Adopt(context.Background(), Location{Block: res.Block}, res.Harness, HookInput{SessionID: session, AgentPID: pid, Consult: res.Receipt()})
+	a, err := asAgent(*e, pid).Adopt(context.Background(), Location{Block: res.Block}, res.Harness, HookInput{SessionID: session, AgentPID: pid, Consult: res.Receipt()})
 	if err != nil {
 		t.Fatalf("adopt the consultant: %v", err)
 	}
@@ -417,7 +417,7 @@ func TestConsultPreAdoptionGuard(t *testing.T) {
 	term.mu.Lock()
 	term.fgs[res.Block] = rex.Process{PID: pid, Name: "pi", Cwd: res.Cwd}
 	term.mu.Unlock()
-	if _, err := e.Adopt(ctx, Location{Block: res.Block}, core.Pi, HookInput{SessionID: "f1", AgentPID: pid, Consult: "forged"}); err == nil {
+	if _, err := asAgent(e, pid).Adopt(ctx, Location{Block: res.Block}, core.Pi, HookInput{SessionID: "f1", AgentPID: pid, Consult: "forged"}); err == nil {
 		t.Fatal("a forged consult token was adopted")
 	}
 	e.Ancestors = nil
@@ -639,7 +639,7 @@ func TestConsultAdoptionNeedsTheBoundBlock(t *testing.T) {
 		"another block of the session": {"block:b", core.Claude},
 		"another harness":              {res.Block, core.Pi},
 	} {
-		if _, err := e.Adopt(ctx, Location{Block: c.block}, c.kind, HookInput{SessionID: "x-" + name, AgentPID: pid, Consult: res.Receipt()}); err == nil {
+		if _, err := asAgent(e, pid).Adopt(ctx, Location{Block: c.block}, c.kind, HookInput{SessionID: "x-" + name, AgentPID: pid, Consult: res.Receipt()}); err == nil {
 			t.Errorf("%s: adopted", name)
 		}
 	}
@@ -673,7 +673,7 @@ func TestConsultAdoptionNeedsTheBoundBlock(t *testing.T) {
 	term.mu.Lock()
 	term.fgs[l.Block] = rex.Process{PID: lost.Process.PID, Name: "claude"}
 	term.mu.Unlock()
-	if _, err := e.Adopt(ctx, Location{Block: l.Block}, core.Claude, HookInput{SessionID: "lost", AgentPID: lost.Process.PID, Consult: lost.ID}); err == nil {
+	if _, err := asAgent(e, lost.Process.PID).Adopt(ctx, Location{Block: l.Block}, core.Claude, HookInput{SessionID: "lost", AgentPID: lost.Process.PID, Consult: lost.ID}); err == nil {
 		t.Fatal("an unbound receipt admitted its tab's agent")
 	}
 }
@@ -910,7 +910,7 @@ func TestConsultCloseRaces(t *testing.T) {
 		term.mu.Unlock()
 		prev := e.Ancestors
 		e.Ancestors = func() ([]proc, error) { return []proc{{PID: pid}}, nil }
-		a, err := e.Adopt(ctx, Location{Block: two.Block}, core.Claude, HookInput{SessionID: "c2", AgentPID: pid, Consult: two.Receipt()})
+		a, err := asAgent(e, pid).Adopt(ctx, Location{Block: two.Block}, core.Claude, HookInput{SessionID: "c2", AgentPID: pid, Consult: two.Receipt()})
 		e.Ancestors = prev
 		term.mu.Lock()
 		term.label = ""

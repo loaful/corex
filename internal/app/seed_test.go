@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/rex"
 	"github.com/loaful/corex/internal/store"
 )
 
@@ -180,3 +181,57 @@ func moveThrough(t testing.TB, e Env, h core.Handle, window string, sessions ...
 	}
 	return a
 }
+
+// agentProcess is a process that runs for the test, standing for an agent:
+// a pid that is alive and is not the test's own.
+func agentProcess(t *testing.T) int {
+	t.Helper()
+	return sbAgent(t).Process.Pid
+}
+
+// under is the ancestry of a command, or a hook, that runs in the agent
+// process pid.
+func under(pid int) func() ([]proc, error) {
+	return func() ([]proc, error) { return []proc{{PID: 9001}, {PID: pid}}, nil }
+}
+
+// asAgent is e for a hook that runs in the agent process pid; e itself for
+// none.
+func asAgent(e Env, pid int) Env {
+	if pid > 0 {
+		e.Ancestors = under(pid)
+	}
+	return e
+}
+
+// showing makes block's foreground the process pid until the test calls the
+// function it returns: the pane as it is while that agent's hook runs.
+func showing(term *fakeTerm, block string, pid int) (restore func()) {
+	term.mu.Lock()
+	defer term.mu.Unlock()
+	if term.fgs == nil {
+		term.fgs = map[string]rex.Process{}
+	}
+	before, had := term.fgs[block]
+	term.fgs[block] = rex.Process{PID: pid, Name: "agent", Cwd: term.cwd}
+	return func() {
+		term.mu.Lock()
+		defer term.mu.Unlock()
+		if delete(term.fgs, block); had {
+			term.fgs[block] = before
+		}
+	}
+}
+
+// asPane is e for a command run in block's pane: under the process of the
+// live agent recorded there, as Rex starts it; e itself in a pane with none.
+func asPane(e Env, block string) Env {
+	if a, ok, err := e.agentAt(block); err == nil && ok && a.Live() && a.pid() > 0 {
+		return asAgent(e, a.pid())
+	}
+	return e
+}
+
+// asCommand is e for a command with the environment getenv, in the pane its
+// REX_BLOCK names (asPane).
+func asCommand(e Env, getenv func(string) string) Env { return asPane(e, getenv("REX_BLOCK")) }

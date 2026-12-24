@@ -22,16 +22,15 @@ type fit int
 const (
 	// own: the record is this agent's, held by its current process.
 	own fit = iota
-	// staleLease: this agent's session, but the record names a process the
-	// hook does not descend from, or another of its sessions as current. The
-	// conversation was resumed in a new process (agy fires no SessionStart for
-	// that), the recorded pid now belongs to another program, or the process
-	// resumed an earlier conversation of its own. Adopt again; the mailbox is
-	// still its own.
+	// staleLease: the record's own process, which resumed an earlier
+	// conversation of its own. Adopt again; the mailbox is still its own.
 	staleLease
-	// foreign: the record belongs to another agent: another kind replaced it
-	// in the block, or another process does not name the record's session.
-	// Adopt again, and never use its mailbox.
+	// foreign: nothing proves the hook is the record's agent: another kind
+	// replaced it in the block, or the hook does not run in the recorded
+	// process. That holds when it names the record's own session too: the
+	// conversation was resumed in a new process (agy fires no SessionStart
+	// for that), or an agent elsewhere wrote that id. Adopt again, which
+	// tells the two apart, and never use its mailbox before that.
 	foreign
 )
 
@@ -41,11 +40,6 @@ func (e Env) recordFit(kind core.Kind, rec agent, in HookInput) fit {
 		return foreign
 	}
 	if !e.sameProcess(rec, in) {
-		// Only the record's own session vouches for another process: a hook
-		// that names none, or a record that holds none, proves nothing.
-		if in.SessionID != "" && in.SessionID == rec.Session() {
-			return staleLease
-		}
 		return foreign
 	}
 	// Another session from the record's own process is not taken as a
@@ -85,28 +79,28 @@ func (e Env) heldByAnother(kind core.Kind, h core.Handle, session string) bool {
 	})
 }
 
-// sameProcess reports whether the hook comes from rec's agent process. A
-// harness that reports its own pid (Claude Code's CLAUDE_PID, Pi's
-// process.pid) is compared exactly: a session started inside the agent (a
-// `claude -p` it runs) descends from it but is not it. Others are known by
-// ancestry. Either way the pid must still be the process that started at the
-// lease's start time: a reused pid is another process.
+// sameProcess reports whether the hook comes from rec's agent process. The
+// hook's ancestry is what proves it. A pid the harness reports (Claude Code's
+// CLAUDE_PID, Pi's process.pid) is a claim anyone can write in a payload: one
+// that is not rec's says the hook is another agent's (a `claude -p` the agent
+// runs descends from it but is not it), and one that is rec's proves nothing
+// by itself. The pid must still be the process that started at the lease's
+// start time: a reused pid is another process.
 func (e Env) sameProcess(rec agent, in HookInput) bool {
-	if in.AgentPID > 0 && rec.pid() > 0 && localServer(rec.Server) {
-		return in.AgentPID == rec.pid() && sameStart(rec.lease.Incarnation)
+	if in.AgentPID > 0 && rec.pid() > 0 && in.AgentPID != rec.pid() {
+		return false
 	}
 	return e.descendsFrom(rec)
 }
 
 // endsOwnLease reports whether a SessionEnd hook proves it comes from rec's
 // agent process: the authority to release its lease at once. A local lease's
-// process is known as sameProcess knows it, by the reported pid or else by
-// ancestry. A remote lease's ancestry cannot be read (descendsFrom takes it
-// as is), so only the agent's own reported pid proves it; without that
-// proof the release is collection's.
+// process is known as sameProcess knows it. For a remote lease, which
+// descendsFrom takes as is, the hook must report that very pid and run under
+// it here; without that proof the release is collection's.
 func (e Env) endsOwnLease(rec agent, in HookInput) bool {
 	if !localServer(rec.Server) {
-		return in.AgentPID > 0 && in.AgentPID == rec.pid()
+		return in.AgentPID > 0 && in.AgentPID == rec.pid() && e.hookRunsUnder(rec.Kind, in.AgentPID) == nil
 	}
 	return e.sameProcess(rec, in)
 }
@@ -120,16 +114,48 @@ func (e Env) descendsFrom(rec agent) bool {
 	if !localServer(rec.Server) || rec.pid() <= 0 {
 		return true
 	}
-	ancestors, err := e.ancestors()
-	if err != nil {
-		fmt.Fprintf(Diagnostics, "read this hook's process ancestry: %v\n", err)
-		return false
-	}
-	err = runsUnder(rec.Kind, ancestors, rec.pid())
-	if errors.Is(err, ErrSharedHarness) {
+	err := e.hookRunsUnder(rec.Kind, rec.pid())
+	if errors.Is(err, ErrSharedHarness) || errors.Is(err, errAncestryUnread) {
 		fmt.Fprintf(Diagnostics, "%s: %v\n", rec.Handle, err)
 	}
 	return err == nil && sameStart(rec.lease.Incarnation)
+}
+
+// errAncestryUnread: this hook's process ancestry could not be read as far
+// as the answer needs.
+var errAncestryUnread = errors.New("cannot read this hook's process ancestry")
+
+// hookRunsUnder is nil when this hook runs in the agent process pid itself,
+// as runsUnder tells from the hook's own ancestry: the one proof of which
+// agent a hook is, since its environment and payload are the caller's to
+// write. A walk that failed part way (an ancestor exited meanwhile) still
+// proves what it reached, and nothing beyond it.
+func (e Env) hookRunsUnder(kind core.Kind, pid int) error {
+	ancestors, readErr := e.ancestors()
+	err := runsUnder(kind, ancestors, pid)
+	if readErr != nil && errors.Is(err, errNotUnder) {
+		return fmt.Errorf("%w: %w", errAncestryUnread, readErr)
+	}
+	return err
+}
+
+// holdsForeground reports whether the agent process pid is what a pane of
+// server shows, whose foreground process is fg: fg itself, or for a harness
+// other than Claude Code a process it started (an editor) or its launcher.
+// Claude Code's own pid is the pane's foreground (a background job, which is
+// not, is placed by its title).
+func holdsForeground(kind core.Kind, server string, fg, pid int) bool {
+	if fg == pid {
+		return true
+	}
+	if kind == core.Claude || !localServer(server) {
+		return false
+	}
+	if under, err := descendsFromPID(fg, pid); err == nil && under {
+		return true
+	}
+	over, err := descendsFromPID(pid, fg)
+	return err == nil && over
 }
 
 // ErrSharedHarness: a Codex hook descends from the pane's agent through
@@ -205,10 +231,10 @@ var ErrStartedInPane = errors.New("this hook comes from a harness a command in t
 // command started under the live agent recorded in block: its tool shell's
 // `codex exec`, `claude -p`, `agy -p`, or `pi -p`, whose hooks name the
 // agent's pane because they inherit REX_BLOCK. Such a hook is no agent of the
-// pane's: it must not adopt, park, flag, or read anything there (F14). The
-// agent's own hooks, a harness that does not run under the agent, and a hook
-// whose ancestry cannot be read are not: muting the pane's agent costs more
-// than a stray adoption, which the agent's next hook takes back.
+// pane's: it must not adopt, park, flag, or read anything there (F14), and
+// answers nothing, successfully. The agent's own hooks and a harness that
+// does not run under the agent are not; nor is a hook whose ancestry cannot be
+// read, which adoption then refuses out loud (hookRunsUnder).
 func (e Env) startedUnderOwner(kind core.Kind, loc Location) (agent, bool) {
 	rec, ok, err := e.agentIn(loc)
 	if err != nil || !ok || !rec.Live() || rec.pid() <= 0 || !localServer(rec.Server) {

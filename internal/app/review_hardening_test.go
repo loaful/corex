@@ -213,13 +213,13 @@ func TestSessionEndOwnershipOfARemoteDuplicateIsNotProven(t *testing.T) {
 	const remote = "tcp://remote.example:7070"
 	e := realAmqEnv(t, &fakeTerm{state: "idle"})
 	plant(t, e, seed{Handle: "claude-01", Kind: core.Claude, Server: remote, BlockID: "block:remote-incumbent", AgentPID: 4101, AgentSessionID: sbSession})
-	if _, err := e.Hook(context.Background(), EventSessionEnd, core.Claude, Location{Server: remote, Block: "block:duplicate"}, HookInput{SessionID: sbSession, AgentPID: 4102}); err != nil {
+	if _, err := asAgent(e, 4102).Hook(context.Background(), EventSessionEnd, core.Claude, Location{Server: remote, Block: "block:duplicate"}, HookInput{SessionID: sbSession, AgentPID: 4102}); err != nil {
 		t.Fatal(err)
 	}
 	if _, live, _ := e.Store.LeaseOf("claude-01"); !live {
 		t.Fatal("a remote duplicate's SessionEnd released the live incumbent although the reported pids differ")
 	}
-	if _, err := e.Hook(context.Background(), EventSessionEnd, core.Claude, Location{Server: remote, Block: "block:remote-incumbent"}, HookInput{SessionID: sbSession, AgentPID: 4101}); err != nil {
+	if _, err := asAgent(e, 4101).Hook(context.Background(), EventSessionEnd, core.Claude, Location{Server: remote, Block: "block:remote-incumbent"}, HookInput{SessionID: sbSession, AgentPID: 4101}); err != nil {
 		t.Fatal(err)
 	}
 	if _, live, _ := e.Store.LeaseOf("claude-01"); live {
@@ -303,7 +303,7 @@ func orphan(t *testing.T) int {
 func TestInProcessResumeIntoAHeldConversationIsADuplicate(t *testing.T) {
 	w := newSBWorld(t)
 	original := w.startIncumbent(t)
-	if _, err := w.e.Hook(context.Background(), EventSessionStart, core.Claude, Location{Block: sbDuplicateBlock}, HookInput{SessionID: "fresh-conv", AgentPID: w.duplicate.Process.Pid, Source: "startup"}); err != nil {
+	if _, err := asAgent(w.e, w.duplicate.Process.Pid).Hook(context.Background(), EventSessionStart, core.Claude, Location{Block: sbDuplicateBlock}, HookInput{SessionID: "fresh-conv", AgentPID: w.duplicate.Process.Pid, Source: "startup"}); err != nil {
 		t.Fatal(err)
 	}
 	prev, ok, err := w.e.agentAt(sbDuplicateBlock)

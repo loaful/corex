@@ -89,38 +89,19 @@ func TestS7PathCommandResolutionInRealHookAndWakerInject(t *testing.T) {
 	w.send("outside", alice, "hello")
 	unreadCount := 1
 
-	// Helper to run the real selfBin with explicit PATH, REX_SERVER,
-	// COREX_REX, and COREX_AMQ.
-	runSelf := func(t *testing.T, pathEnv string, extraEnv []string, stdin string, args ...string) (string, int) {
+	// Helper to run the real selfBin as alice's hook, in alice's own process,
+	// with explicit PATH, REX_SERVER, COREX_REX, and COREX_AMQ.
+	runSelf := func(t *testing.T, pathEnv string, stdin string, args ...string) (string, int) {
 		t.Helper()
-		cmd := exec.Command(selfBin, args...)
-		env := make([]string, 0, len(w.env)+len(extraEnv)+4)
-		for _, kv := range w.env {
-			if strings.HasPrefix(kv, "PATH=") || strings.HasPrefix(kv, "ADAPTER=") || strings.HasPrefix(kv, "REX_SERVER=") {
-				continue
-			}
-			env = append(env, kv)
-		}
-		env = append(env,
-			"PATH="+pathEnv,
-			"ADAPTER="+selfBin,
-			"REX_SERVER="+w.server,
-			"COREX_REX="+w.rexBin,
-			"COREX_AMQ="+w.amqBin,
-		)
-		env = append(env, extraEnv...)
-		cmd.Env = env
-		if stdin != "" {
-			cmd.Stdin = strings.NewReader(stdin)
-		}
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			if ee, ok := err.(*exec.ExitError); ok {
-				return string(out), ee.ExitCode()
-			}
-			t.Fatalf("%s %v: %v", selfBin, args, err)
-		}
-		return string(out), 0
+		run := append([]string{
+			"PATH=" + pathEnv,
+			"ADAPTER=" + selfBin,
+			"REX_SERVER=" + w.server,
+			"COREX_REX=" + w.rexBin,
+			"COREX_AMQ=" + w.amqBin,
+			selfBin,
+		}, args...)
+		return w.execIn(tb.first, "printf %s"+shellQuoted(stdin)+" | /usr/bin/env"+shellQuoted(run...))
 	}
 
 	pollUntil := func(t *testing.T, what string, d time.Duration, cond func() bool) {
@@ -157,7 +138,6 @@ func TestS7PathCommandResolutionInRealHookAndWakerInject(t *testing.T) {
 			out, code := runSelf(
 				t,
 				tc.pathEnv,
-				[]string{"REX_BLOCK=" + tb.first, "REX_SESSION=" + tb.session},
 				`{"session_id":"alice"}`,
 				"hook", "post-tool-use", "--agent", "claude",
 			)
@@ -209,7 +189,6 @@ func TestS7PathCommandResolutionInRealHookAndWakerInject(t *testing.T) {
 			if out, code := runSelf(
 				t,
 				tc.pathEnv,
-				[]string{"REX_BLOCK=" + tb.first, "REX_SESSION=" + tb.session},
 				`{"session_id":"alice"}`,
 				"hook", "stop", "--agent", "claude",
 			); code != 0 {

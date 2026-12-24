@@ -122,7 +122,7 @@ func (e Env) Hook(ctx context.Context, event string, kind core.Kind, loc Locatio
 			fmt.Fprintf(Diagnostics, "report turn error: %v\n", err)
 		}
 		e.recordTurnIdleAt(ctx, kind, loc, in)
-		if err := e.SuperviseWaker(ctx, loc); err != nil {
+		if err := e.SuperviseWaker(ctx, kind, loc, in); err != nil {
 			fmt.Fprintf(Diagnostics, "supervise waker: %v\n", err)
 		}
 		return Reply{}, nil
@@ -134,7 +134,7 @@ func (e Env) Hook(ctx context.Context, event string, kind core.Kind, loc Locatio
 				}
 			}
 			e.recordTurnIdleAt(ctx, kind, loc, in)
-			if err := e.SuperviseWaker(ctx, loc); err != nil {
+			if err := e.SuperviseWaker(ctx, kind, loc, in); err != nil {
 				fmt.Fprintf(Diagnostics, "supervise waker: %v\n", err)
 			}
 			return Reply{}, nil
@@ -145,7 +145,7 @@ func (e Env) Hook(ctx context.Context, event string, kind core.Kind, loc Locatio
 			return r, err
 		}
 		// Supervision is housekeeping: its failure must not change the reply.
-		if err := e.SuperviseWaker(ctx, loc); err != nil {
+		if err := e.SuperviseWaker(ctx, kind, loc, in); err != nil {
 			fmt.Fprintf(Diagnostics, "supervise waker: %v\n", err)
 		}
 		return r, nil
@@ -311,8 +311,9 @@ func (e Env) announce(ctx context.Context, kind core.Kind, loc Location, in Hook
 		f = e.recordFit(kind, rec, in)
 	}
 	if !ok || !rec.Adopted() || f != own {
-		// The record's mailbox is this agent's own unless the record belongs
-		// to another agent: then a failed adoption leaves it nothing to read.
+		// The record's mailbox is this agent's own once the hook is proven to
+		// run in the record's process: otherwise a failed adoption leaves it
+		// nothing to read, whatever session it names.
 		hasMailbox := ok && rec.Live() && f != foreign
 		a, adopted, err := e.adoptOnce(ctx, kind, loc, in)
 		switch {

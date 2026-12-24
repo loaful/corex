@@ -303,7 +303,7 @@ func TestGitSlotAssignTimeoutScalesWithContext(t *testing.T) {
 		stub.set(func(s *stubState) { s.Assign = "fail:pool_full" })
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 		defer cancel()
-		op, err := e.ResolveOperator(locEnv(loc))
+		op, err := asPane(e, loc.Block).ResolveOperator(locEnv(loc))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -325,7 +325,7 @@ func TestGitSlotAssignTimeoutScalesWithContext(t *testing.T) {
 		stub.set(func(s *stubState) { s.Assign = "fail:pool_full" })
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		defer cancel()
-		op, err := e.ResolveOperator(locEnv(loc))
+		op, err := asPane(e, loc.Block).ResolveOperator(locEnv(loc))
 		if err != nil {
 			t.Fatal(err)
 		}

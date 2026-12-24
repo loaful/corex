@@ -208,48 +208,37 @@ func (e Env) probeAdoption(ctx context.Context, loc Location, kind core.Kind, in
 	if r, ok := liveIn(recs, p.server, loc.Block); ok {
 		p.occupant = &r
 	}
-	// The agent is the block's foreground process. Claude Code reports its
-	// own pid (CLAUDE_PID), which must be that process: a `claude -p` that
-	// another program in the pane runs is not the pane's agent. A background
-	// job is the exception: a terminal client is its pane's foreground, and
-	// its title placed it (jobLocation). The same answer gives the directory
-	// it works in, for admission and a later resume.
+	// The agent is the block's foreground process, and this hook runs in it.
+	// Both are checked, since the block and the pid a hook names are the
+	// caller's to write: the hook's own ancestry says which agent it is, and
+	// Rex says which agent the block shows. So a `claude -p` that a command
+	// in the pane runs is not the pane's agent, a shared Codex daemon is not
+	// the agent of the pane it inherited, and an agent elsewhere cannot take
+	// this pane's handle and mail by naming it (resolveIdentity matches the
+	// pane's agent by process). A background job is no pane's foreground: a
+	// terminal client is, and its title placed the job (jobLocation). The
+	// same answer gives the directory it works in, for admission and a later
+	// resume.
 	fg, fgOK, fgErr := e.Rex.Foreground(ctx, loc.Block)
 	agentPID := in.AgentPID
-	if agentPID <= 0 || kind == core.Claude && !in.Job {
+	if agentPID <= 0 || !in.Job {
 		if fgErr != nil {
 			return p, fgErr
 		}
 		if !fgOK {
 			return p, fmt.Errorf("block %s reports no foreground process", loc.Block)
 		}
-		if kind == core.Claude && agentPID > 0 && fg.PID != agentPID {
+	}
+	if agentPID > 0 {
+		if err := e.hookRunsUnder(kind, agentPID); err != nil {
+			return p, fmt.Errorf("the hook names pid %d as its agent: %w", agentPID, err)
+		}
+		if !in.Job && !holdsForeground(kind, p.server, fg.PID, agentPID) {
 			return p, fmt.Errorf("the hook's agent (pid %d) is not the foreground of block %s (pid %d), so it is not that pane's agent", agentPID, loc.Block, fg.PID)
 		}
-		agentPID = fg.PID
-		// A Codex hook reports no pid, and the block is the one its harness
-		// inherited: a shared daemon runs other panes' threads under the first
-		// pane's location. Taking the foreground on trust would hand that
-		// pane's handle and mail to another thread (resolveIdentity matches
-		// it by process).
-		// An agy hook reports no pid either, and a headless `agy -p` that a
-		// command in the pane runs fires the user's hooks with the pane's
-		// location: its foreground is the agent that ran the command.
-		if (kind == core.Codex || kind == core.Agy) && localServer(serverOf(srv, loc)) {
-			ancestors, err := e.ancestors()
-			switch {
-			case err != nil && kind == core.Agy:
-				// An agy hook that cannot place itself adopts the foreground,
-				// as before this check: an unreadable ancestry must not leave
-				// the pane's agy without mail (descendsFrom).
-				fmt.Fprintf(Diagnostics, "read this hook's process ancestry: %v\n", err)
-			case err != nil:
-				return p, fmt.Errorf("read this hook's process ancestry: %w", err)
-			default:
-				if err := runsUnder(kind, ancestors, agentPID); err != nil {
-					return p, fmt.Errorf("block %s: its foreground (pid %d) is not this hook's agent: %w", loc.Block, agentPID, err)
-				}
-			}
+	} else if agentPID = fg.PID; localServer(p.server) {
+		if err := e.hookRunsUnder(kind, agentPID); err != nil {
+			return p, fmt.Errorf("block %s: its foreground (pid %d) is not this hook's agent: %w", loc.Block, agentPID, err)
 		}
 	}
 	if fgErr == nil && fgOK {
@@ -263,7 +252,7 @@ func (e Env) probeAdoption(ctx context.Context, loc Location, kind core.Kind, in
 	}
 	p.agentPID = agentPID
 	p.inc = incarnation(p.server, agentPID)
-	own, hasOwn := resolveIdentity(recs, p.server, loc.Block, p.inc, kind, lineage(recs, kind, in))
+	own, hasOwn := resolveIdentity(recs, p.server, loc.Block, p.inc, kind, e.lineage(recs, kind, in))
 	if hasOwn && heldElsewhere(own, p.server, loc.Block, p.inc) {
 		reason, gone := e.holderGone(ctx, own)
 		p.holder = &holderVerdict{holder: own, reason: reason, gone: gone}
@@ -392,7 +381,7 @@ func (e Env) commitAdoption(ctx context.Context, p adoptionProbe, kind core.Kind
 	if occupant, ok := liveIn(recs, server, loc.Block); ok != (p.occupant != nil) || ok && !samePlacement(occupant, *p.occupant) {
 		return c, errStaleProbe
 	}
-	own, hasOwn := resolveIdentity(recs, server, loc.Block, inc, kind, lineage(recs, kind, in))
+	own, hasOwn := resolveIdentity(recs, server, loc.Block, inc, kind, e.lineage(recs, kind, in))
 	// Who speaks for the conversation is settled before anything changes: a
 	// refused pane parks no agent, names no handle, and makes no mailbox.
 	takeover := false

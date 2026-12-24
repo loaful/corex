@@ -46,6 +46,9 @@ func TestResolveOperatorAllowlist(t *testing.T) {
 		seed{Handle: "codex-08", Kind: core.Codex, BlockID: "block:inepic", SessionID: "session:epic2", AgentPID: 708},
 		seed{Handle: "codex-09", Kind: core.Codex, BlockID: "block:inhub", SessionID: "session:hub", AgentPID: 709},
 		seed{Handle: "claude-10", Kind: core.Claude, Role: core.PersonalRole, Server: "tcp://remote:7000", BlockID: "block:remote", SessionID: "session:hub2", AgentPID: 710, AgentSessionID: "s-remote"},
+		seed{Handle: "claude-12", Kind: core.Claude, Role: core.PersonalRole, BlockID: "block:otherhub", SessionID: "session:hub4", AgentPID: 712, AgentSessionID: "s-otherhub"},
+		seed{Handle: "claude-13", Kind: core.Claude, Role: core.PersonalRole, BlockID: "block:samehub", SessionID: "session:hub5", AgentPID: 713, AgentSessionID: "s-samehub"},
+		seed{Handle: "claude-14", Kind: core.Claude, Role: core.PersonalRole, BlockID: "block:exited", SessionID: "session:hub", AgentPID: exitedPID, AgentSessionID: "s-exited"},
 		seed{Handle: "claude-11", Kind: core.Claude, Role: core.PersonalRole, BlockID: "block:nopid", SessionID: "session:hub3", AgentSessionID: "s-nopid"},
 	)
 	if err := e.Store.PutSessionCrew("session:crew", store.SessionCrew{Crew: "pair"}); err != nil {
@@ -55,8 +58,8 @@ func TestResolveOperatorAllowlist(t *testing.T) {
 	if err := e.Store.PutEpicLifecycle(store.EpicLifecycle{SessionID: "session:epic2", Server: fakeServer, State: store.EpicOpened}); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.Store.PutSessionPolicy(store.SessionPolicy{Kind: store.PolicyHub, SessionID: "session:hub", Server: fakeServer}); err != nil {
-		t.Fatal(err)
+	for session, hub := range map[string]core.HubKey{"session:hub": "hub-a", "session:hub5": "hub-a", "session:hub4": "hub-b"} {
+		putHub(t, e, session, hub)
 	}
 	for _, c := range []struct {
 		name      string
@@ -71,8 +74,11 @@ func TestResolveOperatorAllowlist(t *testing.T) {
 		{"a personal agent's pane", map[string]string{"REX_BLOCK": "block:personal"}, nil, "claude-01"},
 		{"a personal agent's tool shell", map[string]string{"CLAUDE_CODE_SESSION_ID": "s-personal"}, []proc{{PID: 9001}, {PID: 701}}, "claude-01"},
 		{"a personal agent inheriting ME_LANE", map[string]string{"REX_BLOCK": "block:personal", "ME_LANE": "delegated"}, nil, "claude-01"},
+		{"a personal agent under another of its Hub", map[string]string{"CLAUDE_CODE_SESSION_ID": "s-personal"}, []proc{{PID: 9001}, {PID: 701}, {PID: 713}}, "claude-01"},
 		{"a standalone agent's pane", map[string]string{"REX_BLOCK": "block:alone"}, nil, "codex-02"},
 		{"a standalone agent's tool shell", map[string]string{"CODEX_THREAD_ID": "s-alone"}, []proc{{PID: 9001}, {PID: 702}}, "codex-02"},
+		{"the personal agent's own tool shell", map[string]string{"CLAUDE_CODE_SESSION_ID": "s-personal"}, []proc{{PID: 9001}, {PID: 9003, Name: "zsh"}, {PID: 701, Name: "claude"}}, "claude-01"},
+		{"a codex binary under the launcher its lease names", map[string]string{"CODEX_THREAD_ID": "s-alone"}, []proc{{PID: 9001}, {PID: 9003, Name: "zsh"}, {PID: 9002, Name: "codex"}, {PID: 702, Name: "node", Args: []string{"node", "/usr/local/bin/codex"}}}, "codex-02"},
 
 		{"the user's shell with the retired AGY_UNATTENDED", map[string]string{"AGY_UNATTENDED": "yes"}, nil, "user"},
 		{"the user's shell with the retired OWL_DISPATCH_RUN_ID", map[string]string{"OWL_DISPATCH_RUN_ID": "r1"}, nil, "user"},
@@ -93,14 +99,25 @@ func TestResolveOperatorAllowlist(t *testing.T) {
 		{"the user's shell under a worker (env -i)", nil, []proc{{PID: 9001}, {PID: 703}}, GuardOperatorOnly},
 		{"a Desktop agent under a worker", map[string]string{"PI_SESSION_ID": "desktop"}, []proc{{PID: 703}}, GuardOperatorOnly},
 		{"a personal agent under a worker", map[string]string{"REX_BLOCK": "block:personal"}, []proc{{PID: 9001}, {PID: 703}}, GuardOperatorOnly},
+		// REX_BLOCK is the caller's to set: it admits no one who does not run
+		// under the agent of the pane it names.
+		{"another Hub's personal agent naming the pane", map[string]string{"REX_BLOCK": "block:personal"}, []proc{{PID: 9001}, {PID: 712}}, GuardOperatorOnly},
+		{"a personal agent of the same Hub naming the pane", map[string]string{"REX_BLOCK": "block:personal"}, []proc{{PID: 9001}, {PID: 713}}, GuardOperatorOnly},
+		{"a process under no agent naming the pane", map[string]string{"REX_BLOCK": "block:personal"}, []proc{{PID: 9001}, {PID: 9000}}, GuardOperatorOnly},
+		{"an unrecorded harness in the pane", map[string]string{"REX_BLOCK": "block:personal"}, []proc{{PID: 9001, Name: "corex"}, {PID: 9002, Name: "codex"}, {PID: 9003, Name: "zsh"}, {PID: 701, Name: "claude"}}, GuardOperatorOnly},
+		{"a pane whose personal agent exited", map[string]string{"REX_BLOCK": "block:exited"}, []proc{{PID: 9001}, {PID: 9000}}, GuardOperatorOnly},
+		{"a personal agent under another Hub's", map[string]string{"CLAUDE_CODE_SESSION_ID": "s-personal"}, []proc{{PID: 9001}, {PID: 701}, {PID: 712}}, GuardOperatorOnly},
+		{"a personal agent's pane under another Hub's", map[string]string{"REX_BLOCK": "block:personal"}, []proc{{PID: 9001}, {PID: 701}, {PID: 712}}, GuardOperatorOnly},
 		{"a standalone agent under another agent", map[string]string{"REX_BLOCK": "block:alone"}, []proc{{PID: 702}, {PID: 701}}, GuardOperatorOnly},
 		{"a worker's session named beside the personal agent's", map[string]string{"CLAUDE_CODE_SESSION_ID": "s-personal", "CODEX_THREAD_ID": "s-alone"}, []proc{{PID: 701}, {PID: 702}}, GuardOperatorOnly},
 		{"a pane resuming the personal agent's conversation", map[string]string{"CLAUDE_CODE_SESSION_ID": "s-personal"}, nil, GuardOperatorOnly},
+		{"a harness under the personal agent that dropped its own session", map[string]string{"CLAUDE_CODE_SESSION_ID": "s-personal"}, []proc{{PID: 9001}, {PID: 9002, Name: "codex"}, {PID: 9003, Name: "zsh"}, {PID: 701, Name: "claude"}}, GuardOperatorOnly},
+		{"a claude -p under the personal agent that names its session", map[string]string{"CLAUDE_CODE_SESSION_ID": "s-personal", "REX_BLOCK": "block:personal"}, []proc{{PID: 9001}, {PID: 9002, Name: "claude"}, {PID: 9003, Name: "zsh"}, {PID: 701, Name: "claude"}}, GuardOperatorOnly},
 		{"an unadopted codex nested under the personal agent", map[string]string{"CLAUDE_CODE_SESSION_ID": "s-personal", "CODEX_THREAD_ID": "nested"}, []proc{{PID: 9001}, {PID: 701}}, GuardOperatorOnly},
 		{"a personal agent on another machine's Rex", map[string]string{"CLAUDE_CODE_SESSION_ID": "s-remote"}, []proc{{PID: 9001}, {PID: 710}}, GuardOperatorOnly},
 		{"a personal agent whose lease records no process", map[string]string{"CLAUDE_CODE_SESSION_ID": "s-nopid"}, nil, GuardOperatorOnly},
 	} {
-		e := e
+		e := asPane(e, c.env["REX_BLOCK"])
 		if c.ancestors != nil {
 			anc := c.ancestors
 			e.Ancestors = func() ([]proc, error) { return anc, nil }
@@ -139,6 +156,7 @@ func TestOperatorGateAdmitsTheEpicsOwnLead(t *testing.T) {
 	}
 	for block, admitted := range map[string]bool{"block:lead": true, "block:worker": false} {
 		getenv := func(k string) string { return map[string]string{"REX_BLOCK": block}[k] }
+		e := asPane(e, block)
 		if err := e.OperatorGate(getenv); operatorReason(err) != GuardOperatorOnly {
 			t.Errorf("%s as the Operator: %v", block, err)
 		}

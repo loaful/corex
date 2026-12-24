@@ -36,7 +36,7 @@ func listedSlots(t *testing.T, e Env) []map[string]any {
 
 func listedSlotsFor(t *testing.T, e Env, getenv func(string) string) []map[string]any {
 	t.Helper()
-	raw, err := e.ReadCockpitView(context.Background(), getenv, CockpitViewRequest{})
+	raw, err := asCommand(e, getenv).ReadCockpitView(context.Background(), getenv, CockpitViewRequest{})
 	if err != nil {
 		t.Fatalf("epic list: %v", err)
 	}
@@ -187,7 +187,7 @@ func TestACancelledGitLookupIsAnError(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	op, err := e.ResolveOperator(locEnv(loc))
+	op, err := asPane(e, loc.Block).ResolveOperator(locEnv(loc))
 	if err != nil {
 		t.Fatal(err)
 	}

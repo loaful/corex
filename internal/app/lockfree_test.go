@@ -91,7 +91,7 @@ func TestStopSupervisionCallsNoAmqUnderTheLifecycleLock(t *testing.T) {
 	killWaker(t, e, "codex-01")
 	plain := e // reads the fake amq
 	w := watchLocks(&e)
-	if err := e.SuperviseWaker(ctx, Location{Block: block}); err != nil {
+	if err := e.SuperviseWaker(ctx, core.Codex, Location{Block: block}, HookInput{SessionID: "s1"}); err != nil {
 		t.Fatal(err)
 	}
 	if !wakerLive(t, plain, "codex-01") {
@@ -106,7 +106,7 @@ func TestOpenEpicCreatesItsSessionOutsideTheLifecycleLock(t *testing.T) {
 	w := watchLocks(&e)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	op, err := e.ResolveOperator(locEnv(loc))
+	op, err := asPane(e, loc.Block).ResolveOperator(locEnv(loc))
 	if err != nil {
 		t.Fatal(err)
 	}

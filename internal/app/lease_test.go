@@ -191,14 +191,11 @@ func TestRecordedProcessFurtherUpTheAncestryIsCurrent(t *testing.T) {
 	}
 }
 
-// When the hook cannot read its own ancestry it cannot confirm the record, so
-// it adopts again rather than trust a lease it cannot check. The record here
-// is in fact current, so only the failed read can cause the adoption, which
-// takes the block's foreground process.
-func TestUnreadableAncestryAdoptsAgain(t *testing.T) {
-	// Another program, not the old agent's child (this test stands in for the
-	// old agent): a child of it would be its own foreground, such as an editor
-	// it opened, which proves nothing of its departure (holderGone).
+// When the hook cannot read its own ancestry it can confirm neither the
+// record nor the block's foreground as its agent, so it changes nothing and
+// fails, whatever the harness: the record stays as it was, and no process the
+// hook cannot place itself under takes the handle.
+func TestUnreadableAncestryAdoptsNothing(t *testing.T) {
 	other := orphan(t)
 	term := &fakeTerm{state: "idle"}
 	e := realAmqEnv(t, term)
@@ -208,18 +205,19 @@ func TestUnreadableAncestryAdoptsAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = e.Depart(ctx, loc, HookInput{}) })
-	if before, _, _ := e.agentAt(block); before.pid() != os.Getpid() {
+	before, _, _ := e.agentAt(block)
+	if before.pid() != os.Getpid() {
 		t.Fatalf("setup: pid %d", before.pid())
 	}
 	e.Ancestors = func() ([]proc, error) { return nil, errors.New("sysctl failed") }
 	term.mu.Lock()
 	term.fgPID = other
 	term.mu.Unlock()
-	if _, err := e.Hook(ctx, EventPreInvocation, core.Agy, loc, HookInput{ConversationID: "c1"}); err != nil {
-		t.Fatal(err)
+	if r, err := e.Hook(ctx, EventPreInvocation, core.Agy, loc, HookInput{ConversationID: "c1"}); !errors.Is(err, errAncestryUnread) || r != (Reply{}) {
+		t.Errorf("reply %+v, err %v; want none, %v", r, err, errAncestryUnread)
 	}
-	if after, _, _ := e.agentAt(block); after.pid() != other {
-		t.Errorf("a lease the hook could not check was trusted: %+v", after)
+	if after, _, _ := e.agentAt(block); !reflect.DeepEqual(after, before) {
+		t.Errorf("a hook that could not place itself changed the record:\nbefore %+v\nafter  %+v", before, after)
 	}
 }
 
@@ -246,12 +244,12 @@ func TestProcessAncestorsAreNamed(t *testing.T) {
 	}
 }
 
-// Only the record's own session can vouch for a hook from another process: a
-// resumed agent names the session the record holds. A hook that names none,
-// or a record that holds none, proves nothing, so the record is another
-// agent's. From the record's own process the session does not matter (agy
-// runs each subagent as a conversation of its own in the same process).
-func TestRecordFitTrustsAnotherProcessOnlyForTheRecordsOwnSession(t *testing.T) {
+// Nothing vouches for a hook from another process: the session it names is
+// its payload's, so naming the record's own makes it no more the record's
+// agent (one that resumed it adopts again). From the record's own process the
+// session does not matter (agy runs each subagent as a conversation of its
+// own in the same process).
+func TestRecordFitTrustsNoOtherProcess(t *testing.T) {
 	const agentPID, otherPID = 0x3ffffff1, 0x3ffffff2
 	ancestry := map[bool][]proc{
 		true:  {{PID: 0x3ffffff3, Name: "corex"}, {PID: 0x3ffffff4, Name: "sh"}, {PID: agentPID, Name: "agent"}},
@@ -268,7 +266,7 @@ func TestRecordFitTrustsAnotherProcessOnlyForTheRecordsOwnSession(t *testing.T) 
 			{"another process, neither names a session", false, "", "", foreign},
 			{"another process, record holds no session", false, "", "s2", foreign},
 			{"another process, another session", false, "s1", "s2", foreign},
-			{"another process, the record's session", false, "s1", "s1", staleLease},
+			{"another process, the record's session", false, "s1", "s1", foreign},
 			{"own process, the record's session", true, "s1", "s1", own},
 			{"own process, another session", true, "s1", "s2", own},
 			{"own process, hook names no session", true, "s1", "", own},

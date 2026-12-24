@@ -9,13 +9,14 @@ import (
 // from /proc so a hook's fast path starts no subprocess.
 func processAncestors() ([]proc, error) { return processAncestorsOf(os.Getpid()) }
 
-// processAncestorsOf is pid and its ancestors, nearest first.
+// processAncestorsOf is pid and its ancestors, nearest first; with an error,
+// those read before it.
 func processAncestorsOf(pid int) ([]proc, error) {
 	var procs []proc
 	for pid > 1 && len(procs) < maxAncestors {
 		st, err := readProcStat(pid)
 		if err != nil {
-			return nil, err
+			return procs, err
 		}
 		// comm does not name a runtime reliably here (node's is
 		// "MainThread"), and /proc/<pid>/cmdline is one small read, so every

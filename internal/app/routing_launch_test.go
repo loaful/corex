@@ -216,7 +216,7 @@ func TestOpenEpicLaunchesOnTheRouting(t *testing.T) {
 			adoptPane(t, e, "block:epic-1-1", "claude-03", implementerRole)
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			op, err := e.ResolveOperator(locEnv(loc))
+			op, err := asPane(e, loc.Block).ResolveOperator(locEnv(loc))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -305,7 +305,7 @@ func TestOpenEpicLeadBriefHasNoGoalPrefixAcrossRoutesAndHarnesses(t *testing.T) 
 					adoptPane(t, e, "block:epic-1-1", "claude-03", rt.role)
 					ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 					defer cancel()
-					op, err := e.ResolveOperator(locEnv(loc))
+					op, err := asPane(e, loc.Block).ResolveOperator(locEnv(loc))
 					if err != nil {
 						t.Fatal(err)
 					}

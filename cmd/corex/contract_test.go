@@ -506,8 +506,9 @@ func TestOperatorGuard(t *testing.T) {
 	// Any live agent of the Epic reads its grant (epic grant); only its lead
 	// reads its view (epic show).
 	member := func(c *cli.Command) bool { return c.Guard == cli.GuardReaderOrMember }
+	inPane := func(block string) { t.Helper(); runInPane(t, s, block) }
 	self := func(c *cli.Command) bool { return c.Guard == cli.GuardReaderOrSelf || member(c) }
-	t.Setenv("REX_BLOCK", "block:worker")
+	inPane("block:worker")
 	refused("an Epic worker's pane", "operator_only", member)
 	admitted("an Epic worker reading its own Epic's grant", member)
 	// The reviewer of this Epic crashed: its record is gone from the live
@@ -515,19 +516,19 @@ func TestOperatorGuard(t *testing.T) {
 	if _, err := s.ReleaseLease("claude-03", 1, store.Departure{Reason: store.DepartSessionEnd, At: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("REX_BLOCK", "block:norole")
+	inPane("block:norole")
 	refused("a no-role agent of an Epic whose reviewer crashed", "operator_only", member)
 	admitted("a no-role agent of an Epic reading its own Epic's grant", member)
-	t.Setenv("REX_BLOCK", "block:worker")
+	inPane("block:worker")
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "nested-claude-p")
 	refused("an unadopted session nested in a worker's pane", "operator_only", nil)
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
-	t.Setenv("REX_BLOCK", "block:lead")
+	inPane("block:lead")
 	refused("the Epic's lead, outside its own session's reads", "operator_only", self)
 	admitted("the Epic's lead reading its own session", self)
-	t.Setenv("REX_BLOCK", "block:personal")
+	inPane("block:personal")
 	admitted("a personal agent's pane", nil)
-	t.Setenv("REX_BLOCK", "")
+	inPane("")
 	// A harness session no hook adopted, nested under the personal agent
 	// whose own session the environment also names.
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "s-personal")
@@ -543,7 +544,7 @@ func TestOperatorGuard(t *testing.T) {
 	// The background job's marker buys an agent nothing.
 	t.Setenv("ME_LANE", "delegated")
 	refused("under a live agent, ME_LANE=delegated", "operator_only", nil)
-	t.Setenv("REX_BLOCK", "block:worker")
+	inPane("block:worker")
 	refused("an Epic worker's pane, ME_LANE=delegated", "operator_only", member)
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "nested-claude-p")
 	refused("an unadopted session in a worker's pane, ME_LANE=delegated", "operator_only", nil)
@@ -641,15 +642,15 @@ func TestApproverGuard(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	t.Setenv("REX_BLOCK", "block:lead")
+	runInPane(t, s, "block:lead")
 	refused("the Epic's lead", "operator_only")
-	t.Setenv("REX_BLOCK", "block:member")
+	runInPane(t, s, "block:member")
 	refused("an Epic member", "operator_only")
-	t.Setenv("REX_BLOCK", "block:solo")
+	runInPane(t, s, "block:solo")
 	refused("a top-level agent of no role", "human_only")
-	t.Setenv("REX_BLOCK", "block:personal-delegated")
+	runInPane(t, s, "block:personal-delegated")
 	refused("a personal agent recorded delegated", "delegated")
-	t.Setenv("REX_BLOCK", "block:personal")
+	runInPane(t, s, "block:personal")
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "nested-unadopted")
 	refused("an unadopted harness session in a personal agent's pane", "operator_only")
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
@@ -662,7 +663,7 @@ func TestApproverGuard(t *testing.T) {
 		admitted("a personal agent's pane with the retired " + kv[0])
 		t.Setenv(kv[0], "")
 	}
-	t.Setenv("REX_BLOCK", "")
+	runInPane(t, s, "")
 	if err := putAgent(s, testAgent{Handle: "codex-08", Kind: core.Codex, Role: "implementer", Server: "unix:///t.sock", BlockID: "block:above",
 		SessionID: epic, WindowID: "window:1", AgentPID: os.Getppid()}); err != nil {
 		t.Fatal(err)

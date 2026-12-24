@@ -67,12 +67,14 @@ func (e Env) prepareInjector() error {
 // supervisor of its own, and an agent ending its turn is the moment it starts
 // depending on its waker: a dead one would leave it deaf until it restarts.
 // Keeping a live waker costs one amq wake check. A waker running an older
-// adapter or amq binary is replaced on the way.
-func (e Env) SuperviseWaker(ctx context.Context, loc Location) error {
+// adapter or amq binary is replaced on the way. The hook in of kind must be
+// that agent's own (recordFit): what this starts inherits the hook's
+// environment.
+func (e Env) SuperviseWaker(ctx context.Context, kind core.Kind, loc Location, in HookInput) error {
 	ctx, cancel := context.WithTimeout(ctx, superviseFor)
 	defer cancel()
 	rec, ok, err := e.agentIn(loc)
-	if err != nil || !ok || !rec.Live() {
+	if err != nil || !ok || !rec.Live() || e.recordFit(kind, rec, in) == foreign {
 		return err
 	}
 	if err := e.ensureSessionWatcher(rec); err != nil {
