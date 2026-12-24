@@ -170,7 +170,10 @@ func (r *Registry) shCompletion(shell string, tree []completionNode) string {
   local cur="$1" cpath="" next="" prev="" w v
   shift
   for w in "$@"; do
-    case "$w" in -*) break ;; esac
+    case "$w" in
+      ` + strings.Join(globalFlags, " | ") + `) continue ;;
+      -*) break ;;
+    esac
     if [ -z "$cpath" ]; then next="$w"; else next="$cpath $w"; fi
     if __corex_known "$next"; then cpath="$next"; else break; fi
   done
@@ -319,6 +322,9 @@ func fishCompletion(tree []completionNode) string {
   set -l words $argv[2..-1]
   set -l cpath ''
   for w in $words
+    if contains -- $w ` + strings.Join(globalFlags, " ") + `
+      continue
+    end
     if string match -q -- '-*' $w
       break
     end
