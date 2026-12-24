@@ -15,9 +15,6 @@ import (
 // Operator (app.ProposeAmendment).
 func epicAmend(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	goal, asked := in.Str("goal"), in.Str("asked")
-	if stdinReaders(in.Str("input"), goal, asked) > 1 {
-		return cli.Result{}, cli.Usage(c.Cmd, "only one of --input, --goal, and --asked may read stdin (-)")
-	}
 	text, path, err := amendGoal(goal, c.Stdin)
 	if err != nil {
 		return cli.Result{}, err
@@ -92,9 +89,6 @@ func epicAmendShow(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 // epicAmendApprove approves an amendment for the approver
 // (app.ApproveAmendment).
 func epicAmendApprove(c *cli.Ctx, in cli.Input) (cli.Result, error) {
-	if stdinReaders(in.Str("input"), in.Str("asked")) > 1 {
-		return cli.Result{}, cli.Usage(c.Cmd, "--input - and --asked - both read stdin: give one of them as a file or text")
-	}
 	asked, err := readText(in.Str("asked"), c.Stdin)
 	if err != nil {
 		return cli.Result{}, err

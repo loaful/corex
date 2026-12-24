@@ -251,7 +251,8 @@ it also does: block moves, follower tabs, dead wakers); `mail dlq retry
 --dry-run` the dead letters it would move back, and under `held_back` those
 past amq's 3 retries that need `--force`; `epic amend --dry-run` the grant revision and
 `base_grant_sha256` a proposal would be made on. One whose schema says `"input":
-true` takes `--input @FILE|-|<json>`, its arguments as one JSON object. Not
+true` takes `--input @FILE|-|<json>`, its arguments as one JSON object. One value
+of a call may read stdin (`-`); a second is a usage error (exit 2). Not
 every command that changes state has either: `mail drain` and `agent title`
 take neither flag, and refuse it as `usage` (exit 2).
 

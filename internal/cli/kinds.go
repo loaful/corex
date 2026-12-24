@@ -55,6 +55,11 @@ const (
 	KindBool       Kind = "bool"
 )
 
+// readsStdin reports whether a value of kind k may be "-", all of stdin.
+func (k Kind) readsStdin() bool {
+	return k == KindBody || k == KindFileOrDash || k == KindInput || k == KindJSON
+}
+
 // BodyMax bounds a body value, inline or read from @FILE or stdin.
 const BodyMax = 256 << 10
 
