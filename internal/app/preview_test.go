@@ -41,15 +41,21 @@ func TestClosePreviewNamesWhatTheCloseChanges(t *testing.T) {
 	}
 }
 
-// The open worktree slot of an Epic is the one its close preview names.
+// The open worktree slot of an Epic is the one its close preview names, with
+// how its release would go: here, with no git-slot to ask, unknown, so the
+// preview is a forced close's (an unforced one is refused, as the close is).
 func TestClosePreviewNamesTheSlot(t *testing.T) {
 	e, _, loc := closeWorld(t)
 	if err := e.Store.PutSlotAcquisition(store.SlotAcquisition{ID: "acq-1", State: store.AcqHeld, Repo: "/r", Slot: "slot-02", Path: "/r.slots/slot-02",
 		Branch: "epic/x", Base: "main", Lease: "l1", SessionID: "session:epic"}); err != nil {
 		t.Fatal(err)
 	}
-	prev, err := closeEpic(e, loc, CloseRequest{Session: "session:epic", DryRun: true})
-	if err != nil || prev.Would == nil || prev.Would.Slot == nil || prev.Would.Slot.Slot != "slot-02" || prev.Would.Slot.Next == "" {
+	if _, err := closeEpic(e, loc, CloseRequest{Session: "session:epic", DryRun: true}); !hasReason(err, "worktree_unchecked") {
+		t.Fatalf("the unforced preview: %v", err)
+	}
+	prev, err := closeEpic(e, loc, CloseRequest{Session: "session:epic", DryRun: true, Force: true})
+	if err != nil || prev.Would == nil || prev.Would.Slot == nil || prev.Would.Slot.Slot != "slot-02" || prev.Would.Slot.Next == "" ||
+		prev.Would.SlotRelease == nil || prev.Would.SlotRelease.Outcome != store.AcqUncertain {
 		t.Fatalf("preview %+v %v", prev.Would, err)
 	}
 	if a, _, _ := e.Store.SlotAcquisition("acq-1"); a.State != store.AcqHeld {

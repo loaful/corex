@@ -3081,6 +3081,22 @@ with none, asks the user (or the user reads it in the Hub's inbox). On those wor
    refusal, and so is a Claude Code agent at its prompt whose status says
    commands of its last turn still run, which a close would kill (it can also
    say `done` over a command an earlier turn started; that one is not seen). An agent whose block Rex no longer has is not in the way.
+   Unless `--force`, the Epic's worktree must be releasable too (`checkSlots`,
+   `slotCheck.refusal`): `git-slot park <slot> --lease <lease> --dry-run`
+   answers, by the rules of the park in step 6, and a refusal of its
+   (`worktree_<code>`) or no answer (`worktree_unchecked`) refuses the close,
+   with `path`, `branch`, and the `dirty` and `unpushed` counts. corex's own
+   counts do not decide: they call a squash-merged commit unpushed. The dry
+   run is bounded at 10 s (`forecastFor`), fetches nothing, and is asked
+   before the lifecycle locks, so work that appears after it is left to the
+   park, which keeps the slot. It is asked only once the records say the
+   caller may close the Epic (`checkWorktree`), and never for a close already
+   done. A slot with no lease, or whose lease a successor holds, is not in
+   the way. A close that began earlier (its op recorded, or `closing.json`
+   written) and did not finish is refused over it too while Rex still shows
+   the session, since its kill may have failed; with the session gone it
+   finishes. Rex is asked that before the locks too. `--dry-run` runs the same check and previews the
+   release as `would.slot_release`.
 2. Under the lifecycle lock, `rex session kill` ends the session first, so a
    kill that fails leaves every agent live with its waker; a session already
    gone is not an error. The lock keeps the session's watcher and the dying

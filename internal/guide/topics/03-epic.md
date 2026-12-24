@@ -28,9 +28,8 @@ A delivery Epic in git starts its lead in a git-slot worktree on
 `epic/<name>-<hex>` from origin's (or the only remote's) freshly fetched
 default branch, else HEAD (`worktree_base` says which and why; `worktree`:
 `dir`, `branch`; Epic `dir` stays `--cwd`). Design Epics, non-git dirs, or
-missing `git-slot` use `--cwd` (`no_worktree`). `epic close` parks the slot; one
-git-slot keeps (dirty, unpushed) stays listed: `corex epic diff <session_id>`
-shows it.
+missing `git-slot` use `--cwd` (`no_worktree`). `epic close` parks the slot;
+`corex epic diff <session_id>` shows one not released.
 
 The user's words and the contract are notarized read-only (the grant). When
 the lead's start notice says `complete: false`, run
@@ -42,8 +41,8 @@ command with it on retry (`replayed: true`, finishes close).
 Closing is two-phase: read `hand_back`, then close as the Hub's standing
 instruction says (such as its `epic-close` skill), or, with none, ask the user
 and close only on their words. `epic close` kills the session, parks its
-agents, and unlinks it. It refuses while an agent of the Epic works or holds
-unread mail, unless the user says `--force`.
+agents, and unlinks it. Unless the user says `--force`, it refuses while an
+agent works or holds unread mail, or its worktree is dirty or unpushed.
 
 ## Watch and read
 

@@ -216,6 +216,9 @@ type slotRelease struct {
 	ObservedBranch string
 }
 
+// slotNoAnswer is the Reason when git-slot gave no answer at all.
+const slotNoAnswer = "no_answer"
+
 // slotUnreadable are git-slot codes that say nothing of the slot's state:
 // the park's release is uncertain, not refused.
 var slotUnreadable = []string{"internal", "cancelled", "git_failed", "precondition_failed", "rollback_incomplete"}
@@ -227,9 +230,24 @@ var slotUnreadable = []string{"internal", "cancelled", "git_failed", "preconditi
 // slot holds, or the slot is gone), kept (a refusal that changed nothing),
 // or uncertain (no answer, or one that cannot be read).
 func (g GitSlot) park(ctx context.Context, repo, slot, lease string) slotRelease {
-	env, err := g.run(ctx, repo, "park", slot, "--lease", lease)
+	return releaseOf(g.run(ctx, repo, "park", slot, "--lease", lease))
+}
+
+// forecast is what park would answer now, by git-slot's own dry run of it:
+// the same rules (work squash-merged since is delivered, a successor's slot
+// is not this lease's), but no fetch, no hook, and nothing changed.
+func (g GitSlot) forecast(ctx context.Context, repo, slot, lease string) slotRelease {
+	env, err := g.run(ctx, repo, "park", slot, "--lease", lease, "--dry-run")
+	if err == nil && env.OK {
+		return slotRelease{Outcome: store.AcqReleased}
+	}
+	return releaseOf(env, err)
+}
+
+// releaseOf is a park's answer, or that none came (err).
+func releaseOf(env slotEnvelope, err error) slotRelease {
 	if err != nil {
-		return slotRelease{Outcome: store.AcqUncertain, Reason: "no_answer", Detail: err.Error()}
+		return slotRelease{Outcome: store.AcqUncertain, Reason: slotNoAnswer, Detail: err.Error()}
 	}
 	var d struct {
 		Branch   string `json:"branch"`
@@ -572,7 +590,7 @@ func (e Env) acquireWorktree(ctx context.Context, by acquirer, plan worktreePlan
 	}
 	ans, err := e.Slots.assign(ctx, plan.top, branch, b.Commit)
 	if err != nil {
-		a.State, a.Reason, a.Detail, a.UpdatedAt = store.AcqUncertain, "no_answer", err.Error(), e.Now().UTC()
+		a.State, a.Reason, a.Detail, a.UpdatedAt = store.AcqUncertain, slotNoAnswer, err.Error(), e.Now().UTC()
 		if perr := e.Store.PutSlotAcquisition(a); perr != nil {
 			err = errors.Join(err, perr)
 		}
@@ -683,6 +701,9 @@ func slotRefusal(a slotAssign) error {
 	}
 	return refusal(fault.FailedPrecondition, "worktree_"+a.Code, "the Epic's worktree: %s", msg)
 }
+
+// forecastFor bounds git-slot's dry run of a park, which touches no network.
+const forecastFor = 10 * time.Second
 
 // releaseFor bounds a git-slot park release: it runs after a failure or
 // close, often once the caller's context has ended, aligned with git-slot

@@ -162,7 +162,27 @@ func TestTheRealGitSlotsExit7AssignIsReleased(t *testing.T) {
 // realClose closes session as the user and returns its `slot`.
 func realClose(t *testing.T, e Env, session string) map[string]any {
 	t.Helper()
-	res, slot, err := closeOf(t, e, session, "")
+	return realCloseWith(t, e, CloseRequest{Session: session, Asked: "close it"})
+}
+
+// realForcedClose is realClose over what the Epic's worktree holds, which
+// refuses the close, previewed or not, until it is forced: reason.
+func realForcedClose(t *testing.T, e Env, session, reason string) map[string]any {
+	t.Helper()
+	for _, dry := range []bool{true, false} {
+		if _, _, err := closeWith(t, e, CloseRequest{Session: session, Asked: "close it", DryRun: dry}); !hasReason(err, reason) {
+			t.Fatalf("the close (dry run %v): %v, want %s", dry, err, reason)
+		}
+	}
+	if killed := e.Rex.(*fakeTerm).killed; len(killed) != 0 {
+		t.Fatalf("a refused close ended %v", killed)
+	}
+	return realCloseWith(t, e, CloseRequest{Session: session, Asked: "close it", Force: true})
+}
+
+func realCloseWith(t *testing.T, e Env, r CloseRequest) map[string]any {
+	t.Helper()
+	res, slot, err := closeWith(t, e, r)
 	if err != nil || res["lifecycle_state"] != "closed" {
 		t.Fatalf("the close: %v %v", res, err)
 	}
@@ -177,8 +197,9 @@ func gitIn(t *testing.T, dir string, args ...string) {
 }
 
 // The real git-slot, with and without an origin: a close releases the
-// Epic's slot after its lead switched branches in it; keeps a dirty slot
-// attached with its work, listed, until a close once it is clean; and
+// Epic's slot after its lead switched branches in it, or once its work was
+// squash-merged; refuses over a dirty or undelivered one, and forced, keeps
+// it attached with its work, listed, until a close once it is clean; and
 // never parks a successor the slot was given to since.
 func TestTheRealGitSlotReleasesAClosedEpicsSlot(t *testing.T) {
 	for _, origin := range []bool{false, true} {
@@ -208,7 +229,7 @@ func TestTheRealGitSlotReleasesAClosedEpicsSlot(t *testing.T) {
 			if err := os.WriteFile(work, []byte("unsaved\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			slot := realClose(t, e, session)
+			slot := realForcedClose(t, e, session, "worktree_dirty")
 			if slot == nil || slot["state"] != "kept" {
 				t.Fatalf("the close's slot: %v", slot)
 			}
@@ -239,7 +260,7 @@ func TestTheRealGitSlotReleasesAClosedEpicsSlot(t *testing.T) {
 			}
 			gitIn(t, slotDir, "add", "done.txt")
 			gitIn(t, slotDir, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "work")
-			slot := realClose(t, e, session)
+			slot := realForcedClose(t, e, session, "worktree_unpushed_commits")
 			t.Logf("the close's slot: %v", slot)
 			if slot == nil || slot["state"] != "kept" {
 				t.Fatalf("the close's slot: %v", slot)
@@ -254,6 +275,37 @@ func TestTheRealGitSlotReleasesAClosedEpicsSlot(t *testing.T) {
 				t.Fatalf("listed %+v", listed)
 			}
 		})
+		if origin {
+			// The Hub squash-merges a Slice and deletes its branch, then
+			// closes: no ref reaches the commits, yet nothing is undelivered.
+			t.Run(name+"/squash-merged", func(t *testing.T) {
+				e, bin, repo, session := open(t)
+				slotDir := repo + ".slots/slot-01"
+				if err := os.WriteFile(filepath.Join(slotDir, "done.txt"), []byte("done\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				id := []string{"-c", "user.name=t", "-c", "user.email=t@example.com"}
+				gitIn(t, slotDir, "add", "done.txt")
+				gitIn(t, slotDir, append(id, "commit", "-q", "-m", "work")...)
+				gitIn(t, slotDir, "push", "-q", "origin", "HEAD:refs/heads/work")
+				merger := filepath.Join(t.TempDir(), "merger")
+				gitIn(t, repo, "worktree", "add", "-q", "--detach", merger, "origin/main")
+				gitIn(t, merger, "merge", "-q", "--squash", "origin/work")
+				gitIn(t, merger, append(id, "commit", "-q", "-m", "work (#1)")...)
+				gitIn(t, merger, "push", "-q", "origin", "HEAD:main", ":work")
+				gitIn(t, repo, "worktree", "remove", merger)
+				gitIn(t, repo, "fetch", "-q", "--prune", "origin")
+				if st := WorktreeStatusOf(context.Background(), slotDir, "origin/main"); st.Unpushed != 1 {
+					t.Fatalf("the case is not one no ref reaches: %+v", st)
+				}
+				if slot := realClose(t, e, session); slot == nil || slot["state"] != "released" {
+					t.Fatalf("the close's slot: %v", slot)
+				}
+				if rows := realSlots(t, bin, repo); len(rows) != 1 || rows[0].State != "free" {
+					t.Fatalf("git-slot holds %+v", rows)
+				}
+			})
+		}
 		t.Run(name+"/successor", func(t *testing.T) {
 			e, bin, repo, session := open(t)
 			for _, args := range [][]string{{"park", "slot-01"}, {"assign", "someone/else", "--new-branch", "--from", "main", "--no-cd"}} {
