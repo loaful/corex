@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -341,9 +342,11 @@ func dirtyPaths(ctx context.Context, repo *safegit.View) (paths []DirtyPath, sub
 		if !ok || !strings.HasPrefix(meta, "160000 ") {
 			continue
 		}
-		if dirty, err := submoduleDirty(ctx, filepath.Join(repo.Top, path)); err != nil {
+		dirty, commit, err := submoduleDirty(ctx, filepath.Join(repo.Top, path))
+		if err != nil {
 			return nil, nil, err
-		} else if !dirty {
+		}
+		if !dirty {
 			continue
 		}
 		// Listed again for its name as a patch writes it.
@@ -351,8 +354,11 @@ func dirtyPaths(ctx context.Context, repo *safegit.View) (paths []DirtyPath, sub
 		if err != nil {
 			return nil, nil, err
 		}
-		meta, name, _ := strings.Cut(strings.TrimSuffix(shown, "\n"), "\t")
-		subs = append(subs, dirtySubmodule{name: name, commit: strings.Fields(meta)[1]})
+		_, name, ok := strings.Cut(strings.TrimSuffix(shown, "\n"), "\t")
+		if !ok {
+			return nil, nil, fmt.Errorf("the index of %s changed while it was read: %s is gone from it", repo.Top, path)
+		}
+		subs = append(subs, dirtySubmodule{name: name, commit: commit})
 		if i := slices.IndexFunc(paths, func(p DirtyPath) bool { return p.Path == path }); i < 0 {
 			paths = append(paths, DirtyPath{Code: " M", Path: path})
 		} else if paths[i].Code[1] == ' ' {
@@ -363,7 +369,7 @@ func dirtyPaths(ctx context.Context, repo *safegit.View) (paths []DirtyPath, sub
 }
 
 // dirtySubmodule is a submodule whose own files changed: its path as git
-// prints it, quoted when it must be, and the commit the index has of it.
+// prints it, quoted when it must be, and the commit checked out in it.
 type dirtySubmodule struct{ name, commit string }
 
 // withDirtySubmodules is diff, made without a look inside the submodules,
@@ -403,24 +409,33 @@ func withDirtySubmodules(diff string, subs []dirtySubmodule) (marked string, mor
 }
 
 // submoduleDirty reports whether the submodule checked out at dir has
-// changed or untracked files; one that is not checked out has none.
-func submoduleDirty(ctx context.Context, dir string) (bool, error) {
+// changed or untracked files, and at which commit it is. One that is not
+// checked out, or has no commit, is not dirty, as git sees it.
+func submoduleDirty(ctx context.Context, dir string) (dirty bool, commit string, err error) {
 	if _, err := os.Lstat(filepath.Join(dir, ".git")); err != nil {
-		return false, nil
+		return false, "", nil
 	}
 	sub, err := safegit.Open(ctx, dir)
 	if errors.Is(err, safegit.ErrNoWorkTree) && ctx.Err() == nil {
-		return false, nil
+		return false, "", nil
 	}
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	defer sub.Close()
 	if sub.Top != dir {
-		return false, nil
+		return false, "", nil
 	}
-	dirty, _, err := dirtyPaths(ctx, sub)
-	return len(dirty) > 0, err
+	head, err := readGit(ctx, sub, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+	var ee *exec.ExitError
+	if errors.As(err, &ee) && ee.ExitCode() == 1 {
+		return false, "", nil
+	}
+	if err != nil {
+		return false, "", err
+	}
+	paths, _, err := dirtyPaths(ctx, sub)
+	return len(paths) > 0, strings.TrimSpace(head), err
 }
 
 // parsePorcelainZ reads git status --porcelain=v1 -z: "XY path\0", and for

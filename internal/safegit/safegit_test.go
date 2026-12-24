@@ -312,6 +312,47 @@ func TestABareViewWritesTheRepositorysRefsAndRunsNoHook(t *testing.T) {
 	}
 }
 
+// A bare repository told to log its refs gets its first reflog from a View,
+// where the repository keeps them; one not told to gets none.
+func TestABareViewLogsRefsAsTheRepositoryDoes(t *testing.T) {
+	for _, value := range []string{"true", "always", "false", ""} {
+		t.Run("logAllRefUpdates="+value, func(t *testing.T) {
+			userConfig(t, "")
+			src := newRepo(t)
+			one, two := strings.TrimSpace(plain(t, src, "rev-parse", "HEAD~1")), strings.TrimSpace(plain(t, src, "rev-parse", "HEAD"))
+			bare := filepath.Join(t.TempDir(), "r.git")
+			plain(t, t.TempDir(), "init", "-q", "--bare", "--shared=group", bare)
+			plain(t, src, "push", "-q", bare, one+":refs/heads/main", two+":refs/heads/two")
+			if value != "" {
+				plain(t, bare, "config", "core.logAllRefUpdates", value)
+			}
+			logs := filepath.Join(bare, "logs")
+			if _, err := os.Stat(logs); err == nil {
+				t.Fatal("setup: the repository has reflogs already")
+			}
+			v, err := OpenBare(context.Background(), bare)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, err := v.Command(context.Background(), "update-ref", "refs/heads/main", two, one).CombinedOutput()
+			v.Close()
+			if err != nil {
+				t.Fatalf("%v: %s", err, out)
+			}
+			_, err = os.Stat(logs)
+			if value == "false" || value == "" {
+				if err == nil {
+					t.Error("a reflog directory was made for a repository that keeps none")
+				}
+				return
+			}
+			if got := plain(t, bare, "reflog", "show", "--format=%H", "refs/heads/main"); got != two+"\n" {
+				t.Errorf("reflog %q, want %s", got, two)
+			}
+		})
+	}
+}
+
 // Whether config.worktree counts is git's own reading of the setting, and a
 // setting git reads under another name than it seems is not kept.
 func TestAViewReadsSettingsAsGitDoes(t *testing.T) {

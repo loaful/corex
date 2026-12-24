@@ -167,12 +167,54 @@ func testDirtySubmodule(t *testing.T, name string) {
 	if !exists(ran) {
 		t.Fatal("setup: plain git does not run the filter either")
 	}
+	// Another commit staged, the first checked out again.
+	one := diffGit(t, sub, "rev-parse", "HEAD")
+	two := diffGit(t, sub, "commit-tree", "-p", one, "-m", "staged", "HEAD^{tree}")
+	diffGit(t, dir, "update-index", "--cacheinfo", "160000,"+two+","+name)
+	d = readWorktreeDiff(ctx, a, true, DiffPatchByDefault)
+	if d.Error != "" || !strings.Contains(d.Patch, "+Subproject commit "+one+"-dirty") {
+		t.Errorf("a submodule staged at another commit: %+v", d)
+	}
+	if want := rawGit(t, dir, "diff", "--default-prefix", base); d.Patch != want || d.Stat.Files != 1 {
+		t.Errorf("patch, %d files:\n%s\nplain git:\n%s", d.Stat.Files, d.Patch, want)
+	}
+	diffGit(t, dir, "reset", "-q")
+
 	diffGit(t, sub, "commit", "-q", "--allow-empty", "-m", "two")
 	d = readWorktreeDiff(ctx, a, true, DiffPatchByDefault)
 	if d.Error != "" || !strings.Contains(d.Patch, "-dirty\n") {
 		t.Errorf("a submodule at another commit, its files changed: %+v", d)
 	}
 	asGit(d)
+}
+
+// A submodule that leaves the index between the two reads of it is told as
+// the change it is.
+func TestASubmoduleGoneWhileReadIsAnError(t *testing.T) {
+	src, dir := t.TempDir(), physical(t, t.TempDir())
+	for _, r := range []string{src, dir} {
+		diffGit(t, r, "init", "-q")
+	}
+	diffGit(t, src, "commit", "-q", "--allow-empty", "-m", "one")
+	diffGit(t, dir, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", src, "sub")
+	diffGit(t, dir, "commit", "-q", "-m", "sub")
+	base := diffGit(t, dir, "rev-parse", "HEAD")
+	if err := os.WriteFile(filepath.Join(dir, "sub", "new.txt"), []byte("x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	wrapper := "#!/bin/sh\ncase \"$*\" in *'ls-files --full-name --stage -- '*) exit 0 ;; esac\nexec '" + git + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(wrapper), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if st := WorktreeStatusOf(context.Background(), dir, base); !strings.Contains(st.Error, "changed while it was read") {
+		t.Errorf("status %+v, want the change told", st)
+	}
 }
 
 // rawGit is plain git's output, byte for byte.

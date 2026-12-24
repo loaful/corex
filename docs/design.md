@@ -3123,7 +3123,7 @@ is the only place the adapter starts git, in two forms:
   (`hook.<name>.command`, which `core.hooksPath` does not turn off) is the
   repository's to invent, so no list of overrides is
   complete; git is instead given a private common directory
-  (`GIT_COMMON_DIR`) that links the real objects, refs, reflogs, and
+  (`GIT_COMMON_DIR`) that links the real objects, refs, and
   `info/exclude` and `info/attributes`, with a copy of only the settings that
   describe data (`describesData`: object format, line endings, sparse
   checkout, remote URLs). The repository's configuration is never read, so

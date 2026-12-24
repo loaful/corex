@@ -194,23 +194,43 @@ func Open(ctx context.Context, dir string) (*View, error) {
 	if err != nil {
 		return nil, err
 	}
-	return view(ctx, &View{Top: r.top, dir: dir, gitDir: r.gitDir}, r.common, "")
+	return view(ctx, &View{Top: r.top, dir: dir, gitDir: r.gitDir}, r.common)
 }
 
 // OpenBare makes a View of the bare repository gitDir, whose refs it can
 // write: a ref is locked and changed where it is.
 func OpenBare(ctx context.Context, gitDir string) (*View, error) {
-	return view(ctx, &View{gitDir: gitDir}, gitDir, "[core]\n\tbare = true\n")
+	v, err := view(ctx, &View{gitDir: gitDir}, gitDir)
+	if err != nil {
+		return nil, err
+	}
+	if err := v.logAsBare(ctx); err != nil {
+		v.Close()
+		return nil, fmt.Errorf("read the repository %s: %w", gitDir, err)
+	}
+	return v, nil
 }
 
-// view fills v, whose repository's common directory is common; more is
-// configuration the repository does not choose.
-func view(ctx context.Context, v *View, common, more string) (*View, error) {
+// logAsBare has git log the refs v writes as in a bare repository, none
+// unless told to: given a common directory, git does not tell that the
+// repository is bare.
+func (v *View) logAsBare(ctx context.Context) error {
+	const name = "core.logAllRefUpdates"
+	_, err := output(v.Command(ctx, "config", "--get", name))
+	var ee *exec.ExitError
+	if errors.As(err, &ee) && ee.ExitCode() == 1 {
+		_, err = output(v.Command(ctx, "config", "--file", filepath.Join(v.common, "config"), name, "false"))
+	}
+	return err
+}
+
+// view fills v, whose repository's common directory is common.
+func view(ctx context.Context, v *View, common string) (*View, error) {
 	var err error
 	if v.common, err = os.MkdirTemp("", "corex-git-"); err != nil {
 		return nil, err
 	}
-	if err := v.fill(ctx, common, more); err != nil {
+	if err := v.fill(ctx, common); err != nil {
 		v.Close()
 		return nil, fmt.Errorf("read the repository %s: %w", v.gitDir, err)
 	}
@@ -223,16 +243,11 @@ func view(ctx context.Context, v *View, common, more string) (*View, error) {
 // them.
 var shared = []string{"objects", "refs", "packed-refs", "reftable", "shallow", "info/attributes", "info/exclude"}
 
-func (v *View) fill(ctx context.Context, common, more string) error {
+func (v *View) fill(ctx context.Context, common string) error {
 	if err := os.Mkdir(filepath.Join(v.common, "info"), 0o700); err != nil {
 		return err
 	}
-	names := shared
-	// Git cannot make a directory through a link that leads nowhere.
-	if _, err := os.Stat(filepath.Join(common, "logs")); err == nil {
-		names = append(slices.Clone(shared), "logs")
-	}
-	for _, name := range names {
+	for _, name := range shared {
 		if err := os.Symlink(filepath.Join(common, name), filepath.Join(v.common, name)); err != nil {
 			return err
 		}
@@ -253,7 +268,6 @@ func (v *View) fill(ctx context.Context, common, more string) error {
 		settings = append(settings, own...)
 	}
 	var b strings.Builder
-	b.WriteString(more)
 	for _, s := range settings {
 		if s.kept() {
 			s.write(&b)
