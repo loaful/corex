@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/safegit"
 	"github.com/loaful/corex/internal/store"
 )
 
@@ -206,6 +207,16 @@ func TestEpicDiffReadsOnlyASlotItsEpicStillHolds(t *testing.T) {
 	}
 }
 
+func viewOf(t *testing.T, dir string) *safegit.View {
+	t.Helper()
+	v, err := safegit.Open(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(v.Close)
+	return v
+}
+
 // The unpushed count is every commit, not the listed ones (review S2-3).
 func TestUnpushedCountsEveryCommit(t *testing.T) {
 	dir := t.TempDir()
@@ -215,7 +226,7 @@ func TestUnpushedCountsEveryCommit(t *testing.T) {
 	for i := range diffListMax + 5 {
 		diffGit(t, dir, "commit", "-q", "--allow-empty", "-m", "c"+strconv.Itoa(i))
 	}
-	list, total, err := unpushedCommits(context.Background(), dir, base)
+	list, total, err := unpushedCommits(context.Background(), viewOf(t, dir), base)
 	if err != nil || total != diffListMax+5 || len(list) != diffListMax+1 {
 		t.Fatalf("unpushed: %d listed, %d in all, %v", len(list), total, err)
 	}
@@ -247,7 +258,7 @@ func TestEpicDiffNeverFetchesIntoAPartialClone(t *testing.T) {
 		return m
 	}
 	before := packs()
-	if _, err := worktreeStat(context.Background(), clone, base); err == nil {
+	if _, err := worktreeStat(context.Background(), viewOf(t, clone), base, nil); err == nil {
 		t.Error("the stat against a base whose blob is missing answered")
 	}
 	if after := packs(); !slices.Equal(before, after) {

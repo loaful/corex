@@ -5,13 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/loaful/corex/internal/safegit"
 )
 
 type bareFixture struct {
@@ -46,9 +47,7 @@ func newBareFixture(t *testing.T) *bareFixture {
 func mustGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	full := append([]string{"-C", dir, "-c", "user.name=tester", "-c", "user.email=tester@example.com"}, args...)
-	cmd := exec.Command("git", full...)
-	cmd.Env = gitCleanEnv()
-	out, err := cmd.CombinedOutput()
+	out, err := safegit.Command(context.Background(), full...).CombinedOutput()
 	if err != nil {
 		t.Fatalf("git %s failed: %v\n%s", strings.Join(args, " "), err, string(out))
 	}
@@ -57,9 +56,7 @@ func mustGit(t *testing.T, dir string, args ...string) string {
 
 func remoteRefOrEmpty(t *testing.T, bareRepo, ref string) string {
 	t.Helper()
-	cmd := exec.Command("git", "--no-replace-objects", "--git-dir", bareRepo, "rev-parse", "-q", "--verify", ref)
-	cmd.Env = gitCleanEnv()
-	out, err := cmd.Output()
+	out, err := safegit.Command(context.Background(), "--git-dir", bareRepo, "rev-parse", "-q", "--verify", ref).Output()
 	if err != nil {
 		return ""
 	}
