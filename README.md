@@ -255,6 +255,8 @@ true` takes `--input @FILE|-|<json>`, its arguments as one JSON object. One valu
 of a call may read stdin (`-`); a second is a usage error (exit 2). Not
 every command that changes state has either: `mail drain` and `agent title`
 take neither flag, and refuse it as `usage` (exit 2).
+`--json`, `--text`, and `--help` may stand before, between, or after a command's
+words (`corex --json epic list`).
 
 Wherever a command takes a session (`epic close <session>`, `--session`), it
 takes the full `session:<uuid>`, a unique prefix of it with or without the

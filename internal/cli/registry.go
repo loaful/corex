@@ -179,9 +179,7 @@ func (r *Registry) Finish() error {
 	return nil
 }
 
-func isReservedFlag(name string) bool {
-	return name == "json" || name == "text" || name == "help" || name == "yes"
-}
+func isReservedFlag(name string) bool { return name == "yes" || isGlobal("--"+name) }
 
 // Find is the command whose path is words.
 func (r *Registry) Find(words ...string) *Command {
@@ -211,11 +209,18 @@ type Globals struct {
 	JSON, Text, Help bool
 }
 
+// globalFlags are the words that set Globals. None takes a value, so one
+// may stand before, between, or after a command's words: routing, parsing,
+// and the completion scripts all step over them.
+var globalFlags = []string{"--help", "-h", "--json", "--text"}
+
+func isGlobal(word string) bool { return slices.Contains(globalFlags, word) }
+
 // ScanGlobals finds --json, --text, and --help (or -h) where a flag
 // stands, before "--": the value of a flag that takes one is that value,
 // never a global (mail send --body --help sends "--help").
 func (r *Registry) ScanGlobals(args []string) Globals {
-	cmd, _ := r.resolve(args)
+	cmd := r.route(args).cmd
 	var g Globals
 	for i := 0; i < len(args); i++ {
 		switch a := args[i]; {
@@ -236,22 +241,37 @@ func (r *Registry) ScanGlobals(args []string) Globals {
 	return g
 }
 
-// resolve is the longest declared command the leading words of args name,
-// and how many words it takes.
-func (r *Registry) resolve(args []string) (*Command, int) {
+// route is what an invocation's leading words name, with the global flags
+// among them stepped over: `corex --json epic --text list` leads with epic
+// and list. Any other flag ends the leading words.
+type route struct {
+	words []string // the leading words
+	cmd   *Command // the longest command they name; nil for none
+	// rest is what follows: with a command, its arguments and flags (every
+	// word after its last one); with none, what the leading words ended at.
+	rest []string
+}
+
+func (r *Registry) route(args []string) route {
 	var words []string
-	for _, a := range args {
+	var after []int // after[i] is where args go on past words[i]
+	end := len(args)
+	for i, a := range args {
+		if isGlobal(a) {
+			continue
+		}
 		if strings.HasPrefix(a, "-") {
+			end = i
 			break
 		}
-		words = append(words, a)
+		words, after = append(words, a), append(after, i+1)
 	}
-	for i := len(words); i > 0; i-- {
-		if c := r.Find(words[:i]...); c != nil {
-			return c, i
+	for n := len(words); n > 0; n-- {
+		if c := r.Find(words[:n]...); c != nil {
+			return route{words: words, cmd: c, rest: args[after[n-1]:]}
 		}
 	}
-	return nil, 0
+	return route{words: words, rest: args[end:]}
 }
 
 // Printer is the printer for args, before the command runs.
@@ -271,43 +291,26 @@ func (r *Registry) Execute(ctx *Ctx, args []string) int {
 	if v, ok := versionFlag(args); ok && r.Find("version") != nil {
 		args = v
 	}
-	var words []string
-	for _, a := range args {
-		if strings.HasPrefix(a, "-") {
-			break
-		}
-		words = append(words, a)
-	}
-	cmd, n := r.resolve(args)
+	to := r.route(args)
+	cmd, rest := to.cmd, to.rest
 	if cmd == nil {
 		// The longest group the leading words name.
-		k := 0
-		for i := len(words); i >= 0; i-- {
-			if r.isGroup(words[:i]) {
-				k = i
-				break
-			}
+		k := len(to.words)
+		for !r.isGroup(to.words[:k]) {
+			k--
 		}
-		group := words[:k]
+		group := to.words[:k]
 		p.Verb = strings.Join(group, " ")
 		if g.Help {
 			return r.emitHelp(p, r.groupHelp(group))
 		}
-		if len(words) > k {
-			return p.Fail(r.unknownWord(group, words[k]))
+		if len(to.words) > k {
+			return p.Fail(r.unknownWord(group, to.words[k]))
 		}
-		bare := true
-		for _, a := range args[len(words):] {
-			if a == "--json" || a == "--text" {
-				continue
-			}
-			if strings.HasPrefix(a, "-") {
-				return p.Fail(r.unknownGroupFlag(group, a))
-			}
-			bare = false
-			break
+		if len(rest) > 0 {
+			return p.Fail(r.unknownGroupFlag(group, rest[0]))
 		}
-		if p.Mode == out.Human && bare {
+		if p.Mode == out.Human {
 			// A person who types a bare noun (or nothing) wants its verbs.
 			return r.emitHelp(p, r.groupHelp(group))
 		}
@@ -324,15 +327,15 @@ func (r *Registry) Execute(ctx *Ctx, args []string) int {
 	if g.Help {
 		return r.emitHelp(p, r.commandHelp(cmd))
 	}
-	in, err := cmd.parse(args[n:])
+	in, err := cmd.parse(rest)
 	if err != nil {
-		if hasNoCommandArgs(args[n:]) {
+		if !slices.ContainsFunc(rest, func(w string) bool { return !isGlobal(w) }) {
 			if subs := r.subcommandNames(cmd.Path); len(subs) > 0 {
 				return p.Fail(Usage(cmd, "corex %s takes a subcommand (%s) or %s",
 					cmd.Name(), strings.Join(subs, ", "), cmd.Signature()))
 			}
 		}
-		return p.Fail(r.childHint(cmd, args[n:], asFault(err)))
+		return p.Fail(r.childHint(cmd, rest, asFault(err)))
 	}
 	switch cmd.Guard {
 	case GuardHuman:
@@ -384,7 +387,7 @@ func (r *Registry) Execute(ctx *Ctx, args []string) int {
 	if err := r.resolveRefs(ctx, cmd, in); err != nil {
 		// A word that names no session may be a mistyped verb (epic amend
 		// aprove).
-		return p.Fail(r.childHint(cmd, args[n:], r.classify(err)))
+		return p.Fail(r.childHint(cmd, rest, r.classify(err)))
 	}
 	res, err := cmd.Run(ctx, in)
 	return r.emit(ctx, cmd, in, res, err)
@@ -591,8 +594,7 @@ func (c *Command) parse(words []string) (Input, error) {
 			pos = append(pos, w)
 			continue
 		}
-		switch w {
-		case "--json", "--text", "--help", "-h":
+		if isGlobal(w) {
 			continue
 		}
 		if !strings.HasPrefix(w, "--") {
@@ -1198,18 +1200,6 @@ func Visible(s string) string { return out.Visible(s) }
 func groupUsage(group []string, format string, a ...any) *fault.Error {
 	help := strings.Join(append(append([]string{"corex"}, group...), "--help"), " ")
 	return fault.New(fault.Usage, format, a...).WithHint("run `" + help + "`; `corex schema` describes every command").WithNext(help)
-}
-
-func hasNoCommandArgs(words []string) bool {
-	for _, w := range words {
-		switch w {
-		case "--json", "--text":
-			continue
-		default:
-			return false
-		}
-	}
-	return true
 }
 
 func (r *Registry) subcommandNames(path []string) []string {

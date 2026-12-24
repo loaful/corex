@@ -124,11 +124,12 @@ func (r *Registry) unknownGroupFlag(group []string, flag string) *fault.Error {
 // c that its first word may have meant (corex epic amend aprove: approve),
 // keeping err's code.
 func (r *Registry) childHint(c *Command, rest []string, err *fault.Error) *fault.Error {
-	if len(rest) == 0 || strings.HasPrefix(rest[0], "-") {
+	i := slices.IndexFunc(rest, func(w string) bool { return !isGlobal(w) })
+	if i < 0 || strings.HasPrefix(rest[i], "-") {
 		return err
 	}
 	var full []string
-	for _, s := range suggest(rest[0], r.subcommandNames(c.Path)) {
+	for _, s := range suggest(rest[i], r.subcommandNames(c.Path)) {
 		full = append(full, "corex "+c.Name()+" "+s)
 	}
 	return didYouMean(err, full)
@@ -169,17 +170,12 @@ func (r *Registry) HelpFor(words []string) (Help, error) {
 }
 
 // versionFlag reports whether args ask for the version the way most CLIs
-// take it: --version or -V before any command word (after --json or
-// --text, which pick the mode), and returns the args for `version`.
+// take it: --version or -V before any command word (global flags may come
+// first), and returns the args for `version`.
 func versionFlag(args []string) ([]string, bool) {
-	for i, a := range args {
-		switch a {
-		case "--json", "--text":
-			continue
-		case "--version", "-V":
-			return append(append([]string{"version"}, args[:i]...), args[i+1:]...), true
-		}
+	i := slices.IndexFunc(args, func(w string) bool { return !isGlobal(w) })
+	if i < 0 || args[i] != "--version" && args[i] != "-V" {
 		return args, false
 	}
-	return args, false
+	return slices.Concat([]string{"version"}, args[:i], args[i+1:]), true
 }
