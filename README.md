@@ -241,8 +241,9 @@ true` takes `--dry-run`, which runs every check and resolves the target,
 then writes, sends, and launches nothing (a Codex hook check still starts
 Codex's app-server to ask it, as described for Codex above). A preview needs
 no named confirmation or `--op-id`, and names what the command would change:
-`epic close --dry-run` lists under `would` the agents it would park, the links
-it would remove, and the worktree slot it would release (also for an Epic
+`epic close --dry-run` refuses what the close would, and lists under `would` the
+agents it would park, the links it would remove, and the worktree slot it would
+release, with how that would go in `slot_release` (also for an Epic
 closed already, whose close still releases it); `agent collect
 --dry-run` the agents it would park, finish, or forget, the reservations it
 would drop, and outside Rex the roster handles it would try to retire and the
@@ -550,7 +551,13 @@ Hub or session; another Operator closes any Epic the records know (`--hub DIR`
 narrows it to one Hub's), never a Hub's session. Unless `--force`, it refuses
 one whose agents are still working, waiting on a dialog, report no state, or
 hold unread mail that would wake them (non-urgent `--notify passive` mail, a
-closing status or a `done` reply, never does, and stays unread). Nothing closes an Epic on its own, and a session you started
+closing status or a `done` reply, never does, and stays unread). Unless
+`--force` it also asks git-slot, before it ends anything, for a dry run of the
+worktree's release, and refuses (exit 5) when git-slot would keep the slot
+(`worktree_dirty`, `worktree_unpushed_commits`, or `worktree_<its code>`) or
+gives no answer (`worktree_unchecked`), while the lead can still commit and
+push; work squash-merged on the last fetched origin counts as delivered.
+Forced, it closes and the slot stays as it is, listed. Nothing closes an Epic on its own, and a session you started
 yourself is yours to close.
 
 Both commands take `--op-id ID` (at most 256 bytes, no control characters),
