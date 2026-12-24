@@ -1,12 +1,15 @@
 package main
 
 import (
+	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/loaful/corex/internal/cli"
+	"github.com/loaful/corex/internal/out"
 )
 
 // Only one value of an invocation can read stdin: for every command, each
@@ -50,8 +53,14 @@ func TestTwoStdinReadersAreRefused(t *testing.T) {
 					}
 				}
 				args = append(kept, drop+"-")
-				r := invoke(t, "the only text", args...)
+				var o, e bytes.Buffer
+				in := &countingReader{}
+				r := result{code: run(args, out.Streams{Stdout: &o, Stderr: &e}, os.Getenv, in)}
+				r.stdout, r.stderr = o.String(), e.String()
 				env := decode(t, args, r)
+				if in.reads > 0 {
+					t.Errorf("%q read stdin", args)
+				}
 				if r.code != 2 || env.code() != "usage" || !strings.Contains(env.Error.Message, x.name) || !strings.Contains(env.Error.Message, y.name) || !strings.Contains(env.Error.Message, "stdin") {
 					t.Errorf("%q: exit %d %+v, want 2 usage naming %s and %s", args, r.code, env.Error, x.name, y.name)
 				}
@@ -62,6 +71,9 @@ func TestTwoStdinReadersAreRefused(t *testing.T) {
 		if !pairs[want] {
 			t.Errorf("%s was not tried: %v", want, pairs)
 		}
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Error("a refused call ran rex or amq")
 	}
 	// What --input sets counts with --input itself.
 	asTheUser(t)
@@ -74,4 +86,12 @@ func TestTwoStdinReadersAreRefused(t *testing.T) {
 	if env := decode(t, nil, r); env.code() == "usage" || env.code() == "invalid_input" {
 		t.Errorf("one reader: exit %d %+v", r.code, env.Error)
 	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Errorf("one reader never got as far as rex, so the marker proves nothing: %+v", r)
+	}
 }
+
+// countingReader is a stdin that counts its reads.
+type countingReader struct{ reads int }
+
+func (r *countingReader) Read([]byte) (int, error) { r.reads++; return 0, io.EOF }

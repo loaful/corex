@@ -473,16 +473,18 @@ type ConsultEntry struct {
 	ClosedAt time.Time   `json:"closed_at,omitzero"`
 }
 
-// ListConsults lists the consults of op's Hub: open ones, and with closed
-// also the ended ones.
-func (e Env) ListConsults(ctx context.Context, rd Reader, hubFlag string, closed bool) ([]ConsultEntry, error) {
+// ListConsults lists the consults of rd's Hub: open ones, and with closed
+// also the ended ones. of names whose they are (the Hub, or rd's session),
+// however hubFlag or the default chose it: a page cursor is good for that
+// listing alone.
+func (e Env) ListConsults(ctx context.Context, rd Reader, hubFlag string, closed bool) (list []ConsultEntry, of string, err error) {
 	scope, err := e.consultScopeOf(ctx, rd, hubFlag)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	rs, err := e.Store.Consults()
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	out := []ConsultEntry{}
 	for _, r := range rs {
@@ -496,7 +498,10 @@ func (e Env) ListConsults(ctx context.Context, rd Reader, hubFlag string, closed
 		out = append(out, ConsultEntry{Name: r.Name, Receipt: r.ID, Block: r.Block, Window: r.Window, Session: r.SessionID, Handle: r.Handle, Owner: r.Opener,
 			Harness: r.Harness, Cwd: r.Cwd, Status: st, OpID: r.OpID, OpenedAt: r.OpenedAt, ClosedAt: r.ClosedAt})
 	}
-	return out, nil
+	if scope.hub == "" {
+		return out, scope.session, nil
+	}
+	return out, string(scope.hub), nil
 }
 
 // consultScope is whose consults a Reader reads and an Operator closes: those of a

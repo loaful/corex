@@ -59,12 +59,12 @@ func consultList(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	env = onServer(env, c, rd.Loc.Server)
 	ctx, cancel := within(c, 30*time.Second)
 	defer cancel()
-	hub, closed := in.Str("hub"), in.Bool("include-closed")
-	entries, err := env.ListConsults(ctx, rd, hub, closed)
+	closed := in.Bool("include-closed")
+	entries, of, err := env.ListConsults(ctx, rd, in.Str("hub"), closed)
 	if err != nil {
 		return cli.Result{}, err
 	}
-	page, err := cli.Page(entries, in, fmt.Sprintf("consult list|%s|closed=%v", hub, closed))
+	page, err := cli.Page(entries, in, fmt.Sprintf("consult list|%s|closed=%v", of, closed))
 	if err != nil {
 		return cli.Result{}, err
 	}

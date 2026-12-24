@@ -83,7 +83,8 @@ func TestBackgroundJobReadsAsTheUserAndChangesNothing(t *testing.T) {
 			if err != nil {
 				return nil, err
 			}
-			return e.ListConsults(ctx, rd, hub, true)
+			list, _, err := e.ListConsults(ctx, rd, hub, true)
+			return list, err
 		},
 	} {
 		want, err := read(userEnv)
