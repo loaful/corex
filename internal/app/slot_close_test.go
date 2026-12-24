@@ -452,10 +452,12 @@ func TestACloseCountsWhatItsWorktreeHolds(t *testing.T) {
 	}
 }
 
-// A close that ended the session and died finishes on its retry, with or
-// without its op id, whatever its worktree holds by then: no agent is left
-// to settle it.
-func TestAFencedCloseFinishesOverItsWorktree(t *testing.T) {
+// A close that began and did not finish is no pass over its worktree: when
+// its kill failed, the Epic still runs, and a retry, with or without its op
+// id, is refused as a first close is, previewed or not. Once the session is
+// really gone the retry finishes, whatever the worktree holds by then: no
+// agent is left to settle it.
+func TestARetriedCloseFinishesOverItsWorktreeOnlyOnceTheSessionIsGone(t *testing.T) {
 	for _, opID := range []string{"", "op-close"} {
 		t.Run("op="+opID, func(t *testing.T) {
 			e, stub, session, _ := openedWithSlot(t)
@@ -464,11 +466,98 @@ func TestAFencedCloseFinishesOverItsWorktree(t *testing.T) {
 			if _, _, err := closeOf(t, e, session, opID); err == nil {
 				t.Fatal("the close finished despite its kill failing")
 			}
+			if _, fenced, err := e.Store.ClosingOf(session); !fenced || err != nil {
+				t.Fatalf("the close left no fence: %v", err)
+			}
 			term.killErr = nil
 			stub.set(func(s *stubState) { s.Plan, s.Park = "refuse:dirty", "refuse:dirty" })
-			if res, slot, err := closeOf(t, e, session, opID); err != nil || res["lifecycle_state"] != "closed" || slot == nil || slot["state"] != "kept" {
-				t.Fatalf("the retry: %v %v", res, err)
+			r := CloseRequest{Session: session, Asked: "close it", OpID: opID}
+			for _, dry := range []bool{true, false} {
+				r.DryRun = dry
+				if _, _, err := closeWith(t, e, r); !hasReason(err, "worktree_dirty") || len(term.killed) != 0 {
+					t.Fatalf("the retry with the Epic running (dry run %v): %v, killed %v", dry, err, term.killed)
+				}
+			}
+			if err := term.KillSession(context.Background(), session); err != nil {
+				t.Fatal(err)
+			}
+			for _, dry := range []bool{true, false} {
+				r.DryRun = dry
+				res, slot, err := closeWith(t, e, r)
+				if err != nil || !dry && (res["lifecycle_state"] != "closed" || slot == nil || slot["state"] != "kept") {
+					t.Fatalf("the retry with the session gone (dry run %v): %v %v", dry, res, err)
+				}
 			}
 		})
+	}
+}
+
+// A keyed close whose retry its worktree refuses is not stuck: --force, under
+// an op id of its own, closes the Epic, and the first op id then answers
+// with that close.
+func TestARefusedRetryIsForcedUnderItsOwnOpID(t *testing.T) {
+	e, stub, session, _ := openedWithSlot(t)
+	term := e.Rex.(*fakeTerm)
+	term.killErr = errors.New("rex went away mid-kill")
+	if _, _, err := closeOf(t, e, session, "op-1"); err == nil {
+		t.Fatal("the close finished despite its kill failing")
+	}
+	term.killErr = nil
+	stub.set(func(s *stubState) { s.Plan, s.Park = "refuse:dirty", "refuse:dirty" })
+	if _, _, err := closeOf(t, e, session, "op-1"); !hasReason(err, "worktree_dirty") {
+		t.Fatalf("the retry: %v", err)
+	}
+	if res, _, err := closeWith(t, e, CloseRequest{Session: session, Asked: "close it", OpID: "op-2", Force: true}); err != nil || res["lifecycle_state"] != "closed" {
+		t.Fatalf("the forced close: %v %v", res, err)
+	}
+	if res, _, err := closeOf(t, e, session, "op-1"); err != nil || res["lifecycle_state"] != "closed" || res["replayed"] != true {
+		t.Fatalf("the first op id, replayed: %v %v", res, err)
+	}
+}
+
+// A close already done answers its retry from its tombstone, whatever became
+// of the slot records since, and asks git-slot nothing. A close not done
+// that cannot read them is refused as one git-slot does not answer.
+func TestAnUnreadableSlotRecordStopsOnlyACloseNotDone(t *testing.T) {
+	e, stub, session, _ := openedWithSlot(t)
+	bad := e.Store.SlotAcquisitionPath("anon-bad")
+	if err := os.WriteFile(bad, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := closeOf(t, e, session, "op-close"); !hasReason(err, "worktree_unchecked") || !strings.Contains(err.Error(), "anon-bad") {
+		t.Fatalf("a close over an unreadable record: %v", err)
+	}
+	if err := os.Remove(bad); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := closeOf(t, e, session, "op-close"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bad, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	asked := len(stub.calls())
+	for _, opID := range []string{"op-close", "", "op-other"} {
+		if res, _, err := closeOf(t, e, session, opID); err != nil || res["lifecycle_state"] != "closed" {
+			t.Fatalf("a close already done, asked again with op id %q: %v %v", opID, res, err)
+		}
+	}
+	if n := len(stub.calls()); n != asked {
+		t.Fatalf("git-slot was asked %q", stub.calls()[asked:])
+	}
+}
+
+// git-slot is asked nothing of an Epic the caller may not close.
+func TestAnUnauthorizedCloseAsksGitSlotNothing(t *testing.T) {
+	e, stub, session, _ := openedWithSlot(t)
+	asked := len(stub.calls())
+	for _, dry := range []bool{true, false} {
+		_, _, err := closeWith(t, e, CloseRequest{Session: session, Hub: physical(t, t.TempDir()), Asked: "close it", DryRun: dry})
+		if f, ok := fault.As(err); !ok || f.Code != fault.PermissionDenied {
+			t.Fatalf("a close through another Hub (dry run %v): %v", dry, err)
+		}
+	}
+	if n := len(stub.calls()); n != asked {
+		t.Fatalf("git-slot was asked %q", stub.calls()[asked:])
 	}
 }

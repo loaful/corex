@@ -252,30 +252,71 @@ func heldWork(ctx context.Context, a store.SlotAcquisition) *WorktreeStatus {
 // slotCheck is the worktree slot a close of its Epic would release, as it
 // stands before the close (slot, nil for none), and how git-slot says the
 // release would go (release, nil when no lease proves the slot is the
-// Epic's, so none would be asked for).
+// Epic's, so none would be asked for). asked is false when nothing was
+// looked at: the zero slotCheck says nothing of the worktree.
 type slotCheck struct {
+	asked   bool
 	acq     store.SlotAcquisition
 	slot    *EpicSlot
 	release *SlotForecast
 }
 
+// checkWorktree is the slotCheck a close r for c decides by, made before
+// the lifecycle locks: git-slot's answer is waited for, and every hook on
+// the host needs those. It asks git-slot only of an Epic the records say c
+// may close (closeTarget, or its own op or tombstone), and only for what
+// uses the answer: an unforced close not yet finished, and any preview.
+// closeEpic decides who may close again, under the locks.
+func (e Env) checkWorktree(ctx context.Context, c closer, r CloseRequest, hash string) slotCheck {
+	if r.Force && !r.DryRun || !e.closingNow(c, r, hash) {
+		return slotCheck{}
+	}
+	return e.checkSlots(ctx, r.Session)
+}
+
+// closingNow reports whether the records let c make the close r and leave
+// its worktree to be asked about. A record that cannot be read is false: the
+// close meets the same error under its locks.
+func (e Env) closingNow(c closer, r CloseRequest, hash string) bool {
+	if r.OpID != "" {
+		op, found, err := e.Store.EpicOp(store.EpicOpClose, r.OpID)
+		if err != nil {
+			return false
+		}
+		if found {
+			_, err := e.replayHub(c, op)
+			return err == nil && opHashMatches(op, hash) && (r.DryRun || op.State != store.EpicClosed)
+		}
+	}
+	lc, ok, err := e.Store.EpicLifecycle(r.Session)
+	if err != nil {
+		return false
+	}
+	if ok && lc.State == store.EpicClosed {
+		return r.DryRun && c.owns(lc)
+	}
+	_, err = e.closeTarget(c, r.Session)
+	return err == nil
+}
+
 // checkSlots is the slotCheck of the Epic session: of its open slot, or,
 // when it has several, of one that would not be released. git-slot answers,
 // by the rules of the park the close asks for, so the check and the release
-// disagree only over what changed between them. It waits for git-slot, so
-// it runs before the lifecycle locks, which every hook on the host needs.
-func (e Env) checkSlots(ctx context.Context, session string) (slotCheck, error) {
+// disagree only over what changed between them. Slot records that cannot be
+// read are no answer.
+func (e Env) checkSlots(ctx context.Context, session string) slotCheck {
+	out := slotCheck{asked: true}
 	all, err := e.Store.SlotAcquisitions()
 	if err != nil {
-		return slotCheck{}, err
+		out.release = &SlotForecast{Outcome: store.AcqUncertain, Reason: slotNoAnswer, Detail: err.Error()}
+		return out
 	}
-	var out slotCheck
 	for _, a := range all {
 		if !e.slotOf(a, session) || !a.Open() || out.blocks() {
 			continue
 		}
 		s := e.epicSlot(a)
-		out = slotCheck{acq: a, slot: &s}
+		out.acq, out.slot, out.release = a, &s, nil
 		if a.Lease == "" {
 			continue
 		}
@@ -287,7 +328,7 @@ func (e Env) checkSlots(ctx context.Context, session string) (slotCheck, error) 
 			s.Worktree = heldWork(ctx, a)
 		}
 	}
-	return out, nil
+	return out
 }
 
 // blocks reports whether the slot is not known to be releasable: git-slot
@@ -296,17 +337,38 @@ func (c slotCheck) blocks() bool {
 	return c.release != nil && (c.release.Outcome == store.AcqKept || c.release.Outcome == store.AcqUncertain)
 }
 
-// refusal refuses the close of session over what blocks it, nil when
-// nothing does: reason is worktree_<git-slot's code>, or worktree_unchecked
-// when git-slot gave no answer, which cannot be told from work that would be
-// left behind.
-func (c slotCheck) refusal(session string) error {
-	if !c.blocks() {
+// refuseHeldWork refuses an unforced close of epic over what worktree says
+// it would leave behind, while its agents can still settle it. begun says an
+// earlier run of a close got as far as its record or its fence: once Rex
+// shows the session gone, what is left of that close is finished whatever
+// the worktree holds. A close begun is no proof of that: its kill may have
+// failed, or never been reached.
+func (e Env) refuseHeldWork(ctx context.Context, on Terminal, epic core.SessionKey, worktree slotCheck, begun bool) error {
+	refused := worktree.refusal(epic.SessionID)
+	if refused == nil || !begun {
+		return refused
+	}
+	if _, err := on.InspectSession(ctx, epic.SessionID); errors.Is(err, rex.ErrNotFound) {
 		return nil
 	}
-	force := "--force closes it anyway and leaves the worktree as it is, listed on epic list; use it only when the user says to"
-	if c.release.Reason == slotNoAnswer {
-		return refusal(fault.Conflict, "worktree_unchecked", "whether the Epic's worktree %s holds work not delivered is unknown: git-slot gave no answer (%s)", c.acq.Path, c.release.Detail).
+	return refused
+}
+
+// refusal is the refusal of a close of session over what blocks it, nil when
+// nothing does: reason is worktree_<git-slot's code>, or worktree_unchecked
+// when there was no answer, which cannot be told from work that would be
+// left behind.
+func (c slotCheck) refusal(session string) error {
+	if c.asked && !c.blocks() {
+		return nil
+	}
+	const force = "--force (with an --op-id of its own, if the close has one already) closes it anyway and leaves the worktree as it is, listed on epic list; use it only when the user says to"
+	if !c.asked || c.release.Reason == slotNoAnswer {
+		why := "the Epic's records changed while it was checked"
+		if c.asked {
+			why = c.release.Detail
+		}
+		return refusal(fault.Conflict, "worktree_unchecked", "whether the Epic's worktree holds work not delivered is unknown (%s)", why).
 			With("path", c.acq.Path).With("branch", c.acq.Branch).WithRetryable(true).WithHint(force)
 	}
 	f := refusal(fault.Conflict, "worktree_"+c.release.Reason, "git-slot would not release the Epic's worktree %s: %s", c.acq.Path, c.release.Detail).
@@ -314,7 +376,7 @@ func (c slotCheck) refusal(session string) error {
 		WithHint("commit and push what is there (its lead can, while the Epic runs); for work merged since, run `git -C " + shellQuote(c.acq.Repo) + " fetch origin`; then close it again. " + force).
 		WithNext("corex epic diff " + session)
 	if st := c.slot.Worktree; st != nil && st.Error == "" {
-		f = f.With("dirty", st.Dirty).With("unpushed", st.Unpushed)
+		f.With("dirty", st.Dirty).With("unpushed", st.Unpushed)
 	}
 	return f
 }
@@ -488,14 +550,7 @@ func (e Env) closeEpic(ctx context.Context, op Operator, r CloseRequest, settle 
 	if err != nil {
 		return res, err
 	}
-	// What the close would release is checked while everything still runs. A
-	// forced close asks nothing of it but in its preview.
-	var worktree slotCheck
-	if !r.Force || r.DryRun {
-		if worktree, err = e.checkSlots(ctx, r.Session); err != nil {
-			return res, err
-		}
-	}
+	worktree := e.checkWorktree(ctx, c, r, hash)
 	// A recorded close is looked up before the link: the run that recorded
 	// it may have removed the link before it died.
 	if r.OpID != "" {
@@ -536,15 +591,12 @@ func (e Env) closeEpic(ctx context.Context, op Operator, r CloseRequest, settle 
 				WithHint("--force closes it anyway; use it only when the user says to close it while its agents work").
 				WithNext("corex epic close " + r.Session + " --asked \"<the user's words>\" --force")
 		}
-		// A close that got as far as its fence (closing.json) passed this
-		// check, or was forced, and may have killed the session: what is left
-		// of it is finished.
-		if _, fenced, err := e.Store.ClosingOf(epic.SessionID); err != nil {
+		_, fenced, err := e.Store.ClosingOf(epic.SessionID)
+		if err != nil {
 			return res, err
-		} else if !fenced {
-			if err := worktree.refusal(epic.SessionID); err != nil {
-				return res, err
-			}
+		}
+		if err := e.refuseHeldWork(ctx, on, epic, worktree, fenced); err != nil {
+			return res, err
 		}
 	}
 	matchOp, err := e.creatingOpenForClose(ctx, on, epic)
@@ -832,20 +884,9 @@ func (e Env) replayClose(ctx context.Context, c closer, r CloseRequest, hash str
 	if !opHashMatches(op, hash) {
 		return CloseResult{OpID: opID}, true, errOpConflict(store.EpicOpClose, opID)
 	}
-	// --hub holds for a replay too: a Hub the Epic was of when its close
-	// was recorded (HubDirs, which outlive the unlink), else one it is of
-	// now by its lifecycle or links (hubAuthorizes), which is added to them
-	// before anything can unlink it.
-	addHub := false
-	if c.hubDir != "" && !c.personal() && !slices.Contains(op.HubDirs, c.hubDir) {
-		hubs, err := e.epicHubDirs(op.SessionID)
-		if err != nil {
-			return CloseResult{OpID: opID}, true, err
-		}
-		if !slices.Contains(hubs, c.hubDir) {
-			return CloseResult{OpID: opID}, true, notOfHub(op.SessionID, c.hubDir)
-		}
-		addHub = true
+	addHub, err := e.replayHub(c, op)
+	if err != nil {
+		return CloseResult{OpID: opID}, true, err
 	}
 	// The hand-back the close was pinned to (its record's) is checked again
 	// before anything of the op is written: a run that died before its
@@ -874,8 +915,19 @@ func (e Env) replayClose(ctx context.Context, c closer, r CloseRequest, hash str
 			res.Would = previewSettle(worktree)
 			return res, true, nil
 		}
-		// A close not seen through: the retry finishes it (finishClose).
-		res.Would, err = e.previewClose(c, core.SessionKey{Server: op.Server, SessionID: op.SessionID}, worktree)
+		// A close not seen through: the retry finishes it (finishClose),
+		// unless its worktree refuses it.
+		epic := core.SessionKey{Server: op.Server, SessionID: op.SessionID}
+		if !r.Force {
+			on, err := e.rexOf(op.Server)
+			if err != nil {
+				return res, true, err
+			}
+			if err := e.refuseHeldWork(ctx, on, epic, worktree, true); err != nil {
+				return CloseResult{OpID: opID}, true, err
+			}
+		}
+		res.Would, err = e.previewClose(c, epic, worktree)
 		return res, true, err
 	}
 	// The op is this caller's own close request: what it closed is settled.
@@ -917,9 +969,33 @@ func (e Env) replayClose(ctx context.Context, c closer, r CloseRequest, hash str
 	if err != nil {
 		return res, true, err
 	}
-	res, err = e.finishClose(ctx, on, core.SessionKey{Server: op.Server, SessionID: op.SessionID}, c, &op, pinOf(op))
+	epic := core.SessionKey{Server: op.Server, SessionID: op.SessionID}
+	if !r.Force {
+		if err := e.refuseHeldWork(ctx, on, epic, worktree, true); err != nil {
+			return CloseResult{OpID: opID}, true, err
+		}
+	}
+	res, err = e.finishClose(ctx, on, epic, c, &op, pinOf(op))
 	res.Replayed = true
 	return res, true, err
+}
+
+// replayHub holds a replay of op to --hub too: a Hub the Epic was of when
+// its close was recorded (HubDirs, which outlive the unlink), else one it is
+// of now by its lifecycle or links (hubAuthorizes), which is to be added to
+// them (add) before anything can unlink it.
+func (e Env) replayHub(c closer, op store.EpicOpRecord) (add bool, err error) {
+	if c.hubDir == "" || c.personal() || slices.Contains(op.HubDirs, c.hubDir) {
+		return false, nil
+	}
+	hubs, err := e.epicHubDirs(op.SessionID)
+	if err != nil {
+		return false, err
+	}
+	if !slices.Contains(hubs, c.hubDir) {
+		return false, notOfHub(op.SessionID, c.hubDir)
+	}
+	return true, nil
 }
 
 // linkTo is a link that grants caller (me, its gateway endpoint) the Epic

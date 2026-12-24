@@ -3089,10 +3089,13 @@ with none, asks the user (or the user reads it in the Hub's inbox). On those wor
    counts do not decide: they call a squash-merged commit unpushed. The dry
    run is bounded at 10 s (`forecastFor`), fetches nothing, and is asked
    before the lifecycle locks, so work that appears after it is left to the
-   park, which keeps the slot. A slot with no lease, or whose lease a
-   successor holds, is not in the way. Neither a replay of a recorded close
-   nor any retry of a fenced one (`closing.json`) is refused over it: the
-   session may be gone. `--dry-run` runs the same check and previews the
+   park, which keeps the slot. It is asked only once the records say the
+   caller may close the Epic (`checkWorktree`), and never for a close already
+   done. A slot with no lease, or whose lease a successor holds, is not in
+   the way. A close that began earlier (its op recorded, or `closing.json`
+   written) and did not finish is refused over it too while Rex still shows
+   the session, since its kill may have failed; with the session gone it
+   finishes. `--dry-run` runs the same check and previews the
    release as `would.slot_release`.
 2. Under the lifecycle lock, `rex session kill` ends the session first, so a
    kill that fails leaves every agent live with its waker; a session already
