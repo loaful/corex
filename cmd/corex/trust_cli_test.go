@@ -102,9 +102,9 @@ func TestTrustListAndRevokeCommands(t *testing.T) {
 	sameBytes(t, "trust revoke --dry-run", stores, before)
 
 	missing := filepath.Join(home, "never")
-	code, _, got := trustData(t, "trust", "revoke", filepath.Join(repo, "."), missing)
-	if code != 0 || len(got.Items) != 2 {
-		t.Fatalf("revoke: %d %+v", code, got)
+	code, env, got := trustData(t, "trust", "revoke", filepath.Join(repo, "."), missing)
+	if code != 7 || env.code() != "partial_failure" || !strings.Contains(env.Error.Message, "1 of 2 directories failed: "+missing) || len(got.Items) != 2 {
+		t.Fatalf("revoke: %d %+v %+v", code, env.Error, got)
 	}
 	if it := got.Items[0]; it.Status != "revoked" || it.Root != repo || it.Claude != "revoked" || it.Codex != "revoked" {
 		t.Errorf("revoke[0] %+v", it)

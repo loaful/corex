@@ -78,11 +78,11 @@ func (e Env) settleRecipients(ctx context.Context, rec agent, sent []string) boo
 		if !r.Live() {
 			continue
 		}
-		observed, err := e.parkIfGone(ctx, r)
+		unseen, err := e.parkIfGone(ctx, r)
 		if err != nil {
 			fmt.Fprintf(Diagnostics, "check %s, mailed by %s: %v\n", r.Handle, rec.Handle, err)
 		}
-		settled = settled && observed && err == nil
+		settled = settled && unseen == nil && err == nil
 	}
 	return settled
 }

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"slices"
 	"strconv"
 	"text/tabwriter"
 	"time"
@@ -60,8 +59,7 @@ func trustCheck(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 
 // trustGrant is the user's "yes, I trust this folder" for every harness:
 // one result per directory; a directory that fails is reported and the
-// rest go on (meta.complete=false), and when none was granted the first
-// failure is the command's. --dry-run resolves each project and writes
+// rest go on (batch.result). --dry-run resolves each project and writes
 // nothing.
 func trustGrant(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	g, err := trustGate(c)
@@ -72,13 +70,10 @@ func trustGrant(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	defer cancel()
 	items := []map[string]any{}
 	res := cli.Result{}
-	var first error
+	dirs := batch{what: "directories", total: len(in.Rest("dir"))}
 	failed := func(d string, err error) {
 		items = append(items, map[string]any{"dir": d, "status": "failed", "error": err.Error()})
-		res.Incomplete = true
-		if first == nil {
-			first = err
-		}
+		dirs.fail(d, err)
 	}
 	for _, d := range in.Rest("dir") {
 		if in.DryRun() {
@@ -99,10 +94,7 @@ func trustGrant(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		res.Warnings = appendUnlogged(res.Warnings, "granted", r.Root, r.Unlogged)
 	}
 	res.Data = map[string]any{"items": items, "total": len(items), "truncated": false, "dry_run": in.DryRun()}
-	if first != nil && !slices.ContainsFunc(items, func(it map[string]any) bool { return it["status"] != "failed" }) {
-		return res, first
-	}
-	return res, nil
+	return dirs.result(res)
 }
 
 // trustList is every grant in the book with its live state in Claude's and
@@ -144,8 +136,7 @@ func grantsText(w io.Writer, grants []trust.GrantState) error {
 
 // trustRevoke takes back corex's grant of each directory: one result per
 // directory, as trust grant reports them; a directory with no grant, or
-// whose revoke fails, is reported and the rest go on (meta.complete=false),
-// and when none was revoked the first failure is the command's. --dry-run
+// whose revoke fails, is reported and the rest go on (batch.result). --dry-run
 // reports what each store would get and writes nothing.
 func trustRevoke(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	g, err := trustGate(c)
@@ -156,7 +147,7 @@ func trustRevoke(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	defer cancel()
 	items := []map[string]any{}
 	res := cli.Result{}
-	var first error
+	dirs := batch{what: "directories", total: len(in.Rest("dir"))}
 	for _, d := range in.Rest("dir") {
 		var r trust.Revocation
 		if in.DryRun() {
@@ -167,20 +158,14 @@ func trustRevoke(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		if err != nil {
 			err = revokeFault(err)
 			items = append(items, map[string]any{"dir": d, "status": "failed", "error": err.Error()})
-			res.Incomplete = true
-			if first == nil {
-				first = err
-			}
+			dirs.fail(d, err)
 			continue
 		}
 		items = append(items, revocationItem(r, in.DryRun()))
 		res.Warnings = appendUnlogged(res.Warnings, "revoked", r.Root, r.Unlogged)
 	}
 	res.Data = map[string]any{"items": items, "total": len(items), "truncated": false, "dry_run": in.DryRun()}
-	if first != nil && !slices.ContainsFunc(items, func(it map[string]any) bool { return it["status"] != "failed" }) {
-		return res, first
-	}
-	return res, nil
+	return dirs.result(res)
 }
 
 // revokeFault names a directory with no grant as not_found (kind grant).

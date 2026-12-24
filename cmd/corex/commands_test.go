@@ -639,8 +639,12 @@ func TestTrustGrantAndRootCommands(t *testing.T) {
 	}
 	check(t, []want{{[]string{"trust", "root", "add", home}, 1, "internal"}, {[]string{"trust", "grant", home}, 1, "internal"}})
 	code, env = machine(t, "trust", "grant", home, repo)
-	if err := json.Unmarshal(env.Data, &g); code != 0 || err != nil || len(g.Items) != 2 || g.Items[0].Status != "failed" || g.Items[1].Status != "granted" {
+	if err := json.Unmarshal(env.Data, &g); code != 7 || env.code() != "partial_failure" || err != nil || len(g.Items) != 2 || g.Items[0].Status != "failed" || g.Items[1].Status != "granted" {
 		t.Errorf("a batch with one failure: %d %s", code, env.Data)
+	}
+	// The same batch tells a person, and exits, the same.
+	if r := invoke(t, "", "trust", "grant", home, repo, "--text"); r.code != 7 || !strings.Contains(r.stdout, repo) || !strings.Contains(r.stderr, "corex: 1 of 2 directories failed: "+home+": ") {
+		t.Errorf("a batch with one failure, in text: exit %d %q %q", r.code, r.stdout, r.stderr)
 	}
 	if got := roots("trust", "root", "remove", root); len(got) != 0 {
 		t.Fatalf("root remove: %v", got)

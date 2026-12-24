@@ -380,8 +380,25 @@ func (e Env) leaveSession(ctx context.Context, rec agent) {
 // and a server that cannot be reached leaves its records alone: absence
 // cannot be proven. Rex is asked with no lock held; each change is made
 // under the lifecycle lock only if the record is still what was observed.
+//
+// It is housekeeping, run on the way to something else: what Rex could not
+// say is not its failure. Reconcile is the same for a caller that asked for it.
 func (e Env) Collect(ctx context.Context) error {
-	return errors.Join(e.collect(ctx, func(agent) bool { return true }), e.dropExpiredReservations())
+	_, err := e.collectAll(ctx)
+	return err
+}
+
+// Reconcile is Collect for a person or agent that asked for it (agent
+// collect): a live agent whose record stands only because Rex could not say
+// whether it still runs is an error too, since nothing was settled for it.
+func (e Env) Reconcile(ctx context.Context) error {
+	unseen, err := e.collectAll(ctx)
+	return errors.Join(err, unseen)
+}
+
+func (e Env) collectAll(ctx context.Context) (unseen, err error) {
+	unseen, err = e.collect(ctx, func(agent) bool { return true })
+	return unseen, errors.Join(err, e.dropExpiredReservations())
 }
 
 // dropExpiredReservations deletes the handle reservations whose launches
@@ -453,10 +470,10 @@ func (e Env) planCollect(ctx context.Context, covers func(agent) bool) (CollectP
 			continue
 		}
 		if rec.Live() {
-			switch code, gone, observed := e.goneFor(ctx, rec); {
+			switch code, gone, unseen := e.goneFor(ctx, rec); {
 			case gone:
 				plan.Park = append(plan.Park, PlannedPark{Handle: rec.Handle, Reason: code})
-			case !observed:
+			case unseen != nil:
 				plan.Unobserved = append(plan.Unobserved, rec.Handle)
 			}
 			continue
@@ -472,22 +489,27 @@ func (e Env) planCollect(ctx context.Context, covers func(agent) bool) (CollectP
 }
 
 // collect reconciles the records covers selects. A failed record does not
-// stop the rest.
-func (e Env) collect(ctx context.Context, covers func(agent) bool) error {
+// stop the rest. unseen names, apart from err, each live agent Rex could not
+// say anything about, whose record stands, and why.
+func (e Env) collect(ctx context.Context, covers func(agent) bool) (unseen, err error) {
 	recs, err := e.agents()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	var errs []error
+	var errs, unknown []error
 	for _, rec := range recs {
 		if !covers(rec) {
 			continue
 		}
-		if err := e.collectOne(ctx, rec); err != nil {
+		why, err := e.collectOne(ctx, rec)
+		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", rec.Handle, err))
 		}
+		if why != nil {
+			unknown = append(unknown, fmt.Errorf("%s: Rex could not say whether it still runs: %w", rec.Handle, why))
+		}
 	}
-	return errors.Join(errs...)
+	return errors.Join(unknown...), errors.Join(errs...)
 }
 
 // collectOne parks the live rec if Rex shows it gone. A departed rec is
@@ -495,23 +517,23 @@ func (e Env) collect(ctx context.Context, covers func(agent) bool) error {
 // its notice), and forgotten only after that, once past its reservation: a
 // departure's obligations do not lapse with its reservation, and once the
 // identity is gone nothing would meet them. A finish that fails keeps the
-// record for the next pass.
-func (e Env) collectOne(ctx context.Context, rec agent) error {
+// record for the next pass. unseen is why Rex could not say whether the live
+// rec is gone (parkIfGone).
+func (e Env) collectOne(ctx context.Context, rec agent) (unseen, err error) {
 	if rec.Live() {
-		_, err := e.parkIfGone(ctx, rec)
-		return err
+		return e.parkIfGone(ctx, rec)
 	}
 	if p := rec.departure(); p != nil && p.Unfinished {
 		fctx, cancel := context.WithTimeout(ctx, finishDepartureFor)
 		defer cancel()
 		if err := e.finishDeparture(fctx, rec); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if e.reservationOver(rec) {
-		return e.forgetIfOver(ctx, rec.Handle)
+		return nil, e.forgetIfOver(ctx, rec.Handle)
 	}
-	return nil
+	return nil, nil
 }
 
 // reservationOver reports whether the departed rec's handle is no longer
@@ -562,30 +584,30 @@ func (e Env) forgetIdentity(ctx context.Context, h core.Handle) error {
 	return e.Store.ForgetIdentity(h)
 }
 
-// parkIfGone parks the live agent of rec if Rex shows it is gone. observed is
-// false when Rex could not say: an unreachable or failing server cannot prove
-// the agent is gone, and the record stands.
-func (e Env) parkIfGone(ctx context.Context, rec agent) (observed bool, err error) {
-	code, gone, observed := e.goneFor(ctx, rec)
+// parkIfGone parks the live agent of rec if Rex shows it is gone. unseen is
+// why Rex could not say: an unreachable or failing server cannot prove the
+// agent is gone, and the record stands.
+func (e Env) parkIfGone(ctx context.Context, rec agent) (unseen, err error) {
+	code, gone, unseen := e.goneFor(ctx, rec)
 	if gone {
-		return true, e.park(ctx, rec, code)
+		return nil, e.park(ctx, rec, code)
 	}
-	return observed, nil
+	return unseen, nil
 }
 
 // goneFor reports whether Rex shows the live agent of rec gone, and why
-// (code, the departure's reason). observed is false when Rex could not say.
-func (e Env) goneFor(ctx context.Context, rec agent) (code string, gone, observed bool) {
+// (code, the departure's reason). unseen is why Rex could not say.
+func (e Env) goneFor(ctx context.Context, rec agent) (code string, gone bool, unseen error) {
 	on, err := e.envOn(rec.Server)
 	if err != nil {
-		return "", false, false
+		return "", false, err
 	}
 	b, err := on.observeBinding(ctx, rec)
 	if err != nil {
-		return "", false, false
+		return "", false, err
 	}
 	if o, bound := core.CheckBinding(b); !bound && o.Progress == core.Failed {
-		return o.Code, true, true
+		return o.Code, true, nil
 	}
-	return "", false, true
+	return "", false, nil
 }

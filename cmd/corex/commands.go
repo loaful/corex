@@ -199,7 +199,7 @@ func commands() []*cli.Command {
 		{
 			Path: path("agent", "collect"), Summary: "reconcile records with Rex and bring back dead wakers (this session in Rex; every record, roster sweep, and bounded history cleanup outside)",
 			Tier: cli.TierDestructive, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceAgent,
-			Result:     "{scope, session_id} in Rex, or {scope, roster, history} outside; a step that failed is a warning (meta.complete=false); --dry-run adds collect {would_park, would_finish, would_forget, would_drop_reservations, unobserved}; outside Rex roster {would_consider} and history {count, candidates, history_bytes}; in Rex not_previewed",
+			Result:     "{scope, session_id} in Rex, or {scope, roster, history} outside; a step that could not settle everything is a warning, and the collect exits 7 partial_failure with it in details.failed; --dry-run adds collect {would_park, would_finish, would_forget, would_drop_reservations, unobserved}; outside Rex roster {would_consider} and history {count, candidates, history_bytes}; in Rex not_previewed",
 			Guardrails: []string{"outside Rex, permanently removes retired mailboxes and read/sent history older than 720h or above 100MB per mailbox (unread mail, DLQ, extension data, open obligations, and armed follow-ups stay); inside Rex, reconciles only this session"},
 			Examples:   []string{"corex agent collect", "corex agent collect --dry-run"},
 			Run:        agentCollect,
@@ -754,7 +754,7 @@ func commands() []*cli.Command {
 			Path: path("trust", "grant"), Summary: "the user's \"yes, I trust this folder\" for every harness at once",
 			Args: []cli.Arg{rest("dir", cli.KindDir, true, "the directories")},
 			Tier: cli.TierUser, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceHuman, Guard: cli.GuardHuman,
-			Result:   "{items: per-directory results}",
+			Result:   "{items: per-directory results}; one that fails does not stop the rest: exit 7 partial_failure when some failed, the first failure's own error when all did",
 			Examples: []string{"corex trust grant ~/projects/x", "corex trust grant ~/projects/x --dry-run"},
 			Run:      trustGrant,
 		},
@@ -769,7 +769,7 @@ func commands() []*cli.Command {
 			Path: path("trust", "revoke"), Summary: "take back corex's folder-trust grant for each DIR: from its book, and from Claude's and Codex's stores",
 			Args: []cli.Arg{rest("dir", cli.KindPath, true, "the directories, matched by project root; a project deleted already by its path as granted")},
 			Tier: cli.TierUser, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceHuman, Guard: cli.GuardHuman,
-			Result: "{items: per-directory results {dir, root, status: revoked|would_revoke|failed, source, claude, codex: revoked|absent, note}}",
+			Result: "{items: per-directory results {dir, root, status: revoked|would_revoke|failed, source, claude, codex: revoked|absent, note}}; a failed directory exits as trust grant's does",
 			Guardrails: []string{
 				"symmetric with trust grant: it also clears a Claude or Codex trust you gave before corex's grant, since the book does not record who set a key",
 				"never writes Codex's trust_level = \"untrusted\", which is your own \"no\"; Antigravity's and Pi's files are never written (their trust came per session from the grant)",
