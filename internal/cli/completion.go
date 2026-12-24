@@ -16,7 +16,9 @@ var Shells = []string{"bash", "zsh", "fish"}
 //
 //   - __corex_known PATH: PATH names a group or command.
 //   - __corex_children PATH: the nouns, verbs, and sub-nouns after PATH;
-//     it fails when PATH has none, and then its first argument is offered.
+//     it fails when PATH has none, and then its first argument is offered,
+//     as it is once a flag of PATH's own, or a word that names nothing, has
+//     ended the command's words: a verb after it would be an argument.
 //   - __corex_flags PATH: the flags PATH takes, the global ones too.
 //   - __corex_value PATH FLAG: what FLAG's value may be ("" for a flag that
 //     takes none, so the next word is not its value).
@@ -167,15 +169,15 @@ func (r *Registry) shCompletion(shell string, tree []completionNode) string {
 		return n.path, "echo '" + n.arg + "'", n.arg != ""
 	})
 	b.WriteString(`__corex_candidates() {
-  local cur="$1" cpath="" next="" prev="" w v
+  local cur="$1" cpath="" next="" prev="" ended="" w v
   shift
   for w in "$@"; do
     case "$w" in
       ` + strings.Join(globalFlags, " | ") + `) continue ;;
-      -*) break ;;
+      -*) ended=1; break ;;
     esac
     if [ -z "$cpath" ]; then next="$w"; else next="$cpath $w"; fi
-    if __corex_known "$next"; then cpath="$next"; else break; fi
+    if __corex_known "$next"; then cpath="$next"; else ended=1; break; fi
   done
   for w in "$@"; do prev="$w"; done
   case "$prev" in
@@ -185,7 +187,7 @@ func (r *Registry) shCompletion(shell string, tree []completionNode) string {
       ;;
   esac
   case "$cur" in -*) __corex_flags "$cpath"; return 0 ;; esac
-  __corex_children "$cpath" || __corex_arg "$cpath"
+  if [ -n "$ended" ] || ! __corex_children "$cpath"; then __corex_arg "$cpath"; fi
   return 0
 }
 
@@ -321,11 +323,13 @@ func fishCompletion(tree []completionNode) string {
   set -l cur $argv[1]
   set -l words $argv[2..-1]
   set -l cpath ''
+  set -l ended ''
   for w in $words
     if contains -- $w ` + strings.Join(globalFlags, " ") + `
       continue
     end
     if string match -q -- '-*' $w
+      set ended 1
       break
     end
     set -l next $w
@@ -335,6 +339,7 @@ func fishCompletion(tree []completionNode) string {
     if __corex_known $next
       set cpath $next
     else
+      set ended 1
       break
     end
   end
@@ -352,7 +357,9 @@ func fishCompletion(tree []completionNode) string {
     __corex_flags $cpath
     return 0
   end
-  __corex_children $cpath; or __corex_arg $cpath
+  if test -n "$ended"; or not __corex_children $cpath
+    __corex_arg $cpath
+  end
 end
 
 function __corex_complete
