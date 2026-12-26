@@ -85,6 +85,32 @@ func TestSessionAndEpicTopicsSeatRetentionAndSummonResolution(t *testing.T) {
 	}
 }
 
+// The client topic tells a lead that runs a contract which reserved call is a
+// question and which waits for the hand-back, so a contract that says to ask
+// and the topic never disagree; the epic topic points there.
+func TestClientTopicSaysWhenALeadAsks(t *testing.T) {
+	for topic, wants := range map[string][]string{
+		"client": {
+			"It tells you to ask something (`corex epic ask`, or \"ask the user\"): ask it then, whether or not a `Reserved:` line names it too.",
+			"It reserves a call and does not tell you to ask: no question.",
+			"list it under Blocked on me in the hand-back",
+			"releases no reserved action, such as a merge or a release: that takes an amendment",
+		},
+		"epic": {"`corex epic ask` what the contract says to ask (topic `client`)"},
+	} {
+		tp, ok := guide.Find(topic)
+		if !ok {
+			t.Fatalf("missing %s topic", topic)
+		}
+		flat := strings.Join(strings.Fields(tp.Markdown), " ")
+		for _, want := range wants {
+			if !strings.Contains(flat, want) {
+				t.Errorf("%s topic lacks %q", topic, want)
+			}
+		}
+	}
+}
+
 // A done-labelled reply to a request wakes the requester, and the wake
 // example no longer suggests `--labels done` defaults to waking (the
 // 53-minute passive stall).

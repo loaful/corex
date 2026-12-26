@@ -13,9 +13,20 @@ corex epic ask "<question>" --choice "<answer>" --choice "<answer>"
 Ask only what the user alone can answer, then end your turn: the answer
 arrives as the Operator's message, a pick as `<number>. <choice>`. Choices are
 optional, and the user may answer in their own words instead. The same
-question asked again before anything is said to the Epic keeps nothing new. In
-a `run-goal` run, a call the contract reserves goes under Blocked on me, not
-into a question.
+question asked again before anything is said to the Epic keeps nothing new.
+
+In a `run-goal` run the contract says which calls are questions:
+
+- It tells you to ask something (`corex epic ask`, or "ask the user"): ask it
+  then, whether or not a `Reserved:` line names it too.
+- It reserves a call and does not tell you to ask: no question. Hold what
+  depends on it, finish the rest, and list it under Blocked on me in the
+  hand-back.
+- Any other call is yours: decide it, and list it under Decided for you.
+
+An answer is mail. It settles what you asked within the grant, and releases no
+reserved action, such as a merge or a release: that takes an amendment (topic
+`amend`), so list the action under Blocked on me.
 
 ## Answer and stop (the Operator)
 

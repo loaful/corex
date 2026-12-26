@@ -901,6 +901,17 @@ take to it what they would take to the user, and the watcher wakes it when an
 agent departs. Which decisions the user keeps is the goal contract's to say
 (its `Reserved:` lines), not the adapter's.
 
+The contract also says when its lead asks. What it tells the lead to ask, the
+lead asks when it gets there (`epic ask`), a `Reserved:` line for the same call
+or not. A reserved call it does not tell the lead to ask is never a question:
+the lead holds what depends on it, finishes the rest, and lists it under Blocked
+on me in the hand-back. The lead decides every other call. An answer arrives as
+mail, so it settles the question within the grant and releases no reserved
+action; only an amendment does. An Epic with no contract has no such lines, and
+its lead asks what only the user can answer. The guide's `client` topic tells
+the lead this, and so does the brief of a client's Epic that runs a contract
+(`clientBrief`).
+
 Who leads is one fact of the session's policy (`store.SessionPolicy`,
 `leadRuleOf`): `lead_role`, written when `epic open` creates the session
 (`epicLead`: `architect` for `--crew design`, else `implementer`), and

@@ -601,6 +601,7 @@ func commands() []*cli.Command {
 				"kept in the Hub's inbox (attention, subject lead_question) and rung; end your turn after it: the answer arrives as the Operator's message",
 				"the user may answer in other words than the choices; the same question again before anything is said to the Epic is replayed",
 				"at most 8 questions since the Epic's latest external input (exit 5 cap_reached)",
+				"in a run-goal run, ask what the contract says to ask; any other call it reserves goes under Blocked on me in the hand-back",
 			},
 			Examples: []string{
 				`corex epic ask "Which database should the service use?" --choice PostgreSQL --choice SQLite`,

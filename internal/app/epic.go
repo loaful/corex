@@ -841,7 +841,7 @@ func clientBrief(g epicGrant, brief string) string {
 		"When a piece of work they asked for is finished, or cannot go on, end it with `corex epic handback @<file>`: its text is your whole reply to them, so write it for them to read. " +
 		"Their later messages ask for more work or for changes, and each piece ends in a hand-back of its own."
 	if g.goal != "" || g.piped {
-		return rules + "\n\n" + brief
+		return rules + " The goal contract says what to ask: a call it reserves and does not tell you to ask is no question, and goes under Blocked on me in the hand-back.\n\n" + brief
 	}
 	return rules + "\n\nTheir message:\n\n" + brief + "\n\n(End of their message.)"
 }
