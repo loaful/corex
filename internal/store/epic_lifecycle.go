@@ -92,21 +92,24 @@ func (r HandBackRef) withOp(opHash string) HandBackRef {
 // that opened it, until another takes it over): the one its reports ring,
 // never who may act on it.
 type EpicLifecycle struct {
-	SessionID         string        `json:"session_id"`
-	Server            string        `json:"server,omitempty"`
-	Hub               core.HubKey   `json:"hub,omitempty"`
-	Name              string        `json:"name,omitempty"`
-	Dir               string        `json:"dir,omitempty"`
-	PersonalHandle    core.Handle   `json:"personal_handle,omitempty"`
-	PersonalSessionID string        `json:"personal_session_id,omitempty"`
-	Crew              string        `json:"crew,omitempty"`
-	OpenOpID          string        `json:"open_op_id,omitempty"`
-	CloseOpID         string        `json:"close_op_id,omitempty"`
-	State             string        `json:"state"`
-	OpenedAt          time.Time     `json:"opened_at,omitzero"`
-	ClosedAt          *time.Time    `json:"closed_at,omitempty"`
-	UpdatedAt         time.Time     `json:"updated_at"`
-	HandBacks         []HandBackRef `json:"hand_backs,omitempty"`
+	SessionID         string      `json:"session_id"`
+	Server            string      `json:"server,omitempty"`
+	Hub               core.HubKey `json:"hub,omitempty"`
+	Name              string      `json:"name,omitempty"`
+	Dir               string      `json:"dir,omitempty"`
+	PersonalHandle    core.Handle `json:"personal_handle,omitempty"`
+	PersonalSessionID string      `json:"personal_session_id,omitempty"`
+	// OwnedAt is when PersonalHandle took the Epic over; zero for the agent
+	// that opened it.
+	OwnedAt   time.Time     `json:"owned_at,omitzero"`
+	Crew      string        `json:"crew,omitempty"`
+	OpenOpID  string        `json:"open_op_id,omitempty"`
+	CloseOpID string        `json:"close_op_id,omitempty"`
+	State     string        `json:"state"`
+	OpenedAt  time.Time     `json:"opened_at,omitzero"`
+	ClosedAt  *time.Time    `json:"closed_at,omitempty"`
+	UpdatedAt time.Time     `json:"updated_at"`
+	HandBacks []HandBackRef `json:"hand_backs,omitempty"`
 	// ClosedLinks records the grants that were effective and automatically
 	// unlinked when the Epic closed, so `epic list --include-closed` authorizes
 	// archived views strictly from grants effective at close rather than

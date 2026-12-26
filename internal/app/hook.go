@@ -823,11 +823,12 @@ func (e Env) identityParts(ctx context.Context, a Adoption, unreadMail string) c
 	}
 }
 
-// obligationNotice is the line a personal agent's start notice adds when
+// obligationNotice is what a personal agent's start notice adds: how many
 // Epics linked to its Hub hold a hand-back they were not closed on (their
-// lifecycles, whatever mail was read), but for those another live agent owns;
-// "" otherwise. Like the briefing it is
-// advice: what cannot be read is reported and left out.
+// lifecycles, whatever mail was read), but for those another live agent owns,
+// and how many wait with no live owner, for it to take over; "" for neither.
+// Like the briefing it is advice: what cannot be read is reported and left
+// out.
 func (e Env) obligationNotice(ctx context.Context, rec agent) string {
 	if rec.Role != core.PersonalRole {
 		return ""
@@ -842,8 +843,18 @@ func (e Env) obligationNotice(ctx context.Context, rec agent) string {
 		fmt.Fprintf(Diagnostics, "read the Epics of %s: %v\n", rec.Handle, err)
 		return ""
 	}
-	n := 0
+	n, unowned := 0, 0
 	for _, l := range links {
+		if l.Hub != "" {
+			_, ok, err := e.unowned(ctx, l.Hub, l.Epic.SessionID)
+			if err != nil {
+				fmt.Fprintf(Diagnostics, "whether %s waits with no owner: %v\n", l.Epic.SessionID, err)
+			}
+			if ok {
+				unowned++
+				continue
+			}
+		}
 		lc, ok, err := e.Store.EpicLifecycle(l.Epic.SessionID)
 		if err != nil || !ok || lc.State != store.EpicHandBack {
 			continue
@@ -853,7 +864,7 @@ func (e Env) obligationNotice(ctx context.Context, rec agent) string {
 		}
 		n++
 	}
-	return core.ObligationNotice(n)
+	return strings.TrimSpace(core.ObligationNotice(n) + " " + core.UnownedNotice(unowned))
 }
 
 // leadAttentionGuidance is appended to an Epic lead's start notice before its

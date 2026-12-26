@@ -372,6 +372,12 @@ func (e Env) pinnedLive(t store.RingTarget, hub core.HubKey) (agent, bool) {
 // still shows, and the agent the record named: one that took the handle
 // afresh after the record was made is another.
 func (e Env) liveOwner(ctx context.Context, hub core.HubKey, session string) (agent, bool, error) {
+	a, live, err := e.ownerOnRecord(hub, session)
+	return a, live && e.reachable(ctx, a), err
+}
+
+// ownerOnRecord is liveOwner by the records alone, whatever Rex shows.
+func (e Env) ownerOnRecord(hub core.HubKey, session string) (agent, bool, error) {
 	owner, since, err := e.epicOwner(hub, session)
 	if err != nil || owner == "" {
 		return agent{}, false, err
@@ -387,7 +393,7 @@ func (e Env) liveOwner(ctx context.Context, hub core.HubKey, session string) (ag
 	if err != nil {
 		return agent{}, false, fmt.Errorf("the owner of %s: %w", session, err)
 	}
-	return a, h == hub && e.reachable(ctx, a), nil
+	return a, h == hub, nil
 }
 
 // reachable reports whether Rex still shows r's block; one it cannot show

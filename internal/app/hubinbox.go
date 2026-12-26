@@ -256,7 +256,8 @@ func (e Env) keepFencedAttentionInHub(ctx context.Context, rec agent, event, key
 // its reports ring; "" for an Epic none does (opened outside Rex and never
 // linked by a personal agent). One record says so: the Epic's lifecycle
 // (personal_handle), or, while that names none, the link that put the Epic in
-// hub (preferred_personal). since is when that record was made, zero when not
+// hub (preferred_personal). Taking the Epic over changes that record
+// (setOwner). since is when it came to name the owner, zero when not
 // recorded: a handle freed and adopted afresh after it names another agent
 // (liveOwner). Owning an Epic grants nothing.
 func (e Env) epicOwner(hub core.HubKey, session string) (owner core.Handle, since time.Time, err error) {
@@ -269,6 +270,9 @@ func (e Env) epicOwner(hub core.HubKey, session string) (owner core.Handle, sinc
 		return "", time.Time{}, fmt.Errorf("the owner of %s: %w", session, err)
 	}
 	if i := slices.IndexFunc(links, func(l core.Link) bool { return l.Hub == hub && l.PreferredPersonal != "" }); i >= 0 {
+		if l := links[i]; !l.OwnedAt.IsZero() {
+			return l.PreferredPersonal, l.OwnedAt, nil
+		}
 		return links[i].PreferredPersonal, links[i].CreatedAt, nil
 	}
 	return "", time.Time{}, nil
@@ -281,10 +285,19 @@ func (e Env) lifecycleOwner(hub core.HubKey, session string) (core.Handle, time.
 	if err != nil {
 		return "", time.Time{}, fmt.Errorf("the owner of %s: %w", session, err)
 	}
-	if !ok || lc.Hub != "" && hub != "" && lc.Hub != hub {
+	if !ok || !speaksFor(lc, hub) {
 		return "", time.Time{}, nil
 	}
+	if !lc.OwnedAt.IsZero() {
+		return lc.PersonalHandle, lc.OwnedAt, nil
+	}
 	return lc.PersonalHandle, lc.OpenedAt, nil
+}
+
+// speaksFor reports whether lc's owner is the Epic's in hub: it is unless lc
+// is another Hub's.
+func speaksFor(lc store.EpicLifecycle, hub core.HubKey) bool {
+	return lc.Hub == "" || hub == "" || lc.Hub == hub
 }
 
 // linkOwner is epicOwner for link l, read or archived (closed_links): its

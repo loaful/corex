@@ -10,8 +10,8 @@ import (
 )
 
 // A Hub inbox entry nobody can hear is shown on the user's desktop, once
-// (carryRing). The notice names the Epic, what waits, and why nobody heard
-// it; the report itself stays in the inbox. An event of no Epic (hub notify's)
+// (carryRing). The notice names the Epic, what waits, why nobody heard it, and
+// that any agent of the Hub can take the Epic over (TakeEpic); the report itself stays in the inbox. An event of no Epic (hub notify's)
 // is shown by its ref and the hint its program gave.
 
 // noticeWhy is why an entry is shown on the desktop.
@@ -65,6 +65,9 @@ func (e Env) entryNotice(x store.HubInboxEntry, why noticeWhy) (title, text stri
 		reason = "Its owner may not have been told."
 	case noticeClosed:
 		reason = "The Epic closed before anyone heard it."
+	}
+	if _, client, err := e.Store.EpicOrigin(x.Epic); why != noticeClosed && err == nil && !client {
+		reason += " Any agent in that directory can take it over."
 	}
 	return "corex: " + name, fmt.Sprintf("%s waits %s. %s", entryWhat(x), where, reason)
 }

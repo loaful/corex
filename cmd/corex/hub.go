@@ -138,6 +138,38 @@ func hubInbox(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	return cli.Result{Data: page, Human: inboxText(page)}, nil
 }
 
+// hubTake makes the calling personal agent the owner of an Epic
+// (app.TakeEpic), or lists those that wait for one (app.UnownedEpics).
+func hubTake(c *cli.Ctx, in cli.Input) (cli.Result, error) {
+	session := in.Arg("session")
+	if session == "" && in.Bool("force") {
+		return cli.Result{}, cli.Usage(c.Cmd, "--force takes the Epic you name")
+	}
+	env, op, err := operator(c)
+	if err != nil {
+		return cli.Result{}, err
+	}
+	env = onServer(env, c, op.Loc.Server)
+	ctx, cancel := within(c, 60*time.Second)
+	defer cancel()
+	if session == "" {
+		items, err := env.UnownedEpics(ctx, c.Getenv, in.Str("hub"))
+		if err != nil {
+			return cli.Result{}, err
+		}
+		return cli.Result{Data: map[string]any{"items": items, "total": len(items), "truncated": false}, Human: unownedText(items)}, nil
+	}
+	res, err := env.TakeEpic(ctx, c.Getenv, app.TakeRequest{Hub: in.Str("hub"), Session: session, Force: in.Bool("force"), DryRun: in.DryRun()})
+	if err != nil {
+		return cli.Result{}, err
+	}
+	out := cli.Result{Data: res, Human: takenText(res)}
+	if res.TakenFrom != "" && !res.Told && !res.DryRun {
+		out.Warnings = []string{fmt.Sprintf("%s was not told that you took the Epic: tell it with `corex mail send --to %s`", res.TakenFrom, res.TakenFrom)}
+	}
+	return out, nil
+}
+
 func hubSend(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	return hubMessage(c, in, app.HubSendRequest{Session: in.Arg("session")})
 }

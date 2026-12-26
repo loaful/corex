@@ -813,7 +813,7 @@ learns both with its identity, at adoption:
   giving up its parts in the order below, and notes too many even for the
   least notice give way oldest first to one line that counts them. In order it carries identity and mail commands, session-mates, the
   task line, the crew's conventions and the role's prompt, the lead's grant
-  receipt (Opening an Epic, section 8), a personal agent's pending hand-back
+  receipt (Opening an Epic, section 8), a personal agent's pending hand-backs and unowned Epics
   line, and the lead-routing tail (`core.LeadNotice`); head and tail always stay inline.
   When it does not fit, it gives up in this order: the longer prompt becomes
   a pointer (`<bin> crew show <crew> --role <role> --text`, or a custom
@@ -2510,7 +2510,7 @@ another `--me` names any sender. `events` only reads and applies no gate.
 corex decides who may call it with one gate, the Operator's
 (`cli.GuardOperator`, `app.Env.OperatorGate`, `app.Env.ResolveOperator`). It
 guards the Epic commands (`epic open|stop|close|revive|amend|materialize`,
-`hub send|reply`, `consult open|close`), their reads (`epic
+`hub send|reply|take`, `consult open|close`), their reads (`epic
 list|show|diff|grant|artifacts`, `epic amend list|show`, `hub inbox`, `consult
 list`), `hub notify`, and the user's setup (`trust grant|revoke`, `trust root
 add|remove`, `hub add|remove`, `install setup|remove`, `logs show|export`,
@@ -2726,12 +2726,13 @@ for `hub inbox`, `/catchup`, and Her.
 
 **Who hears a report.** An entry the bell rings for is heard once, by the
 live personal agent that owns its Epic. Who owns an Epic is one fact: the
-lifecycle's `personal_handle` (the personal agent that opened the Epic), or,
-for an Epic whose lifecycle names none or that has no lifecycle, the
-`preferred_personal` of the Hub's link to it (`epicOwner`). A handle first
-adopted after that record was made is another agent that took the freed
-handle, not the owner. Opening, linking, and closing an Epic that has an
-owner change nobody's ownership. No part of corex chooses an agent by whom
+lifecycle's `personal_handle` (the personal agent that opened the Epic, or
+took it over at `owned_at`), or, for an Epic whose lifecycle names none or
+that has no lifecycle, the `preferred_personal` of the Hub's link to it
+(`epicOwner`). A handle first adopted after that record was made is another
+agent that took the freed handle, not the owner. Opening, linking, and closing
+an Epic that has an owner change nobody's ownership; only taking it over does
+(below). No part of corex chooses an agent by whom
 the user spoke to last.
 
 A ring goes to the owner while it is live and placed in a session whose
@@ -2746,7 +2747,9 @@ rung for that entry again, whoever owns the Epic later.
 **When the desktop does.** An entry nobody can hear is shown on the user's
 desktop, once, and waits (`showEntry`): no owner lives; the owner left with
 the ring unread; a post stays unresolved. The notice names the Epic, what
-waits, and its `hub:<seq>`. Its owner's next arrival rings the entry all the
+waits, and its `hub:<seq>`, and says that any agent in the Hub's directory
+can take the Epic over, but for a closed one and one a client program opened.
+Its owner's next arrival rings the entry all the
 same. The ring record's `shown_at` is written only after the desktop took
 the notice, so a notice that failed, or that `COREX_NO_DESKTOP` turned off,
 counts as not shown and is owed at the next sweep; a crash between the two
@@ -2756,6 +2759,34 @@ shown it needs nothing more.
 An entry nobody heard when its Epic closes is shown once, if it never was,
 and then settled (`epic_closed`): it rings nobody. While an Epic is closing
 its entries wait for the close to end.
+
+**Taking an Epic over.** `corex hub take <session>` makes the calling
+personal agent the Epic's owner (`TakeEpic`): rings, notices, `epic list`, and
+start notices follow, since all read the one record it changes (`setOwner`:
+the lifecycle, or the link when no lifecycle speaks for the Epic). The caller
+is of the exact Hub the Epic is linked to. The check and the write are one step
+under `epic-lifecycle.lock`, so of two agents that take one Epic the second
+finds a live owner and is refused, as anyone is while the owner lives (exit 5,
+`owner_live`, `details.owner`). An owner counts as live by its record, once
+agents whose panes are gone are collected: one Rex cannot speak for is not
+taken from by accident. `--force` moves the Epic from a live owner, and corex
+mails that agent who took it; when that mail fails the result says `told:
+false` and warns. An Epic a client program opened (`client_epic`: its user
+hears it there) and a closed one (`epic_closed`) are not taken. Taking an Epic
+one owns changes nothing and returns the same, so a retry is safe.
+
+The result is what the new owner needs first: the latest hand-back whole, the
+head revision's words and contract (`text` only while the file has its
+digest), the open questions, and the proposed amendments. A word to the Epic
+answers the questions before it, but a reply to one question leaves the others
+open (`openQuestions`). What nobody heard then rings the new owner, in a sweep
+of its own; what the last owner heard does not ring again.
+
+With no session, `hub take` lists the Hub's open Epics that wait and have no
+live owner, with what each waits on (`epicWaits`): the entries that ring and
+came after the last word to the Epic, the open questions, and the proposed
+amendments. Any Operator may list; a personal agent's start notice counts them
+and names the command (`obligationNotice`).
 
 The ring is journalled in the Hub's ring store. A record an older version
 wrote under `notifications/` as `hub-inbox:<dedupe_key>` counts as delivered

@@ -91,7 +91,7 @@ follow-up goes to the human with open findings. Reply format:
 ## The lead's view
 
 ```bash
-corex epic refresh --input - --fields as_of,progress # also --progress, --summary, --dry-run
+corex epic refresh --input - --fields as_of,progress
 corex epic messages --ids <id>,<id> --max-body-bytes 4096 # read session mail, receipt-free
 ```
 
@@ -99,7 +99,7 @@ The lead keeps `summary` and Slice `progress` current: pipe JSON to
 `epic refresh --input -` with the full `slices[]` (each `id`, `title`,
 `stage`: `queued`, `implementing`, `review`, `rework`, `approved`, `done`,
 `blocked`) whenever a stage changes, `"plan_complete": false` until the split
-is whole. At most 32 Slices a snapshot (the view's limit, not the run's):
+is whole. At most 32 Slices a snapshot:
 
 ```json
 {"summary":"S1 in review","progress":{"plan_complete":true,"slices":[{"id":"S1","title":"Core model","stage":"review"}]}}
@@ -109,8 +109,7 @@ At the hand-back mark delivered Slices `done`; never clear progress.
 
 ## Hand-back
 
-At run-goal's hand-back, the lead records its whole final report (review
-queue with PR links, Blocked on me, Decided for you, Changed, Found):
+At run-goal's hand-back, the lead records its whole final report:
 
 ```bash
 corex epic handback @report.md --op-id <id>
@@ -160,6 +159,7 @@ corex hub list # ME_HUB, else config.toml hub_dirs, else ~/me
 corex hub inbox --since <next_since> --wait 5m
 corex hub send <session_id> --body "<words>" --op-id <id> # new topic
 corex hub reply <seq> --body "<words>" --op-id <id>
+corex hub take [<session_id>] # Epics that wait with no live owner; take one over
 corex hub notify --ref inbox:42 --event-id inbox-42 --summary "<hint>"
 ```
 
@@ -167,13 +167,15 @@ corex hub notify --ref inbox:42 --event-id inbox-42 --summary "<hint>"
 rows (waits on the user, a lead's exit or trouble), amendments, `operator`
 and `notice` rows (`--session`, `--kind`). Known rows but `guard_denied`,
 `operator`, settled amendments, and your own proposals ring the Epic's
-owner (who opened it) once, quoting the row; with none live, the row shows
-once on the user's desktop and waits. `hub send` and `hub reply` keep your
+owner once, quoting the row; with none live, the row shows once on the user's
+desktop and waits. The owner is the personal agent that opened the Epic, until
+another takes it: `hub take` returns its report, contract, and open questions,
+and refuses a live owner's (`--force` only on the user's word). `hub send` and `hub reply` keep your
 words and mail the linked Epic's live lead as a control directive
 (idempotent on `--op-id`).
 
-Keep a page's `store_id` with its `next_since`: another `store_id` is a new
-store: read it from `--since 0`.
+Keep a page's `store_id` with its `next_since`: on another `store_id`, read
+from `--since 0`.
 
 `hub notify` is for the user's programs (refs `inbox:`, `timer:`,
 `feed:<source>:<cursor>`): it keeps the event as a `notice` row of no Epic,

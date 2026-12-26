@@ -705,6 +705,18 @@ func commands() []*cli.Command {
 			Run:        hubReply,
 		},
 		{
+			Path: path("hub", "take"), Summary: "(a personal agent) take over an Epic of this session's Hub whose owner is gone, and be rung for its reports from then on; with no session, list the Epics that wait with no live owner",
+			Args: []cli.Arg{a("session", cli.KindSessionID, false, "the Epic to take")},
+			Flags: []cli.Flag{b("force", "only when the user says so: take it from an owner that is live, which is told"),
+				f("hub", cli.KindDir, "the Hub directory whose Epics to list (default: a personal agent's own Hub, else the default Hub)")},
+			Tier: cli.TierUndoable, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardOperator,
+			Result: "with a session: {session_id, name, hub, owner, last_owner, taken_from, told, changed, hand_back, contract: {revision, words, path, sha256_ok, text, note, detail}, questions: [{seq, at, by, question, choices}], amendments}: its latest report whole, what its lead runs, and what is still open (answer a question with hub reply <seq>); without one: {items: [{session_id, name, last_owner, waits: [{seq, at, kind, subject, amend_id}]}], total, truncated}",
+			Guardrails: []string{"only a personal agent of the Hub the Epic is linked to takes it; listing is open to any Operator", "a live owner is refused (exit 5, owner_live), named in details.owner, unless --force",
+				"an Epic a client program opened (client_epic) or that is closed (epic_closed) is not taken", "taking an Epic you own changes nothing and returns the same"},
+			Examples: []string{"corex hub take", "corex hub take session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --dry-run", "corex hub take session:01a1eac4-f222-7d79-9291-9a8a86d39ec3"},
+			Run:      hubTake,
+		},
+		{
 			Path: path("hub", "add"), Summary: "list DIR in config.toml hub_dirs",
 			Args: []cli.Arg{a("dir", cli.KindDir, true, "the Hub directory")},
 			Tier: cli.TierUser, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardOperator,

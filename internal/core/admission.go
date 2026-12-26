@@ -222,3 +222,15 @@ func ObligationNotice(n int) string {
 	}
 	return fmt.Sprintf("%d linked Epics have pending hand-backs: `corex epic list`.", n)
 }
+
+// UnownedNotice is the start-notice line for n (> 0) Epics of a personal
+// agent's Hub that wait with no live owner; "" for none.
+func UnownedNotice(n int) string {
+	switch {
+	case n <= 0:
+		return ""
+	case n == 1:
+		return "1 Epic waits with no owner: `corex hub take` names it, and `corex hub take <session_id>` makes it yours."
+	}
+	return fmt.Sprintf("%d Epics wait with no owner: `corex hub take` lists them, and `corex hub take <session_id>` makes one yours.", n)
+}

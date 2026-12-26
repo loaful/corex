@@ -75,6 +75,9 @@ type Link struct {
 	Epic              SessionKey `json:"epic"`
 	CreatedBy         Handle     `json:"created_by,omitempty"`
 	CreatedAt         time.Time  `json:"created_at,omitzero"`
+	// OwnedAt is when PreferredPersonal took the Epic over; zero for the
+	// agent that made the link.
+	OwnedAt time.Time `json:"owned_at,omitzero"`
 }
 
 // SameGrant reports whether l and o grant the same channel: the same Epic

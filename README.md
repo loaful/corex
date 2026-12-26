@@ -293,7 +293,7 @@ The exit status says what kind of failure it was; `error.code` names it:
 One gate decides who may run a guarded command: it is the Operator's. The
 guarded commands are the Epic ones
 (`epic open|close|revive|list|show|diff|grant|amend|artifacts|materialize`,
-`hub inbox|send|reply`, `consult open|list|close`), `hub notify`, and the ones
+`hub inbox|send|reply|take`, `consult open|list|close`), `hub notify`, and the ones
 that change or read your own setup (`install setup|remove`,
 `trust grant|revoke`, `trust root add|remove`, `hub add|remove`,
 `logs show|export`, `stream panel`). The Operator is, inside Rex and out alike:
@@ -816,6 +816,15 @@ and shows on the desktop once. A personal agent's start
 notice counts the linked Epics whose hand-back waits for you, and `epic
 list` keeps showing them until you close each one.
 
+The personal agent that opened an Epic owns it: its reports ring that agent.
+Once it is gone, they show on your desktop, and any personal agent of the Hub
+can take the Epic over. `corex hub take` lists the Epics that wait with no live
+owner (a starting personal agent is told how many), and `corex hub take
+<session>` makes the calling agent the owner: it gets the latest report, the
+contract, and the open questions and amendments, and is rung from then on. A
+live owner is refused by name (exit 5); `--force` takes the Epic all the same
+and tells that agent.
+
 ### ACP clients
 
 `corex acp` makes corex an agent of any editor or program that speaks the
@@ -972,6 +981,7 @@ corex epic list [--include-closed] [--closed-within 24h]   # read-only: Epics li
 corex epic refresh [--summary S] [--progress JSON|@FILE|- | --clear-progress] [--input -] [--dry-run] [--fields as_of,progress]   # (the Epic's lead) record its narrative and Slice progress; `epic messages --ids …` reads named mail
 corex epic handback @report.md       # (the Epic's lead, last) record its final report; epic show shows it as hand_back
 corex epic revive <epic-session>     # (you or a personal agent) after a Rex restart, resume the Epic's agents in their own blocks
+corex hub take [<epic-session>] [--force]   # (a personal agent) own an Epic whose owner is gone; with no session, list them
 corex hub notify --ref inbox:42 --event-id ev-1 [--hub ~/me] [--summary "…"]   # (your program) keep an event in the Hub's inbox and show it on the desktop
 corex hub inbox --since 12 --wait 5m   # (the Operator) what the Hub's Epics told you, Rex down or not
 corex hub reply 12 --body "yes, merge it"   # (the Operator) answer entry 12 to its Epic's lead; hub send <epic-session> --body … starts a topic
@@ -1040,7 +1050,7 @@ the mail line; when the join notes queued during adoption and the mail line
 need more, the notice is composed within what they leave, so the whole hook
 reply still fits the 10,000. The notice carries identity and mail commands, session-mates,
 the task, the crew's conventions and the role's prompt, the lead's grant
-receipt, a personal agent's pending hand-back line, and who stands for you.
+receipt, a personal agent's pending hand-back and unowned Epic lines, and who stands for you.
 When it does not fit, it gives up, in this order: the longer prompt becomes
 a pointer (`crew show <crew> --role <role> --text`, or the file of a custom
 prompt), then the other prompt, then the mates list becomes a count with

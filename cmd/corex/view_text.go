@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -241,6 +242,69 @@ func inboxText(p app.HubInboxPage) func(io.Writer) error {
 			fmt.Fprint(w, f+"; ")
 		}
 		_, err := fmt.Fprintf(w, "next since: %d\n", p.NextSince)
+		return err
+	}
+}
+
+// unownedText lists the Epics that wait with no live owner.
+func unownedText(items []app.UnownedEpic) func(io.Writer) error {
+	return func(w io.Writer) error {
+		if len(items) == 0 {
+			_, err := fmt.Fprintln(w, "No Epic waits without a live owner.")
+			return err
+		}
+		for _, u := range items {
+			fmt.Fprintf(w, "%s  %s", cell(u.SessionID, 64), cell(u.Name, 80))
+			if u.LastOwner != "" {
+				fmt.Fprintf(w, "  last owned by %s", cell(string(u.LastOwner), 40))
+			}
+			fmt.Fprintln(w)
+			for _, x := range u.Waits {
+				fmt.Fprintf(w, "  #%d  %s  %s %s\n", x.Seq, when(x.At), cell(x.Kind, 20), cell(x.Subject, 80))
+			}
+		}
+		_, err := fmt.Fprintln(w, "\ntake one: corex hub take <session_id>")
+		return err
+	}
+}
+
+// takenText is an Epic as its new owner reads it.
+func takenText(r app.TakeResult) func(io.Writer) error {
+	return func(w io.Writer) error {
+		verb := "owns"
+		switch {
+		case r.Changed && r.DryRun:
+			verb = "would take over"
+		case r.Changed:
+			verb = "took over"
+		}
+		fmt.Fprintf(w, "%s %s %s  %s\n", cell(string(r.Owner), 40), verb, cell(r.SessionID, 64), cell(r.Name, 80))
+		if r.TakenFrom != "" {
+			fmt.Fprintf(w, "taken from: %s (told: %t)\n", cell(string(r.TakenFrom), 40), r.Told)
+		}
+		if c := r.Contract; c != nil {
+			fmt.Fprintf(w, "contract r%d: ", c.Revision)
+			if c.Path != nil {
+				fmt.Fprintf(w, "%s (unchanged: %t)\n", whole(*c.Path), c.SHA256OK)
+			} else {
+				fmt.Fprintln(w, "the user's words alone")
+			}
+			body(w, "  ", c.Words, "corex epic grant "+r.SessionID)
+		}
+		for _, q := range r.Questions {
+			fmt.Fprintf(w, "\nopen question #%d by %s\n", q.Seq, cell(string(q.By), 40))
+			body(w, "  ", q.Question, "corex hub reply "+strconv.FormatInt(q.Seq, 10)+" --body <answer>")
+		}
+		for _, a := range r.Amendments {
+			fmt.Fprintf(w, "\nproposed amendment %s by %s\n", cell(a.AmID, 20), cell(string(a.ProposedBy), 40))
+			body(w, "  ", a.Words, "corex epic amend show "+a.AmID)
+		}
+		if h := r.HandBack; h != nil {
+			fmt.Fprintf(w, "\nhand-back #%d by %s, %s\n", h.Seq, cell(string(h.By), 40), when(h.At))
+			body(w, "  ", h.Body, "corex epic show "+r.SessionID+" --fields hand_back --json")
+			return nil
+		}
+		_, err := fmt.Fprintln(w, "\nno hand-back yet")
 		return err
 	}
 }
