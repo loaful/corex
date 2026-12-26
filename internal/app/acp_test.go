@@ -471,6 +471,15 @@ func TestACPReworkInTheSameSession(t *testing.T) {
 		t.Errorf("the final text is %q", s)
 	}
 	c.state("idle/end_turn")
+	// The same words for other work are another hand-back; said twice for the
+	// same work, they are one.
+	c.prompt(session, "And the footer.")
+	c.state("running")
+	read(t, lead)
+	lead.HandBack("second version")
+	c.state("idle/end_turn")
+	lead.HandBack("second version")
+	c.quiet("told again", func(m msg) bool { return update(m) != nil })
 	if n := w.Opened(); n != 1 {
 		t.Errorf("%d Epics opened", n)
 	}
