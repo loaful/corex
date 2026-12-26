@@ -349,7 +349,7 @@ func cockpitWorld(t *testing.T) (Env, string) {
 	}
 	// The test process stands for whatever runs the command: by default no
 	// agent's.
-	e.Ancestors = func() ([]proc, error) { return []proc{{PID: 9001}, {PID: 9000}}, nil }
+	e.Ancestors = func() ([]proc, error) { return []proc{{PID: fakePID + 9001}, {PID: fakePID + 9000}}, nil }
 	return e, hub
 }
 
@@ -381,8 +381,8 @@ func TestCockpitViewRefusesEveryoneButThePersonalScope(t *testing.T) {
 		{"the lead's tool shell", map[string]string{"CLAUDE_CODE_SESSION_ID": "harness-claude-01"}, []proc{{PID: 701}}, scoped, ErrRefused},
 		{"an unadopted claude -p", map[string]string{"CLAUDE_CODE_SESSION_ID": "nobody", "REX_BLOCK": "block:pi-05"}, nil, scoped, ErrRefused},
 		{"a reviewer's session beside the personal agent's", map[string]string{"PI_SESSION_ID": "harness-pi-05", "CODEX_THREAD_ID": "harness-codex-03"}, []proc{{PID: 705}}, scoped, ErrRefused},
-		{"a delegated shell under an implementer", map[string]string{"ME_LANE": "delegated"}, []proc{{PID: 9001}, {PID: 702}, {PID: 1}}, scoped[3:], ErrRefused},
-		{"env -i under an implementer", nil, []proc{{PID: 9001}, {PID: 702}, {PID: 1}}, scoped[3:], ErrRefused},
+		{"a delegated shell under an implementer", map[string]string{"ME_LANE": "delegated"}, []proc{{PID: fakePID + 9001}, {PID: 702}, {PID: 1}}, scoped[3:], ErrRefused},
+		{"env -i under an implementer", nil, []proc{{PID: fakePID + 9001}, {PID: 702}, {PID: 1}}, scoped[3:], ErrRefused},
 		{"env -i under a roleless agent", nil, []proc{{PID: 707}}, scoped[3:], ErrRefused},
 		{"a shell naming a session with no Hub", nil, nil, scoped[1:3], ErrUsage},
 		{"a shell naming an unknown agent", nil, nil, []CockpitViewRequest{{Personal: "pi-99"}}, ErrRefused},
@@ -480,7 +480,9 @@ func TestCockpitViewReadsOnlyThePersonalAgentsLinkedEpics(t *testing.T) {
 		on := asCommand(e, cockpitEnv(c.env))
 		if c.env["PI_SESSION_ID"] != "" {
 			// Its tool shell runs under its harness's process (pid 705).
-			on.Ancestors = func() ([]proc, error) { return []proc{{PID: 9001}, {PID: 705, Name: "pi"}, {PID: 9000}}, nil }
+			on.Ancestors = func() ([]proc, error) {
+				return []proc{{PID: fakePID + 9001}, {PID: 705, Name: "pi"}, {PID: fakePID + 9000}}, nil
+			}
 		}
 		b, err := on.ReadCockpitView(ctx, cockpitEnv(c.env), c.req)
 		if err != nil {

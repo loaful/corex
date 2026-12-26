@@ -1249,7 +1249,27 @@ failing look is logged and swallowed, so it never stops the watcher.
    last 12 screen lines (fenced as captured output) and what was done to the pane: `draft_in_box`,
    `box_not_found` at a normal size, `undelivered` (any other deferral but `agent_working`),
    `moved_by_user`, `recovery_failed`, and `place_failed` (a detached block
-   that could not be placed, retried every look). A trust screen or a blocked status
+   that could not be placed, retried every look).
+
+   Beside the code, every such alert says why (`core.CauseOf`): the lead's
+   mail, the desktop notification, and a `cause` object on the log line. The
+   cause is read from the injector's record of its attempts, so it costs no
+   further look at the pane: each distinct reason of the run in words, or
+   that the cause is unknown when corex has no words for one; what the last
+   attempt saw (`core.Seen`: the reported status, the pid that owns Rex's
+   status record beside the agent's own, the kind of screen, the detect rule);
+   and what the last accepted doorbell was accepted on. The owner's pid is
+   told, not judged: a wrapper or a background task may own a live agent's
+   record. An attempt's `note`, the status message, and dialog text stay out
+   of it, since a failed Rex call quotes its arguments in the note. None of
+   it decides anything: a run is still told by progress and code alone, and
+   an episode still reports each code once, whatever its cause becomes. An
+   episode's end is logged as `mail delivered` only for a doorbell confirmed
+   by a turn or status edge; one accepted because the box emptied, or because
+   nothing unread called for it, is logged as accepted, delivery not
+   confirmed.
+
+   A trust screen or a blocked status
    is left to the third look. A report about the lead's own pane goes
    to a live, unflagged agent of another model family in the session, or to the desktop
    when there is none, as the transcript look's findings do: its own inbox is
@@ -1534,7 +1554,12 @@ lease is collection's.
    never `failed`: amq does not retry a failed cohort until new mail arrives,
    and an idle agent fires no hook, so failing would strand the mail.
 5. Record the outcome in `<state>/inject/<handle>.jsonl`; on `accepted`, record
-   the announced ids in the ledger.
+   the announced ids in the ledger. Beside `progress`, `code`, and `note` a line
+   may hold `why` (which `agent_state_unknown` it was), `basis` (what an
+   accepted doorbell was accepted on: `turn_ledger`, `status_edge`,
+   `box_emptied`, `nothing_unread`), and `seen` (what the attempt saw). They
+   explain the outcome to a stuck alert and decide nothing; a line without
+   them reads as before.
 
 A doorbell deferred again and again is the one delivery failure that is
 otherwise silent: mail waits durably, the sender waits for a reply, and

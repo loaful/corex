@@ -25,7 +25,7 @@ import (
 func relayWorld(t *testing.T) (Env, string) {
 	t.Helper()
 	e := realAmqEnv(t, &fakeTerm{})
-	e.Ancestors = func() ([]proc, error) { return []proc{{PID: 9001}}, nil }
+	e.Ancestors = func() ([]proc, error) { return []proc{{PID: fakePID + 9001}}, nil }
 	hub, other := physical(t, t.TempDir()), physical(t, t.TempDir())
 	key := core.NewHubKey(fakeServer, hub)
 	old := time.Now().Add(-time.Hour)

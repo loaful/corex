@@ -105,7 +105,7 @@ func TestHubDoorbellsRingTheEpicsOwnPersonalAgent(t *testing.T) {
 	pane := seedOf(recordOf(t, e, "claude-09"))
 	pane.AgentPID = agentProcess(t)
 	put(t, e, pane)
-	e.Ancestors = func() ([]proc, error) { return []proc{{PID: 9001}}, nil }
+	e.Ancestors = func() ([]proc, error) { return []proc{{PID: fakePID + 9001}}, nil }
 	own, err := asPane(e, "block:p").ProposeAmendment(ctx, paneEnv("block:p"), AmendRequest{Session: key.SessionID, Asked: "merge it", OpID: "op-1"})
 	if err != nil {
 		t.Fatal(err)
