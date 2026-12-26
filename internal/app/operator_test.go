@@ -83,11 +83,11 @@ func TestResolveOperatorAllowlist(t *testing.T) {
 
 		// A harness no hook adopted, found above the command with no session
 		// variable to name it, runs the command: it is not the user.
-		{"a tool shell of an unrecorded agy (env -i)", nil, []proc{{PID: 9001, Name: "corex"}, {PID: 9002, Name: "sh"}, {PID: 9003, Name: "agy"}, {PID: 9004, Name: "node"}}, "agy"},
-		{"a tool shell of a codex a runtime hosts (env -i)", nil, []proc{{PID: 9001, Name: "corex"}, {PID: 9002, Name: "sh"}, {PID: 9003, Name: "node", Args: []string{"node", "/usr/local/bin/codex"}}}, "codex"},
-		{"a session variable over the harness above it", map[string]string{"CODEX_THREAD_ID": "desktop"}, []proc{{PID: 9001, Name: "corex"}, {PID: 9002, Name: "codex"}, {PID: 9003, Name: "claude"}}, "codex"},
-		{"a personal agent's own harness above its pane's shell", map[string]string{"REX_BLOCK": "block:personal"}, []proc{{PID: 9001, Name: "corex"}, {PID: 9002, Name: "zsh"}, {PID: 701, Name: "claude"}}, "claude-01"},
-		{"a program the user runs (the WeChat bridge)", nil, []proc{{PID: 9001, Name: "corex"}, {PID: 9002, Name: "node", Args: []string{"node", "/srv/her/bridge.js"}}}, "user"},
+		{"a tool shell of an unrecorded agy (env -i)", nil, []proc{{PID: fakePID + 9001, Name: "corex"}, {PID: fakePID + 9002, Name: "sh"}, {PID: fakePID + 9003, Name: "agy"}, {PID: fakePID + 9004, Name: "node"}}, "agy"},
+		{"a tool shell of a codex a runtime hosts (env -i)", nil, []proc{{PID: fakePID + 9001, Name: "corex"}, {PID: fakePID + 9002, Name: "sh"}, {PID: fakePID + 9003, Name: "node", Args: []string{"node", "/usr/local/bin/codex"}}}, "codex"},
+		{"a session variable over the harness above it", map[string]string{"CODEX_THREAD_ID": "desktop"}, []proc{{PID: fakePID + 9001, Name: "corex"}, {PID: fakePID + 9002, Name: "codex"}, {PID: fakePID + 9003, Name: "claude"}}, "codex"},
+		{"a personal agent's own harness above its pane's shell", map[string]string{"REX_BLOCK": "block:personal"}, []proc{{PID: fakePID + 9001, Name: "corex"}, {PID: fakePID + 9002, Name: "zsh"}, {PID: 701, Name: "claude"}}, "claude-01"},
+		{"a program the user runs (the WeChat bridge)", nil, []proc{{PID: fakePID + 9001, Name: "corex"}, {PID: fakePID + 9002, Name: "node", Args: []string{"node", "/srv/her/bridge.js"}}}, "user"},
 
 		{"the user's shell with the retired AGY_UNATTENDED", map[string]string{"AGY_UNATTENDED": "yes"}, nil, "user"},
 		{"the user's shell with the retired OWL_DISPATCH_RUN_ID", map[string]string{"OWL_DISPATCH_RUN_ID": "r1"}, nil, "user"},
@@ -98,7 +98,7 @@ func TestResolveOperatorAllowlist(t *testing.T) {
 		{"a Desktop agent in the delegated lane", map[string]string{"CODEX_THREAD_ID": "desktop", "ME_LANE": "delegated"}, nil, GuardDelegated},
 		{"a standalone agent with the lane marker", map[string]string{"REX_BLOCK": "block:alone", "ME_LANE": "delegated"}, nil, GuardDelegated},
 		{"a delegated agent of no role", map[string]string{"REX_BLOCK": "block:unattended"}, nil, GuardDelegated},
-		{"an unrecorded agy's tool shell in the delegated lane", map[string]string{"ME_LANE": "delegated"}, []proc{{PID: 9001, Name: "corex"}, {PID: 9002, Name: "agy"}}, GuardDelegated},
+		{"an unrecorded agy's tool shell in the delegated lane", map[string]string{"ME_LANE": "delegated"}, []proc{{PID: fakePID + 9001, Name: "corex"}, {PID: fakePID + 9002, Name: "agy"}}, GuardDelegated},
 		{"a personal agent recorded delegated", map[string]string{"REX_BLOCK": "block:personal-delegated"}, nil, GuardDelegated},
 		{"a worker's pane", map[string]string{"REX_BLOCK": "block:worker"}, nil, GuardOperatorOnly},
 		{"a summoned agent of no role", map[string]string{"REX_BLOCK": "block:summoned"}, nil, GuardOperatorOnly},

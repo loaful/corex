@@ -17,7 +17,7 @@ import (
 
 // jobAncestors is the process tree of a LaunchAgent's `me`.
 func jobAncestors() ([]proc, error) {
-	return []proc{{PID: 7001, Name: "corex"}, {PID: 7002, Name: "me"}, {PID: 1, Name: "launchd"}}, nil
+	return []proc{{PID: fakePID + 7001, Name: "corex"}, {PID: fakePID + 7002, Name: "me"}, {PID: 1, Name: "launchd"}}, nil
 }
 
 // tree is every file under dir with its content's digest, or its type when it
@@ -117,11 +117,11 @@ func TestOperatorRefusesAgentsWhateverTheLane(t *testing.T) {
 		t.Fatal(err)
 	}
 	under := func(ps ...proc) []proc {
-		return append(append([]proc{{PID: 7001, Name: "corex"}}, ps...), proc{PID: 1, Name: "launchd"})
+		return append(append([]proc{{PID: fakePID + 7001, Name: "corex"}}, ps...), proc{PID: 1, Name: "launchd"})
 	}
 	deep := make([]proc, maxAncestors)
 	for i := range deep {
-		deep[i] = proc{PID: 10000 + i, Name: "sh"}
+		deep[i] = proc{PID: fakePID + 10000 + i, Name: "sh"}
 	}
 	type caller struct {
 		name      string
@@ -150,8 +150,8 @@ func TestOperatorRefusesAgentsWhateverTheLane(t *testing.T) {
 		{"an Epic's member's pane", map[string]string{"REX_BLOCK": "block:member"}, under(proc{PID: 703})},
 		{"a delegated agent of no role", map[string]string{"REX_BLOCK": "block:delegated"}, under(proc{PID: 704})},
 		{"the lead's tool shell", map[string]string{"CLAUDE_CODE_SESSION_ID": "s-lead"}, under(proc{PID: 702, Name: "claude"})},
-		{"a process under the lead, its environment dropped", nil, under(proc{PID: 7003, Name: "sh"}, proc{PID: 702, Name: "claude"})},
-		{"a process under a member, its environment dropped", nil, under(proc{PID: 7003, Name: "sh"}, proc{PID: 703, Name: "sh"})},
+		{"a process under the lead, its environment dropped", nil, under(proc{PID: fakePID + 7003, Name: "sh"}, proc{PID: 702, Name: "claude"})},
+		{"a process under a member, its environment dropped", nil, under(proc{PID: fakePID + 7003, Name: "sh"}, proc{PID: 703, Name: "sh"})},
 		{"a headless session in a member's pane", map[string]string{"CLAUDE_CODE_SESSION_ID": "headless", "REX_BLOCK": "block:member"}, under()},
 	} {
 		for _, lane := range []string{"", "delegated", "1"} {
@@ -162,12 +162,12 @@ func TestOperatorRefusesAgentsWhateverTheLane(t *testing.T) {
 	}
 
 	unrecorded := []caller{
-		{"the user's program", nil, under(proc{PID: 7002, Name: "me"})},
+		{"the user's program", nil, under(proc{PID: fakePID + 7002, Name: "me"})},
 		{"a program in a pane no agent holds", map[string]string{"REX_BLOCK": "block:nobody"}, under()},
 		{"a harness session no hook adopted", map[string]string{"CODEX_THREAD_ID": "headless"}, under()},
 	}
 	for _, k := range core.Kinds() {
-		unrecorded = append(unrecorded, caller{"under an unrecorded " + string(k), nil, under(proc{PID: 7003, Name: "sh"}, proc{PID: 7004, Name: string(k)})})
+		unrecorded = append(unrecorded, caller{"under an unrecorded " + string(k), nil, under(proc{PID: fakePID + 7003, Name: "sh"}, proc{PID: fakePID + 7004, Name: string(k)})})
 	}
 	for _, c := range unrecorded {
 		if err := resolve(c, ""); err != nil {

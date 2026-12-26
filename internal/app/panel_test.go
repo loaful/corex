@@ -190,7 +190,7 @@ func TestPanelServesTheOperatorAlone(t *testing.T) {
 		{"the implementer's pane", map[string]string{"REX_BLOCK": "block:claude-02"}, nil},
 		{"the narrator's pane", map[string]string{"REX_BLOCK": "block:pi-04"}, nil},
 		{"a shell naming the personal agent's pane", map[string]string{"REX_BLOCK": "block:pi-05"}, nil},
-		{"env -i under the implementer", nil, []proc{{PID: 9001}, {PID: 702}, {PID: 1}}},
+		{"env -i under the implementer", nil, []proc{{PID: fakePID + 9001}, {PID: 702}, {PID: 1}}},
 		{"env -i under the narrator", nil, []proc{{PID: 703}}},
 	} {
 		e := refusing
