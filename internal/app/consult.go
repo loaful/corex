@@ -377,7 +377,7 @@ func (e Env) replayConsult(ctx context.Context, op Operator, prev store.ConsultR
 		return ConsultResult{}, reused
 	}
 	if op.Personal() {
-		scope, err := e.consultScopeOf(ctx, Reader(op), "")
+		scope, err := e.consultScopeOf(ctx, op, "")
 		if err != nil {
 			return ConsultResult{}, err
 		}
@@ -473,12 +473,12 @@ type ConsultEntry struct {
 	ClosedAt time.Time   `json:"closed_at,omitzero"`
 }
 
-// ListConsults lists the consults of rd's Hub: open ones, and with closed
-// also the ended ones. of names whose they are (the Hub, or rd's session),
+// ListConsults lists the consults of op's Hub: open ones, and with closed
+// also the ended ones. of names whose they are (the Hub, or op's session),
 // however hubFlag or the default chose it: a page cursor is good for that
 // listing alone.
-func (e Env) ListConsults(ctx context.Context, rd Reader, hubFlag string, closed bool) (list []ConsultEntry, of string, err error) {
-	scope, err := e.consultScopeOf(ctx, rd, hubFlag)
+func (e Env) ListConsults(ctx context.Context, op Operator, hubFlag string, closed bool) (list []ConsultEntry, of string, err error) {
+	scope, err := e.consultScopeOf(ctx, op, hubFlag)
 	if err != nil {
 		return nil, "", err
 	}
@@ -504,7 +504,7 @@ func (e Env) ListConsults(ctx context.Context, rd Reader, hubFlag string, closed
 	return out, string(scope.hub), nil
 }
 
-// consultScope is whose consults a Reader reads and an Operator closes: those of a
+// consultScope is whose consults an Operator reads and closes: those of a
 // Hub, or for a personal agent of a Hub session with no key, those of its
 // own session.
 type consultScope struct {
@@ -516,21 +516,21 @@ func (s consultScope) holds(r store.ConsultReceipt) bool {
 	return r.Hub == s.hub && (s.hub != "" || r.SessionID == s.session)
 }
 
-// consultScopeOf is rd's consult scope (consultHub).
-func (e Env) consultScopeOf(ctx context.Context, rd Reader, hubFlag string) (consultScope, error) {
-	key, err := e.consultHub(ctx, rd, hubFlag)
+// consultScopeOf is op's consult scope (consultHub).
+func (e Env) consultScopeOf(ctx context.Context, op Operator, hubFlag string) (consultScope, error) {
+	key, err := e.consultHub(ctx, op, hubFlag)
 	s := consultScope{hub: key}
-	if rd.Personal() {
-		s.session = rd.Agent.SessionID
+	if op.Personal() {
+		s.session = op.Agent.SessionID
 	}
 	return s, err
 }
 
-// consultHub is the Hub rd reads: a personal agent's own, else --hub's,
+// consultHub is the Hub op reads: a personal agent's own, else --hub's,
 // else the default Hub, on this server.
-func (e Env) consultHub(ctx context.Context, rd Reader, hubFlag string) (core.HubKey, error) {
-	if rd.Personal() {
-		return e.hubOfSession(rd.Agent.SessionID)
+func (e Env) consultHub(ctx context.Context, op Operator, hubFlag string) (core.HubKey, error) {
+	if op.Personal() {
+		return e.hubOfSession(op.Agent.SessionID)
 	}
 	dir, err := hubFlagDir(hubFlag)
 	if err != nil {
@@ -795,7 +795,7 @@ func (e Env) consultOfBlock(ctx context.Context, op Operator, block string) (sto
 // Hub is not told apart from none.
 func (e Env) consultInScope(ctx context.Context, op Operator, r store.ConsultReceipt, notFound error) (store.ConsultReceipt, error) {
 	if op.Personal() {
-		scope, err := e.consultScopeOf(ctx, Reader(op), "")
+		scope, err := e.consultScopeOf(ctx, op, "")
 		if err != nil {
 			return r, err
 		}

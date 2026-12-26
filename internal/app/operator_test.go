@@ -168,12 +168,23 @@ func TestOperatorGateAdmitsTheEpicsOwnLead(t *testing.T) {
 	for block, admitted := range map[string]bool{"block:lead": true, "block:worker": false} {
 		getenv := func(k string) string { return map[string]string{"REX_BLOCK": block}[k] }
 		e := asPane(e, block)
-		if err := e.OperatorGate(getenv); operatorReason(err) != GuardOperatorOnly {
+		if err := e.OperatorGate(getenv, core.NoSelfReads); operatorReason(err) != GuardOperatorOnly {
 			t.Errorf("%s as the Operator: %v", block, err)
 		}
-		err := e.ReaderGate(getenv, core.LeadSelfReads)
+		err := e.OperatorGate(getenv, core.LeadSelfReads)
 		if admitted && err != nil || !admitted && operatorReason(err) != GuardOperatorOnly {
 			t.Errorf("%s reading its own session: %v (admitted %v)", block, err, admitted)
 		}
+	}
+	// A walk up the process tree that stopped at its bound proves no one, the
+	// lead included.
+	deep := make([]proc, maxAncestors)
+	for i := range deep {
+		deep[i] = proc{PID: 10000 + i}
+	}
+	deep[1].PID = 702
+	e.Ancestors = func() ([]proc, error) { return deep, nil }
+	if err := e.OperatorGate(paneEnv("block:lead"), core.LeadSelfReads); operatorReason(err) != GuardOperatorOnly {
+		t.Errorf("the lead under a walk at its bound: %v", err)
 	}
 }

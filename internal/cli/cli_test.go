@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -340,7 +339,7 @@ func TestGlobalsAreNotFlagValues(t *testing.T) {
 }
 
 // When FieldModel is declared, CLI --fields is validated inside parse/check
-// before ReaderGate or HumanGate runs, while valid --fields still hits the
+// before OperatorGate runs, while valid --fields still hits the
 // guard and --input fields is still validated before Run.
 func TestAllowedFieldsCheckedBeforeGuard(t *testing.T) {
 	type model struct {
@@ -351,7 +350,7 @@ func TestAllowedFieldsCheckedBeforeGuard(t *testing.T) {
 	cmd := &Command{
 		Path:       []string{"demo", "show"},
 		Tier:       TierRead,
-		Guard:      GuardReaderOrSelf,
+		Guard:      GuardOperatorOrSelf,
 		Input:      true,
 		Fields:     true,
 		FieldModel: model{},
@@ -364,7 +363,7 @@ func TestAllowedFieldsCheckedBeforeGuard(t *testing.T) {
 	r := &Registry{
 		Groups:   []Group{{Path: []string{"demo"}, Summary: "demo commands"}},
 		Commands: []*Command{cmd},
-		ReaderGate: func(func(string) string, core.SelfReads) error {
+		OperatorGate: func(func(string) string, core.SelfReads) error {
 			guardCalls++
 			return fault.New(fault.GuardDenied, "denied")
 		},
@@ -379,18 +378,18 @@ func TestAllowedFieldsCheckedBeforeGuard(t *testing.T) {
 		return code, o.String()
 	}
 
-	// Unknown CLI --fields is rejected before ReaderGate runs.
+	// Unknown CLI --fields is rejected before OperatorGate runs.
 	if code, body := exec("demo", "show", "--fields", "id,bogus"); code != 2 || !strings.Contains(body, `"code":"invalid_input"`) || guardCalls != 0 || runCalls != 0 {
 		t.Fatalf("bad CLI --fields: code=%d guardCalls=%d runCalls=%d body=%s", code, guardCalls, runCalls, body)
 	}
 
-	// Valid CLI --fields reaches ReaderGate and is denied before Run.
+	// Valid CLI --fields reaches OperatorGate and is denied before Run.
 	if code, body := exec("demo", "show", "--fields", "id,note"); code != 6 || !strings.Contains(body, `"code":"guard_denied"`) || guardCalls != 1 || runCalls != 0 {
 		t.Fatalf("valid CLI --fields: code=%d guardCalls=%d runCalls=%d body=%s", code, guardCalls, runCalls, body)
 	}
 
 	// Unknown --fields supplied via --input is rejected after mergeInput, before Run.
-	r.ReaderGate = func(func(string) string, core.SelfReads) error { return nil }
+	r.OperatorGate = func(func(string) string, core.SelfReads) error { return nil }
 	if code, body := exec("demo", "show", "--input", `{"fields":"id,bogus"}`); code != 2 || !strings.Contains(body, `"code":"invalid_input"`) || runCalls != 0 {
 		t.Fatalf("bad --input fields: code=%d runCalls=%d body=%s", code, runCalls, body)
 	}
@@ -654,37 +653,34 @@ func TestFlagAliasesAndFinishGuardrails(t *testing.T) {
 	}
 }
 
-// A Reader guard admits the user's background job, so Finish keeps it on
-// commands that only read, keeps the Operator guard off them, and tells who
-// may read on every one of them, in help and schema alike.
-func TestReaderGuardsKeepReadsOnly(t *testing.T) {
-	finish := func(g Guard, tier Tier, mutating bool) (*Command, error) {
+// A guard that admits an Epic's own agents admits them to read their Epic, so
+// Finish keeps it on commands that only read; the Operator's own guard takes
+// a read and a write alike.
+func TestSelfReadGuardsKeepReadsOnly(t *testing.T) {
+	finish := func(g Guard, tier Tier, mutating bool) error {
 		c := &Command{Path: []string{"demo", "run"}, Tier: tier, Mutating: mutating, DryRun: mutating, Guard: g, Examples: []string{"a", "b"},
-			Guardrails: []string{"its own"}, Run: func(*Ctx, Input) (Result, error) { return Result{}, nil }}
-		r := &Registry{Groups: []Group{{Path: []string{"demo"}, Summary: "demo commands"}}, Commands: []*Command{c}}
-		return c, r.Finish()
+			Run: func(*Ctx, Input) (Result, error) { return Result{}, nil }}
+		return (&Registry{Groups: []Group{{Path: []string{"demo"}, Summary: "demo commands"}}, Commands: []*Command{c}}).Finish()
 	}
-	for _, g := range []Guard{GuardReader, GuardReaderOrSelf, GuardReaderOrMember} {
-		c, err := finish(g, TierRead, false)
-		if err != nil || !slices.Equal(c.Info().Guardrails, []string{"its own", ReaderRule}) {
-			t.Errorf("%s on a read: %v %v", g, c.Info().Guardrails, err)
-		}
-		if help := (&Registry{}).commandHelp(c); !strings.Contains(help.Text, ReaderRule) {
-			t.Errorf("%s: help does not say who may read:\n%s", g, help.Text)
+	for _, g := range []Guard{GuardOperatorOrSelf, GuardOperatorOrMember} {
+		if err := finish(g, TierRead, false); err != nil {
+			t.Errorf("%s on a read: %v", g, err)
 		}
 		for _, tier := range []Tier{TierRead, TierUndoable, TierOutward, TierLaunch} {
-			if _, err := finish(g, tier, true); err == nil {
+			if err := finish(g, tier, true); err == nil {
 				t.Errorf("%s was taken on a mutating %s command", g, tier)
 			}
 		}
-		if _, err := finish(g, TierOutward, false); err == nil {
+		if err := finish(g, TierOutward, false); err == nil {
 			t.Errorf("%s was taken on an outward command", g)
 		}
 	}
-	if _, err := finish(GuardOperator, TierRead, false); err == nil {
-		t.Error("the Operator guard was taken on a command that only reads")
-	}
-	if c, err := finish(GuardOperator, TierOutward, true); err != nil || slices.Contains(c.Info().Guardrails, ReaderRule) {
-		t.Errorf("the Operator guard on a write: %v", err)
+	for _, c := range []struct {
+		tier     Tier
+		mutating bool
+	}{{TierRead, false}, {TierOutward, true}} {
+		if err := finish(GuardOperator, c.tier, c.mutating); err != nil {
+			t.Errorf("the Operator guard on a %s command: %v", c.tier, err)
+		}
 	}
 }

@@ -18,7 +18,6 @@ import (
 // failure (OWL-30, C-31).
 func TestInstallSetupUpgradesStateInPlaceKeepingUnreadMail(t *testing.T) {
 	home := isolate(t)
-	asTheUser(t)
 	stubTools(t) // amq fails every call: the sweep cannot settle a waker
 	self := filepath.Join(home, "bin", "corex")
 	prev := selfPath
@@ -73,7 +72,6 @@ func TestInstallSetupRefusesStateItCannotMigrateBeforeAnyWrite(t *testing.T) {
 	for _, c := range []struct{ raw, reason string }{{`{"version":99}`, "state_newer"}, {`{`, "state_stamp_undecodable"}} {
 		t.Run(c.reason, func(t *testing.T) {
 			home := isolate(t)
-			asTheUser(t)
 			stubTools(t)
 			self := filepath.Join(home, "bin", "corex")
 			prev := selfPath

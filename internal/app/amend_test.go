@@ -94,7 +94,7 @@ func reasonOf(err error) string {
 
 func grantOf(t *testing.T, e Env, session string) GrantRead {
 	t.Helper()
-	g, err := e.ReadGrantAsReader(userEnv, session)
+	g, err := e.ReadGrantAsOperator(userEnv, session)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -239,7 +239,7 @@ func TestAmendReplayAfterACrashBeforeTheNotice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	scope, err := e.amendScope(Reader{}, "")
+	scope, err := e.amendScope(Operator{}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -269,7 +269,7 @@ func TestAmendReplayAfterACrashBeforeTheNotice(t *testing.T) {
 
 func mustHub(t *testing.T, e Env) string {
 	t.Helper()
-	scope, err := e.amendScope(Reader{}, "")
+	scope, err := e.amendScope(Operator{}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -461,7 +461,7 @@ func TestAmendApproveRefusesAnUnrecordedHarness(t *testing.T) {
 	}
 	for _, c := range callers {
 		e.Ancestors = func() ([]proc, error) { return c.ancestors, nil }
-		if err := e.OperatorGate(c.getenv); err != nil {
+		if err := e.OperatorGate(c.getenv, core.NoSelfReads); err != nil {
 			t.Errorf("%s at the gate: %v", c.name, err)
 		}
 		for _, r := range [][2]string{{"", ""}, {"yes", ""}, {"", ViaHerWeixin}, {"yes", ViaHerWeixin}} {

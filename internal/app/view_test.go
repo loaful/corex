@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -399,15 +398,14 @@ func TestCockpitViewRefusesEveryoneButThePersonalScope(t *testing.T) {
 			}
 		}
 	}
-	// With no agent above it, that shell is the user's background job, which
-	// reads what the user does.
-	sessions := regexp.MustCompile(`session:[a-z]+`)
+	// With no agent above it, that shell is refused for its lane alone: the
+	// same shell with no ME_LANE is the user's, and reads.
 	for _, r := range scoped[3:] {
-		user, uerr := e.ReadCockpitView(ctx, cockpitEnv(nil), r)
-		job, jerr := e.ReadCockpitView(ctx, cockpitEnv(map[string]string{"ME_LANE": "delegated"}), r)
-		got, want := sessions.FindAllString(string(job), -1), sessions.FindAllString(string(user), -1)
-		if uerr != nil || jerr != nil || !slices.Contains(want, "session:a") || !slices.Equal(got, want) {
-			t.Errorf("the background job %+v reads %q (%v); the user %q (%v)", r, got, jerr, want, uerr)
+		if user, err := e.ReadCockpitView(ctx, cockpitEnv(nil), r); err != nil || !strings.Contains(string(user), "session:a") {
+			t.Errorf("the user %+v: %s %v", r, user, err)
+		}
+		if b, err := e.ReadCockpitView(ctx, cockpitEnv(map[string]string{"ME_LANE": "delegated"}), r); operatorReason(err) != GuardDelegated || b != nil {
+			t.Errorf("a run in the delegated lane %+v: read %s %v", r, b, err)
 		}
 	}
 	// The personal agent's own scope is its own: another hub, and an Epic

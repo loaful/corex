@@ -18,7 +18,6 @@ import (
 // by them. Naming the default Hub with --hub is the same listing.
 func TestConsultListCursorIsBoundToItsFilters(t *testing.T) {
 	isolate(t)
-	asTheUser(t)
 	const server = "unix:///t.sock"
 	fakeRex(t, `*whoami*) echo '{"instance_id":"t","endpoint":"`+server+`"}' ;;`)
 	t.Setenv("REX_SERVER", server)

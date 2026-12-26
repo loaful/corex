@@ -15,14 +15,13 @@ import (
 	"github.com/loaful/corex/internal/store"
 )
 
-// `corex stream panel` is the human's panel on a Rex session: the
+// `corex stream panel` is the user's panel on a Rex session: the
 // events stream of the session (Stream) with the session's panel added, its
 // label, crew, what waits on each agent, its stored view, and, in a personal
 // agent's session, the Epics linked to it. It reads as events does: no lock,
-// no mail moved, no receipt, nothing written. It is the human's only (a
-// floating pane with no agent in it), never an agent's, so it refuses any
-// caller that runs as or under an agent of any role (HumanGate) before it
-// resolves a scope or asks Rex anything.
+// no mail moved, no receipt, nothing written. It is the
+// Operator's (ResolveOperator, before it resolves a scope or asks Rex
+// anything): the user runs it in a floating pane with no agent in it.
 
 // PanelProjection is the panel of a session: the snapshot's panel field, and
 // the value of each panel upsert.
@@ -80,19 +79,15 @@ type panelState struct {
 // Panel streams the panel of the caller's Rex session, or of session when
 // set, to w until ctx ends, for the caller whose environment getenv reads.
 func (e Env) Panel(ctx context.Context, w io.Writer, getenv func(string) string, session string, ticks StreamTicks) error {
-	if err := e.HumanGate(getenv); err != nil {
+	op, err := e.ResolveOperator(getenv)
+	if err != nil {
 		return err
 	}
-	var loc Location
-	if session == "" {
-		// No harness runs this (HumanGate), so the caller is its pane.
-		var err error
-		if loc, err = here(getenv); err != nil {
-			return err
-		}
+	if session == "" && op.Loc.Block == "" {
+		return ErrNotInRex
 	}
 	rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	sc, err := e.ResolveScope(rctx, ScopeSession, loc, session)
+	sc, err := e.ResolveScope(rctx, ScopeSession, op.Loc, session)
 	cancel()
 	if err != nil {
 		return err

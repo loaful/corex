@@ -80,10 +80,10 @@ func TestRecordGuardDeniedLeadAndMemberDedupeAndHint(t *testing.T) {
 	}
 
 	// Pure process-ancestry call (`env -i`) under the live lead is still verified
-	// and keeps a row for a different command (`trust grant`, `human_only`).
-	humanErr := fault.New(fault.GuardDenied, "%s: human only", ErrRefused).
-		WithCause(ErrRefused).With("reason", GuardHumanOnly).WithHint("user only")
-	gotEnvI := e.recordGuardDenied(ctx, "trust grant", false, envOf(), humanErr)
+	// and keeps a row for a different command (`trust grant`).
+	trustErr := fault.New(fault.GuardDenied, "%s: operator only", ErrRefused).
+		WithCause(ErrRefused).With("reason", GuardOperatorOnly).WithHint("user only")
+	gotEnvI := e.recordGuardDenied(ctx, "trust grant", false, envOf(), trustErr)
 	if !strings.Contains(gotEnvI.Hint, "corex epic attention") {
 		t.Fatalf("env -i lead hint = %q", gotEnvI.Hint)
 	}

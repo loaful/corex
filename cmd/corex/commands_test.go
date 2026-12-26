@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -107,11 +106,10 @@ func TestEpicHandbackArgs(t *testing.T) {
 }
 
 // Outside Rex with no personal agent recorded, hub notify reports
-// no_live_personal and exits 0: a launchd job's tick is not a failure, and
+// no_live_personal and exits 0: a timer's tick is not a failure, and
 // nothing is started or recorded.
 func TestHubNotifyWithNoLivePersonalExitsZero(t *testing.T) {
 	isolate(t)
-	asAProducer(t)
 	stubTools(t)
 	for _, dry := range []bool{true, false} {
 		args := []string{"hub", "notify", "--ref", "timer:7", "--event-id", "tick-7", "--summary", "stand-up"}
@@ -153,85 +151,6 @@ func TestHubNotifyUsage(t *testing.T) {
 		cases = append(cases, want{append([]string{"hub", "notify"}, args...), 2, "invalid_input"})
 	}
 	check(t, cases)
-}
-
-// hub notify is an outside producer's (GuardProducer): a caller an agent
-// runs is refused (exit 6, guard_denied) with and without --dry-run before
-// Rex or amq is asked anything, ME_LANE=delegated notwithstanding, while me's
-// timer job (ME_LANE=delegated, no agent above it) still rings.
-func TestHubNotifyGuard(t *testing.T) {
-	isolate(t)
-	marker := filepath.Join(t.TempDir(), "touched")
-	stub := filepath.Join(t.TempDir(), "stub")
-	if err := os.WriteFile(stub, []byte("#!/bin/sh\ntouch "+marker+"\nexit 1\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("COREX_REX", stub)
-	t.Setenv("COREX_AMQ", stub)
-	var guarded []string
-	for _, cmd := range registry().Commands {
-		if cmd.Guard == cli.GuardProducer {
-			guarded = append(guarded, cmd.Name())
-		}
-	}
-	if !slices.Equal(guarded, []string{"hub notify"}) {
-		t.Fatalf("producer-guarded commands %v, want [hub notify]", guarded)
-	}
-	notify := func(dry bool) (int, envelope) {
-		t.Helper()
-		args := []string{"hub", "notify", "--ref", "inbox:1", "--event-id", "e-guard", "--summary", "hint"}
-		if dry {
-			args = append(args, "--dry-run")
-		}
-		return machine(t, args...)
-	}
-	denied := func(label, want string) {
-		t.Helper()
-		for _, dry := range []bool{false, true} {
-			code, env := notify(dry)
-			var reason any
-			if env.Error != nil {
-				reason = env.Error.Details["reason"]
-			}
-			if code != 6 || env.code() != "guard_denied" || reason != want {
-				t.Errorf("%s (dry=%v): exit %d %q reason=%v, want 6 guard_denied %s", label, dry, code, env.code(), reason, want)
-			}
-		}
-		if _, err := os.Stat(marker); err == nil {
-			t.Fatalf("%s: a refused hub notify asked Rex or amq", label)
-		}
-	}
-
-	// me's timer job: ME_LANE=delegated with no agent above it. Under an agent
-	// harness (a test an agent runs) the gate refuses it for that harness,
-	// which TestProducerGateAdmitsTheTimerAndRefusesAgents covers.
-	t.Setenv("ME_LANE", "delegated")
-	if app.ProducerGate(os.Getenv) == nil {
-		for _, dry := range []bool{false, true} {
-			code, env := notify(dry)
-			var res map[string]any
-			if code != 0 || json.Unmarshal(env.Data, &res) != nil || res["status"] != "no_live_personal" {
-				t.Fatalf("the timer job (dry=%v): exit %d %s %+v", dry, code, env.Data, env.Error)
-			}
-		}
-	}
-
-	t.Setenv("CODEX_THREAD_ID", "thread-1")
-	denied("a Codex session with ME_LANE=delegated", app.GuardHumanOnly)
-	t.Setenv("CODEX_THREAD_ID", "")
-
-	// An Epic's worker below its harness, its session variable unset.
-	s := store.Store{P: store.Paths{Home: os.Getenv("COREX_HOME")}}
-	if err := putAgent(s, testAgent{
-		Handle: "codex-02", Kind: core.Codex, Role: "implementer",
-		Server: "unix:///t.sock", BlockID: "block:epic-worker",
-		SessionID: "session:epic", WindowID: "window:1", AgentPID: os.Getppid(),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	denied("under a live Epic worker, ME_LANE=delegated", app.GuardHumanOnly)
-	t.Setenv("REX_BLOCK", "block:epic-worker")
-	denied("in the worker's pane", app.GuardHumanOnly)
 }
 
 // agent title takes its task as words: a flag-shaped first word is help or
@@ -498,8 +417,8 @@ func TestEpicRejectsBadUsage(t *testing.T) {
 	})
 }
 
-// epic revive takes the Epic's session and nothing else, is the user's
-// from outside Rex (the human gate, before any Rex call), and refuses a
+// epic revive takes the Epic's session and nothing else, is the Operator's
+// (the gate, before any Rex call), and refuses a
 // session with no Epic lifecycle as not_found, live or as a dry run; its
 // --op-id and --timeout are checked before any I/O.
 func TestEpicReviveCommands(t *testing.T) {
@@ -569,7 +488,6 @@ func TestRetireUsage(t *testing.T) {
 // root adds, lists, and removes; trust check reads every harness's verdict.
 func TestTrustGrantAndRootCommands(t *testing.T) {
 	home := isolate(t)
-	asTheUser(t)
 	repo := filepath.Join(home, "projects", "app")
 	if out, err := exec.Command("git", "init", "-q", repo).CombinedOutput(); err != nil {
 		t.Fatalf("%v %s", err, out)
@@ -672,16 +590,19 @@ func TestManagedMailCodes(t *testing.T) {
 	}
 	paths := store.Paths{Home: t.TempDir()}
 	env := app.Env{Paths: paths, Store: store.Store{P: paths}, AMQ: amq.CLI{Bin: bin}, Now: time.Now}
-	// A delivered send starts its recipient's waker: stop every one this
-	// test's root started, so no amq wake outlives it.
+	// A delivered send starts its recipient's waker: stop every process that
+	// names this test's root and see it gone, so none outlives the test or
+	// writes under the root while it is removed. One that is still starting has
+	// no lock amq could find it by.
 	t.Cleanup(func() {
-		entries, _ := os.ReadDir(filepath.Join(paths.Root(), "agents"))
-		for _, en := range entries {
-			_, _ = env.AMQ.RetireHandle(context.Background(), paths.Root(), en.Name())
-			if st, err := amq.WakeCheck(context.Background(), bin, paths.Root(), en.Name()); err == nil && st.PID > 0 {
-				_ = syscall.Kill(st.PID, syscall.SIGKILL)
+		for range 200 {
+			if exec.Command("pgrep", "-f", paths.Root()).Run() != nil {
+				return
 			}
+			_ = exec.Command("pkill", "-KILL", "-f", paths.Root()).Run()
+			time.Sleep(10 * time.Millisecond)
 		}
+		t.Errorf("processes of %s outlive the test", paths.Root())
 	})
 	for _, r := range []testAgent{
 		{Handle: "codex-01", Server: "unix:///t.sock", BlockID: "block:a", SessionID: "session:a"},
@@ -757,14 +678,15 @@ func TestEpicListAndShowOutsideRex(t *testing.T) {
 		{[]string{"epic", "show"}, 2, "usage"},
 		{[]string{"epic", "show", s}, 2, "usage"},
 	})
-	// A headless agent's session in the delegated lane; with no agent at all
-	// it is the user's background job, which reads (TestBackgroundJob).
+	// The delegated lane, in a headless agent's session or with no agent.
 	t.Setenv("ME_LANE", "delegated")
-	t.Setenv("CLAUDE_CODE_SESSION_ID", "headless")
-	check(t, []want{
-		{[]string{"epic", "list", "--personal", "pi-01"}, 6, "guard_denied"},
-		{[]string{"epic", "show", s}, 6, "guard_denied"},
-	})
+	for _, session := range []string{"headless", ""} {
+		t.Setenv("CLAUDE_CODE_SESSION_ID", session)
+		check(t, []want{
+			{[]string{"epic", "list", "--personal", "pi-01"}, 6, "guard_denied"},
+			{[]string{"epic", "show", s}, 6, "guard_denied"},
+		})
+	}
 }
 
 // Every list command takes --limit, --cursor, and --fields, declared once
@@ -844,7 +766,6 @@ func TestMailSendRefusesBareMultiRecipient(t *testing.T) {
 // resolve fail as they would, and nothing is written.
 func TestTrustRootDryRunChecksAsTheUpdateDoes(t *testing.T) {
 	home := isolate(t)
-	asTheUser(t)
 	root := t.TempDir()
 	book := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "corex", "trust.json")
 	check(t, []want{

@@ -187,7 +187,6 @@ func TestConfigValidateReportsEveryFile(t *testing.T) {
 // warn for a Hub directory that resolves to nothing, else ok.
 func TestInstallStatusChecksConfig(t *testing.T) {
 	home := isolate(t)
-	asTheUser(t)
 	stubTools(t)
 	t.Chdir(home)
 	prev := selfPath

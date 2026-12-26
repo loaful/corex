@@ -48,7 +48,6 @@ func TestGlobalFlagsStandAnywhere(t *testing.T) {
 func TestGlobalFlagsRouteTheSameCommand(t *testing.T) {
 	isolate(t)
 	stubTools(t)
-	asTheUser(t)
 	for _, c := range []struct {
 		args, last []string
 		verb       string

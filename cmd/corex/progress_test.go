@@ -17,7 +17,6 @@ import (
 func TestCLIHubInboxWaitProgressHumanVsMachine(t *testing.T) {
 	home := isolate(t)
 	stubTools(t)
-	asTheUser(t)
 	hubDir := filepath.Join(home, "hub")
 	if err := os.MkdirAll(hubDir, 0o755); err != nil {
 		t.Fatal(err)

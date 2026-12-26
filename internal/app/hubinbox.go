@@ -337,18 +337,18 @@ type HubInboxPage struct {
 // hubInboxPoll is how often `hub inbox --wait` reads the inbox again.
 const hubInboxPoll = 200 * time.Millisecond
 
-// ReadHubInbox reads, for a Reader (ResolveReader), the inbox of the
+// ReadHubInbox reads, for the Operator (ResolveOperator), the inbox of the
 // Hub in its cockpit's scope (cockpitScope: a personal agent's own Hub,
 // else --hub or the default Hub). An --epic must be an Epic of that Hub. It
 // reads the inbox's files alone, so it works with Rex down, and holds no lock
 // while it waits: with r.Wait it reads again, the store's id included, until
 // an entry comes or the wait ends.
 func (e Env) ReadHubInbox(ctx context.Context, getenv func(string) string, r HubInboxRequest) (HubInboxPage, error) {
-	rd, err := e.ResolveReader(getenv)
+	op, err := e.ResolveOperator(getenv)
 	if err != nil {
 		return HubInboxPage{}, err
 	}
-	scope, err := e.cockpitScope(rd, CockpitViewRequest{Hub: r.Hub})
+	scope, err := e.cockpitScope(op, CockpitViewRequest{Hub: r.Hub})
 	if err != nil {
 		return HubInboxPage{}, err
 	}

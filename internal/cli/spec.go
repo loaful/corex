@@ -1,5 +1,5 @@
 // Package cli is the one declaration of every public corex
-// command (CommandSpec). Parsing, pre-I/O validation, the human guard, the
+// command (CommandSpec). Parsing, pre-I/O validation, the caller guard, the
 // three help tiers, `schema`, --input, --fields, and list bounds are all
 // derived from it, so they cannot drift from each other or from dispatch.
 package cli
@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/fault"
 	"github.com/loaful/corex/internal/out"
 )
@@ -42,37 +43,28 @@ type Guard string
 
 const (
 	GuardNone Guard = ""
-	// GuardHuman refuses (exit 6) any caller an agent runs or that runs in
-	// the delegated lane (humanGate).
-	GuardHuman Guard = "human_only"
-	// GuardOperator refuses (exit 6) every caller but an Epic's Operator
-	// (app.Env.OperatorGate), inside Rex and out alike. It keeps every
-	// Operator command that writes, mails, or rings.
+	// GuardOperator refuses (exit 6) every caller but the Operator: the user,
+	// their own programs, and their agents (app.Env.OperatorGate), inside Rex
+	// and out alike.
 	GuardOperator Guard = "operator"
-	// GuardReader refuses (exit 6) every caller but the Operator and the
-	// user's own background job (app.Env.ReaderGate). It keeps every
-	// Operator command that only reads, and no other: Finish checks both.
-	GuardReader Guard = "reader"
-	// GuardReaderOrSelf is GuardReader that also admits an Epic's own
+	// GuardOperatorOrSelf is GuardOperator that also admits an Epic's own
 	// lead, whose command reads its own session only.
-	GuardReaderOrSelf Guard = "reader_or_epic_self"
-	// GuardReaderOrMember is GuardReader that also admits any live
+	GuardOperatorOrSelf Guard = "operator_or_epic_self"
+	// GuardOperatorOrMember is GuardOperator that also admits any live
 	// agent of an Epic (its lead, an architect, a reviewer, an
 	// implementer), whose command reads its own Epic only.
-	GuardReaderOrMember Guard = "reader_or_epic_member"
-	// GuardProducer refuses (exit 6) any caller an agent runs, as
-	// GuardHuman does, but admits an outside producer's delegated job
-	// (ME_LANE=delegated with no agent above it: me's timer LaunchAgent).
-	GuardProducer Guard = "outside_producer"
+	GuardOperatorOrMember Guard = "operator_or_epic_member"
 )
 
-// ReaderRule is the guardrail Finish adds to every command a Reader guard
-// keeps, so help and schema say who may read in the same words.
-const ReaderRule = "who may read: the Operator, and the user's own background job (ME_LANE=delegated, with no agent or harness above it), which reads as the user; every command of the Operator's that writes, mails, or rings refuses that job"
-
-// reads reports whether g is a Reader guard.
-func (g Guard) reads() bool {
-	return g == GuardReader || g == GuardReaderOrSelf || g == GuardReaderOrMember
+// selfReads is which of an Epic's own agents g admits beside the Operator.
+func (g Guard) selfReads() core.SelfReads {
+	switch g {
+	case GuardOperatorOrSelf:
+		return core.LeadSelfReads
+	case GuardOperatorOrMember:
+		return core.MemberSelfReads
+	}
+	return core.NoSelfReads
 }
 
 // Value is the declared kind of an argument or flag value.

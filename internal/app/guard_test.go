@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/fault"
 	"github.com/loaful/corex/internal/store"
 )
@@ -50,27 +51,15 @@ func TestGuardEnvMissingStateRefusals(t *testing.T) {
 		{
 			name: "guardEnv",
 			run: func() error {
-				_, err := guardEnv(GuardHumanOnly, humanGuardHint)
+				_, err := guardEnv()
 				return err
 			},
-			wantReason: GuardHumanOnly,
-			wantHint:   humanGuardHint,
-		},
-		{
-			name:       "HumanGate",
-			run:        func() error { return HumanGate(noEnv) },
-			wantReason: GuardHumanOnly,
-			wantHint:   humanGuardHint,
-		},
-		{
-			name:       "ProducerGate",
-			run:        func() error { return ProducerGate(noEnv) },
-			wantReason: GuardHumanOnly,
-			wantHint:   producerOwner.hint,
+			wantReason: GuardOperatorOnly,
+			wantHint:   operatorGuardHint,
 		},
 		{
 			name:       "OperatorGate",
-			run:        func() error { return OperatorGate(noEnv) },
+			run:        func() error { return OperatorGate(noEnv, core.NoSelfReads) },
 			wantReason: GuardOperatorOnly,
 			wantHint:   operatorGuardHint,
 		},
@@ -126,14 +115,11 @@ func TestGuardEnvConsultFencePrecedence(t *testing.T) {
 
 	noEnv := func(string) string { return "" }
 	cases := []struct {
-		name     string
-		run      func() error
-		wantHint string
+		name string
+		run  func() error
 	}{
-		{"guardEnv", func() error { _, err := guardEnv(GuardHumanOnly, humanGuardHint); return err }, ""},
-		{"HumanGate", func() error { return HumanGate(noEnv) }, ""},
-		{"ProducerGate", func() error { return ProducerGate(noEnv) }, producerOwner.hint},
-		{"OperatorGate", func() error { return OperatorGate(noEnv) }, ""},
+		{"guardEnv", func() error { _, err := guardEnv(); return err }},
+		{"OperatorGate", func() error { return OperatorGate(noEnv, core.NoSelfReads) }},
 	}
 
 	for _, tc := range cases {
@@ -155,9 +141,6 @@ func TestGuardEnvConsultFencePrecedence(t *testing.T) {
 			if f.Details["reason"] != GuardConsult {
 				t.Fatalf("Details[reason] = %v, want %q", f.Details["reason"], GuardConsult)
 			}
-			if tc.wantHint != "" && f.Hint != tc.wantHint {
-				t.Fatalf("Hint = %q, want %q", f.Hint, tc.wantHint)
-			}
 		})
 	}
 }
@@ -172,7 +155,7 @@ func TestGuardEnvPopulatesMinimalEnv(t *testing.T) {
 	t.Setenv("COREX_HOME", stateDir)
 	t.Setenv("CLAUDE_CONFIG_DIR", claudeDir)
 
-	e, err := guardEnv(GuardHumanOnly, humanGuardHint)
+	e, err := guardEnv()
 	if err != nil {
 		t.Fatalf("guardEnv: %v", err)
 	}

@@ -166,12 +166,13 @@ func (r rexless) Whoami(context.Context) (rex.Server, error) {
 	return rex.Server{}, errors.New("no Rex here")
 }
 
-// Every agent's caller is refused before any frame or Rex call: a harness
-// session the environment names (adopted or not), an delegated shell, a
-// pane holding a live agent of any role, and a process under one, by an
-// injected and by the real process table. The human's pane, and a shell
-// naming the session, are served.
-func TestPanelGateRefusesEveryAgentAndServesTheHuman(t *testing.T) {
+// The panel is the Operator's. An Epic's agent is refused before any frame
+// or Rex call: its harness session, its pane, a process under it, by an
+// injected and by the real process table, and so are a delegated shell and
+// a caller that names the personal agent's session or pane from outside it.
+// The user's pane, a shell naming the session, a harness no hook adopted,
+// and the personal agent are served.
+func TestPanelServesTheOperatorAlone(t *testing.T) {
 	e, _ := panelWorld(t)
 	ctx := context.Background()
 	refusing := e
@@ -181,19 +182,16 @@ func TestPanelGateRefusesEveryAgentAndServesTheHuman(t *testing.T) {
 		env       map[string]string
 		ancestors []proc
 	}{
-		{"an unadopted claude -p", map[string]string{"CLAUDE_CODE_SESSION_ID": "nobody", "REX_BLOCK": "block:human"}, nil},
 		{"an adopted claude session", map[string]string{"CLAUDE_CODE_SESSION_ID": "harness-claude-01"}, nil},
-		{"a codex tool shell", map[string]string{"CODEX_THREAD_ID": "harness-claude-02"}, nil},
-		{"a pi tool shell", map[string]string{"PI_SESSION_ID": "harness-pi-05"}, nil},
-		{"an antigravity tool shell", map[string]string{"ANTIGRAVITY_CONVERSATION_ID": "x"}, nil},
-		{"an delegated shell in the human's pane", map[string]string{"REX_BLOCK": "block:human", "ME_LANE": "delegated"}, nil},
+		{"the implementer's tool shell", map[string]string{"CLAUDE_CODE_SESSION_ID": "harness-claude-02"}, nil},
+		{"a shell naming the personal agent's session", map[string]string{"PI_SESSION_ID": "harness-pi-05"}, nil},
+		{"a delegated shell in the human's pane", map[string]string{"REX_BLOCK": "block:human", "ME_LANE": "delegated"}, nil},
 		{"the orchestrator's pane", map[string]string{"REX_BLOCK": "block:claude-01"}, nil},
 		{"the implementer's pane", map[string]string{"REX_BLOCK": "block:claude-02"}, nil},
 		{"the narrator's pane", map[string]string{"REX_BLOCK": "block:pi-04"}, nil},
-		{"the personal agent's pane", map[string]string{"REX_BLOCK": "block:pi-05"}, nil},
+		{"a shell naming the personal agent's pane", map[string]string{"REX_BLOCK": "block:pi-05"}, nil},
 		{"env -i under the implementer", nil, []proc{{PID: 9001}, {PID: 702}, {PID: 1}}},
 		{"env -i under the narrator", nil, []proc{{PID: 703}}},
-		{"env -i under the personal agent", map[string]string{"REX_BLOCK": "block:human"}, []proc{{PID: 704}}},
 	} {
 		e := refusing
 		if c.ancestors != nil {
@@ -217,14 +215,17 @@ func TestPanelGateRefusesEveryAgentAndServesTheHuman(t *testing.T) {
 	}
 	put(t, e, departed(seedOf(recordOf(t, e, "claude-08")), time.Now()))
 
-	// The human: its own pane, a shell naming the session, and the pane of an
-	// agent that departed.
+	// The user's own pane, a shell naming the session, the pane of an agent
+	// that departed, a harness no hook adopted, and the personal agent.
 	put(t, e, departed(seed{Handle: "codex-09", Kind: core.Codex, SessionID: "session:s", BlockID: "block:gone"}, time.Now()))
 	for _, c := range []struct {
 		env     map[string]string
 		session string
-	}{{human, ""}, {nil, "session:s"}, {map[string]string{"REX_BLOCK": "block:gone"}, "session:s"}} {
-		out, stop := startPanel(t, e, c.env, c.session)
+	}{{human, ""}, {nil, "session:s"}, {map[string]string{"REX_BLOCK": "block:gone"}, "session:s"},
+		{map[string]string{"CLAUDE_CODE_SESSION_ID": "nobody", "REX_BLOCK": "block:human"}, ""},
+		{map[string]string{"ANTIGRAVITY_CONVERSATION_ID": "x"}, "session:s"},
+		{map[string]string{"REX_BLOCK": "block:pi-05"}, "session:s"}} {
+		out, stop := startPanel(t, asPane(e, c.env["REX_BLOCK"]), c.env, c.session)
 		snap := await(t, out, "the snapshot", func(f map[string]any) bool { return f["type"] == "snapshot" })
 		stop()
 		if field(snap, "scope", "session_id") != "session:s" || panelOf(t, snap)["session_label"] != "auth-refresh" {
@@ -466,7 +467,7 @@ func TestPanelWritesNothing(t *testing.T) {
 // reaching the root, and without meeting an agent, cannot tell that no agent
 // started the command: it is refused before Rex or any frame. One short of
 // the bound is served.
-func TestPanelGateRefusesATruncatedProcessWalk(t *testing.T) {
+func TestPanelRefusesATruncatedProcessWalk(t *testing.T) {
 	e, _ := panelWorld(t)
 	walk := func(n int) func() ([]proc, error) {
 		return func() ([]proc, error) {
@@ -508,7 +509,7 @@ func TestPanelRefusesACallerDeeperThanTheRealWalk(t *testing.T) {
 	for _, c := range []struct {
 		depth int
 		want  string
-	}{{3, "claude-deep (implementer)"}, {maxAncestors + 6, "too deep"}} {
+	}{{3, `claude-deep ("implementer")`}, {maxAncestors + 6, "too deep"}} {
 		cmd := exec.Command("sh", chain, fmt.Sprint(c.depth), os.Args[0], "-test.run=^TestPanelDeepCallerHelper$", "-test.count=1")
 		cmd.Env = append(os.Environ(), "PANEL_DEEP_HELPER=1", "PANEL_DEEP_HOME="+home)
 		b, err := cmd.CombinedOutput()

@@ -54,8 +54,7 @@ func TestConsultBootstrapFence(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The control: what the guards say of the command before any consult's
-	// process is fenced. It passes in a user's shell; under an agent harness
-	// the human guard refuses it (human_only), which is TestHumanGate's.
+	// process is fenced.
 	control := outsideRefusal(t, bin)
 	if control.Reason == app.GuardConsult {
 		t.Fatalf("fenced before any consult ran: %+v", control)
@@ -76,11 +75,6 @@ func TestConsultBootstrapFence(t *testing.T) {
 	for _, l := range lines {
 		if !strings.Contains(l, "exit=6") || !strings.Contains(l, `"reason":"consult_process"`) {
 			t.Errorf("not fenced: %s", l)
-		}
-		// hub notify's refusal points at an outside producer, not at a
-		// personal agent, which its guard refuses too.
-		if strings.HasPrefix(l, "notify-") && (!strings.Contains(l, "an outside producer runs this command") || strings.Contains(l, "personal agent runs")) {
-			t.Errorf("hub notify's fence hint: %s", l)
 		}
 	}
 	r, ok, err := s.Consult("rcpt")
@@ -105,7 +99,7 @@ func TestConsultBootstrapFence(t *testing.T) {
 // both "" when it ran.
 type refusal struct{ Code, Reason string }
 
-// outsideRefusal runs bin's `trust grant --dry-run`, a human-only command,
+// outsideRefusal runs bin's `trust grant --dry-run`, a guarded command,
 // from the test's own process, outside any consult.
 func outsideRefusal(t *testing.T, bin string) refusal {
 	t.Helper()

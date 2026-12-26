@@ -11,10 +11,10 @@ import (
 	"github.com/loaful/corex/internal/fsutil"
 )
 
-// The Operator is the one principal that runs an Epic's lifecycle (epic
-// open, close, revive) and changes a Hub's Epics (amend, materialize, hub
-// send, reply). Reading them is the Reader's, below. It is a positive
-// allowlist, failing closed: everything it does not name is refused,
+// The Operator is the one principal corex takes commands of the user's from:
+// an Epic's lifecycle, a Hub's Epics and inbox, folder trust, the install, and
+// the logs. It is the user, their own programs, and their agents. It is a
+// positive allowlist, failing closed: everything it does not name is refused,
 // whatever its environment says.
 //
 //  1. A live personal agent with no live agent of another role, and none of
@@ -41,11 +41,7 @@ import (
 // and does not wait on, or hide behind, a missing dependency. Nothing reads
 // the command line.
 //
-// A Reader is who may read a Hub's Epics: the Operator, or the user's own
-// background job (backgroundJob: a LaunchAgent's `me work sync`), which
-// rule 3 refuses for its lane alone. The job reads as the user does and
-// changes no record of an Epic's or a Hub's: no Reader is an Operator (they are two types), and every
-// command that writes, mails, or rings resolves an Operator.
+// The one exception is a read of its own Epic by an Epic's agent (SelfReads).
 
 // Operator is a caller the allowlist admits.
 type Operator struct {
@@ -90,23 +86,6 @@ func (o Operator) GrantRole() string {
 	}
 	return core.GrantRoleUser
 }
-
-// Reader is a caller that may read a Hub's Epics: an Operator, as
-// Reader(op), or the user's background job, whose Agent is nil and Harness
-// "" as the user's are. Nothing turns one back into an Operator.
-type Reader struct {
-	Agent   *agent
-	Harness core.Kind
-	Loc     Location
-}
-
-// Personal reports whether the Reader is a personal agent, whose scope is
-// its own Hub's (or session's) links.
-func (r Reader) Personal() bool { return r.Agent != nil && r.Agent.Role == core.PersonalRole }
-
-// GuardOperatorOnly is the details.reason of a caller the Operator
-// allowlist does not admit.
-const GuardOperatorOnly = "operator_only"
 
 // runner is who runs a command, as the records and the process tree show.
 type runner struct {
@@ -284,7 +263,7 @@ func (e Env) operatorOf(r runner, getenv func(string) string) (Operator, error) 
 			return Operator{}, operatorUnder(r.others[0])
 		}
 		if m := laneMarker(getenv); m != "" {
-			return Operator{}, operatorRefused(GuardDelegated, "an Epic's operator is in the personal lane, and this command runs in the delegated lane (%s)", m)
+			return Operator{}, operatorRefused(GuardDelegated, "this command is the Operator's, in the personal lane, and it runs in the delegated lane (%s)", m)
 		}
 		return Operator{Harness: r.harness, Loc: r.loc}, nil
 	}
@@ -312,7 +291,7 @@ func (e Env) operatorOf(r runner, getenv func(string) string) (Operator, error) 
 		return Operator{}, operatorDelegated(rec)
 	}
 	if m := laneMarker(getenv); m != "" {
-		return Operator{}, operatorRefused(GuardDelegated, "an Epic's operator is in the personal lane, and this command runs in the delegated lane (%s)", m)
+		return Operator{}, operatorRefused(GuardDelegated, "this command is the Operator's, in the personal lane, and it runs in the delegated lane (%s)", m)
 	}
 	return Operator{Agent: &rec, Loc: r.loc}, nil
 }
@@ -337,9 +316,9 @@ func (e Env) sameHub(a, b agent) (bool, error) {
 func (e Env) standalone(rec agent) error {
 	switch {
 	case rec.Role != "":
-		return operatorRefused(GuardOperatorOnly, "an Epic's operator is the user, a personal agent, or a top-level agent of no role, and %s is %s", rec.Handle, whoIs(rec))
+		return operatorRefused(GuardOperatorOnly, "the Operator is the user, a personal agent, or a top-level agent of no role, and %s is %s", rec.Handle, whoIs(rec))
 	case rec.Parent != "" || rec.Depth > 0 || rec.Launched:
-		return operatorRefused(GuardOperatorOnly, "an Epic's operator is an agent the user started, and %s was launched or summoned", rec.Handle)
+		return operatorRefused(GuardOperatorOnly, "an agent is the Operator only when the user started it, and %s was launched or summoned", rec.Handle)
 	case !placed(rec):
 		return operatorRefused(GuardOperatorOnly, "%s is in no Rex session, so nothing tells its session is no Epic's", rec.Handle)
 	}
@@ -391,53 +370,10 @@ func hubFlagDir(flag string) (string, error) {
 	return dir, nil
 }
 
-// readerOf is r as a Reader: an Operator, else the user's background job.
-// Every other caller gets the Operator's refusal, unchanged.
-func (e Env) readerOf(r runner, getenv func(string) string) (Reader, error) {
-	op, err := e.operatorOf(r, getenv)
-	if err == nil {
-		return Reader(op), nil
-	}
-	if r.rec == nil && e.backgroundJob(getenv) {
-		return Reader{Loc: r.loc}, nil
-	}
-	return Reader{}, err
-}
-
-// backgroundJob reports whether the command is a job the user's own
-// background launcher (a LaunchAgent) started: in the delegated lane, which
-// every such launcher exports, and admitted by the producer gate, so no
-// harness session, live agent, harness process, or consult is it or runs
-// above it. A caller that gate cannot tell is none.
-func (e Env) backgroundJob(getenv func(string) string) bool {
-	return laneMarker(getenv) != "" && e.ProducerGate(getenv) == nil
-}
-
-// ResolveReader is the Reader that runs the command whose environment
-// getenv reads, or the guard_denied refusal (exit 6) of a caller that is
-// none. Only a command that changes nothing may ask for it.
-func (e Env) ResolveReader(getenv func(string) string) (Reader, error) {
-	if err := e.fenceConsult(); err != nil {
-		return Reader{}, err
-	}
-	r, err := e.whoRuns(getenv)
-	if err != nil {
-		return Reader{}, err
-	}
-	return e.readerOf(r, getenv)
-}
-
-// OperatorGate admits an Operator (ResolveOperator). Every other caller is
-// refused with guard_denied.
-func (e Env) OperatorGate(getenv func(string) string) error {
-	_, err := e.ResolveOperator(getenv)
-	return err
-}
-
-// ReaderGate admits a Reader (ResolveReader) and, as self says, an Epic's
-// own lead or any live agent of it, whose command then reads its own
+// OperatorGate admits an Operator (ResolveOperator) and, as self says, an
+// Epic's own lead or any live agent of it, whose command then reads its own
 // session only. Every other caller is refused with guard_denied.
-func (e Env) ReaderGate(getenv func(string) string, self core.SelfReads) error {
+func (e Env) OperatorGate(getenv func(string) string, self core.SelfReads) error {
 	if err := e.fenceConsult(); err != nil {
 		return err
 	}
@@ -445,9 +381,9 @@ func (e Env) ReaderGate(getenv func(string) string, self core.SelfReads) error {
 	if err != nil {
 		return err
 	}
-	_, readErr := e.readerOf(r, getenv)
-	if readErr == nil || self == core.NoSelfReads || r.rec == nil || r.deep {
-		return readErr
+	_, opErr := e.operatorOf(r, getenv)
+	if opErr == nil || self == core.NoSelfReads || r.rec == nil || r.deep {
+		return opErr
 	}
 	admit := e.sessionLead
 	if self == core.MemberSelfReads {
@@ -456,27 +392,18 @@ func (e Env) ReaderGate(getenv func(string) string, self core.SelfReads) error {
 	if ok, err := admit(*r.rec); err != nil || ok {
 		return err
 	}
-	return readErr
+	return opErr
 }
 
-// OperatorGate is Env.OperatorGate on the default state directory. Like
-// HumanGate it needs no Rex or amq binary.
-func OperatorGate(getenv func(string) string) error {
-	e, err := guardEnv(GuardOperatorOnly, operatorGuardHint)
+// OperatorGate is Env.OperatorGate on the default state directory. It needs
+// no Rex or amq binary: a refusal must not wait on, or be hidden by, a missing
+// dependency.
+func OperatorGate(getenv func(string) string, self core.SelfReads) error {
+	e, err := guardEnv()
 	if err != nil {
 		return err
 	}
-	return e.OperatorGate(getenv)
-}
-
-// ReaderGate is Env.ReaderGate on the default state directory. Like
-// HumanGate it needs no Rex or amq binary.
-func ReaderGate(getenv func(string) string, self core.SelfReads) error {
-	e, err := guardEnv(GuardOperatorOnly, operatorGuardHint)
-	if err != nil {
-		return err
-	}
-	return e.ReaderGate(getenv, self)
+	return e.OperatorGate(getenv, self)
 }
 
 // epicMember reports whether rec is a live agent of an Epic, placed in its
@@ -498,16 +425,16 @@ func (e Env) epicMember(rec agent) (bool, error) {
 	return hasLC, err
 }
 
-const operatorGuardHint = "an Epic is operated by the user, their personal agent, or a top-level agent they started; an agent working in an Epic asks its lead instead"
+const operatorGuardHint = "this command is for the user, their personal agent, or a top-level agent they started; an agent working in an Epic asks its lead instead"
 
 func operatorRefused(reason, format string, a ...any) *fault.Error {
 	return guardRefused(reason, operatorGuardHint, format, a...)
 }
 
 func operatorUnder(rec agent) error {
-	return operatorRefused(GuardOperatorOnly, "an Epic's operator runs under no other agent, and this command runs under %s (%s)", rec.Handle, whoIs(rec))
+	return operatorRefused(GuardOperatorOnly, "the Operator runs under no other agent, and this command runs under %s (%s)", rec.Handle, whoIs(rec))
 }
 
 func operatorDelegated(rec agent) error {
-	return operatorRefused(GuardDelegated, "an Epic's operator is in the personal lane, and %s is recorded in the delegated lane", rec.Handle)
+	return operatorRefused(GuardDelegated, "the Operator is in the personal lane, and %s is recorded in the delegated lane", rec.Handle)
 }
