@@ -18,7 +18,7 @@ journalled and retried.
 
 ## Sync record
 
-- **Sync commit:** `765b135587527db66617ead48171e30ad70bffb8`
+- **Sync commit:** `0b0e3f1246fbab1400ef66f028c2c64674acee1b`
 - **Covered files and functions:**
   - `internal/app/hubring.go`: `ringFresh`, `ringEntry`, `carryRing`, `leftUnread`, `sendRing`, `ringCopy`, `pinnedLive`, `liveOwner`, `legacyRing`, `ensureRingStore`, `sweepHub`, `sweepEntry`, `strandedRings`, `personalMoved`, `HubSweep`
   - `internal/app/hubnotice.go`: `showEntry`
@@ -30,7 +30,7 @@ journalled and retried.
 Check drift before relying on a pass:
 
 ```sh
-git diff --stat SYNC..HEAD -- internal/app/hubring.go internal/app/hubnotice.go \
+git diff --stat 0b0e3f1246fbab1400ef66f028c2c64674acee1b..HEAD -- internal/app/hubring.go internal/app/hubnotice.go \
   internal/app/hubinbox.go internal/store/hubring.go internal/app/hubbell.go internal/app/gateway.go
 ```
 
