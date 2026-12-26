@@ -85,6 +85,7 @@ type look struct {
 	unread   int
 	code     string // the injector's deferral reason
 	since    time.Time
+	cause    core.Cause // why the doorbells since then did not ring
 	activity core.AgentActivity
 	box      detect.Box
 	columns  int
@@ -101,6 +102,7 @@ func (e Env) observe(ctx context.Context, rec agent, unread []string, history []
 	if l.code, l.since, stuck = core.Stuck(history, left, arrived, e.Now()); !stuck {
 		return l, false, nil
 	}
+	l.cause = core.CauseOf(history, l.since)
 	snap, err := e.assessActivity(ctx, activityRequest{Agent: &rec, Block: rec.BlockID, Policy: FullScreen})
 	if err != nil {
 		return l, false, err
@@ -164,8 +166,8 @@ func (e Env) stepPeer(ctx context.Context, orch agent, s Session, rec agent) err
 		}
 		open = false
 	}
-	if open && (len(unread) == 0 || core.Delivered(history)) {
-		return nil // the mail arrived: settling ends the episode
+	if _, over := core.EpisodeEnd(len(unread), history); open && over {
+		return nil // settling ends the episode
 	}
 	l, stuck, err := e.observe(ctx, rec, unread, history)
 	if err != nil || !stuck {
@@ -176,32 +178,32 @@ func (e Env) stepPeer(ctx context.Context, orch agent, s Session, rec agent) err
 		ep = core.Episode{ID: fmt.Sprintf("%s-%d", rec.Handle, now.Unix()), Handle: rec.Handle, Block: rec.BlockID, PID: rec.pid(), Session: s.id, StartedAt: now, Reported: map[string]time.Time{}}
 	}
 	obs := core.ActivityObservationFrom(l.activity, e.Now())
-	e.wdLog(orch, rec, "observe", ep.ID, fmt.Sprintf("unread %d, %s %s since %s, %dx%d owner %q in %q, status %s/%s, box %s", l.unread, lastProgress(history), l.code, core.Ago(e.Now().Sub(l.since)), l.columns, l.rows, l.owner, l.window, obs.State, obs.Kind, l.box))
+	e.wdLogCause(orch, rec, "observe", ep.ID, l.cause, fmt.Sprintf("unread %d, %s %s since %s, %dx%d owner %q in %q, status %s/%s, box %s", l.unread, lastProgress(history), l.code, core.Ago(e.Now().Sub(l.since)), l.columns, l.rows, l.owner, l.window, obs.State, obs.Kind, l.box))
 
 	_, awaiting := l.activity.(core.AwaitingUser)
 	switch {
 	case ep.Placement == core.Theirs:
-		return e.report(ctx, orch, s, rec, &ep, core.ReportMovedByUser, fmt.Sprintf("Its pane is no longer where the watchdog put it (the %s tab), so the watchdog leaves it alone.", core.OverflowTab), l.lines)
+		return e.report(ctx, orch, s, rec, &ep, core.ReportMovedByUser, fmt.Sprintf("Its pane is no longer where the watchdog put it (the %s tab), so the watchdog leaves it alone.", core.OverflowTab), l.cause, l.lines)
 	// Zero keystrokes on any dialog or draft. A trust screen or a blocked
 	// prompt is the blocked look's to report (blocked.go), mail or not.
 	case awaiting:
 		return nil
 	case l.box == detect.BoxDraft:
-		return e.report(ctx, orch, s, rec, &ep, core.ReportDraft, "Its input box holds a draft, so no doorbell can be typed.", l.lines)
+		return e.report(ctx, orch, s, rec, &ep, core.ReportDraft, "Its input box holds a draft, so no doorbell can be typed.", l.cause, l.lines)
 	case ep.Moved() && l.code == core.CodeBoxNotFound:
 		return e.continueRecovery(ctx, orch, s, rec, &ep, l)
 	}
 	if !core.MayMove(l.code, l.columns, l.rows) {
 		if last := history[len(history)-1]; core.CannotRing(last.Outcome) {
-			return e.report(ctx, orch, s, rec, &ep, core.ReportUndelivered, fmt.Sprintf("No doorbell can be typed on this install (%s: %s), and amq does not ring again until new mail arrives.", last.Code, last.Note), l.lines)
+			return e.report(ctx, orch, s, rec, &ep, core.ReportUndelivered, fmt.Sprintf("No doorbell can be typed on this install (%s: %s), and amq does not ring again until new mail arrives.", last.Code, last.Note), l.cause, l.lines)
 		}
 		if l.code == core.CodeBoxNotFound {
-			return e.report(ctx, orch, s, rec, &ep, core.ReportBoxNotFound, fmt.Sprintf("Its pane measures %dx%d, large enough, yet doorbells find no input box.", l.columns, l.rows), l.lines)
+			return e.report(ctx, orch, s, rec, &ep, core.ReportBoxNotFound, fmt.Sprintf("Its pane measures %dx%d, large enough, yet doorbells find no input box.", l.columns, l.rows), l.cause, l.lines)
 		}
-		return e.report(ctx, orch, s, rec, &ep, core.ReportUndelivered, fmt.Sprintf("Every doorbell since %s deferred with %s.", core.Ago(e.Now().Sub(l.since)), l.code), l.lines)
+		return e.report(ctx, orch, s, rec, &ep, core.ReportUndelivered, fmt.Sprintf("Every doorbell since %s deferred with %s.", core.Ago(e.Now().Sub(l.since)), l.cause.Codes()), l.cause, l.lines)
 	}
 	if ep.Attempts >= core.MaxAttempts {
-		return e.report(ctx, orch, s, rec, &ep, core.ReportRecoveryFailed, fmt.Sprintf("Its pane could not be recovered after %d attempts.", ep.Attempts), l.lines)
+		return e.report(ctx, orch, s, rec, &ep, core.ReportRecoveryFailed, fmt.Sprintf("Its pane could not be recovered after %d attempts.", ep.Attempts), l.cause, l.lines)
 	}
 	v, err := e.recover(ctx, orch, rec, &ep, s, l)
 	return e.handOff(ctx, orch, rec, &ep, v, err)
@@ -216,7 +218,7 @@ func (e Env) continueRecovery(ctx context.Context, orch agent, s Session, rec ag
 		return nil
 	}
 	if ep.Attempts >= core.MaxAttempts {
-		return e.report(ctx, orch, s, rec, ep, core.ReportRecoveryFailed, fmt.Sprintf("Its pane could not be recovered after %d attempts.", ep.Attempts), l.lines)
+		return e.report(ctx, orch, s, rec, ep, core.ReportRecoveryFailed, fmt.Sprintf("Its pane could not be recovered after %d attempts.", ep.Attempts), l.cause, l.lines)
 	}
 	var v verdict
 	var err error
@@ -230,7 +232,7 @@ func (e Env) continueRecovery(ctx context.Context, orch agent, s Session, rec ag
 		if ep.Resized {
 			detail = fmt.Sprintf("Its pane was resized to %dx%d, yet doorbells still find no input box (it measures %dx%d now).", core.RecoverColumns, core.RecoverRows, l.columns, l.rows)
 		}
-		return e.report(ctx, orch, s, rec, ep, core.ReportRecoveryFailed, detail, l.lines)
+		return e.report(ctx, orch, s, rec, ep, core.ReportRecoveryFailed, detail, l.cause, l.lines)
 	}
 	return e.handOff(ctx, orch, rec, ep, v, err)
 }
@@ -281,8 +283,8 @@ func (e Env) settleEpisode(ctx context.Context, orch, rec agent, s Session) erro
 	if err != nil {
 		return err
 	}
-	if len(unread) == 0 || core.Delivered(history) {
-		e.wdLog(orch, rec, "episode-end", ep.ID, "mail delivered")
+	if why, over := core.EpisodeEnd(len(unread), history); over {
+		e.wdLog(orch, rec, "episode-end", ep.ID, why)
 		return e.Store.ClearEpisode(rec.BlockID)
 	}
 	return nil
@@ -522,7 +524,7 @@ func (e Env) place(ctx context.Context, orch agent, rec agent, ep *core.Episode,
 		}
 	}
 	if err != nil {
-		if rerr := e.report(ctx, orch, s, rec, ep, core.ReportPlaceFailed, "Its pane is detached from every window and could not be placed in the "+core.OverflowTab+" tab: "+err.Error()+". The watchdog retries; `rex move` places it by hand.", nil); rerr != nil {
+		if rerr := e.report(ctx, orch, s, rec, ep, core.ReportPlaceFailed, "Its pane is detached from every window and could not be placed in the "+core.OverflowTab+" tab: "+err.Error()+". The watchdog retries; `rex move` places it by hand.", e.causeNow(rec), nil); rerr != nil {
 			return rerr
 		}
 		return err
@@ -558,21 +560,31 @@ func (e Env) overflowTab(ctx context.Context, session string) (window, anchor, s
 	return window, shell, shell, err
 }
 
+// causeNow is why rec's doorbells did not ring over the last StuckFor, for a
+// report about the pane rather than about a run of deferrals.
+func (e Env) causeNow(rec agent) core.Cause {
+	history, err := e.Store.InjectHistory(rec.Handle)
+	if err != nil {
+		return core.Cause{}
+	}
+	return core.CauseOf(history, e.Now().Add(-core.StuckFor))
+}
+
 // report tells the lead once per code per episode, in the stuck
 // peer's name; a report about the lead's own pane goes where
 // findingRecipient says, since its own inbox is the one that is stuck.
-func (e Env) report(ctx context.Context, orch agent, s Session, rec agent, ep *core.Episode, code, detail string, lines []string) error {
+func (e Env) report(ctx context.Context, orch agent, s Session, rec agent, ep *core.Episode, code, detail string, cause core.Cause, lines []string) error {
 	if ep.Reported == nil {
 		ep.Reported = map[string]time.Time{}
 	}
 	if _, done := ep.Reported[code]; done {
 		return nil
 	}
-	subject, body := core.WatchdogReport(peerOf(rec), *ep, code, detail, lines)
+	subject, body := core.WatchdogReport(peerOf(rec), *ep, code, detail, cause, lines, e.Now())
 	to, ok := e.findingRecipient(s, rec, orch)
 	if !ok {
-		e.desktop(ctx, "corex", string(rec.Handle)+": "+code+", and no agent of another model family is in the session")
-		e.wdLog(orch, rec, "report-desktop", ep.ID, code+": no other family in the session")
+		e.desktop(ctx, "corex", string(rec.Handle)+": "+code+", and no agent of another model family is in the session. "+cause.Sentence())
+		e.wdLogCause(orch, rec, "report-desktop", ep.ID, cause, code+": no other family in the session")
 		ep.Reported[code] = e.Now()
 		return e.Store.PutEpisode(*ep)
 	}
@@ -586,7 +598,7 @@ func (e Env) report(ctx context.Context, orch agent, s Session, rec agent, ep *c
 	if err := e.Store.PutEpisode(*ep); err != nil {
 		return err
 	}
-	e.wdLog(orch, rec, "report", ep.ID, code+": "+detail)
+	e.wdLogCause(orch, rec, "report", ep.ID, cause, code+": "+detail)
 	return nil
 }
 
@@ -626,9 +638,21 @@ func notifyDesktop(ctx context.Context, title, text string) error {
 // wdLog appends one JSON line per step to logs/watchdog.log: who looked,
 // at whom, what was seen, what was done. Drafts and raw screens stay out.
 func (e Env) wdLog(orch, rec agent, step, episode, detail string) {
+	e.wdAppend(orch, rec, step, episode, detail, nil)
+}
+
+// wdLogCause is wdLog for a stuck delivery, with its cause as a field.
+func (e Env) wdLogCause(orch, rec agent, step, episode string, cause core.Cause, detail string) {
+	e.wdAppend(orch, rec, step, episode, detail, &cause)
+}
+
+func (e Env) wdAppend(orch, rec agent, step, episode, detail string, cause *core.Cause) {
 	entry := map[string]any{"at": e.Now().UTC().Format(time.RFC3339), "orchestrator": orch.Handle, "handle": rec.Handle, "block": rec.BlockID, "step": step, "detail": detail}
 	if episode != "" {
 		entry["episode"] = episode
+	}
+	if cause != nil {
+		entry["cause"] = cause
 	}
 	b, _ := json.Marshal(entry)
 	_ = logs.Append(filepath.Join(e.Paths.Logs(), "watchdog.log"), b)
@@ -661,7 +685,8 @@ func (e Env) checkUnsupervisedStuck(ctx context.Context, r InjectRequest, a core
 		return
 	}
 	if o.Progress == core.Accepted {
-		_ = e.clearStuckDeliveryEpisode(ctx, agent{}, rec)
+		why, _ := core.EpisodeEnd(1, []core.Attempt{a})
+		_ = e.clearStuckDeliveryEpisode(ctx, agent{}, rec, why)
 		return
 	}
 	root := r.Root
@@ -728,12 +753,12 @@ func (e Env) watchStuckDelivery(ctx context.Context, orch agent, rec agent, root
 	if unlogged != nil {
 		history = append(history, *unlogged)
 	}
-	if len(unread) == 0 || core.Delivered(history) {
-		return e.clearStuckDeliveryEpisode(ctx, orch, rec)
+	if why, over := core.EpisodeEnd(len(unread), history); over {
+		return e.clearStuckDeliveryEpisode(ctx, orch, rec, why)
 	}
 	arrived, left := amq.OldestArrival(root, string(rec.Handle), unread)
-	if left == 0 {
-		return e.clearStuckDeliveryEpisode(ctx, orch, rec)
+	if why, over := core.EpisodeEnd(left, history); over {
+		return e.clearStuckDeliveryEpisode(ctx, orch, rec, why)
 	}
 	code, since, stuck := core.Stuck(history, left, arrived, e.Now())
 	if !stuck {
@@ -755,9 +780,10 @@ func (e Env) watchStuckDelivery(ctx context.Context, orch agent, rec agent, root
 	if err != nil || !notify {
 		return err
 	}
-	detail := fmt.Sprintf("unread=%d, %s %s since %s", left, lastProgress(history), code, core.Ago(e.Now().Sub(since)))
-	e.desktop(ctx, "corex", fmt.Sprintf("%s (%s): mail stuck (%s)", rec.Handle, roleLabel(rec.Role), detail))
-	e.wdLog(orch, rec, "report-desktop", epID, reportCode+": "+detail)
+	cause := core.CauseOf(history, since)
+	detail := fmt.Sprintf("unread=%d, %s %s since %s", left, lastProgress(history), cause.Codes(), core.Ago(e.Now().Sub(since)))
+	e.desktop(ctx, "corex", fmt.Sprintf("%s (%s): mail stuck (%s). %s", rec.Handle, roleLabel(rec.Role), detail, cause.Sentence()))
+	e.wdLogCause(orch, rec, "report-desktop", epID, cause, reportCode+": "+detail)
 	return nil
 }
 
@@ -804,8 +830,9 @@ func (e Env) recordStuckDeliveryReport(ctx context.Context, rec agent, reportCod
 }
 
 // clearStuckDeliveryEpisode ends rec's non-detached stuck-delivery episode once
-// unread mail drains or delivers, so a future stall reports cleanly.
-func (e Env) clearStuckDeliveryEpisode(ctx context.Context, orch agent, rec agent) error {
+// unread mail drains or delivers, so a future stall reports cleanly; why is
+// what ended it (core.EpisodeEnd).
+func (e Env) clearStuckDeliveryEpisode(ctx context.Context, orch agent, rec agent, why string) error {
 	ep, open, err := e.Store.Episode(rec.BlockID)
 	if err != nil || !open || !ep.Of(rec.Handle, rec.pid()) || ep.Placement != core.InWindow {
 		return err
@@ -819,7 +846,7 @@ func (e Env) clearStuckDeliveryEpisode(ctx context.Context, orch agent, rec agen
 	if err != nil || !open || !ep.Of(rec.Handle, rec.pid()) || ep.Placement != core.InWindow {
 		return err
 	}
-	e.wdLog(orch, rec, "episode-end", ep.ID, "mail delivered")
+	e.wdLog(orch, rec, "episode-end", ep.ID, why)
 	return e.Store.ClearEpisode(rec.BlockID)
 }
 
