@@ -16,6 +16,7 @@ func TestTitle(t *testing.T) {
 		"###### Fix":                             "Fix",
 		"# 修复登录\n\n说明":                           "修复登录",
 		"> - [ ] Fix the login":                  "Fix the login",
+		">Fix\n>it":                              "Fix",
 		"- [x] Fix":                              "Fix",
 		"* Fix\n* Test":                          "Fix",
 		"1. Fix\n2. Test":                        "Fix",
@@ -35,6 +36,8 @@ func TestTitle(t *testing.T) {
 		// No Markdown, or none that is closed.
 		"#123 fix":                "#123 fix",
 		"C# port of F#":           "C# port of F#",
+		">= 3 retries fail":       ">= 3 retries fail",
+		">5 users at once":        ">5 users at once",
 		"-v prints nothing":       "-v prints nothing",
 		"*.go and *.md":           "*.go and *.md",
 		"src/**/*.go":             "src/**/*.go",
