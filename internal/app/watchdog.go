@@ -57,7 +57,11 @@ func (e Env) watchdogWithTracker(ctx context.Context, orch agent, s Session, ter
 	}
 	recs = slices.DeleteFunc(recs, func(r agent) bool { return !r.Live() || !s.holds(r) })
 	for i, r := range recs {
-		if err := e.watchAgent(ctx, orch, s, term, r, tracker); err != nil {
+		err := ctx.Err()
+		if err == nil {
+			err = e.watchAgent(ctx, orch, s, term, r, tracker)
+		}
+		if err != nil {
 			return fmt.Errorf("stopped at %s, %d of %d agents not looked at: %w", r.Handle, len(recs)-i, len(recs), err)
 		}
 	}
@@ -65,33 +69,35 @@ func (e Env) watchdogWithTracker(ctx context.Context, orch agent, s Session, ter
 }
 
 // watchAgent takes each of the watchdog's looks at r in turn. It returns an
-// error only once ctx has ended.
+// error only once ctx has ended (ownFailure).
 func (e Env) watchAgent(ctx context.Context, orch agent, s Session, term Terminal, r agent, tracker *attentionRingTracker) error {
-	var looks []func() error
-	if core.RoleCaps(r.Role).Supervised {
-		if !r.Kind.InProcess() {
-			looks = append(looks, func() error { return e.watchPeer(ctx, orch, s, term, r) })
-		}
-		looks = append(looks,
-			func() error { return e.healthWithTracker(ctx, orch, s, term, r, tracker) },
-			func() error { return e.blocked(ctx, orch, s, term, r) })
-	} else if !r.Kind.InProcess() {
+	if !core.RoleCaps(r.Role).Supervised {
 		// An agent its role does not supervise is not the lead's to supervise or move,
 		// and never leaks into worker mail, yet stuck delivery (e.g. frozen
 		// OSC working) still escalates once per episode to the user's desktop.
-		looks = append(looks, func() error { return e.watchStuckDelivery(ctx, orch, r, e.Paths.Root(), nil) })
+		if r.Kind.InProcess() {
+			return nil
+		}
+		return e.ownFailure(ctx, orch, r, e.watchStuckDelivery(ctx, orch, r, e.Paths.Root(), nil))
 	}
-	for _, look := range looks {
-		if err := ctx.Err(); err != nil {
+	if !r.Kind.InProcess() {
+		if err := e.ownFailure(ctx, orch, r, e.watchPeer(ctx, orch, s, term, r)); err != nil {
 			return err
 		}
-		if err := look(); err != nil {
-			if ctx.Err() != nil {
-				return err
-			}
-			e.wdLog(orch, r, "error", "", err.Error())
-		}
 	}
+	if err := e.ownFailure(ctx, orch, r, e.healthWithTracker(ctx, orch, s, term, r, tracker)); err != nil {
+		return err
+	}
+	return e.ownFailure(ctx, orch, r, e.blocked(ctx, orch, s, term, r))
+}
+
+// ownFailure logs err, what a look at r failed with, as r's own, and returns
+// it instead once ctx has ended: then it is the look's.
+func (e Env) ownFailure(ctx context.Context, orch, r agent, err error) error {
+	if err == nil || ctx.Err() != nil {
+		return err
+	}
+	e.wdLog(orch, r, "error", "", err.Error())
 	return nil
 }
 
