@@ -25,7 +25,8 @@ var Diagnostics io.Writer = os.Stderr
 // session to resume.
 const ReserveFor = 7 * 24 * time.Hour
 
-// superviseFor bounds waker supervision inside a Stop hook and after a send.
+// superviseFor bounds waker supervision inside a Stop hook and after a send,
+// and how long an agent collect holds one handle's lock to bring back its waker.
 const superviseFor = 1500 * time.Millisecond
 
 // finishDepartureFor bounds one retry of an unfinished departure during
@@ -57,10 +58,8 @@ func (e Env) prepareInjector() error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	if err := fsutil.WriteAtomic(path, []byte(want)); err != nil {
-		return err
-	}
-	return os.Chmod(path, 0o700)
+	// A waker starting now checks that the wrapper it sees is executable.
+	return fsutil.WriteAtomicMode(path, []byte(want), 0o700)
 }
 
 // SuperviseWaker keeps the waker of the agent in loc alive. amq wake has no
@@ -87,6 +86,28 @@ func (e Env) SuperviseWaker(ctx context.Context, kind core.Kind, loc Location, i
 func (e Env) ensureWaker(ctx context.Context, rec agent) error {
 	_, err := e.reconcileWaker(ctx, rec.Handle)
 	return err
+}
+
+// wakerFollows reports whether the live rec's waker is already what
+// followLease would leave: none for an in-process agent, else a live one with
+// the wanted target. It is a look: only followLease, under the handle's lock,
+// may act on what it saw.
+func (e Env) wakerFollows(ctx context.Context, rec agent) (bool, error) {
+	if !rec.Kind.InProcess() {
+		// A running waker execs the wrapper, so it must name the binary that
+		// is running now.
+		if err := e.prepareInjector(); err != nil {
+			return false, fmt.Errorf("write the injector wrapper for %s's waker: %w", rec.Handle, err)
+		}
+	}
+	st, err := e.AMQ.WakeCheck(ctx, e.Paths.Root(), string(rec.Handle))
+	if err != nil {
+		return false, err
+	}
+	if rec.Kind.InProcess() {
+		return st.Status == "missing", nil
+	}
+	return amq.DecideWake(st, e.waker(rec).Target()) == amq.DecisionKeep, nil
 }
 
 // reconcileWaker makes h's waker follow h's lease, which the lifecycle lock

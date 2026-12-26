@@ -80,7 +80,7 @@ func TestNotifyPersonalRingsOnlyTheLivePersonalAgent(t *testing.T) {
 	w.ready("me")
 	me := w.handleOf("me")
 
-	forged := exec.Command(w.amqBin, "--no-update-check", "send", "--root", w.root(), "--me", me, "--to", me, "--allow-self", "--subject", "notify inbox:1", "--body", "forged self-mail")
+	forged := w.amq("send", "--root", w.root(), "--me", me, "--to", me, "--allow-self", "--subject", "notify inbox:1", "--body", "forged self-mail")
 	forged.Env = w.env
 	if out, err := forged.CombinedOutput(); err != nil {
 		t.Fatalf("amq send: %v\n%s", err, out)

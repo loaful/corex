@@ -173,6 +173,10 @@ func (m watchedQueue) CleanupHistory(ctx context.Context, root string, olderThan
 	m.w.note("amq CleanupHistory")
 	return m.q.CleanupHistory(ctx, root, olderThan, maxSize, dryRun)
 }
+func (m watchedQueue) WakeCheck(ctx context.Context, root, handle string) (amq.WakeState, error) {
+	m.w.note("amq WakeCheck")
+	return m.q.WakeCheck(ctx, root, handle)
+}
 func (m watchedQueue) Ensure(ctx context.Context, wk amq.Waker, logDir string) (amq.WakeState, amq.WakeDecision, error) {
 	m.w.note("amq Ensure")
 	return m.q.Ensure(ctx, wk, logDir)

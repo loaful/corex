@@ -1,7 +1,6 @@
 package e2e
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -109,7 +108,7 @@ func TestS7PathCommandResolutionInRealHookAndWakerInject(t *testing.T) {
 		deadline := time.Now().Add(d)
 		for !cond() {
 			if time.Now().After(deadline) {
-				ck, _ := exec.Command(w.amqBin, "--no-update-check", "wake", "check", "--root", w.root(), "--me", alice, "--json", "--json-schema", "2").CombinedOutput()
+				ck, _ := w.amq("wake", "check", "--root", w.root(), "--me", alice, "--json", "--json-schema", "2").CombinedOutput()
 				injScript, _ := os.ReadFile(filepath.Join(w.home, "bin", "inject"))
 				t.Fatalf("timed out waiting for %s\ngot=%q\nwake_check=%s\ninjector=%q\n%s", what, w.got("alice"), ck, injScript, w.dump())
 			}
@@ -181,7 +180,7 @@ func TestS7PathCommandResolutionInRealHookAndWakerInject(t *testing.T) {
 			oldPID := w.wakerPID(alice)
 			// Retire any existing waker cleanly so Ensure takes DecisionStart
 			// (amq.Spawn), inheriting this spawner's exact PATH and REX_* env.
-			if _, err := amq.RetireHandle(context.Background(), w.amqBin, w.root(), alice); err != nil {
+			if _, err := amq.RetireHandle(w.shortly(), w.amqBin, w.root(), alice); err != nil {
 				t.Fatalf("retire waker for %s: %v", tc.name, err)
 			}
 			// Spawn a fresh waker via `hook stop` (SuperviseWaker) with the

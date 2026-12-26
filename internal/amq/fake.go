@@ -451,7 +451,14 @@ func (fs *fakeState) waker(root, handle string) WakeState {
 	return WakeState{Status: "missing"}
 }
 
-// Waker reports handle's waker as amq wake check would.
+func (f *Fake) WakeCheck(ctx context.Context, root, handle string) (WakeState, error) {
+	if err := f.fail("wake check", root, handle); err != nil {
+		return WakeState{}, err
+	}
+	return f.Waker(root, handle), nil
+}
+
+// Waker is handle's waker as the fake holds it, for a test to look at.
 func (f *Fake) Waker(root, handle string) WakeState {
 	fs := f.state()
 	fs.mu.Lock()

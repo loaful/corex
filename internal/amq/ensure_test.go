@@ -63,10 +63,10 @@ func stubAmq(t *testing.T, body string) (string, func() []string) {
 func TestEnsureMailboxFastPathTakesNoLock(t *testing.T) {
 	bin := realAmq(t)
 	root := filepath.Join(t.TempDir(), "root")
-	if err := EnsureMailbox(context.Background(), bin, root, "alice"); err != nil {
+	if err := EnsureMailbox(shortly(t), bin, root, "alice"); err != nil {
 		t.Fatal(err)
 	}
-	unlock, err := fsutil.Flock(context.Background(), filepath.Join(root, "meta", ".adapter-registry.lock"))
+	unlock, err := fsutil.Flock(shortly(t), filepath.Join(root, "meta", ".adapter-registry.lock"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +84,7 @@ func TestEnsureMailboxFastPathTakesNoLock(t *testing.T) {
 func TestEnsureMailboxAddsToAnExistingRootAndNeverForces(t *testing.T) {
 	bin := realAmq(t)
 	script, calls := stubAmq(t, "exec '"+bin+"' \"$@\"")
-	ctx := context.Background()
+	ctx := shortly(t)
 	root := filepath.Join(t.TempDir(), "root")
 	for _, h := range []string{"alice", "bob", "alice"} {
 		if err := EnsureMailbox(ctx, script, root, h); err != nil {
@@ -123,7 +123,7 @@ func TestEnsureMailboxNamesAnAmqTooOldForAdd(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(root, "meta", "config.json"), []byte(`{"agents":["x"]}`), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			err := EnsureMailbox(context.Background(), script, root, "alice")
+			err := EnsureMailbox(shortly(t), script, root, "alice")
 			if err == nil || errors.Is(err, ErrAmqTooOld) != c.tooOld {
 				t.Fatalf("err %v, too old %v, want too old %v", err, errors.Is(err, ErrAmqTooOld), c.tooOld)
 			}
@@ -147,7 +147,7 @@ func TestEnsureMailboxBootstrapsOnce(t *testing.T) {
 *--add) exit 0 ;;
 *) mkdir -p '`+filepath.Dir(cfg)+`'; echo '{"agents":["x"]}' > '`+cfg+`'; echo 'config already exists' >&2; exit 1 ;;
 esac`)
-		if err := EnsureMailbox(context.Background(), script, root, "alice"); err != nil {
+		if err := EnsureMailbox(shortly(t), script, root, "alice"); err != nil {
 			t.Fatal(err)
 		}
 		if got := calls(); len(got) != 2 || strings.HasSuffix(got[0], "--add") || !strings.HasSuffix(got[1], "--add") {
@@ -156,7 +156,7 @@ esac`)
 	})
 	t.Run("init fails", func(t *testing.T) {
 		script, calls := stubAmq(t, "echo 'disk full' >&2; exit 1")
-		err := EnsureMailbox(context.Background(), script, t.TempDir(), "alice")
+		err := EnsureMailbox(shortly(t), script, t.TempDir(), "alice")
 		if err == nil || !strings.Contains(err.Error(), "disk full") {
 			t.Fatalf("err %v, want amq's", err)
 		}
@@ -179,7 +179,7 @@ esac`)
 		if err := os.WriteFile(cfg, []byte(`{"agents":["x"]}`), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := EnsureMailbox(context.Background(), script, root, "alice"); err != nil {
+		if err := EnsureMailbox(shortly(t), script, root, "alice"); err != nil {
 			t.Fatal(err)
 		}
 		if got := calls(); len(got) != 2 || !strings.HasSuffix(got[0], "--add") || strings.HasSuffix(got[1], "--add") {
@@ -198,7 +198,7 @@ esac`)
 		if err := os.WriteFile(filepath.Join(root, "meta", "config.json"), []byte(`{"agents":["x"]}`), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		err := EnsureMailbox(context.Background(), script, root, "alice")
+		err := EnsureMailbox(shortly(t), script, root, "alice")
 		if err == nil || !strings.Contains(err.Error(), "no AMQ queue") {
 			t.Fatalf("err %v, want amq's", err)
 		}
@@ -213,7 +213,7 @@ esac`)
 func TestEnsureMailboxKeepsTheConfig(t *testing.T) {
 	for _, tc := range targets(t) {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := shortly(t)
 			root := filepath.Join(t.TempDir(), "root")
 			for _, h := range []string{"carol", "alice"} {
 				if err := tc.q.EnsureMailbox(ctx, root, h); err != nil {
@@ -310,7 +310,7 @@ func readConfig(t *testing.T, path string) map[string]any {
 // meanwhile must not be lost to that write: adding waits for the lock.
 func TestEnsureMailboxSurvivesAnOlderRosterWriter(t *testing.T) {
 	bin := realAmq(t)
-	ctx := context.Background()
+	ctx := shortly(t)
 	root := filepath.Join(t.TempDir(), "root")
 	for _, h := range []string{"claude-01", "codex-01"} {
 		if err := EnsureMailbox(ctx, bin, root, h); err != nil {
@@ -321,6 +321,7 @@ func TestEnsureMailboxSurvivesAnOlderRosterWriter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer unlock()
 	snapshot, err := Agents(root)
 	if err != nil {
 		t.Fatal(err)
@@ -333,7 +334,7 @@ func TestEnsureMailboxSurvivesAnOlderRosterWriter(t *testing.T) {
 	}()
 	time.Sleep(500 * time.Millisecond)
 	// The older adapter's write: the roster it read, rewritten whole.
-	old := exec.Command(bin, "--no-update-check", "init", "--root", root, "--agents", strings.Join(snapshot, ","), "--force")
+	old := exec.CommandContext(ctx, bin, "--no-update-check", "init", "--root", root, "--agents", strings.Join(snapshot, ","), "--force")
 	if out, err := old.CombinedOutput(); err != nil {
 		t.Fatalf("the older writer: %v: %s", err, out)
 	}
