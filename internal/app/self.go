@@ -6,13 +6,18 @@ import (
 	"strings"
 )
 
+// Executable finds the running corex, which SelfPath resolves. It is a
+// variable because in a test the running file is the test binary: started as
+// corex, that would run the tests again.
+var Executable = os.Executable
+
 // SelfPath is the path hooks and wakers run this binary by. It is the
 // symlink-free file, except under Homebrew: there the real file lives in a
 // versioned Cellar directory that `brew upgrade` deletes, so the stable
 // <prefix>/opt/<formula>/bin path is used instead, in the hooks and in the
 // injector wrapper wakers run (see Env.injector).
 func SelfPath() (string, error) {
-	exe, err := os.Executable()
+	exe, err := Executable()
 	if err != nil {
 		return "", err
 	}
