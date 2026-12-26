@@ -96,12 +96,34 @@ func (e Env) StopEpicFor(ctx context.Context, op Operator, r StopRequest) (StopR
 		}
 	}
 	var errs []error
-	for _, a := range agents {
-		end, err := e.interrupt(ctx, a, r.DryRun)
+	ends := make([]turnEnd, len(agents))
+	interrupt := func(i int) {
+		end, err := e.interrupt(ctx, agents[i], r.DryRun)
 		if err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", a.Handle, err))
+			errs = append(errs, fmt.Errorf("%s: %w", agents[i].Handle, err))
 		}
-		switch end {
+		if end != turnNone || ends[i] == turnGoesOn {
+			ends[i] = end
+		}
+	}
+	for i := range agents {
+		interrupt(i)
+	}
+	// A prompt that reached the lead meanwhile, a doorbell typed just before
+	// the stop or the user's own, ended the stop (resumeStopped): its turn is
+	// stopped too, so the lead never works under a stop that holds its mail.
+	for range interruptTries {
+		if _, stands, err := e.Store.EpicStop(epic.SessionID); err != nil || stands || r.DryRun || len(agents) == 0 {
+			break
+		}
+		if err := e.Store.PutEpicStop(stop); err != nil {
+			errs = append(errs, fmt.Errorf("record the stop: %w", err))
+			break
+		}
+		interrupt(0) // the lead (epicAgents)
+	}
+	for i, a := range agents {
+		switch ends[i] {
 		case turnEnded:
 			res.Stopped = append(res.Stopped, a.Handle)
 		case turnNone:
@@ -240,9 +262,7 @@ func (e Env) turnOf(ctx context.Context, a agent) (turnEnd, error) {
 }
 
 // keepStop keeps the stop's row in the Epic's Hub inbox under the close
-// fence, and records the stop again: a doorbell typed just before it may
-// have ended it with the prompt it started (resumeStopped), and that turn is
-// interrupted now.
+// fence.
 func (e Env) keepStop(ctx context.Context, epic core.SessionKey, stop store.EpicStop, res StopResult) (int64, error) {
 	unlock, err := e.Store.LockEpicLifecycle(ctx)
 	if err != nil {
@@ -251,9 +271,6 @@ func (e Env) keepStop(ctx context.Context, epic core.SessionKey, stop store.Epic
 	defer unlock()
 	if err := e.refuseClosed(epic.SessionID); err != nil {
 		return 0, err
-	}
-	if err := e.Store.PutEpicStop(stop); err != nil {
-		return 0, fmt.Errorf("record the stop: %w", err)
 	}
 	hub, err := e.epicHub(epic.SessionID)
 	if err != nil || hub == "" {
