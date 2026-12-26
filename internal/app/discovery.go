@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/rex"
@@ -254,22 +255,42 @@ func unmoved(now, read agent) bool {
 
 // SuperviseSession brings back the dead wakers of the live agents s holds. The
 // Stop hook cannot: an idle agent runs no hooks, so mail to it would wait unseen
-// until the agent's next turn. `agent collect` runs it for its session. Each
-// agent has a time of its own (superviseAgent), so one whose waker cannot start
-// leaves the others their turn, and several that answer late on a busy host do
-// not use up one another's.
+// until the agent's next turn. `agent collect` runs it for its session.
+//
+// It looks at every waker at once, with no lock held and all of ctx's time: a
+// busy host may take seconds to answer for a healthy one, and an answer that
+// never comes keeps no other agent waiting. Those not as their leases ask are
+// brought back one at a time as the looks come in, each under its handle's
+// lock, which the agent's own hook waits for, for no longer than superviseFor.
 func (e Env) SuperviseSession(ctx context.Context, s Session) error {
 	recs, err := e.agents()
 	if err != nil {
 		return err
 	}
-	var errs []error
-	for _, r := range recs {
-		if !r.Live() || !s.holds(r) {
-			continue
+	recs = slices.DeleteFunc(recs, func(r agent) bool { return !r.Live() || !s.holds(r) })
+	type look struct {
+		i       int
+		follows bool
+		err     error
+	}
+	looks := make(chan look, len(recs))
+	for i, r := range recs {
+		go func() {
+			follows, err := e.wakerFollows(ctx, r)
+			looks <- look{i, follows, err}
+		}()
+	}
+	errs := make([]error, len(recs))
+	for range recs {
+		l := <-looks
+		err := l.err
+		if err == nil && !l.follows {
+			repair, cancel := context.WithTimeout(ctx, superviseFor)
+			err = e.ensureWaker(repair, recs[l.i])
+			cancel()
 		}
-		if err := e.superviseAgent(ctx, r); err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", r.Handle, err))
+		if err != nil {
+			errs[l.i] = fmt.Errorf("%s: %w", recs[l.i].Handle, err)
 		}
 	}
 	return errors.Join(errs...)

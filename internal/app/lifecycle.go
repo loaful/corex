@@ -29,10 +29,6 @@ const ReserveFor = 7 * 24 * time.Hour
 // and how long an agent collect holds one handle's lock to bring back its waker.
 const superviseFor = 1500 * time.Millisecond
 
-// lookAtWakerFor bounds an agent collect's look at one agent's waker, which
-// holds no lock: a busy host may take seconds to answer for a healthy one.
-const lookAtWakerFor = 5 * time.Second
-
 // finishDepartureFor bounds one retry of an unfinished departure during
 // collection.
 const finishDepartureFor = time.Second
@@ -62,10 +58,8 @@ func (e Env) prepareInjector() error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	if err := fsutil.WriteAtomic(path, []byte(want)); err != nil {
-		return err
-	}
-	return os.Chmod(path, 0o700)
+	// A waker starting now checks that the wrapper it sees is executable.
+	return fsutil.WriteAtomicMode(path, []byte(want), 0o700)
 }
 
 // SuperviseWaker keeps the waker of the agent in loc alive. amq wake has no
@@ -92,21 +86,6 @@ func (e Env) SuperviseWaker(ctx context.Context, kind core.Kind, loc Location, i
 func (e Env) ensureWaker(ctx context.Context, rec agent) error {
 	_, err := e.reconcileWaker(ctx, rec.Handle)
 	return err
-}
-
-// superviseAgent is ensureWaker for an agent collect, which has more time than
-// a hook but must not take it from the agent's own hook, which waits for the
-// handle's lock. It looks with no lock held, and only when the waker is not as
-// the lease asks brings it back under the lock, within superviseFor.
-func (e Env) superviseAgent(ctx context.Context, rec agent) error {
-	look, cancel := context.WithTimeout(ctx, lookAtWakerFor)
-	defer cancel()
-	if ok, err := e.wakerFollows(look, rec); ok || err != nil {
-		return err
-	}
-	repair, cancel := context.WithTimeout(ctx, superviseFor)
-	defer cancel()
-	return e.ensureWaker(repair, rec)
 }
 
 // wakerFollows reports whether the live rec's waker is already what

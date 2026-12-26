@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -359,10 +360,10 @@ func TestASlowLookAtHealthyWakersDoesNotFailASupervision(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	looked := 0
+	var looked atomic.Int64
 	e.AMQ = hookQueue{Queue: e.AMQ,
 		beforeWakeCheck: func(ctx context.Context, h string) error {
-			looked++
+			looked.Add(1)
 			free, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
 			defer cancel()
 			if unlock, err := e.Store.LockHandle(free, core.Handle(h)); err != nil {
@@ -370,7 +371,7 @@ func TestASlowLookAtHealthyWakersDoesNotFailASupervision(t *testing.T) {
 			} else {
 				unlock()
 			}
-			return slowly(ctx, superviseFor+300*time.Millisecond)
+			return slowly(ctx, 4*superviseFor)
 		},
 		beforeEnsure: func(_ context.Context, h string) error {
 			t.Errorf("the live waker of %s was taken for a dead one", h)
@@ -380,8 +381,8 @@ func TestASlowLookAtHealthyWakersDoesNotFailASupervision(t *testing.T) {
 	if err := e.SuperviseSession(ctx, s); err != nil {
 		t.Fatalf("supervising slow healthy wakers failed: %v", err)
 	}
-	if looked != 3 {
-		t.Fatalf("setup: looked at %d wakers, want 3", looked)
+	if n := looked.Load(); n != 3 {
+		t.Fatalf("setup: looked at %d wakers, want 3", n)
 	}
 }
 
@@ -414,10 +415,11 @@ func TestSlowStartsDoNotUseUpOneAnothersTime(t *testing.T) {
 	}
 }
 
-// An amq that never answers for one agent costs that agent its look only.
+// An amq that never answers for one agent keeps no other waiting, even with all
+// of the collect's time.
 func TestALookThatNeverAnswersLeavesTheOthersTheirTurn(t *testing.T) {
 	e := realAmqEnv(t, &fakeTerm{})
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	const stuck, next = "codex-reviewer-01", "codex-reviewer-02"
 	s := Session{windowOf: map[string]string{}}
@@ -437,6 +439,44 @@ func TestALookThatNeverAnswersLeavesTheOthersTheirTurn(t *testing.T) {
 	}
 	if !wakerLive(t, e, next) {
 		t.Errorf("%s got no waker", next)
+	}
+}
+
+// A waker that starts while the wrapper is replaced finds it executable: amq
+// refuses an injector that is not, and the waker would never come up.
+func TestTheInjectorWrapperIsExecutableWheneverItIsThere(t *testing.T) {
+	e := realAmqEnv(t, &fakeTerm{})
+	if err := e.prepareInjector(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func(moved Env) {
+		for i := range 200 {
+			moved.SelfBin = fmt.Sprintf("/bin/corex-%d", i)
+			if err := moved.prepareInjector(); err != nil {
+				done <- err
+				return
+			}
+		}
+		done <- nil
+	}(e)
+	path := e.injector()
+	for {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+			return
+		default:
+		}
+		st, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Mode().Perm() != 0o700 {
+			t.Fatalf("the wrapper was seen with mode %v", st.Mode())
+		}
 	}
 }
 
