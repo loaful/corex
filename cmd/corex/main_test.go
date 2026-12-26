@@ -59,15 +59,25 @@ func preserveGoCacheEnv() {
 // home (except Go's own module/build caches and GOENV pinned by
 // preserveGoCacheEnv for subprocess `go build` tests), config, or Rex pane,
 // whatever the shell running `go test` holds: a test that forgets isolate
-// still cannot act on the live system.
+// still cannot act on the live system. It fails the run when a test started
+// this binary as corex (selfstart_test.go).
 func TestMain(m *testing.M) {
+	if startedAsCorex(os.Args) {
+		os.Exit(recordSelfStart(os.Args))
+	}
 	preserveGoCacheEnv()
 	root, err := os.MkdirTemp("", "rae-cmd-test")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+	if err := stubSelf(root); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	starts := filepath.Join(root, "self-starts")
 	for k, v := range map[string]string{
+		selfStartsEnv:     starts,
 		"COREX_HOME":      filepath.Join(root, "state"),
 		"HOME":            filepath.Join(root, "home"),
 		"XDG_CONFIG_HOME": filepath.Join(root, "config"),
@@ -80,7 +90,7 @@ func TestMain(m *testing.M) {
 	for _, v := range hostVars {
 		os.Unsetenv(v)
 	}
-	code := m.Run()
+	code := failOnSelfStarts(os.Stderr, m.Run(), starts)
 	os.RemoveAll(root)
 	os.Exit(code)
 }
