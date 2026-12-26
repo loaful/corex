@@ -960,24 +960,54 @@ func (q stuckRetire) RetireHandle(ctx context.Context, root, handle string) (boo
 	return false, fmt.Errorf("amq wake retire --me %s: %w", handle, ctx.Err())
 }
 
-// A waker amq cannot retire keeps the Epic down no more: its own agent is
-// resumed too, though it cannot finish its adoption and is reported so, and
-// the others come back.
+// A waker amq cannot retire keeps the Epic down no more, within the time the
+// command has: the others come back, and its own agent is resumed too. That
+// one cannot finish its adoption, so neither this revive nor a retry, which
+// starts it no second time, calls it ready.
 func TestReviveGoesOnPastAWakerThatCannotBeRetired(t *testing.T) {
 	w := newReviveWorld(t)
 	w.e.AMQ = stuckRetire{w.e.AMQ, "pi-01"}
 	delete(w.sids, "block:o")
-	res, err := w.revive(ReviveRequest{Timeout: 3 * time.Second})
-	if err != nil {
-		t.Fatal(err)
+	hctx, stop := context.WithCancel(context.Background())
+	hooked := make(chan struct{})
+	t.Cleanup(func() { stop(); <-hooked })
+	w.term.mu.Lock()
+	wrote := w.term.wrote
+	w.term.wrote = func(block, data string) {
+		wrote(block, data)
+		if block != "block:o" {
+			return
+		}
+		go func() { // the lead's first hook, which waits on its waker
+			defer close(hooked)
+			defer showing(w.term, block, 1)()
+			_, _ = asAgent(w.e, 1).Hook(hctx, EventSessionStart, core.Pi, Location{Block: block}, HookInput{SessionID: orchSID, AgentPID: 1})
+		}()
 	}
-	got := byHandle(res)
-	if a := got["pi-01"]; a.Action != ReviveResumedInPlace || a.Status != string(core.StartupTimeout) || len(w.writes("block:o")) != 1 {
+	w.term.mu.Unlock()
+	revive := func(limit time.Duration) map[core.Handle]ReviveAgent {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), limit) // as the command bounds it
+		defer cancel()
+		res, err := w.e.ReviveEpic(ctx, func(k string) string { return w.env[k] }, ReviveRequest{Session: reviveSess, Timeout: limit})
+		if err != nil {
+			t.Fatalf("%v\n%s", err, w.diag)
+		}
+		return byHandle(res)
+	}
+	got := revive(reviveCollectFor) // no longer than the collection may take
+	if a := got["pi-01"]; a.Action != ReviveResumedInPlace || a.Status != string(core.StartupTimeout) {
 		t.Errorf("the agent whose waker is stuck: %+v", a)
 	}
 	for _, h := range []core.Handle{"pi-02", "pi-03"} {
 		if got[h].Status != ReviveReady {
 			t.Errorf("%s: %+v\n%s", h, got[h], w.diag)
 		}
+	}
+	if l, ok, err := w.e.Store.LeaseOf("pi-01"); err != nil || !ok || l.Incarnation.PID != 1 {
+		t.Fatalf("the lead's process holds no lease: %+v %v %v", l, ok, err)
+	}
+	if a := revive(2 * time.Second)["pi-01"]; a.Action != ReviveAlreadyLive || a.Status != string(core.StartupTimeout) || len(w.writes("block:o")) != 1 {
+		t.Errorf("a retry: %+v", a)
 	}
 }

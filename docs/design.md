@@ -3493,19 +3493,21 @@ in their own blocks:
    a concurrent close cannot kill the session in between.
 2. Reconcile. A live run collects the Epic's records first, so a lease whose
    process died or whose server instance changed is released as the watcher
-   would (`agent_gone`), within `reviveCollectFor` (5 s): amq's retire of a
-   dead agent's waker may never return. A lease that could not be released,
-   and each one in a dry run, which writes nothing, is read as the departure
-   collection would record (`wouldPark`), and the resumed agent's adoption
-   takes it over.
+   would (`agent_gone`). amq's retire of a dead agent's waker may never
+   return, so that gets at most `reviveCollectFor` (5 s) and a quarter of the
+   command's time; a lease still held then is released without it, its
+   departure left unfinished for the resumed agent's adoption or a later
+   collection to see to the waker (`releaseDead`). A dry run writes nothing
+   and reads each such lease as the departure collection would record
+   (`wouldPark`).
 3. Select (`reviveCandidate`). The session's lead (its `lead_role` and
    `lead_handle`, `leadRule`) always; a personal agent never;
    any other agent that is live or was parked `agent_gone` or
    `agent_left_pane`, the reasons a restart leaves. One that departed
    `retired`, `session_end`, `epic_closed`, `replaced`, or `block_gone` stays
    down. An agent live on the current instance is left alone and reported
-   `already_live`, `ready`, which makes a retry resume only what is still down.
-   Rex resumes Claude Code by itself after a restart, on the flags of its
+   `already_live`, `ready`, which makes a retry resume only what is still down;
+   one whose adoption has not finished is waited for. Rex resumes Claude Code by itself after a restart, on the flags of its
    launch. `resumedOnOthers` compares the settings last recorded before the
    live process started with those of its command line and of its entries
    since, and says in `note` when they differ, unless the user has switched it

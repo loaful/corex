@@ -131,6 +131,7 @@ func TestReviveReportsAnAgentRexResumedOnOtherSettings(t *testing.T) {
 		{"on the ones it last used", []string{claudeTurn(before, "claude-opus-5-6", "high", "")}, false},
 		{"switched back since", []string{sonnet, claudeTurn(after, "claude-sonnet-5-6", "medium", "")}, false},
 		{"switched by the user since", []string{sonnet, claudeTurn(after, "claude-fable-5-2", "high", "")}, false},
+		{"for a model its role's routing would not give it back", []string{claudeTurn(before, "gpt-6-astra", "medium", "")}, false},
 		{"with nothing to compare", []string{`{"type":"user"}`}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -210,14 +210,9 @@ func (e Env) ReviveEpic(ctx context.Context, getenv func(string) string, r Reviv
 	}
 	if !r.DryRun {
 		// Leases of agents that died with the server are released, as the
-		// session's watcher would. One that is not, its waker stuck in amq's
-		// retire, keeps nobody down: planRevive reads it as gone, and the
-		// resumed agent's adoption takes it over.
-		cctx, cancel := context.WithTimeout(ctx, reviveCollectFor)
-		_, err := on.collect(cctx, func(a agent) bool { return a.Server == key.Server && a.SessionID == key.SessionID })
-		cancel()
-		if err != nil {
-			fmt.Fprintf(Diagnostics, "reconcile the leases of %s before its revive: %v\n", r.Session, err)
+		// session's watcher would, so what is still live afterwards is.
+		if err := on.releaseDead(ctx, key); err != nil {
+			return res, fmt.Errorf("reconcile the Epic's leases: %w", err)
 		}
 	}
 	pending, err := e.Store.PendingRevives(key.SessionID)
@@ -332,9 +327,43 @@ type revivePlan struct {
 	cmd []string
 }
 
-// reviveCollectFor bounds the release of the Epic's dead leases, which a
-// revive can do without: amq's retire of a waker may never return.
+// reviveCollectFor bounds collection before a revive: amq's retire of a
+// waker may never return.
 const reviveCollectFor = 5 * time.Second
+
+// releaseDead releases the leases of key's agents that died, their wakers
+// retired first (collect). That takes at most a quarter of the time ctx has
+// left. A waker it could not retire by then keeps no agent down: the lease is
+// released without it, and the departure stays unfinished, so that the
+// resumed agent's adoption or a later collection sees to the waker.
+func (e Env) releaseDead(ctx context.Context, key core.SessionKey) error {
+	limit := reviveCollectFor
+	if end, ok := ctx.Deadline(); ok {
+		limit = min(limit, time.Until(end)/4)
+	}
+	cctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	_, err := e.collect(cctx, func(a agent) bool { return a.Server == key.Server && a.SessionID == key.SessionID })
+	if err == nil {
+		return nil
+	}
+	fmt.Fprintf(Diagnostics, "collect the agents of %s before its revive: %v\n", key.SessionID, err)
+	recs, err := e.agents()
+	if err != nil {
+		return err
+	}
+	for _, rec := range recs {
+		if !rec.Live() || rec.Server != key.Server || rec.SessionID != key.SessionID {
+			continue
+		}
+		if why, gone := e.wouldPark(ctx, rec); gone {
+			if _, _, err := e.releaseBound(ctx, rec, why); err != nil {
+				return fmt.Errorf("%s: %w", rec.Handle, err)
+			}
+		}
+	}
+	return nil
+}
 
 // planRevive decides, for every agent recorded in key's session that the
 // revive covers, what it does, checking everything that can be checked
@@ -363,10 +392,9 @@ func (e Env) planRevive(ctx context.Context, key core.SessionKey, by agent, stop
 			continue
 		}
 		required := lead.holds(rec)
-		if rec.Live() {
-			// A lease whose agent is gone, which a dry run leaves and a live
-			// one may have failed to release, is read as the departure
-			// collection would record.
+		if rec.Live() && e.preview {
+			// A dry run collects nothing: a lease whose agent is gone is
+			// read as the departure collection would record.
 			if why, gone := e.wouldPark(ctx, rec); gone {
 				rec = departedAs(rec, why)
 			}
@@ -377,7 +405,10 @@ func (e Env) planRevive(ctx context.Context, key core.SessionKey, by agent, stop
 		p := revivePlan{rec: rec, ReviveAgent: ReviveAgent{Handle: rec.Handle, Kind: rec.Kind, Role: rec.Role, Block: rec.BlockID, AgentSessionID: rec.Session(), Cwd: rec.Cwd}}
 		if rec.Live() {
 			delete(pending, rec.Handle)
-			p.Action, p.Status, p.Note = ReviveAlreadyLive, ReviveReady, e.resumedOnOthers(ctx, rec)
+			p.Action, p.Note = ReviveAlreadyLive, e.resumedOnOthers(ctx, rec)
+			if rec.Adopted() { // else its adoption goes on, and is waited for
+				p.Status = ReviveReady
+			}
 			plans = append(plans, p)
 			continue
 		}
@@ -581,7 +612,7 @@ func (e Env) wouldPark(ctx context.Context, rec agent) (string, bool) {
 	return "", false
 }
 
-// departedAs is rec as a revive reads it once its lease ended for reason:
+// departedAs is rec as a dry run reads it once its lease ended for reason:
 // the record is not written.
 func departedAs(rec agent, reason string) agent {
 	p := store.Placement{Place: rec.Place, Epoch: rec.lease.Epoch, AcquiredAt: rec.lease.AcquiredAt, DepartReason: reason}
@@ -871,8 +902,8 @@ func (e Env) writeLauncher(dir string, cmd []string) (string, error) {
 	return path, nil
 }
 
-// awaitRevived waits, until timeout or ctx ends, for every resumed agent to
-// be adopted as itself, and records how each startup ended.
+// awaitRevived waits, until timeout or ctx ends, for every resumed agent, and
+// each live one whose adoption had not finished, to be adopted as itself, and records how each startup ended.
 func (e Env) awaitRevived(ctx context.Context, timeout time.Duration, agents []ReviveAgent) {
 	if timeout <= 0 {
 		timeout = 90 * time.Second
@@ -881,7 +912,7 @@ func (e Env) awaitRevived(ctx context.Context, timeout time.Duration, agents []R
 	defer cancel()
 	for i := range agents {
 		a := &agents[i]
-		if a.Action != ReviveResumedInPlace && a.Action != ReviveRespawned {
+		if a.Status == ReviveReady || a.Action != ReviveResumedInPlace && a.Action != ReviveRespawned && a.Action != ReviveAlreadyLive {
 			continue
 		}
 		s, err := e.AwaitStartup(ctx, a.Block, a.Kind)
@@ -925,8 +956,8 @@ func (e Env) resumedOnOthers(ctx context.Context, rec agent) string {
 		return u, ok && err == nil
 	}
 	before, ok := last(started)
-	if !ok {
-		return ""
+	if !ok || !e.routed(rec.Cwd, rec, before.Launch) {
+		return "" // unknown, or what no resume would give it (resumeLaunch)
 	}
 	on := core.LaunchIn(rec.Kind, readProcArgs(rec.pid()))
 	if since, ok := last(time.Time{}); ok && since.At.After(started) {
