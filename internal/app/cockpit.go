@@ -66,13 +66,16 @@ type CockpitView struct {
 // still asks of its Hub, from its lifecycle alone, whatever mail was read:
 // hand_back from the lead's hand-back until the Epic is closed. OpenedBy is
 // the program that opened it and drives it for the user (store.EpicOrigin:
-// "acp"), "" for an Epic of the Operator's own command.
+// "acp"), "" for an Epic of the Operator's own command. Stopped says a stop
+// of its work stands (epicMarks); how far it got is still its Lifecycle's to
+// say, a close since the stop included.
 type CockpitEpic struct {
 	SessionID         string               `json:"session_id"`
 	Server            string               `json:"server,omitempty"`
 	Name              string               `json:"name,omitempty"`
 	Dir               string               `json:"dir,omitempty"`
 	OpenedBy          string               `json:"opened_by,omitempty"`
+	Stopped           bool                 `json:"stopped,omitempty"`
 	PreferredPersonal core.Handle          `json:"preferred_personal,omitempty"`
 	Obligation        string               `json:"obligation,omitempty"`
 	Lifecycle         *store.EpicLifecycle `json:"lifecycle,omitempty"`
@@ -557,10 +560,8 @@ func (e Env) cockpitSession(epic core.SessionKey) (json.RawMessage, error) {
 		Members: []ViewMember{}, Obligations: []ViewObligation{}, Activity: []ViewMessage{}, ControlPlane: []ViewMessage{},
 		CoverageGaps: []CoverageGap{{Kind: GapNoView, Note: "the session's watcher has not written the view yet"}},
 		Sources:      []string{"lifecycle.json"}}
-	if o, _, err := e.Store.EpicOrigin(epic.SessionID); err != nil {
+	if v.OpenedBy, v.Stopped, err = e.epicMarks(epic.SessionID); err != nil {
 		return nil, err
-	} else {
-		v.OpenedBy = o.OpenedBy
 	}
 	if hb, ok, err := e.Store.HandBack(epic.SessionID); err != nil {
 		return nil, err
@@ -576,6 +577,18 @@ func (e Env) cockpitSession(epic core.SessionKey) (json.RawMessage, error) {
 	}
 	out, err := json.Marshal(v)
 	return append(out, '\n'), err
+}
+
+// epicMarks are what an Epic's two files of its own say of it: the program
+// that opened it (store.EpicOrigin), "" for none, and whether a stop of its
+// work stands (store.EpicStop).
+func (e Env) epicMarks(session string) (openedBy string, stopped bool, err error) {
+	o, _, err := e.Store.EpicOrigin(session)
+	if err != nil {
+		return "", false, err
+	}
+	_, stopped, err = e.Store.EpicStop(session)
+	return o.OpenedBy, stopped, err
 }
 
 // cockpitEpic is the summary of the linked (or recently closed) Epic epic.
@@ -616,10 +629,9 @@ func (e Env) cockpitEpicView(epic core.SessionKey) (CockpitEpic, *SessionView, e
 			c.Obligation = ObligationHandBack
 		}
 	}
-	if o, _, err := e.Store.EpicOrigin(epic.SessionID); err != nil {
+	var err error
+	if c.OpenedBy, c.Stopped, err = e.epicMarks(epic.SessionID); err != nil {
 		return c, nil, err
-	} else {
-		c.OpenedBy = o.OpenedBy
 	}
 	if hb, ok, err := e.Store.HandBack(epic.SessionID); err != nil {
 		return c, nil, err

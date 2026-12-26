@@ -85,14 +85,14 @@ func sessionText(v app.SessionView, hub, personal string) func(io.Writer) error 
 		if personal != "" {
 			show += " --personal " + quoted(personal)
 		}
-		name, state, dir := v.Session.Epic, "-", ""
+		name, state, dir := v.Session.Epic, "", ""
 		if lc := v.Lifecycle; lc != nil {
-			state, dir = cell(lc.State, 20), lc.Dir
+			state, dir = lc.State, lc.Dir
 			if name == "" {
 				name = lc.Name
 			}
 		}
-		fmt.Fprintf(w, "%s  %s  %s\n", cell(name, 80), cell(v.Session.SessionID, 64), state)
+		fmt.Fprintf(w, "%s  %s  %s\n", cell(name, 80), cell(v.Session.SessionID, 64), stateText(state, v.Stopped))
 		if dir != "" {
 			fmt.Fprintf(w, "dir: %s\n", whole(dir))
 		}

@@ -235,6 +235,17 @@ func (p Epic) Leave() {
 	}
 }
 
+// ToldStopped is whether `epic list` and `epic show` say the Epic is stopped.
+func (p Epic) ToldStopped() bool {
+	p.w.t.Helper()
+	hub, err := p.w.e.epicHubDir(p.Session)
+	if err != nil {
+		p.w.t.Fatal(err)
+	}
+	stopped, _ := told(p.w.t, p.w.e, hub, p.Session)
+	return stopped
+}
+
 // Killed reports whether the Epic's Rex session was ended.
 func (p Epic) Killed() bool {
 	p.w.term.mu.Lock()

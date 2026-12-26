@@ -801,7 +801,9 @@ second choice, and any other words answer it too.
 
 `epic stop <session>` interrupts what an Epic's agents are doing and keeps the
 Epic: no doorbell is typed into them, and no hook tells them of mail, until
-you write to the lead again.
+you write to the lead again. Until then `epic list` and `epic show` say
+`stopped: true`, in text `opened (stopped)`; a cancel in an ACP client shows
+the same way.
 `epic list` and `epic show` say `opened_by: acp` for an Epic an ACP client
 opened and drives.
 `hub notify` rings the one you spoke to last. A personal agent's start
@@ -851,7 +853,7 @@ to overwrite a file you changed since the last materialize unless
 goes to the lead with `hub send` or `hub reply` and comes back as the next `seq`.
 
 `corex epic list` is the read-only cockpit of a Hub: its linked
-Epics (lifecycle, hand-back, goal path, narrative, Slice progress — `null` when
+Epics (lifecycle, whether one is stopped, hand-back, goal path, narrative, Slice progress — `null` when
 unrecorded — and whether the session's watcher has written a view); `--include-closed`
 with optional `--closed-within` (default `24h`, max `720h`) also appends
 archived projections of recently closed Epics of the Hub. `epic show <session>`

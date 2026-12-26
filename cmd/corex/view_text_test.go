@@ -94,6 +94,43 @@ func TestEpicShowText(t *testing.T) {
 	}
 }
 
+// A stop that stands is told beside the lifecycle state, by epic list and
+// epic show alike; a closed Epic is only closed. The JSON has it as stopped,
+// and lacks it when none stands.
+func TestStoppedEpicText(t *testing.T) {
+	for _, c := range []struct {
+		state   string
+		stopped bool
+		want    string
+	}{{store.EpicOpened, false, "opened"}, {store.EpicOpened, true, "opened (stopped)"}, {store.EpicHandBack, true, "hand_back (stopped)"},
+		{store.EpicPartialStart, true, "partial_start (stopped)"}, {store.EpicClosed, true, "closed"}, {"", false, "-"}, {"", true, "- (stopped)"}} {
+		var lc *store.EpicLifecycle
+		if c.state != "" {
+			lc = &store.EpicLifecycle{State: c.state}
+		}
+		v := app.SessionView{Session: app.ViewSession{SessionID: textSession, Epic: "login"}, Lifecycle: lc, Stopped: c.stopped}
+		show := declared(t, func(*cli.Ctx, cli.Input) (cli.Result, error) {
+			return cli.Result{Data: v, Human: sessionText(v, "", "")}, nil
+		}, "epic", "show")
+		if code, text := runAs(show, out.Human, "epic", "show"); code != 0 || !strings.HasPrefix(text, "login  "+textSession+"  "+c.want+"\n") {
+			t.Errorf("epic show of %+v: exit %d\n%s", c, code, text)
+		}
+		list := declared(t, func(_ *cli.Ctx, in cli.Input) (cli.Result, error) {
+			page, err := cli.Page([]app.CockpitEpic{{SessionID: textSession, Name: "login", Lifecycle: lc, Stopped: c.stopped}}, in, "t")
+			data := epicPage{List: page}
+			return cli.Result{Data: data, Human: data.text}, err
+		}, "epic", "list")
+		if code, text := runAs(list, out.Human, "epic", "list"); code != 0 || !strings.Contains(text, textSession+"  "+c.want+"  ") {
+			t.Errorf("epic list of %+v: exit %d\n%s", c, code, text)
+		}
+		for name, r := range map[string]*cli.Registry{"show": show, "list": list} {
+			if code, raw := runAs(r, out.Machine, "epic", name, "--fields", "stopped"); code != 0 || strings.Contains(raw, `"stopped":true`) != c.stopped || strings.Contains(raw, `"stopped":false`) {
+				t.Errorf("epic %s --fields stopped of %+v: exit %d %s", name, c, code, raw)
+			}
+		}
+	}
+}
+
 // hub inbox prints a block per entry: what it is, of which Epic, and the
 // start of its body, with the command that prints the rest; then the hub,
 // the store its numbers belong to, and the --since that reads on.
