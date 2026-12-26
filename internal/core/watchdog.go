@@ -72,7 +72,7 @@ func Stuck(history []Attempt, unread int, arrived, now time.Time) (code string, 
 		}
 		return last.Code, later(since, arrived), true
 	}
-	if !ok || last.Progress != Deferred || last.Code == CodeAgentWorking {
+	if !ok || last.Progress != Deferred || last.WaitsRightly() {
 		return "", time.Time{}, false
 	}
 	since = later(since, arrived)
@@ -82,7 +82,7 @@ func Stuck(history []Attempt, unread int, arrived, now time.Time) (code string, 
 	deferredSince := last.At
 	for i := len(history) - 2; i >= 0; i-- {
 		a := history[i]
-		if a.Progress != Deferred || a.Code == CodeAgentWorking {
+		if a.Progress != Deferred || a.WaitsRightly() {
 			break
 		}
 		deferredSince = a.At
@@ -92,6 +92,13 @@ func Stuck(history []Attempt, unread int, arrived, now time.Time) (code string, 
 		return ReportUndelivered, deferredSince, true
 	}
 	return last.Code, since, false
+}
+
+// WaitsRightly reports whether o defers a doorbell for a reason that is no
+// fault, however long it lasts: the agent works, and its hooks announce the
+// mail, or its Epic is stopped.
+func (o Outcome) WaitsRightly() bool {
+	return o.Progress == Deferred && (o.Code == CodeAgentWorking || o.Code == CodeEpicStopped)
 }
 
 // CannotRing reports whether o is a doorbell no form of which can be typed

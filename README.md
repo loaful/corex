@@ -765,12 +765,13 @@ agent of an Epic mails a personal agent
 Each Hub keeps an inbox of what its Epics told the Operator, whether or not a
 personal agent was live: every hand-back (`handback`, its `seq` and digest),
 each wait of an Epic's agent on you and each departure of its lead
-(`attention`, subject `waiting_on_the_human` or `lead_departed`), and your
+(`attention`, subject `waiting_on_the_human` or `lead_departed`), each
+question of its lead (`attention`, subject `lead_question`), and your
 messages (`operator`). corex keeps each Epic-side entry once, by its
 dedupe key, and rings one personal agent of exactly that Hub once: the
 Epic's own, else the one you spoke to last; with none live, the next one
 adopted in the Hub, or the Epic's watcher, rings it. A guard denial, your
-own messages, a settled amendment, a personal agent's own proposal, and an
+own messages and stops, a settled amendment, a personal agent's own proposal, and an
 entry of a kind or subject the bell does not know ring nobody. The ring is mail whose body quotes the entry (at most 2 KiB) and
 ends with its `hub inbox` pointer, so one drain triages it; a hand-back's
 report stays in the inbox. Entries of the kinds
@@ -784,10 +785,42 @@ with your `--since`, numbering started over, so read from 0. `hub send
 the lead, in its own name, as a control directive under `hub:<seq>`
 (`corex_operator_relay`, only for an Epic linked to that Hub, with a live
 lead). With `--op-id` a retry finds the entry it kept and mails it again
-only when the lead's mailbox holds no copy.
+only when the lead's mailbox holds no copy. A lead asks you with `epic ask
+"<question>" [--choice "<answer>"]…`; `hub reply <seq> --body 2` picks its
+second choice, and any other words answer it too.
+
+`epic stop <session>` interrupts what an Epic's agents are doing and keeps the
+Epic: no doorbell is typed into them until you write to the lead again.
+`epic list` and `epic show` say `opened_by: acp` for an Epic an ACP client
+opened and drives.
 `hub notify` rings the one you spoke to last. A personal agent's start
 notice counts the linked Epics whose hand-back waits for you, and `epic
 list` keeps showing them until you close each one.
+
+### ACP clients
+
+`corex acp` makes corex an agent of any editor or program that speaks the
+[Agent Client Protocol](https://agentclientprotocol.com) v2 on stdin and
+stdout. Give the client this command:
+
+```json
+{ "command": "corex", "args": ["acp"] }
+```
+
+Your first message in a session opens an Epic in the directory the client has
+open; its lead works there, not in a worktree of its own. A message that names
+a goal contract by its absolute path runs that contract. The lead's questions
+appear in the client, where a number or your own words answer them, and its
+hand-back ends the turn. Later messages go to the same lead. Cancel stops the
+agents and keeps the Epic; closing the session closes it. Quitting the client
+stops nothing: the agents go on in Rex, and resuming the session shows where
+they are. The directory must be trusted (`corex trust grant`).
+
+`corex acp` is refused where `corex epic open` would be, such as with
+`ME_LANE` set. `corex acp --dangerously-skip-permissions` takes whoever starts
+it for you: use it only for a program you would let run your agents. Even then
+it reaches only the Epics it opened, approves no amendment, and is refused to
+an Epic's agents, consultants, and nested agents. ACP v1 is not supported.
 
 ### Design Epics
 
@@ -972,9 +1005,9 @@ directory from `amq who`.
 
 ### Agent guide and the start notice
 
-The agent guide ships in the binary as 5 topics of at most 8 KiB each:
-`session`, `mail`, `epic`, `amend`, and `setup`. `corex skill list` prints the index
-(at most 1.5 KiB), and `skill show <topic> --text` prints one topic. An
+The agent guide ships in the binary as 6 topics of at most 8 KiB each:
+`session`, `mail`, `epic`, `amend`, `setup`, and `client`. `corex skill list`
+prints the index (at most 1.5 KiB), and `skill show <topic> --text` prints one topic. An
 unknown topic exits 4 (`not_found`) and names the topics. The skill stub
 `install setup` installs holds that index and tells the agent to run `skill
 show <topic> --text`, so topic bodies always come from the binary you run;
@@ -1157,6 +1190,8 @@ duties, the code to change, and the end-to-end checks to pass.
 - OpenCode is not supported.
 - A departed handle's mailbox is kept; nothing archives old mailboxes yet.
 - Cross-machine delivery is out of scope.
+- In an ACP client, a lead that ends its turn with neither a question nor a
+  hand-back leaves the session running until you write to it or cancel.
 - An agent that ends a turn with mail it chose not to drain gets its next
   doorbell on amq's retry ladder, up to 2 minutes later.
 - Antigravity's `/resume` of another conversation inside a running agy keeps

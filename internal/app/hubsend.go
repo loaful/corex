@@ -37,7 +37,8 @@ type relayContext struct {
 
 // HubSendRequest is a message of the Operator to an Epic's lead: to
 // Session (hub send), or answering the inbox entry ReplyTo (hub reply),
-// whose Epic, thread, and message it takes. OpID names it, so a retry
+// whose Epic, thread, and message it takes: the number of one of its choices
+// is sent as that choice (PickedChoice). OpID names it, so a retry
 // sends it once.
 type HubSendRequest struct {
 	Hub     string
@@ -62,16 +63,22 @@ type HubSendResult struct {
 	DryRun    bool        `json:"dry_run,omitempty"`
 }
 
-// SendToLead keeps the Operator's (ResolveOperator) message in the Hub's
-// inbox and mails it to the lead of its Epic, which must be an Epic linked to
-// the Hub in the Operator's scope, with a live lead. A retry under the same
-// OpID finds the entry it kept, and mails it again only when the lead's
-// mailbox holds no relay of it.
+// SendToLead is SendToLeadFor for the Operator getenv's caller is
+// (ResolveOperator).
 func (e Env) SendToLead(ctx context.Context, getenv func(string) string, r HubSendRequest) (HubSendResult, error) {
 	op, err := e.ResolveOperator(getenv)
 	if err != nil {
 		return HubSendResult{}, err
 	}
+	return e.SendToLeadFor(ctx, op, r)
+}
+
+// SendToLeadFor keeps the message of the Operator op in the Hub's inbox and mails it to the lead of its Epic, which must be an Epic linked to
+// the Hub in the Operator's scope, with a live lead. A retry under the same
+// OpID finds the entry it kept, and mails it again only when the lead's
+// mailbox holds no relay of it. Once mailed, it has ended the Epic's standing
+// stop, and tells the lead of it.
+func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (HubSendResult, error) {
 	if err := ValidOpID(r.OpID); err != nil {
 		return HubSendResult{}, err
 	}
@@ -96,6 +103,7 @@ func (e Env) SendToLead(ctx context.Context, getenv func(string) string, r HubSe
 			return res, fault.New(fault.NotFound, "the inbox of the Hub %s has no entry %d", scope.hubDir, r.ReplyTo).With("kind", "inbox_entry")
 		}
 		parent, res.Epic, res.InReplyTo = &got, got.Epic, r.ReplyTo
+		r.Body = PickedChoice(got.Choices, r.Body)
 	}
 	link, err := e.relayLink(scope, res.Epic)
 	if err != nil {
@@ -137,6 +145,11 @@ func (e Env) SendToLead(ctx context.Context, getenv func(string) string, r HubSe
 	if r.DryRun {
 		return res, nil
 	}
+	unlockStop, err := e.Store.LockEpicStop(ctx, res.Epic)
+	if err != nil {
+		return res, err
+	}
+	defer unlockStop()
 	name := r.OpID
 	if name == "" {
 		if name, err = newToken(); err != nil {
@@ -210,6 +223,15 @@ func (e Env) SendToLead(ctx context.Context, getenv func(string) string, r HubSe
 		// Never sent: it needs a live lead to take it.
 		return res, leadErr
 	}
+	note, restoreStop, err := e.liftStop(res.Epic)
+	if err != nil {
+		return res, fmt.Errorf("the message is inbox entry %d; ending the Epic's stop before mailing %s failed: %w", x.Seq, lead.Handle, err)
+	}
+	defer func() {
+		if res.MsgID == "" {
+			restoreStop()
+		}
+	}()
 	if x.Delivery != "" {
 		if aerr := e.Store.PutHubInboxDelivery(scope.hubDir, x.Delivery, store.HubInboxDelivery{
 			State: store.DeliveryAttempted, AttemptedTo: []core.Handle{lead.Handle}, RoutedTo: lead.Handle,
@@ -229,7 +251,7 @@ func (e Env) SendToLead(ctx context.Context, getenv func(string) string, r HubSe
 		return res, err
 	}
 	args := []string{"--allow-self", "--labels", amq.SystemLabel, "--thread", res.Thread,
-		"--subject", fmt.Sprintf("operator %s: %s", res.Control, summaryLine(r.Body)), "--body", r.Body}
+		"--subject", fmt.Sprintf("operator %s: %s", res.Control, summaryLine(r.Body)), "--body", note + r.Body}
 	if parent != nil && parent.MsgID != "" {
 		args = append(args, "--refs", parent.MsgID)
 	}

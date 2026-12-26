@@ -64,12 +64,15 @@ type CockpitView struct {
 // --session). Progress is nil (serialized as null, never fabricated 0%) when
 // the lead has not recorded Slice progress. Obligation is what the Epic
 // still asks of its Hub, from its lifecycle alone, whatever mail was read:
-// hand_back from the lead's hand-back until the Epic is closed.
+// hand_back from the lead's hand-back until the Epic is closed. OpenedBy is
+// the program that opened it and drives it for the user (store.EpicOrigin:
+// "acp"), "" for an Epic of the Operator's own command.
 type CockpitEpic struct {
 	SessionID         string               `json:"session_id"`
 	Server            string               `json:"server,omitempty"`
 	Name              string               `json:"name,omitempty"`
 	Dir               string               `json:"dir,omitempty"`
+	OpenedBy          string               `json:"opened_by,omitempty"`
 	PreferredPersonal core.Handle          `json:"preferred_personal,omitempty"`
 	Obligation        string               `json:"obligation,omitempty"`
 	Lifecycle         *store.EpicLifecycle `json:"lifecycle,omitempty"`
@@ -554,6 +557,11 @@ func (e Env) cockpitSession(epic core.SessionKey) (json.RawMessage, error) {
 		Members: []ViewMember{}, Obligations: []ViewObligation{}, Activity: []ViewMessage{}, ControlPlane: []ViewMessage{},
 		CoverageGaps: []CoverageGap{{Kind: GapNoView, Note: "the session's watcher has not written the view yet"}},
 		Sources:      []string{"lifecycle.json"}}
+	if o, _, err := e.Store.EpicOrigin(epic.SessionID); err != nil {
+		return nil, err
+	} else {
+		v.OpenedBy = o.OpenedBy
+	}
 	if hb, ok, err := e.Store.HandBack(epic.SessionID); err != nil {
 		return nil, err
 	} else if ok {
@@ -607,6 +615,11 @@ func (e Env) cockpitEpicView(epic core.SessionKey) (CockpitEpic, *SessionView, e
 		if lc.State == store.EpicHandBack {
 			c.Obligation = ObligationHandBack
 		}
+	}
+	if o, _, err := e.Store.EpicOrigin(epic.SessionID); err != nil {
+		return c, nil, err
+	} else {
+		c.OpenedBy = o.OpenedBy
 	}
 	if hb, ok, err := e.Store.HandBack(epic.SessionID); err != nil {
 		return c, nil, err

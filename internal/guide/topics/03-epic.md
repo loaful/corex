@@ -70,6 +70,7 @@ the review goes and each finding is ruled. What only corex adds:
   `corex epic attention --reason <blocked|stalled|in_pane_reply> [--summary "<at most 300 chars>"]`,
   say approval happens in the Hub, and wait for the verified revision; never
   replaces a final blocked hand-back (non-escalating, cap 3 per external input).
+- Ask the user with `corex epic ask` (topic `client`).
 - End with `corex epic handback @<file>`.
 
 A goal set by hand in a Claude Code lead's pane is cleared with `/goal clear`.
@@ -116,8 +117,8 @@ corex epic handback @report.md --op-id <id>
 ```
 
 A new hand-back replaces the last (`-` reads stdin) under a new `seq`; the
-same report again is `changed: false`. The Epic stays open: a revision the user
-asks for comes back to the lead.
+same report again is `changed: false`. The Epic stays open: the user's revisions
+come back to the lead.
 
 ## Design Epics
 
