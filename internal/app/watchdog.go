@@ -694,7 +694,7 @@ func (e Env) checkUnsupervisedStuck(ctx context.Context, r InjectRequest, a core
 		return
 	}
 	o := a.Outcome
-	if o.Progress == core.Failed && !core.CannotRing(o) || (o.Progress == core.Deferred && o.Code == core.CodeAgentWorking) {
+	if o.Progress == core.Failed && !core.CannotRing(o) || o.WaitsRightly() {
 		return
 	}
 	rec, ok, err := e.agentOf(r.Handle)

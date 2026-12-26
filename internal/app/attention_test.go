@@ -20,9 +20,13 @@ import (
 // PIDs keeps ringHub's Collect from reaping the fixtures as dead processes.
 func leadAttentionWorld(t *testing.T) (Env, core.SessionKey, string) {
 	t.Helper()
+	return leadAttentionWorldOn(t, realAmqEnv(t, &fakeTerm{state: "idle", fgPID: os.Getpid(), windows: map[string]string{}}))
+}
+
+// leadAttentionWorldOn is leadAttentionWorld in e, whose amq may be a fake.
+func leadAttentionWorldOn(t *testing.T, e Env) (Env, core.SessionKey, string) {
+	t.Helper()
 	leadPID, personalPID := os.Getpid(), os.Getppid()
-	term := &fakeTerm{state: "idle", fgPID: leadPID, windows: map[string]string{}}
-	e := realAmqEnv(t, term)
 	hub := physical(t, t.TempDir())
 	key := core.SessionKey{Server: fakeServer, SessionID: "session:epic-att"}
 	hubKey := core.NewHubKey(fakeServer, hub)

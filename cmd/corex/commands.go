@@ -406,6 +406,18 @@ func commands() []*cli.Command {
 			Run: epicClose,
 		},
 		{
+			Path: path("epic", "stop"), Summary: "(the Operator) stop what an Epic's agents are doing and keep the Epic",
+			Args:  []cli.Arg{a("session", cli.KindSessionID, true, "the Epic's Rex session")},
+			Flags: []cli.Flag{f("hub", cli.KindDir, "only an Epic of this Hub directory")},
+			Tier:  cli.TierUndoable, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardOperator,
+			Result: "{session_id, stopped, at_rest, waiting, unknown, working, seq, dry_run}, each a list of handles; --dry-run: stopped are the ones it would interrupt",
+			Guardrails: []string{"presses the harness's interrupt key in each pane whose agent is in a turn, which also declines a permission dialog it waits on; never a key at a prompt or on a trust dialog",
+				"no doorbell is typed into the Epic's agents until its lead is written to again (hub send, hub reply, or a prompt in its pane); their mail waits",
+				"no live lead exits 5 no_live_lead; an agent that did not end its turn exits 5 still_working"},
+			Examples: []string{"corex epic stop session:01a1eac4-f222-7d79-9291-9a8a86d39ec3", "corex epic stop session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --dry-run"},
+			Run:      epicStop,
+		},
+		{
 			Path: path("epic", "revive"), Summary: "(on the user's words) resume a live Epic's lead and agents in place after a Rex server or machine restart",
 			Args: []cli.Arg{a("session", cli.KindSessionID, true, "the Epic's Rex session")},
 			Flags: []cli.Flag{f("asked", cli.KindBody, "the user's own words asking to revive it: logged with the revive"), dflt(f("timeout", cli.KindDuration, "how long to wait for the resumed agents to be adopted"), "90s"),
@@ -425,7 +437,7 @@ func commands() []*cli.Command {
 				{Name: "closed-within", Value: cli.Value{Kind: cli.KindDuration, MaxDuration: "720h"}, Help: "window for --include-closed (default 24h when --include-closed is set, max 720h; requires --include-closed)"},
 			},
 			Tier: cli.TierRead, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardOperator, List: true, FieldModel: epicPage{},
-			Result: "a list of Epics {session_id, name, dir, lifecycle, hand_back, goal_path, narrative, progress, has_view}; progress is null when unrecorded",
+			Result: "a list of Epics {session_id, name, dir, opened_by, lifecycle, hand_back, goal_path, narrative, progress, has_view}; progress is null when unrecorded; opened_by is acp for an Epic an ACP client opened and drives, absent for any other",
 			Examples: []string{
 				"corex epic list --fields session_id,name,dir,lifecycle,goal_path,narrative,progress",
 				"corex epic list --include-closed --closed-within 24h --fields session_id,name,lifecycle,progress",
@@ -577,6 +589,24 @@ func commands() []*cli.Command {
 				`corex epic attention --reason blocked --summary "waiting on Hub decision for reserved merge" --dry-run`,
 			},
 			Run: epicAttention,
+		},
+		{
+			Path: path("epic", "ask"), Summary: "(an Epic lead) ask the user a question, with choices they may pick by number",
+			Args:  []cli.Arg{a("question", cli.KindBody, true, "the question: text, @FILE, or -")},
+			Flags: []cli.Flag{rep(f("choice", cli.KindSingleLine, "an answer they may pick by its number, in order; at most 20"))},
+			Tier:  cli.TierOutward, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceAgent, Roles: []string{"lead"},
+			Result: "{session_id, hub, by, seq, question, choices, added, replayed, dry_run}",
+			Guardrails: []string{
+				"verified live Epic lead only, as for epic attention (exit 3); no_hub and epic_closed exit 5",
+				"kept in the Hub's inbox (attention, subject lead_question) and rung; end your turn after it: the answer arrives as the Operator's message",
+				"the user may answer in other words than the choices; the same question again before anything is said to the Epic is replayed",
+				"at most 8 questions since the Epic's latest external input (exit 5 cap_reached)",
+			},
+			Examples: []string{
+				`corex epic ask "Which database should the service use?" --choice PostgreSQL --choice SQLite`,
+				`corex epic ask @question.md --dry-run`,
+			},
+			Run: epicAsk,
 		},
 		{
 			Path: path("epic", "handback"), Summary: "(an Epic lead, when its run ends) record its whole final report as the session's hand-back",
@@ -897,6 +927,19 @@ func commands() []*cli.Command {
 			Run:      skillShow,
 		},
 		// top level
+		{
+			Path: path("acp"), Summary: "serve corex as an Agent Client Protocol (ACP) v2 agent on stdin and stdout: a session is one Epic",
+			Flags: []cli.Flag{b("dangerously-skip-permissions", "take whoever started this command as the user, with ME_LANE set too: it may then open, prompt, answer, stop, and close the Epics this command opened. An Epic's agent, a consultant, and a nested agent are still refused, and no amendment is approved")},
+			Tier:  cli.TierLaunch, Mutating: true, Audience: cli.AudienceHuman, Stream: true,
+			Result: "ACP v2 messages as NDJSON, and nothing else, on stdout; 0 once the client closes stdin, 130/143 on SIGINT/SIGTERM",
+			Guardrails: []string{
+				"an ACP client starts it; it is no command to run by hand",
+				"without the flag the caller is judged as epic open judges it, once, when the command starts; a refused caller still gets an answer to initialize, and the refusal to every session method",
+				"closing stdin, a lost client, or a signal stops no agent: session/resume picks the session up again; session/cancel stops the work and session/close closes the Epic",
+			},
+			Examples: []string{"corex acp", "corex acp --dangerously-skip-permissions"},
+			Run:      acpServe,
+		},
 		{
 			Path: path("schema"), Summary: "describe every command, one command, or the error codes; offline",
 			Args: []cli.Arg{rest("command", cli.KindCommand, false, "a command's words, or errors")},

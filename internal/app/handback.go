@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/fault"
 	"github.com/loaful/corex/internal/store"
 )
@@ -174,12 +175,14 @@ func (e Env) recordHandBack(ctx context.Context, rec agent, r HandBackRequest, b
 		*backfilled = x
 	}
 	// A retry of an op id: the hand-back it recorded, or a conflict.
+	retry := false
 	if opHash != "" {
 		if i := slices.IndexFunc(lc.HandBacks, func(r store.HandBackRef) bool { return r.Accepts(opHash) }); i >= 0 {
 			ref := lc.HandBacks[i]
 			if ref.Digest != digest {
 				return h, false, errHandBackOpConflict(r.OpID)
 			}
+			retry = true
 			if latest, _ := lc.LatestHandBack(); latest.Seq != ref.Seq || !hasPrev || prev.Seq != ref.Seq {
 				// An earlier hand-back, since replaced: the op is done.
 				return store.HandBack{By: ref.By, At: ref.At, Body: r.Body, Seq: ref.Seq, Digest: ref.Digest, Artifacts: entries, OpHash: ref.OpHash,
@@ -192,7 +195,17 @@ func (e Env) recordHandBack(ctx context.Context, rec agent, r HandBackRequest, b
 	if hasPrev {
 		stays = fmt.Sprintf("the hand-back is not stored, and %d stays", prev.Seq)
 	}
+	more := false
+	if hasLatest && latest.Digest == digest && !retry {
+		if more, err = e.clientSaidSince(rec.SessionID, lc.Hub, latest.Seq); err != nil {
+			return h, false, fmt.Errorf("%s: %w", stays, err)
+		}
+	}
 	switch {
+	case more:
+		// A client program's user waits for the end of the work they asked
+		// for since: the same words end it too.
+		h = fresh(latest.Seq + 1)
 	case !hasLatest:
 		// The first: stored at once, as the report matters more than its
 		// place in the history, which the next hand-back fills in.
@@ -237,6 +250,21 @@ func (e Env) recordHandBack(ctx context.Context, rec agent, r HandBackRequest, b
 		return h, false, fmt.Errorf("the Epic's lifecycle lists hand-back %d, but storing it failed (run hand-back again with the same report): %w", h.Seq, err)
 	}
 	return h, true, nil
+}
+
+// clientSaidSince reports whether the user of a client program (EpicOrigin)
+// wrote to the lead of session after its hand-back seq. In an Epic of the
+// Operator's own the same report is the same hand-back whatever was said.
+func (e Env) clientSaidSince(session string, hub core.HubKey, seq int) (bool, error) {
+	if _, ok, err := e.Store.EpicOrigin(session); err != nil || !ok || hub == "" {
+		return false, err
+	}
+	entries, _, err := e.Store.QueryHubInbox(hub.Dir(), store.HubInboxQuery{Epic: session})
+	if err != nil {
+		return false, err
+	}
+	i := slices.IndexFunc(entries, func(x store.HubInboxEntry) bool { return x.Kind == store.InboxHandBack && x.HandBackSeq == seq })
+	return i >= 0 && latestExternalInputSeq(entries, session) > entries[i].Seq, nil
 }
 
 // storeHandBack publishes h's artifacts under its Seq, then stores h: a

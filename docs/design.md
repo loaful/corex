@@ -2230,6 +2230,8 @@ Overridable with `COREX_HOME` (tests use a temporary directory).
 │       ├── sessions/<session_id>/artifacts/<seq>/manifest.json  that revision's names, sha256, and bytes
 │       ├── sessions/<session_id>/materialized.json  what epic materialize last wrote, to tell a local change
 │       ├── sessions/<session_id>/lifecycle.json the Epic's lifecycle: partial_start, opened, hand_back, closed
+│       ├── sessions/<session_id>/origin.json what opened the Epic, when a client program did (`opened_by`)
+│       ├── sessions/<session_id>/stopped.json the Operator's stop of the Epic, until its lead is written to again
 │       ├── sessions/<session_id>/revive.json the launches epic revive started that were not yet adopted, by handle
 │       ├── sessions/<session_id>/goal.md     a goal contract piped in with epic open --goal - (0444, written once)
 │       ├── sessions/<session_id>/grant.json  the Epic's notarized grant: asked, relayed_by, relayed_at, contract, contract_sha256 (0444, written once)
@@ -2237,6 +2239,8 @@ Overridable with `COREX_HOME` (tests use a temporary directory).
 │       ├── sessions/<session_id>/grants/r<K>.{json,md,goal.md}  revision K >= 2 of the grant: its record (the commit point), the same for agents, its contract snapshot (0444, written once)
 │       ├── sessions/<session_id>/amendments/<sha256(hub dir)>/am-N.{json,goal.md,outcome.json}  one proposal, its --goal snapshot, and what became of it (0444, written once)
 │       ├── sessions/<session_id>/closing.json  the close fence: written before a close kills the session; no amendment commits after it
+│       ├── acp/sessions/<id>.json  a session of corex acp: cwd, Epic, prompts and their idempotency keys (+ .lock, .delivery.lock)
+│       ├── acp/hub/                the Hub directory of corex acp's Epics where the user has no Hub
 │       ├── epic-ops/<open|close|revive>-<sha256(op_id)>.json  one epic open, close, or revive --op-id request and how far it got
 │       └── epic-slots/<op-…|anon-…>.json  one Epic worktree: git-slot's slot, path, and lease, and how far its release got
 ├── bin/inject                the wrapper amq wake runs as --inject-via
@@ -2460,7 +2464,7 @@ another `--me` names any sender. `events` only reads and applies no gate.
 
 corex decides who may call it with one gate, the Operator's
 (`cli.GuardOperator`, `app.Env.OperatorGate`, `app.Env.ResolveOperator`). It
-guards the Epic commands (`epic open|close|revive|amend|materialize`,
+guards the Epic commands (`epic open|stop|close|revive|amend|materialize`,
 `hub send|reply`, `consult open|close`), their reads (`epic
 list|show|diff|grant|artifacts`, `epic amend list|show`, `hub inbox`, `consult
 list`), `hub notify`, and the user's setup (`trust grant|revoke`, `trust root
@@ -2544,6 +2548,16 @@ brings it up to the log (`inbox.idx`, `inbox.keys`). No read adds, changes, or
 drops an entry. A read that wrote neither could not name its store, and a
 consumer starts over on a page that names none.
 
+`corex acp` has the one exception (`app.ClientOperator`). It asks the gate
+once, when it starts, because a parent that exits later would make an Epic's
+agent look like the user. Started with `--dangerously-skip-permissions` it
+does not read `ME_LANE`, and whoever the gate then admits is the user. An
+Epic's agent, a consult's process, an agent nested under another, and one
+recorded delegated are refused with the flag as without it, for the records
+and the process tree refuse them, not the variable. Either way it reaches only
+Epics it opened (`origin.json`; `not_opened_by_client`), and it approves no
+amendment.
+
 `scripts/check-caller-lane.sh` checks all this on a fresh build, from a process
 with no agent above it, and that a revision an older build approved still
 verifies.
@@ -2612,19 +2626,24 @@ one store's id with another's entries.
   may be one), advisory repeated forced Stops on a Claude
   Code lead within one prompt generation (subject `stop_thrash`, flushed via
   `keepStopThrash` under `LockEpicLifecycle` + `refuseClosed`; advisory only,
-  never halts the turn), and the session lead's fresh stall, turn error, and
+  never halts the turn), a question of the verified live lead (`corex epic
+  ask`, subject `lead_question`, its `choices` numbered from 1 in the body;
+  the same question again before the Epic's next external input is the same
+  row, and at most 8 are kept between two such inputs), the Operator's stop
+  of the Epic (subject `epic_stopped`, below), and the session lead's fresh stall, turn error, and
   turn limit (`lead_stalled`, `lead_turn_error`, `lead_turn_limit`, kept under
   `LockEpicLifecycle` + `refuseClosed`), and the session watcher giving up
   (`watcher_stopped`, the same way). The `dedupe_key` names the event, the
   Epic, the agent, and the occurrence, so each occurrence is kept once
   (`keepAttentionInHub` / `keepAttentionInHubFor` /
   `keepFencedAttentionInHub`). The session watcher rings its own active
-  Epic's un-rung new attention rows but `guard_denied`, which never rings
-  (below), skipping recorded notifications, with bounded retries and
+  Epic's un-rung new attention rows but the silent ones (below), skipping recorded notifications, with bounded retries and
   exponential backoff.
 - **The Operator's words** (`operator`): `hub send <session>` and `hub reply
   <seq>` keep the message (`in_reply_to` the entry answered, whose Epic,
-  thread, and message a reply takes), then mail it to the Epic's lead as
+  thread, and message a reply takes; a reply that is the number of one of a
+  question's `choices` is kept and sent as `<number>. <choice>`, any other
+  as it is), then mail it to the Epic's lead as
   the relay above, subject `operator hub:<seq>: …` (`SendToLead`). Only an
   Epic linked to the Hub with a live lead takes one (`no_live_lead`
   otherwise, which names `epic revive`). amq gives the id only on delivery,
@@ -2645,12 +2664,15 @@ Whether an entry rings is the Hub's bell (`hubBell`, read only by
 `ringHub`, from the stored entry alone, so the first ring, a producer's
 retry, and the watcher's catch-up agree): every hand-back (one backfilled
 before a new report included) and every attention row but `guard_denied`
-rings; an amendment rings while `proposed`, unless its sealed, digest-verified
+and `epic_stopped` rings; an amendment rings while `proposed`, unless its sealed, digest-verified
 proposal records a personal agent's (`proposed_role` `""`, the role a
 personal agent proposes as, `core.GrantRolePersonal`: it finishes it in its own pane, and a sibling woken for it has nothing to do; a proposal
 that cannot be read or verified rings, reported); `approved`, `dropped`, and
-`void` stay silent, as do the Operator's own `operator` rows and
+`void` stay silent, as do the Operator's own `operator` rows and stops, and
 `guard_denied` (the refused command already answered its caller in-band).
+The hand-backs and attention rows of an Epic a client program opened
+(`origin.json`) ring nobody either (`suppressed: client_driven`): its user
+hears them in that program. Its amendments still ring.
 A kind, subject, or state the bell does not name (the older `narrator` and
 `reply` rows) stays silent and is reported. Silent entries stay in the inbox
 for `hub inbox`, `/catchup`, and Her.
@@ -3094,6 +3116,27 @@ so the one the close checked is the one it closes on. `formal/epic-lifecycle` (`
 that the head only moves forward, one commit per base, a committed proposal
 is never void, and nothing commits after a close began.
 
+### Stopping an Epic's work
+
+`corex epic stop <session_id> [--hub DIR] [--dry-run]` ends what an Epic's
+agents are doing and keeps the Epic (`StopEpicFor`; who may close it may stop
+it). It first records the stop (`sessions/<id>/stopped.json`), then, under
+each pane's inject lock, presses the harness's interrupt key (`escape`) in
+every pane whose agent is in a turn, again while the turn goes on, three times
+at most. A permission or question dialog takes the key as a refusal, which
+ends the turn; a trust dialog and a prompt take none, and an agent whose
+activity nothing tells takes one. While the stop stands, no doorbell is typed
+into the Epic's agents (`epic_stopped`, a deferral the stuck check never
+reports), so mail on its way does not start the work again; it waits unread.
+The next message to the lead (`hub send`, `hub reply`) ends the stop once it
+is mailed, and its mail opens with a line that says so: what the user asked
+before the stop is cancelled unless this message takes it up again. A stop and
+a message take turns (`LockEpicStop`), so the later one decides whether the
+stop stands. A prompt typed in the lead's pane ends it too; one that arrives
+while the Epic is being stopped is interrupted with the rest. An Epic with no
+live lead is refused (`no_live_lead`), and a turn that did not end exits 5
+`still_working`, with the stop standing.
+
 ### Closing an Epic
 
 Nothing closes an Epic on its own: a hand-back can leave items only the user
@@ -3267,6 +3310,15 @@ runs in a repository is its own decision.
 
 ### Epic lifecycle and op ids
 
+An Epic a client program opened for its user (`EpicRequest.OpenedBy`) keeps
+that in `sessions/<id>/origin.json` (`store.EpicOrigin`), which `epic list`
+and `epic show` report as `opened_by` (`acp`), absent for every other Epic.
+It is a file of its own because an older corex rewrites `lifecycle.json` and
+`policy.json` whole and would drop a field it does not know. Such an Epic's
+lead starts in the given directory itself (`no_worktree: the client's own
+directory`), and its brief (`clientBrief`) says its user sees only its
+questions and hand-backs.
+
 `sessions/<id>/lifecycle.json` (`store.EpicLifecycle`) records an Epic at
 its explicit edges: `partial_start` once `session.create` returned,
 `opened` once the lead is adopted, `hand_back` for each hand-back, and
@@ -3337,6 +3389,55 @@ Hubs its Epic's lifecycle and links proved when it was recorded
 
 The session's watcher, with no lead live, exits on its
 own. A direct session the user started is never an Epic to close.
+
+### ACP clients: `corex acp`
+
+`corex acp [--dangerously-skip-permissions]` is an [Agent Client
+Protocol](https://agentclientprotocol.com) v2 agent on stdin and stdout
+(`internal/acp`; JSON-RPC and the v2 types are the `experimental/v2` package
+of `github.com/caelis-labs/acp-go-sdk`). Any other version gets the protocol's
+version error. A client sees one agent; behind it a session is an Epic.
+
+| The client | corex |
+|---|---|
+| `session/new` | records the session and its `cwd`; nothing starts |
+| the first `session/prompt` | opens the Epic in `cwd` with the prompt as the user's words (`OpenClientEpic`), or with the goal contract the prompt names by its absolute path: a file with a `DONE WHEN:` line, of which it takes one |
+| a later prompt | goes to the lead (`SendToLeadFor`), as the answer to a question still open, else as more work or rework |
+| `session/cancel` | `StopEpicFor`; prompts not delivered yet are dropped; the Epic and the session stay |
+| `session/close` | `CloseEpicFor` with force; the session can still be resumed to read it |
+| `session/resume` | the session as it is now, its conversation first with `replayFrom: start` |
+| EOF, a signal | stops no agent; prompts already accepted are still delivered, for up to 60 s |
+
+A turn is `running` from a prompt to the hand-back, whose text is the agent's
+last message, then `idle` with `end_turn`. A hand-back made before the lead
+read the latest message (`UnreadAt`, from amq's unread box and receipts) is
+told, and the turn goes on. A question (`epic ask`) is an agent message with
+its numbered choices, `requires_action`, and an `elicitation/create` form of
+one text field; a number answers as that choice (`PickedChoice`). A client
+that declines ends the turn: the lead is told nothing, the question stays
+open, and the next prompt answers it. A client without form elicitation gets
+the message and an idle session. An Epic whose lead left, or whose turn ended
+in an error, ends the turn with `error`.
+
+A client is shown one projection (`timeline`, `settle`) of two records: the
+session's own (`acp/sessions/<id>.json`: its prompts, their idempotency keys
+and how far each got) and what the Epic's Hub inbox kept since. Live updates
+and a replay come from the same code, under the same message ids, so a resumed
+client sees what one that stayed saw. A prompt is answered once it is
+recorded; what cannot be delivered now (no Rex, an untrusted directory, no
+live lead) is refused before that, and its key stays unused. Every request
+corex makes of itself has an op id made of the session and the message
+(`acp:<session>:<message>`), and a session delivers one message at a time
+across processes (`LockACPDelivery`), so a retry, a crash, or a second client
+opens no second Epic and sends nothing twice.
+
+The Epics belong to the default Hub, or, where the user has none, to a
+directory of corex's own (`ACPHub`), since an inbox belongs to a Hub. A
+personal agent that starts `corex acp` needs a Hub (`no_hub`).
+
+corex advertises no optional capability: no MCP servers, system prompt,
+images, modes, or tool calls. Trust stays as it is: a directory the user never
+trusted fails the first prompt with the `corex trust grant` to run.
 
 ### Reviving an Epic after a Rex restart
 
@@ -3633,6 +3734,7 @@ internal/cli/          the CommandSpec registry: parsing (a flag's aliases parse
 internal/out/          the only writer of stdout: the v:2 envelope or text, stream frames, and the internal callbacks' protocol bytes (TestStdoutSingleWriter)
 internal/fault/        the closed set of error codes and the exit status each maps to (schema errors)
 internal/app/          entry points: observe, ask core, act (adopt, inject, announce, depart, collect, discovery, await, session watcher, its Epic view, and watchdog, summon, join, consult open|list|close and its fence, the events and panel streams); who runs a command (Caller); the hook's process ancestry (golang.org/x/sys)
+internal/acp/          the ACP v2 agent of corex acp: a session's queue, its projection of the Epic's inbox, prompts, questions, cancel, close, resume
 internal/core/         pure policy: the gateway (CanExchange), Hub keys and session admission (AdmitRole, AdmitConsultant), role capabilities (RoleCaps), handle choice, roles and pane labels, inject decision, announce decision, session-mates, notice text and its budget, the lead's grant receipt, the observer's projection and diff
 internal/crew/         crew and role prompt lookup across project, user, and built-in layers; crew headers (lead, members); built-in prompts; routing.toml, each role's harnesses, models, and efforts
 internal/fsutil/       flock and atomic replace
@@ -3672,6 +3774,8 @@ Connecting a further agent follows [adding-an-agent-kind.md](adding-an-agent-kin
 ## 10. Out of scope (first version)
 
 - OpenCode.
+- ACP v1, ACP over HTTP or WebSocket, a design crew or several leads in one
+  ACP session, and approving an amendment from an ACP client.
 - Cross-machine delivery. Rex can reach other servers (`rex -S host`); whether
   that can replace amq-bridge is a separate investigation.
 - Mailbox archival for departed handles.

@@ -1,0 +1,43 @@
+---
+topic: client
+summary: The lead asks the user a question; the Operator answers it or stops an Epic's work; Epics a client program opened
+---
+# Questions, stops, and client programs
+
+## Ask the user (the lead)
+
+```bash
+corex epic ask "<question>" --choice "<answer>" --choice "<answer>"
+```
+
+Ask only what the user alone can answer, then end your turn: the answer
+arrives as the Operator's message, a pick as `<number>. <choice>`. Choices are
+optional, and the user may answer in their own words instead. The same
+question asked again before anything is said to the Epic keeps nothing new. In
+a `run-goal` run, a call the contract reserves goes under Blocked on me, not
+into a question.
+
+## Answer and stop (the Operator)
+
+A question is an `attention` row of subject `lead_question` in the Hub inbox,
+with its `choices`. Answer it with
+`corex hub reply <seq> --body "<number or words>" --op-id <id>`: a number is
+sent to the lead as that choice.
+
+```bash
+corex epic stop <session_id>
+```
+
+`epic stop` interrupts every agent of the Epic and keeps the Epic, its
+session, and its files. No doorbell reaches its agents until the lead is
+written to again with `hub send` or `hub reply`, whose mail tells the lead
+that what was asked before the stop is cancelled unless it is taken up again. It exits 5 naming the agents
+that are still working; run it again. A stop rings nobody.
+
+## Epics a client program opened
+
+An Epic with `opened_by` (`epic list`, `epic show`) belongs to the program that
+opened it, such as `acp` (an editor running `corex acp`). Its user talks to it there: its questions and
+hand-backs are kept in the Hub inbox and ring nobody. Its lead works in the
+directory the program named, not in a worktree of its own. Leave answering,
+stopping, and closing it to that program unless the user asks you to.

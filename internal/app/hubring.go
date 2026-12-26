@@ -101,7 +101,7 @@ func (e Env) ringEntry(ctx context.Context, x store.HubInboxEntry, fresh bool) (
 	if b == bellSilent {
 		return ringOutcome{Status: ringSilent}, nil
 	}
-	own := e.ownProposal(x)
+	why := e.ringSuppression(x)
 	unlock, err := e.Store.LockNotify(ctx)
 	if err != nil {
 		return ringOutcome{}, err
@@ -120,8 +120,8 @@ func (e Env) ringEntry(ctx context.Context, x store.HubInboxEntry, fresh bool) (
 		}
 		r = store.HubRing{Hub: x.HubKey, Seq: x.Seq, DedupeKey: x.DedupeKey}
 	}
-	if own && r.State() == store.RingNone {
-		r.Suppressed = store.RingOwnProposal
+	if why != "" && r.State() == store.RingNone {
+		r.Suppressed = why
 		if err := e.Store.PutHubRing(r); err != nil {
 			return ringOutcome{}, err
 		}

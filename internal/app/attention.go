@@ -78,6 +78,15 @@ func ParseAttention(r AttentionRequest) (AttentionRequest, error) {
 	return r, nil
 }
 
+// leadCommand is a command only an Epic's verified live lead may run: its
+// name, and what it does, as its refusals say it.
+type leadCommand struct{ name, does string }
+
+var (
+	attentionCommand = leadCommand{"corex epic attention", "flag attention"}
+	askCommand       = leadCommand{"corex epic ask", "ask the user"}
+)
+
 // verifiedRunner is a live adopted agent verified by session env and local
 // process ancestry / lease incarnation.
 type verifiedRunner struct {
@@ -102,7 +111,7 @@ func (e Env) RecordAttention(ctx context.Context, getenv func(string) string, re
 	if err != nil {
 		return AttentionResult{}, err
 	}
-	caller, err := e.resolveVerifiedLead(ctx, getenv)
+	caller, err := e.resolveVerifiedLead(ctx, getenv, attentionCommand)
 	if err != nil {
 		return AttentionResult{}, err
 	}
@@ -116,49 +125,59 @@ func (e Env) RecordAttention(ctx context.Context, getenv func(string) string, re
 	return res, nil
 }
 
-// recordAttentionLocked serializes lease revalidation, close-fence check,
-// Hub check, replay-before-cap check, and inbox append under LockEpicLifecycle
-// followed by LockLifecycle (matching close.go's canonical lock order).
+// leadRow is the lead a row it writes is kept for and the Hub that keeps the
+// row. It checks that caller still holds its lease and leads its Epic, that no
+// close began, and that the Epic has a Hub. The caller holds LockEpicLifecycle
+// and, inside it, LockLifecycle (the order close.go takes them in) until the
+// row is kept.
+func (e Env) leadRow(caller verifiedRunner, cmd leadCommand) (agent, core.HubKey, error) {
+	cur, ok, err := e.agentOf(caller.agent.Handle)
+	if err != nil {
+		return agent{}, "", err
+	}
+	if !ok || !sameLiveLease(cur, caller.agent, caller.session) {
+		return agent{}, "", attentionRefused("lease_changed",
+			"the lead lease of %s changed or ended before `%s` kept anything", caller.agent.Handle, cmd.name)
+	}
+	leads, err := e.sessionLead(cur)
+	if err != nil {
+		return agent{}, "", err
+	}
+	if !leads {
+		return agent{}, "", attentionRefused("not_lead",
+			"only the Epic's live lead may %s, and %s no longer leads %s", cmd.does, cur.Handle, cur.SessionID)
+	}
+	if err := e.refuseClosed(cur.SessionID); err != nil {
+		return agent{}, "", err
+	}
+	hub, err := e.epicHub(cur.SessionID)
+	if err != nil {
+		return agent{}, "", err
+	}
+	if hub == "" {
+		return agent{}, "", fault.New(fault.FailedPrecondition,
+			"Epic %s is not linked to a Hub, so there is no Hub inbox to write to", cur.SessionID).
+			With("reason", "no_hub")
+	}
+	return cur, hub, nil
+}
+
+// recordAttentionLocked keeps the flare under leadRow's locks, checking
+// for a replay before the cap.
 func (e Env) recordAttentionLocked(ctx context.Context, caller verifiedRunner, req AttentionRequest) (*store.HubInboxEntry, AttentionResult, error) {
 	unlockEpic, err := e.Store.LockEpicLifecycle(ctx)
 	if err != nil {
 		return nil, AttentionResult{}, err
 	}
 	defer unlockEpic()
-
-	unlockLC, err := e.Store.LockLifecycle(ctx)
+	unlock, err := e.Store.LockLifecycle(ctx)
 	if err != nil {
 		return nil, AttentionResult{}, err
 	}
-	defer unlockLC()
-
-	cur, ok, err := e.agentOf(caller.agent.Handle)
+	defer unlock()
+	cur, hub, err := e.leadRow(caller, attentionCommand)
 	if err != nil {
 		return nil, AttentionResult{}, err
-	}
-	if !ok || !sameLiveLease(cur, caller.agent, caller.session) {
-		return nil, AttentionResult{}, attentionRefused("lease_changed",
-			"the lead lease of %s changed or ended before the attention row was kept", caller.agent.Handle)
-	}
-	lead, err := e.sessionLead(cur)
-	if err != nil {
-		return nil, AttentionResult{}, err
-	}
-	if !lead {
-		return nil, AttentionResult{}, attentionRefused("not_lead",
-			"only the Epic's live lead may flag attention, and %s no longer leads %s", cur.Handle, cur.SessionID)
-	}
-	if err := e.refuseClosed(cur.SessionID); err != nil {
-		return nil, AttentionResult{}, err
-	}
-	hub, err := e.epicHub(cur.SessionID)
-	if err != nil {
-		return nil, AttentionResult{}, err
-	}
-	if hub == "" {
-		return nil, AttentionResult{}, fault.New(fault.FailedPrecondition,
-			"Epic %s is not linked to a Hub, so there is no Hub inbox to alert", cur.SessionID).
-			With("reason", "no_hub")
 	}
 
 	entries, _, err := e.Store.QueryHubInbox(hub.Dir(), store.HubInboxQuery{Epic: cur.SessionID})
@@ -279,11 +298,11 @@ func leadFlagBody(rec agent, reason string, grantRev, hbSeq int, summary string)
 	return b.String()
 }
 
-// resolveVerifiedLead locates and verifies the live Epic lead calling
-// `corex epic attention`. Unlike Caller (caller.go:54-55) and whoRuns
+// resolveVerifiedLead locates and verifies the live Epic lead calling cmd.
+// Unlike Caller (caller.go:54-55) and whoRuns
 // (operator.go:181-182), it refuses bare-block, ambiguous, nested, and foreign
 // callers, and verifies local process ancestry and lease incarnation.
-func (e Env) resolveVerifiedLead(ctx context.Context, getenv func(string) string) (verifiedRunner, error) {
+func (e Env) resolveVerifiedLead(ctx context.Context, getenv func(string) string, cmd leadCommand) (verifiedRunner, error) {
 	recs, err := e.agents()
 	if err != nil {
 		return verifiedRunner{}, err
@@ -318,10 +337,10 @@ func (e Env) resolveVerifiedLead(ctx context.Context, getenv func(string) string
 	switch {
 	case len(res.matched) == 0 && unadopted != "":
 		return verifiedRunner{}, attentionRefused("foreign_caller",
-			"this %s session has no live AMQ identity, so it cannot flag an Epic", unadopted)
+			"this %s session has no live AMQ identity, so it cannot %s for an Epic", unadopted, cmd.does)
 	case len(res.matched) == 0:
 		return verifiedRunner{}, attentionRefused("bare_block",
-			"`corex epic attention` requires a verified live Epic lead in its harness session (bare REX_BLOCK and outside-Rex callers are refused)")
+			"`%s` requires a verified live Epic lead in its harness session (bare REX_BLOCK and outside-Rex callers are refused)", cmd.name)
 	case unadopted != "":
 		return verifiedRunner{}, attentionRefused("nested_caller",
 			"this command runs in an unadopted %s session nested under %s", unadopted, res.matched[0].rec.Handle)
@@ -349,7 +368,7 @@ func (e Env) resolveVerifiedLead(ctx context.Context, getenv func(string) string
 	}
 	if !rec.Live() || !placed(rec) {
 		return verifiedRunner{}, attentionRefused("not_lead",
-			"only a live Epic lead placed in a Rex session may flag attention")
+			"only a live Epic lead placed in a Rex session may %s", cmd.does)
 	}
 	lead, err := e.sessionLead(rec)
 	if err != nil {
@@ -357,7 +376,7 @@ func (e Env) resolveVerifiedLead(ctx context.Context, getenv func(string) string
 	}
 	if !lead {
 		return verifiedRunner{}, attentionRefused("not_lead",
-			"only the Epic's live lead may flag attention, and %s is %s", rec.Handle, whoIs(rec))
+			"only the Epic's live lead may %s, and %s is %s", cmd.does, rec.Handle, whoIs(rec))
 	}
 	return verifiedRunner{agent: rec, session: session}, nil
 }

@@ -321,6 +321,9 @@ const (
 	noWorktreeDesign = "design Epic"
 	noWorktreeNoGit  = "not a git repository"
 	noWorktreeNoSlot = "git-slot is not on PATH"
+	// noWorktreeInPlace: a client program opened the Epic for the directory
+	// its user has open, and shows them the files there.
+	noWorktreeInPlace = "the client's own directory"
 )
 
 // worktreePlan is what epic open would ask git-slot for: the repository's
@@ -879,6 +882,9 @@ func worktreeBrief(wt *EpicWorktree, dir, none string) string {
 		switch none {
 		case "", noWorktreeDesign:
 			return ""
+		case noWorktreeInPlace:
+			return " Work in " + dir + " itself, the directory they have open, on the branch it is on: make no other worktree, and change its branch only when they ask. " +
+				"This replaces skill run-goal's rules about worktrees and the main checkout."
 		case noWorktreeNoSlot:
 			return " You start in " + dir + ", the repository's checkout itself: no worktree was allocated for this Epic (" + none + "). " +
 				"Leave its branch and changes alone; cut your Slice branches in a worktree of your own (skill run-goal)."

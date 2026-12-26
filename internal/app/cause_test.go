@@ -141,9 +141,9 @@ func TestEveryDeferralIsExplainedInItsAlert(t *testing.T) {
 			}
 			e.watchdog(context.Background(), orch, s)
 			inbox := goalInbox(t, e)
-			if r.Code == core.CodeAgentWorking {
+			if history[1].WaitsRightly() {
 				if len(inbox) != 0 {
-					t.Fatalf("a working agent was reported: %v", inbox)
+					t.Fatalf("an agent that waits rightly was reported: %v", inbox)
 				}
 				return
 			}
