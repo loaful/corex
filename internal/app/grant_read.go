@@ -75,15 +75,15 @@ func (e Env) ReadGrant(loc Location, session string) (GrantRead, error) {
 	return e.readGrant(session)
 }
 
-// ReadGrantAsReader returns the grant of session for a Reader
-// (ResolveReader): a personal agent only for an Epic linked to it.
-func (e Env) ReadGrantAsReader(getenv func(string) string, session string) (GrantRead, error) {
-	rd, err := e.ResolveReader(getenv)
+// ReadGrantAsOperator returns the grant of session for the Operator
+// (ResolveOperator): a personal agent only for an Epic linked to it.
+func (e Env) ReadGrantAsOperator(getenv func(string) string, session string) (GrantRead, error) {
+	op, err := e.ResolveOperator(getenv)
 	if err != nil {
 		return GrantRead{}, err
 	}
-	if rd.Personal() {
-		if err := e.mayReadGrant(*rd.Agent, session); err != nil {
+	if op.Personal() {
+		if err := e.mayReadGrant(*op.Agent, session); err != nil {
 			return GrantRead{}, err
 		}
 	}

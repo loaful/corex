@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -49,8 +50,8 @@ func inboxWorld(t *testing.T) (Env, string) {
 
 // The Operator reads its Hub's inbox from its records alone: after --since,
 // narrowed to one Epic of the Hub (a closed one too) and one kind, at most
-// --limit. The user's background job reads the same. An --epic of another Hub
-// is refused, and so is a caller that is no Reader.
+// --limit. A run in the delegated lane is refused. An --epic of another Hub
+// is refused, and so is a caller that is no Operator.
 func TestReadHubInbox(t *testing.T) {
 	e, hub := inboxWorld(t)
 	ctx := context.Background()
@@ -85,8 +86,8 @@ func TestReadHubInbox(t *testing.T) {
 		t.Errorf("another Hub's Epic: %v", err)
 	}
 	delegated := func(k string) string { return map[string]string{"ME_LANE": "delegated"}[k] }
-	if p, err := e.ReadHubInbox(ctx, delegated, HubInboxRequest{Hub: hub}); err != nil || !equalSeqs(seqs(p), []int64{1, 2, 3}) {
-		t.Errorf("the background job: %v (%v)", seqs(p), err)
+	if p, err := e.ReadHubInbox(ctx, delegated, HubInboxRequest{Hub: hub}); operatorReason(err) != GuardDelegated {
+		t.Errorf("a run in the delegated lane: %v (%v)", seqs(p), err)
 	}
 	session := func(k string) string {
 		return map[string]string{"ME_LANE": "delegated", "CLAUDE_CODE_SESSION_ID": "headless"}[k]
@@ -387,4 +388,64 @@ func (q *gatedOrphanPost) Post(_ context.Context, root, verb string, args ...str
 		q.done <- err
 	}()
 	return amq.Sent{}, nil, errors.New("simulated parent SIGKILL while orphan amq child is running")
+}
+
+// Reading a Hub inbox may write the inbox's own bookkeeping and nothing else: a first read settles the
+// store id, one that finds no index over a long log makes it, and the log
+// itself keeps its bytes.
+func TestHubInboxReadWritesOnlyItsBookkeeping(t *testing.T) {
+	e, _, _ := amendWorld(t)
+	e.Ancestors = jobAncestors
+	ctx := context.Background()
+	hub, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// changed reads the inbox and names the files that differ after it.
+	changed := func(entries int) []string {
+		t.Helper()
+		before := tree(t, e.Paths.Home)
+		p, err := e.ReadHubInbox(ctx, userEnv, HubInboxRequest{Hub: hub, Limit: 100})
+		if err != nil || p.StoreID == "" || len(p.Items) != entries {
+			t.Fatalf("the read: %d entries of store %q (%v), want %d", len(p.Items), p.StoreID, err, entries)
+		}
+		var out []string
+		after := tree(t, e.Paths.Home)
+		for path, sum := range after {
+			if before[path] != sum {
+				out = append(out, filepath.Base(filepath.Dir(filepath.Dir(path)))+"/"+filepath.Base(path))
+			}
+		}
+		for path := range before {
+			if _, ok := after[path]; !ok {
+				t.Errorf("the read removed %s", path)
+			}
+		}
+		slices.Sort(out)
+		return out
+	}
+	if got, want := changed(0), []string{"hub-inbox/hub.json", "hub-inbox/inbox.jsonl", "hub-inbox/inbox.lock"}; !slices.Equal(got, want) {
+		t.Errorf("a first read wrote %q, want %q", got, want)
+	}
+	if got := changed(0); len(got) != 0 {
+		t.Errorf("a second read wrote %q", got)
+	}
+	const entries = 40 // past the lag a read indexes
+	for i := range entries {
+		if _, _, err := e.Store.AppendHubInbox(ctx, hub, store.HubInboxEntry{Epic: "session:e", Kind: store.InboxAttention, By: "claude-01", DedupeKey: fmt.Sprint("n", i)}, e.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	indexes, err := filepath.Glob(filepath.Join(e.Paths.Extensions(), "hub-inbox", "*", "inbox.[ik]*"))
+	if err != nil || len(indexes) == 0 {
+		t.Fatalf("no index to drop: %v", err)
+	}
+	for _, p := range indexes {
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, want := changed(entries), []string{"hub-inbox/inbox.idx", "hub-inbox/inbox.keys"}; !slices.Equal(got, want) {
+		t.Errorf("a read with no index wrote %q, want %q", got, want)
+	}
 }

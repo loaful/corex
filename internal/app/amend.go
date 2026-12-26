@@ -108,7 +108,7 @@ func (e Env) ProposeAmendment(ctx context.Context, getenv func(string) string, r
 		}
 		releases = append(releases, rel)
 	}
-	scope, err := e.amendScope(Reader(op), r.Hub)
+	scope, err := e.amendScope(op, r.Hub)
 	if err != nil {
 		return AmendResult{}, err
 	}
@@ -367,8 +367,8 @@ func (e Env) refuseClosed(session string) error {
 }
 
 // amendScope is the Hub an Operator's amendments go through.
-func (e Env) amendScope(rd Reader, hub string) (cockpitScope, error) {
-	scope, err := e.cockpitScope(rd, CockpitViewRequest{Hub: hub})
+func (e Env) amendScope(op Operator, hub string) (cockpitScope, error) {
+	scope, err := e.cockpitScope(op, CockpitViewRequest{Hub: hub})
 	if err != nil {
 		return scope, err
 	}
@@ -476,14 +476,14 @@ type AmendListRequest struct {
 	All  bool
 }
 
-// ListAmendments lists the amendments of the Reader's Hub, by number:
+// ListAmendments lists the amendments of the Operator's Hub, by number:
 // the pending ones, or with All every one.
 func (e Env) ListAmendments(getenv func(string) string, r AmendListRequest) ([]AmendView, error) {
-	rd, err := e.ResolveReader(getenv)
+	op, err := e.ResolveOperator(getenv)
 	if err != nil {
 		return nil, err
 	}
-	scope, err := e.amendScope(rd, r.Hub)
+	scope, err := e.amendScope(op, r.Hub)
 	if err != nil {
 		return nil, err
 	}
@@ -600,13 +600,13 @@ func contractSections(raw string) map[string]string {
 	return out
 }
 
-// ShowAmendment shows the amendment am of the Reader's Hub with its diff.
+// ShowAmendment shows the amendment am of the Operator's Hub with its diff.
 func (e Env) ShowAmendment(getenv func(string) string, hub, am string) (AmendShow, error) {
-	rd, err := e.ResolveReader(getenv)
+	op, err := e.ResolveOperator(getenv)
 	if err != nil {
 		return AmendShow{}, err
 	}
-	scope, err := e.amendScope(rd, hub)
+	scope, err := e.amendScope(op, hub)
 	if err != nil {
 		return AmendShow{}, err
 	}
@@ -831,7 +831,7 @@ func (e Env) ApproveAmendment(ctx context.Context, getenv func(string) string, r
 	if err := ValidOpID(r.OpID); err != nil {
 		return ApproveResult{}, err
 	}
-	scope, err := e.amendScope(Reader(op), r.Hub)
+	scope, err := e.amendScope(op, r.Hub)
 	if err != nil {
 		return ApproveResult{}, err
 	}
@@ -1130,7 +1130,7 @@ func (e Env) DropAmendment(ctx context.Context, getenv func(string) string, hub,
 	if err != nil {
 		return AmendDropResult{}, err
 	}
-	scope, err := e.amendScope(Reader(op), hub)
+	scope, err := e.amendScope(op, hub)
 	if err != nil {
 		return AmendDropResult{}, err
 	}

@@ -60,7 +60,6 @@ func sameBytes(t *testing.T, label string, paths []string, before [][]byte) {
 // not_found, when it is the only one).
 func TestTrustListAndRevokeCommands(t *testing.T) {
 	home := isolate(t)
-	asTheUser(t)
 	repo := filepath.Join(home, "projects", "app")
 	if out, err := exec.Command("git", "init", "-q", repo).CombinedOutput(); err != nil {
 		t.Fatalf("%v %s", err, out)
@@ -137,22 +136,23 @@ func TestTrustListAndRevokeCommands(t *testing.T) {
 	})
 }
 
-// trust revoke is the user's: an agent, or a shell with ME_LANE=delegated,
-// is refused with guard_denied (exit 6), dry run or not, and nothing is
+// trust revoke is the Operator's: a run in the delegated lane, an agent's or
+// not, is refused with guard_denied (exit 6), dry run or not, and nothing is
 // written.
-func TestTrustRevokeIsTheUsers(t *testing.T) {
+func TestTrustRevokeRefusesADelegatedRun(t *testing.T) {
 	home := isolate(t)
 	dir := t.TempDir()
-	for _, env := range []struct{ k, reason string }{{"CLAUDE_CODE_SESSION_ID", "human_only"}, {"ME_LANE", "delegated"}} {
-		t.Setenv(env.k, "1")
+	t.Setenv("ME_LANE", "delegated")
+	for _, session := range []string{"1", ""} {
+		t.Setenv("CLAUDE_CODE_SESSION_ID", session)
 		for _, args := range [][]string{{"trust", "revoke", dir}, {"trust", "revoke", dir, "--dry-run"}, {"trust", "root", "remove", dir, "--revoke"}} {
 			code, e := machine(t, args...)
-			if code != 6 || e.code() != "guard_denied" || e.Error.Details["reason"] != env.reason {
-				t.Errorf("%s %v: %d %+v", env.k, args, code, e.Error)
+			if code != 6 || e.code() != "guard_denied" || e.Error.Details["reason"] != "delegated" {
+				t.Errorf("session %q %v: %d %+v", session, args, code, e.Error)
 			}
 		}
-		t.Setenv(env.k, "")
 	}
+	t.Setenv("ME_LANE", "")
 	if _, err := os.Stat(filepath.Join(home, ".config", "corex")); !os.IsNotExist(err) {
 		t.Errorf("a refused revoke wrote: %v", err)
 	}
@@ -167,7 +167,6 @@ func TestTrustRevokeIsTheUsers(t *testing.T) {
 // them; with --revoke it revokes exactly those, --dry-run previewing both.
 func TestTrustRootRemoveRevoke(t *testing.T) {
 	home := isolate(t)
-	asTheUser(t)
 	root := filepath.Join(home, "src")
 	a, mine := filepath.Join(root, "a"), filepath.Join(root, "mine")
 	for _, d := range []string{a, mine} {
@@ -214,7 +213,6 @@ func TestTrustRootRemoveRevoke(t *testing.T) {
 // the log failure, for trust revoke and trust root remove --revoke.
 func TestTrustRevokeUnloggedIsAWarning(t *testing.T) {
 	home := isolate(t)
-	asTheUser(t)
 	root := filepath.Join(home, "src")
 	a, b := filepath.Join(root, "a"), filepath.Join(root, "b")
 	for _, d := range []string{a, b} {
@@ -251,7 +249,6 @@ func TestTrustRevokeUnloggedIsAWarning(t *testing.T) {
 // line: exit 0, the item granted, and a warning naming the log failure.
 func TestTrustGrantUnloggedIsAWarning(t *testing.T) {
 	home := isolate(t)
-	asTheUser(t)
 	a := filepath.Join(home, "src", "a")
 	if err := os.MkdirAll(a, 0o700); err != nil {
 		t.Fatal(err)

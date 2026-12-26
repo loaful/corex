@@ -366,11 +366,11 @@ func TestConsultClose(t *testing.T) {
 	if _, err := e.CloseConsult(ctx, personal, "block:nope", false, false); !errors.Is(err, ErrRefused) && func() bool { c, _ := faultOf(err); return c != fault.NotFound }() {
 		t.Fatalf("an unknown block: %v", err)
 	}
-	list, _, err := e.ListConsults(ctx, Reader(personal), "", true)
+	list, _, err := e.ListConsults(ctx, personal, "", true)
 	if err != nil || len(list) != 3 {
 		t.Fatalf("list --include-closed: %+v %v", list, err)
 	}
-	if open, _, _ := e.ListConsults(ctx, Reader(personal), "", false); len(open) != 0 {
+	if open, _, _ := e.ListConsults(ctx, personal, "", false); len(open) != 0 {
 		t.Fatalf("list of open consults: %+v", open)
 	}
 }
@@ -394,13 +394,14 @@ func TestConsultPreAdoptionGuard(t *testing.T) {
 	envs := map[string]func(string) string{
 		"inherited": func(k string) string { return inherited[k] },
 		"env -i":    func(string) string { return "" },
+		"delegated": paneEnv("", LaneEnv, LaneDelegated),
 	}
 	fenced := func(when string) {
 		t.Helper()
 		e.Ancestors = func() ([]proc, error) { return []proc{{PID: os.Getpid()}, {PID: pid}}, nil }
 		defer func() { e.Ancestors = nil }()
 		for name, getenv := range envs {
-			for gate, err := range map[string]error{"operator": e.OperatorGate(getenv), "human": e.HumanGate(getenv)} {
+			for gate, err := range map[string]error{"operator": e.OperatorGate(getenv, core.NoSelfReads), "member": e.OperatorGate(getenv, core.MemberSelfReads)} {
 				if code, reason := faultOf(err); code != fault.GuardDenied || fault.ExitCode(code) != 6 || reason != GuardConsult {
 					t.Errorf("%s, %s, %s gate: %v", when, name, gate, err)
 				}
@@ -429,12 +430,9 @@ func TestConsultPreAdoptionGuard(t *testing.T) {
 		"the user's shell": func(string) string { return "" },
 		"a Desktop agent":  func(k string) string { return map[string]string{"CODEX_THREAD_ID": "desktop"}[k] },
 	} {
-		if err := e.OperatorGate(getenv); err != nil {
+		if err := e.OperatorGate(getenv, core.NoSelfReads); err != nil {
 			t.Errorf("%s refused as the Operator: %v", name, err)
 		}
-	}
-	if err := e.HumanGate(func(string) string { return "" }); err != nil {
-		t.Errorf("the user refused as the human: %v", err)
 	}
 	e.Ancestors = nil
 
@@ -444,7 +442,7 @@ func TestConsultPreAdoptionGuard(t *testing.T) {
 	other.Paths = store.Paths{Home: t.TempDir()}
 	other.Store = store.Store{P: other.Paths}
 	other.Ancestors = func() ([]proc, error) { return []proc{{PID: os.Getpid()}, {PID: pid}}, nil }
-	if code, reason := faultOf(other.HumanGate(func(string) string { return "" })); code != fault.GuardDenied || reason != GuardConsult {
+	if code, reason := faultOf(other.OperatorGate(func(string) string { return "" }, core.NoSelfReads)); code != fault.GuardDenied || reason != GuardConsult {
 		t.Errorf("another state directory escaped the fence: %s %s", code, reason)
 	}
 	// An unreadable ancestry is refused, not taken for the user.

@@ -76,7 +76,6 @@ func TestTwoStdinReadersAreRefused(t *testing.T) {
 		t.Error("a refused call ran rex or amq")
 	}
 	// What --input sets counts with --input itself.
-	asTheUser(t)
 	r := invoke(t, `{"name":"q","asked":"-"}`, "consult", "open", "--input", "-")
 	if env := decode(t, nil, r); r.code != 2 || env.code() != "usage" || !strings.Contains(env.Error.Message, "--input") {
 		t.Errorf("--input - setting asked to -: exit %d %+v", r.code, env.Error)

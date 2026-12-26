@@ -159,7 +159,7 @@ Machine mode is one JSON line on stdout (`--json`, or a non-TTY): `ok`, `data`,
 Exit codes: 0 success, dry run, or replay; 1 runtime failure (see
 `retryable`); 2 usage, `confirmation_required`; 3 `permission_denied`,
 `untrusted_folder`, `no_identity`; 4 `not_found`; 5 `conflict`, `busy`,
-`cap_reached`; 6 `guard_denied` (human- or Operator-only); 7 partial; 130/143
+`cap_reached`; 6 `guard_denied` (Operator-only); 7 partial; 130/143
 interrupted.
 
 `--dry-run` runs every check and changes nothing; use it before anything
@@ -177,5 +177,5 @@ corex skill list
 corex skill show epic --text
 ```
 
-Human-only (exit 6): `install setup|remove`, `trust grant|revoke`, `trust root
-add|remove`, `hub add|remove`, `stream panel`. Tell the user the command.
+Run `install setup|remove`, `trust grant|revoke`, `trust root add|remove`, and
+`hub add|remove` only when the user asks (`skill show setup`).

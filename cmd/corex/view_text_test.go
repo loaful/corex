@@ -161,7 +161,6 @@ func TestAmendListText(t *testing.T) {
 // its shape.
 func TestTextViewsAreWired(t *testing.T) {
 	home := isolate(t)
-	asTheUser(t)
 	const server = "unix:///t.sock"
 	fakeRex(t, `*whoami*) echo '{"instance_id":"t","endpoint":"`+server+`"}' ;;
 *"block ls"*) echo '{"blocks":[]}' ;;`)

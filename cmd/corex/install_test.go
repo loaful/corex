@@ -14,9 +14,8 @@ import (
 
 // End-to-end test of `corex install status` (real built `corex` binary in an
 // isolated temp home) plus `install.Setup` legacy cleanup and `installResult`
-// rendering. `install setup` itself is GuardHuman (refused under any agent
-// harness process tree), so cleanup is driven through install.Setup directly
-// and then re-observed through the built `corex install status` binary.
+// rendering. Cleanup is driven through install.Setup directly and then
+// re-observed through the built `corex install status` binary.
 func TestInstallCLILegacyStatusAndSetupCleanup(t *testing.T) {
 	work := t.TempDir()
 	bin := filepath.Join(work, "corex")

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/fault"
 	"github.com/loaful/corex/internal/out"
 )
@@ -85,7 +86,7 @@ func TestRegistryResolvesRefsBeforeTheCommand(t *testing.T) {
 	r := &Registry{
 		Groups: []Group{{Path: []string{"epic"}, Summary: "Epics"}},
 		Commands: []*Command{{
-			Path: []string{"epic", "show"}, Summary: "show", Tier: TierRead, Input: true, Guard: GuardHuman,
+			Path: []string{"epic", "show"}, Summary: "show", Tier: TierRead, Input: true, Guard: GuardOperator,
 			Args:     []Arg{{Name: "session", Value: Value{Kind: KindSessionID}}},
 			Flags:    []Flag{{Name: "block", Repeat: true, Value: Value{Kind: KindBlockID}}},
 			Examples: []string{"a", "b"},
@@ -94,7 +95,7 @@ func TestRegistryResolvesRefsBeforeTheCommand(t *testing.T) {
 				return Result{Data: map[string]any{}}, nil
 			},
 		}},
-		HumanGate: func(func(string) string) error { guarded = true; return nil },
+		OperatorGate: func(func(string) string, core.SelfReads) error { guarded = true; return nil },
 		Resolve: func(c *Ctx, kind Kind, ref string) (string, error) {
 			if !guarded {
 				t.Error("resolved before the guard ran")

@@ -52,15 +52,15 @@ func consultOpen(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 
 // consultList lists a Hub's consults.
 func consultList(c *cli.Ctx, in cli.Input) (cli.Result, error) {
-	env, rd, err := reader(c)
+	env, op, err := operator(c)
 	if err != nil {
 		return cli.Result{}, err
 	}
-	env = onServer(env, c, rd.Loc.Server)
+	env = onServer(env, c, op.Loc.Server)
 	ctx, cancel := within(c, 30*time.Second)
 	defer cancel()
 	closed := in.Bool("include-closed")
-	entries, of, err := env.ListConsults(ctx, rd, in.Str("hub"), closed)
+	entries, of, err := env.ListConsults(ctx, op, in.Str("hub"), closed)
 	if err != nil {
 		return cli.Result{}, err
 	}

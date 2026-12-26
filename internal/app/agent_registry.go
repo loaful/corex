@@ -19,7 +19,7 @@ import (
 // environment-variable override (/tmp/corex-agents-<uid>, mode 0700).
 // Every adopted local agent records its process incarnation, handle, role,
 // and delegated flag here when acquiring a lease, and removes it on lease
-// release. HumanGate, OperatorGate, and ReaderGate query this registry in
+// release. OperatorGate queries this registry in
 // addition to e.agents() so redirecting COREX_HOME or HOME to an empty
 // directory cannot bypass principal separation.
 

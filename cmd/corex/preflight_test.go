@@ -179,7 +179,6 @@ func TestLegacyDirNotes(t *testing.T) {
 // (review S1-8).
 func TestInstallStatusAndSetupRunTheStateChecks(t *testing.T) {
 	home := isolate(t)
-	asTheUser(t)
 	stubTools(t)
 	self := filepath.Join(home, "bin", "corex")
 	prev := selfPath
@@ -365,7 +364,6 @@ func TestAmqPreflightWarnsWhenNewerThanTestedVersion(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := isolate(t)
-			asTheUser(t)
 			stubTools(t)
 			self := filepath.Join(home, "bin", "corex")
 			prev := selfPath
@@ -415,7 +413,6 @@ func TestAmqPreflightEnforcesMinVersion(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := isolate(t)
-			asTheUser(t)
 			stubTools(t)
 			self := filepath.Join(home, "bin", "corex")
 			prev := selfPath

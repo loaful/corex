@@ -112,7 +112,6 @@ func logLines(t *testing.T, env envelope) []struct {
 func TestLogsVerbsAreReadOnly(t *testing.T) {
 	home := isolate(t)
 	stubTools(t)
-	asTheUser(t)
 	state := os.Getenv("COREX_HOME")
 	outDir := filepath.Join(home, "bundles")
 	if err := os.MkdirAll(outDir, 0o700); err != nil {
@@ -205,7 +204,6 @@ func TestLogsList(t *testing.T) {
 func TestLogsShow(t *testing.T) {
 	isolate(t)
 	stubTools(t)
-	asTheUser(t)
 	plantLogs(t)
 	code, env := machine(t, "logs", "show")
 	if code != 0 {
@@ -308,7 +306,6 @@ func TestLogsShow(t *testing.T) {
 func TestLogsExport(t *testing.T) {
 	home := isolate(t)
 	stubTools(t)
-	asTheUser(t)
 	plantLogs(t)
 	state := os.Getenv("COREX_HOME")
 	out := filepath.Join(home, "bundle.tar.gz")
@@ -417,9 +414,9 @@ func TestLogsExport(t *testing.T) {
 	}
 }
 
-// show and export are the human's: an agent, or a shell under
-// ME_LANE=delegated, is refused with exit 6 before any log is read, while
-// list stays an agent's read.
+// show and export are the Operator's: a run in the delegated lane, an agent's
+// or not, is refused with exit 6 before any log is read, while list stays
+// anyone's read. An agent outside every Epic reads them, redacted.
 func TestLogsGuard(t *testing.T) {
 	home := isolate(t)
 	stubTools(t)
@@ -427,8 +424,9 @@ func TestLogsGuard(t *testing.T) {
 	state := os.Getenv("COREX_HOME")
 	before := treeStat(t, state)
 	out := filepath.Join(home, "b.tar.gz")
-	for _, env := range [][2]string{{"CLAUDE_CODE_SESSION_ID", "an-agent"}, {"ME_LANE", "delegated"}} {
-		t.Setenv(env[0], env[1])
+	for _, session := range []string{"an-agent", ""} {
+		t.Setenv("CLAUDE_CODE_SESSION_ID", session)
+		t.Setenv("ME_LANE", "delegated")
 		check(t, []want{
 			{[]string{"logs", "show"}, 6, "guard_denied"},
 			{[]string{"logs", "export", "--out", out}, 6, "guard_denied"},
@@ -437,8 +435,8 @@ func TestLogsGuard(t *testing.T) {
 		})
 		for _, mode := range []string{"--json", "--text"} {
 			r := invoke(t, "", "logs", "show", "watchdog.log", mode)
-			if r.code != 6 || !strings.Contains(r.stdout+r.stderr, "human") {
-				t.Errorf("%s %s: exit %d %q %q", env[0], mode, r.code, r.stdout, r.stderr)
+			if r.code != 6 || !strings.Contains(r.stdout+r.stderr, "guard_denied") && !strings.Contains(r.stderr, "the Operator") {
+				t.Errorf("session %q %s: exit %d %q %q", session, mode, r.code, r.stdout, r.stderr)
 			}
 			for _, s := range plantedSecrets {
 				if strings.Contains(r.stdout+r.stderr, s) {
@@ -446,13 +444,23 @@ func TestLogsGuard(t *testing.T) {
 				}
 			}
 		}
-		t.Setenv(env[0], "")
 	}
 	if _, err := os.Stat(out); !os.IsNotExist(err) {
 		t.Error("a refused export wrote its bundle")
 	}
 	if after := treeStat(t, state); !slices.Equal(before, after) {
 		t.Errorf("a refusal changed the state directory:\nbefore %q\nafter  %q", before, after)
+	}
+	t.Setenv("ME_LANE", "")
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "an-agent")
+	r := invoke(t, "", "logs", "show", "--json")
+	if r.code != 0 {
+		t.Errorf("an agent's logs show: exit %d %s", r.code, r.stdout)
+	}
+	for _, s := range plantedSecrets {
+		if strings.Contains(r.stdout, s) {
+			t.Errorf("an agent's logs show printed %q", s)
+		}
 	}
 }
 
@@ -472,7 +480,7 @@ func TestLogsRefusalOfAnEpicAgentWritesNoState(t *testing.T) {
 		{"logs", "export", "--out", filepath.Join(t.TempDir(), "b.tar.gz")},
 	} {
 		code, env := machine(t, args...)
-		if code != 6 || env.code() != "guard_denied" || env.Error.Details["reason"] != "human_only" || !strings.Contains(env.Error.Hint, "corex epic attention") {
+		if code != 6 || env.code() != "guard_denied" || env.Error.Details["reason"] != "operator_only" || !strings.Contains(env.Error.Hint, "corex epic attention") {
 			t.Errorf("%q: exit %d %+v", args, code, env.Error)
 		}
 	}

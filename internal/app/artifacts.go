@@ -136,29 +136,29 @@ func snapshotFile(path string) ([]byte, error) {
 	return b, nil
 }
 
-// mayReadArtifacts allows rd session's artifacts, to read or, for an
+// mayReadArtifacts allows op session's artifacts, to read or, for an
 // Operator, to materialize: a personal agent only those of an Epic linked
 // to it (core.LinkMatchesPersonal).
-func (e Env) mayReadArtifacts(rd Reader, session string) error {
-	if !rd.Personal() {
+func (e Env) mayReadArtifacts(op Operator, session string) error {
+	if !op.Personal() {
 		return nil
 	}
-	rec := *rd.Agent
+	rec := *op.Agent
 	if linked, err := e.personalLinked(rec, session); err != nil || linked {
 		return err
 	}
 	return refused(fmt.Sprintf("%s reading the artifacts of %s", rec.Handle, session), core.Decision{Reason: core.ReasonNotLinked})
 }
 
-// Artifacts returns the manifests of session's artifacts, for a Reader
-// (ResolveReader, mayReadArtifacts): every revision, or with seq
+// Artifacts returns the manifests of session's artifacts, for the Operator
+// (ResolveOperator, mayReadArtifacts): every revision, or with seq
 // only that one. Nothing is written.
 func (e Env) Artifacts(ctx context.Context, getenv func(string) string, session string, seq int) ([]store.Manifest, error) {
-	rd, err := e.ResolveReader(getenv)
+	op, err := e.ResolveOperator(getenv)
 	if err != nil {
 		return nil, err
 	}
-	if err := e.mayReadArtifacts(rd, session); err != nil {
+	if err := e.mayReadArtifacts(op, session); err != nil {
 		return nil, err
 	}
 	if seq > 0 {
@@ -253,7 +253,7 @@ func (e Env) Materialize(ctx context.Context, getenv func(string) string, r Mate
 	if err != nil {
 		return res, err
 	}
-	if err := e.mayReadArtifacts(Reader(op), r.Session); err != nil {
+	if err := e.mayReadArtifacts(op, r.Session); err != nil {
 		return res, err
 	}
 	into, err := filepath.Abs(r.Into)
