@@ -182,7 +182,7 @@ func (e Env) sendRing(ctx context.Context, x store.HubInboxEntry, r store.HubRin
 	pp, err := e.preparePost(Outgoing{
 		Op: core.Operation{Kind: core.OpNotify, System: true}, From: target.Handle, To: []core.Handle{target.Handle}, Source: ringSource(x),
 		Args: []string{"--allow-self", "--kind", "status", "--notify", "wake", "--priority", "normal", "--labels", amq.SystemLabel,
-			"--subject", "notify hub:" + strconv.FormatInt(x.Seq, 10), "--body", ringBody(x)},
+			"--subject", ringSubject + strconv.FormatInt(x.Seq, 10), "--body", ringBody(x)},
 	})
 	if err != nil {
 		return ringOutcome{}, fmt.Errorf("notify %s: %w", target.Handle, err)
@@ -241,6 +241,9 @@ func (e Env) sendRing(ctx context.Context, x store.HubInboxEntry, r store.HubRin
 	}
 	return out, nil
 }
+
+// ringSubject starts the subject of a ring; the entry's seq follows.
+const ringSubject = "notify hub:"
 
 // ringSource is the principal of x's ring: an Epic of the Hub, or, for a
 // proposal (the only amendment that rings), the Operator who made it.

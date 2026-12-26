@@ -654,23 +654,11 @@ func (e Env) preparePost(o Outgoing) (pendingPost, error) {
 	if o.ReplyTo != "" {
 		verb = "reply"
 		args = append(args, "--id", o.ReplyTo)
-		orig, ok, err := e.findMessage(o.From, o.ReplyTo)
+		orig, sender, err := e.answerable(o.From, o.ReplyTo)
 		if err != nil {
 			return pendingPost{}, err
 		}
-		if !ok {
-			return pendingPost{}, fault.New(fault.NotFound, "no message %s in the mailbox of %s", o.ReplyTo, o.From).With("kind", "message")
-		}
-		if o.Check {
-			if err := e.exposed(o.From, orig); err != nil {
-				return pendingPost{}, err
-			}
-		}
-		replyOrig = orig.header
-		to = []core.Handle{core.Handle(orig.header.From)}
-		if orig.box == amq.BoxSent {
-			to = handles(orig.header.To)
-		}
+		replyOrig, to = orig.header, sender
 	} else {
 		args = append(args, "--to", joinHandles(to))
 	}
@@ -961,6 +949,53 @@ func (e Env) exposed(reader core.Handle, m located) error {
 		return refused(fmt.Sprintf("%s reading %s", reader, m.id), d)
 	}
 	return nil
+}
+
+// answerable is message id of from's mailbox and whom a reply of from's to it
+// goes to: its sender, or, for one from sent, its recipients. A message from
+// may not see now has none (exposed), nor has one corex sent in from's own
+// name: the reply would come back to from.
+func (e Env) answerable(from core.Handle, id string) (orig located, to []core.Handle, err error) {
+	orig, ok, err := e.findMessage(from, id)
+	if err != nil {
+		return orig, nil, err
+	}
+	if !ok {
+		return orig, nil, fault.New(fault.NotFound, "no message %s in the mailbox of %s", id, from).With("kind", "message")
+	}
+	if err := e.exposed(from, orig); err != nil {
+		return orig, nil, err
+	}
+	p, _, known, err := e.lookupProvenance(from, orig.box, id, orig.header, false)
+	if err != nil {
+		return orig, nil, err
+	}
+	if known && p.System && p.From.Handle == from && !slices.ContainsFunc(p.To, func(t core.Endpoint) bool { return t.Handle != from }) {
+		return orig, nil, noReplyToCorex(p, orig.header)
+	}
+	if orig.box == amq.BoxSent {
+		return orig, handles(orig.header.To), nil
+	}
+	return orig, []core.Handle{core.Handle(orig.header.From)}, nil
+}
+
+// reasonMailFromCorex refuses a reply to mail corex sent in its reader's own
+// name (the Operator's relay, a ring): it names nobody who could read one.
+const reasonMailFromCorex = "mail_from_corex"
+
+// noReplyToCorex refuses a reply to h, whose provenance p says corex sent it
+// in its reader's own name, naming the command that reaches whom it is about.
+func noReplyToCorex(p store.Provenance, h amq.Header) error {
+	if p.Op == core.OpOperatorRelay {
+		return refusal(fault.PermissionDenied, reasonMailFromCorex, "corex delivered %q in your own name, so a reply would come back to you: "+
+			"ask the user with `corex epic ask`, flag trouble with `corex epic attention`, or end the run with `corex epic handback`; the Hub's inbox keeps each", h.Subject).
+			WithNext(`corex epic ask "<what the user should answer or know>"`)
+	}
+	if seq, ok := strings.CutPrefix(h.Subject, ringSubject); ok {
+		return refusal(fault.PermissionDenied, reasonMailFromCorex, "corex rang you in your own name for entry %s of the Hub's inbox, so a reply would come back to you: `corex hub reply` answers the entry's lead", seq).
+			WithNext(`corex hub reply ` + seq + ` --body "<the answer>" --op-id <id>`)
+	}
+	return refusal(fault.PermissionDenied, reasonMailFromCorex, "corex sent you %q in your own name, so a reply would come back to you", h.Subject)
 }
 
 func handles(ss []string) []core.Handle {

@@ -139,32 +139,16 @@ func (m managed) post(ctx context.Context, verb string, args []string) (int, err
 			return 2, fmt.Errorf("%w: %s needs --body on a terminal; use --body - to read stdin explicitly", ErrUsage, verb)
 		}
 		o.ReplyTo = replyTo
-		if hasReminder || *notify == "" {
-			orig, ok, err := m.e.findMessage(m.rec.Handle, replyTo)
-			if err != nil {
-				return 1, err
-			}
-			if !ok {
-				return 1, fault.New(fault.NotFound, "no message %s in the mailbox of %s", replyTo, m.rec.Handle).With("kind", "message")
-			}
-			if err := m.e.exposed(m.rec.Handle, orig); err != nil {
-				return 1, err
-			}
-			if hasReminder {
-				replyTargets := []core.Handle{core.Handle(orig.header.From)}
-				if orig.box == amq.BoxSent {
-					replyTargets = handles(orig.header.To)
-				}
-				if code, err := validateReminderSend(m.rec, replyTargets, true); err != nil {
-					return code, err
-				}
-			}
-			if *notify == "" {
-				n, err := replyNotify(orig, *kind, *prio, "", amq.ParseLabels(*labels))
-				if err != nil {
-					return 2, fmt.Errorf("%w: %v", ErrUsage, err)
-				}
-				resolvedNotify = n
+		orig, replyTargets, err := m.e.answerable(m.rec.Handle, replyTo)
+		if err != nil {
+			return 1, err
+		}
+		if code, err := validateReminderSend(m.rec, replyTargets, hasReminder); err != nil {
+			return code, err
+		}
+		if *notify == "" {
+			if resolvedNotify, err = replyNotify(orig, *kind, *prio, "", amq.ParseLabels(*labels)); err != nil {
+				return 2, fmt.Errorf("%w: %v", ErrUsage, err)
 			}
 		}
 	} else {
@@ -963,20 +947,8 @@ func (e Env) PreviewPostWithOptions(loc Location, opt PostPreviewOptions) (PostP
 	var orig located
 	if replyTo != "" {
 		p.Verb, p.ReplyTo, op.Kind = "reply", replyTo, core.OpReply
-		var ok bool
-		orig, ok, err = e.findMessage(rec.Handle, replyTo)
-		if err != nil {
+		if orig, to, err = e.answerable(rec.Handle, replyTo); err != nil {
 			return p, err
-		}
-		if !ok {
-			return p, fault.New(fault.NotFound, "no message %s in the mailbox of %s", replyTo, rec.Handle).With("kind", "message")
-		}
-		if err := e.exposed(rec.Handle, orig); err != nil {
-			return p, err
-		}
-		to = []core.Handle{core.Handle(orig.header.From)}
-		if orig.box == amq.BoxSent {
-			to = handles(orig.header.To)
 		}
 	}
 	if _, err := validateReminderSend(rec, to, opt.HasReminder); err != nil {

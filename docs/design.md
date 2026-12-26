@@ -2378,6 +2378,14 @@ except when it answers a request another agent sent (`question`,
 `review_request`, `todo`): the adapter passes `--notify wake` (and its
 `--dry-run` reports `notify`), so the requester is woken instead of left idle
 (`replyNotify`; `amq.ResolveStatusNotify` still mirrors amq 0.280.0).
+A reply goes to the sender of the message it answers, or to the recipients of
+one the caller sent (`answerable`, which the send and its `--dry-run` share).
+Mail the adapter sent in its reader's own name (the Operator's relay
+`operator hub:<seq>`, a ring `notify hub:<seq>`), known by its provenance, has
+no other end, and a reply to it would land with its own author: it is refused
+(`permission_denied` / `mail_from_corex`) with the command that reaches the
+other side, `epic ask`, `epic attention`, or `epic handback` for a lead and
+`hub reply <seq>` for a personal agent.
 Managed `mail send` and `mail reply` forward `--notify`,
 `--follow-up`, `--news-within`, and `--reminder-notify`, enforce AMQ's
 single-recipient constraint for reminders before sending and in `--dry-run`,
