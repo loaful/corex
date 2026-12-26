@@ -210,9 +210,14 @@ func (e Env) ReviveEpic(ctx context.Context, getenv func(string) string, r Reviv
 	}
 	if !r.DryRun {
 		// Leases of agents that died with the server are released, as the
-		// session's watcher would, so what is still live afterwards is.
-		if _, err := on.collect(ctx, func(a agent) bool { return a.Server == key.Server && a.SessionID == key.SessionID }); err != nil {
-			return res, fmt.Errorf("reconcile the Epic's leases: %w", err)
+		// session's watcher would. One that is not, its waker stuck in amq's
+		// retire, keeps nobody down: planRevive reads it as gone, and the
+		// resumed agent's adoption takes it over.
+		cctx, cancel := context.WithTimeout(ctx, reviveCollectFor)
+		_, err := on.collect(cctx, func(a agent) bool { return a.Server == key.Server && a.SessionID == key.SessionID })
+		cancel()
+		if err != nil {
+			fmt.Fprintf(Diagnostics, "reconcile the leases of %s before its revive: %v\n", r.Session, err)
 		}
 	}
 	pending, err := e.Store.PendingRevives(key.SessionID)
@@ -327,6 +332,10 @@ type revivePlan struct {
 	cmd []string
 }
 
+// reviveCollectFor bounds the release of the Epic's dead leases, which a
+// revive can do without: amq's retire of a waker may never return.
+const reviveCollectFor = 5 * time.Second
+
 // planRevive decides, for every agent recorded in key's session that the
 // revive covers, what it does, checking everything that can be checked
 // before a pane is touched. It reads Rex and the records only; by is who
@@ -354,9 +363,10 @@ func (e Env) planRevive(ctx context.Context, key core.SessionKey, by agent, stop
 			continue
 		}
 		required := lead.holds(rec)
-		if rec.Live() && e.preview {
-			// A dry run collects nothing: a lease whose agent is gone is
-			// read as the departure collection would record.
+		if rec.Live() {
+			// A lease whose agent is gone, which a dry run leaves and a live
+			// one may have failed to release, is read as the departure
+			// collection would record.
 			if why, gone := e.wouldPark(ctx, rec); gone {
 				rec = departedAs(rec, why)
 			}
@@ -571,7 +581,7 @@ func (e Env) wouldPark(ctx context.Context, rec agent) (string, bool) {
 	return "", false
 }
 
-// departedAs is rec as a dry run reads it once its lease ended for reason:
+// departedAs is rec as a revive reads it once its lease ended for reason:
 // the record is not written.
 func departedAs(rec agent, reason string) agent {
 	p := store.Placement{Place: rec.Place, Epoch: rec.lease.Epoch, AcquiredAt: rec.lease.AcquiredAt, DepartReason: reason}

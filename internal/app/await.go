@@ -78,6 +78,13 @@ func (e Env) observeStartup(ctx context.Context, at Location, kind core.Kind) (c
 	if err != nil {
 		return o, err
 	}
+	if ok && rec.Live() {
+		// The lease of a process that died, not released yet, tells nothing
+		// of the agent started here since.
+		if _, gone := incarnationGone(rec.Server, rec.lease.Incarnation); gone {
+			ok = false
+		}
+	}
 	if ok && rec.Adopted() {
 		o.Handle = rec.Handle
 		return o, nil

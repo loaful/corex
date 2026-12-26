@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -935,5 +936,41 @@ func TestReviveKeepsWhoOpenedTheEpicAndWhere(t *testing.T) {
 	}
 	if lc, _, err := w.e.Store.EpicLifecycle(reviveSess); err != nil || lc.Dir != w.dir {
 		t.Errorf("the Epic's directory: %+v %v", lc, err)
+	}
+}
+
+// stuckRetire is amq whose retire of one handle's waker never returns.
+type stuckRetire struct {
+	Queue
+	handle string
+}
+
+func (q stuckRetire) RetireHandle(ctx context.Context, root, handle string) (bool, error) {
+	if handle != q.handle {
+		return q.Queue.RetireHandle(ctx, root, handle)
+	}
+	<-ctx.Done()
+	return false, fmt.Errorf("amq wake retire --me %s: %w", handle, ctx.Err())
+}
+
+// A waker amq cannot retire keeps the Epic down no more: its own agent is
+// resumed too, though it cannot finish its adoption and is reported so, and
+// the others come back.
+func TestReviveGoesOnPastAWakerThatCannotBeRetired(t *testing.T) {
+	w := newReviveWorld(t)
+	w.e.AMQ = stuckRetire{w.e.AMQ, "pi-01"}
+	delete(w.sids, "block:o")
+	res, err := w.revive(ReviveRequest{Timeout: 3 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := byHandle(res)
+	if a := got["pi-01"]; a.Action != ReviveResumedInPlace || a.Status != string(core.StartupTimeout) || len(w.writes("block:o")) != 1 {
+		t.Errorf("the agent whose waker is stuck: %+v", a)
+	}
+	for _, h := range []core.Handle{"pi-02", "pi-03"} {
+		if got[h].Status != ReviveReady {
+			t.Errorf("%s: %+v\n%s", h, got[h], w.diag)
+		}
 	}
 }

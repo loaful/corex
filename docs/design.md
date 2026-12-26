@@ -3493,8 +3493,11 @@ in their own blocks:
    a concurrent close cannot kill the session in between.
 2. Reconcile. A live run collects the Epic's records first, so a lease whose
    process died or whose server instance changed is released as the watcher
-   would (`agent_gone`); a dry run writes nothing and reads each such lease as
-   the departure collection would record (`wouldPark`).
+   would (`agent_gone`), within `reviveCollectFor` (5 s): amq's retire of a
+   dead agent's waker may never return. A lease that could not be released,
+   and each one in a dry run, which writes nothing, is read as the departure
+   collection would record (`wouldPark`), and the resumed agent's adoption
+   takes it over.
 3. Select (`reviveCandidate`). The session's lead (its `lead_role` and
    `lead_handle`, `leadRule`) always; a personal agent never;
    any other agent that is live or was parked `agent_gone` or
