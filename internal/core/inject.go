@@ -38,6 +38,12 @@ type Outcome struct {
 	Progress Progress `json:"progress"`
 	Code     string   `json:"code,omitempty"`
 	Note     string   `json:"note,omitempty"`
+	// Why refines Code, Basis is what an accepted doorbell was accepted on,
+	// and Seen is what the attempt saw. They explain an outcome (Cause) and
+	// decide nothing.
+	Why   Why         `json:"why,omitempty"`
+	Basis AcceptBasis `json:"basis,omitempty"`
+	Seen  *Seen       `json:"seen,omitempty"`
 }
 
 // Outcome codes that more than one site emits or matches. The values are
@@ -62,6 +68,32 @@ const (
 	CodeAgentBlocked = "agent_blocked"
 	// CodeTrustScreen: a trust dialog is on screen.
 	CodeTrustScreen = "trust_screen"
+	// CodeAgentNotForeground: another process holds the agent's terminal.
+	CodeAgentNotForeground = "agent_not_foreground"
+	// CodeAgentStateUnknown: what the agent is doing cannot be told; Why says
+	// what was missing.
+	CodeAgentStateUnknown = "agent_state_unknown"
+	// CodeNotSubmitted: the written doorbell is, or may be, still in the box.
+	CodeNotSubmitted = "not_submitted"
+	// CodeUnconfirmed: the doorbell was written and no turn was seen to start.
+	CodeUnconfirmed = "unconfirmed"
+	// CodeCleanupUnverified: the box was not seen to empty after an erase.
+	CodeCleanupUnverified = "cleanup_unverified"
+	// CodeRexError: a Rex call failed or timed out.
+	CodeRexError = "rex_error"
+	// CodeInjectLocked: the block's injector lock was not got in time.
+	CodeInjectLocked = "inject_locked"
+	// CodeLeaseMoved: the agent moved to another block meanwhile.
+	CodeLeaseMoved = "lease_moved"
+	// CodeNoRexClient: no client for the agent's Rex server.
+	CodeNoRexClient = "no_rex_client"
+	// CodeStateUnreadable and CodeStateUnwritable: corex's own state files.
+	CodeStateUnreadable = "state_unreadable"
+	CodeStateUnwritable = "state_unwritable"
+	// CodeInboxUnreadable: the agent's inbox could not be read.
+	CodeInboxUnreadable = "inbox_unreadable"
+	// CodeReminderSettling: a held reminder's provenance is still being written.
+	CodeReminderSettling = "reminder_settling"
 )
 
 // ExitCode follows amq's contract: only accepted exits 0. A deferred marker
@@ -108,7 +140,7 @@ func CheckBinding(b Binding) (Outcome, bool) {
 	case b.RecordPID > 0 && b.ForegroundPID == b.RecordPID, b.JobShown:
 		return Outcome{}, true
 	}
-	return Outcome{Progress: Deferred, Code: "agent_not_foreground", Note: "another process holds the agent's terminal"}, false
+	return Outcome{Progress: Deferred, Code: CodeAgentNotForeground, Note: "another process holds the agent's terminal"}, false
 }
 
 // DecideWrite says whether a doorbell may be typed now. Typing happens only
@@ -137,11 +169,11 @@ func DecideWrite(act AgentActivity) (Outcome, bool) {
 			return decideWriteBox(a.Box)
 		}
 		if a.Unrecognized != "" {
-			return Outcome{Progress: Deferred, Code: "agent_state_unknown", Note: "unrecognised program status " + string(a.Unrecognized)}, false
+			return Outcome{Progress: Deferred, Code: CodeAgentStateUnknown, Why: WhyUnrecognisedStatus, Note: "unrecognised program status " + string(a.Unrecognized)}, false
 		}
-		return Outcome{Progress: Deferred, Code: "agent_state_unknown", Note: "agent activity unknown: " + a.Why}, false
+		return Outcome{Progress: Deferred, Code: CodeAgentStateUnknown, Why: Why(a.Why), Note: "agent activity unknown: " + a.Why}, false
 	default:
-		return Outcome{Progress: Deferred, Code: "agent_state_unknown", Note: "agent activity unknown"}, false
+		return Outcome{Progress: Deferred, Code: CodeAgentStateUnknown, Note: "agent activity unknown"}, false
 	}
 }
 
@@ -217,13 +249,13 @@ const (
 func DecideConfirm(c Confirmation) (Outcome, Cleanup) {
 	switch {
 	case c.Box == detect.BoxDraft && c.OursInBox:
-		return Outcome{Progress: Deferred, Code: "not_submitted", Note: "the doorbell stayed in the input box; cleared for a retry"}, ClearOurText
+		return Outcome{Progress: Deferred, Code: CodeNotSubmitted, Note: "the doorbell stayed in the input box; cleared for a retry"}, ClearOurText
 	case c.Box == detect.BoxDraft && c.MayRemain:
-		return Outcome{Progress: Deferred, Code: "not_submitted", Note: "the doorbell may still be in the input box, wrapped where it cannot be told from an edit; left untouched"}, KeepPending
+		return Outcome{Progress: Deferred, Code: CodeNotSubmitted, Note: "the doorbell may still be in the input box, wrapped where it cannot be told from an edit; left untouched"}, KeepPending
 	case c.PostTurnSeq > c.PreTurnSeq:
-		return Outcome{Progress: Accepted}, NoCleanup
+		return Outcome{Progress: Accepted, Basis: ByTurnLedger}, NoCleanup
 	case !c.PreOSCWorking && c.PostOSCWorking:
-		return Outcome{Progress: Accepted}, NoCleanup
+		return Outcome{Progress: Accepted, Basis: ByStatusEdge}, NoCleanup
 	case (!c.PreOSCReports || c.PreOSCWorking) && c.EmptiedTwice:
 		// Without an external rising edge (no OSC status, or OSC already stuck
 		// working before the write), two consecutive empty-box polls confirm
@@ -232,9 +264,9 @@ func DecideConfirm(c Confirmation) (Outcome, Cleanup) {
 		if c.PreOSCWorking {
 			note = "submitted; input box emptied while external status stayed working"
 		}
-		return Outcome{Progress: Accepted, Code: "box_emptied", Note: note}, NoCleanup
+		return Outcome{Progress: Accepted, Code: "box_emptied", Note: note, Basis: ByBoxEmptied}, NoCleanup
 	case c.Box == detect.BoxDraft:
 		return Outcome{Progress: Deferred, Code: CodeDraftInBox, Note: "someone typed into the box during delivery; left untouched"}, NoCleanup
 	}
-	return Outcome{Progress: Deferred, Code: "unconfirmed", Note: "the doorbell was written but the agent did not report starting"}, NoCleanup
+	return Outcome{Progress: Deferred, Code: CodeUnconfirmed, Note: "the doorbell was written but the agent did not report starting"}, NoCleanup
 }

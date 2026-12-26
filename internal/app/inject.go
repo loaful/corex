@@ -173,7 +173,7 @@ func (e Env) injectLeased(ctx context.Context, r InjectRequest) (o core.Outcome,
 	}
 	unlock, err := e.Store.LockInject(ctx, rec.BlockID)
 	if err != nil {
-		return deferredErr("inject_locked", err), &rec
+		return deferredErr(core.CodeInjectLocked, err), &rec
 	}
 	defer unlock()
 	// The lease may have moved while this waited for the block: the block
@@ -183,11 +183,11 @@ func (e Env) injectLeased(ctx context.Context, r InjectRequest) (o core.Outcome,
 		return o, nil
 	}
 	if now.Server != rec.Server || now.BlockID != rec.BlockID {
-		return core.Outcome{Progress: core.Deferred, Code: "lease_moved", Note: "the lease moved from " + rec.BlockID + " to " + now.BlockID}, &now
+		return core.Outcome{Progress: core.Deferred, Code: core.CodeLeaseMoved, Note: "the lease moved from " + rec.BlockID + " to " + now.BlockID}, &now
 	}
 	on, err := e.envOn(now.Server)
 	if err != nil {
-		return deferredErr("no_rex_client", err), &now
+		return deferredErr(core.CodeNoRexClient, err), &now
 	}
 	return on.inject(ctx, r, now), &now
 }
@@ -198,13 +198,15 @@ func (e Env) leasedAgent(h core.Handle) (agent, core.Outcome, bool) {
 	rec, ok, err := e.agentOf(h)
 	switch {
 	case err != nil:
-		return agent{}, deferredErr("state_unreadable", err), false
+		return agent{}, deferredErr(core.CodeStateUnreadable, err), false
 	case !ok || !rec.Live():
 		return agent{}, core.Outcome{Progress: core.Failed, Code: "no_lease", Note: "the handle runs nowhere; its next adoption announces the mail"}, false
 	}
 	return rec, core.Outcome{}, true
 }
 
+// inject rings r's doorbell in rec's pane. An outcome reached after the look
+// at the agent carries what that look saw.
 func (e Env) inject(ctx context.Context, r InjectRequest, rec agent) core.Outcome {
 	if o, ok := e.checkBinding(ctx, rec); !ok {
 		return o
@@ -216,6 +218,13 @@ func (e Env) inject(ctx context.Context, r InjectRequest, rec agent) core.Outcom
 	if err != nil {
 		return unassessed(err)
 	}
+	o := e.ring(ctx, r, rec, snap)
+	o.Seen = core.SeenOf(snap.External, snap.Verdict, rec.pid())
+	return o
+}
+
+// ring types the doorbell into rec's pane, seen as snap, and confirms it.
+func (e Env) ring(ctx context.Context, r InjectRequest, rec agent, snap activitySnapshot) core.Outcome {
 	if o, ok := core.DecideWrite(snap.Activity); !ok {
 		return o
 	}
@@ -228,7 +237,7 @@ func (e Env) inject(ctx context.Context, r InjectRequest, rec agent) core.Outcom
 	}
 	unread, held, err := e.admitMailWithHeld(ctx, rec)
 	if err != nil {
-		return deferredErr("inbox_unreadable", err)
+		return deferredErr(core.CodeInboxUnreadable, err)
 	}
 	// Drop any message drained or quarantined since admission with one
 	// directory read (no second header or provenance read).
@@ -243,7 +252,7 @@ func (e Env) inject(ctx context.Context, r InjectRequest, rec agent) core.Outcom
 		// admitted waking mail, so amq wake --retry-until injected retains
 		// the cohort and retries instead of marking the cohort injected and
 		// stranding the reminder once ordinary mail is drained.
-		return core.Outcome{Progress: core.Deferred, Code: "reminder_settling", Note: "waiting for parent send to settle reminder provenance"}
+		return core.Outcome{Progress: core.Deferred, Code: core.CodeReminderSettling, Note: "waiting for parent send to settle reminder provenance"}
 	}
 	wake := wakeEligible(unread)
 	if len(wake) == 0 {
@@ -251,7 +260,7 @@ func (e Env) inject(ctx context.Context, r InjectRequest, rec agent) core.Outcom
 		if len(unread) > 0 {
 			note = "only passive mail unread"
 		}
-		return core.Outcome{Progress: core.Accepted, Code: "nothing_unread", Note: note}
+		return core.Outcome{Progress: core.Accepted, Code: "nothing_unread", Note: note, Basis: core.ByNothingUnread}
 	}
 
 	doorbell, err := core.Doorbell(len(wake), sendersOf(wake), e.noticeCmd())
@@ -266,7 +275,7 @@ func (e Env) inject(ctx context.Context, r InjectRequest, rec agent) core.Outcom
 	// Recorded before the write: if this process dies after writing, the
 	// next attempt still knows which text in the box is ours.
 	if err := e.Store.SetPending(rec.BlockID, doorbell); err != nil {
-		return deferredErr("state_unwritable", err)
+		return deferredErr(core.CodeStateUnwritable, err)
 	}
 	// Re-check readiness and refresh the edge baseline at the write boundary
 	// (after admission and pending-state sync) so a competing prompt or status
@@ -281,7 +290,7 @@ func (e Env) inject(ctx context.Context, r InjectRequest, rec agent) core.Outcom
 		if err != nil {
 			return unassessed(err)
 		}
-		return core.Outcome{Progress: core.Deferred, Code: "agent_state_unknown", Note: "the program status was gone right before the doorbell was written"}
+		return core.Outcome{Progress: core.Deferred, Code: core.CodeAgentStateUnknown, Why: core.WhyStatusGone, Note: "the program status was gone right before the doorbell was written"}
 	}
 	if err == nil {
 		if _, working := cur.Activity.(core.InTurn); working || (cur.Turn != nil && cur.Turn.Seq > pre.turnSeq) {
@@ -318,7 +327,7 @@ func (e Env) inject(ctx context.Context, r InjectRequest, rec agent) core.Outcom
 func unassessed(err error) core.Outcome {
 	var jerr jobStateError
 	if errors.As(err, &jerr) {
-		return deferredErr("state_unreadable", jerr.err)
+		return deferredErr(core.CodeStateUnreadable, jerr.err)
 	}
 	return rexOutcome(err)
 }
@@ -404,7 +413,7 @@ func (e Env) serverRestarted(ctx context.Context, rec agent) (bool, error) {
 func (e Env) clearLeftover(ctx context.Context, rec agent) (core.Outcome, bool) {
 	pending, ok, err := e.Store.Pending(rec.BlockID)
 	if err != nil {
-		return deferredErr("state_unreadable", err), false
+		return deferredErr(core.CodeStateUnreadable, err), false
 	}
 	if !ok {
 		return core.Outcome{}, true
@@ -417,7 +426,7 @@ func (e Env) clearLeftover(ctx context.Context, rec agent) (core.Outcome, bool) 
 		return core.Outcome{}, true // it may still be there: its record stays
 	}
 	if err := e.Store.ClearPending(rec.BlockID); err != nil {
-		return deferredErr("state_unwritable", err), false
+		return deferredErr(core.CodeStateUnwritable, err), false
 	}
 	return core.Outcome{}, true
 }
@@ -448,14 +457,14 @@ func (e Env) eraseIfOurs(ctx context.Context, rec agent, expected string) (erase
 		return false, s, rexOutcome(err), false
 	}
 	if !sleep(ctx, e.pollInterval()) {
-		return false, s, deferredErr("cleanup_unverified", ctx.Err()), false
+		return false, s, deferredErr(core.CodeCleanupUnverified, ctx.Err()), false
 	}
 	after, err := e.inspectBox(ctx, e.Rex, rec.Kind, rec.BlockID, "")
 	if err != nil {
 		return false, s, rexOutcome(err), false
 	}
 	if after.Box != detect.BoxEmpty {
-		return false, s, core.Outcome{Progress: core.Deferred, Code: "cleanup_unverified", Note: "the input box did not empty after erasing the doorbell"}, false
+		return false, s, core.Outcome{Progress: core.Deferred, Code: core.CodeCleanupUnverified, Note: "the input box did not empty after erasing the doorbell"}, false
 	}
 	return true, s, core.Outcome{}, true
 }
@@ -591,7 +600,7 @@ func rexOutcome(err error) core.Outcome {
 	if errors.Is(err, rex.ErrNotFound) {
 		return core.Outcome{Progress: core.Failed, Code: core.CodeBlockGone, Note: err.Error()}
 	}
-	return deferredErr("rex_error", err)
+	return deferredErr(core.CodeRexError, err)
 }
 
 func deferredErr(code string, err error) core.Outcome {

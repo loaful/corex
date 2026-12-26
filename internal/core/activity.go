@@ -26,6 +26,9 @@ type ExternalSignal struct {
 	EffectiveApp string
 	Msg          string
 	UpdatedAt    time.Time
+	// OwnerPID is the process that owns Rex's status record, 0 when Rex names
+	// none. It is recorded for a stuck report (Seen); no decision reads it.
+	OwnerPID int
 }
 
 // Present reports whether an external status signal was reported.
@@ -214,7 +217,7 @@ func AssessActivity(tuning detect.Tuning, ev ActivityEvidence) AgentActivity {
 			// degrades to Unknown so watchdog visibility is never silenced
 			// indefinitely when a Stop hook was missed.
 			if tuning.MaxQuiet > 0 && !ev.Now.IsZero() && !ev.Turn.At.IsZero() && ev.Now.Sub(ev.Turn.At) >= tuning.MaxQuiet {
-				return Unknown{Why: "stale_quiet", Box: box, Source: SignalTurnLedger}
+				return Unknown{Why: string(WhyStaleQuiet), Box: box, Source: SignalTurnLedger}
 			}
 			return InTurn{Since: ev.Turn.At, Backed: true, Source: SignalTurnLedger}
 		case TurnIdle:

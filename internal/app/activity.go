@@ -101,6 +101,7 @@ func (e Env) assessActivity(ctx context.Context, req activityRequest) (activityS
 				EffectiveApp: st.EffectiveApp,
 				Msg:          st.Msg,
 				UpdatedAt:    st.UpdatedAt,
+				OwnerPID:     st.Owner.PID,
 			}
 		}
 	}
