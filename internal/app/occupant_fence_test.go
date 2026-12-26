@@ -62,7 +62,6 @@ func TestNoOccupantWriterOutlivesAForget(t *testing.T) {
 				t.Fatalf("setup: epochs %d and %d, want the same", stale.lease.Epoch, now.lease.Epoch)
 			}
 		}
-		e.touchActivity(ctx, stale)
 		if err := e.markTurnError(ctx, stale); err != nil {
 			t.Fatal(err)
 		}

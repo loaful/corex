@@ -11,7 +11,8 @@ import (
 
 // A Hub inbox entry nobody can hear is shown on the user's desktop, once
 // (carryRing). The notice names the Epic, what waits, and why nobody heard
-// it; the report itself stays in the inbox.
+// it; the report itself stays in the inbox. An event of no Epic (hub notify's)
+// is shown by its ref and the hint its program gave.
 
 // noticeWhy is why an entry is shown on the desktop.
 type noticeWhy int
@@ -20,6 +21,7 @@ const (
 	noticeNoOwner noticeWhy = iota
 	noticeUnresolved
 	noticeClosed
+	noticeEvent
 )
 
 // showEntry shows x on the user's desktop unless r, its ring, says it was,
@@ -44,6 +46,13 @@ func (e Env) showEntry(ctx context.Context, x store.HubInboxEntry, r *store.HubR
 
 // entryNotice is x's desktop notice.
 func (e Env) entryNotice(x store.HubInboxEntry, why noticeWhy) (title, text string) {
+	where := fmt.Sprintf("in the inbox of %s (hub:%d)", x.HubKey.Dir(), x.Seq)
+	if why == noticeEvent {
+		if x.Body == "" {
+			return "corex: " + x.Subject, "It waits " + where + "."
+		}
+		return "corex: " + x.Subject, x.Body + "\nIt waits " + where + "."
+	}
 	name := x.Epic
 	if lc, ok, err := e.Store.EpicLifecycle(x.Epic); err == nil && ok && lc.Name != "" {
 		name = oneLine(lc.Name, notifySummaryMax)
@@ -57,7 +66,7 @@ func (e Env) entryNotice(x store.HubInboxEntry, why noticeWhy) (title, text stri
 	case noticeClosed:
 		reason = "The Epic closed before anyone heard it."
 	}
-	return "corex: " + name, fmt.Sprintf("%s waits in the inbox of %s (hub:%d). %s", entryWhat(x), x.HubKey.Dir(), x.Seq, reason)
+	return "corex: " + name, fmt.Sprintf("%s waits %s. %s", entryWhat(x), where, reason)
 }
 
 // entryWhat names x's event in a few words.

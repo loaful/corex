@@ -374,19 +374,15 @@ func TestWatcherCatchUpSweepsTheHub(t *testing.T) {
 		_ = seedRow(key.SessionID, attentionStopThrash, "t1")
 		legacy := seedRow(key.SessionID, attentionLeadFlagPfx+"blocked", "f1")
 		// An older version rang it: its record names the entry's ref and Hub.
-		if err := e.Store.PutNotification(store.Notification{
+		storedNotification(t, e, store.Notification{
 			EventID: hubInboxEventID(legacy), Ref: "hub:" + strconv.FormatInt(legacy.Seq, 10), Hub: hub, Handle: "claude-09", SessionID: "session:p", MessageID: "msg-legacy", At: e.Now(),
-		}); err != nil {
-			t.Fatal(err)
-		}
+		})
 		// An outside producer's event that reused the id names its own ref:
 		// it neither settles nor blocks the ring.
 		forged := seedRow(key.SessionID, attentionLeadLimit, "l1")
-		if err := e.Store.PutNotification(store.Notification{
+		storedNotification(t, e, store.Notification{
 			EventID: hubInboxEventID(forged), Ref: "inbox:42", Hub: hub, Handle: "claude-09", SessionID: "session:p", MessageID: "msg-forged", At: e.Now(),
-		}); err != nil {
-			t.Fatal(err)
-		}
+		})
 		_ = seedRow(key.SessionID, attentionWaiting, "w1")
 		_ = seedRow("session:other-epic", attentionLeadError, "other-e")
 		_ = seedRow("session:other-epic", attentionGuardDenied, "other-g")

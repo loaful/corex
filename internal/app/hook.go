@@ -357,11 +357,6 @@ func (e Env) announce(ctx context.Context, kind core.Kind, loc Location, in Hook
 			fmt.Fprintf(Diagnostics, "finish adopting %s: %v\n", rec.Handle, err)
 		}
 	}
-	// Every harness's turn start is recency: Antigravity's is its first
-	// model call after a prompt (preInvocationEvent), not a prompt hook.
-	if event == core.PromptSubmitted {
-		e.touchActivity(ctx, rec)
-	}
 	// The turn a revive's own prompt starts, the first of the process it
 	// started, is no word from the user: it ends no stop. An idle look at the
 	// mailbox (EventMail) opens no turn, and Pi starts one with what it says.

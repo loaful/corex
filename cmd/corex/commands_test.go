@@ -105,33 +105,51 @@ func TestEpicHandbackArgs(t *testing.T) {
 	}
 }
 
-// Outside Rex with no personal agent recorded, hub notify reports
-// no_live_personal and exits 0: a timer's tick is not a failure, and
-// nothing is started or recorded.
-func TestHubNotifyWithNoLivePersonalExitsZero(t *testing.T) {
+// Outside Rex, with no server and no agent, hub notify keeps the event in the
+// default Hub's inbox, says whether the desktop showed it, and exits 0; with
+// no Hub configured it fails aloud.
+func TestHubNotifyKeepsTheEvent(t *testing.T) {
 	isolate(t)
 	stubTools(t)
-	for _, dry := range []bool{true, false} {
-		args := []string{"hub", "notify", "--ref", "timer:7", "--event-id", "tick-7", "--summary", "stand-up"}
-		if dry {
-			args = append(args, "--dry-run")
-		}
-		code, env := machine(t, args...)
+	args := []string{"hub", "notify", "--ref", "timer:7", "--event-id", "tick-7", "--summary", "stand-up"}
+	check(t, []want{{args, 5, "failed_precondition"}})
+	hub := t.TempDir()
+	t.Setenv("ME_HUB", hub)
+	for _, c := range []struct {
+		args    []string
+		dry     bool
+		deduped bool
+	}{{append(args[:len(args):len(args)], "--dry-run"), true, false}, {args, false, false}, {args, false, true}} {
+		code, env := machine(t, c.args...)
 		if code != 0 {
-			t.Fatalf("%v: exit %d %+v", args, code, env.Error)
+			t.Fatalf("%v: exit %d %+v", c.args, code, env.Error)
 		}
 		var res map[string]any
 		if err := json.Unmarshal(env.Data, &res); err != nil {
 			t.Fatal(err)
 		}
-		_, marked := res["dry_run"]
-		if res["status"] != "no_live_personal" || res["ref"] != "timer:7" || res["event_id"] != "tick-7" || marked != dry {
-			t.Fatalf("result %v", res)
+		_, dry := res["dry_run"]
+		_, deduped := res["deduped"]
+		// The tests turn the desktop off (COREX_NO_DESKTOP), so the notice
+		// stays owed.
+		if res["status"] != "kept" || res["ref"] != "timer:7" || res["event_id"] != "tick-7" || res["shown"] != false || dry != c.dry || deduped != c.deduped {
+			t.Fatalf("%v: %v", c.args, res)
 		}
+	}
+	code, env := machine(t, "hub", "inbox", "--kind", "notice")
+	var page struct{ Items []map[string]any }
+	if err := json.Unmarshal(env.Data, &page); code != 0 || err != nil || len(page.Items) != 1 {
+		t.Fatalf("hub inbox --kind notice: exit %d %v %s", code, err, env.Data)
+	}
+	if x := page.Items[0]; x["kind"] != "notice" || x["epic"] != "" || x["subject"] != "timer:7" || x["body"] != "stand-up" {
+		t.Fatalf("the row: %v", x)
+	}
+	if r := invoke(t, "", "hub", "inbox", "--text"); r.code != 0 || !strings.Contains(r.stdout, "notice\n  subject: timer:7") {
+		t.Fatalf("hub inbox --text: exit %d %q", r.code, r.stdout)
 	}
 	home := os.Getenv("COREX_HOME")
 	if n, _ := filepath.Glob(filepath.Join(home, "amq-root", "extensions", "corex", "notifications", "*.json")); len(n) != 0 {
-		t.Errorf("an unsent event was recorded: %v", n)
+		t.Errorf("a record of its own was kept: %v", n)
 	}
 }
 
@@ -142,11 +160,11 @@ func TestHubNotifyUsage(t *testing.T) {
 	stubTools(t)
 	var cases []want
 	for _, args := range [][]string{nil, {"--ref", "inbox:1"}, {"--event-id", "e"}, {"--ref", "inbox:1", "--event-id", "e", "extra"},
-		{"--ref", "inbox:1", "--event-id", "e", "--nope"}} {
+		{"--ref", "inbox:1", "--event-id", "e", "--nope"}, {"--ref", "inbox:1", "--event-id", "e", "--personal", "claude-01"}} {
 		cases = append(cases, want{append([]string{"hub", "notify"}, args...), 2, "usage"})
 	}
 	for _, args := range [][]string{{"--ref", "todo:1", "--event-id", "e"}, {"--ref", "inbox:", "--event-id", "e"},
-		{"--ref", "inbox:1", "--event-id", "a\nb"}, {"--ref", "inbox:1", "--event-id", "e", "--personal", "Bad Handle"},
+		{"--ref", "inbox:1", "--event-id", "a\nb"},
 		{"--ref", "inbox:1", "--event-id", "e", "--hub", "/nonexistent/hub"}} {
 		cases = append(cases, want{append([]string{"hub", "notify"}, args...), 2, "invalid_input"})
 	}

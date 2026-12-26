@@ -853,7 +853,7 @@ func TestS7PathCommandResolutionInHookAndInject(t *testing.T) {
 }
 
 // AC 8: Every real producer renders its exact class token in MailSentence:
-// hub send, amend relay, hub notify, watchdog, health, blocked, turn error,
+// hub send, amend relay, watchdog, health, blocked, turn error,
 // departure, follow-up timer, no-news timer, mail send (and --allow-self),
 // and mail reply.
 func TestAllTwelveProducersRenderExpectedSenderToken(t *testing.T) {
@@ -894,15 +894,6 @@ func TestAllTwelveProducersRenderExpectedSenderToken(t *testing.T) {
 			t.Fatal(err)
 		}
 		assertToken(t, e, "agy-05", "operator")
-	})
-
-	t.Run("hub notify -> external", func(t *testing.T) {
-		hub := t.TempDir()
-		e, _ := notifyWorld(t, hub)
-		if _, err := notify(t, e, NotifyRequest{Hub: hub, Ref: "inbox:9", EventID: "ev-9", Summary: "new note"}); err != nil {
-			t.Fatal(err)
-		}
-		assertToken(t, e, "claude-01", "external")
 	})
 
 	t.Run("Hub ring -> epic", func(t *testing.T) {

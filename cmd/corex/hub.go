@@ -91,12 +91,11 @@ func hubChangeText(verb string, ch hub.Change) func(io.Writer) error {
 	}
 }
 
-// hubNotify rings the live personal agent for an outside producer's event
-// (app.NotifyPersonal). It acts as no agent, so it resolves no caller: a
-// launchd job runs it. No live personal agent is a result (exit 0), not an
-// error.
+// hubNotify keeps an outside program's event in the Hub's inbox and shows it
+// on the desktop (app.NotifyHub). It acts as no agent, so it resolves no
+// caller: a launchd job runs it.
 func hubNotify(c *cli.Ctx, in cli.Input) (cli.Result, error) {
-	n, err := app.ParseNotify(app.NotifyRequest{Ref: in.Str("ref"), EventID: in.Str("event-id"), Hub: in.Str("hub"), Personal: in.Str("personal"), Summary: in.Str("summary")})
+	n, err := app.ParseNotify(app.NotifyRequest{Ref: in.Str("ref"), EventID: in.Str("event-id"), Hub: in.Str("hub"), Summary: in.Str("summary")})
 	if err != nil {
 		return cli.Result{}, err
 	}
@@ -104,17 +103,17 @@ func hubNotify(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if err != nil {
 		return cli.Result{}, err
 	}
+	if in.DryRun() {
+		res, err := env.PreviewNotify(n)
+		if err != nil {
+			return cli.Result{}, err
+		}
+		return cli.Result{Data: res}, nil
+	}
 	ctx, cancel := within(c, 30*time.Second)
 	defer cancel()
-	notify := env.NotifyPersonal
-	if in.DryRun() {
-		notify = env.PreviewNotify
-	}
-	res, err := notify(ctx, n)
+	res, err := env.NotifyHub(ctx, n)
 	if err != nil {
-		if res.Status != "" {
-			return cli.Result{Data: res}, err
-		}
 		return cli.Result{}, err
 	}
 	return cli.Result{Data: res}, nil

@@ -54,8 +54,7 @@ func release(t *testing.T, e Env, h core.Handle) {
 
 // The Hub's ring reaches only a personal agent whose session policy is the
 // entry's exact HubKey: never one that only works in the Hub's directory,
-// nor one of the same directory on another Rex server; hub notify still
-// finds a policy-less one by its directory.
+// nor one of the same directory on another Rex server.
 func TestHubRingNeedsTheExactHubKey(t *testing.T) {
 	e, key, hub := attentionWorld(t)
 	ctx := context.Background()
@@ -86,14 +85,6 @@ func TestHubRingNeedsTheExactHubKey(t *testing.T) {
 	if ringsOf(t, e, "claude-08", "1")+ringsOf(t, e, "claude-07", "1") != 0 {
 		t.Fatal("a personal agent of another Hub was rung")
 	}
-	n, err := ParseNotify(NotifyRequest{Ref: "inbox:1", EventID: "ev-1", Hub: hub})
-	if err != nil {
-		t.Fatal(err)
-	}
-	// hub notify's --hub is a directory: both match it, as before.
-	if res, err := e.NotifyPersonal(ctx, n); err != nil || res.Status != NotifyNotified {
-		t.Fatalf("hub notify by directory: %+v %v", res, err)
-	}
 }
 
 // An outside producer's event id of the Hub's own form neither settles nor
@@ -106,14 +97,14 @@ func TestExternalHubInboxEventIDsAreDisjoint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.NotifyPersonal(ctx, n); err != nil {
+	if _, err := e.NotifyHub(ctx, n); err != nil {
 		t.Fatal(err)
 	}
 	e.ringHub(ctx, x)
 	if got := ringsOf(t, e, "claude-09", "1"); got != 1 {
 		t.Fatalf("the Hub's ring after an outside event of its id: %d, want 1\n%s", got, diag)
 	}
-	if res, err := e.NotifyPersonal(ctx, n); err != nil || !res.Deduped {
+	if res, err := e.NotifyHub(ctx, n); err != nil || !res.Deduped {
 		t.Fatalf("the outside event's replay: %+v %v", res, err)
 	}
 }
@@ -449,33 +440,5 @@ func TestAPersonalAgentsArrivalSweepsTheHub(t *testing.T) {
 	}
 	if got := ringsOf(t, e, "claude-09", "1"); got != 1 {
 		t.Fatalf("the owner's arrival rang %d times\n%s", got, diag)
-	}
-}
-
-// Recency is the last turn start of every harness: Antigravity's is its
-// first model call after a prompt (invocationNum 0), which has no prompt
-// hook; a later model call of the same turn is not one.
-func TestAgyTurnStartIsRecency(t *testing.T) {
-	term := &fakeTerm{state: "idle", fgPID: os.Getpid(), windows: map[string]string{}}
-	e := realAmqEnv(t, term)
-	ctx := context.Background()
-	loc := Location{Block: block}
-	add(t, e, seed{Handle: "agy-01", Kind: core.Agy, Role: core.PersonalRole, Server: fakeServer, BlockID: block,
-		SessionID: "session:p", AgentPID: os.Getpid(), AgentSessionID: "c1", AdoptedAt: e.Now()})
-	e.Ancestors = agyAt(os.Getpid())
-	at := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
-	e.Now = func() time.Time { return at }
-	one, zero := 1, 0
-	if _, err := e.Hook(ctx, EventPreInvocation, core.Agy, loc, HookInput{ConversationID: "c1", InvocationNum: &one}); err != nil {
-		t.Fatal(err)
-	}
-	if got, ok, err := e.Store.ActivityAt("agy-01"); err != nil || ok && got.Equal(at) {
-		t.Fatalf("a later model call touched recency: %v %v %v", got, ok, err)
-	}
-	if _, err := e.Hook(ctx, EventPreInvocation, core.Agy, loc, HookInput{ConversationID: "c1", InvocationNum: &zero}); err != nil {
-		t.Fatal(err)
-	}
-	if got, ok, err := e.Store.ActivityAt("agy-01"); err != nil || !ok || !got.Equal(at) {
-		t.Fatalf("agy's turn start: recency %v %v %v, want %v", got, ok, err, at)
 	}
 }

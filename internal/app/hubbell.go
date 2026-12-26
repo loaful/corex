@@ -31,6 +31,8 @@ const (
 //     rings; a stop is the Operator's own);
 //   - an amendment rings while proposed; approved, void, and dropped stay
 //     silent (the lead hears an approval as an Operator relay);
+//   - a program's event (hub notify) rings: of no Epic, it has no owner, so
+//     the desktop hears it (carryRing);
 //   - the Operator's own messages (hub send, hub reply) stay silent.
 //
 // known is false for a kind, subject, or state it does not name (an older
@@ -59,6 +61,8 @@ func hubBell(kind, subject, amendState string) (b bell, known bool) {
 		case store.AmendApproved, store.AmendVoid, store.AmendDropped:
 			return bellSilent, true
 		}
+	case store.InboxNotice:
+		return bellRing, true
 	case store.InboxOperator:
 		return bellSilent, true
 	}

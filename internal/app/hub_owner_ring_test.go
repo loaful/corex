@@ -33,10 +33,6 @@ func ownerWorld(t *testing.T, owner core.Handle) (e Env, key core.SessionKey, hu
 	putHub(t, e, "session:p5", hubKey)
 	add(t, e, seed{Handle: "claude-05", Kind: core.Claude, Role: core.PersonalRole, Server: fakeServer, BlockID: "block:p5",
 		SessionID: "session:p5", Cwd: hub, AgentPID: os.Getpid(), AdoptedAt: e.Now()})
-	e.touchActivity(context.Background(), recordNamed(t, e, "claude-05"))
-	if got, ok := e.mostRecent([]agent{recordNamed(t, e, "claude-05"), recordNamed(t, e, "claude-09")}); !ok || got.Handle != "claude-05" {
-		t.Fatalf("the world's most recent personal agent is %s, want claude-05", got.Handle)
-	}
 	diag = &bytes.Buffer{}
 	old := Diagnostics
 	Diagnostics = diag
@@ -326,25 +322,6 @@ func drainRings(t *testing.T, e Env, h core.Handle) {
 		from, to := filepath.Join(dir, filepath.FromSlash(string(amq.BoxUnread)), id+".md"), filepath.Join(dir, filepath.FromSlash(string(amq.BoxDrained)), id+".md")
 		if err := os.Rename(from, to); err != nil {
 			t.Fatal(err)
-		}
-	}
-}
-
-// `hub notify` from an outside producer keeps its rule: the Hub's most
-// recent personal agent, or the one --personal names, whoever owns the
-// Hub's Epics.
-func TestHubNotifyIgnoresTheEpicsOwner(t *testing.T) {
-	e, _, hub, _ := ownerWorld(t, "claude-09")
-	for _, c := range []struct {
-		r    NotifyRequest
-		want core.Handle
-	}{
-		{NotifyRequest{Ref: "inbox:1", EventID: "ev-hub", Hub: hub}, "claude-05"},
-		{NotifyRequest{Ref: "timer:1", EventID: "ev-any"}, "claude-05"},
-		{NotifyRequest{Ref: "inbox:2", EventID: "ev-named", Hub: hub, Personal: "claude-09"}, "claude-09"},
-	} {
-		if res, err := notify(t, e, c.r); err != nil || res.Status != NotifyNotified || res.To != c.want {
-			t.Errorf("%+v: %+v %v, want %s", c.r, res, err, c.want)
 		}
 	}
 }

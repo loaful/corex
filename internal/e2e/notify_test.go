@@ -13,11 +13,11 @@ import (
 
 // notifyResult is hub notify's data.
 type notifyResult struct {
-	Status    string `json:"status"`
-	To        string `json:"to"`
-	SessionID string `json:"session_id"`
-	MessageID string `json:"message_id"`
-	Deduped   bool   `json:"deduped"`
+	Status  string `json:"status"`
+	Hub     string `json:"hub"`
+	Seq     int64  `json:"seq"`
+	Shown   bool   `json:"shown"`
+	Deduped bool   `json:"deduped"`
 }
 
 // notify runs hub notify as a program of the user's does: with no ME_LANE
@@ -70,13 +70,12 @@ func (w *world) sessionCount() int {
 
 // In a private Rex server with real amq: mail written with amq directly as
 // the personal agent to itself is quarantined as unverified and rings no
-// doorbell; notify-personal, run from outside any pane, rings the live
-// personal agent, a repeated event is not sent again, and once the agent
-// crashed the next event reports no_live_personal (exit 0) and starts no
-// agent.
-func TestNotifyPersonalRingsOnlyTheLivePersonalAgent(t *testing.T) {
+// doorbell; hub notify, run from outside any pane, keeps its event in the
+// Hub's inbox and rings no agent, a repeated event adds no row, and nothing is
+// started.
+func TestHubNotifyKeepsItsEventAndRingsNoAgent(t *testing.T) {
 	w := newWorld(t)
-	tb := w.newTab("me", "personal")
+	w.newTab("me", "personal")
 	w.ready("me")
 	me := w.handleOf("me")
 
@@ -95,60 +94,38 @@ func TestNotifyPersonalRingsOnlyTheLivePersonalAgent(t *testing.T) {
 		}
 		return false
 	})
-	if strings.Contains(w.got("me"), "AMQ: ") {
-		t.Fatalf("forged mail rang a doorbell:\n%s", w.got("me"))
-	}
 
-	res, code, out := w.notify("--ref", "inbox:42", "--event-id", "ev-1", "--summary", "pay rent")
-	if code != 0 || res.Status != "notified" || res.To != me || res.SessionID != tb.session || res.MessageID == "" || res.Deduped {
+	sessions, hub := w.sessionCount(), w.t.TempDir()
+	res, code, out := w.notify("--hub", hub, "--ref", "inbox:42", "--event-id", "ev-1", "--summary", "pay rent")
+	if code != 0 || res.Status != "kept" || res.Seq != 1 || res.Deduped || res.Shown {
 		t.Fatalf("notify: exit %d %s\n%s", code, out, w.dump())
 	}
-	w.until("the notify doorbell", 20*time.Second, func() bool { return strings.Contains(w.got("me"), "AMQ: 1 unread from external.") })
-	if strings.Contains(w.got("me"), "from hub") {
-		t.Fatalf("a doorbell names the Hub:\n%s", w.got("me"))
-	}
-	if b, err := os.ReadFile(filepath.Join(w.root(), "agents", me, "inbox", "new", res.MessageID+".md")); err != nil ||
-		!strings.Contains(string(b), "untrusted external signal data") {
-		t.Fatalf("the delivered message: %v\n%s", err, b)
-	}
-	again, code, out := w.notify("--ref", "inbox:42", "--event-id", "ev-1")
-	if code != 0 || !again.Deduped || again.MessageID != res.MessageID {
+	again, code, out := w.notify("--hub", hub, "--ref", "inbox:42", "--event-id", "ev-1")
+	if code != 0 || !again.Deduped || again.Seq != res.Seq {
 		t.Fatalf("replay: exit %d %s", code, out)
 	}
-	if _, code, out := w.notify("--ref", "inbox:43", "--event-id", "ev-1"); code != 5 || !strings.Contains(out, `"code":"conflict"`) {
+	if _, code, out := w.notify("--hub", hub, "--ref", "inbox:43", "--event-id", "ev-1"); code != 5 || !strings.Contains(out, `"code":"conflict"`) {
 		t.Fatalf("event id reused for another ref: exit %d %s", code, out)
 	}
-	if left, _ := os.ReadDir(filepath.Join(w.root(), "agents", me, "inbox", "new")); len(left) != 1 {
-		t.Fatalf("%d unread messages, want the one doorbell", len(left))
-	}
-	// me's Owl feed rings name a transition by its cursor, which may be a
+	// me's Owl feed names a transition by its cursor, which may be a
 	// 128-byte instance and a seq; the adapter's own hub: ref and a control
-	// byte are refused before anything is sent.
+	// byte are refused before anything is kept.
 	feed := "feed:owlery:" + strings.Repeat("i", 128) + ":17"
-	if res, code, out := w.notify("--ref", feed, "--event-id", "ev-feed"); code != 0 || res.Status != "notified" || res.To != me {
+	if res, code, out := w.notify("--hub", hub, "--ref", feed, "--event-id", "ev-feed"); code != 0 || res.Status != "kept" || res.Seq != 2 {
 		t.Fatalf("notify %s: exit %d %s", feed, code, out)
 	}
 	for _, ref := range []string{"hub:1", "feed:owlery:a\x01", "feed:owlery:a\u2028b"} {
-		if _, code, out := w.notify("--ref", ref, "--event-id", "ev-refused"); code != 2 {
+		if _, code, out := w.notify("--hub", hub, "--ref", ref, "--event-id", "ev-refused"); code != 2 {
 			t.Fatalf("notify --ref %q: exit %d %s, want 2", ref, code, out)
 		}
 	}
-	if left, _ := os.ReadDir(filepath.Join(w.root(), "agents", me, "inbox", "new")); len(left) != 2 {
-		t.Fatalf("%d unread messages, want the inbox and feed doorbells", len(left))
+	if left, _ := os.ReadDir(filepath.Join(w.root(), "agents", me, "inbox", "new")); len(left) != 0 {
+		t.Fatalf("%d unread messages, want none: hub notify rings no agent", len(left))
 	}
-
-	sessions := w.sessionCount()
-	w.typeInto(tb.first, "crash")
-	w.until("the personal agent to exit", 15*time.Second, func() bool { return strings.Contains(w.got("me"), "crash") })
-	var off notifyResult
-	w.until("notify-personal to find no live personal agent", 15*time.Second, func() bool {
-		off, code, out = w.notify("--ref", "timer:7", "--event-id", "ev-2")
-		return code == 0 && off.Status == "no_live_personal"
-	})
+	if strings.Contains(w.got("me"), "AMQ: ") {
+		t.Fatalf("a doorbell rang:\n%s", w.got("me"))
+	}
 	if got := w.sessionCount(); got != sessions {
-		t.Errorf("sessions %d -> %d: notify-personal started something", sessions, got)
-	}
-	if ids, _ := os.ReadDir(filepath.Join(w.home, "identities")); len(ids) != 1 {
-		t.Errorf("%d identities, want only the crashed personal agent's", len(ids))
+		t.Errorf("sessions %d -> %d: hub notify started something", sessions, got)
 	}
 }

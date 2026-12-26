@@ -47,14 +47,18 @@ import (
 //     until an owner hears it or its Epic closes. An entry nobody heard when
 //     its Epic closes is shown, if it never was, and rings nobody.
 //
-// Every ring runs under LockNotify, which hub notify holds too: no new
-// lock order.
+// An entry of no Epic (hub notify's) has no owner to ring: it is shown, and
+// that is all it needs.
+//
+// Every ring and every notice runs under LockNotify.
 
 // Ring outcomes (ringOutcome.Status).
 const (
 	ringDelivered  = "delivered"
 	ringSilent     = "silent"
 	ringSuppressed = "suppressed"
+	// ringShown: an entry of no Epic, shown on the desktop, all it needs.
+	ringShown = "shown"
 	// ringWaiting: nobody has heard the entry, and nobody can now.
 	ringWaiting = "waiting"
 	// ringFailed: a clean negative; a retry posts again.
@@ -74,7 +78,7 @@ type ringOutcome struct {
 
 // settled reports whether the entry needs nothing more.
 func (o ringOutcome) settled() bool {
-	return o.Status == ringDelivered || o.Status == ringSilent || o.Status == ringSuppressed
+	return o.Status == ringDelivered || o.Status == ringSilent || o.Status == ringSuppressed || o.Status == ringShown
 }
 
 // ringHub rings the owner of x's Epic for x, an entry of its Hub's inbox,
@@ -157,6 +161,12 @@ func (e Env) carryRing(ctx context.Context, x store.HubInboxEntry, r store.HubRi
 		return ringOutcome{Status: ringSuppressed, Shown: !r.ShownAt.IsZero()}, nil
 	}
 	waiting := ringOutcome{Status: ringWaiting}
+	if x.Epic == "" {
+		if shown, err := e.showEntry(ctx, x, &r, noticeEvent); err != nil || !shown {
+			return waiting, err
+		}
+		return ringOutcome{Status: ringShown, Shown: true}, nil
+	}
 	unresolved := map[int]error{} // by index in r.Sends
 	for i, s := range r.Sends {
 		if s.MessageID != "" || s.Clean {
@@ -519,16 +529,33 @@ func (e Env) epicStateOf(session string) (epicState, error) {
 	return epicOpen, nil
 }
 
-// sweepHub carries on every entry of hub's inbox that nobody has heard yet:
-// those after its ring store's settled seq, and those listed as waiting
-// before it. tracker (nil for one pass) spaces its retries. A hand-back
-// stored without its row gets the row first. The settled seq then passes
-// every entry read, since each is settled or listed: none holds back the
-// next.
+// sweepHub carries on every entry of hub's inbox that nobody has heard yet,
+// the notices of its directory included (noticeHub). A hand-back stored
+// without its row gets the row first. tracker (nil for one pass) spaces its
+// retries.
 func (e Env) sweepHub(ctx context.Context, hub core.HubKey, tracker *attentionRingTracker) error {
 	if hub == "" {
 		return nil
 	}
+	e.backfillHandBacks(ctx, hub, tracker)
+	active := map[string]struct{}{}
+	err := e.sweepRings(ctx, hub, tracker, active)
+	notices := noticeHub(hub.Dir())
+	if _, ok, nerr := e.Store.HubRingMeta(notices); nerr != nil || ok {
+		if nerr == nil {
+			nerr = e.sweepRings(ctx, notices, tracker, active)
+		}
+		err = errors.Join(err, nerr)
+	}
+	tracker.prune(active)
+	return err
+}
+
+// sweepRings is sweepHub for the ring store of hub: the entries after its
+// settled seq, and those listed as waiting before it. The settled seq then
+// passes every entry read, since each is settled or listed: none holds back
+// the next. active collects the dedupe keys of those that ring.
+func (e Env) sweepRings(ctx context.Context, hub core.HubKey, tracker *attentionRingTracker, active map[string]struct{}) error {
 	m, ok, err := e.Store.HubRingMeta(hub)
 	if err != nil {
 		return err
@@ -538,7 +565,6 @@ func (e Env) sweepHub(ctx context.Context, hub core.HubKey, tracker *attentionRi
 			return err
 		}
 	}
-	e.backfillHandBacks(ctx, hub, tracker)
 	waits, err := e.Store.HubWaits(hub)
 	if err != nil {
 		return err
@@ -551,7 +577,6 @@ func (e Env) sweepHub(ctx context.Context, hub core.HubKey, tracker *attentionRi
 	if err != nil {
 		return err
 	}
-	active := map[string]struct{}{}
 	settled, passing := m.From(), true
 	for _, x := range entries {
 		_, listed := slices.BinarySearch(waits, x.Seq)
@@ -568,7 +593,6 @@ func (e Env) sweepHub(ctx context.Context, hub core.HubKey, tracker *attentionRi
 			settled = x.Seq
 		}
 	}
-	tracker.prune(active)
 	if settled <= m.SettledThrough {
 		return nil
 	}

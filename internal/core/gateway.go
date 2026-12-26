@@ -92,9 +92,9 @@ type OpKind string
 const (
 	OpSend  OpKind = "send"
 	OpReply OpKind = "reply"
-	// OpNotify is hub notify's doorbell: the adapter mails a Personal
-	// agent in its own name for an outside producer (an Inbox or Timer
-	// entry).
+	// OpNotify is the Hub's ring: the adapter mails the Personal agent that
+	// owns an Epic in its own name for an entry of the Hub's inbox. (Up to
+	// v1.7.0 also hub notify's, for an outside producer.)
 	OpNotify OpKind = "notify"
 	// OpOperatorRelay carries the Operator's message (`hub send`, `hub
 	// reply`) to an Epic's lead as a control directive: the adapter mails the

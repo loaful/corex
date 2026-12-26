@@ -222,7 +222,11 @@ func inboxText(p app.HubInboxPage) func(io.Writer) error {
 			if i > 0 {
 				fmt.Fprintln(w)
 			}
-			fmt.Fprintf(w, "#%d  %s  %s  %s  by %s\n", e.Seq, when(e.At), inboxKind(e), cell(e.Epic, 64), cell(string(e.By), 40))
+			fmt.Fprintf(w, "#%d  %s  %s", e.Seq, when(e.At), inboxKind(e))
+			if e.Epic != "" { // a notice is of no Epic and by no agent
+				fmt.Fprintf(w, "  %s  by %s", cell(e.Epic, 64), cell(string(e.By), 40))
+			}
+			fmt.Fprintln(w)
 			if e.Subject != "" {
 				fmt.Fprintf(w, "  subject: %s\n", cell(e.Subject, 160))
 			}

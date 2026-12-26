@@ -37,13 +37,12 @@ func occupy(t *testing.T, e Env, h core.Handle) {
 		e.Store.PutCodexErrorTold(h, store.CodexErrorTold{By: "test", Row: "7", At: at, Digest: "d"}),
 		e.Store.PutTurn(h, store.TurnRecord{Seq: 1, Phase: core.TurnIdle, At: at}),
 		e.Store.AddWindowNote(h, "claude-02 joined your window"),
-		e.Store.TouchActivity(h, at),
 	} {
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	if left := occupantFiles(t, e, h); len(left) < 10 {
+	if left := occupantFiles(t, e, h); len(left) < 9 {
 		t.Fatalf("setup: the occupant's state is %v", left)
 	}
 }
@@ -86,8 +85,8 @@ func departedLongAgo(h core.Handle, reason string, unfinished bool) seed {
 
 // Collection forgets a handle past its reservation with every trace of its
 // occupant, so a new agent given the handle hears none of the old one's
-// window notes and is not taken for the one the user spoke to last.
-func TestAReusedHandleGetsNoOldNotesOrActivity(t *testing.T) {
+// window notes.
+func TestAReusedHandleGetsNoOldNotes(t *testing.T) {
 	e := realAmqEnv(t, &fakeTerm{state: "idle", windows: map[string]string{}})
 	ctx := context.Background()
 	add(t, e, departedLongAgo("codex-05", store.DepartSessionEnd, false))
@@ -104,9 +103,6 @@ func TestAReusedHandleGetsNoOldNotesOrActivity(t *testing.T) {
 	add(t, e, seed{Handle: "codex-05", Kind: core.Codex, Server: fakeServer, BlockID: "block:new", SessionID: "session:t", WindowID: "window:2", AdoptedAt: time.Now()})
 	if notes, err := e.Store.TakeWindowNotes("codex-05"); err != nil || len(notes) != 0 {
 		t.Fatalf("the new agent of codex-05 got the old one's notes: %q %v", notes, err)
-	}
-	if at, ok, err := e.Store.ActivityAt("codex-05"); err != nil || ok {
-		t.Fatalf("the new agent of codex-05 has the old one's activity (%v at %v): %v", ok, at, err)
 	}
 }
 

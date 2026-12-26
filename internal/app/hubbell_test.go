@@ -43,6 +43,7 @@ var bellTable = []bellRow{
 	{store.InboxAmendment, "am-1 void", "void", false, true},
 	{store.InboxAmendment, "am-1 dropped", "dropped", false, true},
 	{store.InboxOperator, "", "", false, true},
+	{store.InboxNotice, "inbox:42", "", true, true},
 	// Older versions' rows and anything unnamed stay silent, reported.
 	{"narrator", "", "", false, false},
 	{"reply", "", "", false, false},

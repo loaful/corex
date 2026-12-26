@@ -33,8 +33,8 @@ var (
 // NotifySource is the principal behind a system notify (OpNotify), as the
 // adapter records it in the message's provenance when it posts: an Epic of
 // the reader's Hub wrote its Hub inbox (the Hub's ring), an Operator outside
-// Rex proposed an amendment (that ring), or an outside producer called
-// `hub notify`. It is written only by the adapter, read only by
+// Rex proposed an amendment (that ring), or, in mail of up to v1.7.0, an
+// outside producer called `hub notify`. It is written only by the adapter, read only by
 // ClassifySender, never taken from a header, ref, label, or body, and grants
 // nothing. "" (a record from before it existed) renders corex.
 type NotifySource string

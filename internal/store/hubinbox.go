@@ -42,6 +42,7 @@ const (
 	InboxOperator  = "operator"  // the Operator's message to an Epic's lead
 	InboxAttention = "attention" // a wait on the user, or the lead's departure
 	InboxAmendment = "amendment" // an amendment proposed, approved, dropped, or void
+	InboxNotice    = "notice"    // an event of a program of the user's (hub notify), of no Epic
 )
 
 // DeliveryState is what became of an inbox entry kept before its amq
@@ -62,10 +63,13 @@ const (
 // entries from 1; DedupeKey names the event, so writing it again (a retry
 // after a failure part way) appends nothing.
 type HubInboxEntry struct {
-	Schema int         `json:"schema"`
-	Seq    int64       `json:"seq"`
-	At     time.Time   `json:"at"`
-	Epic   string      `json:"epic"`
+	Schema int       `json:"schema"`
+	Seq    int64     `json:"seq"`
+	At     time.Time `json:"at"`
+	// Epic is the session of the Epic the entry is of; "" for a notice.
+	Epic string `json:"epic"`
+	// HubKey names the Hub, its Rex server included; a notice's names no
+	// server, since the program that made it may run where none is known.
 	HubKey core.HubKey `json:"hub_key,omitempty"`
 	Kind   string      `json:"kind"`
 	// MsgID is the amq message the entry is, when it is one; Thread its
@@ -128,8 +132,8 @@ func (p Paths) HubInboxPath(dir string) string {
 // false. A new entry gets the next Seq, the schema, and its time (e.At,
 // else now). The inbox lock is held for the file I/O alone.
 func (s Store) AppendHubInbox(ctx context.Context, dir string, e HubInboxEntry, now time.Time) (HubInboxEntry, bool, error) {
-	if dir == "" || e.DedupeKey == "" || e.Epic == "" || e.Kind == "" {
-		return e, false, errors.New("a Hub inbox entry needs its Hub, Epic, kind, and dedupe key")
+	if dir == "" || e.DedupeKey == "" || (e.Epic == "") != (e.Kind == InboxNotice) || e.Kind == "" {
+		return e, false, errors.New("a Hub inbox entry needs its Hub, kind, dedupe key, and, but for a notice, its Epic")
 	}
 	base := s.P.hubInboxDir(dir)
 	if err := os.MkdirAll(base, 0o700); err != nil {
