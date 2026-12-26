@@ -35,6 +35,8 @@ const (
 	finishIn = 60 * time.Second
 	// frameMax bounds one protocol message.
 	frameMax = 8 << 20
+	// explainMax bounds the reason of a failure as the client is told it.
+	explainMax = 600
 )
 
 // JSON-RPC and ACP error codes the SDK makes no error for.
@@ -369,14 +371,20 @@ func rpcError(err error) *sdk.RequestError {
 	return &sdk.RequestError{Code: code, Message: explain(err), Data: data}
 }
 
-// explain is err and its hint in one line.
+// explain is err and its hint in one line. A long one loses its middle: a
+// failed command is quoted there whole, with what it was for before it and
+// why it failed after it.
 func explain(err error) string {
 	f := app.Classify(err)
 	msg := f.Message
 	if f.Hint != "" {
 		msg += " (" + f.Hint + ")"
 	}
-	return cmp.Or(oneLine(msg), string(f.Code), "unknown error")
+	msg = oneLine(msg)
+	if r := []rune(msg); len(r) > explainMax {
+		msg = string(r[:explainMax/3]) + " … " + string(r[len(r)-explainMax*2/3:])
+	}
+	return cmp.Or(msg, string(f.Code), "unknown error")
 }
 
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }

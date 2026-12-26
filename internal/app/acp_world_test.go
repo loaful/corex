@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -81,6 +82,18 @@ func (w *ACPWorld) turn(block string, h core.Handle, state string) {
 		if err := w.e.Store.PutTurn(h, store.TurnRecord{Phase: core.TurnWorking, At: time.Now()}); err != nil {
 			w.t.Error(err)
 		}
+	}
+}
+
+// FailNextSession makes Rex refuse the next Epic's session once wait returns,
+// with an error as long as the command it quotes.
+func (w *ACPWorld) FailNextSession(wait func()) {
+	w.term.mu.Lock()
+	defer w.term.mu.Unlock()
+	w.term.creating = func() {
+		wait()
+		w.term.newSessionErr = errors.New("rex api call session.create " + strings.Repeat("x", 5000) + ": exit 1: Error: too many sessions")
+		w.term.creating = func() { w.term.newSessionErr = nil }
 	}
 }
 

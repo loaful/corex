@@ -573,6 +573,58 @@ func TestACPCancelWhileOpening(t *testing.T) {
 	}
 }
 
+// A request the client withdraws is still answered, once, however soon the
+// withdrawal follows it.
+func TestACPWithdrawnRequest(t *testing.T) {
+	w := app.NewACPWorld(t)
+	c := connect(t, w, true, nil)
+	for range 200 {
+		id := c.request("session/prompt", msg{"sessionId": "none", "prompt": text("x")})
+		c.notify("$/cancel_request", msg{"requestId": id})
+		if code := int(c.answered(id)["error"].(msg)["code"].(float64)); code != -32800 && code != -32002 {
+			t.Fatalf("answered %d", code)
+		}
+	}
+}
+
+// A cancel covers a message whose Epic could not be opened, too: the session
+// says cancelled, not that it failed.
+func TestACPCancelWhileOpeningFails(t *testing.T) {
+	w := app.NewACPWorld(t)
+	hold := make(chan struct{})
+	w.FailNextSession(func() { <-hold })
+	c := connect(t, w, true, nil)
+	session := c.newSession(w.Dir)
+	c.prompt(session, "Write the page.")
+	c.state("running")
+	c.notify("session/cancel", msg{"sessionId": session})
+	time.Sleep(20 * time.Millisecond)
+	close(hold)
+	c.state("idle/cancelled")
+	c.quiet("told of the failure", func(m msg) bool { u := update(m); return u != nil && u["sessionUpdate"] == "agent_message" })
+	c.prompt(session, "Write it again.")
+	c.state("running")
+	eventually(t, "the Epic opened", func() bool { rec, _ := w.Env().Store.ACPSession(session); return rec.Epic != "" })
+}
+
+// An Epic that could not be opened ends the turn with the reason, short
+// enough to read; the next prompt opens one.
+func TestACPOpenFails(t *testing.T) {
+	w := app.NewACPWorld(t)
+	w.FailNextSession(func() {})
+	c := connect(t, w, true, nil)
+	session := c.newSession(w.Dir)
+	c.prompt(session, "Write the page.")
+	c.state("running")
+	if _, s := c.said("agent_message"); !strings.Contains(s, "too many sessions") || !strings.Contains(s, "create the Epic's session") || len(s) > 1000 {
+		t.Errorf("told %q", s)
+	}
+	c.state("idle/error")
+	c.prompt(session, "Write it again.")
+	c.state("running")
+	eventually(t, "the Epic opened", func() bool { rec, _ := w.Env().Store.ACPSession(session); return rec.Epic != "" })
+}
+
 // Work that cannot be stopped is not called cancelled.
 func TestACPCancelThatFails(t *testing.T) {
 	w := app.NewACPWorld(t)

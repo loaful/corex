@@ -145,8 +145,8 @@ func (x *session) leave() bool {
 	return true
 }
 
-// serve handles o once its handler waits for the reply; one that never does
-// was turned away before it got here.
+// serve handles o once its handler waits for the reply. One the client
+// withdrew before that is answered so, should its handler still come.
 func (x *session) serve(o *op) {
 	select {
 	case <-o.claimed:
@@ -154,6 +154,7 @@ func (x *session) serve(o *op) {
 		select {
 		case <-o.claimed:
 		case <-o.ctx.Done():
+			o.reply <- reply{err: sdk.NewRequestCancelled(nil)}
 			return
 		case <-x.s.conn.Done():
 			return
@@ -389,10 +390,16 @@ func (x *session) cancel(o *op) {
 	x.advance()
 }
 
-// dropWaiting gives up the messages no delivery reached, once the running one
-// ended.
+// dropWaiting gives up the messages not taken to the Epic yet: those no
+// delivery reached, and the one of the running delivery should it fail.
 func (x *session) dropWaiting() error {
 	clear(x.answers)
+	var waited []string
+	for _, p := range x.rec.Prompts {
+		if p.State == store.ACPPromptWaiting {
+			waited = append(waited, p.ID)
+		}
+	}
 	for x.busy {
 		x.ended(<-x.delivered)
 	}
@@ -403,8 +410,9 @@ func (x *session) dropWaiting() error {
 	defer unlock()
 	if err := x.update(func(rec *store.ACPSession) error {
 		for i := range rec.Prompts {
-			if rec.Prompts[i].State == store.ACPPromptWaiting {
-				rec.Prompts[i].State = store.ACPPromptDropped
+			p := &rec.Prompts[i]
+			if p.State == store.ACPPromptWaiting || p.State == store.ACPPromptFailed && slices.Contains(waited, p.ID) {
+				p.State = store.ACPPromptDropped
 			}
 		}
 		return nil
