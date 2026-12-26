@@ -69,7 +69,8 @@ type Identity struct {
 	// Launched is set when the adapter launched the agent, and then Model and
 	// Effort are what it launched it on (its routing, carried to adoption as
 	// LaunchModelEnv and LaunchEffortEnv; empty for the CLI's default); a
-	// resume reuses them. An agent the user started has none.
+	// resume takes them when its transcript does not say what it last used.
+	// An agent the user started has none.
 	Launched bool   `json:"launched,omitempty"`
 	Model    string `json:"model,omitempty"`
 	Effort   string `json:"effort,omitempty"`
