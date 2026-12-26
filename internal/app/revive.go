@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/loaful/corex/internal/core"
@@ -335,7 +336,9 @@ const reviveCollectFor = 5 * time.Second
 // retired first (collect). That takes at most a quarter of the time ctx has
 // left. A waker it could not retire by then keeps no agent down: the lease is
 // released without it, and the departure stays unfinished, so that the
-// resumed agent's adoption or a later collection sees to the waker.
+// resumed agent's adoption or a later collection sees to the waker. An agent
+// Rex could not tell of within that time is asked about again; one it still
+// cannot tell of is an error, for a lease alone does not say its agent lives.
 func (e Env) releaseDead(ctx context.Context, key core.SessionKey) error {
 	limit := reviveCollectFor
 	if end, ok := ctx.Deadline(); ok {
@@ -343,8 +346,8 @@ func (e Env) releaseDead(ctx context.Context, key core.SessionKey) error {
 	}
 	cctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
-	_, err := e.collect(cctx, func(a agent) bool { return a.Server == key.Server && a.SessionID == key.SessionID })
-	if err == nil {
+	unseen, err := e.collect(cctx, func(a agent) bool { return a.Server == key.Server && a.SessionID == key.SessionID })
+	if err = errors.Join(unseen, err); err == nil {
 		return nil
 	}
 	fmt.Fprintf(Diagnostics, "collect the agents of %s before its revive: %v\n", key.SessionID, err)
@@ -356,7 +359,11 @@ func (e Env) releaseDead(ctx context.Context, key core.SessionKey) error {
 		if !rec.Live() || rec.Server != key.Server || rec.SessionID != key.SessionID {
 			continue
 		}
-		if why, gone := e.wouldPark(ctx, rec); gone {
+		why, gone, unseen := e.goneIn(ctx, rec)
+		if unseen != nil {
+			return fmt.Errorf("%s: Rex could not say whether it still runs: %w", rec.Handle, unseen)
+		}
+		if gone {
 			if _, _, err := e.releaseBound(ctx, rec, why); err != nil {
 				return fmt.Errorf("%s: %w", rec.Handle, err)
 			}
@@ -903,29 +910,33 @@ func (e Env) writeLauncher(dir string, cmd []string) (string, error) {
 }
 
 // awaitRevived waits, until timeout or ctx ends, for every resumed agent, and
-// each live one whose adoption had not finished, to be adopted as itself, and records how each startup ended.
+// each live one whose adoption had not finished, all at once, to be adopted as itself, and records how each startup ended.
 func (e Env) awaitRevived(ctx context.Context, timeout time.Duration, agents []ReviveAgent) {
 	if timeout <= 0 {
 		timeout = 90 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	var wg sync.WaitGroup
+	defer wg.Wait()
 	for i := range agents {
 		a := &agents[i]
 		if a.Status == ReviveReady || a.Action != ReviveResumedInPlace && a.Action != ReviveRespawned && a.Action != ReviveAlreadyLive {
 			continue
 		}
-		s, err := e.AwaitStartup(ctx, a.Block, a.Kind)
-		switch {
-		case err != nil:
-			a.Status, a.Note = string(core.StartupTimeout), joinNotes(a.Note, err.Error())
-		case s.Status == core.StartupAdopted && s.Handle == a.Handle:
-			a.Status = ReviveReady
-		case s.Status == core.StartupAdopted:
-			a.Status, a.Note = string(s.Status), joinNotes(a.Note, fmt.Sprintf("the block was adopted as %s, not %s", s.Handle, a.Handle))
-		default:
-			a.Status, a.Note = string(s.Status), joinNotes(a.Note, s.Note)
-		}
+		wg.Go(func() {
+			s, err := e.AwaitStartup(ctx, a.Block, a.Kind)
+			switch {
+			case err != nil:
+				a.Status, a.Note = string(core.StartupTimeout), joinNotes(a.Note, err.Error())
+			case s.Status == core.StartupAdopted && s.Handle == a.Handle:
+				a.Status = ReviveReady
+			case s.Status == core.StartupAdopted:
+				a.Status, a.Note = string(s.Status), joinNotes(a.Note, fmt.Sprintf("the block was adopted as %s, not %s", s.Handle, a.Handle))
+			default:
+				a.Status, a.Note = string(s.Status), joinNotes(a.Note, s.Note)
+			}
+		})
 	}
 }
 

@@ -960,6 +960,46 @@ func (q stuckRetire) RetireHandle(ctx context.Context, root, handle string) (boo
 	return false, fmt.Errorf("amq wake retire --me %s: %w", handle, ctx.Err())
 }
 
+// boundRex is a Rex that answers nothing once the caller's time is up, and
+// lets the first look at the block slow take all of it.
+type boundRex struct {
+	Terminal
+	slow string
+	once *sync.Once
+}
+
+func (r boundRex) Whoami(ctx context.Context) (rex.Server, error) {
+	if err := ctx.Err(); err != nil {
+		return rex.Server{}, err
+	}
+	return r.Terminal.Whoami(ctx)
+}
+
+func (r boundRex) Foreground(ctx context.Context, block string) (rex.Process, bool, error) {
+	if block == r.slow {
+		r.once.Do(func() { <-ctx.Done() })
+	}
+	if err := ctx.Err(); err != nil {
+		return rex.Process{}, false, err
+	}
+	return r.Terminal.Foreground(ctx, block)
+}
+
+// An agent Rex could not tell of while the dead were collected is asked about
+// again: its lease alone does not make it live.
+func TestReviveAsksAgainAboutAnAgentRexDidNotTellOf(t *testing.T) {
+	w := newReviveWorld(t)
+	w.e.Rex = boundRex{w.e.Rex, "block:o", new(sync.Once)}
+	w.e.RexOn = func(string) Terminal { return w.e.Rex }
+	res, err := w.revive(ReviveRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := byHandle(res)["pi-01"]; a.Action != ReviveResumedInPlace || a.Status != ReviveReady || len(w.writes("block:o")) != 1 {
+		t.Errorf("the dead lead: %+v\n%s", a, w.diag)
+	}
+}
+
 // A waker amq cannot retire keeps the Epic down no more, within the time the
 // command has: the others come back, and its own agent is resumed too. That
 // one cannot finish its adoption, so neither this revive nor a retry, which
@@ -967,10 +1007,12 @@ func (q stuckRetire) RetireHandle(ctx context.Context, root, handle string) (boo
 func TestReviveGoesOnPastAWakerThatCannotBeRetired(t *testing.T) {
 	w := newReviveWorld(t)
 	w.e.AMQ = stuckRetire{w.e.AMQ, "pi-01"}
+	w.e.Rex = boundRex{Terminal: w.e.Rex}
+	w.e.RexOn = func(string) Terminal { return w.e.Rex }
 	delete(w.sids, "block:o")
 	hctx, stop := context.WithCancel(context.Background())
-	hooked := make(chan struct{})
-	t.Cleanup(func() { stop(); <-hooked })
+	var hooks sync.WaitGroup
+	t.Cleanup(func() { stop(); hooks.Wait() })
 	w.term.mu.Lock()
 	wrote := w.term.wrote
 	w.term.wrote = func(block, data string) {
@@ -978,11 +1020,10 @@ func TestReviveGoesOnPastAWakerThatCannotBeRetired(t *testing.T) {
 		if block != "block:o" {
 			return
 		}
-		go func() { // the lead's first hook, which waits on its waker
-			defer close(hooked)
+		hooks.Go(func() { // the lead's first hook, which waits on its waker
 			defer showing(w.term, block, 1)()
 			_, _ = asAgent(w.e, 1).Hook(hctx, EventSessionStart, core.Pi, Location{Block: block}, HookInput{SessionID: orchSID, AgentPID: 1})
-		}()
+		})
 	}
 	w.term.mu.Unlock()
 	revive := func(limit time.Duration) map[core.Handle]ReviveAgent {

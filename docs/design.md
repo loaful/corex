@@ -3497,7 +3497,9 @@ in their own blocks:
    return, so that gets at most `reviveCollectFor` (5 s) and a quarter of the
    command's time; a lease still held then is released without it, its
    departure left unfinished for the resumed agent's adoption or a later
-   collection to see to the waker (`releaseDead`). A dry run writes nothing
+   collection to see to the waker (`releaseDead`). An agent Rex could not tell
+   of in that time is asked about again, and one it still cannot tell of fails
+   the revive before anything is started. A dry run writes nothing
    and reads each such lease as the departure collection would record
    (`wouldPark`).
 3. Select (`reviveCandidate`). The session's lead (its `lead_role` and
