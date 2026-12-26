@@ -81,6 +81,7 @@ type fakeTerm struct {
 	sessionStarted  func(session string, blocks []string) // runs as NewSession returns: its agents' first hooks racing the caller
 	screens         map[string]string                     // block -> its VT screen, overriding the Codex box
 	writesTo        []string                              // "block<-data", every Write in order
+	pressed         func(block, key string)               // runs after each key of a SendKeys, with no lock held
 	wrote           func(block, data string)              // runs after a Write: a command typed into a shell starting an agent
 }
 
@@ -152,13 +153,19 @@ func (f *fakeTerm) Write(_ context.Context, block string, data string) error {
 	return nil
 }
 
-func (f *fakeTerm) SendKeys(_ context.Context, _ string, keys ...string) error {
+func (f *fakeTerm) SendKeys(_ context.Context, block string, keys ...string) error {
 	f.mu.Lock()
-	defer f.mu.Unlock()
+	pressed := f.pressed
 	f.keys = append(f.keys, keys...)
 	for _, k := range keys {
 		if k == "ctrl+u" {
 			f.box = ""
+		}
+	}
+	f.mu.Unlock()
+	if pressed != nil {
+		for _, k := range keys {
+			pressed(block, k)
 		}
 	}
 	return nil
@@ -310,6 +317,7 @@ var testTimings = appTimings{
 	pollEvery:    3 * time.Millisecond,
 	settleFor:    60 * time.Millisecond,
 	awaitEvery:   5 * time.Millisecond,
+	interruptFor: 60 * time.Millisecond,
 }
 
 // fixture builds an Env around term with codex adopted in block:a and the

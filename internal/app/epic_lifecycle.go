@@ -71,6 +71,7 @@ type openIdentity struct {
 	// GoalSHA256 is the digest of a contract piped in (--goal -), which has
 	// no path; omitted otherwise.
 	GoalSHA256 string `json:"goal_sha256,omitempty"`
+	OpenedBy   string `json:"opened_by,omitempty"`
 }
 
 // closeIdentity is what makes two `epic close --op-id` requests the same
@@ -206,6 +207,9 @@ func (e Env) reconcileOpen(ctx context.Context, o opener, op store.EpicOpRecord,
 	var errs []error
 	if err := e.ensureEpicPolicy(op, seed.Crew, o.op.By()); err != nil {
 		errs = append(errs, fmt.Errorf("record the Epic policy: %w", err))
+	}
+	if err := e.putOrigin(o, op.SessionID); err != nil {
+		errs = append(errs, fmt.Errorf("record what opened the Epic: %w", err))
 	}
 	if seed.Crew != "" {
 		if err := e.ensureSessionCrew(ctx, op.SessionID, seed.Crew, o.op.By()); err != nil {

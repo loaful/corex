@@ -174,10 +174,11 @@ type Reason struct {
 }
 
 // reasonWords says each reason in plain words. A reason missing here is told
-// as unknown; TestEveryDeferralHasWords holds it to the codes the injector
-// can emit.
+// as unknown; TestEveryDeferralIsExplainedInItsAlert holds it to the codes
+// the injector can emit.
 var reasonWords = map[Reason]string{
 	{Code: CodeAgentWorking}:                                  "The agent was working; its own hooks tell it of mail during a turn.",
+	{Code: CodeEpicStopped}:                                   "The user had stopped the Epic; its agents' mail waits until its lead is written to again.",
 	{Code: CodeWorkingUnconfirmed}:                            "Its status says it is working, but no hook record shows a turn, so corex cannot tell a real turn from a status left behind.",
 	{Code: CodeBoxNotFound}:                                   "No input box was on its screen, so nothing could be typed.",
 	{Code: CodeDraftInBox}:                                    "Its input box holds unsent text that is not corex's, and corex never types over it.",

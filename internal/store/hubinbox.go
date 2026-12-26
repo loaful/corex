@@ -80,6 +80,9 @@ type HubInboxEntry struct {
 	// Digest is a handback entry's report digest.
 	Digest string `json:"digest,omitempty"`
 	Body   string `json:"body,omitempty"`
+	// Choices are the answers a lead's question offers, which Body numbers
+	// from 1; none for a question with no choices and every other entry.
+	Choices []string `json:"choices,omitempty"`
 	// InReplyTo is the Seq of the entry this one answers, 0 for none.
 	InReplyTo int64 `json:"in_reply_to,omitempty"`
 	// AmendID and AmendState are an amendment entry's am-N and the state it

@@ -80,8 +80,9 @@ const (
 
 // Suppression reasons (HubRing.Suppressed).
 const (
-	RingOwnProposal = "own_proposal"
-	RingEpicClosed  = "epic_closed"
+	RingOwnProposal  = "own_proposal"
+	RingEpicClosed   = "epic_closed"
+	RingClientDriven = "client_driven"
 )
 
 // HubRing is the ring of one Hub inbox entry: suppressed with a reason, or

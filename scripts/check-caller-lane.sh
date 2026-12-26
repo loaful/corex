@@ -10,7 +10,8 @@
 #   2. Who passes the gate for every other command of the Operator's.
 #   3. A run in the delegated lane (ME_LANE) with no agent on record is refused
 #      a read, a send, and a hub notify, and changes no file.
-#   4. Grant revisions the build before the one gate approved, through each of
+#   4. Who `corex acp` serves, with and without --dangerously-skip-permissions.
+#   5. Grant revisions the build before the one gate approved, through each of
 #      its three routes, still verify; and that build reads a chain the new one
 #      extended, so the old binary can be put back.
 #
@@ -39,6 +40,7 @@ fail() {
 # WHO is what runs above it: "user" for nothing; the name of a harness no hook
 # adopted, a stand-in binary of that name; or the handle of a recorded agent,
 # whose lease names the shell that then runs corex, in that agent's pane.
+# What $asks prints, when it is set, is the command's stdin.
 corex_as() {
 	local who=$1 vars=() run=()
 	shift
@@ -57,8 +59,42 @@ corex_as() {
 	*) run=("$dir/bin/$who") ;;
 	esac
 	code=0
-	out=$(${run[@]+"${run[@]}"} env -i HOME="$dir/home" PATH=/usr/bin:/bin XDG_CONFIG_HOME="$dir/home/.config" COREX_HOME="$dir/state" \
-		COREX_REX="$dir/rex" COREX_AMQ="$dir/amq" ME_HUB="$dir/hub" ${vars[@]+"${vars[@]}"} "$corex" "$@" </dev/null 2>&1) || code=$?
+	out=$(${asks:-:} | ${run[@]+"${run[@]}"} env -i HOME="$dir/home" PATH=/usr/bin:/bin XDG_CONFIG_HOME="$dir/home/.config" COREX_HOME="$dir/state" \
+		COREX_REX="$dir/rex" COREX_AMQ="$dir/amq" ME_HUB="$dir/hub" ${vars[@]+"${vars[@]}"} "$corex" "$@" 2>&1) || code=$?
+}
+
+# shellcheck disable=SC2329 # corex_as runs it, as $asks
+# An ACP client that lists its sessions once initialize was answered.
+lists() {
+	echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":2,"capabilities":{},"info":{"name":"check","version":"0"}}}'
+	sleep 0.7
+	echo '{"jsonrpc":"2.0","id":2,"method":"session/list","params":{}}'
+	sleep 0.3
+}
+
+# serves WANT LABEL WHO [NAME=VALUE...] -- [FLAG]: corex acp started by WHO
+# answers a client's session/list when WANT is "served", and otherwise refuses
+# it for the reason WANT; initialize is answered either way.
+serves() {
+	local want=$1 label=$2 as=() asks=lists answer
+	shift 2
+	while [ "$1" != -- ]; do
+		as+=("$1")
+		shift
+	done
+	shift
+	corex_as "${as[@]}" -- acp "$@"
+	answer=$(grep '"id":2' <<<"$out" || true)
+	label="$label: acp ${*:-without the flag}"
+	if [ "$code" != 0 ] || [[ $out != *'"protocolVersion":2'* ]]; then
+		fail "acp answers initialize: $label: exit $code: $out"
+	elif [ "$want" = served ] && [[ $answer == *'"result":{"sessions":[]'* ]]; then
+		ok "served: $label"
+	elif [ "$want" != served ] && [[ $answer == *'"code":"guard_denied"'* && $answer == *"\"reason\":\"$want\""* ]]; then
+		ok "refused ($want): $label"
+	else
+		fail "$want: $label: $out"
+	fi
 }
 
 # refused LABEL REASON: the last corex_as was refused by the guard.
@@ -231,6 +267,27 @@ orphaned() {
 	ordinary claude-01 passed "a personal agent"
 	ordinary codex-02 passed "a standalone agent"
 	ordinary agy passed "an unrecorded agy"
+
+	echo "== who corex acp serves"
+	local flag=--dangerously-skip-permissions
+	for h in user claude-01 codex-02 agy; do
+		serves served "$h" $h --
+		serves served "$h" $h -- $flag
+	done
+	for h in user agy codex-02; do
+		serves delegated "$h with ME_LANE" $h ME_LANE=delegated --
+		serves served "$h with ME_LANE" $h ME_LANE=delegated -- $flag
+	done
+	for flags in "" $flag; do
+		# shellcheck disable=SC2086
+		{
+			serves delegated "a personal agent recorded delegated" claude-04 -- $flags
+			serves operator_only "an Epic's lead" claude-05 -- $flags
+			serves operator_only "an Epic's reviewer" codex-06 -- $flags
+			serves operator_only "a claude -p in the lead's pane" claude CLAUDE_CODE_SESSION_ID=nested REX_BLOCK=block:claude-05 -- $flags
+		}
+	done
+
 	files >"$dir/before"
 	reason=delegated
 	ordinary claude-04 refused "a personal agent recorded delegated"

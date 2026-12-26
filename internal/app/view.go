@@ -59,6 +59,9 @@ type SessionView struct {
 	// Lifecycle is the Epic's recorded lifecycle (store.EpicLifecycle), as
 	// read.
 	Lifecycle *store.EpicLifecycle `json:"lifecycle,omitempty"`
+	// OpenedBy is the program that opened the Epic (store.EpicOrigin), ""
+	// for one of the Operator's own command.
+	OpenedBy string `json:"opened_by,omitempty"`
 	// GoalPath is the goal contract the Epic's lead runs and GrantPath its
 	// notarized grant, both of the grant's head revision GrantRevision
 	// (grant.md and the opening contract until an amendment is approved);
@@ -281,6 +284,10 @@ func (e Env) withStored(id string, b json.RawMessage) (json.RawMessage, error) {
 	if err != nil {
 		return nil, err
 	}
+	o, _, err := e.Store.EpicOrigin(id)
+	if err != nil {
+		return nil, err
+	}
 	var v SessionView
 	if err := json.Unmarshal(b, &v); err != nil {
 		return nil, fmt.Errorf("decode the view of %s: %w", id, err)
@@ -297,6 +304,7 @@ func (e Env) withStored(id string, b json.RawMessage) (json.RawMessage, error) {
 			v.Members[i].Live, v.Members[i].DepartedAt, v.Members[i].DepartReason, v.Members[i].Attention = false, r.departedAt(), r.departReason(), nil
 		}
 	}
+	v.OpenedBy = o.OpenedBy
 	if hasHB {
 		v.HandBack = &hb
 	}

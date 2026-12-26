@@ -25,27 +25,28 @@ const (
 
 // hubBell is the ring policy of an entry of kind, subject, and amendState:
 //
-//   - every hand-back, and every attention row but guard_denied, rings (the
-//     refused command already returned its hint in-band, and the agent's
-//     next move, a flare or a blocked hand-back, rings);
+//   - every hand-back, and every attention row but guard_denied and
+//     epic_stopped, rings (the refused command already returned its hint
+//     in-band, and the agent's next move, a flare or a blocked hand-back,
+//     rings; a stop is the Operator's own);
 //   - an amendment rings while proposed; approved, void, and dropped stay
 //     silent (the lead hears an approval as an Operator relay);
 //   - the Operator's own messages (hub send, hub reply) stay silent.
 //
 // known is false for a kind, subject, or state it does not name (an older
 // version's narrator or reply rows, a lead_flag_ of no AttentionReasons
-// reason): those stay silent, and the caller reports them. Whether a
-// proposal is a personal agent's own, which no field of the entry says, is
-// ownProposal's.
+// reason): those stay silent, and the caller reports them. What no field of
+// the entry says (a proposal is a personal agent's own, the Epic is a
+// client's) is ringSuppression's.
 func hubBell(kind, subject, amendState string) (b bell, known bool) {
 	switch kind {
 	case store.InboxHandBack:
 		return bellRing, true
 	case store.InboxAttention:
 		switch subject {
-		case attentionWaiting, attentionLeadLeft, attentionStopThrash, attentionLeadStalled, attentionLeadError, attentionLeadLimit, attentionWatcherStopped:
+		case attentionWaiting, attentionLeadLeft, attentionStopThrash, attentionLeadStalled, attentionLeadError, attentionLeadLimit, attentionWatcherStopped, attentionQuestion:
 			return bellRing, true
-		case attentionGuardDenied:
+		case attentionGuardDenied, attentionStopped:
 			return bellSilent, true
 		}
 		if reason, ok := strings.CutPrefix(subject, attentionLeadFlagPfx); ok && slices.Contains(AttentionReasons, reason) {
@@ -65,15 +66,37 @@ func hubBell(kind, subject, amendState string) (b bell, known bool) {
 }
 
 // rings reports whether x, an entry of a Hub's inbox, rings a personal agent
-// of the Hub: its kind's bell (hubBell), unless it records a personal
-// agent's own proposal (ownProposal). An entry of no kind the bell knows is
+// of the Hub: its kind's bell (hubBell), unless ringSuppression names why
+// not. An entry of no kind the bell knows is
 // reported, and stays silent.
 func (e Env) rings(x store.HubInboxEntry) bool {
 	b, known := hubBell(x.Kind, x.Subject, x.AmendState)
 	if !known {
 		fmt.Fprintf(Diagnostics, "inbox entry %d (%s %q) is of no kind the Hub's bell knows: it stays in the inbox, unrung\n", x.Seq, x.Kind, x.Subject)
 	}
-	return b == bellRing && !e.ownProposal(x)
+	return b == bellRing && e.ringSuppression(x) == ""
+}
+
+// ringSuppression is why x, whose kind rings, rings nobody (HubRing.Suppressed),
+// "" when it does ring: it is a personal agent's own proposal, or a hand-back
+// or attention row of an Epic a client program opened, whose user hears it
+// there. An amendment of such an Epic still rings, since no client approves one.
+func (e Env) ringSuppression(x store.HubInboxEntry) string {
+	if e.ownProposal(x) {
+		return store.RingOwnProposal
+	}
+	if x.Kind != store.InboxHandBack && x.Kind != store.InboxAttention {
+		return ""
+	}
+	_, driven, err := e.Store.EpicOrigin(x.Epic)
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "inbox entry %d: what opened %s: %v; it rings\n", x.Seq, x.Epic, err)
+		return ""
+	}
+	if driven {
+		return store.RingClientDriven
+	}
+	return ""
 }
 
 // ownProposal reports whether x, an amendment's proposed entry, records a
