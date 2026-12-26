@@ -103,7 +103,7 @@ type world struct {
 	// cwd is where the agents started next work; the world's directory at
 	// first.
 	cwd string
-	srv     *exec.Cmd // the Rex server this world runs; the only one it stops
+	srv *exec.Cmd // the Rex server this world runs; the only one it stops
 }
 
 // adapterBin is built once per test binary.
