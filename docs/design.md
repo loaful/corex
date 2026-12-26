@@ -3450,6 +3450,15 @@ version error. A client sees one agent; behind it a session is an Epic.
 | `session/resume` | the session as it is now, its conversation first with `replayFrom: start` |
 | EOF, a signal | stops no agent; prompts already accepted are still delivered, for up to 60 s |
 
+The first prompt gives the session its title, and the prompt that opens the
+Epic, the same one unless that failed, names the Epic and its Rex session
+(`title`): the prompt's first line that says something, without its Markdown marks (a
+heading's, a quote's, a list item's, emphasis, code, links) and cut to 60
+characters. A prompt of marks alone keeps them, so no name is empty. The lead
+is told the prompt as it was sent. The first prompt's open takes the title the
+session recorded, not one made again, because the name is part of what its op
+id names and a corex that made titles otherwise may have begun it.
+
 A turn is `running` from a prompt to the hand-back, whose text is the agent's
 last message, then `idle` with `end_turn`. A hand-back made before the lead
 read the latest message (`UnreadAt`, from amq's unread box and receipts) is
