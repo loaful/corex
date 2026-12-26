@@ -1115,9 +1115,11 @@ counts as another), that the summoner's PATH finds, and whose preflight
 passes (`app.Env.pickHarness`). The model and effort of that harness go on
 the command line as the CLI's flags (`core.Launch.Args`) and into the
 launch's environment (`COREX_MODEL`, `COREX_EFFORT`), which the
-adoption records on `store.Identity`; a resume reuses them after checking them
-again (`core.ParseLaunch`), and a record holding neither takes its role's
-routing. The result names the agent it reached, by `agent_session_id` (the
+adoption records on `store.Identity`. A resume, `agent summon`'s or a
+revive's, runs on the model and effort the conversation last used
+(`resumeLaunch`, `transcript.LastUsed`), and on the recorded ones when it
+cannot tell them, after checking either again (`core.ParseLaunch`); a record
+holding neither takes its role's routing. The result names the agent it reached, by `agent_session_id` (the
 session its handle runs as, or last ran as) and `cwd` (a launch's directory
 until its adoption records one; a start has no session until it is adopted),
 the `harness`, and each one `passed_over` with its reason; with none ready the summon
@@ -3500,11 +3502,24 @@ in their own blocks:
    `retired`, `session_end`, `epic_closed`, `replaced`, or `block_gone` stays
    down. An agent live on the current instance is left alone and reported
    `already_live`, `ready`, which makes a retry resume only what is still down.
+   Rex resumes Claude Code by itself after a restart, on the flags of its
+   launch. `resumedOnOthers` compares the settings last recorded before the
+   live process started with those of its command line and of its entries
+   since, and says in `note` when they differ, unless the user has switched it
+   since; nothing restarts it.
 4. Plan, per departed agent (`planReviveAgent`). Its latest conversation id
    (`Identity.Session()`) must look like one (`core.ValidateResumeSessionID`:
    letters, digits, dashes, never a leading `-`); its directory is its
-   recorded `cwd`, else its transcript's; its model and effort are re-parsed
-   (`resumeLaunch`) and its folder trust preflighted. The command is
+   recorded `cwd`, else its transcript's. Its model and effort are the last
+   its transcript records (`transcript.LastUsed`, read from the file's end):
+   Claude Code's `requestedModel` and `effort` on an assistant entry of the
+   main conversation that no skill made (`attributionSkill`) and that is not
+   `<synthetic>`, or Codex's `thread_settings_applied`. They must parse
+   (`core.ParseLaunch`), and the model must be of the family the role is
+   routed to on that harness (`core.Family`), which who reviews whom relies
+   on. Otherwise the pair recorded at its launch stands, and `note` says why;
+   Pi and Antigravity always take that. The permission mode a transcript
+   records is never read. Its folder trust is preflighted. The command is
    `resumeCommand` with `core.Launch.Args` placing the flags as `summon` does,
    the `COREX_MODEL`/`COREX_EFFORT` env adoption records, and
    `ME_LANE=delegated` (`launchDelegated`: for every agent but a personal
