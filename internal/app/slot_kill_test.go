@@ -75,7 +75,10 @@ func TestAKilledOpenLeavesNoSlotUnownedOrUnlisted(t *testing.T) {
 				shared := t.TempDir()
 				infoPath := filepath.Join(shared, "info.json")
 				cmd := exec.Command(self, "-test.run", "^TestKilledOpenChild$", "-test.count=1")
-				cmd.Env = append(os.Environ(), killPointEnv+"="+point, killInfoEnv+"="+infoPath, killOpEnv+"="+opID, "TMPDIR="+shared, "GORACE=atexit_sleep_ms=0")
+				// The killed child cleans nothing up: both the directories it can
+				// take a temporary one from are this test's (t.TempDir prefers
+				// GOTMPDIR, and the fixture trusts what lies under TMPDIR).
+				cmd.Env = append(os.Environ(), killPointEnv+"="+point, killInfoEnv+"="+infoPath, killOpEnv+"="+opID, "TMPDIR="+shared, "GOTMPDIR="+shared, "GORACE=atexit_sleep_ms=0")
 				out, err := cmd.CombinedOutput()
 				var ee *exec.ExitError
 				if !errors.As(err, &ee) || ee.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
