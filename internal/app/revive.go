@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/loaful/corex/internal/core"
@@ -64,15 +65,18 @@ type ReviveAgent struct {
 	Block          string      `json:"block"`
 	AgentSessionID string      `json:"agent_session_id"`
 	Cwd            string      `json:"cwd"`
-	// Model and Effort are what a resume launches it on, as it was
-	// launched (empty: the CLI's own default); empty for no resume.
+	// Model and Effort are what a resume launches it on, those it last used
+	// or else was launched on (resumeLaunch; empty: the CLI's own default);
+	// empty for no resume.
 	Model  string `json:"model,omitempty"`
 	Effort string `json:"effort,omitempty"`
 	Action string `json:"action"`
 	// Status is ReviveReady, how a resumed agent's startup ended
 	// (core.StartupStatus), or ReviveRefused; "" in a dry run.
 	Status string `json:"status,omitempty"`
-	// Reason says why an agent was refused; Note what its startup showed.
+	// Reason says why an agent was refused; Note what its startup showed, why
+	// it does not resume on the settings it last used, or, for one already
+	// live, that it was resumed on others (resumedOnOthers).
 	Reason string `json:"reason,omitempty"`
 	Note   string `json:"note,omitempty"`
 }
@@ -135,7 +139,7 @@ type reviveIdentity struct {
 // Rex no longer has. Stale leases are reconciled first (collect), so an
 // agent still live afterwards is left alone (already_live), and a retry
 // resumes only what is still down. Each one is resumed by its latest
-// conversation id, on what it was launched on, delegated as every Epic
+// conversation id, on the model and effort it last used, delegated as every Epic
 // agent is, in its own block when that block still holds an idle shell with
 // nothing typed on its prompt line; a lead whose block was
 // closed gets a tab of its own. It then waits, up to r.Timeout, for each to
@@ -208,7 +212,7 @@ func (e Env) ReviveEpic(ctx context.Context, getenv func(string) string, r Reviv
 	if !r.DryRun {
 		// Leases of agents that died with the server are released, as the
 		// session's watcher would, so what is still live afterwards is.
-		if _, err := on.collect(ctx, func(a agent) bool { return a.Server == key.Server && a.SessionID == key.SessionID }); err != nil {
+		if err := on.releaseDead(ctx, key); err != nil {
 			return res, fmt.Errorf("reconcile the Epic's leases: %w", err)
 		}
 	}
@@ -324,6 +328,50 @@ type revivePlan struct {
 	cmd []string
 }
 
+// reviveCollectFor bounds collection before a revive: amq's retire of a
+// waker may never return.
+const reviveCollectFor = 5 * time.Second
+
+// releaseDead releases the leases of key's agents that died, their wakers
+// retired first (collect). That takes at most a quarter of the time ctx has
+// left. A waker it could not retire by then keeps no agent down: the lease is
+// released without it, and the departure stays unfinished, so that the
+// resumed agent's adoption or a later collection sees to the waker. An agent
+// Rex could not tell of within that time is asked about again; one it still
+// cannot tell of is an error, for a lease alone does not say its agent lives.
+func (e Env) releaseDead(ctx context.Context, key core.SessionKey) error {
+	limit := reviveCollectFor
+	if end, ok := ctx.Deadline(); ok {
+		limit = min(limit, time.Until(end)/4)
+	}
+	cctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	unseen, err := e.collect(cctx, func(a agent) bool { return a.Server == key.Server && a.SessionID == key.SessionID })
+	if err = errors.Join(unseen, err); err == nil {
+		return nil
+	}
+	fmt.Fprintf(Diagnostics, "collect the agents of %s before its revive: %v\n", key.SessionID, err)
+	recs, err := e.agents()
+	if err != nil {
+		return err
+	}
+	for _, rec := range recs {
+		if !rec.Live() || rec.Server != key.Server || rec.SessionID != key.SessionID {
+			continue
+		}
+		why, gone, unseen := e.goneIn(ctx, rec)
+		if unseen != nil {
+			return fmt.Errorf("%s: Rex could not say whether it still runs: %w", rec.Handle, unseen)
+		}
+		if gone {
+			if _, _, err := e.releaseBound(ctx, rec, why); err != nil {
+				return fmt.Errorf("%s: %w", rec.Handle, err)
+			}
+		}
+	}
+	return nil
+}
+
 // planRevive decides, for every agent recorded in key's session that the
 // revive covers, what it does, checking everything that can be checked
 // before a pane is touched. It reads Rex and the records only; by is who
@@ -364,7 +412,10 @@ func (e Env) planRevive(ctx context.Context, key core.SessionKey, by agent, stop
 		p := revivePlan{rec: rec, ReviveAgent: ReviveAgent{Handle: rec.Handle, Kind: rec.Kind, Role: rec.Role, Block: rec.BlockID, AgentSessionID: rec.Session(), Cwd: rec.Cwd}}
 		if rec.Live() {
 			delete(pending, rec.Handle)
-			p.Action, p.Status = ReviveAlreadyLive, ReviveReady
+			p.Action, p.Note = ReviveAlreadyLive, e.resumedOnOthers(ctx, rec)
+			if rec.Adopted() { // else its adoption goes on, and is waited for
+				p.Status = ReviveReady
+			}
 			plans = append(plans, p)
 			continue
 		}
@@ -592,11 +643,11 @@ func (e Env) planReviveAgent(ctx context.Context, key core.SessionKey, s Session
 	if p.Cwd == "" {
 		return fmt.Sprintf("%s cannot be resumed: its working directory is not recorded and its transcript does not name one", rec.Handle), nil
 	}
-	launch, err := e.resumeLaunch(p.Cwd, rec)
+	launch, note, err := e.resumeLaunch(ctx, p.Cwd, rec)
 	if err != nil {
 		return fmt.Sprintf("%s cannot be resumed on what it was launched on: %v", rec.Handle, err), nil
 	}
-	p.Model, p.Effort = launch.Model, launch.Effort
+	p.Model, p.Effort, p.Note = launch.Model, launch.Effort, note
 	if refusal, err := e.preflight(ctx, p.Cwd, rec.Kind); err != nil || refusal != "" {
 		return refusal, err
 	}
@@ -623,7 +674,7 @@ func (e Env) planReviveAgent(ctx context.Context, key core.SessionKey, s Session
 // as its first turn: its harness's resume command with the session trust
 // trust gives the bare argv (agy --settings, pi --approve, which name the
 // program first: trust.Gate.Args, as launch applies it), the model and
-// effort it was launched on, carrying them to its adoption
+// effort of l, carrying them to its adoption
 // (withLaunchEnv), and ME_LANE=delegated when it is delegated. false for
 // a harness the adapter cannot resume from outside.
 func reviveCommand(rec agent, l core.Launch, prompt string, delegated bool, trust func([]string) []string) ([]string, bool) {
@@ -858,31 +909,78 @@ func (e Env) writeLauncher(dir string, cmd []string) (string, error) {
 	return path, nil
 }
 
-// awaitRevived waits, until timeout or ctx ends, for every resumed agent to
-// be adopted as itself, and records how each startup ended.
+// awaitRevived waits, until timeout or ctx ends, for every resumed agent, and
+// each live one whose adoption had not finished, all at once, to be adopted as itself, and records how each startup ended.
 func (e Env) awaitRevived(ctx context.Context, timeout time.Duration, agents []ReviveAgent) {
 	if timeout <= 0 {
 		timeout = 90 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	var wg sync.WaitGroup
+	defer wg.Wait()
 	for i := range agents {
 		a := &agents[i]
-		if a.Action != ReviveResumedInPlace && a.Action != ReviveRespawned {
+		if a.Status == ReviveReady || a.Action != ReviveResumedInPlace && a.Action != ReviveRespawned && a.Action != ReviveAlreadyLive {
 			continue
 		}
-		s, err := e.AwaitStartup(ctx, a.Block, a.Kind)
-		switch {
-		case err != nil:
-			a.Status, a.Note = string(core.StartupTimeout), err.Error()
-		case s.Status == core.StartupAdopted && s.Handle == a.Handle:
-			a.Status = ReviveReady
-		case s.Status == core.StartupAdopted:
-			a.Status, a.Note = string(s.Status), fmt.Sprintf("the block was adopted as %s, not %s", s.Handle, a.Handle)
-		default:
-			a.Status, a.Note = string(s.Status), s.Note
-		}
+		wg.Go(func() {
+			s, err := e.AwaitStartup(ctx, a.Block, a.Kind)
+			switch {
+			case err != nil:
+				a.Status, a.Note = string(core.StartupTimeout), joinNotes(a.Note, err.Error())
+			case s.Status == core.StartupAdopted && s.Handle == a.Handle:
+				a.Status = ReviveReady
+			case s.Status == core.StartupAdopted:
+				a.Status, a.Note = string(s.Status), joinNotes(a.Note, fmt.Sprintf("the block was adopted as %s, not %s", s.Handle, a.Handle))
+			default:
+				a.Status, a.Note = string(s.Status), joinNotes(a.Note, s.Note)
+			}
+		})
 	}
+}
+
+// joinNotes is a and b, whichever are set, as one note.
+func joinNotes(a, b string) string {
+	if a == "" || b == "" {
+		return a + b
+	}
+	return a + "; " + b
+}
+
+// resumedOnOthers says that rec, live already, was resumed on other settings
+// than its conversation last used: Rex starts Claude Code again by itself
+// after a restart, with the flags of its launch. It is told and left running.
+// What the process was started on is its own command line; "before" is before
+// it started, so an agent that never died, or whose user picked other
+// settings since, is not reported. "" too when any of it cannot be read.
+func (e Env) resumedOnOthers(ctx context.Context, rec agent) string {
+	if rec.pid() <= 0 || !localServer(rec.Server) || !sameStart(rec.lease.Incarnation) {
+		return ""
+	}
+	started, err := processStartedAt(rec.pid())
+	if err != nil {
+		return ""
+	}
+	last := func(before time.Time) (transcript.Used, bool) {
+		u, ok, err := transcript.LastUsed(ctx, e.harnessDirs(), rec.Kind, rec.Session(), before)
+		return u, ok && err == nil
+	}
+	before, ok := last(started)
+	if !ok || !e.routed(rec.Cwd, rec, before.Launch) {
+		return "" // unknown, or what no resume would give it (resumeLaunch)
+	}
+	on := core.LaunchIn(rec.Kind, readProcArgs(rec.pid()))
+	if since, ok := last(time.Time{}); ok && since.At.After(started) {
+		if !on.Runs(since.Launch) {
+			return "" // changed since it was resumed
+		}
+		on = since.Launch
+	}
+	if on.Runs(before.Launch) {
+		return ""
+	}
+	return fmt.Sprintf("it was resumed before this revive, on %s; it last used %s, and was left running: switch it in its pane if it should go on with those", on, before.Launch)
 }
 
 // settleRevived makes sure, once the agents are back, that the session's

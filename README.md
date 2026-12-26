@@ -612,9 +612,13 @@ resumes, in the block each ran in, the Epic's lead and every other
 agent of it that died where it ran (its process gone, or its pane taken over)
 rather than leaving; a retired, replaced, or session-ended agent stays down.
 Each resumes its latest conversation (`claude --resume`, `codex --no-daemon
-resume`, `agy --conversation`, `pi --session`) on the model and effort it was
-launched on, with `ME_LANE=delegated`, and its handle, mail, and lineage come back
-with it. It is told to read its mail and act on it, and not to resume earlier
+resume`, `agy --conversation`, `pi --session`) on the model and effort it last
+used, with `ME_LANE=delegated`, and its handle, mail, and lineage come back
+with it. Claude Code and Codex record those in their transcripts (a model a
+skill picked for its own turn does not count); an agent of another harness, one whose transcript
+cannot be read, and one whose last model is of another family than its role's
+routing names on its harness come back on what they were launched on, the last two
+with a `note` that says why. The permission mode is always the launch's. It is told to read its mail and act on it, and not to resume earlier
 work, finished, unfinished, or cancelled, unless that mail or you say so: an
 agent the restart cut off waits, and a message to the lead sends the Epic on. An
 Epic you stopped (`epic stop`) comes back stopped (`stopped: true`), its agents
@@ -627,7 +631,9 @@ it starts, so a retry after a timeout or a lost reply waits for it, or cancels
 it if it never ran, rather than starting the conversation twice. A lead's block
 that was closed gets a tab of its own instead (`respawned_window`). An agent
 already live is left alone (`already_live`), so running it again resumes only
-what is still down. It waits up to `--timeout` (90s) for each to be adopted,
+what is still down. Rex may have resumed Claude Code by itself by then, with the
+flags of its launch: when those are not the settings the agent last used, its
+`note` says so, and you switch it in its pane if you want them back. It waits up to `--timeout` (90s) for each to be adopted,
 starts the session's watcher (which rebuilds the view), and exits 0 when every agent
 is `ready`, else 7 with each agent's `action` and `status` in `data`.
 

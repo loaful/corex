@@ -3,6 +3,9 @@ package app
 import (
 	"fmt"
 	"os"
+	"strconv"
+	"strings"
+	"time"
 )
 
 // processAncestors is this process and its ancestors, nearest first, read
@@ -40,6 +43,26 @@ func readProcArgs(pid int) []string {
 func processStartTime(pid int) (int64, error) {
 	st, err := readProcStat(pid)
 	return st.StartTime, err
+}
+
+// processStartedAt is when pid started: its clock ticks after the boot time
+// /proc/stat names. The kernel reports ticks to programs at 100 a second.
+func processStartedAt(pid int) (time.Time, error) {
+	ticks, err := processStartTime(pid)
+	if err != nil {
+		return time.Time{}, err
+	}
+	b, err := os.ReadFile("/proc/stat")
+	if err != nil {
+		return time.Time{}, err
+	}
+	for line := range strings.Lines(string(b)) {
+		if v, ok := strings.CutPrefix(line, "btime "); ok {
+			boot, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+			return time.Unix(boot, 0).Add(time.Duration(ticks) * 10 * time.Millisecond), err
+		}
+	}
+	return time.Time{}, fmt.Errorf("/proc/stat names no boot time")
 }
 
 func readProcStat(pid int) (procStat, error) {

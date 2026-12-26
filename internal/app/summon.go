@@ -853,7 +853,7 @@ type launchPlan struct {
 }
 
 // planResume checks that departed can be resumed from outside, in the
-// directory it ran in, on what it was launched on, past the preflight;
+// directory it ran in, on the settings it last used, past the preflight;
 // refusal says why it cannot, err is a failure to decide.
 func (e Env) planResume(ctx context.Context, caller agent, departed agent) (p launchPlan, refusal string, err error) {
 	cwd := e.resumeDir(ctx, departed)
@@ -865,7 +865,7 @@ func (e Env) planResume(ctx context.Context, caller agent, departed agent) (p la
 	if !ok {
 		return p, fmt.Sprintf("%s (%s) cannot be resumed from outside", departed.Handle, departed.Kind), nil
 	}
-	launch, err := e.resumeLaunch(cwd, departed)
+	launch, _, err := e.resumeLaunch(ctx, cwd, departed)
 	if err != nil {
 		return p, fmt.Sprintf("%s cannot be resumed on what it was launched on: %v", departed.Handle, err), nil
 	}
@@ -1272,12 +1272,41 @@ func (e Env) route(dir, role string) (crew.Route, error) {
 	return lib.Routing(role)
 }
 
-// resumeLaunch is what departed resumes on: what it was launched on, checked
-// again, since a record is a file on disk. A record without a launch (an
-// agent launched before records kept them, or one the user started) takes
-// its role's routing on its harness; one with no role keeps its CLI's
-// defaults.
-func (e Env) resumeLaunch(cwd string, departed agent) (core.Launch, error) {
+// resumeLaunch is what departed resumes on: the model and effort its
+// conversation last used, else what it was launched on (launchRecord). note
+// says why settings its transcript names were passed over: they cannot be
+// read, or the model is of another family than the one its role is routed to
+// on its harness, which who reviews whom relies on. The permission mode is
+// never read back: a resume runs in the one its launch does.
+func (e Env) resumeLaunch(ctx context.Context, cwd string, departed agent) (l core.Launch, note string, err error) {
+	used, ok, err := transcript.LastUsed(ctx, e.harnessDirs(), departed.Kind, departed.Session(), time.Time{})
+	switch {
+	case err != nil:
+		note = fmt.Sprintf("the settings it last used cannot be read (%v), so it resumes on its launch's", err)
+	case ok && e.routed(cwd, departed, used.Launch):
+		return used.Launch, "", nil
+	case ok:
+		note = fmt.Sprintf("it last used %s, which the routing of %s is not known to allow, so it resumes on its launch's settings", used.Launch, departed.Role)
+	}
+	l, err = e.launchRecord(cwd, departed)
+	return l, note, err
+}
+
+// routed reports whether l's model is of the family rec's role is routed to
+// on rec's harness; an agent of no role is routed nowhere and may run any.
+func (e Env) routed(cwd string, rec agent, l core.Launch) bool {
+	if rec.Role == "" {
+		return true
+	}
+	route, err := e.route(cwd, rec.Role)
+	return err == nil && core.Family(rec.Kind, l.Model) == core.Family(rec.Kind, route.Launch(rec.Kind).Model)
+}
+
+// launchRecord is what departed was launched on, checked again, since a
+// record is a file on disk. A record without a launch (an agent launched
+// before records kept them, or one the user started) takes its role's
+// routing on its harness; one with no role keeps its CLI's defaults.
+func (e Env) launchRecord(cwd string, departed agent) (core.Launch, error) {
 	if departed.Launched || departed.Model != "" || departed.Effort != "" {
 		return core.ParseLaunch(departed.Kind, departed.Model, departed.Effort)
 	}
