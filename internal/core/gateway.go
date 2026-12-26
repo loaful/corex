@@ -65,8 +65,9 @@ func (e Endpoint) Placed() bool { return e.Server != "" && e.SessionID != "" }
 // Link is a grant the user made: the Operator of Hub (or, for a link without
 // one, the personal agents of Personal's session) may write to Epic's lead
 // and read Epic (LinkMatchesPersonal). Personal is the session of the
-// personal agent that made it; PreferredPersonal is the personal agent that
-// made it, a preference and never a permission.
+// personal agent that made it; PreferredPersonal is that agent
+// again when the link made it the Epic's owner, which holds while the Epic's
+// lifecycle names none: it is who its reports ring, never a permission.
 type Link struct {
 	Hub               HubKey     `json:"hub,omitempty"`
 	Personal          SessionKey `json:"personal"`

@@ -1,15 +1,16 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
-	"strings"
 	"syscall"
 
 	"github.com/loaful/corex/internal/amq"
@@ -18,27 +19,32 @@ import (
 	"github.com/loaful/corex/internal/store"
 )
 
-// The Hub's ring: each entry of a Hub's inbox the bell rings for (rings)
-// mails one live personal agent of that exact Hub, once, through the Hub's
-// ring store (store.HubRing), never through hub notify's event records. A
-// ring is journalled before amq can deliver it, pinned to its target:
+// The Hub's ring: each entry of a Hub's inbox the bell rings for (rings) is
+// heard once, by the live personal agent that owns its Epic, or else waits
+// for one, shown once on the user's desktop. Its record is the Hub's ring
+// store (store.HubRing). carryRing takes an entry as far as it goes:
 //
-//  1. Choose: the Epic's own personal agent while it runs, else the one the
-//     user spoke to last, among the live, placed personal agents whose
-//     session policy is the entry's exact HubKey and whose block Rex shows.
-//  2. Attempt: the pinned target and the post's provenance token, written
+//  1. Heard? A ring its target read, or holds unread while it still runs
+//     the lease it was rung under, needs nothing more.
+//  2. Choose: the Epic's owner (epicOwner), read again right before each
+//     post, a retry included, while it is live and placed in a session of
+//     the entry's exact HubKey and Rex shows its block (liveOwner). No other
+//     agent is ever chosen, whoever the user spoke to last.
+//  3. Attempt: the pinned target and the post's provenance token, written
 //     after the provenance is pended and before amq runs (preparePost,
 //     sendPending); a failed write posts nothing.
-//  3. Deliver: the message id, written before the waker is ensured.
-//  4. A retry of a record found attempted reconciles its pinned target
+//  4. Deliver: the message id, written before the waker is ensured.
+//  5. A retry of a record found attempted reconciles its pinned target
 //     only: the token's copy in its sent box or inbox proves delivery;
-//     anything else is unresolved and never posted again, since amq may
-//     still deliver it. A post its writer saw return with no id and no copy
-//     (AMQ.Post returns once amq's process is reaped) is a clean negative,
-//     posted again to its pinned target while that lease runs.
-//  5. A delivered ring whose target left with it unread is rung once more
-//     for each other target (strandedRings), never removed from the
-//     mailbox it was left in.
+//     anything else is unresolved and never posted to it again, since amq
+//     may still deliver it, nor to another while that target runs. A post its writer saw return with no id and no
+//     copy (AMQ.Post returns once amq's process is reaped) is a clean
+//     negative, which a retry posts again.
+//  6. Show: an entry with no live owner, one its target left unread, and one
+//     whose post stays unresolved is shown on the user's desktop, once,
+//     recorded after the desktop took it. It then waits (store.HubWaits)
+//     until an owner hears it or its Epic closes. An entry nobody heard when
+//     its Epic closes is shown, if it never was, and rings nobody.
 //
 // Every ring runs under LockNotify, which hub notify holds too: no new
 // lock order.
@@ -48,31 +54,34 @@ const (
 	ringDelivered  = "delivered"
 	ringSilent     = "silent"
 	ringSuppressed = "suppressed"
-	ringNoLive     = NotifyNoLivePersonal
+	// ringWaiting: nobody has heard the entry, and nobody can now.
+	ringWaiting = "waiting"
 	// ringFailed: a clean negative; a retry posts again.
 	ringFailed = "failed"
 	// ringUnresolved: a post that may still land; a retry only reconciles.
 	ringUnresolved = "unresolved"
 )
 
-// ringOutcome is what one ring of an entry did.
+// ringOutcome is what one ring of an entry did. Shown says the entry was
+// shown on the user's desktop, now or before.
 type ringOutcome struct {
 	Status    string
 	To        core.Handle
 	MessageID string
+	Shown     bool
 }
 
-// settled reports whether the entry needs no more ringing.
+// settled reports whether the entry needs nothing more.
 func (o ringOutcome) settled() bool {
 	return o.Status == ringDelivered || o.Status == ringSilent || o.Status == ringSuppressed
 }
 
-// ringHub rings a personal agent of x's Hub for x, an entry of its inbox,
-// when the Hub's bell rings for it. A failure is reported, never returned:
+// ringHub rings the owner of x's Epic for x, an entry of its Hub's inbox,
+// or shows it on the desktop (carryRing), when the Hub's bell rings for it. A failure is reported, never returned:
 // the inbox keeps the entry, and a sweep rings it later.
 func (e Env) ringHub(ctx context.Context, x store.HubInboxEntry) {
 	if _, err := e.ringFresh(ctx, x); err != nil {
-		fmt.Fprintf(Diagnostics, "ring the Hub's personal agent for inbox entry %d: %v\n", x.Seq, err)
+		fmt.Fprintf(Diagnostics, "ring for inbox entry %d: %v\n", x.Seq, err)
 	}
 }
 
@@ -87,9 +96,9 @@ func (e Env) ringFresh(ctx context.Context, x store.HubInboxEntry) (ringOutcome,
 	return e.ringEntry(ctx, x, true)
 }
 
-// ringEntry rings for x once (the package comment's steps 1 to 4). fresh
-// is a producer's ring of the entry it just kept, which may create the
-// Hub's ring store with the cutoff just before it.
+// ringEntry carries x's ring on once (carryRing) and lists x as waiting while
+// it is not settled. fresh is a producer's ring of the entry it just kept,
+// which may create the Hub's ring store with the cutoff just before it.
 func (e Env) ringEntry(ctx context.Context, x store.HubInboxEntry, fresh bool) (ringOutcome, error) {
 	if x.HubKey == "" || x.Seq == 0 || x.DedupeKey == "" {
 		return ringOutcome{Status: ringSilent}, nil
@@ -107,7 +116,8 @@ func (e Env) ringEntry(ctx context.Context, x store.HubInboxEntry, fresh bool) (
 		return ringOutcome{}, err
 	}
 	defer unlock()
-	if _, err := e.ensureRingStore(x, fresh); err != nil {
+	m, err := e.ensureRingStore(x, fresh)
+	if err != nil {
 		return ringOutcome{}, err
 	}
 	r, ok, err := e.Store.HubRing(x.HubKey, x.Seq, x.DedupeKey)
@@ -125,56 +135,124 @@ func (e Env) ringEntry(ctx context.Context, x store.HubInboxEntry, fresh bool) (
 		if err := e.Store.PutHubRing(r); err != nil {
 			return ringOutcome{}, err
 		}
-		return ringOutcome{Status: ringSuppressed}, nil
 	}
-	return e.ringLocked(ctx, x, r, false)
+	if x.Seq <= m.From() {
+		// A sweep reads it only while it is listed: listed before its record
+		// changes, so a crash on the way loses nothing.
+		if err := e.Store.SetHubWait(x.HubKey, x.Seq, true); err != nil {
+			return ringOutcome{}, err
+		}
+	}
+	o, err := e.carryRing(ctx, x, r)
+	return o, errors.Join(err, e.Store.SetHubWait(x.HubKey, x.Seq, !o.settled()))
 }
 
-// ringLocked carries r, x's ring, on from its state; restrand rings a
-// delivered one again (a stranded ring, checked by the caller). The caller
-// holds LockNotify.
-func (e Env) ringLocked(ctx context.Context, x store.HubInboxEntry, r store.HubRing, restrand bool) (ringOutcome, error) {
-	last, _ := r.Last()
-	switch r.State() {
-	case store.RingSuppressed:
-		return ringOutcome{Status: ringSuppressed}, nil
-	case store.RingDelivered:
-		if !restrand {
-			return ringOutcome{Status: ringDelivered, To: last.Target.Handle, MessageID: last.MessageID}, nil
+// carryRing carries r, x's ring, on from its state (the package comment's
+// steps), reading every send it made: an owner that comes back may hold an
+// earlier one. The caller holds LockNotify.
+func (e Env) carryRing(ctx context.Context, x store.HubInboxEntry, r store.HubRing) (ringOutcome, error) {
+	if r.State() == store.RingSuppressed {
+		return ringOutcome{Status: ringSuppressed, Shown: !r.ShownAt.IsZero()}, nil
+	}
+	waiting := ringOutcome{Status: ringWaiting}
+	unresolved := map[int]error{} // by index in r.Sends
+	for i, s := range r.Sends {
+		if s.MessageID != "" || s.Clean {
+			continue
 		}
-	case store.RingAttempted:
-		id, ok, err := e.ringCopy(last.Target.Handle, last.Token)
-		if ok {
-			r.Sends[len(r.Sends)-1].MessageID = id
+		id, ok, err := e.ringCopy(s.Target.Handle, s.Token)
+		switch {
+		case ok:
+			r.Sends[i].MessageID = id
 			if err := e.Store.PutHubRing(r); err != nil {
 				return ringOutcome{}, err
 			}
-			return ringOutcome{Status: ringDelivered, To: last.Target.Handle, MessageID: id}, nil
+		case err != nil:
+			unresolved[i] = fmt.Errorf("its target's mailbox could not be read whole (%w)", err)
+		default:
+			unresolved[i] = errors.New("its post may still land")
 		}
-		why := "its post may still land"
+	}
+	for _, s := range r.Sends {
+		if s.MessageID == "" {
+			continue
+		}
+		left, err := e.leftUnread(s, x.HubKey)
 		if err != nil {
-			why = "its target's mailbox could not be read whole (" + err.Error() + ")"
+			return waiting, err
 		}
-		return ringOutcome{Status: ringUnresolved, To: last.Target.Handle},
-			fmt.Errorf("the ring of inbox entry %d to %s is unresolved: %s, so it is not sent again (the entry stays in the Hub's inbox)", x.Seq, last.Target.Handle, why)
-	}
-	var target agent
-	found := false
-	if r.State() == store.RingClean {
-		target, found = e.pinnedLive(last.Target, x.HubKey)
-	}
-	if !found {
-		cands, err := e.hubPersonals(ctx, x.HubKey)
-		if err != nil {
-			return ringOutcome{}, err
+		if !left {
+			return ringOutcome{Status: ringDelivered, To: s.Target.Handle, MessageID: s.MessageID}, nil
 		}
-		cands = slices.DeleteFunc(cands, func(a agent) bool { return r.Rung(a.Handle) })
-		target, found = e.ringTarget(cands, x)
 	}
-	if !found {
-		return ringOutcome{Status: ringNoLive}, nil
+	st, err := e.epicStateOf(x.Epic)
+	if err != nil {
+		return waiting, fmt.Errorf("the state of %s: %w", x.Epic, err)
 	}
-	return e.sendRing(ctx, x, r, target)
+	switch st {
+	case epicClosing:
+		// Its close says next whether anyone may still be rung.
+		return waiting, nil
+	case epicClosed:
+		if shown, err := e.showEntry(ctx, x, &r, noticeClosed); err != nil || !shown {
+			return waiting, err
+		}
+		r.Suppressed = store.RingEpicClosed
+		if err := e.Store.PutHubRing(r); err != nil {
+			return waiting, err
+		}
+		return ringOutcome{Status: ringSuppressed, Shown: true}, nil
+	}
+	owner, live, err := e.liveOwner(ctx, x.HubKey, x.Epic)
+	if err != nil {
+		return waiting, err
+	}
+	for i, s := range r.Sends {
+		atOwner := live && s.Target.At(owner.Endpoint())
+		if why := unresolved[i]; why != nil {
+			// A late copy may still reach a target that runs on, so no second
+			// agent is rung beside it, a new owner included.
+			if _, runs := e.pinnedLive(s.Target, x.HubKey); !runs && !atOwner {
+				continue
+			}
+			shown, err := e.showEntry(ctx, x, &r, noticeUnresolved)
+			return ringOutcome{Status: ringUnresolved, To: s.Target.Handle, Shown: shown},
+				errors.Join(fmt.Errorf("the ring of inbox entry %d to %s is unresolved: %w, so it is not sent again (the entry stays in the Hub's inbox)", x.Seq, s.Target.Handle, why), err)
+		}
+		if atOwner && s.MessageID != "" {
+			// The owner is back where its copy waits for it.
+			return ringOutcome{Status: ringDelivered, To: owner.Handle, MessageID: s.MessageID}, nil
+		}
+	}
+	if live {
+		return e.sendRing(ctx, x, r, owner)
+	}
+	shown, err := e.showEntry(ctx, x, &r, noticeNoOwner)
+	return ringOutcome{Status: ringWaiting, Shown: shown}, err
+}
+
+// leftUnread reports whether s, a delivered send, was left unheard: its
+// target no longer runs the lease it was rung under, and the message is still
+// unread in its inbox, or was quarantined from it by the gateway after a move.
+func (e Env) leftUnread(s store.RingSend, hub core.HubKey) (bool, error) {
+	if _, live := e.pinnedLive(s.Target, hub); live {
+		return false, nil
+	}
+	_, err := amq.ReadHeader(e.Paths.Root(), string(s.Target.Handle), amq.BoxUnread, s.MessageID)
+	if err == nil {
+		return true, nil
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return false, fmt.Errorf("whether %s read %s: %w", s.Target.Handle, s.MessageID, err)
+	}
+	_, err = os.Stat(e.Store.QuarantinedMessagePath(s.Target.Handle, s.MessageID))
+	if err == nil {
+		return true, nil
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return false, fmt.Errorf("whether %s was shown %s: %w", s.Target.Handle, s.MessageID, err)
+	}
+	return false, nil
 }
 
 // sendRing posts x's ring to target, journalling it first (steps 2 and 3).
@@ -276,30 +354,28 @@ func (e Env) pinnedLive(t store.RingTarget, hub core.HubKey) (agent, bool) {
 	return a, true
 }
 
-// hubPersonals is every live, placed personal agent of hub: its session's
-// policy is hub exactly (never a directory it works in), on hub's server,
-// in a block Rex still shows. Sorted by handle.
-func (e Env) hubPersonals(ctx context.Context, hub core.HubKey) ([]agent, error) {
-	recs, err := e.agents()
+// liveOwner is the personal agent that owns the Epic session (epicOwner)
+// while it can be rung: live and placed in a session whose policy is hub
+// exactly (never a directory it works in), on hub's server, in a block Rex
+// still shows, and the agent the record named: one that took the handle
+// afresh after the record was made is another.
+func (e Env) liveOwner(ctx context.Context, hub core.HubKey, session string) (agent, bool, error) {
+	owner, since, err := e.epicOwner(hub, session)
+	if err != nil || owner == "" {
+		return agent{}, false, err
+	}
+	a, ok, err := e.agentOf(owner)
 	if err != nil {
-		return nil, err
+		return agent{}, false, fmt.Errorf("the owner of %s: %w", session, err)
 	}
-	var out []agent
-	for _, r := range recs {
-		if !r.Live() || r.Role != core.PersonalRole || !placed(r) || r.Server != hub.Server() {
-			continue
-		}
-		h, err := e.hubOfSession(r.SessionID)
-		if err != nil {
-			return nil, err
-		}
-		if h != hub || !e.reachable(ctx, r) {
-			continue
-		}
-		out = append(out, r)
+	if !ok || !a.Live() || a.Role != core.PersonalRole || !placed(a) || a.Server != hub.Server() || !since.IsZero() && a.FirstAdoptedAt.After(since) {
+		return agent{}, false, nil
 	}
-	slices.SortFunc(out, func(a, b agent) int { return strings.Compare(string(a.Handle), string(b.Handle)) })
-	return out, nil
+	h, err := e.hubOfSession(a.SessionID)
+	if err != nil {
+		return agent{}, false, fmt.Errorf("the owner of %s: %w", session, err)
+	}
+	return a, h == hub && e.reachable(ctx, a), nil
 }
 
 // reachable reports whether Rex still shows r's block; one it cannot show
@@ -314,16 +390,6 @@ func (e Env) reachable(ctx context.Context, r agent) bool {
 		return false
 	}
 	return true
-}
-
-// ringTarget picks x's target among cands: the Epic's own personal agent
-// (epicOwner), else the one the user spoke to last.
-func (e Env) ringTarget(cands []agent, x store.HubInboxEntry) (agent, bool) {
-	owner, since := e.epicOwner(x)
-	if a, ok := preferredTarget(cands, owner, since); ok {
-		return a, true
-	}
-	return e.mostRecent(cands)
 }
 
 // ringCopy finds the message of h's mailbox (its sent copy, unread or read)
@@ -451,11 +517,12 @@ func (e Env) epicStateOf(session string) (epicState, error) {
 	return epicOpen, nil
 }
 
-// sweepHub rings every entry of hub's inbox after its ring store's settled
-// seq that the bell rings for and that has no settled ring, for Epics
-// neither closed nor closing; tracker (nil for one pass) bounds retries.
-// An entry of a closed Epic is suppressed. The settled seq advances past
-// the leading entries that need nothing more.
+// sweepHub carries on every entry of hub's inbox that nobody has heard yet:
+// those after its ring store's settled seq, and those listed as waiting
+// before it. tracker (nil for one pass) spaces its retries. A hand-back
+// stored without its row gets the row first. The settled seq then passes
+// every entry read, since each is settled or listed: none holds back the
+// next.
 func (e Env) sweepHub(ctx context.Context, hub core.HubKey, tracker *attentionRingTracker) error {
 	if hub == "" {
 		return nil
@@ -469,19 +536,34 @@ func (e Env) sweepHub(ctx context.Context, hub core.HubKey, tracker *attentionRi
 			return err
 		}
 	}
-	entries, _, err := e.Store.QueryHubInbox(hub.Dir(), store.HubInboxQuery{Since: m.From()})
+	e.backfillHandBacks(ctx, hub, tracker)
+	waits, err := e.Store.HubWaits(hub)
 	if err != nil {
 		return err
 	}
-	states := map[string]epicState{}
+	since := m.From()
+	if len(waits) > 0 {
+		since = min(since, waits[0]-1)
+	}
+	entries, _, err := e.Store.QueryHubInbox(hub.Dir(), store.HubInboxQuery{Since: since})
+	if err != nil {
+		return err
+	}
 	active := map[string]struct{}{}
-	settled, leading := m.From(), true
+	settled, passing := m.From(), true
 	for _, x := range entries {
-		done := e.sweepEntry(ctx, hub, x, tracker, states, active)
-		if leading && done {
+		_, listed := slices.BinarySearch(waits, x.Seq)
+		if x.Seq <= m.From() && !listed {
+			continue
+		}
+		if !e.sweepEntry(ctx, hub, x, tracker, active) && !listed {
+			if err := e.listWaiting(ctx, hub, x.Seq); err != nil {
+				fmt.Fprintf(Diagnostics, "sweep inbox entry %d: list it as waiting: %v\n", x.Seq, err)
+				passing = false
+			}
+		}
+		if passing && x.Seq > settled {
 			settled = x.Seq
-		} else {
-			leading = false
 		}
 	}
 	tracker.prune(active)
@@ -494,6 +576,17 @@ func (e Env) sweepHub(ctx context.Context, hub core.HubKey, tracker *attentionRi
 	}
 	defer unlock()
 	return e.Store.SettleHubRings(hub, settled)
+}
+
+// listWaiting lists hub's entry seq as waiting under LockNotify. One another
+// pass settled meanwhile is dropped by the next sweep.
+func (e Env) listWaiting(ctx context.Context, hub core.HubKey, seq int64) error {
+	unlock, err := e.Store.LockNotify(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return e.Store.SetHubWait(hub, seq, true)
 }
 
 // createRingStore creates hub's ring store for a sweep: its cutoff is the
@@ -511,35 +604,13 @@ func (e Env) createRingStore(ctx context.Context, hub core.HubKey) (store.HubRin
 	return e.Store.EnsureHubRingMeta(hub, last, e.Now())
 }
 
-// sweepEntry rings x for sweepHub and reports whether it needs nothing
-// more: silent, settled, or of a closed Epic.
-func (e Env) sweepEntry(ctx context.Context, hub core.HubKey, x store.HubInboxEntry, tracker *attentionRingTracker, states map[string]epicState, active map[string]struct{}) bool {
+// sweepEntry carries x on for sweepHub and reports whether it needs nothing
+// more.
+func (e Env) sweepEntry(ctx context.Context, hub core.HubKey, x store.HubInboxEntry, tracker *attentionRingTracker, active map[string]struct{}) bool {
 	if x.HubKey != hub || x.Seq == 0 || x.DedupeKey == "" {
 		return true
 	}
 	if b, _ := hubBell(x.Kind, x.Subject, x.AmendState); b == bellSilent {
-		return true
-	}
-	if tracker.settledRow(x.DedupeKey) {
-		return true
-	}
-	st, ok := states[x.Epic]
-	if !ok {
-		var err error
-		if st, err = e.epicStateOf(x.Epic); err != nil {
-			fmt.Fprintf(Diagnostics, "sweep inbox entry %d: the state of %s: %v\n", x.Seq, x.Epic, err)
-			return false
-		}
-		states[x.Epic] = st
-	}
-	switch st {
-	case epicClosing:
-		return false
-	case epicClosed:
-		if err := e.suppressClosed(ctx, x); err != nil {
-			fmt.Fprintf(Diagnostics, "sweep inbox entry %d: %v\n", x.Seq, err)
-			return false
-		}
 		return true
 	}
 	active[x.DedupeKey] = struct{}{}
@@ -549,9 +620,9 @@ func (e Env) sweepEntry(ctx context.Context, hub core.HubKey, x store.HubInboxEn
 	}
 	o, err := e.ringEntry(ctx, x, false)
 	if err != nil {
-		fmt.Fprintf(Diagnostics, "ring the Hub's personal agent for inbox entry %d: %v\n", x.Seq, err)
+		fmt.Fprintf(Diagnostics, "ring for inbox entry %d: %v\n", x.Seq, err)
 	}
-	if o.settled() {
+	if o.settled() && err == nil {
 		tracker.settle(x.DedupeKey)
 		return true
 	}
@@ -559,80 +630,37 @@ func (e Env) sweepEntry(ctx context.Context, hub core.HubKey, x store.HubInboxEn
 	return false
 }
 
-// suppressClosed records that x, an entry of a closed Epic, is never rung.
-func (e Env) suppressClosed(ctx context.Context, x store.HubInboxEntry) error {
-	unlock, err := e.Store.LockNotify(ctx)
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	r, ok, err := e.Store.HubRing(x.HubKey, x.Seq, x.DedupeKey)
-	if err != nil || ok && r.Terminal() {
-		return err
-	}
-	if !ok {
-		r = store.HubRing{Hub: x.HubKey, Seq: x.Seq, DedupeKey: x.DedupeKey}
-	}
-	r.Suppressed = store.RingEpicClosed
-	return e.Store.PutHubRing(r)
-}
-
-// strandedRings rings again each delivered ring of hub whose target no
-// longer runs the lease it was rung under while the ring waits unread in
-// its inbox, for an open Epic: once for each other target, which is
-// chosen as a new ring's is. The copy left behind stays where it is. A
-// personal agent's arrival in hub or departure from it runs this.
+// strandedRings carries on each delivered ring of hub that its target left
+// unread (leftUnread), for an Epic not closed: to the Epic's owner when that
+// is another agent now, else onto the desktop. The copy left behind stays
+// where it is. A personal agent's arrival in hub or departure from it runs
+// this.
 func (e Env) strandedRings(ctx context.Context, hub core.HubKey) {
 	rings, err := e.Store.HubRings(hub)
 	if err != nil {
 		fmt.Fprintf(Diagnostics, "stranded rings of %s: %v\n", hub, err)
 		return
 	}
-	slices.SortFunc(rings, func(a, b store.HubRing) int { return int(a.Seq - b.Seq) })
+	slices.SortFunc(rings, func(a, b store.HubRing) int { return cmp.Compare(a.Seq, b.Seq) })
 	for _, r := range rings {
-		if !e.stranded(r, hub) {
+		last, _ := r.Last()
+		if r.State() != store.RingDelivered {
+			continue
+		}
+		if left, err := e.leftUnread(last, hub); err == nil && !left {
 			continue
 		}
 		x, ok, err := e.Store.HubInboxBySeq(hub.Dir(), r.Seq)
 		if err != nil || !ok || x.DedupeKey != r.DedupeKey {
 			continue
 		}
-		if st, err := e.epicStateOf(x.Epic); err != nil || st != epicOpen {
+		if st, err := e.epicStateOf(x.Epic); err == nil && st == epicClosed {
 			continue
 		}
-		if _, err := e.reringStranded(ctx, x); err != nil {
+		if _, err := e.ringEntry(ctx, x, false); err != nil {
 			fmt.Fprintf(Diagnostics, "ring stranded inbox entry %d again: %v\n", x.Seq, err)
 		}
 	}
-}
-
-// stranded reports whether r is a delivered ring whose target left the
-// lease it was rung under with the ring still unread.
-func (e Env) stranded(r store.HubRing, hub core.HubKey) bool {
-	last, ok := r.Last()
-	if !ok || r.State() != store.RingDelivered {
-		return false
-	}
-	if _, live := e.pinnedLive(last.Target, hub); live {
-		return false
-	}
-	_, err := amq.ReadHeader(e.Paths.Root(), string(last.Target.Handle), amq.BoxUnread, last.MessageID)
-	return err == nil
-}
-
-// reringStranded rings x's stranded ring again under LockNotify, once its
-// record still says so.
-func (e Env) reringStranded(ctx context.Context, x store.HubInboxEntry) (ringOutcome, error) {
-	unlock, err := e.Store.LockNotify(ctx)
-	if err != nil {
-		return ringOutcome{}, err
-	}
-	defer unlock()
-	r, ok, err := e.Store.HubRing(x.HubKey, x.Seq, x.DedupeKey)
-	if err != nil || !ok || !e.stranded(r, x.HubKey) {
-		return ringOutcome{}, err
-	}
-	return e.ringLocked(ctx, x, r, true)
 }
 
 // personalMoved runs what a personal agent's arrival in or departure from
@@ -647,19 +675,27 @@ func (e Env) personalMoved(ctx context.Context, rec agent, arrived bool) {
 		return
 	}
 	if arrived {
-		if e.StartHubSweep != nil {
-			if err := e.StartHubSweep(hub); err != nil {
-				fmt.Fprintf(Diagnostics, "sweep the rings of %s: %v\n", hub, err)
-			}
-		}
+		e.startHubSweep(hub)
 		return
 	}
 	e.strandedRings(ctx, hub)
 }
 
-// HubSweep is the pass a personal agent's arrival in hub starts: agents
+// startHubSweep starts HubSweep for hub in a process of its own, so its
+// caller waits on no mail and no desktop.
+func (e Env) startHubSweep(hub core.HubKey) {
+	if hub == "" || e.StartHubSweep == nil {
+		return
+	}
+	if err := e.StartHubSweep(hub); err != nil {
+		fmt.Fprintf(Diagnostics, "sweep the rings of %s: %v\n", hub, err)
+	}
+}
+
+// HubSweep is the pass a personal agent's arrival in hub, or the close of one
+// of its Epics, starts: agents
 // whose panes are gone collected, the stranded rings rung again, then
-// every entry still owed a ring.
+// every entry nobody has heard.
 func (e Env) HubSweep(ctx context.Context, hub core.HubKey) error {
 	_ = e.Collect(ctx)
 	e.strandedRings(ctx, hub)

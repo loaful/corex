@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/loaful/corex/internal/amq"
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/store"
 )
@@ -19,6 +21,7 @@ import (
 // is claude-05 whatever the Epic's owner is. The Epic's lifecycle names
 // owner as the personal agent that opened it ("" for an Epic opened outside
 // Rex), and Diagnostics is captured.
+// The desktop shows nothing unless a test watches it (onDesktop).
 func ownerWorld(t *testing.T, owner core.Handle) (e Env, key core.SessionKey, hub string, diag *bytes.Buffer) {
 	t.Helper()
 	e, key, hub = attentionWorld(t)
@@ -135,12 +138,22 @@ func TestHubDoorbellsRingTheEpicsOwnPersonalAgent(t *testing.T) {
 	}
 }
 
-// With its owner gone (departed, or its block unreachable), or with no
-// owner at all (an Epic opened outside Rex), a doorbell rings the Hub's
-// most recent live personal agent; with none live it rings nobody and the
-// inbox keeps the entry. An owner recorded only on the Hub's link to the
-// Epic is the owner too.
-func TestHubDoorbellFallsBackWithoutALiveOwner(t *testing.T) {
+// onDesktop records what e shows on the user's desktop.
+func onDesktop(e *Env) *[]string {
+	var shown []string
+	e.Notify = func(title, text string) error {
+		shown = append(shown, title+"\n"+text)
+		return nil
+	}
+	return &shown
+}
+
+// With its owner gone (departed, or its block unreachable), or with no owner
+// at all (an Epic opened outside Rex), a report rings nobody, however lately
+// the user spoke to another personal agent of the Hub: it is shown on the
+// desktop once and the inbox keeps it. An owner recorded only on the Hub's
+// link to the Epic is the owner too.
+func TestAReportWithNoLiveOwnerIsShownOnTheDesktop(t *testing.T) {
 	ctx := context.Background()
 	handBack := func(t *testing.T, e Env) {
 		t.Helper()
@@ -148,11 +161,40 @@ func TestHubDoorbellFallsBackWithoutALiveOwner(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	wantShown := func(t *testing.T, shown *[]string, n int) {
+		t.Helper()
+		if len(*shown) != n {
+			t.Errorf("shown on the desktop: %q, want %d notices", *shown, n)
+		}
+	}
 	t.Run("owner departed", func(t *testing.T) {
-		e, _, _, diag := ownerWorld(t, "claude-09")
+		e, key, hub, diag := ownerWorld(t, "claude-09")
+		shown := onDesktop(&e)
+		lc, _, _ := e.Store.EpicLifecycle(key.SessionID)
+		lc.Name = "auth refresh"
+		if err := e.Store.PutEpicLifecycle(lc); err != nil {
+			t.Fatal(err)
+		}
 		leave(t, e, "claude-09")
 		handBack(t, e)
-		wantRings(t, e, diag, 0, 1)
+		wantRings(t, e, diag, 0, 0)
+		wantShown(t, shown, 1)
+		if n := (*shown)[0]; !strings.Contains(n, "auth refresh") || !strings.Contains(n, "Hand-back 1") || !strings.Contains(n, hub) || strings.Contains(n, "PR #9") {
+			t.Errorf("the notice: %q; want the Epic, the hand-back, and the Hub, not the report", n)
+		}
+		// Nothing shows it again: not a retry, not a sweep.
+		x, err := e.Store.HubInbox(hub)
+		if err != nil || len(x) != 1 || x[0].Kind != store.InboxHandBack {
+			t.Fatalf("the inbox: %+v %v; want the hand-back kept", x, err)
+		}
+		e.ringHub(ctx, x[0])
+		for range 2 {
+			if err := e.HubSweep(ctx, x[0].HubKey); err != nil {
+				t.Fatal(err)
+			}
+		}
+		wantShown(t, shown, 1)
+		wantRings(t, e, diag, 0, 0)
 	})
 	t.Run("owner unreachable", func(t *testing.T) {
 		e, _, _, diag := ownerWorld(t, "claude-09")
@@ -160,13 +202,17 @@ func TestHubDoorbellFallsBackWithoutALiveOwner(t *testing.T) {
 		term.mu.Lock()
 		term.closed = append(term.closed, "block:p")
 		term.mu.Unlock()
+		shown := onDesktop(&e)
 		handBack(t, e)
-		wantRings(t, e, diag, 0, 1)
+		wantRings(t, e, diag, 0, 0)
+		wantShown(t, shown, 1)
 	})
 	t.Run("no owner", func(t *testing.T) {
 		e, _, _, diag := ownerWorld(t, "")
+		shown := onDesktop(&e)
 		handBack(t, e)
-		wantRings(t, e, diag, 0, 1)
+		wantRings(t, e, diag, 0, 0)
+		wantShown(t, shown, 1)
 	})
 	t.Run("owner on the link", func(t *testing.T) {
 		e, key, hub, diag := ownerWorld(t, "")
@@ -174,8 +220,10 @@ func TestHubDoorbellFallsBackWithoutALiveOwner(t *testing.T) {
 			PreferredPersonal: "claude-09", Epic: key}); err != nil {
 			t.Fatal(err)
 		}
+		shown := onDesktop(&e)
 		handBack(t, e)
 		wantRings(t, e, diag, 1, 0)
+		wantShown(t, shown, 0)
 	})
 	// claude-09 is first adopted at adopted; the Epic was opened (or linked)
 	// an hour ago by the claude-09 of that time.
@@ -208,9 +256,11 @@ func TestHubDoorbellFallsBackWithoutALiveOwner(t *testing.T) {
 		where := map[bool]string{false: "lifecycle", true: "link"}[onLink]
 		t.Run("owner's handle taken afresh, on the "+where, func(t *testing.T) {
 			e, _, _, diag := ownerWorld(t, "claude-09")
+			shown := onDesktop(&e)
 			recorded(t, e, 0, onLink)
 			handBack(t, e)
-			wantRings(t, e, diag, 0, 1)
+			wantRings(t, e, diag, 0, 0)
+			wantShown(t, shown, 1)
 		})
 		t.Run("owner since before the record, on the "+where, func(t *testing.T) {
 			e, _, _, diag := ownerWorld(t, "claude-09")
@@ -219,25 +269,14 @@ func TestHubDoorbellFallsBackWithoutALiveOwner(t *testing.T) {
 			wantRings(t, e, diag, 1, 0)
 		})
 	}
-	t.Run("nobody live", func(t *testing.T) {
-		e, key, hub, diag := ownerWorld(t, "claude-09")
-		leave(t, e, "claude-09")
-		leave(t, e, "claude-05")
-		handBack(t, e)
-		wantRings(t, e, diag, 0, 0)
-		x, err := e.Store.HubInbox(hub)
-		if err != nil || len(x) != 1 || x[0].Kind != store.InboxHandBack || x[0].Epic != key.SessionID {
-			t.Errorf("the inbox: %+v %v; want the hand-back kept", x, err)
-		}
-	})
 }
 
-// A retry of a doorbell already rung answers from its record, even when its
-// owner left in between or the Epic's owner changed: nothing rings again,
-// and no ring fails as a reused event id.
-func TestAHubDoorbellRetryAfterTheOwnerLeftIsDeduped(t *testing.T) {
+// A retry of a ring its owner heard, or still holds, rings nobody again,
+// whoever owns the Epic by then.
+func TestAHeardRingIsNotRungForTheNextOwner(t *testing.T) {
 	e, key, hub, diag := ownerWorld(t, "claude-09")
 	ctx := context.Background()
+	shown := onDesktop(&e)
 	if _, _, err := e.RecordHandBackWith(ctx, Location{Block: "block:o"}, HandBackRequest{Body: "## Review queue\nPR #9\n"}); err != nil {
 		t.Fatal(err)
 	}
@@ -248,21 +287,46 @@ func TestAHubDoorbellRetryAfterTheOwnerLeftIsDeduped(t *testing.T) {
 	}
 	e.ringHub(ctx, x[0])
 	wantRings(t, e, diag, 1, 0)
+	// It read the ring, then left; another owns the Epic since.
+	drainRings(t, e, "claude-09")
 	leave(t, e, "claude-09")
+	setOwner(t, e, key, "claude-05")
 	e.ringHub(ctx, x[0])
-	wantRings(t, e, diag, 1, 0)
-	lc, _, err := e.Store.EpicLifecycle(key.SessionID)
-	if err != nil {
+	if err := e.HubSweep(ctx, x[0].HubKey); err != nil {
 		t.Fatal(err)
 	}
-	lc.PersonalHandle = "claude-05"
+	wantRings(t, e, diag, 0, 0)
+	if len(*shown) != 0 {
+		t.Errorf("a heard ring is shown: %q", *shown)
+	}
+}
+
+// setOwner makes h the owner the Epic key's lifecycle names.
+func setOwner(t *testing.T, e Env, key core.SessionKey, h core.Handle) {
+	t.Helper()
+	lc, ok, err := e.Store.EpicLifecycle(key.SessionID)
+	if err != nil || !ok {
+		t.Fatalf("lifecycle of %s: %v %v", key.SessionID, ok, err)
+	}
+	lc.PersonalHandle = h
 	if err := e.Store.PutEpicLifecycle(lc); err != nil {
 		t.Fatal(err)
 	}
-	e.ringHub(ctx, x[0])
-	wantRings(t, e, diag, 1, 0)
-	if strings.Contains(diag.String(), "event_id_reused") {
-		t.Errorf("the retry was refused as a reused event id:\n%s", diag)
+}
+
+// drainRings moves h's unread mail to read, as `mail drain` does.
+func drainRings(t *testing.T, e Env, h core.Handle) {
+	t.Helper()
+	dir := filepath.Join(e.Paths.Root(), "agents", string(h))
+	ids, err := amq.IDs(e.Paths.Root(), string(h), amq.BoxUnread)
+	if err != nil || len(ids) == 0 {
+		t.Fatalf("%s's unread mail: %v %v", h, ids, err)
+	}
+	for _, id := range ids {
+		from, to := filepath.Join(dir, filepath.FromSlash(string(amq.BoxUnread)), id+".md"), filepath.Join(dir, filepath.FromSlash(string(amq.BoxDrained)), id+".md")
+		if err := os.Rename(from, to); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

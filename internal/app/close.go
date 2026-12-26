@@ -205,6 +205,12 @@ func (e Env) CloseEpicFor(ctx context.Context, op Operator, r CloseRequest) (Clo
 		if rep, rerr := e.retireEpicRoster(ctx, settle.key); rerr != nil || len(rep.Kept) > 0 {
 			fmt.Fprintf(Diagnostics, "retire the roster of %s: pruned %v, kept %v: %v\n", settle.key.SessionID, rep.Pruned, rep.Kept, rerr)
 		}
+		// What nobody heard of it is shown on the desktop now.
+		if hub, herr := e.epicHub(settle.key.SessionID); herr != nil {
+			fmt.Fprintf(Diagnostics, "sweep the rings of %s: %v\n", settle.key.SessionID, herr)
+		} else {
+			e.startHubSweep(hub)
+		}
 	}
 	return res, err
 }

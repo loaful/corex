@@ -88,8 +88,8 @@ func (r HandBackRef) withOp(opHash string) HandBackRef {
 }
 
 // EpicLifecycle is lifecycle.json. Hub is the Hub that opened (and may
-// close) the Epic; PersonalHandle is the personal agent that opened it, a
-// preference for which personal agent is rung first (preferred_personal),
+// close) the Epic; PersonalHandle is the personal agent that owns it (the one
+// that opened it, until another takes it over): the one its reports ring,
 // never who may act on it.
 type EpicLifecycle struct {
 	SessionID         string        `json:"session_id"`

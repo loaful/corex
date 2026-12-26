@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -141,7 +140,8 @@ type NotifyResult struct {
 // sends nothing and says so (no error); with more than one that --hub and
 // --personal leave, it rings the one the user spoke to last (its most
 // recent prompt, else its latest lease), never all of them. The Hub's own
-// doorbell is not this: ringEntry rings it through the Hub's ring store.
+// doorbell is not this: ringEntry rings an Epic's owner through the Hub's
+// ring store.
 //
 // Delivery is at least once: a run that dies after amq delivered and before
 // the record is written sends again on retry.
@@ -226,20 +226,6 @@ func (e Env) notifyPersonal(ctx context.Context, n Notify, dryRun bool) (NotifyR
 		fmt.Fprintf(Diagnostics, "notify %s: the waker: %v\n", target.Handle, err)
 	}
 	return res, nil
-}
-
-// preferredTarget is prefer's agent among targets, unless that handle was
-// first adopted after since, when it is another agent that took the handle
-// once the owner's was freed. A record without either time is taken at its
-// handle.
-func preferredTarget(targets []agent, prefer core.Handle, since time.Time) (agent, bool) {
-	i := slices.IndexFunc(targets, func(r agent) bool {
-		return prefer != "" && r.Handle == prefer && (since.IsZero() || r.FirstAdoptedAt.IsZero() || !r.FirstAdoptedAt.After(since))
-	})
-	if i < 0 {
-		return agent{}, false
-	}
-	return targets[i], true
 }
 
 // livePersonals is every live, placed personal agent whose block Rex still

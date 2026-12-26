@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"time"
 
@@ -412,15 +413,20 @@ func (e Env) sendSystem(ctx context.Context, from, to core.Handle, subject, body
 	return e.sendAs(ctx, from, to, true, "--kind", "status", "--notify", "wake", "--priority", "normal", "--labels", amq.SystemLabel, "--subject", subject, "--body", body)
 }
 
-// desktop reaches the user's desktop through Env.Notify. A notification
-// that cannot be shown is logged: the desktop is often the last place an
-// alert goes, so its failure is the one left to read.
-func (e Env) desktop(ctx context.Context, title, text string) {
+// notify shows text on the user's desktop through Env.Notify. Its error says
+// the user was not shown it: errDesktopOff when COREX_NO_DESKTOP is set.
+func (e Env) notify(ctx context.Context, title, text string) error {
 	if e.Notify != nil {
-		e.Notify(title, text)
-		return
+		return e.Notify(title, text)
 	}
-	if err := notifyDesktop(ctx, title, text); err != nil {
+	return notifyDesktop(ctx, title, text)
+}
+
+// desktop is notify for an alert nothing retries. A notification that cannot
+// be shown is logged: the desktop is often the last place an alert goes, so
+// its failure is the one left to read.
+func (e Env) desktop(ctx context.Context, title, text string) {
+	if err := e.notify(ctx, title, text); err != nil && !errors.Is(err, errDesktopOff) {
 		fmt.Fprintf(Diagnostics, "desktop notice %q not shown: %v\n", title, err)
 	}
 }

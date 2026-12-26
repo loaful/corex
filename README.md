@@ -778,9 +778,12 @@ each wait of an Epic's agent on you and each departure of its lead
 (`attention`, subject `waiting_on_the_human` or `lead_departed`), each
 question of its lead (`attention`, subject `lead_question`), and your
 messages (`operator`). corex keeps each Epic-side entry once, by its
-dedupe key, and rings one personal agent of exactly that Hub once: the
-Epic's own, else the one you spoke to last; with none live, the next one
-adopted in the Hub, or the Epic's watcher, rings it. A guard denial, your
+dedupe key, and rings the personal agent that owns the Epic (the one that opened it),
+once, while that agent lives. Otherwise the entry shows on your desktop once
+and waits in the inbox: when no owner lives, when the owner left with the
+ring unread, and when corex cannot tell whether a ring arrived. The owner
+is rung when it comes back. An entry nobody heard when its Epic closes shows
+once and rings nobody. With `COREX_NO_DESKTOP` set the notice stays owed. A guard denial, your
 own messages and stops, a settled amendment, a personal agent's own proposal, and an
 entry of a kind or subject the bell does not know ring nobody. The ring is mail whose body quotes the entry (at most 2 KiB) and
 ends with its `hub inbox` pointer, so one drain triages it; a hand-back's

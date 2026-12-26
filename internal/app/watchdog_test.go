@@ -419,7 +419,7 @@ func TestWatchdogReportsTheOrchestratorsOwnPaneElsewhere(t *testing.T) {
 			}
 		}
 		var desk []string
-		e.Notify = func(_, text string) { desk = append(desk, text) }
+		e.Notify = func(_, text string) error { desk = append(desk, text); return nil }
 		return e, orch, s, &desk
 	}
 	codexUnread := func(t *testing.T, e Env) int {
@@ -513,7 +513,7 @@ func TestStuckCountsFromTheMailsArrival(t *testing.T) {
 	t.Run("desktop escalation", func(t *testing.T) {
 		e, _, _, _, now := stuckWorld(t, "", "idle", true)
 		var desk []string
-		e.Notify = func(_, text string) { desk = append(desk, text) }
+		e.Notify = func(_, text string) error { desk = append(desk, text); return nil }
 		arrivedAt(t, e, "codex", now.Add(-10*time.Second))
 		rec := recordNamed(t, e, "codex")
 		if err := e.watchStuckDelivery(context.Background(), agent{}, rec, e.Paths.Root(), nil); err != nil || len(desk) != 0 {

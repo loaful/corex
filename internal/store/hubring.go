@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -19,6 +20,9 @@ import (
 // no event id an outside producer picks can settle or block a ring.
 //
 //   - hub-ring/<sha256(hub key)>/meta.json: the Hub's HubRingMeta.
+//   - hub-ring/<sha256(hub key)>/waiting.json: the seqs of the entries that
+//     still wait to be heard (HubWaits). A file of its own, since an older
+//     version's watcher rewrites meta.json with the fields it knows.
 //   - hub-ring/<sha256(hub key)>/rings/<sha256(seq, dedupe key)>.json: one
 //     HubRing per entry rung.
 //
@@ -33,7 +37,8 @@ func (p Paths) hubRingDir(hub core.HubKey) string {
 // before the store existed: a sweep never rings an entry at or before it,
 // so the history an older version kept is not rung again. SettledThrough is
 // the last seq through which every entry after Cutoff is settled (rung,
-// suppressed, or silent), where a sweep starts reading.
+// suppressed, or silent) or listed as waiting (HubWaits), where a sweep
+// starts reading: one entry nobody hears holds back none after it.
 type HubRingMeta struct {
 	Hub            core.HubKey `json:"hub"`
 	Cutoff         int64       `json:"cutoff"`
@@ -54,6 +59,13 @@ type RingTarget struct {
 	SessionID  string      `json:"session_id"`
 	Generation int         `json:"generation,omitempty"`
 	Role       string      `json:"role"`
+}
+
+// At reports whether t is the agent at where it is placed now, whatever lease
+// it runs: mail sent to t is shown to it. A copy sent to an earlier placement
+// is fenced from it (Record.Generation).
+func (t RingTarget) At(at core.Endpoint) bool {
+	return t.Handle == at.Handle && t.Server == at.Server && t.SessionID == at.SessionID && t.Generation == at.Generation
 }
 
 // RingSend is one post of a ring: its pinned target and the provenance
@@ -86,15 +98,19 @@ const (
 )
 
 // HubRing is the ring of one Hub inbox entry: suppressed with a reason, or
-// its sends, the last of which is the ring's state. A stranded ring (its
-// target left with it unread) gets a send to another target; Sends never
-// names one handle twice but for a clean post replaced.
+// its sends, the last of which is the ring's state. A ring its target left
+// unread gets a send to the Epic's next owner; Sends never names one
+// placement of a handle twice but for a clean post replaced. ShownAt is when
+// the entry was shown on the user's desktop, which it is at most once; it is
+// written after the desktop took the notice, so a notice that failed never
+// counts as shown.
 type HubRing struct {
 	Hub        core.HubKey `json:"hub"`
 	Seq        int64       `json:"seq"`
 	DedupeKey  string      `json:"dedupe_key"`
 	Suppressed string      `json:"suppressed,omitempty"`
 	Sends      []RingSend  `json:"sends,omitempty"`
+	ShownAt    time.Time   `json:"shown_at,omitzero"`
 }
 
 // State is r's state: suppressed, else its last send's (attempted while it
@@ -116,31 +132,12 @@ func (r HubRing) State() string {
 	return RingAttempted
 }
 
-// Terminal reports whether r needs nothing more for its entry: delivered
-// or suppressed. A stranded delivered ring is re-rung on a personal
-// agent's arrival or departure, not by the sweep.
-func (r HubRing) Terminal() bool {
-	s := r.State()
-	return s == RingDelivered || s == RingSuppressed
-}
-
 // Last is r's last send; ok is false with none.
 func (r HubRing) Last() (RingSend, bool) {
 	if len(r.Sends) == 0 {
 		return RingSend{}, false
 	}
 	return r.Sends[len(r.Sends)-1], true
-}
-
-// Rung reports whether h holds or may hold r's message: a send to it that
-// is not clean.
-func (r HubRing) Rung(h core.Handle) bool {
-	for _, s := range r.Sends {
-		if s.Target.Handle == h && !s.Clean {
-			return true
-		}
-	}
-	return false
 }
 
 // hubRingPath names the record of the entry seq, dedupeKey: the key comes
@@ -183,6 +180,46 @@ func (s Store) SettleHubRings(hub core.HubKey, seq int64) error {
 	}
 	m.SettledThrough = seq
 	return writeJSON(filepath.Join(s.P.hubRingDir(hub), "meta.json"), m)
+}
+
+// hubWaits is waiting.json.
+type hubWaits struct {
+	Hub  core.HubKey `json:"hub"`
+	Seqs []int64     `json:"seqs"`
+}
+
+func (s Store) hubWaitsPath(hub core.HubKey) string {
+	return filepath.Join(s.P.hubRingDir(hub), "waiting.json")
+}
+
+// HubWaits is the seqs of hub's entries that still wait to be heard, in
+// order; none before the first waits.
+func (s Store) HubWaits(hub core.HubKey) ([]int64, error) {
+	var w hubWaits
+	ok, err := readJSON(s.hubWaitsPath(hub), &w)
+	if err == nil && ok && w.Hub != hub {
+		return nil, fmt.Errorf("the waiting entries of %s record the Hub %s", hub, w.Hub)
+	}
+	return w.Seqs, err
+}
+
+// SetHubWait lists hub's entry seq as waiting, or no longer; the caller
+// holds LockNotify.
+func (s Store) SetHubWait(hub core.HubKey, seq int64, waits bool) error {
+	seqs, err := s.HubWaits(hub)
+	if err != nil {
+		return err
+	}
+	i, listed := slices.BinarySearch(seqs, seq)
+	switch {
+	case waits == listed:
+		return nil
+	case waits:
+		seqs = slices.Insert(seqs, i, seq)
+	default:
+		seqs = slices.Delete(seqs, i, i+1)
+	}
+	return writeJSON(s.hubWaitsPath(hub), hubWaits{Hub: hub, Seqs: seqs})
 }
 
 // HubRing reads the ring of hub's entry seq, dedupeKey; ok is false when it

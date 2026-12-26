@@ -90,6 +90,8 @@ func TestMain(m *testing.M) {
 	for _, v := range hostVars {
 		os.Unsetenv(v)
 	}
+	// Nor do they show a notice on the desktop of whoever runs them.
+	os.Setenv("COREX_NO_DESKTOP", "1")
 	code := failOnSelfStarts(os.Stderr, m.Run(), starts)
 	os.RemoveAll(root)
 	os.Exit(code)

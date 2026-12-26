@@ -166,7 +166,7 @@ func TestRecordAttentionAdmitsDesignChair(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := e.Store.PutEpicLifecycle(store.EpicLifecycle{
-		SessionID: key.SessionID, Server: fakeServer, Hub: hubKey, State: store.EpicOpened,
+		SessionID: key.SessionID, Server: fakeServer, Hub: hubKey, PersonalHandle: "claude-09", State: store.EpicOpened,
 	}); err != nil {
 		t.Fatal(err)
 	}

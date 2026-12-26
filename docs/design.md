@@ -1365,7 +1365,7 @@ unflagged agent of another model family, since a blocked lead cannot
 read mail. With none, the transcript finding goes to the desktop instead; a
 blocked lead always reaches the desktop as well. The desktop is `osascript`
 on macOS and `notify-send` on Linux (title and text after `--`);
-`COREX_NO_DESKTOP` turns it off. A notice that cannot be shown (another
+`COREX_NO_DESKTOP` turns it off (a Hub entry's notice is then owed, below). A notice that cannot be shown (another
 platform, a notifier that fails or does not answer within its caller's
 deadline, at most 5 s: a Stop hook's fallback keeps to the hook's budget,
 and the turn-error mail before it leaves it the last 500 ms) is
@@ -2260,7 +2260,8 @@ Overridable with `COREX_HOME` (tests use a temporary directory).
 │       ├── notifications/<sha256(event id)>.json  the doorbell hub notify sent for an event (dedup)
 │       ├── notifications.lock      held while hub notify, or the Hub's ring, looks up and sends one event
 │       ├── hub-ring/<sha256(hub_key)[:16]>/meta.json  the Hub's ring store: cutoff, settled_through
-│       ├── hub-ring/<sha256(hub_key)[:16]>/rings/<sha256(seq, dedupe_key)>.json  one inbox entry's ring: suppressed, or its pinned sends
+│       ├── hub-ring/<sha256(hub_key)[:16]>/waiting.json  the settled entries nobody heard yet, which each sweep takes up again
+│       ├── hub-ring/<sha256(hub_key)[:16]>/rings/<sha256(seq, dedupe_key)>.json  one inbox entry's ring: its pinned sends, when it was shown on the desktop (shown_at), or why it is suppressed
 │       ├── sessions/<session_id>/view.json  the session's view, written whole by its watcher, with the lead's narrative and progress (epic refresh)
 │       ├── sessions/<session_id>/crew.json  the crew the session works as (agent join CREW, epic open --crew)
 │       ├── sessions/<session_id>/policy.json the session's policy: Hub or Epic, lead_role and lead_handle, external writes (epic open; ME_LANE)
@@ -2724,18 +2725,36 @@ A kind, subject, or state the bell does not name (the older `narrator` and
 `reply` rows) stays silent and is reported. Silent entries stay in the inbox
 for `hub inbox`, `/catchup`, and Her.
 
-Each entry that rings mails one personal agent of the Hub once, after
-every lock its producer held is released (`ringEntry`, under
-`notifications.lock`, which `hub notify` holds too). Its candidates are
-the live, placed personal agents whose session policy is the entry's exact
-`hub_key` (a policy-less agent working in the Hub's directory is none), in
-a block Rex shows; it rings the Epic's own (the lifecycle's
-`personal_handle`, else the `preferred_personal` of the Hub's link to the
-Epic; a handle first adopted after the Epic opened, or after the link was
-made, is another agent that took the freed handle) while it is live, else
-the one the user spoke to last (recency: its last turn start, Antigravity's
-first model call of a turn included, or its lease). With none live nothing
-rings, and the inbox keeps the entry.
+**Who hears a report.** An entry the bell rings for is heard once, by the
+live personal agent that owns its Epic. Who owns an Epic is one fact: the
+lifecycle's `personal_handle` (the personal agent that opened the Epic), or,
+for an Epic whose lifecycle names none or that has no lifecycle, the
+`preferred_personal` of the Hub's link to it (`epicOwner`). A handle first
+adopted after that record was made is another agent that took the freed
+handle, not the owner. Opening, linking, and closing an Epic that has an
+owner change nobody's ownership. No part of corex chooses an agent by whom
+the user spoke to last.
+
+A ring goes to the owner while it is live and placed in a session whose
+policy is the entry's exact `hub_key`, in a block Rex shows (`liveOwner`),
+and to no other agent. The owner is read again right before each post, a
+retry included (`ringEntry`, under `notifications.lock`, after every lock
+the entry's producer held is released), so an entry whose owner changed
+between two tries rings the new one. A ring its target read, or holds
+unread while it still runs the lease it was rung under, is heard: nobody is
+rung for that entry again, whoever owns the Epic later.
+
+**When the desktop does.** An entry nobody can hear is shown on the user's
+desktop, once, and waits (`showEntry`): no owner lives; the owner left with
+the ring unread; a post stays unresolved. The notice names the Epic, what
+waits, and its `hub:<seq>`. Its owner's next arrival rings the entry all the
+same. The ring record's `shown_at` is written only after the desktop took
+the notice, so a notice that failed, or that `COREX_NO_DESKTOP` turned off,
+counts as not shown and is owed at the next sweep; a crash between the two
+steps may show an entry twice and never leaves it recorded and unshown.
+An entry nobody heard when its Epic closes is shown once, if it never was,
+and then settled (`epic_closed`): it rings nobody. While an Epic is closing
+its entries wait for the close to end.
 
 The ring is journalled in the Hub's ring store, apart from `hub notify`'s
 `notifications/`, so a caller's `--event-id hub-inbox:...`
@@ -2747,28 +2766,32 @@ provenance token of its message, is written after the provenance is pended
 and before amq runs; the message id once amq gives it, before the waker.
 A retry of an attempted send reconciles the pinned target only: the
 token's copy in its sent box or inbox, vouched by its provenance, finishes
-it as delivered; anything else is unresolved, reported at each retry, and
-never posted again, since amq may still deliver it. A send whose writer saw
+it as delivered; anything else is unresolved, and never posted to that
+target again, since amq may still deliver it. While that target runs, no
+other agent is rung either, a new owner included. A send whose writer saw
 amq return with no id and no copy, in a scan that read the target's boxes
 and the provenance whole (AMQ.Post returns once amq's process is reaped),
 is marked clean; a scan that could not finish leaves it unresolved. A clean
-send is posted again to its pinned target while that
-lease runs, else to the current choice. A delivered ring whose target's
-lease ended with it unread in `inbox/new` is rung once more for each other
-target when a personal agent arrives in the Hub or departs from it, for an
-Epic neither closed nor closing; the copy left behind stays.
+send is posted again, to whoever owns the Epic then.
 
-A sweep (`sweepHub`) rings every entry the bell rings for that no ring
-settled, after the store's `cutoff` (the inbox's last seq when the store was
-made, or the seq before a producer's own new entry, so history an older
-version kept is never rung) and its `settled_through`, which advances past
-the leading entries needing nothing more. An entry of a closing Epic is
-skipped, one of a closed Epic suppressed (`epic_closed`), a personal agent's
-own proposal suppressed (`own_proposal`). The Epic's session watcher
-sweeps its Hub each tick with five tries per entry and backoff; a personal
-agent's arrival in the Hub starts a sweep in a process of its own
-(`corex __internal hub-sweep`). `hub notify` never
-prefers an owner.
+A sweep (`sweepHub`) takes each entry as far as it goes: those after the
+store's `cutoff` (the inbox's last seq when the store was made, or the seq
+before a producer's own new entry, so history an older version kept is never
+rung) and its `settled_through`, which always advances to the inbox's end,
+and those listed in `waiting.json`, which nobody heard yet. So an entry
+that waits holds back none after it. An entry is listed there before its
+settled record changes and dropped after it settles, so a crash can leave
+one listed that needs nothing, never one that waits unlisted. (It is a file
+of its own because a watcher an older version started rewrites `meta.json`
+without the fields it does not know.) A personal agent's own proposal is
+suppressed (`own_proposal`). The sweep first gives a hand-back that was
+stored without its inbox row that row (`backfillHandBacks`): a crash between
+the two writes loses no report. The Epic's session watcher sweeps its Hub
+each tick, trying an entry again after a backoff that grows from ten seconds
+to five minutes and never giving up; a personal agent's arrival and an
+Epic's close start a sweep in a process of its own
+(`corex __internal hub-sweep`). That sweep, and a personal agent's
+departure, also take up the rings left unread (`strandedRings`).
 
 The ring's mail is a triage frame (`ringBody`), so one drain is enough to
 triage an attention or amendment row: the adapter's fields one per line

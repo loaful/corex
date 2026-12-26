@@ -15,6 +15,9 @@ func TestMain(m *testing.M) {
 	}
 	os.Unsetenv("AM_ROOT")
 	os.Unsetenv("AM_ME")
+	// No test shows a notice on the desktop of whoever runs it; one that
+	// tests the notifier turns this off and puts its own on PATH.
+	os.Setenv("COREX_NO_DESKTOP", "1")
 	fence, err := os.MkdirTemp("", "corex-app-fence-")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)

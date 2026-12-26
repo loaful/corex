@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -710,6 +711,11 @@ func (e Env) finishClose(ctx context.Context, on Terminal, epic core.SessionKey,
 	if res.Parked, err = e.parkClosed(epic); err != nil {
 		return res, err
 	}
+	// A report on disk its last run never told the Hub is kept while the
+	// links still say which Hub that is: it is shown once, as the rest is.
+	if _, err := e.keepStoredHandBack(ctx, epic.SessionID); err != nil {
+		fmt.Fprintf(Diagnostics, "keep the last hand-back of %s: %v\n", epic.SessionID, err)
+	}
 	links, err := e.closeLinksFor(c, epic)
 	if err != nil {
 		return res, err
@@ -761,13 +767,18 @@ func (e Env) finishClose(ctx context.Context, on Terminal, epic core.SessionKey,
 			return res, fmt.Errorf("record the Epic's closed grants: %w", err)
 		}
 	}
+	// The closer owns only an Epic nobody else does; read before the links go.
+	owner, _, err := e.epicOwner(c.me.Hub, epic.SessionID)
+	if err != nil {
+		return res, err
+	}
 	for _, l := range links {
 		if _, err := e.Store.DeleteLink(l); err != nil {
 			return res, fmt.Errorf("unlink the Epic: %w", err)
 		}
 	}
 	res.Unlinked = true
-	seed := store.EpicLifecycle{SessionID: epic.SessionID, Server: epic.Server, Hub: c.me.Hub, PersonalHandle: c.personalHandle(), PersonalSessionID: c.personalSession(), OpenOpID: openOpID, ClosedLinks: closedLinks}
+	seed := store.EpicLifecycle{SessionID: epic.SessionID, Server: epic.Server, Hub: c.me.Hub, PersonalHandle: cmp.Or(owner, c.personalHandle()), PersonalSessionID: c.personalSession(), OpenOpID: openOpID, ClosedLinks: closedLinks}
 	if op != nil {
 		seed.CloseOpID = op.OpID
 	}

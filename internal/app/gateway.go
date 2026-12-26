@@ -1033,8 +1033,8 @@ func (e Env) PreviewLink(ctx context.Context, loc Location, epic string, link bo
 }
 
 // A personal agent of a Hub links the Epic to its Hub, so every personal
-// agent of the Hub shares it (core.LinkMatchesPersonal), naming itself the
-// preferred one to ring; one of no Hub links its own session.
+// agent of the Hub shares it (core.LinkMatchesPersonal), and owns it when no
+// other does (epicOwner); one of no Hub links its own session.
 // Linking an Epic its Hub already has changes nothing. Unlinking removes
 // every link that grants the caller the Epic: its Hub's and its session's.
 func (e Env) link(ctx context.Context, loc Location, epic string, link, dryRun bool) (l core.Link, changed bool, err error) {
@@ -1091,6 +1091,12 @@ func (e Env) link(ctx context.Context, loc Location, epic string, link, dryRun b
 	}
 	if err := e.checkLinkableEpic(ctx, on, epic); err != nil {
 		return l, false, err
+	}
+	if owner, _, err := e.epicOwner(l.Hub, epic); err != nil {
+		return l, false, err
+	} else if owner != "" {
+		// The Epic has its owner: a link shares it and takes nothing over.
+		l.PreferredPersonal = ""
 	}
 	if dryRun {
 		return l, true, nil

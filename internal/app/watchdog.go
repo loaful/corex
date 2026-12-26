@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -623,17 +624,20 @@ func (e Env) report(ctx context.Context, orch agent, s Session, rec agent, ep *c
 	return nil
 }
 
+// errDesktopOff is notifyDesktop's answer while COREX_NO_DESKTOP is set.
+var errDesktopOff = errors.New("desktop notices are turned off (COREX_NO_DESKTOP)")
+
 // desktopOS is the platform notifyDesktop shows notifications on.
 var desktopOS = runtime.GOOS
 
 // notifyDesktop shows text on the user's desktop: osascript on macOS,
-// notify-send on Linux. COREX_NO_DESKTOP turns it off, which is no error;
-// another platform, or a notifier that fails or does not answer within
-// ctx (at most 5 s), is. A hook's caller passes what is left of its budget.
+// notify-send on Linux. Its error says the user was not shown it:
+// errDesktopOff when COREX_NO_DESKTOP turns it off, else another platform, or
+// a notifier that fails or does not answer within ctx (at most 5 s). A hook's caller passes what is left of its budget.
 // WaitDelay bounds the wait for output a notifier's child still holds.
 func notifyDesktop(ctx context.Context, title, text string) error {
 	if os.Getenv("COREX_NO_DESKTOP") != "" {
-		return nil
+		return errDesktopOff
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()

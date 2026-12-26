@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -53,7 +54,8 @@ func TestLinuxDesktopNoticesGoThroughNotifySend(t *testing.T) {
 }
 
 // A notice that cannot be shown is an error the caller logs, saying why;
-// COREX_NO_DESKTOP is no error and runs nothing.
+// COREX_NO_DESKTOP runs nothing, says so to a caller that owes the notice, and
+// is not logged.
 func TestADesktopNoticeNotShownIsLogged(t *testing.T) {
 	args := notifier(t, "cannot open display")
 	err := notifyDesktop(context.Background(), "corex", "stalled")
@@ -71,8 +73,13 @@ func TestADesktopNoticeNotShownIsLogged(t *testing.T) {
 
 	t.Setenv("COREX_NO_DESKTOP", "1")
 	_ = os.Remove(args)
-	if err := notifyDesktop(context.Background(), "corex", "stalled"); err != nil {
-		t.Fatalf("COREX_NO_DESKTOP: %v", err)
+	if err := notifyDesktop(context.Background(), "corex", "stalled"); !errors.Is(err, errDesktopOff) {
+		t.Fatalf("COREX_NO_DESKTOP: %v, want errDesktopOff", err)
+	}
+	diag.Reset()
+	Env{}.desktop(context.Background(), "corex", "stalled")
+	if diag.Len() != 0 {
+		t.Fatalf("COREX_NO_DESKTOP is logged: %q", diag.String())
 	}
 	if _, err := os.Stat(args); !os.IsNotExist(err) {
 		t.Fatal("COREX_NO_DESKTOP ran the notifier")
