@@ -40,11 +40,13 @@ var (
 	// markLine is a line that is Markdown and no text: a code fence, a rule,
 	// or a heading's underline.
 	markLine = regexp.MustCompile("^(?:`{3,}[^`]*|~{3,}[^~]*|(?:[-*_=]\\s*){3,})$")
-	// blockMark opens a heading, a quote, or a list item. Each needs the blank
-	// after it that Markdown wants, so `#12` and `-v` stay.
+	// blockMark opens a heading, a quote, or a list item. All but a quote need
+	// the blank after it that Markdown wants, so `#12` and `-v` stay.
 	blockMark = regexp.MustCompile(`^(?:#{1,6}(?:\s+|$)|>\s*|[-*+](?:\s+|$)(?:\[[ xX]\]\s+)?|\d{1,3}[.)]\s+)`)
 	// headingEnd is what may close a heading.
 	headingEnd = regexp.MustCompile(`\s+#+$`)
+	// comparison starts with a `>` that quotes nothing: `>= 3`, `>5`.
+	comparison = regexp.MustCompile(`^>[=\d]`)
 )
 
 // unmarked is line without the marks of the blocks it opens, nested ones
@@ -52,7 +54,7 @@ var (
 func unmarked(line string) string {
 	for {
 		mark := blockMark.FindString(line)
-		if mark == "" {
+		if mark == "" || comparison.MatchString(line) {
 			return line
 		}
 		if line = line[len(mark):]; mark[0] == '#' {
