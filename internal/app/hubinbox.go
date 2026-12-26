@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -17,9 +18,9 @@ import (
 // Operator whether or not a personal agent was live to hear it: each
 // hand-back as it is recorded (noteHandBackInHub), and each wait on the user
 // and lead departure the session's watcher sees (noteAttentionInHub). A new
-// entry rings the Epic's own personal agent, else the Hub's personal agent
-// the user spoke to last (ringHub). The Operator reads it with `hub inbox`, from anywhere, Rex down included
-// (ReadHubInbox).
+// entry rings the personal agent that owns the Epic, else is shown on the
+// user's desktop and waits (ringHub). The Operator reads it with `hub inbox`,
+// from anywhere, Rex down included (ReadHubInbox).
 
 // epicHub is the Hub the Epic session belongs to: the one its lifecycle
 // records, else the Hub of a link to it; "" for an Epic of no Hub.
@@ -251,33 +252,148 @@ func (e Env) keepFencedAttentionInHub(ctx context.Context, rec agent, event, key
 	return &x, added, nil
 }
 
-// epicOwner is the personal agent that owns x's Epic: the one that opened
-// it (its lifecycle's personal_handle), else the one whose link put the
-// Epic in x's Hub (the link's preferred_personal); "" for an Epic opened
-// outside Rex and never linked by a personal agent. since is when that
-// record was made (the Epic's opening, the link's creation; zero when not
-// recorded): a handle freed and adopted afresh after it names another
-// agent (preferredTarget). It orders who hears a doorbell and grants
-// nothing. A store it cannot read is reported and leaves the doorbell to
-// the Hub's most recent personal agent.
-func (e Env) epicOwner(x store.HubInboxEntry) (owner core.Handle, since time.Time) {
-	lc, ok, err := e.Store.EpicLifecycle(x.Epic)
+// epicOwner is the personal agent that owns the Epic session in hub, the one
+// its reports ring; "" for an Epic none does (opened outside Rex and never
+// linked by a personal agent). One record says so: the Epic's lifecycle
+// (personal_handle), or, while that names none, the link that put the Epic in
+// hub (preferred_personal). Taking the Epic over changes that record
+// (setOwner). since is when it came to name the owner, zero when not
+// recorded: a handle freed and adopted afresh after it names another agent
+// (liveOwner). Owning an Epic grants nothing.
+func (e Env) epicOwner(hub core.HubKey, session string) (owner core.Handle, since time.Time, err error) {
+	owner, since, err = e.lifecycleOwner(hub, session)
+	if err != nil || owner != "" {
+		return owner, since, err
+	}
+	links, err := e.linksToEpic(session)
 	if err != nil {
-		fmt.Fprintf(Diagnostics, "the owner of %s for inbox entry %d: %v\n", x.Epic, x.Seq, err)
-		return "", time.Time{}
+		return "", time.Time{}, fmt.Errorf("the owner of %s: %w", session, err)
 	}
-	if ok && lc.PersonalHandle != "" {
-		return lc.PersonalHandle, lc.OpenedAt
+	if i := slices.IndexFunc(links, func(l core.Link) bool { return l.Hub == hub && l.PreferredPersonal != "" }); i >= 0 {
+		if l := links[i]; !l.OwnedAt.IsZero() {
+			return l.PreferredPersonal, l.OwnedAt, nil
+		}
+		return links[i].PreferredPersonal, links[i].CreatedAt, nil
 	}
-	links, err := e.linksToEpic(x.Epic)
+	return "", time.Time{}, nil
+}
+
+// lifecycleOwner is the owner the Epic session's lifecycle names, "" when it
+// names none or is another Hub's.
+func (e Env) lifecycleOwner(hub core.HubKey, session string) (core.Handle, time.Time, error) {
+	lc, ok, err := e.Store.EpicLifecycle(session)
 	if err != nil {
-		fmt.Fprintf(Diagnostics, "the owner of %s for inbox entry %d: %v\n", x.Epic, x.Seq, err)
-		return "", time.Time{}
+		return "", time.Time{}, fmt.Errorf("the owner of %s: %w", session, err)
 	}
-	if i := slices.IndexFunc(links, func(l core.Link) bool { return l.Hub == x.HubKey && l.PreferredPersonal != "" }); i >= 0 {
-		return links[i].PreferredPersonal, links[i].CreatedAt
+	if !ok || !speaksFor(lc, hub) {
+		return "", time.Time{}, nil
 	}
-	return "", time.Time{}
+	if !lc.OwnedAt.IsZero() {
+		return lc.PersonalHandle, lc.OwnedAt, nil
+	}
+	return lc.PersonalHandle, lc.OpenedAt, nil
+}
+
+// speaksFor reports whether lc's owner is the Epic's in hub: it is unless lc
+// is another Hub's.
+func speaksFor(lc store.EpicLifecycle, hub core.HubKey) bool {
+	return lc.Hub == "" || hub == "" || lc.Hub == hub
+}
+
+// linkOwner is epicOwner for link l, read or archived (closed_links): its
+// Epic's owner in l's Hub.
+func (e Env) linkOwner(l core.Link) core.Handle {
+	owner, _, err := e.lifecycleOwner(l.Hub, l.Epic.SessionID)
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "%v\n", err)
+	}
+	return cmp.Or(owner, l.PreferredPersonal)
+}
+
+// backfillHandBacks gives each Epic linked to hub the lifecycle entry and the
+// inbox row its stored hand-back lacks, when the run that stored it died or
+// failed before writing them. tracker remembers the hand-backs seen kept.
+func (e Env) backfillHandBacks(ctx context.Context, hub core.HubKey, tracker *attentionRingTracker) {
+	links, err := e.Store.Links()
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "backfill the hand-backs of %s: %v\n", hub, err)
+		return
+	}
+	for _, l := range links {
+		session := l.Epic.SessionID
+		at, ok, err := e.Store.HandBackAt(session)
+		if err != nil || !ok || l.Hub != hub || tracker.keptHandBack(session, at) {
+			continue
+		}
+		if err := e.backfillHandBack(ctx, session); err != nil {
+			fmt.Fprintf(Diagnostics, "backfill the hand-back of %s: %v\n", session, err)
+			continue
+		}
+		tracker.keepHandBack(session, at)
+	}
+}
+
+// backfillHandBack is backfillHandBacks for one Epic, under
+// LockEpicLifecycle. A close under way keeps the row itself.
+func (e Env) backfillHandBack(ctx context.Context, session string) error {
+	unlock, err := e.Store.LockEpicLifecycle(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if st, err := e.epicStateOf(session); err != nil || st != epicOpen {
+		return err
+	}
+	_, err = e.keepStoredHandBack(ctx, session)
+	return err
+}
+
+// keepStoredHandBack lists session's stored hand-back in its lifecycle when a
+// failure left it out, and keeps it in its Hub's inbox, each once. It returns
+// the entry, nil with no hand-back or no Hub. The caller holds
+// LockEpicLifecycle.
+func (e Env) keepStoredHandBack(ctx context.Context, session string) (*store.HubInboxEntry, error) {
+	stored, ok, err := e.Store.HandBack(session)
+	if err != nil || !ok {
+		return nil, err
+	}
+	lc, _, err := e.Store.EpicLifecycle(session)
+	if err != nil {
+		return nil, err
+	}
+	if lc.SessionID == "" {
+		links, err := e.linksToEpic(session)
+		if err != nil {
+			return nil, err
+		}
+		lc = store.EpicLifecycle{SessionID: session}
+		if len(links) > 0 {
+			lc.Server = links[0].Epic.Server
+		}
+	}
+	h, ref, err := e.listStoredHandBack(&lc, stored)
+	if err != nil {
+		return nil, err
+	}
+	return e.noteHandBackRefInHub(ctx, session, lc.Hub, ref, h.Body)
+}
+
+// listStoredHandBack lists stored, the Epic's hand-back on disk, in its
+// lifecycle lc unless it is listed: under its own Seq, or after the latest
+// when that Seq went to another report. The caller holds LockEpicLifecycle.
+func (e Env) listStoredHandBack(lc *store.EpicLifecycle, stored store.HandBack) (store.HandBack, store.HandBackRef, error) {
+	h := numbered(stored)
+	if i := slices.IndexFunc(lc.HandBacks, func(r store.HandBackRef) bool { return r.Seq == h.Seq && r.Digest == h.Digest }); i >= 0 {
+		return h, lc.HandBacks[i], nil
+	}
+	if latest, ok := lc.LatestHandBack(); ok && slices.ContainsFunc(lc.HandBacks, func(r store.HandBackRef) bool { return r.Seq == h.Seq }) {
+		h.Seq = latest.Seq + 1
+	}
+	lc.NoteHandBack(h)
+	if err := e.Store.PutEpicLifecycle(*lc); err != nil {
+		return h, store.HandBackRef{}, fmt.Errorf("recording hand-back %d in the Epic's lifecycle failed: %w", h.Seq, err)
+	}
+	return h, lc.HandBacks[len(lc.HandBacks)-1], nil
 }
 
 // latestHandBackSeq is the Epic's latest hand-back's Seq, 0 for none.

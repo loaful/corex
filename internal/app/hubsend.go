@@ -102,6 +102,9 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 		if !ok {
 			return res, fault.New(fault.NotFound, "the inbox of the Hub %s has no entry %d", scope.hubDir, r.ReplyTo).With("kind", "inbox_entry")
 		}
+		if got.Epic == "" {
+			return res, refusal(fault.FailedPrecondition, "no_epic", "entry %d is %s, an event of a program of the user's, not of an Epic: no lead can be answered", r.ReplyTo, got.Subject)
+		}
 		parent, res.Epic, res.InReplyTo = &got, got.Epic, r.ReplyTo
 		r.Body = PickedChoice(got.Choices, r.Body)
 	}

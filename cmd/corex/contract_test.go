@@ -314,7 +314,7 @@ func TestOperatorGuard(t *testing.T) {
 		names = append(names, c.Name())
 	}
 	slices.Sort(names)
-	if want := []string{"consult close", "consult list", "consult open", "epic amend", "epic amend approve", "epic amend drop", "epic amend list", "epic amend show", "epic artifacts", "epic close", "epic diff", "epic grant", "epic list", "epic materialize", "epic open", "epic revive", "epic show", "epic stop", "hub add", "hub inbox", "hub notify", "hub remove", "hub reply", "hub send", "install remove", "install setup", "logs export", "logs show", "stream panel", "trust grant", "trust revoke", "trust root add", "trust root remove"}; !slices.Equal(names, want) {
+	if want := []string{"consult close", "consult list", "consult open", "epic amend", "epic amend approve", "epic amend drop", "epic amend list", "epic amend show", "epic artifacts", "epic close", "epic diff", "epic grant", "epic list", "epic materialize", "epic open", "epic revive", "epic show", "epic stop", "hub add", "hub inbox", "hub notify", "hub remove", "hub reply", "hub send", "hub take", "install remove", "install setup", "logs export", "logs show", "stream panel", "trust grant", "trust revoke", "trust root add", "trust root remove"}; !slices.Equal(names, want) {
 		t.Fatalf("Operator commands %v, want %v", names, want)
 	}
 	run := func(cmd *cli.Command, dry bool) (int, envelope) {
@@ -1286,16 +1286,16 @@ func TestMutatingCommandsAcceptInputJSON(t *testing.T) {
 	sid := "session:01a1eac4-f222-7d79-9291-9a8a86d39ec3"
 	sha := strings.Repeat("0a", 32)
 
-	// hub notify --input - succeeds end-to-end (no_live_personal exits 0).
-	r := invoke(t, `{"ref":"timer:7","event-id":"tick-input-7","summary":"standup","dry-run":true}`, "hub", "notify", "--input", "-")
-	env := decode(t, nil, r)
-	if r.code != 0 || !strings.Contains(string(env.Data), `"status":"no_live_personal"`) {
-		t.Fatalf("hub notify --input -: exit %d %s %+v", r.code, env.Data, env.Error)
-	}
-
 	hubDir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
+	}
+
+	// hub notify --input - succeeds end-to-end.
+	r := invoke(t, `{"ref":"timer:7","event-id":"tick-input-7","summary":"standup","hub":"`+hubDir+`","dry-run":true}`, "hub", "notify", "--input", "-")
+	env := decode(t, nil, r)
+	if r.code != 0 || !strings.Contains(string(env.Data), `"status":"kept"`) {
+		t.Fatalf("hub notify --input -: exit %d %s %+v", r.code, env.Data, env.Error)
 	}
 	// Each newly enabled command parses --input - and reaches its domain/precondition check
 	// (not exit 2 usage/invalid_input).

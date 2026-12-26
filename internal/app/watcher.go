@@ -39,9 +39,8 @@ const (
 	// next turn of the session's lead starts a new one.
 	watchGiveUp = 12
 
-	// Bounded retry and exponential backoff settings for watcher catch-up
-	// ringing of un-rung new attention rows.
-	attentionRingMaxAttempts = 5
+	// Exponential backoff of a watcher's retries of an inbox entry nobody
+	// has heard: never given up, since a ring or a notice stays owed.
 	attentionRingBaseBackoff = 10 * time.Second
 	attentionRingMaxBackoff  = 5 * time.Minute
 )
@@ -51,36 +50,38 @@ type attentionRingState struct {
 	nextTry  time.Time
 }
 
-// attentionRingTracker bounds a watcher's ringing retries and backoff per
-// inbox DedupeKey across its ticks, and remembers the rows it saw settled
-// (rung, suppressed, or silent), so a tick behind a row still owed a ring
-// does not read their records again. The Hub's ring store keeps the seq
-// through which every row is settled (store.HubRingMeta).
+// attentionRingTracker spaces a watcher's retries per inbox DedupeKey across
+// its ticks, and remembers the stored hand-backs it saw kept in the inbox.
 type attentionRingTracker struct {
-	rows    map[string]attentionRingState
-	settled map[string]struct{}
+	rows      map[string]attentionRingState
+	handBacks map[string]time.Time
 }
 
 func newAttentionRingTracker() *attentionRingTracker {
-	return &attentionRingTracker{rows: map[string]attentionRingState{}, settled: map[string]struct{}{}}
+	return &attentionRingTracker{rows: map[string]attentionRingState{}, handBacks: map[string]time.Time{}}
 }
 
-// settledRow reports whether the row of key was seen settled.
-func (t *attentionRingTracker) settledRow(key string) bool {
+// keptHandBack reports whether session's hand-back, last written at, was
+// seen kept in the inbox.
+func (t *attentionRingTracker) keptHandBack(session string, at time.Time) bool {
 	if t == nil {
 		return false
 	}
-	_, ok := t.settled[key]
-	return ok
+	seen, ok := t.handBacks[session]
+	return ok && seen.Equal(at)
 }
 
-// settle marks the row of key settled, its backoff cleared.
-func (t *attentionRingTracker) settle(key string) {
-	if t == nil {
-		return
+func (t *attentionRingTracker) keepHandBack(session string, at time.Time) {
+	if t != nil {
+		t.handBacks[session] = at
 	}
-	delete(t.rows, key)
-	t.settled[key] = struct{}{}
+}
+
+// settle clears the backoff of the row of key: it needs nothing more.
+func (t *attentionRingTracker) settle(key string) {
+	if t != nil {
+		delete(t.rows, key)
+	}
 }
 
 func (t *attentionRingTracker) canTry(key string, now time.Time) bool {
@@ -90,9 +91,6 @@ func (t *attentionRingTracker) canTry(key string, now time.Time) bool {
 	st, ok := t.rows[key]
 	if !ok {
 		return true
-	}
-	if st.attempts >= attentionRingMaxAttempts {
-		return false
 	}
 	return st.nextTry.IsZero() || !now.Before(st.nextTry)
 }
@@ -127,7 +125,7 @@ func (t *attentionRingTracker) prune(active map[string]struct{}) {
 }
 
 // ringTracked rings x, an entry a watcher just kept, while respecting
-// tracker's retry bound and backoff; with no tracker it rings once.
+// tracker's backoff; with no tracker it rings once.
 func (e Env) ringTracked(ctx context.Context, x store.HubInboxEntry, tracker *attentionRingTracker) {
 	if tracker == nil {
 		e.ringHub(ctx, x)
@@ -139,7 +137,7 @@ func (e Env) ringTracked(ctx context.Context, x store.HubInboxEntry, tracker *at
 	}
 	o, err := e.ringFresh(ctx, x)
 	if err != nil {
-		fmt.Fprintf(Diagnostics, "ring the Hub's personal agent for inbox entry %d: %v\n", x.Seq, err)
+		fmt.Fprintf(Diagnostics, "ring for inbox entry %d: %v\n", x.Seq, err)
 	}
 	if o.settled() {
 		tracker.settle(x.DedupeKey)

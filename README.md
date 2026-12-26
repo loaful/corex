@@ -280,7 +280,7 @@ The exit status says what kind of failure it was; `error.code` names it:
 
 | Exit | `error.code` | Meaning |
 |---|---|---|
-| 0 | | success, help, a dry run, an empty list, an idempotent replay (`replayed`, `deduped`, `changed:false`), and `hub notify`'s `no_live_personal` |
+| 0 | | success, help, a dry run, an empty list, an idempotent replay (`replayed`, `deduped`, `changed:false`), and `hub notify` whose notice is still owed (`shown:false`) |
 | 1 | `internal`, `rex_unavailable`, `amq_unavailable`, `timeout`, `resource_locked` | a runtime or upstream failure; `retryable` says whether to retry (`resource_locked` after `details.retry_after_ms`); a crash leaves a redacted dump in `<state>/logs` |
 | 2 | `usage`, `invalid_input`, `confirmation_required` | an unknown command or flag, a value that failed validation before any I/O, or a missing named confirmation (`--asked`, `--confirm purge`) |
 | 3 | `permission_denied`, `untrusted_folder`, `unapproved_hooks`, `no_identity` | the gateway or a policy refused (`details.reason`), the folder is not trusted, Codex has not approved the hooks, or the caller has no AMQ identity |
@@ -293,7 +293,7 @@ The exit status says what kind of failure it was; `error.code` names it:
 One gate decides who may run a guarded command: it is the Operator's. The
 guarded commands are the Epic ones
 (`epic open|close|revive|list|show|diff|grant|amend|artifacts|materialize`,
-`hub inbox|send|reply`, `consult open|list|close`), `hub notify`, and the ones
+`hub inbox|send|reply|take`, `consult open|list|close`), `hub notify`, and the ones
 that change or read your own setup (`install setup|remove`,
 `trust grant|revoke`, `trust root add|remove`, `hub add|remove`,
 `logs show|export`, `stream panel`). The Operator is, inside Rex and out alike:
@@ -778,9 +778,12 @@ each wait of an Epic's agent on you and each departure of its lead
 (`attention`, subject `waiting_on_the_human` or `lead_departed`), each
 question of its lead (`attention`, subject `lead_question`), and your
 messages (`operator`). corex keeps each Epic-side entry once, by its
-dedupe key, and rings one personal agent of exactly that Hub once: the
-Epic's own, else the one you spoke to last; with none live, the next one
-adopted in the Hub, or the Epic's watcher, rings it. A guard denial, your
+dedupe key, and rings the personal agent that owns the Epic (the one that opened it),
+once, while that agent lives. Otherwise the entry shows on your desktop once
+and waits in the inbox: when no owner lives, when the owner left with the
+ring unread, and when corex cannot tell whether a ring arrived. The owner
+is rung when it comes back. An entry nobody heard when its Epic closes shows
+once and rings nobody. With `COREX_NO_DESKTOP` set the notice stays owed. A guard denial, your
 own messages and stops, a settled amendment, a personal agent's own proposal, and an
 entry of a kind or subject the bell does not know ring nobody. The ring is mail whose body quotes the entry (at most 2 KiB) and
 ends with its `hub inbox` pointer, so one drain triages it; a hand-back's
@@ -808,9 +811,19 @@ you write to the lead again. Until then `epic list` and `epic show` say
 the same way.
 `epic list` and `epic show` say `opened_by: acp` for an Epic an ACP client
 opened and drives.
-`hub notify` rings the one you spoke to last. A personal agent's start
+An event of your own programs (`hub notify`) is a row of no Epic (`notice`)
+and shows on the desktop once. A personal agent's start
 notice counts the linked Epics whose hand-back waits for you, and `epic
 list` keeps showing them until you close each one.
+
+The personal agent that opened an Epic owns it: its reports ring that agent.
+Once it is gone, they show on your desktop, and any personal agent of the Hub
+can take the Epic over. `corex hub take` lists the Epics that wait with no live
+owner (a starting personal agent is told how many), and `corex hub take
+<session>` makes the calling agent the owner: it gets the latest report, the
+contract, and the open questions and amendments, and is rung from then on. A
+live owner is refused by name (exit 5); `--force` takes the Epic all the same
+and tells that agent.
 
 ### ACP clients
 
@@ -968,7 +981,8 @@ corex epic list [--include-closed] [--closed-within 24h]   # read-only: Epics li
 corex epic refresh [--summary S] [--progress JSON|@FILE|- | --clear-progress] [--input -] [--dry-run] [--fields as_of,progress]   # (the Epic's lead) record its narrative and Slice progress; `epic messages --ids …` reads named mail
 corex epic handback @report.md       # (the Epic's lead, last) record its final report; epic show shows it as hand_back
 corex epic revive <epic-session>     # (you or a personal agent) after a Rex restart, resume the Epic's agents in their own blocks
-corex hub notify --ref inbox:42 --event-id ev-1 [--hub ~/me] [--summary "…"]   # (your program) ring the Hub's live personal agent
+corex hub take [<epic-session>] [--force]   # (a personal agent) own an Epic whose owner is gone; with no session, list them
+corex hub notify --ref inbox:42 --event-id ev-1 [--hub ~/me] [--summary "…"]   # (your program) keep an event in the Hub's inbox and show it on the desktop
 corex hub inbox --since 12 --wait 5m   # (the Operator) what the Hub's Epics told you, Rex down or not
 corex hub reply 12 --body "yes, merge it"   # (the Operator) answer entry 12 to its Epic's lead; hub send <epic-session> --body … starts a topic
 ```
@@ -979,19 +993,17 @@ announced: what the policy refuses moves to a quarantine, unread. Mail sent
 with `amq` directly carries no record of who sent it, so it never reaches a
 personal agent (`unverified_sender`), whatever `--me` it names.
 
-`hub notify` is how a producer outside Rex (an Inbox entry, a launchd
-timer) wakes the personal agent. It runs from anywhere, finds the live
-personal agents itself (narrowed by `--hub DIR` or `--personal HANDLE`), and
-mails the one you spoke to last in its own name as corex's notice, the
-summary quoted as untrusted data. It never starts an agent: with none live
-its `data.status` is `no_live_personal` and it exits 0. A repeated
-`--event-id` answers `deduped` with the agent it chose the first time,
-without sending again, and one reused with another `--ref`, `--hub`, or
-`--personal` is a `conflict` (exit 5). It is the Operator's: an Epic's agent,
-a process under one, a consult's process, or a run with `ME_LANE` set is refused
-(exit 6, `guard_denied`), so an Epic's worker cannot ring a personal agent the
-gateway keeps it from mailing, and a launchd timer that rings runs with no
-`ME_LANE`.
+`hub notify` is how a program outside Rex (an Inbox entry, a launchd timer)
+tells you of an event. It keeps the event in the Hub's inbox as a row of no
+Epic (`notice`: the ref, and the summary as untrusted data) and shows it on
+your desktop once; it rings no agent and needs no Rex. `--hub DIR` names the
+Hub, else the default one keeps it; with none configured it fails (exit 5). A
+repeated `--event-id` adds no row and answers `deduped`, one reused with
+another `--ref` is a `conflict` (exit 5), and `shown:false` means the notice is
+still owed: the desktop failed or `COREX_NO_DESKTOP` is set, and a repeat or
+the Hub's next sweep shows it. It is the Operator's: an Epic's agent, a process
+under one, a consult's process, or a run with `ME_LANE` set is refused (exit 6,
+`guard_denied`), so a launchd timer that calls it runs with no `ME_LANE`.
 
 An agent shows what it is working on after its role and handle in its pane's
 label (`reviewer(claude-01) | fix login redirect`) with `corex agent title
@@ -1038,7 +1050,7 @@ the mail line; when the join notes queued during adoption and the mail line
 need more, the notice is composed within what they leave, so the whole hook
 reply still fits the 10,000. The notice carries identity and mail commands, session-mates,
 the task, the crew's conventions and the role's prompt, the lead's grant
-receipt, a personal agent's pending hand-back line, and who stands for you.
+receipt, a personal agent's pending hand-back and unowned Epic lines, and who stands for you.
 When it does not fit, it gives up, in this order: the longer prompt becomes
 a pointer (`crew show <crew> --role <role> --text`, or the file of a custom
 prompt), then the other prompt, then the mates list becomes a count with
@@ -1076,8 +1088,7 @@ for an agent's next prompt), `tabs/` (who names each tab: a follower, a crew,
 or you), `inject/<handle>.jsonl` (every doorbell
 attempt and why it waited, trimmed past 1 MB; `agent list --fields handle,delivery`
 shows the latest as `delivery.doorbell`, e.g. `deferred` with code `box_not_found`
-when corex cannot find an agent's input box), `activity/` (when the user
-last spoke to each personal agent), `cache/blobs/` (mail bodies past a read's
+when corex cannot find an agent's input box), `cache/blobs/` (mail bodies past a read's
 cap, 0600), `watch/` (locks of session watchers), `watchdog/` (open recovery episodes), `logs/watchdog.log`, `logs/<handle>.log` (amq
 wake), `logs/watch-<session>.log` (a session watcher), `logs/hooks.log`
 (hook failures; hooks run with stderr discarded), `logs/blocked.log`,

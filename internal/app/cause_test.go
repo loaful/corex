@@ -122,7 +122,7 @@ func TestEveryDeferralIsExplainedInItsAlert(t *testing.T) {
 			e, term, orch, s, now := stuckWorld(t, "", "idle", false)
 			term.rows[block] = 24
 			var desk []string
-			e.Notify = func(_, text string) { desk = append(desk, text) }
+			e.Notify = func(_, text string) error { desk = append(desk, text); return nil }
 			var history []core.Attempt
 			for _, at := range []time.Time{now.Add(-40 * time.Second), now.Add(-10 * time.Second)} {
 				o := core.Outcome{Progress: core.Deferred, Code: r.Code, Why: r.Why, Note: "NOTE-MARKER"}
@@ -212,7 +212,7 @@ func TestAnAlertTellsWhatTheDoorbellSaw(t *testing.T) {
 	e.Now = func() time.Time { return now }
 	arrivedAt(t, e, "codex", now)
 	var desk []string
-	e.Notify = func(_, text string) { desk = append(desk, text) }
+	e.Notify = func(_, text string) error { desk = append(desk, text); return nil }
 	inject(e)
 	now = now.Add(core.StuckFor + 5*time.Second)
 	o := inject(e)
@@ -241,7 +241,7 @@ func TestAFailedRexCallIsNotQuotedInTheAlert(t *testing.T) {
 	e.Now = func() time.Time { return now }
 	arrivedAt(t, e, "codex", now)
 	var desk []string
-	e.Notify = func(_, text string) { desk = append(desk, text) }
+	e.Notify = func(_, text string) error { desk = append(desk, text); return nil }
 	inject(e)
 	now = now.Add(core.StuckFor + 5*time.Second)
 	if o := inject(e); o.Code != core.CodeRexError || o.Seen != nil || !strings.Contains(o.Note, "ARGV-MARKER") {
@@ -319,7 +319,7 @@ func TestAStuckLeadsDesktopAlertSaysTheCause(t *testing.T) {
 	must(t, amq.Send(context.Background(), e.AMQ, e.Paths.Root(), "human", string(orch.Handle), "hi", "ping"))
 	arrivedAt(t, e, string(orch.Handle), now.Add(-time.Hour))
 	var desk []string
-	e.Notify = func(_, text string) { desk = append(desk, text) }
+	e.Notify = func(_, text string) error { desk = append(desk, text); return nil }
 	for _, at := range []time.Time{now.Add(-40 * time.Second), now.Add(-10 * time.Second)} {
 		must(t, e.Store.RecordInject(orch.Handle, core.Outcome{Progress: core.Deferred, Code: core.CodeRexError}, at))
 	}

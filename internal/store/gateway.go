@@ -76,6 +76,16 @@ func (s Store) PutLink(l core.Link) error {
 	return writeJSON(path, l)
 }
 
+// UpdateLink writes l over the recorded link of the same grant, which must
+// exist: one unlinked meanwhile stays so. The caller holds LockEpicLifecycle.
+func (s Store) UpdateLink(l core.Link) error {
+	path := s.linkPath(l)
+	if _, err := os.Stat(path); err != nil {
+		return err
+	}
+	return writeJSON(path, l)
+}
+
 // DeleteLink removes l; existed is false when there was none.
 func (s Store) DeleteLink(l core.Link) (existed bool, err error) {
 	err = os.Remove(s.linkPath(l))

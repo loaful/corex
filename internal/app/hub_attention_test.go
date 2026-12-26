@@ -19,7 +19,7 @@ func attentionWorld(t *testing.T) (Env, core.SessionKey, string) {
 	t.Helper()
 	e, _, key := watcherWorld(t)
 	hub := physical(t, t.TempDir())
-	if err := e.Store.PutEpicLifecycle(store.EpicLifecycle{SessionID: key.SessionID, Server: key.Server, Hub: core.NewHubKey(fakeServer, hub), State: store.EpicOpened}); err != nil {
+	if err := e.Store.PutEpicLifecycle(store.EpicLifecycle{SessionID: key.SessionID, Server: key.Server, Hub: core.NewHubKey(fakeServer, hub), PersonalHandle: "claude-09", State: store.EpicOpened}); err != nil {
 		t.Fatal(err)
 	}
 	add(t, e, seed{Handle: "claude-09", Kind: core.Claude, Role: core.PersonalRole, Server: fakeServer, BlockID: "block:p",

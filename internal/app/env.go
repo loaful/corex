@@ -103,7 +103,7 @@ type Env struct {
 	// ConfigDir is the adapter's config directory (core.ConfigDir), where
 	// the folder-trust book lives; "" records no trust.
 	ConfigDir string
-	Notify    func(title, text string)
+	Notify    func(title, text string) error
 	// StartHubSweep starts the pass a personal agent's arrival in a Hub owes
 	// the Hub's rings (HubSweep) in a process of its own; nil starts none.
 	StartHubSweep func(hub core.HubKey) error

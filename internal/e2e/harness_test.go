@@ -97,7 +97,13 @@ type world struct {
 	// restore: the server saves its sessions and restores them when it starts
 	// again (restartServer); otherwise it starts empty and saves nothing.
 	restore bool
-	srv     *exec.Cmd // the Rex server this world runs; the only one it stops
+	// desktop: the world has a desktop notifier of its own (desktopShown);
+	// otherwise COREX_NO_DESKTOP turns notices off. Neither reaches the user's.
+	desktop bool
+	// cwd is where the agents started next work; the world's directory at
+	// first.
+	cwd string
+	srv *exec.Cmd // the Rex server this world runs; the only one it stops
 }
 
 // adapterBin is built once per test binary.
@@ -121,17 +127,24 @@ func TestMain(m *testing.M) {
 
 func newWorld(t *testing.T) *world {
 	t.Helper()
-	return newWorldWith(t, false)
+	return newWorldWith(t, world{})
+}
+
+// newDesktopWorld is a world whose desktop notices desktopShown reads.
+func newDesktopWorld(t *testing.T) *world {
+	t.Helper()
+	return newWorldWith(t, world{desktop: true})
 }
 
 // newRestartableWorld is a world whose server saves its sessions, so a
 // restart on the same state directory restores them.
 func newRestartableWorld(t *testing.T) *world {
 	t.Helper()
-	return newWorldWith(t, true)
+	return newWorldWith(t, world{restore: true})
 }
 
-func newWorldWith(t *testing.T, restore bool) *world {
+// newWorldWith is a world with the options (restore, desktop) of o.
+func newWorldWith(t *testing.T, o world) *world {
 	t.Helper()
 	if testing.Short() {
 		t.Skip("needs real Rex and amq servers")
@@ -170,7 +183,7 @@ func newWorldWith(t *testing.T, restore bool) *world {
 		t: t, dir: dir, server: "unix://" + filepath.Join(dir, "s"),
 		rexBin: rexBin, amqBin: amqBin, adapter: adapterBin,
 		home:    filepath.Join(t.TempDir(), "state"), // amq refuses an injector under /tmp
-		restore: restore,
+		restore: o.restore, desktop: o.desktop, cwd: dir,
 	}
 	config := filepath.Join(dir, "init.lua")
 	script := filepath.Join(dir, "agent.sh")
@@ -194,12 +207,21 @@ func newWorldWith(t *testing.T, restore bool) *world {
 		}
 		w.write(filepath.Join(dir, f.path), f.text)
 	}
-	w.env = append(w.env, "HOME="+dir, "XDG_CONFIG_HOME="+filepath.Join(dir, ".config"), "REX_CONFIG="+config, "COREX_HOME="+w.home,
+	// The user's desktop is no part of the test world.
+	noDesktop := "COREX_NO_DESKTOP=1"
+	if w.desktop {
+		noDesktop = "COREX_NO_DESKTOP="
+	}
+	w.env = append(w.env, noDesktop, "HOME="+dir, "XDG_CONFIG_HOME="+filepath.Join(dir, ".config"), "REX_CONFIG="+config, "COREX_HOME="+w.home,
 		"COREX_AMQ="+amqBin, "COREX_REX="+rexBin, "ADAPTER="+adapterBin, "DIR="+dir, "AMQ_NO_UPDATE_CHECK=1")
 	// A terminal starts from Rex's own environment, so the script carries its own.
 	preamble := "#!/bin/sh\n"
-	for _, kv := range []string{"HOME=" + dir, "COREX_HOME=" + w.home, "COREX_AMQ=" + amqBin, "COREX_REX=" + rexBin, "ADAPTER=" + adapterBin, "DIR=" + dir, "REX_SERVER=" + w.server} {
+	for _, kv := range []string{noDesktop, "HOME=" + dir, "COREX_HOME=" + w.home, "COREX_AMQ=" + amqBin, "COREX_REX=" + rexBin, "ADAPTER=" + adapterBin, "DIR=" + dir, "REX_SERVER=" + w.server} {
 		preamble += "export '" + kv + "'\n"
+	}
+	if w.desktop {
+		// The stand-in notifier, wherever a process of the agent looks.
+		preamble += "PATH='" + bin + "':$PATH; export PATH\n"
 	}
 	w.write(script, preamble+agentScript)
 	// A launched "claude" or "agy" is a scripted agent of that harness named
@@ -216,6 +238,11 @@ func newWorldWith(t *testing.T, restore bool) *world {
 	if err := os.Symlink(adapterBin, filepath.Join(dir, "bin", "corex")); err != nil {
 		t.Fatal(err)
 	}
+	if w.desktop {
+		for _, n := range []string{"osascript", "notify-send"} {
+			w.write(filepath.Join(dir, "bin", n), "#!/bin/sh\nshift $(($# - 2))\nprintf '%s | %s\\0' \"$1\" \"$2\" >>'"+filepath.Join(dir, "desktop")+"'\n")
+		}
+	}
 	for h, resume := range map[string]string{"claude": "--resume", "agy": "--conversation"} {
 		w.write(filepath.Join(dir, "bin", h), "#!/bin/sh\ncase \"$*\" in *e2e-worker*) n=worker ;; *) n=lead ;; esac\n"+
 			"prev=\nfor a in \"$@\"; do [ \"$prev\" = "+resume+" ] && n=$a; prev=$a; done\n"+
@@ -227,6 +254,12 @@ func newWorldWith(t *testing.T, restore bool) *world {
 	})
 	w.startServer(w.restore)
 	return w
+}
+
+// desktopShown is what the world's desktop showed, each "<title> | <text>".
+func (w *world) desktopShown() []string {
+	b, _ := os.ReadFile(filepath.Join(w.dir, "desktop"))
+	return strings.FieldsFunc(string(b), func(r rune) bool { return r == 0 })
 }
 
 func (w *world) write(path, text string) {
@@ -468,7 +501,7 @@ func (w *world) newTab(name, role string) *tab {
 	var doc struct {
 		Session string `json:"session_id"`
 	}
-	if err := json.Unmarshal([]byte(w.rex("new", "e2e-"+name, "-c", w.dir, "--json")), &doc); err != nil {
+	if err := json.Unmarshal([]byte(w.rex("new", "e2e-"+name, "-c", w.cwd, "--json")), &doc); err != nil {
 		w.t.Fatal(err)
 	}
 	w.lastBlock = firstBlock(w, []byte(w.rex(w.start("run", name, role, "-s", doc.Session)...)))
@@ -479,7 +512,7 @@ func (w *world) newTab(name, role string) *tab {
 // otherwise start it through the user's login shell, in this empty home.
 func (w *world) start(verb, name, role string, where ...string) []string {
 	args := append([]string{verb}, where...)
-	return append(args, "--shell=none", "--focus=false", "--label", role, "-c", w.dir, "--json", "--", "/bin/sh", filepath.Join(w.dir, "agent.sh"), name)
+	return append(args, "--shell=none", "--focus=false", "--label", role, "-c", w.cwd, "--json", "--", "/bin/sh", filepath.Join(w.dir, "agent.sh"), name)
 }
 
 // split adds an agent called name beside the tab's first one.

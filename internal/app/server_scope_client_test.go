@@ -211,9 +211,18 @@ func TestAHubRingNeverReachesAPersonalAgentThroughAMissingClient(t *testing.T) {
 		}
 		return nil // no client reaches the other server
 	}
+	key := core.NewHubKey(otherServer, hub)
+	putHub(t, e, "session:claude-77", key)
+	if err := e.Store.PutEpicLifecycle(store.EpicLifecycle{SessionID: "session:e", Server: otherServer, Hub: key, PersonalHandle: "claude-77", State: store.EpicOpened}); err != nil {
+		t.Fatal(err)
+	}
+	x, _, err := e.Store.AppendHubInbox(context.Background(), hub, store.HubInboxEntry{Epic: "session:e", HubKey: key, Kind: store.InboxHandBack, HandBackSeq: 1, DedupeKey: "handback:e:1"}, e.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
 	panicked := func() (p any) {
 		defer func() { p = recover() }()
-		_, _ = notify(t, e, NotifyRequest{Ref: "inbox:1", EventID: "e-1", Hub: hub})
+		e.ringHub(context.Background(), x)
 		return nil
 	}()
 	if got := unreadMail(t, e, "claude-77"); panicked != nil || len(got) != 0 {

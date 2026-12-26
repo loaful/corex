@@ -64,7 +64,9 @@ type CockpitView struct {
 // --session). Progress is nil (serialized as null, never fabricated 0%) when
 // the lead has not recorded Slice progress. Obligation is what the Epic
 // still asks of its Hub, from its lifecycle alone, whatever mail was read:
-// hand_back from the lead's hand-back until the Epic is closed. OpenedBy is
+// hand_back from the lead's hand-back until the Epic is closed.
+// PreferredPersonal is the personal agent that owns the Epic (epicOwner), the
+// one its reports ring. OpenedBy is
 // the program that opened it and drives it for the user (store.EpicOrigin:
 // "acp"), "" for an Epic of the Operator's own command. Stopped says a stop
 // of its work stands (epicMarks); how far it got is still its Lifecycle's to
@@ -123,8 +125,8 @@ func (c cockpitScope) matches(e Env, l core.Link) bool {
 	if !in || c.personal == "" {
 		return in
 	}
-	if l.PreferredPersonal != "" {
-		return l.PreferredPersonal == c.personal
+	if owner := e.linkOwner(l); owner != "" {
+		return owner == c.personal
 	}
 	return slices.ContainsFunc(c.named, func(m core.Endpoint) bool { return m.Handle == c.personal && m.Session() == l.Personal })
 }
@@ -208,7 +210,7 @@ func (e Env) ReadCockpitView(ctx context.Context, getenv func(string) string, re
 		if err != nil {
 			return nil, err
 		}
-		c.PreferredPersonal = l.PreferredPersonal
+		c.PreferredPersonal = e.linkOwner(l)
 		// A closed Epic that still carries a link from another Hub/session is
 		// no longer live: exclude it from default `epic list` and apply the
 		// same --include-closed + --closed-within gate while honoring its link.
@@ -362,7 +364,7 @@ func (e Env) archivedClosedEpics(scope cockpitScope, seenLive, seenClosed map[st
 		if err != nil {
 			return nil, err
 		}
-		c.PreferredPersonal = matched.PreferredPersonal
+		c.PreferredPersonal = e.linkOwner(matched)
 		out = append(out, archivedClosedEpic{epic: c, closedAt: closedAt})
 	}
 	return out, nil

@@ -654,23 +654,11 @@ func (e Env) preparePost(o Outgoing) (pendingPost, error) {
 	if o.ReplyTo != "" {
 		verb = "reply"
 		args = append(args, "--id", o.ReplyTo)
-		orig, ok, err := e.findMessage(o.From, o.ReplyTo)
+		orig, sender, err := e.answerable(o.From, o.ReplyTo)
 		if err != nil {
 			return pendingPost{}, err
 		}
-		if !ok {
-			return pendingPost{}, fault.New(fault.NotFound, "no message %s in the mailbox of %s", o.ReplyTo, o.From).With("kind", "message")
-		}
-		if o.Check {
-			if err := e.exposed(o.From, orig); err != nil {
-				return pendingPost{}, err
-			}
-		}
-		replyOrig = orig.header
-		to = []core.Handle{core.Handle(orig.header.From)}
-		if orig.box == amq.BoxSent {
-			to = handles(orig.header.To)
-		}
+		replyOrig, to = orig.header, sender
 	} else {
 		args = append(args, "--to", joinHandles(to))
 	}
@@ -963,6 +951,65 @@ func (e Env) exposed(reader core.Handle, m located) error {
 	return nil
 }
 
+// answerable is message id of from's mailbox and whom a reply of from's to it
+// goes to: its sender, or, for one from sent, its recipients. A message from
+// may not see now has none (exposed), nor has one corex sent in from's own
+// name: the reply would come back to from.
+func (e Env) answerable(from core.Handle, id string) (orig located, to []core.Handle, err error) {
+	orig, ok, err := e.findMessage(from, id)
+	if err != nil {
+		return orig, nil, err
+	}
+	if !ok {
+		return orig, nil, fault.New(fault.NotFound, "no message %s in the mailbox of %s", id, from).With("kind", "message")
+	}
+	if err := e.exposed(from, orig); err != nil {
+		return orig, nil, err
+	}
+	p, _, known, err := e.lookupProvenance(from, orig.box, id, orig.header, false)
+	if err != nil {
+		return orig, nil, err
+	}
+	// Without its provenance, mail to itself is corex's when it is shaped as
+	// corex's own: a sender may set the label, so that alone is no sign.
+	system := known && p.System || !known && shapedByCorex(orig.header)
+	if system && core.Handle(orig.header.From) == from && !slices.ContainsFunc(orig.header.To, func(t string) bool { return core.Handle(t) != from }) {
+		return orig, nil, noReplyToCorex(orig.header)
+	}
+	if orig.box == amq.BoxSent {
+		return orig, handles(orig.header.To), nil
+	}
+	return orig, []core.Handle{core.Handle(orig.header.From)}, nil
+}
+
+// shapedByCorex reports whether h looks like mail corex sends in its reader's
+// own name: its label, and the Operator's relay context or a doorbell's subject.
+func shapedByCorex(h amq.Header) bool {
+	var rc relayContext
+	relayed := h.ContextOf(relayContextKey, &rc) && rc.Seq > 0
+	return slices.Contains(h.Labels, amq.SystemLabel) && (relayed || strings.HasPrefix(h.Subject, "notify "))
+}
+
+// reasonMailFromCorex refuses a reply to mail corex sent in its reader's own
+// name (the Operator's relay, a ring): it names nobody who could read one.
+const reasonMailFromCorex = "mail_from_corex"
+
+// noReplyToCorex refuses a reply to h, which corex sent in its reader's own
+// name, naming the command that reaches whom it is about.
+func noReplyToCorex(h amq.Header) error {
+	var rc relayContext
+	if h.ContextOf(relayContextKey, &rc) && rc.Seq > 0 {
+		return refusal(fault.PermissionDenied, reasonMailFromCorex, "corex delivered %q in your own name, so a reply would come back to you: "+
+			"ask the user with `corex epic ask`, flag trouble with `corex epic attention`, or end the run with `corex epic handback`; the Hub's inbox keeps each", h.Subject).
+			WithNext(`corex epic ask "<what the user should answer or know>"`)
+	}
+	if seq, ok := strings.CutPrefix(h.Subject, ringSubject); ok {
+		return refusal(fault.PermissionDenied, reasonMailFromCorex, "corex rang you in your own name for entry %s of the Hub's inbox, so a reply would come back to you: `corex hub reply` answers the entry's lead", seq).
+			WithNext(`corex hub reply ` + seq + ` --body "<the answer>" --op-id <id>`)
+	}
+	return refusal(fault.PermissionDenied, reasonMailFromCorex, "corex sent you %q in your own name, so a reply would come back to you", h.Subject)
+}
+
 func handles(ss []string) []core.Handle {
 	out := make([]core.Handle, len(ss))
 	for i, s := range ss {
@@ -998,8 +1045,8 @@ func (e Env) PreviewLink(ctx context.Context, loc Location, epic string, link bo
 }
 
 // A personal agent of a Hub links the Epic to its Hub, so every personal
-// agent of the Hub shares it (core.LinkMatchesPersonal), naming itself the
-// preferred one to ring; one of no Hub links its own session.
+// agent of the Hub shares it (core.LinkMatchesPersonal), and owns it when no
+// other does (epicOwner); one of no Hub links its own session.
 // Linking an Epic its Hub already has changes nothing. Unlinking removes
 // every link that grants the caller the Epic: its Hub's and its session's.
 func (e Env) link(ctx context.Context, loc Location, epic string, link, dryRun bool) (l core.Link, changed bool, err error) {
@@ -1056,6 +1103,12 @@ func (e Env) link(ctx context.Context, loc Location, epic string, link, dryRun b
 	}
 	if err := e.checkLinkableEpic(ctx, on, epic); err != nil {
 		return l, false, err
+	}
+	if owner, _, err := e.epicOwner(l.Hub, epic); err != nil {
+		return l, false, err
+	} else if owner != "" {
+		// The Epic has its owner: a link shares it and takes nothing over.
+		l.PreferredPersonal = ""
 	}
 	if dryRun {
 		return l, true, nil

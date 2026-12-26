@@ -23,7 +23,7 @@ func healthWorld(t *testing.T) (Env, *fakeTerm, agent, Session, *time.Time, *[]s
 	e, term, orch, s, now := stuckWorld(t, "", "idle", false)
 	e.TranscriptHome = t.TempDir()
 	var desktop []string
-	e.Notify = func(title, text string) { desktop = append(desktop, text) }
+	e.Notify = func(title, text string) error { desktop = append(desktop, text); return nil }
 	for _, r := range []struct{ h, sid string }{{"codex", "thread-1"}, {"orch-01", "sid-g"}} {
 		got, _, _ := e.agentAt(map[string]string{"codex": block, "orch-01": "block:g"}[r.h])
 		rec := seedOf(got)

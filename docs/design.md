@@ -813,7 +813,7 @@ learns both with its identity, at adoption:
   giving up its parts in the order below, and notes too many even for the
   least notice give way oldest first to one line that counts them. In order it carries identity and mail commands, session-mates, the
   task line, the crew's conventions and the role's prompt, the lead's grant
-  receipt (Opening an Epic, section 8), a personal agent's pending hand-back
+  receipt (Opening an Epic, section 8), a personal agent's pending hand-backs and unowned Epics
   line, and the lead-routing tail (`core.LeadNotice`); head and tail always stay inline.
   When it does not fit, it gives up in this order: the longer prompt becomes
   a pointer (`<bin> crew show <crew> --role <role> --text`, or a custom
@@ -1364,8 +1364,8 @@ A transcript or blocked finding about the lead itself goes to a live,
 unflagged agent of another model family, since a blocked lead cannot
 read mail. With none, the transcript finding goes to the desktop instead; a
 blocked lead always reaches the desktop as well. The desktop is `osascript`
-on macOS and `notify-send` on Linux (title and text after `--`);
-`COREX_NO_DESKTOP` turns it off. A notice that cannot be shown (another
+on macOS and `notify-send` on Linux (title and text as arguments after `--`);
+`COREX_NO_DESKTOP` turns it off (a Hub entry's notice is then owed, below). A notice that cannot be shown (another
 platform, a notifier that fails or does not answer within its caller's
 deadline, at most 5 s: a Stop hook's fallback keeps to the hook's budget,
 and the turn-error mail before it leaves it the last 500 ms) is
@@ -1632,7 +1632,8 @@ principal that caused the mail (`core.ClassifySender`, top rule first):
 `operator` (a system `operator_relay`, or a system `notify` whose provenance
 `source` is `operator`: a proposal by an Operator outside Rex, rung to a
 personal agent), `epic` (a `notify` with `source: epic`: the Hub's ring for an
-entry an Epic wrote), `external` (`source: external`: `hub notify`), `corex`
+entry an Epic wrote), `external` (`source: external`: `hub notify` of an older
+version), `corex`
 (any other system mail, and a `notify` recorded with no `source`, as every one
 before the field was), `reminder`, a canonical handle, `peer`, `unverified`.
 The adapter writes `source` into the provenance it records when it posts
@@ -2008,7 +2009,7 @@ the lease archived into `last_placement` with the binding check's code,
 session-mates told it left); an identity whose agent departed more than 7 days
 ago is forgotten (`ForgetIdentity`) with everything its occupant left: its
 ledger, sent cursor, inject log, titles, task note, turn and turn-error mark,
-the Codex error it was told, queued window notes, and activity recency, so the handle can be named afresh
+the Codex error it was told, queued window notes, so the handle can be named afresh
 and its next agent hears nothing of the last. The identity goes last, and only
 once the rest is gone: a forget that fails part-way keeps it, and the next pass
 resumes. The roster's forget is the same one. It runs under the handle's
@@ -2257,10 +2258,11 @@ Overridable with `COREX_HOME` (tests use a temporary directory).
 │       ├── provenance/pending/<token>.json the same before amq returned the id (includes send-time content_sha256)
 │       ├── provenance/pending/<token>.id   write-once message id bound to that pending token (removed on commit)
 │       ├── quarantine/<handle>/<msg_id>.md (+ .json reason)  mail the gateway took out of an inbox
-│       ├── notifications/<sha256(event id)>.json  the doorbell hub notify sent for an event (dedup)
-│       ├── notifications.lock      held while hub notify, or the Hub's ring, looks up and sends one event
+│       ├── notifications/<sha256(event id)>.json  the doorbell an older version's hub notify sent for an event; only read
+│       ├── notifications.lock      held while an entry of a Hub's inbox is rung or shown
 │       ├── hub-ring/<sha256(hub_key)[:16]>/meta.json  the Hub's ring store: cutoff, settled_through
-│       ├── hub-ring/<sha256(hub_key)[:16]>/rings/<sha256(seq, dedupe_key)>.json  one inbox entry's ring: suppressed, or its pinned sends
+│       ├── hub-ring/<sha256(hub_key)[:16]>/waiting.json  the settled entries nobody heard yet, which each sweep takes up again
+│       ├── hub-ring/<sha256(hub_key)[:16]>/rings/<sha256(seq, dedupe_key)>.json  one inbox entry's ring: its pinned sends, when it was shown on the desktop (shown_at), or why it is suppressed
 │       ├── sessions/<session_id>/view.json  the session's view, written whole by its watcher, with the lead's narrative and progress (epic refresh)
 │       ├── sessions/<session_id>/crew.json  the crew the session works as (agent join CREW, epic open --crew)
 │       ├── sessions/<session_id>/policy.json the session's policy: Hub or Epic, lead_role and lead_handle, external writes (epic open; ME_LANE)
@@ -2284,7 +2286,6 @@ Overridable with `COREX_HOME` (tests use a temporary directory).
 │       └── epic-slots/<op-…|anon-…>.json  one Epic worktree: git-slot's slot, path, and lease, and how far its release got
 ├── bin/inject                the wrapper amq wake runs as --inject-via
 ├── identities/<handle>.json  who each handle is: kind, role, sessions, cwd, fence, last placement
-├── activity/<handle>         touched at each prompt a personal agent submits: when the user last spoke to it
 ├── leases/<handle>.json      where a running handle's agent runs: block, incarnation, epoch (removed on departure)
 ├── turn/<handle>.json        incarnation-fenced hook turn ledger (seq, working|idle, at, incarnation, session_id; writer-only flock `turn/.<handle>.lock`, lock-free atomic reads)
 ├── turn-error/<handle>.json  the agent's last turn error, which passes it over as a recipient
@@ -2341,7 +2342,7 @@ but a consultant's (Hub consults, below), an Epic member's included, is refused
 (`personal_reaches_only_its_hubs_personal_agents`), as is a personal agent
 of another Hub or, across sessions, of none. The Hub's inbox keeps none of
 it. Nothing else crosses sessions, except the adapter's own mail in its
-recipient's name: `hub notify`'s doorbell to a personal agent and the
+recipient's name: the Hub's ring to a personal agent and the
 Operator's relay to an Epic's lead (both below). A link (`epic link`,
 `core.Link`) lets the Operator of its Hub read the Epic and write to its
 lead. The lead is
@@ -2378,6 +2379,14 @@ except when it answers a request another agent sent (`question`,
 `review_request`, `todo`): the adapter passes `--notify wake` (and its
 `--dry-run` reports `notify`), so the requester is woken instead of left idle
 (`replyNotify`; `amq.ResolveStatusNotify` still mirrors amq 0.280.0).
+A reply goes to the sender of the message it answers, or to the recipients of
+one the caller sent (`answerable`, which the send and its `--dry-run` share).
+Mail the adapter sent in its reader's own name (the Operator's relay
+`operator hub:<seq>`, a ring `notify hub:<seq>`), known by its provenance, has
+no other end, and a reply to it would land with its own author: it is refused
+(`permission_denied` / `mail_from_corex`) with the command that reaches the
+other side, `epic ask`, `epic attention`, or `epic handback` for a lead and
+`hub reply <seq>` for a personal agent.
 Managed `mail send` and `mail reply` forward `--notify`,
 `--follow-up`, `--news-within`, and `--reminder-notify`, enforce AMQ's
 single-recipient constraint for reminders before sending and in `--dry-run`,
@@ -2454,46 +2463,43 @@ admitted as a self-send; the fence of prior placements still comes first.
 ### hub notify
 
 `corex hub notify --ref inbox:<id>|timer:<id>|feed:<source>:<cursor> --event-id <id>
-[--hub DIR] [--personal HANDLE] [--summary TEXT] [--dry-run]` is the one way a producer
-outside Rex (an Inbox entry, a launchd Timer tick) reaches a Personal agent
-(spec claim C16). It acts as no agent and resolves no caller: the adapter
-collects first (so a crashed pane is parked), takes every live, placed
-`personal` record whose block Rex still shows (a block Rex cannot show, or a
-server it cannot reach, is no target), narrows them by `--personal` (the
-handle) and `--hub` (a member of that Hub by its session's policy, or, for an
-agent of no Hub, one whose directory is the hub or below it, both
-symlink-resolved), and mails the one left in its own name as a system notice,
-`op: notify`. The gateway admits exactly that (`corex_notify_personal`: a
-system `notify` from a placed Personal agent to itself); a caller can never
-choose the sender. The body frames the signal as untrusted external data,
-never a user grant, with the ref, event id, hub, and summary quoted (the
-summary made one line and capped at 280 bytes), and the subject is
-`notify <ref>`. The Operator's gate runs first, as for
-every guarded command, so an Epic's worker cannot ring a personal agent past
-the gateway, and me's timer LaunchAgent rings only when it runs with no
-`ME_LANE`.
+[--hub DIR] [--summary TEXT] [--dry-run]` is how a program of the user's
+outside Rex (an Inbox entry, a launchd Timer tick) tells the user of an event.
+It keeps the event in the Hub's inbox as a **notice**, a row of no Epic
+(`kind: notice`, `epic: ""`; `subject` the ref, `body` the summary), and shows
+it on the desktop, once (`NotifyHub`). It rings no agent, asks no Rex, and
+starts nothing; an agent of the Hub reads the row with `hub inbox --kind
+notice`, as data and never the user's words, and `hub reply` to it is refused
+(`no_epic`). `--hub` names the Hub, symlinks resolved; without it the default
+Hub keeps the event (ME_HUB, else the first of `hub_dirs`, else `~/me`). With
+none configured the call fails (`failed_precondition`, `no_hub`, exit 5), so an
+event is never dropped in silence. The Operator's gate runs first, as for every
+guarded command, and me's timer LaunchAgent runs it with no `ME_LANE`.
 
-It never starts or resumes an agent. With no live Personal agent it sends
-nothing and prints `{"status":"no_live_personal",...}` (exit 0): the producer
-keeps its entry. With more than one left it rings the one the user spoke to
-last (C26, `mostRecent`: its latest prompt, `activity/<handle>`, or when its
-lease was taken, whichever is later; ties go to the lexicographically first
-handle), never all of them. Under `notifications.lock` each event id is looked up first: a
-repeat of a notified event (the same `--ref`, `--hub`, and `--personal`; the
-hub compared after resolving symlinks) answers with the same `to`,
-`session_id`, and `message_id` and `"deduped":true` without sending, even
-when that agent has left since; the id with any of the three changed, given,
-or dropped is refused, so a replay never acknowledges a delivery outside what
-it asked for. The record is written as soon as amq returns the id, before the
-waker is ensured, so delivery is at least once: only a run that dies between
-the two sends again on retry. `--ref` is `inbox:` or `timer:` and an id of 1
+The row's `dedupe_key` is `notice:<event id>`: a repeat adds no row and answers
+with the `seq` of the first and `"deduped":true`, and the id with another
+`--ref` is a `conflict` (exit 5). Up to v1.7.0 the command mailed the personal
+agent the user spoke to last and kept what it sent under `notifications/`.
+Nothing writes there any more, and those records are still read: a repeat of an
+event told then adds no row and answers `"status":"notified"`, whatever Hub or
+agent its call named.
+
+The notice follows the rule of every Hub entry (below): `shown` in the answer
+is false while it is owed (the desktop failed, or `COREX_NO_DESKTOP` turned it
+off), and the next repeat, or sweep of a Hub of that directory, shows it. The
+row's `hub_key` names no Rex server, since a launchd job may know none, so
+notices have a ring store of their own that every Hub of the directory sweeps
+(`noticeHub`).
+
+`--ref` is `inbox:` or `timer:` and an id of 1
 to 128 of `[0-9A-Za-z_.:-]` starting with a letter or digit, or
 `feed:<source>:<cursor>` (me's Owl feed sends `feed:owlery:<instance>:<seq>`):
 a source of `[0-9A-Za-z][0-9A-Za-z_.-]*` and a non-empty cursor that may hold
 `:` but is one line of text with no control, separator, or format character,
 the whole ref at most 256 bytes (`core.CheckProducerRef`); never `hub:`, the
-adapter's own. `--event-id` is an id of 1 to 128 of `[0-9A-Za-z_.:-]` starting
-with a letter or digit; a malformed call exits 2.
+adapter's own. `--event-id` is at most 256 bytes of text with no control
+character, and the summary is made one line and capped at 280 bytes; a
+malformed call exits 2.
 
 This is a policy on the supported paths, not a sandbox: any process of the same
 UNIX user can read and write the mailbox files, and `amq` run directly with
@@ -2504,7 +2510,7 @@ another `--me` names any sender. `events` only reads and applies no gate.
 corex decides who may call it with one gate, the Operator's
 (`cli.GuardOperator`, `app.Env.OperatorGate`, `app.Env.ResolveOperator`). It
 guards the Epic commands (`epic open|stop|close|revive|amend|materialize`,
-`hub send|reply`, `consult open|close`), their reads (`epic
+`hub send|reply|take`, `consult open|close`), their reads (`epic
 list|show|diff|grant|artifacts`, `epic amend list|show`, `hub inbox`, `consult
 list`), `hub notify`, and the user's setup (`trust grant|revoke`, `trust root
 add|remove`, `hub add|remove`, `install setup|remove`, `logs show|export`,
@@ -2698,6 +2704,8 @@ one store's id with another's entries.
   `amend_id`, `amend_state` (`proposed`, `approved`, `dropped`, `void`), and
   for an approval the `grant_revision` it made; `dedupe_key`
   `amendment:<session>:<am-N>:<state>` keeps each change once.
+- **Notices** (`notice`): each event a program of the user's told with `hub
+  notify` (above), of no Epic; `dedupe_key` `notice:<event id>`.
 
 Whether an entry rings is the Hub's bell (`hubBell`, read only by
 `ringHub`, from the stored entry alone, so the first ring, a producer's
@@ -2716,51 +2724,104 @@ A kind, subject, or state the bell does not name (the older `narrator` and
 `reply` rows) stays silent and is reported. Silent entries stay in the inbox
 for `hub inbox`, `/catchup`, and Her.
 
-Each entry that rings mails one personal agent of the Hub once, after
-every lock its producer held is released (`ringEntry`, under
-`notifications.lock`, which `hub notify` holds too). Its candidates are
-the live, placed personal agents whose session policy is the entry's exact
-`hub_key` (a policy-less agent working in the Hub's directory is none), in
-a block Rex shows; it rings the Epic's own (the lifecycle's
-`personal_handle`, else the `preferred_personal` of the Hub's link to the
-Epic; a handle first adopted after the Epic opened, or after the link was
-made, is another agent that took the freed handle) while it is live, else
-the one the user spoke to last (recency: its last turn start, Antigravity's
-first model call of a turn included, or its lease). With none live nothing
-rings, and the inbox keeps the entry.
+**Who hears a report.** An entry the bell rings for is heard once, by the
+live personal agent that owns its Epic. Who owns an Epic is one fact: the
+lifecycle's `personal_handle` (the personal agent that opened the Epic, or
+took it over at `owned_at`), or, for an Epic whose lifecycle names none or
+that has no lifecycle, the `preferred_personal` of the Hub's link to it
+(`epicOwner`). A handle first adopted after that record was made is another
+agent that took the freed handle, not the owner. Opening, linking, and closing
+an Epic that has an owner change nobody's ownership; only taking it over does
+(below). No part of corex chooses an agent by whom
+the user spoke to last.
 
-The ring is journalled in the Hub's ring store, apart from `hub notify`'s
-`notifications/`, so a caller's `--event-id hub-inbox:...`
-neither settles nor blocks it; a record an older version wrote there under
-`hub-inbox:<dedupe_key>` counts as delivered only by its exact identity (the
-entry's `hub:<seq>` ref and Hub). The attempted send, its target pinned
+A ring goes to the owner while it is live and placed in a session whose
+policy is the entry's exact `hub_key`, in a block Rex shows (`liveOwner`),
+and to no other agent. The owner is read again right before each post, a
+retry included (`ringEntry`, under `notifications.lock`, after every lock
+the entry's producer held is released), so an entry whose owner changed
+between two tries rings the new one. A ring its target read, or holds
+unread while it still runs the lease it was rung under, is heard: nobody is
+rung for that entry again, whoever owns the Epic later.
+
+**When the desktop does.** An entry nobody can hear is shown on the user's
+desktop, once, and waits (`showEntry`): no owner lives; the owner left with
+the ring unread; a post stays unresolved. The notice names the Epic, what
+waits, and its `hub:<seq>`, and says that any agent in the Hub's directory
+can take the Epic over, but for a closed one and one a client program opened.
+Its owner's next arrival rings the entry all the
+same. The ring record's `shown_at` is written only after the desktop took
+the notice, so a notice that failed, or that `COREX_NO_DESKTOP` turned off,
+counts as not shown and is owed at the next sweep; a crash between the two
+steps may show an entry twice and never leaves it recorded and unshown.
+A notice (`hub notify`) is of no Epic, so nobody is ever rung for it: once
+shown it needs nothing more.
+An entry nobody heard when its Epic closes is shown once, if it never was,
+and then settled (`epic_closed`): it rings nobody. While an Epic is closing
+its entries wait for the close to end.
+
+**Taking an Epic over.** `corex hub take <session>` makes the calling
+personal agent the Epic's owner (`TakeEpic`): rings, notices, `epic list`, and
+start notices follow, since all read the one record it changes (`setOwner`:
+the lifecycle, or the link when no lifecycle speaks for the Epic). The caller
+is of the exact Hub the Epic is linked to. The check and the write are one step
+under `epic-lifecycle.lock`, so of two agents that take one Epic the second
+finds a live owner and is refused, as anyone is while the owner lives (exit 5,
+`owner_live`, `details.owner`). An owner counts as live by its record, once
+agents whose panes are gone are collected: one Rex cannot speak for is not
+taken from by accident. `--force` moves the Epic from a live owner, and corex
+mails that agent who took it; when that mail fails the result says `told:
+false` and warns. An Epic a client program opened (`client_epic`: its user
+hears it there) and a closed one (`epic_closed`) are not taken. Taking an Epic
+one owns changes nothing and returns the same, so a retry is safe.
+
+The result is what the new owner needs first: the latest hand-back whole, the
+head revision's words and contract (`text` only while the file has its
+digest), the open questions, and the proposed amendments. A word to the Epic
+answers the questions before it, but a reply to one question leaves the others
+open (`openQuestions`). What nobody heard then rings the new owner, in a sweep
+of its own; what the last owner heard does not ring again.
+
+With no session, `hub take` lists the Hub's open Epics that wait and have no
+live owner, with what each waits on (`epicWaits`): the entries that ring and
+came after the last word to the Epic, the open questions, and the proposed
+amendments. Any Operator may list; a personal agent's start notice counts them
+and names the command (`obligationNotice`).
+
+The ring is journalled in the Hub's ring store. A record an older version
+wrote under `notifications/` as `hub-inbox:<dedupe_key>` counts as delivered
+only by its exact identity (the entry's `hub:<seq>` ref and Hub). The attempted send, its target pinned
 (handle, lease epoch, server, session, generation, role) with the
 provenance token of its message, is written after the provenance is pended
 and before amq runs; the message id once amq gives it, before the waker.
 A retry of an attempted send reconciles the pinned target only: the
 token's copy in its sent box or inbox, vouched by its provenance, finishes
-it as delivered; anything else is unresolved, reported at each retry, and
-never posted again, since amq may still deliver it. A send whose writer saw
+it as delivered; anything else is unresolved, and never posted to that
+target again, since amq may still deliver it. While that target runs, no
+other agent is rung either, a new owner included. A send whose writer saw
 amq return with no id and no copy, in a scan that read the target's boxes
 and the provenance whole (AMQ.Post returns once amq's process is reaped),
 is marked clean; a scan that could not finish leaves it unresolved. A clean
-send is posted again to its pinned target while that
-lease runs, else to the current choice. A delivered ring whose target's
-lease ended with it unread in `inbox/new` is rung once more for each other
-target when a personal agent arrives in the Hub or departs from it, for an
-Epic neither closed nor closing; the copy left behind stays.
+send is posted again, to whoever owns the Epic then.
 
-A sweep (`sweepHub`) rings every entry the bell rings for that no ring
-settled, after the store's `cutoff` (the inbox's last seq when the store was
-made, or the seq before a producer's own new entry, so history an older
-version kept is never rung) and its `settled_through`, which advances past
-the leading entries needing nothing more. An entry of a closing Epic is
-skipped, one of a closed Epic suppressed (`epic_closed`), a personal agent's
-own proposal suppressed (`own_proposal`). The Epic's session watcher
-sweeps its Hub each tick with five tries per entry and backoff; a personal
-agent's arrival in the Hub starts a sweep in a process of its own
-(`corex __internal hub-sweep`). `hub notify` never
-prefers an owner.
+A sweep (`sweepHub`) takes each entry as far as it goes: those after the
+store's `cutoff` (the inbox's last seq when the store was made, or the seq
+before a producer's own new entry, so history an older version kept is never
+rung) and its `settled_through`, which always advances to the inbox's end,
+and those listed in `waiting.json`, which nobody heard yet. So an entry
+that waits holds back none after it. An entry is listed there before its
+settled record changes and dropped after it settles, so a crash can leave
+one listed that needs nothing, never one that waits unlisted. (It is a file
+of its own because a watcher an older version started rewrites `meta.json`
+without the fields it does not know.) A personal agent's own proposal is
+suppressed (`own_proposal`). The sweep first gives a hand-back that was
+stored without its inbox row that row (`backfillHandBacks`): a crash between
+the two writes loses no report. The Epic's session watcher sweeps its Hub
+each tick, trying an entry again after a backoff that grows from ten seconds
+to five minutes and never giving up; a personal agent's arrival and an
+Epic's close start a sweep in a process of its own
+(`corex __internal hub-sweep`). That sweep, and a personal agent's
+departure, also take up the rings left unread (`strandedRings`).
 
 The ring's mail is a triage frame (`ringBody`), so one drain is enough to
 triage an attention or amendment row: the adapter's fields one per line
@@ -2775,7 +2836,7 @@ hand-back `corex epic show <session> --fields lifecycle,obligations,hand_back`.
 A hand-back's report is never quoted: `epic-close` reads it through `epic
 show` anyway. The doorbell itself stays content-free. Lines of the kinds `narrator` and
 `reply`, which older versions wrote, still read as they are (their
-`request_hash` ignored); `--kind` takes only the four kinds above.
+`request_hash` ignored); `--kind` takes only the five kinds above.
 
 `hub inbox [--hub DIR] [--since SEQ] [--wait DUR] [--session S] [--kind K]
 [--limit N]` reads it for the Operator (`--epic` is the older name of
@@ -3833,7 +3894,7 @@ internal/safegit/      every git the adapter runs: plumbing with the repository'
 internal/rex/          rex CLI client: process, program_status, capture, write, block and window labels, whoami, block list, new window; Glance, one process for a session's layout and all its panes
 internal/amq/          wake check/start/repair/retire, mailbox registration, inbox listing (ported); read-only mailbox, header, and receipt readers
 internal/detect/       pure detection: a bounded VT decoder, one embedded TOML profile per harness (claude, codex, agy, pi, shell) with box recognizers, status overrides and dialogs, Evaluate -> Verdict with its rule id; fixtures.toml is the per-state coverage contract (ported in part from herdr-projects)
-internal/store/        identities and leases (invariants I1-I4), ledger, inject log, window notes, reservations, locks; the gateway's Hub- and session-keyed links, provenance, and quarantine; session policy, crew, view, grant, hand-back, artifacts, and Epic lifecycle; consult launch receipts; hub notify's dedup records; personal-agent activity (route)
+internal/store/        identities and leases (invariants I1-I4), ledger, inject log, window notes, reservations, locks; the gateway's Hub- and session-keyed links, provenance, and quarantine; session policy, crew, view, grant, hand-back, artifacts, and Epic lifecycle; consult launch receipts; an older hub notify's dedup records (read only)
 internal/hub/          the Hub directories: ME_HUB, else config.toml hub_dirs (hub add, hub remove), else ~/me, symlinks resolved
 internal/blob/         bounds a read's message bodies; the rest spills to cache/blobs/<sha256>.txt (0600)
 internal/transcript/   reads the end of an agent's own transcript (Claude Code, Codex, Pi JSONL; Antigravity's SQLite through sqlite3) into rows for the watchdog and turn-error routing, and a departed agent's working directory for a resume

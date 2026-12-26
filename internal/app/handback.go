@@ -154,19 +154,9 @@ func (e Env) recordHandBack(ctx context.Context, rec agent, r HandBackRequest, b
 	// new hand-back can replace it.
 	var prev store.HandBack
 	if hasPrev {
-		prev = numbered(stored)
 		var prevRef store.HandBackRef
-		if i := slices.IndexFunc(lc.HandBacks, func(r store.HandBackRef) bool { return r.Seq == prev.Seq && r.Digest == prev.Digest }); i >= 0 {
-			prevRef = lc.HandBacks[i]
-		} else {
-			if latest, ok := lc.LatestHandBack(); ok && slices.ContainsFunc(lc.HandBacks, func(r store.HandBackRef) bool { return r.Seq == prev.Seq }) {
-				prev.Seq = latest.Seq + 1
-			}
-			lc.NoteHandBack(prev)
-			if err := e.Store.PutEpicLifecycle(lc); err != nil {
-				return h, false, fmt.Errorf("the hand-back is not stored, and %d stays: recording it in the Epic's lifecycle failed: %w", prev.Seq, err)
-			}
-			prevRef = lc.HandBacks[len(lc.HandBacks)-1]
+		if prev, prevRef, err = e.listStoredHandBack(&lc, stored); err != nil {
+			return h, false, fmt.Errorf("the hand-back is not stored, and %d stays: %w", prev.Seq, err)
 		}
 		x, err := e.noteHandBackRefInHub(ctx, rec.SessionID, lc.Hub, prevRef, prev.Body)
 		if err != nil {

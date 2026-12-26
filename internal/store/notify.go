@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"path/filepath"
 	"time"
@@ -13,18 +12,16 @@ import (
 	"github.com/loaful/corex/internal/fsutil"
 )
 
-// hub notify's dedup records live beside the gateway's state:
-//
-//   - notifications/<sha256(event id)>.json: the doorbell sent for an outside
-//     producer's event (Notification), so a retried event is not sent again.
-//   - notifications.lock: held while one event is looked up and sent.
+// Up to v1.7.0 corex kept a record of each doorbell it sent, beside the
+// gateway's state: notifications/<sha256(event id)>.json. Nothing writes one
+// any more; they are read so that an event of before is not told again
+// (Notification).
 
 func (p Paths) notifications() string { return filepath.Join(p.Extensions(), "notifications") }
 
-// Notification is the doorbell hub notify sent for one event of an
-// outside producer (an Inbox or Timer entry): the request (the ref, and the
-// --hub and --personal it was narrowed by, empty when not given), and the
-// personal agent, session, and message it reached.
+// Notification is the doorbell an older version sent for one event: the
+// request (the ref, and the --hub and --personal it was narrowed by, empty
+// when not given), and the personal agent, session, and message it reached.
 type Notification struct {
 	EventID   string      `json:"event_id"`
 	Ref       string      `json:"ref"`
@@ -43,15 +40,15 @@ func (s Store) notificationPath(eventID string) string {
 	return filepath.Join(s.P.notifications(), hex.EncodeToString(sum[:])+".json")
 }
 
-// LockNotify serialises hub notify, so two runs for one event never both
-// send.
+// LockNotify serialises what tells the user or a personal agent of a Hub
+// inbox entry, so two runs for one entry never both ring or show it.
 func (s Store) LockNotify(ctx context.Context) (func(), error) {
 	return fsutil.Flock(ctx, filepath.Join(s.P.Extensions(), "notifications.lock"))
 }
 
-// Notification finds the doorbell sent for eventID; ok is false when none
-// was. An unreadable record is an error: treating it as absent would send the
-// event twice.
+// Notification finds the doorbell an older version sent for eventID; ok is
+// false when none was. An unreadable record is an error: treating it as absent
+// would tell the event twice.
 func (s Store) Notification(eventID string) (n Notification, ok bool, err error) {
 	path := s.notificationPath(eventID)
 	ok, err = readJSON(path, &n)
@@ -62,12 +59,4 @@ func (s Store) Notification(eventID string) (n Notification, ok bool, err error)
 		return Notification{}, false, fmt.Errorf("%s records event %q, not %q", path, n.EventID, eventID)
 	}
 	return n, true, nil
-}
-
-// PutNotification records n, replacing any record of its event.
-func (s Store) PutNotification(n Notification) error {
-	if n.EventID == "" || n.MessageID == "" {
-		return errors.New("a notification needs its event id and message id")
-	}
-	return writeJSON(s.notificationPath(n.EventID), n)
 }

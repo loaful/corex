@@ -487,16 +487,21 @@ func (e Env) ListAmendments(getenv func(string) string, r AmendListRequest) ([]A
 	if err != nil {
 		return nil, err
 	}
-	index, err := e.Store.AmendIndex(scope.hubDir)
+	return e.amendmentsOf(scope.hubDir, r.Epic, r.All)
+}
+
+// amendmentsOf is ListAmendments for the Hub at hubDir.
+func (e Env) amendmentsOf(hubDir, epic string, all bool) ([]AmendView, error) {
+	index, err := e.Store.AmendIndex(hubDir)
 	if err != nil {
 		return nil, err
 	}
 	out := []AmendView{}
 	for _, x := range index {
-		if r.Epic != "" && x.SessionID != r.Epic {
+		if epic != "" && x.SessionID != epic {
 			continue
 		}
-		a, ok, err := e.Store.Amendment(x.SessionID, scope.hubDir, x.AmID)
+		a, ok, err := e.Store.Amendment(x.SessionID, hubDir, x.AmID)
 		if err != nil {
 			return nil, err
 		}
@@ -507,7 +512,7 @@ func (e Env) ListAmendments(getenv func(string) string, r AmendListRequest) ([]A
 		if err != nil {
 			return nil, err
 		}
-		if r.All || v.State == store.AmendProposed {
+		if all || v.State == store.AmendProposed {
 			out = append(out, v)
 		}
 	}

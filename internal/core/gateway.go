@@ -65,8 +65,9 @@ func (e Endpoint) Placed() bool { return e.Server != "" && e.SessionID != "" }
 // Link is a grant the user made: the Operator of Hub (or, for a link without
 // one, the personal agents of Personal's session) may write to Epic's lead
 // and read Epic (LinkMatchesPersonal). Personal is the session of the
-// personal agent that made it; PreferredPersonal is the personal agent that
-// made it, a preference and never a permission.
+// personal agent that made it; PreferredPersonal is that agent
+// again when the link made it the Epic's owner, which holds while the Epic's
+// lifecycle names none: it is who its reports ring, never a permission.
 type Link struct {
 	Hub               HubKey     `json:"hub,omitempty"`
 	Personal          SessionKey `json:"personal"`
@@ -74,6 +75,9 @@ type Link struct {
 	Epic              SessionKey `json:"epic"`
 	CreatedBy         Handle     `json:"created_by,omitempty"`
 	CreatedAt         time.Time  `json:"created_at,omitzero"`
+	// OwnedAt is when PreferredPersonal took the Epic over; zero for the
+	// agent that made the link.
+	OwnedAt time.Time `json:"owned_at,omitzero"`
 }
 
 // SameGrant reports whether l and o grant the same channel: the same Epic
@@ -91,9 +95,9 @@ type OpKind string
 const (
 	OpSend  OpKind = "send"
 	OpReply OpKind = "reply"
-	// OpNotify is hub notify's doorbell: the adapter mails a Personal
-	// agent in its own name for an outside producer (an Inbox or Timer
-	// entry).
+	// OpNotify is the Hub's ring: the adapter mails the Personal agent that
+	// owns an Epic in its own name for an entry of the Hub's inbox. (Up to
+	// v1.7.0 also hub notify's, for an outside producer.)
 	OpNotify OpKind = "notify"
 	// OpOperatorRelay carries the Operator's message (`hub send`, `hub
 	// reply`) to an Epic's lead as a control directive: the adapter mails the

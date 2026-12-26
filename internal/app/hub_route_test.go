@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -52,53 +51,6 @@ func routeWorld(t *testing.T) Env {
 		}
 	}
 	return e
-}
-
-// hub notify rings one live personal agent of the Hub: the one the user
-// spoke to last (ties to the first handle), the one --personal names, and
-// on a replay the one it rang first; with none live it says so, starting
-// nothing.
-func TestHubNotifyMostRecent(t *testing.T) {
-	root, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	e, term := notifyWorld(t, root, root, root)
-	now := time.Now()
-	e.Now = func() time.Time { return now }
-	key := core.NewHubKey(fakeServer, root)
-	for _, h := range []string{"claude-01", "codex-02", "codex-03"} {
-		putHub(t, e, "session:"+h, key)
-		s := seedOf(recordNamed(t, e, core.Handle(h)))
-		s.AdoptedAt = now.Add(-time.Hour)
-		put(t, e, s)
-	}
-	if res, err := notify(t, e, NotifyRequest{Ref: "inbox:1", EventID: "ev-tie", Hub: root}); err != nil || res.To != "claude-01" {
-		t.Fatalf("a tie: %+v %v", res, err)
-	}
-	e.touchActivity(context.Background(), recordNamed(t, e, "codex-03"))
-	for _, c := range []struct {
-		r    NotifyRequest
-		want core.Handle
-	}{
-		{NotifyRequest{Ref: "inbox:2", EventID: "ev-2"}, "codex-03"},
-		{NotifyRequest{Ref: "inbox:3", EventID: "ev-3", Hub: root}, "codex-03"},
-		{NotifyRequest{Ref: "inbox:4", EventID: "ev-4", Personal: "codex-02"}, "codex-02"},
-	} {
-		if res, err := notify(t, e, c.r); err != nil || res.Status != NotifyNotified || res.To != c.want {
-			t.Errorf("%+v: %+v %v", c.r, res, err)
-		}
-	}
-	leave(t, e, "codex-03")
-	if res, err := notify(t, e, NotifyRequest{Ref: "inbox:2", EventID: "ev-2"}); err != nil || !res.Deduped || res.To != "codex-03" {
-		t.Errorf("a replay: %+v %v", res, err)
-	}
-	leave(t, e, "claude-01")
-	leave(t, e, "codex-02")
-	if res, err := notify(t, e, NotifyRequest{Ref: "inbox:5", EventID: "ev-5", Hub: root}); err != nil || res.Status != NotifyNoLivePersonal {
-		t.Errorf("none live: %+v %v", res, err)
-	}
-	noLaunches(t, term)
 }
 
 // promoteDueFollowUps retires any background waker repairWakers started for

@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -53,7 +54,8 @@ func TestLinuxDesktopNoticesGoThroughNotifySend(t *testing.T) {
 }
 
 // A notice that cannot be shown is an error the caller logs, saying why;
-// COREX_NO_DESKTOP is no error and runs nothing.
+// COREX_NO_DESKTOP runs nothing, says so to a caller that owes the notice, and
+// is not logged.
 func TestADesktopNoticeNotShownIsLogged(t *testing.T) {
 	args := notifier(t, "cannot open display")
 	err := notifyDesktop(context.Background(), "corex", "stalled")
@@ -71,8 +73,13 @@ func TestADesktopNoticeNotShownIsLogged(t *testing.T) {
 
 	t.Setenv("COREX_NO_DESKTOP", "1")
 	_ = os.Remove(args)
-	if err := notifyDesktop(context.Background(), "corex", "stalled"); err != nil {
-		t.Fatalf("COREX_NO_DESKTOP: %v", err)
+	if err := notifyDesktop(context.Background(), "corex", "stalled"); !errors.Is(err, errDesktopOff) {
+		t.Fatalf("COREX_NO_DESKTOP: %v, want errDesktopOff", err)
+	}
+	diag.Reset()
+	Env{}.desktop(context.Background(), "corex", "stalled")
+	if diag.Len() != 0 {
+		t.Fatalf("COREX_NO_DESKTOP is logged: %q", diag.String())
 	}
 	if _, err := os.Stat(args); !os.IsNotExist(err) {
 		t.Fatal("COREX_NO_DESKTOP ran the notifier")
@@ -82,6 +89,37 @@ func TestADesktopNoticeNotShownIsLogged(t *testing.T) {
 	desktopOS = "plan9"
 	if err := notifyDesktop(context.Background(), "corex", "stalled"); err == nil {
 		t.Fatal("a platform with no notifier said it showed the notice")
+	}
+}
+
+// On macOS the words reach AppleScript as arguments, whatever they hold: a
+// full-width space or a joined emoji, quoted into the script as Go does, is a
+// syntax error, and the notice would never be shown.
+func TestADesktopNoticeOnMacOSPassesItsWordsAsArguments(t *testing.T) {
+	dir := t.TempDir()
+	out := filepath.Join(dir, "args")
+	if err := os.WriteFile(filepath.Join(dir, "osascript"), []byte("#!/bin/sh\nfor a; do printf '%s\\0' \"$a\"; done >'"+out+"'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	t.Setenv("COREX_NO_DESKTOP", "")
+	was := desktopOS
+	desktopOS = "darwin"
+	t.Cleanup(func() { desktopOS = was })
+	title, text := "-corex: 修　复", "\"quoted\" \\n\nline two 👩\u200d💻"
+	if err := notifyDesktop(context.Background(), title, text); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := strings.Split(strings.TrimSuffix(string(b), "\x00"), "\x00")
+	if n := len(args); n < 3 || !slices.Equal(args[n-3:], []string{"--", title, text}) {
+		t.Fatalf("osascript got %q", args)
+	}
+	if script := strings.Join(args[:len(args)-3], "\n"); strings.Contains(script, "quoted") || strings.Contains(script, "修") {
+		t.Fatalf("the words are in the script: %q", script)
 	}
 }
 

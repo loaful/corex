@@ -135,7 +135,7 @@ func frozenAgyWorld(t *testing.T, submit bool) (Env, *frozenAgyTerm, agent, Sess
 		SelfBin:        "/x/corex",
 		Now:            func() time.Time { return *now },
 		TranscriptHome: t.TempDir(),
-		Notify:         func(string, string) {},
+		Notify:         func(string, string) error { return nil },
 		timings:        testTimings,
 	}
 	orchRec := seed{

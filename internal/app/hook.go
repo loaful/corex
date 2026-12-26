@@ -357,11 +357,6 @@ func (e Env) announce(ctx context.Context, kind core.Kind, loc Location, in Hook
 			fmt.Fprintf(Diagnostics, "finish adopting %s: %v\n", rec.Handle, err)
 		}
 	}
-	// Every harness's turn start is recency: Antigravity's is its first
-	// model call after a prompt (preInvocationEvent), not a prompt hook.
-	if event == core.PromptSubmitted {
-		e.touchActivity(ctx, rec)
-	}
 	// The turn a revive's own prompt starts, the first of the process it
 	// started, is no word from the user: it ends no stop. An idle look at the
 	// mailbox (EventMail) opens no turn, and Pi starts one with what it says.
@@ -804,7 +799,7 @@ func (e Env) identityParts(ctx context.Context, a Adoption, unreadMail string) c
 	if core.RoleCaps(a.Agent.Role).Announced {
 		tail = append(tail, core.LeadNotice(a.Mates))
 	}
-	tail = append(tail, e.obligationNotice(a.Agent))
+	tail = append(tail, e.obligationNotice(ctx, a.Agent))
 	g, lead := e.leadGrant(a.Agent)
 	var receipt *core.GrantReceipt
 	if lead {
@@ -828,11 +823,13 @@ func (e Env) identityParts(ctx context.Context, a Adoption, unreadMail string) c
 	}
 }
 
-// obligationNotice is the line a personal agent's start notice adds when
-// Epics linked to its Hub hold a hand-back it has not closed them on (their
-// lifecycles, whatever mail was read); "" otherwise. Like the briefing it is
-// advice: what cannot be read is reported and left out.
-func (e Env) obligationNotice(rec agent) string {
+// obligationNotice is what a personal agent's start notice adds: how many
+// Epics linked to its Hub hold a hand-back they were not closed on (their
+// lifecycles, whatever mail was read), but for those another live agent owns,
+// and how many wait with no live owner, for it to take over; "" for neither.
+// Like the briefing it is advice: what cannot be read is reported and left
+// out.
+func (e Env) obligationNotice(ctx context.Context, rec agent) string {
 	if rec.Role != core.PersonalRole {
 		return ""
 	}
@@ -846,13 +843,28 @@ func (e Env) obligationNotice(rec agent) string {
 		fmt.Fprintf(Diagnostics, "read the Epics of %s: %v\n", rec.Handle, err)
 		return ""
 	}
-	n := 0
+	n, unowned := 0, 0
 	for _, l := range links {
-		if lc, ok, err := e.Store.EpicLifecycle(l.Epic.SessionID); err == nil && ok && lc.State == store.EpicHandBack {
-			n++
+		if l.Hub != "" {
+			_, ok, err := e.unowned(ctx, l.Hub, l.Epic.SessionID)
+			if err != nil {
+				fmt.Fprintf(Diagnostics, "whether %s waits with no owner: %v\n", l.Epic.SessionID, err)
+			}
+			if ok {
+				unowned++
+				continue
+			}
 		}
+		lc, ok, err := e.Store.EpicLifecycle(l.Epic.SessionID)
+		if err != nil || !ok || lc.State != store.EpicHandBack {
+			continue
+		}
+		if owner, live, err := e.liveOwner(ctx, me.Hub, l.Epic.SessionID); err == nil && live && owner.Handle != rec.Handle {
+			continue
+		}
+		n++
 	}
-	return core.ObligationNotice(n)
+	return strings.TrimSpace(core.ObligationNotice(n) + " " + core.UnownedNotice(unowned))
 }
 
 // leadAttentionGuidance is appended to an Epic lead's start notice before its

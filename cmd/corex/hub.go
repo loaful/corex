@@ -91,12 +91,11 @@ func hubChangeText(verb string, ch hub.Change) func(io.Writer) error {
 	}
 }
 
-// hubNotify rings the live personal agent for an outside producer's event
-// (app.NotifyPersonal). It acts as no agent, so it resolves no caller: a
-// launchd job runs it. No live personal agent is a result (exit 0), not an
-// error.
+// hubNotify keeps an outside program's event in the Hub's inbox and shows it
+// on the desktop (app.NotifyHub). It acts as no agent, so it resolves no
+// caller: a launchd job runs it.
 func hubNotify(c *cli.Ctx, in cli.Input) (cli.Result, error) {
-	n, err := app.ParseNotify(app.NotifyRequest{Ref: in.Str("ref"), EventID: in.Str("event-id"), Hub: in.Str("hub"), Personal: in.Str("personal"), Summary: in.Str("summary")})
+	n, err := app.ParseNotify(app.NotifyRequest{Ref: in.Str("ref"), EventID: in.Str("event-id"), Hub: in.Str("hub"), Summary: in.Str("summary")})
 	if err != nil {
 		return cli.Result{}, err
 	}
@@ -104,17 +103,17 @@ func hubNotify(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if err != nil {
 		return cli.Result{}, err
 	}
+	if in.DryRun() {
+		res, err := env.PreviewNotify(n)
+		if err != nil {
+			return cli.Result{}, err
+		}
+		return cli.Result{Data: res}, nil
+	}
 	ctx, cancel := within(c, 30*time.Second)
 	defer cancel()
-	notify := env.NotifyPersonal
-	if in.DryRun() {
-		notify = env.PreviewNotify
-	}
-	res, err := notify(ctx, n)
+	res, err := env.NotifyHub(ctx, n)
 	if err != nil {
-		if res.Status != "" {
-			return cli.Result{Data: res}, err
-		}
 		return cli.Result{}, err
 	}
 	return cli.Result{Data: res}, nil
@@ -137,6 +136,38 @@ func hubInbox(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		return cli.Result{}, err
 	}
 	return cli.Result{Data: page, Human: inboxText(page)}, nil
+}
+
+// hubTake makes the calling personal agent the owner of an Epic
+// (app.TakeEpic), or lists those that wait for one (app.UnownedEpics).
+func hubTake(c *cli.Ctx, in cli.Input) (cli.Result, error) {
+	session := in.Arg("session")
+	if session == "" && in.Bool("force") {
+		return cli.Result{}, cli.Usage(c.Cmd, "--force takes the Epic you name")
+	}
+	env, op, err := operator(c)
+	if err != nil {
+		return cli.Result{}, err
+	}
+	env = onServer(env, c, op.Loc.Server)
+	ctx, cancel := within(c, 60*time.Second)
+	defer cancel()
+	if session == "" {
+		items, err := env.UnownedEpics(ctx, c.Getenv, in.Str("hub"))
+		if err != nil {
+			return cli.Result{}, err
+		}
+		return cli.Result{Data: map[string]any{"items": items, "total": len(items), "truncated": false}, Human: unownedText(items)}, nil
+	}
+	res, err := env.TakeEpic(ctx, c.Getenv, app.TakeRequest{Hub: in.Str("hub"), Session: session, Force: in.Bool("force"), DryRun: in.DryRun()})
+	if err != nil {
+		return cli.Result{}, err
+	}
+	out := cli.Result{Data: res, Human: takenText(res)}
+	if res.Told != nil && !*res.Told {
+		out.Warnings = []string{fmt.Sprintf("%s was not told that you took the Epic: tell it with `corex mail send --to %s`", res.TakenFrom, res.TakenFrom)}
+	}
+	return out, nil
 }
 
 func hubSend(c *cli.Ctx, in cli.Input) (cli.Result, error) {

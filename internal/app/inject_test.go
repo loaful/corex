@@ -44,7 +44,7 @@ func TestInjectBlocksClaudeCountdownShadowedByScrollbackBox(t *testing.T) {
 			e := realAmqEnv(t, term)
 			now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 			e.Now = func() time.Time { return now }
-			e.Notify = func(string, string) {}
+			e.Notify = func(string, string) error { return nil }
 			if err := putSeed(e.Store, seed{
 				Handle: "claude-01", Kind: core.Claude, Server: fakeServer,
 				BlockID: "block:c", SessionID: "session:s", WindowID: "window:1",
@@ -114,7 +114,7 @@ func TestConfirmEraseAbortsWhenUserTypesBeforePreEraseCapture(t *testing.T) {
 	e := realAmqEnv(t, ft)
 	e.Rex = rt
 	e.RexOn = func(string) Terminal { return rt }
-	e.Notify = func(string, string) {}
+	e.Notify = func(string, string) error { return nil }
 	if err := putSeed(e.Store, seed{
 		Handle: "codex", Kind: core.Codex, Server: fakeServer,
 		BlockID: block, SessionID: "session:s", WindowID: "window:1",
@@ -171,7 +171,7 @@ func TestInjectEscalatesStuckStealthPersonalAndUnsupervisedHandles(t *testing.T)
 		now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 		e.Now = func() time.Time { return now }
 		var desktop []string
-		e.Notify = func(_, text string) { desktop = append(desktop, text) }
+		e.Notify = func(_, text string) error { desktop = append(desktop, text); return nil }
 
 		if err := putSeed(e.Store, seed{
 			Handle: "claude-01", Kind: core.Claude, Role: core.PersonalRole,
@@ -239,7 +239,7 @@ func TestInjectEscalatesStuckStealthPersonalAndUnsupervisedHandles(t *testing.T)
 		now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 		e.Now = func() time.Time { return now }
 		var desktop []string
-		e.Notify = func(_, text string) { desktop = append(desktop, text) }
+		e.Notify = func(_, text string) error { desktop = append(desktop, text); return nil }
 
 		if err := putSeed(e.Store, seed{
 			Handle: "agy-01", Kind: core.Agy, Role: core.PersonalRole,
@@ -283,7 +283,7 @@ func TestInjectEscalatesStuckStealthPersonalAndUnsupervisedHandles(t *testing.T)
 		now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 		e.Now = func() time.Time { return now }
 		var desktop []string
-		e.Notify = func(_, text string) { desktop = append(desktop, text) }
+		e.Notify = func(_, text string) error { desktop = append(desktop, text); return nil }
 
 		if err := putSeed(e.Store, seed{
 			Handle: "claude-01", Kind: core.Claude, Role: core.PersonalRole,
@@ -326,7 +326,7 @@ func TestInjectEscalatesStuckStealthPersonalAndUnsupervisedHandles(t *testing.T)
 		now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 		e.Now = func() time.Time { return now }
 		var desktop []string
-		e.Notify = func(_, text string) { desktop = append(desktop, text) }
+		e.Notify = func(_, text string) error { desktop = append(desktop, text); return nil }
 
 		if err := putSeed(e.Store, seed{
 			Handle: "codex-solo", Kind: core.Codex, Role: "",

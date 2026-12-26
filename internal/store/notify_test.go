@@ -8,36 +8,30 @@ import (
 	"time"
 )
 
-// A notification is found again by its event id, in a private file named by
-// the id's hash: an id a producer chose never becomes a path.
-func TestNotifyRecordRoundTrips(t *testing.T) {
+// The record a corex of up to v1.7.0 kept of a doorbell it sent is found by
+// its event id, in a file named by the id's hash.
+func TestNotificationOfAnOlderVersionIsRead(t *testing.T) {
 	s := Store{P: Paths{Home: t.TempDir()}}
 	id := "../../evil/event 1"
 	if _, ok, err := s.Notification(id); ok || err != nil {
 		t.Fatalf("before any: ok=%v err=%v", ok, err)
 	}
-	n := Notification{EventID: id, Ref: "inbox:42", Hub: "/hub", Personal: "claude-01", Handle: "claude-01", SessionID: "session:p", MessageID: "m1", At: time.Unix(100, 0).UTC()}
-	if err := s.PutNotification(n); err != nil {
+	dir := filepath.Join(s.P.Extensions(), "notifications")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	got, ok, err := s.Notification(id)
-	if err != nil || !ok || got != n {
-		t.Fatalf("got %+v ok=%v err=%v, want %+v", got, ok, err, n)
+	// sha256 of the event id.
+	path := filepath.Join(dir, "9412b0b2fd8b36f3968312a39269de51b97ca9b1206e82428032ea8d2fba23b8.json")
+	stored := `{"event_id":"../../evil/event 1","ref":"inbox:42","hub":"/hub","personal":"claude-01","handle":"claude-01","session_id":"session:p","message_id":"m1","at":"1970-01-01T00:01:40Z"}`
+	if err := os.WriteFile(path, []byte(stored), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	want := Notification{EventID: id, Ref: "inbox:42", Hub: "/hub", Personal: "claude-01", Handle: "claude-01", SessionID: "session:p", MessageID: "m1", At: time.Unix(100, 0).UTC()}
+	if got, ok, err := s.Notification(id); err != nil || !ok || got != want {
+		t.Fatalf("got %+v ok=%v err=%v, want %+v", got, ok, err, want)
 	}
 	if _, ok, _ := s.Notification(id + "x"); ok {
 		t.Fatal("another event id found the record")
-	}
-	files, _ := filepath.Glob(filepath.Join(s.P.Extensions(), "notifications", "*.json"))
-	if len(files) != 1 || len(filepath.Base(files[0])) != 64+len(".json") {
-		t.Fatalf("files %v", files)
-	}
-	for path, want := range map[string]os.FileMode{files[0]: 0o600, filepath.Dir(files[0]): 0o700} {
-		if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != want {
-			t.Errorf("%s: %v %v, want %v", path, fi.Mode().Perm(), err, want)
-		}
-	}
-	if err := s.PutNotification(Notification{EventID: "e"}); err == nil {
-		t.Error("a notification without a message id was recorded")
 	}
 }
 

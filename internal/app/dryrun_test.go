@@ -175,22 +175,20 @@ func TestDryRunWritesNothing(t *testing.T) {
 		}
 	})
 	t.Run("hub notify", func(t *testing.T) {
-		hub := t.TempDir()
+		hub := physical(t, t.TempDir())
 		e, _ := notifyWorld(t, hub)
+		shown := onDesktop(&e)
 		before := settledState(t, e)
-		n, err := ParseNotify(NotifyRequest{Ref: "inbox:1", EventID: "ev-1"})
+		n, err := ParseNotify(NotifyRequest{Ref: "inbox:1", EventID: "ev-1", Hub: hub})
 		if err != nil {
 			t.Fatal(err)
 		}
-		cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		defer cancel()
-		res, err := e.PreviewNotify(cctx, n)
-		if err != nil || res.Status != NotifyNotified || res.To != "claude-01" || !res.DryRun || res.MessageID != "" {
+		if res, err := e.PreviewNotify(n); err != nil || res != (NotifyResult{Status: NotifyKept, Hub: hub, Ref: "inbox:1", EventID: "ev-1", DryRun: true}) {
 			t.Fatalf("preview: %+v %v", res, err)
 		}
 		sameState(t, "hub notify --dry-run", before, stateFiles(t, e))
-		if ids, _ := amq.Unread(e.Paths.Root(), "claude-01"); len(ids) != 0 {
-			t.Errorf("a preview delivered %v", ids)
+		if len(*shown) != 0 {
+			t.Errorf("a preview showed %q", *shown)
 		}
 	})
 	t.Run("epic open", func(t *testing.T) {

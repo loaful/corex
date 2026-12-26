@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -24,7 +25,7 @@ func hubHealthWorld(t *testing.T) (Env, *fakeTerm, agent, Session, *time.Time, s
 	hub := physical(t, t.TempDir())
 	hubKey := core.NewHubKey(s.server, hub)
 	if err := e.Store.PutEpicLifecycle(store.EpicLifecycle{
-		SessionID: s.id, Server: s.server, Hub: hubKey, State: store.EpicOpened,
+		SessionID: s.id, Server: s.server, Hub: hubKey, PersonalHandle: "claude-09", State: store.EpicOpened,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -354,6 +355,9 @@ func TestWatcherCatchUpSweepsTheHub(t *testing.T) {
 		hubKey := core.NewHubKey(fakeServer, hub)
 		liveAttentionAgents(t, e)
 		openRingStore(t, e, hub)
+		if err := e.Store.PutEpicLifecycle(store.EpicLifecycle{SessionID: "session:other-epic", Server: fakeServer, Hub: hubKey, PersonalHandle: "claude-09", State: store.EpicOpened}); err != nil {
+			t.Fatal(err)
+		}
 		seedRow := func(epic, subject, keySuffix string) store.HubInboxEntry {
 			t.Helper()
 			x, _, err := e.Store.AppendHubInbox(ctx, hub, store.HubInboxEntry{
@@ -370,19 +374,15 @@ func TestWatcherCatchUpSweepsTheHub(t *testing.T) {
 		_ = seedRow(key.SessionID, attentionStopThrash, "t1")
 		legacy := seedRow(key.SessionID, attentionLeadFlagPfx+"blocked", "f1")
 		// An older version rang it: its record names the entry's ref and Hub.
-		if err := e.Store.PutNotification(store.Notification{
+		storedNotification(t, e, store.Notification{
 			EventID: hubInboxEventID(legacy), Ref: "hub:" + strconv.FormatInt(legacy.Seq, 10), Hub: hub, Handle: "claude-09", SessionID: "session:p", MessageID: "msg-legacy", At: e.Now(),
-		}); err != nil {
-			t.Fatal(err)
-		}
+		})
 		// An outside producer's event that reused the id names its own ref:
 		// it neither settles nor blocks the ring.
 		forged := seedRow(key.SessionID, attentionLeadLimit, "l1")
-		if err := e.Store.PutNotification(store.Notification{
+		storedNotification(t, e, store.Notification{
 			EventID: hubInboxEventID(forged), Ref: "inbox:42", Hub: hub, Handle: "claude-09", SessionID: "session:p", MessageID: "msg-forged", At: e.Now(),
-		}); err != nil {
-			t.Fatal(err)
-		}
+		})
 		_ = seedRow(key.SessionID, attentionWaiting, "w1")
 		_ = seedRow("session:other-epic", attentionLeadError, "other-e")
 		_ = seedRow("session:other-epic", attentionGuardDenied, "other-g")
@@ -445,7 +445,7 @@ func TestWatcherCatchUpSweepsTheHub(t *testing.T) {
 		}
 	})
 
-	t.Run("backoff, recovery, and max retry bound when no personal agent is live", func(t *testing.T) {
+	t.Run("backoff and recovery when no personal agent is live", func(t *testing.T) {
 		e, key, hub := attentionWorld(t)
 		ctx := context.Background()
 		hubKey := core.NewHubKey(fakeServer, hub)
@@ -476,31 +476,25 @@ func TestWatcherCatchUpSweepsTheHub(t *testing.T) {
 		if st := tracker.rows[x.DedupeKey]; st.attempts != 1 {
 			t.Fatalf("during backoff at t+5s: attempts=%d, want 1", st.attempts)
 		}
-		// Drive attempts 2..5 at each backoff boundary (10s, 20s, 40s, 80s).
-		for want := 2; want <= attentionRingMaxAttempts; want++ {
+		// Attempts 2 and on wait twice as long each, up to the cap, and never
+		// run out: the entry stays owed.
+		for want := 2; want <= 12; want++ {
 			now = tracker.rows[x.DedupeKey].nextTry
 			e.catchUpHubRings(ctx, key, tracker)
-			if st := tracker.rows[x.DedupeKey]; st.attempts != want {
-				t.Fatalf("attempt %d: got %+v", want, st)
+			st := tracker.rows[x.DedupeKey]
+			if delay := min(attentionRingBaseBackoff<<(want-1), attentionRingMaxBackoff); st.attempts != want || !st.nextTry.Equal(now.Add(delay)) {
+				t.Fatalf("attempt %d: got %+v at %v, want the next after %v", want, st, now, delay)
 			}
 		}
-		// A personal agent online after the attempts ran out: this watcher
-		// rings no more (an adoption's sweep would).
+		// Its owner is live again: the next attempt rings it.
 		add(t, e, seed{
 			Handle: "claude-09", Kind: core.Claude, Role: core.PersonalRole, Server: fakeServer,
 			BlockID: "block:p", SessionID: "session:p", Cwd: hub, AgentPID: os.Getppid(), AdoptedAt: now,
 		})
-		now = now.Add(time.Hour)
+		now = now.Add(attentionRingMaxBackoff)
 		e.catchUpHubRings(ctx, key, tracker)
-		if _, rings := attentionRows(t, e, hub); rings != 0 {
-			t.Fatalf("exhausted row still rang %d times after max attempts", rings)
-		}
-		// The adoption's own pass rings it.
-		if err := e.HubSweep(ctx, hubKey); err != nil {
-			t.Fatal(err)
-		}
 		if _, rings := attentionRows(t, e, hub); rings != 1 {
-			t.Fatalf("the adoption's sweep rang %d times, want 1", rings)
+			t.Fatalf("the owner's return rang %d times, want 1", rings)
 		}
 	})
 
@@ -526,9 +520,11 @@ func TestWatcherCatchUpSweepsTheHub(t *testing.T) {
 		if _, rings := attentionRows(t, e, hub); rings != 0 || ringStateOf(t, e, x) != store.RingNone {
 			t.Fatalf("closing Epic rang %d times", rings)
 		}
-		if m, _, _ := e.Store.HubRingMeta(hubKey); m.SettledThrough != 0 {
-			t.Fatalf("settled past a closing Epic's row: %+v", m)
+		// It holds back no later row: passed, and listed as waiting.
+		if waits, err := e.Store.HubWaits(hubKey); err != nil || !slices.Equal(waits, []int64{x.Seq}) {
+			t.Fatalf("waiting %v %v, want the closing Epic's row", waits, err)
 		}
+		shown := onDesktop(&e)
 		lc, _, _ := e.Store.EpicLifecycle(key.SessionID)
 		lc.State = store.EpicClosed
 		if err := e.Store.PutEpicLifecycle(lc); err != nil {
@@ -539,6 +535,9 @@ func TestWatcherCatchUpSweepsTheHub(t *testing.T) {
 		}
 		if _, rings := attentionRows(t, e, hub); rings != 0 || ringStateOf(t, e, x) != store.RingSuppressed {
 			t.Fatalf("closed Epic: %d rings, ring %q", rings, ringStateOf(t, e, x))
+		}
+		if waits, err := e.Store.HubWaits(hubKey); err != nil || len(waits) != 0 || len(*shown) != 1 {
+			t.Fatalf("closed Epic: waiting %v %v, shown %q; want its unheard row shown once", waits, err, *shown)
 		}
 
 		// A damaged ring record and turn-limit file: the watcher's look
@@ -699,7 +698,7 @@ func TestWatcherCatchUpRingsAnotherHubsFirstRow(t *testing.T) {
 	e.catchUpHubRings(ctx, key, newAttentionRingTracker())
 	hubB := physical(t, t.TempDir())
 	hubKeyB := core.NewHubKey(fakeServer, hubB)
-	if err := e.Store.PutEpicLifecycle(store.EpicLifecycle{SessionID: key.SessionID, Server: key.Server, Hub: hubKeyB, State: store.EpicOpened}); err != nil {
+	if err := e.Store.PutEpicLifecycle(store.EpicLifecycle{SessionID: key.SessionID, Server: key.Server, Hub: hubKeyB, PersonalHandle: "claude-10", State: store.EpicOpened}); err != nil {
 		t.Fatal(err)
 	}
 	add(t, e, seed{Handle: "claude-10", Kind: core.Claude, Role: core.PersonalRole, Server: fakeServer, BlockID: "block:p2",

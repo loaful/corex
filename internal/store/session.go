@@ -135,6 +135,19 @@ type HandBack struct {
 // declared one, or 1 for an undeclared hand-back.
 func (h HandBack) DeclaredRevision() int { return max(h.GrantRevision, 1) }
 
+// HandBackAt is when session id's stored hand-back was last written; ok is
+// false for none.
+func (s Store) HandBackAt(id string) (at time.Time, ok bool, err error) {
+	fi, err := os.Stat(s.P.handBackPath(id))
+	if errors.Is(err, fs.ErrNotExist) {
+		return at, false, nil
+	}
+	if err != nil {
+		return at, false, err
+	}
+	return fi.ModTime(), true, nil
+}
+
 // HandBack reads session id's latest hand-back; ok is false when none was
 // recorded.
 func (s Store) HandBack(id string) (HandBack, bool, error) {

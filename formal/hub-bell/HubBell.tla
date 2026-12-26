@@ -1,31 +1,39 @@
 ------------------------------ MODULE HubBell ------------------------------
 (***************************************************************************)
-(* The Hub's bell: one internal ring per Hub inbox entry, delivered to one  *)
-(* live personal agent of the Hub through a per-Hub ring store.            *)
+(* The Hub's bell: each entry of a Hub's inbox is heard once by the live    *)
+(* personal agent that owns its Epic, or else is shown once on the user's   *)
+(* desktop and waits for an owner, through a per-Hub ring store.            *)
 (*                                                                         *)
-(* Go it models (internal/app/hubring.go, internal/store/hubring.go):      *)
+(* Go it models (internal/app/hubring.go, internal/app/hubnotice.go,       *)
+(* internal/store/hubring.go):                                             *)
 (*   Append       store.AppendHubInbox syncs the entry before any ring.    *)
-(*   Start        ringEntry under LockNotify: the bell (hubBell, own       *)
-(*                proposal -> suppressed), a record found attempted with   *)
-(*                no clean mark reconciled against the pinned target only, *)
-(*                a clean negative re-posted to its pinned target while    *)
-(*                that lease holds, else Choose among live personals.      *)
+(*   Suppress     ringEntry: a personal agent's own proposal.              *)
+(*   Reconcile    carryRing: a record found attempted whose copy is at its *)
+(*                pinned target is delivered.                              *)
+(*   Ring         carryRing -> sendRing: the Epic's owner, asked for right *)
+(*                before the post, while it is live and holds no copy.     *)
 (*   Attempt      the attempted record, pinned target and token, written   *)
-(*                after PendProvenance and before AMQ.Post (preparePost /  *)
-(*                send); with AttemptBeforePost = FALSE it is not, the     *)
-(*                negative control.                                        *)
+(*                after PendProvenance and before AMQ.Post; with           *)
+(*                AttemptBeforePost = FALSE it is not.                     *)
 (*   Post         amq's child starts (inflight); Deliver is the child      *)
 (*                putting the copy in inbox/new, possibly after the parent *)
-(*                crashed (LateChild); ChildFails is a child that delivers *)
-(*                nothing.                                                 *)
+(*                crashed; ChildFails is a child that delivers nothing.    *)
 (*   PostReturns  AMQ.Post returns only once its child is reaped: with no  *)
-(*                copy at the target the writer marks the attempt clean    *)
-(*                (a clean negative), with one it has the id.              *)
+(*                copy at the target the writer marks the attempt clean,   *)
+(*                with one it has the id.                                  *)
 (*   RecordDelivered  delivered, before ensureWaker.                       *)
+(*   Show         showEntry: nobody can hear the entry now, and it was not *)
+(*                shown. NoticeTaken is the desktop taking the notice,     *)
+(*                NoticeFails the desktop refusing it (or turned off), and *)
+(*                RecordShown the record, written after it.                *)
+(*   Retire       a closed Epic's entry, once shown, rings nobody.         *)
 (*   Crash        at any gap: the lock is released, durable state stays.   *)
 (*   Read, Depart, Adopt, Close: the environment.                          *)
-(*   Stranded     a delivered ring whose pinned lease is gone, still       *)
-(*                unread in inbox/new, re-rung once per target.            *)
+(*   Take         takeLocked: a live agent finds no live owner and becomes *)
+(*                the owner, one step under LockEpicLifecycle. TakeByForce *)
+(*                (--force) moves the Epic from a live owner. With         *)
+(*                TakeIsOneStep = FALSE the check (TakeChecks) and the     *)
+(*                write (TakeWrites) are two.                              *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 
@@ -38,52 +46,75 @@ CONSTANTS
     MaxEpoch,          \* bound on adoptions per agent
     MaxCrashes,        \* bound on crashes
     MaxChildFails,     \* bound on amq children that deliver nothing
-    AttemptBeforePost  \* FALSE: the negative control
+    MaxNoticeFails,    \* bound on notices the desktop does not take
+    \* Each is TRUE as built; FALSE is a negative control.
+    AttemptBeforePost, \* the attempted record before AMQ.Post
+    OwnerOnly,         \* no owner lives: nobody is rung (else any live agent is)
+    ShowsUnheard,      \* what nobody can hear is shown on the desktop
+    CloseShows,        \* so is what nobody heard when its Epic closed
+    ShownOnlyIfTaken,  \* a notice that failed is not recorded as shown
+    TakeIsOneStep      \* no agent takes between another's check and write
 
 Entries == BellEntries \cup OwnEntries \cup SilentEntries
 
-States == {"none", "attempted", "clean", "delivered", "suppressed"}
-Phases == {"idle", "chosen", "attempted", "posting", "posted"}
+Sends == {"no", "attempted", "clean", "delivered"}
+Phases == {"idle", "chosen", "attempted", "posting", "posted", "showing", "shown"}
 
 VARIABLES
     inbox,      \* entries durably kept in the Hub's inbox
     live,       \* [Agents -> BOOLEAN]: holds a lease
     epoch,      \* [Agents -> Nat]: the lease's epoch
-    rec,        \* [Entries -> ring record]
-    rung,       \* [Entries -> SUBSET Agents]: targets of a non-clean send
-    chosenAt,   \* [Entries -> [Agents -> Nat]]: epoch each target was chosen at (0: never)
+    sent,       \* [Entries -> [Agents -> Sends]]: the record's send to each target
+    chosenAt,   \* [Entries -> [Agents -> Nat]]: the lease epoch each was pinned at (0: never)
+    over,       \* entries whose record is suppressed
     pc,         \* the ringer, serialised by LockNotify
     inflight,   \* <<entry, agent>> amq children still running
     mbox,       \* [Agents -> SUBSET Entries]: copies in inbox/new
     seen,       \* [Agents -> SUBSET Entries]: copies read (inbox/cur)
     copies,     \* [Entries -> [Agents -> Nat]]: copies delivered
     epic,       \* "open", "closing", "closed"
+    owner,      \* the one record of who owns the Epic, or NoAgent
+    checked,    \* agents that found no live owner and have not written yet
+    robbed,     \* a take without --force displaced a live owner
+    shown,      \* [Entries -> Nat]: times the desktop showed it
+    shownRec,   \* [Entries -> BOOLEAN]: the record says it was shown
+    closeHeld,  \* entries a live agent held, or had read, when the Epic closed
     crashes,
-    childFails
+    childFails,
+    noticeFails
 
-vars == <<inbox, live, epoch, rec, rung, chosenAt, pc, inflight, mbox, seen, copies, epic, crashes, childFails>>
+ring == <<sent, chosenAt, over>>
+mail == <<inflight, mbox, seen, copies>>
+people == <<live, epoch, owner, checked, robbed>>
+desk == <<shown, shownRec, noticeFails>>
+closes == <<epic, closeHeld>>
+vars == <<inbox, people, ring, pc, mail, desk, closes, crashes, childFails>>
 
-NoRec == [state |-> "none", target |-> NoAgent, tepoch |-> 0]
-Idle == [phase |-> "idle", entry |-> NoAgent, target |-> NoAgent]
+Idle == [phase |-> "idle", entry |-> NoAgent, target |-> NoAgent, owner |-> NoAgent]
 
 TypeOK ==
     /\ inbox \subseteq Entries
     /\ live \in [Agents -> BOOLEAN]
     /\ epoch \in [Agents -> 0..MaxEpoch]
-    /\ \A e \in Entries : rec[e].state \in States /\ rec[e].target \in Agents \cup {NoAgent}
-    /\ rung \in [Entries -> SUBSET Agents]
+    /\ sent \in [Entries -> [Agents -> Sends]]
+    /\ over \subseteq Entries
     /\ pc.phase \in Phases
     /\ inflight \subseteq (Entries \X Agents)
     /\ mbox \in [Agents -> SUBSET Entries]
     /\ seen \in [Agents -> SUBSET Entries]
     /\ epic \in {"open", "closing", "closed"}
+    /\ owner \in Agents \cup {NoAgent}
+    /\ checked \subseteq Agents
+    /\ robbed \in BOOLEAN
+    /\ shownRec \in [Entries -> BOOLEAN]
+    /\ closeHeld \subseteq Entries
 
 Init ==
     /\ inbox = {}
     /\ live = [a \in Agents |-> TRUE]
     /\ epoch = [a \in Agents |-> 1]
-    /\ rec = [e \in Entries |-> NoRec]
-    /\ rung = [e \in Entries |-> {}]
+    /\ sent = [e \in Entries |-> [a \in Agents |-> "no"]]
+    /\ over = {}
     /\ chosenAt = [e \in Entries |-> [a \in Agents |-> 0]]
     /\ pc = Idle
     /\ inflight = {}
@@ -91,106 +122,170 @@ Init ==
     /\ seen = [a \in Agents |-> {}]
     /\ copies = [e \in Entries |-> [a \in Agents |-> 0]]
     /\ epic = "open"
+    /\ owner \in Agents \cup {NoAgent}
+    /\ checked = {}
+    /\ robbed = FALSE
+    /\ shown = [e \in Entries |-> 0]
+    /\ shownRec = [e \in Entries |-> FALSE]
+    /\ closeHeld = {}
     /\ crashes = 0
     /\ childFails = 0
+    /\ noticeFails = 0
 
 Holds(a, e) == e \in mbox[a] \cup seen[a]
-PinnedLive(e) == LET t == rec[e].target IN t # NoAgent /\ live[t] /\ epoch[t] = rec[e].tepoch
+\* a still runs the lease its send was pinned to.
+RunsOn(e, a) == live[a] /\ epoch[a] = chosenAt[e][a]
+OwnerLive == owner # NoAgent /\ live[owner]
+\* Heard: read by a personal agent, or waiting unread for a live one.
+Heard(e) == \E a \in Agents : (e \in seen[a]) \/ (live[a] /\ e \in mbox[a])
 
 \* The environment.
 Append(e) ==
     /\ e \notin inbox
     /\ inbox' = inbox \cup {e}
-    /\ UNCHANGED <<live, epoch, rec, rung, chosenAt, pc, inflight, mbox, seen, copies, epic, crashes, childFails>>
+    /\ UNCHANGED <<people, ring, pc, mail, desk, closes, crashes, childFails>>
 
 Read(a, e) ==
     /\ live[a] /\ e \in mbox[a]
     /\ mbox' = [mbox EXCEPT ![a] = @ \ {e}]
     /\ seen' = [seen EXCEPT ![a] = @ \cup {e}]
-    /\ UNCHANGED <<inbox, live, epoch, rec, rung, chosenAt, pc, inflight, copies, epic, crashes, childFails>>
+    /\ UNCHANGED <<inbox, people, ring, pc, inflight, copies, desk, closes, crashes, childFails>>
 
 Depart(a) ==
     /\ live[a]
     /\ live' = [live EXCEPT ![a] = FALSE]
-    /\ UNCHANGED <<inbox, epoch, rec, rung, chosenAt, pc, inflight, mbox, seen, copies, epic, crashes, childFails>>
+    /\ UNCHANGED <<inbox, epoch, owner, checked, robbed, ring, pc, mail, desk, closes, crashes, childFails>>
 
 Adopt(a) ==
     /\ ~live[a] /\ epoch[a] < MaxEpoch
     /\ live' = [live EXCEPT ![a] = TRUE]
     /\ epoch' = [epoch EXCEPT ![a] = @ + 1]
-    /\ UNCHANGED <<inbox, rec, rung, chosenAt, pc, inflight, mbox, seen, copies, epic, crashes, childFails>>
+    /\ UNCHANGED <<inbox, owner, checked, robbed, ring, pc, mail, desk, closes, crashes, childFails>>
+
+\* a, which found no live owner, writes itself.
+BecomesOwner(a) ==
+    /\ owner' = a
+    /\ robbed' = (robbed \/ OwnerLive)
+    /\ UNCHANGED <<inbox, live, epoch, ring, pc, mail, desk, closes, crashes, childFails>>
+
+Take(a) ==
+    /\ TakeIsOneStep
+    /\ epic = "open" /\ live[a] /\ owner # a /\ ~OwnerLive
+    /\ BecomesOwner(a)
+    /\ UNCHANGED checked
+
+TakeChecks(a) ==
+    /\ ~TakeIsOneStep /\ a \notin checked
+    /\ epic = "open" /\ live[a] /\ owner # a /\ ~OwnerLive
+    /\ checked' = checked \cup {a}
+    /\ UNCHANGED <<inbox, live, epoch, owner, robbed, ring, pc, mail, desk, closes, crashes, childFails>>
+
+TakeWrites(a) ==
+    /\ a \in checked /\ live[a]
+    /\ checked' = checked \ {a}
+    /\ BecomesOwner(a)
+
+TakeByForce(a) ==
+    /\ epic = "open" /\ live[a] /\ owner # a /\ OwnerLive
+    /\ owner' = a
+    /\ UNCHANGED <<inbox, live, epoch, checked, robbed, ring, pc, mail, desk, closes, crashes, childFails>>
 
 Close ==
     /\ epic # "closed"
     /\ epic' = IF epic = "open" THEN "closing" ELSE "closed"
-    /\ UNCHANGED <<inbox, live, epoch, rec, rung, chosenAt, pc, inflight, mbox, seen, copies, crashes, childFails>>
+    /\ closeHeld' = IF epic = "closing" THEN {e \in Entries : Heard(e)} ELSE closeHeld
+    /\ UNCHANGED <<inbox, people, ring, pc, mail, desk, crashes, childFails>>
 
-\* The ringer (ringEntry, from a producer, the watcher's sweep, or an adoption's).
-Choose(e, t) ==
-    /\ pc' = [phase |-> "chosen", entry |-> e, target |-> t]
-    /\ chosenAt' = [chosenAt EXCEPT ![e][t] = epoch[t]]
+\* The ringer (ringEntry, from a producer, a watcher's sweep, or the sweep
+\* an arrival, a departure, or a close starts).
+Suppress(e) ==
+    /\ pc = Idle /\ e \in inbox /\ e \in OwnEntries /\ e \notin over
+    /\ over' = over \cup {e}
+    /\ UNCHANGED <<inbox, people, sent, chosenAt, pc, mail, desk, closes, crashes, childFails>>
 
-Start(e) ==
-    /\ pc = Idle /\ e \in inbox /\ epic = "open"
-    /\ e \notin SilentEntries
-    /\ rec[e].state \in {"none", "attempted", "clean"}
-    /\ \/ /\ e \in OwnEntries
-          /\ rec' = [rec EXCEPT ![e] = [state |-> "suppressed", target |-> NoAgent, tepoch |-> 0]]
-          /\ UNCHANGED <<pc, chosenAt>>
-       \/ /\ e \in BellEntries
-          /\ rec[e].state = "attempted"
-          \* Reconcile the pinned target only: positive proof finalises;
-          \* anything else stays unresolved, never re-posted.
-          /\ Holds(rec[e].target, e)
-          /\ rec' = [rec EXCEPT ![e].state = "delivered"]
-          /\ UNCHANGED <<pc, chosenAt>>
-       \/ /\ e \in BellEntries
-          /\ rec[e].state = "clean" /\ PinnedLive(e)
-          /\ Choose(e, rec[e].target)
-          /\ UNCHANGED rec
-       \/ /\ e \in BellEntries
-          /\ \/ rec[e].state = "none"
-             \/ rec[e].state = "clean" /\ ~PinnedLive(e)
-          /\ \E t \in Agents : live[t] /\ t \notin rung[e] /\ Choose(e, t)
-          /\ UNCHANGED rec
-    /\ UNCHANGED <<inbox, live, epoch, rung, inflight, mbox, seen, copies, epic, crashes, childFails>>
+\* Positive proof finalises an attempt; anything else stays unresolved.
+Reconcile(e) ==
+    /\ pc = Idle /\ e \in inbox /\ e \in BellEntries
+    /\ \E a \in Agents :
+        /\ sent[e][a] = "attempted" /\ Holds(a, e)
+        /\ sent' = [sent EXCEPT ![e][a] = "delivered"]
+    /\ UNCHANGED <<inbox, people, chosenAt, over, pc, mail, desk, closes, crashes, childFails>>
 
-Stranded(e) ==
-    /\ pc = Idle /\ epic = "open" /\ e \in BellEntries
-    /\ rec[e].state = "delivered"
-    /\ ~PinnedLive(e)
-    /\ e \in mbox[rec[e].target]
-    /\ \E t \in Agents : live[t] /\ t \notin rung[e] /\ Choose(e, t)
-    /\ UNCHANGED <<inbox, live, epoch, rec, rung, inflight, mbox, seen, copies, epic, crashes, childFails>>
+Unresolved(e, a) == sent[e][a] = "attempted" /\ ~Holds(a, e)
+\* The record's account of who heard e: a target that read its copy, still
+\* runs the lease it was rung under, or owns the Epic and is back beside it.
+ToldBy(e) == {a \in Agents : sent[e][a] = "delivered" /\ (e \in seen[a] \/ RunsOn(e, a) \/ (live[a] /\ a = owner))}
+\* Sends a late copy may still complete at a live target.
+MayLand(e) == {a \in Agents : Unresolved(e, a) /\ (RunsOn(e, a) \/ (live[a] /\ a = owner))}
+Settled(e) == e \in over \/ ToldBy(e) # {} \/ \E a \in Agents : sent[e][a] = "attempted" /\ Holds(a, e)
+
+Ring(e) ==
+    /\ pc = Idle /\ e \in inbox /\ e \in BellEntries /\ epic = "open"
+    /\ ~Settled(e) /\ MayLand(e) = {}
+    /\ \E t \in Agents :
+        /\ live[t]
+        /\ t = owner \/ (~OwnerOnly /\ ~OwnerLive)
+        /\ pc' = [phase |-> "chosen", entry |-> e, target |-> t, owner |-> owner]
+        /\ chosenAt' = [chosenAt EXCEPT ![e][t] = epoch[t]]
+    /\ UNCHANGED <<inbox, people, sent, over, mail, desk, closes, crashes, childFails>>
+
+Show(e) ==
+    /\ pc = Idle /\ e \in inbox /\ e \in BellEntries /\ ~shownRec[e] /\ ShowsUnheard
+    /\ ~Settled(e)
+    /\ \/ epic = "open" /\ (~OwnerLive \/ MayLand(e) # {})
+       \/ epic = "closed" /\ CloseShows /\ e \notin closeHeld
+    /\ pc' = [phase |-> "showing", entry |-> e, target |-> NoAgent, owner |-> owner]
+    /\ UNCHANGED <<inbox, people, ring, mail, desk, closes, crashes, childFails>>
+
+NoticeTaken ==
+    /\ pc.phase = "showing"
+    /\ shown' = [shown EXCEPT ![pc.entry] = @ + 1]
+    /\ pc' = [pc EXCEPT !.phase = "shown"]
+    /\ UNCHANGED <<inbox, people, ring, mail, shownRec, noticeFails, closes, crashes, childFails>>
+
+NoticeFails ==
+    /\ pc.phase = "showing" /\ noticeFails < MaxNoticeFails
+    /\ noticeFails' = noticeFails + 1
+    /\ shownRec' = IF ShownOnlyIfTaken THEN shownRec ELSE [shownRec EXCEPT ![pc.entry] = TRUE]
+    /\ pc' = Idle
+    /\ UNCHANGED <<inbox, people, ring, mail, shown, closes, crashes, childFails>>
+
+RecordShown ==
+    /\ pc.phase = "shown"
+    /\ shownRec' = [shownRec EXCEPT ![pc.entry] = TRUE]
+    /\ pc' = Idle
+    /\ UNCHANGED <<inbox, people, ring, mail, shown, noticeFails, closes, crashes, childFails>>
+
+Retire(e) ==
+    /\ pc = Idle /\ e \in inbox /\ e \in BellEntries /\ epic = "closed"
+    /\ shownRec[e] /\ ~Settled(e)
+    /\ over' = over \cup {e}
+    /\ UNCHANGED <<inbox, people, sent, chosenAt, pc, mail, desk, closes, crashes, childFails>>
 
 Attempt ==
     /\ pc.phase = "chosen"
-    /\ LET e == pc.entry t == pc.target IN
-       /\ IF AttemptBeforePost
-            THEN /\ rec' = [rec EXCEPT ![e] = [state |-> "attempted", target |-> t, tepoch |-> epoch[t]]]
-                 /\ rung' = [rung EXCEPT ![e] = @ \cup {t}]
-            ELSE UNCHANGED <<rec, rung>>
-       /\ pc' = [pc EXCEPT !.phase = "attempted"]
-    /\ UNCHANGED <<inbox, live, epoch, chosenAt, inflight, mbox, seen, copies, epic, crashes, childFails>>
+    /\ sent' = IF AttemptBeforePost THEN [sent EXCEPT ![pc.entry][pc.target] = "attempted"] ELSE sent
+    /\ pc' = [pc EXCEPT !.phase = "attempted"]
+    /\ UNCHANGED <<inbox, people, chosenAt, over, mail, desk, closes, crashes, childFails>>
 
 Post ==
     /\ pc.phase = "attempted"
     /\ inflight' = inflight \cup {<<pc.entry, pc.target>>}
     /\ pc' = [pc EXCEPT !.phase = "posting"]
-    /\ UNCHANGED <<inbox, live, epoch, rec, rung, chosenAt, mbox, seen, copies, epic, crashes, childFails>>
+    /\ UNCHANGED <<inbox, people, ring, mbox, seen, copies, desk, closes, crashes, childFails>>
 
 Deliver(e, a) ==
     /\ <<e, a>> \in inflight
     /\ inflight' = inflight \ {<<e, a>>}
     /\ mbox' = [mbox EXCEPT ![a] = @ \cup {e}]
     /\ copies' = [copies EXCEPT ![e][a] = @ + 1]
-    /\ UNCHANGED <<inbox, live, epoch, rec, rung, chosenAt, pc, seen, epic, crashes, childFails>>
+    /\ UNCHANGED <<inbox, people, ring, pc, seen, desk, closes, crashes, childFails>>
 
 ChildFails(e, a) ==
     /\ <<e, a>> \in inflight /\ childFails < MaxChildFails
     /\ inflight' = inflight \ {<<e, a>>}
     /\ childFails' = childFails + 1
-    /\ UNCHANGED <<inbox, live, epoch, rec, rung, chosenAt, pc, mbox, seen, copies, epic, crashes>>
+    /\ UNCHANGED <<inbox, people, ring, pc, mbox, seen, copies, desk, closes, crashes>>
 
 \* AMQ.Post returns once its child is reaped (exec.Cmd.Run).
 PostReturns ==
@@ -199,47 +294,47 @@ PostReturns ==
     /\ LET e == pc.entry t == pc.target IN
        IF Holds(t, e)
          THEN /\ pc' = [pc EXCEPT !.phase = "posted"]
-              /\ UNCHANGED <<rec, rung>>
+              /\ UNCHANGED sent
          ELSE \* A clean negative: the writer saw no copy at its target.
               /\ pc' = Idle
-              /\ IF AttemptBeforePost
-                   THEN /\ rec' = [rec EXCEPT ![e].state = "clean"]
-                        /\ rung' = [rung EXCEPT ![e] = @ \ {t}]
-                   ELSE UNCHANGED <<rec, rung>>
-    /\ UNCHANGED <<inbox, live, epoch, chosenAt, inflight, mbox, seen, copies, epic, crashes, childFails>>
+              /\ sent' = IF AttemptBeforePost THEN [sent EXCEPT ![e][t] = "clean"] ELSE sent
+    /\ UNCHANGED <<inbox, people, chosenAt, over, mail, desk, closes, crashes, childFails>>
 
 RecordDelivered ==
     /\ pc.phase = "posted"
-    /\ LET e == pc.entry t == pc.target IN
-       /\ rec' = [rec EXCEPT ![e] = [state |-> "delivered", target |-> t, tepoch |-> chosenAt[e][t]]]
-       /\ rung' = [rung EXCEPT ![e] = @ \cup {t}]
+    /\ sent' = [sent EXCEPT ![pc.entry][pc.target] = "delivered"]
     /\ pc' = Idle
-    /\ UNCHANGED <<inbox, live, epoch, chosenAt, inflight, mbox, seen, copies, epic, crashes, childFails>>
+    /\ UNCHANGED <<inbox, people, chosenAt, over, mail, desk, closes, crashes, childFails>>
 
 Crash ==
     /\ pc # Idle /\ crashes < MaxCrashes
     /\ pc' = Idle
     /\ crashes' = crashes + 1
-    /\ UNCHANGED <<inbox, live, epoch, rec, rung, chosenAt, inflight, mbox, seen, copies, epic, childFails>>
+    /\ UNCHANGED <<inbox, people, ring, mail, desk, closes, childFails>>
 
 Ringer ==
-    \/ \E e \in Entries : Start(e) \/ Stranded(e)
-    \/ Attempt \/ Post \/ PostReturns \/ RecordDelivered
+    \/ \E e \in Entries : Suppress(e) \/ Reconcile(e) \/ Ring(e) \/ Show(e) \/ Retire(e)
+    \/ Attempt \/ Post \/ PostReturns \/ RecordDelivered \/ NoticeTaken \/ RecordShown
     \/ \E e \in Entries, a \in Agents : Deliver(e, a)
 
 Env ==
     \/ \E e \in Entries : Append(e)
     \/ \E a \in Agents, e \in Entries : Read(a, e)
     \/ \E a \in Agents : Depart(a) \/ Adopt(a)
+    \/ \E a \in Agents : Take(a) \/ TakeChecks(a) \/ TakeWrites(a) \/ TakeByForce(a)
     \/ Close
     \/ Crash
+    \/ NoticeFails
     \/ \E e \in Entries, a \in Agents : ChildFails(e, a)
 
 Next == Ringer \/ Env
 
+\* The ringer goes on for ever: a sweep retries what is owed, so each step
+\* that stays possible, or keeps becoming possible, is taken.
 Fairness ==
-    /\ \A e \in Entries : WF_vars(Start(e)) /\ WF_vars(Stranded(e))
+    /\ \A e \in Entries : SF_vars(Reconcile(e)) /\ SF_vars(Ring(e)) /\ SF_vars(Show(e))
     /\ WF_vars(Attempt) /\ WF_vars(Post) /\ WF_vars(PostReturns) /\ WF_vars(RecordDelivered)
+    /\ WF_vars(NoticeTaken \/ NoticeFails) /\ WF_vars(RecordShown)
     /\ \A e \in Entries, a \in Agents : WF_vars(Deliver(e, a))
 
 \* Adopt is bounded by MaxEpoch, so the environment's leases settle.
@@ -255,11 +350,11 @@ EntryDurableBeforeRing ==
 
 \* A silent entry is never attempted and never reaches a mailbox.
 QuietNeverAttempts ==
-    \A e \in SilentEntries : rec[e] = NoRec /\ \A a \in Agents : ~Holds(a, e) /\ <<e, a>> \notin inflight
+    \A e \in SilentEntries : shown[e] = 0 /\ \A a \in Agents : ~Holds(a, e) /\ <<e, a>> \notin inflight
 
 \* A personal agent's own proposal rings nobody.
 NoSelfEchoForPersonalProposal ==
-    \A e \in OwnEntries : rec[e].state \in {"none", "suppressed"} /\ \A a \in Agents : ~Holds(a, e) /\ <<e, a>> \notin inflight
+    \A e \in OwnEntries : shown[e] = 0 /\ \A a \in Agents : ~Holds(a, e) /\ <<e, a>> \notin inflight
 
 \* No two targets hold an entry's ring while both still run the lease they
 \* were chosen at: a second target is chosen only once the first is gone.
@@ -272,23 +367,43 @@ NoSecondTargetWhileFirstLive ==
 AtMostOncePerTarget ==
     \A e \in Entries, a \in Agents : copies[e][a] <= 1
 
-\* A record found attempted with no clean mark (its writer died; a late
-\* child may still deliver) is never re-posted: the ringer never chooses
-\* for it.
+\* Nobody but the Epic's owner, as the ringer read it right before the post,
+\* is chosen, whoever the user spoke to last.
+OnlyTheOwnerIsRung ==
+    pc.phase = "chosen" => pc.target = pc.owner
+
+\* Of agents that take one Epic, one gets it: nobody becomes the owner beside
+\* a live one without --force.
+OneTakerGetsIt == ~robbed
+
+\* The record never says shown for an entry the desktop did not show.
+RecordedMeansShown ==
+    \A e \in Entries : shownRec[e] => shown[e] > 0
+
+\* An entry is shown once; a crash between showing it and recording that may
+\* show it again.
+ShownOnceButForCrashes ==
+    \A e \in Entries : shown[e] <= 1 + crashes
+
+\* A send found attempted with no copy (its writer died; a late child may
+\* still deliver) is never posted again while a live target may get it: the
+\* ringer never chooses for the entry.
 NoAutoResendWhenAmbiguous ==
     [][\A e \in Entries :
-        (pc = Idle /\ rec[e].state = "attempted") => ~(pc'.phase = "chosen" /\ pc'.entry = e)]_vars
+        (pc = Idle /\ \E a \in Agents : Unresolved(e, a) /\ RunsOn(e, a)) => ~(pc'.phase = "chosen" /\ pc'.entry = e)]_vars
 
 ---------------------------------------------------------------------------
-\* Liveness, qualified: once the environment settles, an open Epic's Bell
-\* entry with no unresolved attempt is heard by a live personal agent
-\* whenever one lives.
-Ambiguous(e) == rec[e].state = "attempted" /\ pc.entry # e /\ ~Holds(rec[e].target, e)
-\* Heard: read by a personal agent, or waiting unread for a live one.
-Heard(e) == \E a \in Agents : (e \in seen[a]) \/ (live[a] /\ e \in mbox[a])
-
-HeardWhileAPersonalLives ==
+\* Liveness: once the environment settles, an entry the bell rings for is
+\* heard, or was shown on the user's desktop, whoever lives and whether its
+\* Epic is open or closed. (A close under way decides it next.)
+HeardOrShown ==
     <>[](\A e \in BellEntries :
-            (e \in inbox /\ epic = "open" /\ (\E a \in Agents : live[a]) /\ ~Ambiguous(e)) => Heard(e))
+            (e \in inbox /\ epic # "closing") => Heard(e) \/ shown[e] > 0 \/ e \in closeHeld)
+
+\* And an open Epic's entry is heard while its owner lives, unless a send
+\* of it is unresolved.
+OwnerHears ==
+    <>[](\A e \in BellEntries :
+            (e \in inbox /\ epic = "open" /\ OwnerLive /\ MayLand(e) = {}) => Heard(e))
 
 =============================================================================

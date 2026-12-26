@@ -60,7 +60,7 @@ corex_as() {
 	esac
 	code=0
 	out=$(${asks:-:} | ${run[@]+"${run[@]}"} env -i HOME="$dir/home" PATH=/usr/bin:/bin XDG_CONFIG_HOME="$dir/home/.config" COREX_HOME="$dir/state" \
-		COREX_REX="$dir/rex" COREX_AMQ="$dir/amq" ME_HUB="$dir/hub" ${vars[@]+"${vars[@]}"} "$corex" "$@" 2>&1) || code=$?
+		COREX_NO_DESKTOP=1 COREX_REX="$dir/rex" COREX_AMQ="$dir/amq" ME_HUB="$dir/hub" ${vars[@]+"${vars[@]}"} "$corex" "$@" 2>&1) || code=$?
 }
 
 # shellcheck disable=SC2329 # corex_as runs it, as $asks

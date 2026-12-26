@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Model-checks formal/hub-bell: the as-built configurations must pass, and
-# the negative control (no attempted record before AMQ.Post) must violate
-# NoSecondTargetWhileFirstLive, proving the check can fail.
+# each negative control must violate the one property it names, proving that
+# property can fail.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -91,26 +91,38 @@ expect_pass() {
   echo "PASS: ${label}"
 }
 
-# expect_violation <label> <cfg> <invariant>: the control must break
-# exactly that invariant (and not fail for any other reason).
+# expect_violation <label> <cfg> <property>: the control must break exactly
+# that invariant or temporal property (and not fail for any other reason).
+# TLC does not name a violated temporal property, so the configuration must
+# list no other.
 expect_violation() {
-  local label="$1" cfg="$2" inv="$3" out="$tmpdir/$1.out"
+  local label="$1" cfg="$2" prop="$3" out="$tmpdir/$1.out" listed
   tlc "$label" "$cfg"
-  if grep -q "Invariant ${inv} is violated" "$out"; then
-    echo "PASS: ${label} violates ${inv} as designed"
+  controls=$((controls + 1))
+  listed="$(sed -n '/^PROPERTIES/,$p' "$SCRIPT_DIR/$cfg" | sed '1d' | tr -d ' \n')"
+  if grep -q "Invariant ${prop} is violated" "$out" ||
+    { [[ "$listed" == "$prop" ]] && grep -q 'Temporal properties were violated' "$out"; }; then
+    echo "PASS: ${label} violates ${prop} as designed"
     return
   fi
-  echo "FAIL: ${label} was meant to violate ${inv} (exit=${tlc_rc})" >&2
+  echo "FAIL: ${label} was meant to violate ${prop} (exit=${tlc_rc})" >&2
   cat "$out" >&2
   failures=$((failures + 1))
 }
 
+controls=0
 expect_pass "hub-bell" "HubBell.cfg"
+expect_pass "hub-bell-quiet" "HubBellQuiet.cfg"
 expect_pass "hub-bell-two-entries" "HubBellTwoEntries.cfg"
-expect_violation "hub-bell-no-attempt-control" "HubBellNoAttempt.cfg" "NoSecondTargetWhileFirstLive"
+expect_violation "no-attempt-control" "HubBellNoAttempt.cfg" "NoSecondTargetWhileFirstLive"
+expect_violation "no-notice-control" "HubBellNoNotice.cfg" "HeardOrShown"
+expect_violation "last-spoken-control" "HubBellLastSpoken.cfg" "OnlyTheOwnerIsRung"
+expect_violation "closed-silent-control" "HubBellClosedSilent.cfg" "HeardOrShown"
+expect_violation "mark-failed-control" "HubBellMarkFailed.cfg" "RecordedMeansShown"
+expect_violation "two-takers-control" "HubBellTwoTakers.cfg" "OneTakerGetsIt"
 
 if [[ $failures -ne 0 ]]; then
   echo "hub-bell formal check FAILED: ${failures} configuration(s) did not behave as designed." >&2
   exit 1
 fi
-echo "hub-bell formal check PASSED: 2 configurations verified, the negative control fails as designed."
+echo "hub-bell formal check PASSED: 3 configurations verified, ${controls} negative controls fail as designed."
