@@ -41,21 +41,25 @@ func TestADoorbellPromptedAgentDrainsThroughTheGateway(t *testing.T) {
 
 func TestAwaitReportsWhatBecameOfAStartedAgent(t *testing.T) {
 	w := newWorld(t)
+	// A wait that something ends has the time a busy host needs to show it;
+	// only the ones nothing ends run out.
+	const ends, runsOut = "25s", "2s"
 	cases := []struct {
 		name   string
 		script string
 		code   int
 		want   string
 		shown  string // on screen before the wait starts
+		wait   string
 	}{
-		{"exited", "exit 0", 7, `"status":"exited"`, ""},
+		{"exited", "exit 0", 7, `"status":"exited"`, "", ends},
 		// Nothing launched these panes, so only a status naming the app
 		// identifies the harness whose dialog it is. The quoted case waits
 		// until the question is on screen, so its timeout is no early one.
-		{"trust", "printf '\\033]7501;state=idle:app=codex\\033\\\\Do you trust the contents of this directory?\\n'; sleep 30", 7, `"status":"trust_screen"`, ""},
-		{"quoted trust", "printf 'Do you trust the contents of this directory?\\n'; sleep 30", 7, `"status":"timeout"`, "Do you trust the contents"},
-		{"blocked", "printf '\\033]7501;state=blocked:kind=permission\\033\\\\'; sleep 30", 7, `"status":"blocked"`, ""},
-		{"silent", "sleep 30", 7, `"status":"timeout"`, ""},
+		{"trust", "printf '\\033]7501;state=idle:app=codex\\033\\\\Do you trust the contents of this directory?\\n'; sleep 30", 7, `"status":"trust_screen"`, "", ends},
+		{"quoted trust", "printf 'Do you trust the contents of this directory?\\n'; sleep 30", 7, `"status":"timeout"`, "Do you trust the contents", runsOut},
+		{"blocked", "printf '\\033]7501;state=blocked:kind=permission\\033\\\\'; sleep 30", 7, `"status":"blocked"`, "", ends},
+		{"silent", "sleep 30", 7, `"status":"timeout"`, "", runsOut},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -66,7 +70,7 @@ func TestAwaitReportsWhatBecameOfAStartedAgent(t *testing.T) {
 					return err == nil && strings.Contains(screen, c.shown)
 				})
 			}
-			out, code := w.adapterRun("agent", "await", block, "--timeout", "2s")
+			out, code := w.adapterRun("agent", "await", block, "--timeout", c.wait)
 			if code != c.code || !strings.Contains(out, c.want) {
 				t.Fatalf("code=%d out=%s, want %d %s", code, out, c.code, c.want)
 			}

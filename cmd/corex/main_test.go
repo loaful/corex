@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/loaful/corex/internal/app"
 	"github.com/loaful/corex/internal/out"
@@ -87,6 +88,9 @@ func TestMain(m *testing.M) {
 		os.Setenv(k, v)
 	}
 	app.FenceRoot = filepath.Join(root, "fence")
+	// The tests read what a probe answered, however long a busy host takes to
+	// run a script written a moment ago; the one about the limit sets its own.
+	preflightTimeout = time.Minute
 	for _, v := range hostVars {
 		os.Unsetenv(v)
 	}

@@ -154,7 +154,7 @@ func TestRecordGuardDeniedRefusesUnverifiedPersonalHublessAndClosed(t *testing.T
 			{"nested unadopted session var", envOf("CLAUDE_CODE_SESSION_ID", "s-lead", "CODEX_THREAD_ID", "nested"), []proc{{PID: fakePID + 9001, Name: "corex"}, {PID: leadPID, Name: "claude"}}},
 			{"nested harness binary in ancestry", envOf("CLAUDE_CODE_SESSION_ID", "s-lead"), []proc{{PID: fakePID + 9001, Name: "corex"}, {PID: fakePID + 8001, Name: "codex"}, {PID: leadPID, Name: "claude"}}},
 			{"env -i under nested harness binary", envOf(), []proc{{PID: fakePID + 9001, Name: "corex"}, {PID: fakePID + 8001, Name: "codex"}, {PID: leadPID, Name: "claude"}}},
-			{"two live agents in ancestry", envOf(), []proc{{PID: fakePID + 9001, Name: "corex"}, {PID: leadPID, Name: "claude"}, {PID: 702, Name: "codex"}}},
+			{"two live agents in ancestry", envOf(), []proc{{PID: fakePID + 9001, Name: "corex"}, {PID: leadPID, Name: "claude"}, {PID: memberPID, Name: "codex"}}},
 			{"personal agent", envOf("CLAUDE_CODE_SESSION_ID", "s-personal"), []proc{{PID: fakePID + 9001, Name: "corex"}, {PID: personalPID, Name: "claude"}}},
 		}
 		for _, tc := range cases {

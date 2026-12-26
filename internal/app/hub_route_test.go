@@ -60,7 +60,9 @@ func routeWorld(t *testing.T) Env {
 func promoteDueFollowUps(t *testing.T, e Env, handle string, want int) {
 	t.Helper()
 	_, _ = e.AMQ.RetireHandle(context.Background(), e.Paths.Root(), handle)
-	wctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	// The deadline only ends a promotion that never comes: a busy host may take
+	// seconds to start amq.
+	wctx, cancel := context.WithTimeout(context.Background(), realAmqFor)
 	done := make(chan struct{})
 	var wOut, wErr bytes.Buffer
 	go func() {
@@ -71,8 +73,7 @@ func promoteDueFollowUps(t *testing.T, e Env, handle string, want int) {
 		cancel()
 		<-done
 	}
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
+	for wctx.Err() == nil {
 		ids, _ := amq.Unread(e.Paths.Root(), handle)
 		if len(ids) >= want {
 			stop()

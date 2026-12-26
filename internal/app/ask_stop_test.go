@@ -117,7 +117,9 @@ func TestAskRefusals(t *testing.T) {
 		}
 	}
 	member := e
-	member.Ancestors = func() ([]proc, error) { return []proc{{PID: 1 << 29, Name: "corex"}, {PID: 702, Name: "codex"}}, nil }
+	member.Ancestors = func() ([]proc, error) {
+		return []proc{{PID: 1 << 29, Name: "corex"}, {PID: memberPID, Name: "codex"}}, nil
+	}
 	if _, err := member.AskUser(ctx, envOf("CODEX_THREAD_ID", "s-member", "REX_BLOCK", "block:member"), AskRequest{Question: "ok?"}); !isCode(err, fault.PermissionDenied) {
 		t.Errorf("a member asked: %v", err)
 	}
@@ -144,7 +146,7 @@ func TestStopInterruptsAnEpicAndHoldsItsDoorbells(t *testing.T) {
 	e, term, key, hub := askWorld(t)
 	ctx := context.Background()
 	term.states = map[string]rex.Status{"block:lead": {State: "working"}, "block:member": {State: "idle"}}
-	term.fgs = map[string]rex.Process{"block:lead": {PID: os.Getpid(), Name: "claude"}, "block:member": {PID: 702, Name: "codex"}}
+	term.fgs = map[string]rex.Process{"block:lead": {PID: os.Getpid(), Name: "claude"}, "block:member": {PID: memberPID, Name: "codex"}}
 	var pressed []string
 	term.pressed = func(block, k string) {
 		pressed = append(pressed, block+" "+k)
