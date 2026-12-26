@@ -307,8 +307,20 @@ func (w *world) watcherRuns() bool {
 	return exec.Command("pgrep", "-f", w.watcherPattern()).Run() == nil
 }
 
+// amq is an amq command with a deadline: one that does not return would hang
+// the whole suite.
+func (w *world) amq(args ...string) *exec.Cmd {
+	return exec.CommandContext(w.shortly(), w.amqBin, append([]string{"--no-update-check"}, args...)...)
+}
+
+func (w *world) shortly() context.Context {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	w.t.Cleanup(cancel)
+	return ctx
+}
+
 func (w *world) wakerPID(handle string) int {
-	out, _ := exec.Command(w.amqBin, "--no-update-check", "wake", "check", "--root", w.root(), "--me", handle, "--json", "--json-schema", "2").Output()
+	out, _ := w.amq("wake", "check", "--root", w.root(), "--me", handle, "--json", "--json-schema", "2").Output()
 	var doc struct {
 		Wake struct {
 			PID int `json:"pid"`
@@ -504,7 +516,7 @@ func (w *world) got(name string) string {
 // send mails to from a peer's handle through real amq.
 func (w *world) send(from, to, body string) {
 	w.t.Helper()
-	cmd := exec.Command(w.amqBin, "--no-update-check", "send", "--root", w.root(), "--me", from, "--to", to, "--subject", "e2e", "--body", body)
+	cmd := w.amq("send", "--root", w.root(), "--me", from, "--to", to, "--subject", "e2e", "--body", body)
 	cmd.Env = w.env
 	if out, err := cmd.CombinedOutput(); err != nil {
 		w.t.Fatalf("amq send: %v\n%s\n%s", err, out, w.dump())

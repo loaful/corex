@@ -29,7 +29,7 @@ func useRealAmq(t *testing.T, e *Env) {
 	if err != nil {
 		t.Skipf("amq binary not installed: %v", err)
 	}
-	e.AMQ = amq.CLI{Bin: bin}
+	e.AMQ = realQueue(bin)
 	cleanupRealAmqWakers(t, e.Paths.Root(), bin)
 }
 

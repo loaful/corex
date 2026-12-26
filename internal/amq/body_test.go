@@ -1,7 +1,6 @@
 package amq
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,7 +16,7 @@ func TestMailBodyLeadingAtSentLiterally(t *testing.T) {
 		t.Skip(err)
 	}
 	root := filepath.Join(t.TempDir(), "root")
-	ctx := context.Background()
+	ctx := shortly(t)
 	for _, h := range []string{"alice", "bob"} {
 		if err := EnsureMailbox(ctx, bin, root, h); err != nil {
 			t.Fatal(err)

@@ -58,7 +58,7 @@ func countInits(t *testing.T, e *Env) func() int {
 	if err := os.WriteFile(script, []byte(text), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	e.AMQ = amq.CLI{Bin: script}
+	e.AMQ = realQueue(script)
 	return func() int {
 		b, err := os.ReadFile(logFile)
 		if errors.Is(err, fs.ErrNotExist) {

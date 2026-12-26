@@ -36,7 +36,9 @@ func adoptIn(t *testing.T, e Env, b, session string, pid int) agent {
 
 func depart(t *testing.T, e Env, b, session string) {
 	t.Helper()
-	if err := e.Depart(context.Background(), Location{Block: b}, HookInput{SessionID: session}); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if err := e.Depart(ctx, Location{Block: b}, HookInput{SessionID: session}); err != nil {
 		t.Fatal(err)
 	}
 }
