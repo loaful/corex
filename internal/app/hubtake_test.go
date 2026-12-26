@@ -12,6 +12,7 @@ import (
 
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/rex"
 	"github.com/loaful/corex/internal/store"
 )
 
@@ -89,6 +90,34 @@ func TestAPreviewOfATakeSeesThatTheOwnerIsGone(t *testing.T) {
 	if err != nil || !res.Changed || res.LastOwner != "claude-09" || res.TakenFrom != "" {
 		t.Errorf("the take: %+v %v", res, err)
 	}
+}
+
+// An owner Rex cannot speak for is not taken from by accident, and a dry run
+// says so as the take does.
+func TestATakeAndItsPreviewRefuseAnOwnerRexCannotSpeakFor(t *testing.T) {
+	e, key, _, _ := takeWorld(t)
+	killed := seedOf(recordOf(t, e, "claude-09"))
+	killed.AgentPID = fakePID
+	put(t, e, killed)
+	term := e.Rex.(*fakeTerm)
+	e.RexOn = func(string) Terminal { return cannotSay{Terminal: term} }
+	for _, dry := range []bool{true, false} {
+		_, err := takeAs(t, e, "claude-05", TakeRequest{Session: key.SessionID, DryRun: dry})
+		if code, reason := faultReason(err); code != fault.Conflict || reason != reasonOwnerLive {
+			t.Errorf("dry run %v: %v, want %s", dry, err, reasonOwnerLive)
+		}
+	}
+}
+
+// cannotSay is a Rex server that answers for no block.
+type cannotSay struct{ Terminal }
+
+func (cannotSay) InspectBlock(context.Context, string) (rex.Block, error) {
+	return rex.Block{}, rex.ErrUnreachable
+}
+
+func (cannotSay) Foreground(context.Context, string) (rex.Process, bool, error) {
+	return rex.Process{}, false, rex.ErrUnreachable
 }
 
 // Its owner gone, an Epic that waits is listed, its notice and a starting
