@@ -534,7 +534,7 @@ func commands() []*cli.Command {
 			Run:      epicAmendShow,
 		},
 		{
-			Path: path("epic", "amend", "approve"), Summary: "(an attended personal agent on the user's words, or the user) approve am-N: notarize the grant's next revision and tell the lead",
+			Path: path("epic", "amend", "approve"), Summary: "(the user, or on their words their personal agent or a top-level agent they started) approve am-N: notarize the grant's next revision and tell the lead",
 			Args: []cli.Arg{a("am", cli.KindAmendID, true, "the amendment, am-<n>")},
 			Flags: []cli.Flag{req(f("expected-sha256", cli.KindSHA256, "the proposal_sha256 epic amend show printed: the proposal you approve")),
 				f("asked", cli.KindBody, "the user's own words approving it; an agent needs them"),
