@@ -363,8 +363,10 @@ func (e Env) announce(ctx context.Context, kind core.Kind, loc Location, in Hook
 		e.touchActivity(ctx, rec)
 	}
 	// The turn a revive's own prompt starts, the first of the process it
-	// started, is no word from the user: it ends no stop.
-	reviveTurn := in.Revived && event == core.PromptSubmitted && e.firstTurn(rec)
+	// started, is no word from the user: it ends no stop. An idle look at the
+	// mailbox (EventMail) opens no turn, and Pi starts one with what it says.
+	opensTurn := hook == EventPrompt || hook == EventPreInvocation && event == core.PromptSubmitted
+	reviveTurn := in.Revived && opensTurn && e.firstTurn(rec)
 	switch hook {
 	case EventPrompt:
 		if pending := e.recordTurn(ctx, rec, core.TurnWorking, in, true); len(pending) > 0 {

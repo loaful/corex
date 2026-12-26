@@ -899,13 +899,20 @@ func TestRevivePromptEndsNoStopMadeSince(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer showing(w.term, "block:o", 1)()
-			prompt := func() (stands bool, told string) {
-				r, err := asAgent(w.e, 1).Hook(context.Background(), EventPrompt, core.Pi, Location{Block: "block:o"}, HookInput{SessionID: orchSID, AgentPID: 1, Revived: revived})
+			hook := func(event string) (stands bool, told string) {
+				t.Helper()
+				r, err := asAgent(w.e, 1).Hook(context.Background(), event, core.Pi, Location{Block: "block:o"}, HookInput{SessionID: orchSID, AgentPID: 1, Revived: revived, Idle: event == EventMail})
 				if err != nil {
 					t.Fatal(err)
 				}
 				_, stands, _ = w.e.Store.EpicStop(reviveSess)
 				return stands, r.Notice
+			}
+			prompt := func() (bool, string) { t.Helper(); return hook(EventPrompt) }
+			// Pi looks at its mailbox as soon as it is adopted, before its
+			// first prompt, and would start a turn with anything said.
+			if stands, told := hook(EventMail); !stands || told != "" {
+				t.Errorf("after an idle look at the mailbox: the stop stands: %v, told %q", stands, told)
 			}
 			if stands, told := prompt(); stands != revived || strings.Contains(told, "the stop still stands") != revived {
 				t.Errorf("after the first prompt: the stop stands: %v, told %q", stands, told)
