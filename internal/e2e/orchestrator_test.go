@@ -3,7 +3,6 @@ package e2e
 import (
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -78,7 +77,7 @@ func (w *world) doorbell(name string) bool { return strings.Contains(w.got(name)
 
 func (w *world) drain(handle string) string {
 	w.t.Helper()
-	cmd := exec.Command(w.amqBin, "--no-update-check", "drain", "--root", w.root(), "--me", handle, "--include-body")
+	cmd := w.amq("drain", "--root", w.root(), "--me", handle, "--include-body")
 	cmd.Env = w.env
 	out, err := cmd.CombinedOutput()
 	if err != nil {

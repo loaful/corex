@@ -18,6 +18,7 @@ type queue interface {
 	EnsureMailbox(ctx context.Context, root, handle string) error
 	RemoveMailbox(ctx context.Context, root, handle string) (MailboxRemoval, error)
 	CleanupHistory(ctx context.Context, root string, olderThan time.Duration, maxSize string, dryRun bool) (HistoryCleanup, error)
+	WakeCheck(ctx context.Context, root, handle string) (WakeState, error)
 	Ensure(ctx context.Context, w Waker, logDir string) (WakeState, WakeDecision, error)
 	RetireHandle(ctx context.Context, root, handle string) (bool, error)
 	ConfigureHolds(ctx context.Context, root, handle string, normal, low time.Duration) error
@@ -29,10 +30,17 @@ type queue interface {
 
 var _ = []queue{CLI{}, &Fake{}}
 
+// shortly is a deadline for a test's calls to amq that set none: amq wake
+// retire can fail to return, and would hang the whole suite.
+func shortly(t *testing.T) context.Context {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	t.Cleanup(cancel)
+	return ctx
+}
+
 type contractTarget struct {
-	name  string
-	q     queue
-	wakes func(ctx context.Context, root, handle string) (WakeState, error)
+	name string
+	q    queue
 	// kill makes handle's waker die as a crash would, leaving its lock.
 	kill func(t *testing.T, root, handle string)
 }
@@ -42,7 +50,6 @@ type contractTarget struct {
 func targets(t *testing.T) []contractTarget {
 	f := &Fake{}
 	out := []contractTarget{{"fake", f,
-		func(_ context.Context, root, h string) (WakeState, error) { return f.Waker(root, h), nil },
 		func(_ *testing.T, root, h string) { f.Kill(root, h) }}}
 	bin, err := ResolveBin()
 	if err != nil && os.Getenv("COREX_REAL") == "1" {
@@ -50,9 +57,8 @@ func targets(t *testing.T) []contractTarget {
 	}
 	if err == nil {
 		out = append(out, contractTarget{"amq", CLI{Bin: bin},
-			func(ctx context.Context, root, h string) (WakeState, error) { return WakeCheck(ctx, bin, root, h) },
 			func(t *testing.T, root, h string) {
-				st, err := WakeCheck(context.Background(), bin, root, h)
+				st, err := WakeCheck(shortly(t), bin, root, h)
 				if err != nil || st.PID <= 0 {
 					t.Fatalf("no waker to kill: %+v %v", st, err)
 				}
@@ -60,7 +66,7 @@ func targets(t *testing.T) []contractTarget {
 					t.Fatal(err)
 				}
 				for i := 0; i < 50; i++ {
-					if st, _ := WakeCheck(context.Background(), bin, root, h); !st.Live {
+					if st, _ := WakeCheck(shortly(t), bin, root, h); !st.Live {
 						return
 					}
 					time.Sleep(100 * time.Millisecond)
@@ -169,11 +175,11 @@ func TestQueueContract(t *testing.T) {
 			if err != nil || decision != DecisionStart || !st.Live || st.Generation == "" {
 				t.Fatalf("first ensure: %+v %s %v", st, decision, err)
 			}
-			t.Cleanup(func() { _, _ = q.RetireHandle(context.Background(), root, "bob") })
+			t.Cleanup(func() { _, _ = q.RetireHandle(shortly(t), root, "bob") })
 			if again, decision, err := q.Ensure(ctx, w, filepath.Join(dir, "logs")); err != nil || decision != DecisionKeep || again.Generation != st.Generation || again.PID != st.PID {
 				t.Fatalf("second ensure keeps the waker: %+v %s %v", again, decision, err)
 			}
-			if got, err := tc.wakes(ctx, root, "bob"); err != nil || !got.Live || got.Generation != st.Generation || !slices.Equal(got.Target.InjectArgs, w.Target().InjectArgs) {
+			if got, err := tc.q.WakeCheck(ctx, root, "bob"); err != nil || !got.Live || got.Generation != st.Generation || !slices.Equal(got.Target.InjectArgs, w.Target().InjectArgs) {
 				t.Fatalf("waker as checked: %+v %v", got, err)
 			}
 			if retired, err := q.RetireHandle(ctx, root, "alice"); err != nil || retired {
@@ -185,7 +191,7 @@ func TestQueueContract(t *testing.T) {
 			if retired, err := q.RetireHandle(ctx, root, "bob"); err != nil || retired {
 				t.Fatalf("nothing left to retire: %v %v", retired, err)
 			}
-			if got, err := tc.wakes(ctx, root, "bob"); err != nil || got.Live {
+			if got, err := tc.q.WakeCheck(ctx, root, "bob"); err != nil || got.Live {
 				t.Fatalf("after retiring, no live waker: %+v %v", got, err)
 			}
 		})
@@ -260,7 +266,7 @@ func TestQueueContractRefusesAnUnsafeInjector(t *testing.T) {
 	for _, tc := range targets(t) {
 		t.Run(tc.name, func(t *testing.T) {
 			root := filepath.Join(t.TempDir(), "root")
-			if err := tc.q.EnsureMailbox(context.Background(), root, "bob"); err != nil {
+			if err := tc.q.EnsureMailbox(shortly(t), root, "bob"); err != nil {
 				t.Fatal(err)
 			}
 			dir := t.TempDir()
@@ -287,7 +293,7 @@ func TestQueueContractRefusesAnUnsafeInjector(t *testing.T) {
 				if err == nil || st.Live {
 					t.Errorf("%s injector: a waker came up: %+v %v", name, st, err)
 				}
-				_, _ = tc.q.RetireHandle(context.Background(), root, "bob")
+				_, _ = tc.q.RetireHandle(shortly(t), root, "bob")
 			}
 		})
 	}
@@ -298,7 +304,7 @@ func TestQueueContractRefusesAnUnsafeInjector(t *testing.T) {
 func TestThreadOpenIsAmqsOrStated(t *testing.T) {
 	for _, tc := range targets(t) {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := shortly(t)
 			root := filepath.Join(t.TempDir(), "root")
 			for _, h := range []string{"alice", "bob"} {
 				if err := tc.q.EnsureMailbox(ctx, root, h); err != nil {
@@ -346,7 +352,7 @@ func TestQueueContractDoesNotRecoverAWakerWithABrokenInjector(t *testing.T) {
 			if st, _, err := tc.q.Ensure(ctx, w, filepath.Join(dir, "logs")); err != nil || !st.Live {
 				t.Fatalf("start: %+v %v", st, err)
 			}
-			t.Cleanup(func() { _, _ = tc.q.RetireHandle(context.Background(), root, "bob") })
+			t.Cleanup(func() { _, _ = tc.q.RetireHandle(shortly(t), root, "bob") })
 			tc.kill(t, root, "bob")
 			if err := os.Chmod(inject, 0o666); err != nil {
 				t.Fatal(err)
@@ -357,7 +363,7 @@ func TestQueueContractDoesNotRecoverAWakerWithABrokenInjector(t *testing.T) {
 			if err == nil || st.Live {
 				t.Fatalf("recovered a waker with an unusable injector: %+v %v", st, err)
 			}
-			if got, _ := tc.wakes(ctx, root, "bob"); got.Live {
+			if got, _ := tc.q.WakeCheck(ctx, root, "bob"); got.Live {
 				t.Fatalf("a waker is live after the refused recovery: %+v", got)
 			}
 		})

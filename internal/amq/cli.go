@@ -24,6 +24,10 @@ func (c CLI) CleanupHistory(ctx context.Context, root string, olderThan time.Dur
 	return CleanupHistory(ctx, c.Bin, root, olderThan, maxSize, dryRun)
 }
 
+func (c CLI) WakeCheck(ctx context.Context, root, handle string) (WakeState, error) {
+	return WakeCheck(ctx, c.Bin, root, handle)
+}
+
 func (c CLI) Ensure(ctx context.Context, w Waker, logDir string) (WakeState, WakeDecision, error) {
 	return Ensure(ctx, c.Bin, w, logDir)
 }

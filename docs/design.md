@@ -688,7 +688,9 @@ where it was at that moment once it departs.
 repairs no waker, and a warning travels in the envelope's `warnings[]`,
 never on stderr. Only an unresolved session fails it. Reconciliation belongs
 to `agent collect` (`CollectSession`, then `SuperviseSession` for the dead
-wakers of the session's live agents) and to the session watcher, each pass of
+wakers of the session's live agents: it looks at all of them at once with no
+lock held, and holds a handle's lock only to bring its waker back, for at most
+1.5 s, so one that cannot start leaves the others their turn) and to the session watcher, each pass of
 which runs `CollectSession`; `mail send` brings back each live recipient's
 dead waker after it delivers (`repairWakers`). Reconciling a session covers
 the agents the layout places there, plus agents recorded there whose block

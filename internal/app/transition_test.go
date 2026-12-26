@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -42,7 +43,7 @@ func amqThat(t *testing.T, e *Env, fail, condition string) {
 	if err := os.WriteFile(script, []byte(text), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	e.AMQ = amq.CLI{Bin: script}
+	e.AMQ = realQueue(script)
 }
 
 func windowAgent(t *testing.T, e Env, h core.Handle, kind core.Kind, role string) agent {
@@ -285,6 +286,197 @@ func TestSupervisingAWindowHoldsTheLockBriefly(t *testing.T) {
 	}
 	if err == nil {
 		t.Fatal("a waker that never came up was reported as fine")
+	}
+}
+
+// One agent whose waker cannot start gives up its handle's lock after its own
+// time, and the agents after it are still served.
+func TestAWakerThatCannotStartCostsOnlyItsOwnAgent(t *testing.T) {
+	e := realAmqEnv(t, &fakeTerm{})
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	const stuck, second, third = "codex-reviewer-01", "codex-reviewer-02", "codex-reviewer-03"
+	s := Session{windowOf: map[string]string{}}
+	for _, h := range []core.Handle{stuck, second, third} {
+		r := windowAgent(t, e, h, core.Codex, "reviewer")
+		s.server, s.id, s.windowOf[r.BlockID] = r.Server, r.SessionID, r.WindowID
+	}
+	var held time.Duration
+	e.AMQ = hookQueue{Queue: e.AMQ, beforeEnsure: func(ctx context.Context, h string) error {
+		if h == stuck {
+			start := time.Now()
+			<-ctx.Done()
+			held = time.Since(start)
+			return ctx.Err()
+		}
+		if err := ctx.Err(); err != nil {
+			return err // no turn was left for h
+		}
+		free, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+		defer cancel()
+		unlock, err := e.Store.LockHandle(free, stuck)
+		if err != nil {
+			t.Errorf("%s's lock is still held at %s's turn: %v", stuck, h, err)
+			return nil
+		}
+		unlock()
+		return nil
+	}}
+	err := e.SuperviseSession(ctx, s)
+	if held == 0 || held > 2*superviseFor {
+		t.Errorf("held the lock of %s for %v", stuck, held)
+	}
+	if err == nil || !strings.Contains(err.Error(), stuck) || strings.Contains(err.Error(), second) || strings.Contains(err.Error(), third) {
+		t.Errorf("the error does not name %s alone: %v", stuck, err)
+	}
+	for _, h := range []string{second, third} {
+		if !wakerLive(t, e, h) {
+			t.Errorf("%s got no waker", h)
+		}
+	}
+}
+
+// slowly delays a call by d, or until its context ends.
+func slowly(ctx context.Context, d time.Duration) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(d):
+		return nil
+	}
+}
+
+// On a busy host amq may take longer than superviseFor to say that a waker is
+// alive. That is no failure, and the look keeps no hook of the agent waiting.
+func TestASlowLookAtHealthyWakersDoesNotFailASupervision(t *testing.T) {
+	e := realAmqEnv(t, &fakeTerm{})
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	s := Session{windowOf: map[string]string{}}
+	for h, kind := range map[core.Handle]core.Kind{"codex-reviewer-01": core.Codex, "codex-reviewer-02": core.Codex, "pi-reviewer-01": core.Pi} {
+		r := windowAgent(t, e, h, kind, "reviewer")
+		s.server, s.id, s.windowOf[r.BlockID] = r.Server, r.SessionID, r.WindowID
+		if err := e.ensureWaker(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var looked atomic.Int64
+	e.AMQ = hookQueue{Queue: e.AMQ,
+		beforeWakeCheck: func(ctx context.Context, h string) error {
+			looked.Add(1)
+			free, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+			defer cancel()
+			if unlock, err := e.Store.LockHandle(free, core.Handle(h)); err != nil {
+				t.Errorf("the look at %s holds its lock: %v", h, err)
+			} else {
+				unlock()
+			}
+			return slowly(ctx, 4*superviseFor)
+		},
+		beforeEnsure: func(_ context.Context, h string) error {
+			t.Errorf("the live waker of %s was taken for a dead one", h)
+			return nil
+		},
+	}
+	if err := e.SuperviseSession(ctx, s); err != nil {
+		t.Fatalf("supervising slow healthy wakers failed: %v", err)
+	}
+	if n := looked.Load(); n != 3 {
+		t.Fatalf("setup: looked at %d wakers, want 3", n)
+	}
+}
+
+// Several wakers that each start late take longer than superviseFor together,
+// and none of them has failed.
+func TestSlowStartsDoNotUseUpOneAnothersTime(t *testing.T) {
+	e := realAmqEnv(t, &fakeTerm{})
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	handles := []core.Handle{"codex-reviewer-01", "codex-reviewer-02", "codex-reviewer-03", "codex-reviewer-04"}
+	s := Session{windowOf: map[string]string{}}
+	for _, h := range handles {
+		r := windowAgent(t, e, h, core.Codex, "reviewer")
+		s.server, s.id, s.windowOf[r.BlockID] = r.Server, r.SessionID, r.WindowID
+	}
+	e.AMQ = hookQueue{Queue: e.AMQ, beforeEnsure: func(ctx context.Context, _ string) error {
+		return slowly(ctx, superviseFor/3)
+	}}
+	start := time.Now()
+	if err := e.SuperviseSession(ctx, s); err != nil {
+		t.Fatalf("supervising wakers that start late failed: %v", err)
+	}
+	if took := time.Since(start); took <= superviseFor {
+		t.Fatalf("setup: the wakers took %v together, not longer than %v", took, superviseFor)
+	}
+	for _, h := range handles {
+		if !wakerLive(t, e, string(h)) {
+			t.Errorf("%s got no waker", h)
+		}
+	}
+}
+
+// An amq that never answers for one agent keeps no other waiting, even with all
+// of the collect's time.
+func TestALookThatNeverAnswersLeavesTheOthersTheirTurn(t *testing.T) {
+	e := realAmqEnv(t, &fakeTerm{})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	const stuck, next = "codex-reviewer-01", "codex-reviewer-02"
+	s := Session{windowOf: map[string]string{}}
+	for _, h := range []core.Handle{stuck, next} {
+		r := windowAgent(t, e, h, core.Codex, "reviewer")
+		s.server, s.id, s.windowOf[r.BlockID] = r.Server, r.SessionID, r.WindowID
+	}
+	e.AMQ = hookQueue{Queue: e.AMQ, beforeWakeCheck: func(ctx context.Context, h string) error {
+		if h == stuck {
+			<-ctx.Done()
+		}
+		return ctx.Err()
+	}}
+	err := e.SuperviseSession(ctx, s)
+	if err == nil || !strings.Contains(err.Error(), stuck) || strings.Contains(err.Error(), next) {
+		t.Errorf("the error does not name %s alone: %v", stuck, err)
+	}
+	if !wakerLive(t, e, next) {
+		t.Errorf("%s got no waker", next)
+	}
+}
+
+// A waker that starts while the wrapper is replaced finds it executable: amq
+// refuses an injector that is not, and the waker would never come up.
+func TestTheInjectorWrapperIsExecutableWheneverItIsThere(t *testing.T) {
+	e := realAmqEnv(t, &fakeTerm{})
+	if err := e.prepareInjector(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func(moved Env) {
+		for i := range 200 {
+			moved.SelfBin = fmt.Sprintf("/bin/corex-%d", i)
+			if err := moved.prepareInjector(); err != nil {
+				done <- err
+				return
+			}
+		}
+		done <- nil
+	}(e)
+	path := e.injector()
+	for {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+			return
+		default:
+		}
+		st, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Mode().Perm() != 0o700 {
+			t.Fatalf("the wrapper was seen with mode %v", st.Mode())
+		}
 	}
 }
 
