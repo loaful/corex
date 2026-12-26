@@ -95,6 +95,10 @@ func (m watchedTerm) ListBlocks(ctx context.Context, session string) ([]rex.Bloc
 	m.w.note("rex ListBlocks")
 	return m.t.ListBlocks(ctx, session)
 }
+func (m watchedTerm) Glance(ctx context.Context, session string, blocks []string, reads rex.GlanceReads) (rex.Glance, error) {
+	m.w.note("rex Glance")
+	return m.t.Glance(ctx, session, blocks, reads)
+}
 func (m watchedTerm) RenameBlock(ctx context.Context, block, label string) error {
 	m.w.note("rex RenameBlock")
 	return m.t.RenameBlock(ctx, block, label)

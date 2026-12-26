@@ -438,8 +438,8 @@ func (e Env) watchOnceWithTracker(ctx context.Context, key core.SessionKey, keep
 	if err != nil {
 		return err
 	}
-	s, err := e.loadSession(ctx, key.Server, key.SessionID)
-	phases.end("layout")
+	s, programs, err := e.glancePrograms(ctx, key)
+	phases.end("programs")
 	if errors.Is(err, rex.ErrNotFound) {
 		// The session itself is gone: its agents' blocks went with it.
 		_, err := e.collect(ctx, func(r agent) bool { return r.Server == key.Server && r.SessionID == key.SessionID })
@@ -449,18 +449,28 @@ func (e Env) watchOnceWithTracker(ctx context.Context, key core.SessionKey, keep
 	if err != nil {
 		return err
 	}
-	err = e.CollectSession(ctx, s)
+	err = errors.Join(e.followMoves(ctx, s), e.collectUnsettled(ctx, s, programs))
 	phases.end("collect")
 	if err != nil {
 		return err
 	}
 	cut = e.superviseWatched(ctx, key, keepers)
 	phases.end("wakers")
+	var screens glanceTerm
+	var tabErr error
+	if cut == nil {
+		// Read after what may have taken a while, so the tabs follow the
+		// labels as they are and the watchdog sees the panes as they are.
+		if s, screens, cut = e.glanceScreens(ctx, s, programs); cut == nil {
+			tabErr = e.followTabs(ctx, s)
+		}
+	}
+	phases.end("screens")
 	for _, r := range keepers {
 		// The watchdog's own failures are logged, never counted against the
 		// watcher: a layout call that times out must not end the session's watch.
 		if cut == nil && lead.holds(r) {
-			cut = e.watchdogWithTracker(ctx, r, s, tracker)
+			cut = e.watchdogWithTracker(ctx, r, s, screens, tracker)
 		}
 	}
 	phases.end("watchdog")
@@ -479,7 +489,14 @@ func (e Env) watchOnceWithTracker(ctx context.Context, key core.SessionKey, keep
 	e.watchLeadTurnAttention(ctx, key, tracker)
 	e.catchUpHubRings(ctx, key, tracker)
 	phases.end("attention")
-	return attErr
+	return errors.Join(tabErr, attErr)
+}
+
+// collectUnsettled is collect for s's records, but for the live agents the
+// glance settles (settled).
+func (e Env) collectUnsettled(ctx context.Context, s Session, programs glanceTerm) error {
+	_, err := e.collect(ctx, func(r agent) bool { return s.reconciles(r) && !e.settled(ctx, programs, r) })
+	return err
 }
 
 // refreshMovedView rebuilds session key's view.json (refreshView, keeping

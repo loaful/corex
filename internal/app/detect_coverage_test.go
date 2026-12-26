@@ -150,7 +150,7 @@ func TestEachCoverageFixtureDrivesItsConsumers(t *testing.T) {
 		// user can answer opens the episode it later tells them of.
 		e, _ = agyEnv(t, kind, st, vt)
 		rec := recordNamed(t, e, "codex")
-		if err := e.blocked(ctx, rec, Session{}, rec); err != nil {
+		if err := e.blocked(ctx, rec, Session{}, e.Rex, rec); err != nil {
 			t.Fatal(err)
 		}
 		mark, err := e.Store.HealthMark(rec.BlockID)

@@ -602,7 +602,12 @@ func (e Env) goneFor(ctx context.Context, rec agent) (code string, gone bool, un
 	if err != nil {
 		return "", false, err
 	}
-	b, err := on.observeBinding(ctx, rec)
+	return on.goneIn(ctx, rec)
+}
+
+// goneIn is goneFor on an Env already bound to rec's server.
+func (e Env) goneIn(ctx context.Context, rec agent) (code string, gone bool, unseen error) {
+	b, err := e.observeBinding(ctx, rec)
 	if err != nil {
 		return "", false, err
 	}

@@ -46,7 +46,10 @@ const settleFor = 3 * time.Second
 // not stop the session watcher. When ctx ends, the watchdog ends with it, and
 // the error says at whom and how many agents it leaves for the next look: no
 // later agent could be read either, and each would log the same stall again.
-func (e Env) watchdogWithTracker(ctx context.Context, orch agent, s Session, tracker *attentionRingTracker) error {
+//
+// The looks read the panes through term, the look's glance; what a look then
+// does to a pane reads it anew.
+func (e Env) watchdogWithTracker(ctx context.Context, orch agent, s Session, term Terminal, tracker *attentionRingTracker) error {
 	recs, err := e.agents()
 	if err != nil {
 		e.wdLog(orch, agent{}, "records", "", err.Error())
@@ -56,7 +59,7 @@ func (e Env) watchdogWithTracker(ctx context.Context, orch agent, s Session, tra
 	for i, r := range recs {
 		err := ctx.Err()
 		if err == nil {
-			err = e.watchAgent(ctx, orch, s, r, tracker)
+			err = e.watchAgent(ctx, orch, s, term, r, tracker)
 		}
 		if err != nil {
 			return fmt.Errorf("stopped at %s, %d of %d agents not looked at: %w", r.Handle, len(recs)-i, len(recs), err)
@@ -67,7 +70,7 @@ func (e Env) watchdogWithTracker(ctx context.Context, orch agent, s Session, tra
 
 // watchAgent takes each of the watchdog's looks at r in turn. It returns an
 // error only once ctx has ended (ownFailure).
-func (e Env) watchAgent(ctx context.Context, orch agent, s Session, r agent, tracker *attentionRingTracker) error {
+func (e Env) watchAgent(ctx context.Context, orch agent, s Session, term Terminal, r agent, tracker *attentionRingTracker) error {
 	if !core.RoleCaps(r.Role).Supervised {
 		// An agent its role does not supervise is not the lead's to supervise or move,
 		// and never leaks into worker mail, yet stuck delivery (e.g. frozen
@@ -78,14 +81,14 @@ func (e Env) watchAgent(ctx context.Context, orch agent, s Session, r agent, tra
 		return e.ownFailure(ctx, orch, r, e.watchStuckDelivery(ctx, orch, r, e.Paths.Root(), nil))
 	}
 	if !r.Kind.InProcess() {
-		if err := e.ownFailure(ctx, orch, r, e.watchPeer(ctx, orch, s, r)); err != nil {
+		if err := e.ownFailure(ctx, orch, r, e.watchPeer(ctx, orch, s, term, r)); err != nil {
 			return err
 		}
 	}
-	if err := e.ownFailure(ctx, orch, r, e.healthWithTracker(ctx, orch, s, r, tracker)); err != nil {
+	if err := e.ownFailure(ctx, orch, r, e.healthWithTracker(ctx, orch, s, term, r, tracker)); err != nil {
 		return err
 	}
-	return e.ownFailure(ctx, orch, r, e.blocked(ctx, orch, s, r))
+	return e.ownFailure(ctx, orch, r, e.blocked(ctx, orch, s, term, r))
 }
 
 // ownFailure logs err, what a look at r failed with, as r's own, and returns
@@ -113,7 +116,7 @@ type look struct {
 	window   string // "" when detached
 }
 
-func (e Env) observe(ctx context.Context, rec agent, unread []string, history []core.Attempt) (look, bool, error) {
+func (e Env) observe(ctx context.Context, term Terminal, rec agent, unread []string, history []core.Attempt) (look, bool, error) {
 	arrived, left := amq.OldestArrival(e.Paths.Root(), string(rec.Handle), unread)
 	l := look{unread: left}
 	var stuck bool
@@ -121,19 +124,19 @@ func (e Env) observe(ctx context.Context, rec agent, unread []string, history []
 		return l, false, nil
 	}
 	l.cause = core.CauseOf(history, l.since)
-	snap, err := e.assessActivity(ctx, activityRequest{Agent: &rec, Block: rec.BlockID, Policy: FullScreen})
+	snap, err := e.assessActivity(ctx, activityRequest{Terminal: term, Agent: &rec, Block: rec.BlockID, Policy: FullScreen})
 	if err != nil {
 		return l, false, err
 	}
 	l.activity = snap.Activity
 	l.box = snap.Verdict.Box
 	l.lines = lastLines(snap.VT, core.ReportLines)
-	size, err := e.Rex.Size(ctx, rec.BlockID)
+	size, err := term.Size(ctx, rec.BlockID)
 	if err != nil {
 		return l, false, err
 	}
 	l.columns, l.rows, l.owner = size.Columns, size.Rows, size.Owner
-	blk, err := e.Rex.InspectBlock(ctx, rec.BlockID)
+	blk, err := term.InspectBlock(ctx, rec.BlockID)
 	if err != nil {
 		return l, false, err
 	}
@@ -144,16 +147,16 @@ func (e Env) observe(ctx context.Context, rec agent, unread []string, history []
 // watchPeer decides and acts for one agent. Whatever a step did, the look
 // ends by settling the episode: a block out of every window is placed again,
 // and an episode ends only once its block is in a window.
-func (e Env) watchPeer(ctx context.Context, orch agent, s Session, rec agent) (err error) {
+func (e Env) watchPeer(ctx context.Context, orch agent, s Session, term Terminal, rec agent) (err error) {
 	defer func() {
 		if serr := e.settleEpisode(ctx, orch, rec, s); serr != nil && err == nil {
 			err = serr
 		}
 	}()
-	return e.stepPeer(ctx, orch, s, rec)
+	return e.stepPeer(ctx, orch, s, term, rec)
 }
 
-func (e Env) stepPeer(ctx context.Context, orch agent, s Session, rec agent) error {
+func (e Env) stepPeer(ctx context.Context, orch agent, s Session, term Terminal, rec agent) error {
 	unread, err := amq.Unread(e.Paths.Root(), string(rec.Handle))
 	if err != nil {
 		return err
@@ -187,7 +190,7 @@ func (e Env) stepPeer(ctx context.Context, orch agent, s Session, rec agent) err
 	if _, over := core.EpisodeEnd(len(unread), history); open && over {
 		return nil // settling ends the episode
 	}
-	l, stuck, err := e.observe(ctx, rec, unread, history)
+	l, stuck, err := e.observe(ctx, term, rec, unread, history)
 	if err != nil || !stuck {
 		return err
 	}

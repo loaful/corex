@@ -18,11 +18,86 @@ import (
 	"github.com/loaful/corex/internal/rex"
 )
 
-// watchdog is one look of the lead's watchdog, for tests that drive it alone.
+// watchdog is one look of the lead's watchdog, for tests that drive it
+// alone: every pane it reads is read in one glance first, as a watcher's
+// look does.
 func (e Env) watchdog(ctx context.Context, orch agent, s Session) {
-	if err := e.watchdogWithTracker(ctx, orch, s, nil); err != nil {
+	look := e
+	look.Rex = &batchedTerm{Terminal: e.Rex}
+	_, screens, err := look.glanceScreens(ctx, s, glanceTerm{})
+	if err == nil {
+		screens.Terminal = e.Rex
+		err = e.watchdogWithTracker(ctx, orch, s, screens, nil)
+	}
+	if err != nil {
 		fmt.Fprintf(Diagnostics, "watchdog: %v\n", err)
 	}
+}
+
+// health is the watchdog's health look alone, on a Rex read pane by pane.
+func (e Env) health(ctx context.Context, orch agent, s Session, rec agent) error {
+	return e.healthWithTracker(ctx, orch, s, e.Rex, rec, nil)
+}
+
+// batchedTerm answers Glance as Rex does: each asked pane read through the
+// Terminal under it, a read that fails left unsaid, and one that times out
+// told as silent. It counts the glances and the pane reads made without one.
+type batchedTerm struct {
+	Terminal
+	glances atomic.Int32
+	alone   atomic.Int32
+	silent  string       // a block that never answers
+	waits   atomic.Int32 // times a glance waited for it
+}
+
+func see[T any](v T, err error) rex.Seen[T] { return rex.Seen[T]{Value: v, Read: err == nil} }
+
+func seeSome[T any](v T, ok bool, err error) rex.Seen[*T] {
+	if !ok {
+		return rex.Seen[*T]{Read: err == nil}
+	}
+	return see(&v, err)
+}
+
+func (b *batchedTerm) Glance(ctx context.Context, session string, blocks []string, reads rex.GlanceReads) (rex.Glance, error) {
+	b.glances.Add(1)
+	g, err := layoutGlance(ctx, b.Terminal, session)
+	if err != nil {
+		return g, err
+	}
+	g.Panes = map[string]rex.PaneGlance{}
+	for _, id := range blocks {
+		var p rex.PaneGlance
+		switch {
+		case id == b.silent:
+			b.waits.Add(1)
+			p = rex.SilentPane(rex.ErrSilent)
+		case reads == rex.GlancePrograms:
+			p.Foreground = seeSome(b.Terminal.Foreground(ctx, id))
+			p.Title = see(b.Terminal.Title(ctx, id))
+		default:
+			p.Status = seeSome(b.Terminal.ProgramStatus(ctx, id))
+			p.Size = see(b.Terminal.Size(ctx, id))
+			p.Screen = see(b.Terminal.CaptureVT(ctx, id))
+		}
+		g.Panes[id] = p
+	}
+	return g, ctx.Err()
+}
+
+func (b *batchedTerm) Foreground(ctx context.Context, id string) (rex.Process, bool, error) {
+	b.alone.Add(1)
+	return b.Terminal.Foreground(ctx, id)
+}
+
+func (b *batchedTerm) ProgramStatus(ctx context.Context, id string) (rex.Status, bool, error) {
+	b.alone.Add(1)
+	return b.Terminal.ProgramStatus(ctx, id)
+}
+
+func (b *batchedTerm) CaptureVT(ctx context.Context, id string) (string, error) {
+	b.alone.Add(1)
+	return b.Terminal.CaptureVT(ctx, id)
 }
 
 // silentTerm is Rex going silent: once stalled, a pane read answers only when
@@ -124,7 +199,7 @@ func TestALookOutOfBudgetStopsAndIsLoggedOnce(t *testing.T) {
 	if d := lines[0].Detail; !strings.Contains(d, "stopped at codex-01, 6 of 6 agents not looked at") || !strings.Contains(d, "deadline exceeded") {
 		t.Fatalf("detail: %q", d)
 	}
-	if p := lines[0].Phases; p["watchdog"] < 100 || p["total"] < p["watchdog"] || p["layout"] >= p["watchdog"] {
+	if p := lines[0].Phases; p["watchdog"] < 100 || p["total"] < p["watchdog"] || p["programs"] >= p["watchdog"] {
 		t.Fatalf("the phases do not show the stall in the watchdog: %v", p)
 	}
 	if n := term.asked.Load(); n != 1 {
