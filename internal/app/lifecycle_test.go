@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -40,7 +41,7 @@ func realAmqEnv(t *testing.T, term *fakeTerm) Env {
 	if err != nil {
 		t.Fatalf("COREX_REAL=1 but %v", err)
 	}
-	e.AMQ = amq.CLI{Bin: amqBin}
+	e.AMQ = realQueue(amqBin)
 	cleanupRealAmqWakers(t, e.Paths.Root(), amqBin)
 	return e
 }
@@ -56,6 +57,93 @@ func onPathAs(self string) func(string) (string, error) {
 	}
 }
 
+// realAmqFor bounds one use of the real amq by a test that set no deadline:
+// amq wake retire can fail to return, and would hang the whole suite.
+const realAmqFor = 30 * time.Second
+
+// realQueue is the amq binary at bin as a test's Queue.
+func realQueue(bin string) Queue { return boundedQueue{amq.CLI{Bin: bin}} }
+
+// boundedQueue gives a call whose context has no deadline realAmqFor,
+// so every helper and cleanup of a test has one.
+type boundedQueue struct{ Queue }
+
+func (q boundedQueue) unwrapQueue() Queue { return q.Queue }
+
+func withDeadline(ctx context.Context) (context.Context, context.CancelFunc) {
+	if _, ok := ctx.Deadline(); ok {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, realAmqFor)
+}
+
+func (q boundedQueue) EnsureMailbox(ctx context.Context, root, handle string) error {
+	ctx, cancel := withDeadline(ctx)
+	defer cancel()
+	return q.Queue.EnsureMailbox(ctx, root, handle)
+}
+
+func (q boundedQueue) RemoveMailbox(ctx context.Context, root, handle string) (amq.MailboxRemoval, error) {
+	ctx, cancel := withDeadline(ctx)
+	defer cancel()
+	return q.Queue.RemoveMailbox(ctx, root, handle)
+}
+
+func (q boundedQueue) CleanupHistory(ctx context.Context, root string, olderThan time.Duration, maxSize string, dryRun bool) (amq.HistoryCleanup, error) {
+	ctx, cancel := withDeadline(ctx)
+	defer cancel()
+	return q.Queue.CleanupHistory(ctx, root, olderThan, maxSize, dryRun)
+}
+
+func (q boundedQueue) Ensure(ctx context.Context, w amq.Waker, logDir string) (amq.WakeState, amq.WakeDecision, error) {
+	ctx, cancel := withDeadline(ctx)
+	defer cancel()
+	return q.Queue.Ensure(ctx, w, logDir)
+}
+
+func (q boundedQueue) RetireHandle(ctx context.Context, root, handle string) (bool, error) {
+	ctx, cancel := withDeadline(ctx)
+	defer cancel()
+	return q.Queue.RetireHandle(ctx, root, handle)
+}
+
+func (q boundedQueue) ConfigureHolds(ctx context.Context, root, handle string, normal, low time.Duration) error {
+	ctx, cancel := withDeadline(ctx)
+	defer cancel()
+	return q.Queue.ConfigureHolds(ctx, root, handle, normal, low)
+}
+
+func (q boundedQueue) Post(ctx context.Context, root, verb string, args ...string) (amq.Sent, []byte, error) {
+	ctx, cancel := withDeadline(ctx)
+	defer cancel()
+	return q.Queue.Post(ctx, root, verb, args...)
+}
+
+func (q boundedQueue) ThreadOpen(ctx context.Context, root, me string, handles []string) (amq.OpenObligations, error) {
+	ctx, cancel := withDeadline(ctx)
+	defer cancel()
+	return q.Queue.ThreadOpen(ctx, root, me, handles)
+}
+
+func (q boundedQueue) ThreadRead(ctx context.Context, root, me, thread string, agents, ids []string) ([]amq.ThreadMessage, error) {
+	ctx, cancel := withDeadline(ctx)
+	defer cancel()
+	return q.Queue.ThreadRead(ctx, root, me, thread, agents, ids)
+}
+
+func (q boundedQueue) Run(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, args ...string) (int, error) {
+	ctx, cancel := withDeadline(ctx)
+	defer cancel()
+	return q.Queue.Run(ctx, stdin, stdout, stderr, args...)
+}
+
+// wakeCheck is amq.WakeCheck within realAmqFor.
+func wakeCheck(bin, root, handle string) (amq.WakeState, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), realAmqFor)
+	defer cancel()
+	return amq.WakeCheck(ctx, bin, root, handle)
+}
+
 // cleanupRealAmqWakers stops every amq wake daemon started under root when
 // the test ends, so tests that exercise the real amq binary leave no orphaned
 // wakers behind.
@@ -65,11 +153,11 @@ func cleanupRealAmqWakers(t *testing.T, root, amqBin string) {
 		entries, _ := os.ReadDir(filepath.Join(root, "agents"))
 		for _, entry := range entries {
 			var pid int
-			if st, err := amq.WakeCheck(context.Background(), amqBin, root, entry.Name()); err == nil && st.PID > 0 {
+			if st, err := wakeCheck(amqBin, root, entry.Name()); err == nil && st.PID > 0 {
 				pid = st.PID
 			}
-			_, _ = amq.RetireHandle(context.Background(), amqBin, root, entry.Name())
-			if st, err := amq.WakeCheck(context.Background(), amqBin, root, entry.Name()); err == nil && st.PID > 0 {
+			_, _ = realQueue(amqBin).RetireHandle(context.Background(), root, entry.Name())
+			if st, err := wakeCheck(amqBin, root, entry.Name()); err == nil && st.PID > 0 {
 				pid = st.PID
 				_ = syscall.Kill(pid, syscall.SIGKILL)
 			}
@@ -104,6 +192,7 @@ type hookQueue struct {
 	beforeEnsureMailbox  func(root, handle string) error
 	beforeRemoveMailbox  func(root, handle string) error
 	beforeCleanupHistory func(root string, olderThan time.Duration, maxSize string) error
+	beforeEnsure         func(ctx context.Context, handle string) error
 	beforeRetireHandle   func(root, handle string) error
 	afterRetireHandle    func(root, handle string) error
 	beforePost           func(verb string, args []string) error
@@ -138,6 +227,15 @@ func (h hookQueue) CleanupHistory(ctx context.Context, root string, olderThan ti
 	return h.Queue.CleanupHistory(ctx, root, olderThan, maxSize, dryRun)
 }
 
+func (h hookQueue) Ensure(ctx context.Context, w amq.Waker, logDir string) (amq.WakeState, amq.WakeDecision, error) {
+	if h.beforeEnsure != nil {
+		if err := h.beforeEnsure(ctx, w.Handle); err != nil {
+			return amq.WakeState{}, 0, err
+		}
+	}
+	return h.Queue.Ensure(ctx, w, logDir)
+}
+
 func (h hookQueue) RetireHandle(ctx context.Context, root, handle string) (bool, error) {
 	if h.beforeRetireHandle != nil {
 		if err := h.beforeRetireHandle(root, handle); err != nil {
@@ -170,7 +268,7 @@ func wakeState(t *testing.T, e Env, h string) amq.WakeState {
 	if f, ok := unwrapQueue(e.AMQ).(*amq.Fake); ok {
 		return f.Waker(e.Paths.Root(), h)
 	}
-	st, err := amq.WakeCheck(context.Background(), realBin(t, e), e.Paths.Root(), h)
+	st, err := wakeCheck(realBin(t, e), e.Paths.Root(), h)
 	if err != nil {
 		t.Fatal(err)
 	}

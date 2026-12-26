@@ -42,7 +42,7 @@ func amqThat(t *testing.T, e *Env, fail, condition string) {
 	if err := os.WriteFile(script, []byte(text), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	e.AMQ = amq.CLI{Bin: script}
+	e.AMQ = realQueue(script)
 }
 
 func windowAgent(t *testing.T, e Env, h core.Handle, kind core.Kind, role string) agent {

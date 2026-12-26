@@ -670,10 +670,10 @@ func TestAgentCollectOutsideRexCleansHistory(t *testing.T) {
 	t.Setenv("REX_BLOCK", "")
 
 	root := store.Paths{Home: dir}.Root()
-	if err := amq.EnsureMailbox(t.Context(), bin, root, "codex-01"); err != nil {
+	if err := amq.EnsureMailbox(shortly(t), bin, root, "codex-01"); err != nil {
 		t.Fatal(err)
 	}
-	if err := amq.EnsureMailbox(t.Context(), bin, root, "claude-02"); err != nil {
+	if err := amq.EnsureMailbox(shortly(t), bin, root, "claude-02"); err != nil {
 		t.Fatal(err)
 	}
 	oldTime := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)

@@ -588,6 +588,8 @@ func TestManagedMailCodes(t *testing.T) {
 	if err != nil {
 		t.Skip(err)
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
 	paths := store.Paths{Home: t.TempDir()}
 	env := app.Env{Paths: paths, Store: store.Store{P: paths}, AMQ: amq.CLI{Bin: bin}, Now: time.Now}
 	// A delivered send starts its recipient's waker: stop every process that
@@ -612,7 +614,7 @@ func TestManagedMailCodes(t *testing.T) {
 		if err := putAgent(env.Store, r); err != nil {
 			t.Fatal(err)
 		}
-		if err := amq.EnsureMailbox(context.Background(), bin, paths.Root(), string(r.Handle)); err != nil {
+		if err := amq.EnsureMailbox(ctx, bin, paths.Root(), string(r.Handle)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -632,7 +634,7 @@ func TestManagedMailCodes(t *testing.T) {
 		{"dlq", []string{"list", "--json"}, "", ""},
 	} {
 		var out bytes.Buffer
-		code, err := env.ManagedMail(context.Background(), at, c.verb, c.args, strings.NewReader(""), &out, &out)
+		code, err := env.ManagedMail(ctx, at, c.verb, c.args, strings.NewReader(""), &out, &out)
 		got, reason := "", ""
 		if err != nil {
 			f := app.Classify(err)
@@ -867,15 +869,11 @@ esac
 	}
 	root := store.Paths{Home: dir}.Root()
 	for _, h := range []string{"codex-01", "claude-02"} {
-		if err := amq.EnsureMailbox(t.Context(), bin, root, h); err != nil {
+		if err := amq.EnsureMailbox(shortly(t), bin, root, h); err != nil {
 			t.Fatal(err)
 		}
 	}
-	t.Cleanup(func() {
-		for _, h := range []string{"codex-01", "claude-02"} {
-			_, _ = amq.RetireHandle(context.Background(), bin, root, h)
-		}
-	})
+	retireAtCleanup(t, bin, root, "codex-01", "claude-02")
 
 	// Send 1 passive, 1 long wake, and 1 urgent message as codex-01 via the CLI.
 	t.Setenv("REX_BLOCK", "block:codex-01")
@@ -985,15 +983,11 @@ esac
 	}
 	root := store.Paths{Home: dir}.Root()
 	for _, h := range []string{"codex-01", "claude-02"} {
-		if err := amq.EnsureMailbox(t.Context(), bin, root, h); err != nil {
+		if err := amq.EnsureMailbox(shortly(t), bin, root, h); err != nil {
 			t.Fatal(err)
 		}
 	}
-	t.Cleanup(func() {
-		for _, h := range []string{"codex-01", "claude-02"} {
-			_, _ = amq.RetireHandle(context.Background(), bin, root, h)
-		}
-	})
+	retireAtCleanup(t, bin, root, "codex-01", "claude-02")
 
 	t.Setenv("REX_BLOCK", "block:codex-01")
 	code, env := machine(t, "mail", "send", "--to", "claude-02", "--kind", "question", "--subject", "q", "--body", "ready?")
@@ -1092,15 +1086,11 @@ esac
 	}
 	root := store.Paths{Home: dir}.Root()
 	for _, h := range []string{"codex-01", "claude-02"} {
-		if err := amq.EnsureMailbox(t.Context(), bin, root, h); err != nil {
+		if err := amq.EnsureMailbox(shortly(t), bin, root, h); err != nil {
 			t.Fatal(err)
 		}
 	}
-	t.Cleanup(func() {
-		for _, h := range []string{"codex-01", "claude-02"} {
-			_, _ = amq.RetireHandle(context.Background(), bin, root, h)
-		}
-	})
+	retireAtCleanup(t, bin, root, "codex-01", "claude-02")
 
 	// Send one long wake message and one passive message, then plant a
 	// gate-readable message with no thread that sorts after the first wake item.
@@ -1405,15 +1395,11 @@ esac
 	}
 	root := store.Paths{Home: dir}.Root()
 	for _, h := range []string{"codex-01", "claude-02"} {
-		if err := amq.EnsureMailbox(t.Context(), bin, root, h); err != nil {
+		if err := amq.EnsureMailbox(shortly(t), bin, root, h); err != nil {
 			t.Fatal(err)
 		}
 	}
-	t.Cleanup(func() {
-		for _, h := range []string{"codex-01", "claude-02"} {
-			_, _ = amq.RetireHandle(context.Background(), bin, root, h)
-		}
-	})
+	retireAtCleanup(t, bin, root, "codex-01", "claude-02")
 
 	var todoSent, qSent struct {
 		ID string `json:"id"`

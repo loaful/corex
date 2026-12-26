@@ -55,7 +55,7 @@ func TestLifecycleAgainstRealAmq(t *testing.T) {
 	if err != nil || decision != DecisionStart || !st.Live || st.Generation == "" {
 		t.Fatalf("first ensure: %+v %s %v", st, decision, err)
 	}
-	t.Cleanup(func() { _, _ = RetireHandle(context.Background(), amqBin, root, "bob") })
+	t.Cleanup(func() { _, _ = RetireHandle(shortly(t), amqBin, root, "bob") })
 	again, decision, err := Ensure(ctx, amqBin, w, logs)
 	if err != nil || decision != DecisionKeep || again.Generation != st.Generation || again.PID != st.PID {
 		t.Fatalf("second ensure must keep the same waker: %+v %s %v", again, decision, err)
@@ -101,7 +101,7 @@ func TestSendIgnoresAnInheritedRoot(t *testing.T) {
 	if err != nil {
 		t.Skip("amq is not installed")
 	}
-	ctx := context.Background()
+	ctx := shortly(t)
 	dir := t.TempDir()
 	own, other := filepath.Join(dir, "root"), filepath.Join(dir, "other")
 	for _, r := range []string{own, other} {
@@ -129,7 +129,7 @@ func TestSendSystemLabelsTheMessage(t *testing.T) {
 	if err != nil {
 		t.Skip("amq is not installed")
 	}
-	ctx := context.Background()
+	ctx := shortly(t)
 	root := t.TempDir()
 	for _, h := range []string{"a", "b"} {
 		if err := EnsureMailbox(ctx, bin, root, h); err != nil {

@@ -59,10 +59,10 @@ func TestEpicRevivePartialStartThroughTheCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := s.P.Root()
-	if err := amq.EnsureMailbox(t.Context(), bin, root, "pi-01"); err != nil {
+	if err := amq.EnsureMailbox(shortly(t), bin, root, "pi-01"); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _, _ = amq.RetireHandle(context.Background(), bin, root, "pi-01") })
+	retireAtCleanup(t, bin, root, "pi-01")
 	code, env := machine(t, "epic", "revive", sess)
 	if code != 7 || env.Error == nil || env.Error.Code != "partial_start" || env.Error.NextAction == nil || env.Data == nil {
 		b, _ := os.ReadFile(calls)
@@ -109,6 +109,24 @@ func realAmq(t *testing.T) string {
 	return bin
 }
 
+// shortly is a deadline for one use of the real amq: amq wake retire can fail
+// to return, and would hang the whole suite.
+func shortly(t *testing.T) context.Context {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	t.Cleanup(cancel)
+	return ctx
+}
+
+// retireAtCleanup retires the wakers of handles when the test ends.
+func retireAtCleanup(t *testing.T, bin, root string, handles ...string) {
+	t.Helper()
+	t.Cleanup(func() {
+		for _, h := range handles {
+			_, _ = amq.RetireHandle(shortly(t), bin, root, h)
+		}
+	})
+}
+
 // agent summon through the CLI, with explicit folder trust, on a Rex whose
 // new pane runs a harness that never reports in: not_adopted (exit 7), the
 // launch in data, a hint for the user, and the wait to resume as its next
@@ -133,10 +151,10 @@ func TestSummonNotAdoptedThroughTheCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := s.P.Root()
-	if err := amq.EnsureMailbox(t.Context(), bin, root, "claude-01"); err != nil {
+	if err := amq.EnsureMailbox(shortly(t), bin, root, "claude-01"); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _, _ = amq.RetireHandle(context.Background(), bin, root, "claude-01") })
+	retireAtCleanup(t, bin, root, "claude-01")
 	repo := filepath.Join(home, "repo")
 	if out, err := exec.Command("git", "init", "-q", repo).CombinedOutput(); err != nil {
 		t.Fatalf("git init: %v %s", err, out)
