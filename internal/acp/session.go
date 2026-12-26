@@ -2,6 +2,7 @@ package acp
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -824,7 +825,13 @@ func (x *session) notice(title string, err error) {
 // openRequest opens the Epic of rec with the message p.
 func openRequest(rec *store.ACPSession, p store.ACPPrompt, skipPermissions bool) (app.EpicRequest, error) {
 	goal, err := contractIn(p.Text)
-	return app.EpicRequest{Name: title(p.Text), Dir: rec.Cwd, Asked: p.Text, Goal: goal, OpenedBy: store.OriginACP,
+	name := title(p.Text)
+	if len(rec.Prompts) > 0 && rec.Prompts[0].ID == p.ID {
+		// As recorded: the name is part of what the op id names, and another
+		// corex may have begun this open.
+		name = cmp.Or(rec.Title, name)
+	}
+	return app.EpicRequest{Name: name, Dir: rec.Cwd, Asked: p.Text, Goal: goal, OpenedBy: store.OriginACP,
 		SkipPermissions: skipPermissions, OpID: messageOp(rec.ID, p.ID)}, err
 }
 
@@ -894,17 +901,6 @@ func idempotencyKey(k *v2.IdempotencyKey) (string, *sdk.RequestError) {
 		return "", invalidParams("idempotencyKey is 1 to %d characters", keyMax)
 	}
 	return string(*k), nil
-}
-
-// title is the first line of text, shortened: the session's title and its
-// Epic's name.
-func title(text string) string {
-	line, _, _ := strings.Cut(strings.TrimSpace(text), "\n")
-	line = oneLine(line)
-	if r := []rune(line); len(r) > titleMax {
-		line = strings.TrimSpace(string(r[:titleMax-1])) + "…"
-	}
-	return line
 }
 
 func sameDir(a, b string) bool {

@@ -339,6 +339,60 @@ func TestACPPromptEndsInAHandBack(t *testing.T) {
 	}
 }
 
+// The session, its Epic, and the Epic's Rex session are named by the prompt's
+// first line without its Markdown marks; the lead still reads them.
+func TestACPNamesTheEpicWithoutMarks(t *testing.T) {
+	w := app.NewACPWorld(t)
+	c := connect(t, w, true, nil)
+	const prompt = "# Fix the `login` **bug**\n\nIt fails on Safari."
+	session, lead := begin(t, w, c, prompt)
+	const want = "Fix the login bug"
+	if list := c.call("session/list", msg{"cwd": w.Dir})["sessions"].([]any); len(list) != 1 || list[0].(msg)["title"] != want {
+		t.Errorf("session/list: %v, want the title %q", list, want)
+	}
+	if epic, label := lead.Name(); epic != want || label != want {
+		t.Errorf("%s: the Epic is named %q and its session %q, want %q", session, epic, label, want)
+	}
+	if brief, _ := lead.Brief(); !strings.Contains(brief, prompt) {
+		t.Errorf("the lead starts with:\n%s", brief)
+	}
+}
+
+// An open that a corex which named Epics otherwise began, and did not live to
+// record, is finished under the name it began with: no second Epic, and no
+// refusal of its op id.
+func TestACPResumeFinishesAnOpenUnderItsOldName(t *testing.T) {
+	w := app.NewACPWorld(t)
+	c := connect(t, w, true, nil)
+	session := c.newSession(w.Dir)
+	if err := c.hangUp(); err != nil {
+		t.Fatal(err)
+	}
+	const prompt, name = "# Fix the login", "# Fix the login"
+	op, err := w.Env().ResolveOperator(func(string) string { return "" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Env().OpenClientEpic(context.Background(), op, app.EpicRequest{Name: name, Dir: w.Dir, Asked: prompt, OpenedBy: store.OriginACP, OpID: "acp:" + session + ":m1"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Env().Store.UpdateACPSession(context.Background(), session, func(rec *store.ACPSession) error {
+		rec.Title = name
+		rec.Prompts = append(rec.Prompts, store.ACPPrompt{ID: "m1", Content: json.RawMessage(`[{"type":"text","text":"# Fix the login"}]`), Text: prompt})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	c = connect(t, w, true, nil)
+	c.request("session/resume", msg{"sessionId": session, "cwd": w.Dir})
+	c.state("running")
+	eventually(t, "the message was delivered", func() bool { return promptState(t, w, session, "m1") != store.ACPPromptWaiting })
+	rec, err := w.Env().Store.ACPSession(session)
+	if err != nil || rec.Prompt("m1").State != store.ACPPromptSent || rec.Epic != w.Epic(1).Session || w.Opened() != 1 {
+		t.Errorf("%d Epics opened, the session has %+v %v", w.Opened(), rec, err)
+	}
+}
+
 // A prompt that names a goal contract by its absolute path runs that file;
 // one that names two is refused.
 func TestACPPromptNamesAContract(t *testing.T) {

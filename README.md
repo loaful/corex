@@ -821,7 +821,8 @@ stdout. Give the client this command:
 ```
 
 Your first message in a session opens an Epic in the directory the client has
-open; its lead works there, not in a worktree of its own. A message that names
+open, named by the message's first line without its Markdown marks; its lead
+works there, not in a worktree of its own. A message that names
 a goal contract by its absolute path runs that contract. The lead's questions
 appear in the client, where a number or your own words answer them, and its
 hand-back ends the turn. Later messages go to the same lead. Cancel stops the

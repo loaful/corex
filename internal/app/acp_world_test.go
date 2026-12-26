@@ -126,6 +126,20 @@ func (w *ACPWorld) Opened() int {
 	return len(w.term.sessions_)
 }
 
+// Name is the Epic's name, as `epic list` shows it, and its Rex session's.
+func (p Epic) Name() (epic, session string) {
+	p.w.t.Helper()
+	lc, _, err := p.w.e.Store.EpicLifecycle(p.Session)
+	if err != nil {
+		p.w.t.Fatal(err)
+	}
+	rs, err := p.w.term.InspectSession(context.Background(), p.Session)
+	if err != nil {
+		p.w.t.Fatal(err)
+	}
+	return lc.Name, rs.Label
+}
+
 // Brief is what the lead was started with, and where.
 func (p Epic) Brief() (brief, dir string) {
 	p.w.term.mu.Lock()
