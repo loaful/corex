@@ -90,10 +90,13 @@ type ReviveResult struct {
 	// Hub is the directory of a Hub the Epic is linked to (the one that
 	// opened it when that link stands); NoHub says the Epic was opened with
 	// no Hub and no personal agent, so the Operator names it alone.
-	Hub    string        `json:"hub,omitempty"`
-	NoHub  bool          `json:"no_hub,omitempty"`
-	DryRun bool          `json:"dry_run,omitempty"`
-	Agents []ReviveAgent `json:"agents"`
+	Hub   string `json:"hub,omitempty"`
+	NoHub bool   `json:"no_hub,omitempty"`
+	// Stopped says the Operator's stop of the Epic stands: the resumed agents
+	// wait at their prompts, their mail untold, until its lead is written to.
+	Stopped bool          `json:"stopped,omitempty"`
+	DryRun  bool          `json:"dry_run,omitempty"`
+	Agents  []ReviveAgent `json:"agents"`
 }
 
 // Ready reports whether every agent the revive covers runs live in the
@@ -137,7 +140,8 @@ type reviveIdentity struct {
 // nothing typed on its prompt line; a lead whose block was
 // closed gets a tab of its own. It then waits, up to r.Timeout, for each to
 // be adopted, makes sure the session's watcher runs, and rebuilds the
-// view.
+// view. A stop of the Epic (`epic stop`) stands through it: only a message to
+// the lead, or a prompt typed in its pane, ends one.
 func (e Env) ReviveEpic(ctx context.Context, getenv func(string) string, r ReviveRequest) (ReviveResult, error) {
 	res := ReviveResult{SessionID: r.Session, OpID: r.OpID, DryRun: r.DryRun, Agents: []ReviveAgent{}}
 	if err := ValidOpID(r.OpID); err != nil {
@@ -212,7 +216,13 @@ func (e Env) ReviveEpic(ctx context.Context, getenv func(string) string, r Reviv
 	if err != nil {
 		return res, err
 	}
-	plans, err := on.planRevive(ctx, key, by, pending, srv.InstanceID)
+	var stop *store.EpicStop
+	if st, stands, err := e.Store.EpicStop(key.SessionID); err != nil {
+		return res, fmt.Errorf("read whether the Epic is stopped: %w", err)
+	} else if stands {
+		stop, res.Stopped = &st, true
+	}
+	plans, err := on.planRevive(ctx, key, by, stop, pending, srv.InstanceID)
 	if err != nil {
 		return res, err
 	}
@@ -317,11 +327,12 @@ type revivePlan struct {
 // planRevive decides, for every agent recorded in key's session that the
 // revive covers, what it does, checking everything that can be checked
 // before a pane is touched. It reads Rex and the records only; by is who
-// revives, named in the resumed agents' first prompt. A launch an earlier
+// revives, named in the resumed agents' first prompt, and stop the Epic's
+// standing stop, which that prompt keeps (nil for none). A launch an earlier
 // revive recorded as pending, still starting, is waited for again rather
 // than started twice (pendingLaunch); pending entries that no longer apply
 // are dropped from pending, which a live run writes back when it launches.
-func (e Env) planRevive(ctx context.Context, key core.SessionKey, by agent, pending map[core.Handle]store.PendingRevive, instance string) ([]revivePlan, error) {
+func (e Env) planRevive(ctx context.Context, key core.SessionKey, by agent, stop *store.EpicStop, pending map[core.Handle]store.PendingRevive, instance string) ([]revivePlan, error) {
 	recs, err := e.agents()
 	if err != nil {
 		return nil, err
@@ -384,7 +395,7 @@ func (e Env) planRevive(ctx context.Context, key core.SessionKey, by agent, pend
 				delete(pending, rec.Handle)
 			}
 		}
-		if reason, err := e.planReviveAgent(ctx, key, s, by, required, &p); err != nil {
+		if reason, err := e.planReviveAgent(ctx, key, s, by, stop, required, &p); err != nil {
 			return nil, fmt.Errorf("plan the revive of %s: %w", rec.Handle, err)
 		} else if reason != "" {
 			p.Action, p.Status, p.Reason = ReviveRefused, ReviveRefused, reason
@@ -569,7 +580,7 @@ func departedAs(rec agent, reason string) agent {
 // that resumes it and where: its own block of session s when it is still
 // there, else (for a required agent only) a tab of its own. refusal says
 // why it cannot be resumed.
-func (e Env) planReviveAgent(ctx context.Context, key core.SessionKey, s Session, by agent, required bool, p *revivePlan) (refusal string, err error) {
+func (e Env) planReviveAgent(ctx context.Context, key core.SessionKey, s Session, by agent, stop *store.EpicStop, required bool, p *revivePlan) (refusal string, err error) {
 	rec := p.rec
 	sid := rec.Session()
 	if err := core.ValidateResumeSessionID(rec.Kind, sid); err != nil {
@@ -589,9 +600,12 @@ func (e Env) planReviveAgent(ctx context.Context, key core.SessionKey, s Session
 	if refusal, err := e.preflight(ctx, p.Cwd, rec.Kind); err != nil || refusal != "" {
 		return refusal, err
 	}
-	cmd, ok := reviveCommand(rec, launch, e.revivePrompt(rec, by), launchDelegated(rec.Role), func(argv []string) []string { return e.trustGate().Args(p.Cwd, argv) })
+	cmd, ok := reviveCommand(rec, launch, e.revivePrompt(rec, by, stop), launchDelegated(rec.Role), func(argv []string) []string { return e.trustGate().Args(p.Cwd, argv) })
 	if !ok {
 		return fmt.Sprintf("%s (%s) cannot be resumed from outside", rec.Handle, rec.Kind), nil
+	}
+	if stop != nil {
+		cmd = withStopEnv(*stop, cmd)
 	}
 	p.cmd = cmd
 	if _, here := s.windowOf[rec.BlockID]; !here || rec.BlockID == "" {
@@ -627,16 +641,25 @@ func reviveCommand(rec agent, l core.Launch, prompt string, delegated bool, trus
 	return cmd, true
 }
 
-func (e Env) revivePrompt(rec agent, by agent) string {
+// revivePrompt is the first turn of rec's resumed conversation. Nothing the
+// adapter keeps tells a turn the restart cut off from one that was finished
+// or that the user cancelled, so it starts no work of its own: what the agent
+// does next is for its mail or the user to say. While stop, the Operator's
+// stop of the Epic, stands, that is not even its mail.
+func (e Env) revivePrompt(rec agent, by agent, stop *store.EpicStop) string {
 	who := "the user"
 	if by.Handle != "" {
 		who = string(by.Handle)
 	}
 	role := rec.Role
 	if role == "" {
-		role = "an agent"
+		role = "agent"
 	}
-	return fmt.Sprintf("Rex restarted, and %s revived this Epic: you are %s, its %s, resumed in your own pane. Mail may have waited for you: run %s mail drain --include-body and act on it, then carry on with your task where you left it.", who, rec.Handle, role, e.SelfBin)
+	who = fmt.Sprintf("Rex restarted, and %s revived this Epic: you are %s, its %s, resumed in your own pane.", who, rec.Handle, role)
+	if stop != nil {
+		return who + fmt.Sprintf(" The user stopped the Epic's work at %s, and the stop still stands: what was asked before it is cancelled, mail you have not read included. Do not resume any work and do not read your mail; end your turn now, and wait for the next message.", stop.At.Format(time.RFC3339))
+	}
+	return who + fmt.Sprintf(" Mail may have waited for you: run %s mail drain --include-body and act on it. Do not resume work from before the restart, whether it was finished, unfinished, or cancelled, unless that mail or the user tells you to; when nothing does, end your turn and wait.", e.SelfBin)
 }
 
 // paneFree is why rec's block cannot take its resumed conversation now, or

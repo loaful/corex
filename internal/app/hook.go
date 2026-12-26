@@ -362,17 +362,18 @@ func (e Env) announce(ctx context.Context, kind core.Kind, loc Location, in Hook
 	if event == core.PromptSubmitted {
 		e.touchActivity(ctx, rec)
 	}
+	firstTurn := in.Stop != "" && e.firstTurn(rec)
 	switch hook {
 	case EventPrompt:
 		if pending := e.recordTurn(ctx, rec, core.TurnWorking, in, true); len(pending) > 0 {
 			e.flushPendingThrash(ctx, rec, pending)
 		}
-		e.resumeStopped(rec)
+		e.resumeStopped(rec, in, firstTurn)
 	case EventPreInvocation:
 		forceOpen := in.InvocationNum != nil && *in.InvocationNum == 0
 		e.recordTurn(ctx, rec, core.TurnWorking, in, forceOpen)
 		if forceOpen {
-			e.resumeStopped(rec)
+			e.resumeStopped(rec, in, firstTurn)
 		}
 	case EventPostTool:
 		if pending := e.recordTurn(ctx, rec, core.TurnWorking, in, false); len(pending) > 0 {
@@ -504,6 +505,17 @@ func (e Env) recordTurn(ctx context.Context, rec agent, phase core.TurnPhase, in
 		return nil
 	}
 	return pending
+}
+
+// firstTurn reports whether rec's process has had no turn yet, as its turn
+// ledger tells before this hook's is recorded. A ledger that cannot be read
+// tells of none.
+func (e Env) firstTurn(rec agent) bool {
+	if rec.lease == nil {
+		return false
+	}
+	prev, ok, err := e.Store.Turn(rec.Handle)
+	return err == nil && (!ok || !prev.Incarnation.Same(rec.lease.Incarnation))
 }
 
 // adoptOnce adopts the agent in loc, reporting whether it was. Adoption

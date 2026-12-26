@@ -15,8 +15,9 @@ import (
 // `corex epic stop` stops what an Epic's agents are doing and keeps the
 // Epic: every agent in a turn gets its harness's interrupt key, and until
 // something is said to the lead again (the Operator's message, or a prompt
-// typed in its pane) no doorbell is typed into any of them (inject), so mail
-// already on its way does not start the work again. The mail waits.
+// typed in its pane) no doorbell is typed into any of them (inject) and no
+// hook tells them of mail (admitMail), so mail already on its way does not
+// start the work again. The mail waits.
 
 const (
 	// attentionStopped is the inbox row of a stop, kept once the agents were
@@ -321,10 +322,26 @@ func (e Env) liftStop(session string) (note string, restore func(), err error) {
 	}, nil
 }
 
+// StopEnv carries the standing stop an Epic was revived under (EpicStop.At)
+// to the hooks of the agents the revive resumed.
+const StopEnv = "COREX_EPIC_STOP"
+
+// withStopEnv runs cmd, an env command (withLaunchEnv), with stop in StopEnv.
+func withStopEnv(stop store.EpicStop, cmd []string) []string {
+	return append([]string{cmd[0], StopEnv + "=" + stopID(stop)}, cmd[1:]...)
+}
+
+func stopID(stop store.EpicStop) string { return stop.At.UTC().Format(time.RFC3339Nano) }
+
 // resumeStopped ends the stop of the Epic rec leads: a prompt started a turn
-// of its own there.
-func (e Env) resumeStopped(rec agent) {
-	if ok, err := e.stopped(rec); err != nil || !ok {
+// of its own there. The one prompt that ends none is the revive's, the first
+// turn of a process it started under this very stop (in.Stop).
+func (e Env) resumeStopped(rec agent, in HookInput, firstTurn bool) {
+	if rec.SessionID == "" {
+		return
+	}
+	st, ok, err := e.Store.EpicStop(rec.SessionID)
+	if err != nil || !ok || firstTurn && in.Stop == stopID(st) {
 		return
 	}
 	if lead, err := e.sessionLead(rec); err != nil || !lead {

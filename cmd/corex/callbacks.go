@@ -84,6 +84,7 @@ func runHook(args []string, s out.Streams, getenv func(string) string, stdin io.
 	in.Consult = getenv(app.ConsultEnv)
 	in.Launch = app.LaunchFromEnv(func(k string) (string, bool) { v := getenv(k); return v, v != "" })
 	in.Delegated = getenv(app.LaneEnv) != ""
+	in.Stop = getenv(app.StopEnv)
 	loc, err := app.Here()
 	if errors.Is(err, app.ErrNotInRex) {
 		reply(app.Reply{})

@@ -614,7 +614,11 @@ rather than leaving; a retired, replaced, or session-ended agent stays down.
 Each resumes its latest conversation (`claude --resume`, `codex --no-daemon
 resume`, `agy --conversation`, `pi --session`) on the model and effort it was
 launched on, with `ME_LANE=delegated`, and its handle, mail, and lineage come back
-with it. The command is typed into a block only when no other agent holds it,
+with it. It is told to read its mail and act on it, and not to resume earlier
+work, finished, unfinished, or cancelled, unless that mail or you say so: an
+agent the restart cut off waits, and a message to the lead sends the Epic on. An
+Epic you stopped (`epic stop`) comes back stopped (`stopped: true`), its agents
+at rest and their mail untold until you write to its lead. The command is typed into a block only when no other agent holds it,
 its foreground is a shell, and its screen shows a fresh shell's empty prompt
 of a common shape (a draft, a command run there since the restart, or a custom
 prompt corex cannot read shows more or other); otherwise that agent is
@@ -790,7 +794,8 @@ only when the lead's mailbox holds no copy. A lead asks you with `epic ask
 second choice, and any other words answer it too.
 
 `epic stop <session>` interrupts what an Epic's agents are doing and keeps the
-Epic: no doorbell is typed into them until you write to the lead again.
+Epic: no doorbell is typed into them, and no hook tells them of mail, until
+you write to the lead again.
 `epic list` and `epic show` say `opened_by: acp` for an Epic an ACP client
 opened and drives.
 `hub notify` rings the one you spoke to last. A personal agent's start

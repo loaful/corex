@@ -145,13 +145,13 @@ start fresh seats.
 ## After a Rex restart: revive
 
 ```bash
-corex epic revive <session_id> --dry-run # who would resume where; nothing written
+corex epic revive <session_id> --dry-run # who resumes where
 corex epic revive <session_id> --asked "<the user's words>" --op-id <id>
 ```
 
-It resumes each agent that died, in its own block, by its latest conversation,
-only where the block shows a fresh shell's empty prompt; a closed Epic is never
-revived (exit 5).
+Each agent that died resumes its latest conversation in its own block, if that
+shows a fresh shell's empty prompt; a closed Epic never (exit 5). It acts on
+its mail and resumes no earlier work: write to the lead to go on.
 
 ## Hub
 
@@ -173,7 +173,7 @@ words and mail the linked Epic's live lead as a control directive
 (idempotent on `--op-id`).
 
 Keep a page's `store_id` with its `next_since`: another `store_id` is a new
-store, numbered from 1 again, so read it from `--since 0`.
+store: read it from `--since 0`.
 
 `hub notify` is for the user's programs (refs `inbox:`, `timer:`,
 `feed:<source>:<cursor>`): it rings the live personal agent last spoken to

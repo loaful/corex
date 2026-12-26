@@ -289,6 +289,10 @@ type HookInput struct {
 	// Reservation is ReservationEnv in the hook's environment: the token of
 	// the handle a launcher reserved for this agent (store.Reservation).
 	Reservation string `json:"-"`
+	// Stop is StopEnv in the hook's environment: the stop of its Epic a revive
+	// resumed the agent under, "" for none.
+	Stop string `json:"-"`
+
 	// Launch is LaunchModelEnv and LaunchEffortEnv in the hook's
 	// environment, nil when the adapter did not launch the agent.
 	Launch *core.Launch `json:"-"`
