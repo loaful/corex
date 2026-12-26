@@ -288,6 +288,84 @@ func TestSupervisingAWindowHoldsTheLockBriefly(t *testing.T) {
 	}
 }
 
+// One agent whose waker cannot start gives up its handle's lock after its own
+// time, and the agents after it are still served.
+func TestAWakerThatCannotStartCostsOnlyItsOwnAgent(t *testing.T) {
+	e := realAmqEnv(t, &fakeTerm{})
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	const stuck, second, third = "codex-reviewer-01", "codex-reviewer-02", "codex-reviewer-03"
+	s := Session{windowOf: map[string]string{}}
+	for _, h := range []core.Handle{stuck, second, third} {
+		r := windowAgent(t, e, h, core.Codex, "reviewer")
+		s.server, s.id, s.windowOf[r.BlockID] = r.Server, r.SessionID, r.WindowID
+	}
+	var held time.Duration
+	e.AMQ = hookQueue{Queue: e.AMQ, beforeEnsure: func(ctx context.Context, h string) error {
+		if h == stuck {
+			start := time.Now()
+			<-ctx.Done()
+			held = time.Since(start)
+			return ctx.Err()
+		}
+		if err := ctx.Err(); err != nil {
+			return err // no turn was left for h
+		}
+		free, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+		defer cancel()
+		unlock, err := e.Store.LockHandle(free, stuck)
+		if err != nil {
+			t.Errorf("%s's lock is still held at %s's turn: %v", stuck, h, err)
+			return nil
+		}
+		unlock()
+		return nil
+	}}
+	err := e.SuperviseSession(ctx, s)
+	if held == 0 || held > 2*superviseFor {
+		t.Errorf("held the lock of %s for %v", stuck, held)
+	}
+	if err == nil || !strings.Contains(err.Error(), stuck) || strings.Contains(err.Error(), second) || strings.Contains(err.Error(), third) {
+		t.Errorf("the error does not name %s alone: %v", stuck, err)
+	}
+	for _, h := range []string{second, third} {
+		if !wakerLive(t, e, h) {
+			t.Errorf("%s got no waker", h)
+		}
+	}
+}
+
+// On a busy host every waker answers late. Together they take longer than
+// superviseFor, and none of them has failed.
+func TestSlowHealthyWakersDoNotFailASupervision(t *testing.T) {
+	e := realAmqEnv(t, &fakeTerm{})
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	s := Session{windowOf: map[string]string{}}
+	for _, h := range []core.Handle{"codex-reviewer-01", "codex-reviewer-02", "codex-reviewer-03", "codex-reviewer-04"} {
+		r := windowAgent(t, e, h, core.Codex, "reviewer")
+		s.server, s.id, s.windowOf[r.BlockID] = r.Server, r.SessionID, r.WindowID
+		if err := e.ensureWaker(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.AMQ = hookQueue{Queue: e.AMQ, beforeEnsure: func(ctx context.Context, _ string) error {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(superviseFor / 3):
+			return nil
+		}
+	}}
+	start := time.Now()
+	if err := e.SuperviseSession(ctx, s); err != nil {
+		t.Fatalf("supervising slow healthy wakers failed: %v", err)
+	}
+	if took := time.Since(start); took <= superviseFor {
+		t.Fatalf("setup: the wakers took %v together, not longer than %v", took, superviseFor)
+	}
+}
+
 // Pi has no Stop hook: settling is the end of its turn, so a lead's watcher
 // that gave up comes back there.
 func TestAPiLeadsWatcherComesBackWhenItSettles(t *testing.T) {

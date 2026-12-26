@@ -25,7 +25,8 @@ var Diagnostics io.Writer = os.Stderr
 // session to resume.
 const ReserveFor = 7 * 24 * time.Hour
 
-// superviseFor bounds waker supervision inside a Stop hook and after a send.
+// superviseFor bounds waker supervision inside a Stop hook, after a send, and
+// of each agent in an agent collect.
 const superviseFor = 1500 * time.Millisecond
 
 // finishDepartureFor bounds one retry of an unfinished departure during
