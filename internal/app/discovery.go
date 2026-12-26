@@ -261,7 +261,14 @@ func (e Env) SuperviseSession(ctx context.Context, s Session) error {
 	if err != nil {
 		return err
 	}
-	return e.bringBack(ctx, slices.DeleteFunc(recs, func(r agent) bool { return !r.Live() || !s.holds(r) }))
+	recs = slices.DeleteFunc(recs, func(r agent) bool { return !r.Live() || !s.holds(r) })
+	errs := e.bringBack(ctx, recs, superviseTurns, e.wakerFollows)
+	for i, err := range errs {
+		if err != nil {
+			errs[i] = fmt.Errorf("%s: %w", recs[i].Handle, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // SessionAgents projects the running agents s holds: agent list's rows. With all,

@@ -31,8 +31,8 @@ const ReserveFor = 7 * 24 * time.Hour
 // back its waker (bringBack).
 const superviseFor = 1500 * time.Millisecond
 
-// superviseTurns is how many turns bringBack takes at a waker that is not up
-// when one ends. Time that ran out says only that the host is slow.
+// superviseTurns is how many turns a collect takes at a waker that is not up
+// when one ends (bringBack). Time that ran out says only that the host is slow.
 const superviseTurns = 3
 
 // silentFor is how long a running waker may answer nothing (WakeState.Silent)
@@ -149,26 +149,33 @@ func (e Env) wakerFollows(ctx context.Context, rec agent) (bool, error) {
 	}
 }
 
+// wakerLives is lookAtWaker for a caller without the time to tell a ringing
+// waker from one that hangs: one that runs is enough.
+func (e Env) wakerLives(ctx context.Context, rec agent) (bool, error) {
+	_, follows, err := e.lookAtWaker(ctx, rec)
+	return follows, err
+}
+
 // bringBack leaves each of recs, live agents, with the waker its lease asks
-// for, and returns what became of each one it could not.
+// for, and returns for each what kept it from one, or nil.
 //
 // It looks at every waker at once, with no lock held and all of ctx's time: a
 // busy host may take seconds to answer for a healthy one, and an answer that
 // never comes keeps no other agent waiting. Those not as their leases ask are
-// brought back one at a time as the looks come in, each in turns under its
-// handle's lock, which the agent's own hook waits for, of no longer than
-// superviseFor. A turn that ran out of time says nothing of the waker, which
-// may be starting still: it is looked at again, after the others' turns. One
-// that amq refused, or that ended as it started, is told at once.
-func (e Env) bringBack(ctx context.Context, recs []agent) error {
+// brought back one at a time as the looks come in, each in at most turns turns
+// under its handle's lock, which the agent's own hook waits for, of no longer
+// than superviseFor. A turn that ran out of time says nothing of the waker,
+// which may be starting still: it is looked at again, after the others' turns.
+// One that amq refused, or that ended as it started, is told at once.
+func (e Env) bringBack(ctx context.Context, recs []agent, turns int, look func(context.Context, agent) (bool, error)) []error {
 	turn := make(chan struct{}, 1)
 	one := func(rec agent) (err error) {
-		for turns := 0; ; turns++ {
-			follows, lookErr := e.wakerFollows(ctx, rec)
+		for taken := 0; ; taken++ {
+			follows, lookErr := look(ctx, rec)
 			if lookErr != nil || follows {
 				return lookErr
 			}
-			if turns == superviseTurns {
+			if taken == turns {
 				return err
 			}
 			select {
@@ -189,14 +196,10 @@ func (e Env) bringBack(ctx context.Context, recs []agent) error {
 	errs := make([]error, len(recs))
 	var wg sync.WaitGroup
 	for i, r := range recs {
-		wg.Go(func() {
-			if err := one(r); err != nil {
-				errs[i] = fmt.Errorf("%s: %w", r.Handle, err)
-			}
-		})
+		wg.Go(func() { errs[i] = one(r) })
 	}
 	wg.Wait()
-	return errors.Join(errs...)
+	return errs
 }
 
 // reconcileWaker makes h's waker follow h's lease, which the lifecycle lock

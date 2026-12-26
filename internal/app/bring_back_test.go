@@ -186,3 +186,56 @@ func TestStopKeepsAWakerThatIsRinging(t *testing.T) {
 		t.Fatalf("the ringing waker was replaced: %+v, was %+v", st, before)
 	}
 }
+
+// stuckEnsure is e with an amq that brings back no waker of h while its caller
+// has time left.
+func stuckEnsure(e Env, h core.Handle) Env {
+	e.AMQ = hookQueue{Queue: e.AMQ, beforeEnsure: func(ctx context.Context, handle string) error {
+		if handle == string(h) {
+			<-ctx.Done()
+		}
+		return ctx.Err()
+	}}
+	return e
+}
+
+// One waker the session watcher cannot bring back costs neither the next one
+// its turn nor the look its watchdog.
+func TestAWakerThatCannotStartLeavesTheWatchersLookItsTime(t *testing.T) {
+	e, term, key, _ := watchedSix(t)
+	keepers := []agent{recordOf(t, e, "codex-01"), recordOf(t, e, "codex-02")}
+	screens := &badPane{Terminal: term} // none is bad: it notes the screens read
+	e.Rex, e.RexOn = screens, func(string) Terminal { return screens }
+	diag := captureDiagnostics(t)
+	if err := stuckEnsure(e, "codex-01").watchOnce(context.Background(), key, keepers); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(diag.String(), "supervise the waker of codex-01") || strings.Contains(diag.String(), "codex-02") {
+		t.Errorf("the log does not name codex-01 alone:\n%s", diag)
+	}
+	if !wakerLive(t, e, "codex-02") {
+		t.Error("codex-02 got no waker")
+	}
+	if !screens.captured("block:w") {
+		t.Error("the look did not reach its watchdog")
+	}
+}
+
+// A recipient whose waker cannot start costs the next recipient of the same
+// mail nothing.
+func TestAMailSendGivesEachRecipientsWakerItsTurn(t *testing.T) {
+	e := realAmqEnv(t, &fakeTerm{})
+	const stuck, next = "codex-reviewer-01", "codex-reviewer-02"
+	windowAgent(t, e, stuck, core.Codex, "reviewer")
+	windowAgent(t, e, next, core.Codex, "reviewer")
+	diag := captureDiagnostics(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	stuckEnsure(e, stuck).repairWakers(ctx, []string{stuck, next})
+	if !strings.Contains(diag.String(), stuck) || strings.Contains(diag.String(), next) {
+		t.Errorf("the log does not name %s alone:\n%s", stuck, diag)
+	}
+	if !wakerLive(t, e, next) {
+		t.Errorf("%s got no waker", next)
+	}
+}

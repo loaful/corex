@@ -2040,7 +2040,11 @@ waker, delivered mail to the idle agent, and saw nothing ring until this was
 added (executed). A waker that dies mid-turn is revived at that turn's end; one
 that dies while the agent sits idle is revived at its next turn or session
 start, or by a `mail send` to it, which checks each recipient's waker after it
-delivers, or by `agent collect` in its session. `agent list` only reads and
+delivers, or by `agent collect` in its session. The session watcher does so for
+the wakers no hook would bring back. All three share `bringBack`: each waker is
+looked at with no lock held and has a turn of its own at being brought back, so
+one that cannot start leaves the others theirs, and the watcher's look, whose
+wakers have half of its 10 s together, its watchdog. `agent list` only reads and
 repairs nothing. The repair is bounded: a waker that will not come up must not
 stall the send or every tab's adoption.
 
