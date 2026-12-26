@@ -1189,8 +1189,20 @@ Each tick the watcher also looks at every live agent of its
 session, the lead included, three ways. It never presses a key. A
 finding goes as mail in the stuck agent's name, labelled `corex`
 (`amq.SystemLabel`), which that agent's undelivered-mail check skips without
-moving its sent cursor. Each step is a JSON line in `logs/watchdog.log`. A
-failing look is logged and swallowed, so it never stops the watcher.
+moving its sent cursor. Each step is a JSON line in `logs/watchdog.log`.
+What fails for one agent is logged as that agent's `error` and swallowed, so
+it never stops the watcher or the look at the next agent.
+
+A look has 10 s (`watchBudget`). When they run out, the look stops where it
+is (`watchdogWithTracker`, `superviseWatched`): the agents after that wait
+for the next look, since a Rex that did not answer for one answers for none,
+and each would log the same stall. The look then writes one line, step
+`look` (`look_phases.go`), with the agent it stopped at, how many it left,
+and how long each phase took: `layout`, `collect`, `wakers`, `watchdog`,
+`view`, `attention`, and the `total`, as text and as numbers in `phases_ms`.
+A look that failed, or finished but took 2 s or more, writes the same line,
+so a stall can be placed afterwards; a quick look writes none, since one
+every 5 s would push the reports out of the capped log.
 
 1. *Undelivered mail* (`watchdog.go`; not Pi, whose extension delivers its own
    mail). Mail counts as undelivered when it is unread and every doorbell has
