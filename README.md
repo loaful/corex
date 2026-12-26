@@ -797,7 +797,9 @@ the lead, in its own name, as a control directive under `hub:<seq>`
 lead). With `--op-id` a retry finds the entry it kept and mails it again
 only when the lead's mailbox holds no copy. A lead asks you with `epic ask
 "<question>" [--choice "<answer>"]…`; `hub reply <seq> --body 2` picks its
-second choice, and any other words answer it too.
+second choice, and any other words answer it too. A lead that runs a goal
+contract asks what the contract tells it to ask; any other call the contract
+reserves waits in its hand-back, under Blocked on me.
 
 `epic stop <session>` interrupts what an Epic's agents are doing and keeps the
 Epic: no doorbell is typed into them, and no hook tells them of mail, until

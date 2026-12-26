@@ -415,6 +415,14 @@ func TestACPPromptNamesAContract(t *testing.T) {
 	if err != nil || !ok || g.Contract != goal || !strings.Contains(g.Asked, "执行") {
 		t.Errorf("the grant: %+v %v %v", g, ok, err)
 	}
+	const asks = "a call it reserves and does not tell you to ask is no question"
+	if brief, _ := w.Epic(1).Brief(); !strings.Contains(brief, asks) || !strings.Contains(brief, "Load skill run-goal") {
+		t.Errorf("the lead of a contract starts with:\n%s", brief)
+	}
+	_, own := begin(t, w, c, "Write the page.")
+	if brief, _ := own.Brief(); strings.Contains(brief, "contract") {
+		t.Errorf("the lead of a message starts with:\n%s", brief)
+	}
 }
 
 // A lead's question makes the session wait for the client. A number is sent

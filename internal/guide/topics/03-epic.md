@@ -60,7 +60,7 @@ Outside a personal pane, pass `--hub` or `--personal`.
 
 The lead of a delivery Epic runs its goal contract with skill `run-goal`,
 which alone sets how many Slices run, in what order or side by side, and how
-the review goes and each finding is ruled. What only corex adds:
+the review goes and each finding is ruled. corex adds:
 
 - When run-goal calls for a reviewer, summon it:
   `corex agent summon reviewer --grant <grant file> --kind todo --subject "<Slice>" --body @<brief>`,
@@ -70,7 +70,7 @@ the review goes and each finding is ruled. What only corex adds:
   `corex epic attention --reason <blocked|stalled|in_pane_reply> [--summary "<at most 300 chars>"]`,
   say approval happens in the Hub, and wait for the verified revision; never
   replaces a final blocked hand-back (non-escalating, cap 3 per external input).
-- Ask the user with `corex epic ask` (topic `client`).
+- `corex epic ask` what the contract says to ask (topic `client`).
 - End with `corex epic handback @<file>`.
 
 A goal set by hand in a Claude Code lead's pane is cleared with `/goal clear`.
