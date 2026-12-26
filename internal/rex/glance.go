@@ -2,6 +2,7 @@ package rex
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	_ "embed"
 	"encoding/json"
@@ -45,6 +46,24 @@ type PaneGlance struct {
 	Status     Seen[*Status] // nil: no root record
 	Size       Seen[Size]
 	Screen     Seen[string] // as CaptureVT
+}
+
+// SilentPane is a pane that gave no answer, for the reason err: each read of
+// it is as silent.
+func SilentPane(err error) PaneGlance {
+	return PaneGlance{
+		Foreground: Seen[*Process]{Err: err},
+		Title:      Seen[string]{Err: err},
+		Status:     Seen[*Status]{Err: err},
+		Size:       Seen[Size]{Err: err},
+		Screen:     Seen[string]{Err: err},
+	}
+}
+
+// Silence is why the pane gave no answer to one of its reads, nil when it
+// answered each.
+func (p PaneGlance) Silence() error {
+	return cmp.Or(p.Foreground.Err, p.Title.Err, p.Status.Err, p.Size.Err, p.Screen.Err)
 }
 
 // Seen is one read of a Glance: its Value once Read; Err, an ErrSilent, when

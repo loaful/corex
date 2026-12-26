@@ -24,7 +24,7 @@ import (
 func (e Env) watchdog(ctx context.Context, orch agent, s Session) {
 	look := e
 	look.Rex = &batchedTerm{Terminal: e.Rex}
-	_, screens, err := look.glanceScreens(ctx, s)
+	_, screens, err := look.glanceScreens(ctx, s, glanceTerm{})
 	if err == nil {
 		screens.Terminal = e.Rex
 		err = e.watchdogWithTracker(ctx, orch, s, screens, nil)
@@ -46,7 +46,8 @@ type batchedTerm struct {
 	Terminal
 	glances atomic.Int32
 	alone   atomic.Int32
-	silent  string // a block that never answers
+	silent  string       // a block that never answers
+	waits   atomic.Int32 // times a glance waited for it
 }
 
 func see[T any](v T, err error) rex.Seen[T] { return rex.Seen[T]{Value: v, Read: err == nil} }
@@ -68,10 +69,9 @@ func (b *batchedTerm) Glance(ctx context.Context, session string, blocks []strin
 	for _, id := range blocks {
 		var p rex.PaneGlance
 		switch {
-		case id == b.silent && reads == rex.GlancePrograms:
-			p.Foreground.Err, p.Title.Err = rex.ErrSilent, rex.ErrSilent
 		case id == b.silent:
-			p.Status.Err, p.Size.Err, p.Screen.Err = rex.ErrSilent, rex.ErrSilent, rex.ErrSilent
+			b.waits.Add(1)
+			p = rex.SilentPane(rex.ErrSilent)
 		case reads == rex.GlancePrograms:
 			p.Foreground = seeSome(b.Terminal.Foreground(ctx, id))
 			p.Title = see(b.Terminal.Title(ctx, id))

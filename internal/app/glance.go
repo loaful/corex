@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"maps"
 
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/rex"
@@ -76,10 +77,24 @@ func (e Env) glancePrograms(ctx context.Context, key core.SessionKey) (Session, 
 }
 
 // glanceScreens is s's layout now and what the panes of the agents its lead's
-// watchdog supervises show.
-func (e Env) glanceScreens(ctx context.Context, s Session) (Session, glanceTerm, error) {
-	return e.glance(ctx, core.SessionKey{Server: s.server, SessionID: s.id}, rex.GlanceScreens,
-		func(r agent) bool { return s.holds(r) && core.RoleCaps(r.Role).Supervised })
+// watchdog supervises show. A pane that was silent in programs, the look's
+// first glance, is not asked again: it stays silent for this look.
+func (e Env) glanceScreens(ctx context.Context, s Session, programs glanceTerm) (Session, glanceTerm, error) {
+	silent := map[string]rex.PaneGlance{}
+	for id, p := range programs.seen.Panes {
+		if err := p.Silence(); err != nil {
+			silent[id] = rex.SilentPane(err)
+		}
+	}
+	now, screens, err := e.glance(ctx, core.SessionKey{Server: s.server, SessionID: s.id}, rex.GlanceScreens, func(r agent) bool {
+		_, mute := silent[r.BlockID]
+		return !mute && s.holds(r) && core.RoleCaps(r.Role).Supervised
+	})
+	if err != nil {
+		return Session{}, glanceTerm{}, err
+	}
+	maps.Copy(screens.seen.Panes, silent)
+	return now, screens, nil
 }
 
 func (e Env) glance(ctx context.Context, key core.SessionKey, reads rex.GlanceReads, of func(agent) bool) (Session, glanceTerm, error) {

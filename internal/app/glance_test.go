@@ -53,8 +53,8 @@ func TestASilentPaneFailsAlone(t *testing.T) {
 	if err := e.watchOnce(context.Background(), key, keepers); err != nil {
 		t.Fatal(err)
 	}
-	if a := term.alone.Load(); a != 0 {
-		t.Fatalf("%d pane reads alone after a silent one", a)
+	if a, w := term.alone.Load(), term.waits.Load(); a != 0 || w != 1 {
+		t.Fatalf("%d pane reads alone after a silent one, which was waited for %d times", a, w)
 	}
 	lines := watchdogLines(t, e)
 	if len(lines) == 0 {
@@ -200,7 +200,7 @@ func TestTheWatchdogReadsAPaneAnewBeforeItActs(t *testing.T) {
 	e, term, orch, s, _ := stuckWorld(t, "", "idle", true)
 	look := e
 	look.Rex = &batchedTerm{Terminal: term}
-	s, screens, err := look.glanceScreens(context.Background(), s)
+	s, screens, err := look.glanceScreens(context.Background(), s, glanceTerm{})
 	if err != nil {
 		t.Fatal(err)
 	}

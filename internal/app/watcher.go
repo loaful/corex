@@ -461,7 +461,7 @@ func (e Env) watchOnceWithTracker(ctx context.Context, key core.SessionKey, keep
 	if cut == nil {
 		// Read after what may have taken a while, so the tabs follow the
 		// labels as they are and the watchdog sees the panes as they are.
-		if s, screens, cut = e.glanceScreens(ctx, s); cut == nil {
+		if s, screens, cut = e.glanceScreens(ctx, s, programs); cut == nil {
 			tabErr = e.followTabs(ctx, s)
 		}
 	}
