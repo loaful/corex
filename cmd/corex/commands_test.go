@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -672,16 +671,19 @@ func TestManagedMailCodes(t *testing.T) {
 	}
 	paths := store.Paths{Home: t.TempDir()}
 	env := app.Env{Paths: paths, Store: store.Store{P: paths}, AMQ: amq.CLI{Bin: bin}, Now: time.Now}
-	// A delivered send starts its recipient's waker: stop every one this
-	// test's root started, so no amq wake outlives it.
+	// A delivered send starts its recipient's waker: stop every process that
+	// names this test's root and see it gone, so none outlives the test or
+	// writes under the root while it is removed. One that is still starting has
+	// no lock amq could find it by.
 	t.Cleanup(func() {
-		entries, _ := os.ReadDir(filepath.Join(paths.Root(), "agents"))
-		for _, en := range entries {
-			_, _ = env.AMQ.RetireHandle(context.Background(), paths.Root(), en.Name())
-			if st, err := amq.WakeCheck(context.Background(), bin, paths.Root(), en.Name()); err == nil && st.PID > 0 {
-				_ = syscall.Kill(st.PID, syscall.SIGKILL)
+		for range 200 {
+			if exec.Command("pgrep", "-f", paths.Root()).Run() != nil {
+				return
 			}
+			_ = exec.Command("pkill", "-KILL", "-f", paths.Root()).Run()
+			time.Sleep(10 * time.Millisecond)
 		}
+		t.Errorf("processes of %s outlive the test", paths.Root())
 	})
 	for _, r := range []testAgent{
 		{Handle: "codex-01", Server: "unix:///t.sock", BlockID: "block:a", SessionID: "session:a"},
