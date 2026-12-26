@@ -20,17 +20,17 @@ type notifyResult struct {
 	Deduped   bool   `json:"deduped"`
 }
 
-// notify runs hub notify as me's timer job does: with ME_LANE=delegated and
-// detached from this test's process tree (its parent shell gone before it
-// starts), so the producer guard sees no agent above it even when an agent
-// runs the tests.
+// notify runs hub notify as a program of the user's does: with no ME_LANE
+// (newWorld drops it), and detached from this test's process tree (its parent
+// shell gone before it starts), so the Operator's gate sees no agent above it
+// even when an agent runs the tests.
 func (w *world) notify(args ...string) (notifyResult, int, string) {
 	w.t.Helper()
 	dir := w.t.TempDir()
 	outPath, codePath := filepath.Join(dir, "out"), filepath.Join(dir, "code")
 	script := `parent=$$; ( while kill -0 "$parent" 2>/dev/null; do sleep 0.05; done; "$@" >"$OUT" 2>/dev/null; echo $? >"$CODE.tmp"; mv "$CODE.tmp" "$CODE" ) &`
 	cmd := exec.Command("/bin/sh", append([]string{"-c", script, "sh", w.adapter, "hub", "notify"}, args...)...)
-	cmd.Env = append(w.env[:len(w.env):len(w.env)], "REX_SERVER="+w.server, "ME_LANE=delegated", "OUT="+outPath, "CODE="+codePath)
+	cmd.Env = append(w.env[:len(w.env):len(w.env)], "REX_SERVER="+w.server, "OUT="+outPath, "CODE="+codePath)
 	if err := cmd.Run(); err != nil {
 		w.t.Fatal(err)
 	}

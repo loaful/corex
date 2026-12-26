@@ -189,10 +189,15 @@ func agentProcess(t *testing.T) int {
 	return sbAgent(t).Process.Pid
 }
 
+// fakePID + n is the pid of a process a test makes up, such as the shell
+// above a command. It lies above every pid a kernel gives out, so it is never
+// also the pid of a process that runs: the test's own, or an agentProcess.
+const fakePID = 0x3fff0000
+
 // under is the ancestry of a command, or a hook, that runs in the agent
 // process pid.
 func under(pid int) func() ([]proc, error) {
-	return func() ([]proc, error) { return []proc{{PID: 9001}, {PID: pid}}, nil }
+	return func() ([]proc, error) { return []proc{{PID: fakePID + 9001}, {PID: pid}}, nil }
 }
 
 // asAgent is e for a hook that runs in the agent process pid; e itself for

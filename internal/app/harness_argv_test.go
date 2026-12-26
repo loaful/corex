@@ -28,18 +28,18 @@ func TestHarnessProcessRuntimeArgv(t *testing.T) {
 		proc proc
 		want core.Kind
 	}{
-		{"node pi bin", proc{PID: 7004, Name: "node", Args: []string{"node", "/usr/local/bin/pi", "--approve"}}, core.Pi},
-		{"node with flags pi", proc{PID: 7004, Name: "node", Args: []string{"node", "--enable-source-maps", "-r", "dotenv/config", "/opt/homebrew/bin/pi"}}, core.Pi},
-		{"node npm claude-code", proc{PID: 7004, Name: "node", Args: []string{"node", "/usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js"}}, core.Claude},
-		{"node npm codex", proc{PID: 7004, Name: "node", Args: []string{"node", "/usr/local/lib/node_modules/@openai/codex/bin/codex.js"}}, core.Codex},
-		{"node pi-coding-agent", proc{PID: 7004, Name: "node", Args: []string{"node", "/home/u/.npm/node_modules/@mariozechner/pi-coding-agent/dist/cli.js"}}, core.Pi},
-		{"env node pi", proc{PID: 7004, Name: "env", Args: []string{"env", "NODE_OPTIONS=--max-old-space-size=4096", "node", "/usr/local/bin/pi"}}, core.Pi},
-		{"env claude", proc{PID: 7004, Name: "env", Args: []string{"env", "-u", "FOO", "claude", "-p", "hi"}}, core.Claude},
-		{"npx claude-code", proc{PID: 7004, Name: "npx", Args: []string{"npx", "-y", "@anthropic-ai/claude-code"}}, core.Claude},
-		{"npx claude-code pinned", proc{PID: 7004, Name: "npx", Args: []string{"npx", "-y", "@anthropic-ai/claude-code@2.1.346"}}, core.Claude},
-		{"linux node named MainThread", proc{PID: 7004, Name: "MainThread", Args: []string{"/usr/bin/node", "/opt/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"}}, core.Pi},
-		{"node pi bundle", proc{PID: 7004, Name: "node", Args: []string{"node", "/opt/homebrew/lib/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"}}, core.Pi},
-		{"npx codex pinned", proc{PID: 7004, Name: "npx", Args: []string{"npx", "@openai/codex@0.200.0", "exec"}}, core.Codex},
+		{"node pi bin", proc{PID: fakePID + 7004, Name: "node", Args: []string{"node", "/usr/local/bin/pi", "--approve"}}, core.Pi},
+		{"node with flags pi", proc{PID: fakePID + 7004, Name: "node", Args: []string{"node", "--enable-source-maps", "-r", "dotenv/config", "/opt/homebrew/bin/pi"}}, core.Pi},
+		{"node npm claude-code", proc{PID: fakePID + 7004, Name: "node", Args: []string{"node", "/usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js"}}, core.Claude},
+		{"node npm codex", proc{PID: fakePID + 7004, Name: "node", Args: []string{"node", "/usr/local/lib/node_modules/@openai/codex/bin/codex.js"}}, core.Codex},
+		{"node pi-coding-agent", proc{PID: fakePID + 7004, Name: "node", Args: []string{"node", "/home/u/.npm/node_modules/@mariozechner/pi-coding-agent/dist/cli.js"}}, core.Pi},
+		{"env node pi", proc{PID: fakePID + 7004, Name: "env", Args: []string{"env", "NODE_OPTIONS=--max-old-space-size=4096", "node", "/usr/local/bin/pi"}}, core.Pi},
+		{"env claude", proc{PID: fakePID + 7004, Name: "env", Args: []string{"env", "-u", "FOO", "claude", "-p", "hi"}}, core.Claude},
+		{"npx claude-code", proc{PID: fakePID + 7004, Name: "npx", Args: []string{"npx", "-y", "@anthropic-ai/claude-code"}}, core.Claude},
+		{"npx claude-code pinned", proc{PID: fakePID + 7004, Name: "npx", Args: []string{"npx", "-y", "@anthropic-ai/claude-code@2.1.346"}}, core.Claude},
+		{"linux node named MainThread", proc{PID: fakePID + 7004, Name: "MainThread", Args: []string{"/usr/bin/node", "/opt/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"}}, core.Pi},
+		{"node pi bundle", proc{PID: fakePID + 7004, Name: "node", Args: []string{"node", "/opt/homebrew/lib/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"}}, core.Pi},
+		{"npx codex pinned", proc{PID: fakePID + 7004, Name: "npx", Args: []string{"npx", "@openai/codex@0.200.0", "exec"}}, core.Codex},
 	}
 	for _, tc := range harnesses {
 		t.Run("harness/"+tc.name, func(t *testing.T) {
@@ -48,7 +48,7 @@ func TestHarnessProcessRuntimeArgv(t *testing.T) {
 			}
 			e := baseEnv
 			e.Ancestors = func() ([]proc, error) {
-				return []proc{{PID: 7001, Name: "corex"}, {PID: 7002, Name: "sh"}, tc.proc}, nil
+				return []proc{{PID: fakePID + 7001, Name: "corex"}, {PID: fakePID + 7002, Name: "sh"}, tc.proc}, nil
 			}
 			if op, err := e.ResolveOperator(func(string) string { return "" }); err != nil || op.User() || op.Harness != tc.want {
 				t.Errorf("under %s: %+v %v, want the harness %s, not the user", tc.name, op, err, tc.want)
@@ -60,15 +60,15 @@ func TestHarnessProcessRuntimeArgv(t *testing.T) {
 		name string
 		proc proc
 	}{
-		{"plain node no args", proc{PID: 7010, Name: "node"}},
-		{"node bridge", proc{PID: 7010, Name: "node", Args: []string{"node", "/Users/me/her/bridge.js"}}},
-		{"node bridge with claude flag", proc{PID: 7010, Name: "node", Args: []string{"node", "/Users/me/her/bridge.js", "--harness", "claude"}}},
-		{"node eval", proc{PID: 7010, Name: "node", Args: []string{"node", "-e", "console.log('pi')"}}},
-		{"node helper in a harness-named checkout", proc{PID: 7010, Name: "node", Args: []string{"node", "/Users/me/pi-coding-agent-tools/bridge.js"}}},
-		{"node helper beside claude-code-router", proc{PID: 7010, Name: "node", Args: []string{"node", "/Users/me/claude-code-router/cli.js"}}},
-		{"node helper in an exactly named checkout", proc{PID: 7010, Name: "node", Args: []string{"node", "/Users/me/pi-coding-agent/bridge.js"}}},
-		{"node script inside the harness package", proc{PID: 7010, Name: "node", Args: []string{"node", "/usr/local/lib/node_modules/@anthropic-ai/claude-code/scripts/postinstall.js"}}},
-		{"npx another package", proc{PID: 7010, Name: "npx", Args: []string{"npx", "-y", "claude-code-router"}}},
+		{"plain node no args", proc{PID: fakePID + 7010, Name: "node"}},
+		{"node bridge", proc{PID: fakePID + 7010, Name: "node", Args: []string{"node", "/Users/me/her/bridge.js"}}},
+		{"node bridge with claude flag", proc{PID: fakePID + 7010, Name: "node", Args: []string{"node", "/Users/me/her/bridge.js", "--harness", "claude"}}},
+		{"node eval", proc{PID: fakePID + 7010, Name: "node", Args: []string{"node", "-e", "console.log('pi')"}}},
+		{"node helper in a harness-named checkout", proc{PID: fakePID + 7010, Name: "node", Args: []string{"node", "/Users/me/pi-coding-agent-tools/bridge.js"}}},
+		{"node helper beside claude-code-router", proc{PID: fakePID + 7010, Name: "node", Args: []string{"node", "/Users/me/claude-code-router/cli.js"}}},
+		{"node helper in an exactly named checkout", proc{PID: fakePID + 7010, Name: "node", Args: []string{"node", "/Users/me/pi-coding-agent/bridge.js"}}},
+		{"node script inside the harness package", proc{PID: fakePID + 7010, Name: "node", Args: []string{"node", "/usr/local/lib/node_modules/@anthropic-ai/claude-code/scripts/postinstall.js"}}},
+		{"npx another package", proc{PID: fakePID + 7010, Name: "npx", Args: []string{"npx", "-y", "claude-code-router"}}},
 	}
 	for _, tc := range programs {
 		t.Run("user/"+tc.name, func(t *testing.T) {
@@ -77,7 +77,7 @@ func TestHarnessProcessRuntimeArgv(t *testing.T) {
 			}
 			e := baseEnv
 			e.Ancestors = func() ([]proc, error) {
-				return []proc{{PID: 7001, Name: "corex"}, tc.proc}, nil
+				return []proc{{PID: fakePID + 7001, Name: "corex"}, tc.proc}, nil
 			}
 			if op, err := e.ResolveOperator(func(string) string { return "" }); err != nil || !op.User() {
 				t.Errorf("under %s: %+v %v, want the user", tc.name, op, err)
