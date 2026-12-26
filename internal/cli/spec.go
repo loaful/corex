@@ -60,9 +60,6 @@ const (
 	// agent of an Epic (its lead, an architect, a reviewer, an
 	// implementer), whose command reads its own Epic only.
 	GuardReaderOrMember Guard = "reader_or_epic_member"
-	// GuardApprover refuses (exit 6) every caller but an attended personal
-	// agent and one past the human gate (app.Env.ResolveApprover).
-	GuardApprover Guard = "approver"
 	// GuardProducer refuses (exit 6) any caller an agent runs, as
 	// GuardHuman does, but admits an outside producer's delegated job
 	// (ME_LANE=delegated with no agent above it: me's timer LaunchAgent).

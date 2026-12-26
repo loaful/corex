@@ -417,7 +417,7 @@ func TestOperatorGuard(t *testing.T) {
 		names = append(names, c.Name())
 	}
 	slices.Sort(names)
-	if want := []string{"consult close", "consult list", "consult open", "epic amend", "epic amend drop", "epic amend list", "epic amend show", "epic artifacts", "epic close", "epic diff", "epic grant", "epic list", "epic materialize", "epic open", "epic revive", "epic show", "hub inbox", "hub reply", "hub send"}; !slices.Equal(names, want) {
+	if want := []string{"consult close", "consult list", "consult open", "epic amend", "epic amend approve", "epic amend drop", "epic amend list", "epic amend show", "epic artifacts", "epic close", "epic diff", "epic grant", "epic list", "epic materialize", "epic open", "epic revive", "epic show", "hub inbox", "hub reply", "hub send"}; !slices.Equal(names, want) {
 		t.Fatalf("Operator commands %v, want %v", names, want)
 	}
 	run := func(cmd *cli.Command, dry bool) (int, envelope) {
@@ -472,13 +472,16 @@ func TestOperatorGuard(t *testing.T) {
 		refused("ME_LANE="+v, "delegated", readsOnly)
 		t.Setenv("ME_LANE", "")
 	}
+	// Past the gate, an approval still refuses a harness corex has no record
+	// of, which the shell running this test may be under: TestApproverGuard.
+	notApprove := func(c *cli.Command) bool { return c.Name() != "epic amend approve" }
 	// A Desktop app's agent outside Rex: a harness session no hook adopted.
 	for _, v := range []string{"CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "PI_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID"} {
 		t.Setenv(v, "a-desktop-session")
-		admitted(v+" outside Rex", nil)
+		admitted(v+" outside Rex", notApprove)
 		t.Setenv(v, "")
 	}
-	admitted("the user's shell", nil)
+	admitted("the user's shell", notApprove)
 
 	home := os.Getenv("COREX_HOME")
 	s := store.Store{P: store.Paths{Home: home}}
@@ -551,15 +554,16 @@ func TestOperatorGuard(t *testing.T) {
 	refused("an unadopted session in a worker's pane, ME_LANE=delegated", "operator_only", nil)
 }
 
-// The approver guard (epic amend approve) refuses, before it asks Rex or
-// amq anything and dry run or not, a delegated run no record stands behind
-// (any non-empty ME_LANE, a misspelled one included), a harness session
-// outside Rex, an Epic's agents, a top-level agent of no role, a personal
-// agent recorded delegated, an unadopted harness session in a personal
-// agent's pane, and a process under a live agent. A live personal agent's
-// pane passes it, an inherited ME_LANE notwithstanding; the retired markers
-// (AGY_UNATTENDED, OWL_DISPATCH_RUN, OWL_DISPATCH_RUN_ID) are read by no
-// rule; and --via changes none of that.
+// An approval (epic amend approve) refuses, before it asks Rex or amq
+// anything and dry run or not, a delegated run no record stands behind (any
+// non-empty ME_LANE, a misspelled one included), a harness session corex has
+// no record of, an Epic's agents, a personal agent recorded delegated, an
+// unadopted harness session in a personal agent's pane, and a process under a
+// live agent; --via changes none of that. The Operator gate refuses all of
+// them but the unrecorded harness session, which the approval itself does. A
+// live personal agent's pane passes, an inherited ME_LANE notwithstanding,
+// and so does a top-level agent of no role; the retired markers
+// (AGY_UNATTENDED, OWL_DISPATCH_RUN, OWL_DISPATCH_RUN_ID) are read by no rule.
 func TestApproverGuard(t *testing.T) {
 	isolate(t)
 	marker := filepath.Join(t.TempDir(), "touched")
@@ -569,15 +573,6 @@ func TestApproverGuard(t *testing.T) {
 	}
 	t.Setenv("COREX_REX", stub)
 	t.Setenv("COREX_AMQ", stub)
-	var names []string
-	for _, cmd := range registry().Commands {
-		if cmd.Guard == cli.GuardApprover {
-			names = append(names, cmd.Name())
-		}
-	}
-	if !slices.Equal(names, []string{"epic amend approve"}) {
-		t.Fatalf("approver commands %v", names)
-	}
 	sha := strings.Repeat("0a", 32)
 	runs := [][]string{
 		{"epic", "amend", "approve", "am-1", "--expected-sha256", sha, "--asked", "yes"},
@@ -616,7 +611,7 @@ func TestApproverGuard(t *testing.T) {
 	}
 	for _, v := range []string{"CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "PI_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID"} {
 		t.Setenv(v, "a-desktop-session")
-		refused(v+" outside Rex", "human_only")
+		refused(v+" outside Rex", "operator_only")
 		t.Setenv(v, "")
 	}
 	home := os.Getenv("COREX_HOME")
@@ -648,7 +643,7 @@ func TestApproverGuard(t *testing.T) {
 	runInPane(t, s, "block:member")
 	refused("an Epic member", "operator_only")
 	runInPane(t, s, "block:solo")
-	refused("a top-level agent of no role", "human_only")
+	admitted("a top-level agent of no role")
 	runInPane(t, s, "block:personal-delegated")
 	refused("a personal agent recorded delegated", "delegated")
 	runInPane(t, s, "block:personal")
@@ -669,7 +664,7 @@ func TestApproverGuard(t *testing.T) {
 		SessionID: epic, WindowID: "window:1", AgentPID: os.Getppid()}); err != nil {
 		t.Fatal(err)
 	}
-	refused("under a live agent", "human_only")
+	refused("under a live agent", "operator_only")
 }
 
 // inject is amq wake's injector: exactly three positional arguments after

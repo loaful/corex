@@ -2446,7 +2446,15 @@ dependency. It is a positive allowlist, failing closed:
 3. no agent: a shell outside Rex or in a pane with no live agent, or a harness
    session no hook adopted (a Desktop app's agent) outside any agent's pane,
    with no live agent above it and no `ME_LANE`, the only delegated-lane
-   marker corex reads.
+   marker corex reads. When no session variable names a harness, the process
+   tree does (`harnessAncestor`): `env -i` from the tool shell of an agent no
+   hook adopted runs as that harness (`Operator.Harness`), not as the user
+   (`Operator.User`). It passes the gate all the same; what it may not do is
+   approve an amendment (below), and a grant it relays names it.
+
+A record marked delegated is refused under every rule, a personal agent's
+too, though corex never writes one (`adoptDelegated`). An inherited `ME_LANE`
+is not the record, and a live personal agent outranks it.
 
 The command is the nearest adopted session's the environment names, else the
 live agent's in the pane `REX_BLOCK` names, and either way that
@@ -2986,8 +2994,8 @@ A `personal` agent never gets the marker: nothing sets or clears it for one,
 and the adapter never changes its own process environment, so a personal
 agent that inherited the marker (a scheduled one) keeps it, and its lane
 stays `personal`: the environment never claims personal, and a live adopted
-personal agent whose record is not delegated is not refused as an approver
-(`ResolveApprover`) for an inherited `ME_LANE` alone. The lane is not
+personal agent whose record is not delegated is not refused as an Operator
+(`operatorOf`), nor as an approver, for an inherited `ME_LANE` alone. The lane is not
 a grant's SCOPE, and the trust, dialog, and close gates are unchanged. The private-Rex test (`internal/e2e/lane_test.go`)
 reads the variable in each pane's tool shell, after stripping it from the
 test's own environment.
@@ -3003,8 +3011,7 @@ GOAL and DONE WHEN and name the contract it replaces in `supersedes:`, and
 its bytes are snapshotted at once. The proposal is `am-N`, numbered per Hub,
 stored under its Hub's directory hash, immutable, and named by its
 `proposal_sha256`. Approving it (`epic amend approve am-N --expected-sha256
-H --asked W`, `GuardApprover`: an attended personal agent on the user's
-words, or the hardened human gate) notarizes the next revision
+H --asked W`) notarizes the next revision
 `grants/r<K>.json` (with its `.md` and its contract snapshot `.goal.md`),
 chained to the one before by digest, and mails the lead a pointer. All of it
 runs under `epic-lifecycle.lock`, so it is ordered with open, hand-back, and
@@ -3016,6 +3023,24 @@ voids every pending proposal. Every reader of the grant (`epic grant`,
 receipt) names the head revision; `epic grant` also reports whether the
 chain verifies (`chain_ok`), and a chain that does not makes the start
 receipt incomplete.
+
+An approval is the record of the user's yes, so the Operator that makes it
+decides how it is kept, and the caller chooses nothing (`approvalRoute`):
+
+| Operator | `approved_via` | Needs |
+|---|---|---|
+| the user: a shell, or a program they run, with no agent and no harness above it | `human_gate` | |
+| the same with `--via her-weixin` (the WeChat bridge) | `owner_challenge` | |
+| a personal agent | `attended_personal` | `--asked` |
+| a top-level agent of no role | `interactive_agent` | `--asked` |
+| a harness corex has no record of | refused, `guard_denied` (`operator_only`) | |
+
+`--asked` alone cannot let the last row in: an unattended engine could pass
+any words, and no handle would say who did. This is a condition of the one
+command, not another gate. An agent's `--via` is a usage error.
+`Revision.Markdown()` still says "(none: a caller past the human gate)" for an
+approval of the user's own: the chain compares every kept revision with that
+text byte for byte, so rewording it would break each chain the user approved.
 
 `epic handback` refuses, before it records anything or rings the Hub, a
 hand-back declared against a revision below the head, or undeclared once the

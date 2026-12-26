@@ -46,12 +46,15 @@ const (
 	// ApprovedAttendedPersonal: an attended personal agent, on the user's
 	// words (--asked).
 	ApprovedAttendedPersonal = "attended_personal"
-	// ApprovedOwnerChallenge: a caller past the human gate that labels
-	// itself the WeChat bridge answering the owner's one-time challenge
-	// (--via her-weixin).
+	// ApprovedInteractiveAgent: a top-level agent of no role that the user
+	// started, on the user's words (--asked).
+	ApprovedInteractiveAgent = "interactive_agent"
+	// ApprovedOwnerChallenge: a caller with no agent and no harness above it
+	// that labels itself the WeChat bridge answering the owner's one-time
+	// challenge (--via her-weixin).
 	ApprovedOwnerChallenge = "owner_challenge"
-	// ApprovedHumanGate: any other caller past the human gate, a plain
-	// shell.
+	// ApprovedHumanGate: any other caller with no agent and no harness above
+	// it, a plain shell.
 	ApprovedHumanGate = "human_gate"
 )
 
@@ -122,8 +125,7 @@ func (a Amendment) Sealed() Amendment {
 type Approval struct {
 	ApprovedAt  time.Time `json:"approved_at"`
 	ApprovedVia string    `json:"approved_via"`
-	// ApprovedBy is the approving personal agent's handle; nil for a caller
-	// past the human gate.
+	// ApprovedBy is the approving agent's handle; nil for the user.
 	ApprovedBy *core.Handle `json:"approved_by"`
 	// ApprovedWords are the approve call's --asked; nil without it.
 	ApprovedWords *string `json:"approved_words"`
@@ -466,6 +468,8 @@ func (rec Revision) Markdown() string {
 	if a.ApprovedBy != nil {
 		fmt.Fprintf(&b, "- approved_by: %s\n", *a.ApprovedBy)
 	} else {
+		// Every kept revision is compared with this text byte for byte
+		// (checkRevision): reworded, it breaks each chain the user approved.
 		b.WriteString("- approved_by: (none: a caller past the human gate)\n")
 	}
 	fmt.Fprintf(&b, "- approved_at: %s\n", a.ApprovedAt.UTC().Format(time.RFC3339))
