@@ -1198,11 +1198,35 @@ is (`watchdogWithTracker`, `superviseWatched`): the agents after that wait
 for the next look, since a Rex that did not answer for one answers for none,
 and each would log the same stall. The look then writes one line, step
 `look` (`look_phases.go`), with the agent it stopped at, how many it left,
-and how long each phase took: `layout`, `collect`, `wakers`, `watchdog`,
-`view`, `attention`, and the `total`, as text and as numbers in `phases_ms`.
+and how long each phase took: `programs`, `collect`, `wakers`, `screens`,
+`watchdog`, `view`, `attention`, and the `total`, as text and as numbers in
+`phases_ms`.
 A look that failed, or finished but took 2 s or more, writes the same line,
 so a stall can be placed afterwards; a quick look writes none, since one
 every 5 s would push the reports out of the capped log.
+
+A look reads Rex in two processes however many agents it has, where one per
+read made about 28 for six agents. Each is a glance (`rex.Glance`, a Lua
+script that `rex do` runs attached to the session, `glance.lua`) of the
+session's layout and of each agent's pane: first what runs there (`programs`:
+the foreground process and the title), by which the look reconciles the
+records, then, after the wakers, what it shows (`screens`: program status,
+size, screen), by which it labels the tabs and the watchdog looks. No process
+outlives its look.
+
+- One pane fails alone. A read waits 2 s (`rex.GlanceReadFor`); a pane that
+  gives no answer is asked nothing more in that look, fails its own agent's
+  checks (`error`), and is not taken for gone. A server that stops answering
+  on the way ends the glance: the script asks it for its version before it
+  blames a pane, since `rex do` itself exits 0 when the server dies under a
+  running script.
+- A refused read (the server answers with an error) says nothing about the
+  pane: a glance sees one session, so it refuses a block moved to another one
+  just as a closed one, and a screen over the 1 MiB response limit too. That
+  read is made again of the pane alone (`glanceTerm`, `glance.go`).
+- A glance only observes. An agent it shows gone is read again before it is
+  parked (`parkIfGone`), and whatever types into a pane, moves, resizes, or
+  closes it reads it anew through `Env.Rex`.
 
 1. *Undelivered mail* (`watchdog.go`; not Pi, whose extension delivers its own
    mail). Mail counts as undelivered when it is unread and every doorbell has
@@ -3637,7 +3661,7 @@ internal/core/         pure policy: the gateway (CanExchange), Hub keys and sess
 internal/crew/         crew and role prompt lookup across project, user, and built-in layers; crew headers (lead, members); built-in prompts; routing.toml, each role's harnesses, models, and efforts
 internal/fsutil/       flock and atomic replace
 internal/safegit/      every git the adapter runs: plumbing with the repository's hooks, fsmonitor, and commit-graph off (Command), and work-tree reads and remotes without the repository's configuration (View)
-internal/rex/          rex CLI client: process, program_status, capture, write, block and window labels, whoami, block list, new window
+internal/rex/          rex CLI client: process, program_status, capture, write, block and window labels, whoami, block list, new window; Glance, one process for a session's layout and all its panes
 internal/amq/          wake check/start/repair/retire, mailbox registration, inbox listing (ported); read-only mailbox, header, and receipt readers
 internal/detect/       pure detection: a bounded VT decoder, one embedded TOML profile per harness (claude, codex, agy, pi, shell) with box recognizers, status overrides and dialogs, Evaluate -> Verdict with its rule id; fixtures.toml is the per-state coverage contract (ported in part from herdr-projects)
 internal/store/        identities and leases (invariants I1-I4), ledger, inject log, window notes, reservations, locks; the gateway's Hub- and session-keyed links, provenance, and quarantine; session policy, crew, view, grant, hand-back, artifacts, and Epic lifecycle; consult launch receipts; hub notify's dedup records; personal-agent activity (route)
