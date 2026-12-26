@@ -56,8 +56,9 @@ type session struct {
 	sent  state
 
 	busy bool // a delivery runs
-	// stalled says one failed and could not record it: trying again at once
-	// would fail the same way, so the client's next request starts the next.
+	// stalled says one failed and could not record it, so its message still
+	// waits: trying it again at once would fail the same way, so the client's
+	// next request does.
 	stalled   bool
 	opening   bool // and it opens the Epic
 	delivered chan delivery
@@ -82,9 +83,10 @@ type answer struct {
 	err  error
 }
 
-// delivery is how taking one message, or the answer to question, to the Epic
-// ended.
+// delivery is how taking the message prompt, or the answer to question, to
+// the Epic ended.
 type delivery struct {
+	prompt   string
 	question int64
 	err      error
 }
@@ -650,7 +652,9 @@ func (x *session) kick() {
 	}
 	var job func(context.Context) delivery
 	for q, text := range x.answers {
-		job = func(ctx context.Context) delivery { return delivery{q, x.s.sendAnswer(ctx, x.id, q, text)} }
+		job = func(ctx context.Context) delivery {
+			return delivery{question: q, err: x.s.sendAnswer(ctx, x.id, q, text)}
+		}
 	}
 	if job == nil {
 		p := x.waiting()
@@ -659,7 +663,7 @@ func (x *session) kick() {
 		}
 		id := p.ID
 		x.opening = x.rec.Epic == ""
-		job = func(ctx context.Context) delivery { return delivery{0, x.s.sendMessage(ctx, x.id, id)} }
+		job = func(ctx context.Context) delivery { return delivery{prompt: id, err: x.s.sendMessage(ctx, x.id, id)} }
 	}
 	x.busy = true
 	go func() { x.delivered <- job(x.s.work) }()
@@ -670,9 +674,19 @@ func (x *session) ended(d delivery) {
 	x.busy, x.opening = false, false
 	delete(x.answers, d.question)
 	if d.err != nil {
-		x.stalled = d.question == 0 && (x.load() != nil || x.waiting() != nil)
+		x.stalled = d.question == 0 && !x.recorded(d.prompt)
 		x.s.cfg.Log.Warn("deliver", "session", x.id, "question", d.question, "err", d.err)
 	}
+}
+
+// recorded reports whether what became of the message id is kept.
+func (x *session) recorded(id string) bool {
+	rec, err := x.s.cfg.Store.ACPSession(x.id)
+	if err != nil {
+		return false
+	}
+	p := rec.Prompt(id)
+	return p == nil || p.State != store.ACPPromptWaiting
 }
 
 // settled shows the client what a delivery that ended did, and starts the

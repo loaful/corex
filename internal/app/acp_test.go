@@ -625,6 +625,187 @@ func TestACPOpenFails(t *testing.T) {
 	eventually(t, "the Epic opened", func() bool { rec, _ := w.Env().Store.ACPSession(session); return rec.Epic != "" })
 }
 
+// gate is a server's stdout that can be held shut: the server's next write
+// says so and waits.
+type gate struct {
+	io.Writer
+	mu   sync.Mutex
+	held chan struct{} // closed by the write that waits
+	open chan struct{}
+}
+
+func (g *gate) shut() (held <-chan struct{}, open func()) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.held, g.open = make(chan struct{}), make(chan struct{})
+	return g.held, sync.OnceFunc(func() { close(g.open) })
+}
+
+func (g *gate) Write(b []byte) (int, error) {
+	g.mu.Lock()
+	held, open := g.held, g.open
+	g.held = nil
+	g.mu.Unlock()
+	if held != nil {
+		close(held)
+		<-open
+	}
+	return g.Writer.Write(b)
+}
+
+func promptState(t *testing.T, w *app.ACPWorld, session, id string) string {
+	t.Helper()
+	rec, err := w.Env().Store.ACPSession(session)
+	if err != nil || rec.Prompt(id) == nil {
+		t.Fatalf("the message %s: %+v %v", id, rec, err)
+	}
+	return rec.Prompt(id).State
+}
+
+// The message after one that failed opens the Epic by itself, whether it came
+// while the first was being delivered or once that had failed and the session
+// had yet to take note of it.
+func TestACPNextMessageAfterAFailedOne(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// send fails the first message, by calling fail, and sends the second.
+		send func(t *testing.T, w *app.ACPWorld, c *client, out *gate, session, first string, fail func())
+	}{
+		{"sent while the Epic opens", func(_ *testing.T, _ *app.ACPWorld, c *client, _ *gate, session, _ string, fail func()) {
+			c.prompt(session, "Write it again.")
+			fail()
+		}},
+		{"sent before the failure is taken note of", func(t *testing.T, w *app.ACPWorld, c *client, out *gate, session, first string, fail func()) {
+			// The session is kept at the answer to a resume meanwhile, and
+			// takes the client's next request before anything else.
+			held, open := out.shut()
+			defer open()
+			c.request("session/resume", msg{"sessionId": session, "cwd": w.Dir})
+			<-held
+			fail()
+			eventually(t, "the first message failed", func() bool { return promptState(t, w, session, first) == store.ACPPromptFailed })
+			c.request("session/prompt", msg{"sessionId": session, "prompt": text("Write it again.")})
+			// The server reads on, so it has queued the prompt.
+			if _, err := io.WriteString(c.in, "\n"); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := app.NewACPWorld(t)
+			hold := make(chan struct{})
+			fail := sync.OnceFunc(func() { close(hold) })
+			defer fail()
+			w.FailNextSession(func() { <-hold })
+			var out *gate
+			c := connect(t, w, true, func(cfg *acp.Config) { out = &gate{Writer: cfg.Out}; cfg.Out = out })
+			session := c.newSession(w.Dir)
+			first := c.prompt(session, "Write the page.")
+			c.state("running")
+			tc.send(t, w, c, out, session, first, fail)
+			eventually(t, "the Epic opened", func() bool { rec, _ := w.Env().Store.ACPSession(session); return rec.Epic != "" })
+			if brief, _ := w.Epic(1).Brief(); !strings.Contains(brief, "Write it again.") || strings.Contains(brief, "Write the page.") {
+				t.Errorf("the lead starts with:\n%s", brief)
+			}
+			w.Epic(1).HandBack("the page")
+			c.next("the hand-back", func(m msg) bool {
+				u := update(m)
+				if u != nil && u["sessionUpdate"] == "notice" {
+					t.Errorf("told %v", u)
+				}
+				return u != nil && u["sessionUpdate"] == "agent_message" && u["content"].([]any)[0].(msg)["text"] == "the page"
+			})
+			c.state("idle/end_turn")
+			if n := w.Opened(); n != 1 || w.Epic(1).Unread() != 0 {
+				t.Errorf("%d Epics opened, %d messages to the lead", n, w.Epic(1).Unread())
+			}
+		})
+	}
+}
+
+// A message that failed for want of its Epic's records leaves the one after
+// it to be tried as well: neither waits for the client to say something else.
+func TestACPNextMessageWhenTheEpicCannotBeRead(t *testing.T) {
+	w := app.NewACPWorld(t)
+	c := connect(t, w, true, nil)
+	session, lead := begin(t, w, c, "Write the page.")
+	st := w.Env().Store
+	unlock, err := st.LockACPDelivery(context.Background(), session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := sync.OnceFunc(unlock)
+	defer release()
+	first, second := c.prompt(session, "Also its test."), c.prompt(session, "And its docs.")
+	origin, _, err := st.EpicOrigin(lead.Session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lost := origin
+	lost.OpenedBy = "nobody"
+	if err := st.PutEpicOrigin(lost); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	for _, id := range []string{first, second} {
+		eventually(t, "the message failed", func() bool { return promptState(t, w, session, id) == store.ACPPromptFailed })
+	}
+	if err := st.PutEpicOrigin(origin); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, s := c.said("agent_message"); !strings.Contains(s, "could not deliver this message") {
+			t.Errorf("told %q", s)
+		}
+	}
+	if n := lead.Unread(); n != 0 {
+		t.Errorf("the lead has %d messages", n)
+	}
+}
+
+// A message whose failure could not be recorded is not tried again at once,
+// and holds up the one after it: the client's next request takes both to the
+// Epic, in their order.
+func TestACPFailureThatCannotBeRecorded(t *testing.T) {
+	w := app.NewACPWorld(t)
+	hold := make(chan struct{})
+	fail := sync.OnceFunc(func() { close(hold) })
+	defer fail()
+	w.FailNextSession(func() { <-hold })
+	c := connect(t, w, true, nil)
+	session := c.newSession(w.Dir)
+	first := c.prompt(session, "Write the page.")
+	c.state("running")
+	c.prompt(session, "And its test.")
+	dir := filepath.Join(w.Env().Store.P.Extensions(), "acp", "sessions")
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	fail()
+	u := update(c.next("notice", func(m msg) bool { u := update(m); return u != nil && u["sessionUpdate"] == "notice" }))
+	if u["title"] != "corex could not deliver your message yet" {
+		t.Errorf("the notice: %v", u)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	c.quiet("told more", func(m msg) bool { return update(m) != nil })
+	if n := w.Opened(); n != 0 || promptState(t, w, session, first) != store.ACPPromptWaiting {
+		t.Fatalf("tried again at once: %d Epics opened", n)
+	}
+	c.prompt(session, "And its docs.")
+	eventually(t, "the Epic opened", func() bool { rec, _ := w.Env().Store.ACPSession(session); return rec.Epic != "" })
+	lead := w.Epic(1)
+	if brief, _ := lead.Brief(); !strings.Contains(brief, "Write the page.") {
+		t.Errorf("the lead starts with:\n%s", brief)
+	}
+	eventually(t, "both messages", func() bool { return lead.Unread() == 2 })
+	if got := lead.Read(); got[0] != "And its test." || got[1] != "And its docs." {
+		t.Errorf("the lead read %q", got)
+	}
+}
+
 // Work that cannot be stopped is not called cancelled.
 func TestACPCancelThatFails(t *testing.T) {
 	w := app.NewACPWorld(t)
