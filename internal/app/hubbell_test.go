@@ -126,7 +126,7 @@ func TestHubBellKnowsEveryDeclaredKindSubjectAndState(t *testing.T) {
 		}
 	}
 	kinds := constsOf(t, "../store/hubinbox.go", "Inbox")
-	if len(kinds) != 4 {
+	if len(kinds) != 5 {
 		t.Fatalf("found Inbox kinds %v", kinds)
 	}
 	for name, kind := range kinds {
@@ -150,7 +150,8 @@ func TestHubBellKnowsEveryDeclaredKindSubjectAndState(t *testing.T) {
 }
 
 // Every row of the table rings as it says through the immediate ring and
-// its replay: once for Bell, never for Silent. An amendment proposal rings
+// its replay: once for Bell, never for Silent; a notice, which is of no Epic,
+// rings nobody and is shown on the desktop once. An amendment proposal rings
 // unless the stored, digest-verified proposal is a personal agent's; one it
 // cannot read or verify rings, reported.
 func TestHubBellRowsThroughTheRingAndItsReplay(t *testing.T) {
@@ -167,18 +168,24 @@ func TestHubBellRowsThroughTheRingAndItsReplay(t *testing.T) {
 				x.AmendID = "am-1"
 				putProposal(t, e, key.SessionID, hub, core.GrantRoleUser, true)
 			}
+			want, shown, wantShown := 0, onDesktop(&e), 0
+			if r.ring {
+				want = 1
+			}
+			if r.kind == store.InboxNotice {
+				x.Epic, x.By, want, wantShown = "", "", 0, 1
+			}
 			kept, _, err := e.Store.AppendHubInbox(ctx, hub, x, e.Now())
 			if err != nil {
 				t.Fatal(err)
-			}
-			want := 0
-			if r.ring {
-				want = 1
 			}
 			for range 2 {
 				e.ringHub(ctx, kept)
 				if got := hubRings(t, e, "claude-09") + hubRings(t, e, "claude-05"); got != want {
 					t.Fatalf("%d rings, want %d", got, want)
+				}
+				if len(*shown) != wantShown {
+					t.Fatalf("shown %q, want %d", *shown, wantShown)
 				}
 			}
 			if reported := strings.Contains(diag.String(), "no kind the Hub's bell knows"); reported == r.known {
