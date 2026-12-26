@@ -39,7 +39,7 @@ Give each `epic open` and `epic close` its own `--op-id`; rerun the same
 command with it on retry (`replayed: true`, finishes close).
 
 Closing is two-phase: read `hand_back`, then close as the Hub's standing
-instruction says (such as its `epic-close` skill), or, with none, ask the user
+instruction says, or, with none, ask the user
 and close only on their words. `epic close` kills the session, parks its
 agents, and unlinks it. Unless the user says `--force`, it refuses while an
 agent works or holds unread mail, or its worktree is dirty or unpushed.
@@ -99,7 +99,7 @@ The lead keeps `summary` and Slice `progress` current: pipe JSON to
 `epic refresh --input -` with the full `slices[]` (each `id`, `title`,
 `stage`: `queued`, `implementing`, `review`, `rework`, `approved`, `done`,
 `blocked`) whenever a stage changes, `"plan_complete": false` until the split
-is whole. At most 32 Slices a snapshot:
+is whole. At most 32 Slices:
 
 ```json
 {"summary":"S1 in review","progress":{"plan_complete":true,"slices":[{"id":"S1","title":"Core model","stage":"review"}]}}
@@ -116,7 +116,7 @@ corex epic handback @report.md --op-id <id>
 ```
 
 A new hand-back replaces the last (`-` reads stdin) under a new `seq`; the
-same report again is `changed: false`. The Epic stays open: revisions
+same report is `changed: false`. The Epic stays open: revisions
 come back to the lead.
 
 ## Design Epics
@@ -159,7 +159,7 @@ corex hub list # ME_HUB, else config.toml hub_dirs, else ~/me
 corex hub inbox --since <next_since> --wait 5m
 corex hub send <session_id> --body "<words>" --op-id <id> # new topic
 corex hub reply <seq> --body "<words>" --op-id <id>
-corex hub take [<session_id>] # Epics that wait with no live owner; take one over
+corex hub take [<session_id>] # list Epics with no live owner; take one over
 corex hub notify --ref inbox:42 --event-id inbox-42 --summary "<hint>"
 ```
 
@@ -168,9 +168,9 @@ rows (waits on the user, a lead's exit or trouble), amendments, `operator`
 and `notice` rows (`--session`, `--kind`). Known rows but `guard_denied`,
 `operator`, settled amendments, and your own proposals ring the Epic's
 owner once, quoting the row; with none live, the row shows once on the user's
-desktop and waits. The owner is the personal agent that opened the Epic, until
-another takes it: `hub take` returns its report, contract, and open questions,
-and refuses a live owner's (`--force` only on the user's word). `hub send` and `hub reply` keep your
+desktop and waits. The owner opened the Epic or took it over: `hub take`
+returns its report, contract, and questions; a live owner's needs `--force`,
+only on the user's word. `hub send` and `hub reply` keep your
 words and mail the linked Epic's live lead as a control directive
 (idempotent on `--op-id`).
 
