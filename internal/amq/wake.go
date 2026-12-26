@@ -386,12 +386,13 @@ func runAmqIn(ctx context.Context, amqBin string, stdin io.Reader, args ...strin
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	err := cmd.Run()
 	if err != nil {
-		if ctx.Err() != nil {
-			// Killed for want of time: its exit status says nothing.
+		var ee *exec.ExitError
+		exited := errors.As(err, &ee) && ee.Exited()
+		if !exited && ctx.Err() != nil {
+			// Killed for want of time: it said nothing about what was asked.
 			return out.Bytes(), fmt.Errorf("amq %s did not finish in time: %w", strings.Join(args[:min(2, len(args))], " "), context.Cause(ctx))
 		}
-		var ee *exec.ExitError
-		if errors.As(err, &ee) {
+		if ee != nil {
 			// amq reports refusals as JSON on stdout with a non-zero exit;
 			// callers classify by the decoded status.
 			return out.Bytes(), fmt.Errorf("rc=%d: %s", ee.ExitCode(), strings.TrimSpace(errb.String()))

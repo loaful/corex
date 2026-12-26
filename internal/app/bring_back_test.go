@@ -165,7 +165,9 @@ func TestAStartThatOutlastsATurnIsNoFailure(t *testing.T) {
 	}
 }
 
-// The Stop hook of an agent whose waker is ringing keeps it and is quick.
+// What a Stop hook does for its agent's waker keeps one that is ringing. The
+// caller has more time than a hook: enough to replace it, were it taken for
+// dead.
 func TestStopKeepsAWakerThatIsRinging(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -177,9 +179,7 @@ func TestStopKeepsAWakerThatIsRinging(t *testing.T) {
 	}
 	before := wakeState(t, w.e, h)
 	w.ring(h)
-	hook, stop := context.WithTimeout(ctx, superviseFor)
-	defer stop()
-	if err := w.e.ensureWaker(hook, rec); err != nil {
+	if err := w.e.ensureWaker(ctx, rec); err != nil {
 		t.Fatalf("supervising a ringing waker: %v", err)
 	}
 	if st := wakeState(t, w.e, h); st.Generation != before.Generation {
