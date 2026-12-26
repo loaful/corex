@@ -62,6 +62,9 @@ type SessionView struct {
 	// OpenedBy is the program that opened the Epic (store.EpicOrigin), ""
 	// for one of the Operator's own command.
 	OpenedBy string `json:"opened_by,omitempty"`
+	// Stopped says a stop of the Epic's work stands (store.EpicStop): its
+	// agents wait until its lead is written to.
+	Stopped bool `json:"stopped,omitempty"`
 	// GoalPath is the goal contract the Epic's lead runs and GrantPath its
 	// notarized grant, both of the grant's head revision GrantRevision
 	// (grant.md and the opening contract until an amendment is approved);
@@ -268,8 +271,8 @@ func (e Env) ReadSessionView(ctx context.Context, loc Location, session string) 
 }
 
 // withStored is view b with session id's stored hand-back, so a hand-back
-// is read whole the moment it is recorded, with the Epic's lifecycle and
-// grant as recorded, and with each member that departed since shown so.
+// is read whole the moment it is recorded, with the Epic's lifecycle, marks
+// (epicMarks), and grant as recorded, and with each member that departed since shown so.
 // Nothing is written.
 func (e Env) withStored(id string, b json.RawMessage) (json.RawMessage, error) {
 	hb, hasHB, err := e.Store.HandBack(id)
@@ -281,10 +284,6 @@ func (e Env) withStored(id string, b json.RawMessage) (json.RawMessage, error) {
 		return nil, err
 	}
 	g, hasGrant, err := e.grantHead(id)
-	if err != nil {
-		return nil, err
-	}
-	o, _, err := e.Store.EpicOrigin(id)
 	if err != nil {
 		return nil, err
 	}
@@ -304,7 +303,9 @@ func (e Env) withStored(id string, b json.RawMessage) (json.RawMessage, error) {
 			v.Members[i].Live, v.Members[i].DepartedAt, v.Members[i].DepartReason, v.Members[i].Attention = false, r.departedAt(), r.departReason(), nil
 		}
 	}
-	v.OpenedBy = o.OpenedBy
+	if v.OpenedBy, v.Stopped, err = e.epicMarks(id); err != nil {
+		return nil, err
+	}
 	if hasHB {
 		v.HandBack = &hb
 	}

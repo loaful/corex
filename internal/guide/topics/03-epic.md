@@ -47,7 +47,7 @@ agent works or holds unread mail, or its worktree is dirty or unpushed.
 ## Watch and read
 
 ```bash
-corex epic list --fields session_id,name,dir,lifecycle,hand_back,narrative,progress
+corex epic list --fields session_id,name,dir,lifecycle,stopped,hand_back,narrative,progress
 corex epic list --include-closed --closed-within 24h --fields session_id,name,lifecycle,progress
 corex epic show <session_id> --fields lifecycle,obligations,hand_back
 corex epic link <session_id> # link an Epic to this session's Hub
@@ -117,7 +117,7 @@ corex epic handback @report.md --op-id <id>
 ```
 
 A new hand-back replaces the last (`-` reads stdin) under a new `seq`; the
-same report again is `changed: false`. The Epic stays open: the user's revisions
+same report again is `changed: false`. The Epic stays open: revisions
 come back to the lead.
 
 ## Design Epics

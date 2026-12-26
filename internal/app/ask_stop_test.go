@@ -202,6 +202,94 @@ func TestStopInterruptsAnEpicAndHoldsItsDoorbells(t *testing.T) {
 	}
 }
 
+// told is whether `epic list` and `epic show` say a stop of session stands, as
+// the user reads them, and its lifecycle state in the list. The two agree.
+func told(t *testing.T, e Env, hub, session string) (stopped bool, state string) {
+	t.Helper()
+	ctx := context.Background()
+	b, err := fromUser(e).ReadCockpitView(ctx, userEnv, CockpitViewRequest{Hub: hub, IncludeClosed: true})
+	var list CockpitView
+	if err != nil || json.Unmarshal(b, &list) != nil {
+		t.Fatalf("epic list: %s %v", b, err)
+	}
+	i := slices.IndexFunc(list.Epics, func(c CockpitEpic) bool { return c.SessionID == session })
+	if i < 0 || list.Epics[i].Lifecycle == nil {
+		t.Fatalf("epic list lacks %s: %s", session, b)
+	}
+	stopped, state = list.Epics[i].Stopped, list.Epics[i].Lifecycle.State
+	if state == store.EpicClosed {
+		return stopped, state // unlinked: epic show no longer reads it
+	}
+	b, err = fromUser(e).ReadCockpitView(ctx, userEnv, CockpitViewRequest{Hub: hub, Session: session})
+	var view SessionView
+	if err != nil || json.Unmarshal(b, &view) != nil {
+		t.Fatalf("epic show: %s %v", b, err)
+	}
+	if view.Stopped != stopped {
+		t.Errorf("epic show says stopped %v, epic list %v", view.Stopped, stopped)
+	}
+	return stopped, state
+}
+
+// `epic list` and `epic show` say an Epic is stopped from its stop until the
+// message that starts it again, before its watcher wrote a view and after,
+// whatever that view says. The lifecycle beside it says what it said before.
+func TestStopIsToldByListAndShow(t *testing.T) {
+	e, _, key, hub := askWorld(t)
+	ctx := context.Background()
+	op := mustResolveOperator(t, fromUser(e), userEnv)
+	want := func(when string, stopped bool, state string) {
+		t.Helper()
+		if s, st := told(t, e, hub, key.SessionID); s != stopped || st != state {
+			t.Errorf("%s: stopped %v, %s; want %v, %s", when, s, st, stopped, state)
+		}
+	}
+	stop := func() {
+		t.Helper()
+		if _, err := e.StopEpicFor(ctx, op, StopRequest{Session: key.SessionID}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send := func() {
+		t.Helper()
+		if _, err := fromUser(e).SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, Session: key.SessionID, Body: "go on"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want("before a stop", false, store.EpicOpened)
+	if _, err := e.StopEpicFor(ctx, op, StopRequest{Session: key.SessionID, DryRun: true}); err != nil {
+		t.Fatal(err)
+	}
+	want("after a dry run", false, store.EpicOpened)
+	stop()
+	want("stopped", true, store.EpicOpened)
+
+	view := SessionView{Schema: ViewSchema, Session: ViewSession{Server: key.Server, SessionID: key.SessionID}}
+	if err := e.Store.PutView(key.SessionID, view); err != nil {
+		t.Fatal(err)
+	}
+	want("stopped, with a view", true, store.EpicOpened)
+	view.Stopped = true
+	if err := e.Store.PutView(key.SessionID, view); err != nil {
+		t.Fatal(err)
+	}
+	send()
+	want("written to again, with a view that says stopped", false, store.EpicOpened)
+
+	if _, _, err := e.RecordHandBackWith(ctx, Location{Block: "block:lead"}, HandBackRequest{Body: "Done."}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Store.PutTurn("claude-01", store.TurnRecord{Phase: core.TurnIdle, At: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	stop()
+	want("stopped after a hand-back", true, store.EpicHandBack)
+	if _, err := e.CloseEpicFor(ctx, op, CloseRequest{Session: key.SessionID, Asked: "close it", Force: true}); err != nil {
+		t.Fatal(err)
+	}
+	want("closed while stopped", true, store.EpicClosed)
+}
+
 // A stop and a message to the lead take turns. A message that could not be
 // mailed leaves the stop standing; one mailed ends it and tells the lead what
 // was cancelled; a stop that comes while a message is being mailed waits for

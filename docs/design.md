@@ -3168,6 +3168,17 @@ a Rex restart, and `epic revive` keeps it (*After a Rex restart*). An Epic with 
 live lead is refused (`no_live_lead`), and a turn that did not end exits 5
 `still_working`, with the stop standing.
 
+A stopped Epic shows as `stopped: true` in `epic list`, `epic show`, the
+panel's Epics, and the result of `epic revive`; with no stop standing the field
+is absent. The record alone decides it (`store.EpicStop`), for these readers as
+for the doorbells, from the stop until the message or prompt that ends it.
+`epicMarks` reads it at each `epic list` and `epic show`; a `view.json` never
+says. `lifecycle.state` does not change: it says how far the Epic
+got (`opened`, `hand_back`) and never moves back, and a stop comes and goes. In
+text the two are one word group, `opened (stopped)`. An Epic closed while
+stopped keeps `stopped` beside `closed` in the JSON, since nothing started it
+again, and is only `closed` in text.
+
 ### Closing an Epic
 
 Nothing closes an Epic on its own: a hand-back can leave items only the user
@@ -3434,7 +3445,7 @@ version error. A client sees one agent; behind it a session is an Epic.
 | `session/new` | records the session and its `cwd`; nothing starts |
 | the first `session/prompt` | opens the Epic in `cwd` with the prompt as the user's words (`OpenClientEpic`), or with the goal contract the prompt names by its absolute path: a file with a `DONE WHEN:` line, of which it takes one |
 | a later prompt | goes to the lead (`SendToLeadFor`), as the answer to a question still open, else as more work or rework |
-| `session/cancel` | `StopEpicFor`; prompts not delivered yet are dropped; the Epic and the session stay |
+| `session/cancel` | `StopEpicFor`; prompts not delivered yet are dropped; the Epic and the session stay, and the Epic shows as `stopped` until the next prompt |
 | `session/close` | `CloseEpicFor` with force; the session can still be resumed to read it |
 | `session/resume` | the session as it is now, its conversation first with `replayFrom: start` |
 | EOF, a signal | stops no agent; prompts already accepted are still delivered, for up to 60 s |
@@ -3769,7 +3780,7 @@ hand-back and lifecycle, and an Epic whose watcher has not
 written a view yet but whose lifecycle is recorded reads as that lifecycle
 alone, with a `no_view` coverage gap ("the session's watcher has not written
 the view yet"). Without it the summary lists each
-linked Epic (`session_id`, `name`, `dir`, `lifecycle`, `hand_back`,
+linked Epic (`session_id`, `name`, `dir`, `lifecycle`, `stopped`, `hand_back`,
 `has_view`). A closed Epic is unlinked, so it leaves the summary. `slots`
 (`EpicSlot`, `scopeSlots`) lists every Epic worktree of the scope's Hub not
 yet released (`held`, `dispatched`, `kept`, `uncertain`), with its reason and

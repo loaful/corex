@@ -519,7 +519,8 @@ func TestACPMoreWorkWhileItRuns(t *testing.T) {
 }
 
 // session/cancel interrupts the agents, withdraws an open question, and
-// keeps the Epic; the next prompt goes to the same lead.
+// keeps the Epic, which `epic list` then tells as stopped; the next prompt
+// goes to the same lead and starts it again.
 func TestACPCancelKeepsTheEpic(t *testing.T) {
 	w := app.NewACPWorld(t)
 	c := connect(t, w, true, nil)
@@ -529,10 +530,16 @@ func TestACPCancelKeepsTheEpic(t *testing.T) {
 	if lead.Working() || lead.Killed() {
 		t.Errorf("after the cancel: working %v, killed %v", lead.Working(), lead.Killed())
 	}
+	if !lead.ToldStopped() {
+		t.Error("epic list does not say the Epic is stopped after the cancel")
+	}
 	c.prompt(session, "Start over, smaller.")
 	c.state("running")
 	if got := read(t, lead); len(got) != 1 || !strings.HasSuffix(got[0], "Start over, smaller.") {
 		t.Errorf("the lead read %q", got)
+	}
+	if lead.ToldStopped() {
+		t.Error("epic list says the Epic is stopped after the next prompt")
 	}
 	lead.Ask("How small?")
 	id, _ := c.asked()

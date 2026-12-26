@@ -32,9 +32,12 @@ corex epic stop <session_id>
 session, and its files. No doorbell reaches its agents until the lead is
 written to again with `hub send` or `hub reply`, whose mail tells the lead
 that what was asked before the stop is cancelled unless it is taken up again. It exits 5 naming the agents
-that are still working; run it again. A stop rings nobody, and one that stands
-outlives a Rex restart: `epic revive` says `stopped: true` and brings the
-agents back at rest, their mail untold.
+that are still working; run it again. A stop rings nobody.
+
+While a stop stands, a client's cancel included, `epic list`, `epic show`, and
+`epic revive` say `stopped: true`; with none the field is absent. `lifecycle`
+stays what it was (`opened`, `hand_back`), so read both. A stop outlives a Rex
+restart: `epic revive` brings the agents back at rest, their mail untold.
 
 ## Epics a client program opened
 

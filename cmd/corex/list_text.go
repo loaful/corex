@@ -8,6 +8,7 @@ import (
 
 	"github.com/loaful/corex/internal/cli"
 	"github.com/loaful/corex/internal/out"
+	"github.com/loaful/corex/internal/store"
 )
 
 // cell is a record's text as one table cell: one clean line of at most n
@@ -29,6 +30,16 @@ func whole(s string) string {
 	return strings.NewReplacer("\n", `\n`, "\t", `\t`).Replace(out.Visible(s))
 }
 
+// stateText is an Epic's lifecycle state for a person, with a stop of its
+// work that stands; a closed Epic is closed, stopped before or not.
+func stateText(state string, stopped bool) string {
+	s := cell(state, 20)
+	if stopped && state != store.EpicClosed {
+		s += " (stopped)"
+	}
+	return s
+}
+
 // text is epic list for a person: one row per Epic (its name, session,
 // lifecycle, Slice progress, latest hand-back, and the lead's narrative
 // cut to a line), then the Epic worktrees not yet released. The JSON keeps
@@ -40,9 +51,9 @@ func (p epicPage) text(w io.Writer) error {
 		tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
 		fmt.Fprintln(tw, "NAME\tSESSION\tSTATE\tPROGRESS\tHAND-BACK\tNARRATIVE")
 		for _, e := range p.Items {
-			state, progress, handBack, narrative := "-", "-", "-", "-"
+			state, progress, handBack, narrative := "", "-", "-", "-"
 			if e.Lifecycle != nil {
-				state = cell(e.Lifecycle.State, 20)
+				state = e.Lifecycle.State
 			}
 			if pr := e.Progress; pr != nil && pr.TotalSlices > 0 {
 				progress = fmt.Sprintf("%d/%d", pr.DoneSlices, pr.TotalSlices)
@@ -56,7 +67,7 @@ func (p epicPage) text(w io.Writer) error {
 			if e.Narrative != nil {
 				narrative = cell(e.Narrative.Text, 60)
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", cell(e.Name, 40), cell(e.SessionID, 64), state, progress, handBack, narrative)
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", cell(e.Name, 40), cell(e.SessionID, 64), stateText(state, e.Stopped), progress, handBack, narrative)
 		}
 		if err := tw.Flush(); err != nil {
 			return err
