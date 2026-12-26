@@ -19,7 +19,6 @@ import (
 func TestConsultListCursorIsBoundToItsFilters(t *testing.T) {
 	isolate(t)
 	stubTools(t)
-	asTheUser(t)
 	const server = "unix:///t.sock"
 	fakeRex(t, `*whoami*) echo '{"instance_id":"t","endpoint":"`+server+`"}' ;;`)
 	t.Setenv("REX_SERVER", server)

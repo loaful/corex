@@ -120,7 +120,7 @@ func hubNotify(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	return cli.Result{Data: res}, nil
 }
 
-// hubInbox reads a Hub's inbox for a Reader (app.ReadHubInbox), from
+// hubInbox reads a Hub's inbox for the Operator (app.ReadHubInbox), from
 // the records alone: it asks no Rex, so it reads with Rex down.
 func hubInbox(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	env, err := app.NewEnv(c.Getenv("REX_SERVER"))

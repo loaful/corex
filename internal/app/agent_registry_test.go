@@ -67,7 +67,7 @@ func TestAgentRegistryLifecycleAndSpoofedCorexHome(t *testing.T) {
 		t.Fatalf("unexpected agent fence entry: %+v", entry)
 	}
 
-	// Empty COREX_HOME with stripped environment variables must still be refused by all three gates.
+	// Empty COREX_HOME with stripped environment variables must still be refused, a read of its own Epic included.
 	emptyPaths := store.Paths{Home: t.TempDir()}
 	spoofed := Env{
 		Paths:         emptyPaths,
@@ -78,23 +78,17 @@ func TestAgentRegistryLifecycleAndSpoofedCorexHome(t *testing.T) {
 		Ancestors:     func() ([]proc, error) { return []proc{{PID: 99999, Name: "corex"}, {PID: pid, Name: "bash"}}, nil },
 	}
 	emptyEnv := func(string) string { return "" }
-	if code, reason := faultOf(spoofed.HumanGate(emptyEnv)); code != fault.GuardDenied || reason != GuardHumanOnly {
-		t.Errorf("HumanGate with empty COREX_HOME: got %s/%s, want guard_denied/%s", code, reason, GuardHumanOnly)
-	}
-	if code, reason := faultOf(spoofed.OperatorGate(emptyEnv)); code != fault.GuardDenied || reason != GuardOperatorOnly {
+	if code, reason := faultOf(spoofed.OperatorGate(emptyEnv, core.NoSelfReads)); code != fault.GuardDenied || reason != GuardOperatorOnly {
 		t.Errorf("OperatorGate with empty COREX_HOME: got %s/%s, want guard_denied/%s", code, reason, GuardOperatorOnly)
 	}
-	if code, reason := faultOf(spoofed.ReaderGate(emptyEnv, core.LeadSelfReads)); code != fault.GuardDenied || reason != GuardOperatorOnly {
-		t.Errorf("ReaderGate(self) with empty COREX_HOME: got %s/%s, want guard_denied/%s", code, reason, GuardOperatorOnly)
-	}
-	if _, err := spoofed.ResolveApprover(emptyEnv); operatorReason(err) != GuardHumanOnly {
-		t.Errorf("ResolveApprover with empty COREX_HOME: got %v, want guard_denied/%s", err, GuardHumanOnly)
+	if code, reason := faultOf(spoofed.OperatorGate(emptyEnv, core.LeadSelfReads)); code != fault.GuardDenied || reason != GuardOperatorOnly {
+		t.Errorf("OperatorGate(self) with empty COREX_HOME: got %s/%s, want guard_denied/%s", code, reason, GuardOperatorOnly)
 	}
 	// The worker keeps its harness session variable: in the empty state it
 	// reads as a session no hook adopted (a Desktop app's agent, which the
 	// Operator gate admits), so only the registry tells it is an Epic's.
 	sessionEnv := func(k string) string { return map[string]string{"CLAUDE_CODE_SESSION_ID": "worker-sess"}[k] }
-	if code, reason := faultOf(spoofed.OperatorGate(sessionEnv)); code != fault.GuardDenied || reason != GuardOperatorOnly {
+	if code, reason := faultOf(spoofed.OperatorGate(sessionEnv, core.NoSelfReads)); code != fault.GuardDenied || reason != GuardOperatorOnly {
 		t.Errorf("OperatorGate with empty COREX_HOME and the worker's session variable: got %s/%s, want guard_denied/%s", code, reason, GuardOperatorOnly)
 	}
 
@@ -124,11 +118,8 @@ func TestAgentRegistryLifecycleAndSpoofedCorexHome(t *testing.T) {
 		}
 		return ""
 	}
-	if code, reason := faultOf(forged.OperatorGate(forgedEnv)); code != fault.GuardDenied || reason != GuardOperatorOnly {
+	if code, reason := faultOf(forged.OperatorGate(forgedEnv, core.NoSelfReads)); code != fault.GuardDenied || reason != GuardOperatorOnly {
 		t.Errorf("OperatorGate with forged personal COREX_HOME: got %s/%s, want guard_denied/%s", code, reason, GuardOperatorOnly)
-	}
-	if _, err := forged.ResolveApprover(forgedEnv); operatorReason(err) != GuardOperatorOnly {
-		t.Errorf("ResolveApprover with forged personal COREX_HOME: got %v, want guard_denied/%s", err, GuardOperatorOnly)
 	}
 
 	// Releasing the lease removes the agent fence entry and allows the user again.
@@ -142,14 +133,8 @@ func TestAgentRegistryLifecycleAndSpoofedCorexHome(t *testing.T) {
 	if _, err := os.Stat(entryPath); !os.IsNotExist(err) {
 		t.Errorf("agent fence entry still exists after lease release: %v", err)
 	}
-	if err := spoofed.HumanGate(emptyEnv); err != nil {
-		t.Errorf("HumanGate after release: %v", err)
-	}
-	if err := spoofed.OperatorGate(emptyEnv); err != nil {
+	if err := spoofed.OperatorGate(emptyEnv, core.NoSelfReads); err != nil {
 		t.Errorf("OperatorGate after release: %v", err)
-	}
-	if _, err := spoofed.ResolveApprover(emptyEnv); err != nil {
-		t.Errorf("ResolveApprover after release: %v", err)
 	}
 }
 
@@ -182,8 +167,8 @@ func TestAgentRegistryPrunesStaleStartTime(t *testing.T) {
 		AgentFenceDir: agentFence,
 		Ancestors:     func() ([]proc, error) { return []proc{{PID: 99999, Name: "corex"}, {PID: pid, Name: "bash"}}, nil },
 	}
-	if err := e.HumanGate(func(string) string { return "" }); err != nil {
-		t.Fatalf("HumanGate should ignore stale start time: %v", err)
+	if err := e.OperatorGate(func(string) string { return "" }, core.NoSelfReads); err != nil {
+		t.Fatalf("OperatorGate should ignore stale start time: %v", err)
 	}
 	// The pid's next registration prunes the dead incarnation's entry.
 	if ok, _, err := e.registerAgentFence(store.Identity{Handle: "claude-02", Role: implementerRole}, store.Lease{Place: store.Place{Server: fakeServer}, Incarnation: store.Incarnation{PID: pid, StartTime: st}}); err != nil || !ok {
@@ -210,14 +195,8 @@ func TestAgentRegistryFailsClosedOnTamper(t *testing.T) {
 	checkClosed := func(t *testing.T, e Env) {
 		t.Helper()
 		emptyEnv := func(string) string { return "" }
-		if code, _ := faultOf(e.HumanGate(emptyEnv)); code != fault.GuardDenied {
-			t.Errorf("HumanGate did not fail closed: %s", code)
-		}
-		if code, _ := faultOf(e.OperatorGate(emptyEnv)); code != fault.GuardDenied {
+		if code, _ := faultOf(e.OperatorGate(emptyEnv, core.NoSelfReads)); code != fault.GuardDenied {
 			t.Errorf("OperatorGate did not fail closed: %s", code)
-		}
-		if _, err := e.ResolveApprover(emptyEnv); operatorReason(err) == "" {
-			t.Errorf("ResolveApprover did not fail closed: %v", err)
 		}
 	}
 
@@ -315,8 +294,8 @@ func TestAgentRegistryRemoteReleaseDoesNotDeleteLocalEntry(t *testing.T) {
 	if _, err := os.Stat(entryPath); err != nil {
 		t.Fatalf("local agent fence entry was deleted by remote release: %v", err)
 	}
-	if code, reason := faultOf(e.HumanGate(func(string) string { return "" })); code != fault.GuardDenied || reason != GuardHumanOnly {
-		t.Errorf("HumanGate after remote release: got %s/%s, want guard_denied/%s", code, reason, GuardHumanOnly)
+	if code, reason := faultOf(e.OperatorGate(func(string) string { return "" }, core.NoSelfReads)); code != fault.GuardDenied || reason != GuardOperatorOnly {
+		t.Errorf("OperatorGate after remote release: got %s/%s, want guard_denied/%s", code, reason, GuardOperatorOnly)
 	}
 
 	// Unregistering with a local lease missing StartTime or having a different StartTime must also leave the entry intact.
@@ -790,17 +769,17 @@ func TestAgentRegistryStalePruneSparesTheReplacement(t *testing.T) {
 		}
 		return real(p)
 	}
-	_ = e.HumanGate(func(string) string { return "" })
+	_ = e.OperatorGate(func(string) string { return "" }, core.NoSelfReads)
 	startTimeOf = real
-	if code, reason := faultOf(e.HumanGate(func(string) string { return "" })); code != fault.GuardDenied || reason != GuardHumanOnly {
-		t.Fatalf("HumanGate under the replacement agent: got %s/%s, want guard_denied/%s", code, reason, GuardHumanOnly)
+	if code, reason := faultOf(e.OperatorGate(func(string) string { return "" }, core.NoSelfReads)); code != fault.GuardDenied || reason != GuardOperatorOnly {
+		t.Fatalf("OperatorGate under the replacement agent: got %s/%s, want guard_denied/%s", code, reason, GuardOperatorOnly)
 	}
 	// The dead incarnation's release leaves the replacement registered too.
 	if err := e.unregisterAgentFence(lease(st - 999)); err != nil {
 		t.Fatal(err)
 	}
-	if code, _ := faultOf(e.HumanGate(func(string) string { return "" })); code != fault.GuardDenied {
-		t.Fatalf("HumanGate after the dead incarnation's release: got %s, want guard_denied", code)
+	if code, _ := faultOf(e.OperatorGate(func(string) string { return "" }, core.NoSelfReads)); code != fault.GuardDenied {
+		t.Fatalf("OperatorGate after the dead incarnation's release: got %s, want guard_denied", code)
 	}
 }
 

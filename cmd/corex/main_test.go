@@ -96,7 +96,9 @@ func TestMain(m *testing.M) {
 }
 
 // isolate points the adapter at a fresh empty state directory, home, and
-// config, and no Rex pane, for one test.
+// config, and no Rex pane, for one test. Its commands then pass the Operator
+// gate whoever runs `go test`: no record there names an agent, so the caller
+// is the user or a harness corex has no record of.
 func isolate(t *testing.T) string {
 	t.Helper()
 	home, err := filepath.EvalSymlinks(t.TempDir())
@@ -116,28 +118,6 @@ func isolate(t *testing.T) string {
 	// Crews come from the working directory's parents: not the host's.
 	t.Chdir(t.TempDir())
 	return home
-}
-
-// asTheUser admits the test's commands past the human guard (GuardHuman)
-// for the test's length, as a shell the user runs: `go test` itself may run
-// under an agent harness, whose process the guard refuses, and the test is
-// about what the command does, not who runs it (TestHumanGate is).
-func asTheUser(t *testing.T) {
-	t.Helper()
-	r := registry()
-	gate := r.HumanGate
-	r.HumanGate = func(func(string) string) error { return nil }
-	t.Cleanup(func() { r.HumanGate = gate })
-}
-
-// asAProducer passes the producer gate (hub notify) as an outside producer
-// would, whatever agent runs the test.
-func asAProducer(t *testing.T) {
-	t.Helper()
-	r := registry()
-	gate := r.ProducerGate
-	r.ProducerGate = func(func(string) string) error { return nil }
-	t.Cleanup(func() { r.ProducerGate = gate })
 }
 
 // stubTools points rex and amq at a script that fails every call, so a

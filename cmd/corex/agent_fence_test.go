@@ -14,9 +14,8 @@ import (
 )
 
 // End-to-end verification of the environment-independent per-UID agent process
-// registry: a binary built with its own build-time FenceRoot refuses HumanGate,
-// OperatorGate, and ApproverGate when descending from a live registered agent
-// process, even under `env -i` with COREX_HOME, HOME, and XDG_CONFIG_HOME
+// registry: a binary built with its own build-time FenceRoot refuses
+// every guarded command descending from a live registered agent process, even under `env -i` with COREX_HOME, HOME, and XDG_CONFIG_HOME
 // redirected to empty directories, and does not write config.toml.
 func TestAgentProcessFence(t *testing.T) {
 	if testing.Short() {
@@ -60,22 +59,11 @@ func TestAgentProcessFence(t *testing.T) {
 		"COREX_HOME=" + emptyCorexHome,
 	}
 	if out, err := control.CombinedOutput(); err != nil {
-		// Under an agent harness in the host environment, control may be refused by harnessProcess;
-		// only assert it is not refused by our empty agent registry.
-		var env struct {
-			Error *struct {
-				Message string `json:"message"`
-			} `json:"error"`
-		}
-		_ = json.Unmarshal(out, &env)
-		if env.Error != nil && strings.Contains(env.Error.Message, "claude-99") {
-			t.Fatalf("unexpected agent fence refusal before registration: %s", out)
-		}
+		t.Fatalf("refused before any registration: %v %s", err, out)
 	}
 
 	// Run a child shell whose PID we register in the per-UID agent registry with
-	// its real start time, then invoke HumanGate, OperatorGate, and ApproverGate
-	// commands with env -i and empty COREX_HOME.
+	// its real start time, then run a change, a read, and an approval with env -i and empty COREX_HOME.
 	results := filepath.Join(scratch, "results")
 	probe := filepath.Join(scratch, "probe.sh")
 	script := `#!/bin/sh
@@ -93,8 +81,8 @@ run() {
   echo "$label exit=$rc $out" >> "` + results + `"
 }
 
-run human "` + bin + `" hub add "` + markerHub + `" --json
-run operator "` + bin + `" epic amend list --hub "` + fakeHome + `" --json
+run change "` + bin + `" hub add "` + markerHub + `" --json
+run read "` + bin + `" epic amend list --hub "` + fakeHome + `" --json
 run approver "` + bin + `" epic amend approve am-1 --expected-sha256 ` + strings.Repeat("a", 64) + ` --json
 `
 	if err := os.WriteFile(probe, []byte(script), 0o700); err != nil {
@@ -113,64 +101,57 @@ run approver "` + bin + `" epic amend approve am-1 --expected-sha256 ` + strings
 		t.Fatalf("expected 3 results, got:\n%s", b)
 	}
 	for _, l := range lines {
-		if !strings.Contains(l, "exit=6") || !strings.Contains(l, `"code":"guard_denied"`) {
+		if !strings.Contains(l, "exit=6") || !strings.Contains(l, `"reason":"`+app.GuardOperatorOnly+`"`) {
 			t.Errorf("gate did not refuse with exit 6 guard_denied: %s", l)
 		}
 	}
-	if !strings.Contains(lines[0], `"reason":"`+app.GuardHumanOnly+`"`) {
-		t.Errorf("human gate reason: %s", lines[0])
-	}
 	if _, err := os.Stat(filepath.Join(fakeXDG, "corex", "config.toml")); !os.IsNotExist(err) {
-		t.Errorf("config.toml was written despite HumanGate refusal: %v", err)
+		t.Errorf("config.toml was written despite the refusal: %v", err)
 	}
+}
 
-	// Unrecorded Node.js-hosted harness (`node .../pi`) must be refused by
-	// HumanGate via /proc/<pid>/cmdline inspection, while a non-harness node
-	// script (`node .../bridge.js`) is still allowed.
-	if nodeBin, err := exec.LookPath("node"); err == nil {
-		runNode := func(scriptName string, extraArgs ...string) (int, string) {
-			t.Helper()
-			jsPath := filepath.Join(scratch, scriptName)
-			js := `const { spawnSync } = require("child_process");
-const r = spawnSync(` + strconv.Quote(bin) + `, ` + mustJSON(extraArgs) + `, {
-  env: {
-    PATH: process.env.PATH,
-    HOME: ` + strconv.Quote(fakeHome) + `,
-    XDG_CONFIG_HOME: ` + strconv.Quote(fakeXDG) + `,
-    COREX_HOME: ` + strconv.Quote(emptyCorexHome) + `,
-  },
+// A harness a script runtime hosts (`node …/pi`), which corex has no record
+// of, is found by its argv in the real process table: it is an agent of the
+// user's, whose settings it may change, and approves nothing.
+func TestNodeHostedHarnessApprovesNothing(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds the adapter")
+	}
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("no node")
+	}
+	scratch, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(scratch, "adapter")
+	if out, err := exec.Command("go", "build", "-ldflags", "-X github.com/loaful/corex/internal/app.FenceRoot="+filepath.Join(scratch, "fence"), "-o", bin, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	tool := filepath.Join(scratch, "tool")
+	if err := os.WriteFile(tool, []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	pi := filepath.Join(scratch, "pi")
+	js := `const { spawnSync } = require("child_process");
+const r = spawnSync(` + strconv.Quote(bin) + `, process.argv.slice(2), {
+  env: ` + mustJSON(map[string]string{"PATH": "/usr/bin:/bin", "HOME": scratch, "XDG_CONFIG_HOME": filepath.Join(scratch, "xdg"), "COREX_HOME": filepath.Join(scratch, "state"), "COREX_REX": tool, "COREX_AMQ": tool}) + `,
   encoding: "utf8",
 });
-process.stdout.write(r.stdout || "");
-process.stderr.write(r.stderr || "");
+process.stdout.write((r.stdout || "") + (r.stderr || ""));
 process.exit(r.status === null ? 1 : r.status);
 `
-			if err := os.WriteFile(jsPath, []byte(js), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			c := exec.Command(nodeBin, jsPath)
-			out, err := c.CombinedOutput()
-			code := 0
-			if err != nil {
-				if ee, ok := err.(*exec.ExitError); ok {
-					code = ee.ExitCode()
-				} else {
-					t.Fatalf("node %s: %v", scriptName, err)
-				}
-			}
-			return code, string(out)
-		}
-		code, out := runNode("pi", "hub", "add", markerHub, "--json")
-		if code != 6 || !strings.Contains(out, `"code":"guard_denied"`) || !strings.Contains(out, `"reason":"`+app.GuardHumanOnly+`"`) {
-			t.Errorf("unrecorded node pi was not refused: exit=%d out=%s", code, out)
-		}
-		if _, err := os.Stat(filepath.Join(fakeXDG, "corex", "config.toml")); !os.IsNotExist(err) {
-			t.Errorf("config.toml was written under node pi: %v", err)
-		}
-		code, out = runNode("bridge.js", "hub", "add", markerHub, "--dry-run", "--json")
-		if code != 0 {
-			t.Errorf("plain node bridge.js was refused: exit=%d out=%s", code, out)
-		}
+	if err := os.WriteFile(pi, []byte(js), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command(node, pi, "hub", "add", scratch, "--dry-run", "--json").CombinedOutput(); err != nil {
+		t.Errorf("node pi changing a setting: %v %s", err, out)
+	}
+	cmd := exec.Command(node, pi, "epic", "amend", "approve", "am-1", "--expected-sha256", strings.Repeat("a", 64), "--hub", scratch, "--json")
+	out, err := cmd.CombinedOutput()
+	if err == nil || cmd.ProcessState.ExitCode() != 6 || !strings.Contains(string(out), `"reason":"`+app.GuardOperatorOnly+`"`) {
+		t.Errorf("node pi approving: %v %s", err, out)
 	}
 }
 

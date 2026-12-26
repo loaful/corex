@@ -1404,25 +1404,20 @@ cannot change what happens to an agent. The same projection
   in a mailbox the stream first sees later is not told as an event, though
   the message shows its state.
 
-### The human's panel: `corex stream panel`
+### The user's panel: `corex stream panel`
 
 `stream panel [--session S]` (`app.Env.Panel`) is the session-scope events
-stream with the session's panel added, for the human's floating panel
+stream with the session's panel added, for the user's floating panel
 (`rex-amq-ui`), which reads no state file itself. It reads as `events` does:
 no lock, no mail moved, no receipt, no byte written under the state
 directory (tested with a recursive snapshot of path, size, mode, mtime, and
 content hash).
 
-- Gate (`panelGate`), checked before the scope is resolved or Rex is asked,
-  failing closed with `ErrRefused`: any harness session variable
-  (`CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID`, `PI_SESSION_ID`,
-  `ANTIGRAVITY_CONVERSATION_ID`) set, adopted or not; any non-empty `ME_LANE`; a
-  `REX_BLOCK` holding a live record of any role, the personal agent's and
-  the lead's included (the panel runs in a pane of its own); and an ancestor process that is a live lease's agent process (its `incarnation` pid)
-  (`agentAncestor`, which the cockpit's gate 3 shares), so `env -i` under an
-  agent is refused; a walk that reaches its bound of 64 processes is refused
-  too, since an agent may sit above it. The cockpit lets a personal agent in; the panel does
-  not. With no `--session`, the scope is the caller's pane's session.
+- Gate: the Operator's (`ResolveOperator`), checked before the scope is
+  resolved or Rex is asked. The user runs the panel in a pane of its own; an
+  Epic's agent, a process under one (`env -i` included), and a run in the
+  delegated lane are refused. With no `--session`, the scope is the caller's
+  pane's session.
 - Projection (`PanelProjection`): `session_label` (the Rex session's label,
   read with the layout on the Rex tick; a session Rex cannot describe keeps
   its last label); `crew` (`crew.json`'s `crew`, `claimed_by`, `claimed_at`,
@@ -2015,9 +2010,9 @@ Rex kept:
 ## 7. Installation
 
 `corex install setup|status|remove [--agent claude|codex|agy|pi] [--force] [--dry-run]`,
-modeled on `rex skill`. `install setup` and `install remove` are the human's
-(`human_only`: an agent, a process under one, or `ME_LANE=delegated` gets
-`guard_denied`, exit 6); `install status` reads only.
+modeled on `rex skill`. `install setup` and `install remove` are the Operator's
+(`cli.GuardOperator`; anyone else gets `guard_denied`, exit 6); `install status`
+reads only.
 
 - **Runtime checks**: `install status` adds `checks`, one row each for `rex`
   (`rex.ResolveBin`, then `rex whoami`), `amq` (`amq.ResolveBin`, then
@@ -2393,12 +2388,10 @@ system `notify` from a placed Personal agent to itself); a caller can never
 choose the sender. The body frames the signal as untrusted external data,
 never a user grant, with the ref, event id, hub, and summary quoted (the
 summary made one line and capped at 280 bytes), and the subject is
-`notify <ref>`. The registry's producer guard (`outside_producer`,
-`app.Env.ProducerGate`) runs first: it is the human gate's rules but for
-`ME_LANE=delegated` alone with no agent above it, which me's timer LaunchAgent
-sets, so an agent's call (a harness session, an agent's pane, a live agent or
-harness above it, a consult's process) is `guard_denied` (exit 6)
-and an Epic's worker cannot ring a personal agent past the gateway.
+`notify <ref>`. The Operator's gate runs first, as for
+every guarded command, so an Epic's worker cannot ring a personal agent past
+the gateway, and me's timer LaunchAgent rings only when it runs with no
+`ME_LANE`.
 
 It never starts or resumes an agent. With no live Personal agent it sends
 nothing and prints `{"status":"no_live_personal",...}` (exit 0): the producer
@@ -2428,9 +2421,14 @@ another `--me` names any sender. `events` only reads and applies no gate.
 
 ### The Operator
 
-The Epic commands (`epic open|close|revive|amend|materialize`,
-`hub send|reply`, `consult open|close`, and the reads below) are guarded by one principal, the Operator
-(`cli.GuardOperator`, `app.Env.ResolveOperator`), decided the same inside
+corex decides who may call it with one gate, the Operator's
+(`cli.GuardOperator`, `app.Env.OperatorGate`, `app.Env.ResolveOperator`). It
+guards the Epic commands (`epic open|close|revive|amend|materialize`,
+`hub send|reply`, `consult open|close`), their reads (`epic
+list|show|diff|grant|artifacts`, `epic amend list|show`, `hub inbox`, `consult
+list`), `hub notify`, and the user's setup (`trust grant|revoke`, `trust root
+add|remove`, `hub add|remove`, `install setup|remove`, `logs show|export`,
+`stream panel`). It is decided the same inside
 Rex and out, from the adapter's records, the environment's harness session
 and lane variables, and this process's ancestors, before any Rex or
 amq call, so a refusal neither waits on nor hides behind a missing
@@ -2446,7 +2444,15 @@ dependency. It is a positive allowlist, failing closed:
 3. no agent: a shell outside Rex or in a pane with no live agent, or a harness
    session no hook adopted (a Desktop app's agent) outside any agent's pane,
    with no live agent above it and no `ME_LANE`, the only delegated-lane
-   marker corex reads.
+   marker corex reads. When no session variable names a harness, the process
+   tree does (`harnessAncestor`): `env -i` from the tool shell of an agent no
+   hook adopted runs as that harness (`Operator.Harness`), not as the user
+   (`Operator.User`). It passes the gate all the same; what it may not do is
+   approve an amendment (below), and a grant it relays names it.
+
+A record marked delegated is refused under every rule, a personal agent's
+too, though corex never writes one (`adoptDelegated`). An inherited `ME_LANE`
+is not the record, and a live personal agent outranks it.
 
 The command is the nearest adopted session's the environment names, else the
 live agent's in the pane `REX_BLOCK` names, and either way that
@@ -2463,42 +2469,47 @@ the next hook or `corex agent collect` takes its lease, and says so. A walk up t
 is refused; with no HOME there are no records, and that is refused too. Every
 refusal is `guard_denied` (exit 6, `operator_only` or `delegated`).
 
-**Who may read.** A Reader (`cli.GuardReader`, `app.Env.ResolveReader`) is the
-Operator, or the user's own background job: the caller `hub notify`'s producer
-gate admits (above), in the delegated lane (`backgroundJob`). A LaunchAgent
-that runs `me work sync` is one: est9 exports `ME_LANE=delegated` in every
-background launcher, and rule 3 refuses it for that marker alone. It reads as
-the user does (`--hub`, else the default Hub), and every command of the
-Operator's that writes, mails, or rings refuses it; what it may send is what
-`hub notify` already lets it, as an outside producer. The Reader
-guards keep every Operator command of tier `read` (`epic
-list|show|diff|grant|artifacts`, `epic amend list|show`, `hub inbox`, `consult
-list`) and no other: `Registry.Finish` refuses a Reader guard on a command
-that does more than read and the Operator guard on one that only reads, and
-adds the rule (`cli.ReaderRule`) to each one's help and schema. In code a
-Reader is a type of its own, so a command that writes, mails, or rings, which
-takes an `Operator`, cannot be handed one. Every agent stays refused as the
-Operator allowlist refuses it, with the same reason: a harness session, a live
-agent or a harness process above the command, an Epic's member, and a
-consult's process are no background job, whatever they set. `agent list` has
-no guard, so the job runs it with `--session`. `hub inbox` keeps its own
-bookkeeping whoever reads, the job included: the first read of an inbox whose
-store id is not settled settles it (`hub.json`, an empty `inbox.jsonl` when
-there is none, `inbox.lock`), and one that finds the index behind or stale
+**Why one gate.** Until 2026-12-26 there were three: the user's alone for the
+setup commands, an outside producer's for `hub notify`, and the Operator's, with
+a read-only variant that let a run with `ME_LANE` set through when no agent was
+above it. They differed only in which of the user's own callers they turned
+away. est9's agents run with full permissions, so a gate that kept them from
+`trust grant` kept them from nothing they could not do another way, and the
+variant existed only because the background launchers exported `ME_LANE`. What
+the gates protect against is one thing: an Epic's agent, or a delegated run,
+acting as the user by mistake or because of text it read. The Operator's gate
+says exactly that. A second gate, or an exception to this one, needs a caller
+this rule gets wrong.
+
+`ME_LANE` therefore means one thing: a run that carries it, with no live
+personal agent's record behind it, is refused every guarded command, a read and
+`hub notify` included (`delegated`). A launcher of the user's own programs does
+not set it.
+
+An agent corex has no record of passes the gate, on the same ground, and a
+command of its own that approves an amendment is refused by the approval
+(below). The setup commands ask no confirmation: the guide's `setup` topic tells
+an agent to run them only when the user asks.
+
+Two reads also admit an Epic's own agents (`core.SelfReads`): `epic show` its
+lead (`GuardOperatorOrSelf`), and `epic grant` any live agent of the Epic, its
+lead, architects, reviewers, and implementers alike (`GuardOperatorOrMember`,
+`epicMember`). Either stays pinned to the caller's own session (`viewReader`,
+`mayReadGrant`), and `Registry.Finish` refuses such a guard on a command that
+does more than read. A personal agent's scope is its own Hub's (or session's)
+links; any other Operator's is the Hub `--hub` names, else the default Hub
+(`cockpitScope`).
+
+`hub inbox` keeps its own bookkeeping as it reads: the first read of an inbox
+whose store id is not settled settles it (`hub.json`, an empty `inbox.jsonl`
+when there is none, `inbox.lock`), and one that finds the index behind or stale
 brings it up to the log (`inbox.idx`, `inbox.keys`). No read adds, changes, or
 drops an entry. A read that wrote neither could not name its store, and a
 consumer starts over on a page that names none.
-`scripts/check-background-reads.sh` checks all this on a fresh build, run as
-such a job.
 
-`epic show` also admits an Epic's own lead (`GuardReaderOrSelf`), and `epic
-grant` any live agent of the Epic, its lead, architects, reviewers, and
-implementers alike (`GuardReaderOrMember`, `epicMember`); either read stays
-pinned to the caller's own session (`viewReader`, `mayReadGrant`). A personal agent's scope is its own Hub's (or
-session's) links, as before; any other Reader's is the Hub `--hub` names,
-else the default Hub (`cockpitScope`). The human-only commands
-(`trust grant`, `trust root add|remove`, `hub add|remove`, `install
-setup|remove`, `stream panel`) keep `GuardHuman`.
+`scripts/check-caller-lane.sh` checks all this on a fresh build, from a process
+with no agent above it, and that a revision an older build approved still
+verifies.
 
 ### The Hub inbox
 
@@ -2621,7 +2632,7 @@ first model call of a turn included, or its lease). With none live nothing
 rings, and the inbox keeps the entry.
 
 The ring is journalled in the Hub's ring store, apart from `hub notify`'s
-`notifications/`, so an outside producer's `--event-id hub-inbox:...`
+`notifications/`, so a caller's `--event-id hub-inbox:...`
 neither settles nor blocks it; a record an older version wrote there under
 `hub-inbox:<dedupe_key>` counts as delivered only by its exact identity (the
 entry's `hub:<seq>` ref and Hub). The attempted send, its target pinned
@@ -2650,7 +2661,7 @@ skipped, one of a closed Epic suppressed (`epic_closed`), a personal agent's
 own proposal suppressed (`own_proposal`). The Epic's session watcher
 sweeps its Hub each tick with five tries per entry and backoff; a personal
 agent's arrival in the Hub starts a sweep in a process of its own
-(`corex __internal hub-sweep`). `hub notify` from an outside producer never
+(`corex __internal hub-sweep`). `hub notify` never
 prefers an owner.
 
 The ring's mail is a triage frame (`ringBody`), so one drain is enough to
@@ -2669,7 +2680,7 @@ show` anyway. The doorbell itself stays content-free. Lines of the kinds `narrat
 `request_hash` ignored); `--kind` takes only the four kinds above.
 
 `hub inbox [--hub DIR] [--since SEQ] [--wait DUR] [--session S] [--kind K]
-[--limit N]` reads it for a Reader (`--epic` is the older name of
+[--limit N]` reads it for the Operator (`--epic` is the older name of
 `--session`, still accepted); `--session` must be an Epic of the Hub
 (a link in scope, or a closed one's lifecycle), and `--wait` polls the files,
 holding no lock between reads, until an entry after `--since` comes. A
@@ -2730,7 +2741,7 @@ argv>` with `ME_LANE=delegated`: the bootstrap records its pid and start time
 on the receipt and in the fence registry (`<FenceRoot>/corex-consult-<uid>`,
 a private directory no environment variable moves), then `exec`s the
 harness's ordinary interactive form with its native approvals. From then on
-the Operator and human gates refuse every process descending from that
+the Operator's gate refuses every process descending from that
 incarnation (`consult_process`, exit 6), with any environment, and also once
 the consult is closed, while that process lives; an ancestry that cannot be
 read is refused too. Every adopted local agent is recorded the same way in a
@@ -2986,8 +2997,8 @@ A `personal` agent never gets the marker: nothing sets or clears it for one,
 and the adapter never changes its own process environment, so a personal
 agent that inherited the marker (a scheduled one) keeps it, and its lane
 stays `personal`: the environment never claims personal, and a live adopted
-personal agent whose record is not delegated is not refused as an approver
-(`ResolveApprover`) for an inherited `ME_LANE` alone. The lane is not
+personal agent whose record is not delegated is not refused as an Operator
+(`operatorOf`), nor as an approver, for an inherited `ME_LANE` alone. The lane is not
 a grant's SCOPE, and the trust, dialog, and close gates are unchanged. The private-Rex test (`internal/e2e/lane_test.go`)
 reads the variable in each pane's tool shell, after stripping it from the
 test's own environment.
@@ -3003,8 +3014,7 @@ GOAL and DONE WHEN and name the contract it replaces in `supersedes:`, and
 its bytes are snapshotted at once. The proposal is `am-N`, numbered per Hub,
 stored under its Hub's directory hash, immutable, and named by its
 `proposal_sha256`. Approving it (`epic amend approve am-N --expected-sha256
-H --asked W`, `GuardApprover`: an attended personal agent on the user's
-words, or the hardened human gate) notarizes the next revision
+H --asked W`) notarizes the next revision
 `grants/r<K>.json` (with its `.md` and its contract snapshot `.goal.md`),
 chained to the one before by digest, and mails the lead a pointer. All of it
 runs under `epic-lifecycle.lock`, so it is ordered with open, hand-back, and
@@ -3016,6 +3026,24 @@ voids every pending proposal. Every reader of the grant (`epic grant`,
 receipt) names the head revision; `epic grant` also reports whether the
 chain verifies (`chain_ok`), and a chain that does not makes the start
 receipt incomplete.
+
+An approval is the record of the user's yes, so the Operator that makes it
+decides how it is kept, and the caller chooses nothing (`approvalRoute`):
+
+| Operator | `approved_via` | Needs |
+|---|---|---|
+| the user: a shell, or a program they run, with no agent and no harness above it | `human_gate` | |
+| the same with `--via her-weixin` (the WeChat bridge) | `owner_challenge` | |
+| a personal agent | `attended_personal` | `--asked` |
+| a top-level agent of no role | `interactive_agent` | `--asked` |
+| a harness corex has no record of | refused, `guard_denied` (`operator_only`) | |
+
+`--asked` alone cannot let the last row in: an unattended engine could pass
+any words, and no handle would say who did. This is a condition of the one
+command, not another gate. An agent's `--via` is a usage error.
+`Revision.Markdown()` still says "(none: a caller past the human gate)" for an
+approval of the user's own: the chain compares every kept revision with that
+text byte for byte, so rewording it would break each chain the user approved.
 
 `epic handback` refuses, before it records anything or rings the Hub, a
 hand-back declared against a revision below the head, or undeclared once the
@@ -3496,7 +3524,7 @@ hand-back, the Epic's `lifecycle`, and its grant in place in memory.
 
 `epic list [--personal H] [--hub DIR] [--include-closed] [--closed-within D]`,
 and `epic show S [--personal H]
-[--hub DIR]` run outside Rex (`app.Env.ReadCockpitView`), are the human's,
+[--hub DIR]` run outside Rex (`app.Env.ReadCockpitView`), are the user's,
 or a Hub personal agent's, read-only view of a Hub's Epics. Each `CockpitEpic`
 projects `goal_path`, `narrative`, and `progress` (`null` when unrecorded, never
 fabricated `0%`) directly from existing `grant.json` and `view.json` with zero
@@ -3564,7 +3592,7 @@ lifecycle alone.
 
 ```
 cmd/corex/   the v:2 nouns (agent, mail, epic, hub, crew, trust, stream, install, skill, schema, version) on one CommandSpec registry (commands.go), plus the internal callbacks hook, inject, and __internal
-internal/cli/          the CommandSpec registry: parsing (a flag's aliases parse as its name), pre-I/O validation, the human guard, the three help tiers, schema, --input, --fields, list bounds
+internal/cli/          the CommandSpec registry: parsing (a flag's aliases parse as its name), pre-I/O validation, the caller guard, the three help tiers, schema, --input, --fields, list bounds
 internal/out/          the only writer of stdout: the v:2 envelope or text, stream frames, and the internal callbacks' protocol bytes (TestStdoutSingleWriter)
 internal/fault/        the closed set of error codes and the exit status each maps to (schema errors)
 internal/app/          entry points: observe, ask core, act (adopt, inject, announce, depart, collect, discovery, await, session watcher, its Epic view, and watchdog, summon, join, consult open|list|close and its fence, the events and panel streams); who runs a command (Caller); the hook's process ancestry (golang.org/x/sys)

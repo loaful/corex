@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/loaful/corex/internal/core"
-	"github.com/loaful/corex/internal/fault"
 	"github.com/loaful/corex/internal/store"
 )
 
@@ -24,7 +23,7 @@ func TestHarnessProcessRuntimeArgv(t *testing.T) {
 		FenceDir: filepath.Join(t.TempDir(), "consult"),
 	}
 
-	refused := []struct {
+	harnesses := []struct {
 		name string
 		proc proc
 		want core.Kind
@@ -42,8 +41,8 @@ func TestHarnessProcessRuntimeArgv(t *testing.T) {
 		{"node pi bundle", proc{PID: fakePID + 7004, Name: "node", Args: []string{"node", "/opt/homebrew/lib/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"}}, core.Pi},
 		{"npx codex pinned", proc{PID: fakePID + 7004, Name: "npx", Args: []string{"npx", "@openai/codex@0.200.0", "exec"}}, core.Codex},
 	}
-	for _, tc := range refused {
-		t.Run("refuse/"+tc.name, func(t *testing.T) {
+	for _, tc := range harnesses {
+		t.Run("harness/"+tc.name, func(t *testing.T) {
 			if got, ok := harnessKind(tc.proc); !ok || got != tc.want {
 				t.Fatalf("harnessKind(%+v) = %q, %v; want %q, true", tc.proc, got, ok, tc.want)
 			}
@@ -51,13 +50,13 @@ func TestHarnessProcessRuntimeArgv(t *testing.T) {
 			e.Ancestors = func() ([]proc, error) {
 				return []proc{{PID: fakePID + 7001, Name: "corex"}, {PID: fakePID + 7002, Name: "sh"}, tc.proc}, nil
 			}
-			if code, reason := faultOf(e.HumanGate(func(string) string { return "" })); code != fault.GuardDenied || reason != GuardHumanOnly {
-				t.Errorf("HumanGate under %s: got %s/%s, want guard_denied/%s", tc.name, code, reason, GuardHumanOnly)
+			if op, err := e.ResolveOperator(func(string) string { return "" }); err != nil || op.User() || op.Harness != tc.want {
+				t.Errorf("under %s: %+v %v, want the harness %s, not the user", tc.name, op, err, tc.want)
 			}
 		})
 	}
 
-	allowed := []struct {
+	programs := []struct {
 		name string
 		proc proc
 	}{
@@ -71,8 +70,8 @@ func TestHarnessProcessRuntimeArgv(t *testing.T) {
 		{"node script inside the harness package", proc{PID: fakePID + 7010, Name: "node", Args: []string{"node", "/usr/local/lib/node_modules/@anthropic-ai/claude-code/scripts/postinstall.js"}}},
 		{"npx another package", proc{PID: fakePID + 7010, Name: "npx", Args: []string{"npx", "-y", "claude-code-router"}}},
 	}
-	for _, tc := range allowed {
-		t.Run("allow/"+tc.name, func(t *testing.T) {
+	for _, tc := range programs {
+		t.Run("user/"+tc.name, func(t *testing.T) {
 			if harnessProcess(tc.proc) {
 				t.Fatalf("harnessProcess(%+v) = true, want false", tc.proc)
 			}
@@ -80,8 +79,8 @@ func TestHarnessProcessRuntimeArgv(t *testing.T) {
 			e.Ancestors = func() ([]proc, error) {
 				return []proc{{PID: fakePID + 7001, Name: "corex"}, tc.proc}, nil
 			}
-			if err := e.HumanGate(func(string) string { return "" }); err != nil {
-				t.Errorf("HumanGate under %s: %v", tc.name, err)
+			if op, err := e.ResolveOperator(func(string) string { return "" }); err != nil || !op.User() {
+				t.Errorf("under %s: %+v %v, want the user", tc.name, op, err)
 			}
 		})
 	}

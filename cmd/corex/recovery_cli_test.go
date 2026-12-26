@@ -34,7 +34,6 @@ func TestEpicRevivePartialStartThroughTheCLI(t *testing.T) {
 	bin := realAmq(t)
 	home := isolate(t)
 	stubTools(t)
-	asTheUser(t)
 	const server, sess = "unix:///t.sock", "session:01a1eac4-f222-7d79-9291-9a8a86d39ec3"
 	hub := filepath.Join(home, "the hub")
 	if err := os.MkdirAll(hub, 0o700); err != nil {
@@ -118,7 +117,6 @@ func TestSummonNotAdoptedThroughTheCLI(t *testing.T) {
 	bin := realAmq(t)
 	home := isolate(t)
 	stubTools(t)
-	asTheUser(t)
 	t.Setenv("COREX_AMQ", bin)
 	const server = "unix:///t.sock"
 	pid := strconv.Itoa(os.Getpid())
@@ -150,9 +148,12 @@ func TestSummonNotAdoptedThroughTheCLI(t *testing.T) {
 	if b, _ := os.ReadFile(calls); strings.Contains(string(b), "new_window") {
 		t.Fatalf("an untrusted repo was launched:\n%s", b)
 	}
+	// The user grants it, from no agent's pane.
+	runInPane(t, s, "")
 	if code, env := machine(t, "trust", "grant", repo); code != 0 {
 		t.Fatalf("trust grant: %d %+v", code, env.Error)
 	}
+	runInPane(t, s, "block:me")
 	code, env := machine(t, summon...)
 	if code != 7 || env.Error == nil || env.Error.Code != "not_adopted" || env.Error.Details["startup"] != "timeout" || env.Error.Hint == "" {
 		b, _ := os.ReadFile(calls)

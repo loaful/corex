@@ -75,7 +75,13 @@ func receipt(t *testing.T, root, consumer, id, sender string, at time.Time) {
 		t.Fatal(err)
 	}
 	b, _ := json.Marshal(map[string]any{"schema": 1, "msg_id": id, "thread": "p2p/x", "sender": sender, "consumer": consumer, "stage": "drained", "emitted_at": at})
-	if err := os.WriteFile(filepath.Join(dir, id+"__"+consumer+"__drained.json"), b, 0o600); err != nil {
+	// Whole or not there: a stream reads each receipt once, so it would never
+	// tell one it read half written.
+	tmp := filepath.Join(t.TempDir(), "receipt")
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, filepath.Join(dir, id+"__"+consumer+"__drained.json")); err != nil {
 		t.Fatal(err)
 	}
 }

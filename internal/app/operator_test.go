@@ -49,6 +49,7 @@ func TestResolveOperatorAllowlist(t *testing.T) {
 		seed{Handle: "claude-12", Kind: core.Claude, Role: core.PersonalRole, BlockID: "block:otherhub", SessionID: "session:hub4", AgentPID: 712, AgentSessionID: "s-otherhub"},
 		seed{Handle: "claude-13", Kind: core.Claude, Role: core.PersonalRole, BlockID: "block:samehub", SessionID: "session:hub5", AgentPID: 713, AgentSessionID: "s-samehub"},
 		seed{Handle: "claude-14", Kind: core.Claude, Role: core.PersonalRole, BlockID: "block:exited", SessionID: "session:hub", AgentPID: exitedPID, AgentSessionID: "s-exited"},
+		seed{Handle: "claude-15", Kind: core.Claude, Role: core.PersonalRole, BlockID: "block:personal-delegated", SessionID: "session:hub6", AgentPID: 715, Delegated: true},
 		seed{Handle: "claude-11", Kind: core.Claude, Role: core.PersonalRole, BlockID: "block:nopid", SessionID: "session:hub3", AgentSessionID: "s-nopid"},
 	)
 	if err := e.Store.PutSessionCrew("session:crew", store.SessionCrew{Crew: "pair"}); err != nil {
@@ -80,6 +81,14 @@ func TestResolveOperatorAllowlist(t *testing.T) {
 		{"the personal agent's own tool shell", map[string]string{"CLAUDE_CODE_SESSION_ID": "s-personal"}, []proc{{PID: fakePID + 9001}, {PID: fakePID + 9003, Name: "zsh"}, {PID: 701, Name: "claude"}}, "claude-01"},
 		{"a codex binary under the launcher its lease names", map[string]string{"CODEX_THREAD_ID": "s-alone"}, []proc{{PID: fakePID + 9001}, {PID: fakePID + 9003, Name: "zsh"}, {PID: fakePID + 9002, Name: "codex"}, {PID: 702, Name: "node", Args: []string{"node", "/usr/local/bin/codex"}}}, "codex-02"},
 
+		// A harness no hook adopted, found above the command with no session
+		// variable to name it, runs the command: it is not the user.
+		{"a tool shell of an unrecorded agy (env -i)", nil, []proc{{PID: 9001, Name: "corex"}, {PID: 9002, Name: "sh"}, {PID: 9003, Name: "agy"}, {PID: 9004, Name: "node"}}, "agy"},
+		{"a tool shell of a codex a runtime hosts (env -i)", nil, []proc{{PID: 9001, Name: "corex"}, {PID: 9002, Name: "sh"}, {PID: 9003, Name: "node", Args: []string{"node", "/usr/local/bin/codex"}}}, "codex"},
+		{"a session variable over the harness above it", map[string]string{"CODEX_THREAD_ID": "desktop"}, []proc{{PID: 9001, Name: "corex"}, {PID: 9002, Name: "codex"}, {PID: 9003, Name: "claude"}}, "codex"},
+		{"a personal agent's own harness above its pane's shell", map[string]string{"REX_BLOCK": "block:personal"}, []proc{{PID: 9001, Name: "corex"}, {PID: 9002, Name: "zsh"}, {PID: 701, Name: "claude"}}, "claude-01"},
+		{"a program the user runs (the WeChat bridge)", nil, []proc{{PID: 9001, Name: "corex"}, {PID: 9002, Name: "node", Args: []string{"node", "/srv/her/bridge.js"}}}, "user"},
+
 		{"the user's shell with the retired AGY_UNATTENDED", map[string]string{"AGY_UNATTENDED": "yes"}, nil, "user"},
 		{"the user's shell with the retired OWL_DISPATCH_RUN_ID", map[string]string{"OWL_DISPATCH_RUN_ID": "r1"}, nil, "user"},
 		{"a Desktop agent with the retired OWL_DISPATCH_RUN", map[string]string{"CODEX_THREAD_ID": "desktop", "OWL_DISPATCH_RUN": "x"}, nil, "codex"},
@@ -89,6 +98,8 @@ func TestResolveOperatorAllowlist(t *testing.T) {
 		{"a Desktop agent in the delegated lane", map[string]string{"CODEX_THREAD_ID": "desktop", "ME_LANE": "delegated"}, nil, GuardDelegated},
 		{"a standalone agent with the lane marker", map[string]string{"REX_BLOCK": "block:alone", "ME_LANE": "delegated"}, nil, GuardDelegated},
 		{"a delegated agent of no role", map[string]string{"REX_BLOCK": "block:unattended"}, nil, GuardDelegated},
+		{"an unrecorded agy's tool shell in the delegated lane", map[string]string{"ME_LANE": "delegated"}, []proc{{PID: 9001, Name: "corex"}, {PID: 9002, Name: "agy"}}, GuardDelegated},
+		{"a personal agent recorded delegated", map[string]string{"REX_BLOCK": "block:personal-delegated"}, nil, GuardDelegated},
 		{"a worker's pane", map[string]string{"REX_BLOCK": "block:worker"}, nil, GuardOperatorOnly},
 		{"a summoned agent of no role", map[string]string{"REX_BLOCK": "block:summoned"}, nil, GuardOperatorOnly},
 		{"a launched agent of no role", map[string]string{"REX_BLOCK": "block:launched"}, nil, GuardOperatorOnly},
@@ -157,12 +168,23 @@ func TestOperatorGateAdmitsTheEpicsOwnLead(t *testing.T) {
 	for block, admitted := range map[string]bool{"block:lead": true, "block:worker": false} {
 		getenv := func(k string) string { return map[string]string{"REX_BLOCK": block}[k] }
 		e := asPane(e, block)
-		if err := e.OperatorGate(getenv); operatorReason(err) != GuardOperatorOnly {
+		if err := e.OperatorGate(getenv, core.NoSelfReads); operatorReason(err) != GuardOperatorOnly {
 			t.Errorf("%s as the Operator: %v", block, err)
 		}
-		err := e.ReaderGate(getenv, core.LeadSelfReads)
+		err := e.OperatorGate(getenv, core.LeadSelfReads)
 		if admitted && err != nil || !admitted && operatorReason(err) != GuardOperatorOnly {
 			t.Errorf("%s reading its own session: %v (admitted %v)", block, err, admitted)
 		}
+	}
+	// A walk up the process tree that stopped at its bound proves no one, the
+	// lead included.
+	deep := make([]proc, maxAncestors)
+	for i := range deep {
+		deep[i] = proc{PID: 10000 + i}
+	}
+	deep[1].PID = 702
+	e.Ancestors = func() ([]proc, error) { return deep, nil }
+	if err := e.OperatorGate(paneEnv("block:lead"), core.LeadSelfReads); operatorReason(err) != GuardOperatorOnly {
+		t.Errorf("the lead under a walk at its bound: %v", err)
 	}
 }

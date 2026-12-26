@@ -184,29 +184,17 @@ func caller(c *cli.Ctx) (app.Env, app.Location, error) {
 }
 
 // operator is the Operator running c (app.Env.ResolveOperator) with an Env
-// on the default Rex server. A caller that is none gets the guard's
-// refusal.
+// on the default Rex server. A caller that is none gets the guard's refusal,
+// which matches app.ErrRefused: one the registry admitted anyway is an Epic's
+// own agent (cli.GuardOperatorOrSelf, cli.GuardOperatorOrMember).
 func operator(c *cli.Ctx) (app.Env, app.Operator, error) {
-	return resolved(c, app.Env.ResolveOperator)
-}
-
-// reader is the Reader running c (app.Env.ResolveReader), as operator is
-// for a command that writes. The refusal matches app.ErrRefused: a caller
-// the registry admitted anyway is an Epic's own agent
-// (cli.GuardReaderOrSelf, cli.GuardReaderOrMember).
-func reader(c *cli.Ctx) (app.Env, app.Reader, error) {
-	return resolved(c, app.Env.ResolveReader)
-}
-
-func resolved[P any](c *cli.Ctx, resolve func(app.Env, func(string) string) (P, error)) (app.Env, P, error) {
 	env, err := app.NewEnv(c.Getenv("REX_SERVER"))
 	if err != nil {
-		var none P
-		return app.Env{}, none, err
+		return app.Env{}, app.Operator{}, err
 	}
 	env.Progress = c.Out.ProgressReporter()
-	p, err := resolve(env, c.Getenv)
-	return env, p, err
+	op, err := env.ResolveOperator(c.Getenv)
+	return env, op, err
 }
 
 // onServer is env pointed at server, the Rex server its caller's agent runs

@@ -60,7 +60,7 @@ func amendGoal(goal string, stdin io.Reader) ([]byte, string, error) {
 	return b, goal, nil
 }
 
-// epicAmendList lists a Hub's amendments for a Reader.
+// epicAmendList lists a Hub's amendments for the Operator.
 func epicAmendList(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	env, err := app.NewEnv(c.Getenv("REX_SERVER"))
 	if err != nil {
@@ -73,7 +73,7 @@ func epicAmendList(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	return cli.Result{Data: map[string]any{"items": items}, Human: amendsText(items)}, nil
 }
 
-// epicAmendShow shows one amendment with its diff for a Reader.
+// epicAmendShow shows one amendment with its diff for the Operator.
 func epicAmendShow(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	env, err := app.NewEnv(c.Getenv("REX_SERVER"))
 	if err != nil {

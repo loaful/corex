@@ -100,69 +100,41 @@ func TestCLIGuardDeniedLeadAmendApproveAndEpicShow(t *testing.T) {
 		}
 	})
 
-	t.Run("lead GuardHuman captures human_only and delegated (env -i) reasons", func(t *testing.T) {
-		s, _, hub := epicAttentionWorld(t, "claude-01")
-		marker := sentinel(t)
-		dir := t.TempDir()
-
-		// human_only via session var on GuardHuman command `trust grant`.
-		t.Setenv("CLAUDE_CODE_SESSION_ID", "cli-lead")
-		code, env := machine(t, "trust", "grant", dir)
-		if code != 6 || env.code() != "guard_denied" || env.Error.Details["reason"] != "human_only" || !strings.Contains(env.Error.Hint, "corex epic attention") {
-			t.Fatalf("human_only trust grant = exit %d %+v", code, env.Error)
-		}
-
-		// delegated via pure ancestry (no session var) + ME_LANE=delegated.
-		t.Setenv("CLAUDE_CODE_SESSION_ID", "")
-		t.Setenv("ME_LANE", "delegated")
-		code, env = machine(t, "trust", "grant", dir)
-		if code != 6 || env.code() != "guard_denied" || env.Error.Details["reason"] != "delegated" || !strings.Contains(env.Error.Hint, "corex epic attention") {
-			t.Fatalf("delegated trust grant = exit %d %+v", code, env.Error)
-		}
-
-		entries, err := s.HubInbox(hub)
-		if err != nil || len(entries) != 2 {
-			t.Fatalf("want 2 guard_denied rows (human_only + delegated), got %+v err=%v", entries, err)
-		}
-		if !strings.Contains(entries[0].Body, "human_only") || !strings.Contains(entries[1].Body, "delegated") {
-			t.Fatalf("unexpected bodies: [0]=%q [1]=%q", entries[0].Body, entries[1].Body)
-		}
-		for _, row := range entries {
-			if strings.Contains(row.Body, dir) {
-				t.Fatalf("guard_denied leaked directory arg %q: %s", dir, row.Body)
+	// Refused by its session variable, then (that unset) by its process tree
+	// alone in the delegated lane: one reason, so one row.
+	for name, args := range map[string][]string{
+		"trust grant": {"trust", "grant", "SECRET_DIR"},
+		"hub notify":  {"hub", "notify", "--ref", "inbox:1", "--event-id", "e-lead", "--summary", "SECRET_SUMMARY"},
+	} {
+		t.Run("lead "+name+" keeps one guard_denied row, ME_LANE=delegated notwithstanding", func(t *testing.T) {
+			s, _, hub := epicAttentionWorld(t, "claude-01")
+			marker := sentinel(t)
+			if name == "trust grant" {
+				t.Chdir(t.TempDir())
+				if err := os.Mkdir("SECRET_DIR", 0o700); err != nil {
+					t.Fatal(err)
+				}
 			}
-		}
-		if _, err := os.Stat(marker); err == nil {
-			t.Fatal("GuardHuman refusal touched COREX_REX or COREX_AMQ")
-		}
-	})
-
-	t.Run("lead GuardProducer hub notify keeps one guard_denied row, ME_LANE=delegated notwithstanding", func(t *testing.T) {
-		s, _, hub := epicAttentionWorld(t, "claude-01")
-		marker := sentinel(t)
-		t.Setenv("CLAUDE_CODE_SESSION_ID", "cli-lead")
-		code, env := machine(t, "hub", "notify", "--ref", "inbox:1", "--event-id", "e-lead", "--summary", "SECRET_SUMMARY")
-		if code != 6 || env.code() != "guard_denied" || env.Error.Details["reason"] != "human_only" || !strings.Contains(env.Error.Hint, "corex epic attention") {
-			t.Fatalf("lead hub notify = exit %d %+v", code, env.Error)
-		}
-		// Its session variable unset, the lead's process tree still refuses it.
-		t.Setenv("CLAUDE_CODE_SESSION_ID", "")
-		t.Setenv("ME_LANE", "delegated")
-		code, env = machine(t, "hub", "notify", "--ref", "inbox:1", "--event-id", "e-lead", "--summary", "SECRET_SUMMARY")
-		if code != 6 || env.code() != "guard_denied" || env.Error.Details["reason"] != "human_only" {
-			t.Fatalf("lead hub notify with ME_LANE=delegated = exit %d %+v", code, env.Error)
-		}
-		entries, err := s.HubInbox(hub)
-		if err != nil || len(entries) != 1 {
-			t.Fatalf("want 1 guard_denied row, got %+v err=%v", entries, err)
-		}
-		if row := entries[0]; row.Subject != "guard_denied" || !strings.Contains(row.Body, "`corex hub notify`") || strings.Contains(row.Body, "SECRET_SUMMARY") {
-			t.Fatalf("row = %+v", row)
-		}
-		if _, err := os.Stat(marker); err == nil {
-			t.Fatal("GuardProducer refusal touched COREX_REX or COREX_AMQ")
-		}
-	})
+			for _, env := range [][2]string{{"cli-lead", ""}, {"", "delegated"}} {
+				t.Setenv("CLAUDE_CODE_SESSION_ID", env[0])
+				t.Setenv("ME_LANE", env[1])
+				code, got := machine(t, args...)
+				if code != 6 || got.code() != "guard_denied" || got.Error.Details["reason"] != "operator_only" || !strings.Contains(got.Error.Hint, "corex epic attention") {
+					t.Fatalf("session %q, ME_LANE %q: exit %d %+v", env[0], env[1], code, got.Error)
+				}
+			}
+			entries, err := s.HubInbox(hub)
+			if err != nil || len(entries) != 1 {
+				t.Fatalf("want 1 guard_denied row, got %+v err=%v", entries, err)
+			}
+			if row := entries[0]; row.Subject != "guard_denied" || !strings.Contains(row.Body, "`corex "+name+"`") || !strings.Contains(row.Body, "operator_only") || strings.Contains(row.Body, "SECRET_") {
+				t.Fatalf("row = %+v", row)
+			}
+			if _, err := os.Stat(marker); err == nil {
+				t.Fatal("the refusal touched COREX_REX or COREX_AMQ")
+			}
+		})
+	}
 
 	t.Run("lead epic show and epic grant keep no guard_denied row", func(t *testing.T) {
 		s, session, hub := epicAttentionWorld(t, "claude-01")
@@ -184,7 +156,7 @@ func TestCLIGuardDeniedLeadAmendApproveAndEpicShow(t *testing.T) {
 		}
 	})
 
-	t.Run("member epic show exits 6 without duplicated hint and trust grant adds tell-lead hint", func(t *testing.T) {
+	t.Run("member epic show exits 6 and trust grant name the lead once in their hint", func(t *testing.T) {
 		s, session, hub := epicAttentionWorld(t, "codex-02")
 		if _, err := s.PutGrant(store.Grant{SessionID: session, RelayedBy: "claude-09", RelayedRole: "personal", Asked: "run goal"}); err != nil {
 			t.Fatal(err)
@@ -210,11 +182,11 @@ func TestCLIGuardDeniedLeadAmendApproveAndEpicShow(t *testing.T) {
 		}
 
 		code, hEnv := machine(t, "trust", "grant", t.TempDir())
-		if code != 6 || hEnv.code() != "guard_denied" || hEnv.Error.Details["reason"] != "human_only" {
+		if code != 6 || hEnv.code() != "guard_denied" || hEnv.Error.Details["reason"] != "operator_only" {
 			t.Fatalf("member trust grant = exit %d %+v", code, hEnv.Error)
 		}
-		if !strings.Contains(hEnv.Error.Hint, "tell your Epic's lead") {
-			t.Fatalf("member human_only hint lacks tell your Epic's lead: %q", hEnv.Error.Hint)
+		if !strings.Contains(hEnv.Error.Hint, "asks its lead instead") || strings.Contains(hEnv.Error.Hint, "tell your Epic's lead") {
+			t.Fatalf("member trust grant hint duplicated or missing lead pointer: %q", hEnv.Error.Hint)
 		}
 
 		// Only the refused change (trust grant) wakes the Hub; the refused
