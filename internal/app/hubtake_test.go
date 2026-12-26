@@ -229,9 +229,10 @@ func TestALiveOwnersEpicIsTakenOnlyByForce(t *testing.T) {
 		}
 		return n
 	}
-	for i, want := range []TakeResult{{Changed: true, TakenFrom: "claude-09", Told: true}, {}} {
+	yes := true
+	for i, want := range []TakeResult{{Changed: true, TakenFrom: "claude-09", Told: &yes}, {}} {
 		res, err := takeAs(t, e, "claude-05", TakeRequest{Session: key.SessionID, Force: true})
-		if err != nil || res.Changed != want.Changed || res.TakenFrom != want.TakenFrom || res.Told != want.Told {
+		if err != nil || res.Changed != want.Changed || res.TakenFrom != want.TakenFrom || (res.Told != nil && *res.Told) != (want.Told != nil) {
 			t.Fatalf("take %d: %+v %v", i, res, err)
 		}
 		if n := told(); n != 1 {

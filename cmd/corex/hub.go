@@ -164,7 +164,7 @@ func hubTake(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		return cli.Result{}, err
 	}
 	out := cli.Result{Data: res, Human: takenText(res)}
-	if res.TakenFrom != "" && !res.Told && !res.DryRun {
+	if res.Told != nil && !*res.Told {
 		out.Warnings = []string{fmt.Sprintf("%s was not told that you took the Epic: tell it with `corex mail send --to %s`", res.TakenFrom, res.TakenFrom)}
 	}
 	return out, nil

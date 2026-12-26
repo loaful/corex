@@ -280,7 +280,11 @@ func takenText(r app.TakeResult) func(io.Writer) error {
 		}
 		fmt.Fprintf(w, "%s %s %s  %s\n", cell(string(r.Owner), 40), verb, cell(r.SessionID, 64), cell(r.Name, 80))
 		if r.TakenFrom != "" {
-			fmt.Fprintf(w, "taken from: %s (told: %t)\n", cell(string(r.TakenFrom), 40), r.Told)
+			fmt.Fprintf(w, "taken from: %s, which is live", cell(string(r.TakenFrom), 40))
+			if r.Told != nil {
+				fmt.Fprintf(w, " (told: %t)", *r.Told)
+			}
+			fmt.Fprintln(w)
 		}
 		if c := r.Contract; c != nil {
 			fmt.Fprintf(w, "contract r%d: ", c.Revision)

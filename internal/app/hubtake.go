@@ -70,7 +70,8 @@ type TakeQuestion struct {
 }
 
 // TakeResult is the Epic as its new owner needs it. TakenFrom is the live
-// agent a forced take moved it from, and Told that corex mailed it so.
+// agent a forced take moved it from, and Told, given only then, whether corex
+// mailed it so.
 // Changed is false when the caller owned the Epic already.
 type TakeResult struct {
 	SessionID  string          `json:"session_id"`
@@ -79,7 +80,7 @@ type TakeResult struct {
 	Owner      core.Handle     `json:"owner"`
 	LastOwner  core.Handle     `json:"last_owner,omitempty"`
 	TakenFrom  core.Handle     `json:"taken_from,omitempty"`
-	Told       bool            `json:"told"`
+	Told       *bool           `json:"told,omitempty"`
 	Changed    bool            `json:"changed"`
 	HandBack   *store.HandBack `json:"hand_back"`
 	Contract   *TakeContract   `json:"contract"`
@@ -239,11 +240,12 @@ func (e Env) TakeEpic(ctx context.Context, getenv func(string) string, r TakeReq
 		return res, nil
 	}
 	if from != nil {
-		if err := e.tellTaken(ctx, *from, me, res); err != nil {
+		err := e.tellTaken(ctx, *from, me, res)
+		if err != nil {
 			fmt.Fprintf(Diagnostics, "tell %s that %s took %s over: %v\n", from.Handle, me.Handle, r.Session, err)
-		} else {
-			res.Told = true
 		}
+		told := err == nil
+		res.Told = &told
 	}
 	// What nobody heard rings the new owner.
 	e.startHubSweep(hub)
