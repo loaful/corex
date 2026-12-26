@@ -2412,7 +2412,10 @@ Mail the adapter sent in its reader's own name (the Operator's relay
 no other end, and a reply to it would land with its own author: it is refused
 (`permission_denied` / `mail_from_corex`) with the command that reaches the
 other side, `epic ask`, `epic attention`, or `epic handback` for a lead and
-`hub reply <seq>` for a personal agent.
+`hub reply <seq>` for a personal agent. So is a reminder that `--follow-up` or
+`--news-within` armed, with `mail reply --id <the message it is about>`, which
+reaches the agent whose answer is awaited (`remindsOf`): amq writes it itself, so
+it carries no token of the adapter's, as mail an agent sends itself does.
 Managed `mail send` and `mail reply` forward `--notify`,
 `--follow-up`, `--news-within`, and `--reminder-notify`, enforce AMQ's
 single-recipient constraint for reminders before sending and in `--dry-run`,
@@ -2795,7 +2798,8 @@ under `epic-lifecycle.lock`, so of two agents that take one Epic the second
 finds a live owner and is refused, as anyone is while the owner lives (exit 5,
 `owner_live`, `details.owner`). An owner counts as live by its record, once
 agents whose panes are gone are collected: one Rex cannot speak for is not
-taken from by accident. `--force` moves the Epic from a live owner, and corex
+taken from by accident. `--dry-run` asks Rex the same of the owner and collects
+nothing, so it says what the take would. `--force` moves the Epic from a live owner, and corex
 mails that agent who took it; when that mail fails the result says `told:
 false` and warns. An Epic a client program opened (`client_epic`: its user
 hears it there) and a closed one (`epic_closed`) are not taken. Taking an Epic

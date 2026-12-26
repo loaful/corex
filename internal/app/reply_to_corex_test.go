@@ -2,9 +2,11 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -117,5 +119,69 @@ func TestAReplyToOnesOwnLabelledMailGoesWithoutItsProvenance(t *testing.T) {
 	}
 	if out, code, err := run(t, e, ctx, "codex-01", "reply", "--id", id, "--body", "ok"); err != nil || code != 0 {
 		t.Errorf("reply: %d %v %s", code, err, out)
+	}
+}
+
+// A reminder corex armed comes in its reader's own name too. A reply to it is
+// refused, by a dry run too, with the command that reaches the agent whose
+// answer is overdue; that command goes, and mail to oneself that only looks
+// like a reminder is answered as before.
+func TestAReplyToAReminderIsRefusedNamingWhoIsAwaited(t *testing.T) {
+	e, ctx := managedWorld(t)
+	useRealAmq(t, &e)
+	for _, h := range []string{"codex-01", "claude-02"} {
+		if err := e.AMQ.EnsureMailbox(ctx, e.Paths.Root(), h); err != nil {
+			t.Fatal(err)
+		}
+	}
+	unread := func(h core.Handle) []string {
+		t.Helper()
+		ids, err := amq.IDs(e.Paths.Root(), string(h), amq.BoxUnread)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ids
+	}
+	for _, c := range []struct{ name, flag string }{{"follow-up", "--follow-up"}, {"no-news", "--news-within"}} {
+		t.Run(c.name, func(t *testing.T) {
+			before := unread("claude-02")
+			out, code, err := run(t, e, ctx, "claude-02", "send", "--to", "codex-01", "--kind", "question", "--thread", "t/"+c.name,
+				"--subject", "which branch?", "--body", "b", c.flag, "1ms", "--reminder-notify", "wake", "--json")
+			var sent amq.Sent
+			if err != nil || code != 0 || json.Unmarshal([]byte(out), &sent) != nil {
+				t.Fatalf("send: %d %v %s", code, err, out)
+			}
+			promoteDueFollowUps(t, e, "claude-02", len(before)+1)
+			reminder := slices.DeleteFunc(unread("claude-02"), func(id string) bool { return slices.Contains(before, id) })[0]
+			next := "corex mail reply --id " + sent.ID + " "
+			check := func(how string, err error) {
+				t.Helper()
+				var f *fault.Error
+				if !errors.As(err, &f) || !errors.Is(err, ErrRefused) || f.Details["reason"] != reasonMailFromCorex || !strings.HasPrefix(f.NextAction, next) || !strings.Contains(err.Error(), "codex-01") {
+					t.Errorf("%s: %v, next %+v", how, err, f)
+				}
+			}
+			_, _, err = run(t, e, ctx, "claude-02", "reply", "--id", reminder, "--body", "any news?", "--notify", "wake")
+			check("reply", err)
+			_, err = e.PreviewPostWithOptions(Location{Block: "block:claude-02"}, PostPreviewOptions{ReplyTo: reminder, Notify: "wake"})
+			check("reply --dry-run", err)
+			if n := len(unread("claude-02")); n != len(before)+1 {
+				t.Errorf("a refused reply reached the replier: %d unread, want %d", n, len(before)+1)
+			}
+			asked := len(unread("codex-01"))
+			if out, code, err := run(t, e, ctx, "claude-02", "reply", "--id", sent.ID, "--body", "any news?"); err != nil || code != 0 || len(unread("codex-01")) != asked+1 {
+				t.Errorf("the command it names: %d %v %s", code, err, out)
+			}
+		})
+	}
+
+	before := unread("claude-02")
+	if out, code, err := run(t, e, ctx, "claude-02", "send", "--to", "claude-02", "--allow-self", "--labels", "follow-up", "--refs", "r1",
+		"--context", `{"follow_up":{"request_id":"r1","to":"codex-01"}}`, "--subject", "s", "--body", "b"); err != nil || code != 0 {
+		t.Fatalf("send to oneself: %d %v %s", code, err, out)
+	}
+	own := slices.DeleteFunc(unread("claude-02"), func(id string) bool { return slices.Contains(before, id) })[0]
+	if out, code, err := run(t, e, ctx, "claude-02", "reply", "--id", own, "--body", "ok"); err != nil || code != 0 {
+		t.Errorf("reply to one's own mail shaped as a reminder: %d %v %s", code, err, out)
 	}
 }

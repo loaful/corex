@@ -71,6 +71,26 @@ func handBackNow(t *testing.T, e Env, body string) {
 	}
 }
 
+// A dry run says what the take would do of an owner that is gone and still on
+// record, as a killed one is until something collects it, and collects nothing.
+func TestAPreviewOfATakeSeesThatTheOwnerIsGone(t *testing.T) {
+	e, key, _, _ := takeWorld(t)
+	killed := seedOf(recordOf(t, e, "claude-09"))
+	killed.AgentPID = fakePID
+	put(t, e, killed)
+	res, err := takeAs(t, e, "claude-05", TakeRequest{Session: key.SessionID, DryRun: true})
+	if err != nil || !res.Changed || !res.DryRun || res.LastOwner != "claude-09" || res.TakenFrom != "" {
+		t.Errorf("the dry run: %+v %v", res, err)
+	}
+	if !recordOf(t, e, "claude-09").Live() {
+		t.Error("the dry run parked the owner")
+	}
+	res, err = takeAs(t, e, "claude-05", TakeRequest{Session: key.SessionID})
+	if err != nil || !res.Changed || res.LastOwner != "claude-09" || res.TakenFrom != "" {
+		t.Errorf("the take: %+v %v", res, err)
+	}
+}
+
 // Its owner gone, an Epic that waits is listed, its notice and a starting
 // personal agent's say it can be taken, and the one that takes it gets the
 // latest report, the contract, and what is open. From then on it is the one
