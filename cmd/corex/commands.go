@@ -928,6 +928,19 @@ func commands() []*cli.Command {
 		},
 		// top level
 		{
+			Path: path("acp"), Summary: "serve corex as an Agent Client Protocol (ACP) v2 agent on stdin and stdout: a session is one Epic",
+			Flags: []cli.Flag{b("dangerously-skip-permissions", "take whoever started this command as the user, with ME_LANE set too: it may then open, prompt, answer, stop, and close the Epics this command opened. An Epic's agent, a consultant, and a nested agent are still refused, and no amendment is approved")},
+			Tier:  cli.TierLaunch, Mutating: true, Audience: cli.AudienceHuman, Stream: true,
+			Result: "ACP v2 messages as NDJSON, and nothing else, on stdout; 0 once the client closes stdin, 130/143 on SIGINT/SIGTERM",
+			Guardrails: []string{
+				"an ACP client starts it; it is no command to run by hand",
+				"without the flag the caller is judged as epic open judges it, once, when the command starts; a refused caller still gets an answer to initialize, and the refusal to every session method",
+				"closing stdin, a lost client, or a signal stops no agent: session/resume picks the session up again; session/cancel stops the work and session/close closes the Epic",
+			},
+			Examples: []string{"corex acp", "corex acp --dangerously-skip-permissions"},
+			Run:      acpServe,
+		},
+		{
 			Path: path("schema"), Summary: "describe every command, one command, or the error codes; offline",
 			Args: []cli.Arg{rest("command", cli.KindCommand, false, "a command's words, or errors")},
 			Tier: cli.TierRead, Audience: cli.AudienceAgent,

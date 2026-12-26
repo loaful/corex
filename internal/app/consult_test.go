@@ -409,6 +409,11 @@ func TestConsultPreAdoptionGuard(t *testing.T) {
 			if _, err := e.ResolveOperator(getenv); err == nil {
 				t.Errorf("%s, %s: resolved as the Operator", when, name)
 			}
+			for _, skip := range []bool{false, true} {
+				if _, err := e.clientOperator(getenv, skip); operatorReason(err) != GuardConsult {
+					t.Errorf("%s, %s: a client program, skip permissions %v: %v", when, name, skip, err)
+				}
+			}
 		}
 	}
 	fenced("before adoption")

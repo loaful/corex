@@ -132,7 +132,9 @@ func (r *Registry) Finish() error {
 				}
 			}
 		}
-		if c.Mutating && !c.DryRun && c.Tier != TierUndoable {
+		// A stream changes only what its peer asks for on it, later than any
+		// preview.
+		if c.Mutating && !c.DryRun && !c.Stream && c.Tier != TierUndoable {
 			return fmt.Errorf("%s: a mutating command beyond undoable must declare --dry-run", c.Name())
 		}
 		for i, a := range c.Args {

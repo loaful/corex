@@ -58,9 +58,13 @@ var knownFlockSites = map[string]string{
 	"(" + repoModulePath + "/internal/store.Store).LockConsultOp":  "consult_op",
 	"(" + repoModulePath + "/internal/store.Paths).lockStateStamp": "state_stamp",
 	"(" + repoModulePath + "/internal/app.Env).sweepIfDue":         "roster_sweep",
-	repoModulePath + "/internal/amq.lockRegistry":                  "amq_registry",
-	"(" + repoModulePath + "/internal/trust.Gate).withLock":        "trust",
-	repoModulePath + "/internal/delivery.lockReceipts":             "delivery_receipts",
+	// One delivery of an ACP session's messages at a time, across the
+	// processes that serve it: held over the Epic's open, a send, and a stop.
+	"(" + repoModulePath + "/internal/store.Store).LockACPDelivery":  "acp_delivery",
+	"(" + repoModulePath + "/internal/store.Store).UpdateACPSession": "acp_session",
+	repoModulePath + "/internal/amq.lockRegistry":                    "amq_registry",
+	"(" + repoModulePath + "/internal/trust.Gate).withLock":          "trust",
+	repoModulePath + "/internal/delivery.lockReceipts":               "delivery_receipts",
 	// Every capped log append or open holds its logs directory for one
 	// stat, rename, and write: a leaf.
 	repoModulePath + "/internal/logs.withLock": "logs",
