@@ -37,9 +37,10 @@ import (
 //  5. A retry of a record found attempted reconciles its pinned target
 //     only: the token's copy in its sent box or inbox proves delivery;
 //     anything else is unresolved and never posted to it again, since amq
-//     may still deliver it, nor to another while that target runs. A post its writer saw return with no id and no
-//     copy (AMQ.Post returns once amq's process is reaped) is a clean
-//     negative, which a retry posts again.
+//     may still deliver it, nor to another while that target runs. A post
+//     its writer saw return with no id and no copy (AMQ.Post returns once
+//     amq's process is reaped) is a clean negative, which a retry posts
+//     again.
 //  6. Show: an entry with no live owner, one its target left unread, and one
 //     whose post stays unresolved is shown on the user's desktop, once,
 //     recorded after the desktop took it. It then waits (store.HubWaits)
@@ -77,8 +78,9 @@ func (o ringOutcome) settled() bool {
 }
 
 // ringHub rings the owner of x's Epic for x, an entry of its Hub's inbox,
-// or shows it on the desktop (carryRing), when the Hub's bell rings for it. A failure is reported, never returned:
-// the inbox keeps the entry, and a sweep rings it later.
+// or shows it on the desktop (carryRing), when the Hub's bell rings for it. A
+// failure is reported, never returned: the inbox keeps the entry, and a sweep
+// rings it later.
 func (e Env) ringHub(ctx context.Context, x store.HubInboxEntry) {
 	if _, err := e.ringFresh(ctx, x); err != nil {
 		fmt.Fprintf(Diagnostics, "ring for inbox entry %d: %v\n", x.Seq, err)
@@ -693,9 +695,8 @@ func (e Env) startHubSweep(hub core.HubKey) {
 }
 
 // HubSweep is the pass a personal agent's arrival in hub, or the close of one
-// of its Epics, starts: agents
-// whose panes are gone collected, the stranded rings rung again, then
-// every entry nobody has heard.
+// of its Epics, starts: agents whose panes are gone collected, the stranded
+// rings rung again, then every entry nobody has heard.
 func (e Env) HubSweep(ctx context.Context, hub core.HubKey) error {
 	_ = e.Collect(ctx)
 	e.strandedRings(ctx, hub)
