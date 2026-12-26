@@ -19,7 +19,7 @@ import (
 const guardLockBudget = 2 * time.Second
 
 // RecordGuardDenied observes a guard_denied refusal produced by HumanGate,
-// ProducerGate, ApproverGate, OperatorGate, or ReaderGate on the default state directory. It uses a
+// ProducerGate, OperatorGate, or ReaderGate on the default state directory. It uses a
 // store-only Env (no Rex, no amq), never creates COREX_HOME for non-Epic
 // callers, never alters exit code, error code, or details.reason, and always
 // returns the same refusal whether keeping the Hub inbox row succeeds, skips,

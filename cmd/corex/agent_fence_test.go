@@ -14,8 +14,8 @@ import (
 )
 
 // End-to-end verification of the environment-independent per-UID agent process
-// registry: a binary built with its own build-time FenceRoot refuses HumanGate,
-// OperatorGate, and ApproverGate when descending from a live registered agent
+// registry: a binary built with its own build-time FenceRoot refuses HumanGate
+// and OperatorGate when descending from a live registered agent
 // process, even under `env -i` with COREX_HOME, HOME, and XDG_CONFIG_HOME
 // redirected to empty directories, and does not write config.toml.
 func TestAgentProcessFence(t *testing.T) {
@@ -74,8 +74,8 @@ func TestAgentProcessFence(t *testing.T) {
 	}
 
 	// Run a child shell whose PID we register in the per-UID agent registry with
-	// its real start time, then invoke HumanGate, OperatorGate, and ApproverGate
-	// commands with env -i and empty COREX_HOME.
+	// its real start time, then invoke HumanGate and OperatorGate
+	// commands (an approval among them) with env -i and empty COREX_HOME.
 	results := filepath.Join(scratch, "results")
 	probe := filepath.Join(scratch, "probe.sh")
 	script := `#!/bin/sh

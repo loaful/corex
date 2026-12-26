@@ -24,10 +24,16 @@ import (
 //     crew, or Epic lifecycle, and with no other live agent above it. Those
 //     are persisted records only: an Epic whose lead crashed is still an
 //     Epic.
-//  3. No agent at all: a shell outside Rex or in a Rex pane with no live
+//  3. No agent on record: a shell outside Rex or in a Rex pane with no live
 //     agent, or a harness session no hook adopted (a Desktop app's agent)
 //     outside any agent's pane; never in the delegated lane (laneMarker),
-//     and with no live agent above it.
+//     and with no live agent above it. Harness tells the two apart: a
+//     harness that names no session of its own is found in the process tree
+//     (harnessAncestor), so its command is never taken for the user's.
+//
+// A record in the delegated lane is refused under every rule. A marker the
+// environment holds is not the record: a live personal agent that inherited
+// one stays personal.
 //
 // It is decided from the adapter's records, the environment's session and
 // lane variable, and this process's ancestors alone, before any Rex
@@ -46,13 +52,17 @@ type Operator struct {
 	// Agent is the live agent the command runs as (rules 1 and 2); nil for
 	// the user (rule 3).
 	Agent *agent
-	// Harness is the kind of an unadopted harness session that runs the
-	// command (a Desktop app's agent); "" for none.
+	// Harness is the kind of the harness no hook adopted that runs the
+	// command (a Desktop app's agent, a headless session); "" for none.
 	Harness core.Kind
 	// Loc is Agent's pane, or the Rex pane the user runs in (Block "" outside
 	// Rex; Server is REX_SERVER, "" when unset).
 	Loc Location
 }
+
+// User reports whether the Operator is the user: their shell, or a program
+// they run (the WeChat bridge), with no agent and no harness above it.
+func (o Operator) User() bool { return o.Agent == nil && o.Harness == "" }
 
 // Personal reports whether the Operator is a personal agent, whose scope is
 // its own Hub's (or session's) links.
@@ -101,7 +111,7 @@ const GuardOperatorOnly = "operator_only"
 // runner is who runs a command, as the records and the process tree show.
 type runner struct {
 	rec     *agent    // the live agent the command runs as; nil for none
-	harness core.Kind // an unadopted harness session's kind, when rec is nil
+	harness core.Kind // the harness no hook adopted that runs it, when rec is nil
 	loc     Location
 	// others are the live agents other than rec that the session variables
 	// name or that run above this process.
@@ -183,6 +193,12 @@ func (e Env) whoRuns(getenv func(string) string) (runner, error) {
 	}
 	if r.rec != nil {
 		r.loc = Location{Server: r.rec.Server, Block: r.rec.BlockID}
+	} else if r.harness == "" {
+		// No session variable names a harness, and one may still run the
+		// command: its tool shell can drop the variable (env -i).
+		if _, kind, ok := harnessAncestor(ancestors); ok {
+			r.harness = kind
+		}
 	}
 	var selfHandle core.Handle
 	if r.rec != nil {
@@ -281,6 +297,9 @@ func (e Env) operatorOf(r runner, getenv func(string) string) (Operator, error) 
 				return Operator{}, operatorUnder(a)
 			}
 		}
+		if rec.Delegated {
+			return Operator{}, operatorDelegated(rec)
+		}
 		return Operator{Agent: &rec, Loc: r.loc}, nil
 	}
 	if err := e.standalone(rec); err != nil {
@@ -290,7 +309,7 @@ func (e Env) operatorOf(r runner, getenv func(string) string) (Operator, error) 
 		return Operator{}, operatorUnder(r.others[0])
 	}
 	if rec.Delegated {
-		return Operator{}, operatorRefused(GuardDelegated, "an Epic's operator is in the personal lane, and %s is recorded in the delegated lane", rec.Handle)
+		return Operator{}, operatorDelegated(rec)
 	}
 	if m := laneMarker(getenv); m != "" {
 		return Operator{}, operatorRefused(GuardDelegated, "an Epic's operator is in the personal lane, and this command runs in the delegated lane (%s)", m)
@@ -487,4 +506,8 @@ func operatorRefused(reason, format string, a ...any) *fault.Error {
 
 func operatorUnder(rec agent) error {
 	return operatorRefused(GuardOperatorOnly, "an Epic's operator runs under no other agent, and this command runs under %s (%s)", rec.Handle, whoIs(rec))
+}
+
+func operatorDelegated(rec agent) error {
+	return operatorRefused(GuardDelegated, "an Epic's operator is in the personal lane, and %s is recorded in the delegated lane", rec.Handle)
 }

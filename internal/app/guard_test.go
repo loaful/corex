@@ -74,12 +74,6 @@ func TestGuardEnvMissingStateRefusals(t *testing.T) {
 			wantReason: GuardOperatorOnly,
 			wantHint:   operatorGuardHint,
 		},
-		{
-			name:       "ApproverGate",
-			run:        func() error { return ApproverGate(noEnv) },
-			wantReason: GuardHumanOnly,
-			wantHint:   humanGuardHint,
-		},
 	}
 
 	for _, tc := range cases {
@@ -140,7 +134,6 @@ func TestGuardEnvConsultFencePrecedence(t *testing.T) {
 		{"HumanGate", func() error { return HumanGate(noEnv) }, ""},
 		{"ProducerGate", func() error { return ProducerGate(noEnv) }, producerOwner.hint},
 		{"OperatorGate", func() error { return OperatorGate(noEnv) }, ""},
-		{"ApproverGate", func() error { return ApproverGate(noEnv) }, ""},
 	}
 
 	for _, tc := range cases {

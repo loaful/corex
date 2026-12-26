@@ -435,45 +435,91 @@ func TestAmendWordsOnlyGrant(t *testing.T) {
 	}
 }
 
-// The hardened human gate refuses `env -i sh -c …` from a harness's tool
-// shell that no hook adopted (Her's agy), whatever harness it is, and
-// admits a program the user runs whose child is a harness (Her's bridge).
-func TestApproverHumanGateRefusesAnUnrecordedHarnessAncestor(t *testing.T) {
+// An approval is the record of the user's yes. A harness no hook adopted is
+// admitted to the Operator's commands and approves nothing, with the user's
+// words or the bridge's label or neither, whether a session variable or only
+// the process tree shows it (Her's agy under `env -i`). A program the user
+// runs whose child is a harness (Her's bridge) is the user.
+func TestAmendApproveRefusesAnUnrecordedHarness(t *testing.T) {
 	e, _, _ := amendWorld(t)
+	p := proposeOK(t, e, userEnv, AmendRequest{Asked: "merge it", OpID: "op-1"})
+	approveAs := func(getenv func(string) string, asked, via string) (ApproveResult, error) {
+		return e.ApproveAmendment(context.Background(), getenv, ApproveRequest{AmID: p.AmID, ExpectedSHA256: p.ProposalSHA256, Asked: asked, Via: via})
+	}
+	type caller struct {
+		name      string
+		getenv    func(string) string
+		ancestors []proc
+	}
+	var callers []caller
 	for _, k := range core.Kinds() {
-		e.Ancestors = func() ([]proc, error) {
-			return []proc{{PID: 7001, Name: "corex"}, {PID: 7002, Name: "sh"}, {PID: 7003, Name: "env"}, {PID: 7004, Name: string(k)}, {PID: 7005, Name: "node"}}, nil
+		callers = append(callers, caller{"under an unrecorded " + string(k), userEnv,
+			[]proc{{PID: 7001, Name: "corex"}, {PID: 7002, Name: "sh"}, {PID: 7003, Name: "env"}, {PID: 7004, Name: string(k)}, {PID: 7005, Name: "node"}}})
+	}
+	for _, v := range sessionVars {
+		callers = append(callers, caller{"a session only " + v.name + " names", paneEnv("", v.name, "headless"), []proc{{PID: 7001, Name: "corex"}, {PID: 7002, Name: "sh"}}})
+	}
+	for _, c := range callers {
+		e.Ancestors = func() ([]proc, error) { return c.ancestors, nil }
+		if err := e.OperatorGate(c.getenv); err != nil {
+			t.Errorf("%s at the gate: %v", c.name, err)
 		}
-		if _, err := e.ResolveApprover(userEnv); operatorReason(err) != GuardHumanOnly {
-			t.Errorf("under an unrecorded %s: %v", k, err)
+		for _, r := range [][2]string{{"", ""}, {"yes", ""}, {"", ViaHerWeixin}, {"yes", ViaHerWeixin}} {
+			if res, err := approveAs(c.getenv, r[0], r[1]); operatorReason(err) != GuardOperatorOnly || !errors.Is(err, ErrRefused) {
+				t.Errorf("%s, --asked %q --via %q: %+v %v", c.name, r[0], r[1], res, err)
+			}
 		}
-		if err := e.HumanGate(userEnv); operatorReason(err) != GuardHumanOnly {
-			t.Errorf("the human gate under an unrecorded %s: %v", k, err)
-		}
+	}
+	if g := grantOf(t, e, "session:e"); g.Revision != 1 {
+		t.Fatalf("a refused approval notarized r%d", g.Revision)
 	}
 	// The bridge: launchd → node → this command; agy acp is node's child.
 	e.Ancestors = func() ([]proc, error) {
 		return []proc{{PID: 7001, Name: "corex"}, {PID: 7010, Name: "node"}}, nil
 	}
-	ap, err := e.ResolveApprover(userEnv)
-	if err != nil || ap.Via != store.ApprovedHumanGate || ap.Agent != nil {
-		t.Fatalf("the bridge: %+v %v", ap, err)
-	}
-	p := proposeOK(t, e, userEnv, AmendRequest{Asked: "merge it", OpID: "op-1"})
-	res, err := e.ApproveAmendment(context.Background(), userEnv, ApproveRequest{AmID: p.AmID, ExpectedSHA256: p.ProposalSHA256, Via: ViaHerWeixin})
-	if err != nil || res.ApprovedVia != store.ApprovedOwnerChallenge || res.ApprovedBy != nil || res.ApprovedWords != nil {
-		t.Fatalf("the bridge's approval: %+v %v", res, err)
-	}
 	for _, v := range []string{"delegated", "1"} {
-		if _, err := e.ResolveApprover(paneEnv("", "ME_LANE", v)); operatorReason(err) != GuardDelegated {
+		if _, err := approveAs(paneEnv("", "ME_LANE", v), "yes", ViaHerWeixin); operatorReason(err) != GuardDelegated {
 			t.Errorf("ME_LANE=%s: %v", v, err)
 		}
 	}
+	res, err := approveAs(userEnv, "", ViaHerWeixin)
+	if err != nil || res.ApprovedVia != store.ApprovedOwnerChallenge || res.ApprovedBy != nil || res.ApprovedWords != nil {
+		t.Fatalf("the bridge's approval: %+v %v", res, err)
+	}
 	// The retired markers are read by no rule.
-	for _, kv := range [][2]string{{"AGY_UNATTENDED", "1"}, {"OWL_DISPATCH_RUN", "r"}, {"OWL_DISPATCH_RUN_ID", "r-1"}} {
-		if ap, err := e.ResolveApprover(paneEnv("", kv[0], kv[1])); err != nil || ap.Via != store.ApprovedHumanGate {
-			t.Errorf("%s: %+v %v", kv[0], ap, err)
+	for n, kv := range [][2]string{{"AGY_UNATTENDED", "1"}, {"OWL_DISPATCH_RUN", "r"}, {"OWL_DISPATCH_RUN_ID", "r-1"}} {
+		p = proposeOK(t, e, userEnv, AmendRequest{Asked: "merge it", OpID: fmt.Sprintf("op-retired-%d", n)})
+		if res, err := approveAs(paneEnv("", kv[0], kv[1]), "", ""); err != nil || res.ApprovedVia != store.ApprovedHumanGate {
+			t.Errorf("%s: %+v %v", kv[0], res, err)
 		}
+	}
+}
+
+// A top-level agent of no role the user started approves on the user's words
+// as itself: the revision records interactive_agent, its handle, and the
+// words, and the chain still verifies. Without the words, or with the
+// bridge's label, it approves nothing.
+func TestAmendAStandaloneAgentApprovesOnTheUsersWords(t *testing.T) {
+	e, _, _ := amendWorld(t)
+	put(t, e, seed{Handle: "codex-11", Kind: core.Codex, SessionID: "session:plain", AgentPID: agentProcess(t), AdoptedAt: time.Now()})
+	p := proposeOK(t, e, userEnv, AmendRequest{Asked: "merge it", OpID: "op-1"})
+	solo := paneEnv("block:codex-11")
+	if _, err := approve(e, solo, p, " "); !isCode(err, fault.ConfirmationRequired) || !errors.Is(err, ErrRefused) {
+		t.Errorf("without the user's words: %v", err)
+	}
+	if _, err := asCommand(e, solo).ApproveAmendment(context.Background(), solo, ApproveRequest{AmID: p.AmID, ExpectedSHA256: p.ProposalSHA256, Asked: "yes", Via: ViaHerWeixin}); !errors.Is(err, ErrUsage) {
+		t.Errorf("with the bridge's label: %v", err)
+	}
+	res, err := approve(e, solo, p, "可以，批准")
+	if err != nil || res.ApprovedVia != store.ApprovedInteractiveAgent || res.ApprovedBy == nil || *res.ApprovedBy != "codex-11" || res.ApprovedWords == nil || *res.ApprovedWords != "可以，批准" {
+		t.Fatalf("receipt %+v %v", res, err)
+	}
+	g := grantOf(t, e, "session:e")
+	if !g.ChainOK || g.Revision != 2 || g.Approval.ApprovedVia != "interactive_agent" || *g.Approval.ApprovedBy != "codex-11" {
+		t.Errorf("epic grant %+v", g)
+	}
+	if md := readOnly(t, e.Paths.RevisionMarkdownPath("session:e", 2)); !strings.Contains(md, "- approved_via: interactive_agent\n- approved_by: codex-11\n") {
+		t.Errorf("r2.md:\n%s", md)
 	}
 }
 
@@ -540,8 +586,10 @@ func TestAmendApproveRefusals(t *testing.T) {
 		return isCode(err, fault.ConfirmationRequired) && errors.Is(err, ErrRefused)
 	})
 	for _, kv := range [][2]string{{"ME_LANE", "delegated"}, {"ME_LANE", "1"}, {"OWL_DISPATCH_RUN_ID", "r-1"}} {
-		if ap, err := asPane(e, "block:claude-03").ResolveApprover(paneEnv("block:claude-03", kv[0], kv[1])); err != nil || ap.Via != store.ApprovedAttendedPersonal || ap.Agent == nil || ap.Agent.Handle != "claude-03" {
-			t.Errorf("a personal agent with %s=%s: %+v %v", kv[0], kv[1], ap, err)
+		getenv := paneEnv("block:claude-03", kv[0], kv[1])
+		res, err := asCommand(e, getenv).ApproveAmendment(context.Background(), getenv, ApproveRequest{AmID: p.AmID, ExpectedSHA256: p.ProposalSHA256, Asked: "yes", DryRun: true})
+		if err != nil || res.ApprovedVia != store.ApprovedAttendedPersonal || res.ApprovedBy == nil || *res.ApprovedBy != "claude-03" {
+			t.Errorf("a personal agent with %s=%s: %+v %v", kv[0], kv[1], res, err)
 		}
 	}
 	try("a personal agent recorded delegated", paneEnv("block:claude-08"), ApproveRequest{Asked: "yes"}, reason(GuardDelegated))
