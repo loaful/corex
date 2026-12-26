@@ -209,6 +209,11 @@ func (e Env) inject(ctx context.Context, r InjectRequest, rec agent) core.Outcom
 	if o, ok := e.checkBinding(ctx, rec); !ok {
 		return o
 	}
+	if stopped, err := e.stopped(rec); err != nil {
+		return deferredErr("state_unreadable", err)
+	} else if stopped {
+		return core.Outcome{Progress: core.Deferred, Code: core.CodeEpicStopped, Note: "the Operator stopped the Epic; its mail waits until the lead is written to again"}
+	}
 	if o, ok := e.clearLeftover(ctx, rec); !ok {
 		return o
 	}

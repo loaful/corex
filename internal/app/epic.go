@@ -44,6 +44,12 @@ type EpicRequest struct {
 	// (also when "": its session's Hub), else any directory; "" for any
 	// other Operator is the default Hub.
 	Hub string
+	// OpenedBy is the program that opens the Epic for the Operator
+	// (store.OriginACP), "" for the Operator's own command: the Epic keeps it
+	// (store.EpicOrigin), and its lead works in Dir itself and answers that
+	// program's user (clientBrief). SkipPermissions is kept beside it.
+	OpenedBy        string
+	SkipPermissions bool
 	// OpID names this request, so a retry with the same OpID reconciles the
 	// Epic the first run started instead of starting another; "" for none.
 	OpID string
@@ -164,6 +170,21 @@ type opener struct {
 	op     Operator
 	server string
 	hub    core.HubKey
+	// openedBy and skipPermissions are the request's (EpicRequest.OpenedBy).
+	openedBy        string
+	skipPermissions bool
+}
+
+// putOrigin records what opened session, once; nothing for the Operator's own
+// command.
+func (e Env) putOrigin(o opener, session string) error {
+	if o.openedBy == "" {
+		return nil
+	}
+	if _, ok, err := e.Store.EpicOrigin(session); err != nil || ok {
+		return err
+	}
+	return e.Store.PutEpicOrigin(store.EpicOrigin{SessionID: session, OpenedBy: o.openedBy, SkipPermissions: o.skipPermissions, OpenedAt: e.Now().UTC()})
 }
 
 // openHubDir is the Hub directory op links an Epic to: a personal agent's
@@ -359,6 +380,9 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 		return EpicResult{}, err
 	}
 	brief := leadBrief(grant, crewName, dir)
+	if r.OpenedBy != "" {
+		brief = clientBrief(grant, brief)
+	}
 	if crewName != "" {
 		if e.Crews == nil {
 			return EpicResult{}, fmt.Errorf("%w: no crews are available", ErrUsage)
@@ -398,15 +422,19 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 		if _, err := e.Rex.ListSessions(ctx); err != nil {
 			return worktreePlan{}, fmt.Errorf("list Rex's sessions before creating the Epic's: %w", err)
 		}
+		if r.OpenedBy != "" {
+			return worktreePlan{none: noWorktreeInPlace}, nil
+		}
 		return e.planWorktree(ctx, crewName, physical)
 	}
 	o, err := e.newOpener(ctx, op, hubDir)
 	if err != nil {
 		return EpicResult{}, err
 	}
+	o.openedBy, o.skipPermissions = r.OpenedBy, r.SkipPermissions
 	var hash string
 	if r.OpID != "" {
-		id := openIdentity{Name: name, Dir: physical, Asked: r.Asked, Crew: crewName, Goal: grant.goal}
+		id := openIdentity{Name: name, Dir: physical, Asked: r.Asked, Crew: crewName, Goal: grant.goal, OpenedBy: r.OpenedBy}
 		if grant.piped {
 			id.GoalSHA256 = store.ContractDigest([]byte(grant.text))
 		}
@@ -702,7 +730,7 @@ func (e Env) newEpicSession(ctx context.Context, name string, panes []rex.Pane, 
 	now := e.Now().UTC()
 	p := epicPolicy(session, by.server, crewName, by.op.By(), now)
 	p.OpenOpID = openOpID
-	policyErr = e.Store.PutSessionPolicy(p)
+	policyErr = errors.Join(e.Store.PutSessionPolicy(p), e.putOrigin(by, session))
 	if crewName != "" {
 		crewErr = e.Store.PutSessionCrew(session, store.SessionCrew{Crew: crewName, ClaimedBy: by.op.By(), ClaimedAt: now})
 	}
@@ -800,6 +828,22 @@ func leadBrief(g epicGrant, crewName, dir string) string {
 		"and end with `corex epic handback @<file>`. " +
 		"Keep the Epic's view current: when a Slice changes stage, record it with `corex epic refresh` " +
 		"(`corex skill show epic --text`, \"The lead's view\")."
+}
+
+// clientBrief is brief for the lead of an Epic a client program opened
+// (EpicRequest.OpenedBy). Its user reads nothing but the lead's questions and
+// hand-backs, so it says how each is made. The user's words, when they are
+// the whole grant, come after it: a message that starts with "/" is then no
+// command of the lead's harness.
+func clientBrief(g epicGrant, brief string) string {
+	const rules = "You work for someone who talks to you through a client program, not in this pane: they see only your questions and your hand-backs. " +
+		"When you need an answer only they can give, run `corex epic ask \"<question>\" [--choice \"<answer>\"]…` and end your turn; the answer arrives as the Operator's message. " +
+		"When a piece of work they asked for is finished, or cannot go on, end it with `corex epic handback @<file>`: its text is your whole reply to them, so write it for them to read. " +
+		"Their later messages ask for more work or for changes, and each piece ends in a hand-back of its own."
+	if g.goal != "" || g.piped {
+		return rules + "\n\n" + brief
+	}
+	return rules + "\n\nTheir message:\n\n" + brief + "\n\n(End of their message.)"
 }
 
 // designCloseSteps names the design crew conventions' steps that hold the

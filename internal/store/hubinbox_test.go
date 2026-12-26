@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -23,7 +24,7 @@ func TestHubInboxAppendsOnceByDedupeKey(t *testing.T) {
 		t.Fatalf("first: %+v %v %v", first, added, err)
 	}
 	again, added, err := s.AppendHubInbox(ctx, hub, HubInboxEntry{Epic: "session:e", Kind: InboxHandBack, HandBackSeq: 1, Digest: "other", By: "x", DedupeKey: "handback:session:e#1"}, now.Add(time.Hour))
-	if err != nil || added || again != first {
+	if err != nil || added || !reflect.DeepEqual(again, first) {
 		t.Fatalf("again: %+v %v %v", again, added, err)
 	}
 	second, added, err := s.AppendHubInbox(ctx, hub, HubInboxEntry{Epic: "session:e", Kind: InboxAttention, Body: "hand-back ready", By: "agy-01", DedupeKey: "attention:1"}, now)
@@ -34,7 +35,7 @@ func TestHubInboxAppendsOnceByDedupeKey(t *testing.T) {
 		t.Errorf("another Hub's inbox: %+v %v", other, err)
 	}
 	got, err := s.HubInbox(hub)
-	if err != nil || len(got) != 2 || got[0] != first || got[1] != second {
+	if err != nil || len(got) != 2 || !reflect.DeepEqual(got[0], first) || !reflect.DeepEqual(got[1], second) {
 		t.Fatalf("read: %+v %v", got, err)
 	}
 	if got, err := s.HubInbox("/hub/none"); err != nil || len(got) != 0 {

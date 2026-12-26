@@ -2193,6 +2193,8 @@ Overridable with `COREX_HOME` (tests use a temporary directory).
 │       ├── sessions/<session_id>/artifacts/<seq>/manifest.json  that revision's names, sha256, and bytes
 │       ├── sessions/<session_id>/materialized.json  what epic materialize last wrote, to tell a local change
 │       ├── sessions/<session_id>/lifecycle.json the Epic's lifecycle: partial_start, opened, hand_back, closed
+│       ├── sessions/<session_id>/origin.json what opened the Epic, when a client program did (`opened_by`)
+│       ├── sessions/<session_id>/stopped.json the Operator's stop of the Epic, until its lead is written to again
 │       ├── sessions/<session_id>/revive.json the launches epic revive started that were not yet adopted, by handle
 │       ├── sessions/<session_id>/goal.md     a goal contract piped in with epic open --goal - (0444, written once)
 │       ├── sessions/<session_id>/grant.json  the Epic's notarized grant: asked, relayed_by, relayed_at, contract, contract_sha256 (0444, written once)
@@ -2575,19 +2577,24 @@ one store's id with another's entries.
   may be one), advisory repeated forced Stops on a Claude
   Code lead within one prompt generation (subject `stop_thrash`, flushed via
   `keepStopThrash` under `LockEpicLifecycle` + `refuseClosed`; advisory only,
-  never halts the turn), and the session lead's fresh stall, turn error, and
+  never halts the turn), a question of the verified live lead (`corex epic
+  ask`, subject `lead_question`, its `choices` numbered from 1 in the body;
+  the same question again before the Epic's next external input is the same
+  row, and at most 8 are kept between two such inputs), the Operator's stop
+  of the Epic (subject `epic_stopped`, below), and the session lead's fresh stall, turn error, and
   turn limit (`lead_stalled`, `lead_turn_error`, `lead_turn_limit`, kept under
   `LockEpicLifecycle` + `refuseClosed`), and the session watcher giving up
   (`watcher_stopped`, the same way). The `dedupe_key` names the event, the
   Epic, the agent, and the occurrence, so each occurrence is kept once
   (`keepAttentionInHub` / `keepAttentionInHubFor` /
   `keepFencedAttentionInHub`). The session watcher rings its own active
-  Epic's un-rung new attention rows but `guard_denied`, which never rings
-  (below), skipping recorded notifications, with bounded retries and
+  Epic's un-rung new attention rows but the silent ones (below), skipping recorded notifications, with bounded retries and
   exponential backoff.
 - **The Operator's words** (`operator`): `hub send <session>` and `hub reply
   <seq>` keep the message (`in_reply_to` the entry answered, whose Epic,
-  thread, and message a reply takes), then mail it to the Epic's lead as
+  thread, and message a reply takes; a reply that is the number of one of a
+  question's `choices` is kept and sent as `<number>. <choice>`, any other
+  as it is), then mail it to the Epic's lead as
   the relay above, subject `operator hub:<seq>: …` (`SendToLead`). Only an
   Epic linked to the Hub with a live lead takes one (`no_live_lead`
   otherwise, which names `epic revive`). amq gives the id only on delivery,
@@ -2608,12 +2615,15 @@ Whether an entry rings is the Hub's bell (`hubBell`, read only by
 `ringHub`, from the stored entry alone, so the first ring, a producer's
 retry, and the watcher's catch-up agree): every hand-back (one backfilled
 before a new report included) and every attention row but `guard_denied`
-rings; an amendment rings while `proposed`, unless its sealed, digest-verified
+and `epic_stopped` rings; an amendment rings while `proposed`, unless its sealed, digest-verified
 proposal records a personal agent's (`proposed_role` `""`, the role a
 personal agent proposes as, `core.GrantRolePersonal`: it finishes it in its own pane, and a sibling woken for it has nothing to do; a proposal
 that cannot be read or verified rings, reported); `approved`, `dropped`, and
-`void` stay silent, as do the Operator's own `operator` rows and
+`void` stay silent, as do the Operator's own `operator` rows and stops, and
 `guard_denied` (the refused command already answered its caller in-band).
+The hand-backs and attention rows of an Epic a client program opened
+(`origin.json`) ring nobody either (`suppressed: client_driven`): its user
+hears them in that program. Its amendments still ring.
 A kind, subject, or state the bell does not name (the older `narrator` and
 `reply` rows) stays silent and is reported. Silent entries stay in the inbox
 for `hub inbox`, `/catchup`, and Her.
@@ -3094,6 +3104,21 @@ released, the entry rings the Hub's personal agent (`ringHub`). The lead's
 task (its pane label) signals nothing. The personal agent reads
 `hand_back` and closes the Epic as the Hub's standing instruction says, or,
 with none, asks the user (or the user reads it in the Hub's inbox). On those words the Operator runs
+`corex epic stop <session_id> [--hub DIR] [--dry-run]` ends what an Epic's
+agents are doing and keeps the Epic (`StopEpicFor`; who may close it may stop
+it). It first records the stop (`sessions/<id>/stopped.json`), then, under
+each pane's inject lock, presses the harness's interrupt key (`escape`) in
+every pane whose agent is in a turn, again while the turn goes on, three times
+at most. A permission or question dialog takes the key as a refusal, which
+ends the turn; a trust dialog and a prompt take none, and an agent whose
+activity nothing tells takes one. While the stop stands, no doorbell is typed
+into the Epic's agents (`epic_stopped`, a deferral the stuck check never
+reports), so mail on its way does not start the work again; it waits unread.
+The next message to the lead (`hub send`, `hub reply`) ends the stop, and so
+does a prompt typed in the lead's pane. An Epic with no live lead is refused
+(`no_live_lead`), and a turn that did not end exits 5 `still_working`, with
+the stop standing.
+
 `corex epic close <session_id> --asked "WORDS" [--hub DIR]
 [--force]` (`app.Env.CloseEpicFor`):
 
@@ -3229,6 +3254,15 @@ cleans can show as changed. git-slot is a program of its own, and what it
 runs in a repository is its own decision.
 
 ### Epic lifecycle and op ids
+
+An Epic a client program opened for its user (`EpicRequest.OpenedBy`) keeps
+that in `sessions/<id>/origin.json` (`store.EpicOrigin`), which `epic list`
+and `epic show` report as `opened_by` (`acp`), absent for every other Epic.
+It is a file of its own because an older corex rewrites `lifecycle.json` and
+`policy.json` whole and would drop a field it does not know. Such an Epic's
+lead starts in the given directory itself (`no_worktree: the client's own
+directory`), and its brief (`clientBrief`) says its user sees only its
+questions and hand-backs.
 
 `sessions/<id>/lifecycle.json` (`store.EpicLifecycle`) records an Epic at
 its explicit edges: `partial_start` once `session.create` returned,

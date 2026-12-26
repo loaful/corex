@@ -403,6 +403,45 @@ func epicAttention(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	return cli.Result{Data: res}, nil
 }
 
+// epicAsk keeps a question of the Epic's lead in its Hub's inbox.
+func epicAsk(c *cli.Ctx, in cli.Input) (cli.Result, error) {
+	question, err := cli.ReadBody(in.Arg("question"), c.Stdin)
+	if err != nil {
+		return cli.Result{}, err
+	}
+	req, err := app.ParseAsk(app.AskRequest{Question: question, Choices: in.All("choice"), DryRun: in.DryRun()})
+	if err != nil {
+		return cli.Result{}, err
+	}
+	env, err := app.NewEnv(c.Getenv("REX_SERVER"))
+	if err != nil {
+		return cli.Result{}, err
+	}
+	ctx, cancel := within(c, 15*time.Second)
+	defer cancel()
+	res, err := env.AskUser(ctx, c.Getenv, req)
+	if err != nil {
+		return cli.Result{}, err
+	}
+	return cli.Result{Data: res}, nil
+}
+
+// epicStop interrupts an Epic's agents and keeps the Epic.
+func epicStop(c *cli.Ctx, in cli.Input) (cli.Result, error) {
+	env, op, err := operator(c)
+	if err != nil {
+		return cli.Result{}, err
+	}
+	env = onServer(env, c, op.Loc.Server)
+	ctx, cancel := within(c, 60*time.Second)
+	defer cancel()
+	res, err := env.StopEpicFor(ctx, op, app.StopRequest{Session: in.Arg("session"), Hub: in.Str("hub"), DryRun: in.DryRun()})
+	if err != nil {
+		return cli.Result{}, err
+	}
+	return cli.Result{Data: res}, nil
+}
+
 // epicHandback records the lead's whole final report as its session's
 // hand-back, with the artifacts --artifact names snapshot byte for byte
 // before anything is recorded (app.SnapshotArtifacts). The caller is looked

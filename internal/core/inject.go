@@ -46,6 +46,10 @@ const (
 	// CodeAgentWorking is the deferral of a doorbell to a ledger- or
 	// supervisor-backed working agent, which its hooks tell about mail in-band.
 	CodeAgentWorking = "agent_working"
+	// CodeEpicStopped is the deferral of a doorbell to an agent of an Epic
+	// its Operator stopped: its mail waits, by the Operator's own act, until
+	// the lead is written to again, so it is never told as undelivered.
+	CodeEpicStopped = "epic_stopped"
 	// CodeWorkingUnconfirmed is the deferral of a doorbell when only an
 	// unbacked external status reports working (no hook turn ledger or
 	// supervisor backing it); unlike CodeAgentWorking it is subject to
@@ -57,6 +61,8 @@ const (
 	CodeDraftInBox = "draft_in_box"
 	// CodeBlockGone: the agent's Rex block no longer exists.
 	CodeBlockGone = "block_gone"
+	// CodeAgentGone: the adopted agent process exited.
+	CodeAgentGone = "agent_gone"
 	// CodeAgentBlocked: the agent waits on the user (a permission, a
 	// question, its own countdown).
 	CodeAgentBlocked = "agent_blocked"
@@ -104,7 +110,7 @@ func CheckBinding(b Binding) (Outcome, bool) {
 	case b.LeftPane:
 		return Outcome{Progress: Failed, Code: "agent_left_pane", Note: "the agent's conversation was moved to the background; its pane shows something else"}, false
 	case b.AgentGone:
-		return Outcome{Progress: Failed, Code: "agent_gone", Note: "the adopted agent process exited"}, false
+		return Outcome{Progress: Failed, Code: CodeAgentGone, Note: "the adopted agent process exited"}, false
 	case b.RecordPID > 0 && b.ForegroundPID == b.RecordPID, b.JobShown:
 		return Outcome{}, true
 	}

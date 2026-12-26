@@ -11,6 +11,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"sync"
@@ -87,13 +88,13 @@ func checkHubInboxReads(t *testing.T, s Store, hub, when string) {
 	}
 	for _, x := range all {
 		got, ok, err := s.HubInboxByKey(hub, x.DedupeKey)
-		if want, _ := oracleByKey(all, x.DedupeKey); err != nil || !ok || got != want {
+		if want, _ := oracleByKey(all, x.DedupeKey); err != nil || !ok || !reflect.DeepEqual(got, want) {
 			t.Fatalf("%s: by key %q: %+v %v %v, want %+v", when, x.DedupeKey, got, ok, err, want)
 		}
 	}
 	for _, x := range all {
 		got, ok, err := s.HubInboxBySeq(hub, x.Seq)
-		if want, _ := oracleBySeq(all, x.Seq); err != nil || !ok || got != want {
+		if want, _ := oracleBySeq(all, x.Seq); err != nil || !ok || !reflect.DeepEqual(got, want) {
 			t.Fatalf("%s: by seq %d: %+v %v %v, want %+v", when, x.Seq, got, ok, err, want)
 		}
 	}
@@ -137,7 +138,7 @@ func oracleByKey(all []HubInboxEntry, key string) (HubInboxEntry, bool) {
 }
 
 func equalEntries(a, b []HubInboxEntry) bool {
-	return slices.EqualFunc(a, b, func(x, y HubInboxEntry) bool { return x == y })
+	return slices.EqualFunc(a, b, func(x, y HubInboxEntry) bool { return reflect.DeepEqual(x, y) })
 }
 
 // appendLegacyHubInbox appends entries the way an older corex does, to the

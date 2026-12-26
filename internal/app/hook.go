@@ -364,11 +364,15 @@ func (e Env) announce(ctx context.Context, kind core.Kind, loc Location, in Hook
 	}
 	switch hook {
 	case EventPrompt:
+		e.resumeStopped(rec)
 		if pending := e.recordTurn(ctx, rec, core.TurnWorking, in, true); len(pending) > 0 {
 			e.flushPendingThrash(ctx, rec, pending)
 		}
 	case EventPreInvocation:
 		forceOpen := in.InvocationNum != nil && *in.InvocationNum == 0
+		if forceOpen {
+			e.resumeStopped(rec)
+		}
 		e.recordTurn(ctx, rec, core.TurnWorking, in, forceOpen)
 	case EventPostTool:
 		if pending := e.recordTurn(ctx, rec, core.TurnWorking, in, false); len(pending) > 0 {

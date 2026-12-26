@@ -506,6 +506,26 @@ type closer struct {
 
 func (c closer) personal() bool { return c.op.Personal() }
 
+// newCloser is op closing (or stopping) session, an Epic of the Hub
+// directory hub when one is named; it never is the caller's own session.
+func (e Env) newCloser(op Operator, session, hub string) (closer, error) {
+	c := closer{op: op}
+	if session == "" || op.Personal() && session == op.Agent.SessionID {
+		return c, fmt.Errorf("%w: name an Epic session other than your own", ErrUsage)
+	}
+	var err error
+	if c.hubDir, err = hubFlagDir(hub); err != nil || !op.Personal() {
+		return c, err
+	}
+	if c.me, err = e.gatewayEndpoint(*op.Agent); err != nil {
+		return c, err
+	}
+	if c.hubDir != "" && c.me.Hub.Dir() != c.hubDir && !fsutil.DirWithin(op.Agent.Cwd, c.hubDir) {
+		return c, refusal(fault.PermissionDenied, "refused", "%s does not work in %s", op.Agent.Handle, hub)
+	}
+	return c, nil
+}
+
 // closeHash is the closeIdentity hash of r for c, read before any lock: a
 // personal agent's Hub (its session without one), or for any other Operator
 // the Hub the Epic's lifecycle records, which only its open writes.
@@ -568,20 +588,9 @@ func (e Env) closeEpic(ctx context.Context, op Operator, r CloseRequest, settle 
 			return res, err
 		}
 	}
-	c := closer{op: op}
-	if op.Personal() && (r.Session == "" || r.Session == op.Agent.SessionID) || r.Session == "" {
-		return res, fmt.Errorf("%w: name an Epic session other than your own", ErrUsage)
-	}
-	if c.hubDir, err = hubFlagDir(r.Hub); err != nil {
+	c, err := e.newCloser(op, r.Session, r.Hub)
+	if err != nil {
 		return res, err
-	}
-	if op.Personal() {
-		if c.me, err = e.gatewayEndpoint(*op.Agent); err != nil {
-			return res, err
-		}
-		if c.hubDir != "" && c.me.Hub.Dir() != c.hubDir && !fsutil.DirWithin(op.Agent.Cwd, c.hubDir) {
-			return res, refusal(fault.PermissionDenied, "refused", "%s does not work in %s", op.Agent.Handle, r.Hub)
-		}
 	}
 	hash, err := e.closeHash(c, r)
 	if err != nil {
