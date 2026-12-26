@@ -33,6 +33,9 @@ type Terminal interface {
 	InspectBlock(ctx context.Context, block string) (rex.Block, error)
 	InspectSession(ctx context.Context, session string) (rex.Session, error)
 	ListBlocks(ctx context.Context, session string) ([]rex.Block, error)
+	// Glance reads a session's layout and what its panes show in one rex
+	// process: the session watcher's looks (glance.go).
+	Glance(ctx context.Context, session string, blocks []string, reads rex.GlanceReads) (rex.Glance, error)
 	RenameBlock(ctx context.Context, block, label string) error
 	RenameWindow(ctx context.Context, window, label string) error
 	Title(ctx context.Context, block string) (string, error)

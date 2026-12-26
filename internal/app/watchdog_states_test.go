@@ -271,7 +271,7 @@ func TestWatchdogReportsUnconfirmedWorkingAndStaleQuiet(t *testing.T) {
 		if len(ft.writes) != 0 {
 			t.Fatalf("stale_quiet typed into pane: writes=%d", len(ft.writes))
 		}
-		if err := e.watchPeer(context.Background(), orch, s, rec); err != nil {
+		if err := e.watchPeer(context.Background(), orch, s, e.Rex, rec); err != nil {
 			t.Fatal(err)
 		}
 		inbox := inboxOf(t, e, "orch-01")

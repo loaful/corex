@@ -25,8 +25,8 @@ import (
 // lead cannot read mail: another family in the session is told, else the
 // desktop. Zero keys.
 
-func (e Env) blocked(ctx context.Context, orch agent, s Session, rec agent) error {
-	snap, err := e.assessActivity(ctx, activityRequest{Agent: &rec, Block: rec.BlockID, Policy: FullScreen})
+func (e Env) blocked(ctx context.Context, orch agent, s Session, term Terminal, rec agent) error {
+	snap, err := e.assessActivity(ctx, activityRequest{Terminal: term, Agent: &rec, Block: rec.BlockID, Policy: FullScreen})
 	if err != nil {
 		return err
 	}

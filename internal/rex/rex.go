@@ -153,6 +153,27 @@ func (c Client) blockCall(ctx context.Context, block, method string, args any, i
 	return nil
 }
 
+// blockRead calls a block method and decodes its result as a Glance does.
+func blockRead[T any](ctx context.Context, c Client, block, method string, args any, decode func(json.RawMessage) (T, error)) (v T, err error) {
+	var raw json.RawMessage
+	if err := c.blockCall(ctx, block, method, args, &raw); err != nil {
+		return v, err
+	}
+	if v, err = decode(raw); err != nil {
+		return v, fmt.Errorf("decode %s result: %w", method, err)
+	}
+	return v, nil
+}
+
+// reported is a read of something a terminal may not report: ok is false
+// when p is nil.
+func reported[T any](p *T, err error) (v T, ok bool, _ error) {
+	if err != nil || p == nil {
+		return v, false, err
+	}
+	return *p, true, nil
+}
+
 // Process is the block's foreground process.
 type Process struct {
 	PID  int    `json:"pid"`
@@ -164,16 +185,8 @@ type Process struct {
 // Foreground returns the block's foreground process. ok is false when the
 // terminal reports none.
 func (c Client) Foreground(ctx context.Context, block string) (p Process, ok bool, err error) {
-	var res struct {
-		Foreground *Process `json:"foreground"`
-	}
-	if err := c.blockCall(ctx, block, "process", nil, &res); err != nil {
-		return Process{}, false, err
-	}
-	if res.Foreground == nil {
-		return Process{}, false, nil
-	}
-	return *res.Foreground, true, nil
+	fg, err := blockRead(ctx, c, block, "process", nil, decodeForeground)
+	return reported(fg, err)
 }
 
 // Status is the root OSC 7501 program status record of a terminal.
@@ -194,21 +207,8 @@ type Status struct {
 
 // ProgramStatus returns the root record. ok is false when there is none.
 func (c Client) ProgramStatus(ctx context.Context, block string) (s Status, ok bool, err error) {
-	var res struct {
-		Records []struct {
-			ID string `json:"id"`
-			Status
-		} `json:"records"`
-	}
-	if err := c.blockCall(ctx, block, "program_status", nil, &res); err != nil {
-		return Status{}, false, err
-	}
-	for _, r := range res.Records {
-		if r.ID == "" {
-			return r.Status, true, nil
-		}
-	}
-	return Status{}, false, nil
+	st, err := blockRead(ctx, c, block, "program_status", nil, decodeStatus)
+	return reported(st, err)
 }
 
 // CaptureVT returns the visible screen with its SGR styling.
@@ -271,13 +271,7 @@ func (c Client) ListBlocks(ctx context.Context, session string) ([]Block, error)
 
 // Title returns the terminal title the block's programs last set (OSC 0/2).
 func (c Client) Title(ctx context.Context, block string) (string, error) {
-	var res struct {
-		Title string `json:"title"`
-	}
-	if err := c.blockCall(ctx, block, "title", map[string]any{}, &res); err != nil {
-		return "", err
-	}
-	return res.Title, nil
+	return blockRead(ctx, c, block, "title", map[string]any{}, decodeTitle)
 }
 
 // ListSessions returns the id of every session on the server.

@@ -63,22 +63,26 @@ func (e Env) loadSession(ctx context.Context, server, id string) (Session, error
 	if err != nil {
 		return Session{}, err
 	}
-	windowOf := make(map[string]string, len(blocks))
-	tabs := map[string]string{}
+	rs, err := e.Rex.InspectSession(ctx, id)
+	return sessionOf(server, id, blocks, rex.Seen[rex.Session]{Value: rs, Read: err == nil}), nil
+}
+
+// sessionOf is the Session with these blocks, described by rs when Rex could
+// describe it. Tab labels are for display; a session Rex cannot describe
+// still has its layout, and its tabs show by id.
+func sessionOf(server, id string, blocks []rex.Block, rs rex.Seen[rex.Session]) Session {
+	s := Session{server: server, id: id, windowOf: make(map[string]string, len(blocks)), tabs: map[string]string{}}
 	for _, b := range blocks {
-		windowOf[b.ID] = b.WindowID
-		tabs[b.WindowID] = ""
+		s.windowOf[b.ID] = b.WindowID
+		s.tabs[b.WindowID] = ""
 	}
-	// Tab labels are for display; a session Rex cannot describe still has
-	// its layout, and its tabs show by id.
-	s := Session{server: server, id: id, windowOf: windowOf, tabs: tabs}
-	if rs, err := e.Rex.InspectSession(ctx, id); err == nil {
-		for _, w := range rs.Windows {
-			tabs[w.ID] = w.Label
+	if rs.Read {
+		for _, w := range rs.Value.Windows {
+			s.tabs[w.ID] = w.Label
 		}
-		s.label, s.described = rs.Label, true
+		s.label, s.described = rs.Value.Label, true
 	}
-	return s, nil
+	return s
 }
 
 // recorded reports whether r's agent was last recorded here. A record is only

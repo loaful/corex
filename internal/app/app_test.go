@@ -216,6 +216,21 @@ func (f *fakeTerm) ListBlocks(_ context.Context, session string) ([]rex.Block, e
 	return out, nil
 }
 
+// Glance is the layout alone: each pane read is then made of the Terminal
+// the test installed, which may override it. batchedTerm fills the panes.
+func (f *fakeTerm) Glance(ctx context.Context, session string, _ []string, _ rex.GlanceReads) (rex.Glance, error) {
+	return layoutGlance(ctx, f, session)
+}
+
+func layoutGlance(ctx context.Context, t Terminal, session string) (rex.Glance, error) {
+	blocks, err := t.ListBlocks(ctx, session)
+	if err != nil {
+		return rex.Glance{}, err
+	}
+	rs, err := t.InspectSession(ctx, session)
+	return rex.Glance{Blocks: blocks, Session: rex.Seen[rex.Session]{Value: rs, Read: err == nil}}, nil
+}
+
 func (f *fakeTerm) Title(_ context.Context, block string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
