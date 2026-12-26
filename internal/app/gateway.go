@@ -970,9 +970,9 @@ func (e Env) answerable(from core.Handle, id string) (orig located, to []core.Ha
 	if err != nil {
 		return orig, nil, err
 	}
-	// Without its provenance, mail to itself that carries corex's label is
-	// taken for corex's: a reply to it reaches nobody either way.
-	system := known && p.System || !known && slices.Contains(orig.header.Labels, amq.SystemLabel)
+	// Without its provenance, mail to itself is corex's when it is shaped as
+	// corex's own: a sender may set the label, so that alone is no sign.
+	system := known && p.System || !known && shapedByCorex(orig.header)
 	if system && core.Handle(orig.header.From) == from && !slices.ContainsFunc(orig.header.To, func(t string) bool { return core.Handle(t) != from }) {
 		return orig, nil, noReplyToCorex(orig.header)
 	}
@@ -980,6 +980,14 @@ func (e Env) answerable(from core.Handle, id string) (orig located, to []core.Ha
 		return orig, handles(orig.header.To), nil
 	}
 	return orig, []core.Handle{core.Handle(orig.header.From)}, nil
+}
+
+// shapedByCorex reports whether h looks like mail corex sends in its reader's
+// own name: its label, and the Operator's relay context or a doorbell's subject.
+func shapedByCorex(h amq.Header) bool {
+	var rc relayContext
+	relayed := h.ContextOf(relayContextKey, &rc) && rc.Seq > 0
+	return slices.Contains(h.Labels, amq.SystemLabel) && (relayed || strings.HasPrefix(h.Subject, "notify "))
 }
 
 // reasonMailFromCorex refuses a reply to mail corex sent in its reader's own

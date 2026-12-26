@@ -102,3 +102,20 @@ func TestAReplyToOnesOwnOrAPeersMailStillGoes(t *testing.T) {
 		}
 	}
 }
+
+// Nor is it refused for a label the sender set itself, its provenance gone.
+func TestAReplyToOnesOwnLabelledMailGoesWithoutItsProvenance(t *testing.T) {
+	e, ctx := managedWorld(t)
+	out, code, err := run(t, e, ctx, "codex-01", "send", "--to", "codex-01", "--allow-self", "--labels", amq.SystemLabel, "--subject", "s", "--body", "b")
+	if err != nil || code != 0 {
+		t.Fatalf("send: %d %v %s", code, err, out)
+	}
+	ids, _ := amq.IDs(e.Paths.Root(), "codex-01", amq.BoxUnread)
+	id := ids[len(ids)-1]
+	if err := os.Remove(filepath.Join(e.Paths.Extensions(), "provenance", id+".json")); err != nil {
+		t.Fatal(err)
+	}
+	if out, code, err := run(t, e, ctx, "codex-01", "reply", "--id", id, "--body", "ok"); err != nil || code != 0 {
+		t.Errorf("reply: %d %v %s", code, err, out)
+	}
+}
