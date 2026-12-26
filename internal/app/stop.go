@@ -84,6 +84,11 @@ func (e Env) StopEpicFor(ctx context.Context, op Operator, r StopRequest) (StopR
 	}
 	stop := store.EpicStop{SessionID: epic.SessionID, By: op.By(), At: e.Now().UTC()}
 	if !r.DryRun {
+		unlock, err := e.Store.LockEpicStop(ctx, epic.SessionID)
+		if err != nil {
+			return res, err
+		}
+		defer unlock()
 		// Before the first key: a turn that ends now must not take the next
 		// doorbell.
 		if err := e.Store.PutEpicStop(stop); err != nil {
@@ -277,6 +282,26 @@ func (e Env) stopped(rec agent) (bool, error) {
 	}
 	_, ok, err := e.Store.EpicStop(rec.SessionID)
 	return ok, err
+}
+
+// liftStop ends the standing stop of the Epic session, under LockEpicStop,
+// for a message about to be mailed to its lead: the first doorbell must find
+// none. note is what the message tells the lead of the stop, "" when none
+// stood; restore puts the stop back when the message was not mailed.
+func (e Env) liftStop(session string) (note string, restore func(), err error) {
+	st, ok, err := e.Store.EpicStop(session)
+	if err != nil || !ok {
+		return "", func() {}, err
+	}
+	if err := e.Store.EndEpicStop(session); err != nil {
+		return "", func() {}, err
+	}
+	note = fmt.Sprintf("[corex: the user stopped the work at %s. What they asked before that and you had not finished is cancelled, messages you have not read yet included, unless this message takes it up again.]\n\n", st.At.Format(time.RFC3339))
+	return note, func() {
+		if err := e.Store.PutEpicStop(st); err != nil {
+			fmt.Fprintf(Diagnostics, "record the stop of %s again: %v\n", session, err)
+		}
+	}, nil
 }
 
 // resumeStopped ends the stop of the Epic rec leads: a prompt started a turn

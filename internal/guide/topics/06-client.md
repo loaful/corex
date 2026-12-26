@@ -30,7 +30,8 @@ corex epic stop <session_id>
 
 `epic stop` interrupts every agent of the Epic and keeps the Epic, its
 session, and its files. No doorbell reaches its agents until the lead is
-written to again with `hub send` or `hub reply`. It exits 5 naming the agents
+written to again with `hub send` or `hub reply`, whose mail tells the lead
+that what was asked before the stop is cancelled unless it is taken up again. It exits 5 naming the agents
 that are still working; run it again. A stop rings nobody.
 
 ## Epics a client program opened

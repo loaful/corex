@@ -3067,6 +3067,26 @@ so the one the close checked is the one it closes on. `formal/epic-lifecycle` (`
 that the head only moves forward, one commit per base, a committed proposal
 is never void, and nothing commits after a close began.
 
+### Stopping an Epic's work
+
+`corex epic stop <session_id> [--hub DIR] [--dry-run]` ends what an Epic's
+agents are doing and keeps the Epic (`StopEpicFor`; who may close it may stop
+it). It first records the stop (`sessions/<id>/stopped.json`), then, under
+each pane's inject lock, presses the harness's interrupt key (`escape`) in
+every pane whose agent is in a turn, again while the turn goes on, three times
+at most. A permission or question dialog takes the key as a refusal, which
+ends the turn; a trust dialog and a prompt take none, and an agent whose
+activity nothing tells takes one. While the stop stands, no doorbell is typed
+into the Epic's agents (`epic_stopped`, a deferral the stuck check never
+reports), so mail on its way does not start the work again; it waits unread.
+The next message to the lead (`hub send`, `hub reply`) ends the stop once it
+is mailed, and its mail opens with a line that says so: what the user asked
+before the stop is cancelled unless this message takes it up again. A stop and
+a message take turns (`LockEpicStop`), so the later one decides whether the
+stop stands. A prompt typed in the lead's pane ends it too. An Epic with no
+live lead is refused (`no_live_lead`), and a turn that did not end exits 5
+`still_working`, with the stop standing.
+
 ### Closing an Epic
 
 Nothing closes an Epic on its own: a hand-back can leave items only the user
@@ -3104,21 +3124,6 @@ released, the entry rings the Hub's personal agent (`ringHub`). The lead's
 task (its pane label) signals nothing. The personal agent reads
 `hand_back` and closes the Epic as the Hub's standing instruction says, or,
 with none, asks the user (or the user reads it in the Hub's inbox). On those words the Operator runs
-`corex epic stop <session_id> [--hub DIR] [--dry-run]` ends what an Epic's
-agents are doing and keeps the Epic (`StopEpicFor`; who may close it may stop
-it). It first records the stop (`sessions/<id>/stopped.json`), then, under
-each pane's inject lock, presses the harness's interrupt key (`escape`) in
-every pane whose agent is in a turn, again while the turn goes on, three times
-at most. A permission or question dialog takes the key as a refusal, which
-ends the turn; a trust dialog and a prompt take none, and an agent whose
-activity nothing tells takes one. While the stop stands, no doorbell is typed
-into the Epic's agents (`epic_stopped`, a deferral the stuck check never
-reports), so mail on its way does not start the work again; it waits unread.
-The next message to the lead (`hub send`, `hub reply`) ends the stop, and so
-does a prompt typed in the lead's pane. An Epic with no live lead is refused
-(`no_live_lead`), and a turn that did not end exits 5 `still_working`, with
-the stop standing.
-
 `corex epic close <session_id> --asked "WORDS" [--hub DIR]
 [--force]` (`app.Env.CloseEpicFor`):
 

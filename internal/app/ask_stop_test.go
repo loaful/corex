@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -198,6 +199,89 @@ func TestStopInterruptsAnEpicAndHoldsItsDoorbells(t *testing.T) {
 	}
 	if o := e.inject(ctx, InjectRequest{Handle: "claude-01", Root: e.Paths.Root()}, lead); o.Code == core.CodeEpicStopped {
 		t.Errorf("the message to the lead left its Epic stopped: %+v", o)
+	}
+}
+
+// A stop and a message to the lead take turns. A message that could not be
+// mailed leaves the stop standing; one mailed ends it and tells the lead what
+// was cancelled; a stop that comes while a message is being mailed waits for
+// it and then stands, its inbox entry after the message's.
+func TestStopAndMessageTakeTurns(t *testing.T) {
+	e, _, key, hub := askWorld(t)
+	ctx := context.Background()
+	op := mustResolveOperator(t, fromUser(e), userEnv)
+	queue := e.AMQ.(*amq.Fake)
+	stands := func() bool { _, ok, err := e.Store.EpicStop(key.SessionID); return ok && err == nil }
+	send := func(e Env, body, id string) (HubSendResult, error) {
+		return e.SendToLeadFor(ctx, op, HubSendRequest{Hub: hub, Session: key.SessionID, Body: body, OpID: id})
+	}
+	mailed := func(id string) string {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(e.Paths.Root(), "agents", "claude-01", "inbox", "new", id+".md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	if _, err := e.StopEpicFor(ctx, op, StopRequest{Session: key.SessionID}); err != nil {
+		t.Fatal(err)
+	}
+
+	broken := e
+	broken.AMQ = queue.WithFail(func(op string, _ []string) error {
+		if op == "send" {
+			return errors.New("amq send failed")
+		}
+		return nil
+	})
+	if _, err := send(broken, "go on", "t:one"); err == nil || !stands() {
+		t.Fatalf("a message that was not mailed: %v, the stop stands: %v", err, stands())
+	}
+	res, err := send(e, "go on", "t:one")
+	if err != nil || stands() {
+		t.Fatalf("the retry: %v, the stop stands: %v", err, stands())
+	}
+	if m := mailed(res.MsgID); !strings.Contains(m, "the user stopped the work at") || !strings.HasSuffix(strings.TrimSpace(m), "\n\ngo on") {
+		t.Errorf("the lead is mailed:\n%s", m)
+	}
+	if x, _, err := e.Store.HubInboxBySeq(hub, res.Seq); err != nil || x.Body != "go on" {
+		t.Errorf("the message kept: %q %v", x.Body, err)
+	}
+
+	mailing, mail := make(chan struct{}), make(chan struct{})
+	slow := e
+	slow.AMQ = queue.WithFail(func(op string, _ []string) error {
+		if op == "send" {
+			close(mailing)
+			<-mail
+		}
+		return nil
+	})
+	type sent struct {
+		res HubSendResult
+		err error
+	}
+	sending, stopping := make(chan sent, 1), make(chan error, 1)
+	go func() { r, err := send(slow, "one more thing", "t:two"); sending <- sent{r, err} }()
+	<-mailing
+	var stop StopResult
+	go func() {
+		var err error
+		stop, err = e.StopEpicFor(ctx, op, StopRequest{Session: key.SessionID})
+		stopping <- err
+	}()
+	select {
+	case err := <-stopping:
+		t.Fatalf("the stop overtook the message: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(mail)
+	s := <-sending
+	if err := errors.Join(s.err, <-stopping); err != nil || !stands() || stop.Seq < s.res.Seq {
+		t.Errorf("message %d, then stop %d: %v, the stop stands: %v", s.res.Seq, stop.Seq, err, stands())
+	}
+	if m := mailed(s.res.MsgID); strings.Contains(m, "stopped the work") {
+		t.Errorf("no stop stood, and the lead is mailed:\n%s", m)
 	}
 }
 
