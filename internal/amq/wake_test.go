@@ -16,6 +16,14 @@ const checkStale = `{"schema":2,"agent":"bob","wake":{"status":"stale","live":fa
 const checkValidOldImage = `{"schema":2,"agent":"claude","wake":{"status":"valid","live":true,"pid":40453,"mode":"inject-via","owner_bound":false,"generation":"25a9b211849c2ccc64382bd406bf8e40","target_digest":"sha256:30f1"},"image":{"running":{"path":"/opt/homebrew/Cellar/amq/0.80.1/bin/amq","version":"0.80.1"},"current":{"path":"/opt/homebrew/Cellar/amq/0.81.1/bin/amq","version":"0.81.1"},"status":"different"}}`
 const checkValidOutdatedImage = `{"schema":2,"agent":"claude","wake":{"status":"valid","live":true,"pid":40453,"mode":"inject-via","owner_bound":false,"generation":"25a9b211849c2ccc64382bd406bf8e40","target_digest":"sha256:30f1"},"image":{"running":{"path":"/opt/homebrew/Cellar/amq/0.184.0/bin/amq","version":"0.184.0"},"current":{"path":"/opt/homebrew/Cellar/amq/0.202.0/bin/amq","version":"0.202.0"},"status":"outdated"}}`
 const checkValidSameImage = `{"schema":2,"agent":"claude","wake":{"status":"valid","live":true,"pid":40453,"mode":"inject-via","owner_bound":false,"generation":"25a9b211849c2ccc64382bd406bf8e40","target_digest":"sha256:30f1"},"image":{"running":{"path":"/opt/homebrew/Cellar/amq/0.202.0/bin/amq","version":"0.202.0"},"current":{"path":"/opt/homebrew/Cellar/amq/0.202.0/bin/amq","version":"0.202.0"},"status":"same"}}`
+
+// A live waker whose loop is ringing a doorbell answers no probe meanwhile.
+const checkRinging = `{"schema":2,"agent":"claude-2","wake":{"status":"degraded","live":true,"pid":88168,"mode":"inject-via","owner_bound":false,"generation":"565a19d9fb55b5fef7564769ebc161d7","target_digest":"sha256:b0b8"},"health":{"status":"unresponsive","detail":"wake health endpoint is unresponsive"}}`
+
+// A live waker that speaks no probe protocol, and one whose loop answers that
+// it is retrying.
+const checkUnproven = `{"schema":2,"agent":"claude-2","wake":{"status":"unverified","live":true,"pid":88168,"mode":"inject-via","owner_bound":false,"generation":"565a19d9fb55b5fef7564769ebc161d7","target_digest":"sha256:b0b8"},"health":{"status":"unknown","detail":null}}`
+const checkRetrying = `{"schema":2,"agent":"claude-2","wake":{"status":"degraded","live":true,"pid":88168,"mode":"inject-via","owner_bound":false,"generation":"565a19d9fb55b5fef7564769ebc161d7","target_digest":"sha256:b0b8"},"health":{"status":"degraded","detail":"wake loop reports degraded"}}`
 const checkMissing = `{"schema":2,"agent":"bob","wake":{"status":"missing","live":false,"pid":null,"mode":null,"owner_bound":false,"generation":null,"target_digest":null}}`
 
 func TestParseWakeCheck(t *testing.T) {
@@ -41,6 +49,11 @@ func TestParseWakeCheck(t *testing.T) {
 	st, err = ParseWakeCheck([]byte(checkValidSameImage))
 	if err != nil || st.ImageOutdated {
 		t.Fatalf("same image must not be outdated: %+v err=%v", st, err)
+	}
+	for js, silent := range map[string]bool{checkRinging: true, checkUnproven: false, checkRetrying: false, checkValid: false, checkStale: false} {
+		if st, err := ParseWakeCheck([]byte(js)); err != nil || st.Silent != silent {
+			t.Errorf("silent %v, want %v (%v): %s", st.Silent, silent, err, js)
+		}
 	}
 	if _, err := ParseWakeCheck([]byte(`{"schema":1,"wake":{}}`)); err == nil {
 		t.Error("schema 1 must be rejected")
@@ -69,6 +82,10 @@ func TestDecideWake(t *testing.T) {
 		// adapter is its supervisor and replaces it after an upgrade.
 		{"live same, old amq image (different)", checkValidOldImage, want, true, DecisionReplace},
 		{"live same, old amq image (outdated)", checkValidOutdatedImage, want, true, DecisionReplace},
+		{"live same, ringing a doorbell", checkRinging, want, true, DecisionKeep},
+		{"live same, its loop unproven", checkUnproven, want, true, DecisionKeep},
+		{"live same, its loop retrying", checkRetrying, want, true, DecisionKeep},
+		{"ringing for another target", checkRinging, other, true, DecisionReplace},
 		{"live old binary", checkValid, other, true, DecisionReplace},
 		{"live but for another root", checkValid, foreign, true, DecisionReplace},
 		{"live no target file", checkValid, WakeTarget{}, false, DecisionReplace},

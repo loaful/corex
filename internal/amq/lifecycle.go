@@ -48,14 +48,33 @@ func (w Waker) WakeArgs() []string {
 	)
 }
 
-// Spawn starts the waker detached: its own session, stdio to a log file, no
+// spawned is a waker process spawn started. exited closes when it ended; err
+// says how, and is read only after that.
+type spawned struct {
+	exited chan struct{}
+	err    error
+	log    string
+}
+
+func (p *spawned) ended() bool {
+	select {
+	case <-p.exited:
+		return true
+	default:
+		return false
+	}
+}
+
+// spawn starts the waker detached: its own session, stdio to a log file, no
 // inherited pipes (the hook's stdout is read by the agent and must close when
 // the hook exits). Starting is not adoption: a start that loses amq's lock
-// race exits on its own, so callers must AwaitLive before recording it.
-func Spawn(amqBin string, w Waker, logDir string) error {
-	logf, err := logs.Open(filepath.Join(logDir, w.Handle+".log"))
+// race exits on its own, so callers must awaitLive before recording it. The
+// process outlives this one; while this one runs, it learns of its end.
+func spawn(amqBin string, w Waker, logDir string) (*spawned, error) {
+	p := &spawned{exited: make(chan struct{}), log: filepath.Join(logDir, w.Handle+".log")}
+	logf, err := logs.Open(p.log)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer logf.Close()
 	fmt.Fprintf(logf, "\n=== %s spawn handle=%s\n", time.Now().Format(time.RFC3339), w.Handle)
@@ -65,15 +84,23 @@ func Spawn(amqBin string, w Waker, logDir string) error {
 	cmd.Stdout, cmd.Stderr = logf, logf
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("start amq wake: %w", err)
+		return nil, fmt.Errorf("start amq wake: %w", err)
 	}
-	return cmd.Process.Release()
+	go func() {
+		if p.err = cmd.Wait(); p.err == nil {
+			p.err = errors.New("exit status 0")
+		}
+		close(p.exited)
+	}()
+	return p, nil
 }
 
 // Ensure leaves exactly one live waker for w with w's target and returns it:
 // keep a matching live one, repair a stale one with the same target, or
 // retire whatever else holds the lock (by its exact identity and generation)
-// and start a fresh one.
+// and start a fresh one. A stale one amq refuses to repair is started afresh
+// too, or it would stay dead. A repaired waker's state is what amq's repair
+// said: its generation is not in it.
 func Ensure(ctx context.Context, amqBin string, w Waker, logDir string) (WakeState, WakeDecision, error) {
 	want := w.Target()
 	st, err := WakeCheck(ctx, amqBin, w.Root, w.Handle)
@@ -85,18 +112,29 @@ func Ensure(ctx context.Context, amqBin string, w Waker, logDir string) (WakeSta
 	case DecisionKeep:
 		return st, decision, nil
 	case DecisionRepair:
-		if err := WakeRepair(ctx, amqBin, w.Root, w.Handle); err != nil {
+		live, err := WakeRepair(ctx, amqBin, w.Root, w.Handle)
+		if err == nil {
+			live.Target, live.HasTarget = want, true
+			return live, decision, nil
+		}
+		if !errors.Is(err, errRepairRefused) {
 			return WakeState{}, decision, err
 		}
-	case DecisionStart, DecisionReplace:
-		if err := WakeRetire(ctx, amqBin, w.Root, w.Handle, st); err != nil {
+		if st, err = WakeCheck(ctx, amqBin, w.Root, w.Handle); err != nil {
 			return WakeState{}, decision, err
 		}
-		if err := Spawn(amqBin, w, logDir); err != nil {
-			return WakeState{}, decision, err
+		if DecideWake(st, want) == DecisionKeep {
+			return st, decision, nil
 		}
 	}
-	live, err := AwaitLive(ctx, amqBin, w.Root, w.Handle, want)
+	if err := WakeRetire(ctx, amqBin, w.Root, w.Handle, st); err != nil {
+		return WakeState{}, decision, err
+	}
+	p, err := spawn(amqBin, w, logDir)
+	if err != nil {
+		return WakeState{}, decision, err
+	}
+	live, err := awaitLive(ctx, amqBin, w.Root, w.Handle, want, p)
 	return live, decision, err
 }
 

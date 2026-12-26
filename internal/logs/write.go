@@ -25,6 +25,11 @@ const RotatedSuffix = ".1"
 // The lock is held only to stat, rename, and write one line.
 const lockWait = 2 * time.Second
 
+// openWait is lockWait for Open, whose caller starts a process and holds other
+// locks meanwhile. The lock is wanted only to rotate, and a rotation missed now
+// is left to the next writer.
+const openWait = 100 * time.Millisecond
+
 // Append adds line (a newline is added when it lacks one) to the log at
 // path, creating its directory and the file (0600) when absent. When the
 // line would take the file past Cap, the file first becomes <path>.1. One
@@ -36,7 +41,7 @@ func Append(path string, line []byte) error { return appendCapped(path, line, Ca
 // Open is the log at path opened for appending (created 0600), for a child
 // process to write to: when it is already past Cap it is first rotated to
 // <path>.1, so a long-lived writer starts on a bounded file.
-func Open(path string) (*os.File, error) { return openCapped(path, Cap, lockWait) }
+func Open(path string) (*os.File, error) { return openCapped(path, Cap, openWait) }
 
 func appendCapped(path string, line []byte, limit int64, wait time.Duration) error {
 	if n := len(line); n == 0 || line[n-1] != '\n' {
