@@ -241,6 +241,22 @@ func TestInstallStatusAndSetupRunTheStateChecks(t *testing.T) {
 	}
 }
 
+// letProbesAnswer is for a test about what a probe answers, not when: a busy
+// host may take longer than status waits to run a script written a moment ago.
+func letProbesAnswer(t *testing.T) {
+	t.Helper()
+	prev := preflightTimeout
+	preflightTimeout = time.Minute
+	t.Cleanup(func() { preflightTimeout = prev })
+}
+
+// install status waits 2 s for a probe (docs/design.md).
+func TestPreflightWaitsTwoSecondsForAProbe(t *testing.T) {
+	if preflightTimeout != 2*time.Second {
+		t.Fatalf("a probe has %v", preflightTimeout)
+	}
+}
+
 // A probe that does not let go when its budget ends (a binary wrapper whose
 // child holds its output open) does not hold install status past it: each
 // row reports the probe that did not answer (review S1-5).
@@ -363,6 +379,7 @@ func TestAmqPreflightWarnsWhenNewerThanTestedVersion(t *testing.T) {
 		{"newer", "0.281.0", "warn"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			letProbesAnswer(t)
 			home := isolate(t)
 			stubTools(t)
 			self := filepath.Join(home, "bin", "corex")
@@ -412,6 +429,7 @@ func TestAmqPreflightEnforcesMinVersion(t *testing.T) {
 		{"at min", amq.MinVersion, "ok"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			letProbesAnswer(t)
 			home := isolate(t)
 			stubTools(t)
 			self := filepath.Join(home, "bin", "corex")

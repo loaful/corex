@@ -183,7 +183,7 @@ func TestS7PathCommandResolutionInRealHookAndWakerInject(t *testing.T) {
 	_ = os.Remove(filepath.Join(w.home, "turn", alice+".json"))
 
 	// 2. Check every case in a real doorbell inject driven by a real amq wake
-	// waker whose spawner (`hook stop` -> SuperviseWaker -> amq.Spawn) carries
+	// waker whose spawner (`hook stop` -> SuperviseWaker -> amq.Ensure) carries
 	// the PATH under test, completely independent of alice's shell PATH.
 	for i, tc := range cases {
 		t.Run("waker_inject/"+tc.name, func(t *testing.T) {
@@ -193,7 +193,7 @@ func TestS7PathCommandResolutionInRealHookAndWakerInject(t *testing.T) {
 			had := countIn(hist, `"code":"doorbell_too_wide"`)
 			oldPID := w.wakerPID(alice)
 			// Retire any existing waker cleanly so Ensure takes DecisionStart
-			// (amq.Spawn), inheriting this spawner's exact PATH and REX_* env.
+			// (a new process), inheriting this spawner's exact PATH and REX_* env.
 			if _, err := amq.RetireHandle(w.shortly(), w.amqBin, w.root(), alice); err != nil {
 				t.Fatalf("retire waker for %s: %v", tc.name, err)
 			}
