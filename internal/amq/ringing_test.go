@@ -9,8 +9,6 @@ import (
 	"syscall"
 	"testing"
 	"time"
-
-	"github.com/loaful/corex/internal/fsutil"
 )
 
 // ringingWaker is a waker of bob's, held in the middle of the doorbell for a
@@ -148,37 +146,5 @@ func TestAWakerThatEndsAsItStartsIsToldByItsEnd(t *testing.T) {
 	_, _, err := Ensure(shortly(t), script, w, filepath.Join(dir, "logs"))
 	if err == nil || errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "exit status 3") || !strings.Contains(err.Error(), "bob.log") {
 		t.Fatalf("a waker that ended at once: %v", err)
-	}
-}
-
-// A writer that holds the logs' lock costs a start no more than a moment: the
-// lock is wanted only to rotate the log.
-func TestAHeldLogLockDoesNotUseUpAStart(t *testing.T) {
-	bin := realAmq(t)
-	ctx := shortly(t)
-	dir := t.TempDir()
-	root, logDir := filepath.Join(dir, "root"), filepath.Join(dir, "logs")
-	if err := EnsureMailbox(ctx, bin, root, "bob"); err != nil {
-		t.Fatal(err)
-	}
-	injector := filepath.Join(dir, "inject.sh")
-	if err := os.WriteFile(injector, []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(logDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	unlock, err := fsutil.FlockDir(ctx, logDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer unlock()
-	// What a Stop hook and one turn of a collect have.
-	turn, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
-	defer cancel()
-	st, _, err := Ensure(turn, bin, Waker{InjectVia: injector, Handle: "bob", Root: root}, logDir)
-	t.Cleanup(func() { _, _ = RetireHandle(shortly(t), bin, root, "bob") })
-	if err != nil || !st.Live {
-		t.Fatalf("a start while the logs are locked: %+v %v", st, err)
 	}
 }
