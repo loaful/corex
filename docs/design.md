@@ -3514,10 +3514,11 @@ in their own blocks:
    the adapter keeps tells a turn the restart cut off from one that ended or
    that the user cancelled. While a stop of the Epic stands
    (`sessions/<id>/stopped.json`), the prompt tells it to do nothing and
-   leave its mail, and `COREX_EPIC_STOP` in its environment names that stop:
-   the first turn of a lead's process that carries the standing stop does not
-   end it (`resumeStopped`), any later prompt does. The result says
-   `stopped`.
+   leave its mail. `COREX_REVIVED` in its environment marks a process a revive
+   started: the first turn of such a process is the revive's own prompt, so
+   it ends no stop, one made after the prompt was written included, and is
+   told of it (`revivedUnderStop`); any later prompt of the lead ends it
+   (`resumeStopped`). The result says `stopped`.
 5. Place. When the agent's block is still in the session, `paneFree` decides
    whether it may be typed into: no other handle leases it, its foreground is
    a shell (`isShell`), and its screen is a fresh shell's empty prompt it

@@ -407,7 +407,7 @@ func TestReviveLauncherCarriesUnattendedAndLaunchFlags(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := string(b)
-	want := "exec 'env' 'ME_LANE=delegated' 'COREX_MODEL=anthropic/claude-opus' 'COREX_EFFORT=high' 'pi' '--model' 'anthropic/claude-opus' '--thinking' 'high' '--session' '" + orchSID + "' "
+	want := "exec 'env' '" + RevivedEnv + "=1' 'ME_LANE=delegated' 'COREX_MODEL=anthropic/claude-opus' 'COREX_EFFORT=high' 'pi' '--model' 'anthropic/claude-opus' '--thinking' 'high' '--session' '" + orchSID + "' "
 	if !strings.Contains(body, want) || !strings.Contains(body, "cd -- '"+w.dir+"' || exit 1") || !strings.Contains(body, "rm -- '"+script+"' 2>/dev/null || exit 0") {
 		t.Errorf("launcher:\n%s\nwant %s", body, want)
 	}
@@ -827,8 +827,8 @@ func TestReviveTellsNoAgentToResumeItsWork(t *testing.T) {
 			!strings.Contains(p, "Do not resume work from before the restart, whether it was finished, unfinished, or cancelled, unless that mail or the user tells you to") {
 			t.Errorf("%s is told:\n%s", block, p)
 		}
-		if strings.Contains(p, StopEnv) {
-			t.Errorf("%s carries a stop, and none stands:\n%s", block, p)
+		if !strings.Contains(p, "'"+RevivedEnv+"=1'") || strings.Contains(p, "stop still stands") {
+			t.Errorf("%s is not marked revived, or told of a stop when none stands:\n%s", block, p)
 		}
 	}
 }
@@ -860,7 +860,7 @@ func TestReviveKeepsAStoppedEpicStopped(t *testing.T) {
 	}
 	for _, block := range []string{"block:o", "block:n", "block:w"} {
 		p := w.revivedPrompt(block)
-		if !strings.Contains(p, "'"+StopEnv+"="+stopID(stop)+"'") || !strings.Contains(p, "do not read your mail") || strings.Contains(p, "mail drain") {
+		if !strings.Contains(p, "'"+RevivedEnv+"=1'") || !strings.Contains(p, "do not read your mail") || strings.Contains(p, "mail drain") {
 			t.Errorf("%s is told:\n%s", block, p)
 		}
 	}
@@ -869,7 +869,7 @@ func TestReviveKeepsAStoppedEpicStopped(t *testing.T) {
 	hook := func(event string) string {
 		t.Helper()
 		defer showing(w.term, "block:o", 1)()
-		r, err := asAgent(w.e, 1).Hook(ctx, event, core.Pi, Location{Block: "block:o"}, HookInput{SessionID: orchSID, AgentPID: 1, Stop: stopID(stop), Idle: event == EventMail})
+		r, err := asAgent(w.e, 1).Hook(ctx, event, core.Pi, Location{Block: "block:o"}, HookInput{SessionID: orchSID, AgentPID: 1, Revived: true, Idle: event == EventMail})
 		if err != nil {
 			t.Fatalf("%s: %v", event, err)
 		}
@@ -886,22 +886,31 @@ func TestReviveKeepsAStoppedEpicStopped(t *testing.T) {
 	}
 }
 
-// A lead resumed by hand, or by an earlier revive under another stop, ends
-// the stop with its first prompt as it always did.
-func TestReviveKeepsOnlyTheStopItRanUnder(t *testing.T) {
-	for name, carried := range map[string]string{"by hand": "", "another stop": stopID(store.EpicStop{At: time.Now().Add(-time.Hour)})} {
+// The prompt a revive starts its lead with ends no stop, not even one made
+// after it was written, while the lead was starting: its turn is told of it.
+// The first prompt of a lead resumed by hand is the user's, and ends it.
+func TestRevivePromptEndsNoStopMadeSince(t *testing.T) {
+	for name, revived := range map[string]bool{"revived": true, "by hand": false} {
 		t.Run(name, func(t *testing.T) {
 			w := newReviveWorld(t)
+			w.adopt("block:o", orchSID)
 			if err := w.e.Store.PutEpicStop(store.EpicStop{SessionID: reviveSess, By: "claude-01", At: time.Now()}); err != nil {
 				t.Fatal(err)
 			}
-			w.adopt("block:o", orchSID)
 			defer showing(w.term, "block:o", 1)()
-			if _, err := asAgent(w.e, 1).Hook(context.Background(), EventPrompt, core.Pi, Location{Block: "block:o"}, HookInput{SessionID: orchSID, AgentPID: 1, Stop: carried}); err != nil {
-				t.Fatal(err)
+			prompt := func() (stands bool, told string) {
+				r, err := asAgent(w.e, 1).Hook(context.Background(), EventPrompt, core.Pi, Location{Block: "block:o"}, HookInput{SessionID: orchSID, AgentPID: 1, Revived: revived})
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, stands, _ = w.e.Store.EpicStop(reviveSess)
+				return stands, r.Notice
 			}
-			if _, ok, _ := w.e.Store.EpicStop(reviveSess); ok {
-				t.Error("the stop still stands")
+			if stands, told := prompt(); stands != revived || strings.Contains(told, "the stop still stands") != revived {
+				t.Errorf("after the first prompt: the stop stands: %v, told %q", stands, told)
+			}
+			if stands, told := prompt(); stands || strings.Contains(told, "the stop still stands") {
+				t.Errorf("after the next: the stop stands: %v, told %q", stands, told)
 			}
 		})
 	}

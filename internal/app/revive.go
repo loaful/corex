@@ -607,10 +607,7 @@ func (e Env) planReviveAgent(ctx context.Context, key core.SessionKey, s Session
 	if !ok {
 		return fmt.Sprintf("%s (%s) cannot be resumed from outside", rec.Handle, rec.Kind), nil
 	}
-	if stop != nil {
-		cmd = withStopEnv(*stop, cmd)
-	}
-	p.cmd = cmd
+	p.cmd = append([]string{cmd[0], RevivedEnv + "=1"}, cmd[1:]...)
 	if _, here := s.windowOf[rec.BlockID]; !here || rec.BlockID == "" {
 		if !required {
 			return fmt.Sprintf("%s's block %s is no longer in the session", rec.Handle, rec.BlockID), nil
@@ -644,6 +641,10 @@ func reviveCommand(rec agent, l core.Launch, prompt string, delegated bool, trus
 	return cmd, true
 }
 
+// RevivedEnv marks, for its hooks, a process a revive started: its first turn
+// is the revive's own prompt (revivePrompt).
+const RevivedEnv = "COREX_REVIVED"
+
 // revivePrompt is the first turn of rec's resumed conversation. Nothing the
 // adapter keeps tells a turn the restart cut off from one that was finished
 // or that the user cancelled, so it starts no work of its own: what the agent
@@ -660,7 +661,7 @@ func (e Env) revivePrompt(rec agent, by agent, stop *store.EpicStop) string {
 	}
 	who = fmt.Sprintf("Rex restarted, and %s revived this Epic: you are %s, its %s, resumed in your own pane.", who, rec.Handle, role)
 	if stop != nil {
-		return who + fmt.Sprintf(" The user stopped the Epic's work at %s, and the stop still stands: what was asked before it is cancelled, mail you have not read included. Do not resume any work and do not read your mail; end your turn now, and wait for the next message.", stop.At.Format(time.RFC3339))
+		return who + " " + stopStands(*stop)
 	}
 	return who + fmt.Sprintf(" Mail may have waited for you: run %s mail drain --include-body and act on it. Do not resume work from before the restart, whether it was finished, unfinished, or cancelled, unless that mail or the user tells you to; when nothing does, end your turn and wait.", e.SelfBin)
 }

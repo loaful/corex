@@ -305,7 +305,7 @@ func TestStopTakesAPromptThatCameMeanwhile(t *testing.T) {
 		}
 		term.mu.Unlock()
 		if block == "block:member" {
-			e.resumeStopped(lead, HookInput{}, false)
+			e.resumeStopped(lead)
 		}
 	}
 	res, err := e.StopEpicFor(context.Background(), mustResolveOperator(t, fromUser(e), userEnv), StopRequest{Session: key.SessionID})
@@ -370,11 +370,11 @@ func TestStopEndsAndRefuses(t *testing.T) {
 		t.Fatal(err)
 	}
 	stands := func() bool { _, ok, err := e.Store.EpicStop(key.SessionID); return ok && err == nil }
-	e.resumeStopped(recordNamed(t, e, "codex-02"), HookInput{}, false)
+	e.resumeStopped(recordNamed(t, e, "codex-02"))
 	if !stands() {
 		t.Error("a member's prompt ended the stop")
 	}
-	e.resumeStopped(recordNamed(t, e, "claude-01"), HookInput{}, false)
+	e.resumeStopped(recordNamed(t, e, "claude-01"))
 	if stands() {
 		t.Error("the lead's prompt left the stop standing")
 	}

@@ -150,8 +150,8 @@ corex epic revive <session_id> --asked "<the user's words>" --op-id <id>
 ```
 
 Each agent that died resumes its latest conversation in its own block, if that
-shows a fresh shell's empty prompt; a closed Epic never (exit 5). It acts on
-its mail and resumes no earlier work: write to the lead to go on.
+shows a fresh shell's empty prompt; a closed Epic never (exit 5). It acts
+only on its mail (not in a `stopped` Epic): write to the lead to go on.
 
 ## Hub
 

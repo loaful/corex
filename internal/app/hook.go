@@ -362,18 +362,22 @@ func (e Env) announce(ctx context.Context, kind core.Kind, loc Location, in Hook
 	if event == core.PromptSubmitted {
 		e.touchActivity(ctx, rec)
 	}
-	firstTurn := in.Stop != "" && e.firstTurn(rec)
+	// The turn a revive's own prompt starts, the first of the process it
+	// started, is no word from the user: it ends no stop.
+	reviveTurn := in.Revived && event == core.PromptSubmitted && e.firstTurn(rec)
 	switch hook {
 	case EventPrompt:
 		if pending := e.recordTurn(ctx, rec, core.TurnWorking, in, true); len(pending) > 0 {
 			e.flushPendingThrash(ctx, rec, pending)
 		}
-		e.resumeStopped(rec, in, firstTurn)
+		if !reviveTurn {
+			e.resumeStopped(rec)
+		}
 	case EventPreInvocation:
 		forceOpen := in.InvocationNum != nil && *in.InvocationNum == 0
 		e.recordTurn(ctx, rec, core.TurnWorking, in, forceOpen)
-		if forceOpen {
-			e.resumeStopped(rec, in, firstTurn)
+		if forceOpen && !reviveTurn {
+			e.resumeStopped(rec)
 		}
 	case EventPostTool:
 		if pending := e.recordTurn(ctx, rec, core.TurnWorking, in, false); len(pending) > 0 {
@@ -407,6 +411,9 @@ func (e Env) announce(ctx context.Context, kind core.Kind, loc Location, in Hook
 		}
 		if refusalNotice != "" {
 			r.Notice = joinNotices(refusalNotice, r.Notice)
+		}
+		if reviveTurn {
+			r.Notice = joinNotices(e.revivedUnderStop(rec), r.Notice)
 		}
 	case refusalNotice != "":
 		// Mailbox fallback failed after a turn-start refusal was already known:

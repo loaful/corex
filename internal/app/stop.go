@@ -302,6 +302,25 @@ func (e Env) stopped(rec agent) (bool, error) {
 	return ok, err
 }
 
+// revivedUnderStop is what the turn a revive's own prompt starts is told
+// while a stop of rec's Epic stands, "" when none does. The stop may be newer
+// than that prompt, which was written before the agent started.
+func (e Env) revivedUnderStop(rec agent) string {
+	if rec.SessionID == "" {
+		return ""
+	}
+	st, ok, err := e.Store.EpicStop(rec.SessionID)
+	if err != nil || !ok {
+		return ""
+	}
+	return stopStands(st)
+}
+
+// stopStands tells a revived agent that stop holds, its mail included.
+func stopStands(stop store.EpicStop) string {
+	return fmt.Sprintf("The user stopped the Epic's work at %s, and the stop still stands: what was asked before it is cancelled, mail you have not read included. Do not resume any work and do not read your mail; end your turn now, and wait for the next message.", stop.At.Format(time.RFC3339))
+}
+
 // liftStop ends the standing stop of the Epic session, under LockEpicStop,
 // for a message about to be mailed to its lead: the first doorbell must find
 // none. note is what the message tells the lead of the stop, "" when none
@@ -322,26 +341,10 @@ func (e Env) liftStop(session string) (note string, restore func(), err error) {
 	}, nil
 }
 
-// StopEnv carries the standing stop an Epic was revived under (EpicStop.At)
-// to the hooks of the agents the revive resumed.
-const StopEnv = "COREX_EPIC_STOP"
-
-// withStopEnv runs cmd, an env command (withLaunchEnv), with stop in StopEnv.
-func withStopEnv(stop store.EpicStop, cmd []string) []string {
-	return append([]string{cmd[0], StopEnv + "=" + stopID(stop)}, cmd[1:]...)
-}
-
-func stopID(stop store.EpicStop) string { return stop.At.UTC().Format(time.RFC3339Nano) }
-
 // resumeStopped ends the stop of the Epic rec leads: a prompt started a turn
-// of its own there. The one prompt that ends none is the revive's, the first
-// turn of a process it started under this very stop (in.Stop).
-func (e Env) resumeStopped(rec agent, in HookInput, firstTurn bool) {
-	if rec.SessionID == "" {
-		return
-	}
-	st, ok, err := e.Store.EpicStop(rec.SessionID)
-	if err != nil || !ok || firstTurn && in.Stop == stopID(st) {
+// of its own there.
+func (e Env) resumeStopped(rec agent) {
+	if ok, err := e.stopped(rec); err != nil || !ok {
 		return
 	}
 	if lead, err := e.sessionLead(rec); err != nil || !lead {
