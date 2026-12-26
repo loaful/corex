@@ -37,7 +37,7 @@ that are still working; run it again. A stop rings nobody.
 ## Epics a client program opened
 
 An Epic with `opened_by` (`epic list`, `epic show`) belongs to the program that
-opened it, such as `acp`. Its user talks to it there: its questions and
+opened it, such as `acp` (an editor running `corex acp`). Its user talks to it there: its questions and
 hand-backs are kept in the Hub inbox and ring nobody. Its lead works in the
 directory the program named, not in a worktree of its own. Leave answering,
 stopping, and closing it to that program unless the user asks you to.

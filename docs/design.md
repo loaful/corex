@@ -2202,6 +2202,8 @@ Overridable with `COREX_HOME` (tests use a temporary directory).
 │       ├── sessions/<session_id>/grants/r<K>.{json,md,goal.md}  revision K >= 2 of the grant: its record (the commit point), the same for agents, its contract snapshot (0444, written once)
 │       ├── sessions/<session_id>/amendments/<sha256(hub dir)>/am-N.{json,goal.md,outcome.json}  one proposal, its --goal snapshot, and what became of it (0444, written once)
 │       ├── sessions/<session_id>/closing.json  the close fence: written before a close kills the session; no amendment commits after it
+│       ├── acp/sessions/<id>.json  a session of corex acp: cwd, Epic, prompts and their idempotency keys (+ .lock, .delivery.lock)
+│       ├── acp/hub/                the Hub directory of corex acp's Epics where the user has no Hub
 │       ├── epic-ops/<open|close|revive>-<sha256(op_id)>.json  one epic open, close, or revive --op-id request and how far it got
 │       └── epic-slots/<op-…|anon-…>.json  one Epic worktree: git-slot's slot, path, and lease, and how far its release got
 ├── bin/inject                the wrapper amq wake runs as --inject-via
@@ -2425,7 +2427,7 @@ another `--me` names any sender. `events` only reads and applies no gate.
 
 corex decides who may call it with one gate, the Operator's
 (`cli.GuardOperator`, `app.Env.OperatorGate`, `app.Env.ResolveOperator`). It
-guards the Epic commands (`epic open|close|revive|amend|materialize`,
+guards the Epic commands (`epic open|stop|close|revive|amend|materialize`,
 `hub send|reply`, `consult open|close`), their reads (`epic
 list|show|diff|grant|artifacts`, `epic amend list|show`, `hub inbox`, `consult
 list`), `hub notify`, and the user's setup (`trust grant|revoke`, `trust root
@@ -2508,6 +2510,16 @@ when there is none, `inbox.lock`), and one that finds the index behind or stale
 brings it up to the log (`inbox.idx`, `inbox.keys`). No read adds, changes, or
 drops an entry. A read that wrote neither could not name its store, and a
 consumer starts over on a page that names none.
+
+`corex acp` has the one exception (`app.ClientOperator`). It asks the gate
+once, when it starts, because a parent that exits later would make an Epic's
+agent look like the user. Started with `--dangerously-skip-permissions` it
+does not read `ME_LANE`, and whoever the gate then admits is the user. An
+Epic's agent, a consult's process, an agent nested under another, and one
+recorded delegated are refused with the flag as without it, for the records
+and the process tree refuse them, not the variable. Either way it reaches only
+Epics it opened (`origin.json`; `not_opened_by_client`), and it approves no
+amendment.
 
 `scripts/check-caller-lane.sh` checks all this on a fresh build, from a process
 with no agent above it, and that a revision an older build approved still
@@ -3341,6 +3353,55 @@ Hubs its Epic's lifecycle and links proved when it was recorded
 The session's watcher, with no lead live, exits on its
 own. A direct session the user started is never an Epic to close.
 
+### ACP clients: `corex acp`
+
+`corex acp [--dangerously-skip-permissions]` is an [Agent Client
+Protocol](https://agentclientprotocol.com) v2 agent on stdin and stdout
+(`internal/acp`; JSON-RPC and the v2 types are the `experimental/v2` package
+of `github.com/caelis-labs/acp-go-sdk`). Any other version gets the protocol's
+version error. A client sees one agent; behind it a session is an Epic.
+
+| The client | corex |
+|---|---|
+| `session/new` | records the session and its `cwd`; nothing starts |
+| the first `session/prompt` | opens the Epic in `cwd` with the prompt as the user's words (`OpenClientEpic`), or with the goal contract the prompt names by its absolute path: a file with a `DONE WHEN:` line, of which it takes one |
+| a later prompt | goes to the lead (`SendToLeadFor`), as the answer to a question still open, else as more work or rework |
+| `session/cancel` | `StopEpicFor`; prompts not delivered yet are dropped; the Epic and the session stay |
+| `session/close` | `CloseEpicFor` with force; the session can still be resumed to read it |
+| `session/resume` | the session as it is now, its conversation first with `replayFrom: start` |
+| EOF, a signal | stops no agent; prompts already accepted are still delivered, for up to 60 s |
+
+A turn is `running` from a prompt to the hand-back, whose text is the agent's
+last message, then `idle` with `end_turn`. A hand-back made before the lead
+read the latest message (`UnreadAt`, from amq's unread box and receipts) is
+told, and the turn goes on. A question (`epic ask`) is an agent message with
+its numbered choices, `requires_action`, and an `elicitation/create` form of
+one text field; a number answers as that choice (`PickedChoice`). A client
+that declines ends the turn: the lead is told nothing, the question stays
+open, and the next prompt answers it. A client without form elicitation gets
+the message and an idle session. An Epic whose lead left, or whose turn ended
+in an error, ends the turn with `error`.
+
+A client is shown one projection (`timeline`, `settle`) of two records: the
+session's own (`acp/sessions/<id>.json`: its prompts, their idempotency keys
+and how far each got) and what the Epic's Hub inbox kept since. Live updates
+and a replay come from the same code, under the same message ids, so a resumed
+client sees what one that stayed saw. A prompt is answered once it is
+recorded; what cannot be delivered now (no Rex, an untrusted directory, no
+live lead) is refused before that, and its key stays unused. Every request
+corex makes of itself has an op id made of the session and the message
+(`acp:<session>:<message>`), and a session delivers one message at a time
+across processes (`LockACPDelivery`), so a retry, a crash, or a second client
+opens no second Epic and sends nothing twice.
+
+The Epics belong to the default Hub, or, where the user has none, to a
+directory of corex's own (`ACPHub`), since an inbox belongs to a Hub. A
+personal agent that starts `corex acp` needs a Hub (`no_hub`).
+
+corex advertises no optional capability: no MCP servers, system prompt,
+images, modes, or tool calls. Trust stays as it is: a directory the user never
+trusted fails the first prompt with the `corex trust grant` to run.
+
 ### Reviving an Epic after a Rex restart
 
 A Rex server restart, or a reboot after which Rex restores its sessions, keeps
@@ -3636,6 +3697,7 @@ internal/cli/          the CommandSpec registry: parsing (a flag's aliases parse
 internal/out/          the only writer of stdout: the v:2 envelope or text, stream frames, and the internal callbacks' protocol bytes (TestStdoutSingleWriter)
 internal/fault/        the closed set of error codes and the exit status each maps to (schema errors)
 internal/app/          entry points: observe, ask core, act (adopt, inject, announce, depart, collect, discovery, await, session watcher, its Epic view, and watchdog, summon, join, consult open|list|close and its fence, the events and panel streams); who runs a command (Caller); the hook's process ancestry (golang.org/x/sys)
+internal/acp/          the ACP v2 agent of corex acp: a session's queue, its projection of the Epic's inbox, prompts, questions, cancel, close, resume
 internal/core/         pure policy: the gateway (CanExchange), Hub keys and session admission (AdmitRole, AdmitConsultant), role capabilities (RoleCaps), handle choice, roles and pane labels, inject decision, announce decision, session-mates, notice text and its budget, the lead's grant receipt, the observer's projection and diff
 internal/crew/         crew and role prompt lookup across project, user, and built-in layers; crew headers (lead, members); built-in prompts; routing.toml, each role's harnesses, models, and efforts
 internal/fsutil/       flock and atomic replace
@@ -3675,6 +3737,8 @@ Connecting a further agent follows [adding-an-agent-kind.md](adding-an-agent-kin
 ## 10. Out of scope (first version)
 
 - OpenCode.
+- ACP v1, ACP over HTTP or WebSocket, a design crew or several leads in one
+  ACP session, and approving an amendment from an ACP client.
 - Cross-machine delivery. Rex can reach other servers (`rex -S host`); whether
   that can replace amq-bridge is a separate investigation.
 - Mailbox archival for departed handles.

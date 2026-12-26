@@ -797,6 +797,31 @@ opened and drives.
 notice counts the linked Epics whose hand-back waits for you, and `epic
 list` keeps showing them until you close each one.
 
+### ACP clients
+
+`corex acp` makes corex an agent of any editor or program that speaks the
+[Agent Client Protocol](https://agentclientprotocol.com) v2 on stdin and
+stdout. Give the client this command:
+
+```json
+{ "command": "corex", "args": ["acp"] }
+```
+
+Your first message in a session opens an Epic in the directory the client has
+open; its lead works there, not in a worktree of its own. A message that names
+a goal contract by its absolute path runs that contract. The lead's questions
+appear in the client, where a number or your own words answer them, and its
+hand-back ends the turn. Later messages go to the same lead. Cancel stops the
+agents and keeps the Epic; closing the session closes it. Quitting the client
+stops nothing: the agents go on in Rex, and resuming the session shows where
+they are. The directory must be trusted (`corex trust grant`).
+
+`corex acp` is refused where `corex epic open` would be, such as with
+`ME_LANE` set. `corex acp --dangerously-skip-permissions` takes whoever starts
+it for you: use it only for a program you would let run your agents. Even then
+it reaches only the Epics it opened, approves no amendment, and is refused to
+an Epic's agents, consultants, and nested agents. ACP v1 is not supported.
+
 ### Design Epics
 
 With `--crew design` an `architect` leads, briefed read-only (no
@@ -1165,6 +1190,8 @@ duties, the code to change, and the end-to-end checks to pass.
 - OpenCode is not supported.
 - A departed handle's mailbox is kept; nothing archives old mailboxes yet.
 - Cross-machine delivery is out of scope.
+- In an ACP client, a lead that ends its turn with neither a question nor a
+  hand-back leaves the session running until you write to it or cancel.
 - An agent that ends a turn with mail it chose not to drain gets its next
   doorbell on amq's retry ladder, up to 2 minutes later.
 - Antigravity's `/resume` of another conversation inside a running agy keeps
