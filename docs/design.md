@@ -1364,7 +1364,7 @@ A transcript or blocked finding about the lead itself goes to a live,
 unflagged agent of another model family, since a blocked lead cannot
 read mail. With none, the transcript finding goes to the desktop instead; a
 blocked lead always reaches the desktop as well. The desktop is `osascript`
-on macOS and `notify-send` on Linux (title and text after `--`);
+on macOS and `notify-send` on Linux (title and text as arguments after `--`);
 `COREX_NO_DESKTOP` turns it off (a Hub entry's notice is then owed, below). A notice that cannot be shown (another
 platform, a notifier that fails or does not answer within its caller's
 deadline, at most 5 s: a Stop hook's fallback keeps to the hook's budget,

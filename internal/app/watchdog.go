@@ -644,7 +644,10 @@ func notifyDesktop(ctx context.Context, title, text string) error {
 	var cmd *exec.Cmd
 	switch desktopOS {
 	case "darwin":
-		cmd = exec.CommandContext(ctx, "osascript", "-e", fmt.Sprintf("display notification %q with title %q", text, title))
+		// The words are the script's arguments, never its source: AppleScript
+		// has no escape for what Go quotes, such as a full-width space.
+		cmd = exec.CommandContext(ctx, "osascript", "-e", "on run argv",
+			"-e", "display notification (item 2 of argv) with title (item 1 of argv)", "-e", "end run", "--", title, text)
 	case "linux":
 		cmd = exec.CommandContext(ctx, "notify-send", "--app-name=corex", "--", title, text)
 	default:

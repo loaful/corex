@@ -92,6 +92,37 @@ func TestADesktopNoticeNotShownIsLogged(t *testing.T) {
 	}
 }
 
+// On macOS the words reach AppleScript as arguments, whatever they hold: a
+// full-width space or a joined emoji, quoted into the script as Go does, is a
+// syntax error, and the notice would never be shown.
+func TestADesktopNoticeOnMacOSPassesItsWordsAsArguments(t *testing.T) {
+	dir := t.TempDir()
+	out := filepath.Join(dir, "args")
+	if err := os.WriteFile(filepath.Join(dir, "osascript"), []byte("#!/bin/sh\nfor a; do printf '%s\\0' \"$a\"; done >'"+out+"'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	t.Setenv("COREX_NO_DESKTOP", "")
+	was := desktopOS
+	desktopOS = "darwin"
+	t.Cleanup(func() { desktopOS = was })
+	title, text := "-corex: 修　复", "\"quoted\" \\n\nline two 👩\u200d💻"
+	if err := notifyDesktop(context.Background(), title, text); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := strings.Split(strings.TrimSuffix(string(b), "\x00"), "\x00")
+	if n := len(args); n < 3 || !slices.Equal(args[n-3:], []string{"--", title, text}) {
+		t.Fatalf("osascript got %q", args)
+	}
+	if script := strings.Join(args[:len(args)-3], "\n"); strings.Contains(script, "quoted") || strings.Contains(script, "修") {
+		t.Fatalf("the words are in the script: %q", script)
+	}
+}
+
 // A notifier that does not answer is given up at the caller's deadline,
 // a Stop hook's budget, even when its child holds its output open.
 func TestADesktopNotifierThatHangsIsGivenUpAtTheCallersDeadline(t *testing.T) {
