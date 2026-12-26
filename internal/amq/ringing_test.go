@@ -148,3 +148,32 @@ func TestAWakerThatEndsAsItStartsIsToldByItsEnd(t *testing.T) {
 		t.Fatalf("a waker that ended at once: %v", err)
 	}
 }
+
+// A waker that is slow to take its lock has not failed: its start says so when
+// the time ends, whether amq's answer or the time came first.
+func TestAWakerSlowToStartIsStillStarting(t *testing.T) {
+	for name, check := range map[string]string{
+		"amq answers": `echo '` + checkMissing + `'`,
+		"amq is slow": `if [ -e "$0.started" ]; then exec sleep 5; fi; echo '` + checkMissing + `'`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			script, _ := stubAmq(t, `case "$*" in *"wake check"*) `+check+` ;; *) : > "$0.started"; exec sleep 5 ;; esac`)
+			dir := t.TempDir()
+			w := Waker{InjectVia: "/x/inject", Handle: "bob", Root: dir}
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			go func() { // the time ends once the waker was started
+				for wait(ctx) {
+					if _, err := os.Stat(script + ".started"); err == nil {
+						time.Sleep(300 * time.Millisecond)
+						cancel()
+					}
+				}
+			}()
+			_, _, err := Ensure(ctx, script, w, filepath.Join(dir, "logs"))
+			if !errors.Is(err, ErrStarting) || !errors.Is(err, context.Canceled) {
+				t.Fatalf("a waker slow to start: %v, want ErrStarting", err)
+			}
+		})
+	}
+}

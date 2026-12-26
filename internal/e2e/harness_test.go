@@ -249,8 +249,8 @@ func newWorldWith(t *testing.T, o world) *world {
 			"exec /bin/sh '"+script+"' \"$n\" "+h+"\n")
 	}
 	t.Cleanup(func() {
+		w.stopServer() // first: an agent's hook starts wakers
 		w.stopWakers()
-		w.stopServer()
 	})
 	w.startServer(w.restore)
 	return w
@@ -323,14 +323,14 @@ func (w *world) restartServer(restore bool) {
 	w.startServer(restore)
 }
 
-// stopWakers kills what the agents started, so nothing outlives the test.
+// stopWakers kills what the agents started, so nothing outlives the test or
+// writes to its directory as that goes. A waker still starting holds no lock
+// yet, so each is found by its command line, which names the world's root.
 func (w *world) stopWakers() {
-	_ = exec.Command("pkill", "-f", w.watcherPattern()).Run()
-	entries, _ := os.ReadDir(filepath.Join(w.home, "amq-root", "agents"))
-	for _, e := range entries {
-		if p := w.wakerPID(e.Name()); p > 0 {
-			_ = syscall.Kill(p, syscall.SIGKILL)
-		}
+	for _, p := range []string{w.watcherPattern(), "wake --root " + w.root() + " ", "inject .* " + w.root()} {
+		w.until("what matches "+p+" to end", 10*time.Second, func() bool {
+			return exec.Command("pkill", "-KILL", "-f", p).Run() != nil // none left
+		})
 	}
 }
 
@@ -365,13 +365,15 @@ func (w *world) wakerPID(handle string) int {
 	return doc.Wake.PID
 }
 
-// killWaker is a waker dying on its own, its lock left behind.
+// killWaker is a waker dying on its own, its lock left behind. An agent is
+// ready before its waker holds one.
 func (w *world) killWaker(handle string) {
 	w.t.Helper()
-	pid := w.wakerPID(handle)
-	if pid <= 0 {
-		w.t.Fatalf("%s has no waker\n%s", handle, w.dump())
-	}
+	pid := 0
+	w.until("the waker of "+handle, 20*time.Second, func() bool {
+		pid = w.wakerPID(handle)
+		return pid > 0
+	})
 	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
 		w.t.Fatal(err)
 	}

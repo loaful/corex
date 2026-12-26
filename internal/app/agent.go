@@ -55,8 +55,8 @@ func (a agent) sessionKey() core.SessionKey {
 // Live reports whether the agent runs: its handle holds a lease.
 func (a agent) Live() bool { return a.lease != nil }
 
-// Adopted reports whether the agent finished adoption: it has its waker and
-// was told who it is. A live agent that has not has a mailbox, and no more;
+// Adopted reports whether the agent finished adoption: its waker was started
+// and it was told who it is. A live agent that has not has a mailbox, and no more;
 // a handle never placed (its adoption died before its lease) has not either.
 func (a agent) Adopted() bool { return a.lease != nil && !a.lease.Adopting }
 

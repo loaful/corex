@@ -344,16 +344,24 @@ func WakeRepair(ctx context.Context, amqBin, root, handle string) (WakeState, er
 	return WakeState{}, fmt.Errorf("amq wake repair %s: %s: %s", handle, status, reason)
 }
 
+// ErrStarting is a waker that was started and still runs, and had not shown
+// that it holds the lock when its caller's time ended. It is slow, as on a
+// busy host, and has not failed: a caller that needs no proof goes on.
+var ErrStarting = errors.New("is still starting")
+
 // awaitLive polls until amq reports a live waker of handle with the wanted
 // target, so a spawn is only reported as done for a waker that holds the
 // lock. Once the process w ended, one last look says whether another start
 // won the lock race; without one, the waker did not start, and waiting longer
-// would not change that.
+// would not change that. When ctx ends first, the error is ErrStarting.
 func awaitLive(ctx context.Context, amqBin, root, handle string, want WakeTarget, w *spawned) (WakeState, error) {
 	for {
 		ended := w.ended()
 		st, err := WakeCheck(ctx, amqBin, root, handle)
 		if err != nil {
+			if ctx.Err() != nil && !w.ended() {
+				return WakeState{}, fmt.Errorf("the waker of %s %w: %w", handle, ErrStarting, err)
+			}
 			return WakeState{}, err
 		}
 		if DecideWake(st, want) == DecisionKeep {
@@ -364,7 +372,7 @@ func awaitLive(ctx context.Context, amqBin, root, handle string, want WakeTarget
 		}
 		select {
 		case <-ctx.Done():
-			return WakeState{}, fmt.Errorf("the waker of %s is not up yet (status %s): %w", handle, st.Status, context.Cause(ctx))
+			return WakeState{}, fmt.Errorf("the waker of %s %w (status %s): %w", handle, ErrStarting, st.Status, context.Cause(ctx))
 		case <-w.exited:
 		case <-time.After(200 * time.Millisecond):
 		}

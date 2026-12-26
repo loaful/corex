@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -152,7 +153,8 @@ func wakeCheck(bin, root, handle string) (amq.WakeState, error) {
 
 // cleanupRealAmqWakers stops every amq wake daemon started under root when
 // the test ends, so tests that exercise the real amq binary leave no orphaned
-// wakers behind.
+// wakers behind: one still starting holds no lock yet, and is found by its
+// command line.
 func cleanupRealAmqWakers(t *testing.T, root, amqBin string) {
 	t.Helper()
 	t.Cleanup(func() {
@@ -177,6 +179,7 @@ func cleanupRealAmqWakers(t *testing.T, root, amqBin string) {
 				}
 			}
 		}
+		_ = exec.Command("pkill", "-KILL", "-f", "wake --root "+root+" ").Run()
 	})
 }
 

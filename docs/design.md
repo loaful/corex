@@ -1847,7 +1847,9 @@ on the host waits for, never covers a `rex`, `amq`, or `ps` call:
    `EnsureMailbox` (`amq init --add` for this handle only, skipped with no
    lock or `amq` run when the handle is registered and its mailbox exists, as
    it is for every agent the adapter launches; Pre-provisioning); the
-   waker (`reconcileWaker`, below); then list the session's blocks to find
+   waker (`reconcileWaker`, below), which has to be started and not yet seen
+   to hold its lock, and is waited for with half of the hook's time
+   (`startWakerHeld`); then list the session's blocks to find
    the session-mates and queue join notes; the labels; the arrival gate,
    under the handle's lock (it reads, and may quarantine, every unread
    message, so it holds no lock every hook waits for; each quarantine, which
@@ -2059,6 +2061,14 @@ replaced it in mid-doorbell, which rang twice. A collect, which has the time,
 looks at a silent waker until it answers, and reports one silent for longer
 than a doorbell takes (12 s) as hung. It is not replaced: `amq wake retire`
 waits for the same loop, and did not return for a stopped process in 70 s.
+
+A waker that was started and still runs when its caller's time ends is slow,
+not failed (`amq.ErrStarting`). An adoption goes on without it: a busy Mac took
+longer than the hook's 4.5 s to start one, and the agent was then told neither
+its handle nor its mail, and `agent await` and `epic open` reported
+`not_adopted`, until its next prompt (reproduced end to end under load). One
+that ends after the adoption is found as any dead waker is: at the agent's next
+`Stop`, by a collect, or by a `mail send` to it.
 
 A turn that ran out of time does not say that a waker failed. The 1.5 s is how
 long the agent's own hook may be kept waiting for the handle's lock, so a

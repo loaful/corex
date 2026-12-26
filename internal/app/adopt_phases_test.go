@@ -2,7 +2,10 @@ package app
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -46,6 +49,56 @@ func TestAnAdoptionCutShortAfterItsCommitIsFinishedByTheNextHook(t *testing.T) {
 	}
 	if _, err := os.Stat(amq.Inbox(e.Paths.Root(), string(rec.Handle))); err != nil {
 		t.Fatalf("no mailbox after the adoption finished: %v", err)
+	}
+}
+
+// A waker slow to start costs its agent nothing: the agent is adopted and told
+// who it is, within the hook's time. One that failed leaves the adoption to
+// the next hook, whichever half of the time it failed in.
+func TestAnAgentIsAdoptedWhileItsWakerStarts(t *testing.T) {
+	failed := errors.New("the waker of codex-01 ended as it started")
+	for name, tc := range map[string]struct {
+		ensure  func(ctx context.Context, tries int) error
+		adopted bool
+	}{
+		"slow to start": {func(ctx context.Context, _ int) error {
+			<-ctx.Done()
+			return fmt.Errorf("the waker of codex-01 %w: %w", amq.ErrStarting, ctx.Err())
+		}, true},
+		"amq slow to answer first": {func(ctx context.Context, tries int) error {
+			if tries == 1 {
+				<-ctx.Done()
+				return ctx.Err()
+			}
+			return nil
+		}, true},
+		"failed": {func(context.Context, int) error { return failed }, false},
+		"failed late": {func(ctx context.Context, _ int) error {
+			<-ctx.Done()
+			return failed
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := realAmqEnv(t, &fakeTerm{state: "idle"})
+			tries := 0
+			e.AMQ = hookQueue{Queue: e.AMQ, beforeEnsure: func(ctx context.Context, _ string) error {
+				tries++
+				return tc.ensure(ctx, tries)
+			}}
+			ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+			defer cancel()
+			r, err := e.Hook(ctx, EventSessionStart, core.Codex, Location{Block: block}, HookInput{SessionID: "s1"})
+			rec, _, rerr := e.agentAt(block)
+			if rerr != nil || rec.Adopted() != tc.adopted {
+				t.Fatalf("adopted %v (%v), want %v; the hook: %v", rec.Adopted(), rerr, tc.adopted, err)
+			}
+			if tc.adopted && (err != nil || !strings.Contains(r.Notice, "you are "+string(rec.Handle))) {
+				t.Fatalf("the agent was not told who it is: %q %v", r.Notice, err)
+			}
+			if !tc.adopted && !errors.Is(err, failed) {
+				t.Fatalf("the failure was not told: %v", err)
+			}
+		})
 	}
 }
 

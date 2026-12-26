@@ -718,7 +718,31 @@ func (e Env) provisionHeld(ctx context.Context, rec agent) (amq.WakeDecision, er
 	// the block from the lease when it rings. An in-process agent's own
 	// extension delivers, and a waker left for its handle would type
 	// doorbells into it: the reconcile removes it.
-	return e.reconcileWakerHeld(ctx, rec.Handle)
+	return e.startWakerHeld(ctx, rec.Handle)
+}
+
+// startWakerHeld is reconcileWakerHeld for an adoption, which needs h's waker
+// started and not seen to hold its lock: one that is slow to is as good, and
+// must not cost the agent its identity. It waits for half of ctx's time, so
+// the rest of the adoption has the other half, and for all of it only when
+// the first half was too short to start one. A waker that amq refused, or
+// that ended as it started, is an error; one that ends later is found by the
+// agent's next Stop, a collect, or the next mail sent to it.
+func (e Env) startWakerHeld(ctx context.Context, h core.Handle) (amq.WakeDecision, error) {
+	half, cancel := ctx, context.CancelFunc(func() {})
+	if end, ok := ctx.Deadline(); ok {
+		half, cancel = context.WithTimeout(ctx, time.Until(end)/2)
+	}
+	defer cancel()
+	decision, err := e.reconcileWakerHeld(half, h)
+	if err != nil && !errors.Is(err, amq.ErrStarting) && half.Err() != nil && ctx.Err() == nil {
+		decision, err = e.reconcileWakerHeld(ctx, h)
+	}
+	if errors.Is(err, amq.ErrStarting) {
+		fmt.Fprintf(Diagnostics, "adopted %s meanwhile: %v\n", h, err)
+		return decision, nil
+	}
+	return decision, err
 }
 
 // labelPane shows the handle of c's agent, with the role and task its
