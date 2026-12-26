@@ -2,6 +2,7 @@ package app
 
 import (
 	"os"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -47,4 +48,10 @@ func processStartTime(pid int) (int64, error) {
 	}
 	t := k.Proc.P_starttime
 	return int64(t.Sec)*1e6 + int64(t.Usec), nil
+}
+
+// processStartedAt is when pid started.
+func processStartedAt(pid int) (time.Time, error) {
+	us, err := processStartTime(pid)
+	return time.UnixMicro(us), err
 }

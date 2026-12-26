@@ -1,6 +1,7 @@
 package core
 
 import (
+	"cmp"
 	"fmt"
 	"regexp"
 	"slices"
@@ -102,6 +103,53 @@ func (l Launch) Args(kind Kind, argv []string) []string {
 	}
 	out := append([]string{argv[0]}, flags...)
 	return append(out, argv[1:]...)
+}
+
+// LaunchIn is the model and effort argv, a running command of kind's CLI,
+// names in the flags Args writes; a field it does not name is empty. The
+// values are as given, unchecked, for a comparison and never a command line.
+// Only Claude Code's and Codex's flags are read.
+func LaunchIn(kind Kind, argv []string) Launch {
+	var l Launch
+	for i, a := range argv {
+		if a == "--" {
+			break
+		}
+		flag, value, joined := strings.Cut(a, "=")
+		if !joined {
+			if i+1 == len(argv) {
+				break
+			}
+			value = argv[i+1]
+		}
+		switch {
+		case flag == "--model" && (kind == Claude || kind == Codex), flag == "-m" && kind == Codex:
+			l.Model = value
+		case flag == "--effort" && kind == Claude:
+			l.Effort = value
+		case (flag == "-c" || flag == "--config") && kind == Codex:
+			if v, ok := strings.CutPrefix(value, "model_reasoning_effort="); ok {
+				if l.Effort = strings.Trim(v, `"`); l.Effort == "none" {
+					l.Effort = "off"
+				}
+			}
+		}
+	}
+	return l
+}
+
+// Runs reports whether an agent started on l may be working on used, what its
+// harness recorded: the same model, or the one l names by Claude Code's alias
+// (opus for claude-opus-5-6), and the same effort. A field either leaves out
+// tells nothing against it.
+func (l Launch) Runs(used Launch) bool {
+	model := l.Model == "" || used.Model == "" || l.Model == used.Model || strings.HasPrefix(used.Model, "claude-"+l.Model+"-")
+	return model && (l.Effort == "" || used.Effort == "" || l.Effort == used.Effort)
+}
+
+// String is l as a report names it.
+func (l Launch) String() string {
+	return strings.TrimSpace(cmp.Or(l.Model, "its CLI's default model") + " " + l.Effort)
 }
 
 func pair(flags []string, flag, value string) []string {

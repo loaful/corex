@@ -2,6 +2,7 @@
 // as its harness writes it, into core.Rows. Nothing here interprets text:
 // only the harness's own fields (an error flag, a tool call id, a
 // timestamp) are read, so the main agent can judge the rows itself.
+// LastUsed reads, from the same files, the settings a conversation ran on.
 //
 // Each path is under its harness's directory (core.Dirs), which honors the
 // override variables: Claude Code <CLAUDE_CONFIG_DIR or ~/.claude>/projects/
@@ -105,11 +106,27 @@ func readJSONL(pattern string, k int, parse func(map[string]any) []core.Row) (co
 	return readJSONLFile(newest(matches), k, parse)
 }
 
-func readJSONLFile(path string, k int, parse func(map[string]any) []core.Row) (core.Tail, bool, error) {
-	// Opened without blocking and read only when what opened is a regular
-	// file: a FIFO at a reported path would wait for a writer past any
-	// deadline.
+// openRegular opens path without blocking and only when what opened is a
+// regular file: a FIFO at a reported path would wait for a writer past any
+// deadline.
+func openRegular(path string) (*os.File, os.FileInfo, error) {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	info, err := f.Stat()
+	if err == nil && !info.Mode().IsRegular() {
+		err = fmt.Errorf("%s: not a regular file (%s)", path, info.Mode().Type())
+	}
+	if err != nil {
+		f.Close()
+		return nil, nil, err
+	}
+	return f, info, nil
+}
+
+func readJSONLFile(path string, k int, parse func(map[string]any) []core.Row) (core.Tail, bool, error) {
+	f, info, err := openRegular(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return core.Tail{}, false, nil
 	}
@@ -117,13 +134,6 @@ func readJSONLFile(path string, k int, parse func(map[string]any) []core.Row) (c
 		return core.Tail{}, false, err
 	}
 	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return core.Tail{}, false, err
-	}
-	if !info.Mode().IsRegular() {
-		return core.Tail{}, false, fmt.Errorf("%s: not a regular file (%s)", path, info.Mode().Type())
-	}
 	if info.Size() > tailBytes {
 		if _, err := f.Seek(info.Size()-tailBytes, io.SeekStart); err != nil {
 			return core.Tail{}, false, err
