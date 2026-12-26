@@ -40,7 +40,7 @@ func panelWorld(t *testing.T) (Env, *fakeTerm) {
 	paths := store.Paths{Home: t.TempDir()}
 	e := Env{Paths: paths, Store: store.Store{P: paths}, Rex: term, RexOn: func(string) Terminal { return term }, SelfBin: "/x/corex", Now: time.Now,
 		Crews:     func(string) crew.Library { return testCrews() },
-		Ancestors: func() ([]proc, error) { return []proc{{PID: 9001}, {PID: 9000}}, nil }}
+		Ancestors: func() ([]proc, error) { return []proc{{PID: fakePID + 9001}, {PID: fakePID + 9000}}, nil }}
 	for i, r := range []seed{
 		{Handle: "claude-01", Kind: core.Claude, Role: implementerRole, SessionID: "session:s", WindowID: "window:1"},
 		{Handle: "claude-02", Kind: core.Claude, Role: "implementer", SessionID: "session:s", WindowID: "window:1"},
@@ -191,7 +191,7 @@ func TestPanelGateRefusesEveryAgentAndServesTheHuman(t *testing.T) {
 		{"the implementer's pane", map[string]string{"REX_BLOCK": "block:claude-02"}, nil},
 		{"the narrator's pane", map[string]string{"REX_BLOCK": "block:pi-04"}, nil},
 		{"the personal agent's pane", map[string]string{"REX_BLOCK": "block:pi-05"}, nil},
-		{"env -i under the implementer", nil, []proc{{PID: 9001}, {PID: 702}, {PID: 1}}},
+		{"env -i under the implementer", nil, []proc{{PID: fakePID + 9001}, {PID: 702}, {PID: 1}}},
 		{"env -i under the narrator", nil, []proc{{PID: 703}}},
 		{"env -i under the personal agent", map[string]string{"REX_BLOCK": "block:human"}, []proc{{PID: 704}}},
 	} {

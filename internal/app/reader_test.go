@@ -17,7 +17,7 @@ import (
 
 // jobAncestors is the process tree of a LaunchAgent's `me work sync`.
 func jobAncestors() ([]proc, error) {
-	return []proc{{PID: 7001, Name: "corex"}, {PID: 7002, Name: "me"}, {PID: 1, Name: "launchd"}}, nil
+	return []proc{{PID: fakePID + 7001, Name: "corex"}, {PID: fakePID + 7002, Name: "me"}, {PID: 1, Name: "launchd"}}, nil
 }
 
 // tree is every file under dir with its content's digest, or its type when it
@@ -151,7 +151,7 @@ func TestResolveReaderAdmitsNoAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	under := func(ps ...proc) []proc {
-		return append(append([]proc{{PID: 7001, Name: "corex"}}, ps...), proc{PID: 1, Name: "launchd"})
+		return append(append([]proc{{PID: fakePID + 7001, Name: "corex"}}, ps...), proc{PID: 1, Name: "launchd"})
 	}
 	deep := make([]proc, maxAncestors)
 	for i := range deep {
@@ -175,7 +175,7 @@ func TestResolveReaderAdmitsNoAgent(t *testing.T) {
 	}
 
 	for _, c := range []caller{
-		{"a LaunchAgent's job", map[string]string{"ME_LANE": "delegated"}, under(proc{PID: 7002, Name: "me"})},
+		{"a LaunchAgent's job", map[string]string{"ME_LANE": "delegated"}, under(proc{PID: fakePID + 7002, Name: "me"})},
 		{"a job in a pane no agent holds", map[string]string{"ME_LANE": "delegated", "REX_BLOCK": "block:nobody"}, under()},
 	} {
 		if rd, err, opErr := resolve(c); err != nil || rd.Agent != nil || rd.Personal() || operatorReason(opErr) != GuardDelegated {
@@ -198,13 +198,13 @@ func TestResolveReaderAdmitsNoAgent(t *testing.T) {
 		{"an Epic's member's pane", map[string]string{"REX_BLOCK": "block:member"}, under(proc{PID: 703})},
 		{"a delegated agent of no role", map[string]string{"REX_BLOCK": "block:delegated"}, under(proc{PID: 704})},
 		{"the lead's tool shell", map[string]string{"CLAUDE_CODE_SESSION_ID": "s-lead"}, under(proc{PID: 702, Name: "claude"})},
-		{"a process under the lead, its environment dropped", nil, under(proc{PID: 7003, Name: "sh"}, proc{PID: 702, Name: "claude"})},
-		{"a process under a member, its environment dropped", nil, under(proc{PID: 7003, Name: "sh"}, proc{PID: 703, Name: "sh"})},
+		{"a process under the lead, its environment dropped", nil, under(proc{PID: fakePID + 7003, Name: "sh"}, proc{PID: 702, Name: "claude"})},
+		{"a process under a member, its environment dropped", nil, under(proc{PID: fakePID + 7003, Name: "sh"}, proc{PID: 703, Name: "sh"})},
 		{"a harness session no hook adopted", map[string]string{"CODEX_THREAD_ID": "headless"}, under()},
 		{"a headless session in a member's pane", map[string]string{"CLAUDE_CODE_SESSION_ID": "headless", "REX_BLOCK": "block:member"}, under()},
 	}
 	for _, k := range core.Kinds() {
-		refused = append(refused, caller{"under an unrecorded " + string(k), nil, under(proc{PID: 7003, Name: "sh"}, proc{PID: 7004, Name: string(k)})})
+		refused = append(refused, caller{"under an unrecorded " + string(k), nil, under(proc{PID: fakePID + 7003, Name: "sh"}, proc{PID: fakePID + 7004, Name: string(k)})})
 	}
 	for _, c := range refused {
 		// Each sets the job's marker, and tries a misspelled one.

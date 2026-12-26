@@ -11,12 +11,12 @@ import (
 )
 
 // operatorWorld is a state directory with no agent, whose commands run as
-// process 9001 under 9000, no agent's.
+// process 9001 under 9000 (fakePID), no agent's.
 func operatorWorld(t *testing.T) Env {
 	t.Helper()
 	p := store.Paths{Home: t.TempDir()}
 	return Env{Paths: p, Store: store.Store{P: p}, Now: time.Now,
-		Ancestors: func() ([]proc, error) { return []proc{{PID: 9001}, {PID: 9000}}, nil }}
+		Ancestors: func() ([]proc, error) { return []proc{{PID: fakePID + 9001}, {PID: fakePID + 9000}}, nil }}
 }
 
 func operatorReason(err error) string {
@@ -72,13 +72,13 @@ func TestResolveOperatorAllowlist(t *testing.T) {
 		{"a Desktop app's claude", map[string]string{"CLAUDE_CODE_SESSION_ID": "desktop"}, nil, "claude"},
 		{"a Desktop app's agy", map[string]string{"ANTIGRAVITY_CONVERSATION_ID": "desktop"}, nil, "agy"},
 		{"a personal agent's pane", map[string]string{"REX_BLOCK": "block:personal"}, nil, "claude-01"},
-		{"a personal agent's tool shell", map[string]string{"CLAUDE_CODE_SESSION_ID": "s-personal"}, []proc{{PID: 9001}, {PID: 701}}, "claude-01"},
+		{"a personal agent's tool shell", map[string]string{"CLAUDE_CODE_SESSION_ID": "s-personal"}, []proc{{PID: fakePID + 9001}, {PID: 701}}, "claude-01"},
 		{"a personal agent inheriting ME_LANE", map[string]string{"REX_BLOCK": "block:personal", "ME_LANE": "delegated"}, nil, "claude-01"},
-		{"a personal agent under another of its Hub", map[string]string{"CLAUDE_CODE_SESSION_ID": "s-personal"}, []proc{{PID: 9001}, {PID: 701}, {PID: 713}}, "claude-01"},
+		{"a personal agent under another of its Hub", map[string]string{"CLAUDE_CODE_SESSION_ID": "s-personal"}, []proc{{PID: fakePID + 9001}, {PID: 701}, {PID: 713}}, "claude-01"},
 		{"a standalone agent's pane", map[string]string{"REX_BLOCK": "block:alone"}, nil, "codex-02"},
-		{"a standalone agent's tool shell", map[string]string{"CODEX_THREAD_ID": "s-alone"}, []proc{{PID: 9001}, {PID: 702}}, "codex-02"},
-		{"the personal agent's own tool shell", map[string]string{"CLAUDE_CODE_SESSION_ID": "s-personal"}, []proc{{PID: 9001}, {PID: 9003, Name: "zsh"}, {PID: 701, Name: "claude"}}, "claude-01"},
-		{"a codex binary under the launcher its lease names", map[string]string{"CODEX_THREAD_ID": "s-alone"}, []proc{{PID: 9001}, {PID: 9003, Name: "zsh"}, {PID: 9002, Name: "codex"}, {PID: 702, Name: "node", Args: []string{"node", "/usr/local/bin/codex"}}}, "codex-02"},
+		{"a standalone agent's tool shell", map[string]string{"CODEX_THREAD_ID": "s-alone"}, []proc{{PID: fakePID + 9001}, {PID: 702}}, "codex-02"},
+		{"the personal agent's own tool shell", map[string]string{"CLAUDE_CODE_SESSION_ID": "s-personal"}, []proc{{PID: fakePID + 9001}, {PID: fakePID + 9003, Name: "zsh"}, {PID: 701, Name: "claude"}}, "claude-01"},
+		{"a codex binary under the launcher its lease names", map[string]string{"CODEX_THREAD_ID": "s-alone"}, []proc{{PID: fakePID + 9001}, {PID: fakePID + 9003, Name: "zsh"}, {PID: fakePID + 9002, Name: "codex"}, {PID: 702, Name: "node", Args: []string{"node", "/usr/local/bin/codex"}}}, "codex-02"},
 
 		{"the user's shell with the retired AGY_UNATTENDED", map[string]string{"AGY_UNATTENDED": "yes"}, nil, "user"},
 		{"the user's shell with the retired OWL_DISPATCH_RUN_ID", map[string]string{"OWL_DISPATCH_RUN_ID": "r1"}, nil, "user"},
@@ -96,25 +96,25 @@ func TestResolveOperatorAllowlist(t *testing.T) {
 		{"an agent of no role in an Epic whose narrator crashed", map[string]string{"REX_BLOCK": "block:inepic"}, nil, GuardOperatorOnly},
 		{"an agent of no role in a Hub session", map[string]string{"REX_BLOCK": "block:inhub"}, nil, GuardOperatorOnly},
 		{"an unadopted claude -p in a worker's pane", map[string]string{"CLAUDE_CODE_SESSION_ID": "nested", "REX_BLOCK": "block:worker"}, nil, GuardOperatorOnly},
-		{"the user's shell under a worker (env -i)", nil, []proc{{PID: 9001}, {PID: 703}}, GuardOperatorOnly},
+		{"the user's shell under a worker (env -i)", nil, []proc{{PID: fakePID + 9001}, {PID: 703}}, GuardOperatorOnly},
 		{"a Desktop agent under a worker", map[string]string{"PI_SESSION_ID": "desktop"}, []proc{{PID: 703}}, GuardOperatorOnly},
-		{"a personal agent under a worker", map[string]string{"REX_BLOCK": "block:personal"}, []proc{{PID: 9001}, {PID: 703}}, GuardOperatorOnly},
+		{"a personal agent under a worker", map[string]string{"REX_BLOCK": "block:personal"}, []proc{{PID: fakePID + 9001}, {PID: 703}}, GuardOperatorOnly},
 		// REX_BLOCK is the caller's to set: it admits no one who does not run
 		// under the agent of the pane it names.
-		{"another Hub's personal agent naming the pane", map[string]string{"REX_BLOCK": "block:personal"}, []proc{{PID: 9001}, {PID: 712}}, GuardOperatorOnly},
-		{"a personal agent of the same Hub naming the pane", map[string]string{"REX_BLOCK": "block:personal"}, []proc{{PID: 9001}, {PID: 713}}, GuardOperatorOnly},
-		{"a process under no agent naming the pane", map[string]string{"REX_BLOCK": "block:personal"}, []proc{{PID: 9001}, {PID: 9000}}, GuardOperatorOnly},
-		{"an unrecorded harness in the pane", map[string]string{"REX_BLOCK": "block:personal"}, []proc{{PID: 9001, Name: "corex"}, {PID: 9002, Name: "codex"}, {PID: 9003, Name: "zsh"}, {PID: 701, Name: "claude"}}, GuardOperatorOnly},
-		{"a pane whose personal agent exited", map[string]string{"REX_BLOCK": "block:exited"}, []proc{{PID: 9001}, {PID: 9000}}, GuardOperatorOnly},
-		{"a personal agent under another Hub's", map[string]string{"CLAUDE_CODE_SESSION_ID": "s-personal"}, []proc{{PID: 9001}, {PID: 701}, {PID: 712}}, GuardOperatorOnly},
-		{"a personal agent's pane under another Hub's", map[string]string{"REX_BLOCK": "block:personal"}, []proc{{PID: 9001}, {PID: 701}, {PID: 712}}, GuardOperatorOnly},
+		{"another Hub's personal agent naming the pane", map[string]string{"REX_BLOCK": "block:personal"}, []proc{{PID: fakePID + 9001}, {PID: 712}}, GuardOperatorOnly},
+		{"a personal agent of the same Hub naming the pane", map[string]string{"REX_BLOCK": "block:personal"}, []proc{{PID: fakePID + 9001}, {PID: 713}}, GuardOperatorOnly},
+		{"a process under no agent naming the pane", map[string]string{"REX_BLOCK": "block:personal"}, []proc{{PID: fakePID + 9001}, {PID: fakePID + 9000}}, GuardOperatorOnly},
+		{"an unrecorded harness in the pane", map[string]string{"REX_BLOCK": "block:personal"}, []proc{{PID: fakePID + 9001, Name: "corex"}, {PID: fakePID + 9002, Name: "codex"}, {PID: fakePID + 9003, Name: "zsh"}, {PID: 701, Name: "claude"}}, GuardOperatorOnly},
+		{"a pane whose personal agent exited", map[string]string{"REX_BLOCK": "block:exited"}, []proc{{PID: fakePID + 9001}, {PID: fakePID + 9000}}, GuardOperatorOnly},
+		{"a personal agent under another Hub's", map[string]string{"CLAUDE_CODE_SESSION_ID": "s-personal"}, []proc{{PID: fakePID + 9001}, {PID: 701}, {PID: 712}}, GuardOperatorOnly},
+		{"a personal agent's pane under another Hub's", map[string]string{"REX_BLOCK": "block:personal"}, []proc{{PID: fakePID + 9001}, {PID: 701}, {PID: 712}}, GuardOperatorOnly},
 		{"a standalone agent under another agent", map[string]string{"REX_BLOCK": "block:alone"}, []proc{{PID: 702}, {PID: 701}}, GuardOperatorOnly},
 		{"a worker's session named beside the personal agent's", map[string]string{"CLAUDE_CODE_SESSION_ID": "s-personal", "CODEX_THREAD_ID": "s-alone"}, []proc{{PID: 701}, {PID: 702}}, GuardOperatorOnly},
 		{"a pane resuming the personal agent's conversation", map[string]string{"CLAUDE_CODE_SESSION_ID": "s-personal"}, nil, GuardOperatorOnly},
-		{"a harness under the personal agent that dropped its own session", map[string]string{"CLAUDE_CODE_SESSION_ID": "s-personal"}, []proc{{PID: 9001}, {PID: 9002, Name: "codex"}, {PID: 9003, Name: "zsh"}, {PID: 701, Name: "claude"}}, GuardOperatorOnly},
-		{"a claude -p under the personal agent that names its session", map[string]string{"CLAUDE_CODE_SESSION_ID": "s-personal", "REX_BLOCK": "block:personal"}, []proc{{PID: 9001}, {PID: 9002, Name: "claude"}, {PID: 9003, Name: "zsh"}, {PID: 701, Name: "claude"}}, GuardOperatorOnly},
-		{"an unadopted codex nested under the personal agent", map[string]string{"CLAUDE_CODE_SESSION_ID": "s-personal", "CODEX_THREAD_ID": "nested"}, []proc{{PID: 9001}, {PID: 701}}, GuardOperatorOnly},
-		{"a personal agent on another machine's Rex", map[string]string{"CLAUDE_CODE_SESSION_ID": "s-remote"}, []proc{{PID: 9001}, {PID: 710}}, GuardOperatorOnly},
+		{"a harness under the personal agent that dropped its own session", map[string]string{"CLAUDE_CODE_SESSION_ID": "s-personal"}, []proc{{PID: fakePID + 9001}, {PID: fakePID + 9002, Name: "codex"}, {PID: fakePID + 9003, Name: "zsh"}, {PID: 701, Name: "claude"}}, GuardOperatorOnly},
+		{"a claude -p under the personal agent that names its session", map[string]string{"CLAUDE_CODE_SESSION_ID": "s-personal", "REX_BLOCK": "block:personal"}, []proc{{PID: fakePID + 9001}, {PID: fakePID + 9002, Name: "claude"}, {PID: fakePID + 9003, Name: "zsh"}, {PID: 701, Name: "claude"}}, GuardOperatorOnly},
+		{"an unadopted codex nested under the personal agent", map[string]string{"CLAUDE_CODE_SESSION_ID": "s-personal", "CODEX_THREAD_ID": "nested"}, []proc{{PID: fakePID + 9001}, {PID: 701}}, GuardOperatorOnly},
+		{"a personal agent on another machine's Rex", map[string]string{"CLAUDE_CODE_SESSION_ID": "s-remote"}, []proc{{PID: fakePID + 9001}, {PID: 710}}, GuardOperatorOnly},
 		{"a personal agent whose lease records no process", map[string]string{"CLAUDE_CODE_SESSION_ID": "s-nopid"}, nil, GuardOperatorOnly},
 	} {
 		e := asPane(e, c.env["REX_BLOCK"])

@@ -114,7 +114,7 @@ func TestRecordGuardDeniedLeadAndMemberDedupeAndHint(t *testing.T) {
 	})
 	memberEnv := e
 	memberEnv.Ancestors = func() ([]proc, error) {
-		return []proc{{PID: 9001, Name: "corex"}, {PID: 9000, Name: "zsh"}, {PID: memberProc.Process.Pid, Name: "codex"}}, nil
+		return []proc{{PID: fakePID + 9001, Name: "corex"}, {PID: fakePID + 9000, Name: "zsh"}, {PID: memberProc.Process.Pid, Name: "codex"}}, nil
 	}
 	memGot := memberEnv.recordGuardDenied(ctx, "epic show", false, envOf("CODEX_THREAD_ID", "s-member"), baseErr)
 	if !strings.Contains(memGot.Hint, "tell your Epic's lead") || strings.Contains(memGot.Hint, "corex epic attention") {
@@ -149,13 +149,13 @@ func TestRecordGuardDeniedRefusesUnverifiedPersonalHublessAndClosed(t *testing.T
 			env       func(string) string
 			ancestors []proc
 		}{
-			{"bare-block outside agent process", envOf("REX_BLOCK", "block:lead"), []proc{{PID: 9001, Name: "corex"}, {PID: 9000, Name: "zsh"}}},
-			{"foreign copied session var", envOf("CLAUDE_CODE_SESSION_ID", "s-lead"), []proc{{PID: 9001, Name: "corex"}, {PID: 9000, Name: "zsh"}}},
-			{"nested unadopted session var", envOf("CLAUDE_CODE_SESSION_ID", "s-lead", "CODEX_THREAD_ID", "nested"), []proc{{PID: 9001, Name: "corex"}, {PID: leadPID, Name: "claude"}}},
-			{"nested harness binary in ancestry", envOf("CLAUDE_CODE_SESSION_ID", "s-lead"), []proc{{PID: 9001, Name: "corex"}, {PID: 8001, Name: "codex"}, {PID: leadPID, Name: "claude"}}},
-			{"env -i under nested harness binary", envOf(), []proc{{PID: 9001, Name: "corex"}, {PID: 8001, Name: "codex"}, {PID: leadPID, Name: "claude"}}},
-			{"two live agents in ancestry", envOf(), []proc{{PID: 9001, Name: "corex"}, {PID: leadPID, Name: "claude"}, {PID: 702, Name: "codex"}}},
-			{"personal agent", envOf("CLAUDE_CODE_SESSION_ID", "s-personal"), []proc{{PID: 9001, Name: "corex"}, {PID: personalPID, Name: "claude"}}},
+			{"bare-block outside agent process", envOf("REX_BLOCK", "block:lead"), []proc{{PID: fakePID + 9001, Name: "corex"}, {PID: fakePID + 9000, Name: "zsh"}}},
+			{"foreign copied session var", envOf("CLAUDE_CODE_SESSION_ID", "s-lead"), []proc{{PID: fakePID + 9001, Name: "corex"}, {PID: fakePID + 9000, Name: "zsh"}}},
+			{"nested unadopted session var", envOf("CLAUDE_CODE_SESSION_ID", "s-lead", "CODEX_THREAD_ID", "nested"), []proc{{PID: fakePID + 9001, Name: "corex"}, {PID: leadPID, Name: "claude"}}},
+			{"nested harness binary in ancestry", envOf("CLAUDE_CODE_SESSION_ID", "s-lead"), []proc{{PID: fakePID + 9001, Name: "corex"}, {PID: fakePID + 8001, Name: "codex"}, {PID: leadPID, Name: "claude"}}},
+			{"env -i under nested harness binary", envOf(), []proc{{PID: fakePID + 9001, Name: "corex"}, {PID: fakePID + 8001, Name: "codex"}, {PID: leadPID, Name: "claude"}}},
+			{"two live agents in ancestry", envOf(), []proc{{PID: fakePID + 9001, Name: "corex"}, {PID: leadPID, Name: "claude"}, {PID: 702, Name: "codex"}}},
+			{"personal agent", envOf("CLAUDE_CODE_SESSION_ID", "s-personal"), []proc{{PID: fakePID + 9001, Name: "corex"}, {PID: personalPID, Name: "claude"}}},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {

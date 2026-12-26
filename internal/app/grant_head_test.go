@@ -100,7 +100,7 @@ func handBackWorld(t *testing.T) (e Env, personal func(string) string, lead Loca
 func handBackWorldTerm(t *testing.T) (e Env, term *fakeTerm, personal func(string) string, lead Location, closer Location) {
 	t.Helper()
 	e, term, loc := closeWorld(t)
-	e.Ancestors = func() ([]proc, error) { return []proc{{PID: 9001}}, nil }
+	e.Ancestors = func() ([]proc, error) { return []proc{{PID: fakePID + 9001}}, nil }
 	hub := physical(t, t.TempDir())
 	key := core.NewHubKey(fakeServer, hub)
 	putHub(t, e, "session:me", key)

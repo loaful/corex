@@ -459,7 +459,7 @@ func TestCockpitClosedAccessFollowsGrantsAtCloseAndExcludesClosedFromDefault(t *
 	term := &fakeTerm{state: "idle", statusGone: true, windows: map[string]string{}}
 	e := realAmqEnv(t, term)
 	noOpenObligations(e)
-	e.Ancestors = func() ([]proc, error) { return []proc{{PID: 9001}}, nil }
+	e.Ancestors = func() ([]proc, error) { return []proc{{PID: fakePID + 9001}}, nil }
 	ctx := context.Background()
 	now := time.Date(2026, 11, 27, 15, 0, 0, 0, time.UTC)
 	e.Now = func() time.Time { return now }
@@ -662,7 +662,7 @@ func TestCloseEpicOpIDPreservesClosedArchiveAcrossCrashAndReplay(t *testing.T) {
 	term := &fakeTerm{state: "idle", statusGone: true, windows: map[string]string{}}
 	e := realAmqEnv(t, term)
 	noOpenObligations(e)
-	e.Ancestors = func() ([]proc, error) { return []proc{{PID: 9001}}, nil }
+	e.Ancestors = func() ([]proc, error) { return []proc{{PID: fakePID + 9001}}, nil }
 	ctx := context.Background()
 	now := time.Date(2026, 11, 27, 16, 0, 0, 0, time.UTC)
 	e.Now = func() time.Time { return now }

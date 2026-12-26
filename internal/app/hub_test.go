@@ -370,7 +370,7 @@ func TestHubLinkAcrossSessions(t *testing.T) {
 func TestEpicListHubScope(t *testing.T) {
 	term := &fakeTerm{}
 	e := realAmqEnv(t, term)
-	e.Ancestors = func() ([]proc, error) { return []proc{{PID: 9001}, {PID: 9000}}, nil }
+	e.Ancestors = func() ([]proc, error) { return []proc{{PID: fakePID + 9001}, {PID: fakePID + 9000}}, nil }
 	hubDir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -576,7 +576,7 @@ func TestEpicCloseReplayAfterAnotherOpClosed(t *testing.T) {
 func hubCockpitWorld(t *testing.T) (Env, string) {
 	t.Helper()
 	e := realAmqEnv(t, &fakeTerm{})
-	e.Ancestors = func() ([]proc, error) { return []proc{{PID: 9001}, {PID: 9000}}, nil }
+	e.Ancestors = func() ([]proc, error) { return []proc{{PID: fakePID + 9001}, {PID: fakePID + 9000}}, nil }
 	hubDir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

@@ -49,7 +49,7 @@ func stopGateWorld(t *testing.T) *stopGateFixture {
 	}
 	e := realAmqEnv(t, term)
 	e.SelfBin = "/opt/test/corex"
-	e.Ancestors = func() ([]proc, error) { return []proc{{PID: 9001}}, nil }
+	e.Ancestors = func() ([]proc, error) { return []proc{{PID: fakePID + 9001}}, nil }
 	fx := &stopGateFixture{
 		env:     e,
 		leadLoc: Location{Server: fakeServer, Block: "block:lead"},

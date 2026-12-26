@@ -62,7 +62,7 @@ func leadAttentionWorld(t *testing.T) (Env, core.SessionKey, string) {
 		t.Fatal(err)
 	}
 	e.Ancestors = func() ([]proc, error) {
-		return []proc{{PID: 9001, Name: "corex"}, {PID: 9000, Name: "zsh"}, {PID: leadPID, Name: "claude"}}, nil
+		return []proc{{PID: fakePID + 9001, Name: "corex"}, {PID: fakePID + 9000, Name: "zsh"}, {PID: leadPID, Name: "claude"}}, nil
 	}
 	return e, key, hub
 }
@@ -176,7 +176,7 @@ func TestRecordAttentionAdmitsDesignChair(t *testing.T) {
 		BlockID: "block:chair", SessionID: key.SessionID, AgentPID: chairPID, AgentSessionID: "s-chair", AdoptedAt: e.Now(),
 	})
 	e.Ancestors = func() ([]proc, error) {
-		return []proc{{PID: 9001, Name: "corex"}, {PID: 9000, Name: "zsh"}, {PID: chairPID, Name: "claude"}}, nil
+		return []proc{{PID: fakePID + 9001, Name: "corex"}, {PID: fakePID + 9000, Name: "zsh"}, {PID: chairPID, Name: "claude"}}, nil
 	}
 	res, err := e.RecordAttention(ctx, envOf("CLAUDE_CODE_SESSION_ID", "s-chair"), AttentionRequest{
 		Reason: AttentionReasonBlocked, Summary: "council needs user decision on C1",
@@ -222,61 +222,61 @@ func TestRecordAttentionRefusesUnverifiedAndNonLeadCallers(t *testing.T) {
 		{
 			name:       "Epic member (reviewer)",
 			env:        envOf("CODEX_THREAD_ID", "s-member", "REX_BLOCK", "block:member"),
-			ancestors:  []proc{{PID: 9001, Name: "corex"}, {PID: 702, Name: "codex"}},
+			ancestors:  []proc{{PID: fakePID + 9001, Name: "corex"}, {PID: 702, Name: "codex"}},
 			wantReason: "not_lead",
 		},
 		{
 			name:       "personal agent",
 			env:        envOf("CLAUDE_CODE_SESSION_ID", "s-personal", "REX_BLOCK", "block:personal"),
-			ancestors:  []proc{{PID: 9001, Name: "corex"}, {PID: personalPID, Name: "claude"}},
+			ancestors:  []proc{{PID: fakePID + 9001, Name: "corex"}, {PID: personalPID, Name: "claude"}},
 			wantReason: "not_lead",
 		},
 		{
 			name:       "bare-block caller without session var (even with lead PID)",
 			env:        envOf("REX_BLOCK", "block:lead"),
-			ancestors:  []proc{{PID: 9001, Name: "corex"}, {PID: leadPID, Name: "claude"}},
+			ancestors:  []proc{{PID: fakePID + 9001, Name: "corex"}, {PID: leadPID, Name: "claude"}},
 			wantReason: "bare_block",
 		},
 		{
 			name:       "outside Rex with no env",
 			env:        envOf(),
-			ancestors:  []proc{{PID: 9001, Name: "corex"}, {PID: 9000, Name: "zsh"}},
+			ancestors:  []proc{{PID: fakePID + 9001, Name: "corex"}, {PID: fakePID + 9000, Name: "zsh"}},
 			wantReason: "bare_block",
 		},
 		{
 			name:       "unadopted foreign harness session",
 			env:        envOf("CLAUDE_CODE_SESSION_ID", "unadopted-session", "REX_BLOCK", "block:lead"),
-			ancestors:  []proc{{PID: 9001, Name: "corex"}, {PID: leadPID, Name: "claude"}},
+			ancestors:  []proc{{PID: fakePID + 9001, Name: "corex"}, {PID: leadPID, Name: "claude"}},
 			wantReason: "foreign_caller",
 		},
 		{
 			name:       "stale lease whose local process exited",
 			env:        envOf("CLAUDE_CODE_SESSION_ID", "s-dead", "REX_BLOCK", "block:dead"),
-			ancestors:  []proc{{PID: 9001, Name: "corex"}, {PID: 8888, Name: "zsh"}},
+			ancestors:  []proc{{PID: fakePID + 9001, Name: "corex"}, {PID: fakePID + 8888, Name: "zsh"}},
 			wantReason: "stale_lease",
 		},
 		{
 			name:       "nested unadopted harness env var under lead",
 			env:        envOf("CLAUDE_CODE_SESSION_ID", "s-lead", "CODEX_THREAD_ID", "nested-codex"),
-			ancestors:  []proc{{PID: 9001, Name: "corex"}, {PID: leadPID, Name: "claude"}},
+			ancestors:  []proc{{PID: fakePID + 9001, Name: "corex"}, {PID: leadPID, Name: "claude"}},
 			wantReason: "nested_caller",
 		},
 		{
 			name:       "nested harness binary between corex and lead PID",
 			env:        envOf("CLAUDE_CODE_SESSION_ID", "s-lead"),
-			ancestors:  []proc{{PID: 9001, Name: "corex"}, {PID: 8002, Name: "sh"}, {PID: 8001, Name: "codex"}, {PID: leadPID, Name: "claude"}},
+			ancestors:  []proc{{PID: fakePID + 9001, Name: "corex"}, {PID: fakePID + 8002, Name: "sh"}, {PID: fakePID + 8001, Name: "codex"}, {PID: leadPID, Name: "claude"}},
 			wantReason: "nested_caller",
 		},
 		{
 			name:       "ambiguous two adopted sessions in env",
 			env:        envOf("CLAUDE_CODE_SESSION_ID", "s-lead", "CODEX_THREAD_ID", "s-member"),
-			ancestors:  []proc{{PID: 9001, Name: "corex"}, {PID: leadPID, Name: "claude"}},
+			ancestors:  []proc{{PID: fakePID + 9001, Name: "corex"}, {PID: leadPID, Name: "claude"}},
 			wantReason: "ambiguous_caller",
 		},
 		{
 			name:       "another live agent in process ancestry",
 			env:        envOf("CLAUDE_CODE_SESSION_ID", "s-lead"),
-			ancestors:  []proc{{PID: 9001, Name: "corex"}, {PID: leadPID, Name: "claude"}, {PID: 702, Name: "codex"}},
+			ancestors:  []proc{{PID: fakePID + 9001, Name: "corex"}, {PID: leadPID, Name: "claude"}, {PID: 702, Name: "codex"}},
 			wantReason: "nested_caller",
 		},
 		{
@@ -288,13 +288,13 @@ func TestRecordAttentionRefusesUnverifiedAndNonLeadCallers(t *testing.T) {
 		{
 			name:       "remote server lease cannot verify locally",
 			env:        envOf("CLAUDE_CODE_SESSION_ID", "s-remote"),
-			ancestors:  []proc{{PID: 9001, Name: "corex"}, {PID: 711, Name: "claude"}},
+			ancestors:  []proc{{PID: fakePID + 9001, Name: "corex"}, {PID: 711, Name: "claude"}},
 			wantReason: "foreign_caller",
 		},
 		{
 			name:       "lease without recorded PID",
 			env:        envOf("CLAUDE_CODE_SESSION_ID", "s-nopid"),
-			ancestors:  []proc{{PID: 9001, Name: "corex"}},
+			ancestors:  []proc{{PID: fakePID + 9001, Name: "corex"}},
 			wantReason: "foreign_caller",
 		},
 	}

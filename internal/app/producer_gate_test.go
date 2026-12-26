@@ -17,9 +17,9 @@ import (
 // a tree too deep to read.
 func TestProducerGateAdmitsTheTimerAndRefusesAgents(t *testing.T) {
 	e := agentEnv(t, time.Now())
-	put(t, e, seed{Handle: "codex-02", Kind: core.Codex, Role: implementerRole, SessionID: "session:e", BlockID: "block:w", AgentPID: 7100, Delegated: true})
+	put(t, e, seed{Handle: "codex-02", Kind: core.Codex, Role: implementerRole, SessionID: "session:e", BlockID: "block:w", AgentPID: fakePID + 7100, Delegated: true})
 	launchd := func() ([]proc, error) {
-		return []proc{{PID: 7001, Name: "corex"}, {PID: 7002, Name: "me"}, {PID: 1, Name: "launchd"}}, nil
+		return []proc{{PID: fakePID + 7001, Name: "corex"}, {PID: fakePID + 7002, Name: "me"}, {PID: 1, Name: "launchd"}}, nil
 	}
 	env := func(kv ...string) func(string) string {
 		m := map[string]string{}
@@ -58,20 +58,20 @@ func TestProducerGateAdmitsTheTimerAndRefusesAgents(t *testing.T) {
 	refused("the worker's pane", env("REX_BLOCK", "block:w", "ME_LANE", "delegated"), GuardHumanOnly)
 
 	e.Ancestors = func() ([]proc, error) {
-		return []proc{{PID: 7001, Name: "corex"}, {PID: 7050, Name: "sh"}, {PID: 7100, Name: "worker"}}, nil
+		return []proc{{PID: fakePID + 7001, Name: "corex"}, {PID: fakePID + 7050, Name: "sh"}, {PID: fakePID + 7100, Name: "worker"}}, nil
 	}
 	refused("under the worker's process, env -i", env(), GuardHumanOnly)
 	refused("under the worker's process, ME_LANE=delegated", env("ME_LANE", "delegated"), GuardHumanOnly)
 	for _, k := range core.Kinds() {
 		e.Ancestors = func() ([]proc, error) {
-			return []proc{{PID: 7001, Name: "corex"}, {PID: 7060, Name: "sh"}, {PID: 7061, Name: string(k)}}, nil
+			return []proc{{PID: fakePID + 7001, Name: "corex"}, {PID: fakePID + 7060, Name: "sh"}, {PID: fakePID + 7061, Name: string(k)}}, nil
 		}
 		refused("under an unrecorded "+string(k), env("ME_LANE", "delegated"), GuardHumanOnly)
 	}
 	e.Ancestors = func() ([]proc, error) {
 		deep := make([]proc, maxAncestors)
 		for i := range deep {
-			deep[i] = proc{PID: 8000 + i, Name: "sh"}
+			deep[i] = proc{PID: fakePID + 8000 + i, Name: "sh"}
 		}
 		return deep, nil
 	}
