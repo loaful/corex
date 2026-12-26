@@ -95,6 +95,12 @@ func (q boundedQueue) CleanupHistory(ctx context.Context, root string, olderThan
 	return q.Queue.CleanupHistory(ctx, root, olderThan, maxSize, dryRun)
 }
 
+func (q boundedQueue) WakeCheck(ctx context.Context, root, handle string) (amq.WakeState, error) {
+	ctx, cancel := withDeadline(ctx)
+	defer cancel()
+	return q.Queue.WakeCheck(ctx, root, handle)
+}
+
 func (q boundedQueue) Ensure(ctx context.Context, w amq.Waker, logDir string) (amq.WakeState, amq.WakeDecision, error) {
 	ctx, cancel := withDeadline(ctx)
 	defer cancel()
@@ -192,6 +198,7 @@ type hookQueue struct {
 	beforeEnsureMailbox  func(root, handle string) error
 	beforeRemoveMailbox  func(root, handle string) error
 	beforeCleanupHistory func(root string, olderThan time.Duration, maxSize string) error
+	beforeWakeCheck      func(ctx context.Context, handle string) error
 	beforeEnsure         func(ctx context.Context, handle string) error
 	beforeRetireHandle   func(root, handle string) error
 	afterRetireHandle    func(root, handle string) error
@@ -225,6 +232,15 @@ func (h hookQueue) CleanupHistory(ctx context.Context, root string, olderThan ti
 		}
 	}
 	return h.Queue.CleanupHistory(ctx, root, olderThan, maxSize, dryRun)
+}
+
+func (h hookQueue) WakeCheck(ctx context.Context, root, handle string) (amq.WakeState, error) {
+	if h.beforeWakeCheck != nil {
+		if err := h.beforeWakeCheck(ctx, handle); err != nil {
+			return amq.WakeState{}, err
+		}
+	}
+	return h.Queue.WakeCheck(ctx, root, handle)
 }
 
 func (h hookQueue) Ensure(ctx context.Context, w amq.Waker, logDir string) (amq.WakeState, amq.WakeDecision, error) {

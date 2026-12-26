@@ -255,10 +255,9 @@ func unmoved(now, read agent) bool {
 // SuperviseSession brings back the dead wakers of the live agents s holds. The
 // Stop hook cannot: an idle agent runs no hooks, so mail to it would wait unseen
 // until the agent's next turn. `agent collect` runs it for its session. Each
-// agent has superviseFor to itself: one whose waker cannot start holds its
-// handle's lock, which its own hook waits for, no longer than that and leaves
-// the others their turn, and several that each take a while on a busy host do
-// not use up one another's time.
+// agent has a time of its own (superviseAgent), so one whose waker cannot start
+// leaves the others their turn, and several that answer late on a busy host do
+// not use up one another's.
 func (e Env) SuperviseSession(ctx context.Context, s Session) error {
 	recs, err := e.agents()
 	if err != nil {
@@ -269,10 +268,7 @@ func (e Env) SuperviseSession(ctx context.Context, s Session) error {
 		if !r.Live() || !s.holds(r) {
 			continue
 		}
-		actx, cancel := context.WithTimeout(ctx, superviseFor)
-		err := e.ensureWaker(actx, r)
-		cancel()
-		if err != nil {
+		if err := e.superviseAgent(ctx, r); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", r.Handle, err))
 		}
 	}

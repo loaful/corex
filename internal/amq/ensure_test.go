@@ -321,6 +321,7 @@ func TestEnsureMailboxSurvivesAnOlderRosterWriter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer unlock()
 	snapshot, err := Agents(root)
 	if err != nil {
 		t.Fatal(err)
@@ -333,7 +334,7 @@ func TestEnsureMailboxSurvivesAnOlderRosterWriter(t *testing.T) {
 	}()
 	time.Sleep(500 * time.Millisecond)
 	// The older adapter's write: the roster it read, rewritten whole.
-	old := exec.Command(bin, "--no-update-check", "init", "--root", root, "--agents", strings.Join(snapshot, ","), "--force")
+	old := exec.CommandContext(ctx, bin, "--no-update-check", "init", "--root", root, "--agents", strings.Join(snapshot, ","), "--force")
 	if out, err := old.CombinedOutput(); err != nil {
 		t.Fatalf("the older writer: %v: %s", err, out)
 	}
