@@ -47,9 +47,9 @@ func TestCallerVerifyLauncherHostedAndNestedConsistency(t *testing.T) {
 
 	t.Run("launcher-hosted codex accepted across Caller, RecordAttention, and recordGuardDenied", func(t *testing.T) {
 		launcherAnc := []proc{
-			{PID: 9001, Name: "corex"},
-			{PID: 9000, Name: "zsh"},
-			{PID: 8500, Name: "codex"},
+			{PID: fakePID + 9001, Name: "corex"},
+			{PID: fakePID + 9000, Name: "zsh"},
+			{PID: fakePID + 8500, Name: "codex"},
 			{PID: leadPID, Name: "node", Args: []string{"node", "/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js"}},
 		}
 		e, hub := setupCodexLead(t, launcherAnc)
@@ -95,37 +95,37 @@ func TestCallerVerifyLauncherHostedAndNestedConsistency(t *testing.T) {
 		{
 			name: "nested same-kind codex in tool shell under launcher-hosted codex",
 			ancestors: []proc{
-				{PID: 9001, Name: "corex"},
-				{PID: 9000, Name: "zsh"},
-				{PID: 8600, Name: "codex"},
-				{PID: 8550, Name: "zsh"},
-				{PID: 8500, Name: "codex"},
+				{PID: fakePID + 9001, Name: "corex"},
+				{PID: fakePID + 9000, Name: "zsh"},
+				{PID: fakePID + 8600, Name: "codex"},
+				{PID: fakePID + 8550, Name: "zsh"},
+				{PID: fakePID + 8500, Name: "codex"},
 				{PID: leadPID, Name: "node"},
 			},
 		},
 		{
 			name: "shared codex daemon under launcher-hosted codex (two codex procs, no shell)",
 			ancestors: []proc{
-				{PID: 9001, Name: "corex"},
-				{PID: 9000, Name: "sh"},
-				{PID: 8600, Name: "codex"},
-				{PID: 8500, Name: "codex"},
+				{PID: fakePID + 9001, Name: "corex"},
+				{PID: fakePID + 9000, Name: "sh"},
+				{PID: fakePID + 8600, Name: "codex"},
+				{PID: fakePID + 8500, Name: "codex"},
 				{PID: leadPID, Name: "node"},
 			},
 		},
 		{
 			name: "direct nested codex below native codex (no runtime launcher)",
 			ancestors: []proc{
-				{PID: 9001, Name: "corex"},
-				{PID: 8600, Name: "codex"},
+				{PID: fakePID + 9001, Name: "corex"},
+				{PID: fakePID + 8600, Name: "codex"},
 				{PID: leadPID, Name: "codex"},
 			},
 		},
 		{
 			name: "nested node-hosted codex below node-hosted codex without shell",
 			ancestors: []proc{
-				{PID: 9001, Name: "corex"},
-				{PID: 8600, Name: "node", Args: []string{"node", "/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js"}},
+				{PID: fakePID + 9001, Name: "corex"},
+				{PID: fakePID + 8600, Name: "node", Args: []string{"node", "/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js"}},
 				{PID: leadPID, Name: "node", Args: []string{"node", "/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js"}},
 			},
 		},
@@ -179,7 +179,7 @@ func TestCallerVerifyLauncherHostedAndNestedConsistency(t *testing.T) {
 			AgentPID: leadPID, AgentSessionID: "s-agy-lead", AdoptedAt: e.Now(),
 		})
 		e.Ancestors = func() ([]proc, error) {
-			return []proc{{PID: 9001, Name: "corex"}, {PID: 8500, Name: "agy"}, {PID: leadPID, Name: "node"}}, nil
+			return []proc{{PID: fakePID + 9001, Name: "corex"}, {PID: fakePID + 8500, Name: "agy"}, {PID: leadPID, Name: "node"}}, nil
 		}
 		for _, route := range []struct {
 			name string

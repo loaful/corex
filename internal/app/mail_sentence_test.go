@@ -917,7 +917,7 @@ func TestAllTwelveProducersRenderExpectedSenderToken(t *testing.T) {
 		e, _, orch, s, _ := stuckWorld(t, "user draft", "idle", false)
 		rec := recordNamed(t, e, "codex")
 		ep := &core.Episode{ID: "ep-1", Handle: rec.Handle, Block: rec.BlockID, PID: rec.pid(), Session: s.id}
-		if err := e.report(ctx, orch, s, rec, ep, core.ReportDraft, "draft in box", []string{"line"}); err != nil {
+		if err := e.report(ctx, orch, s, rec, ep, core.ReportDraft, "draft in box", core.Cause{}, []string{"line"}); err != nil {
 			t.Fatal(err)
 		}
 		assertToken(t, e, orch.Handle, "corex")

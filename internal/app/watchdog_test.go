@@ -130,7 +130,8 @@ func TestWatchdogRecoversATinyPaneOnce(t *testing.T) {
 	if term.windows[block] != "window:overflow" || len(term.closed) != 1 || term.closed[0] != "block:overflow-shell" {
 		t.Fatalf("placement: window %q closed %v", term.windows[block], term.closed)
 	}
-	if hist, _ := e.Store.InjectHistory("codex"); !core.Delivered(hist) {
+	hist, _ := e.Store.InjectHistory("codex")
+	if _, over := core.EpisodeEnd(1, hist); !over {
 		t.Fatalf("delivery not recorded: %+v", hist)
 	}
 	if _, open, _ := e.Store.Episode(block); open {

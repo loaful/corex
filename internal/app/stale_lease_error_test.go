@@ -29,7 +29,7 @@ func TestCallerDistinguishesDeadStaleLeaseFromLiveDuplicate(t *testing.T) {
 			Paths: paths,
 			Store: store.Store{P: paths},
 			Ancestors: func() ([]proc, error) {
-				return []proc{{PID: 9001, Name: "corex"}, {PID: 9000, Name: "zsh"}}, nil
+				return []proc{{PID: fakePID + 9001, Name: "corex"}, {PID: fakePID + 9000, Name: "zsh"}}, nil
 			},
 		}
 		if err := e.Store.PutIdentity(store.Identity{Handle: "agy-61", Kind: core.Agy, Role: core.PersonalRole, Sessions: []string{"conv-61"}}); err != nil {
@@ -160,7 +160,7 @@ func TestResolveOperatorDistinguishesDeadStaleLeaseFromLiveDuplicateWithoutRexIO
 		}, e.Now()); err != nil {
 			t.Fatal(err)
 		}
-		e.Ancestors = func() ([]proc, error) { return []proc{{PID: 9001}, {PID: reused.Process.Pid}}, nil }
+		e.Ancestors = func() ([]proc, error) { return []proc{{PID: fakePID + 9001}, {PID: reused.Process.Pid}}, nil }
 
 		_, err := e.ResolveOperator(envOf("ANTIGRAVITY_CONVERSATION_ID", "conv-61"))
 		var stale *StaleLeaseError

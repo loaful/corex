@@ -454,10 +454,10 @@ func TestAmendApproveRefusesAnUnrecordedHarness(t *testing.T) {
 	var callers []caller
 	for _, k := range core.Kinds() {
 		callers = append(callers, caller{"under an unrecorded " + string(k), userEnv,
-			[]proc{{PID: 7001, Name: "corex"}, {PID: 7002, Name: "sh"}, {PID: 7003, Name: "env"}, {PID: 7004, Name: string(k)}, {PID: 7005, Name: "node"}}})
+			[]proc{{PID: fakePID + 7001, Name: "corex"}, {PID: fakePID + 7002, Name: "sh"}, {PID: fakePID + 7003, Name: "env"}, {PID: fakePID + 7004, Name: string(k)}, {PID: fakePID + 7005, Name: "node"}}})
 	}
 	for _, v := range sessionVars {
-		callers = append(callers, caller{"a session only " + v.name + " names", paneEnv("", v.name, "headless"), []proc{{PID: 7001, Name: "corex"}, {PID: 7002, Name: "sh"}}})
+		callers = append(callers, caller{"a session only " + v.name + " names", paneEnv("", v.name, "headless"), []proc{{PID: fakePID + 7001, Name: "corex"}, {PID: fakePID + 7002, Name: "sh"}}})
 	}
 	for _, c := range callers {
 		e.Ancestors = func() ([]proc, error) { return c.ancestors, nil }
@@ -475,7 +475,7 @@ func TestAmendApproveRefusesAnUnrecordedHarness(t *testing.T) {
 	}
 	// The bridge: launchd → node → this command; agy acp is node's child.
 	e.Ancestors = func() ([]proc, error) {
-		return []proc{{PID: 7001, Name: "corex"}, {PID: 7010, Name: "node"}}, nil
+		return []proc{{PID: fakePID + 7001, Name: "corex"}, {PID: fakePID + 7010, Name: "node"}}, nil
 	}
 	for _, v := range []string{"delegated", "1"} {
 		if _, err := approveAs(paneEnv("", "ME_LANE", v), "yes", ViaHerWeixin); operatorReason(err) != GuardDelegated {
@@ -852,7 +852,7 @@ func TestAmendTwoHubsKeepTheirProposalsApart(t *testing.T) {
 // proposal refused as epic_closed, and nothing notarized.
 func TestAmendRefusedOnceACloseBegan(t *testing.T) {
 	e, term, loc := closeWorld(t)
-	e.Ancestors = func() ([]proc, error) { return []proc{{PID: 9001}}, nil }
+	e.Ancestors = func() ([]proc, error) { return []proc{{PID: fakePID + 9001}}, nil }
 	hub := physical(t, t.TempDir())
 	key := core.NewHubKey(fakeServer, hub)
 	putHub(t, e, "session:me", key)
@@ -916,7 +916,7 @@ func TestAmendApproveRacesClose(t *testing.T) {
 		e, _, loc := closeWorld(t)
 		// The test process stands in for the Epic's Pi agents: the
 		// personal agent's commands run under none of them.
-		e.Ancestors = func() ([]proc, error) { return []proc{{PID: 9001}}, nil }
+		e.Ancestors = func() ([]proc, error) { return []proc{{PID: fakePID + 9001}}, nil }
 		hub := physical(t, t.TempDir())
 		key := core.NewHubKey(fakeServer, hub)
 		putHub(t, e, "session:me", key)

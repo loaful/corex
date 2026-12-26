@@ -40,7 +40,7 @@ func closeWorld(t *testing.T) (Env, *fakeTerm, Location) {
 	if err := e.Store.PutLink(core.Link{Personal: core.SessionKey{Server: fakeServer, SessionID: "session:me"}, Epic: core.SessionKey{Server: fakeServer, SessionID: "session:epic"}}); err != nil {
 		t.Fatal(err)
 	}
-	e.Ancestors = func() ([]proc, error) { return []proc{{PID: 9001}}, nil }
+	e.Ancestors = func() ([]proc, error) { return []proc{{PID: fakePID + 9001}}, nil }
 	return e, term, Location{Block: "block:me"}
 }
 
