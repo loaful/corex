@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -53,10 +55,36 @@ func TestAReplyToMailInTheReadersOwnNameIsRefused(t *testing.T) {
 			}
 			_, err = e.PreviewPostWithOptions(Location{Block: "block:" + string(c.reader)}, PostPreviewOptions{ReplyTo: c.id})
 			check("reply --dry-run", err)
+			// So is one whose provenance is gone, which the gateway keeps
+			// from a personal agent altogether.
+			if err := os.Remove(filepath.Join(e.Paths.Extensions(), "provenance", c.id+".json")); err != nil {
+				t.Fatal(err)
+			}
+			_, _, err = run(t, e, ctx, c.reader, "reply", "--id", c.id, "--body", "on main", "--notify", "wake")
+			if !errors.Is(err, ErrRefused) {
+				t.Errorf("reply without provenance: %v", err)
+			}
+			if c.reader == "agy-05" {
+				check("reply without provenance", err)
+			}
 			if after, _ := amq.IDs(e.Paths.Root(), string(c.reader), amq.BoxUnread); len(after) != len(before) {
 				t.Errorf("a refused reply reached the replier: %v, before %v", after, before)
 			}
 		})
+	}
+}
+
+// The command the refusal gives a personal agent is one it may run: it is an
+// Operator, and its answer reaches the entry's lead.
+func TestAPersonalAgentAnswersARingWithHubReply(t *testing.T) {
+	e, _ := relayWorld(t)
+	ctx := context.Background()
+	if _, _, err := e.RecordHandBackWith(ctx, Location{Block: "block:agy-05"}, HandBackRequest{Body: "PR #3 is green"}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := asPane(e, "block:claude-02").SendToLead(ctx, paneEnv("block:claude-02"), HubSendRequest{ReplyTo: 1, Body: "merge it"})
+	if err != nil || res.Lead != "agy-05" || res.MsgID == "" {
+		t.Fatalf("hub reply by the personal agent: %+v %v", res, err)
 	}
 }
 
