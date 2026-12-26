@@ -74,3 +74,44 @@ func TestFamilyFollowsTheModel(t *testing.T) {
 		}
 	}
 }
+
+// What a running command was launched on is read from the flags Args writes,
+// up to its prompt, which may name flags of its own.
+func TestLaunchInReadsWhatArgsWrites(t *testing.T) {
+	for _, tc := range []struct {
+		kind Kind
+		argv []string
+		want Launch
+	}{
+		{Claude, Launch{"opus", "high"}.Args(Claude, []string{"claude", "--resume", "s", "--", "--model haiku"}), Launch{"opus", "high"}},
+		{Claude, []string{"claude", "--model=opus", "--", "--model", "haiku"}, Launch{"opus", ""}},
+		{Codex, Launch{"gpt-6-astra", "off"}.Args(Codex, []string{"codex", "resume", "t"}), Launch{"gpt-6-astra", "off"}},
+		{Codex, []string{"codex", "-c", `model_reasoning_effort="xhigh"`, "-c", "other=1"}, Launch{"", "xhigh"}},
+		{Claude, []string{"claude", "--model"}, Launch{}},
+		{Claude, nil, Launch{}},
+	} {
+		if got := LaunchIn(tc.kind, tc.argv); got != tc.want {
+			t.Errorf("%s %q: %+v, want %+v", tc.kind, tc.argv, got, tc.want)
+		}
+	}
+}
+
+// A launch by alias runs the model the harness records by its full name; a
+// field one side leaves out is no difference.
+func TestLaunchRuns(t *testing.T) {
+	for _, tc := range []struct {
+		l, used Launch
+		want    bool
+	}{
+		{Launch{"opus", "high"}, Launch{"claude-opus-5-6", "high"}, true},
+		{Launch{"claude-opus-5-6", "high"}, Launch{"claude-opus-5-6", "high"}, true},
+		{Launch{"claude-opus-5-5", "high"}, Launch{"claude-opus-5-6", "high"}, false},
+		{Launch{"opus", "high"}, Launch{"claude-sonnet-5-6", "high"}, false},
+		{Launch{"opus", "high"}, Launch{"claude-opus-5-6", "medium"}, false},
+		{Launch{"", ""}, Launch{"claude-opus-5-6", "medium"}, true},
+	} {
+		if got := tc.l.Runs(tc.used); got != tc.want {
+			t.Errorf("%+v runs %+v: %v", tc.l, tc.used, got)
+		}
+	}
+}

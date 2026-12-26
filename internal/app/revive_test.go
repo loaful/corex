@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -407,7 +408,7 @@ func TestReviveLauncherCarriesUnattendedAndLaunchFlags(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := string(b)
-	want := "exec 'env' 'ME_LANE=delegated' 'COREX_MODEL=anthropic/claude-opus' 'COREX_EFFORT=high' 'pi' '--model' 'anthropic/claude-opus' '--thinking' 'high' '--session' '" + orchSID + "' "
+	want := "exec 'env' '" + RevivedEnv + "=1' 'ME_LANE=delegated' 'COREX_MODEL=anthropic/claude-opus' 'COREX_EFFORT=high' 'pi' '--model' 'anthropic/claude-opus' '--thinking' 'high' '--session' '" + orchSID + "' "
 	if !strings.Contains(body, want) || !strings.Contains(body, "cd -- '"+w.dir+"' || exit 1") || !strings.Contains(body, "rm -- '"+script+"' 2>/dev/null || exit 0") {
 		t.Errorf("launcher:\n%s\nwant %s", body, want)
 	}
@@ -570,7 +571,7 @@ func TestReviveCarriesTheSessionTrustOfAGrantedProject(t *testing.T) {
 	}
 	rec := recordOf(t, w.e, "pi-03")
 	p := revivePlan{rec: rec, ReviveAgent: ReviveAgent{Cwd: rec.Cwd}}
-	if refusal, err := w.e.planReviveAgent(ctx, key, s, agent{}, false, &p); err != nil || refusal != "" {
+	if refusal, err := w.e.planReviveAgent(ctx, key, s, agent{}, nil, false, &p); err != nil || refusal != "" {
 		t.Fatalf("plan: %s %v", refusal, err)
 	}
 	if i := slices.Index(p.cmd, "pi"); i < 0 || !slices.Contains(p.cmd[i:], "--approve") {
@@ -788,5 +789,266 @@ func TestReviveReplansALaunchARestartKilled(t *testing.T) {
 		if p, _ := w.e.Store.PendingRevives(reviveSess); p["pi-01"].ServerInstance != "i-after-restart" {
 			t.Errorf("respawn=%v: the new launch's record %+v", respawn, p["pi-01"])
 		}
+	}
+}
+
+// revivedPrompt is the first prompt of the launcher typed into block.
+func (w *reviveWorld) revivedPrompt(block string) string {
+	w.t.Helper()
+	writes := w.writes(block)
+	if len(writes) != 1 {
+		w.t.Fatalf("%s was typed into %d times", block, len(writes))
+	}
+	b, err := os.ReadFile(strings.TrimSuffix(strings.TrimPrefix(writes[0], "/bin/sh '"), "'\r"))
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return string(b)
+}
+
+// unadopted leaves what a revive types unrun, so its launchers can be read.
+func (w *reviveWorld) unadopted() {
+	w.term.mu.Lock()
+	defer w.term.mu.Unlock()
+	w.term.wrote = nil
+}
+
+// A revive cannot tell a turn the restart cut off from one that was finished
+// or that the user cancelled, so it tells no agent to go on: each reads its
+// mail, and resumes nothing it was not told to.
+func TestReviveTellsNoAgentToResumeItsWork(t *testing.T) {
+	w := newReviveWorld(t)
+	w.unadopted()
+	if _, err := w.revive(ReviveRequest{Timeout: 30 * time.Millisecond}); err != nil {
+		t.Fatal(err)
+	}
+	for _, block := range []string{"block:o", "block:n", "block:w"} {
+		p := w.revivedPrompt(block)
+		if strings.Contains(p, "carry on") || !strings.Contains(p, "mail drain --include-body and act on it") ||
+			!strings.Contains(p, "Do not resume work from before the restart, whether it was finished, unfinished, or cancelled, unless that mail or the user tells you to") {
+			t.Errorf("%s is told:\n%s", block, p)
+		}
+		if !strings.Contains(p, "'"+RevivedEnv+"=1'") || strings.Contains(p, "stop still stands") {
+			t.Errorf("%s is not marked revived, or told of a stop when none stands:\n%s", block, p)
+		}
+	}
+}
+
+// An Epic the Operator stopped comes back stopped: the revive's own prompt
+// tells its agents to do nothing and ends no stop, no hook tells them of the
+// mail the stop cancelled, and the first prompt after it does both.
+func TestReviveKeepsAStoppedEpicStopped(t *testing.T) {
+	w := newReviveWorld(t)
+	ctx := context.Background()
+	stop := store.EpicStop{SessionID: reviveSess, By: "claude-01", At: time.Now().Add(-10 * time.Minute)}
+	if err := w.e.Store.PutEpicStop(stop); err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range []string{"pi-01", "pi-02"} {
+		if err := w.e.AMQ.EnsureMailbox(ctx, w.e.Paths.Root(), h); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sendMail(t, w.e, "pi-02", "pi-01")
+	w.unadopted()
+	dry, err := w.revive(ReviveRequest{DryRun: true})
+	if err != nil || !dry.Stopped {
+		t.Errorf("the plan of a stopped Epic: %+v %v", dry, err)
+	}
+	res, err := w.revive(ReviveRequest{Timeout: 30 * time.Millisecond})
+	if err != nil || !res.Stopped {
+		t.Fatalf("revive: %+v %v", res, err)
+	}
+	for _, block := range []string{"block:o", "block:n", "block:w"} {
+		p := w.revivedPrompt(block)
+		if !strings.Contains(p, "'"+RevivedEnv+"=1'") || !strings.Contains(p, "do not read your mail") || strings.Contains(p, "mail drain") {
+			t.Errorf("%s is told:\n%s", block, p)
+		}
+	}
+
+	w.adopt("block:o", orchSID)
+	hook := func(event string) string {
+		t.Helper()
+		defer showing(w.term, "block:o", 1)()
+		r, err := asAgent(w.e, 1).Hook(ctx, event, core.Pi, Location{Block: "block:o"}, HookInput{SessionID: orchSID, AgentPID: 1, Revived: true, Idle: event == EventMail})
+		if err != nil {
+			t.Fatalf("%s: %v", event, err)
+		}
+		return r.Notice
+	}
+	stands := func() bool { _, ok, err := w.e.Store.EpicStop(reviveSess); return ok && err == nil }
+	for _, event := range []string{EventPrompt, EventPostTool, EventSettle, EventMail} { // the revive's own turn, then at rest
+		if n := hook(event); strings.Contains(n, "unread") || !stands() {
+			t.Errorf("%s of the revive's turn: the stop stands: %v, told %q", event, stands(), n)
+		}
+	}
+	if n := hook(EventPrompt); stands() || !strings.Contains(n, "1 unread") {
+		t.Errorf("a prompt of the user's: the stop stands: %v, told %q", stands(), n)
+	}
+}
+
+// The prompt a revive starts its lead with ends no stop, not even one made
+// after it was written, while the lead was starting: its turn is told of it.
+// The first prompt of a lead resumed by hand is the user's, and ends it.
+func TestRevivePromptEndsNoStopMadeSince(t *testing.T) {
+	for name, revived := range map[string]bool{"revived": true, "by hand": false} {
+		t.Run(name, func(t *testing.T) {
+			w := newReviveWorld(t)
+			w.adopt("block:o", orchSID)
+			if err := w.e.Store.PutEpicStop(store.EpicStop{SessionID: reviveSess, By: "claude-01", At: time.Now()}); err != nil {
+				t.Fatal(err)
+			}
+			defer showing(w.term, "block:o", 1)()
+			hook := func(event string) (stands bool, told string) {
+				t.Helper()
+				r, err := asAgent(w.e, 1).Hook(context.Background(), event, core.Pi, Location{Block: "block:o"}, HookInput{SessionID: orchSID, AgentPID: 1, Revived: revived, Idle: event == EventMail})
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, stands, _ = w.e.Store.EpicStop(reviveSess)
+				return stands, r.Notice
+			}
+			prompt := func() (bool, string) { t.Helper(); return hook(EventPrompt) }
+			// Pi looks at its mailbox as soon as it is adopted, before its
+			// first prompt, and would start a turn with anything said.
+			if stands, told := hook(EventMail); !stands || told != "" {
+				t.Errorf("after an idle look at the mailbox: the stop stands: %v, told %q", stands, told)
+			}
+			if stands, told := prompt(); stands != revived || strings.Contains(told, "the stop still stands") != revived {
+				t.Errorf("after the first prompt: the stop stands: %v, told %q", stands, told)
+			}
+			if stands, told := prompt(); stands || strings.Contains(told, "the stop still stands") {
+				t.Errorf("after the next: the stop stands: %v, told %q", stands, told)
+			}
+		})
+	}
+}
+
+// An Epic a client program opened stays that client's, in its directory.
+func TestReviveKeepsWhoOpenedTheEpicAndWhere(t *testing.T) {
+	w := newReviveWorld(t)
+	origin := store.EpicOrigin{SessionID: reviveSess, OpenedBy: store.OriginACP, OpenedAt: time.Now().UTC().Truncate(time.Second)}
+	if err := w.e.Store.PutEpicOrigin(origin); err != nil {
+		t.Fatal(err)
+	}
+	res, err := w.revive(ReviveRequest{})
+	if err != nil || !res.Ready() {
+		t.Fatalf("revive: %+v %v", res, err)
+	}
+	if a := byHandle(res)["pi-01"]; a.Cwd != w.dir {
+		t.Errorf("the lead resumed in %s, not %s", a.Cwd, w.dir)
+	}
+	if got, ok, err := w.e.Store.EpicOrigin(reviveSess); err != nil || !ok || got != origin {
+		t.Errorf("the Epic's origin: %+v %v %v", got, ok, err)
+	}
+	if lc, _, err := w.e.Store.EpicLifecycle(reviveSess); err != nil || lc.Dir != w.dir {
+		t.Errorf("the Epic's directory: %+v %v", lc, err)
+	}
+}
+
+// stuckRetire is amq whose retire of one handle's waker never returns.
+type stuckRetire struct {
+	Queue
+	handle string
+}
+
+func (q stuckRetire) RetireHandle(ctx context.Context, root, handle string) (bool, error) {
+	if handle != q.handle {
+		return q.Queue.RetireHandle(ctx, root, handle)
+	}
+	<-ctx.Done()
+	return false, fmt.Errorf("amq wake retire --me %s: %w", handle, ctx.Err())
+}
+
+// boundRex is a Rex that answers nothing once the caller's time is up, and
+// lets the first look at the block slow take all of it.
+type boundRex struct {
+	Terminal
+	slow string
+	once *sync.Once
+}
+
+func (r boundRex) Whoami(ctx context.Context) (rex.Server, error) {
+	if err := ctx.Err(); err != nil {
+		return rex.Server{}, err
+	}
+	return r.Terminal.Whoami(ctx)
+}
+
+func (r boundRex) Foreground(ctx context.Context, block string) (rex.Process, bool, error) {
+	if block == r.slow {
+		r.once.Do(func() { <-ctx.Done() })
+	}
+	if err := ctx.Err(); err != nil {
+		return rex.Process{}, false, err
+	}
+	return r.Terminal.Foreground(ctx, block)
+}
+
+// An agent Rex could not tell of while the dead were collected is asked about
+// again: its lease alone does not make it live.
+func TestReviveAsksAgainAboutAnAgentRexDidNotTellOf(t *testing.T) {
+	w := newReviveWorld(t)
+	w.e.Rex = boundRex{w.e.Rex, "block:o", new(sync.Once)}
+	w.e.RexOn = func(string) Terminal { return w.e.Rex }
+	res, err := w.revive(ReviveRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := byHandle(res)["pi-01"]; a.Action != ReviveResumedInPlace || a.Status != ReviveReady || len(w.writes("block:o")) != 1 {
+		t.Errorf("the dead lead: %+v\n%s", a, w.diag)
+	}
+}
+
+// A waker amq cannot retire keeps the Epic down no more, within the time the
+// command has: the others come back, and its own agent is resumed too. That
+// one cannot finish its adoption, so neither this revive nor a retry, which
+// starts it no second time, calls it ready.
+func TestReviveGoesOnPastAWakerThatCannotBeRetired(t *testing.T) {
+	w := newReviveWorld(t)
+	w.e.AMQ = stuckRetire{w.e.AMQ, "pi-01"}
+	w.e.Rex = boundRex{Terminal: w.e.Rex}
+	w.e.RexOn = func(string) Terminal { return w.e.Rex }
+	delete(w.sids, "block:o")
+	hctx, stop := context.WithCancel(context.Background())
+	var hooks sync.WaitGroup
+	t.Cleanup(func() { stop(); hooks.Wait() })
+	w.term.mu.Lock()
+	wrote := w.term.wrote
+	w.term.wrote = func(block, data string) {
+		wrote(block, data)
+		if block != "block:o" {
+			return
+		}
+		hooks.Go(func() { // the lead's first hook, which waits on its waker
+			defer showing(w.term, block, 1)()
+			_, _ = asAgent(w.e, 1).Hook(hctx, EventSessionStart, core.Pi, Location{Block: block}, HookInput{SessionID: orchSID, AgentPID: 1})
+		})
+	}
+	w.term.mu.Unlock()
+	revive := func(limit time.Duration) map[core.Handle]ReviveAgent {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), limit) // as the command bounds it
+		defer cancel()
+		res, err := w.e.ReviveEpic(ctx, func(k string) string { return w.env[k] }, ReviveRequest{Session: reviveSess, Timeout: limit})
+		if err != nil {
+			t.Fatalf("%v\n%s", err, w.diag)
+		}
+		return byHandle(res)
+	}
+	got := revive(reviveCollectFor) // no longer than the collection may take
+	if a := got["pi-01"]; a.Action != ReviveResumedInPlace || a.Status != string(core.StartupTimeout) {
+		t.Errorf("the agent whose waker is stuck: %+v", a)
+	}
+	for _, h := range []core.Handle{"pi-02", "pi-03"} {
+		if got[h].Status != ReviveReady {
+			t.Errorf("%s: %+v\n%s", h, got[h], w.diag)
+		}
+	}
+	if l, ok, err := w.e.Store.LeaseOf("pi-01"); err != nil || !ok || l.Incarnation.PID != 1 {
+		t.Fatalf("the lead's process holds no lease: %+v %v %v", l, ok, err)
+	}
+	if a := revive(2 * time.Second)["pi-01"]; a.Action != ReviveAlreadyLive || a.Status != string(core.StartupTimeout) || len(w.writes("block:o")) != 1 {
+		t.Errorf("a retry: %+v", a)
 	}
 }

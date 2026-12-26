@@ -1117,9 +1117,11 @@ counts as another), that the summoner's PATH finds, and whose preflight
 passes (`app.Env.pickHarness`). The model and effort of that harness go on
 the command line as the CLI's flags (`core.Launch.Args`) and into the
 launch's environment (`COREX_MODEL`, `COREX_EFFORT`), which the
-adoption records on `store.Identity`; a resume reuses them after checking them
-again (`core.ParseLaunch`), and a record holding neither takes its role's
-routing. The result names the agent it reached, by `agent_session_id` (the
+adoption records on `store.Identity`. A resume, `agent summon`'s or a
+revive's, runs on the model and effort the conversation last used
+(`resumeLaunch`, `transcript.LastUsed`), and on the recorded ones when it
+cannot tell them, after checking either again (`core.ParseLaunch`); a record
+holding neither takes its role's routing. The result names the agent it reached, by `agent_session_id` (the
 session its handle runs as, or last ran as) and `cwd` (a launch's directory
 until its adoption records one; a start has no session until it is adopted),
 the `harness`, and each one `passed_over` with its reason; with none ready the summon
@@ -3153,13 +3155,16 @@ at most. A permission or question dialog takes the key as a refusal, which
 ends the turn; a trust dialog and a prompt take none, and an agent whose
 activity nothing tells takes one. While the stop stands, no doorbell is typed
 into the Epic's agents (`epic_stopped`, a deferral the stuck check never
-reports), so mail on its way does not start the work again; it waits unread.
+reports) and no hook tells them of mail (`admitMail`; Pi's watcher would start
+a turn with it), so mail on its way does not start the work again; it waits
+unread and unannounced.
 The next message to the lead (`hub send`, `hub reply`) ends the stop once it
 is mailed, and its mail opens with a line that says so: what the user asked
 before the stop is cancelled unless this message takes it up again. A stop and
 a message take turns (`LockEpicStop`), so the later one decides whether the
 stop stands. A prompt typed in the lead's pane ends it too; one that arrives
-while the Epic is being stopped is interrupted with the rest. An Epic with no
+while the Epic is being stopped is interrupted with the rest. A stop outlives
+a Rex restart, and `epic revive` keeps it (*After a Rex restart*). An Epic with no
 live lead is refused (`no_live_lead`), and a turn that did not end exits 5
 `still_working`, with the stop standing.
 
@@ -3490,25 +3495,54 @@ in their own blocks:
    a concurrent close cannot kill the session in between.
 2. Reconcile. A live run collects the Epic's records first, so a lease whose
    process died or whose server instance changed is released as the watcher
-   would (`agent_gone`); a dry run writes nothing and reads each such lease as
-   the departure collection would record (`wouldPark`).
+   would (`agent_gone`). amq's retire of a dead agent's waker may never
+   return, so that gets at most `reviveCollectFor` (5 s) and a quarter of the
+   command's time; a lease still held then is released without it, its
+   departure left unfinished for the resumed agent's adoption or a later
+   collection to see to the waker (`releaseDead`). An agent Rex could not tell
+   of in that time is asked about again, and one it still cannot tell of fails
+   the revive before anything is started. A dry run writes nothing
+   and reads each such lease as the departure collection would record
+   (`wouldPark`).
 3. Select (`reviveCandidate`). The session's lead (its `lead_role` and
    `lead_handle`, `leadRule`) always; a personal agent never;
    any other agent that is live or was parked `agent_gone` or
    `agent_left_pane`, the reasons a restart leaves. One that departed
    `retired`, `session_end`, `epic_closed`, `replaced`, or `block_gone` stays
    down. An agent live on the current instance is left alone and reported
-   `already_live`, `ready`, which makes a retry resume only what is still down.
+   `already_live`, `ready`, which makes a retry resume only what is still down;
+   one whose adoption has not finished is waited for. Rex resumes Claude Code by itself after a restart, on the flags of its
+   launch. `resumedOnOthers` compares the settings last recorded before the
+   live process started with those of its command line and of its entries
+   since, and says in `note` when they differ, unless the user has switched it
+   since; nothing restarts it.
 4. Plan, per departed agent (`planReviveAgent`). Its latest conversation id
    (`Identity.Session()`) must look like one (`core.ValidateResumeSessionID`:
    letters, digits, dashes, never a leading `-`); its directory is its
-   recorded `cwd`, else its transcript's; its model and effort are re-parsed
-   (`resumeLaunch`) and its folder trust preflighted. The command is
+   recorded `cwd`, else its transcript's. Its model and effort are the last
+   its transcript records (`transcript.LastUsed`, read from the file's end):
+   Claude Code's `requestedModel` and `effort` on an assistant entry of the
+   main conversation that no skill made (`attributionSkill`) and that is not
+   `<synthetic>`, or Codex's `thread_settings_applied`. They must parse
+   (`core.ParseLaunch`), and the model must be of the family the role is
+   routed to on that harness (`core.Family`), which who reviews whom relies
+   on. Otherwise the pair recorded at its launch stands, and `note` says why;
+   Pi and Antigravity always take that. The permission mode a transcript
+   records is never read. Its folder trust is preflighted. The command is
    `resumeCommand` with `core.Launch.Args` placing the flags as `summon` does,
    the `COREX_MODEL`/`COREX_EFFORT` env adoption records, and
    `ME_LANE=delegated` (`launchDelegated`: for every agent but a personal
-   one). Its first prompt names who revived it and
-   tells it to drain its mail.
+   one). Its first prompt (`revivePrompt`) names who revived it, tells it to
+   drain its mail and act on it, and not to resume earlier work, finished,
+   unfinished, or cancelled, unless that mail or the user says so: nothing
+   the adapter keeps tells a turn the restart cut off from one that ended or
+   that the user cancelled. While a stop of the Epic stands
+   (`sessions/<id>/stopped.json`), the prompt tells it to do nothing and
+   leave its mail. `COREX_REVIVED` in its environment marks a process a revive
+   started: the first turn of such a process is the revive's own prompt, so
+   it ends no stop, one made after the prompt was written included, and is
+   told of it (`revivedUnderStop`); any later prompt of the lead ends it
+   (`resumeStopped`). The result says `stopped`.
 5. Place. When the agent's block is still in the session, `paneFree` decides
    whether it may be typed into: no other handle leases it, its foreground is
    a shell (`isShell`), and its screen is a fresh shell's empty prompt it
