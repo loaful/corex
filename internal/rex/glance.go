@@ -86,6 +86,10 @@ func (c Client) Glance(ctx context.Context, session string, blocks []string, rea
 		return Glance{}, err
 	}
 	out, err := c.run(ctx, []byte(glanceScript), "--timeout", GlanceReadFor.String(), "do", "-s", session, "-", "--args", string(args))
+	if ctx.Err() != nil {
+		// A killed rex exits without a word: ctx says why.
+		return Glance{}, fmt.Errorf("rex glance at %s: %w", session, ctx.Err())
+	}
 	if err != nil {
 		return Glance{}, err
 	}
