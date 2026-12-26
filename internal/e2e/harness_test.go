@@ -194,11 +194,12 @@ func newWorldWith(t *testing.T, restore bool) *world {
 		}
 		w.write(filepath.Join(dir, f.path), f.text)
 	}
-	w.env = append(w.env, "HOME="+dir, "XDG_CONFIG_HOME="+filepath.Join(dir, ".config"), "REX_CONFIG="+config, "COREX_HOME="+w.home,
+	// The user's desktop is no part of the test world.
+	w.env = append(w.env, "COREX_NO_DESKTOP=1", "HOME="+dir, "XDG_CONFIG_HOME="+filepath.Join(dir, ".config"), "REX_CONFIG="+config, "COREX_HOME="+w.home,
 		"COREX_AMQ="+amqBin, "COREX_REX="+rexBin, "ADAPTER="+adapterBin, "DIR="+dir, "AMQ_NO_UPDATE_CHECK=1")
 	// A terminal starts from Rex's own environment, so the script carries its own.
 	preamble := "#!/bin/sh\n"
-	for _, kv := range []string{"HOME=" + dir, "COREX_HOME=" + w.home, "COREX_AMQ=" + amqBin, "COREX_REX=" + rexBin, "ADAPTER=" + adapterBin, "DIR=" + dir, "REX_SERVER=" + w.server} {
+	for _, kv := range []string{"COREX_NO_DESKTOP=1", "HOME=" + dir, "COREX_HOME=" + w.home, "COREX_AMQ=" + amqBin, "COREX_REX=" + rexBin, "ADAPTER=" + adapterBin, "DIR=" + dir, "REX_SERVER=" + w.server} {
 		preamble += "export '" + kv + "'\n"
 	}
 	w.write(script, preamble+agentScript)
