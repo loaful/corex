@@ -22,17 +22,13 @@ import (
 // (core.Assess); the rows go to the lead verbatim, as quoted data, and
 // it decides what they mean. Each finding is told once (store.HealthMark).
 
-func (e Env) health(ctx context.Context, orch agent, s Session, rec agent) error {
-	return e.healthWithTracker(ctx, orch, s, rec, nil)
-}
-
-func (e Env) healthWithTracker(ctx context.Context, orch agent, s Session, rec agent, tracker *attentionRingTracker) error {
+func (e Env) healthWithTracker(ctx context.Context, orch agent, s Session, term Terminal, rec agent, tracker *attentionRingTracker) error {
 	tail, ok, err := e.agentTail(ctx, rec)
 	if err != nil || !ok {
 		return err
 	}
 	working := false
-	if snap, err := e.assessActivity(ctx, activityRequest{Agent: &rec, Block: rec.BlockID, Policy: NoScreen}); err == nil {
+	if snap, err := e.assessActivity(ctx, activityRequest{Terminal: term, Agent: &rec, Block: rec.BlockID, Policy: NoScreen}); err == nil {
 		switch a := snap.Activity.(type) {
 		case core.InTurn:
 			working = true
@@ -44,7 +40,7 @@ func (e Env) healthWithTracker(ctx context.Context, orch agent, s Session, rec a
 	if h.Hung == nil && !h.Stalled {
 		return nil
 	}
-	screen := e.screenLines(ctx, rec)
+	screen := e.screenLines(ctx, term, rec)
 	desktop, err := e.tellFindings(ctx, orch, s, rec, tail, h, screen)
 	for _, text := range desktop {
 		e.desktop(ctx, "corex", text)

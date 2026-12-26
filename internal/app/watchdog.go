@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -39,45 +41,64 @@ const actBudget = 20 * time.Second
 // settleFor bounds waiting for the agent to redraw after a resize.
 const settleFor = 3 * time.Second
 
-// watchdog runs one look over every live agent in s. Errors are reported and
-// swallowed: a failing watchdog must not stop the session watcher.
-func (e Env) watchdog(ctx context.Context, orch agent, s Session) {
-	e.watchdogWithTracker(ctx, orch, s, nil)
-}
-
-func (e Env) watchdogWithTracker(ctx context.Context, orch agent, s Session, tracker *attentionRingTracker) {
+// watchdogWithTracker looks at every live agent in s for its lead orch. What fails for
+// one agent is logged as that agent's and swallowed: a failing watchdog must
+// not stop the session watcher. When ctx ends, the watchdog ends with it, and
+// the error says at whom and how many agents it leaves for the next look: no
+// later agent could be read either, and each would log the same stall again.
+//
+// The looks read the panes through term, the look's glance; what a look then
+// does to a pane reads it anew.
+func (e Env) watchdogWithTracker(ctx context.Context, orch agent, s Session, term Terminal, tracker *attentionRingTracker) error {
 	recs, err := e.agents()
 	if err != nil {
 		e.wdLog(orch, agent{}, "records", "", err.Error())
-		return
+		return nil
 	}
-	for _, r := range recs {
-		if !r.Live() || !s.holds(r) {
-			continue
+	recs = slices.DeleteFunc(recs, func(r agent) bool { return !r.Live() || !s.holds(r) })
+	for i, r := range recs {
+		err := ctx.Err()
+		if err == nil {
+			err = e.watchAgent(ctx, orch, s, term, r, tracker)
 		}
-		if !core.RoleCaps(r.Role).Supervised {
-			// An agent its role does not supervise is not the lead's to supervise or move,
-			// and never leaks into worker mail, yet stuck delivery (e.g. frozen
-			// OSC working) still escalates once per episode to the user's desktop.
-			if !r.Kind.InProcess() {
-				if err := e.watchStuckDelivery(ctx, orch, r, e.Paths.Root(), nil); err != nil {
-					e.wdLog(orch, r, "error", "", err.Error())
-				}
-			}
-			continue
-		}
-		if !r.Kind.InProcess() {
-			if err := e.watchPeer(ctx, orch, s, r); err != nil {
-				e.wdLog(orch, r, "error", "", err.Error())
-			}
-		}
-		if err := e.healthWithTracker(ctx, orch, s, r, tracker); err != nil {
-			e.wdLog(orch, r, "error", "", err.Error())
-		}
-		if err := e.blocked(ctx, orch, s, r); err != nil {
-			e.wdLog(orch, r, "error", "", err.Error())
+		if err != nil {
+			return fmt.Errorf("stopped at %s, %d of %d agents not looked at: %w", r.Handle, len(recs)-i, len(recs), err)
 		}
 	}
+	return nil
+}
+
+// watchAgent takes each of the watchdog's looks at r in turn. It returns an
+// error only once ctx has ended (ownFailure).
+func (e Env) watchAgent(ctx context.Context, orch agent, s Session, term Terminal, r agent, tracker *attentionRingTracker) error {
+	if !core.RoleCaps(r.Role).Supervised {
+		// An agent its role does not supervise is not the lead's to supervise or move,
+		// and never leaks into worker mail, yet stuck delivery (e.g. frozen
+		// OSC working) still escalates once per episode to the user's desktop.
+		if r.Kind.InProcess() {
+			return nil
+		}
+		return e.ownFailure(ctx, orch, r, e.watchStuckDelivery(ctx, orch, r, e.Paths.Root(), nil))
+	}
+	if !r.Kind.InProcess() {
+		if err := e.ownFailure(ctx, orch, r, e.watchPeer(ctx, orch, s, term, r)); err != nil {
+			return err
+		}
+	}
+	if err := e.ownFailure(ctx, orch, r, e.healthWithTracker(ctx, orch, s, term, r, tracker)); err != nil {
+		return err
+	}
+	return e.ownFailure(ctx, orch, r, e.blocked(ctx, orch, s, term, r))
+}
+
+// ownFailure logs err, what a look at r failed with, as r's own, and returns
+// it instead once ctx has ended: then it is the look's.
+func (e Env) ownFailure(ctx context.Context, orch, r agent, err error) error {
+	if err == nil || ctx.Err() != nil {
+		return err
+	}
+	e.wdLog(orch, r, "error", "", err.Error())
+	return nil
 }
 
 // look is what the watchdog saw of one agent.
@@ -95,7 +116,7 @@ type look struct {
 	window   string // "" when detached
 }
 
-func (e Env) observe(ctx context.Context, rec agent, unread []string, history []core.Attempt) (look, bool, error) {
+func (e Env) observe(ctx context.Context, term Terminal, rec agent, unread []string, history []core.Attempt) (look, bool, error) {
 	arrived, left := amq.OldestArrival(e.Paths.Root(), string(rec.Handle), unread)
 	l := look{unread: left}
 	var stuck bool
@@ -103,19 +124,19 @@ func (e Env) observe(ctx context.Context, rec agent, unread []string, history []
 		return l, false, nil
 	}
 	l.cause = core.CauseOf(history, l.since)
-	snap, err := e.assessActivity(ctx, activityRequest{Agent: &rec, Block: rec.BlockID, Policy: FullScreen})
+	snap, err := e.assessActivity(ctx, activityRequest{Terminal: term, Agent: &rec, Block: rec.BlockID, Policy: FullScreen})
 	if err != nil {
 		return l, false, err
 	}
 	l.activity = snap.Activity
 	l.box = snap.Verdict.Box
 	l.lines = lastLines(snap.VT, core.ReportLines)
-	size, err := e.Rex.Size(ctx, rec.BlockID)
+	size, err := term.Size(ctx, rec.BlockID)
 	if err != nil {
 		return l, false, err
 	}
 	l.columns, l.rows, l.owner = size.Columns, size.Rows, size.Owner
-	blk, err := e.Rex.InspectBlock(ctx, rec.BlockID)
+	blk, err := term.InspectBlock(ctx, rec.BlockID)
 	if err != nil {
 		return l, false, err
 	}
@@ -126,16 +147,16 @@ func (e Env) observe(ctx context.Context, rec agent, unread []string, history []
 // watchPeer decides and acts for one agent. Whatever a step did, the look
 // ends by settling the episode: a block out of every window is placed again,
 // and an episode ends only once its block is in a window.
-func (e Env) watchPeer(ctx context.Context, orch agent, s Session, rec agent) (err error) {
+func (e Env) watchPeer(ctx context.Context, orch agent, s Session, term Terminal, rec agent) (err error) {
 	defer func() {
 		if serr := e.settleEpisode(ctx, orch, rec, s); serr != nil && err == nil {
 			err = serr
 		}
 	}()
-	return e.stepPeer(ctx, orch, s, rec)
+	return e.stepPeer(ctx, orch, s, term, rec)
 }
 
-func (e Env) stepPeer(ctx context.Context, orch agent, s Session, rec agent) error {
+func (e Env) stepPeer(ctx context.Context, orch agent, s Session, term Terminal, rec agent) error {
 	unread, err := amq.Unread(e.Paths.Root(), string(rec.Handle))
 	if err != nil {
 		return err
@@ -169,7 +190,7 @@ func (e Env) stepPeer(ctx context.Context, orch agent, s Session, rec agent) err
 	if _, over := core.EpisodeEnd(len(unread), history); open && over {
 		return nil // settling ends the episode
 	}
-	l, stuck, err := e.observe(ctx, rec, unread, history)
+	l, stuck, err := e.observe(ctx, term, rec, unread, history)
 	if err != nil || !stuck {
 		return err
 	}
@@ -643,17 +664,16 @@ func (e Env) wdLog(orch, rec agent, step, episode, detail string) {
 
 // wdLogCause is wdLog for a stuck delivery, with its cause as a field.
 func (e Env) wdLogCause(orch, rec agent, step, episode string, cause core.Cause, detail string) {
-	e.wdAppend(orch, rec, step, episode, detail, &cause)
+	e.wdAppend(orch, rec, step, episode, detail, map[string]any{"cause": cause})
 }
 
-func (e Env) wdAppend(orch, rec agent, step, episode, detail string, cause *core.Cause) {
+// wdAppend writes the line of wdLog, with the fields only some steps have.
+func (e Env) wdAppend(orch, rec agent, step, episode, detail string, more map[string]any) {
 	entry := map[string]any{"at": e.Now().UTC().Format(time.RFC3339), "orchestrator": orch.Handle, "handle": rec.Handle, "block": rec.BlockID, "step": step, "detail": detail}
 	if episode != "" {
 		entry["episode"] = episode
 	}
-	if cause != nil {
-		entry["cause"] = cause
-	}
+	maps.Copy(entry, more)
 	b, _ := json.Marshal(entry)
 	_ = logs.Append(filepath.Join(e.Paths.Logs(), "watchdog.log"), b)
 	if step == "error" {

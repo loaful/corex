@@ -185,8 +185,8 @@ func (e Env) inspectBox(ctx context.Context, term Terminal, kind core.Kind, bloc
 
 // screenLines is the last lines of rec's screen for a report (health
 // findings), nil when the capture fails. Display only: no decision reads it.
-func (e Env) screenLines(ctx context.Context, rec agent) []string {
-	vt, err := e.Rex.CaptureVT(ctx, rec.BlockID)
+func (e Env) screenLines(ctx context.Context, term Terminal, rec agent) []string {
+	vt, err := term.CaptureVT(ctx, rec.BlockID)
 	if err != nil {
 		return nil
 	}
@@ -207,8 +207,9 @@ func lastLines(vt string, n int) []string {
 	return out
 }
 
-// The stream's per-look bound (lookTerm, stream_look.go) on the two pane
-// reads: they stay in this file, the one that reads panes.
+// The stream's per-look bound (lookTerm, stream_look.go) and the watcher's
+// glance (glanceTerm, glance.go) on the two pane reads: they stay in this
+// file, the one that reads panes.
 
 type programStatus struct {
 	st rex.Status
@@ -225,4 +226,12 @@ func (t *lookTerm) ProgramStatus(ctx context.Context, block string) (rex.Status,
 
 func (t *lookTerm) CaptureVT(ctx context.Context, block string) (string, error) {
 	return bounded(ctx, t, t.look, func(ctx context.Context) (string, error) { return t.Terminal.CaptureVT(ctx, block) })
+}
+
+func (t glanceTerm) ProgramStatus(ctx context.Context, block string) (rex.Status, bool, error) {
+	return seenOrNone(t.seen.Panes[block].Status, func() (rex.Status, bool, error) { return t.Terminal.ProgramStatus(ctx, block) })
+}
+
+func (t glanceTerm) CaptureVT(ctx context.Context, block string) (string, error) {
+	return seenOr(t.seen.Panes[block].Screen, func() (string, error) { return t.Terminal.CaptureVT(ctx, block) })
 }

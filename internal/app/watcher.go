@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -390,12 +391,13 @@ func (e Env) noteWatcherStopped(ctx context.Context, key core.SessionKey, stop w
 // (keepers), which runs no hook until mail wakes it, and that of
 // any agent of the session whose adoption ran out of its hook's time before
 // its waker came up, which only its next hook would finish. A failure is
-// logged; the next look tries again.
-func (e Env) superviseWatched(ctx context.Context, key core.SessionKey, keepers []agent) {
+// logged; the next look tries again. It returns an error only once ctx has
+// ended, and leaves the wakers after that to the next look.
+func (e Env) superviseWatched(ctx context.Context, key core.SessionKey, keepers []agent) error {
 	recs, err := e.agents()
 	if err != nil {
 		fmt.Fprintf(Diagnostics, "supervise the wakers of %s: %v\n", key.SessionID, err)
-		return
+		return nil
 	}
 	for _, r := range recs {
 		if !r.Live() || r.Server != key.Server || r.SessionID != key.SessionID {
@@ -405,9 +407,13 @@ func (e Env) superviseWatched(ctx context.Context, key core.SessionKey, keepers 
 			continue
 		}
 		if err := e.ensureWaker(ctx, r); err != nil {
+			if ctx.Err() != nil {
+				return fmt.Errorf("supervise the waker of %s: %w", r.Handle, err)
+			}
 			fmt.Fprintf(Diagnostics, "supervise the waker of %s: %v\n", r.Handle, err)
 		}
 	}
+	return nil
 }
 
 // watchOnce looks at session key once: it reconciles the session, runs the
@@ -419,44 +425,78 @@ func (e Env) watchOnce(ctx context.Context, key core.SessionKey, keepers []agent
 	return e.watchOnceWithTracker(ctx, key, keepers, newAttentionRingTracker())
 }
 
-func (e Env) watchOnceWithTracker(ctx context.Context, key core.SessionKey, keepers []agent, tracker *attentionRingTracker) error {
+func (e Env) watchOnceWithTracker(ctx context.Context, key core.SessionKey, keepers []agent, tracker *attentionRingTracker) (err error) {
 	ctx, cancel := context.WithTimeout(ctx, watchBudget)
 	defer cancel()
+	// cut is why the look left out what it still had to do for the session's
+	// agents: its time ran out. It is logged once, with the time each phase
+	// took, and never counted against the watcher.
+	var cut error
+	phases := startPhases()
+	defer func() { e.logLook(keepers, phases, cmp.Or(err, cut)) }()
 	lead, err := e.leadRuleOf(key)
 	if err != nil {
 		return err
 	}
-	s, err := e.loadSession(ctx, key.Server, key.SessionID)
+	s, programs, err := e.glancePrograms(ctx, key)
+	phases.end("programs")
 	if errors.Is(err, rex.ErrNotFound) {
 		// The session itself is gone: its agents' blocks went with it.
 		_, err := e.collect(ctx, func(r agent) bool { return r.Server == key.Server && r.SessionID == key.SessionID })
+		phases.end("collect")
 		return err
 	}
 	if err != nil {
 		return err
 	}
-	if err := e.CollectSession(ctx, s); err != nil {
+	err = errors.Join(e.followMoves(ctx, s), e.collectUnsettled(ctx, s, programs))
+	phases.end("collect")
+	if err != nil {
 		return err
 	}
-	e.superviseWatched(ctx, key, keepers)
+	cut = e.superviseWatched(ctx, key, keepers)
+	phases.end("wakers")
+	var screens glanceTerm
+	var tabErr error
+	if cut == nil {
+		// Read after what may have taken a while, so the tabs follow the
+		// labels as they are and the watchdog sees the panes as they are.
+		if s, screens, cut = e.glanceScreens(ctx, s, programs); cut == nil {
+			tabErr = e.followTabs(ctx, s)
+		}
+	}
+	phases.end("screens")
 	for _, r := range keepers {
 		// The watchdog's own failures are logged, never counted against the
 		// watcher: a layout call that times out must not end the session's watch.
-		if lead.holds(r) {
-			e.watchdogWithTracker(ctx, r, s, tracker)
+		if cut == nil && lead.holds(r) {
+			cut = e.watchdogWithTracker(ctx, r, s, screens, tracker)
 		}
 	}
+	phases.end("watchdog")
 	// Like the watchdog's, a failed rebuild is logged, never counted against
-	// the watcher.
-	if err := e.refreshMovedView(ctx, key); err != nil {
-		fmt.Fprintf(Diagnostics, "rebuild the view of %s: %v\n", key.SessionID, err)
+	// the watcher. A look out of time leaves it to the next one: the pulse
+	// still differs then.
+	if ctx.Err() == nil {
+		if err := e.refreshMovedView(ctx, key); err != nil {
+			fmt.Fprintf(Diagnostics, "rebuild the view of %s: %v\n", key.SessionID, err)
+		}
 	}
+	phases.end("view")
 	attErr := e.watchAttention(ctx, key)
 	// Failures in the new lead-turn and catch-up paths are isolated from
 	// watchGiveUp and from the existing member-wait path above.
 	e.watchLeadTurnAttention(ctx, key, tracker)
 	e.catchUpHubRings(ctx, key, tracker)
-	return attErr
+	phases.end("attention")
+	return errors.Join(tabErr, attErr)
+}
+
+// collectUnsettled is collect for s's records, but for the live agents the
+// glance settles (settled).
+func (e Env) collectUnsettled(ctx context.Context, s Session, programs glanceTerm) error {
+	_, err := e.collect(ctx, func(r agent) bool { return s.reconciles(r) && !e.settled(ctx, programs, r) })
+	return err
 }
 
 // refreshMovedView rebuilds session key's view.json (refreshView, keeping

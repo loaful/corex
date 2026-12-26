@@ -385,7 +385,7 @@ func TestWatchdogRecoversTheOrchestratorsOwnPane(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := e.watchPeer(context.Background(), orch, s, orch); err != nil {
+	if err := e.watchPeer(context.Background(), orch, s, e.Rex, orch); err != nil {
 		t.Fatal(err)
 	}
 	if term.windows[orch.BlockID] != "window:overflow" {
@@ -432,7 +432,7 @@ func TestWatchdogReportsTheOrchestratorsOwnPaneElsewhere(t *testing.T) {
 	t.Run("another family hears it", func(t *testing.T) {
 		e, orch, s, desk := setup(t)
 		before := codexUnread(t, e)
-		if err := e.watchPeer(context.Background(), orch, s, orch); err != nil {
+		if err := e.watchPeer(context.Background(), orch, s, e.Rex, orch); err != nil {
 			t.Fatal(err)
 		}
 		if n := len(goalInbox(t, e)); n != 1 {
@@ -456,7 +456,7 @@ func TestWatchdogReportsTheOrchestratorsOwnPaneElsewhere(t *testing.T) {
 			t.Fatal(err)
 		}
 		for i := 0; i < 2; i++ {
-			if err := e.watchPeer(context.Background(), orch, s, orch); err != nil {
+			if err := e.watchPeer(context.Background(), orch, s, e.Rex, orch); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -477,7 +477,7 @@ func TestWatchdogReportsTheOrchestratorsOwnPaneElsewhere(t *testing.T) {
 			t.Fatal(err)
 		}
 		before := codexUnread(t, e)
-		if err := e.watchPeer(context.Background(), orch, s, orch); err != nil {
+		if err := e.watchPeer(context.Background(), orch, s, e.Rex, orch); err != nil {
 			t.Fatal(err)
 		}
 		if got := codexUnread(t, e); got != before {
@@ -548,7 +548,7 @@ func TestStuckMailDrainedBeforeItsArrivalIsReadIsNotStuck(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec := recordNamed(t, e, "codex")
-	if _, stuck, _ := e.observe(context.Background(), rec, ids, history); !stuck {
+	if _, stuck, _ := e.observe(context.Background(), e.Rex, rec, ids, history); !stuck {
 		t.Fatal("setup: the listed mail is not stuck")
 	}
 	for _, id := range ids {
@@ -556,7 +556,7 @@ func TestStuckMailDrainedBeforeItsArrivalIsReadIsNotStuck(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if l, stuck, err := e.observe(context.Background(), rec, ids, history); stuck || l.unread != 0 {
+	if l, stuck, err := e.observe(context.Background(), e.Rex, rec, ids, history); stuck || l.unread != 0 {
 		t.Fatalf("drained mail: stuck %v unread %d err %v; moved: %s", stuck, l.unread, err, acted(term))
 	}
 	if arrived, left := amq.OldestArrival(e.Paths.Root(), "codex", ids); left != 0 || !arrived.IsZero() {
@@ -618,7 +618,7 @@ func TestAPaneIsNotMovedForMailReadDuringTheLook(t *testing.T) {
 		}
 		history, err := e.Store.InjectHistory("codex")
 		must(t, err)
-		if l, stuck, err := e.observe(context.Background(), recordNamed(t, e, "codex"), ids, history); stuck || l.unread != 0 {
+		if l, stuck, err := e.observe(context.Background(), e.Rex, recordNamed(t, e, "codex"), ids, history); stuck || l.unread != 0 {
 			t.Fatalf("links counted as unread: stuck %v unread %d %v; %s", stuck, l.unread, err, acted(term))
 		}
 	})

@@ -214,11 +214,11 @@ func TestAPassiveApprovePlanIsNoBlockedEpisode(t *testing.T) {
 		r := seedOf(recordNamed(t, e, "codex"))
 		r.Kind = c.kind
 		rec := plant(t, e, r)
-		if err := e.blocked(context.Background(), orch, s, rec); err != nil {
+		if err := e.blocked(context.Background(), orch, s, e.Rex, rec); err != nil {
 			t.Fatal(err)
 		}
 		*now = now.Add(core.StuckFor + time.Second)
-		if err := e.blocked(context.Background(), orch, s, rec); err != nil {
+		if err := e.blocked(context.Background(), orch, s, e.Rex, rec); err != nil {
 			t.Fatal(err)
 		}
 		return blockedLines(t, e), *dt, len(inboxOf(t, e, "orch-01"))
@@ -335,7 +335,7 @@ func TestTheWatchdogLooksPastAPassiveApprovePlan(t *testing.T) {
 		must(t, os.WriteFile(filepath.Join(inbox, "m1.md"), nil, 0o600))
 		old := e.Now().Add(-3 * core.StuckFor)
 		must(t, os.Chtimes(filepath.Join(inbox, "m1.md"), old, old))
-		l, stuck, err := e.observe(context.Background(), recordNamed(t, e, "codex"), []string{"m1"}, history)
+		l, stuck, err := e.observe(context.Background(), e.Rex, recordNamed(t, e, "codex"), []string{"m1"}, history)
 		if err != nil || !stuck {
 			t.Fatalf("%s: stuck %v, %v", c.name, stuck, err)
 		}
