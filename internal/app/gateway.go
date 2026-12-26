@@ -970,8 +970,11 @@ func (e Env) answerable(from core.Handle, id string) (orig located, to []core.Ha
 	if err != nil {
 		return orig, nil, err
 	}
-	if known && p.System && p.From.Handle == from && !slices.ContainsFunc(p.To, func(t core.Endpoint) bool { return t.Handle != from }) {
-		return orig, nil, noReplyToCorex(p, orig.header)
+	// Without its provenance, mail to itself is corex's when it is shaped as
+	// corex's own: a sender may set the label, so that alone is no sign.
+	system := known && p.System || !known && shapedByCorex(orig.header)
+	if system && core.Handle(orig.header.From) == from && !slices.ContainsFunc(orig.header.To, func(t string) bool { return core.Handle(t) != from }) {
+		return orig, nil, noReplyToCorex(orig.header)
 	}
 	if orig.box == amq.BoxSent {
 		return orig, handles(orig.header.To), nil
@@ -979,14 +982,23 @@ func (e Env) answerable(from core.Handle, id string) (orig located, to []core.Ha
 	return orig, []core.Handle{core.Handle(orig.header.From)}, nil
 }
 
+// shapedByCorex reports whether h looks like mail corex sends in its reader's
+// own name: its label, and the Operator's relay context or a doorbell's subject.
+func shapedByCorex(h amq.Header) bool {
+	var rc relayContext
+	relayed := h.ContextOf(relayContextKey, &rc) && rc.Seq > 0
+	return slices.Contains(h.Labels, amq.SystemLabel) && (relayed || strings.HasPrefix(h.Subject, "notify "))
+}
+
 // reasonMailFromCorex refuses a reply to mail corex sent in its reader's own
 // name (the Operator's relay, a ring): it names nobody who could read one.
 const reasonMailFromCorex = "mail_from_corex"
 
-// noReplyToCorex refuses a reply to h, whose provenance p says corex sent it
-// in its reader's own name, naming the command that reaches whom it is about.
-func noReplyToCorex(p store.Provenance, h amq.Header) error {
-	if p.Op == core.OpOperatorRelay {
+// noReplyToCorex refuses a reply to h, which corex sent in its reader's own
+// name, naming the command that reaches whom it is about.
+func noReplyToCorex(h amq.Header) error {
+	var rc relayContext
+	if h.ContextOf(relayContextKey, &rc) && rc.Seq > 0 {
 		return refusal(fault.PermissionDenied, reasonMailFromCorex, "corex delivered %q in your own name, so a reply would come back to you: "+
 			"ask the user with `corex epic ask`, flag trouble with `corex epic attention`, or end the run with `corex epic handback`; the Hub's inbox keeps each", h.Subject).
 			WithNext(`corex epic ask "<what the user should answer or know>"`)
