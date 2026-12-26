@@ -285,6 +285,38 @@ func TestStopAndMessageTakeTurns(t *testing.T) {
 	}
 }
 
+// A prompt that reaches the lead while its Epic is being stopped is stopped
+// too: the lead is never left working under a stop that holds its mail.
+func TestStopTakesAPromptThatCameMeanwhile(t *testing.T) {
+	e, term, key, _ := askWorld(t)
+	member := agentProcess(t)
+	if err := unplant(e.Store, "codex-02"); err != nil {
+		t.Fatal(err)
+	}
+	add(t, e, seed{Handle: "codex-02", Kind: core.Codex, Role: "reviewer", Server: fakeServer, BlockID: "block:member", SessionID: key.SessionID, Parent: "claude-01", Depth: 1, AgentPID: member, AgentSessionID: "s-member", AdoptedAt: e.Now()})
+	term.states = map[string]rex.Status{"block:lead": {State: "idle"}, "block:member": {State: "working"}}
+	term.fgs = map[string]rex.Process{"block:lead": {PID: os.Getpid(), Name: "claude"}, "block:member": {PID: member, Name: "codex"}}
+	lead := recordNamed(t, e, "claude-01")
+	term.pressed = func(block, _ string) {
+		term.mu.Lock()
+		term.states[block] = rex.Status{State: "idle"}
+		if block == "block:member" {
+			term.states["block:lead"] = rex.Status{State: "working"}
+		}
+		term.mu.Unlock()
+		if block == "block:member" {
+			e.resumeStopped(lead)
+		}
+	}
+	res, err := e.StopEpicFor(context.Background(), mustResolveOperator(t, fromUser(e), userEnv), StopRequest{Session: key.SessionID})
+	if err != nil || !slices.Equal(res.Stopped, []core.Handle{"claude-01", "codex-02"}) || len(res.AtRest) != 0 {
+		t.Errorf("%+v %v, want both stopped", res, err)
+	}
+	if _, ok, _ := e.Store.EpicStop(key.SessionID); !ok || term.states["block:lead"].State != "idle" {
+		t.Errorf("the stop stands: %v, the lead is %s", ok, term.states["block:lead"].State)
+	}
+}
+
 // A stop leaves a trust dialog alone, reports a turn that will not end, sends
 // one key to an agent whose activity nothing tells, and declines a permission
 // dialog, ending the turn that waits on it.

@@ -3083,7 +3083,8 @@ The next message to the lead (`hub send`, `hub reply`) ends the stop once it
 is mailed, and its mail opens with a line that says so: what the user asked
 before the stop is cancelled unless this message takes it up again. A stop and
 a message take turns (`LockEpicStop`), so the later one decides whether the
-stop stands. A prompt typed in the lead's pane ends it too. An Epic with no
+stop stands. A prompt typed in the lead's pane ends it too; one that arrives
+while the Epic is being stopped is interrupted with the rest. An Epic with no
 live lead is refused (`no_live_lead`), and a turn that did not end exits 5
 `still_working`, with the stop standing.
 
