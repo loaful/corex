@@ -331,9 +331,20 @@ func (e Env) admit(ctx context.Context, rec agent) ([]string, error) {
 	return admittedIDs(kept), err
 }
 
+// admitMail is admit for a hook about to tell rec of its mail: the messages
+// it may tell of, none while a stop of rec's Epic stands. Those wait unread
+// and unannounced, as inject keeps their doorbell.
 func (e Env) admitMail(ctx context.Context, rec agent) ([]admitted, error) {
 	kept, _, err := e.admitMailWithHeld(ctx, rec)
-	return kept, err
+	if err != nil || len(kept) == 0 {
+		return kept, err
+	}
+	if stopped, err := e.stopped(rec); err != nil {
+		fmt.Fprintf(Diagnostics, "read whether the Epic of %s is stopped: %v\n", rec.Handle, err)
+	} else if stopped {
+		return nil, nil
+	}
+	return kept, nil
 }
 
 // admitMailWithHeld is admit, returning each kept message's header metadata

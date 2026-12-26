@@ -362,16 +362,23 @@ func (e Env) announce(ctx context.Context, kind core.Kind, loc Location, in Hook
 	if event == core.PromptSubmitted {
 		e.touchActivity(ctx, rec)
 	}
+	// The turn a revive's own prompt starts, the first of the process it
+	// started, is no word from the user: it ends no stop. An idle look at the
+	// mailbox (EventMail) opens no turn, and Pi starts one with what it says.
+	opensTurn := hook == EventPrompt || hook == EventPreInvocation && event == core.PromptSubmitted
+	reviveTurn := in.Revived && opensTurn && e.firstTurn(rec)
 	switch hook {
 	case EventPrompt:
 		if pending := e.recordTurn(ctx, rec, core.TurnWorking, in, true); len(pending) > 0 {
 			e.flushPendingThrash(ctx, rec, pending)
 		}
-		e.resumeStopped(rec)
+		if !reviveTurn {
+			e.resumeStopped(rec)
+		}
 	case EventPreInvocation:
 		forceOpen := in.InvocationNum != nil && *in.InvocationNum == 0
 		e.recordTurn(ctx, rec, core.TurnWorking, in, forceOpen)
-		if forceOpen {
+		if forceOpen && !reviveTurn {
 			e.resumeStopped(rec)
 		}
 	case EventPostTool:
@@ -406,6 +413,9 @@ func (e Env) announce(ctx context.Context, kind core.Kind, loc Location, in Hook
 		}
 		if refusalNotice != "" {
 			r.Notice = joinNotices(refusalNotice, r.Notice)
+		}
+		if reviveTurn {
+			r.Notice = joinNotices(e.revivedUnderStop(rec), r.Notice)
 		}
 	case refusalNotice != "":
 		// Mailbox fallback failed after a turn-start refusal was already known:
@@ -504,6 +514,17 @@ func (e Env) recordTurn(ctx context.Context, rec agent, phase core.TurnPhase, in
 		return nil
 	}
 	return pending
+}
+
+// firstTurn reports whether rec's process has had no turn yet, as its turn
+// ledger tells before this hook's is recorded. A ledger that cannot be read
+// tells of none.
+func (e Env) firstTurn(rec agent) bool {
+	if rec.lease == nil {
+		return false
+	}
+	prev, ok, err := e.Store.Turn(rec.Handle)
+	return err == nil && (!ok || !prev.Incarnation.Same(rec.lease.Incarnation))
 }
 
 // adoptOnce adopts the agent in loc, reporting whether it was. Adoption

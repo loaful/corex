@@ -15,8 +15,9 @@ import (
 // `corex epic stop` stops what an Epic's agents are doing and keeps the
 // Epic: every agent in a turn gets its harness's interrupt key, and until
 // something is said to the lead again (the Operator's message, or a prompt
-// typed in its pane) no doorbell is typed into any of them (inject), so mail
-// already on its way does not start the work again. The mail waits.
+// typed in its pane) no doorbell is typed into any of them (inject) and no
+// hook tells them of mail (admitMail), so mail already on its way does not
+// start the work again. The mail waits.
 
 const (
 	// attentionStopped is the inbox row of a stop, kept once the agents were
@@ -299,6 +300,25 @@ func (e Env) stopped(rec agent) (bool, error) {
 	}
 	_, ok, err := e.Store.EpicStop(rec.SessionID)
 	return ok, err
+}
+
+// revivedUnderStop is what the turn a revive's own prompt starts is told
+// while a stop of rec's Epic stands, "" when none does. The stop may be newer
+// than that prompt, which was written before the agent started.
+func (e Env) revivedUnderStop(rec agent) string {
+	if rec.SessionID == "" {
+		return ""
+	}
+	st, ok, err := e.Store.EpicStop(rec.SessionID)
+	if err != nil || !ok {
+		return ""
+	}
+	return stopStands(st)
+}
+
+// stopStands tells a revived agent that stop holds, its mail included.
+func stopStands(stop store.EpicStop) string {
+	return fmt.Sprintf("The user stopped the Epic's work at %s, and the stop still stands: what was asked before it is cancelled, mail you have not read included. Do not resume any work and do not read your mail; end your turn now, and wait for the next message.", stop.At.Format(time.RFC3339))
 }
 
 // liftStop ends the standing stop of the Epic session, under LockEpicStop,

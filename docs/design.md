@@ -3153,13 +3153,16 @@ at most. A permission or question dialog takes the key as a refusal, which
 ends the turn; a trust dialog and a prompt take none, and an agent whose
 activity nothing tells takes one. While the stop stands, no doorbell is typed
 into the Epic's agents (`epic_stopped`, a deferral the stuck check never
-reports), so mail on its way does not start the work again; it waits unread.
+reports) and no hook tells them of mail (`admitMail`; Pi's watcher would start
+a turn with it), so mail on its way does not start the work again; it waits
+unread and unannounced.
 The next message to the lead (`hub send`, `hub reply`) ends the stop once it
 is mailed, and its mail opens with a line that says so: what the user asked
 before the stop is cancelled unless this message takes it up again. A stop and
 a message take turns (`LockEpicStop`), so the later one decides whether the
 stop stands. A prompt typed in the lead's pane ends it too; one that arrives
-while the Epic is being stopped is interrupted with the rest. An Epic with no
+while the Epic is being stopped is interrupted with the rest. A stop outlives
+a Rex restart, and `epic revive` keeps it (*After a Rex restart*). An Epic with no
 live lead is refused (`no_live_lead`), and a turn that did not end exits 5
 `still_working`, with the stop standing.
 
@@ -3507,8 +3510,17 @@ in their own blocks:
    `resumeCommand` with `core.Launch.Args` placing the flags as `summon` does,
    the `COREX_MODEL`/`COREX_EFFORT` env adoption records, and
    `ME_LANE=delegated` (`launchDelegated`: for every agent but a personal
-   one). Its first prompt names who revived it and
-   tells it to drain its mail.
+   one). Its first prompt (`revivePrompt`) names who revived it, tells it to
+   drain its mail and act on it, and not to resume earlier work, finished,
+   unfinished, or cancelled, unless that mail or the user says so: nothing
+   the adapter keeps tells a turn the restart cut off from one that ended or
+   that the user cancelled. While a stop of the Epic stands
+   (`sessions/<id>/stopped.json`), the prompt tells it to do nothing and
+   leave its mail. `COREX_REVIVED` in its environment marks a process a revive
+   started: the first turn of such a process is the revive's own prompt, so
+   it ends no stop, one made after the prompt was written included, and is
+   told of it (`revivedUnderStop`); any later prompt of the lead ends it
+   (`resumeStopped`). The result says `stopped`.
 5. Place. When the agent's block is still in the session, `paneFree` decides
    whether it may be typed into: no other handle leases it, its foreground is
    a shell (`isShell`), and its screen is a fresh shell's empty prompt it
