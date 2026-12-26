@@ -119,6 +119,7 @@ expect_violation "no-notice-control" "HubBellNoNotice.cfg" "HeardOrShown"
 expect_violation "last-spoken-control" "HubBellLastSpoken.cfg" "OnlyTheOwnerIsRung"
 expect_violation "closed-silent-control" "HubBellClosedSilent.cfg" "HeardOrShown"
 expect_violation "mark-failed-control" "HubBellMarkFailed.cfg" "RecordedMeansShown"
+expect_violation "two-takers-control" "HubBellTwoTakers.cfg" "OneTakerGetsIt"
 
 if [[ $failures -ne 0 ]]; then
   echo "hub-bell formal check FAILED: ${failures} configuration(s) did not behave as designed." >&2

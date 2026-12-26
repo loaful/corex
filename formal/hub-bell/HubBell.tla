@@ -28,8 +28,12 @@
 (*                RecordShown the record, written after it.                *)
 (*   Retire       a closed Epic's entry, once shown, rings nobody.         *)
 (*   Crash        at any gap: the lock is released, durable state stays.   *)
-(*   Read, Depart, Adopt, Take, Close: the environment. Take makes another *)
-(*                live agent the owner, whether or not the last one lives. *)
+(*   Read, Depart, Adopt, Close: the environment.                          *)
+(*   Take         takeLocked: a live agent finds no live owner and becomes *)
+(*                the owner, one step under LockEpicLifecycle. TakeByForce *)
+(*                (--force) moves the Epic from a live owner. With         *)
+(*                TakeIsOneStep = FALSE the check (TakeChecks) and the     *)
+(*                write (TakeWrites) are two.                              *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 
@@ -48,7 +52,8 @@ CONSTANTS
     OwnerOnly,         \* no owner lives: nobody is rung (else any live agent is)
     ShowsUnheard,      \* what nobody can hear is shown on the desktop
     CloseShows,        \* so is what nobody heard when its Epic closed
-    ShownOnlyIfTaken   \* a notice that failed is not recorded as shown
+    ShownOnlyIfTaken,  \* a notice that failed is not recorded as shown
+    TakeIsOneStep      \* no agent takes between another's check and write
 
 Entries == BellEntries \cup OwnEntries \cup SilentEntries
 
@@ -69,6 +74,8 @@ VARIABLES
     copies,     \* [Entries -> [Agents -> Nat]]: copies delivered
     epic,       \* "open", "closing", "closed"
     owner,      \* the one record of who owns the Epic, or NoAgent
+    checked,    \* agents that found no live owner and have not written yet
+    robbed,     \* a take without --force displaced a live owner
     shown,      \* [Entries -> Nat]: times the desktop showed it
     shownRec,   \* [Entries -> BOOLEAN]: the record says it was shown
     closeHeld,  \* entries a live agent held, or had read, when the Epic closed
@@ -78,7 +85,7 @@ VARIABLES
 
 ring == <<sent, chosenAt, over>>
 mail == <<inflight, mbox, seen, copies>>
-people == <<live, epoch, owner>>
+people == <<live, epoch, owner, checked, robbed>>
 desk == <<shown, shownRec, noticeFails>>
 closes == <<epic, closeHeld>>
 vars == <<inbox, people, ring, pc, mail, desk, closes, crashes, childFails>>
@@ -97,6 +104,8 @@ TypeOK ==
     /\ seen \in [Agents -> SUBSET Entries]
     /\ epic \in {"open", "closing", "closed"}
     /\ owner \in Agents \cup {NoAgent}
+    /\ checked \subseteq Agents
+    /\ robbed \in BOOLEAN
     /\ shownRec \in [Entries -> BOOLEAN]
     /\ closeHeld \subseteq Entries
 
@@ -114,6 +123,8 @@ Init ==
     /\ copies = [e \in Entries |-> [a \in Agents |-> 0]]
     /\ epic = "open"
     /\ owner \in Agents \cup {NoAgent}
+    /\ checked = {}
+    /\ robbed = FALSE
     /\ shown = [e \in Entries |-> 0]
     /\ shownRec = [e \in Entries |-> FALSE]
     /\ closeHeld = {}
@@ -143,18 +154,41 @@ Read(a, e) ==
 Depart(a) ==
     /\ live[a]
     /\ live' = [live EXCEPT ![a] = FALSE]
-    /\ UNCHANGED <<inbox, epoch, owner, ring, pc, mail, desk, closes, crashes, childFails>>
+    /\ UNCHANGED <<inbox, epoch, owner, checked, robbed, ring, pc, mail, desk, closes, crashes, childFails>>
 
 Adopt(a) ==
     /\ ~live[a] /\ epoch[a] < MaxEpoch
     /\ live' = [live EXCEPT ![a] = TRUE]
     /\ epoch' = [epoch EXCEPT ![a] = @ + 1]
-    /\ UNCHANGED <<inbox, owner, ring, pc, mail, desk, closes, crashes, childFails>>
+    /\ UNCHANGED <<inbox, owner, checked, robbed, ring, pc, mail, desk, closes, crashes, childFails>>
+
+\* a, which found no live owner, writes itself.
+BecomesOwner(a) ==
+    /\ owner' = a
+    /\ robbed' = (robbed \/ OwnerLive)
+    /\ UNCHANGED <<inbox, live, epoch, ring, pc, mail, desk, closes, crashes, childFails>>
 
 Take(a) ==
-    /\ epic = "open" /\ live[a] /\ owner # a
+    /\ TakeIsOneStep
+    /\ epic = "open" /\ live[a] /\ owner # a /\ ~OwnerLive
+    /\ BecomesOwner(a)
+    /\ UNCHANGED checked
+
+TakeChecks(a) ==
+    /\ ~TakeIsOneStep /\ a \notin checked
+    /\ epic = "open" /\ live[a] /\ owner # a /\ ~OwnerLive
+    /\ checked' = checked \cup {a}
+    /\ UNCHANGED <<inbox, live, epoch, owner, robbed, ring, pc, mail, desk, closes, crashes, childFails>>
+
+TakeWrites(a) ==
+    /\ a \in checked /\ live[a]
+    /\ checked' = checked \ {a}
+    /\ BecomesOwner(a)
+
+TakeByForce(a) ==
+    /\ epic = "open" /\ live[a] /\ owner # a /\ OwnerLive
     /\ owner' = a
-    /\ UNCHANGED <<inbox, live, epoch, ring, pc, mail, desk, closes, crashes, childFails>>
+    /\ UNCHANGED <<inbox, live, epoch, checked, robbed, ring, pc, mail, desk, closes, crashes, childFails>>
 
 Close ==
     /\ epic # "closed"
@@ -286,7 +320,8 @@ Ringer ==
 Env ==
     \/ \E e \in Entries : Append(e)
     \/ \E a \in Agents, e \in Entries : Read(a, e)
-    \/ \E a \in Agents : Depart(a) \/ Adopt(a) \/ Take(a)
+    \/ \E a \in Agents : Depart(a) \/ Adopt(a)
+    \/ \E a \in Agents : Take(a) \/ TakeChecks(a) \/ TakeWrites(a) \/ TakeByForce(a)
     \/ Close
     \/ Crash
     \/ NoticeFails
@@ -336,6 +371,10 @@ AtMostOncePerTarget ==
 \* is chosen, whoever the user spoke to last.
 OnlyTheOwnerIsRung ==
     pc.phase = "chosen" => pc.target = pc.owner
+
+\* Of agents that take one Epic, one gets it: nobody becomes the owner beside
+\* a live one without --force.
+OneTakerGetsIt == ~robbed
 
 \* The record never says shown for an entry the desktop did not show.
 RecordedMeansShown ==

@@ -4,9 +4,10 @@ description: >
   Model-check who hears a Hub inbox entry (the Epic's live owner once, else
   the user's desktop once, through the per-Hub ring store: pinned target,
   attempted before amq, reconcile, clean negative, desktop notice, closed
-  Epics, sweep) with TLA+, whenever editing internal/app/hubring.go,
+  Epics, sweep, taking an Epic over) with TLA+, whenever editing internal/app/hubring.go,
   internal/app/hubnotice.go, internal/store/hubring.go,
-  internal/app/hubbell.go, epicOwner in internal/app/hubinbox.go, or the
+  internal/app/hubbell.go, internal/app/hubtake.go, epicOwner in
+  internal/app/hubinbox.go, or the
   preparePost/sendPending split in internal/app/gateway.go.
 ---
 
@@ -20,9 +21,10 @@ journalled and retried.
 
 - **Sync commit:** `0b0e3f1246fbab1400ef66f028c2c64674acee1b`
 - **Covered files and functions:**
-  - `internal/app/hubring.go`: `ringFresh`, `ringEntry`, `carryRing`, `leftUnread`, `sendRing`, `ringCopy`, `pinnedLive`, `liveOwner`, `legacyRing`, `ensureRingStore`, `sweepHub`, `sweepEntry`, `strandedRings`, `personalMoved`, `HubSweep`
+  - `internal/app/hubring.go`: `ringFresh`, `ringEntry`, `carryRing`, `leftUnread`, `sendRing`, `ringCopy`, `pinnedLive`, `liveOwner`, `ownerOnRecord`, `legacyRing`, `ensureRingStore`, `sweepHub`, `sweepRings`, `sweepEntry`, `strandedRings`, `personalMoved`, `HubSweep`
   - `internal/app/hubnotice.go`: `showEntry`
-  - `internal/app/hubinbox.go`: `epicOwner`
+  - `internal/app/hubinbox.go`: `epicOwner`, `lifecycleOwner`
+  - `internal/app/hubtake.go`: `takeLocked`, `setOwner`
   - `internal/store/hubring.go`: `HubRing.State`, `RingTarget.At`, `EnsureHubRingMeta`, `SettleHubRings`, `SetHubWait`, `HubRing`, `PutHubRing`, `HubRings`
   - `internal/app/hubbell.go`: `hubBell`, `ownProposal`
   - `internal/app/gateway.go`: `preparePost`, `sendPending`
@@ -31,7 +33,7 @@ Check drift before relying on a pass:
 
 ```sh
 git diff --stat 0b0e3f1246fbab1400ef66f028c2c64674acee1b..HEAD -- internal/app/hubring.go internal/app/hubnotice.go \
-  internal/app/hubinbox.go internal/store/hubring.go internal/app/hubbell.go internal/app/gateway.go
+  internal/app/hubinbox.go internal/app/hubtake.go internal/store/hubring.go internal/app/hubbell.go internal/app/gateway.go
 ```
 
 If a covered function changed, update `formal/hub-bell/HubBell.tla` to the
@@ -53,7 +55,9 @@ sync commit.
 | `Show`, `NoticeTaken`, `NoticeFails`, `RecordShown` | `showEntry`: the notifier takes the notice, or fails or is turned off (`errDesktopOff`); `PutHubRing` with `ShownAt` only after it took it |
 | `Retire` | `carryRing` on a closed Epic: `suppressed{epic_closed}` once shown |
 | `Crash` | the process dies at any gap; `LockNotify` is released |
-| `Take` | the owner's record changes (`epicOwner` reads it) |
+| `Take` | `takeLocked`: no live owner (`ownerOnRecord`), then `setOwner`, both under `LockEpicLifecycle` |
+| `TakeByForce` | the same with `--force`, from a live owner |
+| `TakeChecks`, `TakeWrites` | not as built: the check and the write apart (`TakeIsOneStep = FALSE`) |
 | `Close` | `epicStateOf`: closing (`ClosingOf`) or closed (lifecycle) |
 
 ## Properties and harms
@@ -64,6 +68,7 @@ sync commit.
 | `QuietNeverAttempts` | A silent entry is never mailed or shown. | `guard_denied` or an approval wakes a pane for nothing. |
 | `NoSelfEchoForPersonalProposal` | A personal agent's own proposal mails nobody. | The proposer's sibling pane wakes for a proposal already in hand. |
 | `OnlyTheOwnerIsRung` | The target chosen is the owner read right before the post. | A report lands with an agent that does not run its Epic. |
+| `OneTakerGetsIt` | A take without `--force` never displaces a live owner. | Two agents each believe the Epic is theirs. |
 | `NoSecondTargetWhileFirstLive` | A second target is chosen only once the first target's pinned lease ended. | Two live panes take a turn for one entry and race `epic-close`. |
 | `AtMostOncePerTarget` | One copy per (entry, target). | A pane is rung twice for one entry. |
 | `RecordedMeansShown` | The record says shown only for an entry the desktop took. | A failed notice is never tried again. |
@@ -78,7 +83,7 @@ sync commit.
 ./formal/hub-bell/check.sh
 ```
 
-It checks three configurations and five negative controls (about a minute and
+It checks three configurations and six negative controls (about a minute and
 a half):
 
 1. `HubBell.cfg`: one Bell entry, two agents, every invariant about it, the action property, and both liveness properties.
@@ -89,7 +94,8 @@ a half):
    `HubBellNoNotice.cfg` (no desktop notice: `HeardOrShown`),
    `HubBellLastSpoken.cfg` (with no owner, any live agent is rung, as the last-spoken rule did: `OnlyTheOwnerIsRung`),
    `HubBellClosedSilent.cfg` (a closed Epic silences an unheard entry: `HeardOrShown`),
-   `HubBellMarkFailed.cfg` (a failed notice is recorded as shown: `RecordedMeansShown`).
+   `HubBellMarkFailed.cfg` (a failed notice is recorded as shown: `RecordedMeansShown`),
+   `HubBellTwoTakers.cfg` (a take checks and writes in two steps: `OneTakerGetsIt`).
 
 Read a counterexample with skill `statechart`. `formal/hub-bell/FINDINGS.md` records what the model found and its bounds.
 

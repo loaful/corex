@@ -2,7 +2,7 @@
 
 ## Current status
 
-`./formal/hub-bell/check.sh` passes three configurations and five negative
+`./formal/hub-bell/check.sh` passes three configurations and six negative
 controls (about a minute and a half; the sync commit is in
 `.agents/skills/verify-hub-bell/SKILL.md`):
 
@@ -16,6 +16,7 @@ controls (about a minute and a half; the sync commit is in
 | `HubBellLastSpoken.cfg` | | violates `OnlyTheOwnerIsRung` as designed |
 | `HubBellClosedSilent.cfg` | | violates `HeardOrShown` as designed |
 | `HubBellMarkFailed.cfg` | | violates `RecordedMeansShown` as designed |
+| `HubBellTwoTakers.cfg` | | violates `OneTakerGetsIt` as designed |
 
 ## What writing the model settled
 
@@ -42,6 +43,11 @@ controls (about a minute and a half; the sync commit is in
    alone (clean) while skipping agents already rung left the entry neither
    rung nor shown (`HeardOrShown`). `carryRing` now reads the state of each
    send; `TestAnEarlierUnresolvedSendToTheOwnerIsShown` holds it in Go.
+
+6. **Taking an Epic is one step.** With the check for a live owner and the
+   write apart, two agents both find none and the second displaces the first
+   (`OneTakerGetsIt`). `takeLocked` holds `LockEpicLifecycle` over both;
+   `TestTwoAgentsTakeOneEpicAndOneGetsIt` races them in Go.
 
 ## Tooling
 
