@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"io/fs"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/fsutil"
 )
 
 // Two marks of an Epic have files of their own beside its lifecycle and
@@ -69,6 +71,12 @@ func (s Store) PutEpicStop(st EpicStop) error {
 		return errors.New("a stop needs its Epic's session")
 	}
 	return writeJSON(s.P.stopPath(st.SessionID), st)
+}
+
+// LockEpicStop makes a stop of the Epic session id and a message to its lead
+// take turns: what was said last decides whether the stop stands.
+func (s Store) LockEpicStop(ctx context.Context, id string) (func(), error) {
+	return fsutil.Flock(ctx, s.P.stopPath(id)+".lock")
 }
 
 // EndEpicStop ends the standing stop of the Epic session id, if there is one.

@@ -41,6 +41,7 @@ var knownFlockSites = map[string]string{
 	"(" + repoModulePath + "/internal/store.Store).LockInject":        "inject",
 	"(" + repoModulePath + "/internal/store.Store).LockHealth":        "health",
 	"(" + repoModulePath + "/internal/store.Store).LockEpicLifecycle": "epic_lifecycle",
+	"(" + repoModulePath + "/internal/store.Store).LockEpicStop":      "epic_stop",
 	"(" + repoModulePath + "/internal/store.Store).LockConsume":       "consume",
 	"(" + repoModulePath + "/internal/store.Store).UpdateTurn":        "turn",
 	"(" + repoModulePath + "/internal/store.Store).LockNotify":        "notify",
