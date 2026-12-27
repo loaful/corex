@@ -290,7 +290,9 @@ func DecideWake(st WakeState, want WakeTarget) WakeDecision {
 // WakeRetire stops the waker whose saved target and generation are exactly
 // the observed ones. amq refuses when either changed since the observation,
 // so a replacement published in between is never retired by mistake. A
-// missing lock is not an error: there is nothing to retire. A lock without
+// missing lock is not an error: there is nothing to retire. A waker amq
+// stopped but whose files it could not all remove (retired_with_residue) is
+// retired: the next waker's start clears them. A lock without
 // a generation cannot be fenced and is never retired by this plugin.
 func WakeRetire(ctx context.Context, amqBin, root, handle string, st WakeState) error {
 	if st.Status == "missing" {
@@ -306,7 +308,8 @@ func WakeRetire(ctx context.Context, amqBin, root, handle string, st WakeState) 
 	args = append(args, "--if-generation", st.Generation)
 	out, err := runAmq(ctx, amqBin, args...)
 	status, reason := parseStatusReason(out)
-	if status == "retired" {
+	switch status {
+	case "retired", "retired_with_residue":
 		return nil
 	}
 	if strings.Contains(reason, "no wake lock present") {
