@@ -1169,7 +1169,8 @@ fast test of the same contract.
 
 `make gate` runs the full suite with `COREX_REAL=1`, against the `amq` on
 `PATH`, and fails when there is none; then it runs it again under the race
-detector. Nothing waits for it before a land: run it by hand only when the
+detector with `amq.Fake`, which the tests that watch or break a waker need.
+Without `git-slot` on `PATH` the tests of the real one skip. Nothing waits for it before a land: run it by hand only when the
 whole suite is what you change, and otherwise the test that would catch your
 change (`COREX_REAL=1` when it is about amq).
 
@@ -1203,7 +1204,7 @@ Three workflows run them on GitHub:
 | Workflow | Starts on | Does |
 |---|---|---|
 | `ci.yml` | pull requests, pushes to `main` | `make check` and `govulncheck`, without amq |
-| `full.yml` | tags `v*-*`, every night, by hand | the parts of `make gate`, with the amq that `scripts/install-amq.sh` pins; for a candidate `vX.Y.Z-rc.N` also the release files, which it cannot publish |
+| `full.yml` | tags `v*-*`, every night, by hand | the parts of `make gate`, with the amq that `scripts/install-amq.sh` pins and a pinned git-slot; for a candidate `vX.Y.Z-rc.N` also the release files, which it cannot publish |
 | `release.yml` | tags `vX.Y.Z` | publishes the candidate's files unchanged, when `scripts/verify-promote.sh` allows it |
 
 To release `vX.Y.Z`, push the tag `vX.Y.Z-rc.1` on a commit of `main`.
@@ -1215,7 +1216,8 @@ are green, tag the same commit `vX.Y.Z`, annotated, with the release notes as
 the message's body (`git tag -a vX.Y.Z -F notes.txt`, subject line `vX.Y.Z`),
 run `scripts/verify-promote.sh vX.Y.Z`, and push the tag. `release.yml` makes
 the same check again: the tag is on the highest candidate, whose `full.yml`
-run is green and still has its files, and `hil` succeeded. A published tag
+run is green and still has its files, and `hil` succeeded. It publishes the
+upload it checked, or fails when a rerun replaced it. A published tag
 never moves; a later fix is the next patch version.
 
 Enable the repository's hooks once with `git config core.hooksPath .githooks`:

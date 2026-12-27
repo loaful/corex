@@ -12,6 +12,7 @@ set -euo pipefail
 
 [ $# -ge 2 ] || { sed -n '2,10s/^# \{0,1\}//p' "$0" >&2; exit 2; }
 shards=$1
+[[ $shards =~ ^[1-9][0-9]*$ ]] || { echo "test-shards: SHARDS is a number from 1, not \"$shards\"" >&2; exit 2; }
 read -ra packages <<<"$(tr '\n' ' ' <<<"$2")"
 shift 2
 

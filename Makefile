@@ -25,8 +25,9 @@ check-packages:
 	scripts/test-shards.sh 1 "$(OTHERS) ./internal/e2e" -tags nosync -short -race -timeout 10m
 
 # gate is every test that needs no Rex, with amq itself, and again under the
-# race detector. full.yml runs its parts on a release candidate and at night,
-# each on a machine of its own, and learns them from gate-parts.
+# race detector with amq.Fake: some tests need the one, some the other.
+# full.yml runs its parts on a release candidate and at night, each on a
+# machine of its own, and learns them from gate-parts.
 GATE_PARTS := static contract gate-app gate-packages gate-race
 gate: $(GATE_PARTS)
 
@@ -54,6 +55,7 @@ gate-packages: amq
 gate-race:
 	scripts/test-shards.sh $(GATE_SHARDS) "$(APP)" -race -timeout 30m
 	scripts/test-shards.sh 1 "$(OTHERS)" -race -timeout 30m
+	scripts/test-shards.sh 1 ./internal/e2e -short -race -timeout 10m
 
 # Some tests skip when amq is missing, so the gate asks for it first.
 amq:
