@@ -416,6 +416,7 @@ func TestPanelViewFallsBackBeforeTheNarratorWrites(t *testing.T) {
 // modification time, and content hash.
 func stateTree(t *testing.T, dir string) string {
 	t.Helper()
+	awaitWakersStarted(t, dir)
 	var b strings.Builder
 	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
