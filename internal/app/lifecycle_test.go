@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -155,6 +156,70 @@ func wakeCheck(bin, root, handle string) (amq.WakeState, error) {
 // the test ends, so tests that exercise the real amq binary leave no orphaned
 // wakers behind: one still starting holds no lock yet, and is found by its
 // command line.
+// awaitWakersStarted returns once every running waker under home has made the
+// last write of its start: an agent is adopted while its waker still starts,
+// and what that writes must not count as the command under test writing. amq
+// names the waker's generation in .wake.prepared, mirrors it in .wake.state,
+// and then touches presence.json. A waker that finds unread mail rings at
+// once: amq logs the attempt and then its result.
+func awaitWakersStarted(t *testing.T, home string) {
+	t.Helper()
+	if os.Getenv("COREX_REAL") != "1" {
+		return
+	}
+	read := func(path string, into any) (time.Time, bool) {
+		info, err := os.Stat(path)
+		if err != nil {
+			return time.Time{}, false
+		}
+		b, err := os.ReadFile(path)
+		return info.ModTime(), err == nil && json.Unmarshal(b, into) == nil
+	}
+	started := func(lock string) bool {
+		var held struct {
+			PID        int    `json:"pid"`
+			Generation string `json:"generation"`
+		}
+		var state struct {
+			Prepared *struct {
+				Generation string `json:"generation"`
+			} `json:"prepared"`
+		}
+		if _, ok := read(lock, &held); !ok {
+			_, err := os.Stat(lock)
+			return errors.Is(err, os.ErrNotExist)
+		}
+		if syscall.Kill(held.PID, 0) != nil {
+			return true
+		}
+		dir := filepath.Dir(lock)
+		mirrored, ok := read(filepath.Join(dir, ".wake.state"), &state)
+		if !ok || state.Prepared == nil || state.Prepared.Generation != held.Generation {
+			return false
+		}
+		touched, ok := read(filepath.Join(dir, "presence.json"), &struct{}{})
+		if !ok || touched.Before(mirrored) {
+			return false
+		}
+		rings, _ := os.ReadFile(filepath.Join(dir, "receipts", "notification-attempts.jsonl"))
+		if len(rings) == 0 {
+			unread, _ := os.ReadDir(filepath.Join(dir, "inbox", "new"))
+			return len(unread) == 0
+		}
+		lines := strings.Split(strings.TrimSpace(string(rings)), "\n")
+		return !strings.Contains(lines[len(lines)-1], `"state":"attempt"`)
+	}
+	locks, err := filepath.Glob(filepath.Join(home, "*", "agents", "*", ".wake.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, lock := range locks {
+		for end := time.Now().Add(5 * time.Second); !started(lock) && time.Now().Before(end); {
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+}
+
 func cleanupRealAmqWakers(t *testing.T, root, amqBin string) {
 	t.Helper()
 	t.Cleanup(func() {

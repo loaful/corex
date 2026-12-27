@@ -25,6 +25,7 @@ import (
 // no state beside it.
 func stateFiles(t *testing.T, e Env) map[string]string {
 	t.Helper()
+	awaitWakersStarted(t, e.Paths.Home)
 	files := map[string]string{}
 	err := filepath.WalkDir(e.Paths.Home, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || strings.HasSuffix(p, ".lock") {
