@@ -22,7 +22,6 @@ jobs:
       statuses: read
     outputs:
       run_id: ${{ steps.verify.outputs.run_id }}
-      artifact_id: ${{ steps.files.outputs.artifact_id }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -33,13 +32,23 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: scripts/verify-promote.sh --ci "$TAG" >> "$GITHUB_OUTPUT"
-      # A rerun of full.yml keeps the run's id and replaces its files. So name
-      # the upload itself, and only then see that its run is still green: files
-      # replaced after that are gone, and publish fails.
+
+  # A rerun of full.yml keeps the run's id and replaces its files. So name the
+  # upload itself, and only then see that its run is still green: files
+  # replaced after that are gone, and publish fails.
+  files:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      artifact_id: ${{ steps.files.outputs.artifact_id }}
+    steps:
       - id: files
         env:
           GH_TOKEN: ${{ github.token }}
-          RUN_ID: ${{ steps.verify.outputs.run_id }}
+          RUN_ID: ${{ needs.verify.outputs.run_id }}
         run: |
           set -euo pipefail
           run="repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID"
@@ -50,7 +59,7 @@ jobs:
           echo "artifact_id=$id" >> "$GITHUB_OUTPUT"
 
   publish:
-    needs: verify
+    needs: [verify, files]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -62,7 +71,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/download-artifact@v8
         with:
-          artifact-ids: ${{ needs.verify.outputs.artifact_id }}
+          artifact-ids: ${{ needs.files.outputs.artifact_id }}
           path: dist
           run-id: ${{ needs.verify.outputs.run_id }}
           github-token: ${{ github.token }}
