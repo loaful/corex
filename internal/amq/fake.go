@@ -477,6 +477,20 @@ func (f *Fake) Kill(root, handle string) {
 	}
 }
 
+// Ring makes handle's live waker answer no check, as one whose loop rings a
+// doorbell, until on is false.
+func (f *Fake) Ring(root, handle string, on bool) {
+	fs := f.state()
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	if s, ok := fs.wakers[wakerKey(root, handle)]; ok && s.Live {
+		s.Silent, s.Status = on, "valid"
+		if on {
+			s.Status = "degraded"
+		}
+	}
+}
+
 func (f *Fake) RetireHandle(ctx context.Context, root, handle string) (bool, error) {
 	if err := f.fail("wake check", root, handle); err != nil {
 		return false, err

@@ -689,9 +689,10 @@ repairs no waker, and a warning travels in the envelope's `warnings[]`,
 never on stderr. Only an unresolved session fails it. Reconciliation belongs
 to `agent collect` (`CollectSession`, then `SuperviseSession` for the dead
 wakers of the session's live agents: it looks at all of them at once with no
-lock held, and holds a handle's lock only to bring its waker back, for at most
-1.5 s, so one that cannot start leaves the others their turn) and to the session watcher, each pass of
-which runs `CollectSession`; `mail send` brings back each live recipient's
+lock held, and holds a handle's lock only to bring its waker back, in turns of
+at most 1.5 s, so one that cannot start leaves the others their turn; Waker
+supervision, below) and to the session watcher, each pass of which
+runs `CollectSession`; `mail send` brings back each live recipient's
 dead waker after it delivers (`repairWakers`). Reconciling a session covers
 the agents the layout places there, plus agents recorded there whose block
 left the session's layout, which is closed or moved to another session
@@ -1862,8 +1863,9 @@ on the host waits for, never covers a `rex`, `amq`, or `ps` call:
 
 The waker is derived from the lease. `reconcileWaker` takes the handle's own
 lock (`handles/<handle>.lock`), reads the lease, and leaves one live waker
-(herdr's `check` → keep / start / repair / replace, until `amq wake check`
-reports the expected target, `inject <handle> <root>`, live) when the lease
+(herdr's `check` → keep / start / repair / replace, until amq's repair says it
+repaired it or `amq wake check` reports the expected target,
+`inject <handle> <root>`, live) when the lease
 is live and the agent is not in-process, and none otherwise. Every writer of
 a lease reconciles after its write, so of an adoption and a departure that
 race, the one that reconciles last leaves the waker matching the lease.
@@ -2038,9 +2040,33 @@ waker, delivered mail to the idle agent, and saw nothing ring until this was
 added (executed). A waker that dies mid-turn is revived at that turn's end; one
 that dies while the agent sits idle is revived at its next turn or session
 start, or by a `mail send` to it, which checks each recipient's waker after it
-delivers, or by `agent collect` in its session. `agent list` only reads and
+delivers, or by `agent collect` in its session. The session watcher does so for
+the wakers no hook would bring back. All three share `bringBack`: each waker is
+looked at with no lock held and has a turn of its own at being brought back, so
+one that cannot start leaves the others theirs, and the watcher's look, whose
+wakers have half of its 10 s together, its watchdog. `agent list` only reads and
 repairs nothing. The repair is bounded: a waker that will not come up must not
 stall the send or every tab's adoption.
+
+A waker is judged by whether it lives, never by how fast it answers. `amq wake
+check` asks the waker's loop and waits one second for it, and the loop answers
+nothing while it runs the injector, which may take 10 s (`InjectTimeout`): the
+check then says `degraded`, `live`, and `health.status` `unresponsive`
+(measured with amq 0.299.0). A waker brought back while mail waits rings at
+once, so this is its usual first state. A live waker of ours is therefore kept
+whether or not its loop answered (`DecideWake`); taking it for a dead one
+replaced it in mid-doorbell, which rang twice. A collect, which has the time,
+looks at a silent waker until it answers, and reports one silent for longer
+than a doorbell takes (12 s) as hung. It is not replaced: `amq wake retire`
+waits for the same loop, and did not return for a stopped process in 70 s.
+
+A turn that ran out of time does not say that a waker failed. The 1.5 s is how
+long the agent's own hook may be kept waiting for the handle's lock, so a
+collect ends the turn, lets the others have theirs, and looks again, up to
+three turns. A waker whose process ended as it started, or that amq refuses,
+is told at once, with its log. A stale waker that amq will not repair (one
+killed before it saved what a repair needs) is retired and started afresh.
+
 Global collection does not check wakers: it runs inside every adoption's hook
 budget. The hook timeouts and the adapter's budgets come
 from one table (`install.hookTimeouts`).
@@ -2386,7 +2412,10 @@ Mail the adapter sent in its reader's own name (the Operator's relay
 no other end, and a reply to it would land with its own author: it is refused
 (`permission_denied` / `mail_from_corex`) with the command that reaches the
 other side, `epic ask`, `epic attention`, or `epic handback` for a lead and
-`hub reply <seq>` for a personal agent.
+`hub reply <seq>` for a personal agent. So is a reminder that `--follow-up` or
+`--news-within` armed, with `mail reply --id <the message it is about>`, which
+reaches the agent whose answer is awaited (`remindsOf`): amq writes it itself, so
+it carries no token of the adapter's, as mail an agent sends itself does.
 Managed `mail send` and `mail reply` forward `--notify`,
 `--follow-up`, `--news-within`, and `--reminder-notify`, enforce AMQ's
 single-recipient constraint for reminders before sending and in `--dry-run`,
@@ -2769,7 +2798,8 @@ under `epic-lifecycle.lock`, so of two agents that take one Epic the second
 finds a live owner and is refused, as anyone is while the owner lives (exit 5,
 `owner_live`, `details.owner`). An owner counts as live by its record, once
 agents whose panes are gone are collected: one Rex cannot speak for is not
-taken from by accident. `--force` moves the Epic from a live owner, and corex
+taken from by accident. `--dry-run` asks Rex the same of the owner and collects
+nothing, so it says what the take would. `--force` moves the Epic from a live owner, and corex
 mails that agent who took it; when that mail fails the result says `told:
 false` and warns. An Epic a client program opened (`client_epic`: its user
 hears it there) and a closed one (`epic_closed`) are not taken. Taking an Epic

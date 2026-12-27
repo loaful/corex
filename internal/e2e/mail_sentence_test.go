@@ -80,14 +80,6 @@ func TestS7PathCommandResolutionInRealHookAndWakerInject(t *testing.T) {
 	tb := w.newTab("alice", "implementer")
 	w.ready("alice")
 	alice := w.handleOf("alice")
-	// Stop the initial waker before running the hook subtests so it does not
-	// race on alice's ledger or inject while hooks are being tested.
-	w.killWaker(alice)
-
-	// Send one message to alice so hooks have unread mail to announce.
-	w.send("outside", alice, "hello")
-	unreadCount := 1
-
 	// Helper to run the real selfBin as alice's hook, in alice's own process,
 	// with explicit PATH, REX_SERVER, COREX_REX, and COREX_AMQ.
 	runSelf := func(t *testing.T, pathEnv string, stdin string, args ...string) (string, int) {
@@ -102,6 +94,28 @@ func TestS7PathCommandResolutionInRealHookAndWakerInject(t *testing.T) {
 		}, args...)
 		return w.execIn(tb.first, "printf %s"+shellQuoted(stdin)+" | /usr/bin/env"+shellQuoted(run...))
 	}
+
+	// A start hook whose time ran out before its waker came up leaves the rest
+	// of the adoption to the agent's next hook, which then says who the agent
+	// is rather than what mail it has. Those hooks run here, not in a case.
+	w.until("the adoption of "+alice+" to finish", 60*time.Second, func() bool {
+		out, code := w.adapterIn(tb.first, "agent", "list", "--fields", "handle,lifecycle")
+		if code != 0 {
+			t.Fatalf("agent list: %d %s", code, out)
+		}
+		if strings.Contains(out, `"state":"live"`) {
+			return true
+		}
+		runSelf(t, selfDir, `{"session_id":"alice"}`, "hook", "post-tool-use", "--agent", "claude")
+		return false
+	})
+	// Stop the initial waker before running the hook subtests so it does not
+	// race on alice's ledger or inject while hooks are being tested.
+	w.killWaker(alice)
+
+	// Send one message to alice so hooks have unread mail to announce.
+	w.send("outside", alice, "hello")
+	unreadCount := 1
 
 	pollUntil := func(t *testing.T, what string, d time.Duration, cond func() bool) {
 		t.Helper()
@@ -169,7 +183,7 @@ func TestS7PathCommandResolutionInRealHookAndWakerInject(t *testing.T) {
 	_ = os.Remove(filepath.Join(w.home, "turn", alice+".json"))
 
 	// 2. Check every case in a real doorbell inject driven by a real amq wake
-	// waker whose spawner (`hook stop` -> SuperviseWaker -> amq.Spawn) carries
+	// waker whose spawner (`hook stop` -> SuperviseWaker -> amq.Ensure) carries
 	// the PATH under test, completely independent of alice's shell PATH.
 	for i, tc := range cases {
 		t.Run("waker_inject/"+tc.name, func(t *testing.T) {
@@ -179,7 +193,7 @@ func TestS7PathCommandResolutionInRealHookAndWakerInject(t *testing.T) {
 			had := countIn(hist, `"code":"doorbell_too_wide"`)
 			oldPID := w.wakerPID(alice)
 			// Retire any existing waker cleanly so Ensure takes DecisionStart
-			// (amq.Spawn), inheriting this spawner's exact PATH and REX_* env.
+			// (a new process), inheriting this spawner's exact PATH and REX_* env.
 			if _, err := amq.RetireHandle(w.shortly(), w.amqBin, w.root(), alice); err != nil {
 				t.Fatalf("retire waker for %s: %v", tc.name, err)
 			}
@@ -213,25 +227,25 @@ func TestS7PathCommandResolutionInRealHookAndWakerInject(t *testing.T) {
 				return
 			}
 			w.send("outside", alice, fmt.Sprintf("wake-%d-%s", i, tc.name))
-			var line string
+			// The fresh waker may ring for the mail that waited before it hears of
+			// this one: every doorbell names the bare command, and the one for
+			// this message comes.
+			bell := func(n int) string {
+				return fmt.Sprintf("AMQ: %d unread from unverified. Run corex mail drain --include-body", n)
+			}
 			pollUntil(t, "doorbell for "+tc.name, 20*time.Second, func() bool {
 				lines := strings.Split(strings.TrimRight(w.got("alice"), "\n"), "\n")
-				if len(lines) <= before {
-					return false
-				}
-				for _, l := range lines[before:] {
+				for _, l := range lines[min(before, len(lines)):] {
 					clean := strings.TrimSuffix(strings.TrimPrefix(l, "\x1b[200~"), "\x1b[201~")
-					if strings.HasPrefix(clean, "AMQ: ") {
-						line = clean
+					switch {
+					case clean == bell(unreadCount):
 						return true
+					case strings.HasPrefix(clean, "AMQ: ") && clean != bell(unreadCount-1):
+						t.Fatalf("waker inject PATH=%q:\ngot  %q\nwant %q", tc.pathEnv, clean, bell(unreadCount))
 					}
 				}
 				return false
 			})
-			want := fmt.Sprintf("AMQ: %d unread from unverified. Run corex mail drain --include-body", unreadCount)
-			if line != want {
-				t.Errorf("waker inject PATH=%q:\ngot  %q\nwant %q", tc.pathEnv, line, want)
-			}
 		})
 	}
 }

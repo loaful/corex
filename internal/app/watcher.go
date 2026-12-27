@@ -34,6 +34,9 @@ var watchEvery = 5 * time.Second
 const (
 	// watchBudget bounds one look, including waiting for the lifecycle lock.
 	watchBudget = 10 * time.Second
+	// watchWakersFor bounds what a look spends on wakers: one that amq never
+	// answers for leaves the look its watchdog and attention.
+	watchWakersFor = watchBudget / 2
 	// watchGiveUp is how many looks in a row may fail before the watcher
 	// exits: without a Rex server it would otherwise run forever. The
 	// next turn of the session's lead starts a new one.
@@ -388,28 +391,30 @@ func (e Env) noteWatcherStopped(ctx context.Context, key core.SessionKey, stop w
 // superviseWatched brings back the wakers no hook would: an idle lead's
 // (keepers), which runs no hook until mail wakes it, and that of
 // any agent of the session whose adoption ran out of its hook's time before
-// its waker came up, which only its next hook would finish. A failure is
-// logged; the next look tries again. It returns an error only once ctx has
-// ended, and leaves the wakers after that to the next look.
+// its waker came up, which only its next hook would finish. Each has a turn of
+// its own (bringBack), and all together no more than watchWakersFor. A failure
+// is logged; the next look tries again. It returns an error only once ctx has
+// ended.
 func (e Env) superviseWatched(ctx context.Context, key core.SessionKey, keepers []agent) error {
 	recs, err := e.agents()
 	if err != nil {
 		fmt.Fprintf(Diagnostics, "supervise the wakers of %s: %v\n", key.SessionID, err)
 		return nil
 	}
-	for _, r := range recs {
-		if !r.Live() || r.Server != key.Server || r.SessionID != key.SessionID {
+	recs = slices.DeleteFunc(recs, func(r agent) bool {
+		return !r.Live() || r.Server != key.Server || r.SessionID != key.SessionID ||
+			r.Adopted() && !slices.ContainsFunc(keepers, func(k agent) bool { return k.Handle == r.Handle })
+	})
+	phase, cancel := context.WithTimeout(ctx, watchWakersFor)
+	defer cancel()
+	for i, err := range e.bringBack(phase, recs, 1, e.wakerLives) {
+		if err == nil {
 			continue
 		}
-		if r.Adopted() && !slices.ContainsFunc(keepers, func(k agent) bool { return k.Handle == r.Handle }) {
-			continue
+		if ctx.Err() != nil {
+			return fmt.Errorf("supervise the waker of %s: %w", recs[i].Handle, err)
 		}
-		if err := e.ensureWaker(ctx, r); err != nil {
-			if ctx.Err() != nil {
-				return fmt.Errorf("supervise the waker of %s: %w", r.Handle, err)
-			}
-			fmt.Fprintf(Diagnostics, "supervise the waker of %s: %v\n", r.Handle, err)
-		}
+		fmt.Fprintf(Diagnostics, "supervise the waker of %s: %v\n", recs[i].Handle, err)
 	}
 	return nil
 }

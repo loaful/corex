@@ -171,14 +171,14 @@ func TestALookAtAServerThatGoesAway(t *testing.T) {
 // once, with the phase that took the time.
 func TestABudgetSpentInTheGlanceIsLoggedOnce(t *testing.T) {
 	e, term, _, key, keepers := glancedSix(t)
-	f := &failingGlance{batchedTerm: term, reads: rex.GlanceScreens, fail: func(ctx context.Context) error {
-		<-ctx.Done()
-		return fmt.Errorf("rex glance at session:s: %w", ctx.Err())
+	ctx := newBudget(t)
+	f := &failingGlance{batchedTerm: term, reads: rex.GlanceScreens, fail: func(look context.Context) error {
+		time.AfterFunc(time.Second, ctx.spend)
+		<-look.Done()
+		return fmt.Errorf("rex glance at session:s: %w", look.Err())
 	}}
 	e.Rex, e.RexOn = f, func(string) Terminal { return f }
 	diag := captureDiagnostics(t)
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
 	if err := e.watchOnce(ctx, key, keepers); err != nil {
 		t.Fatalf("the look counted against the watcher: %v", err)
 	}

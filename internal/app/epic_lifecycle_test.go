@@ -117,6 +117,65 @@ func openWithin(e Env, loc Location, r EpicRequest, d time.Duration) (EpicResult
 	return e.OpenEpicFor(ctx, op, r)
 }
 
+// openUntilItWaits is openWithin whose time ends the moment the run waits for
+// its lead to start: whatever comes before has the time a busy host needs.
+func openUntilItWaits(t *testing.T, e Env, loc Location, r EpicRequest) (EpicResult, error) {
+	t.Helper()
+	b := newBudget(t)
+	e.Rex = waitedOn{Terminal: e.Rex, waits: b.spend}
+	op, err := asPane(e, loc.Block).ResolveOperator(locEnv(loc))
+	if err != nil {
+		return EpicResult{}, err
+	}
+	return e.OpenEpicFor(b, op, r)
+}
+
+// waitedOn is a Terminal that tells of the first look at a started agent's
+// foreground, which awaitStartup begins with.
+type waitedOn struct {
+	Terminal
+	waits func()
+}
+
+func (w waitedOn) Foreground(ctx context.Context, block string) (rex.Process, bool, error) {
+	defer w.waits()
+	return w.Terminal.Foreground(ctx, block)
+}
+
+// budget is a caller's time that runs out when the test says so, or, for a
+// test that hangs, after realAmqFor.
+type budget struct {
+	context.Context
+	spend func()
+}
+
+func newBudget(t *testing.T) budget {
+	t.Helper()
+	guard, cancel := context.WithTimeout(context.Background(), realAmqFor)
+	t.Cleanup(cancel)
+	done := make(chan struct{})
+	spend := sync.OnceFunc(func() { close(done) })
+	context.AfterFunc(guard, spend)
+	return budget{Context: spentContext{Context: guard, done: done}, spend: spend}
+}
+
+// spentContext is past its deadline once done is closed.
+type spentContext struct {
+	context.Context
+	done chan struct{}
+}
+
+func (c spentContext) Done() <-chan struct{} { return c.done }
+
+func (c spentContext) Err() error {
+	select {
+	case <-c.done:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
 // An `epic --op-id` whose first run timed out with the lead not yet adopted
 // left one session, recorded partial_start under the op id before any wait.
 // Its retry starts nothing: it reconciles that session (relinking it when
@@ -459,10 +518,10 @@ func TestOpenEpicOpIDCreatesOnceWhenRexMadeNone(t *testing.T) {
 	}
 	term.newSessionErr = nil
 	other := EpicRequest{Name: req.Name, Dir: req.Dir, Asked: "open login revamp"}
-	if res, _ := openWithin(e, loc, other, 100*time.Millisecond); res.SessionID != "session:epic-1" {
+	if res, _ := openUntilItWaits(t, e, loc, other); res.SessionID != "session:epic-1" {
 		t.Fatalf("another epic of the same name: %+v", res)
 	}
-	again, _ := openWithin(e, loc, req, 100*time.Millisecond)
+	again, _ := openUntilItWaits(t, e, loc, req)
 	if len(term.sessions_) != 2 || again.SessionID != "session:epic-2" || again.Replayed {
 		t.Fatalf("retry %+v; sessions %d", again, len(term.sessions_))
 	}
@@ -497,11 +556,11 @@ func TestOpenEpicOpIDRefusesToGuessItsSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := openWithin(e, loc, req, 100*time.Millisecond); err == nil || !strings.Contains(err.Error(), "2 new session(s)") {
+	if _, err := openUntilItWaits(t, e, loc, req); err == nil || !strings.Contains(err.Error(), "2 new session(s)") {
 		t.Fatalf("two candidates: %v", err)
 	}
 	term.killed = append(term.killed, stranger)
-	if _, err := openWithin(e, loc, req, 100*time.Millisecond); err == nil || !strings.Contains(err.Error(), "nothing recorded ties one to this op") {
+	if _, err := openUntilItWaits(t, e, loc, req); err == nil || !strings.Contains(err.Error(), "nothing recorded ties one to this op") {
 		t.Fatalf("its own session, its lead not started: %v", err)
 	}
 	if len(term.sessions_) != 2 || len(mustLinks(t, e)) != 0 {
@@ -514,7 +573,7 @@ func TestOpenEpicOpIDRefusesToGuessItsSession(t *testing.T) {
 	// Its handle, reused by a later launch whose reservation took it once
 	// the op's expired unclaimed, is not its lead.
 	put(t, e, seed{Handle: op.LeadHandle, Kind: core.Claude, Role: implementerRole, BlockID: "block:epic-1-1", SessionID: "session:epic-1", AdoptedAt: time.Now(), Launch: store.LaunchID("another launch")})
-	if _, err := openWithin(e, loc, req, 100*time.Millisecond); err == nil || !strings.Contains(err.Error(), "nothing recorded ties one to this op") {
+	if _, err := openUntilItWaits(t, e, loc, req); err == nil || !strings.Contains(err.Error(), "nothing recorded ties one to this op") {
 		t.Fatalf("its handle under another launch: %v", err)
 	}
 	// Its lead, launched in its session and resumed since in another
@@ -525,7 +584,7 @@ func TestOpenEpicOpIDRefusesToGuessItsSession(t *testing.T) {
 	}
 	put(t, e, seed{Handle: op.LeadHandle, Kind: core.Claude, Role: implementerRole, BlockID: "block:epic-3-1", SessionID: elsewhere, AdoptedAt: time.Now(), Launch: op.LeadLaunch,
 		LaunchedIn: store.Place{SessionID: "session:epic-1", BlockID: "block:epic-1-1"}})
-	again, err := openWithin(e, loc, req, 100*time.Millisecond)
+	again, err := openUntilItWaits(t, e, loc, req)
 	if again.SessionID != "session:epic-1" || len(term.sessions_) != 3 {
 		t.Fatalf("with its lead launched in its session, resumed in %s: %+v (%v); sessions %d", elsewhere, again, err, len(term.sessions_))
 	}
@@ -555,7 +614,7 @@ func TestOpenEpicOpIDStartsNothingWhenItsSessionWasRenamed(t *testing.T) {
 	}
 	term.sessionLabels["session:epic-1"] = "renamed by hand"
 	term.mu.Unlock()
-	if _, err := openWithin(e, loc, req, 100*time.Millisecond); err == nil || !strings.Contains(err.Error(), "was launched in session:epic-1") || len(term.sessions_) != 1 {
+	if _, err := openUntilItWaits(t, e, loc, req); err == nil || !strings.Contains(err.Error(), "was launched in session:epic-1") || len(term.sessions_) != 1 {
 		t.Fatalf("a retry whose session was renamed: %v; sessions %d", err, len(term.sessions_))
 	}
 }
@@ -580,7 +639,7 @@ func TestOpenEpicOpIDDoesNotBindAStrangerOfItsLabel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	again, _ := openWithin(e, loc, req, 100*time.Millisecond)
+	again, _ := openUntilItWaits(t, e, loc, req)
 	if again.SessionID == stranger || again.Ready() {
 		t.Fatalf("the retry took the stranger %s: %+v", stranger, again)
 	}
@@ -659,11 +718,11 @@ func TestOpenEpicOpIDFindsTheSessionACreateThatFailedMade(t *testing.T) {
 	if err != nil || !ok || op.State != store.EpicCreating {
 		t.Fatalf("the intent of a create Rex may have done: %+v %v %v", op, ok, err)
 	}
-	if res, err := openWithin(e, loc, req, 100*time.Millisecond); !isCode(err, fault.Conflict) || res.Replayed || len(term.sessions_) != 1 {
+	if res, err := openUntilItWaits(t, e, loc, req); !isCode(err, fault.Conflict) || res.Replayed || len(term.sessions_) != 1 {
 		t.Fatalf("a retry before its lead started: %+v %v; sessions %d", res, err, len(term.sessions_))
 	}
 	put(t, e, seed{Handle: op.LeadHandle, Kind: core.Claude, Role: implementerRole, BlockID: "block:epic-1-1", SessionID: "session:epic-1", AdoptedAt: time.Now(), Launch: op.LeadLaunch})
-	again, _ := openWithin(e, loc, req, 100*time.Millisecond)
+	again, _ := openUntilItWaits(t, e, loc, req)
 	if !again.Replayed || again.SessionID != "session:epic-1" || len(term.sessions_) != 1 {
 		t.Fatalf("retry %+v; sessions %d", again, len(term.sessions_))
 	}
@@ -689,7 +748,7 @@ func TestOpenEpicOpIDDoesNotTakeAnotherOpsSession(t *testing.T) {
 		t.Fatalf("B: %+v %v", res, err)
 	}
 	repair()
-	retryA, _ := openWithin(e, loc, a, 100*time.Millisecond)
+	retryA, _ := openUntilItWaits(t, e, loc, a)
 	if retryA.Replayed || retryA.SessionID != "session:epic-2" || len(term.sessions_) != 2 {
 		t.Fatalf("A's retry %+v; sessions %d", retryA, len(term.sessions_))
 	}
@@ -701,7 +760,7 @@ func TestOpenEpicOpIDDoesNotTakeAnotherOpsSession(t *testing.T) {
 	if err := e.Store.PutEpicLifecycle(store.EpicLifecycle{SessionID: "session:epic-1", State: store.EpicHandBack, HandBacks: []store.HandBackRef{{Seq: 1, Digest: "sha256:x"}}}); err != nil {
 		t.Fatal(err)
 	}
-	retryB, _ := openWithin(e, loc, b, 100*time.Millisecond)
+	retryB, _ := openUntilItWaits(t, e, loc, b)
 	if !retryB.Replayed || retryB.SessionID != "session:epic-1" || len(term.sessions_) != 2 {
 		t.Fatalf("B's retry %+v; sessions %d", retryB, len(term.sessions_))
 	}
@@ -725,10 +784,10 @@ func TestOpenEpicOpIDRefusesASessionTwoUnfinishedOpsCouldOwn(t *testing.T) {
 		t.Fatalf("B: %+v %v", res, err)
 	}
 	repair()
-	if res, _ := openWithin(e, loc, b, 100*time.Millisecond); !res.Replayed || res.SessionID != "session:epic-2" {
+	if res, _ := openUntilItWaits(t, e, loc, b); !res.Replayed || res.SessionID != "session:epic-2" {
 		t.Fatalf("B's retry: %+v", res)
 	}
-	if res, _ := openWithin(e, loc, a, 100*time.Millisecond); res.SessionID == "session:epic-2" {
+	if res, _ := openUntilItWaits(t, e, loc, a); res.SessionID == "session:epic-2" {
 		t.Fatalf("A's retry took B's session: %+v", res)
 	}
 	if op, _, _ := e.Store.EpicOp(store.EpicOpOpen, a.OpID); op.SessionID == "session:epic-2" {
@@ -833,7 +892,7 @@ func TestOpenEpicOpIDTakesASessionOlderThanAnotherOpsIntent(t *testing.T) {
 		t.Fatalf("A's intent %+v", op)
 	}
 	term.killed = append(term.killed, "session:epic-2")
-	retryB, err := openWithin(e, loc, b, 100*time.Millisecond)
+	retryB, err := openUntilItWaits(t, e, loc, b)
 	if !retryB.Replayed || retryB.SessionID != "session:epic-1" || len(term.sessions_) != 2 {
 		t.Fatalf("B's retry %+v (%v); sessions %d", retryB, err, len(term.sessions_))
 	}

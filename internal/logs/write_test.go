@@ -194,3 +194,24 @@ func TestLockTimeoutStillWrites(t *testing.T) {
 		t.Errorf("rotated without the lock: %v", err)
 	}
 }
+
+// Open's caller starts a process while it holds other locks, within a hook's
+// time: a writer that holds the logs' lock keeps it waiting for less than it
+// keeps the writer of a line.
+func TestOpenWaitsLessForTheLockThanALine(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "a.log")
+	unlock, err := fsutil.FlockDir(context.Background(), filepath.Dir(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	start := time.Now()
+	f, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	if took := time.Since(start); took >= lockWait {
+		t.Fatalf("Open waited %v for the lock, as long as a line would", took)
+	}
+}

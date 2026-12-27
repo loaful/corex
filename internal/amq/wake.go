@@ -103,6 +103,11 @@ type WakeState struct {
 	TargetDigest string
 	Target       WakeTarget
 	HasTarget    bool
+	// Silent: the waker runs, and its loop did not answer amq's probe within
+	// the second the probe waits. The loop answers nothing while it rings a
+	// doorbell, which may take InjectTimeout, so a silent waker is as alive as
+	// one that answers; only silence that outlasts a doorbell is trouble.
+	Silent bool
 	// ImageOutdated: the waker runs an older AMQ binary than the one now
 	// installed (`image.status` = "outdated" or "different").
 	ImageOutdated bool
@@ -122,6 +127,9 @@ func ParseWakeCheck(js []byte) (WakeState, error) {
 		Image struct {
 			Status string `json:"status"`
 		} `json:"image"`
+		Health struct {
+			Status string `json:"status"`
+		} `json:"health"`
 	}
 	if err := json.Unmarshal(js, &doc); err != nil {
 		return WakeState{}, fmt.Errorf("decode wake check: %w", err)
@@ -132,6 +140,7 @@ func ParseWakeCheck(js []byte) (WakeState, error) {
 	st := WakeState{
 		Status:        doc.Wake.Status,
 		Live:          doc.Wake.Live,
+		Silent:        doc.Wake.Live && doc.Health.Status == "unresponsive",
 		ImageOutdated: doc.Image.Status == "outdated" || doc.Image.Status == "different",
 	}
 	if doc.Wake.PID != nil {
@@ -148,53 +157,78 @@ func ParseWakeCheck(js []byte) (WakeState, error) {
 
 // ReadWakeTarget loads the saved target; ok is false when none is saved.
 func ReadWakeTarget(root, handle string) (WakeTarget, bool, error) {
-	b, err := os.ReadFile(filepath.Join(root, "agents", handle, ".wake.target"))
-	if errors.Is(err, os.ErrNotExist) {
-		return WakeTarget{}, false, nil
-	}
-	if err != nil {
+	b, err := savedWakeTarget(root, handle)
+	if err != nil || b == nil {
 		return WakeTarget{}, false, err
 	}
+	t, err := decodeWakeTarget(b)
+	return t, err == nil, err
+}
+
+func decodeWakeTarget(b []byte) (WakeTarget, error) {
 	var t WakeTarget
 	if err := json.Unmarshal(b, &t); err != nil {
-		return WakeTarget{}, false, fmt.Errorf("decode wake target: %w", err)
+		return WakeTarget{}, fmt.Errorf("decode wake target: %w", err)
 	}
-	return t, true, nil
+	return t, nil
+}
+
+func wakeTargetPath(root, handle string) string {
+	return filepath.Join(root, "agents", handle, ".wake.target")
+}
+
+// savedWakeTarget is the target file as amq wrote it, nil when there is none.
+func savedWakeTarget(root, handle string) ([]byte, error) {
+	b, err := os.ReadFile(wakeTargetPath(root, handle))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	return b, err
 }
 
 // WakeCheck observes the handle's waker without mutating anything. The
-// generation and the saved target come from two reads, so the target read
-// is fenced by a check on either side: a replacement always publishes a
-// new generation and target digest, and a snapshot whose two checks
-// disagree is discarded and retried.
+// generation and the saved target come from two reads, so the check is
+// fenced by a read of the target on either side: a replacement saves its
+// target anew, and a snapshot whose two reads disagree is discarded and
+// retried. The fence is the file, not a second check: one of a ringing waker
+// takes a second (Silent). A lock amq saw change while it looked (unverified,
+// and not live) is looked at again too.
 func WakeCheck(ctx context.Context, amqBin, root, handle string) (WakeState, error) {
-	var last error
-	for attempt := 0; attempt < 4; attempt++ {
-		before, err := wakeCheckOnce(ctx, amqBin, root, handle)
+	for attempt := 1; ; attempt++ {
+		before, err := savedWakeTarget(root, handle)
 		if err != nil {
 			return WakeState{}, err
 		}
-		target, hasTarget, err := ReadWakeTarget(root, handle)
+		st, err := wakeCheckOnce(ctx, amqBin, root, handle)
 		if err != nil {
 			return WakeState{}, err
 		}
-		after, err := wakeCheckOnce(ctx, amqBin, root, handle)
+		after, err := savedWakeTarget(root, handle)
 		if err != nil {
 			return WakeState{}, err
 		}
-		if before.Generation == after.Generation && before.TargetDigest == after.TargetDigest && before.Status == after.Status {
-			before.Target, before.HasTarget = target, hasTarget
-			return before, nil
+		replaced := !bytes.Equal(before, after)
+		changing := st.Status == "unverified" && !st.Live
+		switch last := attempt == wakeCheckTries; {
+		case replaced && last:
+			return WakeState{}, fmt.Errorf("the waker of %s was replaced during each of %d checks", handle, attempt)
+		case !replaced && (!changing || last):
+			if after != nil {
+				st.HasTarget = true
+				st.Target, err = decodeWakeTarget(after)
+			}
+			return st, err
 		}
-		last = fmt.Errorf("wake state for %s changed during observation (%s/%s -> %s/%s)", handle, before.Status, before.Generation, after.Status, after.Generation)
 		select {
 		case <-ctx.Done():
-			return WakeState{}, last
+			return WakeState{}, fmt.Errorf("the waker of %s changed while it was checked: %w", handle, context.Cause(ctx))
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
-	return WakeState{}, last
 }
+
+// wakeCheckTries bounds the looks of one WakeCheck at a waker that changes.
+const wakeCheckTries = 4
 
 func wakeCheckOnce(ctx context.Context, amqBin, root, handle string) (WakeState, error) {
 	out, err := runAmq(ctx, amqBin, "wake", "check", "--root", root, "--me", handle, "--json", "--json-schema", "2")
@@ -209,7 +243,10 @@ func wakeCheckOnce(ctx context.Context, amqBin, root, handle string) (WakeState,
 type WakeDecision int
 
 const (
-	// DecisionKeep: a live waker with exactly the wanted target.
+	// DecisionKeep: a live waker with exactly the wanted target, whether or
+	// not its loop answered (WakeState.Silent). Replacing a silent one would
+	// ring its doorbell again, and one that hangs cannot be retired: amq's
+	// retire waits for the same loop.
 	DecisionKeep WakeDecision = iota
 	// DecisionStart: no lock at all; start fresh.
 	DecisionStart
@@ -241,7 +278,7 @@ func DecideWake(st WakeState, want WakeTarget) WakeDecision {
 	switch {
 	case st.Status == "missing":
 		return DecisionStart
-	case st.Status == "valid" && st.Live && same && !st.ImageOutdated:
+	case st.Live && same && !st.ImageOutdated:
 		return DecisionKeep
 	case st.Status == "stale" && same:
 		return DecisionRepair
@@ -281,25 +318,40 @@ func WakeRetire(ctx context.Context, amqBin, root, handle string, st WakeState) 
 	return fmt.Errorf("amq wake retire %s: %s: %s", handle, status, reason)
 }
 
-// WakeRepair restarts a proven-stale waker from its saved target.
-func WakeRepair(ctx context.Context, amqBin, root, handle string) error {
+// errRepairRefused is a repair amq will not do, whatever the time: the waker
+// left too little to restart it from (one that died as it started), or its
+// lock is gone or live again.
+var errRepairRefused = errors.New("amq refused the repair")
+
+// WakeRepair restarts a proven-stale waker from its saved target. amq
+// answers once the new waker has proved itself the lock's holder, so its
+// success needs no further check.
+func WakeRepair(ctx context.Context, amqBin, root, handle string) (WakeState, error) {
 	out, err := runAmq(ctx, amqBin, "wake", "repair", "--root", root, "--me", handle, "--json")
 	status, reason := parseStatusReason(out)
-	if status == "repaired" {
-		return nil
+	switch {
+	case status == "repaired":
+		var doc struct {
+			PID int `json:"pid"`
+		}
+		_ = json.Unmarshal(out, &doc)
+		return WakeState{Status: "valid", Live: true, PID: doc.PID}, nil
+	case status == "refused":
+		return WakeState{}, fmt.Errorf("%w for %s: %s", errRepairRefused, handle, reason)
+	case err != nil:
+		return WakeState{}, fmt.Errorf("amq wake repair %s: %w", handle, err)
 	}
-	if err != nil {
-		return fmt.Errorf("amq wake repair %s: %w", handle, err)
-	}
-	return fmt.Errorf("amq wake repair %s: %s: %s", handle, status, reason)
+	return WakeState{}, fmt.Errorf("amq wake repair %s: %s: %s", handle, status, reason)
 }
 
-// AwaitLive polls until amq reports a live waker with the wanted target, so
-// a record is only written for a waker that actually holds the lock (a
-// spawn that lost a lock race exits and must not be recorded).
-func AwaitLive(ctx context.Context, amqBin, root, handle string, want WakeTarget) (WakeState, error) {
-	var last WakeState
+// awaitLive polls until amq reports a live waker of handle with the wanted
+// target, so a spawn is only reported as done for a waker that holds the
+// lock. Once the process w ended, one last look says whether another start
+// won the lock race; without one, the waker did not start, and waiting longer
+// would not change that.
+func awaitLive(ctx context.Context, amqBin, root, handle string, want WakeTarget, w *spawned) (WakeState, error) {
 	for {
+		ended := w.ended()
 		st, err := WakeCheck(ctx, amqBin, root, handle)
 		if err != nil {
 			return WakeState{}, err
@@ -307,10 +359,13 @@ func AwaitLive(ctx context.Context, amqBin, root, handle string, want WakeTarget
 		if DecideWake(st, want) == DecisionKeep {
 			return st, nil
 		}
-		last = st
+		if ended {
+			return WakeState{}, fmt.Errorf("the waker of %s ended as it started (%w); its log is %s", handle, w.err, w.log)
+		}
 		select {
 		case <-ctx.Done():
-			return WakeState{}, fmt.Errorf("waker for %s not live: status=%s live=%v", handle, last.Status, last.Live)
+			return WakeState{}, fmt.Errorf("the waker of %s is not up yet (status %s): %w", handle, st.Status, context.Cause(ctx))
+		case <-w.exited:
 		case <-time.After(200 * time.Millisecond):
 		}
 	}
@@ -332,7 +387,12 @@ func runAmqIn(ctx context.Context, amqBin string, stdin io.Reader, args ...strin
 	err := cmd.Run()
 	if err != nil {
 		var ee *exec.ExitError
-		if errors.As(err, &ee) {
+		exited := errors.As(err, &ee) && ee.Exited()
+		if !exited && ctx.Err() != nil {
+			// Killed for want of time: it said nothing about what was asked.
+			return out.Bytes(), fmt.Errorf("amq %s did not finish in time: %w", strings.Join(args[:min(2, len(args))], " "), context.Cause(ctx))
+		}
+		if ee != nil {
 			// amq reports refusals as JSON on stdout with a non-zero exit;
 			// callers classify by the decoded status.
 			return out.Bytes(), fmt.Errorf("rc=%d: %s", ee.ExitCode(), strings.TrimSpace(errb.String()))

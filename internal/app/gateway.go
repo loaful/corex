@@ -252,18 +252,12 @@ func (e Env) pendingReminderInFlight(reader core.Endpoint, fileID string, h amq.
 	if h.ID == "" || h.ID != fileID {
 		return false
 	}
-	if h.From == "" || h.From != string(reader.Handle) || !slices.Equal(h.To, []string{h.From}) {
+	parent, awaited, ok := remindsOf(h)
+	if !ok || h.From != string(reader.Handle) {
 		return false
 	}
-	if !slices.Contains(h.Labels, "follow-up") {
-		return false
-	}
-	var fu followUpNoticeContext
-	if !h.ContextOf("follow_up", &fu) || fu.RequestID == "" || fu.To == "" || !slices.Contains(h.Refs, fu.RequestID) {
-		return false
-	}
-	reqHdr, reqOwner, reqBox, found := e.readReminderParentHeader(reader.Handle, core.Handle(fu.To), fu.RequestID)
-	if !found || reqHdr.ID != fu.RequestID || reqHdr.From != h.From || !slices.Equal(reqHdr.To, []string{fu.To}) {
+	reqHdr, reqOwner, reqBox, found := e.readReminderParentHeader(reader.Handle, awaited, parent)
+	if !found || reqHdr.ID != parent || reqHdr.From != h.From || !slices.Equal(reqHdr.To, []string{string(awaited)}) {
 		return false
 	}
 	isNoNews := slices.Contains(h.Labels, "no-news")
@@ -954,7 +948,7 @@ func (e Env) exposed(reader core.Handle, m located) error {
 // answerable is message id of from's mailbox and whom a reply of from's to it
 // goes to: its sender, or, for one from sent, its recipients. A message from
 // may not see now has none (exposed), nor has one corex sent in from's own
-// name: the reply would come back to from.
+// name, a reminder it armed included: the reply would come back to from.
 func (e Env) answerable(from core.Handle, id string) (orig located, to []core.Handle, err error) {
 	orig, ok, err := e.findMessage(from, id)
 	if err != nil {
@@ -970,6 +964,10 @@ func (e Env) answerable(from core.Handle, id string) (orig located, to []core.Ha
 	if err != nil {
 		return orig, nil, err
 	}
+	if parent, awaited, ok := remindsOf(orig.header); ok && core.Handle(orig.header.From) == from {
+		return orig, nil, refusal(fault.PermissionDenied, reasonMailFromCorex, "corex reminded you in your own name that %s has yet to answer %s, so a reply would come back to you: a reply to %s itself reaches %s", awaited, parent, parent, awaited).
+			WithNext(`corex mail reply --id ` + parent + ` --body "<what to ask>" --notify wake`)
+	}
 	// Without its provenance, mail to itself is corex's when it is shaped as
 	// corex's own: a sender may set the label, so that alone is no sign.
 	system := known && p.System || !known && shapedByCorex(orig.header)
@@ -982,6 +980,22 @@ func (e Env) answerable(from core.Handle, id string) (orig located, to []core.Ha
 	return orig, []core.Handle{core.Handle(orig.header.From)}, nil
 }
 
+// remindsOf is the message a reminder amq promoted (--follow-up,
+// --news-within) is about and whom it awaits; ok is false for other mail. amq
+// writes a reminder itself, in its reader's own name, so it carries no token of
+// the adapter's; mail an agent sends itself does, whatever labels and context
+// it was given.
+func remindsOf(h amq.Header) (parent string, awaited core.Handle, ok bool) {
+	var fu followUpNoticeContext
+	var ac adapterContext
+	if !slices.Equal(h.To, []string{h.From}) || !slices.Contains(h.Labels, "follow-up") ||
+		h.ContextOf(store.ProvenanceContextKey, &ac) && ac.Token != "" ||
+		!h.ContextOf("follow_up", &fu) || fu.RequestID == "" || fu.To == "" || !slices.Contains(h.Refs, fu.RequestID) {
+		return "", "", false
+	}
+	return fu.RequestID, core.Handle(fu.To), true
+}
+
 // shapedByCorex reports whether h looks like mail corex sends in its reader's
 // own name: its label, and the Operator's relay context or a doorbell's subject.
 func shapedByCorex(h amq.Header) bool {
@@ -991,7 +1005,8 @@ func shapedByCorex(h amq.Header) bool {
 }
 
 // reasonMailFromCorex refuses a reply to mail corex sent in its reader's own
-// name (the Operator's relay, a ring): it names nobody who could read one.
+// name (the Operator's relay, a ring, a reminder): it names nobody who could
+// read one.
 const reasonMailFromCorex = "mail_from_corex"
 
 // noReplyToCorex refuses a reply to h, which corex sent in its reader's own

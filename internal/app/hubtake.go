@@ -224,12 +224,20 @@ func (e Env) TakeEpic(ctx context.Context, getenv func(string) string, r TakeReq
 	if hub == "" {
 		return TakeResult{}, noHubToTake()
 	}
+	// An owner that is gone is settled first: the check below goes by the
+	// records, and refuses what Rex could not say. A dry run asks the same of
+	// Rex and changes no record.
+	var gone *agent
 	if !r.DryRun {
-		// An owner whose pane is gone is settled first: the check below goes
-		// by the records, and refuses what Rex could not say.
 		_ = e.Collect(ctx)
+	} else if owner, live, err := e.ownerOnRecord(hub, r.Session); err != nil {
+		return TakeResult{}, err
+	} else if live {
+		if _, is, _ := e.goneFor(ctx, owner); is {
+			gone = &owner
+		}
 	}
-	res, from, err := e.takeLocked(ctx, me, hub, r)
+	res, from, err := e.takeLocked(ctx, me, hub, r, gone)
 	if err != nil {
 		return res, err
 	}
@@ -252,9 +260,10 @@ func (e Env) TakeEpic(ctx context.Context, getenv func(string) string, r TakeReq
 	return res, nil
 }
 
-// takeLocked is TakeEpic's compare and set under LockEpicLifecycle. from is
-// the live agent a forced take moved the Epic from.
-func (e Env) takeLocked(ctx context.Context, me agent, hub core.HubKey, r TakeRequest) (res TakeResult, from *agent, err error) {
+// takeLocked is TakeEpic's compare and set under LockEpicLifecycle. gone is an
+// owner still on record that a collect would park, or nil. from is the live
+// agent a forced take moved the Epic from.
+func (e Env) takeLocked(ctx context.Context, me agent, hub core.HubKey, r TakeRequest, gone *agent) (res TakeResult, from *agent, err error) {
 	unlock, err := e.Store.LockEpicLifecycle(ctx)
 	if err != nil {
 		return res, nil, err
@@ -290,6 +299,7 @@ func (e Env) takeLocked(ctx context.Context, me agent, hub core.HubKey, r TakeRe
 	if err != nil {
 		return res, nil, err
 	}
+	live = live && (gone == nil || !sameBinding(owner, *gone))
 	switch {
 	case live && owner.Handle == me.Handle:
 		return res, nil, nil

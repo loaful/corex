@@ -292,22 +292,28 @@ func validateReminderSend(rec agent, to []core.Handle, hasReminder bool) (int, e
 // delivered message. An idle agent runs no hooks, so a waker that died
 // would leave this mail unseen until its next turn; listing agents no
 // longer repairs it (it only reads), so the send that needs the doorbell
-// does. A waker that will not come up is reported, never a failed send:
-// the mail is in the inbox and the agent's next hook or collection tells it.
+// does. Each recipient has a turn of its own (bringBack), so one whose waker
+// cannot start costs the others nothing. A waker that will not come up is
+// reported, never a failed send: the mail is in the inbox and the agent's
+// next hook or collection tells it.
 func (e Env) repairWakers(ctx context.Context, to []string) {
-	ctx, cancel := context.WithTimeout(ctx, superviseFor)
-	defer cancel()
+	var recs []agent
 	for _, h := range to {
 		rec, ok, err := e.agentOf(core.Handle(h))
 		if err != nil {
 			fmt.Fprintf(Diagnostics, "the waker of %s: %v\n", h, err)
 			continue
 		}
-		if !ok || !rec.Live() {
-			continue
+		if ok && rec.Live() {
+			recs = append(recs, rec)
 		}
-		if err := e.ensureWaker(ctx, rec); err != nil {
-			fmt.Fprintf(Diagnostics, "the waker of %s: %v\n", h, err)
+	}
+	// A turn for each, and as long for the looks before them.
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(len(recs)+1)*superviseFor)
+	defer cancel()
+	for i, err := range e.bringBack(ctx, recs, 1, e.wakerLives) {
+		if err != nil {
+			fmt.Fprintf(Diagnostics, "the waker of %s: %v\n", recs[i].Handle, err)
 		}
 	}
 }

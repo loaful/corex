@@ -15,13 +15,18 @@ import (
 )
 
 // leadAttentionWorld sets up a Hub-linked Epic led by claude-01 (session "s-lead",
-// PID os.Getpid()), with member codex-02 ("s-member", PID 702) and personal
+// PID os.Getpid()), with member codex-02 ("s-member", PID memberPID) and personal
 // agent claude-09 ("s-personal", PID os.Getppid()) in the Hub. Using live host
 // PIDs keeps ringHub's Collect from reaping the fixtures as dead processes.
 func leadAttentionWorld(t *testing.T) (Env, core.SessionKey, string) {
 	t.Helper()
 	return leadAttentionWorldOn(t, realAmqEnv(t, &fakeTerm{state: "idle", fgPID: os.Getpid(), windows: map[string]string{}}))
 }
+
+// memberPID is codex-02's process in leadAttentionWorld: one that ended. A
+// number a running process may have would have codex-02 alive on one host and
+// gone on the next.
+const memberPID = fakePID + 702
 
 // leadAttentionWorldOn is leadAttentionWorld in e, whose amq may be a fake.
 func leadAttentionWorldOn(t *testing.T, e Env) (Env, core.SessionKey, string) {
@@ -56,7 +61,7 @@ func leadAttentionWorldOn(t *testing.T, e Env) (Env, core.SessionKey, string) {
 
 	for _, s := range []seed{
 		{Handle: "claude-01", Kind: core.Claude, Role: implementerRole, Server: fakeServer, BlockID: "block:lead", SessionID: key.SessionID, AgentPID: leadPID, AgentSessionID: "s-lead", AdoptedAt: e.Now()},
-		{Handle: "codex-02", Kind: core.Codex, Role: "reviewer", Server: fakeServer, BlockID: "block:member", SessionID: key.SessionID, Parent: "claude-01", Depth: 1, AgentPID: 702, AgentSessionID: "s-member", AdoptedAt: e.Now()},
+		{Handle: "codex-02", Kind: core.Codex, Role: "reviewer", Server: fakeServer, BlockID: "block:member", SessionID: key.SessionID, Parent: "claude-01", Depth: 1, AgentPID: memberPID, AgentSessionID: "s-member", AdoptedAt: e.Now()},
 		{Handle: "claude-09", Kind: core.Claude, Role: core.PersonalRole, Server: fakeServer, BlockID: "block:personal", SessionID: "session:hub", Cwd: hub, AgentPID: personalPID, AgentSessionID: "s-personal", AdoptedAt: e.Now()},
 	} {
 		add(t, e, s)
@@ -226,7 +231,7 @@ func TestRecordAttentionRefusesUnverifiedAndNonLeadCallers(t *testing.T) {
 		{
 			name:       "Epic member (reviewer)",
 			env:        envOf("CODEX_THREAD_ID", "s-member", "REX_BLOCK", "block:member"),
-			ancestors:  []proc{{PID: fakePID + 9001, Name: "corex"}, {PID: 702, Name: "codex"}},
+			ancestors:  []proc{{PID: fakePID + 9001, Name: "corex"}, {PID: memberPID, Name: "codex"}},
 			wantReason: "not_lead",
 		},
 		{
@@ -280,7 +285,7 @@ func TestRecordAttentionRefusesUnverifiedAndNonLeadCallers(t *testing.T) {
 		{
 			name:       "another live agent in process ancestry",
 			env:        envOf("CLAUDE_CODE_SESSION_ID", "s-lead"),
-			ancestors:  []proc{{PID: fakePID + 9001, Name: "corex"}, {PID: leadPID, Name: "claude"}, {PID: 702, Name: "codex"}},
+			ancestors:  []proc{{PID: fakePID + 9001, Name: "corex"}, {PID: leadPID, Name: "claude"}, {PID: memberPID, Name: "codex"}},
 			wantReason: "nested_caller",
 		},
 		{

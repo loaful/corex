@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/loaful/corex/internal/amq"
@@ -26,8 +27,17 @@ var Diagnostics io.Writer = os.Stderr
 const ReserveFor = 7 * 24 * time.Hour
 
 // superviseFor bounds waker supervision inside a Stop hook and after a send,
-// and how long an agent collect holds one handle's lock to bring back its waker.
+// and how long an agent collect holds one handle's lock in one turn at bringing
+// back its waker (bringBack).
 const superviseFor = 1500 * time.Millisecond
+
+// superviseTurns is how many turns a collect takes at a waker that is not up
+// when one ends (bringBack). Time that ran out says only that the host is slow.
+const superviseTurns = 3
+
+// silentFor is how long a running waker may answer nothing (WakeState.Silent)
+// before a collect says it hangs: a doorbell's whole time, and some to spare.
+var silentFor = amq.InjectTimeout + 2*time.Second
 
 // finishDepartureFor bounds one retry of an unfinished departure during
 // collection.
@@ -88,26 +98,108 @@ func (e Env) ensureWaker(ctx context.Context, rec agent) error {
 	return err
 }
 
-// wakerFollows reports whether the live rec's waker is already what
-// followLease would leave: none for an in-process agent, else a live one with
-// the wanted target. It is a look: only followLease, under the handle's lock,
-// may act on what it saw.
-func (e Env) wakerFollows(ctx context.Context, rec agent) (bool, error) {
+// lookAtWaker reports whether the live rec's waker is already what followLease
+// would leave (none for an in-process agent, else a live one with the wanted
+// target), with the state it saw. It is a look: only followLease, under the
+// handle's lock, may act on what it saw.
+func (e Env) lookAtWaker(ctx context.Context, rec agent) (amq.WakeState, bool, error) {
 	if !rec.Kind.InProcess() {
 		// A running waker execs the wrapper, so it must name the binary that
 		// is running now.
 		if err := e.prepareInjector(); err != nil {
-			return false, fmt.Errorf("write the injector wrapper for %s's waker: %w", rec.Handle, err)
+			return amq.WakeState{}, false, fmt.Errorf("write the injector wrapper for %s's waker: %w", rec.Handle, err)
 		}
 	}
 	st, err := e.AMQ.WakeCheck(ctx, e.Paths.Root(), string(rec.Handle))
 	if err != nil {
-		return false, err
+		return st, false, err
 	}
 	if rec.Kind.InProcess() {
-		return st.Status == "missing", nil
+		return st, st.Status == "missing", nil
 	}
-	return amq.DecideWake(st, e.waker(rec).Target()) == amq.DecisionKeep, nil
+	return st, amq.DecideWake(st, e.waker(rec).Target()) == amq.DecisionKeep, nil
+}
+
+// wakerFollows is lookAtWaker for a caller with time to tell a waker that is
+// ringing a doorbell from one that hangs: it looks at a silent one until it
+// answers, and one silent for longer than silentFor is an error. It holds no
+// lock.
+func (e Env) wakerFollows(ctx context.Context, rec agent) (bool, error) {
+	var silent amq.WakeState
+	var since time.Time
+	for {
+		st, follows, err := e.lookAtWaker(ctx, rec)
+		if err != nil && ctx.Err() != nil && !since.IsZero() {
+			return true, nil // no time left to learn more of a waker that runs
+		}
+		if err != nil || !follows || !st.Silent {
+			return follows, err
+		}
+		if since.IsZero() || st.Generation != silent.Generation {
+			silent, since = st, time.Now()
+		}
+		if quiet := time.Since(since); quiet > silentFor {
+			return true, fmt.Errorf("its waker (pid %d) runs but has answered nothing for %v, longer than a doorbell takes: it hangs, and rings for no mail", st.PID, quiet.Round(time.Second))
+		}
+		select {
+		case <-ctx.Done():
+			return true, nil
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+}
+
+// wakerLives is lookAtWaker for a caller without the time to tell a ringing
+// waker from one that hangs: one that runs is enough.
+func (e Env) wakerLives(ctx context.Context, rec agent) (bool, error) {
+	_, follows, err := e.lookAtWaker(ctx, rec)
+	return follows, err
+}
+
+// bringBack leaves each of recs, live agents, with the waker its lease asks
+// for, and returns for each what kept it from one, or nil.
+//
+// It looks at every waker at once, with no lock held and all of ctx's time: a
+// busy host may take seconds to answer for a healthy one, and an answer that
+// never comes keeps no other agent waiting. Those not as their leases ask are
+// brought back one at a time as the looks come in, each in at most turns turns
+// under its handle's lock, which the agent's own hook waits for, of no longer
+// than superviseFor. A turn that ran out of time says nothing of the waker,
+// which may be starting still: it is looked at again, after the others' turns.
+// One that amq refused, or that ended as it started, is told at once.
+func (e Env) bringBack(ctx context.Context, recs []agent, turns int, look func(context.Context, agent) (bool, error)) []error {
+	turn := make(chan struct{}, 1)
+	one := func(rec agent) (err error) {
+		for taken := 0; ; taken++ {
+			follows, lookErr := look(ctx, rec)
+			if lookErr != nil || follows {
+				return lookErr
+			}
+			if taken == turns {
+				return err
+			}
+			select {
+			case turn <- struct{}{}:
+			case <-ctx.Done():
+				return errors.Join(err, context.Cause(ctx))
+			}
+			repair, cancel := context.WithTimeout(ctx, superviseFor)
+			err = e.ensureWaker(repair, rec)
+			late := repair.Err() != nil
+			cancel()
+			<-turn
+			if err == nil || !late {
+				return err
+			}
+		}
+	}
+	errs := make([]error, len(recs))
+	var wg sync.WaitGroup
+	for i, r := range recs {
+		wg.Go(func() { errs[i] = one(r) })
+	}
+	wg.Wait()
+	return errs
 }
 
 // reconcileWaker makes h's waker follow h's lease, which the lifecycle lock
