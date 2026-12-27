@@ -73,6 +73,9 @@ type Queue interface {
 	WakeCheck(ctx context.Context, root, handle string) (amq.WakeState, error)
 	Ensure(ctx context.Context, w amq.Waker, logDir string) (amq.WakeState, amq.WakeDecision, error)
 	RetireHandle(ctx context.Context, root, handle string) (bool, error)
+	// HoldsWakeLock tells, at the cost of one file, whether RetireHandle has
+	// anything to look at.
+	HoldsWakeLock(root, handle string) (bool, error)
 	ConfigureHolds(ctx context.Context, root, handle string, normal, low time.Duration) error
 	Post(ctx context.Context, root, verb string, args ...string) (amq.Sent, []byte, error)
 	ThreadOpen(ctx context.Context, root, me string, handles []string) (amq.OpenObligations, error)

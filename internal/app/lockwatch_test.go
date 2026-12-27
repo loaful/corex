@@ -185,6 +185,9 @@ func (m watchedQueue) RetireHandle(ctx context.Context, root, handle string) (bo
 	m.w.note("amq RetireHandle")
 	return m.q.RetireHandle(ctx, root, handle)
 }
+func (m watchedQueue) HoldsWakeLock(root, handle string) (bool, error) {
+	return m.q.HoldsWakeLock(root, handle) // one file, allowed under any lock
+}
 func (m watchedQueue) ConfigureHolds(ctx context.Context, root, handle string, normal, low time.Duration) error {
 	m.w.note("amq ConfigureHolds")
 	return m.q.ConfigureHolds(ctx, root, handle, normal, low)

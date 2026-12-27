@@ -345,7 +345,10 @@ placeholder name and so follows its agent too. A pane beside the
 caller (`agent summon --split`, `rex split`) is the user's explicit choice. A tab
 the ledger does not know is a follower only while it shows Rex's placeholder,
 `Window ` and eight lowercase hex digits (`Window 4c6fe88d`); it is recorded
-`auto` when first seen so. A follower is renamed to its agent's pane label
+`auto` when first seen so, before it is renamed: a rename that a busy Rex
+carries out and answers too late then leaves a follower, not a named tab
+nobody knows. For the same reason a rename that failed is read back
+(`tabShows`). A follower is renamed to its agent's pane label
 while exactly one live agent is in it, beside any number of blocks without
 one (a preview, a shell). A follower of several agents that still shows the
 pane label it was last given drops to that label's task
@@ -1980,7 +1983,7 @@ what remains has an owner:
 
 | State | Lease | Marked by | Finished by |
 |---|---|---|---|
-| Adopting | held | `lease.adopting` | the next hook; for any agent of a watched session, also its watcher's next look (it brings the waker up); `Adopted()` is false |
+| Adopting, by a new process in the block of its own live lease too | held | `lease.adopting` | the next hook; for any agent of a watched session, also its watcher's next look (it brings the waker up); `Adopted()` is false |
 | Adopted | held | | |
 | Departing | released | `last_placement.unfinished` | the next collection |
 | Departed | released | | |
@@ -2116,7 +2119,12 @@ longer than the hook's 4.5 s to start one, and the agent was then told neither
 its handle nor its mail, and `agent await` and `epic open` reported
 `not_adopted`, until its next prompt (reproduced end to end under load). One
 that ends after the adoption is found as any dead waker is: at the agent's next
-`Stop`, by a collect, or by a `mail send` to it.
+`Stop`, by a collect, by a `mail send` to it, or by its session's watcher, which
+looks at the wakers of agents at rest once a minute (`watchRestEvery`), since
+such an agent ends no turn. An agent that leaves while its waker still starts
+finds none to retire, for a starting waker holds no lock; the next collection of
+its record sees the lock (`amq.HoldsWakeLock`, one file) and retires the waker
+(`retireLateWaker`).
 
 A turn that ran out of time does not say that a waker failed. The 1.5 s is how
 long the agent's own hook may be kept waiting for the handle's lock, so a
@@ -3327,7 +3335,11 @@ Ownership is git-slot's lease alone. `releaseSlot` runs `git-slot park
 records the outcome: `released` (git-slot's `data.released`, exit 7
 included), `ended` (`lease_mismatch` or `not_found`: the slot is no longer
 this occupancy, so nothing of a successor's is touched), `kept` (any other
-refusal that changed nothing, e.g. `dirty`, `unpushed_commits`), or
+refusal that changed nothing, e.g. `dirty`, `unpushed_commits`, or
+`slot_broken`, whose problems git-slot names in its details and the record
+and the refused close repeat, each with its command: a branch made with `git
+switch -c <name> origin/main` tracks the default branch, which git-slot does
+not take, until it is pushed with `-u`), or
 `uncertain` (no envelope, a refusal that says it changed something, or
 `internal`, `cancelled`, `git_failed`, `precondition_failed`,
 `rollback_incomplete`). An open that fails after the slot is held releases

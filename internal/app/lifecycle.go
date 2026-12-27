@@ -627,7 +627,8 @@ func (e Env) collect(ctx context.Context, covers func(agent) bool) (unseen, err 
 
 // collectOne parks the live rec if Rex shows it gone. A departed rec is
 // finished first, if it still owes anything (its waker, its window notes,
-// its notice), and forgotten only after that, once past its reservation: a
+// its notice), with a waker that came up after it left retired
+// (retireLateWaker), and forgotten only after that, once past its reservation: a
 // departure's obligations do not lapse with its reservation, and once the
 // identity is gone nothing would meet them. A finish that fails keeps the
 // record for the next pass. unseen is why Rex could not say whether the live
@@ -643,10 +644,27 @@ func (e Env) collectOne(ctx context.Context, rec agent) (unseen, err error) {
 			return nil, err
 		}
 	}
+	e.retireLateWaker(ctx, rec)
 	if e.reservationOver(rec) {
 		return nil, e.forgetIfOver(ctx, rec.Handle)
 	}
 	return nil, nil
+}
+
+// retireLateWaker stops the waker that the departed rec left behind: one that
+// was still starting when rec left held no lock yet (amq.ErrStarting), so its
+// departure found none to retire, and it came up for nobody. The departure is
+// complete without it, so a failure is logged and the next pass tries again.
+func (e Env) retireLateWaker(ctx context.Context, rec agent) {
+	left, err := e.AMQ.HoldsWakeLock(e.Paths.Root(), string(rec.Handle))
+	if err == nil && left {
+		ctx, cancel := context.WithTimeout(ctx, finishDepartureFor)
+		defer cancel()
+		err = e.ensureWaker(ctx, rec)
+	}
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "retire the waker %s left: %v\n", rec.Handle, err)
+	}
 }
 
 // reservationOver reports whether the departed rec's handle is no longer
