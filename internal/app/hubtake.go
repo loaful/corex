@@ -15,10 +15,11 @@ import (
 )
 
 // Taking an Epic over: a personal agent of the Hub becomes the owner of an
-// Epic whose owner is gone, and its reports ring it from then on. The one
-// record of who owns the Epic changes (setOwner, read by epicOwner), under
-// LockEpicLifecycle, so of two agents that take it at once the second finds
-// the first a live owner and is refused.
+// Epic whose owner is gone, or the desk it holds does, and its reports ring it
+// from then on. The one record of who owns the Epic changes (setOwner, read by
+// ownerOf), under LockEpicLifecycle, so of two agents that take it at once the
+// second finds the first a live owner and is refused. A desk's Epic has a live
+// owner while the desk has a holder, which needs no take for it.
 
 // TakeRequest is `hub take`: the Epic to take ("" to list those that wait
 // with no live owner), and Force to take it from a live owner.
@@ -39,10 +40,12 @@ type TakeWait struct {
 }
 
 // UnownedEpic is an Epic that waits and has no live owner. LastOwner is the
-// agent its record still names, "" for an Epic none ever owned.
+// agent its record still names, "" for an Epic none ever owned or one of a
+// desk, Desk, that nobody holds.
 type UnownedEpic struct {
 	SessionID string      `json:"session_id"`
 	Name      string      `json:"name,omitempty"`
+	Desk      string      `json:"desk,omitempty"`
 	LastOwner core.Handle `json:"last_owner,omitempty"`
 	Waits     []TakeWait  `json:"waits"`
 }
@@ -71,14 +74,17 @@ type TakeQuestion struct {
 
 // TakeResult is the Epic as its new owner needs it. TakenFrom is the live
 // agent a forced take moved it from, and Told, given only then, whether corex
-// mailed it so.
-// Changed is false when the caller owned the Epic already.
+// mailed it so. Desk is the desk the Epic belongs to now, the one Owner holds,
+// "" when Owner owns it itself; LastDesk and LastOwner are whose it was.
+// Changed is false when it was the caller's, or its desk's, already.
 type TakeResult struct {
 	SessionID  string          `json:"session_id"`
 	Name       string          `json:"name,omitempty"`
 	Hub        string          `json:"hub"`
 	Owner      core.Handle     `json:"owner"`
+	Desk       string          `json:"desk,omitempty"`
 	LastOwner  core.Handle     `json:"last_owner,omitempty"`
+	LastDesk   string          `json:"last_desk,omitempty"`
 	TakenFrom  core.Handle     `json:"taken_from,omitempty"`
 	Told       *bool           `json:"told,omitempty"`
 	Changed    bool            `json:"changed"`
@@ -152,12 +158,17 @@ func (e Env) unowned(ctx context.Context, hub core.HubKey, session string) (u Un
 	if err != nil {
 		return u, false, err
 	}
-	u = UnownedEpic{SessionID: session, Name: lc.Name}
-	for _, x := range waits {
-		u.Waits = append(u.Waits, TakeWait{Seq: x.Seq, At: x.At, Kind: x.Kind, Subject: x.Subject, AmendID: x.AmendID})
+	owner, err := e.ownerOf(hub, session)
+	return UnownedEpic{SessionID: session, Name: lc.Name, Desk: owner.Desk.Name, LastOwner: owner.Handle, Waits: takeWaits(waits)}, err == nil, err
+}
+
+// takeWaits is entries as a listing names them.
+func takeWaits(entries []store.HubInboxEntry) []TakeWait {
+	out := []TakeWait{}
+	for _, x := range entries {
+		out = append(out, TakeWait{Seq: x.Seq, At: x.At, Kind: x.Kind, Subject: x.Subject, AmendID: x.AmendID})
 	}
-	u.LastOwner, _, err = e.epicOwner(hub, session)
-	return u, err == nil, err
+	return out
 }
 
 // epicWaits is what hub's Epic session waits on, by seq: each entry the bell
@@ -207,7 +218,8 @@ func openQuestions(entries []store.HubInboxEntry, session string) []store.HubInb
 // TakeEpic makes the calling personal agent the owner of an Epic of its Hub
 // and returns what the Epic waits on. A live owner is refused, named, unless
 // r.Force, which moves the Epic and tells that agent. Taking an Epic the
-// caller owns changes nothing and returns the same.
+// caller or its desk owns changes nothing and returns the same. An agent off
+// its desk takes nothing.
 func (e Env) TakeEpic(ctx context.Context, getenv func(string) string, r TakeRequest) (TakeResult, error) {
 	op, err := e.ResolveOperator(getenv)
 	if err != nil {
@@ -223,6 +235,9 @@ func (e Env) TakeEpic(ctx context.Context, getenv func(string) string, r TakeReq
 	me, hub := *op.Agent, scope.members[0].Hub
 	if hub == "" {
 		return TakeResult{}, noHubToTake()
+	}
+	if err := e.refuseOffDesk(me, "takes over no Epic"); err != nil {
+		return TakeResult{}, err
 	}
 	// An owner that is gone is settled first: the check below goes by the
 	// records, and refuses what Rex could not say. A dry run asks the same of
@@ -269,7 +284,8 @@ func (e Env) takeLocked(ctx context.Context, me agent, hub core.HubKey, r TakeRe
 		return res, nil, err
 	}
 	defer unlock()
-	res = TakeResult{SessionID: r.Session, Hub: hub.Dir(), Owner: me.Handle, DryRun: r.DryRun}
+	to := me.owning()
+	res = TakeResult{SessionID: r.Session, Hub: hub.Dir(), Owner: me.Handle, Desk: to.Desk.Name, DryRun: r.DryRun}
 	if st, err := e.epicStateOf(r.Session); err != nil {
 		return res, nil, err
 	} else if st != epicOpen {
@@ -292,16 +308,18 @@ func (e Env) takeLocked(ctx context.Context, me agent, hub core.HubKey, r TakeRe
 		return res, nil, err
 	}
 	res.Name = lc.Name
-	if res.LastOwner, _, err = e.epicOwner(hub, r.Session); err != nil {
+	was, err := e.ownerOf(hub, r.Session)
+	if err != nil {
 		return res, nil, err
 	}
-	owner, live, err := e.ownerOnRecord(hub, r.Session)
+	res.LastOwner, res.LastDesk = was.Handle, was.Desk.Name
+	owner, live, err := e.hearer(hub, was)
 	if err != nil {
 		return res, nil, err
 	}
 	live = live && (gone == nil || !sameBinding(owner, *gone))
 	switch {
-	case live && owner.Handle == me.Handle:
+	case live && was.is(to):
 		return res, nil, nil
 	case live && !r.Force:
 		return res, nil, refusal(fault.Conflict, reasonOwnerLive, "%s owns the Epic %s and is live: ask it, or, when the user says so, take it with --force", owner.Handle, r.Session).
@@ -313,20 +331,20 @@ func (e Env) takeLocked(ctx context.Context, me agent, hub core.HubKey, r TakeRe
 	if r.DryRun {
 		return res, from, nil
 	}
-	return res, from, e.setOwner(hub, r.Session, me)
+	return res, from, e.setOwner(hub, r.Session, to, me.SessionID)
 }
 
-// setOwner makes a the owner epicOwner names: in the Epic's lifecycle, or in
-// its link to hub when no lifecycle speaks for the Epic there. The caller
-// holds LockEpicLifecycle.
-func (e Env) setOwner(hub core.HubKey, session string, a agent) error {
+// setOwner makes to the owner ownerOf names, as an agent in the session by
+// took the Epic: in the Epic's lifecycle, or in its link to hub when no
+// lifecycle speaks for the Epic there. The caller holds LockEpicLifecycle.
+func (e Env) setOwner(hub core.HubKey, session string, to epicOwner, by string) error {
 	now := e.Now().UTC()
 	lc, ok, err := e.Store.EpicLifecycle(session)
 	if err != nil {
 		return err
 	}
 	if ok && speaksFor(lc, hub) {
-		lc.PersonalHandle, lc.PersonalSessionID, lc.OwnedAt = a.Handle, a.SessionID, now
+		lc.Desk, lc.PersonalHandle, lc.PersonalSessionID, lc.OwnedAt = to.Desk.Name, to.Handle, by, now
 		return e.Store.PutEpicLifecycle(lc)
 	}
 	links, err := e.linksToEpic(session)
@@ -335,7 +353,7 @@ func (e Env) setOwner(hub core.HubKey, session string, a agent) error {
 	}
 	for _, l := range links {
 		if l.Hub == hub {
-			l.PreferredPersonal, l.OwnedAt = a.Handle, now
+			l.Desk, l.PreferredPersonal, l.OwnedAt = to.Desk.Name, to.Handle, now
 			return e.Store.UpdateLink(l)
 		}
 	}

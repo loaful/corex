@@ -324,7 +324,7 @@ func TestDeskListNamesTheHolders(t *testing.T) {
 	first, _ := openAt(t, e, term, "block:a", "s1", deskFolder(hub, "alpha"))
 	list := func() []DeskView {
 		t.Helper()
-		got, err := e.ListDesks(context.Background(), e.Getenv, "")
+		got, err := e.ListDesks(context.Background(), e.Getenv, "", "")
 		if err != nil || len(got) != 2 || got[0].Name != "alpha" || got[1].Name != "beta" {
 			t.Fatalf("desks %+v %v", got, err)
 		}

@@ -1,7 +1,6 @@
 package app
 
 import (
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -59,7 +58,9 @@ func requestHash(v any) string {
 // openIdentity is what makes two `epic open --op-id` requests the same
 // one: the Hub the Epic is linked to (HubDir, whoever of its Operators
 // asks), or with no Hub the personal agent's session, and the Epic, where,
-// under what grant, as which crew, on which harness.
+// under what grant, as which crew, on which harness. The desk it is for is
+// part of the request too, compared by name and not hashed (sameOpenOp): a
+// retry that names none keeps the one the first run was for.
 type openIdentity struct {
 	HubDir   string          `json:"hub_dir,omitempty"`
 	Personal core.SessionKey `json:"personal,omitzero"`
@@ -130,7 +131,11 @@ func (e Env) advanceEpic(seed store.EpicLifecycle, state string, op *store.EpicO
 	fill(&lc.Hub, seed.Hub)
 	fill(&lc.Name, seed.Name)
 	fill(&lc.Dir, seed.Dir)
-	fill(&lc.PersonalHandle, seed.PersonalHandle)
+	if lc.Desk == "" && lc.PersonalHandle == "" {
+		// One owner: what the seed knows never adds a second to a record
+		// that names one.
+		lc.Desk, lc.PersonalHandle = seed.Desk, seed.PersonalHandle
+	}
 	fill(&lc.PersonalSessionID, seed.PersonalSessionID)
 	fill(&lc.Crew, seed.Crew)
 	fill(&lc.OpenOpID, seed.OpenOpID)
@@ -193,10 +198,14 @@ func (e Env) reconcileOpen(ctx context.Context, o opener, op store.EpicOpRecord,
 	if err != nil {
 		return res, err
 	}
-	res.LifecycleState = op.State
-	if ok {
-		res.LifecycleState = lc.State
+	if !ok {
+		// The first run died before it recorded the Epic: whose it is comes
+		// first, as in that run, so a link by whoever retries owns nothing.
+		if lc, err = e.lockedAdvanceEpic(ctx, seed, store.EpicPartialStart, &op); err != nil {
+			return res, fmt.Errorf("record the lifecycle: %w", err)
+		}
 	}
+	res.LifecycleState = lc.State
 	if lc.State == store.EpicClosed {
 		return res, refusal(fault.Conflict, "op_id_reused", "--op-id %q opened the Epic %s, which was closed; a new Epic needs a new op id", op.OpID, op.SessionID)
 	}
@@ -225,6 +234,11 @@ func (e Env) reconcileOpen(ctx context.Context, o opener, op store.EpicOpRecord,
 	}
 	if res.Linked, err = e.linkEpic(ctx, o, op.SessionID); err != nil {
 		errs = append(errs, fmt.Errorf("link: %w", err))
+	}
+	if owner, err := e.ownerOf(o.hub, op.SessionID); err != nil {
+		errs = append(errs, err)
+	} else {
+		res.Desk = e.seatNamed(ctx, owner.Desk)
 	}
 	errs = append(errs, e.awaitEpicAgents(ctx, &res)...)
 	state := store.EpicPartialStart
@@ -768,9 +782,12 @@ func (e Env) finishClose(ctx context.Context, on Terminal, epic core.SessionKey,
 		}
 	}
 	// The closer owns only an Epic nobody else does; read before the links go.
-	owner, _, err := e.epicOwner(c.me.Hub, epic.SessionID)
+	owner, err := e.ownerOf(c.me.Hub, epic.SessionID)
 	if err != nil {
 		return res, err
+	}
+	if owner.none() && c.personal() {
+		owner = c.op.Agent.owning()
 	}
 	for _, l := range links {
 		if _, err := e.Store.DeleteLink(l); err != nil {
@@ -778,7 +795,7 @@ func (e Env) finishClose(ctx context.Context, on Terminal, epic core.SessionKey,
 		}
 	}
 	res.Unlinked = true
-	seed := store.EpicLifecycle{SessionID: epic.SessionID, Server: epic.Server, Hub: c.me.Hub, PersonalHandle: cmp.Or(owner, c.personalHandle()), PersonalSessionID: c.personalSession(), OpenOpID: openOpID, ClosedLinks: closedLinks}
+	seed := store.EpicLifecycle{SessionID: epic.SessionID, Server: epic.Server, Hub: c.me.Hub, Desk: owner.Desk.Name, PersonalHandle: owner.Handle, PersonalSessionID: c.personalSession(), OpenOpID: openOpID, ClosedLinks: closedLinks}
 	if op != nil {
 		seed.CloseOpID = op.OpID
 	}

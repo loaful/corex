@@ -18,19 +18,19 @@ func deskList(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	env = onServer(env, c, op.Loc.Server)
 	ctx, cancel := within(c, 30*time.Second)
 	defer cancel()
-	desks, err := env.ListDesks(ctx, c.Getenv, in.Str("hub"))
+	desks, err := env.ListDesks(ctx, c.Getenv, in.Str("hub"), in.Str("desk"))
 	if err != nil {
 		return cli.Result{}, err
 	}
-	page, err := cli.Page(desks, in, "desk list|"+in.Str("hub"))
+	page, err := cli.Page(desks, in, "desk list|"+in.Str("hub")+"|"+in.Str("desk"))
 	if err != nil {
 		return cli.Result{}, err
 	}
 	return cli.Result{Data: page, Human: desksText(page.Items)}, nil
 }
 
-// desksText lists desks, each with who holds it or the folder to open an
-// agent in.
+// desksText lists desks, each with who holds it, the folder to open an agent
+// in, and its open Epics with what waits on them.
 func desksText(desks []app.DeskView) func(io.Writer) error {
 	return func(w io.Writer) error {
 		if len(desks) == 0 {
@@ -42,10 +42,19 @@ func desksText(desks []app.DeskView) func(io.Writer) error {
 			if d.Holder != nil {
 				holder = string(*d.Holder)
 			}
-			if _, err := fmt.Fprintf(w, "%s  held by %s  %s\n", cell(d.Name, 80), cell(holder, 40), whole(d.Folder)); err != nil {
-				return err
+			gone := ""
+			if d.Missing {
+				gone = " (the folder is gone)"
+			}
+			fmt.Fprintf(w, "%s  held by %s  %s%s\n", cell(d.Name, 80), cell(holder, 40), whole(d.Folder), gone)
+			for _, x := range d.Epics {
+				fmt.Fprintf(w, "  %s  %s  %s\n", cell(x.SessionID, 64), cell(x.Name, 80), cell(x.LifecycleState, 20))
+				for _, wait := range x.Waits {
+					fmt.Fprintf(w, "    #%d  %s  %s %s\n", wait.Seq, when(wait.At), cell(wait.Kind, 20), cell(wait.Subject, 80))
+				}
 			}
 		}
-		return nil
+		_, err := fmt.Fprintln(w, "\nread an entry: corex hub inbox --since <its number - 1> --limit 1")
+		return err
 	}
 }

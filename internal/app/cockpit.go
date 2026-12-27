@@ -65,8 +65,9 @@ type CockpitView struct {
 // the lead has not recorded Slice progress. Obligation is what the Epic
 // still asks of its Hub, from its lifecycle alone, whatever mail was read:
 // hand_back from the lead's hand-back until the Epic is closed.
-// PreferredPersonal is the personal agent that owns the Epic (epicOwner), the
-// one its reports ring. OpenedBy is
+// Desk is the desk that owns the Epic, by its name, "" for none, and
+// PreferredPersonal the personal agent its reports ring: the one that owns
+// it (ownerOf), or the desk's holder, "" while nobody holds it. OpenedBy is
 // the program that opened it and drives it for the user (store.EpicOrigin:
 // "acp"), "" for an Epic of the Operator's own command. Stopped says a stop
 // of its work stands (epicMarks); how far it got is still its Lifecycle's to
@@ -78,6 +79,7 @@ type CockpitEpic struct {
 	Dir               string               `json:"dir,omitempty"`
 	OpenedBy          string               `json:"opened_by,omitempty"`
 	Stopped           bool                 `json:"stopped,omitempty"`
+	Desk              string               `json:"desk,omitempty"`
 	PreferredPersonal core.Handle          `json:"preferred_personal,omitempty"`
 	Obligation        string               `json:"obligation,omitempty"`
 	Lifecycle         *store.EpicLifecycle `json:"lifecycle,omitempty"`
@@ -125,10 +127,25 @@ func (c cockpitScope) matches(e Env, l core.Link) bool {
 	if !in || c.personal == "" {
 		return in
 	}
-	if owner := e.linkOwner(l); owner != "" {
+	if desk, owner := e.linkHearer(l); desk != "" || owner != "" {
 		return owner == c.personal
 	}
 	return slices.ContainsFunc(c.named, func(m core.Endpoint) bool { return m.Handle == c.personal && m.Session() == l.Personal })
+}
+
+// linkHearer is the desk that owns l's Epic in l's Hub, "" for none, and the
+// personal agent its reports ring: the desk's holder, or the agent that owns
+// it, live or not.
+func (e Env) linkHearer(l core.Link) (desk string, personal core.Handle) {
+	owner := e.linkOwner(l)
+	if owner.Desk.IsZero() {
+		return "", owner.Handle
+	}
+	a, _, err := e.hearer(l.Hub, owner)
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "who holds the desk %s: %v\n", owner.Desk.Name, err)
+	}
+	return owner.Desk.Name, a.Handle
 }
 
 // ReadCockpitView returns, for the caller whose environment getenv reads,
@@ -210,7 +227,7 @@ func (e Env) ReadCockpitView(ctx context.Context, getenv func(string) string, re
 		if err != nil {
 			return nil, err
 		}
-		c.PreferredPersonal = e.linkOwner(l)
+		c.Desk, c.PreferredPersonal = e.linkHearer(l)
 		// A closed Epic that still carries a link from another Hub/session is
 		// no longer live: exclude it from default `epic list` and apply the
 		// same --include-closed + --closed-within gate while honoring its link.
@@ -364,7 +381,7 @@ func (e Env) archivedClosedEpics(scope cockpitScope, seenLive, seenClosed map[st
 		if err != nil {
 			return nil, err
 		}
-		c.PreferredPersonal = e.linkOwner(matched)
+		c.Desk, c.PreferredPersonal = e.linkHearer(matched)
 		out = append(out, archivedClosedEpic{epic: c, closedAt: closedAt})
 	}
 	return out, nil

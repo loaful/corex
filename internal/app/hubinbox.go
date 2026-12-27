@@ -1,7 +1,6 @@
 package app
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -252,46 +251,90 @@ func (e Env) keepFencedAttentionInHub(ctx context.Context, rec agent, event, key
 	return &x, added, nil
 }
 
-// epicOwner is the personal agent that owns the Epic session in hub, the one
-// its reports ring; "" for an Epic none does (opened outside Rex and never
-// linked by a personal agent). One record says so: the Epic's lifecycle
-// (personal_handle), or, while that names none, the link that put the Epic in
-// hub (preferred_personal). Taking the Epic over changes that record
-// (setOwner). since is when it came to name the owner, zero when not
-// recorded: a handle freed and adopted afresh after it names another agent
-// (liveOwner). Owning an Epic grants nothing.
-func (e Env) epicOwner(hub core.HubKey, session string) (owner core.Handle, since time.Time, err error) {
-	owner, since, err = e.lifecycleOwner(hub, session)
-	if err != nil || owner != "" {
-		return owner, since, err
+// epicOwner is who owns an Epic in its Hub, which is who its reports ring: a
+// desk, whose holder hears them (hearer), or a personal agent, or, for an
+// Epic opened outside Rex for no desk and never linked by a personal agent,
+// nobody. Owning an Epic grants nothing.
+type epicOwner struct {
+	Desk   core.Desk
+	Handle core.Handle
+	// Since is when the record came to name the owner, zero when not
+	// recorded: a handle freed and adopted afresh after it names another
+	// agent.
+	Since time.Time
+}
+
+func (o epicOwner) none() bool { return o.Desk.IsZero() && o.Handle == "" }
+
+// is reports whether o and p are the same owner, since whenever.
+func (o epicOwner) is(p epicOwner) bool { return o.Desk == p.Desk && o.Handle == p.Handle }
+
+// owning is who owns an Epic a opens, links, or takes over: the desk it
+// holds, or a itself when it has no desk. An agent of a desk another holds
+// comes to own none.
+func (a agent) owning() epicOwner {
+	switch {
+	case a.holds(a.Desk):
+		return epicOwner{Desk: a.Desk}
+	case a.offDesk() || a.Role != core.PersonalRole:
+		return epicOwner{}
+	}
+	return epicOwner{Handle: a.Handle}
+}
+
+// recordedOwner is the owner a record of hub that names desk, handle, and
+// since says.
+func recordedOwner(hub core.HubKey, desk string, handle core.Handle, since time.Time) epicOwner {
+	if desk != "" {
+		return epicOwner{Desk: core.Desk{Hub: hub.Dir(), Name: desk}, Since: since}
+	}
+	return epicOwner{Handle: handle, Since: since}
+}
+
+// ownerOf is who owns the Epic session in hub. One record says so: the Epic's
+// lifecycle, or, while that names nobody, the link that put the Epic in hub.
+// Taking the Epic over changes that record (setOwner).
+func (e Env) ownerOf(hub core.HubKey, session string) (epicOwner, error) {
+	owner, err := e.lifecycleOwner(hub, session)
+	if err != nil || !owner.none() {
+		return owner, err
 	}
 	links, err := e.linksToEpic(session)
 	if err != nil {
-		return "", time.Time{}, fmt.Errorf("the owner of %s: %w", session, err)
+		return epicOwner{}, fmt.Errorf("the owner of %s: %w", session, err)
 	}
-	if i := slices.IndexFunc(links, func(l core.Link) bool { return l.Hub == hub && l.PreferredPersonal != "" }); i >= 0 {
-		if l := links[i]; !l.OwnedAt.IsZero() {
-			return l.PreferredPersonal, l.OwnedAt, nil
+	for _, l := range links {
+		if o := ownerOnLink(l); l.Hub == hub && !o.none() {
+			return o, nil
 		}
-		return links[i].PreferredPersonal, links[i].CreatedAt, nil
 	}
-	return "", time.Time{}, nil
+	return epicOwner{}, nil
 }
 
-// lifecycleOwner is the owner the Epic session's lifecycle names, "" when it
-// names none or is another Hub's.
-func (e Env) lifecycleOwner(hub core.HubKey, session string) (core.Handle, time.Time, error) {
+// lifecycleOwner is the owner the Epic session's lifecycle names, nobody when
+// it names none or is another Hub's.
+func (e Env) lifecycleOwner(hub core.HubKey, session string) (epicOwner, error) {
 	lc, ok, err := e.Store.EpicLifecycle(session)
 	if err != nil {
-		return "", time.Time{}, fmt.Errorf("the owner of %s: %w", session, err)
+		return epicOwner{}, fmt.Errorf("the owner of %s: %w", session, err)
 	}
 	if !ok || !speaksFor(lc, hub) {
-		return "", time.Time{}, nil
+		return epicOwner{}, nil
 	}
-	if !lc.OwnedAt.IsZero() {
-		return lc.PersonalHandle, lc.OwnedAt, nil
+	since := lc.OwnedAt
+	if since.IsZero() {
+		since = lc.OpenedAt
 	}
-	return lc.PersonalHandle, lc.OpenedAt, nil
+	return recordedOwner(hub, lc.Desk, lc.PersonalHandle, since), nil
+}
+
+// ownerOnLink is the owner l itself names, nobody when it names none.
+func ownerOnLink(l core.Link) epicOwner {
+	since := l.OwnedAt
+	if since.IsZero() {
+		since = l.CreatedAt
+	}
+	return recordedOwner(l.Hub, l.Desk, l.PreferredPersonal, since)
 }
 
 // speaksFor reports whether lc's owner is the Epic's in hub: it is unless lc
@@ -300,14 +343,17 @@ func speaksFor(lc store.EpicLifecycle, hub core.HubKey) bool {
 	return lc.Hub == "" || hub == "" || lc.Hub == hub
 }
 
-// linkOwner is epicOwner for link l, read or archived (closed_links): its
+// linkOwner is ownerOf for link l, read or archived (closed_links): its
 // Epic's owner in l's Hub.
-func (e Env) linkOwner(l core.Link) core.Handle {
-	owner, _, err := e.lifecycleOwner(l.Hub, l.Epic.SessionID)
+func (e Env) linkOwner(l core.Link) epicOwner {
+	owner, err := e.lifecycleOwner(l.Hub, l.Epic.SessionID)
 	if err != nil {
 		fmt.Fprintf(Diagnostics, "%v\n", err)
 	}
-	return cmp.Or(owner, l.PreferredPersonal)
+	if !owner.none() {
+		return owner
+	}
+	return ownerOnLink(l)
 }
 
 // backfillHandBacks gives each Epic linked to hub the lifecycle entry and the

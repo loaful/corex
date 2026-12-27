@@ -255,6 +255,9 @@ func unownedText(items []app.UnownedEpic) func(io.Writer) error {
 		}
 		for _, u := range items {
 			fmt.Fprintf(w, "%s  %s", cell(u.SessionID, 64), cell(u.Name, 80))
+			if u.Desk != "" {
+				fmt.Fprintf(w, "  of the desk %s, which nobody holds", cell(u.Desk, 80))
+			}
 			if u.LastOwner != "" {
 				fmt.Fprintf(w, "  last owned by %s", cell(string(u.LastOwner), 40))
 			}
@@ -279,6 +282,12 @@ func takenText(r app.TakeResult) func(io.Writer) error {
 			verb = "took over"
 		}
 		fmt.Fprintf(w, "%s %s %s  %s\n", cell(string(r.Owner), 40), verb, cell(r.SessionID, 64), cell(r.Name, 80))
+		if r.Desk != "" {
+			fmt.Fprintf(w, "for the desk: %s\n", cell(r.Desk, 80))
+		}
+		if r.LastDesk != "" && r.Changed {
+			fmt.Fprintf(w, "from the desk: %s\n", cell(r.LastDesk, 80))
+		}
 		if r.TakenFrom != "" {
 			fmt.Fprintf(w, "taken from: %s, which is live", cell(string(r.TakenFrom), 40))
 			if r.Told != nil {

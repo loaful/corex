@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/loaful/corex/internal/core"
@@ -100,6 +102,9 @@ func (a agent) holds(d core.Desk) bool {
 	return !d.IsZero() && a.Live() && a.lease.HoldsDesk && a.Desk == d
 }
 
+// offDesk reports whether a has a desk and does not hold it.
+func (a agent) offDesk() bool { return !a.Desk.IsZero() && !a.holds(a.Desk) }
+
 // deskHolder is the agent among recs that holds d.
 func deskHolder(recs []agent, d core.Desk) (agent, bool) {
 	i := slices.IndexFunc(recs, func(r agent) bool { return r.holds(d) })
@@ -147,14 +152,116 @@ func (e Env) sitDown(d core.Desk, l store.Lease, judged *holderVerdict, at time.
 	return true, &gone, nil
 }
 
+// Refusals of what a desk does not let its agent do.
+const (
+	// reasonOffDesk: the caller's own desk is not its to act for.
+	reasonOffDesk = core.ReasonOffDesk
+	// reasonOtherDesk: the holder of one desk opens no Epic for another.
+	reasonOtherDesk = "other_desk"
+)
+
+// refuseOffDesk refuses what a, which has a desk it does not hold, may not do
+// until it does; nil for every other agent.
+func (e Env) refuseOffDesk(a agent, what string) error {
+	if !a.offDesk() {
+		return nil
+	}
+	recs, err := e.agents()
+	if err != nil {
+		return err
+	}
+	holder, ok := deskHolder(recs, a.Desk)
+	if !ok {
+		return refusal(fault.Conflict, reasonOffDesk, "%s is of the desk %s and does not hold it, so it %s: nobody holds the desk now, and %s gets it at its next start (/clear, or open it again)", a.Handle, a.Desk.Name, what, a.Handle).
+			With("desk", a.Desk.Name)
+	}
+	return refusal(fault.Conflict, reasonOffDesk, "%s is of the desk %s, which %s holds, so it %s: ask %s", a.Handle, a.Desk.Name, holder.Handle, what, holder.Handle).
+		With("desk", a.Desk.Name).With("holder", string(holder.Handle)).
+		WithNext(fmt.Sprintf("corex mail send --to %s --subject \"…\" --body \"…\"", holder.Handle))
+}
+
+// deskChoice is the desk an `epic open` is for: Named by --desk, or the one
+// its opener holds. Refused is why nothing may be opened for it, said only
+// once the op id is known to have opened nothing: a retry starts nothing, so
+// it is asked nothing.
+type deskChoice struct {
+	core.Desk
+	Named   bool
+	Refused error
+}
+
+// openDesk is the desk an Epic that op opens, linked to the Hub directory
+// hubDir, belongs to. A holder opens for its own desk only, and an agent of a
+// desk it does not hold opens nothing; any other opener may name (flag) any
+// desk that has a folder.
+func (e Env) openDesk(op Operator, hubDir, flag string) (c deskChoice, err error) {
+	c.Named = flag != ""
+	if op.Personal() && !op.Agent.Desk.IsZero() {
+		c.Desk = op.Agent.Desk
+		if c.Refused = e.refuseOffDesk(*op.Agent, "opens no Epic"); c.Refused != nil {
+			hubDir = c.Desk.Hub
+		}
+	}
+	if !c.Named {
+		return c, nil
+	}
+	if hubDir == "" {
+		c.Desk = core.Desk{Name: flag}
+		c.Refused = refusal(fault.FailedPrecondition, "no_hub", "--desk names a desk of a Hub, and no Hub directory is configured").WithNext("corex hub list")
+		return c, nil
+	}
+	own := c.Desk
+	named, found, err := deskNamed(hubDir, flag)
+	if err != nil {
+		return c, fmt.Errorf("find the desk %s: %w", flag, err)
+	}
+	if c.Desk = named; !found {
+		c.Desk = core.Desk{Hub: hubDir, Name: flag}
+	}
+	switch {
+	case c.Refused != nil || c.Desk == own:
+	case !found:
+		c.Refused = fault.New(fault.NotFound, "the Hub %s has no desk %q: a desk is a folder directly under %s", hubDir, flag, core.DesksDir(hubDir)).
+			With("kind", "desk").WithNext("corex desk list")
+	case !own.IsZero():
+		c.Refused = e.refuseOtherDesk(*op.Agent, c.Desk)
+	}
+	return c, nil
+}
+
+// refuseOtherDesk refuses the Epic that a, the holder of a desk, would open
+// for the desk d, and says how to reach d.
+func (e Env) refuseOtherDesk(a agent, d core.Desk) error {
+	recs, err := e.agents()
+	if err != nil {
+		return err
+	}
+	f := refusal(fault.Conflict, reasonOtherDesk, "%s holds the desk %s and opens Epics for no other", a.Handle, a.Desk.Name).With("desk", d.Name)
+	if holder, ok := deskHolder(recs, d); ok {
+		return f.With("holder", string(holder.Handle)).
+			WithHint(fmt.Sprintf("%s holds the desk %s: mail it what the Epic is for", holder.Handle, d.Name)).
+			WithNext(fmt.Sprintf("corex mail send --to %s --subject \"…\" --body \"…\"", holder.Handle))
+	}
+	return f.WithHint(fmt.Sprintf("nobody holds the desk %s: the user opens an agent in %s", d.Name, d.Folder()))
+}
+
 // deskNotice is what rec's start notice says of its desk, "" for an agent
-// that has none.
+// that has none: to the holder, the desk's open Epics with what waits on
+// each.
 func (e Env) deskNotice(rec agent) string {
 	switch {
 	case rec.Desk.IsZero():
 		return ""
 	case rec.holds(rec.Desk):
-		return core.HolderNotice(rec.Desk)
+		epics, err := e.deskEpics(rec.Desk)
+		if err != nil {
+			fmt.Fprintf(Diagnostics, "the open Epics of the desk %s: %v\n", rec.Desk.Name, err)
+		}
+		lines := make([]string, len(epics))
+		for i, x := range epics {
+			lines[i] = x.line()
+		}
+		return core.HolderNotice(rec.Desk, lines)
 	}
 	recs, err := e.agents()
 	if err != nil {
@@ -162,6 +269,82 @@ func (e Env) deskNotice(rec agent) string {
 	}
 	holder, _ := deskHolder(recs, rec.Desk)
 	return core.BystanderNotice(rec.Desk, holder.Handle)
+}
+
+// DeskEpic is an open Epic of a desk, and what waits on it.
+type DeskEpic struct {
+	SessionID      string     `json:"session_id"`
+	Name           string     `json:"name,omitempty"`
+	LifecycleState string     `json:"lifecycle_state,omitempty"`
+	Waits          []TakeWait `json:"waits"`
+	what           []string
+}
+
+// deskWaitsShown is how many of the entries an Epic waits on a start notice
+// names.
+const deskWaitsShown = 5
+
+// line is x in its holder's start notice.
+func (x DeskEpic) line() string {
+	name := x.SessionID
+	if x.Name != "" {
+		name = oneLine(x.Name, notifySummaryMax) + " (" + x.SessionID + ")"
+	}
+	if len(x.Waits) == 0 {
+		return name + ": nothing waits"
+	}
+	var waits []string
+	for i, w := range x.Waits {
+		if i == deskWaitsShown {
+			waits = append(waits, fmt.Sprintf("%d more", len(x.Waits)-i))
+			break
+		}
+		waits = append(waits, fmt.Sprintf("hub:%d %s", w.Seq, x.what[i]))
+	}
+	return name + ": " + strings.Join(waits, "; ")
+}
+
+// deskEpics is every open Epic that belongs to d, with the entries nothing has
+// answered (epicWaits), those that wait first and then by name.
+func (e Env) deskEpics(d core.Desk) ([]DeskEpic, error) {
+	links, err := e.Store.Links()
+	if err != nil {
+		return nil, err
+	}
+	out := []DeskEpic{}
+	for _, l := range links {
+		session := l.Epic.SessionID
+		if l.Hub == "" || l.Hub.Dir() != d.Hub || slices.ContainsFunc(out, func(x DeskEpic) bool { return x.SessionID == session }) {
+			continue
+		}
+		if owner, err := e.ownerOf(l.Hub, session); err != nil {
+			return nil, err
+		} else if owner.Desk != d {
+			continue
+		}
+		if st, err := e.epicStateOf(session); err != nil {
+			return nil, err
+		} else if st != epicOpen {
+			continue
+		}
+		lc, _, err := e.Store.EpicLifecycle(session)
+		if err != nil {
+			return nil, err
+		}
+		waits, err := e.epicWaits(l.Hub, session)
+		if err != nil {
+			return nil, err
+		}
+		x := DeskEpic{SessionID: session, Name: lc.Name, LifecycleState: lc.State, Waits: takeWaits(waits)}
+		for _, w := range waits {
+			x.what = append(x.what, entryWhat(w))
+		}
+		out = append(out, x)
+	}
+	slices.SortStableFunc(out, func(a, b DeskEpic) int {
+		return cmp.Or(cmp.Compare(min(len(b.Waits), 1), min(len(a.Waits), 1)), cmp.Compare(a.Name, b.Name))
+	})
+	return out, nil
 }
 
 // DeskSeat is a desk as a command's result names it: its folder, which an
@@ -177,6 +360,11 @@ type DeskView struct {
 	DeskSeat
 	// Page is the page of the folder, which corex does not read.
 	Page string `json:"page"`
+	// Missing says the folder is gone while open Epics still belong to the
+	// desk.
+	Missing bool `json:"missing,omitempty"`
+	// Epics are the desk's open Epics.
+	Epics []DeskEpic `json:"epics"`
 }
 
 // seatOf is d with whoever holds it now. One whose pane or process is gone
@@ -196,8 +384,22 @@ func (e Env) seatOf(ctx context.Context, d core.Desk) (DeskSeat, error) {
 	return seat, nil
 }
 
-// ListDesks lists the desks of the Operator's Hub.
-func (e Env) ListDesks(ctx context.Context, getenv func(string) string, hub string) ([]DeskView, error) {
+// seatNamed is the seat of the desk name of hub for an Epic's result, nil for
+// no desk or one that cannot be read, which is reported.
+func (e Env) seatNamed(ctx context.Context, d core.Desk) *DeskSeat {
+	if d.IsZero() {
+		return nil
+	}
+	seat, err := e.seatOf(ctx, d)
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "who holds the desk %s: %v\n", d.Name, err)
+	}
+	return &seat
+}
+
+// ListDesks lists the desks of the Operator's Hub: each that has a folder,
+// and each an open Epic still belongs to. name, when given, picks one.
+func (e Env) ListDesks(ctx context.Context, getenv func(string) string, hub, name string) ([]DeskView, error) {
 	op, err := e.ResolveOperator(getenv)
 	if err != nil {
 		return nil, err
@@ -214,13 +416,40 @@ func (e Env) ListDesks(ctx context.Context, getenv func(string) string, hub stri
 	if err != nil {
 		return nil, err
 	}
+	folders := len(desks)
+	links, err := e.Store.Links()
+	if err != nil {
+		return nil, err
+	}
+	for _, l := range links {
+		if l.Hub == "" || l.Hub.Dir() != scope.hubDir {
+			continue
+		}
+		if o := e.linkOwner(l); !o.Desk.IsZero() && !slices.Contains(desks, o.Desk) {
+			desks = append(desks, o.Desk)
+		}
+	}
 	out := []DeskView{}
-	for _, d := range desks {
+	for i, d := range desks {
+		if name != "" && d.Name != name {
+			continue
+		}
+		epics, err := e.deskEpics(d)
+		if err != nil {
+			return nil, err
+		}
+		if i >= folders && len(epics) == 0 {
+			continue
+		}
 		seat, err := e.seatOf(ctx, d)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, DeskView{DeskSeat: seat, Page: d.Page()})
+		out = append(out, DeskView{DeskSeat: seat, Page: d.Page(), Missing: i >= folders, Epics: epics})
+	}
+	if name != "" && len(out) == 0 {
+		return nil, fault.New(fault.NotFound, "the Hub %s has no desk %q: a desk is a folder directly under %s", scope.hubDir, name, core.DesksDir(scope.hubDir)).
+			With("kind", "desk").WithNext("corex desk list")
 	}
 	return out, nil
 }

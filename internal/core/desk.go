@@ -47,21 +47,38 @@ const deskSeparator = " · "
 // handle, so a row of tabs reads by what each is for.
 func DeskTabLabel(d Desk, paneLabel string) string { return Task(d.Name) + deskSeparator + paneLabel }
 
-// HolderNotice is what the holder of d is told at every start.
-func HolderNotice(d Desk) string {
-	return fmt.Sprintf("Desk: you hold the desk `%s` of the Hub %s, and nobody else does while you run. "+
+// deskEpicsShown is how many of a desk's open Epics its holder's start notice
+// lists.
+const deskEpicsShown = 12
+
+// HolderNotice is what the holder of d is told at every start; epics is a
+// line for each open Epic of the desk, with what waits on it.
+func HolderNotice(d Desk, epics []string) string {
+	s := fmt.Sprintf("Desk: you hold the desk `%s` of the Hub %s, and nobody else does while you run. "+
 		"The page of its folder is %s: read it before you start. "+
+		"Every Epic you open belongs to this desk, and its reports ring you. "+
 		"`corex desk list` names the other desks.", d.Name, d.Hub, d.Page())
+	if len(epics) == 0 {
+		return s + "\nThe desk has no open Epic."
+	}
+	s += fmt.Sprintf("\nThe desk's open Epics (%d), each with the inbox entries nothing has answered (read one with `corex hub inbox --since <its number - 1> --limit 1`):", len(epics))
+	for i, x := range epics {
+		if i == deskEpicsShown {
+			return s + fmt.Sprintf("\n- %d more: `corex desk list --desk %s`", len(epics)-i, shellWord(d.Name))
+		}
+		s += "\n- " + x
+	}
+	return s
 }
 
 // BystanderNotice is what an agent of d is told at a start while holder holds
 // it; "" as holder is nobody: d is a desk of another Hub than its session's.
 func BystanderNotice(d Desk, holder Handle) string {
 	if holder == "" {
-		return fmt.Sprintf("Desk: your desk is `%s` of the Hub %s, and this Rex session is not of that Hub, so you do not hold it. "+
+		return fmt.Sprintf("Desk: your desk is `%s` of the Hub %s, and this Rex session is not of that Hub, so you do not hold it: nothing of the desk rings you, and you open and take over no Epic. "+
 			"You get it at your next start in a session of that Hub, once nobody holds it.", d.Name, d.Hub)
 	}
-	return fmt.Sprintf("Desk: %s holds the desk `%s` of the Hub %s, so you do not. Tell the user so. "+
+	return fmt.Sprintf("Desk: %s holds the desk `%s` of the Hub %s, so you do not: nothing of the desk rings you, and you open and take over no Epic. Tell the user so. "+
 		"What belongs to the desk goes to %s: `corex mail send --to %s --subject \"…\" --body \"…\"`. "+
 		"You get the desk at your next start after %s left.", holder, d.Name, d.Hub, holder, holder, holder)
 }

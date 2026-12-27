@@ -6,13 +6,16 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/store"
 )
 
 // A Hub inbox entry nobody can hear is shown on the user's desktop, once
 // (carryRing). The notice names the Epic, what waits, why nobody heard it, and
-// that any agent of the Hub can take the Epic over (TakeEpic); the report itself stays in the inbox. An event of no Epic (hub notify's)
-// is shown by its ref and the hint its program gave.
+// what the user can do: open an agent at the desk the Epic belongs to, in its
+// folder, or, for an Epic of no desk, have any agent of the Hub take it over
+// (TakeEpic). The report itself stays in the inbox. An event of no Epic (hub
+// notify's) is shown by its ref and the hint its program gave.
 
 // noticeWhy is why an entry is shown on the desktop.
 type noticeWhy int
@@ -57,6 +60,17 @@ func (e Env) entryNotice(x store.HubInboxEntry, why noticeWhy) (title, text stri
 	if lc, ok, err := e.Store.EpicLifecycle(x.Epic); err == nil && ok && lc.Name != "" {
 		name = oneLine(lc.Name, notifySummaryMax)
 	}
+	owner, err := e.ownerOf(x.HubKey, x.Epic)
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "%v\n", err)
+	}
+	if d := owner.Desk; !d.IsZero() && why != noticeClosed {
+		reason := "Nobody is at the desk " + d.Name + "."
+		if why == noticeUnresolved {
+			reason = "The agent at the desk " + d.Name + " may not have been told."
+		}
+		return "corex: " + d.Name + " · " + name, fmt.Sprintf("%s waits %s. %s Its folder is %s.", entryWhat(x), where, reason, d.Folder())
+	}
 	var reason string
 	switch why {
 	case noticeNoOwner:
@@ -70,6 +84,20 @@ func (e Env) entryNotice(x store.HubInboxEntry, why noticeWhy) (title, text stri
 		reason += " Any agent in that directory can take it over."
 	}
 	return "corex: " + name, fmt.Sprintf("%s waits %s. %s", entryWhat(x), where, reason)
+}
+
+// noticeOpened tells the user's desktop, once, that an agent or the user
+// opened the Epic name for the desk d, or for none: nobody confirmed it, so
+// this is where the user sees it.
+func (e Env) noticeOpened(ctx context.Context, name string, by core.Handle, d core.Desk) {
+	text := "The Epic was opened"
+	if by != "" {
+		text += " by " + string(by)
+	}
+	if !d.IsZero() {
+		text += " for the desk " + d.Name
+	}
+	e.desktop(ctx, "corex: "+oneLine(name, notifySummaryMax), text+".")
 }
 
 // entryWhat names x's event in a few words.

@@ -20,16 +20,18 @@ import (
 )
 
 // The Hub's ring: each entry of a Hub's inbox the bell rings for (rings) is
-// heard once, by the live personal agent that owns its Epic, or else waits
-// for one, shown once on the user's desktop. Its record is the Hub's ring
+// heard once, by the live personal agent that owns its Epic or holds the desk
+// that does, or else waits for one, shown once on the user's desktop. Its record is the Hub's ring
 // store (store.HubRing). carryRing takes an entry as far as it goes:
 //
 //  1. Heard? A ring its target read, or holds unread while it still runs
 //     the lease it was rung under, needs nothing more.
-//  2. Choose: the Epic's owner (epicOwner), read again right before each
-//     post, a retry included, while it is live and placed in a session of
-//     the entry's exact HubKey and Rex shows its block (liveOwner). No other
-//     agent is ever chosen, whoever the user spoke to last.
+//  2. Choose: who hears for the Epic's owner (ownerOf, hearer): the agent
+//     it names, or the holder of the desk it names. Read again right before
+//     each post, a retry included, while that agent is live and placed in a
+//     session of the entry's exact HubKey and Rex shows its block
+//     (liveOwner). No other agent is ever chosen, whoever the user spoke to
+//     last.
 //  3. Attempt: the pinned target and the post's provenance token, written
 //     after the provenance is pended and before amq runs (preparePost,
 //     sendPending); a failed write posts nothing.
@@ -232,8 +234,16 @@ func (e Env) carryRing(ctx context.Context, x store.HubInboxEntry, r store.HubRi
 				errors.Join(fmt.Errorf("the ring of inbox entry %d to %s is unresolved: %w, so it is not sent again (the entry stays in the Hub's inbox)", x.Seq, s.Target.Handle, why), err)
 		}
 		if atOwner && s.MessageID != "" {
-			// The owner is back where its copy waits for it.
-			return ringOutcome{Status: ringDelivered, To: owner.Handle, MessageID: s.MessageID}, nil
+			// The owner is back where its copy waits for it, unless the
+			// gateway took that copy from it: it came back once before, to a
+			// desk another held.
+			gone, err := e.quarantinedFrom(s)
+			if err != nil {
+				return waiting, err
+			}
+			if !gone {
+				return ringOutcome{Status: ringDelivered, To: owner.Handle, MessageID: s.MessageID}, nil
+			}
 		}
 	}
 	if live {
@@ -257,14 +267,17 @@ func (e Env) leftUnread(s store.RingSend, hub core.HubKey) (bool, error) {
 	if !errors.Is(err, fs.ErrNotExist) {
 		return false, fmt.Errorf("whether %s read %s: %w", s.Target.Handle, s.MessageID, err)
 	}
-	_, err = os.Stat(e.Store.QuarantinedMessagePath(s.Target.Handle, s.MessageID))
-	if err == nil {
-		return true, nil
-	}
-	if !errors.Is(err, fs.ErrNotExist) {
+	return e.quarantinedFrom(s)
+}
+
+// quarantinedFrom reports whether the gateway took s's message from its
+// target unread.
+func (e Env) quarantinedFrom(s store.RingSend) (bool, error) {
+	_, err := os.Stat(e.Store.QuarantinedMessagePath(s.Target.Handle, s.MessageID))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return false, fmt.Errorf("whether %s was shown %s: %w", s.Target.Handle, s.MessageID, err)
 	}
-	return false, nil
+	return err == nil, nil
 }
 
 // sendRing posts x's ring to target, journalling it first (steps 2 and 3).
@@ -354,10 +367,10 @@ func ringPin(a agent) store.RingTarget {
 }
 
 // pinnedLive is t's agent while it still runs the lease t pinned, in a
-// session of hub.
+// session of hub, and is not off its desk.
 func (e Env) pinnedLive(t store.RingTarget, hub core.HubKey) (agent, bool) {
 	a, ok, err := e.agentOf(t.Handle)
-	if err != nil || !ok || !a.Live() || a.lease.Epoch != t.Epoch || a.Server != t.Server || a.SessionID != t.SessionID || a.Role != core.PersonalRole {
+	if err != nil || !ok || !a.Live() || a.lease.Epoch != t.Epoch || a.Server != t.Server || a.SessionID != t.SessionID || a.Role != core.PersonalRole || a.offDesk() {
 		return agent{}, false
 	}
 	if h, err := e.hubOfSession(a.SessionID); err != nil || h != hub {
@@ -366,11 +379,8 @@ func (e Env) pinnedLive(t store.RingTarget, hub core.HubKey) (agent, bool) {
 	return a, true
 }
 
-// liveOwner is the personal agent that owns the Epic session (epicOwner)
-// while it can be rung: live and placed in a session whose policy is hub
-// exactly (never a directory it works in), on hub's server, in a block Rex
-// still shows, and the agent the record named: one that took the handle
-// afresh after the record was made is another.
+// liveOwner is who hears for the owner of the Epic session (hearer) while it
+// can be rung: in a block Rex still shows.
 func (e Env) liveOwner(ctx context.Context, hub core.HubKey, session string) (agent, bool, error) {
 	a, live, err := e.ownerOnRecord(hub, session)
 	return a, live && e.reachable(ctx, a), err
@@ -378,22 +388,42 @@ func (e Env) liveOwner(ctx context.Context, hub core.HubKey, session string) (ag
 
 // ownerOnRecord is liveOwner by the records alone, whatever Rex shows.
 func (e Env) ownerOnRecord(hub core.HubKey, session string) (agent, bool, error) {
-	owner, since, err := e.epicOwner(hub, session)
-	if err != nil || owner == "" {
+	owner, err := e.ownerOf(hub, session)
+	if err != nil {
 		return agent{}, false, err
 	}
-	a, ok, err := e.agentOf(owner)
+	a, live, err := e.hearer(hub, owner)
 	if err != nil {
 		return agent{}, false, fmt.Errorf("the owner of %s: %w", session, err)
 	}
-	if !ok || !a.Live() || a.Role != core.PersonalRole || !placed(a) || a.Server != hub.Server() || !since.IsZero() && a.FirstAdoptedAt.After(since) {
+	return a, live, nil
+}
+
+// hearer is the personal agent that hears what reaches owner in hub, by the
+// records: the holder of the desk it is, or the agent it names, which one
+// that took the handle afresh after the record was made is not. It is live,
+// and placed in a session whose policy is hub exactly (never a directory it
+// works in), on hub's server.
+func (e Env) hearer(hub core.HubKey, owner epicOwner) (a agent, live bool, err error) {
+	if owner.none() {
+		return agent{}, false, nil
+	}
+	if !owner.Desk.IsZero() {
+		recs, err := e.agents()
+		if err != nil {
+			return agent{}, false, err
+		}
+		a, live = deskHolder(recs, owner.Desk)
+	} else if a, live, err = e.agentOf(owner.Handle); err != nil {
+		return agent{}, false, err
+	} else if !owner.Since.IsZero() && a.FirstAdoptedAt.After(owner.Since) || a.offDesk() {
+		return agent{}, false, nil
+	}
+	if !live || !a.Live() || a.Role != core.PersonalRole || !placed(a) || a.Server != hub.Server() {
 		return agent{}, false, nil
 	}
 	h, err := e.hubOfSession(a.SessionID)
-	if err != nil {
-		return agent{}, false, fmt.Errorf("the owner of %s: %w", session, err)
-	}
-	return a, h == hub, nil
+	return a, err == nil && h == hub, err
 }
 
 // reachable reports whether Rex still shows r's block; one it cannot show
