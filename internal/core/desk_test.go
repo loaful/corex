@@ -9,7 +9,7 @@ import (
 // A holder's notice says everything in full while it fits, then names in
 // short what does not, and only past that counts what it leaves out, first.
 func TestAHoldersNoticeNamesAllItCan(t *testing.T) {
-	d := Desk{Hub: "/h", Name: "alpha"}
+	d, room := Desk{Hub: "/h", Name: "alpha"}, 5000
 	items := func(n int) (out []DeskItem) {
 		for i := range n {
 			id := fmt.Sprintf("<%03d>", i)
@@ -21,9 +21,9 @@ func TestAHoldersNoticeNamesAllItCan(t *testing.T) {
 		n                 int
 		allFull, complete bool
 	}{{0, true, true}, {5, true, true}, {40, false, true}, {200, false, false}} {
-		s := HolderNotice(d, items(c.n))
-		if l := ContextLen(s); l > deskNoticeMax {
-			t.Errorf("%d: %d long", c.n, l)
+		s, all := HeldDesk{Desk: d, Epics: items(c.n)}.within(room)
+		if l := ContextLen(s); l > room || all != c.complete {
+			t.Errorf("%d: %d long, all %v", c.n, l, all)
 		}
 		named, full := strings.Count(s, "\n- <"), strings.Count(s, "full full")/39
 		if (named == c.n) != c.complete || (strings.Count(s, "ssss") == 0) != c.allFull || c.n == 40 && full == 0 {
@@ -32,6 +32,31 @@ func TestAHoldersNoticeNamesAllItCan(t *testing.T) {
 		left := fmt.Sprintf(" %d of what waits here is not in this notice: run `corex desk list --desk 'alpha'` before", c.n-named)
 		if strings.Contains(s, "is not in this notice") == c.complete || !c.complete && !strings.Contains(strings.Split(s, "\n")[0], strings.ReplaceAll(left, "'", "")) && !strings.Contains(strings.Split(s, "\n")[0], left) {
 			t.Errorf("%d: what it leaves out:\n%s", c.n, strings.Split(s, "\n")[0])
+		}
+	}
+}
+
+// The desk takes the room the rest of a start notice leaves: a prompt stays
+// inline beside what waits in short, then gives way, and the desk leaves
+// something out only when nothing else is left to give.
+func TestAHeldDeskTakesTheRoomThereIs(t *testing.T) {
+	brief := Briefing{Role: "personal", RolePrompt: strings.Repeat("r", 3000)}
+	for _, c := range []struct {
+		n           int
+		prompt, all bool
+	}{{0, true, true}, {40, true, true}, {90, false, true}, {150, false, false}} {
+		var items []DeskItem
+		for i := range c.n {
+			id := fmt.Sprintf("<%03d>", i)
+			items = append(items, DeskItem{Full: id + strings.Repeat("f", 300), Short: id + strings.Repeat("s", 60)})
+		}
+		p := StartParts{Head: strings.Repeat("h", 900), Briefing: brief, Held: &HeldDesk{Desk: Desk{Hub: "/h", Name: "alpha"}, Epics: items}, Tail: "TAIL"}
+		s := StartNotice(p)
+		if l := ContextLen(s); l > StartBudget || !c.all && l < StartBudget-100 {
+			t.Errorf("%d: %d long, budget %d", c.n, l, StartBudget)
+		}
+		if named := strings.Count(s, "\n- <"); (named == c.n) != c.all || strings.Contains(s, "rrr") != c.prompt || !strings.HasSuffix(s, "TAIL") {
+			t.Errorf("%d: %d named, the prompt inline %v", c.n, named, strings.Contains(s, "rrr"))
 		}
 	}
 }

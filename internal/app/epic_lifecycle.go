@@ -177,20 +177,30 @@ func (e Env) lockedAdvanceEpic(ctx context.Context, seed store.EpicLifecycle, st
 	return e.advanceEpic(seed, state, op)
 }
 
-// startEpic records the lifecycle of the Epic seed names when none is, from
-// seed; first reports that this call did. Of two at once one is first.
-func (e Env) startEpic(ctx context.Context, seed store.EpicLifecycle, op *store.EpicOpRecord) (lc store.EpicLifecycle, first bool, err error) {
+// startEpic records the lifecycle of the Epic seed names, which by opened as o,
+// when none is, and tells the desktop of it first: a run that ended before the
+// notice leaves no record, so its retry shows it, and one that ends between the
+// two shows it again (as showEntry does). A client program's user opened the
+// Epic there, and needs no telling. The caller holds LockEpicLifecycle, so of
+// two at once one shows it.
+func (e Env) startEpic(ctx context.Context, o opener, seed store.EpicLifecycle, by core.Handle, op *store.EpicOpRecord) (store.EpicLifecycle, error) {
+	if lc, ok, err := e.Store.EpicLifecycle(seed.SessionID); err != nil || ok {
+		return lc, err
+	}
+	if o.openedBy == "" {
+		e.noticeOpened(ctx, seed.Name, by, o.desk)
+	}
+	return e.advanceEpic(seed, store.EpicPartialStart, op)
+}
+
+// lockedStartEpic is startEpic under LockEpicLifecycle.
+func (e Env) lockedStartEpic(ctx context.Context, o opener, seed store.EpicLifecycle, by core.Handle, op *store.EpicOpRecord) (store.EpicLifecycle, error) {
 	unlock, err := e.Store.LockEpicLifecycle(ctx)
 	if err != nil {
-		return lc, false, err
+		return store.EpicLifecycle{}, err
 	}
 	defer unlock()
-	lc, ok, err := e.Store.EpicLifecycle(seed.SessionID)
-	if err != nil || ok {
-		return lc, false, err
-	}
-	lc, err = e.advanceEpic(seed, store.EpicPartialStart, op)
-	return lc, err == nil, err
+	return e.startEpic(ctx, o, seed, by, op)
 }
 
 func fill[T comparable](dst *T, v T) {
@@ -227,12 +237,8 @@ func (e Env) reconcileOpen(ctx context.Context, o opener, op store.EpicOpRecord,
 		// The first run died before it recorded the Epic: whose it is comes
 		// first, as in that run, so a link by whoever retries owns nothing;
 		// and the desktop, which has not heard of the Epic either.
-		var first bool
-		if lc, first, err = e.startEpic(ctx, seed, &op); err != nil {
+		if lc, err = e.lockedStartEpic(ctx, o, seed, e.openedBy(op), &op); err != nil {
 			return res, fmt.Errorf("record the lifecycle: %w", err)
-		}
-		if first && o.openedBy == "" {
-			e.noticeOpened(ctx, seed.Name, e.openedBy(op), o.desk)
 		}
 	}
 	res.LifecycleState = lc.State

@@ -689,7 +689,7 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 	seed := o.lifecycle(session, name, physical, crewName, r.OpID)
 	if rec != nil {
 		rec.SessionID, rec.LeadBlock, rec.PriorSessions = session, blocks[0], nil
-		lc, err := e.advanceEpic(seed, store.EpicPartialStart, rec)
+		lc, err := e.startEpic(ctx, o, seed, op.By(), rec)
 		release()
 		release = func() {}
 		if err != nil {
@@ -698,16 +698,10 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 			return res, fmt.Errorf("the Epic session %s started, but recording it under --op-id %q failed (retry with the same op id to carry on with it): %w", session, r.OpID, err)
 		}
 		res.LifecycleState = lc.State
-	} else if lc, err := e.lockedAdvanceEpic(ctx, seed, store.EpicPartialStart, nil); err != nil {
+	} else if lc, err := e.lockedStartEpic(ctx, o, seed, op.By(), nil); err != nil {
 		errs = append(errs, fmt.Errorf("record the lifecycle: %w", err))
 	} else {
 		res.LifecycleState = lc.State
-	}
-	if o.openedBy == "" {
-		// Whichever run records the Epic first tells the desktop, right then:
-		// a retry of a run that ended before does it (reconcileOpen). A client
-		// program's user opened it there, and needs no telling.
-		e.noticeOpened(ctx, name, op.By(), o.desk)
 	}
 	// Linked before the lead is adopted, so the Operator can write to it the
 	// moment it is.

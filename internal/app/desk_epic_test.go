@@ -603,6 +603,15 @@ func TestAnOpenedEpicInterruptedBeforeItsNoticeShowsOne(t *testing.T) {
 	if len(*w.shown) != 0 {
 		t.Fatalf("shown before the retry: %q", *w.shown)
 	}
+	// Nothing records the Epic until the desktop was told: a run that ends in
+	// between leaves the notice to its retry.
+	show := w.e.Notify
+	recorded := false
+	w.e.Notify = func(title, text string) error {
+		_, ok, err := w.e.Store.EpicLifecycle(session)
+		recorded = recorded || ok || err != nil
+		return show(title, text)
+	}
 	root := w.at(t, "block:c")
 	var wg sync.WaitGroup
 	var got [2]EpicResult
@@ -621,6 +630,21 @@ func TestAnOpenedEpicInterruptedBeforeItsNoticeShowsOne(t *testing.T) {
 	if got := *w.shown; len(got) != 1 || !strings.Contains(got[0], "by "+string(holder.Handle)+" for the desk alpha") {
 		t.Errorf("shown %q, want one notice", got)
 	}
+	if recorded {
+		t.Error("the Epic was recorded before its notice")
+	}
+	// The same of a first run that nothing interrupts.
+	w.e.Notify = func(title, text string) error {
+		w.term.mu.Lock()
+		session = fmt.Sprintf("session:epic-%d", len(w.term.sessions_))
+		w.term.mu.Unlock()
+		_, ok, err := w.e.Store.EpicLifecycle(session)
+		recorded = recorded || ok || err != nil
+		return show(title, text)
+	}
+	if res := w.open(t, w.at(t, "block:a"), EpicRequest{Name: "logout", OpID: "op-2"}); res.SessionID != session || recorded || len(*w.shown) != 2 {
+		t.Errorf("a run of its own: %s, recorded before its notice %v, shown %q", res.SessionID, recorded, *w.shown)
+	}
 }
 
 // A holder's start notice names every open Epic of the desk and every entry
@@ -628,7 +652,7 @@ func TestAnOpenedEpicInterruptedBeforeItsNoticeShowsOne(t *testing.T) {
 func TestAHoldersStartNamesEverythingThatWaits(t *testing.T) {
 	w := newDeskEpics(t)
 	openAt(t, w.e, w.term, "block:a", "s1", deskFolder(w.hub, "alpha"))
-	const epics, entries = 24, 8
+	const epics, entries = 80, 8
 	var sessions []string
 	for i := range epics {
 		session := fmt.Sprintf("session:01a2b8c1-f0a9-747a-bc8a-0000000000%02d", i)

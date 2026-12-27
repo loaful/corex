@@ -447,7 +447,7 @@ func TestADeskFreedSinceTheAdoptionIsToldFree(t *testing.T) {
 	if err := e.refuseOffDesk(second, "opens no Epic"); err == nil || !strings.Contains(err.Error(), "next start") {
 		t.Errorf("at a free desk it is refused with %v", err)
 	}
-	notice := e.deskNotice(second)
+	notice, _ := e.deskNotice(second)
 	if !strings.Contains(notice, "nobody holds the desk `alpha`") || !strings.Contains(notice, "at your next start") || strings.Contains(notice, "not of that Hub") {
 		t.Errorf("the notice of a desk freed meanwhile:\n%s", notice)
 	}
