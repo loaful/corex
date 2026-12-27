@@ -203,7 +203,8 @@ func TestWakeRetireAsksAgainWhileTheWakerWritesItsState(t *testing.T) {
 
 // A check that fails while a waker saves its target anew, with the same
 // content too, is made again; one that fails beside a target left alone is
-// the answer at once, and so is the last of checks that all fail.
+// the answer at once, and so is the last of checks that all fail. The failure
+// told is amq's, also when the target cannot be read afterwards.
 func TestWakeCheckLooksAgainWhenItFailedBesideANewTarget(t *testing.T) {
 	const crash = "echo 'panic: runtime error' >&2; exit 2"
 	for name, c := range map[string]struct {
@@ -215,6 +216,7 @@ func TestWakeCheckLooksAgainWhenItFailedBesideANewTarget(t *testing.T) {
 		"removed":         {"if [ ! -e SEEN ]; then : > SEEN; rm TARGET; " + crash + "; fi\necho '" + checkMissing + "'", false, 2},
 		"left alone":      {crash, true, 1},
 		"replaced always": {"cp TARGET TARGET.new; mv TARGET.new TARGET; " + crash, true, wakeCheckTries},
+		"unreadable":      {"rm TARGET; mkdir TARGET; " + crash, true, 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
@@ -227,8 +229,12 @@ func TestWakeCheckLooksAgainWhenItFailedBesideANewTarget(t *testing.T) {
 			}
 			body := strings.NewReplacer("TARGET", "'"+target+"'", "SEEN", "'"+filepath.Join(root, "seen")+"'").Replace(c.body)
 			bin, calls := stubAmq(t, body)
-			if _, err := WakeCheck(shortly(t), bin, root, "bob"); (err != nil) != c.fails || len(calls()) != c.calls {
+			_, err := WakeCheck(shortly(t), bin, root, "bob")
+			if (err != nil) != c.fails || len(calls()) != c.calls {
 				t.Errorf("%v after %d checks, want failure %v after %d", err, len(calls()), c.fails, c.calls)
+			}
+			if err != nil && !strings.Contains(err.Error(), "panic") {
+				t.Errorf("amq's own failure is lost: %v", err)
 			}
 		})
 	}
