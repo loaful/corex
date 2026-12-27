@@ -202,6 +202,9 @@ func TestALookOutOfBudgetStopsAndIsLoggedOnce(t *testing.T) {
 	if p := lines[0].Phases; p["watchdog"] < 100 || p["total"] < p["watchdog"] || p["programs"] >= p["watchdog"] {
 		t.Fatalf("the phases do not show the stall in the watchdog: %v", p)
 	}
+	if ms, ok := lines[0].Phases["rest"]; ok {
+		t.Fatalf("a phase the look did not reach took %d ms", ms)
+	}
 	if n := term.asked.Load(); n != 1 {
 		t.Fatalf("a stalled Rex was asked %d times, want once", n)
 	}
