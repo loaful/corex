@@ -457,3 +457,17 @@ func TestLocalPromptsAreReadOnlyAsSpeltAndNeverBlock(t *testing.T) {
 		t.Errorf("IgnoredFor(tester): %+v %v", ig, err)
 	}
 }
+
+// A defect next to the task is fixed on the spot when it is small: the
+// implementer is told so, and the reviewer does not flag it as unasked for.
+func TestTheRolesAgreeOnASmallFixNextToTheTask(t *testing.T) {
+	l := Load("")
+	for role, want := range map[string]string{
+		"implementer": "Fix a trivial defect nearby in its own change",
+		"reviewer":    "but not a small checked fix in its own commit",
+	} {
+		if p, ok, err := l.Role("", role); err != nil || !ok || !strings.Contains(p.Text, want) {
+			t.Errorf("the %s's prompt does not say %q (%v)", role, want, err)
+		}
+	}
+}
