@@ -97,6 +97,7 @@ Green jobs of all jobs, and the seconds the green ones took. Between two runs th
 
 | Run | `make check` | `static` | `contract` | `gate-app` | `gate-packages` | `gate-race` |
 | --- | --- | --- | --- | --- | --- | --- |
+| 52100225461 | 3/3, 177 to 228 | 2/2, 23 to 29 | 2/2, 18 to 23 | 1/2, 166 | 2/2, 51 to 63 | 2/2, 179 to 241 |
 | 52100972327 | 3/3, 148 to 178 | 3/3, 30 to 36 | 3/3, 18 to 22 | 3/3, 153 to 205 | 3/3, 53 to 64 | 3/3, 231 to 238 |
 | 52103106276 | 3/3, 154 to 195 | 3/3, 37 to 42 | 3/3, 24 to 26 | 3/3, 140 to 267 | 3/3, 51 to 66 | 3/3, 191 to 245 |
 | 52103470396 | 3/3, 154 to 185 | 3/3, 31 to 32 | 3/3, 25 to 27 | 2/3, 162 to 215 | 3/3, 54 to 70 | 3/3, 198 to 239 |
@@ -105,7 +106,7 @@ Green jobs of all jobs, and the seconds the green ones took. Between two runs th
 | 52107563540 | 4/5, 146 to 184 | 5/5, 32 to 40 | 5/5, 24 to 29 | 5/5, 140 to 188 | 5/5, 50 to 67 | 5/5, 188 to 248 |
 | 52109849299 | 5/5, 154 to 201 | 5/5, 32 to 36 | 5/5, 23 to 45 | 5/5, 185 to 223 | 5/5, 52 to 67 | 5/5, 186 to 248 |
 
-Two earlier runs, 52099002488 and 52100225461, were red while the parts were still being set up.
+The first run, 52099002488, had one job of each part. `make check` was green three times; `gate-app`, `gate-packages` and `gate-race` were red. On Linux amq answers a retire in a way that corex took for a failure (#121), amq crashed once (#122), and one test wanted Codex installed.
 
 No time limit of a test was raised. The cause of each unsteady test, on GitHub or on a Mac, was found and fixed:
 
