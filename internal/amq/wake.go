@@ -184,8 +184,8 @@ type savedTarget struct {
 	info os.FileInfo
 }
 
-// same reports whether a and b are one writing of the file, and not two of the
-// same content.
+// same reports whether a and b are the same file, unwritten since: amq saves a
+// target as a new file in the old one's place, also when the content is equal.
 func (a savedTarget) same(b savedTarget) bool {
 	if a.info == nil || b.info == nil {
 		return a.info == b.info
@@ -227,11 +227,11 @@ func WakeCheck(ctx context.Context, amqBin, root, handle string) (WakeState, err
 		}
 		st, failed := wakeCheckOnce(ctx, amqBin, root, handle)
 		after, err := savedWakeTarget(root, handle)
+		if failed != nil && (err != nil || before.same(after) || attempt == wakeCheckTries) {
+			return WakeState{}, failed
+		}
 		if err != nil {
 			return WakeState{}, err
-		}
-		if failed != nil && (before.same(after) || attempt == wakeCheckTries) {
-			return WakeState{}, failed
 		}
 		replaced := !bytes.Equal(before.raw, after.raw)
 		changing := failed != nil || st.Status == "unverified" && !st.Live
