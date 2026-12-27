@@ -2563,7 +2563,7 @@ It is two facts, each written in one place:
 | Fact | Where | Decided |
 |---|---|---|
 | which desk an agent has | `desk` (`hub`, `name`) of its identity | once, when its handle is made: a personal agent whose directory is a desk's folder |
-| who holds a desk | `holds_desk` of a lease | at each adoption, as the lease is committed; over when the lease ends |
+| who holds a desk | `holds_desk` of a lease | at each adoption, as the lease is committed; over when the lease ends, or moves to a session that is not of the desk's Hub |
 
 So a moved directory, a repeated hook, a compaction, or a resume elsewhere never
 changes an agent's desk, and a holder that left or died leaves nothing to clear.
@@ -2576,15 +2576,20 @@ the pane this agent takes or is proven gone (`sitDown`). Proven means what it
 means for admission: the probe asked Rex and the kernel before the lock
 (`ghostReason`), and the commit finds the same lease still there
 (`sameGhost`); the dead holder's lease is then released as collection would. A
-holder nobody could judge counts as alive. Two agents that sit down at once
+holder nobody could judge counts as alive, one Rex does not answer for within a
+second (`deskProbeFor`) included: the agent that asks is starting, and its hook
+has little time. Two agents that sit down at once
 commit one after the other under the lifecycle lock, so the second finds the
 first, and I5 refuses a second holder whatever decided it. An agent holds its
-desk only in a Rex session of the desk's Hub.
+desk only in a Rex session of the desk's Hub: a tab moved out of those while its
+agent runs ends the hold as the move is recorded (`Store.Moved`), and moved back,
+the agent has the desk again from its next adoption, if it is free.
 
 An agent that finds its desk held keeps the desk in its identity and does not
 hold it. Its start notice names the holder, and it gets the desk at its next
 adoption after the holder is gone, never by a repeated hook while the holder
-lives. A holder's start notice, at every start, names the desk and the folder's
+lives. Where the holder left between that adoption and the notice, the notice
+says the desk is free. A holder's start notice, at every start, names the desk and the folder's
 page (`CLAUDE.md`), which corex does not read. The tab of a holder shows the
 desk before the pane label (Tab labels).
 

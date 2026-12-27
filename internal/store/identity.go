@@ -199,7 +199,8 @@ type Lease struct {
 	// later hook finishes it.
 	Adopting bool `json:"adopting,omitempty"`
 	// HoldsDesk is set when the agent holds its identity's Desk: decided when
-	// the lease is committed, and over when the lease ends (I5).
+	// the lease is committed, and over when the lease ends or moves to a
+	// session of another Hub or of none (Moved, I5).
 	HoldsDesk bool `json:"holds_desk,omitempty"`
 	// TranscriptPath is the transcript file the harness reported when the
 	// lease was taken, for a harness whose session directory the adapter
@@ -498,7 +499,9 @@ func (s Store) FinishDeparture(h core.Handle) error {
 
 // Moved records that the block h runs in, or last ran in when it is not
 // running, is now in window of session (on the same server): its fence
-// follows, a new generation when the session is another.
+// follows, a new generation when the session is another. A desk is held in a
+// session of its own Hub only: a move out of those ends the hold, and the
+// next adoption there decides it again.
 func (s Store) Moved(h core.Handle, session, window string, at time.Time) error {
 	id, ok, err := s.IdentityOf(h)
 	if err != nil {
@@ -510,6 +513,13 @@ func (s Store) Moved(h core.Handle, session, window string, at time.Time) error 
 	l, live, err := s.LeaseOf(h)
 	if err != nil {
 		return err
+	}
+	if live && l.HoldsDesk {
+		p, _, err := s.SessionPolicy(session)
+		if err != nil {
+			return err
+		}
+		l.HoldsDesk = p.Hub() && p.HubKey.Dir() == id.Desk.Hub
 	}
 	place := func(p *Place) {
 		id.Fence = id.Fence.moved(p.Server, session, at)

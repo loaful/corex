@@ -71,14 +71,26 @@ func HolderNotice(d Desk, epics []string) string {
 	return s
 }
 
-// BystanderNotice is what an agent of d is told at a start while holder holds
-// it; "" as holder is nobody: d is a desk of another Hub than its session's.
-func BystanderNotice(d Desk, holder Handle) string {
-	if holder == "" {
-		return fmt.Sprintf("Desk: your desk is `%s` of the Hub %s, and this Rex session is not of that Hub, so you do not hold it: nothing of the desk rings you, and you open and take over no Epic. "+
-			"You get it at your next start in a session of that Hub, once nobody holds it.", d.Name, d.Hub)
+// offDesk is what every agent that has a desk and does not hold it is told of
+// what that means.
+const offDesk = "nothing of the desk rings you, and you open and take over no Epic. "
+
+// EmptyDeskNotice is what an agent of d that does not hold it is told at a
+// start while nobody does: its session is not of d's Hub, or it is (here) and
+// the holder left since the agent was adopted.
+func EmptyDeskNotice(d Desk, here bool) string {
+	if here {
+		return fmt.Sprintf("Desk: nobody holds the desk `%s` of the Hub %s now, and neither do you: its holder left as you started. Until you hold it "+offDesk+
+			"You get it at your next start. Tell the user so.", d.Name, d.Hub)
 	}
-	return fmt.Sprintf("Desk: %s holds the desk `%s` of the Hub %s, so you do not: nothing of the desk rings you, and you open and take over no Epic. Tell the user so. "+
+	return fmt.Sprintf("Desk: your desk is `%s` of the Hub %s, and this Rex session is not of that Hub, so you do not hold it: "+offDesk+
+		"You get it at your next start in a session of that Hub, once nobody holds it.", d.Name, d.Hub)
+}
+
+// BystanderNotice is what an agent of d is told at a start while holder holds
+// it.
+func BystanderNotice(d Desk, holder Handle) string {
+	return fmt.Sprintf("Desk: %s holds the desk `%s` of the Hub %s, so you do not: "+offDesk+"Tell the user so. "+
 		"What belongs to the desk goes to %s: `corex mail send --to %s --subject \"…\" --body \"…\"`. "+
 		"You get the desk at your next start after %s left.", holder, d.Name, d.Hub, holder, holder, holder)
 }
