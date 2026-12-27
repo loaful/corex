@@ -1,26 +1,26 @@
 # Tiered CI and the way to a release: what was run
 
-Measured on 2026-12-27 on commit `ce9ee9c`, before the merge. The full suite ran on GitHub from the temporary branch `ci-probe/corex-tiered-ci`, whose `full.yml` starts on a push, takes the push for the candidate `v1.9.2-rc.1`, and runs each part five times. No tag was made or pushed, and nothing was published.
+Measured on 2026-12-27 on commit `f20b77e`, before the merge. The full suite ran on GitHub from the temporary branch `ci-probe/corex-tiered-ci`, whose `full.yml` starts on a push, takes the push for the candidate `v1.9.2-rc.1`, and runs each part five times. No tag was made or pushed, and nothing was published.
 
 ## In short
 
 | Question | Answer |
 | --- | --- |
-| How long is `make check`, all that a land waits for? | 147 s on a Mac with 15 cores and other work on it; 154 to 201 s in the five jobs of the final run on GitHub |
-| Is the full suite green on GitHub? | yes: [run 52109849299](https://github.com/loaful/corex/actions/runs/52109849299), all 30 jobs of the suite and of `make check` |
+| How long is `make check`, all that a land waits for? | 147 to 162 s on a Mac with 15 cores, 251 and 267 s while other work loaded it heavily; 159 to 222 s in the five jobs of the final run on GitHub |
+| Is the full suite green on GitHub? | yes: [run 52115811877](https://github.com/loaful/corex/actions/runs/52115811877), all 30 jobs of the suite and of `make check` |
 | Does it run amq itself? | yes, amq 0.299.0: 1122 tests of `internal/app` and 746 of the other packages passed with it, 17 and 2 skipped |
 | Which version does a candidate's file report? | the final one, `v1.9.2`, not `v1.9.2-rc.1` |
 | Does the promotion check tell commits apart? | 1 eligible case allowed, 9 ineligible ones refused, each for its own reason |
-| Does `make hil` pass? | yes, 69 s on a Mac in a Rex terminal |
+| Does `make hil` pass? | yes, 58 s on a Mac in a Rex terminal |
 
 Not shown here: `release.yml` on a real tag. That needs a tag, which is the owner's to give.
 
 ## The candidate's files
 
-The job `candidate` of run 52109849299 built them. Downloaded and checked on a Mac:
+The job `candidate` of run 52115811877 built them. Downloaded and checked on a Mac:
 
 ```console
-$ gh run download 52109849299 -R loaful/corex -n candidate -D files && cd files
+$ gh run download 52115811877 -R loaful/corex -n candidate -D files && cd files
 $ shasum -a 256 -c SHA256SUMS
 corex_1.9.2_darwin_amd64.tar.gz: OK
 corex_1.9.2_darwin_arm64.tar.gz: OK
@@ -36,10 +36,10 @@ $ tar -xzf corex_1.9.2_darwin_arm64.tar.gz && ./corex version | jq -c .data
 
 All four archives hold the same three names, and the five files are named as those of v1.9.1 are. `release.yml` publishes these files and builds none.
 
-The run is of commit `ecc9a92` on the temporary branch. It differs from `ce9ee9c` in `full.yml` alone:
+The run is of commit `3b40425` on the temporary branch. It differs from `f20b77e` in `full.yml` alone:
 
 ```console
-$ git diff --name-only ecc9a92 ce9ee9c
+$ git diff --name-only 3b40425 f20b77e
 .github/workflows/full.yml
 ```
 
@@ -47,19 +47,19 @@ $ git diff --name-only ecc9a92 ce9ee9c
 
 ## The promotion check
 
-`scripts/verify-promote.sh v1.9.2` ran in a throwaway clone with an `origin` of its own and a `gh` that answers from files. So the tags, the runs and the `hil` status below are made up; the script, the workflows and the commits are the real ones. `ce9ee9c` is the candidate, `25df79a` is `main` from before these workflows.
+`scripts/verify-promote.sh v1.9.2` ran in a throwaway clone with an `origin` of its own and a `gh` that answers from files. So the tags, the runs and the `hil` status below are made up; the script, the workflows and the commits are the real ones. `f20b77e` is the candidate, `25df79a` is `main` from before these workflows.
 
 | Case | Exit | What it said |
 | --- | --- | --- |
 | `rc.1` is green, its files are there, `hil` succeeded | 0 | `ok: v1.9.2 may publish the files of v1.9.2-rc.1 (run 7)` |
-| no `hil` status | 1 | `refused: ce9ee9cd… needs a successful hil status and has: none` |
-| `hil` failed | 1 | `refused: ce9ee9cd… needs a successful hil status and has: failure rc.1, the Rex tests` |
+| no `hil` status | 1 | `refused: f20b77e6… needs a successful hil status and has: none` |
+| `hil` failed | 1 | `refused: f20b77e6… needs a successful hil status and has: failure rc.1, the Rex tests` |
 | `full.yml` was red | 1 | `refused: full.yml run 7 for v1.9.2-rc.1 is failure` |
 | the files have expired | 1 | `refused: run 7 has no candidate artifact left; tag the same commit as the next rc` |
 | the tag has no release notes | 1 | `refused: the message of v1.9.2 has no body to use as release notes` |
 | no candidate was pushed | 1 | `refused: origin has no v1.9.2-rc.N` |
-| the tag is on another commit than `rc.1` | 1 | `refused: v1.9.2-rc.1, the highest candidate, is on ce9ee9cd2c26, but v1.9.2 is on 66e2d47a84e7` |
-| `rc.2` and `rc.10` exist, `rc.10` on another commit | 1 | `refused: v1.9.2-rc.10, the highest candidate, is on 25df79a1e7a7, but v1.9.2 is on ce9ee9cd2c26` |
+| the tag is on another commit than `rc.1` | 1 | `refused: v1.9.2-rc.1, the highest candidate, is on f20b77e69330, but v1.9.2 is on 6a8b31ecda18` |
+| `rc.2` and `rc.10` exist, `rc.10` on another commit | 1 | `refused: v1.9.2-rc.10, the highest candidate, is on 25df79a1e7a7, but v1.9.2 is on f20b77e69330` |
 | a commit from before these workflows, all else green | 1 | `refused: pushing v1.9.2-rc.1 would also start release.yml at 25df79a1e7a7; its tag trigger is too wide` |
 
 ## The full suite on GitHub
@@ -105,6 +105,8 @@ Green jobs of all jobs, and the seconds the green ones took. Between two runs th
 | 52105357837 | 5/5, 154 to 234 | 5/5, 27 to 40 | 5/5, 24 to 28 | 4/5, 193 to 214 | 5/5, 49 to 65 | 5/5, 184 to 245 |
 | 52107563540 | 4/5, 146 to 184 | 5/5, 32 to 40 | 5/5, 24 to 29 | 5/5, 140 to 188 | 5/5, 50 to 67 | 5/5, 188 to 248 |
 | 52109849299 | 5/5, 154 to 201 | 5/5, 32 to 36 | 5/5, 23 to 45 | 5/5, 185 to 223 | 5/5, 52 to 67 | 5/5, 186 to 248 |
+| 52113290849 | 5/5, 151 to 240 | 5/5, 29 to 36 | 5/5, 21 to 25 | 5/5, 138 to 224 | 5/5, 57 to 68 | 5/5, 190 to 250 |
+| 52115811877 | 5/5, 159 to 222 | 5/5, 32 to 36 | 5/5, 25 to 32 | 5/5, 160 to 217 | 5/5, 52 to 69 | 5/5, 188 to 250 |
 
 The first run, 52099002488, had one job of each part. `make check` was green three times; `gate-app`, `gate-packages` and `gate-race` were red. On Linux amq answers a retire in a way that corex took for a failure (#121), amq crashed once (#122), and one test wanted Codex installed.
 
@@ -119,15 +121,16 @@ No time limit of a test was raised. The cause of each unsteady test, on GitHub o
 | `TestDelegatedRunIsRefusedEverywhereAndChangesNothing` | it compared the state directory while a waker was still starting | test, #124 |
 | `TestHubInboxCostDoesNotGrowWithHistory` | the race detector makes allocation counts vary, and an average over 20 runs was too coarse | test, #125 |
 | `TestACPCancelKeepsTheEpic` | it expected the two messages of a cancel in one order, and the protocol sets none | test, this branch |
+| `TestReviveFindsATabWhoseReplyWasLost` | a data race inside the test: it built a second world while the first still ran in the background | test, #127 |
 
-One green run of five is no proof that nothing unsteady is left. The nightly run goes on looking.
+The last one came up in `ci.yml` on the pull request, after run 52109849299 was green. So a green run of five is no proof that nothing unsteady is left. The nightly run goes on looking.
 
 ## `make hil`
 
 ```console
 $ make hil
-ok  	github.com/loaful/corex/internal/rex	1.957s
-ok  	github.com/loaful/corex/internal/e2e	63.772s
+ok  	github.com/loaful/corex/internal/rex	1.103s
+ok  	github.com/loaful/corex/internal/e2e	54.645s
 ```
 
 A release needs it once more, on the candidate's commit, recorded as the commit status `hil`. README has the command.
