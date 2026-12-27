@@ -148,6 +148,26 @@ func TestOnlyTheHandleTargetIsTheAdapters(t *testing.T) {
 	}
 }
 
+// amq stopped the waker in both of its successful results; in the second it
+// left files that the next start clears. Any other answer is a failure.
+func TestWakeRetireCountsAStoppedWakerAsRetired(t *testing.T) {
+	st := WakeState{Status: "valid", HasTarget: true, Generation: "g1", Target: WakeTarget{InjectVia: "/x/corex", InjectArgs: []string{"inject", "bob", "/r"}}}
+	for _, c := range []struct {
+		answer string
+		ok     bool
+	}{
+		{`{"status":"retired","reason":"live inject-via wake stopped"}`, true},
+		{`{"status":"retired_with_residue","reason":"retirement succeeded; preserved residue: .wake.target, .wake.state"}`, true},
+		{`{"status":"refused","reason":"the generation changed"}`, false},
+		{`{"status":"unconfirmed","reason":"the process is alive"}`, false},
+	} {
+		bin, _ := stubAmq(t, "echo '"+c.answer+"'")
+		if err := WakeRetire(shortly(t), bin, "/r", "bob", st); (err == nil) != c.ok {
+			t.Errorf("%s: %v", c.answer, err)
+		}
+	}
+}
+
 // A lock that cannot be fenced is never retired: no generation or no saved
 // target must be an error, not an unfenced destructive call.
 func TestWakeRetireFailsClosedWithoutFence(t *testing.T) {
