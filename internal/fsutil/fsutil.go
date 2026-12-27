@@ -90,7 +90,7 @@ func WriteAtomicMode(path string, data []byte, mode os.FileMode) error {
 		tmp.Close()
 		return err
 	}
-	if err := tmp.Sync(); err != nil {
+	if err := Sync(tmp); err != nil {
 		tmp.Close()
 		return err
 	}

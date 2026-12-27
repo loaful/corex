@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/fsutil"
 )
 
 // An Epic's grant is notarized beside its other state, read-only (0444) and
@@ -178,7 +179,7 @@ func writeOnce(path string, data []byte) error {
 		tmp.Close()
 		return err
 	}
-	if err := tmp.Sync(); err != nil {
+	if err := fsutil.Sync(tmp); err != nil {
 		tmp.Close()
 		return err
 	}

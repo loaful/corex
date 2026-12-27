@@ -202,7 +202,7 @@ func (s Store) AppendHubInbox(ctx context.Context, dir string, e HubInboxEntry, 
 	if _, err := f.WriteAt(append(line, '\n'), whole); err != nil {
 		return e, false, err
 	}
-	if err := f.Sync(); err != nil {
+	if err := fsutil.Sync(f); err != nil {
 		return e, false, err
 	}
 	ix.add(e, whole, len(line)+1)
