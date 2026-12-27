@@ -606,11 +606,18 @@ func TestACPCancelKeepsTheEpic(t *testing.T) {
 	lead.Ask("How small?")
 	id, _ := c.asked()
 	c.notify("session/cancel", msg{"sessionId": session})
+	// The protocol asks for both and sets no order between them.
+	stopped := false
 	c.next("the question withdrawn", func(m msg) bool {
+		if u := update(m); u != nil && u["state"] == "idle" && u["stopReason"] == "cancelled" {
+			stopped = true
+		}
 		p, _ := m["params"].(msg)
 		return m["method"] == "$/cancel_request" && p["requestId"] == id
 	})
-	c.state("idle/cancelled")
+	if !stopped {
+		c.state("idle/cancelled")
+	}
 	if n := w.Opened(); n != 1 {
 		t.Errorf("%d Epics opened", n)
 	}
