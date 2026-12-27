@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/loaful/corex/internal/core"
 )
@@ -95,14 +96,35 @@ func (e Env) followTabIn(ctx context.Context, s Session, window string, recs []a
 		return err
 	}
 	next, rename := core.FollowTab(t.State(), label, agents, want)
+	record := func(state core.TabState) error {
+		if state == t.State() {
+			return nil
+		}
+		t.WindowID, t.SessionID, t.Mode, t.LastLabel = window, s.id, state.Mode, state.Last
+		return e.Store.PutTab(t)
+	}
 	if rename != "" {
-		if err := e.Rex.RenameWindow(ctx, window, rename); err != nil {
+		// A busy Rex may rename the tab and answer too late. The ledger must
+		// not then take the adapter's own label for a name the user gave: a
+		// tab it did not know is recorded as a follower first, and the label
+		// of one it knew is read again.
+		if t.Mode == "" {
+			if err := record(core.TabState{Mode: next.Mode, Last: label}); err != nil {
+				return err
+			}
+		}
+		if err := e.Rex.RenameWindow(ctx, window, rename); err != nil && !e.tabShows(ctx, s, window, rename) {
 			return err
 		}
 	}
-	if next == t.State() {
-		return nil
-	}
-	t.WindowID, t.SessionID, t.Mode, t.LastLabel = window, s.id, next.Mode, next.Last
-	return e.Store.PutTab(t)
+	return record(next)
+}
+
+// tabShows reports whether window of s shows label now. It has a second of
+// its own: ctx may be what ended.
+func (e Env) tabShows(ctx context.Context, s Session, window, label string) bool {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	defer cancel()
+	now, err := e.loadSession(ctx, s.server, s.id)
+	return err == nil && now.tabs[window] == label
 }

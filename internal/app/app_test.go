@@ -47,6 +47,7 @@ type fakeTerm struct {
 	titles          map[string]string      // block -> terminal title
 	fgs             map[string]rex.Process // block -> foreground, overriding fgPID
 	renamed         map[string]string      // block -> the last label set on it
+	renameTabErr    error                  // RenameWindow renames, and answers this
 	renamedTabs     []string               // "window=label", in order
 	rows            map[string]int         // block -> rows (the watchdog's size reads); unlisted: 80x24
 	cols            map[string]int         // block -> columns; unlisted: 84 when rows is set, else 80
@@ -288,7 +289,7 @@ func (f *fakeTerm) RenameWindow(_ context.Context, window, label string) error {
 	}
 	f.tabs[window] = label
 	f.renamedTabs = append(f.renamedTabs, window+"="+label)
-	return nil
+	return f.renameTabErr
 }
 
 func (f *fakeTerm) RenameBlock(_ context.Context, block string, label string) error {
