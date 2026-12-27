@@ -1,6 +1,6 @@
 ---
 topic: desk
-summary: A Hub's desks: folders where one personal agent works at a time, and who holds each
+summary: A Hub's desks: folders where one personal agent works at a time, who holds each, and the Epics that belong to one
 ---
 # Desks
 
@@ -10,7 +10,8 @@ compaction, or a resume elsewhere does not change it. An agent first started
 anywhere else has none, and works as before.
 
 ```bash
-corex desk list # each desk, its folder, and who holds it
+corex desk list                # each desk, its folder, who holds it, and its open Epics
+corex desk list --desk <name>  # one of them
 ```
 
 One live agent holds a desk. Your start notice says which it is:
@@ -20,6 +21,25 @@ One live agent holds a desk. Your start notice says which it is:
 - **Another agent holds it**: tell the user who, and send what belongs to
   the desk to that agent. You get the desk at your next start after the
   holder left, never while it lives.
+
+## Epics of a desk
+
+An Epic belongs to a desk or to one personal agent. Its reports ring whoever
+holds the desk now, so the next holder has them all: nothing is handed over.
+
+- **As the holder**: open Epics as usual, without `--desk`. Each belongs to
+  your desk; naming another desk is refused (`other_desk`), with who holds that
+  one. Your start notice lists the desk's open Epics and the inbox entries
+  nothing has answered: go through them first. They need no `corex hub take`.
+- **Off your desk** (`desk_not_held`): you open and take over no Epic, and hear
+  none of the desk's.
+- **With no desk**, and for the user: `corex epic open <name> --desk <desk> …`
+  opens it for a desk. The result's `desk` names its `holder`; `null` means
+  nobody is there, so tell the user which `folder` to open an agent in.
+
+With nobody at the desk a report shows on the user's desktop once and waits.
+`corex hub take <session_id>` moves an Epic of an empty desk to you, or to your
+desk when you hold one.
 
 corex opens no agent at a desk by itself: the user does, in the desk's folder.
 It reads the folder's name and whether it exists, and nothing in it.

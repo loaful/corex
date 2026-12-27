@@ -2593,9 +2593,47 @@ says the desk is free. A holder's start notice, at every start, names the desk a
 page (`CLAUDE.md`), which corex does not read. The tab of a holder shows the
 desk before the pane label (Tab labels).
 
-`desk list` lists the desks of a Hub with their folders and holders. It judges
-a holder as the commit does and releases nothing. corex opens no agent at a desk,
-by itself or on request.
+**An Epic of a desk.** Who owns an Epic is one fact with two kinds of value
+(`epicOwner`): a personal agent, as before desks, or a desk. The lifecycle
+holds it in `desk` or `personal_handle`, never both, and the link of an Epic no
+lifecycle speaks for in `desk` or `preferred_personal`. The record names the
+desk and never its holder, so a new holder has every open Epic of the desk with
+nothing moved: who hears for an owner is the agent itself, or whoever holds the
+desk now (`hearer`). `epic open` decides it (`openDesk`):
+
+| Who opens | `--desk` | The Epic belongs to |
+|---|---|---|
+| the holder of a desk | none, or its own | that desk |
+| the holder of a desk | another | refused, `other_desk` (exit 5), with that desk's holder, or its folder when nobody is there |
+| an agent of a desk it does not hold | any or none | refused, `desk_not_held` (exit 5), with the holder |
+| any other Operator | one that has a folder | the desk named |
+| any other Operator | one that has none | refused, `not_found` (exit 4, kind `desk`) |
+| any other Operator | none | the opener, as before desks |
+
+A refusal comes before any session, record, or notice, and in `--dry-run` too.
+The result names the desk, its folder, and its holder (`desk`), so whoever opened
+an Epic for an empty desk knows at once which folder to open an agent in. An
+Epic newly opened, by anyone but a client program, shows one desktop notice
+that says for whom (`noticeOpened`): the user is asked nothing, and hears of
+it. It is best effort, and a replayed op shows none.
+
+A holder that links an Epic nobody owns, or takes one over, does it for its
+desk. An agent off its desk owns, opens, and takes nothing until it holds the
+desk. What it left unread as the holder is not its to read any more: the
+gateway quarantines a ring for it (`desk_not_held`), and the ring goes to the
+holder. When it holds the desk again, an entry that still waits rings it again
+(`quarantinedFrom`).
+
+A holder's start notice, at every start, lists the desk's open Epics, each with
+the entries nothing has answered (at most 12 Epics, 5 entries each; `desk list
+--desk` has the rest). The Hub-wide counts of other start notices leave out the
+Epics of desks: they are their holders'.
+
+`desk list` lists the desks of a Hub with their folders, holders, and open
+Epics; `--desk` picks one. A desk whose folder is gone stays listed
+(`missing`) while an open Epic is still its. It judges a holder as the commit
+does and releases nothing. corex opens no agent at a desk, by itself or on
+request.
 
 **An older corex beside this one.** A process that a version before desks started
 and that outlives the upgrade (a session's watcher, `corex __internal watch`)
@@ -2826,9 +2864,9 @@ for `hub inbox`, `/catchup`, and Her.
 **Who hears a report.** An entry the bell rings for is heard once, by the
 live personal agent that owns its Epic. Who owns an Epic is one fact: the
 lifecycle's `personal_handle` (the personal agent that opened the Epic, or
-took it over at `owned_at`), or, for an Epic whose lifecycle names none or
-that has no lifecycle, the `preferred_personal` of the Hub's link to it
-(`epicOwner`). A handle first adopted after that record was made is another
+took it over at `owned_at`) or its `desk`, or, for an Epic whose lifecycle names
+neither or that has no lifecycle, the `preferred_personal` or `desk` of the Hub's
+link to it (`ownerOf`). For a desk, its holder of the moment hears (Desks). A handle first adopted after that record was made is another
 agent that took the freed handle, not the owner. Opening, linking, and closing
 an Epic that has an owner change nobody's ownership; only taking it over does
 (below). No part of corex chooses an agent by whom
@@ -2848,6 +2886,7 @@ desktop, once, and waits (`showEntry`): no owner lives; the owner left with
 the ring unread; a post stays unresolved. The notice names the Epic, what
 waits, and its `hub:<seq>`, and says that any agent in the Hub's directory
 can take the Epic over, but for a closed one and one a client program opened.
+For an Epic of a desk it names the desk and the folder to open an agent in.
 Its owner's next arrival rings the entry all the
 same. The ring record's `shown_at` is written only after the desktop took
 the notice, so a notice that failed, or that `COREX_NO_DESKTOP` turned off,
@@ -2873,7 +2912,11 @@ nothing, so it says what the take would. `--force` moves the Epic from a live ow
 mails that agent who took it; when that mail fails the result says `told:
 false` and warns. An Epic a client program opened (`client_epic`: its user
 hears it there) and a closed one (`epic_closed`) are not taken. Taking an Epic
-one owns changes nothing and returns the same, so a retry is safe.
+one owns changes nothing and returns the same, so a retry is safe. An Epic of a
+desk is taken by the same rule, its holder standing for the owner. A holder
+takes for its desk, and the result says so (`desk`, `last_desk`); it needs no
+take for the Epics its desk has. An agent off its desk takes none
+(`desk_not_held`).
 
 The result is what the new owner needs first: the latest hand-back whole, the
 head revision's words and contract (`text` only while the file has its
@@ -3550,7 +3593,10 @@ shows is read live.
 target rather than by who asks, so any Operator of the same Hub replays it:
 for an open, the Hub directory it links to (with no Hub, the personal
 agent's session key), the name, the symlink-resolved directory, the goal
-path, the user's words, the crew, and the harness; for a close, a personal
+path, the user's words, the crew, and the harness, and beside the hash the
+`desk` the Epic was opened for (a retry that names none keeps it, whoever holds
+the desk by then; one that names another, or comes from another desk's
+holder, is refused as another hash is); for a close, a personal
 agent's Hub (its session without one) or for any other Operator the Hub the
 Epic's lifecycle records, the Epic's session, and `--force`; for a revive,
 the Epic's session and its lifecycle's Hub. A record with another hash
