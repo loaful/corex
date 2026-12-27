@@ -404,6 +404,7 @@ func TestHubInboxReadWritesOnlyItsBookkeeping(t *testing.T) {
 	// changed reads the inbox and names the files that differ after it.
 	changed := func(entries int) []string {
 		t.Helper()
+		awaitWakersStarted(t, e)
 		before := tree(t, e.Paths.Home)
 		p, err := e.ReadHubInbox(ctx, userEnv, HubInboxRequest{Hub: hub, Limit: 100})
 		if err != nil || p.StoreID == "" || len(p.Items) != entries {

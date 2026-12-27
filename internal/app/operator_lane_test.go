@@ -24,7 +24,6 @@ func jobAncestors() ([]proc, error) {
 // is no regular file: amq keeps a waker's socket in its agent's mailbox.
 func tree(t *testing.T, dir string) map[string]string {
 	t.Helper()
-	awaitWakersStarted(t, dir)
 	out := map[string]string{}
 	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
@@ -61,6 +60,7 @@ func TestDelegatedRunIsRefusedEverywhereAndChangesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	lane := paneEnv("", LaneEnv, LaneDelegated, "ME_HUB", hub)
+	awaitWakersStarted(t, e)
 	before := tree(t, e.Paths.Home)
 
 	into := filepath.Join(t.TempDir(), "out")

@@ -731,14 +731,14 @@ func TestConsultOpenAndCloseContracts(t *testing.T) {
 		t.Error("a pending receipt's retry launched")
 	}
 	// Dry runs write nothing.
-	before := stateFiles(t, e)
+	before := settledState(t, e)
 	if r, err := e.OpenConsult(ctx, personal, ConsultRequest{Name: "d", Harness: "claude", Asked: "d", Cwd: t.TempDir(), DryRun: true}); err != nil || !r.DryRun {
 		t.Fatalf("dry open: %+v %v", r, err)
 	} else if want := mustRoute(t, e, r.Cwd, core.ConsultantRole).Launch(core.Claude); r.Model != want.Model || r.Effort != want.Effort || r.Model == "" {
 		t.Errorf("dry open launches on %q %q, want the consultant's routing on claude %+v", r.Model, r.Effort, want)
 	}
 	gone := openConsult(t, e, personal, "gone")
-	before = stateFiles(t, e)
+	before = settledState(t, e)
 	term.mu.Lock()
 	delete(term.windows, gone.Block)
 	term.closed = append(term.closed, gone.Block)
@@ -1006,7 +1006,7 @@ func TestConsultReplayAndStatus(t *testing.T) {
 	if err := e.Store.PutConsult(rcpt); err != nil {
 		t.Fatal(err)
 	}
-	before := stateFiles(t, e)
+	before := settledState(t, e)
 	if r, err := e.CloseConsult(ctx, personal, res.Block, false, true); err != nil || !r.DryRun || r.Action != "already_closed" {
 		t.Fatalf("dry close of a closed consult: %+v %v", r, err)
 	}

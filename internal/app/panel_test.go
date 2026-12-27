@@ -416,7 +416,6 @@ func TestPanelViewFallsBackBeforeTheNarratorWrites(t *testing.T) {
 // modification time, and content hash.
 func stateTree(t *testing.T, dir string) string {
 	t.Helper()
-	awaitWakersStarted(t, dir)
 	var b strings.Builder
 	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -448,6 +447,7 @@ func stateTree(t *testing.T, dir string) string {
 // read, changes no byte, mode, or time under the adapter's home.
 func TestPanelWritesNothing(t *testing.T) {
 	e, _ := panelWorld(t)
+	awaitWakersStarted(t, e)
 	before := stateTree(t, e.Paths.Home)
 	if !strings.Contains(before, "crew.json") || !strings.Contains(before, "view.json") || !strings.Contains(before, "_m1.md") {
 		t.Fatalf("the world lacks what the panel reads:\n%s", before)

@@ -113,7 +113,7 @@ func TestAnOldOpHashGrantsNoTrust(t *testing.T) {
 	if err := e.Store.PutEpicOp(store.EpicOpRecord{Kind: store.EpicOpOpen, OpID: "op-old", RequestHash: "sha256:pre-v0.27", Name: "x", State: store.EpicOpened, SessionID: "session:old", CreatedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	before := stateFiles(t, e)
+	before := settledState(t, e)
 	for _, dry := range []bool{true, false} {
 		_, err := openWithin(e, loc, EpicRequest{Name: "x", Dir: dir, Goal: goal, Asked: "go", OpID: "op-old", DryRun: dry}, slotOpenBudget)
 		if !hasReason(err, "op_id_reused") || len(term.sessions_) != 0 || len(stub.calls()) != 0 {
