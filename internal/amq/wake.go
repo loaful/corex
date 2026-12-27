@@ -157,11 +157,11 @@ func ParseWakeCheck(js []byte) (WakeState, error) {
 
 // ReadWakeTarget loads the saved target; ok is false when none is saved.
 func ReadWakeTarget(root, handle string) (WakeTarget, bool, error) {
-	b, err := savedWakeTarget(root, handle)
-	if err != nil || b == nil {
+	saved, err := savedWakeTarget(root, handle)
+	if err != nil || saved.info == nil {
 		return WakeTarget{}, false, err
 	}
-	t, err := decodeWakeTarget(b)
+	t, err := decodeWakeTarget(saved.raw)
 	return t, err == nil, err
 }
 
@@ -177,13 +177,37 @@ func wakeTargetPath(root, handle string) string {
 	return filepath.Join(root, "agents", handle, ".wake.target")
 }
 
-// savedWakeTarget is the target file as amq wrote it, nil when there is none.
-func savedWakeTarget(root, handle string) ([]byte, error) {
-	b, err := os.ReadFile(wakeTargetPath(root, handle))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+// savedTarget is the target file as amq wrote it; info is nil when there is
+// none.
+type savedTarget struct {
+	raw  []byte
+	info os.FileInfo
+}
+
+// same reports whether a and b are one writing of the file, and not two of the
+// same content.
+func (a savedTarget) same(b savedTarget) bool {
+	if a.info == nil || b.info == nil {
+		return a.info == b.info
 	}
-	return b, err
+	return os.SameFile(a.info, b.info) && a.info.ModTime().Equal(b.info.ModTime()) && bytes.Equal(a.raw, b.raw)
+}
+
+func savedWakeTarget(root, handle string) (savedTarget, error) {
+	f, err := os.Open(wakeTargetPath(root, handle))
+	if errors.Is(err, os.ErrNotExist) {
+		return savedTarget{}, nil
+	}
+	if err != nil {
+		return savedTarget{}, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return savedTarget{}, err
+	}
+	raw, err := io.ReadAll(f)
+	return savedTarget{raw, info}, err
 }
 
 // WakeCheck observes the handle's waker without mutating anything. The
@@ -191,31 +215,33 @@ func savedWakeTarget(root, handle string) ([]byte, error) {
 // fenced by a read of the target on either side: a replacement saves its
 // target anew, and a snapshot whose two reads disagree is discarded and
 // retried. The fence is the file, not a second check: one of a ringing waker
-// takes a second (Silent). A lock amq saw change while it looked (unverified,
-// and not live) is looked at again too.
+// takes a second (Silent). A check that failed while the target was replaced
+// says nothing either: amq 0.299.0 crashes when that happens as it reads the
+// file. A lock amq saw change while it looked (unverified, and not live) is
+// looked at again too.
 func WakeCheck(ctx context.Context, amqBin, root, handle string) (WakeState, error) {
 	for attempt := 1; ; attempt++ {
 		before, err := savedWakeTarget(root, handle)
 		if err != nil {
 			return WakeState{}, err
 		}
-		st, err := wakeCheckOnce(ctx, amqBin, root, handle)
-		if err != nil {
-			return WakeState{}, err
-		}
+		st, failed := wakeCheckOnce(ctx, amqBin, root, handle)
 		after, err := savedWakeTarget(root, handle)
 		if err != nil {
 			return WakeState{}, err
 		}
-		replaced := !bytes.Equal(before, after)
-		changing := st.Status == "unverified" && !st.Live
+		if failed != nil && (before.same(after) || attempt == wakeCheckTries) {
+			return WakeState{}, failed
+		}
+		replaced := !bytes.Equal(before.raw, after.raw)
+		changing := failed != nil || st.Status == "unverified" && !st.Live
 		switch last := attempt == wakeCheckTries; {
 		case replaced && last:
 			return WakeState{}, fmt.Errorf("the waker of %s was replaced during each of %d checks", handle, attempt)
 		case !replaced && (!changing || last):
-			if after != nil {
+			if after.info != nil {
 				st.HasTarget = true
-				st.Target, err = decodeWakeTarget(after)
+				st.Target, err = decodeWakeTarget(after.raw)
 			}
 			return st, err
 		}

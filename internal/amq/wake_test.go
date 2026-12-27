@@ -201,6 +201,39 @@ func TestWakeRetireAsksAgainWhileTheWakerWritesItsState(t *testing.T) {
 	}
 }
 
+// A check that fails while a waker saves its target anew, with the same
+// content too, is made again; one that fails beside a target left alone is
+// the answer at once, and so is the last of checks that all fail.
+func TestWakeCheckLooksAgainWhenItFailedBesideANewTarget(t *testing.T) {
+	const crash = "echo 'panic: runtime error' >&2; exit 2"
+	for name, c := range map[string]struct {
+		body  string // TARGET is the target file, SEEN a file that is not there yet
+		fails bool
+		calls int
+	}{
+		"replaced once":   {"if [ ! -e SEEN ]; then : > SEEN; cp TARGET TARGET.new; mv TARGET.new TARGET; " + crash + "; fi\necho '" + checkMissing + "'", false, 2},
+		"removed":         {"if [ ! -e SEEN ]; then : > SEEN; rm TARGET; " + crash + "; fi\necho '" + checkMissing + "'", false, 2},
+		"left alone":      {crash, true, 1},
+		"replaced always": {"cp TARGET TARGET.new; mv TARGET.new TARGET; " + crash, true, wakeCheckTries},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			target := wakeTargetPath(root, "bob")
+			if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(target, []byte(`{"inject_via":"/x/corex"}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			body := strings.NewReplacer("TARGET", "'"+target+"'", "SEEN", "'"+filepath.Join(root, "seen")+"'").Replace(c.body)
+			bin, calls := stubAmq(t, body)
+			if _, err := WakeCheck(shortly(t), bin, root, "bob"); (err != nil) != c.fails || len(calls()) != c.calls {
+				t.Errorf("%v after %d checks, want failure %v after %d", err, len(calls()), c.fails, c.calls)
+			}
+		})
+	}
+}
+
 func TestAmqEnvStripsSessionPins(t *testing.T) {
 	for _, k := range []string{"AM_ROOT", "AM_ME", "AM_SESSION", "AM_BASE_ROOT", "AM_ROOT_ID", "AM_BASE_ROOT_ID"} {
 		t.Setenv(k, "pin-"+k)
