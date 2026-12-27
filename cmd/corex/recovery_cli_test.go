@@ -142,7 +142,7 @@ func TestSummonNotAdoptedThroughTheCLI(t *testing.T) {
 *"block call -b block:me process"*) echo '{"foreground":{"pid":`+pid+`,"name":"claude"}}' ;;
 *"block inspect block:me"*) echo '{"session_id":"session:s","block":{"block_id":"block:me","window_id":"window:me","placement":"placed"}}' ;;
 *session.new_window*) echo '{"window_id":"window:new","block_ids":["block:new"]}' ;;
-*"block call -b block:new process"*) echo '{"foreground":{"pid":`+pid+`,"name":"codex"}}' ;;`)
+*"block call -b block:new process"*) echo '{"foreground":{"pid":`+pid+`,"name":"claude"}}' ;;`)
 	t.Setenv("REX_SERVER", server)
 	t.Setenv("REX_BLOCK", "block:me")
 	t.Setenv("REX_SESSION", "session:s")
@@ -159,7 +159,7 @@ func TestSummonNotAdoptedThroughTheCLI(t *testing.T) {
 	if out, err := exec.Command("git", "init", "-q", repo).CombinedOutput(); err != nil {
 		t.Fatalf("git init: %v %s", err, out)
 	}
-	summon := []string{"agent", "summon", "reviewer", "--harness", "codex", "--cwd", repo, "--subject", "s", "--body", "b", "--asked", "start a reviewer", "--timeout", "1s"}
+	summon := []string{"agent", "summon", "reviewer", "--harness", "claude", "--cwd", repo, "--subject", "s", "--body", "b", "--asked", "start a reviewer", "--timeout", "1s"}
 	if code, env := machine(t, summon...); code == 0 || env.Error == nil || !strings.Contains(env.Error.Message, "untrusted_folder") {
 		t.Fatalf("an untrusted repo: exit %d %+v", code, env.Error)
 	}
