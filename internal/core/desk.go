@@ -47,36 +47,70 @@ const deskSeparator = " · "
 // handle, so a row of tabs reads by what each is for.
 func DeskTabLabel(d Desk, paneLabel string) string { return Task(d.Name) + deskSeparator + paneLabel }
 
-// deskLinesShown is how many open Epics, and how many messages, a holder's
-// start notice lists.
-const deskLinesShown = 12
+// deskNoticeMax is the most a holder's notice takes of its start notice, in
+// ContextLen's units: with the identity before it and the lines around it, it
+// stays within StartBudget once the prompts are pointers.
+const deskNoticeMax = 5000
 
-// HolderNotice is what the holder of d is told at every start; epics is a
-// line for each open Epic of the desk, with what waits on it, and messages one
-// for each message to the desk that nothing has answered.
-func HolderNotice(d Desk, epics, messages []string) string {
+// DeskItem is one thing that waits at a desk, as its holder's start notice
+// names it: with what it is about, and in as few words as still name it and
+// each entry of it.
+type DeskItem struct{ Full, Short string }
+
+// HolderNotice is what the holder of d is told at every start; messages is
+// every message to the desk that nothing has answered, and epics every open
+// Epic of the desk, with what waits on it. Each is named, those that do not
+// fit in full in short. Only when the short ones alone are more than a hook
+// can carry does the notice say how many it leaves out, and where to read them
+// first.
+func HolderNotice(d Desk, messages, epics []DeskItem) string {
+	var s string
+	all := len(messages) + len(epics)
+	for full := all; full >= 0; full-- {
+		if s = holderNotice(d, messages, epics, full, all); ContextLen(s) <= deskNoticeMax {
+			return s
+		}
+	}
+	for shown := all - 1; shown >= 0; shown-- {
+		if s = holderNotice(d, messages, epics, 0, shown); ContextLen(s) <= deskNoticeMax {
+			break
+		}
+	}
+	return s
+}
+
+// holderNotice is HolderNotice with the first full of its items, messages and
+// then Epics, in full, the others in short, and those from shown on only
+// counted.
+func holderNotice(d Desk, messages, epics []DeskItem, full, shown int) string {
 	s := fmt.Sprintf("Desk: you hold the desk `%s` of the Hub %s, and nobody else does while you run. "+
 		"The page of its folder is %s: read it before you start. "+
 		"Every Epic you open belongs to this desk, and its reports ring you. "+
 		"`corex desk list` names the other desks, and `corex desk send <desk> --body \"…\"` writes to one.", d.Name, d.Hub, d.Page())
-	list := func(head string, lines []string) {
-		s += "\n" + head
-		for i, x := range lines {
-			if i == deskLinesShown {
-				s += fmt.Sprintf("\n- %d more: `corex desk list --desk %s`", len(lines)-i, shellWord(d.Name))
-				break
+	if left := len(messages) + len(epics) - shown; left > 0 {
+		s += fmt.Sprintf(" %d of what waits here is not in this notice: run `corex desk list --desk %s` before anything else.", left, shellWord(d.Name))
+	}
+	i := 0
+	list := func(items []DeskItem) {
+		for _, x := range items {
+			switch {
+			case i < full:
+				s += "\n- " + x.Full
+			case i < shown:
+				s += "\n- " + x.Short
 			}
-			s += "\n- " + x
+			i++
 		}
 	}
-	if len(epics) == 0 {
-		s += "\nThe desk has no open Epic."
-	} else {
-		list(fmt.Sprintf("The desk's open Epics (%d), each with the inbox entries nothing has answered (read one with `corex hub inbox --since <its number - 1> --limit 1`):", len(epics)), epics)
-	}
 	if len(messages) > 0 {
-		list(fmt.Sprintf("Messages to the desk that nothing has answered (%d), quoted from their senders (answer one with `corex hub reply <its number> --body \"…\"`):", len(messages)), messages)
+		s += fmt.Sprintf("\nMessages to the desk that nothing has answered (%d), quoted from their senders (answer one with `corex hub reply <its number> --body \"…\"`):", len(messages))
+		list(messages)
 	}
+	if len(epics) == 0 {
+		return s + "\nThe desk has no open Epic."
+	}
+	s += fmt.Sprintf("\nThe desk's open Epics (%d), each with the inbox entries nothing has answered (read one with `corex hub inbox --since <its number - 1> --limit 1`):", len(epics))
+	list(epics)
 	return s
 }
 

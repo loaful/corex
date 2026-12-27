@@ -179,6 +179,10 @@ type opener struct {
 	hub    core.HubKey
 	// desk is the desk the Epic is for, zero for none.
 	desk core.Desk
+	// handle and session are the personal agent it is opened for, "" for any
+	// other Operator.
+	handle  core.Handle
+	session string
 	// openedBy and skipPermissions are the request's (EpicRequest.OpenedBy).
 	openedBy        string
 	skipPermissions bool
@@ -224,6 +228,9 @@ func (e Env) openHubDir(op Operator, flag string) (string, error) {
 // server, else REX_SERVER's, else the one rex reaches by default.
 func (e Env) newOpener(ctx context.Context, op Operator, hubDir string) (opener, error) {
 	o := opener{op: op, server: op.Loc.Server}
+	if op.Personal() {
+		o.handle, o.session = op.Agent.Handle, op.Agent.SessionID
+	}
 	if op.Agent != nil {
 		o.server = op.Agent.Server
 	}
@@ -247,20 +254,25 @@ func (e Env) newOpener(ctx context.Context, op Operator, hubDir string) (opener,
 // personal agent, with no Hub directory configured.
 func (o opener) noHub() bool { return !o.op.Personal() && o.hub == "" }
 
-// personalHandle and personalSession are the personal agent opening, ""
-// for any other Operator.
-func (o opener) personalHandle() core.Handle {
-	if o.op.Personal() {
-		return o.op.Agent.Handle
+// openFor makes o the opener of the open op prev's first run: the Epic is
+// whoever's that run opened it for, whoever retries, whether or not it got as
+// far as a session.
+func (o *opener) openFor(prev store.EpicOpRecord) {
+	o.desk = core.Desk{}
+	if prev.Desk != "" {
+		o.desk = core.Desk{Hub: o.hub.Dir(), Name: prev.Desk}
 	}
-	return ""
+	o.handle, o.session = prev.PersonalHandle, prev.PersonalSessionID
 }
 
-func (o opener) personalSession() string {
-	if o.op.Personal() {
-		return o.op.Agent.SessionID
+// lifecycle is the record the Epic's lifecycle starts from: whose it is, a
+// desk's or an agent's and never both, and what it was opened with.
+func (o opener) lifecycle(session, name, dir, crew, opID string) store.EpicLifecycle {
+	lc := store.EpicLifecycle{SessionID: session, Name: name, Dir: dir, Hub: o.hub, Desk: o.desk.Name, PersonalSessionID: o.session, Server: o.server, Crew: crew, OpenOpID: opID}
+	if o.desk.IsZero() {
+		lc.PersonalHandle = o.handle
 	}
-	return ""
+	return lc
 }
 
 // hash is the openIdentity hash of id for o.
@@ -482,6 +494,7 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 				if err := sameOpenOp(prev, hash, o.server, desk); err != nil {
 					return EpicResult{OpID: r.OpID}, err
 				}
+				o.openFor(prev)
 				session := prev.SessionID
 				if session == "" {
 					// What the retry would find its first run created.
@@ -509,10 +522,6 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 		preview.Plan.NoWorktree, preview.Plan.WorktreeBase, preview.Plan.Desk = plan.none, base, e.seatNamed(ctx, o.desk)
 		return preview, nil
 	}
-	seed := store.EpicLifecycle{Name: name, Dir: physical, Hub: o.hub, Desk: o.desk.Name, PersonalSessionID: o.personalSession(), Server: o.server, Crew: crewName, OpenOpID: r.OpID}
-	if o.desk.IsZero() {
-		seed.PersonalHandle = o.personalHandle()
-	}
 	var rec *store.EpicOpRecord
 	// release frees LockEpicLifecycle when an op id took it: once the new
 	// session is recorded, or on any return before.
@@ -535,31 +544,23 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 				unlock()
 				return EpicResult{OpID: r.OpID}, err
 			}
-			// The Epic is whoever's the first run opened it for, whoever
-			// retries.
-			if prev.Desk != seed.Desk {
-				seed.Desk, seed.PersonalHandle, seed.PersonalSessionID = prev.Desk, prev.PersonalHandle, prev.PersonalSessionID
-				if prev.Desk != "" {
-					seed.PersonalHandle = ""
-				}
-			}
+			o.openFor(prev)
 		}
 		switch {
 		case found && prev.SessionID == "":
 			// The first run asked Rex for its session and ended before
 			// recording which: find it, or learn that there is none.
-			if found, err = e.adoptCreated(ctx, &prev, seed, name); err != nil {
+			if found, err = e.adoptCreated(ctx, &prev, crewName, name); err != nil {
 				unlock()
 				return EpicResult{OpID: r.OpID}, err
 			}
 		}
 		if found {
 			unlock()
-			seed.SessionID = prev.SessionID
-			return e.reconcileOpen(ctx, o, prev, seed, grant)
+			return e.reconcileOpen(ctx, o, prev, o.lifecycle(prev.SessionID, name, physical, crewName, r.OpID), grant)
 		}
 		release = unlock
-		rec = &store.EpicOpRecord{Kind: store.EpicOpOpen, OpID: r.OpID, RequestHash: hash, Name: name, Server: o.server, Desk: o.desk.Name, PersonalHandle: o.personalHandle(), PersonalSessionID: o.personalSession(), CreatedAt: e.Now().UTC()}
+		rec = &store.EpicOpRecord{Kind: store.EpicOpOpen, OpID: r.OpID, RequestHash: hash, Name: name, Server: o.server, Desk: o.desk.Name, PersonalHandle: o.handle, PersonalSessionID: o.session, CreatedAt: e.Now().UTC()}
 	}
 	plan, err := precheck()
 	if err != nil {
@@ -685,7 +686,7 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 	}
 	// Recorded before any wait, so a run that dies or times out from here on
 	// leaves the session to reconcile.
-	seed.SessionID = session
+	seed := o.lifecycle(session, name, physical, crewName, r.OpID)
 	if rec != nil {
 		rec.SessionID, rec.LeadBlock, rec.PriorSessions = session, blocks[0], nil
 		lc, err := e.advanceEpic(seed, store.EpicPartialStart, rec)
@@ -702,14 +703,16 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 	} else {
 		res.LifecycleState = lc.State
 	}
+	if o.openedBy == "" {
+		// Whichever run records the Epic first tells the desktop, right then:
+		// a retry of a run that ended before does it (reconcileOpen). A client
+		// program's user opened it there, and needs no telling.
+		e.noticeOpened(ctx, name, op.By(), o.desk)
+	}
 	// Linked before the lead is adopted, so the Operator can write to it the
 	// moment it is.
 	if res.Linked, err = e.linkEpic(ctx, o, session); err != nil {
 		errs = append(errs, fmt.Errorf("link: %w", err))
-	}
-	if o.openedBy == "" {
-		// A client program's user opened it there, and needs no telling.
-		e.noticeOpened(ctx, name, op.By(), o.desk)
 	}
 	errs = append(errs, e.awaitEpicAgents(ctx, &res)...)
 	if res.Lead.Status == core.StartupAdopted {
