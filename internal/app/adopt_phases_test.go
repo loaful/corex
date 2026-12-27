@@ -110,14 +110,14 @@ func TestCommitRefusesATakeoverVerdictAboutAnOlderLease(t *testing.T) {
 	e := realAmqEnv(t, term)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	put(t, e, seed{Handle: "codex-01", Kind: core.Codex, BlockID: "block:old", SessionID: "session:s", AgentSessionID: "conv", AgentPID: 999999, AdoptedAt: time.Now()})
+	put(t, e, seed{Handle: "codex-01", Kind: core.Codex, BlockID: "block:old", SessionID: "session:s", AgentSessionID: "conv", AgentPID: exitedPID, AdoptedAt: time.Now()})
 	in := HookInput{SessionID: "conv"}
 	p, err := e.probeAdoption(ctx, Location{Block: block}, core.Codex, in)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if p.holder == nil || !p.holder.gone {
-		t.Fatalf("setup: the probe should find the incumbent (pid 999999) gone: %+v", p.holder)
+		t.Fatalf("setup: the probe should find the incumbent (an exited pid) gone: %+v", p.holder)
 	}
 	// The incumbent's lease is taken again by another process before Commit.
 	old, _, _ := e.agentOf("codex-01")
@@ -224,7 +224,7 @@ func TestANewProcessInItsBlockIsAdoptedOnlyOnceItsWakerFollows(t *testing.T) {
 	e := realAmqEnv(t, &fakeTerm{state: "idle"})
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	put(t, e, seed{Handle: "codex-01", Kind: core.Codex, BlockID: block, SessionID: "session:s", AgentSessionID: "conv", AgentPID: 999999, AdoptedAt: time.Now()})
+	put(t, e, seed{Handle: "codex-01", Kind: core.Codex, BlockID: block, SessionID: "session:s", AgentSessionID: "conv", AgentPID: exitedPID, AdoptedAt: time.Now()})
 	in := HookInput{SessionID: "conv"}
 	p, err := e.probeAdoption(ctx, Location{Block: block}, core.Codex, in)
 	if err != nil {
@@ -233,7 +233,7 @@ func TestANewProcessInItsBlockIsAdoptedOnlyOnceItsWakerFollows(t *testing.T) {
 	if _, err := e.commitAdoption(ctx, p, core.Codex, in); err != nil {
 		t.Fatal(err)
 	}
-	if now := recordOf(t, e, "codex-01"); now.Adopted() || now.pid() == 999999 {
+	if now := recordOf(t, e, "codex-01"); now.Adopted() || now.pid() == exitedPID {
 		t.Fatalf("adopted=%v by pid %d with no waker yet", now.Adopted(), now.pid())
 	}
 	if _, err := e.Adopt(ctx, Location{Block: block}, core.Codex, in); err != nil {

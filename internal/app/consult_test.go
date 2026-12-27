@@ -430,7 +430,7 @@ func TestConsultPreAdoptionGuard(t *testing.T) {
 	fenced("after a refused adoption")
 
 	// Outside callers pass: a user's shell, a Desktop agent (no agent above).
-	e.Ancestors = func() ([]proc, error) { return []proc{{PID: 999999}}, nil }
+	e.Ancestors = func() ([]proc, error) { return []proc{{PID: exitedPID}}, nil }
 	for name, getenv := range map[string]func(string) string{
 		"the user's shell": func(string) string { return "" },
 		"a Desktop agent":  func(k string) string { return map[string]string{"CODEX_THREAD_ID": "desktop"}[k] },

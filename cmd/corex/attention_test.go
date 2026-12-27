@@ -52,7 +52,7 @@ func epicAttentionWorld(t *testing.T, activeHandle core.Handle) (s store.Store, 
 		if h == activeHandle {
 			return os.Getppid()
 		}
-		return 999999
+		return exitedPID
 	}
 	for _, a := range []testAgent{
 		{Handle: "claude-01", Kind: core.Claude, Role: "implementer", Server: srv, BlockID: "block:lead", SessionID: session, WindowID: "window:1", AgentPID: pidFor("claude-01"), AgentSessionID: "cli-lead"},

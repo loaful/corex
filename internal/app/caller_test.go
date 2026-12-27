@@ -163,7 +163,7 @@ func TestCallerRexBlockFallbackEnforcesAncestry(t *testing.T) {
 				Server:         remoteSrv,
 				SessionID:      "session:remote",
 				BlockID:        remoteBlock,
-				AgentPID:       999999,
+				AgentPID:       exitedPID,
 				AgentSessionID: "remote-sess-1",
 			},
 		} {

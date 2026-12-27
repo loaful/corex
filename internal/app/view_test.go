@@ -323,7 +323,7 @@ func cockpitWorld(t *testing.T) (Env, string) {
 	rSeed := seedOf(r)
 	rSeed.Cwd, rSeed.AgentPID, rSeed.AgentSessionID = filepath.Join(hub, "work"), 705, "harness-pi-05"
 	put(t, e, rSeed)
-	put(t, e, seed{Handle: "claude-07", Kind: core.Claude, SessionID: "session:a", AgentPID: 707, AgentSessionID: "harness-claude-07"})
+	put(t, e, seed{Handle: "claude-07", Kind: core.Claude, SessionID: "session:a", AgentPID: exitedPID, AgentSessionID: "harness-claude-07"})
 	for _, l := range []core.Link{
 		{Personal: core.SessionKey{Server: fakeServer, SessionID: "session:p"}, Epic: core.SessionKey{Server: fakeServer, SessionID: "session:b"}},
 		{Personal: core.SessionKey{Server: fakeServer, SessionID: "session:q"}, Epic: core.SessionKey{Server: fakeServer, SessionID: "session:c"}},
@@ -383,7 +383,7 @@ func TestCockpitViewRefusesEveryoneButThePersonalScope(t *testing.T) {
 		{"a reviewer's session beside the personal agent's", map[string]string{"PI_SESSION_ID": "harness-pi-05", "CODEX_THREAD_ID": "harness-codex-03"}, []proc{{PID: 705}}, scoped, ErrRefused},
 		{"a delegated shell under an implementer", map[string]string{"ME_LANE": "delegated"}, []proc{{PID: fakePID + 9001}, {PID: 702}, {PID: 1}}, scoped[3:], ErrRefused},
 		{"env -i under an implementer", nil, []proc{{PID: fakePID + 9001}, {PID: 702}, {PID: 1}}, scoped[3:], ErrRefused},
-		{"env -i under a roleless agent", nil, []proc{{PID: 707}}, scoped[3:], ErrRefused},
+		{"env -i under a roleless agent", nil, []proc{{PID: exitedPID}}, scoped[3:], ErrRefused},
 		{"a shell naming a session with no Hub", nil, nil, scoped[1:3], ErrUsage},
 		{"a shell naming an unknown agent", nil, nil, []CockpitViewRequest{{Personal: "pi-99"}}, ErrRefused},
 	} {

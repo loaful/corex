@@ -36,7 +36,7 @@ func TestAgentRegistryLifecycleAndSpoofedCorexHome(t *testing.T) {
 		Now:           time.Now,
 		FenceDir:      consultFence,
 		AgentFenceDir: agentFence,
-		Ancestors:     func() ([]proc, error) { return []proc{{PID: 99999, Name: "corex"}, {PID: pid, Name: "bash"}}, nil },
+		Ancestors:     func() ([]proc, error) { return []proc{{PID: exitedPID, Name: "corex"}, {PID: pid, Name: "bash"}}, nil },
 	}
 	if err := e.Store.PutSessionPolicy(store.SessionPolicy{
 		Kind:       store.PolicyEpic,
@@ -75,7 +75,7 @@ func TestAgentRegistryLifecycleAndSpoofedCorexHome(t *testing.T) {
 		Now:           time.Now,
 		FenceDir:      consultFence,
 		AgentFenceDir: agentFence,
-		Ancestors:     func() ([]proc, error) { return []proc{{PID: 99999, Name: "corex"}, {PID: pid, Name: "bash"}}, nil },
+		Ancestors:     func() ([]proc, error) { return []proc{{PID: exitedPID, Name: "corex"}, {PID: pid, Name: "bash"}}, nil },
 	}
 	emptyEnv := func(string) string { return "" }
 	if code, reason := faultOf(spoofed.OperatorGate(emptyEnv, core.NoSelfReads)); code != fault.GuardDenied || reason != GuardOperatorOnly {
@@ -100,7 +100,7 @@ func TestAgentRegistryLifecycleAndSpoofedCorexHome(t *testing.T) {
 		Now:           time.Now,
 		FenceDir:      consultFence,
 		AgentFenceDir: agentFence,
-		Ancestors:     func() ([]proc, error) { return []proc{{PID: 99999, Name: "corex"}, {PID: pid, Name: "bash"}}, nil },
+		Ancestors:     func() ([]proc, error) { return []proc{{PID: exitedPID, Name: "corex"}, {PID: pid, Name: "bash"}}, nil },
 	}
 	put(t, forged, seed{
 		Handle:         entry.Handle,
@@ -165,7 +165,7 @@ func TestAgentRegistryPrunesStaleStartTime(t *testing.T) {
 		Now:           time.Now,
 		FenceDir:      filepath.Join(t.TempDir(), "consult"),
 		AgentFenceDir: agentFence,
-		Ancestors:     func() ([]proc, error) { return []proc{{PID: 99999, Name: "corex"}, {PID: pid, Name: "bash"}}, nil },
+		Ancestors:     func() ([]proc, error) { return []proc{{PID: exitedPID, Name: "corex"}, {PID: pid, Name: "bash"}}, nil },
 	}
 	if err := e.OperatorGate(func(string) string { return "" }, core.NoSelfReads); err != nil {
 		t.Fatalf("OperatorGate should ignore stale start time: %v", err)
@@ -189,7 +189,7 @@ func TestAgentRegistryFailsClosedOnTamper(t *testing.T) {
 			Now:           time.Now,
 			FenceDir:      filepath.Join(t.TempDir(), "consult"),
 			AgentFenceDir: agentFence,
-			Ancestors:     func() ([]proc, error) { return []proc{{PID: 99999, Name: "corex"}, {PID: pid, Name: "bash"}}, nil },
+			Ancestors:     func() ([]proc, error) { return []proc{{PID: exitedPID, Name: "corex"}, {PID: pid, Name: "bash"}}, nil },
 		}
 	}
 	checkClosed := func(t *testing.T, e Env) {
@@ -247,7 +247,7 @@ func TestAgentRegistryRemoteReleaseDoesNotDeleteLocalEntry(t *testing.T) {
 		Now:           time.Now,
 		FenceDir:      consultFence,
 		AgentFenceDir: agentFence,
-		Ancestors:     func() ([]proc, error) { return []proc{{PID: 99999, Name: "corex"}, {PID: pid, Name: "bash"}}, nil },
+		Ancestors:     func() ([]proc, error) { return []proc{{PID: exitedPID, Name: "corex"}, {PID: pid, Name: "bash"}}, nil },
 	}
 
 	// Register a live local agent at pid.
@@ -406,7 +406,7 @@ func TestAgentRegistryRegistrationStatusFailureRollbackAndRetry(t *testing.T) {
 			Now:           time.Now,
 			FenceDir:      filepath.Join(t.TempDir(), "consult"),
 			AgentFenceDir: agentFence,
-			Ancestors:     func() ([]proc, error) { return []proc{{PID: 99999, Name: "corex"}, {PID: pid, Name: "bash"}}, nil },
+			Ancestors:     func() ([]proc, error) { return []proc{{PID: exitedPID, Name: "corex"}, {PID: pid, Name: "bash"}}, nil },
 		}
 		if err := e.Store.PutSessionPolicy(store.SessionPolicy{
 			Kind:       store.PolicyEpic,
@@ -479,7 +479,7 @@ func TestAgentRegistryRegistrationStatusFailureRollbackAndRetry(t *testing.T) {
 			Now:           time.Now,
 			FenceDir:      filepath.Join(t.TempDir(), "consult"),
 			AgentFenceDir: agentFence,
-			Ancestors:     func() ([]proc, error) { return []proc{{PID: 99999, Name: "corex"}, {PID: pid, Name: "bash"}}, nil },
+			Ancestors:     func() ([]proc, error) { return []proc{{PID: exitedPID, Name: "corex"}, {PID: pid, Name: "bash"}}, nil },
 		}
 		if err := e.Store.PutSessionPolicy(store.SessionPolicy{
 			Kind:       store.PolicyEpic,
@@ -567,7 +567,7 @@ func TestAgentRegistryRegistrationStatusFailureRollbackAndRetry(t *testing.T) {
 			Now:           time.Now,
 			FenceDir:      filepath.Join(t.TempDir(), "consult"),
 			AgentFenceDir: agentFence,
-			Ancestors:     func() ([]proc, error) { return []proc{{PID: 99999, Name: "corex"}, {PID: pid, Name: "bash"}}, nil },
+			Ancestors:     func() ([]proc, error) { return []proc{{PID: exitedPID, Name: "corex"}, {PID: pid, Name: "bash"}}, nil },
 		}
 		if err := e.Store.PutSessionPolicy(store.SessionPolicy{
 			Kind:       store.PolicyEpic,
@@ -657,7 +657,7 @@ func TestAgentRegistryRegistrationStatusFailureRollbackAndRetry(t *testing.T) {
 			Now:           time.Now,
 			FenceDir:      filepath.Join(t.TempDir(), "consult"),
 			AgentFenceDir: agentFence,
-			Ancestors:     func() ([]proc, error) { return []proc{{PID: 99999, Name: "corex"}, {PID: pid, Name: "bash"}}, nil },
+			Ancestors:     func() ([]proc, error) { return []proc{{PID: exitedPID, Name: "corex"}, {PID: pid, Name: "bash"}}, nil },
 		}
 		if err := e.Store.PutSessionPolicy(store.SessionPolicy{
 			Kind:       store.PolicyEpic,
@@ -747,7 +747,7 @@ func TestAgentRegistryStalePruneSparesTheReplacement(t *testing.T) {
 		Now:           time.Now,
 		FenceDir:      filepath.Join(t.TempDir(), "consult"),
 		AgentFenceDir: agentFence,
-		Ancestors:     func() ([]proc, error) { return []proc{{PID: 99999, Name: "corex"}, {PID: pid, Name: "bash"}}, nil },
+		Ancestors:     func() ([]proc, error) { return []proc{{PID: exitedPID, Name: "corex"}, {PID: pid, Name: "bash"}}, nil },
 	}
 	lease := func(start int64) store.Lease {
 		return store.Lease{Handle: "claude-01", Place: store.Place{Server: fakeServer}, Incarnation: store.Incarnation{PID: pid, StartTime: start}}

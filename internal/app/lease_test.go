@@ -116,7 +116,6 @@ func TestAnotherKindThatReusedThePIDIsNotTakenForTheRecordsAgent(t *testing.T) {
 // process holds another session (a crashed Codex replaced by a new one whose
 // hooks are not yet approved for SessionStart).
 func TestAnotherAgentWaitingToBeAdoptedReadsNoMail(t *testing.T) {
-	const exitedPID = 0x3ffffff0 // no such process
 	for _, c := range []struct {
 		name string
 		kind core.Kind

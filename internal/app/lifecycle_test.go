@@ -507,12 +507,12 @@ func TestPiAdoptionHasNoWaker(t *testing.T) {
 	if !wakerLive(t, e, "codex-01") {
 		t.Fatal("setup: codex waker not live")
 	}
-	defer showing(term, block, 4242)()
-	a, err := asAgent(e, 4242).Adopt(ctx, Location{Block: block}, core.Pi, HookInput{AgentPID: 4242})
+	defer showing(term, block, exitedPID)()
+	a, err := asAgent(e, exitedPID).Adopt(ctx, Location{Block: block}, core.Pi, HookInput{AgentPID: exitedPID})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a.Agent.Handle != "pi-01" || a.Agent.Kind != core.Pi || a.Agent.pid() != 4242 {
+	if a.Agent.Handle != "pi-01" || a.Agent.Kind != core.Pi || a.Agent.pid() != exitedPID {
 		t.Fatalf("pi record: %+v", a.Agent)
 	}
 	if wakerLive(t, e, "codex-01") {

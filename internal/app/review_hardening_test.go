@@ -140,7 +140,7 @@ func (w whoamiCounter) Whoami(ctx context.Context) (rex.Server, error) {
 // server instance proves the lease's process gone, so collection parks it.
 func TestPIDReuseCannotHideARemoteServerRestart(t *testing.T) {
 	const remote = "tcp://remote.example:7070"
-	term := &fakeTerm{state: "idle", fgs: map[string]rex.Process{"block:remote": {PID: 4242, Name: "zsh"}}}
+	term := &fakeTerm{state: "idle", fgs: map[string]rex.Process{"block:remote": {PID: exitedPID, Name: "zsh"}}}
 	e := realAmqEnv(t, term)
 	plant(t, e, seed{Handle: "claude-07", Kind: core.Claude, Server: remote, BlockID: "block:remote", AgentPID: 4243, AgentSessionID: "s7", AdoptedAt: e.Now(), FirstAdoptedAt: e.Now()})
 	reacquire(t, e, "claude-07", func(l *store.Lease) { l.ServerInstance = "i-before" })

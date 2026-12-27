@@ -117,7 +117,7 @@ func TestEventsAllFindsAnOfflineHandleWithItsSessionAndCwd(t *testing.T) {
 	e, _ := eventsWorld(t)
 	gone := time.Now().UTC().Add(-time.Hour)
 	if err := putSeed(e.Store, seed{Handle: "claude-02", Kind: core.Claude, Server: "unix:///fake.sock", BlockID: "block:old", SessionID: "session:t", WindowID: "window:3",
-		AgentPID: 999999, AgentSessionID: "conv-9", Cwd: "/work/old", AdoptedAt: gone.Add(-time.Hour), DepartedAt: &gone, DepartReason: store.DepartSessionEnd}); err != nil {
+		AgentPID: exitedPID, AgentSessionID: "conv-9", Cwd: "/work/old", AdoptedAt: gone.Add(-time.Hour), DepartedAt: &gone, DepartReason: store.DepartSessionEnd}); err != nil {
 		t.Fatal(err)
 	}
 	out, stop := startStream(t, e, Scope{Kind: ScopeAll, Server: "unix:///fake.sock"})
