@@ -189,6 +189,27 @@ func TestTheSessionWatcherKeepsTheWakersNoHookWould(t *testing.T) {
 	look(true)
 }
 
+// A look brings back the waker of one agent at rest, after all else it does:
+// starting several would take the time its watchdog needs.
+func TestALookBringsBackOneWakerAtRest(t *testing.T) {
+	e, _, key, keepers := watchedSix(t)
+	tracker := newAttentionRingTracker()
+	for looks := range 6 {
+		if err := e.watchOnceWithTracker(context.Background(), key, keepers, tracker); err != nil {
+			t.Fatal(err)
+		}
+		live := 0
+		for _, h := range []string{"codex-02", "codex-03", "codex-04", "codex-05", "codex-06"} {
+			if wakerLive(t, e, h) {
+				live++
+			}
+		}
+		if want := min(looks+1, 5); live != want {
+			t.Fatalf("%d wakers at rest live after %d looks, want %d", live, looks+1, want)
+		}
+	}
+}
+
 // An agent that leaves while its waker still starts has none to retire, and
 // the waker comes up for nobody. The next collect stops it.
 func TestACollectStopsAWakerThatCameUpAfterItsAgentLeft(t *testing.T) {

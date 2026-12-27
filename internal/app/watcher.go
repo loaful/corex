@@ -37,8 +37,8 @@ const (
 	// watchWakersFor bounds what a look spends on wakers: one that amq never
 	// answers for leaves the look its watchdog and attention.
 	watchWakersFor = watchBudget / 2
-	// watchRestEvery spaces the looks at the wakers of agents whose own hooks
-	// keep them: each costs an amq run, and such a waker seldom dies.
+	// watchRestEvery spaces the looks at the waker of one agent whose own
+	// hooks keep it: each costs an amq run, and such a waker seldom dies.
 	watchRestEvery = time.Minute
 	// watchGiveUp is how many looks in a row may fail before the watcher
 	// exits: without a Rex server it would otherwise run forever. The
@@ -61,13 +61,13 @@ type attentionRingState struct {
 type attentionRingTracker struct {
 	rows      map[string]attentionRingState
 	handBacks map[string]time.Time
-	// wakersAt is when a look last covered the wakers of the session's agents
-	// at rest (superviseWatched).
-	wakersAt time.Time
+	// restAt is when a look last covered the waker of an agent at rest
+	// (superviseAtRest).
+	restAt map[core.Handle]time.Time
 }
 
 func newAttentionRingTracker() *attentionRingTracker {
-	return &attentionRingTracker{rows: map[string]attentionRingState{}, handBacks: map[string]time.Time{}}
+	return &attentionRingTracker{rows: map[string]attentionRingState{}, handBacks: map[string]time.Time{}, restAt: map[core.Handle]time.Time{}}
 }
 
 // keptHandBack reports whether session's hand-back, last written at, was
@@ -394,18 +394,14 @@ func (e Env) noteWatcherStopped(ctx context.Context, key core.SessionKey, stop w
 	}
 }
 
-// superviseWatched brings back the wakers of the session's agents: at every
-// look an idle lead's (keepers) and that of any agent whose adoption ran out
-// of its hook's time before its waker came up, and every watchRestEvery all
-// the others', since an agent at rest runs no hook until its waker rings. Each
-// has a turn of its own (bringBack), and all together no more than
-// watchWakersFor. A failure is logged; the next look tries again. It returns
-// an error only once ctx has ended.
-func (e Env) superviseWatched(ctx context.Context, key core.SessionKey, keepers []agent, tracker *attentionRingTracker) error {
-	all := e.Now().Sub(tracker.wakersAt) >= watchRestEvery
-	if all {
-		tracker.wakersAt = e.Now()
-	}
+// superviseWatched brings back the wakers no hook would: an idle lead's
+// (keepers), which runs no hook until mail wakes it, and that of
+// any agent of the session whose adoption ran out of its hook's time before
+// its waker came up, which only its next hook would finish. Each has a turn of
+// its own (bringBack), and all together no more than watchWakersFor. A failure
+// is logged; the next look tries again. It returns an error only once ctx has
+// ended.
+func (e Env) superviseWatched(ctx context.Context, key core.SessionKey, keepers []agent) error {
 	recs, err := e.agents()
 	if err != nil {
 		fmt.Fprintf(Diagnostics, "supervise the wakers of %s: %v\n", key.SessionID, err)
@@ -413,7 +409,7 @@ func (e Env) superviseWatched(ctx context.Context, key core.SessionKey, keepers 
 	}
 	recs = slices.DeleteFunc(recs, func(r agent) bool {
 		return !r.Live() || r.Server != key.Server || r.SessionID != key.SessionID ||
-			!all && r.Adopted() && !slices.ContainsFunc(keepers, func(k agent) bool { return k.Handle == r.Handle })
+			r.Adopted() && !slices.ContainsFunc(keepers, func(k agent) bool { return k.Handle == r.Handle })
 	})
 	phase, cancel := context.WithTimeout(ctx, watchWakersFor)
 	defer cancel()
@@ -427,6 +423,35 @@ func (e Env) superviseWatched(ctx context.Context, key core.SessionKey, keepers 
 		fmt.Fprintf(Diagnostics, "supervise the waker of %s: %v\n", recs[i].Handle, err)
 	}
 	return nil
+}
+
+// superviseAtRest brings back the waker of one agent of the session that
+// superviseWatched leaves to its own hooks, since an agent at rest runs none
+// until its waker rings. It takes the one looked at longest ago, and none again
+// within watchRestEvery: a waker takes a while to start, and a look that
+// started several would keep the watchdog waiting. A failure is logged.
+func (e Env) superviseAtRest(ctx context.Context, key core.SessionKey, keepers []agent, tracker *attentionRingTracker) {
+	recs, err := e.agents()
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "supervise the wakers of %s: %v\n", key.SessionID, err)
+		return
+	}
+	now := e.Now()
+	recs = slices.DeleteFunc(recs, func(r agent) bool {
+		return !r.Live() || r.Server != key.Server || r.SessionID != key.SessionID || !r.Adopted() ||
+			slices.ContainsFunc(keepers, func(k agent) bool { return k.Handle == r.Handle }) ||
+			now.Sub(tracker.restAt[r.Handle]) < watchRestEvery
+	})
+	if len(recs) == 0 {
+		return
+	}
+	next := slices.MinFunc(recs, func(a, b agent) int { return tracker.restAt[a.Handle].Compare(tracker.restAt[b.Handle]) })
+	tracker.restAt[next.Handle] = now
+	ctx, cancel := context.WithTimeout(ctx, watchWakersFor)
+	defer cancel()
+	if err := e.bringBack(ctx, []agent{next}, 1, e.wakerLives)[0]; err != nil {
+		fmt.Fprintf(Diagnostics, "supervise the waker of %s: %v\n", next.Handle, err)
+	}
 }
 
 // watchOnce looks at session key once: it reconciles the session, runs the
@@ -468,7 +493,7 @@ func (e Env) watchOnceWithTracker(ctx context.Context, key core.SessionKey, keep
 	if err != nil {
 		return err
 	}
-	cut = e.superviseWatched(ctx, key, keepers, tracker)
+	cut = e.superviseWatched(ctx, key, keepers)
 	phases.end("wakers")
 	var screens glanceTerm
 	var tabErr error
@@ -508,6 +533,11 @@ func (e Env) watchOnceWithTracker(ctx context.Context, key core.SessionKey, keep
 	}
 	e.catchUpHubRings(ctx, key, tracker)
 	phases.end("attention")
+	// Last, so that a waker that is slow to start costs none of the above.
+	if cut == nil && ctx.Err() == nil {
+		e.superviseAtRest(ctx, key, keepers, tracker)
+	}
+	phases.end("rest")
 	return errors.Join(tabErr, attErr)
 }
 
