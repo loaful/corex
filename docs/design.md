@@ -334,7 +334,7 @@ roles**).
 
 | Mode | Label | Who writes it |
 |---|---|---|
-| `auto` (follower) | the pane label of the one agent in it | the adapter, at adoption, `agent title`, `agent join --role`, a departure (`park`), and every reconciliation of the session (`agent collect`, the session's watcher) |
+| `auto` (follower) | the pane label of the one agent in it, behind the desk it holds, if any (`alpha · personal(claude-03) | audit`, `core.DeskTabLabel`) | the adapter, at adoption, `agent title`, `agent join --role`, a departure (`park`), and every reconciliation of the session (`agent collect`, the session's watcher) |
 | `manual` | whatever the user typed | the user; the adapter never writes it again |
 
 Each agent gets a tab of its own by default: `agent summon` opens one in the
@@ -371,8 +371,8 @@ what its pane shows never share a file (`internal/store/identity.go`):
 
 | Owner | File | Holds | Lives |
 |---|---|---|---|
-| **Identity**: who the agent is | `identities/<handle>.json` | handle, kind, role, task, `parent` / `depth` / `summoned_for`, `launched` / `model` / `effort`, `delegated` (read from `unattended` in a record written before the rename), `cwd`, `first_adopted_at`, `sessions` (the agent sessions it ran as, the current one last), `fence`, `last_placement` | from its first adoption until collection forgets the handle (section 6) |
-| **Lease**: where it runs now | `leases/<handle>.json` | handle, `server`, `session_id`, `window_id`, `block_id`, `server_instance`, `incarnation` (pid and start time), `acquired_at`, `epoch`, `adopting`, and for Pi `transcript_path` (the session file its extension reported) | only while the agent runs; a departure archives it into the identity's `last_placement` and removes the file |
+| **Identity**: who the agent is | `identities/<handle>.json` | handle, kind, role, task, `parent` / `depth` / `summoned_for`, `launched` / `model` / `effort`, `delegated` (read from `unattended` in a record written before the rename), `cwd`, `first_adopted_at`, `desk` (Desks, section 8), `sessions` (the agent sessions it ran as, the current one last), `fence`, `last_placement` | from its first adoption until collection forgets the handle (section 6) |
+| **Lease**: where it runs now | `leases/<handle>.json` | handle, `server`, `session_id`, `window_id`, `block_id`, `server_instance`, `incarnation` (pid and start time), `acquired_at`, `epoch`, `adopting`, `holds_desk`, and for Pi `transcript_path` (the session file its extension reported) | only while the agent runs; a departure archives it into the identity's `last_placement` and removes the file |
 | **Pane state**: one block's input box | keyed by block | the injector's lock (`inject/.<block>.lock`), a doorbell not yet confirmed (`pending/<block>`), the watchdog's episode (`watchdog/<block>.json`) | with the pane |
 
 What belongs to the agent rather than its pane is keyed by handle: the
@@ -412,7 +412,7 @@ and why it left.
 }
 ```
 
-The store's writers enforce four invariants and return an error, never a
+The store's writers enforce five invariants and return an error, never a
 repaired state, when a write would break one (callers hold the lifecycle
 lock, as every adoption, departure, and collection does):
 
@@ -425,6 +425,9 @@ lock, as every adoption, departure, and collection does):
 - **I4**: a lease is released only by the epoch that holds it:
   `ReleaseLease(handle, epoch)` is a compare-and-swap, and a stale epoch
   changes nothing.
+- **I5**: at most one lease holds a desk: acquiring a second one is refused
+  (`ErrDeskHeld`). Admission decides who holds it (Desks, section 8); this is
+  what no writer can get past.
 
 The **incarnation** is the agent's process: its pid and its start time, so a
 pid the kernel reused for another program is not taken for the agent. The
@@ -2546,14 +2549,64 @@ This is a policy on the supported paths, not a sandbox: any process of the same
 UNIX user can read and write the mailbox files, and `amq` run directly with
 another `--me` names any sender. `events` only reads and applies no gate.
 
+### Desks
+
+A desk is a place of a Hub where one personal agent works at a time: a folder
+directly under the Hub's `projects` directory, by its name (`core.Desk`). corex
+reads the folder's name and whether it exists, and nothing in it. A hidden
+folder, a link, and a folder inside a desk's are none. Where a filesystem takes
+several spellings for one folder, the desk has the folder's own
+(`deskNamed`), so one folder is never two desks.
+
+It is two facts, each written in one place:
+
+| Fact | Where | Decided |
+|---|---|---|
+| which desk an agent has | `desk` (`hub`, `name`) of its identity | once, when its handle is made: a personal agent whose directory is a desk's folder |
+| who holds a desk | `holds_desk` of a lease | at each adoption, as the lease is committed; over when the lease ends |
+
+So a moved directory, a repeated hook, a compaction, or a resume elsewhere never
+changes an agent's desk, and a holder that left or died leaves nothing to clear.
+An identity an earlier version wrote has no `desk` and never gets one, wherever
+its agent is opened: no record is upgraded.
+
+**Who holds it.** An agent that has a desk holds it from an adoption on when it
+held it already, when no other live lease does, or when the one that does is in
+the pane this agent takes or is proven gone (`sitDown`). Proven means what it
+means for admission: the probe asked Rex and the kernel before the lock
+(`ghostReason`), and the commit finds the same lease still there
+(`sameGhost`); the dead holder's lease is then released as collection would. A
+holder nobody could judge counts as alive. Two agents that sit down at once
+commit one after the other under the lifecycle lock, so the second finds the
+first, and I5 refuses a second holder whatever decided it. An agent holds its
+desk only in a Rex session of the desk's Hub.
+
+An agent that finds its desk held keeps the desk in its identity and does not
+hold it. Its start notice names the holder, and it gets the desk at its next
+adoption after the holder is gone, never by a repeated hook while the holder
+lives. A holder's start notice, at every start, names the desk and the folder's
+page (`CLAUDE.md`), which corex does not read. The tab of a holder shows the
+desk before the pane label (Tab labels).
+
+`desk list` lists the desks of a Hub with their folders and holders. It judges
+a holder as the commit does and releases nothing. corex opens no agent at a desk,
+by itself or on request.
+
+**An older corex beside this one.** A process that a version before desks started
+and that outlives the upgrade (a session's watcher, `corex __internal watch`)
+rewrites an identity whole when it collects its agent, and drops the `desk` it
+does not know. That agent then has no desk on its next resume, as an agent
+adopted before desks. Stop those watchers when you upgrade; the next turn of
+the session's lead starts a new one.
+
 ### The Operator
 
 corex decides who may call it with one gate, the Operator's
 (`cli.GuardOperator`, `app.Env.OperatorGate`, `app.Env.ResolveOperator`). It
 guards the Epic commands (`epic open|stop|close|revive|amend|materialize`,
 `hub send|reply|take`, `consult open|close`), their reads (`epic
-list|show|diff|grant|artifacts`, `epic amend list|show`, `hub inbox`, `consult
-list`), `hub notify`, and the user's setup (`trust grant|revoke`, `trust root
+list|show|diff|grant|artifacts`, `epic amend list|show`, `hub inbox`, `desk
+list`, `consult list`), `hub notify`, and the user's setup (`trust grant|revoke`, `trust root
 add|remove`, `hub add|remove`, `install setup|remove`, `logs show|export`,
 `stream panel`). It is decided the same inside
 Rex and out, from the adapter's records, the environment's harness session
@@ -3936,7 +3989,7 @@ internal/safegit/      every git the adapter runs: plumbing with the repository'
 internal/rex/          rex CLI client: process, program_status, capture, write, block and window labels, whoami, block list, new window; Glance, one process for a session's layout and all its panes
 internal/amq/          wake check/start/repair/retire, mailbox registration, inbox listing (ported); read-only mailbox, header, and receipt readers
 internal/detect/       pure detection: a bounded VT decoder, one embedded TOML profile per harness (claude, codex, agy, pi, shell) with box recognizers, status overrides and dialogs, Evaluate -> Verdict with its rule id; fixtures.toml is the per-state coverage contract (ported in part from herdr-projects)
-internal/store/        identities and leases (invariants I1-I4), ledger, inject log, window notes, reservations, locks; the gateway's Hub- and session-keyed links, provenance, and quarantine; session policy, crew, view, grant, hand-back, artifacts, and Epic lifecycle; consult launch receipts; an older hub notify's dedup records (read only)
+internal/store/        identities and leases (invariants I1-I5), ledger, inject log, window notes, reservations, locks; the gateway's Hub- and session-keyed links, provenance, and quarantine; session policy, crew, view, grant, hand-back, artifacts, and Epic lifecycle; consult launch receipts; an older hub notify's dedup records (read only)
 internal/hub/          the Hub directories: ME_HUB, else config.toml hub_dirs (hub add, hub remove), else ~/me, symlinks resolved
 internal/blob/         bounds a read's message bodies; the rest spills to cache/blobs/<sha256>.txt (0600)
 internal/transcript/   reads the end of an agent's own transcript (Claude Code, Codex, Pi JSONL; Antigravity's SQLite through sqlite3) into rows for the watchdog and turn-error routing, and a departed agent's working directory for a resume

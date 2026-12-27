@@ -1,0 +1,67 @@
+package core
+
+import (
+	"fmt"
+	"path/filepath"
+	"strings"
+	"unicode"
+)
+
+// Desk is a place of a Hub where one personal agent works at a time: a folder
+// directly under the Hub's projects directory, by its name. An agent first
+// adopted in the folder has the desk for good (store.Identity.Desk); at most
+// one live agent holds it (store.Lease.HoldsDesk). corex reads the folder's
+// name and whether it exists, and nothing in it.
+type Desk struct {
+	// Hub is the Hub's canonical directory, without the Rex server its key
+	// names: a desk outlives a server.
+	Hub  string `json:"hub"`
+	Name string `json:"name"`
+}
+
+// IsZero reports whether d is no desk.
+func (d Desk) IsZero() bool { return d == Desk{} }
+
+// DesksDir is the directory of the Hub hub whose folders are its desks.
+func DesksDir(hub string) string { return filepath.Join(hub, "projects") }
+
+// Folder is d's folder, which an agent is opened in to work at d.
+func (d Desk) Folder() string { return filepath.Join(DesksDir(d.Hub), d.Name) }
+
+// Page is the page of d's folder: what the user and the agents before keep
+// there for whoever works at d. corex never reads it.
+func (d Desk) Page() string { return filepath.Join(d.Folder(), "CLAUDE.md") }
+
+// ValidDeskName reports whether a folder named name can be a desk: one path
+// element, not hidden, that a notice can show on one line.
+func ValidDeskName(name string) bool {
+	return name != "" && name[0] != '.' && !strings.ContainsAny(name, `/\`) &&
+		!strings.ContainsFunc(name, func(r rune) bool { return unicode.IsControl(r) || EscapeVisible(string(r)) != string(r) })
+}
+
+// deskSeparator divides a tab's label into the desk and the pane label of the
+// agent that holds it.
+const deskSeparator = " · "
+
+// DeskTabLabel is the label of the tab of d's holder: the desk before the
+// handle, so a row of tabs reads by what each is for.
+func DeskTabLabel(d Desk, paneLabel string) string { return Task(d.Name) + deskSeparator + paneLabel }
+
+// HolderNotice is what the holder of d is told at every start.
+func HolderNotice(d Desk) string {
+	return fmt.Sprintf("Desk: you hold the desk `%s` of the Hub %s, and nobody else does while you run. "+
+		"The page of its folder is %s: read it before you start. "+
+		"`corex desk list` names the other desks.", d.Name, d.Hub, d.Page())
+}
+
+// BystanderNotice is what an agent of d is told at a start while holder holds
+// it; "" as holder is nobody: d is a desk of another Hub than its session's.
+func BystanderNotice(d Desk, holder Handle) string {
+	if holder == "" {
+		return fmt.Sprintf("Desk: your desk is `%s` of the Hub %s, and this Rex session is not of that Hub, so you do not hold it. "+
+			"You get it at your next start in a session of that Hub, once nobody holds it.", d.Name, d.Hub)
+	}
+	return fmt.Sprintf("Desk: %s holds the desk `%s` of the Hub %s, so you do not. Tell the user so. "+
+		"What belongs to the desk goes to %s: `corex mail send --to %s --subject \"…\" --body \"…\"`. "+
+		"You get the desk at your next start after %s left.", holder, d.Name, d.Hub, holder, holder, holder)
+}

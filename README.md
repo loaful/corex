@@ -293,7 +293,7 @@ The exit status says what kind of failure it was; `error.code` names it:
 One gate decides who may run a guarded command: it is the Operator's. The
 guarded commands are the Epic ones
 (`epic open|close|revive|list|show|diff|grant|amend|artifacts|materialize`,
-`hub inbox|send|reply|take`, `consult open|list|close`), `hub notify`, and the ones
+`hub inbox|send|reply|take`, `desk list`, `consult open|list|close`), `hub notify`, and the ones
 that change or read your own setup (`install setup|remove`,
 `trust grant|revoke`, `trust root add|remove`, `hub add|remove`,
 `logs show|export`, `stream panel`). The Operator is, inside Rex and out alike:
@@ -825,6 +825,15 @@ contract, and the open questions and amendments, and is rung from then on. A
 live owner is refused by name (exit 5); `--force` takes the Epic all the same
 and tells that agent.
 
+A **desk** is a folder directly under a Hub's `projects` directory, by its
+name. A personal agent first started in one has that desk for good, wherever it
+moves or is resumed, and one live agent holds a desk at a time. Another one
+opened there keeps its name but does not hold the desk: its start notice says
+who does, and it gets the desk at its next start once the holder is gone. The
+tab of a holder shows the desk before the handle. `corex desk list` lists the
+desks, their folders, and who holds each. An agent started before this version,
+or anywhere else, has no desk and works as it did.
+
 ### ACP clients
 
 `corex acp` makes corex an agent of any editor or program that speaks the
@@ -982,6 +991,7 @@ corex epic refresh [--summary S] [--progress JSON|@FILE|- | --clear-progress] [-
 corex epic handback @report.md       # (the Epic's lead, last) record its final report; epic show shows it as hand_back
 corex epic revive <epic-session>     # (you or a personal agent) after a Rex restart, resume the Epic's agents in their own blocks
 corex hub take [<epic-session>] [--force]   # (a personal agent) own an Epic whose owner is gone; with no session, list them
+corex desk list                      # (the Operator) the Hub's desks, their folders, and who holds each
 corex hub notify --ref inbox:42 --event-id ev-1 [--hub ~/me] [--summary "…"]   # (your program) keep an event in the Hub's inbox and show it on the desktop
 corex hub inbox --since 12 --wait 5m   # (the Operator) what the Hub's Epics told you, Rex down or not
 corex hub reply 12 --body "yes, merge it"   # (the Operator) answer entry 12 to its Epic's lead; hub send <epic-session> --body … starts a topic

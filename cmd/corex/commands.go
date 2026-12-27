@@ -100,6 +100,7 @@ func groups() []cli.Group {
 		{Path: path("epic", "amend"), Summary: "Epic grant amendments: propose, list, show, approve, and drop"},
 		{Path: path("consult"), Summary: "Hub consults: a consultant in a tab of the live Hub session"},
 		{Path: path("hub"), Summary: "the user's Hub directories, and ringing their personal agent"},
+		{Path: path("desk"), Summary: "a Hub's desks: folders where one personal agent works at a time"},
 		{Path: path("crew"), Summary: "crews and the briefings their roles get"},
 		{Path: path("config"), Summary: "corex's configuration: config.toml and routing.toml, validated and in effect"},
 		{Path: path("trust"), Summary: "folder trust for every harness"},
@@ -742,6 +743,16 @@ func commands() []*cli.Command {
 			Guardrails: []string{"with no Hub configured and no --hub it fails (exit 5, no_hub)", "an event id told for another ref is a conflict (exit 5)"},
 			Examples:   []string{"corex hub notify --ref inbox:42 --event-id inbox-42", `corex hub notify --ref timer:7 --event-id timer-7-1 --summary "standup in 5" --dry-run`},
 			Run:        hubNotify,
+		},
+		// desk
+		{
+			Path: path("desk", "list"), Summary: "the desks of a Hub: each folder directly under its projects directory, and the personal agent that holds it",
+			Flags: []cli.Flag{f("hub", cli.KindDir, "the Hub directory (default: a personal agent's own Hub, else the default Hub)")},
+			Tier:  cli.TierRead, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardOperator, List: true, FieldModel: cli.List[app.DeskView]{},
+			Result:     "a list of {name, folder, holder, page}; holder is the live agent that holds the desk, null for nobody, and page the folder's CLAUDE.md, which corex does not read",
+			Guardrails: []string{"pure read: a holder that is gone counts as nobody, and its record is left to the next adoption or `agent collect`"},
+			Examples:   []string{"corex desk list", "corex desk list --hub ~/me --text"},
+			Run:        deskList,
 		},
 		// crew
 		{

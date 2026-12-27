@@ -319,7 +319,9 @@ func (e Env) announce(ctx context.Context, kind core.Kind, loc Location, in Hook
 		switch {
 		case adopted:
 			rec, adoptedHere = a.Agent, true
-			if !a.Known {
+			if !a.Known || !a.Agent.Desk.IsZero() {
+				// An agent of a desk hears at every adoption whether it
+				// holds it: that is what this one decided.
 				p := e.identityParts(ctx, a, "")
 				identity = &p
 			}
@@ -799,7 +801,7 @@ func (e Env) identityParts(ctx context.Context, a Adoption, unreadMail string) c
 	if core.RoleCaps(a.Agent.Role).Announced {
 		tail = append(tail, core.LeadNotice(a.Mates))
 	}
-	tail = append(tail, e.obligationNotice(ctx, a.Agent))
+	tail = append(tail, e.deskNotice(a.Agent), e.obligationNotice(ctx, a.Agent))
 	g, lead := e.leadGrant(a.Agent)
 	var receipt *core.GrantReceipt
 	if lead {
