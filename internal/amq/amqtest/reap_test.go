@@ -24,11 +24,15 @@ func TestMain(m *testing.M) {
 		fmt.Println(err)
 		os.Exit(1)
 	}
-	if done, err := ReapWakers(); err != nil || os.Getenv("GOTMPDIR") != os.TempDir() {
-		fmt.Println("a second call:", err, os.Getenv("GOTMPDIR"), os.TempDir())
+	// A test binary that this one runs is covered already.
+	dir := os.TempDir()
+	done, err := ReapWakers()
+	if err == nil {
+		done()
+	}
+	if _, gone := os.Stat(dir); err != nil || gone != nil || os.TempDir() != dir || os.Getenv("GOTMPDIR") != dir {
+		fmt.Println("a second call:", err, gone, dir, os.TempDir(), os.Getenv("GOTMPDIR"))
 		os.Exit(1)
-	} else {
-		done() // no reaper of its own to end
 	}
 	root := filepath.Join(os.TempDir(), "TestX", "001")
 	waker := exec.Command("sh", "-c", "while :; do sleep 1; done", "amq", "wake", "--me", "bob", "--root", root+"/state")
