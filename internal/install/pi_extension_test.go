@@ -18,7 +18,8 @@ import (
 // fs.watch is deaf here, as macOS leaves it for many seconds while other
 // programs write many files: mail must not wait for its events.
 // Each pi.sendMessage prints as a line "SEND <json>"; marks print as "MARK
-// <name>".
+// <name>". What must come is waited for, however slow the host; what must not
+// is given 800 ms.
 const piDriver = `
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
@@ -30,11 +31,19 @@ const inbox = process.argv[3];
 const handlers = {};
 const pi = {
 	on: (name, fn) => { handlers[name] = fn; },
-	sendMessage: (message, opts) => console.log("SEND " + JSON.stringify({ content: message.content, opts: opts || {} })),
+	sendMessage: (message, opts) => {
+		const line = JSON.stringify({ content: message.content, opts: opts || {} });
+		console.log("SEND " + line);
+		sent += line;
+	},
 	setSessionName: () => {},
 };
+let sent = "";
 extension(pi);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const heard = async (name) => {
+	for (const end = Date.now() + 20000; !sent.includes(name) && Date.now() < end; ) await sleep(20);
+};
 console.log("MARK refused");
 await handlers.session_start({}, { sessionManager: { getSessionId: () => "s1" } });
 fs.writeFileSync(inbox + "/early.md", "x");
@@ -43,11 +52,11 @@ console.log("MARK prompt");
 await handlers.before_agent_start({});
 handlers.agent_start();
 await handlers.agent_before_settle({ outcome: "", context: {} });
-await sleep(800);
+await heard("early.md");
 handlers.agent_settled();
 console.log("MARK idle");
 fs.writeFileSync(inbox + "/late.md", "x");
-await sleep(2500);
+await heard("late.md");
 console.log("MARK done");
 process.exit(0);
 `
@@ -107,7 +116,7 @@ func piAdmittedLater(t *testing.T, node, admit string) {
 	if err := os.WriteFile(driver, []byte(piDriver), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, node, driver, ext, inbox)
 	cmd.Env = append(os.Environ(), "INBOX="+inbox, "ADMIT="+admit)

@@ -155,7 +155,8 @@ func TestMailToACrashedAgentIsBounced(t *testing.T) {
 }
 
 // While the recipients cannot be checked nothing is concluded: the same mail
-// is checked on the next hook.
+// is checked again on the hooks that follow, of which one on a busy host may
+// run out of time too (superviseFor).
 func TestBusyLifecycleLockDelaysTheBounce(t *testing.T) {
 	e := realAmqEnv(t, sameWindow("block:a", "block:b"))
 	sender := adoptIn(t, e, "block:a", "s-sender", 0)
@@ -172,8 +173,14 @@ func TestBusyLifecycleLockDelaysTheBounce(t *testing.T) {
 	}
 	unlock()
 
-	if r := afterTool(t, e, sender); !strings.Contains(r.Notice, "mail to "+string(crashed.Handle)) {
-		t.Fatalf("not retried: %q", r.Notice)
+	for end := time.Now().Add(30 * time.Second); ; {
+		r := afterTool(t, e, sender)
+		if strings.Contains(r.Notice, "mail to "+string(crashed.Handle)) {
+			return
+		}
+		if r.Notice != "" || time.Now().After(end) {
+			t.Fatalf("not retried: %q", r.Notice)
+		}
 	}
 }
 
