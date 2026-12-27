@@ -480,10 +480,10 @@ Processes of two versions share these files: a session watcher outlives an
 upgrade and goes on recording the moves and departures of its agents. A write
 therefore gives back what its read did not know: the identity, its fence and
 last placement, the lease, and the session's records that change (the policy,
-the lifecycle with its hand-backs, the pending revives, the links) carry the
-members of a later version (`Unknown`, `internal/store/unknown.go`), and a
-rebuilt view keeps the lead's narrative and progress as they were written. A
-new process's lease starts without them. A place, an incarnation, a session
+the lifecycle, the hand-back, a stop, the pending revives, the links) carry
+the members of a later version (`Unknown`, `internal/store/unknown.go`), and a
+rebuilt view keeps the lead's narrative and progress as they were written. No
+command shows them. A new process's lease and a new report start without them. A place, an incarnation, a session
 key, and a desk are compared whole and carry none, so a new fact goes beside
 such a value, not into it.
 

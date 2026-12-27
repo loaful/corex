@@ -12,7 +12,7 @@ import (
 // wrote them. It is embedded, so a write returns what the read did not know.
 //
 // A record made anew starts without: a new lease of a handle takes nothing
-// from the one before it. A value that names something and is compared whole
+// from the one before it, nor a new report from the hand-back it replaces. A value that names something and is compared whole
 // (Place, Incarnation, core.SessionKey, core.Desk) has none either: a later
 // corex adds beside such a value, not inside it.
 

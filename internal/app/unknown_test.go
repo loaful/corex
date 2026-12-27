@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/store"
 )
 
@@ -104,4 +106,51 @@ func TestARebuiltViewKeepsWhatALaterCorexWrote(t *testing.T) {
 			t.Errorf("the new narrative: %v", n)
 		}
 	})
+}
+
+// What a later corex wrote stays in the records: `epic show` and `epic list`
+// show the members this one knows, as they did before it kept the others.
+func TestNoViewShowsWhatALaterCorexWrote(t *testing.T) {
+	e := viewWorld(t)
+	noOpenObligations(e)
+	key := core.SessionKey{Server: fakeServer, SessionID: "session:a"}
+	lc := store.EpicLifecycle{SessionID: key.SessionID, Server: key.Server, State: store.EpicHandBack,
+		ClosedLinks: []core.Link{{Personal: core.SessionKey{Server: fakeServer, SessionID: "session:p"}, Epic: key}}}
+	h := store.HandBack{By: "claude-01", At: e.Now(), Body: "done", Seq: 1, Digest: "d1"}
+	lc.NoteHandBack(h)
+	if err := e.Store.PutEpicLifecycle(lc); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Store.PutHandBack(key.SessionID, h); err != nil {
+		t.Fatal(err)
+	}
+	dir := e.Paths.SessionDir(key.SessionID)
+	editJSON(t, filepath.Join(dir, "lifecycle.json"), func(doc map[string]any) {
+		doc["later"] = "x"
+		doc["hand_backs"].([]any)[0].(map[string]any)["later"] = "x"
+		doc["closed_links"].([]any)[0].(map[string]any)["later"] = "x"
+	})
+	editJSON(t, filepath.Join(dir, "hand-back.json"), func(doc map[string]any) { doc["later"] = "x" })
+	shows := func(what string, b []byte, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		if !strings.Contains(string(b), `"hand_back":`) || strings.Contains(string(b), `"later"`) {
+			t.Errorf("%s shows what this corex does not know: %s", what, b)
+		}
+	}
+	b, err := e.cockpitSession(key)
+	shows("epic show before the first view", b, err)
+	c, err := e.cockpitEpic(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err = json.Marshal(c)
+	shows("epic list", b, err)
+	if _, err := e.refreshView(context.Background(), key, RefreshRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	b, err = e.cockpitSession(key)
+	shows("epic show", b, err)
 }
