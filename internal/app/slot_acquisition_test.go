@@ -261,7 +261,7 @@ func TestADryRunUnderATrustRootGrantsNothing(t *testing.T) {
 	if _, err := e.trustGate().AddRoots(context.Background(), filepath.Dir(dir)); err != nil {
 		t.Fatal(err)
 	}
-	before := stateFiles(t, e)
+	before := settledState(t, e)
 	res, err := openWithin(e, loc, EpicRequest{Name: "x", Dir: dir, Goal: goal, Asked: "go", DryRun: true}, slotOpenBudget)
 	if err != nil || res.Plan == nil || res.Plan.NoWorktree != "" {
 		t.Fatalf("the dry run: %+v %v", res, err)

@@ -359,7 +359,7 @@ func TestTakeRefusesAndPreviewsWithoutWriting(t *testing.T) {
 			}
 			// Settles what any command does first (settledState).
 			_, _ = takeAs(t, e, "claude-05", TakeRequest{Session: "session:none"})
-			before := stateFiles(t, e)
+			before := settledState(t, e)
 			var res TakeResult
 			var err error
 			if c.by == "" {
