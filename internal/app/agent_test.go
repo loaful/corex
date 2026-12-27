@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/loaful/corex/internal/amq"
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/store"
 )
@@ -14,7 +15,7 @@ import (
 func agentEnv(t *testing.T, now time.Time) Env {
 	t.Helper()
 	paths := store.Paths{Home: t.TempDir()}
-	return Env{Paths: paths, Store: store.Store{P: paths}, Now: func() time.Time { return now }}
+	return Env{Paths: paths, Store: store.Store{P: paths}, AMQ: &amq.Fake{}, Now: func() time.Time { return now }}
 }
 
 // A block can hold one live agent and the departed handles of earlier ones;
