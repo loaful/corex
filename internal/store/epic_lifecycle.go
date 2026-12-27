@@ -88,19 +88,21 @@ func (r HandBackRef) withOp(opHash string) HandBackRef {
 }
 
 // EpicLifecycle is lifecycle.json. Hub is the Hub that opened (and may
-// close) the Epic; PersonalHandle is the personal agent that owns it (the one
-// that opened it, until another takes it over): the one its reports ring,
-// never who may act on it.
+// close) the Epic. Its owner is who its reports ring, never who may act on
+// it: Desk, a desk of Hub by its name, whose holder hears them, or else
+// PersonalHandle, a personal agent (the one that opened it, until another
+// takes it over). At most one of the two is set.
 type EpicLifecycle struct {
 	SessionID         string      `json:"session_id"`
 	Server            string      `json:"server,omitempty"`
 	Hub               core.HubKey `json:"hub,omitempty"`
 	Name              string      `json:"name,omitempty"`
 	Dir               string      `json:"dir,omitempty"`
+	Desk              string      `json:"desk,omitempty"`
 	PersonalHandle    core.Handle `json:"personal_handle,omitempty"`
 	PersonalSessionID string      `json:"personal_session_id,omitempty"`
-	// OwnedAt is when PersonalHandle took the Epic over; zero for the agent
-	// that opened it.
+	// OwnedAt is when the owner took the Epic over; zero for the one it was
+	// opened for.
 	OwnedAt   time.Time     `json:"owned_at,omitzero"`
 	Crew      string        `json:"crew,omitempty"`
 	OpenOpID  string        `json:"open_op_id,omitempty"`
@@ -292,8 +294,11 @@ type EpicOpRecord struct {
 	// was asked to close on (--expected-seq, --expected-digest): a retry
 	// checks the Epic's hand-back against them again before its fence. 0
 	// and "" for a close that named none.
-	ExpectedSeq       int         `json:"expected_seq,omitempty"`
-	ExpectedDigest    string      `json:"expected_digest,omitempty"`
+	ExpectedSeq    int    `json:"expected_seq,omitempty"`
+	ExpectedDigest string `json:"expected_digest,omitempty"`
+	// Desk is the desk an open was for, by its name: a retry keeps it, and
+	// one that names another is another request.
+	Desk              string      `json:"desk,omitempty"`
 	PersonalHandle    core.Handle `json:"personal_handle"`
 	PersonalSessionID string      `json:"personal_session_id"`
 	// LeadBlock is the lead's pane; its key keeps the name records were

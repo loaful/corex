@@ -80,6 +80,7 @@ failures=0
 expect_pass() {
   local label="$1" cfg="$2" out="$tmpdir/$1.out"
   tlc "$label" "$cfg"
+  passes=$((passes + 1))
   if [[ $tlc_rc -ne 0 ]] || ! grep -q 'Model checking completed. No error has been found.' "$out" ||
     grep -Eq '(^Error:|is violated|Temporal properties were violated|TLC threw an unexpected exception)' "$out"; then
     echo "FAIL: ${label} (exit=${tlc_rc})" >&2
@@ -110,19 +111,22 @@ expect_violation() {
   failures=$((failures + 1))
 }
 
+passes=0
 controls=0
 expect_pass "hub-bell" "HubBell.cfg"
 expect_pass "hub-bell-quiet" "HubBellQuiet.cfg"
 expect_pass "hub-bell-two-entries" "HubBellTwoEntries.cfg"
+expect_pass "hub-bell-desk" "HubBellDesk.cfg"
 expect_violation "no-attempt-control" "HubBellNoAttempt.cfg" "NoSecondTargetWhileFirstLive"
 expect_violation "no-notice-control" "HubBellNoNotice.cfg" "HeardOrShown"
 expect_violation "last-spoken-control" "HubBellLastSpoken.cfg" "OnlyTheOwnerIsRung"
 expect_violation "closed-silent-control" "HubBellClosedSilent.cfg" "HeardOrShown"
 expect_violation "mark-failed-control" "HubBellMarkFailed.cfg" "RecordedMeansShown"
 expect_violation "two-takers-control" "HubBellTwoTakers.cfg" "OneTakerGetsIt"
+expect_violation "wrong-holder-control" "HubBellWrongHolder.cfg" "OnlyTheHolderIsRung"
 
 if [[ $failures -ne 0 ]]; then
   echo "hub-bell formal check FAILED: ${failures} configuration(s) did not behave as designed." >&2
   exit 1
 fi
-echo "hub-bell formal check PASSED: 3 configurations verified, ${controls} negative controls fail as designed."
+echo "hub-bell formal check PASSED: ${passes} configurations verified, ${controls} negative controls fail as designed."

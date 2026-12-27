@@ -224,8 +224,14 @@ func inboxText(p app.HubInboxPage) func(io.Writer) error {
 				fmt.Fprintln(w)
 			}
 			fmt.Fprintf(w, "#%d  %s  %s", e.Seq, when(e.At), inboxKind(e))
-			if e.Epic != "" { // a notice is of no Epic and by no agent
+			switch { // a notice is of no Epic and by no agent
+			case e.Epic != "":
 				fmt.Fprintf(w, "  %s  by %s", cell(e.Epic, 64), cell(string(e.By), 40))
+			case e.Kind == store.InboxMessage:
+				fmt.Fprintf(w, "  %s  by %s", messageTo(e), cell(string(e.By), 40))
+				if e.FromDesk != "" {
+					fmt.Fprintf(w, " at the desk %s", cell(e.FromDesk, 80))
+				}
 			}
 			fmt.Fprintln(w)
 			if e.Subject != "" {
@@ -235,6 +241,10 @@ func inboxText(p app.HubInboxPage) func(io.Writer) error {
 				// The entry itself, by its number: the Epic's own view holds
 				// its latest hand-back, which may be another one.
 				body(w, "  ", e.Body, fmt.Sprintf("corex hub inbox --hub %s --since %d --limit 1 --json", quoted(p.Hub), e.Seq-1))
+			}
+			if e.Asked != "" {
+				fmt.Fprintln(w, "  the user's words:")
+				body(w, "  ", e.Asked, fmt.Sprintf("corex hub inbox --hub %s --since %d --limit 1 --json", quoted(p.Hub), e.Seq-1))
 			}
 		}
 		fmt.Fprintf(w, "\nhub: %s\nstore: %s\n\n", whole(p.Hub), cell(p.StoreID, 80))
@@ -255,6 +265,9 @@ func unownedText(items []app.UnownedEpic) func(io.Writer) error {
 		}
 		for _, u := range items {
 			fmt.Fprintf(w, "%s  %s", cell(u.SessionID, 64), cell(u.Name, 80))
+			if u.Desk != "" {
+				fmt.Fprintf(w, "  of the desk %s, which nobody holds", cell(u.Desk, 80))
+			}
 			if u.LastOwner != "" {
 				fmt.Fprintf(w, "  last owned by %s", cell(string(u.LastOwner), 40))
 			}
@@ -279,6 +292,12 @@ func takenText(r app.TakeResult) func(io.Writer) error {
 			verb = "took over"
 		}
 		fmt.Fprintf(w, "%s %s %s  %s\n", cell(string(r.Owner), 40), verb, cell(r.SessionID, 64), cell(r.Name, 80))
+		if r.Desk != "" {
+			fmt.Fprintf(w, "for the desk: %s\n", cell(r.Desk, 80))
+		}
+		if r.LastDesk != "" && r.Changed {
+			fmt.Fprintf(w, "from the desk: %s\n", cell(r.LastDesk, 80))
+		}
 		if r.TakenFrom != "" {
 			fmt.Fprintf(w, "taken from: %s, which is live", cell(string(r.TakenFrom), 40))
 			if r.Told != nil {
@@ -311,6 +330,17 @@ func takenText(r app.TakeResult) func(io.Writer) error {
 		_, err := fmt.Fprintln(w, "\nno hand-back yet")
 		return err
 	}
+}
+
+// messageTo is who the message e is for.
+func messageTo(e store.HubInboxEntry) string {
+	switch {
+	case e.Desk != "":
+		return "to the desk " + cell(e.Desk, 80)
+	case e.To != "":
+		return "to " + cell(string(e.To), 40)
+	}
+	return "to the user"
 }
 
 // inboxKind is e's kind and what it is of: the hand-back's number, the

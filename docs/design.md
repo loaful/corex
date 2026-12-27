@@ -334,7 +334,7 @@ roles**).
 
 | Mode | Label | Who writes it |
 |---|---|---|
-| `auto` (follower) | the pane label of the one agent in it | the adapter, at adoption, `agent title`, `agent join --role`, a departure (`park`), and every reconciliation of the session (`agent collect`, the session's watcher) |
+| `auto` (follower) | the pane label of the one agent in it, behind the desk it holds, if any (`alpha · personal(claude-03) | audit`, `core.DeskTabLabel`) | the adapter, at adoption, `agent title`, `agent join --role`, a departure (`park`), and every reconciliation of the session (`agent collect`, the session's watcher) |
 | `manual` | whatever the user typed | the user; the adapter never writes it again |
 
 Each agent gets a tab of its own by default: `agent summon` opens one in the
@@ -371,8 +371,8 @@ what its pane shows never share a file (`internal/store/identity.go`):
 
 | Owner | File | Holds | Lives |
 |---|---|---|---|
-| **Identity**: who the agent is | `identities/<handle>.json` | handle, kind, role, task, `parent` / `depth` / `summoned_for`, `launched` / `model` / `effort`, `delegated` (read from `unattended` in a record written before the rename), `cwd`, `first_adopted_at`, `sessions` (the agent sessions it ran as, the current one last), `fence`, `last_placement` | from its first adoption until collection forgets the handle (section 6) |
-| **Lease**: where it runs now | `leases/<handle>.json` | handle, `server`, `session_id`, `window_id`, `block_id`, `server_instance`, `incarnation` (pid and start time), `acquired_at`, `epoch`, `adopting`, and for Pi `transcript_path` (the session file its extension reported) | only while the agent runs; a departure archives it into the identity's `last_placement` and removes the file |
+| **Identity**: who the agent is | `identities/<handle>.json` | handle, kind, role, task, `parent` / `depth` / `summoned_for`, `launched` / `model` / `effort`, `delegated` (read from `unattended` in a record written before the rename), `cwd`, `first_adopted_at`, `desk` (Desks, section 8), `sessions` (the agent sessions it ran as, the current one last), `fence`, `last_placement` | from its first adoption until collection forgets the handle (section 6) |
+| **Lease**: where it runs now | `leases/<handle>.json` | handle, `server`, `session_id`, `window_id`, `block_id`, `server_instance`, `incarnation` (pid and start time), `acquired_at`, `epoch`, `adopting`, `holds_desk`, and for Pi `transcript_path` (the session file its extension reported) | only while the agent runs; a departure archives it into the identity's `last_placement` and removes the file |
 | **Pane state**: one block's input box | keyed by block | the injector's lock (`inject/.<block>.lock`), a doorbell not yet confirmed (`pending/<block>`), the watchdog's episode (`watchdog/<block>.json`) | with the pane |
 
 What belongs to the agent rather than its pane is keyed by handle: the
@@ -412,7 +412,7 @@ and why it left.
 }
 ```
 
-The store's writers enforce four invariants and return an error, never a
+The store's writers enforce five invariants and return an error, never a
 repaired state, when a write would break one (callers hold the lifecycle
 lock, as every adoption, departure, and collection does):
 
@@ -425,6 +425,9 @@ lock, as every adoption, departure, and collection does):
 - **I4**: a lease is released only by the epoch that holds it:
   `ReleaseLease(handle, epoch)` is a compare-and-swap, and a stale epoch
   changes nothing.
+- **I5**: at most one lease holds a desk: acquiring a second one is refused
+  (`ErrDeskHeld`). Admission decides who holds it (Desks, section 8); this is
+  what no writer can get past.
 
 The **incarnation** is the agent's process: its pid and its start time, so a
 pid the kernel reused for another program is not taken for the agent. The
@@ -814,7 +817,7 @@ learns both with its identity, at adoption:
   giving up its parts in the order below, and notes too many even for the
   least notice give way oldest first to one line that counts them. In order it carries identity and mail commands, session-mates, the
   task line, the crew's conventions and the role's prompt, the lead's grant
-  receipt (Opening an Epic, section 8), a personal agent's pending hand-backs and unowned Epics
+  receipt (Opening an Epic, section 8), the desk a personal agent holds, its pending hand-backs and unowned Epics
   line, and the lead-routing tail (`core.LeadNotice`); head and tail always stay inline.
   When it does not fit, it gives up in this order: the longer prompt becomes
   a pointer (`<bin> crew show <crew> --role <role> --text`, or a custom
@@ -2546,14 +2549,142 @@ This is a policy on the supported paths, not a sandbox: any process of the same
 UNIX user can read and write the mailbox files, and `amq` run directly with
 another `--me` names any sender. `events` only reads and applies no gate.
 
+### Desks
+
+A desk is a place of a Hub where one personal agent works at a time: a folder
+directly under the Hub's `projects` directory, by its name (`core.Desk`). corex
+reads the folder's name and whether it exists, and nothing in it. A hidden
+folder, a link, and a folder inside a desk's are none. Where a filesystem takes
+several spellings for one folder, the desk has the folder's own
+(`deskNamed`), so one folder is never two desks.
+
+It is two facts, each written in one place:
+
+| Fact | Where | Decided |
+|---|---|---|
+| which desk an agent has | `desk` (`hub`, `name`) of its identity | once, when its handle is made: a personal agent whose directory is a desk's folder |
+| who holds a desk | `holds_desk` of a lease | at each adoption, as the lease is committed; over when the lease ends, or moves to a session that is not of the desk's Hub |
+
+So a moved directory, a repeated hook, a compaction, or a resume elsewhere never
+changes an agent's desk, and a holder that left or died leaves nothing to clear.
+An identity an earlier version wrote has no `desk` and never gets one, wherever
+its agent is opened: no record is upgraded.
+
+**Who holds it.** An agent that has a desk holds it from an adoption on when it
+held it already, when no other live lease does, or when the one that does is in
+the pane this agent takes or is proven gone (`sitDown`). Proven means what it
+means for admission: the probe asked Rex and the kernel before the lock
+(`ghostReason`), and the commit finds the same lease still there
+(`sameGhost`); the dead holder's lease is then released as collection would. A
+holder nobody could judge counts as alive, one Rex does not answer for within a
+second (`deskProbeFor`) included: the agent that asks is starting, and its hook
+has little time. Two agents that sit down at once
+commit one after the other under the lifecycle lock, so the second finds the
+first, and I5 refuses a second holder whatever decided it. An agent holds its
+desk only in a Rex session of the desk's Hub: a tab moved out of those while its
+agent runs ends the hold as the move is recorded (`Store.Moved`), and moved back,
+the agent has the desk again from its next adoption, if it is free.
+
+An agent that finds its desk held keeps the desk in its identity and does not
+hold it. Its start notice names the holder, and it gets the desk at its next
+adoption after the holder is gone, never by a repeated hook while the holder
+lives. Where the holder left between that adoption and the notice, the notice
+says the desk is free. A holder's start notice, at every start, names the desk and the folder's
+page (`CLAUDE.md`), which corex does not read. The tab of a holder shows the
+desk before the pane label (Tab labels).
+
+**An Epic of a desk.** Who owns an Epic is one fact with two kinds of value
+(`epicOwner`): a personal agent, as before desks, or a desk. The lifecycle
+holds it in `desk` or `personal_handle`, never both, and the link of an Epic no
+lifecycle speaks for in `desk` or `preferred_personal`. The record names the
+desk and never its holder, so a new holder has every open Epic of the desk with
+nothing moved: who hears for an owner is the agent itself, or whoever holds the
+desk now (`hearer`). `epic open` decides it (`openDesk`):
+
+| Who opens | `--desk` | The Epic belongs to |
+|---|---|---|
+| the holder of a desk | none, or its own | that desk |
+| the holder of a desk | another | refused, `other_desk` (exit 5), with `desk send` to that desk, and its holder, or its folder when nobody is there |
+| an agent of a desk it does not hold | any or none | refused, `desk_not_held` (exit 5), with the holder |
+| any other Operator | one that has a folder | the desk named |
+| any other Operator | one that has none | refused, `not_found` (exit 4, kind `desk`) |
+| any other Operator | none | the opener, as before desks |
+
+A refusal comes before any session, record, or notice, and in `--dry-run` too.
+The result names the desk, its folder, and its holder (`desk`), so whoever opened
+an Epic for an empty desk knows at once which folder to open an agent in. An
+Epic newly opened, by anyone but a client program, shows one desktop notice
+that says for whom (`noticeOpened`): the user is asked nothing, and hears of
+it. It comes before the Epic's lifecycle record and under its lock (`startEpic`),
+so the retry of a run that ended before the notice shows it, and any other replay
+shows none; a run that ends between the two shows it again, as every notice of
+the Hub does.
+
+A holder that links an Epic nobody owns, or takes one over, does it for its
+desk. An agent off its desk owns, opens, and takes nothing until it holds the
+desk. What it left unread as the holder is not its to read any more: the
+gateway quarantines a ring for it (`desk_not_held`), and the ring goes to the
+holder. When it holds the desk again, an entry that still waits rings it again
+(`quarantinedFrom`).
+
+A holder's start notice, at every start, lists the messages to the desk that
+nothing has answered and the desk's open Epics, each with the entries nothing has
+answered. Every message, Epic, and entry is named: what does not fit in full is
+named in short, an Epic by its name and session and the others by their numbers,
+before a prompt gives way to a pointer. The desk takes the room the rest of the
+start notice leaves (`core.HeldDesk`), at least some eighty Epics; past that it
+opens with how many it leaves out and tells the holder to run `desk list --desk`
+first. The
+Hub-wide counts of other start notices leave out the Epics of desks: they are
+their holders'.
+
+**A message to a desk.** `desk send <desk>` keeps the sender's words in the Hub's
+inbox, and the user's apart from them when there are any (`--asked`), as an
+entry of kind `message` that names the desk (`desk`), the sender (`by`), and the
+desk the sender holds (`from_desk`). It goes the way a report goes
+(`messageOwner`, `carryRing`): the holder of the moment is rung, or the desktop
+shows it once, with the desk and its folder, and it waits for the next holder.
+The result has the desk's seat, so the sender knows at once whether anybody is
+there. Any Operator sends one, an agent off its desk included, but not to the
+desk it holds (`own_desk`); an Epic's agents are refused as they are for every
+Operator command. A message is of no Epic, and its `hub_key` names no Rex
+server, as a notice's: whoever wrote it may run where none is known, and a
+session of any Hub of that directory hears it (`inHub`).
+
+`hub reply <seq>` answers it with another message, `in_reply_to` the first. The
+answer goes to the desk its sender held, else to the sender when that is a
+personal agent of no desk (`to`), else to nobody: the user sent it, from
+wherever, or its agent is gone and another may have the handle, and the desktop
+shows the answer once. A holder answers what was sent
+to its own desk only, and an agent off its desk answers nothing. A message
+nothing has answered is in its desk's `desk list` and in the holder's start
+notice; an answer asks for none and is in neither. `--op-id` makes both safe to
+retry; other words or another desk under it conflict.
+
+The ring's sender token is `corex`, not `operator`: most messages are another
+agent's, and the ring's own fields say whose, with the user's words quoted apart.
+
+`desk list` lists the desks of a Hub with their folders, holders, open Epics,
+and unanswered messages; `--desk` picks one. A desk whose folder is gone stays
+listed (`missing`) while an open Epic is still its or a message waits there. It judges a holder as the commit
+does and releases nothing. corex opens no agent at a desk, by itself or on
+request.
+
+**An older corex beside this one.** A process that a version before desks started
+and that outlives the upgrade (a session's watcher, `corex __internal watch`)
+rewrites an identity whole when it collects its agent, and drops the `desk` it
+does not know. That agent then has no desk on its next resume, as an agent
+adopted before desks. Stop those watchers when you upgrade; the next turn of
+the session's lead starts a new one.
+
 ### The Operator
 
 corex decides who may call it with one gate, the Operator's
 (`cli.GuardOperator`, `app.Env.OperatorGate`, `app.Env.ResolveOperator`). It
 guards the Epic commands (`epic open|stop|close|revive|amend|materialize`,
-`hub send|reply|take`, `consult open|close`), their reads (`epic
-list|show|diff|grant|artifacts`, `epic amend list|show`, `hub inbox`, `consult
-list`), `hub notify`, and the user's setup (`trust grant|revoke`, `trust root
+`hub send|reply|take`, `desk send`, `consult open|close`), their reads (`epic
+list|show|diff|grant|artifacts`, `epic amend list|show`, `hub inbox`, `desk
+list`, `consult list`), `hub notify`, and the user's setup (`trust grant|revoke`, `trust root
 add|remove`, `hub add|remove`, `install setup|remove`, `logs show|export`,
 `stream panel`). It is decided the same inside
 Rex and out, from the adapter's records, the environment's harness session
@@ -2747,6 +2878,8 @@ one store's id with another's entries.
   `amendment:<session>:<am-N>:<state>` keeps each change once.
 - **Notices** (`notice`): each event a program of the user's told with `hub
   notify` (above), of no Epic; `dedupe_key` `notice:<event id>`.
+- **Messages** (`message`): each `desk send` and each answer to one (Desks), of
+  no Epic; `dedupe_key` `message:<op id>`, or a token of its own without one.
 
 Whether an entry rings is the Hub's bell (`hubBell`, read only by
 `ringHub`, from the stored entry alone, so the first ring, a producer's
@@ -2755,7 +2888,7 @@ before a new report included) and every attention row but `guard_denied`
 and `epic_stopped` rings; an amendment rings while `proposed`, unless its sealed, digest-verified
 proposal records a personal agent's (`proposed_role` `""`, the role a
 personal agent proposes as, `core.GrantRolePersonal`: it finishes it in its own pane, and a sibling woken for it has nothing to do; a proposal
-that cannot be read or verified rings, reported); `approved`, `dropped`, and
+that cannot be read or verified rings, reported); a message rings; `approved`, `dropped`, and
 `void` stay silent, as do the Operator's own `operator` rows and stops, and
 `guard_denied` (the refused command already answered its caller in-band).
 The hand-backs and attention rows of an Epic a client program opened
@@ -2768,9 +2901,9 @@ for `hub inbox`, `/catchup`, and Her.
 **Who hears a report.** An entry the bell rings for is heard once, by the
 live personal agent that owns its Epic. Who owns an Epic is one fact: the
 lifecycle's `personal_handle` (the personal agent that opened the Epic, or
-took it over at `owned_at`), or, for an Epic whose lifecycle names none or
-that has no lifecycle, the `preferred_personal` of the Hub's link to it
-(`epicOwner`). A handle first adopted after that record was made is another
+took it over at `owned_at`) or its `desk`, or, for an Epic whose lifecycle names
+neither or that has no lifecycle, the `preferred_personal` or `desk` of the Hub's
+link to it (`ownerOf`). For a desk, its holder of the moment hears (Desks). A handle first adopted after that record was made is another
 agent that took the freed handle, not the owner. Opening, linking, and closing
 an Epic that has an owner change nobody's ownership; only taking it over does
 (below). No part of corex chooses an agent by whom
@@ -2790,6 +2923,7 @@ desktop, once, and waits (`showEntry`): no owner lives; the owner left with
 the ring unread; a post stays unresolved. The notice names the Epic, what
 waits, and its `hub:<seq>`, and says that any agent in the Hub's directory
 can take the Epic over, but for a closed one and one a client program opened.
+For an Epic of a desk it names the desk and the folder to open an agent in.
 Its owner's next arrival rings the entry all the
 same. The ring record's `shown_at` is written only after the desktop took
 the notice, so a notice that failed, or that `COREX_NO_DESKTOP` turned off,
@@ -2815,7 +2949,11 @@ nothing, so it says what the take would. `--force` moves the Epic from a live ow
 mails that agent who took it; when that mail fails the result says `told:
 false` and warns. An Epic a client program opened (`client_epic`: its user
 hears it there) and a closed one (`epic_closed`) are not taken. Taking an Epic
-one owns changes nothing and returns the same, so a retry is safe.
+one owns changes nothing and returns the same, so a retry is safe. An Epic of a
+desk is taken by the same rule, its holder standing for the owner. A holder
+takes for its desk, and the result says so (`desk`, `last_desk`); it needs no
+take for the Epics its desk has. An agent off its desk takes none
+(`desk_not_held`).
 
 The result is what the new owner needs first: the latest hand-back whole, the
 head revision's words and contract (`text` only while the file has its
@@ -3492,7 +3630,10 @@ shows is read live.
 target rather than by who asks, so any Operator of the same Hub replays it:
 for an open, the Hub directory it links to (with no Hub, the personal
 agent's session key), the name, the symlink-resolved directory, the goal
-path, the user's words, the crew, and the harness; for a close, a personal
+path, the user's words, the crew, and the harness, and beside the hash the
+`desk` the Epic was opened for (a retry that names none keeps it, whoever holds
+the desk by then; one that names another, or comes from another desk's
+holder, is refused as another hash is); for a close, a personal
 agent's Hub (its session without one) or for any other Operator the Hub the
 Epic's lifecycle records, the Epic's session, and `--force`; for a revive,
 the Epic's session and its lifecycle's Hub. A record with another hash
@@ -3936,7 +4077,7 @@ internal/safegit/      every git the adapter runs: plumbing with the repository'
 internal/rex/          rex CLI client: process, program_status, capture, write, block and window labels, whoami, block list, new window; Glance, one process for a session's layout and all its panes
 internal/amq/          wake check/start/repair/retire, mailbox registration, inbox listing (ported); read-only mailbox, header, and receipt readers
 internal/detect/       pure detection: a bounded VT decoder, one embedded TOML profile per harness (claude, codex, agy, pi, shell) with box recognizers, status overrides and dialogs, Evaluate -> Verdict with its rule id; fixtures.toml is the per-state coverage contract (ported in part from herdr-projects)
-internal/store/        identities and leases (invariants I1-I4), ledger, inject log, window notes, reservations, locks; the gateway's Hub- and session-keyed links, provenance, and quarantine; session policy, crew, view, grant, hand-back, artifacts, and Epic lifecycle; consult launch receipts; an older hub notify's dedup records (read only)
+internal/store/        identities and leases (invariants I1-I5), ledger, inject log, window notes, reservations, locks; the gateway's Hub- and session-keyed links, provenance, and quarantine; session policy, crew, view, grant, hand-back, artifacts, and Epic lifecycle; consult launch receipts; an older hub notify's dedup records (read only)
 internal/hub/          the Hub directories: ME_HUB, else config.toml hub_dirs (hub add, hub remove), else ~/me, symlinks resolved
 internal/blob/         bounds a read's message bodies; the rest spills to cache/blobs/<sha256>.txt (0600)
 internal/transcript/   reads the end of an agent's own transcript (Claude Code, Codex, Pi JSONL; Antigravity's SQLite through sqlite3) into rows for the watchdog and turn-error routing, and a departed agent's working directory for a resume

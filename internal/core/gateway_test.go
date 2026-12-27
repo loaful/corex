@@ -134,6 +134,8 @@ func TestGatewayUnverifiedAndNotifyRules(t *testing.T) {
 	linkA := []Link{{Personal: me.Session(), Epic: orchA.Session()}}
 	raw := Operation{Kind: OpSend, Unverified: true}
 	notify := Operation{Kind: OpNotify, System: true}
+	offDesk := me
+	offDesk.OffDesk = true
 	moved := me
 	moved.Generation = 1
 
@@ -160,6 +162,7 @@ func TestGatewayUnverifiedAndNotifyRules(t *testing.T) {
 		{"notify to another personal", me, at("claude-09", PersonalRole, "session:q"), notify, nil, false, ReasonPersonalOnly},
 		{"notify to a worker under its own name", implA, implA, notify, nil, true, ReasonSelf},
 		{"notify to a linked lead", me, orchA, notify, linkA, false, ReasonPersonalOnly},
+		{"notify of an agent off its desk", offDesk, offDesk, notify, nil, false, ReasonOffDesk},
 		{"notify addressed to a prior placement", me, moved, Operation{Kind: OpNotify, System: true, Addressed: &me}, nil, false, ReasonFenced},
 	} {
 		t.Run(c.name, func(t *testing.T) {

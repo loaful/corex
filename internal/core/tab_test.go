@@ -47,6 +47,7 @@ func TestFollowerTabDecisions(t *testing.T) {
 		{"a follower of several agents already showing the task keeps it", auto("crew audit goal"), "crew audit goal", 3, auto("crew audit goal"), ""},
 		{"a follower of several agents someone renamed becomes manual", auto("orchestrator(claude-03) | audit"), "release", 2, TabState{Mode: WindowManual, Last: "orchestrator(claude-03) | audit"}, ""},
 		{"a follower back to one agent follows it again", auto("crew audit goal"), "crew audit goal", 1, auto(want), want},
+		{"a follower of several agents drops a desk's holder to its task", auto("alpha · personal(claude-03) | audit"), "alpha · personal(claude-03) | audit", 2, auto("audit"), "audit"},
 		{"a manual tab is never renamed", TabState{Mode: WindowManual, Last: "x"}, "Window 4c6fe88d", 1, TabState{Mode: WindowManual, Last: "x"}, ""},
 	} {
 		next, rename := FollowTab(c.t, c.label, c.agents, want)

@@ -134,6 +134,9 @@ type adoptionProbe struct {
 	ghosts          []holderVerdict
 	probedSession   string
 	probedStandings core.Standings
+	// deskHolder judges the other agent that held this agent's desk when
+	// probed; nil when none did (sitDown).
+	deskHolder *holderVerdict
 	// layout places every block of blk.SessionID in its window, as Rex
 	// listed the session when admission was contested; nil when it was not,
 	// or Rex could not list it. A refusal reads it to tell whether a blocker
@@ -310,6 +313,15 @@ func (e Env) probeAdoption(ctx context.Context, loc Location, kind core.Kind, in
 			}
 		}
 	}
+	desk := own.Desk
+	if !hasOwn {
+		// The Hub and the desk admission will find, or none: Commit takes a
+		// holder this probe did not judge for a live one.
+		if key, inHub, err := e.hubOf(p.server, p.cwd); err == nil && inHub {
+			desk, _, _ = deskIn(key.Dir(), p.cwd)
+		}
+	}
+	p.deskHolder = e.probeDeskHolder(ctx, recs, desk, own.Handle)
 	// A background job is adopted only into a pane that shows it: a hook on
 	// every tool call trusts the block of the job's record, and that record
 	// may be stale or an older adapter's.
@@ -352,8 +364,9 @@ type adoptionCommit struct {
 	known   bool
 	// leftOwn: the agent moved here from a session it is no longer in.
 	leftOwn bool
-	// reaped are provably dead leases in blk.SessionID released before
-	// admission so they cannot poison sessionFacts.
+	// reaped are provably dead leases released on the way: those in
+	// blk.SessionID before admission, so they cannot poison sessionFacts, and
+	// the one that held this agent's desk.
 	reaped []agent
 	// replaced are the agents this one replaced in its block, departed.
 	replaced []agent
@@ -515,6 +528,12 @@ func (e Env) commitAdoption(ctx context.Context, p adoptionProbe, kind core.Kind
 		}
 	}
 	id.Role = role
+	if !hasOwn && role == core.PersonalRole {
+		// Once, here: a handle made without a desk never gets one.
+		if id.Desk, _, err = deskIn(hubKey.Dir(), cwd); err != nil {
+			return c, fmt.Errorf("tell which desk %s is opened at: %w", cwd, err)
+		}
+	}
 	id = id.WithSession(in.SessionID)
 	lease := store.Lease{
 		Handle:         handle,
@@ -559,6 +578,19 @@ func (e Env) commitAdoption(ctx context.Context, p adoptionProbe, kind core.Kind
 		if err := e.ensureHubPolicy(blk.SessionID, server, hubKey, handle); err != nil {
 			return c, err
 		}
+	}
+	// A desk is held in a session of its own Hub, whose rings reach it there.
+	if key, err := e.hubOfSession(blk.SessionID); err != nil {
+		return c, err
+	} else if role == core.PersonalRole && !id.Desk.IsZero() && key.Dir() == id.Desk.Hub {
+		holds, left, err := e.sitDown(id.Desk, lease, p.deskHolder, now)
+		if err != nil {
+			return c, err
+		}
+		if left != nil {
+			c.reaped = append(c.reaped, *left)
+		}
+		lease.HoldsDesk = holds
 	}
 	// Register the local agent process in the per-UID fence before committing
 	// the identity/lease so a fence write failure leaves no half-committed

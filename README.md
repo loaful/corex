@@ -284,7 +284,7 @@ The exit status says what kind of failure it was; `error.code` names it:
 | 1 | `internal`, `rex_unavailable`, `amq_unavailable`, `timeout`, `resource_locked` | a runtime or upstream failure; `retryable` says whether to retry (`resource_locked` after `details.retry_after_ms`); a crash leaves a redacted dump in `<state>/logs` |
 | 2 | `usage`, `invalid_input`, `confirmation_required` | an unknown command or flag, a value that failed validation before any I/O, or a missing named confirmation (`--asked`, `--confirm purge`) |
 | 3 | `permission_denied`, `untrusted_folder`, `unapproved_hooks`, `no_identity` | the gateway or a policy refused (`details.reason`), the folder is not trusted, Codex has not approved the hooks, or the caller has no AMQ identity |
-| 4 | `not_found` | `details.kind` is agent, session, block, crew, role, message, thread, artifact, topic, hub, grant, or log |
+| 4 | `not_found` | `details.kind` is agent, session, block, crew, role, message, thread, artifact, topic, hub, desk, grant, or log |
 | 5 | `conflict`, `busy`, `cap_reached`, `failed_precondition` | a reused op or event id, a busy agent (`--force` only when you say so), the session's agent cap, or a precondition such as `not_in_rex` |
 | 6 | `guard_denied` | a guard refused the caller; `details.reason` is `operator_only`, `delegated`, `consult_process`, `personal_role_locked`, `personal_session_pure`, or `epic_session_no_personal` |
 | 7 | `partial_start`, `not_adopted`, `seat_failed`, `partial_failure` | part of a start, or of a batch (`trust grant\|revoke`, `agent collect`), took effect; `data` holds what did, and for a batch `details.failed` names what did not |
@@ -293,7 +293,7 @@ The exit status says what kind of failure it was; `error.code` names it:
 One gate decides who may run a guarded command: it is the Operator's. The
 guarded commands are the Epic ones
 (`epic open|close|revive|list|show|diff|grant|amend|artifacts|materialize`,
-`hub inbox|send|reply|take`, `consult open|list|close`), `hub notify`, and the ones
+`hub inbox|send|reply|take`, `desk list|send`, `consult open|list|close`), `hub notify`, and the ones
 that change or read your own setup (`install setup|remove`,
 `trust grant|revoke`, `trust root add|remove`, `hub add|remove`,
 `logs show|export`, `stream panel`). The Operator is, inside Rex and out alike:
@@ -573,7 +573,7 @@ which makes a retry safe, from whichever Operator of the same Hub retries it
 (the request is identified by its Hub, or with none the personal agent's
 session). An op record whose request hash differs from the retry's is refused,
 `op_id_reused`, with no effect; that includes one a version before 0.27
-recorded under a hash that named its caller. Check what that op did first
+recorded under a hash that named its caller, and one for another desk. Check what that op did first
 (`epic list`, `epic show`): a new op id is a new request, and for an open it
 starts another Epic. `epic open --op-id` records itself, with the sessions
 Rex has, before it asks Rex for the new one, and the new session and its
@@ -776,8 +776,8 @@ Each Hub keeps an inbox of what its Epics told the Operator, whether or not a
 personal agent was live: every hand-back (`handback`, its `seq` and digest),
 each wait of an Epic's agent on you and each departure of its lead
 (`attention`, subject `waiting_on_the_human` or `lead_departed`), each
-question of its lead (`attention`, subject `lead_question`), and your
-messages (`operator`). corex keeps each Epic-side entry once, by its
+question of its lead (`attention`, subject `lead_question`), your
+messages (`operator`), and messages to its desks (`message`). corex keeps each Epic-side entry once, by its
 dedupe key, and rings the personal agent that owns the Epic (the one that opened it),
 once, while that agent lives. Otherwise the entry shows on your desktop once
 and waits in the inbox: when no owner lives, when the owner left with the
@@ -824,6 +824,33 @@ owner (a starting personal agent is told how many), and `corex hub take
 contract, and the open questions and amendments, and is rung from then on. A
 live owner is refused by name (exit 5); `--force` takes the Epic all the same
 and tells that agent.
+
+A **desk** is a folder directly under a Hub's `projects` directory, by its
+name. A personal agent first started in one has that desk for good, wherever it
+moves or is resumed, and one live agent holds a desk at a time. Another one
+opened there keeps its name but does not hold the desk: its start notice says
+who does, and it gets the desk at its next start once the holder is gone. The
+tab of a holder shows the desk before the handle. `corex desk list` lists the
+desks, their folders, who holds each, and their open Epics. An agent started
+before this version, or anywhere else, has no desk and works as it did.
+
+An Epic the holder opens belongs to the desk, not to the agent: its reports ring
+whoever holds the desk at that moment, and the next agent there is shown every
+open Epic of the desk with what waits on it. With nobody there a report shows
+on your desktop once, names the desk and its folder, and waits for the next
+agent you open in it. From a terminal, or from an agent of no desk, `epic open
+--desk <name>` opens an Epic for a desk; its result says who holds it. A holder
+opens Epics for its own desk only, and an agent that does not hold its desk
+opens and takes over none. Every Epic opened, by you or an agent, shows one
+desktop notice.
+
+`corex desk send <desk> --body …` writes to a desk, from a terminal or from any
+personal agent (an Epic's agents cannot). The message goes the way a report
+goes: it rings the holder, or shows on your desktop once and waits, and the
+result says at once which of the two. `--asked` carries your own words apart
+from the sender's. `corex hub reply <seq>` answers it: the answer rings the desk
+or the agent that sent it, or shows on your desktop when that was you. Until
+then the message is on the desk's list and in its holder's start notice.
 
 ### ACP clients
 
@@ -982,6 +1009,8 @@ corex epic refresh [--summary S] [--progress JSON|@FILE|- | --clear-progress] [-
 corex epic handback @report.md       # (the Epic's lead, last) record its final report; epic show shows it as hand_back
 corex epic revive <epic-session>     # (you or a personal agent) after a Rex restart, resume the Epic's agents in their own blocks
 corex hub take [<epic-session>] [--force]   # (a personal agent) own an Epic whose owner is gone; with no session, list them
+corex desk list                      # (the Operator) the Hub's desks, their folders, who holds each, their open Epics, and unanswered messages (--desk: one)
+corex desk send site --body "…" [--asked "…"] [--op-id ID]   # (the Operator) write to a desk: rings its holder, or waits for the next
 corex hub notify --ref inbox:42 --event-id ev-1 [--hub ~/me] [--summary "…"]   # (your program) keep an event in the Hub's inbox and show it on the desktop
 corex hub inbox --since 12 --wait 5m   # (the Operator) what the Hub's Epics told you, Rex down or not
 corex hub reply 12 --body "yes, merge it"   # (the Operator) answer entry 12 to its Epic's lead; hub send <epic-session> --body … starts a topic

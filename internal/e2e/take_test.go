@@ -66,6 +66,11 @@ func TestASecondAgentTakesOverAnEpicWhoseOwnerLeft(t *testing.T) {
 	}
 	in("first", 0, &opened, "epic", "open", "e2e-take", "--cwd", app, "--asked", "fix the login", "--timeout", "40")
 	epic := opened.Data.Session
+	// Opening it showed one notice, which says so; the rest are what waits.
+	if shown := w.desktopShown(); len(shown) != 1 || !strings.Contains(shown[0], "The Epic was opened by "+handles["first"]) {
+		t.Fatalf("shown %q, want the opened Epic once", shown)
+	}
+	waited := func() []string { return w.desktopShown()[1:] }
 	blocks["lead"], handles["lead"] = opened.Data.Lead.Block, opened.Data.Lead.Handle
 
 	w.typeInto(blocks["first"], "quit")
@@ -76,13 +81,13 @@ func TestASecondAgentTakesOverAnEpicWhoseOwnerLeft(t *testing.T) {
 	t.Logf("first (%s) left", handles["first"])
 
 	in("lead", 0, nil, "epic", "handback", "## Review queue\nPR 5 waits for the user.")
-	w.until("the desktop notice", 20*time.Second, func() bool { return len(w.desktopShown()) > 0 })
+	w.until("the desktop notice", 20*time.Second, func() bool { return len(waited()) > 0 })
 	for range 2 { // what a watcher and an arrival do again and again
 		if out, code := w.adapterRun("__internal", "hub-sweep", w.server, hub); code != 0 {
 			t.Fatalf("hub-sweep: exit %d %s", code, out)
 		}
 	}
-	shown := w.desktopShown()
+	shown := waited()
 	t.Logf("the desktop showed: %q", shown)
 	if len(shown) != 1 || !strings.Contains(shown[0], "e2e-take") || !strings.Contains(shown[0], "Hand-back 1") || !strings.Contains(shown[0], "can take it over") {
 		t.Fatalf("shown %q, want the hand-back once", shown)
@@ -134,8 +139,8 @@ func TestASecondAgentTakesOverAnEpicWhoseOwnerLeft(t *testing.T) {
 	w.until("the second report to ring its owner", 20*time.Second, func() bool { return rung("second") == 2 })
 	w.until("its doorbell", 20*time.Second, func() bool { return strings.Contains(w.got("second"), "AMQ: ") })
 	in("second", 0, nil, "mail", "drain", "--include-body")
-	t.Logf("rings: second %d, third %d; the desktop showed %d", rung("second"), rung("third"), len(w.desktopShown()))
-	if rung("third") != 0 || len(w.desktopShown()) != 1 {
-		t.Fatalf("third rang %d times; shown %q", rung("third"), w.desktopShown())
+	t.Logf("rings: second %d, third %d; the desktop showed %d", rung("second"), rung("third"), len(waited()))
+	if rung("third") != 0 || len(waited()) != 1 {
+		t.Fatalf("third rang %d times; shown %q", rung("third"), waited())
 	}
 }

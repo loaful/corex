@@ -14,7 +14,7 @@ role, or the user outside Rex. Anyone else, an Epic's agents and a run with
 
 ```bash
 corex epic open <name> --cwd <dir> --goal <file|-> --asked "<the user's words>" --op-id <id> [--crew design]
-corex epic close <session_id> --asked "<the user's words>" --op-id <id> # with no standing instruction of the Hub's, only on the user's words
+corex epic close <session_id> --asked "<the user's words>" --op-id <id>
 ```
 
 `epic open` creates the Epic's Rex session with one agent, its lead: an
@@ -22,7 +22,7 @@ corex epic close <session_id> --asked "<the user's words>" --op-id <id> # with n
 `--crew design` an `architect` (Design Epics below). It links the Epic to your
 Hub (`--hub <dir>`, else yours or the default Hub; with none, `no_hub`) and
 exits 0 once the lead is adopted, naming `session_id`, `lead`, and
-`goal_path`. A failure part way exits 7 with what started in `data`.
+`goal_path`. `--desk <name>` opens it for a desk (topic `desk`). A failure part way exits 7 with what started in `data`.
 
 A delivery Epic in git starts its lead in a git-slot worktree on
 `epic/<name>-<hex>` from origin's (or the only remote's) freshly fetched

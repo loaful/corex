@@ -37,7 +37,7 @@ func epicOpen(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	ctx, cancel := within(c, in.Duration("timeout", 90*time.Second))
 	defer cancel()
 	res, err := env.OpenEpicFor(ctx, op, app.EpicRequest{Name: in.Arg("name"), Dir: in.Str("cwd"), Goal: goalFile, GoalText: goalText,
-		Asked: asked, Harness: in.Str("harness"), Crew: in.Str("crew"), Hub: in.Str("hub"), OpID: in.Str("op-id"), DryRun: in.DryRun()})
+		Asked: asked, Harness: in.Str("harness"), Crew: in.Str("crew"), Hub: in.Str("hub"), Desk: in.Str("desk"), OpID: in.Str("op-id"), DryRun: in.DryRun()})
 	return epicOpened(res, err, in.Str("op-id"), op.Personal())
 }
 

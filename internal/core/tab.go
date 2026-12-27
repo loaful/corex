@@ -24,10 +24,14 @@ var placeholderTab = regexp.MustCompile(`^Window [0-9a-f]{8}$`)
 // nobody named: "Window " and eight lowercase hex digits ("Window 4c6fe88d").
 func PlaceholderTab(label string) bool { return placeholderTab.MatchString(label) }
 
-// labelTask is the task of a pane label the adapter wrote for an agent
-// ("<role>(<handle>) | <task>"); "" for any other label or one with no task.
+// labelTask is the task of a label the adapter wrote for an agent
+// ("<role>(<handle>) | <task>", in a tab behind the desk the agent holds,
+// DeskTabLabel); "" for any other label or one with no task.
 func labelTask(label string) string {
 	head, tail, ok := strings.Cut(label, "|")
+	if i := strings.LastIndex(head, deskSeparator); i >= 0 {
+		head = head[i+len(deskSeparator):]
+	}
 	if _, _, adapter := adapterHead(head); !ok || !adapter {
 		return ""
 	}
@@ -42,11 +46,12 @@ type TabState struct {
 	Last string
 }
 
-// FollowTab decides what a tab shows: want, the pane label of the agent in
-// it, while one agent is in it. t is the tab's ledger entry, label what the
-// tab shows now, and agents how many of its blocks run a live agent; panes
-// without one beside it (a preview, a shell) do not count. It returns the
-// entry to record and the label to rename the tab to, "" for none.
+// FollowTab decides what a tab shows: want, the label of the agent in it (its
+// pane label, or DeskTabLabel), while one agent is in it. t is the tab's
+// ledger entry, label what the tab shows now, and agents how many of its
+// blocks run a live agent; panes without one beside it (a preview, a shell)
+// do not count. It returns the entry to record and the label to rename the
+// tab to, "" for none.
 //
 // Only a follower tab follows: one the ledger records as auto, or one it
 // does not know that still shows Rex's placeholder, which it then records

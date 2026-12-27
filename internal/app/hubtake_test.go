@@ -256,7 +256,7 @@ func TestTwoAgentsTakeOneEpicAndOneGetsIt(t *testing.T) {
 		if !ok || f.Details["reason"] != reasonOwnerLive || f.Details["owner"] != string(takers[won]) {
 			t.Fatalf("%s took it, and %s got %v", takers[won], takers[1-won], errs[1-won])
 		}
-		if owner, _, err := e.epicOwner(core.NewHubKey(fakeServer, results[won].Hub), key.SessionID); err != nil || owner != takers[won] {
+		if owner, err := e.ownerOf(core.NewHubKey(fakeServer, results[won].Hub), key.SessionID); err != nil || owner.Handle != takers[won] {
 			t.Fatalf("the owner is %q %v, want %s", owner, err, takers[won])
 		}
 	}

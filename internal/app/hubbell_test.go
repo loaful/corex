@@ -44,6 +44,7 @@ var bellTable = []bellRow{
 	{store.InboxAmendment, "am-1 dropped", "dropped", false, true},
 	{store.InboxOperator, "", "", false, true},
 	{store.InboxNotice, "inbox:42", "", true, true},
+	{store.InboxMessage, "a first line", "", true, true},
 	// Older versions' rows and anything unnamed stay silent, reported.
 	{"narrator", "", "", false, false},
 	{"reply", "", "", false, false},
@@ -126,7 +127,7 @@ func TestHubBellKnowsEveryDeclaredKindSubjectAndState(t *testing.T) {
 		}
 	}
 	kinds := constsOf(t, "../store/hubinbox.go", "Inbox")
-	if len(kinds) != 5 {
+	if len(kinds) != 6 {
 		t.Fatalf("found Inbox kinds %v", kinds)
 	}
 	for name, kind := range kinds {
@@ -174,6 +175,13 @@ func TestHubBellRowsThroughTheRingAndItsReplay(t *testing.T) {
 			}
 			if r.kind == store.InboxNotice {
 				x.Epic, x.By, want, wantShown = "", "", 0, 1
+			}
+			if r.kind == store.InboxMessage {
+				asked, _, err := e.Store.AppendHubInbox(ctx, hub, store.HubInboxEntry{HubKey: noticeHub(hub), Kind: r.kind, By: "claude-09", DedupeKey: "asked"}, e.Now())
+				if err != nil {
+					t.Fatal(err)
+				}
+				x.Epic, x.To, x.InReplyTo = "", "claude-09", asked.Seq
 			}
 			kept, _, err := e.Store.AppendHubInbox(ctx, hub, x, e.Now())
 			if err != nil {

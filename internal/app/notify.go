@@ -123,10 +123,21 @@ type NotifyResult struct {
 	DryRun bool `json:"dry_run,omitempty"`
 }
 
-// noticeHub is the key of the notices of the Hub directory dir: it names no
-// Rex server, since their programs may know none, so every Hub of dir sweeps
-// them (sweepHub) and each is shown once.
+// noticeHub is the key of the entries of no Epic of the Hub directory dir, its
+// notices and messages: it names no Rex server, since whoever wrote one may
+// know none, so every Hub of dir sweeps them (sweepHub) and each is told once.
 func noticeHub(dir string) core.HubKey { return core.NewHubKey("", dir) }
+
+// ensureNoticeStore makes the ring store of hub, a noticeHub, before an entry
+// is written: a run that dies once the row is written leaves one a sweep finds.
+func (e Env) ensureNoticeStore(ctx context.Context, hub core.HubKey) error {
+	_, ok, err := e.Store.HubRingMeta(hub)
+	if err != nil || ok {
+		return err
+	}
+	_, err = e.createRingStore(ctx, hub)
+	return err
+}
 
 // noticeKey is the dedupe key of the notice of event id.
 func noticeKey(id string) string { return "notice:" + id }
@@ -142,14 +153,8 @@ func (e Env) NotifyHub(ctx context.Context, n Notify) (NotifyResult, error) {
 		return res, err
 	}
 	hub := noticeHub(res.Hub)
-	// The ring store first: a run that dies once the row is written leaves
-	// one a sweep finds.
-	if _, ok, err := e.Store.HubRingMeta(hub); err != nil {
+	if err := e.ensureNoticeStore(ctx, hub); err != nil {
 		return res, err
-	} else if !ok {
-		if _, err := e.createRingStore(ctx, hub); err != nil {
-			return res, err
-		}
 	}
 	x, added, err := e.Store.AppendHubInbox(ctx, res.Hub, store.HubInboxEntry{HubKey: hub, Kind: store.InboxNotice,
 		Subject: n.ref, Body: n.summary, DedupeKey: noticeKey(n.eventID)}, e.Now())

@@ -319,7 +319,9 @@ func (e Env) announce(ctx context.Context, kind core.Kind, loc Location, in Hook
 		switch {
 		case adopted:
 			rec, adoptedHere = a.Agent, true
-			if !a.Known {
+			if !a.Known || !a.Agent.Desk.IsZero() {
+				// An agent of a desk hears at every adoption whether it
+				// holds it: that is what this one decided.
 				p := e.identityParts(ctx, a, "")
 				identity = &p
 			}
@@ -799,7 +801,8 @@ func (e Env) identityParts(ctx context.Context, a Adoption, unreadMail string) c
 	if core.RoleCaps(a.Agent.Role).Announced {
 		tail = append(tail, core.LeadNotice(a.Mates))
 	}
-	tail = append(tail, e.obligationNotice(ctx, a.Agent))
+	said, held := e.deskNotice(a.Agent)
+	tail = append(tail, said, e.obligationNotice(ctx, a.Agent))
 	g, lead := e.leadGrant(a.Agent)
 	var receipt *core.GrantReceipt
 	if lead {
@@ -819,6 +822,7 @@ func (e Env) identityParts(ctx context.Context, a Adoption, unreadMail string) c
 		Task:     core.TaskNotice(a.Agent.Handle, a.Agent.Role, e.SelfBin+" agent title", a.Agent.Task),
 		Briefing: e.briefing(ctx, a),
 		Receipt:  receipt,
+		Held:     held,
 		Tail:     strings.Join(kept, "\n\n"),
 	}
 }
@@ -827,10 +831,13 @@ func (e Env) identityParts(ctx context.Context, a Adoption, unreadMail string) c
 // Epics linked to its Hub hold a hand-back they were not closed on (their
 // lifecycles, whatever mail was read), but for those another live agent owns,
 // and how many wait with no live owner, for it to take over; "" for neither.
+// An Epic of a desk is in neither count: it waits for the desk's holder, whom
+// deskNotice tells by name. An agent off its desk takes none over, so it is
+// told of none.
 // Like the briefing it is advice: what cannot be read is reported and left
 // out.
 func (e Env) obligationNotice(ctx context.Context, rec agent) string {
-	if rec.Role != core.PersonalRole {
+	if rec.Role != core.PersonalRole || rec.offDesk() {
 		return ""
 	}
 	me, err := e.gatewayEndpoint(rec)
@@ -845,6 +852,9 @@ func (e Env) obligationNotice(ctx context.Context, rec agent) string {
 	}
 	n, unowned := 0, 0
 	for _, l := range links {
+		if !e.linkOwner(l).Desk.IsZero() {
+			continue
+		}
 		if l.Hub != "" {
 			_, ok, err := e.unowned(ctx, l.Hub, l.Epic.SessionID)
 			if err != nil {
