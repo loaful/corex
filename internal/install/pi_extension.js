@@ -83,9 +83,11 @@ export default function (pi) {
 		rescan = undefined;
 		clearTimeout(debounce);
 	};
-	// arm watches inbox for mail, once (ask).
+	// arm watches inbox for mail, from the first reply that names it (ask): a
+	// session adopted anew under another handle has another inbox.
 	const arm = (inbox) => {
-		if (rescan !== undefined) return;
+		if (watched === inbox) return;
+		disarm();
 		watched = inbox;
 		fs.watchFile(inbox, { interval: LOOK_MS }, schedule);
 		rescan = setInterval(deliver, RESCAN_MS);
