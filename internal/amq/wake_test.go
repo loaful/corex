@@ -149,7 +149,7 @@ func TestOnlyTheHandleTargetIsTheAdapters(t *testing.T) {
 }
 
 // amq stopped the waker in both of its successful results; in the second it
-// left files that the next start clears. Any other answer is a failure.
+// left files behind. Any other answer is a failure.
 func TestWakeRetireCountsAStoppedWakerAsRetired(t *testing.T) {
 	st := WakeState{Status: "valid", HasTarget: true, Generation: "g1", Target: WakeTarget{InjectVia: "/x/corex", InjectArgs: []string{"inject", "bob", "/r"}}}
 	for _, c := range []struct {
