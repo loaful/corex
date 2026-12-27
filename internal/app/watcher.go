@@ -536,8 +536,8 @@ func (e Env) watchOnceWithTracker(ctx context.Context, key core.SessionKey, keep
 	// Last, so that a waker that is slow to start costs none of the above.
 	if cut == nil && ctx.Err() == nil {
 		e.superviseAtRest(ctx, key, keepers, tracker)
+		phases.end("rest")
 	}
-	phases.end("rest")
 	return errors.Join(tabErr, attErr)
 }
 
