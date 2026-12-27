@@ -352,7 +352,7 @@ func TestBoundedReturnsAnAnswerThatCame(t *testing.T) {
 // stays ok through both amqCheck and `corex install status`.
 func TestAmqPreflightWarnsWhenNewerThanTestedVersion(t *testing.T) {
 	ctx := context.Background()
-	for _, newer := range []string{"0.280.1", "0.281.0", "1.0.0"} {
+	for _, newer := range []string{"0.302.1", "0.303.0", "1.0.0"} {
 		c := amqCheck(ctx, fakeProbes(nil, nil, nil, newer, nil))
 		if c.Status != "warn" {
 			t.Fatalf("amq %s: status=%q, want warn (%+v)", newer, c.Status, c)
@@ -376,7 +376,7 @@ func TestAmqPreflightWarnsWhenNewerThanTestedVersion(t *testing.T) {
 		wantStatus string
 	}{
 		{"tested", amq.TestedVersion, "ok"},
-		{"newer", "0.281.0", "warn"},
+		{"newer", "0.303.0", "warn"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			letProbesAnswer(t)

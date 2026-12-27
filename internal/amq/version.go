@@ -19,7 +19,7 @@ const MinVersion = "0.202.0"
 // contract-tested against. Preflight warns (rather than fails) when an
 // installed amq is strictly newer, so upstream breaking changes are surfaced
 // early.
-const TestedVersion = "0.280.0"
+const TestedVersion = "0.302.0"
 
 // Version runs `amq --version`, which reads and writes no queue, and
 // reports the version it prints. An amq older than MinVersion is
