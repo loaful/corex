@@ -219,6 +219,10 @@ type slotRelease struct {
 // slotNoAnswer is the Reason when git-slot gave no answer at all.
 const slotNoAnswer = "no_answer"
 
+// slotBroken is git-slot's code for a slot that breaks its rules, such as a
+// branch that tracks the remote's default branch.
+const slotBroken = "slot_broken"
+
 // slotUnreadable are git-slot codes that say nothing of the slot's state:
 // the park's release is uncertain, not refused.
 var slotUnreadable = []string{"internal", "cancelled", "git_failed", "precondition_failed", "rollback_incomplete"}
@@ -255,10 +259,22 @@ func releaseOf(env slotEnvelope, err error) slotRelease {
 	}
 	_ = json.Unmarshal(env.Data, &d)
 	var details struct {
-		Branch string `json:"branch"`
+		Branch   string `json:"branch"`
+		Problems []struct {
+			Message    string `json:"message"`
+			NextAction string `json:"next_action"`
+		} `json:"problems"`
 	}
 	_ = json.Unmarshal(env.Error.Details, &details)
 	r := slotRelease{Reason: env.Error.Code, Detail: env.Error.Message, ObservedBranch: d.Branch}
+	// The message of a broken slot says to fix each problem, and only the
+	// details name them.
+	for _, p := range details.Problems {
+		r.Detail += "; " + p.Message
+		if p.NextAction != "" {
+			r.Detail += " (run `" + p.NextAction + "`)"
+		}
+	}
 	if r.ObservedBranch == "" {
 		r.ObservedBranch = details.Branch
 	}

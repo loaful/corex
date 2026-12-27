@@ -414,9 +414,13 @@ func (c slotCheck) refusal(session string) error {
 		return refusal(fault.Conflict, "worktree_unchecked", "whether the Epic's worktree holds work not delivered is unknown (%s)", why).
 			With("path", c.acq.Path).With("branch", c.acq.Branch).WithRetryable(true).WithHint(force)
 	}
+	settle := "commit and push what is there (its lead can, while the Epic runs); for work merged since, run `git -C " + shellQuote(c.acq.Repo) + " fetch origin`; then close it again. "
+	if c.release.Reason == slotBroken {
+		settle = "nothing need be committed for this: settle what git-slot names (its lead can, while the Epic runs), then close it again. "
+	}
 	f := refusal(fault.Conflict, "worktree_"+c.release.Reason, "git-slot would not release the Epic's worktree %s: %s", c.acq.Path, c.release.Detail).
 		With("path", c.acq.Path).With("branch", c.acq.Branch).
-		WithHint("commit and push what is there (its lead can, while the Epic runs); for work merged since, run `git -C " + shellQuote(c.acq.Repo) + " fetch origin`; then close it again. " + force).
+		WithHint(settle + force).
 		WithNext("corex epic diff " + session)
 	if st := c.slot.Worktree; st != nil && st.Error == "" {
 		f.With("dirty", st.Dirty).With("unpushed", st.Unpushed)
