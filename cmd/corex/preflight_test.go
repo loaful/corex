@@ -52,7 +52,7 @@ func TestRuntimeChecks(t *testing.T) {
 		{"healthy", fakeProbes(nil, nil, nil, "0.272.0", nil), "ok", "ok", ""},
 		{"at min amq", fakeProbes(nil, nil, nil, amq.MinVersion, nil), "ok", "ok", ""},
 		{"at tested amq", fakeProbes(nil, nil, nil, amq.TestedVersion, nil), "ok", "ok", ""},
-		{"newer than tested amq", fakeProbes(nil, nil, nil, "0.281.0", nil), "ok", "warn", "COREX_REAL=1 go test ./..."},
+		{"newer than tested amq", fakeProbes(nil, nil, nil, "0.303.0", nil), "ok", "warn", "COREX_REAL=1 go test ./..."},
 		{"no rex", fakeProbes(fmt.Errorf("%w: gone", rex.ErrNoBinary), nil, nil, "0.272.0", nil), "fail", "ok", "COREX_REX"},
 		{"rex down", fakeProbes(nil, fmt.Errorf("%w: refused", rex.ErrUnreachable), nil, "0.272.0", nil), "warn", "ok", "Rex terminal"},
 		{"no amq", fakeProbes(nil, nil, fmt.Errorf("%w on PATH", amq.ErrNoBinary), "", nil), "ok", "fail", "COREX_AMQ"},
