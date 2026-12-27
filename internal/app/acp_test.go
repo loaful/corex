@@ -651,7 +651,9 @@ func TestACPCancelAsTheQuestionIsWritten(t *testing.T) {
 	lead.Ask("How small?")
 	id, _ := c.asked()
 	c.notify("session/cancel", msg{"sessionId": session})
-	eventually(t, "the Epic stopped", lead.ToldStopped)
+	// The stop is written after the question is withdrawn. Its record is one read;
+	// ToldStopped compares two, which differ while it is being written.
+	eventually(t, "the Epic stopped", func() bool { _, stands, err := w.Env().Store.EpicStop(lead.Session); return err == nil && stands })
 	release()
 	c.next("the question withdrawn", func(m msg) bool {
 		p, _ := m["params"].(msg)
