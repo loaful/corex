@@ -109,6 +109,19 @@ func deskHolder(recs []agent, d core.Desk) (agent, bool) {
 	return recs[i], true
 }
 
+// deskProbeFor bounds how long Rex is asked whether the holder of a desk is
+// still there. The one who asks is another agent, whose own start waits for
+// the answer.
+const deskProbeFor = time.Second
+
+// deskHolderGone is ghostReason of cur, which holds a desk. One Rex does not
+// answer for in time still holds it.
+func (e Env) deskHolderGone(ctx context.Context, cur agent) (string, bool) {
+	ctx, cancel := context.WithTimeout(ctx, deskProbeFor)
+	defer cancel()
+	return e.ghostReason(ctx, cur)
+}
+
 // probeDeskHolder judges, for a probe, the other agent that holds d; nil when
 // none does.
 func (e Env) probeDeskHolder(ctx context.Context, recs []agent, d core.Desk, self core.Handle) *holderVerdict {
@@ -116,7 +129,7 @@ func (e Env) probeDeskHolder(ctx context.Context, recs []agent, d core.Desk, sel
 	if !ok || cur.Handle == self {
 		return nil
 	}
-	reason, gone := e.ghostReason(ctx, cur)
+	reason, gone := e.deskHolderGone(ctx, cur)
 	return &holderVerdict{holder: cur, reason: reason, gone: gone}
 }
 
@@ -160,8 +173,14 @@ func (e Env) deskNotice(rec agent) string {
 	if err != nil {
 		fmt.Fprintf(Diagnostics, "who holds the desk %s: %v\n", rec.Desk.Name, err)
 	}
-	holder, _ := deskHolder(recs, rec.Desk)
-	return core.BystanderNotice(rec.Desk, holder.Handle)
+	if holder, ok := deskHolder(recs, rec.Desk); ok {
+		return core.BystanderNotice(rec.Desk, holder.Handle)
+	}
+	key, err := e.hubOfSession(rec.SessionID)
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "the Hub of %s: %v\n", rec.SessionID, err)
+	}
+	return core.EmptyDeskNotice(rec.Desk, key.Dir() == rec.Desk.Hub)
 }
 
 // DeskSeat is a desk as a command's result names it: its folder, which an
@@ -189,7 +208,7 @@ func (e Env) seatOf(ctx context.Context, d core.Desk) (DeskSeat, error) {
 		return seat, err
 	}
 	if cur, ok := deskHolder(recs, d); ok {
-		if _, gone := e.ghostReason(ctx, cur); !gone {
+		if _, gone := e.deskHolderGone(ctx, cur); !gone {
 			seat.Holder = &cur.Handle
 		}
 	}

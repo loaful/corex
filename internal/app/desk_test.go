@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/install"
 	"github.com/loaful/corex/internal/rex"
 	"github.com/loaful/corex/internal/store"
 )
@@ -340,6 +341,109 @@ func TestDeskListNamesTheHolders(t *testing.T) {
 	}
 	if !recordOf(t, e, first.Handle).Live() {
 		t.Error("reading the desks parked an agent")
+	}
+}
+
+// A tab moved to another session keeps its agent running, and the agent keeps
+// its desk only in a session of the desk's Hub: moved out of it, it leaves the
+// desk to whoever starts there next, and has it again at a start of its own in
+// a session of the Hub once it is free.
+func TestAHolderMovedOutOfItsHubLeavesTheDesk(t *testing.T) {
+	e, term, hub := deskWorld(t)
+	ctx := context.Background()
+	alpha := core.Desk{Hub: hub, Name: "alpha"}
+	move := func(session string) {
+		t.Helper()
+		term.mu.Lock()
+		if term.sessions == nil {
+			term.sessions = map[string]string{}
+		}
+		from := term.sessionOf("window:1")
+		term.sessions["window:1"] = session
+		term.mu.Unlock()
+		s, err := e.loadSession(ctx, fakeServer, from)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := e.ReconcileSession(ctx, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// session:u becomes the Hub's as an agent of no desk starts there.
+	term.windows["block:u"], term.sessions["window:4"] = "window:4", "session:u"
+	openAt(t, e, term, "block:u", "s0", hub)
+	first, _ := openAt(t, e, term, "block:a", "s1", deskFolder(hub, "alpha"))
+	second, _ := openAt(t, e, term, "block:b", "s2", deskFolder(hub, "alpha"))
+
+	move("session:u")
+	if r := recordOf(t, e, first.Handle); r.SessionID != "session:u" || !r.holds(alpha) {
+		t.Fatalf("moved within the Hub: in %s, holds %v", r.SessionID, r.lease.HoldsDesk)
+	}
+	move("session:elsewhere")
+	if r := recordOf(t, e, first.Handle); r.SessionID != "session:elsewhere" || !r.Live() || r.lease.HoldsDesk || r.Desk != alpha {
+		t.Errorf("moved out of the Hub: in %s, live %v, holds %v, desk %+v", r.SessionID, r.Live(), r.lease.HoldsDesk, r.Desk)
+	}
+	second, notice := startHook(t, e, term, "block:b", "s2")
+	if !second.holds(alpha) || !strings.Contains(notice, "you hold the desk `alpha`") {
+		t.Errorf("the desk of a holder that moved away: the next holds %v\n%s", second.lease.HoldsDesk, notice)
+	}
+	move("session:s")
+	if back, _ := startHook(t, e, term, "block:a", "s1"); back.holds(alpha) {
+		t.Error("the one that moved back took a held desk")
+	}
+}
+
+// hungFor is a Terminal that never answers for block, as a stalled Rex.
+type hungFor struct {
+	Terminal
+	block string
+}
+
+func (h hungFor) Foreground(ctx context.Context, block string) (rex.Process, bool, error) {
+	if block == h.block {
+		<-ctx.Done()
+		return rex.Process{}, false, ctx.Err()
+	}
+	return h.Terminal.Foreground(ctx, block)
+}
+
+// A holder that Rex does not answer for counts as there, and asking costs a
+// newcomer a part of its hook's time, not its adoption.
+func TestAHolderRexDoesNotAnswerForDelaysNobody(t *testing.T) {
+	e, term, hub := deskWorld(t)
+	first, _ := openAt(t, e, term, "block:a", "s1", deskFolder(hub, "alpha"))
+	term.mu.Lock()
+	pid := agentProcess(t)
+	term.fgs["block:b"] = rex.Process{PID: pid, Name: "pi", Cwd: deskFolder(hub, "alpha")}
+	term.mu.Unlock()
+	e.Rex = hungFor{Terminal: e.Rex, block: "block:a"}
+	e.RexOn = func(string) Terminal { return e.Rex }
+	budget, ok := install.Budget("session-start")
+	if !ok {
+		t.Fatal("session-start has no budget")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), budget)
+	defer cancel()
+	r, err := asAgent(e, pid).Hook(ctx, EventSessionStart, core.Pi, Location{Block: "block:b"}, HookInput{SessionID: "s2", AgentPID: pid})
+	if err != nil || !strings.Contains(r.Notice, string(first.Handle)+" holds the desk `alpha`") {
+		t.Fatalf("beside a holder Rex does not answer for: %v\n%s", err, r.Notice)
+	}
+	if left, _ := ctx.Deadline(); time.Until(left) < budget/2 {
+		t.Errorf("the start used all but %v of its %v", time.Until(left), budget)
+	}
+}
+
+// A holder that leaves between an agent's adoption and its start notice left
+// the desk free: the notice says that, and not that the session is of another
+// Hub.
+func TestADeskFreedSinceTheAdoptionIsToldFree(t *testing.T) {
+	e, term, hub := deskWorld(t)
+	openAt(t, e, term, "block:a", "s1", deskFolder(hub, "alpha"))
+	second, _ := openAt(t, e, term, "block:b", "s2", deskFolder(hub, "alpha"))
+	leaveDesk(t, e, "block:a")
+	notice := e.deskNotice(second)
+	if !strings.Contains(notice, "nobody holds the desk `alpha`") || !strings.Contains(notice, "at your next start") || strings.Contains(notice, "not of that Hub") {
+		t.Errorf("the notice of a desk freed meanwhile:\n%s", notice)
 	}
 }
 
