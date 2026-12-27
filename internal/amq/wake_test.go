@@ -148,6 +148,26 @@ func TestOnlyTheHandleTargetIsTheAdapters(t *testing.T) {
 	}
 }
 
+// amq stopped the waker in both of its successful results; in the second it
+// left files behind. Any other answer is a failure.
+func TestWakeRetireCountsAStoppedWakerAsRetired(t *testing.T) {
+	st := WakeState{Status: "valid", HasTarget: true, Generation: "g1", Target: WakeTarget{InjectVia: "/x/corex", InjectArgs: []string{"inject", "bob", "/r"}}}
+	for _, c := range []struct {
+		answer string
+		ok     bool
+	}{
+		{`{"status":"retired","reason":"live inject-via wake stopped"}`, true},
+		{`{"status":"retired_with_residue","reason":"retirement succeeded; preserved residue: .wake.target, .wake.state"}`, true},
+		{`{"status":"refused","reason":"the generation changed"}`, false},
+		{`{"status":"unconfirmed","reason":"the process is alive"}`, false},
+	} {
+		bin, _ := stubAmq(t, "echo '"+c.answer+"'")
+		if err := WakeRetire(shortly(t), bin, "/r", "bob", st); (err == nil) != c.ok {
+			t.Errorf("%s: %v", c.answer, err)
+		}
+	}
+}
+
 // A lock that cannot be fenced is never retired: no generation or no saved
 // target must be an error, not an unfenced destructive call.
 func TestWakeRetireFailsClosedWithoutFence(t *testing.T) {
@@ -161,6 +181,62 @@ func TestWakeRetireFailsClosedWithoutFence(t *testing.T) {
 	}
 	if err := WakeRetire(ctx, "/nonexistent/amq", "/r", "bob", WakeState{Status: "stale", Generation: "abc"}); err == nil {
 		t.Error("lock without saved target must be refused before calling amq")
+	}
+}
+
+// A waker that just started writes two files one after the other, and amq
+// refuses to retire it in between: the retirement asks again, and gives up on
+// a waker whose files never agree.
+func TestWakeRetireAsksAgainWhileTheWakerWritesItsState(t *testing.T) {
+	st := WakeState{Status: "valid", HasTarget: true, Generation: "g1", Target: WakeTarget{InjectVia: "/x/corex", InjectArgs: []string{"inject", "bob", "/r"}}}
+	const refused = `echo '{"status":"refused","reason":"wake state legacy mismatch: prepared existence mismatch"}'; exit 1`
+	seen := filepath.Join(t.TempDir(), "seen")
+	bin, calls := stubAmq(t, "if [ ! -e '"+seen+"' ]; then : > '"+seen+"'; "+refused+"; fi\necho '{\"status\":\"retired\"}'")
+	if err := WakeRetire(shortly(t), bin, "/r", "bob", st); err != nil || len(calls()) != 2 {
+		t.Errorf("refused once: %v after %q", err, calls())
+	}
+	bin, _ = stubAmq(t, refused)
+	if err := WakeRetire(shortly(t), bin, "/r", "bob", st); err == nil {
+		t.Error("a waker whose files never agree counts as retired")
+	}
+}
+
+// A check that fails while a waker saves its target anew, with the same
+// content too, is made again; one that fails beside a target left alone is
+// the answer at once, and so is the last of checks that all fail. The failure
+// told is amq's, also when the target cannot be read afterwards.
+func TestWakeCheckLooksAgainWhenItFailedBesideANewTarget(t *testing.T) {
+	const crash = "echo 'panic: runtime error' >&2; exit 2"
+	for name, c := range map[string]struct {
+		body  string // TARGET is the target file, SEEN a file that is not there yet
+		fails bool
+		calls int
+	}{
+		"replaced once":   {"if [ ! -e SEEN ]; then : > SEEN; cp TARGET TARGET.new; mv TARGET.new TARGET; " + crash + "; fi\necho '" + checkMissing + "'", false, 2},
+		"removed":         {"if [ ! -e SEEN ]; then : > SEEN; rm TARGET; " + crash + "; fi\necho '" + checkMissing + "'", false, 2},
+		"left alone":      {crash, true, 1},
+		"replaced always": {"cp TARGET TARGET.new; mv TARGET.new TARGET; " + crash, true, wakeCheckTries},
+		"unreadable":      {"rm TARGET; mkdir TARGET; " + crash, true, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			target := wakeTargetPath(root, "bob")
+			if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(target, []byte(`{"inject_via":"/x/corex"}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			body := strings.NewReplacer("TARGET", "'"+target+"'", "SEEN", "'"+filepath.Join(root, "seen")+"'").Replace(c.body)
+			bin, calls := stubAmq(t, body)
+			_, err := WakeCheck(shortly(t), bin, root, "bob")
+			if (err != nil) != c.fails || len(calls()) != c.calls {
+				t.Errorf("%v after %d checks, want failure %v after %d", err, len(calls()), c.fails, c.calls)
+			}
+			if err != nil && !strings.Contains(err.Error(), "panic") {
+				t.Errorf("amq's own failure is lost: %v", err)
+			}
+		})
 	}
 }
 

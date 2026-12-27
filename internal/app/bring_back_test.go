@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -130,6 +131,9 @@ func TestACollectTellsAWakerThatHangs(t *testing.T) {
 	defer cancel()
 	const hung, next = "codex-reviewer-01", "codex-reviewer-02"
 	w := newBellWorld(t, ctx, hung, next)
+	if _, fake := w.e.AMQ.(*amq.Fake); !fake && runtime.GOOS == "linux" {
+		t.Skip("amq on Linux asks the kernel about a waker, not the waker itself, so it sees no hanging one")
+	}
 	if err := w.e.ensureWaker(ctx, recordNamed(t, w.e, hung)); err != nil {
 		t.Fatal(err)
 	}

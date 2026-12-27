@@ -55,11 +55,13 @@ func stateFiles(t *testing.T, e Env) map[string]string {
 	return files
 }
 
-// settledState is stateFiles once every session watcher a fixture's
-// adoption spawned has written its log: the watcher appends after the spawn
-// returns, which must not count as the command under test writing.
+// settledState is stateFiles once every waker has started and every session
+// watcher a fixture's adoption spawned has written its log: the watcher
+// appends after the spawn returns, which must not count as the command under
+// test writing.
 func settledState(t *testing.T, e Env) map[string]string {
 	t.Helper()
+	awaitWakersStarted(t, e)
 	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
 		logs, _ := filepath.Glob(filepath.Join(e.Paths.Logs(), "watch-*.log"))
 		pending := false

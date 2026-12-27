@@ -11,6 +11,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/fsutil"
 	"github.com/loaful/corex/internal/store"
 )
 
@@ -220,7 +221,7 @@ func writeAt(dir *os.File, name string, data []byte) error {
 	f := os.NewFile(uintptr(fd), tmp)
 	_, err = f.Write(data)
 	if err == nil {
-		err = f.Sync()
+		err = fsutil.Sync(f)
 	}
 	if err == nil {
 		// The umask may have narrowed it; through the descriptor, no

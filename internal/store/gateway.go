@@ -474,7 +474,7 @@ func (s Store) claimPendingBinding(p Provenance, token, id string) (boundID stri
 		tmp.Close()
 		return "", false, err
 	}
-	if err := tmp.Sync(); err != nil {
+	if err := fsutil.Sync(tmp); err != nil {
 		tmp.Close()
 		return "", false, err
 	}

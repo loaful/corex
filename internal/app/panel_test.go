@@ -447,6 +447,7 @@ func stateTree(t *testing.T, dir string) string {
 // read, changes no byte, mode, or time under the adapter's home.
 func TestPanelWritesNothing(t *testing.T) {
 	e, _ := panelWorld(t)
+	awaitWakersStarted(t, e)
 	before := stateTree(t, e.Paths.Home)
 	if !strings.Contains(before, "crew.json") || !strings.Contains(before, "view.json") || !strings.Contains(before, "_m1.md") {
 		t.Fatalf("the world lacks what the panel reads:\n%s", before)

@@ -60,6 +60,7 @@ func TestDelegatedRunIsRefusedEverywhereAndChangesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	lane := paneEnv("", LaneEnv, LaneDelegated, "ME_HUB", hub)
+	awaitWakersStarted(t, e)
 	before := tree(t, e.Paths.Home)
 
 	into := filepath.Join(t.TempDir(), "out")

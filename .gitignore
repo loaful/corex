@@ -1,4 +1,5 @@
 /bin/
+/dist/
 
 # A global "out/" ignore (a common git excludes default) hides new files of
 # the internal/out package.

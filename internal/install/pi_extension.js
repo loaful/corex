@@ -10,7 +10,11 @@ import * as fs from "node:fs";
 
 const BIN = "__COREX__";
 const DEBOUNCE_MS = 300;
-// fs.watch on macOS coalesces and can drop events; the rescan bounds the delay.
+// The inbox directory is polled (one stat a look), not watched by fs.watch:
+// while other programs write many files, macOS drops its events or brings them
+// ten seconds late.
+const LOOK_MS = 500;
+// Asks the adapter again without new mail: it reminds of mail left undrained.
 const RESCAN_MS = 30000;
 
 // hook runs one adapter hook and returns its JSON reply ({} on any failure:
@@ -33,7 +37,7 @@ export default function (pi) {
 	if (!process.env.REX_BLOCK) return; // outside Rex the adapter does nothing
 
 	let sessionId = "";
-	let watcher;
+	let watched; // the inbox directory
 	let rescan;
 	let debounce;
 	let busy = false; // a run is active: deliver into it
@@ -73,20 +77,19 @@ export default function (pi) {
 		debounce = setTimeout(deliver, DEBOUNCE_MS);
 	};
 	const disarm = () => {
-		if (watcher) watcher.close();
-		watcher = undefined;
+		if (watched) fs.unwatchFile(watched, schedule);
+		watched = undefined;
 		clearInterval(rescan);
 		rescan = undefined;
 		clearTimeout(debounce);
 	};
-	// arm watches inbox for mail, once (ask).
+	// arm watches inbox for mail, from the first reply that names it (ask): a
+	// session adopted anew under another handle has another inbox.
 	const arm = (inbox) => {
-		if (rescan !== undefined) return;
-		try {
-			watcher = fs.watch(inbox, schedule);
-		} catch {
-			// the rescan still delivers
-		}
+		if (watched === inbox) return;
+		disarm();
+		watched = inbox;
+		fs.watchFile(inbox, { interval: LOOK_MS }, schedule);
 		rescan = setInterval(deliver, RESCAN_MS);
 		schedule(); // mail that arrived before the watch began
 	};

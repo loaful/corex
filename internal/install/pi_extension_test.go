@@ -15,13 +15,18 @@ import (
 // replies no inbox), mail waits, it runs one turn (a prompt, then the run's
 // settle), during which a hook is admitted (the reply names the inbox), and
 // new mail arrives while it is idle.
+// fs.watch is deaf here, as macOS leaves it for many seconds while other
+// programs write many files: mail must not wait for its events.
 // Each pi.sendMessage prints as a line "SEND <json>"; marks print as "MARK
 // <name>".
 const piDriver = `
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+fs.watch = () => ({ close() {} });
+syncBuiltinESMExports();
 process.env.REX_BLOCK = "block:x";
 const { default: extension } = await import(process.argv[2]);
 const inbox = process.argv[3];
-import * as fs from "node:fs";
 const handlers = {};
 const pi = {
 	on: (name, fn) => { handlers[name] = fn; },
@@ -132,6 +137,60 @@ func piAdmittedLater(t *testing.T, node, admit string) {
 	got := strings.Join(sent["idle"], "\n")
 	if !strings.Contains(got, "late.md") || !strings.Contains(got, `"triggerTurn":true`) {
 		t.Errorf("idle mail did not wake the admitted Pi: %q\n%s", got, out)
+	}
+}
+
+// A hook's reply that names another inbox (the session was adopted anew under
+// another handle) moves the watch there: mail in it starts a turn.
+func TestPiExtensionFollowsItsInbox(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	const driver = `
+import * as fs from "node:fs";
+process.env.REX_BLOCK = "block:x";
+const { default: extension } = await import(process.argv[2]);
+const handlers = {};
+let heard;
+const mail = new Promise((r) => { heard = r; });
+extension({ on: (name, fn) => { handlers[name] = fn; }, sendMessage: (m) => heard(m.content), setSessionName: () => {} });
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+await handlers.session_start({}, { sessionManager: { getSessionId: () => "s1" } });
+await handlers.before_agent_start({});
+await sleep(1000); // past the look that follows arming
+fs.writeFileSync(process.env.SECOND + "/late.md", "x");
+console.log(await Promise.race([mail, sleep(5000).then(() => "no mail")]));
+process.exit(0);
+`
+	const stub = `#!/bin/sh
+cat >/dev/null
+case "$2" in
+session-start) printf '{"inbox":"%s"}\n' "$FIRST" ;;
+user-prompt-submit) printf '{"inbox":"%s"}\n' "$SECOND" ;;
+mail) if [ -e "$SECOND/late.md" ]; then echo '{"notice":"mail late"}'; else echo '{}'; fi ;;
+*) echo '{}' ;;
+esac
+`
+	dir := t.TempDir()
+	path := func(name string) string { return filepath.Join(dir, name) }
+	for _, d := range []string{"first", "second"} {
+		if err := os.Mkdir(path(d), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, text := range map[string]string{"adapter": stub, "extension.mjs": piExtension(path("adapter")), "driver.mjs": driver} {
+		if err := os.WriteFile(path(name), []byte(text), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, node, path("driver.mjs"), path("extension.mjs"))
+	cmd.Env = append(os.Environ(), "FIRST="+path("first"), "SECOND="+path("second"))
+	out, err := cmd.CombinedOutput()
+	if err != nil || strings.TrimSpace(string(out)) != "mail late" {
+		t.Fatalf("mail in the second inbox: %v, %q", err, out)
 	}
 }
 

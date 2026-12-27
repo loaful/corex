@@ -157,11 +157,11 @@ func ParseWakeCheck(js []byte) (WakeState, error) {
 
 // ReadWakeTarget loads the saved target; ok is false when none is saved.
 func ReadWakeTarget(root, handle string) (WakeTarget, bool, error) {
-	b, err := savedWakeTarget(root, handle)
-	if err != nil || b == nil {
+	saved, err := savedWakeTarget(root, handle)
+	if err != nil || saved.info == nil {
 		return WakeTarget{}, false, err
 	}
-	t, err := decodeWakeTarget(b)
+	t, err := decodeWakeTarget(saved.raw)
 	return t, err == nil, err
 }
 
@@ -177,13 +177,37 @@ func wakeTargetPath(root, handle string) string {
 	return filepath.Join(root, "agents", handle, ".wake.target")
 }
 
-// savedWakeTarget is the target file as amq wrote it, nil when there is none.
-func savedWakeTarget(root, handle string) ([]byte, error) {
-	b, err := os.ReadFile(wakeTargetPath(root, handle))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+// savedTarget is the target file as amq wrote it; info is nil when there is
+// none.
+type savedTarget struct {
+	raw  []byte
+	info os.FileInfo
+}
+
+// same reports whether a and b are the same file, unwritten since: amq saves a
+// target as a new file in the old one's place, also when the content is equal.
+func (a savedTarget) same(b savedTarget) bool {
+	if a.info == nil || b.info == nil {
+		return a.info == b.info
 	}
-	return b, err
+	return os.SameFile(a.info, b.info) && a.info.ModTime().Equal(b.info.ModTime()) && bytes.Equal(a.raw, b.raw)
+}
+
+func savedWakeTarget(root, handle string) (savedTarget, error) {
+	f, err := os.Open(wakeTargetPath(root, handle))
+	if errors.Is(err, os.ErrNotExist) {
+		return savedTarget{}, nil
+	}
+	if err != nil {
+		return savedTarget{}, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return savedTarget{}, err
+	}
+	raw, err := io.ReadAll(f)
+	return savedTarget{raw, info}, err
 }
 
 // WakeCheck observes the handle's waker without mutating anything. The
@@ -191,31 +215,33 @@ func savedWakeTarget(root, handle string) ([]byte, error) {
 // fenced by a read of the target on either side: a replacement saves its
 // target anew, and a snapshot whose two reads disagree is discarded and
 // retried. The fence is the file, not a second check: one of a ringing waker
-// takes a second (Silent). A lock amq saw change while it looked (unverified,
-// and not live) is looked at again too.
+// takes a second (Silent). A check that failed while the target was replaced
+// says nothing either: amq 0.299.0 crashes when that happens as it reads the
+// file. A lock amq saw change while it looked (unverified, and not live) is
+// looked at again too.
 func WakeCheck(ctx context.Context, amqBin, root, handle string) (WakeState, error) {
 	for attempt := 1; ; attempt++ {
 		before, err := savedWakeTarget(root, handle)
 		if err != nil {
 			return WakeState{}, err
 		}
-		st, err := wakeCheckOnce(ctx, amqBin, root, handle)
-		if err != nil {
-			return WakeState{}, err
-		}
+		st, failed := wakeCheckOnce(ctx, amqBin, root, handle)
 		after, err := savedWakeTarget(root, handle)
+		if failed != nil && (err != nil || before.same(after) || attempt == wakeCheckTries) {
+			return WakeState{}, failed
+		}
 		if err != nil {
 			return WakeState{}, err
 		}
-		replaced := !bytes.Equal(before, after)
-		changing := st.Status == "unverified" && !st.Live
+		replaced := !bytes.Equal(before.raw, after.raw)
+		changing := failed != nil || st.Status == "unverified" && !st.Live
 		switch last := attempt == wakeCheckTries; {
 		case replaced && last:
 			return WakeState{}, fmt.Errorf("the waker of %s was replaced during each of %d checks", handle, attempt)
 		case !replaced && (!changing || last):
-			if after != nil {
+			if after.info != nil {
 				st.HasTarget = true
-				st.Target, err = decodeWakeTarget(after)
+				st.Target, err = decodeWakeTarget(after.raw)
 			}
 			return st, err
 		}
@@ -227,7 +253,8 @@ func WakeCheck(ctx context.Context, amqBin, root, handle string) (WakeState, err
 	}
 }
 
-// wakeCheckTries bounds the looks of one WakeCheck at a waker that changes.
+// wakeCheckTries bounds the looks of one WakeCheck at a waker that changes,
+// and the tries of one WakeRetire.
 const wakeCheckTries = 4
 
 func wakeCheckOnce(ctx context.Context, amqBin, root, handle string) (WakeState, error) {
@@ -290,7 +317,9 @@ func DecideWake(st WakeState, want WakeTarget) WakeDecision {
 // WakeRetire stops the waker whose saved target and generation are exactly
 // the observed ones. amq refuses when either changed since the observation,
 // so a replacement published in between is never retired by mistake. A
-// missing lock is not an error: there is nothing to retire. A lock without
+// missing lock is not an error: there is nothing to retire. A waker amq
+// stopped but whose files it could not all remove (retired_with_residue) is
+// retired. A lock without
 // a generation cannot be fenced and is never retired by this plugin.
 func WakeRetire(ctx context.Context, amqBin, root, handle string, st WakeState) error {
 	if st.Status == "missing" {
@@ -304,18 +333,28 @@ func WakeRetire(ctx context.Context, amqBin, root, handle string, st WakeState) 
 	}
 	args := append([]string{"wake", "retire", "--root", root, "--me", handle, "--json"}, st.Target.retireArgs()...)
 	args = append(args, "--if-generation", st.Generation)
-	out, err := runAmq(ctx, amqBin, args...)
-	status, reason := parseStatusReason(out)
-	if status == "retired" {
-		return nil
+	for attempt := 1; ; attempt++ {
+		out, err := runAmq(ctx, amqBin, args...)
+		status, reason := parseStatusReason(out)
+		switch {
+		case status == "retired", status == "retired_with_residue":
+			return nil
+		case strings.Contains(reason, "no wake lock present"):
+			return nil
+		case strings.Contains(reason, "wake state legacy mismatch") && attempt < wakeCheckTries:
+			// A starting waker is between two of its files. The generation
+			// still fences the next try.
+			select {
+			case <-ctx.Done():
+			case <-time.After(100 * time.Millisecond):
+				continue
+			}
+		}
+		if err != nil {
+			return fmt.Errorf("amq wake retire %s: %w", handle, err)
+		}
+		return fmt.Errorf("amq wake retire %s: %s: %s", handle, status, reason)
 	}
-	if strings.Contains(reason, "no wake lock present") {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("amq wake retire %s: %w", handle, err)
-	}
-	return fmt.Errorf("amq wake retire %s: %s: %s", handle, status, reason)
 }
 
 // errRepairRefused is a repair amq will not do, whatever the time: the waker

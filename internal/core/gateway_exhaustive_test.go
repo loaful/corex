@@ -2,13 +2,6 @@ package core
 
 import (
 	"fmt"
-	"go/ast"
-	"go/constant"
-	"go/importer"
-	"go/parser"
-	"go/token"
-	"go/types"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -807,45 +800,12 @@ func gatewayCoverageGaps(w *gatewayWitnesses) []string {
 	return gaps
 }
 
-// declaredOpKinds are the OpKind constants the package declares, whatever
-// their spelling: its non-test files, plus extra sources, type-checked, with
-// every package-level constant of type OpKind read from the type scope.
+// declaredOpKinds are the OpKind constants the package declares.
 func declaredOpKinds(t testing.TB, extra ...string) []OpKind {
 	t.Helper()
-	fset := token.NewFileSet()
-	files, err := filepath.Glob("*.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var parsed []*ast.File
-	for _, f := range files {
-		if strings.HasSuffix(f, "_test.go") {
-			continue
-		}
-		pf, err := parser.ParseFile(fset, f, nil, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		parsed = append(parsed, pf)
-	}
-	for i, src := range extra {
-		pf, err := parser.ParseFile(fset, fmt.Sprintf("extra%d.go", i), src, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		parsed = append(parsed, pf)
-	}
-	conf := types.Config{Importer: importer.ForCompiler(fset, "source", nil)}
-	pkg, err := conf.Check("github.com/loaful/corex/internal/core", fset, parsed, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	opKind := pkg.Scope().Lookup("OpKind").Type()
 	var out []OpKind
-	for _, name := range pkg.Scope().Names() {
-		if c, ok := pkg.Scope().Lookup(name).(*types.Const); ok && types.Identical(c.Type(), opKind) {
-			out = append(out, OpKind(constant.StringVal(c.Val())))
-		}
+	for _, v := range declaredConsts(t, "OpKind", extra...) {
+		out = append(out, OpKind(v))
 	}
 	return out
 }
@@ -898,6 +858,9 @@ func TestOpKindsListsEveryDeclaredKind(t *testing.T) {
 // when any obligation's expect call is left out (its assertion and its
 // witness go together).
 func TestGatewayCoverageGateFailsOnLostWitnesses(t *testing.T) {
+	if testing.Short() {
+		t.Skip("goes through the whole domain three times; TestCanExchangeExhaustive does once")
+	}
 	has := func(gaps []string, want string) bool {
 		return slices.ContainsFunc(gaps, func(g string) bool { return strings.Contains(g, want) })
 	}

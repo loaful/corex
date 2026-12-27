@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/fsutil"
 )
 
 // A design Epic's lead hands back drafts byte for byte beside its report
@@ -277,7 +278,7 @@ func writeReadOnly(path string, data []byte) error {
 		f.Close()
 		return err
 	}
-	if err := f.Sync(); err != nil {
+	if err := fsutil.Sync(f); err != nil {
 		f.Close()
 		return err
 	}

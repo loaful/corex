@@ -527,7 +527,7 @@ func (d *destination) write(m Manifest) (int64, error) {
 	if err := archive(f, m); err != nil {
 		return 0, err
 	}
-	if err := f.Sync(); err != nil {
+	if err := fsutil.Sync(f); err != nil {
 		return 0, err
 	}
 	st, err := f.Stat()
