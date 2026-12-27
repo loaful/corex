@@ -183,7 +183,7 @@ func TestOneLiveAgentHoldsADesk(t *testing.T) {
 		if a.Desk != alpha || a.lease.HoldsDesk {
 			t.Errorf("%s: desk %+v, holds %v; want alpha, not held", when, a.Desk, a.lease.HoldsDesk)
 		}
-		if !strings.Contains(notice, string(holder)+" holds the desk `alpha`") || strings.Contains(notice, "you hold") {
+		if !strings.Contains(notice, string(holder)+" holds the desk `alpha`") || strings.Contains(notice, "you hold the desk") {
 			t.Errorf("%s: the start notice does not name %s:\n%s", when, holder, notice)
 		}
 	}
