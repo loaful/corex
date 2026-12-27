@@ -128,6 +128,7 @@ func TestPersonalAgentClosesAnEpic(t *testing.T) {
 		t.Fatalf("output %q: %v", out, err)
 	}
 	orch := w.handleOf("lead")
+	w.ready("lead") // adopted before it reports a state, and a close asks for one at rest
 
 	w.typeInto(tb.first, "epic close "+res.Session)
 	w.until("the refused close to finish", 10*time.Second, func() bool { return exits() == 2 })
