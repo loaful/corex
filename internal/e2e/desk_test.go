@@ -119,6 +119,15 @@ func TestADesksWorkWaitsForWhoeverSitsThereNext(t *testing.T) {
 		t.Fatalf("second is told %q", said)
 	}
 	w.until("the hand-back to ring the new holder", 20*time.Second, func() bool { return rung("second") == 1 })
+	var mail struct {
+		Data struct {
+			Items []struct{ From, Subject, Body string } `json:"items"`
+		} `json:"data"`
+	}
+	in("second", 0, &mail, "mail", "drain", "--include-body")
+	if m := mail.Data.Items; len(m) != 1 || m[0].Subject != "notify hub:1" || !strings.Contains(m[0].Body, opened.Data.Session) {
+		t.Fatalf("second's mail: %+v", m)
+	}
 	if said := sit("third"); !strings.Contains(said, handles["second"]+" holds the desk `alpha`") {
 		t.Fatalf("third is told %q", said)
 	}

@@ -655,7 +655,7 @@ func TestAHoldersStartNamesEverythingThatWaits(t *testing.T) {
 	const epics, entries = 80, 8
 	var sessions []string
 	for i := range epics {
-		session := fmt.Sprintf("session:01a2b8c1-f0a9-747a-bc8a-0000000000%02d", i)
+		session := fmt.Sprintf("session:00000000-0000-7000-8000-0000000000%02d", i)
 		sessions = append(sessions, session)
 		if err := w.e.Store.PutEpicLifecycle(store.EpicLifecycle{SessionID: session, Name: fmt.Sprintf("an Epic with a long enough name %02d", i), Hub: w.key(), Desk: "alpha", Server: fakeServer, State: store.EpicOpened, OpenedAt: w.e.Now()}); err != nil {
 			t.Fatal(err)
