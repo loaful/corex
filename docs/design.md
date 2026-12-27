@@ -2119,9 +2119,11 @@ longer than the hook's 4.5 s to start one, and the agent was then told neither
 its handle nor its mail, and `agent await` and `epic open` reported
 `not_adopted`, until its next prompt (reproduced end to end under load). One
 that ends after the adoption is found as any dead waker is: at the agent's next
-`Stop`, by a collect, by a `mail send` to it, or by its session's watcher, which
-looks at the wakers of agents at rest once a minute (`watchRestEvery`), since
-such an agent ends no turn. An agent that leaves while its waker still starts
+`Stop`, by a collect, by a `mail send` to it, or by its session's watcher. An
+agent at rest ends no turn, so each look of the watcher ends with the waker of
+one such agent, the one looked at longest ago, and no agent's more than once a
+minute (`watchRestEvery`). One at a look, for a waker takes a while to start and
+the same look runs the watchdog. An agent that leaves while its waker still starts
 finds none to retire, for a starting waker holds no lock; the next collection of
 its record sees the lock (`amq.HoldsWakeLock`, one file) and retires the waker
 (`retireLateWaker`).
