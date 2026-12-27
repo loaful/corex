@@ -24,6 +24,12 @@ func TestMain(m *testing.M) {
 		fmt.Println(err)
 		os.Exit(1)
 	}
+	if done, err := ReapWakers(); err != nil || os.Getenv("GOTMPDIR") != os.TempDir() {
+		fmt.Println("a second call:", err, os.Getenv("GOTMPDIR"), os.TempDir())
+		os.Exit(1)
+	} else {
+		done() // no reaper of its own to end
+	}
 	root := filepath.Join(os.TempDir(), "TestX", "001")
 	waker := exec.Command("sh", "-c", "while :; do sleep 1; done", "amq", "wake", "--me", "bob", "--root", root+"/state")
 	waker.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
@@ -37,7 +43,7 @@ func TestMain(m *testing.M) {
 
 func TestAKilledTestLeavesNoWaker(t *testing.T) {
 	cmd := exec.Command(os.Args[0])
-	cmd.Env = append(os.Environ(), killedEnv+"=1")
+	cmd.Env = append(os.Environ(), killedEnv+"=1", "GOTMPDIR="+t.TempDir())
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)

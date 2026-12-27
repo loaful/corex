@@ -8,6 +8,10 @@ import (
 	"syscall"
 )
 
+// reapedEnv is set in a test binary that has a reaper, and so in every one that
+// its tests run.
+const reapedEnv = "AMQTEST_REAPED"
+
 // ReapWakers gives this test binary a temporary directory of its own, as
 // TMPDIR, and leaves no waker of a root under it running, however the binary
 // ends. A waker is a process of its own session, which a test's cleanup
@@ -15,7 +19,14 @@ import (
 // nothing. So a shell waits for this process's end of a pipe to close, then
 // kills what is left and removes the directory. TestMain calls ReapWakers
 // before it runs the tests, and the function it returns after them.
+//
+// A test binary that a test runs has its directories under that test's, whose
+// reaper covers it. It gets none of its own: the test may kill it and then read
+// what it left.
 func ReapWakers() (done func(), err error) {
+	if os.Getenv(reapedEnv) != "" {
+		return func() {}, nil
+	}
 	dir, err := os.MkdirTemp("", "cxt")
 	if err != nil {
 		return nil, err
@@ -31,8 +42,11 @@ func ReapWakers() (done func(), err error) {
 	if err := reaper.Start(); err != nil {
 		return nil, err
 	}
-	if err := os.Setenv("TMPDIR", dir); err != nil {
-		return nil, err
+	// t.TempDir prefers GOTMPDIR, which would put a root outside.
+	for k, v := range map[string]string{"TMPDIR": dir, "GOTMPDIR": dir, reapedEnv: "1"} {
+		if err := os.Setenv(k, v); err != nil {
+			return nil, err
+		}
 	}
 	return func() {
 		_ = alive.Close()
