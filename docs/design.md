@@ -1742,9 +1742,11 @@ per-run flag as `stop_hook_active`), and `session-end` (only when `session_shutd
 only agent the extension wakes: adopting Pi starts no waker and retires any
 waker left for its handle, so nothing is ever typed into it.
 At session start existing mail is not marked announced; the watcher's first
-scan delivers it with a turn of its own. The watcher is armed before that scan,
-debounced, and backed by a rescan every 30 s, since `fs.watch` on macOS can
-coalesce or drop events. Its peers start with `pi "<brief>"`.
+scan delivers it with a turn of its own. The watcher is armed before that scan
+and debounced. It polls the inbox directory twice a second (one `stat`):
+`fs.watch` on macOS drops events, or brings them ten seconds late, while other
+programs write many files. A rescan every 30 s asks the adapter without new
+mail, for its reminders. Its peers start with `pi "<brief>"`.
 
 **Turn errors.** A turn that ends in an error or a limit is reported by the
 agent's own stop hook as it ends, from the harness's own reason and never from

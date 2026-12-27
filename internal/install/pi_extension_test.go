@@ -15,13 +15,18 @@ import (
 // replies no inbox), mail waits, it runs one turn (a prompt, then the run's
 // settle), during which a hook is admitted (the reply names the inbox), and
 // new mail arrives while it is idle.
+// fs.watch is deaf here, as macOS leaves it for many seconds while other
+// programs write many files: mail must not wait for its events.
 // Each pi.sendMessage prints as a line "SEND <json>"; marks print as "MARK
 // <name>".
 const piDriver = `
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+fs.watch = () => ({ close() {} });
+syncBuiltinESMExports();
 process.env.REX_BLOCK = "block:x";
 const { default: extension } = await import(process.argv[2]);
 const inbox = process.argv[3];
-import * as fs from "node:fs";
 const handlers = {};
 const pi = {
 	on: (name, fn) => { handlers[name] = fn; },
