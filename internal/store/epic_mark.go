@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	"errors"
 	"io/fs"
 	"os"
@@ -54,6 +55,8 @@ type EpicStop struct {
 	SessionID string      `json:"session_id"`
 	By        core.Handle `json:"by"`
 	At        time.Time   `json:"at"`
+	// Unknown is what a later corex wrote here (unknown.go).
+	Unknown jsontext.Value `json:",embed"`
 }
 
 func (p Paths) stopPath(id string) string { return filepath.Join(p.SessionDir(id), "stopped.json") }

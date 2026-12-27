@@ -575,7 +575,7 @@ func (e Env) cockpitSession(epic core.SessionKey) (json.RawMessage, error) {
 	if !hasLC {
 		return nil, ErrNoView
 	}
-	v := SessionView{Schema: ViewSchema, Session: ViewSession{Server: epic.Server, SessionID: epic.SessionID, Epic: lc.Name}, Lifecycle: &lc,
+	v := SessionView{Schema: ViewSchema, Session: ViewSession{Server: epic.Server, SessionID: epic.SessionID, Epic: lc.Name}, Lifecycle: lc.Shown(),
 		Members: []ViewMember{}, Obligations: []ViewObligation{}, Activity: []ViewMessage{}, ControlPlane: []ViewMessage{},
 		CoverageGaps: []CoverageGap{{Kind: GapNoView, Note: "the session's watcher has not written the view yet"}},
 		Sources:      []string{"lifecycle.json"}}
@@ -585,6 +585,7 @@ func (e Env) cockpitSession(epic core.SessionKey) (json.RawMessage, error) {
 	if hb, ok, err := e.Store.HandBack(epic.SessionID); err != nil {
 		return nil, err
 	} else if ok {
+		hb.Unknown = nil
 		v.HandBack = &hb
 		v.Sources = append(v.Sources, "hand-back.json")
 	}
@@ -640,7 +641,7 @@ func (e Env) cockpitEpicView(epic core.SessionKey) (CockpitEpic, *SessionView, e
 	if lc, ok, err := e.Store.EpicLifecycle(epic.SessionID); err != nil {
 		return c, nil, err
 	} else if ok {
-		c.Lifecycle, c.Name, c.Dir = &lc, lc.Name, lc.Dir
+		c.Lifecycle, c.Name, c.Dir = lc.Shown(), lc.Name, lc.Dir
 		if c.Server == "" {
 			c.Server = lc.Server
 		}
@@ -655,6 +656,7 @@ func (e Env) cockpitEpicView(epic core.SessionKey) (CockpitEpic, *SessionView, e
 	if hb, ok, err := e.Store.HandBack(epic.SessionID); err != nil {
 		return c, nil, err
 	} else if ok {
+		hb.Unknown = nil
 		c.HandBack = &hb
 	}
 	if g, ok, err := e.grantHead(epic.SessionID); err != nil {

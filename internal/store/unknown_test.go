@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/json"
+	"errors"
 	"maps"
 	"os"
 	"slices"
@@ -181,6 +182,34 @@ func TestSessionRecordsKeepWhatALaterCorexWrote(t *testing.T) {
 		t.Fatal(err)
 	}
 	keeps(t, "a closed Epic", life, "hand_backs")
+
+	// A stop is lifted for a message and put back when that was not mailed;
+	// a hand-back is stored again under the Seq the lifecycle gave it.
+	if err := s.PutEpicStop(EpicStop{SessionID: "session:1", By: "claude-01", At: at}); err != nil {
+		t.Fatal(err)
+	}
+	later(t, s.P.stopPath("session:1"))
+	st, _, err := s.EpicStop("session:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(s.EndEpicStop("session:1"), s.PutEpicStop(st)); err != nil {
+		t.Fatal(err)
+	}
+	keeps(t, "a stop put back", s.P.stopPath("session:1"))
+	if err := s.PutHandBack("session:1", first); err != nil {
+		t.Fatal(err)
+	}
+	later(t, s.P.handBackPath("session:1"))
+	hb, _, err := s.HandBack("session:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hb.Seq = 2
+	if err := s.PutHandBack("session:1", hb); err != nil {
+		t.Fatal(err)
+	}
+	keeps(t, "a renumbered hand-back", s.P.handBackPath("session:1"))
 
 	if err := s.PutPendingRevives("session:1", map[core.Handle]PendingRevive{"claude-01": {AgentSessionID: "s1"}}); err != nil {
 		t.Fatal(err)

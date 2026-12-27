@@ -327,10 +327,11 @@ func (e Env) withStored(id string, b json.RawMessage) (json.RawMessage, error) {
 		return nil, err
 	}
 	if hasHB {
+		hb.Unknown = nil
 		v.HandBack = &hb
 	}
 	if hasLC {
-		v.Lifecycle = &lc
+		v.Lifecycle = lc.Shown()
 	}
 	if hasGrant {
 		v.GoalPath, v.GrantPath, v.GrantRevision = g.Goal, g.Grant, g.Revision
@@ -579,6 +580,7 @@ func (e Env) buildView(ctx context.Context, key core.SessionKey) (SessionView, e
 	if hb, ok, err := e.Store.HandBack(key.SessionID); err != nil {
 		return v, err
 	} else if ok {
+		hb.Unknown = nil
 		v.HandBack = &hb
 		v.Sources = append(v.Sources, "hand-back.json")
 	}

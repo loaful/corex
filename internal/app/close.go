@@ -1238,6 +1238,9 @@ func (e Env) previewClose(c closer, epic core.SessionKey, worktree slotCheck) (*
 		return nil, err
 	}
 	p.Unlink = mergeLinks(p.Unlink, links...)
+	for i := range p.Unlink {
+		p.Unlink[i].Unknown = nil // shown, never written back
+	}
 	return p, nil
 }
 
