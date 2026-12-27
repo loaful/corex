@@ -593,6 +593,9 @@ func TestHubInboxReadersBesideWritersSeeWholePrefixes(t *testing.T) {
 // twentyfold: neither parses the history nor reads its delivery records.
 func TestHubInboxCostDoesNotGrowWithHistory(t *testing.T) {
 	ctx, now := context.Background(), time.Now()
+	// The race detector drops what a sync.Pool holds at random, so runs
+	// differ and an average over 20 moved by more than the growth allowed below.
+	const reads, appends = 400, 100
 	measure := func(n int) (poll, epic, byKey, appendAllocs, pageBytes float64) {
 		s := Store{P: Paths{Home: t.TempDir()}}
 		hub := "/hub/scale"
@@ -600,17 +603,17 @@ func TestHubInboxCostDoesNotGrowWithHistory(t *testing.T) {
 		if _, _, err := s.AppendHubInbox(ctx, hub, HubInboxEntry{Epic: "session:e1", Kind: InboxAttention, By: "x", DedupeKey: "warm"}, now); err != nil {
 			t.Fatal(err)
 		}
-		poll = testing.AllocsPerRun(20, func() {
+		poll = testing.AllocsPerRun(reads, func() {
 			if got, _, err := s.QueryHubInbox(hub, HubInboxQuery{Since: int64(n + 1)}); err != nil || len(got) != 0 {
 				t.Fatalf("poll: %d %v", len(got), err)
 			}
 		})
-		epic = testing.AllocsPerRun(20, func() {
+		epic = testing.AllocsPerRun(reads, func() {
 			if got, _, err := s.QueryHubInbox(hub, HubInboxQuery{Epic: "session:e3"}); err != nil || len(got) != 10 {
 				t.Fatalf("epic: %d %v", len(got), err)
 			}
 		})
-		byKey = testing.AllocsPerRun(20, func() {
+		byKey = testing.AllocsPerRun(reads, func() {
 			if _, ok, err := s.HubInboxByKey(hub, "bench:4"); err != nil || !ok {
 				t.Fatalf("by key: %v %v", ok, err)
 			}
@@ -624,7 +627,7 @@ func TestHubInboxCostDoesNotGrowWithHistory(t *testing.T) {
 			}
 		})
 		i := 0
-		appendAllocs = testing.AllocsPerRun(5, func() {
+		appendAllocs = testing.AllocsPerRun(appends, func() {
 			i++
 			if _, added, err := s.AppendHubInbox(ctx, hub, HubInboxEntry{Epic: "session:e1", Kind: InboxAttention, By: "x", DedupeKey: fmt.Sprint("new-", i)}, now); err != nil || !added {
 				t.Fatalf("append: %v %v", added, err)
