@@ -47,26 +47,35 @@ const deskSeparator = " · "
 // handle, so a row of tabs reads by what each is for.
 func DeskTabLabel(d Desk, paneLabel string) string { return Task(d.Name) + deskSeparator + paneLabel }
 
-// deskEpicsShown is how many of a desk's open Epics its holder's start notice
-// lists.
-const deskEpicsShown = 12
+// deskLinesShown is how many open Epics, and how many messages, a holder's
+// start notice lists.
+const deskLinesShown = 12
 
 // HolderNotice is what the holder of d is told at every start; epics is a
-// line for each open Epic of the desk, with what waits on it.
-func HolderNotice(d Desk, epics []string) string {
+// line for each open Epic of the desk, with what waits on it, and messages one
+// for each message to the desk that nothing has answered.
+func HolderNotice(d Desk, epics, messages []string) string {
 	s := fmt.Sprintf("Desk: you hold the desk `%s` of the Hub %s, and nobody else does while you run. "+
 		"The page of its folder is %s: read it before you start. "+
 		"Every Epic you open belongs to this desk, and its reports ring you. "+
-		"`corex desk list` names the other desks.", d.Name, d.Hub, d.Page())
-	if len(epics) == 0 {
-		return s + "\nThe desk has no open Epic."
-	}
-	s += fmt.Sprintf("\nThe desk's open Epics (%d), each with the inbox entries nothing has answered (read one with `corex hub inbox --since <its number - 1> --limit 1`):", len(epics))
-	for i, x := range epics {
-		if i == deskEpicsShown {
-			return s + fmt.Sprintf("\n- %d more: `corex desk list --desk %s`", len(epics)-i, shellWord(d.Name))
+		"`corex desk list` names the other desks, and `corex desk send <desk> --body \"…\"` writes to one.", d.Name, d.Hub, d.Page())
+	list := func(head string, lines []string) {
+		s += "\n" + head
+		for i, x := range lines {
+			if i == deskLinesShown {
+				s += fmt.Sprintf("\n- %d more: `corex desk list --desk %s`", len(lines)-i, shellWord(d.Name))
+				break
+			}
+			s += "\n- " + x
 		}
-		s += "\n- " + x
+	}
+	if len(epics) == 0 {
+		s += "\nThe desk has no open Epic."
+	} else {
+		list(fmt.Sprintf("The desk's open Epics (%d), each with the inbox entries nothing has answered (read one with `corex hub inbox --since <its number - 1> --limit 1`):", len(epics)), epics)
+	}
+	if len(messages) > 0 {
+		list(fmt.Sprintf("Messages to the desk that nothing has answered (%d), quoted from their senders (answer one with `corex hub reply <its number> --body \"…\"`):", len(messages)), messages)
 	}
 	return s
 }

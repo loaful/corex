@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -14,8 +15,9 @@ import (
 // (carryRing). The notice names the Epic, what waits, why nobody heard it, and
 // what the user can do: open an agent at the desk the Epic belongs to, in its
 // folder, or, for an Epic of no desk, have any agent of the Hub take it over
-// (TakeEpic). The report itself stays in the inbox. An event of no Epic (hub
-// notify's) is shown by its ref and the hint its program gave.
+// (TakeEpic). The report itself stays in the inbox. A message says who sent it
+// and names the desk it is for. An event of no Epic (hub notify's) is shown by
+// its ref and the hint its program gave.
 
 // noticeWhy is why an entry is shown on the desktop.
 type noticeWhy int
@@ -50,6 +52,9 @@ func (e Env) showEntry(ctx context.Context, x store.HubInboxEntry, r *store.HubR
 // entryNotice is x's desktop notice.
 func (e Env) entryNotice(x store.HubInboxEntry, why noticeWhy) (title, text string) {
 	where := fmt.Sprintf("in the inbox of %s (hub:%d)", x.HubKey.Dir(), x.Seq)
+	if x.Kind == store.InboxMessage {
+		return e.messageNotice(x, why, where)
+	}
 	if why == noticeEvent {
 		if x.Body == "" {
 			return "corex: " + x.Subject, "It waits " + where + "."
@@ -65,11 +70,7 @@ func (e Env) entryNotice(x store.HubInboxEntry, why noticeWhy) (title, text stri
 		fmt.Fprintf(Diagnostics, "%v\n", err)
 	}
 	if d := owner.Desk; !d.IsZero() && why != noticeClosed {
-		reason := "Nobody is at the desk " + d.Name + "."
-		if why == noticeUnresolved {
-			reason = "The agent at the desk " + d.Name + " may not have been told."
-		}
-		return "corex: " + d.Name + " · " + name, fmt.Sprintf("%s waits %s. %s Its folder is %s.", entryWhat(x), where, reason, d.Folder())
+		return deskNoticeText(d, name, entryWhat(x), where, why)
 	}
 	var reason string
 	switch why {
@@ -84,6 +85,37 @@ func (e Env) entryNotice(x store.HubInboxEntry, why noticeWhy) (title, text stri
 		reason += " Any agent in that directory can take it over."
 	}
 	return "corex: " + name, fmt.Sprintf("%s waits %s. %s", entryWhat(x), where, reason)
+}
+
+// messageNotice is the desktop notice of the message x, which waits where: an
+// answer to the user whole, else who it is for and that nobody is there.
+func (e Env) messageNotice(x store.HubInboxEntry, why noticeWhy, where string) (title, text string) {
+	if why == noticeEvent {
+		return fmt.Sprintf("corex: an answer from %s", cmp.Or(x.FromDesk, string(x.By))), fmt.Sprintf("%s\nIt is %s.", oneLine(x.Body, notifySummaryMax), where)
+	}
+	what := entryWhat(x)
+	if x.Desk == "" {
+		reason := fmt.Sprintf("%s is not there.", x.To)
+		if why == noticeUnresolved {
+			reason = fmt.Sprintf("%s may not have been told.", x.To)
+		}
+		return "corex: " + string(x.To), fmt.Sprintf("%s waits %s. %s", what, where, reason)
+	}
+	return deskNoticeText(core.Desk{Hub: x.HubKey.Dir(), Name: x.Desk}, "", what, where, why)
+}
+
+// deskNoticeText is the desktop notice of what waits where for the desk d, of
+// the Epic named epic when it is one's.
+func deskNoticeText(d core.Desk, epic, what, where string, why noticeWhy) (title, text string) {
+	reason := "Nobody is at the desk " + d.Name + "."
+	if why == noticeUnresolved {
+		reason = "The agent at the desk " + d.Name + " may not have been told."
+	}
+	title = "corex: " + d.Name
+	if epic != "" {
+		title += " · " + epic
+	}
+	return title, fmt.Sprintf("%s waits %s. %s Its folder is %s.", what, where, reason, d.Folder())
 }
 
 // noticeOpened tells the user's desktop, once, that an agent or the user
@@ -103,6 +135,10 @@ func (e Env) noticeOpened(ctx context.Context, name string, by core.Handle, d co
 // entryWhat names x's event in a few words.
 func entryWhat(x store.HubInboxEntry) string {
 	switch {
+	case x.Kind == store.InboxMessage && x.InReplyTo != 0:
+		return "An answer from " + cmp.Or(x.FromDesk, string(x.By))
+	case x.Kind == store.InboxMessage:
+		return "A message from " + cmp.Or(x.FromDesk, string(x.By))
 	case x.Kind == store.InboxHandBack:
 		return fmt.Sprintf("Hand-back %d", x.HandBackSeq)
 	case x.Kind == store.InboxAmendment:

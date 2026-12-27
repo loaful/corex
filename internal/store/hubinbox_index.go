@@ -122,9 +122,10 @@ type hubInboxRef struct {
 
 func (r hubInboxRef) end() int64 { return r.Off + int64(r.Len) }
 
-// hubInboxKinds are the kinds a ref names by number. InboxNotice is not one
-// of them: a watcher an older corex started, which knows no such kind, would
-// find a number for it stale and index the log anew at every read.
+// hubInboxKinds are the kinds a ref names by number. InboxNotice and
+// InboxMessage are not among them: a watcher an older corex started, which
+// knows no such kind, would find a number for it stale and index the log anew
+// at every read.
 var hubInboxKinds = [...]string{1: InboxHandBack, 2: InboxOperator, 3: InboxAttention, 4: InboxAmendment}
 
 func hubInboxKindCode(kind string) uint8 {

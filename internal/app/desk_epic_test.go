@@ -156,7 +156,7 @@ func TestAHoldersEpicBelongsToItsDesk(t *testing.T) {
 	}
 	third, _ := openAt(t, w.e, w.term, "block:c", "s3", deskFolder(w.hub, "beta"))
 	f = w.refusedOpen(t, w.at(t, "block:a"), EpicRequest{Name: "other", Desk: "beta"}, fault.Conflict, "other_desk")
-	if f.Details["holder"] != string(third.Handle) || !strings.Contains(f.NextAction, string(third.Handle)) {
+	if f.Details["holder"] != string(third.Handle) || f.NextAction != `corex desk send 'beta' --body "…"` {
 		t.Errorf("the way to beta's holder %s: %+v", third.Handle, f)
 	}
 	for _, name := range []string{"", "alpha", "beta"} {

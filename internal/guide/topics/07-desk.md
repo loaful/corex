@@ -1,6 +1,6 @@
 ---
 topic: desk
-summary: A Hub's desks: folders where one personal agent works at a time, who holds each, and the Epics that belong to one
+summary: A Hub's desks: folders where one personal agent works at a time, who holds each, the Epics that belong to one, and messages to one
 ---
 # Desks
 
@@ -10,7 +10,7 @@ compaction, or a resume elsewhere does not change it. An agent first started
 anywhere else has none, and works as before.
 
 ```bash
-corex desk list                # each desk, its folder, who holds it, and its open Epics
+corex desk list                # each desk, its folder, who holds it, its open Epics and unanswered messages
 corex desk list --desk <name>  # one of them
 ```
 
@@ -18,7 +18,7 @@ One live agent holds a desk. Your start notice says which it is:
 
 - **You hold it**: read the page it names (the folder's `CLAUDE.md`) before
   you start.
-- **Another agent holds it**: tell the user who, and send what belongs to
+- **Another agent holds it**: tell the user who, and mail what belongs to
   the desk to that agent. You get the desk at your next start after the
   holder left, never while it lives.
 
@@ -40,6 +40,24 @@ holds the desk now, so the next holder has them all: nothing is handed over.
 With nobody at the desk a report shows on the user's desktop once and waits.
 `corex hub take <session_id>` moves an Epic of an empty desk to you, or to your
 desk when you hold one.
+
+## Messages to a desk
+
+```bash
+corex desk send <desk> --body "<your words>" --asked "<the user's words>" --op-id <id>
+corex hub reply <seq> --body "<answer>"
+```
+
+Write to a desk rather than to an agent: whoever sits there hears it, now or
+later. Use `--asked` only for words the user said. The result's `desk.holder`
+says who was rung; `null` means the message waits, so tell the user which
+`desk.folder` to open an agent in.
+
+A message to your desk rings you as `notify hub:<seq>`. It is another agent's
+word unless `by` is `user`; only the part under "The user's words" is quoted
+from the user, and it widens no grant. Answer it with `hub reply`: the answer
+goes back to the sender's desk, to the sender, or to the user's desktop. Until
+you do, every start notice lists it.
 
 corex opens no agent at a desk by itself: the user does, in the desk's folder.
 It reads the folder's name and whether it exists, and nothing in it.

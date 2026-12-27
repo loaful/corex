@@ -49,8 +49,9 @@ import (
 //     until an owner hears it or its Epic closes. An entry nobody heard when
 //     its Epic closes is shown, if it never was, and rings nobody.
 //
-// An entry of no Epic (hub notify's) has no owner to ring: it is shown, and
-// that is all it needs.
+// A message to a desk is of no Epic, and goes the same way to the desk's
+// holder (messageOwner). An entry for nobody (hub notify's, an answer to the
+// user) has no one to ring: it is shown, and that is all it needs.
 //
 // Every ring and every notice runs under LockNotify.
 
@@ -59,7 +60,7 @@ const (
 	ringDelivered  = "delivered"
 	ringSilent     = "silent"
 	ringSuppressed = "suppressed"
-	// ringShown: an entry of no Epic, shown on the desktop, all it needs.
+	// ringShown: an entry for nobody, shown on the desktop, all it needs.
 	ringShown = "shown"
 	// ringWaiting: nobody has heard the entry, and nobody can now.
 	ringWaiting = "waiting"
@@ -163,7 +164,7 @@ func (e Env) carryRing(ctx context.Context, x store.HubInboxEntry, r store.HubRi
 		return ringOutcome{Status: ringSuppressed, Shown: !r.ShownAt.IsZero()}, nil
 	}
 	waiting := ringOutcome{Status: ringWaiting}
-	if x.Epic == "" {
+	if x.Epic == "" && messageOwner(x).none() {
 		if shown, err := e.showEntry(ctx, x, &r, noticeEvent); err != nil || !shown {
 			return waiting, err
 		}
@@ -199,9 +200,12 @@ func (e Env) carryRing(ctx context.Context, x store.HubInboxEntry, r store.HubRi
 			return ringOutcome{Status: ringDelivered, To: s.Target.Handle, MessageID: s.MessageID}, nil
 		}
 	}
-	st, err := e.epicStateOf(x.Epic)
-	if err != nil {
-		return waiting, fmt.Errorf("the state of %s: %w", x.Epic, err)
+	st := epicOpen
+	if x.Epic != "" {
+		var err error
+		if st, err = e.epicStateOf(x.Epic); err != nil {
+			return waiting, fmt.Errorf("the state of %s: %w", x.Epic, err)
+		}
 	}
 	switch st {
 	case epicClosing:
@@ -217,10 +221,15 @@ func (e Env) carryRing(ctx context.Context, x store.HubInboxEntry, r store.HubRi
 		}
 		return ringOutcome{Status: ringSuppressed, Shown: true}, nil
 	}
-	owner, live, err := e.liveOwner(ctx, x.HubKey, x.Epic)
+	to, err := e.entryOwner(x)
 	if err != nil {
 		return waiting, err
 	}
+	owner, live, err := e.hearer(x.HubKey, to)
+	if err != nil {
+		return waiting, err
+	}
+	live = live && e.reachable(ctx, owner)
 	for i, s := range r.Sends {
 		atOwner := live && s.Target.At(owner.Endpoint())
 		if why := unresolved[i]; why != nil {
@@ -349,10 +358,15 @@ func (e Env) sendRing(ctx context.Context, x store.HubInboxEntry, r store.HubRin
 const ringSubject = "notify hub:"
 
 // ringSource is the principal of x's ring: an Epic of the Hub, or, for a
-// proposal (the only amendment that rings), the Operator who made it.
+// proposal (the only amendment that rings), the Operator who made it. A
+// message names none, which reads as corex: its sender is another agent more
+// often than the user, and only the ring's body says which.
 func ringSource(x store.HubInboxEntry) core.NotifySource {
-	if x.Kind == store.InboxAmendment {
+	switch x.Kind {
+	case store.InboxAmendment:
 		return core.SourceOperator
+	case store.InboxMessage:
+		return ""
 	}
 	return core.SourceEpic
 }
@@ -373,10 +387,25 @@ func (e Env) pinnedLive(t store.RingTarget, hub core.HubKey) (agent, bool) {
 	if err != nil || !ok || !a.Live() || a.lease.Epoch != t.Epoch || a.Server != t.Server || a.SessionID != t.SessionID || a.Role != core.PersonalRole || a.offDesk() {
 		return agent{}, false
 	}
-	if h, err := e.hubOfSession(a.SessionID); err != nil || h != hub {
+	if h, err := e.hubOfSession(a.SessionID); err != nil || !inHub(h, hub) {
 		return agent{}, false
 	}
 	return a, true
+}
+
+// inHub reports whether a session of the Hub h is of hub: hub exactly, or the
+// same directory when hub names no Rex server (noticeHub).
+func inHub(h, hub core.HubKey) bool {
+	return h == hub || hub.Server() == "" && h != "" && h.Dir() == hub.Dir()
+}
+
+// entryOwner is whose x is: the desk or agent a message names, else the owner
+// of x's Epic.
+func (e Env) entryOwner(x store.HubInboxEntry) (epicOwner, error) {
+	if x.Kind == store.InboxMessage {
+		return messageOwner(x), nil
+	}
+	return e.ownerOf(x.HubKey, x.Epic)
 }
 
 // liveOwner is who hears for the owner of the Epic session (hearer) while it
@@ -402,7 +431,7 @@ func (e Env) ownerOnRecord(hub core.HubKey, session string) (agent, bool, error)
 // hearer is the personal agent that hears what reaches owner in hub, by the
 // records: the holder of the desk it is, or the agent it names, which one
 // that took the handle afresh after the record was made is not. It is live,
-// and placed in a session whose policy is hub exactly (never a directory it
+// and placed in a session whose policy is hub (inHub; never a directory it
 // works in), on hub's server.
 func (e Env) hearer(hub core.HubKey, owner epicOwner) (a agent, live bool, err error) {
 	if owner.none() {
@@ -419,11 +448,11 @@ func (e Env) hearer(hub core.HubKey, owner epicOwner) (a agent, live bool, err e
 	} else if !owner.Since.IsZero() && a.FirstAdoptedAt.After(owner.Since) || a.offDesk() {
 		return agent{}, false, nil
 	}
-	if !live || !a.Live() || a.Role != core.PersonalRole || !placed(a) || a.Server != hub.Server() {
+	if !live || !a.Live() || a.Role != core.PersonalRole || !placed(a) || hub.Server() != "" && a.Server != hub.Server() {
 		return agent{}, false, nil
 	}
 	h, err := e.hubOfSession(a.SessionID)
-	return a, err == nil && h == hub, err
+	return a, err == nil && inHub(h, hub), err
 }
 
 // reachable reports whether Rex still shows r's block; one it cannot show
@@ -692,12 +721,20 @@ func (e Env) sweepEntry(ctx context.Context, hub core.HubKey, x store.HubInboxEn
 	return false
 }
 
-// strandedRings carries on each delivered ring of hub that its target left
-// unread (leftUnread), for an Epic not closed: to the Epic's owner when that
-// is another agent now, else onto the desktop. The copy left behind stays
-// where it is. A personal agent's arrival in hub or departure from it runs
-// this.
+// strandedRings carries on each delivered ring of hub, and of the messages of
+// its directory (noticeHub), that its target left unread (leftUnread), but for
+// a closed Epic: to whoever hears it now when that is another agent, else onto
+// the desktop. The copy left behind stays where it is. A personal agent's
+// arrival in hub or departure from it runs this.
 func (e Env) strandedRings(ctx context.Context, hub core.HubKey) {
+	e.strandedIn(ctx, hub)
+	if all := noticeHub(hub.Dir()); all != hub {
+		e.strandedIn(ctx, all)
+	}
+}
+
+// strandedIn is strandedRings for the ring store of hub alone.
+func (e Env) strandedIn(ctx context.Context, hub core.HubKey) {
 	rings, err := e.Store.HubRings(hub)
 	if err != nil {
 		fmt.Fprintf(Diagnostics, "stranded rings of %s: %v\n", hub, err)
@@ -716,8 +753,10 @@ func (e Env) strandedRings(ctx context.Context, hub core.HubKey) {
 		if err != nil || !ok || x.DedupeKey != r.DedupeKey {
 			continue
 		}
-		if st, err := e.epicStateOf(x.Epic); err == nil && st == epicClosed {
-			continue
+		if x.Epic != "" {
+			if st, err := e.epicStateOf(x.Epic); err == nil && st == epicClosed {
+				continue
+			}
 		}
 		if _, err := e.ringEntry(ctx, x, false); err != nil {
 			fmt.Fprintf(Diagnostics, "ring stranded inbox entry %d again: %v\n", x.Seq, err)

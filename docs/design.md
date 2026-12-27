@@ -2604,7 +2604,7 @@ desk now (`hearer`). `epic open` decides it (`openDesk`):
 | Who opens | `--desk` | The Epic belongs to |
 |---|---|---|
 | the holder of a desk | none, or its own | that desk |
-| the holder of a desk | another | refused, `other_desk` (exit 5), with that desk's holder, or its folder when nobody is there |
+| the holder of a desk | another | refused, `other_desk` (exit 5), with `desk send` to that desk, and its holder, or its folder when nobody is there |
 | an agent of a desk it does not hold | any or none | refused, `desk_not_held` (exit 5), with the holder |
 | any other Operator | one that has a folder | the desk named |
 | any other Operator | one that has none | refused, `not_found` (exit 4, kind `desk`) |
@@ -2629,9 +2629,34 @@ the entries nothing has answered (at most 12 Epics, 5 entries each; `desk list
 --desk` has the rest). The Hub-wide counts of other start notices leave out the
 Epics of desks: they are their holders'.
 
-`desk list` lists the desks of a Hub with their folders, holders, and open
-Epics; `--desk` picks one. A desk whose folder is gone stays listed
-(`missing`) while an open Epic is still its. It judges a holder as the commit
+**A message to a desk.** `desk send <desk>` keeps the sender's words in the Hub's
+inbox, and the user's apart from them when there are any (`--asked`), as an
+entry of kind `message` that names the desk (`desk`), the sender (`by`), and the
+desk the sender holds (`from_desk`). It goes the way a report goes
+(`messageOwner`, `carryRing`): the holder of the moment is rung, or the desktop
+shows it once, with the desk and its folder, and it waits for the next holder.
+The result has the desk's seat, so the sender knows at once whether anybody is
+there. Any Operator sends one, an agent off its desk included, but not to the
+desk it holds (`own_desk`); an Epic's agents are refused as they are for every
+Operator command. A message is of no Epic, and its `hub_key` names no Rex
+server, as a notice's: whoever wrote it may run where none is known, and a
+session of any Hub of that directory hears it (`inHub`).
+
+`hub reply <seq>` answers it with another message, `in_reply_to` the first. The
+answer goes to the desk its sender held, else to the sender when that is a
+personal agent of no desk (`to`), else to nobody: the user sent it, from
+wherever, and the desktop shows the answer once. A holder answers what was sent
+to its own desk only, and an agent off its desk answers nothing. A message
+nothing has answered is in its desk's `desk list` and in the holder's start
+notice; an answer asks for none and is in neither. `--op-id` makes both safe to
+retry; other words or another desk under it conflict.
+
+The ring's sender token is `corex`, not `operator`: most messages are another
+agent's, and the ring's own fields say whose, with the user's words quoted apart.
+
+`desk list` lists the desks of a Hub with their folders, holders, open Epics,
+and unanswered messages; `--desk` picks one. A desk whose folder is gone stays
+listed (`missing`) while an open Epic is still its or a message waits there. It judges a holder as the commit
 does and releases nothing. corex opens no agent at a desk, by itself or on
 request.
 
@@ -2647,7 +2672,7 @@ the session's lead starts a new one.
 corex decides who may call it with one gate, the Operator's
 (`cli.GuardOperator`, `app.Env.OperatorGate`, `app.Env.ResolveOperator`). It
 guards the Epic commands (`epic open|stop|close|revive|amend|materialize`,
-`hub send|reply|take`, `consult open|close`), their reads (`epic
+`hub send|reply|take`, `desk send`, `consult open|close`), their reads (`epic
 list|show|diff|grant|artifacts`, `epic amend list|show`, `hub inbox`, `desk
 list`, `consult list`), `hub notify`, and the user's setup (`trust grant|revoke`, `trust root
 add|remove`, `hub add|remove`, `install setup|remove`, `logs show|export`,
@@ -2843,6 +2868,8 @@ one store's id with another's entries.
   `amendment:<session>:<am-N>:<state>` keeps each change once.
 - **Notices** (`notice`): each event a program of the user's told with `hub
   notify` (above), of no Epic; `dedupe_key` `notice:<event id>`.
+- **Messages** (`message`): each `desk send` and each answer to one (Desks), of
+  no Epic; `dedupe_key` `message:<op id>`, or a token of its own without one.
 
 Whether an entry rings is the Hub's bell (`hubBell`, read only by
 `ringHub`, from the stored entry alone, so the first ring, a producer's
@@ -2851,7 +2878,7 @@ before a new report included) and every attention row but `guard_denied`
 and `epic_stopped` rings; an amendment rings while `proposed`, unless its sealed, digest-verified
 proposal records a personal agent's (`proposed_role` `""`, the role a
 personal agent proposes as, `core.GrantRolePersonal`: it finishes it in its own pane, and a sibling woken for it has nothing to do; a proposal
-that cannot be read or verified rings, reported); `approved`, `dropped`, and
+that cannot be read or verified rings, reported); a message rings; `approved`, `dropped`, and
 `void` stay silent, as do the Operator's own `operator` rows and stops, and
 `guard_denied` (the refused command already answered its caller in-band).
 The hand-backs and attention rows of an Epic a client program opened

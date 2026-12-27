@@ -22,8 +22,9 @@ journalled and retried.
 
 - **Sync commit:** `fe43d25df8b7815ed3c660b6abd9eb7e7d241654`
 - **Covered files and functions:**
-  - `internal/app/hubring.go`: `ringFresh`, `ringEntry`, `carryRing`, `leftUnread`, `sendRing`, `ringCopy`, `pinnedLive`, `hearer`, `liveOwner`, `ownerOnRecord`, `quarantinedFrom`, `legacyRing`, `ensureRingStore`, `sweepHub`, `sweepRings`, `sweepEntry`, `strandedRings`, `personalMoved`, `HubSweep`
+  - `internal/app/hubring.go`: `ringFresh`, `ringEntry`, `carryRing`, `leftUnread`, `sendRing`, `ringCopy`, `pinnedLive`, `hearer`, `entryOwner`, `inHub`, `liveOwner`, `ownerOnRecord`, `quarantinedFrom`, `legacyRing`, `ensureRingStore`, `sweepHub`, `sweepRings`, `sweepEntry`, `strandedRings`, `strandedIn`, `personalMoved`, `HubSweep`
   - `internal/app/hubnotice.go`: `showEntry`
+  - `internal/app/desksend.go`: `messageOwner`, `keepMessage`
   - `internal/app/hubinbox.go`: `epicOwner`, `ownerOf`, `lifecycleOwner`, `ownerOnLink`
   - `internal/app/desk.go`: `deskHolder`, `sitDown`, `offDesk`
   - `internal/store/identity.go`: `Moved` (the end of a hold)
@@ -38,7 +39,7 @@ Check drift before relying on a pass:
 ```sh
 git diff --stat fe43d25df8b7815ed3c660b6abd9eb7e7d241654..HEAD -- internal/app/hubring.go internal/app/hubnotice.go \
   internal/app/hubinbox.go internal/app/hubtake.go internal/store/hubring.go internal/app/hubbell.go internal/app/gateway.go \
-  internal/app/desk.go internal/store/identity.go internal/core/gateway.go
+  internal/app/desk.go internal/app/desksend.go internal/store/identity.go internal/core/gateway.go
 ```
 
 If a covered function changed, update `formal/hub-bell/HubBell.tla` to the
@@ -114,6 +115,7 @@ Read a counterexample with skill `statechart`. `formal/hub-bell/FINDINGS.md` rec
 
 ## Out of scope
 
+- A message to a desk: it is an entry of a desk's Epic that never closes and is never taken, which `HubBellDesk.cfg` covers with `Close` and `Take` unused. Go tests (`internal/app/desksend_test.go`) check who it is for and its answer.
 - The bell's table itself (`hubBell`): Go tests (`internal/app/hubbell_test.go`) check every row against an independent table and every declared constant.
 - The triage body's content and quoting (`internal/app/ringframe.go`): Go tests (`internal/app/ringframe_test.go`).
 - `waiting.json` and `settled_through`: Go tests (`internal/app/hubnotice_test.go`) check that a waiting entry holds back none after it.

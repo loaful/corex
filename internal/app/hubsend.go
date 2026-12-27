@@ -49,7 +49,9 @@ type HubSendRequest struct {
 	DryRun  bool
 }
 
-// HubSendResult is what was kept and sent.
+// HubSendResult is what was kept and sent. The answer to a message to a desk
+// goes to no Epic: Epic, Lead, and Thread are "", and it went to Desk, or to
+// the agent To, or, with neither, to the user's desktop.
 type HubSendResult struct {
 	Hub       string      `json:"hub"`
 	Seq       int64       `json:"seq,omitempty"`
@@ -58,6 +60,9 @@ type HubSendResult struct {
 	MsgID     string      `json:"msg_id,omitempty"`
 	Thread    string      `json:"thread"`
 	InReplyTo int64       `json:"in_reply_to,omitempty"`
+	Desk      *DeskSeat   `json:"desk,omitempty"`
+	To        core.Handle `json:"to,omitempty"`
+	Shown     bool        `json:"shown,omitempty"`
 	Control   string      `json:"control,omitempty"`
 	Replayed  bool        `json:"replayed,omitempty"`
 	DryRun    bool        `json:"dry_run,omitempty"`
@@ -73,7 +78,8 @@ func (e Env) SendToLead(ctx context.Context, getenv func(string) string, r HubSe
 	return e.SendToLeadFor(ctx, op, r)
 }
 
-// SendToLeadFor keeps the message of the Operator op in the Hub's inbox and mails it to the lead of its Epic, which must be an Epic linked to
+// SendToLeadFor keeps the message of the Operator op in the Hub's inbox and mails it to the lead of its Epic (an answer to a message to a desk
+// goes to its sender instead, answerMessage), which must be an Epic linked to
 // the Hub in the Operator's scope, with a live lead. A retry under the same
 // OpID finds the entry it kept, and mails it again only when the lead's
 // mailbox holds no relay of it. Once mailed, it has ended the Epic's standing
@@ -101,6 +107,9 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 		}
 		if !ok {
 			return res, fault.New(fault.NotFound, "the inbox of the Hub %s has no entry %d", scope.hubDir, r.ReplyTo).With("kind", "inbox_entry")
+		}
+		if got.Kind == store.InboxMessage {
+			return e.answerMessage(ctx, op, scope.hubDir, got, r)
 		}
 		if got.Epic == "" {
 			return res, refusal(fault.FailedPrecondition, "no_epic", "entry %d is %s, an event of a program of the user's, not of an Epic: no lead can be answered", r.ReplyTo, got.Subject)
