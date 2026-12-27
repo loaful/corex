@@ -20,6 +20,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/loaful/corex/internal/amq/amqtest"
 )
 
 // agentScript is a scripted agent: of the harness its second argument names,
@@ -121,11 +123,17 @@ var (
 )
 
 func TestMain(m *testing.M) {
+	reaped, err := amqtest.ReapWakers()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 	code := m.Run()
 	if adapterBin != "" {
 		_ = os.Remove(adapterBin)
 	}
 	_ = os.RemoveAll(fenceRoot)
+	reaped()
 	os.Exit(code)
 }
 
