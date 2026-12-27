@@ -108,7 +108,8 @@ func (e Env) noteHandBackRefInHub(ctx context.Context, session string, hub core.
 // block held for core.StuckFor sets), the Epic's lead departing other
 // than by retirement or close, lead flares (lead_flag_*), guard refusals,
 // repeated forced stops (stop_thrash, advisory), the lead's fresh stall,
-// turn error, and turn limit, and the session watcher giving up.
+// turn error, and turn limit, the session watcher giving up, and an Epic
+// that stands still (standstill.go).
 const (
 	attentionWaiting     = "waiting_on_the_human"
 	attentionLeadLeft    = "lead_departed"
@@ -120,6 +121,7 @@ const (
 	attentionLeadFlagPfx = "lead_flag_"
 	// attentionWatcherStopped: the session watcher gave up (watchGiveUp).
 	attentionWatcherStopped = "watcher_stopped"
+	attentionStandsStill    = "epic_stands_still"
 )
 
 // attentionDedupeKey builds the canonical Hub inbox dedupe key for an

@@ -1845,7 +1845,7 @@ GrantDrop(a) ==
 \* =========================================================================
 \* KeepAttention models every new Hub attention write that is fenced
 \* (corex epic attention, guard_denied, lead_stalled, watcher_stopped,
-\* lead_turn_error, lead_turn_limit, stop_thrash): it takes
+\* epic_stands_still, lead_turn_error, lead_turn_limit, stop_thrash): it takes
 \* LockEpicLifecycle, checks refuseClosed (~closingFence /\ lcState # "closed"),
 \* appends one attention row, and releases LockEpicLifecycle in one step.
 \* Lifecycle, grant, hand-back, and slot variables stutter. Covers neither

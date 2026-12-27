@@ -110,6 +110,9 @@ type Env struct {
 	// Ancestors is the calling process and its ancestors, nearest first; nil
 	// reads them from the OS.
 	Ancestors func() ([]proc, error)
+	// Children is the processes pid started that still run; nil reads them
+	// from the OS.
+	Children func(pid int) ([]child, error)
 	// FenceDir is the consult fence registry (consult_registry.go); ""
 	// is the fixed per-user directory, which no environment variable moves.
 	FenceDir string

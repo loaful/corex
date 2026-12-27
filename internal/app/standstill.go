@@ -1,0 +1,344 @@
+package app
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/detect"
+	"github.com/loaful/corex/internal/store"
+)
+
+// An Epic stands still when none of its agents works, one owes another an
+// answer, and nothing has moved for StandsStillAfter. Nothing inside it would
+// end that: the agent that waits is at its prompt, and the one that owes has
+// stopped. The session watcher keeps it once in the Epic's Hub inbox, which
+// rings the Epic's owner; no agent of the Epic is prodded, started, or ended.
+// An Epic that waits for its owner (a hand-back, a question, a proposal, a
+// flare), for the user at a prompt, or for a job that still runs does not
+// stand still.
+
+// StandsStillAfter is how long nothing may move before the owner hears it, a
+// duration. It is set at build time only (a test binary links its own with
+// -ldflags -X), as FenceRoot is.
+var StandsStillAfter = "30m"
+
+var standsStillAfter = func() time.Duration {
+	d, err := time.ParseDuration(StandsStillAfter)
+	if err != nil {
+		panic(err)
+	}
+	return d
+}()
+
+// harnessSettles is how long after its own start a harness may still start
+// helpers that live as long as it does, such as its MCP servers (seen up to
+// 34 s). A child started later is a command the agent runs.
+const harnessSettles = time.Minute
+
+// standstillDebts is how many debts a standstill's row names.
+const standstillDebts = 5
+
+// debt is an answer one agent of an Epic owes another that waits for it.
+type debt struct {
+	ViewObligation
+	by, to agent
+}
+
+// watchStandstill keeps epic_stands_still in the Hub inbox of session key once
+// per standstill, and rings it. v is the session's view as of this look, and
+// term the look's glance. A failure is logged, never counted against the
+// watcher; the next look tries again.
+func (e Env) watchStandstill(ctx context.Context, key core.SessionKey, v SessionView, term Terminal, tracker *attentionRingTracker) {
+	rec, since, body, err := e.standstill(ctx, key, v, term)
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "whether %s stands still: %v\n", key.SessionID, err)
+		return
+	}
+	if body == "" {
+		return
+	}
+	kept, added, err := e.keepFencedAttentionInHub(ctx, rec, attentionStandsStill, since.UTC().Format(time.RFC3339Nano), body)
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "keep %s of %s in the Hub's inbox: %v\n", attentionStandsStill, key.SessionID, err)
+		return
+	}
+	if kept != nil && added {
+		e.ringTracked(ctx, *kept, tracker)
+	}
+}
+
+// standstill is what to tell the owner of session key, "" when the Epic does
+// not stand still or its owner has heard of it since something last moved;
+// since is that moment, and rec the agent that has owed the longest. What
+// costs least is asked first, as this runs at every look.
+func (e Env) standstill(ctx context.Context, key core.SessionKey, v SessionView, term Terminal) (rec agent, since time.Time, body string, err error) {
+	none := func(err error) (agent, time.Time, string, error) { return agent{}, time.Time{}, "", err }
+	members, err := e.sessionMembers(key)
+	if err != nil {
+		return none(err)
+	}
+	debts := debtsAmong(members, v.Obligations)
+	if len(debts) == 0 {
+		return none(nil)
+	}
+	moved := e.lastRecordedMove(members, debts)
+	if e.Now().Sub(moved) < standsStillAfter {
+		return none(nil)
+	}
+	if _, stopped, err := e.Store.EpicStop(key.SessionID); err != nil || stopped {
+		return none(err)
+	}
+	hub, err := e.epicHub(key.SessionID)
+	if err != nil || hub == "" {
+		return none(err)
+	}
+	said, told, waits, err := e.heardInHub(hub, key.SessionID, debts)
+	if err != nil || waits {
+		return none(err)
+	}
+	if moved = later(moved, said); told.After(moved) {
+		return none(nil)
+	}
+	tails := map[core.Handle]core.Tail{}
+	for _, r := range members {
+		if !r.Live() {
+			continue
+		}
+		tail, at, idle, err := e.atRest(ctx, r, term)
+		if err != nil {
+			return none(fmt.Errorf("%s: %w", r.Handle, err))
+		}
+		if !idle {
+			return none(nil)
+		}
+		tails[r.Handle], moved = tail, later(moved, at)
+	}
+	if e.Now().Sub(moved) < standsStillAfter {
+		return none(nil)
+	}
+	return debts[0].by, moved, e.standstillBody(ctx, key, moved, debts, tails), nil
+}
+
+// debtsAmong is the open obligations between members, the oldest first: owed
+// to one that runs, by one that runs or left without having been retired as
+// finished.
+func debtsAmong(members []agent, open []ViewObligation) []debt {
+	byHandle := map[string]agent{}
+	for _, r := range members {
+		byHandle[string(r.Handle)] = r
+	}
+	var out []debt
+	for _, o := range open {
+		by, okBy := byHandle[o.OwedBy]
+		to, okTo := byHandle[o.OwedTo]
+		if !okBy || !okTo || o.OwedBy == o.OwedTo || !to.Live() || by.departReason() == store.DepartRetired {
+			continue
+		}
+		out = append(out, debt{o, by, to})
+	}
+	slices.SortStableFunc(out, func(a, b debt) int { return a.OpenedAt.Compare(b.OpenedAt) })
+	return out
+}
+
+// lastRecordedMove is the newest thing corex's own records say happened among
+// members: a request, an adoption or a departure, or a turn's start or end.
+func (e Env) lastRecordedMove(members []agent, debts []debt) time.Time {
+	var at time.Time
+	for _, d := range debts {
+		at = later(at, d.OpenedAt)
+	}
+	for _, r := range members {
+		if left := r.departedAt(); left != nil {
+			at = later(at, *left)
+			continue
+		}
+		at = later(at, r.adoptedAt())
+		if turn := e.readTurn(r); turn != nil {
+			at = later(at, turn.At)
+		}
+	}
+	return at
+}
+
+func later(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
+}
+
+// heardInHub is what hub's inbox says of session: when the Epic was last
+// written to from there, when its owner last heard that it stands still, and
+// whether it waits for its owner. A flare of the lead is such a wait until a
+// request made after it shows that the work went on.
+func (e Env) heardInHub(hub core.HubKey, session string, debts []debt) (said, told time.Time, waits bool, err error) {
+	entries, _, err := e.Store.QueryHubInbox(hub.Dir(), store.HubInboxQuery{Epic: session})
+	if err != nil {
+		return said, told, false, err
+	}
+	pending, err := e.amendmentsOf(hub.Dir(), session, false)
+	if err != nil {
+		return said, told, false, err
+	}
+	asked := debts[len(debts)-1].OpenedAt
+	waits = len(pending) > 0 || len(openQuestions(entries, session)) > 0
+	last := latestExternalInputSeq(entries, session)
+	for _, x := range entries {
+		switch {
+		case x.Seq == last:
+			said = x.At
+		case x.Kind == store.InboxHandBack:
+			waits = waits || x.Seq > last
+		case x.Kind != store.InboxAttention:
+		case x.Subject == attentionStandsStill:
+			told = later(told, x.At)
+		case strings.HasPrefix(x.Subject, attentionLeadFlagPfx):
+			waits = waits || x.Seq > last && x.At.After(asked)
+		}
+	}
+	return said, told, waits, nil
+}
+
+// atRest reports whether the live agent r does nothing and waits for nobody
+// at its pane, with the tail of its transcript and when that last grew.
+func (e Env) atRest(ctx context.Context, r agent, term Terminal) (tail core.Tail, at time.Time, idle bool, err error) {
+	snap, err := e.assessActivity(ctx, activityRequest{Terminal: term, Agent: &r, Block: r.BlockID, Policy: LazyScreen})
+	if err != nil {
+		return tail, at, false, err
+	}
+	prompt := false
+	switch snap.Activity.(type) {
+	case core.AtPrompt:
+		prompt = true
+	case core.Unknown:
+		// A turn nothing was heard of for long, or no word at all: the
+		// transcript says whether a call of it still runs.
+	default:
+		return tail, at, false, nil
+	}
+	if snap.Verdict.BackgroundWork {
+		return tail, at, false, nil
+	}
+	tail, ok, err := e.agentTail(ctx, r)
+	if err != nil {
+		return tail, at, false, err
+	}
+	if !prompt && (len(tail.Pending) > 0 || !ok && snap.External.State == core.StateWorking) {
+		return tail, at, false, nil
+	}
+	if n := len(tail.Rows); n > 0 && !tail.Rows[n-1].At.IsZero() {
+		at = tail.Rows[n-1].At
+	} else {
+		at = tail.LastAt // Antigravity's rows carry no time
+	}
+	if !detect.TuningFor(string(r.Kind)).TellsBackgroundWork {
+		if runs, err := e.runsJob(r); err != nil || runs {
+			return tail, at, false, err
+		}
+	}
+	return tail, at, true, nil
+}
+
+// runsJob reports whether a command r started still runs, for a harness whose
+// status does not say so: a child of its process that came after the
+// harness's own (harnessSettles) and is not named after the harness.
+func (e Env) runsJob(r agent) (bool, error) {
+	if r.lease == nil || r.Server != "" && !localServer(r.Server) {
+		return false, nil
+	}
+	read := e.Children
+	if read == nil {
+		read = childrenOf
+	}
+	children, err := read(r.lease.Incarnation.PID)
+	return slices.ContainsFunc(children, func(c child) bool {
+		// A helper of its own may start as late as the first turn.
+		return c.After > harnessSettles && !strings.HasPrefix(c.Name, string(r.Kind))
+	}), err
+}
+
+// child is a process another one started and that still runs, After the
+// other's own start.
+type child struct {
+	Name  string
+	After time.Duration
+}
+
+func childrenOf(pid int) ([]child, error) {
+	procs, err := processChildrenOf(pid)
+	if err != nil || len(procs) == 0 {
+		return nil, err
+	}
+	began, err := processStartedAt(pid)
+	if err != nil {
+		return nil, err
+	}
+	var out []child
+	for _, p := range procs {
+		// One that ended since the listing is no child any more.
+		if at, err := processStartedAt(p.PID); err == nil {
+			out = append(out, child{p.Name, at.Sub(began)})
+		}
+	}
+	return out, nil
+}
+
+func (e Env) standstillBody(ctx context.Context, key core.SessionKey, moved time.Time, debts []debt, tails map[core.Handle]core.Tail) string {
+	stamp := func(t time.Time) string { return t.UTC().Format(time.RFC3339) }
+	var b strings.Builder
+	fmt.Fprintf(&b, "Epic %s stands still: none of its agents works, and nothing has moved since %s.\n", key.SessionID, stamp(moved))
+	for i, d := range debts {
+		if i == standstillDebts {
+			fmt.Fprintf(&b, "- and %d more\n", len(debts)-i)
+			break
+		}
+		fmt.Fprintf(&b, "- %s (%s) has owed %s (%s) an answer since %s: %s %s %s. %s\n", d.by.Handle, d.by.Role, d.to.Handle, d.to.Role,
+			stamp(d.OpenedAt), d.Kind, d.Ref, strconv.Quote(oneLine(d.Subject, 120)), e.howItEnded(ctx, d.by, tails))
+	}
+	fmt.Fprintf(&b, "No agent was told. `corex epic show %s --fields members,obligations` shows it; `corex hub send %s` writes to its lead.", key.SessionID, key.SessionID)
+	return b.String()
+}
+
+// howItEnded says how the last turn of r ended, as far as r's own record
+// says: its transcript's last row, or what its stop hook reported.
+func (e Env) howItEnded(ctx context.Context, r agent, tails map[core.Handle]core.Tail) string {
+	tail, ok := tails[r.Handle]
+	if !ok {
+		tail, _, _ = e.agentTail(ctx, r)
+	}
+	stamp := func(t time.Time) string { return t.UTC().Format(time.RFC3339) }
+	ended := func(how string, at time.Time, detail string) string {
+		s := strings.TrimSpace("Its last turn ended " + how)
+		if !at.IsZero() {
+			s += " at " + stamp(at)
+		}
+		if detail != "" {
+			s += "; harness detail (untrusted, quoted): " + strconv.Quote(oneLine(detail, 300))
+		}
+		return s + "."
+	}
+	var out string
+	if n := len(tail.Rows); n > 0 && tail.Rows[n-1].Kind == "error" {
+		out = ended("in an error", tail.Rows[n-1].At, tail.Rows[n-1].Text)
+	} else if te, ok, err := e.Store.TurnError(r.Handle); err == nil && ok && te.By == turnKey(r) {
+		out = ended("in an error", te.At, te.Detail)
+	} else if tl, ok, err := e.Store.TurnLimit(r.Handle); err == nil && ok && tl.By == turnKey(r) {
+		out = ended("at a limit of its harness", tl.At, tl.Detail)
+	}
+	if left := r.departedAt(); left != nil {
+		return strings.TrimSpace(fmt.Sprintf("It left at %s (%s). %s", stamp(*left), cmp.Or(r.departReason(), "no reason recorded"), out))
+	}
+	if out != "" {
+		return out
+	}
+	if turn := e.readTurn(r); turn != nil && turn.Phase == core.TurnIdle {
+		return ended("", turn.At, "")
+	}
+	return "Its record does not say how its last turn ended."
+}

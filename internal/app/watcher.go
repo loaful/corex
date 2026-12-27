@@ -423,7 +423,8 @@ func (e Env) superviseWatched(ctx context.Context, key core.SessionKey, keepers 
 // watchdog for its live lead (among keepers), rebuilds the session's view
 // when it moved (refreshMovedView), keeps each wait on the user in the
 // Epic's Hub inbox (watchAttention), forwards the lead's turn errors and turn
-// limits, and rings this Epic's un-rung new attention rows.
+// limits, tells the Epic's owner once that it stands still (watchStandstill),
+// and rings this Epic's un-rung new attention rows.
 func (e Env) watchOnce(ctx context.Context, key core.SessionKey, keepers []agent) error {
 	return e.watchOnceWithTracker(ctx, key, keepers, newAttentionRingTracker())
 }
@@ -480,8 +481,10 @@ func (e Env) watchOnceWithTracker(ctx context.Context, key core.SessionKey, keep
 	// Like the watchdog's, a failed rebuild is logged, never counted against
 	// the watcher. A look out of time leaves it to the next one: the pulse
 	// still differs then.
+	var view SessionView
 	if ctx.Err() == nil {
-		if err := e.refreshMovedView(ctx, key); err != nil {
+		var err error
+		if view, err = e.refreshMovedView(ctx, key); err != nil {
 			fmt.Fprintf(Diagnostics, "rebuild the view of %s: %v\n", key.SessionID, err)
 		}
 	}
@@ -490,6 +493,9 @@ func (e Env) watchOnceWithTracker(ctx context.Context, key core.SessionKey, keep
 	// Failures in the new lead-turn and catch-up paths are isolated from
 	// watchGiveUp and from the existing member-wait path above.
 	e.watchLeadTurnAttention(ctx, key, tracker)
+	if cut == nil && ctx.Err() == nil {
+		e.watchStandstill(ctx, key, view, screens, tracker)
+	}
 	e.catchUpHubRings(ctx, key, tracker)
 	phases.end("attention")
 	return errors.Join(tabErr, attErr)
@@ -504,22 +510,23 @@ func (e Env) collectUnsettled(ctx context.Context, s Session, programs glanceTer
 
 // refreshMovedView rebuilds session key's view.json (refreshView, keeping
 // the lead's narrative and progress) when the session's pulse moved since
-// the view was written; a quiet session costs no amq read.
-func (e Env) refreshMovedView(ctx context.Context, key core.SessionKey) error {
+// the view was written, and returns it; a quiet session costs no amq read.
+func (e Env) refreshMovedView(ctx context.Context, key core.SessionKey) (SessionView, error) {
 	pulse, err := e.sessionPulse(key)
 	if err != nil {
-		return err
+		return SessionView{}, err
 	}
 	if b, ok, err := e.Store.ReadView(key.SessionID); err != nil {
-		return err
+		return SessionView{}, err
 	} else if ok {
 		var prev SessionView
 		if json.Unmarshal(b, &prev) == nil && prev.AsOf.Pulse == pulse.Digest() {
-			return nil
+			prev.ageTo(e.Now())
+			return prev, nil
 		}
 	}
-	_, err = e.refreshView(ctx, key, RefreshRequest{})
-	return err
+	r, err := e.refreshView(ctx, key, RefreshRequest{})
+	return r.SessionView, err
 }
 
 // watchAttention keeps in the Epic's Hub inbox, once per wait, each live

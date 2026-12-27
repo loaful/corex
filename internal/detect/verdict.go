@@ -189,6 +189,9 @@ type Tuning struct {
 	// MaxQuiet is how long a ledger-backed turn may stay quiet before the
 	// verdict degrades to unknown; 0 never.
 	MaxQuiet time.Duration
+	// TellsBackgroundWork: the status says so while commands of a turn that is
+	// over still run (Verdict.BackgroundWork).
+	TellsBackgroundWork bool
 }
 
 // ErrNoProfile: the harness has no profile; nothing may be authorized.

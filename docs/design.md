@@ -975,8 +975,9 @@ gateway.
   `__internal watch <server> <session>` (`watcher.go`) whose every look
   (`watchOnce`) reconciles the session, runs the watchdog for the lead,
   rebuilds the view when the session's pulse moved (`refreshMovedView`; see
-  Epic view, section 8), and keeps each wait on the user in the Hub's inbox
-  (`watchAttention`). It looks every 5 s. One `flock` per session keeps it
+  Epic view, section 8), keeps each wait on the user in the Hub's inbox
+  (`watchAttention`), and tells the Epic's owner when the Epic stands still
+  (`watchStandstill`, below). It looks every 5 s. One `flock` per session keeps it
   single; the lead's adoption, `agent join`, the end of its turn (`Stop`,
   Pi's settle), and `epic revive` start it when missing. It exits once the
   lead has left, or after 12 failed looks in a row, since without a
@@ -992,6 +993,36 @@ gateway.
   after another tell it once and an outage after a good look is told anew
   (the marker is read under the lock as the watcher gives up, so the next
   watcher's first good look belongs to the next outage). It costs one process and only sessions with a lead pay it.
+- **An Epic that stands still** (`standstill.go`). An agent that owes an
+  answer can stop without giving it: its turn ended in an error, it left, or
+  it answered one of two requests. The one that asked then waits at its
+  prompt, and nothing inside the Epic ends that. The watcher keeps
+  `epic_stands_still` in the Hub's inbox, which rings the owner, when an
+  obligation is open between two of the Epic's members, none of them works,
+  and nothing has moved for 30 minutes (`StandsStillAfter`, set at build time
+  only). The row says who owes what to whom and since when, and how the last
+  turn of the agent that owes ended when its own record says so: the error
+  its transcript ends in, its stop hook's error or limit, or its departure.
+  No agent is written to, started, or ended for it: this is a glance for the
+  owner, who decides.
+  - A move is a request, an adoption or departure, a turn's start or end
+    (`turn/`), a new transcript row, or the owner's word to the Epic. One row
+    is kept per standstill: none while the newest one is younger than the last
+    move.
+  - An agent works while it is in a turn, while its status names commands left
+    running, or while a call in a quiet turn has no result. The status of
+    Codex, Pi, and Antigravity names no such commands, so a child their
+    process started more than a minute after itself counts as one; MCP servers
+    start with the harness, and a helper named after the harness is its own.
+    One restarted later counts as a command too, and the Epic is then not told
+    of. A turn that nothing was heard of for `max_quiet` and that has no
+    call open does not count as work.
+  - An Epic that waits does not stand still: for the user at a prompt
+    (`AwaitingUser`), or for its owner after a hand-back, a question, a
+    proposed amendment, or a flare newer than every open request, until the
+    owner next writes to it. Neither does a stopped, closed, or Hub-less one.
+  - What costs least is asked first (the view just rebuilt, the turn ledger,
+    the inbox), so an Epic that moves costs no transcript read and no amq call.
 - Permission and question dialogs are not events here: the user's notification
   hooks already report them, and a lead must not answer a peer's
   permission dialog.
@@ -1536,8 +1567,9 @@ content hash).
 - Frames: `snapshot` gains `panel`; on each local tick (1 s) a changed
   panel is told as `upsert` with `entity: "panel"`, `key` the session id,
   `value` the whole projection, and `changed` its top-level fields that
-  differ. The view's `as_of` cursor and its obligations' `age_seconds`,
-  which move with every view rebuild, are left out of the comparison,
+  differ. The view's `as_of` cursor, which moves with every view rebuild,
+  and its obligations' `age_seconds`, which move every second, are left out of
+  the comparison,
   so a quiet session sends only heartbeats. `stream events` never carries a
   panel.
 
@@ -2860,8 +2892,9 @@ one store's id with another's entries.
   row, and at most 8 are kept between two such inputs), the Operator's stop
   of the Epic (subject `epic_stopped`, below), and the session lead's fresh stall, turn error, and
   turn limit (`lead_stalled`, `lead_turn_error`, `lead_turn_limit`, kept under
-  `LockEpicLifecycle` + `refuseClosed`), and the session watcher giving up
-  (`watcher_stopped`, the same way). The `dedupe_key` names the event, the
+  `LockEpicLifecycle` + `refuseClosed`), the session watcher giving up
+  (`watcher_stopped`, the same way), and an Epic that stands still
+  (`epic_stands_still`, the same way; section 4). The `dedupe_key` names the event, the
   Epic, the agent, and the occurrence, so each occurrence is kept once
   (`keepAttentionInHub` / `keepAttentionInHubFor` /
   `keepFencedAttentionInHub`). The session watcher rings its own active

@@ -117,14 +117,17 @@ type ViewMember struct {
 
 // ViewObligation is an open request, question, or todo; Ref is its opener.
 type ViewObligation struct {
-	Ref        string `json:"ref"`
-	Thread     string `json:"thread"`
-	Kind       string `json:"kind"`
-	Subject    string `json:"subject"`
-	OwedBy     string `json:"owed_by"`
-	OwedTo     string `json:"owed_to"`
-	State      string `json:"state"`
-	AgeSeconds int64  `json:"age_seconds"`
+	Ref     string `json:"ref"`
+	Thread  string `json:"thread"`
+	Kind    string `json:"kind"`
+	Subject string `json:"subject"`
+	OwedBy  string `json:"owed_by"`
+	OwedTo  string `json:"owed_to"`
+	State   string `json:"state"`
+	// OpenedAt is when the opener was sent, and AgeSeconds how long ago that
+	// was when the view was read (SessionView.ageTo).
+	OpenedAt   time.Time `json:"opened_at,omitzero"`
+	AgeSeconds int64     `json:"age_seconds"`
 	// Provenance is "corex" when corex recorded where the opener
 	// was sent from, "unverified" when it did not (sent with amq directly).
 	Provenance string `json:"provenance"`
@@ -170,6 +173,20 @@ type ViewLimits struct {
 	ExcerptChars            int   `json:"excerpt_chars"`
 	ObligationsOmitted      int   `json:"obligations_omitted"`
 	ObligationMaxAgeSeconds int64 `json:"obligation_max_age_seconds,omitempty"`
+}
+
+// ageTo gives each open obligation of v its age at now: a stored view is as
+// old as the session's last move, so a quiet session would show the age its
+// obligations had then. One stored before OpenedAt was says when it was opened
+// by its age at that time.
+func (v *SessionView) ageTo(now time.Time) {
+	for i := range v.Obligations {
+		o := &v.Obligations[i]
+		if o.OpenedAt.IsZero() {
+			o.OpenedAt = v.AsOf.At.Add(-time.Duration(o.AgeSeconds) * time.Second)
+		}
+		o.AgeSeconds = max(0, int64(now.Sub(o.OpenedAt)/time.Second))
+	}
 }
 
 // ErrNoView is a read of a session the adapter has no record of as an Epic.
@@ -273,7 +290,8 @@ func (e Env) ReadSessionView(ctx context.Context, loc Location, session string) 
 
 // withStored is view b with session id's stored hand-back, so a hand-back
 // is read whole the moment it is recorded, with the Epic's lifecycle, marks
-// (epicMarks), and grant as recorded, and with each member that departed since shown so.
+// (epicMarks), and grant as recorded, with each member that departed since shown so,
+// and with each obligation's age now.
 // Nothing is written.
 func (e Env) withStored(id string, b json.RawMessage) (json.RawMessage, error) {
 	hb, hasHB, err := e.Store.HandBack(id)
@@ -304,6 +322,7 @@ func (e Env) withStored(id string, b json.RawMessage) (json.RawMessage, error) {
 			v.Members[i].Live, v.Members[i].DepartedAt, v.Members[i].DepartReason, v.Members[i].Attention = false, r.departedAt(), r.departReason(), nil
 		}
 	}
+	v.ageTo(e.now())
 	if v.OpenedBy, v.Stopped, err = e.epicMarks(id); err != nil {
 		return nil, err
 	}
@@ -591,7 +610,7 @@ func (e Env) buildView(ctx context.Context, key core.SessionKey) (SessionView, e
 		return v, err
 	}
 	for _, ob := range open.Obligations {
-		o := ViewObligation{Ref: ob.Opener.ID, Thread: ob.Thread, Kind: ob.Opener.Kind, Subject: ob.Opener.Subject, OwedBy: ob.OwedBy.Handle, OwedTo: ob.OwedTo.Handle, State: ob.State, AgeSeconds: ob.AgeSeconds, Provenance: "corex"}
+		o := ViewObligation{Ref: ob.Opener.ID, Thread: ob.Thread, Kind: ob.Opener.Kind, Subject: ob.Opener.Subject, OwedBy: ob.OwedBy.Handle, OwedTo: ob.OwedTo.Handle, State: ob.State, OpenedAt: ob.Opener.Created, AgeSeconds: ob.AgeSeconds, Provenance: "corex"}
 		p, ok, err := e.Store.ProvenanceOf(ob.Opener.ID, "", "", nil)
 		switch {
 		case err != nil:

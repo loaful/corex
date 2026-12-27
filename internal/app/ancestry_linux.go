@@ -31,6 +31,26 @@ func processAncestorsOf(pid int) ([]proc, error) {
 	return procs, nil
 }
 
+// processChildrenOf is the processes whose parent is pid.
+func processChildrenOf(pid int) ([]proc, error) {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return nil, err
+	}
+	var out []proc
+	for _, en := range entries {
+		child, err := strconv.Atoi(en.Name())
+		if err != nil {
+			continue
+		}
+		// One that ended since the listing is no child any more.
+		if st, err := readProcStat(child); err == nil && st.PPID == pid {
+			out = append(out, proc{PID: child, Name: st.Name})
+		}
+	}
+	return out, nil
+}
+
 func readProcArgs(pid int) []string {
 	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
 	if err != nil || len(b) == 0 {
