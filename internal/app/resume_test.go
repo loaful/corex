@@ -101,7 +101,7 @@ func TestNewSessionInAPaneGetsANewHandle(t *testing.T) {
 func TestSessionSwitchInOneProcessFollowsTheSession(t *testing.T) {
 	term := &fakeTerm{}
 	e := realAmqEnv(t, term)
-	elsewhere := adoptIn(t, e, "block:b", "s2", 4242)
+	elsewhere := adoptIn(t, e, "block:b", "s2", exitedPID)
 	depart(t, e, "block:b", "s2")
 	before := adoptIn(t, e, block, "s1", 0)
 	after := adoptIn(t, e, block, "s2", 0)

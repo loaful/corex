@@ -52,7 +52,7 @@ func TestRuntimeChecks(t *testing.T) {
 		{"healthy", fakeProbes(nil, nil, nil, "0.272.0", nil), "ok", "ok", ""},
 		{"at min amq", fakeProbes(nil, nil, nil, amq.MinVersion, nil), "ok", "ok", ""},
 		{"at tested amq", fakeProbes(nil, nil, nil, amq.TestedVersion, nil), "ok", "ok", ""},
-		{"newer than tested amq", fakeProbes(nil, nil, nil, "0.281.0", nil), "ok", "warn", "COREX_REAL=1 go test ./..."},
+		{"newer than tested amq", fakeProbes(nil, nil, nil, "0.303.0", nil), "ok", "warn", "COREX_REAL=1 go test ./..."},
 		{"no rex", fakeProbes(fmt.Errorf("%w: gone", rex.ErrNoBinary), nil, nil, "0.272.0", nil), "fail", "ok", "COREX_REX"},
 		{"rex down", fakeProbes(nil, fmt.Errorf("%w: refused", rex.ErrUnreachable), nil, "0.272.0", nil), "warn", "ok", "Rex terminal"},
 		{"no amq", fakeProbes(nil, nil, fmt.Errorf("%w on PATH", amq.ErrNoBinary), "", nil), "ok", "fail", "COREX_AMQ"},
@@ -352,7 +352,7 @@ func TestBoundedReturnsAnAnswerThatCame(t *testing.T) {
 // stays ok through both amqCheck and `corex install status`.
 func TestAmqPreflightWarnsWhenNewerThanTestedVersion(t *testing.T) {
 	ctx := context.Background()
-	for _, newer := range []string{"0.280.1", "0.281.0", "1.0.0"} {
+	for _, newer := range []string{"0.302.1", "0.303.0", "1.0.0"} {
 		c := amqCheck(ctx, fakeProbes(nil, nil, nil, newer, nil))
 		if c.Status != "warn" {
 			t.Fatalf("amq %s: status=%q, want warn (%+v)", newer, c.Status, c)
@@ -376,7 +376,7 @@ func TestAmqPreflightWarnsWhenNewerThanTestedVersion(t *testing.T) {
 		wantStatus string
 	}{
 		{"tested", amq.TestedVersion, "ok"},
-		{"newer", "0.281.0", "warn"},
+		{"newer", "0.303.0", "warn"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			letProbesAnswer(t)

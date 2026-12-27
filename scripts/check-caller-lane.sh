@@ -347,7 +347,8 @@ dir=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/corex-caller-lane.XXXXXX")" && pwd -P)
 trap 'rm -rf "$dir"' EXIT
 mkdir -p "$dir/home" "$dir/hub" "$dir/fence" "$dir/base" "$dir/bin" "$dir/stand-in"
 
-git -C "$root" cat-file -e "$base^{commit}" 2>/dev/null || {
+# A shallow clone, as CI's is, lacks it.
+git -C "$root" cat-file -e "$base^{commit}" 2>/dev/null || git -C "$root" fetch -q --depth=1 origin "$base" || {
 	echo "FAIL: commit $base, whose approvals this checks, is not in this clone: git fetch --unshallow"
 	exit 1
 }
@@ -448,7 +449,7 @@ agent() {
 {"handle":"$1","kind":"${1%-*}","role":"$2","delegated":$4,"cwd":"$dir/hub","fence":{"server":"$server","session_id":"$3"}}
 EOF
 	cat >"$dir/state/leases/$1.json" <<EOF
-{"handle":"$1","server":"$server","session_id":"$3","window_id":"window:$1","block_id":"block:$1","incarnation":{"pid":999999},"acquired_at":"$at","epoch":1}
+{"handle":"$1","server":"$server","session_id":"$3","window_id":"window:$1","block_id":"block:$1","incarnation":{"pid":1073741808},"acquired_at":"$at","epoch":1}
 EOF
 }
 agent claude-01 personal "$home" false

@@ -345,7 +345,10 @@ placeholder name and so follows its agent too. A pane beside the
 caller (`agent summon --split`, `rex split`) is the user's explicit choice. A tab
 the ledger does not know is a follower only while it shows Rex's placeholder,
 `Window ` and eight lowercase hex digits (`Window 4c6fe88d`); it is recorded
-`auto` when first seen so. A follower is renamed to its agent's pane label
+`auto` when first seen so, before it is renamed: a rename that a busy Rex
+carries out and answers too late then leaves a follower, not a named tab
+nobody knows. For the same reason a rename that failed is read back
+(`tabShows`). A follower is renamed to its agent's pane label
 while exactly one live agent is in it, beside any number of blocks without
 one (a preview, a shell). A follower of several agents that still shows the
 pane label it was last given drops to that label's task
@@ -475,6 +478,17 @@ and `amq.Ensure`). When the old lease was released first, by its holder's
 restart), the release retired the waker, and the adoption starts a new one
 that rings for the mail kept unread (executed in
 `internal/e2e/restart_test.go`).
+
+Processes of two versions share these files: a session watcher outlives an
+upgrade and goes on recording the moves and departures of its agents. A write
+therefore gives back what its read did not know: the identity, its fence and
+last placement, the lease, and the session's records that change (the policy,
+the lifecycle, the hand-back, a stop, the pending revives, the links) carry
+the members of a later version (`Unknown`, `internal/store/unknown.go`), and a
+rebuilt view keeps the lead's narrative and progress as they were written. No
+command shows them. A new process's lease and a new report start without them. A place, an incarnation, a session
+key, and a desk are compared whole and carry none, so a new fact goes beside
+such a value, not into it.
 
 The binding is the lease: `(server, block_id, incarnation)`, with the
 server's instance id. A different process in the same block is a different
@@ -964,8 +978,9 @@ gateway.
   `__internal watch <server> <session>` (`watcher.go`) whose every look
   (`watchOnce`) reconciles the session, runs the watchdog for the lead,
   rebuilds the view when the session's pulse moved (`refreshMovedView`; see
-  Epic view, section 8), and keeps each wait on the user in the Hub's inbox
-  (`watchAttention`). It looks every 5 s. One `flock` per session keeps it
+  Epic view, section 8), keeps each wait on the user in the Hub's inbox
+  (`watchAttention`), and tells the Epic's owner when the Epic stands still
+  (`watchStandstill`, below). It looks every 5 s. One `flock` per session keeps it
   single; the lead's adoption, `agent join`, the end of its turn (`Stop`,
   Pi's settle), and `epic revive` start it when missing. It exits once the
   lead has left, or after 12 failed looks in a row, since without a
@@ -981,6 +996,36 @@ gateway.
   after another tell it once and an outage after a good look is told anew
   (the marker is read under the lock as the watcher gives up, so the next
   watcher's first good look belongs to the next outage). It costs one process and only sessions with a lead pay it.
+- **An Epic that stands still** (`standstill.go`). An agent that owes an
+  answer can stop without giving it: its turn ended in an error, it left, or
+  it answered one of two requests. The one that asked then waits at its
+  prompt, and nothing inside the Epic ends that. The watcher keeps
+  `epic_stands_still` in the Hub's inbox, which rings the owner, when an
+  obligation is open between two of the Epic's members, none of them works,
+  and nothing has moved for 30 minutes (`StandsStillAfter`, set at build time
+  only). The row says who owes what to whom and since when, and how the last
+  turn of the agent that owes ended when its own record says so: the error
+  its transcript ends in, its stop hook's error or limit, or its departure.
+  No agent is written to, started, or ended for it: this is a glance for the
+  owner, who decides.
+  - A move is a request, an adoption or departure, a turn's start or end
+    (`turn/`), a new transcript row, or the owner's word to the Epic. One row
+    is kept per standstill: none while the newest one is younger than the last
+    move.
+  - An agent works while it is in a turn, while its status names commands left
+    running, or while a call in a quiet turn has no result. The status of
+    Codex, Pi, and Antigravity names no such commands, so a child their
+    process started more than a minute after itself counts as one; MCP servers
+    start with the harness, and a helper named after the harness is its own.
+    One restarted later counts as a command too, and the Epic is then not told
+    of. A turn that nothing was heard of for `max_quiet` and that has no
+    call open does not count as work.
+  - An Epic that waits does not stand still: for the user at a prompt
+    (`AwaitingUser`), or for its owner after a hand-back, a question, a
+    proposed amendment, or a flare newer than every open request, until the
+    owner next writes to it. Neither does a stopped, closed, or Hub-less one.
+  - What costs least is asked first (the view just rebuilt, the turn ledger,
+    the inbox), so an Epic that moves costs no transcript read and no amq call.
 - Permission and question dialogs are not events here: the user's notification
   hooks already report them, and a lead must not answer a peer's
   permission dialog.
@@ -1525,8 +1570,9 @@ content hash).
 - Frames: `snapshot` gains `panel`; on each local tick (1 s) a changed
   panel is told as `upsert` with `entity: "panel"`, `key` the session id,
   `value` the whole projection, and `changed` its top-level fields that
-  differ. The view's `as_of` cursor and its obligations' `age_seconds`,
-  which move with every view rebuild, are left out of the comparison,
+  differ. The view's `as_of` cursor, which moves with every view rebuild,
+  and its obligations' `age_seconds`, which move every second, are left out of
+  the comparison,
   so a quiet session sends only heartbeats. `stream events` never carries a
   panel.
 
@@ -1937,7 +1983,7 @@ what remains has an owner:
 
 | State | Lease | Marked by | Finished by |
 |---|---|---|---|
-| Adopting | held | `lease.adopting` | the next hook; for any agent of a watched session, also its watcher's next look (it brings the waker up); `Adopted()` is false |
+| Adopting, by a new process in the block of its own live lease too | held | `lease.adopting` | the next hook; for any agent of a watched session, also its watcher's next look (it brings the waker up); `Adopted()` is false |
 | Adopted | held | | |
 | Departing | released | `last_placement.unfinished` | the next collection |
 | Departed | released | | |
@@ -2073,7 +2119,14 @@ longer than the hook's 4.5 s to start one, and the agent was then told neither
 its handle nor its mail, and `agent await` and `epic open` reported
 `not_adopted`, until its next prompt (reproduced end to end under load). One
 that ends after the adoption is found as any dead waker is: at the agent's next
-`Stop`, by a collect, or by a `mail send` to it.
+`Stop`, by a collect, by a `mail send` to it, or by its session's watcher. An
+agent at rest ends no turn, so each look of the watcher ends with the waker of
+one such agent, the one looked at longest ago, and no agent's more than once a
+minute (`watchRestEvery`). One at a look, for a waker takes a while to start and
+the same look runs the watchdog. An agent that leaves while its waker still starts
+finds none to retire, for a starting waker holds no lock; the next collection of
+its record sees the lock (`amq.HoldsWakeLock`, one file) and retires the waker
+(`retireLateWaker`).
 
 A turn that ran out of time does not say that a waker failed. The 1.5 s is how
 long the agent's own hook may be kept waiting for the handle's lock, so a
@@ -2849,8 +2902,9 @@ one store's id with another's entries.
   row, and at most 8 are kept between two such inputs), the Operator's stop
   of the Epic (subject `epic_stopped`, below), and the session lead's fresh stall, turn error, and
   turn limit (`lead_stalled`, `lead_turn_error`, `lead_turn_limit`, kept under
-  `LockEpicLifecycle` + `refuseClosed`), and the session watcher giving up
-  (`watcher_stopped`, the same way). The `dedupe_key` names the event, the
+  `LockEpicLifecycle` + `refuseClosed`), the session watcher giving up
+  (`watcher_stopped`, the same way), and an Epic that stands still
+  (`epic_stands_still`, the same way; section 4). The `dedupe_key` names the event, the
   Epic, the agent, and the occurrence, so each occurrence is kept once
   (`keepAttentionInHub` / `keepAttentionInHubFor` /
   `keepFencedAttentionInHub`). The session watcher rings its own active
@@ -3283,7 +3337,11 @@ Ownership is git-slot's lease alone. `releaseSlot` runs `git-slot park
 records the outcome: `released` (git-slot's `data.released`, exit 7
 included), `ended` (`lease_mismatch` or `not_found`: the slot is no longer
 this occupancy, so nothing of a successor's is touched), `kept` (any other
-refusal that changed nothing, e.g. `dirty`, `unpushed_commits`), or
+refusal that changed nothing, e.g. `dirty`, `unpushed_commits`, or
+`slot_broken`, whose problems git-slot names in its details and the record
+and the refused close repeat, each with its command: a branch made with `git
+switch -c <name> origin/main` tracks the default branch, which git-slot does
+not take, until it is pushed with `-u`), or
 `uncertain` (no envelope, a refusal that says it changed something, or
 `internal`, `cancelled`, `git_failed`, `precondition_failed`,
 `rollback_incomplete`). An open that fails after the slot is held releases

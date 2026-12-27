@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -48,6 +49,8 @@ type SessionPolicy struct {
 	Delegated  bool        `json:"delegated"`
 	CreatedBy  core.Handle `json:"created_by,omitempty"`
 	CreatedAt  time.Time   `json:"created_at"`
+	// Unknown is what a later corex wrote here (unknown.go).
+	Unknown jsontext.Value `json:",embed"`
 }
 
 // UnmarshalJSON decodes a policy, reading the delegated bit of one written
@@ -57,7 +60,10 @@ func (p *SessionPolicy) UnmarshalJSON(b []byte) error {
 	if err := json.Unmarshal(b, (*plain)(p)); err != nil {
 		return err
 	}
-	return DecodeDelegated(b, &p.Delegated)
+	if err := DecodeDelegated(b, &p.Delegated); err != nil {
+		return err
+	}
+	return dropUnknown(&p.Unknown, legacyDelegatedKey)
 }
 
 // Hub reports whether p is a Hub session's policy.

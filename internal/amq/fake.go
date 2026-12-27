@@ -491,6 +491,10 @@ func (f *Fake) Ring(root, handle string, on bool) {
 	}
 }
 
+func (f *Fake) HoldsWakeLock(root, handle string) (bool, error) {
+	return f.Waker(root, handle).Status != "missing", nil
+}
+
 func (f *Fake) RetireHandle(ctx context.Context, root, handle string) (bool, error) {
 	if err := f.fail("wake check", root, handle); err != nil {
 		return false, err

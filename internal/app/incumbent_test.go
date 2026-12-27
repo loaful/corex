@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -376,7 +377,7 @@ func TestDuplicateOfABackgroundJobReadsNoneOfItsMail(t *testing.T) {
 	if len(ledger.IDs) != 0 {
 		t.Errorf("the duplicate's hooks marked the job's mail announced: %v", ledger.IDs)
 	}
-	if after := leaseOf(t, w.e, job.Handle); after != before {
+	if after := leaseOf(t, w.e, job.Handle); !reflect.DeepEqual(after, before) {
 		t.Errorf("the job's lease changed: %+v -> %+v", before, after)
 	}
 }

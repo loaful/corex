@@ -43,12 +43,12 @@ is erased only when the box holds exactly that doorbell. See
 
 ## Install
 
-Requirements: Rex (macOS), `amq` >= 0.202.0 on `PATH` (tested through 0.280.0; needs
+Requirements: Rex (macOS), `amq` >= 0.202.0 on `PATH` (tested through 0.302.0; needs
 `amq init --add`, `amq send --labels`, `amq send --notify`, `amq wake check --json-schema 2`, and
 `retire --if-generation`; an older amq is named as too old with the command to upgrade it,
-and an amq newer than 0.280.0 emits a preflight warning in `install status`),
-Go to build, and Claude Code (2.1.318), Codex (0.166.0), Antigravity CLI
-(1.5.1), or Pi (1.4.0) — the versions tested.
+and an amq newer than 0.302.0 emits a preflight warning in `install status`),
+Git (2.41 or later for `corex epic diff`), Go to build, and Claude Code (2.1.358),
+Codex (0.180.0), Antigravity CLI (1.6.4), or Pi (1.11.0) — the versions tested.
 
 ```bash
 brew install loaful/tap/corex    # macOS / Linux; pulls in amq
@@ -1190,7 +1190,8 @@ go test -timeout 30m ./internal/app -run TestX   # one test; COREX_REAL=1 runs i
 ```
 
 `make check` builds, checks the format, vets, runs the CLI contract
-(`scripts/verify-cli-contract.sh --profile tests/corex.env bin/corex`) and the
+(`scripts/verify-cli-contract.sh --profile tests/corex.env bin/corex`), the
+check of who may call corex (`scripts/check-caller-lane.sh`), and the
 `-short` tests under the race detector. The app tests run against `amq.Fake`,
 in several processes, and files are not flushed to the disk (the build tag
 `nosync`). A test that takes long says `testing.Short()`; its package keeps a

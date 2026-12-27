@@ -190,7 +190,7 @@ func TestCollectionTellsTheSessionOfACrash(t *testing.T) {
 
 	rec, _, _ := e.agentAt("block:b")
 	recSeed := seedOf(rec)
-	recSeed.AgentPID = 999999 // the process in block:b is gone; another runs in its place
+	recSeed.AgentPID = exitedPID // the process in block:b is gone; another runs in its place
 	if err := putSeed(e.Store, recSeed); err != nil {
 		t.Fatal(err)
 	}
@@ -233,7 +233,7 @@ func TestADepartureRecordsItsReason(t *testing.T) {
 	crashed, _ := startPi(t, e, "block:c", "s3")
 	rec := recordOf(t, e, crashed)
 	recSeed := seedOf(rec)
-	recSeed.AgentPID = 999999 // gone; another process runs in its place
+	recSeed.AgentPID = exitedPID // gone; another process runs in its place
 	if err := putSeed(e.Store, recSeed); err != nil {
 		t.Fatal(err)
 	}

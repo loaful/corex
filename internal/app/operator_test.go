@@ -42,7 +42,7 @@ func TestResolveOperatorAllowlist(t *testing.T) {
 		seed{Handle: "codex-04", Kind: core.Codex, BlockID: "block:summoned", SessionID: "session:plain2", AgentPID: 704, Parent: "codex-02", Depth: 1},
 		seed{Handle: "codex-05", Kind: core.Codex, BlockID: "block:launched", SessionID: "session:plain3", AgentPID: 705, Launched: true},
 		seed{Handle: "codex-06", Kind: core.Codex, BlockID: "block:unattended", SessionID: "session:plain4", AgentPID: 706, Delegated: true},
-		seed{Handle: "codex-07", Kind: core.Codex, BlockID: "block:crew", SessionID: "session:crew", AgentPID: 707},
+		seed{Handle: "codex-07", Kind: core.Codex, BlockID: "block:crew", SessionID: "session:crew", AgentPID: exitedPID},
 		seed{Handle: "codex-08", Kind: core.Codex, BlockID: "block:inepic", SessionID: "session:epic2", AgentPID: 708},
 		seed{Handle: "codex-09", Kind: core.Codex, BlockID: "block:inhub", SessionID: "session:hub", AgentPID: 709},
 		seed{Handle: "claude-10", Kind: core.Claude, Role: core.PersonalRole, Server: "tcp://remote:7000", BlockID: "block:remote", SessionID: "session:hub2", AgentPID: 710, AgentSessionID: "s-remote"},

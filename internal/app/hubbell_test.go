@@ -34,6 +34,7 @@ var bellTable = []bellRow{
 	{store.InboxAttention, "lead_turn_error", "", true, true},
 	{store.InboxAttention, "lead_turn_limit", "", true, true},
 	{store.InboxAttention, "watcher_stopped", "", true, true},
+	{store.InboxAttention, "epic_stands_still", "", true, true},
 	{store.InboxAttention, "stop_thrash", "", true, true},
 	{store.InboxAttention, "lead_question", "", true, true},
 	{store.InboxAttention, "guard_denied", "", false, true},

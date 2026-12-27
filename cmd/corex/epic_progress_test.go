@@ -179,7 +179,7 @@ func TestEpicRefreshCLILeadOnlyGuard(t *testing.T) {
 	home := os.Getenv("COREX_HOME")
 	s := store.Store{P: store.Paths{Home: home}}
 	for _, a := range []testAgent{
-		{Handle: "agy-02", Kind: core.Agy, Role: "implementer", Server: "unix:///t.sock", BlockID: "block:impl", SessionID: "session:e1", WindowID: "window:1", AgentPID: 999999},
+		{Handle: "agy-02", Kind: core.Agy, Role: "implementer", Server: "unix:///t.sock", BlockID: "block:impl", SessionID: "session:e1", WindowID: "window:1", AgentPID: exitedPID},
 		{Handle: "agy-01", Kind: core.Agy, Role: "implementer", Server: "unix:///t.sock", BlockID: "block:lead", SessionID: "session:e1", WindowID: "window:1", AgentPID: 999998},
 	} {
 		if err := putAgent(s, a); err != nil {

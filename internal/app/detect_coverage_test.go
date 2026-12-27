@@ -92,7 +92,7 @@ func TestEachCoverageFixtureDrivesItsConsumers(t *testing.T) {
 		vt, st, kind := f.screen(t), f.status(), core.Kind(f.Harness)
 		if f.Harness == "shell" {
 			e, term := agyEnv(t, core.Codex, st, vt)
-			term.fakeTerm.fgs = map[string]rex.Process{block: {PID: 4242, Name: "-fish"}}
+			term.fakeTerm.fgs = map[string]rex.Process{block: {PID: exitedPID, Name: "-fish"}}
 			rec := recordNamed(t, e, "codex")
 			why, _, err := e.freeShell(ctx, core.SessionKey{Server: rec.Server}, rec)
 			got := "free"

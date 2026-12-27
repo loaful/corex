@@ -384,7 +384,7 @@ CommitAdoption(a) ==
                        ELSE 0
                  again == ownH # NONE /\ leases[ownH].live /\ leases[ownH].block = blk
                  unfin == ownH # NONE /\ leases[ownH].live /\ leases[ownH].adopting
-                 adoptingFlag == ~again \/ unfin
+                 adoptingFlag == ~again \/ unfin \/ leases[ownH].proc # p
                  newSessions == IF identities[targetH].exists
                                 THEN identities[targetH].sessions \cup {conv}
                                 ELSE {conv}

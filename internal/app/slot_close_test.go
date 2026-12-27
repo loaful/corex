@@ -424,6 +424,27 @@ func TestACloseChecksItsWorktreeBeforeItEndsTheEpic(t *testing.T) {
 	}
 }
 
+// A slot git-slot calls broken is refused with what is wrong and the command
+// that settles it, not with a word about commits: git-slot's own message only
+// says to fix each problem.
+func TestACloseSaysWhatIsWrongWithABrokenSlot(t *testing.T) {
+	e, stub, session, _ := openedWithSlot(t)
+	stub.set(func(s *stubState) { s.Slots[0].State = "broken" })
+	_, _, err := closeWith(t, e, CloseRequest{Session: session, Asked: "close it", OpID: "op-close"})
+	f, ok := fault.As(err)
+	if !ok || !hasReason(err, "worktree_slot_broken") {
+		t.Fatalf("the close: %v", err)
+	}
+	for _, want := range []string{"tracks origin/main, the default branch", "git branch --unset-upstream "} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the refusal does not say %q: %v", want, err)
+		}
+	}
+	if strings.Contains(f.Hint, "commit and push") || !strings.Contains(f.Hint, "--force") {
+		t.Errorf("the hint: %s", f.Hint)
+	}
+}
+
 // The refusal counts what is in the worktree, as epic diff lists it, and so
 // does the preview of a forced close; a clean one previews its release.
 func TestACloseCountsWhatItsWorktreeHolds(t *testing.T) {

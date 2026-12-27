@@ -36,6 +36,9 @@ func (c CLI) RetireHandle(ctx context.Context, root, handle string) (bool, error
 	return RetireHandle(ctx, c.Bin, root, handle)
 }
 
+// HoldsWakeLock is the package function: it reads a file.
+func (c CLI) HoldsWakeLock(root, handle string) (bool, error) { return HoldsWakeLock(root, handle) }
+
 func (c CLI) ConfigureHolds(ctx context.Context, root, handle string, normal, low time.Duration) error {
 	return ConfigureHolds(ctx, c.Bin, root, handle, normal, low)
 }

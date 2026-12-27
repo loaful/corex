@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/loaful/corex/internal/amq/amqtest"
 	"github.com/loaful/corex/internal/app"
 	"github.com/loaful/corex/internal/out"
 )
@@ -61,11 +62,19 @@ func preserveGoCacheEnv() {
 // whatever the shell running `go test` holds: a test that forgets isolate
 // still cannot act on the live system. It fails the run when a test started
 // this binary as corex (selfstart_test.go).
+// exitedPID is a pid no system gives out: the agent that held it has exited.
+const exitedPID = 0x3ffffff0
+
 func TestMain(m *testing.M) {
 	if startedAsCorex(os.Args) {
 		os.Exit(recordSelfStart(os.Args))
 	}
 	preserveGoCacheEnv()
+	reaped, err := amqtest.ReapWakers()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 	root, err := os.MkdirTemp("", "rae-cmd-test")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -94,6 +103,7 @@ func TestMain(m *testing.M) {
 	os.Setenv("COREX_NO_DESKTOP", "1")
 	code := failOnSelfStarts(os.Stderr, m.Run(), starts)
 	os.RemoveAll(root)
+	reaped()
 	os.Exit(code)
 }
 

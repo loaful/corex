@@ -403,7 +403,7 @@ func TestOperatorGuard(t *testing.T) {
 		{Handle: "codex-05", Kind: core.Codex, BlockID: "block:norole"},
 		{Handle: "claude-06", Kind: core.Claude, Role: core.PersonalRole, BlockID: "block:personal", SessionID: "session:hub", AgentSessionID: "s-personal"},
 	} {
-		a.Server, a.WindowID, a.AgentPID = "unix:///t.sock", "window:1", 999999
+		a.Server, a.WindowID, a.AgentPID = "unix:///t.sock", "window:1", exitedPID
 		if a.SessionID == "" {
 			a.SessionID = epic
 		}
@@ -534,7 +534,7 @@ func TestApproverGuard(t *testing.T) {
 		{Handle: "claude-06", Kind: core.Claude, Role: core.PersonalRole, BlockID: "block:personal", SessionID: "session:hub"},
 		{Handle: "claude-07", Kind: core.Claude, Role: core.PersonalRole, BlockID: "block:personal-delegated", SessionID: "session:hub", Delegated: true},
 	} {
-		a.Server, a.WindowID, a.AgentPID = "unix:///t.sock", "window:1", 999999
+		a.Server, a.WindowID, a.AgentPID = "unix:///t.sock", "window:1", exitedPID
 		if a.SessionID == "" {
 			a.SessionID = epic
 		}

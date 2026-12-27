@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -63,6 +64,8 @@ type HandBackRef struct {
 	// (HandBack.GrantRevision); 0 and "" for an undeclared one.
 	GrantRevision int    `json:"grant_revision,omitempty"`
 	GrantSHA256   string `json:"grant_sha256,omitempty"`
+	// Unknown is what a later corex wrote here (unknown.go).
+	Unknown jsontext.Value `json:",embed"`
 }
 
 // DeclaredRevision is the grant revision the hand-back was made against:
@@ -118,6 +121,23 @@ type EpicLifecycle struct {
 	// historical opener metadata. Pre-upgrade tombstones lack this field and
 	// remain visible only through surviving links.
 	ClosedLinks []core.Link `json:"closed_links,omitempty"`
+	// Unknown is what a later corex wrote here (unknown.go).
+	Unknown jsontext.Value `json:",embed"`
+}
+
+// Shown is lc as a command shows it: without what this corex does not know,
+// which the record alone keeps.
+func (lc EpicLifecycle) Shown() *EpicLifecycle {
+	lc.Unknown = nil
+	lc.HandBacks = slices.Clone(lc.HandBacks)
+	for i := range lc.HandBacks {
+		lc.HandBacks[i].Unknown = nil
+	}
+	lc.ClosedLinks = slices.Clone(lc.ClosedLinks)
+	for i := range lc.ClosedLinks {
+		lc.ClosedLinks[i].Unknown = nil
+	}
+	return &lc
 }
 
 // Advance moves the lifecycle to state at, unless it is already as far or
@@ -150,7 +170,7 @@ func (l *EpicLifecycle) NoteHandBack(h HandBack) {
 		if prev.Digest != h.Digest {
 			panic(fmt.Sprintf("store: hand-back seq %d already has digest %s, not %s", h.Seq, prev.Digest, h.Digest))
 		}
-		ref.OpHash, ref.OpHashes = prev.OpHash, prev.OpHashes
+		ref.OpHash, ref.OpHashes, ref.Unknown = prev.OpHash, prev.OpHashes, prev.Unknown
 		l.HandBacks[i] = ref.withOp(h.OpHash)
 	} else {
 		l.HandBacks = append(l.HandBacks, ref)

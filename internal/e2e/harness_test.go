@@ -20,6 +20,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/loaful/corex/internal/amq/amqtest"
 )
 
 // agentScript is a scripted agent: of the harness its second argument names,
@@ -104,6 +106,10 @@ type world struct {
 	// first.
 	cwd string
 	srv *exec.Cmd // the Rex server this world runs; the only one it stops
+	// standsStillAfter: the world's adapter is a build of its own, whose Epics
+	// stand still after this long (app.StandsStillAfter); "" for the one every
+	// other world runs.
+	standsStillAfter string
 }
 
 // adapterBin is built once per test binary.
@@ -117,11 +123,17 @@ var (
 )
 
 func TestMain(m *testing.M) {
+	reaped, err := amqtest.ReapWakers()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 	code := m.Run()
 	if adapterBin != "" {
 		_ = os.Remove(adapterBin)
 	}
 	_ = os.RemoveAll(fenceRoot)
+	reaped()
 	os.Exit(code)
 }
 
@@ -143,7 +155,8 @@ func newRestartableWorld(t *testing.T) *world {
 	return newWorldWith(t, world{restore: true})
 }
 
-// newWorldWith is a world with the options (restore, desktop) of o.
+// newWorldWith is a world with the options (restore, desktop,
+// standsStillAfter) of o.
 func newWorldWith(t *testing.T, o world) *world {
 	t.Helper()
 	if testing.Short() {
@@ -172,16 +185,21 @@ func newWorldWith(t *testing.T, o world) *world {
 		// The worlds' agents and consults go to a fence root of their own,
 		// never the user's per-UID registries.
 		fenceRoot = filepath.Join(os.TempDir(), fmt.Sprintf("rae-fence-%d", os.Getpid()))
-		if out, err := exec.Command("go", "build", "-ldflags", "-X github.com/loaful/corex/internal/app.FenceRoot="+fenceRoot, "-o", adapterBin, "github.com/loaful/corex/cmd/corex").CombinedOutput(); err != nil {
-			adapterErr = fmt.Errorf("build adapter: %w\n%s", err, out)
-		}
+		adapterErr = buildAdapter(adapterBin, "")
 	})
 	if adapterErr != nil {
 		t.Fatal(adapterErr)
 	}
+	adapter := adapterBin
+	if o.standsStillAfter != "" {
+		adapter = filepath.Join(t.TempDir(), "corex")
+		if err := buildAdapter(adapter, " -X github.com/loaful/corex/internal/app.StandsStillAfter="+o.standsStillAfter); err != nil {
+			t.Fatal(err)
+		}
+	}
 	w := &world{
 		t: t, dir: dir, server: "unix://" + filepath.Join(dir, "s"),
-		rexBin: rexBin, amqBin: amqBin, adapter: adapterBin,
+		rexBin: rexBin, amqBin: amqBin, adapter: adapter,
 		home:    filepath.Join(t.TempDir(), "state"), // amq refuses an injector under /tmp
 		restore: o.restore, desktop: o.desktop, cwd: dir,
 	}
@@ -213,10 +231,10 @@ func newWorldWith(t *testing.T, o world) *world {
 		noDesktop = "COREX_NO_DESKTOP="
 	}
 	w.env = append(w.env, noDesktop, "HOME="+dir, "XDG_CONFIG_HOME="+filepath.Join(dir, ".config"), "REX_CONFIG="+config, "COREX_HOME="+w.home,
-		"COREX_AMQ="+amqBin, "COREX_REX="+rexBin, "ADAPTER="+adapterBin, "DIR="+dir, "AMQ_NO_UPDATE_CHECK=1")
+		"COREX_AMQ="+amqBin, "COREX_REX="+rexBin, "ADAPTER="+adapter, "DIR="+dir, "AMQ_NO_UPDATE_CHECK=1")
 	// A terminal starts from Rex's own environment, so the script carries its own.
 	preamble := "#!/bin/sh\n"
-	for _, kv := range []string{noDesktop, "HOME=" + dir, "COREX_HOME=" + w.home, "COREX_AMQ=" + amqBin, "COREX_REX=" + rexBin, "ADAPTER=" + adapterBin, "DIR=" + dir, "REX_SERVER=" + w.server} {
+	for _, kv := range []string{noDesktop, "HOME=" + dir, "COREX_HOME=" + w.home, "COREX_AMQ=" + amqBin, "COREX_REX=" + rexBin, "ADAPTER=" + adapter, "DIR=" + dir, "REX_SERVER=" + w.server} {
 		preamble += "export '" + kv + "'\n"
 	}
 	if w.desktop {
@@ -235,7 +253,7 @@ func newWorldWith(t *testing.T, o world) *world {
 	// The adapter is on the world's PATH as corex, as an installed one is,
 	// so a doorbell names the bare command and fits one row (core.Doorbell);
 	// the build's own path in the temporary directory would not.
-	if err := os.Symlink(adapterBin, filepath.Join(dir, "bin", "corex")); err != nil {
+	if err := os.Symlink(adapter, filepath.Join(dir, "bin", "corex")); err != nil {
 		t.Fatal(err)
 	}
 	if w.desktop {
@@ -254,6 +272,16 @@ func newWorldWith(t *testing.T, o world) *world {
 	})
 	w.startServer(w.restore)
 	return w
+}
+
+// buildAdapter builds the adapter at path with the tests' fence root and more
+// linker flags.
+func buildAdapter(path, flags string) error {
+	out, err := exec.Command("go", "build", "-ldflags", "-X github.com/loaful/corex/internal/app.FenceRoot="+fenceRoot+flags, "-o", path, "github.com/loaful/corex/cmd/corex").CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("build adapter: %w\n%s", err, out)
+	}
+	return nil
 }
 
 // desktopShown is what the world's desktop showed, each "<title> | <text>".

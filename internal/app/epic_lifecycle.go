@@ -791,14 +791,14 @@ func (e Env) finishClose(ctx context.Context, on Terminal, epic core.SessionKey,
 	// lifecycle.json was initially absent — so a crash between unlink and the
 	// final closed tombstone never loses the closer's archive across retries
 	// or racing unkeyed closes.
-	if op != nil && !slices.Equal(closedLinks, op.ClosedLinks) {
+	if op != nil && !slices.EqualFunc(closedLinks, op.ClosedLinks, core.Link.Equal) {
 		op.ClosedLinks = slices.Clone(closedLinks)
 		if err := e.Store.PutEpicOp(*op); err != nil {
 			return res, fmt.Errorf("record the close under --op-id %q: %w", op.OpID, err)
 		}
 	}
 	if hasLC {
-		if !slices.Equal(closedLinks, lcExisting.ClosedLinks) {
+		if !slices.EqualFunc(closedLinks, lcExisting.ClosedLinks, core.Link.Equal) {
 			lcExisting.ClosedLinks = slices.Clone(closedLinks)
 			if err := e.Store.PutEpicLifecycle(lcExisting); err != nil {
 				return res, fmt.Errorf("record the Epic's closed grants: %w", err)

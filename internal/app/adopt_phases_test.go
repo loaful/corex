@@ -110,14 +110,14 @@ func TestCommitRefusesATakeoverVerdictAboutAnOlderLease(t *testing.T) {
 	e := realAmqEnv(t, term)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	put(t, e, seed{Handle: "codex-01", Kind: core.Codex, BlockID: "block:old", SessionID: "session:s", AgentSessionID: "conv", AgentPID: 999999, AdoptedAt: time.Now()})
+	put(t, e, seed{Handle: "codex-01", Kind: core.Codex, BlockID: "block:old", SessionID: "session:s", AgentSessionID: "conv", AgentPID: exitedPID, AdoptedAt: time.Now()})
 	in := HookInput{SessionID: "conv"}
 	p, err := e.probeAdoption(ctx, Location{Block: block}, core.Codex, in)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if p.holder == nil || !p.holder.gone {
-		t.Fatalf("setup: the probe should find the incumbent (pid 999999) gone: %+v", p.holder)
+		t.Fatalf("setup: the probe should find the incumbent (an exited pid) gone: %+v", p.holder)
 	}
 	// The incumbent's lease is taken again by another process before Commit.
 	old, _, _ := e.agentOf("codex-01")
@@ -161,19 +161,107 @@ func TestReconcileWakerFollowsTheLease(t *testing.T) {
 
 // An idle lead or narrator runs no hook, and an adoption whose hook ran out
 // of time before its waker came up is finished only by the agent's next
-// hook: the session watcher brings back both wakers on each look. A worker
-// that finished its adoption keeps its own (its Stop hook supervises it).
+// hook: the session watcher brings back both wakers on each look. One of a
+// worker that finished its adoption, which its own Stop hook supervises, it
+// brings back once a minute: a worker at rest ends no turn.
 func TestTheSessionWatcherKeepsTheWakersNoHookWould(t *testing.T) {
 	e, _, key := watcherWorld(t)
 	add(t, e, seed{Handle: "codex-04", Kind: core.Codex, Role: "implementer", Server: fakeServer, SessionID: "session:s", BlockID: "block:u", AgentPID: os.Getpid(), AdoptedAt: e.Now(), Adopting: true})
 	keepers := []agent{recordOf(t, e, "codex-01"), recordOf(t, e, "codex-02")}
-	if err := e.watchOnce(context.Background(), key, keepers); err != nil {
+	tracker := newAttentionRingTracker()
+	look := func(worker bool) {
+		t.Helper()
+		if err := e.watchOnceWithTracker(context.Background(), key, keepers, tracker); err != nil {
+			t.Fatal(err)
+		}
+		for h, want := range map[string]bool{"codex-01": true, "codex-02": true, "codex-03": worker, "codex-04": true} {
+			if got := wakerLive(t, e, h); got != want {
+				t.Errorf("%s waker live=%v after the watcher's look, want %v", h, got, want)
+			}
+		}
+	}
+	look(true)
+	killWaker(t, e, "codex-01")
+	killWaker(t, e, "codex-03")
+	look(false)
+	now := e.Now()
+	e.Now = func() time.Time { return now.Add(watchRestEvery) }
+	look(true)
+}
+
+// A look brings back the waker of one agent at rest, after all else it does:
+// starting several would take the time its watchdog needs.
+func TestALookBringsBackOneWakerAtRest(t *testing.T) {
+	e, _, key, keepers := watchedSix(t)
+	tracker := newAttentionRingTracker()
+	for looks := range 6 {
+		if err := e.watchOnceWithTracker(context.Background(), key, keepers, tracker); err != nil {
+			t.Fatal(err)
+		}
+		live := 0
+		for _, h := range []string{"codex-02", "codex-03", "codex-04", "codex-05", "codex-06"} {
+			if wakerLive(t, e, h) {
+				live++
+			}
+		}
+		if want := min(looks+1, 5); live != want {
+			t.Fatalf("%d wakers at rest live after %d looks, want %d", live, looks+1, want)
+		}
+	}
+}
+
+// An agent that leaves while its waker still starts has none to retire, and
+// the waker comes up for nobody. The next collect stops it.
+func TestACollectStopsAWakerThatCameUpAfterItsAgentLeft(t *testing.T) {
+	e := realAmqEnv(t, &fakeTerm{state: "idle"})
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	a, err := e.Adopt(ctx, Location{Block: block}, core.Codex, HookInput{SessionID: "s1"})
+	if err != nil {
 		t.Fatal(err)
 	}
-	for h, want := range map[string]bool{"codex-01": true, "codex-02": true, "codex-03": false, "codex-04": true} {
-		if got := wakerLive(t, e, h); got != want {
-			t.Errorf("%s waker live=%v after the watcher's look, want %v", h, got, want)
-		}
+	rec := a.Agent
+	if err := e.park(ctx, rec, store.DepartSessionEnd); err != nil {
+		t.Fatal(err)
+	}
+	if left := recordOf(t, e, rec.Handle); left.Live() || left.departure().Unfinished || wakerLive(t, e, string(rec.Handle)) {
+		t.Fatalf("setup: the departure is not complete: %+v", left)
+	}
+	if _, _, err := e.AMQ.Ensure(ctx, e.waker(rec), e.Paths.Logs()); err != nil || !wakerLive(t, e, string(rec.Handle)) {
+		t.Fatalf("setup: the late waker did not come up: %v", err)
+	}
+	if _, err := e.collect(ctx, func(agent) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	if wakerLive(t, e, string(rec.Handle)) {
+		t.Error("the waker of an agent that left still runs after a collect")
+	}
+}
+
+// A new process that takes over the lease of one that ended in the same block
+// is not adopted before its waker follows, as any other is not: `agent await`
+// and the watcher read that.
+func TestANewProcessInItsBlockIsAdoptedOnlyOnceItsWakerFollows(t *testing.T) {
+	e := realAmqEnv(t, &fakeTerm{state: "idle"})
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	put(t, e, seed{Handle: "codex-01", Kind: core.Codex, BlockID: block, SessionID: "session:s", AgentSessionID: "conv", AgentPID: exitedPID, AdoptedAt: time.Now()})
+	in := HookInput{SessionID: "conv"}
+	p, err := e.probeAdoption(ctx, Location{Block: block}, core.Codex, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.commitAdoption(ctx, p, core.Codex, in); err != nil {
+		t.Fatal(err)
+	}
+	if now := recordOf(t, e, "codex-01"); now.Adopted() || now.pid() == exitedPID {
+		t.Fatalf("adopted=%v by pid %d with no waker yet", now.Adopted(), now.pid())
+	}
+	if _, err := e.Adopt(ctx, Location{Block: block}, core.Codex, in); err != nil {
+		t.Fatal(err)
+	}
+	if now := recordOf(t, e, "codex-01"); !now.Adopted() || !wakerLive(t, e, "codex-01") {
+		t.Fatalf("the finished adoption: adopted=%v, waker live=%v", now.Adopted(), wakerLive(t, e, "codex-01"))
 	}
 }
 

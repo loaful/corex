@@ -148,6 +148,7 @@ func runGitSlotStub(dir string, args []string) int {
 		if mode == "kill-before" {
 			_ = syscall.Kill(os.Getppid(), syscall.SIGKILL)
 			time.Sleep(time.Minute)
+			return 1 // acting now would put a slot back where the test has cleaned up
 		}
 		if mode == "timeout" {
 			d, err := time.ParseDuration(flag("--timeout"))
@@ -218,7 +219,9 @@ func runGitSlotStub(dir string, args []string) int {
 			return out(5, stubEnvelope(false, 5, false, nil, "lease_mismatch", args[1]+" no longer holds the occupancy of that lease", map[string]any{"state": s.State, "branch": s.Branch, "path": s.Path}))
 		}
 		if s.State == "broken" {
-			return out(5, stubEnvelope(false, 5, false, nil, "slot_broken", args[1]+" is broken", nil))
+			return out(5, stubEnvelope(false, 5, false, nil, "slot_broken", args[1]+" is broken; fix each problem, then park again", map[string]any{"branch": s.Branch,
+				"problems": []map[string]any{{"code": "upstream_default", "member": ".", "message": "branch " + s.Branch + " tracks origin/main, the default branch",
+					"next_action": "git branch --unset-upstream " + s.Branch}}}))
 		}
 		mode, dry := st.Park, slices.Contains(args, "--dry-run")
 		if dry {

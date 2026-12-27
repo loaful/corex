@@ -112,6 +112,42 @@ func TestFollowerTabOfASummonedPeerTakesItsPaneLabel(t *testing.T) {
 	}
 }
 
+// A busy Rex renames a tab and answers too late. The tab goes on following
+// its agent: the label is the adapter's, not a name the user gave.
+func TestFollowerTabFollowsOnAfterARenameWhoseAnswerWasLost(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		// lost says at which step the answers are lost.
+		adopt, task bool
+	}{{"at the adoption", true, false}, {"at a task", false, true}} {
+		t.Run(c.name, func(t *testing.T) {
+			e, term := tabWorld(t, placeholder, "block:a")
+			ctx := context.Background()
+			lose := func(on bool) {
+				term.mu.Lock()
+				defer term.mu.Unlock()
+				term.renameTabErr = nil
+				if on {
+					term.renameTabErr = context.DeadlineExceeded
+				}
+			}
+			lose(c.adopt)
+			h, _ := startPi(t, e, "block:a", "s1")
+			lose(c.task)
+			if _, err := e.SetTask(ctx, Location{Block: "block:a"}, "fix login"); err != nil {
+				t.Fatal(err)
+			}
+			lose(false)
+			if _, err := e.SetTask(ctx, Location{Block: "block:a"}, "fix logout"); err != nil {
+				t.Fatal(err)
+			}
+			if got, want := tabOf(term, "window:1"), string(h)+" | fix logout"; got != want {
+				t.Errorf("the tab shows %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 // A follower tab someone renamed keeps that name: the ledger turns it
 // manual, and neither a task nor a new adoption renames it again.
 func TestFollowerTabRenamedByTheUserBecomesManual(t *testing.T) {

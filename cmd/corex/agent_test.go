@@ -56,7 +56,7 @@ func runInPane(t *testing.T, s store.Store, block string) {
 		t.Fatal(err)
 	}
 	for _, l := range leases {
-		pid := 999999 // no process
+		pid := exitedPID
 		if block != "" && l.BlockID == block {
 			pid = os.Getpid()
 		}

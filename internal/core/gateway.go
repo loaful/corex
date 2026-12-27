@@ -1,6 +1,8 @@
 package core
 
 import (
+	"encoding/json/jsontext"
+	"reflect"
 	"slices"
 	"time"
 )
@@ -84,7 +86,12 @@ type Link struct {
 	// OwnedAt is when the owner took the Epic over; zero for the one that
 	// made the link.
 	OwnedAt time.Time `json:"owned_at,omitzero"`
+	// Unknown is what a later corex wrote here (internal/store/unknown.go).
+	Unknown jsontext.Value `json:",embed"`
 }
+
+// Equal reports whether l and o are the same record, whole.
+func (l Link) Equal(o Link) bool { return reflect.DeepEqual(l, o) }
 
 // SameGrant reports whether l and o grant the same channel: the same Epic
 // to the same Hub, or, for links without a Hub, to the same session.

@@ -465,7 +465,7 @@ func commands() []*cli.Command {
 				num("max-patch-bytes", "65536", 1, app.DiffPatchMaxBytes, "cap the patch; a longer one is cut and listed in truncated")},
 			Tier: cli.TierRead, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardOperator,
 			Result:     "{session_id, worktrees: [{acquisition, state, repo, path, branch, head, base, dirty: [{code, path, from}], unpushed: [{sha, subject}], stat: {files, insertions, deletions, text}, patch, truncated, status: {dirty, unpushed, clean, error}, error}]}; read-only: no fetch, no lock, no hook; unpushed is what no remote-tracking ref reaches as of the last fetch; not_found when the Epic has no worktree slot left in scope",
-			Guardrails: []string{"reads only the Epic worktree slots not yet released that epic list shows this caller", "lists are cut at 200 entries and the patch at --max-patch-bytes, each named in truncated"},
+			Guardrails: []string{"needs git 2.41 or later", "reads only the Epic worktree slots not yet released that epic list shows this caller", "lists are cut at 200 entries and the patch at --max-patch-bytes, each named in truncated"},
 			Examples:   []string{"corex epic diff session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --text", "corex epic diff session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --patch --max-patch-bytes 200000"},
 			Run:        epicDiff,
 		},

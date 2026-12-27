@@ -249,7 +249,7 @@ func unmoved(now, read agent) bool {
 	if read.Live() {
 		return samePlacement(now, read)
 	}
-	return !now.Live() && now.Place == read.Place && now.Fence == read.Fence &&
+	return !now.Live() && now.Place == read.Place && now.Fence.Equal(read.Fence) &&
 		now.LastPlacement != nil && read.LastPlacement != nil && now.LastPlacement.Epoch == read.LastPlacement.Epoch
 }
 

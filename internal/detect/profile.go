@@ -267,6 +267,7 @@ func parseProfile(b []byte) (*profile, error) {
 		p.tuning.MaxQuiet = d
 	}
 	if h.BackgroundWorkMsg != "" {
+		p.tuning.TellsBackgroundWork = true
 		if !h.OSCWorkingIsTurn {
 			return nil, errors.New("[harness] background_work_msg needs osc_working_is_turn")
 		}

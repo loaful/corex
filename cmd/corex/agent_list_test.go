@@ -939,7 +939,7 @@ func TestAgentCollectDecoupledFromCallerSessionLease(t *testing.T) {
 		if err != nil || !ok {
 			t.Fatalf("after identity: ok=%v err=%v", ok, err)
 		}
-		if afterID.Fence != beforeID.Fence {
+		if !afterID.Fence.Equal(beforeID.Fence) {
 			t.Fatalf("other server's fence changed from %+v to %+v", beforeID.Fence, afterID.Fence)
 		}
 	})

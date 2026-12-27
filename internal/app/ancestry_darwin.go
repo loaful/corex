@@ -31,6 +31,21 @@ func processAncestorsOf(pid int) ([]proc, error) {
 	return procs, nil
 }
 
+// processChildrenOf is the processes whose parent is pid.
+func processChildrenOf(pid int) ([]proc, error) {
+	all, err := unix.SysctlKinfoProcSlice("kern.proc.all")
+	if err != nil {
+		return nil, err
+	}
+	var out []proc
+	for _, k := range all {
+		if int(k.Eproc.Ppid) == pid {
+			out = append(out, proc{PID: int(k.Proc.P_pid), Name: unix.ByteSliceToString(k.Proc.P_comm[:])})
+		}
+	}
+	return out, nil
+}
+
 func readProcArgs(pid int) []string {
 	b, err := unix.SysctlRaw("kern.procargs2", pid)
 	if err != nil || len(b) == 0 {

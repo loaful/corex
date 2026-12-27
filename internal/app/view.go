@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"slices"
@@ -116,14 +117,17 @@ type ViewMember struct {
 
 // ViewObligation is an open request, question, or todo; Ref is its opener.
 type ViewObligation struct {
-	Ref        string `json:"ref"`
-	Thread     string `json:"thread"`
-	Kind       string `json:"kind"`
-	Subject    string `json:"subject"`
-	OwedBy     string `json:"owed_by"`
-	OwedTo     string `json:"owed_to"`
-	State      string `json:"state"`
-	AgeSeconds int64  `json:"age_seconds"`
+	Ref     string `json:"ref"`
+	Thread  string `json:"thread"`
+	Kind    string `json:"kind"`
+	Subject string `json:"subject"`
+	OwedBy  string `json:"owed_by"`
+	OwedTo  string `json:"owed_to"`
+	State   string `json:"state"`
+	// OpenedAt is when the opener was sent, and AgeSeconds how long ago that
+	// was when the view was read (SessionView.ageTo).
+	OpenedAt   time.Time `json:"opened_at,omitzero"`
+	AgeSeconds int64     `json:"age_seconds"`
 	// Provenance is "corex" when corex recorded where the opener
 	// was sent from, "unverified" when it did not (sent with amq directly).
 	Provenance string `json:"provenance"`
@@ -169,6 +173,20 @@ type ViewLimits struct {
 	ExcerptChars            int   `json:"excerpt_chars"`
 	ObligationsOmitted      int   `json:"obligations_omitted"`
 	ObligationMaxAgeSeconds int64 `json:"obligation_max_age_seconds,omitempty"`
+}
+
+// ageTo gives each open obligation of v its age at now: a stored view is as
+// old as the session's last move, so a quiet session would show the age its
+// obligations had then. One stored before OpenedAt was says when it was opened
+// by its age at that time.
+func (v *SessionView) ageTo(now time.Time) {
+	for i := range v.Obligations {
+		o := &v.Obligations[i]
+		if o.OpenedAt.IsZero() {
+			o.OpenedAt = v.AsOf.At.Add(-time.Duration(o.AgeSeconds) * time.Second)
+		}
+		o.AgeSeconds = max(0, int64(now.Sub(o.OpenedAt)/time.Second))
+	}
 }
 
 // ErrNoView is a read of a session the adapter has no record of as an Epic.
@@ -272,7 +290,8 @@ func (e Env) ReadSessionView(ctx context.Context, loc Location, session string) 
 
 // withStored is view b with session id's stored hand-back, so a hand-back
 // is read whole the moment it is recorded, with the Epic's lifecycle, marks
-// (epicMarks), and grant as recorded, and with each member that departed since shown so.
+// (epicMarks), and grant as recorded, with each member that departed since shown so,
+// and with each obligation's age now.
 // Nothing is written.
 func (e Env) withStored(id string, b json.RawMessage) (json.RawMessage, error) {
 	hb, hasHB, err := e.Store.HandBack(id)
@@ -303,20 +322,32 @@ func (e Env) withStored(id string, b json.RawMessage) (json.RawMessage, error) {
 			v.Members[i].Live, v.Members[i].DepartedAt, v.Members[i].DepartReason, v.Members[i].Attention = false, r.departedAt(), r.departReason(), nil
 		}
 	}
+	v.ageTo(e.now())
 	if v.OpenedBy, v.Stopped, err = e.epicMarks(id); err != nil {
 		return nil, err
 	}
 	if hasHB {
+		hb.Unknown = nil
 		v.HandBack = &hb
 	}
 	if hasLC {
-		v.Lifecycle = &lc
+		v.Lifecycle = lc.Shown()
 	}
 	if hasGrant {
 		v.GoalPath, v.GrantPath, v.GrantRevision = g.Goal, g.Grant, g.Revision
 	}
 	out, err := json.Marshal(v)
 	return append(out, '\n'), err
+}
+
+// storedView is view.json as a rebuild writes it over the one before: what
+// the lead recorded and the rebuild keeps stays byte for byte, and so does
+// what a later corex wrote (internal/store/unknown.go).
+type storedView struct {
+	SessionView
+	Narrative json.RawMessage `json:"narrative,omitempty"`
+	Progress  json.RawMessage `json:"progress,omitempty"`
+	Unknown   jsontext.Value  `json:",embed"`
 }
 
 // RefreshRequest is what `epic refresh` asks to update in the lead's view.
@@ -376,30 +407,40 @@ func (e Env) refreshView(ctx context.Context, key core.SessionKey, req RefreshRe
 		defer unlock()
 	}
 	var prev SessionView
+	var out storedView
 	if b, ok, err := e.Store.ReadView(key.SessionID); err == nil && ok {
-		_ = json.Unmarshal(b, &prev)
+		if json.Unmarshal(b, &prev) == nil {
+			_ = json.Unmarshal(b, &out)
+		}
 	}
 	if req.Summary != "" {
 		v.Narrative = &ViewNarrative{Text: req.Summary, At: v.AsOf.At}
+		if out.Narrative, err = json.Marshal(v.Narrative); err != nil {
+			return RefreshResult{}, err
+		}
 	} else {
 		v.Narrative = prev.Narrative
 	}
 	switch {
 	case req.ClearProgress:
-		v.Progress = nil
+		v.Progress, out.Progress = nil, nil
 	case req.Progress != nil:
 		p, _, err := store.DeriveProgress(*req.Progress, prev.Progress, v.AsOf.At)
 		if err != nil {
 			return RefreshResult{}, fault.New(fault.InvalidInput, "invalid progress: %v", err)
 		}
 		v.Progress = &p
+		if out.Progress, err = json.Marshal(p); err != nil {
+			return RefreshResult{}, err
+		}
 	default:
 		v.Progress = prev.Progress
 	}
 	if req.DryRun {
 		return RefreshResult{SessionView: v, DryRun: true}, nil
 	}
-	if err := e.Store.PutView(key.SessionID, v); err != nil {
+	out.SessionView = v
+	if err := e.Store.PutView(key.SessionID, out); err != nil {
 		return RefreshResult{}, err
 	}
 	return RefreshResult{SessionView: v}, nil
@@ -539,6 +580,7 @@ func (e Env) buildView(ctx context.Context, key core.SessionKey) (SessionView, e
 	if hb, ok, err := e.Store.HandBack(key.SessionID); err != nil {
 		return v, err
 	} else if ok {
+		hb.Unknown = nil
 		v.HandBack = &hb
 		v.Sources = append(v.Sources, "hand-back.json")
 	}
@@ -570,7 +612,7 @@ func (e Env) buildView(ctx context.Context, key core.SessionKey) (SessionView, e
 		return v, err
 	}
 	for _, ob := range open.Obligations {
-		o := ViewObligation{Ref: ob.Opener.ID, Thread: ob.Thread, Kind: ob.Opener.Kind, Subject: ob.Opener.Subject, OwedBy: ob.OwedBy.Handle, OwedTo: ob.OwedTo.Handle, State: ob.State, AgeSeconds: ob.AgeSeconds, Provenance: "corex"}
+		o := ViewObligation{Ref: ob.Opener.ID, Thread: ob.Thread, Kind: ob.Opener.Kind, Subject: ob.Opener.Subject, OwedBy: ob.OwedBy.Handle, OwedTo: ob.OwedTo.Handle, State: ob.State, OpenedAt: ob.Opener.Created, AgeSeconds: ob.AgeSeconds, Provenance: "corex"}
 		p, ok, err := e.Store.ProvenanceOf(ob.Opener.ID, "", "", nil)
 		switch {
 		case err != nil:

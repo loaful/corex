@@ -443,7 +443,7 @@ func TestPendingReminderFailsClosedWhenSenderExitsOrGraceExpires(t *testing.T) {
 		senderPID int
 		age       time.Duration
 	}{
-		{name: "dead_pid", senderPID: 999999, age: time.Second},
+		{name: "dead_pid", senderPID: exitedPID, age: time.Second},
 		{name: "expired_grace", senderPID: os.Getpid(), age: pendingReminderGrace + time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

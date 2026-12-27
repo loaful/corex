@@ -73,6 +73,9 @@ type Queue interface {
 	WakeCheck(ctx context.Context, root, handle string) (amq.WakeState, error)
 	Ensure(ctx context.Context, w amq.Waker, logDir string) (amq.WakeState, amq.WakeDecision, error)
 	RetireHandle(ctx context.Context, root, handle string) (bool, error)
+	// HoldsWakeLock tells, at the cost of one file, whether RetireHandle has
+	// anything to look at.
+	HoldsWakeLock(root, handle string) (bool, error)
 	ConfigureHolds(ctx context.Context, root, handle string, normal, low time.Duration) error
 	Post(ctx context.Context, root, verb string, args ...string) (amq.Sent, []byte, error)
 	ThreadOpen(ctx context.Context, root, me string, handles []string) (amq.OpenObligations, error)
@@ -110,6 +113,9 @@ type Env struct {
 	// Ancestors is the calling process and its ancestors, nearest first; nil
 	// reads them from the OS.
 	Ancestors func() ([]proc, error)
+	// Children is the processes pid started that still run; nil reads them
+	// from the OS.
+	Children func(pid int) ([]child, error)
 	// FenceDir is the consult fence registry (consult_registry.go); ""
 	// is the fixed per-user directory, which no environment variable moves.
 	FenceDir string

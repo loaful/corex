@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -70,7 +71,7 @@ func TestOpenEpicRunsItsAgentsUnattended(t *testing.T) {
 			}
 			p, ok, err := e.Store.SessionPolicy("session:epic-1")
 			want := store.SessionPolicy{Kind: store.PolicyEpic, SessionID: "session:epic-1", Server: fakeServer, LeadRole: implementerRole, Delegated: true, CreatedBy: "claude-01", CreatedAt: now}
-			if err != nil || !ok || p != want {
+			if err != nil || !ok || !reflect.DeepEqual(p, want) {
 				t.Errorf("policy %+v ok=%v err=%v, want %+v", p, ok, err, want)
 			}
 			if me, _, _ := e.agentAt(loc.Block); me.Delegated {

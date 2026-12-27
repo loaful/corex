@@ -1,0 +1,359 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/loaful/corex/internal/amq"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/rex"
+	"github.com/loaful/corex/internal/store"
+)
+
+// codexIncomplete is how a Codex turn that ran out of output ends its rollout
+// (codex-cli 0.180.0): a finished task with an error and no last message.
+func codexIncomplete(at time.Time) string {
+	return fmt.Sprintf(`{"timestamp":%q,"type":"event_msg","payload":{"type":"task_complete","turn_id":"t-1","last_agent_message":null,"error":{"message":"Incomplete response returned, reason: max_output_tokens","codex_error_info":"other"}}}`, at.UTC().Format(time.RFC3339Nano))
+}
+
+func openCodexCall(at time.Time) string {
+	return fmt.Sprintf(`{"timestamp":%q,"type":"response_item","payload":{"type":"function_call","name":"shell","call_id":"c-1","arguments":"{}"}}`, at.UTC().Format(time.RFC3339Nano))
+}
+
+// stillWorld is attentionWorld in which the lead codex-01 asked the reviewer
+// codex-02 for a review, and whose agents ended their turns right after.
+type stillWorld struct {
+	Env
+	t     *testing.T
+	term  *fakeTerm
+	key   core.SessionKey
+	hub   string
+	clock time.Time
+	asked time.Time
+	ref   string
+}
+
+func newStillWorld(t *testing.T) *stillWorld {
+	e, key, hub := attentionWorld(t)
+	w := &stillWorld{Env: e, t: t, term: e.Rex.(*fakeTerm), key: key, hub: hub}
+	w.Env.TranscriptHome = t.TempDir()
+	// The owner's pane is in the Hub's session, not in the Epic's.
+	w.term.windows["block:p"] = "window:p"
+	w.term.sessions = map[string]string{"window:p": "session:p"}
+	w.Env.Notify = func(string, string) error { return nil }
+	w.Env.Children = func(int) ([]child, error) { return nil, nil }
+	if err := e.mailAs(context.Background(), "codex-01", "codex-02", "todo", "Review S1", "the range"); err != nil {
+		t.Fatal(err)
+	}
+	ids, err := amq.IDs(w.Paths.Root(), "codex-02", amq.BoxUnread)
+	if err != nil || len(ids) != 1 {
+		t.Fatalf("the reviewer's mail: %v (%v)", ids, err)
+	}
+	w.ref = ids[0]
+	h, err := amq.ReadHeader(w.Paths.Root(), "codex-02", amq.BoxUnread, w.ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.clock, w.asked = h.Created, h.Created
+	w.Env.Now = func() time.Time { return w.clock }
+	w.owes("codex-02", "codex-01")
+	for _, h := range []core.Handle{"codex-01", "codex-02", "codex-03"} {
+		w.turn(h, core.TurnIdle)
+	}
+	return w
+}
+
+// owes states for amq.Fake the obligation amq itself computes from the mail.
+func (w *stillWorld) owes(by, to string) {
+	if f, ok := unwrapQueue(w.AMQ).(*amq.Fake); ok {
+		f.OpenObligations = &amq.OpenObligations{Obligations: []amq.Obligation{{
+			Key: w.ref, Opener: amq.Opener{ID: w.ref, Kind: "todo", Subject: "Review S1", Created: w.asked},
+			OwedBy: amq.Party{Handle: by}, OwedTo: amq.Party{Handle: to}, State: "open",
+		}}}
+	}
+}
+
+// turn records that h's turn started or ended now.
+func (w *stillWorld) turn(h core.Handle, phase core.TurnPhase) {
+	w.t.Helper()
+	rec := recordOf(w.t, w.Env, h)
+	if err := w.Store.UpdateTurn(context.Background(), h, func(prev store.TurnRecord, _ bool) (store.TurnRecord, bool) {
+		return store.TurnRecord{Seq: prev.Seq + 1, Phase: phase, At: w.clock, Incarnation: rec.lease.Incarnation}, true
+	}); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+// rollout is h's transcript, last written now.
+func (w *stillWorld) rollout(h core.Handle, rows ...string) {
+	w.t.Helper()
+	rec := seedOf(recordOf(w.t, w.Env, h))
+	rec.AgentSessionID = "thread-1"
+	plant(w.t, w.Env, rec)
+	p := writeRollout(w.t, w.TranscriptHome, rows...)
+	if err := os.Chtimes(p, w.clock, w.clock); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+// heard is what the Epic's owner heard of standstills after a look of the
+// watcher, taken twice as the watcher looks again and again.
+func (w *stillWorld) heard() (bodies []string) {
+	w.t.Helper()
+	keepers := []agent{recordOf(w.t, w.Env, "codex-01")}
+	for range 2 {
+		if err := w.watchOnce(context.Background(), w.key, keepers); err != nil {
+			w.t.Fatal(err)
+		}
+	}
+	rows, _ := attentionRows(w.t, w.Env, w.hub)
+	for _, r := range rows {
+		if r.Subject == attentionStandsStill {
+			bodies = append(bodies, r.Body)
+			if !w.rings(r) {
+				w.t.Errorf("a standstill rings nobody: %+v", r)
+			}
+		}
+	}
+	return bodies
+}
+
+// An Epic whose reviewer stopped with an answer owed is told to its owner
+// once, with who owes what to whom, since when, and the error the reviewer's
+// own record ends in. It is told again only when something moved and it
+// stands still anew, and nobody inside is written to.
+func TestAnEpicThatStandsStillIsToldToItsOwnerOnce(t *testing.T) {
+	w := newStillWorld(t)
+	w.clock = w.asked.Add(5 * time.Minute)
+	w.turn("codex-02", core.TurnIdle)
+	w.rollout("codex-02", codexIncomplete(w.clock))
+	stopped := w.clock
+
+	w.clock = stopped.Add(standsStillAfter - time.Second)
+	if got := w.heard(); len(got) != 0 {
+		t.Fatalf("told before %s: %q", standsStillAfter, got)
+	}
+	unread := len(unreadMail(t, w.Env, "codex-01")) + len(unreadMail(t, w.Env, "codex-02"))
+	w.clock = stopped.Add(standsStillAfter)
+	got := w.heard()
+	if len(got) != 1 {
+		t.Fatalf("told %d times, want once: %q", len(got), got)
+	}
+	for _, want := range []string{
+		"codex-02 (reviewer) has owed codex-01 (implementer) an answer since " + w.asked.UTC().Format(time.RFC3339),
+		`todo ` + w.ref + ` "Review S1"`,
+		"nothing has moved since " + stopped.UTC().Format(time.RFC3339),
+		"Its last turn ended in an error at " + stopped.UTC().Format(time.RFC3339),
+		"Incomplete response returned, reason: max_output_tokens",
+	} {
+		if !strings.Contains(got[0], want) {
+			t.Errorf("the row does not say %q:\n%s", want, got[0])
+		}
+	}
+	if _, rings := attentionRows(t, w.Env, w.hub); rings != 1 {
+		t.Errorf("rang %d times, want once", rings)
+	}
+	if n := len(unreadMail(t, w.Env, "codex-01")) + len(unreadMail(t, w.Env, "codex-02")); n != unread {
+		t.Errorf("the Epic's agents have %d unread messages, had %d: one was written to", n, unread)
+	}
+
+	w.clock = w.clock.Add(5 * time.Hour)
+	if got := w.heard(); len(got) != 1 {
+		t.Fatalf("told again with nothing moved: %q", got)
+	}
+	w.turn("codex-01", core.TurnWorking)
+	if got := w.heard(); len(got) != 1 {
+		t.Fatalf("told while the lead works: %q", got)
+	}
+	w.clock = w.clock.Add(time.Minute)
+	w.turn("codex-01", core.TurnIdle)
+	w.clock = w.clock.Add(standsStillAfter - time.Second)
+	if got := w.heard(); len(got) != 1 {
+		t.Fatalf("told too early of the next standstill: %q", got)
+	}
+	w.clock = w.clock.Add(time.Second)
+	if got := w.heard(); len(got) != 2 {
+		t.Fatalf("told %d times after it stood still anew, want 2: %q", len(got), got)
+	}
+}
+
+// The view a corex before opened_at stored is enough: the Epic is told of the
+// moment its watcher is the new one, with no rebuild of the view.
+func TestAStandstillIsReadFromAnOlderView(t *testing.T) {
+	w := newStillWorld(t)
+	w.heard() // stores the view
+	editJSON(t, w.Paths.ViewPath(w.key.SessionID), func(doc map[string]any) {
+		o := doc["obligations"].([]any)[0].(map[string]any)
+		delete(o, "opened_at")
+		o["age_seconds"] = 0
+	})
+	w.clock = w.clock.Add(standsStillAfter + time.Second)
+	if got := w.heard(); len(got) != 1 {
+		t.Fatalf("told %d times, want once: %q", len(got), got)
+	}
+}
+
+// An Epic that works, waits for its owner or for the user, or lets a job run
+// does not stand still, however long nothing was recorded of it.
+func TestWhatIsNoStandstill(t *testing.T) {
+	keep := func(kind, subject string) func(w *stillWorld) {
+		return func(w *stillWorld) {
+			w.t.Helper()
+			w.clock = w.clock.Add(time.Second)
+			if _, _, err := w.Store.AppendHubInbox(context.Background(), w.hub, store.HubInboxEntry{Epic: w.key.SessionID, HubKey: core.NewHubKey(fakeServer, w.hub),
+				Kind: kind, Subject: subject, By: "codex-01", Body: "which one?", HandBackSeq: 1, DedupeKey: kind + subject}, w.clock); err != nil {
+				w.t.Fatal(err)
+			}
+		}
+	}
+	status := func(block string, st rex.Status) func(w *stillWorld) {
+		return func(w *stillWorld) {
+			w.term.states = map[string]rex.Status{block: st}
+		}
+	}
+	started := func(name string, after time.Duration) func(w *stillWorld) {
+		return func(w *stillWorld) {
+			w.Env.Children = func(int) ([]child, error) { return []child{{name, after}}, nil }
+		}
+	}
+	for name, c := range map[string]struct {
+		set  func(w *stillWorld)
+		told bool
+	}{
+		"an agent in its turn": {set: func(w *stillWorld) {
+			w.clock = w.clock.Add(standsStillAfter)
+			w.turn("codex-03", core.TurnWorking)
+			w.clock = w.clock.Add(-standsStillAfter)
+		}},
+		"a call that still runs in a quiet turn": {set: func(w *stillWorld) {
+			w.turn("codex-02", core.TurnWorking)
+			w.rollout("codex-02", openCodexCall(w.clock))
+		}},
+		"a turn whose record stopped": {told: true, set: func(w *stillWorld) {
+			w.turn("codex-02", core.TurnWorking)
+			w.rollout("codex-02", codexRowAt(w.clock, "reading"))
+		}},
+		"a turn that says it works, with no record": {set: func(w *stillWorld) {
+			w.turn("codex-02", core.TurnWorking)
+			status("block:n", rex.Status{State: "working", App: "codex", UpdatedAt: w.clock.Add(-time.Second)})(w)
+		}},
+		"a dialog for the user": {set: status("block:n", rex.Status{State: "blocked", App: "codex"})},
+		"a hand-back":           {set: keep(store.InboxHandBack, "")},
+		"a question":            {set: keep(store.InboxAttention, attentionQuestion)},
+		"a flare":               {set: keep(store.InboxAttention, "lead_flag_blocked")},
+		"a turn error of the lead, which waits for nobody": {told: true, set: keep(store.InboxAttention, attentionLeadError)},
+		"a hand-back that was answered": {told: true, set: func(w *stillWorld) {
+			keep(store.InboxHandBack, "")(w)
+			keep(store.InboxOperator, "go on")(w)
+		}},
+		"a stop of the Epic": {set: func(w *stillWorld) {
+			if err := w.Store.PutEpicStop(store.EpicStop{SessionID: w.key.SessionID, By: "claude-09", At: w.clock}); err != nil {
+				w.t.Fatal(err)
+			}
+		}},
+		"nothing owed": {set: func(w *stillWorld) {
+			needsFake(w.t, w.Env)
+			noOpenObligations(w.Env)
+		}},
+		"an answer owed outside the Epic": {set: func(w *stillWorld) {
+			needsFake(w.t, w.Env)
+			w.owes("codex-01", "claude-09")
+		}},
+		"an agent that left on its own": {told: true, set: func(w *stillWorld) {
+			if err := putSeed(w.Store, departed(seedOf(recordOf(w.t, w.Env, "codex-02")), w.clock)); err != nil {
+				w.t.Fatal(err)
+			}
+		}},
+		"an agent retired as finished": {set: func(w *stillWorld) {
+			s := departed(seedOf(recordOf(w.t, w.Env, "codex-02")), w.clock)
+			s.DepartReason = store.DepartRetired
+			if err := putSeed(w.Store, s); err != nil {
+				w.t.Fatal(err)
+			}
+		}},
+		"a command that outlives its turn":  {set: started("sleep", 2*time.Minute)},
+		"a helper of the harness, no job":   {told: true, set: started("codex-code-mode-", 2*time.Minute)},
+		"a server the harness started with": {told: true, set: started("node", 30*time.Second)},
+		"a background command of Claude's": {set: func(w *stillWorld) {
+			s := seedOf(recordOf(w.t, w.Env, "codex-03"))
+			s.Kind = core.Claude
+			plant(w.t, w.Env, s)
+			status("block:w", rex.Status{State: "working", App: "claude-code", Msg: "1 shell still running", UpdatedAt: w.clock.Add(time.Second)})(w)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newStillWorld(t)
+			c.set(w)
+			w.clock = w.clock.Add(standsStillAfter + time.Minute)
+			if got := w.heard(); (len(got) == 1) != c.told || len(got) > 1 {
+				t.Errorf("told %d times, want told %v: %q", len(got), c.told, got)
+			}
+		})
+	}
+}
+
+// needsFake skips a case that states obligations no mail of its world makes.
+func needsFake(t *testing.T, e Env) {
+	t.Helper()
+	if _, ok := unwrapQueue(e.AMQ).(*amq.Fake); !ok {
+		t.Skip("states its obligations to amq.Fake")
+	}
+}
+
+// An open obligation is as old as it is when it is read, whatever its age was
+// when the view was stored, and in a view stored before opened_at too.
+func TestAnObligationsAgeIsItsAgeNow(t *testing.T) {
+	w := newStillWorld(t)
+	w.clock = w.asked.Add(405 * time.Second)
+	w.heard()
+	age := func() (int64, time.Time) {
+		t.Helper()
+		b, err := w.ReadSessionView(context.Background(), Location{Block: "block:o"}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var v SessionView
+		if err := json.Unmarshal(b, &v); err != nil {
+			t.Fatal(err)
+		}
+		if len(v.Obligations) != 1 {
+			t.Fatalf("obligations %+v", v.Obligations)
+		}
+		return v.Obligations[0].AgeSeconds, v.Obligations[0].OpenedAt
+	}
+	w.clock = w.asked.Add(2271 * time.Second)
+	if got, opened := age(); got != 2271 || !opened.Equal(w.asked) {
+		t.Errorf("age %d s, opened at %s; want 2271 s since %s", got, opened, w.asked)
+	}
+	editJSON(t, w.Paths.ViewPath(w.key.SessionID), func(doc map[string]any) {
+		o := doc["obligations"].([]any)[0].(map[string]any)
+		delete(o, "opened_at")
+		o["age_seconds"] = 405
+	})
+	if got, _ := age(); got != 2271 {
+		t.Errorf("age %d s from a view of v1.10.0, want 2271", got)
+	}
+}
+
+// The processes a pid started are read from the OS, with their names and how
+// long after it they started.
+func TestChildrenOfAreReadFromTheOS(t *testing.T) {
+	p, err := os.StartProcess("/bin/sleep", []string{"sleep", "300"}, &os.ProcAttr{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = p.Kill(); _, _ = p.Wait() })
+	children, err := childrenOf(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(children, func(c child) bool { return c.Name == "sleep" && c.After >= 0 && c.After < time.Hour }) {
+		t.Errorf("children %+v have no sleep", children)
+	}
+}

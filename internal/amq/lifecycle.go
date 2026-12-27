@@ -164,6 +164,17 @@ func RetireHandle(ctx context.Context, amqBin, root, handle string) (retired boo
 	return true, nil
 }
 
+// HoldsWakeLock reports whether a waker of handle, live or dead, left its
+// lock under root. It is a look at one file, for a caller that asks often and
+// expects none; WakeCheck says whose the lock is.
+func HoldsWakeLock(root, handle string) (bool, error) {
+	_, err := os.Stat(filepath.Join(root, "agents", handle, ".wake.lock"))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 // wakes reports whether t is the adapter's target for handle and root
 // (argv: inject <handle> <root>).
 func wakes(t WakeTarget, handle, root string) bool {

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -129,6 +130,8 @@ type HandBack struct {
 	// as revision 1. The declaration is part of Digest (HandBackWithGrant).
 	GrantRevision int    `json:"grant_revision,omitempty"`
 	GrantSHA256   string `json:"grant_sha256,omitempty"`
+	// Unknown is what a later corex wrote here (unknown.go).
+	Unknown jsontext.Value `json:",embed"`
 }
 
 // DeclaredRevision is the grant revision h was handed back against: the

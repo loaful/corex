@@ -1,4 +1,4 @@
-.PHONY: build check check-app check-packages gate gate-parts static contract gate-app gate-packages gate-race amq hil dist
+.PHONY: build check check-app check-packages check-callers gate gate-parts static contract gate-app gate-packages gate-race amq hil dist
 
 # The contract script needs Bash 4.2+, which macOS's /bin/bash is not.
 BASH ?= $(shell for b in /opt/homebrew/bin/bash /usr/local/bin/bash "$$(command -v bash)"; do [ -x "$$b" ] && "$$b" -c '(( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 2) ))' 2>/dev/null && echo "$$b" && break; done)
@@ -16,10 +16,14 @@ build:
 # with amq.Fake in place of amq and no flush to the disk (internal/fsutil).
 CHECK_SHARDS ?= 8
 check: static contract
-	$(MAKE) -j2 check-app check-packages
+	$(MAKE) -j3 check-app check-packages check-callers
 
 check-app:
 	scripts/test-shards.sh $(CHECK_SHARDS) "$(APP)" -tags nosync -short -race -timeout 10m
+
+# check-callers is the black-box check of who may call corex, by real processes.
+check-callers:
+	bash scripts/check-caller-lane.sh
 
 check-packages:
 	scripts/test-shards.sh 1 "$(OTHERS) ./internal/e2e" -tags nosync -short -race -timeout 10m

@@ -96,7 +96,7 @@ func samePlacement(now, probed agent) bool {
 	return now.Handle == probed.Handle &&
 		sameBinding(now, probed) &&
 		now.Place == probed.Place &&
-		now.Fence == probed.Fence &&
+		now.Fence.Equal(probed.Fence) &&
 		now.lease.ServerInstance == probed.lease.ServerInstance
 }
 
@@ -541,9 +541,10 @@ func (e Env) commitAdoption(ctx context.Context, p adoptionProbe, kind core.Kind
 		ServerInstance: p.srv.InstanceID,
 		Incarnation:    inc,
 		AcquiredAt:     now,
-		// Unfinished until the waker and label follow: a move within the tab
-		// tells no one but is a transition all the same.
-		Adopting: !again || unfinished,
+		// Unfinished until the waker and label follow: a move within the tab,
+		// or a new process that takes over the lease of one that ended in
+		// this block, tells no one but is a transition all the same.
+		Adopting: !again || unfinished || own.pid() != p.agentPID,
 	}
 	if again && own.pid() == p.agentPID {
 		lease.AcquiredAt = own.adoptedAt()

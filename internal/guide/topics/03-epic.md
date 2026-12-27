@@ -164,8 +164,8 @@ corex hub notify --ref inbox:42 --event-id inbox-42 --summary "<hint>"
 ```
 
 `hub inbox` needs no Rex. It keeps hand-backs (whole report), `attention`
-rows (waits on the user, a lead's exit or trouble), amendments, `operator`
-and `notice` rows (`--session`, `--kind`). Known rows but `guard_denied`,
+rows (waits on the user, a lead's exit or trouble, a standstill),
+amendments, `operator` and `notice` rows (`--session`, `--kind`). Known rows but `guard_denied`,
 `operator`, settled amendments, and your own proposals ring the Epic's
 owner once, quoting the row; with none live, the row shows once on the user's
 desktop and waits. The owner opened the Epic or took it over: `hub take`
