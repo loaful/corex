@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -77,12 +78,21 @@ func TestKindInventoryCoreContracts(t *testing.T) {
 	}
 }
 
-// declaredKinds are the Kind constants the package declares, whatever their
-// spelling: its non-test files, plus extra sources, type-checked, with every
-// package-level constant of type Kind read from the type scope.
-func declaredKinds(t testing.TB, extra ...string) []Kind {
-	t.Helper()
+// sources is where declaredConsts parses, and what it imports with. They are
+// shared: an importer keeps what it has type-checked, and the standard library
+// takes seconds.
+var sources = sync.OnceValues(func() (*token.FileSet, types.Importer) {
 	fset := token.NewFileSet()
+	return fset, importer.ForCompiler(fset, "source", nil)
+})
+
+// declaredConsts are the values of the string constants of type typ the
+// package declares, whatever their spelling: its non-test files, plus extra
+// sources, type-checked, with every package-level constant of that type read
+// from the type scope.
+func declaredConsts(t testing.TB, typ string, extra ...string) []string {
+	t.Helper()
+	fset, imports := sources()
 	files, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
@@ -105,22 +115,30 @@ func declaredKinds(t testing.TB, extra ...string) []Kind {
 		}
 		parsed = append(parsed, pf)
 	}
-	conf := types.Config{Importer: importer.ForCompiler(fset, "source", nil)}
+	conf := types.Config{Importer: imports}
 	pkg, err := conf.Check("github.com/loaful/corex/internal/core", fset, parsed, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	kind := pkg.Scope().Lookup("Kind").Type()
-	var out []Kind
+	want := pkg.Scope().Lookup(typ).Type()
+	var out []string
 	for _, name := range pkg.Scope().Names() {
-		if c, ok := pkg.Scope().Lookup(name).(*types.Const); ok && types.Identical(c.Type(), kind) {
-			if k := Kind(constant.StringVal(c.Val())); !slices.Contains(out, k) {
-				out = append(out, k)
-			}
+		if c, ok := pkg.Scope().Lookup(name).(*types.Const); ok && types.Identical(c.Type(), want) {
+			out = append(out, constant.StringVal(c.Val()))
 		}
 	}
-	slices.Sort(out)
 	return out
+}
+
+// declaredKinds are the Kind constants the package declares.
+func declaredKinds(t testing.TB, extra ...string) []Kind {
+	t.Helper()
+	var out []Kind
+	for _, v := range declaredConsts(t, "Kind", extra...) {
+		out = append(out, Kind(v))
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 // Kinds lists exactly the Kind constants the package declares, read from its
