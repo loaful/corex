@@ -1207,7 +1207,8 @@ Three workflows run them on GitHub:
 | `full.yml` | tags `v*-*`, every night, by hand | the parts of `make gate`, with the amq that `scripts/install-amq.sh` pins and a pinned git-slot; for a candidate `vX.Y.Z-rc.N` also the release files, which it cannot publish |
 | `release.yml` | tags `vX.Y.Z` | publishes the candidate's files unchanged, when `scripts/verify-promote.sh` allows it |
 
-To release `vX.Y.Z`, push the tag `vX.Y.Z-rc.1` on a commit of `main`.
+To release `vX.Y.Z`, push the tag `vX.Y.Z-rc.1` on a commit of `main`, once
+`scripts/verify-promote.sh --rc vX.Y.Z-rc.1` allows it there.
 `full.yml` runs the full suite and builds the four archives and `SHA256SUMS`
 (`make dist VERSION=vX.Y.Z`); they already carry the final version. On a Mac,
 run `make hil` on that commit and record it as the commit status `hil`. When
