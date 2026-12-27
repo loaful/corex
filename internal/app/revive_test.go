@@ -621,62 +621,67 @@ func (r lostReply) NewWindow(ctx context.Context, session, tab, label, dir strin
 // of that label cannot be told apart, and nothing more is started
 // (codex-27's round-2 S2).
 func TestReviveFindsATabWhoseReplyWasLost(t *testing.T) {
-	w := newReviveWorld(t)
-	w.term.mu.Lock()
-	delete(w.term.windows, "block:o")
-	started := w.term.started
-	w.term.started = nil
-	w.term.mu.Unlock()
-	w.e.Rex = lostReply{Terminal: w.e.Rex, term: w.term}
-	w.e.RexOn = func(string) Terminal { return w.e.Rex }
-	first, err := w.revive(ReviveRequest{OpID: "lost", Timeout: 30 * time.Millisecond})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if a := byHandle(first)["pi-01"]; a.Action != ReviveRefused || !strings.Contains(a.Reason, "a retry tells") {
-		t.Fatalf("first: %+v", a)
-	}
-	again, err := w.revive(ReviveRequest{OpID: "lost", Timeout: 30 * time.Millisecond})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if a := byHandle(again)["pi-01"]; a.Action != ReviveRespawned || a.Block != "block:launch-1" {
-		t.Fatalf("retry: %+v", a)
-	}
-	w.term.mu.Lock()
-	cmd, n := w.term.launches[0].Command, len(w.term.launches)
-	w.term.mu.Unlock()
-	if n != 1 {
-		t.Fatalf("%d tabs opened", n)
-	}
-	started(launch{Block: "block:launch-1", Command: cmd})
-	if done, err := w.revive(ReviveRequest{}); err != nil || byHandle(done)["pi-01"].Status != ReviveReady {
-		t.Fatalf("after its adoption: %+v %v", done, err)
-	}
-
-	w2 := newReviveWorld(t)
-	w2.term.mu.Lock()
-	delete(w2.term.windows, "block:o")
-	w2.term.started = nil
-	w2.term.mu.Unlock()
-	w2.e.Rex = lostReply{Terminal: w2.e.Rex, term: w2.term}
-	w2.e.RexOn = func(string) Terminal { return w2.e.Rex }
-	if _, err := w2.revive(ReviveRequest{Timeout: 30 * time.Millisecond}); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := w2.term.NewWindow(context.Background(), reviveSess, "x", core.PaneLabel("pi-01", implementerRole, ""), w2.dir, nil); err != nil {
-		t.Fatal(err)
-	}
-	res, err := w2.revive(ReviveRequest{Timeout: 30 * time.Millisecond})
-	if err != nil {
-		t.Fatal(err)
-	}
-	w2.term.mu.Lock()
-	n = len(w2.term.launches)
-	w2.term.mu.Unlock()
-	if a := byHandle(res)["pi-01"]; a.Action != ReviveRefused || !strings.Contains(a.Reason, "cannot be told apart") || n != 2 {
-		t.Errorf("two candidate tabs: %+v, %d tabs", a, n)
-	}
+	// Each world waits for its adoptions as its subtest ends: one that still
+	// ran would log while the next world replaces Diagnostics.
+	t.Run("one tab is adopted", func(t *testing.T) {
+		w := newReviveWorld(t)
+		w.term.mu.Lock()
+		delete(w.term.windows, "block:o")
+		started := w.term.started
+		w.term.started = nil
+		w.term.mu.Unlock()
+		w.e.Rex = lostReply{Terminal: w.e.Rex, term: w.term}
+		w.e.RexOn = func(string) Terminal { return w.e.Rex }
+		first, err := w.revive(ReviveRequest{OpID: "lost", Timeout: 30 * time.Millisecond})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if a := byHandle(first)["pi-01"]; a.Action != ReviveRefused || !strings.Contains(a.Reason, "a retry tells") {
+			t.Fatalf("first: %+v", a)
+		}
+		again, err := w.revive(ReviveRequest{OpID: "lost", Timeout: 30 * time.Millisecond})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if a := byHandle(again)["pi-01"]; a.Action != ReviveRespawned || a.Block != "block:launch-1" {
+			t.Fatalf("retry: %+v", a)
+		}
+		w.term.mu.Lock()
+		cmd, n := w.term.launches[0].Command, len(w.term.launches)
+		w.term.mu.Unlock()
+		if n != 1 {
+			t.Fatalf("%d tabs opened", n)
+		}
+		started(launch{Block: "block:launch-1", Command: cmd})
+		if done, err := w.revive(ReviveRequest{}); err != nil || byHandle(done)["pi-01"].Status != ReviveReady {
+			t.Fatalf("after its adoption: %+v %v", done, err)
+		}
+	})
+	t.Run("two tabs are refused", func(t *testing.T) {
+		w := newReviveWorld(t)
+		w.term.mu.Lock()
+		delete(w.term.windows, "block:o")
+		w.term.started = nil
+		w.term.mu.Unlock()
+		w.e.Rex = lostReply{Terminal: w.e.Rex, term: w.term}
+		w.e.RexOn = func(string) Terminal { return w.e.Rex }
+		if _, err := w.revive(ReviveRequest{Timeout: 30 * time.Millisecond}); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := w.term.NewWindow(context.Background(), reviveSess, "x", core.PaneLabel("pi-01", implementerRole, ""), w.dir, nil); err != nil {
+			t.Fatal(err)
+		}
+		res, err := w.revive(ReviveRequest{Timeout: 30 * time.Millisecond})
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.term.mu.Lock()
+		n := len(w.term.launches)
+		w.term.mu.Unlock()
+		if a := byHandle(res)["pi-01"]; a.Action != ReviveRefused || !strings.Contains(a.Reason, "cannot be told apart") || n != 2 {
+			t.Errorf("two candidate tabs: %+v, %d tabs", a, n)
+		}
+	})
 }
 
 // A launch typed into its shell is waited for while its harness starts,
