@@ -148,6 +148,7 @@ func runGitSlotStub(dir string, args []string) int {
 		if mode == "kill-before" {
 			_ = syscall.Kill(os.Getppid(), syscall.SIGKILL)
 			time.Sleep(time.Minute)
+			return 1 // acting now would put a slot back where the test has cleaned up
 		}
 		if mode == "timeout" {
 			d, err := time.ParseDuration(flag("--timeout"))
