@@ -2615,7 +2615,9 @@ The result names the desk, its folder, and its holder (`desk`), so whoever opene
 an Epic for an empty desk knows at once which folder to open an agent in. An
 Epic newly opened, by anyone but a client program, shows one desktop notice
 that says for whom (`noticeOpened`): the user is asked nothing, and hears of
-it. It is best effort, and a replayed op shows none.
+it. The run that records the Epic shows it, right then, so a retry of a run that
+ended before does, and any other replay shows none. It is best effort: a run
+that ends in the middle of the notice itself is not made up for.
 
 A holder that links an Epic nobody owns, or takes one over, does it for its
 desk. An agent off its desk owns, opens, and takes nothing until it holds the
@@ -2625,9 +2627,13 @@ holder. When it holds the desk again, an entry that still waits rings it again
 (`quarantinedFrom`).
 
 A holder's start notice, at every start, lists the desk's open Epics, each with
-the entries nothing has answered (at most 12 Epics, 5 entries each; `desk list
---desk` has the rest). The Hub-wide counts of other start notices leave out the
-Epics of desks: they are their holders'.
+the entries nothing has answered. Every Epic and every entry is named: what does
+not fit in full is named in short, an Epic by its name and session and an entry
+by its number. The notice keeps to 5,000 of the start notice's units
+(`core.HolderNotice`), which is some sixty Epics; past that it opens with how
+many it leaves out and tells the holder to run `desk list --desk` first. The
+Hub-wide counts of other start notices leave out the Epics of desks: they are
+their holders'.
 
 `desk list` lists the desks of a Hub with their folders, holders, and open
 Epics; `--desk` picks one. A desk whose folder is gone stays listed

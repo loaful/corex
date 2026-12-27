@@ -278,9 +278,9 @@ func (e Env) deskNotice(rec agent) string {
 		if err != nil {
 			fmt.Fprintf(Diagnostics, "the open Epics of the desk %s: %v\n", rec.Desk.Name, err)
 		}
-		lines := make([]string, len(epics))
+		lines := make([]core.DeskItem, len(epics))
 		for i, x := range epics {
-			lines[i] = x.line()
+			lines[i] = x.item()
 		}
 		return core.HolderNotice(rec.Desk, lines)
 	}
@@ -307,29 +307,29 @@ type DeskEpic struct {
 	what           []string
 }
 
-// deskWaitsShown is how many of the entries an Epic waits on a start notice
-// names.
-const deskWaitsShown = 5
-
-// line is x in its holder's start notice.
-func (x DeskEpic) line() string {
-	name := x.SessionID
-	if x.Name != "" {
-		name = oneLine(x.Name, notifySummaryMax) + " (" + x.SessionID + ")"
+// item is x in its holder's start notice: every entry that waits, with what it
+// is, and in short by its number alone.
+func (x DeskEpic) item() core.DeskItem {
+	name := func(most int) string {
+		if x.Name == "" {
+			return x.SessionID
+		}
+		return oneLine(x.Name, most) + " (" + x.SessionID + ")"
 	}
 	if len(x.Waits) == 0 {
-		return name + ": nothing waits"
+		return core.DeskItem{Full: name(notifySummaryMax) + ": nothing waits", Short: name(deskNameShort)}
 	}
-	var waits []string
+	var full, short []string
 	for i, w := range x.Waits {
-		if i == deskWaitsShown {
-			waits = append(waits, fmt.Sprintf("%d more", len(x.Waits)-i))
-			break
-		}
-		waits = append(waits, fmt.Sprintf("hub:%d %s", w.Seq, x.what[i]))
+		seq := fmt.Sprintf("hub:%d", w.Seq)
+		full, short = append(full, seq+" "+x.what[i]), append(short, seq)
 	}
-	return name + ": " + strings.Join(waits, "; ")
+	return core.DeskItem{Full: name(notifySummaryMax) + ": " + strings.Join(full, "; "), Short: name(deskNameShort) + ": " + strings.Join(short, " ")}
 }
+
+// deskNameShort is the length of an Epic's name in a start notice that cannot
+// say everything.
+const deskNameShort = 24
 
 // deskEpics is every open Epic that belongs to d, with the entries nothing has
 // answered (epicWaits), those that wait first and then by name.

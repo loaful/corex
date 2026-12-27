@@ -47,26 +47,56 @@ const deskSeparator = " · "
 // handle, so a row of tabs reads by what each is for.
 func DeskTabLabel(d Desk, paneLabel string) string { return Task(d.Name) + deskSeparator + paneLabel }
 
-// deskEpicsShown is how many of a desk's open Epics its holder's start notice
-// lists.
-const deskEpicsShown = 12
+// deskNoticeMax is the most a holder's notice takes of its start notice, in
+// ContextLen's units: with the identity before it and the lines around it, it
+// stays within StartBudget once the prompts are pointers.
+const deskNoticeMax = 5000
 
-// HolderNotice is what the holder of d is told at every start; epics is a
-// line for each open Epic of the desk, with what waits on it.
-func HolderNotice(d Desk, epics []string) string {
+// DeskItem is one thing that waits at a desk, as its holder's start notice
+// names it: with what it is about, and in as few words as still name it and
+// each entry of it.
+type DeskItem struct{ Full, Short string }
+
+// HolderNotice is what the holder of d is told at every start; epics is every
+// open Epic of the desk, with what waits on it. Each is named, those that do
+// not fit in full in short. Only when the short ones alone are more than a
+// hook can carry does the notice say how many it leaves out, and where to
+// read them first.
+func HolderNotice(d Desk, epics []DeskItem) string {
+	var s string
+	for full := len(epics); full >= 0; full-- {
+		if s = holderNotice(d, epics, full, len(epics)); ContextLen(s) <= deskNoticeMax {
+			return s
+		}
+	}
+	for shown := len(epics) - 1; shown >= 0; shown-- {
+		if s = holderNotice(d, epics, 0, shown); ContextLen(s) <= deskNoticeMax {
+			break
+		}
+	}
+	return s
+}
+
+// holderNotice is HolderNotice with the first full Epics in full, the others
+// in short, and those from shown on only counted.
+func holderNotice(d Desk, epics []DeskItem, full, shown int) string {
 	s := fmt.Sprintf("Desk: you hold the desk `%s` of the Hub %s, and nobody else does while you run. "+
 		"The page of its folder is %s: read it before you start. "+
 		"Every Epic you open belongs to this desk, and its reports ring you. "+
 		"`corex desk list` names the other desks.", d.Name, d.Hub, d.Page())
+	if left := len(epics) - shown; left > 0 {
+		s += fmt.Sprintf(" %d of what waits here is not in this notice: run `corex desk list --desk %s` before anything else.", left, shellWord(d.Name))
+	}
 	if len(epics) == 0 {
 		return s + "\nThe desk has no open Epic."
 	}
 	s += fmt.Sprintf("\nThe desk's open Epics (%d), each with the inbox entries nothing has answered (read one with `corex hub inbox --since <its number - 1> --limit 1`):", len(epics))
-	for i, x := range epics {
-		if i == deskEpicsShown {
-			return s + fmt.Sprintf("\n- %d more: `corex desk list --desk %s`", len(epics)-i, shellWord(d.Name))
+	for i, x := range epics[:shown] {
+		if i < full {
+			s += "\n- " + x.Full
+		} else {
+			s += "\n- " + x.Short
 		}
-		s += "\n- " + x
 	}
 	return s
 }

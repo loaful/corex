@@ -2,10 +2,13 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -253,8 +256,12 @@ func TestAnOpIDKeepsItsDesk(t *testing.T) {
 	if o := w.owner(t, ofNone.SessionID); !o.is(epicOwner{Handle: root.Agent.Handle}) {
 		t.Errorf("after the retries loose is %+v's", o)
 	}
+	if len(*w.shown) != shown {
+		t.Errorf("retries showed %d notices", len(*w.shown)-shown)
+	}
 	// The first run died before it recorded whose the Epic is: the op's own
-	// record says so, whoever retries.
+	// record says so, whoever retries. That run told no desktop, so the retry
+	// does.
 	for _, c := range []struct {
 		epic EpicResult
 		name string
@@ -292,8 +299,8 @@ func TestAnOpIDKeepsItsDesk(t *testing.T) {
 	if res.SessionID != ofAlpha.SessionID || res.Desk == nil || res.Desk.Holder == nil || *res.Desk.Holder != next.Handle {
 		t.Errorf("the next holder's retry: %+v %v", res, err)
 	}
-	if w.sessions() != sessions || len(*w.shown) != shown {
-		t.Errorf("retries started %d sessions and showed %d notices", w.sessions()-sessions, len(*w.shown)-shown)
+	if w.sessions() != sessions || len(*w.shown) != shown+2 {
+		t.Errorf("retries started %d sessions and showed %d notices, want one for each of the two first runs that died", w.sessions()-sessions, len(*w.shown)-shown)
 	}
 }
 
@@ -509,5 +516,148 @@ func TestALinkByAHolderGivesTheEpicToItsDesk(t *testing.T) {
 		if o := w.owner(t, session); !o.is(want) {
 			t.Errorf("linked from %s: owner %+v, want %+v", block, o, want)
 		}
+	}
+}
+
+// diesWhen runs `epic open` in a process that ends at the point where hook is
+// called: nothing after it runs.
+func (w *deskEpics) diesWhen(t *testing.T, hook *func(), op Operator, r EpicRequest) {
+	t.Helper()
+	died := true
+	*hook = runtime.Goexit
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = w.try(t, op, r)
+		died = false
+	}()
+	<-done
+	*hook = nil
+	if !died {
+		t.Fatal("the first run did not end where it was to")
+	}
+}
+
+// The first run died as it asked Rex for the session, which was never
+// created: the retry creates it, for the desk of the first run, whoever
+// retries, and every record and later retry says the same.
+func TestAnOpInterruptedBeforeItsSessionKeepsItsDesk(t *testing.T) {
+	w := newDeskEpics(t)
+	openAt(t, w.e, w.term, "block:c", "s0", w.hub)
+	openAt(t, w.e, w.term, "block:b", "s9", w.hub)
+	user, root, other := Operator{Loc: Location{Server: fakeServer}}, w.at(t, "block:c"), w.at(t, "block:b")
+	for _, c := range []struct {
+		name, first, by string
+		opener, retrier Operator
+		hub             string
+		want            epicOwner
+	}{
+		{"for alpha", "alpha", "", user, user, w.hub, epicOwner{Desk: w.desk("alpha")}},
+		{"for an agent", "", "", root, other, "", epicOwner{Handle: root.Agent.Handle}},
+	} {
+		opID, shown := "op "+c.name, len(*w.shown)
+		w.diesWhen(t, &w.term.creating, c.opener, EpicRequest{Name: c.name, OpID: opID, Desk: c.first, Hub: c.hub})
+		if op, ok, err := w.e.Store.EpicOp(store.EpicOpOpen, opID); err != nil || !ok || op.State != store.EpicCreating || op.SessionID != "" {
+			t.Fatalf("%s: the interrupted op %+v %v %v", c.name, op, ok, err)
+		}
+		if res, err := w.try(t, c.retrier, EpicRequest{Name: c.name, OpID: opID, Hub: c.hub, DryRun: true}); err != nil || (res.Plan.Desk != nil) != (c.first != "") {
+			t.Errorf("%s: the retry's preview %+v %v", c.name, res.Plan, err)
+		}
+		res := w.open(t, c.retrier, EpicRequest{Name: c.name, OpID: opID, Hub: c.hub})
+		if res.Replayed || (res.Desk != nil) != (c.first != "") {
+			t.Errorf("%s: the retry %+v", c.name, res)
+		}
+		if o := w.owner(t, res.SessionID); !o.is(c.want) {
+			t.Errorf("%s: the owner %+v, want %+v", c.name, o, c.want)
+		}
+		if op, _, err := w.e.Store.EpicOp(store.EpicOpOpen, opID); err != nil || op.Desk != c.first || op.PersonalHandle != c.want.Handle {
+			t.Errorf("%s: the op's record %+v %v", c.name, op, err)
+		}
+		if got := (*w.shown)[shown:]; len(got) != 1 || strings.Contains(got[0], "for the desk alpha") != (c.first != "") {
+			t.Errorf("%s: shown %q", c.name, got)
+		}
+		if again, _ := w.try(t, c.opener, EpicRequest{Name: c.name, OpID: opID, Desk: c.first, Hub: c.hub}); again.SessionID != res.SessionID || !again.Replayed {
+			t.Errorf("%s: the first request again: %+v", c.name, again)
+		}
+	}
+}
+
+// The first run died once Rex had the session and before the desktop heard of
+// the Epic: the retry that records it tells the desktop, once, and who opened
+// it. Two retries at once show one notice between them.
+func TestAnOpenedEpicInterruptedBeforeItsNoticeShowsOne(t *testing.T) {
+	w := newDeskEpics(t)
+	holder, _ := openAt(t, w.e, w.term, "block:a", "s1", deskFolder(w.hub, "alpha"))
+	openAt(t, w.e, w.term, "block:c", "s0", w.hub)
+	r := EpicRequest{Name: "login", OpID: "op-1"}
+	var session string
+	var created func()
+	w.term.sessionStarted = func(id string, _ []string) { session = id; created() }
+	w.diesWhen(t, &created, w.at(t, "block:a"), r)
+	w.term.sessionStarted = nil
+	p := epicPolicy(session, fakeServer, "", holder.Handle, w.e.Now())
+	p.OpenOpID = r.OpID
+	if err := w.e.Store.PutSessionPolicy(p); err != nil {
+		t.Fatal(err)
+	}
+	if len(*w.shown) != 0 {
+		t.Fatalf("shown before the retry: %q", *w.shown)
+	}
+	root := w.at(t, "block:c")
+	var wg sync.WaitGroup
+	var got [2]EpicResult
+	for i := range got {
+		wg.Go(func() { got[i], _ = w.try(t, root, r) })
+	}
+	wg.Wait()
+	for _, res := range got {
+		if res.SessionID != session || !res.Replayed || res.Desk == nil {
+			t.Errorf("a retry: %+v", res)
+		}
+	}
+	if res, _ := w.try(t, w.at(t, "block:a"), r); res.SessionID != session {
+		t.Errorf("a later retry: %+v", res)
+	}
+	if got := *w.shown; len(got) != 1 || !strings.Contains(got[0], "by "+string(holder.Handle)+" for the desk alpha") {
+		t.Errorf("shown %q, want one notice", got)
+	}
+}
+
+// A holder's start notice names every open Epic of the desk and every entry
+// nothing has answered, however many there are, within its hook's budget.
+func TestAHoldersStartNamesEverythingThatWaits(t *testing.T) {
+	w := newDeskEpics(t)
+	openAt(t, w.e, w.term, "block:a", "s1", deskFolder(w.hub, "alpha"))
+	const epics, entries = 24, 8
+	var sessions []string
+	for i := range epics {
+		session := fmt.Sprintf("session:01a2b8c1-f0a9-747a-bc8a-0000000000%02d", i)
+		sessions = append(sessions, session)
+		if err := w.e.Store.PutEpicLifecycle(store.EpicLifecycle{SessionID: session, Name: fmt.Sprintf("an Epic with a long enough name %02d", i), Hub: w.key(), Desk: "alpha", Server: fakeServer, State: store.EpicOpened, OpenedAt: w.e.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.e.Store.PutLink(core.Link{Hub: w.key(), Epic: core.SessionKey{Server: fakeServer, SessionID: session}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range entries {
+		if _, _, err := w.e.Store.AppendHubInbox(context.Background(), w.hub, store.HubInboxEntry{Epic: sessions[0], HubKey: w.key(), Kind: store.InboxAttention,
+			Subject: attentionQuestion, By: "codex-11", Body: "which one?", DedupeKey: fmt.Sprint("q-", i)}, w.e.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, notice := startHook(t, w.e, w.term, "block:a", "s1")
+	for _, s := range sessions {
+		if !strings.Contains(notice, s) {
+			t.Errorf("the notice does not name %s", s)
+		}
+	}
+	for i := range entries {
+		if !strings.Contains(notice, fmt.Sprintf("hub:%d", i+1)) {
+			t.Errorf("the notice does not name hub:%d", i+1)
+		}
+	}
+	if l := core.ContextLen(notice); l > core.ContextCap || strings.Contains(notice, "is not in this notice") {
+		t.Errorf("the notice is %d long:\n%s", l, notice)
 	}
 }
