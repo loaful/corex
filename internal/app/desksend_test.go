@@ -363,4 +363,19 @@ func TestAnAnswerNeverRingsAnotherAgentOfTheSameHandle(t *testing.T) {
 	if hubRings(t, w.e, second.Handle) != 0 || len(*w.shown) != shown+1 {
 		t.Errorf("%s, another agent, has %d rings; shown %q", second.Handle, hubRings(t, w.e, second.Handle), *w.shown)
 	}
+	// The same when the handle changed hands after the answer was addressed
+	// and before it was kept; and an answer to no message rings nobody.
+	for _, to := range []int64{asked.Seq, 999} {
+		x := store.HubInboxEntry{To: first.Handle, Body: "yes", InReplyTo: to, By: "pi-01", FromDesk: "alpha"}
+		if _, o, _, err := w.e.keepMessage(ctx, w.hub, x, ""); err != nil || o.Shown != (to == asked.Seq) {
+			t.Errorf("an answer to %d, addressed before: %+v %v", to, o, err)
+		}
+		sweep(t, w.e, w.key(), 2)
+		if n := hubRings(t, w.e, second.Handle); n != 0 {
+			t.Errorf("%s, another agent, has %d rings for an answer to %d", second.Handle, n, to)
+		}
+	}
+	if len(*w.shown) != shown+2 {
+		t.Errorf("shown %q", *w.shown)
+	}
 }

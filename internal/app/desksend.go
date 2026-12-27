@@ -54,6 +54,26 @@ func messageOwner(x store.HubInboxEntry) epicOwner {
 	return recordedOwner(x.HubKey, x.Desk, x.To, x.At)
 }
 
+// messageHearer is messageOwner for a ring. An answer to an agent is for the
+// one that sent the message it answers, so that message's time bounds it: an
+// agent that took the handle since, even as the answer was being kept, is
+// another. Without that message nobody is known to have asked.
+func (e Env) messageHearer(x store.HubInboxEntry) (epicOwner, error) {
+	to := messageOwner(x)
+	if to.Handle == "" {
+		return to, nil
+	}
+	asked, ok, err := e.Store.HubInboxBySeq(x.HubKey.Dir(), x.InReplyTo)
+	if err != nil {
+		return epicOwner{}, err
+	}
+	if !ok || asked.By != to.Handle {
+		return epicOwner{}, fmt.Errorf("inbox entry %d answers %s, and entry %d is no message of it", x.Seq, to.Handle, x.InReplyTo)
+	}
+	to.Since = asked.At
+	return to, nil
+}
+
 // SendToDesk keeps r in the Hub's inbox and rings the desk's holder for it. An
 // agent may write to every desk but the one it holds.
 func (e Env) SendToDesk(ctx context.Context, op Operator, r DeskSendRequest) (DeskSendResult, error) {

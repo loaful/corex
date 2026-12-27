@@ -403,7 +403,7 @@ func inHub(h, hub core.HubKey) bool {
 // of x's Epic.
 func (e Env) entryOwner(x store.HubInboxEntry) (epicOwner, error) {
 	if x.Kind == store.InboxMessage {
-		return messageOwner(x), nil
+		return e.messageHearer(x)
 	}
 	return e.ownerOf(x.HubKey, x.Epic)
 }

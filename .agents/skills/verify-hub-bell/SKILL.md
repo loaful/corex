@@ -24,7 +24,7 @@ journalled and retried.
 - **Covered files and functions:**
   - `internal/app/hubring.go`: `ringFresh`, `ringEntry`, `carryRing`, `leftUnread`, `sendRing`, `ringCopy`, `pinnedLive`, `hearer`, `entryOwner`, `inHub`, `liveOwner`, `ownerOnRecord`, `quarantinedFrom`, `legacyRing`, `ensureRingStore`, `sweepHub`, `sweepRings`, `sweepEntry`, `strandedRings`, `strandedIn`, `personalMoved`, `HubSweep`
   - `internal/app/hubnotice.go`: `showEntry`
-  - `internal/app/desksend.go`: `messageOwner`, `keepMessage`
+  - `internal/app/desksend.go`: `messageOwner`, `messageHearer`, `keepMessage`
   - `internal/app/hubinbox.go`: `epicOwner`, `ownerOf`, `lifecycleOwner`, `ownerOnLink`
   - `internal/app/desk.go`: `deskHolder`, `sitDown`, `offDesk`
   - `internal/store/identity.go`: `Moved` (the end of a hold)

@@ -177,7 +177,11 @@ func TestHubBellRowsThroughTheRingAndItsReplay(t *testing.T) {
 				x.Epic, x.By, want, wantShown = "", "", 0, 1
 			}
 			if r.kind == store.InboxMessage {
-				x.Epic, x.To = "", "claude-09"
+				asked, _, err := e.Store.AppendHubInbox(ctx, hub, store.HubInboxEntry{HubKey: noticeHub(hub), Kind: r.kind, By: "claude-09", DedupeKey: "asked"}, e.Now())
+				if err != nil {
+					t.Fatal(err)
+				}
+				x.Epic, x.To, x.InReplyTo = "", "claude-09", asked.Seq
 			}
 			kept, _, err := e.Store.AppendHubInbox(ctx, hub, x, e.Now())
 			if err != nil {
