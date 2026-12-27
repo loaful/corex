@@ -1,33 +1,32 @@
-# Verifies every push to main and every pull request: build, vet, the
-# short test suite with and without the race detector, and a scan for known
-# vulnerabilities. The app tests drive amq.Fake here; the few that need amq
-# itself, and the Rex end-to-end tests, skip on this runner. Run
-# `COREX_REAL=1 go test -timeout 30m ./...` locally before tagging a release.
+# The commit stage: every pull request and every push to main. The machine has
+# no amq and no Rex; the tests that need amq itself run in full.yml.
 name: ci
 
 on:
+  pull_request:
   push:
     branches: [main]
-  pull_request:
 
 permissions:
   contents: read
 
 jobs:
-  test:
+  check:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - name: build
-        run: go build ./...
-      - name: vet
-        run: go vet ./...
-      - name: test
-        run: COREX_HOME="$(mktemp -d)" go test -short ./...
-      - name: race
-        run: COREX_HOME="$(mktemp -d)" go test -short -race ./...
-      - name: govulncheck
-        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+      - run: make check
+
+  vulnerabilities:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
