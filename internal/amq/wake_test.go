@@ -184,6 +184,23 @@ func TestWakeRetireFailsClosedWithoutFence(t *testing.T) {
 	}
 }
 
+// A waker that just started writes two files one after the other, and amq
+// refuses to retire it in between: the retirement asks again, and gives up on
+// a waker whose files never agree.
+func TestWakeRetireAsksAgainWhileTheWakerWritesItsState(t *testing.T) {
+	st := WakeState{Status: "valid", HasTarget: true, Generation: "g1", Target: WakeTarget{InjectVia: "/x/corex", InjectArgs: []string{"inject", "bob", "/r"}}}
+	const refused = `echo '{"status":"refused","reason":"wake state legacy mismatch: prepared existence mismatch"}'; exit 1`
+	seen := filepath.Join(t.TempDir(), "seen")
+	bin, calls := stubAmq(t, "if [ ! -e '"+seen+"' ]; then : > '"+seen+"'; "+refused+"; fi\necho '{\"status\":\"retired\"}'")
+	if err := WakeRetire(shortly(t), bin, "/r", "bob", st); err != nil || len(calls()) != 2 {
+		t.Errorf("refused once: %v after %q", err, calls())
+	}
+	bin, _ = stubAmq(t, refused)
+	if err := WakeRetire(shortly(t), bin, "/r", "bob", st); err == nil {
+		t.Error("a waker whose files never agree counts as retired")
+	}
+}
+
 func TestAmqEnvStripsSessionPins(t *testing.T) {
 	for _, k := range []string{"AM_ROOT", "AM_ME", "AM_SESSION", "AM_BASE_ROOT", "AM_ROOT_ID", "AM_BASE_ROOT_ID"} {
 		t.Setenv(k, "pin-"+k)

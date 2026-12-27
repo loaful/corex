@@ -227,7 +227,8 @@ func WakeCheck(ctx context.Context, amqBin, root, handle string) (WakeState, err
 	}
 }
 
-// wakeCheckTries bounds the looks of one WakeCheck at a waker that changes.
+// wakeCheckTries bounds the looks of one WakeCheck at a waker that changes,
+// and the tries of one WakeRetire.
 const wakeCheckTries = 4
 
 func wakeCheckOnce(ctx context.Context, amqBin, root, handle string) (WakeState, error) {
@@ -306,19 +307,28 @@ func WakeRetire(ctx context.Context, amqBin, root, handle string, st WakeState) 
 	}
 	args := append([]string{"wake", "retire", "--root", root, "--me", handle, "--json"}, st.Target.retireArgs()...)
 	args = append(args, "--if-generation", st.Generation)
-	out, err := runAmq(ctx, amqBin, args...)
-	status, reason := parseStatusReason(out)
-	switch status {
-	case "retired", "retired_with_residue":
-		return nil
+	for attempt := 1; ; attempt++ {
+		out, err := runAmq(ctx, amqBin, args...)
+		status, reason := parseStatusReason(out)
+		switch {
+		case status == "retired", status == "retired_with_residue":
+			return nil
+		case strings.Contains(reason, "no wake lock present"):
+			return nil
+		case strings.Contains(reason, "wake state legacy mismatch") && attempt < wakeCheckTries:
+			// A starting waker is between two of its files. The generation
+			// still fences the next try.
+			select {
+			case <-ctx.Done():
+			case <-time.After(100 * time.Millisecond):
+				continue
+			}
+		}
+		if err != nil {
+			return fmt.Errorf("amq wake retire %s: %w", handle, err)
+		}
+		return fmt.Errorf("amq wake retire %s: %s: %s", handle, status, reason)
 	}
-	if strings.Contains(reason, "no wake lock present") {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("amq wake retire %s: %w", handle, err)
-	}
-	return fmt.Errorf("amq wake retire %s: %s: %s", handle, status, reason)
 }
 
 // errRepairRefused is a repair amq will not do, whatever the time: the waker
