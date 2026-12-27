@@ -47,6 +47,8 @@ type reviveWorld struct {
 	sids map[string]string // block -> the conversation a write there resumes
 }
 
+// newReviveWorld replaces Diagnostics until t ends, and waits for its
+// adoptions, which log there, only then: one world to a t.
 func newReviveWorld(t *testing.T) *reviveWorld {
 	t.Helper()
 	fish := rex.Process{PID: shellPID, Name: "-fish"}
@@ -487,17 +489,19 @@ func isCode(err error, c fault.Code) bool {
 // is typed, and the agent is refused (codex-27's round-1 S1).
 func TestReviveRefusesADraftEndingInAPromptGlyph(t *testing.T) {
 	for _, draft := range []string{"❯ echo pending # \r\n", "user@host:~$ echo $\r\n", "user@host:~$ echo \"a\r\n> \r\n"} {
-		w := newReviveWorld(t)
-		w.term.mu.Lock()
-		w.term.screens["block:w"] = draft
-		w.term.mu.Unlock()
-		res, err := w.revive(ReviveRequest{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if a := byHandle(res)["pi-03"]; a.Action != ReviveRefused || len(w.writes("block:w")) != 0 {
-			t.Errorf("%q: %+v, writes %q", draft, a, w.writes("block:w"))
-		}
+		t.Run(draft, func(t *testing.T) {
+			w := newReviveWorld(t)
+			w.term.mu.Lock()
+			w.term.screens["block:w"] = draft
+			w.term.mu.Unlock()
+			res, err := w.revive(ReviveRequest{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if a := byHandle(res)["pi-03"]; a.Action != ReviveRefused || len(w.writes("block:w")) != 0 {
+				t.Errorf("%q: %+v, writes %q", draft, a, w.writes("block:w"))
+			}
+		})
 	}
 }
 
@@ -621,8 +625,6 @@ func (r lostReply) NewWindow(ctx context.Context, session, tab, label, dir strin
 // of that label cannot be told apart, and nothing more is started
 // (codex-27's round-2 S2).
 func TestReviveFindsATabWhoseReplyWasLost(t *testing.T) {
-	// Each world waits for its adoptions as its subtest ends: one that still
-	// ran would log while the next world replaces Diagnostics.
 	t.Run("one tab is adopted", func(t *testing.T) {
 		w := newReviveWorld(t)
 		w.term.mu.Lock()
@@ -744,56 +746,58 @@ func TestReviveReconcilesAnInPlaceLaunch(t *testing.T) {
 // (codex-27's round-3 S2).
 func TestReviveReplansALaunchARestartKilled(t *testing.T) {
 	for _, respawn := range []bool{false, true} {
-		w := newReviveWorld(t)
-		w.term.mu.Lock()
-		w.term.wrote, w.term.started = nil, nil
-		if respawn {
-			delete(w.term.windows, "block:o")
-		}
-		w.term.mu.Unlock()
-		if _, err := w.revive(ReviveRequest{Timeout: 30 * time.Millisecond}); err != nil {
-			t.Fatal(err)
-		}
-		pending, _ := w.e.Store.PendingRevives(reviveSess)
-		pl := pending["pi-01"]
-		if pl.ServerInstance != "i" || pl.Block == "" {
-			t.Fatalf("respawn=%v: pending %+v", respawn, pl)
-		}
-		_ = os.Remove(pl.Script) // it ran, then the server restarted before its adoption
-		w.term.mu.Lock()
-		w.term.fgs[pl.Block] = rex.Process{PID: shellPID + 1, Name: "-fish"}
-		w.term.screens[pl.Block] = "\x1b[1m❯\x1b[0m echo half-typed\r\n"
-		w.term.mu.Unlock()
-		w.e.Rex = restartedTerm{w.term, "i-after-restart"}
-		w.e.RexOn = func(string) Terminal { return w.e.Rex }
-		before := len(w.writes(pl.Block))
-		res, err := w.revive(ReviveRequest{Timeout: 30 * time.Millisecond})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if a := byHandle(res)["pi-01"]; a.Action != ReviveRefused || len(w.writes(pl.Block)) != before {
-			t.Errorf("respawn=%v: a draft in the restored pane: %+v", respawn, a)
-		}
-		w.term.mu.Lock()
-		w.term.screens[pl.Block] = "\x1b[1m❯\x1b[0m \r\n"
-		w.term.mu.Unlock()
-		res, err = w.revive(ReviveRequest{Timeout: 30 * time.Millisecond})
-		if err != nil {
-			t.Fatal(err)
-		}
-		a := byHandle(res)["pi-01"]
-		if a.Action != ReviveResumedInPlace || a.Block != pl.Block || len(w.writes(pl.Block)) != before+1 {
-			t.Errorf("respawn=%v: %+v, %d writes", respawn, a, len(w.writes(pl.Block)))
-		}
-		w.term.mu.Lock()
-		tabs := len(w.term.launches)
-		w.term.mu.Unlock()
-		if want := map[bool]int{false: 0, true: 1}[respawn]; tabs != want {
-			t.Errorf("respawn=%v: %d tabs opened", respawn, tabs)
-		}
-		if p, _ := w.e.Store.PendingRevives(reviveSess); p["pi-01"].ServerInstance != "i-after-restart" {
-			t.Errorf("respawn=%v: the new launch's record %+v", respawn, p["pi-01"])
-		}
+		t.Run(fmt.Sprintf("respawn=%v", respawn), func(t *testing.T) {
+			w := newReviveWorld(t)
+			w.term.mu.Lock()
+			w.term.wrote, w.term.started = nil, nil
+			if respawn {
+				delete(w.term.windows, "block:o")
+			}
+			w.term.mu.Unlock()
+			if _, err := w.revive(ReviveRequest{Timeout: 30 * time.Millisecond}); err != nil {
+				t.Fatal(err)
+			}
+			pending, _ := w.e.Store.PendingRevives(reviveSess)
+			pl := pending["pi-01"]
+			if pl.ServerInstance != "i" || pl.Block == "" {
+				t.Fatalf("respawn=%v: pending %+v", respawn, pl)
+			}
+			_ = os.Remove(pl.Script) // it ran, then the server restarted before its adoption
+			w.term.mu.Lock()
+			w.term.fgs[pl.Block] = rex.Process{PID: shellPID + 1, Name: "-fish"}
+			w.term.screens[pl.Block] = "\x1b[1m❯\x1b[0m echo half-typed\r\n"
+			w.term.mu.Unlock()
+			w.e.Rex = restartedTerm{w.term, "i-after-restart"}
+			w.e.RexOn = func(string) Terminal { return w.e.Rex }
+			before := len(w.writes(pl.Block))
+			res, err := w.revive(ReviveRequest{Timeout: 30 * time.Millisecond})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if a := byHandle(res)["pi-01"]; a.Action != ReviveRefused || len(w.writes(pl.Block)) != before {
+				t.Errorf("respawn=%v: a draft in the restored pane: %+v", respawn, a)
+			}
+			w.term.mu.Lock()
+			w.term.screens[pl.Block] = "\x1b[1m❯\x1b[0m \r\n"
+			w.term.mu.Unlock()
+			res, err = w.revive(ReviveRequest{Timeout: 30 * time.Millisecond})
+			if err != nil {
+				t.Fatal(err)
+			}
+			a := byHandle(res)["pi-01"]
+			if a.Action != ReviveResumedInPlace || a.Block != pl.Block || len(w.writes(pl.Block)) != before+1 {
+				t.Errorf("respawn=%v: %+v, %d writes", respawn, a, len(w.writes(pl.Block)))
+			}
+			w.term.mu.Lock()
+			tabs := len(w.term.launches)
+			w.term.mu.Unlock()
+			if want := map[bool]int{false: 0, true: 1}[respawn]; tabs != want {
+				t.Errorf("respawn=%v: %d tabs opened", respawn, tabs)
+			}
+			if p, _ := w.e.Store.PendingRevives(reviveSess); p["pi-01"].ServerInstance != "i-after-restart" {
+				t.Errorf("respawn=%v: the new launch's record %+v", respawn, p["pi-01"])
+			}
+		})
 	}
 }
 
