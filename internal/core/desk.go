@@ -47,47 +47,51 @@ const deskSeparator = " · "
 // handle, so a row of tabs reads by what each is for.
 func DeskTabLabel(d Desk, paneLabel string) string { return Task(d.Name) + deskSeparator + paneLabel }
 
-// deskNoticeMax is the most a holder's notice takes of its start notice, in
-// ContextLen's units: with the identity before it and the lines around it, it
-// stays within StartBudget once the prompts are pointers.
-const deskNoticeMax = 5000
-
 // DeskItem is one thing that waits at a desk, as its holder's start notice
 // names it: with what it is about, and in as few words as still name it and
 // each entry of it.
 type DeskItem struct{ Full, Short string }
 
-// HolderNotice is what the holder of d is told at every start; messages is
-// every message to the desk that nothing has answered, and epics every open
-// Epic of the desk, with what waits on it. Each is named, those that do not
-// fit in full in short. Only when the short ones alone are more than a hook
-// can carry does the notice say how many it leaves out, and where to read them
-// first.
-func HolderNotice(d Desk, messages, epics []DeskItem) string {
-	var s string
-	all := len(messages) + len(epics)
-	for full := all; full >= 0; full-- {
-		if s = holderNotice(d, messages, epics, full, all); ContextLen(s) <= deskNoticeMax {
-			return s
+// HeldDesk is a desk as its holder is told of it at every start (StartParts).
+// Messages is every message to the desk that
+// nothing has answered, and Epics every open Epic of it,
+// with what waits on it.
+type HeldDesk struct {
+	Desk     Desk
+	Messages []DeskItem
+	Epics    []DeskItem
+}
+
+// items is everything that waits at h, in the order it is listed.
+func (h HeldDesk) items() int { return len(h.Messages) + len(h.Epics) }
+
+// within is the notice of h in at most room units. It names everything: what
+// does not fit in full, in short. Only when the short ones alone are more than
+// room does it leave some out (all is false), and then it says how many, first,
+// and where to read them.
+func (h HeldDesk) within(room int) (s string, all bool) {
+	for full := h.items(); full >= 0; full-- {
+		if s = h.notice(full, h.items()); ContextLen(s) <= room {
+			return s, true
 		}
 	}
-	for shown := all - 1; shown >= 0; shown-- {
-		if s = holderNotice(d, messages, epics, 0, shown); ContextLen(s) <= deskNoticeMax {
+	for shown := h.items() - 1; shown >= 0; shown-- {
+		if s = h.notice(0, shown); ContextLen(s) <= room {
 			break
 		}
 	}
-	return s
+	return s, false
 }
 
-// holderNotice is HolderNotice with the first full of its items, messages and
-// then Epics, in full, the others in short, and those from shown on only
-// counted.
-func holderNotice(d Desk, messages, epics []DeskItem, full, shown int) string {
+// notice names the first full of h's items in full, those up to shown in
+// short, and counts the rest.
+func (h HeldDesk) notice(full, shown int) string {
+	d := h.Desk
 	s := fmt.Sprintf("Desk: you hold the desk `%s` of the Hub %s, and nobody else does while you run. "+
 		"The page of its folder is %s: read it before you start. "+
 		"Every Epic you open belongs to this desk, and its reports ring you. "+
 		"`corex desk list` names the other desks, and `corex desk send <desk> --body \"…\"` writes to one.", d.Name, d.Hub, d.Page())
-	if left := len(messages) + len(epics) - shown; left > 0 {
+	if left := h.items() - shown; left > 0 {
 		s += fmt.Sprintf(" %d of what waits here is not in this notice: run `corex desk list --desk %s` before anything else.", left, shellWord(d.Name))
 	}
 	i := 0
@@ -102,15 +106,15 @@ func holderNotice(d Desk, messages, epics []DeskItem, full, shown int) string {
 			i++
 		}
 	}
-	if len(messages) > 0 {
-		s += fmt.Sprintf("\nMessages to the desk that nothing has answered (%d), quoted from their senders (answer one with `corex hub reply <its number> --body \"…\"`):", len(messages))
-		list(messages)
+	if len(h.Messages) > 0 {
+		s += fmt.Sprintf("\nMessages to the desk that nothing has answered (%d), quoted from their senders (answer one with `corex hub reply <its number> --body \"…\"`):", len(h.Messages))
+		list(h.Messages)
 	}
-	if len(epics) == 0 {
+	if len(h.Epics) == 0 {
 		return s + "\nThe desk has no open Epic."
 	}
-	s += fmt.Sprintf("\nThe desk's open Epics (%d), each with the inbox entries nothing has answered (read one with `corex hub inbox --since <its number - 1> --limit 1`):", len(epics))
-	list(epics)
+	s += fmt.Sprintf("\nThe desk's open Epics (%d), each with the inbox entries nothing has answered (read one with `corex hub inbox --since <its number - 1> --limit 1`):", len(h.Epics))
+	list(h.Epics)
 	return s
 }
 

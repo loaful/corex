@@ -278,13 +278,13 @@ func noHubForDesk() *fault.Error {
 		With("reason", "no_hub").WithNext("corex hub list")
 }
 
-// deskNotice is what rec's start notice says of its desk, "" for an agent
-// that has none: to the holder, the desk's open Epics with what waits on
-// each, and the messages nothing has answered.
-func (e Env) deskNotice(rec agent) string {
+// deskNotice is what rec's start notice says of its desk: held to its holder,
+// said to an agent that has the desk and does not hold it, and neither to one
+// that has none.
+func (e Env) deskNotice(rec agent) (said string, held *core.HeldDesk) {
 	switch {
 	case rec.Desk.IsZero():
-		return ""
+		return "", nil
 	case rec.holds(rec.Desk):
 		epics, err := e.deskEpics(rec.Desk)
 		if err != nil {
@@ -302,20 +302,20 @@ func (e Env) deskNotice(rec agent) string {
 		for _, m := range open[rec.Desk.Name] {
 			messages = append(messages, core.DeskItem{Full: m.line(), Short: fmt.Sprintf("hub:%d", m.Seq)})
 		}
-		return core.HolderNotice(rec.Desk, messages, lines)
+		return "", &core.HeldDesk{Desk: rec.Desk, Messages: messages, Epics: lines}
 	}
 	recs, err := e.agents()
 	if err != nil {
 		fmt.Fprintf(Diagnostics, "who holds the desk %s: %v\n", rec.Desk.Name, err)
 	}
 	if holder, ok := deskHolder(recs, rec.Desk); ok {
-		return core.BystanderNotice(rec.Desk, holder.Handle)
+		return core.BystanderNotice(rec.Desk, holder.Handle), nil
 	}
 	key, err := e.hubOfSession(rec.SessionID)
 	if err != nil {
 		fmt.Fprintf(Diagnostics, "the Hub of %s: %v\n", rec.SessionID, err)
 	}
-	return core.EmptyDeskNotice(rec.Desk, key.Dir() == rec.Desk.Hub)
+	return core.EmptyDeskNotice(rec.Desk, key.Dir() == rec.Desk.Hub), nil
 }
 
 // DeskEpic is an open Epic of a desk, and what waits on it.

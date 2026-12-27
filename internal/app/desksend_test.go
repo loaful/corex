@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/fault"
@@ -263,10 +264,18 @@ func TestAnOpIDSendsOneMessage(t *testing.T) {
 		other := r
 		other.Hub = w.hub
 		change(&other)
-		_, err := w.e.SendToDesk(ctx, w.user(), other)
-		if code, reason := faultReason(err); code != fault.Conflict || reason != "op_id_reused" {
-			t.Errorf("%+v under a used op id: %v", other, err)
+		for _, dry := range []bool{true, false} {
+			other.DryRun = dry
+			_, err := w.e.SendToDesk(ctx, w.user(), other)
+			if code, reason := faultReason(err); code != fault.Conflict || reason != "op_id_reused" {
+				t.Errorf("%+v under a used op id: %v", other, err)
+			}
 		}
+	}
+	preview := r
+	preview.DryRun = true
+	if again := w.send(t, w.user(), preview); !again.Replayed || again.Seq != sent.Seq {
+		t.Errorf("the retry's preview: %+v", again)
 	}
 	if err := os.Rename(deskFolder(w.hub, "beta"), deskFolder(w.hub, "moved")); err != nil {
 		t.Fatal(err)
@@ -277,6 +286,15 @@ func TestAnOpIDSendsOneMessage(t *testing.T) {
 	ringOf(t, w.e, b.Handle, sent.Seq)
 	if all, err := w.e.ListDesks(ctx, w.e.Getenv, "", "beta"); err != nil || len(all) != 1 || !all[0].Missing || len(all[0].Messages) != 1 {
 		t.Errorf("a desk whose folder is gone while a message waits there: %+v %v", all, err)
+	}
+	if _, err := w.answer(w.at(t, "block:b"), sent.Seq, "yes", "op-2"); err != nil {
+		t.Fatal(err)
+	}
+	for _, dry := range []bool{true, false} {
+		_, err := w.e.SendToLeadFor(ctx, w.at(t, "block:b"), HubSendRequest{ReplyTo: sent.Seq, Body: "no", OpID: "op-2", DryRun: dry})
+		if code, reason := faultReason(err); code != fault.Conflict || reason != "op_id_reused" {
+			t.Errorf("another answer under a used op id, dry run %v: %v", dry, err)
+		}
 	}
 }
 
@@ -315,5 +333,34 @@ func TestOnlyANoticeAndAMessageAreOfNoEpic(t *testing.T) {
 		if (err == nil) != ok {
 			t.Errorf("a %s of no Epic: %v", kind, err)
 		}
+	}
+}
+
+// The agent that asked is gone for good and another has its handle: the
+// answer rings nobody and shows on the desktop, now and at every sweep.
+func TestAnAnswerNeverRingsAnotherAgentOfTheSameHandle(t *testing.T) {
+	w := newDeskEpics(t)
+	ctx := context.Background()
+	openAt(t, w.e, w.term, "block:a", "s1", deskFolder(w.hub, "alpha"))
+	first, _ := openAt(t, w.e, w.term, "block:c", "s0", w.hub)
+	asked := w.send(t, w.at(t, "block:c"), DeskSendRequest{Desk: "alpha", Body: "is it done?"})
+	leaveDesk(t, w.e, "block:c")
+	now := w.e.Now().Add(ReserveFor + time.Hour)
+	w.e.Now = func() time.Time { return now }
+	if err := w.e.Collect(ctx); err != nil {
+		t.Fatal(err)
+	}
+	second, _ := openAt(t, w.e, w.term, "block:c", "s7", w.hub)
+	if second.Handle != first.Handle {
+		t.Fatalf("the second agent is %s, not %s again", second.Handle, first.Handle)
+	}
+	shown := len(*w.shown)
+	ans, err := w.answer(w.at(t, "block:a"), asked.Seq, "yes", "op-a")
+	if err != nil || ans.To != "" || !ans.Shown {
+		t.Fatalf("the answer: %+v %v", ans, err)
+	}
+	sweep(t, w.e, w.key(), 2)
+	if hubRings(t, w.e, second.Handle) != 0 || len(*w.shown) != shown+1 {
+		t.Errorf("%s, another agent, has %d rings; shown %q", second.Handle, hubRings(t, w.e, second.Handle), *w.shown)
 	}
 }

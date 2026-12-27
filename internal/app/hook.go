@@ -801,7 +801,8 @@ func (e Env) identityParts(ctx context.Context, a Adoption, unreadMail string) c
 	if core.RoleCaps(a.Agent.Role).Announced {
 		tail = append(tail, core.LeadNotice(a.Mates))
 	}
-	tail = append(tail, e.deskNotice(a.Agent), e.obligationNotice(ctx, a.Agent))
+	said, held := e.deskNotice(a.Agent)
+	tail = append(tail, said, e.obligationNotice(ctx, a.Agent))
 	g, lead := e.leadGrant(a.Agent)
 	var receipt *core.GrantReceipt
 	if lead {
@@ -821,6 +822,7 @@ func (e Env) identityParts(ctx context.Context, a Adoption, unreadMail string) c
 		Task:     core.TaskNotice(a.Agent.Handle, a.Agent.Role, e.SelfBin+" agent title", a.Agent.Task),
 		Briefing: e.briefing(ctx, a),
 		Receipt:  receipt,
+		Held:     held,
 		Tail:     strings.Join(kept, "\n\n"),
 	}
 }

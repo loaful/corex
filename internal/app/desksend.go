@@ -75,26 +75,24 @@ func (e Env) SendToDesk(ctx context.Context, op Operator, r DeskSendRequest) (De
 		return DeskSendResult{}, fmt.Errorf("find the desk %s: %w", r.Desk, err)
 	}
 	if !found {
-		// A retry finds what it sent, the folder gone since or not.
 		d = core.Desk{Hub: scope.hubDir, Name: r.Desk}
-		sent := false
-		if r.OpID != "" {
-			if _, sent, err = e.Store.HubInboxByKey(scope.hubDir, messageKey(r.OpID)); err != nil {
-				return DeskSendResult{}, err
-			}
-		}
-		if !sent {
-			return DeskSendResult{}, noSuchDesk(scope.hubDir, r.Desk)
-		}
 	}
 	x := store.HubInboxEntry{Desk: d.Name, Body: r.Body, Asked: r.Asked, By: op.By()}
+	sent, replayed, err := e.sentBefore(scope.hubDir, x, r.OpID)
+	if err != nil {
+		return DeskSendResult{}, err
+	}
+	if !found && !replayed {
+		// A retry finds what it sent, the folder gone since or not.
+		return DeskSendResult{}, noSuchDesk(scope.hubDir, r.Desk)
+	}
 	if op.Personal() {
 		if op.Agent.holds(d) {
 			return DeskSendResult{}, refusal(fault.Conflict, "own_desk", "%s holds the desk %s: a message to it would ring its sender", op.Agent.Handle, d.Name).With("desk", d.Name)
 		}
 		x.FromDesk = op.Agent.owning().Desk.Name
 	}
-	res := DeskSendResult{Hub: scope.hubDir, DryRun: r.DryRun}
+	res := DeskSendResult{Hub: scope.hubDir, Seq: sent.Seq, Replayed: replayed, DryRun: r.DryRun}
 	if !r.DryRun {
 		kept, o, replayed, err := e.keepMessage(ctx, scope.hubDir, x, r.OpID)
 		if err != nil {
@@ -109,7 +107,8 @@ func (e Env) SendToDesk(ctx context.Context, op Operator, r DeskSendRequest) (De
 // answerMessage keeps r, the answer of op to the message got of the Hub
 // directory dir, and rings whoever sent got: the desk its sender held, the
 // sender when it is a personal agent of no desk, else nobody, and the user's
-// desktop shows it.
+// desktop shows it: so does the answer to an agent whose handle another has
+// taken since.
 func (e Env) answerMessage(ctx context.Context, op Operator, dir string, got store.HubInboxEntry, r HubSendRequest) (HubSendResult, error) {
 	res := HubSendResult{Hub: dir, InReplyTo: got.Seq, DryRun: r.DryRun}
 	x := store.HubInboxEntry{Desk: got.FromDesk, Body: r.Body, InReplyTo: got.Seq, By: op.By()}
@@ -128,10 +127,19 @@ func (e Env) answerMessage(ctx context.Context, op Operator, dir string, got sto
 		if err != nil {
 			return res, err
 		}
-		if ok && a.Role == core.PersonalRole && a.Desk.IsZero() {
+		if ok && a.Role == core.PersonalRole && a.Desk.IsZero() && !a.FirstAdoptedAt.After(got.At) {
 			x.To = a.Handle
 		}
 	}
+	sent, replayed, err := e.sentBefore(dir, x, r.OpID)
+	if err != nil {
+		return res, err
+	}
+	if replayed {
+		// It went where it went, whoever has the handle now.
+		x.Desk, x.To = sent.Desk, sent.To
+	}
+	res.Seq, res.Replayed = sent.Seq, replayed
 	if !r.DryRun {
 		kept, o, replayed, err := e.keepMessage(ctx, dir, x, r.OpID)
 		if err != nil {
@@ -144,6 +152,28 @@ func (e Env) answerMessage(ctx context.Context, op Operator, dir string, got sto
 		res.Desk = e.seatNamed(ctx, core.Desk{Hub: dir, Name: x.Desk})
 	}
 	return res, nil
+}
+
+// sentBefore is the message the op id already sent, found false for none or
+// for no op id; one that is not x is refused (sameMessage).
+func (e Env) sentBefore(dir string, x store.HubInboxEntry, opID string) (kept store.HubInboxEntry, found bool, err error) {
+	if opID == "" {
+		return kept, false, nil
+	}
+	if kept, found, err = e.Store.HubInboxByKey(dir, messageKey(opID)); err != nil || !found {
+		return store.HubInboxEntry{}, false, err
+	}
+	return kept, true, sameMessage(kept, x, opID)
+}
+
+// sameMessage refuses an op id that sent kept and now names x, another
+// message. Whom an answer goes to is no part of it: that follows from the
+// message it answers.
+func sameMessage(kept, x store.HubInboxEntry, opID string) error {
+	if kept.Kind != store.InboxMessage || kept.InReplyTo != x.InReplyTo || kept.Body != x.Body || kept.Asked != x.Asked || x.InReplyTo == 0 && kept.Desk != x.Desk {
+		return refusal(fault.Conflict, "op_id_reused", "--op-id %q already sent another message (inbox entry %d)", opID, kept.Seq)
+	}
+	return nil
 }
 
 // keepMessage keeps x, a message of the Hub directory dir, once per op id, and
@@ -165,8 +195,10 @@ func (e Env) keepMessage(ctx context.Context, dir string, x store.HubInboxEntry,
 	if err != nil {
 		return x, ringOutcome{}, false, fmt.Errorf("keep the message in the inbox of %s: %w", dir, err)
 	}
-	if !added && (kept.Kind != x.Kind || kept.InReplyTo != x.InReplyTo || kept.Body != x.Body || kept.Asked != x.Asked || x.InReplyTo == 0 && kept.Desk != x.Desk) {
-		return kept, ringOutcome{}, false, refusal(fault.Conflict, "op_id_reused", "--op-id %q already sent another message (inbox entry %d)", opID, kept.Seq)
+	if !added {
+		if err := sameMessage(kept, x, opID); err != nil {
+			return kept, ringOutcome{}, false, err
+		}
 	}
 	o, err := e.ringFresh(ctx, kept)
 	if err != nil {
