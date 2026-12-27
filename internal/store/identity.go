@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -107,6 +108,8 @@ type Identity struct {
 	// LastPlacement is where the agent last ran and why it left; nil until
 	// its first lease ends.
 	LastPlacement *Placement `json:"last_placement,omitempty"`
+	// Unknown is what a later corex wrote here (unknown.go).
+	Unknown jsontext.Value `json:",embed"`
 }
 
 // Session is the agent session the handle runs as now, "" when none was
@@ -145,6 +148,14 @@ type Fence struct {
 	// PlacedAt is when Generation last changed: the handle's copies of mail
 	// sent before it are fenced from it.
 	PlacedAt time.Time `json:"placed_at,omitempty"`
+	// Unknown is what a later corex wrote here (unknown.go).
+	Unknown jsontext.Value `json:",embed"`
+}
+
+// Equal reports whether f and o place a handle in the same session, by the
+// same move.
+func (f Fence) Equal(o Fence) bool {
+	return f.Server == o.Server && f.SessionID == o.SessionID && f.Generation == o.Generation && f.PlacedAt == o.PlacedAt
 }
 
 // moved returns f placed in session on server at at: a new generation when
@@ -206,6 +217,8 @@ type Lease struct {
 	// lease was taken, for a harness whose session directory the adapter
 	// cannot know (Pi honors --session-dir and PI_CODING_AGENT_SESSION_DIR).
 	TranscriptPath string `json:"transcript_path,omitempty"`
+	// Unknown is what a later corex wrote here (unknown.go).
+	Unknown jsontext.Value `json:",embed"`
 }
 
 // Placement is a lease that ended, kept in its Identity: where the agent
@@ -222,6 +235,8 @@ type Placement struct {
 	// Unfinished is set while the departure's notices (core.LeftNotice's
 	// wake of a lead) are owed; collection finishes them.
 	Unfinished bool `json:"unfinished,omitempty"`
+	// Unknown is what a later corex wrote here (unknown.go).
+	Unknown jsontext.Value `json:",embed"`
 }
 
 // Reasons a departure records that are not a binding check's code.
@@ -264,7 +279,10 @@ func (id *Identity) UnmarshalJSON(b []byte) error {
 	if err := json.Unmarshal(b, (*plain)(id)); err != nil {
 		return err
 	}
-	return DecodeDelegated(b, &id.Delegated)
+	if err := DecodeDelegated(b, &id.Delegated); err != nil {
+		return err
+	}
+	return dropUnknown(&id.Unknown, legacyDelegatedKey)
 }
 
 // IdentityOf returns h's identity; ok is false when the handle has none.
@@ -429,7 +447,8 @@ func (s Store) AcquireLease(l Lease, at time.Time) (Lease, error) {
 	for _, o := range leases {
 		switch {
 		case o.Handle == l.Handle && o.Server == l.Server && o.Incarnation.Same(l.Incarnation):
-			l.Epoch = o.Epoch
+			// The caller built l afresh; it is the same lease still.
+			l.Epoch, l.Unknown = o.Epoch, o.Unknown
 		case o.Handle == l.Handle:
 			l.Epoch = max(l.Epoch, o.Epoch+1)
 		case o.BlockID == l.BlockID && o.Server == l.Server:

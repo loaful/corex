@@ -24,7 +24,7 @@ func TestLinkAndUnlink(t *testing.T) {
 		}
 	}
 	links, err := s.Links()
-	if err != nil || len(links) != 2 || links[0] != a || links[1] != b {
+	if err != nil || len(links) != 2 || !links[0].Equal(a) || !links[1].Equal(b) {
 		t.Fatalf("links %v %v", links, err)
 	}
 	if existed, err := s.DeleteLink(a); err != nil || !existed {
@@ -33,7 +33,7 @@ func TestLinkAndUnlink(t *testing.T) {
 	if existed, err := s.DeleteLink(a); err != nil || existed {
 		t.Fatalf("second unlink: %v %v", existed, err)
 	}
-	if links, _ := s.Links(); len(links) != 1 || links[0] != b {
+	if links, _ := s.Links(); len(links) != 1 || !links[0].Equal(b) {
 		t.Fatalf("after unlink %v", links)
 	}
 	// Under the AMQ root's extension area, where amq cleanup leaves it.

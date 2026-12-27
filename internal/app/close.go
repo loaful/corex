@@ -1017,7 +1017,7 @@ func (e Env) replayClose(ctx context.Context, c closer, r CloseRequest, hash str
 		}
 		if len(op.ClosedLinks) > 0 {
 			merged := mergeLinks(lc.ClosedLinks, op.ClosedLinks...)
-			if !slices.Equal(merged, lc.ClosedLinks) {
+			if !slices.EqualFunc(merged, lc.ClosedLinks, core.Link.Equal) {
 				lc.ClosedLinks = merged
 				if err := e.Store.PutEpicLifecycle(lc); err != nil {
 					return res, true, fmt.Errorf("record the Epic's closed grants: %w", err)

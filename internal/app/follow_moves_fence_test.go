@@ -40,7 +40,7 @@ func TestAStaleLayoutDoesNotWriteAMovedLeaseBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := recordOf(t, e, incumbent.Handle)
-	if !now.Live() || now.Place != moved.Place || now.Fence != moved.Fence {
+	if !now.Live() || now.Place != moved.Place || !now.Fence.Equal(moved.Fence) {
 		t.Errorf("the stale layout wrote the move back: place %+v fence %+v, want place %+v fence %+v", now.Place, now.Fence, moved.Place, moved.Fence)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"slices"
@@ -319,6 +320,16 @@ func (e Env) withStored(id string, b json.RawMessage) (json.RawMessage, error) {
 	return append(out, '\n'), err
 }
 
+// storedView is view.json as a rebuild writes it over the one before: what
+// the lead recorded and the rebuild keeps stays byte for byte, and so does
+// what a later corex wrote (internal/store/unknown.go).
+type storedView struct {
+	SessionView
+	Narrative json.RawMessage `json:"narrative,omitempty"`
+	Progress  json.RawMessage `json:"progress,omitempty"`
+	Unknown   jsontext.Value  `json:",embed"`
+}
+
 // RefreshRequest is what `epic refresh` asks to update in the lead's view.
 // Summary, when non-empty, replaces Narrative; otherwise the previous one is
 // kept. Progress, when non-nil, declaratively replaces Progress (derived in
@@ -376,30 +387,40 @@ func (e Env) refreshView(ctx context.Context, key core.SessionKey, req RefreshRe
 		defer unlock()
 	}
 	var prev SessionView
+	var out storedView
 	if b, ok, err := e.Store.ReadView(key.SessionID); err == nil && ok {
-		_ = json.Unmarshal(b, &prev)
+		if json.Unmarshal(b, &prev) == nil {
+			_ = json.Unmarshal(b, &out)
+		}
 	}
 	if req.Summary != "" {
 		v.Narrative = &ViewNarrative{Text: req.Summary, At: v.AsOf.At}
+		if out.Narrative, err = json.Marshal(v.Narrative); err != nil {
+			return RefreshResult{}, err
+		}
 	} else {
 		v.Narrative = prev.Narrative
 	}
 	switch {
 	case req.ClearProgress:
-		v.Progress = nil
+		v.Progress, out.Progress = nil, nil
 	case req.Progress != nil:
 		p, _, err := store.DeriveProgress(*req.Progress, prev.Progress, v.AsOf.At)
 		if err != nil {
 			return RefreshResult{}, fault.New(fault.InvalidInput, "invalid progress: %v", err)
 		}
 		v.Progress = &p
+		if out.Progress, err = json.Marshal(p); err != nil {
+			return RefreshResult{}, err
+		}
 	default:
 		v.Progress = prev.Progress
 	}
 	if req.DryRun {
 		return RefreshResult{SessionView: v, DryRun: true}, nil
 	}
-	if err := e.Store.PutView(key.SessionID, v); err != nil {
+	out.SessionView = v
+	if err := e.Store.PutView(key.SessionID, out); err != nil {
 		return RefreshResult{}, err
 	}
 	return RefreshResult{SessionView: v}, nil

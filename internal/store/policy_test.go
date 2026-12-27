@@ -3,6 +3,7 @@ package store
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -22,7 +23,7 @@ func TestEpicPolicyStore(t *testing.T) {
 	if err := s.PutSessionPolicy(want); err != nil {
 		t.Fatal(err)
 	}
-	if got, ok, err := s.SessionPolicy("session:e"); err != nil || !ok || got != want {
+	if got, ok, err := s.SessionPolicy("session:e"); err != nil || !ok || !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %+v ok=%v err=%v, want %+v", got, ok, err, want)
 	}
 	path := filepath.Join(s.P.Root(), "extensions", "corex", "sessions", "session_e", "policy.json")
@@ -90,7 +91,7 @@ func TestSessionPoliciesListsRecordedAndPreservesOpenOpID(t *testing.T) {
 		t.Fatal(err)
 	}
 	ps, err := s.SessionPolicies()
-	if err != nil || len(ps) != 2 || ps[0] != a || ps[1] != b {
+	if err != nil || len(ps) != 2 || !reflect.DeepEqual(ps[0], a) || !reflect.DeepEqual(ps[1], b) {
 		t.Fatalf("SessionPolicies = %+v err=%v, want [%+v %+v]", ps, err, a, b)
 	}
 	if err := os.WriteFile(s.P.policyPath("session:b"), []byte("{"), 0o600); err != nil {

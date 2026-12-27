@@ -1,0 +1,39 @@
+package store
+
+import (
+	"encoding/json"
+	"encoding/json/jsontext"
+)
+
+// Processes of two versions share the state directory: a session watcher
+// outlives an upgrade and goes on rewriting the records of its agents. So
+// every agent or session record that is read, changed, and written back has a
+// field Unknown: the members this corex has no field for, as a later one
+// wrote them. It is embedded, so a write returns what the read did not know.
+//
+// A record made anew starts without: a new lease of a handle takes nothing
+// from the one before it. A value that names something and is compared whole
+// (Place, Incarnation, core.SessionKey, core.Desk) has none either: a later
+// corex adds beside such a value, not inside it.
+
+// dropUnknown removes the member name from u, a record's Unknown.
+func dropUnknown(u *jsontext.Value, name string) error {
+	if len(*u) == 0 {
+		return nil
+	}
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(*u, &members); err != nil {
+		return err
+	}
+	if _, ok := members[name]; !ok {
+		return nil
+	}
+	delete(members, name)
+	if len(members) == 0 {
+		*u = nil
+		return nil
+	}
+	b, err := json.Marshal(members)
+	*u = b
+	return err
+}

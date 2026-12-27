@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json/jsontext"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -33,6 +34,8 @@ type PendingRevive struct {
 	ShellPID       int       `json:"shell_pid,omitempty"`
 	ServerInstance string    `json:"server_instance"`
 	At             time.Time `json:"at"`
+	// Unknown is what a later corex wrote here (unknown.go).
+	Unknown jsontext.Value `json:",embed"`
 }
 
 func (p Paths) revivePath(id string) string { return filepath.Join(p.SessionDir(id), "revive.json") }

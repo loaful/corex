@@ -476,6 +476,17 @@ restart), the release retired the waker, and the adoption starts a new one
 that rings for the mail kept unread (executed in
 `internal/e2e/restart_test.go`).
 
+Processes of two versions share these files: a session watcher outlives an
+upgrade and goes on recording the moves and departures of its agents. A write
+therefore gives back what its read did not know: the identity, its fence and
+last placement, the lease, and the session's records that change (the policy,
+the lifecycle with its hand-backs, the pending revives, the links) carry the
+members of a later version (`Unknown`, `internal/store/unknown.go`), and a
+rebuilt view keeps the lead's narrative and progress as they were written. A
+new process's lease starts without them. A place, an incarnation, a session
+key, and a desk are compared whole and carry none, so a new fact goes beside
+such a value, not into it.
+
 The binding is the lease: `(server, block_id, incarnation)`, with the
 server's instance id. A different process in the same block is a different
 agent process: it keeps the handle only by resuming the same session, and the

@@ -543,7 +543,7 @@ func placedAsRead(now, rec agent) bool {
 	if rec.Live() {
 		return samePlacement(now, rec)
 	}
-	return !now.Live() && now.Place == rec.Place && now.Fence == rec.Fence
+	return !now.Live() && now.Place == rec.Place && now.Fence.Equal(rec.Fence)
 }
 
 // ErrRefused is a send or read the gateway refused.

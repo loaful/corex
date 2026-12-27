@@ -96,7 +96,7 @@ func samePlacement(now, probed agent) bool {
 	return now.Handle == probed.Handle &&
 		sameBinding(now, probed) &&
 		now.Place == probed.Place &&
-		now.Fence == probed.Fence &&
+		now.Fence.Equal(probed.Fence) &&
 		now.lease.ServerInstance == probed.lease.ServerInstance
 }
 

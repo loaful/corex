@@ -288,7 +288,7 @@ func TestHubNewcomerRefusedWhenTheWindowMovesBack(t *testing.T) {
 	if after := stateOf(t, e); !after.equal(before) {
 		t.Errorf("a refused admission changed the world:\nbefore %+v\nafter  %+v", before, after)
 	}
-	if now := recordOf(t, e, incumbent.Handle); now.SessionID != "session:s" || now.Fence != fence {
+	if now := recordOf(t, e, incumbent.Handle); now.SessionID != "session:s" || !now.Fence.Equal(fence) {
 		t.Errorf("the incumbent's placement moved: %+v (fence %+v, was %+v)", now.Place, now.Fence, fence)
 	}
 	if !strings.Contains(r.Notice, "window:1") {
