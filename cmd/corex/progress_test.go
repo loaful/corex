@@ -39,9 +39,13 @@ func (w *onWaiting) Write(p []byte) (int, error) {
 func TestCLIHubInboxWaitProgressHumanVsMachine(t *testing.T) {
 	home := isolate(t)
 	stubTools(t)
-	hubDir := filepath.Join(home, "hub")
-	if err := os.MkdirAll(hubDir, 0o755); err != nil {
-		t.Fatal(err)
+	// The machine cases wait on an inbox that stays empty: with an entry in it
+	// they would not wait, and have nothing to keep quiet about.
+	hubDir, emptyHub := filepath.Join(home, "hub"), filepath.Join(home, "empty-hub")
+	for _, dir := range []string{hubDir, emptyHub} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 	getenv := os.Getenv
 	deliver := func(t *testing.T, key string) func() {
@@ -90,7 +94,7 @@ func TestCLIHubInboxWaitProgressHumanVsMachine(t *testing.T) {
 
 	t.Run("machine_json_flag", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
-		code := run([]string{"hub", "inbox", "--hub", hubDir, "--wait", "250ms", "--json"},
+		code := run([]string{"hub", "inbox", "--hub", emptyHub, "--wait", "250ms", "--json"},
 			out.Streams{Stdout: &stdout, Stderr: &stderr, StdoutTTY: true}, getenv, strings.NewReader(""))
 		if code != 0 {
 			t.Fatalf("exit %d, stdout=%q stderr=%q", code, stdout.String(), stderr.String())
@@ -109,7 +113,7 @@ func TestCLIHubInboxWaitProgressHumanVsMachine(t *testing.T) {
 
 	t.Run("machine_non_tty_stdout", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
-		code := run([]string{"hub", "inbox", "--hub", hubDir, "--wait", "250ms"},
+		code := run([]string{"hub", "inbox", "--hub", emptyHub, "--wait", "250ms"},
 			out.Streams{Stdout: &stdout, Stderr: &stderr, StdoutTTY: false}, getenv, strings.NewReader(""))
 		if code != 0 {
 			t.Fatalf("exit %d, stdout=%q stderr=%q", code, stdout.String(), stderr.String())
