@@ -578,13 +578,36 @@ func (x *session) syncAsk() {
 	req := elicitation(x.id, *x.sent.question)
 	go func() {
 		defer cancel()
-		resp, err := sdk.SendRequest[v2.CreateElicitationResponse](x.s.conn, ctx, v2.ClientMethodElicitationCreate, req)
+		resp, err := x.s.elicit(ctx, req)
 		select {
 		case x.answered <- answer{a, resp, err}:
 		case <-ctx.Done():
 		case <-x.s.conn.Done():
 		}
 	}()
+}
+
+// elicit asks the client a question, and takes it back when ctx ends before the
+// answer. sdk.SendRequest would leave it open when ctx ends while the question
+// is being written: the client may have read it by then.
+func (s *server) elicit(ctx context.Context, q v2.CreateElicitationRequest) (v2.CreateElicitationResponse, error) {
+	var none v2.CreateElicitationResponse
+	if err := ctx.Err(); err != nil {
+		return none, err
+	}
+	req, err := sdk.PrepareRequest[v2.CreateElicitationResponse](s.conn, v2.ClientMethodElicitationCreate, q)
+	if err != nil {
+		return none, err
+	}
+	defer req.Abandon()
+	if err := req.Dispatch(context.WithoutCancel(ctx), sdk.DispatchOptions{}); err != nil {
+		return none, err
+	}
+	resp, err := req.Wait(ctx)
+	if err != nil && ctx.Err() != nil {
+		_ = req.CancelRequest(context.WithoutCancel(ctx)) // fails only with the connection
+	}
+	return resp, err
 }
 
 // withdraw takes back the question the client has open, if any.

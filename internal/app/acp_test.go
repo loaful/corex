@@ -2,6 +2,7 @@ package app_test
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -621,6 +622,41 @@ func TestACPCancelKeepsTheEpic(t *testing.T) {
 	if n := w.Opened(); n != 1 {
 		t.Errorf("%d Epics opened", n)
 	}
+}
+
+// slowPipe is a client that has read a question while the write of it has not
+// returned yet: that waits for written.
+type slowPipe struct {
+	io.Writer
+	written chan struct{}
+}
+
+func (p slowPipe) Write(b []byte) (int, error) {
+	n, err := p.Writer.Write(b)
+	if bytes.Contains(b, []byte(`"elicitation/create"`)) {
+		<-p.written
+	}
+	return n, err
+}
+
+// A question the client has read is taken back even when the cancel comes
+// before the write of it returned.
+func TestACPCancelAsTheQuestionIsWritten(t *testing.T) {
+	w := app.NewACPWorld(t)
+	written := make(chan struct{})
+	c := connect(t, w, true, func(cfg *acp.Config) { cfg.Out = slowPipe{cfg.Out, written} })
+	release := sync.OnceFunc(func() { close(written) })
+	t.Cleanup(release) // before connect's own, which waits for the server
+	session, lead := begin(t, w, c, "Write the page.")
+	lead.Ask("How small?")
+	id, _ := c.asked()
+	c.notify("session/cancel", msg{"sessionId": session})
+	eventually(t, "the Epic stopped", lead.ToldStopped)
+	release()
+	c.next("the question withdrawn", func(m msg) bool {
+		p, _ := m["params"].(msg)
+		return m["method"] == "$/cancel_request" && p["requestId"] == id
+	})
 }
 
 // A cancel while the Epic is being opened waits for its lead, stops it, and
