@@ -1154,10 +1154,28 @@ every file, a `.1` before its current file at equal times.
 ## Development
 
 ```bash
-go test -timeout 30m ./...                 # includes internal/e2e: scripted agents on a private Rex server and real amq wake
-go test -timeout 30m -short ./...          # skips internal/e2e
-COREX_LIVE=1 go test ./internal/rex/     # inside a Rex terminal: the rex CLI client against the live server
+make check   # before every land, under 5 minutes; ci.yml runs it too
+make gate    # every test that needs no Rex, with amq itself; full.yml runs it
+make hil     # in a Rex terminal: the tests that need the Rex app
+go test -timeout 30m ./internal/app -run TestX   # one test; COREX_REAL=1 runs it with amq
 ```
+
+`make check` builds, checks the format, vets, runs the CLI contract
+(`scripts/verify-cli-contract.sh --profile tests/corex.env bin/corex`) and the
+`-short` tests under the race detector. The app tests run against `amq.Fake`,
+in several processes, and files are not flushed to the disk (the build tag
+`nosync`). A test that takes long says `testing.Short()`; its package keeps a
+fast test of the same contract.
+
+`make gate` runs the full suite with `COREX_REAL=1`, against the `amq` on
+`PATH`, and fails when there is none; then it runs it again under the race
+detector. Nothing waits for it before a land: run it by hand only when the
+whole suite is what you change, and otherwise the test that would catch your
+change (`COREX_REAL=1` when it is about amq).
+
+`make hil` runs `internal/e2e` (scripted agents, each test on a private Rex
+server with real `amq wake`) and the `rex` client against the server of the
+terminal it runs in, where it opens one tab and closes it.
 
 `internal/core` holds all policy and has no I/O; `internal/app` wires it to the
 `rex` CLI (`internal/rex`), `amq` (`internal/amq`), and the state directory
@@ -1175,26 +1193,34 @@ ported in part from the classifier of
 [herdr-amq-adapter](https://github.com/est7/herdr-amq-adapter) and herdr-projects.
 `docs/design.md` §9 lists every package.
 
-Keep the `-timeout`: `internal/app` alone runs for about 9 minutes on a Mac,
-`-short` included, and longer on a loaded one, and `go test` kills a package
-after 10 minutes by default.
-
-Run one test suite at a time: e2e hooks that exceed their budget under
+Keep the `-timeout` when you run `internal/app` as a whole: it takes about 9
+minutes in one process, and `go test` kills a package after 10 by default.
+Run one end-to-end suite at a time: its hooks that exceed their budget under
 several concurrent suites fail the test instead of retrying.
 
-`.github/workflows/ci.yml` builds, vets, and runs the short tests with and
-without the race detector plus `govulncheck` on every push to `main` and every
-pull request. The app tests run there against `amq.Fake`; the few that need
-amq itself, and the Rex end-to-end tests, skip. Before a release run the full
-suite locally against amq too: `COREX_REAL=1 go test -timeout 30m ./...`.
+Three workflows run them on GitHub:
 
-To release, run the tests, then push an annotated tag whose message body is
-the release notes (`git tag -a vX.Y.Z -F notes.txt`, subject line `vX.Y.Z`).
-`.github/workflows/release.yml` fails in its first step on a tag without a
-body, then builds the four archives and `SHA256SUMS` and publishes the
-release. Enable the repository's hooks once with
-`git config core.hooksPath .githooks`: `.githooks/pre-push` then refuses to
-push a `v*` tag whose message has no body, before CI sees it. The `update-corex.yml` workflow in
+| Workflow | Starts on | Does |
+|---|---|---|
+| `ci.yml` | pull requests, pushes to `main` | `make check` and `govulncheck`, without amq |
+| `full.yml` | tags `v*-*`, every night, by hand | the parts of `make gate`, with the amq that `scripts/install-amq.sh` pins; for a candidate `vX.Y.Z-rc.N` also the release files, which it cannot publish |
+| `release.yml` | tags `vX.Y.Z` | publishes the candidate's files unchanged, when `scripts/verify-promote.sh` allows it |
+
+To release `vX.Y.Z`, push the tag `vX.Y.Z-rc.1` on a commit of `main`.
+`full.yml` runs the full suite and builds the four archives and `SHA256SUMS`
+(`make dist VERSION=vX.Y.Z`); they already carry the final version. On a Mac,
+run `make hil` on that commit and record it as the commit status `hil`. When
+something fails, fix it on `main` and push the next `-rc.N` there. When both
+are green, tag the same commit `vX.Y.Z`, annotated, with the release notes as
+the message's body (`git tag -a vX.Y.Z -F notes.txt`, subject line `vX.Y.Z`),
+run `scripts/verify-promote.sh vX.Y.Z`, and push the tag. `release.yml` makes
+the same check again: the tag is on the highest candidate, whose `full.yml`
+run is green and still has its files, and `hil` succeeded. A published tag
+never moves; a later fix is the next patch version.
+
+Enable the repository's hooks once with `git config core.hooksPath .githooks`:
+`.githooks/pre-push` then refuses to push a tag `vX.Y.Z` whose message has no
+body, before CI sees it. The `update-corex.yml` workflow in
 [loaful/homebrew-tap](https://github.com/loaful/homebrew-tap) then bumps the
 formula on its own: it runs hourly and on `workflow_dispatch` (input `tag`),
 and `release.yml` dispatches it right after publishing when the

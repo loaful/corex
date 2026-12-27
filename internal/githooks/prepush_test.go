@@ -321,6 +321,12 @@ func TestPrePushRefusesAVersionTagWithoutReleaseNotes(t *testing.T) {
 		r.commit("Start")
 		r.pushAccepted("refs/heads/main", "main")
 	})
+	t.Run("a candidate tag without a body is accepted", func(t *testing.T) {
+		r := newRepo(t)
+		r.commit("Start")
+		r.git("tag", "v1.0.0-rc.1")
+		r.pushAccepted("refs/tags/v1.0.0-rc.1", "v1.0.0-rc.1")
+	})
 	t.Run("a tag outside v* without a body is accepted", func(t *testing.T) {
 		r := newRepo(t)
 		r.commit("Start")

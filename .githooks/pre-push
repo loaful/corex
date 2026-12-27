@@ -1,12 +1,13 @@
 #!/bin/sh
 # Refuses to push a v* tag that has no release notes. release.yml publishes
-# the tag's message body as the release notes and fails the job when it is
-# empty; this hook makes the same check before the tag leaves the machine.
+# the tag's message body as the release notes and refuses an empty one; this
+# hook makes the same check before the tag leaves the machine. A tag with a
+# hyphen (the candidate vX.Y.Z-rc.N) publishes nothing and needs no notes.
 # Enable it with: git config core.hooksPath .githooks
 #
 # git passes <remote-name> <remote-url> as arguments and one line per ref on
 # stdin: <local ref> <local sha> <remote ref> <remote sha>. Only lines whose
-# remote ref is refs/tags/v* are judged; branches and other tags pass, and
+# remote ref is refs/tags/v* without a hyphen are judged; the others pass, and
 # deleting a remote tag (an all-zero local sha) is always allowed.
 #
 # The body is read on the exact object the remote ref will point at (the
@@ -83,6 +84,7 @@ refuse() {
 status=0
 while read -r _ local_sha remote_ref _; do
 	case $remote_ref in
+	refs/tags/v*-*) continue ;;
 	refs/tags/v*) ;;
 	*) continue ;;
 	esac
