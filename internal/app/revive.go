@@ -593,7 +593,7 @@ func (e Env) newBlocksLabelled(ctx context.Context, session, label string, prior
 // harness, closed with its Epic, replaced, or gone with its block.
 func reviveCandidate(rec agent, required bool) bool {
 	switch {
-	case rec.Role == core.PersonalRole:
+	case core.IsPersonal(rec.Role):
 		return false
 	case required, rec.Live():
 		return true

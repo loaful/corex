@@ -147,7 +147,7 @@ func (e Env) answerMessage(ctx context.Context, op Operator, dir string, got sto
 		if err != nil {
 			return res, err
 		}
-		if ok && a.Role == core.PersonalRole && a.Desk.IsZero() && !a.FirstAdoptedAt.After(got.At) {
+		if ok && core.IsPersonal(a.Role) && a.Desk.IsZero() && !a.FirstAdoptedAt.After(got.At) {
 			x.To = a.Handle
 		}
 	}

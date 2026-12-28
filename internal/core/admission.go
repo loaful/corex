@@ -99,17 +99,17 @@ func (f SessionFacts) Conflict() bool {
 // role.
 func AdmitRole(f SessionFacts, from, to string) string {
 	switch {
-	case roleLocked(from) && to != from:
+	case roleLocked(from) && ClassOf(to) != ClassOf(from):
 		return ReasonRoleLocked
 	case to == ConsultantRole && f.Hub():
 		return ReasonSessionPure
 	case to == ConsultantRole:
 		return ReasonConsultLaunchOnly
-	case to == PersonalRole && f.Epic():
+	case IsPersonal(to) && f.Epic():
 		return ReasonNoPersonal
-	case to == PersonalRole && f.Plain:
+	case IsPersonal(to) && f.Plain:
 		return ReasonPlainSession
-	case to != PersonalRole && f.Hub():
+	case !IsPersonal(to) && f.Hub():
 		return ReasonSessionPure
 	}
 	return ""
@@ -131,7 +131,7 @@ func AdmitConsultant(f SessionFacts, from string) string {
 
 // roleLocked reports whether an agent of role keeps it for good.
 func roleLocked(role string) bool {
-	return role == PersonalRole || role == ConsultantRole
+	return IsPersonal(role) || role == ConsultantRole
 }
 
 // IntendedRole resolves the role an arriving agent means to hold, before

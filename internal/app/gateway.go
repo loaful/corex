@@ -54,7 +54,7 @@ func (e Env) gatewayEndpoint(rec agent) (core.Endpoint, error) {
 	if rec.Role == core.ConsultantRole {
 		return e.consultantEndpoint(rec, ep)
 	}
-	if rec.Role == core.PersonalRole {
+	if core.IsPersonal(rec.Role) {
 		if rec.Live() && placed(rec) && rec.Server == ep.Server && rec.SessionID == ep.SessionID {
 			hub, err := e.hubOfSession(ep.SessionID)
 			ep.Hub, ep.OffDesk = hub, rec.offDesk()
@@ -565,7 +565,7 @@ func refusal(code fault.Code, reason, format string, a ...any) *fault.Error {
 // hand-back, which the Hub's inbox keeps and rings the personal agent for.
 func refusedSend(from, to core.Endpoint, d core.Decision) error {
 	err := refused(fmt.Sprintf("%s to %s", from.Handle, to.Handle), d)
-	if d.Reason == core.ReasonPersonalOnly && to.Role == core.PersonalRole && from.Role != core.PersonalRole {
+	if d.Reason == core.ReasonPersonalOnly && core.IsPersonal(to.Role) && !core.IsPersonal(from.Role) {
 		return fmt.Errorf(`%w: report with "corex epic handback @<file>" (an Epic lead's path; the Hub's inbox keeps it and rings the personal agent)`, err)
 	}
 	return err
@@ -1073,7 +1073,7 @@ func (e Env) link(ctx context.Context, loc Location, epic string, link, dryRun b
 	if !ok || !rec.Live() {
 		return l, false, errors.New("no AMQ identity for this pane")
 	}
-	if rec.Role != core.PersonalRole {
+	if !core.IsPersonal(rec.Role) {
 		return l, false, refusal(fault.PermissionDenied, "refused", "only a %s agent links Epics, and %s is %q", core.PersonalRole, rec.Handle, rec.Role)
 	}
 	if epic == "" || epic == rec.SessionID {

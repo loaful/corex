@@ -384,7 +384,7 @@ func ringPin(a agent) store.RingTarget {
 // session of hub, and is not off its desk.
 func (e Env) pinnedLive(t store.RingTarget, hub core.HubKey) (agent, bool) {
 	a, ok, err := e.agentOf(t.Handle)
-	if err != nil || !ok || !a.Live() || a.lease.Epoch != t.Epoch || a.Server != t.Server || a.SessionID != t.SessionID || a.Role != core.PersonalRole || a.offDesk() {
+	if err != nil || !ok || !a.Live() || a.lease.Epoch != t.Epoch || a.Server != t.Server || a.SessionID != t.SessionID || !core.IsPersonal(a.Role) || a.offDesk() {
 		return agent{}, false
 	}
 	if h, err := e.hubOfSession(a.SessionID); err != nil || !inHub(h, hub) {
@@ -448,7 +448,7 @@ func (e Env) hearer(hub core.HubKey, owner epicOwner) (a agent, live bool, err e
 	} else if !owner.Since.IsZero() && a.FirstAdoptedAt.After(owner.Since) || a.offDesk() {
 		return agent{}, false, nil
 	}
-	if !live || !a.Live() || a.Role != core.PersonalRole || !placed(a) || hub.Server() != "" && a.Server != hub.Server() {
+	if !live || !a.Live() || !core.IsPersonal(a.Role) || !placed(a) || hub.Server() != "" && a.Server != hub.Server() {
 		return agent{}, false, nil
 	}
 	h, err := e.hubOfSession(a.SessionID)
@@ -768,7 +768,7 @@ func (e Env) strandedIn(ctx context.Context, hub core.HubKey) {
 // its Hub owes the Hub's rings: the stranded ones rung again, and, on
 // arrival, a sweep (in a process of its own: it is no hook's to wait on).
 func (e Env) personalMoved(ctx context.Context, rec agent, arrived bool) {
-	if rec.Role != core.PersonalRole || !placed(rec) {
+	if !core.IsPersonal(rec.Role) || !placed(rec) {
 		return
 	}
 	hub, err := e.hubOfSession(rec.SessionID)

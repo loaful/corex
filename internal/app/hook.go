@@ -837,7 +837,7 @@ func (e Env) identityParts(ctx context.Context, a Adoption, unreadMail string) c
 // Like the briefing it is advice: what cannot be read is reported and left
 // out.
 func (e Env) obligationNotice(ctx context.Context, rec agent) string {
-	if rec.Role != core.PersonalRole || rec.offDesk() {
+	if !core.IsPersonal(rec.Role) || rec.offDesk() {
 		return ""
 	}
 	me, err := e.gatewayEndpoint(rec)

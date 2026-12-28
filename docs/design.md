@@ -334,7 +334,7 @@ roles**).
 
 | Mode | Label | Who writes it |
 |---|---|---|
-| `auto` (follower) | the pane label of the one agent in it, behind the desk it holds, if any (`alpha · personal(claude-03) | audit`, `core.DeskTabLabel`) | the adapter, at adoption, `agent title`, `agent join --role`, a departure (`park`), and every reconciliation of the session (`agent collect`, the session's watcher) |
+| `auto` (follower) | the pane label of the one agent in it, behind the desk it holds, if any (`alpha · personal(claude-03) | audit`, or `alpha · coord(claude-03)` for a Coordinator, `core.DeskTabLabel`) | the adapter, at adoption, `agent title`, `agent join --role`, a departure (`park`), and every reconciliation of the session (`agent collect`, the session's watcher) |
 | `manual` | whatever the user typed | the user; the adapter never writes it again |
 
 Each agent gets a tab of its own by default: `agent summon` opens one in the
@@ -872,7 +872,7 @@ learns both with its identity, at adoption:
   `SessionStart` always briefs, so an agent keeps its briefing across a
   compaction. Lazy adoption briefs only a session new to the handle, or one
   whose adoption never finished.
-- Built in: roles `architect`, `consultant`, `implementer`, `personal`,
+- Built in: roles `architect`, `consultant`, `coordinator`, `implementer`, `personal`,
   `reviewer`, and crew `design`, rewritten from Runner's examples (MIT, see
   `internal/crew/builtin/NOTICE.md`); upgrading the binary updates them.
   The user's and a project's crews directories add to them
@@ -3096,8 +3096,16 @@ crew role, a custom one) is an ordinary crew member.
 | role | standing | listed | announced | supervised | close waits | summons | retirable | mail |
 |---|---|---|---|---|---|---|---|---|
 | any crew role | crew | yes | yes | yes | yes | yes | yes (not the Epic's lead, `sessionLead`) | its session |
-| `personal` | personal | no | no | no | no | no | no | named by its prompt |
+| `personal`, `coordinator` | personal | no | no | no | no | no | no | named by its prompt |
 | `consultant` | consultant | yes | no | no | no | no | no | its Hub's personal agents |
+
+The personal class has two names. A personal agent is called `coordinator`
+while it holds the desk of an appointed project, and `personal` otherwise
+(`core.StandingRole`): the name picks its prompt and its route and shows in
+its pane head, and permits nothing. Code asks the class (`core.IsPersonal`),
+never one of the names. A name read back from a pane head may be that of the
+agent before, so an adoption settles it anew (`adoptRole`), and the copy in the
+per-user registry of agent processes is compared by class (`whoRuns`).
 
 The rows are one per role class (`core.RoleClass`: member, personal,
 consultant), and the classes and the gateway's operation kinds are

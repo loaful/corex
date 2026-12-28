@@ -528,7 +528,7 @@ func (e Env) commitAdoption(ctx context.Context, p adoptionProbe, kind core.Kind
 		}
 	}
 	id.Role = role
-	if !hasOwn && role == core.PersonalRole {
+	if !hasOwn && core.IsPersonal(role) {
 		// Once, here: a handle made without a desk never gets one.
 		if id.Desk, _, err = deskIn(hubKey.Dir(), cwd); err != nil {
 			return c, fmt.Errorf("tell which desk %s is opened at: %w", cwd, err)
@@ -575,7 +575,7 @@ func (e Env) commitAdoption(ctx context.Context, p adoptionProbe, kind core.Kind
 	}
 	// A personal agent makes its session a Hub's before it is published, so
 	// no admission ever sees it in a session of no policy.
-	if id.Role == core.PersonalRole && admits {
+	if core.IsPersonal(id.Role) && admits {
 		if err := e.ensureHubPolicy(blk.SessionID, server, hubKey, handle); err != nil {
 			return c, err
 		}
@@ -583,7 +583,7 @@ func (e Env) commitAdoption(ctx context.Context, p adoptionProbe, kind core.Kind
 	// A desk is held in a session of its own Hub, whose rings reach it there.
 	if key, err := e.hubOfSession(blk.SessionID); err != nil {
 		return c, err
-	} else if role == core.PersonalRole && !id.Desk.IsZero() && key.Dir() == id.Desk.Hub {
+	} else if core.IsPersonal(role) && !id.Desk.IsZero() && key.Dir() == id.Desk.Hub {
 		holds, left, err := e.sitDown(id.Desk, lease, p.deskHolder, now)
 		if err != nil {
 			return c, err
@@ -865,15 +865,17 @@ func (e Env) finishAdoption(ctx context.Context, admitted agent) (agent, error) 
 	return now, nil
 }
 
-// adoptRole resolves the role an adopting agent carries before admission.
+// adoptRole resolves the role an adopting agent carries before admission. The
+// name in the pane head may be that of the agent before it there: one that
+// coordinated a project says nothing of the next.
 func adoptRole(own agent, hasOwn bool, blk rex.Block) string {
 	if hasOwn {
 		if own.Role == "" && core.LauncherLabel(blk.Label) {
-			return core.Role(blk.Label)
+			return core.StandingRole(core.Role(blk.Label), false)
 		}
 		return own.Role
 	}
-	return core.Role(blk.Label)
+	return core.StandingRole(core.Role(blk.Label), false)
 }
 
 // needsAdmission reports whether an adoption in blk, on server, will run
@@ -899,7 +901,7 @@ func contestedStandings(f core.SessionFacts, role string, summoned, delegated, i
 	worker := f.Live.Has(core.StandCrew) || f.Plain
 	if f.Policy != core.HostEpic && !f.Crew {
 		switch {
-		case role == core.PersonalRole && worker:
+		case core.IsPersonal(role) && worker:
 			need.Add(core.StandCrew)
 		case isConsult && f.Hub() && f.Conflict(), role == core.RoleNone && !isConsult && !summoned && !delegated && (inHub || f.Hub()):
 			if worker {
@@ -908,7 +910,7 @@ func contestedStandings(f core.SessionFacts, role string, summoned, delegated, i
 		}
 	}
 	autoPersonalFromHubDir := role == "" && !isConsult && !summoned && !delegated && inHub
-	if f.Policy != core.HostHub && f.Live.Has(core.StandPersonal) && !isConsult && ((role != core.PersonalRole && !autoPersonalFromHubDir) || summoned) {
+	if f.Policy != core.HostHub && f.Live.Has(core.StandPersonal) && !isConsult && ((!core.IsPersonal(role) && !autoPersonalFromHubDir) || summoned) {
 		need.Add(core.StandPersonal)
 	}
 	return need

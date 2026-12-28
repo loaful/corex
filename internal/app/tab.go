@@ -88,7 +88,7 @@ func (e Env) followTabIn(ctx context.Context, s Session, window string, recs []a
 		agents++
 		want = core.PaneLabel(r.Handle, r.Role, r.Task)
 		if r.holds(r.Desk) {
-			want = core.DeskTabLabel(r.Desk, want)
+			want = core.DeskTabLabel(r.Desk, r.Handle, r.Role, r.Task)
 		}
 	}
 	t, _, err := e.Store.Tab(window)

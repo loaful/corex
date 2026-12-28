@@ -43,9 +43,19 @@ func ValidDeskName(name string) bool {
 // agent that holds it.
 const deskSeparator = " · "
 
-// DeskTabLabel is the label of the tab of d's holder: the desk before the
-// handle, so a row of tabs reads by what each is for.
-func DeskTabLabel(d Desk, paneLabel string) string { return Task(d.Name) + deskSeparator + paneLabel }
+// coordinatorTab is CoordinatorRole in a tab, where a row of them leaves less
+// room than a pane head has. A pane head is read back as a role (Role) and
+// keeps the whole word; a tab never is.
+const coordinatorTab = "coord"
+
+// DeskTabLabel is the label of the tab of d's holder h, of role: the desk
+// before the handle, so a row of tabs reads by what each is for.
+func DeskTabLabel(d Desk, h Handle, role, task string) string {
+	if role == CoordinatorRole {
+		role = coordinatorTab
+	}
+	return Task(d.Name) + deskSeparator + PaneLabel(h, role, task)
+}
 
 // DeskItem is one thing that waits at a desk, as its holder's start notice
 // names it: with what it is about, and in as few words as still name it and

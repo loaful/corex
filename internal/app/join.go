@@ -164,7 +164,7 @@ func (e Env) takeRole(ctx context.Context, loc Location, h core.Handle, session,
 		}
 	}
 	var hubKey core.HubKey
-	if role == core.PersonalRole && rec.Role != core.PersonalRole {
+	if core.IsPersonal(role) && !core.IsPersonal(rec.Role) {
 		if rec.Delegated {
 			return agent{}, fault.New(fault.GuardDenied, "a personal agent is in the personal lane, and %s is recorded in the delegated lane", rec.Handle).
 				WithCause(ErrRefused).With("reason", GuardDelegated)
@@ -202,7 +202,7 @@ func (e Env) takeRole(ctx context.Context, loc Location, h core.Handle, session,
 	if preview {
 		return rec, nil
 	}
-	if role == core.PersonalRole && rec.Role != core.PersonalRole {
+	if core.IsPersonal(role) && !core.IsPersonal(rec.Role) {
 		if err := e.ensureHubPolicy(rec.SessionID, rec.Server, hubKey, rec.Handle); err != nil {
 			return agent{}, err
 		}
@@ -266,7 +266,9 @@ func (e Env) joinPlan(ctx context.Context, loc Location, crewName, role string) 
 	if err != nil {
 		return joinPlan{}, err
 	}
-	role = crew.Name(role)
+	// Nobody asks to be a Coordinator, and one that is stays it: the name
+	// follows its project.
+	role = core.StandingRole(crew.Name(role), rec.Role == core.CoordinatorRole)
 	var c crew.Crew
 	if name := crew.Name(crewName); name != "" {
 		var found bool

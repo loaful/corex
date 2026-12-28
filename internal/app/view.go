@@ -242,7 +242,7 @@ func (e Env) viewReader(ctx context.Context, loc Location, session string) (stri
 			return "", refused(fmt.Sprintf("%s reading the view of %s", rec.Handle, session), core.Decision{Reason: core.ReasonCrossEpic})
 		}
 		return rec.SessionID, nil
-	case rec.Role == core.PersonalRole:
+	case core.IsPersonal(rec.Role):
 		me, err := e.gatewayEndpoint(rec)
 		if err != nil {
 			return "", err
