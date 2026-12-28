@@ -177,6 +177,16 @@ func TestARealClaudeIsTheCoordinator(t *testing.T) {
 		time.Sleep(500 * time.Millisecond)
 		a.typeInto(block, "")
 	}
+	// turns counts the turns that claude has ended at a desk, as its Stop hook
+	// tells them.
+	turns := func(desk string) int {
+		b, _ := os.ReadFile(filepath.Join(a.dir, "stops"))
+		return strings.Count(string(b), "/"+desk+"\n")
+	}
+	ends := func(desk string, before int) {
+		t.Helper()
+		a.until("claude to end its turn at "+desk, time.Minute, func() bool { return turns(desk) > before })
+	}
 	role := func(h string) string {
 		b, _ := os.ReadFile(filepath.Join(a.home, "identities", h+".json"))
 		var id struct{ Role string }
@@ -200,6 +210,7 @@ func TestARealClaudeIsTheCoordinator(t *testing.T) {
 		items, _ := decoded(out)["items"].([]any)
 		return len(items) == 1 && doc(items[0].(map[string]any)).str("holder") != ""
 	})
+	ends("alpha", 0) // the prompt it started with is no turn after the appointment
 	from := time.Now()
 	d := a.run("p1", 0, "desk", "appoint", "alpha", "--repo", a.app, "--harness", "claude", "--model", "opus", "--effort", "high", "--asked", "give alpha a coordinator")
 	if d.str("coordinator.status") != "here" {
@@ -210,9 +221,10 @@ func TestARealClaudeIsTheCoordinator(t *testing.T) {
 	if block != seated || role(h) != "personal" {
 		t.Fatalf("%s in %s is %s before its next prompt", h, block, role(h))
 	}
+	n := turns("alpha")
 	prompt(block, "Which role do you have in this project now? Answer in one line.")
 	within("until its next prompt makes it the Coordinator", time.Now(), func() bool { return role(h) == "coordinator" })
-	time.Sleep(12 * time.Second)
+	ends("alpha", n)
 	text, _ := a.rexErr("capture", "-b", block)
 	t.Logf("its screen:\n%s", text)
 
@@ -273,8 +285,16 @@ func TestARealClaudeIsTheCoordinator(t *testing.T) {
 	}
 	t.Logf("RESULT appointed with nobody there, until it is opened: %s", time.Since(from).Round(100*time.Millisecond))
 	bh, bb := holder("beta")
+	ends("beta", 0)
 	a.typeInto(bb, "/exit")
-	within("beta's Coordinator leaves", time.Now(), func() bool { return len(a.leaseOf(bh)) == 0 || a.departureSettled(bh) })
+	within("beta's Coordinator leaves", time.Now(), func() bool {
+		if a.departureSettled(bh) {
+			return true
+		}
+		time.Sleep(time.Second)
+		_, _ = a.rexErr("block", "call", "-b", bb, "write", `{"data":"\r"}`) // its menu of commands may take the first
+		return false
+	})
 	before := leads()
 	from = time.Now()
 	if d := a.run("p1", 0, append([]string{"desk", "send", "beta"}, task("license", "add a license file")...)...); d.str("coordinator.status") != "opened" {
@@ -284,9 +304,10 @@ func TestARealClaudeIsTheCoordinator(t *testing.T) {
 
 	// Ended while it sits there: it is a personal agent from its next prompt.
 	a.run("p1", 0, "desk", "dismiss", "alpha", "--asked", "no coordinator any more")
+	n = turns("alpha")
 	prompt(block, "Which role do you have in this project now? Answer in one line.")
 	within("ended, until its next prompt makes it a personal agent", time.Now(), func() bool { return role(h) == "personal" })
-	time.Sleep(12 * time.Second)
+	ends("alpha", n)
 	text, _ = a.rexErr("capture", "-b", block)
 	t.Logf("its screen:\n%s", text)
 }
@@ -305,6 +326,9 @@ func (a *hubWorld) realClaude(claude string) {
 		cmd := fmt.Sprintf("env HOME='%s'%s '%s' hook %s --agent claude", a.dir, envs, a.adapter, h)
 		if ev == "SessionStart" { // its tool shell is this world's too
 			cmd = fmt.Sprintf("echo \"export HOME='%s' PATH='%s/bin':\\$PATH%s\" >>\"$CLAUDE_ENV_FILE\"; ", a.dir, a.dir, envs) + cmd
+		}
+		if ev == "Stop" {
+			cmd = fmt.Sprintf("echo \"$PWD\" >>'%s'; ", filepath.Join(a.dir, "stops")) + cmd
 		}
 		hooks[ev] = []any{map[string]any{"hooks": []any{map[string]any{"type": "command", "command": cmd, "timeout": 10}}}}
 	}
