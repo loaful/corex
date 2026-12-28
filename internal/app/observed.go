@@ -52,7 +52,7 @@ func (e Env) observed(ctx context.Context, key core.SessionKey, p *store.EpicPro
 	}
 	ctx, cancel := context.WithTimeout(ctx, observeFor)
 	defer cancel()
-	mail, err := e.reviewMail(key, since, plan)
+	mail, err := e.reviewMail(ctx, key, since, plan)
 	if err != nil {
 		fmt.Fprintf(Diagnostics, "the reviews of %s: %v\n", key.SessionID, err)
 	}
@@ -72,7 +72,11 @@ func (e Env) ObserveEpics(ctx context.Context, epics []CockpitEpic) {
 	turn := make(chan struct{}, observeAtOnce)
 	for i := range epics {
 		wg.Go(func() {
-			turn <- struct{}{}
+			select {
+			case turn <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
 			defer func() { <-turn }()
 			c := &epics[i]
 			c.Observed = e.observed(ctx, core.SessionKey{Server: c.Server, SessionID: c.SessionID}, c.Progress)
@@ -90,7 +94,7 @@ func (e Env) ObserveSession(ctx context.Context, v *SessionView) {
 // what the reviewers answered, each with the Slices of plan its subject names.
 // Only mail that corex sent within the session counts: its record says who was
 // a reviewer then.
-func (e Env) reviewMail(key core.SessionKey, since time.Time, plan []store.SliceProgress) ([]store.SliceEvidence, error) {
+func (e Env) reviewMail(ctx context.Context, key core.SessionKey, since time.Time, plan []store.SliceProgress) ([]store.SliceEvidence, error) {
 	members, err := e.sessionMembers(key)
 	if err != nil {
 		return nil, err
@@ -105,6 +109,9 @@ func (e Env) reviewMail(key core.SessionKey, since time.Time, plan []store.Slice
 		for _, id := range ids {
 			if id < from {
 				continue
+			}
+			if err := ctx.Err(); err != nil {
+				return out, err
 			}
 			p, ok, err := e.Store.CommittedProvenance(id)
 			if err != nil {
@@ -129,23 +136,28 @@ func (e Env) reviewMail(key core.SessionKey, since time.Time, plan []store.Slice
 const reviewerRole = "reviewer"
 
 // reviewKind is what the message h, sent as p records, shows of a review: work
-// handed to a reviewer, or its answer, which is a status too when it replies to
-// something. A question and a lead's reply to the findings show neither.
+// handed to a reviewer, or its answer to a request for review. A status of the
+// reviewer is none, whatever it says: it may still be reading. A question and a
+// lead's reply to the findings show neither.
 func reviewKind(p store.Provenance, h amq.Header) (store.EvidenceKind, bool) {
 	toReviewer := slices.ContainsFunc(p.To, func(t core.Endpoint) bool { return t.Role == reviewerRole })
 	switch {
 	case p.From.Role != reviewerRole && toReviewer && (h.Kind == "review_request" || h.Kind == "todo"):
 		return store.EvidenceReviewRequest, true
-	case p.From.Role == reviewerRole && !toReviewer && (h.Kind == "review_response" || h.Kind == "answer" || h.Kind == "status" && len(h.Refs) > 0):
+	case p.From.Role == reviewerRole && !toReviewer && h.Kind == "review_response":
 		return store.EvidenceReviewAnswer, true
 	}
 	return "", false
 }
 
+// slashed is a branch or a path in a subject.
+var slashed = regexp.MustCompile(`[\pL\pN_.-]+(?:/[\pL\pN_.-]+)+`)
+
 // slicesNamed are the ids of plan's Slices that subject names: by id as a word
-// of its own (S2), as one of a run of them (S2-S4), or by branch. An id that is
-// a bare number names nothing in a subject, where numbers count other things. A
-// plan of one Slice is what every subject is about.
+// of its own (S2), as one of a run of them (S2-S4), or by its whole branch; an
+// id within the name of another branch or a path names nothing. Nor does an id
+// that is a bare number, since numbers count other things in a subject. A plan of
+// one Slice is what every subject is about.
 func slicesNamed(subject string, plan []store.SliceProgress) []string {
 	if len(plan) == 1 {
 		return []string{plan[0].ID}
@@ -157,13 +169,20 @@ func slicesNamed(subject string, plan []store.SliceProgress) []string {
 		byLength[i] = i
 	}
 	slices.SortStableFunc(byLength, func(a, b int) int { return cmp.Compare(len(plan[b].ID), len(plan[a].ID)) })
-	rest := subject
+	rest := slashed.ReplaceAllStringFunc(subject, func(path string) string {
+		branch := strings.TrimRight(path, ".")
+		if i := slices.IndexFunc(plan, func(s store.SliceProgress) bool { return s.Branch == branch }); i >= 0 {
+			named[i] = true
+		} else if !slices.ContainsFunc(strings.Split(branch, "/"), func(part string) bool {
+			return !slices.ContainsFunc(plan, func(s store.SliceProgress) bool { return strings.EqualFold(s.ID, part) })
+		}) {
+			return path // S1/S2
+		}
+		return strings.Repeat(" ", len(path))
+	})
 	type span struct{ slice, from, to int }
 	var spans []span
 	for _, i := range byLength {
-		if b := plan[i].Branch; b != "" && strings.Contains(subject, b) {
-			named[i] = true
-		}
 		id := plan[i].ID
 		if strings.Trim(id, "0123456789.-_") == "" {
 			continue
@@ -203,10 +222,10 @@ func slicesNamed(subject string, plan []store.SliceProgress) []string {
 // nothing says which.
 type workBranch struct{ name, slice string }
 
-// sliceCommits are the commits made after since on the branches of the Epic lc:
-// those the lead named in plan, those named for a Slice in the Epic's own way,
-// and the one its own worktree is on. A merge brings in the work of others and
-// is not counted.
+// sliceCommits are the commits made after since on the branches of the Epic lc
+// (workBranches). A merge brings in the work of others and is not counted, and
+// neither is what the trunk has. Where nothing tells the trunk, nothing is: a
+// branch cut anew from it would pass others' commits for the Epic's.
 func (e Env) sliceCommits(ctx context.Context, lc store.EpicLifecycle, since time.Time, plan []store.SliceProgress) ([]store.SliceEvidence, error) {
 	dir, base, own, err := e.epicRepository(ctx, lc)
 	if err != nil || dir == "" {
@@ -217,18 +236,9 @@ func (e Env) sliceCommits(ctx context.Context, lc store.EpicLifecycle, since tim
 		return nil, err
 	}
 	defer repo.Close()
-	refs, err := readGit(ctx, repo, "for-each-ref", "--format=%(refname)", "refs/heads/", "refs/remotes/")
+	refs, err := readGit(ctx, repo, "for-each-ref", "--format=%(refname)", localRefs, "refs/remotes/")
 	if err != nil {
 		return nil, err
-	}
-	var local []string
-	var remote []string
-	for ref := range strings.FieldsSeq(refs) {
-		if b, ok := strings.CutPrefix(ref, "refs/heads/"); ok {
-			local = append(local, b)
-		} else if _, name, _ := strings.Cut(strings.TrimPrefix(ref, "refs/remotes/"), "/"); name == "HEAD" || name == "main" || name == "master" {
-			remote = append(remote, ref)
-		}
 	}
 	head := ""
 	if own {
@@ -237,23 +247,56 @@ func (e Env) sliceCommits(ctx context.Context, lc store.EpicLifecycle, since tim
 		}
 		head = strings.TrimSpace(head)
 	}
-	// What the Epic started from is not its work.
-	not := remote
+	var local []string
+	for ref := range strings.FieldsSeq(refs) {
+		if b, ok := strings.CutPrefix(ref, localRefs); ok {
+			local = append(local, b)
+		}
+	}
+	branches := workBranches(lc.Name, head, local, plan)
+	if len(branches) == 0 {
+		return nil, nil
+	}
+	var trunk []string
+	for ref := range strings.FieldsSeq(refs) {
+		name, isLocal := strings.CutPrefix(ref, localRefs)
+		if !isLocal {
+			_, name, _ = strings.Cut(strings.TrimPrefix(ref, "refs/remotes/"), "/")
+		} else if slices.ContainsFunc(branches, func(b workBranch) bool { return b.name == name }) {
+			continue
+		}
+		if name == "main" || name == "master" || !isLocal && name == "HEAD" {
+			trunk = append(trunk, ref)
+		}
+	}
+	if len(trunk) == 0 {
+		return nil, nil
+	}
 	if base != "" {
-		not = []string{base}
+		trunk = append(trunk, base)
 	}
-	if len(not) == 0 {
-		return nil, nil // nothing tells its commits from the others'
+
+	// with[b] are the branches that have all of the branch b.
+	with := map[string][]string{}
+	if len(branches) > 1 {
+		for _, b := range branches {
+			out, err := readGit(ctx, repo, "for-each-ref", "--format=%(refname)", "--contains="+localRefs+b.name, localRefs)
+			if err != nil {
+				return nil, err
+			}
+			with[b.name] = strings.Fields(out)
+		}
 	}
+	has := func(a, b workBranch) bool { return slices.Contains(with[b.name], localRefs+a.name) }
 	var out []store.SliceEvidence
 	counted := map[string]bool{}
-	// A branch stacked on another has the other's commits too. A plan names
-	// parents first, so a commit is of the first Slice whose branch has it.
-	for _, b := range workBranches(lc.Name, head, local, plan) {
+	// count adds the commits on the branches on and not on those of not, as work
+	// of the Slice slice, "" for one nobody can tell.
+	count := func(slice string, on, not []string) error {
 		log, err := readGit(ctx, repo, slices.Concat([]string{"log", "--no-color", "--first-parent", "--no-merges", "--format=%H %ct",
-			"--max-count=" + strconv.Itoa(observeCommits), "--since=" + since.UTC().Format(time.RFC3339), "refs/heads/" + b.name, "--not"}, not, []string{"--"})...)
+			"--max-count=" + strconv.Itoa(observeCommits), "--since=" + since.UTC().Format(time.RFC3339)}, on, []string{"--not"}, trunk, not, []string{"--"})...)
 		if err != nil {
-			return out, err
+			return err
 		}
 		for line := range strings.Lines(log) {
 			sha, at, _ := strings.Cut(strings.TrimSpace(line), " ")
@@ -263,13 +306,34 @@ func (e Env) sliceCommits(ctx context.Context, lc store.EpicLifecycle, since tim
 			}
 			counted[sha] = true
 			ev := store.SliceEvidence{Evidence: store.Evidence{Kind: store.EvidenceCommit, Ref: sha, At: time.Unix(sec, 0).UTC()}}
-			if b.slice != "" {
-				ev.Slices = []string{b.slice}
+			if slice != "" {
+				ev.Slices = []string{slice}
 			}
 			out = append(out, ev)
 		}
+		return nil
 	}
-	return out, nil
+	// A commit that several branches have is of the one the others were cut
+	// from: of a Slice's branch are its commits but those of every branch that is
+	// not stacked on it. Two at the same commit, or two that parted, leave it
+	// open whose the shared ones are.
+	all := make([]string, 0, len(branches))
+	for _, b := range branches {
+		all = append(all, localRefs+b.name)
+		if b.slice == "" {
+			continue
+		}
+		var not []string
+		for _, c := range branches {
+			if stacked := has(c, b) && !has(b, c); c.slice != b.slice && !stacked {
+				not = append(not, localRefs+c.name)
+			}
+		}
+		if err := count(b.slice, []string{localRefs + b.name}, not); err != nil {
+			return out, err
+		}
+	}
+	return out, count("", all, nil)
 }
 
 // epicRepository is where the Epic lc works: its own worktree while git-slot
@@ -298,30 +362,32 @@ func (e Env) epicRepository(ctx context.Context, lc store.EpicLifecycle) (dir, b
 	return lc.Dir, "", false, nil
 }
 
+// localRefs is where git keeps the local branches.
+const localRefs = "refs/heads/"
+
 // workBranches are those of the branches local that hold the work of the Epic
 // named epic, in plan's order: the branch a Slice names; for one that names
-// none, `<scope>/s<id>` and `<scope>/s<id>-<slug>`, where scope is the Epic's
-// name or that of a branch known to be its own; and head, the branch the Epic's
-// own worktree is on ("" for none).
+// none, `<epic>/s<id>` and `<epic>/s<id>-<slug>`; and head, the branch the Epic's
+// own worktree is on ("" for none). No other scope is the Epic's alone: a
+// `feat/`, or the epicScope that corex itself uses for all, has others' branches.
 func workBranches(epic, head string, local []string, plan []store.SliceProgress) []workBranch {
-	scopes := map[string]bool{epic: epic != ""}
-	for _, b := range append([]string{head}, branchesOf(plan)...) {
-		if scope, _, ok := cutLast(b, "/"); ok {
-			scopes[scope] = true
-		}
-	}
 	var out []workBranch
-	seen := map[string]bool{}
 	add := func(b, slice string) {
-		if !seen[b] && slices.Contains(local, b) {
-			seen[b] = true
+		if slices.Contains(local, b) && !slices.ContainsFunc(out, func(w workBranch) bool { return w.name == b }) {
 			out = append(out, workBranch{b, slice})
 		}
 	}
-	declared := branchesOf(plan)
 	for _, s := range plan {
 		if s.Branch != "" {
 			add(s.Branch, s.ID)
+		}
+	}
+	headSlice := ""
+	if len(plan) == 1 {
+		headSlice = plan[0].ID
+	}
+	for _, s := range plan {
+		if s.Branch != "" {
 			continue
 		}
 		id := strings.ToLower(s.ID)
@@ -330,27 +396,18 @@ func workBranches(epic, head string, local []string, plan []store.SliceProgress)
 		}
 		for _, b := range local {
 			scope, name, ok := cutLast(b, "/")
-			if ok && scopes[scope] && !slices.Contains(declared, b) && (name == id || strings.HasPrefix(name, id+"-")) {
+			if !ok || scope == epicScope || name != id && !strings.HasPrefix(name, id+"-") {
+				continue
+			}
+			if b == head {
+				headSlice = s.ID
+			} else if scope == epic {
 				add(b, s.ID)
 			}
 		}
 	}
 	if head != "" {
-		slice := ""
-		if len(plan) == 1 {
-			slice = plan[0].ID
-		}
-		add(head, slice)
-	}
-	return out
-}
-
-func branchesOf(plan []store.SliceProgress) []string {
-	var out []string
-	for _, s := range plan {
-		if s.Branch != "" {
-			out = append(out, s.Branch)
-		}
+		add(head, headSlice)
 	}
 	return out
 }

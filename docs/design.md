@@ -4352,21 +4352,27 @@ with none, the Epic's opening) and shows it as a field of its own,
 
 - **Evidence.** A commit after the record on a branch of the Epic; a
   `review_request` or `todo` to a `reviewer` of the session; a reviewer's
-  `review_response`, `answer`, or `status` in reply. Mail counts by its provenance record, which says
-  who was a reviewer when it was sent, within the session alone.
-- **Which Slice.** For mail, the ids and branches its subject names (`S2`,
+  `review_response`, and no status of it, which may say that it still reads.
+  Mail counts by its provenance record, which says who was a reviewer when it
+  was sent, within the session alone.
+- **Which Slice.** For mail, the ids and whole branches its subject names (`S2`,
   `S2-S4`); a plan of one Slice takes all. For commits, the `branch` the lead
-  gave the Slice, or `<scope>/s<id>-…`, where the scope is the Epic's name or that
-  of a branch known to be its own: one the lead named, or the one checked out in
-  the worktree git-slot still holds for it. A commit that stacked branches share is
-  of the first of their Slices in the plan. Merges, and what is on the remote's
-  default branch (in a leased worktree, what it started from), are not counted.
+  gave the Slice, or for one with none `<epic>/s<id>-…`, by the Epic's name, and
+  the branch checked out in the worktree git-slot still holds for the Epic.
+  Other scopes (`feat/`, corex's own `epic/`) have the branches of others too.
+  A commit that several of these have is of the branch the others are stacked on;
+  while two are at one commit, or after they parted, a shared one is of neither.
   Evidence of no known Slice is counted in `activity` only.
+- **What is not counted.** Merges; what the trunk has (`main` or `master`, local or
+  remote, and the remote's `HEAD`); what a leased worktree started from. In a
+  repository with no such trunk no commit counts.
 - **How far** (`store.Observe`). A commit shows `implementing`, a request `review`,
-  a commit after the answer `rework`. It only raises: never past `rework`, and never
+  a commit after the answer `rework`: whatever the answer said, the branch has
+  moved on from what was reviewed. It only raises: never past `rework`, and never
   a Slice the lead said is `approved`, `done`, or `blocked`.
-- **When.** At the read, at most 3 seconds for an Epic and four side by side, and
-  in the panel at most every 30 seconds. Nothing is stored, so a watcher of an earlier
+- **When.** At the read, at most 3 seconds for an Epic and four side by side. A
+  panel looks at most every 30 seconds, off the loop that writes its stream, and
+  tells what it saw as a change. Nothing is stored, so a watcher of an earlier
   version changes nothing, and what cannot be read only leaves evidence out.
 
 ### Cockpit

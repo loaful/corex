@@ -41,6 +41,9 @@ func TestAnOldWordIsRefusedWithTheCommandOfToday(t *testing.T) {
 		{[]string{"desk", "dismiss", "site", "--asked", "x"}, "corex project dismiss site --asked x"},
 		{[]string{"epic", "open", "desk", "--cwd", ".", "--asked", "x", "--desk", "site"}, "corex epic open desk --cwd . --asked x --project site"},
 		{[]string{"epic", "open", "login", "--cwd", ".", "--asked", "x", "--no-desk"}, "corex epic open login --cwd . --asked x --no-project"},
+		{[]string{"epic", "open", "login", "--input", `{"cwd":".","asked":"it's desk","no_desk":true}`}, `corex epic open login --input '{"asked":"it'\''s desk","cwd":".","no_project":true}'`},
+		{[]string{"epic", "open", "login", `--input={"no_desk":true}`}, `corex epic open login '--input={"no_project":true}'`},
+		{[]string{"epic", "open", "login", "--input", `{"no_desk":true,"asked":"` + long + `"}`}, "corex epic open --help"},
 		{[]string{"epic", "list", "--fields", "name,desk"}, "corex epic list --fields name,project"},
 		{[]string{"epic", "list", "--fields", "name, desk"}, "corex epic list --fields name,project"},
 		{[]string{"help", "desk"}, "corex help project"},
@@ -56,8 +59,12 @@ func TestAnOldWordIsRefusedWithTheCommandOfToday(t *testing.T) {
 	if code, env := machine(t, "skill", "show", "desk"); code != 4 || env.Error == nil || nextOf(env.Error.NextAction) != "corex skill show project --text" {
 		t.Errorf("the old topic: exit %d %+v", code, env.Error)
 	}
-	if code, env := machine(t, "epic", "open", "login", "--input", `{"cwd":".","asked":"x","no_desk":true}`); code != 2 || env.Error == nil || env.Error.Message != `--input "no_desk" is now "no_project"` || !strings.Contains(env.Error.Hint, "with the key \"no_project\"") {
-		t.Errorf("the old key of --input: exit %d %+v", code, env.Error)
+	file := filepath.Join(t.TempDir(), "in.json")
+	if err := os.WriteFile(file, []byte(`{"cwd":".","asked":"x","no_desk":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, env := machine(t, "epic", "open", "login", "--input", "@"+file); code != 2 || env.Error == nil || env.Error.Message != `--input "no_desk" is now "no_project"` || !strings.Contains(env.Error.Hint, "with the key \"no_project\"") {
+		t.Errorf("the old key in a file: exit %d %+v", code, env.Error)
 	}
 	if r := invoke(t, "", "desk", "list", "--text"); r.code != 2 || !strings.Contains(r.stderr, `"desk" is now "project"`) || !strings.Contains(r.stderr, "corex project list --text") {
 		t.Errorf("for a person: exit %d %q", r.code, r.stderr)
