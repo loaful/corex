@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"time"
@@ -37,7 +38,7 @@ func epicOpen(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	ctx, cancel := within(c, in.Duration("timeout", 90*time.Second))
 	defer cancel()
 	res, err := env.OpenEpicFor(ctx, op, app.EpicRequest{Name: in.Arg("name"), Dir: in.Str("cwd"), Goal: goalFile, GoalText: goalText,
-		Asked: asked, Harness: in.Str("harness"), Crew: in.Str("crew"), Hub: in.Str("hub"), Desk: in.Str("desk"), OpID: in.Str("op-id"), DryRun: in.DryRun()})
+		Asked: asked, Harness: in.Str("harness"), Crew: in.Str("crew"), Hub: in.Str("hub"), Desk: in.Str("desk"), NoDesk: in.Bool("no-desk"), OpID: in.Str("op-id"), DryRun: in.DryRun()})
 	return epicOpened(res, err, in.Str("op-id"), op.Personal())
 }
 
@@ -45,16 +46,34 @@ func epicOpen(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 // started is the result even when part of the open failed (partial_start).
 func epicOpened(res app.EpicResult, err error, opID string, personal bool) (cli.Result, error) {
 	next := epicShowNext(res.SessionID, res.Hub, res.Linked, res.NoHub, personal)
+	beside := alsoOpenWarning(res.AlsoOpen)
 	switch {
 	case res.SessionID == "" && err != nil:
 		return cli.Result{}, err
 	case err != nil:
-		return cli.Result{Data: res}, partialStart("open", res.SessionID, opID, next, "the Epic's session %s started, then: %v", res.SessionID, app.Classify(err).Message).
+		return cli.Result{Data: res, Warnings: beside}, partialStart("open", res.SessionID, opID, next, "the Epic's session %s started, then: %v", res.SessionID, app.Classify(err).Message).
 			With("cause", app.Classify(err).Code)
 	case !res.DryRun && !res.Ready():
-		return cli.Result{Data: res}, partialStart("open", res.SessionID, opID, next, "the Epic's session %s started, but not every agent was adopted or linked; the user should look at its panes", res.SessionID)
+		return cli.Result{Data: res, Warnings: beside}, partialStart("open", res.SessionID, opID, next, "the Epic's session %s started, but not every agent was adopted or linked; the user should look at its panes", res.SessionID)
 	}
-	return cli.Result{Data: res}, nil
+	return cli.Result{Data: res, Warnings: beside}, nil
+}
+
+// alsoOpenWarning tells whoever opens an Epic which others of the Hub have one
+// open in the same repository, and what gives such a project one owner.
+func alsoOpenWarning(others []app.EpicBeside) []string {
+	if len(others) == 0 {
+		return nil
+	}
+	var names []string
+	for _, x := range others {
+		whose := string(x.Owner)
+		if x.Desk != "" {
+			whose = strings.TrimSpace("the desk " + x.Desk + " " + whose)
+		}
+		names = append(names, fmt.Sprintf("%s (%s, %s, since %s)", cell(x.Name, 80), x.SessionID, whose, when(x.OpenedAt)))
+	}
+	return []string{fmt.Sprintf("open in the same repository: %s. When the user wants one agent to keep a project's Epics, `corex desk appoint` gives it a Coordinator", strings.Join(names, "; "))}
 }
 
 // epicGoal is the goal contract --goal names: a file's path as given, or

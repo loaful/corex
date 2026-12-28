@@ -842,8 +842,12 @@ restart; its pane says `coordinator` and its tab `<desk> · coord(<handle>)` fro
 your next prompt to it. An agent opened beside it is a `standby`, which takes the
 desk at your next prompt to it once the Coordinator is gone. The first
 appointment names the project's repositories, or `--repo none`; `corex desk list`
-shows who is appointed, since when, and on what words. A project you appointed
-nobody for works as before.
+shows who is appointed, since when, and on what words. Only the
+Coordinator and you, from your terminal, open, close, revive, take over, or
+unlink the project's Epics; every other agent writes to the desk with `corex desk
+send`. An Epic for no desk in one of its repositories needs `--no-desk`. `corex
+epic open` also names the Epics other agents have open in the same repository. A
+project you appointed nobody for works as before.
 
 An Epic the holder opens belongs to the desk, not to the agent: its reports ring
 whoever holds the desk at that moment, and the next agent there is shown every

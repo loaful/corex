@@ -1085,7 +1085,17 @@ func (e Env) link(ctx context.Context, loc Location, epic string, link, dryRun b
 	}
 	by := rec.owning()
 	l = core.Link{Hub: me.Hub, Personal: me.Session(), Desk: by.Desk.Name, PreferredPersonal: by.Handle, Epic: core.SessionKey{Server: rec.Server, SessionID: epic}, CreatedBy: rec.Handle, CreatedAt: e.Now().UTC()}
+	if !dryRun {
+		unlock, err := e.Store.LockEpicLifecycle(ctx)
+		if err != nil {
+			return l, false, err
+		}
+		defer unlock()
+	}
 	if !link {
+		if err := e.refuseCoordinatedEpic(Operator{Agent: &rec, Loc: loc}, epic); err != nil {
+			return l, false, err
+		}
 		held, err := e.linksFor(me, l.Epic)
 		if err != nil {
 			return l, false, err
@@ -1099,13 +1109,6 @@ func (e Env) link(ctx context.Context, loc Location, epic string, link, dryRun b
 			}
 		}
 		return held[0], true, nil
-	}
-	if !dryRun {
-		unlock, err := e.Store.LockEpicLifecycle(ctx)
-		if err != nil {
-			return l, false, err
-		}
-		defer unlock()
 	}
 	held, err := e.linksFor(me, l.Epic)
 	if err != nil {

@@ -6,6 +6,7 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/loaful/corex/internal/amq"
@@ -22,11 +23,14 @@ import (
 // owner while the desk has a holder, which needs no take for it.
 
 // TakeRequest is `hub take`: the Epic to take ("" to list those that wait
-// with no live owner), and Force to take it from a live owner.
+// with no live owner), and Force to take it from a live owner. Asked is the
+// user's own words, which with Force take one out of a project that has a
+// Coordinator (refuseTake).
 type TakeRequest struct {
 	Hub     string
 	Session string
 	Force   bool
+	Asked   string
 	DryRun  bool
 }
 
@@ -263,7 +267,7 @@ func (e Env) TakeEpic(ctx context.Context, getenv func(string) string, r TakeReq
 		return res, nil
 	}
 	if from != nil {
-		err := e.tellTaken(ctx, *from, me, res)
+		err := e.tellTaken(ctx, *from, me, res, r.Asked)
 		if err != nil {
 			fmt.Fprintf(Diagnostics, "tell %s that %s took %s over: %v\n", from.Handle, me.Handle, r.Session, err)
 		}
@@ -313,6 +317,9 @@ func (e Env) takeLocked(ctx context.Context, me agent, hub core.HubKey, r TakeRe
 		return res, nil, err
 	}
 	res.LastOwner, res.LastDesk = was.Handle, was.Desk.Name
+	if err := e.refuseTake(me, was.Desk, r); err != nil {
+		return res, nil, err
+	}
 	owner, live, err := e.hearer(hub, was)
 	if err != nil {
 		return res, nil, err
@@ -397,8 +404,12 @@ func (e Env) takePacket(res *TakeResult, hub core.HubKey) error {
 	return err
 }
 
-// tellTaken mails from, in corex's name, that me took the Epic of res over.
-func (e Env) tellTaken(ctx context.Context, from, me agent, res TakeResult) error {
+// tellTaken mails from, in corex's name, that me took the Epic of res over, and
+// the user's words for it when there are any.
+func (e Env) tellTaken(ctx context.Context, from, me agent, res TakeResult, asked string) error {
+	if asked = strings.TrimSpace(asked); asked != "" {
+		asked = "The user's words for it, as " + string(me.Handle) + " gave them: " + strconv.Quote(asked) + "\n"
+	}
 	name := res.SessionID
 	if res.Name != "" {
 		name = oneLine(res.Name, notifySummaryMax) + " (" + res.SessionID + ")"
@@ -408,7 +419,7 @@ func (e Env) tellTaken(ctx context.Context, from, me agent, res TakeResult) erro
 		Args: []string{"--allow-self", "--kind", "status", "--notify", "wake", "--priority", "normal", "--labels", amq.SystemLabel,
 			"--subject", "notify epic taken over by " + string(me.Handle),
 			"--body", fmt.Sprintf("%s took over the Epic %s from you with `corex hub take --force`. Its reports ring %s from now on, not you. "+
-				"What you know of it that its inbox does not say, mail to %s.\n", me.Handle, strconv.Quote(name), me.Handle, me.Handle)},
+				"What you know of it that its inbox does not say, mail to %s.\n%s", me.Handle, strconv.Quote(name), me.Handle, me.Handle, asked)},
 	})
 	if sent.ID == "" {
 		if err == nil {

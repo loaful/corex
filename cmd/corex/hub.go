@@ -142,8 +142,12 @@ func hubInbox(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 // (app.TakeEpic), or lists those that wait for one (app.UnownedEpics).
 func hubTake(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	session := in.Arg("session")
-	if session == "" && in.Bool("force") {
-		return cli.Result{}, cli.Usage(c.Cmd, "--force takes the Epic you name")
+	if session == "" && (in.Bool("force") || in.Has("asked")) {
+		return cli.Result{}, cli.Usage(c.Cmd, "--force and --asked take the Epic you name")
+	}
+	asked, err := readText(in.Str("asked"), c.Stdin)
+	if err != nil {
+		return cli.Result{}, err
 	}
 	env, op, err := operator(c)
 	if err != nil {
@@ -159,7 +163,7 @@ func hubTake(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		}
 		return cli.Result{Data: map[string]any{"items": items, "total": len(items), "truncated": false}, Human: unownedText(items)}, nil
 	}
-	res, err := env.TakeEpic(ctx, c.Getenv, app.TakeRequest{Hub: in.Str("hub"), Session: session, Force: in.Bool("force"), DryRun: in.DryRun()})
+	res, err := env.TakeEpic(ctx, c.Getenv, app.TakeRequest{Hub: in.Str("hub"), Session: session, Force: in.Bool("force"), Asked: asked, DryRun: in.DryRun()})
 	if err != nil {
 		return cli.Result{}, err
 	}

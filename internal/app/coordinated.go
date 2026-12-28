@@ -1,0 +1,241 @@
+package app
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/fsutil"
+	"github.com/loaful/corex/internal/store"
+)
+
+// What a project with a Coordinator keeps to it and the user: opening its
+// Epics, taking them over, closing, reviving, and unlinking them. One rule says
+// so (barred), read from the appointment and from who holds the desk, and each
+// of those commands asks it under the lock that commits what it does.
+
+const (
+	// reasonCoordinated: the Epic is of a project whose Coordinator the caller
+	// is not.
+	reasonCoordinated = "coordinated"
+	// reasonDeskRepository: an Epic of no desk in a repository of a project that
+	// has a Coordinator.
+	reasonDeskRepository = "desk_repository"
+)
+
+// barred reports whether the project of d has a Coordinator and op is neither
+// it nor the user. holder is who holds the desk now, whatever the caller read
+// before; ok says that anybody does.
+func (e Env) barred(op Operator, d core.Desk) (holder agent, ok, barred bool, err error) {
+	if op.User() || d.IsZero() {
+		return holder, false, false, nil
+	}
+	if _, stands, err := e.appointed(d); err != nil || !stands {
+		return holder, false, false, err
+	}
+	recs, err := e.agents()
+	if err != nil {
+		return holder, false, false, err
+	}
+	holder, ok = deskHolder(recs, d)
+	return holder, ok, !ok || op.Agent == nil || !sameBinding(holder, *op.Agent), nil
+}
+
+// refuseCoordinated refuses op an act on an Epic of d's project that is its
+// Coordinator's and the user's (barred).
+func (e Env) refuseCoordinated(op Operator, d core.Desk) error {
+	holder, ok, barred, err := e.barred(op, d)
+	if err != nil || !barred {
+		return err
+	}
+	who := "nobody holds its desk now"
+	if ok {
+		who = string(holder.Handle)
+	}
+	f := refusal(fault.PermissionDenied, reasonCoordinated, "the project %s has a Coordinator (%s): only it and the user open, take over, close, revive, or unlink an Epic of the project", d.Name, who).
+		With("desk", d.Name).WithHint("write to the desk what should happen; the Coordinator does it").WithNext(deskSendNext(d))
+	if ok {
+		f = f.With("holder", string(holder.Handle))
+	}
+	return f
+}
+
+// deskSendNext is the command that writes to d.
+func deskSendNext(d core.Desk) string {
+	return "corex desk send " + shellQuote(d.Name) + " --hub " + shellQuote(d.Hub) + " --body \"…\""
+}
+
+// refuseCoordinatedEpic is refuseCoordinated for the desk the Epic session
+// belongs to, in each Hub that has it.
+func (e Env) refuseCoordinatedEpic(op Operator, session string) error {
+	if op.User() {
+		return nil
+	}
+	links, err := e.linksToEpic(session)
+	if err != nil {
+		return err
+	}
+	lc, _, err := e.Store.EpicLifecycle(session)
+	if err != nil {
+		return err
+	}
+	hubs := []core.HubKey{lc.Hub}
+	for _, l := range links {
+		hubs = append(hubs, l.Hub)
+	}
+	for _, hub := range hubs {
+		if hub == "" {
+			continue
+		}
+		owner, err := e.ownerOf(hub, session)
+		if err != nil {
+			return err
+		}
+		if err := e.refuseCoordinated(op, owner.Desk); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// refuseTake is refuseCoordinated for the take of an Epic of d by me. On the
+// user's words an agent of no desk takes it all the same; the holder of
+// another desk never does, since the Epic would change projects.
+func (e Env) refuseTake(me agent, d core.Desk, r TakeRequest) error {
+	err := e.refuseCoordinated(Operator{Agent: &me}, d)
+	f, ok := fault.As(err)
+	if !ok || f.Details["reason"] != reasonCoordinated || !me.Desk.IsZero() {
+		return err
+	}
+	if r.Force && strings.TrimSpace(r.Asked) != "" {
+		return nil
+	}
+	return f.WithHint("write to the desk what should happen; when the user says that you should have the Epic, take it with --force and their words (--asked)")
+}
+
+// refuseOpen refuses the Epic op would open in dir for the desk d of the Hub
+// directory hub, or for no desk: one of an appointed project its Coordinator or
+// the user does not open, and, unless free, one of no desk in a repository of
+// such a project. That one is the project's work with nobody it reports to.
+func (e Env) refuseOpen(ctx context.Context, op Operator, hub, dir string, d core.Desk, free bool) error {
+	if !d.IsZero() {
+		return e.refuseCoordinated(op, d)
+	}
+	if free || hub == "" {
+		return nil
+	}
+	appointments, err := e.appointmentsOf(hub)
+	if err != nil {
+		return err
+	}
+	appointments = slices.DeleteFunc(appointments, func(a store.Appointment) bool { return len(a.Repos) == 0 })
+	if len(appointments) == 0 {
+		return nil
+	}
+	repo, err := repositoryOf(ctx, dir)
+	if err != nil {
+		return fmt.Errorf("which project %s is of: %w", dir, err)
+	}
+	for _, a := range appointments {
+		if !slices.ContainsFunc(a.Repos, func(r store.Repository) bool { return sameRepository(r, repo) }) {
+			continue
+		}
+		f := refusal(fault.Conflict, reasonDeskRepository, "%s is a repository of the project %s, which has a Coordinator, and this Epic is for no desk", repo.Dir, a.Desk.Name).
+			With("desk", a.Desk.Name).WithNext(deskSendNext(a.Desk))
+		if op.User() {
+			return f.WithHint("write to the desk what the Epic is for, open it for the project with --desk " + shellQuote(a.Desk.Name) + ", or outside it with --no-desk")
+		}
+		return f.WithHint("write to the desk what the Epic is for, or, when it is no work of the project, open it with --no-desk")
+	}
+	return nil
+}
+
+// sameRepository reports whether what is in the directory b names is in the
+// repository a: by the Git directory they share, or, for a directory in no
+// repository, when it is a or inside it.
+func sameRepository(a, b store.Repository) bool {
+	if a.Common != "" || b.Common != "" {
+		return a.Common == b.Common
+	}
+	return fsutil.DirWithin(b.Dir, a.Dir)
+}
+
+// EpicBeside is an open Epic that another agent, or a desk, of the Hub has in
+// the repository an Epic is opened in. Owner is the agent, or who holds Desk
+// now.
+type EpicBeside struct {
+	SessionID string      `json:"session_id"`
+	Name      string      `json:"name,omitempty"`
+	Owner     core.Handle `json:"owner,omitempty"`
+	Desk      string      `json:"desk,omitempty"`
+	OpenedAt  time.Time   `json:"opened_at,omitzero"`
+}
+
+// epicsBeside are the Epics of hub others than mine have open in the
+// repository of dir, but for session. The records keep the directory an Epic
+// was opened in, so Git is asked for the repository of each, once.
+func (e Env) epicsBeside(ctx context.Context, hub core.HubKey, mine epicOwner, dir, session string) ([]EpicBeside, error) {
+	if hub == "" {
+		return nil, nil
+	}
+	links, err := e.Store.Links()
+	if err != nil {
+		return nil, err
+	}
+	var here store.Repository
+	known := map[string]store.Repository{}
+	seen := map[string]bool{session: true}
+	var out []EpicBeside
+	for _, l := range links {
+		id := l.Epic.SessionID
+		if l.Hub.Dir() != hub.Dir() || seen[id] {
+			continue
+		}
+		seen[id] = true
+		if st, err := e.epicStateOf(id); err != nil {
+			return out, err
+		} else if st != epicOpen {
+			continue
+		}
+		owner, err := e.ownerOf(l.Hub, id)
+		if err != nil {
+			return out, err
+		}
+		lc, _, err := e.Store.EpicLifecycle(id)
+		if err != nil {
+			return out, err
+		}
+		if owner.none() || owner.is(mine) || lc.Dir == "" {
+			continue
+		}
+		if here.Dir == "" {
+			if here, err = repositoryOf(ctx, dir); err != nil {
+				return out, err
+			}
+		}
+		repo, ok := known[lc.Dir]
+		if !ok {
+			// A directory that is gone is in no repository anybody works in.
+			repo, _ = repositoryOf(ctx, lc.Dir)
+			known[lc.Dir] = repo
+		}
+		if repo.Dir == "" || repo.Common != here.Common || repo.Common == "" && repo.Dir != here.Dir {
+			continue
+		}
+		x := EpicBeside{SessionID: id, Name: lc.Name, Desk: owner.Desk.Name, OpenedAt: lc.OpenedAt}
+		if a, live, err := e.hearer(l.Hub, owner); err != nil {
+			return out, err
+		} else if live {
+			x.Owner = a.Handle
+		} else {
+			x.Owner = owner.Handle
+		}
+		out = append(out, x)
+	}
+	slices.SortFunc(out, func(a, b EpicBeside) int { return a.OpenedAt.Compare(b.OpenedAt) })
+	return out, nil
+}

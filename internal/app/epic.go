@@ -45,8 +45,10 @@ type EpicRequest struct {
 	// other Operator is the default Hub.
 	Hub string
 	// Desk is the desk of that Hub the Epic is for, by its name; "" is the
-	// one its opener holds, or none.
-	Desk string
+	// one its opener holds, or none. NoDesk says that it is for none, also in a
+	// repository of a project that has a Coordinator (refuseOpen).
+	Desk   string
+	NoDesk bool
 	// OpenedBy is the program that opens the Epic for the Operator
 	// (store.OriginACP), "" for the Operator's own command: the Epic keeps it
 	// (store.EpicOrigin), and its lead works in Dir itself and answers that
@@ -120,10 +122,12 @@ type EpicResult struct {
 	NoHub bool   `json:"no_hub,omitempty"`
 	// Desk is the desk the Epic belongs to, with its holder, whom its reports
 	// ring, or nobody and the folder to open an agent in; nil for no desk.
-	Desk           *DeskSeat `json:"desk,omitempty"`
-	OpID           string    `json:"op_id,omitempty"`
-	LifecycleState string    `json:"lifecycle_state,omitempty"`
-	Replayed       bool      `json:"replayed,omitempty"`
+	Desk *DeskSeat `json:"desk,omitempty"`
+	// AlsoOpen are the open Epics others of the Hub have in the same repository.
+	AlsoOpen       []EpicBeside `json:"also_open,omitempty"`
+	OpID           string       `json:"op_id,omitempty"`
+	LifecycleState string       `json:"lifecycle_state,omitempty"`
+	Replayed       bool         `json:"replayed,omitempty"`
 	// GoalPath is the goal contract the lead runs, and GrantPath the Epic's
 	// notarized grant (grant.md), once written.
 	GoalPath  string `json:"goal_path,omitempty"`
@@ -186,6 +190,20 @@ type opener struct {
 	// openedBy and skipPermissions are the request's (EpicRequest.OpenedBy).
 	openedBy        string
 	skipPermissions bool
+}
+
+// alsoOpen is epicsBeside for the Epic o opens in dir; what cannot be read is
+// reported and left out, since it stops no Epic.
+func (e Env) alsoOpen(ctx context.Context, o opener, dir, session string) []EpicBeside {
+	mine := epicOwner{Desk: o.desk}
+	if o.desk.IsZero() {
+		mine.Handle = o.handle
+	}
+	out, err := e.epicsBeside(ctx, o.hub, mine, dir, session)
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "the other open Epics in %s: %v\n", dir, err)
+	}
+	return out
 }
 
 // putOrigin records what opened session, once; nothing for the Operator's own
@@ -426,9 +444,14 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 	if err != nil {
 		return EpicResult{}, err
 	}
-	desk, err := e.openDesk(op, hubDir, r.Desk)
+	desk, err := e.openDesk(op, hubDir, r.Desk, r.NoDesk)
 	if err != nil {
 		return EpicResult{}, err
+	}
+	// A client program has no word for either way out of refuseOpen, and its own
+	// user hears what the Epic says: it opens for no desk.
+	allowed := func() error {
+		return e.refuseOpen(ctx, op, hubDir, physical, desk.Desk, r.NoDesk || r.OpenedBy != "")
 	}
 	// Every check whose evidence exists before anything is allocated, for
 	// a dry run as for the open: the opener may open for the Epic's desk, the
@@ -441,6 +464,9 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 	precheck := func() (worktreePlan, error) {
 		if desk.Refused != nil {
 			return worktreePlan{}, desk.Refused
+		}
+		if err := allowed(); err != nil {
+			return worktreePlan{}, err
 		}
 		preflight := func() error { return e.trustGate().Preflight(ctx, dir, kind) }
 		if r.DryRun {
@@ -520,11 +546,13 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 			return EpicResult{OpID: r.OpID}, err
 		}
 		preview.Plan.NoWorktree, preview.Plan.WorktreeBase, preview.Plan.Desk = plan.none, base, e.seatNamed(ctx, o.desk)
+		preview.AlsoOpen = e.alsoOpen(ctx, o, physical, "")
 		return preview, nil
 	}
 	var rec *store.EpicOpRecord
-	// release frees LockEpicLifecycle when an op id took it: once the new
-	// session is recorded, or on any return before.
+	// release frees LockEpicLifecycle, which an op id takes from its look-up on
+	// and every other open just before it asks Rex: once the new session is
+	// recorded, or on any return before.
 	release := func() {}
 	defer func() { release() }()
 	if r.OpID != "" {
@@ -627,9 +655,21 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 			return EpicResult{OpID: r.OpID}, abandon(fmt.Errorf("record the lead's launch in the Epic's worktree: %w", err))
 		}
 	}
-	// The sessions Rex has, just before it is asked for the Epic's (under
-	// the op id's lock when there is one), so a failure tells whether this
-	// run started one, and a retry which it was.
+	if rec == nil {
+		// Asked again where nobody can appoint, dismiss, or take the desk's
+		// Epics meanwhile; an op id asked it under the lock it holds.
+		unlock, err := e.Store.LockEpicLifecycle(ctx)
+		if err == nil {
+			release = unlock
+			err = allowed()
+		}
+		if err != nil {
+			e.dropReservation(leadRes)
+			return EpicResult{}, abandon(err)
+		}
+	}
+	// The sessions Rex has, just before it is asked for the Epic's, so a
+	// failure tells whether this run started one, and a retry which it was.
 	prior, err := e.Rex.ListSessions(ctx)
 	if err != nil {
 		e.dropReservation(leadRes)
@@ -689,25 +729,26 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 	seed := o.lifecycle(session, name, physical, crewName, r.OpID)
 	if rec != nil {
 		rec.SessionID, rec.LeadBlock, rec.PriorSessions = session, blocks[0], nil
-		lc, err := e.startEpic(ctx, o, seed, op.By(), rec)
-		release()
-		release = func() {}
-		if err != nil {
-			// Not waited on: a retry of the same op id finds this session in
-			// Rex (adoptCreated) and carries on from there.
-			return res, fmt.Errorf("the Epic session %s started, but recording it under --op-id %q failed (retry with the same op id to carry on with it): %w", session, r.OpID, err)
-		}
+	}
+	lc, err := e.startEpic(ctx, o, seed, op.By(), rec)
+	release()
+	release = func() {}
+	switch {
+	case err == nil:
 		res.LifecycleState = lc.State
-	} else if lc, err := e.lockedStartEpic(ctx, o, seed, op.By(), nil); err != nil {
+	case rec != nil:
+		// Not waited on: a retry of the same op id finds this session in
+		// Rex (adoptCreated) and carries on from there.
+		return res, fmt.Errorf("the Epic session %s started, but recording it under --op-id %q failed (retry with the same op id to carry on with it): %w", session, r.OpID, err)
+	default:
 		errs = append(errs, fmt.Errorf("record the lifecycle: %w", err))
-	} else {
-		res.LifecycleState = lc.State
 	}
 	// Linked before the lead is adopted, so the Operator can write to it the
 	// moment it is.
 	if res.Linked, err = e.linkEpic(ctx, o, session); err != nil {
 		errs = append(errs, fmt.Errorf("link: %w", err))
 	}
+	res.AlsoOpen = e.alsoOpen(ctx, o, physical, session)
 	errs = append(errs, e.awaitEpicAgents(ctx, &res)...)
 	if res.Lead.Status == core.StartupAdopted {
 		if lc, err := e.lockedAdvanceEpic(ctx, seed, store.EpicOpened, rec); err != nil {

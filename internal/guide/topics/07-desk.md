@@ -47,6 +47,15 @@ opened beside it stands by (its tab says `standby`) and gets the desk at the
 user's next prompt to it once nobody holds it, not only at its next start.
 Ending an appointment closes no tab and no Epic.
 
+Only the Coordinator and the user open, take over, close, revive, or unlink an
+Epic of the project; any other agent is refused (`coordinated`) and writes to the
+desk with `desk send`. An Epic for no desk in one of the project's repositories
+is refused too (`desk_repository`): write to the desk, or open it with
+`--no-desk` when it is no work of the project. When the user says that an agent
+of no desk should have one of its Epics, that agent takes it with
+`hub take <session> --force --asked "<their words>"`. Reading, `epic stop`,
+`epic amend`, `hub send`, and `hub reply` stay as they are.
+
 ## Epics of a desk
 
 An Epic belongs to a desk or to one personal agent. Its reports ring whoever

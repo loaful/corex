@@ -220,13 +220,18 @@ type deskChoice struct {
 // openDesk is the desk an Epic that op opens, linked to the Hub directory
 // hubDir, belongs to. A holder opens for its own desk only, and an agent of a
 // desk it does not hold opens nothing; any other opener may name (flag) any
-// desk that has a folder.
-func (e Env) openDesk(op Operator, hubDir, flag string) (c deskChoice, err error) {
+// desk that has a folder, or say that the Epic is for none.
+func (e Env) openDesk(op Operator, hubDir, flag string, none bool) (c deskChoice, err error) {
+	if none && flag != "" {
+		return c, fmt.Errorf("%w: an Epic is for the desk --desk names, or with --no-desk for none", ErrUsage)
+	}
 	c.Named = flag != ""
 	if op.Personal() && !op.Agent.Desk.IsZero() {
 		c.Desk = op.Agent.Desk
 		if c.Refused = e.refuseOffDesk(*op.Agent, "opens no Epic"); c.Refused != nil {
 			hubDir = c.Desk.Hub
+		} else if none {
+			c.Refused = fmt.Errorf("%w: %s holds the desk %s, and what it opens is for that desk: leave --no-desk out", ErrUsage, op.Agent.Handle, c.Desk.Name)
 		}
 	}
 	if !c.Named {

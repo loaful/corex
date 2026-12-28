@@ -2678,6 +2678,36 @@ At an appointed desk an agent beside the holder stands by: its tab reads
 the user's next prompt to it once nobody holds it, where at any other desk it
 waits for its next adoption.
 
+A project with a Coordinator keeps its Epics to it and the user. The project's
+Epics are those whose owner is its desk, and opening, taking over, closing,
+reviving, and unlinking one are refused to every other caller, `coordinated`
+(exit 3), with `desk send` to the desk as the next step. One rule says so
+(`barred`), from the record and from who holds the desk; each command asks it
+under the Epic lifecycle lock that commits its effect, and an open that has no
+op id asks it a second time there, just before Rex is asked for the session.
+Stopping, amending, `hub send`, `hub reply`, and reading are any personal
+agent's as before.
+
+| Caller | open for the desk | take, close, revive, unlink |
+|---|---|---|
+| the Coordinator | yes | yes |
+| the user's terminal | yes | close and revive; the others need an agent |
+| an agent beside it | `desk_not_held` | take `desk_not_held`, others `coordinated` |
+| the holder of another desk | `other_desk` | `coordinated` |
+| any other Operator | `coordinated` | `coordinated`; a personal agent of no desk takes one with `hub take --force --asked`, on the user's words |
+
+An Epic of no desk in a repository the appointment names is refused to every
+caller, `desk_repository` (exit 5), whichever worktree it is opened in: it would
+be the project's work with nobody at the project to hear of it. `--no-desk` says
+that it is none of the project's. An Epic of another desk may work in the
+repository, and a client program's opens for no desk, since its protocol has no
+word for either way out and its own user hears it. A retry of an op id that did
+its work before the appointment replays it.
+
+`epic open`, and its dry run, list in `also_open` the open Epics that others of
+the Hub have in the same repository. The lifecycle keeps the directory an Epic
+was opened in and not its repository, so Git is asked for each (`epicsBeside`).
+
 **An Epic of a desk.** Who owns an Epic is one fact with two kinds of value
 (`epicOwner`): a personal agent, as before desks, or a desk. The lifecycle
 holds it in `desk` or `personal_handle`, never both, and the link of an Epic no

@@ -631,6 +631,9 @@ func (e Env) closeEpic(ctx context.Context, op Operator, r CloseRequest, settle 
 	if err != nil {
 		return res, err
 	}
+	if err := e.refuseCoordinatedEpic(op, epic.SessionID); err != nil {
+		return res, err
+	}
 	if err := e.refuseStaleHandBack(epic.SessionID, r.Expected); err != nil {
 		return res, err
 	}
