@@ -1,0 +1,640 @@
+package app
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/store"
+)
+
+// A task is a message to a desk (desk send). In a project with a Coordinator
+// corex sees that its asker hears what came of it: an Epic is opened for it
+// (`epic open --for`), and the last of its Epics to close answers it; one with
+// no Epic is answered by `hub reply`, or goes back when the project's
+// appointment ends; and one that nobody took up is told of once. What is owed is
+// read from the records each time (owedWords), and each word is an inbox entry
+// under a key of its own, so whoever looks next after a crash says what is
+// missing, and nothing twice.
+
+// TaskWaitsFor is how long a task may stay with neither an answer nor an Epic
+// before its asker and the user hear of it, a duration set at build time only,
+// as StandsStillAfter is.
+var TaskWaitsFor = "10m"
+
+var taskFor = builtDuration(TaskWaitsFor)
+
+// resultQuoteMax bounds what a result quotes of one hand-back.
+const resultQuoteMax = 8 << 10
+
+// The dedupe keys of corex's own words on a task, before its seq: what settles
+// it, that its Coordinator is gone while an Epic goes on, and that it is late.
+const (
+	resultKey = "result:"
+	goneKey   = "gone:"
+	lateKey   = "late:"
+)
+
+// Refusals of --for and hub take --request.
+const (
+	// reasonTaskUnnamed: tasks wait, and the open does not say which it is for.
+	reasonTaskUnnamed = "task_unnamed"
+	// reasonTaskAnswered: the task has its answer.
+	reasonTaskAnswered = "task_answered"
+	// reasonNoTask: the entry is no message to that desk.
+	reasonNoTask = "no_task"
+	// reasonNoCoordinator: the Epic is for no project that has a Coordinator.
+	reasonNoCoordinator = "no_coordinator"
+	// reasonAskerLive: whoever sent the task is there to hear its result.
+	reasonAskerLive = "asker_live"
+)
+
+func (e Env) taskWindow() time.Duration { return cmp.Or(e.timings.taskFor, taskFor) }
+
+// TaskRef is what --for says: the task an Epic is for, or that it is for None.
+// The zero value says nothing.
+type TaskRef struct {
+	Seq  int64
+	None bool
+}
+
+// ParseTaskRef reads a --for: hub:<seq>, or none.
+func ParseTaskRef(s string) (r TaskRef, err error) {
+	switch digits, ok := strings.CutPrefix(s, "hub:"); {
+	case s == "":
+		return r, nil
+	case s == "none":
+		return TaskRef{None: true}, nil
+	case ok:
+		if r.Seq, err = strconv.ParseInt(digits, 10, 64); err == nil && r.Seq > 0 {
+			return r, nil
+		}
+	}
+	return TaskRef{}, fault.New(fault.InvalidInput, "--for %q is neither hub:<seq>, the inbox number of a task, nor none", s).With("field", "--for")
+}
+
+// deskTask is a message to a desk, the entry that settled it (0 for none), and
+// the Epics opened for it.
+type deskTask struct {
+	store.HubInboxEntry
+	Answer int64
+	Epics  []store.EpicLifecycle
+}
+
+// running are the Epics of t not closed yet, by session.
+func (t deskTask) running() []string {
+	var out []string
+	for _, lc := range t.Epics {
+		if lc.State != store.EpicClosed {
+			out = append(out, lc.SessionID)
+		}
+	}
+	return out
+}
+
+// view is t as a list shows it.
+func (t deskTask) view() DeskMessage {
+	return DeskMessage{Seq: t.Seq, At: t.At, By: t.By, FromDesk: t.FromDesk, Subject: t.Subject, Epics: t.running()}
+}
+
+// deskTasks are the tasks of a Hub directory, the oldest first, with the
+// appointment of each desk that has or had one, and the keys of every message.
+type deskTasks struct {
+	appointments map[string]store.Appointment
+	tasks        []deskTask
+	said         map[string]bool
+}
+
+// since reports whether t wants an answer of the Coordinator that a gave the
+// project: it was kept after a began, before a ended, and not only to tell. One
+// kept after the end found no Coordinator, and its sender was told so.
+func (t deskTask) since(a store.Appointment) bool {
+	return !t.NoOpen && t.Seq > a.SinceSeq && (a.EndedSeq == nil || t.Seq <= *a.EndedSeq)
+}
+
+// deskTasks reads the tasks of the Hub directory dir. The Epics are looked at
+// only for a Hub that ever had a Coordinator: no other has one for a task.
+func (e Env) deskTasks(dir string) (deskTasks, error) {
+	k := deskTasks{appointments: map[string]store.Appointment{}, said: map[string]bool{}}
+	appointments, err := e.Store.Appointments(dir)
+	if err != nil {
+		return k, err
+	}
+	epics := map[int64][]store.EpicLifecycle{}
+	if len(appointments) > 0 {
+		all, err := e.Store.EpicLifecycles()
+		if err != nil {
+			return k, err
+		}
+		slices.SortStableFunc(all, func(a, b store.EpicLifecycle) int { return a.OpenedAt.Compare(b.OpenedAt) })
+		for _, lc := range all {
+			if lc.For != 0 && lc.Hub.Dir() == dir {
+				epics[lc.For] = append(epics[lc.For], lc)
+			}
+		}
+	}
+	for _, a := range appointments {
+		k.appointments[a.Desk.Name] = a
+	}
+	all, _, err := e.Store.QueryHubInbox(dir, store.HubInboxQuery{Kind: store.InboxMessage})
+	if err != nil {
+		return k, fmt.Errorf("the messages in the inbox of %s: %w", dir, err)
+	}
+	answers := map[int64]int64{}
+	for _, x := range all {
+		k.said[x.DedupeKey] = true
+		if x.InReplyTo != 0 && !x.OnTheWay && answers[x.InReplyTo] == 0 {
+			answers[x.InReplyTo] = x.Seq
+		}
+	}
+	for _, x := range all {
+		if x.Desk != "" && x.InReplyTo == 0 {
+			k.tasks = append(k.tasks, deskTask{HubInboxEntry: x, Answer: answers[x.Seq], Epics: epics[x.Seq]})
+		}
+	}
+	return k, nil
+}
+
+// task is the task seq of k.
+func (k deskTasks) task(seq int64) (deskTask, bool) {
+	i := slices.IndexFunc(k.tasks, func(t deskTask) bool { return t.Seq == seq })
+	if i < 0 {
+		return deskTask{}, false
+	}
+	return k.tasks[i], true
+}
+
+// asker is who hears what comes of the message got: whoever took that over
+// (hub take --request), else the desk its sender held, else the sender, when it
+// is a personal agent of no desk, else nobody, and the user's desktop shows it:
+// so it does for a sender whose handle another has taken since.
+func (e Env) asker(got store.HubInboxEntry) (epicOwner, error) {
+	dir := got.HubKey.Dir()
+	if t, ok, err := e.Store.TaskTaker(dir, got.Seq); err != nil {
+		return epicOwner{}, err
+	} else if ok {
+		return recordedOwner(got.HubKey, t.Desk, t.Handle, t.At), nil
+	}
+	if got.FromDesk != "" {
+		return recordedOwner(got.HubKey, got.FromDesk, "", got.At), nil
+	}
+	a, ok, err := e.agentOf(got.By)
+	if err != nil || !ok || !core.IsPersonal(a.Role) || !a.Desk.IsZero() || a.FirstAdoptedAt.After(got.At) {
+		return epicOwner{}, err
+	}
+	return epicOwner{Handle: a.Handle, Since: got.At}, nil
+}
+
+// owedWords is what corex owes the askers of k now, and when the next task will
+// be late, zero for none.
+func (e Env) owedWords(k deskTasks) (owed []store.HubInboxEntry, next time.Time, err error) {
+	say := func(t deskTask, key, body string) {
+		to, aerr := e.asker(t.HubInboxEntry)
+		if aerr != nil {
+			err = aerr
+			return
+		}
+		owed = append(owed, store.HubInboxEntry{HubKey: t.HubKey, Kind: store.InboxMessage, Desk: to.Desk.Name, To: to.Handle, FromDesk: t.Desk,
+			Subject: oneLine(summaryLine(body), notifySummaryMax), Body: body, InReplyTo: t.Seq, OnTheWay: key != resultKey,
+			By: adapterHandle, DedupeKey: key + strconv.FormatInt(t.Seq, 10)})
+	}
+	unsaid := func(t deskTask, key string) bool { return !k.said[key+strconv.FormatInt(t.Seq, 10)] }
+	for _, t := range k.tasks {
+		if t.Answer != 0 {
+			continue
+		}
+		a, ever := k.appointments[t.Desk]
+		running := t.running()
+		switch {
+		case len(t.Epics) > 0 && len(running) == 0:
+			body, rerr := e.resultText(t)
+			if rerr != nil {
+				return owed, next, rerr
+			}
+			say(t, resultKey, body)
+		case !ever || !t.since(a):
+		case a.Ended != nil && len(running) == 0:
+			say(t, resultKey, fmt.Sprintf("hub:%d was not done: the user ended the Coordinator of %s before any Epic was opened for it.\n%s"+
+				"Whether it is still wanted is yours to say: open an Epic for it yourself, or leave it.\n", t.Seq, t.Desk, endedWords(a)))
+		case a.Ended != nil && unsaid(t, goneKey):
+			body := fmt.Sprintf("The Coordinator of %s is gone while hub:%d is under way. The work goes on, and its result still comes to you when its last Epic closes.\n%s",
+				t.Desk, t.Seq, endedWords(a))
+			for _, session := range running {
+				body += "To run it yourself: corex hub take " + session + "\n"
+			}
+			say(t, goneKey, body)
+		case a.Ended != nil || len(running) > 0 || !unsaid(t, lateKey):
+		default:
+			due := t.At.Add(e.taskWindow())
+			if !e.Now().Before(due) {
+				body, lerr := e.lateText(t)
+				if lerr != nil {
+					return owed, next, lerr
+				}
+				say(t, lateKey, body)
+			} else if next.IsZero() || due.Before(next) {
+				next = due
+			}
+		}
+		if err != nil {
+			return owed, next, err
+		}
+	}
+	return owed, next, nil
+}
+
+// endedWords quotes what the user said as a ended.
+func endedWords(a store.Appointment) string {
+	return "The user's words: " + strconv.Quote(oneLine(a.Ended.Asked, notifySummaryMax)) + "\n"
+}
+
+// resultText is the answer to t, whose Epics are all closed: where each stands,
+// then what its lead last handed back. The Hub's inbox keeps that whole; the
+// Epic's own view is gone with its link.
+func (e Env) resultText(t deskTask) (string, error) {
+	said := fmt.Sprintf("The work for hub:%d is over: its last Epic is closed.\n", t.Seq)
+	quotes := ""
+	for _, lc := range t.Epics {
+		name := strconv.Quote(oneLine(cmp.Or(lc.Name, lc.SessionID), notifySummaryMax))
+		h, ok, err := e.Store.HandBack(lc.SessionID)
+		if err != nil {
+			return "", fmt.Errorf("the hand-back of %s: %w", lc.SessionID, err)
+		}
+		if !ok {
+			said += fmt.Sprintf("- %s (%s) closed without a hand-back.\n", name, lc.SessionID)
+			continue
+		}
+		h = numbered(h)
+		said += fmt.Sprintf("- %s (%s): hand-back %d of %s. Read it whole: corex hub inbox --hub %s --session %s --kind handback\n", name, lc.SessionID, h.Seq, h.By, shellQuote(t.HubKey.Dir()), lc.SessionID)
+		body := h.Body
+		if len(body) > resultQuoteMax {
+			body = strings.ToValidUTF8(body[:resultQuoteMax], "") + "\n[cut here]"
+		}
+		quotes += fmt.Sprintf("\nHand-back %d of %s, its lead's words:\n%s\n", h.Seq, name, strings.TrimSpace(body))
+	}
+	return said + quotes, nil
+}
+
+// lateText says that nobody took t up, and who could.
+func (e Env) lateText(t deskTask) (string, error) {
+	d := core.Desk{Hub: t.HubKey.Dir(), Name: t.Desk}
+	recs, err := e.agents()
+	if err != nil {
+		return "", err
+	}
+	who := "Nobody is at its desk." + e.notOpenedWhy(d)
+	if h, ok := deskHolder(recs, d); ok {
+		who = string(h.Handle) + " is its Coordinator, and reads on only once its turn ends."
+	}
+	return fmt.Sprintf("hub:%d has had neither an answer nor an Epic from %s for %d minutes: %s\n%s\nIt stays on the desk's list, so do not send it again.\n",
+		t.Seq, t.Desk, int(e.taskWindow().Minutes()), strconv.Quote(t.Subject), who), nil
+}
+
+// tellsDesktop reports whether x is for the user's desktop too, whoever hears
+// it: that a task is late.
+func tellsDesktop(x store.HubInboxEntry) bool {
+	return x.Kind == store.InboxMessage && strings.HasPrefix(x.DedupeKey, lateKey)
+}
+
+// keepWords keeps what corex owes the askers of the Hub directory dir, and
+// returns it, for its rings. The caller holds LockEpicLifecycle, under which an
+// Epic is opened for a task and closed, an answer to one is kept, and an
+// appointment ends.
+func (e Env) keepWords(ctx context.Context, dir string) (kept []store.HubInboxEntry, err error) {
+	appointments, err := e.Store.Appointments(dir)
+	if err != nil {
+		return nil, err
+	}
+	for _, a := range appointments {
+		if a.Ended == nil || a.EndedSeq != nil {
+			continue
+		}
+		// What is kept from here on found no Coordinator, as before there was one.
+		inbox, err := e.Store.HubInbox(dir)
+		if err != nil {
+			return nil, err
+		}
+		var last int64
+		if n := len(inbox); n > 0 {
+			last = inbox[n-1].Seq
+		}
+		a.EndedSeq = &last
+		if err := e.Store.PutAppointment(a); err != nil {
+			return nil, err
+		}
+	}
+	k, err := e.deskTasks(dir)
+	if err != nil {
+		return nil, err
+	}
+	owed, _, err := e.owedWords(k)
+	if err != nil {
+		return nil, err
+	}
+	for _, x := range owed {
+		x, _, err := e.Store.AppendHubInbox(ctx, dir, x, e.Now())
+		if err != nil {
+			return kept, fmt.Errorf("keep what became of hub:%d in the inbox of %s: %w", x.InReplyTo, dir, err)
+		}
+		kept = append(kept, x)
+	}
+	return kept, nil
+}
+
+// returnTasks says what corex owes the askers of the Hub directory dir, and
+// reports when the next task there will be late, zero for none.
+func (e Env) returnTasks(ctx context.Context, dir string) (next time.Time, err error) {
+	k, err := e.deskTasks(dir)
+	if err != nil || len(k.appointments) == 0 {
+		return next, err
+	}
+	owed, next, err := e.owedWords(k)
+	if err != nil || len(owed) == 0 {
+		return next, err
+	}
+	kept, err := e.lockedKeepWords(ctx, dir)
+	e.ringWords(ctx, kept)
+	return next, err
+}
+
+// lockedKeepWords is keepWords under LockEpicLifecycle.
+func (e Env) lockedKeepWords(ctx context.Context, dir string) ([]store.HubInboxEntry, error) {
+	if err := e.ensureNoticeStore(ctx, noticeHub(dir)); err != nil {
+		return nil, err
+	}
+	unlock, err := e.Store.LockEpicLifecycle(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	return e.keepWords(ctx, dir)
+}
+
+// ringWords rings the askers for kept, with no lock held.
+func (e Env) ringWords(ctx context.Context, kept []store.HubInboxEntry) {
+	for _, x := range kept {
+		e.ringHub(ctx, x)
+	}
+}
+
+// answerClosed answers the task the closed Epic session was for, when it was
+// the last of its Epics. What fails is left to the next sweep or keeper.
+func (e Env) answerClosed(ctx context.Context, session string) {
+	lc, ok, err := e.Store.EpicLifecycle(session)
+	if err == nil && (!ok || lc.For == 0) {
+		return
+	}
+	if err == nil {
+		// The Epic is closed whatever became of the caller.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		_, err = e.returnTasks(ctx, lc.Hub.Dir())
+	}
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "the result of %s for whoever asked: %v\n", session, err)
+	}
+}
+
+// refuseSettled refuses another answer to the task seq of the Hub directory dir
+// once it has its one. A message that is no task takes as many as before.
+func (e Env) refuseSettled(dir string, seq int64) error {
+	k, err := e.deskTasks(dir)
+	if err != nil {
+		return err
+	}
+	t, ok := k.task(seq)
+	a, ever := k.appointments[t.Desk]
+	if !ok || t.Answer == 0 || !ever || !t.since(a) {
+		return nil
+	}
+	return refusal(fault.Conflict, reasonTaskAnswered, "hub:%d has its answer already, hub:%d", seq, t.Answer).
+		With("answer", t.Answer).WithHint("write anew to whoever sent it: corex desk send, or corex mail send").WithNext(inboxNext(dir, t.Answer))
+}
+
+// refuseTask refuses the Epic an open for the desk d says it is for: with ref
+// saying nothing, while tasks wait for the project's Coordinator, and a task
+// that is none of the desk's or has its answer. A project with no Coordinator
+// has no tasks to name.
+func (e Env) refuseTask(d core.Desk, ref TaskRef) error {
+	a, stands, err := e.appointed(d)
+	if err != nil {
+		return err
+	}
+	if !stands {
+		if ref.Seq == 0 {
+			return nil
+		}
+		f := refusal(fault.FailedPrecondition, reasonNoCoordinator, "--for hub:%d names a task of a project with a Coordinator, and this Epic is for none", ref.Seq)
+		return f.WithHint("open it without --for, and answer the message with corex hub reply " + strconv.FormatInt(ref.Seq, 10)).WithNext("corex desk list")
+	}
+	k, err := e.deskTasks(d.Hub)
+	if err != nil {
+		return err
+	}
+	if ref.Seq != 0 {
+		switch t, ok := k.task(ref.Seq); {
+		case !ok || t.Desk != d.Name:
+			return refusal(fault.NotFound, reasonNoTask, "hub:%d is no message to the desk %s", ref.Seq, d.Name).WithNext(deskListNext(d))
+		case t.Answer != 0:
+			return refusal(fault.Conflict, reasonTaskAnswered, "hub:%d has its answer already, hub:%d: an Epic opened now is for no task (--for none)", ref.Seq, t.Answer).
+				With("answer", t.Answer).WithNext(inboxNext(d.Hub, t.Answer))
+		}
+		return nil
+	}
+	if ref.None {
+		return nil
+	}
+	waiting, names := []DeskMessage{}, []string{}
+	for _, t := range k.tasks {
+		if t.Desk == d.Name && t.Answer == 0 && t.since(a) {
+			waiting = append(waiting, t.view())
+			names = append(names, fmt.Sprintf("hub:%d (%s)", t.Seq, strconv.Quote(t.Subject)))
+		}
+	}
+	if len(waiting) == 0 {
+		return nil
+	}
+	return refusal(fault.Conflict, reasonTaskUnnamed, "%s has unanswered tasks, and this Epic does not say which it is for: %s", d.Name, strings.Join(names, ", ")).
+		With("tasks", waiting).WithHint("add --for hub:<seq>, so that its result goes back to whoever asked, or --for none").WithNext(deskListNext(d))
+}
+
+// deskListNext is the command that lists what waits at d.
+func deskListNext(d core.Desk) string {
+	return "corex desk list --hub " + shellQuote(d.Hub) + " --desk " + shellQuote(d.Name)
+}
+
+// inboxNext is the command that reads the entry seq of the Hub directory dir.
+func inboxNext(dir string, seq int64) string {
+	return fmt.Sprintf("corex hub inbox --hub %s --since %d --limit 1", shellQuote(dir), seq-1)
+}
+
+// EndedTask is what the end of an appointment made of a task: Outcome is
+// returned (it went back undone) or carried (an Epic goes on, and its result
+// still comes), and To who was told, a desk or an agent, "" for the user's
+// desktop.
+type EndedTask struct {
+	DeskMessage
+	Outcome string `json:"outcome"`
+	To      string `json:"to"`
+}
+
+// Outcomes of an EndedTask.
+const (
+	TaskReturned = "returned"
+	TaskCarried  = "carried"
+)
+
+// endedTasks is what the end of the appointment a makes of its tasks.
+func (e Env) endedTasks(a store.Appointment) ([]EndedTask, error) {
+	out := []EndedTask{}
+	k, err := e.deskTasks(a.Desk.Hub)
+	if err != nil {
+		return nil, err
+	}
+	for _, t := range k.tasks {
+		if t.Desk != a.Desk.Name || t.Answer != 0 || !t.since(a) {
+			continue
+		}
+		to, err := e.asker(t.HubInboxEntry)
+		if err != nil {
+			return nil, err
+		}
+		x := EndedTask{DeskMessage: t.view(), Outcome: TaskReturned, To: cmp.Or(to.Desk.Name, string(to.Handle))}
+		if len(x.Epics) > 0 {
+			x.Outcome = TaskCarried
+		}
+		out = append(out, x)
+	}
+	return out, nil
+}
+
+// TaskTakeRequest is `hub take --request`: the result of the task Seq is to come
+// to the caller. Force takes it from an asker that is there, on the user's own
+// words, Asked.
+type TaskTakeRequest struct {
+	Hub    string
+	Seq    int64
+	Force  bool
+	Asked  string
+	DryRun bool
+}
+
+// TaskTake is who hears the result of a task from now on, and who did before.
+// Changed is false when it was the caller, or its desk, already.
+type TaskTake struct {
+	Hub       string      `json:"hub"`
+	Request   DeskMessage `json:"request"`
+	Owner     core.Handle `json:"owner"`
+	Desk      string      `json:"desk,omitempty"`
+	LastOwner core.Handle `json:"last_owner,omitempty"`
+	LastDesk  string      `json:"last_desk,omitempty"`
+	TakenFrom core.Handle `json:"taken_from,omitempty"`
+	Told      *bool       `json:"told,omitempty"`
+	Changed   bool        `json:"changed"`
+	DryRun    bool        `json:"dry_run,omitempty"`
+}
+
+// TakeTask makes the calling personal agent, or the desk it holds, the one the
+// result of a task goes to. An asker that is there keeps it, unless the user
+// says otherwise.
+func (e Env) TakeTask(ctx context.Context, getenv func(string) string, r TaskTakeRequest) (TaskTake, error) {
+	var res TaskTake
+	op, err := e.ResolveOperator(getenv)
+	if err != nil {
+		return res, err
+	}
+	if !op.Personal() {
+		return res, refusal(fault.PermissionDenied, "refused", "only a %s agent of the Hub takes a result over, since it rings the agent that does", core.PersonalRole)
+	}
+	if r.Force && strings.TrimSpace(r.Asked) == "" {
+		return res, fault.New(fault.ConfirmationRequired, "a result is taken from an asker that is there on the user's word: give their own words (--asked)").
+			WithHint("relay the user's words verbatim; never write them yourself")
+	}
+	scope, err := e.cockpitScope(op, CockpitViewRequest{Hub: r.Hub})
+	if err != nil {
+		return res, err
+	}
+	if scope.hubDir == "" {
+		return res, noHubToTake()
+	}
+	me := *op.Agent
+	if err := e.refuseOffDesk(me, "takes over no result"); err != nil {
+		return res, err
+	}
+	if !r.DryRun {
+		_ = e.Collect(ctx) // an asker whose pane is gone is no asker that lives
+	}
+	res, from, err := e.takeTaskLocked(ctx, me, scope.hubDir, r)
+	if err != nil || from == nil || r.DryRun {
+		return res, err
+	}
+	err = e.tell(ctx, *from, "notify hub:"+strconv.FormatInt(r.Seq, 10)+" taken over by "+string(me.Handle),
+		fmt.Sprintf("%s has the result of your message hub:%d come to it from now on, not to you.\n%s", me.Handle, r.Seq, relayed(me.Handle, r.Asked)))
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "tell %s that %s took hub:%d over: %v\n", from.Handle, me.Handle, r.Seq, err)
+	}
+	told := err == nil
+	res.Told = &told
+	return res, nil
+}
+
+// takeTaskLocked is TakeTask's compare and set under LockEpicLifecycle, under
+// which every result is kept. from is the live agent it was taken from.
+func (e Env) takeTaskLocked(ctx context.Context, me agent, dir string, r TaskTakeRequest) (res TaskTake, from *agent, err error) {
+	unlock, err := e.Store.LockEpicLifecycle(ctx)
+	if err != nil {
+		return res, nil, err
+	}
+	defer unlock()
+	to := me.owning()
+	res = TaskTake{Hub: dir, Owner: me.Handle, Desk: to.Desk.Name, DryRun: r.DryRun}
+	k, err := e.deskTasks(dir)
+	if err != nil {
+		return res, nil, err
+	}
+	t, ok := k.task(r.Seq)
+	switch {
+	case !ok:
+		return res, nil, refusal(fault.NotFound, reasonNoTask, "hub:%d is no message to a desk of %s", r.Seq, dir).WithNext("corex desk list --hub " + shellQuote(dir))
+	case t.Answer != 0:
+		return res, nil, refusal(fault.Conflict, reasonTaskAnswered, "hub:%d has its answer already: hub:%d", r.Seq, t.Answer).
+			With("answer", t.Answer).WithNext(inboxNext(dir, t.Answer))
+	case !to.Desk.IsZero() && to.Desk.Name == t.Desk:
+		return res, nil, refusal(fault.Conflict, "own_desk", "hub:%d is a task of your own desk %s: answer it, or open an Epic for it", r.Seq, t.Desk).With("desk", t.Desk).WithNext(inboxNext(dir, r.Seq))
+	}
+	res.Request = t.view()
+	was, err := e.asker(t.HubInboxEntry)
+	if err != nil {
+		return res, nil, err
+	}
+	res.LastOwner, res.LastDesk = was.Handle, was.Desk.Name
+	if was.is(to) {
+		return res, nil, nil
+	}
+	hears, live, err := e.hearer(t.HubKey, was)
+	if err != nil {
+		return res, nil, err
+	}
+	who := string(hears.Handle)
+	if was.none() && t.By == core.UserHandle {
+		who, live = "the user", true
+	}
+	if live && !r.Force {
+		return res, nil, refusal(fault.Conflict, reasonAskerLive, "%s asked for hub:%d and is there to hear its result: when the user says that it should come to you, add --force and their words (--asked)", who, r.Seq).
+			With("owner", who).WithHint("write to it instead, or leave it: the result needs nobody else")
+	}
+	if live && hears.Handle != "" {
+		res.TakenFrom, from = hears.Handle, &hears
+	}
+	res.Changed = true
+	if r.DryRun {
+		return res, from, nil
+	}
+	return res, from, e.Store.PutTaskTaker(dir, store.TaskTaker{Seq: r.Seq, Desk: to.Desk.Name, Handle: to.Handle, By: me.Handle, At: e.Now().UTC(), Asked: r.Asked})
+}

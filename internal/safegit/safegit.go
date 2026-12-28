@@ -132,6 +132,17 @@ func TopLevel(ctx context.Context, dir string) (string, error) {
 	return r.top, err
 }
 
+// CommonDir is the physical directory every worktree of the repository dir is
+// in shares: the same one for a linked worktree and its main one, and no other
+// repository's. ErrNoWorkTree for a directory in none.
+func CommonDir(ctx context.Context, dir string) (string, error) {
+	r, err := discover(ctx, dir)
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(r.common)
+}
+
 type repository struct{ top, gitDir, common string }
 
 func discover(ctx context.Context, dir string) (repository, error) {

@@ -77,6 +77,8 @@ type ringOutcome struct {
 	To        core.Handle
 	MessageID string
 	Shown     bool
+	// Opening: nobody can hear the entry, and a Coordinator is opened for it.
+	Opening bool
 }
 
 // settled reports whether the entry needs nothing more.
@@ -107,8 +109,18 @@ func (e Env) ringFresh(ctx context.Context, x store.HubInboxEntry) (ringOutcome,
 
 // ringEntry carries x's ring on once (carryRing) and lists x as waiting while
 // it is not settled. fresh is a producer's ring of the entry it just kept,
-// which may create the Hub's ring store with the cutoff just before it.
+// which may create the Hub's ring store with the cutoff just before it. An
+// entry that opens a Coordinator has the keeper started, with no lock held.
 func (e Env) ringEntry(ctx context.Context, x store.HubInboxEntry, fresh bool) (ringOutcome, error) {
+	o, err := e.ringOnce(ctx, x, fresh)
+	if o.Opening {
+		e.startDeskKeeper(ctx, x.HubKey.Dir())
+	}
+	return o, err
+}
+
+// ringOnce is ringEntry but for the keeper.
+func (e Env) ringOnce(ctx context.Context, x store.HubInboxEntry, fresh bool) (ringOutcome, error) {
 	if x.HubKey == "" || x.Seq == 0 || x.DedupeKey == "" {
 		return ringOutcome{Status: ringSilent}, nil
 	}
@@ -153,7 +165,28 @@ func (e Env) ringEntry(ctx context.Context, x store.HubInboxEntry, fresh bool) (
 		}
 	}
 	o, err := e.carryRing(ctx, x, r)
-	return o, errors.Join(err, e.Store.SetHubWait(x.HubKey, x.Seq, !o.settled()))
+	settled := o.settled()
+	if err == nil && settled && tellsDesktop(x) {
+		o.Shown, err = e.showToo(ctx, x)
+		settled = o.Shown
+	}
+	return o, errors.Join(err, e.Store.SetHubWait(x.HubKey, x.Seq, !settled))
+}
+
+// showToo shows x, which its owner heard, on the desktop too: a click leads to
+// whoever holds the desk that has not taken the task up. The caller holds
+// LockNotify.
+func (e Env) showToo(ctx context.Context, x store.HubInboxEntry) (shown bool, err error) {
+	r, _, err := e.Store.HubRing(x.HubKey, x.Seq, x.DedupeKey)
+	if err != nil {
+		return false, err
+	}
+	recs, err := e.agents()
+	if err != nil {
+		return false, err
+	}
+	holder, _ := deskHolder(recs, core.Desk{Hub: x.HubKey.Dir(), Name: x.FromDesk})
+	return e.showEntry(ctx, x, &r, noticeEvent, holder.pane())
 }
 
 // carryRing carries r, x's ring, on from its state (the package comment's
@@ -188,17 +221,10 @@ func (e Env) carryRing(ctx context.Context, x store.HubInboxEntry, r store.HubRi
 			unresolved[i] = errors.New("its post may still land")
 		}
 	}
-	for _, s := range r.Sends {
-		if s.MessageID == "" {
-			continue
-		}
-		left, err := e.leftUnread(s, x.HubKey)
-		if err != nil {
-			return waiting, err
-		}
-		if !left {
-			return ringOutcome{Status: ringDelivered, To: s.Target.Handle, MessageID: s.MessageID}, nil
-		}
+	if s, ok, err := e.heard(r); err != nil {
+		return waiting, err
+	} else if ok {
+		return ringOutcome{Status: ringDelivered, To: s.Target.Handle, MessageID: s.MessageID}, nil
 	}
 	st := epicOpen
 	if x.Epic != "" {
@@ -262,12 +288,32 @@ func (e Env) carryRing(ctx context.Context, x store.HubInboxEntry, r store.HubRi
 	if live {
 		return e.sendRing(ctx, x, r, owner)
 	}
+	// An agent is opened first: the desktop hears of an entry only once nobody
+	// comes for it.
+	if opening, err := e.opensCoordinator(x); err != nil {
+		fmt.Fprintf(Diagnostics, "whether inbox entry %d opens a Coordinator: %v\n", x.Seq, err)
+	} else if opening {
+		return ringOutcome{Status: ringWaiting, Opening: true, Shown: !r.ShownAt.IsZero()}, nil
+	}
 	var lead Location
 	if x.Epic != "" && r.ShownAt.IsZero() {
 		lead = e.leadPane(core.SessionKey{Server: x.HubKey.Server(), SessionID: x.Epic})
 	}
 	shown, err := e.showEntry(ctx, x, &r, noticeNoOwner, lead)
 	return ringOutcome{Status: ringWaiting, Shown: shown}, err
+}
+
+// heard is the send of r whose target heard it, or runs on and will.
+func (e Env) heard(r store.HubRing) (store.RingSend, bool, error) {
+	for _, s := range r.Sends {
+		if s.MessageID == "" {
+			continue
+		}
+		if left, err := e.leftUnread(s, r.Hub); err != nil || !left {
+			return s, err == nil, err
+		}
+	}
+	return store.RingSend{}, false, nil
 }
 
 // leftUnread reports whether s, a delivered send, was left unheard: its
@@ -392,7 +438,7 @@ func ringPin(a agent) store.RingTarget {
 // session of hub, and is not off its desk.
 func (e Env) pinnedLive(t store.RingTarget, hub core.HubKey) (agent, bool) {
 	a, ok, err := e.agentOf(t.Handle)
-	if err != nil || !ok || !a.Live() || a.lease.Epoch != t.Epoch || a.Server != t.Server || a.SessionID != t.SessionID || a.Role != core.PersonalRole || a.offDesk() {
+	if err != nil || !ok || !a.Live() || a.lease.Epoch != t.Epoch || a.Server != t.Server || a.SessionID != t.SessionID || !core.IsPersonal(a.Role) || a.offDesk() {
 		return agent{}, false
 	}
 	if h, err := e.hubOfSession(a.SessionID); err != nil || !inHub(h, hub) {
@@ -456,7 +502,7 @@ func (e Env) hearer(hub core.HubKey, owner epicOwner) (a agent, live bool, err e
 	} else if !owner.Since.IsZero() && a.FirstAdoptedAt.After(owner.Since) || a.offDesk() {
 		return agent{}, false, nil
 	}
-	if !live || !a.Live() || a.Role != core.PersonalRole || !placed(a) || hub.Server() != "" && a.Server != hub.Server() {
+	if !live || !a.Live() || !core.IsPersonal(a.Role) || !placed(a) || hub.Server() != "" && a.Server != hub.Server() {
 		return agent{}, false, nil
 	}
 	h, err := e.hubOfSession(a.SessionID)
@@ -776,7 +822,7 @@ func (e Env) strandedIn(ctx context.Context, hub core.HubKey) {
 // its Hub owes the Hub's rings: the stranded ones rung again, and, on
 // arrival, a sweep (in a process of its own: it is no hook's to wait on).
 func (e Env) personalMoved(ctx context.Context, rec agent, arrived bool) {
-	if rec.Role != core.PersonalRole || !placed(rec) {
+	if !core.IsPersonal(rec.Role) || !placed(rec) {
 		return
 	}
 	hub, err := e.hubOfSession(rec.SessionID)
@@ -784,6 +830,7 @@ func (e Env) personalMoved(ctx context.Context, rec agent, arrived bool) {
 		return
 	}
 	if arrived {
+		e.deskTaken(ctx, rec)
 		e.startHubSweep(hub)
 		return
 	}
@@ -806,6 +853,12 @@ func (e Env) startHubSweep(hub core.HubKey) {
 // rings rung again, then every entry nobody has heard.
 func (e Env) HubSweep(ctx context.Context, hub core.HubKey) error {
 	_ = e.Collect(ctx)
+	e.retryRefusedOpenings(ctx, hub.Dir())
+	if next, err := e.returnTasks(ctx, hub.Dir()); err != nil {
+		fmt.Fprintf(Diagnostics, "the tasks of %s: %v\n", hub.Dir(), err)
+	} else if !next.IsZero() {
+		e.startDeskKeeper(ctx, hub.Dir())
+	}
 	e.strandedRings(ctx, hub)
 	return e.sweepHub(ctx, hub, nil)
 }
@@ -814,16 +867,22 @@ func (e Env) HubSweep(ctx context.Context, hub core.HubKey) error {
 // (`corex __internal hub-sweep <server> <dir>`), logging to the Hub's
 // sweep log.
 func (e Env) spawnHubSweep(hub core.HubKey) error {
-	logf, err := logs.Open(filepath.Join(e.Paths.Logs(), "hub-sweep.log"))
+	return e.spawnInternal("hub-sweep", hub.Server(), hub.Dir())
+}
+
+// spawnInternal starts `corex __internal verb args…` in a process of its own,
+// which outlives this one, logging to verb's own log.
+func (e Env) spawnInternal(verb string, args ...string) error {
+	logf, err := logs.Open(filepath.Join(e.Paths.Logs(), verb+".log"))
 	if err != nil {
 		return err
 	}
 	defer logf.Close()
-	cmd := exec.Command(e.SelfBin, "__internal", "hub-sweep", hub.Server(), hub.Dir())
+	cmd := exec.Command(e.SelfBin, append([]string{"__internal", verb}, args...)...)
 	cmd.Stdout, cmd.Stderr = logf, logf
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("start the Hub's ring sweep: %w", err)
+		return fmt.Errorf("start %s: %w", verb, err)
 	}
 	return cmd.Process.Release()
 }

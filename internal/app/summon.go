@@ -183,6 +183,11 @@ func (e Env) Summon(ctx context.Context, loc Location, r SummonRequest) (SummonR
 		e.summonLog(caller, r, res)
 		return res, nil
 	}
+	if target == core.CoordinatorRole {
+		res.Action, res.Reason = "refused", "nobody is summoned as a "+core.CoordinatorRole+": the agent at a desk is one on the user's word that its project has one"
+		e.summonLog(caller, r, res)
+		return res, nil
+	}
 	var busy []core.Kind
 	if r.Cwd != "" {
 		// --cwd always means a new agent in that directory: a live one would get
