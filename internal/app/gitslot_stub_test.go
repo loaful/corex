@@ -251,7 +251,7 @@ func runGitSlotStub(dir string, args []string) int {
 		}
 		if code, ok := strings.CutPrefix(mode, "hold:"); ok {
 			_ = os.WriteFile(filepath.Join(dir, "held"), nil, 0o600)
-			for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline) && os.Getppid() == parent; time.Sleep(10 * time.Millisecond) {
 				if _, err := os.Stat(filepath.Join(dir, "go")); err == nil {
 					break
 				}

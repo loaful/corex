@@ -3550,10 +3550,10 @@ with none, asks the user (or the user reads it in the Hub's inbox). On those wor
    (`worktree_<code>`) or no answer (`worktree_unchecked`) refuses the close,
    with `path`, `branch`, and the `dirty` and `unpushed` counts. corex's own
    counts do not decide: they call a squash-merged commit unpushed. The dry
-   run has the 2 min git-slot gives any command (less when the caller has
-   less), since it reads every submodule; git-slot ends it itself, and the
-   refusal says that it was the time limit. It fetches nothing, and is asked
-   before the lifecycle locks, so work that appears after it is left to the
+   run has the 2 min git-slot gives any command, since it reads every
+   submodule; git-slot ends it itself, and the refusal says that it was the
+   time limit. The close's own 30 s (`CloseRequest.Within`) begin after it. It
+   fetches nothing, and is asked before the lifecycle locks, so work that appears after it is left to the
    park, which keeps the slot. It is asked only once the records say the
    caller may close the Epic (`checkWorktree`), and never for a close already
    done. A slot with no lease, or whose lease a successor holds, is not in
