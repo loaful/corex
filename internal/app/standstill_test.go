@@ -79,15 +79,20 @@ func (w *stillWorld) owes(by, to string) {
 	}
 }
 
+// reply sends from's reply to the message id.
+func (w *stillWorld) reply(from core.Handle, id, kind string) {
+	w.t.Helper()
+	if _, _, err := w.post(context.Background(), Outgoing{Op: core.Operation{Kind: core.OpReply}, From: from, ReplyTo: id, Check: true,
+		Args: []string{"--kind", kind, "--notify", "wake", "--body", "VERDICT: CLEAN"}}); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
 // replies has the reviewer reply to the lead's request with a message of kind,
 // which leaves the request open, a minute on; the turns of both end after it.
 func (w *stillWorld) replies(kind string) time.Time {
 	w.t.Helper()
-	_, _, err := w.post(context.Background(), Outgoing{Op: core.Operation{Kind: core.OpReply}, From: "codex-02", ReplyTo: w.ref, Check: true,
-		Args: []string{"--kind", kind, "--notify", "wake", "--body", "VERDICT: CLEAN"}})
-	if err != nil {
-		w.t.Fatal(err)
-	}
+	w.reply("codex-02", w.ref, kind)
 	ids, err := amq.IDs(w.Paths.Root(), "codex-01", amq.BoxUnread)
 	if err != nil || len(ids) == 0 {
 		w.t.Fatalf("the lead's mail: %v (%v)", ids, err)
@@ -98,7 +103,6 @@ func (w *stillWorld) replies(kind string) time.Time {
 	}
 	if f, ok := unwrapQueue(w.AMQ).(*amq.Fake); ok {
 		f.OpenObligations.Obligations[0].State = "acknowledged"
-		f.OpenObligations.Obligations[0].LastActivity = &amq.Activity{ID: h.ID, Kind: kind, From: "codex-02", Created: h.Created}
 	}
 	w.clock = w.clock.Add(time.Minute)
 	w.turn("codex-02", core.TurnIdle)
@@ -216,16 +220,30 @@ func TestAnEpicThatStandsStillIsToldToItsOwnerOnce(t *testing.T) {
 // the lead that stopped. A mere status may be a word on the way, so its sender
 // owes the answer still.
 func TestAStandstillNamesWhoseMoveItIs(t *testing.T) {
-	for kind, c := range map[string]struct {
+	const has, owes = "codex-01 (implementer) has had the answer of codex-02 (reviewer) since %s, and has stopped: todo ", "It last wrote about it at %s, a status that did not close it."
+	for name, c := range map[string]struct {
+		kind      string
+		then      func(w *stillWorld) // what is written after it
 		by        core.Handle
 		says, not string
 	}{
-		"review_response": {"codex-01", "codex-01 (implementer) has had the answer of codex-02 (reviewer) since %s, and has stopped: todo ", "has owed"},
-		"status":          {"codex-02", "It last wrote about it at %s, a status that did not close it.", "has had the answer"},
+		"a review": {"review_response", nil, "codex-01", has, "has owed"},
+		"a status": {"status", nil, "codex-02", owes, "has had the answer"},
+		"a review the lead wrote back to": {"review_response", func(w *stillWorld) {
+			ids, err := amq.IDs(w.Paths.Root(), "codex-01", amq.BoxUnread)
+			if err != nil {
+				w.t.Fatal(err)
+			}
+			w.reply("codex-01", ids[len(ids)-1], "status")
+		}, "codex-01", has, "has owed"},
+		"a review the reviewer added to": {"review_response", func(w *stillWorld) { w.reply("codex-02", w.ref, "status") }, "codex-01", has, "has owed"},
 	} {
-		t.Run(kind, func(t *testing.T) {
+		t.Run(name, func(t *testing.T) {
 			w := newStillWorld(t)
-			at := w.replies(kind)
+			at := w.replies(c.kind)
+			if c.then != nil {
+				c.then(w)
+			}
 			stopped := w.clock
 			w.clock = stopped.Add(standsStillAfter - time.Second)
 			if got := w.heard(); len(got) != 0 {
@@ -249,8 +267,8 @@ func TestAStandstillNamesWhoseMoveItIs(t *testing.T) {
 
 // While one request has no answer, the lead that has another's waits for it.
 func TestAnAnsweredRequestIsNotNamedBesideAnOwedOne(t *testing.T) {
-	answered := debt{ViewObligation: ViewObligation{Ref: "m1", Reply: &ViewReply{Kind: "review_response"}}}
-	owed := debt{ViewObligation: ViewObligation{Ref: "m2", Reply: &ViewReply{Kind: "status"}}}
+	answered := debt{ViewObligation: ViewObligation{Ref: "m1"}, answer: amq.Header{ID: "r1"}}
+	owed := debt{ViewObligation: ViewObligation{Ref: "m2"}, word: amq.Header{ID: "r2"}}
 	if got := standing([]debt{answered, owed}); len(got) != 1 || got[0].Ref != "m2" {
 		t.Errorf("standing: %+v, want m2 alone", got)
 	}

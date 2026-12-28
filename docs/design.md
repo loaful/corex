@@ -1019,10 +1019,12 @@ gateway.
   It names, quoted, what still runs in the background.
   A request can be open although it was answered: amq closes a `todo` only on a
   status labelled `done`, and a reviewer may answer one with a
-  `review_response`. The view then has the reply (`obligations[].reply`), and
-  the row says that the one that asked has the answer and stopped. It says so
-  only when every open request has one; a reply of kind `status` may be a word
-  on the way and settles nothing.
+  `review_response`. The row then says that the one that asked has the answer
+  and stopped. The replies are read from the envelopes in its mailbox
+  (`withReplies`), only when a row is due: `amq thread open` names the newest
+  message about a request alone, and anything written after the answer hides
+  it. The row says so only when every open request has one; a reply of kind
+  `status` may be a word on the way and settles nothing.
   No agent is written to, started, or ended for it: this is a glance for the
   owner, who decides.
   - A move is a request, an adoption or departure, a turn's start or end

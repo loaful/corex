@@ -3,12 +3,15 @@ package app
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/loaful/corex/internal/amq"
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/detect"
 	"github.com/loaful/corex/internal/store"
@@ -17,8 +20,9 @@ import (
 // An Epic stands still when none of its agents works, a request of one to
 // another is open, and nothing has moved for StandsStillAfter. Nothing inside it
 // would end that: the one that owes the answer has stopped, or it gave the
-// answer and the one that asked has stopped. The session watcher keeps it once in the Epic's Hub inbox, which
-// rings the Epic's owner; no agent of the Epic is prodded, started, or ended.
+// answer and the one that asked has stopped. The session watcher keeps it once
+// in the Epic's Hub inbox, which rings the Epic's owner; no agent of the Epic is
+// prodded, started, or ended.
 // An Epic that waits for its owner (a hand-back, a question, a proposal, a
 // flare) or for the user at a prompt does not stand still. One with a command
 // left running may wait for it, or has a server that never ends: nothing tells
@@ -50,15 +54,64 @@ const harnessSettles = time.Minute
 const standstillDebts = 5
 
 // debt is an open request of one agent of an Epic to another: to waits for the
-// answer of by, or has it (Reply.answers) and did not go on.
+// answer of by, or has it and did not go on.
 type debt struct {
 	ViewObligation
 	by, to agent
+	// answer is the reply of by that is the answer by its kind, and word the
+	// newest one that may be a word on the way; both zero for none.
+	answer, word amq.Header
 }
+
+// answered reports whether to has the answer. amq closes a todo only on a
+// status labelled done, so one that a reviewer answered with its review stays
+// open.
+func (d debt) answered() bool { return d.answer.ID != "" }
+
+// answerKinds are the kinds of a reply that is an answer whatever it says. A
+// status may be the answer or a word on the way.
+var answerKinds = []string{"review_response", "answer", "decision"}
+
+// withReplies is d with what by replied to it, read from the envelopes in the
+// mailbox of to: amq's own word on an open request is only the newest message
+// about it, and what either side writes after an answer takes the answer from
+// there.
+func (e Env) withReplies(d debt) (debt, error) {
+	root, h := e.Paths.Root(), string(d.to.Handle)
+	for _, box := range []amq.Box{amq.BoxUnread, amq.BoxDrained} { // a message moves this way
+		ids, err := amq.IDs(root, h, box)
+		if err != nil {
+			return d, err
+		}
+		for _, id := range ids {
+			if id < d.Ref[:min(len(d.Ref), idTime)] {
+				continue // older than the request: an id starts with its time
+			}
+			x, err := amq.ReadHeader(root, h, box, id)
+			switch {
+			case errors.Is(err, fs.ErrNotExist):
+				continue
+			case err != nil:
+				return d, fmt.Errorf("the replies to %s: %w", d.Ref, err)
+			case x.From != string(d.by.Handle) || !slices.Contains(x.Refs, d.Ref):
+			case slices.Contains(answerKinds, x.Kind):
+				if x.ID > d.answer.ID {
+					d.answer = x
+				}
+			case x.ID > d.word.ID:
+				d.word = x
+			}
+		}
+	}
+	return d, nil
+}
+
+// idTime is how much of an amq message id is its time.
+const idTime = len("2026-12-28T11-40-27.396Z")
 
 // mover is whose move it is.
 func (d debt) mover() agent {
-	if d.Reply.answers() {
+	if d.answered() {
 		return d.to
 	}
 	return d.by
@@ -144,6 +197,11 @@ func (e Env) standstill(ctx context.Context, key core.SessionKey, v SessionView,
 	if e.Now().Sub(moved) < limit {
 		return none(nil)
 	}
+	for i, d := range debts {
+		if debts[i], err = e.withReplies(d); err != nil {
+			return none(err)
+		}
+	}
 	debts = standing(debts)
 	return debts[0].mover(), moved, e.standstillBody(ctx, key, moved, debts, tails, running), nil
 }
@@ -154,7 +212,7 @@ func (e Env) standstill(ctx context.Context, key core.SessionKey, v SessionView,
 func standing(debts []debt) []debt {
 	var owed []debt
 	for _, d := range debts {
-		if !d.Reply.answers() {
+		if !d.answered() {
 			owed = append(owed, d)
 		}
 	}
@@ -179,7 +237,7 @@ func debtsAmong(members []agent, open []ViewObligation) []debt {
 		if !okBy || !okTo || o.OwedBy == o.OwedTo || !to.Live() || by.departReason() == store.DepartRetired {
 			continue
 		}
-		out = append(out, debt{o, by, to})
+		out = append(out, debt{ViewObligation: o, by: by, to: to})
 	}
 	slices.SortStableFunc(out, func(a, b debt) int { return a.OpenedAt.Compare(b.OpenedAt) })
 	return out
@@ -367,12 +425,12 @@ func (e Env) standstillBody(ctx context.Context, key core.SessionKey, moved time
 		}
 		what := fmt.Sprintf("%s %s %s", d.Kind, d.Ref, strconv.Quote(oneLine(d.Subject, 120)))
 		switch {
-		case d.Reply.answers():
-			fmt.Fprintf(&b, "- %s (%s) has had the answer of %s (%s) since %s, and has stopped: %s.", d.to.Handle, d.to.Role, d.by.Handle, d.by.Role, stamp(d.Reply.At), what)
+		case d.answered():
+			fmt.Fprintf(&b, "- %s (%s) has had the answer of %s (%s) since %s, and has stopped: %s.", d.to.Handle, d.to.Role, d.by.Handle, d.by.Role, stamp(d.answer.Created), what)
 		default:
 			fmt.Fprintf(&b, "- %s (%s) has owed %s (%s) an answer since %s: %s.", d.by.Handle, d.by.Role, d.to.Handle, d.to.Role, stamp(d.OpenedAt), what)
-			if d.Reply != nil {
-				fmt.Fprintf(&b, " It last wrote about it at %s, a %s that did not close it.", stamp(d.Reply.At), d.Reply.Kind)
+			if d.word.ID != "" {
+				fmt.Fprintf(&b, " It last wrote about it at %s, a %s that did not close it.", stamp(d.word.Created), d.word.Kind)
 			}
 		}
 		fmt.Fprintf(&b, " %s\n", e.howItEnded(ctx, d.mover(), tails))
