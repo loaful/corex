@@ -2,9 +2,12 @@ package app
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -231,6 +234,68 @@ func TestALateTaskIsToldOnce(t *testing.T) {
 	}
 	if got := w.unanswered(t, "alpha"); !slices.Contains(got, mine) || !slices.Contains(got, users) {
 		t.Errorf("a late task is off the list: %v", got)
+	}
+}
+
+// A click on the notice of a late task leads to the Coordinator that has not
+// taken it up, whether its sender hears of it, is the user, or has left.
+func TestTheNoticeOfALateTaskLeadsToItsCoordinator(t *testing.T) {
+	for _, sender := range []string{"an agent that hears", "an agent that left", "the user"} {
+		t.Run(sender, func(t *testing.T) {
+			w, coord, asker := taskWorld(t)
+			var mu sync.Mutex
+			var panes []string
+			w.e.Notify = func(pane Location, _, text string) error {
+				mu.Lock()
+				defer mu.Unlock()
+				if strings.Contains(text, "has had neither an answer nor an Epic") {
+					panes = append(panes, pane.Block)
+				}
+				return nil
+			}
+			w.e.timings.taskFor, w.e.timings.keeperEnds = 400*time.Millisecond, false
+			from := asker
+			if sender == "the user" {
+				from = w.user()
+			}
+			w.task(t, from, "forgotten")
+			if sender == "an agent that left" {
+				leaveDesk(t, w.e, "block:b")
+			}
+			w.procs.Wait()
+			_ = w.e.HubSweep(t.Context(), w.key())
+			w.procs.Wait()
+			mu.Lock()
+			defer mu.Unlock()
+			if want := []string{recordOf(t, w.e, coord.Agent.Handle).BlockID}; !slices.Equal(panes, want) {
+				t.Errorf("the notices lead to %q, want %q", panes, want)
+			}
+		})
+	}
+}
+
+// The notice comes also when its pane cannot be found out, here for a lease
+// with no identity that has nothing to do with it; the click leads nowhere.
+func TestTheNoticeOfALateTaskComesWithoutItsPane(t *testing.T) {
+	w, _, _ := taskWorld(t)
+	x, _, err := w.e.Store.AppendHubInbox(t.Context(), w.hub, store.HubInboxEntry{HubKey: w.key(), Kind: store.InboxMessage, FromDesk: "alpha",
+		By: core.UserHandle, InReplyTo: 1, Body: "late", DedupeKey: lateKey + "one"}, w.e.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := filepath.Glob(filepath.Join(w.e.Paths.Home, "identities", "*.json"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("identities %v: %v", files, err)
+	}
+	must(t, os.Remove(files[len(files)-1]))
+	if _, err := w.e.agents(); err == nil {
+		t.Fatal("the agents can still be read")
+	}
+	var panes []Location
+	w.e.Notify = func(pane Location, _, _ string) error { panes = append(panes, pane); return nil }
+	r := store.HubRing{Hub: x.HubKey, Seq: x.Seq, DedupeKey: x.DedupeKey}
+	if shown, err := w.e.showEntry(t.Context(), x, &r, noticeEvent, agent{}); err != nil || !shown || len(panes) != 1 || panes[0] != (Location{}) {
+		t.Errorf("shown %v at %v: %v", shown, panes, err)
 	}
 }
 

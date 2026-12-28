@@ -116,16 +116,22 @@ func (a agent) InitialAdoptedAt() time.Time {
 	return a.adoptedAt()
 }
 
-// agents lists every handle, sorted by handle, with its lease. A lease
-// without an identity is an error: nothing could say whose agent it is.
-// Leases are read first: every writer creates an identity before its lease
-// and removes a lease before its identity, so a reader that holds no lock
-// and races an adoption or a collection never sees a lease alone.
+// agents lists every handle, sorted by handle, with its lease. A lease that
+// runs without an identity is an error: nothing could say whose agent it is.
 func (e Env) agents() ([]agent, error) {
 	leases, err := e.Store.Leases()
 	if err != nil {
 		return nil, err
 	}
+	return e.agentsWith(leases)
+}
+
+// agentsWith is agents with the leases already read. They are read first:
+// every writer creates an identity before its lease, so an adoption that a
+// reader with no lock races never shows it a lease alone. A departure does,
+// when its handle is forgotten before the identities are read: that lease has
+// ended (orphaned), and its handle is no agent any more.
+func (e Env) agentsWith(leases []store.Lease) ([]agent, error) {
 	ids, err := e.Store.Identities()
 	if err != nil {
 		return nil, err
@@ -139,10 +145,36 @@ func (e Env) agents() ([]agent, error) {
 		out = append(out, newAgent(id, byHandle[id.Handle]))
 		delete(byHandle, id.Handle)
 	}
-	for h := range byHandle {
-		return nil, fmt.Errorf("the lease of %s has no identity", h)
+	for _, l := range byHandle {
+		if err := e.orphaned(*l); err != nil {
+			return nil, err
+		}
 	}
 	return out, nil
+}
+
+// agentOn is the agent of l, a lease just read; ok is false when l has ended
+// since and its handle was forgotten.
+func (e Env) agentOn(l store.Lease) (a agent, ok bool, err error) {
+	id, ok, err := e.Store.IdentityOf(l.Handle)
+	if err != nil {
+		return agent{}, false, err
+	}
+	if !ok {
+		return agent{}, false, e.orphaned(l)
+	}
+	return newAgent(id, &l), true, nil
+}
+
+// orphaned is the error of l, a lease whose handle was then found to have no
+// identity: nil when l has ended since it was read, as an identity is
+// forgotten only after its lease.
+func (e Env) orphaned(l store.Lease) error {
+	now, live, err := e.Store.LeaseOf(l.Handle)
+	if err != nil || !live || now.Epoch != l.Epoch || !now.AcquiredAt.Equal(l.AcquiredAt) {
+		return err
+	}
+	return fmt.Errorf("the lease of %s has no identity", l.Handle)
 }
 
 // agentOf returns handle h; ok is false when it has no identity.
@@ -177,14 +209,9 @@ func (e Env) agentIn(loc Location) (agent, bool, error) {
 		return agent{}, false, err
 	}
 	if live {
-		id, ok, err := e.Store.IdentityOf(l.Handle)
-		if err != nil {
-			return agent{}, false, err
+		if a, ok, err := e.agentOn(l); err != nil || ok {
+			return a, ok, err
 		}
-		if !ok {
-			return agent{}, false, fmt.Errorf("the lease of %s has no identity", l.Handle)
-		}
-		return newAgent(id, &l), true, nil
 	}
 	id, ok, err := e.Store.DepartedFrom(loc.Server, loc.Block)
 	if err != nil || !ok {

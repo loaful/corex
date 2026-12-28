@@ -100,7 +100,7 @@ func (e Env) callsFor(x store.HubInboxEntry) (d core.Desk, ok bool, err error) {
 	default:
 		return d, false, nil
 	}
-	if b, _ := hubBell(x.Kind, x.Subject, x.AmendState); b != bellRing || e.ringSuppression(x) != "" {
+	if b, _ := hubBell(x.Kind, x.Subject, x.AmendState); b != bellRing || isAnswer(x) || e.ringSuppression(x) != "" {
 		return d, false, nil
 	}
 	if st, err := e.epicStateOf(x.Epic); err != nil || st != epicOpen {

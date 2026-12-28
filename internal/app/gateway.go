@@ -652,6 +652,9 @@ func (e Env) preparePost(o Outgoing) (pendingPost, error) {
 		if err != nil {
 			return pendingPost{}, err
 		}
+		if orig.hub.Seq != 0 {
+			return pendingPost{}, fmt.Errorf("message %s came from the Hub, whose inbox keeps the answer; amq cannot carry it", o.ReplyTo)
+		}
 		replyOrig, to = orig.header, sender
 	} else {
 		args = append(args, "--to", joinHandles(to))
@@ -863,9 +866,13 @@ func (e Env) sendAs(ctx context.Context, from, to core.Handle, system bool, args
 
 // mailAs is an agent's own message sent through the adapter (summon): the
 // gateway applies.
-func (e Env) mailAs(ctx context.Context, from, to core.Handle, kind, subject, body string) error {
+func (e Env) mailAs(ctx context.Context, from, to core.Handle, kind, subject, body string, newsWithin time.Duration) error {
+	args := []string{"--kind", kind, "--priority", "normal", "--subject", subject, "--body", body}
+	if newsWithin > 0 {
+		args = append(args, "--news-within", newsWithin.String())
+	}
 	_, _, err := e.post(ctx, Outgoing{Op: core.Operation{Kind: core.OpSend}, From: from, To: []core.Handle{to}, Check: true,
-		Args: []string{"--kind", kind, "--priority", "normal", "--subject", subject, "--body", body}})
+		HasNewsWithin: newsWithin > 0, Args: args})
 	return err
 }
 
@@ -892,6 +899,9 @@ type located struct {
 	id     string
 	box    amq.Box
 	header amq.Header
+	// hub is the Hub's inbox entry the message carries, when answerable found
+	// it to be the Operator's.
+	hub relayContext
 }
 
 // findMessage finds message id in h's mailbox: received, dead-lettered, or
@@ -946,9 +956,11 @@ func (e Env) exposed(reader core.Handle, m located) error {
 }
 
 // answerable is message id of from's mailbox and whom a reply of from's to it
-// goes to: its sender, or, for one from sent, its recipients. A message from
-// may not see now has none (exposed), nor has one corex sent in from's own
-// name, a reminder it armed included: the reply would come back to from.
+// goes to: its sender, or, for one from sent, its recipients. One the Operator
+// wrote (orig.hub) has the Hub's inbox at its other end, and no agent (answerHub).
+// A message from may not see now has none (exposed), nor has any other that
+// corex sent in from's own name, a reminder it armed included: the reply would
+// come back to from.
 func (e Env) answerable(from core.Handle, id string) (orig located, to []core.Handle, err error) {
 	orig, ok, err := e.findMessage(from, id)
 	if err != nil {
@@ -972,6 +984,9 @@ func (e Env) answerable(from core.Handle, id string) (orig located, to []core.Ha
 	// corex's own: a sender may set the label, so that alone is no sign.
 	system := known && p.System || !known && shapedByCorex(orig.header)
 	if system && core.Handle(orig.header.From) == from && !slices.ContainsFunc(orig.header.To, func(t string) bool { return core.Handle(t) != from }) {
+		if orig.header.ContextOf(relayContextKey, &orig.hub) && orig.hub.Seq > 0 {
+			return orig, nil, nil
+		}
 		return orig, nil, noReplyToCorex(orig.header)
 	}
 	if orig.box == amq.BoxSent {
@@ -1005,19 +1020,12 @@ func shapedByCorex(h amq.Header) bool {
 }
 
 // reasonMailFromCorex refuses a reply to mail corex sent in its reader's own
-// name (the Operator's relay, a ring, a reminder): it names nobody who could
-// read one.
+// name (a ring, a reminder): it names nobody who could read one.
 const reasonMailFromCorex = "mail_from_corex"
 
 // noReplyToCorex refuses a reply to h, which corex sent in its reader's own
 // name, naming the command that reaches whom it is about.
 func noReplyToCorex(h amq.Header) error {
-	var rc relayContext
-	if h.ContextOf(relayContextKey, &rc) && rc.Seq > 0 {
-		return refusal(fault.PermissionDenied, reasonMailFromCorex, "corex delivered %q in your own name, so a reply would come back to you: "+
-			"ask the user with `corex epic ask`, flag trouble with `corex epic attention`, or end the run with `corex epic handback`; the Hub's inbox keeps each", h.Subject).
-			WithNext(`corex epic ask "<what the user should answer or know>"`)
-	}
 	if seq, ok := strings.CutPrefix(h.Subject, ringSubject); ok {
 		return refusal(fault.PermissionDenied, reasonMailFromCorex, "corex rang you in your own name for entry %s of the Hub's inbox, so a reply would come back to you: `corex hub reply` answers the entry's lead", seq).
 			WithNext(`corex hub reply ` + seq + ` --body "<the answer>" --op-id <id>`)

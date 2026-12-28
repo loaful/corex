@@ -56,7 +56,7 @@ shows; reach peers with `corex mail send`, never your harness's own
 agent messaging. A departed agent keeps its handle for 7 days and its mail
 waits unread; do not mail one unless the user is resuming it.
 
-When the user asks for another agent, summon it by role:
+Summon an agent by role when the user asks:
 
 ```bash
 corex agent summon reviewer --subject "<task>" --body @brief.md --kind review_request --asked "<the user's words>"
@@ -66,7 +66,7 @@ Target resolution:
 
 - Live handle, or role with one live peer: delivers mail to it.
 - Departed handle of this session (`corex agent summon <handle>`), or role with
-  no live peer and no `--cwd`: resumes it in its own directory (same handle and
+  no live peer and no `--cwd`: resumes it in its own directory (same
   conversation).
 - Otherwise (role only; missing handle or 2+ live peers is refused): starts a
   new agent in its own tab (`--split`: beside you, if asked), body as brief,
@@ -75,6 +75,7 @@ Target resolution:
   delivering or resuming. `--council` delivers to live seats per harness, but
   `--council --cwd <dir>` never resumes departed seats (starts new ones); resume
   a departed seat by handle (`corex agent summon <handle>`).
+- `--news-within 20m` (not Pi) tells you of silence.
 
 The roles are `architect`, `consultant` (from `consult open`), `implementer`,
 `personal` (a Hub's), and `reviewer`; each role's prompt briefs it; keep the

@@ -198,7 +198,7 @@ func (e Env) council(ctx context.Context, loc Location, caller agent, r SummonRe
 	for _, st := range seats {
 		out := plannedSeat(st)
 		if out.Handle != "" && !st.self {
-			if err := e.mailAs(ctx, caller.Handle, out.Handle, r.Kind, r.Subject, res.brief); err != nil {
+			if err := e.mailAs(ctx, caller.Handle, out.Handle, r.Kind, r.Subject, res.brief, r.NewsWithin); err != nil {
 				e.release(tokens)
 				return e.councilPartial(caller, r, res, err)
 			}
@@ -335,7 +335,9 @@ func (e Env) AwaitCouncil(ctx context.Context, loc Location, r SummonRequest, re
 			continue
 		}
 		if !st.Mailed && st.Startup == core.StartupAdopted {
-			if err := e.Deliver(ctx, loc, st.Handle, r.Kind, r.Subject, res.brief); err != nil {
+			asked := r
+			asked.Body = res.brief
+			if err := e.Deliver(ctx, loc, st.Handle, asked); err != nil {
 				st.Error = err.Error()
 				errs = append(errs, err)
 			} else {

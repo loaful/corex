@@ -60,7 +60,7 @@ func ringBody(x store.HubInboxEntry) string {
 		quoted("digest", x.Digest)
 		line("grant_revision", strconv.Itoa(x.GrantRevision))
 	}
-	if x.InReplyTo != 0 && message {
+	if x.InReplyTo != 0 {
 		line("in_reply_to", strconv.FormatInt(x.InReplyTo, 10))
 		if x.OnTheWay {
 			line("on_the_way", "true (your message is not settled yet)")

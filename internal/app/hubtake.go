@@ -176,8 +176,8 @@ func takeWaits(entries []store.HubInboxEntry) []TakeWait {
 }
 
 // epicWaits is what hub's Epic session waits on, by seq: each entry the bell
-// rings for that came after the last word said to the Epic, each question
-// still open, and each amendment still proposed.
+// rings for that came after the last word said to the Epic, but an answer of
+// its lead, each question still open, and each amendment still proposed.
 func (e Env) epicWaits(hub core.HubKey, session string) ([]store.HubInboxEntry, error) {
 	entries, _, err := e.Store.QueryHubInbox(hub.Dir(), store.HubInboxQuery{Epic: session})
 	if err != nil {
@@ -194,7 +194,7 @@ func (e Env) epicWaits(hub core.HubKey, session string) ([]store.HubInboxEntry, 
 				!slices.ContainsFunc(pending, func(a AmendView) bool { return a.AmID == x.AmendID })
 		}
 		b, _ := hubBell(x.Kind, x.Subject, x.AmendState)
-		return b != bellRing || x.Seq < said && !slices.ContainsFunc(open, func(q store.HubInboxEntry) bool { return q.Seq == x.Seq })
+		return b != bellRing || isAnswer(x) || x.Seq < said && !slices.ContainsFunc(open, func(q store.HubInboxEntry) bool { return q.Seq == x.Seq })
 	}), nil
 }
 

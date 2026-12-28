@@ -252,21 +252,6 @@ func NeedsScreen(kind string, st Status) bool {
 	return false
 }
 
-// SelfDenies reports whether kind's profile declares a dialog that answers
-// itself.
-func SelfDenies(kind string) bool {
-	p, err := lookup(kind)
-	if err != nil {
-		return false
-	}
-	for _, d := range p.dialogs {
-		if d.SelfDenying {
-			return true
-		}
-	}
-	return false
-}
-
 // States lists each harness's declared states, for the coverage contract.
 func States() (map[string][]StateDecl, error) {
 	if loadErr != nil {

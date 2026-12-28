@@ -234,8 +234,8 @@ func TestWorkThatWaitsOpensOneCoordinator(t *testing.T) {
 	}
 }
 
-// A report of an open Epic opens the Coordinator too, one of a closed Epic
-// does not, and whoever only stands by is given no desk for it.
+// A report of an open Epic opens the Coordinator too, one of a closed Epic and
+// a lead's answer do not, and whoever only stands by is given no desk for it.
 func TestAReportOpensTheCoordinator(t *testing.T) {
 	w := newKeptDesks(t)
 	openAt(t, w.e, w.term, "block:a", "s1", deskFolder(w.hub, "alpha"))
@@ -245,6 +245,15 @@ func TestAReportOpensTheCoordinator(t *testing.T) {
 	openAt(t, w.e, w.term, "block:b", "s2", deskFolder(w.hub, "alpha"))
 	w.leave(t)
 	w.settled(t, "the Coordinator left with nothing waiting", 0, shown)
+
+	answer, _, err := w.e.Store.AppendHubInbox(t.Context(), w.hub, store.HubInboxEntry{Epic: epic.SessionID, HubKey: w.key(), Kind: store.InboxAttention,
+		Subject: attentionAnswer, By: "codex-11", Body: "on main", InReplyTo: 1, DedupeKey: "answer"}, w.e.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.e.ringHub(t.Context(), answer)
+	shown++ // nobody is there, so the desktop has it
+	w.settled(t, "an answer", 0, shown)
 
 	w.report(t, epic, "done")
 	w.settled(t, "a hand-back", 1, shown)

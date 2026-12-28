@@ -85,7 +85,7 @@ func (e Env) blocked(ctx context.Context, orch agent, s Session, term Terminal, 
 	}
 	w := waitOf(snap.Activity)
 	if w.dialog != "" {
-		return e.tellDialogOf(ctx, orch, rec, w, snap.VT)
+		return e.tellDialogOf(ctx, orch, rec, w, snap.VT, e.dialogStands())
 	}
 	if !core.RoleCaps(rec.Role).Supervised {
 		w = wait{} // no other wait of its is the lead's to hear of
@@ -168,14 +168,14 @@ type asker struct {
 }
 
 // tellDialogOf tells the user of the dialog w of rec, an agent of orch's
-// session, once it stands for DialogStands.
-func (e Env) tellDialogOf(ctx context.Context, orch, rec agent, w wait, vt string) error {
+// session, once it stands for stands.
+func (e Env) tellDialogOf(ctx context.Context, orch, rec agent, w wait, vt string, stands time.Duration) error {
 	name := string(rec.Handle)
 	if rec.Role != "" {
 		name += " (" + rec.Role + ")"
 	}
 	who := asker{pane: rec.pane(), by: turnKey(rec), name: name, session: rec.SessionID}
-	since, told, err := e.tellDialog(ctx, who, w, e.dialogStands())
+	since, told, err := e.tellDialog(ctx, who, w, stands)
 	if told {
 		e.blockedLog(orch, rec, w.what, since, lastLines(vt, core.ReportLines))
 		e.wdLog(orch, rec, "blocked", "", w.what)
@@ -311,7 +311,7 @@ func (e Env) lookForDialog(ctx context.Context, key core.SessionKey, block strin
 		return nil // the watcher's looks have the other waits
 	}
 	lead, _ := e.liveLead(key) // the logs name it; the user hears without one
-	return e.tellDialogOf(ctx, lead, rec, w, snap.VT)
+	return e.tellDialogOf(ctx, lead, rec, w, snap.VT, e.dialogStands())
 }
 
 // startsAtDialog tells the user of the dialog w that an agent just started in
