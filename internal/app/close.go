@@ -219,6 +219,7 @@ func (e Env) CloseEpicFor(ctx context.Context, op Operator, r CloseRequest) (Clo
 		if rep, rerr := e.retireEpicRoster(ctx, settle.key); rerr != nil || len(rep.Kept) > 0 {
 			fmt.Fprintf(Diagnostics, "retire the roster of %s: pruned %v, kept %v: %v\n", settle.key.SessionID, rep.Pruned, rep.Kept, rerr)
 		}
+		e.answerClosed(ctx, settle.key.SessionID)
 		// What nobody heard of it is shown on the desktop now.
 		if hub, herr := e.epicHub(settle.key.SessionID); herr != nil {
 			fmt.Fprintf(Diagnostics, "sweep the rings of %s: %v\n", settle.key.SessionID, herr)
@@ -655,6 +656,9 @@ func (e Env) closeEpic(ctx context.Context, p closePlan, settle *closeSettle) (C
 	}
 	epic, err := e.closeTarget(c, r.Session)
 	if err != nil {
+		return res, err
+	}
+	if err := e.refuseCoordinatedEpic(c.op, epic.SessionID); err != nil {
 		return res, err
 	}
 	if err := e.refuseStaleHandBack(epic.SessionID, r.Expected); err != nil {

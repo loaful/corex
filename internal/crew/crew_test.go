@@ -114,7 +114,7 @@ func TestLocalPromptsLayerOverTheBuiltInOnes(t *testing.T) {
 	if e := got["solo"]; e.Layer != "user" || !e.Conventions || e.Lead != "implementer" {
 		t.Errorf("solo: %+v", e)
 	}
-	if e := got[""]; e.Layer != "built-in" || strings.Join(e.Roles, ",") != "architect,consultant,implementer,personal,qa,reviewer" {
+	if e := got[""]; e.Layer != "built-in" || strings.Join(e.Roles, ",") != "architect,consultant,coordinator,implementer,personal,qa,reviewer" {
 		t.Errorf("shared roles: %+v", e)
 	}
 	if ig, err := l.Ignored(); err != nil || len(ig) != 0 {
@@ -264,7 +264,7 @@ func TestBuiltinCrewsAreCompleteAndSmall(t *testing.T) {
 	if strings.Join(crews, ",") != "design" || !got["design"].Conventions {
 		t.Errorf("crews %v: %+v", crews, got["design"])
 	}
-	if roles := strings.Join(got[""].Roles, ","); roles != "architect,consultant,implementer,personal,reviewer" {
+	if roles := strings.Join(got[""].Roles, ","); roles != "architect,consultant,coordinator,implementer,personal,reviewer" {
 		t.Errorf("shared roles: %s", roles)
 	}
 	harness := regexp.MustCompile(`(?i)\b(claude|codex|agy|antigravity|gemini|pi)\b`)

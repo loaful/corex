@@ -59,7 +59,7 @@ func laneMarker(getenv func(string) string) string {
 // environment carries the marker, personal otherwise.
 func laneOf(role string, delegated bool, getenv func(string) string) string {
 	switch {
-	case delegated, role != "" && role != core.PersonalRole:
+	case delegated, role != "" && !core.IsPersonal(role):
 		return LaneDelegated
 	case role == "" && getenv != nil && laneMarker(getenv) != "":
 		return LaneDelegated
@@ -69,16 +69,18 @@ func laneOf(role string, delegated bool, getenv func(string) string) string {
 
 // launchDelegated reports whether an agent of role that the adapter
 // launches or resumes (an Epic's lead, a summon, a revive, a consult) works
-// in the delegated lane: every one but a personal agent. Only the user
-// starts an agent in the personal lane, by hand.
-func launchDelegated(role string) bool { return role != core.PersonalRole }
+// in the delegated lane: every one but a personal agent. An agent of the
+// personal lane starts on the user's word alone: by their hand, or, for a
+// project they appointed a Coordinator for, by corex once work waits there
+// (openCoordinator).
+func launchDelegated(role string) bool { return !core.IsPersonal(role) }
 
 // adoptDelegated reports whether an agent of role, being adopted in
 // session, works in the delegated lane: never a personal agent; otherwise
 // when its hook's environment carries the marker (in), the handle was
 // delegated before (was), or the session's Epic policy says so.
 func (e Env) adoptDelegated(role, session string, in HookInput, was bool) (bool, error) {
-	if role == core.PersonalRole {
+	if core.IsPersonal(role) {
 		return false, nil
 	}
 	if in.Delegated || was {

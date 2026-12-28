@@ -115,7 +115,7 @@ func (e Env) entryNotice(x store.HubInboxEntry, why noticeWhy) (title, text stri
 		fmt.Fprintf(Diagnostics, "%v\n", err)
 	}
 	if d := owner.Desk; !d.IsZero() && why != noticeClosed {
-		return deskNoticeText(d, name, entryWhat(x), where, why)
+		return e.deskNoticeText(d, name, entryWhat(x), where, why)
 	}
 	var reason string
 	switch why {
@@ -135,6 +135,12 @@ func (e Env) entryNotice(x store.HubInboxEntry, why noticeWhy) (title, text stri
 // messageNotice is the desktop notice of the message x, which waits where: an
 // answer to the user whole, else who it is for and that nobody is there.
 func (e Env) messageNotice(x store.HubInboxEntry, why noticeWhy, where string) (title, text string) {
+	if tellsDesktop(x) {
+		return "corex: " + x.FromDesk, x.Body + "It is " + where + "."
+	}
+	if why == noticeEvent && x.OnTheWay {
+		return "corex: a word from " + x.FromDesk, fmt.Sprintf("%s\nIt is %s.", oneLine(x.Body, notifySummaryMax), where)
+	}
 	if why == noticeEvent {
 		return fmt.Sprintf("corex: an answer from %s", cmp.Or(x.FromDesk, string(x.By))), fmt.Sprintf("%s\nIt is %s.", oneLine(x.Body, notifySummaryMax), where)
 	}
@@ -146,13 +152,13 @@ func (e Env) messageNotice(x store.HubInboxEntry, why noticeWhy, where string) (
 		}
 		return "corex: " + string(x.To), fmt.Sprintf("%s waits %s. %s", what, where, reason)
 	}
-	return deskNoticeText(core.Desk{Hub: x.HubKey.Dir(), Name: x.Desk}, "", what, where, why)
+	return e.deskNoticeText(core.Desk{Hub: x.HubKey.Dir(), Name: x.Desk}, "", what, where, why)
 }
 
 // deskNoticeText is the desktop notice of what waits where for the desk d, of
 // the Epic named epic when it is one's.
-func deskNoticeText(d core.Desk, epic, what, where string, why noticeWhy) (title, text string) {
-	reason := "Nobody is at the desk " + d.Name + "."
+func (e Env) deskNoticeText(d core.Desk, epic, what, where string, why noticeWhy) (title, text string) {
+	reason := "Nobody is at the desk " + d.Name + "." + e.notOpenedWhy(d)
 	if why == noticeUnresolved {
 		reason = "The agent at the desk " + d.Name + " may not have been told."
 	}
@@ -180,6 +186,8 @@ func (e Env) noticeOpened(ctx context.Context, lead Location, name string, by co
 // entryWhat names x's event in a few words.
 func entryWhat(x store.HubInboxEntry) string {
 	switch {
+	case x.Kind == store.InboxMessage && x.OnTheWay:
+		return fmt.Sprintf("A word from %s on hub:%d", cmp.Or(x.FromDesk, string(x.By)), x.InReplyTo)
 	case x.Kind == store.InboxMessage && x.InReplyTo != 0:
 		return "An answer from " + cmp.Or(x.FromDesk, string(x.By))
 	case x.Kind == store.InboxMessage:

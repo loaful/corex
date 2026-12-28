@@ -34,6 +34,12 @@ codex = { model = "gpt-6-astra", effort = "xhigh" }
 agy = { model = "gemini-4-carbon-high", effort = "high" }
 claude = { model = "opus", effort = "high" }
 
+[role.coordinator]
+harness = ["claude", "codex", "agy"]
+claude = { model = "opus", effort = "high" }
+codex = { model = "gpt-6.1-sol", effort = "high" }
+agy = { model = "gemini-4-carbon-high", effort = "high" }
+
 [role."*"]
 harness = ["claude", "agy", "codex"]
 claude = { model = "opus", effort = "high" }

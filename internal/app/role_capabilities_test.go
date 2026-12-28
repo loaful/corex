@@ -57,6 +57,11 @@ func TestRoleCapabilitiesPreserveBehavior(t *testing.T) {
 			hub: true, intendsPersonal: true, personalAdmittedBeside: true,
 			summonRefused: true, retireRefused: true, ownTab: true,
 		},
+		// A Coordinator is a personal agent by another name.
+		core.CoordinatorRole: {
+			hub: true, intendsPersonal: true, personalAdmittedBeside: true,
+			summonRefused: true, retireRefused: true, ownTab: true,
+		},
 		"implementer": worker,
 		"reviewer":    worker,
 		"translator":  worker, // a custom role
