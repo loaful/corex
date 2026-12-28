@@ -4369,8 +4369,9 @@ with none, the Epic's opening) and shows it as a field of its own,
   A commit that several of these have is of the branch the others are stacked on;
   while two are at one commit, or after they parted, a shared one is of neither.
   Evidence of no known Slice is counted in `activity` only.
-- **What is not counted.** Merges; what the trunk has (`main` or `master`, local or
-  remote, and the remote's `HEAD`); what a leased worktree started from. In a
+- **What is not counted.** Merges; what the trunk has (the remote's `HEAD`, the branch the
+  main checkout is on, and `main`, `master`, `trunk`, `dev`, and `develop`, local or
+  remote, none of them a Slice's own); what a leased worktree started from. In a
   repository with no such trunk no commit counts.
 - **How far** (`store.Observe`). A commit shows `implementing`, a request `review`,
   a commit after the answer `rework`: whatever the answer said, the branch has

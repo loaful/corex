@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -222,6 +223,11 @@ func slicesNamed(subject string, plan []store.SliceProgress) []string {
 // nothing says which.
 type workBranch struct{ name, slice string }
 
+// trunkNames are what repositories commonly call the branch all work goes to.
+// Beside them it is the remote's HEAD, and the branch the repository's main
+// checkout is on.
+var trunkNames = []string{"main", "master", "trunk", "dev", "develop"}
+
 // sliceCommits are the commits made after since on the branches of the Epic lc
 // (workBranches). A merge brings in the work of others and is not counted, and
 // neither is what the trunk has. Where nothing tells the trunk, nothing is: a
@@ -257,6 +263,15 @@ func (e Env) sliceCommits(ctx context.Context, lc store.EpicLifecycle, since tim
 	if len(branches) == 0 {
 		return nil, nil
 	}
+	common, err := safegit.CommonDir(ctx, dir)
+	if err != nil {
+		return nil, err
+	}
+	atMain, err := os.ReadFile(filepath.Join(common, "HEAD")) // the main checkout's
+	if err != nil {
+		return nil, err
+	}
+	mainBranch, _ := strings.CutPrefix(strings.TrimSpace(string(atMain)), "ref: "+localRefs)
 	var trunk []string
 	for ref := range strings.FieldsSeq(refs) {
 		name, isLocal := strings.CutPrefix(ref, localRefs)
@@ -265,7 +280,7 @@ func (e Env) sliceCommits(ctx context.Context, lc store.EpicLifecycle, since tim
 		} else if slices.ContainsFunc(branches, func(b workBranch) bool { return b.name == name }) {
 			continue
 		}
-		if name == "main" || name == "master" || !isLocal && name == "HEAD" {
+		if slices.Contains(trunkNames, name) || name == mainBranch || !isLocal && name == "HEAD" {
 			trunk = append(trunk, ref)
 		}
 	}
