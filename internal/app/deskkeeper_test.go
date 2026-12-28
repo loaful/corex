@@ -489,6 +489,7 @@ func TestAnOpeningAsksAgainWhatWaits(t *testing.T) {
 	if _, err := w.e.CloseEpicFor(t.Context(), w.user(), CloseRequest{Session: epic.SessionID, Asked: "close it", Force: true}); err != nil {
 		t.Fatal(err)
 	}
+	w.procs.Wait() // the close had the Hub swept
 	w.e.StartDeskKeeper = start
 	if err := w.e.openCoordinator(t.Context(), owed[0]); err != nil {
 		t.Fatal(err)
