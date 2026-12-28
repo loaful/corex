@@ -74,9 +74,48 @@ type panelState struct {
 	// cockpit is the last cockpit told, by link: an Epic that cannot be
 	// read this time is shown as it was then (panelCockpit).
 	cockpit map[core.SessionKey]PanelEpic
-	// observed is what corex saw of each session at observedAt.
-	observed   map[core.SessionKey]*store.ObservedProgress
-	observedAt time.Time
+	// observed is what corex saw of each session at its last look, which began
+	// at lookedAt. look begins one off the emitter, and is not called again
+	// before looked got its result.
+	observed map[core.SessionKey]observedEpic
+	lookedAt time.Time
+	looking  bool
+	look     func(epics []CockpitEpic)
+}
+
+// observedEpic is what corex saw of an Epic (nil: nothing) since the record of
+// its lead made at recorded, zero for none.
+type observedEpic struct {
+	recorded time.Time
+	progress *store.ObservedProgress
+}
+
+// recordedAt is when c's lead recorded its progress, zero for never.
+func recordedAt(c CockpitEpic) time.Time {
+	if c.Progress == nil {
+		return time.Time{}
+	}
+	return c.Progress.UpdatedAt
+}
+
+// observedKey is c's session, as panelState.observed has it.
+func observedKey(c CockpitEpic) core.SessionKey {
+	return core.SessionKey{Server: c.Server, SessionID: c.SessionID}
+}
+
+// lookAt is what corex sees of epics now.
+func (e Env) lookAt(ctx context.Context, epics []CockpitEpic) map[core.SessionKey]observedEpic {
+	e.ObserveEpics(ctx, epics)
+	out := make(map[core.SessionKey]observedEpic, len(epics))
+	for _, c := range epics {
+		out[observedKey(c)] = observedEpic{recordedAt(c), c.Observed}
+	}
+	return out
+}
+
+// looked takes the result of the look that is out.
+func (p *panelState) looked(observed map[core.SessionKey]observedEpic) {
+	p.observed, p.looking = observed, false
 }
 
 // panelObserves is how often a panel looks for work since the leads' last
@@ -124,13 +163,10 @@ func (s *streamer) panelNow(held []agent) (PanelProjection, error) {
 	return p, nil
 }
 
-// observePanel sets what corex saw of the session and of each Epic in p, as of
-// at most panelObserves ago. A record of the lead's since then is newer than
-// what was seen, which is left out until the next look.
+// observePanel sets what corex saw of the session and of each Epic in p at the
+// last look, and begins the next once panelObserves passed. What was seen since
+// another record of the lead's than the one in p is left out until then.
 func (s *streamer) observePanel(p *PanelProjection) {
-	key := func(c CockpitEpic) core.SessionKey {
-		return core.SessionKey{Server: c.Server, SessionID: c.SessionID}
-	}
 	epics := make([]CockpitEpic, 0, len(p.Cockpit)+1)
 	for _, pe := range p.Cockpit {
 		epics = append(epics, pe.CockpitEpic)
@@ -138,25 +174,21 @@ func (s *streamer) observePanel(p *PanelProjection) {
 	if p.View != nil {
 		epics = append(epics, CockpitEpic{Server: p.View.Session.Server, SessionID: p.View.Session.SessionID, Progress: p.View.Progress})
 	}
-	if now := s.e.now(); now.Sub(s.panel.observedAt) >= panelObserves {
-		s.e.ObserveEpics(context.Background(), epics)
-		s.panel.observed, s.panel.observedAt = map[core.SessionKey]*store.ObservedProgress{}, now
-		for _, c := range epics {
-			s.panel.observed[key(c)] = c.Observed
-		}
-	}
 	at := func(c CockpitEpic) *store.ObservedProgress {
-		o := s.panel.observed[key(c)]
-		if o != nil && c.Progress != nil && !o.Since.Equal(c.Progress.UpdatedAt) {
-			return nil
+		if o := s.panel.observed[observedKey(c)]; o.recorded.Equal(recordedAt(c)) {
+			return o.progress
 		}
-		return o
+		return nil
 	}
 	for i := range p.Cockpit {
 		p.Cockpit[i].Observed = at(epics[i])
 	}
 	if p.View != nil {
 		p.View.Observed = at(epics[len(epics)-1])
+	}
+	if now := s.e.now(); !s.panel.looking && len(epics) > 0 && now.Sub(s.panel.lookedAt) >= panelObserves {
+		s.panel.looking, s.panel.lookedAt = true, now
+		s.panel.look(epics)
 	}
 }
 

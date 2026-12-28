@@ -872,8 +872,11 @@ func epicBranch(name, opID string) (string, error) {
 		}
 		tag = hex.EncodeToString(b)
 	}
-	return "epic/" + branchSlug(name) + "-" + tag, nil
+	return epicScope + "/" + branchSlug(name) + "-" + tag, nil
 }
+
+// epicScope is what the branches of all Epics' worktrees begin with.
+const epicScope = "epic"
 
 // branchSlug is name as a branch component: lowercase ASCII letters and
 // digits, other runs as one '-', at most 40 bytes, "epic" when nothing is
