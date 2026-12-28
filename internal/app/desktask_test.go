@@ -405,6 +405,8 @@ func TestTheHolderSeesTheUsersWords(t *testing.T) {
 	w, coord, asker := taskWorld(t)
 	seq := w.send(t, asker, DeskSendRequest{Desk: "alpha", Body: "fix the login", Asked: "PLEASE FIX IT"}).Seq
 	epic := w.open(t, coord, EpicRequest{Name: "login", For: TaskRef{Seq: seq}})
+	w.procs.Wait()
+	w.e.StartDeskKeeper = nil // what it leaves unread would open another first
 	leaveDesk(t, w.e, "block:a")
 	if _, notice := openAt(t, w.e, w.term, "block:c", "s3", deskFolder(w.hub, "alpha")); !strings.Contains(notice, `the user's words: "PLEASE FIX IT"`) || !strings.Contains(notice, "its Epic is open: "+epic.SessionID) {
 		t.Errorf("the start notice:\n%s", notice)
