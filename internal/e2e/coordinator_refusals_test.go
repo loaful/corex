@@ -78,9 +78,9 @@ type refusalWorld struct {
 	doc   strings.Builder
 }
 
-func newRefusalWorld(t *testing.T, state, repo string) *refusalWorld {
+func newRefusalWorld(t *testing.T, o world, state, repo string) *refusalWorld {
 	t.Helper()
-	a := &refusalWorld{hubWorld: newHubWorld(t, world{}), state: state, got: map[string]map[string]verdict{}}
+	a := &refusalWorld{hubWorld: newHubWorld(t, o), state: state, got: map[string]map[string]verdict{}}
 	a.sit("one", a.desk("alpha"))
 	a.sit("side", a.desk("alpha"))
 	a.sit("bea", a.desk("beta"))
@@ -132,8 +132,8 @@ func (a *refusalWorld) ask(op operation, who string) verdict {
 	return v
 }
 
-// fill asks every operation of every caller, each caller at once.
-func (a *refusalWorld) fill() {
+// fill asks each of operations of every caller, each caller at once.
+func (a *refusalWorld) fill(operations []operation) {
 	a.t.Helper()
 	var done []chan struct{}
 	for _, c := range callers {
@@ -222,9 +222,9 @@ func TestWhoMayActOnAProject(t *testing.T) {
 	t.Run("ask", func(t *testing.T) {
 		for i, s := range states {
 			t.Run(strings.ReplaceAll(s.name, " ", "-"), func(t *testing.T) {
-				a := newRefusalWorld(t, s.name, s.repo)
+				a := newRefusalWorld(t, world{}, s.name, s.repo)
 				worlds[i] = a
-				a.fill()
+				a.fill(operations)
 				a.follow()
 				t.Log("\n" + a.doc.String())
 			})

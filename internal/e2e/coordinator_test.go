@@ -29,13 +29,25 @@ type hubWorld struct {
 
 func newHubWorld(t *testing.T, o world) *hubWorld {
 	t.Helper()
+	return newHubWorldAt(t, o, "")
+}
+
+// newHubWorldAt is newHubWorld with its Hub at the physical path hub, which
+// ~/me links to; "" for ~/me itself.
+func newHubWorldAt(t *testing.T, o world, hub string) *hubWorld {
+	t.Helper()
 	o.desktop = true
 	w := newWorldWith(t, o)
 	dir, err := filepath.EvalSymlinks(w.dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := &hubWorld{world: w, hub: filepath.Join(dir, "me"), app: w.project("app"), lane: filepath.Join(dir, "lane"), blocks: map[string]string{}, leads: map[string]string{}}
+	if hub == "" {
+		hub = filepath.Join(dir, "me")
+	} else if err := os.Symlink(hub, filepath.Join(w.dir, "me")); err != nil {
+		t.Fatal(err)
+	}
+	a := &hubWorld{world: w, hub: hub, app: w.project("app"), lane: filepath.Join(dir, "lane"), blocks: map[string]string{}, leads: map[string]string{}}
 	for _, d := range []string{"alpha", "beta"} {
 		if err := os.MkdirAll(a.desk(d), 0o700); err != nil {
 			t.Fatal(err)

@@ -111,6 +111,8 @@ type world struct {
 	standsStillAfter string
 	// taskWaitsFor is the same for app.TaskWaitsFor.
 	taskWaitsFor string
+	// source is another checkout of corex to build the world's adapter from.
+	source string
 }
 
 // runs numbers the commands adapterIn has scripted agents run, two at a time
@@ -161,7 +163,7 @@ func newRestartableWorld(t *testing.T) *world {
 }
 
 // newWorldWith is a world with the options (restore, desktop,
-// standsStillAfter, taskWaitsFor) of o.
+// standsStillAfter, taskWaitsFor, source) of o.
 func newWorldWith(t *testing.T, o world) *world {
 	t.Helper()
 	if testing.Short() {
@@ -202,9 +204,9 @@ func newWorldWith(t *testing.T, o world) *world {
 			flags += " -X github.com/loaful/corex/internal/app." + name + "=" + v
 		}
 	}
-	if flags != "" {
+	if flags != "" || o.source != "" {
 		adapter = filepath.Join(t.TempDir(), "corex")
-		if err := buildAdapter(adapter, flags); err != nil {
+		if err := buildAdapterFrom(o.source, adapter, flags); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -287,8 +289,13 @@ func newWorldWith(t *testing.T, o world) *world {
 
 // buildAdapter builds the adapter at path with the tests' fence root and more
 // linker flags.
-func buildAdapter(path, flags string) error {
-	out, err := exec.Command("go", "build", "-ldflags", "-X github.com/loaful/corex/internal/app.FenceRoot="+fenceRoot+flags, "-o", path, "github.com/loaful/corex/cmd/corex").CombinedOutput()
+func buildAdapter(path, flags string) error { return buildAdapterFrom("", path, flags) }
+
+// buildAdapterFrom is buildAdapter from the checkout source, "" for this one.
+func buildAdapterFrom(source, path, flags string) error {
+	cmd := exec.Command("go", "build", "-ldflags", "-X github.com/loaful/corex/internal/app.FenceRoot="+fenceRoot+flags, "-o", path, "github.com/loaful/corex/cmd/corex")
+	cmd.Dir = source
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("build adapter: %w\n%s", err, out)
 	}
