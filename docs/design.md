@@ -4352,7 +4352,7 @@ with none, the Epic's opening) and shows it as a field of its own,
 
 - **Evidence.** A commit after the record on a branch of the Epic; a
   `review_request` or `todo` to a `reviewer` of the session; a reviewer's
-  `review_response` or `answer`. Mail counts by its provenance record, which says
+  `review_response`, `answer`, or `status` in reply. Mail counts by its provenance record, which says
   who was a reviewer when it was sent, within the session alone.
 - **Which Slice.** For mail, the ids and branches its subject names (`S2`,
   `S2-S4`); a plan of one Slice takes all. For commits, the `branch` the lead

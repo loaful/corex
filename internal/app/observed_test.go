@@ -146,7 +146,12 @@ func TestTheListFollowsALeadThatForgetsToReport(t *testing.T) {
 	}
 
 	step()
-	sendID(t, e, "codex-03", "--to", "claude-01", "--kind", "review_response", "--subject", "Re: Review S1", "--body", "one flag")
+	sendID(t, e, "codex-03", "--to", "claude-01", "--kind", "status", "--notify", "passive", "--subject", "S1: still reading", "--body", "b")
+	commitAt(t, repo, "a word", step())
+	look("review queued 38")
+	if out, _, err := run(t, e, ctx, "codex-03", "reply", "--id", asked, "--kind", "status", "--notify", "wake", "--body", "one flag"); err != nil {
+		t.Fatalf("the answer: %v %s", err, out)
+	}
 	look("review queued 38")
 	fix := commitAt(t, repo, "the flag", step())
 	if o := look("rework queued 43"); o != nil && o.Slices[0].Evidence.Ref != fix {

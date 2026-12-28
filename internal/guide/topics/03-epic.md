@@ -18,29 +18,28 @@ corex epic close <session_id> --asked "<the user's words>" --op-id <id>
 ```
 
 `epic open` creates the Epic's Rex session with one agent, its lead: an
-`implementer` briefed to run the goal contract with skill `run-goal`, or with
-`--crew design` an `architect` (Design Epics below). It links the Epic to your
+`implementer` that runs the contract with skill `run-goal`, or with
+`--crew design` an `architect` (below). It links the Epic to your
 Hub (`--hub <dir>`, else yours or the default Hub; with none, `no_hub`) and
 exits 0 once the lead is adopted, naming `session_id`, `lead`, and
 `goal_path`. `--project <name>` opens it for a project (topic `project`). A failure part way exits 7 with what started in `data`.
 
 A delivery Epic in git starts its lead in a git-slot worktree on
-`epic/<name>-<hex>` from origin's (or the only remote's) freshly fetched
+`epic/<name>-<hex>` from origin's (or the only remote's) fetched
 default branch, else HEAD (`worktree_base` says which and why; `worktree`:
 `dir`, `branch`; Epic `dir` stays `--cwd`). Design Epics, non-git dirs, or
 missing `git-slot` use `--cwd` (`no_worktree`). `epic close` parks the slot;
 `corex epic diff <session_id>` shows one not released.
 
-The user's words and the contract are notarized read-only (the grant). When
+The user's words and the contract are kept read-only (the grant). When
 the lead's start notice says `complete: false`, run
 `corex epic grant <session_id>` and read the whole grant first.
 
-Give each `epic open` and `epic close` its own `--op-id`; rerun the same
-command with it on retry (`replayed: true`, finishes close).
+Give each `epic open` and `epic close` its own `--op-id`; a retry reruns the
+same command with it (`replayed: true`).
 
-Closing is two-phase: read `hand_back`, then close as the Hub's standing
-instruction says, or, with none, ask the user
-and close only on their words. `epic close` kills the session, parks its
+To close, read `hand_back`, then close as the Hub's standing instruction says,
+or, with none, only on the user's words. `epic close` kills the session, parks its
 agents, and unlinks it. Unless the user says `--force`, it refuses while an
 agent works or holds unread mail, or its worktree is dirty or unpushed.
 
@@ -48,13 +47,13 @@ agent works or holds unread mail, or its worktree is dirty or unpushed.
 
 ```bash
 corex epic list --fields session_id,name,dir,lifecycle,stopped,hand_back,narrative,progress,observed
-corex epic list --include-closed --closed-within 24h --fields session_id,name,lifecycle,progress
+corex epic list --include-closed --closed-within 24h
 corex epic show <session_id> --fields lifecycle,obligations,hand_back
-corex epic link <session_id> # link an Epic to this session's Hub
+corex epic link <session_id> # to this session's Hub
 corex epic unlink <session_id>
 ```
 
-Outside a personal pane, pass `--hub` or `--personal`.
+Outside a personal pane, pass `--hub`.
 
 ## The lead's run
 
@@ -92,14 +91,13 @@ follow-up goes to the human with open findings. Reply format:
 
 ```bash
 corex epic refresh --input - --fields as_of,progress
-corex epic messages --ids <id>,<id> --max-body-bytes 4096 # read session mail, receipt-free
+corex epic messages --ids <id>,<id> # read session mail, receipt-free
 ```
 
-The lead keeps `summary` and Slice `progress` current: pipe JSON to
-`epic refresh --input -` with the full `slices[]` (each `id`, `title`,
-`stage`: `queued`, `implementing`, `review`, `rework`, `approved`, `done`,
-`blocked`, and its `branch`) whenever a stage changes, `"plan_complete": false`
-until the split is whole. At most 32 Slices:
+The lead keeps `summary` and Slice `progress` current: whenever a stage
+changes (`queued`, `implementing`, `review`, `rework`, `approved`, `done`,
+`blocked`), pipe the full `slices[]` to it, `"plan_complete": false` until the
+split is whole. At most 32 Slices:
 
 ```json
 {"summary":"S1 in review","progress":{"plan_complete":true,"slices":[{"id":"S1","title":"Core model","stage":"review","branch":"cache/s1-core"}]}}
@@ -107,10 +105,9 @@ until the split is whole. At most 32 Slices:
 
 At the hand-back mark delivered Slices `done`; never clear progress.
 
-`progress` is the lead's word alone. Beside it `observed` is what corex saw since
-that record: commits on a Slice's branch (`implementing`), a request to a reviewer
-whose subject names the Slice (`review`), and commits after the answer (`rework`),
-each with its `evidence`. corex takes no Slice for `approved` or `done`.
+`observed`, beside the lead's `progress`, is what corex saw since: commits on
+a Slice's `branch` (`implementing`), a review request whose subject names it
+(`review`), commits after the answer (`rework`); never `approved` or `done`.
 
 ## Hand-back
 
@@ -164,7 +161,7 @@ corex hub list # ME_HUB, else config.toml hub_dirs, else ~/me
 corex hub inbox --since <next_since> --wait 5m
 corex hub send <session_id> --body "<words>" --op-id <id> # new topic
 corex hub reply <seq> --body "<words>" --op-id <id>
-corex hub take [<session_id>] # list Epics with no live owner; take one over
+corex hub take [<session_id>] # Epics with no live owner; take one over
 corex hub notify --ref inbox:42 --event-id inbox-42 --summary "<hint>"
 ```
 
@@ -176,8 +173,7 @@ owner once, quoting the row; with none live, the row shows once on the user's
 desktop and waits. The owner opened the Epic or took it over: `hub take`
 returns its report, contract, and questions; a live owner's needs `--force`,
 only on the user's word. `hub send` and `hub reply` keep your
-words and mail the linked Epic's live lead as a control directive
-(idempotent on `--op-id`).
+words and mail the linked Epic's live lead as a control directive.
 
 Keep a page's `store_id` with its `next_since`: on another `store_id`, read
 from `--since 0`.

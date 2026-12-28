@@ -60,7 +60,9 @@ func (e Env) observed(ctx context.Context, key core.SessionKey, p *store.EpicPro
 	if err != nil {
 		fmt.Fprintf(Diagnostics, "the commits of %s: %v\n", key.SessionID, err)
 	}
-	return store.Observe(p, since, append(mail, commits...))
+	// A commit's time is a whole second: one of the same instant as an answer is
+	// not known to come after it, so the commits go first.
+	return store.Observe(p, since, append(commits, mail...))
 }
 
 // ObserveEpics sets what corex saw of each of epics since its lead last
@@ -115,7 +117,7 @@ func (e Env) reviewMail(key core.SessionKey, since time.Time, plan []store.Slice
 			if err != nil {
 				return out, err
 			}
-			if kind, ok := reviewKind(p, h.Kind); ok {
+			if kind, ok := reviewKind(p, h); ok {
 				out = append(out, store.SliceEvidence{Evidence: store.Evidence{Kind: kind, Ref: id, At: p.At.UTC()}, Slices: slicesNamed(h.Subject, plan)})
 			}
 		}
@@ -126,15 +128,15 @@ func (e Env) reviewMail(key core.SessionKey, since time.Time, plan []store.Slice
 // reviewerRole is the role whose mail tells of a review.
 const reviewerRole = "reviewer"
 
-// reviewKind is what a message of kind, sent as p records, shows of a review:
-// work handed to a reviewer, or its answer. A question, a status, and a
-// lead's reply to the findings show neither.
-func reviewKind(p store.Provenance, kind string) (store.EvidenceKind, bool) {
+// reviewKind is what the message h, sent as p records, shows of a review: work
+// handed to a reviewer, or its answer, which is a status too when it replies to
+// something. A question and a lead's reply to the findings show neither.
+func reviewKind(p store.Provenance, h amq.Header) (store.EvidenceKind, bool) {
 	toReviewer := slices.ContainsFunc(p.To, func(t core.Endpoint) bool { return t.Role == reviewerRole })
 	switch {
-	case p.From.Role != reviewerRole && toReviewer && (kind == "review_request" || kind == "todo"):
+	case p.From.Role != reviewerRole && toReviewer && (h.Kind == "review_request" || h.Kind == "todo"):
 		return store.EvidenceReviewRequest, true
-	case p.From.Role == reviewerRole && !toReviewer && (kind == "review_response" || kind == "answer"):
+	case p.From.Role == reviewerRole && !toReviewer && (h.Kind == "review_response" || h.Kind == "answer" || h.Kind == "status" && len(h.Refs) > 0):
 		return store.EvidenceReviewAnswer, true
 	}
 	return "", false
