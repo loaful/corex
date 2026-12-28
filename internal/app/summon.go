@@ -178,6 +178,11 @@ func (e Env) Summon(ctx context.Context, loc Location, r SummonRequest) (SummonR
 		}
 	}
 	res := SummonResult{Parent: caller.Handle, Depth: caller.Depth + 1, DryRun: r.DryRun}
+	if target == core.CoordinatorRole {
+		res.Action, res.Reason = "refused", "nobody is summoned as a "+core.CoordinatorRole+": the agent at a desk is one on the user's word that its project has one"
+		e.summonLog(caller, r, res)
+		return res, nil
+	}
 	if r.Split && ownTabTarget(recs, target, isHandle) {
 		res.Action, res.Reason = "refused", "a personal agent never shares a worker's tab: it runs in a tab of its own, so summon it without --split"
 		e.summonLog(caller, r, res)

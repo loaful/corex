@@ -57,3 +57,14 @@ func TestNobodyJoinsAsACoordinator(t *testing.T) {
 		t.Errorf("a Coordinator joining as personal became %q, %v; want coordinator still", j.Agent.Role, err)
 	}
 }
+
+// Nor is one summoned: a dry run says so too, and nothing is launched.
+func TestNobodySummonsACoordinator(t *testing.T) {
+	e, term, loc := summonWorld(t)
+	for _, dry := range []bool{true, false} {
+		res := summon(t, e, loc, core.CoordinatorRole, func(r *SummonRequest) { r.Asked, r.DryRun = "start a coordinator", dry })
+		if res.Action != "refused" || len(term.launches) != 0 {
+			t.Errorf("dry run %v: %+v, %d launches", dry, res, len(term.launches))
+		}
+	}
+}
