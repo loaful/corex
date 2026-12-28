@@ -29,13 +29,16 @@ import (
 // -ldflags -X), as FenceRoot is.
 var StandsStillAfter = "30m"
 
-var standsStillAfter = func() time.Duration {
-	d, err := time.ParseDuration(StandsStillAfter)
+var standsStillAfter = builtDuration(StandsStillAfter)
+
+// builtDuration is a duration that is set at build time.
+func builtDuration(s string) time.Duration {
+	d, err := time.ParseDuration(s)
 	if err != nil {
 		panic(err)
 	}
 	return d
-}()
+}
 
 // backgroundPatience is how many times StandsStillAfter nothing may move while
 // an agent has a command running in the background.

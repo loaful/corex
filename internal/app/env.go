@@ -116,6 +116,9 @@ type Env struct {
 	// StartHubSweep starts the pass a personal agent's arrival in a Hub owes
 	// the Hub's rings (HubSweep) in a process of its own; nil starts none.
 	StartHubSweep func(hub core.HubKey) error
+	// StartDeskKeeper starts KeepDesks for a Hub directory in a process of its
+	// own; nil starts none, and nobody waits for what it would open.
+	StartDeskKeeper func(hub string) error
 	// Ancestors is the calling process and its ancestors, nearest first; nil
 	// reads them from the OS.
 	Ancestors func() ([]proc, error)
@@ -179,7 +182,11 @@ type appTimings struct {
 	awaitEvery       time.Duration
 	awaitEpicMax     time.Duration
 	baseFetchTimeout time.Duration
-	dialogStands     time.Duration
+	openingFor       time.Duration
+	taskFor          time.Duration
+	// keeperEnds: a keeper with nothing left but a task that may be late ends.
+	keeperEnds   bool
+	dialogStands time.Duration
 }
 
 func (e Env) confirmBudget() time.Duration { return cmp.Or(e.timings.confirmBudget, ConfirmBudget) }
@@ -252,7 +259,7 @@ func NewEnvAt(server string, paths store.Paths) (Env, error) {
 		ClaudeDir:      dirs.Claude,
 		AgyBrainDir:    agyBrain,
 	}
-	e.StartHubSweep = e.spawnHubSweep
+	e.StartHubSweep, e.StartDeskKeeper = e.spawnHubSweep, e.spawnDeskKeeper
 	return e, nil
 }
 
@@ -274,11 +281,16 @@ type HookInput struct {
 	TurnID         string          `json:"turn_id"`
 	PromptID       string          `json:"prompt_id"`
 	StopHookActive bool            `json:"stop_hook_active"`
+	// Prompt is what started the turn, on a prompt's hook: the user's words, or
+	// a doorbell (userPrompt). "" when the harness does not say.
+	Prompt string `json:"prompt"`
 
 	ConversationID string `json:"conversationId"`
 	// InvocationNum is Antigravity's per-turn model call counter (restarts at 0
 	// at each turn's first PreInvocation). Pointer distinguishes omitted from 0.
 	InvocationNum *int `json:"invocationNum"`
+	// LastUserInput is Antigravity's Prompt (normalize).
+	LastUserInput string `json:"lastUserInput"`
 	// Job is set when the hook's session is a Claude Code background job
 	// (jobLocation): its process is not its pane's foreground.
 	Job                  bool   `json:"-"`

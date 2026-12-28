@@ -167,7 +167,7 @@ func TestRoutedRolesAndUnknownKeys(t *testing.T) {
 	writeRouting(t, filepath.Join(project, ".agents", "crews"), "[role.writer]\nharness = [\"claude\"]\n[role.reviewer]\nharness = [\"agy\"]\n")
 	lib := crew.Load(project)
 	roles, err := lib.RoutedRoles()
-	if err != nil || strings.Join(roles, ",") != "architect,implementer,qa,reviewer,writer" {
+	if err != nil || strings.Join(roles, ",") != "architect,coordinator,implementer,qa,reviewer,writer" {
 		t.Errorf("RoutedRoles = %v %v", roles, err)
 	}
 	for role, want := range map[string]bool{"qa": true, "writer": true, "personal": false, "explorer": false} {

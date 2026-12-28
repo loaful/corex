@@ -62,7 +62,7 @@ func (o Operator) User() bool { return o.Agent == nil && o.Harness == "" }
 
 // Personal reports whether the Operator is a personal agent, whose scope is
 // its own Hub's (or session's) links.
-func (o Operator) Personal() bool { return o.Agent != nil && o.Agent.Role == core.PersonalRole }
+func (o Operator) Personal() bool { return o.Agent != nil && core.IsPersonal(o.Agent.Role) }
 
 // By is who the Operator is in a grant's relayed_by: the agent's handle, an
 // external harness's kind, or core.UserHandle.
@@ -199,7 +199,7 @@ func (e Env) whoRuns(getenv func(string) string) (runner, error) {
 	}
 	for _, f := range fenced {
 		a := f.asAgent()
-		sameSelf := r.rec != nil && f.Handle == r.rec.Handle && f.Role == r.rec.Role && (!f.Delegated || r.rec.Delegated)
+		sameSelf := r.rec != nil && f.Handle == r.rec.Handle && core.StandingRole(f.Role, false) == core.StandingRole(r.rec.Role, false) && (!f.Delegated || r.rec.Delegated)
 		if !sameSelf && !slices.ContainsFunc(r.others, func(o agent) bool { return o.Handle == a.Handle }) {
 			r.others = append(r.others, a)
 		}
@@ -268,11 +268,11 @@ func (e Env) operatorOf(r runner, getenv func(string) string) (Operator, error) 
 		return Operator{Harness: r.harness, Loc: r.loc}, nil
 	}
 	rec := *r.rec
-	if rec.Role == core.PersonalRole {
+	if core.IsPersonal(rec.Role) {
 		for _, a := range r.others {
 			if same, err := e.sameHub(rec, a); err != nil {
 				return Operator{}, err
-			} else if a.Role != core.PersonalRole || !same {
+			} else if !core.IsPersonal(a.Role) || !same {
 				return Operator{}, operatorUnder(a)
 			}
 		}
@@ -411,7 +411,7 @@ func OperatorGate(getenv func(string) string, self core.SelfReads) error {
 // an implementer), never a personal agent or a consultant, and never one
 // in a Hub's session.
 func (e Env) epicMember(rec agent) (bool, error) {
-	if !rec.Live() || !placed(rec) || rec.Role == core.PersonalRole || rec.Role == core.ConsultantRole {
+	if !rec.Live() || !placed(rec) || core.IsPersonal(rec.Role) || rec.Role == core.ConsultantRole {
 		return false, nil
 	}
 	pol, hasPol, err := e.Store.SessionPolicy(rec.SessionID)

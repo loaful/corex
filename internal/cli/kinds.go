@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -197,6 +198,9 @@ func (s Value) check(v string) (string, error) {
 			return "", err
 		}
 	case KindDir, KindFile, KindOutDir, KindPath:
+		if slices.Contains(s.Enum, v) {
+			return v, nil
+		}
 		return checkPath(v, s.Kind)
 	case KindFileOrDash:
 		if v == "-" {
