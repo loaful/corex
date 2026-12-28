@@ -9,15 +9,15 @@
 (* gaps, forged raw-amq outbox writes, failed commits, read-only lookups,  *)
 (* and forged copies carrying copied in-flight tokens.                     *)
 (*                                                                         *)
-(* Sync commit: 06b596ae75cd5337138d8db370ec1479fb71b733                   *)
+(* Sync commit: 36a31866f4170790bb879a9a7e5fbe915bbc1726                   *)
 (* Covered Go files (line anchors at the sync commit):                     *)
 (*   - internal/app/gateway.go (gatewayEndpoint L52, judge L130,           *)
 (*     judgeMessage L145, decideByProvenance L164, lookupProvenance L179,  *)
-(*     contentDigestAt L207, admitMailWithHeld L349, admitCached L439,     *)
-(*     admitCacheEntry L456, quarantineFenced L475, placedAsRead L537,     *)
-(*     post L613, preparePost L635, sendPending L697,                      *)
-(*     pendingContentDigestForPost L763, sentHeaderWithToken L811)         *)
-(*   - internal/app/adopt.go (samePlacement L95, commitAdoption L378-660)  *)
+(*     contentDigestAt L207, admitMailWithHeld L354, admitCached L444,     *)
+(*     admitCacheEntry L461, quarantineFenced L480, placedAsRead L542,     *)
+(*     post L618, preparePost L640, sendPending L690,                      *)
+(*     pendingContentDigestForPost L756, sentHeaderWithToken L804)         *)
+(*   - internal/app/adopt.go (samePlacement L95, commitAdoption L380-682)  *)
 (*   - internal/app/join.go (Join L40, takeRole L132)                      *)
 (*   - internal/app/lead.go (sessionLead L70, claimLead L86)               *)
 (*   - internal/store/identity.go (AcquireLease, ReleaseLease, Moved)      *)
@@ -25,7 +25,7 @@
 (*     BindPendingProvenance, HasPendingProvenance, CommittedProvenance,   *)
 (*     CommitProvenance, LookupProvenanceForMessage, PendingProvenanceOf,  *)
 (*     PrepareQuarantine, DropQuarantineReason, MoveToQuarantine)          *)
-(*   - internal/core/gateway.go (CanExchange L160)                         *)
+(*   - internal/core/gateway.go (CanExchange L179)                         *)
 (*                                                                         *)
 (* Admission cache (8032088, ee1a3df): admitCached keeps a message only    *)
 (* when its file and committed provenance file are unchanged and           *)
@@ -33,6 +33,10 @@
 (* anything else is judged in full. It writes no gate state and never      *)
 (* quarantines, so it is one way to the kept branch of GateJudgeAndPrepare *)
 (* (MHasProvenance /\ AllowedFor on the snapshot), which covers it.        *)
+(* Endpoint.OffDesk, which refuses a desk's ring to an agent that does not *)
+(* hold the desk, is read as role is: before the lock for the first        *)
+(* judgement and again under it (gatewayEndpoint of the record as it is    *)
+(* now), so CommitRoleChange stands for a desk gained or lost meanwhile.   *)
 (* placedAsRead's samePlacement also fences ServerInstance, which this     *)
 (* model does not track: Go aborts in more states than PlacedAsRead, and   *)
 (* an abort quarantines nothing.                                           *)
@@ -236,7 +240,7 @@ SenderGone ==
                    preLockRole, forgedDistinctPC, forgedRODone, forgedReplayPC,
                    wrongfulQuarantine, quarantinedAfterMove>>
 
-\* Env.post post-failure outbox recovery (sendPending -> sentHeaderWithToken, gateway.go:704,811):
+\* Env.post post-failure outbox recovery (sendPending -> sentHeaderWithToken, gateway.go:697,804):
 \* scans sender outbox/sent requiring matching ContentSHA256 = hash(M), so outboxF
 \* (hash(F) # hash(M)) is skipped while outboxM recovers M and write-once binds it.
 PostRecoverFromOutbox ==

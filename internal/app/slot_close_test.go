@@ -424,6 +424,59 @@ func TestACloseChecksItsWorktreeBeforeItEndsTheEpic(t *testing.T) {
 	}
 }
 
+// The check of a worktree with many submodules takes git-slot long. The close
+// waits for it as long as git-slot gives a command, and decides by its answer:
+// what is delivered closes without --force, and what is not still refuses.
+func TestACloseWaitsForASlowCheckOfItsWorktree(t *testing.T) {
+	if testing.Short() {
+		t.Skip("takes 30 s")
+	}
+	for _, c := range []struct{ plan, reason string }{
+		{"slow:30s", ""},
+		{"slow:30s:refuse:unpushed_commits", "worktree_unpushed_commits"},
+	} {
+		t.Run(c.plan, func(t *testing.T) {
+			e, stub, session, _ := openedWithSlot(t)
+			stub.set(func(s *stubState) { s.Plan = c.plan })
+			// The command has no deadline of its own.
+			res, err := e.CloseEpicFor(context.Background(), Operator{}, CloseRequest{Session: session, Asked: "close it", OpID: "op-close"})
+			if killed := len(e.Rex.(*fakeTerm).killed); c.reason == "" {
+				if err != nil || res.LifecycleState != store.EpicClosed || killed != 1 || len(stub.attached()) != 0 {
+					t.Fatalf("the close: %+v %v; killed %d, attached %+v", res, err, killed, stub.attached())
+				}
+			} else if !hasReason(err, c.reason) || killed != 0 || len(stub.attached()) != 1 {
+				t.Fatalf("the close: %+v %v; killed %d, attached %+v", res, err, killed, stub.attached())
+			}
+		})
+	}
+}
+
+// git-slot is told how long its check may take: its own default, or what the
+// caller has left. One that runs out ends itself and is no answer, which the
+// refusal says with the limit, and says nothing of commits.
+func TestACloseSaysThatTheCheckOfItsWorktreeRanOutOfTime(t *testing.T) {
+	e, stub, session, _ := openedWithSlot(t)
+	r := CloseRequest{Session: session, Asked: "close it", OpID: "op-close", DryRun: true}
+	if _, err := e.CloseEpicFor(context.Background(), Operator{}, r); err != nil {
+		t.Fatal(err)
+	}
+	if calls := stub.calls(); !strings.HasSuffix(calls[len(calls)-1], " --dry-run --timeout 2m0s") {
+		t.Fatalf("git-slot was asked %q", calls)
+	}
+	stub.set(func(s *stubState) { s.Plan = "slow:1h" })
+	r.DryRun = false
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	_, err := e.CloseEpicFor(ctx, Operator{}, r)
+	f, ok := fault.As(err)
+	if !ok || !hasReason(err, "worktree_unchecked") || !f.Retryable() || !strings.Contains(f.Message, "time limit of ") || strings.Contains(f.Hint, "commit and push") {
+		t.Fatalf("the close: %+v (%v)", f, err)
+	}
+	if killed := e.Rex.(*fakeTerm).killed; len(killed) != 0 {
+		t.Fatalf("a refused close killed %v", killed)
+	}
+}
+
 // A slot git-slot calls broken is refused with what is wrong and the command
 // that settles it, not with a word about commits: git-slot's own message only
 // says to fix each problem.

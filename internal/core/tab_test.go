@@ -34,6 +34,12 @@ func TestFollowerTabDecisions(t *testing.T) {
 		{"an unknown placeholder tab of one agent follows", TabState{}, "Window 4c6fe88d", 1, auto(want), want},
 		{"an unknown placeholder tab of two agents is claimed but kept", TabState{}, "Window 4c6fe88d", 2, auto("Window 4c6fe88d"), ""},
 		{"an unknown named tab is left alone", TabState{}, "Work", 1, TabState{}, ""},
+		{"an unknown tab named for its agent's start follows", TabState{}, "implementer | fix", 1, auto(want), want},
+		{"an unknown tab showing its agent's pane label is recorded", TabState{}, want, 1, auto(want), ""},
+		{"an unknown tab named for its agent's start is left alone beside another agent", TabState{}, "implementer | fix", 2, TabState{}, ""},
+		{"an unknown tab named for another start is left alone", TabState{}, "implementer | build", 1, TabState{}, ""},
+		{"an unknown tab named for another agent is left alone", TabState{}, "implementer(claude-86) | fix", 1, TabState{}, ""},
+		{"an unknown tab of a role alone is a name", TabState{}, "implementer", 1, TabState{}, ""},
 		{"an unknown tab of four hex digits is a name", TabState{}, "Window 1a2b", 1, TabState{}, ""},
 		{"an unknown tab named after a crew is left alone", TabState{}, "pair", 1, TabState{}, ""},
 		{"a follower still showing the summon label follows", auto("implementer | fix"), "implementer | fix", 1, auto(want), want},
@@ -54,6 +60,11 @@ func TestFollowerTabDecisions(t *testing.T) {
 		if next != c.next || rename != c.rename {
 			t.Errorf("%s: got %+v rename=%q, want %+v rename=%q", c.name, next, rename, c.next, c.rename)
 		}
+	}
+	// A resumed desk holder's tab opens with its pane label, without the desk.
+	desk := "alpha · personal(claude-03) | audit"
+	if next, rename := FollowTab(TabState{}, "personal(claude-03) | audit", 1, desk); next != auto(desk) || rename != desk {
+		t.Errorf("a desk's holder: got %+v rename=%q", next, rename)
 	}
 	if next, rename := FollowTab(auto("x"), "x", 1, ""); next != auto("x") || rename != "" {
 		t.Errorf("no pane label: got %+v rename=%q", next, rename)

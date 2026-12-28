@@ -50,8 +50,8 @@ func TestCheckVersion(t *testing.T) {
 	}
 }
 
-// The version corex says it was tested with is no older than the one the full
-// suite installs, and the README names the same one.
+// The version corex says it was tested with is the one the full suite installs,
+// and the README names the same one.
 func TestTestedVersionFollowsTheFullSuite(t *testing.T) {
 	read := func(path string) string {
 		b, err := os.ReadFile(filepath.Join("..", "..", path))
@@ -64,8 +64,8 @@ func TestTestedVersionFollowsTheFullSuite(t *testing.T) {
 	if m == nil {
 		t.Fatal("scripts/install-amq.sh names no version")
 	}
-	if NewerThanTested(m[1]) {
-		t.Errorf("the full suite runs on amq %s, newer than TestedVersion %s", m[1], TestedVersion)
+	if m[1] != TestedVersion {
+		t.Errorf("the full suite runs on amq %s, and TestedVersion is %s", m[1], TestedVersion)
 	}
 	if readme := read("README.md"); !strings.Contains(readme, "(tested through "+TestedVersion+";") || !strings.Contains(readme, "an amq newer than "+TestedVersion+" ") {
 		t.Errorf("the README does not name TestedVersion %s twice", TestedVersion)

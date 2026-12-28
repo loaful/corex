@@ -34,19 +34,104 @@ func TestInjectBudgetFitsAmqsInjectTimeout(t *testing.T) {
 	if InjectBudget+injectHeadroom != amq.InjectTimeout || injectHeadroom < time.Second {
 		t.Errorf("InjectBudget %s leaves %s of amq's %s, want at least 1s", InjectBudget, amq.InjectTimeout-InjectBudget, amq.InjectTimeout)
 	}
-	var production Env
-	start := time.Unix(0, 0)
-	end := start.Add(InjectBudget)
-	by := production.injectDeadlines(end)
-	if observe := by.write.Sub(start); observe < 2*time.Second {
-		t.Errorf("observing before the write gets %s of %s, want at least 2s", observe, InjectBudget)
+	for _, c := range []struct {
+		waker   string // what the waker says of its timeout
+		budget  time.Duration
+		observe time.Duration
+	}{
+		{amq.InjectTimeout.String(), InjectBudget, 12 * time.Second},
+		{"", untoldBudget, 2 * time.Second},
+		{"soon", untoldBudget, 2 * time.Second},
+		{"-1s", untoldBudget, 2 * time.Second},
+		{"1h", InjectBudget, 12 * time.Second},
+	} {
+		budget := InjectBudgetFrom(func(k string) string {
+			if k != amq.InjectTimeoutEnv {
+				return ""
+			}
+			return c.waker
+		})
+		if budget != c.budget {
+			t.Errorf("the budget under a waker that says %q is %s, want %s", c.waker, budget, c.budget)
+		}
+		var production Env
+		start := time.Unix(0, 0)
+		end := start.Add(budget)
+		by := production.injectDeadlines(end)
+		if observe := by.write.Sub(start); observe < c.observe {
+			t.Errorf("observing before the write gets %s of %s, want at least %s", observe, budget, c.observe)
+		}
+		if confirm := by.confirm.Sub(by.write.Add(rex.CancelGrace)); confirm < ConfirmBudget {
+			t.Errorf("confirming gets %s after a write that took its grace, want ConfirmBudget %s", confirm, ConfirmBudget)
+		}
+		if !by.write.Before(by.confirm) || !by.confirm.Add(rex.CancelGrace).Before(by.record) || !by.record.Before(by.escalate) || by.escalate.Add(rex.CancelGrace).After(end) {
+			t.Errorf("step deadlines out of order or past the end: %+v, end %s", by, end)
+		}
 	}
-	if confirm := by.confirm.Sub(by.write.Add(rex.CancelGrace)); confirm < ConfirmBudget {
-		t.Errorf("confirming gets %s after a write that took its grace, want ConfirmBudget %s", confirm, ConfirmBudget)
+}
+
+// untoldBudget is Inject's under a waker with amq's --inject-timeout 10s,
+// which corex passed before a waker said its own.
+const untoldBudget = 9 * time.Second
+
+// busyTerm is a Rex on a busy host: each call takes its time, and one whose
+// context ends first fails.
+type busyTerm struct {
+	ctxTerm
+	each time.Duration
+}
+
+func (b busyTerm) wait(ctx context.Context) {
+	select {
+	case <-ctx.Done():
+	case <-time.After(b.each):
 	}
-	if !by.write.Before(by.confirm) || !by.confirm.Add(rex.CancelGrace).Before(by.record) || !by.record.Before(by.escalate) || by.escalate.Add(rex.CancelGrace).After(end) {
-		t.Errorf("step deadlines out of order or past the end: %+v, end %s", by, end)
+}
+
+func (b busyTerm) Foreground(ctx context.Context, id string) (rex.Process, bool, error) {
+	b.wait(ctx)
+	return b.ctxTerm.Foreground(ctx, id)
+}
+
+func (b busyTerm) ProgramStatus(ctx context.Context, id string) (rex.Status, bool, error) {
+	b.wait(ctx)
+	return b.ctxTerm.ProgramStatus(ctx, id)
+}
+
+func (b busyTerm) CaptureVT(ctx context.Context, id string) (string, error) {
+	b.wait(ctx)
+	return b.ctxTerm.CaptureVT(ctx, id)
+}
+
+func (b busyTerm) InspectBlock(ctx context.Context, id string) (rex.Block, error) {
+	b.wait(ctx)
+	return b.ctxTerm.InspectBlock(ctx, id)
+}
+
+func (b busyTerm) Write(ctx context.Context, id, data string) error {
+	b.wait(ctx)
+	return b.ctxTerm.Write(ctx, id, data)
+}
+
+// On a busy Mac each question to Rex takes most of a second. The doorbell is
+// written all the same: put off, it rings only when amq tries again, after up
+// to two minutes.
+func TestADoorbellRingsThoughRexAnswersSlowly(t *testing.T) {
+	if testing.Short() {
+		t.Skip("waits for a slow Rex in wall-clock time")
 	}
+	f := &fakeTerm{state: "idle", submit: true}
+	e := fixture(t, f, "m1")
+	e.timings = appTimings{} // the production budgets, not the test polls
+	busy := busyTerm{ctxTerm{f}, 700 * time.Millisecond}
+	e.Rex = busy
+	e.RexOn = func(string) Terminal { return busy }
+	start := time.Now()
+	o := e.Inject(context.Background(), InjectRequest{Handle: "codex", Root: e.Paths.Root()})
+	if o.Progress != core.Accepted || len(f.writes) != 1 {
+		t.Fatalf("the doorbell was not rung: %+v, writes %q", o, f.writes)
+	}
+	t.Logf("rung in %s", time.Since(start))
 }
 
 // stallTerm is a Rex that answers as slowly as it may: before the doorbell
@@ -160,7 +245,8 @@ func (s *stallTerm) Write(ctx context.Context, b, data string) error {
 // attempt waits its whole bound. It reports its outcome within InjectBudget,
 // so the progress line is out before amq's --inject-timeout (Finding 5's
 // corex side; with each step's budget counted from its own start, as
-// before, it took 9.9 s of amq's 10).
+// before, it took 9.9 s of amq's 10). It runs under a waker that gives 10 s,
+// where the least is left over.
 func TestTheSlowestInjectReportsWithinItsBudget(t *testing.T) {
 	if testing.Short() {
 		t.Skip("runs the production budgets in wall-clock time")
@@ -177,7 +263,9 @@ func TestTheSlowestInjectReportsWithinItsBudget(t *testing.T) {
 	}
 	defer unlock()
 	start := time.Now()
-	o := e.Inject(context.Background(), InjectRequest{Handle: "codex", Root: e.Paths.Root()})
+	ctx, cancel := context.WithTimeout(context.Background(), untoldBudget)
+	defer cancel()
+	o := e.Inject(ctx, InjectRequest{Handle: "codex", Root: e.Paths.Root()})
 	took := time.Since(start)
 	if len(f.writes) != 1 {
 		t.Fatalf("setup: the doorbell was not written (%+v, writes %q): the slowest path was not taken", o, f.writes)
@@ -185,8 +273,8 @@ func TestTheSlowestInjectReportsWithinItsBudget(t *testing.T) {
 	if o.Progress == core.Accepted {
 		t.Fatalf("a confirmation that heard nothing accepted: %+v", o)
 	}
-	if took > InjectBudget+100*time.Millisecond {
-		t.Errorf("Inject took %s, over its %s budget (amq kills it at %s)", took, InjectBudget, amq.InjectTimeout)
+	if took > untoldBudget+100*time.Millisecond {
+		t.Errorf("Inject took %s, over its %s budget (amq kills it at %s)", took, untoldBudget, untoldBudget+injectHeadroom)
 	}
 	t.Logf("slowest inject: %s, %+v", took, o)
 }

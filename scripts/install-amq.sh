@@ -6,8 +6,8 @@
 #   scripts/install-amq.sh DIR
 set -euo pipefail
 
-version=0.299.0
-sha256=381b3b452b15b7d98eefa50726c014f2281dea5ae9252070d378e97ea00d5b8c # linux_amd64
+version=0.302.0
+sha256=d50001cb4a991b87aa00f108db11597e168c1fa9b2a1d658e2b42f0d5a8cf6f0 # linux_amd64
 
 [ $# -eq 1 ] || { sed -n '2,6s/^# \{0,1\}//p' "$0" >&2; exit 2; }
 [ "$(uname -sm)" = "Linux x86_64" ] || { echo "install-amq: only for Linux x86_64, this is $(uname -sm)" >&2; exit 2; }

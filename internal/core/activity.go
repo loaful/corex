@@ -29,6 +29,9 @@ type ExternalSignal struct {
 	// OwnerPID is the process that owns Rex's status record, 0 when Rex names
 	// none. It is recorded for a stuck report (Seen); no decision reads it.
 	OwnerPID int
+	// Running are the titles of the commands the status says still run beside
+	// the agent's own turn. They are told to the user; no decision reads them.
+	Running []string
 }
 
 // Present reports whether an external status signal was reported.

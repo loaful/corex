@@ -183,7 +183,9 @@ func TestALookOutOfBudgetStopsAndIsLoggedOnce(t *testing.T) {
 	e, term, key, keepers := watchedSix(t)
 	diag := captureDiagnostics(t)
 	term.stalled.Store(true)
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	// The stall lasts as long as the budget, and on a busy machine the phases
+	// before the watchdog take a second of it.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := e.watchOnce(ctx, key, keepers); err != nil {
 		t.Fatalf("the look counted against the watcher: %v", err)

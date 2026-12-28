@@ -88,6 +88,18 @@ func (it item) message() (user, agent []v2.ContentBlock) {
 	return nil, textBlocks(cmp.Or(it.row.Body, it.row.Subject))
 }
 
+// cause is why it failed, for a program: a message by corex's code and reason,
+// a lead's turn by what is said of it; the zero cause for any other item.
+func (it item) cause() cause {
+	switch {
+	case it.prompt != nil:
+		return cause{Code: it.prompt.ErrorCode, Reason: it.prompt.ErrorReason}
+	case it.says == app.SaysTrouble:
+		return cause{Reason: it.row.Subject}
+	}
+	return cause{}
+}
+
 func textBlocks(text string) []v2.ContentBlock { return []v2.ContentBlock{v2.TextBlock(text)} }
 
 // phase is what a session is doing.
@@ -103,8 +115,9 @@ const (
 type state struct {
 	phase phase
 	// reason is why an idle session's last work ended, "" before any; trouble
-	// is what went wrong when it is "error".
+	// is what went wrong when it is "error", and cause the same for a program.
 	reason, trouble string
+	cause           cause
 	// question is the one to answer next, asked or already declined; nil for
 	// none open.
 	question *store.HubInboxEntry
@@ -131,21 +144,25 @@ func settle(items []item, j judge) state {
 	said := func(it item, replyTo int64) {
 		open = slices.DeleteFunc(open, func(q *store.HubInboxEntry) bool { return q.Seq == replyTo })
 		sent = append(sent, it)
-		st.phase, st.reason, st.trouble = running, "", ""
+		st.phase, st.reason, st.trouble, st.cause = running, "", "", cause{}
 	}
-	end := func(reason, trouble string) {
+	end := func(reason string) {
 		open = nil
-		st.phase, st.reason, st.trouble = idle, reason, trouble
+		st.phase, st.reason, st.trouble, st.cause = idle, reason, "", cause{}
+	}
+	fail := func(trouble string, why cause) {
+		end("error")
+		st.trouble, st.cause = trouble, why
 	}
 	for _, it := range items {
 		switch {
 		case it.failed:
 		case it.prompt != nil && it.prompt.State == store.ACPPromptDropped:
-			end("cancelled", "")
+			end("cancelled")
 		case it.prompt != nil && it.prompt.State == store.ACPPromptFailed:
 			// The work it was added to goes on.
 			if st.phase == idle {
-				end("error", it.prompt.Error)
+				fail(it.prompt.Error, it.cause())
 			}
 		case it.prompt != nil:
 			said(it, it.prompt.ReplyTo)
@@ -153,22 +170,22 @@ func settle(items []item, j judge) state {
 			said(it, it.row.InReplyTo)
 		case it.says == app.SaysQuestion:
 			open = append(open, it.row)
-			st.phase, st.reason, st.trouble = running, "", ""
+			st.phase, st.reason, st.trouble, st.cause = running, "", "", cause{}
 		case it.says == app.SaysHandBack:
-			end("end_turn", "")
+			end("end_turn")
 			if sent = slices.DeleteFunc(sent, func(s item) bool { return !s.missedBy(it.row, j) }); len(sent) > 0 {
 				st.phase, st.reason = running, ""
 			}
 		case it.says == app.SaysStopped:
-			end("cancelled", "")
+			end("cancelled")
 			sent = nil
 		case it.says == app.SaysTrouble && st.phase != idle:
-			end("error", it.row.Body)
+			fail(it.row.Body, it.cause())
 		}
 	}
 	if j.closed {
 		if st.phase != idle {
-			end("cancelled", "")
+			end("cancelled")
 		}
 		st.question = nil
 		return st

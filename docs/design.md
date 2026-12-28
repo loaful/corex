@@ -344,8 +344,10 @@ brings it to the agent's pane label. An Epic's lead tab keeps Rex's
 placeholder name and so follows its agent too. A pane beside the
 caller (`agent summon --split`, `rex split`) is the user's explicit choice. A tab
 the ledger does not know is a follower only while it shows Rex's placeholder,
-`Window ` and eight lowercase hex digits (`Window 4c6fe88d`); it is recorded
-`auto` when first seen so, before it is renamed: a rename that a busy Rex
+`Window ` and eight lowercase hex digits (`Window 4c6fe88d`), or, with one
+agent in it, the launch label or pane label of that agent: the adapter opened
+it and Rex's answer was lost. It is recorded `auto` when first seen so, before
+it is renamed: a rename that a busy Rex
 carries out and answers too late then leaves a follower, not a named tab
 nobody knows. For the same reason a rename that failed is read back
 (`tabShows`). A follower is renamed to its agent's pane label
@@ -1009,22 +1011,25 @@ gateway.
   `epic_stands_still` in the Hub's inbox, which rings the owner, when an
   obligation is open between two of the Epic's members, none of them works,
   and nothing has moved for 30 minutes (`StandsStillAfter`, set at build time
-  only). The row says who owes what to whom and since when, and how the last
+  only), or for 90 while an agent has a command running in the background
+  (`backgroundPatience`). The row says who owes what to whom and since when, and how the last
   turn of the agent that owes ended when its own record says so: the error
   its transcript ends in, its stop hook's error or limit, or its departure.
+  It names, quoted, what still runs in the background.
   No agent is written to, started, or ended for it: this is a glance for the
   owner, who decides.
   - A move is a request, an adoption or departure, a turn's start or end
     (`turn/`), a new transcript row, or the owner's word to the Epic. One row
     is kept per standstill: none while the newest one is younger than the last
     move.
-  - An agent works while it is in a turn, while its status names commands left
-    running, or while a call in a quiet turn has no result. The status of
-    Codex, Pi, and Antigravity names no such commands, so a child their
-    process started more than a minute after itself counts as one; MCP servers
-    start with the harness, and a helper named after the harness is its own.
-    One restarted later counts as a command too, and the Epic is then not told
-    of. A turn that nothing was heard of for `max_quiet` and that has no
+  - An agent works while it is in a turn or while a call in a quiet turn has no
+    result. A command it left running may be a job the Epic waits for or a
+    server that never ends, and nothing tells the two apart: it delays the row
+    and does not stop it. Claude Code's status names such commands. The status
+    of Codex, Pi, and Antigravity does not, so a child their process started
+    more than a minute after itself counts as one; MCP servers start with the
+    harness, and a helper named after the harness is its own. One restarted
+    later counts as a command too. A turn that nothing was heard of for `max_quiet` and that has no
     call open does not count as work.
   - An Epic that waits does not stand still: for the user at a prompt
     (`AwaitingUser`), or for its owner after a hand-back, a question, a
@@ -1796,15 +1801,22 @@ saved target. Neither is the server endpoint: it is the lease's, because the
 waker's environment is not guaranteed to carry `REX_SERVER`, and a lease can
 move.
 
-`amq wake` is started with `--inject-timeout 10s` (`amq.InjectTimeout`). amq
+`amq wake` is started with `--inject-timeout 20s` (`amq.InjectTimeout`). amq
 kills an injector still running then and holds its cohort as failed, even
 after a progress line, so the injector reports within `app.InjectBudget`
-(9 s from its start), leaving 1 s for the process around it. Each step has
+(19 s from its start), leaving 1 s for the process around it. The waker says
+its timeout in `COREX_INJECT_TIMEOUT`, which amq hands to the injector, since
+a waker outlives an upgrade of corex: one that says none was started with
+10 s, or was repaired by amq, and its injector ends within 9 s. Each step has
 a deadline counted back from that end, so a slow step gives up its own share
 and pushes nothing later: the unsupervised stuck check (1 s), logging the
 attempt (1 s, the ledger lock waited for no longer), `app.ConfirmBudget`
 (4 s) to confirm and clean up, and observing before the write gets the rest
-(2 s); an observation that runs out of it defers, and amq rings again. A Rex
+(12 s, or 2 s under a waker with 10 s); an observation that runs out of it
+defers, and amq rings again, after 5 s at first and up to 2 min later. It asks
+Rex about seven questions, each a process: 2 s did for them on an idle Mac,
+and on one with a load of 100 a hundred doorbells were put off within two
+hours, some for minutes (2026-12-28, **reproduced**). A Rex
 call outlives its context by at most `rex.CancelGrace` (0.5 s, waiting for
 output a wrapper's child may hold), and every step that ends in one keeps
 that grace inside its share. The watchdog's handoff of a pane it found ready
@@ -2178,14 +2190,14 @@ stall the send or every tab's adoption.
 
 A waker is judged by whether it lives, never by how fast it answers. `amq wake
 check` asks the waker's loop and waits one second for it, and the loop answers
-nothing while it runs the injector, which may take 10 s (`InjectTimeout`): the
+nothing while it runs the injector, which may take 20 s (`InjectTimeout`): the
 check then says `degraded`, `live`, and `health.status` `unresponsive`
 (measured with amq 0.299.0). A waker brought back while mail waits rings at
 once, so this is its usual first state. A live waker of ours is therefore kept
 whether or not its loop answered (`DecideWake`); taking it for a dead one
 replaced it in mid-doorbell, which rang twice. A collect, which has the time,
 looks at a silent waker until it answers, and reports one silent for longer
-than a doorbell takes (12 s) as hung. It is not replaced: `amq wake retire`
+than a doorbell takes (22 s) as hung. It is not replaced: `amq wake retire`
 waits for the same loop, and did not return for a stopped process in 70 s.
 
 A waker that was started and still runs when its caller's time ends is slow,
@@ -3622,8 +3634,10 @@ with none, asks the user (or the user reads it in the Hub's inbox). On those wor
    (`worktree_<code>`) or no answer (`worktree_unchecked`) refuses the close,
    with `path`, `branch`, and the `dirty` and `unpushed` counts. corex's own
    counts do not decide: they call a squash-merged commit unpushed. The dry
-   run is bounded at 10 s (`forecastFor`), fetches nothing, and is asked
-   before the lifecycle locks, so work that appears after it is left to the
+   run has the 2 min git-slot gives any command, since it reads every
+   submodule; git-slot ends it itself, and the refusal says that it was the
+   time limit. The close's own 30 s (`CloseRequest.Within`) begin after it. It
+   fetches nothing, and is asked before the lifecycle locks, so work that appears after it is left to the
    park, which keeps the slot. It is asked only once the records say the
    caller may close the Epic (`checkWorktree`), and never for a close already
    done. A slot with no lease, or whose lease a successor holds, is not in
@@ -3852,11 +3866,22 @@ last message, then `idle` with `end_turn`. A hand-back made before the lead
 read the latest message (`UnreadAt`, from amq's unread box and receipts) is
 told, and the turn goes on. A question (`epic ask`) is an agent message with
 its numbered choices, `requires_action`, and an `elicitation/create` form of
-one text field; a number answers as that choice (`PickedChoice`). A client
+one text field; a number answers as that choice (`PickedChoice`). The form's
+`_meta.corex` has the same as data: `question`, without its choices, and
+`choices`, each a `const` (the number that answers it) and a `title`. They are
+no `enum` and no field of their own: the user's own words answer too, and a
+client that settles a form by one answer could not show two fields. A client
 that declines ends the turn: the lead is told nothing, the question stays
 open, and the next prompt answers it. A client without form elicitation gets
 the message and an idle session. An Epic whose lead left, or whose turn ended
 in an error, ends the turn with `error`.
+
+What failed is told in words and as data, corex's own `code` and `reason`,
+either left out where there is none: in `error.data` of a refused request and
+of the `idle` state, and in `_meta.corex` of a notice and of the message that
+says that a prompt was not delivered. The `reason` of a lead's failed turn is
+the inbox subject (`lead_departed`, `lead_turn_error`, `lead_turn_limit`), with
+no `code`.
 
 A client is shown one projection (`timeline`, `settle`) of two records: the
 session's own (`acp/sessions/<id>.json`: its prompts, their idempotency keys

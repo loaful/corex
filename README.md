@@ -563,8 +563,8 @@ closing status or a `done` reply, never does, and stays unread). Unless
 `--force` it also asks git-slot, before it ends anything, for a dry run of the
 worktree's release, and refuses (exit 5) when git-slot would keep the slot
 (`worktree_dirty`, `worktree_unpushed_commits`, or `worktree_<its code>`) or
-gives no answer (`worktree_unchecked`), while the lead can still commit and
-push; work squash-merged on the last fetched origin counts as delivered.
+gives no answer (`worktree_unchecked`; it has 2 minutes, and the refusal says
+when they ran out), while the lead can still commit and push; work squash-merged on the last fetched origin counts as delivered.
 Forced, it closes and the slot stays as it is, listed. Nothing closes an Epic on its own, and a session you started
 yourself is yours to close.
 
@@ -1246,14 +1246,17 @@ To release `vX.Y.Z`, push the tag `vX.Y.Z-rc.1` on a commit of `main`, once
 `scripts/verify-promote.sh --rc vX.Y.Z-rc.1` allows it there.
 `full.yml` runs the full suite and builds the four archives and `SHA256SUMS`
 (`make dist VERSION=vX.Y.Z`); they already carry the final version. On a Mac,
-run `make hil` on that commit and record it as the commit status `hil`. When
-something fails, fix it on `main` and push the next `-rc.N` there. When both
-are green, tag the same commit `vX.Y.Z`, annotated, with the release notes as
+run `make hil` on that commit and record it as the commit status `hil`, whose
+description names the candidate and its files: `rc.N sha256:<the first 12
+digits of the SHA-256 of SHA256SUMS>, <device>: <result>`, or
+`rc.N skipped: <why>`. When something fails, fix it on `main` and push the
+next `-rc.N` there. When both are green, tag the same commit `vX.Y.Z`, annotated, with the release notes as
 the message's body (`git tag -a vX.Y.Z -F notes.txt`, subject line `vX.Y.Z`),
 run `scripts/verify-promote.sh vX.Y.Z`, and push the tag. `release.yml` makes
 the same check again: the tag is on the highest candidate, whose `full.yml`
 run is green and still has its files, and `hil` succeeded. It publishes the
-upload it checked, or fails when a rerun replaced it. A published tag
+files that `SHA256SUMS` lists, from the upload it checked, or fails when a
+rerun replaced that upload or `hil` names other files. A published tag
 never moves; a later fix is the next patch version.
 
 Enable the repository's hooks once with `git config core.hooksPath .githooks`:

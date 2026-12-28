@@ -624,10 +624,37 @@ func elicitation(session string, q store.HubInboxEntry) v2.CreateElicitationRequ
 		help = "A number from 1 to " + strconv.Itoa(len(q.Choices)) + ", or your own words."
 	}
 	return v2.CreateElicitationRequest{Form: &v2.CreateElicitationForm{
-		SessionId: &id, Mode: "form", Message: q.Body,
+		SessionId: &id, Mode: "form", Message: q.Body, Meta: ofCorex(choicesOf(q)),
 		RequestedSchema: v2.ElicitationSchema{Type: "object", Required: []string{answerField},
 			Properties: map[string]any{answerField: map[string]string{"type": "string", "title": "Answer", "description": help}}},
 	}}
+}
+
+// choices are a question's choices as data. They are no enum of the answer:
+// the user's own words answer too, and a form that took a choice in a field of
+// its own beside them would ask for two answers.
+type choices struct {
+	Question string         `json:"question"` // what is asked, without them
+	Choices  []choiceOption `json:"choices"`
+}
+
+// choiceOption is a choice in the words of a titled enum's option: Const is
+// what answers it.
+type choiceOption struct {
+	Const string `json:"const"`
+	Title string `json:"title"`
+}
+
+// choicesOf is nil for a question that has none.
+func choicesOf(q store.HubInboxEntry) *choices {
+	if len(q.Choices) == 0 {
+		return nil
+	}
+	c := &choices{Question: app.QuestionAlone(q)}
+	for i, title := range q.Choices {
+		c.Choices = append(c.Choices, choiceOption{Const: strconv.Itoa(i + 1), Title: title})
+	}
+	return c
 }
 
 // answerField is the elicitation form's only field.
@@ -769,7 +796,8 @@ func (s *server) sendMessage(ctx context.Context, session, id string) error {
 		rec.Epic = epic
 		p := rec.Prompt(id)
 		if p.State = store.ACPPromptSent; err != nil {
-			p.State, p.Error = store.ACPPromptFailed, explain(err)
+			why := causeOf(err)
+			p.State, p.Error, p.ErrorCode, p.ErrorReason = store.ACPPromptFailed, explain(err), why.Code, why.Reason
 		}
 		return nil
 	})
@@ -807,7 +835,11 @@ func (x *session) sendMessage(it item) {
 		x.send(v2.SessionUpdate{UserMessage: &v2.SessionUpdateUserMessage{SessionUpdate: "user_message", MessageId: v2.MessageId(it.id), Content: user}})
 	}
 	if agent != nil {
-		x.send(v2.SessionUpdate{AgentMessage: &v2.SessionUpdateAgentMessage{SessionUpdate: "agent_message", MessageId: v2.MessageId(it.id), Content: agent}})
+		m := &v2.SessionUpdateAgentMessage{SessionUpdate: "agent_message", MessageId: v2.MessageId(it.id), Content: agent}
+		if it.failed {
+			m.Meta = ofCorex(it.cause())
+		}
+		x.send(v2.SessionUpdate{AgentMessage: m})
 	}
 }
 
@@ -826,7 +858,12 @@ func (x *session) sendState(st state) {
 			x.send(u)
 		case "error":
 			code := v2.ErrorCodeInternalError(codeInternal)
-			x.send(v2.IdleErrorUpdate(&v2.Error{Code: v2.ErrorCode{InternalError: &code}, Message: oneLine(st.trouble)}))
+			e := &v2.Error{Code: v2.ErrorCode{InternalError: &code}, Message: oneLine(st.trouble)}
+			if b, err := json.Marshal(st.cause); err == nil && st.cause != (cause{}) {
+				data := v2.ErrorDataOther(b)
+				e.Data = &v2.ErrorData{Other: &data}
+			}
+			x.send(v2.IdleErrorUpdate(e))
 		default:
 			x.send(v2.IdleUpdate(st.reason))
 		}
@@ -842,7 +879,7 @@ func (x *session) sendTitle() {
 func (x *session) notice(title string, err error) {
 	why := explain(err)
 	x.s.cfg.Log.Warn(title, "session", x.id, "err", err)
-	x.send(v2.SessionUpdate{Notice: &v2.SessionUpdateNotice{SessionUpdate: "notice", Severity: v2.NoticeSeverityError, Title: title, Description: &why}})
+	x.send(v2.SessionUpdate{Notice: &v2.SessionUpdateNotice{SessionUpdate: "notice", Severity: v2.NoticeSeverityError, Title: title, Description: &why, Meta: ofCorex(causeOf(err))}})
 }
 
 // openRequest opens the Epic of rec with the message p.
