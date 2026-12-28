@@ -256,12 +256,7 @@ func (e Env) atRest(ctx context.Context, r agent, term Terminal) (out rest, idle
 	} else {
 		out.at = tail.LastAt // Antigravity's rows carry no time
 	}
-	switch {
-	case snap.Verdict.BackgroundWork:
-		if out.runs = quotedNames(snap.External.Running); out.runs == "" {
-			out.runs = strconv.Quote(oneLine(snap.External.Msg, 120))
-		}
-	case !detect.TuningFor(string(r.Kind)).TellsBackgroundWork:
+	if out.runs = snap.leftRunning(); out.runs == "" && !detect.TuningFor(string(r.Kind)).TellsBackgroundWork {
 		jobs, err := e.jobsOf(r)
 		if err != nil {
 			return out, false, err

@@ -94,6 +94,7 @@ const (
 	twoShells    = "idle-two-shells"
 	newTurn      = "new-turn-before-hook"
 	outlivedTurn = "idle-after-new-turn"
+	doneOver     = "done-over-a-shell"
 )
 
 // capturedStatus is the root record of testdata/claude-status/<name>.json as
@@ -248,6 +249,24 @@ func TestAClaudeWithBackgroundWorkIsNotAtRest(t *testing.T) {
 	why, err = e.consultUnrest(context.Background(), store.ConsultReceipt{Block: block, Harness: core.Claude}, &rec, "codex")
 	if err != nil || why != "codex: 1 shell still running" {
 		t.Errorf("a consult's unrest %q (%v)", why, err)
+	}
+}
+
+// After a later turn that started nothing the status is only done, while the
+// command of the earlier turn runs on: a close or a retire would kill it too.
+func TestAClaudeDoneOverAnEarlierCommandIsNotAtRest(t *testing.T) {
+	e, pane := claudeWithMail(t, core.Claude, core.TurnIdle, rootUpdatedAt(t, doneOver).Add(-50*time.Millisecond), doneOver)
+	rec, want := recordNamed(t, e, "codex"), `codex: still running: "Run sleep 200 in the background"`
+	if why, err := e.unrest(context.Background(), pane, rec); err != nil || why != want {
+		t.Errorf("unrest %q (%v), want %q", why, err, want)
+	}
+	why, err := e.consultUnrest(context.Background(), store.ConsultReceipt{Block: block, Harness: core.Claude}, &rec, "codex")
+	if err != nil || why != want {
+		t.Errorf("a consult's unrest %q (%v), want %q", why, err, want)
+	}
+	// Mail rings it as any agent at its prompt.
+	if o := inject(e); o.Progress != core.Accepted || len(pane.writes) != 1 {
+		t.Errorf("%+v, writes %d; want one accepted doorbell", o, len(pane.writes))
 	}
 }
 

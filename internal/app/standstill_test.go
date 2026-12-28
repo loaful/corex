@@ -224,8 +224,9 @@ func TestAStandstillWithACommandLeftRunningIsToldLater(t *testing.T) {
 				return []child{{"codex-code-mode-", time.Hour}, {"node", 30 * time.Second}, {"testserver", 2 * time.Minute}}, nil
 			}
 		}, `codex-01 (implementer) left running in the background: "testserver"`},
-		"what Claude's status names":  {claudeShows(captured), `codex-03 (implementer) left running in the background: "Sleep 200 seconds monitor", "Run sleep 100 in the background", "Run sleep 200 in the background"`},
-		"what Claude's status counts": {claudeShows(unnamed), `codex-03 (implementer) left running in the background: "1 monitor still running"`},
+		"what Claude's status names":                           {claudeShows(captured), `codex-03 (implementer) left running in the background: "Sleep 200 seconds monitor", "Run sleep 100 in the background", "Run sleep 200 in the background"`},
+		"what Claude's status lists once a later turn is done": {claudeShows(capturedStatus(t, doneOver)), `codex-03 (implementer) left running in the background: "Run sleep 200 in the background"`},
+		"what Claude's status counts":                          {claudeShows(unnamed), `codex-03 (implementer) left running in the background: "1 monitor still running"`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := newStillWorld(t)

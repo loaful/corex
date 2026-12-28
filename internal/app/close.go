@@ -1160,8 +1160,8 @@ func (e Env) unrestIn(ctx context.Context, on Terminal, rec *agent, block, name 
 		}
 		// At its prompt, yet a close would kill what its last turn left
 		// running.
-		if snap.Verdict.BackgroundWork {
-			return fmt.Sprintf("%s: %s", name, snap.External.Msg), nil
+		if why := snap.runsOn(); why != "" {
+			return fmt.Sprintf("%s: %s", name, why), nil
 		}
 		// When TurnIdle overrides a non-at-rest external status (such as
 		// frozen OSC working), require a successful empty-box check before
