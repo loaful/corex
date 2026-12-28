@@ -795,11 +795,15 @@ func (e Env) watchStuckDelivery(ctx context.Context, orch agent, rec agent, root
 	if !stuck {
 		return nil
 	}
-	// The user who was told of the dialog it waits at has its notice: the mail
-	// goes in once they answer.
+	// The mail goes in once the user answers the dialog rec waits at, so the
+	// notice of that dialog is the one to show, and whoever looks next does not
+	// show it again. The mail has waited long enough: the dialog need not stand.
 	if code == core.CodeAgentBlocked || code == core.CodeTrustScreen {
 		if mark, err := e.Store.HealthMark(rec.BlockID); err == nil && mark.BlockedOn != "" && mark.BlockedTold && mark.BlockedBy == turnKey(rec) {
 			return nil
+		}
+		if w, vt := e.dialogOf(ctx, rec); w.dialog != "" {
+			return e.tellDialogOf(ctx, orch, rec, w, vt, 0)
 		}
 	}
 	reportCode := stuckReportCode(code)
@@ -812,6 +816,20 @@ func (e Env) watchStuckDelivery(ctx context.Context, orch agent, rec agent, root
 	e.desktop(ctx, rec.pane(), "corex", fmt.Sprintf("%s (%s): mail stuck (%s). %s", rec.Handle, roleLabel(rec.Role), detail, cause.Sentence()))
 	e.wdLogCause(orch, rec, "report-desktop", epID, cause, reportCode+": "+detail)
 	return nil
+}
+
+// dialogOf is the dialog rec waits at now, with its screen; the wait is empty
+// when there is none, or none can be read.
+func (e Env) dialogOf(ctx context.Context, rec agent) (w wait, vt string) {
+	on, err := e.envOn(rec.Server)
+	if err != nil {
+		return wait{}, ""
+	}
+	snap, err := on.assessActivity(ctx, activityRequest{Agent: &rec, Block: rec.BlockID, Policy: FullScreen})
+	if err != nil {
+		return wait{}, ""
+	}
+	return waitOf(snap.Activity), snap.VT
 }
 
 // recordStuckDeliveryReport records reportCode on rec's stuck-delivery episode

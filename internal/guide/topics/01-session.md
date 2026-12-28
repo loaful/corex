@@ -59,7 +59,7 @@ waits unread; do not mail one unless the user is resuming it.
 When the user asks for another agent, summon it by role:
 
 ```bash
-corex agent summon reviewer --subject "<task>" --body @brief.md --kind review_request --news-within 20m --asked "<the user's words>"
+corex agent summon reviewer --subject "<task>" --body @brief.md --kind review_request --asked "<the user's words>"
 ```
 
 Target resolution:
@@ -74,7 +74,8 @@ Target resolution:
 - `--cwd <dir>` (role only) always starts a new agent in `<dir>`, never
   delivering or resuming. `--council` delivers to live seats per harness, but
   `--council --cwd <dir>` never resumes departed seats (starts new ones); resume
-  a departed seat by handle (`corex agent summon <handle>`).
+  a departed seat by handle.
+- `--news-within 20m` (refused from Pi): one notice if it stays silent.
 
 The roles are `architect`, `consultant` (from `consult open`), `implementer`,
 `personal` (a Hub's), and `reviewer`; each role's prompt briefs it; keep the

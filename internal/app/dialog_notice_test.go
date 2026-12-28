@@ -587,3 +587,34 @@ func TestMailHeldUpByADialogIsToldWhateverTheDialog(t *testing.T) {
 		})
 	}
 }
+
+// Mail that was held up before the dialog came is due at the first look at it,
+// before the dialog has stood. The user still hears of the dialog once,
+// whichever way sees it first.
+func TestADialogThatHoldsUpMailIsToldOnce(t *testing.T) {
+	for name, screen := range map[string]string{
+		"one that counts down": claudeAutoBlockDialog,
+		"one that stays":       "\nDo you want to proceed?\n❯ 1. Yes\n  2. No\nEsc to cancel\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, term, orch, s, now := stuckWorld(t, "", "blocked", false)
+			var shown []string
+			e.Notify = func(_ Location, _, text string) error { shown = append(shown, text); return nil }
+			p := seedOf(recordNamed(t, e, "codex"))
+			p.Kind, p.Role = core.Claude, core.ConsultantRole
+			plant(t, e, p)
+			term.states = map[string]rex.Status{block: asksFor("approve Bash: pwd", *now)}
+			term.screens = map[string]string{block: screen}
+			for _, at := range []time.Time{now.Add(-40 * time.Second), now.Add(-10 * time.Second)} {
+				must(t, e.Store.RecordInject("codex", core.Outcome{Progress: core.Deferred, Code: core.CodeAgentBlocked}, at))
+			}
+			for range 3 {
+				e.watchdog(context.Background(), orch, s)
+				*now = now.Add(core.DialogStands)
+			}
+			if len(shown) != 1 || !strings.HasSuffix(shown[0], "asks for permission: Bash pwd") {
+				t.Errorf("the desktop heard %q, want the dialog once", shown)
+			}
+		})
+	}
+}
