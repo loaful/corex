@@ -359,8 +359,11 @@ func TestACommitIsOfTheBranchTheOthersAreStackedOn(t *testing.T) {
 	diffGit(t, repo, "update-ref", "refs/heads/main", "feat/core") // landed
 	seen("landed", "disk:S2")
 	diffGit(t, repo, "update-ref", "-d", "refs/remotes/origin/main")
-	diffGit(t, repo, "branch", "-m", "main", "develop")
+	diffGit(t, repo, "branch", "-m", "main", "next")
 	seen("a trunk nobody can tell")
+	diffGit(t, repo, "worktree", "add", "-q", "-f", t.TempDir()+"/lane", "feat/disk")
+	diffGit(t, repo, "checkout", "-q", "next")
+	seen("the trunk is where the main checkout is", "disk:S2")
 }
 
 // A panel does not wait for the look at the work: its snapshot comes without,
