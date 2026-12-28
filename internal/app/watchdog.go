@@ -796,15 +796,16 @@ func (e Env) watchStuckDelivery(ctx context.Context, orch agent, rec agent, root
 		return nil
 	}
 	// The mail goes in once the user answers the dialog rec waits at, so the
-	// notice of that dialog is the one to show, and whoever looks next does not
-	// show it again. The mail has waited long enough: the dialog need not stand.
+	// notice of that dialog is the one to show, whatever held the mail up before,
+	// and whoever looks next does not show it again. The mail has waited long
+	// enough: the dialog need not stand.
 	if code == core.CodeAgentBlocked || code == core.CodeTrustScreen {
 		if mark, err := e.Store.HealthMark(rec.BlockID); err == nil && mark.BlockedOn != "" && mark.BlockedTold && mark.BlockedBy == turnKey(rec) {
 			return nil
 		}
-		if w, vt := e.dialogOf(ctx, rec); w.dialog != "" {
-			return e.tellDialogOf(ctx, orch, rec, w, vt, 0)
-		}
+	}
+	if w, vt := e.dialogOf(ctx, rec); w.dialog != "" {
+		return e.tellDialogOf(ctx, orch, rec, w, vt, 0)
 	}
 	reportCode := stuckReportCode(code)
 	epID, notify, err := e.recordStuckDeliveryReport(ctx, rec, reportCode)
