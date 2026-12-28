@@ -104,6 +104,10 @@ type EpicLifecycle struct {
 	Desk              string      `json:"desk,omitempty"`
 	PersonalHandle    core.Handle `json:"personal_handle,omitempty"`
 	PersonalSessionID string      `json:"personal_session_id,omitempty"`
+	// For is the task the Epic was opened for, its number in the Hub's inbox
+	// (epic open --for), which is answered once its last Epic is closed; 0 for
+	// none.
+	For int64 `json:"for,omitempty"`
 	// OwnedAt is when the owner took the Epic over; zero for the one it was
 	// opened for.
 	OwnedAt   time.Time     `json:"owned_at,omitzero"`
@@ -318,7 +322,9 @@ type EpicOpRecord struct {
 	ExpectedDigest string `json:"expected_digest,omitempty"`
 	// Desk is the desk an open was for, by its name: a retry keeps it, and
 	// one that names another is another request.
-	Desk              string      `json:"desk,omitempty"`
+	Desk string `json:"desk,omitempty"`
+	// For is the task an open was for, part of the request like Desk.
+	For               int64       `json:"for,omitempty"`
 	PersonalHandle    core.Handle `json:"personal_handle"`
 	PersonalSessionID string      `json:"personal_session_id"`
 	// LeadBlock is the lead's pane; its key keeps the name records were

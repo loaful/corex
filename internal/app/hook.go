@@ -170,6 +170,9 @@ func normalize(kind core.Kind, in HookInput) HookInput {
 		if in.SessionID == "" {
 			in.SessionID = in.ConversationID
 		}
+		if in.Prompt == "" {
+			in.Prompt = in.LastUserInput
+		}
 		in.StopHookActive = true
 	}
 	return in
@@ -310,7 +313,12 @@ func (e Env) announce(ctx context.Context, kind core.Kind, loc Location, in Hook
 	if ok {
 		f = e.recordFit(kind, rec, in)
 	}
-	if !ok || !rec.Adopted() || f != own {
+	// The turn a revive's own prompt starts, the first of the process it
+	// started, is no word from the user: it ends no stop. An idle look at the
+	// mailbox (EventMail) opens no turn, and Pi starts one with what it says.
+	opensTurn := hook == EventPrompt || hook == EventPreInvocation && event == core.PromptSubmitted
+	revives := func(rec agent) bool { return in.Revived && opensTurn && e.firstTurn(rec) }
+	if !ok || !rec.Adopted() || f != own || opensTurn && !revives(rec) && e.turnSettles(ctx, kind, rec, in) {
 		// The record's mailbox is this agent's own once the hook is proven to
 		// run in the record's process: otherwise a failed adoption leaves it
 		// nothing to read, whatever session it names.
@@ -359,11 +367,7 @@ func (e Env) announce(ctx context.Context, kind core.Kind, loc Location, in Hook
 			fmt.Fprintf(Diagnostics, "finish adopting %s: %v\n", rec.Handle, err)
 		}
 	}
-	// The turn a revive's own prompt starts, the first of the process it
-	// started, is no word from the user: it ends no stop. An idle look at the
-	// mailbox (EventMail) opens no turn, and Pi starts one with what it says.
-	opensTurn := hook == EventPrompt || hook == EventPreInvocation && event == core.PromptSubmitted
-	reviveTurn := in.Revived && opensTurn && e.firstTurn(rec)
+	reviveTurn := revives(rec)
 	switch hook {
 	case EventPrompt:
 		if pending := e.recordTurn(ctx, rec, core.TurnWorking, in, true); len(pending) > 0 {
@@ -837,7 +841,7 @@ func (e Env) identityParts(ctx context.Context, a Adoption, unreadMail string) c
 // Like the briefing it is advice: what cannot be read is reported and left
 // out.
 func (e Env) obligationNotice(ctx context.Context, rec agent) string {
-	if rec.Role != core.PersonalRole || rec.offDesk() {
+	if !core.IsPersonal(rec.Role) || rec.offDesk() {
 		return ""
 	}
 	me, err := e.gatewayEndpoint(rec)

@@ -262,7 +262,7 @@ func TestCrewListListsCrewsAndRolesWithTheirPurpose(t *testing.T) {
 	for _, r := range got.Roles {
 		names = append(names, r.Name)
 	}
-	if strings.Join(names, ",") != "architect,consultant,implementer,personal,reviewer" || roles["personal"] == "" || !strings.HasPrefix(roles["consultant"], "You are a consultant") {
+	if strings.Join(names, ",") != "architect,consultant,coordinator,implementer,personal,reviewer" || roles["personal"] == "" || !strings.HasPrefix(roles["consultant"], "You are a consultant") {
 		t.Errorf("roles: %+v", got.Roles)
 	}
 	r := invoke(t, "", "crew", "list", "--text")

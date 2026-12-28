@@ -63,9 +63,12 @@ type HubSendResult struct {
 	Desk      *DeskSeat   `json:"desk,omitempty"`
 	To        core.Handle `json:"to,omitempty"`
 	Shown     bool        `json:"shown,omitempty"`
-	Control   string      `json:"control,omitempty"`
-	Replayed  bool        `json:"replayed,omitempty"`
-	DryRun    bool        `json:"dry_run,omitempty"`
+	// OnTheWay: the message answered is a task an open Epic is for, and stays
+	// unanswered until that closes.
+	OnTheWay bool   `json:"on_the_way,omitempty"`
+	Control  string `json:"control,omitempty"`
+	Replayed bool   `json:"replayed,omitempty"`
+	DryRun   bool   `json:"dry_run,omitempty"`
 }
 
 // SendToLead is SendToLeadFor for the Operator getenv's caller is

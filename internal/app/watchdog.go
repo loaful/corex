@@ -802,17 +802,6 @@ func (e Env) watchStuckDelivery(ctx context.Context, orch agent, rec agent, root
 			return nil
 		}
 	}
-	// Do not spam a human desktop alert while Claude Code's unattended
-	// permission countdown is actively counting down to self-deny.
-	if code == core.CodeAgentBlocked && detect.SelfDenies(string(rec.Kind)) {
-		if on, err := e.envOn(rec.Server); err == nil {
-			if snap, err := on.assessActivity(ctx, activityRequest{Agent: &rec, Block: rec.BlockID, Policy: FullScreen}); err == nil {
-				if awaiting, ok := snap.Activity.(core.AwaitingUser); ok && awaiting.SelfDenying {
-					return nil
-				}
-			}
-		}
-	}
 	reportCode := stuckReportCode(code)
 	epID, notify, err := e.recordStuckDeliveryReport(ctx, rec, reportCode)
 	if err != nil || !notify {

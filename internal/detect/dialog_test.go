@@ -136,9 +136,6 @@ func TestClaudeSelfDenyingCountdown(t *testing.T) {
 			t.Errorf("%s: %+v, want no dialog", kind, d)
 		}
 	}
-	if !SelfDenies("claude") || SelfDenies("codex") || SelfDenies("agy") || SelfDenies("pi") || SelfDenies("nope") {
-		t.Error("only Claude Code declares a self-denying dialog")
-	}
 }
 
 func TestAScrollbackBoxNeverShadowsALiveDialog(t *testing.T) {

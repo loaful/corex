@@ -899,8 +899,8 @@ func (e Env) consultUnrest(ctx context.Context, rcpt store.ConsultReceipt, rec *
 			}
 			return fmt.Sprintf("%s: its input box cannot be read as empty (a dialog?)", name), nil
 		}
-		if snap.Verdict.BackgroundWork {
-			return fmt.Sprintf("%s: %s", name, snap.External.Msg), nil
+		if why := snap.runsOn(); why != "" {
+			return fmt.Sprintf("%s: %s", name, why), nil
 		}
 	case core.InTurn:
 		return fmt.Sprintf("%s: working", name), nil

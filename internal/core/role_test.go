@@ -2,7 +2,11 @@ package core
 
 import (
 	"fmt"
+	"io/fs"
 	"maps"
+	"os"
+	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -29,7 +33,7 @@ var capabilityRows = map[RoleClass]capabilityRow{
 	},
 	ClassPersonal: {
 		row:   Capabilities{Standing: StandPersonal, Mail: MailNamed},
-		roles: []string{PersonalRole},
+		roles: []string{PersonalRole, CoordinatorRole},
 	},
 	ClassConsultant: {
 		row:   Capabilities{Standing: StandConsultant, Listed: true, Mail: MailHubPersonal},
@@ -130,5 +134,33 @@ func TestSessionFactsFromStandings(t *testing.T) {
 		if c.f.Hub() != c.hub || c.f.Epic() != c.epic || c.f.Conflict() != c.conflict || intends != c.intendsPersonal || admit != c.admitPersonal {
 			t.Errorf("%s: hub %v epic %v conflict %v intends personal %v admit personal %q", name, c.f.Hub(), c.f.Epic(), c.f.Conflict(), intends, admit)
 		}
+	}
+}
+
+// A comparison with one name of the personal class would leave the other out,
+// so no code makes one: IsPersonal and StandingRole ask the class.
+func TestNoCodeComparesOnePersonalName(t *testing.T) {
+	literal := regexp.MustCompile(`[=!]=\s*(core\.)?(PersonalRole|"personal"|"coordinator")|(PersonalRole|"personal"|"coordinator")\s*[=!]=`)
+	read := 0
+	for _, dir := range []string{"../../internal", "../../cmd"} {
+		err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+				return err
+			}
+			b, err := os.ReadFile(path)
+			read++
+			for i, line := range strings.Split(string(b), "\n") {
+				if literal.MatchString(line) {
+					t.Errorf("%s:%d compares one name of the personal class; ask core.IsPersonal: %s", path, i+1, strings.TrimSpace(line))
+				}
+			}
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if read < 100 || !literal.MatchString("if rec.Role != core.PersonalRole {") {
+		t.Fatalf("read %d files: the check sees nothing", read)
 	}
 }

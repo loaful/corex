@@ -334,7 +334,7 @@ roles**).
 
 | Mode | Label | Who writes it |
 |---|---|---|
-| `auto` (follower) | the pane label of the one agent in it, behind the desk it holds, if any (`alpha · personal(claude-03) | audit`, `core.DeskTabLabel`) | the adapter, at adoption, `agent title`, `agent join --role`, a departure (`park`), and every reconciliation of the session (`agent collect`, the session's watcher) |
+| `auto` (follower) | the pane label of the one agent in it, behind the desk it holds, if any (`alpha · personal(claude-03) | audit`, or `alpha · coord(claude-03)` for a Coordinator, `core.DeskTabLabel`) | the adapter, at adoption, `agent title`, `agent join --role`, a departure (`park`), and every reconciliation of the session (`agent collect`, the session's watcher) |
 | `manual` | whatever the user typed | the user; the adapter never writes it again |
 
 Each agent gets a tab of its own by default: `agent summon` opens one in the
@@ -877,7 +877,7 @@ learns both with its identity, at adoption:
   `SessionStart` always briefs, so an agent keeps its briefing across a
   compaction. Lazy adoption briefs only a session new to the handle, or one
   whose adoption never finished.
-- Built in: roles `architect`, `consultant`, `implementer`, `personal`,
+- Built in: roles `architect`, `consultant`, `coordinator`, `implementer`, `personal`,
   `reviewer`, and crew `design`, rewritten from Runner's examples (MIT, see
   `internal/crew/builtin/NOTICE.md`); upgrading the binary updates them.
   The user's and a project's crews directories add to them
@@ -1007,7 +1007,8 @@ gateway.
 - **An Epic that stands still** (`standstill.go`). An agent that owes an
   answer can stop without giving it: its turn ended in an error, it left, or
   it answered one of two requests. The one that asked then waits at its
-  prompt, and nothing inside the Epic ends that. The watcher keeps
+  prompt, and nothing inside the Epic ends that. Nor does anything when the
+  answer came and the one that asked stopped with it. The watcher keeps
   `epic_stands_still` in the Hub's inbox, which rings the owner, when an
   obligation is open between two of the Epic's members, none of them works,
   and nothing has moved for 30 minutes (`StandsStillAfter`, set at build time
@@ -1016,6 +1017,14 @@ gateway.
   turn of the agent that owes ended when its own record says so: the error
   its transcript ends in, its stop hook's error or limit, or its departure.
   It names, quoted, what still runs in the background.
+  A request can be open although it was answered: amq closes a `todo` only on a
+  status labelled `done`, and a reviewer may answer one with a
+  `review_response`. The row then says that the one that asked has the answer
+  and stopped. The replies are read from the envelopes in its mailbox
+  (`withReplies`), only when a row is due: `amq thread open` names the newest
+  message about a request alone, and anything written after the answer hides
+  it. The row says so only when every open request has one; a reply of kind
+  `status` may be a word on the way and settles nothing.
   No agent is written to, started, or ended for it: this is a glance for the
   owner, who decides.
   - A move is a request, an adoption or departure, a turn's start or end
@@ -1025,7 +1034,9 @@ gateway.
   - An agent works while it is in a turn or while a call in a quiet turn has no
     result. A command it left running may be a job the Epic waits for or a
     server that never ends, and nothing tells the two apart: it delays the row
-    and does not stop it. Claude Code's status names such commands. The status
+    and does not stop it. Claude Code's status lists such commands
+    (`activitySnapshot.leftRunning`), also once a later turn that started none
+    has left it at `done`. The status
     of Codex, Pi, and Antigravity does not, so a child their process started
     more than a minute after itself counts as one; MCP servers start with the
     harness, and a helper named after the harness is its own. One restarted
@@ -1034,7 +1045,8 @@ gateway.
   - An Epic that waits does not stand still: for the user at a prompt
     (`AwaitingUser`), or for its owner after a hand-back, a question, a
     proposed amendment, or a flare newer than every open request, until the
-    owner next writes to it. Neither does a stopped, closed, or Hub-less one.
+    owner next writes to it. A hand-back newer than every open request waits
+    again once the lead answered (`lead_answer`) what the owner wrote. Neither does a stopped, closed, or Hub-less one.
   - What costs least is asked first (the view just rebuilt, the turn ledger,
     the inbox), so an Epic that moves costs no transcript read and no amq call.
 - Permission and question dialogs are not events here: the watchdog's look at
@@ -2447,6 +2459,10 @@ Overridable with `COREX_HOME` (tests use a temporary directory).
 │       ├── hub-ring/<sha256(hub_key)[:16]>/meta.json  the Hub's ring store: cutoff, settled_through
 │       ├── hub-ring/<sha256(hub_key)[:16]>/waiting.json  the settled entries nobody heard yet, which each sweep takes up again
 │       ├── hub-ring/<sha256(hub_key)[:16]>/rings/<sha256(seq, dedupe_key)>.json  one inbox entry's ring: its pinned sends, when it was shown on the desktop (shown_at), or why it is suppressed
+│       ├── desks/<sha256(hub dir)[:24]>/<sha256(desk)[:24]>/appointment.json  the user's word that the desk's project has a Coordinator, or had one
+│       ├── desks/<sha256(hub dir)[:24]>/<sha256(desk)[:24]>/opening.json  the last Coordinator opened there, or why none was
+│       ├── desks/<sha256(hub dir)[:24]>/requests/<seq>.json  who took over the result of the task <seq> (hub take --request)
+│       ├── desks/<sha256(hub dir)[:24]>/keeper.lock, keeper-next.lock, keeper-wake  held by the Hub's desk keeper, by the one that waits for it, and written by each start of one
 │       ├── sessions/<session_id>/view.json  the session's view, written whole by its watcher, with the lead's narrative and progress (epic refresh)
 │       ├── sessions/<session_id>/crew.json  the crew the session works as (agent join CREW, epic open --crew)
 │       ├── sessions/<session_id>/policy.json the session's policy: Hub or Epic, lead_role and lead_handle, external writes (epic open; ME_LANE)
@@ -2565,12 +2581,13 @@ except when it answers a request another agent sent (`question`,
 (`replyNotify`; `amq.ResolveStatusNotify` still mirrors amq 0.280.0).
 A reply goes to the sender of the message it answers, or to the recipients of
 one the caller sent (`answerable`, which the send and its `--dry-run` share).
-Mail the adapter sent in its reader's own name (the Operator's relay
-`operator hub:<seq>`, a ring `notify hub:<seq>`), known by its provenance, has
-no other end, and a reply to it would land with its own author: it is refused
-(`permission_denied` / `mail_from_corex`) with the command that reaches the
-other side, `epic ask`, `epic attention`, or `epic handback` for a lead and
-`hub reply <seq>` for a personal agent. So is a reminder that `--follow-up` or
+The Operator's relay (`operator hub:<seq>`), known by its provenance, comes in
+its reader's own name and has the Hub's inbox at its other end: the lead's reply
+is kept there (`answerHub`; subject `lead_answer`, section 8, The Hub's inbox),
+and no mail is sent. Any other mail the adapter sent in its reader's own name (a
+ring, `notify hub:<seq>`, or the notice of an approved amendment) has no other end, and a reply to it would land with its
+own author: it is refused (`permission_denied` / `mail_from_corex`) with the
+command that reaches the other side, `hub reply <seq>`. So is a reminder that `--follow-up` or
 `--news-within` armed, with `mail reply --id <the message it is about>`, which
 reaches the agent whose answer is awaited (`remindsOf`): amq writes it itself, so
 it carries no token of the adapter's, as mail an agent sends itself does.
@@ -2736,6 +2753,161 @@ says the desk is free. A holder's start notice, at every start, names the desk a
 page (`CLAUDE.md`), which corex does not read. The tab of a holder shows the
 desk before the pane label (Tab labels).
 
+**A Coordinator.** The user can say that the project of a desk has one
+(`desk appoint`), and say that it has none any more (`desk dismiss`); from
+their terminal, or through a personal agent of the Hub, always with their words
+(`--asked`). The word is one record per desk
+(`extensions/corex/desks/<hub>/<desk>/appointment.json`, `store.Appointment`):
+when it began, who ran the command, the words, the project's repositories, what
+a Coordinator is opened on, and the last inbox entry kept before it. It stands
+until `ended` is set, and is written under the Epic lifecycle lock. A desk with
+no standing record works as this section describes elsewhere; a record that
+cannot be read is an error, never taken for none.
+
+A repository is named by any directory in it and known by the Git directory all
+its worktrees share (`repositoryOf`), so a linked worktree is the same one; a
+directory in none is known by itself. The first appointment must name one or say
+`--repo none`: without, it is refused with the repositories the desk's Epics
+worked in, open or closed.
+
+That an agent coordinates is read from the record and from who holds the desk.
+What it is called follows (`standingRole`): `coordinator` while it holds an
+appointed desk, `personal` otherwise. The name is settled at each adoption, and
+at the turn the user starts with the agent (`turnSettles`), which adopts it again
+when its name or its desk is out of date, so appointing or ending restarts
+nobody. A doorbell is a prompt too: the harness says what the prompt was
+(`prompt`; Antigravity's `lastUserInput`), and one that reads as a doorbell
+(`core.IsDoorbell`) settles nothing, since what rings must not make an agent of
+another conversation the project's. Pi's mail comes in process and is no prompt.
+
+At an appointed desk an agent beside the holder stands by: its tab reads
+`alpha · standby(claude-04)`, its role stays `personal`, and it takes the desk at
+the user's next prompt to it once nobody holds it, where at any other desk it
+waits for its next adoption.
+
+A project with a Coordinator keeps its Epics to it and the user. The project's
+Epics are those whose owner is its desk, and opening, taking over, closing,
+reviving, and unlinking one are refused to every other caller, `coordinated`
+(exit 5), with `desk send` to the desk as the next step. One rule says so
+(`barred`), from the record and from who holds the desk; each command asks it
+under the Epic lifecycle lock that commits its effect, and an open that has no
+op id asks it a second time there, just before Rex is asked for the session.
+Stopping, amending, `hub send`, `hub reply`, and reading are any personal
+agent's as before.
+
+| Caller | open for the desk | take, close, revive, unlink |
+|---|---|---|
+| the Coordinator | yes | yes |
+| the user's terminal | yes | close and revive; the others need an agent |
+| an agent beside it | `desk_not_held` | take `desk_not_held`, others `coordinated` |
+| the holder of another desk | `other_desk` | `coordinated` |
+| any other Operator | `coordinated` | `coordinated`; a personal agent of no desk takes one with `hub take --force --asked`, on the user's words |
+
+An Epic of no desk in a repository the appointment names is refused to every
+caller, `desk_repository` (exit 5), whichever worktree it is opened in: it would
+be the project's work with nobody at the project to hear of it. `--no-desk` says
+that it is none of the project's. An Epic of another desk may work in the
+repository, and a client program's opens for no desk, since its protocol has no
+word for either way out and its own user hears it. A retry of an op id that did
+its work before the appointment replays it.
+
+`epic open`, and its dry run, list in `also_open` the open Epics that others of
+the Hub have in the same repository. The lifecycle keeps the directory an Epic
+was opened in and not its repository, so Git is asked for each (`epicsBeside`).
+
+**Opening a Coordinator.** Work that waits at an appointed desk with nobody there
+opens one. The keeper of the Hub does it (`KeepDesks`, `corex __internal desk-keep
+<dir>`): a process of its own, one at a time per Hub directory, that reads what is
+owed from the records, does it, and ends when nothing is, or, while a task may
+still become late (**What becomes of a task**), once none can. Whatever may owe it
+work starts it after that work is on record: a ring nobody can hear (`ringEntry`),
+so `desk send`, every report, and every sweep, `desk appoint`, and a task to a
+project with a Coordinator. A start wakes a keeper that rests
+(`WakeDeskKeeper`). One keeper more waits for the running one and looks again after
+it, which covers what was written as that one ended; a third returns at once. A keeper that dies loses nothing: the
+next one reads the same records.
+
+What opens one is an entry that wants an answer: a message that is no answer and
+was not sent with `--no-open`, a hand-back, or an attention entry or question of
+an Epic that is still open, but no answer of its lead (`callsFor`). It must have been kept after the
+appointment and be unheard (`heard`). An appointment asks for one itself (`want`),
+and so does `--replace` though somebody is there. The last opening is one record
+beside the appointment (`opening.json`, `store.DeskOpening`):
+
+| State | Means | What opens next |
+|---|---|---|
+| `starting` | written before the tab is asked for, with the last entry it is for (`covers`) | nothing at this desk |
+| `opened` | an agent was adopted there | an entry after `covers`, once nobody holds the desk |
+| `paused` | a tab opened, or may have, and no agent came: the start failed, Rex's answer was lost, or the keeper died | nothing, until somebody sits down there or the user appoints again |
+| `refused` | it was given up before any tab: an untrusted folder, unapproved hooks, no Rex session of the Hub open | the next entry, an appointment, and for a missing session the next personal agent of the Hub |
+
+So an entry opens at most one agent, two senders share one start, and a tab the
+user closed does not come back without something new. At most two start at once in
+a Hub; the others wait in the order they came. The keeper checks what it can
+before a tab opens (the routing, the harness's trust in the folder, a live session
+of the Hub: the one the desk's last agent was in, else the asker's, else one with
+a personal agent), then commits `starting` under the Epic lifecycle lock, where it
+reads the appointment, the holder, and what waits again (an Epic may have closed
+meanwhile), and holds no lock but its own while
+the agent starts, so the adoption it waits for takes every lock it needs. The
+harness is the appointment's, else the first of `[role.coordinator]`, as it is
+written: another is never tried in its place. The agent starts in the user's lane
+with one constant prompt (`core.CoordinatorPrompt`) that points at the inbox and
+quotes nobody, and that is no turn of the user's (`userPrompt`).
+
+The desktop hears of an entry only once nobody comes for it: a ring that opens a
+Coordinator shows nothing, and a refusal or a pause rings again, with the reason; a
+keeper that died in between has that done by the next.
+`desk send` exits 0 once the message is kept and waits up to 45 s to say what came
+of it (`coordinator`); an appointment waits as long.
+
+`--replace` ends the holder's hold as `starting` is committed. Its tab and its
+conversation stay, and it is a standby from then on. While the other starts the
+desk is kept for the handle reserved for it (`keptFrom`): neither the one it
+replaces nor any other agent gets the desk, at the user's prompt to it or at an
+adoption; once nothing came of the start they may.
+
+An end writes its record first. No opening begins after it, and it waits for the
+one under way, whose agent is adopted as a personal agent since the record it
+reads has ended.
+
+**What becomes of a task.** A task is a message to a desk (`internal/app/desktask.go`).
+In a project with a Coordinator its sender hears what came of it, from corex and
+not from an agent that must remember to. `epic open --for hub:<seq>` records the
+task in the Epic's lifecycle and in its op (`for`), as part of the request like the
+desk. With unanswered tasks kept since the appointment an open for the desk needs
+`--for`, a task or `none` (`refuseTask`). What corex owes is read from the records
+each time (`owedWords`), and each word is an entry of the Hub's inbox by `corex`, an
+answer to the task under a dedupe key of its own, so it is said once whoever looks:
+
+| The task | Word | Key | Settles it |
+|---|---|---|---|
+| all of its Epics are closed | where each stands, and what its lead last handed back | `result:<seq>` | yes |
+| the appointment ended, and no Epic was opened for it | it was not done | `result:<seq>` | yes |
+| the appointment ended while an Epic is open | who is gone, and `hub take <epic>` | `gone:<seq>` | no |
+| neither an answer nor an Epic for ten minutes | who should have taken it up; the desktop shows it too (`tellsDesktop`) | `late:<seq>` | no |
+
+An entry that does not settle its task says `on_the_way`, as does a `hub reply` to
+a task an open Epic is for. A settled task takes no second answer: a `hub reply` to
+it is refused (`task_answered`, `refuseSettled`). A result quotes each hand-back up
+to a bound and names the command that reads it whole from the inbox, since a closed
+Epic has no link and so no view. All of them are kept under the Epic lifecycle lock
+(`keepWords`), under which an Epic opens for a task or closes, an answer to a task
+is kept, and an appointment ends, so no two of these cross. `epic close` says the
+result itself (`answerClosed`), and `desk dismiss` its words; the keeper and every
+sweep of the Hub (`HubSweep`) say what one that died left. The keeper alone tells
+of a late task: with no Epic open no other process of corex runs, so it rests until
+the task's time and then looks. An end records the last entry it found
+(`ended_seq`): what is kept later is a message to a project with no Coordinator, and
+so is one kept before the appointment, or sent with `--no-open`.
+
+The word goes to whoever asked (`asker`): the desk the sender held, the sender, or
+the user's desktop, as an answer always did, or whoever took the result over with
+`hub take --request <seq>` (`desks/<hub>/requests/<seq>.json`). A sender that is
+there keeps its result unless the user says otherwise (`--force --asked`). In a
+project that has no Coordinator nothing of this holds: `--for hub:<seq>` is refused
+(`no_coordinator`), and `hub reply` answers a message at once.
+
 **An Epic of a desk.** Who owns an Epic is one fact with two kinds of value
 (`epicOwner`): a personal agent, as before desks, or a desk. The lifecycle
 holds it in `desk` or `personal_handle`, never both, and the link of an Epic no
@@ -2809,9 +2981,11 @@ agent's, and the ring's own fields say whose, with the user's words quoted apart
 
 `desk list` lists the desks of a Hub with their folders, holders, open Epics,
 and unanswered messages; `--desk` picks one. A desk whose folder is gone stays
-listed (`missing`) while an open Epic is still its or a message waits there. It judges a holder as the commit
-does and releases nothing. corex opens no agent at a desk, by itself or on
-request.
+listed (`missing`) while an open Epic is still its, a message waits there, or an
+appointment names it; `appointed` shows a standing one, and `coordinator` who it is
+or why nobody is there. It judges a holder as the commit does and releases nothing.
+corex opens no agent at the desk of a project that has no Coordinator, by itself or
+on request.
 
 **An older corex beside this one.** A process that a version before desks started
 and that outlives the upgrade (a session's watcher, `corex __internal watch`)
@@ -2989,7 +3163,10 @@ one store's id with another's entries.
   never halts the turn), a question of the verified live lead (`corex epic
   ask`, subject `lead_question`, its `choices` numbered from 1 in the body;
   the same question again before the Epic's next external input is the same
-  row, and at most 8 are kept between two such inputs), the Operator's stop
+  row, and at most 8 are kept between two such inputs), its reply to a
+  message from the Hub (`corex mail reply`, subject `lead_answer`,
+  `in_reply_to` that message; the same reply to the same message is the same
+  row, with the same cap; `keepLeadWord` keeps both), the Operator's stop
   of the Epic (subject `epic_stopped`, below), and the session lead's fresh stall, turn error, and
   turn limit (`lead_stalled`, `lead_turn_error`, `lead_turn_limit`, kept under
   `LockEpicLifecycle` + `refuseClosed`), the session watcher giving up
@@ -3186,8 +3363,16 @@ crew role, a custom one) is an ordinary crew member.
 | role | standing | listed | announced | supervised | close waits | summons | retirable | mail |
 |---|---|---|---|---|---|---|---|---|
 | any crew role | crew | yes | yes | yes | yes | yes | yes (not the Epic's lead, `sessionLead`) | its session |
-| `personal` | personal | no | no | no | no | no | no | named by its prompt |
+| `personal`, `coordinator` | personal | no | no | no | no | no | no | named by its prompt |
 | `consultant` | consultant | yes | no | no | no | no | no | its Hub's personal agents |
+
+The personal class has two names. A personal agent is called `coordinator`
+while it holds the desk of an appointed project, and `personal` otherwise
+(`core.StandingRole`): the name picks its prompt and its route and shows in
+its pane head, and permits nothing. Code asks the class (`core.IsPersonal`),
+never one of the names. A name read back from a pane head may be that of the
+agent before, so an adoption settles it anew (`adoptRole`), and the copy in the
+per-user registry of agent processes is compared by class (`whoRuns`).
 
 The rows are one per role class (`core.RoleClass`: member, personal,
 consultant), and the classes and the gateway's operation kinds are
@@ -3458,7 +3643,9 @@ not:
 - `epic open` sets it on the lead's command.
 - `agent summon`'s start and resume and `epic revive` (`launchDelegated`) set
   it on every target that is not `personal`, in an Epic's session or not:
-  only the user starts an agent in the personal lane, by hand. `consult open`
+  an agent of the personal lane starts on the user's word alone, by their hand or,
+  at the desk of a project they appointed a Coordinator for, by corex once work
+  waits there (Desks). `consult open`
   sets it on the consultant's command. `COREX_SUMMON` stays the first
   assignment.
 - Adoption (`adoptDelegated`) records `store.Identity.Delegated` on an agent

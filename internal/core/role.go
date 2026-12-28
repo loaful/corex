@@ -88,6 +88,32 @@ var (
 // ConsultantRole is the role of an agent consult open launched.
 const ConsultantRole = "consultant"
 
+// CoordinatorRole is what the personal agent that holds the desk of an
+// appointed project is called: in its record, its pane head, and by its role
+// prompt and routing. It names an agent and permits nothing: what a personal
+// agent may do for a project is read from the project's appointment and from
+// who holds its desk.
+const CoordinatorRole = "coordinator"
+
+// IsPersonal reports whether role is one of the personal class: a personal
+// agent, or one called a Coordinator. Every question about the user's own
+// agents asks this, never which of the two names it has.
+func IsPersonal(role string) bool { return ClassOf(role) == ClassPersonal }
+
+// StandingRole is what an agent of role is called while it coordinates its
+// project (coordinates), or does not: the two names of the personal class are
+// one role, and any other role is itself. A name read from a record or a pane
+// head is an earlier moment's, or an earlier agent's, so it is settled here.
+func StandingRole(role string, coordinates bool) string {
+	switch {
+	case !IsPersonal(role):
+		return role
+	case coordinates:
+		return CoordinatorRole
+	}
+	return PersonalRole
+}
+
 // RoleClass is a class of roles that RoleCaps gives one row and the gateway
 // (CanExchange) treats alike. The classes are enumerable (RoleClasses), so a
 // test can require a witness of each one instead of keeping its own list.
@@ -97,7 +123,7 @@ const (
 	// ClassMember: every role but the two below, an ordinary crew member:
 	// none (RoleNone), a crew role, a custom one.
 	ClassMember RoleClass = iota
-	// ClassPersonal: PersonalRole.
+	// ClassPersonal: PersonalRole and CoordinatorRole (IsPersonal).
 	ClassPersonal
 	// ClassConsultant: ConsultantRole.
 	ClassConsultant
@@ -128,7 +154,7 @@ func RoleClasses() []RoleClass {
 // ClassOf is role's class.
 func ClassOf(role string) RoleClass {
 	switch role {
-	case PersonalRole:
+	case PersonalRole, CoordinatorRole:
 		return ClassPersonal
 	case ConsultantRole:
 		return ClassConsultant

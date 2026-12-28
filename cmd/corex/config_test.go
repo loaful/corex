@@ -76,7 +76,7 @@ func TestConfigShowMergesRoutingAndResolvesHubDirs(t *testing.T) {
 		routes[r.Role] = i
 		order = append(order, r.Role)
 	}
-	if strings.Join(order, ",") != "architect,consultant,implementer,personal,qa,reviewer,*" {
+	if strings.Join(order, ",") != "architect,consultant,coordinator,implementer,personal,qa,reviewer,*" {
 		t.Errorf("roles: %v", order)
 	}
 	impl := got.Routing[routes["implementer"]]

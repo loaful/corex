@@ -231,16 +231,14 @@ func leaseIn(leases []store.Lease, loc Location) (store.Lease, bool) {
 	return store.Lease{}, false
 }
 
-// agentForLease loads the identity for an active lease on demand.
+// agentForLease is the agent of an active lease; one that ended meanwhile is an
+// error.
 func (e Env) agentForLease(l store.Lease) (agent, error) {
-	id, ok, err := e.Store.IdentityOf(l.Handle)
-	if err != nil {
-		return agent{}, err
+	a, ok, err := e.agentOn(l)
+	if err == nil && !ok {
+		err = fmt.Errorf("the lease of %s ended", l.Handle)
 	}
-	if !ok {
-		return agent{}, fmt.Errorf("the lease of %s has no identity", l.Handle)
-	}
-	return newAgent(id, &l), nil
+	return a, err
 }
 
 // localAgentAncestor returns the nearest live local lease in leases whose

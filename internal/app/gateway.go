@@ -54,7 +54,7 @@ func (e Env) gatewayEndpoint(rec agent) (core.Endpoint, error) {
 	if rec.Role == core.ConsultantRole {
 		return e.consultantEndpoint(rec, ep)
 	}
-	if rec.Role == core.PersonalRole {
+	if core.IsPersonal(rec.Role) {
 		if rec.Live() && placed(rec) && rec.Server == ep.Server && rec.SessionID == ep.SessionID {
 			hub, err := e.hubOfSession(ep.SessionID)
 			ep.Hub, ep.OffDesk = hub, rec.offDesk()
@@ -565,7 +565,7 @@ func refusal(code fault.Code, reason, format string, a ...any) *fault.Error {
 // hand-back, which the Hub's inbox keeps and rings the personal agent for.
 func refusedSend(from, to core.Endpoint, d core.Decision) error {
 	err := refused(fmt.Sprintf("%s to %s", from.Handle, to.Handle), d)
-	if d.Reason == core.ReasonPersonalOnly && to.Role == core.PersonalRole && from.Role != core.PersonalRole {
+	if d.Reason == core.ReasonPersonalOnly && core.IsPersonal(to.Role) && !core.IsPersonal(from.Role) {
 		return fmt.Errorf(`%w: report with "corex epic handback @<file>" (an Epic lead's path; the Hub's inbox keeps it and rings the personal agent)`, err)
 	}
 	return err
@@ -651,6 +651,9 @@ func (e Env) preparePost(o Outgoing) (pendingPost, error) {
 		orig, sender, err := e.answerable(o.From, o.ReplyTo)
 		if err != nil {
 			return pendingPost{}, err
+		}
+		if orig.hub.Seq != 0 {
+			return pendingPost{}, fmt.Errorf("message %s came from the Hub, whose inbox keeps the answer; amq cannot carry it", o.ReplyTo)
 		}
 		replyOrig, to = orig.header, sender
 	} else {
@@ -896,6 +899,9 @@ type located struct {
 	id     string
 	box    amq.Box
 	header amq.Header
+	// hub is the Hub's inbox entry the message carries, when answerable found
+	// it to be the Operator's.
+	hub relayContext
 }
 
 // findMessage finds message id in h's mailbox: received, dead-lettered, or
@@ -950,9 +956,11 @@ func (e Env) exposed(reader core.Handle, m located) error {
 }
 
 // answerable is message id of from's mailbox and whom a reply of from's to it
-// goes to: its sender, or, for one from sent, its recipients. A message from
-// may not see now has none (exposed), nor has one corex sent in from's own
-// name, a reminder it armed included: the reply would come back to from.
+// goes to: its sender, or, for one from sent, its recipients. One the Operator
+// wrote (orig.hub) has the Hub's inbox at its other end, and no agent (answerHub).
+// A message from may not see now has none (exposed), nor has any other that
+// corex sent in from's own name, a reminder it armed included: the reply would
+// come back to from.
 func (e Env) answerable(from core.Handle, id string) (orig located, to []core.Handle, err error) {
 	orig, ok, err := e.findMessage(from, id)
 	if err != nil {
@@ -976,6 +984,9 @@ func (e Env) answerable(from core.Handle, id string) (orig located, to []core.Ha
 	// corex's own: a sender may set the label, so that alone is no sign.
 	system := known && p.System || !known && shapedByCorex(orig.header)
 	if system && core.Handle(orig.header.From) == from && !slices.ContainsFunc(orig.header.To, func(t string) bool { return core.Handle(t) != from }) {
+		if orig.header.ContextOf(relayContextKey, &orig.hub) && orig.hub.Seq > 0 {
+			return orig, nil, nil
+		}
 		return orig, nil, noReplyToCorex(orig.header)
 	}
 	if orig.box == amq.BoxSent {
@@ -1009,19 +1020,12 @@ func shapedByCorex(h amq.Header) bool {
 }
 
 // reasonMailFromCorex refuses a reply to mail corex sent in its reader's own
-// name (the Operator's relay, a ring, a reminder): it names nobody who could
-// read one.
+// name (a ring, a reminder): it names nobody who could read one.
 const reasonMailFromCorex = "mail_from_corex"
 
 // noReplyToCorex refuses a reply to h, which corex sent in its reader's own
 // name, naming the command that reaches whom it is about.
 func noReplyToCorex(h amq.Header) error {
-	var rc relayContext
-	if h.ContextOf(relayContextKey, &rc) && rc.Seq > 0 {
-		return refusal(fault.PermissionDenied, reasonMailFromCorex, "corex delivered %q in your own name, so a reply would come back to you: "+
-			"ask the user with `corex epic ask`, flag trouble with `corex epic attention`, or end the run with `corex epic handback`; the Hub's inbox keeps each", h.Subject).
-			WithNext(`corex epic ask "<what the user should answer or know>"`)
-	}
 	if seq, ok := strings.CutPrefix(h.Subject, ringSubject); ok {
 		return refusal(fault.PermissionDenied, reasonMailFromCorex, "corex rang you in your own name for entry %s of the Hub's inbox, so a reply would come back to you: `corex hub reply` answers the entry's lead", seq).
 			WithNext(`corex hub reply ` + seq + ` --body "<the answer>" --op-id <id>`)
@@ -1077,7 +1081,7 @@ func (e Env) link(ctx context.Context, loc Location, epic string, link, dryRun b
 	if !ok || !rec.Live() {
 		return l, false, errors.New("no AMQ identity for this pane")
 	}
-	if rec.Role != core.PersonalRole {
+	if !core.IsPersonal(rec.Role) {
 		return l, false, refusal(fault.PermissionDenied, "refused", "only a %s agent links Epics, and %s is %q", core.PersonalRole, rec.Handle, rec.Role)
 	}
 	if epic == "" || epic == rec.SessionID {
@@ -1089,7 +1093,17 @@ func (e Env) link(ctx context.Context, loc Location, epic string, link, dryRun b
 	}
 	by := rec.owning()
 	l = core.Link{Hub: me.Hub, Personal: me.Session(), Desk: by.Desk.Name, PreferredPersonal: by.Handle, Epic: core.SessionKey{Server: rec.Server, SessionID: epic}, CreatedBy: rec.Handle, CreatedAt: e.Now().UTC()}
+	if !dryRun {
+		unlock, err := e.Store.LockEpicLifecycle(ctx)
+		if err != nil {
+			return l, false, err
+		}
+		defer unlock()
+	}
 	if !link {
+		if err := e.refuseCoordinatedEpic(Operator{Agent: &rec, Loc: loc}, epic); err != nil {
+			return l, false, err
+		}
 		held, err := e.linksFor(me, l.Epic)
 		if err != nil {
 			return l, false, err
@@ -1103,13 +1117,6 @@ func (e Env) link(ctx context.Context, loc Location, epic string, link, dryRun b
 			}
 		}
 		return held[0], true, nil
-	}
-	if !dryRun {
-		unlock, err := e.Store.LockEpicLifecycle(ctx)
-		if err != nil {
-			return l, false, err
-		}
-		defer unlock()
 	}
 	held, err := e.linksFor(me, l.Epic)
 	if err != nil {

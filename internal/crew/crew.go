@@ -21,7 +21,7 @@
 //   - a local file for a built-in crew or role adds to it: the built-in text
 //     comes first and stays whole, the local text follows under a heading
 //     naming its file, and a built-in crew's lead and members stay its own;
-//   - a protected role (personal, consultant: Protected) is built in only,
+//   - a protected role (personal, coordinator, consultant: Protected) is built in only,
 //     and a local file for it is never read;
 //   - a local file is read only when it is a regular file inside its layer
 //     (symbolic links resolved), owned by the user and writable by no one
@@ -224,8 +224,8 @@ func (l Library) Role(crew, role string) (Prompt, bool, error) {
 }
 
 // Protected reports whether role's prompt is built in only: a role that
-// never joins a crew (core.RoleCaps), the personal agent and the
-// consultant, which hold the user's own authority.
+// never joins a crew (core.RoleCaps), the personal agent, the Coordinator,
+// and the consultant, which hold the user's own authority.
 func Protected(role string) bool { return !core.RoleCaps(role).Crew() }
 
 // role is the first of crew/<role>.md and roles/<role>.md in l's layers:

@@ -420,4 +420,8 @@ func TestWhatAnEpicWaitsOn(t *testing.T) {
 	want("the first answered", q2)
 	keep(store.InboxOperator, "", 0)
 	want("a word to the Epic")
+	keep(store.InboxAttention, attentionAnswer, 6)
+	want("the lead's answer to it")
+	back := keep(store.InboxHandBack, "", 0)
+	want("a hand-back after the answer", back)
 }

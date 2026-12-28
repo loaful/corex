@@ -460,7 +460,7 @@ func (e Env) cockpitScope(op Operator, req CockpitViewRequest) (cockpitScope, er
 	var named *agent
 	if req.Personal != "" {
 		for i, r := range recs {
-			if r.Live() && r.Role == core.PersonalRole && placed(r) && r.Handle == core.Handle(req.Personal) {
+			if r.Live() && core.IsPersonal(r.Role) && placed(r) && r.Handle == core.Handle(req.Personal) {
 				named = &recs[i]
 			}
 		}
@@ -496,7 +496,7 @@ func (e Env) cockpitScope(op Operator, req CockpitViewRequest) (cockpitScope, er
 	// The Hub's live personal agents, so the session-keyed links of those
 	// that predate Hub links are read too.
 	for i, r := range recs {
-		if !r.Live() || r.Role != core.PersonalRole || !placed(r) {
+		if !r.Live() || !core.IsPersonal(r.Role) || !placed(r) {
 			continue
 		}
 		ep, err := e.gatewayEndpoint(r)
@@ -524,7 +524,7 @@ func personalRecord(recs []agent, caller agent, me core.Endpoint, h core.Handle)
 		return []core.Endpoint{me}
 	}
 	for _, r := range recs {
-		if r.Handle == h && r.Role == core.PersonalRole && placed(r) {
+		if r.Handle == h && core.IsPersonal(r.Role) && placed(r) {
 			return []core.Endpoint{r.Endpoint()}
 		}
 	}

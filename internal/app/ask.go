@@ -2,8 +2,6 @@ package app
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"slices"
 	"strconv"
@@ -27,7 +25,7 @@ const (
 	QuestionChoicesMax = 20
 	QuestionChoiceMax  = 300
 	// QuestionCap is how many questions an Epic may ask with nothing said to
-	// it in between.
+	// it in between, and how many answers it may give.
 	QuestionCap = 8
 )
 
@@ -132,58 +130,15 @@ func (e Env) AskUser(ctx context.Context, getenv func(string) string, req AskReq
 }
 
 func (e Env) askLocked(ctx context.Context, caller verifiedRunner, req AskRequest) (*store.HubInboxEntry, AskResult, error) {
-	unlockEpic, err := e.Store.LockEpicLifecycle(ctx)
+	k, err := e.keepLeadWord(ctx, caller, askCommand, leadWord{subject: attentionQuestion, text: req.text(), choices: req.Choices}, req.DryRun)
 	if err != nil {
 		return nil, AskResult{}, err
 	}
-	defer unlockEpic()
-	unlock, err := e.Store.LockLifecycle(ctx)
-	if err != nil {
-		return nil, AskResult{}, err
+	res := AskResult{SessionID: k.lead.SessionID, Hub: k.hub.Dir(), By: k.lead.Handle, Question: req.Question, Choices: req.Choices, DryRun: req.DryRun}
+	if k.row != nil {
+		res.Seq, res.Added, res.Replayed = k.row.Seq, k.added, !k.added
 	}
-	defer unlock()
-	lead, hub, err := e.leadRow(caller, askCommand)
-	if err != nil {
-		return nil, AskResult{}, err
-	}
-	entries, _, err := e.Store.QueryHubInbox(hub.Dir(), store.HubInboxQuery{Epic: lead.SessionID})
-	if err != nil {
-		return nil, AskResult{}, err
-	}
-	since := latestExternalInputSeq(entries, lead.SessionID)
-	sum := sha256.Sum256([]byte(req.text()))
-	key := attentionDedupeKey(lead.SessionID, lead.Handle, attentionQuestion, fmt.Sprintf("ext%d:%s", since, hex.EncodeToString(sum[:])))
-	res := AskResult{SessionID: lead.SessionID, Hub: hub.Dir(), By: lead.Handle, Question: req.Question, Choices: req.Choices, DryRun: req.DryRun}
-	asked := 0
-	for _, x := range entries {
-		if x.DedupeKey == key {
-			res.Seq, res.Replayed = x.Seq, true
-			return &x, res, nil
-		}
-		if x.Seq > since && isQuestion(x) {
-			asked++
-		}
-	}
-	if asked >= QuestionCap {
-		return nil, AskResult{}, fault.New(fault.CapReached, "Epic %s already asked %d questions with nothing said to it since (cap %d); end your turn and wait for an answer", lead.SessionID, asked, QuestionCap).
-			With("reason", "question_cap_reached").With("cap", QuestionCap).With("used", asked)
-	}
-	if req.DryRun {
-		return nil, res, nil
-	}
-	hbSeq, err := e.latestHandBackSeq(lead.SessionID)
-	if err != nil {
-		return nil, AskResult{}, err
-	}
-	x, added, err := e.Store.AppendHubInbox(ctx, hub.Dir(), store.HubInboxEntry{
-		Epic: lead.SessionID, HubKey: hub, Kind: store.InboxAttention, Subject: attentionQuestion, Body: req.text(), Choices: req.Choices,
-		By: lead.Handle, HandBackSeq: hbSeq, DedupeKey: key,
-	}, e.Now())
-	if err != nil {
-		return nil, AskResult{}, fmt.Errorf("keep the question of %s in the Hub's inbox: %w", lead.Handle, err)
-	}
-	res.Seq, res.Added, res.Replayed = x.Seq, added, !added
-	return &x, res, nil
+	return k.row, res, nil
 }
 
 func isQuestion(x store.HubInboxEntry) bool {
