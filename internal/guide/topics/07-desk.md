@@ -1,6 +1,6 @@
 ---
 topic: desk
-summary: A Hub's desks: folders where one personal agent works at a time, who holds each, the Epics that belong to one, and messages to one
+summary: A Hub's desks: folders where one personal agent works at a time, who holds each, the Epics that belong to one, messages to one, and the Coordinator the user appoints for its project
 ---
 # Desks
 
@@ -21,6 +21,31 @@ One live agent holds a desk. Your start notice says which it is:
 - **Another agent holds it**: tell the user who, and mail what belongs to
   the desk to that agent. You get the desk at your next start after the
   holder left, never while it lives.
+
+## A project with a Coordinator
+
+The user can say that the project of a desk has a Coordinator. Then whoever
+holds the desk is it, and is called `coordinator` instead of `personal`. A
+project they said nothing of works as the rest of this page describes.
+
+```bash
+corex desk appoint <desk> --repo <dir> --asked "<the user's words>"
+corex desk dismiss <desk> --asked "<the user's words>"
+```
+
+Both are the user's to say: run one only on their words in this conversation,
+quoted in `--asked`. The first appointment names the project's repositories
+(`--repo`, once for each, or `--repo none`); without one it is refused with the
+repositories the desk's Epics worked in, for the user to choose from. A later
+one adds repositories, or changes what a Coordinator is opened on
+(`--harness`, `--model`, `--effort`). `desk list` shows `appointed` with since
+when, for which repositories, and in whose words.
+
+The agent at the desk is not restarted: it is the Coordinator from then on, and
+is told so at the user's next prompt to it; the same holds for the end. An agent
+opened beside it stands by (its tab says `standby`) and gets the desk at the
+user's next prompt to it once nobody holds it, not only at its next start.
+Ending an appointment closes no tab and no Epic.
 
 ## Epics of a desk
 

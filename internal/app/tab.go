@@ -89,6 +89,12 @@ func (e Env) followTabIn(ctx context.Context, s Session, window string, recs []a
 		want = core.PaneLabel(r.Handle, r.Role, r.Task)
 		if r.holds(r.Desk) {
 			want = core.DeskTabLabel(r.Desk, r.Handle, r.Role, r.Task)
+		} else if r.offDesk() {
+			if _, ok, err := e.appointed(r.Desk); err != nil {
+				return err
+			} else if ok {
+				want = core.DeskTabLabel(r.Desk, r.Handle, core.StandbyTab, r.Task)
+			}
 		}
 	}
 	t, _, err := e.Store.Tab(window)

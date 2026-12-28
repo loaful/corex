@@ -835,6 +835,16 @@ tab of a holder shows the desk before the handle. `corex desk list` lists the
 desks, their folders, who holds each, and their open Epics. An agent started
 before this version, or anywhere else, has no desk and works as it did.
 
+You can give the project of a desk a **Coordinator**: `corex desk appoint <desk>
+--repo <dir> --asked "<your words>"`, and `corex desk dismiss <desk> --asked …`
+ends it. Whoever holds the desk is the Coordinator, from that moment and with no
+restart; its pane says `coordinator` and its tab `<desk> · coord(<handle>)` from
+your next prompt to it. An agent opened beside it is a `standby`, which takes the
+desk at your next prompt to it once the Coordinator is gone. The first
+appointment names the project's repositories, or `--repo none`; `corex desk list`
+shows who is appointed, since when, and on what words. A project you appointed
+nobody for works as before.
+
 An Epic the holder opens belongs to the desk, not to the agent: its reports ring
 whoever holds the desk at that moment, and the next agent there is shown every
 open Epic of the desk with what waits on it. With nobody there a report shows

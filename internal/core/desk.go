@@ -48,8 +48,14 @@ const deskSeparator = " · "
 // keeps the whole word; a tab never is.
 const coordinatorTab = "coord"
 
-// DeskTabLabel is the label of the tab of d's holder h, of role: the desk
-// before the handle, so a row of tabs reads by what each is for.
+// StandbyTab is what the tab of an agent beside the holder of an appointed
+// project's desk calls it. It is no role: the agent is a personal one, which
+// takes the desk once nobody holds it.
+const StandbyTab = "standby"
+
+// DeskTabLabel is the label of the tab of an agent h at the desk d, of role or
+// StandbyTab: the desk before the handle, so a row of tabs reads by what each
+// is for.
 func DeskTabLabel(d Desk, h Handle, role, task string) string {
 	if role == CoordinatorRole {
 		role = coordinatorTab
@@ -132,13 +138,23 @@ func (h HeldDesk) notice(full, shown int) string {
 // what that means.
 const offDesk = "nothing of the desk rings you, and you open and take over no Epic. "
 
+// whenFree is when an agent of a desk gets it once nobody holds it: at its next
+// start, or, where the user appointed a Coordinator (appointed) and so wants
+// one there, already at the user's next prompt to it.
+func whenFree(appointed bool) string {
+	if appointed {
+		return "at the user's next prompt to you, or your next start,"
+	}
+	return "at your next start"
+}
+
 // EmptyDeskNotice is what an agent of d that does not hold it is told at a
 // start while nobody does: its session is not of d's Hub, or it is (here) and
 // the holder left since the agent was adopted.
-func EmptyDeskNotice(d Desk, here bool) string {
+func EmptyDeskNotice(d Desk, here, appointed bool) string {
 	if here {
 		return fmt.Sprintf("Desk: nobody holds the desk `%s` of the Hub %s now, and neither do you: its holder left as you started. Until you hold it "+offDesk+
-			"You get it at your next start. Tell the user so.", d.Name, d.Hub)
+			"You get it %s. Tell the user so.", d.Name, d.Hub, strings.TrimSuffix(whenFree(appointed), ","))
 	}
 	return fmt.Sprintf("Desk: your desk is `%s` of the Hub %s, and this Rex session is not of that Hub, so you do not hold it: "+offDesk+
 		"You get it at your next start in a session of that Hub, once nobody holds it.", d.Name, d.Hub)
@@ -146,8 +162,8 @@ func EmptyDeskNotice(d Desk, here bool) string {
 
 // BystanderNotice is what an agent of d is told at a start while holder holds
 // it.
-func BystanderNotice(d Desk, holder Handle) string {
+func BystanderNotice(d Desk, holder Handle, appointed bool) string {
 	return fmt.Sprintf("Desk: %s holds the desk `%s` of the Hub %s, so you do not: "+offDesk+"Tell the user so. "+
 		"What belongs to the desk goes to %s: `corex mail send --to %s --subject \"…\" --body \"…\"`. "+
-		"You get the desk at your next start after %s left.", holder, d.Name, d.Hub, holder, holder, holder)
+		"You get the desk %s after %s left.", holder, d.Name, d.Hub, holder, holder, whenFree(appointed), holder)
 }

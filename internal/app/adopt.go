@@ -593,6 +593,7 @@ func (e Env) commitAdoption(ctx context.Context, p adoptionProbe, kind core.Kind
 		}
 		lease.HoldsDesk = holds
 	}
+	id.Role = e.standingRole(id.Role, id.Desk, lease.HoldsDesk)
 	// Register the local agent process in the per-UID fence before committing
 	// the identity/lease so a fence write failure leaves no half-committed
 	// lease behind and can be retried cleanly. If the subsequent store commit

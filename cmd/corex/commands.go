@@ -7,6 +7,7 @@ import (
 
 	"github.com/loaful/corex/internal/app"
 	"github.com/loaful/corex/internal/cli"
+	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/fault"
 	"github.com/loaful/corex/internal/trust"
 )
@@ -17,6 +18,7 @@ import (
 
 var (
 	harnesses     = []string{"claude", "codex", "agy", "pi"}
+	efforts       = core.Efforts
 	mailKinds     = []string{"brainstorm", "review_request", "review_response", "question", "answer", "decision", "status", "todo"}
 	priorities    = []string{"urgent", "normal", "low"}
 	notifyIntents = []string{"wake", "passive"}
@@ -753,10 +755,37 @@ func commands() []*cli.Command {
 			Flags: []cli.Flag{f("hub", cli.KindDir, "the Hub directory (default: a personal agent's own Hub, else the default Hub)"),
 				f("desk", cli.KindSingleLine, "only this desk")},
 			Tier: cli.TierRead, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardOperator, List: true, FieldModel: cli.List[app.DeskView]{},
-			Result:     "a list of {name, folder, holder, page, missing, epics: [{session_id, name, lifecycle_state, waits: [{seq, at, kind, subject, amend_id}]}], messages: [{seq, at, by, from_desk, subject}]}; holder is the live agent that holds the desk, null for nobody, page the folder's CLAUDE.md, which corex does not read, epics the desk's open Epics, each with the inbox entries nothing has answered, messages those sent to the desk that nothing has answered (hub reply <seq>), and missing true for a desk whose folder is gone while Epics still belong to it or messages wait there",
+			Result:     "a list of {name, folder, holder, page, missing, appointed: {since, by, asked, repos, harness, model, effort}, epics: [{session_id, name, lifecycle_state, waits: [{seq, at, kind, subject, amend_id}]}], messages: [{seq, at, by, from_desk, subject}]}; holder is the live agent that holds the desk, null for nobody, page the folder's CLAUDE.md, which corex does not read, epics the desk's open Epics, each with the inbox entries nothing has answered, messages those sent to the desk that nothing has answered (hub reply <seq>), missing true for a desk whose folder is gone while Epics still belong to it or messages wait there, and appointed the user's word that the project has a Coordinator, absent for one that has none",
 			Guardrails: []string{"pure read: a holder that is gone counts as nobody, and its record is left to the next adoption or `agent collect`"},
 			Examples:   []string{"corex desk list", "corex desk list --hub ~/me --text"},
 			Run:        deskList,
+		},
+		{
+			Path: path("desk", "appoint"), Summary: "(the user, or a personal agent on their words) give the project of a desk a Coordinator: whoever holds the desk is it, now and later",
+			Args: []cli.Arg{a("desk", cli.KindSingleLine, true, "the desk: a folder directly under the Hub's projects directory, by name")},
+			Flags: []cli.Flag{rep(f("repo", cli.KindPath, "a directory in a repository of the project, once for each: needed the first time, adds later; `none` says that the project has none (./none names a folder of that name)")),
+				enum("harness", harnesses, "the CLI a Coordinator is opened on (default: [role.coordinator] in routing.toml)"),
+				f("model", cli.KindSingleLine, "its model"),
+				enum("effort", efforts, "its reasoning effort"),
+				f("asked", cli.KindBody, "the user's own words asking for it: the named confirmation"),
+				f("hub", cli.KindDir, "the Hub directory (default: a personal agent's own Hub, else the default Hub)")},
+			Tier: cli.TierUndoable, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardOperator,
+			Result: "{hub, desk {name, folder, holder}, appointed {since, by, asked, repos, harness, model, effort}, changed}; changed is false when the record says all of it already",
+			Guardrails: []string{"without --asked: exit 2 confirmation_required", "the first time without --repo: exit 2, with the repositories the desk's Epics worked in in details.repos",
+				"the agent that holds the desk is not restarted: it is the Coordinator from now on, and is told so at the user's next prompt to it"},
+			Examples: []string{`corex desk appoint site --repo ~/projects/site --asked "give site a coordinator"`, `corex desk appoint notes --repo none --asked "one for notes too" --dry-run`},
+			Run:      deskAppoint,
+		},
+		{
+			Path: path("desk", "dismiss"), Summary: "(the user, or a personal agent on their words) end it: the project has no Coordinator any more",
+			Args: []cli.Arg{a("desk", cli.KindSingleLine, true, "the desk, by name")},
+			Flags: []cli.Flag{f("asked", cli.KindBody, "the user's own words asking for it: the named confirmation"),
+				f("hub", cli.KindDir, "the Hub directory (default: a personal agent's own Hub, else the default Hub)")},
+			Tier: cli.TierUndoable, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardOperator,
+			Result:     "{hub, desk {name, folder, holder}, changed, epics: [{session_id, name, lifecycle_state, waits}]}; changed is false for a project that has none; epics are the open ones, which stay the desk's",
+			Guardrails: []string{"without --asked: exit 2 confirmation_required", "it closes no tab and no Epic: the agent there is a personal agent from now on"},
+			Examples:   []string{`corex desk dismiss site --asked "site needs no coordinator any more"`, `corex desk dismiss site --asked "end it" --dry-run`},
+			Run:        deskDismiss,
 		},
 		{
 			Path: path("desk", "send"), Summary: "(the Operator) write to a desk of the Hub: kept in the Hub's inbox, it rings the desk's holder, or shows on the desktop once and waits for the next one",

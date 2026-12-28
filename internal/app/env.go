@@ -266,11 +266,16 @@ type HookInput struct {
 	TurnID         string          `json:"turn_id"`
 	PromptID       string          `json:"prompt_id"`
 	StopHookActive bool            `json:"stop_hook_active"`
+	// Prompt is what started the turn, on a prompt's hook: the user's words, or
+	// a doorbell (userPrompt). "" when the harness does not say.
+	Prompt string `json:"prompt"`
 
 	ConversationID string `json:"conversationId"`
 	// InvocationNum is Antigravity's per-turn model call counter (restarts at 0
 	// at each turn's first PreInvocation). Pointer distinguishes omitted from 0.
 	InvocationNum *int `json:"invocationNum"`
+	// LastUserInput is Antigravity's Prompt (normalize).
+	LastUserInput string `json:"lastUserInput"`
 	// Job is set when the hook's session is a Claude Code background job
 	// (jobLocation): its process is not its pane's foreground.
 	Job                  bool   `json:"-"`

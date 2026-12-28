@@ -2646,6 +2646,38 @@ says the desk is free. A holder's start notice, at every start, names the desk a
 page (`CLAUDE.md`), which corex does not read. The tab of a holder shows the
 desk before the pane label (Tab labels).
 
+**A Coordinator.** The user can say that the project of a desk has one
+(`desk appoint`), and say that it has none any more (`desk dismiss`); from
+their terminal, or through a personal agent of the Hub, always with their words
+(`--asked`). The word is one record per desk
+(`extensions/corex/desks/<hub>/<desk>/appointment.json`, `store.Appointment`):
+when it began, who ran the command, the words, the project's repositories, what
+a Coordinator is opened on, and the last inbox entry kept before it. It stands
+until `ended` is set, and is written under the Epic lifecycle lock. A desk with
+no standing record works as this section describes elsewhere; a record that
+cannot be read is an error, never taken for none.
+
+A repository is named by any directory in it and known by the Git directory all
+its worktrees share (`repositoryOf`), so a linked worktree is the same one; a
+directory in none is known by itself. The first appointment must name one or say
+`--repo none`: without, it is refused with the repositories the desk's Epics
+worked in, open or closed.
+
+That an agent coordinates is read from the record and from who holds the desk.
+What it is called follows (`standingRole`): `coordinator` while it holds an
+appointed desk, `personal` otherwise. The name is settled at each adoption, and
+at the turn the user starts with the agent (`turnSettles`), which adopts it again
+when its name or its desk is out of date, so appointing or ending restarts
+nobody. A doorbell is a prompt too: the harness says what the prompt was
+(`prompt`; Antigravity's `lastUserInput`), and one that reads as a doorbell
+(`core.IsDoorbell`) settles nothing, since what rings must not make an agent of
+another conversation the project's. Pi's mail comes in process and is no prompt.
+
+At an appointed desk an agent beside the holder stands by: its tab reads
+`alpha · standby(claude-04)`, its role stays `personal`, and it takes the desk at
+the user's next prompt to it once nobody holds it, where at any other desk it
+waits for its next adoption.
+
 **An Epic of a desk.** Who owns an Epic is one fact with two kinds of value
 (`epicOwner`): a personal agent, as before desks, or a desk. The lifecycle
 holds it in `desk` or `personal_handle`, never both, and the link of an Epic no
@@ -2719,7 +2751,8 @@ agent's, and the ring's own fields say whose, with the user's words quoted apart
 
 `desk list` lists the desks of a Hub with their folders, holders, open Epics,
 and unanswered messages; `--desk` picks one. A desk whose folder is gone stays
-listed (`missing`) while an open Epic is still its or a message waits there. It judges a holder as the commit
+listed (`missing`) while an open Epic is still its, a message waits there, or an
+appointment names it; `appointed` shows a standing one. It judges a holder as the commit
 does and releases nothing. corex opens no agent at a desk, by itself or on
 request.
 

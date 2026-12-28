@@ -182,6 +182,10 @@ func Doorbell(count int, senders []Sender, cmd string) (string, error) {
 	return s, nil
 }
 
+// IsDoorbell reports whether prompt is a doorbell typed into an agent's box and
+// not the user's words: every form of MailSentence begins alike.
+func IsDoorbell(prompt string) bool { return strings.HasPrefix(strings.TrimSpace(prompt), "AMQ: ") }
+
 // senderTokens is senders' distinct non-empty tokens in rendering order:
 // by class, then by token.
 func senderTokens(senders []Sender) []string {

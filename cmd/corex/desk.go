@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/loaful/corex/internal/app"
@@ -27,6 +28,93 @@ func deskList(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		return cli.Result{}, err
 	}
 	return cli.Result{Data: page, Human: desksText(page.Items)}, nil
+}
+
+// deskAppoint gives a project a Coordinator, on the user's words
+// (app.AppointDesk).
+func deskAppoint(c *cli.Ctx, in cli.Input) (cli.Result, error) {
+	asked, err := readText(in.Str("asked"), c.Stdin)
+	if err != nil {
+		return cli.Result{}, err
+	}
+	env, op, err := operator(c)
+	if err != nil {
+		return cli.Result{}, err
+	}
+	env = onServer(env, c, op.Loc.Server)
+	ctx, cancel := within(c, 30*time.Second)
+	defer cancel()
+	res, err := env.AppointDesk(ctx, op, app.AppointRequest{Hub: in.Str("hub"), Desk: in.Arg("desk"), Repos: in.All("repo"),
+		Harness: in.Str("harness"), Model: in.Str("model"), Effort: in.Str("effort"), Asked: asked, DryRun: in.DryRun()})
+	if err != nil {
+		return cli.Result{}, err
+	}
+	return cli.Result{Data: res, Human: appointedText(res)}, nil
+}
+
+// deskDismiss ends it (app.DismissDesk).
+func deskDismiss(c *cli.Ctx, in cli.Input) (cli.Result, error) {
+	asked, err := readText(in.Str("asked"), c.Stdin)
+	if err != nil {
+		return cli.Result{}, err
+	}
+	env, op, err := operator(c)
+	if err != nil {
+		return cli.Result{}, err
+	}
+	env = onServer(env, c, op.Loc.Server)
+	ctx, cancel := within(c, 30*time.Second)
+	defer cancel()
+	res, err := env.DismissDesk(ctx, op, app.DismissRequest{Hub: in.Str("hub"), Desk: in.Arg("desk"), Asked: asked, DryRun: in.DryRun()})
+	if err != nil {
+		return cli.Result{}, err
+	}
+	return cli.Result{Data: res, Human: dismissedText(res)}, nil
+}
+
+// appointmentText is a standing appointment in one line.
+func appointmentText(a app.AppointmentView) string {
+	repos := "no repository"
+	if len(a.Repos) > 0 {
+		repos = strings.Join(a.Repos, ", ")
+	}
+	on := ""
+	if a.Harness != "" {
+		on = "; opened on " + strings.TrimSpace(strings.Join([]string{string(a.Harness), a.Model, a.Effort}, " "))
+	}
+	return "Coordinator appointed " + when(a.Since) + " by " + string(a.By) + "; " + repos + on
+}
+
+func appointedText(r app.AppointResult) func(io.Writer) error {
+	return func(w io.Writer) error {
+		dry := ""
+		if r.DryRun {
+			dry = "dry run: "
+		}
+		who := "nobody is there"
+		if r.Desk.Holder != nil {
+			who = string(*r.Desk.Holder) + " is it"
+		}
+		_, err := fmt.Fprintf(w, "%s%s: %s; %s\n", dry, cell(r.Desk.Name, 80), whole(appointmentText(*r.Appointed)), cell(who, 60))
+		return err
+	}
+}
+
+func dismissedText(r app.DismissResult) func(io.Writer) error {
+	return func(w io.Writer) error {
+		switch {
+		case !r.Changed:
+			_, err := fmt.Fprintf(w, "%s has no Coordinator\n", cell(r.Desk.Name, 80))
+			return err
+		case r.DryRun:
+			fmt.Fprint(w, "dry run: ")
+		}
+		fmt.Fprintf(w, "%s has no Coordinator any more; its open Epics stay the desk's (%d)\n", cell(r.Desk.Name, 80), len(r.Epics))
+		for _, x := range r.Epics {
+			fmt.Fprintf(w, "  %s  %s  %s\n", cell(x.SessionID, 64), cell(x.Name, 80), cell(x.LifecycleState, 20))
+		}
+		return nil
+	}
 }
 
 // deskSend writes to a desk (app.SendToDesk).
@@ -85,6 +173,9 @@ func desksText(desks []app.DeskView) func(io.Writer) error {
 				gone = " (the folder is gone)"
 			}
 			fmt.Fprintf(w, "%s  held by %s  %s%s\n", cell(d.Name, 80), cell(holder, 40), whole(d.Folder), gone)
+			if d.Appointed != nil {
+				fmt.Fprintf(w, "  %s\n", whole(appointmentText(*d.Appointed)))
+			}
 			for _, x := range d.Epics {
 				fmt.Fprintf(w, "  %s  %s  %s\n", cell(x.SessionID, 64), cell(x.Name, 80), cell(x.LifecycleState, 20))
 				for _, wait := range x.Waits {
