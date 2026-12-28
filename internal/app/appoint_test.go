@@ -124,6 +124,27 @@ func TestAStandbyTakesTheDeskAtItsOwnTurn(t *testing.T) {
 	}
 }
 
+// The prompt a revive types to the process it started is no word of the user's:
+// it takes no desk, and the user's own next one does.
+func TestARevivesOwnPromptTakesNoDesk(t *testing.T) {
+	w := newDeskEpics(t)
+	w.appoint(t, AppointRequest{Repos: []string{NoRepository}})
+	openAt(t, w.e, w.term, "block:a", "s1", deskFolder(w.hub, "alpha"))
+	two, _ := openAt(t, w.e, w.term, "block:b", "s2", deskFolder(w.hub, "alpha"))
+	leaveDesk(t, w.e, "block:a")
+	in := HookInput{SessionID: "s2", AgentPID: two.pid(), Prompt: "carry on", Revived: true}
+	for _, step := range []struct {
+		what  string
+		role  string
+		holds bool
+	}{{"at the revive's prompt", core.PersonalRole, false}, {"at the user's next", core.CoordinatorRole, true}} {
+		if _, err := asAgent(w.e, two.pid()).Hook(t.Context(), EventPrompt, core.Pi, Location{Block: "block:b"}, in); err != nil {
+			t.Fatal(err)
+		}
+		w.is(t, step.what, "block:b", step.role, step.holds)
+	}
+}
+
 // With nobody appointed an agent beside the holder gets the desk at its next
 // start and no sooner, and its tab names no desk.
 func TestWithNobodyAppointedATurnTakesNoDesk(t *testing.T) {
@@ -266,10 +287,12 @@ func TestWhoMayAppoint(t *testing.T) {
 	}
 }
 
-// A record that cannot be read is no word that the project has no Coordinator.
+// A record that cannot be read is no word that the project has no Coordinator:
+// it is an error, and the Coordinator keeps its name.
 func TestAnUnreadableAppointmentIsNotNone(t *testing.T) {
 	w := newDeskEpics(t)
 	w.appoint(t, AppointRequest{Repos: []string{NoRepository}})
+	openAt(t, w.e, w.term, "block:a", "s1", deskFolder(w.hub, "alpha"))
 	files, err := filepath.Glob(filepath.Join(w.e.Paths.Extensions(), "desks", "*", "*", "appointment.json"))
 	if err != nil || len(files) != 1 {
 		t.Fatalf("the record: %v %v", files, err)
@@ -280,6 +303,8 @@ func TestAnUnreadableAppointmentIsNotNone(t *testing.T) {
 	if _, ok, err := w.e.appointed(w.desk("alpha")); ok || err == nil {
 		t.Errorf("a broken record reads as %v, %v", ok, err)
 	}
+	w.prompt(t, "block:a", "s1", core.Pi, "hello")
+	w.is(t, "at a turn while the record is broken", "block:a", core.CoordinatorRole, true)
 	if err := w.e.Store.PutAppointment(store.Appointment{Desk: w.desk("alpha")}); err == nil {
 		t.Error("an appointment with no word of the user was recorded")
 	}

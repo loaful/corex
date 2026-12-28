@@ -35,8 +35,8 @@ func (e Env) appointmentsOf(hub string) ([]store.Appointment, error) {
 }
 
 // standingRole is what an agent of role is called while its desk is d and it
-// holds the desk or not. It is a name: one that cannot be settled is reported
-// and stays the plain one.
+// holds the desk or not. While the record cannot be read, which is reported,
+// the agent keeps the name it has: not knowing is no word that it ended.
 func (e Env) standingRole(role string, d core.Desk, holds bool) string {
 	if !core.IsPersonal(role) || !holds {
 		return core.StandingRole(role, false)
@@ -44,6 +44,7 @@ func (e Env) standingRole(role string, d core.Desk, holds bool) string {
 	_, ok, err := e.appointed(d)
 	if err != nil {
 		fmt.Fprintf(Diagnostics, "the appointment of the desk %s: %v\n", d.Name, err)
+		return role
 	}
 	return core.StandingRole(role, ok)
 }

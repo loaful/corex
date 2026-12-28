@@ -317,7 +317,8 @@ func (e Env) announce(ctx context.Context, kind core.Kind, loc Location, in Hook
 	// started, is no word from the user: it ends no stop. An idle look at the
 	// mailbox (EventMail) opens no turn, and Pi starts one with what it says.
 	opensTurn := hook == EventPrompt || hook == EventPreInvocation && event == core.PromptSubmitted
-	if !ok || !rec.Adopted() || f != own || opensTurn && e.turnSettles(ctx, kind, rec, in) {
+	revives := func(rec agent) bool { return in.Revived && opensTurn && e.firstTurn(rec) }
+	if !ok || !rec.Adopted() || f != own || opensTurn && !revives(rec) && e.turnSettles(ctx, kind, rec, in) {
 		// The record's mailbox is this agent's own once the hook is proven to
 		// run in the record's process: otherwise a failed adoption leaves it
 		// nothing to read, whatever session it names.
@@ -366,7 +367,7 @@ func (e Env) announce(ctx context.Context, kind core.Kind, loc Location, in Hook
 			fmt.Fprintf(Diagnostics, "finish adopting %s: %v\n", rec.Handle, err)
 		}
 	}
-	reviveTurn := in.Revived && opensTurn && e.firstTurn(rec)
+	reviveTurn := revives(rec)
 	switch hook {
 	case EventPrompt:
 		if pending := e.recordTurn(ctx, rec, core.TurnWorking, in, true); len(pending) > 0 {
