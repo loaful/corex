@@ -1,12 +1,14 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -46,8 +48,15 @@ type wait struct {
 	asks  string // what the dialog asks for (core.DialogAsks)
 }
 
-// onScreen starts the name of a dialog that only the screen shows.
-const onScreen = "screen:"
+const (
+	// onScreen starts the name of a dialog known by what the screen shows: a
+	// trust dialog, which its harness may report late or not at all, and one
+	// that is not reported.
+	onScreen = "screen:"
+	// starting starts HealthMark.BlockedBy of an agent that is not adopted
+	// yet; its process id follows.
+	starting = "starting "
+)
 
 func waitOf(act core.AgentActivity) wait {
 	a, ok := act.(core.AwaitingUser)
@@ -57,12 +66,14 @@ func waitOf(act core.AgentActivity) wait {
 	case !a.Dialog():
 		return wait{what: a.What}
 	}
-	w := wait{what: a.What, dialog: onScreen + a.Kind + a.Trust, asks: core.DialogAsks(a.Trust, "")}
+	w := wait{what: a.What, dialog: onScreen + cmp.Or(a.Trust, a.Kind), asks: core.DialogAsks(a.Trust, "")}
 	if a.Cause == core.AwaitStatus {
-		// The message may hold a command, which has no place in a state file.
-		sum := sha256.Sum256([]byte(a.Kind + "\x00" + a.Msg))
-		w.dialog = "status:" + hex.EncodeToString(sum[:8])
 		w.since, w.asks = a.ReportedAt, core.DialogAsks(a.Trust, a.Msg)
+		if a.Trust == "" {
+			// The message may hold a command, which has no place in a state file.
+			sum := sha256.Sum256([]byte(a.Kind + "\x00" + a.Msg))
+			w.dialog = "status:" + hex.EncodeToString(sum[:8])
+		}
 	}
 	return w
 }
@@ -87,8 +98,13 @@ func (e Env) blocked(ctx context.Context, orch agent, s Session, term Terminal, 
 }
 
 // episode is mark after a look saw by, an agent run, wait on w: the episode
-// goes on, ends, or begins. Mail coming or going does not end one.
+// goes on, ends, or begins. Mail coming or going does not end one, and neither
+// does the adoption of an agent that still waits at the dialog it started at.
 func episode(mark store.HealthMark, by string, w wait, now time.Time) store.HealthMark {
+	if w.dialog != "" && mark.BlockedOn == w.dialog && strings.HasPrefix(mark.BlockedBy, starting) && !strings.HasPrefix(by, starting) &&
+		(w.since.IsZero() || !w.since.After(mark.BlockedSince)) {
+		mark.BlockedBy = by
+	}
 	if w.what == "" || mark.BlockedBy != by || mark.BlockedOn != w.dialog {
 		mark.BlockedSince, mark.BlockedTold, mark.BlockedBy, mark.BlockedOn = time.Time{}, false, "", ""
 	}
@@ -208,8 +224,8 @@ func (e Env) tellDialog(ctx context.Context, who asker, w wait, stands time.Dura
 
 // dialogOver ends the episode of the dialog in block: its program, which had
 // reported it, reported at the time at that it no longer waits. The next dialog
-// there is another one, even when it asks for the same. One that only the screen
-// shows ends when a look finds it gone: its program reports nothing of it.
+// there is another one, even when it asks for the same. One known by the screen
+// ends when a look finds it gone: its program may report nothing of it.
 func (e Env) dialogOver(ctx context.Context, block string, at time.Time) error {
 	return e.updateMark(ctx, block, func(mark store.HealthMark) store.HealthMark {
 		if mark.BlockedOn == "" || strings.HasPrefix(mark.BlockedOn, onScreen) || !at.After(mark.BlockedSince) {
@@ -298,19 +314,37 @@ func (e Env) lookForDialog(ctx context.Context, key core.SessionKey, block strin
 	return e.tellDialogOf(ctx, lead, rec, w, snap.VT)
 }
 
-// startsAtDialog tells the user of the dialog that an agent just started in at
-// waits at before it was adopted, so before any watcher knows it.
+// startsAtDialog tells the user of the dialog w that an agent just started in
+// at waits at before it was adopted, so before any watcher knows it. The wait
+// for its start ends with this, so it stays until the dialog stood long enough,
+// also when ctx ends: nobody else would look again.
 func (e Env) startsAtDialog(ctx context.Context, at Location, kind core.Kind, w wait) {
-	who := asker{pane: at, by: "starting", name: "A new agent"}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), e.dialogStands()+watchBudget)
+	defer cancel()
+	who := asker{pane: at, by: starting, name: "A new agent"}
 	if kind != "" {
 		who.name = "A new " + string(kind)
+	}
+	if p, ok, err := e.Rex.Foreground(ctx, at.Block); err == nil && ok {
+		who.by += strconv.Itoa(p.PID)
 	}
 	if b, err := e.Rex.InspectBlock(ctx, at.Block); err == nil {
 		who.session = b.SessionID
 	}
-	// The wait for its start ends with this look, so nobody looks again.
-	if _, _, err := e.tellDialog(ctx, who, w, 0); err != nil {
-		fmt.Fprintf(Diagnostics, "%v\n", err)
+	since, _, err := e.tellDialog(ctx, who, w, e.dialogStands())
+	if left := e.dialogStands() - e.Now().Sub(since); err == nil && left > 0 {
+		_ = sleep(ctx, left)
+		var o core.StartupObservation
+		if o, err = e.observeStartup(ctx, at, kind); err == nil && o.Handle == "" {
+			if w = waitOf(o.Activity); w.dialog != "" {
+				_, _, err = e.tellDialog(ctx, who, w, e.dialogStands())
+			} else {
+				err = e.updateMark(ctx, at.Block, func(mark store.HealthMark) store.HealthMark { return episode(mark, who.by, wait{}, e.Now()) })
+			}
+		}
+	}
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "the dialog that %s starts at: %v\n", at.Block, err)
 	}
 }
 

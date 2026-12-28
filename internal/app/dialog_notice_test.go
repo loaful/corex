@@ -310,6 +310,120 @@ func TestAStatusDoesNotEndADialogOnlyTheScreenShows(t *testing.T) {
 	}
 }
 
+// A trust dialog that its harness reports only after the screen showed it, or
+// no longer, is still the one that was told.
+func TestATrustDialogIsOneWhicheverShowsIt(t *testing.T) {
+	e, term, orch, s, now, desktop := healthWorld(t)
+	term.screens = map[string]string{"block:g": "\nDo you trust the files in this folder?\n❯ 1. Yes\n  2. No\nEsc to cancel\n"}
+	for _, state := range []string{"idle", "blocked", "idle"} {
+		st := rex.Status{State: state, UpdatedAt: *now}
+		if state == "blocked" {
+			st = asksFor("trust this folder", *now)
+		} else if err := e.dialogOver(context.Background(), "block:g", *now); err != nil {
+			t.Fatal(err)
+		}
+		term.states = map[string]rex.Status{"block:g": st}
+		for range 2 {
+			e.watchdog(context.Background(), orch, s)
+			*now = now.Add(core.DialogStands)
+		}
+	}
+	if len(*desktop) != 1 {
+		t.Fatalf("desktop %v, want one", *desktop)
+	}
+}
+
+// startingAt is a pane whose agent, not adopted yet, stands at a permission
+// dialog, and what the desktop was told of it.
+func startingAt(t *testing.T, stands time.Duration) (Env, *fakeTerm, func() int) {
+	t.Helper()
+	term := &fakeTerm{fgPID: 7}
+	e := fixture(t, term)
+	e.Now = time.Now
+	e.timings.awaitEvery, e.timings.dialogStands = time.Millisecond, stands
+	var mu sync.Mutex
+	shown := 0
+	e.Notify = func(Location, string, string) error {
+		mu.Lock()
+		defer mu.Unlock()
+		shown++
+		return nil
+	}
+	term.states = map[string]rex.Status{block: asksFor("approve Bash: ls", time.Now())}
+	term.screens = map[string]string{block: "\nDo you want to proceed?\n"}
+	return e, term, func() int { mu.Lock(); defer mu.Unlock(); return shown }
+}
+
+// A dialog of an agent that starts is told only once it stood long enough too,
+// also when the wait for the start ends meanwhile.
+func TestAStartingAgentsDialogMustStand(t *testing.T) {
+	for name, c := range map[string]struct {
+		goes, waitEnds bool
+		want           int
+	}{"it goes": {true, false, 0}, "it stays": {false, false, 1}, "it stays past the wait": {false, true, 1}} {
+		t.Run(name, func(t *testing.T) {
+			e, term, shown := startingAt(t, 400*time.Millisecond)
+			if err := unplant(e.Store, "codex"); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			time.AfterFunc(150*time.Millisecond, func() {
+				if c.waitEnds {
+					cancel()
+				}
+				if c.goes {
+					term.mu.Lock()
+					defer term.mu.Unlock()
+					term.states = map[string]rex.Status{block: {State: "working", UpdatedAt: time.Now()}}
+					term.screens = nil
+				}
+			})
+			if s, err := e.AwaitStartup(ctx, block, core.Codex); err != nil || s.Status != core.StartupBlocked {
+				t.Fatalf("startup %+v %v", s, err)
+			}
+			if shown() != c.want {
+				t.Fatalf("%d notices, want %d", shown(), c.want)
+			}
+		})
+	}
+}
+
+// An agent that is adopted while the dialog it started at still stands was told
+// of already; the next agent in the pane was not.
+func TestAnAdoptedAgentKeepsTheDialogItStartedAt(t *testing.T) {
+	e, term, shown := startingAt(t, time.Millisecond)
+	rec := recordNamed(t, e, "codex")
+	seen := seedOf(rec)
+	if err := unplant(e.Store, "codex"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.AwaitStartup(context.Background(), block, core.Codex); err != nil || shown() != 1 {
+		t.Fatalf("%v, %d notices, want one", err, shown())
+	}
+	rec = plant(t, e, seen)
+	look := func() {
+		t.Helper()
+		if err := e.blocked(context.Background(), rec, Session{}, e.Rex, rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	look()
+	look()
+	if shown() != 1 {
+		t.Fatalf("%d notices after its adoption, want the one", shown())
+	}
+	term.states = map[string]rex.Status{block: asksFor("approve Bash: ls", time.Now())}
+	time.Sleep(5 * time.Millisecond)
+	if err := unplant(e.Store, "codex"); err != nil {
+		t.Fatal(err)
+	}
+	term.fgPID = 8
+	if _, err := e.AwaitStartup(context.Background(), block, core.Codex); err != nil || shown() != 2 {
+		t.Fatalf("%v, %d notices, want the next agent's too", err, shown())
+	}
+}
+
 // A look that read a dialog before it went, and tells after, tells nothing.
 func TestADialogReadBeforeItWentIsNotTold(t *testing.T) {
 	e, term, orch, s, now, desktop := healthWorld(t)
@@ -403,7 +517,8 @@ func TestAnAgentThatStartsAtADialogIsToldOnce(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			term := &fakeTerm{fgPID: 7}
 			e := fixture(t, term)
-			e.timings.awaitEvery = time.Millisecond
+			e.timings.awaitEvery, e.timings.dialogStands = time.Millisecond, time.Millisecond
+			e.Now = time.Now
 			var shown []string
 			e.Notify = func(pane Location, _, text string) error {
 				shown = append(shown, pane.Block+": "+text)

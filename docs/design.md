@@ -1423,7 +1423,8 @@ outlives its look.
    5 s. The follower is a `rex do` that writes an empty line every 5 s, so it
    ends by itself after a watcher that was killed. An agent that stops at a
    dialog before it is adopted is known to no watcher; whoever waits for its
-   start (`AwaitStartup`) tells the desktop.
+   start (`AwaitStartup`) tells the desktop, after the same 2 s, and the
+   agent keeps that episode once it is adopted.
 
    An episode 30 s old marks the agent's attention `waiting_on_the_human`,
    which the watcher keeps once in the Epic's Hub inbox (an `attention` entry)
