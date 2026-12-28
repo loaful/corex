@@ -2826,7 +2826,7 @@ next one reads the same records.
 
 What opens one is an entry that wants an answer: a message that is no answer and
 was not sent with `--no-open`, a hand-back, or an attention entry or question of
-an Epic that is still open (`callsFor`). It must have been kept after the
+an Epic that is still open, but no answer of its lead (`callsFor`). It must have been kept after the
 appointment and be unheard (`heard`). An appointment asks for one itself (`want`),
 and so does `--replace` though somebody is there. The last opening is one record
 beside the appointment (`opening.json`, `store.DeskOpening`):
