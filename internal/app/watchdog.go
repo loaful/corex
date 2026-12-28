@@ -605,7 +605,7 @@ func (e Env) report(ctx context.Context, orch agent, s Session, rec agent, ep *c
 	subject, body := core.WatchdogReport(peerOf(rec), *ep, code, detail, cause, lines, e.Now())
 	to, ok := e.findingRecipient(s, rec, orch)
 	if !ok {
-		e.desktop(ctx, "corex", string(rec.Handle)+": "+code+", and no agent of another model family is in the session. "+cause.Sentence())
+		e.desktop(ctx, rec.pane(), "corex", string(rec.Handle)+": "+code+", and no agent of another model family is in the session. "+cause.Sentence())
 		e.wdLogCause(orch, rec, "report-desktop", ep.ID, cause, code+": no other family in the session")
 		ep.Reported[code] = e.Now()
 		return e.Store.PutEpisode(*ep)
@@ -809,7 +809,7 @@ func (e Env) watchStuckDelivery(ctx context.Context, orch agent, rec agent, root
 	}
 	cause := core.CauseOf(history, since)
 	detail := fmt.Sprintf("unread=%d, %s %s since %s", left, lastProgress(history), cause.Codes(), core.Ago(e.Now().Sub(since)))
-	e.desktop(ctx, "corex", fmt.Sprintf("%s (%s): mail stuck (%s). %s", rec.Handle, roleLabel(rec.Role), detail, cause.Sentence()))
+	e.desktop(ctx, rec.pane(), "corex", fmt.Sprintf("%s (%s): mail stuck (%s). %s", rec.Handle, roleLabel(rec.Role), detail, cause.Sentence()))
 	e.wdLogCause(orch, rec, "report-desktop", epID, cause, reportCode+": "+detail)
 	return nil
 }

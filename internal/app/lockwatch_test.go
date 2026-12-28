@@ -151,6 +151,10 @@ func (m watchedTerm) CloseBlock(ctx context.Context, block string) error {
 	m.w.note("rex CloseBlock")
 	return m.t.CloseBlock(ctx, block)
 }
+func (m watchedTerm) Notify(ctx context.Context, block, title, text string) error {
+	m.w.note("rex Notify")
+	return m.t.Notify(ctx, block, title, text)
+}
 func (m watchedTerm) KillSession(ctx context.Context, session string) error {
 	m.w.note("rex KillSession")
 	return m.t.KillSession(ctx, session)

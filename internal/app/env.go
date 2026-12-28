@@ -54,6 +54,9 @@ type Terminal interface {
 	NewTab(ctx context.Context, session, label string) (window, block string, err error)
 	MoveBlock(ctx context.Context, session, block, anchor string) error
 	CloseBlock(ctx context.Context, block string) error
+	// Notify shows a desktop notice whose click leads to block's pane; its
+	// error, a rex.ErrNoNotice, says that nothing was shown (notifyFrom).
+	Notify(ctx context.Context, block, title, text string) error
 	// KillSession ends a session and its processes (an Epic's close,
 	// internal/app/close.go).
 	KillSession(ctx context.Context, session string) error
@@ -100,13 +103,13 @@ type Env struct {
 	SelfBin string // SelfPath(): absolute, stable across Homebrew upgrades
 	Now     func() time.Time
 	// TranscriptHome is the home directory the harnesses write their
-	// transcripts under; Notify reaches the user's desktop (nil: macOS
-	// notification center).
+	// transcripts under; Notify reaches the user's desktop in place of
+	// notify, which says what pane is (nil: Rex, else the system's notifier).
 	TranscriptHome string
 	// ConfigDir is the adapter's config directory (core.ConfigDir), where
 	// the folder-trust book lives; "" records no trust.
 	ConfigDir string
-	Notify    func(title, text string) error
+	Notify    func(pane Location, title, text string) error
 	// StartHubSweep starts the pass a personal agent's arrival in a Hub owes
 	// the Hub's rings (HubSweep) in a process of its own; nil starts none.
 	StartHubSweep func(hub core.HubKey) error
