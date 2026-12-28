@@ -156,7 +156,7 @@ func TestHubNotifyRepeatsAddNoRow(t *testing.T) {
 	e, _ := notifyWorld(t)
 	var mu sync.Mutex
 	shown := 0
-	e.Notify = func(string, string) error { mu.Lock(); defer mu.Unlock(); shown++; return nil }
+	e.Notify = func(Location, string, string) error { mu.Lock(); defer mu.Unlock(); shown++; return nil }
 	link := filepath.Join(t.TempDir(), "hub-link")
 	if err := os.Symlink(hub, link); err != nil {
 		t.Fatal(err)
@@ -196,7 +196,7 @@ func TestHubNotifyOwesTheNoticeNobodySaw(t *testing.T) {
 		for _, by := range []string{"a repeat", "a sweep"} {
 			hub := physical(t, t.TempDir())
 			e, _ := notifyWorld(t)
-			e.Notify = func(string, string) error { return why }
+			e.Notify = func(Location, string, string) error { return why }
 			r := NotifyRequest{Ref: "inbox:9", EventID: "ev-owed", Hub: hub}
 			if res, err := notify(t, e, r); err != nil || res.Status != NotifyKept || res.Shown {
 				t.Fatalf("%v: %+v %v", why, res, err)

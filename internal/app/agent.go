@@ -52,6 +52,9 @@ func (a agent) sessionKey() core.SessionKey {
 	return core.SessionKey{Server: a.Server, SessionID: a.SessionID}
 }
 
+// pane is where the agent runs, or was when it left.
+func (a agent) pane() Location { return Location{Server: a.Server, Block: a.BlockID} }
+
 // Live reports whether the agent runs: its handle holds a lease.
 func (a agent) Live() bool { return a.lease != nil }
 

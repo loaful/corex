@@ -787,7 +787,12 @@ once and rings nobody. With `COREX_NO_DESKTOP` set the notice stays owed. A guar
 own messages and stops, a settled amendment, a personal agent's own proposal, and an
 entry of a kind or subject the bell does not know ring nobody. The ring is mail whose body quotes the entry (at most 2 KiB) and
 ends with its `hub inbox` pointer, so one drain triages it; a hand-back's
-report stays in the inbox. Entries of the kinds
+report stays in the inbox. On a Mac with Rex open, a click on a desktop notice
+about an agent or an Epic brings Rex to the front at the pane where you can go
+on with it: the agent that waits, or the Epic's lead. Rex shows such a notice
+itself, while its setting Terminal notifications (Settings > Notifications) is
+on; otherwise, and when the pane is gone, the notice comes from macOS and leads
+nowhere. Entries of the kinds
 `narrator` and `reply` that older versions wrote still read. It is
 an append-only file per Hub directory, read with no Rex at all:
 `hub inbox [--since SEQ] [--wait 5m] [--session S] [--kind K]`. Each page's

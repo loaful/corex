@@ -46,7 +46,7 @@ func newStillWorld(t *testing.T) *stillWorld {
 	// The owner's pane is in the Hub's session, not in the Epic's.
 	w.term.windows["block:p"] = "window:p"
 	w.term.sessions = map[string]string{"window:p": "session:p"}
-	w.Env.Notify = func(string, string) error { return nil }
+	w.Env.Notify = func(Location, string, string) error { return nil }
 	w.Env.Children = func(int) ([]child, error) { return nil, nil }
 	if err := e.mailAs(context.Background(), "codex-01", "codex-02", "todo", "Review S1", "the range"); err != nil {
 		t.Fatal(err)

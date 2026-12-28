@@ -23,7 +23,7 @@ func healthWorld(t *testing.T) (Env, *fakeTerm, agent, Session, *time.Time, *[]s
 	e, term, orch, s, now := stuckWorld(t, "", "idle", false)
 	e.TranscriptHome = t.TempDir()
 	var desktop []string
-	e.Notify = func(title, text string) error { desktop = append(desktop, text); return nil }
+	e.Notify = func(_ Location, title, text string) error { desktop = append(desktop, text); return nil }
 	for _, r := range []struct{ h, sid string }{{"codex", "thread-1"}, {"orch-01", "sid-g"}} {
 		got, _, _ := e.agentAt(map[string]string{"codex": block, "orch-01": "block:g"}[r.h])
 		rec := seedOf(got)
@@ -147,6 +147,7 @@ func TestHealthAboutTheOrchestratorGoesToAnotherFamily(t *testing.T) {
 	}
 	// Without an agent of another family, the orchestrator's own finding reaches the desktop only.
 	e2, term2, orch2, s2, now2, desktop2 := healthWorld(t)
+	panes := noticePanes(&e2)
 	stallAll(t, e2, term2, now2)
 	if err := unplant(e2.Store, "codex"); err != nil {
 		t.Fatal(err)
@@ -155,6 +156,7 @@ func TestHealthAboutTheOrchestratorGoesToAnotherFamily(t *testing.T) {
 	if len(inboxOf(t, e2, "orch-01")) != 0 || len(*desktop2) != 1 || !strings.Contains((*desktop2)[0], "orch-01: stalled") {
 		t.Fatalf("orchestrator %v desktop %v", inboxOf(t, e2, "orch-01"), *desktop2)
 	}
+	wantPanes(t, panes, "block:g")
 }
 
 // A tool call without a result, and a working agent whose transcript stops
@@ -792,6 +794,7 @@ func TestTurnErrorRoutingThroughTheHook(t *testing.T) {
 	}
 
 	e3, _, _, _, _, desktop3 := healthWorld(t)
+	panes := noticePanes(&e3)
 	claude04(t, e3)
 	for _, h := range []core.Handle{"orch-01", "codex"} {
 		if err := unplant(e3.Store, h); err != nil {
@@ -804,6 +807,7 @@ func TestTurnErrorRoutingThroughTheHook(t *testing.T) {
 	if len(*desktop3) != 1 || !strings.Contains((*desktop3)[0], "claude-04: turn_error") {
 		t.Fatalf("nobody to tell: desktop %v", *desktop3)
 	}
+	wantPanes(t, panes, "block:c")
 }
 
 // A hook from another process that names no session cannot be the pane's
