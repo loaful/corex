@@ -3,7 +3,7 @@
 (* Formal model of Identity/Lease invariants (I1-I4) and 3-phase Adopt     *)
 (* (Probe / Commit / Reconcile) in corex.                        *)
 (*                                                                         *)
-(* Sync commit: 05ad8d27c0b7ef792e4603e5df2b87ef992531ab                   *)
+(* Sync commit: 36a31866f4170790bb879a9a7e5fbe915bbc1726                   *)
 (* Covered Go files (line anchors at the sync commit):                     *)
 (*   - internal/store/identity.go (PutIdentity, AcquireLease,              *)
 (*     FinishAdoption, ReleaseLease, Moved, ForgetIdentity, Fence.moved)   *)

@@ -9,7 +9,7 @@
 (* gaps, forged raw-amq outbox writes, failed commits, read-only lookups,  *)
 (* and forged copies carrying copied in-flight tokens.                     *)
 (*                                                                         *)
-(* Sync commit: 06b596ae75cd5337138d8db370ec1479fb71b733                   *)
+(* Sync commit: 36a31866f4170790bb879a9a7e5fbe915bbc1726                   *)
 (* Covered Go files (line anchors at the sync commit):                     *)
 (*   - internal/app/gateway.go (gatewayEndpoint L52, judge L130,           *)
 (*     judgeMessage L145, decideByProvenance L164, lookupProvenance L179,  *)

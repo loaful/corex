@@ -22,10 +22,10 @@ implementation.
 
 ## Coverage and sync commit
 
-- **Sync commit**: `05ad8d27c0b7ef792e4603e5df2b87ef992531ab`
+- **Sync commit**: `36a31866f4170790bb879a9a7e5fbe915bbc1726`
 - **Check drift since last sync**:
   ```bash
-  git diff 05ad8d27c0b7ef792e4603e5df2b87ef992531ab..HEAD -- \
+  git diff 36a31866f4170790bb879a9a7e5fbe915bbc1726..HEAD -- \
     internal/store/identity.go \
     internal/store/gateway.go \
     internal/store/store.go \
@@ -129,9 +129,18 @@ Checks independent positive and negative policy obligations across a finite equi
 
 3. Read TLC results and render statecharts using the `/statechart` skill by name. When a model fails, `/statechart` prints the shortest counterexample path in plain words; when a model passes within the chart budget, `/statechart` draws the system statechart as Mermaid. Plain-English view modules live beside each spec in `formal/adopt-lease-fencing/*.view.mjs`. All three models exceed `/statechart`'s chart budget, so a passing run draws no chart and a failing one draws its bug paths only.
 
-## Status at sync commit `05ad8d27c0b7ef792e4603e5df2b87ef992531ab`
+## Status at sync commit `36a31866f4170790bb879a9a7e5fbe915bbc1726`
 
-From `06b596ae` to `05ad8d27` only `internal/app/discovery.go` changed among the covered files (Finding 3's fix). All four checks pass there in the default suite: `AdoptLease` (`27,024,395` distinct states, with `LayoutWriteNeverRevertsMove`), `QuarantineFencing` (`67,644`), `LeadSingleSeat` (`2,370`), and `TestCanExchangeExhaustive` (`40,642,560` evaluations). Finding 2's replay config fails as expected.
+Every change to a covered file from `05ad8d27` to `36a31866` was read. All four checks pass there: `AdoptLease` (`30,620,409` distinct states), `QuarantineFencing` (`67,644`), `LeadSingleSeat` (`2,370`), and `TestCanExchangeExhaustive`.
+
+- `AdoptLease.tla`: **updated.** A Commit can now end the lease of an agent in any session: the dead holder of the desk its own agent sits down at (`sitDown`, `8745a39`, `7fdfd33`). Probe may take such a lease for its ghost, and the Commit releases it under `sameGhost` or goes on without it. Releasing it without `sameGhost` violates `GhostReapNeverEvictsLiveAgent`. The other changes alter no modelled step: Probe's stricter ancestry and foreground checks only refuse hooks the model lets through, and `ForgetIdentity` no longer has activity recency to remove.
+- `QuarantineFencing.tla`: no step changed. `OffDesk` is recomputed under the lock with the rest of the endpoint, mail held back while the Epic is stopped is not quarantined, and `placedAsRead` compares the fence with `Fence.Equal`.
+- `LeadSingleSeat.tla`: no step changed (labels, and how a resume is launched).
+- `TestCanExchangeExhaustive`: **updated.** It now checks `OffDesk` for every pair of its auxiliary domain; ignoring it in `CanExchange` fails the test.
+
+### At `05ad8d27c0b7ef792e4603e5df2b87ef992531ab`
+
+From `06b596ae` to `05ad8d27` only `internal/app/discovery.go` changed among the covered files (Finding 3's fix). All four checks passed there in the default suite: `AdoptLease` (`27,024,395` distinct states, with `LayoutWriteNeverRevertsMove`), `QuarantineFencing` (`67,644`), `LeadSingleSeat` (`2,370`), and `TestCanExchangeExhaustive` (`40,642,560` evaluations). Finding 2's replay config fails as expected.
 
 - `AdoptLease.tla` at `05ad8d27`: `followMoves`' in-layout branch is two steps, as the code is: `FollowLayoutProbe` (the record and Rex read together before the lock, an over-approximation of the code's record-then-Rex order, since a record unchanged from its read to the lock was unchanged in between) and `FollowLayoutCommit` (under the lock, fenced by `SamePlacement`). `FollowMovesInLayout`, `FollowLayoutRead`, the `ReplayStaleLayout` switch, and `AdoptLeaseStaleLayout.cfg` are gone; `LayoutWriteNeverRevertsMove` (ghost unchanged) is in `AdoptLease.cfg`. Finding 2 is an accepted boundary, not an open finding (`MovedAdoptionNeverFinishesStale`, `AdoptLeaseMovedFinish.cfg`).
 
@@ -148,7 +157,7 @@ No open findings. Finding 2 (`finishAdoption` finishes under a move no collector
 ## Bounds, assumptions, and out of scope
 
 - **Bounds**:
-  - `AdoptLease.tla`: 2 handles of one kind, 2 blocks on one server, 2 Rex sessions, 2 conversations, 2 OS process incarnations, 2 server instances (`ServerRestarts: 1 -> 2`), 2 concurrent adopters (up to 3 probe attempts), contested ghost-lease probing (one dead or moved-out ghost per probe) with fenced reaping and move recording (`GhostReapNeverEvictsLiveAgent`, `GhostMoveNeverRewritesNewerPlacement`, `MovedOutRecordMatchesRex`), split `ReconcileLabelStart`/`ReconcileLabelDone`/`ReconcileLabelFail` (nonfatal `LabelErr`) under `paneLock`, at most 1 Rex window move (`s1 -> s2`, never back) recorded by `followMoves` (1 moved-out and 1 in-layout look-up in flight) or a Commit, at most 1 `Depart` snapshot, a two-step forget with one occupant-state flag per handle (`27,024,395` distinct states).
+  - `AdoptLease.tla`: 2 handles of one kind, 2 blocks on one server, 2 Rex sessions, 2 conversations, 2 OS process incarnations, 2 server instances (`ServerRestarts: 1 -> 2`), 2 concurrent adopters (up to 3 probe attempts), contested ghost-lease probing (one dead or moved-out ghost per probe) with fenced reaping and move recording (`GhostReapNeverEvictsLiveAgent`, `GhostMoveNeverRewritesNewerPlacement`, `MovedOutRecordMatchesRex`), split `ReconcileLabelStart`/`ReconcileLabelDone`/`ReconcileLabelFail` (nonfatal `LabelErr`) under `paneLock`, at most 1 Rex window move (`s1 -> s2`, never back) recorded by `followMoves` (1 moved-out and 1 in-layout look-up in flight) or a Commit, at most 1 `Depart` snapshot, a two-step forget with one occupant-state flag per handle (`30,620,409` distinct states).
   - `QuarantineFencing.tla`: 1 reader agent, 1 Operator `OpOperatorRelay` message `M` to the lead addressed to `(epicA, 0)` with pending-to-committed provenance lifecycle (send-time `ContentSHA256`, write-once `pending/<token>.id`, `WriteOutboxM`, `WriteOutboxF`, `SenderGone`, `PostRecoverFromOutbox`, split `CommitProvenance` removal), concurrent distinct-content forged copy `F != M`, read-only and post-bind claiming byte-identical replay checks, 1 concurrent arrival gate, up to 1 move/departure/role transition (`67,644` distinct states).
   - `LeadSingleSeat.tla`: 1 read-only lead (`claude`, depth 0), 1 departed seat (`codex`, depth 1), 2 concurrent role summoners, 2 handle-based resume summoners (covering concurrent races, timeout-then-retry zombie pane cleanup, and already-live delivery), explicit launch-before-adoption causality (`SetSummonBlock`), 1 out-of-band `OtherAgentAdoptsPane` transition, 1 depth-1 seat summon attempt, `SummonCap = 3` (`2,370` distinct states; production `core.SummonCap = 6`).
   - `TestCanExchangeExhaustive`: finite equivalence-class domain (`40,642,560` evaluations across 5 link sets and 6 roles, including `consultant`, a custom role, and drifted `Addressed` metadata).
