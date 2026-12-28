@@ -25,6 +25,20 @@ type hubWorld struct {
 	p1             *tab
 	blocks         map[string]string // the agents' panes, by name; a lead's by its Epic's
 	leads          map[string]string // the leads' handles, by the names of their Epics
+	older          bool              // corex is one up to v1.12.0 now, which called a project a desk
+}
+
+// words is args as the world's corex takes them.
+func (a *hubWorld) words(args []string) []string {
+	args = slices.Clone(args)
+	if a.older {
+		for i, x := range args {
+			if i == 0 && x == "project" || x == "--project" || x == "--no-project" {
+				args[i] = strings.Replace(x, "project", "desk", 1)
+			}
+		}
+	}
+	return args
 }
 
 func newHubWorld(t *testing.T, o world) *hubWorld {
@@ -47,7 +61,7 @@ func newHubWorldAt(t *testing.T, o world, hub string) *hubWorld {
 	} else if err := os.Symlink(hub, filepath.Join(w.dir, "me")); err != nil {
 		t.Fatal(err)
 	}
-	a := &hubWorld{world: w, hub: hub, app: w.project("app"), lane: filepath.Join(dir, "lane"), blocks: map[string]string{}, leads: map[string]string{}}
+	a := &hubWorld{world: w, hub: hub, app: w.project("app"), lane: filepath.Join(dir, "lane"), blocks: map[string]string{}, leads: map[string]string{}, older: o.source != ""}
 	for _, d := range []string{"alpha", "beta"} {
 		if err := os.MkdirAll(a.folder(d), 0o700); err != nil {
 			t.Fatal(err)
@@ -173,6 +187,7 @@ func (a *hubWorld) run(who string, want int, args ...string) doc {
 
 func (a *hubWorld) try(who string, args ...string) (doc, int) {
 	a.t.Helper()
+	args = a.words(args)
 	var out string
 	var code int
 	if who == user {

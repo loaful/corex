@@ -112,9 +112,13 @@ func (a *refusalWorld) ask(op operation, who string) verdict {
 		args[i] = cmp.Or(a.names[x], x)
 	}
 	run := func(args []string) verdict {
-		out, code := a.shell(who, "corex"+shellQuoted(args...))
+		out, code := a.shell(who, "corex"+shellQuoted(a.words(args)...))
 		d := decoded(out)
-		v := verdict{exit: code, reason: cmp.Or(d.str("reason"), d.str("code")), message: d.str("message"), next: d.str("next_action")}
+		reason := cmp.Or(d.str("reason"), d.str("code"))
+		if a.older {
+			reason = strings.Replace(reason, "desk", "project", 1)
+		}
+		v := verdict{exit: code, reason: reason, message: d.str("message"), next: d.str("next_action")}
 		if code == 0 {
 			v = verdict{}
 		}

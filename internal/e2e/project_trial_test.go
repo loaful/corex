@@ -12,7 +12,8 @@ import (
 // An update in the middle of the work loses nothing. What v1.12.0, which called
 // a project a desk, wrote is listed by this corex: an open Epic, an appointed
 // project, and an unanswered task. The lead that v1.12.0 started hands back, and
-// the Epic closes. COREX_E2E_OLD=<checkout of v1.12.0> runs it.
+// the Epic closes. Gone back to v1.12.0, it lists what this one wrote.
+// COREX_E2E_OLD=<checkout of v1.12.0> runs it.
 func TestAnUpdateInTheMiddleOfTheWork(t *testing.T) {
 	a := newHubWorld(t, world{source: olderCorex(t)})
 	a.sit("one", a.folder("alpha"))
@@ -30,9 +31,15 @@ func TestAnUpdateInTheMiddleOfTheWork(t *testing.T) {
 	if err := buildAdapterFrom("", next, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Rename(next, a.adapter); err != nil {
-		t.Fatal(err)
+	swap := func(from, to string) {
+		t.Helper()
+		if err := os.Rename(from, to); err != nil {
+			t.Fatal(err)
+		}
 	}
+	swap(a.adapter, a.adapter+".v1.12.0")
+	swap(next, a.adapter)
+	a.older = false
 	t.Log("corex is this one from here on; every agent goes on as v1.12.0 started it")
 
 	if d := a.run("p1", 2, "desk", "list"); d.str("next_action") != "corex project list" {
@@ -80,6 +87,16 @@ func TestAnUpdateInTheMiddleOfTheWork(t *testing.T) {
 		t.Errorf("after the close alpha still has %s", got)
 	}
 	a.is("one", "coordinator", true)
+
+	logout := a.open("one", "logout", "--for", "hub:"+a.run("p1", 0, "project", "send", "alpha", "--body", "Add a logout page.", "--asked", "a logout page").seq())
+	a.run("p1", 0, "project", "send", "alpha", "--body", "Which languages?", "--asked", "ask alpha")
+	swap(a.adapter+".v1.12.0", a.adapter)
+	a.older = true
+	t.Log("corex is v1.12.0 again")
+	p = alpha()
+	if got := fmt.Sprint(p["epics"], p["messages"], p["holder"]); p["coordinator"] == nil || !strings.Contains(got, logout) || !strings.Contains(got, "Which languages") || !strings.Contains(got, a.handleOf("one")) {
+		t.Errorf("v1.12.0 lists alpha as %v", p)
+	}
 	a.run("p1", 0, "project", "dismiss", "alpha", "--asked", "no coordinator any more")
 }
 

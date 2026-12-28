@@ -78,6 +78,7 @@ func TestGoingBackToAnOlderCorex(t *testing.T) {
 	if err := os.Rename(older, a.adapter); err != nil {
 		t.Fatal(err)
 	}
+	a.older = true
 	t.Log("corex is the older one from here on")
 	d, code := a.try("one", "epic", "open", "e", "--cwd", a.app, "--asked", "x", "--timeout", "40")
 	t.Logf("the older corex, the Coordinator that sits there opens an Epic: exit %d %s", code, d.str("message"))
