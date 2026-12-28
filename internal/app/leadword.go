@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/loaful/corex/internal/core"
@@ -15,6 +16,12 @@ import (
 // attentionAnswer is an answer of the Epic's lead to a message from the Hub
 // (`corex mail reply` to an `operator hub:<seq>`), InReplyTo that message.
 const attentionAnswer = "lead_answer"
+
+// isAnswer reports whether x is such an answer. It tells its reader something
+// and waits for nobody.
+func isAnswer(x store.HubInboxEntry) bool {
+	return x.Kind == store.InboxAttention && x.Subject == attentionAnswer
+}
 
 // leadWord is what an Epic's lead writes to whoever owns the Epic: a question,
 // or an answer to the Hub's inbox entry it names.
@@ -61,8 +68,13 @@ func (e Env) keepLeadWord(ctx context.Context, caller verifiedRunner, cmd leadCo
 	since := latestExternalInputSeq(entries, lead.SessionID)
 	occasion := fmt.Sprintf("ext%d", since)
 	if w.answers.Seq != 0 {
-		if w.answers.Hub != hub.Dir() {
-			return keptWord{}, refusal(fault.PermissionDenied, reasonMailFromCorex, "the message came from the Hub %s, and Epic %s belongs to %s now, whose inbox does not have it: ask with `corex epic ask`", w.answers.Hub, lead.SessionID, hub.Dir()).
+		// The notice of an approved amendment names an entry too, and asks
+		// nothing; a Hub the Epic left keeps its entries to itself.
+		if w.answers.Hub != hub.Dir() || !slices.ContainsFunc(entries, func(x store.HubInboxEntry) bool {
+			return x.Seq == w.answers.Seq && x.Kind == store.InboxOperator
+		}) {
+			return keptWord{}, refusal(fault.PermissionDenied, reasonMailFromCorex, "corex delivered hub:%d in your own name, and it is no message of the Operator to Epic %s in the inbox of %s, so nobody waits for a reply: "+
+				"ask the user with `corex epic ask`, flag trouble with `corex epic attention`, or end the run with `corex epic handback`", w.answers.Seq, lead.SessionID, hub.Dir()).
 				WithNext(`corex epic ask "<what the user should answer or know>"`)
 		}
 		occasion = fmt.Sprintf("re%d", w.answers.Seq)

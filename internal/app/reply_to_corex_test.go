@@ -193,6 +193,31 @@ func TestALeadsReplyToTheHubIsRefused(t *testing.T) {
 	}
 }
 
+// The notice that an amendment was approved is corex's own and asks nothing: a
+// reply to it is refused as before, and leaves no row.
+func TestALeadsReplyToAGrantNoticeIsRefused(t *testing.T) {
+	e, hub, _ := amendWorld(t)
+	p := proposeOK(t, e, userEnv, AmendRequest{Asked: "merge it", Releases: []string{"merging to main=PR 3"}, OpID: "op-1"})
+	res, err := approve(e, userEnv, p, "yes")
+	if err != nil || res.Notice == nil || !res.Notice.Sent {
+		t.Fatalf("approve: %+v %v", res, err)
+	}
+	before, err := e.Store.HubInbox(hub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, dry := e.PreviewPostWithOptions(Location{Block: "block:agy-05"}, PostPreviewOptions{ReplyTo: res.Notice.MsgID, Body: "seen"})
+	_, code, err := run(t, e, context.Background(), "agy-05", "reply", "--id", res.Notice.MsgID, "--body", "seen")
+	for how, err := range map[string]error{"reply": err, "reply --dry-run": dry} {
+		if reasonOf(err) != reasonMailFromCorex {
+			t.Errorf("%s: %v", how, err)
+		}
+	}
+	if after, _ := e.Store.HubInbox(hub); code == 0 || len(after) != len(before) {
+		t.Errorf("exit %d, %d rows, before %d", code, len(after), len(before))
+	}
+}
+
 // The command the refusal gives a personal agent is one it may run: it is an
 // Operator, and its answer reaches the entry's lead.
 func TestAPersonalAgentAnswersARingWithHubReply(t *testing.T) {

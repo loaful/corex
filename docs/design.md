@@ -2578,7 +2578,7 @@ The Operator's relay (`operator hub:<seq>`), known by its provenance, comes in
 its reader's own name and has the Hub's inbox at its other end: the lead's reply
 is kept there (`answerHub`; subject `lead_answer`, section 8, The Hub's inbox),
 and no mail is sent. Any other mail the adapter sent in its reader's own name (a
-ring, `notify hub:<seq>`) has no other end, and a reply to it would land with its
+ring, `notify hub:<seq>`, or the notice of an approved amendment) has no other end, and a reply to it would land with its
 own author: it is refused (`permission_denied` / `mail_from_corex`) with the
 command that reaches the other side, `hub reply <seq>`. So is a reminder that `--follow-up` or
 `--news-within` armed, with `mail reply --id <the message it is about>`, which

@@ -288,7 +288,7 @@ func (e Env) heardInHub(hub core.HubKey, session string, debts []debt) (said, to
 	// The lead's answer gives the word back to the owner, so a hand-back that
 	// was there before the owner wrote waits for it again.
 	answered := slices.ContainsFunc(entries, func(x store.HubInboxEntry) bool {
-		return x.Kind == store.InboxAttention && x.Subject == attentionAnswer && x.InReplyTo == last
+		return isAnswer(x) && x.InReplyTo == last
 	})
 	for _, x := range entries {
 		switch {
