@@ -60,7 +60,7 @@ func (r *Registry) current(args []string) []string {
 
 // currentGroup writes the group that words lead with as it is now, in place.
 func (r *Registry) currentGroup(words []string) {
-	i := slices.IndexFunc(words, func(w string) bool { return !isGlobal(w) })
+	i := slices.IndexFunc(words, func(w string) bool { return !isGlobal(w) && w != "--" })
 	if i < 0 {
 		return
 	}
@@ -74,6 +74,7 @@ func (r *Registry) currentGroup(words []string) {
 func (c *Command) currentFields(value string, renamed map[string]string) string {
 	fields := strings.Split(value, ",")
 	for i, f := range fields {
+		f = strings.TrimSpace(f)
 		if to := renamed[f]; to != "" && !c.allowedFields[f] && c.allowedFields[to] {
 			fields[i] = to
 		}
@@ -99,15 +100,17 @@ func (r *Registry) refuseRenamed(args []string) *fault.Error {
 		words = append(words, core.ShellWord(w))
 	}
 	next := strings.Join(words, " ")
+	hint := "run `" + next + "`"
 	if to := r.route(now); len(next) > renamedNextMax && to.cmd != nil {
 		next = "corex " + to.cmd.Name() + " --help"
+		hint = "run the same command in today's words, `corex " + to.cmd.Name() + "`, with its text as it was"
 	}
 	was, is := args[i], now[i]
 	if w, _, _ := strings.Cut(was, "="); !strings.HasPrefix(is, w) {
 		is, _, _ = strings.Cut(is, "=")
 		was = w
 	}
-	return fault.New(fault.Usage, "%s is now %s", q(was), q(is)).WithHint("run `" + next + "`").WithNext(next)
+	return fault.New(fault.Usage, "%s is now %s", q(was), q(is)).WithHint(hint).WithNext(next)
 }
 
 // renamedKey is the usage error for key, a key of --input that an earlier
@@ -117,5 +120,6 @@ func (c *Command) renamedKey(key string) *fault.Error {
 	if to == "" || c.arg(to) == nil && c.flag(to) == nil {
 		return nil
 	}
-	return Usage(c, "--input %s is now %s", q(key), q(strings.ReplaceAll(to, "-", "_")))
+	to = q(strings.ReplaceAll(to, "-", "_"))
+	return Usage(c, "--input %s is now %s", q(key), to).WithHint("run the same command with the key " + to + " in its place")
 }

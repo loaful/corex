@@ -843,8 +843,8 @@ each, and their open Epics. An agent started before this version, or anywhere el
 no project and works as it did.
 
 Up to v1.12.0 a project was called a desk. `corex desk`, `--desk`, and `--no-desk` are
-refused now, each with the same command in today's words. What an earlier version
-recorded is read as it is.
+refused now, each with the same command in today's words (for one with a long text, the
+command to give it to). What an earlier version recorded is read as it is.
 
 You can give a project a **Coordinator**: `corex project appoint <project> --repo <dir>
 --asked "<your words>"`, and `corex project dismiss <project> --asked …` ends it.

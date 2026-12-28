@@ -201,9 +201,10 @@ func PersonalRefusalNotice(server, session string, blockers []Blocker) string {
 }
 
 // ShellWord is s as one POSIX shell word: as it is when every character is
-// one a shell keeps, else single-quoted.
+// one a shell keeps, else single-quoted. zsh reads a leading = as the path of
+// a command.
 func ShellWord(s string) string {
-	if s != "" && strings.IndexFunc(s, func(r rune) bool {
+	if s != "" && s[0] != '=' && strings.IndexFunc(s, func(r rune) bool {
 		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("-_.:@+=,", r))
 	}) < 0 {
 		return s
