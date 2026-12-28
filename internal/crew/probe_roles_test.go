@@ -202,8 +202,10 @@ func TestCrewSelectionAndLeadRules(t *testing.T) {
 }
 
 // The reviewer advises inside the brief's Assume: lines and tags each finding's
-// proof; the implementer rules on each finding with the shared vocabulary and
-// hands off once more at most.
+// proof; the implementer rules on each finding with the shared vocabulary. A true
+// finding changes the code only when someone will hit it in real use, or when it
+// loses data, opens a security hole, or breaks the main path; the reviewer keeps
+// those three open when a `cost` calls them rare.
 func TestReviewProtocolInBuiltinRoles(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	lib := crew.Load("")
@@ -218,7 +220,8 @@ func TestReviewProtocolInBuiltinRoles(t *testing.T) {
 		"VERDICT: CLEAN | FINDINGS",
 		"[executed|reproduced|located|speculative]",
 		"`<last reviewed tip>..<new tip>` and the open ids only",
-		"is `accepted` unless you bring new executed evidence",
+		"Accept a rejection backed by counter-evidence, an `Assume:` line, or a `cost` that names who would hit it",
+		"unless executed evidence, old or new, shows data loss, a security hole, or a broken main path: that stays `still open` however rare",
 	} {
 		if !strings.Contains(rev.Text, want) {
 			t.Errorf("reviewer prompt lacks %q", want)
@@ -237,7 +240,9 @@ func TestReviewProtocolInBuiltinRoles(t *testing.T) {
 	for _, want := range []string{
 		"A finding is a claim to check, not an order",
 		"`rejected[disproved|baseline|scope|cost]`",
-		"that is the last round",
+		"Fix what someone will hit in real use, and always data loss, a security hole, or a broken main path",
+		"a `cost` naming who would hit it",
+		"Two rounds are usually enough",
 	} {
 		if !strings.Contains(impl.Text, want) {
 			t.Errorf("implementer prompt lacks %q", want)
