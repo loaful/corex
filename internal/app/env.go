@@ -177,6 +177,9 @@ type appTimings struct {
 	awaitEpicMax     time.Duration
 	baseFetchTimeout time.Duration
 	openingFor       time.Duration
+	taskFor          time.Duration
+	// keeperEnds: a keeper with nothing left but a task that may be late ends.
+	keeperEnds bool
 }
 
 func (e Env) confirmBudget() time.Duration { return cmp.Or(e.timings.confirmBudget, ConfirmBudget) }

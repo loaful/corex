@@ -8,6 +8,7 @@ import (
 
 	"github.com/loaful/corex/internal/app"
 	"github.com/loaful/corex/internal/cli"
+	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/hub"
 	"github.com/loaful/corex/internal/out"
 )
@@ -139,10 +140,14 @@ func hubInbox(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 }
 
 // hubTake makes the calling personal agent the owner of an Epic
-// (app.TakeEpic), or lists those that wait for one (app.UnownedEpics).
+// (app.TakeEpic), or the one a task's result goes to (app.TakeTask), or lists
+// the Epics that wait for an owner (app.UnownedEpics).
 func hubTake(c *cli.Ctx, in cli.Input) (cli.Result, error) {
-	session := in.Arg("session")
-	if session == "" && (in.Bool("force") || in.Has("asked")) {
+	session, task := in.Arg("session"), in.Int("request")
+	switch {
+	case session != "" && task != 0:
+		return cli.Result{}, cli.Usage(c.Cmd, "take an Epic, or with --request the result of a task: one at a time")
+	case session == "" && task == 0 && (in.Bool("force") || in.Has("asked")):
 		return cli.Result{}, cli.Usage(c.Cmd, "--force and --asked take the Epic you name")
 	}
 	asked, err := readText(in.Str("asked"), c.Stdin)
@@ -156,6 +161,13 @@ func hubTake(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	env = onServer(env, c, op.Loc.Server)
 	ctx, cancel := within(c, 60*time.Second)
 	defer cancel()
+	if task != 0 {
+		res, err := env.TakeTask(ctx, c.Getenv, app.TaskTakeRequest{Hub: in.Str("hub"), Seq: int64(task), Force: in.Bool("force"), Asked: asked, DryRun: in.DryRun()})
+		if err != nil {
+			return cli.Result{}, err
+		}
+		return cli.Result{Data: res, Human: taskTakenText(res), Warnings: untold(res.Told, res.TakenFrom, "its result")}, nil
+	}
 	if session == "" {
 		items, err := env.UnownedEpics(ctx, c.Getenv, in.Str("hub"))
 		if err != nil {
@@ -167,11 +179,34 @@ func hubTake(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if err != nil {
 		return cli.Result{}, err
 	}
-	out := cli.Result{Data: res, Human: takenText(res)}
-	if res.Told != nil && !*res.Told {
-		out.Warnings = []string{fmt.Sprintf("%s was not told that you took the Epic: tell it with `corex mail send --to %s`", res.TakenFrom, res.TakenFrom)}
+	return cli.Result{Data: res, Human: takenText(res), Warnings: untold(res.Told, res.TakenFrom, "the Epic")}, nil
+}
+
+// untold warns that from does not know you took what from it.
+func untold(told *bool, from core.Handle, what string) []string {
+	if told == nil || *told {
+		return nil
 	}
-	return out, nil
+	return []string{fmt.Sprintf("%s was not told that you took %s: tell it with `corex mail send --to %s`", from, what, from)}
+}
+
+// taskTakenText says who hears the result of a task now.
+func taskTakenText(r app.TaskTake) func(io.Writer) error {
+	return func(w io.Writer) error {
+		dry, to := "", string(r.Owner)
+		if r.DryRun {
+			dry = "dry run: "
+		}
+		if r.Desk != "" {
+			to = "the desk " + r.Desk + " (" + to + ")"
+		}
+		from := ""
+		if r.TakenFrom != "" {
+			from = ", not to " + string(r.TakenFrom)
+		}
+		_, err := fmt.Fprintf(w, "%sthe result of hub:%d (%s) comes to %s%s\n", dry, r.Request.Seq, cell(r.Request.Subject, 80), cell(to, 80), cell(from, 60))
+		return err
+	}
 }
 
 func hubSend(c *cli.Ctx, in cli.Input) (cli.Result, error) {

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -53,6 +54,9 @@ type Appointment struct {
 	// SinceSeq is the last entry of the Hub's inbox kept before it began:
 	// what was kept until then is the project's as before.
 	SinceSeq int64 `json:"since_seq"`
+	// EndedSeq is the last entry kept as it ended: the unanswered tasks up to it
+	// went back to whoever sent them. nil until that is settled.
+	EndedSeq *int64 `json:"ended_seq,omitempty"`
 	// Unknown is what a later corex wrote here (unknown.go).
 	Unknown jsontext.Value `json:",embed"`
 }
@@ -220,6 +224,59 @@ func (s Store) UpdateDeskOpening(ctx context.Context, d core.Desk, change func(*
 		return o, nil
 	}
 	return o, writeJSON(s.P.deskOpeningPath(d), o)
+}
+
+// TaskTaker is who the result of the task Seq goes to in the place of its
+// sender (hub take --request): a desk, by its name, or else a personal agent. By
+// took it, on the user's words when it needed them.
+type TaskTaker struct {
+	Seq    int64       `json:"seq"`
+	Desk   string      `json:"desk,omitempty"`
+	Handle core.Handle `json:"handle,omitempty"`
+	By     core.Handle `json:"by"`
+	At     time.Time   `json:"at"`
+	Asked  string      `json:"asked,omitempty"`
+}
+
+func (p Paths) taskTakerPath(hub string, seq int64) string {
+	return filepath.Join(p.Extensions(), "desks", hubDirHash(hub), "requests", strconv.FormatInt(seq, 10)+".json")
+}
+
+// TaskTaker reads who took over the result of the task seq of the Hub directory
+// hub; ok is false while it is its sender's.
+func (s Store) TaskTaker(hub string, seq int64) (t TaskTaker, ok bool, err error) {
+	ok, err = readJSON(s.P.taskTakerPath(hub, seq), &t)
+	return t, ok, err
+}
+
+// PutTaskTaker records t. The caller holds LockEpicLifecycle, under which a
+// result is kept.
+func (s Store) PutTaskTaker(hub string, t TaskTaker) error {
+	if t.Seq == 0 || (t.Desk == "") == (t.Handle == "") {
+		return errors.New("the result of a task goes to one desk or to one agent")
+	}
+	return writeJSON(s.P.taskTakerPath(hub, t.Seq), t)
+}
+
+func (p Paths) deskKeeperWakePath(hub string) string {
+	return filepath.Join(p.Extensions(), "desks", hubDirHash(hub), "keeper-wake")
+}
+
+// WakeDeskKeeper has a keeper of hub that rests look at the records again
+// (DeskKeeperWoken changes). It is worth nothing once that keeper is gone, so it
+// is not flushed.
+func (s Store) WakeDeskKeeper(hub string, at time.Time) error {
+	path := s.P.deskKeeperWakePath(hub)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(path, []byte(strconv.FormatInt(at.UnixNano(), 10)+" "+strconv.Itoa(os.Getpid())), 0o600)
+}
+
+// DeskKeeperWoken is the last WakeDeskKeeper of hub.
+func (s Store) DeskKeeperWoken(hub string) (string, error) {
+	b, err := os.ReadFile(s.P.deskKeeperWakePath(hub))
+	return string(b), err
 }
 
 // LockDeskKeeper makes its holder the one keeper of the desks of the Hub

@@ -81,6 +81,9 @@ type HubInboxEntry struct {
 	// NoOpen is a message that only tells the desk something: it opens no
 	// Coordinator.
 	NoOpen bool `json:"no_open,omitempty"`
+	// OnTheWay is a word on the message InReplyTo names that does not settle it:
+	// its answer is still to come.
+	OnTheWay bool `json:"on_the_way,omitempty"`
 	// HubKey names the Hub, its Rex server included; one of no Epic names no
 	// server, since whoever made it may run where none is known.
 	HubKey core.HubKey `json:"hub_key,omitempty"`

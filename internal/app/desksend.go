@@ -60,12 +60,18 @@ func messageOwner(x store.HubInboxEntry) epicOwner {
 }
 
 // messageHearer is messageOwner for a ring. An answer to an agent is for the
-// one that sent the message it answers, so that message's time bounds it: an
-// agent that took the handle since, even as the answer was being kept, is
-// another. Without that message nobody is known to have asked.
+// one that sent the message it answers, or took its result over, so that time
+// bounds it: an agent that took the handle since, even as the answer was being
+// kept, is another. Without that message nobody is known to have asked.
 func (e Env) messageHearer(x store.HubInboxEntry) (epicOwner, error) {
 	to := messageOwner(x)
 	if to.Handle == "" {
+		return to, nil
+	}
+	if t, ok, err := e.Store.TaskTaker(x.HubKey.Dir(), x.InReplyTo); err != nil {
+		return epicOwner{}, err
+	} else if ok && t.Handle == to.Handle {
+		to.Since = t.At
 		return to, nil
 	}
 	asked, ok, err := e.Store.HubInboxBySeq(x.HubKey.Dir(), x.InReplyTo)
@@ -137,6 +143,15 @@ func (e Env) SendToDesk(ctx context.Context, op Operator, r DeskSendRequest) (De
 		return res, err
 	}
 	res.Seq, res.Shown, res.Replayed = kept.Seq, o.Shown, replayed
+	// Whether the project has a Coordinator is said as it is once the message is
+	// kept: an end meanwhile sent back only what it found.
+	if a, stands, err = e.appointed(d); err != nil {
+		return res, err
+	}
+	if stands && !kept.NoOpen && !o.Opening {
+		// Somebody hears it, and the keeper sees whether they take it up.
+		e.startDeskKeeper(ctx, d.Hub)
+	}
 	res.Coordinator, res.Desk, err = e.coordinatorFor(ctx, d, kept, a, stands)
 	if o.Opening {
 		// Somebody came and hears it, or nobody did and the desktop shows it.
@@ -150,13 +165,15 @@ func (e Env) SendToDesk(ctx context.Context, op Operator, r DeskSendRequest) (De
 }
 
 // answerMessage keeps r, the answer of op to the message got of the Hub
-// directory dir, and rings whoever sent got: the desk its sender held, the
-// sender when it is a personal agent of no desk, else nobody, and the user's
-// desktop shows it: so does the answer to an agent whose handle another has
-// taken since.
+// directory dir, and rings whoever asked (asker). To a task an open Epic is for
+// it is only a word on the way: the Epic's close settles that.
 func (e Env) answerMessage(ctx context.Context, op Operator, dir string, got store.HubInboxEntry, r HubSendRequest) (HubSendResult, error) {
 	res := HubSendResult{Hub: dir, InReplyTo: got.Seq, DryRun: r.DryRun}
-	x := store.HubInboxEntry{Desk: got.FromDesk, Body: r.Body, InReplyTo: got.Seq, By: op.By()}
+	to, err := e.asker(got)
+	if err != nil {
+		return res, err
+	}
+	x := store.HubInboxEntry{Desk: to.Desk.Name, To: to.Handle, Body: r.Body, InReplyTo: got.Seq, By: op.By()}
 	if op.Personal() {
 		if err := e.refuseOffDesk(*op.Agent, "answers no message"); err != nil {
 			return res, err
@@ -167,14 +184,8 @@ func (e Env) answerMessage(ctx context.Context, op Operator, dir string, got sto
 		}
 		x.FromDesk = own.Desk.Name
 	}
-	if x.Desk == "" {
-		a, ok, err := e.agentOf(got.By)
-		if err != nil {
-			return res, err
-		}
-		if ok && core.IsPersonal(a.Role) && a.Desk.IsZero() && !a.FirstAdoptedAt.After(got.At) {
-			x.To = a.Handle
-		}
+	if x.OnTheWay, err = e.carried(dir, got.Seq); err != nil {
+		return res, err
 	}
 	sent, replayed, err := e.sentBefore(dir, x, r.OpID)
 	if err != nil {
@@ -182,21 +193,61 @@ func (e Env) answerMessage(ctx context.Context, op Operator, dir string, got sto
 	}
 	if replayed {
 		// It went where it went, whoever has the handle now.
-		x.Desk, x.To = sent.Desk, sent.To
+		x.Desk, x.To, x.OnTheWay = sent.Desk, sent.To, sent.OnTheWay
 	}
 	res.Seq, res.Replayed = sent.Seq, replayed
 	if !r.DryRun {
-		kept, o, replayed, err := e.keepMessage(ctx, dir, x, r.OpID)
+		kept, o, replayed, err := e.keepAnswer(ctx, dir, x, r.OpID)
 		if err != nil {
 			return res, err
 		}
 		x, res.Seq, res.Shown, res.Replayed = kept, kept.Seq, o.Shown, replayed
 	}
-	res.To = x.To
+	res.To, res.OnTheWay = x.To, x.OnTheWay
 	if x.Desk != "" {
 		res.Desk = e.seatNamed(ctx, core.Desk{Hub: dir, Name: x.Desk})
 	}
 	return res, nil
+}
+
+// carried reports whether an open Epic is for the task seq of the Hub directory
+// dir.
+func (e Env) carried(dir string, seq int64) (bool, error) {
+	k, err := e.deskTasks(dir)
+	t, _ := k.task(seq)
+	return len(t.running()) > 0, err
+}
+
+// keepAnswer is keepMessage for the answer x. In a Hub that has or had a
+// Coordinator it is kept under LockEpicLifecycle, where whether an Epic is for
+// the task is asked again: none opens for it, or closes, meanwhile.
+func (e Env) keepAnswer(ctx context.Context, dir string, x store.HubInboxEntry, opID string) (store.HubInboxEntry, ringOutcome, bool, error) {
+	if appointments, err := e.Store.Appointments(dir); err != nil {
+		return x, ringOutcome{}, false, err
+	} else if len(appointments) == 0 {
+		return e.keepMessage(ctx, dir, x, opID)
+	}
+	if err := e.ensureNoticeStore(ctx, noticeHub(dir)); err != nil {
+		return x, ringOutcome{}, false, err
+	}
+	kept, added, err := e.lockedAppendAnswer(ctx, dir, x, opID)
+	if err != nil {
+		return kept, ringOutcome{}, false, err
+	}
+	return kept, e.ringMessage(ctx, kept), !added, nil
+}
+
+// lockedAppendAnswer is keepAnswer's change of the inbox.
+func (e Env) lockedAppendAnswer(ctx context.Context, dir string, x store.HubInboxEntry, opID string) (store.HubInboxEntry, bool, error) {
+	unlock, err := e.Store.LockEpicLifecycle(ctx)
+	if err != nil {
+		return x, false, err
+	}
+	defer unlock()
+	if x.OnTheWay, err = e.carried(dir, x.InReplyTo); err != nil {
+		return x, false, err
+	}
+	return e.appendMessage(ctx, dir, x, opID)
 }
 
 // sentBefore is the message the op id already sent, found false for none or
@@ -225,41 +276,57 @@ func sameMessage(kept, x store.HubInboxEntry, opID string) error {
 // carries its ring on: a repeat finds the entry, and rings only what is still
 // owed. An op id that sent another message is refused.
 func (e Env) keepMessage(ctx context.Context, dir string, x store.HubInboxEntry, opID string) (store.HubInboxEntry, ringOutcome, bool, error) {
+	if err := e.ensureNoticeStore(ctx, noticeHub(dir)); err != nil {
+		return x, ringOutcome{}, false, err
+	}
+	kept, added, err := e.appendMessage(ctx, dir, x, opID)
+	if err != nil {
+		return kept, ringOutcome{}, false, err
+	}
+	return kept, e.ringMessage(ctx, kept), !added, nil
+}
+
+// appendMessage is keepMessage's change of the inbox; added is false for a
+// repeat.
+func (e Env) appendMessage(ctx context.Context, dir string, x store.HubInboxEntry, opID string) (kept store.HubInboxEntry, added bool, err error) {
 	name := opID
 	if name == "" {
-		var err error
 		if name, err = newToken(); err != nil {
-			return x, ringOutcome{}, false, err
+			return x, false, err
 		}
 	}
 	x.HubKey, x.Kind, x.Subject, x.DedupeKey = noticeHub(dir), store.InboxMessage, oneLine(summaryLine(x.Body), notifySummaryMax), messageKey(name)
-	if err := e.ensureNoticeStore(ctx, x.HubKey); err != nil {
-		return x, ringOutcome{}, false, err
-	}
-	kept, added, err := e.Store.AppendHubInbox(ctx, dir, x, e.Now())
+	kept, added, err = e.Store.AppendHubInbox(ctx, dir, x, e.Now())
 	if err != nil {
-		return x, ringOutcome{}, false, fmt.Errorf("keep the message in the inbox of %s: %w", dir, err)
+		return x, false, fmt.Errorf("keep the message in the inbox of %s: %w", dir, err)
 	}
 	if !added {
-		if err := sameMessage(kept, x, opID); err != nil {
-			return kept, ringOutcome{}, false, err
-		}
+		err = sameMessage(kept, x, opID)
 	}
+	return kept, added, err
+}
+
+// ringMessage carries on the ring of kept, a message in the inbox.
+func (e Env) ringMessage(ctx context.Context, kept store.HubInboxEntry) ringOutcome {
 	o, err := e.ringFresh(ctx, kept)
 	if err != nil {
 		// The inbox holds the message, and a sweep rings it.
 		fmt.Fprintf(Diagnostics, "ring for the message hub:%d: %v\n", kept.Seq, err)
 	}
-	return kept, o, !added, nil
+	return o
 }
 
-// DeskMessage is a message to a desk that nothing has answered.
+// DeskMessage is a message to a desk that nothing has answered. Asked, the
+// user's own words, is for the Coordinator of a project that has one, and Epics
+// are the open ones it is carried by.
 type DeskMessage struct {
 	Seq      int64       `json:"seq"`
 	At       time.Time   `json:"at"`
 	By       core.Handle `json:"by"`
 	FromDesk string      `json:"from_desk,omitempty"`
 	Subject  string      `json:"subject"`
+	Asked    string      `json:"asked,omitempty"`
+	Epics    []string    `json:"epics,omitempty"`
 }
 
 // line is m in the start notice of its desk's holder. The subject is the
@@ -269,26 +336,33 @@ func (m DeskMessage) line() string {
 	if m.FromDesk != "" {
 		from += " at the desk " + m.FromDesk
 	}
-	return fmt.Sprintf("hub:%d from %s: %s", m.Seq, from, strconv.Quote(m.Subject))
+	line := fmt.Sprintf("hub:%d from %s: %s", m.Seq, from, strconv.Quote(m.Subject))
+	if m.Asked != "" {
+		line += "; the user's words: " + strconv.Quote(oneLine(m.Asked, notifySummaryMax))
+	}
+	if len(m.Epics) > 0 {
+		line += "; its Epic is open: " + strings.Join(m.Epics, ", ")
+	}
+	return line
 }
 
 // openMessages is the messages to the desks of the Hub directory dir that
 // nothing has answered, by desk, the oldest first. An answer asks for none.
 func (e Env) openMessages(dir string) (map[string][]DeskMessage, error) {
-	all, _, err := e.Store.QueryHubInbox(dir, store.HubInboxQuery{Kind: store.InboxMessage})
+	k, err := e.deskTasks(dir)
 	if err != nil {
-		return nil, fmt.Errorf("the messages in the inbox of %s: %w", dir, err)
-	}
-	answered := map[int64]bool{}
-	for _, x := range all {
-		answered[x.InReplyTo] = true
+		return nil, err
 	}
 	out := map[string][]DeskMessage{}
-	for _, x := range all {
-		if x.Desk == "" || x.InReplyTo != 0 || answered[x.Seq] {
+	for _, t := range k.tasks {
+		if t.Answer != 0 {
 			continue
 		}
-		out[x.Desk] = append(out[x.Desk], DeskMessage{Seq: x.Seq, At: x.At, By: x.By, FromDesk: x.FromDesk, Subject: x.Subject})
+		m := t.view()
+		if k.appointments[t.Desk].Stands() {
+			m.Asked = t.Asked
+		}
+		out[t.Desk] = append(out[t.Desk], m)
 	}
 	return out, nil
 }

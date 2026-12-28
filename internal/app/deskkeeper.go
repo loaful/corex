@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"slices"
 	"strings"
@@ -16,9 +17,11 @@ import (
 )
 
 // A project with a Coordinator has one opened when work waits at its desk and
-// nobody is there. The keeper of the Hub does it: one process at a time per Hub
-// directory, started by whatever may owe it work (an entry nobody can hear, an
-// appointment), which reads what is owed from the records, does it, and ends.
+// nobody is there, and what became of a task goes back to its asker (desktask.go).
+// The keeper of the Hub does both: one process at a time per Hub directory,
+// started by whatever may owe it work (an entry nobody can hear, a task, an
+// appointment), which reads what is owed from the records, does it, and ends. It
+// stays while a task may still become late, since no other process runs then.
 // Nobody hands it anything, so a crash at any step leaves the rest to the next
 // one, and no command holds a lock while an agent starts.
 
@@ -149,12 +152,16 @@ func (e Env) startDeskKeeper(ctx context.Context, hub string) {
 // (`corex __internal desk-keep <dir>`).
 func (e Env) spawnDeskKeeper(hub string) error { return e.spawnInternal("desk-keep", hub) }
 
-// KeepDesks opens every Coordinator that the desks of the Hub directory hub owe
-// now, and returns once none is owed. One keeper runs at a time and one waits
-// for it: any other has nothing to add, and returns.
+// KeepDesks opens every Coordinator that the desks of the Hub directory hub owe,
+// says what is owed to the askers of their tasks, and returns once nothing is and
+// no task can be late any more. One keeper runs at a time and one waits for it:
+// any other has nothing to add, and returns.
 func (e Env) KeepDesks(ctx context.Context, hub string) error {
 	// Its own state directory may be gone, as a test's is: it makes none anew.
 	if _, err := os.Stat(e.Paths.Home); err != nil {
+		return err
+	}
+	if err := e.Store.WakeDeskKeeper(hub, e.Now()); err != nil {
 		return err
 	}
 	unlock, err := e.becomeKeeper(ctx, hub)
@@ -175,8 +182,15 @@ func (e Env) KeepDesks(ctx context.Context, hub string) error {
 	}
 	done := make(chan outcome)
 	for {
+		woken, err := e.Store.DeskKeeperWoken(hub)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil // its state is gone, and with it whatever was owed
+		} else if err != nil {
+			return err
+		}
+		late, terr := e.returnTasks(ctx, hub)
 		owed, err := e.owedOpenings(ctx, hub)
-		if err != nil {
+		if err = errors.Join(err, terr); err != nil {
 			fmt.Fprintf(Diagnostics, "what the desks of %s owe: %v\n", hub, err)
 		}
 		for _, w := range owed {
@@ -191,7 +205,10 @@ func (e Env) KeepDesks(ctx context.Context, hub string) error {
 			go func() { done <- outcome{d, e.openCoordinator(ctx, w)} }()
 		}
 		if len(running) == 0 {
-			return err
+			if err != nil || late.IsZero() || e.timings.keeperEnds || !e.rest(ctx, hub, woken, late) {
+				return err
+			}
+			continue
 		}
 		select {
 		case o := <-done:
@@ -204,6 +221,23 @@ func (e Env) KeepDesks(ctx context.Context, hub string) error {
 		case <-time.After(e.awaitInterval()):
 		}
 	}
+}
+
+// rest waits until a task may be late, or until somebody starts another keeper,
+// which has the one that rests look again. It is false when there is nothing to
+// come back to.
+func (e Env) rest(ctx context.Context, hub, woken string, until time.Time) bool {
+	for e.Now().Before(until) {
+		if !sleep(ctx, e.awaitInterval()) {
+			return false
+		}
+		if now, err := e.Store.DeskKeeperWoken(hub); err != nil {
+			return false
+		} else if now != woken {
+			return true
+		}
+	}
+	return true
 }
 
 // becomeKeeper waits to be the keeper of hub. It fails with context.Canceled at

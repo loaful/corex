@@ -138,6 +138,7 @@ func (e Env) advanceEpic(seed store.EpicLifecycle, state string, op *store.EpicO
 	}
 	fill(&lc.PersonalSessionID, seed.PersonalSessionID)
 	fill(&lc.Crew, seed.Crew)
+	fill(&lc.For, seed.For)
 	fill(&lc.OpenOpID, seed.OpenOpID)
 	fill(&lc.CloseOpID, seed.CloseOpID)
 	lc.ClosedLinks = mergeLinks(lc.ClosedLinks, seed.ClosedLinks...)
@@ -224,7 +225,7 @@ func (e Env) openedBy(op store.EpicOpRecord) core.Handle {
 // records the session's delegated policy and crew if the first run could
 // not, waits as the first run did for its lead, and moves the lifecycle on.
 func (e Env) reconcileOpen(ctx context.Context, o opener, op store.EpicOpRecord, seed store.EpicLifecycle, grant epicGrant) (EpicResult, error) {
-	res := EpicResult{SessionID: op.SessionID, OpID: op.OpID, Replayed: true, Hub: o.hub.Dir(), NoHub: o.noHub(),
+	res := EpicResult{SessionID: op.SessionID, For: op.For, OpID: op.OpID, Replayed: true, Hub: o.hub.Dir(), NoHub: o.noHub(),
 		Lead: EpicLead{Role: epicLead(seed.Crew), EpicAgent: EpicAgent{Block: op.LeadBlock, harness: core.KindOf(op.LeadHandle)}}}
 	if op.WorktreeDir != "" {
 		res.Worktree = &EpicWorktree{Dir: op.WorktreeDir, Branch: op.WorktreeBranch}

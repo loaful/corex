@@ -241,6 +241,12 @@ func (e Env) recordAppointment(ctx context.Context, op Operator, d core.Desk, re
 		return res, now, false, err
 	}
 	defer unlock()
+	if !r.DryRun {
+		// What an end before left unsaid is lost with its record.
+		if _, err := e.keepWords(ctx, d.Hub); err != nil {
+			return res, now, false, err
+		}
+	}
 	was, stands, err := e.appointed(d)
 	if err != nil {
 		return res, now, false, err
@@ -491,12 +497,16 @@ type DismissResult struct {
 	// Changed: the project had a Coordinator until now.
 	Changed bool `json:"changed"`
 	// Epics are the open Epics that stay the desk's.
-	Epics  []DeskEpic `json:"epics"`
-	DryRun bool       `json:"dry_run,omitempty"`
+	Epics []DeskEpic `json:"epics"`
+	// Tasks are those it had not answered, and what became of each.
+	Tasks  []EndedTask `json:"tasks"`
+	DryRun bool        `json:"dry_run,omitempty"`
 }
 
 // DismissDesk ends the appointment of a project: nobody coordinates it from
-// the moment the record says so. It closes no tab and no Epic. Ending what has
+// the moment the record says so. It closes no tab and no Epic. A task with no
+// Epic goes back to its asker undone, and the asker of any other is told who is
+// gone; its result still comes (keepWords). Ending what has
 // ended changes nothing. An agent that starts as it ends is waited for, and is a
 // personal agent from its first turn.
 func (e Env) DismissDesk(ctx context.Context, op Operator, r DismissRequest) (DismissResult, error) {
@@ -508,7 +518,12 @@ func (e Env) DismissDesk(ctx context.Context, op Operator, r DismissRequest) (Di
 	if err != nil {
 		return res, err
 	}
-	if res, err = e.recordEnd(ctx, op, d, r); err != nil || !res.Changed || r.DryRun {
+	if err := e.ensureNoticeStore(ctx, noticeHub(d.Hub)); err != nil && !r.DryRun {
+		return res, err
+	}
+	res, words, err := e.recordEnd(ctx, op, d, r)
+	e.ringWords(ctx, words)
+	if err != nil || !res.Changed || r.DryRun {
 		return res, err
 	}
 	// With the end on record none is begun any more.
@@ -521,32 +536,45 @@ func (e Env) DismissDesk(ctx context.Context, op Operator, r DismissRequest) (Di
 }
 
 // recordEnd is DismissDesk's change of the records, under the lock every rule
-// about the project reads them under.
-func (e Env) recordEnd(ctx context.Context, op Operator, d core.Desk, r DismissRequest) (res DismissResult, err error) {
+// about the project reads them under. words are what it kept for the askers of
+// its tasks, still to be rung; ending again keeps what an end that died left.
+func (e Env) recordEnd(ctx context.Context, op Operator, d core.Desk, r DismissRequest) (res DismissResult, words []store.HubInboxEntry, err error) {
 	unlock, err := e.Store.LockEpicLifecycle(ctx)
 	if err != nil {
-		return res, err
+		return res, nil, err
 	}
 	defer unlock()
 	a, stands, err := e.appointed(d)
 	if err != nil {
-		return res, err
+		return res, nil, err
 	}
-	res = DismissResult{Hub: d.Hub, Changed: stands, DryRun: r.DryRun}
+	res = DismissResult{Hub: d.Hub, Changed: stands, Tasks: []EndedTask{}, DryRun: r.DryRun}
 	if res.Epics, err = e.deskEpics(d); err != nil {
-		return res, err
+		return res, nil, err
 	}
-	if res.Desk, err = e.seatOf(ctx, d); err != nil || !stands || r.DryRun {
-		return res, err
+	if stands {
+		if res.Tasks, err = e.endedTasks(a); err != nil {
+			return res, nil, err
+		}
+	}
+	if res.Desk, err = e.seatOf(ctx, d); err != nil || r.DryRun {
+		return res, nil, err
+	}
+	if !stands {
+		words, err = e.keepWords(ctx, d.Hub)
+		return res, words, err
 	}
 	a.Ended = &store.AppointmentWord{At: e.Now().UTC(), By: op.By(), Asked: r.Asked}
 	if err := e.Store.PutAppointment(a); err != nil {
-		return res, fmt.Errorf("record the end of the appointment of the desk %s: %w", d.Name, err)
+		return res, nil, fmt.Errorf("record the end of the appointment of the desk %s: %w", d.Name, err)
+	}
+	if words, err = e.keepWords(ctx, d.Hub); err != nil {
+		return res, words, err
 	}
 	// What was asked and not begun ends with it.
 	if o, ok, err := e.Store.DeskOpening(d); err != nil || !ok || o.Want == nil {
-		return res, err
+		return res, words, err
 	}
 	_, err = e.Store.UpdateDeskOpening(ctx, d, func(o *store.DeskOpening) bool { o.Want = nil; return true })
-	return res, err
+	return res, words, err
 }

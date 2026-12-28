@@ -62,7 +62,8 @@ The agent at the desk is not restarted: it is the Coordinator from then on, and
 is told so at the user's next prompt to it; the same holds for the end. An agent
 opened beside it stands by (its tab says `standby`) and gets the desk at the
 user's next prompt to it once nobody holds it, not only at its next start.
-Ending an appointment closes no tab and no Epic.
+Ending an appointment closes no tab and no Epic; `tasks` says what became of each
+task the project had not answered.
 
 Only the Coordinator and the user open, take over, close, revive, or unlink an
 Epic of the project; any other agent is refused (`coordinated`) and writes to the
@@ -72,6 +73,24 @@ is refused too (`desk_repository`): write to the desk, or open it with
 of no desk should have one of its Epics, that agent takes it with
 `hub take <session> --force --asked "<their words>"`. Reading, `epic stop`,
 `epic amend`, `hub send`, and `hub reply` stay as they are.
+
+A task sent to such a project comes back to whoever sent it:
+
+- **As the Coordinator**, open an Epic for a task with `epic open … --for
+  hub:<seq>`; more than one may be for it. When the last of them closes, corex
+  answers the task with what the leads handed back, so do not repeat it. Until then
+  `hub reply` is only a word on the way (`on_the_way`). A task that needs no Epic
+  is settled by `hub reply`. With unanswered tasks at the desk an Epic that is for
+  none of them says so with `--for none`; without either it is refused
+  (`task_unnamed`, with the tasks).
+- **As the sender**, wait for the ring; it says `on_the_way` while the task is not
+  settled. After ten minutes with neither an answer nor an Epic you and the user are
+  told once: ask the user rather than send it again. When the user ends the
+  appointment, a task with no Epic comes back undone, and for one under way you
+  get the `hub take <session>` that makes its Epic yours.
+- **In the place of a sender that is gone**: `corex hub take --request <seq>` has
+  the result come to you, or to the desk you hold. From a sender that is there
+  only the user moves it (`--force --asked "<their words>"`).
 
 ## Epics of a desk
 

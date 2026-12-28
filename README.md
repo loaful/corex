@@ -854,7 +854,17 @@ start that fails after its tab opened pauses that desk until somebody sits down
 there or you appoint again; a folder you never trusted is refused before any tab,
 and `corex trust grant` on the Hub's directory covers all its desks. `corex desk
 appoint <desk> --replace --asked …` puts a new agent in the place of the one
-there, whose tab stays. An Epic for no desk in one of its repositories needs
+there, whose tab stays.
+
+A task written to such a project comes back to whoever sent it. The Coordinator
+opens its Epics with `corex epic open … --for hub:<seq>` (`--for none` when they are
+for no task), and when the last one closes, corex answers the sender with what was
+handed back, whoever closed it. A task that gets neither an answer nor an Epic in ten
+minutes is told to its sender and your desktop once. When you end the appointment,
+the tasks nobody began go back undone. `corex hub take --request <seq>` has the
+result come to another agent when the sender is gone.
+
+An Epic for no desk in one of its repositories needs
 `--no-desk`. `corex
 epic open` also names the Epics other agents have open in the same repository. A
 project you appointed nobody for works as before.
@@ -1034,7 +1044,7 @@ corex epic list [--include-closed] [--closed-within 24h]   # read-only: Epics li
 corex epic refresh [--summary S] [--progress JSON|@FILE|- | --clear-progress] [--input -] [--dry-run] [--fields as_of,progress]   # (the Epic's lead) record its narrative and Slice progress; `epic messages --ids …` reads named mail
 corex epic handback @report.md       # (the Epic's lead, last) record its final report; epic show shows it as hand_back
 corex epic revive <epic-session>     # (you or a personal agent) after a Rex restart, resume the Epic's agents in their own blocks
-corex hub take [<epic-session>] [--force]   # (a personal agent) own an Epic whose owner is gone; with no session, list them
+corex hub take [<epic-session>] [--force]   # (a personal agent) own an Epic whose owner is gone; with no session, list them; --request <seq>: a task's result comes to you
 corex desk list                      # (the Operator) the Hub's desks, their folders, who holds each, their open Epics, and unanswered messages (--desk: one)
 corex desk send site --body "…" [--asked "…"] [--op-id ID]   # (the Operator) write to a desk: rings its holder, opens its Coordinator (--no-open: not), or waits for the next
 corex hub notify --ref inbox:42 --event-id ev-1 [--hub ~/me] [--summary "…"]   # (your program) keep an event in the Hub's inbox and show it on the desktop

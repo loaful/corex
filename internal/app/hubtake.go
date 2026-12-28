@@ -407,19 +407,29 @@ func (e Env) takePacket(res *TakeResult, hub core.HubKey) error {
 // tellTaken mails from, in corex's name, that me took the Epic of res over, and
 // the user's words for it when there are any.
 func (e Env) tellTaken(ctx context.Context, from, me agent, res TakeResult, asked string) error {
-	if asked = strings.TrimSpace(asked); asked != "" {
-		asked = "The user's words for it, as " + string(me.Handle) + " gave them: " + strconv.Quote(asked) + "\n"
-	}
 	name := res.SessionID
 	if res.Name != "" {
 		name = oneLine(res.Name, notifySummaryMax) + " (" + res.SessionID + ")"
 	}
+	return e.tell(ctx, from, "notify epic taken over by "+string(me.Handle),
+		fmt.Sprintf("%s took over the Epic %s from you with `corex hub take --force`. Its reports ring %s from now on, not you. "+
+			"What you know of it that its inbox does not say, mail to %s.\n%s", me.Handle, strconv.Quote(name), me.Handle, me.Handle, relayed(me.Handle, asked)))
+}
+
+// relayed quotes the user's words asked, as by gave them, "" for none.
+func relayed(by core.Handle, asked string) string {
+	if asked = strings.TrimSpace(asked); asked == "" {
+		return ""
+	}
+	return "The user's words for it, as " + string(by) + " gave them: " + strconv.Quote(asked) + "\n"
+}
+
+// tell mails to, in corex's name, and wakes it.
+func (e Env) tell(ctx context.Context, to agent, subject, body string) error {
 	sent, _, err := e.post(ctx, Outgoing{
-		Op: core.Operation{Kind: core.OpNotify, System: true}, From: from.Handle, To: []core.Handle{from.Handle},
+		Op: core.Operation{Kind: core.OpNotify, System: true}, From: to.Handle, To: []core.Handle{to.Handle},
 		Args: []string{"--allow-self", "--kind", "status", "--notify", "wake", "--priority", "normal", "--labels", amq.SystemLabel,
-			"--subject", "notify epic taken over by " + string(me.Handle),
-			"--body", fmt.Sprintf("%s took over the Epic %s from you with `corex hub take --force`. Its reports ring %s from now on, not you. "+
-				"What you know of it that its inbox does not say, mail to %s.\n%s", me.Handle, strconv.Quote(name), me.Handle, me.Handle, asked)},
+			"--subject", subject, "--body", body},
 	})
 	if sent.ID == "" {
 		if err == nil {
@@ -427,8 +437,8 @@ func (e Env) tellTaken(ctx context.Context, from, me agent, res TakeResult, aske
 		}
 		return err
 	}
-	if err := e.ensureWaker(ctx, from); err != nil {
-		fmt.Fprintf(Diagnostics, "notify %s: the waker: %v\n", from.Handle, err)
+	if err := e.ensureWaker(ctx, to); err != nil {
+		fmt.Fprintf(Diagnostics, "notify %s: the waker: %v\n", to.Handle, err)
 	}
 	return nil
 }

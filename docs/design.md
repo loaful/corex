@@ -2359,6 +2359,8 @@ Overridable with `COREX_HOME` (tests use a temporary directory).
 │       ├── hub-ring/<sha256(hub_key)[:16]>/rings/<sha256(seq, dedupe_key)>.json  one inbox entry's ring: its pinned sends, when it was shown on the desktop (shown_at), or why it is suppressed
 │       ├── desks/<sha256(hub dir)[:24]>/<sha256(desk)[:24]>/appointment.json  the user's word that the desk's project has a Coordinator, or had one
 │       ├── desks/<sha256(hub dir)[:24]>/<sha256(desk)[:24]>/opening.json  the last Coordinator opened there, or why none was
+│       ├── desks/<sha256(hub dir)[:24]>/requests/<seq>.json  who took over the result of the task <seq> (hub take --request)
+│       ├── desks/<sha256(hub dir)[:24]>/keeper.lock, keeper-next.lock, keeper-wake  held by the Hub's desk keeper, by the one that waits for it, and written by each start of one
 │       ├── sessions/<session_id>/view.json  the session's view, written whole by its watcher, with the lead's narrative and progress (epic refresh)
 │       ├── sessions/<session_id>/crew.json  the crew the session works as (agent join CREW, epic open --crew)
 │       ├── sessions/<session_id>/policy.json the session's policy: Hub or Epic, lead_role and lead_handle, external writes (epic open; ME_LANE)
@@ -2713,11 +2715,13 @@ was opened in and not its repository, so Git is asked for each (`epicsBeside`).
 **Opening a Coordinator.** Work that waits at an appointed desk with nobody there
 opens one. The keeper of the Hub does it (`KeepDesks`, `corex __internal desk-keep
 <dir>`): a process of its own, one at a time per Hub directory, that reads what is
-owed from the records, does it, and ends when nothing is. Whatever may owe it work
-starts it after that work is on record: a ring nobody can hear (`ringEntry`), so
-`desk send`, every report, and every sweep, and `desk appoint`. One keeper more
-waits for the running one and looks again after it, which covers what was written
-as that one ended; a third returns at once. A keeper that dies loses nothing: the
+owed from the records, does it, and ends when nothing is, or, while a task may
+still become late (**What becomes of a task**), once none can. Whatever may owe it
+work starts it after that work is on record: a ring nobody can hear (`ringEntry`),
+so `desk send`, every report, and every sweep, `desk appoint`, and a task to a
+project with a Coordinator. A start wakes a keeper that rests
+(`WakeDeskKeeper`). One keeper more waits for the running one and looks again after
+it, which covers what was written as that one ended; a third returns at once. A keeper that dies loses nothing: the
 next one reads the same records.
 
 What opens one is an entry that wants an answer: a message that is no answer and
@@ -2763,6 +2767,40 @@ adoption; once nothing came of the start they may.
 An end writes its record first. No opening begins after it, and it waits for the
 one under way, whose agent is adopted as a personal agent since the record it
 reads has ended.
+
+**What becomes of a task.** A task is a message to a desk (`internal/app/desktask.go`).
+In a project with a Coordinator its sender hears what came of it, from corex and
+not from an agent that must remember to. `epic open --for hub:<seq>` records the
+task in the Epic's lifecycle and in its op (`for`), as part of the request like the
+desk. With unanswered tasks kept since the appointment an open for the desk needs
+`--for`, a task or `none` (`refuseTask`). What corex owes is read from the records
+each time (`owedWords`), and each word is an entry of the Hub's inbox by `corex`, an
+answer to the task under a dedupe key of its own, so it is said once whoever looks:
+
+| The task | Word | Key | Settles it |
+|---|---|---|---|
+| all of its Epics are closed | where each stands, and what its lead last handed back | `result:<seq>` | yes |
+| the appointment ended, and no Epic was opened for it | it was not done | `result:<seq>` | yes |
+| the appointment ended while an Epic is open | who is gone, and `hub take <epic>` | `gone:<seq>` | no |
+| neither an answer nor an Epic for ten minutes | who should have taken it up; the desktop shows it too (`tellsDesktop`) | `late:<seq>` | no |
+
+An entry that does not settle its task says `on_the_way`, as does a `hub reply` to
+a task an open Epic is for. They are kept under the Epic lifecycle lock
+(`keepWords`), under which an Epic opens for a task or closes, an answer to a task
+is kept, and an appointment ends, so no two of these cross. `epic close` says the
+result itself (`answerClosed`), and `desk dismiss` its words; the keeper and every
+sweep of the Hub (`HubSweep`) say what one that died left. The keeper alone tells
+of a late task: with no Epic open no other process of corex runs, so it rests until
+the task's time and then looks. An end records the last entry it found
+(`ended_seq`): what is kept later is a message to a project with no Coordinator, and
+so is one kept before the appointment, or sent with `--no-open`.
+
+The word goes to whoever asked (`asker`): the desk the sender held, the sender, or
+the user's desktop, as an answer always did, or whoever took the result over with
+`hub take --request <seq>` (`desks/<hub>/requests/<seq>.json`). A sender that is
+there keeps its result unless the user says otherwise (`--force --asked`). In a
+project that has no Coordinator nothing of this holds: `--for hub:<seq>` is refused
+(`no_coordinator`), and `hub reply` answers a message at once.
 
 **An Epic of a desk.** Who owns an Epic is one fact with two kinds of value
 (`epicOwner`): a personal agent, as before desks, or a desk. The lifecycle

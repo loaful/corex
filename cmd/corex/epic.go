@@ -30,6 +30,10 @@ func epicOpen(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if asked, err = readText(asked, c.Stdin); err != nil {
 		return cli.Result{}, err
 	}
+	task, err := app.ParseTaskRef(in.Str("for"))
+	if err != nil {
+		return cli.Result{}, err
+	}
 	env, op, err := operator(c)
 	if err != nil {
 		return cli.Result{}, err
@@ -38,7 +42,7 @@ func epicOpen(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	ctx, cancel := within(c, in.Duration("timeout", 90*time.Second))
 	defer cancel()
 	res, err := env.OpenEpicFor(ctx, op, app.EpicRequest{Name: in.Arg("name"), Dir: in.Str("cwd"), Goal: goalFile, GoalText: goalText,
-		Asked: asked, Harness: in.Str("harness"), Crew: in.Str("crew"), Hub: in.Str("hub"), Desk: in.Str("desk"), NoDesk: in.Bool("no-desk"), OpID: in.Str("op-id"), DryRun: in.DryRun()})
+		Asked: asked, Harness: in.Str("harness"), Crew: in.Str("crew"), Hub: in.Str("hub"), Desk: in.Str("desk"), NoDesk: in.Bool("no-desk"), For: task, OpID: in.Str("op-id"), DryRun: in.DryRun()})
 	return epicOpened(res, err, in.Str("op-id"), op.Personal())
 }
 

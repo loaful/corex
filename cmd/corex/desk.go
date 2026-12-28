@@ -139,6 +139,17 @@ func dismissedText(r app.DismissResult) func(io.Writer) error {
 		for _, x := range r.Epics {
 			fmt.Fprintf(w, "  %s  %s  %s\n", cell(x.SessionID, 64), cell(x.Name, 80), cell(x.LifecycleState, 20))
 		}
+		for _, t := range r.Tasks {
+			to := t.To
+			if to == "" {
+				to = "the desktop"
+			}
+			what := "goes back undone to " + to
+			if t.Outcome == app.TaskCarried {
+				what = "goes on, and its result comes to " + to
+			}
+			fmt.Fprintf(w, "  #%d  %s: %s\n", t.Seq, cell(t.Subject, 80), cell(what, 120))
+		}
 		return nil
 	}
 }
@@ -218,6 +229,9 @@ func desksText(desks []app.DeskView) func(io.Writer) error {
 					from = m.FromDesk + " (" + from + ")"
 				}
 				fmt.Fprintf(w, "  #%d  %s  message from %s: %s\n", m.Seq, when(m.At), cell(from, 80), cell(m.Subject, 80))
+				if len(m.Epics) > 0 {
+					fmt.Fprintf(w, "    its Epic is open: %s\n", cell(strings.Join(m.Epics, ", "), 160))
+				}
 			}
 		}
 		_, err := fmt.Fprintln(w, "\nread an entry: corex hub inbox --since <its number - 1> --limit 1")

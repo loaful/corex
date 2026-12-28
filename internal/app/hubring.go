@@ -165,7 +165,22 @@ func (e Env) ringOnce(ctx context.Context, x store.HubInboxEntry, fresh bool) (r
 		}
 	}
 	o, err := e.carryRing(ctx, x, r)
-	return o, errors.Join(err, e.Store.SetHubWait(x.HubKey, x.Seq, !o.settled()))
+	settled := o.settled()
+	if err == nil && settled && tellsDesktop(x) {
+		o.Shown, err = e.showToo(ctx, x)
+		settled = o.Shown
+	}
+	return o, errors.Join(err, e.Store.SetHubWait(x.HubKey, x.Seq, !settled))
+}
+
+// showToo shows x, which its owner heard, on the desktop too. The caller holds
+// LockNotify.
+func (e Env) showToo(ctx context.Context, x store.HubInboxEntry) (shown bool, err error) {
+	r, _, err := e.Store.HubRing(x.HubKey, x.Seq, x.DedupeKey)
+	if err != nil {
+		return false, err
+	}
+	return e.showEntry(ctx, x, &r, noticeEvent)
 }
 
 // carryRing carries r, x's ring, on from its state (the package comment's
@@ -825,6 +840,11 @@ func (e Env) startHubSweep(hub core.HubKey) {
 func (e Env) HubSweep(ctx context.Context, hub core.HubKey) error {
 	_ = e.Collect(ctx)
 	e.retryRefusedOpenings(ctx, hub.Dir())
+	if next, err := e.returnTasks(ctx, hub.Dir()); err != nil {
+		fmt.Fprintf(Diagnostics, "the tasks of %s: %v\n", hub.Dir(), err)
+	} else if !next.IsZero() {
+		e.startDeskKeeper(ctx, hub.Dir())
+	}
 	e.strandedRings(ctx, hub)
 	return e.sweepHub(ctx, hub, nil)
 }

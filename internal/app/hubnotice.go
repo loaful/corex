@@ -90,6 +90,12 @@ func (e Env) entryNotice(x store.HubInboxEntry, why noticeWhy) (title, text stri
 // messageNotice is the desktop notice of the message x, which waits where: an
 // answer to the user whole, else who it is for and that nobody is there.
 func (e Env) messageNotice(x store.HubInboxEntry, why noticeWhy, where string) (title, text string) {
+	if tellsDesktop(x) {
+		return "corex: " + x.FromDesk, x.Body + "It is " + where + "."
+	}
+	if why == noticeEvent && x.OnTheWay {
+		return "corex: a word from " + x.FromDesk, fmt.Sprintf("%s\nIt is %s.", oneLine(x.Body, notifySummaryMax), where)
+	}
 	if why == noticeEvent {
 		return fmt.Sprintf("corex: an answer from %s", cmp.Or(x.FromDesk, string(x.By))), fmt.Sprintf("%s\nIt is %s.", oneLine(x.Body, notifySummaryMax), where)
 	}
@@ -135,6 +141,8 @@ func (e Env) noticeOpened(ctx context.Context, name string, by core.Handle, d co
 // entryWhat names x's event in a few words.
 func entryWhat(x store.HubInboxEntry) string {
 	switch {
+	case x.Kind == store.InboxMessage && x.OnTheWay:
+		return fmt.Sprintf("A word from %s on hub:%d", cmp.Or(x.FromDesk, string(x.By)), x.InReplyTo)
 	case x.Kind == store.InboxMessage && x.InReplyTo != 0:
 		return "An answer from " + cmp.Or(x.FromDesk, string(x.By))
 	case x.Kind == store.InboxMessage:
