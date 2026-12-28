@@ -57,7 +57,11 @@ func TestEpicCloseWaitsForGitSlotsCheck(t *testing.T) {
 			if err := json.Unmarshal([]byte(r.stdout), &env); err != nil {
 				t.Fatalf("%v: %q %q", err, r.stdout, r.stderr)
 			}
-			if r.code != c.code || env.Error != nil && env.Error.Details["reason"] != c.reason {
+			var reason any
+			if env.Error != nil {
+				reason = env.Error.Details["reason"]
+			}
+			if r.code != c.code || reason != c.reason {
 				t.Fatalf("exit %d, want %d: %s %+v", r.code, c.code, env.Data, env.Error)
 			}
 			asked, _ := os.ReadFile(calls)
