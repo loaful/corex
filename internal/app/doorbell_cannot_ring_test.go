@@ -22,7 +22,7 @@ func TestAnUnsupervisedDoorbellThatCannotRingIsToldAtOnce(t *testing.T) {
 	e := fixture(t, f, "m1")
 	e.SelfBin = longSelfBin
 	var desk []string
-	e.Notify = func(_, text string) error { desk = append(desk, text); return nil }
+	e.Notify = func(_ Location, _, text string) error { desk = append(desk, text); return nil }
 	o := inject(e)
 	if o.Progress != core.Failed || o.Code != core.CodeDoorbellTooWide || len(f.writes) != 0 {
 		t.Fatalf("setup: inject %+v writes %q, want failed/%s and nothing typed", o, f.writes, core.CodeDoorbellTooWide)
@@ -43,7 +43,7 @@ func TestADoorbellThatCannotRingIsToldWhenItsLogIsBusy(t *testing.T) {
 	e := fixture(t, f, "m1")
 	e.SelfBin = longSelfBin
 	var desk []string
-	e.Notify = func(_, text string) error { desk = append(desk, text); return nil }
+	e.Notify = func(_ Location, _, text string) error { desk = append(desk, text); return nil }
 	unlock, err := e.Store.LockLedger(context.Background(), "codex")
 	if err != nil {
 		t.Fatal(err)
@@ -68,7 +68,7 @@ func TestAnUnloggedAttemptIsNotPinnedOnTheNextLease(t *testing.T) {
 	f := &fakeTerm{state: "idle", submit: true}
 	e := fixture(t, f, "m1")
 	var desk []string
-	e.Notify = func(_, text string) error { desk = append(desk, text); return nil }
+	e.Notify = func(_ Location, _, text string) error { desk = append(desk, text); return nil }
 	rec, ok, err := e.agentOf("codex")
 	if err != nil || !ok || rec.lease == nil {
 		t.Fatalf("setup: agentOf codex: %v %v", ok, err)
