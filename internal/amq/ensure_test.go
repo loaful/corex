@@ -346,3 +346,28 @@ func TestEnsureMailboxSurvivesAnOlderRosterWriter(t *testing.T) {
 		t.Fatalf("roster %v: pi-01 was lost to the older writer", got)
 	}
 }
+
+// A waker says in its environment, which amq hands to the injector, the
+// --inject-timeout it was started with, and never one it inherited.
+func TestAWakerTellsItsInjectorItsTimeout(t *testing.T) {
+	t.Setenv(InjectTimeoutEnv, "1s")
+	if slices.ContainsFunc(amqEnv(), func(kv string) bool { return strings.HasPrefix(kv, InjectTimeoutEnv+"=") }) {
+		t.Errorf("another amq command passes on %s", InjectTimeoutEnv)
+	}
+	dir := t.TempDir()
+	told := filepath.Join(dir, "told")
+	script, calls := stubAmq(t, "printf %s \"$"+InjectTimeoutEnv+"\" > '"+told+"'")
+	p, err := spawn(script, Waker{InjectVia: "/x/inject", Handle: "h", Root: dir}, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-p.exited
+	b, err := os.ReadFile(told)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := func(string) string { return string(b) }
+	if argv := calls(); len(argv) != 1 || !strings.Contains(argv[0], "--inject-timeout "+InjectTimeoutFrom(env).String()+" ") {
+		t.Errorf("the injector is told %q by the waker %q", b, argv)
+	}
+}

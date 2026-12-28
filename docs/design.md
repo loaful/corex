@@ -1726,15 +1726,22 @@ saved target. Neither is the server endpoint: it is the lease's, because the
 waker's environment is not guaranteed to carry `REX_SERVER`, and a lease can
 move.
 
-`amq wake` is started with `--inject-timeout 10s` (`amq.InjectTimeout`). amq
+`amq wake` is started with `--inject-timeout 20s` (`amq.InjectTimeout`). amq
 kills an injector still running then and holds its cohort as failed, even
 after a progress line, so the injector reports within `app.InjectBudget`
-(9 s from its start), leaving 1 s for the process around it. Each step has
+(19 s from its start), leaving 1 s for the process around it. The waker says
+its timeout in `COREX_INJECT_TIMEOUT`, which amq hands to the injector, since
+a waker outlives an upgrade of corex: one that says none was started with
+10 s, or was repaired by amq, and its injector ends within 9 s. Each step has
 a deadline counted back from that end, so a slow step gives up its own share
 and pushes nothing later: the unsupervised stuck check (1 s), logging the
 attempt (1 s, the ledger lock waited for no longer), `app.ConfirmBudget`
 (4 s) to confirm and clean up, and observing before the write gets the rest
-(2 s); an observation that runs out of it defers, and amq rings again. A Rex
+(12 s, or 2 s under a waker with 10 s); an observation that runs out of it
+defers, and amq rings again, after 5 s at first and up to 2 min later. It asks
+Rex about seven questions, each a process: 2 s did for them on an idle Mac,
+and on one with a load of 100 a hundred doorbells were put off within two
+hours, some for minutes (2026-12-28, **reproduced**). A Rex
 call outlives its context by at most `rex.CancelGrace` (0.5 s, waiting for
 output a wrapper's child may hold), and every step that ends in one keeps
 that grace inside its share. The watchdog's handoff of a pane it found ready
@@ -2108,14 +2115,14 @@ stall the send or every tab's adoption.
 
 A waker is judged by whether it lives, never by how fast it answers. `amq wake
 check` asks the waker's loop and waits one second for it, and the loop answers
-nothing while it runs the injector, which may take 10 s (`InjectTimeout`): the
+nothing while it runs the injector, which may take 20 s (`InjectTimeout`): the
 check then says `degraded`, `live`, and `health.status` `unresponsive`
 (measured with amq 0.299.0). A waker brought back while mail waits rings at
 once, so this is its usual first state. A live waker of ours is therefore kept
 whether or not its loop answered (`DecideWake`); taking it for a dead one
 replaced it in mid-doorbell, which rang twice. A collect, which has the time,
 looks at a silent waker until it answers, and reports one silent for longer
-than a doorbell takes (12 s) as hung. It is not replaced: `amq wake retire`
+than a doorbell takes (22 s) as hung. It is not replaced: `amq wake retire`
 waits for the same loop, and did not return for a stopped process in 70 s.
 
 A waker that was started and still runs when its caller's time ends is slow,

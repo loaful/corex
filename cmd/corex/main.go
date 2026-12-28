@@ -39,7 +39,7 @@ func run(args []string, s out.Streams, getenv func(string) string, stdin io.Read
 		case "hook":
 			return runHook(args[1:], s, getenv, stdin)
 		case "inject":
-			return runInject(args[1:], s)
+			return runInject(args[1:], s, getenv)
 		case "__internal":
 			return runInternal(args[1:], s, getenv, stdin)
 		}

@@ -458,8 +458,8 @@ func runAmqIn(ctx context.Context, amqBin string, stdin io.Reader, args ...strin
 func amqEnv() []string {
 	var out []string
 	for _, kv := range os.Environ() {
-		if isAmqPinEnv(kv) {
-			continue
+		if isAmqPinEnv(kv) || strings.HasPrefix(kv, InjectTimeoutEnv+"=") {
+			continue // the timeout is of one waker, and only spawn says it
 		}
 		out = append(out, kv)
 	}

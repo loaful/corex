@@ -41,7 +41,8 @@ const (
 const (
 	// InjectBudget bounds one Inject run whole: observing before the write,
 	// typing, confirming and cleaning up, logging the attempt, and the
-	// unsupervised stuck check.
+	// unsupervised stuck check. An injector whose waker gives it less ends
+	// sooner (InjectBudgetFrom).
 	InjectBudget = amq.InjectTimeout - injectHeadroom
 	// injectHeadroom is what InjectBudget leaves of amq's timeout for the
 	// rest of the process: starting, loading its environment, printing the
@@ -53,6 +54,11 @@ const (
 	// logged (checkUnsupervisedStuck): a desktop alert at most.
 	escalateFor = time.Second
 )
+
+// InjectBudgetFrom is how long the injector with this environment may run.
+func InjectBudgetFrom(getenv func(string) string) time.Duration {
+	return min(InjectBudget, amq.InjectTimeoutFrom(getenv)-injectHeadroom)
+}
 
 // Inject types a doorbell into an agent at rest and confirms it started.
 // Every outcome, including errors, is reported as a progress marker: amq
