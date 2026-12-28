@@ -11,15 +11,15 @@ import (
 )
 
 const (
-	// deskWait bounds a command that may wait for a Coordinator to start, and
+	// projectWait bounds a command that may wait for a Coordinator to start, and
 	// answers before its own bound when that takes longer.
-	deskWait = 75 * time.Second
+	projectWait = 75 * time.Second
 	// dismissWait is an end's, which waits for the one under way whole.
 	dismissWait = 150 * time.Second
 )
 
-// deskList lists the desks of a Hub and who holds each (app.ListDesks).
-func deskList(c *cli.Ctx, in cli.Input) (cli.Result, error) {
+// projectList lists the projects of a Hub and who holds each (app.ListProjects).
+func projectList(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	env, op, err := operator(c)
 	if err != nil {
 		return cli.Result{}, err
@@ -27,20 +27,20 @@ func deskList(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	env = onServer(env, c, op.Loc.Server)
 	ctx, cancel := within(c, 30*time.Second)
 	defer cancel()
-	desks, err := env.ListDesks(ctx, c.Getenv, in.Str("hub"), in.Str("project"))
+	projects, err := env.ListProjects(ctx, c.Getenv, in.Str("hub"), in.Str("project"))
 	if err != nil {
 		return cli.Result{}, err
 	}
-	page, err := cli.Page(desks, in, "project list|"+in.Str("hub")+"|"+in.Str("project"))
+	page, err := cli.Page(projects, in, "project list|"+in.Str("hub")+"|"+in.Str("project"))
 	if err != nil {
 		return cli.Result{}, err
 	}
-	return cli.Result{Data: page, Human: desksText(page.Items)}, nil
+	return cli.Result{Data: page, Human: projectsText(page.Items)}, nil
 }
 
-// deskAppoint gives a project a Coordinator, on the user's words
-// (app.AppointDesk).
-func deskAppoint(c *cli.Ctx, in cli.Input) (cli.Result, error) {
+// projectAppoint gives a project a Coordinator, on the user's words
+// (app.AppointProject).
+func projectAppoint(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	asked, err := readText(in.Str("asked"), c.Stdin)
 	if err != nil {
 		return cli.Result{}, err
@@ -50,9 +50,9 @@ func deskAppoint(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		return cli.Result{}, err
 	}
 	env = onServer(env, c, op.Loc.Server)
-	ctx, cancel := within(c, deskWait)
+	ctx, cancel := within(c, projectWait)
 	defer cancel()
-	res, err := env.AppointDesk(ctx, op, app.AppointRequest{Hub: in.Str("hub"), Desk: in.Arg("project"), Repos: in.All("repo"),
+	res, err := env.AppointProject(ctx, op, app.AppointRequest{Hub: in.Str("hub"), Project: in.Arg("project"), Repos: in.All("repo"),
 		Harness: in.Str("harness"), Model: in.Str("model"), Effort: in.Str("effort"), Replace: in.Bool("replace"), Asked: asked, DryRun: in.DryRun()})
 	if err != nil {
 		return cli.Result{}, err
@@ -60,8 +60,8 @@ func deskAppoint(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	return cli.Result{Data: res, Human: appointedText(res)}, nil
 }
 
-// deskDismiss ends it (app.DismissDesk).
-func deskDismiss(c *cli.Ctx, in cli.Input) (cli.Result, error) {
+// projectDismiss ends it (app.DismissProject).
+func projectDismiss(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	asked, err := readText(in.Str("asked"), c.Stdin)
 	if err != nil {
 		return cli.Result{}, err
@@ -73,7 +73,7 @@ func deskDismiss(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	env = onServer(env, c, op.Loc.Server)
 	ctx, cancel := within(c, dismissWait)
 	defer cancel()
-	res, err := env.DismissDesk(ctx, op, app.DismissRequest{Hub: in.Str("hub"), Desk: in.Arg("project"), Asked: asked, DryRun: in.DryRun()})
+	res, err := env.DismissProject(ctx, op, app.DismissRequest{Hub: in.Str("hub"), Project: in.Arg("project"), Asked: asked, DryRun: in.DryRun()})
 	if err != nil {
 		return cli.Result{}, err
 	}
@@ -99,7 +99,7 @@ func appointedText(r app.AppointResult) func(io.Writer) error {
 		if r.DryRun {
 			dry = "dry run: "
 		}
-		_, err := fmt.Fprintf(w, "%s%s: %s; %s\n", dry, cell(r.Desk.Name, 80), whole(appointmentText(*r.Appointed)), whole(coordinatorText(r.Coordinator)))
+		_, err := fmt.Fprintf(w, "%s%s: %s; %s\n", dry, cell(r.Project.Name, 80), whole(appointmentText(*r.Appointed)), whole(coordinatorText(r.Coordinator)))
 		return err
 	}
 }
@@ -130,12 +130,12 @@ func dismissedText(r app.DismissResult) func(io.Writer) error {
 	return func(w io.Writer) error {
 		switch {
 		case !r.Changed:
-			_, err := fmt.Fprintf(w, "%s has no Coordinator\n", cell(r.Desk.Name, 80))
+			_, err := fmt.Fprintf(w, "%s has no Coordinator\n", cell(r.Project.Name, 80))
 			return err
 		case r.DryRun:
 			fmt.Fprint(w, "dry run: ")
 		}
-		fmt.Fprintf(w, "%s has no Coordinator any more; its open Epics stay the project's (%d)\n", cell(r.Desk.Name, 80), len(r.Epics))
+		fmt.Fprintf(w, "%s has no Coordinator any more; its open Epics stay the project's (%d)\n", cell(r.Project.Name, 80), len(r.Epics))
 		for _, x := range r.Epics {
 			fmt.Fprintf(w, "  %s  %s  %s\n", cell(x.SessionID, 64), cell(x.Name, 80), cell(x.LifecycleState, 20))
 		}
@@ -154,8 +154,8 @@ func dismissedText(r app.DismissResult) func(io.Writer) error {
 	}
 }
 
-// deskSend writes to a desk (app.SendToDesk).
-func deskSend(c *cli.Ctx, in cli.Input) (cli.Result, error) {
+// projectSend writes to a project (app.SendToProject).
+func projectSend(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	body, err := cli.ReadBody(in.Str("body"), c.Stdin)
 	if err != nil {
 		return cli.Result{}, err
@@ -165,46 +165,46 @@ func deskSend(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		return cli.Result{}, err
 	}
 	env = onServer(env, c, op.Loc.Server)
-	ctx, cancel := within(c, deskWait)
+	ctx, cancel := within(c, projectWait)
 	defer cancel()
-	res, err := env.SendToDesk(ctx, op, app.DeskSendRequest{Hub: in.Str("hub"), Desk: in.Arg("project"), Body: body, Asked: in.Str("asked"), OpID: in.Str("op-id"), NoOpen: in.Bool("no-open"), DryRun: in.DryRun()})
+	res, err := env.SendToProject(ctx, op, app.ProjectSendRequest{Hub: in.Str("hub"), Project: in.Arg("project"), Body: body, Asked: in.Str("asked"), OpID: in.Str("op-id"), NoOpen: in.Bool("no-open"), DryRun: in.DryRun()})
 	if err != nil {
 		return cli.Result{}, err
 	}
-	return cli.Result{Data: res, Human: deskSentText(res)}, nil
+	return cli.Result{Data: res, Human: projectSentText(res)}, nil
 }
 
-// deskSentText says what became of a message to a desk, and which folder to
+// projectSentText says what became of a message to a project, and which folder to
 // open an agent in while nobody is there.
-func deskSentText(r app.DeskSendResult) func(io.Writer) error {
+func projectSentText(r app.ProjectSendResult) func(io.Writer) error {
 	return func(w io.Writer) error {
 		kept := fmt.Sprintf("hub:%d", r.Seq)
 		if r.DryRun {
 			kept = "dry run: the message"
 		}
-		if r.Desk.Holder != nil {
-			_, err := fmt.Fprintf(w, "%s is for the project %s, held by %s\n", kept, cell(r.Desk.Name, 80), cell(string(*r.Desk.Holder), 40))
+		if r.Project.Holder != nil {
+			_, err := fmt.Fprintf(w, "%s is for the project %s, held by %s\n", kept, cell(r.Project.Name, 80), cell(string(*r.Project.Holder), 40))
 			return err
 		}
 		if r.Coordinator.Status != app.CoordinatorNone {
-			_, err := fmt.Fprintf(w, "%s waits for the project %s; %s\n", kept, cell(r.Desk.Name, 80), whole(coordinatorText(r.Coordinator)))
+			_, err := fmt.Fprintf(w, "%s waits for the project %s; %s\n", kept, cell(r.Project.Name, 80), whole(coordinatorText(r.Coordinator)))
 			return err
 		}
-		_, err := fmt.Fprintf(w, "%s is for the project %s, where nobody is: it waits for the next agent opened in %s\n", kept, cell(r.Desk.Name, 80), whole(r.Desk.Folder))
+		_, err := fmt.Fprintf(w, "%s is for the project %s, where nobody is: it waits for the next agent opened in %s\n", kept, cell(r.Project.Name, 80), whole(r.Project.Folder))
 		return err
 	}
 }
 
-// desksText lists desks, each with who holds it, the folder to open an agent
+// projectsText lists projects, each with who holds it, the folder to open an agent
 // in, its open Epics with what waits on them, and the messages nothing has
 // answered.
-func desksText(desks []app.DeskView) func(io.Writer) error {
+func projectsText(projects []app.ProjectView) func(io.Writer) error {
 	return func(w io.Writer) error {
-		if len(desks) == 0 {
+		if len(projects) == 0 {
 			_, err := fmt.Fprintln(w, "The Hub has no project: a folder directly under its projects directory is one.")
 			return err
 		}
-		for _, d := range desks {
+		for _, d := range projects {
 			holder := "nobody"
 			if d.Holder != nil {
 				holder = string(*d.Holder)
@@ -225,8 +225,8 @@ func desksText(desks []app.DeskView) func(io.Writer) error {
 			}
 			for _, m := range d.Messages {
 				from := string(m.By)
-				if m.FromDesk != "" {
-					from = m.FromDesk + " (" + from + ")"
+				if m.FromProject != "" {
+					from = m.FromProject + " (" + from + ")"
 				}
 				fmt.Fprintf(w, "  #%d  %s  message from %s: %s\n", m.Seq, when(m.At), cell(from, 80), cell(m.Subject, 80))
 				if len(m.Epics) > 0 {

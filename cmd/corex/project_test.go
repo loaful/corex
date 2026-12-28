@@ -10,12 +10,12 @@ import (
 	"github.com/loaful/corex/internal/app"
 )
 
-// From a terminal, with no Rex and nobody at the desk: desk send keeps the
-// message and names the folder to open an agent in, desk list and hub inbox
+// From a terminal, with no Rex and nobody holding the project: project send keeps the
+// message and names the folder to open an agent in, project list and hub inbox
 // show it to a person and a program, and hub reply answers it.
 // A body with control characters is refused. (The sender is not asserted: it is the
 // harness this test runs under, or the user.)
-func TestDeskCommandsFromATerminal(t *testing.T) {
+func TestProjectCommandsFromATerminal(t *testing.T) {
 	isolate(t)
 	stubTools(t)
 	hub, err := filepath.EvalSymlinks(t.TempDir())
@@ -28,8 +28,8 @@ func TestDeskCommandsFromATerminal(t *testing.T) {
 	}
 	args := []string{"project", "send", "site", "--hub", hub, "--body", "the API moved", "--asked", "tell site", "--op-id", "op-1"}
 	code, env := machine(t, args...)
-	var sent app.DeskSendResult
-	if err := json.Unmarshal(env.Data, &sent); code != 0 || err != nil || sent.Seq != 1 || sent.Desk.Holder != nil || sent.Desk.Folder != folder || !strings.Contains(string(env.Data), `"holder":null`) {
+	var sent app.ProjectSendResult
+	if err := json.Unmarshal(env.Data, &sent); code != 0 || err != nil || sent.Seq != 1 || sent.Project.Holder != nil || sent.Project.Folder != folder || !strings.Contains(string(env.Data), `"holder":null`) {
 		t.Fatalf("project send: exit %d %s", code, env.Data)
 	}
 	if r := invoke(t, "", append(args, "--text")...); r.code != 0 || !strings.Contains(r.stdout, "where nobody is: it waits for the next agent opened in "+folder) {

@@ -33,15 +33,15 @@ type AppointmentWord struct {
 	Asked string      `json:"asked"`
 }
 
-// Appointment is the user's word that the project of a desk has a Coordinator.
-// There is one record per desk, and it is the only thing that says so: the
+// Appointment is the user's word that a project has a Coordinator.
+// There is one record per project, and it is the only thing that says so: the
 // name an agent goes by follows it, and what an agent may do for the project
-// is read from it. It stands from Began until Ended is set; a desk with no
+// is read from it. It stands from Began until Ended is set; a project with no
 // record, or one that ended, is worked at as if there were none.
 type Appointment struct {
-	Desk  core.Desk        `json:"desk"`
-	Began AppointmentWord  `json:"began"`
-	Ended *AppointmentWord `json:"ended,omitempty"`
+	Project core.Project     `json:"desk"`
+	Began   AppointmentWord  `json:"began"`
+	Ended   *AppointmentWord `json:"ended,omitempty"`
 	// Repos are the repositories of the project, the only ones corex knows it
 	// by; none when the user said that it has none.
 	Repos []Repository `json:"repos"`
@@ -64,19 +64,19 @@ type Appointment struct {
 // Stands reports whether the project has a Coordinator by a's word now.
 func (a Appointment) Stands() bool { return !a.Began.At.IsZero() && a.Ended == nil }
 
-// deskDir is where what corex knows of the desk d is kept.
-func (p Paths) deskDir(d core.Desk) string {
+// projectDir is where what corex knows of the project d is kept.
+func (p Paths) projectDir(d core.Project) string {
 	return filepath.Join(p.Extensions(), "desks", hubDirHash(d.Hub), hubDirHash(d.Name))
 }
 
-func (p Paths) appointmentPath(d core.Desk) string {
-	return filepath.Join(p.deskDir(d), "appointment.json")
+func (p Paths) appointmentPath(d core.Project) string {
+	return filepath.Join(p.projectDir(d), "appointment.json")
 }
 
-// Appointment reads the record of the desk d; ok is false for one nobody was
+// Appointment reads the record of the project d; ok is false for one nobody was
 // ever appointed for. One that cannot be read is an error, never none: none
 // opens the project to every personal agent.
-func (s Store) Appointment(d core.Desk) (a Appointment, ok bool, err error) {
+func (s Store) Appointment(d core.Project) (a Appointment, ok bool, err error) {
 	if d.IsZero() {
 		return a, false, nil
 	}
@@ -84,8 +84,8 @@ func (s Store) Appointment(d core.Desk) (a Appointment, ok bool, err error) {
 	return a, ok, err
 }
 
-// Appointments reads the records of the desks of the Hub directory hub, by
-// desk: those that ended too.
+// Appointments reads the records of the projects of the Hub directory hub, by
+// project: those that ended too.
 func (s Store) Appointments(hub string) ([]Appointment, error) {
 	base := filepath.Join(s.P.Extensions(), "desks", hubDirHash(hub))
 	entries, err := os.ReadDir(base)
@@ -107,20 +107,20 @@ func (s Store) Appointments(hub string) ([]Appointment, error) {
 			out = append(out, a)
 		}
 	}
-	slices.SortFunc(out, func(a, b Appointment) int { return strings.Compare(a.Desk.Name, b.Desk.Name) })
+	slices.SortFunc(out, func(a, b Appointment) int { return strings.Compare(a.Project.Name, b.Project.Name) })
 	return out, nil
 }
 
 // PutAppointment records a. The caller holds LockEpicLifecycle, under which
 // every command that the record permits or refuses reads it again.
 func (s Store) PutAppointment(a Appointment) error {
-	if a.Desk.IsZero() || a.Began.At.IsZero() || a.Began.Asked == "" {
+	if a.Project.IsZero() || a.Began.At.IsZero() || a.Began.Asked == "" {
 		return errors.New("an appointment needs its project, when it began, and the user's words")
 	}
-	return writeJSON(s.P.appointmentPath(a.Desk), a)
+	return writeJSON(s.P.appointmentPath(a.Project), a)
 }
 
-// The states of the last opening of a desk's Coordinator.
+// The states of the last opening of a project's Coordinator.
 const (
 	// OpeningStarting: a tab was or is about to be asked for. One that stays so
 	// after its keeper ended has an outcome nobody knows.
@@ -136,30 +136,30 @@ const (
 	OpeningRefused = "refused"
 )
 
-// DeskWant is an opening the user's own word asks for, whether or not an entry
+// ProjectWant is an opening the user's own word asks for, whether or not an entry
 // waits: it stands until an opening takes it up. Replace opens one though
-// somebody holds the desk, who then holds it no more.
-type DeskWant struct {
+// somebody holds the project, who then holds it no more.
+type ProjectWant struct {
 	At      time.Time   `json:"at"`
 	By      core.Handle `json:"by"`
 	Replace bool        `json:"replace,omitempty"`
 }
 
-// DeskOpening is what corex last did to open a Coordinator at a desk, and what
-// it was asked to do next. A desk with no record was never opened at.
-type DeskOpening struct {
-	Desk  core.Desk `json:"desk"`
-	State string    `json:"state,omitempty"`
-	At    time.Time `json:"at,omitzero"`
+// ProjectOpening is what corex last did to open a Coordinator in a project, and what
+// it was asked to do next. A project with no record was never opened at.
+type ProjectOpening struct {
+	Project core.Project `json:"desk"`
+	State   string       `json:"state,omitempty"`
+	At      time.Time    `json:"at,omitzero"`
 	// Covers is the last inbox entry a tab was asked for: none up to it opens
 	// another. Refused is the last one an opening was given up for before any
 	// tab.
-	Covers  int64     `json:"covers,omitempty"`
-	Refused int64     `json:"refused,omitempty"`
-	Want    *DeskWant `json:"want,omitempty"`
+	Covers  int64        `json:"covers,omitempty"`
+	Refused int64        `json:"refused,omitempty"`
+	Want    *ProjectWant `json:"want,omitempty"`
 	// Harness, Model, and Effort are what it was started on, Server, Session,
 	// and Block where, and Handle who came of it, or, while one is started in
-	// the place of another (Replaces), whom the desk is kept for.
+	// the place of another (Replaces), whom the project is kept for.
 	Harness core.Kind   `json:"harness,omitempty"`
 	Model   string      `json:"model,omitempty"`
 	Effort  string      `json:"effort,omitempty"`
@@ -167,7 +167,7 @@ type DeskOpening struct {
 	Session string      `json:"session_id,omitempty"`
 	Block   string      `json:"block,omitempty"`
 	Handle  core.Handle `json:"handle,omitempty"`
-	// Replaces is the agent it took the desk from, which gets it back only when
+	// Replaces is the agent it took the project from, which gets it back only when
 	// nothing came of the opening.
 	Replaces core.Handle `json:"replaces,omitempty"`
 	// Reason names why a refused or paused one opened nothing, Detail says it
@@ -180,62 +180,62 @@ type DeskOpening struct {
 }
 
 // Takes reports whether the inbox entry seq may still open a Coordinator: each
-// opens one at most once, and none does while the desk is paused.
-func (o DeskOpening) Takes(seq int64) bool {
+// opens one at most once, and none does while the project is paused.
+func (o ProjectOpening) Takes(seq int64) bool {
 	return o.State != OpeningPaused && seq > max(o.Covers, o.Refused)
 }
 
 // UnderWay reports whether an agent is being started for the inbox entry seq.
-func (o DeskOpening) UnderWay(seq int64) bool {
+func (o ProjectOpening) UnderWay(seq int64) bool {
 	return o.State == OpeningStarting && seq <= o.Covers
 }
 
-func (p Paths) deskOpeningPath(d core.Desk) string {
-	return filepath.Join(p.deskDir(d), "opening.json")
+func (p Paths) projectOpeningPath(d core.Project) string {
+	return filepath.Join(p.projectDir(d), "opening.json")
 }
 
-// DeskOpening reads the last opening at the desk d; ok is false for none.
-func (s Store) DeskOpening(d core.Desk) (o DeskOpening, ok bool, err error) {
+// ProjectOpening reads the last opening in the project d; ok is false for none.
+func (s Store) ProjectOpening(d core.Project) (o ProjectOpening, ok bool, err error) {
 	if d.IsZero() {
 		return o, false, nil
 	}
-	ok, err = readJSON(s.P.deskOpeningPath(d), &o)
+	ok, err = readJSON(s.P.projectOpeningPath(d), &o)
 	return o, ok, err
 }
 
-// UpdateDeskOpening changes the opening of the desk d by change, which reports
+// UpdateProjectOpening changes the opening of the project d by change, which reports
 // whether it did, and returns the record as it is then. Its lock is a leaf held
 // for that alone.
-func (s Store) UpdateDeskOpening(ctx context.Context, d core.Desk, change func(*DeskOpening) bool) (DeskOpening, error) {
+func (s Store) UpdateProjectOpening(ctx context.Context, d core.Project, change func(*ProjectOpening) bool) (ProjectOpening, error) {
 	if d.IsZero() {
-		return DeskOpening{}, errors.New("an opening needs its project")
+		return ProjectOpening{}, errors.New("an opening needs its project")
 	}
-	unlock, err := fsutil.Flock(ctx, filepath.Join(s.P.deskDir(d), "opening.lock"))
+	unlock, err := fsutil.Flock(ctx, filepath.Join(s.P.projectDir(d), "opening.lock"))
 	if err != nil {
-		return DeskOpening{}, err
+		return ProjectOpening{}, err
 	}
 	defer unlock()
-	o, _, err := s.DeskOpening(d)
+	o, _, err := s.ProjectOpening(d)
 	if err != nil {
 		return o, err
 	}
-	o.Desk = d
+	o.Project = d
 	if !change(&o) {
 		return o, nil
 	}
-	return o, writeJSON(s.P.deskOpeningPath(d), o)
+	return o, writeJSON(s.P.projectOpeningPath(d), o)
 }
 
 // TaskTaker is who the result of the task Seq goes to in the place of its
-// sender (hub take --request): a desk, by its name, or else a personal agent. By
+// sender (hub take --request): a project, by its name, or else a personal agent. By
 // took it, on the user's words when it needed them.
 type TaskTaker struct {
-	Seq    int64       `json:"seq"`
-	Desk   string      `json:"desk,omitempty"`
-	Handle core.Handle `json:"handle,omitempty"`
-	By     core.Handle `json:"by"`
-	At     time.Time   `json:"at"`
-	Asked  string      `json:"asked,omitempty"`
+	Seq     int64       `json:"seq"`
+	Project string      `json:"desk,omitempty"`
+	Handle  core.Handle `json:"handle,omitempty"`
+	By      core.Handle `json:"by"`
+	At      time.Time   `json:"at"`
+	Asked   string      `json:"asked,omitempty"`
 }
 
 func (p Paths) taskTakerPath(hub string, seq int64) string {
@@ -252,44 +252,44 @@ func (s Store) TaskTaker(hub string, seq int64) (t TaskTaker, ok bool, err error
 // PutTaskTaker records t. The caller holds LockEpicLifecycle, under which a
 // result is kept.
 func (s Store) PutTaskTaker(hub string, t TaskTaker) error {
-	if t.Seq == 0 || (t.Desk == "") == (t.Handle == "") {
+	if t.Seq == 0 || (t.Project == "") == (t.Handle == "") {
 		return errors.New("the result of a task goes to one project or to one agent")
 	}
 	return writeJSON(s.P.taskTakerPath(hub, t.Seq), t)
 }
 
-func (p Paths) deskKeeperWakePath(hub string) string {
+func (p Paths) projectKeeperWakePath(hub string) string {
 	return filepath.Join(p.Extensions(), "desks", hubDirHash(hub), "keeper-wake")
 }
 
-// WakeDeskKeeper has a keeper of hub that rests look at the records again
-// (DeskKeeperWoken changes). It is worth nothing once that keeper is gone, so it
+// WakeProjectKeeper has a keeper of hub that rests look at the records again
+// (ProjectKeeperWoken changes). It is worth nothing once that keeper is gone, so it
 // is not flushed.
-func (s Store) WakeDeskKeeper(hub string, at time.Time) error {
-	path := s.P.deskKeeperWakePath(hub)
+func (s Store) WakeProjectKeeper(hub string, at time.Time) error {
+	path := s.P.projectKeeperWakePath(hub)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
 	return os.WriteFile(path, []byte(strconv.FormatInt(at.UnixNano(), 10)+" "+strconv.Itoa(os.Getpid())), 0o600)
 }
 
-// DeskKeeperWoken is the last WakeDeskKeeper of hub.
-func (s Store) DeskKeeperWoken(hub string) (string, error) {
-	b, err := os.ReadFile(s.P.deskKeeperWakePath(hub))
+// ProjectKeeperWoken is the last WakeProjectKeeper of hub.
+func (s Store) ProjectKeeperWoken(hub string) (string, error) {
+	b, err := os.ReadFile(s.P.projectKeeperWakePath(hub))
 	return string(b), err
 }
 
-// LockDeskKeeper makes its holder the one keeper of the desks of the Hub
+// LockProjectKeeper makes its holder the one keeper of the projects of the Hub
 // directory hub.
-func (s Store) LockDeskKeeper(ctx context.Context, hub string) (func(), error) {
+func (s Store) LockProjectKeeper(ctx context.Context, hub string) (func(), error) {
 	return fsutil.Flock(ctx, filepath.Join(s.P.Extensions(), "desks", hubDirHash(hub), "keeper.lock"))
 }
 
-// LockNextDeskKeeper makes its holder the one that waits to be the keeper of
+// LockNextProjectKeeper makes its holder the one that waits to be the keeper of
 // hub. It fails at once, with context.Canceled, when another waits already: that
 // one looks at every record after this call, so nothing written before it is
 // missed.
-func (s Store) LockNextDeskKeeper(hub string) (func(), error) {
+func (s Store) LockNextProjectKeeper(hub string) (func(), error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // the lock is taken at once or not at all
 	return fsutil.Flock(ctx, filepath.Join(s.P.Extensions(), "desks", hubDirHash(hub), "keeper-next.lock"))

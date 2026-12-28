@@ -70,7 +70,7 @@ func TestStateWrittenBeforeTheNarratorRetiredStillReads(t *testing.T) {
 	}
 }
 
-// A project is a desk in every record, and its directory: processes of
+// A project is a project in every record, and its directory: processes of
 // v1.12.0 read and write them beside this one, and its locks are theirs.
 func TestTheRecordsOfAProjectKeepTheirNames(t *testing.T) {
 	const at = `"2026-12-28T15:00:00Z"`
@@ -79,7 +79,7 @@ func TestTheRecordsOfAProjectKeepTheirNames(t *testing.T) {
 		was  string
 	}{
 		{new(Appointment), `{"desk":{"hub":"/hub","name":"site"},"began":{"at":` + at + `,"by":"claude-01","asked":"one for site"},"repos":[{"dir":"/src/site"}],"since_seq":3}`},
-		{new(DeskOpening), `{"desk":{"hub":"/hub","name":"site"},"state":"opened","at":` + at + `,"covers":4}`},
+		{new(ProjectOpening), `{"desk":{"hub":"/hub","name":"site"},"state":"opened","at":` + at + `,"covers":4}`},
 		{new(TaskTaker), `{"seq":4,"desk":"site","by":"claude-01","at":` + at + `}`},
 		{new(HubInboxEntry), `{"schema":1,"seq":4,"at":` + at + `,"epic":"","desk":"site","from_desk":"docs","kind":"message","by":"claude-01","dedupe_key":"k"}`},
 		{new(EpicLifecycle), `{"session_id":"session:a","desk":"site","state":"opened","updated_at":` + at + `}`},
@@ -109,7 +109,7 @@ func TestTheRecordsOfAProjectKeepTheirNames(t *testing.T) {
 		}
 	}
 	p := Paths{Home: "/state"}
-	d := core.Desk{Hub: "/hub", Name: "site"}
+	d := core.Project{Hub: "/hub", Name: "site"}
 	if got, want := p.appointmentPath(d), filepath.Join(p.Extensions(), "desks", hubDirHash("/hub"), hubDirHash("site"), "appointment.json"); got != want {
 		t.Errorf("an appointment is at %s, was at %s", got, want)
 	}

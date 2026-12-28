@@ -11,7 +11,7 @@ controls (about three minutes; the sync commit is in
 | `HubBell.cfg` | 521,728 | no error |
 | `HubBellQuiet.cfg` | 105,360 | no error |
 | `HubBellTwoEntries.cfg` | 373,304 | no error |
-| `HubBellDesk.cfg` | 424,346 | no error |
+| `HubBellProject.cfg` | 424,346 | no error |
 | `HubBellNoAttempt.cfg` | | violates `NoSecondTargetWhileFirstLive` as designed |
 | `HubBellNoNotice.cfg` | | violates `HeardOrShown` as designed |
 | `HubBellLastSpoken.cfg` | | violates `OnlyTheOwnerIsRung` as designed |
@@ -50,14 +50,14 @@ controls (about three minutes; the sync commit is in
    write apart, two agents both find none and the second displaces the first
    (`OneTakerGetsIt`). `takeLocked` holds `LockEpicLifecycle` over both;
    `TestTwoAgentsTakeOneEpicAndOneGetsIt` races them in Go.
-7. **A desk is a value of the owner, not a second route.** With `owner = Desk`
+7. **A project is a value of the owner, not a second route.** With `owner = Project`
    and `Hearer` read right before the post, every rule above holds unchanged
-   for a desk's Epic, and a change of holder writes nothing about the Epic.
-8. **A ring taken back is not a ring heard.** An agent off its desk may still
+   for a project's Epic, and a change of holder writes nothing about the Epic.
+8. **A ring taken back is not a ring heard.** An agent that does not hold its project may still
    run the lease it was rung under as the holder. The gate takes the copy from
    it, and unless the record of that send stops counting as told
    (`quarantinedFrom`), the entry rings nobody when the same agent holds the
-   desk again. `TestTheHolderHearsItsDesksEpics` holds it in Go.
+   project again. `TestTheHolderHearsItsProjectsEpics` holds it in Go.
 
 ## Tooling
 
@@ -68,8 +68,8 @@ TLC with `OffHeapDiskFPSet`, as the repository's other formal checks do.
 
 ## Bounds
 
-Two personal agents, one Epic, one desk (both agents of it in
-`HubBellDesk.cfg`, neither elsewhere), at most two leases each (`MaxEpoch = 2`), one
+Two personal agents, one Epic, one project (both agents of it in
+`HubBellProject.cfg`, neither elsewhere), at most two leases each (`MaxEpoch = 2`), one
 crash, one amq child that delivers nothing, one notice the desktop does not
 take. `HubBellQuiet.cfg` and `HubBellTwoEntries.cfg` take smaller bounds and
 no liveness, which `HubBell.cfg` covers. One ringer at a time models

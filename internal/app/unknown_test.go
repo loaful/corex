@@ -34,7 +34,7 @@ func editJSON(t *testing.T, path string, f func(doc map[string]any)) {
 
 // A session watcher older than the corex that adopted its agents goes on
 // recording their moves. It leaves in their records what it does not know:
-// v1.9's took an agent's desk away this way.
+// v1.9's took an agent's project away this way.
 func TestAnOlderWatcherLeavesInARecordWhatItDoesNotKnow(t *testing.T) {
 	e, term, _ := hubWorld(t)
 	rec := plainIncumbent(t, e, term)

@@ -13,7 +13,7 @@ import (
 //
 // A record made anew starts without: a new lease of a handle takes nothing
 // from the one before it, nor a new report from the hand-back it replaces. A value that names something and is compared whole
-// (Place, Incarnation, core.SessionKey, core.Desk) has none either: a later
+// (Place, Incarnation, core.SessionKey, core.Project) has none either: a later
 // corex adds beside such a value, not inside it.
 
 // dropUnknown removes the member name from u, a record's Unknown.

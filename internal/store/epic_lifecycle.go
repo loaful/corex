@@ -92,7 +92,7 @@ func (r HandBackRef) withOp(opHash string) HandBackRef {
 
 // EpicLifecycle is lifecycle.json. Hub is the Hub that opened (and may
 // close) the Epic. Its owner is who its reports ring, never who may act on
-// it: Desk, a desk of Hub by its name, whose holder hears them, or else
+// it: Project, a project of Hub by its name, whose holder hears them, or else
 // PersonalHandle, a personal agent (the one that opened it, until another
 // takes it over). At most one of the two is set.
 type EpicLifecycle struct {
@@ -101,7 +101,7 @@ type EpicLifecycle struct {
 	Hub               core.HubKey `json:"hub,omitempty"`
 	Name              string      `json:"name,omitempty"`
 	Dir               string      `json:"dir,omitempty"`
-	Desk              string      `json:"desk,omitempty"`
+	Project           string      `json:"desk,omitempty"`
 	PersonalHandle    core.Handle `json:"personal_handle,omitempty"`
 	PersonalSessionID string      `json:"personal_session_id,omitempty"`
 	// For is the task the Epic was opened for, its number in the Hub's inbox
@@ -305,10 +305,10 @@ type EpicOpRecord struct {
 	// and "" for a close that named none.
 	ExpectedSeq    int    `json:"expected_seq,omitempty"`
 	ExpectedDigest string `json:"expected_digest,omitempty"`
-	// Desk is the desk an open was for, by its name: a retry keeps it, and
+	// Project is the project an open was for, by its name: a retry keeps it, and
 	// one that names another is another request.
-	Desk string `json:"desk,omitempty"`
-	// For is the task an open was for, part of the request like Desk.
+	Project string `json:"desk,omitempty"`
+	// For is the task an open was for, part of the request like Project.
 	For               int64       `json:"for,omitempty"`
 	PersonalHandle    core.Handle `json:"personal_handle"`
 	PersonalSessionID string      `json:"personal_session_id"`

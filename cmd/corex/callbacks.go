@@ -200,7 +200,7 @@ func runInternal(args []string, s out.Streams, getenv func(string) string, stdin
 	case len(args) == 3 && args[0] == "hub-sweep":
 		return runHubSweep(args[1], args[2], s)
 	case len(args) == 2 && args[0] == app.KeepVerb:
-		return runDeskKeeper(args[1], s)
+		return runProjectKeeper(args[1], s)
 	case len(args) == 3 && args[0] == "pane-title" && args[1] == "--agent":
 		out.PaneTitle(s, paneTitle(args[2], stdin))
 		return 0
@@ -242,12 +242,12 @@ func runWatch(server, session string, s out.Streams) int {
 	return 0
 }
 
-// runDeskKeeper opens the Coordinators the desks of the Hub dir owe
-// (app.KeepDesks), and ends with the last of them.
-func runDeskKeeper(dir string, s out.Streams) int {
+// runProjectKeeper opens the Coordinators the projects of the Hub dir owe
+// (app.KeepProjects), and ends with the last of them.
+func runProjectKeeper(dir string, s out.Streams) int {
 	env, err := app.NewEnv("")
 	if err == nil {
-		err = env.KeepDesks(context.Background(), dir)
+		err = env.KeepProjects(context.Background(), dir)
 	}
 	if err != nil {
 		fmt.Fprintf(s.Stderr, "corex: __internal %s: %v\n", app.KeepVerb, err)

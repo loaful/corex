@@ -116,9 +116,9 @@ type Env struct {
 	// StartHubSweep starts the pass a personal agent's arrival in a Hub owes
 	// the Hub's rings (HubSweep) in a process of its own; nil starts none.
 	StartHubSweep func(hub core.HubKey) error
-	// StartDeskKeeper starts KeepDesks for a Hub directory in a process of its
+	// StartProjectKeeper starts KeepProjects for a Hub directory in a process of its
 	// own; nil starts none, and nobody waits for what it would open.
-	StartDeskKeeper func(hub string) error
+	StartProjectKeeper func(hub string) error
 	// Ancestors is the calling process and its ancestors, nearest first; nil
 	// reads them from the OS.
 	Ancestors func() ([]proc, error)
@@ -259,7 +259,7 @@ func NewEnvAt(server string, paths store.Paths) (Env, error) {
 		ClaudeDir:      dirs.Claude,
 		AgyBrainDir:    agyBrain,
 	}
-	e.StartHubSweep, e.StartDeskKeeper = e.spawnHubSweep, e.spawnDeskKeeper
+	e.StartHubSweep, e.StartProjectKeeper = e.spawnHubSweep, e.spawnProjectKeeper
 	return e, nil
 }
 

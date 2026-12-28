@@ -121,8 +121,8 @@ func TestEveryDeferralIsExplainedInItsAlert(t *testing.T) {
 		t.Run(r.Code+string(r.Why), func(t *testing.T) {
 			e, term, orch, s, now := stuckWorld(t, "", "idle", false)
 			term.rows[block] = 24
-			var desk []string
-			e.Notify = func(_ Location, _, text string) error { desk = append(desk, text); return nil }
+			var project []string
+			e.Notify = func(_ Location, _, text string) error { project = append(project, text); return nil }
 			var history []core.Attempt
 			for _, at := range []time.Time{now.Add(-40 * time.Second), now.Add(-10 * time.Second)} {
 				o := core.Outcome{Progress: core.Deferred, Code: r.Code, Why: r.Why, Note: "NOTE-MARKER"}
@@ -160,8 +160,8 @@ func TestEveryDeferralIsExplainedInItsAlert(t *testing.T) {
 				want = core.ReportDraft
 			}
 			must(t, e.watchStuckDelivery(context.Background(), agent{}, recordNamed(t, e, "codex"), e.Paths.Root(), nil))
-			if len(desk) != 1 || !strings.Contains(desk[0], r.Code) || !strings.HasSuffix(desk[0], cause.Sentence()) || reported(t, e)[want].IsZero() {
-				t.Fatalf("desktop %q, reported %v, want one %s saying %q", desk, reported(t, e), want, cause.Sentence())
+			if len(project) != 1 || !strings.Contains(project[0], r.Code) || !strings.HasSuffix(project[0], cause.Sentence()) || reported(t, e)[want].IsZero() {
+				t.Fatalf("desktop %q, reported %v, want one %s saying %q", project, reported(t, e), want, cause.Sentence())
 			}
 			for _, l := range wdLines(t, e) {
 				if strings.Contains(l.raw, "NOTE-MARKER") {
@@ -211,8 +211,8 @@ func TestAnAlertTellsWhatTheDoorbellSaw(t *testing.T) {
 	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	e.Now = func() time.Time { return now }
 	arrivedAt(t, e, "codex", now)
-	var desk []string
-	e.Notify = func(_ Location, _, text string) error { desk = append(desk, text); return nil }
+	var project []string
+	e.Notify = func(_ Location, _, text string) error { project = append(project, text); return nil }
 	inject(e)
 	now = now.Add(core.StuckFor + 5*time.Second)
 	o := inject(e)
@@ -220,8 +220,8 @@ func TestAnAlertTellsWhatTheDoorbellSaw(t *testing.T) {
 	if o.Code != core.CodeWorkingUnconfirmed || o.Seen == nil || *o.Seen != want {
 		t.Fatalf("outcome %+v saw %+v, want %+v", o, o.Seen, want)
 	}
-	if len(desk) != 1 || strings.Contains(desk[0], "MARKER") {
-		t.Fatalf("desktop %q", desk)
+	if len(project) != 1 || strings.Contains(project[0], "MARKER") {
+		t.Fatalf("desktop %q", project)
 	}
 	lines := wdLines(t, e)
 	last := lines[len(lines)-1]
@@ -240,15 +240,15 @@ func TestAFailedRexCallIsNotQuotedInTheAlert(t *testing.T) {
 	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	e.Now = func() time.Time { return now }
 	arrivedAt(t, e, "codex", now)
-	var desk []string
-	e.Notify = func(_ Location, _, text string) error { desk = append(desk, text); return nil }
+	var project []string
+	e.Notify = func(_ Location, _, text string) error { project = append(project, text); return nil }
 	inject(e)
 	now = now.Add(core.StuckFor + 5*time.Second)
 	if o := inject(e); o.Code != core.CodeRexError || o.Seen != nil || !strings.Contains(o.Note, "ARGV-MARKER") {
 		t.Fatalf("outcome %+v", o)
 	}
-	if len(desk) != 1 || !strings.Contains(desk[0], "A call to Rex failed") || strings.Contains(desk[0], "MARKER") {
-		t.Fatalf("desktop %q", desk)
+	if len(project) != 1 || !strings.Contains(project[0], "A call to Rex failed") || strings.Contains(project[0], "MARKER") {
+		t.Fatalf("desktop %q", project)
 	}
 }
 
@@ -318,15 +318,15 @@ func TestAStuckLeadsDesktopAlertSaysTheCause(t *testing.T) {
 	must(t, unplant(e.Store, "codex"))
 	must(t, amq.Send(context.Background(), e.AMQ, e.Paths.Root(), "human", string(orch.Handle), "hi", "ping"))
 	arrivedAt(t, e, string(orch.Handle), now.Add(-time.Hour))
-	var desk []string
-	e.Notify = func(_ Location, _, text string) error { desk = append(desk, text); return nil }
+	var project []string
+	e.Notify = func(_ Location, _, text string) error { project = append(project, text); return nil }
 	panes := noticePanes(&e)
 	for _, at := range []time.Time{now.Add(-40 * time.Second), now.Add(-10 * time.Second)} {
 		must(t, e.Store.RecordInject(orch.Handle, core.Outcome{Progress: core.Deferred, Code: core.CodeRexError}, at))
 	}
 	e.watchdog(context.Background(), orch, s)
-	if len(desk) != 1 || !strings.Contains(desk[0], "orch-01: undelivered, ") || !strings.HasSuffix(desk[0], "A call to Rex failed or timed out, so the pane could not be read or typed into.") {
-		t.Fatalf("desktop %q", desk)
+	if len(project) != 1 || !strings.Contains(project[0], "orch-01: undelivered, ") || !strings.HasSuffix(project[0], "A call to Rex failed or timed out, so the pane could not be read or typed into.") {
+		t.Fatalf("desktop %q", project)
 	}
 	wantPanes(t, panes, "block:g")
 }

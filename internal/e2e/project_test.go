@@ -9,25 +9,25 @@ import (
 	"time"
 )
 
-// In a private Rex server with real amq: an agent opened in a desk's folder
-// holds the desk and opens an Epic for it, then leaves. The lead's hand-back
+// In a private Rex server with real amq: an agent opened in a project's folder
+// holds the project and opens an Epic for it, then leaves. The lead's hand-back
 // shows on the desktop once and waits. The next agent opened in the folder is
 // told of it at its start and rung with it, with nothing taken over; a second
 // one there is told who sits, and is refused an Epic. A message from the
 // terminal rings the holder, and its answer shows on the desktop.
-func TestADesksWorkWaitsForWhoeverSitsThereNext(t *testing.T) {
+func TestAProjectsWorkWaitsForWhoeverSitsThereNext(t *testing.T) {
 	w := newDesktopWorld(t)
 	hub, err := filepath.EvalSymlinks(w.dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	hub = filepath.Join(hub, "me") // the default Hub, ~/me
-	desk := filepath.Join(hub, "projects", "alpha")
-	if err := os.MkdirAll(desk, 0o700); err != nil {
+	project := filepath.Join(hub, "projects", "alpha")
+	if err := os.MkdirAll(project, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	app := w.project("app")
-	w.cwd = desk
+	w.cwd = project
 	blocks, handles := map[string]string{}, map[string]string{}
 	sit := func(name string) string {
 		t.Helper()
@@ -36,7 +36,7 @@ func TestADesksWorkWaitsForWhoeverSitsThereNext(t *testing.T) {
 		handles[name] = w.handleOf(name)
 		notice, _ := os.ReadFile(filepath.Join(w.dir, name+".hook"))
 		_, said, _ := strings.Cut(string(notice), "Project: ")
-		t.Logf("%s (%s) starts in %s and is told:\nProject: %s", name, handles[name], desk, said)
+		t.Logf("%s (%s) starts in %s and is told:\nProject: %s", name, handles[name], project, said)
 		return said
 	}
 	run := func(who string, want int, v any, out string, code int, args []string) {
@@ -76,7 +76,7 @@ func TestADesksWorkWaitsForWhoeverSitsThereNext(t *testing.T) {
 		}
 	}
 
-	if said := sit("first"); !strings.Contains(said, "you hold the project `alpha`") || !strings.Contains(said, filepath.Join(desk, "CLAUDE.md")) || !strings.Contains(said, "no open Epic") {
+	if said := sit("first"); !strings.Contains(said, "you hold the project `alpha`") || !strings.Contains(said, filepath.Join(project, "CLAUDE.md")) || !strings.Contains(said, "no open Epic") {
 		t.Fatalf("first is told %q", said)
 	}
 	type seat struct {
@@ -87,12 +87,12 @@ func TestADesksWorkWaitsForWhoeverSitsThereNext(t *testing.T) {
 	var opened struct {
 		Data struct {
 			Session string                         `json:"session_id"`
-			Desk    *seat                          `json:"project"`
+			Project *seat                          `json:"project"`
 			Lead    struct{ Block, Handle string } `json:"lead"`
 		} `json:"data"`
 	}
 	in("first", 0, &opened, "epic", "open", "e2e-project", "--cwd", app, "--asked", "fix the login", "--timeout", "40")
-	if d := opened.Data.Desk; d == nil || d.Name != "alpha" || d.Holder == nil || *d.Holder != handles["first"] {
+	if d := opened.Data.Project; d == nil || d.Name != "alpha" || d.Holder == nil || *d.Holder != handles["first"] {
 		t.Fatalf("epic open names the project %+v", d)
 	}
 	blocks["lead"], handles["lead"] = opened.Data.Lead.Block, opened.Data.Lead.Handle
@@ -111,7 +111,7 @@ func TestADesksWorkWaitsForWhoeverSitsThereNext(t *testing.T) {
 	sweep()
 	shown := w.desktopShown()
 	t.Logf("the desktop showed: %q", shown)
-	if len(shown) != 2 || !strings.Contains(shown[1], "Hand-back 1") || !strings.Contains(shown[1], "Nobody holds the project alpha") || !strings.Contains(shown[1], desk) {
+	if len(shown) != 2 || !strings.Contains(shown[1], "Hand-back 1") || !strings.Contains(shown[1], "Nobody holds the project alpha") || !strings.Contains(shown[1], project) {
 		t.Fatalf("shown %q, want the hand-back once, with the project and its folder", shown)
 	}
 
@@ -146,14 +146,14 @@ func TestADesksWorkWaitsForWhoeverSitsThereNext(t *testing.T) {
 
 	var sent struct {
 		Data struct {
-			Seq  int  `json:"seq"`
-			Desk seat `json:"project"`
+			Seq     int  `json:"seq"`
+			Project seat `json:"project"`
 		} `json:"data"`
 	}
 	args := []string{"project", "send", "alpha", "--body", "the API moved", "--asked", "tell alpha"}
 	out, code := w.adapterRun(args...)
 	run("the terminal", 0, &sent, out, code, args)
-	if d := sent.Data; d.Seq != 3 || d.Desk.Holder == nil || *d.Desk.Holder != handles["second"] {
+	if d := sent.Data; d.Seq != 3 || d.Project.Holder == nil || *d.Project.Holder != handles["second"] {
 		t.Fatalf("project send: %+v", d)
 	}
 	w.until("the message to ring the holder", 20*time.Second, func() bool { return rung("second") == 3 })

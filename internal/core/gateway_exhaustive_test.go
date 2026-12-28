@@ -283,8 +283,8 @@ func TestCanExchangeExhaustive(t *testing.T) {
 	})
 
 	// Auxiliary irrelevance invariants: sender.Lead, ControlRequestID, and op.Hub
-	// outside OpOperatorRelay must never change any gateway decision, and OffDesk
-	// only takes a desk's ring from a recipient that would have had it.
+	// outside OpOperatorRelay must never change any gateway decision, and OffProject
+	// only takes a project's ring from a recipient that would have had it.
 	t.Run("auxiliary_invariance", func(t *testing.T) {
 		probeSenders := []Endpoint{
 			{Handle: "h1", Role: "", Server: srv1, SessionID: sessA},
@@ -328,9 +328,9 @@ func TestCanExchangeExhaustive(t *testing.T) {
 									t.Fatalf("ControlRequestID leaked into %s: got=%+v want=%+v", kind, got, dNoLead)
 								}
 								sOff, rOff, want := s, r, dNoLead
-								sOff.OffDesk, rOff.OffDesk = true, true
+								sOff.OffProject, rOff.OffProject = true, true
 								if want.Reason == ReasonNotify {
-									want = Decision{Reason: ReasonOffDesk}
+									want = Decision{Reason: ReasonOffProject}
 								}
 								if got := CanExchange(sOff, r, base, links); got != dNoLead {
 									t.Fatalf("a sender that does not hold its project changed %s: got=%+v want=%+v", kind, got, dNoLead)

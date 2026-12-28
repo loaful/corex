@@ -20,14 +20,14 @@ import (
 )
 
 // The Hub's ring: each entry of a Hub's inbox the bell rings for (rings) is
-// heard once, by the live personal agent that owns its Epic or holds the desk
+// heard once, by the live personal agent that owns its Epic or holds the project
 // that does, or else waits for one, shown once on the user's desktop. Its record is the Hub's ring
 // store (store.HubRing). carryRing takes an entry as far as it goes:
 //
 //  1. Heard? A ring its target read, or holds unread while it still runs
 //     the lease it was rung under, needs nothing more.
 //  2. Choose: who hears for the Epic's owner (ownerOf, hearer): the agent
-//     it names, or the holder of the desk it names. Read again right before
+//     it names, or the holder of the project it names. Read again right before
 //     each post, a retry included, while that agent is live and placed in a
 //     session of the entry's exact HubKey and Rex shows its block
 //     (liveOwner). No other agent is ever chosen, whoever the user spoke to
@@ -49,7 +49,7 @@ import (
 //     until an owner hears it or its Epic closes. An entry nobody heard when
 //     its Epic closes is shown, if it never was, and rings nobody.
 //
-// A message to a desk is of no Epic, and goes the same way to the desk's
+// A message to a project is of no Epic, and goes the same way to the project's
 // holder (messageOwner). An entry for nobody (hub notify's, an answer to the
 // user) has no one to ring: it is shown, and that is all it needs.
 //
@@ -114,7 +114,7 @@ func (e Env) ringFresh(ctx context.Context, x store.HubInboxEntry) (ringOutcome,
 func (e Env) ringEntry(ctx context.Context, x store.HubInboxEntry, fresh bool) (ringOutcome, error) {
 	o, err := e.ringOnce(ctx, x, fresh)
 	if o.Opening {
-		e.startDeskKeeper(ctx, x.HubKey.Dir())
+		e.startProjectKeeper(ctx, x.HubKey.Dir())
 	}
 	return o, err
 }
@@ -269,7 +269,7 @@ func (e Env) carryRing(ctx context.Context, x store.HubInboxEntry, r store.HubRi
 		if atOwner && s.MessageID != "" {
 			// The owner is back where its copy waits for it, unless the
 			// gateway took that copy from it: it came back once before, to a
-			// desk another held.
+			// project another held.
 			gone, err := e.quarantinedFrom(s)
 			if err != nil {
 				return waiting, err
@@ -425,10 +425,10 @@ func ringPin(a agent) store.RingTarget {
 }
 
 // pinnedLive is t's agent while it still runs the lease t pinned, in a
-// session of hub, and is not off its desk.
+// session of hub, and holds the project it has, if any.
 func (e Env) pinnedLive(t store.RingTarget, hub core.HubKey) (agent, bool) {
 	a, ok, err := e.agentOf(t.Handle)
-	if err != nil || !ok || !a.Live() || a.lease.Epoch != t.Epoch || a.Server != t.Server || a.SessionID != t.SessionID || !core.IsPersonal(a.Role) || a.offDesk() {
+	if err != nil || !ok || !a.Live() || a.lease.Epoch != t.Epoch || a.Server != t.Server || a.SessionID != t.SessionID || !core.IsPersonal(a.Role) || a.offProject() {
 		return agent{}, false
 	}
 	if h, err := e.hubOfSession(a.SessionID); err != nil || !inHub(h, hub) {
@@ -443,7 +443,7 @@ func inHub(h, hub core.HubKey) bool {
 	return h == hub || hub.Server() == "" && h != "" && h.Dir() == hub.Dir()
 }
 
-// entryOwner is whose x is: the desk or agent a message names, else the owner
+// entryOwner is whose x is: the project or agent a message names, else the owner
 // of x's Epic.
 func (e Env) entryOwner(x store.HubInboxEntry) (epicOwner, error) {
 	if x.Kind == store.InboxMessage {
@@ -473,7 +473,7 @@ func (e Env) ownerOnRecord(hub core.HubKey, session string) (agent, bool, error)
 }
 
 // hearer is the personal agent that hears what reaches owner in hub, by the
-// records: the holder of the desk it is, or the agent it names, which one
+// records: the holder of the project it is, or the agent it names, which one
 // that took the handle afresh after the record was made is not. It is live,
 // and placed in a session whose policy is hub (inHub; never a directory it
 // works in), on hub's server.
@@ -481,15 +481,15 @@ func (e Env) hearer(hub core.HubKey, owner epicOwner) (a agent, live bool, err e
 	if owner.none() {
 		return agent{}, false, nil
 	}
-	if !owner.Desk.IsZero() {
+	if !owner.Project.IsZero() {
 		recs, err := e.agents()
 		if err != nil {
 			return agent{}, false, err
 		}
-		a, live = deskHolder(recs, owner.Desk)
+		a, live = projectHolder(recs, owner.Project)
 	} else if a, live, err = e.agentOf(owner.Handle); err != nil {
 		return agent{}, false, err
-	} else if !owner.Since.IsZero() && a.FirstAdoptedAt.After(owner.Since) || a.offDesk() {
+	} else if !owner.Since.IsZero() && a.FirstAdoptedAt.After(owner.Since) || a.offProject() {
 		return agent{}, false, nil
 	}
 	if !live || !a.Live() || !core.IsPersonal(a.Role) || !placed(a) || hub.Server() != "" && a.Server != hub.Server() {
@@ -820,7 +820,7 @@ func (e Env) personalMoved(ctx context.Context, rec agent, arrived bool) {
 		return
 	}
 	if arrived {
-		e.deskTaken(ctx, rec)
+		e.projectTaken(ctx, rec)
 		e.startHubSweep(hub)
 		return
 	}
@@ -847,7 +847,7 @@ func (e Env) HubSweep(ctx context.Context, hub core.HubKey) error {
 	if next, err := e.returnTasks(ctx, hub.Dir()); err != nil {
 		fmt.Fprintf(Diagnostics, "the tasks of %s: %v\n", hub.Dir(), err)
 	} else if !next.IsZero() {
-		e.startDeskKeeper(ctx, hub.Dir())
+		e.startProjectKeeper(ctx, hub.Dir())
 	}
 	e.strandedRings(ctx, hub)
 	return e.sweepHub(ctx, hub, nil)

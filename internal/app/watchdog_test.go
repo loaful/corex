@@ -418,9 +418,9 @@ func TestWatchdogReportsTheOrchestratorsOwnPaneElsewhere(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		var desk []string
-		e.Notify = func(_ Location, _, text string) error { desk = append(desk, text); return nil }
-		return e, orch, s, &desk
+		var project []string
+		e.Notify = func(_ Location, _, text string) error { project = append(project, text); return nil }
+		return e, orch, s, &project
 	}
 	codexUnread := func(t *testing.T, e Env) int {
 		ids, err := amq.Unread(e.Paths.Root(), "codex")
@@ -430,7 +430,7 @@ func TestWatchdogReportsTheOrchestratorsOwnPaneElsewhere(t *testing.T) {
 		return len(ids)
 	}
 	t.Run("another family hears it", func(t *testing.T) {
-		e, orch, s, desk := setup(t)
+		e, orch, s, project := setup(t)
 		before := codexUnread(t, e)
 		if err := e.watchPeer(context.Background(), orch, s, e.Rex, orch); err != nil {
 			t.Fatal(err)
@@ -441,12 +441,12 @@ func TestWatchdogReportsTheOrchestratorsOwnPaneElsewhere(t *testing.T) {
 		if got := codexUnread(t, e); got != before+1 {
 			t.Fatalf("codex unread %d, want %d", got, before+1)
 		}
-		if len(*desk) != 0 {
-			t.Fatalf("desktop told: %v", *desk)
+		if len(*project) != 0 {
+			t.Fatalf("desktop told: %v", *project)
 		}
 	})
 	t.Run("the desktop hears it when no other family is there", func(t *testing.T) {
-		e, orch, s, desk := setup(t)
+		e, orch, s, project := setup(t)
 		peer, _, err := e.agentAt(block)
 		if err != nil {
 			t.Fatal(err)
@@ -463,12 +463,12 @@ func TestWatchdogReportsTheOrchestratorsOwnPaneElsewhere(t *testing.T) {
 		if n := len(goalInbox(t, e)); n != 1 {
 			t.Fatalf("the orchestrator's own inbox holds %d messages, want 1", n)
 		}
-		if len(*desk) != 1 || !strings.Contains((*desk)[0], "box_not_found") {
-			t.Fatalf("desktop: %v, want one box_not_found notice", *desk)
+		if len(*project) != 1 || !strings.Contains((*project)[0], "box_not_found") {
+			t.Fatalf("desktop: %v, want one box_not_found notice", *project)
 		}
 	})
 	t.Run("a flagged other family is skipped", func(t *testing.T) {
-		e, orch, s, desk := setup(t)
+		e, orch, s, project := setup(t)
 		peer, _, err := e.agentAt(block)
 		if err != nil {
 			t.Fatal(err)
@@ -483,8 +483,8 @@ func TestWatchdogReportsTheOrchestratorsOwnPaneElsewhere(t *testing.T) {
 		if got := codexUnread(t, e); got != before {
 			t.Fatalf("a flagged agent was told: unread %d, want %d", got, before)
 		}
-		if len(*desk) != 1 {
-			t.Fatalf("desktop: %v, want one notice", *desk)
+		if len(*project) != 1 {
+			t.Fatalf("desktop: %v, want one notice", *project)
 		}
 	})
 }
@@ -512,19 +512,19 @@ func TestStuckCountsFromTheMailsArrival(t *testing.T) {
 	})
 	t.Run("desktop escalation", func(t *testing.T) {
 		e, _, _, _, now := stuckWorld(t, "", "idle", true)
-		var desk []string
-		e.Notify = func(_ Location, _, text string) error { desk = append(desk, text); return nil }
+		var project []string
+		e.Notify = func(_ Location, _, text string) error { project = append(project, text); return nil }
 		arrivedAt(t, e, "codex", now.Add(-10*time.Second))
 		rec := recordNamed(t, e, "codex")
-		if err := e.watchStuckDelivery(context.Background(), agent{}, rec, e.Paths.Root(), nil); err != nil || len(desk) != 0 {
-			t.Fatalf("mail 10s old alerted: %v %v", desk, err)
+		if err := e.watchStuckDelivery(context.Background(), agent{}, rec, e.Paths.Root(), nil); err != nil || len(project) != 0 {
+			t.Fatalf("mail 10s old alerted: %v %v", project, err)
 		}
 		*now = now.Add(core.StuckFor)
 		if err := e.Store.RecordInject("codex", core.Outcome{Progress: core.Deferred, Code: "box_not_found"}, *now); err != nil {
 			t.Fatal(err)
 		}
-		if err := e.watchStuckDelivery(context.Background(), agent{}, rec, e.Paths.Root(), nil); err != nil || len(desk) != 1 {
-			t.Fatalf("mail StuckFor old: desktop %v %v, want one alert", desk, err)
+		if err := e.watchStuckDelivery(context.Background(), agent{}, rec, e.Paths.Root(), nil); err != nil || len(project) != 1 {
+			t.Fatalf("mail StuckFor old: desktop %v %v, want one alert", project, err)
 		}
 	})
 }

@@ -65,7 +65,7 @@ func TestWhoProjectsTheCurrentAgentSessionAndCwd(t *testing.T) {
 // An agent without a reported session or directory still carries both
 // keys, empty, like session_id and task beside them.
 func TestTheAgentProjectionAlwaysCarriesBothKeys(t *testing.T) {
-	m := agentJSON(t, core.Project(core.Observations{Agents: []core.AgentObservation{{Handle: "pi-01", Kind: core.Pi}}}).Agents[0])
+	m := agentJSON(t, core.Observed(core.Observations{Agents: []core.AgentObservation{{Handle: "pi-01", Kind: core.Pi}}}).Agents[0])
 	for _, k := range []string{"agent_session_id", "cwd"} {
 		if v, ok := m[k]; !ok || v != "" {
 			t.Errorf("%s = %v (present=%v), want an empty string", k, v, ok)

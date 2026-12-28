@@ -81,9 +81,9 @@ type refusalWorld struct {
 func newRefusalWorld(t *testing.T, o world, state, repo string) *refusalWorld {
 	t.Helper()
 	a := &refusalWorld{hubWorld: newHubWorld(t, o), state: state, got: map[string]map[string]verdict{}}
-	a.sit("one", a.desk("alpha"))
-	a.sit("side", a.desk("alpha"))
-	a.sit("bea", a.desk("beta"))
+	a.sit("one", a.folder("alpha"))
+	a.sit("side", a.folder("alpha"))
+	a.sit("bea", a.folder("beta"))
 	a.names = map[string]string{"A": a.app, "E": a.open("one", "work")}
 	if repo != "" {
 		a.run("p1", 0, "project", "appoint", "alpha", "--repo", cmp.Or(map[string]string{"A": a.app}[repo], repo), "--asked", "x")
@@ -249,7 +249,7 @@ func TestWhoMayActOnAProject(t *testing.T) {
 				if is := locked[op.name][c.name]; is != "" {
 					want = is
 				} else if op.name == "open, no project named" && states[i+1].repo == "A" && (c.name == "no project" || c.name == "user") {
-					want = "5 project_repository" // it is for no desk, in the project's repository
+					want = "5 project_repository" // it is for no project, in the project's repository
 				}
 				if got := a.got[op.name][c.name].String(); got != want {
 					t.Errorf("%s: %s by %s: %s, want %s", a.state, op.name, c.name, got, want)

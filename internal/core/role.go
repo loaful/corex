@@ -88,11 +88,11 @@ var (
 // ConsultantRole is the role of an agent consult open launched.
 const ConsultantRole = "consultant"
 
-// CoordinatorRole is what the personal agent that holds the desk of an
+// CoordinatorRole is what the personal agent that holds the project of an
 // appointed project is called: in its record, its pane head, and by its role
 // prompt and routing. It names an agent and permits nothing: what a personal
 // agent may do for a project is read from the project's appointment and from
-// who holds its desk.
+// who holds its project.
 const CoordinatorRole = "coordinator"
 
 // IsPersonal reports whether role is one of the personal class: a personal

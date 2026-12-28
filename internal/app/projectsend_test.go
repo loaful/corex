@@ -18,15 +18,15 @@ import (
 )
 
 // theUser is the Operator in a terminal of the fake Rex server.
-func (w *deskEpics) user() Operator { return Operator{Loc: Location{Server: fakeServer}} }
+func (w *projectEpics) user() Operator { return Operator{Loc: Location{Server: fakeServer}} }
 
-// send is `desk send` that must keep a message.
-func (w *deskEpics) send(t *testing.T, op Operator, r DeskSendRequest) DeskSendResult {
+// send is `project send` that must keep a message.
+func (w *projectEpics) send(t *testing.T, op Operator, r ProjectSendRequest) ProjectSendResult {
 	t.Helper()
 	if op.Agent == nil {
 		r.Hub = w.hub
 	}
-	res, err := w.e.SendToDesk(context.Background(), op, r)
+	res, err := w.e.SendToProject(context.Background(), op, r)
 	if err != nil || res.Seq == 0 && !r.DryRun {
 		t.Fatalf("project send %+v: %+v %v", r, res, err)
 	}
@@ -34,7 +34,7 @@ func (w *deskEpics) send(t *testing.T, op Operator, r DeskSendRequest) DeskSendR
 }
 
 // answer is `hub reply` to the message seq.
-func (w *deskEpics) answer(op Operator, seq int64, body, opID string) (HubSendResult, error) {
+func (w *projectEpics) answer(op Operator, seq int64, body, opID string) (HubSendResult, error) {
 	r := HubSendRequest{ReplyTo: seq, Body: body, OpID: opID}
 	if op.Agent == nil {
 		r.Hub = w.hub
@@ -42,12 +42,12 @@ func (w *deskEpics) answer(op Operator, seq int64, body, opID string) (HubSendRe
 	return w.e.SendToLeadFor(context.Background(), op, r)
 }
 
-// unanswered is the seqs `desk list` shows of the messages to desk.
-func (w *deskEpics) unanswered(t *testing.T, desk string) []int64 {
+// unanswered is the seqs `project list` shows of the messages to project.
+func (w *projectEpics) unanswered(t *testing.T, project string) []int64 {
 	t.Helper()
-	got, err := w.e.ListDesks(context.Background(), w.e.Getenv, "", desk)
+	got, err := w.e.ListProjects(context.Background(), w.e.Getenv, "", project)
 	if err != nil || len(got) != 1 {
-		t.Fatalf("project list --project %s: %+v %v", desk, got, err)
+		t.Fatalf("project list --project %s: %+v %v", project, got, err)
 	}
 	seqs := []int64{}
 	for _, m := range got[0].Messages {
@@ -71,16 +71,16 @@ func ringOf(t *testing.T, e Env, h core.Handle, seq int64) string {
 	return got[0]
 }
 
-// A message to a desk rings its holder once, with the sender and the user's
+// A message to a project rings its holder once, with the sender and the user's
 // words told apart, and the sender knows at once who is there. The answer
-// rings the desk that asked, and the message leaves the list; an answer asks
+// rings the project that asked, and the message leaves the list; an answer asks
 // for none.
 func TestAMessageRingsTheHolderAndItsAnswerTheSender(t *testing.T) {
-	w := newDeskEpics(t)
-	a, _ := openAt(t, w.e, w.term, "block:a", "s1", deskFolder(w.hub, "alpha"))
-	b, _ := openAt(t, w.e, w.term, "block:b", "s2", deskFolder(w.hub, "beta"))
-	res := w.send(t, w.at(t, "block:a"), DeskSendRequest{Desk: "beta", Body: "the API moved\nto v2", Asked: "tell beta"})
-	if res.Desk.Name != "beta" || res.Desk.Holder == nil || *res.Desk.Holder != b.Handle || res.Shown || res.Replayed {
+	w := newProjectEpics(t)
+	a, _ := openAt(t, w.e, w.term, "block:a", "s1", projectFolder(w.hub, "alpha"))
+	b, _ := openAt(t, w.e, w.term, "block:b", "s2", projectFolder(w.hub, "beta"))
+	res := w.send(t, w.at(t, "block:a"), ProjectSendRequest{Project: "beta", Body: "the API moved\nto v2", Asked: "tell beta"})
+	if res.Project.Name != "beta" || res.Project.Holder == nil || *res.Project.Holder != b.Handle || res.Shown || res.Replayed {
 		t.Errorf("the sender is told %+v", res)
 	}
 	ring := ringOf(t, w.e, b.Handle, res.Seq)
@@ -103,7 +103,7 @@ func TestAMessageRingsTheHolderAndItsAnswerTheSender(t *testing.T) {
 	}
 
 	ans, err := w.answer(w.at(t, "block:b"), res.Seq, "done", "op-a")
-	if err != nil || ans.InReplyTo != res.Seq || ans.Desk == nil || ans.Desk.Name != "alpha" || ans.Desk.Holder == nil || *ans.Desk.Holder != a.Handle || ans.To != "" || ans.Epic != "" {
+	if err != nil || ans.InReplyTo != res.Seq || ans.Project == nil || ans.Project.Name != "alpha" || ans.Project.Holder == nil || *ans.Project.Holder != a.Handle || ans.To != "" || ans.Epic != "" {
 		t.Fatalf("the answer: %+v %v", ans, err)
 	}
 	if ring := ringOf(t, w.e, a.Handle, ans.Seq); !strings.Contains(ring, "in_reply_to: "+strconv.FormatInt(res.Seq, 10)) || !strings.Contains(ring, "> done\n") || strings.Contains(ring, "Answer it with") {
@@ -117,35 +117,35 @@ func TestAMessageRingsTheHolderAndItsAnswerTheSender(t *testing.T) {
 	}
 }
 
-// With nobody at the desk a message shows on the desktop once, with the desk
+// With nobody holding the project a message shows on the desktop once, with the project
 // and its folder, and waits. The next agent there is told of it and rung, and
 // one that leaves it unread passes it on.
 func TestAMessageWaitsForAHolder(t *testing.T) {
-	w := newDeskEpics(t)
-	res := w.send(t, w.user(), DeskSendRequest{Desk: "alpha", Body: "look at the login page"})
-	if res.Desk.Holder != nil || res.Desk.Folder != deskFolder(w.hub, "alpha") || !res.Shown {
+	w := newProjectEpics(t)
+	res := w.send(t, w.user(), ProjectSendRequest{Project: "alpha", Body: "look at the login page"})
+	if res.Project.Holder != nil || res.Project.Folder != projectFolder(w.hub, "alpha") || !res.Shown {
 		t.Errorf("the sender is told %+v", res)
 	}
 	sweep(t, w.e, w.key(), 3)
-	if got := *w.shown; len(got) != 1 || !strings.Contains(got[0], "Nobody holds the project alpha") || !strings.Contains(got[0], deskFolder(w.hub, "alpha")) || !strings.Contains(got[0], "A message from user") {
+	if got := *w.shown; len(got) != 1 || !strings.Contains(got[0], "Nobody holds the project alpha") || !strings.Contains(got[0], projectFolder(w.hub, "alpha")) || !strings.Contains(got[0], "A message from user") {
 		t.Errorf("shown %q", got)
 	}
-	first, notice := openAt(t, w.e, w.term, "block:a", "s1", deskFolder(w.hub, "alpha"))
+	first, notice := openAt(t, w.e, w.term, "block:a", "s1", projectFolder(w.hub, "alpha"))
 	if !strings.Contains(notice, `from user: "look at the login page"`) {
 		t.Errorf("the next holder's notice:\n%s", notice)
 	}
 	sweep(t, w.e, w.key(), 2)
 	ringOf(t, w.e, first.Handle, res.Seq)
-	leaveDesk(t, w.e, "block:a")
-	second, _ := openAt(t, w.e, w.term, "block:b", "s2", deskFolder(w.hub, "alpha"))
+	leaveProject(t, w.e, "block:a")
+	second, _ := openAt(t, w.e, w.term, "block:b", "s2", projectFolder(w.hub, "alpha"))
 	sweep(t, w.e, w.key(), 2)
 	ringOf(t, w.e, second.Handle, res.Seq)
 	if len(*w.shown) != 1 {
 		t.Errorf("shown again: %q", *w.shown)
 	}
 	// A second message, read by nobody before its holder left, shows then.
-	next := w.send(t, w.user(), DeskSendRequest{Desk: "alpha", Body: "and the logout page"})
-	leaveDesk(t, w.e, "block:b")
+	next := w.send(t, w.user(), ProjectSendRequest{Project: "alpha", Body: "and the logout page"})
+	leaveProject(t, w.e, "block:b")
 	if got := *w.shown; next.Shown || len(got) != 2 || !strings.Contains(got[1], "hub:"+strconv.FormatInt(next.Seq, 10)) {
 		t.Errorf("left unread: %+v, shown %q", next, got)
 	}
@@ -154,23 +154,23 @@ func TestAMessageWaitsForAHolder(t *testing.T) {
 	}
 }
 
-// The answer to an agent of no desk rings that agent, and the answer to the
+// The answer to an agent of no project rings that agent, and the answer to the
 // user shows on the desktop once and needs nothing more.
-func TestAnAnswerReachesASenderOfNoDesk(t *testing.T) {
-	w := newDeskEpics(t)
+func TestAnAnswerReachesASenderOfNoProject(t *testing.T) {
+	w := newProjectEpics(t)
 	panes := noticePanes(&w.e)
 	root, _ := openAt(t, w.e, w.term, "block:c", "s0", w.hub)
-	openAt(t, w.e, w.term, "block:a", "s1", deskFolder(w.hub, "alpha"))
-	asked := w.send(t, w.at(t, "block:c"), DeskSendRequest{Desk: "alpha", Body: "is it done?"})
+	openAt(t, w.e, w.term, "block:a", "s1", projectFolder(w.hub, "alpha"))
+	asked := w.send(t, w.at(t, "block:c"), ProjectSendRequest{Project: "alpha", Body: "is it done?"})
 	ans, err := w.answer(w.at(t, "block:a"), asked.Seq, "yes", "")
-	if err != nil || ans.To != root.Handle || ans.Desk != nil {
+	if err != nil || ans.To != root.Handle || ans.Project != nil {
 		t.Fatalf("the answer to an agent: %+v %v", ans, err)
 	}
 	ringOf(t, w.e, root.Handle, ans.Seq)
 
-	asked = w.send(t, w.user(), DeskSendRequest{Desk: "alpha", Body: "is it out?"})
+	asked = w.send(t, w.user(), ProjectSendRequest{Project: "alpha", Body: "is it out?"})
 	ans, err = w.answer(w.at(t, "block:a"), asked.Seq, "since noon", "")
-	if err != nil || ans.To != "" || ans.Desk != nil || !ans.Shown {
+	if err != nil || ans.To != "" || ans.Project != nil || !ans.Shown {
 		t.Fatalf("the answer to the user: %+v %v", ans, err)
 	}
 	sweep(t, w.e, w.key(), 2)
@@ -180,16 +180,16 @@ func TestAnAnswerReachesASenderOfNoDesk(t *testing.T) {
 	wantPanes(t, panes, "block:a")
 }
 
-// What `desk send` and an answer refuse keeps and rings nothing: a name that
-// is no desk, the sender's own desk, a message with no words, an answer by an
-// agent off its desk or of another; an Epic's agent is no Operator at all. A
+// What `project send` and an answer refuse keeps and rings nothing: a name that
+// is no project, the sender's own project, a message with no words, an answer by an
+// agent that does not hold its project or of another; an Epic's agent is no Operator at all. A
 // dry run says who is there and keeps nothing.
 func TestAMessageIsRefusedBeforeItIsKept(t *testing.T) {
-	w := newDeskEpics(t)
+	w := newProjectEpics(t)
 	ctx := context.Background()
-	openAt(t, w.e, w.term, "block:a", "s1", deskFolder(w.hub, "alpha"))
+	openAt(t, w.e, w.term, "block:a", "s1", projectFolder(w.hub, "alpha"))
 	epic := w.open(t, w.at(t, "block:a"), EpicRequest{Name: "login"})
-	openAt(t, w.e, w.term, "block:b", "s2", deskFolder(w.hub, "alpha"))
+	openAt(t, w.e, w.term, "block:b", "s2", projectFolder(w.hub, "alpha"))
 	kept := func() int {
 		t.Helper()
 		all, err := w.e.Store.HubInbox(w.hub)
@@ -201,39 +201,39 @@ func TestAMessageIsRefusedBeforeItIsKept(t *testing.T) {
 	before := kept()
 	for _, c := range []struct {
 		what   string
-		r      DeskSendRequest
+		r      ProjectSendRequest
 		code   fault.Code
 		reason string
 	}{
-		{"no such project", DeskSendRequest{Desk: "gamma", Body: "x", OpID: "op-1"}, fault.NotFound, ""},
-		{"a path", DeskSendRequest{Desk: "../alpha", Body: "x"}, fault.NotFound, ""},
-		{"its own project", DeskSendRequest{Desk: "alpha", Body: "x"}, fault.Conflict, "own_project"},
+		{"no such project", ProjectSendRequest{Project: "gamma", Body: "x", OpID: "op-1"}, fault.NotFound, ""},
+		{"a path", ProjectSendRequest{Project: "../alpha", Body: "x"}, fault.NotFound, ""},
+		{"its own project", ProjectSendRequest{Project: "alpha", Body: "x"}, fault.Conflict, "own_project"},
 	} {
 		for _, dry := range []bool{true, false} {
 			c.r.DryRun = dry
-			_, err := w.e.SendToDesk(ctx, w.at(t, "block:a"), c.r)
+			_, err := w.e.SendToProject(ctx, w.at(t, "block:a"), c.r)
 			if code, reason := faultReason(err); code != c.code || c.reason != "" && reason != c.reason {
 				t.Errorf("%s, dry run %v: %v", c.what, dry, err)
 			}
 		}
 	}
-	if _, err := w.e.SendToDesk(ctx, w.at(t, "block:a"), DeskSendRequest{Desk: "beta", Body: " \n"}); !errors.Is(err, ErrUsage) {
+	if _, err := w.e.SendToProject(ctx, w.at(t, "block:a"), ProjectSendRequest{Project: "beta", Body: " \n"}); !errors.Is(err, ErrUsage) {
 		t.Errorf("no words: %v", err)
 	}
 	if op, err := asPane(w.e, epic.Lead.Block).ResolveOperator(paneEnv(epic.Lead.Block)); err == nil {
 		t.Errorf("an Epic's lead is the Operator %+v", op)
 	}
-	if res := w.send(t, w.at(t, "block:a"), DeskSendRequest{Desk: "beta", Body: "x", DryRun: true}); !res.DryRun || res.Desk.Name != "beta" || res.Desk.Holder != nil || res.Seq != 0 {
+	if res := w.send(t, w.at(t, "block:a"), ProjectSendRequest{Project: "beta", Body: "x", DryRun: true}); !res.DryRun || res.Project.Name != "beta" || res.Project.Holder != nil || res.Seq != 0 {
 		t.Errorf("a dry run: %+v", res)
 	}
 	if got := kept(); got != before {
 		t.Fatalf("refused messages and a dry run kept %d entries", got-before)
 	}
 
-	// The bystander passes on to its desk what is the desk's, and answers
-	// nothing for it; the holder of one desk does not answer for another.
-	toAlpha := w.send(t, w.at(t, "block:b"), DeskSendRequest{Desk: "alpha", Body: "yours"})
-	toBeta := w.send(t, w.user(), DeskSendRequest{Desk: "beta", Body: "beta's"})
+	// The bystander passes on to its project what is the project's, and answers
+	// nothing for it; the holder of one project does not answer for another.
+	toAlpha := w.send(t, w.at(t, "block:b"), ProjectSendRequest{Project: "alpha", Body: "yours"})
+	toBeta := w.send(t, w.user(), ProjectSendRequest{Project: "beta", Body: "beta's"})
 	for _, c := range []struct {
 		block  string
 		seq    int64
@@ -250,25 +250,25 @@ func TestAMessageIsRefusedBeforeItIsKept(t *testing.T) {
 	}
 }
 
-// An op id sends one message: a retry finds it, the desk's folder gone or
-// not, and another desk or other words under it conflict.
+// An op id sends one message: a retry finds it, the project's folder gone or
+// not, and another project or other words under it conflict.
 func TestAnOpIDSendsOneMessage(t *testing.T) {
-	w := newDeskEpics(t)
+	w := newProjectEpics(t)
 	ctx := context.Background()
-	b, _ := openAt(t, w.e, w.term, "block:b", "s2", deskFolder(w.hub, "beta"))
-	r := DeskSendRequest{Desk: "beta", Body: "once", Asked: "tell them", OpID: "op-1"}
+	b, _ := openAt(t, w.e, w.term, "block:b", "s2", projectFolder(w.hub, "beta"))
+	r := ProjectSendRequest{Project: "beta", Body: "once", Asked: "tell them", OpID: "op-1"}
 	sent := w.send(t, w.user(), r)
-	for _, change := range []func(*DeskSendRequest){
-		func(r *DeskSendRequest) { r.Desk = "alpha" },
-		func(r *DeskSendRequest) { r.Body = "twice" },
-		func(r *DeskSendRequest) { r.Asked = "" },
+	for _, change := range []func(*ProjectSendRequest){
+		func(r *ProjectSendRequest) { r.Project = "alpha" },
+		func(r *ProjectSendRequest) { r.Body = "twice" },
+		func(r *ProjectSendRequest) { r.Asked = "" },
 	} {
 		other := r
 		other.Hub = w.hub
 		change(&other)
 		for _, dry := range []bool{true, false} {
 			other.DryRun = dry
-			_, err := w.e.SendToDesk(ctx, w.user(), other)
+			_, err := w.e.SendToProject(ctx, w.user(), other)
 			if code, reason := faultReason(err); code != fault.Conflict || reason != "op_id_reused" {
 				t.Errorf("%+v under a used op id: %v", other, err)
 			}
@@ -279,14 +279,14 @@ func TestAnOpIDSendsOneMessage(t *testing.T) {
 	if again := w.send(t, w.user(), preview); !again.Replayed || again.Seq != sent.Seq {
 		t.Errorf("the retry's preview: %+v", again)
 	}
-	if err := os.Rename(deskFolder(w.hub, "beta"), deskFolder(w.hub, "moved")); err != nil {
+	if err := os.Rename(projectFolder(w.hub, "beta"), projectFolder(w.hub, "moved")); err != nil {
 		t.Fatal(err)
 	}
 	if again := w.send(t, w.user(), r); !again.Replayed || again.Seq != sent.Seq {
 		t.Errorf("the retry: %+v", again)
 	}
 	ringOf(t, w.e, b.Handle, sent.Seq)
-	if all, err := w.e.ListDesks(ctx, w.e.Getenv, "", "beta"); err != nil || len(all) != 1 || !all[0].Missing || len(all[0].Messages) != 1 {
+	if all, err := w.e.ListProjects(ctx, w.e.Getenv, "", "beta"); err != nil || len(all) != 1 || !all[0].Missing || len(all[0].Messages) != 1 {
 		t.Errorf("a project whose folder is gone while a message waits there: %+v %v", all, err)
 	}
 	if _, err := w.answer(w.at(t, "block:b"), sent.Seq, "yes", "op-2"); err != nil {
@@ -303,33 +303,33 @@ func TestAnOpIDSendsOneMessage(t *testing.T) {
 // A message sent as the holder leaves is not lost between the two: the next
 // holder is rung for it once.
 func TestAMessageSentAsTheHolderLeavesReachesTheNext(t *testing.T) {
-	w := newDeskEpics(t)
+	w := newProjectEpics(t)
 	for round := range 6 {
-		openAt(t, w.e, w.term, "block:a", "s"+strconv.Itoa(round), deskFolder(w.hub, "alpha"))
+		openAt(t, w.e, w.term, "block:a", "s"+strconv.Itoa(round), projectFolder(w.hub, "alpha"))
 		var wg sync.WaitGroup
-		var sent DeskSendResult
+		var sent ProjectSendResult
 		var err error
 		wg.Go(func() {
-			sent, err = w.e.SendToDesk(context.Background(), w.user(), DeskSendRequest{Hub: w.hub, Desk: "alpha", Body: "round " + strconv.Itoa(round)})
+			sent, err = w.e.SendToProject(context.Background(), w.user(), ProjectSendRequest{Hub: w.hub, Project: "alpha", Body: "round " + strconv.Itoa(round)})
 		})
-		leaveDesk(t, w.e, "block:a")
+		leaveProject(t, w.e, "block:a")
 		wg.Wait()
 		if err != nil {
 			t.Fatal(err)
 		}
 		w.term.mu.Lock()
-		w.term.fgs["block:b"] = rex.Process{PID: agentProcess(t), Name: "pi", Cwd: deskFolder(w.hub, "alpha")}
+		w.term.fgs["block:b"] = rex.Process{PID: agentProcess(t), Name: "pi", Cwd: projectFolder(w.hub, "alpha")}
 		w.term.mu.Unlock()
 		next, _ := startHook(t, w.e, w.term, "block:b", "n"+strconv.Itoa(round))
 		sweep(t, w.e, w.key(), 2)
 		ringOf(t, w.e, next.Handle, sent.Seq)
-		leaveDesk(t, w.e, "block:b")
+		leaveProject(t, w.e, "block:b")
 	}
 }
 
 // The store takes a message with no Epic, and no other kind but a notice.
 func TestOnlyANoticeAndAMessageAreOfNoEpic(t *testing.T) {
-	w := newDeskEpics(t)
+	w := newProjectEpics(t)
 	for kind, ok := range map[string]bool{store.InboxMessage: true, store.InboxNotice: true, store.InboxHandBack: false, store.InboxOperator: false} {
 		_, _, err := w.e.Store.AppendHubInbox(context.Background(), w.hub, store.HubInboxEntry{HubKey: noticeHub(w.hub), Kind: kind, DedupeKey: "k-" + kind}, w.e.Now())
 		if (err == nil) != ok {
@@ -341,12 +341,12 @@ func TestOnlyANoticeAndAMessageAreOfNoEpic(t *testing.T) {
 // The agent that asked is gone for good and another has its handle: the
 // answer rings nobody and shows on the desktop, now and at every sweep.
 func TestAnAnswerNeverRingsAnotherAgentOfTheSameHandle(t *testing.T) {
-	w := newDeskEpics(t)
+	w := newProjectEpics(t)
 	ctx := context.Background()
-	openAt(t, w.e, w.term, "block:a", "s1", deskFolder(w.hub, "alpha"))
+	openAt(t, w.e, w.term, "block:a", "s1", projectFolder(w.hub, "alpha"))
 	first, _ := openAt(t, w.e, w.term, "block:c", "s0", w.hub)
-	asked := w.send(t, w.at(t, "block:c"), DeskSendRequest{Desk: "alpha", Body: "is it done?"})
-	leaveDesk(t, w.e, "block:c")
+	asked := w.send(t, w.at(t, "block:c"), ProjectSendRequest{Project: "alpha", Body: "is it done?"})
+	leaveProject(t, w.e, "block:c")
 	now := w.e.Now().Add(ReserveFor + time.Hour)
 	w.e.Now = func() time.Time { return now }
 	if err := w.e.Collect(ctx); err != nil {
@@ -368,7 +368,7 @@ func TestAnAnswerNeverRingsAnotherAgentOfTheSameHandle(t *testing.T) {
 	// The same when the handle changed hands after the answer was addressed
 	// and before it was kept; and an answer to no message rings nobody.
 	for _, to := range []int64{asked.Seq, 999} {
-		x := store.HubInboxEntry{To: first.Handle, Body: "yes", InReplyTo: to, By: "pi-01", FromDesk: "alpha"}
+		x := store.HubInboxEntry{To: first.Handle, Body: "yes", InReplyTo: to, By: "pi-01", FromProject: "alpha"}
 		if _, o, _, err := w.e.keepMessage(ctx, w.hub, x, ""); err != nil || o.Shown != (to == asked.Seq) {
 			t.Errorf("an answer to %d, addressed before: %+v %v", to, o, err)
 		}

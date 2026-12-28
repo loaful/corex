@@ -61,9 +61,9 @@ func TestFollowerTabDecisions(t *testing.T) {
 			t.Errorf("%s: got %+v rename=%q, want %+v rename=%q", c.name, next, rename, c.next, c.rename)
 		}
 	}
-	// A resumed desk holder's tab opens with its pane label, without the desk.
-	desk := "alpha · personal(claude-03) | audit"
-	if next, rename := FollowTab(TabState{}, "personal(claude-03) | audit", 1, desk); next != auto(desk) || rename != desk {
+	// A resumed project holder's tab opens with its pane label, without the project.
+	project := "alpha · personal(claude-03) | audit"
+	if next, rename := FollowTab(TabState{}, "personal(claude-03) | audit", 1, project); next != auto(project) || rename != project {
 		t.Errorf("a project's holder: got %+v rename=%q", next, rename)
 	}
 	if next, rename := FollowTab(auto("x"), "x", 1, ""); next != auto("x") || rename != "" {

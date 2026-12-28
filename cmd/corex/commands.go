@@ -767,16 +767,16 @@ func commands() []*cli.Command {
 			Examples:   []string{"corex hub notify --ref inbox:42 --event-id inbox-42", `corex hub notify --ref timer:7 --event-id timer-7-1 --summary "standup in 5" --dry-run`},
 			Run:        hubNotify,
 		},
-		// desk
+		// project
 		{
 			Path: path("project", "list"), Summary: "the projects of a Hub: each folder directly under its projects directory, the personal agent that holds it, its open Epics, and the messages nothing has answered",
 			Flags: []cli.Flag{f("hub", cli.KindDir, "the Hub directory (default: a personal agent's own Hub, else the default Hub)"),
 				f("project", cli.KindSingleLine, "only this project")},
-			Tier: cli.TierRead, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardOperator, List: true, FieldModel: cli.List[app.DeskView]{},
+			Tier: cli.TierRead, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardOperator, List: true, FieldModel: cli.List[app.ProjectView]{},
 			Result:     "a list of {name, folder, holder, page, missing, appointed: {since, by, asked, repos, harness, model, effort}, epics: [{session_id, name, lifecycle_state, waits: [{seq, at, kind, subject, amend_id}]}], messages: [{seq, at, by, from_project, subject, asked, epics}]}; holder is the live agent that holds the project, null for nobody, page the folder's CLAUDE.md, which corex does not read, epics the project's open Epics, each with the inbox entries nothing has answered, messages those sent to the project that nothing has answered (hub reply <seq>), with, in a project with a Coordinator, the user's words (asked) and the open Epics for it, missing true for a project whose folder is gone while Epics still belong to it or messages wait there, and appointed the user's word that the project has a Coordinator, absent for one that has none",
 			Guardrails: []string{"pure read: a holder that is gone counts as nobody, and its record is left to the next adoption or `agent collect`"},
 			Examples:   []string{"corex project list", "corex project list --hub ~/me --text"},
-			Run:        deskList,
+			Run:        projectList,
 		},
 		{
 			Path: path("project", "appoint"), Summary: "(the user, or a personal agent on their words) give a project a Coordinator: whoever holds the project is it, now and later",
@@ -794,7 +794,7 @@ func commands() []*cli.Command {
 				"the agent that holds the project is not restarted: it is the Coordinator from now on, and is told so at the user's next prompt to it; --harness, --model, and --effort are for the ones opened later, unless --replace",
 				"with nobody there it opens one, in a tab of a Rex session of the Hub, and so it does again after one that did not start"},
 			Examples: []string{`corex project appoint site --repo ~/projects/site --asked "give site a coordinator"`, `corex project appoint notes --repo none --asked "one for notes too" --dry-run`},
-			Run:      deskAppoint,
+			Run:      projectAppoint,
 		},
 		{
 			Path: path("project", "dismiss"), Summary: "(the user, or a personal agent on their words) end it: the project has no Coordinator any more",
@@ -805,7 +805,7 @@ func commands() []*cli.Command {
 			Result:     "{hub, project {name, folder, holder}, changed, epics: [{session_id, name, lifecycle_state, waits}], tasks: [{seq, at, by, from_project, subject, epics, outcome, to}]}; changed is false for a project that has none; epics are the open ones, which stay the project's; a task's outcome is returned (it went back to its sender undone) or carried (an Epic goes on, its sender was told, and its result still comes)",
 			Guardrails: []string{"without --asked: exit 2 confirmation_required", "it closes no tab and no Epic: the agent there is a personal agent from now on"},
 			Examples:   []string{`corex project dismiss site --asked "site needs no coordinator any more"`, `corex project dismiss site --asked "end it" --dry-run`},
-			Run:        deskDismiss,
+			Run:        projectDismiss,
 		},
 		{
 			Path: path("project", "send"), Summary: "(the Operator) write to a project of the Hub: kept in the Hub's inbox, it rings the project's holder; with nobody there it opens the Coordinator of a project that has one, or else shows on the desktop once and waits for the next agent",
@@ -820,7 +820,7 @@ func commands() []*cli.Command {
 			Guardrails: []string{"a name that is no project exits 4 not_found; the project you hold exits 5 own_project", "an Epic's agents write to no project (exit 6)", "the same --op-id with another message is a conflict",
 				"exit 0 says that the message is kept, whatever coordinator says: never send it again for that", "an agent is opened at most once for a message, and never for an answer", "in a project with a Coordinator, a message with neither an answer nor an Epic after ten minutes is told to you and the desktop once"},
 			Examples: []string{`corex project send site --body "the API moved to v2; the page still calls v1" --asked "tell site"`, `corex project send site --body @note.md --op-id me:note-3 --dry-run`},
-			Run:      deskSend,
+			Run:      projectSend,
 		},
 		// crew
 		{

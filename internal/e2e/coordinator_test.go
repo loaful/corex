@@ -15,7 +15,7 @@ import (
 	"github.com/loaful/corex/internal/install"
 )
 
-// hubWorld is a Hub, ~/me, with the desks alpha and beta, a repository app with
+// hubWorld is a Hub, ~/me, with the projects alpha and beta, a repository app with
 // a linked worktree lane, and p1, a personal agent at the Hub's root. A CLI that
 // corex launches is a scripted agent named for the folder it starts in and how
 // many started there: alpha1, slot-012.
@@ -49,10 +49,10 @@ func newHubWorldAt(t *testing.T, o world, hub string) *hubWorld {
 	}
 	a := &hubWorld{world: w, hub: hub, app: w.project("app"), lane: filepath.Join(dir, "lane"), blocks: map[string]string{}, leads: map[string]string{}}
 	for _, d := range []string{"alpha", "beta"} {
-		if err := os.MkdirAll(a.desk(d), 0o700); err != nil {
+		if err := os.MkdirAll(a.folder(d), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		a.trust(a.desk(d))
+		a.trust(a.folder(d))
 	}
 	for _, c := range [][]string{{"init", "-q"}, {"-c", "user.name=t", "-c", "user.email=t@localhost", "commit", "-q", "--allow-empty", "-m", "x"}, {"worktree", "add", "-q", a.lane}} {
 		if out, err := exec.Command("git", append([]string{"-C", a.app}, c...)...).CombinedOutput(); err != nil {
@@ -76,7 +76,7 @@ func newHubWorldAt(t *testing.T, o world, hub string) *hubWorld {
 	return a
 }
 
-func (a *hubWorld) desk(name string) string { return filepath.Join(a.hub, "projects", name) }
+func (a *hubWorld) folder(name string) string { return filepath.Join(a.hub, "projects", name) }
 
 // trust is the user's own approval of dir, in this world's home.
 func (a *hubWorld) trust(dir string) {
@@ -303,7 +303,7 @@ func (a *hubWorld) leave(name string) {
 	a.t.Logf("%s (%s) leaves", name, a.handleOf(name))
 }
 
-// is checks the role of the agent name, and whether it holds its desk.
+// is checks the role of the agent name, and whether it holds its project.
 func (a *hubWorld) is(name, role string, holds bool) {
 	a.t.Helper()
 	r := a.record(name)
@@ -413,8 +413,8 @@ func TestAProjectWithNoCoordinatorIsAsBefore(t *testing.T) {
 // when that closes, by somebody else.
 func TestAppointedAndEndedWhileAnAgentSitsThere(t *testing.T) {
 	a := newHubWorld(t, world{})
-	seat := a.pane(a.desk("alpha"), "one", "two", "three")
-	side := a.sit("side", a.desk("alpha"))
+	seat := a.pane(a.folder("alpha"), "one", "two", "three")
+	side := a.sit("side", a.folder("alpha"))
 	a.sit("p2", a.hub)
 	old := a.open("one", "old")
 	a.run("p1", 2, "project", "appoint", "alpha", "--repo", a.app)
@@ -547,7 +547,7 @@ func TestWorkOpensTheCoordinatorOfAnEmptyProject(t *testing.T) {
 	}
 
 	// Both leave; two senders at once open one, on codex. The one that stands by
-	// would hold the desk at its next prompt only, so it leaves first.
+	// would hold the project at its next prompt only, so it leaves first.
 	a.leave("alpha1")
 	a.run("p1", 0, "project", "appoint", "alpha", "--harness", "codex", "--model", "gpt-6.2-sol", "--asked", "codex from now on")
 	a.leave("alpha2")
@@ -576,7 +576,7 @@ func TestWorkOpensTheCoordinatorOfAnEmptyProject(t *testing.T) {
 // nobody; a new task does.
 func TestEndedWhileACoordinatorIsOpened(t *testing.T) {
 	a := newHubWorld(t, world{})
-	a.pane(a.desk("alpha"), "one")
+	a.pane(a.folder("alpha"), "one")
 	a.open("one", "long")
 	a.run("p1", 0, "project", "appoint", "alpha", "--repo", a.app, "--asked", "give alpha a coordinator")
 	a.leave("one")
@@ -604,7 +604,7 @@ func TestEndedWhileACoordinatorIsOpened(t *testing.T) {
 	if len(a.starts("alpha")) != 1 {
 		t.Fatalf("a hand-back after the end, or a dry run, started %q", a.starts("alpha"))
 	}
-	a.sit("next", a.desk("alpha"))
+	a.sit("next", a.folder("alpha"))
 	a.run("p1", 0, "project", "appoint", "alpha", "--repo", a.app, "--asked", "one again")
 	a.leave("next")
 	time.Sleep(2 * time.Second)
@@ -622,10 +622,10 @@ func TestEndedWhileACoordinatorIsOpened(t *testing.T) {
 
 // A task nobody takes up is told of once, to its sender and on the desktop, with
 // no Epic open and no other corex process there to say it; a start that dies
-// pauses the desk, and an untrusted folder opens no tab.
+// pauses the project, and an untrusted folder opens no tab.
 func TestATaskNobodyTakesUpIsToldOfOnce(t *testing.T) {
 	a := newHubWorld(t, world{taskWaitsFor: "12s"})
-	a.sit("one", a.desk("alpha"))
+	a.sit("one", a.folder("alpha"))
 	a.run("p1", 0, "project", "appoint", "alpha", "--repo", "none", "--asked", "give alpha a coordinator")
 	n := a.run("p1", 0, "project", "send", "alpha", "--body", "look at this", "--asked", "x").seq()
 	if a.watcherRuns() {
@@ -653,7 +653,7 @@ func TestATaskNobodyTakesUpIsToldOfOnce(t *testing.T) {
 		t.Fatal(d, a.starts("alpha"))
 	}
 
-	fresh := a.desk("gamma")
+	fresh := a.folder("gamma")
 	if err := os.MkdirAll(fresh, 0o700); err != nil {
 		t.Fatal(err)
 	}

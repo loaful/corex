@@ -43,7 +43,7 @@ const (
 	InboxAttention = "attention" // a wait on the user, or the lead's departure
 	InboxAmendment = "amendment" // an amendment proposed, approved, dropped, or void
 	InboxNotice    = "notice"    // an event of a program of the user's (hub notify), of no Epic
-	InboxMessage   = "message"   // a message to a desk (desk send), or the answer to one, of no Epic
+	InboxMessage   = "message"   // a message to a project (project send), or the answer to one, of no Epic
 )
 
 // DeliveryState is what became of an inbox entry kept before its amq
@@ -70,15 +70,15 @@ type HubInboxEntry struct {
 	// Epic is the session of the Epic the entry is of; "" for a notice and a
 	// message.
 	Epic string `json:"epic"`
-	// Desk is the desk a message is for, and To the personal agent of no desk
-	// that an answer is for; both "" for an answer to the user. FromDesk is
-	// the desk its sender (By) held. Asked is the user's own words, as the
+	// Project is the project a message is for, and To the personal agent of no project
+	// that an answer is for; both "" for an answer to the user. FromProject is
+	// the project its sender (By) held. Asked is the user's own words, as the
 	// sender relayed them.
-	Desk     string      `json:"desk,omitempty"`
-	To       core.Handle `json:"to,omitempty"`
-	FromDesk string      `json:"from_desk,omitempty"`
-	Asked    string      `json:"asked,omitempty"`
-	// NoOpen is a message that only tells the desk something: it opens no
+	Project     string      `json:"desk,omitempty"`
+	To          core.Handle `json:"to,omitempty"`
+	FromProject string      `json:"from_desk,omitempty"`
+	Asked       string      `json:"asked,omitempty"`
+	// NoOpen is a message that only tells the project something: it opens no
 	// Coordinator.
 	NoOpen bool `json:"no_open,omitempty"`
 	// OnTheWay is a word on the message InReplyTo names that does not settle it:

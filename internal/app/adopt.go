@@ -134,9 +134,9 @@ type adoptionProbe struct {
 	ghosts          []holderVerdict
 	probedSession   string
 	probedStandings core.Standings
-	// deskHolder judges the other agent that held this agent's desk when
+	// projectHolder judges the other agent that held this agent's project when
 	// probed; nil when none did (sitDown).
-	deskHolder *holderVerdict
+	projectHolder *holderVerdict
 	// layout places every block of blk.SessionID in its window, as Rex
 	// listed the session when admission was contested; nil when it was not,
 	// or Rex could not list it. A refusal reads it to tell whether a blocker
@@ -313,15 +313,15 @@ func (e Env) probeAdoption(ctx context.Context, loc Location, kind core.Kind, in
 			}
 		}
 	}
-	desk := own.Desk
+	project := own.Project
 	if !hasOwn {
-		// The Hub and the desk admission will find, or none: Commit takes a
+		// The Hub and the project admission will find, or none: Commit takes a
 		// holder this probe did not judge for a live one.
 		if key, inHub, err := e.hubOf(p.server, p.cwd); err == nil && inHub {
-			desk, _, _ = deskIn(key.Dir(), p.cwd)
+			project, _, _ = projectIn(key.Dir(), p.cwd)
 		}
 	}
-	p.deskHolder = e.probeDeskHolder(ctx, recs, desk, own.Handle)
+	p.projectHolder = e.probeProjectHolder(ctx, recs, project, own.Handle)
 	// A background job is adopted only into a pane that shows it: a hook on
 	// every tool call trusts the block of the job's record, and that record
 	// may be stale or an older adapter's.
@@ -366,7 +366,7 @@ type adoptionCommit struct {
 	leftOwn bool
 	// reaped are provably dead leases released on the way: those in
 	// blk.SessionID before admission, so they cannot poison sessionFacts, and
-	// the one that held this agent's desk.
+	// the one that held this agent's project.
 	reaped []agent
 	// replaced are the agents this one replaced in its block, departed.
 	replaced []agent
@@ -529,8 +529,8 @@ func (e Env) commitAdoption(ctx context.Context, p adoptionProbe, kind core.Kind
 	}
 	id.Role = role
 	if !hasOwn && core.IsPersonal(role) {
-		// Once, here: a handle made without a desk never gets one.
-		if id.Desk, _, err = deskIn(hubKey.Dir(), cwd); err != nil {
+		// Once, here: a handle made without a project never gets one.
+		if id.Project, _, err = projectIn(hubKey.Dir(), cwd); err != nil {
 			return c, fmt.Errorf("tell which project's folder %s is: %w", cwd, err)
 		}
 	}
@@ -580,20 +580,20 @@ func (e Env) commitAdoption(ctx context.Context, p adoptionProbe, kind core.Kind
 			return c, err
 		}
 	}
-	// A desk is held in a session of its own Hub, whose rings reach it there.
+	// A project is held in a session of its own Hub, whose rings reach it there.
 	if key, err := e.hubOfSession(blk.SessionID); err != nil {
 		return c, err
-	} else if core.IsPersonal(role) && !id.Desk.IsZero() && key.Dir() == id.Desk.Hub {
-		holds, left, err := e.sitDown(id.Desk, lease, p.deskHolder, now)
+	} else if core.IsPersonal(role) && !id.Project.IsZero() && key.Dir() == id.Project.Hub {
+		holds, left, err := e.sitDown(id.Project, lease, p.projectHolder, now)
 		if err != nil {
 			return c, err
 		}
 		if left != nil {
 			c.reaped = append(c.reaped, *left)
 		}
-		lease.HoldsDesk = holds
+		lease.HoldsProject = holds
 	}
-	id.Role = e.standingRole(id.Role, id.Desk, lease.HoldsDesk)
+	id.Role = e.standingRole(id.Role, id.Project, lease.HoldsProject)
 	// Register the local agent process in the per-UID fence before committing
 	// the identity/lease so a fence write failure leaves no half-committed
 	// lease behind and can be retried cleanly. If the subsequent store commit

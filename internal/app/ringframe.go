@@ -48,8 +48,8 @@ func ringBody(x store.HubInboxEntry) string {
 		quoted("subject", x.Subject)
 	}
 	if message {
-		quoted("project", x.Desk)
-		quoted("from_project", x.FromDesk)
+		quoted("project", x.Project)
+		quoted("from_project", x.FromProject)
 	} else {
 		quoted("epic", x.Epic)
 	}

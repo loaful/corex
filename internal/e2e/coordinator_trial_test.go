@@ -65,7 +65,7 @@ func TestAProjectWithNoCoordinatorIsAsInAnOlderCorex(t *testing.T) {
 func TestGoingBackToAnOlderCorex(t *testing.T) {
 	source := olderCorex(t)
 	a := newHubWorld(t, world{taskWaitsFor: "10m"}) // an adapter of its own
-	a.pane(a.desk("alpha"), "one", "two")
+	a.pane(a.folder("alpha"), "one", "two")
 	a.run("p1", 0, "project", "appoint", "alpha", "--repo", a.app, "--asked", "give alpha a coordinator")
 	a.turn("one")
 	a.is("one", "coordinator", true)
@@ -84,7 +84,7 @@ func TestGoingBackToAnOlderCorex(t *testing.T) {
 	a.run("p1", 0, "project", "list")
 	a.open("p1", "mine", "--project", "alpha") // the older one knows no lock
 	a.leave("one")
-	a.sit("three", a.desk("alpha"))
+	a.sit("three", a.folder("alpha"))
 	a.is("three", "personal", true)
 	a.open("three", "again")
 	a.run("three", 0, "hub", "inbox", "--limit", "5")
@@ -97,7 +97,7 @@ func TestTheTenMinutes(t *testing.T) {
 		t.Skip("COREX_E2E_TEN_MINUTES=1 runs it, for ten minutes")
 	}
 	a := newHubWorld(t, world{})
-	a.sit("one", a.desk("alpha"))
+	a.sit("one", a.folder("alpha"))
 	a.run("p1", 0, "project", "appoint", "alpha", "--repo", "none", "--asked", "give alpha a coordinator")
 	n := a.run("p1", 0, "project", "send", "alpha", "--body", "look at this", "--asked", "x").seq()
 	from := time.Now()
@@ -129,7 +129,7 @@ func TestARealClaudeIsTheCoordinator(t *testing.T) {
 	t.Cleanup(func() { _ = os.RemoveAll(root) })
 	a := newHubWorldAt(t, world{}, filepath.Join(root, "me"))
 	for _, d := range []string{"alpha", "beta"} {
-		a.write(filepath.Join(a.desk(d), "CLAUDE.md"), "# "+d+"\nThe repository of this project is "+a.app+".\nA small task is opened as an Epic on the user's words alone, with no contract file.\n")
+		a.write(filepath.Join(a.folder(d), "CLAUDE.md"), "# "+d+"\nThe repository of this project is "+a.app+".\nA small task is opened as an Epic on the user's words alone, with no contract file.\n")
 	}
 	a.realClaude(claude)
 
@@ -151,8 +151,8 @@ func TestARealClaudeIsTheCoordinator(t *testing.T) {
 		}
 		t.Fatalf("%s: not within 2m\n%s", what, a.dump())
 	}
-	holder := func(desk string) (h, block string) {
-		d := a.run("p1", 0, "project", "list", "--project", desk)
+	holder := func(project string) (h, block string) {
+		d := a.run("p1", 0, "project", "list", "--project", project)
 		b, _ := json.Marshal(d)
 		var l struct {
 			Items []struct {
@@ -161,7 +161,7 @@ func TestARealClaudeIsTheCoordinator(t *testing.T) {
 		}
 		_ = json.Unmarshal(b, &l)
 		if len(l.Items) != 1 || l.Items[0].Holder == nil {
-			t.Fatalf("nobody holds %s: %s", desk, b)
+			t.Fatalf("nobody holds %s: %s", project, b)
 		}
 		h = *l.Items[0].Holder
 		lease := a.leaseOf(h)
@@ -177,15 +177,15 @@ func TestARealClaudeIsTheCoordinator(t *testing.T) {
 		time.Sleep(500 * time.Millisecond)
 		a.typeInto(block, "")
 	}
-	// turns counts the turns that claude has ended at a desk, as its Stop hook
+	// turns counts the turns that claude has ended in a project, as its Stop hook
 	// tells them.
-	turns := func(desk string) int {
+	turns := func(project string) int {
 		b, _ := os.ReadFile(filepath.Join(a.dir, "stops"))
-		return strings.Count(string(b), "/"+desk+"\n")
+		return strings.Count(string(b), "/"+project+"\n")
 	}
-	ends := func(desk string, before int) {
+	ends := func(project string, before int) {
 		t.Helper()
-		a.until("claude to end its turn at "+desk, time.Minute, func() bool { return turns(desk) > before })
+		a.until("claude to end its turn at "+project, time.Minute, func() bool { return turns(project) > before })
 	}
 	role := func(h string) string {
 		b, _ := os.ReadFile(filepath.Join(a.home, "identities", h+".json"))
@@ -199,10 +199,10 @@ func TestARealClaudeIsTheCoordinator(t *testing.T) {
 	var made struct {
 		Session string `json:"session_id"`
 	}
-	if err := json.Unmarshal([]byte(a.rex("new", "e2e-seated", "-c", a.desk("alpha"), "--json")), &made); err != nil {
+	if err := json.Unmarshal([]byte(a.rex("new", "e2e-seated", "-c", a.folder("alpha"), "--json")), &made); err != nil {
 		t.Fatal(err)
 	}
-	seated := firstBlock(a.world, []byte(a.rex("run", "-s", made.Session, "-c", a.desk("alpha"), "--json", "--shell=none", "--focus=false", "--label", "personal", "--",
+	seated := firstBlock(a.world, []byte(a.rex("run", "-s", made.Session, "-c", a.folder("alpha"), "--json", "--shell=none", "--focus=false", "--label", "personal", "--",
 		filepath.Join(a.dir, "bin", "claude"), "--model", "opus", "--effort", "high", "Say in one line whether you hold a project, then stop.")))
 	a.blocks["alpha's claude"] = seated
 	within("a personal agent, until it holds alpha", time.Now(), func() bool {

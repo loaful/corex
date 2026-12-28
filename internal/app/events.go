@@ -319,7 +319,7 @@ func (s *streamer) observe(held []agent) (core.Snapshot, core.Observations, erro
 		return core.Snapshot{}, core.Observations{}, err
 	}
 	obs := core.Observations{Agents: agents, Messages: msgs}
-	return core.Project(obs), obs, nil
+	return core.Observed(obs), obs, nil
 }
 
 // tick emits what changed since the last look. A look that fails is reported

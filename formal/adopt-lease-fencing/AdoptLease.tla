@@ -1,7 +1,7 @@
 ---------------------------- MODULE AdoptLease ----------------------------
 (***************************************************************************)
 (* Formal model of Identity/Lease invariants (I1-I4) and 3-phase Adopt     *)
-(* (Probe / Commit / Reconcile) in corex.                        *)
+(* (Probe / Commit / Reconcile) in corex.                                  *)
 (*                                                                         *)
 (* Sync commit: 36a31866f4170790bb879a9a7e5fbe915bbc1726                   *)
 (* Covered Go files (line anchors at the sync commit):                     *)
@@ -47,14 +47,14 @@
 (*      SupersededNeverStartsLabelWrite, SupersededNeverFinishesAdoption,  *)
 (*      and LockPane release hold unconditionally.                         *)
 (*                                                                         *)
-(* Desks (8745a39, 7fdfd33): a Commit also releases the dead agent that    *)
-(* holds the desk its own agent sits down at (desk.go: probeDeskHolder,    *)
-(* sitDown), whose lease may be in any session. Probe proves it gone as it *)
-(* does a contested ghost (ghostReason), and the Commit releases it only   *)
-(* while sameGhost holds; a holder that changed since stays, and the       *)
-(* Commit goes on without the desk instead of probing again. Who holds a   *)
-(* desk (I5) is not in the model: it takes any dead lease of another       *)
-(* session for the holder, and may leave it.                               *)
+(* Projects (8745a39, 7fdfd33): a Commit also releases the dead agent that *)
+(* holds the project its own agent sits down in (project.go:               *)
+(* probeProjectHolder, sitDown), whose lease may be in any session. Probe  *)
+(* proves it gone as it does a contested ghost (ghostReason), and the      *)
+(* Commit releases it only while sameGhost holds; a holder that changed    *)
+(* since stays, and the Commit goes on without the project instead of      *)
+(* probing again. Who holds a project (I5) is not in the model: it takes   *)
+(* any dead lease of another session for the holder, and may leave it.     *)
 (*                                                                         *)
 (* Who the adopting agent is: probeAdoption also refuses a hook that does  *)
 (* not run under the process it names or that Rex does not show in the     *)
@@ -311,7 +311,7 @@ StartClear ==
 \* whose block Rex now shows in another session's window (movedOut, kept
 \* only while the session's layout lacks the block); ghostTo is that session.
 \* With none of them, a dead lease of another session is the holder of the
-\* adopter's desk (probeDeskHolder, desk.go:133). One ghost per probe.
+\* adopter's project (probeProjectHolder, project.go:133). One ghost per probe.
 ProbeAdoption(a) ==
     /\ adopter[a].pc = "probing"
     /\ LET blk    == adopter[a].block
@@ -333,11 +333,11 @@ ProbeAdoption(a) ==
            movedH == IF \E h \in Handles : Contests(h) /\ ~Dead(h) /\ MovedOut(h)
                      THEN CHOOSE h \in Handles : Contests(h) /\ ~Dead(h) /\ MovedOut(h)
                      ELSE NONE
-           Desk(h)  == h # ownH /\ leases[h].live /\ leases[h].sess # curSess /\ Dead(h)
-           deskH  == IF \E h \in Handles : Desk(h)
-                     THEN CHOOSE h \in Handles : Desk(h)
+           Project(h)  == h # ownH /\ leases[h].live /\ leases[h].sess # curSess /\ Dead(h)
+           projectH  == IF \E h \in Handles : Project(h)
+                     THEN CHOOSE h \in Handles : Project(h)
                      ELSE NONE
-           ghostH == IF deadH # NONE THEN deadH ELSE IF movedH # NONE THEN movedH ELSE deskH
+           ghostH == IF deadH # NONE THEN deadH ELSE IF movedH # NONE THEN movedH ELSE projectH
            gSnap  == IF ghostH # NONE THEN SnapOf(ghostH) ELSE NoSnap
            gTo    == IF deadH = NONE /\ movedH # NONE THEN blockSess[leases[movedH].block] ELSE NONE
        IN adopter' = [adopter EXCEPT ![a] =
@@ -375,8 +375,8 @@ CommitAdoption(a) ==
            gH     == gSnap.handle
            gTo    == adopter[a].ghostTo
            \* adopt.go:964-966 admitWithGhostReap: a probed ghost (dead or moved out) still
-           \* live but no longer the lease Probe judged (sameGhost) -> errStaleProbe. A desk's
-           \* holder (a ghost of another session) that changed is left alone (sitDown, desk.go:158).
+           \* live but no longer the lease Probe judged (sameGhost) -> errStaleProbe. A project's
+           \* holder (a ghost of another session) that changed is left alone (sitDown, project.go:158).
            ghostStale == gSnap.present /\ gSnap.sess = sess /\ gH # ownH /\ leases[gH].live /\ ~SameGhost(gH, gSnap)
        IN
        IF occStale \/ incStale \/ ghostStale THEN
@@ -427,7 +427,7 @@ CommitAdoption(a) ==
                  \* adopt.go:1002-1022: a contested ghost still the probed lease is released
                  \* (dead: releaseLease) or has its move recorded (moved out: Store.Moved,
                  \* keeping its lease, handle, and mail), only when that changes admission. A dead
-                 \* desk holder is released on the same terms (sitDown, desk.go:149-167).
+                 \* project holder is released on the same terms (sitDown, project.go:149-167).
                  canGhost == gSnap.present /\ gH # targetH /\ leases[gH].live /\ SameGhost(gH, gSnap)
                  canReap == canGhost /\ gTo = NONE
                  canMove == canGhost /\ gTo # NONE

@@ -19,7 +19,7 @@ import (
 type ShownLink struct {
 	Hub               core.HubKey     `json:"hub,omitempty"`
 	Personal          core.SessionKey `json:"personal"`
-	Desk              string          `json:"project,omitempty"`
+	Project           string          `json:"project,omitempty"`
 	PreferredPersonal core.Handle     `json:"preferred_personal,omitempty"`
 	Epic              core.SessionKey `json:"epic"`
 	CreatedBy         core.Handle     `json:"created_by,omitempty"`
@@ -46,7 +46,7 @@ type ShownLifecycle struct {
 	Hub               core.HubKey         `json:"hub,omitempty"`
 	Name              string              `json:"name,omitempty"`
 	Dir               string              `json:"dir,omitempty"`
-	Desk              string              `json:"project,omitempty"`
+	Project           string              `json:"project,omitempty"`
 	PersonalHandle    core.Handle         `json:"personal_handle,omitempty"`
 	PersonalSessionID string              `json:"personal_session_id,omitempty"`
 	For               int64               `json:"for,omitempty"`
@@ -70,7 +70,7 @@ func showLifecycle(lc store.EpicLifecycle) *ShownLifecycle {
 	}
 	return &ShownLifecycle{
 		SessionID: lc.SessionID, Server: lc.Server, Hub: lc.Hub, Name: lc.Name, Dir: lc.Dir,
-		Desk: lc.Desk, PersonalHandle: lc.PersonalHandle, PersonalSessionID: lc.PersonalSessionID,
+		Project: lc.Project, PersonalHandle: lc.PersonalHandle, PersonalSessionID: lc.PersonalSessionID,
 		For: lc.For, OwnedAt: lc.OwnedAt, Crew: lc.Crew, OpenOpID: lc.OpenOpID, CloseOpID: lc.CloseOpID,
 		State: lc.State, OpenedAt: lc.OpenedAt, ClosedAt: lc.ClosedAt, UpdatedAt: lc.UpdatedAt,
 		HandBacks: refs, ClosedLinks: showLinks(lc.ClosedLinks),
@@ -84,9 +84,9 @@ type InboxEntry struct {
 	Seq                  int64               `json:"seq"`
 	At                   time.Time           `json:"at"`
 	Epic                 string              `json:"epic"`
-	Desk                 string              `json:"project,omitempty"`
+	Project              string              `json:"project,omitempty"`
 	To                   core.Handle         `json:"to,omitempty"`
-	FromDesk             string              `json:"from_project,omitempty"`
+	FromProject          string              `json:"from_project,omitempty"`
 	Asked                string              `json:"asked,omitempty"`
 	NoOpen               bool                `json:"no_open,omitempty"`
 	OnTheWay             bool                `json:"on_the_way,omitempty"`
