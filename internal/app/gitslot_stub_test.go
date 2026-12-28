@@ -62,7 +62,9 @@ type stubState struct {
 	Park string `json:"park"`
 	// Plan is what a park's --dry-run says, apart from Park, so a test can
 	// change the slot between a close's check and its release: "" would
-	// release; "refuse:<code>" refuses; "die" exits with no envelope.
+	// release; "refuse:<code>" refuses; "die" exits with no envelope;
+	// "slow:<duration>" takes that long first, or as long as --timeout gives
+	// it and answers cancelled then, and goes on as ":<plan>" after it says.
 	Plan string `json:"plan"`
 	// Version: "" answers; "die" exits with no envelope.
 	Version string `json:"version"`
@@ -95,6 +97,14 @@ func stubEnvelope(ok bool, exit int, changed bool, data any, code, msg string, d
 
 // runGitSlotStub is the stub's main: its exit status.
 func runGitSlotStub(dir string, args []string) int {
+	parent := os.Getppid()
+	// pause sleeps for d, but no longer than the caller lives: a killed test
+	// leaves no stub behind.
+	pause := func(d time.Duration) {
+		for end := time.Now().Add(d); time.Now().Before(end) && os.Getppid() == parent; {
+			time.Sleep(min(50*time.Millisecond, time.Until(end)))
+		}
+	}
 	f, _ := os.OpenFile(filepath.Join(dir, "calls.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	fmt.Fprintln(f, strings.Join(args, " "))
 	f.Close()
@@ -146,8 +156,8 @@ func runGitSlotStub(dir string, args []string) int {
 		}
 		mode := st.Assign
 		if mode == "kill-before" {
-			_ = syscall.Kill(os.Getppid(), syscall.SIGKILL)
-			time.Sleep(time.Minute)
+			_ = syscall.Kill(parent, syscall.SIGKILL)
+			pause(time.Minute)
 			return 1 // acting now would put a slot back where the test has cleaned up
 		}
 		if mode == "timeout" {
@@ -155,11 +165,11 @@ func runGitSlotStub(dir string, args []string) int {
 			if err != nil || d <= 0 {
 				return out(2, stubEnvelope(false, 2, false, nil, "invalid_input", "invalid --timeout "+flag("--timeout"), nil))
 			}
-			time.Sleep(d)
+			pause(d)
 			return out(1, stubEnvelope(false, 1, false, nil, "cancelled", "assign timed out after "+d.String(), nil))
 		}
 		if mode == "hang" {
-			time.Sleep(time.Minute)
+			pause(time.Minute)
 			return 1
 		}
 		if code, ok := strings.CutPrefix(mode, "fail:"); ok {
@@ -195,8 +205,8 @@ func runGitSlotStub(dir string, args []string) int {
 			"start_point": map[string]any{"ref": flag("--from"), "source": "explicit"}}
 		switch {
 		case mode == "kill-after":
-			_ = syscall.Kill(os.Getppid(), syscall.SIGKILL)
-			time.Sleep(time.Minute)
+			_ = syscall.Kill(parent, syscall.SIGKILL)
+			pause(time.Minute)
 		case mode == "die":
 			return 1
 		case strings.HasPrefix(mode, "partial:"):
@@ -226,6 +236,15 @@ func runGitSlotStub(dir string, args []string) int {
 		mode, dry := st.Park, slices.Contains(args, "--dry-run")
 		if dry {
 			mode = st.Plan
+		}
+		if slow, ok := strings.CutPrefix(mode, "slow:"); ok {
+			slow, mode, _ = strings.Cut(slow, ":")
+			takes, _ := time.ParseDuration(slow)
+			if limit, err := time.ParseDuration(flag("--timeout")); err == nil && limit < takes {
+				pause(limit)
+				return out(1, stubEnvelope(false, 1, false, nil, "cancelled", "git status stopped: context deadline exceeded", nil))
+			}
+			pause(takes)
 		}
 		if mode == "die" {
 			return 1
@@ -338,7 +357,7 @@ func (s *gitSlotStub) calls() []string {
 func (s *gitSlotStub) verbs(verb string) []string {
 	var out []string
 	for _, c := range s.calls() {
-		if (c == verb || strings.HasPrefix(c, verb+" ")) && !strings.HasSuffix(c, " --dry-run") {
+		if (c == verb || strings.HasPrefix(c, verb+" ")) && !strings.Contains(c+" ", " --dry-run ") {
 			out = append(out, c)
 		}
 	}

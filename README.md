@@ -563,8 +563,8 @@ closing status or a `done` reply, never does, and stays unread). Unless
 `--force` it also asks git-slot, before it ends anything, for a dry run of the
 worktree's release, and refuses (exit 5) when git-slot would keep the slot
 (`worktree_dirty`, `worktree_unpushed_commits`, or `worktree_<its code>`) or
-gives no answer (`worktree_unchecked`), while the lead can still commit and
-push; work squash-merged on the last fetched origin counts as delivered.
+gives no answer (`worktree_unchecked`; it has 2 minutes, and the refusal says
+when they ran out), while the lead can still commit and push; work squash-merged on the last fetched origin counts as delivered.
 Forced, it closes and the slot stays as it is, listed. Nothing closes an Epic on its own, and a session you started
 yourself is yours to close.
 

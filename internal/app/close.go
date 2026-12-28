@@ -367,9 +367,7 @@ func (e Env) checkSlots(ctx context.Context, session string) slotCheck {
 		if a.Lease == "" {
 			continue
 		}
-		fctx, cancel := context.WithTimeout(ctx, forecastFor)
-		rel := e.Slots.forecast(fctx, a.Repo, a.Slot, a.Lease)
-		cancel()
+		rel := e.Slots.forecast(ctx, a.Repo, a.Slot, a.Lease)
 		out.release = &SlotForecast{Outcome: rel.Outcome, Reason: rel.Reason, Detail: rel.Detail}
 		if rel.Outcome == store.AcqKept && a.Path != "" {
 			s.Worktree = heldWork(ctx, a)
