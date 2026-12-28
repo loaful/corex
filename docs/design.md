@@ -3784,11 +3784,22 @@ last message, then `idle` with `end_turn`. A hand-back made before the lead
 read the latest message (`UnreadAt`, from amq's unread box and receipts) is
 told, and the turn goes on. A question (`epic ask`) is an agent message with
 its numbered choices, `requires_action`, and an `elicitation/create` form of
-one text field; a number answers as that choice (`PickedChoice`). A client
+one text field; a number answers as that choice (`PickedChoice`). The form's
+`_meta.corex` has the same as data: `question`, without its choices, and
+`choices`, each a `const` (the number that answers it) and a `title`. They are
+no `enum` and no field of their own: the user's own words answer too, and a
+client that settles a form by one answer could not show two fields. A client
 that declines ends the turn: the lead is told nothing, the question stays
 open, and the next prompt answers it. A client without form elicitation gets
 the message and an idle session. An Epic whose lead left, or whose turn ended
 in an error, ends the turn with `error`.
+
+What failed is told in words and as data, corex's own `code` and `reason`,
+either left out where there is none: in `error.data` of a refused request and
+of the `idle` state, and in `_meta.corex` of a notice and of the message that
+says that a prompt was not delivered. The `reason` of a lead's failed turn is
+the inbox subject (`lead_departed`, `lead_turn_error`, `lead_turn_limit`), with
+no `code`.
 
 A client is shown one projection (`timeline`, `settle`) of two records: the
 session's own (`acp/sessions/<id>.json`: its prompts, their idempotency keys

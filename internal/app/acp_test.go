@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -457,6 +458,36 @@ func TestACPQuestionAnswered(t *testing.T) {
 			lead.HandBack("done")
 			c.state("idle/end_turn")
 		})
+	}
+}
+
+// The form of a question carries its choices as data beside the one text
+// field, which stays as it was: a client that knows no choices still reads
+// them in the message, and one that shows them as buttons sends a const.
+func TestACPQuestionCarriesItsChoices(t *testing.T) {
+	w := app.NewACPWorld(t)
+	c := connect(t, w, true, nil)
+	_, lead := begin(t, w, c, "Pick a store.")
+	form := func() msg {
+		t.Helper()
+		m := c.next("elicitation/create", func(m msg) bool { return m["method"] == "elicitation/create" })
+		c.answer(m["id"], msg{"action": "accept", "content": msg{"answer": "1"}})
+		return m["params"].(msg)
+	}
+	schema := func(help string) msg {
+		return msg{"type": "object", "required": []any{"answer"}, "properties": msg{"answer": msg{"type": "string", "title": "Answer", "description": help}}}
+	}
+	lead.Ask("Which database?", "PostgreSQL", "SQLite")
+	got := form()
+	if want := (msg{"corex": msg{"question": "Which database?", "choices": []any{msg{"const": "1", "title": "PostgreSQL"}, msg{"const": "2", "title": "SQLite"}}}}); !reflect.DeepEqual(got["_meta"], want) {
+		t.Errorf("_meta %v, want %v", got["_meta"], want)
+	}
+	if want := schema("A number from 1 to 2, or your own words."); !reflect.DeepEqual(got["requestedSchema"], want) || got["message"] != "Which database?\n\n1. PostgreSQL\n2. SQLite" {
+		t.Errorf("the form is %v", got)
+	}
+	lead.Ask("Which name?")
+	if got = form(); got["_meta"] != nil || !reflect.DeepEqual(got["requestedSchema"], schema("Your answer, in your own words.")) {
+		t.Errorf("the form of an open question is %v", got)
 	}
 }
 
@@ -931,6 +962,9 @@ func TestACPCancelThatFails(t *testing.T) {
 	if !strings.Contains(u["description"].(string), "did not end their turn") {
 		t.Errorf("the notice: %v", u)
 	}
+	if meta, _ := u["_meta"].(msg); meta == nil || meta["corex"].(msg)["code"] == "" {
+		t.Errorf("the notice has no cause: %v", u)
+	}
 }
 
 // session/close ends the work and the Epic. The session can still be read,
@@ -1102,15 +1136,28 @@ func TestACPResumeWithNoRex(t *testing.T) {
 	c = connect(t, w, true, func(cfg *acp.Config) {
 		cfg.Env = func() (app.Env, error) {
 			tries.Add(1)
-			return app.Env{}, fault.New(fault.RexUnavailable, "rex is not on PATH")
+			return app.Env{}, fault.New(fault.RexUnavailable, "rex is not on PATH").With("reason", "no_binary")
 		}
 	})
 	c.request("session/resume", msg{"sessionId": session, "cwd": w.Dir})
 	c.state("running")
-	if _, s := c.said("agent_message"); !strings.Contains(s, "rex is not on PATH") {
-		t.Errorf("told %q", s)
+	// Its cause is told as data too, to a client that replays the session as
+	// to the one that was there.
+	cause := msg{"code": "rex_unavailable", "reason": "no_binary"}
+	failed := func(c *client) {
+		t.Helper()
+		u := update(c.next("the failure", func(m msg) bool { u := update(m); return u != nil && u["sessionUpdate"] == "agent_message" }))
+		if s := u["content"].([]any)[0].(msg)["text"].(string); !strings.Contains(s, "rex is not on PATH") || !reflect.DeepEqual(u["_meta"], msg{"corex": cause}) {
+			t.Errorf("told %v", u)
+		}
+		if e := c.state("idle/error")["error"].(msg); !strings.Contains(e["message"].(string), "rex is not on PATH") || !reflect.DeepEqual(e["data"], cause) {
+			t.Errorf("the turn ended with %v", e)
+		}
 	}
-	c.state("idle/error")
+	failed(c)
+	later := connect(t, w, true, nil)
+	later.request("session/resume", msg{"sessionId": session, "cwd": w.Dir, "replayFrom": msg{"type": "start"}})
+	failed(later)
 	time.Sleep(50 * time.Millisecond)
 	if n := tries.Load(); n != 1 {
 		t.Errorf("the message was tried %d times", n)

@@ -360,15 +360,38 @@ func notFound(session, why string) *sdk.RequestError {
 // data, and its hint ends the message, which is all most clients show.
 func rpcError(err error) *sdk.RequestError {
 	f := app.Classify(err)
-	data := map[string]any{"code": string(f.Code)}
-	if reason, ok := f.Details["reason"]; ok {
-		data["reason"] = reason
-	}
 	code := codeInternal
 	if f.Code == fault.Usage || f.Code == fault.InvalidInput {
 		code = codeInvalidParams
 	}
-	return &sdk.RequestError{Code: code, Message: explain(err), Data: data}
+	return &sdk.RequestError{Code: code, Message: explain(err), Data: causeOf(err)}
+}
+
+// cause is why something failed, for a program: corex's own code and reason,
+// "" for each there is none of.
+type cause struct {
+	Code   string `json:"code,omitempty"`
+	Reason string `json:"reason,omitempty"`
+}
+
+func causeOf(err error) cause {
+	f := app.Classify(err)
+	c := cause{Code: string(f.Code)}
+	if reason, ok := f.Details["reason"]; ok {
+		c.Reason = fmt.Sprint(reason)
+	}
+	return c
+}
+
+// ofCorex is the _meta that tells v, which the protocol has no member for, to
+// a client that knows corex; nil for nothing to tell.
+func ofCorex[T comparable](v T) map[string]json.RawMessage {
+	var none T
+	b, err := json.Marshal(v)
+	if v == none || err != nil {
+		return nil
+	}
+	return map[string]json.RawMessage{"corex": b}
 }
 
 // explain is err and its hint in one line. A long one loses its middle: a

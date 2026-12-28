@@ -93,12 +93,17 @@ func ParseAsk(r AskRequest) (AskRequest, error) {
 // text is the question as a reader sees it: its words, then the choices,
 // numbered from 1.
 func (r AskRequest) text() string {
-	if len(r.Choices) == 0 {
-		return r.Question
+	return r.Question + choiceList(r.Choices)
+}
+
+// choiceList is choices as they end the text of a question, "" for none.
+func choiceList(choices []string) string {
+	if len(choices) == 0 {
+		return ""
 	}
 	var b strings.Builder
-	b.WriteString(r.Question + "\n")
-	for i, c := range r.Choices {
+	b.WriteString("\n")
+	for i, c := range choices {
 		fmt.Fprintf(&b, "\n%d. %s", i+1, c)
 	}
 	return b.String()
