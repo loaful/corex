@@ -34,12 +34,18 @@ func TestAnOldWordIsRefusedWithTheCommandOfToday(t *testing.T) {
 		{[]string{"desk", "list", "--desk=site"}, "corex project list --project=site"},
 		{[]string{"desk", "send", "desk", "--body", "it's --desk", "--asked", "--no-desk"}, `corex project send desk --body 'it'\''s --desk' --asked --no-desk`},
 		{[]string{"desk", "send", "site", "--body", long}, "corex project send --help"},
+		{[]string{"--json", "desk", "send", "desk", "--body", "--text", "--dry-run"}, "corex --json project send desk --body --text --dry-run"},
+		{[]string{"epic", "open", "x", "--cwd", ".", "--asked", "x", "--desk", "--text"}, "corex epic open x --cwd . --asked x --project --text"},
+		{[]string{"desk", "send", "site", "--body", "=ls"}, "corex project send site --body '=ls'"},
 		{[]string{"desk", "appoint", "site", "--repo", "none", "--asked", "x"}, "corex project appoint site --repo none --asked x"},
 		{[]string{"desk", "dismiss", "site", "--asked", "x"}, "corex project dismiss site --asked x"},
 		{[]string{"epic", "open", "desk", "--cwd", ".", "--asked", "x", "--desk", "site"}, "corex epic open desk --cwd . --asked x --project site"},
 		{[]string{"epic", "open", "login", "--cwd", ".", "--asked", "x", "--no-desk"}, "corex epic open login --cwd . --asked x --no-project"},
 		{[]string{"epic", "list", "--fields", "name,desk"}, "corex epic list --fields name,project"},
+		{[]string{"epic", "list", "--fields", "name, desk"}, "corex epic list --fields name,project"},
 		{[]string{"help", "desk"}, "corex help project"},
+		{[]string{"help", "--", "desk", "send"}, "corex help -- project send"},
+		{[]string{"schema", "--", "desk", "send"}, "corex schema -- project send"},
 		{[]string{"schema", "desk", "send"}, "corex schema project send"},
 	} {
 		code, env := machine(t, c.args...)
@@ -50,7 +56,7 @@ func TestAnOldWordIsRefusedWithTheCommandOfToday(t *testing.T) {
 	if code, env := machine(t, "skill", "show", "desk"); code != 4 || env.Error == nil || nextOf(env.Error.NextAction) != "corex skill show project --text" {
 		t.Errorf("the old topic: exit %d %+v", code, env.Error)
 	}
-	if code, env := machine(t, "epic", "open", "login", "--input", `{"cwd":".","asked":"x","no_desk":true}`); code != 2 || env.Error == nil || env.Error.Message != `--input "no_desk" is now "no_project"` {
+	if code, env := machine(t, "epic", "open", "login", "--input", `{"cwd":".","asked":"x","no_desk":true}`); code != 2 || env.Error == nil || env.Error.Message != `--input "no_desk" is now "no_project"` || !strings.Contains(env.Error.Hint, "with the key \"no_project\"") {
 		t.Errorf("the old key of --input: exit %d %+v", code, env.Error)
 	}
 	if r := invoke(t, "", "desk", "list", "--text"); r.code != 2 || !strings.Contains(r.stderr, `"desk" is now "project"`) || !strings.Contains(r.stderr, "corex project list --text") {

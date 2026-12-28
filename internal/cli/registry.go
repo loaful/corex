@@ -206,8 +206,10 @@ func isGlobal(word string) bool { return slices.Contains(globalFlags, word) }
 
 // ScanGlobals finds --json, --text, and --help (or -h) where a flag
 // stands, before "--": the value of a flag that takes one is that value,
-// never a global (mail send --body --help sends "--help").
+// never a global (mail send --body --help sends "--help"). An old word reads as
+// the one it is now, so its refusal comes in the output the caller asked for.
 func (r *Registry) ScanGlobals(args []string) Globals {
+	args = r.current(args)
 	cmd := r.route(args).cmd
 	var g Globals
 	for i := 0; i < len(args); i++ {
