@@ -684,3 +684,18 @@ func TestSelfReadGuardsKeepReadsOnly(t *testing.T) {
 		}
 	}
 }
+
+// A path flag may take a word in place of a path: it stays as it is, and the
+// folder of that name is ./<word>.
+func TestAPathMayBeAWordInstead(t *testing.T) {
+	v := Value{Kind: KindPath, Enum: []string{"none"}}
+	if got, err := v.check("none"); err != nil || got != "none" {
+		t.Fatalf("none is %q, %v", got, err)
+	}
+	if got, err := v.check("./none"); err != nil || !filepath.IsAbs(got) {
+		t.Fatalf("./none is %q, %v", got, err)
+	}
+	if got, err := (Value{Kind: KindPath}).check("none"); err != nil || !filepath.IsAbs(got) {
+		t.Fatalf("with no such word, none is %q, %v", got, err)
+	}
+}

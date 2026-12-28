@@ -44,6 +44,9 @@ func dflt(fl cli.Flag, v string) cli.Flag { fl.Default = v; return fl }
 
 func rep(fl cli.Flag) cli.Flag { fl.Repeat = true; return fl }
 
+// orWord lets the path fl be word instead, which then names no path.
+func orWord(fl cli.Flag, word string) cli.Flag { fl.Enum = append(fl.Enum, word); return fl }
+
 // alias gives fl other names it answers to, such as an older spelling.
 func alias(fl cli.Flag, names ...string) cli.Flag {
 	fl.Aliases = append(fl.Aliases, names...)
@@ -773,7 +776,7 @@ func commands() []*cli.Command {
 		{
 			Path: path("desk", "appoint"), Summary: "(the user, or a personal agent on their words) give the project of a desk a Coordinator: whoever holds the desk is it, now and later",
 			Args: []cli.Arg{a("desk", cli.KindSingleLine, true, "the desk: a folder directly under the Hub's projects directory, by name")},
-			Flags: []cli.Flag{rep(f("repo", cli.KindPath, "a directory in a repository of the project, once for each: needed the first time, adds later; `none` says that the project has none (./none names a folder of that name)")),
+			Flags: []cli.Flag{rep(orWord(f("repo", cli.KindPath, "a directory in a repository of the project, once for each: needed the first time, adds later; `none` says that the project has none (./none names a folder of that name)"), app.NoRepository)),
 				enum("harness", harnesses, "the CLI a Coordinator is opened on (default: [role.coordinator] in routing.toml)"),
 				f("model", cli.KindSingleLine, "its model"),
 				enum("effort", efforts, "its reasoning effort"),

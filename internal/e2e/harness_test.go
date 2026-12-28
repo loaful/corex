@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -25,8 +26,8 @@ import (
 )
 
 // agentScript is a scripted agent: of the harness its second argument names,
-// claude (the default) or agy, whose hooks it fires and whose input box it
-// draws. It adopts itself with a real hook, reports idle, draws an empty box, and for each line typed reports working, appends
+// claude (the default), agy, or codex, whose hooks it fires and, but for
+// codex, whose input box it draws. It adopts itself with a real hook, reports idle, draws an empty box, and for each line typed reports working, appends
 // the line to <name>.got, and reports idle again. Sending it `quit` runs
 // SessionEnd; `crash` exits without running any hook; a line that starts
 // with a noun (`agent ARGS`, `epic ARGS`, `mail ARGS`) runs corex
@@ -47,7 +48,7 @@ hook() {
 	if [ "$harness" = agy ]; then
 		printf '{"conversationId":"%s"}' "$name" | "$ADAPTER" hook "$1" --agent agy >>"$DIR/$name.hook" 2>&1
 	else
-		printf '{"session_id":"%s"}' "$name" | "$ADAPTER" hook "$1" --agent claude >>"$DIR/$name.hook" 2>&1
+		printf '{"session_id":"%s"}' "$name" | "$ADAPTER" hook "$1" --agent "$harness" >>"$DIR/$name.hook" 2>&1
 	fi
 }
 stty -echo
@@ -94,8 +95,6 @@ type world struct {
 	env     []string
 	// lastBlock is shown when a test fails.
 	lastBlock string
-	// runs numbers the commands adapterIn has a scripted agent run.
-	runs int
 	// restore: the server saves its sessions and restores them when it starts
 	// again (restartServer); otherwise it starts empty and saves nothing.
 	restore bool
@@ -110,7 +109,13 @@ type world struct {
 	// stand still after this long (app.StandsStillAfter); "" for the one every
 	// other world runs.
 	standsStillAfter string
+	// taskWaitsFor is the same for app.TaskWaitsFor.
+	taskWaitsFor string
 }
+
+// runs numbers the commands adapterIn has scripted agents run, two at a time
+// for some.
+var runs atomic.Int64
 
 // adapterBin is built once per test binary.
 var (
@@ -156,7 +161,7 @@ func newRestartableWorld(t *testing.T) *world {
 }
 
 // newWorldWith is a world with the options (restore, desktop,
-// standsStillAfter) of o.
+// standsStillAfter, taskWaitsFor) of o.
 func newWorldWith(t *testing.T, o world) *world {
 	t.Helper()
 	if testing.Short() {
@@ -191,9 +196,15 @@ func newWorldWith(t *testing.T, o world) *world {
 		t.Fatal(adapterErr)
 	}
 	adapter := adapterBin
-	if o.standsStillAfter != "" {
+	flags := ""
+	for name, v := range map[string]string{"StandsStillAfter": o.standsStillAfter, "TaskWaitsFor": o.taskWaitsFor} {
+		if v != "" {
+			flags += " -X github.com/loaful/corex/internal/app." + name + "=" + v
+		}
+	}
+	if flags != "" {
 		adapter = filepath.Join(t.TempDir(), "corex")
-		if err := buildAdapter(adapter, " -X github.com/loaful/corex/internal/app.StandsStillAfter="+o.standsStillAfter); err != nil {
+		if err := buildAdapter(adapter, flags); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -355,7 +366,7 @@ func (w *world) restartServer(restore bool) {
 // writes to its directory as that goes. A waker still starting holds no lock
 // yet, so each is found by its command line, which names the world's root.
 func (w *world) stopWakers() {
-	for _, p := range []string{w.watcherPattern(), "wake --root " + w.root() + " ", "inject .* " + w.root()} {
+	for _, p := range []string{w.watcherPattern(), "__internal desk-keep .*" + filepath.Base(w.dir) + "/", "wake --root " + w.root() + " ", "inject .* " + w.root()} {
 		w.until("what matches "+p+" to end", 10*time.Second, func() bool {
 			return exec.Command("pkill", "-KILL", "-f", p).Run() != nil // none left
 		})
@@ -431,8 +442,7 @@ func shellQuoted(args ...string) string {
 // tool shell, and returns its output, stderr included, and its exit code.
 func (w *world) execIn(block, line string) (string, int) {
 	w.t.Helper()
-	w.runs++
-	script := filepath.Join(w.dir, fmt.Sprintf("run-%d.sh", w.runs))
+	script := filepath.Join(w.dir, fmt.Sprintf("run-%d.sh", runs.Add(1)))
 	out := script + ".out"
 	w.write(script, line+"\n")
 	w.typeInto(block, "run "+script+" "+out)

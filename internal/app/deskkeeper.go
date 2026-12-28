@@ -141,7 +141,7 @@ func (e Env) startDeskKeeper(ctx context.Context, hub string) {
 	fmt.Fprintf(Diagnostics, "the desks of %s: %v\n", hub, failed)
 	owed, err := e.owedOpenings(ctx, hub)
 	for _, w := range owed {
-		err = errors.Join(err, e.refuseOpening(ctx, w, notOpened{reason: reasonStartFailed, detail: failed.Error()}))
+		err = errors.Join(err, e.refuseOpening(ctx, w, openingPlan{}, notOpened{reason: reasonStartFailed, detail: failed.Error()}))
 	}
 	if err != nil {
 		fmt.Fprintf(Diagnostics, "give up what the desks of %s owe: %v\n", hub, err)
@@ -470,11 +470,11 @@ func (e Env) openCoordinator(ctx context.Context, w openingWork) error {
 	d := w.desk()
 	p, no := e.planOpening(ctx, w)
 	if no != nil {
-		return e.refuseOpening(ctx, w, *no)
+		return e.refuseOpening(ctx, w, p, *no)
 	}
 	token, handle, err := p.on.reserveHandle(ctx, p.kind)
 	if err != nil {
-		return e.refuseOpening(ctx, w, notOpened{reason: reasonStartFailed, detail: err.Error()})
+		return e.refuseOpening(ctx, w, p, notOpened{reason: reasonStartFailed, detail: err.Error()})
 	}
 	begun, err := e.beginOpening(ctx, w, p, handle)
 	if err != nil || !begun {
@@ -567,13 +567,14 @@ func (e Env) keptFrom(d core.Desk, h core.Handle) (bool, error) {
 	return ok && o.State == store.OpeningStarting && o.Replaces != "" && o.Handle != h && !e.overdue(o), err
 }
 
-// refuseOpening records that w was given up before any tab, and tells the
-// desktop what waits.
-func (e Env) refuseOpening(ctx context.Context, w openingWork, why notOpened) error {
+// refuseOpening records that w was given up before any tab, on the launch p
+// tried, and tells the desktop what waits.
+func (e Env) refuseOpening(ctx context.Context, w openingWork, p openingPlan, why notOpened) error {
 	_, err := e.Store.UpdateDeskOpening(ctx, w.desk(), func(o *store.DeskOpening) bool {
 		o.State, o.At, o.Want = store.OpeningRefused, e.Now().UTC(), nil
 		o.Refused = max(o.Refused, w.covers())
 		o.Handle, o.Block = "", ""
+		o.Harness, o.Model, o.Effort = p.kind, p.launch.Model, p.launch.Effort
 		o.Reason, o.Detail, o.Next = why.reason, why.detail, why.next
 		return true
 	})

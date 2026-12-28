@@ -23,13 +23,15 @@ import (
 // under a key of its own, so whoever looks next after a crash says what is
 // missing, and nothing twice.
 
-const (
-	// taskFor is how long a task may stay with neither an answer nor an Epic
-	// before its asker and the user hear of it.
-	taskFor = 10 * time.Minute
-	// resultQuoteMax bounds what a result quotes of one hand-back.
-	resultQuoteMax = 8 << 10
-)
+// TaskWaitsFor is how long a task may stay with neither an answer nor an Epic
+// before its asker and the user hear of it, a duration set at build time only,
+// as StandsStillAfter is.
+var TaskWaitsFor = "10m"
+
+var taskFor = builtDuration(TaskWaitsFor)
+
+// resultQuoteMax bounds what a result quotes of one hand-back.
+const resultQuoteMax = 8 << 10
 
 // The dedupe keys of corex's own words on a task, before its seq: what settles
 // it, that its Coordinator is gone while an Epic goes on, and that it is late.
@@ -439,7 +441,7 @@ func (e Env) refuseTask(d core.Desk, ref TaskRef) error {
 	if len(waiting) == 0 {
 		return nil
 	}
-	return refusal(fault.Conflict, reasonTaskUnnamed, "%s has %d unanswered tasks, and this Epic does not say which it is for: %s", d.Name, len(waiting), strings.Join(names, ", ")).
+	return refusal(fault.Conflict, reasonTaskUnnamed, "%s has unanswered tasks, and this Epic does not say which it is for: %s", d.Name, strings.Join(names, ", ")).
 		With("tasks", waiting).WithHint("add --for hub:<seq>, so that its result goes back to whoever asked, or --for none").WithNext(deskListNext(d))
 }
 
@@ -585,7 +587,7 @@ func (e Env) takeTaskLocked(ctx context.Context, me agent, dir string, r TaskTak
 		return res, nil, refusal(fault.Conflict, reasonTaskAnswered, "hub:%d has its answer already: hub:%d", r.Seq, t.Answer).
 			With("answer", t.Answer).WithNext(inboxNext(dir, t.Answer))
 	case !to.Desk.IsZero() && to.Desk.Name == t.Desk:
-		return res, nil, refusal(fault.Conflict, "own_desk", "hub:%d is a task of your own desk %s: answer it, or open an Epic for it", r.Seq, t.Desk).With("desk", t.Desk)
+		return res, nil, refusal(fault.Conflict, "own_desk", "hub:%d is a task of your own desk %s: answer it, or open an Epic for it", r.Seq, t.Desk).With("desk", t.Desk).WithNext(inboxNext(dir, r.Seq))
 	}
 	res.Request = t.view()
 	was, err := e.asker(t.HubInboxEntry)
