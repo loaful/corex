@@ -927,11 +927,11 @@ func TestAllTwelveProducersRenderExpectedSenderToken(t *testing.T) {
 		e, _, orch, s, now, _ := healthWorld(t)
 		rec := recordNamed(t, e, "codex")
 		// First call records BlockedSince; advance past StuckFor so second call mails the lead.
-		if _, err := e.tellBlocked(ctx, orch, s, rec, "permission prompt", true, "screen"); err != nil {
+		if _, err := e.tellBlocked(ctx, orch, s, rec, wait{what: "a question"}, "screen"); err != nil {
 			t.Fatal(err)
 		}
 		*now = now.Add(core.StuckFor + time.Second)
-		if _, err := e.tellBlocked(ctx, orch, s, rec, "permission prompt", true, "screen"); err != nil {
+		if _, err := e.tellBlocked(ctx, orch, s, rec, wait{what: "a question"}, "screen"); err != nil {
 			t.Fatal(err)
 		}
 		assertToken(t, e, orch.Handle, "corex")

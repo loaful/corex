@@ -316,6 +316,11 @@ func (e Env) watchSession(ctx context.Context, key core.SessionKey, sweep func()
 		return nil, nil
 	}
 	defer unlock()
+	followCtx, stopFollowing := context.WithCancel(ctx)
+	var following sync.WaitGroup
+	defer following.Wait()
+	defer stopFollowing()
+	following.Go(func() { e.followDialogs(followCtx, key) })
 	tracker := newAttentionRingTracker()
 	answered := false // a look has succeeded since this watcher's start or its last failure
 	var keepers []agent

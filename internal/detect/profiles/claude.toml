@@ -35,9 +35,9 @@ first_option_regex = '^(❯ ?)?1\. '
 footer = "Esc to cancel"
 
 # The permission dialog of an unattended session counts down and then blocks
-# the request itself, so nobody needs to answer it. The whole warning, clock
-# included, must open the bottom dialog's lead paragraph: a fragment is prose
-# an agent may write, quote, or run. It hides an empty box drawn under it.
+# the request itself. The whole warning, clock included, must open the bottom
+# dialog's lead paragraph: a fragment is prose an agent may write, quote, or
+# run. It hides an empty box drawn under it.
 # It comes first: anchored on the bottom dialog's footer, it outranks a trust
 # phrase anywhere on screen, which may be transcript text above it.
 [[dialogs]]

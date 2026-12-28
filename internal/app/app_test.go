@@ -86,6 +86,18 @@ type fakeTerm struct {
 	wrote           func(block, data string)              // runs after a Write: a command typed into a shell starting an agent
 	notices         []string                              // "block: title | text", every Notify that showed one
 	noticeErr       error                                 // Notify shows nothing
+	reports         chan rex.StatusReport                 // what FollowStatus reports; nil: nothing
+}
+
+func (f *fakeTerm) FollowStatus(ctx context.Context, _ string, reported func(rex.StatusReport)) error {
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case r := <-f.reports:
+			reported(r)
+		}
+	}
 }
 
 func (f *fakeTerm) Whoami(context.Context) (rex.Server, error) {

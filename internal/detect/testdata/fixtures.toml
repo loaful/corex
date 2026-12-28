@@ -76,7 +76,7 @@ state = "permission_countdown"
 vt = "synthetic-claude-permission-countdown.ansi"
 provenance = "synthetic"
 status = { state = "blocked", kind = "permission", msg = "Bash: rm -rf /tmp/x", app = "claude-code" }
-expect = { box = "missing", dialog = "permission_countdown", rule = "claude.permission_countdown", doorbell = "agent_blocked", close = "blocked", startup = "blocked", blocker = "permission", blocked = "none" }
+expect = { box = "missing", dialog = "permission_countdown", rule = "claude.permission_countdown", doorbell = "agent_blocked", close = "blocked", startup = "blocked", blocker = "permission", blocked = "episode" }
 
 [[fixture]]
 harness = "claude"
