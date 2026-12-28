@@ -158,6 +158,7 @@ func TestAMessageWaitsForAHolder(t *testing.T) {
 // user shows on the desktop once and needs nothing more.
 func TestAnAnswerReachesASenderOfNoDesk(t *testing.T) {
 	w := newDeskEpics(t)
+	panes := noticePanes(&w.e)
 	root, _ := openAt(t, w.e, w.term, "block:c", "s0", w.hub)
 	openAt(t, w.e, w.term, "block:a", "s1", deskFolder(w.hub, "alpha"))
 	asked := w.send(t, w.at(t, "block:c"), DeskSendRequest{Desk: "alpha", Body: "is it done?"})
@@ -176,6 +177,7 @@ func TestAnAnswerReachesASenderOfNoDesk(t *testing.T) {
 	if got := *w.shown; len(got) != 1 || !strings.Contains(got[0], "an answer from alpha") || !strings.Contains(got[0], "since noon") {
 		t.Errorf("shown %q", got)
 	}
+	wantPanes(t, panes, "block:a")
 }
 
 // What `desk send` and an answer refuse keeps and rings nothing: a name that

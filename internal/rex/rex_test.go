@@ -89,6 +89,14 @@ func TestLiveClient(t *testing.T) {
 	if !errors.Is(err, ErrNotFound) {
 		t.Fatalf("missing block: want ErrNotFound, got %v", err)
 	}
+	// What Notify asks before it writes; it shows nothing.
+	np, _, err := c.Foreground(ctx, nb)
+	if pid, nerr := c.noticePane(ctx, nb); err != nil || nerr != nil || pid != np.PID {
+		t.Fatalf("the pane of a notice: %d %v, want %d (%v)", pid, nerr, np.PID, err)
+	}
+	if _, err := c.noticePane(ctx, "block:01a15999-0000-7000-8000-000000000000"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("a notice of a missing block: want ErrNotFound, got %v", err)
+	}
 	unreachable := Client{Bin: bin, Server: "unix:///nonexistent-corex.sock"}
 	if _, err := unreachable.Whoami(ctx); !errors.Is(err, ErrUnreachable) {
 		t.Fatalf("unreachable server: want ErrUnreachable, got %v", err)

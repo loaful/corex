@@ -689,7 +689,7 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 	seed := o.lifecycle(session, name, physical, crewName, r.OpID)
 	if rec != nil {
 		rec.SessionID, rec.LeadBlock, rec.PriorSessions = session, blocks[0], nil
-		lc, err := e.startEpic(ctx, o, seed, op.By(), rec)
+		lc, err := e.startEpic(ctx, o, seed, blocks[0], op.By(), rec)
 		release()
 		release = func() {}
 		if err != nil {
@@ -698,7 +698,7 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 			return res, fmt.Errorf("the Epic session %s started, but recording it under --op-id %q failed (retry with the same op id to carry on with it): %w", session, r.OpID, err)
 		}
 		res.LifecycleState = lc.State
-	} else if lc, err := e.lockedStartEpic(ctx, o, seed, op.By(), nil); err != nil {
+	} else if lc, err := e.lockedStartEpic(ctx, o, seed, blocks[0], op.By(), nil); err != nil {
 		errs = append(errs, fmt.Errorf("record the lifecycle: %w", err))
 	} else {
 		res.LifecycleState = lc.State
