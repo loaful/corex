@@ -1434,24 +1434,29 @@ Rex has no method that shows a notice, but Rex for Mac shows one for a
 terminal whose program writes OSC 777, and a click on it leads to that
 program's tab. So `rex.Client.Notify` writes the sequence to the device of the
 pane's terminal, beside the program that draws there. It does so only when the
-app is connected to the pane's session from this machine, the pane is in a tab,
-and the app's setting Terminal notifications was not turned off (read from its
-preferences; Rex's API does not tell it). Whether macOS lets Rex show
-notifications cannot be seen.
+server is on this machine, the app is connected to the pane's session from it,
+the pane is in a tab, and the app's setting Terminal notifications was not
+turned off (read from its preferences; Rex's API does not tell it). Whether
+macOS lets Rex show notifications cannot be seen.
 
 Another writer's bytes that land within a sequence or a character of the
 program's break it, and it shows as text. So the notice is one write of at most
 1000 bytes (the terminal's queue takes 1024 at once), made when nothing was
 written to the terminal for 50 ms and nothing is queued. A terminal that is
-never quiet for so long within 2 s, or half of its caller's budget, gets none.
-A program that is stopped for more than 50 ms within a write larger than the
-queue could still have a sequence broken, until it draws that line again.
-Control characters in the words become spaces and a semicolon in the title a
-comma.
+never quiet for so long within 2 s, or half of its caller's budget, gets none,
+and one that Rex does not read for 500 ms has the notice taken back. Control
+characters in the words become spaces and a semicolon in the title a comma.
+
+The agents pause between two frames, not within a sequence. A program that does
+pause for 50 ms within one, on its own or because the machine stops it, would
+have it broken, until it draws the line again. A pane of corex's own in the
+same tab would keep the two apart, but a notice belongs to the pane that asked,
+which would not be the agent's, and while such a pane waits for the click it
+keeps the tab of a closed agent open.
 
 A notice that cannot come from its pane, or has none, is shown by `osascript`,
 or by `notify-send` on Linux (title and text as arguments after `--`), and a
-click on it leads nowhere. `Notify` fails only when it wrote nothing, so a
+click on it leads nowhere. `Notify` fails only when Rex got nothing, so a
 notice is not shown twice.
 `COREX_NO_DESKTOP` turns all of it off (a Hub entry's notice is then owed, below). A notice that cannot be shown (another
 platform, a notifier that fails or does not answer within its caller's

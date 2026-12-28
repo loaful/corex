@@ -58,11 +58,17 @@ func systemNotifier(t *testing.T, goos string) (ran func() int) {
 	}
 }
 
-// slowNotice is a Terminal whose pane never stops drawing.
-type slowNotice struct{ Terminal }
+// slowNotice is a Terminal whose pane never stops drawing, asked through a rex
+// that takes all of rex.CancelGrace to end.
+type slowNotice struct {
+	Terminal
+	asked *int
+}
 
 func (s slowNotice) Notify(ctx context.Context, _, _, _ string) error {
+	*s.asked++
 	<-ctx.Done()
+	time.Sleep(rex.CancelGrace)
 	return fmt.Errorf("%w: %w", rex.ErrNoNotice, ctx.Err())
 }
 
@@ -112,14 +118,24 @@ func TestANoticeIsShownOnceByItsPaneOrTheSystem(t *testing.T) {
 	}
 }
 
-// A pane that does not stop drawing leaves the system's notifier the rest of
-// a Stop hook's budget.
+// A pane that does not stop drawing leaves the system's notifier its part of a
+// Stop hook's budget, and is not asked when only that part is left.
 func TestAPaneThatKeepsDrawingLeavesTheNoticeItsTime(t *testing.T) {
-	ran := systemNotifier(t, "darwin")
-	e := Env{RexOn: func(string) Terminal { return slowNotice{} }}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	if err := e.notify(ctx, Location{Server: fakeServer, Block: "block:g"}, "corex", "turn_error"); err != nil || ran() != 1 {
-		t.Fatalf("notify: %v, the system's notifier ran %d times; want once", err, ran())
+	for _, c := range []struct {
+		budget time.Duration
+		asked  int
+	}{{3 * time.Second, 1}, {desktopReserve, 0}} {
+		ran, asked := systemNotifier(t, "darwin"), 0
+		e := Env{RexOn: func(string) Terminal { return slowNotice{asked: &asked} }}
+		ctx, cancel := context.WithTimeout(context.Background(), c.budget)
+		began := time.Now()
+		err := e.notifyFrom(ctx, Location{Server: fakeServer, Block: "block:g"}, "corex", "turn_error")
+		if left := c.budget - time.Since(began); err == nil || asked != c.asked || left < desktopReserve*9/10 {
+			t.Errorf("of %s: %v, the pane was asked %d times, %s is left; want %d and %s", c.budget, err, asked, left, c.asked, desktopReserve)
+		}
+		cancel()
+		if err := e.notify(context.Background(), Location{}, "corex", "turn_error"); err != nil || ran() != 1 {
+			t.Errorf("notify: %v, the system's notifier ran %d times; want once", err, ran())
+		}
 	}
 }

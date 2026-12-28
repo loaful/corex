@@ -184,6 +184,29 @@ func TestATerminalThatStopsBackgroundWritersGetsNoNotice(t *testing.T) {
 	}
 }
 
+// A notice that Rex does not take is taken back, so that the caller may show
+// it: its terminal was stopped, and what waits there may be thrown away. One
+// that Rex takes late, or that the program there wrote after, stays.
+func TestANoticeThatRexDoesNotTakeIsTakenBack(t *testing.T) {
+	term := newTerminal(t, 0)
+	fd := term.open(t)
+	for _, request := range []uint{unix.TIOCSTOP, unix.TIOCSTART} {
+		if err := unix.IoctlSetInt(int(term.tty.Fd()), request, 0); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		err := writeWhenQuiet(ctx, fd, noticeSequence("corex", "stalled"))
+		cancel()
+		if stopped := request == unix.TIOCSTOP; (err != nil) != stopped {
+			t.Fatalf("stopped %v: %v", stopped, err)
+		}
+	}
+	_, _ = term.tty.WriteString("END")
+	if got := term.waitFor(t, "END"); strings.Count(got, "\x1b]777;") != 1 {
+		t.Fatalf("the terminal got %q, want the second notice alone", got)
+	}
+}
+
 // Notify, from what a rex says of the pane to its terminal: shown there while
 // the setting is on or was never changed, and refused with ErrNoNotice, with
 // nothing written, when it is off or the pane cannot show one.
@@ -229,6 +252,13 @@ func TestNotifyWritesToTheTerminalOfThePane(t *testing.T) {
 		if s.shown {
 			term.waitFor(t, "corex;"+s.name+"\x1b\\")
 		}
+	}
+	// The pid a server elsewhere tells is none of this machine's.
+	script("defaults", "exit 1")
+	script("rex", "cat >/dev/null; echo '"+pane+"'")
+	c.Server = "tcp://rex.example:7000"
+	if err := c.Notify(context.Background(), "block:a", "corex", "elsewhere"); !errors.Is(err, ErrNoNotice) {
+		t.Errorf("a server elsewhere: %v", err)
 	}
 	_, _ = term.tty.WriteString("END")
 	if got := term.waitFor(t, "END"); strings.Count(got, "\x1b]777;") != 2 {

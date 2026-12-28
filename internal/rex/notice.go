@@ -1,11 +1,13 @@
 package rex
 
 import (
+	"cmp"
 	"context"
 	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -17,7 +19,7 @@ import (
 // of Rex's API asks for one, so Notify writes the sequence to the terminal's
 // device beside the program that runs there.
 
-// ErrNoNotice: Notify wrote nothing, so the notice is still to be shown.
+// ErrNoNotice: Rex got no notice, so it is still to be shown.
 var ErrNoNotice = errors.New("no notice from this pane")
 
 //go:embed notice.lua
@@ -33,11 +35,16 @@ const noticeMax = 1000
 const noticeTitleMax = 200
 
 // Notify has block's terminal ask for a desktop notice of title and text, and
-// returns nil once it did. Its error is an ErrNoNotice: Rex for Mac is not
+// returns nil once Rex took it. Its error is an ErrNoNotice: Rex for Mac is not
 // connected to the block's session from this machine, or its setting Terminal
-// notifications is off; the block is gone, detached, or on another host; or
-// the program there did not stop drawing before ctx ended.
+// notifications is off; the block is gone, detached, or on another host; the
+// program there did not stop drawing before ctx ended; or Rex did not read what
+// was written. It may outlive ctx by CancelGrace.
 func (c Client) Notify(ctx context.Context, block, title, text string) error {
+	// The terminal is found by the pid its server tells, so on this machine.
+	if server := cmp.Or(c.Server, os.Getenv("REX_SERVER")); server != "" && !strings.HasPrefix(server, "unix://") {
+		return fmt.Errorf("%w: %s is not a server of this machine", ErrNoNotice, server)
+	}
 	off := make(chan bool, 1)
 	go func() { off <- terminalNoticesOff(ctx) }()
 	pid, err := c.noticePane(ctx, block)

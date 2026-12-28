@@ -62,9 +62,8 @@ const (
 
 // writeWhenQuiet writes seq, at most noticeMax bytes, to the terminal fd, open
 // for writing without waiting, when nothing was written to it for quietFor and
-// nothing of what was is still queued. Its error says nothing was written. Of
-// a seq the terminal took a part of the rest follows, since the program's next
-// bytes would be read as the end of it.
+// nothing of what was is still queued, and returns nil once Rex read it (sent).
+// Its error says that Rex got nothing.
 func writeWhenQuiet(ctx context.Context, fd int, seq []byte) error {
 	// A terminal may stop a background process of its own that writes to it.
 	if tio, err := unix.IoctlGetTermios(fd, unix.TIOCGETA); err != nil {
@@ -102,11 +101,32 @@ func writeWhenQuiet(ctx context.Context, fd int, seq []byte) error {
 			}
 			return err
 		}
-		for end := time.Now().Add(time.Second); n < len(seq) && time.Now().Before(end); time.Sleep(time.Millisecond) {
+		return sent(fd, seq, n)
+	}
+}
+
+// sent waits until Rex read seq, of which the terminal fd took n bytes. Of a
+// seq it took a part of the rest follows, since the program's next bytes would
+// be read as the end of it. What Rex left unread for CancelGrace, as in a
+// terminal that was stopped, is taken back while it is all that is queued there:
+// it might be thrown away, and nobody would know. With a program's own bytes
+// behind it, it stays, to be shown when Rex reads on.
+func sent(fd int, seq []byte, n int) error {
+	for end := time.Now().Add(CancelGrace); ; time.Sleep(time.Millisecond) {
+		if n < len(seq) {
 			if more, err := unix.Write(fd, seq[n:]); err == nil {
 				n += more
 			}
 		}
-		return nil
+		queued, err := unix.IoctlGetInt(fd, unix.TIOCOUTQ)
+		switch {
+		case err != nil || n == len(seq) && queued == 0:
+			return nil // read, or gone with its terminal
+		case time.Now().Before(end):
+		case queued == n && unix.IoctlSetPointerInt(fd, unix.TIOCFLUSH, 2 /* FWRITE */) == nil:
+			return errors.New("Rex does not read its terminal")
+		default:
+			return nil
+		}
 	}
 }

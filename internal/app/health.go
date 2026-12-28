@@ -11,6 +11,7 @@ import (
 
 	"github.com/loaful/corex/internal/amq"
 	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/rex"
 	"github.com/loaful/corex/internal/store"
 	"github.com/loaful/corex/internal/transcript"
 )
@@ -438,8 +439,9 @@ func (e Env) notify(ctx context.Context, pane Location, title, text string) erro
 const paneNoticeFor = 2 * time.Second
 
 // notifyFrom shows the notice from pane (rex.Client.Notify), in at most half of
-// what ctx leaves: the notifier it falls back to needs the rest. Its error says
-// that nothing was shown, so a notice is never shown twice.
+// what ctx leaves: the notifier it falls back to needs the rest, and has at
+// least desktopReserve. With less than that for each the pane is not asked. Its
+// error says that nothing was shown, so a notice is never shown twice.
 func (e Env) notifyFrom(ctx context.Context, pane Location, title, text string) error {
 	on, err := e.rexOf(pane.Server)
 	if err != nil {
@@ -447,7 +449,10 @@ func (e Env) notifyFrom(ctx context.Context, pane Location, title, text string) 
 	}
 	most := paneNoticeFor
 	if dl, ok := ctx.Deadline(); ok {
-		most = min(most, time.Until(dl)/2)
+		most = min(most, (time.Until(dl)-rex.CancelGrace)/2)
+	}
+	if most < desktopReserve {
+		return errors.New("no time to ask its pane")
 	}
 	ctx, cancel := context.WithTimeout(ctx, most)
 	defer cancel()
