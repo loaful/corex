@@ -714,7 +714,7 @@ func commands() []*cli.Command {
 			Tier: cli.TierOutward, Mutating: true, Idempotent: true, DryRun: true, Input: true, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardOperator,
 			Result: "{hub, seq, epic, lead, msg_id, thread, in_reply_to, control, replayed}; of a message to a desk: epic, lead, and thread are empty, and the answer went to desk {name, folder, holder}, to the agent to, or, with neither, to the user's desktop (shown)",
 			Guardrails: []string{"only an entry of an Epic still linked to the Hub, with a live lead, or a message to a desk", "the holder of a desk answers the messages to its own; an agent off its desk answers none (desk_not_held)",
-				"to a task an open Epic is for (epic open --for) it is a word on the way (on_the_way): the last such Epic to close answers it"},
+				"to a task an open Epic is for (epic open --for) it is a word on the way (on_the_way): the last such Epic to close answers it; once a task of a project with a Coordinator has its answer, another exits 5 task_answered"},
 			Examples: []string{`corex hub reply 12 --body "yes, merge it"`, `corex hub reply 12 --body @answer.md --op-id me:answer-12 --dry-run`},
 			Run:      hubReply,
 		},

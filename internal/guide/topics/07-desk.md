@@ -80,7 +80,7 @@ A task sent to such a project comes back to whoever sent it:
   hub:<seq>`; more than one may be for it. When the last of them closes, corex
   answers the task with what the leads handed back, so do not repeat it. Until then
   `hub reply` is only a word on the way (`on_the_way`). A task that needs no Epic
-  is settled by `hub reply`. With unanswered tasks at the desk an Epic that is for
+  is settled by `hub reply`, once: what comes after goes to its sender anew. With unanswered tasks at the desk an Epic that is for
   none of them says so with `--for none`; without either it is refused
   (`task_unnamed`, with the tasks).
 - **As the sender**, wait for the ring; it says `on_the_way` while the task is not

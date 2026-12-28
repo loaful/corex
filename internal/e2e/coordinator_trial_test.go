@@ -90,6 +90,29 @@ func TestGoingBackToAnOlderCorex(t *testing.T) {
 	a.run("three", 0, "hub", "inbox", "--limit", "5")
 }
 
+// The ten minutes as they are, with nobody but a resting keeper to count them.
+// COREX_E2E_TEN_MINUTES=1 runs it.
+func TestTheTenMinutes(t *testing.T) {
+	if os.Getenv("COREX_E2E_TEN_MINUTES") == "" {
+		t.Skip("COREX_E2E_TEN_MINUTES=1 runs it, for ten minutes")
+	}
+	a := newHubWorld(t, world{})
+	a.sit("one", a.desk("alpha"))
+	a.run("p1", 0, "desk", "appoint", "alpha", "--repo", "none", "--asked", "give alpha a coordinator")
+	n := a.run("p1", 0, "desk", "send", "alpha", "--body", "look at this", "--asked", "x").seq()
+	from := time.Now()
+	h := a.handleOf("p1")
+	for a.unread(h) == 0 {
+		if time.Since(from) > 12*time.Minute {
+			t.Fatalf("p1 hears nothing\n%s", a.dump())
+		}
+		time.Sleep(time.Second)
+	}
+	t.Logf("p1 hears it %s after it was sent", time.Since(from).Round(time.Second))
+	a.hears("p1", "hub:"+n)
+	a.screen("hub:" + n)
+}
+
 // The Coordinator is the real claude, on the user's login: the scratch Hub is
 // under a folder that claude trusts already, and it reads no setting, plugin, or
 // MCP server of the user's; its hooks are this world's. The Epics' leads stay
@@ -149,18 +172,53 @@ func TestARealClaudeIsTheCoordinator(t *testing.T) {
 		return []string{"--body", "Open one Epic named " + name + " in " + a.app + " with --timeout 40: " + words + ".", "--asked", words}
 	}
 
-	// Appointed with nobody there.
+	prompt := func(block, text string) {
+		a.typeInto(block, text)
+		time.Sleep(500 * time.Millisecond)
+		a.typeInto(block, "")
+	}
+	role := func(h string) string {
+		b, _ := os.ReadFile(filepath.Join(a.home, "identities", h+".json"))
+		var id struct{ Role string }
+		_ = json.Unmarshal(b, &id)
+		return id.Role
+	}
+
+	// Appointed while a personal agent sits there: the same agent is the
+	// Coordinator, and knows it at its next prompt.
+	var made struct {
+		Session string `json:"session_id"`
+	}
+	if err := json.Unmarshal([]byte(a.rex("new", "e2e-seated", "-c", a.desk("alpha"), "--json")), &made); err != nil {
+		t.Fatal(err)
+	}
+	seated := firstBlock(a.world, []byte(a.rex("run", "-s", made.Session, "-c", a.desk("alpha"), "--json", "--shell=none", "--focus=false", "--label", "personal", "--",
+		filepath.Join(a.dir, "bin", "claude"), "--model", "opus", "--effort", "high", "Say in one line whether you hold a desk, then stop.")))
+	a.blocks["alpha's claude"] = seated
+	within("a personal agent, until it holds alpha", time.Now(), func() bool {
+		out, _ := a.adapterIn(a.blocks["p1"], "desk", "list", "--desk", "alpha")
+		items, _ := decoded(out)["items"].([]any)
+		return len(items) == 1 && doc(items[0].(map[string]any)).str("holder") != ""
+	})
 	from := time.Now()
-	if d := a.run("p1", 0, "desk", "appoint", "alpha", "--repo", a.app, "--harness", "claude", "--model", "opus", "--effort", "high", "--asked", "give alpha a coordinator"); d.str("coordinator.status") != "opened" {
+	d := a.run("p1", 0, "desk", "appoint", "alpha", "--repo", a.app, "--harness", "claude", "--model", "opus", "--effort", "high", "--asked", "give alpha a coordinator")
+	if d.str("coordinator.status") != "here" {
 		t.Fatal(d)
 	}
-	t.Logf("RESULT appointed with nobody there, until it is opened: %s", time.Since(from).Round(100*time.Millisecond))
+	t.Logf("RESULT appointed while it sits there: %s", time.Since(from).Round(100*time.Millisecond))
 	h, block := holder("alpha")
-	a.blocks["claude"], a.leads["claude"] = block, h
+	if block != seated || role(h) != "personal" {
+		t.Fatalf("%s in %s is %s before its next prompt", h, block, role(h))
+	}
+	prompt(block, "Which role do you have in this project now? Answer in one line.")
+	within("until its next prompt makes it the Coordinator", time.Now(), func() bool { return role(h) == "coordinator" })
+	time.Sleep(12 * time.Second)
+	text, _ := a.rexErr("capture", "-b", block)
+	t.Logf("its screen:\n%s", text)
 
 	from = time.Now()
 	first := a.run("p1", 0, append([]string{"desk", "send", "alpha"}, task("health", "add a health check")...)...).seq()
-	within("just appointed, a task until its Epic's lead starts", from, func() bool { return leads() == 1 })
+	within("a Coordinator is there, a task until its Epic's lead starts", from, func() bool { return leads() == 1 })
 
 	// Beside it: a second task, sent while it works on the first.
 	from = time.Now()
@@ -201,9 +259,10 @@ func TestARealClaudeIsTheCoordinator(t *testing.T) {
 
 	// Nobody there: the task opens it.
 	from = time.Now()
-	if d := a.run("p1", 0, "desk", "appoint", "beta", "--repo", "none", "--harness", "claude", "--model", "opus", "--effort", "high", "--asked", "one for beta"); d.str("coordinator.status") != "opened" {
+	if d = a.run("p1", 0, "desk", "appoint", "beta", "--repo", "none", "--harness", "claude", "--model", "opus", "--effort", "high", "--asked", "one for beta"); d.str("coordinator.status") != "opened" {
 		t.Fatal(d)
 	}
+	t.Logf("RESULT appointed with nobody there, until it is opened: %s", time.Since(from).Round(100*time.Millisecond))
 	bh, bb := holder("beta")
 	a.typeInto(bb, "/exit")
 	within("beta's Coordinator leaves", time.Now(), func() bool { return len(a.leaseOf(bh)) == 0 || a.departureSettled(bh) })
@@ -216,18 +275,10 @@ func TestARealClaudeIsTheCoordinator(t *testing.T) {
 
 	// Ended while it sits there: it is a personal agent from its next prompt.
 	a.run("p1", 0, "desk", "dismiss", "alpha", "--asked", "no coordinator any more")
-	a.typeInto(block, "Which role does your pane label or start notice name now? Answer in one word.")
-	time.Sleep(300 * time.Millisecond)
-	a.typeInto(block, "")
-	role := func() string {
-		b, _ := os.ReadFile(filepath.Join(a.home, "identities", h+".json"))
-		var id struct{ Role string }
-		_ = json.Unmarshal(b, &id)
-		return id.Role
-	}
-	within("ended, until its next prompt makes it a personal agent", time.Now(), func() bool { return role() == "personal" })
-	time.Sleep(8 * time.Second)
-	text, _ := a.rexErr("capture", "-b", block)
+	prompt(block, "Which role do you have in this project now? Answer in one line.")
+	within("ended, until its next prompt makes it a personal agent", time.Now(), func() bool { return role(h) == "personal" })
+	time.Sleep(12 * time.Second)
+	text, _ = a.rexErr("capture", "-b", block)
 	t.Logf("its screen:\n%s", text)
 }
 

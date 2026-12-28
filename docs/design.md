@@ -2829,7 +2829,10 @@ answer to the task under a dedupe key of its own, so it is said once whoever loo
 | neither an answer nor an Epic for ten minutes | who should have taken it up; the desktop shows it too (`tellsDesktop`) | `late:<seq>` | no |
 
 An entry that does not settle its task says `on_the_way`, as does a `hub reply` to
-a task an open Epic is for. They are kept under the Epic lifecycle lock
+a task an open Epic is for. A settled task takes no second answer: a `hub reply` to
+it is refused (`task_answered`, `refuseSettled`). A result quotes each hand-back up
+to a bound and names the command that reads it whole from the inbox, since a closed
+Epic has no link and so no view. All of them are kept under the Epic lifecycle lock
 (`keepWords`), under which an Epic opens for a task or closes, an answer to a task
 is kept, and an appointment ends, so no two of these cross. `epic close` says the
 result itself (`answerClosed`), and `desk dismiss` its words; the keeper and every
