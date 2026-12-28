@@ -2719,6 +2719,12 @@ folder, a link, and a folder inside a project's are none. Where a filesystem tak
 several spellings for one folder, the project has the folder's own
 (`projectNamed`), so one folder is never two projects.
 
+Up to v1.12.0 a project was called a desk, and the records keep the names they
+were first written under (`desk`, `from_desk`, `holds_desk`, the directory
+`desks/`, the keeper's verb `desk-keep`), since processes of two versions share
+them. This document names their members as corex prints them (`ShownLink` and the
+other types of `internal/app/shown.go`).
+
 It is two facts, each written in one place:
 
 | Fact | Where | Decided |
