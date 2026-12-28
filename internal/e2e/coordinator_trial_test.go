@@ -248,11 +248,20 @@ func TestARealClaudeIsTheCoordinator(t *testing.T) {
 	if health == "" {
 		t.Fatalf("no Epic is named health: %v", epics())
 	}
-	lead, _ := a.adapterIn(a.blocks["p1"], "epic", "show", health, "--fields", "members")
-	for _, b := range blockIDs(lead) {
-		a.blocks["health"] = b
-	}
-	a.leads["health"] = "its lead"
+	within("until its lead is adopted", time.Now(), func() bool {
+		files, _ := filepath.Glob(filepath.Join(a.home, "leases", "*.json"))
+		for _, f := range files {
+			var l struct {
+				Session string `json:"session_id"`
+				Block   string `json:"block_id"`
+			}
+			b, _ := os.ReadFile(f)
+			if json.Unmarshal(b, &l) == nil && l.Session == health {
+				a.blocks["health"], a.leads["health"] = l.Block, strings.TrimSuffix(filepath.Base(f), ".json")
+			}
+		}
+		return a.blocks["health"] != ""
+	})
 	a.run("health", 0, "epic", "handback", "## Review queue\nPR 7 adds the health check.")
 	a.run(user, 0, "epic", "close", health, "--hub", a.hub, "--asked", "close it", "--force")
 	a.hears("p1", "The work for hub:"+first+" is over", "PR 7 adds the health check")
@@ -312,14 +321,4 @@ func (a *hubWorld) realClaude(claude string) {
 		a.t.Fatal(err)
 	}
 	a.write(filepath.Join(a.dir, "bin", "claude"), strings.Replace(string(scripted), "exec /bin/sh", "case \"$PWD\" in "+a.hub+"*) HOME='"+os.Getenv("HOME")+"' exec '"+claude+"' --setting-sources '' --strict-mcp-config --settings '"+file+"' \"$@\" ;; esac\nexec /bin/sh", 1))
-}
-
-// blockIDs are the panes a command's answer names.
-func blockIDs(s string) (ids []string) {
-	for _, f := range strings.FieldsFunc(s, func(r rune) bool { return strings.ContainsRune(" \",{}[]\n", r) }) {
-		if strings.HasPrefix(f, "block:") && !slices.Contains(ids, f) {
-			ids = append(ids, f)
-		}
-	}
-	return ids
 }
