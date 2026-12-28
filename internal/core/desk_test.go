@@ -29,7 +29,7 @@ func TestAHoldersNoticeNamesAllItCan(t *testing.T) {
 		if (named == c.n) != c.complete || (strings.Count(s, "ssss") == 0) != c.allFull || c.n == 40 && full == 0 {
 			t.Errorf("%d: %d named\n%s", c.n, named, s)
 		}
-		left := fmt.Sprintf(" %d of what waits here is not in this notice: run `corex desk list --desk 'alpha'` before", c.n-named)
+		left := fmt.Sprintf(" %d of what waits here is not in this notice: run `corex project list --project 'alpha'` before", c.n-named)
 		if strings.Contains(s, "is not in this notice") == c.complete || !c.complete && !strings.Contains(strings.Split(s, "\n")[0], strings.ReplaceAll(left, "'", "")) && !strings.Contains(strings.Split(s, "\n")[0], left) {
 			t.Errorf("%d: what it leaves out:\n%s", c.n, strings.Split(s, "\n")[0])
 		}

@@ -149,7 +149,7 @@ type CloseResult struct {
 // try to release (nil when it has none open), with how that would go.
 type ClosePreview struct {
 	Park        []core.Handle `json:"park"`
-	Unlink      []core.Link   `json:"unlink"`
+	Unlink      []ShownLink   `json:"unlink"`
 	Slot        *EpicSlot     `json:"slot"`
 	SlotRelease *SlotForecast `json:"slot_release,omitempty"`
 }
@@ -1271,17 +1271,14 @@ func (e Env) previewClose(c closer, epic core.SessionKey, worktree slotCheck) (*
 	if err != nil {
 		return nil, err
 	}
-	p.Unlink = mergeLinks(p.Unlink, links...)
-	for i := range p.Unlink {
-		p.Unlink[i].Unknown = nil // shown, never written back
-	}
+	p.Unlink = append(p.Unlink, showLinks(mergeLinks(nil, links...))...)
 	return p, nil
 }
 
 // previewSettle is what a close that finds the Epic closed already would
 // still do: release its worktree slot, when one is open (closeSlot).
 func previewSettle(worktree slotCheck) *ClosePreview {
-	return &ClosePreview{Park: []core.Handle{}, Unlink: []core.Link{}, Slot: worktree.slot, SlotRelease: worktree.release}
+	return &ClosePreview{Park: []core.Handle{}, Unlink: []ShownLink{}, Slot: worktree.slot, SlotRelease: worktree.release}
 }
 
 // departQuietly releases rec's lease as departed for reason, the caller

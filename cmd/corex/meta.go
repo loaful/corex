@@ -37,6 +37,10 @@ func skillShow(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	}
 	t, ok := guide.Find(name)
 	if !ok {
+		if now, ok := guide.Find(renamed[name]); ok {
+			next := "corex skill show " + now.Name + " --text"
+			return cli.Result{}, fault.New(fault.NotFound, "the skill topic %s is now %s", name, now.Name).With("kind", "topic").WithHint("run `" + next + "`").WithNext(next)
+		}
 		names := guide.Names()
 		return cli.Result{}, fault.New(fault.NotFound, "no skill topic %s; the topics are %s", name, strings.Join(names, ", ")).
 			With("kind", "topic").With("topics", names).WithNext("corex skill list")

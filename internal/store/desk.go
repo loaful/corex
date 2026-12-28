@@ -115,7 +115,7 @@ func (s Store) Appointments(hub string) ([]Appointment, error) {
 // every command that the record permits or refuses reads it again.
 func (s Store) PutAppointment(a Appointment) error {
 	if a.Desk.IsZero() || a.Began.At.IsZero() || a.Began.Asked == "" {
-		return errors.New("an appointment needs its desk, when it began, and the user's words")
+		return errors.New("an appointment needs its project, when it began, and the user's words")
 	}
 	return writeJSON(s.P.appointmentPath(a.Desk), a)
 }
@@ -208,7 +208,7 @@ func (s Store) DeskOpening(d core.Desk) (o DeskOpening, ok bool, err error) {
 // for that alone.
 func (s Store) UpdateDeskOpening(ctx context.Context, d core.Desk, change func(*DeskOpening) bool) (DeskOpening, error) {
 	if d.IsZero() {
-		return DeskOpening{}, errors.New("an opening needs its desk")
+		return DeskOpening{}, errors.New("an opening needs its project")
 	}
 	unlock, err := fsutil.Flock(ctx, filepath.Join(s.P.deskDir(d), "opening.lock"))
 	if err != nil {
@@ -253,7 +253,7 @@ func (s Store) TaskTaker(hub string, seq int64) (t TaskTaker, ok bool, err error
 // result is kept.
 func (s Store) PutTaskTaker(hub string, t TaskTaker) error {
 	if t.Seq == 0 || (t.Desk == "") == (t.Handle == "") {
-		return errors.New("the result of a task goes to one desk or to one agent")
+		return errors.New("the result of a task goes to one project or to one agent")
 	}
 	return writeJSON(s.P.taskTakerPath(hub, t.Seq), t)
 }

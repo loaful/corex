@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -66,5 +67,50 @@ func TestStateWrittenBeforeTheNarratorRetiredStillReads(t *testing.T) {
 	r, ok, err := s.EpicOp(EpicOpOpen, "op-old")
 	if err != nil || !ok || r.LeadBlock != "block:o" || r.SessionID != "session:a" || r.State != EpicOpened {
 		t.Fatalf("an old open op: %+v %v %v", r, ok, err)
+	}
+}
+
+// A project is a desk in every record, and its directory: processes of
+// v1.12.0 read and write them beside this one, and its locks are theirs.
+func TestTheRecordsOfAProjectKeepTheirNames(t *testing.T) {
+	const at = `"2026-12-28T15:00:00Z"`
+	for _, c := range []struct {
+		into any
+		was  string
+	}{
+		{new(Appointment), `{"desk":{"hub":"/hub","name":"site"},"began":{"at":` + at + `,"by":"claude-01","asked":"one for site"},"repos":[{"dir":"/src/site"}],"since_seq":3}`},
+		{new(DeskOpening), `{"desk":{"hub":"/hub","name":"site"},"state":"opened","at":` + at + `,"covers":4}`},
+		{new(TaskTaker), `{"seq":4,"desk":"site","by":"claude-01","at":` + at + `}`},
+		{new(HubInboxEntry), `{"schema":1,"seq":4,"at":` + at + `,"epic":"","desk":"site","from_desk":"docs","kind":"message","by":"claude-01","dedupe_key":"k"}`},
+		{new(EpicLifecycle), `{"session_id":"session:a","desk":"site","state":"opened","updated_at":` + at + `}`},
+		{new(EpicOpRecord), `{"kind":"open","op_id":"o","desk":"site"}`},
+		{new(core.Link), `{"personal":{"server":"s","session_id":"session:p"},"desk":"site","epic":{"server":"s","session_id":"session:a"}}`},
+		{new(Identity), `{"handle":"claude-01","desk":{"hub":"/hub","name":"site"}}`},
+		{new(Lease), `{"handle":"claude-01","holds_desk":true}`},
+	} {
+		if err := json.Unmarshal([]byte(c.was), c.into); err != nil {
+			t.Fatalf("%T: %v", c.into, err)
+		}
+		b, err := json.Marshal(c.into)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var was, now map[string]any
+		if json.Unmarshal([]byte(c.was), &was) != nil || json.Unmarshal(b, &now) != nil {
+			t.Fatal("not JSON")
+		}
+		for k, v := range was {
+			if !reflect.DeepEqual(now[k], v) {
+				t.Errorf("%T: %s is %v, was %v", c.into, k, now[k], v)
+			}
+		}
+		if v := reflect.ValueOf(c.into).Elem().FieldByName("Unknown"); v.IsValid() && v.Len() > 0 {
+			t.Errorf("%T no longer knows %s", c.into, v.Bytes())
+		}
+	}
+	p := Paths{Home: "/state"}
+	d := core.Desk{Hub: "/hub", Name: "site"}
+	if got, want := p.appointmentPath(d), filepath.Join(p.Extensions(), "desks", hubDirHash("/hub"), hubDirHash("site"), "appointment.json"); got != want {
+		t.Errorf("an appointment is at %s, was at %s", got, want)
 	}
 }

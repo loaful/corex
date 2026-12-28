@@ -48,8 +48,8 @@ func ringBody(x store.HubInboxEntry) string {
 		quoted("subject", x.Subject)
 	}
 	if message {
-		quoted("desk", x.Desk)
-		quoted("from_desk", x.FromDesk)
+		quoted("project", x.Desk)
+		quoted("from_project", x.FromDesk)
 	} else {
 		quoted("epic", x.Epic)
 	}
@@ -83,7 +83,7 @@ func ringBody(x store.HubInboxEntry) string {
 		b.WriteString("Read the hand-back with `corex epic show " + x.Epic + " --fields lifecycle,obligations,hand_back`.\n")
 	}
 	if message && x.InReplyTo == 0 {
-		b.WriteString("Answer it with `corex hub reply " + strconv.FormatInt(x.Seq, 10) + " --body \"…\"`: until then it stays on the desk's list.\n")
+		b.WriteString("Answer it with `corex hub reply " + strconv.FormatInt(x.Seq, 10) + " --body \"…\"`: until then it stays on the project's list.\n")
 	}
 	return b.String()
 }

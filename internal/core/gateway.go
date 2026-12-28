@@ -162,7 +162,7 @@ const (
 	ReasonUnverified = "unverified_sender"
 	ReasonNotify     = "corex_notify_personal"
 	// ReasonOffDesk: a ring for a desk, at an agent that no longer holds it.
-	ReasonOffDesk        = "desk_not_held"
+	ReasonOffDesk        = "project_not_held"
 	ReasonOperatorRelay  = "corex_operator_relay"
 	ReasonRelayNotLinked = "operator_relay_not_linked"
 	// ReasonUnreadableHeader: a file in an inbox whose header cannot be read

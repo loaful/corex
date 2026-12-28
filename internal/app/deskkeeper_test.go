@@ -259,7 +259,7 @@ func TestAReportOpensTheCoordinator(t *testing.T) {
 	w.settled(t, "a hand-back", 1, shown)
 	w.is(t, "beside the one opened", "block:b", core.PersonalRole, false)
 	if a := w.holder(t, "alpha"); a.BlockID != w.launches()[0].Block || a.Role != core.CoordinatorRole {
-		t.Errorf("the desk is held by %s as %q", a.Handle, a.Role)
+		t.Errorf("the project is held by %s as %q", a.Handle, a.Role)
 	}
 }
 
@@ -278,7 +278,7 @@ func TestAFailedStartPausesTheDesk(t *testing.T) {
 		w.term.mu.Unlock()
 	}
 	r := w.send(t, p1, DeskSendRequest{Desk: "alpha", Body: "one"})
-	if c := r.Coordinator; c.Status != CoordinatorNotOpened || c.Reason != string(core.StartupExited) || !strings.Contains(c.Detail, "corex desk appoint 'alpha' --asked") || !r.Shown {
+	if c := r.Coordinator; c.Status != CoordinatorNotOpened || c.Reason != string(core.StartupExited) || !strings.Contains(c.Detail, "corex project appoint 'alpha' --asked") || !r.Shown {
 		t.Errorf("a start that failed: %+v", r)
 	}
 	w.settled(t, "a start that failed", 1, 1)
@@ -286,7 +286,7 @@ func TestAFailedStartPausesTheDesk(t *testing.T) {
 		t.Errorf("the desktop: %s", got)
 	}
 	w.send(t, p1, DeskSendRequest{Desk: "alpha", Body: "two"})
-	w.settled(t, "a second task at a paused desk", 1, 2)
+	w.settled(t, "a second task at a paused project", 1, 2)
 
 	// Appointed again it is tried again, and that may fail too.
 	if c := w.appoint(t, AppointRequest{}).Coordinator; c.Status != CoordinatorNotOpened || c.Reason != string(core.StartupExited) {
@@ -594,6 +594,6 @@ func TestWithNobodyAppointedNothingOpens(t *testing.T) {
 	}
 	w.settled(t, "nobody appointed", 0, shown+2)
 	if _, err := os.Stat(filepath.Join(w.e.Paths.Extensions(), "desks")); !errors.Is(err, os.ErrNotExist) || w.keepers != 0 {
-		t.Errorf("%d keepers ran, and the desks' records: %v", w.keepers, err)
+		t.Errorf("%d keepers ran, and the projects' records: %v", w.keepers, err)
 	}
 }

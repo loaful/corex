@@ -50,7 +50,7 @@ func TestEpicShowText(t *testing.T) {
 	v := app.SessionView{
 		Session:   app.ViewSession{Server: "unix:///s.sock", SessionID: textSession, Epic: "login"},
 		AsOf:      app.ViewCursor{At: at, Pulse: "pulse-digest"},
-		Lifecycle: &store.EpicLifecycle{SessionID: textSession, State: store.EpicHandBack, Dir: "/w/repo with space", HandBacks: []store.HandBackRef{{Seq: 1, OpHash: "ophash"}}},
+		Lifecycle: &app.ShownLifecycle{SessionID: textSession, State: store.EpicHandBack, Dir: "/w/repo with space", HandBacks: []store.HandBackRef{{Seq: 1, OpHash: "ophash"}}},
 		GoalPath:  "/me/goal.md", GrantPath: "/state/grant.md", GrantRevision: 2,
 		Narrative: &app.ViewNarrative{Text: "S1 done\nS2 " + hostileCell, At: at},
 		Progress: &store.EpicProgress{TotalSlices: 2, DoneSlices: 1, Percent: &pct, PlanComplete: true,
@@ -104,9 +104,9 @@ func TestStoppedEpicText(t *testing.T) {
 		want    string
 	}{{store.EpicOpened, false, "opened"}, {store.EpicOpened, true, "opened (stopped)"}, {store.EpicHandBack, true, "hand_back (stopped)"},
 		{store.EpicPartialStart, true, "partial_start (stopped)"}, {store.EpicClosed, true, "closed"}, {"", false, "-"}, {"", true, "- (stopped)"}} {
-		var lc *store.EpicLifecycle
+		var lc *app.ShownLifecycle
 		if c.state != "" {
-			lc = &store.EpicLifecycle{State: c.state}
+			lc = &app.ShownLifecycle{State: c.state}
 		}
 		v := app.SessionView{Session: app.ViewSession{SessionID: textSession, Epic: "login"}, Lifecycle: lc, Stopped: c.stopped}
 		show := declared(t, func(*cli.Ctx, cli.Input) (cli.Result, error) {
@@ -136,7 +136,7 @@ func TestStoppedEpicText(t *testing.T) {
 // the store its numbers belong to, and the --since that reads on.
 func TestHubInboxText(t *testing.T) {
 	at := time.Date(2026, 12, 18, 9, 30, 0, 0, time.UTC)
-	p := app.HubInboxPage{Hub: "/Users/x/my me", StoreID: "store-1", NextSince: 10, Truncated: true, Items: []store.HubInboxEntry{
+	p := app.HubInboxPage{Hub: "/Users/x/my me", StoreID: "store-1", NextSince: 10, Truncated: true, Items: []app.InboxEntry{
 		{Schema: 1, Seq: 7, At: at, Epic: textSession, Kind: store.InboxHandBack, HandBackSeq: 2, GrantRevision: 1, Body: strings.Repeat("line\n", 60), By: "claude-02", Digest: "sha256:feed", DedupeKey: "dedupe"},
 		{Schema: 1, Seq: 8, At: at, Epic: textSession, Kind: "amendment", AmendID: "am-3", AmendState: "approved", GrantRevision: 2, By: "agy-01", DedupeKey: "dedupe"},
 		{Schema: 1, Seq: 9, At: at, Epic: textSession, Kind: "operator", Subject: hostileCell, Body: "wait\x1b[2J\n" + strings.Repeat("x", 1000) + strings.Repeat("\nmore", 30), InReplyTo: 7, By: "agy-01", DedupeKey: "dedupe"},

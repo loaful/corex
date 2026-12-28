@@ -73,22 +73,22 @@ type CockpitView struct {
 // of its work stands (epicMarks); how far it got is still its Lifecycle's to
 // say, a close since the stop included.
 type CockpitEpic struct {
-	SessionID         string               `json:"session_id"`
-	Server            string               `json:"server,omitempty"`
-	Name              string               `json:"name,omitempty"`
-	Dir               string               `json:"dir,omitempty"`
-	OpenedBy          string               `json:"opened_by,omitempty"`
-	Stopped           bool                 `json:"stopped,omitempty"`
-	Desk              string               `json:"desk,omitempty"`
-	PreferredPersonal core.Handle          `json:"preferred_personal,omitempty"`
-	Obligation        string               `json:"obligation,omitempty"`
-	Lifecycle         *store.EpicLifecycle `json:"lifecycle,omitempty"`
-	HandBack          *store.HandBack      `json:"hand_back,omitempty"`
-	GoalPath          string               `json:"goal_path,omitempty"`
-	GrantRevision     int                  `json:"grant_revision,omitempty"`
-	Narrative         *ViewNarrative       `json:"narrative,omitempty"`
-	Progress          *store.EpicProgress  `json:"progress"`
-	HasView           bool                 `json:"has_view"`
+	SessionID         string              `json:"session_id"`
+	Server            string              `json:"server,omitempty"`
+	Name              string              `json:"name,omitempty"`
+	Dir               string              `json:"dir,omitempty"`
+	OpenedBy          string              `json:"opened_by,omitempty"`
+	Stopped           bool                `json:"stopped,omitempty"`
+	Desk              string              `json:"project,omitempty"`
+	PreferredPersonal core.Handle         `json:"preferred_personal,omitempty"`
+	Obligation        string              `json:"obligation,omitempty"`
+	Lifecycle         *ShownLifecycle     `json:"lifecycle,omitempty"`
+	HandBack          *store.HandBack     `json:"hand_back,omitempty"`
+	GoalPath          string              `json:"goal_path,omitempty"`
+	GrantRevision     int                 `json:"grant_revision,omitempty"`
+	Narrative         *ViewNarrative      `json:"narrative,omitempty"`
+	Progress          *store.EpicProgress `json:"progress"`
+	HasView           bool                `json:"has_view"`
 }
 
 // ObligationHandBack is a hand-back the Hub has not closed its Epic on.
@@ -143,7 +143,7 @@ func (e Env) linkHearer(l core.Link) (desk string, personal core.Handle) {
 	}
 	a, _, err := e.hearer(l.Hub, owner)
 	if err != nil {
-		fmt.Fprintf(Diagnostics, "who holds the desk %s: %v\n", owner.Desk.Name, err)
+		fmt.Fprintf(Diagnostics, "who holds the project %s: %v\n", owner.Desk.Name, err)
 	}
 	return owner.Desk.Name, a.Handle
 }
@@ -233,7 +233,7 @@ func (e Env) ReadCockpitView(ctx context.Context, getenv func(string) string, re
 		// same --include-closed + --closed-within gate while honoring its link.
 		if c.Lifecycle != nil && c.Lifecycle.State == store.EpicClosed {
 			if req.IncludeClosed && !seenClosed[l.Epic.SessionID] {
-				closedAt := closedTimestamp(*c.Lifecycle)
+				closedAt := closedTimestamp(c.Lifecycle.ClosedAt, c.Lifecycle.UpdatedAt)
 				if !closedAt.IsZero() && !closedAt.Before(cutoff) {
 					seenClosed[l.Epic.SessionID] = true
 					closedMatched = append(closedMatched, closedCandidate{epic: c, closedAt: closedAt})
@@ -368,7 +368,7 @@ func (e Env) archivedClosedEpics(scope cockpitScope, seenLive, seenClosed map[st
 		if lc.SessionID == "" || lc.State != store.EpicClosed || seenLive[lc.SessionID] || seenClosed[lc.SessionID] {
 			continue
 		}
-		closedAt := closedTimestamp(lc)
+		closedAt := closedTimestamp(lc.ClosedAt, lc.UpdatedAt)
 		if closedAt.IsZero() || closedAt.Before(cutoff) {
 			continue
 		}
@@ -401,11 +401,13 @@ func (e Env) closedGrantMatch(scope cockpitScope, lc store.EpicLifecycle) (core.
 	return core.Link{}, false
 }
 
-func closedTimestamp(lc store.EpicLifecycle) time.Time {
-	if lc.ClosedAt != nil && !lc.ClosedAt.IsZero() {
-		return lc.ClosedAt.UTC()
+// closedTimestamp is when an Epic closed, or, of a record that does not say,
+// when it was last written.
+func closedTimestamp(closed *time.Time, updated time.Time) time.Time {
+	if closed != nil && !closed.IsZero() {
+		return closed.UTC()
 	}
-	return lc.UpdatedAt.UTC()
+	return updated.UTC()
 }
 
 func cockpitWhose(s cockpitScope) string {
@@ -575,7 +577,7 @@ func (e Env) cockpitSession(epic core.SessionKey) (json.RawMessage, error) {
 	if !hasLC {
 		return nil, ErrNoView
 	}
-	v := SessionView{Schema: ViewSchema, Session: ViewSession{Server: epic.Server, SessionID: epic.SessionID, Epic: lc.Name}, Lifecycle: lc.Shown(),
+	v := SessionView{Schema: ViewSchema, Session: ViewSession{Server: epic.Server, SessionID: epic.SessionID, Epic: lc.Name}, Lifecycle: showLifecycle(lc),
 		Members: []ViewMember{}, Obligations: []ViewObligation{}, Activity: []ViewMessage{}, ControlPlane: []ViewMessage{},
 		CoverageGaps: []CoverageGap{{Kind: GapNoView, Note: "the session's watcher has not written the view yet"}},
 		Sources:      []string{"lifecycle.json"}}
@@ -641,7 +643,7 @@ func (e Env) cockpitEpicView(epic core.SessionKey) (CockpitEpic, *SessionView, e
 	if lc, ok, err := e.Store.EpicLifecycle(epic.SessionID); err != nil {
 		return c, nil, err
 	} else if ok {
-		c.Lifecycle, c.Name, c.Dir = lc.Shown(), lc.Name, lc.Dir
+		c.Lifecycle, c.Name, c.Dir = showLifecycle(lc), lc.Name, lc.Dir
 		if c.Server == "" {
 			c.Server = lc.Server
 		}

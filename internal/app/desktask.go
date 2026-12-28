@@ -288,11 +288,11 @@ func (e Env) lateText(t deskTask) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	who := "Nobody is at its desk." + e.notOpenedWhy(d)
+	who := "Nobody holds it." + e.notOpenedWhy(d)
 	if h, ok := deskHolder(recs, d); ok {
 		who = string(h.Handle) + " is its Coordinator, and reads on only once its turn ends."
 	}
-	return fmt.Sprintf("hub:%d has had neither an answer nor an Epic from %s for %d minutes: %s\n%s\nIt stays on the desk's list, so do not send it again.\n",
+	return fmt.Sprintf("hub:%d has had neither an answer nor an Epic from %s for %d minutes: %s\n%s\nIt stays on the project's list, so do not send it again.\n",
 		t.Seq, t.Desk, int(e.taskWindow().Minutes()), strconv.Quote(t.Subject), who), nil
 }
 
@@ -414,7 +414,7 @@ func (e Env) refuseSettled(dir string, seq int64) error {
 		return nil
 	}
 	return refusal(fault.Conflict, reasonTaskAnswered, "hub:%d has its answer already, hub:%d", seq, t.Answer).
-		With("answer", t.Answer).WithHint("write anew to whoever sent it: corex desk send, or corex mail send").WithNext(inboxNext(dir, t.Answer))
+		With("answer", t.Answer).WithHint("write anew to whoever sent it: corex project send, or corex mail send").WithNext(inboxNext(dir, t.Answer))
 }
 
 // refuseTask refuses the Epic an open for the desk d says it is for: with ref
@@ -431,7 +431,7 @@ func (e Env) refuseTask(d core.Desk, ref TaskRef) error {
 			return nil
 		}
 		f := refusal(fault.FailedPrecondition, reasonNoCoordinator, "--for hub:%d names a task of a project with a Coordinator, and this Epic is for none", ref.Seq)
-		return f.WithHint("open it without --for, and answer the message with corex hub reply " + strconv.FormatInt(ref.Seq, 10)).WithNext("corex desk list")
+		return f.WithHint("open it without --for, and answer the message with corex hub reply " + strconv.FormatInt(ref.Seq, 10)).WithNext("corex project list")
 	}
 	k, err := e.deskTasks(d.Hub)
 	if err != nil {
@@ -440,7 +440,7 @@ func (e Env) refuseTask(d core.Desk, ref TaskRef) error {
 	if ref.Seq != 0 {
 		switch t, ok := k.task(ref.Seq); {
 		case !ok || t.Desk != d.Name:
-			return refusal(fault.NotFound, reasonNoTask, "hub:%d is no message to the desk %s", ref.Seq, d.Name).WithNext(deskListNext(d))
+			return refusal(fault.NotFound, reasonNoTask, "hub:%d is no message to the project %s", ref.Seq, d.Name).WithNext(deskListNext(d))
 		case t.Answer != 0:
 			return refusal(fault.Conflict, reasonTaskAnswered, "hub:%d has its answer already, hub:%d: an Epic opened now is for no task (--for none)", ref.Seq, t.Answer).
 				With("answer", t.Answer).WithNext(inboxNext(d.Hub, t.Answer))
@@ -466,7 +466,7 @@ func (e Env) refuseTask(d core.Desk, ref TaskRef) error {
 
 // deskListNext is the command that lists what waits at d.
 func deskListNext(d core.Desk) string {
-	return "corex desk list --hub " + shellQuote(d.Hub) + " --desk " + shellQuote(d.Name)
+	return "corex project list --hub " + shellQuote(d.Hub) + " --project " + shellQuote(d.Name)
 }
 
 // inboxNext is the command that reads the entry seq of the Hub directory dir.
@@ -531,9 +531,9 @@ type TaskTake struct {
 	Hub       string      `json:"hub"`
 	Request   DeskMessage `json:"request"`
 	Owner     core.Handle `json:"owner"`
-	Desk      string      `json:"desk,omitempty"`
+	Desk      string      `json:"project,omitempty"`
 	LastOwner core.Handle `json:"last_owner,omitempty"`
-	LastDesk  string      `json:"last_desk,omitempty"`
+	LastDesk  string      `json:"last_project,omitempty"`
 	TakenFrom core.Handle `json:"taken_from,omitempty"`
 	Told      *bool       `json:"told,omitempty"`
 	Changed   bool        `json:"changed"`
@@ -601,12 +601,12 @@ func (e Env) takeTaskLocked(ctx context.Context, me agent, dir string, r TaskTak
 	t, ok := k.task(r.Seq)
 	switch {
 	case !ok:
-		return res, nil, refusal(fault.NotFound, reasonNoTask, "hub:%d is no message to a desk of %s", r.Seq, dir).WithNext("corex desk list --hub " + shellQuote(dir))
+		return res, nil, refusal(fault.NotFound, reasonNoTask, "hub:%d is no message to a project of %s", r.Seq, dir).WithNext("corex project list --hub " + shellQuote(dir))
 	case t.Answer != 0:
 		return res, nil, refusal(fault.Conflict, reasonTaskAnswered, "hub:%d has its answer already: hub:%d", r.Seq, t.Answer).
 			With("answer", t.Answer).WithNext(inboxNext(dir, t.Answer))
 	case !to.Desk.IsZero() && to.Desk.Name == t.Desk:
-		return res, nil, refusal(fault.Conflict, "own_desk", "hub:%d is a task of your own desk %s: answer it, or open an Epic for it", r.Seq, t.Desk).With("desk", t.Desk).WithNext(inboxNext(dir, r.Seq))
+		return res, nil, refusal(fault.Conflict, "own_project", "hub:%d is a task of your own project %s: answer it, or open an Epic for it", r.Seq, t.Desk).With("project", t.Desk).WithNext(inboxNext(dir, r.Seq))
 	}
 	res.Request = t.view()
 	was, err := e.asker(t.HubInboxEntry)

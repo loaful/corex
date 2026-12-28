@@ -198,7 +198,7 @@ func taskTakenText(r app.TaskTake) func(io.Writer) error {
 			dry = "dry run: "
 		}
 		if r.Desk != "" {
-			to = "the desk " + r.Desk + " (" + to + ")"
+			to = "the project " + r.Desk + " (" + to + ")"
 		}
 		from := ""
 		if r.TakenFrom != "" {

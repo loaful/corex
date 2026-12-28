@@ -28,7 +28,7 @@ func (w *deskEpics) send(t *testing.T, op Operator, r DeskSendRequest) DeskSendR
 	}
 	res, err := w.e.SendToDesk(context.Background(), op, r)
 	if err != nil || res.Seq == 0 && !r.DryRun {
-		t.Fatalf("desk send %+v: %+v %v", r, res, err)
+		t.Fatalf("project send %+v: %+v %v", r, res, err)
 	}
 	return res
 }
@@ -47,7 +47,7 @@ func (w *deskEpics) unanswered(t *testing.T, desk string) []int64 {
 	t.Helper()
 	got, err := w.e.ListDesks(context.Background(), w.e.Getenv, "", desk)
 	if err != nil || len(got) != 1 {
-		t.Fatalf("desk list --desk %s: %+v %v", desk, got, err)
+		t.Fatalf("project list --project %s: %+v %v", desk, got, err)
 	}
 	seqs := []int64{}
 	for _, m := range got[0].Messages {
@@ -84,7 +84,7 @@ func TestAMessageRingsTheHolderAndItsAnswerTheSender(t *testing.T) {
 		t.Errorf("the sender is told %+v", res)
 	}
 	ring := ringOf(t, w.e, b.Handle, res.Seq)
-	for _, want := range []string{"kind: message", `desk: "beta"`, `from_desk: "alpha"`, `by: "` + string(a.Handle) + `"`, "> the API moved\n> to v2\n", "The user's words, as the sender relayed them:\n> tell beta\n", "corex hub reply " + strconv.FormatInt(res.Seq, 10), "another agent's unless"} {
+	for _, want := range []string{"kind: message", `project: "beta"`, `from_project: "alpha"`, `by: "` + string(a.Handle) + `"`, "> the API moved\n> to v2\n", "The user's words, as the sender relayed them:\n> tell beta\n", "corex hub reply " + strconv.FormatInt(res.Seq, 10), "another agent's unless"} {
 		if !strings.Contains(ring, want) {
 			t.Errorf("the ring lacks %q:\n%s", want, ring)
 		}
@@ -98,7 +98,7 @@ func TestAMessageRingsTheHolderAndItsAnswerTheSender(t *testing.T) {
 		t.Errorf("unanswered at beta: %v", got)
 	}
 	// Its mail is announced as the adapter's, never as the user's word.
-	if _, notice := startHook(t, w.e, w.term, "block:b", "s2"); !strings.Contains(notice, "nothing has answered (1)") || !strings.Contains(notice, "1 unread from corex.") || !strings.Contains(notice, `from `+string(a.Handle)+` at the desk alpha: "the API moved"`) {
+	if _, notice := startHook(t, w.e, w.term, "block:b", "s2"); !strings.Contains(notice, "nothing has answered (1)") || !strings.Contains(notice, "1 unread from corex.") || !strings.Contains(notice, `from `+string(a.Handle)+` of the project alpha: "the API moved"`) {
 		t.Errorf("the holder's next start:\n%s", notice)
 	}
 
@@ -127,7 +127,7 @@ func TestAMessageWaitsForAHolder(t *testing.T) {
 		t.Errorf("the sender is told %+v", res)
 	}
 	sweep(t, w.e, w.key(), 3)
-	if got := *w.shown; len(got) != 1 || !strings.Contains(got[0], "Nobody is at the desk alpha") || !strings.Contains(got[0], deskFolder(w.hub, "alpha")) || !strings.Contains(got[0], "A message from user") {
+	if got := *w.shown; len(got) != 1 || !strings.Contains(got[0], "Nobody holds the project alpha") || !strings.Contains(got[0], deskFolder(w.hub, "alpha")) || !strings.Contains(got[0], "A message from user") {
 		t.Errorf("shown %q", got)
 	}
 	first, notice := openAt(t, w.e, w.term, "block:a", "s1", deskFolder(w.hub, "alpha"))
@@ -205,9 +205,9 @@ func TestAMessageIsRefusedBeforeItIsKept(t *testing.T) {
 		code   fault.Code
 		reason string
 	}{
-		{"no such desk", DeskSendRequest{Desk: "gamma", Body: "x", OpID: "op-1"}, fault.NotFound, ""},
+		{"no such project", DeskSendRequest{Desk: "gamma", Body: "x", OpID: "op-1"}, fault.NotFound, ""},
 		{"a path", DeskSendRequest{Desk: "../alpha", Body: "x"}, fault.NotFound, ""},
-		{"its own desk", DeskSendRequest{Desk: "alpha", Body: "x"}, fault.Conflict, "own_desk"},
+		{"its own project", DeskSendRequest{Desk: "alpha", Body: "x"}, fault.Conflict, "own_project"},
 	} {
 		for _, dry := range []bool{true, false} {
 			c.r.DryRun = dry
@@ -238,7 +238,7 @@ func TestAMessageIsRefusedBeforeItIsKept(t *testing.T) {
 		block  string
 		seq    int64
 		reason string
-	}{{"block:b", toAlpha.Seq, "desk_not_held"}, {"block:a", toBeta.Seq, "other_desk"}} {
+	}{{"block:b", toAlpha.Seq, "project_not_held"}, {"block:a", toBeta.Seq, "other_project"}} {
 		if _, err := w.answer(w.at(t, c.block), c.seq, "x", ""); err == nil {
 			t.Errorf("%s answered hub:%d", c.block, c.seq)
 		} else if code, reason := faultReason(err); code != fault.Conflict || reason != c.reason {
@@ -287,7 +287,7 @@ func TestAnOpIDSendsOneMessage(t *testing.T) {
 	}
 	ringOf(t, w.e, b.Handle, sent.Seq)
 	if all, err := w.e.ListDesks(ctx, w.e.Getenv, "", "beta"); err != nil || len(all) != 1 || !all[0].Missing || len(all[0].Messages) != 1 {
-		t.Errorf("a desk whose folder is gone while a message waits there: %+v %v", all, err)
+		t.Errorf("a project whose folder is gone while a message waits there: %+v %v", all, err)
 	}
 	if _, err := w.answer(w.at(t, "block:b"), sent.Seq, "yes", "op-2"); err != nil {
 		t.Fatal(err)

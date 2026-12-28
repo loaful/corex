@@ -192,17 +192,17 @@ func PersonalRefusalNotice(server, session string, blockers []Blocker) string {
 	}
 	b.WriteString(", and a personal agent's session holds personal agents only, so this agent got no AMQ identity, mailbox, or lease.")
 	if len(blockers) == 1 && blockers[0].Role == RoleNone && blockers[0].Alone && blockers[0].Window != "" {
-		srv := shellWord(server)
-		fmt.Fprintf(&b, " To give this session to the personal agent, move that window to a session of its own: `rex -S %s session new` prints the new session's id, then `rex -S %s window move -s %s %s --to <new session>`. This agent is admitted at its next prompt, with no restart.", srv, srv, shellWord(session), shellWord(blockers[0].Window))
+		srv := ShellWord(server)
+		fmt.Fprintf(&b, " To give this session to the personal agent, move that window to a session of its own: `rex -S %s session new` prints the new session's id, then `rex -S %s window move -s %s %s --to <new session>`. This agent is admitted at its next prompt, with no restart.", srv, srv, ShellWord(session), ShellWord(blockers[0].Window))
 		return b.String()
 	}
 	b.WriteString(" Start the personal agent in a Rex session of its own, in the Hub directory.")
 	return b.String()
 }
 
-// shellWord is s as one POSIX shell word: as it is when every character is
+// ShellWord is s as one POSIX shell word: as it is when every character is
 // one a shell keeps, else single-quoted.
-func shellWord(s string) string {
+func ShellWord(s string) string {
 	if s != "" && strings.IndexFunc(s, func(r rune) bool {
 		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("-_.:@+=,", r))
 	}) < 0 {

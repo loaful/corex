@@ -89,7 +89,7 @@ func TestTheLastEpicOfATaskAnswersIt(t *testing.T) {
 	w.close(t, coord, first.SessionID)
 	w.close(t, coord, other.SessionID)
 	if got := w.unanswered(t, "alpha"); !slices.Equal(got, []int64{seq}) {
-		t.Errorf("with one Epic open the desk still owes %v", got)
+		t.Errorf("with one Epic open the project still owes %v", got)
 	}
 	w.close(t, w.user(), second.SessionID)
 	answers, words := w.words(t, seq)
@@ -107,7 +107,7 @@ func TestTheLastEpicOfATaskAnswersIt(t *testing.T) {
 	}
 	ringOf(t, w.e, asker.Agent.Handle, a.Seq)
 	if got := w.unanswered(t, "alpha"); len(got) != 0 {
-		t.Errorf("answered, the desk still owes %v", got)
+		t.Errorf("answered, the project still owes %v", got)
 	}
 
 	w.close(t, w.user(), second.SessionID)
@@ -195,7 +195,7 @@ func TestAReplySettlesATaskWithNoEpic(t *testing.T) {
 		}
 	}
 	if got := w.unanswered(t, "alpha"); len(got) != 0 {
-		t.Errorf("the desk still owes %v", got)
+		t.Errorf("the project still owes %v", got)
 	}
 	if again, err := w.answer(coord, seq, "8081", ""); reasonOf(err) != reasonTaskAnswered {
 		t.Errorf("a second answer: %+v %v", again, err)
@@ -389,7 +389,7 @@ func TestAnEndSendsTheTasksBack(t *testing.T) {
 			}
 			later := sent.Seq
 			if got := w.unanswered(t, "alpha"); !slices.Equal(got, []int64{before, carried, told, later}) {
-				t.Errorf("the desk still lists %v, want %v", got, []int64{before, carried, told, later})
+				t.Errorf("the project still lists %v, want %v", got, []int64{before, carried, told, later})
 			}
 
 			w.close(t, asker, epic.SessionID)
@@ -424,7 +424,7 @@ func TestAResultGoesToWhoeverTookItOver(t *testing.T) {
 	if _, err := w.take(t, "block:c", TaskTakeRequest{Seq: seq, Force: true}); err == nil {
 		t.Error("--force with no words of the user's")
 	}
-	if _, err := w.take(t, "block:a", TaskTakeRequest{Seq: seq}); reasonOf(err) != "own_desk" {
+	if _, err := w.take(t, "block:a", TaskTakeRequest{Seq: seq}); reasonOf(err) != "own_project" {
 		t.Errorf("the Coordinator itself: %v", err)
 	}
 	if _, err := w.take(t, "block:c", TaskTakeRequest{Seq: 999}); reasonOf(err) != reasonNoTask {

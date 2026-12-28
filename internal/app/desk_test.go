@@ -110,16 +110,16 @@ func TestADeskIsRecordedOnceAtTheFirstAdoption(t *testing.T) {
 	wantHolder := func(when string, a agent, notice string) {
 		t.Helper()
 		if a.Desk != alpha || !a.holds(alpha) {
-			t.Errorf("%s: desk %+v, holds %v; want alpha held", when, a.Desk, a.lease.HoldsDesk)
+			t.Errorf("%s: project %+v, holds %v; want alpha held", when, a.Desk, a.lease.HoldsDesk)
 		}
-		if !strings.Contains(notice, "you hold the desk `alpha`") || !strings.Contains(notice, filepath.Join(hub, "projects", "alpha", "CLAUDE.md")) {
-			t.Errorf("%s: the start notice does not tell the desk and its page:\n%s", when, notice)
+		if !strings.Contains(notice, "you hold the project `alpha`") || !strings.Contains(notice, filepath.Join(hub, "projects", "alpha", "CLAUDE.md")) {
+			t.Errorf("%s: the start notice does not tell the project and its page:\n%s", when, notice)
 		}
 	}
 	wantHolder("at the first adoption", a, notice)
 	term.fgs["block:a"] = rex.Process{PID: a.pid(), Name: "pi", Cwd: deskFolder(hub, "beta")}
 	again, notice := startHook(t, e, term, "block:a", "s1")
-	wantHolder("after it moved to another desk's folder", again, notice)
+	wantHolder("after it moved to another project's folder", again, notice)
 	leaveDesk(t, e, "block:a")
 	resumed, notice := openAt(t, e, term, "block:c", "s1", hub)
 	if resumed.Handle != a.Handle {
@@ -142,8 +142,8 @@ func TestWhichFoldersAreDesks(t *testing.T) {
 	}
 	for i, at := range []string{hub, filepath.Join(hub, "projects"), inner, hidden} {
 		a, notice := openAt(t, e, term, "block:a", "none-"+string(rune('a'+i)), at)
-		if !a.Desk.IsZero() || a.lease.HoldsDesk || strings.Contains(notice, "Desk:") || a.Role != core.PersonalRole {
-			t.Errorf("opened in %s: desk %+v, role %q", at, a.Desk, a.Role)
+		if !a.Desk.IsZero() || a.lease.HoldsDesk || strings.Contains(notice, "Project:") || a.Role != core.PersonalRole {
+			t.Errorf("opened in %s: project %+v, role %q", at, a.Desk, a.Role)
 		}
 		leaveDesk(t, e, "block:a")
 	}
@@ -151,21 +151,21 @@ func TestWhichFoldersAreDesks(t *testing.T) {
 		t.Fatal(err)
 	}
 	if d, ok, err := deskNamed(hub, "linked"); err != nil || ok {
-		t.Errorf("a link is the desk %+v %v", d, err)
+		t.Errorf("a link is the project %+v %v", d, err)
 	}
 	if all, err := desksOf(hub); err != nil || !slices.Equal(all, []core.Desk{{Hub: hub, Name: "alpha"}, {Hub: hub, Name: "beta"}}) {
-		t.Errorf("desks %+v %v", all, err)
+		t.Errorf("projects %+v %v", all, err)
 	}
 	for _, bad := range []string{"", ".", "..", "alpha/notes", "../alpha", "a\nb", "gamma"} {
 		if d, ok, err := deskNamed(hub, bad); err != nil || ok {
-			t.Errorf("%q is the desk %+v %v", bad, d, err)
+			t.Errorf("%q is the project %+v %v", bad, d, err)
 		}
 	}
 	if _, err := os.Stat(deskFolder(hub, "ALPHA")); err != nil {
 		t.Skip("the filesystem tells ALPHA from alpha")
 	}
 	if a, _ := openAt(t, e, term, "block:a", "s1", deskFolder(hub, "ALPHA")); a.Desk.Name != "alpha" {
-		t.Errorf("opened in ALPHA: desk %q, want alpha", a.Desk.Name)
+		t.Errorf("opened in ALPHA: project %q, want alpha", a.Desk.Name)
 	}
 }
 
@@ -181,9 +181,9 @@ func TestOneLiveAgentHoldsADesk(t *testing.T) {
 	wantBystander := func(when string, a agent, notice string, holder core.Handle) {
 		t.Helper()
 		if a.Desk != alpha || a.lease.HoldsDesk {
-			t.Errorf("%s: desk %+v, holds %v; want alpha, not held", when, a.Desk, a.lease.HoldsDesk)
+			t.Errorf("%s: project %+v, holds %v; want alpha, not held", when, a.Desk, a.lease.HoldsDesk)
 		}
-		if !strings.Contains(notice, string(holder)+" holds the desk `alpha`") || strings.Contains(notice, "you hold the desk") {
+		if !strings.Contains(notice, string(holder)+" holds the project `alpha`") || strings.Contains(notice, "you hold the project") {
 			t.Errorf("%s: the start notice does not name %s:\n%s", when, holder, notice)
 		}
 	}
@@ -192,16 +192,16 @@ func TestOneLiveAgentHoldsADesk(t *testing.T) {
 		second, notice = startHook(t, e, term, "block:b", "s2")
 		wantBystander("after a repeated hook", second, notice, first.Handle)
 	}
-	if again, notice := startHook(t, e, term, "block:a", "s1"); !again.holds(alpha) || !strings.Contains(notice, "you hold the desk") {
+	if again, notice := startHook(t, e, term, "block:a", "s1"); !again.holds(alpha) || !strings.Contains(notice, "you hold the project") {
 		t.Errorf("the holder's repeated hook: holds %v\n%s", again.lease.HoldsDesk, notice)
 	}
 	leaveDesk(t, e, "block:a")
 	if r := recordOf(t, e, second.Handle); r.holds(alpha) {
-		t.Error("the second got the desk with no adoption of its own")
+		t.Error("the second got the project with no adoption of its own")
 	}
 	second, notice = startHook(t, e, term, "block:b", "s2")
-	if !second.holds(alpha) || !strings.Contains(notice, "you hold the desk `alpha`") {
-		t.Errorf("the desk is free: the second holds %v\n%s", second.lease.HoldsDesk, notice)
+	if !second.holds(alpha) || !strings.Contains(notice, "you hold the project `alpha`") {
+		t.Errorf("the project is free: the second holds %v\n%s", second.lease.HoldsDesk, notice)
 	}
 	back, notice := openAt(t, e, term, "block:a", "s1", deskFolder(hub, "alpha"))
 	if back.Handle != first.Handle {
@@ -209,7 +209,7 @@ func TestOneLiveAgentHoldsADesk(t *testing.T) {
 	}
 	wantBystander("the old holder resumed", back, notice, second.Handle)
 	if beta, _ := openAt(t, e, term, "block:c", "s3", deskFolder(hub, "beta")); !beta.holds(core.Desk{Hub: hub, Name: "beta"}) {
-		t.Error("another desk is not held by its own agent")
+		t.Error("another project is not held by its own agent")
 	}
 }
 
@@ -225,11 +225,11 @@ func TestAHolderThatIsGoneLeavesTheDeskFree(t *testing.T) {
 	}
 	killAgent(t, second.pid())
 	third, notice := openAt(t, e, term, "block:b", "s3", deskFolder(hub, "alpha"))
-	if !third.holds(alpha) || !strings.Contains(notice, "you hold the desk `alpha`") {
+	if !third.holds(alpha) || !strings.Contains(notice, "you hold the project `alpha`") {
 		t.Errorf("opened after the holder died: holds %v\n%s", third.lease.HoldsDesk, notice)
 	}
 	if r := recordOf(t, e, second.Handle); r.Live() || r.Desk != alpha {
-		t.Errorf("the dead holder: live %v, desk %+v", r.Live(), r.Desk)
+		t.Errorf("the dead holder: live %v, project %+v", r.Live(), r.Desk)
 	}
 }
 
@@ -280,8 +280,8 @@ func TestAnAgentOfAnEarlierVersionGetsNoDesk(t *testing.T) {
 		t.Fatal(err)
 	}
 	a, notice := openAt(t, e, term, "block:a", "s-old", deskFolder(hub, "alpha"))
-	if a.Handle != "pi-07" || !a.Desk.IsZero() || a.lease.HoldsDesk || strings.Contains(notice, "Desk:") {
-		t.Errorf("resumed: %s, desk %+v, holds %v\n%s", a.Handle, a.Desk, a.lease.HoldsDesk, notice)
+	if a.Handle != "pi-07" || !a.Desk.IsZero() || a.lease.HoldsDesk || strings.Contains(notice, "Project:") {
+		t.Errorf("resumed: %s, project %+v, holds %v\n%s", a.Handle, a.Desk, a.lease.HoldsDesk, notice)
 	}
 	for _, dir := range []string{"identities", "leases"} {
 		b, err := os.ReadFile(filepath.Join(e.Paths.Home, dir, "pi-07.json"))
@@ -290,7 +290,7 @@ func TestAnAgentOfAnEarlierVersionGetsNoDesk(t *testing.T) {
 		}
 	}
 	if next, _ := openAt(t, e, term, "block:b", "s-new", deskFolder(hub, "alpha")); !next.holds(core.Desk{Hub: hub, Name: "alpha"}) {
-		t.Error("an old agent in the folder keeps the desk from a new one")
+		t.Error("an old agent in the folder keeps the project from a new one")
 	}
 }
 
@@ -327,20 +327,20 @@ func TestDeskListNamesTheHolders(t *testing.T) {
 		t.Helper()
 		got, err := e.ListDesks(context.Background(), e.Getenv, "", "")
 		if err != nil || len(got) != 2 || got[0].Name != "alpha" || got[1].Name != "beta" {
-			t.Fatalf("desks %+v %v", got, err)
+			t.Fatalf("projects %+v %v", got, err)
 		}
 		return got
 	}
 	got := list()
 	if got[0].Holder == nil || *got[0].Holder != first.Handle || got[0].Folder != deskFolder(hub, "alpha") || got[0].Page != filepath.Join(deskFolder(hub, "alpha"), "CLAUDE.md") || got[1].Holder != nil {
-		t.Errorf("desks %+v", got)
+		t.Errorf("projects %+v", got)
 	}
 	killAgent(t, first.pid())
 	if got := list(); got[0].Holder != nil {
 		t.Errorf("a dead agent holds alpha: %s", *got[0].Holder)
 	}
 	if !recordOf(t, e, first.Handle).Live() {
-		t.Error("reading the desks parked an agent")
+		t.Error("reading the projects parked an agent")
 	}
 }
 
@@ -381,18 +381,18 @@ func TestAHolderMovedOutOfItsHubLeavesTheDesk(t *testing.T) {
 	}
 	move("session:elsewhere")
 	if r := recordOf(t, e, first.Handle); r.SessionID != "session:elsewhere" || !r.Live() || r.lease.HoldsDesk || r.Desk != alpha {
-		t.Errorf("moved out of the Hub: in %s, live %v, holds %v, desk %+v", r.SessionID, r.Live(), r.lease.HoldsDesk, r.Desk)
+		t.Errorf("moved out of the Hub: in %s, live %v, holds %v, project %+v", r.SessionID, r.Live(), r.lease.HoldsDesk, r.Desk)
 	}
 	if err := e.refuseOffDesk(recordOf(t, e, first.Handle), "opens no Epic"); err == nil || strings.Contains(err.Error(), "next start") || !strings.Contains(err.Error(), hub) {
 		t.Errorf("outside the Hub it is refused with %v", err)
 	}
 	second, notice := startHook(t, e, term, "block:b", "s2")
-	if !second.holds(alpha) || !strings.Contains(notice, "you hold the desk `alpha`") {
-		t.Errorf("the desk of a holder that moved away: the next holds %v\n%s", second.lease.HoldsDesk, notice)
+	if !second.holds(alpha) || !strings.Contains(notice, "you hold the project `alpha`") {
+		t.Errorf("the project of a holder that moved away: the next holds %v\n%s", second.lease.HoldsDesk, notice)
 	}
 	move("session:s")
 	if back, _ := startHook(t, e, term, "block:a", "s1"); back.holds(alpha) {
-		t.Error("the one that moved back took a held desk")
+		t.Error("the one that moved back took a held project")
 	}
 }
 
@@ -428,7 +428,7 @@ func TestAHolderRexDoesNotAnswerForDelaysNobody(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	defer cancel()
 	r, err := asAgent(e, pid).Hook(ctx, EventSessionStart, core.Pi, Location{Block: "block:b"}, HookInput{SessionID: "s2", AgentPID: pid})
-	if err != nil || !strings.Contains(r.Notice, string(first.Handle)+" holds the desk `alpha`") {
+	if err != nil || !strings.Contains(r.Notice, string(first.Handle)+" holds the project `alpha`") {
 		t.Fatalf("beside a holder Rex does not answer for: %v\n%s", err, r.Notice)
 	}
 	if left, _ := ctx.Deadline(); time.Until(left) < budget/2 {
@@ -445,11 +445,11 @@ func TestADeskFreedSinceTheAdoptionIsToldFree(t *testing.T) {
 	second, _ := openAt(t, e, term, "block:b", "s2", deskFolder(hub, "alpha"))
 	leaveDesk(t, e, "block:a")
 	if err := e.refuseOffDesk(second, "opens no Epic"); err == nil || !strings.Contains(err.Error(), "next start") {
-		t.Errorf("at a free desk it is refused with %v", err)
+		t.Errorf("at a free project it is refused with %v", err)
 	}
 	notice, _ := e.deskNotice(second)
-	if !strings.Contains(notice, "nobody holds the desk `alpha`") || !strings.Contains(notice, "at your next start") || strings.Contains(notice, "not of that Hub") {
-		t.Errorf("the notice of a desk freed meanwhile:\n%s", notice)
+	if !strings.Contains(notice, "nobody holds the project `alpha`") || !strings.Contains(notice, "at your next start") || strings.Contains(notice, "not of that Hub") {
+		t.Errorf("the notice of a project freed meanwhile:\n%s", notice)
 	}
 }
 

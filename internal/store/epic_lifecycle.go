@@ -129,21 +129,6 @@ type EpicLifecycle struct {
 	Unknown jsontext.Value `json:",embed"`
 }
 
-// Shown is lc as a command shows it: without what this corex does not know,
-// which the record alone keeps.
-func (lc EpicLifecycle) Shown() *EpicLifecycle {
-	lc.Unknown = nil
-	lc.HandBacks = slices.Clone(lc.HandBacks)
-	for i := range lc.HandBacks {
-		lc.HandBacks[i].Unknown = nil
-	}
-	lc.ClosedLinks = slices.Clone(lc.ClosedLinks)
-	for i := range lc.ClosedLinks {
-		lc.ClosedLinks[i].Unknown = nil
-	}
-	return &lc
-}
-
 // Advance moves the lifecycle to state at, unless it is already as far or
 // further: a reconciliation that sees both agents adopted after a hand-back,
 // or a hand-back after the close, changes nothing. It reports whether the

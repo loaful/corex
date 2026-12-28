@@ -103,12 +103,12 @@ func (h HeldDesk) within(room int) (s string, all bool) {
 // short, and counts the rest.
 func (h HeldDesk) notice(full, shown int) string {
 	d := h.Desk
-	s := fmt.Sprintf("Desk: you hold the desk `%s` of the Hub %s, and nobody else does while you run. "+
+	s := fmt.Sprintf("Project: you hold the project `%s` of the Hub %s, and nobody else does while you run. "+
 		"The page of its folder is %s: read it before you start. "+
-		"Every Epic you open belongs to this desk, and its reports ring you. "+
-		"`corex desk list` names the other desks, and `corex desk send <desk> --body \"…\"` writes to one.", d.Name, d.Hub, d.Page())
+		"Every Epic you open belongs to this project, and its reports ring you. "+
+		"`corex project list` names the other projects, and `corex project send <project> --body \"…\"` writes to one.", d.Name, d.Hub, d.Page())
 	if left := h.items() - shown; left > 0 {
-		s += fmt.Sprintf(" %d of what waits here is not in this notice: run `corex desk list --desk %s` before anything else.", left, shellWord(d.Name))
+		s += fmt.Sprintf(" %d of what waits here is not in this notice: run `corex project list --project %s` before anything else.", left, ShellWord(d.Name))
 	}
 	i := 0
 	list := func(items []DeskItem) {
@@ -123,20 +123,20 @@ func (h HeldDesk) notice(full, shown int) string {
 		}
 	}
 	if len(h.Messages) > 0 {
-		s += fmt.Sprintf("\nMessages to the desk that nothing has answered (%d), quoted from their senders (answer one with `corex hub reply <its number> --body \"…\"`):", len(h.Messages))
+		s += fmt.Sprintf("\nMessages to the project that nothing has answered (%d), quoted from their senders (answer one with `corex hub reply <its number> --body \"…\"`):", len(h.Messages))
 		list(h.Messages)
 	}
 	if len(h.Epics) == 0 {
-		return s + "\nThe desk has no open Epic."
+		return s + "\nThe project has no open Epic."
 	}
-	s += fmt.Sprintf("\nThe desk's open Epics (%d), each with the inbox entries nothing has answered (read one with `corex hub inbox --since <its number - 1> --limit 1`):", len(h.Epics))
+	s += fmt.Sprintf("\nThe project's open Epics (%d), each with the inbox entries nothing has answered (read one with `corex hub inbox --since <its number - 1> --limit 1`):", len(h.Epics))
 	list(h.Epics)
 	return s
 }
 
 // offDesk is what every agent that has a desk and does not hold it is told of
 // what that means.
-const offDesk = "nothing of the desk rings you, and you open and take over no Epic. "
+const offDesk = "nothing of the project rings you, and you open and take over no Epic. "
 
 // whenFree is when an agent of a desk gets it once nobody holds it: at its next
 // start, or, where the user appointed a Coordinator (appointed) and so wants
@@ -153,17 +153,17 @@ func whenFree(appointed bool) string {
 // the holder left since the agent was adopted.
 func EmptyDeskNotice(d Desk, here, appointed bool) string {
 	if here {
-		return fmt.Sprintf("Desk: nobody holds the desk `%s` of the Hub %s now, and neither do you: its holder left as you started. Until you hold it "+offDesk+
+		return fmt.Sprintf("Project: nobody holds the project `%s` of the Hub %s now, and neither do you: its holder left as you started. Until you hold it "+offDesk+
 			"You get it %s. Tell the user so.", d.Name, d.Hub, strings.TrimSuffix(whenFree(appointed), ","))
 	}
-	return fmt.Sprintf("Desk: your desk is `%s` of the Hub %s, and this Rex session is not of that Hub, so you do not hold it: "+offDesk+
+	return fmt.Sprintf("Project: your project is `%s` of the Hub %s, and this Rex session is not of that Hub, so you do not hold it: "+offDesk+
 		"You get it at your next start in a session of that Hub, once nobody holds it.", d.Name, d.Hub)
 }
 
 // BystanderNotice is what an agent of d is told at a start while holder holds
 // it.
 func BystanderNotice(d Desk, holder Handle, appointed bool) string {
-	return fmt.Sprintf("Desk: %s holds the desk `%s` of the Hub %s, so you do not: "+offDesk+"Tell the user so. "+
-		"What belongs to the desk goes to %s: `corex mail send --to %s --subject \"…\" --body \"…\"`. "+
-		"You get the desk %s after %s left.", holder, d.Name, d.Hub, holder, holder, whenFree(appointed), holder)
+	return fmt.Sprintf("Project: %s holds the project `%s` of the Hub %s, so you do not: "+offDesk+"Tell the user so. "+
+		"What belongs to the project goes to %s: `corex mail send --to %s --subject \"…\" --body \"…\"`. "+
+		"You get the project %s after %s left.", holder, d.Name, d.Hub, holder, holder, whenFree(appointed), holder)
 }

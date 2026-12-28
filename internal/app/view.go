@@ -59,7 +59,7 @@ type SessionView struct {
 	HandBack *store.HandBack `json:"hand_back,omitempty"`
 	// Lifecycle is the Epic's recorded lifecycle (store.EpicLifecycle), as
 	// read.
-	Lifecycle *store.EpicLifecycle `json:"lifecycle,omitempty"`
+	Lifecycle *ShownLifecycle `json:"lifecycle,omitempty"`
 	// OpenedBy is the program that opened the Epic (store.EpicOrigin), ""
 	// for one of the Operator's own command.
 	OpenedBy string `json:"opened_by,omitempty"`
@@ -331,7 +331,7 @@ func (e Env) withStored(id string, b json.RawMessage) (json.RawMessage, error) {
 		v.HandBack = &hb
 	}
 	if hasLC {
-		v.Lifecycle = lc.Shown()
+		v.Lifecycle = showLifecycle(lc)
 	}
 	if hasGrant {
 		v.GoalPath, v.GrantPath, v.GrantRevision = g.Goal, g.Grant, g.Revision

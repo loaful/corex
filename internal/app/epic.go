@@ -72,7 +72,7 @@ type EpicPlan struct {
 	Dir         string    `json:"dir"`
 	Crew        string    `json:"crew,omitempty"`
 	Hub         string    `json:"hub,omitempty"`
-	Desk        *DeskSeat `json:"desk,omitempty"`
+	Desk        *DeskSeat `json:"project,omitempty"`
 	For         int64     `json:"for,omitempty"`
 	LeadHarness core.Kind `json:"lead_harness"`
 	// LeadModel and LeadEffort are what the lead would start on, from its
@@ -125,7 +125,7 @@ type EpicResult struct {
 	NoHub bool   `json:"no_hub,omitempty"`
 	// Desk is the desk the Epic belongs to, with its holder, whom its reports
 	// ring, or nobody and the folder to open an agent in; nil for no desk.
-	Desk *DeskSeat `json:"desk,omitempty"`
+	Desk *DeskSeat `json:"project,omitempty"`
 	// For is the task the Epic is for, answered once its last Epic closes; 0 for
 	// none.
 	For int64 `json:"for,omitempty"`

@@ -49,7 +49,7 @@ type TakeWait struct {
 type UnownedEpic struct {
 	SessionID string      `json:"session_id"`
 	Name      string      `json:"name,omitempty"`
-	Desk      string      `json:"desk,omitempty"`
+	Desk      string      `json:"project,omitempty"`
 	LastOwner core.Handle `json:"last_owner,omitempty"`
 	Waits     []TakeWait  `json:"waits"`
 }
@@ -86,9 +86,9 @@ type TakeResult struct {
 	Name       string          `json:"name,omitempty"`
 	Hub        string          `json:"hub"`
 	Owner      core.Handle     `json:"owner"`
-	Desk       string          `json:"desk,omitempty"`
+	Desk       string          `json:"project,omitempty"`
 	LastOwner  core.Handle     `json:"last_owner,omitempty"`
-	LastDesk   string          `json:"last_desk,omitempty"`
+	LastDesk   string          `json:"last_project,omitempty"`
 	TakenFrom  core.Handle     `json:"taken_from,omitempty"`
 	Told       *bool           `json:"told,omitempty"`
 	Changed    bool            `json:"changed"`

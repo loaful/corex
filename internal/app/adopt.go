@@ -531,7 +531,7 @@ func (e Env) commitAdoption(ctx context.Context, p adoptionProbe, kind core.Kind
 	if !hasOwn && core.IsPersonal(role) {
 		// Once, here: a handle made without a desk never gets one.
 		if id.Desk, _, err = deskIn(hubKey.Dir(), cwd); err != nil {
-			return c, fmt.Errorf("tell which desk %s is opened at: %w", cwd, err)
+			return c, fmt.Errorf("tell which project's folder %s is: %w", cwd, err)
 		}
 	}
 	id = id.WithSession(in.SessionID)

@@ -491,11 +491,11 @@ type HubInboxRequest struct {
 // (store.PageHubInbox): a page of another StoreID numbers other entries,
 // and is read from --since 0.
 type HubInboxPage struct {
-	Hub       string                `json:"hub"`
-	StoreID   string                `json:"store_id"`
-	Items     []store.HubInboxEntry `json:"items"`
-	NextSince int64                 `json:"next_since"`
-	Truncated bool                  `json:"truncated"`
+	Hub       string       `json:"hub"`
+	StoreID   string       `json:"store_id"`
+	Items     []InboxEntry `json:"items"`
+	NextSince int64        `json:"next_since"`
+	Truncated bool         `json:"truncated"`
 }
 
 // hubInboxPoll is how often `hub inbox --wait` reads the inbox again.
@@ -526,7 +526,7 @@ func (e Env) ReadHubInbox(ctx context.Context, getenv func(string) string, r Hub
 			return HubInboxPage{}, refused(fmt.Sprintf("the inbox of %s reading %s", cockpitWhose(scope), r.Epic), core.Decision{Reason: core.ReasonNotLinked})
 		}
 	}
-	page := HubInboxPage{Hub: scope.hubDir, Items: []store.HubInboxEntry{}, NextSince: r.Since}
+	page := HubInboxPage{Hub: scope.hubDir, Items: []InboxEntry{}, NextSince: r.Since}
 	start := time.Now()
 	deadline, waiting := start.Add(r.Wait), false
 	for {
@@ -539,7 +539,7 @@ func (e Env) ReadHubInbox(ctx context.Context, getenv func(string) string, r Hub
 		}
 		page.StoreID = read.StoreID
 		if n := len(read.Items); n > 0 {
-			page.Items, page.NextSince, page.Truncated = read.Items, read.Items[n-1].Seq, read.Truncated
+			page.Items, page.NextSince, page.Truncated = showEntries(read.Items), read.Items[n-1].Seq, read.Truncated
 		}
 		if len(page.Items) > 0 || r.Wait <= 0 || !time.Now().Before(deadline) {
 			return e.inboxWaitEnded(page, waiting, start), nil

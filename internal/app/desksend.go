@@ -41,7 +41,7 @@ type DeskSendRequest struct {
 type DeskSendResult struct {
 	Hub  string   `json:"hub"`
 	Seq  int64    `json:"seq,omitempty"`
-	Desk DeskSeat `json:"desk"`
+	Desk DeskSeat `json:"project"`
 	// Coordinator says what came of opening one, and why when nothing did.
 	Coordinator CoordinatorView `json:"coordinator"`
 	// Shown: nobody could hear it, and the user's desktop showed it.
@@ -92,7 +92,7 @@ func (e Env) SendToDesk(ctx context.Context, op Operator, r DeskSendRequest) (De
 		return DeskSendResult{}, err
 	}
 	if strings.TrimSpace(r.Body) == "" {
-		return DeskSendResult{}, fmt.Errorf("%w: a message to a desk needs a body", ErrUsage)
+		return DeskSendResult{}, fmt.Errorf("%w: a message to a project needs a body", ErrUsage)
 	}
 	scope, err := e.cockpitScope(op, CockpitViewRequest{Hub: r.Hub})
 	if err != nil {
@@ -103,7 +103,7 @@ func (e Env) SendToDesk(ctx context.Context, op Operator, r DeskSendRequest) (De
 	}
 	d, found, err := deskNamed(scope.hubDir, r.Desk)
 	if err != nil {
-		return DeskSendResult{}, fmt.Errorf("find the desk %s: %w", r.Desk, err)
+		return DeskSendResult{}, fmt.Errorf("find the project %s: %w", r.Desk, err)
 	}
 	if !found {
 		d = core.Desk{Hub: scope.hubDir, Name: r.Desk}
@@ -119,7 +119,7 @@ func (e Env) SendToDesk(ctx context.Context, op Operator, r DeskSendRequest) (De
 	}
 	if op.Personal() {
 		if op.Agent.holds(d) {
-			return DeskSendResult{}, refusal(fault.Conflict, "own_desk", "%s holds the desk %s: a message to it would ring its sender", op.Agent.Handle, d.Name).With("desk", d.Name)
+			return DeskSendResult{}, refusal(fault.Conflict, "own_project", "%s holds the project %s: a message to it would ring its sender", op.Agent.Handle, d.Name).With("project", d.Name)
 		}
 		x.FromDesk = op.Agent.owning().Desk.Name
 	}
@@ -180,7 +180,7 @@ func (e Env) answerMessage(ctx context.Context, op Operator, dir string, got sto
 		}
 		own := op.Agent.owning()
 		if to := messageOwner(got); !own.Desk.IsZero() && !to.none() && !to.is(own) {
-			return res, refusal(fault.Conflict, reasonOtherDesk, "%s holds the desk %s, and entry %d is for %s", op.Agent.Handle, own.Desk.Name, got.Seq, cmp.Or(got.Desk, string(got.To)))
+			return res, refusal(fault.Conflict, reasonOtherDesk, "%s holds the project %s, and entry %d is for %s", op.Agent.Handle, own.Desk.Name, got.Seq, cmp.Or(got.Desk, string(got.To)))
 		}
 		x.FromDesk = own.Desk.Name
 	}
@@ -332,7 +332,7 @@ type DeskMessage struct {
 	Seq      int64       `json:"seq"`
 	At       time.Time   `json:"at"`
 	By       core.Handle `json:"by"`
-	FromDesk string      `json:"from_desk,omitempty"`
+	FromDesk string      `json:"from_project,omitempty"`
 	Subject  string      `json:"subject"`
 	Asked    string      `json:"asked,omitempty"`
 	Epics    []string    `json:"epics,omitempty"`
@@ -343,7 +343,7 @@ type DeskMessage struct {
 func (m DeskMessage) line() string {
 	from := string(m.By)
 	if m.FromDesk != "" {
-		from += " at the desk " + m.FromDesk
+		from += " of the project " + m.FromDesk
 	}
 	line := fmt.Sprintf("hub:%d from %s: %s", m.Seq, from, strconv.Quote(m.Subject))
 	if m.Asked != "" {

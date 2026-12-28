@@ -30,7 +30,7 @@ func TestAProjectWithNoCoordinatorIsAsInAnOlderCorex(t *testing.T) {
 	source := olderCorex(t)
 	var kept []operation
 	for _, op := range operations {
-		if slices.Contains(op.args, "appoint") || slices.Contains(op.args, "dismiss") || slices.Contains(op.args, "--request") || slices.Contains(op.args, "--no-desk") || strings.HasPrefix(op.name, "open for ") && op.name != "open for the desk" {
+		if slices.Contains(op.args, "appoint") || slices.Contains(op.args, "dismiss") || slices.Contains(op.args, "--request") || slices.Contains(op.args, "--no-project") || strings.HasPrefix(op.name, "open for ") && op.name != "open for the project" {
 			continue // new
 		}
 		if i := slices.Index(op.args, "--for"); i >= 0 {
@@ -66,10 +66,10 @@ func TestGoingBackToAnOlderCorex(t *testing.T) {
 	source := olderCorex(t)
 	a := newHubWorld(t, world{taskWaitsFor: "10m"}) // an adapter of its own
 	a.pane(a.desk("alpha"), "one", "two")
-	a.run("p1", 0, "desk", "appoint", "alpha", "--repo", a.app, "--asked", "give alpha a coordinator")
+	a.run("p1", 0, "project", "appoint", "alpha", "--repo", a.app, "--asked", "give alpha a coordinator")
 	a.turn("one")
 	a.is("one", "coordinator", true)
-	a.run("p1", 0, "desk", "send", "alpha", "--body", "a task", "--asked", "x")
+	a.run("p1", 0, "project", "send", "alpha", "--body", "a task", "--asked", "x")
 
 	older := a.adapter + ".older"
 	if err := buildAdapterFrom(source, older, ""); err != nil {
@@ -81,8 +81,8 @@ func TestGoingBackToAnOlderCorex(t *testing.T) {
 	t.Log("corex is the older one from here on")
 	d, code := a.try("one", "epic", "open", "e", "--cwd", a.app, "--asked", "x", "--timeout", "40")
 	t.Logf("the older corex, the Coordinator that sits there opens an Epic: exit %d %s", code, d.str("message"))
-	a.run("p1", 0, "desk", "list")
-	a.open("p1", "mine", "--desk", "alpha") // the older one knows no lock
+	a.run("p1", 0, "project", "list")
+	a.open("p1", "mine", "--project", "alpha") // the older one knows no lock
 	a.leave("one")
 	a.sit("three", a.desk("alpha"))
 	a.is("three", "personal", true)
@@ -98,8 +98,8 @@ func TestTheTenMinutes(t *testing.T) {
 	}
 	a := newHubWorld(t, world{})
 	a.sit("one", a.desk("alpha"))
-	a.run("p1", 0, "desk", "appoint", "alpha", "--repo", "none", "--asked", "give alpha a coordinator")
-	n := a.run("p1", 0, "desk", "send", "alpha", "--body", "look at this", "--asked", "x").seq()
+	a.run("p1", 0, "project", "appoint", "alpha", "--repo", "none", "--asked", "give alpha a coordinator")
+	n := a.run("p1", 0, "project", "send", "alpha", "--body", "look at this", "--asked", "x").seq()
 	from := time.Now()
 	h := a.handleOf("p1")
 	for a.unread(h) == 0 {
@@ -152,7 +152,7 @@ func TestARealClaudeIsTheCoordinator(t *testing.T) {
 		t.Fatalf("%s: not within 2m\n%s", what, a.dump())
 	}
 	holder := func(desk string) (h, block string) {
-		d := a.run("p1", 0, "desk", "list", "--desk", desk)
+		d := a.run("p1", 0, "project", "list", "--project", desk)
 		b, _ := json.Marshal(d)
 		var l struct {
 			Items []struct {
@@ -203,16 +203,16 @@ func TestARealClaudeIsTheCoordinator(t *testing.T) {
 		t.Fatal(err)
 	}
 	seated := firstBlock(a.world, []byte(a.rex("run", "-s", made.Session, "-c", a.desk("alpha"), "--json", "--shell=none", "--focus=false", "--label", "personal", "--",
-		filepath.Join(a.dir, "bin", "claude"), "--model", "opus", "--effort", "high", "Say in one line whether you hold a desk, then stop.")))
+		filepath.Join(a.dir, "bin", "claude"), "--model", "opus", "--effort", "high", "Say in one line whether you hold a project, then stop.")))
 	a.blocks["alpha's claude"] = seated
 	within("a personal agent, until it holds alpha", time.Now(), func() bool {
-		out, _ := a.adapterIn(a.blocks["p1"], "desk", "list", "--desk", "alpha")
+		out, _ := a.adapterIn(a.blocks["p1"], "project", "list", "--project", "alpha")
 		items, _ := decoded(out)["items"].([]any)
 		return len(items) == 1 && doc(items[0].(map[string]any)).str("holder") != ""
 	})
 	ends("alpha", 0) // the prompt it started with is no turn after the appointment
 	from := time.Now()
-	d := a.run("p1", 0, "desk", "appoint", "alpha", "--repo", a.app, "--harness", "claude", "--model", "opus", "--effort", "high", "--asked", "give alpha a coordinator")
+	d := a.run("p1", 0, "project", "appoint", "alpha", "--repo", a.app, "--harness", "claude", "--model", "opus", "--effort", "high", "--asked", "give alpha a coordinator")
 	if d.str("coordinator.status") != "here" {
 		t.Fatal(d)
 	}
@@ -229,12 +229,12 @@ func TestARealClaudeIsTheCoordinator(t *testing.T) {
 	t.Logf("its screen:\n%s", text)
 
 	from = time.Now()
-	first := a.run("p1", 0, append([]string{"desk", "send", "alpha"}, task("health", "add a health check")...)...).seq()
+	first := a.run("p1", 0, append([]string{"project", "send", "alpha"}, task("health", "add a health check")...)...).seq()
 	within("a Coordinator is there, a task until its Epic's lead starts", from, func() bool { return leads() == 1 })
 
 	// Beside it: a second task, sent while it works on the first.
 	from = time.Now()
-	second := a.run("p1", 0, append([]string{"desk", "send", "alpha"}, task("readme", "translate the README to Chinese")...)...)
+	second := a.run("p1", 0, append([]string{"project", "send", "alpha"}, task("readme", "translate the README to Chinese")...)...)
 	if second.str("coordinator.status") != "here" {
 		t.Fatal(second)
 	}
@@ -280,7 +280,7 @@ func TestARealClaudeIsTheCoordinator(t *testing.T) {
 
 	// Nobody there: the task opens it.
 	from = time.Now()
-	if d = a.run("p1", 0, "desk", "appoint", "beta", "--repo", "none", "--harness", "claude", "--model", "opus", "--effort", "high", "--asked", "one for beta"); d.str("coordinator.status") != "opened" {
+	if d = a.run("p1", 0, "project", "appoint", "beta", "--repo", "none", "--harness", "claude", "--model", "opus", "--effort", "high", "--asked", "one for beta"); d.str("coordinator.status") != "opened" {
 		t.Fatal(d)
 	}
 	t.Logf("RESULT appointed with nobody there, until it is opened: %s", time.Since(from).Round(100*time.Millisecond))
@@ -297,13 +297,13 @@ func TestARealClaudeIsTheCoordinator(t *testing.T) {
 	})
 	before := leads()
 	from = time.Now()
-	if d := a.run("p1", 0, append([]string{"desk", "send", "beta"}, task("license", "add a license file")...)...); d.str("coordinator.status") != "opened" {
+	if d := a.run("p1", 0, append([]string{"project", "send", "beta"}, task("license", "add a license file")...)...); d.str("coordinator.status") != "opened" {
 		t.Fatal(d)
 	}
 	within("nobody there, a task until its Epic's lead starts", from, func() bool { return leads() == before+1 })
 
 	// Ended while it sits there: it is a personal agent from its next prompt.
-	a.run("p1", 0, "desk", "dismiss", "alpha", "--asked", "no coordinator any more")
+	a.run("p1", 0, "project", "dismiss", "alpha", "--asked", "no coordinator any more")
 	n = turns("alpha")
 	prompt(block, "Which role do you have in this project now? Answer in one line.")
 	within("ended, until its next prompt makes it a personal agent", time.Now(), func() bool { return role(h) == "personal" })

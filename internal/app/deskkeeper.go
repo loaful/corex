@@ -138,19 +138,23 @@ func (e Env) startDeskKeeper(ctx context.Context, hub string) {
 	if failed == nil {
 		return
 	}
-	fmt.Fprintf(Diagnostics, "the desks of %s: %v\n", hub, failed)
+	fmt.Fprintf(Diagnostics, "the projects of %s: %v\n", hub, failed)
 	owed, err := e.owedOpenings(ctx, hub)
 	for _, w := range owed {
 		err = errors.Join(err, e.refuseOpening(ctx, w, openingPlan{}, notOpened{reason: reasonStartFailed, detail: failed.Error()}))
 	}
 	if err != nil {
-		fmt.Fprintf(Diagnostics, "give up what the desks of %s owe: %v\n", hub, err)
+		fmt.Fprintf(Diagnostics, "give up what the projects of %s owe: %v\n", hub, err)
 	}
 }
 
 // spawnDeskKeeper starts KeepDesks for hub in a process of its own
 // (`corex __internal desk-keep <dir>`).
-func (e Env) spawnDeskKeeper(hub string) error { return e.spawnInternal("desk-keep", hub) }
+func (e Env) spawnDeskKeeper(hub string) error { return e.spawnInternal(KeepVerb, hub) }
+
+// KeepVerb names the keeper's process. A project was a desk when it got the
+// name, and a process of that time still starts it from the corex installed now.
+const KeepVerb = "desk-keep"
 
 // KeepDesks opens every Coordinator that the desks of the Hub directory hub owe,
 // says what is owed to the askers of their tasks, and returns once nothing is and
@@ -191,7 +195,7 @@ func (e Env) KeepDesks(ctx context.Context, hub string) error {
 		late, terr := e.returnTasks(ctx, hub)
 		owed, err := e.owedOpenings(ctx, hub)
 		if err = errors.Join(err, terr); err != nil {
-			fmt.Fprintf(Diagnostics, "what the desks of %s owe: %v\n", hub, err)
+			fmt.Fprintf(Diagnostics, "what the projects of %s owe: %v\n", hub, err)
 		}
 		for _, w := range owed {
 			d := w.desk()
@@ -216,7 +220,7 @@ func (e Env) KeepDesks(ctx context.Context, hub string) error {
 			if o.err != nil {
 				// Its record could not be kept, so it would be owed for ever.
 				failed[o.desk] = true
-				fmt.Fprintf(Diagnostics, "open a Coordinator at the desk %s: %v\n", o.desk.Name, o.err)
+				fmt.Fprintf(Diagnostics, "open a Coordinator for the project %s: %v\n", o.desk.Name, o.err)
 			}
 		case <-time.After(e.awaitInterval()):
 		}
@@ -488,7 +492,7 @@ func (e Env) openCoordinator(ctx context.Context, w openingWork) error {
 		return e.endOpening(ctx, d, core.Startup{}, notOpened{reason: reasonOutcomeUnknown, detail: "Rex did not say whether it opened the tab: " + err.Error()})
 	}
 	if _, err := e.Store.UpdateDeskOpening(ctx, d, func(o *store.DeskOpening) bool { o.Block = block; return true }); err != nil {
-		fmt.Fprintf(Diagnostics, "record the block of the desk %s: %v\n", d.Name, err)
+		fmt.Fprintf(Diagnostics, "record the block of the project %s: %v\n", d.Name, err)
 	}
 	wait, cancel := context.WithTimeout(ctx, e.openingWindow())
 	defer cancel()
@@ -596,7 +600,7 @@ func (e Env) endOpening(ctx context.Context, d core.Desk, s core.Startup, why no
 			// the pause (deskTaken), which waits for the same lock.
 			recs, err := e.agents()
 			if err != nil {
-				fmt.Fprintf(Diagnostics, "who holds the desk %s: %v\n", d.Name, err)
+				fmt.Fprintf(Diagnostics, "who holds the project %s: %v\n", d.Name, err)
 			}
 			cur, _ := deskHolder(recs, d)
 			who = cur.Handle
@@ -653,7 +657,7 @@ func (e Env) ringAgain(ctx context.Context, d core.Desk) {
 	o, _, err := e.Store.DeskOpening(d)
 	entries, uerr := e.unheardEntries(a, store.DeskOpening{})
 	if err = errors.Join(err, uerr); err != nil {
-		fmt.Fprintf(Diagnostics, "what waits at the desk %s: %v\n", d.Name, err)
+		fmt.Fprintf(Diagnostics, "what waits for the project %s: %v\n", d.Name, err)
 	}
 	for _, x := range entries {
 		if o.Takes(x.Seq) {
@@ -682,7 +686,7 @@ func (e Env) deskTaken(ctx context.Context, rec agent) {
 		o.Reason, o.Detail, o.Next = "", "", ""
 		return true
 	}); err != nil {
-		fmt.Fprintf(Diagnostics, "end the pause of the desk %s: %v\n", rec.Desk.Name, err)
+		fmt.Fprintf(Diagnostics, "end the pause of the project %s: %v\n", rec.Desk.Name, err)
 	}
 }
 
@@ -706,7 +710,7 @@ func (e Env) retryRefusedOpenings(ctx context.Context, hub string) {
 			o.State, o.Refused = "", 0
 			return true
 		}); err != nil {
-			fmt.Fprintf(Diagnostics, "try the desk %s again: %v\n", a.Desk.Name, err)
+			fmt.Fprintf(Diagnostics, "try the project %s again: %v\n", a.Desk.Name, err)
 		}
 	}
 }
@@ -755,7 +759,7 @@ func viewCoordinator(stands bool, seat DeskSeat, o store.DeskOpening, mine bool)
 	case failed: // with a holder, a replacement for it
 		v.Status, v.Reason, v.Detail, v.Next = CoordinatorNotOpened, o.Reason, o.Detail, o.Next
 		if o.State == store.OpeningPaused {
-			v.Detail += fmt.Sprintf(". None is opened there again until somebody sits down, or the user has it opened again: corex desk appoint %s --asked \"<their words>\"", shellQuote(seat.Name))
+			v.Detail += fmt.Sprintf(". None is opened there again until somebody sits down, or the user has it opened again: corex project appoint %s --asked \"<their words>\"", shellQuote(seat.Name))
 		}
 	default:
 		return CoordinatorView{Status: CoordinatorVacant}

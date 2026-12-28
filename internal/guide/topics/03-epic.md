@@ -22,7 +22,7 @@ corex epic close <session_id> --asked "<the user's words>" --op-id <id>
 `--crew design` an `architect` (Design Epics below). It links the Epic to your
 Hub (`--hub <dir>`, else yours or the default Hub; with none, `no_hub`) and
 exits 0 once the lead is adopted, naming `session_id`, `lead`, and
-`goal_path`. `--desk <name>` opens it for a desk (topic `desk`). A failure part way exits 7 with what started in `data`.
+`goal_path`. `--project <name>` opens it for a project (topic `project`). A failure part way exits 7 with what started in `data`.
 
 A delivery Epic in git starts its lead in a git-slot worktree on
 `epic/<name>-<hex>` from origin's (or the only remote's) freshly fetched

@@ -36,7 +36,7 @@ func TestACoordinatorsNameStaysItsOwn(t *testing.T) {
 	w.term.label = w.term.renamed["block:a"]
 	two, _ := openAt(t, w.e, w.term, "block:a", "s2", deskFolder(w.hub, "alpha"))
 	if two.Handle == one.Handle || two.Role != core.PersonalRole || !two.holds(w.desk("alpha")) {
-		t.Errorf("the next agent there is %s, %q, holds the desk %v; want a new personal agent that does", two.Handle, two.Role, two.holds(w.desk("alpha")))
+		t.Errorf("the next agent there is %s, %q, holds the project %v; want a new personal agent that does", two.Handle, two.Role, two.holds(w.desk("alpha")))
 	}
 }
 

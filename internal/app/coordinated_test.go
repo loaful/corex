@@ -61,8 +61,8 @@ func TestOnlyTheCoordinatorAndTheUserActOnAProjectsEpics(t *testing.T) {
 	lane := w.repository(t)
 	epic := w.open(t, w.at(t, "block:a"), EpicRequest{Name: "work"}).SessionID
 	codex := Operator{Harness: core.Codex}
-	callers := []string{"user", "holder", "standby", "other desk", "no desk", "codex"}
-	blocks := map[string]string{"holder": "block:a", "standby": "block:b", "other desk": "block:c", "no desk": "block:d"}
+	callers := []string{"user", "holder", "standby", "other project", "no project", "codex"}
+	blocks := map[string]string{"holder": "block:a", "standby": "block:b", "other project": "block:c", "no project": "block:d"}
 	as := func(who string) Operator {
 		switch who {
 		case "user":
@@ -126,9 +126,9 @@ func TestOnlyTheCoordinatorAndTheUserActOnAProjectsEpics(t *testing.T) {
 	}{
 		{"open", open(EpicRequest{}), [6]string{reasonDeskRepository, "", reasonOffDesk, "", reasonDeskRepository, reasonDeskRepository}, [6]string{"", "", reasonOffDesk, "", "", ""}},
 		{"open in a linked worktree", inLane, [6]string{reasonDeskRepository, "", reasonOffDesk, "", reasonDeskRepository, reasonDeskRepository}, [6]string{"", "", reasonOffDesk, "", "", ""}},
-		{"open --desk alpha", open(EpicRequest{Desk: "alpha"}), [6]string{"", "", reasonOffDesk, reasonOtherDesk, reasonCoordinated, reasonCoordinated}, [6]string{"", "", reasonOffDesk, reasonOtherDesk, "", ""}},
-		{"open --no-desk", open(EpicRequest{NoDesk: true}), [6]string{"", "usage", reasonOffDesk, "usage", "", ""}, [6]string{"", "usage", reasonOffDesk, "usage", "", ""}},
-		{"open --desk --no-desk", open(EpicRequest{Desk: "alpha", NoDesk: true}), [6]string{"usage", "usage", "usage", "usage", "usage", "usage"}, [6]string{"usage", "usage", "usage", "usage", "usage", "usage"}},
+		{"open --project alpha", open(EpicRequest{Desk: "alpha"}), [6]string{"", "", reasonOffDesk, reasonOtherDesk, reasonCoordinated, reasonCoordinated}, [6]string{"", "", reasonOffDesk, reasonOtherDesk, "", ""}},
+		{"open --no-project", open(EpicRequest{NoDesk: true}), [6]string{"", "usage", reasonOffDesk, "usage", "", ""}, [6]string{"", "usage", reasonOffDesk, "usage", "", ""}},
+		{"open --project --no-project", open(EpicRequest{Desk: "alpha", NoDesk: true}), [6]string{"usage", "usage", "usage", "usage", "usage", "usage"}, [6]string{"usage", "usage", "usage", "usage", "usage", "usage"}},
 		{"take", take(TakeRequest{}), [6]string{none, "", reasonOffDesk, reasonCoordinated, reasonCoordinated, none}, [6]string{none, "", reasonOffDesk, reasonOwnerLive, reasonOwnerLive, none}},
 		{"take --force", take(TakeRequest{Force: true}), [6]string{none, "", reasonOffDesk, reasonCoordinated, reasonCoordinated, none}, [6]string{none, "", reasonOffDesk, "", "", none}},
 		{"take --asked", take(TakeRequest{Asked: "take it"}), [6]string{none, "", reasonOffDesk, reasonCoordinated, reasonCoordinated, none}, [6]string{none, "", reasonOffDesk, reasonOwnerLive, reasonOwnerLive, none}},
@@ -162,11 +162,11 @@ func TestAProjectWithNoRepositoryClaimsNone(t *testing.T) {
 	w.appoint(t, AppointRequest{Repos: []string{NoRepository}})
 	for _, op := range []Operator{w.user(), w.at(t, "block:d")} {
 		if _, err := w.try(t, op, EpicRequest{Name: "free", DryRun: true}); err != nil {
-			t.Errorf("an Epic of no desk: %v", err)
+			t.Errorf("an Epic of no project: %v", err)
 		}
 	}
 	if _, err := w.try(t, w.at(t, "block:d"), EpicRequest{Name: "in", Desk: "alpha", DryRun: true}); why(err) != reasonCoordinated {
-		t.Errorf("an Epic for the desk by another agent: %v", err)
+		t.Errorf("an Epic for the project by another agent: %v", err)
 	}
 }
 

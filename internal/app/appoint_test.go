@@ -59,7 +59,7 @@ func (w *deskEpics) is(t *testing.T, when, block, role string, holds bool) agent
 		t.Fatal(err)
 	}
 	if a.Role != role || a.holds(w.desk("alpha")) != holds {
-		t.Errorf("%s: %s is %q and holds the desk %v; want %q, %v", when, a.Handle, a.Role, a.holds(w.desk("alpha")), role, holds)
+		t.Errorf("%s: %s is %q and holds the project %v; want %q, %v", when, a.Handle, a.Role, a.holds(w.desk("alpha")), role, holds)
 	}
 	return a
 }
@@ -76,7 +76,7 @@ func TestTheHolderIsTheCoordinatorFromItsNextTurn(t *testing.T) {
 	w.is(t, "appointed, before its turn", "block:a", core.PersonalRole, true)
 	w.prompt(t, "block:a", "s1", core.Pi, doorbell)
 	w.is(t, "after a doorbell", "block:a", core.PersonalRole, true)
-	if said := w.prompt(t, "block:a", "s1", core.Pi, "hello"); !strings.Contains(said, "you hold the desk `alpha`") || !strings.Contains(said, "coordinator") {
+	if said := w.prompt(t, "block:a", "s1", core.Pi, "hello"); !strings.Contains(said, "you hold the project `alpha`") || !strings.Contains(said, "coordinator") {
 		t.Errorf("its next turn tells it:\n%s", said)
 	}
 	a := w.is(t, "after its next turn", "block:a", core.CoordinatorRole, true)
@@ -103,7 +103,7 @@ func TestAStandbyTakesTheDeskAtItsOwnTurn(t *testing.T) {
 	w := newDeskEpics(t)
 	w.appoint(t, AppointRequest{Repos: []string{NoRepository}})
 	openAt(t, w.e, w.term, "block:a", "s1", deskFolder(w.hub, "alpha"))
-	w.is(t, "opened at the empty desk", "block:a", core.CoordinatorRole, true)
+	w.is(t, "opened at the empty project", "block:a", core.CoordinatorRole, true)
 	two, said := openAt(t, w.e, w.term, "block:b", "s2", deskFolder(w.hub, "alpha"))
 	w.is(t, "opened beside it", "block:b", core.PersonalRole, false)
 	if !strings.Contains(said, "at the user's next prompt to you") {
@@ -113,7 +113,7 @@ func TestAStandbyTakesTheDeskAtItsOwnTurn(t *testing.T) {
 		t.Errorf("a standby's tab %q, want %q", got, want)
 	}
 	w.prompt(t, "block:b", "s2", core.Pi, "hello")
-	w.is(t, "at a turn while the desk is held", "block:b", core.PersonalRole, false)
+	w.is(t, "at a turn while the project is held", "block:b", core.PersonalRole, false)
 	leaveDesk(t, w.e, "block:a")
 	w.prompt(t, "block:b", "s2", core.Pi, doorbell)
 	w.is(t, "at a doorbell after the holder left", "block:b", core.PersonalRole, false)
@@ -153,7 +153,7 @@ func TestWithNobodyAppointedATurnTakesNoDesk(t *testing.T) {
 	w.dismiss(t)
 	openAt(t, w.e, w.term, "block:a", "s1", deskFolder(w.hub, "alpha"))
 	two, said := openAt(t, w.e, w.term, "block:b", "s2", deskFolder(w.hub, "alpha"))
-	if !strings.Contains(said, "You get the desk at your next start after") {
+	if !strings.Contains(said, "You get the project at your next start after") {
 		t.Errorf("an agent beside the holder is told:\n%s", said)
 	}
 	if got, want := w.term.tabs["window:2"], "personal("+string(two.Handle)+")"; got != want {
@@ -234,7 +234,7 @@ func TestAnAppointmentKeepsWhatTheUserSaid(t *testing.T) {
 	}
 	desks, err := w.e.ListDesks(t.Context(), paneEnv(""), w.hub, "alpha")
 	if err != nil || len(desks) != 1 || desks[0].Appointed == nil || !desks[0].Appointed.Since.Equal(since) {
-		t.Errorf("desk list: %+v %v", desks, err)
+		t.Errorf("project list: %+v %v", desks, err)
 	}
 	if end := w.dismiss(t); !end.Changed || len(end.Epics) != 1 || end.Epics[0].SessionID != past.SessionID {
 		t.Errorf("dismissed: %+v", end)
@@ -243,7 +243,7 @@ func TestAnAppointmentKeepsWhatTheUserSaid(t *testing.T) {
 		t.Errorf("dismissed twice: %+v", end)
 	}
 	if desks, err = w.e.ListDesks(t.Context(), paneEnv(""), w.hub, "beta"); err != nil || desks[0].Appointed != nil {
-		t.Errorf("a desk nobody was appointed for: %+v %v", desks, err)
+		t.Errorf("a project nobody was appointed for: %+v %v", desks, err)
 	}
 }
 
@@ -283,7 +283,7 @@ func TestWhoMayAppoint(t *testing.T) {
 		t.Fatalf("a refused appointment was recorded: %v", err)
 	}
 	if _, err := w.e.AppointDesk(t.Context(), w.at(t, "block:a"), AppointRequest{Desk: "alpha", Repos: none, Asked: "give alpha one"}); err != nil {
-		t.Errorf("by the agent of another desk, with the user's words: %v", err)
+		t.Errorf("by the agent of another project, with the user's words: %v", err)
 	}
 }
 

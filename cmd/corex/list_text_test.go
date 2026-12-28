@@ -117,7 +117,7 @@ func TestEpicListText(t *testing.T) {
 	pct := 50
 	at := time.Date(2026, 12, 18, 9, 30, 0, 0, time.UTC)
 	epics := []app.CockpitEpic{
-		{SessionID: "session:01a28ae0-9008-7fe3-b4a9-859619a0f489", Name: "corex-owl-31", Lifecycle: &store.EpicLifecycle{State: store.EpicHandBack},
+		{SessionID: "session:01a28ae0-9008-7fe3-b4a9-859619a0f489", Name: "corex-owl-31", Lifecycle: &app.ShownLifecycle{State: store.EpicHandBack},
 			Progress:  &store.EpicProgress{TotalSlices: 4, DoneSlices: 2, Percent: &pct},
 			HandBack:  &store.HandBack{Seq: 3, At: at, Body: "# Hand-back\n\nmany\nlines", Digest: strings.Repeat("ab", 32)},
 			Narrative: &app.ViewNarrative{Text: "S1 in review\x1b[31m\nS2 implementing " + strings.Repeat("x", 200)}},

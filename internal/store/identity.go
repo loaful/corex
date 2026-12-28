@@ -261,7 +261,7 @@ var ErrSessionTaken = errors.New("agent session already belongs to another handl
 
 // ErrDeskHeld is returned when a write would give a desk a second holder
 // (I5).
-var ErrDeskHeld = errors.New("another live agent holds the desk")
+var ErrDeskHeld = errors.New("another live agent holds the project")
 
 func (s Store) identityPath(h core.Handle) string {
 	return filepath.Join(s.P.identities(), fileKey(string(h))+".json")

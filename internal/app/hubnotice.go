@@ -184,9 +184,9 @@ func (e Env) messageNotice(x store.HubInboxEntry, why noticeWhy, where string) (
 // deskNoticeText is the desktop notice of what waits where for the desk d, of
 // the Epic named epic when it is one's.
 func (e Env) deskNoticeText(d core.Desk, epic, what, where string, why noticeWhy) (title, text string) {
-	reason := "Nobody is at the desk " + d.Name + "." + e.notOpenedWhy(d)
+	reason := "Nobody holds the project " + d.Name + "." + e.notOpenedWhy(d)
 	if why == noticeUnresolved {
-		reason = "The agent at the desk " + d.Name + " may not have been told."
+		reason = "The agent that holds the project " + d.Name + " may not have been told."
 	}
 	title = "corex: " + d.Name
 	if epic != "" {
@@ -204,7 +204,7 @@ func (e Env) noticeOpened(ctx context.Context, lead Location, name string, by co
 		text += " by " + string(by)
 	}
 	if !d.IsZero() {
-		text += " for the desk " + d.Name
+		text += " for the project " + d.Name
 	}
 	e.desktop(ctx, lead, "corex: "+oneLine(name, notifySummaryMax), text+".")
 }

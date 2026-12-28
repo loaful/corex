@@ -333,10 +333,10 @@ func TestCanExchangeExhaustive(t *testing.T) {
 									want = Decision{Reason: ReasonOffDesk}
 								}
 								if got := CanExchange(sOff, r, base, links); got != dNoLead {
-									t.Fatalf("a sender off its desk changed %s: got=%+v want=%+v", kind, got, dNoLead)
+									t.Fatalf("a sender that does not hold its project changed %s: got=%+v want=%+v", kind, got, dNoLead)
 								}
 								if got := CanExchange(s, rOff, base, links); got != want {
-									t.Fatalf("%s to a recipient off its desk: s=%+v r=%+v got=%+v want=%+v", kind, s, r, got, want)
+									t.Fatalf("%s to a recipient that does not hold its project: s=%+v r=%+v got=%+v want=%+v", kind, s, r, got, want)
 								}
 								if kind != OpOperatorRelay {
 									opWithHub := base

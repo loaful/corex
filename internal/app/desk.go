@@ -164,9 +164,9 @@ func (e Env) sitDown(d core.Desk, l store.Lease, judged *holderVerdict, at time.
 	}
 	gone, err := e.releaseLease(cur, store.Departure{Reason: judged.reason, At: at, Unfinished: true})
 	if err != nil {
-		return false, nil, fmt.Errorf("release %s, which held the desk %s: %w", cur.Handle, d.Name, err)
+		return false, nil, fmt.Errorf("release %s, which held the project %s: %w", cur.Handle, d.Name, err)
 	}
-	fmt.Fprintf(Diagnostics, "%s left the desk %s (%s)\n", cur.Handle, d.Name, judged.reason)
+	fmt.Fprintf(Diagnostics, "%s left the project %s (%s)\n", cur.Handle, d.Name, judged.reason)
 	return true, &gone, nil
 }
 
@@ -175,7 +175,7 @@ const (
 	// reasonOffDesk: the caller's own desk is not its to act for.
 	reasonOffDesk = core.ReasonOffDesk
 	// reasonOtherDesk: the holder of one desk opens no Epic for another.
-	reasonOtherDesk = "other_desk"
+	reasonOtherDesk = "other_project"
 )
 
 // refuseOffDesk refuses what a, which has a desk it does not hold, may not do
@@ -194,20 +194,20 @@ func (e Env) refuseOffDesk(a agent, what string) error {
 		if err != nil {
 			return err
 		}
-		when := "nobody holds the desk now, and it gets it at its next start (/clear, or open it again)"
+		when := "nobody holds the project now, and it gets it at its next start (/clear, or open it again)"
 		if _, appointed, err := e.appointed(a.Desk); err != nil {
 			return err
 		} else if appointed {
-			when = "nobody holds the desk now, and it gets it at the user's next prompt to it"
+			when = "nobody holds the project now, and it gets it at the user's next prompt to it"
 		}
 		if key.Dir() != a.Desk.Hub {
-			when = "a desk is held in a Rex session of its Hub, " + a.Desk.Hub + ", which this one is not"
+			when = "a project is held in a Rex session of its Hub, " + a.Desk.Hub + ", which this one is not"
 		}
-		return refusal(fault.Conflict, reasonOffDesk, "%s is of the desk %s and does not hold it, so it %s: %s", a.Handle, a.Desk.Name, what, when).
-			With("desk", a.Desk.Name)
+		return refusal(fault.Conflict, reasonOffDesk, "%s is of the project %s and does not hold it, so it %s: %s", a.Handle, a.Desk.Name, what, when).
+			With("project", a.Desk.Name)
 	}
-	return refusal(fault.Conflict, reasonOffDesk, "%s is of the desk %s, which %s holds, so it %s: ask %s", a.Handle, a.Desk.Name, holder.Handle, what, holder.Handle).
-		With("desk", a.Desk.Name).With("holder", string(holder.Handle)).
+	return refusal(fault.Conflict, reasonOffDesk, "%s is of the project %s, which %s holds, so it %s: ask %s", a.Handle, a.Desk.Name, holder.Handle, what, holder.Handle).
+		With("project", a.Desk.Name).With("holder", string(holder.Handle)).
 		WithNext(fmt.Sprintf("corex mail send --to %s --subject \"…\" --body \"…\"", holder.Handle))
 }
 
@@ -227,7 +227,7 @@ type deskChoice struct {
 // desk that has a folder, or say that the Epic is for none.
 func (e Env) openDesk(op Operator, hubDir, flag string, none bool) (c deskChoice, err error) {
 	if none && flag != "" {
-		return c, fmt.Errorf("%w: an Epic is for the desk --desk names, or with --no-desk for none", ErrUsage)
+		return c, fmt.Errorf("%w: an Epic is for the project --project names, or with --no-project for none", ErrUsage)
 	}
 	c.Named = flag != ""
 	if op.Personal() && !op.Agent.Desk.IsZero() {
@@ -235,7 +235,7 @@ func (e Env) openDesk(op Operator, hubDir, flag string, none bool) (c deskChoice
 		if c.Refused = e.refuseOffDesk(*op.Agent, "opens no Epic"); c.Refused != nil {
 			hubDir = c.Desk.Hub
 		} else if none {
-			c.Refused = fmt.Errorf("%w: %s holds the desk %s, and what it opens is for that desk: leave --no-desk out", ErrUsage, op.Agent.Handle, c.Desk.Name)
+			c.Refused = fmt.Errorf("%w: %s holds the project %s, and what it opens is for that project: leave --no-project out", ErrUsage, op.Agent.Handle, c.Desk.Name)
 		}
 	}
 	if !c.Named {
@@ -243,13 +243,13 @@ func (e Env) openDesk(op Operator, hubDir, flag string, none bool) (c deskChoice
 	}
 	if hubDir == "" {
 		c.Desk = core.Desk{Name: flag}
-		c.Refused = refusal(fault.FailedPrecondition, "no_hub", "--desk names a desk of a Hub, and no Hub directory is configured").WithNext("corex hub list")
+		c.Refused = refusal(fault.FailedPrecondition, "no_hub", "--project names a project of a Hub, and no Hub directory is configured").WithNext("corex hub list")
 		return c, nil
 	}
 	own := c.Desk
 	named, found, err := deskNamed(hubDir, flag)
 	if err != nil {
-		return c, fmt.Errorf("find the desk %s: %w", flag, err)
+		return c, fmt.Errorf("find the project %s: %w", flag, err)
 	}
 	if c.Desk = named; !found {
 		c.Desk = core.Desk{Hub: hubDir, Name: flag}
@@ -271,29 +271,29 @@ func (e Env) refuseOtherDesk(a agent, d core.Desk) error {
 	if err != nil {
 		return err
 	}
-	f := refusal(fault.Conflict, reasonOtherDesk, "%s holds the desk %s and opens Epics for no other", a.Handle, a.Desk.Name).With("desk", d.Name).
-		WithNext("corex desk send " + shellQuote(d.Name) + " --body \"…\"")
+	f := refusal(fault.Conflict, reasonOtherDesk, "%s holds the project %s and opens Epics for no other", a.Handle, a.Desk.Name).With("project", d.Name).
+		WithNext("corex project send " + shellQuote(d.Name) + " --body \"…\"")
 	if holder, ok := deskHolder(recs, d); ok {
 		return f.With("holder", string(holder.Handle)).
-			WithHint(fmt.Sprintf("write to the desk %s what the Epic is for: %s holds it", d.Name, holder.Handle))
+			WithHint(fmt.Sprintf("write to the project %s what the Epic is for: %s holds it", d.Name, holder.Handle))
 	}
 	if _, ok, err := e.appointed(d); err != nil {
 		return err
 	} else if ok {
-		return f.WithHint(fmt.Sprintf("write to the desk %s what the Epic is for: nobody holds it now, and the message opens its Coordinator", d.Name))
+		return f.WithHint(fmt.Sprintf("write to the project %s what the Epic is for: nobody holds it now, and the message opens its Coordinator", d.Name))
 	}
-	return f.WithHint(fmt.Sprintf("write to the desk %s what the Epic is for: nobody holds it now, and the message waits for the agent the user opens in %s", d.Name, d.Folder()))
+	return f.WithHint(fmt.Sprintf("write to the project %s what the Epic is for: nobody holds it now, and the message waits for the agent the user opens in %s", d.Name, d.Folder()))
 }
 
 // noSuchDesk refuses a name that is no desk of the Hub directory hub.
 func noSuchDesk(hub, name string) *fault.Error {
-	return fault.New(fault.NotFound, "the Hub %s has no desk %q: a desk is a folder directly under %s", hub, name, core.DesksDir(hub)).
-		With("kind", "desk").WithNext("corex desk list")
+	return fault.New(fault.NotFound, "the Hub %s has no project %q: a project is a folder directly under %s", hub, name, core.DesksDir(hub)).
+		With("kind", "project").WithNext("corex project list")
 }
 
 // noHubForDesk refuses a desk command that no Hub directory answers.
 func noHubForDesk() *fault.Error {
-	return fault.New(fault.FailedPrecondition, "a desk is a folder of a Hub, and no Hub directory is configured").
+	return fault.New(fault.FailedPrecondition, "a project is a folder of a Hub, and no Hub directory is configured").
 		With("reason", "no_hub").WithNext("corex hub list")
 }
 
@@ -307,7 +307,7 @@ func (e Env) deskNotice(rec agent) (said string, held *core.HeldDesk) {
 	case rec.holds(rec.Desk):
 		epics, err := e.deskEpics(rec.Desk)
 		if err != nil {
-			fmt.Fprintf(Diagnostics, "the open Epics of the desk %s: %v\n", rec.Desk.Name, err)
+			fmt.Fprintf(Diagnostics, "the open Epics of the project %s: %v\n", rec.Desk.Name, err)
 		}
 		lines := make([]core.DeskItem, len(epics))
 		for i, x := range epics {
@@ -325,11 +325,11 @@ func (e Env) deskNotice(rec agent) (said string, held *core.HeldDesk) {
 	}
 	recs, err := e.agents()
 	if err != nil {
-		fmt.Fprintf(Diagnostics, "who holds the desk %s: %v\n", rec.Desk.Name, err)
+		fmt.Fprintf(Diagnostics, "who holds the project %s: %v\n", rec.Desk.Name, err)
 	}
 	_, appointed, err := e.appointed(rec.Desk)
 	if err != nil {
-		fmt.Fprintf(Diagnostics, "the appointment of the desk %s: %v\n", rec.Desk.Name, err)
+		fmt.Fprintf(Diagnostics, "the appointment of the project %s: %v\n", rec.Desk.Name, err)
 	}
 	if holder, ok := deskHolder(recs, rec.Desk); ok {
 		return core.BystanderNotice(rec.Desk, holder.Handle, appointed), nil
@@ -470,7 +470,7 @@ func (e Env) seatNamed(ctx context.Context, d core.Desk) *DeskSeat {
 	}
 	seat, err := e.seatOf(ctx, d)
 	if err != nil {
-		fmt.Fprintf(Diagnostics, "who holds the desk %s: %v\n", d.Name, err)
+		fmt.Fprintf(Diagnostics, "who holds the project %s: %v\n", d.Name, err)
 	}
 	return &seat
 }

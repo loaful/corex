@@ -162,7 +162,7 @@ func TestGatewayUnverifiedAndNotifyRules(t *testing.T) {
 		{"notify to another personal", me, at("claude-09", PersonalRole, "session:q"), notify, nil, false, ReasonPersonalOnly},
 		{"notify to a worker under its own name", implA, implA, notify, nil, true, ReasonSelf},
 		{"notify to a linked lead", me, orchA, notify, linkA, false, ReasonPersonalOnly},
-		{"notify of an agent off its desk", offDesk, offDesk, notify, nil, false, ReasonOffDesk},
+		{"notify of an agent that does not hold its project", offDesk, offDesk, notify, nil, false, ReasonOffDesk},
 		{"notify addressed to a prior placement", me, moved, Operation{Kind: OpNotify, System: true, Addressed: &me}, nil, false, ReasonFenced},
 	} {
 		t.Run(c.name, func(t *testing.T) {

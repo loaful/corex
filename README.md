@@ -284,7 +284,7 @@ The exit status says what kind of failure it was; `error.code` names it:
 | 1 | `internal`, `rex_unavailable`, `amq_unavailable`, `timeout`, `resource_locked` | a runtime or upstream failure; `retryable` says whether to retry (`resource_locked` after `details.retry_after_ms`); a crash leaves a redacted dump in `<state>/logs` |
 | 2 | `usage`, `invalid_input`, `confirmation_required` | an unknown command or flag, a value that failed validation before any I/O, or a missing named confirmation (`--asked`, `--confirm purge`) |
 | 3 | `permission_denied`, `untrusted_folder`, `unapproved_hooks`, `no_identity` | the gateway or a policy refused (`details.reason`), the folder is not trusted, Codex has not approved the hooks, or the caller has no AMQ identity |
-| 4 | `not_found` | `details.kind` is agent, session, block, crew, role, message, thread, artifact, topic, hub, desk, grant, or log |
+| 4 | `not_found` | `details.kind` is agent, session, block, crew, role, message, thread, artifact, topic, hub, project, grant, or log |
 | 5 | `conflict`, `busy`, `cap_reached`, `failed_precondition` | a reused op or event id, a busy agent (`--force` only when you say so), the session's agent cap, or a precondition such as `not_in_rex` |
 | 6 | `guard_denied` | a guard refused the caller; `details.reason` is `operator_only`, `delegated`, `consult_process`, `personal_role_locked`, `personal_session_pure`, or `epic_session_no_personal` |
 | 7 | `partial_start`, `not_adopted`, `seat_failed`, `partial_failure` | part of a start, or of a batch (`trust grant\|revoke`, `agent collect`), took effect; `data` holds what did, and for a batch `details.failed` names what did not |
@@ -293,7 +293,7 @@ The exit status says what kind of failure it was; `error.code` names it:
 One gate decides who may run a guarded command: it is the Operator's. The
 guarded commands are the Epic ones
 (`epic open|close|revive|list|show|diff|grant|amend|artifacts|materialize`,
-`hub inbox|send|reply|take`, `desk list|send`, `consult open|list|close`), `hub notify`, and the ones
+`hub inbox|send|reply|take`, `project list|send`, `consult open|list|close`), `hub notify`, and the ones
 that change or read your own setup (`install setup|remove`,
 `trust grant|revoke`, `trust root add|remove`, `hub add|remove`,
 `logs show|export`, `stream panel`). The Operator is, inside Rex and out alike:
@@ -343,7 +343,7 @@ conventions, shared by every agent of the session, in any tab:
 |---|---|
 | roles `implementer`, `reviewer`, `architect` | work in any session; an Epic's lead is an implementer, or a design Epic's an architect (below) |
 | role `personal` | in a Hub's Rex session, starts the user's Epics (a lead each) and consults, reads the Epics its Hub links and relays your words to their leads, and hands work to its Hub's other personal agents (below) |
-| role `coordinator` | the personal agent that holds the desk of a project you appointed a Coordinator for: the same rights, with a prompt and a route of its own |
+| role `coordinator` | the personal agent that holds a project you appointed a Coordinator for: the same rights, with a prompt and a route of its own |
 | role `consultant` | a read-only, interactive agent in a tab of the Hub session that `consult open` started; its prompt (`roles/consultant.md`) keeps it in the pane until the user concludes, then it mails one summary to its opener; it mails only its Hub's personal agents (below) |
 | crew `design` | architects send sealed proposals to the lead (no session-transcript search, `nmem t` or `rex-history`, until they are broadcast verbatim), debate through the lead (one rebuttal round, one more only for a new `file:line` or probe fact), and close with one round per frozen snapshot `spec.r<N>.md` in which each signs off on it or dissents in at most five lines, kept verbatim in the report; `spec.md` then changes only to fix located factual errors (never for a policy dissent, and never for a nit: a typo or stale `file:line` blocks no sign-off and goes into the report), each revision batching every one known, at most three times, each followed by a new round; a factual error still open after that goes into the report verbatim as a known defect, and a policy change you ask for starts a new draft whose revisions count afresh |
 
@@ -574,7 +574,7 @@ which makes a retry safe, from whichever Operator of the same Hub retries it
 (the request is identified by its Hub, or with none the personal agent's
 session). An op record whose request hash differs from the retry's is refused,
 `op_id_reused`, with no effect; that includes one a version before 0.27
-recorded under a hash that named its caller, and one for another desk. Check what that op did first
+recorded under a hash that named its caller, and one for another project. Check what that op did first
 (`epic list`, `epic show`): a new op id is a new request, and for an open it
 starts another Epic. `epic open --op-id` records itself, with the sessions
 Rex has, before it asks Rex for the new one, and the new session and its
@@ -780,7 +780,7 @@ each wait of an Epic's agent on you and each departure of its lead
 question of its lead (`attention`, subject `lead_question`), each answer of
 its lead to a message of yours (`attention`, subject `lead_answer`, its
 `in_reply_to` your message), your
-messages (`operator`), and messages to its desks (`message`). corex keeps each Epic-side entry once, by its
+messages (`operator`), and messages to its projects (`message`). corex keeps each Epic-side entry once, by its
 dedupe key, and rings the personal agent that owns the Epic (the one that opened it),
 once, while that agent lives. Otherwise the entry shows on your desktop once
 and waits in the inbox: when no owner lives, when the owner left with the
@@ -833,67 +833,69 @@ contract, and the open questions and amendments, and is rung from then on. A
 live owner is refused by name (exit 5); `--force` takes the Epic all the same
 and tells that agent.
 
-A **desk** is a folder directly under a Hub's `projects` directory, by its
-name. A personal agent first started in one has that desk for good, wherever it
-moves or is resumed, and one live agent holds a desk at a time. Another one
-opened there keeps its name but does not hold the desk: its start notice says
-who does, and it gets the desk at its next start once the holder is gone. The
-tab of a holder shows the desk before the handle. `corex desk list` lists the
-desks, their folders, who holds each, and their open Epics. An agent started
-before this version, or anywhere else, has no desk and works as it did.
+A **project** is a folder directly under a Hub's `projects` directory, by its name. A
+personal agent first started in one has that project for good, wherever it moves or is
+resumed, and one live agent holds a project at a time. Another one opened there keeps
+its name but does not hold the project: its start notice says who does, and it gets the
+project at its next start once the holder is gone. The tab of a holder shows the project
+before the handle. `corex project list` lists the projects, their folders, who holds
+each, and their open Epics. An agent started before this version, or anywhere else, has
+no project and works as it did.
 
-You can give the project of a desk a **Coordinator**: `corex desk appoint <desk>
---repo <dir> --asked "<your words>"`, and `corex desk dismiss <desk> --asked …`
-ends it. Whoever holds the desk is the Coordinator, from that moment and with no
-restart; its pane says `coordinator` and its tab `<desk> · coord(<handle>)` from
-your next prompt to it. An agent opened beside it is a `standby`, which takes the
-desk at your next prompt to it once the Coordinator is gone. The first
-appointment names the project's repositories, or `--repo none`; `corex desk list`
-shows who is appointed, since when, and on what words. Only the
-Coordinator and you, from your terminal, open, close, revive, take over, or
-unlink the project's Epics; every other agent writes to the desk with `corex desk
-send`. With nobody at the desk, corex opens a Coordinator in a tab of the Hub's
-Rex session: when you appoint one, and later once for each task, hand-back, or
-question that nobody is there to hear, never for an answer or a message sent with
-`--no-open`. It starts the first harness of `[role.coordinator]` in
-`routing.toml`, or what you said with `--harness`, `--model`, and `--effort`. A
-start that fails after its tab opened pauses that desk until somebody sits down
-there or you appoint again; a folder you never trusted is refused before any tab,
-and `corex trust grant` on the Hub's directory covers all its desks. `corex desk
-appoint <desk> --replace --asked …` puts a new agent in the place of the one
-there, whose tab stays.
+Up to v1.12.0 a project was called a desk. `corex desk`, `--desk`, and `--no-desk` are
+refused now, each with the same command in today's words. What an earlier version
+recorded is read as it is.
 
-A task written to such a project comes back to whoever sent it. The Coordinator
-opens its Epics with `corex epic open … --for hub:<seq>` (`--for none` when they are
-for no task), and when the last one closes, corex answers the sender with what was
-handed back, whoever closed it. A task that gets neither an answer nor an Epic in ten
-minutes is told to its sender and your desktop once. When you end the appointment,
-the tasks nobody began go back undone. `corex hub take --request <seq>` has the
-result come to another agent when the sender is gone.
+You can give a project a **Coordinator**: `corex project appoint <project> --repo <dir>
+--asked "<your words>"`, and `corex project dismiss <project> --asked …` ends it.
+Whoever holds the project is the Coordinator, from that moment and with no restart; its
+pane says `coordinator` and its tab `<project> · coord(<handle>)` from your next prompt
+to it. An agent opened beside it is a `standby`, which takes the project at your next
+prompt to it once the Coordinator is gone. The first appointment names the project's
+repositories, or `--repo none`; `corex project list` shows who is appointed, since when,
+and on what words. Only the Coordinator and you, from your terminal, open, close,
+revive, take over, or unlink the project's Epics; every other agent writes to the
+project with `corex project send`. With nobody holding the project, corex opens a
+Coordinator in a tab of the Hub's Rex session: when you appoint one, and later once for
+each task, hand-back, or question that nobody is there to hear, never for an answer or a
+message sent with `--no-open`. It starts the first harness of `[role.coordinator]` in
+`routing.toml`, or what you said with `--harness`, `--model`, and `--effort`. A start
+that fails after its tab opened pauses that project until somebody sits down there or
+you appoint again; a folder you never trusted is refused before any tab, and `corex
+trust grant` on the Hub's directory covers all its projects. `corex project appoint
+<project> --replace --asked …` puts a new agent in the place of the one there, whose tab
+stays.
 
-An Epic for no desk in one of its repositories needs
-`--no-desk`. `corex
-epic open` also names the Epics other agents have open in the same repository. A
-project you appointed nobody for works as before.
+A task written to such a project comes back to whoever sent it. The Coordinator opens
+its Epics with `corex epic open … --for hub:<seq>` (`--for none` when they are for no
+task), and when the last one closes, corex answers the sender with what was handed back,
+whoever closed it. A task that gets neither an answer nor an Epic in ten minutes is told
+to its sender and your desktop once. When you end the appointment, the tasks nobody
+began go back undone. `corex hub take --request <seq>` has the result come to another
+agent when the sender is gone.
 
-An Epic the holder opens belongs to the desk, not to the agent: its reports ring
-whoever holds the desk at that moment, and the next agent there is shown every
-open Epic of the desk with what waits on it. With nobody there, and no
-Coordinator to open, a report shows on your desktop once, names the desk and its
-folder, and waits for the next agent you open in it. From a terminal, or from an agent of no desk, `epic open
---desk <name>` opens an Epic for a desk; its result says who holds it. A holder
-opens Epics for its own desk only, and an agent that does not hold its desk
-opens and takes over none. Every Epic opened, by you or an agent, shows one
+An Epic for no project in one of its repositories needs `--no-project`. `corex epic
+open` also names the Epics other agents have open in the same repository. A project you
+appointed nobody for works as before.
+
+An Epic the holder opens belongs to the project, not to the agent: its reports ring
+whoever holds the project at that moment, and the next agent there is shown every open
+Epic of the project with what waits on it. With nobody there, and no Coordinator to
+open, a report shows on your desktop once, names the project and its folder, and waits
+for the next agent you open in it. From a terminal, or from an agent of no project,
+`epic open --project <name>` opens an Epic for a project; its result says who holds it.
+A holder opens Epics for its own project only, and an agent that does not hold its
+project opens and takes over none. Every Epic opened, by you or an agent, shows one
 desktop notice.
 
-`corex desk send <desk> --body …` writes to a desk, from a terminal or from any
-personal agent (an Epic's agents cannot). The message goes the way a report
-goes: it rings the holder, opens the project's Coordinator, or shows on your
-desktop once and waits, and the result says which, and why when none was opened.
-It exits 0 once the message is kept. `--asked` carries your own words apart
-from the sender's. `corex hub reply <seq>` answers it: the answer rings the desk
-or the agent that sent it, or shows on your desktop when that was you. Until
-then the message is on the desk's list and in its holder's start notice.
+`corex project send <project> --body …` writes to a project, from a terminal or from any
+personal agent (an Epic's agents cannot). The message goes the way a report goes: it
+rings the holder, opens the project's Coordinator, or shows on your desktop once and
+waits, and the result says which, and why when none was opened. It exits 0 once the
+message is kept. `--asked` carries your own words apart from the sender's. `corex hub
+reply <seq>` answers it: the answer rings the project or the agent that sent it, or
+shows on your desktop when that was you. Until then the message is on the project's list
+and in its holder's start notice.
 
 ### ACP clients
 
@@ -1052,8 +1054,8 @@ corex epic refresh [--summary S] [--progress JSON|@FILE|- | --clear-progress] [-
 corex epic handback @report.md       # (the Epic's lead, last) record its final report; epic show shows it as hand_back
 corex epic revive <epic-session>     # (you or a personal agent) after a Rex restart, resume the Epic's agents in their own blocks
 corex hub take [<epic-session>] [--force]   # (a personal agent) own an Epic whose owner is gone; with no session, list them; --request <seq>: a task's result comes to you
-corex desk list                      # (the Operator) the Hub's desks, their folders, who holds each, their open Epics, and unanswered messages (--desk: one)
-corex desk send site --body "…" [--asked "…"] [--op-id ID]   # (the Operator) write to a desk: rings its holder, opens its Coordinator (--no-open: not), or waits for the next
+corex project list                   # (the Operator) the Hub's projects, their folders, who holds each, their open Epics, and unanswered messages (--project: one)
+corex project send site --body "…" [--asked "…"] [--op-id ID]   # (the Operator) write to a project: rings its holder, opens its Coordinator (--no-open: not), or waits for the next
 corex hub notify --ref inbox:42 --event-id ev-1 [--hub ~/me] [--summary "…"]   # (your program) keep an event in the Hub's inbox and show it on the desktop
 corex hub inbox --since 12 --wait 5m   # (the Operator) what the Hub's Epics told you, Rex down or not
 corex hub reply 12 --body "yes, merge it"   # (the Operator) answer entry 12 to its Epic's lead; hub send <epic-session> --body … starts a topic

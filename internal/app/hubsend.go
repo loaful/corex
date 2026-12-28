@@ -60,7 +60,7 @@ type HubSendResult struct {
 	MsgID     string      `json:"msg_id,omitempty"`
 	Thread    string      `json:"thread"`
 	InReplyTo int64       `json:"in_reply_to,omitempty"`
-	Desk      *DeskSeat   `json:"desk,omitempty"`
+	Desk      *DeskSeat   `json:"project,omitempty"`
 	To        core.Handle `json:"to,omitempty"`
 	Shown     bool        `json:"shown,omitempty"`
 	// OnTheWay: the message answered is a task an open Epic is for, and stays

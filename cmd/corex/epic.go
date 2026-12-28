@@ -42,7 +42,7 @@ func epicOpen(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	ctx, cancel := within(c, in.Duration("timeout", 90*time.Second))
 	defer cancel()
 	res, err := env.OpenEpicFor(ctx, op, app.EpicRequest{Name: in.Arg("name"), Dir: in.Str("cwd"), Goal: goalFile, GoalText: goalText,
-		Asked: asked, Harness: in.Str("harness"), Crew: in.Str("crew"), Hub: in.Str("hub"), Desk: in.Str("desk"), NoDesk: in.Bool("no-desk"), For: task, OpID: in.Str("op-id"), DryRun: in.DryRun()})
+		Asked: asked, Harness: in.Str("harness"), Crew: in.Str("crew"), Hub: in.Str("hub"), Desk: in.Str("project"), NoDesk: in.Bool("no-project"), For: task, OpID: in.Str("op-id"), DryRun: in.DryRun()})
 	return epicOpened(res, err, in.Str("op-id"), op.Personal())
 }
 
@@ -73,11 +73,11 @@ func alsoOpenWarning(others []app.EpicBeside) []string {
 	for _, x := range others {
 		whose := string(x.Owner)
 		if x.Desk != "" {
-			whose = strings.TrimSpace("the desk " + x.Desk + " " + whose)
+			whose = strings.TrimSpace("the project " + x.Desk + " " + whose)
 		}
 		names = append(names, fmt.Sprintf("%s (%s, %s, since %s)", cell(x.Name, 80), x.SessionID, whose, when(x.OpenedAt)))
 	}
-	return []string{fmt.Sprintf("open in the same repository: %s. When the user wants one agent to keep a project's Epics, `corex desk appoint` gives it a Coordinator", strings.Join(names, "; "))}
+	return []string{fmt.Sprintf("open in the same repository: %s. When the user wants one agent to keep a project's Epics, `corex project appoint` gives it a Coordinator", strings.Join(names, "; "))}
 }
 
 // epicGoal is the goal contract --goal names: a file's path as given, or

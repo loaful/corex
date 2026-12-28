@@ -24,7 +24,7 @@ const (
 	reasonCoordinated = "coordinated"
 	// reasonDeskRepository: an Epic of no desk in a repository of a project that
 	// has a Coordinator.
-	reasonDeskRepository = "desk_repository"
+	reasonDeskRepository = "project_repository"
 )
 
 // barred reports whether the project of d has a Coordinator and op is neither
@@ -52,12 +52,12 @@ func (e Env) refuseCoordinated(op Operator, d core.Desk) error {
 	if err != nil || !barred {
 		return err
 	}
-	who := "nobody holds its desk now"
+	who := "nobody holds it now"
 	if ok {
 		who = string(holder.Handle)
 	}
 	f := refusal(fault.Conflict, reasonCoordinated, "the project %s has a Coordinator (%s): only it and the user open, take over, close, revive, or unlink an Epic of the project", d.Name, who).
-		With("desk", d.Name).WithHint("write to the desk what should happen; the Coordinator does it").WithNext(deskSendNext(d))
+		With("project", d.Name).WithHint("write to the project what should happen; the Coordinator does it").WithNext(deskSendNext(d))
 	if ok {
 		f = f.With("holder", string(holder.Handle))
 	}
@@ -66,7 +66,7 @@ func (e Env) refuseCoordinated(op Operator, d core.Desk) error {
 
 // deskSendNext is the command that writes to d.
 func deskSendNext(d core.Desk) string {
-	return "corex desk send " + shellQuote(d.Name) + " --hub " + shellQuote(d.Hub) + " --body \"…\""
+	return "corex project send " + shellQuote(d.Name) + " --hub " + shellQuote(d.Hub) + " --body \"…\""
 }
 
 // refuseCoordinatedEpic is refuseCoordinated for the desk the Epic session
@@ -114,7 +114,7 @@ func (e Env) refuseTake(me agent, d core.Desk, r TakeRequest) error {
 	if r.Force && strings.TrimSpace(r.Asked) != "" {
 		return nil
 	}
-	return f.WithHint("write to the desk what should happen; when the user says that you should have the Epic, take it with --force and their words (--asked)")
+	return f.WithHint("write to the project what should happen; when the user says that you should have the Epic, take it with --force and their words (--asked)")
 }
 
 // refuseOpen refuses the Epic op would open in dir for the desk d of the Hub
@@ -144,12 +144,12 @@ func (e Env) refuseOpen(ctx context.Context, op Operator, hub, dir string, d cor
 		if !slices.ContainsFunc(a.Repos, func(r store.Repository) bool { return sameRepository(r, repo) }) {
 			continue
 		}
-		f := refusal(fault.Conflict, reasonDeskRepository, "%s is a repository of the project %s, which has a Coordinator, and this Epic is for no desk", repo.Dir, a.Desk.Name).
-			With("desk", a.Desk.Name).WithNext(deskSendNext(a.Desk))
+		f := refusal(fault.Conflict, reasonDeskRepository, "%s is a repository of the project %s, which has a Coordinator, and this Epic is for no project", repo.Dir, a.Desk.Name).
+			With("project", a.Desk.Name).WithNext(deskSendNext(a.Desk))
 		if op.User() {
-			return f.WithHint("write to the desk what the Epic is for, open it for the project with --desk " + shellQuote(a.Desk.Name) + ", or outside it with --no-desk")
+			return f.WithHint("write to the project what the Epic is for, open it for the project with --project " + shellQuote(a.Desk.Name) + ", or outside it with --no-project")
 		}
-		return f.WithHint("write to the desk what the Epic is for, or, when it is no work of the project, open it with --no-desk")
+		return f.WithHint("write to the project what the Epic is for, or, when it is no work of the project, open it with --no-project")
 	}
 	return nil
 }
@@ -171,7 +171,7 @@ type EpicBeside struct {
 	SessionID string      `json:"session_id"`
 	Name      string      `json:"name,omitempty"`
 	Owner     core.Handle `json:"owner,omitempty"`
-	Desk      string      `json:"desk,omitempty"`
+	Desk      string      `json:"project,omitempty"`
 	OpenedAt  time.Time   `json:"opened_at,omitzero"`
 }
 

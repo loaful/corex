@@ -119,7 +119,7 @@ func (w *deskEpics) refusedOpen(t *testing.T, op Operator, r EpicRequest, code f
 		res, err := w.try(t, op, r)
 		var ok bool
 		if f, ok = fault.As(err); !ok || f.Code != code || reason != "" && f.Details["reason"] != reason || res.SessionID != "" {
-			t.Fatalf("epic open --desk %q, dry run %v: %+v %v; want %s %s", r.Desk, dry, res, err, code, reason)
+			t.Fatalf("epic open --project %q, dry run %v: %+v %v; want %s %s", r.Desk, dry, res, err, code, reason)
 		}
 	}
 	if w.sessions() != before || len(*w.shown) != shown {
@@ -143,29 +143,29 @@ func TestAHoldersEpicBelongsToItsDesk(t *testing.T) {
 	for _, name := range []string{"", "alpha"} {
 		res := w.open(t, w.at(t, "block:a"), EpicRequest{Name: "login" + name, Desk: name})
 		if res.Desk == nil || res.Desk.Name != "alpha" || res.Desk.Holder == nil || *res.Desk.Holder != first.Handle || res.Desk.Folder != deskFolder(w.hub, "alpha") {
-			t.Errorf("--desk %q: the result's desk %+v", name, res.Desk)
+			t.Errorf("--project %q: the result's project %+v", name, res.Desk)
 		}
 		if o := w.owner(t, res.SessionID); !o.is(epicOwner{Desk: w.desk("alpha")}) {
-			t.Errorf("--desk %q: the Epic's owner %+v", name, o)
+			t.Errorf("--project %q: the Epic's owner %+v", name, o)
 		}
 		links, err := w.e.linksToEpic(res.SessionID)
 		if err != nil || len(links) != 1 || links[0].Desk != "" || links[0].PreferredPersonal != "" {
-			t.Errorf("--desk %q: a link names the owner again: %+v %v", name, links, err)
+			t.Errorf("--project %q: a link names the owner again: %+v %v", name, links, err)
 		}
 	}
-	f := w.refusedOpen(t, w.at(t, "block:a"), EpicRequest{Name: "other", Desk: "beta", OpID: "op-other"}, fault.Conflict, "other_desk")
+	f := w.refusedOpen(t, w.at(t, "block:a"), EpicRequest{Name: "other", Desk: "beta", OpID: "op-other"}, fault.Conflict, "other_project")
 	if !strings.Contains(f.Hint, deskFolder(w.hub, "beta")) {
 		t.Errorf("nobody at beta, and the hint names no folder: %q", f.Hint)
 	}
 	third, _ := openAt(t, w.e, w.term, "block:c", "s3", deskFolder(w.hub, "beta"))
-	f = w.refusedOpen(t, w.at(t, "block:a"), EpicRequest{Name: "other", Desk: "beta"}, fault.Conflict, "other_desk")
-	if f.Details["holder"] != string(third.Handle) || f.NextAction != `corex desk send 'beta' --body "…"` {
+	f = w.refusedOpen(t, w.at(t, "block:a"), EpicRequest{Name: "other", Desk: "beta"}, fault.Conflict, "other_project")
+	if f.Details["holder"] != string(third.Handle) || f.NextAction != `corex project send 'beta' --body "…"` {
 		t.Errorf("the way to beta's holder %s: %+v", third.Handle, f)
 	}
 	for _, name := range []string{"", "alpha", "beta"} {
-		f := w.refusedOpen(t, w.at(t, "block:b"), EpicRequest{Name: "mine", Desk: name}, fault.Conflict, "desk_not_held")
+		f := w.refusedOpen(t, w.at(t, "block:b"), EpicRequest{Name: "mine", Desk: name}, fault.Conflict, "project_not_held")
 		if f.Details["holder"] != string(first.Handle) {
-			t.Errorf("%s is refused and not told who holds the desk: %+v", second.Handle, f)
+			t.Errorf("%s is refused and not told who holds the project: %+v", second.Handle, f)
 		}
 	}
 }
@@ -181,20 +181,20 @@ func TestAnOpenerOfNoDeskNamesOne(t *testing.T) {
 	for i, op := range []Operator{user, w.at(t, "block:c")} {
 		res := w.open(t, op, EpicRequest{Name: "for beta", Desk: "beta", Hub: map[bool]string{true: w.hub}[i == 0]})
 		if !w.owner(t, res.SessionID).is(epicOwner{Desk: w.desk("beta")}) || res.Desk == nil || res.Desk.Holder != nil || res.Desk.Folder != deskFolder(w.hub, "beta") {
-			t.Errorf("opener %d: owner %+v, desk %+v", i, w.owner(t, res.SessionID), res.Desk)
+			t.Errorf("opener %d: owner %+v, project %+v", i, w.owner(t, res.SessionID), res.Desk)
 		}
 	}
-	if got := *w.shown; len(got) != 2 || !strings.Contains(got[0], "for the desk beta") || !strings.Contains(got[1], "by "+string(root.Handle)+" for the desk beta") {
+	if got := *w.shown; len(got) != 2 || !strings.Contains(got[0], "for the project beta") || !strings.Contains(got[1], "by "+string(root.Handle)+" for the project beta") {
 		t.Errorf("notices %q", got)
 	}
 	for i, op := range []Operator{user, w.at(t, "block:c")} {
-		res := w.open(t, op, EpicRequest{Name: "of no desk", Hub: map[bool]string{true: w.hub}[i == 0]})
+		res := w.open(t, op, EpicRequest{Name: "of no project", Hub: map[bool]string{true: w.hub}[i == 0]})
 		want := epicOwner{}
 		if i == 1 {
 			want.Handle = root.Handle
 		}
 		if o := w.owner(t, res.SessionID); !o.is(want) || res.Desk != nil {
-			t.Errorf("opener %d, no desk named: owner %+v, desk %+v", i, o, res.Desk)
+			t.Errorf("opener %d, no project named: owner %+v, project %+v", i, o, res.Desk)
 		}
 	}
 	for _, name := range []string{"gamma", "../beta", ".beta", "beta/x"} {
@@ -223,11 +223,11 @@ func TestAnOpIDKeepsItsDesk(t *testing.T) {
 		want                 string // the session a replay finds, "" for a conflict
 	}{
 		{"the holder again", "login", "op-1", "", alpha, ofAlpha.SessionID},
-		{"the holder names its desk", "login", "op-1", "alpha", alpha, ofAlpha.SessionID},
-		{"an agent of no desk names none", "login", "op-1", "", root, ofAlpha.SessionID},
-		{"an agent of no desk names another", "login", "op-1", "beta", root, ""},
-		{"another desk's holder", "login", "op-1", "", beta, ""},
-		{"a desk for an Epic of none", "loose", "op-2", "alpha", root, ""},
+		{"the holder names its project", "login", "op-1", "alpha", alpha, ofAlpha.SessionID},
+		{"an agent of no project names none", "login", "op-1", "", root, ofAlpha.SessionID},
+		{"an agent of no project names another", "login", "op-1", "beta", root, ""},
+		{"another project's holder", "login", "op-1", "", beta, ""},
+		{"a project for an Epic of none", "loose", "op-2", "alpha", root, ""},
 		{"a holder retries an Epic of none", "loose", "op-2", "", alpha, ofNone.SessionID},
 	} {
 		for _, dry := range []bool{true, false} {
@@ -246,7 +246,7 @@ func TestAnOpIDKeepsItsDesk(t *testing.T) {
 				seat = res.Plan.Desk
 			}
 			if (seat != nil) != (c.want == ofAlpha.SessionID) {
-				t.Errorf("%s, dry run %v: the desk %+v", c.what, dry, seat)
+				t.Errorf("%s, dry run %v: the project %+v", c.what, dry, seat)
 			}
 		}
 	}
@@ -313,8 +313,8 @@ func TestAnOpIDKeepsItsDesk(t *testing.T) {
 func TestTheHolderHearsItsDesksEpics(t *testing.T) {
 	w := newDeskEpics(t)
 	first, notice := openAt(t, w.e, w.term, "block:a", "s1", deskFolder(w.hub, "alpha"))
-	if !strings.Contains(notice, "The desk has no open Epic.") {
-		t.Errorf("a new desk's notice:\n%s", notice)
+	if !strings.Contains(notice, "The project has no open Epic.") {
+		t.Errorf("a new project's notice:\n%s", notice)
 	}
 	one := w.open(t, w.at(t, "block:a"), EpicRequest{Name: "login"})
 	two := w.open(t, w.at(t, "block:a"), EpicRequest{Name: "logout"})
@@ -335,7 +335,7 @@ func TestTheHolderHearsItsDesksEpics(t *testing.T) {
 		for _, s := range *w.shown {
 			if strings.Contains(s, c.epic) {
 				n++
-				if !strings.Contains(s, "Nobody is at the desk "+c.desk) || !strings.Contains(s, deskFolder(w.hub, c.desk)) {
+				if !strings.Contains(s, "Nobody holds the project "+c.desk) || !strings.Contains(s, deskFolder(w.hub, c.desk)) {
 					t.Errorf("the notice of %s: %q", c.epic, s)
 				}
 			}
@@ -346,13 +346,13 @@ func TestTheHolderHearsItsDesksEpics(t *testing.T) {
 	}
 
 	second, notice := openAt(t, w.e, w.term, "block:b", "s2", deskFolder(w.hub, "alpha"))
-	for _, want := range []string{"The desk's open Epics (3)", "login (" + one.SessionID + "): hub:1 Hand-back 1", "logout (" + two.SessionID + "): hub:2 Hand-back 1", "quiet (" + quiet.SessionID + "): nothing waits"} {
+	for _, want := range []string{"The project's open Epics (3)", "login (" + one.SessionID + "): hub:1 Hand-back 1", "logout (" + two.SessionID + "): hub:2 Hand-back 1", "quiet (" + quiet.SessionID + "): nothing waits"} {
 		if !strings.Contains(notice, want) {
 			t.Errorf("the next holder's notice lacks %q:\n%s", want, notice)
 		}
 	}
 	if strings.Contains(notice, "elsewhere") || strings.Contains(notice, other.SessionID) || strings.Contains(notice, "pending hand-back") || strings.Contains(notice, "with no owner") {
-		t.Errorf("the next holder's notice tells of another desk's Epic:\n%s", notice)
+		t.Errorf("the next holder's notice tells of another project's Epic:\n%s", notice)
 	}
 	sweep(t, w.e, w.key(), 2)
 	if ringsOf(t, w.e, second.Handle, "1") != 1 || ringsOf(t, w.e, second.Handle, "2") != 1 || hubRings(t, w.e, second.Handle) != 2 {
@@ -361,11 +361,11 @@ func TestTheHolderHearsItsDesksEpics(t *testing.T) {
 
 	// The old holder comes back beside it.
 	back, notice := openAt(t, w.e, w.term, "block:a", "s1", deskFolder(w.hub, "alpha"))
-	if back.Handle != first.Handle || strings.Contains(notice, one.SessionID) || strings.Contains(notice, "with no owner") || !strings.Contains(notice, string(second.Handle)+" holds the desk") {
+	if back.Handle != first.Handle || strings.Contains(notice, one.SessionID) || strings.Contains(notice, "with no owner") || !strings.Contains(notice, string(second.Handle)+" holds the project") {
 		t.Errorf("the old holder's notice:\n%s", notice)
 	}
 	if got := hubRings(t, w.e, back.Handle); got != 0 {
-		t.Errorf("the old holder still has %d of its desk's rings unread", got)
+		t.Errorf("the old holder still has %d of its project's rings unread", got)
 	}
 	w.report(t, quiet, "PR #4\n")
 	sweep(t, w.e, w.key(), 2)
@@ -378,7 +378,7 @@ func TestTheHolderHearsItsDesksEpics(t *testing.T) {
 	leaveDesk(t, w.e, "block:b")
 	back, _ = startHook(t, w.e, w.term, "block:a", "s1")
 	if !back.holds(w.desk("alpha")) {
-		t.Fatal("the desk is free, and its old holder did not get it")
+		t.Fatal("the project is free, and its old holder did not get it")
 	}
 	sweep(t, w.e, w.key(), 2)
 	for _, seq := range []string{"1", "2", "4"} {
@@ -404,7 +404,7 @@ func TestTakingADesksEpic(t *testing.T) {
 
 	res, err := takeAs(t, w.e, first.Handle, TakeRequest{Session: epic.SessionID})
 	if err != nil || res.Changed || res.Desk != "alpha" || res.HandBack == nil {
-		t.Errorf("the holder takes its desk's Epic: %+v %v", res, err)
+		t.Errorf("the holder takes its project's Epic: %+v %v", res, err)
 	}
 	for _, dry := range []bool{true, false} {
 		_, err = takeAs(t, w.e, root.Handle, TakeRequest{Session: epic.SessionID, DryRun: dry})
@@ -417,15 +417,15 @@ func TestTakingADesksEpic(t *testing.T) {
 	}
 	leaveDesk(t, w.e, "block:a")
 	if got := unownedOf(t, w.e, w.hub); len(got) != 1 || got[0].Desk != "alpha" || got[0].LastOwner != "" || len(got[0].Waits) != 1 {
-		t.Errorf("an Epic of a desk nobody holds: %+v", got)
+		t.Errorf("an Epic of a project nobody holds: %+v", got)
 	}
 	// Its notice does not send a personal agent of no desk to it.
 	if _, notice := startHook(t, w.e, w.term, "block:c", "s0"); strings.Contains(notice, "with no owner") {
-		t.Errorf("the notice of an agent of no desk counts a desk's Epic:\n%s", notice)
+		t.Errorf("the notice of an agent of no project counts a project's Epic:\n%s", notice)
 	}
 	res, err = takeAs(t, w.e, root.Handle, TakeRequest{Session: epic.SessionID})
 	if err != nil || !res.Changed || res.Owner != root.Handle || res.Desk != "" || res.LastDesk != "alpha" || res.TakenFrom != "" {
-		t.Errorf("a take from an empty desk: %+v %v", res, err)
+		t.Errorf("a take from an empty project: %+v %v", res, err)
 	}
 	if o := w.owner(t, epic.SessionID); !o.is(epicOwner{Handle: root.Handle}) {
 		t.Errorf("after the take: %+v", o)
@@ -434,14 +434,14 @@ func TestTakingADesksEpic(t *testing.T) {
 	// Another agent sits at alpha: the Epic is no longer the desk's.
 	second, notice := openAt(t, w.e, w.term, "block:b", "s2", deskFolder(w.hub, "alpha"))
 	if strings.Contains(notice, epic.SessionID) {
-		t.Errorf("an Epic taken from the desk is in its holder's notice:\n%s", notice)
+		t.Errorf("an Epic taken from the project is in its holder's notice:\n%s", notice)
 	}
 	if _, err := takeAs(t, w.e, second.Handle, TakeRequest{Session: epic.SessionID}); err == nil {
 		t.Error("the holder took a live agent's Epic without --force")
 	}
 	res, err = takeAs(t, w.e, second.Handle, TakeRequest{Session: epic.SessionID, Force: true})
 	if err != nil || !res.Changed || res.Desk != "alpha" || res.LastOwner != root.Handle || res.TakenFrom != root.Handle || res.Told == nil || !*res.Told {
-		t.Errorf("a forced take for the desk: %+v %v", res, err)
+		t.Errorf("a forced take for the project: %+v %v", res, err)
 	}
 	if o := w.owner(t, epic.SessionID); !o.is(epicOwner{Desk: w.desk("alpha")}) {
 		t.Errorf("a holder's take gave the Epic to %+v", o)
@@ -449,8 +449,8 @@ func TestTakingADesksEpic(t *testing.T) {
 	bystander, _ := openAt(t, w.e, w.term, "block:a", "s1", deskFolder(w.hub, "alpha"))
 	for _, force := range []bool{false, true} {
 		_, err := takeAs(t, w.e, bystander.Handle, TakeRequest{Session: epic.SessionID, Force: force})
-		if code, reason := faultReason(err); code != fault.Conflict || reason != "desk_not_held" {
-			t.Errorf("an agent off its desk takes, force %v: %v", force, err)
+		if code, reason := faultReason(err); code != fault.Conflict || reason != "project_not_held" {
+			t.Errorf("an agent that does not hold its project takes, force %v: %v", force, err)
 		}
 	}
 }
@@ -469,7 +469,7 @@ func TestADesksEpicsAreListed(t *testing.T) {
 		t.Fatalf("links %+v %v", links, err)
 	}
 	if desk, who := w.e.linkHearer(links[0]); desk != "alpha" || who != first.Handle {
-		t.Errorf("the Epic's desk %q and holder %q", desk, who)
+		t.Errorf("the Epic's project %q and holder %q", desk, who)
 	}
 	list := func(name string) []DeskView {
 		t.Helper()
@@ -481,7 +481,7 @@ func TestADesksEpicsAreListed(t *testing.T) {
 	}
 	got := list("alpha")
 	if len(got) != 1 || len(got[0].Epics) != 1 || got[0].Epics[0].SessionID != epic.SessionID || len(got[0].Epics[0].Waits) != 1 || got[0].Epics[0].Waits[0].Seq != 1 {
-		t.Errorf("desk alpha %+v", got)
+		t.Errorf("project alpha %+v", got)
 	}
 	if err := os.Rename(deskFolder(w.hub, "alpha"), deskFolder(w.hub, "renamed")); err != nil {
 		t.Fatal(err)
@@ -491,7 +491,7 @@ func TestADesksEpicsAreListed(t *testing.T) {
 		t.Errorf("with alpha's folder renamed: %+v", all)
 	}
 	if _, err := w.e.ListDesks(ctx, w.e.Getenv, "", "gamma"); !isCode(err, fault.NotFound) {
-		t.Errorf("a desk that is none: %v", err)
+		t.Errorf("a project that is none: %v", err)
 	}
 }
 
@@ -573,7 +573,7 @@ func TestAnOpInterruptedBeforeItsSessionKeepsItsDesk(t *testing.T) {
 		if op, _, err := w.e.Store.EpicOp(store.EpicOpOpen, opID); err != nil || op.Desk != c.first || op.PersonalHandle != c.want.Handle {
 			t.Errorf("%s: the op's record %+v %v", c.name, op, err)
 		}
-		if got := (*w.shown)[shown:]; len(got) != 1 || strings.Contains(got[0], "for the desk alpha") != (c.first != "") {
+		if got := (*w.shown)[shown:]; len(got) != 1 || strings.Contains(got[0], "for the project alpha") != (c.first != "") {
 			t.Errorf("%s: shown %q", c.name, got)
 		}
 		if again, _ := w.try(t, c.opener, EpicRequest{Name: c.name, OpID: opID, Desk: c.first, Hub: c.hub}); again.SessionID != res.SessionID || !again.Replayed {
@@ -627,7 +627,7 @@ func TestAnOpenedEpicInterruptedBeforeItsNoticeShowsOne(t *testing.T) {
 	if res, _ := w.try(t, w.at(t, "block:a"), r); res.SessionID != session {
 		t.Errorf("a later retry: %+v", res)
 	}
-	if got := *w.shown; len(got) != 1 || !strings.Contains(got[0], "by "+string(holder.Handle)+" for the desk alpha") {
+	if got := *w.shown; len(got) != 1 || !strings.Contains(got[0], "by "+string(holder.Handle)+" for the project alpha") {
 		t.Errorf("shown %q, want one notice", got)
 	}
 	if recorded {

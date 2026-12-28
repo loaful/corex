@@ -32,6 +32,10 @@ type Group struct {
 type Registry struct {
 	Groups   []Group
 	Commands []*Command
+	// Renamed is each word an earlier version used for a group, a flag, an
+	// --input key, or a --fields name, with its name now. An invocation that
+	// uses one is refused with the command as it is written now (refuseRenamed).
+	Renamed map[string]string
 	// OperatorGate refuses a caller that is no Operator (GuardOperator) nor,
 	// as self says, the Epic's own lead (GuardOperatorOrSelf) or live agent
 	// (GuardOperatorOrMember); it returns a *fault.Error with code
@@ -83,6 +87,7 @@ func (r *Registry) Finish() error {
 			return fmt.Errorf("duplicate command %q", c.Name())
 		}
 		seen[c.Name()] = true
+		c.renamed = r.Renamed
 		for i := 1; i < len(c.Path); i++ {
 			prefix := strings.Join(c.Path[:i], " ")
 			if !groupSeen[prefix] {
@@ -273,6 +278,9 @@ func (r *Registry) Execute(ctx *Ctx, args []string) int {
 	}
 	if v, ok := versionFlag(args); ok && r.Find("version") != nil {
 		args = v
+	}
+	if err := r.refuseRenamed(args); err != nil {
+		return p.Fail(err)
 	}
 	to := r.route(args)
 	cmd, rest := to.cmd, to.rest
@@ -922,6 +930,9 @@ func (c *Command) mergeInput(in Input, raw []byte) (Input, error) {
 				in.Flags[name] = []string{s}
 			}
 		default:
+			if err := c.renamedKey(key); err != nil {
+				return in, err
+			}
 			return in, Usage(c, "--input has unknown field %s", q(key))
 		}
 	}

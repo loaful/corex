@@ -43,7 +43,7 @@ func (e Env) standingRole(role string, d core.Desk, holds bool) string {
 	}
 	_, ok, err := e.appointed(d)
 	if err != nil {
-		fmt.Fprintf(Diagnostics, "the appointment of the desk %s: %v\n", d.Name, err)
+		fmt.Fprintf(Diagnostics, "the appointment of the project %s: %v\n", d.Name, err)
 		return role
 	}
 	return core.StandingRole(role, ok)
@@ -95,7 +95,7 @@ func userPrompt(kind core.Kind, in HookInput) bool {
 	if in.Prompt == "" {
 		return kind.InProcess()
 	}
-	return !core.IsDoorbell(in.Prompt) && in.Prompt != core.CoordinatorPrompt
+	return !core.IsDoorbell(in.Prompt) && !core.IsCoordinatorPrompt(in.Prompt)
 }
 
 // NoRepository is the --repo of a project that has none.
@@ -138,7 +138,7 @@ func viewAppointment(a store.Appointment) *AppointmentView {
 // AppointResult is what an appointment comes to.
 type AppointResult struct {
 	Hub       string           `json:"hub"`
-	Desk      DeskSeat         `json:"desk"`
+	Desk      DeskSeat         `json:"project"`
 	Appointed *AppointmentView `json:"appointed"`
 	// Coordinator is who it is now, and what came of opening one when nobody was
 	// there or the one there was replaced.
@@ -154,7 +154,7 @@ type AppointResult struct {
 func appointer(op Operator, verb, desk, asked string) error {
 	if !op.User() && !op.Personal() {
 		return refusal(fault.PermissionDenied, "refused", "a project gets and loses its Coordinator on the user's word, from their terminal or through a personal agent of the Hub").
-			WithHint("tell the user what to run in a terminal: corex desk " + verb + " " + shellQuote(desk))
+			WithHint("tell the user what to run in a terminal: corex project " + verb + " " + shellQuote(desk))
 	}
 	if strings.TrimSpace(asked) == "" {
 		return fault.New(fault.ConfirmationRequired, "a project gets and loses its Coordinator on the user's word: give their own words (--asked)").
@@ -175,7 +175,7 @@ func (e Env) deskOf(op Operator, hub, name string) (core.Desk, error) {
 	}
 	d, found, err := deskNamed(scope.hubDir, name)
 	if err != nil {
-		return core.Desk{}, fmt.Errorf("find the desk %s: %w", name, err)
+		return core.Desk{}, fmt.Errorf("find the project %s: %w", name, err)
 	}
 	if !found {
 		d = core.Desk{Hub: scope.hubDir, Name: name}
@@ -292,7 +292,7 @@ func (e Env) recordAppointment(ctx context.Context, op Operator, d core.Desk, re
 	}
 	if res.Changed {
 		if err := e.Store.PutAppointment(now); err != nil {
-			return res, now, false, words, fmt.Errorf("record the appointment of the desk %s: %w", d.Name, err)
+			return res, now, false, words, fmt.Errorf("record the appointment of the project %s: %w", d.Name, err)
 		}
 	}
 	if !opens {
@@ -421,14 +421,14 @@ func (e Env) repositoriesNeeded(ctx context.Context, d core.Desk, r AppointReque
 	}
 	f := fault.New(fault.Usage, "name the repositories of the project %s with --repo, once for each, or say --repo %s: an Epic in one of them is then its Coordinator's alone to open", d.Name, NoRepository).
 		With("reason", "no_repository").With("repos", past)
-	next := "corex desk appoint " + shellQuote(d.Name) + " --hub " + shellQuote(d.Hub)
+	next := "corex project appoint " + shellQuote(d.Name) + " --hub " + shellQuote(d.Hub)
 	if len(past) == 0 {
-		return f.WithHint("no Epic of the desk worked in any yet").WithNext(next + " --repo " + NoRepository + " --asked " + shellQuote(r.Asked))
+		return f.WithHint("no Epic of the project worked in any yet").WithNext(next + " --repo " + NoRepository + " --asked " + shellQuote(r.Asked))
 	}
 	for _, dir := range past {
 		next += " --repo " + shellQuote(dir)
 	}
-	return f.WithHint("the desk's Epics worked in: " + strings.Join(past, ", ")).WithNext(next + " --asked " + shellQuote(r.Asked))
+	return f.WithHint("the project's Epics worked in: " + strings.Join(past, ", ")).WithNext(next + " --asked " + shellQuote(r.Asked))
 }
 
 // pastRepositories are the repositories the Epics of the desk d worked in, open
@@ -476,7 +476,7 @@ func (e Env) pastRepositories(ctx context.Context, d core.Desk) ([]string, error
 func (e Env) followDesk(ctx context.Context, d core.Desk) {
 	recs, err := e.agents()
 	if err != nil {
-		fmt.Fprintf(Diagnostics, "the agents of the desk %s: %v\n", d.Name, err)
+		fmt.Fprintf(Diagnostics, "the agents of the project %s: %v\n", d.Name, err)
 		return
 	}
 	for _, r := range recs {
@@ -495,7 +495,7 @@ type DismissRequest struct {
 // DismissResult is what an end leaves.
 type DismissResult struct {
 	Hub  string   `json:"hub"`
-	Desk DeskSeat `json:"desk"`
+	Desk DeskSeat `json:"project"`
 	// Changed: the project had a Coordinator until now.
 	Changed bool `json:"changed"`
 	// Epics are the open Epics that stay the desk's.
@@ -568,7 +568,7 @@ func (e Env) recordEnd(ctx context.Context, op Operator, d core.Desk, r DismissR
 	}
 	a.Ended = &store.AppointmentWord{At: e.Now().UTC(), By: op.By(), Asked: r.Asked}
 	if err := e.Store.PutAppointment(a); err != nil {
-		return res, nil, fmt.Errorf("record the end of the appointment of the desk %s: %w", d.Name, err)
+		return res, nil, fmt.Errorf("record the end of the appointment of the project %s: %w", d.Name, err)
 	}
 	if words, err = e.keepWords(ctx, d.Hub); err != nil {
 		return res, words, err
