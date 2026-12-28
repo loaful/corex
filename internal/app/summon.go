@@ -43,6 +43,9 @@ type SummonRequest struct {
 	// words asking for a new agent (self-attested, logged); starting a new
 	// agent needs one of them. Neither is verified here.
 	Grant, Asked string
+	// NewsWithin arms one notice to the caller when the agent sends nothing
+	// about the message for that long after it was mailed; 0 arms none.
+	NewsWithin time.Duration
 	// Harness overrides the role's default harness for a start; for a role
 	// target it also passes over any agent of the role on another harness.
 	Harness string
@@ -123,6 +126,9 @@ func (e Env) Summon(ctx context.Context, loc Location, r SummonRequest) (SummonR
 		if target = core.Role(r.Target); target == "" {
 			return SummonResult{}, fmt.Errorf("%q is neither a handle (<kind>-<NN>) nor a role", r.Target)
 		}
+	}
+	if _, err := validateReminderSend(caller, []core.Handle{core.Handle(target)}, r.NewsWithin > 0); err != nil {
+		return SummonResult{}, err
 	}
 	// A dry run takes every real decision on this copy of the Env, whose
 	// trust preflight only reads, and stops before it reserves, mails, or
@@ -232,7 +238,7 @@ func (e Env) Summon(ctx context.Context, loc Location, r SummonRequest) (SummonR
 	if len(live) > 0 {
 		for _, rec := range live {
 			if !r.DryRun {
-				if err := e.mailAs(ctx, caller.Handle, rec.Handle, r.Kind, r.Subject, r.Body); err != nil {
+				if err := e.mailAs(ctx, caller.Handle, rec.Handle, r.Kind, r.Subject, r.Body, r.NewsWithin); err != nil {
 					return res, err
 				}
 			}
@@ -277,7 +283,7 @@ func (e Env) Summon(ctx context.Context, loc Location, r SummonRequest) (SummonR
 			return nil
 		}
 		if !r.DryRun {
-			if err := e.mailAs(ctx, caller.Handle, departed.Handle, r.Kind, r.Subject, r.Body); err != nil {
+			if err := e.mailAs(ctx, caller.Handle, departed.Handle, r.Kind, r.Subject, r.Body, r.NewsWithin); err != nil {
 				return err
 			}
 		}
@@ -1367,8 +1373,9 @@ func resumeCommand(kind core.Kind, session, prompt string) ([]string, bool) {
 	return nil, false
 }
 
-// Deliver mails body to h in the caller's name.
-func (e Env) Deliver(ctx context.Context, loc Location, h core.Handle, kind, subject, body string) error {
+// Deliver mails r's request to h, the agent its launch started, in the
+// caller's name.
+func (e Env) Deliver(ctx context.Context, loc Location, h core.Handle, r SummonRequest) error {
 	caller, ok, err := e.agentIn(loc)
 	if err != nil {
 		return err
@@ -1376,7 +1383,7 @@ func (e Env) Deliver(ctx context.Context, loc Location, h core.Handle, kind, sub
 	if !ok || !caller.Live() {
 		return errors.New("no AMQ identity for this pane")
 	}
-	return e.mailAs(ctx, caller.Handle, h, kind, subject, body)
+	return e.mailAs(ctx, caller.Handle, h, r.Kind, r.Subject, r.Body, r.NewsWithin)
 }
 
 // summonLog appends one JSON line per summon to logs/summon.log. It is an

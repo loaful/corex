@@ -39,7 +39,7 @@ func unreadWorld(tb testing.TB, n int) (Env, agent) {
 		}
 	}
 	for i := 0; i < n; i++ {
-		if err := e.mailAs(ctx, "codex-01", "claude-02", "todo", fmt.Sprint("task ", i), "a body of an ordinary length, a line or two of work to do"); err != nil {
+		if err := e.mailAs(ctx, "codex-01", "claude-02", "todo", fmt.Sprint("task ", i), "a body of an ordinary length, a line or two of work to do", 0); err != nil {
 			tb.Fatal(err)
 		}
 	}

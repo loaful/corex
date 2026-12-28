@@ -276,7 +276,7 @@ func agentSummon(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	}
 	ctx, cancel := within(c, 30*time.Second)
 	req := app.SummonRequest{Target: target, Kind: in.Str("kind"), Subject: in.Str("subject"), Body: body, Grant: in.Str("grant"), Asked: asked,
-		Harness: in.Str("harness"), Cwd: in.Str("cwd"), Split: in.Bool("split"), Council: in.Bool("council"), DryRun: in.DryRun()}
+		Harness: in.Str("harness"), Cwd: in.Str("cwd"), Split: in.Bool("split"), Council: in.Bool("council"), NewsWithin: in.Duration("news-within", 0), DryRun: in.DryRun()}
 	res, err := env.Summon(ctx, loc, req)
 	cancel()
 	if err != nil {
@@ -311,7 +311,7 @@ func agentSummon(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		// session and directory to the result.
 		if !res.Mailed {
 			ctx, cancel := within(c, 20*time.Second)
-			err = env.Deliver(ctx, loc, st.Handle, req.Kind, req.Subject, req.Body)
+			err = env.Deliver(ctx, loc, st.Handle, req)
 			cancel()
 			if err != nil {
 				return cli.Result{Data: d}, err

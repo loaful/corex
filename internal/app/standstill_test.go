@@ -48,7 +48,7 @@ func newStillWorld(t *testing.T) *stillWorld {
 	w.term.sessions = map[string]string{"window:p": "session:p"}
 	w.Env.Notify = func(Location, string, string) error { return nil }
 	w.Env.Children = func(int) ([]child, error) { return nil, nil }
-	if err := e.mailAs(context.Background(), "codex-01", "codex-02", "todo", "Review S1", "the range"); err != nil {
+	if err := e.mailAs(context.Background(), "codex-01", "codex-02", "todo", "Review S1", "the range", 0); err != nil {
 		t.Fatal(err)
 	}
 	ids, err := amq.IDs(w.Paths.Root(), "codex-02", amq.BoxUnread)

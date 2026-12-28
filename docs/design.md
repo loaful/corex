@@ -1062,9 +1062,12 @@ kept in the Hub's inbox once and rung once.
 ### Summon on send
 
 `corex agent summon <handle|role> --subject S --body B [--kind K]
-[--grant FILE | --asked "WORDS"] [--harness H | --council] [--cwd DIR] [--split] [--dry-run]` (`app.Env.Summon`,
+[--grant FILE | --asked "WORDS"] [--harness H | --council] [--cwd DIR] [--split]
+[--news-within DUR] [--dry-run]` (`app.Env.Summon`,
 guards in `core.GuardSummon`) lets an agent address a peer that may not be
-running. The target is resolved in the caller's Rex session:
+running. `--news-within` is `mail send`'s, on the request the summon mails, one
+for each seat of a council; a caller with no amq wake daemon to bring the
+notice (Pi) is refused it before anything is mailed or launched. The target is resolved in the caller's Rex session:
 
 1. A live agent of that handle or role gets the mail (`deliver`). Several live
    agents of a role refuse: the caller names one by handle.

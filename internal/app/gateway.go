@@ -863,9 +863,13 @@ func (e Env) sendAs(ctx context.Context, from, to core.Handle, system bool, args
 
 // mailAs is an agent's own message sent through the adapter (summon): the
 // gateway applies.
-func (e Env) mailAs(ctx context.Context, from, to core.Handle, kind, subject, body string) error {
+func (e Env) mailAs(ctx context.Context, from, to core.Handle, kind, subject, body string, newsWithin time.Duration) error {
+	args := []string{"--kind", kind, "--priority", "normal", "--subject", subject, "--body", body}
+	if newsWithin > 0 {
+		args = append(args, "--news-within", newsWithin.String())
+	}
 	_, _, err := e.post(ctx, Outgoing{Op: core.Operation{Kind: core.OpSend}, From: from, To: []core.Handle{to}, Check: true,
-		Args: []string{"--kind", kind, "--priority", "normal", "--subject", subject, "--body", body}})
+		HasNewsWithin: newsWithin > 0, Args: args})
 	return err
 }
 

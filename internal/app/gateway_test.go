@@ -182,7 +182,7 @@ func TestQuarantineFencesMailAddressedBeforeAMove(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := e.mailAs(ctx, "codex-01", "claude-02", "todo", "before", "sent while claude-02 was here"); err != nil {
+	if err := e.mailAs(ctx, "codex-01", "claude-02", "todo", "before", "sent while claude-02 was here", 0); err != nil {
 		t.Fatal(err)
 	}
 	for _, session := range []string{"session:b", "session:a"} {

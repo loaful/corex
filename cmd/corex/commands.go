@@ -164,6 +164,7 @@ func commands() []*cli.Command {
 				b("council", "a read-only role (reviewer, architect): one seat per harness of its routing, each asked for SCORE: <n>/10; when any seat cannot be mailed or launched, none is"),
 				f("cwd", cli.KindDir, "the directory of a started agent, such as its Slice worktree"),
 				b("split", "open a launched agent in a pane beside you, when the human asked"),
+				{Name: "news-within", Value: cli.Value{Kind: cli.KindDuration, MaxDuration: "720h"}, Help: "one notice if the agent sends you nothing about this message within this duration (e.g. 20m), as in mail send; with --council, one per seat"},
 				dflt(f("timeout", cli.KindDuration, "how long to wait for a launched agent's adoption"), "45s"),
 			},
 			Tier: cli.TierLaunch, Mutating: true, DryRun: true, Input: true, Audience: cli.AudienceAgent,
