@@ -165,7 +165,7 @@ func (e Env) carryRing(ctx context.Context, x store.HubInboxEntry, r store.HubRi
 	}
 	waiting := ringOutcome{Status: ringWaiting}
 	if x.Epic == "" && messageOwner(x).none() {
-		if shown, err := e.showEntry(ctx, x, &r, noticeEvent); err != nil || !shown {
+		if shown, err := e.showEntry(ctx, x, &r, noticeEvent, e.answererPane(x)); err != nil || !shown {
 			return waiting, err
 		}
 		return ringOutcome{Status: ringShown, Shown: true}, nil
@@ -212,7 +212,7 @@ func (e Env) carryRing(ctx context.Context, x store.HubInboxEntry, r store.HubRi
 		// Its close says next whether anyone may still be rung.
 		return waiting, nil
 	case epicClosed:
-		if shown, err := e.showEntry(ctx, x, &r, noticeClosed); err != nil || !shown {
+		if shown, err := e.showEntry(ctx, x, &r, noticeClosed, Location{}); err != nil || !shown {
 			return waiting, err
 		}
 		r.Suppressed = store.RingEpicClosed
@@ -235,10 +235,14 @@ func (e Env) carryRing(ctx context.Context, x store.HubInboxEntry, r store.HubRi
 		if why := unresolved[i]; why != nil {
 			// A late copy may still reach a target that runs on, so no second
 			// agent is rung beside it, a new owner included.
-			if _, runs := e.pinnedLive(s.Target, x.HubKey); !runs && !atOwner {
+			target, runs := e.pinnedLive(s.Target, x.HubKey)
+			if !runs && !atOwner {
 				continue
 			}
-			shown, err := e.showEntry(ctx, x, &r, noticeUnresolved)
+			if !runs {
+				target = owner
+			}
+			shown, err := e.showEntry(ctx, x, &r, noticeUnresolved, target.pane())
 			return ringOutcome{Status: ringUnresolved, To: s.Target.Handle, Shown: shown},
 				errors.Join(fmt.Errorf("the ring of inbox entry %d to %s is unresolved: %w, so it is not sent again (the entry stays in the Hub's inbox)", x.Seq, s.Target.Handle, why), err)
 		}
@@ -258,7 +262,11 @@ func (e Env) carryRing(ctx context.Context, x store.HubInboxEntry, r store.HubRi
 	if live {
 		return e.sendRing(ctx, x, r, owner)
 	}
-	shown, err := e.showEntry(ctx, x, &r, noticeNoOwner)
+	var lead Location
+	if x.Epic != "" && r.ShownAt.IsZero() {
+		lead = e.leadPane(core.SessionKey{Server: x.HubKey.Server(), SessionID: x.Epic})
+	}
+	shown, err := e.showEntry(ctx, x, &r, noticeNoOwner, lead)
 	return ringOutcome{Status: ringWaiting, Shown: shown}, err
 }
 

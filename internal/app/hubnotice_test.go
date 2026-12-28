@@ -39,7 +39,7 @@ func TestADesktopNoticeNotShownStaysOwed(t *testing.T) {
 					closeLifecycle(t, e, key)
 				}
 				tries := 0
-				e.Notify = func(string, string) error { tries++; return refusal }
+				e.Notify = func(Location, string, string) error { tries++; return refusal }
 				_, err := e.ringFresh(ctx, x)
 				if (err != nil) != (refusal != errDesktopOff) {
 					t.Errorf("ring while the desktop is %s: %v", name, err)
@@ -53,8 +53,10 @@ func TestADesktopNoticeNotShownStaysOwed(t *testing.T) {
 					t.Fatalf("waiting %v %v", waits, err)
 				}
 				shown := 0
-				e.Notify = func(string, string) error {
+				var at Location
+				e.Notify = func(pane Location, _, _ string) error {
 					shown++
+					at = pane
 					if r, _, err := e.Store.HubRing(x.HubKey, x.Seq, x.DedupeKey); err != nil || !r.ShownAt.IsZero() {
 						t.Errorf("recorded as shown before it is: %+v %v", r, err)
 					}
@@ -63,6 +65,10 @@ func TestADesktopNoticeNotShownStaysOwed(t *testing.T) {
 				sweep(t, e, x.HubKey, 2)
 				if shown != 1 {
 					t.Fatalf("shown %d times once the desktop works, want 1", shown)
+				}
+				// A closed Epic has no pane to lead to.
+				if want := map[bool]string{false: "block:o", true: ""}[closed]; at.Block != want {
+					t.Errorf("the notice leads to %q, want %q", at.Block, want)
 				}
 			})
 		}
@@ -295,6 +301,7 @@ func TestAnOwnerThatMovedIsRungWhereItIsNow(t *testing.T) {
 func TestAnEarlierUnresolvedSendToTheOwnerIsShown(t *testing.T) {
 	e, key, hub, _ := ownerWorld(t, "claude-09")
 	shown := onDesktop(&e)
+	panes := noticePanes(&e)
 	openRingStore(t, e, hub)
 	x := ringRow(t, e, key, hub, "twice")
 	earlier := ringPin(recordNamed(t, e, "claude-09"))
@@ -308,6 +315,7 @@ func TestAnEarlierUnresolvedSendToTheOwnerIsShown(t *testing.T) {
 	if o, err := e.ringEntry(context.Background(), x, false); err == nil || o.Status != ringUnresolved || !o.Shown || len(*shown) != 1 {
 		t.Fatalf("ring: %+v %v, shown %q; want unresolved and shown", o, err, *shown)
 	}
+	wantPanes(t, panes, recordNamed(t, e, "claude-09").BlockID)
 	if n := hubRings(t, e, "claude-09") + hubRings(t, e, "claude-05"); n != 0 {
 		t.Fatalf("rang %d times", n)
 	}

@@ -196,6 +196,7 @@ func TestAStopHookThatCannotMarkTheErrorTellsTheDesktop(t *testing.T) {
 		t.Skip("root writes into a read-only directory")
 	}
 	e, term, _, _, _, desktop := healthWorld(t)
+	panes := noticePanes(&e)
 	rec := claude04(t, e)
 	if term.fgs == nil {
 		term.fgs = map[string]rex.Process{}
@@ -213,6 +214,7 @@ func TestAStopHookThatCannotMarkTheErrorTellsTheDesktop(t *testing.T) {
 	if len(*desktop) != 1 || !strings.Contains((*desktop)[0], "claude-04: turn_error") || !strings.Contains((*desktop)[0], "turn-error flag failed") {
 		t.Fatalf("desktop %q, want one notice that claude-04's turn-error flag failed", *desktop)
 	}
+	wantPanes(t, panes, "block:c")
 	if n := noticesWith(t, e, "orch-01", "turn_error"); n != 0 {
 		t.Fatalf("%d turn_error mails sent though the flag was not recorded", n)
 	}
