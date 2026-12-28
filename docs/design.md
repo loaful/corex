@@ -857,10 +857,13 @@ learns both with its identity, at adoption:
   `reproduced`, or `located` proof, else it is a `nit`. A follow-up reads
   `<last reviewed tip>..<new tip>` and the open ids only. It builds or tests
   only in a temporary detached worktree of its own, since council seats
-  share one checkout. The implementer checks each finding before changing
-  code and answers the ones that do not hold
-  `rejected[disproved|baseline|scope|cost]`; its next hand-off is the last
-  round.
+  share one checkout. A true finding changes the code only when someone will
+  hit it in real use, or when it loses data, opens a security hole, or breaks
+  the main path; the implementer answers the rest
+  `rejected[disproved|baseline|scope|cost]`, a `cost` naming who would hit
+  it. The reviewer accepts such a `cost`, but keeps those three `still open`
+  on executed evidence, however rare. Two rounds are usually enough; nothing
+  enforces a cap.
 - Review in an Epic is skill `run-goal`'s (rounds, follow-up, and the lead's
   rulings); the adapter supplies the reviewer. When the user says "council" (a score after it is the bar),
   `agent summon reviewer --council`, no editing the checkout while a seat
