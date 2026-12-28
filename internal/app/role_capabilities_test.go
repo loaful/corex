@@ -87,7 +87,7 @@ func observeRole(t *testing.T, role string) roleOutcome {
 	e := realAmqEnv(t, term)
 	e.Now = func() time.Time { return now }
 	e.TranscriptHome = t.TempDir()
-	e.Notify = func(string, string) error { return nil }
+	e.Notify = func(Location, string, string) error { return nil }
 	subject := seed{Handle: "pi-01", Kind: core.Pi, Server: fakeServer, BlockID: "block:r", SessionID: session, WindowID: "window:1", AgentPID: os.Getpid(), Role: role, AdoptedAt: now}
 	mate := seed{Handle: "pi-02", Kind: core.Pi, Server: fakeServer, BlockID: "block:m", SessionID: session, WindowID: "window:1", AgentPID: os.Getpid(), Role: "implementer", AdoptedAt: now}
 	add(t, e, subject)
