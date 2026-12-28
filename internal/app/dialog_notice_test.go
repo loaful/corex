@@ -592,9 +592,16 @@ func TestMailHeldUpByADialogIsToldWhateverTheDialog(t *testing.T) {
 // before the dialog has stood. The user still hears of the dialog once,
 // whichever way sees it first.
 func TestADialogThatHoldsUpMailIsToldOnce(t *testing.T) {
-	for name, screen := range map[string]string{
-		"one that counts down": claudeAutoBlockDialog,
-		"one that stays":       "\nDo you want to proceed?\n❯ 1. Yes\n  2. No\nEsc to cancel\n",
+	const stays = "\nDo you want to proceed?\n❯ 1. Yes\n  2. No\nEsc to cancel\n"
+	for name, c := range map[string]struct {
+		screen string
+		held   []string // what held the mail up, 40 s and 10 s ago
+	}{
+		"one that counts down":                    {claudeAutoBlockDialog, []string{core.CodeAgentBlocked, core.CodeAgentBlocked}},
+		"one that stays":                          {stays, []string{core.CodeAgentBlocked, core.CodeAgentBlocked}},
+		"one that counts down after a hidden box": {claudeAutoBlockDialog, []string{core.CodeBoxNotFound, core.CodeAgentBlocked}},
+		"one that stays after a hidden box":       {stays, []string{core.CodeBoxNotFound, core.CodeAgentBlocked}},
+		"one that came since the last try":        {stays, []string{core.CodeBoxNotFound, core.CodeBoxNotFound}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e, term, orch, s, now := stuckWorld(t, "", "blocked", false)
@@ -604,9 +611,9 @@ func TestADialogThatHoldsUpMailIsToldOnce(t *testing.T) {
 			p.Kind, p.Role = core.Claude, core.ConsultantRole
 			plant(t, e, p)
 			term.states = map[string]rex.Status{block: asksFor("approve Bash: pwd", *now)}
-			term.screens = map[string]string{block: screen}
-			for _, at := range []time.Time{now.Add(-40 * time.Second), now.Add(-10 * time.Second)} {
-				must(t, e.Store.RecordInject("codex", core.Outcome{Progress: core.Deferred, Code: core.CodeAgentBlocked}, at))
+			term.screens = map[string]string{block: c.screen}
+			for i, at := range []time.Time{now.Add(-40 * time.Second), now.Add(-10 * time.Second)} {
+				must(t, e.Store.RecordInject("codex", core.Outcome{Progress: core.Deferred, Code: c.held[i]}, at))
 			}
 			for range 3 {
 				e.watchdog(context.Background(), orch, s)
