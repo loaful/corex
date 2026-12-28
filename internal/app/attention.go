@@ -85,6 +85,7 @@ type leadCommand struct{ name, does string }
 var (
 	attentionCommand = leadCommand{"corex epic attention", "flag attention"}
 	askCommand       = leadCommand{"corex epic ask", "ask the user"}
+	answerCommand    = leadCommand{"corex mail reply", "answer a message from the Hub"}
 )
 
 // verifiedRunner is a live adopted agent verified by session env and local

@@ -27,8 +27,8 @@ import (
 // commands and its arrival gate). Any process of the same UNIX user can still
 // write the mailbox files directly: the gateway is not a sandbox.
 
-// PersonalRole is the role the gateway treats specially. Every other role
-// but a consultant's (none, implementer, reviewer, ...) is an ordinary
+// PersonalRole is the role whose class (IsPersonal) the gateway treats
+// specially. Every role of another class but a consultant's (none, implementer, reviewer, ...) is an ordinary
 // member of its Epic.
 const PersonalRole = "personal"
 
@@ -180,7 +180,7 @@ func CanExchange(sender, recipient Endpoint, op Operation, links []Link) Decisio
 	if a := op.Addressed; a != nil && (a.Server != recipient.Server || a.SessionID != recipient.SessionID || a.Generation != recipient.Generation) {
 		return deny(ReasonFenced)
 	}
-	if op.Unverified && (recipient.Role == PersonalRole || recipient.Role == ConsultantRole) {
+	if op.Unverified && (IsPersonal(recipient.Role) || recipient.Role == ConsultantRole) {
 		return deny(ReasonUnverified)
 	}
 	// Before every generic allow (self, outside, same session): a
@@ -189,7 +189,7 @@ func CanExchange(sender, recipient Endpoint, op Operation, links []Link) Decisio
 	if sender.Role == ConsultantRole || recipient.Role == ConsultantRole {
 		return consultant(sender, recipient, op)
 	}
-	if op.Kind == OpNotify && op.System && sender.Handle == recipient.Handle && recipient.Role == PersonalRole {
+	if op.Kind == OpNotify && op.System && sender.Handle == recipient.Handle && IsPersonal(recipient.Role) {
 		if !recipient.Placed() {
 			return deny(ReasonUnplaced)
 		}
@@ -210,10 +210,10 @@ func CanExchange(sender, recipient Endpoint, op Operation, links []Link) Decisio
 	if sender.Handle == recipient.Handle {
 		return allow(ReasonSelf)
 	}
-	if sender.Role == PersonalRole && recipient.Role == PersonalRole {
+	if IsPersonal(sender.Role) && IsPersonal(recipient.Role) {
 		return personalPeers(sender, recipient, op)
 	}
-	if sender.Role == PersonalRole || recipient.Role == PersonalRole {
+	if IsPersonal(sender.Role) || IsPersonal(recipient.Role) {
 		return deny(ReasonPersonalOnly)
 	}
 	if !recipient.Placed() {
@@ -259,7 +259,7 @@ func consultant(sender, recipient Endpoint, op Operation) Decision {
 	if recipient.Role == ConsultantRole {
 		c, other = recipient, sender
 	}
-	if sender.Role == ConsultantRole && recipient.Role == ConsultantRole || other.Role != PersonalRole {
+	if sender.Role == ConsultantRole && recipient.Role == ConsultantRole || !IsPersonal(other.Role) {
 		return deny(ReasonConsultIsolated)
 	}
 	if (op.Kind != OpSend && op.Kind != OpReply) || op.System || op.Unverified {

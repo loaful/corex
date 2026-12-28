@@ -1,0 +1,26 @@
+{
+  "records": [
+    {
+      "state": "done",
+      "app": "claude-code",
+      "effective_app": "claude-code",
+      "updated_at": "2026-12-28T03:13:18.592022-08:00",
+      "owner": {
+        "pid": 48501,
+        "name": "claude"
+      }
+    },
+    {
+      "id": "b9pee0jzw",
+      "state": "working",
+      "app": "claude-code",
+      "effective_app": "claude-code",
+      "title": "Run sleep 200 in the background",
+      "updated_at": "2026-12-28T01:26:23.922779-08:00",
+      "owner": {
+        "pid": 48501,
+        "name": "claude"
+      }
+    }
+  ]
+}

@@ -54,11 +54,17 @@ var knownFlockSites = map[string]string{
 	repoModulePath + "/internal/store.indexHubInbox": "hub_inbox",
 	// The first reads of a Hub inbox whose store id is not settled take
 	// inbox.lock to settle it: hub.json and the log's first line alone.
-	"(" + repoModulePath + "/internal/store.Store).hubInboxStore":  "hub_inbox",
-	"(" + repoModulePath + "/internal/store.Store).LockConsult":    "consult",
-	"(" + repoModulePath + "/internal/store.Store).LockConsultOp":  "consult_op",
-	"(" + repoModulePath + "/internal/store.Paths).lockStateStamp": "state_stamp",
-	"(" + repoModulePath + "/internal/app.Env).sweepIfDue":         "roster_sweep",
+	"(" + repoModulePath + "/internal/store.Store).hubInboxStore": "hub_inbox",
+	// One keeper of a Hub's desks at a time, and one that waits for it, which
+	// lets go of its place before it takes any other lock. The record of an
+	// opening is a leaf, held for one read, change, and write.
+	"(" + repoModulePath + "/internal/store.Store).LockDeskKeeper":     "desk_keeper",
+	"(" + repoModulePath + "/internal/store.Store).LockNextDeskKeeper": "desk_keeper_next",
+	"(" + repoModulePath + "/internal/store.Store).UpdateDeskOpening":  "desk_opening",
+	"(" + repoModulePath + "/internal/store.Store).LockConsult":        "consult",
+	"(" + repoModulePath + "/internal/store.Store).LockConsultOp":      "consult_op",
+	"(" + repoModulePath + "/internal/store.Paths).lockStateStamp":     "state_stamp",
+	"(" + repoModulePath + "/internal/app.Env).sweepIfDue":             "roster_sweep",
 	// One delivery of an ACP session's messages at a time, across the
 	// processes that serve it: held over the Epic's open, a send, and a stop.
 	"(" + repoModulePath + "/internal/store.Store).LockACPDelivery":  "acp_delivery",

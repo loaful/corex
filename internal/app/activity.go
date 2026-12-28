@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -57,6 +58,33 @@ type jobStateError struct{ err error }
 
 func (e jobStateError) Error() string { return e.err.Error() }
 func (e jobStateError) Unwrap() error { return e.err }
+
+// leftRunning is what an agent at its prompt left running, "" for nothing: the
+// commands its status names, quoted, or else its status's own words. Claude
+// Code lists each command for as long as it runs. The words of the pane's own
+// record come and go: they count what the last turn started, so after a later
+// turn that started nothing they say only that it is done.
+func (s activitySnapshot) leftRunning() string {
+	switch {
+	case len(s.External.Running) > 0:
+		return quotedNames(s.External.Running)
+	case s.Verdict.BackgroundWork:
+		return strconv.Quote(oneLine(s.External.Msg, 120))
+	}
+	return ""
+}
+
+// runsOn is leftRunning as a refusal to end the agent says it: in its status's
+// own words, when it has any.
+func (s activitySnapshot) runsOn() string {
+	if s.Verdict.BackgroundWork {
+		return s.External.Msg
+	}
+	if runs := s.leftRunning(); runs != "" {
+		return "still running: " + runs
+	}
+	return ""
+}
 
 // assessActivity is the sole production boundary that reads Rex.ProgramStatus
 // and Claude background-job supervisor status, has detect judge them with the

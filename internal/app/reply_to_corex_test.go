@@ -13,6 +13,7 @@ import (
 	"github.com/loaful/corex/internal/amq"
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/store"
 )
 
 // Mail corex delivers in its reader's own name names nobody who could read an
@@ -20,12 +21,8 @@ import (
 // by a dry run too, with the command that does reach whom it is about, and
 // nothing is sent.
 func TestAReplyToMailInTheReadersOwnNameIsRefused(t *testing.T) {
-	e, hub := relayWorld(t)
+	e, _ := relayWorld(t)
 	ctx := context.Background()
-	relay, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, Session: "session:e", Body: "which branch is it on?"})
-	if err != nil {
-		t.Fatal(err)
-	}
 	if _, _, err := e.RecordHandBackWith(ctx, Location{Block: "block:agy-05"}, HandBackRequest{Body: "PR #3 is green"}); err != nil {
 		t.Fatal(err)
 	}
@@ -39,8 +36,7 @@ func TestAReplyToMailInTheReadersOwnNameIsRefused(t *testing.T) {
 		id     string
 		next   string
 	}{
-		{"the Operator's message to the lead", "agy-05", relay.MsgID, "corex epic ask"},
-		{"the Hub's ring to a personal agent", "claude-02", rings[0], "corex hub reply 2 "},
+		{"the Hub's ring to a personal agent", "claude-02", rings[0], "corex hub reply 1 "},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			before, _ := amq.IDs(e.Paths.Root(), string(c.reader), amq.BoxUnread)
@@ -66,13 +62,159 @@ func TestAReplyToMailInTheReadersOwnNameIsRefused(t *testing.T) {
 			if !errors.Is(err, ErrRefused) {
 				t.Errorf("reply without provenance: %v", err)
 			}
-			if c.reader == "agy-05" {
-				check("reply without provenance", err)
-			}
 			if after, _ := amq.IDs(e.Paths.Root(), string(c.reader), amq.BoxUnread); len(after) != len(before) {
 				t.Errorf("a refused reply reached the replier: %v, before %v", after, before)
 			}
 		})
+	}
+}
+
+// The lead's reply to a message from the Hub is kept in the Hub's inbox as the
+// answer to that message, and rings the Hub's personal agent; nothing comes
+// back to the lead. A dry run says so and keeps nothing, and the same reply
+// again is the same answer.
+func TestALeadsReplyToTheHubIsKeptInItsInbox(t *testing.T) {
+	e, hub := relayWorld(t)
+	ctx := context.Background()
+	relay, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, Session: "session:e", Body: "which branch is it on?"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mail := func(h string) int {
+		t.Helper()
+		ids, err := amq.IDs(e.Paths.Root(), h, amq.BoxUnread)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(ids)
+	}
+	rows := func() []store.HubInboxEntry {
+		t.Helper()
+		all, err := e.Store.HubInbox(hub)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return all
+	}
+	before := mail("agy-05")
+	lead := Location{Block: "block:agy-05"}
+	p, err := e.PreviewPostWithOptions(lead, PostPreviewOptions{ReplyTo: relay.MsgID, Body: "on main"})
+	if err != nil || p.HubAnswer == nil || p.HubAnswer.InReplyTo != relay.Seq || p.HubAnswer.InboxSeq != 0 || len(p.Recipients) != 0 || len(rows()) != 1 {
+		t.Fatalf("dry run: %+v %v, %d rows", p, err, len(rows()))
+	}
+
+	reply := func() HubAnswer {
+		t.Helper()
+		out, code, err := run(t, e, ctx, "agy-05", "reply", "--id", relay.MsgID, "--body", "on main", "--notify", "wake", "--json")
+		var a HubAnswer
+		if err != nil || code != 0 || json.Unmarshal([]byte(out), &a) != nil {
+			t.Fatalf("reply: %d %v %s", code, err, out)
+		}
+		return a
+	}
+	a := reply()
+	if a.InboxSeq != relay.Seq+1 || a.InReplyTo != relay.Seq || !a.Added || a.Replayed || a.SessionID != "session:e" {
+		t.Fatalf("the answer: %+v", a)
+	}
+	// One whose provenance is gone is known by its shape.
+	if err := os.Remove(filepath.Join(e.Paths.Extensions(), "provenance", relay.MsgID+".json")); err != nil {
+		t.Fatal(err)
+	}
+	if again := reply(); again.InboxSeq != a.InboxSeq || again.Added || !again.Replayed {
+		t.Errorf("the same answer again: %+v", again)
+	}
+	all := rows()
+	if len(all) != 2 {
+		t.Fatalf("%d rows, want the message and its answer: %+v", len(all), all)
+	}
+	if x := all[1]; x.Kind != store.InboxAttention || x.Subject != "lead_answer" || x.Body != "on main" || x.InReplyTo != relay.Seq || x.By != "agy-05" || x.Epic != "session:e" {
+		t.Errorf("the row: %+v", x)
+	}
+	if n := mail("agy-05"); n != before {
+		t.Errorf("the lead has %d unread, before %d", n, before)
+	}
+	rings, err := amq.IDs(e.Paths.Root(), "claude-02", amq.BoxUnread)
+	if err != nil || len(rings) != 1 {
+		t.Fatalf("the personal agent was rung %d times (%v), want once", len(rings), err)
+	}
+	if body := mailBody(t, e, "claude-02", rings[0]); !strings.Contains(body, "in_reply_to: 1\n") || !strings.Contains(body, "> on main") {
+		t.Errorf("the ring does not quote the answer:\n%s", body)
+	}
+}
+
+// Only what the Hub's inbox can keep, from the Epic's lead, is an answer.
+func TestALeadsReplyToTheHubIsRefused(t *testing.T) {
+	ctx := context.Background()
+	for name, c := range map[string]struct {
+		args   []string
+		change func(*testing.T, Env)
+		says   string
+	}{
+		"with a reminder": {args: []string{"--body", "b", "--news-within", "5m"}, says: "the Hub's inbox keeps this answer"},
+		"with no text":    {args: []string{"--body", " "}, says: "an answer needs its text"},
+		"by one that leads no more": {args: []string{"--body", "b"}, says: core.ReasonRelayNotLinked, change: func(t *testing.T, e Env) {
+			p, _, err := e.Store.SessionPolicy("session:e")
+			if err != nil {
+				t.Fatal(err)
+			}
+			p.LeadHandle = "agy-06"
+			must(t, e.Store.PutSessionPolicy(p))
+		}},
+		"of a closed Epic": {args: []string{"--body", "b"}, says: "closed", change: func(t *testing.T, e Env) {
+			l, _, err := e.Store.EpicLifecycle("session:e")
+			if err != nil {
+				t.Fatal(err)
+			}
+			l.State = store.EpicClosed
+			must(t, e.Store.PutEpicLifecycle(l))
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, hub := relayWorld(t)
+			relay, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, Session: "session:e", Body: "which branch is it on?"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.change != nil {
+				c.change(t, e)
+			}
+			opt := PostPreviewOptions{ReplyTo: relay.MsgID, Body: c.args[1], HasReminder: len(c.args) > 2}
+			_, dry := e.PreviewPostWithOptions(Location{Block: "block:agy-05"}, opt)
+			_, code, err := run(t, e, ctx, "agy-05", "reply", append([]string{"--id", relay.MsgID}, c.args...)...)
+			for how, err := range map[string]error{"reply": err, "reply --dry-run": dry} {
+				if err == nil || !strings.Contains(err.Error(), c.says) {
+					t.Errorf("%s: %v, want %q", how, err, c.says)
+				}
+			}
+			if all, _ := e.Store.HubInbox(hub); code == 0 || len(all) != 1 {
+				t.Errorf("exit %d with %d rows", code, len(all))
+			}
+		})
+	}
+}
+
+// The notice that an amendment was approved is corex's own and asks nothing: a
+// reply to it is refused as before, and leaves no row.
+func TestALeadsReplyToAGrantNoticeIsRefused(t *testing.T) {
+	e, hub, _ := amendWorld(t)
+	p := proposeOK(t, e, userEnv, AmendRequest{Asked: "merge it", Releases: []string{"merging to main=PR 3"}, OpID: "op-1"})
+	res, err := approve(e, userEnv, p, "yes")
+	if err != nil || res.Notice == nil || !res.Notice.Sent {
+		t.Fatalf("approve: %+v %v", res, err)
+	}
+	before, err := e.Store.HubInbox(hub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, dry := e.PreviewPostWithOptions(Location{Block: "block:agy-05"}, PostPreviewOptions{ReplyTo: res.Notice.MsgID, Body: "seen"})
+	_, code, err := run(t, e, context.Background(), "agy-05", "reply", "--id", res.Notice.MsgID, "--body", "seen")
+	for how, err := range map[string]error{"reply": err, "reply --dry-run": dry} {
+		if reasonOf(err) != reasonMailFromCorex {
+			t.Errorf("%s: %v", how, err)
+		}
+	}
+	if after, _ := e.Store.HubInbox(hub); code == 0 || len(after) != len(before) {
+		t.Errorf("exit %d, %d rows, before %d", code, len(after), len(before))
 	}
 }
 
