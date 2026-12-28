@@ -36,7 +36,7 @@ func (e Env) blocked(ctx context.Context, orch agent, s Session, term Terminal, 
 	}
 	desktop, err := e.tellBlocked(ctx, orch, s, rec, what, permission, snap.VT)
 	for _, text := range desktop {
-		e.desktop(ctx, "corex", text)
+		e.desktop(ctx, rec.pane(), "corex", text)
 	}
 	return err
 }

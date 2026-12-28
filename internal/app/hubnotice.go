@@ -18,6 +18,11 @@ import (
 // (TakeEpic). The report itself stays in the inbox. A message says who sent it
 // and names the desk it is for. An event of no Epic (hub notify's) is shown by
 // its ref and the hint its program gave.
+//
+// A click on the notice leads to the pane where the user can go on with it: the
+// Epic's lead (leadPane), the agent that may not have been told, or the one that
+// answered the user (answererPane). A closed Epic, a program's event, and a
+// message to one who is not there have none.
 
 // noticeWhy is why an entry is shown on the desktop.
 type noticeWhy int
@@ -29,17 +34,17 @@ const (
 	noticeEvent
 )
 
-// showEntry shows x on the user's desktop unless r, its ring, says it was,
-// and records in r that it is. shown is false while the notice is owed: the
-// desktop refused it (the error), or COREX_NO_DESKTOP turned it off (no
-// error). The caller holds LockNotify, so no other process shows x
-// meanwhile; one that dies between the two steps shows it again.
-func (e Env) showEntry(ctx context.Context, x store.HubInboxEntry, r *store.HubRing, why noticeWhy) (shown bool, err error) {
+// showEntry shows x on the user's desktop, its click leading to pane, unless r,
+// its ring, says it was, and records in r that it is. shown is false while the
+// notice is owed: the desktop refused it (the error), or COREX_NO_DESKTOP
+// turned it off (no error). The caller holds LockNotify, so no other process
+// shows x meanwhile; one that dies between the two steps shows it again.
+func (e Env) showEntry(ctx context.Context, x store.HubInboxEntry, r *store.HubRing, why noticeWhy, pane Location) (shown bool, err error) {
 	if !r.ShownAt.IsZero() {
 		return true, nil
 	}
 	title, text := e.entryNotice(x, why)
-	if err := e.notify(ctx, title, text); err != nil {
+	if err := e.notify(ctx, pane, title, text); err != nil {
 		if errors.Is(err, errDesktopOff) {
 			return false, nil
 		}
@@ -47,6 +52,46 @@ func (e Env) showEntry(ctx context.Context, x store.HubInboxEntry, r *store.HubR
 	}
 	r.ShownAt = e.Now().UTC()
 	return true, e.Store.PutHubRing(*r)
+}
+
+// leadPane is the pane of the lead of the Epic epic or, when none runs, of the
+// one that ran last; the zero Location when none is known.
+func (e Env) leadPane(epic core.SessionKey) Location {
+	rule, err := e.leadRuleOf(epic)
+	if err != nil {
+		return Location{}
+	}
+	recs, err := e.agents()
+	if err != nil {
+		return Location{}
+	}
+	var last agent
+	for _, r := range recs {
+		if r.SessionID != epic.SessionID || epic.Server != "" && r.Server != epic.Server || !rule.holds(r) {
+			continue
+		}
+		if r.Live() {
+			return r.pane()
+		}
+		if at := r.departedAt(); at != nil && (last.departedAt() == nil || at.After(*last.departedAt())) {
+			last = r
+		}
+	}
+	return last.pane()
+}
+
+// answererPane is the pane of the agent that wrote x, an answer to the user,
+// while it runs; the zero Location for another entry, or when its handle is
+// another agent's now.
+func (e Env) answererPane(x store.HubInboxEntry) Location {
+	if x.Kind != store.InboxMessage || x.By == "" {
+		return Location{}
+	}
+	a, ok, err := e.agentOf(x.By)
+	if err != nil || !ok || !a.Live() || a.FirstAdoptedAt.After(x.At) {
+		return Location{}
+	}
+	return a.pane()
 }
 
 // entryNotice is x's desktop notice.
@@ -126,8 +171,8 @@ func (e Env) deskNoticeText(d core.Desk, epic, what, where string, why noticeWhy
 
 // noticeOpened tells the user's desktop, once, that an agent or the user
 // opened the Epic name for the desk d, or for none: nobody confirmed it, so
-// this is where the user sees it.
-func (e Env) noticeOpened(ctx context.Context, name string, by core.Handle, d core.Desk) {
+// this is where the user sees it. A click on it leads to its lead.
+func (e Env) noticeOpened(ctx context.Context, lead Location, name string, by core.Handle, d core.Desk) {
 	text := "The Epic was opened"
 	if by != "" {
 		text += " by " + string(by)
@@ -135,7 +180,7 @@ func (e Env) noticeOpened(ctx context.Context, name string, by core.Handle, d co
 	if !d.IsZero() {
 		text += " for the desk " + d.Name
 	}
-	e.desktop(ctx, "corex: "+oneLine(name, notifySummaryMax), text+".")
+	e.desktop(ctx, lead, "corex: "+oneLine(name, notifySummaryMax), text+".")
 }
 
 // entryWhat names x's event in a few words.

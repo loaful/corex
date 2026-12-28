@@ -84,6 +84,8 @@ type fakeTerm struct {
 	writesTo        []string                              // "block<-data", every Write in order
 	pressed         func(block, key string)               // runs after each key of a SendKeys, with no lock held
 	wrote           func(block, data string)              // runs after a Write: a command typed into a shell starting an agent
+	notices         []string                              // "block: title | text", every Notify that showed one
+	noticeErr       error                                 // Notify shows nothing
 }
 
 func (f *fakeTerm) Whoami(context.Context) (rex.Server, error) {
@@ -865,6 +867,16 @@ func (f *fakeTerm) CloseBlock(ctx context.Context, block string) error {
 	}
 	delete(f.windows, block)
 	f.closed = append(f.closed, block)
+	return nil
+}
+
+func (f *fakeTerm) Notify(_ context.Context, block, title, text string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.noticeErr != nil {
+		return f.noticeErr
+	}
+	f.notices = append(f.notices, block+": "+title+" | "+text)
 	return nil
 }
 

@@ -29,7 +29,7 @@ func deskWorld(t *testing.T) (Env, *fakeTerm, string) {
 		}
 	}
 	term.tabs = map[string]string{"window:1": "Window 0000000a", "window:2": "Window 0000000b", "window:3": "Window 0000000c"}
-	e.Notify = func(title, text string) error {
+	e.Notify = func(_ Location, title, text string) error {
 		t.Errorf("a desktop notice nobody expected: %q %q", title, text)
 		return nil
 	}

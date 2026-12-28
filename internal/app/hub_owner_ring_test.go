@@ -137,7 +137,7 @@ func TestHubDoorbellsRingTheEpicsOwnPersonalAgent(t *testing.T) {
 // onDesktop records what e shows on the user's desktop.
 func onDesktop(e *Env) *[]string {
 	var shown []string
-	e.Notify = func(title, text string) error {
+	e.Notify = func(_ Location, title, text string) error {
 		shown = append(shown, title+"\n"+text)
 		return nil
 	}
@@ -166,6 +166,7 @@ func TestAReportWithNoLiveOwnerIsShownOnTheDesktop(t *testing.T) {
 	t.Run("owner departed", func(t *testing.T) {
 		e, key, hub, diag := ownerWorld(t, "claude-09")
 		shown := onDesktop(&e)
+		panes := noticePanes(&e)
 		lc, _, _ := e.Store.EpicLifecycle(key.SessionID)
 		lc.Name = "auth refresh"
 		if err := e.Store.PutEpicLifecycle(lc); err != nil {
@@ -190,7 +191,22 @@ func TestAReportWithNoLiveOwnerIsShownOnTheDesktop(t *testing.T) {
 			}
 		}
 		wantShown(t, shown, 1)
+		wantPanes(t, panes, "block:o")
 		wantRings(t, e, diag, 0, 0)
+	})
+	// Its lead left too: the notice leads to where it was.
+	t.Run("owner and lead departed", func(t *testing.T) {
+		e, key, hub, _ := ownerWorld(t, "")
+		onDesktop(&e)
+		panes := noticePanes(&e)
+		lead := e.leadPane(key)
+		if a, ok, err := e.agentAt(lead.Block); err != nil || !ok {
+			t.Fatalf("the lead: %v %v", ok, err)
+		} else {
+			leave(t, e, a.Handle)
+		}
+		e.ringHub(ctx, ringRow(t, e, key, hub, "left"))
+		wantPanes(t, panes, lead.Block)
 	})
 	t.Run("owner unreachable", func(t *testing.T) {
 		e, _, _, diag := ownerWorld(t, "claude-09")

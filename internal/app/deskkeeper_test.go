@@ -35,7 +35,7 @@ func newKeptDesks(t *testing.T) *keptDesks {
 	t.Helper()
 	w := &keptDesks{deskEpics: newDeskEpics(t)}
 	w.e.timings.openingFor, w.e.timings.keeperEnds = 10*time.Second, true
-	w.e.Notify = func(title, text string) error {
+	w.e.Notify = func(_ Location, title, text string) error {
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		w.notices = append(w.notices, title+"\n"+text)
