@@ -470,6 +470,17 @@ func (s Store) AcquireLease(l Lease, at time.Time) (Lease, error) {
 	return l, writeJSONIndent(path, l)
 }
 
+// LeaveDesk ends h's hold of its desk while its lease is still that of epoch:
+// the agent runs on, and holds nothing. The caller holds LockLifecycle.
+func (s Store) LeaveDesk(h core.Handle, epoch int64) error {
+	l, live, err := s.LeaseOf(h)
+	if err != nil || !live || l.Epoch != epoch || !l.HoldsDesk {
+		return err
+	}
+	l.HoldsDesk = false
+	return writeJSONIndent(s.leasePath(h), l)
+}
+
 // FinishAdoption clears the Adopting mark of h's lease at epoch; a lease
 // another epoch holds is left alone.
 func (s Store) FinishAdoption(h core.Handle, epoch int64) error {

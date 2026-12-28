@@ -143,10 +143,14 @@ func (e Env) probeDeskHolder(ctx context.Context, recs []agent, d core.Desk, sel
 // holds it from this adoption on: when nobody else does, when the one that
 // does is in l's block, which l replaces, or when it was proven gone (judged,
 // by the probe), which releases and returns it. A holder the probe did not
-// judge was adopted or moved since, so it lives. The caller holds
+// judge was adopted or moved since, so it lives. A desk whose holder is being
+// replaced is kept for the agent that starts there (keptFrom). The caller holds
 // LockLifecycle and commits l before it lets go, so of two agents that sit
 // down at once one finds the other.
 func (e Env) sitDown(d core.Desk, l store.Lease, judged *holderVerdict, at time.Time) (holds bool, left *agent, err error) {
+	if kept, err := e.keptFrom(d, l.Handle); err != nil || kept {
+		return false, nil, err
+	}
 	recs, err := e.agents()
 	if err != nil {
 		return false, nil, err
@@ -191,6 +195,11 @@ func (e Env) refuseOffDesk(a agent, what string) error {
 			return err
 		}
 		when := "nobody holds the desk now, and it gets it at its next start (/clear, or open it again)"
+		if _, appointed, err := e.appointed(a.Desk); err != nil {
+			return err
+		} else if appointed {
+			when = "nobody holds the desk now, and it gets it at the user's next prompt to it"
+		}
 		if key.Dir() != a.Desk.Hub {
 			when = "a desk is held in a Rex session of its Hub, " + a.Desk.Hub + ", which this one is not"
 		}
@@ -215,13 +224,18 @@ type deskChoice struct {
 // openDesk is the desk an Epic that op opens, linked to the Hub directory
 // hubDir, belongs to. A holder opens for its own desk only, and an agent of a
 // desk it does not hold opens nothing; any other opener may name (flag) any
-// desk that has a folder.
-func (e Env) openDesk(op Operator, hubDir, flag string) (c deskChoice, err error) {
+// desk that has a folder, or say that the Epic is for none.
+func (e Env) openDesk(op Operator, hubDir, flag string, none bool) (c deskChoice, err error) {
+	if none && flag != "" {
+		return c, fmt.Errorf("%w: an Epic is for the desk --desk names, or with --no-desk for none", ErrUsage)
+	}
 	c.Named = flag != ""
 	if op.Personal() && !op.Agent.Desk.IsZero() {
 		c.Desk = op.Agent.Desk
 		if c.Refused = e.refuseOffDesk(*op.Agent, "opens no Epic"); c.Refused != nil {
 			hubDir = c.Desk.Hub
+		} else if none {
+			c.Refused = fmt.Errorf("%w: %s holds the desk %s, and what it opens is for that desk: leave --no-desk out", ErrUsage, op.Agent.Handle, c.Desk.Name)
 		}
 	}
 	if !c.Named {
@@ -262,6 +276,11 @@ func (e Env) refuseOtherDesk(a agent, d core.Desk) error {
 	if holder, ok := deskHolder(recs, d); ok {
 		return f.With("holder", string(holder.Handle)).
 			WithHint(fmt.Sprintf("write to the desk %s what the Epic is for: %s holds it", d.Name, holder.Handle))
+	}
+	if _, ok, err := e.appointed(d); err != nil {
+		return err
+	} else if ok {
+		return f.WithHint(fmt.Sprintf("write to the desk %s what the Epic is for: nobody holds it now, and the message opens its Coordinator", d.Name))
 	}
 	return f.WithHint(fmt.Sprintf("write to the desk %s what the Epic is for: nobody holds it now, and the message waits for the agent the user opens in %s", d.Name, d.Folder()))
 }
@@ -308,14 +327,18 @@ func (e Env) deskNotice(rec agent) (said string, held *core.HeldDesk) {
 	if err != nil {
 		fmt.Fprintf(Diagnostics, "who holds the desk %s: %v\n", rec.Desk.Name, err)
 	}
+	_, appointed, err := e.appointed(rec.Desk)
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "the appointment of the desk %s: %v\n", rec.Desk.Name, err)
+	}
 	if holder, ok := deskHolder(recs, rec.Desk); ok {
-		return core.BystanderNotice(rec.Desk, holder.Handle), nil
+		return core.BystanderNotice(rec.Desk, holder.Handle, appointed), nil
 	}
 	key, err := e.hubOfSession(rec.SessionID)
 	if err != nil {
 		fmt.Fprintf(Diagnostics, "the Hub of %s: %v\n", rec.SessionID, err)
 	}
-	return core.EmptyDeskNotice(rec.Desk, key.Dir() == rec.Desk.Hub), nil
+	return core.EmptyDeskNotice(rec.Desk, key.Dir() == rec.Desk.Hub, appointed), nil
 }
 
 // DeskEpic is an open Epic of a desk, and what waits on it.
@@ -410,6 +433,12 @@ type DeskView struct {
 	// Missing says the folder is gone while open Epics still belong to the
 	// desk, or messages wait there.
 	Missing bool `json:"missing,omitempty"`
+	// Appointed is the user's word that the project has a Coordinator, absent
+	// while it has none.
+	Appointed *AppointmentView `json:"appointed,omitempty"`
+	// Coordinator is who it is and, while nobody is there, why; absent like
+	// Appointed.
+	Coordinator *CoordinatorView `json:"coordinator,omitempty"`
 	// Epics are the desk's open Epics.
 	Epics []DeskEpic `json:"epics"`
 	// Messages are the messages to the desk that nothing has answered.
@@ -447,7 +476,8 @@ func (e Env) seatNamed(ctx context.Context, d core.Desk) *DeskSeat {
 }
 
 // ListDesks lists the desks of the Operator's Hub: each that has a folder,
-// and each that an open Epic still belongs to or a message still waits at. name, when given, picks one.
+// and each that an open Epic still belongs to, a message still waits at, or an
+// appointment still names. name, when given, picks one.
 func (e Env) ListDesks(ctx context.Context, getenv func(string) string, hub, name string) ([]DeskView, error) {
 	op, err := e.ResolveOperator(getenv)
 	if err != nil {
@@ -477,6 +507,15 @@ func (e Env) ListDesks(ctx context.Context, getenv func(string) string, hub, nam
 			desks = append(desks, o.Desk)
 		}
 	}
+	appointments, err := e.appointmentsOf(scope.hubDir)
+	if err != nil {
+		return nil, err
+	}
+	for _, a := range appointments {
+		if !slices.Contains(desks, a.Desk) {
+			desks = append(desks, a.Desk)
+		}
+	}
 	messages, err := e.openMessages(scope.hubDir)
 	if err != nil {
 		return nil, err
@@ -499,14 +538,27 @@ func (e Env) ListDesks(ctx context.Context, getenv func(string) string, hub, nam
 		if waiting == nil {
 			waiting = []DeskMessage{}
 		}
-		if i >= folders && len(epics)+len(waiting) == 0 {
+		var appointed *AppointmentView
+		if i := slices.IndexFunc(appointments, func(a store.Appointment) bool { return a.Desk == d }); i >= 0 {
+			appointed = viewAppointment(appointments[i])
+		}
+		if i >= folders && len(epics)+len(waiting) == 0 && appointed == nil {
 			continue
 		}
 		seat, err := e.seatOf(ctx, d)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, DeskView{DeskSeat: seat, Page: d.Page(), Missing: i >= folders, Epics: epics, Messages: waiting})
+		v := DeskView{DeskSeat: seat, Page: d.Page(), Missing: i >= folders, Appointed: appointed, Epics: epics, Messages: waiting}
+		if appointed != nil {
+			o, _, err := e.Store.DeskOpening(d)
+			if err != nil {
+				return nil, err
+			}
+			c := viewCoordinator(true, seat, o, false)
+			v.Coordinator = &c
+		}
+		out = append(out, v)
 	}
 	if name != "" && len(out) == 0 {
 		return nil, noSuchDesk(scope.hubDir, name)

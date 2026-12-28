@@ -149,7 +149,7 @@ func (e Env) panelProjection(sc Scope, label string, held, all []agent, last map
 			a = []string{}
 		}
 		p.Attention[r.Handle] = a
-		if r.Role == core.PersonalRole && personal == nil {
+		if core.IsPersonal(r.Role) && personal == nil {
 			personal = &r
 		}
 	}

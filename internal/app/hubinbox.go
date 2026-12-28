@@ -278,7 +278,7 @@ func (a agent) owning() epicOwner {
 	switch {
 	case a.holds(a.Desk):
 		return epicOwner{Desk: a.Desk}
-	case a.offDesk() || a.Role != core.PersonalRole:
+	case a.offDesk() || !core.IsPersonal(a.Role):
 		return epicOwner{}
 	}
 	return epicOwner{Handle: a.Handle}

@@ -70,7 +70,7 @@ func (g Guard) selfReads() core.SelfReads {
 // Value is the declared kind of an argument or flag value.
 type Value struct {
 	Kind        Kind     `json:"kind"`
-	Enum        []string `json:"enum,omitempty"`
+	Enum        []string `json:"enum,omitempty"` // of a path, the words it may be instead
 	Min         int      `json:"min,omitempty"`
 	Max         int      `json:"max,omitempty"`
 	MaxDuration string   `json:"max_duration,omitempty"`
