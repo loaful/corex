@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -269,6 +271,31 @@ func TestTheNoticeOfALateTaskLeadsToItsCoordinator(t *testing.T) {
 				t.Errorf("the notices lead to %q, want %q", panes, want)
 			}
 		})
+	}
+}
+
+// The notice comes also when its pane cannot be found out, here for a lease
+// with no identity that has nothing to do with it; the click leads nowhere.
+func TestTheNoticeOfALateTaskComesWithoutItsPane(t *testing.T) {
+	w, _, _ := taskWorld(t)
+	x, _, err := w.e.Store.AppendHubInbox(t.Context(), w.hub, store.HubInboxEntry{HubKey: w.key(), Kind: store.InboxMessage, FromDesk: "alpha",
+		By: core.UserHandle, InReplyTo: 1, Body: "late", DedupeKey: lateKey + "one"}, w.e.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := filepath.Glob(filepath.Join(w.e.Paths.Home, "identities", "*.json"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("identities %v: %v", files, err)
+	}
+	must(t, os.Remove(files[len(files)-1]))
+	if _, err := w.e.agents(); err == nil {
+		t.Fatal("the agents can still be read")
+	}
+	var panes []Location
+	w.e.Notify = func(pane Location, _, _ string) error { panes = append(panes, pane); return nil }
+	r := store.HubRing{Hub: x.HubKey, Seq: x.Seq, DedupeKey: x.DedupeKey}
+	if shown, err := w.e.showEntry(t.Context(), x, &r, noticeEvent, agent{}); err != nil || !shown || len(panes) != 1 || panes[0] != (Location{}) {
+		t.Errorf("shown %v at %v: %v", shown, panes, err)
 	}
 }
 

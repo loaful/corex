@@ -1477,6 +1477,7 @@ about it, and on macOS a click on it leads there (`Env.notify`):
 | a Hub entry of an open Epic that no live owner can hear | the Epic's lead's, or where its last lead was |
 | a Hub entry whose ring may not have arrived | the agent that was rung |
 | an answer to the user | that of the agent that answered, while it runs |
+| a project's Coordinator is late with a task | the Coordinator's |
 | a Hub entry of a closed Epic | none |
 | a message to a desk or an agent that is not there | none |
 | an event of the user's own program (`hub notify`) | none |
