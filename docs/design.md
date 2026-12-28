@@ -1003,22 +1003,25 @@ gateway.
   `epic_stands_still` in the Hub's inbox, which rings the owner, when an
   obligation is open between two of the Epic's members, none of them works,
   and nothing has moved for 30 minutes (`StandsStillAfter`, set at build time
-  only). The row says who owes what to whom and since when, and how the last
+  only), or for 90 while an agent has a command running in the background
+  (`backgroundPatience`). The row says who owes what to whom and since when, and how the last
   turn of the agent that owes ended when its own record says so: the error
   its transcript ends in, its stop hook's error or limit, or its departure.
+  It names, quoted, what still runs in the background.
   No agent is written to, started, or ended for it: this is a glance for the
   owner, who decides.
   - A move is a request, an adoption or departure, a turn's start or end
     (`turn/`), a new transcript row, or the owner's word to the Epic. One row
     is kept per standstill: none while the newest one is younger than the last
     move.
-  - An agent works while it is in a turn, while its status names commands left
-    running, or while a call in a quiet turn has no result. The status of
-    Codex, Pi, and Antigravity names no such commands, so a child their
-    process started more than a minute after itself counts as one; MCP servers
-    start with the harness, and a helper named after the harness is its own.
-    One restarted later counts as a command too, and the Epic is then not told
-    of. A turn that nothing was heard of for `max_quiet` and that has no
+  - An agent works while it is in a turn or while a call in a quiet turn has no
+    result. A command it left running may be a job the Epic waits for or a
+    server that never ends, and nothing tells the two apart: it delays the row
+    and does not stop it. Claude Code's status names such commands. The status
+    of Codex, Pi, and Antigravity does not, so a child their process started
+    more than a minute after itself counts as one; MCP servers start with the
+    harness, and a helper named after the harness is its own. One restarted
+    later counts as a command too. A turn that nothing was heard of for `max_quiet` and that has no
     call open does not count as work.
   - An Epic that waits does not stand still: for the user at a prompt
     (`AwaitingUser`), or for its owner after a hand-back, a question, a

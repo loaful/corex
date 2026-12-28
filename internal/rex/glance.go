@@ -207,24 +207,35 @@ func decodeTitle(b json.RawMessage) (string, error) {
 	return res.Title, err
 }
 
-// decodeStatus is the root record in a program_status result, nil when there
-// is none.
+// decodeStatus is the root record in a program_status result, with what the
+// others say runs, nil when there is none.
 func decodeStatus(b json.RawMessage) (*Status, error) {
 	res, err := decodeAs[struct {
 		Records luaList[struct {
-			ID string `json:"id"`
+			ID    string `json:"id"`
+			Title string `json:"title"`
 			Status
 		}] `json:"records"`
 	}](b)
 	if err != nil {
 		return nil, err
 	}
+	var root *Status
+	var running []string
 	for _, r := range res.Records {
-		if r.ID == "" {
-			return &r.Status, nil
+		switch {
+		case r.ID == "":
+			if root == nil {
+				root = &r.Status
+			}
+		case r.State == "working" && r.Title != "":
+			running = append(running, r.Title)
 		}
 	}
-	return nil, nil
+	if root != nil {
+		root.Running = running
+	}
+	return root, nil
 }
 
 // decodeScreen is the screen in a format result, ending in a newline as

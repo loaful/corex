@@ -203,6 +203,9 @@ type Status struct {
 		PID  int    `json:"pid"`
 		Name string `json:"name"`
 	} `json:"owner"`
+	// Running are the titles of the pane's other records that say working:
+	// for Claude Code, the commands it left running.
+	Running []string `json:"-"`
 }
 
 // ProgramStatus returns the root record. ok is false when there is none.

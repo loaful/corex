@@ -199,8 +199,58 @@ func TestAStandstillIsReadFromAnOlderView(t *testing.T) {
 	}
 }
 
+// A command left running in the background may be a job the Epic waits for or a
+// server that never ends. The owner hears of the Epic, later than of one with
+// none, once per standstill, and is told what still runs.
+func TestAStandstillWithACommandLeftRunningIsToldLater(t *testing.T) {
+	claudeShows := func(st rex.Status) func(w *stillWorld) {
+		return func(w *stillWorld) {
+			s := seedOf(recordOf(w.t, w.Env, "codex-03"))
+			s.Kind = core.Claude
+			plant(w.t, w.Env, s)
+			st.UpdatedAt = w.clock.Add(time.Second)
+			w.term.states = map[string]rex.Status{"block:w": st}
+		}
+	}
+	captured := capturedStatus(t, outlivedTurn)
+	unnamed := captured
+	unnamed.Running = nil
+	for name, c := range map[string]struct {
+		set  func(w *stillWorld)
+		says string
+	}{
+		"a child of the harness's process": {func(w *stillWorld) {
+			w.Env.Children = func(int) ([]child, error) {
+				return []child{{"codex-code-mode-", time.Hour}, {"node", 30 * time.Second}, {"testserver", 2 * time.Minute}}, nil
+			}
+		}, `codex-01 (implementer) left running in the background: "testserver"`},
+		"what Claude's status names":  {claudeShows(captured), `codex-03 (implementer) left running in the background: "Sleep 200 seconds monitor", "Run sleep 100 in the background", "Run sleep 200 in the background"`},
+		"what Claude's status counts": {claudeShows(unnamed), `codex-03 (implementer) left running in the background: "1 monitor still running"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newStillWorld(t)
+			c.set(w)
+			stopped := w.clock
+			w.clock = stopped.Add(backgroundPatience*standsStillAfter - time.Second)
+			if got := w.heard(); len(got) != 0 {
+				t.Fatalf("told before %s: %q", backgroundPatience*standsStillAfter, got)
+			}
+			w.clock = stopped.Add(backgroundPatience * standsStillAfter)
+			got := w.heard()
+			if len(got) != 1 || !strings.Contains(got[0], c.says) || strings.Contains(got[0], "code-mode") || strings.Contains(got[0], "node") {
+				t.Fatalf("told %d times, want once, with %q: %q", len(got), c.says, got)
+			}
+			w.clock = w.clock.Add(5 * time.Hour)
+			if got := w.heard(); len(got) != 1 {
+				t.Fatalf("told again with nothing moved: %q", got)
+			}
+		})
+	}
+}
+
 // An Epic that works, waits for its owner or for the user, or lets a job run
-// does not stand still, however long nothing was recorded of it.
+// for less than TestAStandstillWithACommandLeftRunningIsToldLater says does not
+// stand still.
 func TestWhatIsNoStandstill(t *testing.T) {
 	keep := func(kind, subject string) func(w *stillWorld) {
 		return func(w *stillWorld) {
