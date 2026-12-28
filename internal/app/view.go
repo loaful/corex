@@ -131,6 +131,23 @@ type ViewObligation struct {
 	// Provenance is "corex" when corex recorded where the opener
 	// was sent from, "unverified" when it did not (sent with amq directly).
 	Provenance string `json:"provenance"`
+	// Reply is what the one that owes wrote about it last, when nothing was
+	// written about it since. It did not close it.
+	Reply *ViewReply `json:"reply,omitempty"`
+}
+
+// ViewReply is a reply that left its obligation open.
+type ViewReply struct {
+	Ref  string    `json:"ref"`
+	Kind string    `json:"kind"`
+	At   time.Time `json:"at"`
+}
+
+// answers reports whether r, by its kind, is the answer itself. amq closes a
+// todo only on a status labelled done, so one that a reviewer answered with its
+// review stays open. A status may be the answer or a word on the way.
+func (r *ViewReply) answers() bool {
+	return r != nil && slices.Contains([]string{"review_response", "answer", "decision"}, r.Kind)
 }
 
 // ViewMessage is a message the view lists: its envelope, and for one whose
@@ -613,6 +630,9 @@ func (e Env) buildView(ctx context.Context, key core.SessionKey) (SessionView, e
 	}
 	for _, ob := range open.Obligations {
 		o := ViewObligation{Ref: ob.Opener.ID, Thread: ob.Thread, Kind: ob.Opener.Kind, Subject: ob.Opener.Subject, OwedBy: ob.OwedBy.Handle, OwedTo: ob.OwedTo.Handle, State: ob.State, OpenedAt: ob.Opener.Created, AgeSeconds: ob.AgeSeconds, Provenance: "corex"}
+		if l := ob.LastActivity; l != nil && l.From == ob.OwedBy.Handle {
+			o.Reply = &ViewReply{Ref: l.ID, Kind: l.Kind, At: l.Created}
+		}
 		p, ok, err := e.Store.ProvenanceOf(ob.Opener.ID, "", "", nil)
 		switch {
 		case err != nil:

@@ -41,6 +41,18 @@ type Obligation struct {
 	OwedTo     Party  `json:"owed_to"`
 	State      string `json:"state"`
 	AgeSeconds int64  `json:"age_seconds"`
+	// LastActivity is the newest message about it after its opener, nil for
+	// none. One of the owner's leaves it open unless it is of the kind that
+	// amq takes for the answer, or labelled done.
+	LastActivity *Activity `json:"last_activity"`
+}
+
+// Activity is a message about an obligation.
+type Activity struct {
+	ID      string    `json:"id"`
+	Kind    string    `json:"kind"`
+	From    string    `json:"from"`
+	Created time.Time `json:"created"`
 }
 
 // OpenObligations is `amq thread open --json`, with what it left out.

@@ -79,6 +79,33 @@ func (w *stillWorld) owes(by, to string) {
 	}
 }
 
+// replies has the reviewer reply to the lead's request with a message of kind,
+// which leaves the request open, a minute on; the turns of both end after it.
+func (w *stillWorld) replies(kind string) time.Time {
+	w.t.Helper()
+	_, _, err := w.post(context.Background(), Outgoing{Op: core.Operation{Kind: core.OpReply}, From: "codex-02", ReplyTo: w.ref, Check: true,
+		Args: []string{"--kind", kind, "--notify", "wake", "--body", "VERDICT: CLEAN"}})
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	ids, err := amq.IDs(w.Paths.Root(), "codex-01", amq.BoxUnread)
+	if err != nil || len(ids) == 0 {
+		w.t.Fatalf("the lead's mail: %v (%v)", ids, err)
+	}
+	h, err := amq.ReadHeader(w.Paths.Root(), "codex-01", amq.BoxUnread, ids[len(ids)-1])
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	if f, ok := unwrapQueue(w.AMQ).(*amq.Fake); ok {
+		f.OpenObligations.Obligations[0].State = "acknowledged"
+		f.OpenObligations.Obligations[0].LastActivity = &amq.Activity{ID: h.ID, Kind: kind, From: "codex-02", Created: h.Created}
+	}
+	w.clock = w.clock.Add(time.Minute)
+	w.turn("codex-02", core.TurnIdle)
+	w.turn("codex-01", core.TurnIdle)
+	return h.Created
+}
+
 // turn records that h's turn started or ended now.
 func (w *stillWorld) turn(h core.Handle, phase core.TurnPhase) {
 	w.t.Helper()
@@ -180,6 +207,55 @@ func TestAnEpicThatStandsStillIsToldToItsOwnerOnce(t *testing.T) {
 	w.clock = w.clock.Add(time.Second)
 	if got := w.heard(); len(got) != 2 {
 		t.Fatalf("told %d times after it stood still anew, want 2: %q", len(got), got)
+	}
+}
+
+// A review that answers a todo leaves it open for amq, which closes one only on
+// a status labelled done. Once the lead has the answer the move is its own: the
+// owner still hears that the Epic stands still, as soon as ever, and that it is
+// the lead that stopped. A mere status may be a word on the way, so its sender
+// owes the answer still.
+func TestAStandstillNamesWhoseMoveItIs(t *testing.T) {
+	for kind, c := range map[string]struct {
+		by        core.Handle
+		says, not string
+	}{
+		"review_response": {"codex-01", "codex-01 (implementer) has had the answer of codex-02 (reviewer) since %s, and has stopped: todo ", "has owed"},
+		"status":          {"codex-02", "It last wrote about it at %s, a status that did not close it.", "has had the answer"},
+	} {
+		t.Run(kind, func(t *testing.T) {
+			w := newStillWorld(t)
+			at := w.replies(kind)
+			stopped := w.clock
+			w.clock = stopped.Add(standsStillAfter - time.Second)
+			if got := w.heard(); len(got) != 0 {
+				t.Fatalf("told before %s: %q", standsStillAfter, got)
+			}
+			w.clock = stopped.Add(standsStillAfter)
+			got := w.heard()
+			if len(got) != 1 {
+				t.Fatalf("told %d times, want once: %q", len(got), got)
+			}
+			if want := fmt.Sprintf(c.says, at.UTC().Format(time.RFC3339)); !strings.Contains(got[0], want) || strings.Contains(got[0], c.not) {
+				t.Errorf("the row does not say %q, or says %q:\n%s", want, c.not, got[0])
+			}
+			rows, _ := attentionRows(t, w.Env, w.hub)
+			if by := rows[len(rows)-1].By; by != c.by {
+				t.Errorf("the row is by %s, want %s", by, c.by)
+			}
+		})
+	}
+}
+
+// While one request has no answer, the lead that has another's waits for it.
+func TestAnAnsweredRequestIsNotNamedBesideAnOwedOne(t *testing.T) {
+	answered := debt{ViewObligation: ViewObligation{Ref: "m1", Reply: &ViewReply{Kind: "review_response"}}}
+	owed := debt{ViewObligation: ViewObligation{Ref: "m2", Reply: &ViewReply{Kind: "status"}}}
+	if got := standing([]debt{answered, owed}); len(got) != 1 || got[0].Ref != "m2" {
+		t.Errorf("standing: %+v, want m2 alone", got)
+	}
+	if got := standing([]debt{answered}); len(got) != 1 {
+		t.Errorf("standing: %+v, want the answered one", got)
 	}
 }
 

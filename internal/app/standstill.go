@@ -14,10 +14,10 @@ import (
 	"github.com/loaful/corex/internal/store"
 )
 
-// An Epic stands still when none of its agents works, one owes another an
-// answer, and nothing has moved for StandsStillAfter. Nothing inside it would
-// end that: the agent that waits is at its prompt, and the one that owes has
-// stopped. The session watcher keeps it once in the Epic's Hub inbox, which
+// An Epic stands still when none of its agents works, a request of one to
+// another is open, and nothing has moved for StandsStillAfter. Nothing inside it
+// would end that: the one that owes the answer has stopped, or it gave the
+// answer and the one that asked has stopped. The session watcher keeps it once in the Epic's Hub inbox, which
 // rings the Epic's owner; no agent of the Epic is prodded, started, or ended.
 // An Epic that waits for its owner (a hand-back, a question, a proposal, a
 // flare) or for the user at a prompt does not stand still. One with a command
@@ -49,10 +49,19 @@ const harnessSettles = time.Minute
 // standstillDebts is how many debts a standstill's row names.
 const standstillDebts = 5
 
-// debt is an answer one agent of an Epic owes another that waits for it.
+// debt is an open request of one agent of an Epic to another: to waits for the
+// answer of by, or has it (Reply.answers) and did not go on.
 type debt struct {
 	ViewObligation
 	by, to agent
+}
+
+// mover is whose move it is.
+func (d debt) mover() agent {
+	if d.Reply.answers() {
+		return d.to
+	}
+	return d.by
 }
 
 // watchStandstill keeps epic_stands_still in the Hub inbox of session key once
@@ -80,7 +89,7 @@ func (e Env) watchStandstill(ctx context.Context, key core.SessionKey, v Session
 
 // standstill is what to tell the owner of session key, "" when the Epic does
 // not stand still or its owner has heard of it since something last moved;
-// since is that moment, and rec the agent that has owed the longest. What
+// since is that moment, and rec the agent whose move the oldest request is. What
 // costs least is asked first, as this runs at every look.
 func (e Env) standstill(ctx context.Context, key core.SessionKey, v SessionView, term Terminal) (rec agent, since time.Time, body string, err error) {
 	none := func(err error) (agent, time.Time, string, error) { return agent{}, time.Time{}, "", err }
@@ -135,7 +144,24 @@ func (e Env) standstill(ctx context.Context, key core.SessionKey, v SessionView,
 	if e.Now().Sub(moved) < limit {
 		return none(nil)
 	}
-	return debts[0].by, moved, e.standstillBody(ctx, key, moved, debts, tails, running), nil
+	debts = standing(debts)
+	return debts[0].mover(), moved, e.standstillBody(ctx, key, moved, debts, tails, running), nil
+}
+
+// standing is the debts that hold the Epic up: those with no answer yet, or,
+// when each has one, all. An agent that has one answer may still wait for
+// another.
+func standing(debts []debt) []debt {
+	var owed []debt
+	for _, d := range debts {
+		if !d.Reply.answers() {
+			owed = append(owed, d)
+		}
+	}
+	if len(owed) > 0 {
+		return owed
+	}
+	return debts
 }
 
 // debtsAmong is the open obligations between members, the oldest first: owed
@@ -339,8 +365,17 @@ func (e Env) standstillBody(ctx context.Context, key core.SessionKey, moved time
 			fmt.Fprintf(&b, "- and %d more\n", len(debts)-i)
 			break
 		}
-		fmt.Fprintf(&b, "- %s (%s) has owed %s (%s) an answer since %s: %s %s %s. %s\n", d.by.Handle, d.by.Role, d.to.Handle, d.to.Role,
-			stamp(d.OpenedAt), d.Kind, d.Ref, strconv.Quote(oneLine(d.Subject, 120)), e.howItEnded(ctx, d.by, tails))
+		what := fmt.Sprintf("%s %s %s", d.Kind, d.Ref, strconv.Quote(oneLine(d.Subject, 120)))
+		switch {
+		case d.Reply.answers():
+			fmt.Fprintf(&b, "- %s (%s) has had the answer of %s (%s) since %s, and has stopped: %s.", d.to.Handle, d.to.Role, d.by.Handle, d.by.Role, stamp(d.Reply.At), what)
+		default:
+			fmt.Fprintf(&b, "- %s (%s) has owed %s (%s) an answer since %s: %s.", d.by.Handle, d.by.Role, d.to.Handle, d.to.Role, stamp(d.OpenedAt), what)
+			if d.Reply != nil {
+				fmt.Fprintf(&b, " It last wrote about it at %s, a %s that did not close it.", stamp(d.Reply.At), d.Reply.Kind)
+			}
+		}
+		fmt.Fprintf(&b, " %s\n", e.howItEnded(ctx, d.mover(), tails))
 	}
 	for _, r := range running {
 		fmt.Fprintf(&b, "- %s\n", r)

@@ -1007,7 +1007,8 @@ gateway.
 - **An Epic that stands still** (`standstill.go`). An agent that owes an
   answer can stop without giving it: its turn ended in an error, it left, or
   it answered one of two requests. The one that asked then waits at its
-  prompt, and nothing inside the Epic ends that. The watcher keeps
+  prompt, and nothing inside the Epic ends that. Nor does anything when the
+  answer came and the one that asked stopped with it. The watcher keeps
   `epic_stands_still` in the Hub's inbox, which rings the owner, when an
   obligation is open between two of the Epic's members, none of them works,
   and nothing has moved for 30 minutes (`StandsStillAfter`, set at build time
@@ -1016,6 +1017,12 @@ gateway.
   turn of the agent that owes ended when its own record says so: the error
   its transcript ends in, its stop hook's error or limit, or its departure.
   It names, quoted, what still runs in the background.
+  A request can be open although it was answered: amq closes a `todo` only on a
+  status labelled `done`, and a reviewer may answer one with a
+  `review_response`. The view then has the reply (`obligations[].reply`), and
+  the row says that the one that asked has the answer and stopped. It says so
+  only when every open request has one; a reply of kind `status` may be a word
+  on the way and settles nothing.
   No agent is written to, started, or ended for it: this is a glance for the
   owner, who decides.
   - A move is a request, an adoption or departure, a turn's start or end
@@ -1025,7 +1032,9 @@ gateway.
   - An agent works while it is in a turn or while a call in a quiet turn has no
     result. A command it left running may be a job the Epic waits for or a
     server that never ends, and nothing tells the two apart: it delays the row
-    and does not stop it. Claude Code's status names such commands. The status
+    and does not stop it. Claude Code's status lists such commands
+    (`activitySnapshot.leftRunning`), also once a later turn that started none
+    has left it at `done`. The status
     of Codex, Pi, and Antigravity does not, so a child their process started
     more than a minute after itself counts as one; MCP servers start with the
     harness, and a helper named after the harness is its own. One restarted
