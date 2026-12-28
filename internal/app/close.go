@@ -48,6 +48,11 @@ type CloseRequest struct {
 	// hand-back when the close is checked, on a retry too. Part of the
 	// request's identity.
 	Expected HandBackPin
+	// Within bounds the close from when git-slot has said what the Epic's
+	// worktree holds, a check with a limit of its own (GitSlot.forecast); 0
+	// for as long as the context lasts. It is no part of the request's
+	// identity.
+	Within time.Duration
 }
 
 // HandBackPin names a published hand-back by its Seq and Digest, as epic
@@ -185,8 +190,17 @@ type SlotForecast struct {
 // refused. Without one, a retry before the lifecycle is closed finishes
 // what is left: a session already gone is not an error.
 func (e Env) CloseEpicFor(ctx context.Context, op Operator, r CloseRequest) (CloseResult, error) {
+	p, err := e.planClose(ctx, op, r)
+	if err != nil {
+		return CloseResult{SessionID: r.Session, OpID: r.OpID}, err
+	}
+	if r = p.r; r.Within > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, r.Within)
+		defer cancel()
+	}
 	var settle closeSettle
-	res, err := e.closeEpic(ctx, op, r, &settle)
+	res, err := e.closeEpic(ctx, p, &settle)
 	if r.DryRun || settle.key == (core.SessionKey{}) {
 		return res, err
 	}
@@ -368,9 +382,7 @@ func (e Env) checkSlots(ctx context.Context, session string) slotCheck {
 		if a.Lease == "" {
 			continue
 		}
-		fctx, cancel := context.WithTimeout(ctx, forecastFor)
-		rel := e.Slots.forecast(fctx, a.Repo, a.Slot, a.Lease)
-		cancel()
+		rel := e.Slots.forecast(ctx, a.Repo, a.Slot, a.Lease)
 		out.release = &SlotForecast{Outcome: rel.Outcome, Reason: rel.Reason, Detail: rel.Detail}
 		if rel.Outcome == store.AcqKept && a.Path != "" {
 			s.Worktree = heldWork(ctx, a)
@@ -577,37 +589,51 @@ func (e Env) closedPending(epic core.SessionKey) []agent {
 	return out
 }
 
-// closeEpic is CloseEpicFor up to the agents' quiet departures, which it
-// leaves to finish with no lock held.
-func (e Env) closeEpic(ctx context.Context, op Operator, r CloseRequest, settle *closeSettle) (CloseResult, error) {
-	res := CloseResult{SessionID: r.Session, OpID: r.OpID}
+// closePlan is a well-formed close r by c, whose identity is hash, and what
+// its Epic's worktree holds.
+type closePlan struct {
+	r        CloseRequest
+	c        closer
+	hash     string
+	worktree slotCheck
+}
+
+// planClose checks the form of the close r by op and looks at the worktree it
+// would release, before any lock.
+func (e Env) planClose(ctx context.Context, op Operator, r CloseRequest) (p closePlan, err error) {
 	// A dry run changes nothing, so it needs no words: it shows what the
 	// close they would ask for does.
 	if strings.TrimSpace(r.Asked) == "" && !r.DryRun {
-		return res, fault.New(fault.ConfirmationRequired, "closing an Epic kills its Rex session and what its panes show; it needs the user's own words asking for it (--asked \"<their words>\")").
+		return p, fault.New(fault.ConfirmationRequired, "closing an Epic kills its Rex session and what its panes show; it needs the user's own words asking for it (--asked \"<their words>\")").
 			WithCause(ErrRefused).WithNext("corex epic close " + r.Session + " --asked \"<the user's words>\"")
 	}
 	if err := ValidOpID(r.OpID); err != nil {
-		return res, err
+		return p, err
 	}
-	var err error
 	// Normalized before it is hashed: the bare digest and the prefixed one
 	// are the same request. A pin with either half set is given, and must
 	// be whole.
 	if r.Expected.set() {
 		if r.Expected, err = ParseHandBackPin(r.Expected.Seq, r.Expected.Digest); err != nil {
-			return res, err
+			return p, err
 		}
 	}
-	c, err := e.newCloser(op, r.Session, r.Hub)
-	if err != nil {
-		return res, err
+	p.r = r
+	if p.c, err = e.newCloser(op, r.Session, r.Hub); err != nil {
+		return p, err
 	}
-	hash, err := e.closeHash(c, r)
-	if err != nil {
-		return res, err
+	if p.hash, err = e.closeHash(p.c, r); err != nil {
+		return p, err
 	}
-	worktree := e.checkWorktree(ctx, c, r, hash)
+	p.worktree = e.checkWorktree(ctx, p.c, r, p.hash)
+	return p, nil
+}
+
+// closeEpic is CloseEpicFor up to the agents' quiet departures, which it
+// leaves to finish with no lock held.
+func (e Env) closeEpic(ctx context.Context, p closePlan, settle *closeSettle) (CloseResult, error) {
+	r, c, hash, worktree := p.r, p.c, p.hash, p.worktree
+	res := CloseResult{SessionID: r.Session, OpID: r.OpID}
 	// A recorded close is looked up before the link: the run that recorded
 	// it may have removed the link before it died.
 	if r.OpID != "" {
@@ -632,7 +658,7 @@ func (e Env) closeEpic(ctx context.Context, op Operator, r CloseRequest, settle 
 	if err != nil {
 		return res, err
 	}
-	if err := e.refuseCoordinatedEpic(op, epic.SessionID); err != nil {
+	if err := e.refuseCoordinatedEpic(c.op, epic.SessionID); err != nil {
 		return res, err
 	}
 	if err := e.refuseStaleHandBack(epic.SessionID, r.Expected); err != nil {

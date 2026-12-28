@@ -29,6 +29,9 @@ type ExternalSignal struct {
 	// OwnerPID is the process that owns Rex's status record, 0 when Rex names
 	// none. It is recorded for a stuck report (Seen); no decision reads it.
 	OwnerPID int
+	// Running are the titles of the commands the status says still run beside
+	// the agent's own turn. They are told to the user; no decision reads them.
+	Running []string
 }
 
 // Present reports whether an external status signal was reported.
@@ -95,9 +98,20 @@ type AwaitingUser struct {
 	Trust, TrustText string
 	SelfDenying      bool // Claude Code unattended countdown dialog that self-denies
 	Source           SignalSource
+	// Msg and ReportedAt are the blocked status's message and time
+	// (AwaitStatus). Msg is the harness's own and may hold a whole command.
+	Msg        string
+	ReportedAt time.Time
 }
 
 func (AwaitingUser) agentActivity() {}
+
+// Dialog reports whether the agent waits at a permission or trust dialog,
+// which only the user answers. Claude Code's countdown is one: it stands for
+// two minutes, and what it asks is refused unless the user answers it.
+func (a AwaitingUser) Dialog() bool {
+	return a.Trust != "" || a.Blocker == detect.BlockerPermission
+}
 
 // Unknown means activity could not be determined as in-turn, at-prompt, or
 // awaiting-user (e.g., no external signal, unrecognized OSC state, or quiet
@@ -189,6 +203,8 @@ func AssessActivity(tuning detect.Tuning, ev ActivityEvidence) AgentActivity {
 				TrustText:   trustText,
 				SelfDenying: selfDenying,
 				Source:      ext.Source,
+				Msg:         ext.Msg,
+				ReportedAt:  ext.UpdatedAt,
 			}
 		}
 	}

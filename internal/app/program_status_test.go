@@ -229,8 +229,12 @@ func TestAPassiveApprovePlanIsNoBlockedEpisode(t *testing.T) {
 		}
 	}
 	for _, c := range blockedCases() {
-		if lines, _, n := run(c); len(lines) != 1 || n != 1 {
-			t.Errorf("%s: blocked.log %v, orchestrator notices %d, want one each", c.name, lines, n)
+		toUser, toLead := 1, 0
+		if c.st.Kind == "question" {
+			toUser, toLead = 0, 1
+		}
+		if lines, desktop, n := run(c); len(lines) != 1 || len(desktop) != toUser || n != toLead {
+			t.Errorf("%s: blocked.log %v, desktop %v, orchestrator notices %d, want one line, %d, and %d", c.name, lines, desktop, n, toUser, toLead)
 		}
 	}
 }

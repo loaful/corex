@@ -139,9 +139,7 @@ func epicClose(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		return cli.Result{}, err
 	}
 	env = onServer(env, c, op.Loc.Server)
-	ctx, cancel := within(c, 30*time.Second)
-	defer cancel()
-	res, err := env.CloseEpicFor(ctx, op, app.CloseRequest{Session: session, Hub: in.Str("hub"), Asked: asked, Force: in.Bool("force"), OpID: in.Str("op-id"), DryRun: in.DryRun(), Expected: pin})
+	res, err := env.CloseEpicFor(c, op, app.CloseRequest{Within: 30 * time.Second, Session: session, Hub: in.Str("hub"), Asked: asked, Force: in.Bool("force"), OpID: in.Str("op-id"), DryRun: in.DryRun(), Expected: pin})
 	if err != nil {
 		return cli.Result{}, err
 	}

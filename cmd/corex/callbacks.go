@@ -158,10 +158,10 @@ func hookFail(s out.Streams, log *hookLog, err error) int {
 // core.MailSentence). The Rex server and block are the handle's lease's, read
 // when the doorbell fires. It reports on stderr with AMQ_INJECT_PROGRESS
 // and exits 0 or 1.
-func runInject(args []string, s out.Streams) int {
-	// amq wake kills the injector at --inject-timeout (amq.InjectTimeout):
+func runInject(args []string, s out.Streams, getenv func(string) string) int {
+	// amq wake kills the injector at the --inject-timeout it was started with:
 	// the deadline starts with the process, and Inject reports within it.
-	ctx, cancel := context.WithTimeout(context.Background(), app.InjectBudget)
+	ctx, cancel := context.WithTimeout(context.Background(), app.InjectBudgetFrom(getenv))
 	defer cancel()
 	if len(args) != 3 {
 		// The baseline's bytes: the progress line, then the usage line.

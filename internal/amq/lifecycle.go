@@ -22,9 +22,29 @@ import (
 
 // InjectTimeout is amq wake's --inject-timeout for the injector: amq kills
 // an injector still running then and holds its cohort as failed, whatever
-// progress line it printed. It leaves the injector room to confirm that the
-// agent started after a typed doorbell; app.InjectBudget fits inside it.
-const InjectTimeout = 10 * time.Second
+// progress line it printed. It leaves the injector room to ask Rex about the
+// pane before it types, a process for each question, on a busy host too, and
+// to confirm that the agent started after it; app.InjectBudget fits inside it.
+const InjectTimeout = 20 * time.Second
+
+// InjectTimeoutEnv names a waker's --inject-timeout in its environment, which
+// amq hands to the injector: a waker runs for days, and may be of another
+// corex than the one its injector is by then.
+const InjectTimeoutEnv = "COREX_INJECT_TIMEOUT"
+
+// untoldInjectTimeout is what an injector has whose waker does not say: one
+// started before corex said it, or one amq repaired, which keeps the timeout
+// it had and not the environment.
+const untoldInjectTimeout = 10 * time.Second
+
+// InjectTimeoutFrom is the --inject-timeout of the waker that runs this
+// injector.
+func InjectTimeoutFrom(getenv func(string) string) time.Duration {
+	if d, err := time.ParseDuration(getenv(InjectTimeoutEnv)); err == nil && d > 0 {
+		return d
+	}
+	return untoldInjectTimeout
+}
 
 // WakeArgs is the argv for `amq wake`. --retry-until injected stops
 // re-announcing a cohort once the injector proves acceptance; deferred keeps
@@ -79,7 +99,7 @@ func spawn(amqBin string, w Waker, logDir string) (*spawned, error) {
 	defer logf.Close()
 	fmt.Fprintf(logf, "\n=== %s spawn handle=%s\n", time.Now().Format(time.RFC3339), w.Handle)
 	cmd := exec.Command(amqBin, append([]string{"--no-update-check"}, w.WakeArgs()...)...)
-	cmd.Env = amqEnv()
+	cmd.Env = append(amqEnv(), InjectTimeoutEnv+"="+InjectTimeout.String())
 	cmd.Dir = w.Root
 	cmd.Stdout, cmd.Stderr = logf, logf
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}

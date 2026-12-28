@@ -28,14 +28,38 @@ func PlaceholderTab(label string) bool { return placeholderTab.MatchString(label
 // ("<role>(<handle>) | <task>", in a tab behind the desk the agent holds,
 // DeskTabLabel); "" for any other label or one with no task.
 func labelTask(label string) string {
-	head, tail, ok := strings.Cut(label, "|")
+	_, _, task := splitLabel(label)
+	return task
+}
+
+// splitLabel is the head, role, and task of a label the adapter wrote for an
+// agent, "" for each it lacks and for any other label.
+func splitLabel(label string) (head, role, task string) {
+	head, tail, _ := strings.Cut(label, "|")
 	if i := strings.LastIndex(head, deskSeparator); i >= 0 {
 		head = head[i+len(deskSeparator):]
 	}
-	if _, _, adapter := adapterHead(head); !ok || !adapter {
-		return ""
+	_, role, adapter := adapterHead(head)
+	if !adapter {
+		return "", "", ""
 	}
-	return Task(tail)
+	return strings.TrimSpace(head), role, Task(tail)
+}
+
+// adapterTab reports whether label is a name the adapter gives the tab of the
+// agent whose tab is to show want: want itself, its pane label (a resume's
+// tab opens with it, without the agent's desk), or the label a start's tab
+// opens with.
+func adapterTab(label, want string) bool {
+	head, role, task := splitLabel(want)
+	if head == "" {
+		return false
+	}
+	pane := head
+	if task != "" {
+		pane += PaneSeparator + task
+	}
+	return label == want || label == pane || role != "" && label == LaunchLabel(role, task)
 }
 
 // TabState is a tab's entry in the adapter's tab ledger: its mode, and the
@@ -53,18 +77,19 @@ type TabState struct {
 // do not count. It returns the entry to record and the label to rename the
 // tab to, "" for none.
 //
-// Only a follower tab follows: one the ledger records as auto, or one it
-// does not know that still shows Rex's placeholder, which it then records
-// as auto. A follower whose label is neither the placeholder, the label the
+// Only a follower tab follows: one the ledger records as auto, or one it does
+// not know that still shows Rex's placeholder or, with one agent in it, a name
+// the adapter gave it for that agent (adapterTab: the answer to its opening
+// was lost), which it then records as auto. A follower whose label is neither the placeholder, the label the
 // adapter last gave it, nor want was renamed by someone else: it becomes
 // manual and keeps its name. A follower of several agents, which would
 // contend for it, drops the agent's label it shows to that label's task;
-// one with no agent changes nothing. A manual tab and an unknown tab with a
-// name are never renamed.
+// one with no agent changes nothing. A manual tab and an unknown tab with any
+// other name are never renamed.
 func FollowTab(t TabState, label string, agents int, want string) (TabState, string) {
 	switch t.Mode {
 	case "":
-		if !PlaceholderTab(label) {
+		if !PlaceholderTab(label) && (agents != 1 || !adapterTab(label, want)) {
 			return t, ""
 		}
 		t = TabState{Mode: WindowAuto, Last: label}

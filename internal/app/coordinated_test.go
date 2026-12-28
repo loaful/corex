@@ -5,9 +5,11 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/store"
 )
 
 // crowd is a Hub with an agent of each kind: the holder of alpha in block:a,
@@ -218,6 +220,40 @@ func TestAnAppointmentStopsAnOpenUnderWay(t *testing.T) {
 	}
 	// The lock is free again.
 	w.dismiss(t)
+}
+
+// An appointment that lands while an Epic is being closed stops it: the close
+// is planned before any lock, and the rule is read under the lock it commits
+// under.
+func TestAnAppointmentStopsACloseUnderWay(t *testing.T) {
+	w := crowd(t)
+	op := w.at(t, "block:d")
+	epic := w.open(t, op, EpicRequest{Name: "for alpha", Desk: "alpha"}).SessionID
+	unlock, err := w.e.Store.LockEpicLifecycle(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := make(chan error, 1)
+	go func() {
+		_, err := w.e.CloseEpicFor(t.Context(), op, CloseRequest{Session: epic, Asked: "close it", Force: true})
+		closed <- err
+	}()
+	select { // it waits for the lock by now, or reads the appointment later still
+	case err := <-closed:
+		t.Fatalf("closed with the lock held: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	err = w.e.Store.PutAppointment(store.Appointment{Desk: w.desk("alpha"), Began: store.AppointmentWord{At: w.e.Now().UTC(), By: core.UserHandle, Asked: "give alpha a coordinator"}})
+	unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-closed; why(err) != reasonCoordinated {
+		t.Errorf("the close: %v; want %s", err, reasonCoordinated)
+	}
+	if err := w.e.refuseClosed(epic); err != nil {
+		t.Errorf("the Epic did not stay open: %v", err)
+	}
 }
 
 // An op id that did its work before the appointment still answers its retry.

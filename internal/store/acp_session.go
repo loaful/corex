@@ -47,9 +47,13 @@ type ACPPrompt struct {
 	After int64 `json:"after,omitempty"`
 	// ReplyTo is the inbox entry of the question it answers, 0 for none.
 	ReplyTo int64 `json:"reply_to,omitempty"`
-	// State is one of the ACPPrompt states; Error says why it failed.
-	State string `json:"state,omitempty"`
-	Error string `json:"error,omitempty"`
+	// State is one of the ACPPrompt states; Error says why it failed, and
+	// ErrorCode and ErrorReason are corex's own code and reason for it, ""
+	// for a record of an earlier version.
+	State       string `json:"state,omitempty"`
+	Error       string `json:"error,omitempty"`
+	ErrorCode   string `json:"error_code,omitempty"`
+	ErrorReason string `json:"error_reason,omitempty"`
 }
 
 // What became of an ACPPrompt.

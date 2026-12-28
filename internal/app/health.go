@@ -37,6 +37,11 @@ func (e Env) healthWithTracker(ctx context.Context, orch agent, s Session, term 
 			working = true
 		case core.Unknown:
 			working = a.Why == "stale_quiet"
+		case core.AwaitingUser:
+			// Its open call waits for the user, who was told (tellDialog).
+			if a.Dialog() {
+				return nil
+			}
 		}
 	}
 	h := core.Assess(tail, working, e.Now())

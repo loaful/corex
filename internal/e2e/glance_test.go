@@ -3,6 +3,7 @@ package e2e
 import (
 	"context"
 	"errors"
+	"reflect"
 	"syscall"
 	"testing"
 	"time"
@@ -38,7 +39,7 @@ func TestAGlanceSaysWhatEachPaneSaysAlone(t *testing.T) {
 			if err := errors.Join(err1, err2, err3); err != nil {
 				t.Fatal(err)
 			}
-			if !ok || p.Status.Value == nil || *p.Status.Value != st || p.Size.Value != size || p.Screen.Value != screen {
+			if !ok || p.Status.Value == nil || !reflect.DeepEqual(*p.Status.Value, st) || p.Size.Value != size || p.Screen.Value != screen {
 				return false
 			}
 		}

@@ -20,8 +20,9 @@ import (
 // stopped. The session watcher keeps it once in the Epic's Hub inbox, which
 // rings the Epic's owner; no agent of the Epic is prodded, started, or ended.
 // An Epic that waits for its owner (a hand-back, a question, a proposal, a
-// flare), for the user at a prompt, or for a job that still runs does not
-// stand still.
+// flare) or for the user at a prompt does not stand still. One with a command
+// left running may wait for it, or has a server that never ends: nothing tells
+// the two apart, so it stands still only after backgroundPatience times as long.
 
 // StandsStillAfter is how long nothing may move before the owner hears it, a
 // duration. It is set at build time only (a test binary links its own with
@@ -38,6 +39,10 @@ func builtDuration(s string) time.Duration {
 	}
 	return d
 }
+
+// backgroundPatience is how many times StandsStillAfter nothing may move while
+// an agent has a command running in the background.
+const backgroundPatience = 3
 
 // harnessSettles is how long after its own start a harness may still start
 // helpers that live as long as it does, such as its MCP servers (seen up to
@@ -109,23 +114,31 @@ func (e Env) standstill(ctx context.Context, key core.SessionKey, v SessionView,
 		return none(nil)
 	}
 	tails := map[core.Handle]core.Tail{}
+	var running []string
 	for _, r := range members {
 		if !r.Live() {
 			continue
 		}
-		tail, at, idle, err := e.atRest(ctx, r, term)
+		rest, idle, err := e.atRest(ctx, r, term)
 		if err != nil {
 			return none(fmt.Errorf("%s: %w", r.Handle, err))
 		}
 		if !idle {
 			return none(nil)
 		}
-		tails[r.Handle], moved = tail, later(moved, at)
+		tails[r.Handle], moved = rest.tail, later(moved, rest.at)
+		if rest.runs != "" {
+			running = append(running, fmt.Sprintf("%s (%s) left running in the background: %s", r.Handle, cmp.Or(r.Role, "no role"), rest.runs))
+		}
 	}
-	if e.Now().Sub(moved) < standsStillAfter {
+	limit := standsStillAfter
+	if len(running) > 0 {
+		limit *= backgroundPatience
+	}
+	if e.Now().Sub(moved) < limit {
 		return none(nil)
 	}
-	return debts[0].by, moved, e.standstillBody(ctx, key, moved, debts, tails), nil
+	return debts[0].by, moved, e.standstillBody(ctx, key, moved, debts, tails, running), nil
 }
 
 // debtsAmong is the open obligations between members, the oldest first: owed
@@ -208,12 +221,20 @@ func (e Env) heardInHub(hub core.HubKey, session string, debts []debt) (said, to
 	return said, told, waits, nil
 }
 
-// atRest reports whether the live agent r does nothing and waits for nobody
-// at its pane, with the tail of its transcript and when that last grew.
-func (e Env) atRest(ctx context.Context, r agent, term Terminal) (tail core.Tail, at time.Time, idle bool, err error) {
+// rest is an agent at rest: the tail of its transcript, when that last grew,
+// and the commands it left running, quoted, "" for none.
+type rest struct {
+	tail core.Tail
+	at   time.Time
+	runs string
+}
+
+// atRest reports whether the live agent r does nothing itself and waits for
+// nobody at its pane.
+func (e Env) atRest(ctx context.Context, r agent, term Terminal) (out rest, idle bool, err error) {
 	snap, err := e.assessActivity(ctx, activityRequest{Terminal: term, Agent: &r, Block: r.BlockID, Policy: LazyScreen})
 	if err != nil {
-		return tail, at, false, err
+		return out, false, err
 	}
 	prompt := false
 	switch snap.Activity.(type) {
@@ -223,47 +244,72 @@ func (e Env) atRest(ctx context.Context, r agent, term Terminal) (tail core.Tail
 		// A turn nothing was heard of for long, or no word at all: the
 		// transcript says whether a call of it still runs.
 	default:
-		return tail, at, false, nil
-	}
-	if snap.Verdict.BackgroundWork {
-		return tail, at, false, nil
+		return out, false, nil
 	}
 	tail, ok, err := e.agentTail(ctx, r)
 	if err != nil {
-		return tail, at, false, err
+		return out, false, err
 	}
-	if !prompt && (len(tail.Pending) > 0 || !ok && snap.External.State == core.StateWorking) {
-		return tail, at, false, nil
+	if !prompt && (len(tail.Pending) > 0 || !ok && snap.External.State == core.StateWorking && !snap.Verdict.BackgroundWork) {
+		return out, false, nil
 	}
+	out.tail = tail
 	if n := len(tail.Rows); n > 0 && !tail.Rows[n-1].At.IsZero() {
-		at = tail.Rows[n-1].At
+		out.at = tail.Rows[n-1].At
 	} else {
-		at = tail.LastAt // Antigravity's rows carry no time
+		out.at = tail.LastAt // Antigravity's rows carry no time
 	}
-	if !detect.TuningFor(string(r.Kind)).TellsBackgroundWork {
-		if runs, err := e.runsJob(r); err != nil || runs {
-			return tail, at, false, err
+	switch {
+	case snap.Verdict.BackgroundWork:
+		if out.runs = quotedNames(snap.External.Running); out.runs == "" {
+			out.runs = strconv.Quote(oneLine(snap.External.Msg, 120))
 		}
+	case !detect.TuningFor(string(r.Kind)).TellsBackgroundWork:
+		jobs, err := e.jobsOf(r)
+		if err != nil {
+			return out, false, err
+		}
+		out.runs = quotedNames(jobs)
 	}
-	return tail, at, true, nil
+	return out, true, nil
 }
 
-// runsJob reports whether a command r started still runs, for a harness whose
-// status does not say so: a child of its process that came after the
-// harness's own (harnessSettles) and is not named after the harness.
-func (e Env) runsJob(r agent) (bool, error) {
+// runningNamed is how many commands of one agent a standstill's row names.
+const runningNamed = 5
+
+// quotedNames is names in one line, each quoted: another program chose them.
+func quotedNames(names []string) string {
+	var out []string
+	for i, n := range names {
+		if i == runningNamed {
+			out = append(out, fmt.Sprintf("and %d more", len(names)-i))
+			break
+		}
+		out = append(out, strconv.Quote(oneLine(n, 120)))
+	}
+	return strings.Join(out, ", ")
+}
+
+// jobsOf is the names of the commands r started that still run, for a harness
+// whose status does not say so: the children of its process that came after
+// the harness's own (harnessSettles) and are not named after the harness.
+func (e Env) jobsOf(r agent) ([]string, error) {
 	if r.lease == nil || r.Server != "" && !localServer(r.Server) {
-		return false, nil
+		return nil, nil
 	}
 	read := e.Children
 	if read == nil {
 		read = childrenOf
 	}
 	children, err := read(r.lease.Incarnation.PID)
-	return slices.ContainsFunc(children, func(c child) bool {
+	var names []string
+	for _, c := range children {
 		// A helper of its own may start as late as the first turn.
-		return c.After > harnessSettles && !strings.HasPrefix(c.Name, string(r.Kind))
-	}), err
+		if c.After > harnessSettles && !strings.HasPrefix(c.Name, string(r.Kind)) {
+			names = append(names, c.Name)
+		}
+	}
+	return names, err
 }
 
 // child is a process another one started and that still runs, After the
@@ -292,7 +338,7 @@ func childrenOf(pid int) ([]child, error) {
 	return out, nil
 }
 
-func (e Env) standstillBody(ctx context.Context, key core.SessionKey, moved time.Time, debts []debt, tails map[core.Handle]core.Tail) string {
+func (e Env) standstillBody(ctx context.Context, key core.SessionKey, moved time.Time, debts []debt, tails map[core.Handle]core.Tail, running []string) string {
 	stamp := func(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 	var b strings.Builder
 	fmt.Fprintf(&b, "Epic %s stands still: none of its agents works, and nothing has moved since %s.\n", key.SessionID, stamp(moved))
@@ -303,6 +349,9 @@ func (e Env) standstillBody(ctx context.Context, key core.SessionKey, moved time
 		}
 		fmt.Fprintf(&b, "- %s (%s) has owed %s (%s) an answer since %s: %s %s %s. %s\n", d.by.Handle, d.by.Role, d.to.Handle, d.to.Role,
 			stamp(d.OpenedAt), d.Kind, d.Ref, strconv.Quote(oneLine(d.Subject, 120)), e.howItEnded(ctx, d.by, tails))
+	}
+	for _, r := range running {
+		fmt.Fprintf(&b, "- %s\n", r)
 	}
 	fmt.Fprintf(&b, "No agent was told. `corex epic show %s --fields members,obligations` shows it; `corex hub send %s` writes to its lead.", key.SessionID, key.SessionID)
 	return b.String()

@@ -51,7 +51,7 @@ uses them so that typing is the last resort, not the only channel.
 | `SessionEnd`, `UserPromptSubmit` hooks | Lifecycle and user-turn entry points | executed (adapter e2e on both agents) |
 | Codex hook approval | New or changed hooks run only after the user approves them in a review screen; trust is keyed by source, event, position, and content hash | executed |
 | Codex `SessionEnd` timeout | Clamped to 3 s | executed (startup warning) |
-| Codex approval dialog | Program status `blocked` with no `kind`; the screen classifier reads the box as `typed`; both defer a doorbell | reproduced (independent review, hook-less Codex in a scratch tab) |
+| Codex approval dialog | Program status `blocked`, with no `kind` in older versions and `kind=permission` (no message) in 0.180.0; the screen classifier reads the box as `typed`; both defer a doorbell | reproduced (independent review, hook-less Codex in a scratch tab) |
 | Antigravity (`agy` 1.4.2–1.5.18) program status | `app=antigravity`; `working` / `done` / `idle`, and `blocked kind=permission` with the command while it asks to run one (or a passive `"Approve plan"` banner while the `>` prompt box remains interactive). In `agy` 1.5.18, OSC 7501 stays frozen at `working` after a turn finishes whenever a non-daemon background command or schedule timer remains active (`antigravity-cli#1915`), so `OSCWorkingIsTurn` is false for agy and the hook turn ledger owns turn activity | executed (`agy` 1.4.2, 1.5.18) |
 | Antigravity hooks & title command | `~/.gemini/config/hooks.json` (or a project's `.agents/hooks.json`) maps a hook name to events `SessionStart`, `PreInvocation` (before each model call, with `invocationNum` starting at 0 each turn), `PostToolUse`, `Stop`; camelCase JSON in and out; `injectSteps` adds context, Stop `{"decision":"continue","reason":…}` keeps the turn going; no `SessionEnd`. Live probing on `agy` 1.5.18 (2026-11-26) showed: (a) cancelling a turn with Esc while a schedule timer is active fires no `Stop` hook, while the `"title"` command (`__internal pane-title --agent agy`) still transitions `agent_state` to `"idle"` with `conversation_id`, which heals stale `TurnWorking` -> `TurnIdle` immediately when the adapter's title command is enabled in `~/.gemini/antigravity-cli/settings.json` (installations with `/title off` or a foreign title command kept by `install setup` retain the profile's `max_quiet` watchdog visibility); (b) `Stop`'s `continuationActive` remained `false` on `executionNum=1` after `{"decision":"continue"}` in both `-p` and interactive `-i` modes, so the adapter keeps `StopHookActive = true` as the safe loop guard | located (`agy-customizations/docs/hooks.md`); SessionStart, PreInvocation, Stop continuation, and Esc + `title` callback executed on `agy` 1.5.18 |
 | Pi (0.84.2) extensions | A JavaScript or TypeScript file in `~/.pi/agent/extensions/` (or `pi -e <file>`) runs in Pi's process: `pi.on("session_start" / "before_agent_start" / "agent_start" / "agent_before_settle" / "agent_settled" / "session_shutdown")`, `before_agent_start` may return a `message` that joins the starting run, `pi.sendMessage(msg, { triggerTurn })` starts a turn when idle, `{ deliverAs: "steer" }` lands in a running turn, `agent_before_settle` may return `{ entries, continue: true }`; `session_shutdown.reason` is `quit`, `reload`, `new`, `resume`, or `fork`; Pi reports OSC 7501 (`app=pi`) | located (bundled docs and `types.d.ts`); every path the adapter uses executed |
@@ -344,8 +344,10 @@ brings it to the agent's pane label. An Epic's lead tab keeps Rex's
 placeholder name and so follows its agent too. A pane beside the
 caller (`agent summon --split`, `rex split`) is the user's explicit choice. A tab
 the ledger does not know is a follower only while it shows Rex's placeholder,
-`Window ` and eight lowercase hex digits (`Window 4c6fe88d`); it is recorded
-`auto` when first seen so, before it is renamed: a rename that a busy Rex
+`Window ` and eight lowercase hex digits (`Window 4c6fe88d`), or, with one
+agent in it, the launch label or pane label of that agent: the adapter opened
+it and Rex's answer was lost. It is recorded `auto` when first seen so, before
+it is renamed: a rename that a busy Rex
 carries out and answers too late then leaves a follower, not a named tab
 nobody knows. For the same reason a rename that failed is read back
 (`tabShows`). A follower is renamed to its agent's pane label
@@ -983,9 +985,12 @@ gateway.
   rebuilds the view when the session's pulse moved (`refreshMovedView`; see
   Epic view, section 8), keeps each wait on the user in the Hub's inbox
   (`watchAttention`), and tells the Epic's owner when the Epic stands still
-  (`watchStandstill`, below). It looks every 5 s. One `flock` per session keeps it
-  single; the lead's adoption, `agent join`, the end of its turn (`Stop`,
-  Pi's settle), and `epic revive` start it when missing. It exits once the
+  (`watchStandstill`, below). It looks every 5 s, and beside its looks it
+  follows the session's program statuses, to tell the user of a permission or
+  trust dialog at once (`followDialogs`; Watchdog, section 4). One `flock` per
+  session keeps it single; the lead's adoption, `agent join`, the end of its
+  turn (`Stop`, Pi's settle), and `epic revive` start it when missing. It exits
+  once the
   lead has left, or after 12 failed looks in a row, since without a
   Rex server it would otherwise run forever (a watcher that is stopped has
   not failed). Giving up, it releases the session's lock first, so the
@@ -1006,22 +1011,25 @@ gateway.
   `epic_stands_still` in the Hub's inbox, which rings the owner, when an
   obligation is open between two of the Epic's members, none of them works,
   and nothing has moved for 30 minutes (`StandsStillAfter`, set at build time
-  only). The row says who owes what to whom and since when, and how the last
+  only), or for 90 while an agent has a command running in the background
+  (`backgroundPatience`). The row says who owes what to whom and since when, and how the last
   turn of the agent that owes ended when its own record says so: the error
   its transcript ends in, its stop hook's error or limit, or its departure.
+  It names, quoted, what still runs in the background.
   No agent is written to, started, or ended for it: this is a glance for the
   owner, who decides.
   - A move is a request, an adoption or departure, a turn's start or end
     (`turn/`), a new transcript row, or the owner's word to the Epic. One row
     is kept per standstill: none while the newest one is younger than the last
     move.
-  - An agent works while it is in a turn, while its status names commands left
-    running, or while a call in a quiet turn has no result. The status of
-    Codex, Pi, and Antigravity names no such commands, so a child their
-    process started more than a minute after itself counts as one; MCP servers
-    start with the harness, and a helper named after the harness is its own.
-    One restarted later counts as a command too, and the Epic is then not told
-    of. A turn that nothing was heard of for `max_quiet` and that has no
+  - An agent works while it is in a turn or while a call in a quiet turn has no
+    result. A command it left running may be a job the Epic waits for or a
+    server that never ends, and nothing tells the two apart: it delays the row
+    and does not stop it. Claude Code's status names such commands. The status
+    of Codex, Pi, and Antigravity does not, so a child their process started
+    more than a minute after itself counts as one; MCP servers start with the
+    harness, and a helper named after the harness is its own. One restarted
+    later counts as a command too. A turn that nothing was heard of for `max_quiet` and that has no
     call open does not count as work.
   - An Epic that waits does not stand still: for the user at a prompt
     (`AwaitingUser`), or for its owner after a hand-back, a question, a
@@ -1029,9 +1037,9 @@ gateway.
     owner next writes to it. Neither does a stopped, closed, or Hub-less one.
   - What costs least is asked first (the view just rebuilt, the turn ledger,
     the inbox), so an Epic that moves costs no transcript read and no amq call.
-- Permission and question dialogs are not events here: the user's notification
-  hooks already report them, and a lead must not answer a peer's
-  permission dialog.
+- Permission and question dialogs are not events here: the watchdog's look at
+  what waits on the user has them (Watchdog), and a lead must not answer a
+  peer's permission dialog.
 - The adapter cannot tell who closed a pane, so a lead that closes its own
   peer hears about it too, which costs it one short turn; `agent retire`
   closes a finished peer quietly (Retiring a peer).
@@ -1394,23 +1402,48 @@ outlives its look.
    with the screen added for a stall. A turn that ended in an error is the
    stop hook's to report (section 6).
 3. *Waiting on the user* (`blocked.go`). This look covers a program status of
-   blocked, or a trust screen while the agent does not report working, held
-   for 30 s with or without mail. It is the only owner of these two shapes.
-   Each episode belongs to one agent run (`BlockedBy`, handle and session), so
-   another run in the pane starts its own. Once per episode it writes a line in
-   `logs/blocked.log` with the time and the last screen lines, and tells the
-   lead; a permission prompt also reaches the desktop. The told episode
-   marks the agent's attention `waiting_on_the_human`, which the watcher
-   keeps once in the Epic's Hub inbox (an `attention` entry) and rings the
-   Hub's personal agent for. The episode ends when the prompt is gone. A Claude Code agent's permission dialog in an
-   unattended session blocks the request itself when its clock runs out, so
-   it is no episode (the claude profile's `claude.permission_countdown` dialog, `self_denying`): the dialog's footer is
-   the last one near the bottom with only the pane's chrome below it, and
-   its countdown warning ("Claude Code will automatically block this request
-   in M:SS, to avoid holding up an unattended session") starts on a line of
-   its own right above the dialog's question and options. The phrase anywhere
-   else, the command or description the dialog asks about included, does not
-   count.
+   blocked, or a trust screen while the agent does not report working, with or
+   without mail. It is the only owner of these two shapes. Each episode belongs
+   to one agent run (`BlockedBy`, handle and session), so another run in the
+   pane starts its own. Once per episode it writes a line in
+   `logs/blocked.log` with the time and the last screen lines, and tells one
+   side:
+   - *A permission or trust dialog* is told to the user's desktop alone, once
+     it stands for 2 s (`core.DialogStands`), and to no agent: only the user
+     answers it, and an agent that heard of it would spend a turn on nothing.
+     The notice says who asks, in which Epic, and for which tool, with the
+     program a shell command starts with; the rest of the harness's message
+     may hold a secret and stays out. Two seconds let a dialog go by itself (a
+     hook answered it, or the user at the pane did). All agents of the
+     session count, those the lead does not supervise included. The next
+     dialog in the pane is an episode of its own (`BlockedOn`).
+   - *Any other wait* (a question, a sign-in, a status without a kind) of an
+     agent the lead supervises is told to the lead once it was held for 30 s.
+     The lead's own goes to another model family and the desktop.
+
+   A dialog does not wait for the 5 s look: the harnesses report it to Rex
+   within a quarter of a second of drawing it, so the watcher follows the
+   session's program statuses (`followDialogs`, `rex.Client.FollowStatus`) and
+   looks at the pane 2 s after a blocked one. A status that is not blocked ends
+   the dialog's episode, so two dialogs with half a second of work between them
+   are two. The looks remain for what no report brings: a trust dialog that only
+   the screen shows, and a follower that ended, which is started again after
+   5 s. The follower is a `rex do` that writes an empty line every 5 s, so it
+   ends by itself after a watcher that was killed. An agent that stops at a
+   dialog before it is adopted is known to no watcher; whoever waits for its
+   start (`AwaitStartup`) tells the desktop, after the same 2 s, and the
+   agent keeps that episode once it is adopted.
+
+   An episode 30 s old marks the agent's attention `waiting_on_the_human`,
+   which the watcher keeps once in the Epic's Hub inbox (an `attention` entry)
+   and rings the Hub's personal agent for: the way to a user who is away from
+   the desktop. The episode ends when the prompt is gone.
+
+   Claude Code's permission dialog in an unattended session refuses the request
+   itself when its clock runs out (the claude profile's
+   `claude.permission_countdown` dialog, `self_denying`). It is a dialog as any
+   other: it stands for two minutes, in which the user can still allow what the
+   agent would else not get.
 
 A transcript or blocked finding about the lead itself goes to a live,
 unflagged agent of another model family, since a blocked lead cannot
@@ -1422,7 +1455,7 @@ about it, and on macOS a click on it leads there (`Env.notify`):
 
 | Notice | Pane |
 | --- | --- |
-| an agent waits on a prompt, or is hung or stalled | that agent's |
+| an agent waits at a permission or trust dialog, the lead waits on a prompt, or an agent is hung or stalled | that agent's |
 | a turn ended in an error or at a limit, and nobody could be told | that agent's |
 | an agent's mail is stuck, or its pane cannot be recovered, and nobody else is there to tell | that agent's |
 | an Epic was opened | its lead's |
@@ -1594,8 +1627,8 @@ content hash).
   out when it does not resolve there); `attention` (handle to
   `turn_error@<ts>`, `waiting_on_the_human@<ts>`, `stalled@<ts>` for every
   live agent of the session, `[]` when nothing waits;
-  `waiting_on_the_human` appears only once the blocked look has told the
-  episode, after 30 s, and carries when it began); `view` (as
+  `waiting_on_the_human` appears once the wait is 30 s old, and carries when
+  it began); `view` (as
   `epic show` reads it: view.json through `withStored`, or
   the lifecycle alone with a `no_view` gap; a session with a hand-back but
   neither a view nor a lifecycle reads as that hand-back alone, with the same
@@ -1768,15 +1801,22 @@ saved target. Neither is the server endpoint: it is the lease's, because the
 waker's environment is not guaranteed to carry `REX_SERVER`, and a lease can
 move.
 
-`amq wake` is started with `--inject-timeout 10s` (`amq.InjectTimeout`). amq
+`amq wake` is started with `--inject-timeout 20s` (`amq.InjectTimeout`). amq
 kills an injector still running then and holds its cohort as failed, even
 after a progress line, so the injector reports within `app.InjectBudget`
-(9 s from its start), leaving 1 s for the process around it. Each step has
+(19 s from its start), leaving 1 s for the process around it. The waker says
+its timeout in `COREX_INJECT_TIMEOUT`, which amq hands to the injector, since
+a waker outlives an upgrade of corex: one that says none was started with
+10 s, or was repaired by amq, and its injector ends within 9 s. Each step has
 a deadline counted back from that end, so a slow step gives up its own share
 and pushes nothing later: the unsupervised stuck check (1 s), logging the
 attempt (1 s, the ledger lock waited for no longer), `app.ConfirmBudget`
 (4 s) to confirm and clean up, and observing before the write gets the rest
-(2 s); an observation that runs out of it defers, and amq rings again. A Rex
+(12 s, or 2 s under a waker with 10 s); an observation that runs out of it
+defers, and amq rings again, after 5 s at first and up to 2 min later. It asks
+Rex about seven questions, each a process: 2 s did for them on an idle Mac,
+and on one with a load of 100 a hundred doorbells were put off within two
+hours, some for minutes (2026-12-28, **reproduced**). A Rex
 call outlives its context by at most `rex.CancelGrace` (0.5 s, waiting for
 output a wrapper's child may hold), and every step that ends in one keeps
 that grace inside its share. The watchdog's handoff of a pane it found ready
@@ -2150,14 +2190,14 @@ stall the send or every tab's adoption.
 
 A waker is judged by whether it lives, never by how fast it answers. `amq wake
 check` asks the waker's loop and waits one second for it, and the loop answers
-nothing while it runs the injector, which may take 10 s (`InjectTimeout`): the
+nothing while it runs the injector, which may take 20 s (`InjectTimeout`): the
 check then says `degraded`, `live`, and `health.status` `unresponsive`
 (measured with amq 0.299.0). A waker brought back while mail waits rings at
 once, so this is its usual first state. A live waker of ours is therefore kept
 whether or not its loop answered (`DecideWake`); taking it for a dead one
 replaced it in mid-doorbell, which rang twice. A collect, which has the time,
 looks at a silent waker until it answers, and reports one silent for longer
-than a doorbell takes (12 s) as hung. It is not replaced: `amq wake retire`
+than a doorbell takes (22 s) as hung. It is not replaced: `amq wake retire`
 waits for the same loop, and did not return for a stopped process in 70 s.
 
 A waker that was started and still runs when its caller's time ends is slow,
@@ -3765,8 +3805,10 @@ with none, asks the user (or the user reads it in the Hub's inbox). On those wor
    (`worktree_<code>`) or no answer (`worktree_unchecked`) refuses the close,
    with `path`, `branch`, and the `dirty` and `unpushed` counts. corex's own
    counts do not decide: they call a squash-merged commit unpushed. The dry
-   run is bounded at 10 s (`forecastFor`), fetches nothing, and is asked
-   before the lifecycle locks, so work that appears after it is left to the
+   run has the 2 min git-slot gives any command, since it reads every
+   submodule; git-slot ends it itself, and the refusal says that it was the
+   time limit. The close's own 30 s (`CloseRequest.Within`) begin after it. It
+   fetches nothing, and is asked before the lifecycle locks, so work that appears after it is left to the
    park, which keeps the slot. It is asked only once the records say the
    caller may close the Epic (`checkWorktree`), and never for a close already
    done. A slot with no lease, or whose lease a successor holds, is not in
@@ -3995,11 +4037,22 @@ last message, then `idle` with `end_turn`. A hand-back made before the lead
 read the latest message (`UnreadAt`, from amq's unread box and receipts) is
 told, and the turn goes on. A question (`epic ask`) is an agent message with
 its numbered choices, `requires_action`, and an `elicitation/create` form of
-one text field; a number answers as that choice (`PickedChoice`). A client
+one text field; a number answers as that choice (`PickedChoice`). The form's
+`_meta.corex` has the same as data: `question`, without its choices, and
+`choices`, each a `const` (the number that answers it) and a `title`. They are
+no `enum` and no field of their own: the user's own words answer too, and a
+client that settles a form by one answer could not show two fields. A client
 that declines ends the turn: the lead is told nothing, the question stays
 open, and the next prompt answers it. A client without form elicitation gets
 the message and an idle session. An Epic whose lead left, or whose turn ended
 in an error, ends the turn with `error`.
+
+What failed is told in words and as data, corex's own `code` and `reason`,
+either left out where there is none: in `error.data` of a refused request and
+of the `idle` state, and in `_meta.corex` of a notice and of the message that
+says that a prompt was not delivered. The `reason` of a lead's failed turn is
+the inbox subject (`lead_departed`, `lead_turn_error`, `lead_turn_limit`), with
+no `code`.
 
 A client is shown one projection (`timeline`, `settle`) of two records: the
 session's own (`acp/sessions/<id>.json`: its prompts, their idempotency keys

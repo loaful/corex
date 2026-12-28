@@ -215,10 +215,11 @@ func observeRole(t *testing.T, role string) roleOutcome {
 	}
 	o.unrestCounted = slices.ContainsFunc(busy, func(b string) bool { return strings.HasPrefix(b, "pi-01:") })
 
-	// Supervision: the subject sits on a permission prompt; the watchdog
-	// starts an episode only for an agent it supervises.
+	// Supervision: the subject waits at a question, which is the lead's to hear
+	// of; the watchdog starts an episode only for an agent it supervises. (A
+	// permission is the user's to hear of, whatever the role.)
 	term.mu.Lock()
-	term.states = map[string]rex.Status{"block:r": {State: "blocked", Kind: "permission"}}
+	term.states = map[string]rex.Status{"block:r": {State: "blocked", Kind: "question"}}
 	term.mu.Unlock()
 	e.watchdog(ctx, orch, s)
 	mark, err := e.Store.HealthMark("block:r")

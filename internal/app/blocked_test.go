@@ -26,13 +26,13 @@ func blockedLines(t *testing.T, e Env) []string {
 	return strings.Split(strings.TrimSpace(string(b)), "\n")
 }
 
-// The orchestrator itself sits on a permission prompt with no mail pending:
+// The orchestrator itself sits on a question with no mail pending:
 // after StuckFor it is noticed once (one desktop notification, one line in
 // logs/blocked.log), and never again in the same episode; no key is pressed.
 func TestTheOrchestratorBlockedWithoutMailIsNoticedOnce(t *testing.T) {
 	e, term, orch, s, now, desktop := healthWorld(t)
 	panes := noticePanes(&e)
-	term.states = map[string]rex.Status{"block:g": {State: "blocked", Kind: "permission"}}
+	term.states = map[string]rex.Status{"block:g": {State: "blocked", Kind: "question"}}
 	e.watchdog(context.Background(), orch, s) // first seen
 	if len(*desktop) != 0 || len(blockedLines(t, e)) != 0 {
 		t.Fatalf("told before StuckFor: %v", *desktop)
@@ -45,7 +45,7 @@ func TestTheOrchestratorBlockedWithoutMailIsNoticedOnce(t *testing.T) {
 		t.Fatalf("desktop: %v", *desktop)
 	}
 	wantPanes(t, panes, "block:g")
-	if lines := blockedLines(t, e); len(lines) != 1 || !strings.Contains(lines[0], "orch-01") || !strings.Contains(lines[0], "permission") {
+	if lines := blockedLines(t, e); len(lines) != 1 || !strings.Contains(lines[0], "orch-01") || !strings.Contains(lines[0], "question") {
 		t.Fatalf("blocked.log: %v", lines)
 	}
 	if len(term.writes) != 0 || len(term.keys) != 0 || len(term.detaches) != 0 {
@@ -54,7 +54,7 @@ func TestTheOrchestratorBlockedWithoutMailIsNoticedOnce(t *testing.T) {
 	// It clears, then blocks again: a new episode, told again.
 	term.states["block:g"] = rex.Status{State: "idle"}
 	e.watchdog(context.Background(), orch, s)
-	term.states["block:g"] = rex.Status{State: "blocked", Kind: "permission"}
+	term.states["block:g"] = rex.Status{State: "blocked", Kind: "question"}
 	e.watchdog(context.Background(), orch, s)
 	*now = now.Add(core.StuckFor + time.Second)
 	e.watchdog(context.Background(), orch, s)
@@ -90,8 +90,8 @@ func TestABlockedOrchestratorIsToldToAnotherFamily(t *testing.T) {
 	}
 }
 
-// A blocked peer with mail pending is reported once, by this look: the
-// undelivered-mail path leaves blocked prompts to it.
+// A peer at a permission dialog with mail pending is told of once, to the user:
+// the undelivered-mail path leaves blocked prompts to this look.
 func TestABlockedPeerWithMailIsReportedOnce(t *testing.T) {
 	e, term, orch, s, now, _ := healthWorld(t)
 	panes := noticePanes(&e)
@@ -105,7 +105,7 @@ func TestABlockedPeerWithMailIsReportedOnce(t *testing.T) {
 	e.watchdog(context.Background(), orch, s)
 	*now = now.Add(time.Minute)
 	e.watchdog(context.Background(), orch, s)
-	if len(blockedLines(t, e)) != 1 || len(inboxOf(t, e, "orch-01")) != 1 {
+	if len(blockedLines(t, e)) != 1 || len(inboxOf(t, e, "orch-01")) != 0 {
 		t.Fatalf("blocked.log %v orchestrator inbox %v", blockedLines(t, e), inboxOf(t, e, "orch-01"))
 	}
 	wantPanes(t, panes, block)
@@ -165,7 +165,7 @@ func TestMailDoesNotResetABlock(t *testing.T) {
 // A blocked episode belongs to one agent run: a new agent blocked in a pane
 // whose previous agent was already reported is reported too, once.
 func TestANewAgentInABlockedPaneIsReported(t *testing.T) {
-	e, term, orch, s, now, _ := healthWorld(t)
+	e, term, orch, s, now, desktop := healthWorld(t)
 	if err := e.Store.PutHealthMark(block, store.HealthMark{BlockedSince: now.Add(-10 * time.Minute), BlockedTold: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -173,13 +173,13 @@ func TestANewAgentInABlockedPaneIsReported(t *testing.T) {
 	e.watchdog(context.Background(), orch, s)
 	*now = now.Add(core.StuckFor + time.Second)
 	e.watchdog(context.Background(), orch, s)
-	if len(inboxOf(t, e, "orch-01")) != 1 || len(blockedLines(t, e)) != 1 {
-		t.Fatalf("orchestrator inbox %v blocked.log %v, want one each", inboxOf(t, e, "orch-01"), blockedLines(t, e))
+	if len(*desktop) != 1 || len(blockedLines(t, e)) != 1 {
+		t.Fatalf("desktop %v blocked.log %v, want one each", *desktop, blockedLines(t, e))
 	}
 	*now = now.Add(time.Minute)
 	e.watchdog(context.Background(), orch, s)
-	if len(inboxOf(t, e, "orch-01")) != 1 || len(blockedLines(t, e)) != 1 {
-		t.Fatalf("told again: orchestrator inbox %v blocked.log %v", inboxOf(t, e, "orch-01"), blockedLines(t, e))
+	if len(*desktop) != 1 || len(blockedLines(t, e)) != 1 {
+		t.Fatalf("told again: desktop %v blocked.log %v", *desktop, blockedLines(t, e))
 	}
 }
 
@@ -241,10 +241,10 @@ const claudeAutoBlockDialog = "\n╌╌╌╌╌╌╌╌\n│ rm -rf /tmp/x\n�
 	"⚠ Claude Code will automatically block this request\nin 1:24, to avoid holding up an unattended session\n" +
 	"Do you want to proceed?\n❯ 1. Yes\n  2. No\nEsc to cancel · Tab to amend\n────────\n implementer(claude-07)"
 
-// Claude Code's unattended permission dialog denies itself when its clock
-// runs out: nobody needs to answer it, so held past StuckFor it is no notice,
-// no blocked.log line, and no attention.
-func TestClaudesSelfDenyingCountdownIsNotBlockedOnTheHuman(t *testing.T) {
+// Claude Code's unattended permission dialog refuses itself when its clock runs
+// out, two minutes on: until then the user can still answer it, so it is told
+// as any other, once.
+func TestClaudesSelfDenyingCountdownIsToldAsAnyDialog(t *testing.T) {
 	e, term, orch, s, now, desktop := healthWorld(t)
 	term.states = map[string]rex.Status{"block:g": {State: "blocked", Kind: "permission"}}
 	term.box = claudeAutoBlockDialog
@@ -252,13 +252,13 @@ func TestClaudesSelfDenyingCountdownIsNotBlockedOnTheHuman(t *testing.T) {
 		e.watchdog(context.Background(), orch, s)
 		*now = now.Add(core.StuckFor + time.Second)
 	}
-	if a := attentionOf(t, e, orch); len(a) != 0 || len(*desktop) != 0 || len(blockedLines(t, e)) != 0 {
+	if a := attentionOf(t, e, orch); len(a) != 1 || len(*desktop) != 1 || len(blockedLines(t, e)) != 1 {
 		t.Fatalf("a self-denying countdown: attention %v desktop %v blocked.log %v", a, *desktop, blockedLines(t, e))
 	}
 }
 
 // A trust phrase the transcript quotes above the countdown does not turn it
-// into a trust screen: the countdown still denies itself.
+// into a trust screen: the user is told of a permission.
 func TestAQuotedTrustPhraseDoesNotHideASelfDenyingCountdown(t *testing.T) {
 	e, term, orch, s, now, desktop := healthWorld(t)
 	term.states = map[string]rex.Status{"block:g": {State: "blocked", Kind: "permission"}}
@@ -267,7 +267,7 @@ func TestAQuotedTrustPhraseDoesNotHideASelfDenyingCountdown(t *testing.T) {
 		e.watchdog(context.Background(), orch, s)
 		*now = now.Add(core.StuckFor + time.Second)
 	}
-	if a := attentionOf(t, e, orch); len(a) != 0 || len(*desktop) != 0 || len(blockedLines(t, e)) != 0 {
+	if a := attentionOf(t, e, orch); len(a) != 1 || len(*desktop) != 1 || !strings.Contains((*desktop)[0], "for permission") || len(blockedLines(t, e)) != 1 {
 		t.Fatalf("a countdown under a quoted trust phrase: attention %v desktop %v blocked.log %v", a, *desktop, blockedLines(t, e))
 	}
 }
@@ -305,13 +305,13 @@ func TestACountdownInTheApprovedCommandDoesNotHideABlockedPrompt(t *testing.T) {
 // The countdown is Claude Code's: a blocked agent of another harness is told
 // whatever its screen quotes.
 func TestACountdownOnAnotherHarnessIsStillBlocked(t *testing.T) {
-	e, term, orch, s, now, _ := healthWorld(t)
+	e, term, orch, s, now, desktop := healthWorld(t)
 	term.states = map[string]rex.Status{block: {State: "blocked", Kind: "permission"}}
-	term.box = claudeAutoBlockDialog
+	term.screens = map[string]string{block: claudeAutoBlockDialog}
 	e.watchdog(context.Background(), orch, s)
 	*now = now.Add(core.StuckFor + time.Second)
 	e.watchdog(context.Background(), orch, s)
-	if len(inboxOf(t, e, "orch-01")) != 1 || len(blockedLines(t, e)) != 1 {
-		t.Fatalf("a blocked codex peer: orchestrator inbox %v blocked.log %v", inboxOf(t, e, "orch-01"), blockedLines(t, e))
+	if len(*desktop) != 1 || len(blockedLines(t, e)) != 1 {
+		t.Fatalf("a blocked codex peer: desktop %v blocked.log %v", *desktop, blockedLines(t, e))
 	}
 }

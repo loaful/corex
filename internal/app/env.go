@@ -36,6 +36,9 @@ type Terminal interface {
 	// Glance reads a session's layout and what its panes show in one rex
 	// process: the session watcher's looks (glance.go).
 	Glance(ctx context.Context, session string, blocks []string, reads rex.GlanceReads) (rex.Glance, error)
+	// FollowStatus calls reported with each program status a block of
+	// session reports, until ctx ends or the follower does (blocked.go).
+	FollowStatus(ctx context.Context, session string, reported func(rex.StatusReport)) error
 	RenameBlock(ctx context.Context, block, label string) error
 	RenameWindow(ctx context.Context, window, label string) error
 	Title(ctx context.Context, block string) (string, error)
@@ -182,7 +185,8 @@ type appTimings struct {
 	openingFor       time.Duration
 	taskFor          time.Duration
 	// keeperEnds: a keeper with nothing left but a task that may be late ends.
-	keeperEnds bool
+	keeperEnds   bool
+	dialogStands time.Duration
 }
 
 func (e Env) confirmBudget() time.Duration { return cmp.Or(e.timings.confirmBudget, ConfirmBudget) }
@@ -192,6 +196,7 @@ func (e Env) interruptWindow() time.Duration {
 }
 func (e Env) settleWindow() time.Duration  { return cmp.Or(e.timings.settleFor, settleFor) }
 func (e Env) awaitInterval() time.Duration { return cmp.Or(e.timings.awaitEvery, awaitEvery) }
+func (e Env) dialogStands() time.Duration  { return cmp.Or(e.timings.dialogStands, core.DialogStands) }
 func (e Env) baseFetchWindow() time.Duration {
 	return cmp.Or(e.timings.baseFetchTimeout, baseFetchTimeout)
 }

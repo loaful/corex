@@ -71,6 +71,27 @@ func TestSettle(t *testing.T) {
 	}
 }
 
+// A turn that failed says why as data, and the next one starts with none.
+func TestSettleSaysTheCause(t *testing.T) {
+	opening := item{prompt: &store.ACPPrompt{State: store.ACPPromptSent}}
+	left := item{row: &store.HubInboxEntry{Seq: 1, Subject: "lead_departed", Body: "body"}, says: app.SaysTrouble}
+	failed := item{prompt: &store.ACPPrompt{State: store.ACPPromptFailed, ErrorCode: "conflict", ErrorReason: "no_live_lead"}}
+	more := item{prompt: &store.ACPPrompt{State: store.ACPPromptSent}, relay: 2}
+	for _, tc := range []struct {
+		name  string
+		items []item
+		want  cause
+	}{
+		{"the lead left", []item{opening, left}, cause{Reason: "lead_departed"}},
+		{"a message not delivered", []item{failed}, cause{Code: "conflict", Reason: "no_live_lead"}},
+		{"more work after it", []item{opening, left, more}, cause{}},
+	} {
+		if st := settle(tc.items, judge{}); st.cause != tc.want {
+			t.Errorf("%s: %+v, want %+v", tc.name, st.cause, tc.want)
+		}
+	}
+}
+
 // A message stands after what its sender had been shown, and the entry it was
 // sent as is not told a second time.
 func TestTimeline(t *testing.T) {

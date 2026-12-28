@@ -547,7 +547,7 @@ func TestWatcherCatchUpSweepsTheHub(t *testing.T) {
 		liveAttentionAgents(t, e2)
 		openRingStore(t, e2, hub2)
 		w := recordOf(t, e2, "codex-03")
-		e2.Rex.(*fakeTerm).states = map[string]rex.Status{w.BlockID: {State: "blocked", Kind: "permission"}}
+		e2.Rex.(*fakeTerm).states = map[string]rex.Status{w.BlockID: {State: "blocked", Kind: "question"}}
 		if err := e2.Store.PutHealthMark(w.BlockID, store.HealthMark{
 			BlockedSince: e2.Now().Add(-time.Hour).UTC(), BlockedTold: true, BlockedBy: turnKey(w),
 		}); err != nil {

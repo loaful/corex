@@ -64,7 +64,7 @@ func gitSlotRunContext(ctx context.Context) (context.Context, context.CancelFunc
 	return context.WithTimeout(ctx, gitSlotDefaultTimeout+gitSlotGrace)
 }
 
-// gitSlotTimeout derives git-slot assign's --timeout from ctx: git-slot's 2m
+// gitSlotTimeout derives a git-slot command's --timeout from ctx: git-slot's 2m
 // default when ctx has no deadline, else the remaining deadline minus a grace
 // margin so git-slot times out cleanly before exec.CommandContext kills it.
 func gitSlotTimeout(ctx context.Context) time.Duration {
@@ -223,9 +223,13 @@ const slotNoAnswer = "no_answer"
 // branch that tracks the remote's default branch.
 const slotBroken = "slot_broken"
 
+// slotCancelled is git-slot's code for a command its --timeout or a signal
+// ended.
+const slotCancelled = "cancelled"
+
 // slotUnreadable are git-slot codes that say nothing of the slot's state:
 // the park's release is uncertain, not refused.
-var slotUnreadable = []string{"internal", "cancelled", "git_failed", "precondition_failed", "rollback_incomplete"}
+var slotUnreadable = []string{"internal", slotCancelled, "git_failed", "precondition_failed", "rollback_incomplete"}
 
 // park runs `git-slot park <slot> --lease <lease>`: the ordinary,
 // hook-respecting, non-destructive park, applied only when the slot's mark
@@ -239,13 +243,23 @@ func (g GitSlot) park(ctx context.Context, repo, slot, lease string) slotRelease
 
 // forecast is what park would answer now, by git-slot's own dry run of it:
 // the same rules (work squash-merged since is delivered, a successor's slot
-// is not this lease's), but no fetch, no hook, and nothing changed.
+// is not this lease's), but no fetch, no hook, and nothing changed. It reads
+// every submodule, so it may take as long as a park; one that its --timeout
+// ends gave no answer, and Detail says that it was the time.
 func (g GitSlot) forecast(ctx context.Context, repo, slot, lease string) slotRelease {
-	env, err := g.run(ctx, repo, "park", slot, "--lease", lease, "--dry-run")
+	limit, asked := gitSlotTimeout(ctx), time.Now()
+	env, err := g.run(ctx, repo, "park", slot, "--lease", lease, "--dry-run", "--timeout", limit.String())
 	if err == nil && env.OK {
 		return slotRelease{Outcome: store.AcqReleased}
 	}
-	return releaseOf(env, err)
+	rel := releaseOf(env, err)
+	if rel.Reason == slotCancelled {
+		rel.Reason = slotNoAnswer
+	}
+	if rel.Reason == slotNoAnswer && time.Since(asked) >= limit {
+		rel.Detail = fmt.Sprintf("git-slot did not finish its check of %s within the time limit of %s: %s", slot, limit, rel.Detail)
+	}
+	return rel
 }
 
 // releaseOf is a park's answer, or that none came (err).
@@ -720,9 +734,6 @@ func slotRefusal(a slotAssign) error {
 	}
 	return refusal(fault.FailedPrecondition, "worktree_"+a.Code, "the Epic's worktree: %s", msg)
 }
-
-// forecastFor bounds git-slot's dry run of a park, which touches no network.
-const forecastFor = 10 * time.Second
 
 // releaseFor bounds a git-slot park release: it runs after a failure or
 // close, often once the caller's context has ended, aligned with git-slot

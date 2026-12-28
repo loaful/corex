@@ -217,6 +217,11 @@ func SentAs(x store.HubInboxEntry, opID string) bool {
 	return x.Kind == store.InboxOperator && x.DedupeKey == "operator:"+opID
 }
 
+// QuestionAlone is what the question x asks, without its choices.
+func QuestionAlone(x store.HubInboxEntry) string {
+	return strings.TrimSuffix(x.Body, choiceList(x.Choices))
+}
+
 // QuestionText is the question x as its reader sees it, with how to answer.
 func QuestionText(x store.HubInboxEntry) string {
 	if len(x.Choices) == 0 {
