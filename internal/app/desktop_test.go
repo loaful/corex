@@ -66,7 +66,7 @@ func TestADesktopNoticeNotShownIsLogged(t *testing.T) {
 	was := Diagnostics
 	Diagnostics = &diag
 	t.Cleanup(func() { Diagnostics = was })
-	Env{}.desktop(context.Background(), "corex: lead stalled", "stalled")
+	Env{}.desktop(context.Background(), Location{}, "corex: lead stalled", "stalled")
 	if !strings.Contains(diag.String(), `desktop notice "corex: lead stalled" not shown`) || !strings.Contains(diag.String(), "cannot open display") {
 		t.Fatalf("the failure was not logged: %q", diag.String())
 	}
@@ -77,7 +77,7 @@ func TestADesktopNoticeNotShownIsLogged(t *testing.T) {
 		t.Fatalf("COREX_NO_DESKTOP: %v, want errDesktopOff", err)
 	}
 	diag.Reset()
-	Env{}.desktop(context.Background(), "corex", "stalled")
+	Env{}.desktop(context.Background(), Location{}, "corex", "stalled")
 	if diag.Len() != 0 {
 		t.Fatalf("COREX_NO_DESKTOP is logged: %q", diag.String())
 	}

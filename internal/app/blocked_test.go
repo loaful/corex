@@ -31,6 +31,7 @@ func blockedLines(t *testing.T, e Env) []string {
 // logs/blocked.log), and never again in the same episode; no key is pressed.
 func TestTheOrchestratorBlockedWithoutMailIsNoticedOnce(t *testing.T) {
 	e, term, orch, s, now, desktop := healthWorld(t)
+	panes := noticePanes(&e)
 	term.states = map[string]rex.Status{"block:g": {State: "blocked", Kind: "permission"}}
 	e.watchdog(context.Background(), orch, s) // first seen
 	if len(*desktop) != 0 || len(blockedLines(t, e)) != 0 {
@@ -43,6 +44,7 @@ func TestTheOrchestratorBlockedWithoutMailIsNoticedOnce(t *testing.T) {
 	if len(*desktop) != 1 || !strings.Contains((*desktop)[0], "lead orch-01 waits on you") {
 		t.Fatalf("desktop: %v", *desktop)
 	}
+	wantPanes(t, panes, "block:g")
 	if lines := blockedLines(t, e); len(lines) != 1 || !strings.Contains(lines[0], "orch-01") || !strings.Contains(lines[0], "permission") {
 		t.Fatalf("blocked.log: %v", lines)
 	}
@@ -92,6 +94,7 @@ func TestABlockedOrchestratorIsToldToAnotherFamily(t *testing.T) {
 // undelivered-mail path leaves blocked prompts to it.
 func TestABlockedPeerWithMailIsReportedOnce(t *testing.T) {
 	e, term, orch, s, now, _ := healthWorld(t)
+	panes := noticePanes(&e)
 	term.states = map[string]rex.Status{block: {State: "blocked", Kind: "permission"}}
 	if err := amq.Send(context.Background(), e.AMQ, e.Paths.Root(), "orch-01", "codex", "task", "do it"); err != nil {
 		t.Fatal(err)
@@ -105,6 +108,7 @@ func TestABlockedPeerWithMailIsReportedOnce(t *testing.T) {
 	if len(blockedLines(t, e)) != 1 || len(inboxOf(t, e, "orch-01")) != 1 {
 		t.Fatalf("blocked.log %v orchestrator inbox %v", blockedLines(t, e), inboxOf(t, e, "orch-01"))
 	}
+	wantPanes(t, panes, block)
 	if len(term.writes) != 0 || len(term.keys) != 0 {
 		t.Fatalf("acted: %s keys %v", acted(term), term.keys)
 	}

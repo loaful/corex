@@ -730,7 +730,7 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 	if rec != nil {
 		rec.SessionID, rec.LeadBlock, rec.PriorSessions = session, blocks[0], nil
 	}
-	lc, err := e.startEpic(ctx, o, seed, op.By(), rec)
+	lc, err := e.startEpic(ctx, o, seed, blocks[0], op.By(), rec)
 	release()
 	release = func() {}
 	switch {

@@ -6,10 +6,12 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/loaful/corex/internal/amq"
 	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/rex"
 	"github.com/loaful/corex/internal/store"
 	"github.com/loaful/corex/internal/transcript"
 )
@@ -44,7 +46,7 @@ func (e Env) healthWithTracker(ctx context.Context, orch agent, s Session, term 
 	screen := e.screenLines(ctx, term, rec)
 	desktop, err := e.tellFindings(ctx, orch, s, rec, tail, h, screen)
 	for _, text := range desktop {
-		e.desktop(ctx, "corex", text)
+		e.desktop(ctx, rec.pane(), "corex", text)
 	}
 	// Forward a fresh stall of the session's lead to its Hub inbox outside
 	// LockHealth, independent of whether a peer notice succeeded, keyed by
@@ -281,7 +283,7 @@ func (e Env) reportTurnError(ctx context.Context, kind core.Kind, loc Location, 
 		if err := e.markTurnErrorDetail(ctx, rec, detail); err != nil {
 			// Unmarked, the agent would be routed further error notices
 			// though it may be unable to act: the user hears instead.
-			e.desktop(ctx, "corex", summary+" (turn-error flag failed: "+err.Error()+")")
+			e.desktop(ctx, rec.pane(), "corex", summary+" (turn-error flag failed: "+err.Error()+")")
 			return err
 		}
 	case core.NoticeTurnLimit:
@@ -295,7 +297,7 @@ func (e Env) reportTurnError(ctx context.Context, kind core.Kind, loc Location, 
 		return ok && e.flagged(cand)
 	})
 	if !found {
-		e.desktop(ctx, "corex", summary)
+		e.desktop(ctx, rec.pane(), "corex", summary)
 		return nil
 	}
 	subject, body := core.ErrorNotice(peerOf(rec), code, detail, why, tail)
@@ -305,7 +307,7 @@ func (e Env) reportTurnError(ctx context.Context, kind core.Kind, loc Location, 
 	err = e.sendSystem(mctx, rec.Handle, to.Handle, subject, body)
 	cancel()
 	if err != nil {
-		e.desktop(ctx, "corex", summary+" (mail to "+string(to.Handle)+" failed)")
+		e.desktop(ctx, rec.pane(), "corex", summary+" (mail to "+string(to.Handle)+" failed)")
 		return err
 	}
 	return nil
@@ -413,20 +415,55 @@ func (e Env) sendSystem(ctx context.Context, from, to core.Handle, subject, body
 	return e.sendAs(ctx, from, to, true, "--kind", "status", "--notify", "wake", "--priority", "normal", "--labels", amq.SystemLabel, "--subject", subject, "--body", body)
 }
 
-// notify shows text on the user's desktop through Env.Notify. Its error says
-// the user was not shown it: errDesktopOff when COREX_NO_DESKTOP is set.
-func (e Env) notify(ctx context.Context, title, text string) error {
+// notify shows text on the user's desktop. A click on the notice leads to
+// pane, where the user has something to do about it; the zero pane is for one
+// that is about none. When Rex cannot show it from there, it is shown as one
+// that leads nowhere. Its error says the user was not shown it: errDesktopOff
+// when COREX_NO_DESKTOP is set.
+func (e Env) notify(ctx context.Context, pane Location, title, text string) error {
 	if e.Notify != nil {
-		return e.Notify(title, text)
+		return e.Notify(pane, title, text)
+	}
+	if desktopOS == "darwin" && pane.Block != "" && os.Getenv("COREX_NO_DESKTOP") == "" {
+		err := e.notifyFrom(ctx, pane, title, text)
+		if err == nil {
+			return nil
+		}
+		fmt.Fprintf(Diagnostics, "desktop notice %q leads to no pane: %v\n", title, err)
 	}
 	return notifyDesktop(ctx, title, text)
+}
+
+// paneNoticeFor bounds the try to show a notice from its pane: one whose
+// program does not stop drawing for so long gets none.
+const paneNoticeFor = 2 * time.Second
+
+// notifyFrom shows the notice from pane (rex.Client.Notify), in at most half of
+// what ctx leaves: the notifier it falls back to needs the rest, and has at
+// least desktopReserve. With less than that for each the pane is not asked. Its
+// error says that nothing was shown, so a notice is never shown twice.
+func (e Env) notifyFrom(ctx context.Context, pane Location, title, text string) error {
+	on, err := e.rexOf(pane.Server)
+	if err != nil {
+		return err
+	}
+	most := paneNoticeFor
+	if dl, ok := ctx.Deadline(); ok {
+		most = min(most, (time.Until(dl)-rex.CancelGrace)/2)
+	}
+	if most < desktopReserve {
+		return errors.New("no time to ask its pane")
+	}
+	ctx, cancel := context.WithTimeout(ctx, most)
+	defer cancel()
+	return on.Notify(ctx, pane.Block, title, text)
 }
 
 // desktop is notify for an alert nothing retries. A notification that cannot
 // be shown is logged: the desktop is often the last place an alert goes, so
 // its failure is the one left to read.
-func (e Env) desktop(ctx context.Context, title, text string) {
-	if err := e.notify(ctx, title, text); err != nil && !errors.Is(err, errDesktopOff) {
+func (e Env) desktop(ctx context.Context, pane Location, title, text string) {
+	if err := e.notify(ctx, pane, title, text); err != nil && !errors.Is(err, errDesktopOff) {
 		fmt.Fprintf(Diagnostics, "desktop notice %q not shown: %v\n", title, err)
 	}
 }

@@ -607,10 +607,10 @@ func TestAnOpenedEpicInterruptedBeforeItsNoticeShowsOne(t *testing.T) {
 	// between leaves the notice to its retry.
 	show := w.e.Notify
 	recorded := false
-	w.e.Notify = func(title, text string) error {
+	w.e.Notify = func(pane Location, title, text string) error {
 		_, ok, err := w.e.Store.EpicLifecycle(session)
 		recorded = recorded || ok || err != nil
-		return show(title, text)
+		return show(pane, title, text)
 	}
 	root := w.at(t, "block:c")
 	var wg sync.WaitGroup
@@ -634,16 +634,20 @@ func TestAnOpenedEpicInterruptedBeforeItsNoticeShowsOne(t *testing.T) {
 		t.Error("the Epic was recorded before its notice")
 	}
 	// The same of a first run that nothing interrupts.
-	w.e.Notify = func(title, text string) error {
+	var opened Location
+	w.e.Notify = func(pane Location, title, text string) error {
+		opened = pane
 		w.term.mu.Lock()
 		session = fmt.Sprintf("session:epic-%d", len(w.term.sessions_))
 		w.term.mu.Unlock()
 		_, ok, err := w.e.Store.EpicLifecycle(session)
 		recorded = recorded || ok || err != nil
-		return show(title, text)
+		return show(pane, title, text)
 	}
 	if res := w.open(t, w.at(t, "block:a"), EpicRequest{Name: "logout", OpID: "op-2"}); res.SessionID != session || recorded || len(*w.shown) != 2 {
 		t.Errorf("a run of its own: %s, recorded before its notice %v, shown %q", res.SessionID, recorded, *w.shown)
+	} else if opened.Block == "" || opened.Block != res.Lead.Block {
+		t.Errorf("the notice of an opened Epic leads to %q, want its lead %q", opened.Block, res.Lead.Block)
 	}
 }
 
