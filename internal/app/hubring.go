@@ -173,20 +173,14 @@ func (e Env) ringOnce(ctx context.Context, x store.HubInboxEntry, fresh bool) (r
 	return o, errors.Join(err, e.Store.SetHubWait(x.HubKey, x.Seq, !settled))
 }
 
-// showToo shows x, which its owner heard, on the desktop too: a click leads to
-// whoever holds the desk that has not taken the task up. The caller holds
+// showToo shows x, which its owner heard, on the desktop too. The caller holds
 // LockNotify.
 func (e Env) showToo(ctx context.Context, x store.HubInboxEntry) (shown bool, err error) {
 	r, _, err := e.Store.HubRing(x.HubKey, x.Seq, x.DedupeKey)
 	if err != nil {
 		return false, err
 	}
-	recs, err := e.agents()
-	if err != nil {
-		return false, err
-	}
-	holder, _ := deskHolder(recs, core.Desk{Hub: x.HubKey.Dir(), Name: x.FromDesk})
-	return e.showEntry(ctx, x, &r, noticeEvent, holder.pane())
+	return e.showEntry(ctx, x, &r, noticeEvent, agent{})
 }
 
 // carryRing carries r, x's ring, on from its state (the package comment's
@@ -198,7 +192,7 @@ func (e Env) carryRing(ctx context.Context, x store.HubInboxEntry, r store.HubRi
 	}
 	waiting := ringOutcome{Status: ringWaiting}
 	if x.Epic == "" && messageOwner(x).none() {
-		if shown, err := e.showEntry(ctx, x, &r, noticeEvent, e.answererPane(x)); err != nil || !shown {
+		if shown, err := e.showEntry(ctx, x, &r, noticeEvent, agent{}); err != nil || !shown {
 			return waiting, err
 		}
 		return ringOutcome{Status: ringShown, Shown: true}, nil
@@ -238,7 +232,7 @@ func (e Env) carryRing(ctx context.Context, x store.HubInboxEntry, r store.HubRi
 		// Its close says next whether anyone may still be rung.
 		return waiting, nil
 	case epicClosed:
-		if shown, err := e.showEntry(ctx, x, &r, noticeClosed, Location{}); err != nil || !shown {
+		if shown, err := e.showEntry(ctx, x, &r, noticeClosed, agent{}); err != nil || !shown {
 			return waiting, err
 		}
 		r.Suppressed = store.RingEpicClosed
@@ -268,7 +262,7 @@ func (e Env) carryRing(ctx context.Context, x store.HubInboxEntry, r store.HubRi
 			if !runs {
 				target = owner
 			}
-			shown, err := e.showEntry(ctx, x, &r, noticeUnresolved, target.pane())
+			shown, err := e.showEntry(ctx, x, &r, noticeUnresolved, target)
 			return ringOutcome{Status: ringUnresolved, To: s.Target.Handle, Shown: shown},
 				errors.Join(fmt.Errorf("the ring of inbox entry %d to %s is unresolved: %w, so it is not sent again (the entry stays in the Hub's inbox)", x.Seq, s.Target.Handle, why), err)
 		}
@@ -295,11 +289,7 @@ func (e Env) carryRing(ctx context.Context, x store.HubInboxEntry, r store.HubRi
 	} else if opening {
 		return ringOutcome{Status: ringWaiting, Opening: true, Shown: !r.ShownAt.IsZero()}, nil
 	}
-	var lead Location
-	if x.Epic != "" && r.ShownAt.IsZero() {
-		lead = e.leadPane(core.SessionKey{Server: x.HubKey.Server(), SessionID: x.Epic})
-	}
-	shown, err := e.showEntry(ctx, x, &r, noticeNoOwner, lead)
+	shown, err := e.showEntry(ctx, x, &r, noticeNoOwner, agent{})
 	return ringOutcome{Status: ringWaiting, Shown: shown}, err
 }
 

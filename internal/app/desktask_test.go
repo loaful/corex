@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -231,6 +232,43 @@ func TestALateTaskIsToldOnce(t *testing.T) {
 	}
 	if got := w.unanswered(t, "alpha"); !slices.Contains(got, mine) || !slices.Contains(got, users) {
 		t.Errorf("a late task is off the list: %v", got)
+	}
+}
+
+// A click on the notice of a late task leads to the Coordinator that has not
+// taken it up, whether its sender hears of it, is the user, or has left.
+func TestTheNoticeOfALateTaskLeadsToItsCoordinator(t *testing.T) {
+	for _, sender := range []string{"an agent that hears", "an agent that left", "the user"} {
+		t.Run(sender, func(t *testing.T) {
+			w, coord, asker := taskWorld(t)
+			var mu sync.Mutex
+			var panes []string
+			w.e.Notify = func(pane Location, _, text string) error {
+				mu.Lock()
+				defer mu.Unlock()
+				if strings.Contains(text, "has had neither an answer nor an Epic") {
+					panes = append(panes, pane.Block)
+				}
+				return nil
+			}
+			w.e.timings.taskFor, w.e.timings.keeperEnds = 400*time.Millisecond, false
+			from := asker
+			if sender == "the user" {
+				from = w.user()
+			}
+			w.task(t, from, "forgotten")
+			if sender == "an agent that left" {
+				leaveDesk(t, w.e, "block:b")
+			}
+			w.procs.Wait()
+			_ = w.e.HubSweep(t.Context(), w.key())
+			w.procs.Wait()
+			mu.Lock()
+			defer mu.Unlock()
+			if want := []string{recordOf(t, w.e, coord.Agent.Handle).BlockID}; !slices.Equal(panes, want) {
+				t.Errorf("the notices lead to %q, want %q", panes, want)
+			}
+		})
 	}
 }
 

@@ -19,10 +19,11 @@ import (
 // and names the desk it is for. An event of no Epic (hub notify's) is shown by
 // its ref and the hint its program gave.
 //
-// A click on the notice leads to the pane where the user can go on with it: the
-// Epic's lead (leadPane), the agent that may not have been told, or the one that
-// answered the user (answererPane). A closed Epic, a program's event, and a
-// message to one who is not there have none.
+// A click on the notice leads to the pane where the user can go on with it
+// (clickPane): the Epic's lead (leadPane), the agent that may not have been
+// told, the one that answered the user (answererPane), or the Coordinator that
+// is late with a task. A closed Epic, a program's event, and any other message
+// to one who is not there have none.
 
 // noticeWhy is why an entry is shown on the desktop.
 type noticeWhy int
@@ -34,14 +35,19 @@ const (
 	noticeEvent
 )
 
-// showEntry shows x on the user's desktop, its click leading to pane, unless r,
-// its ring, says it was, and records in r that it is. shown is false while the
+// showEntry shows x on the user's desktop unless r, its ring, says it was, and
+// records in r that it is. untold is the agent that may not have been told, for
+// noticeUnresolved. shown is false while the
 // notice is owed: the desktop refused it (the error), or COREX_NO_DESKTOP
 // turned it off (no error). The caller holds LockNotify, so no other process
 // shows x meanwhile; one that dies between the two steps shows it again.
-func (e Env) showEntry(ctx context.Context, x store.HubInboxEntry, r *store.HubRing, why noticeWhy, pane Location) (shown bool, err error) {
+func (e Env) showEntry(ctx context.Context, x store.HubInboxEntry, r *store.HubRing, why noticeWhy, untold agent) (shown bool, err error) {
 	if !r.ShownAt.IsZero() {
 		return true, nil
+	}
+	pane, err := e.clickPane(x, why, untold)
+	if err != nil {
+		return false, err
 	}
 	title, text := e.entryNotice(x, why)
 	if err := e.notify(ctx, pane, title, text); err != nil {
@@ -52,6 +58,28 @@ func (e Env) showEntry(ctx context.Context, x store.HubInboxEntry, r *store.HubR
 	}
 	r.ShownAt = e.Now().UTC()
 	return true, e.Store.PutHubRing(*r)
+}
+
+// clickPane is where a click on x's notice leads, the zero Location for
+// nowhere. That a task is late leads to whoever holds the desk that has not
+// taken it up, whoever hears of it.
+func (e Env) clickPane(x store.HubInboxEntry, why noticeWhy, untold agent) (Location, error) {
+	switch {
+	case tellsDesktop(x):
+		recs, err := e.agents()
+		if err != nil {
+			return Location{}, err
+		}
+		holder, _ := deskHolder(recs, core.Desk{Hub: x.HubKey.Dir(), Name: x.FromDesk})
+		return holder.pane(), nil
+	case why == noticeUnresolved:
+		return untold.pane(), nil
+	case why == noticeNoOwner && x.Epic != "":
+		return e.leadPane(core.SessionKey{Server: x.HubKey.Server(), SessionID: x.Epic}), nil
+	case why == noticeEvent:
+		return e.answererPane(x), nil
+	}
+	return Location{}, nil
 }
 
 // leadPane is the pane of the lead of the Epic epic or, when none runs, of the
