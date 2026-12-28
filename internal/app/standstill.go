@@ -75,13 +75,14 @@ var answerKinds = []string{"review_response", "answer", "decision"}
 // withReplies is d with what by replied to it, read from the envelopes in the
 // mailbox of to: amq's own word on an open request is only the newest message
 // about it, and what either side writes after an answer takes the answer from
-// there.
-func (e Env) withReplies(d debt) (debt, error) {
+// there. What cannot be read is reported and passed over: the Epic stands still
+// whoever's move it is.
+func (e Env) withReplies(d debt) debt {
 	root, h := e.Paths.Root(), string(d.to.Handle)
 	for _, box := range []amq.Box{amq.BoxUnread, amq.BoxDrained} { // a message moves this way
 		ids, err := amq.IDs(root, h, box)
 		if err != nil {
-			return d, err
+			fmt.Fprintf(Diagnostics, "the replies to %s: %v\n", d.Ref, err)
 		}
 		for _, id := range ids {
 			if id < d.Ref[:min(len(d.Ref), idTime)] {
@@ -92,7 +93,7 @@ func (e Env) withReplies(d debt) (debt, error) {
 			case errors.Is(err, fs.ErrNotExist):
 				continue
 			case err != nil:
-				return d, fmt.Errorf("the replies to %s: %w", d.Ref, err)
+				fmt.Fprintf(Diagnostics, "%s, perhaps a reply to %s, cannot be read: %v\n", id, d.Ref, err)
 			case x.From != string(d.by.Handle) || !slices.Contains(x.Refs, d.Ref):
 			case slices.Contains(answerKinds, x.Kind):
 				if x.ID > d.answer.ID {
@@ -103,7 +104,7 @@ func (e Env) withReplies(d debt) (debt, error) {
 			}
 		}
 	}
-	return d, nil
+	return d
 }
 
 // idTime is how much of an amq message id is its time.
@@ -198,9 +199,7 @@ func (e Env) standstill(ctx context.Context, key core.SessionKey, v SessionView,
 		return none(nil)
 	}
 	for i, d := range debts {
-		if debts[i], err = e.withReplies(d); err != nil {
-			return none(err)
-		}
+		debts[i] = e.withReplies(d)
 	}
 	debts = standing(debts)
 	return debts[0].mover(), moved, e.standstillBody(ctx, key, moved, debts, tails, running), nil

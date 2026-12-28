@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -235,6 +236,15 @@ func TestAStandstillNamesWhoseMoveItIs(t *testing.T) {
 				w.t.Fatal(err)
 			}
 			w.reply("codex-01", ids[len(ids)-1], "status")
+		}, "codex-01", has, "has owed"},
+		"a review beside mail that cannot be read": {"review_response", func(w *stillWorld) {
+			ids, err := amq.IDs(w.Paths.Root(), "codex-01", amq.BoxUnread)
+			if err != nil {
+				w.t.Fatal(err)
+			}
+			read := filepath.Join(w.Paths.Root(), "agents", "codex-01", filepath.FromSlash(string(amq.BoxDrained)))
+			must(w.t, os.MkdirAll(read, 0o700))
+			must(w.t, os.WriteFile(filepath.Join(read, ids[len(ids)-1]+"x.md"), []byte("---json\n{\"schema\":1,"), 0o600))
 		}, "codex-01", has, "has owed"},
 		"a review the reviewer added to": {"review_response", func(w *stillWorld) { w.reply("codex-02", w.ref, "status") }, "codex-01", has, "has owed"},
 	} {
