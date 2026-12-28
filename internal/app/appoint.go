@@ -208,7 +208,8 @@ func (e Env) AppointDesk(ctx context.Context, op Operator, r AppointRequest) (Ap
 	if err != nil {
 		return res, err
 	}
-	res, a, opens, err := e.recordAppointment(ctx, op, d, repos, r)
+	res, a, opens, words, err := e.recordAppointment(ctx, op, d, repos, r)
+	e.ringWords(ctx, words)
 	if err != nil {
 		return res, err
 	}
@@ -234,31 +235,32 @@ func (e Env) AppointDesk(ctx context.Context, op Operator, r AppointRequest) (Ap
 // recordAppointment is AppointDesk's change of the records, under the lock every
 // rule about the project reads them under: the appointment, which it returns,
 // and the opening the user's word asks for, opens when there is one. A desk
-// that was paused is not any more.
-func (e Env) recordAppointment(ctx context.Context, op Operator, d core.Desk, repos []store.Repository, r AppointRequest) (res AppointResult, now store.Appointment, opens bool, err error) {
+// that was paused is not any more. words are what it kept for askers that an end
+// or a close before had not told, still to be rung.
+func (e Env) recordAppointment(ctx context.Context, op Operator, d core.Desk, repos []store.Repository, r AppointRequest) (res AppointResult, now store.Appointment, opens bool, words []store.HubInboxEntry, err error) {
 	unlock, err := e.Store.LockEpicLifecycle(ctx)
 	if err != nil {
-		return res, now, false, err
+		return res, now, false, words, err
 	}
 	defer unlock()
 	if !r.DryRun {
 		// What an end before left unsaid is lost with its record.
-		if _, err := e.keepWords(ctx, d.Hub); err != nil {
-			return res, now, false, err
+		if words, err = e.keepWords(ctx, d.Hub); err != nil {
+			return res, now, false, words, err
 		}
 	}
 	was, stands, err := e.appointed(d)
 	if err != nil {
-		return res, now, false, err
+		return res, now, false, words, err
 	}
 	now = was
 	if !stands {
 		if len(r.Repos) == 0 {
-			return res, now, false, e.repositoriesNeeded(ctx, d, r)
+			return res, now, false, words, e.repositoriesNeeded(ctx, d, r)
 		}
 		inbox, err := e.Store.HubInbox(d.Hub)
 		if err != nil {
-			return res, now, false, err
+			return res, now, false, words, err
 		}
 		now = store.Appointment{Desk: d, Began: store.AppointmentWord{At: e.Now().UTC(), By: op.By(), Asked: r.Asked}, Unknown: was.Unknown}
 		if n := len(inbox); n > 0 {
@@ -277,24 +279,24 @@ func (e Env) recordAppointment(ctx context.Context, op Operator, d core.Desk, re
 		}
 	}
 	if err := e.appointLaunch(d, &now, r); err != nil {
-		return res, now, false, err
+		return res, now, false, words, err
 	}
 	res = AppointResult{Hub: d.Hub, Appointed: viewAppointment(now), DryRun: r.DryRun, Changed: !stands || !slices.Equal(now.Repos, was.Repos) ||
 		now.Harness != was.Harness || now.Model != was.Model || now.Effort != was.Effort}
 	if res.Desk, err = e.seatOf(ctx, d); err != nil {
-		return res, now, false, err
+		return res, now, false, words, err
 	}
 	opens = res.Desk.Holder == nil || r.Replace
 	if r.DryRun {
-		return res, now, opens, nil
+		return res, now, opens, words, nil
 	}
 	if res.Changed {
 		if err := e.Store.PutAppointment(now); err != nil {
-			return res, now, false, fmt.Errorf("record the appointment of the desk %s: %w", d.Name, err)
+			return res, now, false, words, fmt.Errorf("record the appointment of the desk %s: %w", d.Name, err)
 		}
 	}
 	if !opens {
-		return res, now, false, nil
+		return res, now, false, words, nil
 	}
 	_, err = e.Store.UpdateDeskOpening(ctx, d, func(o *store.DeskOpening) bool {
 		if o.State == store.OpeningStarting && !r.Replace {
@@ -306,7 +308,7 @@ func (e Env) recordAppointment(ctx context.Context, op Operator, d core.Desk, re
 		}
 		return true
 	})
-	return res, now, true, err
+	return res, now, true, words, err
 }
 
 // previewOpening says in res what an appointment that opens an agent, or not,

@@ -194,6 +194,8 @@ func (e Env) answerMessage(ctx context.Context, op Operator, dir string, got sto
 	if replayed {
 		// It went where it went, whoever has the handle now.
 		x.Desk, x.To, x.OnTheWay = sent.Desk, sent.To, sent.OnTheWay
+	} else if err := e.refuseSettled(dir, got.Seq); err != nil {
+		return res, err
 	}
 	res.Seq, res.Replayed = sent.Seq, replayed
 	if !r.DryRun {
@@ -246,6 +248,13 @@ func (e Env) lockedAppendAnswer(ctx context.Context, dir string, x store.HubInbo
 	defer unlock()
 	if x.OnTheWay, err = e.carried(dir, x.InReplyTo); err != nil {
 		return x, false, err
+	}
+	if _, replayed, err := e.sentBefore(dir, x, opID); err != nil {
+		return x, false, err
+	} else if !replayed {
+		if err := e.refuseSettled(dir, x.InReplyTo); err != nil {
+			return x, false, err
+		}
 	}
 	return e.appendMessage(ctx, dir, x, opID)
 }

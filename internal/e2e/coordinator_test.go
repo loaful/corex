@@ -350,6 +350,20 @@ func (a *hubWorld) hears(name string, texts ...string) string {
 	return got
 }
 
+// decodedInbox is the body of the Hub's last inbox entry that answers seq.
+func decodedInbox(a *hubWorld, seq string) (body string) {
+	a.t.Helper()
+	out, _ := a.adapterIn(a.blocks["p1"], "hub", "inbox", "--kind", "message")
+	items, _ := decoded(out)["items"].([]any)
+	for _, x := range items {
+		m := doc(x.(map[string]any))
+		if n, _ := m["in_reply_to"].(float64); "hub:"+fmt.Sprint(int(n)) == seq {
+			body = m.str("body")
+		}
+	}
+	return body
+}
+
 // screen waits until the desktop showed text.
 func (a *hubWorld) screen(text string) {
 	a.t.Helper()
@@ -458,10 +472,21 @@ func TestAppointedAndEndedWhileAnAgentSitsThere(t *testing.T) {
 	a.open("two", "after") // at once, before its next turn
 	a.turn("two")
 	a.is("two", "personal", true)
-	a.run("check", 0, "epic", "handback", "## Review queue\nPR 7 is merged.")
+	a.run("check", 0, "epic", "handback", "## Review queue\nPR 7 is merged.\n"+strings.Repeat("A long report. ", 700)+"\nThe last line.")
 	a.run("p1", 0, "hub", "take", e, "--force", "--asked", "take it")
 	a.run("p1", 0, "epic", "close", e, "--asked", "x", "--force")
-	a.hears("p1", "The work for hub:"+carried+" is over", "PR 7 is merged")
+	said := a.hears("p1", "is over")
+	n := decodedInbox(a, "hub:"+carried)
+	if !strings.Contains(n, "PR 7 is merged") || strings.Contains(n, "The last line.") {
+		t.Fatalf("the result: %.600s", n)
+	}
+	_, whole, _ := strings.Cut(n, "Read it whole: ")
+	whole, _, _ = strings.Cut(whole, "\n")
+	out, code := a.execIn(a.blocks["p1"], whole)
+	t.Logf("p1 $ %s\nexit %d, %d bytes", whole, code, len(out))
+	if code != 0 || !strings.Contains(out, "The last line.") {
+		t.Fatalf("%s: exit %d %.600s\n%s", whole, code, out, said)
+	}
 	a.leave("two")
 	a.launchedNext("three")
 	a.is("three", "personal", true)

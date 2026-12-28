@@ -114,6 +114,12 @@ func TestTheLastEpicOfATaskAnswersIt(t *testing.T) {
 	}
 	w.refusedOpen(t, coord, EpicRequest{Name: "more", For: TaskRef{Seq: seq}}, fault.Conflict, reasonTaskAnswered)
 	w.open(t, coord, EpicRequest{Name: "more"})
+	if _, err := w.answer(coord, seq, "and one more thing", "late"); reasonOf(err) != reasonTaskAnswered {
+		t.Errorf("a reply after the result: %v", err)
+	}
+	if answers, _ := w.words(t, seq); len(answers) != 1 {
+		t.Errorf("a reply after the result: %d answers", len(answers))
+	}
 }
 
 // A close that died before the answer leaves it to whatever looks next.
@@ -132,6 +138,22 @@ func TestAResultOutlivesTheCrashOfItsClose(t *testing.T) {
 	answers, _ := w.words(t, seq)
 	if len(answers) != 1 || !strings.Contains(answers[0].Body, "without a hand-back") {
 		t.Fatalf("after the crash: %+v", answers)
+	}
+	ringOf(t, w.e, asker.Agent.Handle, answers[0].Seq)
+}
+
+// An appointment said again, or anew, keeps what a crash left owed, and rings it.
+func TestAnAppointmentRingsAResultThatACrashLeft(t *testing.T) {
+	w, coord, asker := taskWorld(t)
+	seq := w.task(t, asker, "fix the login")
+	epic := w.open(t, coord, EpicRequest{Name: "login", For: TaskRef{Seq: seq}})
+	if _, err := w.e.lockedAdvanceEpic(t.Context(), store.EpicLifecycle{SessionID: epic.SessionID}, store.EpicClosed, nil); err != nil {
+		t.Fatal(err)
+	}
+	w.appoint(t, AppointRequest{Repos: []string{NoRepository}})
+	answers, _ := w.words(t, seq)
+	if len(answers) != 1 {
+		t.Fatalf("%d answers, want 1", len(answers))
 	}
 	ringOf(t, w.e, asker.Agent.Handle, answers[0].Seq)
 }
@@ -164,11 +186,16 @@ func TestTheTaskIsPartOfTheRequest(t *testing.T) {
 func TestAReplySettlesATaskWithNoEpic(t *testing.T) {
 	w, coord, asker := taskWorld(t)
 	seq := w.task(t, asker, "which port?")
-	if r, err := w.answer(coord, seq, "8080", ""); err != nil || r.OnTheWay || r.To != asker.Agent.Handle {
-		t.Errorf("the reply: %+v %v", r, err)
+	for _, replayed := range []bool{false, true} { // a retry finds the one it sent
+		if r, err := w.answer(coord, seq, "8080", "port"); err != nil || r.OnTheWay || r.To != asker.Agent.Handle || r.Replayed != replayed {
+			t.Errorf("the reply: %+v %v", r, err)
+		}
 	}
 	if got := w.unanswered(t, "alpha"); len(got) != 0 {
 		t.Errorf("the desk still owes %v", got)
+	}
+	if again, err := w.answer(coord, seq, "8081", ""); reasonOf(err) != reasonTaskAnswered {
+		t.Errorf("a second answer: %+v %v", again, err)
 	}
 	w.open(t, coord, EpicRequest{Name: "login"})
 }
@@ -291,7 +318,11 @@ func TestAnEndSendsTheTasksBack(t *testing.T) {
 			if len(answers) != 0 || len(words) != 1 || !strings.Contains(words[0].Body, "corex hub take "+epic.SessionID) {
 				t.Fatalf("the carried one: %+v, %+v", answers, words)
 			}
-			later := w.task(t, asker, "later")
+			sent := w.send(t, asker, DeskSendRequest{Desk: "alpha", Body: "later"})
+			if sent.Coordinator.Status != CoordinatorNone {
+				t.Errorf("sent after the end: %+v", sent.Coordinator)
+			}
+			later := sent.Seq
 			if got := w.unanswered(t, "alpha"); !slices.Equal(got, []int64{before, carried, told, later}) {
 				t.Errorf("the desk still lists %v, want %v", got, []int64{before, carried, told, later})
 			}

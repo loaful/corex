@@ -112,8 +112,11 @@ type deskTasks struct {
 }
 
 // since reports whether t wants an answer of the Coordinator that a gave the
-// project: it was kept after a, and not only to tell.
-func (t deskTask) since(a store.Appointment) bool { return !t.NoOpen && t.Seq > a.SinceSeq }
+// project: it was kept after a began, before a ended, and not only to tell. One
+// kept after the end found no Coordinator, and its sender was told so.
+func (t deskTask) since(a store.Appointment) bool {
+	return !t.NoOpen && t.Seq > a.SinceSeq && (a.EndedSeq == nil || t.Seq <= *a.EndedSeq)
+}
 
 // deskTasks reads the tasks of the Hub directory dir. The Epics are looked at
 // only for a Hub that ever had a Coordinator: no other has one for a task.
@@ -216,7 +219,6 @@ func (e Env) owedWords(k deskTasks) (owed []store.HubInboxEntry, next time.Time,
 			}
 			say(t, resultKey, body)
 		case !ever || !t.since(a):
-		case a.Ended != nil && a.EndedSeq != nil && t.Seq > *a.EndedSeq:
 		case a.Ended != nil && len(running) == 0:
 			say(t, resultKey, fmt.Sprintf("hub:%d was not done: the user ended the Coordinator of %s before any Epic was opened for it.\n%s"+
 				"Whether it is still wanted is yours to say: open an Epic for it yourself, or leave it.\n", t.Seq, t.Desk, endedWords(a)))
@@ -253,7 +255,8 @@ func endedWords(a store.Appointment) string {
 }
 
 // resultText is the answer to t, whose Epics are all closed: where each stands,
-// then what its lead last handed back.
+// then what its lead last handed back. The Hub's inbox keeps that whole; the
+// Epic's own view is gone with its link.
 func (e Env) resultText(t deskTask) (string, error) {
 	said := fmt.Sprintf("The work for hub:%d is over: its last Epic is closed.\n", t.Seq)
 	quotes := ""
@@ -268,7 +271,7 @@ func (e Env) resultText(t deskTask) (string, error) {
 			continue
 		}
 		h = numbered(h)
-		said += fmt.Sprintf("- %s (%s): hand-back %d of %s. Read it whole: corex epic show %s --fields lifecycle,hand_back\n", name, lc.SessionID, h.Seq, h.By, lc.SessionID)
+		said += fmt.Sprintf("- %s (%s): hand-back %d of %s. Read it whole: corex hub inbox --hub %s --session %s --kind handback\n", name, lc.SessionID, h.Seq, h.By, shellQuote(t.HubKey.Dir()), lc.SessionID)
 		body := h.Body
 		if len(body) > resultQuoteMax {
 			body = strings.ToValidUTF8(body[:resultQuoteMax], "") + "\n[cut here]"
@@ -396,6 +399,22 @@ func (e Env) answerClosed(ctx context.Context, session string) {
 	if err != nil {
 		fmt.Fprintf(Diagnostics, "the result of %s for whoever asked: %v\n", session, err)
 	}
+}
+
+// refuseSettled refuses another answer to the task seq of the Hub directory dir
+// once it has its one. A message that is no task takes as many as before.
+func (e Env) refuseSettled(dir string, seq int64) error {
+	k, err := e.deskTasks(dir)
+	if err != nil {
+		return err
+	}
+	t, ok := k.task(seq)
+	a, ever := k.appointments[t.Desk]
+	if !ok || t.Answer == 0 || !ever || !t.since(a) {
+		return nil
+	}
+	return refusal(fault.Conflict, reasonTaskAnswered, "hub:%d has its answer already, hub:%d", seq, t.Answer).
+		With("answer", t.Answer).WithHint("write anew to whoever sent it: corex desk send, or corex mail send").WithNext(inboxNext(dir, t.Answer))
 }
 
 // refuseTask refuses the Epic an open for the desk d says it is for: with ref
