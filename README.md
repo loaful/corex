@@ -845,15 +845,25 @@ appointment names the project's repositories, or `--repo none`; `corex desk list
 shows who is appointed, since when, and on what words. Only the
 Coordinator and you, from your terminal, open, close, revive, take over, or
 unlink the project's Epics; every other agent writes to the desk with `corex desk
-send`. An Epic for no desk in one of its repositories needs `--no-desk`. `corex
+send`. With nobody at the desk, corex opens a Coordinator in a tab of the Hub's
+Rex session: when you appoint one, and later once for each task, hand-back, or
+question that nobody is there to hear, never for an answer or a message sent with
+`--no-open`. It starts the first harness of `[role.coordinator]` in
+`routing.toml`, or what you said with `--harness`, `--model`, and `--effort`. A
+start that fails after its tab opened pauses that desk until somebody sits down
+there or you appoint again; a folder you never trusted is refused before any tab,
+and `corex trust grant` on the Hub's directory covers all its desks. `corex desk
+appoint <desk> --replace --asked …` puts a new agent in the place of the one
+there, whose tab stays. An Epic for no desk in one of its repositories needs
+`--no-desk`. `corex
 epic open` also names the Epics other agents have open in the same repository. A
 project you appointed nobody for works as before.
 
 An Epic the holder opens belongs to the desk, not to the agent: its reports ring
 whoever holds the desk at that moment, and the next agent there is shown every
-open Epic of the desk with what waits on it. With nobody there a report shows
-on your desktop once, names the desk and its folder, and waits for the next
-agent you open in it. From a terminal, or from an agent of no desk, `epic open
+open Epic of the desk with what waits on it. With nobody there, and no
+Coordinator to open, a report shows on your desktop once, names the desk and its
+folder, and waits for the next agent you open in it. From a terminal, or from an agent of no desk, `epic open
 --desk <name>` opens an Epic for a desk; its result says who holds it. A holder
 opens Epics for its own desk only, and an agent that does not hold its desk
 opens and takes over none. Every Epic opened, by you or an agent, shows one
@@ -861,8 +871,9 @@ desktop notice.
 
 `corex desk send <desk> --body …` writes to a desk, from a terminal or from any
 personal agent (an Epic's agents cannot). The message goes the way a report
-goes: it rings the holder, or shows on your desktop once and waits, and the
-result says at once which of the two. `--asked` carries your own words apart
+goes: it rings the holder, opens the project's Coordinator, or shows on your
+desktop once and waits, and the result says which, and why when none was opened.
+It exits 0 once the message is kept. `--asked` carries your own words apart
 from the sender's. `corex hub reply <seq>` answers it: the answer rings the desk
 or the agent that sent it, or shows on your desktop when that was you. Until
 then the message is on the desk's list and in its holder's start notice.
@@ -1025,7 +1036,7 @@ corex epic handback @report.md       # (the Epic's lead, last) record its final 
 corex epic revive <epic-session>     # (you or a personal agent) after a Rex restart, resume the Epic's agents in their own blocks
 corex hub take [<epic-session>] [--force]   # (a personal agent) own an Epic whose owner is gone; with no session, list them
 corex desk list                      # (the Operator) the Hub's desks, their folders, who holds each, their open Epics, and unanswered messages (--desk: one)
-corex desk send site --body "…" [--asked "…"] [--op-id ID]   # (the Operator) write to a desk: rings its holder, or waits for the next
+corex desk send site --body "…" [--asked "…"] [--op-id ID]   # (the Operator) write to a desk: rings its holder, opens its Coordinator (--no-open: not), or waits for the next
 corex hub notify --ref inbox:42 --event-id ev-1 [--hub ~/me] [--summary "…"]   # (your program) keep an event in the Hub's inbox and show it on the desktop
 corex hub inbox --since 12 --wait 5m   # (the Operator) what the Hub's Epics told you, Rex down or not
 corex hub reply 12 --body "yes, merge it"   # (the Operator) answer entry 12 to its Epic's lead; hub send <epic-session> --body … starts a topic

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"errors"
 	"io/fs"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/fsutil"
 )
 
 // Repository is one a project works in, as an appointment names it. Common is
@@ -91,6 +93,9 @@ func (s Store) Appointments(hub string) ([]Appointment, error) {
 	}
 	var out []Appointment
 	for _, ent := range entries {
+		if !ent.IsDir() {
+			continue // the keeper's locks
+		}
 		var a Appointment
 		if ok, err := readJSON(filepath.Join(base, ent.Name(), "appointment.json"), &a); err != nil {
 			return nil, err
@@ -109,4 +114,125 @@ func (s Store) PutAppointment(a Appointment) error {
 		return errors.New("an appointment needs its desk, when it began, and the user's words")
 	}
 	return writeJSON(s.P.appointmentPath(a.Desk), a)
+}
+
+// The states of the last opening of a desk's Coordinator.
+const (
+	// OpeningStarting: a tab was or is about to be asked for. One that stays so
+	// after its keeper ended has an outcome nobody knows.
+	OpeningStarting = "starting"
+	// OpeningOpened: its agent was adopted.
+	OpeningOpened = "opened"
+	// OpeningPaused: a tab opened, or may have, and no agent came of it: none is
+	// opened again until somebody sits down or the user appoints again.
+	OpeningPaused = "paused"
+	// OpeningRefused: it was given up before any tab, so the next entry has it
+	// tried again, and so has the next personal agent of the Hub when no session
+	// of the Hub was open.
+	OpeningRefused = "refused"
+)
+
+// DeskWant is an opening the user's own word asks for, whether or not an entry
+// waits: it stands until an opening takes it up. Replace opens one though
+// somebody holds the desk, who then holds it no more.
+type DeskWant struct {
+	At      time.Time   `json:"at"`
+	By      core.Handle `json:"by"`
+	Replace bool        `json:"replace,omitempty"`
+}
+
+// DeskOpening is what corex last did to open a Coordinator at a desk, and what
+// it was asked to do next. A desk with no record was never opened at.
+type DeskOpening struct {
+	Desk  core.Desk `json:"desk"`
+	State string    `json:"state,omitempty"`
+	At    time.Time `json:"at,omitzero"`
+	// Covers is the last inbox entry a tab was asked for: none up to it opens
+	// another. Refused is the last one an opening was given up for before any
+	// tab.
+	Covers  int64     `json:"covers,omitempty"`
+	Refused int64     `json:"refused,omitempty"`
+	Want    *DeskWant `json:"want,omitempty"`
+	// Harness, Model, and Effort are what it was started on, Server, Session,
+	// and Block where, and Handle who came of it.
+	Harness core.Kind   `json:"harness,omitempty"`
+	Model   string      `json:"model,omitempty"`
+	Effort  string      `json:"effort,omitempty"`
+	Server  string      `json:"server,omitempty"`
+	Session string      `json:"session_id,omitempty"`
+	Block   string      `json:"block,omitempty"`
+	Handle  core.Handle `json:"handle,omitempty"`
+	// Replaces is the agent it took the desk from, which gets it back only when
+	// nothing came of the opening.
+	Replaces core.Handle `json:"replaces,omitempty"`
+	// Reason names why a refused or paused one opened nothing, Detail says it
+	// in a sentence, and Next is the command that helps, when one does.
+	Reason string `json:"reason,omitempty"`
+	Detail string `json:"detail,omitempty"`
+	Next   string `json:"next_action,omitempty"`
+	// Unknown is what a later corex wrote here (unknown.go).
+	Unknown jsontext.Value `json:",embed"`
+}
+
+// Takes reports whether the inbox entry seq may still open a Coordinator: each
+// opens one at most once, and none does while the desk is paused.
+func (o DeskOpening) Takes(seq int64) bool {
+	return o.State != OpeningPaused && seq > max(o.Covers, o.Refused)
+}
+
+// UnderWay reports whether an agent is being started for the inbox entry seq.
+func (o DeskOpening) UnderWay(seq int64) bool {
+	return o.State == OpeningStarting && seq <= o.Covers
+}
+
+func (p Paths) deskOpeningPath(d core.Desk) string {
+	return filepath.Join(p.deskDir(d), "opening.json")
+}
+
+// DeskOpening reads the last opening at the desk d; ok is false for none.
+func (s Store) DeskOpening(d core.Desk) (o DeskOpening, ok bool, err error) {
+	if d.IsZero() {
+		return o, false, nil
+	}
+	ok, err = readJSON(s.P.deskOpeningPath(d), &o)
+	return o, ok, err
+}
+
+// UpdateDeskOpening changes the opening of the desk d by change, which reports
+// whether it did, and returns the record as it is then. Its lock is a leaf held
+// for that alone.
+func (s Store) UpdateDeskOpening(ctx context.Context, d core.Desk, change func(*DeskOpening) bool) (DeskOpening, error) {
+	if d.IsZero() {
+		return DeskOpening{}, errors.New("an opening needs its desk")
+	}
+	unlock, err := fsutil.Flock(ctx, filepath.Join(s.P.deskDir(d), "opening.lock"))
+	if err != nil {
+		return DeskOpening{}, err
+	}
+	defer unlock()
+	o, _, err := s.DeskOpening(d)
+	if err != nil {
+		return o, err
+	}
+	o.Desk = d
+	if !change(&o) {
+		return o, nil
+	}
+	return o, writeJSON(s.P.deskOpeningPath(d), o)
+}
+
+// LockDeskKeeper makes its holder the one keeper of the desks of the Hub
+// directory hub.
+func (s Store) LockDeskKeeper(ctx context.Context, hub string) (func(), error) {
+	return fsutil.Flock(ctx, filepath.Join(s.P.Extensions(), "desks", hubDirHash(hub), "keeper.lock"))
+}
+
+// LockNextDeskKeeper makes its holder the one that waits to be the keeper of
+// hub. It fails at once, with context.Canceled, when another waits already: that
+// one looks at every record after this call, so nothing written before it is
+// missed.
+func (s Store) LockNextDeskKeeper(hub string) (func(), error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // the lock is taken at once or not at all
+	return fsutil.Flock(ctx, filepath.Join(s.P.Extensions(), "desks", hubDirHash(hub), "keeper-next.lock"))
 }

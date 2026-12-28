@@ -2357,6 +2357,8 @@ Overridable with `COREX_HOME` (tests use a temporary directory).
 │       ├── hub-ring/<sha256(hub_key)[:16]>/meta.json  the Hub's ring store: cutoff, settled_through
 │       ├── hub-ring/<sha256(hub_key)[:16]>/waiting.json  the settled entries nobody heard yet, which each sweep takes up again
 │       ├── hub-ring/<sha256(hub_key)[:16]>/rings/<sha256(seq, dedupe_key)>.json  one inbox entry's ring: its pinned sends, when it was shown on the desktop (shown_at), or why it is suppressed
+│       ├── desks/<sha256(hub dir)[:24]>/<sha256(desk)[:24]>/appointment.json  the user's word that the desk's project has a Coordinator, or had one
+│       ├── desks/<sha256(hub dir)[:24]>/<sha256(desk)[:24]>/opening.json  the last Coordinator opened there, or why none was
 │       ├── sessions/<session_id>/view.json  the session's view, written whole by its watcher, with the lead's narrative and progress (epic refresh)
 │       ├── sessions/<session_id>/crew.json  the crew the session works as (agent join CREW, epic open --crew)
 │       ├── sessions/<session_id>/policy.json the session's policy: Hub or Epic, lead_role and lead_handle, external writes (epic open; ME_LANE)
@@ -2708,6 +2710,57 @@ its work before the appointment replays it.
 the Hub have in the same repository. The lifecycle keeps the directory an Epic
 was opened in and not its repository, so Git is asked for each (`epicsBeside`).
 
+**Opening a Coordinator.** Work that waits at an appointed desk with nobody there
+opens one. The keeper of the Hub does it (`KeepDesks`, `corex __internal desk-keep
+<dir>`): a process of its own, one at a time per Hub directory, that reads what is
+owed from the records, does it, and ends when nothing is. Whatever may owe it work
+starts it after that work is on record: a ring nobody can hear (`ringEntry`), so
+`desk send`, every report, and every sweep, and `desk appoint`. One keeper more
+waits for the running one and looks again after it, which covers what was written
+as that one ended; a third returns at once. A keeper that dies loses nothing: the
+next one reads the same records.
+
+What opens one is an entry that wants an answer: a message that is no answer and
+was not sent with `--no-open`, a hand-back, or an attention entry or question of
+an Epic that is still open (`callsFor`). It must have been kept after the
+appointment and be unheard (`heard`). An appointment asks for one itself (`want`),
+and so does `--replace` though somebody is there. The last opening is one record
+beside the appointment (`opening.json`, `store.DeskOpening`):
+
+| State | Means | What opens next |
+|---|---|---|
+| `starting` | written before the tab is asked for, with the last entry it is for (`covers`) | nothing at this desk |
+| `opened` | an agent was adopted there | an entry after `covers`, once nobody holds the desk |
+| `paused` | a tab opened, or may have, and no agent came: the start failed, Rex's answer was lost, or the keeper died | nothing, until somebody sits down there or the user appoints again |
+| `refused` | it was given up before any tab: an untrusted folder, unapproved hooks, no Rex session of the Hub open | the next entry, an appointment, and for a missing session the next personal agent of the Hub |
+
+So an entry opens at most one agent, two senders share one start, and a tab the
+user closed does not come back without something new. At most two start at once in
+a Hub; the others wait in the order they came. The keeper checks what it can
+before a tab opens (the routing, the harness's trust in the folder, a live session
+of the Hub: the one the desk's last agent was in, else the asker's, else one with
+a personal agent), then commits `starting` under the Epic lifecycle lock, where it
+reads the appointment and the holder again, and holds no lock but its own while
+the agent starts, so the adoption it waits for takes every lock it needs. The
+harness is the appointment's, else the first of `[role.coordinator]`, as it is
+written: another is never tried in its place. The agent starts in the user's lane
+with one constant prompt (`core.CoordinatorPrompt`) that points at the inbox and
+quotes nobody, and that is no turn of the user's (`userPrompt`).
+
+The desktop hears of an entry only once nobody comes for it: a ring that opens a
+Coordinator shows nothing, and a refusal or a pause rings again, with the reason.
+`desk send` exits 0 once the message is kept and waits up to 45 s to say what came
+of it (`coordinator`); an appointment waits as long.
+
+`--replace` ends the holder's hold as `starting` is committed. Its tab and its
+conversation stay, and it is a standby from then on. While the other starts it
+does not get the desk back, at the user's prompt to it or at an adoption
+(`replacing`); once nothing came of the start it may.
+
+An end writes its record first. No opening begins after it, and it waits for the
+one under way, whose agent is adopted as a personal agent since the record it
+reads has ended.
+
 **An Epic of a desk.** Who owns an Epic is one fact with two kinds of value
 (`epicOwner`): a personal agent, as before desks, or a desk. The lifecycle
 holds it in `desk` or `personal_handle`, never both, and the link of an Epic no
@@ -2782,9 +2835,10 @@ agent's, and the ring's own fields say whose, with the user's words quoted apart
 `desk list` lists the desks of a Hub with their folders, holders, open Epics,
 and unanswered messages; `--desk` picks one. A desk whose folder is gone stays
 listed (`missing`) while an open Epic is still its, a message waits there, or an
-appointment names it; `appointed` shows a standing one. It judges a holder as the commit
-does and releases nothing. corex opens no agent at a desk, by itself or on
-request.
+appointment names it; `appointed` shows a standing one, and `coordinator` who it is
+or why nobody is there. It judges a holder as the commit does and releases nothing.
+corex opens no agent at the desk of a project that has no Coordinator, by itself or
+on request.
 
 **An older corex beside this one.** A process that a version before desks started
 and that outlives the upgrade (a session's watcher, `corex __internal watch`)
@@ -3439,7 +3493,9 @@ not:
 - `epic open` sets it on the lead's command.
 - `agent summon`'s start and resume and `epic revive` (`launchDelegated`) set
   it on every target that is not `personal`, in an Epic's session or not:
-  only the user starts an agent in the personal lane, by hand. `consult open`
+  an agent of the personal lane starts on the user's word alone, by their hand or,
+  at the desk of a project they appointed a Coordinator for, by corex once work
+  waits there (Desks). `consult open`
   sets it on the consultant's command. `COREX_SUMMON` stays the first
   assignment.
 - Adoption (`adoptDelegated`) records `store.Identity.Delegated` on an agent

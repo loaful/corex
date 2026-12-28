@@ -78,6 +78,9 @@ type HubInboxEntry struct {
 	To       core.Handle `json:"to,omitempty"`
 	FromDesk string      `json:"from_desk,omitempty"`
 	Asked    string      `json:"asked,omitempty"`
+	// NoOpen is a message that only tells the desk something: it opens no
+	// Coordinator.
+	NoOpen bool `json:"no_open,omitempty"`
 	// HubKey names the Hub, its Rex server included; one of no Epic names no
 	// server, since whoever made it may run where none is known.
 	HubKey core.HubKey `json:"hub_key,omitempty"`

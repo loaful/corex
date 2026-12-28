@@ -25,20 +25,25 @@ import (
 // words, Asked in the user's, when there are any. OpID names it, so a retry
 // sends it once.
 type DeskSendRequest struct {
-	Hub    string
-	Desk   string
-	Body   string
-	Asked  string
-	OpID   string
+	Hub   string
+	Desk  string
+	Body  string
+	Asked string
+	OpID  string
+	// NoOpen: the desk is only told, so nobody is opened for it.
+	NoOpen bool
 	DryRun bool
 }
 
-// DeskSendResult is what was kept, and who is there to hear it: nobody while
-// Desk.Holder is nil.
+// DeskSendResult is what was kept, who is there to hear it (nobody while
+// Desk.Holder is nil), and whether the project has a Coordinator, who is opened
+// for a message nobody hears.
 type DeskSendResult struct {
 	Hub  string   `json:"hub"`
 	Seq  int64    `json:"seq,omitempty"`
 	Desk DeskSeat `json:"desk"`
+	// Coordinator says what came of opening one, and why when nothing did.
+	Coordinator CoordinatorView `json:"coordinator"`
 	// Shown: nobody could hear it, and the user's desktop showed it.
 	Shown    bool `json:"shown"`
 	Replayed bool `json:"replayed,omitempty"`
@@ -97,7 +102,7 @@ func (e Env) SendToDesk(ctx context.Context, op Operator, r DeskSendRequest) (De
 	if !found {
 		d = core.Desk{Hub: scope.hubDir, Name: r.Desk}
 	}
-	x := store.HubInboxEntry{Desk: d.Name, Body: r.Body, Asked: r.Asked, By: op.By()}
+	x := store.HubInboxEntry{Desk: d.Name, Body: r.Body, Asked: r.Asked, NoOpen: r.NoOpen, By: op.By()}
 	sent, replayed, err := e.sentBefore(scope.hubDir, x, r.OpID)
 	if err != nil {
 		return DeskSendResult{}, err
@@ -113,14 +118,34 @@ func (e Env) SendToDesk(ctx context.Context, op Operator, r DeskSendRequest) (De
 		x.FromDesk = op.Agent.owning().Desk.Name
 	}
 	res := DeskSendResult{Hub: scope.hubDir, Seq: sent.Seq, Replayed: replayed, DryRun: r.DryRun}
-	if !r.DryRun {
-		kept, o, replayed, err := e.keepMessage(ctx, scope.hubDir, x, r.OpID)
+	_, stands, err := e.appointed(d)
+	if err != nil {
+		return res, err
+	}
+	if r.DryRun {
+		o, _, err := e.Store.DeskOpening(d)
 		if err != nil {
 			return res, err
 		}
-		res.Seq, res.Shown, res.Replayed = kept.Seq, o.Shown, replayed
+		if res.Desk, err = e.seatOf(ctx, d); err == nil {
+			res.Coordinator = viewCoordinator(stands, res.Desk, o, false)
+		}
+		return res, err
 	}
-	res.Desk, err = e.seatOf(ctx, d)
+	kept, o, replayed, err := e.keepMessage(ctx, scope.hubDir, x, r.OpID)
+	if err != nil {
+		return res, err
+	}
+	res.Seq, res.Shown, res.Replayed = kept.Seq, o.Shown, replayed
+	res.Coordinator, res.Desk, err = e.coordinatorFor(ctx, d, kept, stands)
+	if o.Opening {
+		// Somebody came and hears it, or nobody did and the desktop shows it.
+		again, err := e.ringEntry(ctx, kept, false)
+		if err != nil {
+			fmt.Fprintf(Diagnostics, "ring for the message hub:%d: %v\n", kept.Seq, err)
+		}
+		res.Shown = again.Shown
+	}
 	return res, err
 }
 
@@ -190,7 +215,7 @@ func (e Env) sentBefore(dir string, x store.HubInboxEntry, opID string) (kept st
 // message. Whom an answer goes to is no part of it: that follows from the
 // message it answers.
 func sameMessage(kept, x store.HubInboxEntry, opID string) error {
-	if kept.Kind != store.InboxMessage || kept.InReplyTo != x.InReplyTo || kept.Body != x.Body || kept.Asked != x.Asked || x.InReplyTo == 0 && kept.Desk != x.Desk {
+	if kept.Kind != store.InboxMessage || kept.InReplyTo != x.InReplyTo || kept.Body != x.Body || kept.Asked != x.Asked || kept.NoOpen != x.NoOpen || x.InReplyTo == 0 && kept.Desk != x.Desk {
 		return refusal(fault.Conflict, "op_id_reused", "--op-id %q already sent another message (inbox entry %d)", opID, kept.Seq)
 	}
 	return nil

@@ -10,6 +10,14 @@ import (
 	"github.com/loaful/corex/internal/cli"
 )
 
+const (
+	// deskWait bounds a command that may wait for a Coordinator to start, and
+	// answers before its own bound when that takes longer.
+	deskWait = 75 * time.Second
+	// dismissWait is an end's, which waits for the one under way whole.
+	dismissWait = 150 * time.Second
+)
+
 // deskList lists the desks of a Hub and who holds each (app.ListDesks).
 func deskList(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	env, op, err := operator(c)
@@ -42,10 +50,10 @@ func deskAppoint(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		return cli.Result{}, err
 	}
 	env = onServer(env, c, op.Loc.Server)
-	ctx, cancel := within(c, 30*time.Second)
+	ctx, cancel := within(c, deskWait)
 	defer cancel()
 	res, err := env.AppointDesk(ctx, op, app.AppointRequest{Hub: in.Str("hub"), Desk: in.Arg("desk"), Repos: in.All("repo"),
-		Harness: in.Str("harness"), Model: in.Str("model"), Effort: in.Str("effort"), Asked: asked, DryRun: in.DryRun()})
+		Harness: in.Str("harness"), Model: in.Str("model"), Effort: in.Str("effort"), Replace: in.Bool("replace"), Asked: asked, DryRun: in.DryRun()})
 	if err != nil {
 		return cli.Result{}, err
 	}
@@ -63,7 +71,7 @@ func deskDismiss(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		return cli.Result{}, err
 	}
 	env = onServer(env, c, op.Loc.Server)
-	ctx, cancel := within(c, 30*time.Second)
+	ctx, cancel := within(c, dismissWait)
 	defer cancel()
 	res, err := env.DismissDesk(ctx, op, app.DismissRequest{Hub: in.Str("hub"), Desk: in.Arg("desk"), Asked: asked, DryRun: in.DryRun()})
 	if err != nil {
@@ -91,13 +99,31 @@ func appointedText(r app.AppointResult) func(io.Writer) error {
 		if r.DryRun {
 			dry = "dry run: "
 		}
-		who := "nobody is there"
-		if r.Desk.Holder != nil {
-			who = string(*r.Desk.Holder) + " is it"
-		}
-		_, err := fmt.Fprintf(w, "%s%s: %s; %s\n", dry, cell(r.Desk.Name, 80), whole(appointmentText(*r.Appointed)), cell(who, 60))
+		_, err := fmt.Fprintf(w, "%s%s: %s; %s\n", dry, cell(r.Desk.Name, 80), whole(appointmentText(*r.Appointed)), whole(coordinatorText(r.Coordinator)))
 		return err
 	}
+}
+
+// coordinatorText is what became of a project's Coordinator, in one line.
+func coordinatorText(c app.CoordinatorView) string {
+	on := strings.TrimSpace(strings.Join([]string{string(c.Harness), c.Model, c.Effort}, " "))
+	switch c.Status {
+	case app.CoordinatorHere:
+		return string(c.Handle) + " is its Coordinator"
+	case app.CoordinatorOpened:
+		return "opened " + string(c.Handle) + " as its Coordinator (" + on + ")"
+	case app.CoordinatorStarting:
+		return "its Coordinator is being opened (" + on + ")"
+	case app.CoordinatorNotOpened:
+		next := ""
+		if c.Next != "" {
+			next = "; run: " + c.Next
+		}
+		return "no Coordinator was opened (" + c.Reason + "): " + c.Detail + next
+	case app.CoordinatorVacant:
+		return "its Coordinator is not there now"
+	}
+	return "the project has no Coordinator"
 }
 
 func dismissedText(r app.DismissResult) func(io.Writer) error {
@@ -128,9 +154,9 @@ func deskSend(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		return cli.Result{}, err
 	}
 	env = onServer(env, c, op.Loc.Server)
-	ctx, cancel := within(c, 30*time.Second)
+	ctx, cancel := within(c, deskWait)
 	defer cancel()
-	res, err := env.SendToDesk(ctx, op, app.DeskSendRequest{Hub: in.Str("hub"), Desk: in.Arg("desk"), Body: body, Asked: in.Str("asked"), OpID: in.Str("op-id"), DryRun: in.DryRun()})
+	res, err := env.SendToDesk(ctx, op, app.DeskSendRequest{Hub: in.Str("hub"), Desk: in.Arg("desk"), Body: body, Asked: in.Str("asked"), OpID: in.Str("op-id"), NoOpen: in.Bool("no-open"), DryRun: in.DryRun()})
 	if err != nil {
 		return cli.Result{}, err
 	}
@@ -147,6 +173,10 @@ func deskSentText(r app.DeskSendResult) func(io.Writer) error {
 		}
 		if r.Desk.Holder != nil {
 			_, err := fmt.Fprintf(w, "%s is for the desk %s, held by %s\n", kept, cell(r.Desk.Name, 80), cell(string(*r.Desk.Holder), 40))
+			return err
+		}
+		if r.Coordinator.Status != app.CoordinatorNone {
+			_, err := fmt.Fprintf(w, "%s waits at the desk %s; %s\n", kept, cell(r.Desk.Name, 80), whole(coordinatorText(r.Coordinator)))
 			return err
 		}
 		_, err := fmt.Fprintf(w, "%s is for the desk %s, where nobody is: it waits for the next agent opened in %s\n", kept, cell(r.Desk.Name, 80), whole(r.Desk.Folder))

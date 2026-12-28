@@ -69,8 +69,10 @@ func laneOf(role string, delegated bool, getenv func(string) string) string {
 
 // launchDelegated reports whether an agent of role that the adapter
 // launches or resumes (an Epic's lead, a summon, a revive, a consult) works
-// in the delegated lane: every one but a personal agent. Only the user
-// starts an agent in the personal lane, by hand.
+// in the delegated lane: every one but a personal agent. An agent of the
+// personal lane starts on the user's word alone: by their hand, or, for a
+// project they appointed a Coordinator for, by corex once work waits there
+// (openCoordinator).
 func launchDelegated(role string) bool { return !core.IsPersonal(role) }
 
 // adoptDelegated reports whether an agent of role, being adopted in

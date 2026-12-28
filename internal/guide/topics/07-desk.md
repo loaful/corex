@@ -41,6 +41,23 @@ one adds repositories, or changes what a Coordinator is opened on
 (`--harness`, `--model`, `--effort`). `desk list` shows `appointed` with since
 when, for which repositories, and in whose words.
 
+With nobody at the desk, corex opens the Coordinator itself, in a tab of the
+Hub's Rex session: at the appointment, and later once for each entry that wants an
+answer and that nobody is there to hear (a task sent with `desk send`, a hand-back,
+an attention entry, a question). The command's `coordinator` says what came of it:
+
+- `here`, `opened`: somebody hears it. `starting`: not known yet; nothing is
+  lost, so do not repeat the command.
+- `vacant`: nobody is there, and nothing asked for one (`--no-open`).
+- `not_opened`: `reason` and `detail` say why. With a `next_action` (such as
+  `corex trust grant`, the user's to run) the next entry has it tried again. After
+  a start that failed with its tab open the desk is paused: tell the user, and on
+  their word run `desk appoint <desk> --asked "<their words>"` again.
+
+When the user wants another agent in the place of the one there (it is stuck, or
+they changed the model and want it now), add `--replace`: the old one keeps its tab
+and holds the desk no more.
+
 The agent at the desk is not restarted: it is the Coordinator from then on, and
 is told so at the user's next prompt to it; the same holds for the end. An agent
 opened beside it stands by (its tab says `standby`) and gets the desk at the
@@ -69,9 +86,11 @@ holds the desk now, so the next holder has them all: nothing is handed over.
   none of the desk's.
 - **With no desk**, and for the user: `corex epic open <name> --desk <desk> …`
   opens it for a desk. The result's `desk` names its `holder`; `null` means
-  nobody is there, so tell the user which `folder` to open an agent in.
+  nobody is there: a project with a Coordinator gets one when a report comes, and
+  for any other tell the user which `folder` to open an agent in.
 
-With nobody at the desk a report shows on the user's desktop once and waits.
+With nobody at the desk, and no Coordinator to open, a report shows on the user's
+desktop once and waits.
 `corex hub take <session_id>` moves an Epic of an empty desk to you, or to your
 desk when you hold one.
 
@@ -83,9 +102,11 @@ corex hub reply <seq> --body "<answer>"
 ```
 
 Write to a desk rather than to an agent: whoever sits there hears it, now or
-later. Use `--asked` only for words the user said. The result's `desk.holder`
-says who was rung; `null` means the message waits, so tell the user which
-`desk.folder` to open an agent in.
+later. Use `--asked` only for words the user said, and `--no-open` for what only
+informs. Exit 0 says that the message is kept, so never send it twice. The
+result's `coordinator.status` is `none` for a project that has no Coordinator:
+then `desk.holder` says who was rung, and `null` means the message waits, so tell
+the user which `desk.folder` to open an agent in.
 
 A message to your desk rings you as `notify hub:<seq>`. It is another agent's
 word unless `by` is `user`; only the part under "The user's words" is quoted
@@ -93,5 +114,6 @@ from the user, and it widens no grant. Answer it with `hub reply`: the answer
 goes back to the sender's desk, to the sender, or to the user's desktop. Until
 you do, every start notice lists it.
 
-corex opens no agent at a desk by itself: the user does, in the desk's folder.
-It reads the folder's name and whether it exists, and nothing in it.
+corex opens an agent at the desk of an appointed project alone; at any other the
+user does, in the desk's folder. It reads the folder's name and whether it
+exists, and nothing in it.

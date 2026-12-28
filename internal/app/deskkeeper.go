@@ -1,0 +1,776 @@
+package app
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/store"
+	"github.com/loaful/corex/internal/trust"
+)
+
+// A project with a Coordinator has one opened when work waits at its desk and
+// nobody is there. The keeper of the Hub does it: one process at a time per Hub
+// directory, started by whatever may owe it work (an entry nobody can hear, an
+// appointment), which reads what is owed from the records, does it, and ends.
+// Nobody hands it anything, so a crash at any step leaves the rest to the next
+// one, and no command holds a lock while an agent starts.
+
+const (
+	// openingsAtOnce is how many Coordinators of a Hub start at the same time;
+	// the others wait their turn.
+	openingsAtOnce = 2
+	// openingFor bounds the wait for an opened agent to be adopted. One that
+	// comes later still takes the desk.
+	openingFor = 90 * time.Second
+	// openingAnswer bounds how long a command waits to say what came of it.
+	openingAnswer = 45 * time.Second
+	// openingSlack is what an opening takes beside the wait for its agent; one
+	// under way for longer has lost its keeper.
+	openingSlack = 30 * time.Second
+)
+
+// Why no Coordinator was opened (CoordinatorView.Reason), beside the trust
+// preflight's own reasons and those of core.Startup.
+const (
+	reasonNoHubSession   = "no_hub_session"
+	reasonStartFailed    = "start_failed"
+	reasonOutcomeUnknown = "outcome_unknown"
+	reasonNoOpen         = "no_open"
+)
+
+func (e Env) openingWindow() time.Duration { return cmp.Or(e.timings.openingFor, openingFor) }
+
+// openingWork is a Coordinator to open: at the desk of appointment, because of
+// entries, the inbox entries nobody can hear, or of want, the user's word.
+type openingWork struct {
+	appointment store.Appointment
+	want        *store.DeskWant
+	entries     []store.HubInboxEntry
+}
+
+func (w openingWork) desk() core.Desk { return w.appointment.Desk }
+
+// covers is the last entry the work is for, 0 for none.
+func (w openingWork) covers() int64 {
+	if len(w.entries) == 0 {
+		return 0
+	}
+	return w.entries[len(w.entries)-1].Seq
+}
+
+// since orders work: the user's word and the longest wait first.
+func (w openingWork) since() time.Time {
+	if w.want != nil {
+		return w.want.At
+	}
+	return w.entries[0].At
+}
+
+// server is the Rex server an Epic among the entries runs on, where alone its
+// owner hears of it; "" when any will do.
+func (w openingWork) server() string {
+	for _, x := range w.entries {
+		if s := x.HubKey.Server(); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+// callsFor is the desk whose Coordinator x asks something of: a message that
+// wants an answer, or a hand-back, an attention entry, or a question of an open
+// Epic of the desk. ok is false for every other entry, which opens nobody.
+func (e Env) callsFor(x store.HubInboxEntry) (d core.Desk, ok bool, err error) {
+	switch x.Kind {
+	case store.InboxMessage:
+		d = messageOwner(x).Desk
+		return d, !d.IsZero() && x.InReplyTo == 0 && !x.NoOpen, nil
+	case store.InboxHandBack, store.InboxAttention:
+	default:
+		return d, false, nil
+	}
+	if b, _ := hubBell(x.Kind, x.Subject, x.AmendState); b != bellRing || e.ringSuppression(x) != "" {
+		return d, false, nil
+	}
+	if st, err := e.epicStateOf(x.Epic); err != nil || st != epicOpen {
+		return d, false, err
+	}
+	owner, err := e.ownerOf(x.HubKey, x.Epic)
+	return owner.Desk, err == nil && !owner.Desk.IsZero(), err
+}
+
+// opensCoordinator reports whether a Coordinator is, or is being, opened for x,
+// which nobody can hear now.
+func (e Env) opensCoordinator(x store.HubInboxEntry) (bool, error) {
+	if e.StartDeskKeeper == nil {
+		return false, nil
+	}
+	d, ok, err := e.callsFor(x)
+	if err != nil || !ok {
+		return false, err
+	}
+	a, stands, err := e.appointed(d)
+	if err != nil || !stands || x.Seq <= a.SinceSeq {
+		return false, err
+	}
+	o, _, err := e.Store.DeskOpening(d)
+	return err == nil && (o.Takes(x.Seq) || o.UnderWay(x.Seq)), err
+}
+
+// startDeskKeeper starts KeepDesks for the Hub directory hub. When it cannot,
+// what it would have opened is given up, so that the user hears of it instead.
+func (e Env) startDeskKeeper(ctx context.Context, hub string) {
+	if e.StartDeskKeeper == nil {
+		return
+	}
+	failed := e.StartDeskKeeper(hub)
+	if failed == nil {
+		return
+	}
+	fmt.Fprintf(Diagnostics, "the desks of %s: %v\n", hub, failed)
+	owed, err := e.owedOpenings(ctx, hub)
+	for _, w := range owed {
+		err = errors.Join(err, e.refuseOpening(ctx, w, notOpened{reason: reasonStartFailed, detail: failed.Error()}))
+	}
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "give up what the desks of %s owe: %v\n", hub, err)
+	}
+}
+
+// spawnDeskKeeper starts KeepDesks for hub in a process of its own
+// (`corex __internal desk-keep <dir>`).
+func (e Env) spawnDeskKeeper(hub string) error { return e.spawnInternal("desk-keep", hub) }
+
+// KeepDesks opens every Coordinator that the desks of the Hub directory hub owe
+// now, and returns once none is owed. One keeper runs at a time and one waits
+// for it: any other has nothing to add, and returns.
+func (e Env) KeepDesks(ctx context.Context, hub string) error {
+	// Its own state directory may be gone, as a test's is: it makes none anew.
+	if _, err := os.Stat(e.Paths.Home); err != nil {
+		return err
+	}
+	unlock, err := e.becomeKeeper(ctx, hub)
+	if err != nil {
+		if errors.Is(err, context.Canceled) && ctx.Err() == nil {
+			return nil
+		}
+		return err
+	}
+	defer unlock()
+	if err := e.settleLostOpenings(ctx, hub); err != nil {
+		return err
+	}
+	running, failed := map[core.Desk]bool{}, map[core.Desk]bool{}
+	type outcome struct {
+		desk core.Desk
+		err  error
+	}
+	done := make(chan outcome)
+	for {
+		owed, err := e.owedOpenings(ctx, hub)
+		if err != nil {
+			fmt.Fprintf(Diagnostics, "what the desks of %s owe: %v\n", hub, err)
+		}
+		for _, w := range owed {
+			d := w.desk()
+			if len(running) == openingsAtOnce {
+				break
+			}
+			if running[d] || failed[d] {
+				continue
+			}
+			running[d] = true
+			go func() { done <- outcome{d, e.openCoordinator(ctx, w)} }()
+		}
+		if len(running) == 0 {
+			return err
+		}
+		select {
+		case o := <-done:
+			delete(running, o.desk)
+			if o.err != nil {
+				// Its record could not be kept, so it would be owed for ever.
+				failed[o.desk] = true
+				fmt.Fprintf(Diagnostics, "open a Coordinator at the desk %s: %v\n", o.desk.Name, o.err)
+			}
+		case <-time.After(e.awaitInterval()):
+		}
+	}
+}
+
+// becomeKeeper waits to be the keeper of hub. It fails with context.Canceled at
+// once when another waits already.
+func (e Env) becomeKeeper(ctx context.Context, hub string) (func(), error) {
+	next, err := e.Store.LockNextDeskKeeper(hub)
+	if err != nil {
+		return nil, err
+	}
+	defer next()
+	return e.Store.LockDeskKeeper(ctx, hub)
+}
+
+// owedOpenings is the work of the desks of hub now, in the order it is done.
+func (e Env) owedOpenings(ctx context.Context, hub string) ([]openingWork, error) {
+	all, err := e.appointmentsOf(hub)
+	if err != nil {
+		return nil, err
+	}
+	var out []openingWork
+	for _, a := range all {
+		o, _, err := e.Store.DeskOpening(a.Desk)
+		if err != nil {
+			return nil, err
+		}
+		if o.State == store.OpeningStarting {
+			continue
+		}
+		seat, err := e.seatOf(ctx, a.Desk)
+		if err != nil {
+			return nil, err
+		}
+		w := openingWork{appointment: a, want: o.Want}
+		if seat.Holder != nil && (o.Want == nil || !o.Want.Replace) {
+			// Somebody sat down first, so the user's word is met.
+			if o.Want != nil {
+				if _, err := e.Store.UpdateDeskOpening(ctx, a.Desk, func(o *store.DeskOpening) bool {
+					met := o.Want != nil && !o.Want.Replace
+					if met {
+						o.Want = nil
+					}
+					return met
+				}); err != nil {
+					return nil, err
+				}
+			}
+			continue
+		}
+		if w.entries, err = e.unheardEntries(a, o); err != nil {
+			return nil, err
+		}
+		if w.want != nil || len(w.entries) > 0 {
+			out = append(out, w)
+		}
+	}
+	slices.SortStableFunc(out, func(a, b openingWork) int { return a.since().Compare(b.since()) })
+	return out, nil
+}
+
+// unheardEntries are the entries that may still open the Coordinator of a and
+// that nobody has heard.
+func (e Env) unheardEntries(a store.Appointment, o store.DeskOpening) ([]store.HubInboxEntry, error) {
+	all, _, err := e.Store.QueryHubInbox(a.Desk.Hub, store.HubInboxQuery{Since: a.SinceSeq})
+	if err != nil {
+		return nil, err
+	}
+	var out []store.HubInboxEntry
+	for _, x := range all {
+		if !o.Takes(x.Seq) {
+			continue
+		}
+		if d, ok, err := e.callsFor(x); err != nil {
+			return nil, err
+		} else if !ok || d != a.Desk {
+			continue
+		}
+		r, _, err := e.Store.HubRing(x.HubKey, x.Seq, x.DedupeKey)
+		if err != nil {
+			return nil, err
+		}
+		if _, ok, err := e.heard(r); err != nil {
+			return nil, err
+		} else if !ok {
+			out = append(out, x)
+		}
+	}
+	return out, nil
+}
+
+// openingPlan is how a Coordinator is opened: e bound to the server of session.
+type openingPlan struct {
+	on      Env
+	session core.SessionKey
+	kind    core.Kind
+	launch  core.Launch
+}
+
+// notOpened is why no tab was asked for.
+type notOpened struct{ reason, detail, next string }
+
+// planOpening settles how the Coordinator of w is opened, and refuses it for
+// what would keep its agent from starting. It changes nothing but the trust a
+// declared root already gives.
+func (e Env) planOpening(ctx context.Context, w openingWork) (openingPlan, *notOpened) {
+	var p openingPlan
+	d := w.desk()
+	no := func(reason string, err error) (openingPlan, *notOpened) {
+		return p, &notOpened{reason: reason, detail: oneLine(err.Error(), 2000)}
+	}
+	var err error
+	if p.kind, p.launch, err = e.coordinatorLaunch(d, w.appointment); err != nil {
+		return no(reasonStartFailed, err)
+	}
+	refusal, err := e.preflight(ctx, d.Folder(), p.kind)
+	if err != nil {
+		return no(reasonStartFailed, err)
+	}
+	if refusal != "" {
+		_, n := no(reasonStartFailed, errors.New(refusal))
+		for _, known := range []string{trust.ReasonUntrusted, trust.ReasonUnapprovedHooks} {
+			if rest, ok := strings.CutPrefix(refusal, known+": "); ok {
+				n.reason, n.detail = known, rest
+			}
+		}
+		if n.reason == trust.ReasonUntrusted {
+			// One yes for the folder covers each later opening there.
+			n.next = "corex trust grant " + shellQuote(d.Folder())
+		}
+		return p, n
+	}
+	key, ok, err := e.hubSessionFor(ctx, w)
+	if err != nil {
+		return no(reasonStartFailed, err)
+	}
+	if !ok {
+		return no(reasonNoHubSession, fmt.Errorf("no Rex session of the Hub %s is open for its tab: the next agent opened in the Hub has it tried again", d.Hub))
+	}
+	p.session = key
+	if p.on, err = e.envOn(key.Server); err != nil {
+		return no(reasonNoHubSession, err)
+	}
+	return p, nil
+}
+
+// coordinatorLaunch is what the Coordinator of a is opened on: what the
+// appointment says, and for the rest the first harness of the role's routing,
+// as it is written, and its settings there.
+func (e Env) coordinatorLaunch(d core.Desk, a store.Appointment) (core.Kind, core.Launch, error) {
+	route, err := e.route(d.Folder(), core.CoordinatorRole)
+	if err != nil {
+		return "", core.Launch{}, err
+	}
+	kind := cmp.Or(a.Harness, route.Harnesses[0])
+	routed := route.Launch(kind)
+	l, err := core.ParseLaunch(kind, cmp.Or(a.Model, routed.Model), cmp.Or(a.Effort, routed.Effort))
+	return kind, l, err
+}
+
+// hubSessionFor is the Rex session of the Hub a Coordinator's tab opens in: the
+// one the desk's last agent was in, else the asker's, else one a personal agent
+// is in, else any that is open. ok is false when none is.
+func (e Env) hubSessionFor(ctx context.Context, w openingWork) (key core.SessionKey, ok bool, err error) {
+	policies, err := e.Store.SessionPolicies()
+	if err != nil {
+		return key, false, err
+	}
+	recs, err := e.agents()
+	if err != nil {
+		return key, false, err
+	}
+	d, server := w.desk(), w.server()
+	askers := map[core.Handle]bool{}
+	for _, x := range w.entries {
+		askers[x.By] = true
+	}
+	if w.want != nil {
+		askers[w.want.By] = true
+	}
+	rank := func(p store.SessionPolicy) int {
+		best := 3
+		for _, r := range recs {
+			at := r.Place
+			if !r.Live() && r.LastPlacement != nil {
+				at = r.LastPlacement.Place
+			}
+			if at.SessionID != p.SessionID || at.Server != p.Server {
+				continue
+			}
+			switch {
+			case r.Desk == d:
+				best = min(best, 0)
+			case r.Live() && askers[r.Handle]:
+				best = min(best, 1)
+			case r.Live() && core.IsPersonal(r.Role):
+				best = min(best, 2)
+			}
+		}
+		return best
+	}
+	var hubs []store.SessionPolicy
+	ranks := map[string]int{}
+	for _, p := range policies {
+		if p.Hub() && p.HubKey.Dir() == d.Hub && (server == "" || p.Server == server) {
+			hubs = append(hubs, p)
+			ranks[p.SessionID] = rank(p)
+		}
+	}
+	slices.SortFunc(hubs, func(a, b store.SessionPolicy) int {
+		return cmp.Or(cmp.Compare(ranks[a.SessionID], ranks[b.SessionID]), b.CreatedAt.Compare(a.CreatedAt), cmp.Compare(a.SessionID, b.SessionID))
+	})
+	for _, p := range hubs {
+		on, err := e.rexOf(p.Server)
+		if err != nil {
+			continue
+		}
+		look, cancel := context.WithTimeout(ctx, 5*time.Second)
+		_, err = on.InspectSession(look, p.SessionID)
+		cancel()
+		if err == nil {
+			return core.SessionKey{Server: p.Server, SessionID: p.SessionID}, true, nil
+		}
+	}
+	return key, false, nil
+}
+
+// openCoordinator does w: it asks for one tab, waits for its agent, and records
+// what came of it. The error is a record that could not be kept; everything
+// else is the record's to say. No lock is held while the agent starts.
+func (e Env) openCoordinator(ctx context.Context, w openingWork) error {
+	d := w.desk()
+	p, no := e.planOpening(ctx, w)
+	if no != nil {
+		return e.refuseOpening(ctx, w, *no)
+	}
+	token, _, err := p.on.reserveHandle(ctx, p.kind)
+	if err != nil {
+		return e.refuseOpening(ctx, w, notOpened{reason: reasonStartFailed, detail: err.Error()})
+	}
+	begun, err := e.beginOpening(ctx, w, p)
+	if err != nil || !begun {
+		e.dropReservation(token)
+		return err
+	}
+	cmd := e.withTrust(d.Folder(), p.launch.Args(p.kind, startCommand(p.kind, core.CoordinatorPrompt)))
+	block, err := p.on.openTab(ctx, p.session, core.CoordinatorRole, d.Folder(), withReservation(token, withLaunchEnv(p.launch, cmd)))
+	if err != nil {
+		// Rex may have opened the tab and only its answer was lost.
+		return e.endOpening(ctx, d, core.Startup{}, notOpened{reason: reasonOutcomeUnknown, detail: "Rex did not say whether it opened the tab: " + err.Error()})
+	}
+	if _, err := e.Store.UpdateDeskOpening(ctx, d, func(o *store.DeskOpening) bool { o.Block = block; return true }); err != nil {
+		fmt.Fprintf(Diagnostics, "record the block of the desk %s: %v\n", d.Name, err)
+	}
+	wait, cancel := context.WithTimeout(ctx, e.openingWindow())
+	defer cancel()
+	s, err := p.on.AwaitStartup(wait, block, p.kind)
+	if err != nil {
+		return e.endOpening(ctx, d, core.Startup{}, notOpened{reason: reasonOutcomeUnknown, detail: "whether the agent started could not be read: " + err.Error()})
+	}
+	return e.endOpening(ctx, d, s, notOpened{reason: string(s.Status), detail: fmt.Sprintf("%s was opened in %s and did not start (%s)%s; its tab is still there", p.kind, block, s.Status, prefixed(": ", s.Note))})
+}
+
+// beginOpening commits the desk to p before a tab is asked for, under the lock
+// an appointment begins and ends under. begun is false when the user's word, or
+// who sits there, is not what w was planned on: the next look plans anew. An
+// agent that is replaced leaves the desk here, so the one that comes finds it
+// free.
+func (e Env) beginOpening(ctx context.Context, w openingWork, p openingPlan) (begun bool, err error) {
+	d := w.desk()
+	unlock, err := e.Store.LockEpicLifecycle(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	a, stands, err := e.appointed(d)
+	if err != nil || !stands || a.Harness != w.appointment.Harness || a.Model != w.appointment.Model || a.Effort != w.appointment.Effort {
+		return false, err
+	}
+	seat, err := e.seatOf(ctx, d)
+	if err != nil || seat.Holder != nil && (w.want == nil || !w.want.Replace) {
+		return false, err
+	}
+	if _, err = e.Store.UpdateDeskOpening(ctx, d, func(o *store.DeskOpening) bool {
+		*o = store.DeskOpening{Desk: d, State: store.OpeningStarting, At: e.Now().UTC(), Covers: max(o.Covers, w.covers()), Refused: o.Refused,
+			Harness: p.kind, Model: p.launch.Model, Effort: p.launch.Effort, Server: p.session.Server, Session: p.session.SessionID, Unknown: o.Unknown}
+		if seat.Holder != nil {
+			o.Replaces = *seat.Holder
+		}
+		return true
+	}); err != nil || seat.Holder == nil {
+		return err == nil, err
+	}
+	return true, e.leaveDesk(ctx, *seat.Holder)
+}
+
+// leaveDesk takes the desk h holds from it.
+func (e Env) leaveDesk(ctx context.Context, h core.Handle) error {
+	unlock, err := e.Store.LockLifecycle(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	a, ok, err := e.agentOf(h)
+	if err != nil || !ok || !a.Live() {
+		return err
+	}
+	return e.Store.LeaveDesk(h, a.lease.Epoch)
+}
+
+// replacing reports whether h is the agent an opening under way at d takes the
+// desk from.
+func (e Env) replacing(d core.Desk, h core.Handle) (bool, error) {
+	o, ok, err := e.Store.DeskOpening(d)
+	return ok && o.State == store.OpeningStarting && h != "" && o.Replaces == h, err
+}
+
+// refuseOpening records that w was given up before any tab, and tells the
+// desktop what waits.
+func (e Env) refuseOpening(ctx context.Context, w openingWork, why notOpened) error {
+	_, err := e.Store.UpdateDeskOpening(ctx, w.desk(), func(o *store.DeskOpening) bool {
+		o.State, o.At, o.Want = store.OpeningRefused, e.Now().UTC(), nil
+		o.Refused = max(o.Refused, w.covers())
+		o.Handle, o.Block = "", ""
+		o.Reason, o.Detail, o.Next = why.reason, why.detail, why.next
+		return true
+	})
+	if err != nil {
+		return err
+	}
+	e.ringAgain(ctx, w.desk())
+	return nil
+}
+
+// endOpening records what came of the tab opened at d: s when its agent was
+// adopted, or anyone sits there now, else why the desk is paused.
+func (e Env) endOpening(ctx context.Context, d core.Desk, s core.Startup, why notOpened) error {
+	o, err := e.Store.UpdateDeskOpening(ctx, d, func(o *store.DeskOpening) bool {
+		o.At, o.Replaces = e.Now().UTC(), ""
+		who := s.Handle
+		if s.Status != core.StartupAdopted {
+			// One that is adopted as this is written finds it paused, and ends
+			// the pause (deskTaken), which waits for the same lock.
+			recs, err := e.agents()
+			if err != nil {
+				fmt.Fprintf(Diagnostics, "who holds the desk %s: %v\n", d.Name, err)
+			}
+			cur, _ := deskHolder(recs, d)
+			who = cur.Handle
+		}
+		if who == "" {
+			o.State, o.Reason, o.Detail, o.Next = store.OpeningPaused, why.reason, why.detail, why.next
+			return true
+		}
+		o.State, o.Handle = store.OpeningOpened, who
+		return true
+	})
+	if err == nil && o.State == store.OpeningPaused {
+		e.ringAgain(ctx, d)
+	}
+	return err
+}
+
+// settleLostOpenings ends the openings at the desks of hub that no keeper is at
+// any more: whether their agents started is not known. The caller is the
+// keeper, so none of them is under way.
+func (e Env) settleLostOpenings(ctx context.Context, hub string) error {
+	all, err := e.Store.Appointments(hub)
+	if err != nil {
+		return err
+	}
+	for _, a := range all {
+		if o, _, err := e.Store.DeskOpening(a.Desk); err != nil {
+			return err
+		} else if o.State != store.OpeningStarting {
+			continue
+		}
+		if err := e.endOpening(ctx, a.Desk, core.Startup{}, notOpened{reason: reasonOutcomeUnknown, detail: "corex stopped while the agent started"}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ringAgain carries on what waits at d after no Coordinator came for it: the
+// desktop shows it now.
+func (e Env) ringAgain(ctx context.Context, d core.Desk) {
+	a, ok, err := e.appointed(d)
+	if err != nil || !ok {
+		return
+	}
+	entries, err := e.unheardEntries(a, store.DeskOpening{})
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "what waits at the desk %s: %v\n", d.Name, err)
+	}
+	for _, x := range entries {
+		if _, err := e.ringEntry(ctx, x, false); err != nil {
+			fmt.Fprintf(Diagnostics, "ring for inbox entry %d: %v\n", x.Seq, err)
+		}
+	}
+}
+
+// deskTaken ends the pause of the desk rec holds: somebody is there.
+func (e Env) deskTaken(ctx context.Context, rec agent) {
+	if !rec.holds(rec.Desk) {
+		return
+	}
+	// The record is looked at with no lock first: most desks have none.
+	if _, ok, err := e.Store.DeskOpening(rec.Desk); err == nil && !ok {
+		return
+	}
+	if _, err := e.Store.UpdateDeskOpening(ctx, rec.Desk, func(o *store.DeskOpening) bool {
+		if o.State != store.OpeningPaused && o.State != store.OpeningRefused {
+			return false
+		}
+		o.State, o.At, o.Handle = store.OpeningOpened, e.Now().UTC(), rec.Handle
+		o.Reason, o.Detail, o.Next = "", "", ""
+		return true
+	}); err != nil {
+		fmt.Fprintf(Diagnostics, "end the pause of the desk %s: %v\n", rec.Desk.Name, err)
+	}
+}
+
+// retryRefusedOpenings has the openings at the desks of hub that were given up
+// before a tab tried again: a personal agent moved, so a session may be there
+// now.
+func (e Env) retryRefusedOpenings(ctx context.Context, hub string) {
+	all, err := e.appointmentsOf(hub)
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "the appointments of %s: %v\n", hub, err)
+		return
+	}
+	for _, a := range all {
+		if o, _, err := e.Store.DeskOpening(a.Desk); err != nil || o.State != store.OpeningRefused || o.Reason != reasonNoHubSession {
+			continue
+		}
+		if _, err := e.Store.UpdateDeskOpening(ctx, a.Desk, func(o *store.DeskOpening) bool {
+			if o.State != store.OpeningRefused {
+				return false
+			}
+			o.State, o.Refused = "", 0
+			return true
+		}); err != nil {
+			fmt.Fprintf(Diagnostics, "try the desk %s again: %v\n", a.Desk.Name, err)
+		}
+	}
+}
+
+// CoordinatorView is whether a project has a Coordinator, and what came of
+// opening one.
+type CoordinatorView struct {
+	// Status is none (the project has none), here, opened (for this request),
+	// starting, vacant (nobody is there and nothing asked for one), or
+	// not_opened, with Reason, Detail, and the command that helps, if one does.
+	Status  string      `json:"status"`
+	Handle  core.Handle `json:"handle,omitempty"`
+	Harness core.Kind   `json:"harness,omitempty"`
+	Model   string      `json:"model,omitempty"`
+	Effort  string      `json:"effort,omitempty"`
+	Reason  string      `json:"reason,omitempty"`
+	Detail  string      `json:"detail,omitempty"`
+	Next    string      `json:"next_action,omitempty"`
+}
+
+// The statuses of a CoordinatorView.
+const (
+	CoordinatorNone      = "none"
+	CoordinatorHere      = "here"
+	CoordinatorOpened    = "opened"
+	CoordinatorStarting  = "starting"
+	CoordinatorVacant    = "vacant"
+	CoordinatorNotOpened = "not_opened"
+)
+
+// viewCoordinator is the Coordinator of seat's desk, whose appointment stands
+// or not, as o and seat say. mine says whether o was made for the caller.
+func viewCoordinator(stands bool, seat DeskSeat, o store.DeskOpening, mine bool) CoordinatorView {
+	if !stands {
+		return CoordinatorView{Status: CoordinatorNone}
+	}
+	v := CoordinatorView{Harness: o.Harness, Model: o.Model, Effort: o.Effort}
+	switch {
+	case (o.State == store.OpeningStarting || o.Want != nil) && (seat.Holder == nil || o.Replaces != "" || o.Want != nil && o.Want.Replace):
+		v.Status = CoordinatorStarting
+	case seat.Holder != nil && mine && o.State == store.OpeningOpened && o.Handle == *seat.Holder:
+		v.Status, v.Handle = CoordinatorOpened, o.Handle
+	case seat.Holder != nil:
+		return CoordinatorView{Status: CoordinatorHere, Handle: *seat.Holder}
+	case o.State == store.OpeningPaused || o.State == store.OpeningRefused:
+		v.Status, v.Reason, v.Detail, v.Next = CoordinatorNotOpened, o.Reason, o.Detail, o.Next
+		if o.State == store.OpeningPaused {
+			v.Detail += fmt.Sprintf(". None is opened there again until somebody sits down, or the user has it opened again: corex desk appoint %s --asked \"<their words>\"", shellQuote(seat.Name))
+		}
+	default:
+		return CoordinatorView{Status: CoordinatorVacant}
+	}
+	return v
+}
+
+// notOpenedWhy says, for a notice, why corex opened no Coordinator at d; "" when
+// it was not to.
+func (e Env) notOpenedWhy(d core.Desk) string {
+	if _, stands, err := e.appointed(d); err != nil || !stands {
+		return ""
+	}
+	o, _, err := e.Store.DeskOpening(d)
+	if err != nil || o.State != store.OpeningPaused && o.State != store.OpeningRefused {
+		return ""
+	}
+	return " Its Coordinator could not be opened: " + o.Detail + prefixed(". Run ", o.Next) + "."
+}
+
+// awaitOpening waits while owed says of the opening at d that its outcome is
+// still to come, until one that was begun must have ended, or ctx does. It
+// waits for nothing where no keeper runs.
+func (e Env) awaitOpening(ctx context.Context, d core.Desk, owed func(store.DeskOpening) bool) (store.DeskOpening, error) {
+	for {
+		o, _, err := e.Store.DeskOpening(d)
+		if err != nil || !owed(o) || e.StartDeskKeeper == nil {
+			return o, err
+		}
+		if o.State == store.OpeningStarting && e.Now().Sub(o.At) > e.openingWindow()+openingSlack {
+			return o, nil
+		}
+		if !sleep(ctx, e.awaitInterval()) {
+			return o, nil
+		}
+	}
+}
+
+// coordinatorFor waits for what comes of the message x at d, an appointed desk
+// when stands, and says it.
+func (e Env) coordinatorFor(ctx context.Context, d core.Desk, x store.HubInboxEntry, stands bool) (CoordinatorView, DeskSeat, error) {
+	var o store.DeskOpening
+	seq := x.Seq
+	if stands && !x.NoOpen {
+		wait, cancel := context.WithTimeout(ctx, openingAnswer)
+		defer cancel()
+		var err error
+		if o, err = e.awaitOpening(wait, d, func(o store.DeskOpening) bool {
+			if o.UnderWay(seq) {
+				return true
+			}
+			recs, err := e.agents()
+			_, held := deskHolder(recs, d)
+			return err == nil && !held && o.Takes(seq)
+		}); err != nil {
+			return CoordinatorView{}, DeskSeat{}, err
+		}
+	}
+	seat, err := e.seatOf(ctx, d)
+	if err != nil {
+		return CoordinatorView{}, seat, err
+	}
+	v := viewCoordinator(stands, seat, o, seq <= o.Covers)
+	if v.Status == CoordinatorVacant {
+		switch {
+		case x.NoOpen:
+			v.Reason = reasonNoOpen
+		case o.Takes(seq):
+			v.Status = CoordinatorStarting
+		}
+	}
+	return v, seat, nil
+}
+
+// prefixed is s after pre, "" for an empty s.
+func prefixed(pre, s string) string {
+	if s == "" {
+		return ""
+	}
+	return pre + s
+}

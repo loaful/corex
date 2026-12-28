@@ -70,7 +70,7 @@ func (e Env) entryNotice(x store.HubInboxEntry, why noticeWhy) (title, text stri
 		fmt.Fprintf(Diagnostics, "%v\n", err)
 	}
 	if d := owner.Desk; !d.IsZero() && why != noticeClosed {
-		return deskNoticeText(d, name, entryWhat(x), where, why)
+		return e.deskNoticeText(d, name, entryWhat(x), where, why)
 	}
 	var reason string
 	switch why {
@@ -101,13 +101,13 @@ func (e Env) messageNotice(x store.HubInboxEntry, why noticeWhy, where string) (
 		}
 		return "corex: " + string(x.To), fmt.Sprintf("%s waits %s. %s", what, where, reason)
 	}
-	return deskNoticeText(core.Desk{Hub: x.HubKey.Dir(), Name: x.Desk}, "", what, where, why)
+	return e.deskNoticeText(core.Desk{Hub: x.HubKey.Dir(), Name: x.Desk}, "", what, where, why)
 }
 
 // deskNoticeText is the desktop notice of what waits where for the desk d, of
 // the Epic named epic when it is one's.
-func deskNoticeText(d core.Desk, epic, what, where string, why noticeWhy) (title, text string) {
-	reason := "Nobody is at the desk " + d.Name + "."
+func (e Env) deskNoticeText(d core.Desk, epic, what, where string, why noticeWhy) (title, text string) {
+	reason := "Nobody is at the desk " + d.Name + "." + e.notOpenedWhy(d)
 	if why == noticeUnresolved {
 		reason = "The agent at the desk " + d.Name + " may not have been told."
 	}

@@ -143,10 +143,14 @@ func (e Env) probeDeskHolder(ctx context.Context, recs []agent, d core.Desk, sel
 // holds it from this adoption on: when nobody else does, when the one that
 // does is in l's block, which l replaces, or when it was proven gone (judged,
 // by the probe), which releases and returns it. A holder the probe did not
-// judge was adopted or moved since, so it lives. The caller holds
+// judge was adopted or moved since, so it lives. One that is being replaced
+// there does not get the desk back meanwhile. The caller holds
 // LockLifecycle and commits l before it lets go, so of two agents that sit
 // down at once one finds the other.
 func (e Env) sitDown(d core.Desk, l store.Lease, judged *holderVerdict, at time.Time) (holds bool, left *agent, err error) {
+	if replaced, err := e.replacing(d, l.Handle); err != nil || replaced {
+		return false, nil, err
+	}
 	recs, err := e.agents()
 	if err != nil {
 		return false, nil, err
@@ -272,6 +276,11 @@ func (e Env) refuseOtherDesk(a agent, d core.Desk) error {
 	if holder, ok := deskHolder(recs, d); ok {
 		return f.With("holder", string(holder.Handle)).
 			WithHint(fmt.Sprintf("write to the desk %s what the Epic is for: %s holds it", d.Name, holder.Handle))
+	}
+	if _, ok, err := e.appointed(d); err != nil {
+		return err
+	} else if ok {
+		return f.WithHint(fmt.Sprintf("write to the desk %s what the Epic is for: nobody holds it now, and the message opens its Coordinator", d.Name))
 	}
 	return f.WithHint(fmt.Sprintf("write to the desk %s what the Epic is for: nobody holds it now, and the message waits for the agent the user opens in %s", d.Name, d.Folder()))
 }
@@ -427,6 +436,9 @@ type DeskView struct {
 	// Appointed is the user's word that the project has a Coordinator, absent
 	// while it has none.
 	Appointed *AppointmentView `json:"appointed,omitempty"`
+	// Coordinator is who it is and, while nobody is there, why; absent like
+	// Appointed.
+	Coordinator *CoordinatorView `json:"coordinator,omitempty"`
 	// Epics are the desk's open Epics.
 	Epics []DeskEpic `json:"epics"`
 	// Messages are the messages to the desk that nothing has answered.
@@ -537,7 +549,16 @@ func (e Env) ListDesks(ctx context.Context, getenv func(string) string, hub, nam
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, DeskView{DeskSeat: seat, Page: d.Page(), Missing: i >= folders, Appointed: appointed, Epics: epics, Messages: waiting})
+		v := DeskView{DeskSeat: seat, Page: d.Page(), Missing: i >= folders, Appointed: appointed, Epics: epics, Messages: waiting}
+		if appointed != nil {
+			o, _, err := e.Store.DeskOpening(d)
+			if err != nil {
+				return nil, err
+			}
+			c := viewCoordinator(true, seat, o, false)
+			v.Coordinator = &c
+		}
+		out = append(out, v)
 	}
 	if name != "" && len(out) == 0 {
 		return nil, noSuchDesk(scope.hubDir, name)
