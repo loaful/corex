@@ -12,6 +12,7 @@ import (
 	"github.com/loaful/corex/internal/amq"
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/rex"
+	"github.com/loaful/corex/internal/store"
 )
 
 func asksFor(msg string, at time.Time) rex.Status {
@@ -542,6 +543,46 @@ func TestAnAgentThatStartsAtADialogIsToldOnce(t *testing.T) {
 			}
 			if mark, err := e.Store.HealthMark("block:new"); err != nil || mark.BlockedTold != (c.text != "") {
 				t.Fatalf("mark %+v %v", mark, err)
+			}
+		})
+	}
+}
+
+// Where no watcher tells of dialogs, mail that a dialog holds up is what the
+// user's desktop hears of: of one that counts down to a refusal as of any other,
+// since the user can answer it until then. A user told of the dialog itself
+// hears no more.
+func TestMailHeldUpByADialogIsToldWhateverTheDialog(t *testing.T) {
+	for name, c := range map[string]struct {
+		screen string
+		told   bool
+		want   int
+	}{
+		"a dialog that counts down":          {claudeAutoBlockDialog, false, 1},
+		"a dialog that stays":                {"\nDo you want to proceed?\n❯ 1. Yes\n  2. No\nEsc to cancel\n", false, 1},
+		"one that counts down, told already": {claudeAutoBlockDialog, true, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, term, _, _, now := stuckWorld(t, "", "blocked", false)
+			var shown []string
+			e.Notify = func(_ Location, _, text string) error { shown = append(shown, text); return nil }
+			s := seedOf(recordNamed(t, e, "codex"))
+			s.Kind = core.Claude
+			plant(t, e, s)
+			rec := recordNamed(t, e, "codex")
+			term.states = map[string]rex.Status{block: {State: "blocked", Kind: "permission"}}
+			term.screens = map[string]string{block: c.screen}
+			for _, at := range []time.Time{now.Add(-40 * time.Second), now.Add(-10 * time.Second)} {
+				must(t, e.Store.RecordInject("codex", core.Outcome{Progress: core.Deferred, Code: core.CodeAgentBlocked}, at))
+			}
+			if c.told {
+				must(t, e.Store.PutHealthMark(block, store.HealthMark{BlockedSince: now.Add(-time.Minute), BlockedOn: "status:1", BlockedTold: true, BlockedBy: turnKey(rec)}))
+			}
+			for range 2 {
+				must(t, e.watchStuckDelivery(context.Background(), agent{}, rec, e.Paths.Root(), nil))
+			}
+			if len(shown) != c.want {
+				t.Errorf("the desktop heard %q, want %d", shown, c.want)
 			}
 		})
 	}

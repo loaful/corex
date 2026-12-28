@@ -37,6 +37,7 @@ var bellTable = []bellRow{
 	{store.InboxAttention, "epic_stands_still", "", true, true},
 	{store.InboxAttention, "stop_thrash", "", true, true},
 	{store.InboxAttention, "lead_question", "", true, true},
+	{store.InboxAttention, "lead_answer", "", true, true},
 	{store.InboxAttention, "guard_denied", "", false, true},
 	{store.InboxAttention, "epic_stopped", "", false, true},
 	{store.InboxAmendment, "am-1 proposed", "proposed", true, true},

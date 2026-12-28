@@ -214,7 +214,7 @@ func TestQuarantineKeepsPendingProvenanceWhenDeliveryIsUnknown(t *testing.T) {
 	e, ctx := managedWorld(t)
 	orig := e.AMQ
 	e.AMQ = deliveredThenKilled{orig}
-	if err := e.mailAs(ctx, "codex-01", "claude-02", "todo", "s", "b"); err == nil {
+	if err := e.mailAs(ctx, "codex-01", "claude-02", "todo", "s", "b", 0); err == nil {
 		t.Fatal("the send did not fail")
 	}
 	e.AMQ = orig

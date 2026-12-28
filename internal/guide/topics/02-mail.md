@@ -60,8 +60,8 @@ corex mail reply --id <id> --body "<answer>"                # question/review_re
 corex mail reply --id <id> --notify wake --body "<update>"  # todo/status
 ```
 
-Mail corex sent in your own name (`operator hub:<seq>`, `notify hub:<seq>`)
-takes no reply; the refusal names the command to use.
+A lead's reply to `operator hub:<seq>` reaches the Hub (topic `client`). Other
+mail corex sent in your own name takes no reply; the refusal says what to use.
 
 ## Send
 

@@ -130,6 +130,7 @@ func (m managed) post(ctx context.Context, verb string, args []string) (int, err
 	// resolvedNotify is the intent the adapter settled for a reply that
 	// names no --notify ("" leaves it to amq).
 	var resolvedNotify string
+	var hub relayContext // the message of the Hub that a reply answers
 	if verb == "reply" {
 		o.Op.Kind = core.OpReply
 		if replyTo == "" {
@@ -143,7 +144,11 @@ func (m managed) post(ctx context.Context, verb string, args []string) (int, err
 		if err != nil {
 			return 1, err
 		}
-		if code, err := validateReminderSend(m.rec, replyTargets, hasReminder); err != nil {
+		if hub = orig.hub; hub.Seq != 0 {
+			if err := refuseHubReminder(hasReminder); err != nil {
+				return 2, err
+			}
+		} else if code, err := validateReminderSend(m.rec, replyTargets, hasReminder); err != nil {
 			return code, err
 		}
 		if *notify == "" {
@@ -190,6 +195,17 @@ func (m managed) post(ctx context.Context, verb string, args []string) (int, err
 			}
 		}
 		*body = string(b)
+	}
+	if hub.Seq != 0 {
+		a, err := m.e.answerHub(ctx, m.rec, hub, *body, false)
+		if err != nil {
+			return 1, err
+		}
+		if *asJSON {
+			return 0, json.NewEncoder(m.stdout).Encode(a)
+		}
+		_, err = fmt.Fprintf(m.stdout, "Kept in the Hub's inbox as %d, the answer to %d\n", a.InboxSeq, a.InReplyTo)
+		return 0, err
 	}
 	o.Args = mailFlagArgs(fs, "subject", "kind", "priority", "notify", "follow-up", "news-within", "reminder-notify", "labels", "allow-empty", "allow-self", "strict", "thread", "refs", "wait-for", "wait-timeout")
 	if resolvedNotify != "" {
@@ -910,6 +926,9 @@ type PostPreview struct {
 	// (replyNotify); empty when amq's default applies.
 	Notify     string              `json:"notify,omitempty"`
 	Recipients []RecipientDecision `json:"recipients"`
+	// HubAnswer is the row of the Hub's inbox a reply to its message would
+	// be, which has no recipients and rings the Hub's personal agent.
+	HubAnswer *HubAnswer `json:"hub_answer,omitempty"`
 }
 
 // RecipientDecision is the gateway's decision on one recipient.
@@ -928,6 +947,8 @@ type PostPreviewOptions struct {
 	Notify      string
 	Labels      []string
 	HasReminder bool
+	// Body is the reply's text, read for an answer to the Hub alone.
+	Body string
 }
 
 // PreviewPostWithOptions judges, as a send (opt.To) or a reply (opt.ReplyTo)
@@ -955,6 +976,17 @@ func (e Env) PreviewPostWithOptions(loc Location, opt PostPreviewOptions) (PostP
 		p.Verb, p.ReplyTo, op.Kind = "reply", replyTo, core.OpReply
 		if orig, to, err = e.answerable(rec.Handle, replyTo); err != nil {
 			return p, err
+		}
+		if orig.hub.Seq != 0 {
+			if err := refuseHubReminder(opt.HasReminder); err != nil {
+				return p, err
+			}
+			a, err := e.answerHub(context.Background(), rec, orig.hub, opt.Body, true)
+			if err != nil {
+				return p, err
+			}
+			p.HubAnswer = &a
+			return p, nil
 		}
 	}
 	if _, err := validateReminderSend(rec, to, opt.HasReminder); err != nil {

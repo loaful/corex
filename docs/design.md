@@ -1007,7 +1007,8 @@ gateway.
 - **An Epic that stands still** (`standstill.go`). An agent that owes an
   answer can stop without giving it: its turn ended in an error, it left, or
   it answered one of two requests. The one that asked then waits at its
-  prompt, and nothing inside the Epic ends that. The watcher keeps
+  prompt, and nothing inside the Epic ends that. Nor does anything when the
+  answer came and the one that asked stopped with it. The watcher keeps
   `epic_stands_still` in the Hub's inbox, which rings the owner, when an
   obligation is open between two of the Epic's members, none of them works,
   and nothing has moved for 30 minutes (`StandsStillAfter`, set at build time
@@ -1016,6 +1017,14 @@ gateway.
   turn of the agent that owes ended when its own record says so: the error
   its transcript ends in, its stop hook's error or limit, or its departure.
   It names, quoted, what still runs in the background.
+  A request can be open although it was answered: amq closes a `todo` only on a
+  status labelled `done`, and a reviewer may answer one with a
+  `review_response`. The row then says that the one that asked has the answer
+  and stopped. The replies are read from the envelopes in its mailbox
+  (`withReplies`), only when a row is due: `amq thread open` names the newest
+  message about a request alone, and anything written after the answer hides
+  it. The row says so only when every open request has one; a reply of kind
+  `status` may be a word on the way and settles nothing.
   No agent is written to, started, or ended for it: this is a glance for the
   owner, who decides.
   - A move is a request, an adoption or departure, a turn's start or end
@@ -1025,7 +1034,9 @@ gateway.
   - An agent works while it is in a turn or while a call in a quiet turn has no
     result. A command it left running may be a job the Epic waits for or a
     server that never ends, and nothing tells the two apart: it delays the row
-    and does not stop it. Claude Code's status names such commands. The status
+    and does not stop it. Claude Code's status lists such commands
+    (`activitySnapshot.leftRunning`), also once a later turn that started none
+    has left it at `done`. The status
     of Codex, Pi, and Antigravity does not, so a child their process started
     more than a minute after itself counts as one; MCP servers start with the
     harness, and a helper named after the harness is its own. One restarted
@@ -1034,7 +1045,8 @@ gateway.
   - An Epic that waits does not stand still: for the user at a prompt
     (`AwaitingUser`), or for its owner after a hand-back, a question, a
     proposed amendment, or a flare newer than every open request, until the
-    owner next writes to it. Neither does a stopped, closed, or Hub-less one.
+    owner next writes to it. A hand-back newer than every open request waits
+    again once the lead answered (`lead_answer`) what the owner wrote. Neither does a stopped, closed, or Hub-less one.
   - What costs least is asked first (the view just rebuilt, the turn ledger,
     the inbox), so an Epic that moves costs no transcript read and no amq call.
 - Permission and question dialogs are not events here: the watchdog's look at
@@ -1062,9 +1074,12 @@ kept in the Hub's inbox once and rung once.
 ### Summon on send
 
 `corex agent summon <handle|role> --subject S --body B [--kind K]
-[--grant FILE | --asked "WORDS"] [--harness H | --council] [--cwd DIR] [--split] [--dry-run]` (`app.Env.Summon`,
+[--grant FILE | --asked "WORDS"] [--harness H | --council] [--cwd DIR] [--split]
+[--news-within DUR] [--dry-run]` (`app.Env.Summon`,
 guards in `core.GuardSummon`) lets an agent address a peer that may not be
-running. The target is resolved in the caller's Rex session:
+running. `--news-within` is `mail send`'s, on the request the summon mails, one
+for each seat of a council; a caller with no amq wake daemon to bring the
+notice (Pi) is refused it before anything is mailed or launched. The target is resolved in the caller's Rex session:
 
 1. A live agent of that handle or role gets the mail (`deliver`). Several live
    agents of a role refuse: the caller names one by handle.
@@ -2566,12 +2581,13 @@ except when it answers a request another agent sent (`question`,
 (`replyNotify`; `amq.ResolveStatusNotify` still mirrors amq 0.280.0).
 A reply goes to the sender of the message it answers, or to the recipients of
 one the caller sent (`answerable`, which the send and its `--dry-run` share).
-Mail the adapter sent in its reader's own name (the Operator's relay
-`operator hub:<seq>`, a ring `notify hub:<seq>`), known by its provenance, has
-no other end, and a reply to it would land with its own author: it is refused
-(`permission_denied` / `mail_from_corex`) with the command that reaches the
-other side, `epic ask`, `epic attention`, or `epic handback` for a lead and
-`hub reply <seq>` for a personal agent. So is a reminder that `--follow-up` or
+The Operator's relay (`operator hub:<seq>`), known by its provenance, comes in
+its reader's own name and has the Hub's inbox at its other end: the lead's reply
+is kept there (`answerHub`; subject `lead_answer`, section 8, The Hub's inbox),
+and no mail is sent. Any other mail the adapter sent in its reader's own name (a
+ring, `notify hub:<seq>`, or the notice of an approved amendment) has no other end, and a reply to it would land with its
+own author: it is refused (`permission_denied` / `mail_from_corex`) with the
+command that reaches the other side, `hub reply <seq>`. So is a reminder that `--follow-up` or
 `--news-within` armed, with `mail reply --id <the message it is about>`, which
 reaches the agent whose answer is awaited (`remindsOf`): amq writes it itself, so
 it carries no token of the adapter's, as mail an agent sends itself does.
@@ -2813,7 +2829,7 @@ next one reads the same records.
 
 What opens one is an entry that wants an answer: a message that is no answer and
 was not sent with `--no-open`, a hand-back, or an attention entry or question of
-an Epic that is still open (`callsFor`). It must have been kept after the
+an Epic that is still open, but no answer of its lead (`callsFor`). It must have been kept after the
 appointment and be unheard (`heard`). An appointment asks for one itself (`want`),
 and so does `--replace` though somebody is there. The last opening is one record
 beside the appointment (`opening.json`, `store.DeskOpening`):
@@ -3147,7 +3163,10 @@ one store's id with another's entries.
   never halts the turn), a question of the verified live lead (`corex epic
   ask`, subject `lead_question`, its `choices` numbered from 1 in the body;
   the same question again before the Epic's next external input is the same
-  row, and at most 8 are kept between two such inputs), the Operator's stop
+  row, and at most 8 are kept between two such inputs), its reply to a
+  message from the Hub (`corex mail reply`, subject `lead_answer`,
+  `in_reply_to` that message; the same reply to the same message is the same
+  row, with the same cap; `keepLeadWord` keeps both), the Operator's stop
   of the Epic (subject `epic_stopped`, below), and the session lead's fresh stall, turn error, and
   turn limit (`lead_stalled`, `lead_turn_error`, `lead_turn_limit`, kept under
   `LockEpicLifecycle` + `refuseClosed`), the session watcher giving up
