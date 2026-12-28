@@ -69,7 +69,7 @@ func (e Env) turnSettles(ctx context.Context, kind core.Kind, rec agent, in Hook
 	if _, ok, err := e.appointed(rec.Desk); err != nil || !ok {
 		return false
 	}
-	if replaced, err := e.replacing(rec.Desk, rec.Handle); err != nil || replaced {
+	if kept, err := e.keptFrom(rec.Desk, rec.Handle); err != nil || kept {
 		return false
 	}
 	if key, err := e.hubOfSession(rec.SessionID); err != nil || key.Dir() != rec.Desk.Hub {

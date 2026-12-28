@@ -2740,7 +2740,8 @@ a Hub; the others wait in the order they came. The keeper checks what it can
 before a tab opens (the routing, the harness's trust in the folder, a live session
 of the Hub: the one the desk's last agent was in, else the asker's, else one with
 a personal agent), then commits `starting` under the Epic lifecycle lock, where it
-reads the appointment and the holder again, and holds no lock but its own while
+reads the appointment, the holder, and what waits again (an Epic may have closed
+meanwhile), and holds no lock but its own while
 the agent starts, so the adoption it waits for takes every lock it needs. The
 harness is the appointment's, else the first of `[role.coordinator]`, as it is
 written: another is never tried in its place. The agent starts in the user's lane
@@ -2748,14 +2749,16 @@ with one constant prompt (`core.CoordinatorPrompt`) that points at the inbox and
 quotes nobody, and that is no turn of the user's (`userPrompt`).
 
 The desktop hears of an entry only once nobody comes for it: a ring that opens a
-Coordinator shows nothing, and a refusal or a pause rings again, with the reason.
+Coordinator shows nothing, and a refusal or a pause rings again, with the reason; a
+keeper that died in between has that done by the next.
 `desk send` exits 0 once the message is kept and waits up to 45 s to say what came
 of it (`coordinator`); an appointment waits as long.
 
 `--replace` ends the holder's hold as `starting` is committed. Its tab and its
-conversation stay, and it is a standby from then on. While the other starts it
-does not get the desk back, at the user's prompt to it or at an adoption
-(`replacing`); once nothing came of the start it may.
+conversation stay, and it is a standby from then on. While the other starts the
+desk is kept for the handle reserved for it (`keptFrom`): neither the one it
+replaces nor any other agent gets the desk, at the user's prompt to it or at an
+adoption; once nothing came of the start they may.
 
 An end writes its record first. No opening begins after it, and it waits for the
 one under way, whose agent is adopted as a personal agent since the record it

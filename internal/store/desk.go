@@ -154,7 +154,8 @@ type DeskOpening struct {
 	Refused int64     `json:"refused,omitempty"`
 	Want    *DeskWant `json:"want,omitempty"`
 	// Harness, Model, and Effort are what it was started on, Server, Session,
-	// and Block where, and Handle who came of it.
+	// and Block where, and Handle who came of it, or, while one is started in
+	// the place of another (Replaces), whom the desk is kept for.
 	Harness core.Kind   `json:"harness,omitempty"`
 	Model   string      `json:"model,omitempty"`
 	Effort  string      `json:"effort,omitempty"`

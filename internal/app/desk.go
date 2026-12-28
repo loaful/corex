@@ -143,12 +143,12 @@ func (e Env) probeDeskHolder(ctx context.Context, recs []agent, d core.Desk, sel
 // holds it from this adoption on: when nobody else does, when the one that
 // does is in l's block, which l replaces, or when it was proven gone (judged,
 // by the probe), which releases and returns it. A holder the probe did not
-// judge was adopted or moved since, so it lives. One that is being replaced
-// there does not get the desk back meanwhile. The caller holds
+// judge was adopted or moved since, so it lives. A desk whose holder is being
+// replaced is kept for the agent that starts there (keptFrom). The caller holds
 // LockLifecycle and commits l before it lets go, so of two agents that sit
 // down at once one finds the other.
 func (e Env) sitDown(d core.Desk, l store.Lease, judged *holderVerdict, at time.Time) (holds bool, left *agent, err error) {
-	if replaced, err := e.replacing(d, l.Handle); err != nil || replaced {
+	if kept, err := e.keptFrom(d, l.Handle); err != nil || kept {
 		return false, nil, err
 	}
 	recs, err := e.agents()

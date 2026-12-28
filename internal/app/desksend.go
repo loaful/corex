@@ -118,7 +118,7 @@ func (e Env) SendToDesk(ctx context.Context, op Operator, r DeskSendRequest) (De
 		x.FromDesk = op.Agent.owning().Desk.Name
 	}
 	res := DeskSendResult{Hub: scope.hubDir, Seq: sent.Seq, Replayed: replayed, DryRun: r.DryRun}
-	_, stands, err := e.appointed(d)
+	a, stands, err := e.appointed(d)
 	if err != nil {
 		return res, err
 	}
@@ -137,7 +137,7 @@ func (e Env) SendToDesk(ctx context.Context, op Operator, r DeskSendRequest) (De
 		return res, err
 	}
 	res.Seq, res.Shown, res.Replayed = kept.Seq, o.Shown, replayed
-	res.Coordinator, res.Desk, err = e.coordinatorFor(ctx, d, kept, stands)
+	res.Coordinator, res.Desk, err = e.coordinatorFor(ctx, d, kept, a, stands)
 	if o.Opening {
 		// Somebody came and hears it, or nobody did and the desktop shows it.
 		again, err := e.ringEntry(ctx, kept, false)
