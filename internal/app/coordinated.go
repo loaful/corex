@@ -56,7 +56,7 @@ func (e Env) refuseCoordinated(op Operator, d core.Desk) error {
 	if ok {
 		who = string(holder.Handle)
 	}
-	f := refusal(fault.PermissionDenied, reasonCoordinated, "the project %s has a Coordinator (%s): only it and the user open, take over, close, revive, or unlink an Epic of the project", d.Name, who).
+	f := refusal(fault.Conflict, reasonCoordinated, "the project %s has a Coordinator (%s): only it and the user open, take over, close, revive, or unlink an Epic of the project", d.Name, who).
 		With("desk", d.Name).WithHint("write to the desk what should happen; the Coordinator does it").WithNext(deskSendNext(d))
 	if ok {
 		f = f.With("holder", string(holder.Handle))

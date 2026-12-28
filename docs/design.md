@@ -2681,7 +2681,7 @@ waits for its next adoption.
 A project with a Coordinator keeps its Epics to it and the user. The project's
 Epics are those whose owner is its desk, and opening, taking over, closing,
 reviving, and unlinking one are refused to every other caller, `coordinated`
-(exit 3), with `desk send` to the desk as the next step. One rule says so
+(exit 5), with `desk send` to the desk as the next step. One rule says so
 (`barred`), from the record and from who holds the desk; each command asks it
 under the Epic lifecycle lock that commits its effect, and an open that has no
 op id asks it a second time there, just before Rex is asked for the session.
