@@ -33,7 +33,7 @@ const (
 //     silent (the lead hears an approval as an Operator relay);
 //   - a program's event (hub notify) rings: of no Epic, it has no owner, so
 //     the desktop hears it (carryRing);
-//   - a message to a desk, and the answer to one, rings;
+//   - a message to a project, and the answer to one, rings;
 //   - the Operator's own messages (hub send, hub reply) stay silent.
 //
 // known is false for a kind, subject, or state it does not name (an older

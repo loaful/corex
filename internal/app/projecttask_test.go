@@ -16,23 +16,23 @@ import (
 	"github.com/loaful/corex/internal/store"
 )
 
-// taskWorld is keptDesks with alpha appointed and held in block:a, and a
-// personal agent of no desk in block:b that sends the tasks.
-func taskWorld(t *testing.T) (w *keptDesks, coord, asker Operator) {
+// taskWorld is keptProjects with alpha appointed and held in block:a, and a
+// personal agent of no project in block:b that sends the tasks.
+func taskWorld(t *testing.T) (w *keptProjects, coord, asker Operator) {
 	t.Helper()
-	w = newKeptDesks(t)
+	w = newKeptProjects(t)
 	openAt(t, w.e, w.term, "block:b", "s2", w.hub)
-	openAt(t, w.e, w.term, "block:a", "s1", deskFolder(w.hub, "alpha"))
+	openAt(t, w.e, w.term, "block:a", "s1", projectFolder(w.hub, "alpha"))
 	w.appoint(t, AppointRequest{Repos: []string{NoRepository}})
 	return w, w.at(t, "block:a"), w.at(t, "block:b")
 }
 
-func (w *keptDesks) task(t *testing.T, from Operator, body string) int64 {
+func (w *keptProjects) task(t *testing.T, from Operator, body string) int64 {
 	t.Helper()
-	return w.send(t, from, DeskSendRequest{Desk: "alpha", Body: body}).Seq
+	return w.send(t, from, ProjectSendRequest{Project: "alpha", Body: body}).Seq
 }
 
-func (w *keptDesks) close(t *testing.T, op Operator, session string) {
+func (w *keptProjects) close(t *testing.T, op Operator, session string) {
 	t.Helper()
 	if _, err := w.e.CloseEpicFor(t.Context(), op, CloseRequest{Session: session, Asked: "close it", Force: true}); err != nil {
 		t.Fatal(err)
@@ -41,7 +41,7 @@ func (w *keptDesks) close(t *testing.T, op Operator, session string) {
 }
 
 // words are the entries on the task seq: what settled it, and what did not.
-func (w *keptDesks) words(t *testing.T, seq int64) (answers, onTheWay []store.HubInboxEntry) {
+func (w *keptProjects) words(t *testing.T, seq int64) (answers, onTheWay []store.HubInboxEntry) {
 	t.Helper()
 	all, err := w.e.Store.HubInbox(w.hub)
 	if err != nil {
@@ -59,7 +59,7 @@ func (w *keptDesks) words(t *testing.T, seq int64) (answers, onTheWay []store.Hu
 	return answers, onTheWay
 }
 
-func (w *keptDesks) take(t *testing.T, block string, r TaskTakeRequest) (TaskTake, error) {
+func (w *keptProjects) take(t *testing.T, block string, r TaskTakeRequest) (TaskTake, error) {
 	t.Helper()
 	return asPane(w.e, block).TakeTask(t.Context(), paneEnv(block), r)
 }
@@ -73,7 +73,7 @@ func TestTheLastEpicOfATaskAnswersIt(t *testing.T) {
 		t.Errorf("the refusal does not name the task: %v", f)
 	}
 	w.refusedOpen(t, coord, EpicRequest{Name: "login", For: TaskRef{Seq: seq + 1}}, fault.NotFound, reasonNoTask)
-	w.refusedOpen(t, asker, EpicRequest{Name: "login", Desk: "alpha"}, fault.Conflict, reasonCoordinated)
+	w.refusedOpen(t, asker, EpicRequest{Name: "login", Project: "alpha"}, fault.Conflict, reasonCoordinated)
 
 	first := w.open(t, coord, EpicRequest{Name: "login", For: TaskRef{Seq: seq}, OpID: "one"})
 	second := w.open(t, coord, EpicRequest{Name: "logout", For: TaskRef{Seq: seq}})
@@ -89,7 +89,7 @@ func TestTheLastEpicOfATaskAnswersIt(t *testing.T) {
 	w.close(t, coord, first.SessionID)
 	w.close(t, coord, other.SessionID)
 	if got := w.unanswered(t, "alpha"); !slices.Equal(got, []int64{seq}) {
-		t.Errorf("with one Epic open the desk still owes %v", got)
+		t.Errorf("with one Epic open the project still owes %v", got)
 	}
 	w.close(t, w.user(), second.SessionID)
 	answers, words := w.words(t, seq)
@@ -102,12 +102,12 @@ func TestTheLastEpicOfATaskAnswersIt(t *testing.T) {
 			t.Errorf("the result does not say %q:\n%s", want, a.Body)
 		}
 	}
-	if a.To != asker.Agent.Handle || a.FromDesk != "alpha" || a.By != adapterHandle {
+	if a.To != asker.Agent.Handle || a.FromProject != "alpha" || a.By != adapterHandle {
 		t.Errorf("the result %+v", a)
 	}
 	ringOf(t, w.e, asker.Agent.Handle, a.Seq)
 	if got := w.unanswered(t, "alpha"); len(got) != 0 {
-		t.Errorf("answered, the desk still owes %v", got)
+		t.Errorf("answered, the project still owes %v", got)
 	}
 
 	w.close(t, w.user(), second.SessionID)
@@ -195,7 +195,7 @@ func TestAReplySettlesATaskWithNoEpic(t *testing.T) {
 		}
 	}
 	if got := w.unanswered(t, "alpha"); len(got) != 0 {
-		t.Errorf("the desk still owes %v", got)
+		t.Errorf("the project still owes %v", got)
 	}
 	if again, err := w.answer(coord, seq, "8081", ""); reasonOf(err) != reasonTaskAnswered {
 		t.Errorf("a second answer: %+v %v", again, err)
@@ -213,11 +213,11 @@ func TestALateTaskIsToldOnce(t *testing.T) {
 	if _, err := w.answer(coord, answered, "yes", ""); err != nil {
 		t.Fatal(err)
 	}
-	told := w.send(t, asker, DeskSendRequest{Desk: "alpha", Body: "only to know", NoOpen: true}).Seq
+	told := w.send(t, asker, ProjectSendRequest{Project: "alpha", Body: "only to know", NoOpen: true}).Seq
 	w.procs.Wait()
 	shown := len(w.shownNow())
 	w.e.timings.taskFor, w.e.timings.keeperEnds = 400*time.Millisecond, false
-	mine, users := w.task(t, asker, "forgotten"), w.send(t, w.user(), DeskSendRequest{Desk: "alpha", Body: "the user's"}).Seq
+	mine, users := w.task(t, asker, "forgotten"), w.send(t, w.user(), ProjectSendRequest{Project: "alpha", Body: "the user's"}).Seq
 	w.procs.Wait()
 	for range 2 {
 		_ = w.e.HubSweep(t.Context(), w.key())
@@ -260,7 +260,7 @@ func TestTheNoticeOfALateTaskLeadsToItsCoordinator(t *testing.T) {
 			}
 			w.task(t, from, "forgotten")
 			if sender == "an agent that left" {
-				leaveDesk(t, w.e, "block:b")
+				leaveProject(t, w.e, "block:b")
 			}
 			w.procs.Wait()
 			_ = w.e.HubSweep(t.Context(), w.key())
@@ -278,7 +278,7 @@ func TestTheNoticeOfALateTaskLeadsToItsCoordinator(t *testing.T) {
 // with no identity that has nothing to do with it; the click leads nowhere.
 func TestTheNoticeOfALateTaskComesWithoutItsPane(t *testing.T) {
 	w, _, _ := taskWorld(t)
-	x, _, err := w.e.Store.AppendHubInbox(t.Context(), w.hub, store.HubInboxEntry{HubKey: w.key(), Kind: store.InboxMessage, FromDesk: "alpha",
+	x, _, err := w.e.Store.AppendHubInbox(t.Context(), w.hub, store.HubInboxEntry{HubKey: w.key(), Kind: store.InboxMessage, FromProject: "alpha",
 		By: core.UserHandle, InReplyTo: 1, Body: "late", DedupeKey: lateKey + "one"}, w.e.Now())
 	if err != nil {
 		t.Fatal(err)
@@ -305,15 +305,15 @@ func TestAKeeperThatRestsLooksAgain(t *testing.T) {
 	w, _, asker := taskWorld(t)
 	w.e.timings.taskFor, w.e.timings.keeperEnds = time.Hour, false
 	w.task(t, asker, "one")
-	leaveDesk(t, w.e, "block:a")
-	w.send(t, asker, DeskSendRequest{Desk: "alpha", Body: "two"})
+	leaveProject(t, w.e, "block:a")
+	w.send(t, asker, ProjectSendRequest{Project: "alpha", Body: "two"})
 	if a := w.holder(t, "alpha"); !a.Live() || a.Role != core.CoordinatorRole {
 		t.Errorf("while a keeper rests nobody came: %+v", a)
 	}
-	if err := w.e.Store.WakeDeskKeeper("/gone", w.e.Now()); err != nil {
+	if err := w.e.Store.WakeProjectKeeper("/gone", w.e.Now()); err != nil {
 		t.Fatal(err)
 	}
-	woken, err := w.e.Store.DeskKeeperWoken("/gone")
+	woken, err := w.e.Store.ProjectKeeperWoken("/gone")
 	if err != nil || !w.e.rest(t.Context(), "/gone", "", w.e.Now().Add(time.Hour)) {
 		t.Errorf("woken, it rests on: %v", err)
 	}
@@ -331,22 +331,22 @@ func TestAKeeperThatRestsLooksAgain(t *testing.T) {
 func TestAnEndSendsTheTasksBack(t *testing.T) {
 	for _, crash := range []bool{false, true} {
 		t.Run("crash="+strconv.FormatBool(crash), func(t *testing.T) {
-			w := newKeptDesks(t)
+			w := newKeptProjects(t)
 			openAt(t, w.e, w.term, "block:b", "s2", w.hub)
 			openAt(t, w.e, w.term, "block:c", "s3", w.hub)
-			openAt(t, w.e, w.term, "block:a", "s1", deskFolder(w.hub, "alpha"))
+			openAt(t, w.e, w.term, "block:a", "s1", projectFolder(w.hub, "alpha"))
 			asker, taker := w.at(t, "block:b"), w.at(t, "block:c")
 			before := w.task(t, asker, "kept before")
 			w.appoint(t, AppointRequest{Repos: []string{NoRepository}})
 			coord := w.at(t, "block:a")
 			mine, carried, moved, users := w.task(t, asker, "mine"), w.task(t, asker, "carried"), w.task(t, asker, "moved"), w.task(t, w.user(), "the user's")
-			told := w.send(t, asker, DeskSendRequest{Desk: "alpha", Body: "only to know", NoOpen: true}).Seq
+			told := w.send(t, asker, ProjectSendRequest{Project: "alpha", Body: "only to know", NoOpen: true}).Seq
 			epic := w.open(t, coord, EpicRequest{Name: "login", For: TaskRef{Seq: carried}})
 			if _, err := w.take(t, "block:c", TaskTakeRequest{Seq: moved, Force: true, Asked: "you take it"}); err != nil {
 				t.Fatal(err)
 			}
 			if crash {
-				a, _, err := w.e.appointed(w.desk("alpha"))
+				a, _, err := w.e.appointed(w.project("alpha"))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -383,13 +383,13 @@ func TestAnEndSendsTheTasksBack(t *testing.T) {
 			if len(answers) != 0 || len(words) != 1 || !strings.Contains(words[0].Body, "corex hub take "+epic.SessionID) {
 				t.Fatalf("the carried one: %+v, %+v", answers, words)
 			}
-			sent := w.send(t, asker, DeskSendRequest{Desk: "alpha", Body: "later"})
+			sent := w.send(t, asker, ProjectSendRequest{Project: "alpha", Body: "later"})
 			if sent.Coordinator.Status != CoordinatorNone {
 				t.Errorf("sent after the end: %+v", sent.Coordinator)
 			}
 			later := sent.Seq
 			if got := w.unanswered(t, "alpha"); !slices.Equal(got, []int64{before, carried, told, later}) {
-				t.Errorf("the desk still lists %v, want %v", got, []int64{before, carried, told, later})
+				t.Errorf("the project still lists %v, want %v", got, []int64{before, carried, told, later})
 			}
 
 			w.close(t, asker, epic.SessionID)
@@ -424,7 +424,7 @@ func TestAResultGoesToWhoeverTookItOver(t *testing.T) {
 	if _, err := w.take(t, "block:c", TaskTakeRequest{Seq: seq, Force: true}); err == nil {
 		t.Error("--force with no words of the user's")
 	}
-	if _, err := w.take(t, "block:a", TaskTakeRequest{Seq: seq}); reasonOf(err) != "own_desk" {
+	if _, err := w.take(t, "block:a", TaskTakeRequest{Seq: seq}); reasonOf(err) != "own_project" {
 		t.Errorf("the Coordinator itself: %v", err)
 	}
 	if _, err := w.take(t, "block:c", TaskTakeRequest{Seq: 999}); reasonOf(err) != reasonNoTask {
@@ -437,7 +437,7 @@ func TestAResultGoesToWhoeverTookItOver(t *testing.T) {
 		t.Errorf("one's own: %+v %v", r, err)
 	}
 
-	leaveDesk(t, w.e, "block:b")
+	leaveProject(t, w.e, "block:b")
 	if r, err := w.take(t, "block:c", TaskTakeRequest{Seq: seq, DryRun: true}); err != nil || !r.Changed || !r.DryRun {
 		t.Errorf("a dry run: %+v %v", r, err)
 	}
@@ -468,27 +468,27 @@ func TestAResultGoesToWhoeverTookItOver(t *testing.T) {
 // which Epic carries it; in a project with none the notice is as it was.
 func TestTheHolderSeesTheUsersWords(t *testing.T) {
 	w, coord, asker := taskWorld(t)
-	seq := w.send(t, asker, DeskSendRequest{Desk: "alpha", Body: "fix the login", Asked: "PLEASE FIX IT"}).Seq
+	seq := w.send(t, asker, ProjectSendRequest{Project: "alpha", Body: "fix the login", Asked: "PLEASE FIX IT"}).Seq
 	epic := w.open(t, coord, EpicRequest{Name: "login", For: TaskRef{Seq: seq}})
 	w.procs.Wait()
-	w.e.StartDeskKeeper = nil // what it leaves unread would open another first
-	leaveDesk(t, w.e, "block:a")
-	if _, notice := openAt(t, w.e, w.term, "block:c", "s3", deskFolder(w.hub, "alpha")); !strings.Contains(notice, `the user's words: "PLEASE FIX IT"`) || !strings.Contains(notice, "its Epic is open: "+epic.SessionID) {
+	w.e.StartProjectKeeper = nil // what it leaves unread would open another first
+	leaveProject(t, w.e, "block:a")
+	if _, notice := openAt(t, w.e, w.term, "block:c", "s3", projectFolder(w.hub, "alpha")); !strings.Contains(notice, `the user's words: "PLEASE FIX IT"`) || !strings.Contains(notice, "its Epic is open: "+epic.SessionID) {
 		t.Errorf("the start notice:\n%s", notice)
 	}
 	w.dismiss(t)
-	leaveDesk(t, w.e, "block:c")
-	if _, notice := openAt(t, w.e, w.term, "block:d", "s4", deskFolder(w.hub, "alpha")); strings.Contains(notice, "PLEASE FIX IT") {
+	leaveProject(t, w.e, "block:c")
+	if _, notice := openAt(t, w.e, w.term, "block:d", "s4", projectFolder(w.hub, "alpha")); strings.Contains(notice, "PLEASE FIX IT") {
 		t.Errorf("with no Coordinator:\n%s", notice)
 	}
 }
 
 // With nobody appointed no Epic is for a task, and no process waits for one.
 func TestWithNobodyAppointedNoTaskIsKept(t *testing.T) {
-	w := newKeptDesks(t)
+	w := newKeptProjects(t)
 	w.e.timings.taskFor, w.e.timings.keeperEnds = time.Millisecond, false
 	openAt(t, w.e, w.term, "block:b", "s2", w.hub)
-	openAt(t, w.e, w.term, "block:a", "s1", deskFolder(w.hub, "alpha"))
+	openAt(t, w.e, w.term, "block:a", "s1", projectFolder(w.hub, "alpha"))
 	asker, holder := w.at(t, "block:b"), w.at(t, "block:a")
 	seq := w.task(t, asker, "fix the login")
 	w.refusedOpen(t, holder, EpicRequest{Name: "login", For: TaskRef{Seq: seq}}, fault.FailedPrecondition, reasonNoCoordinator)

@@ -16,8 +16,8 @@ import (
 	"github.com/loaful/corex/internal/trust"
 )
 
-// A project with a Coordinator has one opened when work waits at its desk and
-// nobody is there, and what became of a task goes back to its asker (desktask.go).
+// A project with a Coordinator has one opened when work waits there and
+// nobody is there, and what became of a task goes back to its asker (projecttask.go).
 // The keeper of the Hub does both: one process at a time per Hub directory,
 // started by whatever may owe it work (an entry nobody can hear, a task, an
 // appointment), which reads what is owed from the records, does it, and ends. It
@@ -30,7 +30,7 @@ const (
 	// the others wait their turn.
 	openingsAtOnce = 2
 	// openingFor bounds the wait for an opened agent to be adopted. One that
-	// comes later still takes the desk.
+	// comes later still takes the project.
 	openingFor = 90 * time.Second
 	// openingAnswer bounds how long a command waits to say what came of it.
 	openingAnswer = 45 * time.Second
@@ -51,15 +51,15 @@ const (
 
 func (e Env) openingWindow() time.Duration { return cmp.Or(e.timings.openingFor, openingFor) }
 
-// openingWork is a Coordinator to open: at the desk of appointment, because of
+// openingWork is a Coordinator to open: in the project of appointment, because of
 // entries, the inbox entries nobody can hear, or of want, the user's word.
 type openingWork struct {
 	appointment store.Appointment
-	want        *store.DeskWant
+	want        *store.ProjectWant
 	entries     []store.HubInboxEntry
 }
 
-func (w openingWork) desk() core.Desk { return w.appointment.Desk }
+func (w openingWork) project() core.Project { return w.appointment.Project }
 
 // covers is the last entry the work is for, 0 for none.
 func (w openingWork) covers() int64 {
@@ -88,13 +88,13 @@ func (w openingWork) server() string {
 	return ""
 }
 
-// callsFor is the desk whose Coordinator x asks something of: a message that
+// callsFor is the project whose Coordinator x asks something of: a message that
 // wants an answer, or a hand-back, an attention entry, or a question of an open
-// Epic of the desk. ok is false for every other entry, which opens nobody.
-func (e Env) callsFor(x store.HubInboxEntry) (d core.Desk, ok bool, err error) {
+// Epic of the project. ok is false for every other entry, which opens nobody.
+func (e Env) callsFor(x store.HubInboxEntry) (d core.Project, ok bool, err error) {
 	switch x.Kind {
 	case store.InboxMessage:
-		d = messageOwner(x).Desk
+		d = messageOwner(x).Project
 		return d, !d.IsZero() && x.InReplyTo == 0 && !x.NoOpen, nil
 	case store.InboxHandBack, store.InboxAttention:
 	default:
@@ -107,13 +107,13 @@ func (e Env) callsFor(x store.HubInboxEntry) (d core.Desk, ok bool, err error) {
 		return d, false, err
 	}
 	owner, err := e.ownerOf(x.HubKey, x.Epic)
-	return owner.Desk, err == nil && !owner.Desk.IsZero(), err
+	return owner.Project, err == nil && !owner.Project.IsZero(), err
 }
 
 // opensCoordinator reports whether a Coordinator is, or is being, opened for x,
 // which nobody can hear now.
 func (e Env) opensCoordinator(x store.HubInboxEntry) (bool, error) {
-	if e.StartDeskKeeper == nil {
+	if e.StartProjectKeeper == nil {
 		return false, nil
 	}
 	d, ok, err := e.callsFor(x)
@@ -124,44 +124,48 @@ func (e Env) opensCoordinator(x store.HubInboxEntry) (bool, error) {
 	if err != nil || !stands || x.Seq <= a.SinceSeq {
 		return false, err
 	}
-	o, _, err := e.Store.DeskOpening(d)
+	o, _, err := e.Store.ProjectOpening(d)
 	return err == nil && (o.Takes(x.Seq) || o.UnderWay(x.Seq)), err
 }
 
-// startDeskKeeper starts KeepDesks for the Hub directory hub. When it cannot,
+// startProjectKeeper starts KeepProjects for the Hub directory hub. When it cannot,
 // what it would have opened is given up, so that the user hears of it instead.
-func (e Env) startDeskKeeper(ctx context.Context, hub string) {
-	if e.StartDeskKeeper == nil {
+func (e Env) startProjectKeeper(ctx context.Context, hub string) {
+	if e.StartProjectKeeper == nil {
 		return
 	}
-	failed := e.StartDeskKeeper(hub)
+	failed := e.StartProjectKeeper(hub)
 	if failed == nil {
 		return
 	}
-	fmt.Fprintf(Diagnostics, "the desks of %s: %v\n", hub, failed)
+	fmt.Fprintf(Diagnostics, "the projects of %s: %v\n", hub, failed)
 	owed, err := e.owedOpenings(ctx, hub)
 	for _, w := range owed {
 		err = errors.Join(err, e.refuseOpening(ctx, w, openingPlan{}, notOpened{reason: reasonStartFailed, detail: failed.Error()}))
 	}
 	if err != nil {
-		fmt.Fprintf(Diagnostics, "give up what the desks of %s owe: %v\n", hub, err)
+		fmt.Fprintf(Diagnostics, "give up what the projects of %s owe: %v\n", hub, err)
 	}
 }
 
-// spawnDeskKeeper starts KeepDesks for hub in a process of its own
+// spawnProjectKeeper starts KeepProjects for hub in a process of its own
 // (`corex __internal desk-keep <dir>`).
-func (e Env) spawnDeskKeeper(hub string) error { return e.spawnInternal("desk-keep", hub) }
+func (e Env) spawnProjectKeeper(hub string) error { return e.spawnInternal(KeepVerb, hub) }
 
-// KeepDesks opens every Coordinator that the desks of the Hub directory hub owe,
+// KeepVerb names the keeper's process. A project was a desk when it got the
+// name, and a process of that time still starts it from the corex installed now.
+const KeepVerb = "desk-keep"
+
+// KeepProjects opens every Coordinator that the projects of the Hub directory hub owe,
 // says what is owed to the askers of their tasks, and returns once nothing is and
 // no task can be late any more. One keeper runs at a time and one waits for it:
 // any other has nothing to add, and returns.
-func (e Env) KeepDesks(ctx context.Context, hub string) error {
+func (e Env) KeepProjects(ctx context.Context, hub string) error {
 	// Its own state directory may be gone, as a test's is: it makes none anew.
 	if _, err := os.Stat(e.Paths.Home); err != nil {
 		return err
 	}
-	if err := e.Store.WakeDeskKeeper(hub, e.Now()); err != nil {
+	if err := e.Store.WakeProjectKeeper(hub, e.Now()); err != nil {
 		return err
 	}
 	unlock, err := e.becomeKeeper(ctx, hub)
@@ -175,14 +179,14 @@ func (e Env) KeepDesks(ctx context.Context, hub string) error {
 	if err := e.settleLostOpenings(ctx, hub); err != nil {
 		return err
 	}
-	running, failed := map[core.Desk]bool{}, map[core.Desk]bool{}
+	running, failed := map[core.Project]bool{}, map[core.Project]bool{}
 	type outcome struct {
-		desk core.Desk
-		err  error
+		project core.Project
+		err     error
 	}
 	done := make(chan outcome)
 	for {
-		woken, err := e.Store.DeskKeeperWoken(hub)
+		woken, err := e.Store.ProjectKeeperWoken(hub)
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil // its state is gone, and with it whatever was owed
 		} else if err != nil {
@@ -191,10 +195,10 @@ func (e Env) KeepDesks(ctx context.Context, hub string) error {
 		late, terr := e.returnTasks(ctx, hub)
 		owed, err := e.owedOpenings(ctx, hub)
 		if err = errors.Join(err, terr); err != nil {
-			fmt.Fprintf(Diagnostics, "what the desks of %s owe: %v\n", hub, err)
+			fmt.Fprintf(Diagnostics, "what the projects of %s owe: %v\n", hub, err)
 		}
 		for _, w := range owed {
-			d := w.desk()
+			d := w.project()
 			if len(running) == openingsAtOnce {
 				break
 			}
@@ -212,11 +216,11 @@ func (e Env) KeepDesks(ctx context.Context, hub string) error {
 		}
 		select {
 		case o := <-done:
-			delete(running, o.desk)
+			delete(running, o.project)
 			if o.err != nil {
 				// Its record could not be kept, so it would be owed for ever.
-				failed[o.desk] = true
-				fmt.Fprintf(Diagnostics, "open a Coordinator at the desk %s: %v\n", o.desk.Name, o.err)
+				failed[o.project] = true
+				fmt.Fprintf(Diagnostics, "open a Coordinator for the project %s: %v\n", o.project.Name, o.err)
 			}
 		case <-time.After(e.awaitInterval()):
 		}
@@ -231,7 +235,7 @@ func (e Env) rest(ctx context.Context, hub, woken string, until time.Time) bool 
 		if !sleep(ctx, e.awaitInterval()) {
 			return false
 		}
-		if now, err := e.Store.DeskKeeperWoken(hub); err != nil {
+		if now, err := e.Store.ProjectKeeperWoken(hub); err != nil {
 			return false
 		} else if now != woken {
 			return true
@@ -243,15 +247,15 @@ func (e Env) rest(ctx context.Context, hub, woken string, until time.Time) bool 
 // becomeKeeper waits to be the keeper of hub. It fails with context.Canceled at
 // once when another waits already.
 func (e Env) becomeKeeper(ctx context.Context, hub string) (func(), error) {
-	next, err := e.Store.LockNextDeskKeeper(hub)
+	next, err := e.Store.LockNextProjectKeeper(hub)
 	if err != nil {
 		return nil, err
 	}
 	defer next()
-	return e.Store.LockDeskKeeper(ctx, hub)
+	return e.Store.LockProjectKeeper(ctx, hub)
 }
 
-// owedOpenings is the work of the desks of hub now, in the order it is done.
+// owedOpenings is the work of the projects of hub now, in the order it is done.
 func (e Env) owedOpenings(ctx context.Context, hub string) ([]openingWork, error) {
 	all, err := e.appointmentsOf(hub)
 	if err != nil {
@@ -259,14 +263,14 @@ func (e Env) owedOpenings(ctx context.Context, hub string) ([]openingWork, error
 	}
 	var out []openingWork
 	for _, a := range all {
-		o, _, err := e.Store.DeskOpening(a.Desk)
+		o, _, err := e.Store.ProjectOpening(a.Project)
 		if err != nil {
 			return nil, err
 		}
 		if o.State == store.OpeningStarting {
 			continue
 		}
-		seat, err := e.seatOf(ctx, a.Desk)
+		seat, err := e.seatOf(ctx, a.Project)
 		if err != nil {
 			return nil, err
 		}
@@ -274,7 +278,7 @@ func (e Env) owedOpenings(ctx context.Context, hub string) ([]openingWork, error
 		if seat.Holder != nil && (o.Want == nil || !o.Want.Replace) {
 			// Somebody sat down first, so the user's word is met.
 			if o.Want != nil {
-				if _, err := e.Store.UpdateDeskOpening(ctx, a.Desk, func(o *store.DeskOpening) bool {
+				if _, err := e.Store.UpdateProjectOpening(ctx, a.Project, func(o *store.ProjectOpening) bool {
 					met := o.Want != nil && !o.Want.Replace
 					if met {
 						o.Want = nil
@@ -299,8 +303,8 @@ func (e Env) owedOpenings(ctx context.Context, hub string) ([]openingWork, error
 
 // unheardEntries are the entries that may still open the Coordinator of a and
 // that nobody has heard.
-func (e Env) unheardEntries(a store.Appointment, o store.DeskOpening) ([]store.HubInboxEntry, error) {
-	all, _, err := e.Store.QueryHubInbox(a.Desk.Hub, store.HubInboxQuery{Since: a.SinceSeq})
+func (e Env) unheardEntries(a store.Appointment, o store.ProjectOpening) ([]store.HubInboxEntry, error) {
+	all, _, err := e.Store.QueryHubInbox(a.Project.Hub, store.HubInboxQuery{Since: a.SinceSeq})
 	if err != nil {
 		return nil, err
 	}
@@ -311,7 +315,7 @@ func (e Env) unheardEntries(a store.Appointment, o store.DeskOpening) ([]store.H
 		}
 		if d, ok, err := e.callsFor(x); err != nil {
 			return nil, err
-		} else if !ok || d != a.Desk {
+		} else if !ok || d != a.Project {
 			continue
 		}
 		r, _, err := e.Store.HubRing(x.HubKey, x.Seq, x.DedupeKey)
@@ -343,7 +347,7 @@ type notOpened struct{ reason, detail, next string }
 // declared root already gives.
 func (e Env) planOpening(ctx context.Context, w openingWork) (openingPlan, *notOpened) {
 	var p openingPlan
-	d := w.desk()
+	d := w.project()
 	no := func(reason string, err error) (openingPlan, *notOpened) {
 		return p, &notOpened{reason: reason, detail: oneLine(err.Error(), 2000)}
 	}
@@ -385,7 +389,7 @@ func (e Env) planOpening(ctx context.Context, w openingWork) (openingPlan, *notO
 // coordinatorLaunch is what the Coordinator of a is opened on: what the
 // appointment says, and for the rest the first harness of the role's routing,
 // as it is written, and its settings there.
-func (e Env) coordinatorLaunch(d core.Desk, a store.Appointment) (core.Kind, core.Launch, error) {
+func (e Env) coordinatorLaunch(d core.Project, a store.Appointment) (core.Kind, core.Launch, error) {
 	route, err := e.route(d.Folder(), core.CoordinatorRole)
 	if err != nil {
 		return "", core.Launch{}, err
@@ -397,7 +401,7 @@ func (e Env) coordinatorLaunch(d core.Desk, a store.Appointment) (core.Kind, cor
 }
 
 // hubSessionFor is the Rex session of the Hub a Coordinator's tab opens in: the
-// one the desk's last agent was in, else the asker's, else one a personal agent
+// one the project's last agent was in, else the asker's, else one a personal agent
 // is in, else any that is open. ok is false when none is.
 func (e Env) hubSessionFor(ctx context.Context, w openingWork) (key core.SessionKey, ok bool, err error) {
 	policies, err := e.Store.SessionPolicies()
@@ -408,7 +412,7 @@ func (e Env) hubSessionFor(ctx context.Context, w openingWork) (key core.Session
 	if err != nil {
 		return key, false, err
 	}
-	d, server := w.desk(), w.server()
+	d, server := w.project(), w.server()
 	askers := map[core.Handle]bool{}
 	for _, x := range w.entries {
 		askers[x.By] = true
@@ -427,7 +431,7 @@ func (e Env) hubSessionFor(ctx context.Context, w openingWork) (key core.Session
 				continue
 			}
 			switch {
-			case r.Desk == d:
+			case r.Project == d:
 				best = min(best, 0)
 			case r.Live() && askers[r.Handle]:
 				best = min(best, 1)
@@ -467,7 +471,7 @@ func (e Env) hubSessionFor(ctx context.Context, w openingWork) (key core.Session
 // what came of it. The error is a record that could not be kept; everything
 // else is the record's to say. No lock is held while the agent starts.
 func (e Env) openCoordinator(ctx context.Context, w openingWork) error {
-	d := w.desk()
+	d := w.project()
 	p, no := e.planOpening(ctx, w)
 	if no != nil {
 		return e.refuseOpening(ctx, w, p, *no)
@@ -487,8 +491,8 @@ func (e Env) openCoordinator(ctx context.Context, w openingWork) error {
 		// Rex may have opened the tab and only its answer was lost.
 		return e.endOpening(ctx, d, core.Startup{}, notOpened{reason: reasonOutcomeUnknown, detail: "Rex did not say whether it opened the tab: " + err.Error()})
 	}
-	if _, err := e.Store.UpdateDeskOpening(ctx, d, func(o *store.DeskOpening) bool { o.Block = block; return true }); err != nil {
-		fmt.Fprintf(Diagnostics, "record the block of the desk %s: %v\n", d.Name, err)
+	if _, err := e.Store.UpdateProjectOpening(ctx, d, func(o *store.ProjectOpening) bool { o.Block = block; return true }); err != nil {
+		fmt.Fprintf(Diagnostics, "record the block of the project %s: %v\n", d.Name, err)
 	}
 	wait, cancel := context.WithTimeout(ctx, e.openingWindow())
 	defer cancel()
@@ -499,13 +503,13 @@ func (e Env) openCoordinator(ctx context.Context, w openingWork) error {
 	return e.endOpening(ctx, d, s, notOpened{reason: string(s.Status), detail: fmt.Sprintf("%s was opened in %s and did not start (%s)%s; its tab is still there", p.kind, block, s.Status, prefixed(": ", s.Note))})
 }
 
-// beginOpening commits the desk to p before a tab is asked for, under the lock
+// beginOpening commits the project to p before a tab is asked for, under the lock
 // an appointment begins and ends under, and an Epic closes under. begun is false
 // when the user's word, who sits there, or what waits is not what w was planned
-// on: the next look plans anew. An agent that is replaced leaves the desk here,
+// on: the next look plans anew. An agent that is replaced leaves the project here,
 // and it is kept for handle, the one that comes.
 func (e Env) beginOpening(ctx context.Context, w openingWork, p openingPlan, handle core.Handle) (begun bool, err error) {
-	d := w.desk()
+	d := w.project()
 	unlock, err := e.Store.LockEpicLifecycle(ctx)
 	if err != nil {
 		return false, err
@@ -515,7 +519,7 @@ func (e Env) beginOpening(ctx context.Context, w openingWork, p openingPlan, han
 	if err != nil || !stands || a.Harness != w.appointment.Harness || a.Model != w.appointment.Model || a.Effort != w.appointment.Effort {
 		return false, err
 	}
-	was, _, err := e.Store.DeskOpening(d)
+	was, _, err := e.Store.ProjectOpening(d)
 	if err != nil {
 		return false, err
 	}
@@ -527,8 +531,8 @@ func (e Env) beginOpening(ctx context.Context, w openingWork, p openingPlan, han
 	if err != nil || seat.Holder != nil && (w.want == nil || !w.want.Replace) {
 		return false, err
 	}
-	if _, err = e.Store.UpdateDeskOpening(ctx, d, func(o *store.DeskOpening) bool {
-		*o = store.DeskOpening{Desk: d, State: store.OpeningStarting, At: e.Now().UTC(), Covers: max(o.Covers, w.covers()), Refused: o.Refused,
+	if _, err = e.Store.UpdateProjectOpening(ctx, d, func(o *store.ProjectOpening) bool {
+		*o = store.ProjectOpening{Project: d, State: store.OpeningStarting, At: e.Now().UTC(), Covers: max(o.Covers, w.covers()), Refused: o.Refused,
 			Harness: p.kind, Model: p.launch.Model, Effort: p.launch.Effort, Server: p.session.Server, Session: p.session.SessionID, Unknown: o.Unknown}
 		if seat.Holder != nil {
 			o.Replaces, o.Handle = *seat.Holder, handle
@@ -537,11 +541,11 @@ func (e Env) beginOpening(ctx context.Context, w openingWork, p openingPlan, han
 	}); err != nil || seat.Holder == nil {
 		return err == nil, err
 	}
-	return true, e.leaveDesk(ctx, *seat.Holder)
+	return true, e.leaveProject(ctx, *seat.Holder)
 }
 
-// leaveDesk takes the desk h holds from it.
-func (e Env) leaveDesk(ctx context.Context, h core.Handle) error {
+// leaveProject takes the project h holds from it.
+func (e Env) leaveProject(ctx context.Context, h core.Handle) error {
 	unlock, err := e.Store.LockLifecycle(ctx)
 	if err != nil {
 		return err
@@ -551,26 +555,26 @@ func (e Env) leaveDesk(ctx context.Context, h core.Handle) error {
 	if err != nil || !ok || !a.Live() {
 		return err
 	}
-	return e.Store.LeaveDesk(h, a.lease.Epoch)
+	return e.Store.LeaveProject(h, a.lease.Epoch)
 }
 
 // overdue reports whether o began longer ago than a start and its wait take.
-func (e Env) overdue(o store.DeskOpening) bool {
+func (e Env) overdue(o store.ProjectOpening) bool {
 	return e.Now().Sub(o.At) > e.openingWindow()+openingSlack
 }
 
 // keptFrom reports whether d is kept from h: an agent starts there to replace
 // another, and h is not that agent. A start whose keeper died keeps it no longer
 // than a start takes.
-func (e Env) keptFrom(d core.Desk, h core.Handle) (bool, error) {
-	o, ok, err := e.Store.DeskOpening(d)
+func (e Env) keptFrom(d core.Project, h core.Handle) (bool, error) {
+	o, ok, err := e.Store.ProjectOpening(d)
 	return ok && o.State == store.OpeningStarting && o.Replaces != "" && o.Handle != h && !e.overdue(o), err
 }
 
 // refuseOpening records that w was given up before any tab, on the launch p
 // tried, and tells the desktop what waits.
 func (e Env) refuseOpening(ctx context.Context, w openingWork, p openingPlan, why notOpened) error {
-	_, err := e.Store.UpdateDeskOpening(ctx, w.desk(), func(o *store.DeskOpening) bool {
+	_, err := e.Store.UpdateProjectOpening(ctx, w.project(), func(o *store.ProjectOpening) bool {
 		o.State, o.At, o.Want = store.OpeningRefused, e.Now().UTC(), nil
 		o.Refused = max(o.Refused, w.covers())
 		o.Handle, o.Block = "", ""
@@ -581,24 +585,24 @@ func (e Env) refuseOpening(ctx context.Context, w openingWork, p openingPlan, wh
 	if err != nil {
 		return err
 	}
-	e.ringAgain(ctx, w.desk())
+	e.ringAgain(ctx, w.project())
 	return nil
 }
 
 // endOpening records what came of the tab opened at d: s when its agent was
-// adopted, or anyone sits there now, else why the desk is paused.
-func (e Env) endOpening(ctx context.Context, d core.Desk, s core.Startup, why notOpened) error {
-	o, err := e.Store.UpdateDeskOpening(ctx, d, func(o *store.DeskOpening) bool {
+// adopted, or anyone sits there now, else why the project is paused.
+func (e Env) endOpening(ctx context.Context, d core.Project, s core.Startup, why notOpened) error {
+	o, err := e.Store.UpdateProjectOpening(ctx, d, func(o *store.ProjectOpening) bool {
 		o.At, o.Replaces, o.Handle = e.Now().UTC(), "", ""
 		who := s.Handle
 		if s.Status != core.StartupAdopted {
 			// One that is adopted as this is written finds it paused, and ends
-			// the pause (deskTaken), which waits for the same lock.
+			// the pause (projectTaken), which waits for the same lock.
 			recs, err := e.agents()
 			if err != nil {
-				fmt.Fprintf(Diagnostics, "who holds the desk %s: %v\n", d.Name, err)
+				fmt.Fprintf(Diagnostics, "who holds the project %s: %v\n", d.Name, err)
 			}
-			cur, _ := deskHolder(recs, d)
+			cur, _ := projectHolder(recs, d)
 			who = cur.Handle
 		}
 		if who == "" {
@@ -614,7 +618,7 @@ func (e Env) endOpening(ctx context.Context, d core.Desk, s core.Startup, why no
 	return err
 }
 
-// settleLostOpenings finishes what a keeper that died left at the desks of hub:
+// settleLostOpenings finishes what a keeper that died left in the projects of hub:
 // an opening it was at, whose agent may or may not have started, and what an
 // opening that came to nothing still owes the desktop. The caller is the keeper,
 // so none of them is under way.
@@ -624,19 +628,19 @@ func (e Env) settleLostOpenings(ctx context.Context, hub string) error {
 		return err
 	}
 	for _, a := range all {
-		o, _, err := e.Store.DeskOpening(a.Desk)
+		o, _, err := e.Store.ProjectOpening(a.Project)
 		if err != nil {
 			return err
 		}
 		switch o.State {
 		case store.OpeningStarting:
 		case store.OpeningPaused, store.OpeningRefused:
-			e.ringAgain(ctx, a.Desk)
+			e.ringAgain(ctx, a.Project)
 			continue
 		default:
 			continue
 		}
-		if err := e.endOpening(ctx, a.Desk, core.Startup{}, notOpened{reason: reasonOutcomeUnknown, detail: "corex stopped while the agent started"}); err != nil {
+		if err := e.endOpening(ctx, a.Project, core.Startup{}, notOpened{reason: reasonOutcomeUnknown, detail: "corex stopped while the agent started"}); err != nil {
 			return err
 		}
 	}
@@ -645,15 +649,15 @@ func (e Env) settleLostOpenings(ctx context.Context, hub string) error {
 
 // ringAgain carries on what waits at d after no Coordinator came for it: the
 // desktop shows it, once. What may still open one waits for that.
-func (e Env) ringAgain(ctx context.Context, d core.Desk) {
+func (e Env) ringAgain(ctx context.Context, d core.Project) {
 	a, ok, err := e.appointed(d)
 	if err != nil || !ok {
 		return
 	}
-	o, _, err := e.Store.DeskOpening(d)
-	entries, uerr := e.unheardEntries(a, store.DeskOpening{})
+	o, _, err := e.Store.ProjectOpening(d)
+	entries, uerr := e.unheardEntries(a, store.ProjectOpening{})
 	if err = errors.Join(err, uerr); err != nil {
-		fmt.Fprintf(Diagnostics, "what waits at the desk %s: %v\n", d.Name, err)
+		fmt.Fprintf(Diagnostics, "what waits for the project %s: %v\n", d.Name, err)
 	}
 	for _, x := range entries {
 		if o.Takes(x.Seq) {
@@ -665,16 +669,16 @@ func (e Env) ringAgain(ctx context.Context, d core.Desk) {
 	}
 }
 
-// deskTaken ends the pause of the desk rec holds: somebody is there.
-func (e Env) deskTaken(ctx context.Context, rec agent) {
-	if !rec.holds(rec.Desk) {
+// projectTaken ends the pause of the project rec holds: somebody is there.
+func (e Env) projectTaken(ctx context.Context, rec agent) {
+	if !rec.holds(rec.Project) {
 		return
 	}
-	// The record is looked at with no lock first: most desks have none.
-	if _, ok, err := e.Store.DeskOpening(rec.Desk); err == nil && !ok {
+	// The record is looked at with no lock first: most projects have none.
+	if _, ok, err := e.Store.ProjectOpening(rec.Project); err == nil && !ok {
 		return
 	}
-	if _, err := e.Store.UpdateDeskOpening(ctx, rec.Desk, func(o *store.DeskOpening) bool {
+	if _, err := e.Store.UpdateProjectOpening(ctx, rec.Project, func(o *store.ProjectOpening) bool {
 		if o.State != store.OpeningPaused && o.State != store.OpeningRefused {
 			return false
 		}
@@ -682,11 +686,11 @@ func (e Env) deskTaken(ctx context.Context, rec agent) {
 		o.Reason, o.Detail, o.Next = "", "", ""
 		return true
 	}); err != nil {
-		fmt.Fprintf(Diagnostics, "end the pause of the desk %s: %v\n", rec.Desk.Name, err)
+		fmt.Fprintf(Diagnostics, "end the pause of the project %s: %v\n", rec.Project.Name, err)
 	}
 }
 
-// retryRefusedOpenings has the openings at the desks of hub that were given up
+// retryRefusedOpenings has the openings in the projects of hub that were given up
 // before a tab tried again: a personal agent moved, so a session may be there
 // now.
 func (e Env) retryRefusedOpenings(ctx context.Context, hub string) {
@@ -696,17 +700,17 @@ func (e Env) retryRefusedOpenings(ctx context.Context, hub string) {
 		return
 	}
 	for _, a := range all {
-		if o, _, err := e.Store.DeskOpening(a.Desk); err != nil || o.State != store.OpeningRefused || o.Reason != reasonNoHubSession {
+		if o, _, err := e.Store.ProjectOpening(a.Project); err != nil || o.State != store.OpeningRefused || o.Reason != reasonNoHubSession {
 			continue
 		}
-		if _, err := e.Store.UpdateDeskOpening(ctx, a.Desk, func(o *store.DeskOpening) bool {
+		if _, err := e.Store.UpdateProjectOpening(ctx, a.Project, func(o *store.ProjectOpening) bool {
 			if o.State != store.OpeningRefused {
 				return false
 			}
 			o.State, o.Refused = "", 0
 			return true
 		}); err != nil {
-			fmt.Fprintf(Diagnostics, "try the desk %s again: %v\n", a.Desk.Name, err)
+			fmt.Fprintf(Diagnostics, "try the project %s again: %v\n", a.Project.Name, err)
 		}
 	}
 }
@@ -737,9 +741,9 @@ const (
 	CoordinatorNotOpened = "not_opened"
 )
 
-// viewCoordinator is the Coordinator of seat's desk, whose appointment stands
+// viewCoordinator is the Coordinator of seat's project, whose appointment stands
 // or not, as o and seat say. mine says whether o was made for the caller.
-func viewCoordinator(stands bool, seat DeskSeat, o store.DeskOpening, mine bool) CoordinatorView {
+func viewCoordinator(stands bool, seat ProjectSeat, o store.ProjectOpening, mine bool) CoordinatorView {
 	if !stands {
 		return CoordinatorView{Status: CoordinatorNone}
 	}
@@ -755,7 +759,7 @@ func viewCoordinator(stands bool, seat DeskSeat, o store.DeskOpening, mine bool)
 	case failed: // with a holder, a replacement for it
 		v.Status, v.Reason, v.Detail, v.Next = CoordinatorNotOpened, o.Reason, o.Detail, o.Next
 		if o.State == store.OpeningPaused {
-			v.Detail += fmt.Sprintf(". None is opened there again until somebody sits down, or the user has it opened again: corex desk appoint %s --asked \"<their words>\"", shellQuote(seat.Name))
+			v.Detail += fmt.Sprintf(". None is opened there again until somebody sits down, or the user has it opened again: corex project appoint %s --asked \"<their words>\"", shellQuote(seat.Name))
 		}
 	default:
 		return CoordinatorView{Status: CoordinatorVacant}
@@ -765,11 +769,11 @@ func viewCoordinator(stands bool, seat DeskSeat, o store.DeskOpening, mine bool)
 
 // notOpenedWhy says, for a notice, why corex opened no Coordinator at d; "" when
 // it was not to.
-func (e Env) notOpenedWhy(d core.Desk) string {
+func (e Env) notOpenedWhy(d core.Project) string {
 	if _, stands, err := e.appointed(d); err != nil || !stands {
 		return ""
 	}
-	o, _, err := e.Store.DeskOpening(d)
+	o, _, err := e.Store.ProjectOpening(d)
 	if err != nil || o.State != store.OpeningPaused && o.State != store.OpeningRefused {
 		return ""
 	}
@@ -779,10 +783,10 @@ func (e Env) notOpenedWhy(d core.Desk) string {
 // awaitOpening waits while owed says of the opening at d that its outcome is
 // still to come, until one that was begun must have ended, or ctx does. It
 // waits for nothing where no keeper runs.
-func (e Env) awaitOpening(ctx context.Context, d core.Desk, owed func(store.DeskOpening) bool) (store.DeskOpening, error) {
+func (e Env) awaitOpening(ctx context.Context, d core.Project, owed func(store.ProjectOpening) bool) (store.ProjectOpening, error) {
 	for {
-		o, _, err := e.Store.DeskOpening(d)
-		if err != nil || !owed(o) || e.StartDeskKeeper == nil {
+		o, _, err := e.Store.ProjectOpening(d)
+		if err != nil || !owed(o) || e.StartProjectKeeper == nil {
 			return o, err
 		}
 		if o.State == store.OpeningStarting && e.overdue(o) {
@@ -794,25 +798,25 @@ func (e Env) awaitOpening(ctx context.Context, d core.Desk, owed func(store.Desk
 	}
 }
 
-// coordinatorFor waits for what comes of the message x at the desk of a, whose
+// coordinatorFor waits for what comes of the message x in the project of a, whose
 // project has a Coordinator when stands, and says it.
-func (e Env) coordinatorFor(ctx context.Context, d core.Desk, x store.HubInboxEntry, a store.Appointment, stands bool) (CoordinatorView, DeskSeat, error) {
-	var o store.DeskOpening
+func (e Env) coordinatorFor(ctx context.Context, d core.Project, x store.HubInboxEntry, a store.Appointment, stands bool) (CoordinatorView, ProjectSeat, error) {
+	var o store.ProjectOpening
 	seq := x.Seq
 	before := seq <= a.SinceSeq
 	if stands && !x.NoOpen && !before {
 		wait, cancel := context.WithTimeout(ctx, openingAnswer)
 		defer cancel()
 		var err error
-		if o, err = e.awaitOpening(wait, d, func(o store.DeskOpening) bool {
+		if o, err = e.awaitOpening(wait, d, func(o store.ProjectOpening) bool {
 			if o.UnderWay(seq) {
 				return true
 			}
 			recs, err := e.agents()
-			_, held := deskHolder(recs, d)
+			_, held := projectHolder(recs, d)
 			return err == nil && !held && o.Takes(seq)
 		}); err != nil {
-			return CoordinatorView{}, DeskSeat{}, err
+			return CoordinatorView{}, ProjectSeat{}, err
 		}
 	}
 	seat, err := e.seatOf(ctx, d)

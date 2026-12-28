@@ -152,8 +152,19 @@ func (e Env) stream(ctx context.Context, w io.Writer, sc Scope, ticks StreamTick
 	}
 	s.seed(held, obs)
 	frame := snapshotFrame{Scope: sc, Agents: snap.Agents, Messages: snap.Messages}
+	// Rex, and what the panel shows of the Epics' work, are read off the
+	// emitter, one poll of each at a time, so heartbeats and local changes keep
+	// their cadence however long Rex or git takes; a poll's result is applied,
+	// and told, on the emitter.
+	polls, looks := make(chan rexPoll, 1), make(chan map[core.SessionKey]observedEpic, 1)
+	pctx, stopPolls := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	defer stopPolls()
 	if withPanel {
-		s.panel = &panelState{}
+		s.panel = &panelState{look: func(epics []CockpitEpic) {
+			wg.Go(func() { looks <- e.lookAt(pctx, epics) })
+		}}
 		p, err := s.panelNow(held)
 		if err != nil {
 			return err
@@ -166,14 +177,6 @@ func (e Env) stream(ctx context.Context, w io.Writer, sc Scope, ticks StreamTick
 	}
 	s.prev = snap
 
-	// Rex is read off the emitter, one poll at a time, so heartbeats and
-	// local changes keep their cadence however long Rex takes; a poll's
-	// result is applied, and told, on the emitter.
-	polls := make(chan rexPoll, 1)
-	pctx, stopPolls := context.WithCancel(ctx)
-	var wg sync.WaitGroup
-	defer wg.Wait()
-	defer stopPolls()
 	polling := false
 	pollEnv := e.lookEnv(look, look)
 
@@ -220,6 +223,8 @@ func (e Env) stream(ctx context.Context, w io.Writer, sc Scope, ticks StreamTick
 			if r.activity != nil {
 				s.activity, s.sampled = r.activity, r.sampled
 			}
+		case seen := <-looks:
+			s.panel.looked(seen)
 		case <-local.C:
 		}
 		if err := s.tick(); err != nil {
@@ -319,7 +324,7 @@ func (s *streamer) observe(held []agent) (core.Snapshot, core.Observations, erro
 		return core.Snapshot{}, core.Observations{}, err
 	}
 	obs := core.Observations{Agents: agents, Messages: msgs}
-	return core.Project(obs), obs, nil
+	return core.Observed(obs), obs, nil
 }
 
 // tick emits what changed since the last look. A look that fails is reported

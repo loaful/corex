@@ -13,13 +13,13 @@ import (
 )
 
 // crowd is a Hub with an agent of each kind: the holder of alpha in block:a,
-// one beside it in b, the holder of beta in c, and one of no desk in d.
-func crowd(t *testing.T) *deskEpics {
+// one beside it in b, the holder of beta in c, and one of no project in d.
+func crowd(t *testing.T) *projectEpics {
 	t.Helper()
-	w := newDeskEpics(t)
+	w := newProjectEpics(t)
 	w.term.windows["block:d"] = "window:4"
 	w.term.tabs["window:4"] = "Window 0000000d"
-	for _, x := range [][3]string{{"block:a", "s1", deskFolder(w.hub, "alpha")}, {"block:b", "s2", deskFolder(w.hub, "alpha")}, {"block:c", "s3", deskFolder(w.hub, "beta")}, {"block:d", "s4", w.hub}} {
+	for _, x := range [][3]string{{"block:a", "s1", projectFolder(w.hub, "alpha")}, {"block:b", "s2", projectFolder(w.hub, "alpha")}, {"block:c", "s3", projectFolder(w.hub, "beta")}, {"block:d", "s4", w.hub}} {
 		openAt(t, w.e, w.term, x[0], x[1], x[2])
 	}
 	return w
@@ -27,7 +27,7 @@ func crowd(t *testing.T) *deskEpics {
 
 // repository makes w.dir a Git repository with a linked worktree, and returns
 // that one.
-func (w *deskEpics) repository(t *testing.T) (lane string) {
+func (w *projectEpics) repository(t *testing.T) (lane string) {
 	t.Helper()
 	gitIn(t, w.dir, "init", "-q")
 	gitIn(t, w.dir, "-c", "user.name=t", "-c", "user.email=t@localhost", "commit", "-q", "--allow-empty", "-m", "x")
@@ -61,8 +61,8 @@ func TestOnlyTheCoordinatorAndTheUserActOnAProjectsEpics(t *testing.T) {
 	lane := w.repository(t)
 	epic := w.open(t, w.at(t, "block:a"), EpicRequest{Name: "work"}).SessionID
 	codex := Operator{Harness: core.Codex}
-	callers := []string{"user", "holder", "standby", "other desk", "no desk", "codex"}
-	blocks := map[string]string{"holder": "block:a", "standby": "block:b", "other desk": "block:c", "no desk": "block:d"}
+	callers := []string{"user", "holder", "standby", "other project", "no project", "codex"}
+	blocks := map[string]string{"holder": "block:a", "standby": "block:b", "other project": "block:c", "no project": "block:d"}
 	as := func(who string) Operator {
 		switch who {
 		case "user":
@@ -124,15 +124,15 @@ func TestOnlyTheCoordinatorAndTheUserActOnAProjectsEpics(t *testing.T) {
 		do                 func(string) error
 		appointed, without [6]string // by callers
 	}{
-		{"open", open(EpicRequest{}), [6]string{reasonDeskRepository, "", reasonOffDesk, "", reasonDeskRepository, reasonDeskRepository}, [6]string{"", "", reasonOffDesk, "", "", ""}},
-		{"open in a linked worktree", inLane, [6]string{reasonDeskRepository, "", reasonOffDesk, "", reasonDeskRepository, reasonDeskRepository}, [6]string{"", "", reasonOffDesk, "", "", ""}},
-		{"open --desk alpha", open(EpicRequest{Desk: "alpha"}), [6]string{"", "", reasonOffDesk, reasonOtherDesk, reasonCoordinated, reasonCoordinated}, [6]string{"", "", reasonOffDesk, reasonOtherDesk, "", ""}},
-		{"open --no-desk", open(EpicRequest{NoDesk: true}), [6]string{"", "usage", reasonOffDesk, "usage", "", ""}, [6]string{"", "usage", reasonOffDesk, "usage", "", ""}},
-		{"open --desk --no-desk", open(EpicRequest{Desk: "alpha", NoDesk: true}), [6]string{"usage", "usage", "usage", "usage", "usage", "usage"}, [6]string{"usage", "usage", "usage", "usage", "usage", "usage"}},
-		{"take", take(TakeRequest{}), [6]string{none, "", reasonOffDesk, reasonCoordinated, reasonCoordinated, none}, [6]string{none, "", reasonOffDesk, reasonOwnerLive, reasonOwnerLive, none}},
-		{"take --force", take(TakeRequest{Force: true}), [6]string{none, "", reasonOffDesk, reasonCoordinated, reasonCoordinated, none}, [6]string{none, "", reasonOffDesk, "", "", none}},
-		{"take --asked", take(TakeRequest{Asked: "take it"}), [6]string{none, "", reasonOffDesk, reasonCoordinated, reasonCoordinated, none}, [6]string{none, "", reasonOffDesk, reasonOwnerLive, reasonOwnerLive, none}},
-		{"take --force --asked", take(TakeRequest{Force: true, Asked: "take it"}), [6]string{none, "", reasonOffDesk, reasonCoordinated, "", none}, [6]string{none, "", reasonOffDesk, "", "", none}},
+		{"open", open(EpicRequest{}), [6]string{reasonProjectRepository, "", reasonOffProject, "", reasonProjectRepository, reasonProjectRepository}, [6]string{"", "", reasonOffProject, "", "", ""}},
+		{"open in a linked worktree", inLane, [6]string{reasonProjectRepository, "", reasonOffProject, "", reasonProjectRepository, reasonProjectRepository}, [6]string{"", "", reasonOffProject, "", "", ""}},
+		{"open --project alpha", open(EpicRequest{Project: "alpha"}), [6]string{"", "", reasonOffProject, reasonOtherProject, reasonCoordinated, reasonCoordinated}, [6]string{"", "", reasonOffProject, reasonOtherProject, "", ""}},
+		{"open --no-project", open(EpicRequest{NoProject: true}), [6]string{"", "usage", reasonOffProject, "usage", "", ""}, [6]string{"", "usage", reasonOffProject, "usage", "", ""}},
+		{"open --project --no-project", open(EpicRequest{Project: "alpha", NoProject: true}), [6]string{"usage", "usage", "usage", "usage", "usage", "usage"}, [6]string{"usage", "usage", "usage", "usage", "usage", "usage"}},
+		{"take", take(TakeRequest{}), [6]string{none, "", reasonOffProject, reasonCoordinated, reasonCoordinated, none}, [6]string{none, "", reasonOffProject, reasonOwnerLive, reasonOwnerLive, none}},
+		{"take --force", take(TakeRequest{Force: true}), [6]string{none, "", reasonOffProject, reasonCoordinated, reasonCoordinated, none}, [6]string{none, "", reasonOffProject, "", "", none}},
+		{"take --asked", take(TakeRequest{Asked: "take it"}), [6]string{none, "", reasonOffProject, reasonCoordinated, reasonCoordinated, none}, [6]string{none, "", reasonOffProject, reasonOwnerLive, reasonOwnerLive, none}},
+		{"take --force --asked", take(TakeRequest{Force: true, Asked: "take it"}), [6]string{none, "", reasonOffProject, reasonCoordinated, "", none}, [6]string{none, "", reasonOffProject, "", "", none}},
 		{"close", closing, [6]string{"", "", reasonCoordinated, reasonCoordinated, reasonCoordinated, reasonCoordinated}, [6]string{}},
 		{"revive", revive, [6]string{"", "", reasonCoordinated, reasonCoordinated, reasonCoordinated, none}, [6]string{"", "", "", "", "", none}},
 		{"unlink", unlink, [6]string{none, "", reasonCoordinated, reasonCoordinated, reasonCoordinated, none}, [6]string{none, "", "", "", "", none}},
@@ -162,11 +162,11 @@ func TestAProjectWithNoRepositoryClaimsNone(t *testing.T) {
 	w.appoint(t, AppointRequest{Repos: []string{NoRepository}})
 	for _, op := range []Operator{w.user(), w.at(t, "block:d")} {
 		if _, err := w.try(t, op, EpicRequest{Name: "free", DryRun: true}); err != nil {
-			t.Errorf("an Epic of no desk: %v", err)
+			t.Errorf("an Epic of no project: %v", err)
 		}
 	}
-	if _, err := w.try(t, w.at(t, "block:d"), EpicRequest{Name: "in", Desk: "alpha", DryRun: true}); why(err) != reasonCoordinated {
-		t.Errorf("an Epic for the desk by another agent: %v", err)
+	if _, err := w.try(t, w.at(t, "block:d"), EpicRequest{Name: "in", Project: "alpha", DryRun: true}); why(err) != reasonCoordinated {
+		t.Errorf("an Epic for the project by another agent: %v", err)
 	}
 }
 
@@ -181,10 +181,10 @@ func TestTheUsersWordsTakeAnEpicOutOfTheProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	res, err := asPane(w.e, "block:d").TakeEpic(t.Context(), paneEnv("block:d"), TakeRequest{Session: epic, Force: true, Asked: "you do it"})
-	if err != nil || !res.Changed || res.LastDesk != "alpha" || res.Told == nil || !*res.Told {
+	if err != nil || !res.Changed || res.LastProject != "alpha" || res.Told == nil || !*res.Told {
 		t.Fatalf("take: %+v %v", res, err)
 	}
-	if o := w.owner(t, epic); o.Handle != me.Handle || !o.Desk.IsZero() {
+	if o := w.owner(t, epic); o.Handle != me.Handle || !o.Project.IsZero() {
 		t.Errorf("its owner is %+v, want %s", o, me.Handle)
 	}
 	if _, err := w.e.CloseEpicFor(t.Context(), w.at(t, "block:d"), CloseRequest{Session: epic, DryRun: true, Force: true}); err != nil {
@@ -215,8 +215,8 @@ func TestAnAppointmentStopsAnOpenUnderWay(t *testing.T) {
 	e := w.e
 	e.Rex = &appointsMeanwhile{Terminal: w.e.Rex, appoint: func() { w.appoint(t, AppointRequest{Repos: []string{w.dir}}) }}
 	res, err := e.OpenEpicFor(t.Context(), w.at(t, "block:d"), EpicRequest{Name: "late", Dir: w.dir, Asked: "do it"})
-	if why(err) != reasonDeskRepository || res.SessionID != "" || w.sessions() != before {
-		t.Errorf("%+v %v; want no session and %s", res, err, reasonDeskRepository)
+	if why(err) != reasonProjectRepository || res.SessionID != "" || w.sessions() != before {
+		t.Errorf("%+v %v; want no session and %s", res, err, reasonProjectRepository)
 	}
 	// The lock is free again.
 	w.dismiss(t)
@@ -228,7 +228,7 @@ func TestAnAppointmentStopsAnOpenUnderWay(t *testing.T) {
 func TestAnAppointmentStopsACloseUnderWay(t *testing.T) {
 	w := crowd(t)
 	op := w.at(t, "block:d")
-	epic := w.open(t, op, EpicRequest{Name: "for alpha", Desk: "alpha"}).SessionID
+	epic := w.open(t, op, EpicRequest{Name: "for alpha", Project: "alpha"}).SessionID
 	unlock, err := w.e.Store.LockEpicLifecycle(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -243,7 +243,7 @@ func TestAnAppointmentStopsACloseUnderWay(t *testing.T) {
 		t.Fatalf("closed with the lock held: %v", err)
 	case <-time.After(300 * time.Millisecond):
 	}
-	err = w.e.Store.PutAppointment(store.Appointment{Desk: w.desk("alpha"), Began: store.AppointmentWord{At: w.e.Now().UTC(), By: core.UserHandle, Asked: "give alpha a coordinator"}})
+	err = w.e.Store.PutAppointment(store.Appointment{Project: w.project("alpha"), Began: store.AppointmentWord{At: w.e.Now().UTC(), By: core.UserHandle, Asked: "give alpha a coordinator"}})
 	unlock()
 	if err != nil {
 		t.Fatal(err)
@@ -261,7 +261,7 @@ func TestARetryPassesTheAppointment(t *testing.T) {
 	w := crowd(t)
 	op := w.at(t, "block:d")
 	first := w.open(t, op, EpicRequest{Name: "early", OpID: "op-early"})
-	done := w.open(t, op, EpicRequest{Name: "for alpha", Desk: "alpha", OpID: "op-alpha"})
+	done := w.open(t, op, EpicRequest{Name: "for alpha", Project: "alpha", OpID: "op-alpha"})
 	shut := CloseRequest{Session: done.SessionID, Asked: "close it", Force: true, OpID: "op-shut"}
 	if _, err := w.e.CloseEpicFor(t.Context(), op, shut); err != nil {
 		t.Fatal(err)
@@ -273,7 +273,7 @@ func TestARetryPassesTheAppointment(t *testing.T) {
 	if again, err := w.e.CloseEpicFor(t.Context(), op, shut); err != nil || !again.Replayed {
 		t.Errorf("the close's retry: %+v %v", again, err)
 	}
-	if _, err := w.try(t, op, EpicRequest{Name: "new", OpID: "op-new"}); why(err) != reasonDeskRepository {
+	if _, err := w.try(t, op, EpicRequest{Name: "new", OpID: "op-new"}); why(err) != reasonProjectRepository {
 		t.Errorf("a new op id: %v", err)
 	}
 }

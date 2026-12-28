@@ -33,10 +33,11 @@
 (* anything else is judged in full. It writes no gate state and never      *)
 (* quarantines, so it is one way to the kept branch of GateJudgeAndPrepare *)
 (* (MHasProvenance /\ AllowedFor on the snapshot), which covers it.        *)
-(* Endpoint.OffDesk, which refuses a desk's ring to an agent that does not *)
-(* hold the desk, is read as role is: before the lock for the first        *)
-(* judgement and again under it (gatewayEndpoint of the record as it is    *)
-(* now), so CommitRoleChange stands for a desk gained or lost meanwhile.   *)
+(* Endpoint.OffProject, which refuses a project's ring to an agent that    *)
+(* does not hold the project, is read as role is: before the lock for the  *)
+(* first judgement and again under it (gatewayEndpoint of the record as it *)
+(* is now), so CommitRoleChange stands for a project gained or lost        *)
+(* meanwhile.                                                              *)
 (* placedAsRead's samePlacement also fences ServerInstance, which this     *)
 (* model does not track: Go aborts in more states than PlacedAsRead, and   *)
 (* an abort quarantines nothing.                                           *)
@@ -96,7 +97,7 @@ vars == <<live, epoch, sess, fenceGen, role, msgState, reasonFile,
           wrongfulQuarantine, quarantinedAfterMove>>
 
 -----------------------------------------------------------------------------
-(* core.CanExchange for an OpOperatorRelay addressed to ("epicA", 0)    *)
+(* core.CanExchange for an OpOperatorRelay addressed to ("epicA", 0)       *)
 -----------------------------------------------------------------------------
 
 \* Allowed iff Addressed fence ("epicA", 0) matches AND reader is the lead of epicA.

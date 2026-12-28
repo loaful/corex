@@ -25,8 +25,8 @@ var placeholderTab = regexp.MustCompile(`^Window [0-9a-f]{8}$`)
 func PlaceholderTab(label string) bool { return placeholderTab.MatchString(label) }
 
 // labelTask is the task of a label the adapter wrote for an agent
-// ("<role>(<handle>) | <task>", in a tab behind the desk the agent holds,
-// DeskTabLabel); "" for any other label or one with no task.
+// ("<role>(<handle>) | <task>", in a tab behind the project the agent holds,
+// ProjectTabLabel); "" for any other label or one with no task.
 func labelTask(label string) string {
 	_, _, task := splitLabel(label)
 	return task
@@ -36,8 +36,8 @@ func labelTask(label string) string {
 // agent, "" for each it lacks and for any other label.
 func splitLabel(label string) (head, role, task string) {
 	head, tail, _ := strings.Cut(label, "|")
-	if i := strings.LastIndex(head, deskSeparator); i >= 0 {
-		head = head[i+len(deskSeparator):]
+	if i := strings.LastIndex(head, projectSeparator); i >= 0 {
+		head = head[i+len(projectSeparator):]
 	}
 	_, role, adapter := adapterHead(head)
 	if !adapter {
@@ -48,7 +48,7 @@ func splitLabel(label string) (head, role, task string) {
 
 // adapterTab reports whether label is a name the adapter gives the tab of the
 // agent whose tab is to show want: want itself, its pane label (a resume's
-// tab opens with it, without the agent's desk), or the label a start's tab
+// tab opens with it, without the agent's project), or the label a start's tab
 // opens with.
 func adapterTab(label, want string) bool {
 	head, role, task := splitLabel(want)
@@ -71,7 +71,7 @@ type TabState struct {
 }
 
 // FollowTab decides what a tab shows: want, the label of the agent in it (its
-// pane label, or DeskTabLabel), while one agent is in it. t is the tab's
+// pane label, or ProjectTabLabel), while one agent is in it. t is the tab's
 // ledger entry, label what the tab shows now, and agents how many of its
 // blocks run a live agent; panes without one beside it (a preview, a shell)
 // do not count. It returns the entry to record and the label to rename the

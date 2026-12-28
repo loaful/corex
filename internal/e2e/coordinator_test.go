@@ -15,7 +15,7 @@ import (
 	"github.com/loaful/corex/internal/install"
 )
 
-// hubWorld is a Hub, ~/me, with the desks alpha and beta, a repository app with
+// hubWorld is a Hub, ~/me, with the projects alpha and beta, a repository app with
 // a linked worktree lane, and p1, a personal agent at the Hub's root. A CLI that
 // corex launches is a scripted agent named for the folder it starts in and how
 // many started there: alpha1, slot-012.
@@ -25,6 +25,20 @@ type hubWorld struct {
 	p1             *tab
 	blocks         map[string]string // the agents' panes, by name; a lead's by its Epic's
 	leads          map[string]string // the leads' handles, by the names of their Epics
+	older          bool              // corex is one up to v1.12.0 now, which called a project a desk
+}
+
+// words is args as the world's corex takes them.
+func (a *hubWorld) words(args []string) []string {
+	args = slices.Clone(args)
+	if a.older {
+		for i, x := range args {
+			if i == 0 && x == "project" || x == "--project" || x == "--no-project" {
+				args[i] = strings.Replace(x, "project", "desk", 1)
+			}
+		}
+	}
+	return args
 }
 
 func newHubWorld(t *testing.T, o world) *hubWorld {
@@ -47,12 +61,12 @@ func newHubWorldAt(t *testing.T, o world, hub string) *hubWorld {
 	} else if err := os.Symlink(hub, filepath.Join(w.dir, "me")); err != nil {
 		t.Fatal(err)
 	}
-	a := &hubWorld{world: w, hub: hub, app: w.project("app"), lane: filepath.Join(dir, "lane"), blocks: map[string]string{}, leads: map[string]string{}}
+	a := &hubWorld{world: w, hub: hub, app: w.project("app"), lane: filepath.Join(dir, "lane"), blocks: map[string]string{}, leads: map[string]string{}, older: o.source != ""}
 	for _, d := range []string{"alpha", "beta"} {
-		if err := os.MkdirAll(a.desk(d), 0o700); err != nil {
+		if err := os.MkdirAll(a.folder(d), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		a.trust(a.desk(d))
+		a.trust(a.folder(d))
 	}
 	for _, c := range [][]string{{"init", "-q"}, {"-c", "user.name=t", "-c", "user.email=t@localhost", "commit", "-q", "--allow-empty", "-m", "x"}, {"worktree", "add", "-q", a.lane}} {
 		if out, err := exec.Command("git", append([]string{"-C", a.app}, c...)...).CombinedOutput(); err != nil {
@@ -76,7 +90,7 @@ func newHubWorldAt(t *testing.T, o world, hub string) *hubWorld {
 	return a
 }
 
-func (a *hubWorld) desk(name string) string { return filepath.Join(a.hub, "projects", name) }
+func (a *hubWorld) folder(name string) string { return filepath.Join(a.hub, "projects", name) }
 
 // trust is the user's own approval of dir, in this world's home.
 func (a *hubWorld) trust(dir string) {
@@ -173,6 +187,7 @@ func (a *hubWorld) run(who string, want int, args ...string) doc {
 
 func (a *hubWorld) try(who string, args ...string) (doc, int) {
 	a.t.Helper()
+	args = a.words(args)
 	var out string
 	var code int
 	if who == user {
@@ -303,7 +318,7 @@ func (a *hubWorld) leave(name string) {
 	a.t.Logf("%s (%s) leaves", name, a.handleOf(name))
 }
 
-// is checks the role of the agent name, and whether it holds its desk.
+// is checks the role of the agent name, and whether it holds its project.
 func (a *hubWorld) is(name, role string, holds bool) {
 	a.t.Helper()
 	r := a.record(name)
@@ -311,7 +326,7 @@ func (a *hubWorld) is(name, role string, holds bool) {
 	if r["role"] != role || held != holds {
 		a.t.Fatalf("%s: role %v holds %v, want %s %v\n%s", name, r["role"], held, role, holds, a.dump())
 	}
-	a.t.Logf("%s (%s): role %s, holds the desk: %v", name, a.handleOf(name), role, holds)
+	a.t.Logf("%s (%s): role %s, holds the project: %v", name, a.handleOf(name), role, holds)
 }
 
 // labelled prompts the agent name until its tab reads label: on a busy machine a
@@ -383,15 +398,15 @@ func (a *hubWorld) screen(text string) {
 func TestAProjectWithNoCoordinatorIsAsBefore(t *testing.T) {
 	a := newHubWorld(t, world{})
 	a.sit("p2", a.hub)
-	d := a.run("p1", 0, "desk", "send", "alpha", "--body", "the API moved", "--asked", "tell alpha")
+	d := a.run("p1", 0, "project", "send", "alpha", "--body", "the API moved", "--asked", "tell alpha")
 	if d.str("coordinator.status") != "none" {
 		t.Fatal(d)
 	}
 	a.screen("corex: alpha")
 	a.open("p1", "e1")
-	r := a.run("p2", 0, "epic", "open", "e2", "--cwd", a.lane, "--desk", "alpha", "--asked", "x", "--dry-run")
+	r := a.run("p2", 0, "epic", "open", "e2", "--cwd", a.lane, "--project", "alpha", "--asked", "x", "--dry-run")
 	beside, _ := json.Marshal(r.at("also_open"))
-	r = a.run("p2", 0, "epic", "open", "e2", "--cwd", a.lane, "--desk", "alpha", "--asked", "x", "--timeout", "40")
+	r = a.run("p2", 0, "epic", "open", "e2", "--cwd", a.lane, "--project", "alpha", "--asked", "x", "--timeout", "40")
 	for _, b := range []string{string(beside), fmt.Sprint(r["also_open"])} {
 		if !strings.Contains(b, "e1") || !strings.Contains(b, a.handleOf("p1")) {
 			t.Fatalf("p2 is not told of p1's Epic: %s", b)
@@ -413,20 +428,20 @@ func TestAProjectWithNoCoordinatorIsAsBefore(t *testing.T) {
 // when that closes, by somebody else.
 func TestAppointedAndEndedWhileAnAgentSitsThere(t *testing.T) {
 	a := newHubWorld(t, world{})
-	seat := a.pane(a.desk("alpha"), "one", "two", "three")
-	side := a.sit("side", a.desk("alpha"))
+	seat := a.pane(a.folder("alpha"), "one", "two", "three")
+	side := a.sit("side", a.folder("alpha"))
 	a.sit("p2", a.hub)
 	old := a.open("one", "old")
-	a.run("p1", 2, "desk", "appoint", "alpha", "--repo", a.app)
-	if d := a.run("p1", 2, "desk", "appoint", "alpha", "--asked", "x"); !strings.Contains(fmt.Sprint(d["repos"]), "app") {
+	a.run("p1", 2, "project", "appoint", "alpha", "--repo", a.app)
+	if d := a.run("p1", 2, "project", "appoint", "alpha", "--asked", "x"); !strings.Contains(fmt.Sprint(d["repos"]), "app") {
 		t.Fatalf("the refusal lists no repository: %v", d)
 	}
-	d := a.run("p1", 0, "desk", "appoint", "alpha", "--repo", a.app, "--asked", "give alpha a coordinator")
+	d := a.run("p1", 0, "project", "appoint", "alpha", "--repo", a.app, "--asked", "give alpha a coordinator")
 	if d.str("coordinator.status") != "here" || d.str("coordinator.handle") != a.handleOf("one") {
 		t.Fatal(d)
 	}
 	for _, c := range [][]string{
-		{"epic", "open", "m", "--desk", "alpha", "--cwd", a.app, "--asked", "x"},
+		{"epic", "open", "m", "--project", "alpha", "--cwd", a.app, "--asked", "x"},
 		{"epic", "close", old, "--asked", "x"},
 		{"epic", "revive", old, "--asked", "x"},
 		{"hub", "take", old},
@@ -434,8 +449,8 @@ func TestAppointedAndEndedWhileAnAgentSitsThere(t *testing.T) {
 		a.refused("p1", "coordinated", c...)
 		a.run("side", 5, c...)
 	}
-	a.refused("p1", "desk_repository", "epic", "open", "m", "--cwd", a.lane, "--asked", "x")
-	a.open("p1", "aside", "--no-desk")
+	a.refused("p1", "project_repository", "epic", "open", "m", "--cwd", a.lane, "--asked", "x")
+	a.open("p1", "aside", "--no-project")
 
 	if said := a.turn("one"); !strings.Contains(said, "coordinator") {
 		t.Fatal("one is not told that it is the Coordinator")
@@ -445,7 +460,7 @@ func TestAppointedAndEndedWhileAnAgentSitsThere(t *testing.T) {
 	a.labelled(seat, "one", "alpha · coord(@)")
 	a.labelled(side, "side", "alpha · standby(@)")
 
-	carried := a.run("p1", 0, "desk", "send", "alpha", "--body", "a health check", "--asked", "do the check").seq()
+	carried := a.run("p1", 0, "project", "send", "alpha", "--body", "a health check", "--asked", "do the check").seq()
 	if said := a.hears("one", "a health check"); !strings.Contains(said, "do the check") {
 		t.Fatal("the user's words are not with the task")
 	}
@@ -456,12 +471,12 @@ func TestAppointedAndEndedWhileAnAgentSitsThere(t *testing.T) {
 	a.launchedNext("two")
 	a.is("two", "coordinator", true) // the next agent in that pane is adopted, too
 
-	waits := a.run("p1", 0, "desk", "send", "alpha", "--body", "never started", "--asked", "x").seq()
-	handed := a.run("p2", 0, "desk", "send", "alpha", "--body", "from p2", "--asked", "x").seq()
+	waits := a.run("p1", 0, "project", "send", "alpha", "--body", "never started", "--asked", "x").seq()
+	handed := a.run("p2", 0, "project", "send", "alpha", "--body", "from p2", "--asked", "x").seq()
 	a.refused("p1", "asker_live", "hub", "take", "--request", handed)
 	a.leave("p2")
 	a.run("p1", 0, "hub", "take", "--request", handed)
-	d = a.run("p1", 0, "desk", "dismiss", "alpha", "--asked", "no coordinator any more")
+	d = a.run("p1", 0, "project", "dismiss", "alpha", "--asked", "no coordinator any more")
 	tasks := fmt.Sprint(d["tasks"])
 	for _, want := range []string{"outcome:carried", "outcome:returned"} {
 		if !strings.Contains(tasks, want) {
@@ -507,7 +522,7 @@ func TestWorkOpensTheCoordinatorOfAnEmptyProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.write(filepath.Join(routes, "routing.toml"), "[role.coordinator]\nharness = [\"claude\"]\nclaude = { model = \"opus\", effort = \"high\" }\n")
-	d := a.run("p1", 0, "desk", "appoint", "alpha", "--repo", a.app, "--asked", "give alpha a coordinator")
+	d := a.run("p1", 0, "project", "appoint", "alpha", "--repo", a.app, "--asked", "give alpha a coordinator")
 	if d.str("coordinator.status") != "opened" {
 		t.Fatal(d)
 	}
@@ -517,14 +532,14 @@ func TestWorkOpensTheCoordinatorOfAnEmptyProject(t *testing.T) {
 		t.Fatalf("started %q", l)
 	}
 	for _, dir := range []string{a.app, a.lane} {
-		a.refused("p1", "desk_repository", "epic", "open", "first", "--cwd", dir, "--asked", "x")
+		a.refused("p1", "project_repository", "epic", "open", "first", "--cwd", dir, "--asked", "x")
 	}
 	a.run("alpha1", 0, "epic", "open", "first", "--cwd", a.lane, "--asked", "x", "--timeout", "40")
 
 	// Busy: the task rings it when its turn is over, and opens nobody.
 	busy := a.meanwhile(func() { a.execIn(a.blocks["alpha1"], "sleep 6") })
 	time.Sleep(time.Second)
-	if d := a.run("p1", 0, "desk", "send", "alpha", "--body", "while busy", "--asked", "x"); d.str("coordinator.status") != "here" || d.str("coordinator.handle") != h {
+	if d := a.run("p1", 0, "project", "send", "alpha", "--body", "while busy", "--asked", "x"); d.str("coordinator.status") != "here" || d.str("coordinator.handle") != h {
 		t.Fatal(d)
 	}
 	<-busy
@@ -533,7 +548,7 @@ func TestWorkOpensTheCoordinatorOfAnEmptyProject(t *testing.T) {
 	a.hears("p1", "done")
 
 	// --replace: a new one now, on another harness.
-	d = a.run("p1", 0, "desk", "appoint", "alpha", "--harness", "agy", "--model", "gemini-4-carbon-high", "--replace", "--asked", "use agy")
+	d = a.run("p1", 0, "project", "appoint", "alpha", "--harness", "agy", "--model", "gemini-4-carbon-high", "--replace", "--asked", "use agy")
 	if d.str("coordinator.status") != "opened" || d.str("coordinator.harness") != "agy" {
 		t.Fatal(d)
 	}
@@ -547,14 +562,14 @@ func TestWorkOpensTheCoordinatorOfAnEmptyProject(t *testing.T) {
 	}
 
 	// Both leave; two senders at once open one, on codex. The one that stands by
-	// would hold the desk at its next prompt only, so it leaves first.
+	// would hold the project at its next prompt only, so it leaves first.
 	a.leave("alpha1")
-	a.run("p1", 0, "desk", "appoint", "alpha", "--harness", "codex", "--model", "gpt-6.2-sol", "--asked", "codex from now on")
+	a.run("p1", 0, "project", "appoint", "alpha", "--harness", "codex", "--model", "gpt-6.2-sol", "--asked", "codex from now on")
 	a.leave("alpha2")
 	done := make(chan doc, 2)
 	for _, p := range []string{"p1", "p2"} {
 		a.meanwhile(func() {
-			d, _ := a.try(p, "desk", "send", "alpha", "--body", "from "+p, "--asked", "x")
+			d, _ := a.try(p, "project", "send", "alpha", "--body", "from "+p, "--asked", "x")
 			done <- d
 		})
 	}
@@ -576,15 +591,15 @@ func TestWorkOpensTheCoordinatorOfAnEmptyProject(t *testing.T) {
 // nobody; a new task does.
 func TestEndedWhileACoordinatorIsOpened(t *testing.T) {
 	a := newHubWorld(t, world{})
-	a.pane(a.desk("alpha"), "one")
+	a.pane(a.folder("alpha"), "one")
 	a.open("one", "long")
-	a.run("p1", 0, "desk", "appoint", "alpha", "--repo", a.app, "--asked", "give alpha a coordinator")
+	a.run("p1", 0, "project", "appoint", "alpha", "--repo", a.app, "--asked", "give alpha a coordinator")
 	a.leave("one")
 	a.write(filepath.Join(a.dir, "slow"), "")
-	sent := a.meanwhile(func() { a.try("p1", "desk", "send", "alpha", "--body", "a task", "--asked", "x") })
+	sent := a.meanwhile(func() { a.try("p1", "project", "send", "alpha", "--body", "a task", "--asked", "x") })
 	a.until("the start", 20*time.Second, func() bool { return len(a.starts("alpha")) == 1 })
 	began := time.Now()
-	d := a.run(user, 0, "desk", "dismiss", "alpha", "--hub", a.hub, "--asked", "end it")
+	d := a.run(user, 0, "project", "dismiss", "alpha", "--hub", a.hub, "--asked", "end it")
 	t.Logf("the end waited %s", time.Since(began).Round(100*time.Millisecond))
 	if !strings.Contains(fmt.Sprint(d["tasks"]), "outcome:returned") || !strings.Contains(fmt.Sprint(d["epics"]), "long") {
 		t.Fatal(d)
@@ -600,12 +615,12 @@ func TestEndedWhileACoordinatorIsOpened(t *testing.T) {
 
 	a.run("long", 0, "epic", "handback", "## Review queue\nPR 5 waits for the user.")
 	a.screen("Hand-back 1")
-	d = a.run("p1", 0, "desk", "appoint", "alpha", "--repo", a.app, "--asked", "one again", "--dry-run")
+	d = a.run("p1", 0, "project", "appoint", "alpha", "--repo", a.app, "--asked", "one again", "--dry-run")
 	if len(a.starts("alpha")) != 1 {
 		t.Fatalf("a hand-back after the end, or a dry run, started %q", a.starts("alpha"))
 	}
-	a.sit("next", a.desk("alpha"))
-	a.run("p1", 0, "desk", "appoint", "alpha", "--repo", a.app, "--asked", "one again")
+	a.sit("next", a.folder("alpha"))
+	a.run("p1", 0, "project", "appoint", "alpha", "--repo", a.app, "--asked", "one again")
 	a.leave("next")
 	time.Sleep(2 * time.Second)
 	a.adapterRun("__internal", "hub-sweep", a.server, a.hub)
@@ -613,7 +628,7 @@ func TestEndedWhileACoordinatorIsOpened(t *testing.T) {
 	if len(a.starts("alpha")) != 1 {
 		t.Fatalf("what came before the appointment started %q", a.starts("alpha"))
 	}
-	if d := a.run("p1", 0, "desk", "send", "alpha", "--body", "a new task", "--asked", "x"); d.str("coordinator.status") != "opened" {
+	if d := a.run("p1", 0, "project", "send", "alpha", "--body", "a new task", "--asked", "x"); d.str("coordinator.status") != "opened" {
 		t.Fatal(d)
 	}
 	a.launched("alpha2")
@@ -622,12 +637,12 @@ func TestEndedWhileACoordinatorIsOpened(t *testing.T) {
 
 // A task nobody takes up is told of once, to its sender and on the desktop, with
 // no Epic open and no other corex process there to say it; a start that dies
-// pauses the desk, and an untrusted folder opens no tab.
+// pauses the project, and an untrusted folder opens no tab.
 func TestATaskNobodyTakesUpIsToldOfOnce(t *testing.T) {
 	a := newHubWorld(t, world{taskWaitsFor: "12s"})
-	a.sit("one", a.desk("alpha"))
-	a.run("p1", 0, "desk", "appoint", "alpha", "--repo", "none", "--asked", "give alpha a coordinator")
-	n := a.run("p1", 0, "desk", "send", "alpha", "--body", "look at this", "--asked", "x").seq()
+	a.sit("one", a.folder("alpha"))
+	a.run("p1", 0, "project", "appoint", "alpha", "--repo", "none", "--asked", "give alpha a coordinator")
+	n := a.run("p1", 0, "project", "send", "alpha", "--body", "look at this", "--asked", "x").seq()
 	if a.watcherRuns() {
 		t.Fatal("a watcher runs with no Epic open")
 	}
@@ -646,18 +661,18 @@ func TestATaskNobodyTakesUpIsToldOfOnce(t *testing.T) {
 
 	a.leave("one")
 	a.write(filepath.Join(a.dir, "dies"), "")
-	if d := a.run("p1", 0, "desk", "send", "alpha", "--body", "second", "--asked", "x"); d.str("coordinator.status") != "not_opened" {
+	if d := a.run("p1", 0, "project", "send", "alpha", "--body", "second", "--asked", "x"); d.str("coordinator.status") != "not_opened" {
 		t.Fatal(d)
 	}
-	if d := a.run("p1", 0, "desk", "send", "alpha", "--body", "third", "--asked", "x"); d.str("coordinator.status") != "not_opened" || len(a.starts("alpha")) != 1 {
+	if d := a.run("p1", 0, "project", "send", "alpha", "--body", "third", "--asked", "x"); d.str("coordinator.status") != "not_opened" || len(a.starts("alpha")) != 1 {
 		t.Fatal(d, a.starts("alpha"))
 	}
 
-	fresh := a.desk("gamma")
+	fresh := a.folder("gamma")
 	if err := os.MkdirAll(fresh, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	d := a.run("p1", 0, "desk", "appoint", "gamma", "--repo", "none", "--harness", "claude", "--asked", "one for gamma")
+	d := a.run("p1", 0, "project", "appoint", "gamma", "--repo", "none", "--harness", "claude", "--asked", "one for gamma")
 	if d.str("coordinator.status") != "not_opened" || !strings.Contains(d.str("coordinator.next_action"), "corex trust grant") || len(a.starts("gamma")) > 0 {
 		t.Fatal(d, a.starts("gamma"))
 	}

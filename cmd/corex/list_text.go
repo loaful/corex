@@ -41,7 +41,8 @@ func stateText(state string, stopped bool) string {
 }
 
 // text is epic list for a person: one row per Epic (its name, session,
-// lifecycle, Slice progress, latest hand-back, and the lead's narrative
+// lifecycle, Slice progress as the lead recorded it and, when that is
+// further, as corex sees it, latest hand-back, and the lead's narrative
 // cut to a line), then the Epic worktrees not yet released. The JSON keeps
 // every field; --fields picks others.
 func (p epicPage) text(w io.Writer) error {
@@ -60,6 +61,11 @@ func (p epicPage) text(w io.Writer) error {
 				if pr.Percent != nil {
 					progress += fmt.Sprintf(" (%d%%)", *pr.Percent)
 				}
+			}
+			if o := e.Observed; o.Raised() && o.Percent != nil {
+				progress += fmt.Sprintf(", corex sees %d%%", *o.Percent)
+			} else if o.Raised() {
+				progress += ", corex sees more"
 			}
 			if h := e.HandBack; h != nil {
 				handBack = fmt.Sprintf("#%d %s", h.Seq, h.At.Local().Format("01-02 15:04"))

@@ -21,17 +21,17 @@ func TestAnUnsupervisedDoorbellThatCannotRingIsToldAtOnce(t *testing.T) {
 	f := &fakeTerm{state: "idle", submit: true}
 	e := fixture(t, f, "m1")
 	e.SelfBin = longSelfBin
-	var desk []string
-	e.Notify = func(_ Location, _, text string) error { desk = append(desk, text); return nil }
+	var project []string
+	e.Notify = func(_ Location, _, text string) error { project = append(project, text); return nil }
 	o := inject(e)
 	if o.Progress != core.Failed || o.Code != core.CodeDoorbellTooWide || len(f.writes) != 0 {
 		t.Fatalf("setup: inject %+v writes %q, want failed/%s and nothing typed", o, f.writes, core.CodeDoorbellTooWide)
 	}
-	if len(desk) != 1 || !strings.Contains(desk[0], core.CodeDoorbellTooWide) {
-		t.Fatalf("desktop %q, want one alert naming %s", desk, core.CodeDoorbellTooWide)
+	if len(project) != 1 || !strings.Contains(project[0], core.CodeDoorbellTooWide) {
+		t.Fatalf("desktop %q, want one alert naming %s", project, core.CodeDoorbellTooWide)
 	}
-	if o := inject(e); o.Code != core.CodeDoorbellTooWide || len(desk) != 1 {
-		t.Fatalf("a second refusal for the same mail: %+v, desktop %q, want the one alert", o, desk)
+	if o := inject(e); o.Code != core.CodeDoorbellTooWide || len(project) != 1 {
+		t.Fatalf("a second refusal for the same mail: %+v, desktop %q, want the one alert", o, project)
 	}
 }
 
@@ -42,8 +42,8 @@ func TestADoorbellThatCannotRingIsToldWhenItsLogIsBusy(t *testing.T) {
 	f := &fakeTerm{state: "idle", submit: true}
 	e := fixture(t, f, "m1")
 	e.SelfBin = longSelfBin
-	var desk []string
-	e.Notify = func(_ Location, _, text string) error { desk = append(desk, text); return nil }
+	var project []string
+	e.Notify = func(_ Location, _, text string) error { project = append(project, text); return nil }
 	unlock, err := e.Store.LockLedger(context.Background(), "codex")
 	if err != nil {
 		t.Fatal(err)
@@ -56,8 +56,8 @@ func TestADoorbellThatCannotRingIsToldWhenItsLogIsBusy(t *testing.T) {
 	if h, err := e.Store.InjectHistory("codex"); err != nil || len(h) != 0 {
 		t.Fatalf("setup: history %+v (%v), want the attempt unrecorded", h, err)
 	}
-	if len(desk) != 1 || !strings.Contains(desk[0], core.CodeDoorbellTooWide) {
-		t.Fatalf("desktop %q, want one alert naming %s", desk, core.CodeDoorbellTooWide)
+	if len(project) != 1 || !strings.Contains(project[0], core.CodeDoorbellTooWide) {
+		t.Fatalf("desktop %q, want one alert naming %s", project, core.CodeDoorbellTooWide)
 	}
 }
 
@@ -67,8 +67,8 @@ func TestADoorbellThatCannotRingIsToldWhenItsLogIsBusy(t *testing.T) {
 func TestAnUnloggedAttemptIsNotPinnedOnTheNextLease(t *testing.T) {
 	f := &fakeTerm{state: "idle", submit: true}
 	e := fixture(t, f, "m1")
-	var desk []string
-	e.Notify = func(_ Location, _, text string) error { desk = append(desk, text); return nil }
+	var project []string
+	e.Notify = func(_ Location, _, text string) error { project = append(project, text); return nil }
 	rec, ok, err := e.agentOf("codex")
 	if err != nil || !ok || rec.lease == nil {
 		t.Fatalf("setup: agentOf codex: %v %v", ok, err)
@@ -79,12 +79,12 @@ func TestAnUnloggedAttemptIsNotPinnedOnTheNextLease(t *testing.T) {
 	lease.AcquiredAt = lease.AcquiredAt.Add(-time.Hour)
 	earlier.lease = &lease
 	e.checkUnsupervisedStuck(context.Background(), InjectRequest{Handle: "codex", Root: e.Paths.Root()}, refused, false, &earlier)
-	if len(desk) != 0 {
-		t.Fatalf("desktop %q: an earlier lease's refusal was told for the handle's holder now", desk)
+	if len(project) != 0 {
+		t.Fatalf("desktop %q: an earlier lease's refusal was told for the handle's holder now", project)
 	}
 	e.checkUnsupervisedStuck(context.Background(), InjectRequest{Handle: "codex", Root: e.Paths.Root()}, refused, false, &rec)
-	if len(desk) != 1 {
-		t.Fatalf("desktop %q: the holder's own unlogged refusal was not told", desk)
+	if len(project) != 1 {
+		t.Fatalf("desktop %q: the holder's own unlogged refusal was not told", project)
 	}
 }
 

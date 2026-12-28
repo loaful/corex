@@ -13,10 +13,10 @@ import (
 
 // A Hub inbox entry nobody can hear is shown on the user's desktop, once
 // (carryRing). The notice names the Epic, what waits, why nobody heard it, and
-// what the user can do: open an agent at the desk the Epic belongs to, in its
-// folder, or, for an Epic of no desk, have any agent of the Hub take it over
+// what the user can do: open an agent in the project the Epic belongs to, in its
+// folder, or, for an Epic of no project, have any agent of the Hub take it over
 // (TakeEpic). The report itself stays in the inbox. A message says who sent it
-// and names the desk it is for. An event of no Epic (hub notify's) is shown by
+// and names the project it is for. An event of no Epic (hub notify's) is shown by
 // its ref and the hint its program gave.
 //
 // A click on the notice leads to the pane where the user can go on with it
@@ -58,7 +58,7 @@ func (e Env) showEntry(ctx context.Context, x store.HubInboxEntry, r *store.HubR
 
 // clickPane is where a click on x's notice leads, the zero Location for
 // nowhere or for a pane that cannot be found out: the notice is shown all the
-// same. That a task is late leads to whoever holds the desk that has not taken
+// same. That a task is late leads to whoever holds the project that has not taken
 // it up, whoever hears of it.
 func (e Env) clickPane(x store.HubInboxEntry, why noticeWhy, untold agent) Location {
 	switch {
@@ -68,7 +68,7 @@ func (e Env) clickPane(x store.HubInboxEntry, why noticeWhy, untold agent) Locat
 			fmt.Fprintf(Diagnostics, "where the notice of inbox entry %d leads: %v\n", x.Seq, err)
 			return Location{}
 		}
-		holder, _ := deskHolder(recs, core.Desk{Hub: x.HubKey.Dir(), Name: x.FromDesk})
+		holder, _ := projectHolder(recs, core.Project{Hub: x.HubKey.Dir(), Name: x.FromProject})
 		return holder.pane()
 	case why == noticeUnresolved:
 		return untold.pane()
@@ -140,8 +140,8 @@ func (e Env) entryNotice(x store.HubInboxEntry, why noticeWhy) (title, text stri
 	if err != nil {
 		fmt.Fprintf(Diagnostics, "%v\n", err)
 	}
-	if d := owner.Desk; !d.IsZero() && why != noticeClosed {
-		return e.deskNoticeText(d, name, entryWhat(x), where, why)
+	if d := owner.Project; !d.IsZero() && why != noticeClosed {
+		return e.projectNoticeText(d, name, entryWhat(x), where, why)
 	}
 	var reason string
 	switch why {
@@ -162,31 +162,31 @@ func (e Env) entryNotice(x store.HubInboxEntry, why noticeWhy) (title, text stri
 // answer to the user whole, else who it is for and that nobody is there.
 func (e Env) messageNotice(x store.HubInboxEntry, why noticeWhy, where string) (title, text string) {
 	if tellsDesktop(x) {
-		return "corex: " + x.FromDesk, x.Body + "It is " + where + "."
+		return "corex: " + x.FromProject, x.Body + "It is " + where + "."
 	}
 	if why == noticeEvent && x.OnTheWay {
-		return "corex: a word from " + x.FromDesk, fmt.Sprintf("%s\nIt is %s.", oneLine(x.Body, notifySummaryMax), where)
+		return "corex: a word from " + x.FromProject, fmt.Sprintf("%s\nIt is %s.", oneLine(x.Body, notifySummaryMax), where)
 	}
 	if why == noticeEvent {
-		return fmt.Sprintf("corex: an answer from %s", cmp.Or(x.FromDesk, string(x.By))), fmt.Sprintf("%s\nIt is %s.", oneLine(x.Body, notifySummaryMax), where)
+		return fmt.Sprintf("corex: an answer from %s", cmp.Or(x.FromProject, string(x.By))), fmt.Sprintf("%s\nIt is %s.", oneLine(x.Body, notifySummaryMax), where)
 	}
 	what := entryWhat(x)
-	if x.Desk == "" {
+	if x.Project == "" {
 		reason := fmt.Sprintf("%s is not there.", x.To)
 		if why == noticeUnresolved {
 			reason = fmt.Sprintf("%s may not have been told.", x.To)
 		}
 		return "corex: " + string(x.To), fmt.Sprintf("%s waits %s. %s", what, where, reason)
 	}
-	return e.deskNoticeText(core.Desk{Hub: x.HubKey.Dir(), Name: x.Desk}, "", what, where, why)
+	return e.projectNoticeText(core.Project{Hub: x.HubKey.Dir(), Name: x.Project}, "", what, where, why)
 }
 
-// deskNoticeText is the desktop notice of what waits where for the desk d, of
+// projectNoticeText is the desktop notice of what waits where for the project d, of
 // the Epic named epic when it is one's.
-func (e Env) deskNoticeText(d core.Desk, epic, what, where string, why noticeWhy) (title, text string) {
-	reason := "Nobody is at the desk " + d.Name + "." + e.notOpenedWhy(d)
+func (e Env) projectNoticeText(d core.Project, epic, what, where string, why noticeWhy) (title, text string) {
+	reason := "Nobody holds the project " + d.Name + "." + e.notOpenedWhy(d)
 	if why == noticeUnresolved {
-		reason = "The agent at the desk " + d.Name + " may not have been told."
+		reason = "The agent that holds the project " + d.Name + " may not have been told."
 	}
 	title = "corex: " + d.Name
 	if epic != "" {
@@ -196,15 +196,15 @@ func (e Env) deskNoticeText(d core.Desk, epic, what, where string, why noticeWhy
 }
 
 // noticeOpened tells the user's desktop, once, that an agent or the user
-// opened the Epic name for the desk d, or for none: nobody confirmed it, so
+// opened the Epic name for the project d, or for none: nobody confirmed it, so
 // this is where the user sees it. A click on it leads to its lead.
-func (e Env) noticeOpened(ctx context.Context, lead Location, name string, by core.Handle, d core.Desk) {
+func (e Env) noticeOpened(ctx context.Context, lead Location, name string, by core.Handle, d core.Project) {
 	text := "The Epic was opened"
 	if by != "" {
 		text += " by " + string(by)
 	}
 	if !d.IsZero() {
-		text += " for the desk " + d.Name
+		text += " for the project " + d.Name
 	}
 	e.desktop(ctx, lead, "corex: "+oneLine(name, notifySummaryMax), text+".")
 }
@@ -213,11 +213,11 @@ func (e Env) noticeOpened(ctx context.Context, lead Location, name string, by co
 func entryWhat(x store.HubInboxEntry) string {
 	switch {
 	case x.Kind == store.InboxMessage && x.OnTheWay:
-		return fmt.Sprintf("A word from %s on hub:%d", cmp.Or(x.FromDesk, string(x.By)), x.InReplyTo)
+		return fmt.Sprintf("A word from %s on hub:%d", cmp.Or(x.FromProject, string(x.By)), x.InReplyTo)
 	case x.Kind == store.InboxMessage && x.InReplyTo != 0:
-		return "An answer from " + cmp.Or(x.FromDesk, string(x.By))
+		return "An answer from " + cmp.Or(x.FromProject, string(x.By))
 	case x.Kind == store.InboxMessage:
-		return "A message from " + cmp.Or(x.FromDesk, string(x.By))
+		return "A message from " + cmp.Or(x.FromProject, string(x.By))
 	case x.Kind == store.InboxHandBack:
 		return fmt.Sprintf("Hand-back %d", x.HandBackSeq)
 	case x.Kind == store.InboxAmendment:

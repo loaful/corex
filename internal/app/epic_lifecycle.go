@@ -58,7 +58,7 @@ func requestHash(v any) string {
 // openIdentity is what makes two `epic open --op-id` requests the same
 // one: the Hub the Epic is linked to (HubDir, whoever of its Operators
 // asks), or with no Hub the personal agent's session, and the Epic, where,
-// under what grant, as which crew, on which harness. The desk it is for is
+// under what grant, as which crew, on which harness. The project it is for is
 // part of the request too, compared by name and not hashed (sameOpenOp): a
 // retry that names none keeps the one the first run was for.
 type openIdentity struct {
@@ -131,10 +131,10 @@ func (e Env) advanceEpic(seed store.EpicLifecycle, state string, op *store.EpicO
 	fill(&lc.Hub, seed.Hub)
 	fill(&lc.Name, seed.Name)
 	fill(&lc.Dir, seed.Dir)
-	if lc.Desk == "" && lc.PersonalHandle == "" {
+	if lc.Project == "" && lc.PersonalHandle == "" {
 		// One owner: what the seed knows never adds a second to a record
 		// that names one.
-		lc.Desk, lc.PersonalHandle = seed.Desk, seed.PersonalHandle
+		lc.Project, lc.PersonalHandle = seed.Project, seed.PersonalHandle
 	}
 	fill(&lc.PersonalSessionID, seed.PersonalSessionID)
 	fill(&lc.Crew, seed.Crew)
@@ -189,7 +189,7 @@ func (e Env) startEpic(ctx context.Context, o opener, seed store.EpicLifecycle, 
 		return lc, err
 	}
 	if o.openedBy == "" {
-		e.noticeOpened(ctx, Location{Server: seed.Server, Block: lead}, seed.Name, by, o.desk)
+		e.noticeOpened(ctx, Location{Server: seed.Server, Block: lead}, seed.Name, by, o.project)
 	}
 	return e.advanceEpic(seed, store.EpicPartialStart, op)
 }
@@ -275,7 +275,7 @@ func (e Env) reconcileOpen(ctx context.Context, o opener, op store.EpicOpRecord,
 	if owner, err := e.ownerOf(o.hub, op.SessionID); err != nil {
 		errs = append(errs, err)
 	} else {
-		res.Desk = e.seatNamed(ctx, owner.Desk)
+		res.Project = e.seatNamed(ctx, owner.Project)
 	}
 	errs = append(errs, e.awaitEpicAgents(ctx, &res)...)
 	state := store.EpicPartialStart
@@ -832,7 +832,7 @@ func (e Env) finishClose(ctx context.Context, on Terminal, epic core.SessionKey,
 		}
 	}
 	res.Unlinked = true
-	seed := store.EpicLifecycle{SessionID: epic.SessionID, Server: epic.Server, Hub: c.me.Hub, Desk: owner.Desk.Name, PersonalHandle: owner.Handle, PersonalSessionID: c.personalSession(), OpenOpID: openOpID, ClosedLinks: closedLinks}
+	seed := store.EpicLifecycle{SessionID: epic.SessionID, Server: epic.Server, Hub: c.me.Hub, Project: owner.Project.Name, PersonalHandle: owner.Handle, PersonalSessionID: c.personalSession(), OpenOpID: openOpID, ClosedLinks: closedLinks}
 	if op != nil {
 		seed.CloseOpID = op.OpID
 	}

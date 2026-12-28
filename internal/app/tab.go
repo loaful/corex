@@ -12,7 +12,7 @@ import (
 
 // A Rex tab (window) is named by whoever the tab ledger (store.Tab) says owns
 // it: a follower tab shows the pane label of the one agent in it, behind the
-// desk that agent holds, if any, and a tab the user renamed keeps its name. A
+// project that agent holds, if any, and a tab the user renamed keeps its name. A
 // crew is the Rex session's (store.SessionCrew), never a tab's. The ledger is
 // best effort: a rename racing a split, or a user renaming a tab to the very
 // label the adapter would give it, is not told apart.
@@ -87,13 +87,13 @@ func (e Env) followTabIn(ctx context.Context, s Session, window string, recs []a
 		}
 		agents++
 		want = core.PaneLabel(r.Handle, r.Role, r.Task)
-		if r.holds(r.Desk) {
-			want = core.DeskTabLabel(r.Desk, r.Handle, r.Role, r.Task)
-		} else if r.offDesk() {
-			if _, ok, err := e.appointed(r.Desk); err != nil {
+		if r.holds(r.Project) {
+			want = core.ProjectTabLabel(r.Project, r.Handle, r.Role, r.Task)
+		} else if r.offProject() {
+			if _, ok, err := e.appointed(r.Project); err != nil {
 				return err
 			} else if ok {
-				want = core.DeskTabLabel(r.Desk, r.Handle, core.StandbyTab, r.Task)
+				want = core.ProjectTabLabel(r.Project, r.Handle, core.StandbyTab, r.Task)
 			}
 		}
 	}

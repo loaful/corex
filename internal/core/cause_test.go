@@ -166,7 +166,7 @@ func TestTheRecordOfAnAttemptDoesNotSplitARun(t *testing.T) {
 	if !ok || code != CodeAgentStateUnknown || !since.Equal(now.Add(-40*time.Second)) {
 		t.Fatalf("Stuck = %q since %s, %v", code, since, ok)
 	}
-	d := Project(Observations{Agents: []AgentObservation{{Handle: "codex-02", Kind: Codex, Unread: []string{"m"}, Doorbells: h}}}).Agents[0].Delivery
+	d := Observed(Observations{Agents: []AgentObservation{{Handle: "codex-02", Kind: Codex, Unread: []string{"m"}, Doorbells: h}}}).Agents[0].Delivery
 	b, err := json.Marshal(d.Doorbell)
 	if want := `{"progress":"deferred","code":"agent_state_unknown","since":"2026-12-01T09:59:20Z"}`; err != nil || string(b) != want {
 		t.Fatalf("the projected doorbell is %s (%v), want %s", b, err, want)

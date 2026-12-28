@@ -13,35 +13,35 @@ import (
 	"github.com/loaful/corex/internal/store"
 )
 
-// A message to a desk (`desk send`) is an entry of the Hub's inbox that is of
-// no Epic (store.InboxMessage). It names the desk, not an agent, and goes the
+// A message to a project (`project send`) is an entry of the Hub's inbox that is of
+// no Epic (store.InboxMessage). It names the project, not an agent, and goes the
 // way an Epic's report goes: it rings the holder of the moment, or is shown on
 // the desktop once and waits for the next one (carryRing). `hub reply <seq>`
-// answers it, with another message, to the desk or the agent that sent it.
+// answers it, with another message, to the project or the agent that sent it.
 // Its key names no Rex server, as a notice's (noticeHub), so one written
-// outside Rex reaches the desk too.
+// outside Rex reaches the project too.
 
-// DeskSendRequest is a message to the desk Desk of a Hub: Body in the sender's
+// ProjectSendRequest is a message to the project Project of a Hub: Body in the sender's
 // words, Asked in the user's, when there are any. OpID names it, so a retry
 // sends it once.
-type DeskSendRequest struct {
-	Hub   string
-	Desk  string
-	Body  string
-	Asked string
-	OpID  string
-	// NoOpen: the desk is only told, so nobody is opened for it.
+type ProjectSendRequest struct {
+	Hub     string
+	Project string
+	Body    string
+	Asked   string
+	OpID    string
+	// NoOpen: the project is only told, so nobody is opened for it.
 	NoOpen bool
 	DryRun bool
 }
 
-// DeskSendResult is what was kept, who is there to hear it (nobody while
-// Desk.Holder is nil), and whether the project has a Coordinator, who is opened
+// ProjectSendResult is what was kept, who is there to hear it (nobody while
+// Project.Holder is nil), and whether the project has a Coordinator, who is opened
 // for a message nobody hears.
-type DeskSendResult struct {
-	Hub  string   `json:"hub"`
-	Seq  int64    `json:"seq,omitempty"`
-	Desk DeskSeat `json:"desk"`
+type ProjectSendResult struct {
+	Hub     string      `json:"hub"`
+	Seq     int64       `json:"seq,omitempty"`
+	Project ProjectSeat `json:"project"`
 	// Coordinator says what came of opening one, and why when nothing did.
 	Coordinator CoordinatorView `json:"coordinator"`
 	// Shown: nobody could hear it, and the user's desktop showed it.
@@ -53,10 +53,10 @@ type DeskSendResult struct {
 // messageKey is the dedupe key of the message op id names.
 func messageKey(opID string) string { return "message:" + opID }
 
-// messageOwner is who a message is for: the desk or the agent it names, or
+// messageOwner is who a message is for: the project or the agent it names, or
 // nobody, for an answer to the user.
 func messageOwner(x store.HubInboxEntry) epicOwner {
-	return recordedOwner(x.HubKey, x.Desk, x.To, x.At)
+	return recordedOwner(x.HubKey, x.Project, x.To, x.At)
 }
 
 // messageHearer is messageOwner for a ring. An answer to an agent is for the
@@ -85,56 +85,56 @@ func (e Env) messageHearer(x store.HubInboxEntry) (epicOwner, error) {
 	return to, nil
 }
 
-// SendToDesk keeps r in the Hub's inbox and rings the desk's holder for it. An
-// agent may write to every desk but the one it holds.
-func (e Env) SendToDesk(ctx context.Context, op Operator, r DeskSendRequest) (DeskSendResult, error) {
+// SendToProject keeps r in the Hub's inbox and rings the project's holder for it. An
+// agent may write to every project but the one it holds.
+func (e Env) SendToProject(ctx context.Context, op Operator, r ProjectSendRequest) (ProjectSendResult, error) {
 	if err := ValidOpID(r.OpID); err != nil {
-		return DeskSendResult{}, err
+		return ProjectSendResult{}, err
 	}
 	if strings.TrimSpace(r.Body) == "" {
-		return DeskSendResult{}, fmt.Errorf("%w: a message to a desk needs a body", ErrUsage)
+		return ProjectSendResult{}, fmt.Errorf("%w: a message to a project needs a body", ErrUsage)
 	}
 	scope, err := e.cockpitScope(op, CockpitViewRequest{Hub: r.Hub})
 	if err != nil {
-		return DeskSendResult{}, err
+		return ProjectSendResult{}, err
 	}
 	if scope.hubDir == "" {
-		return DeskSendResult{}, noHubForDesk()
+		return ProjectSendResult{}, noHubForProject()
 	}
-	d, found, err := deskNamed(scope.hubDir, r.Desk)
+	d, found, err := projectNamed(scope.hubDir, r.Project)
 	if err != nil {
-		return DeskSendResult{}, fmt.Errorf("find the desk %s: %w", r.Desk, err)
+		return ProjectSendResult{}, fmt.Errorf("find the project %s: %w", r.Project, err)
 	}
 	if !found {
-		d = core.Desk{Hub: scope.hubDir, Name: r.Desk}
+		d = core.Project{Hub: scope.hubDir, Name: r.Project}
 	}
-	x := store.HubInboxEntry{Desk: d.Name, Body: r.Body, Asked: r.Asked, NoOpen: r.NoOpen, By: op.By()}
+	x := store.HubInboxEntry{Project: d.Name, Body: r.Body, Asked: r.Asked, NoOpen: r.NoOpen, By: op.By()}
 	sent, replayed, err := e.sentBefore(scope.hubDir, x, r.OpID)
 	if err != nil {
-		return DeskSendResult{}, err
+		return ProjectSendResult{}, err
 	}
 	if !found && !replayed {
 		// A retry finds what it sent, the folder gone since or not.
-		return DeskSendResult{}, noSuchDesk(scope.hubDir, r.Desk)
+		return ProjectSendResult{}, noSuchProject(scope.hubDir, r.Project)
 	}
 	if op.Personal() {
 		if op.Agent.holds(d) {
-			return DeskSendResult{}, refusal(fault.Conflict, "own_desk", "%s holds the desk %s: a message to it would ring its sender", op.Agent.Handle, d.Name).With("desk", d.Name)
+			return ProjectSendResult{}, refusal(fault.Conflict, "own_project", "%s holds the project %s: a message to it would ring its sender", op.Agent.Handle, d.Name).With("project", d.Name)
 		}
-		x.FromDesk = op.Agent.owning().Desk.Name
+		x.FromProject = op.Agent.owning().Project.Name
 	}
-	res := DeskSendResult{Hub: scope.hubDir, Seq: sent.Seq, Replayed: replayed, DryRun: r.DryRun}
+	res := ProjectSendResult{Hub: scope.hubDir, Seq: sent.Seq, Replayed: replayed, DryRun: r.DryRun}
 	a, stands, err := e.appointed(d)
 	if err != nil {
 		return res, err
 	}
 	if r.DryRun {
-		o, _, err := e.Store.DeskOpening(d)
+		o, _, err := e.Store.ProjectOpening(d)
 		if err != nil {
 			return res, err
 		}
-		if res.Desk, err = e.seatOf(ctx, d); err == nil {
-			res.Coordinator = viewCoordinator(stands, res.Desk, o, false)
+		if res.Project, err = e.seatOf(ctx, d); err == nil {
+			res.Coordinator = viewCoordinator(stands, res.Project, o, false)
 		}
 		return res, err
 	}
@@ -150,9 +150,9 @@ func (e Env) SendToDesk(ctx context.Context, op Operator, r DeskSendRequest) (De
 	}
 	if stands && !kept.NoOpen && !o.Opening {
 		// Somebody hears it, and the keeper sees whether they take it up.
-		e.startDeskKeeper(ctx, d.Hub)
+		e.startProjectKeeper(ctx, d.Hub)
 	}
-	res.Coordinator, res.Desk, err = e.coordinatorFor(ctx, d, kept, a, stands)
+	res.Coordinator, res.Project, err = e.coordinatorFor(ctx, d, kept, a, stands)
 	if o.Opening {
 		// Somebody came and hears it, or nobody did and the desktop shows it.
 		again, err := e.ringEntry(ctx, kept, false)
@@ -173,16 +173,16 @@ func (e Env) answerMessage(ctx context.Context, op Operator, dir string, got sto
 	if err != nil {
 		return res, err
 	}
-	x := store.HubInboxEntry{Desk: to.Desk.Name, To: to.Handle, Body: r.Body, InReplyTo: got.Seq, By: op.By()}
+	x := store.HubInboxEntry{Project: to.Project.Name, To: to.Handle, Body: r.Body, InReplyTo: got.Seq, By: op.By()}
 	if op.Personal() {
-		if err := e.refuseOffDesk(*op.Agent, "answers no message"); err != nil {
+		if err := e.refuseOffProject(*op.Agent, "answers no message"); err != nil {
 			return res, err
 		}
 		own := op.Agent.owning()
-		if to := messageOwner(got); !own.Desk.IsZero() && !to.none() && !to.is(own) {
-			return res, refusal(fault.Conflict, reasonOtherDesk, "%s holds the desk %s, and entry %d is for %s", op.Agent.Handle, own.Desk.Name, got.Seq, cmp.Or(got.Desk, string(got.To)))
+		if to := messageOwner(got); !own.Project.IsZero() && !to.none() && !to.is(own) {
+			return res, refusal(fault.Conflict, reasonOtherProject, "%s holds the project %s, and entry %d is for %s", op.Agent.Handle, own.Project.Name, got.Seq, cmp.Or(got.Project, string(got.To)))
 		}
-		x.FromDesk = own.Desk.Name
+		x.FromProject = own.Project.Name
 	}
 	if x.OnTheWay, err = e.carried(dir, got.Seq); err != nil {
 		return res, err
@@ -193,7 +193,7 @@ func (e Env) answerMessage(ctx context.Context, op Operator, dir string, got sto
 	}
 	if replayed {
 		// It went where it went, whoever has the handle now.
-		x.Desk, x.To, x.OnTheWay = sent.Desk, sent.To, sent.OnTheWay
+		x.Project, x.To, x.OnTheWay = sent.Project, sent.To, sent.OnTheWay
 	} else if err := e.refuseSettled(dir, got.Seq); err != nil {
 		return res, err
 	}
@@ -206,8 +206,8 @@ func (e Env) answerMessage(ctx context.Context, op Operator, dir string, got sto
 		x, res.Seq, res.Shown, res.Replayed = kept, kept.Seq, o.Shown, replayed
 	}
 	res.To, res.OnTheWay = x.To, x.OnTheWay
-	if x.Desk != "" {
-		res.Desk = e.seatNamed(ctx, core.Desk{Hub: dir, Name: x.Desk})
+	if x.Project != "" {
+		res.Project = e.seatNamed(ctx, core.Project{Hub: dir, Name: x.Project})
 	}
 	return res, nil
 }
@@ -215,7 +215,7 @@ func (e Env) answerMessage(ctx context.Context, op Operator, dir string, got sto
 // carried reports whether an open Epic is for the task seq of the Hub directory
 // dir.
 func (e Env) carried(dir string, seq int64) (bool, error) {
-	k, err := e.deskTasks(dir)
+	k, err := e.projectTasks(dir)
 	t, _ := k.task(seq)
 	return len(t.running()) > 0, err
 }
@@ -275,7 +275,7 @@ func (e Env) sentBefore(dir string, x store.HubInboxEntry, opID string) (kept st
 // message. Whom an answer goes to is no part of it: that follows from the
 // message it answers.
 func sameMessage(kept, x store.HubInboxEntry, opID string) error {
-	if kept.Kind != store.InboxMessage || kept.InReplyTo != x.InReplyTo || kept.Body != x.Body || kept.Asked != x.Asked || kept.NoOpen != x.NoOpen || x.InReplyTo == 0 && kept.Desk != x.Desk {
+	if kept.Kind != store.InboxMessage || kept.InReplyTo != x.InReplyTo || kept.Body != x.Body || kept.Asked != x.Asked || kept.NoOpen != x.NoOpen || x.InReplyTo == 0 && kept.Project != x.Project {
 		return refusal(fault.Conflict, "op_id_reused", "--op-id %q already sent another message (inbox entry %d)", opID, kept.Seq)
 	}
 	return nil
@@ -325,25 +325,25 @@ func (e Env) ringMessage(ctx context.Context, kept store.HubInboxEntry) ringOutc
 	return o
 }
 
-// DeskMessage is a message to a desk that nothing has answered. Asked, the
+// ProjectMessage is a message to a project that nothing has answered. Asked, the
 // user's own words, is for the Coordinator of a project that has one, and Epics
 // are the open ones it is carried by.
-type DeskMessage struct {
-	Seq      int64       `json:"seq"`
-	At       time.Time   `json:"at"`
-	By       core.Handle `json:"by"`
-	FromDesk string      `json:"from_desk,omitempty"`
-	Subject  string      `json:"subject"`
-	Asked    string      `json:"asked,omitempty"`
-	Epics    []string    `json:"epics,omitempty"`
+type ProjectMessage struct {
+	Seq         int64       `json:"seq"`
+	At          time.Time   `json:"at"`
+	By          core.Handle `json:"by"`
+	FromProject string      `json:"from_project,omitempty"`
+	Subject     string      `json:"subject"`
+	Asked       string      `json:"asked,omitempty"`
+	Epics       []string    `json:"epics,omitempty"`
 }
 
-// line is m in the start notice of its desk's holder. The subject is the
+// line is m in the start notice of its project's holder. The subject is the
 // sender's words, quoted.
-func (m DeskMessage) line() string {
+func (m ProjectMessage) line() string {
 	from := string(m.By)
-	if m.FromDesk != "" {
-		from += " at the desk " + m.FromDesk
+	if m.FromProject != "" {
+		from += " of the project " + m.FromProject
 	}
 	line := fmt.Sprintf("hub:%d from %s: %s", m.Seq, from, strconv.Quote(m.Subject))
 	if m.Asked != "" {
@@ -355,23 +355,23 @@ func (m DeskMessage) line() string {
 	return line
 }
 
-// openMessages is the messages to the desks of the Hub directory dir that
-// nothing has answered, by desk, the oldest first. An answer asks for none.
-func (e Env) openMessages(dir string) (map[string][]DeskMessage, error) {
-	k, err := e.deskTasks(dir)
+// openMessages is the messages to the projects of the Hub directory dir that
+// nothing has answered, by project, the oldest first. An answer asks for none.
+func (e Env) openMessages(dir string) (map[string][]ProjectMessage, error) {
+	k, err := e.projectTasks(dir)
 	if err != nil {
 		return nil, err
 	}
-	out := map[string][]DeskMessage{}
+	out := map[string][]ProjectMessage{}
 	for _, t := range k.tasks {
 		if t.Answer != 0 {
 			continue
 		}
 		m := t.view()
-		if k.appointments[t.Desk].Stands() {
+		if k.appointments[t.Project].Stands() {
 			m.Asked = t.Asked
 		}
-		out[t.Desk] = append(out[t.Desk], m)
+		out[t.Project] = append(out[t.Project], m)
 	}
 	return out, nil
 }

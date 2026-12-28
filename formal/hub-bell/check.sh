@@ -116,7 +116,7 @@ controls=0
 expect_pass "hub-bell" "HubBell.cfg"
 expect_pass "hub-bell-quiet" "HubBellQuiet.cfg"
 expect_pass "hub-bell-two-entries" "HubBellTwoEntries.cfg"
-expect_pass "hub-bell-desk" "HubBellDesk.cfg"
+expect_pass "hub-bell-project" "HubBellProject.cfg"
 expect_violation "no-attempt-control" "HubBellNoAttempt.cfg" "NoSecondTargetWhileFirstLive"
 expect_violation "no-notice-control" "HubBellNoNotice.cfg" "HeardOrShown"
 expect_violation "last-spoken-control" "HubBellLastSpoken.cfg" "OnlyTheOwnerIsRung"

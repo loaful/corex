@@ -39,7 +39,7 @@ import (
 //     DepartReplaced.
 //   - I4: a lease is released only by the epoch that holds it (ReleaseLease is
 //     a compare-and-swap; a stale epoch is a no-op).
-//   - I5: at most one lease holds a desk (AcquireLease).
+//   - I5: at most one lease holds a project (AcquireLease).
 //
 // The checks read and then write, so callers hold LockLifecycle, as every
 // adoption, departure, and collection already does.
@@ -96,11 +96,11 @@ type Identity struct {
 	// FirstAdoptedAt is when the handle was first adopted, kept across resumes
 	// so tab-ownership order stays monotonic.
 	FirstAdoptedAt time.Time `json:"first_adopted_at"`
-	// Desk is the desk the agent was first adopted at: recorded once, when the
+	// Project is the project the agent was first adopted at: recorded once, when the
 	// handle is made, and never changed. None for an agent first adopted
 	// anywhere else, and for one an earlier version adopted. Whether the agent
-	// holds it is its lease's to say (Lease.HoldsDesk).
-	Desk core.Desk `json:"desk,omitzero"`
+	// holds it is its lease's to say (Lease.HoldsProject).
+	Project core.Project `json:"desk,omitzero"`
 	// Sessions are the agent sessions (the harness's conversation ids) this
 	// handle ran as, in lineage order: the current one is last.
 	Sessions []string `json:"sessions,omitempty"`
@@ -209,10 +209,10 @@ type Lease struct {
 	// finished: the agent has a mailbox, but no waker or notice yet, and a
 	// later hook finishes it.
 	Adopting bool `json:"adopting,omitempty"`
-	// HoldsDesk is set when the agent holds its identity's Desk: decided when
+	// HoldsProject is set when the agent holds its identity's Project: decided when
 	// the lease is committed, and over when the lease ends or moves to a
 	// session of another Hub or of none (Moved, I5).
-	HoldsDesk bool `json:"holds_desk,omitempty"`
+	HoldsProject bool `json:"holds_desk,omitempty"`
 	// TranscriptPath is the transcript file the harness reported when the
 	// lease was taken, for a harness whose session directory the adapter
 	// cannot know (Pi honors --session-dir and PI_CODING_AGENT_SESSION_DIR).
@@ -259,9 +259,9 @@ type Departure struct {
 // two identities (I1).
 var ErrSessionTaken = errors.New("agent session already belongs to another handle")
 
-// ErrDeskHeld is returned when a write would give a desk a second holder
+// ErrProjectHeld is returned when a write would give a project a second holder
 // (I5).
-var ErrDeskHeld = errors.New("another live agent holds the desk")
+var ErrProjectHeld = errors.New("another live agent holds the project")
 
 func (s Store) identityPath(h core.Handle) string {
 	return filepath.Join(s.P.identities(), fileKey(string(h))+".json")
@@ -412,7 +412,7 @@ var BeforeWriteLease func(path string) error
 // AcquiredAt is the caller's. The identity's fence
 // moves to the lease's session (a new generation when it is another). Any
 // other handle's lease on the block is released as DepartReplaced (I3). One
-// that holds a desk another live lease holds is refused (I5).
+// that holds a project another live lease holds is refused (I5).
 func (s Store) AcquireLease(l Lease, at time.Time) (Lease, error) {
 	if l.Handle == "" || l.BlockID == "" {
 		return Lease{}, errors.New("a lease needs a handle and a block")
@@ -428,15 +428,15 @@ func (s Store) AcquireLease(l Lease, at time.Time) (Lease, error) {
 	if err != nil {
 		return Lease{}, err
 	}
-	if l.HoldsDesk {
+	if l.HoldsProject {
 		for _, o := range leases {
-			if o.Handle == l.Handle || !o.HoldsDesk || o.BlockID == l.BlockID && o.Server == l.Server {
+			if o.Handle == l.Handle || !o.HoldsProject || o.BlockID == l.BlockID && o.Server == l.Server {
 				continue
 			}
 			if other, ok, err := s.IdentityOf(o.Handle); err != nil {
 				return Lease{}, err
-			} else if ok && other.Desk == id.Desk {
-				return Lease{}, fmt.Errorf("%w: %s holds %s, so %s cannot", ErrDeskHeld, o.Handle, id.Desk.Name, l.Handle)
+			} else if ok && other.Project == id.Project {
+				return Lease{}, fmt.Errorf("%w: %s holds %s, so %s cannot", ErrProjectHeld, o.Handle, id.Project.Name, l.Handle)
 			}
 		}
 	}
@@ -470,14 +470,14 @@ func (s Store) AcquireLease(l Lease, at time.Time) (Lease, error) {
 	return l, writeJSONIndent(path, l)
 }
 
-// LeaveDesk ends h's hold of its desk while its lease is still that of epoch:
+// LeaveProject ends h's hold of its project while its lease is still that of epoch:
 // the agent runs on, and holds nothing. The caller holds LockLifecycle.
-func (s Store) LeaveDesk(h core.Handle, epoch int64) error {
+func (s Store) LeaveProject(h core.Handle, epoch int64) error {
 	l, live, err := s.LeaseOf(h)
-	if err != nil || !live || l.Epoch != epoch || !l.HoldsDesk {
+	if err != nil || !live || l.Epoch != epoch || !l.HoldsProject {
 		return err
 	}
-	l.HoldsDesk = false
+	l.HoldsProject = false
 	return writeJSONIndent(s.leasePath(h), l)
 }
 
@@ -529,7 +529,7 @@ func (s Store) FinishDeparture(h core.Handle) error {
 
 // Moved records that the block h runs in, or last ran in when it is not
 // running, is now in window of session (on the same server): its fence
-// follows, a new generation when the session is another. A desk is held in a
+// follows, a new generation when the session is another. A project is held in a
 // session of its own Hub only: a move out of those ends the hold, and the
 // next adoption there decides it again.
 func (s Store) Moved(h core.Handle, session, window string, at time.Time) error {
@@ -544,12 +544,12 @@ func (s Store) Moved(h core.Handle, session, window string, at time.Time) error 
 	if err != nil {
 		return err
 	}
-	if live && l.HoldsDesk {
+	if live && l.HoldsProject {
 		p, _, err := s.SessionPolicy(session)
 		if err != nil {
 			return err
 		}
-		l.HoldsDesk = p.Hub() && p.HubKey.Dir() == id.Desk.Hub
+		l.HoldsProject = p.Hub() && p.HubKey.Dir() == id.Project.Hub
 	}
 	place := func(p *Place) {
 		id.Fence = id.Fence.moved(p.Server, session, at)

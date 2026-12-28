@@ -2,13 +2,13 @@
 name: verify-hub-bell
 description: >
   Model-check who hears a Hub inbox entry (the Epic's live owner, or the
-  holder of the desk that owns it, once, else
+  holder of the project that owns it, once, else
   the user's desktop once, through the per-Hub ring store: pinned target,
   attempted before amq, reconcile, clean negative, desktop notice, closed
   Epics, sweep, taking an Epic over) with TLA+, whenever editing internal/app/hubring.go,
   internal/app/hubnotice.go, internal/store/hubring.go,
   internal/app/hubbell.go, internal/app/hubtake.go, epicOwner in
-  internal/app/hubinbox.go, sitDown in internal/app/desk.go, or the
+  internal/app/hubinbox.go, sitDown in internal/app/project.go, or the
   preparePost/sendPending split in internal/app/gateway.go.
 ---
 
@@ -24,9 +24,9 @@ journalled and retried.
 - **Covered files and functions:**
   - `internal/app/hubring.go`: `ringFresh`, `ringEntry`, `carryRing`, `leftUnread`, `sendRing`, `ringCopy`, `pinnedLive`, `hearer`, `entryOwner`, `inHub`, `liveOwner`, `ownerOnRecord`, `quarantinedFrom`, `legacyRing`, `ensureRingStore`, `sweepHub`, `sweepRings`, `sweepEntry`, `strandedRings`, `strandedIn`, `personalMoved`, `HubSweep`
   - `internal/app/hubnotice.go`: `showEntry`
-  - `internal/app/desksend.go`: `messageOwner`, `messageHearer`, `keepMessage`
+  - `internal/app/projectsend.go`: `messageOwner`, `messageHearer`, `keepMessage`
   - `internal/app/hubinbox.go`: `epicOwner`, `ownerOf`, `lifecycleOwner`, `ownerOnLink`
-  - `internal/app/desk.go`: `deskHolder`, `sitDown`, `offDesk`
+  - `internal/app/project.go`: `projectHolder`, `sitDown`, `offProject`
   - `internal/store/identity.go`: `Moved` (the end of a hold)
   - `internal/core/gateway.go`: `CanExchange`, its `OpNotify` branch
   - `internal/app/hubtake.go`: `takeLocked`, `setOwner`
@@ -39,7 +39,7 @@ Check drift before relying on a pass:
 ```sh
 git diff --stat 99af99150473c85f8dc223af71fd2fc4f9c0d204..HEAD -- internal/app/hubring.go internal/app/hubnotice.go \
   internal/app/hubinbox.go internal/app/hubtake.go internal/store/hubring.go internal/app/hubbell.go internal/app/gateway.go \
-  internal/app/desk.go internal/app/desksend.go internal/store/identity.go internal/core/gateway.go
+  internal/app/project.go internal/app/projectsend.go internal/store/identity.go internal/core/gateway.go
 ```
 
 If a covered function changed, update `formal/hub-bell/HubBell.tla` to the
@@ -61,10 +61,10 @@ sync commit.
 | `Show`, `NoticeTaken`, `NoticeFails`, `RecordShown` | `showEntry`: the notifier takes the notice, or fails or is turned off (`errDesktopOff`); `PutHubRing` with `ShownAt` only after it took it |
 | `Retire` | `carryRing` on a closed Epic: `suppressed{epic_closed}` once shown |
 | `Crash` | the process dies at any gap; `LockNotify` is released |
-| `Hearer`, `Owning` | `hearer`: the owning agent, or the holder of the owning desk; `agent.owning`: a holder owns for its desk |
-| `Adopt`, `Sit` | `commitAdoption` -> `sitDown`: an agent of the desk holds it from an adoption on when nobody does |
+| `Hearer`, `Owning` | `hearer`: the owning agent, or the holder of the owning project; `agent.owning`: a holder owns for its project |
+| `Adopt`, `Sit` | `commitAdoption` -> `sitDown`: an agent of the project holds it from an adoption on when nobody does |
 | `Depart` | the lease ends, or moves out of the Hub (`Store.Moved`), and the hold with it |
-| `Quarantine` | the arrival gate takes a ring from an agent off its desk (`desk_not_held`); `quarantinedFrom` has it rung again |
+| `Quarantine` | the arrival gate takes a ring from an agent that does not hold its project (`project_not_held`); `quarantinedFrom` has it rung again |
 | `Take` | `takeLocked`: no live owner (`ownerOnRecord`), then `setOwner`, both under `LockEpicLifecycle` |
 | `TakeByForce` | the same with `--force`, from a live owner |
 | `TakeChecks`, `TakeWrites` | not as built: the check and the write apart (`TakeIsOneStep = FALSE`) |
@@ -78,8 +78,8 @@ sync commit.
 | `QuietNeverAttempts` | A silent entry is never mailed or shown. | `guard_denied` or an approval wakes a pane for nothing. |
 | `NoSelfEchoForPersonalProposal` | A personal agent's own proposal mails nobody. | The proposer's sibling pane wakes for a proposal already in hand. |
 | `OnlyTheOwnerIsRung` | The target chosen is the owner read right before the post. | A report lands with an agent that does not run its Epic. |
-| `OnlyTheHolderIsRung` | For a desk's Epic that owner is the desk's holder, and no other agent of the desk. | A second agent at the desk acts on a report its holder has in hand. |
-| `TheHolderLives` | The desk is held by a live agent or by none. | Reports wait for an agent that is gone, and the next one never sits down. |
+| `OnlyTheHolderIsRung` | For a project's Epic that owner is the project's holder, and no other agent of the project. | A second agent in the project acts on a report its holder has in hand. |
+| `TheHolderLives` | The project is held by a live agent or by none. | Reports wait for an agent that is gone, and the next one never sits down. |
 | `OneTakerGetsIt` | A take without `--force` never displaces a live owner. | Two agents each believe the Epic is theirs. |
 | `NoSecondTargetWhileFirstLive` | A second target is chosen only once the first target's pinned lease ended. | Two live panes take a turn for one entry and race `epic-close`. |
 | `AtMostOncePerTarget` | One copy per (entry, target). | A pane is rung twice for one entry. |
@@ -101,7 +101,7 @@ minutes):
 1. `HubBell.cfg`: one Bell entry, two agents, every invariant about it, the action property, and both liveness properties.
 2. `HubBellQuiet.cfg`: one silent entry and one own proposal beside a Bell entry.
 3. `HubBellTwoEntries.cfg`: two Bell entries contending for the ringer and the targets.
-4. `HubBellDesk.cfg`: a desk's Epic and two agents of the desk, one of which holds it at a time, every invariant and property.
+4. `HubBellProject.cfg`: a project's Epic and two agents of the project, one of which holds it at a time, every invariant and property.
 5. The controls, each one switch away from the code. The script passes only when TLC reports the one property each names:
    `HubBellNoAttempt.cfg` (no attempted record before `AMQ.Post`: `NoSecondTargetWhileFirstLive`),
    `HubBellNoNotice.cfg` (no desktop notice: `HeardOrShown`),
@@ -109,13 +109,13 @@ minutes):
    `HubBellClosedSilent.cfg` (a closed Epic silences an unheard entry: `HeardOrShown`),
    `HubBellMarkFailed.cfg` (a failed notice is recorded as shown: `RecordedMeansShown`),
    `HubBellTwoTakers.cfg` (a take checks and writes in two steps: `OneTakerGetsIt`),
-   `HubBellWrongHolder.cfg` (a desk's Epic rings an agent of the desk that does not hold it: `OnlyTheHolderIsRung`).
+   `HubBellWrongHolder.cfg` (a project's Epic rings an agent of the project that does not hold it: `OnlyTheHolderIsRung`).
 
 Read a counterexample with skill `statechart`. `formal/hub-bell/FINDINGS.md` records what the model found and its bounds.
 
 ## Out of scope
 
-- A message to a desk: it is an entry of a desk's Epic that never closes and is never taken, which `HubBellDesk.cfg` covers with `Close` and `Take` unused. Go tests (`internal/app/desksend_test.go`) check who it is for and its answer.
+- A message to a project: it is an entry of a project's Epic that never closes and is never taken, which `HubBellProject.cfg` covers with `Close` and `Take` unused. Go tests (`internal/app/projectsend_test.go`) check who it is for and its answer.
 - The bell's table itself (`hubBell`): Go tests (`internal/app/hubbell_test.go`) check every row against an independent table and every declared constant.
 - The triage body's content and quoting (`internal/app/ringframe.go`): Go tests (`internal/app/ringframe_test.go`).
 - `waiting.json` and `settled_through`: Go tests (`internal/app/hubnotice_test.go`) check that a waiting entry holds back none after it.

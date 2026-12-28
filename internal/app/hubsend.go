@@ -49,20 +49,20 @@ type HubSendRequest struct {
 	DryRun  bool
 }
 
-// HubSendResult is what was kept and sent. The answer to a message to a desk
-// goes to no Epic: Epic, Lead, and Thread are "", and it went to Desk, or to
+// HubSendResult is what was kept and sent. The answer to a message to a project
+// goes to no Epic: Epic, Lead, and Thread are "", and it went to Project, or to
 // the agent To, or, with neither, to the user's desktop.
 type HubSendResult struct {
-	Hub       string      `json:"hub"`
-	Seq       int64       `json:"seq,omitempty"`
-	Epic      string      `json:"epic"`
-	Lead      core.Handle `json:"lead"`
-	MsgID     string      `json:"msg_id,omitempty"`
-	Thread    string      `json:"thread"`
-	InReplyTo int64       `json:"in_reply_to,omitempty"`
-	Desk      *DeskSeat   `json:"desk,omitempty"`
-	To        core.Handle `json:"to,omitempty"`
-	Shown     bool        `json:"shown,omitempty"`
+	Hub       string       `json:"hub"`
+	Seq       int64        `json:"seq,omitempty"`
+	Epic      string       `json:"epic"`
+	Lead      core.Handle  `json:"lead"`
+	MsgID     string       `json:"msg_id,omitempty"`
+	Thread    string       `json:"thread"`
+	InReplyTo int64        `json:"in_reply_to,omitempty"`
+	Project   *ProjectSeat `json:"project,omitempty"`
+	To        core.Handle  `json:"to,omitempty"`
+	Shown     bool         `json:"shown,omitempty"`
 	// OnTheWay: the message answered is a task an open Epic is for, and stays
 	// unanswered until that closes.
 	OnTheWay bool   `json:"on_the_way,omitempty"`
@@ -81,7 +81,7 @@ func (e Env) SendToLead(ctx context.Context, getenv func(string) string, r HubSe
 	return e.SendToLeadFor(ctx, op, r)
 }
 
-// SendToLeadFor keeps the message of the Operator op in the Hub's inbox and mails it to the lead of its Epic (an answer to a message to a desk
+// SendToLeadFor keeps the message of the Operator op in the Hub's inbox and mails it to the lead of its Epic (an answer to a message to a project
 // goes to its sender instead, answerMessage), which must be an Epic linked to
 // the Hub in the Operator's scope, with a live lead. A retry under the same
 // OpID finds the entry it kept, and mails it again only when the lead's

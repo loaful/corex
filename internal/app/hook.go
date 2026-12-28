@@ -327,8 +327,8 @@ func (e Env) announce(ctx context.Context, kind core.Kind, loc Location, in Hook
 		switch {
 		case adopted:
 			rec, adoptedHere = a.Agent, true
-			if !a.Known || !a.Agent.Desk.IsZero() {
-				// An agent of a desk hears at every adoption whether it
+			if !a.Known || !a.Agent.Project.IsZero() {
+				// An agent of a project hears at every adoption whether it
 				// holds it: that is what this one decided.
 				p := e.identityParts(ctx, a, "")
 				identity = &p
@@ -805,7 +805,7 @@ func (e Env) identityParts(ctx context.Context, a Adoption, unreadMail string) c
 	if core.RoleCaps(a.Agent.Role).Announced {
 		tail = append(tail, core.LeadNotice(a.Mates))
 	}
-	said, held := e.deskNotice(a.Agent)
+	said, held := e.projectNotice(a.Agent)
 	tail = append(tail, said, e.obligationNotice(ctx, a.Agent))
 	g, lead := e.leadGrant(a.Agent)
 	var receipt *core.GrantReceipt
@@ -835,13 +835,13 @@ func (e Env) identityParts(ctx context.Context, a Adoption, unreadMail string) c
 // Epics linked to its Hub hold a hand-back they were not closed on (their
 // lifecycles, whatever mail was read), but for those another live agent owns,
 // and how many wait with no live owner, for it to take over; "" for neither.
-// An Epic of a desk is in neither count: it waits for the desk's holder, whom
-// deskNotice tells by name. An agent off its desk takes none over, so it is
+// An Epic of a project is in neither count: it waits for the project's holder, whom
+// projectNotice tells by name. An agent that does not hold its project takes none over, so it is
 // told of none.
 // Like the briefing it is advice: what cannot be read is reported and left
 // out.
 func (e Env) obligationNotice(ctx context.Context, rec agent) string {
-	if !core.IsPersonal(rec.Role) || rec.offDesk() {
+	if !core.IsPersonal(rec.Role) || rec.offProject() {
 		return ""
 	}
 	me, err := e.gatewayEndpoint(rec)
@@ -856,7 +856,7 @@ func (e Env) obligationNotice(ctx context.Context, rec agent) string {
 	}
 	n, unowned := 0, 0
 	for _, l := range links {
-		if !e.linkOwner(l).Desk.IsZero() {
+		if !e.linkOwner(l).Project.IsZero() {
 			continue
 		}
 		if l.Hub != "" {

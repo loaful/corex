@@ -36,18 +36,18 @@ type operation struct {
 }
 
 var operations = []operation{
-	{"appoint", []string{"desk", "appoint", "alpha", "--repo", "A", "--asked", "x"}, true},
-	{"appoint, no --repo", []string{"desk", "appoint", "alpha", "--asked", "x"}, true},
-	{"appoint, no --asked", []string{"desk", "appoint", "alpha", "--repo", "A"}, true},
-	{"dismiss", []string{"desk", "dismiss", "alpha", "--asked", "x"}, true},
-	{"desk list", []string{"desk", "list"}, false},
-	{"desk send", []string{"desk", "send", "alpha", "--body", "x"}, true},
-	{"open for the desk", []string{"epic", "open", "n", "--desk", "alpha", "--cwd", "A", "--asked", "x", "--for", "none"}, true},
-	{"open, no desk named", []string{"epic", "open", "n", "--cwd", "A", "--asked", "x", "--for", "none"}, true},
-	{"open --no-desk", []string{"epic", "open", "n", "--no-desk", "--cwd", "A", "--asked", "x"}, true},
-	{"open, no task named", []string{"epic", "open", "n", "--desk", "alpha", "--cwd", "A", "--asked", "x"}, true},
-	{"open for a task", []string{"epic", "open", "n", "--desk", "alpha", "--cwd", "A", "--asked", "x", "--for", "T"}, true},
-	{"open for no task", []string{"epic", "open", "n", "--desk", "alpha", "--cwd", "A", "--asked", "x", "--for", "hub:1"}, true},
+	{"appoint", []string{"project", "appoint", "alpha", "--repo", "A", "--asked", "x"}, true},
+	{"appoint, no --repo", []string{"project", "appoint", "alpha", "--asked", "x"}, true},
+	{"appoint, no --asked", []string{"project", "appoint", "alpha", "--repo", "A"}, true},
+	{"dismiss", []string{"project", "dismiss", "alpha", "--asked", "x"}, true},
+	{"project list", []string{"project", "list"}, false},
+	{"project send", []string{"project", "send", "alpha", "--body", "x"}, true},
+	{"open for the project", []string{"epic", "open", "n", "--project", "alpha", "--cwd", "A", "--asked", "x", "--for", "none"}, true},
+	{"open, no project named", []string{"epic", "open", "n", "--cwd", "A", "--asked", "x", "--for", "none"}, true},
+	{"open --no-project", []string{"epic", "open", "n", "--no-project", "--cwd", "A", "--asked", "x"}, true},
+	{"open, no task named", []string{"epic", "open", "n", "--project", "alpha", "--cwd", "A", "--asked", "x"}, true},
+	{"open for a task", []string{"epic", "open", "n", "--project", "alpha", "--cwd", "A", "--asked", "x", "--for", "T"}, true},
+	{"open for no task", []string{"epic", "open", "n", "--project", "alpha", "--cwd", "A", "--asked", "x", "--for", "hub:1"}, true},
 	{"take an Epic", []string{"hub", "take", "E"}, true},
 	{"take --force", []string{"hub", "take", "E", "--force", "--asked", "x"}, true},
 	{"take a task", []string{"hub", "take", "--request", "N"}, true},
@@ -64,7 +64,7 @@ var operations = []operation{
 
 // The callers, as the table names them, and their agents.
 var callers = []struct{ name, who string }{
-	{"Coordinator", "one"}, {"standby", "side"}, {"no desk", "p1"}, {"other desk", "bea"}, {"lead", "work"}, {"user", user},
+	{"Coordinator", "one"}, {"standby", "side"}, {"no project", "p1"}, {"other project", "bea"}, {"lead", "work"}, {"user", user},
 }
 
 // refusalWorld is a world where every caller is there, alpha's project is
@@ -81,16 +81,16 @@ type refusalWorld struct {
 func newRefusalWorld(t *testing.T, o world, state, repo string) *refusalWorld {
 	t.Helper()
 	a := &refusalWorld{hubWorld: newHubWorld(t, o), state: state, got: map[string]map[string]verdict{}}
-	a.sit("one", a.desk("alpha"))
-	a.sit("side", a.desk("alpha"))
-	a.sit("bea", a.desk("beta"))
+	a.sit("one", a.folder("alpha"))
+	a.sit("side", a.folder("alpha"))
+	a.sit("bea", a.folder("beta"))
 	a.names = map[string]string{"A": a.app, "E": a.open("one", "work")}
 	if repo != "" {
-		a.run("p1", 0, "desk", "appoint", "alpha", "--repo", cmp.Or(map[string]string{"A": a.app}[repo], repo), "--asked", "x")
+		a.run("p1", 0, "project", "appoint", "alpha", "--repo", cmp.Or(map[string]string{"A": a.app}[repo], repo), "--asked", "x")
 	}
 	a.names["H"] = "1"
 	a.run("work", 0, "epic", "handback", "## Review queue\nNone.")
-	a.names["N"] = a.run("p1", 0, "desk", "send", "alpha", "--body", "a task", "--asked", "x").seq()
+	a.names["N"] = a.run("p1", 0, "project", "send", "alpha", "--body", "a task", "--asked", "x").seq()
 	a.names["T"] = "hub:" + a.names["N"]
 	return a
 }
@@ -112,9 +112,13 @@ func (a *refusalWorld) ask(op operation, who string) verdict {
 		args[i] = cmp.Or(a.names[x], x)
 	}
 	run := func(args []string) verdict {
-		out, code := a.shell(who, "corex"+shellQuoted(args...))
+		out, code := a.shell(who, "corex"+shellQuoted(a.words(args)...))
 		d := decoded(out)
-		v := verdict{exit: code, reason: cmp.Or(d.str("reason"), d.str("code")), message: d.str("message"), next: d.str("next_action")}
+		reason := cmp.Or(d.str("reason"), d.str("code"))
+		if a.older {
+			reason = strings.Replace(reason, "desk", "project", 1)
+		}
+		v := verdict{exit: code, reason: reason, message: d.str("message"), next: d.str("next_action")}
 		if code == 0 {
 			v = verdict{}
 		}
@@ -199,16 +203,16 @@ func (a *refusalWorld) follow() {
 // What a Coordinator changes, by operation and caller. Every other verdict
 // is as in a project that has none.
 var locked = map[string]map[string]string{
-	"appoint, no --repo":  {"Coordinator": "yes", "standby": "yes", "no desk": "yes", "other desk": "yes", "user": "yes"},
-	"open for the desk":   {"no desk": "5 coordinated"},
-	"open, no task named": {"Coordinator": "5 task_unnamed", "no desk": "5 coordinated", "user": "5 task_unnamed"},
-	"open for a task":     {"Coordinator": "yes", "no desk": "5 coordinated", "user": "yes"},
-	"open for no task":    {"Coordinator": "4 no_task", "no desk": "5 coordinated", "user": "4 no_task"},
-	"take an Epic":        {"no desk": "5 coordinated", "other desk": "5 coordinated"},
-	"take --force":        {"other desk": "5 coordinated"},
-	"close":               {"standby": "5 coordinated", "no desk": "5 coordinated", "other desk": "5 coordinated"},
-	"revive":              {"standby": "5 coordinated", "no desk": "5 coordinated", "other desk": "5 coordinated"},
-	"unlink":              {"standby": "5 coordinated", "no desk": "5 coordinated", "other desk": "5 coordinated"},
+	"appoint, no --repo":   {"Coordinator": "yes", "standby": "yes", "no project": "yes", "other project": "yes", "user": "yes"},
+	"open for the project": {"no project": "5 coordinated"},
+	"open, no task named":  {"Coordinator": "5 task_unnamed", "no project": "5 coordinated", "user": "5 task_unnamed"},
+	"open for a task":      {"Coordinator": "yes", "no project": "5 coordinated", "user": "yes"},
+	"open for no task":     {"Coordinator": "4 no_task", "no project": "5 coordinated", "user": "4 no_task"},
+	"take an Epic":         {"no project": "5 coordinated", "other project": "5 coordinated"},
+	"take --force":         {"other project": "5 coordinated"},
+	"close":                {"standby": "5 coordinated", "no project": "5 coordinated", "other project": "5 coordinated"},
+	"revive":               {"standby": "5 coordinated", "no project": "5 coordinated", "other project": "5 coordinated"},
+	"unlink":               {"standby": "5 coordinated", "no project": "5 coordinated", "other project": "5 coordinated"},
 }
 
 // Who may do what, in a project with no Coordinator, one with a Coordinator, and
@@ -248,8 +252,8 @@ func TestWhoMayActOnAProject(t *testing.T) {
 				want := worlds[0].got[op.name][c.name].String()
 				if is := locked[op.name][c.name]; is != "" {
 					want = is
-				} else if op.name == "open, no desk named" && states[i+1].repo == "A" && (c.name == "no desk" || c.name == "user") {
-					want = "5 desk_repository" // it is for no desk, in the project's repository
+				} else if op.name == "open, no project named" && states[i+1].repo == "A" && (c.name == "no project" || c.name == "user") {
+					want = "5 project_repository" // it is for no project, in the project's repository
 				}
 				if got := a.got[op.name][c.name].String(); got != want {
 					t.Errorf("%s: %s by %s: %s, want %s", a.state, op.name, c.name, got, want)

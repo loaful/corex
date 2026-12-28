@@ -17,11 +17,11 @@ import (
 	"github.com/loaful/corex/internal/trust"
 )
 
-// keptDesks is deskEpics whose keepers and sweeps run as corex's own processes
+// keptProjects is projectEpics whose keepers and sweeps run as corex's own processes
 // do, beside the command that starts them, and whose opened tabs start an
 // agent as start says.
-type keptDesks struct {
-	*deskEpics
+type keptProjects struct {
+	*projectEpics
 	procs sync.WaitGroup
 	// start is what the agent of a new tab does; the default is adopted at once.
 	start func(l launch)
@@ -31,9 +31,9 @@ type keptDesks struct {
 	keepers int
 }
 
-func newKeptDesks(t *testing.T) *keptDesks {
+func newKeptProjects(t *testing.T) *keptProjects {
 	t.Helper()
-	w := &keptDesks{deskEpics: newDeskEpics(t)}
+	w := &keptProjects{projectEpics: newProjectEpics(t)}
 	w.e.timings.openingFor, w.e.timings.keeperEnds = 10*time.Second, true
 	w.e.Notify = func(_ Location, title, text string) error {
 		w.mu.Lock()
@@ -41,12 +41,12 @@ func newKeptDesks(t *testing.T) *keptDesks {
 		w.notices = append(w.notices, title+"\n"+text)
 		return nil
 	}
-	w.e.StartDeskKeeper = func(hub string) error {
+	w.e.StartProjectKeeper = func(hub string) error {
 		w.mu.Lock()
 		w.keepers++
 		w.mu.Unlock()
 		w.procs.Go(func() {
-			if err := w.e.KeepDesks(t.Context(), hub); err != nil && t.Context().Err() == nil {
+			if err := w.e.KeepProjects(t.Context(), hub); err != nil && t.Context().Err() == nil {
 				t.Errorf("the keeper: %v", err)
 			}
 		})
@@ -67,7 +67,7 @@ func newKeptDesks(t *testing.T) *keptDesks {
 }
 
 // adopt starts the agent of the tab l, under the handle reserved for it.
-func (w *keptDesks) adopt(t *testing.T, l launch) {
+func (w *keptProjects) adopt(t *testing.T, l launch) {
 	token := cmdEnv(l.Command, ReservationEnv)
 	r, ok, err := w.e.Store.ReservationOf(token)
 	if err != nil || !ok {
@@ -83,13 +83,13 @@ func (w *keptDesks) adopt(t *testing.T, l launch) {
 	}
 }
 
-func (w *keptDesks) launches() []launch {
+func (w *keptProjects) launches() []launch {
 	w.term.mu.Lock()
 	defer w.term.mu.Unlock()
 	return slices.Clone(w.term.launches)
 }
 
-func (w *keptDesks) shownNow() []string {
+func (w *keptProjects) shownNow() []string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return slices.Clone(w.notices)
@@ -97,7 +97,7 @@ func (w *keptDesks) shownNow() []string {
 
 // settled waits until no keeper or sweep runs, and fails unless tabs were
 // opened and notices shown in all.
-func (w *keptDesks) settled(t *testing.T, when string, tabs, notices int) {
+func (w *keptProjects) settled(t *testing.T, when string, tabs, notices int) {
 	t.Helper()
 	w.procs.Wait()
 	if n := len(w.launches()); n != tabs {
@@ -108,28 +108,28 @@ func (w *keptDesks) settled(t *testing.T, when string, tabs, notices int) {
 	}
 }
 
-func (w *keptDesks) opening(t *testing.T) store.DeskOpening {
+func (w *keptProjects) opening(t *testing.T) store.ProjectOpening {
 	t.Helper()
-	o, _, err := w.e.Store.DeskOpening(w.desk("alpha"))
+	o, _, err := w.e.Store.ProjectOpening(w.project("alpha"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	return o
 }
 
-func (w *keptDesks) holder(t *testing.T, name string) agent {
+func (w *keptProjects) holder(t *testing.T, name string) agent {
 	t.Helper()
 	recs, err := w.e.agents()
 	if err != nil {
 		t.Fatal(err)
 	}
-	a, _ := deskHolder(recs, w.desk(name))
+	a, _ := projectHolder(recs, w.project(name))
 	return a
 }
 
-func (w *keptDesks) leave(t *testing.T) {
+func (w *keptProjects) leave(t *testing.T) {
 	t.Helper()
-	leaveDesk(t, w.e, w.holder(t, "alpha").BlockID)
+	leaveProject(t, w.e, w.holder(t, "alpha").BlockID)
 	w.procs.Wait()
 }
 
@@ -137,20 +137,20 @@ func (w *keptDesks) leave(t *testing.T) {
 // asked for, in the user's own lane, and with a first prompt that quotes
 // nobody.
 func TestAnAppointmentOpensTheCoordinator(t *testing.T) {
-	w := newKeptDesks(t)
+	w := newKeptProjects(t)
 	openAt(t, w.e, w.term, "block:b", "s2", w.hub)
 	dry := w.appoint(t, AppointRequest{Repos: []string{NoRepository}, Harness: "claude", Model: "haiku", DryRun: true})
 	if dry.Coordinator.Status != CoordinatorStarting || dry.Coordinator.Model != "haiku" || len(w.launches()) != 0 {
 		t.Errorf("a dry run: %+v, %d tabs", dry.Coordinator, len(w.launches()))
 	}
 	res := w.appoint(t, AppointRequest{Repos: []string{NoRepository}, Harness: "claude", Model: "haiku", Asked: "QUOTE ME"})
-	if res.Coordinator.Status != CoordinatorOpened || res.Desk.Holder == nil || *res.Desk.Holder != res.Coordinator.Handle {
-		t.Fatalf("appointed: %+v at %+v", res.Coordinator, res.Desk)
+	if res.Coordinator.Status != CoordinatorOpened || res.Project.Holder == nil || *res.Project.Holder != res.Coordinator.Handle {
+		t.Fatalf("appointed: %+v at %+v", res.Coordinator, res.Project)
 	}
 	w.settled(t, "appointed", 1, 0)
 	l := w.launches()[0]
 	cmd := strings.Join(l.Command, "\x00")
-	if l.Dir != deskFolder(w.hub, "alpha") || l.Label != core.CoordinatorRole || !strings.Contains(cmd, "\x00claude\x00") || !strings.Contains(cmd, "haiku") || l.Command[len(l.Command)-1] != core.CoordinatorPrompt {
+	if l.Dir != projectFolder(w.hub, "alpha") || l.Label != core.CoordinatorRole || !strings.Contains(cmd, "\x00claude\x00") || !strings.Contains(cmd, "haiku") || l.Command[len(l.Command)-1] != core.CoordinatorPrompt {
 		t.Errorf("opened %+v", l)
 	}
 	if strings.Contains(cmd, "QUOTE ME") || strings.Contains(cmd, LaneEnv+"=") {
@@ -166,11 +166,11 @@ func TestAnAppointmentOpensTheCoordinator(t *testing.T) {
 // Work that waits with nobody there opens one Coordinator however many write at
 // once, an entry opens at most one, and what asks nothing opens none.
 func TestWorkThatWaitsOpensOneCoordinator(t *testing.T) {
-	w := newKeptDesks(t)
+	w := newKeptProjects(t)
 	openAt(t, w.e, w.term, "block:b", "s2", w.hub)
 	p1 := w.at(t, "block:b")
-	openAt(t, w.e, w.term, "block:a", "s1", deskFolder(w.hub, "alpha"))
-	before := w.send(t, p1, DeskSendRequest{Desk: "alpha", Body: "kept before", OpID: "before"})
+	openAt(t, w.e, w.term, "block:a", "s1", projectFolder(w.hub, "alpha"))
+	before := w.send(t, p1, ProjectSendRequest{Project: "alpha", Body: "kept before", OpID: "before"})
 	if before.Coordinator.Status != CoordinatorNone {
 		t.Errorf("a project with none: %+v", before.Coordinator)
 	}
@@ -178,23 +178,23 @@ func TestWorkThatWaitsOpensOneCoordinator(t *testing.T) {
 	w.leave(t)
 	_ = w.e.HubSweep(t.Context(), w.key())
 	w.settled(t, "an entry kept before the appointment", 0, 1)
-	if r := w.send(t, p1, DeskSendRequest{Desk: "alpha", Body: "kept before", OpID: "before"}); r.Coordinator.Status != CoordinatorVacant || r.Coordinator.Reason != reasonKeptBefore {
+	if r := w.send(t, p1, ProjectSendRequest{Project: "alpha", Body: "kept before", OpID: "before"}); r.Coordinator.Status != CoordinatorVacant || r.Coordinator.Reason != reasonKeptBefore {
 		t.Errorf("its retry: %+v", r.Coordinator)
 	}
 
-	if r := w.send(t, p1, DeskSendRequest{Desk: "alpha", Body: "only to know", NoOpen: true, OpID: "fyi"}); r.Coordinator.Status != CoordinatorVacant || r.Coordinator.Reason != reasonNoOpen {
+	if r := w.send(t, p1, ProjectSendRequest{Project: "alpha", Body: "only to know", NoOpen: true, OpID: "fyi"}); r.Coordinator.Status != CoordinatorVacant || r.Coordinator.Reason != reasonNoOpen {
 		t.Errorf("--no-open: %+v", r.Coordinator)
 	}
-	if _, err := w.e.SendToDesk(t.Context(), p1, DeskSendRequest{Desk: "alpha", Body: "only to know", OpID: "fyi"}); reasonOf(err) != "op_id_reused" {
+	if _, err := w.e.SendToProject(t.Context(), p1, ProjectSendRequest{Project: "alpha", Body: "only to know", OpID: "fyi"}); reasonOf(err) != "op_id_reused" {
 		t.Errorf("the same op id that opens: %v", err)
 	}
 	w.settled(t, "--no-open", 0, 2)
 
-	var both [2]DeskSendResult
+	var both [2]ProjectSendResult
 	var wg sync.WaitGroup
 	for i := range both {
 		wg.Go(func() {
-			r, err := w.e.SendToDesk(t.Context(), p1, DeskSendRequest{Desk: "alpha", Body: fmt.Sprintf("task %d", i)})
+			r, err := w.e.SendToProject(t.Context(), p1, ProjectSendRequest{Project: "alpha", Body: fmt.Sprintf("task %d", i)})
 			if err != nil {
 				t.Error(err)
 			}
@@ -210,7 +210,7 @@ func TestWorkThatWaitsOpensOneCoordinator(t *testing.T) {
 		} else if r.Coordinator.Status != CoordinatorHere {
 			t.Errorf("two at once: %+v", r.Coordinator)
 		}
-		if r.Shown || r.Desk.Holder == nil {
+		if r.Shown || r.Project.Holder == nil {
 			t.Errorf("two at once: %+v", r)
 		}
 	}
@@ -235,14 +235,14 @@ func TestWorkThatWaitsOpensOneCoordinator(t *testing.T) {
 }
 
 // A report of an open Epic opens the Coordinator too, one of a closed Epic and
-// a lead's answer do not, and whoever only stands by is given no desk for it.
+// a lead's answer do not, and whoever only stands by is given no project for it.
 func TestAReportOpensTheCoordinator(t *testing.T) {
-	w := newKeptDesks(t)
-	openAt(t, w.e, w.term, "block:a", "s1", deskFolder(w.hub, "alpha"))
+	w := newKeptProjects(t)
+	openAt(t, w.e, w.term, "block:a", "s1", projectFolder(w.hub, "alpha"))
 	w.appoint(t, AppointRequest{Repos: []string{w.dir}})
 	epic := w.open(t, w.at(t, "block:a"), EpicRequest{Name: "login"})
 	shown := len(w.shownNow())
-	openAt(t, w.e, w.term, "block:b", "s2", deskFolder(w.hub, "alpha"))
+	openAt(t, w.e, w.term, "block:b", "s2", projectFolder(w.hub, "alpha"))
 	w.leave(t)
 	w.settled(t, "the Coordinator left with nothing waiting", 0, shown)
 
@@ -259,17 +259,17 @@ func TestAReportOpensTheCoordinator(t *testing.T) {
 	w.settled(t, "a hand-back", 1, shown)
 	w.is(t, "beside the one opened", "block:b", core.PersonalRole, false)
 	if a := w.holder(t, "alpha"); a.BlockID != w.launches()[0].Block || a.Role != core.CoordinatorRole {
-		t.Errorf("the desk is held by %s as %q", a.Handle, a.Role)
+		t.Errorf("the project is held by %s as %q", a.Handle, a.Role)
 	}
 }
 
-// A start that fails after its tab opened pauses the desk: nothing opens there,
+// A start that fails after its tab opened pauses the project: nothing opens there,
 // each entry shows once, until somebody sits down or the user appoints again.
-func TestAFailedStartPausesTheDesk(t *testing.T) {
-	w := newKeptDesks(t)
+func TestAFailedStartPausesTheProject(t *testing.T) {
+	w := newKeptProjects(t)
 	openAt(t, w.e, w.term, "block:b", "s2", w.hub)
 	p1 := w.at(t, "block:b")
-	openAt(t, w.e, w.term, "block:a", "s1", deskFolder(w.hub, "alpha"))
+	openAt(t, w.e, w.term, "block:a", "s1", projectFolder(w.hub, "alpha"))
 	w.appoint(t, AppointRequest{Repos: []string{NoRepository}})
 	w.leave(t)
 	w.start = func(l launch) {
@@ -277,39 +277,39 @@ func TestAFailedStartPausesTheDesk(t *testing.T) {
 		w.term.closed = append(w.term.closed, l.Block)
 		w.term.mu.Unlock()
 	}
-	r := w.send(t, p1, DeskSendRequest{Desk: "alpha", Body: "one"})
-	if c := r.Coordinator; c.Status != CoordinatorNotOpened || c.Reason != string(core.StartupExited) || !strings.Contains(c.Detail, "corex desk appoint 'alpha' --asked") || !r.Shown {
+	r := w.send(t, p1, ProjectSendRequest{Project: "alpha", Body: "one"})
+	if c := r.Coordinator; c.Status != CoordinatorNotOpened || c.Reason != string(core.StartupExited) || !strings.Contains(c.Detail, "corex project appoint 'alpha' --asked") || !r.Shown {
 		t.Errorf("a start that failed: %+v", r)
 	}
 	w.settled(t, "a start that failed", 1, 1)
 	if got := w.shownNow()[0]; !strings.Contains(got, "Its Coordinator could not be opened: claude was opened in") {
 		t.Errorf("the desktop: %s", got)
 	}
-	w.send(t, p1, DeskSendRequest{Desk: "alpha", Body: "two"})
-	w.settled(t, "a second task at a paused desk", 1, 2)
+	w.send(t, p1, ProjectSendRequest{Project: "alpha", Body: "two"})
+	w.settled(t, "a second task at a paused project", 1, 2)
 
 	// Appointed again it is tried again, and that may fail too.
 	if c := w.appoint(t, AppointRequest{}).Coordinator; c.Status != CoordinatorNotOpened || c.Reason != string(core.StartupExited) {
 		t.Errorf("appointed again: %+v", c)
 	}
 	w.settled(t, "appointed again", 2, 2)
-	openAt(t, w.e, w.term, "block:c", "s3", deskFolder(w.hub, "alpha"))
+	openAt(t, w.e, w.term, "block:c", "s3", projectFolder(w.hub, "alpha"))
 	w.procs.Wait()
 	if o := w.opening(t); o.State != store.OpeningOpened || o.Detail != "" {
 		t.Errorf("somebody sat down: %+v", o)
 	}
 	w.leave(t)
 	w.start = func(l launch) { w.adopt(t, l) }
-	if c := w.send(t, p1, DeskSendRequest{Desk: "alpha", Body: "three"}).Coordinator; c.Status != CoordinatorOpened {
+	if c := w.send(t, p1, ProjectSendRequest{Project: "alpha", Body: "three"}).Coordinator; c.Status != CoordinatorOpened {
 		t.Errorf("after the pause: %+v", c)
 	}
 	w.settled(t, "after the pause", 3, 2)
 }
 
 // What Rex answers to the tab is lost, or the keeper died as the agent started:
-// nobody knows what came of it, so the desk is paused.
-func TestAnUnknownStartPausesTheDesk(t *testing.T) {
-	w := newKeptDesks(t)
+// nobody knows what came of it, so the project is paused.
+func TestAnUnknownStartPausesTheProject(t *testing.T) {
+	w := newKeptProjects(t)
 	openAt(t, w.e, w.term, "block:b", "s2", w.hub)
 	w.start = func(launch) {}
 	w.term.launchThenFail = errors.New("the reply was lost")
@@ -319,13 +319,13 @@ func TestAnUnknownStartPausesTheDesk(t *testing.T) {
 	if o := w.opening(t); o.State != store.OpeningPaused {
 		t.Errorf("a lost reply: %+v", o)
 	}
-	if _, err := w.e.Store.UpdateDeskOpening(t.Context(), w.desk("alpha"), func(o *store.DeskOpening) bool {
+	if _, err := w.e.Store.UpdateProjectOpening(t.Context(), w.project("alpha"), func(o *store.ProjectOpening) bool {
 		o.State, o.At = store.OpeningStarting, w.e.Now()
 		return true
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := w.e.KeepDesks(t.Context(), w.hub); err != nil {
+	if err := w.e.KeepProjects(t.Context(), w.hub); err != nil {
 		t.Fatal(err)
 	}
 	if o := w.opening(t); o.State != store.OpeningPaused || o.Reason != reasonOutcomeUnknown || o.Detail != "corex stopped while the agent started" {
@@ -334,13 +334,13 @@ func TestAnUnknownStartPausesTheDesk(t *testing.T) {
 	w.settled(t, "unknown", 1, 0)
 }
 
-// What keeps an agent from starting is found before a tab: the desk is not
+// What keeps an agent from starting is found before a tab: the project is not
 // paused, the answer names the way out, and the next entry has it tried again.
 func TestARefusedOpeningIsTriedAgain(t *testing.T) {
-	w := newKeptDesks(t)
+	w := newKeptProjects(t)
 	openAt(t, w.e, w.term, "block:b", "s2", w.hub)
 	p1 := w.at(t, "block:b")
-	openAt(t, w.e, w.term, "block:a", "s1", deskFolder(w.hub, "alpha"))
+	openAt(t, w.e, w.term, "block:a", "s1", projectFolder(w.hub, "alpha"))
 	w.appoint(t, AppointRequest{Repos: []string{NoRepository}})
 	w.leave(t)
 	claude := filepath.Join(w.e.TranscriptHome, ".claude.json")
@@ -351,8 +351,8 @@ func TestARefusedOpeningIsTriedAgain(t *testing.T) {
 	if err := os.Remove(claude); err != nil {
 		t.Fatal(err)
 	}
-	folder := deskFolder(w.hub, "alpha")
-	r := w.send(t, p1, DeskSendRequest{Desk: "alpha", Body: "one"})
+	folder := projectFolder(w.hub, "alpha")
+	r := w.send(t, p1, ProjectSendRequest{Project: "alpha", Body: "one"})
 	if c := r.Coordinator; c.Status != CoordinatorNotOpened || c.Reason != trust.ReasonUntrusted || c.Next != "corex trust grant "+shellQuote(folder) || !r.Shown {
 		t.Errorf("an untrusted folder: %+v", r)
 	}
@@ -360,7 +360,7 @@ func TestARefusedOpeningIsTriedAgain(t *testing.T) {
 	if err := os.WriteFile(claude, trusted, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if c := w.send(t, p1, DeskSendRequest{Desk: "alpha", Body: "two"}).Coordinator; c.Status != CoordinatorOpened {
+	if c := w.send(t, p1, ProjectSendRequest{Project: "alpha", Body: "two"}).Coordinator; c.Status != CoordinatorOpened {
 		t.Errorf("trusted now: %+v", c)
 	}
 	w.settled(t, "trusted now", 1, 1)
@@ -368,11 +368,11 @@ func TestARefusedOpeningIsTriedAgain(t *testing.T) {
 	// With no session of the Hub open there is no place for a tab; the next
 	// personal agent makes one, and what waited opens the Coordinator there.
 	w.leave(t)
-	leaveDesk(t, w.e, "block:b")
+	leaveProject(t, w.e, "block:b")
 	w.term.mu.Lock()
 	w.term.killed = []string{"session:s"}
 	w.term.mu.Unlock()
-	if c := w.send(t, w.user(), DeskSendRequest{Desk: "alpha", Body: "three"}).Coordinator; c.Reason != reasonNoHubSession {
+	if c := w.send(t, w.user(), ProjectSendRequest{Project: "alpha", Body: "three"}).Coordinator; c.Reason != reasonNoHubSession {
 		t.Errorf("no session: %+v", c)
 	}
 	w.settled(t, "no session", 1, 3) // the second task was left unread
@@ -385,7 +385,7 @@ func TestARefusedOpeningIsTriedAgain(t *testing.T) {
 
 // At most two Coordinators of a Hub start at the same time; the third waits.
 func TestTwoCoordinatorsStartAtOnce(t *testing.T) {
-	w := newKeptDesks(t)
+	w := newKeptProjects(t)
 	openAt(t, w.e, w.term, "block:b", "s2", w.hub)
 	names := []string{"alpha", "beta", "gamma", "delta"}
 	var mu sync.Mutex
@@ -405,11 +405,11 @@ func TestTwoCoordinatorsStartAtOnce(t *testing.T) {
 	}
 	var wg sync.WaitGroup
 	for _, name := range names {
-		if err := os.MkdirAll(deskFolder(w.hub, name), 0o700); err != nil {
+		if err := os.MkdirAll(projectFolder(w.hub, name), 0o700); err != nil {
 			t.Fatal(err)
 		}
 		wg.Go(func() {
-			r, err := w.e.AppointDesk(t.Context(), w.user(), AppointRequest{Hub: w.hub, Desk: name, Repos: []string{NoRepository}, Asked: "one for each"})
+			r, err := w.e.AppointProject(t.Context(), w.user(), AppointRequest{Hub: w.hub, Project: name, Repos: []string{NoRepository}, Asked: "one for each"})
 			if err != nil || r.Coordinator.Status != CoordinatorOpened {
 				t.Errorf("%s: %+v %v", name, r.Coordinator, err)
 			}
@@ -422,25 +422,25 @@ func TestTwoCoordinatorsStartAtOnce(t *testing.T) {
 	}
 }
 
-// --replace opens another agent though one holds the desk: the one there keeps
+// --replace opens another agent though one holds the project: the one there keeps
 // its tab and holds nothing, not even at the user's prompt to it while the
-// other starts, and gets the desk back only when nothing came of that.
-func TestReplaceTakesTheDeskFromItsHolder(t *testing.T) {
-	w := newKeptDesks(t)
-	openAt(t, w.e, w.term, "block:a", "s1", deskFolder(w.hub, "alpha"))
+// other starts, and gets the project back only when nothing came of that.
+func TestReplaceTakesTheProjectFromItsHolder(t *testing.T) {
+	w := newKeptProjects(t)
+	openAt(t, w.e, w.term, "block:a", "s1", projectFolder(w.hub, "alpha"))
 	w.appoint(t, AppointRequest{Repos: []string{NoRepository}})
 	w.prompt(t, "block:a", "s1", core.Pi, "hello")
 	if c := w.appoint(t, AppointRequest{Model: "haiku"}).Coordinator; c.Status != CoordinatorHere {
 		t.Errorf("a new model for later: %+v", c)
 	}
 	w.settled(t, "a new model for later", 0, 0)
-	openAt(t, w.e, w.term, "block:c", "s3", deskFolder(w.hub, "alpha"))
+	openAt(t, w.e, w.term, "block:c", "s3", projectFolder(w.hub, "alpha"))
 	w.start = func(l launch) {
 		for block, session := range map[string]string{"block:a": "s1", "block:c": "s3"} {
 			w.prompt(t, block, session, core.Pi, "hello")
 			w.is(t, "while the other starts", block, core.PersonalRole, false)
 		}
-		openAt(t, w.e, w.term, "block:d", "s4", deskFolder(w.hub, "alpha"))
+		openAt(t, w.e, w.term, "block:d", "s4", projectFolder(w.hub, "alpha"))
 		w.is(t, "opened while the other starts", "block:d", core.PersonalRole, false)
 		w.adopt(t, l)
 	}
@@ -473,8 +473,8 @@ func TestReplaceTakesTheDeskFromItsHolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	res = w.appoint(t, AppointRequest{Replace: true})
-	if c := res.Coordinator; c.Status != CoordinatorNotOpened || c.Reason != trust.ReasonUntrusted || c.Next == "" || res.Desk.Holder == nil {
-		t.Errorf("a replacement given up: %+v at %+v", c, res.Desk)
+	if c := res.Coordinator; c.Status != CoordinatorNotOpened || c.Reason != trust.ReasonUntrusted || c.Next == "" || res.Project.Holder == nil {
+		t.Errorf("a replacement given up: %+v at %+v", c, res.Project)
 	}
 	w.is(t, "given up", "block:a", core.CoordinatorRole, true)
 }
@@ -482,14 +482,14 @@ func TestReplaceTakesTheDeskFromItsHolder(t *testing.T) {
 // What an opening was planned on is read again as it begins: an Epic closed
 // meanwhile opens nobody.
 func TestAnOpeningAsksAgainWhatWaits(t *testing.T) {
-	w := newKeptDesks(t)
+	w := newKeptProjects(t)
 	openAt(t, w.e, w.term, "block:b", "s2", w.hub)
-	openAt(t, w.e, w.term, "block:a", "s1", deskFolder(w.hub, "alpha"))
+	openAt(t, w.e, w.term, "block:a", "s1", projectFolder(w.hub, "alpha"))
 	w.appoint(t, AppointRequest{Repos: []string{w.dir}})
 	epic := w.open(t, w.at(t, "block:a"), EpicRequest{Name: "login"})
 	w.leave(t)
-	start := w.e.StartDeskKeeper
-	w.e.StartDeskKeeper = func(string) error { return nil }
+	start := w.e.StartProjectKeeper
+	w.e.StartProjectKeeper = func(string) error { return nil }
 	w.report(t, epic, "done")
 	owed, err := w.e.owedOpenings(t.Context(), w.hub)
 	if err != nil || len(owed) != 1 {
@@ -499,7 +499,7 @@ func TestAnOpeningAsksAgainWhatWaits(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.procs.Wait() // the close had the Hub swept
-	w.e.StartDeskKeeper = start
+	w.e.StartProjectKeeper = start
 	if err := w.e.openCoordinator(t.Context(), owed[0]); err != nil {
 		t.Fatal(err)
 	}
@@ -512,26 +512,26 @@ func TestAnOpeningAsksAgainWhatWaits(t *testing.T) {
 // A keeper that dies between the pause and its notice leaves the notice to the
 // next one.
 func TestTheNextKeeperTellsWhatAPauseOwes(t *testing.T) {
-	w := newKeptDesks(t)
+	w := newKeptProjects(t)
 	openAt(t, w.e, w.term, "block:b", "s2", w.hub)
-	openAt(t, w.e, w.term, "block:a", "s1", deskFolder(w.hub, "alpha"))
+	openAt(t, w.e, w.term, "block:a", "s1", projectFolder(w.hub, "alpha"))
 	w.appoint(t, AppointRequest{Repos: []string{NoRepository}})
 	w.leave(t)
-	start := w.e.StartDeskKeeper
-	w.e.StartDeskKeeper = func(string) error { return nil }
-	x, o, _, err := w.e.keepMessage(t.Context(), w.hub, store.HubInboxEntry{Desk: "alpha", Body: "task", By: core.UserHandle}, "")
+	start := w.e.StartProjectKeeper
+	w.e.StartProjectKeeper = func(string) error { return nil }
+	x, o, _, err := w.e.keepMessage(t.Context(), w.hub, store.HubInboxEntry{Project: "alpha", Body: "task", By: core.UserHandle}, "")
 	if err != nil || !o.Opening || o.Shown {
 		t.Fatalf("kept %+v, %v", o, err)
 	}
-	if _, err := w.e.Store.UpdateDeskOpening(t.Context(), w.desk("alpha"), func(o *store.DeskOpening) bool {
+	if _, err := w.e.Store.UpdateProjectOpening(t.Context(), w.project("alpha"), func(o *store.ProjectOpening) bool {
 		o.State, o.Covers, o.Reason, o.Detail = store.OpeningPaused, x.Seq, reasonOutcomeUnknown, "it died"
 		return true
 	}); err != nil {
 		t.Fatal(err)
 	}
-	w.e.StartDeskKeeper = start
+	w.e.StartProjectKeeper = start
 	for range 2 {
-		if err := w.e.KeepDesks(t.Context(), w.hub); err != nil {
+		if err := w.e.KeepProjects(t.Context(), w.hub); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -541,7 +541,7 @@ func TestTheNextKeeperTellsWhatAPauseOwes(t *testing.T) {
 // An end waits for the agent that starts as it is given, who is a personal
 // agent from its first turn; nothing opens after it.
 func TestAnEndWaitsForTheOpeningUnderWay(t *testing.T) {
-	w := newKeptDesks(t)
+	w := newKeptProjects(t)
 	openAt(t, w.e, w.term, "block:b", "s2", w.hub)
 	p1 := w.at(t, "block:b")
 	asked, ended := make(chan struct{}), make(chan struct{})
@@ -550,7 +550,7 @@ func TestAnEndWaitsForTheOpeningUnderWay(t *testing.T) {
 		w.procs.Go(func() {
 			// Until the end is on record; the end itself is still waiting.
 			for {
-				if _, stands, err := w.e.appointed(w.desk("alpha")); err != nil || !stands {
+				if _, stands, err := w.e.appointed(w.project("alpha")); err != nil || !stands {
 					break
 				}
 				time.Sleep(time.Millisecond)
@@ -567,33 +567,33 @@ func TestAnEndWaitsForTheOpeningUnderWay(t *testing.T) {
 	<-asked
 	res := w.dismiss(t)
 	close(ended)
-	if !res.Changed || res.Desk.Holder == nil {
+	if !res.Changed || res.Project.Holder == nil {
 		t.Errorf("the end: %+v", res)
 	}
 	w.settled(t, "ended", 1, 0)
 	w.is(t, "ended as it started", w.launches()[0].Block, core.PersonalRole, true)
 	w.leave(t)
-	if r := w.send(t, p1, DeskSendRequest{Desk: "alpha", Body: "later"}); r.Coordinator.Status != CoordinatorNone {
+	if r := w.send(t, p1, ProjectSendRequest{Project: "alpha", Body: "later"}); r.Coordinator.Status != CoordinatorNone {
 		t.Errorf("after the end: %+v", r.Coordinator)
 	}
 	w.settled(t, "after the end", 1, 1)
 }
 
-// With nobody appointed nothing is opened, started, or written for a desk.
+// With nobody appointed nothing is opened, started, or written for a project.
 func TestWithNobodyAppointedNothingOpens(t *testing.T) {
-	w := newKeptDesks(t)
+	w := newKeptProjects(t)
 	openAt(t, w.e, w.term, "block:b", "s2", w.hub)
-	openAt(t, w.e, w.term, "block:a", "s1", deskFolder(w.hub, "alpha"))
+	openAt(t, w.e, w.term, "block:a", "s1", projectFolder(w.hub, "alpha"))
 	epic := w.open(t, w.at(t, "block:a"), EpicRequest{Name: "login"})
 	shown := len(w.shownNow())
 	w.leave(t)
 	w.report(t, epic, "done")
-	r := w.send(t, w.at(t, "block:b"), DeskSendRequest{Desk: "alpha", Body: "one"})
+	r := w.send(t, w.at(t, "block:b"), ProjectSendRequest{Project: "alpha", Body: "one"})
 	if r.Coordinator != (CoordinatorView{Status: CoordinatorNone}) || !r.Shown {
 		t.Errorf("sent: %+v", r)
 	}
 	w.settled(t, "nobody appointed", 0, shown+2)
 	if _, err := os.Stat(filepath.Join(w.e.Paths.Extensions(), "desks")); !errors.Is(err, os.ErrNotExist) || w.keepers != 0 {
-		t.Errorf("%d keepers ran, and the desks' records: %v", w.keepers, err)
+		t.Errorf("%d keepers ran, and the projects' records: %v", w.keepers, err)
 	}
 }

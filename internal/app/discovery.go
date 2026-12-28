@@ -307,5 +307,5 @@ func (e Env) sessionAgents(ctx context.Context, s Session, all, observe bool) ([
 	if err != nil {
 		return nil, err
 	}
-	return core.Project(core.Observations{Agents: agents}).Agents, nil
+	return core.Observed(core.Observations{Agents: agents}).Agents, nil
 }

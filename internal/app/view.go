@@ -54,12 +54,15 @@ type SessionView struct {
 	Session   ViewSession         `json:"session"`
 	Narrative *ViewNarrative      `json:"narrative,omitempty"`
 	Progress  *store.EpicProgress `json:"progress,omitempty"`
+	// Observed is what corex saw since the lead recorded Progress
+	// (ObserveSession): set for a reader, never stored.
+	Observed *store.ObservedProgress `json:"observed,omitempty"`
 	// HandBack is the lead's latest recorded hand-back, whole: no excerpt
 	// limit applies to it.
 	HandBack *store.HandBack `json:"hand_back,omitempty"`
 	// Lifecycle is the Epic's recorded lifecycle (store.EpicLifecycle), as
 	// read.
-	Lifecycle *store.EpicLifecycle `json:"lifecycle,omitempty"`
+	Lifecycle *ShownLifecycle `json:"lifecycle,omitempty"`
 	// OpenedBy is the program that opened the Epic (store.EpicOrigin), ""
 	// for one of the Operator's own command.
 	OpenedBy string `json:"opened_by,omitempty"`
@@ -331,7 +334,7 @@ func (e Env) withStored(id string, b json.RawMessage) (json.RawMessage, error) {
 		v.HandBack = &hb
 	}
 	if hasLC {
-		v.Lifecycle = lc.Shown()
+		v.Lifecycle = showLifecycle(lc)
 	}
 	if hasGrant {
 		v.GoalPath, v.GrantPath, v.GrantRevision = g.Goal, g.Grant, g.Revision

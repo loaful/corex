@@ -199,15 +199,15 @@ func runInternal(args []string, s out.Streams, getenv func(string) string, stdin
 		return runWatch(args[1], args[2], s)
 	case len(args) == 3 && args[0] == "hub-sweep":
 		return runHubSweep(args[1], args[2], s)
-	case len(args) == 2 && args[0] == "desk-keep":
-		return runDeskKeeper(args[1], s)
+	case len(args) == 2 && args[0] == app.KeepVerb:
+		return runProjectKeeper(args[1], s)
 	case len(args) == 3 && args[0] == "pane-title" && args[1] == "--agent":
 		out.PaneTitle(s, paneTitle(args[2], stdin))
 		return 0
 	case len(args) >= 4 && args[0] == "consult-exec" && args[2] == "--":
 		return runConsultExec(args[1], args[3:], s)
 	}
-	fmt.Fprintln(s.Stderr, "corex: __internal: want `watch <server> <session>`, `hub-sweep <server> <dir>`, `desk-keep <dir>`, or `pane-title --agent K`")
+	fmt.Fprintf(s.Stderr, "corex: __internal: want `watch <server> <session>`, `hub-sweep <server> <dir>`, `%s <dir>`, or `pane-title --agent K`\n", app.KeepVerb)
 	return 1
 }
 
@@ -242,15 +242,15 @@ func runWatch(server, session string, s out.Streams) int {
 	return 0
 }
 
-// runDeskKeeper opens the Coordinators the desks of the Hub dir owe
-// (app.KeepDesks), and ends with the last of them.
-func runDeskKeeper(dir string, s out.Streams) int {
+// runProjectKeeper opens the Coordinators the projects of the Hub dir owe
+// (app.KeepProjects), and ends with the last of them.
+func runProjectKeeper(dir string, s out.Streams) int {
 	env, err := app.NewEnv("")
 	if err == nil {
-		err = env.KeepDesks(context.Background(), dir)
+		err = env.KeepProjects(context.Background(), dir)
 	}
 	if err != nil {
-		fmt.Fprintf(s.Stderr, "corex: __internal desk-keep: %v\n", err)
+		fmt.Fprintf(s.Stderr, "corex: __internal %s: %v\n", app.KeepVerb, err)
 		return 1
 	}
 	return 0

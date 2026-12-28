@@ -13,23 +13,23 @@ import (
 	"github.com/loaful/corex/internal/store"
 )
 
-// appoint gives the desk alpha a Coordinator on the user's word.
-func (w *deskEpics) appoint(t *testing.T, r AppointRequest) AppointResult {
+// appoint gives the project alpha a Coordinator on the user's word.
+func (w *projectEpics) appoint(t *testing.T, r AppointRequest) AppointResult {
 	t.Helper()
-	r.Hub, r.Desk = w.hub, "alpha"
+	r.Hub, r.Project = w.hub, "alpha"
 	if r.Asked == "" {
 		r.Asked = "give alpha a coordinator"
 	}
-	res, err := w.e.AppointDesk(t.Context(), w.user(), r)
+	res, err := w.e.AppointProject(t.Context(), w.user(), r)
 	if err != nil {
 		t.Fatalf("appoint alpha: %v", err)
 	}
 	return res
 }
 
-func (w *deskEpics) dismiss(t *testing.T) DismissResult {
+func (w *projectEpics) dismiss(t *testing.T) DismissResult {
 	t.Helper()
-	res, err := w.e.DismissDesk(t.Context(), w.user(), DismissRequest{Hub: w.hub, Desk: "alpha", Asked: "no coordinator any more"})
+	res, err := w.e.DismissProject(t.Context(), w.user(), DismissRequest{Hub: w.hub, Project: "alpha", Asked: "no coordinator any more"})
 	if err != nil {
 		t.Fatalf("dismiss alpha: %v", err)
 	}
@@ -38,7 +38,7 @@ func (w *deskEpics) dismiss(t *testing.T) DismissResult {
 
 // prompt is the hook of a turn that text starts in block's process, and what
 // the agent is told.
-func (w *deskEpics) prompt(t *testing.T, block, session string, kind core.Kind, text string) string {
+func (w *projectEpics) prompt(t *testing.T, block, session string, kind core.Kind, text string) string {
 	t.Helper()
 	a, ok, err := w.e.agentAt(block)
 	if err != nil || !ok {
@@ -52,31 +52,31 @@ func (w *deskEpics) prompt(t *testing.T, block, session string, kind core.Kind, 
 }
 
 // is fails unless block's agent goes by role and holds alpha or not.
-func (w *deskEpics) is(t *testing.T, when, block, role string, holds bool) agent {
+func (w *projectEpics) is(t *testing.T, when, block, role string, holds bool) agent {
 	t.Helper()
 	a, _, err := w.e.agentAt(block)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a.Role != role || a.holds(w.desk("alpha")) != holds {
-		t.Errorf("%s: %s is %q and holds the desk %v; want %q, %v", when, a.Handle, a.Role, a.holds(w.desk("alpha")), role, holds)
+	if a.Role != role || a.holds(w.project("alpha")) != holds {
+		t.Errorf("%s: %s is %q and holds the project %v; want %q, %v", when, a.Handle, a.Role, a.holds(w.project("alpha")), role, holds)
 	}
 	return a
 }
 
 const doorbell = "AMQ: 1 unread from notify. Run corex mail drain --include-body"
 
-// The agent at the desk becomes the Coordinator with no restart, and is a
+// The agent that holds the project becomes the Coordinator with no restart, and is a
 // personal agent again after the end: by name at its own next prompt, which
 // also tells it its new role, and at no doorbell.
 func TestTheHolderIsTheCoordinatorFromItsNextTurn(t *testing.T) {
-	w := newDeskEpics(t)
-	openAt(t, w.e, w.term, "block:a", "s1", deskFolder(w.hub, "alpha"))
+	w := newProjectEpics(t)
+	openAt(t, w.e, w.term, "block:a", "s1", projectFolder(w.hub, "alpha"))
 	w.appoint(t, AppointRequest{Repos: []string{w.dir}})
 	w.is(t, "appointed, before its turn", "block:a", core.PersonalRole, true)
 	w.prompt(t, "block:a", "s1", core.Pi, doorbell)
 	w.is(t, "after a doorbell", "block:a", core.PersonalRole, true)
-	if said := w.prompt(t, "block:a", "s1", core.Pi, "hello"); !strings.Contains(said, "you hold the desk `alpha`") || !strings.Contains(said, "coordinator") {
+	if said := w.prompt(t, "block:a", "s1", core.Pi, "hello"); !strings.Contains(said, "you hold the project `alpha`") || !strings.Contains(said, "coordinator") {
 		t.Errorf("its next turn tells it:\n%s", said)
 	}
 	a := w.is(t, "after its next turn", "block:a", core.CoordinatorRole, true)
@@ -96,15 +96,15 @@ func TestTheHolderIsTheCoordinatorFromItsNextTurn(t *testing.T) {
 	}
 }
 
-// An agent opened at an appointed desk that is empty is its Coordinator from
-// the start; one opened beside it stands by, and takes the desk at the user's
+// An agent opened in an appointed project that is empty is its Coordinator from
+// the start; one opened beside it stands by, and takes the project at the user's
 // next prompt to it once nobody holds it, whatever rings meanwhile.
-func TestAStandbyTakesTheDeskAtItsOwnTurn(t *testing.T) {
-	w := newDeskEpics(t)
+func TestAStandbyTakesTheProjectAtItsOwnTurn(t *testing.T) {
+	w := newProjectEpics(t)
 	w.appoint(t, AppointRequest{Repos: []string{NoRepository}})
-	openAt(t, w.e, w.term, "block:a", "s1", deskFolder(w.hub, "alpha"))
-	w.is(t, "opened at the empty desk", "block:a", core.CoordinatorRole, true)
-	two, said := openAt(t, w.e, w.term, "block:b", "s2", deskFolder(w.hub, "alpha"))
+	openAt(t, w.e, w.term, "block:a", "s1", projectFolder(w.hub, "alpha"))
+	w.is(t, "opened at the empty project", "block:a", core.CoordinatorRole, true)
+	two, said := openAt(t, w.e, w.term, "block:b", "s2", projectFolder(w.hub, "alpha"))
 	w.is(t, "opened beside it", "block:b", core.PersonalRole, false)
 	if !strings.Contains(said, "at the user's next prompt to you") {
 		t.Errorf("a standby is told:\n%s", said)
@@ -113,8 +113,8 @@ func TestAStandbyTakesTheDeskAtItsOwnTurn(t *testing.T) {
 		t.Errorf("a standby's tab %q, want %q", got, want)
 	}
 	w.prompt(t, "block:b", "s2", core.Pi, "hello")
-	w.is(t, "at a turn while the desk is held", "block:b", core.PersonalRole, false)
-	leaveDesk(t, w.e, "block:a")
+	w.is(t, "at a turn while the project is held", "block:b", core.PersonalRole, false)
+	leaveProject(t, w.e, "block:a")
 	w.prompt(t, "block:b", "s2", core.Pi, doorbell)
 	w.is(t, "at a doorbell after the holder left", "block:b", core.PersonalRole, false)
 	w.prompt(t, "block:b", "s2", core.Pi, "hello")
@@ -125,13 +125,13 @@ func TestAStandbyTakesTheDeskAtItsOwnTurn(t *testing.T) {
 }
 
 // The prompt a revive types to the process it started is no word of the user's:
-// it takes no desk, and the user's own next one does.
-func TestARevivesOwnPromptTakesNoDesk(t *testing.T) {
-	w := newDeskEpics(t)
+// it takes no project, and the user's own next one does.
+func TestARevivesOwnPromptTakesNoProject(t *testing.T) {
+	w := newProjectEpics(t)
 	w.appoint(t, AppointRequest{Repos: []string{NoRepository}})
-	openAt(t, w.e, w.term, "block:a", "s1", deskFolder(w.hub, "alpha"))
-	two, _ := openAt(t, w.e, w.term, "block:b", "s2", deskFolder(w.hub, "alpha"))
-	leaveDesk(t, w.e, "block:a")
+	openAt(t, w.e, w.term, "block:a", "s1", projectFolder(w.hub, "alpha"))
+	two, _ := openAt(t, w.e, w.term, "block:b", "s2", projectFolder(w.hub, "alpha"))
+	leaveProject(t, w.e, "block:a")
 	in := HookInput{SessionID: "s2", AgentPID: two.pid(), Prompt: "carry on", Revived: true}
 	for _, step := range []struct {
 		what  string
@@ -145,21 +145,21 @@ func TestARevivesOwnPromptTakesNoDesk(t *testing.T) {
 	}
 }
 
-// With nobody appointed an agent beside the holder gets the desk at its next
-// start and no sooner, and its tab names no desk.
-func TestWithNobodyAppointedATurnTakesNoDesk(t *testing.T) {
-	w := newDeskEpics(t)
+// With nobody appointed an agent beside the holder gets the project at its next
+// start and no sooner, and its tab names no project.
+func TestWithNobodyAppointedATurnTakesNoProject(t *testing.T) {
+	w := newProjectEpics(t)
 	w.appoint(t, AppointRequest{Repos: []string{NoRepository}})
 	w.dismiss(t)
-	openAt(t, w.e, w.term, "block:a", "s1", deskFolder(w.hub, "alpha"))
-	two, said := openAt(t, w.e, w.term, "block:b", "s2", deskFolder(w.hub, "alpha"))
-	if !strings.Contains(said, "You get the desk at your next start after") {
+	openAt(t, w.e, w.term, "block:a", "s1", projectFolder(w.hub, "alpha"))
+	two, said := openAt(t, w.e, w.term, "block:b", "s2", projectFolder(w.hub, "alpha"))
+	if !strings.Contains(said, "You get the project at your next start after") {
 		t.Errorf("an agent beside the holder is told:\n%s", said)
 	}
 	if got, want := w.term.tabs["window:2"], "personal("+string(two.Handle)+")"; got != want {
 		t.Errorf("its tab %q, want %q", got, want)
 	}
-	leaveDesk(t, w.e, "block:a")
+	leaveProject(t, w.e, "block:a")
 	w.prompt(t, "block:b", "s2", core.Pi, "hello")
 	w.is(t, "at a turn", "block:b", core.PersonalRole, false)
 	startHook(t, w.e, w.term, "block:b", "s2")
@@ -192,7 +192,7 @@ func TestWhichPromptIsTheUsers(t *testing.T) {
 // worktree named it; the first appointment needs a repository, and a later one
 // adds to it, changes the launch, or changes nothing.
 func TestAnAppointmentKeepsWhatTheUserSaid(t *testing.T) {
-	w := newDeskEpics(t)
+	w := newProjectEpics(t)
 	repo := physical(t, t.TempDir())
 	gitIn(t, repo, "init", "-q")
 	gitIn(t, repo, "-c", "user.name=t", "-c", "user.email=t@localhost", "commit", "-q", "--allow-empty", "-m", "x")
@@ -204,18 +204,18 @@ func TestAnAppointmentKeepsWhatTheUserSaid(t *testing.T) {
 	if _, err := w.e.trustGate().Grant(t.Context(), repo, "explicit"); err != nil {
 		t.Fatal(err)
 	}
-	openAt(t, w.e, w.term, "block:a", "s1", deskFolder(w.hub, "alpha"))
+	openAt(t, w.e, w.term, "block:a", "s1", projectFolder(w.hub, "alpha"))
 	past := w.open(t, w.at(t, "block:a"), EpicRequest{Name: "past"})
-	_, err := w.e.AppointDesk(t.Context(), w.user(), AppointRequest{Hub: w.hub, Desk: "alpha", Asked: "it's time"})
+	_, err := w.e.AppointProject(t.Context(), w.user(), AppointRequest{Hub: w.hub, Project: "alpha", Asked: "it's time"})
 	f, ok := fault.As(err)
 	if !ok || f.Code != fault.Usage || !slices.Equal(f.Details["repos"].([]string), []string{repo}) || !strings.Contains(f.NextAction, "--repo "+shellQuote(repo)+" --asked "+shellQuote("it's time")) {
 		t.Fatalf("a first appointment with no repository: %v; details %v, next %s (the Epic %s worked in %s)", err, f.Details, f.NextAction, past.SessionID, lane)
 	}
-	if _, ok, _ := w.e.appointed(w.desk("alpha")); ok {
+	if _, ok, _ := w.e.appointed(w.project("alpha")); ok {
 		t.Fatal("a refused appointment stands")
 	}
 	res := w.appoint(t, AppointRequest{Repos: []string{lane}, Asked: "give alpha a coordinator"})
-	if !res.Changed || res.Appointed.Asked != "give alpha a coordinator" || res.Appointed.By != core.UserHandle || !slices.Equal(res.Appointed.Repos, []string{repo}) || res.Desk.Holder == nil {
+	if !res.Changed || res.Appointed.Asked != "give alpha a coordinator" || res.Appointed.By != core.UserHandle || !slices.Equal(res.Appointed.Repos, []string{repo}) || res.Project.Holder == nil {
 		t.Errorf("appointed: %+v %+v", res, res.Appointed)
 	}
 	since := res.Appointed.Since
@@ -232,9 +232,9 @@ func TestAnAppointmentKeepsWhatTheUserSaid(t *testing.T) {
 	if res = w.appoint(t, AppointRequest{Repos: []string{NoRepository}}); !res.Changed || len(res.Appointed.Repos) != 0 {
 		t.Errorf("--repo none: %+v", res.Appointed)
 	}
-	desks, err := w.e.ListDesks(t.Context(), paneEnv(""), w.hub, "alpha")
-	if err != nil || len(desks) != 1 || desks[0].Appointed == nil || !desks[0].Appointed.Since.Equal(since) {
-		t.Errorf("desk list: %+v %v", desks, err)
+	projects, err := w.e.ListProjects(t.Context(), paneEnv(""), w.hub, "alpha")
+	if err != nil || len(projects) != 1 || projects[0].Appointed == nil || !projects[0].Appointed.Since.Equal(since) {
+		t.Errorf("project list: %+v %v", projects, err)
 	}
 	if end := w.dismiss(t); !end.Changed || len(end.Epics) != 1 || end.Epics[0].SessionID != past.SessionID {
 		t.Errorf("dismissed: %+v", end)
@@ -242,19 +242,19 @@ func TestAnAppointmentKeepsWhatTheUserSaid(t *testing.T) {
 	if end := w.dismiss(t); end.Changed {
 		t.Errorf("dismissed twice: %+v", end)
 	}
-	if desks, err = w.e.ListDesks(t.Context(), paneEnv(""), w.hub, "beta"); err != nil || desks[0].Appointed != nil {
-		t.Errorf("a desk nobody was appointed for: %+v %v", desks, err)
+	if projects, err = w.e.ListProjects(t.Context(), paneEnv(""), w.hub, "beta"); err != nil || projects[0].Appointed != nil {
+		t.Errorf("a project nobody was appointed for: %+v %v", projects, err)
 	}
 }
 
 // Who may say it: the user, and a personal agent with their words. A bad
 // repository or launch records nothing.
 func TestWhoMayAppoint(t *testing.T) {
-	w := newDeskEpics(t)
-	openAt(t, w.e, w.term, "block:a", "s1", deskFolder(w.hub, "beta"))
+	w := newProjectEpics(t)
+	openAt(t, w.e, w.term, "block:a", "s1", projectFolder(w.hub, "beta"))
 	try := func(op Operator, r AppointRequest) error {
-		r.Hub, r.Desk = w.hub, "alpha"
-		_, err := w.e.AppointDesk(t.Context(), op, r)
+		r.Hub, r.Project = w.hub, "alpha"
+		_, err := w.e.AppointProject(t.Context(), op, r)
 		if err == nil {
 			t.Fatalf("%+v was taken", r)
 		}
@@ -279,20 +279,20 @@ func TestWhoMayAppoint(t *testing.T) {
 			t.Errorf("%+v: %v", r, err)
 		}
 	}
-	if _, kept, err := w.e.Store.Appointment(w.desk("alpha")); kept || err != nil {
+	if _, kept, err := w.e.Store.Appointment(w.project("alpha")); kept || err != nil {
 		t.Fatalf("a refused appointment was recorded: %v", err)
 	}
-	if _, err := w.e.AppointDesk(t.Context(), w.at(t, "block:a"), AppointRequest{Desk: "alpha", Repos: none, Asked: "give alpha one"}); err != nil {
-		t.Errorf("by the agent of another desk, with the user's words: %v", err)
+	if _, err := w.e.AppointProject(t.Context(), w.at(t, "block:a"), AppointRequest{Project: "alpha", Repos: none, Asked: "give alpha one"}); err != nil {
+		t.Errorf("by the agent of another project, with the user's words: %v", err)
 	}
 }
 
 // A record that cannot be read is no word that the project has no Coordinator:
 // it is an error, and the Coordinator keeps its name.
 func TestAnUnreadableAppointmentIsNotNone(t *testing.T) {
-	w := newDeskEpics(t)
+	w := newProjectEpics(t)
 	w.appoint(t, AppointRequest{Repos: []string{NoRepository}})
-	openAt(t, w.e, w.term, "block:a", "s1", deskFolder(w.hub, "alpha"))
+	openAt(t, w.e, w.term, "block:a", "s1", projectFolder(w.hub, "alpha"))
 	files, err := filepath.Glob(filepath.Join(w.e.Paths.Extensions(), "desks", "*", "*", "appointment.json"))
 	if err != nil || len(files) != 1 {
 		t.Fatalf("the record: %v %v", files, err)
@@ -300,12 +300,12 @@ func TestAnUnreadableAppointmentIsNotNone(t *testing.T) {
 	if err := os.WriteFile(files[0], []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok, err := w.e.appointed(w.desk("alpha")); ok || err == nil {
+	if _, ok, err := w.e.appointed(w.project("alpha")); ok || err == nil {
 		t.Errorf("a broken record reads as %v, %v", ok, err)
 	}
 	w.prompt(t, "block:a", "s1", core.Pi, "hello")
 	w.is(t, "at a turn while the record is broken", "block:a", core.CoordinatorRole, true)
-	if err := w.e.Store.PutAppointment(store.Appointment{Desk: w.desk("alpha")}); err == nil {
+	if err := w.e.Store.PutAppointment(store.Appointment{Project: w.project("alpha")}); err == nil {
 		t.Error("an appointment with no word of the user was recorded")
 	}
 }

@@ -76,7 +76,7 @@ func keeps(t *testing.T, what, path string, within ...string) {
 // An agent's records are rewritten all through its life, by a session watcher
 // that may be older than the corex that wrote them: a move, a departure and
 // its settling, a hook's repeated adoption. None takes away what a later corex
-// wrote. (A watcher of v1.9 took the desk of each agent it moved.)
+// wrote. (A watcher of v1.9 took the project of each agent it moved.)
 func TestAgentRecordsKeepWhatALaterCorexWrote(t *testing.T) {
 	s := testStore(t)
 	at := time.Now().UTC()

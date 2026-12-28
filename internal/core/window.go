@@ -333,23 +333,23 @@ type StartParts struct {
 	Briefing Briefing
 	// Receipt is an Epic lead's grant receipt; every other agent has none.
 	Receipt *GrantReceipt
-	// Held is the desk a personal agent holds; every other agent has none. It
+	// Held is the project a personal agent holds; every other agent has none. It
 	// takes the room the other parts leave, and names all that waits at the
-	// desk before a prompt stays inline.
-	Held *HeldDesk
+	// project before a prompt stays inline.
+	Held *HeldProject
 	// Tail is who stands for the human, what waits on the human, and the
 	// lead's Goal and Grant lines; it always stays inline, last.
 	Tail string
 }
 
 // StartNotice is the one allocator of a start notice's StartBudget: head,
-// mates, task, briefing, grant receipt, desk, tail, in that order. Head and tail
+// mates, task, briefing, grant receipt, project, tail, in that order. Head and tail
 // always stay inline, since an agent cannot do without them. What does not
 // fit is given up in this order: local texts beneath a built-in one
 // (additions, and Briefing.localUnder) become pointers to their files, then the longer prompt becomes a pointer,
 // then the other, then the mates list becomes a count, then the receipt leaves
 // out the user's words (complete: false, pointing at `epic grant`; it never
-// carries a part of them). A desk says what waits there in short before
+// carries a part of them). A project says what waits there in short before
 // anything else is given up, and leaves some of it out, counted, only when all
 // else is. A notice still over budget then (no input this adapter writes gets
 // there) is cut before its tail.
@@ -378,21 +378,21 @@ func startSteps(p StartParts) []func(*StartParts) {
 
 // startNoticeWithin is StartNotice within budget units.
 func startNoticeWithin(p StartParts, budget int) string {
-	var desk string
+	var project string
 	for _, step := range startSteps(p) {
 		step(&p)
 		all := true
 		if p.Held != nil {
-			desk, all = p.Held.within(budget - ContextLen(p.compose("")) - len(partSep))
+			project, all = p.Held.within(budget - ContextLen(p.compose("")) - len(partSep))
 		}
-		if s := p.compose(desk); all && ContextLen(s) <= budget {
+		if s := p.compose(project); all && ContextLen(s) <= budget {
 			return s
 		}
 	}
-	if s := p.compose(desk); ContextLen(s) <= budget {
+	if s := p.compose(project); ContextLen(s) <= budget {
 		return s
 	}
-	tail := joinParts(desk, p.Tail)
+	tail := joinParts(project, p.Tail)
 	p.Tail = ""
 	sep := ""
 	if tail != "" {
@@ -407,11 +407,11 @@ func startFloor(p StartParts) int {
 	for _, step := range startSteps(p) {
 		step(&p)
 	}
-	desk := ""
+	project := ""
 	if p.Held != nil {
-		desk = p.Held.notice(0, p.Held.items())
+		project = p.Held.notice(0, p.Held.items())
 	}
-	return ContextLen(p.compose(desk))
+	return ContextLen(p.compose(project))
 }
 
 // HookReply is a hook's whole context: the start notice of start (nil for
@@ -472,9 +472,9 @@ func joinSpaced(notices ...string) string {
 }
 
 // compose renders p's parts in the order an agent reads them: the head, its
-// mates and task lines, then the briefing, receipt, desk (the text of Held),
+// mates and task lines, then the briefing, receipt, project (the text of Held),
 // and tail as paragraphs.
-func (p StartParts) compose(desk string) string {
+func (p StartParts) compose(project string) string {
 	head := p.Head
 	if p.Mates != "" {
 		head += " " + p.Mates
@@ -486,7 +486,7 @@ func (p StartParts) compose(desk string) string {
 	if p.Receipt != nil {
 		parts = append(parts, p.Receipt.Render())
 	}
-	return joinParts(append(parts, desk, p.Tail)...)
+	return joinParts(append(parts, project, p.Tail)...)
 }
 
 // partSep stands between two parts of a start notice.

@@ -15,22 +15,22 @@ import (
 
 // What a project with a Coordinator keeps to it and the user: opening its
 // Epics, taking them over, closing, reviving, and unlinking them. One rule says
-// so (barred), read from the appointment and from who holds the desk, and each
+// so (barred), read from the appointment and from who holds the project, and each
 // of those commands asks it under the lock that commits what it does.
 
 const (
 	// reasonCoordinated: the Epic is of a project whose Coordinator the caller
 	// is not.
 	reasonCoordinated = "coordinated"
-	// reasonDeskRepository: an Epic of no desk in a repository of a project that
+	// reasonProjectRepository: an Epic of no project in a repository of a project that
 	// has a Coordinator.
-	reasonDeskRepository = "desk_repository"
+	reasonProjectRepository = "project_repository"
 )
 
 // barred reports whether the project of d has a Coordinator and op is neither
-// it nor the user. holder is who holds the desk now, whatever the caller read
+// it nor the user. holder is who holds the project now, whatever the caller read
 // before; ok says that anybody does.
-func (e Env) barred(op Operator, d core.Desk) (holder agent, ok, barred bool, err error) {
+func (e Env) barred(op Operator, d core.Project) (holder agent, ok, barred bool, err error) {
 	if op.User() || d.IsZero() {
 		return holder, false, false, nil
 	}
@@ -41,35 +41,35 @@ func (e Env) barred(op Operator, d core.Desk) (holder agent, ok, barred bool, er
 	if err != nil {
 		return holder, false, false, err
 	}
-	holder, ok = deskHolder(recs, d)
+	holder, ok = projectHolder(recs, d)
 	return holder, ok, !ok || op.Agent == nil || !sameBinding(holder, *op.Agent), nil
 }
 
 // refuseCoordinated refuses op an act on an Epic of d's project that is its
 // Coordinator's and the user's (barred).
-func (e Env) refuseCoordinated(op Operator, d core.Desk) error {
+func (e Env) refuseCoordinated(op Operator, d core.Project) error {
 	holder, ok, barred, err := e.barred(op, d)
 	if err != nil || !barred {
 		return err
 	}
-	who := "nobody holds its desk now"
+	who := "nobody holds it now"
 	if ok {
 		who = string(holder.Handle)
 	}
 	f := refusal(fault.Conflict, reasonCoordinated, "the project %s has a Coordinator (%s): only it and the user open, take over, close, revive, or unlink an Epic of the project", d.Name, who).
-		With("desk", d.Name).WithHint("write to the desk what should happen; the Coordinator does it").WithNext(deskSendNext(d))
+		With("project", d.Name).WithHint("write to the project what should happen; the Coordinator does it").WithNext(projectSendNext(d))
 	if ok {
 		f = f.With("holder", string(holder.Handle))
 	}
 	return f
 }
 
-// deskSendNext is the command that writes to d.
-func deskSendNext(d core.Desk) string {
-	return "corex desk send " + shellQuote(d.Name) + " --hub " + shellQuote(d.Hub) + " --body \"…\""
+// projectSendNext is the command that writes to d.
+func projectSendNext(d core.Project) string {
+	return "corex project send " + shellQuote(d.Name) + " --hub " + shellQuote(d.Hub) + " --body \"…\""
 }
 
-// refuseCoordinatedEpic is refuseCoordinated for the desk the Epic session
+// refuseCoordinatedEpic is refuseCoordinated for the project the Epic session
 // belongs to, in each Hub that has it.
 func (e Env) refuseCoordinatedEpic(op Operator, session string) error {
 	if op.User() {
@@ -95,7 +95,7 @@ func (e Env) refuseCoordinatedEpic(op Operator, session string) error {
 		if err != nil {
 			return err
 		}
-		if err := e.refuseCoordinated(op, owner.Desk); err != nil {
+		if err := e.refuseCoordinated(op, owner.Project); err != nil {
 			return err
 		}
 	}
@@ -103,25 +103,25 @@ func (e Env) refuseCoordinatedEpic(op Operator, session string) error {
 }
 
 // refuseTake is refuseCoordinated for the take of an Epic of d by me. On the
-// user's words an agent of no desk takes it all the same; the holder of
-// another desk never does, since the Epic would change projects.
-func (e Env) refuseTake(me agent, d core.Desk, r TakeRequest) error {
+// user's words an agent of no project takes it all the same; the holder of
+// another project never does, since the Epic would change projects.
+func (e Env) refuseTake(me agent, d core.Project, r TakeRequest) error {
 	err := e.refuseCoordinated(Operator{Agent: &me}, d)
 	f, ok := fault.As(err)
-	if !ok || f.Details["reason"] != reasonCoordinated || !me.Desk.IsZero() {
+	if !ok || f.Details["reason"] != reasonCoordinated || !me.Project.IsZero() {
 		return err
 	}
 	if r.Force && strings.TrimSpace(r.Asked) != "" {
 		return nil
 	}
-	return f.WithHint("write to the desk what should happen; when the user says that you should have the Epic, take it with --force and their words (--asked)")
+	return f.WithHint("write to the project what should happen; when the user says that you should have the Epic, take it with --force and their words (--asked)")
 }
 
-// refuseOpen refuses the Epic op would open in dir for the desk d of the Hub
-// directory hub, or for no desk: one of an appointed project its Coordinator or
-// the user does not open, and, unless free, one of no desk in a repository of
+// refuseOpen refuses the Epic op would open in dir for the project d of the Hub
+// directory hub, or for no project: one of an appointed project its Coordinator or
+// the user does not open, and, unless free, one of no project in a repository of
 // such a project. That one is the project's work with nobody it reports to.
-func (e Env) refuseOpen(ctx context.Context, op Operator, hub, dir string, d core.Desk, free bool) error {
+func (e Env) refuseOpen(ctx context.Context, op Operator, hub, dir string, d core.Project, free bool) error {
 	if !d.IsZero() {
 		return e.refuseCoordinated(op, d)
 	}
@@ -144,12 +144,12 @@ func (e Env) refuseOpen(ctx context.Context, op Operator, hub, dir string, d cor
 		if !slices.ContainsFunc(a.Repos, func(r store.Repository) bool { return sameRepository(r, repo) }) {
 			continue
 		}
-		f := refusal(fault.Conflict, reasonDeskRepository, "%s is a repository of the project %s, which has a Coordinator, and this Epic is for no desk", repo.Dir, a.Desk.Name).
-			With("desk", a.Desk.Name).WithNext(deskSendNext(a.Desk))
+		f := refusal(fault.Conflict, reasonProjectRepository, "%s is a repository of the project %s, which has a Coordinator, and this Epic is for no project", repo.Dir, a.Project.Name).
+			With("project", a.Project.Name).WithNext(projectSendNext(a.Project))
 		if op.User() {
-			return f.WithHint("write to the desk what the Epic is for, open it for the project with --desk " + shellQuote(a.Desk.Name) + ", or outside it with --no-desk")
+			return f.WithHint("write to the project what the Epic is for, open it for the project with --project " + shellQuote(a.Project.Name) + ", or outside it with --no-project")
 		}
-		return f.WithHint("write to the desk what the Epic is for, or, when it is no work of the project, open it with --no-desk")
+		return f.WithHint("write to the project what the Epic is for, or, when it is no work of the project, open it with --no-project")
 	}
 	return nil
 }
@@ -164,14 +164,14 @@ func sameRepository(a, b store.Repository) bool {
 	return fsutil.DirWithin(b.Dir, a.Dir)
 }
 
-// EpicBeside is an open Epic that another agent, or a desk, of the Hub has in
-// the repository an Epic is opened in. Owner is the agent, or who holds Desk
+// EpicBeside is an open Epic that another agent, or a project, of the Hub has in
+// the repository an Epic is opened in. Owner is the agent, or who holds Project
 // now.
 type EpicBeside struct {
 	SessionID string      `json:"session_id"`
 	Name      string      `json:"name,omitempty"`
 	Owner     core.Handle `json:"owner,omitempty"`
-	Desk      string      `json:"desk,omitempty"`
+	Project   string      `json:"project,omitempty"`
 	OpenedAt  time.Time   `json:"opened_at,omitzero"`
 }
 
@@ -226,7 +226,7 @@ func (e Env) epicsBeside(ctx context.Context, hub core.HubKey, mine epicOwner, d
 		if repo.Dir == "" || repo.Common != here.Common || repo.Common == "" && repo.Dir != here.Dir {
 			continue
 		}
-		x := EpicBeside{SessionID: id, Name: lc.Name, Desk: owner.Desk.Name, OpenedAt: lc.OpenedAt}
+		x := EpicBeside{SessionID: id, Name: lc.Name, Project: owner.Project.Name, OpenedAt: lc.OpenedAt}
 		if a, live, err := e.hearer(l.Hub, owner); err != nil {
 			return out, err
 		} else if live {

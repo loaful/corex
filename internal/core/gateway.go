@@ -56,10 +56,10 @@ type Endpoint struct {
 	// policy is that Hub's (LinkMatchesPersonal), and for a consultant only
 	// while its launch receipt is open.
 	Hub HubKey `json:"hub,omitempty"`
-	// OffDesk marks a personal agent that has a desk and does not hold it:
-	// what the adapter rings its desk for is not its to hear. It is so at the
+	// OffProject marks a personal agent that has a project and does not hold it:
+	// what the adapter rings its project for is not its to hear. It is so at the
 	// moment of the decision, and no record keeps it.
-	OffDesk bool `json:"-"`
+	OffProject bool `json:"-"`
 }
 
 // Session is the session e is in.
@@ -71,14 +71,14 @@ func (e Endpoint) Placed() bool { return e.Server != "" && e.SessionID != "" }
 // Link is a grant the user made: the Operator of Hub (or, for a link without
 // one, the personal agents of Personal's session) may write to Epic's lead
 // and read Epic (LinkMatchesPersonal). Personal is the session of the
-// personal agent that made it; Desk, the desk that agent held, or else
+// personal agent that made it; Project, the project that agent held, or else
 // PreferredPersonal, that agent again, is set when the link made it the
 // Epic's owner, which holds while the Epic's lifecycle names none: it is who
 // its reports ring, never a permission.
 type Link struct {
 	Hub               HubKey     `json:"hub,omitempty"`
 	Personal          SessionKey `json:"personal"`
-	Desk              string     `json:"desk,omitempty"`
+	Project           string     `json:"desk,omitempty"`
 	PreferredPersonal Handle     `json:"preferred_personal,omitempty"`
 	Epic              SessionKey `json:"epic"`
 	CreatedBy         Handle     `json:"created_by,omitempty"`
@@ -161,8 +161,8 @@ const (
 	ReasonCrossEpic  = "cross_epic"
 	ReasonUnverified = "unverified_sender"
 	ReasonNotify     = "corex_notify_personal"
-	// ReasonOffDesk: a ring for a desk, at an agent that no longer holds it.
-	ReasonOffDesk        = "desk_not_held"
+	// ReasonOffProject: a ring for a project, at an agent that no longer holds it.
+	ReasonOffProject     = "project_not_held"
 	ReasonOperatorRelay  = "corex_operator_relay"
 	ReasonRelayNotLinked = "operator_relay_not_linked"
 	// ReasonUnreadableHeader: a file in an inbox whose header cannot be read
@@ -193,8 +193,8 @@ func CanExchange(sender, recipient Endpoint, op Operation, links []Link) Decisio
 		if !recipient.Placed() {
 			return deny(ReasonUnplaced)
 		}
-		if recipient.OffDesk {
-			return deny(ReasonOffDesk)
+		if recipient.OffProject {
+			return deny(ReasonOffProject)
 		}
 		return allow(ReasonNotify)
 	}

@@ -190,7 +190,7 @@ func (e Env) Summon(ctx context.Context, loc Location, r SummonRequest) (SummonR
 		return res, nil
 	}
 	if target == core.CoordinatorRole {
-		res.Action, res.Reason = "refused", "nobody is summoned as a "+core.CoordinatorRole+": the agent at a desk is one on the user's word that its project has one"
+		res.Action, res.Reason = "refused", "nobody is summoned as a "+core.CoordinatorRole+": the agent that holds a project is one on the user's word that the project has one"
 		e.summonLog(caller, r, res)
 		return res, nil
 	}

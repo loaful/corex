@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
@@ -42,7 +43,7 @@ func epicOpen(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	ctx, cancel := within(c, in.Duration("timeout", 90*time.Second))
 	defer cancel()
 	res, err := env.OpenEpicFor(ctx, op, app.EpicRequest{Name: in.Arg("name"), Dir: in.Str("cwd"), Goal: goalFile, GoalText: goalText,
-		Asked: asked, Harness: in.Str("harness"), Crew: in.Str("crew"), Hub: in.Str("hub"), Desk: in.Str("desk"), NoDesk: in.Bool("no-desk"), For: task, OpID: in.Str("op-id"), DryRun: in.DryRun()})
+		Asked: asked, Harness: in.Str("harness"), Crew: in.Str("crew"), Hub: in.Str("hub"), Project: in.Str("project"), NoProject: in.Bool("no-project"), For: task, OpID: in.Str("op-id"), DryRun: in.DryRun()})
 	return epicOpened(res, err, in.Str("op-id"), op.Personal())
 }
 
@@ -72,12 +73,12 @@ func alsoOpenWarning(others []app.EpicBeside) []string {
 	var names []string
 	for _, x := range others {
 		whose := string(x.Owner)
-		if x.Desk != "" {
-			whose = strings.TrimSpace("the desk " + x.Desk + " " + whose)
+		if x.Project != "" {
+			whose = strings.TrimSpace("the project " + x.Project + " " + whose)
 		}
 		names = append(names, fmt.Sprintf("%s (%s, %s, since %s)", cell(x.Name, 80), x.SessionID, whose, when(x.OpenedAt)))
 	}
-	return []string{fmt.Sprintf("open in the same repository: %s. When the user wants one agent to keep a project's Epics, `corex desk appoint` gives it a Coordinator", strings.Join(names, "; "))}
+	return []string{fmt.Sprintf("open in the same repository: %s. When the user wants one agent to keep a project's Epics, `corex project appoint` gives it a Coordinator", strings.Join(names, "; "))}
 }
 
 // epicGoal is the goal contract --goal names: a file's path as given, or
@@ -223,6 +224,9 @@ func epicList(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if err != nil {
 		return cli.Result{}, err
 	}
+	if wants(in, "observed") {
+		env.ObserveEpics(ctx, page.Items)
+	}
 	data := epicPage{List: page, Hub: v.Hub, Personal: string(v.Personal), SessionID: v.SessionID, Slots: v.Slots}
 	return cli.Result{Data: data, Human: data.text}, nil
 }
@@ -274,7 +278,16 @@ func epicShow(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if err := json.Unmarshal(raw, &v); err != nil {
 		return cli.Result{}, err
 	}
+	if wants(in, "observed") {
+		env.ObserveSession(ctx, &v)
+	}
 	return cli.Result{Data: v, Human: sessionText(v, in.Str("hub"), in.Str("personal"))}, nil
+}
+
+// wants reports whether the result of in shows field: --fields names it, or is
+// not given.
+func wants(in cli.Input, field string) bool {
+	return !in.Has("fields") || slices.Contains(strings.Split(in.Str("fields"), ","), field)
 }
 
 // epicRefresh rebuilds the lead's session view, keeping or replacing its

@@ -108,7 +108,7 @@ func sessionText(v app.SessionView, hub, personal string) func(io.Writer) error 
 			fmt.Fprintf(w, "\nNarrative (%s):\n", when(n.At))
 			body(w, "  ", n.Text, show+" --fields narrative")
 		}
-		if err := slicesText(w, v.Progress); err != nil {
+		if err := slicesText(w, v.Progress, v.Observed); err != nil {
 			return err
 		}
 		if err := membersText(w, v.Members); err != nil {
@@ -142,7 +142,9 @@ func sessionText(v app.SessionView, hub, personal string) func(io.Writer) error 
 	}
 }
 
-func slicesText(w io.Writer, p *store.EpicProgress) error {
+// slicesText is the lead's record p of its Slices, and beside each that corex
+// saw further on (o) how far, and by what.
+func slicesText(w io.Writer, p *store.EpicProgress, o *store.ObservedProgress) error {
 	if p == nil || len(p.Slices) == 0 {
 		return nil
 	}
@@ -153,11 +155,30 @@ func slicesText(w io.Writer, p *store.EpicProgress) error {
 	if !p.PlanComplete {
 		title += ", plan not complete"
 	}
-	var rows []string
-	for _, s := range p.Slices {
-		rows = append(rows, row(cell(s.ID, 20), cell(string(s.Stage), 20), cell(s.Title, 80), cell(s.Note, 80)))
+	if !o.Raised() || len(o.Slices) != len(p.Slices) {
+		var rows []string
+		for _, s := range p.Slices {
+			rows = append(rows, row(cell(s.ID, 20), cell(string(s.Stage), 20), cell(s.Title, 80), cell(s.Note, 80)))
+		}
+		return table(w, title, "ID\tSTAGE\tTITLE\tNOTE", rows)
 	}
-	return table(w, title, "ID\tSTAGE\tTITLE\tNOTE", rows)
+	title += ", as the lead recorded " + when(p.UpdatedAt) + "; corex sees more since"
+	if o.Percent != nil {
+		title += fmt.Sprintf(" (%d%%)", *o.Percent)
+	}
+	var rows []string
+	for i, s := range p.Slices {
+		seen := "-"
+		if by := o.Slices[i].Evidence; by != nil {
+			ref := by.Ref
+			if by.Kind == store.EvidenceCommit {
+				ref = ref[:min(len(ref), 12)]
+			}
+			seen = fmt.Sprintf("%s, by %s %s", o.Slices[i].Stage, strings.ReplaceAll(string(by.Kind), "_", " "), cell(ref, 60))
+		}
+		rows = append(rows, row(cell(s.ID, 20), cell(string(s.Stage), 20), seen, cell(s.Title, 80), cell(s.Note, 80)))
+	}
+	return table(w, title, "ID\tSTAGE\tCOREX SEES\tTITLE\tNOTE", rows)
 }
 
 func membersText(w io.Writer, members []app.ViewMember) error {
@@ -229,8 +250,8 @@ func inboxText(p app.HubInboxPage) func(io.Writer) error {
 				fmt.Fprintf(w, "  %s  by %s", cell(e.Epic, 64), cell(string(e.By), 40))
 			case e.Kind == store.InboxMessage:
 				fmt.Fprintf(w, "  %s  by %s", messageTo(e), cell(string(e.By), 40))
-				if e.FromDesk != "" {
-					fmt.Fprintf(w, " at the desk %s", cell(e.FromDesk, 80))
+				if e.FromProject != "" {
+					fmt.Fprintf(w, " of the project %s", cell(e.FromProject, 80))
 				}
 			}
 			fmt.Fprintln(w)
@@ -265,8 +286,8 @@ func unownedText(items []app.UnownedEpic) func(io.Writer) error {
 		}
 		for _, u := range items {
 			fmt.Fprintf(w, "%s  %s", cell(u.SessionID, 64), cell(u.Name, 80))
-			if u.Desk != "" {
-				fmt.Fprintf(w, "  of the desk %s, which nobody holds", cell(u.Desk, 80))
+			if u.Project != "" {
+				fmt.Fprintf(w, "  of the project %s, which nobody holds", cell(u.Project, 80))
 			}
 			if u.LastOwner != "" {
 				fmt.Fprintf(w, "  last owned by %s", cell(string(u.LastOwner), 40))
@@ -292,11 +313,11 @@ func takenText(r app.TakeResult) func(io.Writer) error {
 			verb = "took over"
 		}
 		fmt.Fprintf(w, "%s %s %s  %s\n", cell(string(r.Owner), 40), verb, cell(r.SessionID, 64), cell(r.Name, 80))
-		if r.Desk != "" {
-			fmt.Fprintf(w, "for the desk: %s\n", cell(r.Desk, 80))
+		if r.Project != "" {
+			fmt.Fprintf(w, "for the project: %s\n", cell(r.Project, 80))
 		}
-		if r.LastDesk != "" && r.Changed {
-			fmt.Fprintf(w, "from the desk: %s\n", cell(r.LastDesk, 80))
+		if r.LastProject != "" && r.Changed {
+			fmt.Fprintf(w, "from the project: %s\n", cell(r.LastProject, 80))
 		}
 		if r.TakenFrom != "" {
 			fmt.Fprintf(w, "taken from: %s, which is live", cell(string(r.TakenFrom), 40))
@@ -333,10 +354,10 @@ func takenText(r app.TakeResult) func(io.Writer) error {
 }
 
 // messageTo is who the message e is for.
-func messageTo(e store.HubInboxEntry) string {
+func messageTo(e app.InboxEntry) string {
 	switch {
-	case e.Desk != "":
-		return "to the desk " + cell(e.Desk, 80)
+	case e.Project != "":
+		return "to the project " + cell(e.Project, 80)
 	case e.To != "":
 		return "to " + cell(string(e.To), 40)
 	}
@@ -345,7 +366,7 @@ func messageTo(e store.HubInboxEntry) string {
 
 // inboxKind is e's kind and what it is of: the hand-back's number, the
 // amendment and its state, the entry it answers.
-func inboxKind(e store.HubInboxEntry) string {
+func inboxKind(e app.InboxEntry) string {
 	kind := cell(e.Kind, 20)
 	switch {
 	case e.Kind == store.InboxHandBack && e.HandBackSeq > 0:

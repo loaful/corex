@@ -1,9 +1,9 @@
 ------------------------------ MODULE HubBell ------------------------------
 (***************************************************************************)
-(* The Hub's bell: each entry of a Hub's inbox is heard once by the live    *)
-(* personal agent that owns its Epic, or holds the desk that does, or else  *)
-(* is shown once on the user's desktop and waits for one, through a per-Hub *)
-(* ring store.                                                              *)
+(* The Hub's bell: each entry of a Hub's inbox is heard once by the live   *)
+(* personal agent that owns its Epic, or holds the project that does, or   *)
+(* else is shown once on the user's desktop and waits for one, through a   *)
+(* per-Hub ring store.                                                     *)
 (*                                                                         *)
 (* Go it models (internal/app/hubring.go, internal/app/hubnotice.go,       *)
 (* internal/store/hubring.go):                                             *)
@@ -31,26 +31,27 @@
 (*   Retire       a closed Epic's entry, once shown, rings nobody.         *)
 (*   Crash        at any gap: the lock is released, durable state stays.   *)
 (*   Read, Depart, Adopt, Close: the environment.                          *)
-(*   Adopt, Sit   commitAdoption -> sitDown (internal/app/desk.go): an     *)
-(*                agent of the desk holds it from an adoption on when      *)
+(*   Adopt, Sit   commitAdoption -> sitDown (internal/app/project.go): an  *)
+(*                agent of the project holds it from an adoption on when   *)
 (*                nobody does; Sit is the next start of one that runs.     *)
-(*                Depart frees the desk with the lease.                    *)
-(*   Quarantine   the arrival gate (core.CanExchange, desk_not_held) takes *)
-(*                a ring from an agent of the desk that does not hold it;  *)
-(*                quarantinedFrom then has the ring sent again.            *)
+(*                Depart frees the project with the lease.                 *)
+(*   Quarantine   the arrival gate (core.CanExchange, project_not_held)    *)
+(*                takes a ring from an agent of the project that does not  *)
+(*                hold it; quarantinedFrom then has the ring sent again.   *)
 (*   Take         takeLocked: a live agent finds no live owner and becomes *)
 (*                the owner, one step under LockEpicLifecycle. TakeByForce *)
 (*                (--force) moves the Epic from a live owner. With         *)
 (*                TakeIsOneStep = FALSE the check (TakeChecks) and the     *)
-(*                write (TakeWrites) are two. The holder of the desk takes *)
-(*                for the desk, and an agent off its desk takes nothing.   *)
+(*                write (TakeWrites) are two. The holder of the project    *)
+(*                takes for the project, and an agent that does not hold   *)
+(*                its project takes nothing.                               *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS
     Agents,            \* personal agents of the Hub
-    OfDesk,            \* those among them that have the desk
-    Desk,              \* the desk, as the owner of the Epic
+    OfProject,            \* those among them that have the project
+    Project,              \* the project, as the owner of the Epic
     BellEntries,       \* entries the bell rings (hubBell = Bell)
     OwnEntries,        \* proposals a personal agent made (suppressed)
     SilentEntries,     \* entries the bell keeps silent
@@ -62,7 +63,7 @@ CONSTANTS
     \* Each is TRUE as built; FALSE is a negative control.
     AttemptBeforePost, \* the attempted record before AMQ.Post
     OwnerOnly,         \* no owner lives: nobody is rung (else any live agent is)
-    HolderOnly,        \* a desk's Epic rings its holder (else any agent of it)
+    HolderOnly,        \* a project's Epic rings its holder (else any agent of it)
     ShowsUnheard,      \* what nobody can hear is shown on the desktop
     CloseShows,        \* so is what nobody heard when its Epic closed
     ShownOnlyIfTaken,  \* a notice that failed is not recorded as shown
@@ -86,8 +87,8 @@ VARIABLES
     seen,       \* [Agents -> SUBSET Entries]: copies read (inbox/cur)
     copies,     \* [Entries -> [Agents -> Nat]]: copies delivered
     epic,       \* "open", "closing", "closed"
-    owner,      \* the one record of who owns the Epic: an agent, Desk, or NoAgent
-    holder,     \* the agent whose lease holds the desk, or NoAgent
+    owner,      \* the one record of who owns the Epic: an agent, Project, or NoAgent
+    holder,     \* the agent whose lease holds the project, or NoAgent
     gone,       \* [Entries -> SUBSET Agents]: the gate took this target's copy
     checked,    \* agents that found no live owner and have not written yet
     robbed,     \* a take without --force displaced a live owner
@@ -101,13 +102,13 @@ VARIABLES
 ring == <<sent, chosenAt, over>>
 mail == <<inflight, mbox, seen, copies, gone>>
 people == <<live, epoch, owner, holder, checked, robbed>>
-desk == <<shown, shownRec, noticeFails>>
+desktop == <<shown, shownRec, noticeFails>>
 closes == <<epic, closeHeld>>
-vars == <<inbox, people, ring, pc, mail, desk, closes, crashes, childFails>>
+vars == <<inbox, people, ring, pc, mail, desktop, closes, crashes, childFails>>
 
-\* owner is the agent the ringer read as the one that hears, and ofDesk that it
-\* read it as the desk's holder.
-Idle == [phase |-> "idle", entry |-> NoAgent, target |-> NoAgent, owner |-> NoAgent, ofDesk |-> FALSE]
+\* owner is the agent the ringer read as the one that hears, and ofProject that it
+\* read it as the project's holder.
+Idle == [phase |-> "idle", entry |-> NoAgent, target |-> NoAgent, owner |-> NoAgent, ofProject |-> FALSE]
 
 TypeOK ==
     /\ inbox \subseteq Entries
@@ -120,8 +121,8 @@ TypeOK ==
     /\ mbox \in [Agents -> SUBSET Entries]
     /\ seen \in [Agents -> SUBSET Entries]
     /\ epic \in {"open", "closing", "closed"}
-    /\ owner \in Agents \cup {NoAgent, Desk}
-    /\ holder \in OfDesk \cup {NoAgent}
+    /\ owner \in Agents \cup {NoAgent, Project}
+    /\ holder \in OfProject \cup {NoAgent}
     /\ gone \in [Entries -> SUBSET Agents]
     /\ checked \subseteq Agents
     /\ robbed \in BOOLEAN
@@ -141,8 +142,8 @@ Init ==
     /\ seen = [a \in Agents |-> {}]
     /\ copies = [e \in Entries |-> [a \in Agents |-> 0]]
     /\ epic = "open"
-    /\ owner \in (Agents \ OfDesk) \cup {NoAgent} \cup (IF OfDesk = {} THEN {} ELSE {Desk})
-    /\ holder \in OfDesk \cup {NoAgent}
+    /\ owner \in (Agents \ OfProject) \cup {NoAgent} \cup (IF OfProject = {} THEN {} ELSE {Project})
+    /\ holder \in OfProject \cup {NoAgent}
     /\ gone = [e \in Entries |-> {}]
     /\ checked = {}
     /\ robbed = FALSE
@@ -156,11 +157,11 @@ Init ==
 Holds(a, e) == e \in mbox[a] \cup seen[a]
 \* a still runs the lease its send was pinned to.
 RunsOn(e, a) == live[a] /\ epoch[a] = chosenAt[e][a]
-\* a has the desk and does not hold it.
-OffDesk(a) == a \in OfDesk /\ holder # a
+\* a has the project and does not hold it.
+OffProject(a) == a \in OfProject /\ holder # a
 \* Who hears for the owner, and what a owns an Epic as.
-Hearer == IF owner = Desk THEN holder ELSE owner
-Owning(a) == IF a \in OfDesk THEN Desk ELSE a
+Hearer == IF owner = Project THEN holder ELSE owner
+Owning(a) == IF a \in OfProject THEN Project ELSE a
 OwnerLive == Hearer # NoAgent /\ live[Hearer]
 \* Heard: read by a personal agent, or waiting unread for a live one.
 Heard(e) == \E a \in Agents : (e \in seen[a]) \/ (live[a] /\ e \in mbox[a])
@@ -169,58 +170,58 @@ Heard(e) == \E a \in Agents : (e \in seen[a]) \/ (live[a] /\ e \in mbox[a])
 Append(e) ==
     /\ e \notin inbox
     /\ inbox' = inbox \cup {e}
-    /\ UNCHANGED <<people, ring, pc, mail, desk, closes, crashes, childFails>>
+    /\ UNCHANGED <<people, ring, pc, mail, desktop, closes, crashes, childFails>>
 
 Read(a, e) ==
-    /\ live[a] /\ e \in mbox[a] /\ ~OffDesk(a)
+    /\ live[a] /\ e \in mbox[a] /\ ~OffProject(a)
     /\ mbox' = [mbox EXCEPT ![a] = @ \ {e}]
     /\ seen' = [seen EXCEPT ![a] = @ \cup {e}]
-    /\ UNCHANGED <<inbox, people, ring, pc, inflight, copies, gone, desk, closes, crashes, childFails>>
+    /\ UNCHANGED <<inbox, people, ring, pc, inflight, copies, gone, desktop, closes, crashes, childFails>>
 
-\* The gate's: no doorbell and no read shows a ring to an agent off its desk.
+\* The gate's: no doorbell and no read shows a ring to an agent that does not hold its project.
 Quarantine(a, e) ==
-    /\ live[a] /\ e \in mbox[a] /\ OffDesk(a)
+    /\ live[a] /\ e \in mbox[a] /\ OffProject(a)
     /\ mbox' = [mbox EXCEPT ![a] = @ \ {e}]
     /\ copies' = [copies EXCEPT ![e][a] = @ - 1]
     /\ gone' = [gone EXCEPT ![e] = @ \cup {a}]
-    /\ UNCHANGED <<inbox, people, ring, pc, inflight, seen, desk, closes, crashes, childFails>>
+    /\ UNCHANGED <<inbox, people, ring, pc, inflight, seen, desktop, closes, crashes, childFails>>
 
 Depart(a) ==
     /\ live[a]
     /\ live' = [live EXCEPT ![a] = FALSE]
     /\ holder' = IF holder = a THEN NoAgent ELSE holder
-    /\ UNCHANGED <<inbox, epoch, owner, checked, robbed, ring, pc, mail, desk, closes, crashes, childFails>>
+    /\ UNCHANGED <<inbox, epoch, owner, checked, robbed, ring, pc, mail, desktop, closes, crashes, childFails>>
 
 Adopt(a) ==
     /\ ~live[a] /\ epoch[a] < MaxEpoch
     /\ live' = [live EXCEPT ![a] = TRUE]
     /\ epoch' = [epoch EXCEPT ![a] = @ + 1]
-    /\ holder' = IF a \in OfDesk /\ holder = NoAgent THEN a ELSE holder
-    /\ UNCHANGED <<inbox, owner, checked, robbed, ring, pc, mail, desk, closes, crashes, childFails>>
+    /\ holder' = IF a \in OfProject /\ holder = NoAgent THEN a ELSE holder
+    /\ UNCHANGED <<inbox, owner, checked, robbed, ring, pc, mail, desktop, closes, crashes, childFails>>
 
-\* The next start of an agent that found the desk held, or free by now.
+\* The next start of an agent that found the project held, or free by now.
 Sit(a) ==
-    /\ live[a] /\ a \in OfDesk /\ holder = NoAgent
+    /\ live[a] /\ a \in OfProject /\ holder = NoAgent
     /\ holder' = a
-    /\ UNCHANGED <<inbox, live, epoch, owner, checked, robbed, ring, pc, mail, desk, closes, crashes, childFails>>
+    /\ UNCHANGED <<inbox, live, epoch, owner, checked, robbed, ring, pc, mail, desktop, closes, crashes, childFails>>
 
-\* a, which found no live owner, writes itself, or the desk it holds.
+\* a, which found no live owner, writes itself, or the project it holds.
 BecomesOwner(a) ==
     /\ owner' = Owning(a)
     /\ robbed' = (robbed \/ OwnerLive)
-    /\ UNCHANGED <<inbox, live, epoch, holder, ring, pc, mail, desk, closes, crashes, childFails>>
+    /\ UNCHANGED <<inbox, live, epoch, holder, ring, pc, mail, desktop, closes, crashes, childFails>>
 
 Take(a) ==
     /\ TakeIsOneStep
-    /\ epic = "open" /\ live[a] /\ ~OffDesk(a) /\ owner # Owning(a) /\ ~OwnerLive
+    /\ epic = "open" /\ live[a] /\ ~OffProject(a) /\ owner # Owning(a) /\ ~OwnerLive
     /\ BecomesOwner(a)
     /\ UNCHANGED checked
 
 TakeChecks(a) ==
     /\ ~TakeIsOneStep /\ a \notin checked
-    /\ epic = "open" /\ live[a] /\ ~OffDesk(a) /\ owner # Owning(a) /\ ~OwnerLive
+    /\ epic = "open" /\ live[a] /\ ~OffProject(a) /\ owner # Owning(a) /\ ~OwnerLive
     /\ checked' = checked \cup {a}
-    /\ UNCHANGED <<inbox, live, epoch, owner, holder, robbed, ring, pc, mail, desk, closes, crashes, childFails>>
+    /\ UNCHANGED <<inbox, live, epoch, owner, holder, robbed, ring, pc, mail, desktop, closes, crashes, childFails>>
 
 TakeWrites(a) ==
     /\ a \in checked /\ live[a]
@@ -228,22 +229,22 @@ TakeWrites(a) ==
     /\ BecomesOwner(a)
 
 TakeByForce(a) ==
-    /\ epic = "open" /\ live[a] /\ ~OffDesk(a) /\ owner # Owning(a) /\ OwnerLive
+    /\ epic = "open" /\ live[a] /\ ~OffProject(a) /\ owner # Owning(a) /\ OwnerLive
     /\ owner' = Owning(a)
-    /\ UNCHANGED <<inbox, live, epoch, holder, checked, robbed, ring, pc, mail, desk, closes, crashes, childFails>>
+    /\ UNCHANGED <<inbox, live, epoch, holder, checked, robbed, ring, pc, mail, desktop, closes, crashes, childFails>>
 
 Close ==
     /\ epic # "closed"
     /\ epic' = IF epic = "open" THEN "closing" ELSE "closed"
     /\ closeHeld' = IF epic = "closing" THEN {e \in Entries : Heard(e)} ELSE closeHeld
-    /\ UNCHANGED <<inbox, people, ring, pc, mail, desk, crashes, childFails>>
+    /\ UNCHANGED <<inbox, people, ring, pc, mail, desktop, crashes, childFails>>
 
 \* The ringer (ringEntry, from a producer, a watcher's sweep, or the sweep
 \* an arrival, a departure, or a close starts).
 Suppress(e) ==
     /\ pc = Idle /\ e \in inbox /\ e \in OwnEntries /\ e \notin over
     /\ over' = over \cup {e}
-    /\ UNCHANGED <<inbox, people, sent, chosenAt, pc, mail, desk, closes, crashes, childFails>>
+    /\ UNCHANGED <<inbox, people, sent, chosenAt, pc, mail, desktop, closes, crashes, childFails>>
 
 \* Positive proof finalises an attempt; anything else stays unresolved.
 Reconcile(e) ==
@@ -251,7 +252,7 @@ Reconcile(e) ==
     /\ \E a \in Agents :
         /\ sent[e][a] = "attempted" /\ (Holds(a, e) \/ a \in gone[e])
         /\ sent' = [sent EXCEPT ![e][a] = "delivered"]
-    /\ UNCHANGED <<inbox, people, chosenAt, over, pc, mail, desk, closes, crashes, childFails>>
+    /\ UNCHANGED <<inbox, people, chosenAt, over, pc, mail, desktop, closes, crashes, childFails>>
 
 Unresolved(e, a) == sent[e][a] = "attempted" /\ ~Holds(a, e) /\ a \notin gone[e]
 \* The record's account of who heard e: a target that read its copy, still
@@ -270,18 +271,18 @@ Ring(e) ==
         /\ live[t]
         /\ \/ t = Hearer
            \/ ~OwnerOnly /\ ~OwnerLive
-           \/ ~HolderOnly /\ owner = Desk /\ t \in OfDesk
-        /\ pc' = [phase |-> "chosen", entry |-> e, target |-> t, owner |-> Hearer, ofDesk |-> owner = Desk]
+           \/ ~HolderOnly /\ owner = Project /\ t \in OfProject
+        /\ pc' = [phase |-> "chosen", entry |-> e, target |-> t, owner |-> Hearer, ofProject |-> owner = Project]
         /\ chosenAt' = [chosenAt EXCEPT ![e][t] = epoch[t]]
-    /\ UNCHANGED <<inbox, people, sent, over, mail, desk, closes, crashes, childFails>>
+    /\ UNCHANGED <<inbox, people, sent, over, mail, desktop, closes, crashes, childFails>>
 
 Show(e) ==
     /\ pc = Idle /\ e \in inbox /\ e \in BellEntries /\ ~shownRec[e] /\ ShowsUnheard
     /\ ~Settled(e)
     /\ \/ epic = "open" /\ (~OwnerLive \/ MayLand(e) # {})
        \/ epic = "closed" /\ CloseShows /\ e \notin closeHeld
-    /\ pc' = [phase |-> "showing", entry |-> e, target |-> NoAgent, owner |-> Hearer, ofDesk |-> owner = Desk]
-    /\ UNCHANGED <<inbox, people, ring, mail, desk, closes, crashes, childFails>>
+    /\ pc' = [phase |-> "showing", entry |-> e, target |-> NoAgent, owner |-> Hearer, ofProject |-> owner = Project]
+    /\ UNCHANGED <<inbox, people, ring, mail, desktop, closes, crashes, childFails>>
 
 NoticeTaken ==
     /\ pc.phase = "showing"
@@ -306,33 +307,33 @@ Retire(e) ==
     /\ pc = Idle /\ e \in inbox /\ e \in BellEntries /\ epic = "closed"
     /\ shownRec[e] /\ ~Settled(e)
     /\ over' = over \cup {e}
-    /\ UNCHANGED <<inbox, people, sent, chosenAt, pc, mail, desk, closes, crashes, childFails>>
+    /\ UNCHANGED <<inbox, people, sent, chosenAt, pc, mail, desktop, closes, crashes, childFails>>
 
 Attempt ==
     /\ pc.phase = "chosen"
     /\ sent' = IF AttemptBeforePost THEN [sent EXCEPT ![pc.entry][pc.target] = "attempted"] ELSE sent
     /\ pc' = [pc EXCEPT !.phase = "attempted"]
     /\ gone' = [gone EXCEPT ![pc.entry] = @ \ {pc.target}]
-    /\ UNCHANGED <<inbox, people, chosenAt, over, inflight, mbox, seen, copies, desk, closes, crashes, childFails>>
+    /\ UNCHANGED <<inbox, people, chosenAt, over, inflight, mbox, seen, copies, desktop, closes, crashes, childFails>>
 
 Post ==
     /\ pc.phase = "attempted"
     /\ inflight' = inflight \cup {<<pc.entry, pc.target>>}
     /\ pc' = [pc EXCEPT !.phase = "posting"]
-    /\ UNCHANGED <<inbox, people, ring, mbox, seen, copies, gone, desk, closes, crashes, childFails>>
+    /\ UNCHANGED <<inbox, people, ring, mbox, seen, copies, gone, desktop, closes, crashes, childFails>>
 
 Deliver(e, a) ==
     /\ <<e, a>> \in inflight
     /\ inflight' = inflight \ {<<e, a>>}
     /\ mbox' = [mbox EXCEPT ![a] = @ \cup {e}]
     /\ copies' = [copies EXCEPT ![e][a] = @ + 1]
-    /\ UNCHANGED <<inbox, people, ring, pc, seen, gone, desk, closes, crashes, childFails>>
+    /\ UNCHANGED <<inbox, people, ring, pc, seen, gone, desktop, closes, crashes, childFails>>
 
 ChildFails(e, a) ==
     /\ <<e, a>> \in inflight /\ childFails < MaxChildFails
     /\ inflight' = inflight \ {<<e, a>>}
     /\ childFails' = childFails + 1
-    /\ UNCHANGED <<inbox, people, ring, pc, mbox, seen, copies, gone, desk, closes, crashes>>
+    /\ UNCHANGED <<inbox, people, ring, pc, mbox, seen, copies, gone, desktop, closes, crashes>>
 
 \* AMQ.Post returns once its child is reaped (exec.Cmd.Run).
 PostReturns ==
@@ -345,19 +346,19 @@ PostReturns ==
          ELSE \* A clean negative: the writer saw no copy at its target.
               /\ pc' = Idle
               /\ sent' = IF AttemptBeforePost THEN [sent EXCEPT ![e][t] = "clean"] ELSE sent
-    /\ UNCHANGED <<inbox, people, chosenAt, over, mail, desk, closes, crashes, childFails>>
+    /\ UNCHANGED <<inbox, people, chosenAt, over, mail, desktop, closes, crashes, childFails>>
 
 RecordDelivered ==
     /\ pc.phase = "posted"
     /\ sent' = [sent EXCEPT ![pc.entry][pc.target] = "delivered"]
     /\ pc' = Idle
-    /\ UNCHANGED <<inbox, people, chosenAt, over, mail, desk, closes, crashes, childFails>>
+    /\ UNCHANGED <<inbox, people, chosenAt, over, mail, desktop, closes, crashes, childFails>>
 
 Crash ==
     /\ pc # Idle /\ crashes < MaxCrashes
     /\ pc' = Idle
     /\ crashes' = crashes + 1
-    /\ UNCHANGED <<inbox, people, ring, mail, desk, closes, childFails>>
+    /\ UNCHANGED <<inbox, people, ring, mail, desktop, closes, childFails>>
 
 Ringer ==
     \/ \E e \in Entries : Suppress(e) \/ Reconcile(e) \/ Ring(e) \/ Show(e) \/ Retire(e)
@@ -419,12 +420,12 @@ AtMostOncePerTarget ==
 OnlyTheOwnerIsRung ==
     pc.phase = "chosen" => pc.target = pc.owner
 
-\* For a desk's Epic that is the holder of the desk: no other agent of the
-\* desk is chosen.
+\* For a project's Epic that is the holder of the project: no other agent of the
+\* project is chosen.
 OnlyTheHolderIsRung ==
-    (pc.phase = "chosen" /\ pc.ofDesk) => pc.target = pc.owner
+    (pc.phase = "chosen" /\ pc.ofProject) => pc.target = pc.owner
 
-\* The desk is held by an agent that lives.
+\* The project is held by an agent that lives.
 TheHolderLives == holder # NoAgent => live[holder]
 
 \* Of agents that take one Epic, one gets it: nobody becomes the owner beside
@@ -455,7 +456,7 @@ HeardOrShown ==
     <>[](\A e \in BellEntries :
             (e \in inbox /\ epic # "closing") => Heard(e) \/ shown[e] > 0 \/ e \in closeHeld)
 
-\* And an open Epic's entry is heard while its owner lives, or its desk has a
+\* And an open Epic's entry is heard while its owner lives, or its project has a
 \* holder, unless a send of it is unresolved.
 OwnerHears ==
     <>[](\A e \in BellEntries :

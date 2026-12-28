@@ -186,10 +186,18 @@ func Doorbell(count int, senders []Sender, cmd string) (string, error) {
 // not the user's words: every form of MailSentence begins alike.
 func IsDoorbell(prompt string) bool { return strings.HasPrefix(strings.TrimSpace(prompt), "AMQ: ") }
 
+// coordinatorOpening begins the prompt in every version: a Coordinator that
+// one version opened runs the hooks of the next.
+const coordinatorOpening = "corex opened you as the Coordinator of the project whose folder this is"
+
+// IsCoordinatorPrompt reports whether prompt is CoordinatorPrompt, of this
+// version or an earlier one, and not the user's words.
+func IsCoordinatorPrompt(prompt string) bool { return strings.HasPrefix(prompt, coordinatorOpening) }
+
 // CoordinatorPrompt starts the first turn of a Coordinator corex opens. It is
 // always this text: what waits is read from the inbox, where it says who wrote
 // it, and never typed here as if the user had said it.
-const CoordinatorPrompt = "corex opened you as the Coordinator of the project whose folder this is, on the user's standing word. Read what waits for its desk (your start notice names it; `corex desk list` shows it again, `corex hub inbox` whole) and do it now. If nothing waits, say so in one line and stop."
+const CoordinatorPrompt = coordinatorOpening + ", on the user's standing word. Read what waits for it (your start notice names it; `corex project list` shows it again, `corex hub inbox` whole) and do it now. If nothing waits, say so in one line and stop."
 
 // senderTokens is senders' distinct non-empty tokens in rendering order:
 // by class, then by token.

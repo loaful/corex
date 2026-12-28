@@ -32,6 +32,10 @@ type Group struct {
 type Registry struct {
 	Groups   []Group
 	Commands []*Command
+	// Renamed is each word an earlier version used for a group, a flag, an
+	// --input key, or a --fields name, with its name now. An invocation that
+	// uses one is refused with the command as it is written now (refuseRenamed).
+	Renamed map[string]string
 	// OperatorGate refuses a caller that is no Operator (GuardOperator) nor,
 	// as self says, the Epic's own lead (GuardOperatorOrSelf) or live agent
 	// (GuardOperatorOrMember); it returns a *fault.Error with code
@@ -83,6 +87,7 @@ func (r *Registry) Finish() error {
 			return fmt.Errorf("duplicate command %q", c.Name())
 		}
 		seen[c.Name()] = true
+		c.renamed = r.Renamed
 		for i := 1; i < len(c.Path); i++ {
 			prefix := strings.Join(c.Path[:i], " ")
 			if !groupSeen[prefix] {
@@ -201,8 +206,10 @@ func isGlobal(word string) bool { return slices.Contains(globalFlags, word) }
 
 // ScanGlobals finds --json, --text, and --help (or -h) where a flag
 // stands, before "--": the value of a flag that takes one is that value,
-// never a global (mail send --body --help sends "--help").
+// never a global (mail send --body --help sends "--help"). An old word reads as
+// the one it is now, so its refusal comes in the output the caller asked for.
 func (r *Registry) ScanGlobals(args []string) Globals {
+	args = r.current(args)
 	cmd := r.route(args).cmd
 	var g Globals
 	for i := 0; i < len(args); i++ {
@@ -273,6 +280,9 @@ func (r *Registry) Execute(ctx *Ctx, args []string) int {
 	}
 	if v, ok := versionFlag(args); ok && r.Find("version") != nil {
 		args = v
+	}
+	if err := r.refuseRenamed(args); err != nil {
+		return p.Fail(err)
 	}
 	to := r.route(args)
 	cmd, rest := to.cmd, to.rest
@@ -922,6 +932,9 @@ func (c *Command) mergeInput(in Input, raw []byte) (Input, error) {
 				in.Flags[name] = []string{s}
 			}
 		default:
+			if err := c.renamedKey(key); err != nil {
+				return in, err
+			}
 			return in, Usage(c, "--input has unknown field %s", q(key))
 		}
 	}

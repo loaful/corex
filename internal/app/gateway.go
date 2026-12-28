@@ -57,7 +57,7 @@ func (e Env) gatewayEndpoint(rec agent) (core.Endpoint, error) {
 	if core.IsPersonal(rec.Role) {
 		if rec.Live() && placed(rec) && rec.Server == ep.Server && rec.SessionID == ep.SessionID {
 			hub, err := e.hubOfSession(ep.SessionID)
-			ep.Hub, ep.OffDesk = hub, rec.offDesk()
+			ep.Hub, ep.OffProject = hub, rec.offProject()
 			return ep, err
 		}
 		return ep, nil
@@ -1068,7 +1068,7 @@ func (e Env) PreviewLink(ctx context.Context, loc Location, epic string, link bo
 }
 
 // A personal agent of a Hub links the Epic to its Hub, so every personal
-// agent of the Hub shares it (core.LinkMatchesPersonal), and it or the desk
+// agent of the Hub shares it (core.LinkMatchesPersonal), and it or the project
 // it holds owns it when nobody else does (ownerOf); one of no Hub links its
 // own session.
 // Linking an Epic its Hub already has changes nothing. Unlinking removes
@@ -1092,7 +1092,7 @@ func (e Env) link(ctx context.Context, loc Location, epic string, link, dryRun b
 		return l, false, err
 	}
 	by := rec.owning()
-	l = core.Link{Hub: me.Hub, Personal: me.Session(), Desk: by.Desk.Name, PreferredPersonal: by.Handle, Epic: core.SessionKey{Server: rec.Server, SessionID: epic}, CreatedBy: rec.Handle, CreatedAt: e.Now().UTC()}
+	l = core.Link{Hub: me.Hub, Personal: me.Session(), Project: by.Project.Name, PreferredPersonal: by.Handle, Epic: core.SessionKey{Server: rec.Server, SessionID: epic}, CreatedBy: rec.Handle, CreatedAt: e.Now().UTC()}
 	if !dryRun {
 		unlock, err := e.Store.LockEpicLifecycle(ctx)
 		if err != nil {
@@ -1136,7 +1136,7 @@ func (e Env) link(ctx context.Context, loc Location, epic string, link, dryRun b
 		return l, false, err
 	} else if !owner.none() {
 		// The Epic has its owner: a link shares it and takes nothing over.
-		l.Desk, l.PreferredPersonal = "", ""
+		l.Project, l.PreferredPersonal = "", ""
 	}
 	if dryRun {
 		return l, true, nil
