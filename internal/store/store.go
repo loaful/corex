@@ -548,6 +548,11 @@ type HealthMark struct {
 	BlockedSince time.Time `json:"blocked_since,omitempty"`
 	BlockedTold  bool      `json:"blocked_told,omitempty"`
 	BlockedBy    string    `json:"blocked_by,omitempty"`
+	// BlockedOn names the permission or trust dialog of the episode, "" when
+	// the agent waits on something else. DialogOver is when the last dialog
+	// that was told to be over ended: what was read of it before is stale.
+	BlockedOn  string    `json:"blocked_on,omitempty"`
+	DialogOver time.Time `json:"dialog_over,omitempty"`
 }
 
 // LockHealth serialises the read-modify-write of block's HealthMark between

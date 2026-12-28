@@ -63,6 +63,9 @@ func (e Env) awaitStartup(ctx context.Context, block string, kind core.Kind) (co
 			return core.Startup{}, err
 		}
 		if s, done := watch.Look(o); done {
+			if w := waitOf(o.Activity); w.dialog != "" && s.Status != core.StartupAdopted {
+				e.startsAtDialog(ctx, at, kind, w)
+			}
 			return s, nil
 		}
 		if !sleep(ctx, e.awaitInterval()) {

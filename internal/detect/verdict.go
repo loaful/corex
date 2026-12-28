@@ -81,8 +81,7 @@ type Dialog struct {
 	Kind DialogKind
 	// Trust is what a trust dialog asks to trust (TrustFolder, ...).
 	Trust string
-	// SelfDenying: the dialog answers itself when its countdown ends, so
-	// nobody needs to.
+	// SelfDenying: the dialog answers itself when its countdown ends.
 	SelfDenying bool
 	// Text is what matched, for display only.
 	Text string

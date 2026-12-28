@@ -51,7 +51,7 @@ uses them so that typing is the last resort, not the only channel.
 | `SessionEnd`, `UserPromptSubmit` hooks | Lifecycle and user-turn entry points | executed (adapter e2e on both agents) |
 | Codex hook approval | New or changed hooks run only after the user approves them in a review screen; trust is keyed by source, event, position, and content hash | executed |
 | Codex `SessionEnd` timeout | Clamped to 3 s | executed (startup warning) |
-| Codex approval dialog | Program status `blocked` with no `kind`; the screen classifier reads the box as `typed`; both defer a doorbell | reproduced (independent review, hook-less Codex in a scratch tab) |
+| Codex approval dialog | Program status `blocked`, with no `kind` in older versions and `kind=permission` (no message) in 0.180.0; the screen classifier reads the box as `typed`; both defer a doorbell | reproduced (independent review, hook-less Codex in a scratch tab) |
 | Antigravity (`agy` 1.4.2–1.5.18) program status | `app=antigravity`; `working` / `done` / `idle`, and `blocked kind=permission` with the command while it asks to run one (or a passive `"Approve plan"` banner while the `>` prompt box remains interactive). In `agy` 1.5.18, OSC 7501 stays frozen at `working` after a turn finishes whenever a non-daemon background command or schedule timer remains active (`antigravity-cli#1915`), so `OSCWorkingIsTurn` is false for agy and the hook turn ledger owns turn activity | executed (`agy` 1.4.2, 1.5.18) |
 | Antigravity hooks & title command | `~/.gemini/config/hooks.json` (or a project's `.agents/hooks.json`) maps a hook name to events `SessionStart`, `PreInvocation` (before each model call, with `invocationNum` starting at 0 each turn), `PostToolUse`, `Stop`; camelCase JSON in and out; `injectSteps` adds context, Stop `{"decision":"continue","reason":…}` keeps the turn going; no `SessionEnd`. Live probing on `agy` 1.5.18 (2026-11-26) showed: (a) cancelling a turn with Esc while a schedule timer is active fires no `Stop` hook, while the `"title"` command (`__internal pane-title --agent agy`) still transitions `agent_state` to `"idle"` with `conversation_id`, which heals stale `TurnWorking` -> `TurnIdle` immediately when the adapter's title command is enabled in `~/.gemini/antigravity-cli/settings.json` (installations with `/title off` or a foreign title command kept by `install setup` retain the profile's `max_quiet` watchdog visibility); (b) `Stop`'s `continuationActive` remained `false` on `executionNum=1` after `{"decision":"continue"}` in both `-p` and interactive `-i` modes, so the adapter keeps `StopHookActive = true` as the safe loop guard | located (`agy-customizations/docs/hooks.md`); SessionStart, PreInvocation, Stop continuation, and Esc + `title` callback executed on `agy` 1.5.18 |
 | Pi (0.84.2) extensions | A JavaScript or TypeScript file in `~/.pi/agent/extensions/` (or `pi -e <file>`) runs in Pi's process: `pi.on("session_start" / "before_agent_start" / "agent_start" / "agent_before_settle" / "agent_settled" / "session_shutdown")`, `before_agent_start` may return a `message` that joins the starting run, `pi.sendMessage(msg, { triggerTurn })` starts a turn when idle, `{ deliverAs: "steer" }` lands in a running turn, `agent_before_settle` may return `{ entries, continue: true }`; `session_shutdown.reason` is `quit`, `reload`, `new`, `resume`, or `fork`; Pi reports OSC 7501 (`app=pi`) | located (bundled docs and `types.d.ts`); every path the adapter uses executed |
@@ -983,9 +983,12 @@ gateway.
   rebuilds the view when the session's pulse moved (`refreshMovedView`; see
   Epic view, section 8), keeps each wait on the user in the Hub's inbox
   (`watchAttention`), and tells the Epic's owner when the Epic stands still
-  (`watchStandstill`, below). It looks every 5 s. One `flock` per session keeps it
-  single; the lead's adoption, `agent join`, the end of its turn (`Stop`,
-  Pi's settle), and `epic revive` start it when missing. It exits once the
+  (`watchStandstill`, below). It looks every 5 s, and beside its looks it
+  follows the session's program statuses, to tell the user of a permission or
+  trust dialog at once (`followDialogs`; Watchdog, section 4). One `flock` per
+  session keeps it single; the lead's adoption, `agent join`, the end of its
+  turn (`Stop`, Pi's settle), and `epic revive` start it when missing. It exits
+  once the
   lead has left, or after 12 failed looks in a row, since without a
   Rex server it would otherwise run forever (a watcher that is stopped has
   not failed). Giving up, it releases the session's lock first, so the
@@ -1029,9 +1032,9 @@ gateway.
     owner next writes to it. Neither does a stopped, closed, or Hub-less one.
   - What costs least is asked first (the view just rebuilt, the turn ledger,
     the inbox), so an Epic that moves costs no transcript read and no amq call.
-- Permission and question dialogs are not events here: the user's notification
-  hooks already report them, and a lead must not answer a peer's
-  permission dialog.
+- Permission and question dialogs are not events here: the watchdog's look at
+  what waits on the user has them (Watchdog), and a lead must not answer a
+  peer's permission dialog.
 - The adapter cannot tell who closed a pane, so a lead that closes its own
   peer hears about it too, which costs it one short turn; `agent retire`
   closes a finished peer quietly (Retiring a peer).
@@ -1394,23 +1397,48 @@ outlives its look.
    with the screen added for a stall. A turn that ended in an error is the
    stop hook's to report (section 6).
 3. *Waiting on the user* (`blocked.go`). This look covers a program status of
-   blocked, or a trust screen while the agent does not report working, held
-   for 30 s with or without mail. It is the only owner of these two shapes.
-   Each episode belongs to one agent run (`BlockedBy`, handle and session), so
-   another run in the pane starts its own. Once per episode it writes a line in
-   `logs/blocked.log` with the time and the last screen lines, and tells the
-   lead; a permission prompt also reaches the desktop. The told episode
-   marks the agent's attention `waiting_on_the_human`, which the watcher
-   keeps once in the Epic's Hub inbox (an `attention` entry) and rings the
-   Hub's personal agent for. The episode ends when the prompt is gone. A Claude Code agent's permission dialog in an
-   unattended session blocks the request itself when its clock runs out, so
-   it is no episode (the claude profile's `claude.permission_countdown` dialog, `self_denying`): the dialog's footer is
-   the last one near the bottom with only the pane's chrome below it, and
-   its countdown warning ("Claude Code will automatically block this request
-   in M:SS, to avoid holding up an unattended session") starts on a line of
-   its own right above the dialog's question and options. The phrase anywhere
-   else, the command or description the dialog asks about included, does not
-   count.
+   blocked, or a trust screen while the agent does not report working, with or
+   without mail. It is the only owner of these two shapes. Each episode belongs
+   to one agent run (`BlockedBy`, handle and session), so another run in the
+   pane starts its own. Once per episode it writes a line in
+   `logs/blocked.log` with the time and the last screen lines, and tells one
+   side:
+   - *A permission or trust dialog* is told to the user's desktop alone, once
+     it stands for 2 s (`core.DialogStands`), and to no agent: only the user
+     answers it, and an agent that heard of it would spend a turn on nothing.
+     The notice says who asks, in which Epic, and for which tool, with the
+     program a shell command starts with; the rest of the harness's message
+     may hold a secret and stays out. Two seconds let a dialog go by itself (a
+     hook answered it, or the user at the pane did). All agents of the
+     session count, those the lead does not supervise included. The next
+     dialog in the pane is an episode of its own (`BlockedOn`).
+   - *Any other wait* (a question, a sign-in, a status without a kind) of an
+     agent the lead supervises is told to the lead once it was held for 30 s.
+     The lead's own goes to another model family and the desktop.
+
+   A dialog does not wait for the 5 s look: the harnesses report it to Rex
+   within a quarter of a second of drawing it, so the watcher follows the
+   session's program statuses (`followDialogs`, `rex.Client.FollowStatus`) and
+   looks at the pane 2 s after a blocked one. A status that is not blocked ends
+   the dialog's episode, so two dialogs with half a second of work between them
+   are two. The looks remain for what no report brings: a trust dialog that only
+   the screen shows, and a follower that ended, which is started again after
+   5 s. The follower is a `rex do` that writes an empty line every 5 s, so it
+   ends by itself after a watcher that was killed. An agent that stops at a
+   dialog before it is adopted is known to no watcher; whoever waits for its
+   start (`AwaitStartup`) tells the desktop, after the same 2 s, and the
+   agent keeps that episode once it is adopted.
+
+   An episode 30 s old marks the agent's attention `waiting_on_the_human`,
+   which the watcher keeps once in the Epic's Hub inbox (an `attention` entry)
+   and rings the Hub's personal agent for: the way to a user who is away from
+   the desktop. The episode ends when the prompt is gone.
+
+   Claude Code's permission dialog in an unattended session refuses the request
+   itself when its clock runs out (the claude profile's
+   `claude.permission_countdown` dialog, `self_denying`). It is a dialog as any
+   other: it stands for two minutes, in which the user can still allow what the
+   agent would else not get.
 
 A transcript or blocked finding about the lead itself goes to a live,
 unflagged agent of another model family, since a blocked lead cannot
@@ -1422,7 +1450,7 @@ about it, and on macOS a click on it leads there (`Env.notify`):
 
 | Notice | Pane |
 | --- | --- |
-| an agent waits on a prompt, or is hung or stalled | that agent's |
+| an agent waits at a permission or trust dialog, the lead waits on a prompt, or an agent is hung or stalled | that agent's |
 | a turn ended in an error or at a limit, and nobody could be told | that agent's |
 | an agent's mail is stuck, or its pane cannot be recovered, and nobody else is there to tell | that agent's |
 | an Epic was opened | its lead's |
@@ -1594,8 +1622,8 @@ content hash).
   out when it does not resolve there); `attention` (handle to
   `turn_error@<ts>`, `waiting_on_the_human@<ts>`, `stalled@<ts>` for every
   live agent of the session, `[]` when nothing waits;
-  `waiting_on_the_human` appears only once the blocked look has told the
-  episode, after 30 s, and carries when it began); `view` (as
+  `waiting_on_the_human` appears once the wait is 30 s old, and carries when
+  it began); `view` (as
   `epic show` reads it: view.json through `withStored`, or
   the lifecycle alone with a `no_view` gap; a session with a hand-back but
   neither a view nor a lifecycle reads as that hand-back alone, with the same

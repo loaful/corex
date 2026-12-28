@@ -74,8 +74,12 @@ func (e Env) watchdogWithTracker(ctx context.Context, orch agent, s Session, ter
 func (e Env) watchAgent(ctx context.Context, orch agent, s Session, term Terminal, r agent, tracker *attentionRingTracker) error {
 	if !core.RoleCaps(r.Role).Supervised {
 		// An agent its role does not supervise is not the lead's to supervise or move,
-		// and never leaks into worker mail, yet stuck delivery (e.g. frozen
-		// OSC working) still escalates once per episode to the user's desktop.
+		// and never leaks into worker mail, yet the user's desktop still hears of
+		// a dialog it waits at, and once per episode of stuck delivery (e.g. frozen
+		// OSC working).
+		if err := e.ownFailure(ctx, orch, r, e.blocked(ctx, orch, s, term, r)); err != nil {
+			return err
+		}
 		if r.Kind.InProcess() {
 			return nil
 		}
@@ -790,6 +794,13 @@ func (e Env) watchStuckDelivery(ctx context.Context, orch agent, rec agent, root
 	code, since, stuck := core.Stuck(history, left, arrived, e.Now())
 	if !stuck {
 		return nil
+	}
+	// The user who was told of the dialog it waits at has its notice: the mail
+	// goes in once they answer.
+	if code == core.CodeAgentBlocked || code == core.CodeTrustScreen {
+		if mark, err := e.Store.HealthMark(rec.BlockID); err == nil && mark.BlockedOn != "" && mark.BlockedTold && mark.BlockedBy == turnKey(rec) {
+			return nil
+		}
 	}
 	// Do not spam a human desktop alert while Claude Code's unattended
 	// permission countdown is actively counting down to self-deny.

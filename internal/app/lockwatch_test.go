@@ -99,6 +99,10 @@ func (m watchedTerm) Glance(ctx context.Context, session string, blocks []string
 	m.w.note("rex Glance")
 	return m.t.Glance(ctx, session, blocks, reads)
 }
+func (m watchedTerm) FollowStatus(ctx context.Context, session string, reported func(rex.StatusReport)) error {
+	m.w.note("rex FollowStatus")
+	return m.t.FollowStatus(ctx, session, reported)
+}
 func (m watchedTerm) RenameBlock(ctx context.Context, block, label string) error {
 	m.w.note("rex RenameBlock")
 	return m.t.RenameBlock(ctx, block, label)

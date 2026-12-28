@@ -64,6 +64,13 @@ while read -r line; do
 	printf '%s\n' "$line" >>"$DIR/$name.got"
 	case "$line" in
 	"run "*) set -- ${line#run }; /bin/sh "$1" >"$2" 2>&1; echo $? >"$2.tmp"; mv "$2.tmp" "$2.exit" ;;
+	"ask "*) # <seconds> <kind> <message in base64>: a dialog that stands so long
+		set -- $line
+		: >"$DIR/$name.asked"
+		printf '\033]7501;state=blocked:kind=%s:msg=%s:app=claude-code\033\\' "$3" "$4"
+		sleep "$2"
+		status working
+		rm -f "$DIR/$name.asked" ;;
 	*quit*) hook session-end; exit 0 ;;
 	*crash*) exit 1 ;;
 	"agent "*|"epic "*|"mail "*) "$ADAPTER" $line >>"$DIR/$name.join" 2>&1; echo "exit=$?" >>"$DIR/$name.join" ;;
