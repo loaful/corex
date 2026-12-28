@@ -249,3 +249,33 @@ func TestTextViewsAreWired(t *testing.T) {
 		}
 	}
 }
+
+// Where corex saw a Slice further on than the lead recorded, epic show says so
+// beside the lead's stage, and by what; where it did not, the table is the
+// lead's alone.
+func TestEpicShowTextOfWhatCorexSaw(t *testing.T) {
+	at := time.Date(2026, 12, 28, 15, 0, 0, 0, time.UTC)
+	p, _, err := store.DeriveProgress(store.ProgressInput{PlanComplete: true, Slices: []store.SliceProgress{
+		{ID: "S1", Title: "Core", Stage: store.StageQueued}, {ID: "S2", Title: "Disk", Stage: store.StageQueued}, {ID: "S3", Title: "Net", Stage: store.StageQueued}}}, nil, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saw := func(k store.EvidenceKind, ref, slice string) store.SliceEvidence {
+		return store.SliceEvidence{Evidence: store.Evidence{Kind: k, Ref: ref, At: at.Add(time.Minute)}, Slices: []string{slice}}
+	}
+	for _, c := range []struct {
+		seen         []store.SliceEvidence
+		want, hidden []string
+	}{
+		{[]store.SliceEvidence{saw(store.EvidenceReviewRequest, "m-7", "S1"), saw(store.EvidenceCommit, strings.Repeat("ab12", 10), "S2")},
+			[]string{"Slices, 0 of 3 done (0%), as the lead recorded ", "; corex sees more since (35%):", "COREX SEES", "review, by review request m-7", "implementing, by commit ab12ab12ab12  "}, nil},
+		{nil, []string{"Slices, 0 of 3 done (0%):"}, []string{"COREX SEES", "since"}},
+	} {
+		v := app.SessionView{Session: app.ViewSession{SessionID: textSession}, Progress: &p, Observed: store.Observe(&p, at, c.seen)}
+		var b strings.Builder
+		if err := sessionText(v, "", "")(&b); err != nil {
+			t.Fatal(err)
+		}
+		checkText(t, "epic show", b.String(), c.want, c.hidden)
+	}
+}

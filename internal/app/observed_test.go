@@ -221,3 +221,50 @@ func TestTheWorktreeOfAnEpicTellsItsBranches(t *testing.T) {
 	})
 	seen()
 }
+
+// The panel shows what corex saw of the Epics too. It looks again after
+// panelObserves, not at every tick, and leaves what it saw before the lead's
+// newest record out.
+func TestThePanelShowsWhatCorexSawOfAnEpic(t *testing.T) {
+	e, _ := panelWorld(t)
+	now := time.Now().Truncate(time.Second)
+	e.Now = func() time.Time { return now }
+	repo := gitRepo(t, t.TempDir(), "app")
+	diffGit(t, repo, "checkout", "-q", "-b", "main")
+	commitAt(t, repo, "start", now.Add(-time.Hour))
+	diffGit(t, repo, "update-ref", "refs/remotes/origin/main", "main")
+	diffGit(t, repo, "checkout", "-q", "-b", "cache/s1-core")
+	commitAt(t, repo, "the model", now.Add(-time.Minute))
+	must(t, e.Store.PutEpicLifecycle(store.EpicLifecycle{SessionID: "session:s", Server: fakeServer, Name: "auth-refresh", Dir: repo, State: store.EpicOpened, PersonalHandle: "pi-05"}))
+	s := &streamer{e: e, panel: &panelState{}}
+	shown := func(recorded time.Time) *store.ObservedProgress {
+		t.Helper()
+		p, _, err := store.DeriveProgress(store.ProgressInput{Slices: []store.SliceProgress{{ID: "S1", Title: "Core", Stage: store.StageQueued, Branch: "cache/s1-core"}}}, nil, recorded)
+		if err != nil {
+			t.Fatal(err)
+		}
+		key := ViewSession{Server: fakeServer, SessionID: "session:s"}
+		panel := PanelProjection{View: &SessionView{Session: key, Progress: &p}, Cockpit: []PanelEpic{{CockpitEpic: CockpitEpic{Server: key.Server, SessionID: key.SessionID, Progress: &p}}}}
+		s.observePanel(&panel)
+		if panel.View.Observed != panel.Cockpit[0].Observed {
+			t.Error("the session's own view and the cockpit differ")
+		}
+		return panel.View.Observed
+	}
+	first := now.Add(-30 * time.Minute)
+	if o := shown(first); !o.Raised() || o.Activity.Commits != 1 {
+		t.Fatalf("the first look: %+v", o)
+	}
+	commitAt(t, repo, "more", now)
+	now = now.Add(panelObserves - time.Second)
+	if o := shown(first); o == nil || o.Activity.Commits != 1 {
+		t.Errorf("at the next tick: %+v", o)
+	}
+	if o := shown(first.Add(time.Minute)); o != nil {
+		t.Errorf("once the lead recorded again: %+v", o)
+	}
+	now = now.Add(time.Second)
+	if o := shown(first); o == nil || o.Activity.Commits != 2 {
+		t.Errorf("at the next look: %+v", o)
+	}
+}

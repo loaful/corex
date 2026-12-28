@@ -942,7 +942,10 @@ goes to the lead with `hub send` or `hub reply` and comes back as the next `seq`
 
 `corex epic list` is the read-only cockpit of a Hub: its linked
 Epics (lifecycle, whether one is stopped, hand-back, goal path, narrative, Slice progress — `null` when
-unrecorded — and whether the session's watcher has written a view); `--include-closed`
+unrecorded — and whether the session's watcher has written a view). `progress` is what the lead
+recorded. When the lead worked on and forgot to say so, `observed` stands beside it: what corex
+saw since in the commits on the Slices' branches and the mail with the reviewer, with the
+evidence for each Slice, and never one taken for approved or done. `--include-closed`
 with optional `--closed-within` (default `24h`, max `720h`) also appends
 archived projections of recently closed Epics of the Hub. `epic show <session>`
 opens one linked Epic (its view, or its lifecycle alone before the session's
@@ -1049,7 +1052,7 @@ corex mail trace --id <id> --follow  # follow authorized recipients' delivery, r
 corex epic link <epic-session>       # (a personal agent) link that Epic to your Hub: its view, its hand-backs, and your word to its lead
 corex epic unlink <epic-session>     # revoke it
 corex epic show <epic-session> --fields lifecycle,hand_back   # an Epic's view (its lead, or a linked personal agent)
-corex epic list [--include-closed] [--closed-within 24h]   # read-only: Epics linked to your Hub (with goal_path, narrative, progress)
+corex epic list [--include-closed] [--closed-within 24h]   # read-only: Epics linked to your Hub (with goal_path, narrative, progress, and what corex observed since)
 corex epic refresh [--summary S] [--progress JSON|@FILE|- | --clear-progress] [--input -] [--dry-run] [--fields as_of,progress]   # (the Epic's lead) record its narrative and Slice progress; `epic messages --ids …` reads named mail
 corex epic handback @report.md       # (the Epic's lead, last) record its final report; epic show shows it as hand_back
 corex epic revive <epic-session>     # (you or a personal agent) after a Rex restart, resume the Epic's agents in their own blocks

@@ -4340,7 +4340,34 @@ session): the same rebuild with them applied, and every rebuild keeps both.
 The lead, a pane with no agent in that session, and a personal agent linked
 to the Epic read it with `epic show`; anyone else is refused. A read uses
 stored records only, asking neither Rex nor amq, and puts the stored
-hand-back, the Epic's `lifecycle`, and its grant in place in memory.
+hand-back, the Epic's `lifecycle`, and its grant in place in memory. To these
+`epic show`, `epic list`, and the panel add `observed` (`app.observed`).
+
+### Observed progress
+
+A lead at work forgets to record its progress, and a reminder would cost it a
+turn. So corex reads what it can see since the last record (`progress.updated_at`;
+with none, the Epic's opening) and shows it as a field of its own,
+`observed`, with the shape of `progress`; `progress` stays the lead's word.
+
+- **Evidence.** A commit after the record on a branch of the Epic; a
+  `review_request` or `todo` to a `reviewer` of the session; a reviewer's
+  `review_response` or `answer`. Mail counts by its provenance record, which says
+  who was a reviewer when it was sent, within the session alone.
+- **Which Slice.** For mail, the ids and branches its subject names (`S2`,
+  `S2-S4`); a plan of one Slice takes all. For commits, the `branch` the lead
+  gave the Slice, or `<scope>/s<id>-…`, where the scope is the Epic's name or that
+  of a branch known to be its own: one the lead named, or the one checked out in
+  the worktree git-slot still holds for it. A commit that stacked branches share is
+  of the first of their Slices in the plan. Merges, and what is on the remote's
+  default branch (in a leased worktree, what it started from), are not counted.
+  Evidence of no known Slice is counted in `activity` only.
+- **How far** (`store.Observe`). A commit shows `implementing`, a request `review`,
+  a commit after the answer `rework`. It only raises: never past `rework`, and never
+  a Slice the lead said is `approved`, `done`, or `blocked`.
+- **When.** At the read, at most 3 seconds for an Epic and four side by side, and
+  in the panel at most every 30 seconds. Nothing is stored, so a watcher of an earlier
+  version changes nothing, and what cannot be read only leaves evidence out.
 
 ### Cockpit
 

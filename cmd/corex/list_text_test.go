@@ -114,7 +114,7 @@ func TestMailListsTextColumns(t *testing.T) {
 func TestEpicListText(t *testing.T) {
 	const slotPath = "/tmp/repository name  with  spaces/corex\x1b[2J"
 	slotNextAction := "the slot still holds a lease for claude-03: once it is released, run git-slot -C '/tmp/repository name  with  spaces/corex' park 'epic/x-2' --json, then corex epic refresh"
-	pct := 50
+	pct, seen := 50, 69
 	at := time.Date(2026, 12, 18, 9, 30, 0, 0, time.UTC)
 	epics := []app.CockpitEpic{
 		{SessionID: "session:01a28ae0-9008-7fe3-b4a9-859619a0f489", Name: "corex-owl-31", Lifecycle: &app.ShownLifecycle{State: store.EpicHandBack},
@@ -124,6 +124,7 @@ func TestEpicListText(t *testing.T) {
 		{SessionID: "session:01a28acc-955d-7c31-bf31-44eaba648b0e", Name: "owlery-owl-45"},
 		{SessionID: "session:01a28aa5-5ce3-739d-9657-299bc562cc6b"},
 	}
+	epics[0].Observed = &store.ObservedProgress{Percent: &seen, Slices: []store.ObservedSlice{{ID: "S3", Stage: store.StageReview, Reported: store.StageQueued}}}
 	r := declared(t, func(_ *cli.Ctx, in cli.Input) (cli.Result, error) {
 		page, err := cli.Page(epics, in, "t")
 		data := epicPage{List: page, Hub: "/Users/x/me", Slots: []app.EpicSlot{
@@ -136,7 +137,7 @@ func TestEpicListText(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d %s", code, text)
 	}
-	for _, w := range []string{"NAME", "SESSION", "PROGRESS", "corex-owl-31", "hand_back", "2/4 (50%)", "#3 ", "S1 in review", "owlery-owl-45",
+	for _, w := range []string{"NAME", "SESSION", "PROGRESS", "corex-owl-31", "hand_back", "2/4 (50%), corex sees 69%", "#3 ", "S1 in review", "owlery-owl-45",
 		"Epic worktrees not yet released:", "epic/x-1", "hub: /Users/x/me", "Showing 2 of 3 items (truncated); next cursor: ",
 		// A path and a next action print whole, spaces kept, controls escaped.
 		"    path: /tmp/repository name  with  spaces/corex\\u001b[2J\n", "    next: " + slotNextAction + "\n"} {
