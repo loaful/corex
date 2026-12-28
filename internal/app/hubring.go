@@ -263,7 +263,7 @@ func (e Env) carryRing(ctx context.Context, x store.HubInboxEntry, r store.HubRi
 		return e.sendRing(ctx, x, r, owner)
 	}
 	var lead Location
-	if x.Epic != "" {
+	if x.Epic != "" && r.ShownAt.IsZero() {
 		lead = e.leadPane(core.SessionKey{Server: x.HubKey.Server(), SessionID: x.Epic})
 	}
 	shown, err := e.showEntry(ctx, x, &r, noticeNoOwner, lead)

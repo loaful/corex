@@ -35,10 +35,10 @@ const (
 )
 
 // showEntry shows x on the user's desktop, its click leading to pane, unless r,
-// its ring, says it was, and records in r that it is. shown is false while the notice is owed: the
-// desktop refused it (the error), or COREX_NO_DESKTOP turned it off (no
-// error). The caller holds LockNotify, so no other process shows x
-// meanwhile; one that dies between the two steps shows it again.
+// its ring, says it was, and records in r that it is. shown is false while the
+// notice is owed: the desktop refused it (the error), or COREX_NO_DESKTOP
+// turned it off (no error). The caller holds LockNotify, so no other process
+// shows x meanwhile; one that dies between the two steps shows it again.
 func (e Env) showEntry(ctx context.Context, x store.HubInboxEntry, r *store.HubRing, why noticeWhy, pane Location) (shown bool, err error) {
 	if !r.ShownAt.IsZero() {
 		return true, nil

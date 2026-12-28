@@ -178,11 +178,11 @@ func (e Env) lockedAdvanceEpic(ctx context.Context, seed store.EpicLifecycle, st
 }
 
 // startEpic records the lifecycle of the Epic seed names, which by opened as o
-// and whose lead has the block lead, when none is, and tells the desktop of it first: a run that ended before the
-// notice leaves no record, so its retry shows it, and one that ends between the
-// two shows it again (as showEntry does). A client program's user opened the
-// Epic there, and needs no telling. The caller holds LockEpicLifecycle, so of
-// two at once one shows it.
+// and whose lead has the block lead, when none is, and tells the desktop of it
+// first: a run that ended before the notice leaves no record, so its retry
+// shows it, and one that ends between the two shows it again (as showEntry
+// does). A client program's user opened the Epic there, and needs no telling.
+// The caller holds LockEpicLifecycle, so of two at once one shows it.
 func (e Env) startEpic(ctx context.Context, o opener, seed store.EpicLifecycle, lead string, by core.Handle, op *store.EpicOpRecord) (store.EpicLifecycle, error) {
 	if lc, ok, err := e.Store.EpicLifecycle(seed.SessionID); err != nil || ok {
 		return lc, err
