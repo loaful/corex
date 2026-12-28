@@ -776,7 +776,9 @@ Each Hub keeps an inbox of what its Epics told the Operator, whether or not a
 personal agent was live: every hand-back (`handback`, its `seq` and digest),
 each wait of an Epic's agent on you and each departure of its lead
 (`attention`, subject `waiting_on_the_human` or `lead_departed`), each
-question of its lead (`attention`, subject `lead_question`), your
+question of its lead (`attention`, subject `lead_question`), each answer of
+its lead to a message of yours (`attention`, subject `lead_answer`, its
+`in_reply_to` your message), your
 messages (`operator`), and messages to its desks (`message`). corex keeps each Epic-side entry once, by its
 dedupe key, and rings the personal agent that owns the Epic (the one that opened it),
 once, while that agent lives. Otherwise the entry shows on your desktop once

@@ -220,13 +220,16 @@ func mailReply(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	}
 	if in.DryRun() {
 		p, err := m.env.PreviewPostWithOptions(m.loc, app.PostPreviewOptions{
-			ReplyTo: in.Str("id"), Kind: in.Str("kind"), Priority: in.Str("priority"), Notify: in.Str("notify"), Labels: amq.ParseLabels(in.Str("labels")), HasReminder: hasReminder,
+			ReplyTo: in.Str("id"), Kind: in.Str("kind"), Priority: in.Str("priority"), Notify: in.Str("notify"), Labels: amq.ParseLabels(in.Str("labels")), HasReminder: hasReminder, Body: body,
 		})
 		return cli.Result{Data: map[string]any{"dry_run": true, "would": p, "body_bytes": len(body)}}, err
 	}
 	var sent map[string]any
 	if err := m.runIn("reply", append([]string{"--id", in.Str("id")}, postArgs(in)...), body, &sent); err != nil {
 		return cli.Result{}, err
+	}
+	if sent["inbox_seq"] != nil {
+		return cli.Result{Data: sent, Human: line(fmt.Sprintf("Kept in the Hub's inbox as #%v, the answer to #%v", sent["inbox_seq"], sent["in_reply_to"]))}, nil
 	}
 	return cli.Result{Data: sent, Human: line(fmt.Sprintf("Replied %v to %v", sent["id"], sent["to"]))}, nil
 }

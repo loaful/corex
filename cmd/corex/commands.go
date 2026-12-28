@@ -237,7 +237,7 @@ func commands() []*cli.Command {
 				enum("reminder-notify", notifyIntents, "notification intent of --follow-up and --news-within notices: wake or passive (default wake)"),
 			},
 			Tier: cli.TierOutward, Mutating: true, DryRun: true, Input: true, Audience: cli.AudienceAgent,
-			Result:   "amq's reply result: {id, thread, to, ...}",
+			Result:   "amq's reply result: {id, thread, to, ...}; for a lead's reply to a message from the Hub (operator hub:<seq>), which its inbox keeps: {session_id, hub, inbox_seq, in_reply_to, added, replayed}",
 			Examples: []string{`corex mail reply --id 2026-11-17T18-41-43.284Z_pid65763_92afbd15 --body "yes"`, `corex mail reply --id 2026-11-17T18-41-43.284Z_pid65763_92afbd15 --notify wake --body "update"`, `corex mail reply --id 2026-11-17T18-41-43.284Z_pid65763_92afbd15 --labels done --body "finished"`, `corex mail reply --id 2026-11-17T18-41-43.284Z_pid65763_92afbd15 --body @answer.md --dry-run`},
 			Run:      mailReply,
 		},

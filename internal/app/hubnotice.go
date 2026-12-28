@@ -190,6 +190,8 @@ func entryWhat(x store.HubInboxEntry) string {
 		return "A proposed amendment"
 	case x.Subject == attentionQuestion:
 		return "A question for you"
+	case x.Subject == attentionAnswer:
+		return "An answer from " + string(x.By)
 	}
 	return "An alert (" + strings.ReplaceAll(strings.TrimPrefix(x.Subject, attentionLeadFlagPfx), "_", " ") + ")"
 }

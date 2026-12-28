@@ -2,11 +2,13 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/loaful/corex/internal/amq"
 	"github.com/loaful/corex/internal/store"
 )
 
@@ -59,6 +61,48 @@ func TestEpicAskCLI(t *testing.T) {
 			t.Fatalf("exit %d %+v", code, env.Error)
 		}
 	})
+}
+
+// `corex mail reply` of the lead to a message from the Hub keeps the answer in
+// the Hub's inbox and returns its entry; the dry run says so and keeps nothing.
+func TestALeadsMailReplyToTheHubCLI(t *testing.T) {
+	s, session, hub := epicAttentionWorld(t, "claude-01")
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "cli-lead")
+	t.Setenv("REX_BLOCK", "block:lead")
+	const id = "2026-12-28T08-00-00.000Z_pid7_00000001"
+	inbox := filepath.Join(s.P.Root(), "agents", "claude-01", "inbox", "new")
+	if err := os.MkdirAll(inbox, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	head := fmt.Sprintf(`{"schema":1,"id":%q,"from":"claude-01","to":["claude-01"],"thread":"hub/x","subject":"operator hub:4: which branch?","created":"2026-12-28T08:00:00Z","labels":[%q],"context":{"corex_hub":{"hub":%q,"seq":4}}}`, id, amq.SystemLabel, hub)
+	if err := os.WriteFile(filepath.Join(inbox, id+".md"), []byte("---json\n"+head+"\n---\nwhich branch?\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"mail", "reply", "--id", id, "--body", "on main"}
+	code, env := machine(t, append(args, "--dry-run")...)
+	var dry struct {
+		Would struct {
+			HubAnswer struct {
+				InReplyTo int64 `json:"in_reply_to"`
+			} `json:"hub_answer"`
+		} `json:"would"`
+	}
+	if rows, _ := s.HubInbox(hub); code != 0 || json.Unmarshal(env.Data, &dry) != nil || dry.Would.HubAnswer.InReplyTo != 4 || len(rows) != 0 {
+		t.Fatalf("dry run: exit %d %s %+v, %d rows", code, env.Data, env.Error, len(rows))
+	}
+	code, env = machine(t, args...)
+	var got struct {
+		SessionID string `json:"session_id"`
+		InboxSeq  int64  `json:"inbox_seq"`
+		InReplyTo int64  `json:"in_reply_to"`
+		Added     bool   `json:"added"`
+	}
+	if code != 0 || json.Unmarshal(env.Data, &got) != nil || !got.Added || got.InboxSeq != 1 || got.InReplyTo != 4 || got.SessionID != session {
+		t.Fatalf("reply: exit %d %s %+v", code, env.Data, env.Error)
+	}
+	if rows, err := s.HubInbox(hub); err != nil || len(rows) != 1 || rows[0].Subject != "lead_answer" || rows[0].Body != "on main" || rows[0].InReplyTo != 4 {
+		t.Fatalf("kept %+v %v", rows, err)
+	}
 }
 
 // `corex epic stop` names one Epic session, and one nothing knows is

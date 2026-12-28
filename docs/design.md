@@ -1043,7 +1043,8 @@ gateway.
   - An Epic that waits does not stand still: for the user at a prompt
     (`AwaitingUser`), or for its owner after a hand-back, a question, a
     proposed amendment, or a flare newer than every open request, until the
-    owner next writes to it. Neither does a stopped, closed, or Hub-less one.
+    owner next writes to it. A hand-back newer than every open request waits
+    again once the lead answered (`lead_answer`) what the owner wrote. Neither does a stopped, closed, or Hub-less one.
   - What costs least is asked first (the view just rebuilt, the turn ledger,
     the inbox), so an Epic that moves costs no transcript read and no amq call.
 - Permission and question dialogs are not events here: the watchdog's look at
@@ -2571,12 +2572,13 @@ except when it answers a request another agent sent (`question`,
 (`replyNotify`; `amq.ResolveStatusNotify` still mirrors amq 0.280.0).
 A reply goes to the sender of the message it answers, or to the recipients of
 one the caller sent (`answerable`, which the send and its `--dry-run` share).
-Mail the adapter sent in its reader's own name (the Operator's relay
-`operator hub:<seq>`, a ring `notify hub:<seq>`), known by its provenance, has
-no other end, and a reply to it would land with its own author: it is refused
-(`permission_denied` / `mail_from_corex`) with the command that reaches the
-other side, `epic ask`, `epic attention`, or `epic handback` for a lead and
-`hub reply <seq>` for a personal agent. So is a reminder that `--follow-up` or
+The Operator's relay (`operator hub:<seq>`), known by its provenance, comes in
+its reader's own name and has the Hub's inbox at its other end: the lead's reply
+is kept there (`answerHub`; subject `lead_answer`, section 8, The Hub's inbox),
+and no mail is sent. Any other mail the adapter sent in its reader's own name (a
+ring, `notify hub:<seq>`) has no other end, and a reply to it would land with its
+own author: it is refused (`permission_denied` / `mail_from_corex`) with the
+command that reaches the other side, `hub reply <seq>`. So is a reminder that `--follow-up` or
 `--news-within` armed, with `mail reply --id <the message it is about>`, which
 reaches the agent whose answer is awaited (`remindsOf`): amq writes it itself, so
 it carries no token of the adapter's, as mail an agent sends itself does.
@@ -2995,7 +2997,10 @@ one store's id with another's entries.
   never halts the turn), a question of the verified live lead (`corex epic
   ask`, subject `lead_question`, its `choices` numbered from 1 in the body;
   the same question again before the Epic's next external input is the same
-  row, and at most 8 are kept between two such inputs), the Operator's stop
+  row, and at most 8 are kept between two such inputs), its reply to a
+  message from the Hub (`corex mail reply`, subject `lead_answer`,
+  `in_reply_to` that message; the same reply to the same message is the same
+  row, with the same cap; `keepLeadWord` keeps both), the Operator's stop
   of the Epic (subject `epic_stopped`, below), and the session lead's fresh stall, turn error, and
   turn limit (`lead_stalled`, `lead_turn_error`, `lead_turn_limit`, kept under
   `LockEpicLifecycle` + `refuseClosed`), the session watcher giving up

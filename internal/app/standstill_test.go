@@ -339,6 +339,18 @@ func TestWhatIsNoStandstill(t *testing.T) {
 			}
 		}
 	}
+	answer := func(w *stillWorld) { // to what the owner wrote last
+		w.t.Helper()
+		entries, err := w.Store.HubInbox(w.hub)
+		if err != nil {
+			w.t.Fatal(err)
+		}
+		w.clock = w.clock.Add(time.Second)
+		if _, _, err := w.Store.AppendHubInbox(context.Background(), w.hub, store.HubInboxEntry{Epic: w.key.SessionID, HubKey: core.NewHubKey(fakeServer, w.hub),
+			Kind: store.InboxAttention, Subject: attentionAnswer, By: "codex-01", Body: "main", DedupeKey: "answer", InReplyTo: entries[len(entries)-1].Seq}, w.clock); err != nil {
+			w.t.Fatal(err)
+		}
+	}
 	status := func(block string, st rex.Status) func(w *stillWorld) {
 		return func(w *stillWorld) {
 			w.term.states = map[string]rex.Status{block: st}
@@ -377,6 +389,21 @@ func TestWhatIsNoStandstill(t *testing.T) {
 		"a turn error of the lead, which waits for nobody": {told: true, set: keep(store.InboxAttention, attentionLeadError)},
 		"a hand-back that was answered": {told: true, set: func(w *stillWorld) {
 			keep(store.InboxHandBack, "")(w)
+			keep(store.InboxOperator, "go on")(w)
+		}},
+		"a hand-back whose owner asked and was answered": {set: func(w *stillWorld) {
+			keep(store.InboxHandBack, "")(w)
+			keep(store.InboxOperator, "which branch?")(w)
+			answer(w)
+		}},
+		"an answer to the owner with no hand-back": {told: true, set: func(w *stillWorld) {
+			keep(store.InboxOperator, "which branch?")(w)
+			answer(w)
+		}},
+		"a hand-back answered with more work after a question was": {told: true, set: func(w *stillWorld) {
+			keep(store.InboxHandBack, "")(w)
+			keep(store.InboxOperator, "which branch?")(w)
+			answer(w)
 			keep(store.InboxOperator, "go on")(w)
 		}},
 		"a stop of the Epic": {set: func(w *stillWorld) {

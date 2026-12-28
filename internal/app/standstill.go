@@ -228,12 +228,17 @@ func (e Env) heardInHub(hub core.HubKey, session string, debts []debt) (said, to
 	asked := debts[len(debts)-1].OpenedAt
 	waits = len(pending) > 0 || len(openQuestions(entries, session)) > 0
 	last := latestExternalInputSeq(entries, session)
+	// The lead's answer gives the word back to the owner, so a hand-back that
+	// was there before the owner wrote waits for it again.
+	answered := slices.ContainsFunc(entries, func(x store.HubInboxEntry) bool {
+		return x.Kind == store.InboxAttention && x.Subject == attentionAnswer && x.InReplyTo == last
+	})
 	for _, x := range entries {
 		switch {
 		case x.Seq == last:
 			said = x.At
 		case x.Kind == store.InboxHandBack:
-			waits = waits || x.Seq > last
+			waits = waits || x.Seq > last || answered && x.At.After(asked)
 		case x.Kind != store.InboxAttention:
 		case x.Subject == attentionStandsStill:
 			told = later(told, x.At)
