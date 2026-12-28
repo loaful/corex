@@ -213,6 +213,11 @@ func PaneLabel(h Handle, role, task string) string {
 	return head + PaneSeparator + task
 }
 
+// LaunchLabel is what the pane and the tab of an agent just started for role
+// are labelled until its adoption gives it a handle: InitialTask reads the
+// task back.
+func LaunchLabel(role, task string) string { return role + PaneSeparator + task }
+
 // PaneHead is a pane label without its task.
 func PaneHead(h Handle, role string) string {
 	if role == "" {

@@ -344,8 +344,10 @@ brings it to the agent's pane label. An Epic's lead tab keeps Rex's
 placeholder name and so follows its agent too. A pane beside the
 caller (`agent summon --split`, `rex split`) is the user's explicit choice. A tab
 the ledger does not know is a follower only while it shows Rex's placeholder,
-`Window ` and eight lowercase hex digits (`Window 4c6fe88d`); it is recorded
-`auto` when first seen so, before it is renamed: a rename that a busy Rex
+`Window ` and eight lowercase hex digits (`Window 4c6fe88d`), or, with one
+agent in it, the launch label or pane label of that agent: the adapter opened
+it and Rex's answer was lost. It is recorded `auto` when first seen so, before
+it is renamed: a rename that a busy Rex
 carries out and answers too late then leaves a follower, not a named tab
 nobody knows. For the same reason a rename that failed is read back
 (`tabShows`). A follower is renamed to its agent's pane label

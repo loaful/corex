@@ -1090,7 +1090,7 @@ func (e Env) planStart(caller agent, route crew.Route, kind core.Kind, role, sub
 	if len(cmd) == 0 {
 		return launchPlan{}, false
 	}
-	return launchPlan{kind: kind, role: role, label: role + " | " + core.Task(subject), cwd: cwd, launch: route.Launch(kind), cmd: cmd}, true
+	return launchPlan{kind: kind, role: role, label: core.LaunchLabel(role, core.Task(subject)), cwd: cwd, launch: route.Launch(kind), cmd: cmd}, true
 }
 
 // pickHarness picks the harness a start launches in cwd. With choosing (a
@@ -1217,8 +1217,9 @@ func (e Env) openTab(ctx context.Context, key core.SessionKey, label, cwd string
 		fmt.Fprintf(Diagnostics, "record the tab %s: %v\n", window, err)
 	}
 	// The agent runs from the moment the tab opens: an adoption that
-	// followed the tab before it was recorded found a named tab it does not
-	// own and left it, so follow it once more now that it is.
+	// followed the tab before it was recorded here may have named it, so
+	// follow it once more. When the answer is lost, that adoption is what
+	// records it (core.FollowTab).
 	e.followTab(ctx, key.Server, session, window)
 	return block, nil
 }

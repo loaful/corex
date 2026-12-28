@@ -2,11 +2,13 @@ package app
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/crew"
@@ -109,6 +111,51 @@ func TestFollowerTabOfASummonedPeerTakesItsPaneLabel(t *testing.T) {
 	}
 	if got := tabOf(term, "window:1"); got != "Work" {
 		t.Errorf("the caller's named tab became %q", got)
+	}
+}
+
+// A busy Rex opens a tab and answers too late, so its launch cannot record it.
+// The agent in it still finds a tab the adapter named, and it follows, whether
+// the launch started an agent or resumed one; a tab the user has named by then
+// is theirs.
+func TestFollowerTabFollowsAfterAnOpeningWhoseAnswerWasLost(t *testing.T) {
+	lost := errors.New("rex: context deadline exceeded")
+	for _, c := range []struct {
+		name, user string // user is the name the user gives the tab before the agent is adopted
+		resume     bool
+	}{{"a start", "", false}, {"a resume", "", true}, {"a tab the user named meanwhile", "my tab", false}} {
+		t.Run(c.name, func(t *testing.T) {
+			e, term, loc := summonWorld(t)
+			ctx := context.Background()
+			if c.resume {
+				add(t, e, departed(seed{Handle: "codex-02", Kind: core.Codex, Server: "unix:///fake.sock", BlockID: "block:gone", SessionID: "session:s", Role: "reviewer", Task: "look at #41", AgentPID: 2, AgentSessionID: "s2", AdoptedAt: e.Now().Add(-time.Hour), Cwd: workDir(t, e, "app")}, e.Now().Add(-time.Minute)))
+			}
+			term.launchThenFail = lost
+			if _, err := e.Summon(ctx, loc, SummonRequest{Target: "reviewer", Harness: "codex", Kind: "review_request", Subject: "look at #42", Body: "b", Asked: "go"}); err == nil {
+				t.Fatal("setup: the launch should report the lost reply")
+			}
+			term.launchThenFail = nil
+			if len(term.newTabs) != 1 {
+				t.Fatalf("tabs %v", term.newTabs)
+			}
+			window, l := term.newTabs[0], term.launches[len(term.launches)-1]
+			if c.user != "" {
+				term.mu.Lock()
+				term.tabs[window] = c.user
+				term.mu.Unlock()
+			}
+			h := adoptLaunch(t, e, term, l, core.Codex, "s2").Handle
+			if _, err := e.SetTask(ctx, Location{Block: l.Block}, "look at #43"); err != nil {
+				t.Fatal(err)
+			}
+			want := core.PaneLabel(h, "reviewer", "look at #43")
+			if c.user != "" {
+				want = c.user
+			}
+			if got := tabOf(term, window); got != want {
+				t.Errorf("the tab shows %q, want %q (opened as %q)", got, want, l.Label)
+			}
+		})
 	}
 }
 
