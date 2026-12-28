@@ -108,7 +108,7 @@ func sessionText(v app.SessionView, hub, personal string) func(io.Writer) error 
 			fmt.Fprintf(w, "\nNarrative (%s):\n", when(n.At))
 			body(w, "  ", n.Text, show+" --fields narrative")
 		}
-		if err := slicesText(w, v.Progress); err != nil {
+		if err := slicesText(w, v.Progress, v.Observed); err != nil {
 			return err
 		}
 		if err := membersText(w, v.Members); err != nil {
@@ -142,7 +142,9 @@ func sessionText(v app.SessionView, hub, personal string) func(io.Writer) error 
 	}
 }
 
-func slicesText(w io.Writer, p *store.EpicProgress) error {
+// slicesText is the lead's record p of its Slices, and beside each that corex
+// saw further on (o) how far, and by what.
+func slicesText(w io.Writer, p *store.EpicProgress, o *store.ObservedProgress) error {
 	if p == nil || len(p.Slices) == 0 {
 		return nil
 	}
@@ -153,11 +155,30 @@ func slicesText(w io.Writer, p *store.EpicProgress) error {
 	if !p.PlanComplete {
 		title += ", plan not complete"
 	}
-	var rows []string
-	for _, s := range p.Slices {
-		rows = append(rows, row(cell(s.ID, 20), cell(string(s.Stage), 20), cell(s.Title, 80), cell(s.Note, 80)))
+	if !o.Raised() || len(o.Slices) != len(p.Slices) {
+		var rows []string
+		for _, s := range p.Slices {
+			rows = append(rows, row(cell(s.ID, 20), cell(string(s.Stage), 20), cell(s.Title, 80), cell(s.Note, 80)))
+		}
+		return table(w, title, "ID\tSTAGE\tTITLE\tNOTE", rows)
 	}
-	return table(w, title, "ID\tSTAGE\tTITLE\tNOTE", rows)
+	title += ", as the lead recorded " + when(p.UpdatedAt) + "; corex sees more since"
+	if o.Percent != nil {
+		title += fmt.Sprintf(" (%d%%)", *o.Percent)
+	}
+	var rows []string
+	for i, s := range p.Slices {
+		seen := "-"
+		if by := o.Slices[i].Evidence; by != nil {
+			ref := by.Ref
+			if by.Kind == store.EvidenceCommit {
+				ref = ref[:min(len(ref), 12)]
+			}
+			seen = fmt.Sprintf("%s, by %s %s", o.Slices[i].Stage, strings.ReplaceAll(string(by.Kind), "_", " "), cell(ref, 60))
+		}
+		rows = append(rows, row(cell(s.ID, 20), cell(string(s.Stage), 20), seen, cell(s.Title, 80), cell(s.Note, 80)))
+	}
+	return table(w, title, "ID\tSTAGE\tCOREX SEES\tTITLE\tNOTE", rows)
 }
 
 func membersText(w io.Writer, members []app.ViewMember) error {

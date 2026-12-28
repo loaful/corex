@@ -1,0 +1,223 @@
+package app
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/store"
+)
+
+func TestSlicesNamedInASubject(t *testing.T) {
+	plan := []store.SliceProgress{{ID: "S1", Branch: "cache/s1-core"}, {ID: "S2"}, {ID: "S2-b"}, {ID: "S3"}, {ID: "4"}}
+	for subject, want := range map[string][]string{
+		"Review S1: 1a2b3c..4d5e6f":            {"S1"},
+		"Re: s1 follow-up":                     {"S1"},
+		"S1-2 fixed another way":               {"S1"},
+		"S1 follow-up, and S3":                 {"S1", "S3"},
+		"review S2-b":                          {"S2-b"},
+		"Re-audit S1-S3":                       {"S1", "S2", "S2-b", "S3"},
+		"Review S1..S2":                        {"S1", "S2"},
+		"review cache/s1-core at 1a2b3c":       {"S1"},
+		"review the cache":                     nil,
+		"US1 and S10":                          nil,
+		"round 4 of the review":                nil,
+		"the S-curve in S3's diagram, 第 S2 部分": {"S2", "S3"},
+	} {
+		if got := slicesNamed(subject, plan); !slices.Equal(got, want) {
+			t.Errorf("%q names %q, want %q", subject, got, want)
+		}
+	}
+	if got := slicesNamed("have a look", plan[:1]); !slices.Equal(got, []string{"S1"}) {
+		t.Errorf("a plan of one Slice: %q", got)
+	}
+}
+
+func TestWorkBranchesAreTheEpicsOwn(t *testing.T) {
+	local := []string{"main", "cache/s1-core", "cache/s2-disk", "cache/s2-disk-again", "cache/s20-late", "other/s1-core", "login/s1", "epic/login-1a2b", "s1-loose"}
+	plan := func(branches ...string) (out []store.SliceProgress) {
+		for i, b := range branches {
+			out = append(out, store.SliceProgress{ID: "S" + strconv.Itoa(i+1), Branch: b})
+		}
+		return out
+	}
+	for name, c := range map[string]struct {
+		epic, head string
+		plan       []store.SliceProgress
+		want       []workBranch
+	}{
+		"named by the lead, one of them gone": {"login", "", plan("cache/s1-core", "cache/gone"), []workBranch{{"cache/s1-core", "S1"}}},
+		"one named tells the scope":           {"login", "", plan("cache/s1-core", ""), []workBranch{{"cache/s1-core", "S1"}, {"cache/s2-disk", "S2"}, {"cache/s2-disk-again", "S2"}}},
+		"the worktree's branch tells it":      {"billing", "cache/s2-disk", plan("", ""), []workBranch{{"cache/s1-core", "S1"}, {"cache/s2-disk", "S2"}, {"cache/s2-disk-again", "S2"}}},
+		"the Epic's name is it":               {"login", "", plan("", ""), []workBranch{{"login/s1", "S1"}}},
+		"another Epic's branch is not":        {"billing", "", plan("", ""), nil},
+		"the worktree's own, of no Slice":     {"billing", "epic/login-1a2b", plan("", ""), []workBranch{{"epic/login-1a2b", ""}}},
+		"the worktree's own, of the one":      {"billing", "epic/login-1a2b", plan(""), []workBranch{{"epic/login-1a2b", "S1"}}},
+	} {
+		if got := workBranches(c.epic, c.head, local, c.plan); !slices.Equal(got, c.want) {
+			t.Errorf("%s: %v, want %v", name, got, c.want)
+		}
+	}
+	if got := workBranches("login", "", []string{"login/s1-a"}, []store.SliceProgress{{ID: "1"}}); !slices.Equal(got, []workBranch{{"login/s1-a", "1"}}) {
+		t.Errorf("a Slice of the bare id 1: %v", got)
+	}
+}
+
+// commitAt makes a commit in dir at at, and returns its SHA.
+func commitAt(t *testing.T, dir, subject string, at time.Time) string {
+	t.Helper()
+	cmd := exec.Command("git", "-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", subject)
+	cmd.Env = append(os.Environ(), "GIT_COMMITTER_DATE="+at.Format(time.RFC3339), "GIT_AUTHOR_DATE="+at.Format(time.RFC3339))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("commit %s: %v %s", subject, err, out)
+	}
+	return diffGit(t, dir, "rev-parse", "HEAD")
+}
+
+// A lead that reports once and then only works: the list of Epics follows the
+// work, by the commits on the Slices' branches and by the mail with the
+// reviewer, beside the lead's record, which stays as it was.
+func TestTheListFollowsALeadThatForgetsToReport(t *testing.T) {
+	e, hub := cockpitWorld(t)
+	ctx := context.Background()
+	repo := gitRepo(t, t.TempDir(), "app")
+	at := time.Now().Add(-time.Hour).Truncate(time.Second)
+	step := func() time.Time { at = at.Add(time.Minute); return at }
+	e.Now = func() time.Time { return at }
+	diffGit(t, repo, "checkout", "-q", "-b", "main")
+	commitAt(t, repo, "start", at.Add(-time.Hour))
+	diffGit(t, repo, "update-ref", "refs/remotes/origin/main", "main")
+	lc, _, err := e.Store.EpicLifecycle("session:a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lc.Dir, lc.State, lc.OpenedAt = repo, store.EpicOpened, at.Add(-time.Minute)
+	if err := e.Store.PutEpicLifecycle(lc); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.RefreshSessionViewWith(ctx, Location{Block: "block:claude-01"}, RefreshRequest{Progress: &store.ProgressInput{PlanComplete: true, Slices: []store.SliceProgress{
+		{ID: "S1", Title: "Core model", Stage: store.StageImplementing, Branch: "cache/s1-core"},
+		{ID: "S2", Title: "Disk", Stage: store.StageQueued, Branch: "cache/s2-disk"},
+	}}}); err != nil {
+		t.Fatal(err)
+	}
+	look := func(want string) *store.ObservedProgress {
+		t.Helper()
+		epics := []CockpitEpic{{Server: fakeServer, SessionID: "session:a"}}
+		c, err := e.cockpitEpic(core.SessionKey{Server: fakeServer, SessionID: "session:a"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		epics[0] = c
+		e.ObserveEpics(ctx, epics)
+		if p := epics[0].Progress; p == nil || *p.Percent != 15 || p.Slices[1].Stage != store.StageQueued {
+			t.Errorf("the lead's record is %+v", p)
+		}
+		o := epics[0].Observed
+		got := "nothing"
+		if o != nil {
+			got = strings.Join([]string{string(o.Slices[0].Stage), string(o.Slices[1].Stage), strconv.Itoa(*o.Percent)}, " ")
+		}
+		if got != want {
+			t.Errorf("corex sees %s, want %s (%+v)", got, want, o)
+		}
+		return o
+	}
+	look("nothing")
+
+	diffGit(t, repo, "checkout", "-q", "-b", "cache/s1-core")
+	diffGit(t, repo, "branch", "cache/s2-disk") // cut early, and nothing on it
+	commitAt(t, repo, "the model", step())
+	if o := look("implementing queued 15"); o == nil || o.Raised() || o.Activity.Commits != 1 {
+		t.Errorf("a commit where the lead said implementing: %+v", o)
+	}
+
+	step()
+	asked := sendID(t, e, "claude-01", "--to", "codex-03", "--kind", "review_request", "--subject", "Review S1", "--body", "b")
+	sendID(t, e, "claude-01", "--to", "claude-02", "--kind", "todo", "--subject", "S2: the disk", "--body", "b") // to no reviewer
+	if o := look("review queued 38"); o != nil && (o.Slices[0].Reported != store.StageImplementing || o.Slices[0].Evidence.Ref != asked) {
+		t.Errorf("a request for review: %+v", o.Slices[0])
+	}
+
+	step()
+	sendID(t, e, "codex-03", "--to", "claude-01", "--kind", "review_response", "--subject", "Re: Review S1", "--body", "one flag")
+	look("review queued 38")
+	fix := commitAt(t, repo, "the flag", step())
+	if o := look("rework queued 43"); o != nil && o.Slices[0].Evidence.Ref != fix {
+		t.Errorf("a commit after the answer: %+v", o.Slices[0])
+	}
+
+	// S2 is stacked on S1: S1's commits on its branch are no work on S2.
+	diffGit(t, repo, "branch", "-f", "cache/s2-disk", "cache/s1-core")
+	look("rework queued 43")
+	diffGit(t, repo, "checkout", "-q", "cache/s2-disk")
+	commitAt(t, repo, "the disk", step())
+	look("rework implementing 58")
+
+	// The list a program reads has both, and leaves one out that it did not ask
+	// for; the lead's next record stands alone again.
+	raw, err := asPane(e, "block:pi-05").ReadCockpitView(ctx, cockpitEnv(map[string]string{"REX_BLOCK": "block:pi-05", "REX_SERVER": fakeServer}), CockpitViewRequest{Hub: hub})
+	if err != nil || strings.Contains(string(raw), `"observed"`) {
+		t.Errorf("the records alone say what corex saw: %v", err)
+	}
+	step()
+	if _, err := e.RefreshSessionViewWith(ctx, Location{Block: "block:claude-01"}, RefreshRequest{Progress: &store.ProgressInput{PlanComplete: true, Slices: []store.SliceProgress{
+		{ID: "S1", Title: "Core model", Stage: store.StageDone}, {ID: "S2", Title: "Disk", Stage: store.StageImplementing}}}}); err != nil {
+		t.Fatal(err)
+	}
+	c, err := e.cockpitEpic(core.SessionKey{Server: fakeServer, SessionID: "session:a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	epics := []CockpitEpic{c}
+	if e.ObserveEpics(ctx, epics); epics[0].Observed != nil {
+		t.Errorf("after the lead's next record: %+v", epics[0].Observed)
+	}
+	if b, _, _ := e.Store.ReadView("session:a"); strings.Contains(string(b), "observed") {
+		t.Error("what corex saw is stored in the view")
+	}
+}
+
+// In the worktree corex leased for the Epic, the branch checked out tells its
+// scope. Once git-slot no longer holds the slot for it, what is checked out
+// there is another's work.
+func TestTheWorktreeOfAnEpicTellsItsBranches(t *testing.T) {
+	e, stub, session, a := keptSlotWorld(t)
+	ctx := context.Background()
+	lc, _, err := e.Store.EpicLifecycle(session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := []store.SliceProgress{{ID: "S1", Title: "one", Stage: store.StageQueued}, {ID: "S2", Title: "two", Stage: store.StageQueued}}
+	since := time.Now().Add(-time.Hour)
+	seen := func(want ...string) {
+		t.Helper()
+		got, err := e.sliceCommits(ctx, lc, since, plan)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var of []string
+		for _, c := range got {
+			of = append(of, strings.Join(c.Slices, "+"))
+		}
+		if !slices.Equal(of, want) {
+			t.Errorf("the commits seen are of %q, want %q", of, want)
+		}
+	}
+	seen("") // on the Epic's first branch, of no Slice
+	diffGit(t, a.Path, "checkout", "-q", "-f", "-b", "cache/s2-disk", a.Base)
+	commitAt(t, a.Path, "the disk", time.Now())
+	seen("S2")
+	stub.set(func(s *stubState) {
+		for i := range s.Slots {
+			s.Slots[i].Lease = "another"
+		}
+	})
+	seen()
+}

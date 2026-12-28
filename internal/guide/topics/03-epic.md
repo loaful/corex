@@ -47,7 +47,7 @@ agent works or holds unread mail, or its worktree is dirty or unpushed.
 ## Watch and read
 
 ```bash
-corex epic list --fields session_id,name,dir,lifecycle,stopped,hand_back,narrative,progress
+corex epic list --fields session_id,name,dir,lifecycle,stopped,hand_back,narrative,progress,observed
 corex epic list --include-closed --closed-within 24h --fields session_id,name,lifecycle,progress
 corex epic show <session_id> --fields lifecycle,obligations,hand_back
 corex epic link <session_id> # link an Epic to this session's Hub
@@ -98,14 +98,19 @@ corex epic messages --ids <id>,<id> --max-body-bytes 4096 # read session mail, r
 The lead keeps `summary` and Slice `progress` current: pipe JSON to
 `epic refresh --input -` with the full `slices[]` (each `id`, `title`,
 `stage`: `queued`, `implementing`, `review`, `rework`, `approved`, `done`,
-`blocked`) whenever a stage changes, `"plan_complete": false` until the split
-is whole. At most 32 Slices:
+`blocked`, and its `branch`) whenever a stage changes, `"plan_complete": false`
+until the split is whole. At most 32 Slices:
 
 ```json
-{"summary":"S1 in review","progress":{"plan_complete":true,"slices":[{"id":"S1","title":"Core model","stage":"review"}]}}
+{"summary":"S1 in review","progress":{"plan_complete":true,"slices":[{"id":"S1","title":"Core model","stage":"review","branch":"cache/s1-core"}]}}
 ```
 
 At the hand-back mark delivered Slices `done`; never clear progress.
+
+`progress` is the lead's word alone. Beside it `observed` is what corex saw since
+that record: commits on a Slice's branch (`implementing`), a request to a reviewer
+whose subject names the Slice (`review`), and commits after the answer (`rework`),
+each with its `evidence`. corex takes no Slice for `approved` or `done`.
 
 ## Hand-back
 

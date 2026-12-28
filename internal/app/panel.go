@@ -74,7 +74,14 @@ type panelState struct {
 	// cockpit is the last cockpit told, by link: an Epic that cannot be
 	// read this time is shown as it was then (panelCockpit).
 	cockpit map[core.SessionKey]PanelEpic
+	// observed is what corex saw of each session at observedAt.
+	observed   map[core.SessionKey]*store.ObservedProgress
+	observedAt time.Time
 }
+
+// panelObserves is how often a panel looks for work since the leads' last
+// records (observed): it asks git, so not at every tick.
+const panelObserves = 30 * time.Second
 
 // Panel streams the panel of the caller's Rex session, or of session when
 // set, to w until ctx ends, for the caller whose environment getenv reads.
@@ -106,6 +113,7 @@ func (s *streamer) panelNow(held []agent) (PanelProjection, error) {
 	if err != nil {
 		return p, err
 	}
+	s.observePanel(&p)
 	if s.panel.told, err = panelKey(p); err != nil {
 		return p, err
 	}
@@ -114,6 +122,42 @@ func (s *streamer) panelNow(held []agent) (PanelProjection, error) {
 		s.panel.cockpit[pe.link] = pe
 	}
 	return p, nil
+}
+
+// observePanel sets what corex saw of the session and of each Epic in p, as of
+// at most panelObserves ago. A record of the lead's since then is newer than
+// what was seen, which is left out until the next look.
+func (s *streamer) observePanel(p *PanelProjection) {
+	key := func(c CockpitEpic) core.SessionKey {
+		return core.SessionKey{Server: c.Server, SessionID: c.SessionID}
+	}
+	epics := make([]CockpitEpic, 0, len(p.Cockpit)+1)
+	for _, pe := range p.Cockpit {
+		epics = append(epics, pe.CockpitEpic)
+	}
+	if p.View != nil {
+		epics = append(epics, CockpitEpic{Server: p.View.Session.Server, SessionID: p.View.Session.SessionID, Progress: p.View.Progress})
+	}
+	if now := s.e.now(); now.Sub(s.panel.observedAt) >= panelObserves {
+		s.e.ObserveEpics(context.Background(), epics)
+		s.panel.observed, s.panel.observedAt = map[core.SessionKey]*store.ObservedProgress{}, now
+		for _, c := range epics {
+			s.panel.observed[key(c)] = c.Observed
+		}
+	}
+	at := func(c CockpitEpic) *store.ObservedProgress {
+		o := s.panel.observed[key(c)]
+		if o != nil && c.Progress != nil && !o.Since.Equal(c.Progress.UpdatedAt) {
+			return nil
+		}
+		return o
+	}
+	for i := range p.Cockpit {
+		p.Cockpit[i].Observed = at(epics[i])
+	}
+	if p.View != nil {
+		p.View.Observed = at(epics[len(epics)-1])
+	}
 }
 
 // panelTick tells the panel when it changed since it was last told. A look

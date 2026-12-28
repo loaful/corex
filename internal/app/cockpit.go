@@ -88,7 +88,10 @@ type CockpitEpic struct {
 	GrantRevision     int                 `json:"grant_revision,omitempty"`
 	Narrative         *ViewNarrative      `json:"narrative,omitempty"`
 	Progress          *store.EpicProgress `json:"progress"`
-	HasView           bool                `json:"has_view"`
+	// Observed is what corex saw since the lead recorded Progress
+	// (ObserveEpics); absent when that is nothing.
+	Observed *store.ObservedProgress `json:"observed,omitempty"`
+	HasView  bool                    `json:"has_view"`
 }
 
 // ObligationHandBack is a hand-back the Hub has not closed its Epic on.

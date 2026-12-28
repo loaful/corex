@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
@@ -223,6 +224,9 @@ func epicList(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if err != nil {
 		return cli.Result{}, err
 	}
+	if wants(in, "observed") {
+		env.ObserveEpics(ctx, page.Items)
+	}
 	data := epicPage{List: page, Hub: v.Hub, Personal: string(v.Personal), SessionID: v.SessionID, Slots: v.Slots}
 	return cli.Result{Data: data, Human: data.text}, nil
 }
@@ -274,7 +278,16 @@ func epicShow(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if err := json.Unmarshal(raw, &v); err != nil {
 		return cli.Result{}, err
 	}
+	if wants(in, "observed") {
+		env.ObserveSession(ctx, &v)
+	}
 	return cli.Result{Data: v, Human: sessionText(v, in.Str("hub"), in.Str("personal"))}, nil
+}
+
+// wants reports whether the result of in shows field: --fields names it, or is
+// not given.
+func wants(in cli.Input, field string) bool {
+	return !in.Has("fields") || slices.Contains(strings.Split(in.Str("fields"), ","), field)
 }
 
 // epicRefresh rebuilds the lead's session view, keeping or replacing its

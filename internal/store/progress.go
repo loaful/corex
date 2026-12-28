@@ -217,34 +217,7 @@ func DeriveProgress(in ProgressInput, prev *EpicProgress, now time.Time) (EpicPr
 	if err != nil {
 		return EpicProgress{}, false, err
 	}
-	var counts StageCounts
-	sum := 0
-	for _, s := range norm.Slices {
-		sum += stageWeight[s.Stage]
-		switch s.Stage {
-		case StageQueued:
-			counts.Queued++
-		case StageImplementing:
-			counts.Implementing++
-		case StageReview:
-			counts.Review++
-		case StageRework:
-			counts.Rework++
-		case StageApproved:
-			counts.Approved++
-		case StageDone:
-			counts.Done++
-		case StageBlocked:
-			counts.Blocked++
-		}
-	}
-	var percent *int
-	if norm.PlanComplete && len(norm.Slices) > 0 {
-		n := len(norm.Slices)
-		// Rounded arithmetic mean (half-up) in exact integer arithmetic.
-		p := (2*sum + n) / (2 * n)
-		percent = &p
-	}
+	done, counts, percent := derivedStages(norm)
 
 	same := prev != nil &&
 		prev.GoalID == norm.GoalID &&
@@ -271,10 +244,43 @@ func DeriveProgress(in ProgressInput, prev *EpicProgress, now time.Time) (EpicPr
 		PlanComplete: norm.PlanComplete,
 		Slices:       norm.Slices,
 		TotalSlices:  len(norm.Slices),
-		DoneSlices:   counts.Done,
+		DoneSlices:   done,
 		Counts:       counts,
 		Percent:      percent,
 		Revision:     rev,
 		UpdatedAt:    updatedAt,
 	}, changed, nil
+}
+
+// derivedStages are the fields of a progress that its Slices' stages come to:
+// how many are done, how many are at each stage, and the percent (nil while
+// the plan is not complete, or has no Slice).
+func derivedStages(norm ProgressInput) (done int, counts StageCounts, percent *int) {
+	sum := 0
+	for _, s := range norm.Slices {
+		sum += stageWeight[s.Stage]
+		switch s.Stage {
+		case StageQueued:
+			counts.Queued++
+		case StageImplementing:
+			counts.Implementing++
+		case StageReview:
+			counts.Review++
+		case StageRework:
+			counts.Rework++
+		case StageApproved:
+			counts.Approved++
+		case StageDone:
+			counts.Done++
+		case StageBlocked:
+			counts.Blocked++
+		}
+	}
+	if norm.PlanComplete && len(norm.Slices) > 0 {
+		n := len(norm.Slices)
+		// Rounded arithmetic mean (half-up) in exact integer arithmetic.
+		p := (2*sum + n) / (2 * n)
+		percent = &p
+	}
+	return counts.Done, counts, percent
 }
