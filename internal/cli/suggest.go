@@ -104,11 +104,7 @@ func meant(e *fault.Error, before, suggestions, after []string) *fault.Error {
 	for _, w := range after {
 		line = append(line, core.ShellWord(w))
 	}
-	next := strings.Join(line, " ")
-	if len(next) > movedHintMax {
-		return e
-	}
-	return e.WithNext(next)
+	return e.WithNext(strings.Join(line, " "))
 }
 
 // unknownWord is the usage error for a word that names nothing under group,
