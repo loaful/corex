@@ -147,7 +147,7 @@ func TestOutcomeExitCode(t *testing.T) {
 
 func TestMailSentenceCarriesNoMessageContent(t *testing.T) {
 	d := sentence(2, []Sender{ClassifySender(SenderVerdict{Committed: true, Op: OpSend, HasToken: true, From: "claude-02"})}, "/x/corex")
-	want := `AMQ: 2 unread from claude-02. Run /x/corex mail drain --include-body`
+	want := `AMQ: 2 unread from claude-02. Run /x/corex mail drain`
 	if d != want {
 		t.Fatalf("got %q\nwant %q", d, want)
 	}
@@ -197,7 +197,7 @@ func TestMailSentenceTeachesAdapterDrainNotBareAmq(t *testing.T) {
 	if bareAmq.MatchString(n) {
 		t.Errorf("notice teaches bare amq mail, which skips the gateway: %q", n)
 	}
-	want := "AMQ: 3 unread from codex-07. Run /x/corex mail drain --include-body"
+	want := "AMQ: 3 unread from codex-07. Run /x/corex mail drain"
 	if n != want {
 		t.Errorf("got %q, want %q", n, want)
 	}

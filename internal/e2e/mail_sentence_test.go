@@ -171,7 +171,7 @@ func TestS7PathCommandResolutionInRealHookAndWakerInject(t *testing.T) {
 			if tc.wantBare {
 				wantCmd = "corex"
 			}
-			want := fmt.Sprintf("AMQ: 1 unread from unverified. Run %s mail drain --include-body", wantCmd)
+			want := fmt.Sprintf("AMQ: 1 unread from unverified. Run %s mail drain", wantCmd)
 			if doc.HookSpecificOutput.AdditionalContext != want {
 				t.Errorf("hook PATH=%q:\ngot  %q\nwant %q", tc.pathEnv, doc.HookSpecificOutput.AdditionalContext, want)
 			}
@@ -231,7 +231,7 @@ func TestS7PathCommandResolutionInRealHookAndWakerInject(t *testing.T) {
 			// this one: every doorbell names the bare command, and the one for
 			// this message comes.
 			bell := func(n int) string {
-				return fmt.Sprintf("AMQ: %d unread from unverified. Run corex mail drain --include-body", n)
+				return fmt.Sprintf("AMQ: %d unread from unverified. Run corex mail drain", n)
 			}
 			pollUntil(t, "doorbell for "+tc.name, 20*time.Second, func() bool {
 				lines := strings.Split(strings.TrimRight(w.got("alice"), "\n"), "\n")

@@ -64,7 +64,7 @@ func (w *projectEpics) is(t *testing.T, when, block, role string, holds bool) ag
 	return a
 }
 
-const doorbell = "AMQ: 1 unread from notify. Run corex mail drain --include-body"
+const doorbell = "AMQ: 1 unread from notify. Run corex mail drain"
 
 // The agent that holds the project becomes the Coordinator with no restart, and is a
 // personal agent again after the end: by name at its own next prompt, which

@@ -9,6 +9,7 @@ import (
 	"github.com/loaful/corex/internal/cli"
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/store"
 	"github.com/loaful/corex/internal/trust"
 )
 
@@ -44,6 +45,12 @@ func dflt(fl cli.Flag, v string) cli.Flag { fl.Default = v; return fl }
 
 func rep(fl cli.Flag) cli.Flag { fl.Repeat = true; return fl }
 
+// several lets more values follow the first of a repeatable flag.
+func several(fl cli.Flag, more func(string) bool) cli.Flag {
+	fl.Repeat, fl.More = true, more
+	return fl
+}
+
 // orWord lets the path fl be word instead, which then names no path.
 func orWord(fl cli.Flag, word string) cli.Flag { fl.Enum = append(fl.Enum, word); return fl }
 
@@ -77,6 +84,7 @@ func registry() *cli.Registry {
 			Groups:       groups(),
 			Commands:     commands(),
 			Renamed:      renamed,
+			Moved:        moved,
 			OperatorGate: app.OperatorGate,
 			OnGuardDenied: func(ctx context.Context, cmd *cli.Command, in cli.Input, getenv func(string) string, err *fault.Error) *fault.Error {
 				// A preview, a read-only command (its refusal changed
@@ -99,6 +107,30 @@ func registry() *cli.Registry {
 
 // renamed is what corex called a project up to v1.12.0.
 var renamed = map[string]string{"desk": "project", "no-desk": "no-project", "from_desk": "from_project", "last_desk": "last_project"}
+
+// moved is what corex took up to v1.13.0 and takes no more.
+var moved = []cli.Moved{
+	{Path: path("mail", "drain"), Flags: map[string]cli.MovedFlag{"include-body": {Bool: true, Why: "--include-body is gone: a drain always gives the bodies"}}},
+	{Path: path("mail", "read"), Flags: idIsArg},
+	{Path: path("mail", "reply"), Flags: idIsArg},
+	{Path: path("mail", "thread"), Flags: map[string]cli.MovedFlag{
+		"id":           {Arg: true, Why: "--id is gone: the thread is an argument"},
+		"include-body": {Bool: true, Why: "--include-body is gone: a thread always comes with the bodies"},
+	}},
+	{Path: path("mail", "trace"), Flags: idIsArg},
+	{Path: path("mail", "dlq", "read"), Flags: idIsArg},
+	{Path: path("mail", "dlq", "retry"), Flags: idIsArg},
+	{Path: path("epic", "messages"), Now: path("mail", "read"), Flags: map[string]cli.MovedFlag{"ids": {Arg: true}}},
+	{Path: path("epic", "refresh"), Now: path("epic", "progress"), Object: oldRefresh, Flags: map[string]cli.MovedFlag{
+		"input": {JSON: true}, "progress": {JSON: true}, "clear-progress": {Bool: true, To: "clear"}}},
+	{Path: path("epic", "handback"), Flags: map[string]cli.MovedFlag{
+		"grant-sha256": {Beside: "grant-revision", Why: "--grant-sha256 is gone: corex knows the sha of a revision"}}},
+	{Path: path("epic", "close"), Check: oldClosePin, Flags: map[string]cli.MovedFlag{
+		"expected-seq":    {To: "hand-back", Why: "--expected-seq and --expected-digest are now --hand-back: a hand-back's text never changes under its seq"},
+		"expected-digest": {Beside: "hand-back", Why: "--expected-seq and --expected-digest are now --hand-back: a hand-back's text never changes under its seq"}}},
+}
+
+var idIsArg = map[string]cli.MovedFlag{"id": {Arg: true, Why: "--id is gone: the message is an argument"}}
 
 func groups() []cli.Group {
 	return []cli.Group{
@@ -166,8 +198,8 @@ func commands() []*cli.Command {
 			Flags: []cli.Flag{
 				req(f("subject", cli.KindSingleLine, "the subject (a started peer's task label)")),
 				req(f("body", cli.KindBody, "the message (a started peer's brief): text, @FILE, or -")),
-				dflt(enum("kind", mailKinds, "the amq kind; only question, review_request, todo, and brainstorm start or resume an agent"), "question"),
-				f("grant", cli.KindFile, "the user's grant file the brief cites (allows a start)"),
+				enum("kind", mailKinds, "the amq kind; only question, review_request, todo, and brainstorm start or resume an agent (default: review_request for a reviewer, todo for another role, question for a handle)"),
+				f("grant", cli.KindFile, "the user's grant file the brief cites (allows a start; default, for an Epic's lead: the Epic's grant)"),
 				f("asked", cli.KindBody, "the user's own words asking for a new agent (allows a start)"),
 				enum("harness", harnesses, "the CLI of a start (default: by role)"),
 				b("council", "a read-only role (reviewer, architect): one seat per harness of its routing, each asked for SCORE: <n>/10; when any seat cannot be mailed or launched, none is"),
@@ -175,14 +207,15 @@ func commands() []*cli.Command {
 				b("split", "open a launched agent in a pane beside you, when the human asked"),
 				{Name: "news-within", Value: cli.Value{Kind: cli.KindDuration, MaxDuration: "720h"}, Help: "one notice if the agent sends you nothing about this message within this duration (e.g. 20m), as in mail send; with --council, one per seat"},
 				dflt(f("timeout", cli.KindDuration, "how long to wait for a launched agent's adoption"), "45s"),
+				progressFlag(),
 			},
 			Tier: cli.TierLaunch, Mutating: true, DryRun: true, Input: true, Audience: cli.AudienceAgent,
 			Result: "{action, handles, block, harness, passed_over, startup, ...}; refused exits 3 (cap_reached 5), not adopted exits 7",
 			Guardrails: []string{"never from a personal agent; a request kind only; no cycle; depth 2 at most; 6 live agents per session",
-				"a new agent needs --asked (the user's words) or --grant", "allowed in the delegated lane (ME_LANE=delegated): Epics coordinate through it"},
-			Examples: []string{`corex agent summon reviewer --subject "review S1" --body @brief.md --grant grant.md --kind review_request`,
+				"a new agent needs --asked (the user's words) or --grant, which an Epic's lead has already", "allowed in the delegated lane (ME_LANE=delegated): Epics coordinate through it"},
+			Examples: []string{`corex agent summon reviewer --subject "review S1" --body @brief.md --progress S1=review`,
 				`corex agent summon claude-02 --subject "question" --body "Which base?" --dry-run`},
-			Run: agentSummon,
+			Run: reporting(agentSummon),
 		},
 		{
 			Path: path("agent", "await"), Summary: "wait for the agent started in a block, then report its startup",
@@ -194,13 +227,14 @@ func commands() []*cli.Command {
 			Run:      agentAwait,
 		},
 		{
-			Path: path("agent", "retire"), Summary: "close a finished peer of this Rex session: depart it, retire its waker, close its pane",
-			Args:  []cli.Arg{a("handle", cli.KindHandle, true, "the peer to retire")},
-			Flags: []cli.Flag{b("force", "only when the user says so: retire it while it works or holds unread mail that would wake it (non-urgent passive mail does not)")},
-			Tier:  cli.TierRecoverable, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceAgent,
-			Result:     "{handle, block, action, pane, ...}; not at rest exits 5 (busy)",
+			Path: path("agent", "retire"), Summary: "close finished peers of this Rex session, each once it is at rest: depart it, retire its waker, close its pane",
+			Args: []cli.Arg{rest("handle", cli.KindHandle, true, "the peers to retire")},
+			Flags: []cli.Flag{dflt(f("timeout", cli.KindDuration, "how long to wait for a peer that still works"), "90s"),
+				b("force", "only when the user says so: retire it while it works or holds unread mail that would wake it (non-urgent passive mail does not)")},
+			Tier: cli.TierRecoverable, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceAgent,
+			Result:     "{items: [{handle, retired, block, action, pane, error}]}; one still not at rest exits 5 (busy), one of several that stayed exits 7",
 			Guardrails: []string{"never a personal agent, a consultant, an Epic's lead, nor yourself", "--force skips only the busy check, and only the user authorizes it"},
-			Examples:   []string{"corex agent retire codex-03", "corex agent retire codex-03 --dry-run"},
+			Examples:   []string{"corex agent retire codex-03", "corex agent retire codex-03 codex-04", "corex agent retire codex-03 --dry-run"},
 			Run:        agentRetire,
 		},
 		{
@@ -220,60 +254,63 @@ func commands() []*cli.Command {
 				req(f("body", cli.KindBody, "the message: text, @FILE, or -")),
 				enum("kind", mailKinds, "the amq kind"),
 				enum("priority", priorities, "the priority"),
-				enum("notify", notifyIntents, "notification intent: wake or passive (required for --kind status; default wake otherwise; cannot combine passive with --priority urgent)"),
+				enum("notify", notifyIntents, "whether it wakes the recipient (default wake); passive waits for their next drain and never goes with --priority urgent"),
 				{Name: "follow-up", Value: cli.Value{Kind: cli.KindDuration, MaxDuration: "720h"}, Help: "notify you if the recipient has not closed or replied after this duration (e.g. 30m)"},
 				{Name: "news-within", Value: cli.Value{Kind: cli.KindDuration, MaxDuration: "720h"}, Help: "one notice if the recipient sends you nothing about this message within this duration (e.g. 20m)"},
 				enum("reminder-notify", notifyIntents, "notification intent of --follow-up and --news-within notices: wake or passive (default wake)"),
 				f("thread", cli.KindThreadID, "the thread; required when --to names more than one distinct handle"),
 				f("refs", cli.KindMessageIDs, "related message ids"),
+				progressFlag(),
 			},
 			Tier: cli.TierOutward, Mutating: true, DryRun: true, Input: true, Audience: cli.AudienceAgent,
 			Result:     "amq's send result: {id, thread, to, subject, ...}",
 			Guardrails: []string{"Epics do not mail each other, and no Epic member mails a personal agent: the Hub's inbox carries what an Epic tells the user", "allowed in the delegated lane (ME_LANE=delegated)"},
-			Examples:   []string{`corex mail send --to claude-02 --subject "done" --body "S1 is ready"`, `corex mail send --to codex-01,agy-03 --thread design/cache --kind status --notify wake --subject "Round 1 ledger" --body @ledger.md`, "cat <<'EOF' | corex mail send --input -\n{\"to\":\"claude-02\",\"subject\":\"done\",\"body\":\"S1 is ready\"}\nEOF"},
-			Run:        mailSend,
+			Examples:   []string{`corex mail send --to claude-02 --subject "done" --body "S1 is ready"`, `corex mail send --to codex-01,agy-03 --thread design/cache --kind status --subject "Round 1 ledger" --body @ledger.md`, "cat <<'EOF' | corex mail send --input -\n{\"to\":\"claude-02\",\"subject\":\"done\",\"body\":\"S1 is ready\"}\nEOF"},
+			Run:        reporting(mailSend),
 		},
 		{
 			Path: path("mail", "reply"), Summary: "reply to a message in your mailbox",
+			Args: []cli.Arg{a("id", cli.KindMessageID, true, "the message to answer")},
 			Flags: []cli.Flag{
-				req(f("id", cli.KindMessageID, "the message to answer")),
 				req(f("body", cli.KindBody, "the reply: text, @FILE, or -")),
 				enum("kind", mailKinds, "the amq kind"),
 				enum("priority", priorities, "the priority"),
-				enum("notify", notifyIntents, "notification intent: wake or passive (required when kind is status, including replies to todo or status, unless non-urgent --labels done; cannot combine passive with --priority urgent)"),
+				enum("notify", notifyIntents, "whether it wakes the recipient (default wake, but passive for a status that answers a status); passive never goes with --priority urgent"),
 				f("labels", cli.KindSingleLine, "labels, comma-separated (e.g. done; without --notify a non-urgent done reply wakes the sender of a question, review_request, or todo, and is passive otherwise)"),
 				{Name: "follow-up", Value: cli.Value{Kind: cli.KindDuration, MaxDuration: "720h"}, Help: "notify you if the recipient has not closed or replied after this duration (e.g. 30m)"},
 				{Name: "news-within", Value: cli.Value{Kind: cli.KindDuration, MaxDuration: "720h"}, Help: "one notice if the recipient sends you nothing about this message within this duration (e.g. 20m)"},
 				enum("reminder-notify", notifyIntents, "notification intent of --follow-up and --news-within notices: wake or passive (default wake)"),
+				progressFlag(),
 			},
 			Tier: cli.TierOutward, Mutating: true, DryRun: true, Input: true, Audience: cli.AudienceAgent,
 			Result:   "amq's reply result: {id, thread, to, ...}; for a lead's reply to a message from the Hub (operator hub:<seq>), which its inbox keeps: {session_id, hub, inbox_seq, in_reply_to, added, replayed}",
-			Examples: []string{`corex mail reply --id 2026-11-17T18-41-43.284Z_pid65763_92afbd15 --body "yes"`, `corex mail reply --id 2026-11-17T18-41-43.284Z_pid65763_92afbd15 --notify wake --body "update"`, `corex mail reply --id 2026-11-17T18-41-43.284Z_pid65763_92afbd15 --labels done --body "finished"`, `corex mail reply --id 2026-11-17T18-41-43.284Z_pid65763_92afbd15 --body @answer.md --dry-run`},
-			Run:      mailReply,
+			Examples: []string{`corex mail reply 2026-11-17T18-41-43.284Z_pid65763_92afbd15 --body "yes"`, `corex mail reply 2026-11-17T18-41-43.284Z_pid65763_92afbd15 --labels done --body "finished"`, `corex mail reply 2026-11-17T18-41-43.284Z_pid65763_92afbd15 --body @answer.md --dry-run`},
+			Run:      reporting(mailReply),
 		},
 		{
-			Path: path("mail", "read"), Summary: "read one message by id (it stays where it is)",
-			Flags: []cli.Flag{req(f("id", cli.KindMessageID, "the message")), num("max-body-bytes", "16384", 1, 262144, "cap the body; the full text spills to a 0600 file named in full_path")},
+			Path: path("mail", "read"), Summary: "read messages by id, yours or, as an Epic's lead, any of your session's; it takes none, and an unread one stays unread",
+			Args:  []cli.Arg{rest("id", cli.KindMessageID, true, "the messages")},
+			Flags: []cli.Flag{num("max-body-bytes", "16384", 1, 262144, "cap each body; the full text spills to a 0600 file named in full_path")},
 			Tier:  cli.TierRead, Audience: cli.AudienceAgent,
-			Result:   "{header, body, truncated, full_path, total_bytes}",
-			Examples: []string{"corex mail read --id 2026-11-17T18-41-43.284Z_pid65763_92afbd15", "corex mail read --id 2026-11-17T18-41-43.284Z_pid65763_92afbd15 --max-body-bytes 4096"},
+			Result:   "{items: [{id, from, to, subject, thread, kind, priority, created, body, truncated, full_path, total_bytes}], missing: [{id, reason}]}, as mail drain gives them; with one missing, exit 4 with the others in items",
+			Examples: []string{"corex mail read 2026-11-17T18-41-43.284Z_pid65763_92afbd15", "corex mail read 2026-11-17T18-41-43.284Z_pid65763_92afbd15 2026-11-17T18-52-03.114Z_pid65801_1b2c3d4e --max-body-bytes 4096"},
 			Run:      mailRead,
 		},
 		{
-			Path: path("mail", "drain"), Summary: "take your unread mail the gateway admits: each is moved to read and receipted",
+			Path: path("mail", "drain"), Summary: "take your unread mail, bodies and all: each message the gateway admits is moved to read and receipted",
 			Flags: []cli.Flag{
-				b("include-body", "include each body (capped by --max-body-bytes)"),
 				b("for-turn", "order urgent -> other wake-eligible (full body) -> passive (<=160-char digest + read pointer) before --limit, and report remaining unread counts"),
 				num("limit", "20", 1, 100, "at most this many messages"),
 				num("max-body-bytes", "16384", 1, 262144, "cap each body; the full text spills to a 0600 file"),
 			},
 			Tier: cli.TierUndoable, Mutating: true, Audience: cli.AudienceAgent,
-			Result: "the messages are data.items (there is no data.messages): [{id, from, to, subject, thread, kind, priority, notify, created, refs, context, moved_to_cur, body, truncated, total_bytes, full_path}] (body with --include-body; full_path when the body spilled), with data.total and data.truncated (more unread may wait); with --for-turn, also data.passive digests and data.remaining {urgent, eligible, passive} counts",
+			Result: "the messages are data.items (there is no data.messages): [{id, from, to, subject, thread, kind, priority, notify, created, refs, context, moved_to_cur, body, truncated, total_bytes, full_path}] (full_path when the body spilled), with data.total and data.truncated (more unread may wait); with --for-turn, also data.passive digests and data.remaining {urgent, eligible, passive} counts",
 			Guardrails: []string{
 				"takes what it returns: each message moves to read, so a parser that reads the wrong key loses it; read data.items",
-				"to look without taking, `corex mail list --new` (metadata and a 200-character snippet), then `corex mail read --id <id>`",
+				"to look without taking, `corex mail list --new` (metadata and a 200-character snippet), then `corex mail read <id>`",
+				"a todo or review_request it takes becomes your pane's label",
 			},
-			Examples: []string{"corex mail drain --include-body", "corex mail drain --include-body | jq -r '.data.items[] | \"\\(.id) \\(.from): \\(.subject)\\n\\(.body)\"'", "corex mail drain --for-turn --limit 10"},
+			Examples: []string{"corex mail drain", "corex mail drain | jq -r '.data.items[] | \"\\(.id) \\(.from): \\(.subject)\\n\\(.body)\"'", "corex mail drain --for-turn --limit 10"},
 			Run:      mailDrain,
 		},
 		{
@@ -286,21 +323,21 @@ func commands() []*cli.Command {
 			Run:         mailList,
 		},
 		{
-			Path: path("mail", "thread"), Summary: "the messages of a thread in your mailbox you may read",
-			Flags: []cli.Flag{req(f("id", cli.KindThreadID, "the thread, such as p2p/alice__bob")), b("include-body", "include each body (capped)"),
-				num("limit", "20", 1, 100, "at most this many messages"), num("max-body-bytes", "16384", 1, 262144, "cap each body")},
-			Tier: cli.TierRead, Audience: cli.AudienceAgent,
+			Path: path("mail", "thread"), Summary: "the messages of a thread in your mailbox you may read, bodies and all",
+			Args:  []cli.Arg{a("id", cli.KindThreadID, true, "the thread, such as p2p/alice__bob")},
+			Flags: []cli.Flag{num("limit", "20", 1, 100, "at most this many messages"), num("max-body-bytes", "16384", 1, 262144, "cap each body")},
+			Tier:  cli.TierRead, Audience: cli.AudienceAgent,
 			Result:   "{items}; a thread with nothing you may read exits 4 (not_found, kind thread)",
-			Examples: []string{"corex mail thread --id p2p/claude-02__codex-01", "corex mail thread --id p2p/claude-02__codex-01 --include-body"},
+			Examples: []string{"corex mail thread p2p/claude-02__codex-01", "corex mail thread p2p/claude-02__codex-01 --limit 5"},
 			Run:      mailThread,
 		},
 		{
 			Path: path("mail", "trace"), Summary: "amq's delivery evidence for a message you may read",
-			Args:  []cli.Arg{a("id", cli.KindMessageID, false, "the message (the older positional form of --id)")},
-			Flags: []cli.Flag{f("id", cli.KindMessageID, "the message"), b("follow", "also follow each authorized recipient's delivery, receipt, and replies you may read")},
+			Args:  []cli.Arg{a("id", cli.KindMessageID, true, "the message")},
+			Flags: []cli.Flag{b("follow", "also follow each authorized recipient's delivery, receipt, and replies you may read")},
 			Tier:  cli.TierRead, Audience: cli.AudienceAgent,
 			Result:   "amq's trace, scoped to what the gateway lets you see",
-			Examples: []string{"corex mail trace --id 2026-11-17T18-41-43.284Z_pid65763_92afbd15", "corex mail trace --id 2026-11-17T18-41-43.284Z_pid65763_92afbd15 --follow --json"},
+			Examples: []string{"corex mail trace 2026-11-17T18-41-43.284Z_pid65763_92afbd15", "corex mail trace 2026-11-17T18-41-43.284Z_pid65763_92afbd15 --follow --json"},
 			Run:      mailTrace,
 		},
 		{
@@ -314,18 +351,19 @@ func commands() []*cli.Command {
 		},
 		{
 			Path: path("mail", "dlq", "read"), Summary: "read a dead letter and why it failed",
-			Flags: []cli.Flag{req(f("id", cli.KindMessageID, "the dead letter"))},
-			Tier:  cli.TierRead, Audience: cli.AudienceAgent,
+			Args: []cli.Arg{a("id", cli.KindMessageID, true, "the dead letter")},
+			Tier: cli.TierRead, Audience: cli.AudienceAgent,
 			Result:   "amq's dead letter",
-			Examples: []string{"corex mail dlq read --id 2026-11-17T18-41-43.284Z_pid65763_92afbd15", "corex mail dlq read --id 2026-11-17T18-41-43.284Z_pid65763_92afbd15 --text"},
+			Examples: []string{"corex mail dlq read 2026-11-17T18-41-43.284Z_pid65763_92afbd15", "corex mail dlq read 2026-11-17T18-41-43.284Z_pid65763_92afbd15 --text"},
 			Run:      mailDLQRead,
 		},
 		{
 			Path: path("mail", "dlq", "retry"), Summary: "move dead letters back to your inbox (they meet the gateway again)",
-			Flags: []cli.Flag{f("id", cli.KindMessageID, "the dead letter"), b("all", "every dead letter"), b("force", "retry beyond amq's max retries")},
+			Args:  []cli.Arg{a("id", cli.KindMessageID, false, "the dead letter; or --all")},
+			Flags: []cli.Flag{b("all", "every dead letter"), b("force", "retry beyond amq's max retries")},
 			Tier:  cli.TierRecoverable, Mutating: true, DryRun: true, Audience: cli.AudienceAgent,
 			Result:   "amq's retry result; --dry-run: {would, target, handle, force, would_retry: [{id, original_id, failure_reason, failure_time, retry_count, retry_state, box}], held_back: [the same, reason]}",
-			Examples: []string{"corex mail dlq retry --id 2026-11-17T18-41-43.284Z_pid65763_92afbd15", "corex mail dlq retry --all --dry-run"},
+			Examples: []string{"corex mail dlq retry 2026-11-17T18-41-43.284Z_pid65763_92afbd15", "corex mail dlq retry --all --dry-run"},
 			Run:      mailDLQRetry,
 		},
 		{
@@ -412,15 +450,14 @@ func commands() []*cli.Command {
 			Args: []cli.Arg{a("session", cli.KindSessionID, true, "the Epic's Rex session")},
 			Flags: []cli.Flag{f("asked", cli.KindBody, "the user's own words asking to close it: the named confirmation"), b("force", "only when the user says so: close while its agents work or its worktree holds undelivered work"),
 				f("hub", cli.KindDir, "only an Epic of this Hub directory"), f("op-id", cli.KindOpID, "names this request: a retry finishes the close"),
-				num("expected-seq", "", 1, math.MaxInt, "the hand-back you verified: its hand_back.seq from epic show; with --expected-digest"),
-				f("expected-digest", cli.KindSingleLine, "that hand-back's hand_back.digest, sha256:<64 lowercase hex> (64 bare hex digits are taken as sha256:<them>)")},
+				num("hand-back", "", 1, math.MaxInt, "close only on this hand-back, the one you verified: its hand_back.seq from epic show")},
 			Tier: cli.TierRecoverable, Mutating: true, Idempotent: true, DryRun: true, Input: true, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardOperator,
 			Result: "{session_id, parked, unlinked, op_id, lifecycle_state, replayed}; --dry-run: would {park: [handle], unlink: [link], slot, slot_release: {outcome: released|ended|kept|uncertain, reason, detail}}",
 			Guardrails: []string{"without --asked: exit 2 confirmation_required (a --dry-run needs none: it changes nothing)", "--force skips only the busy and worktree checks, and only the user authorizes it",
 				"a worktree git-slot would not release (worktree_dirty, worktree_unpushed_commits, worktree_<its code>) or says nothing of (worktree_unchecked) exits 5 before anything ends; epic diff shows it",
-				"--expected-seq and --expected-digest go together (one alone: exit 2 usage); unless the Epic's published hand-back is that one when the close is checked, on a retry too, it exits 5 hand_back_mismatch with expected_seq, expected_digest, hand_back_seq, and hand_back_digest, --force or not"},
+				"with --hand-back N, unless the Epic's published hand-back is N when the close is checked, on a retry too, it exits 5 hand_back_mismatch with hand_back and hand_back_seq (the one there is), --force or not"},
 			Examples: []string{`corex epic close session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --asked "close it"`, `corex epic close session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --dry-run`,
-				`corex epic close session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --asked "close it" --expected-seq 2 --expected-digest sha256:<hand_back.digest> --op-id close-<session>-seq-2`},
+				`corex epic close session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --asked "close it" --hand-back 2 --op-id me:close-1`},
 			Run: epicClose,
 		},
 		{
@@ -447,7 +484,7 @@ func commands() []*cli.Command {
 			Run:        epicRevive,
 		},
 		{
-			Path: path("epic", "list"), Summary: "the Epics linked to a Hub: lifecycle, hand-back, narrative, Slice progress, and optional recent closed Epics",
+			Path: path("epic", "list"), Summary: "a Hub's Epics: where each stands, and what waits on the user with the command that comes next",
 			Flags: []cli.Flag{
 				f("hub", cli.KindDir, "outside a personal agent's pane: the Hub directory (default: the default Hub)"),
 				f("personal", cli.KindHandle, "only Epics this personal agent opened or prefers (outside its pane: names its Hub)"),
@@ -455,21 +492,23 @@ func commands() []*cli.Command {
 				{Name: "closed-within", Value: cli.Value{Kind: cli.KindDuration, MaxDuration: "720h"}, Help: "window for --include-closed (default 24h when --include-closed is set, max 720h; requires --include-closed)"},
 			},
 			Tier: cli.TierRead, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardOperator, List: true, FieldModel: epicPage{},
-			Result: "a list of Epics {session_id, name, dir, opened_by, stopped, lifecycle, hand_back, goal_path, narrative, progress, observed, has_view}; progress is what the lead recorded, null when it recorded none; observed is what corex saw since then in the commits and the reviews, absent when nothing: {plan_complete, slices: [{id, title, stage, reported, evidence: {kind, ref, at}}], total_slices, done_slices, counts, percent, since, updated_at, activity: {commits, review_requests, review_answers}}, where reported (what the lead said) and evidence are set on a Slice further on than that; corex takes no Slice for approved or done; opened_by is acp for an Epic an ACP client opened and drives, absent for any other; stopped is true while a stop of the Epic stands (epic stop, or a client's cancel) and absent otherwise, whatever its lifecycle says",
+			DefaultFields: []string{"session_id", "name", "project", "stopped", "lifecycle", "narrative", "progress", "observed", "waits"},
+			Result:        "a list of Epics {session_id, name, project, stopped, lifecycle, narrative, progress, observed, waits: [{kind, seq, at, text, choices, am_id, words, releases, new_contract, next}]}, and with --fields dir, opened_by, hand_back, goal_path, grant_revision, preferred_personal, has_view; waits is what the user or you owe the Epic, oldest first: a question, a hand_back to verify and close on, an amendment to approve, or attention, each with the command that comes next; progress is what the lead recorded, null when it recorded none; observed is what corex saw since then in the commits and the reviews, absent when nothing: {plan_complete, slices: [{id, title, stage, reported, evidence: {kind, ref, at}}], total_slices, done_slices, counts, percent, since, updated_at, activity: {commits, review_requests, review_answers}}, where reported (what the lead said) and evidence are set on a Slice further on than that; corex takes no Slice for approved or done; opened_by is acp for an Epic an ACP client opened and drives, absent for any other; stopped is true while a stop of the Epic stands (epic stop, or a client's cancel) and absent otherwise, whatever its lifecycle says",
 			Examples: []string{
-				"corex epic list --fields session_id,name,dir,lifecycle,goal_path,narrative,progress,observed",
+				"corex epic list",
 				"corex epic list --include-closed --closed-within 24h --fields session_id,name,lifecycle,progress",
 			},
 			Run: epicList,
 		},
 		{
-			Path: path("epic", "show"), Summary: "a session's view: members, obligations, recent mail, coverage gaps, hand-back, lifecycle",
+			Path: path("epic", "show"), Summary: "one Epic: where it stands, its hand-back whole, its open requests, and its grant checked",
 			Args:  []cli.Arg{a("session", cli.KindSessionID, false, "the Epic session (a personal agent's linked Epic); default yours")},
 			Flags: []cli.Flag{f("hub", cli.KindDir, "outside Rex: the Hub the Epic is linked to (default: the default Hub)"), f("personal", cli.KindHandle, "outside Rex: a live personal agent of that Hub")},
 			Tier:  cli.TierRead, Audience: cli.AudienceAgent, Roles: []string{"operator", "lead"}, Guard: cli.GuardOperatorOrSelf, Fields: true, FieldModel: app.SessionView{},
-			Result:   "the view; narrow it with --fields lifecycle,stopped,obligations,hand_back; progress is what the lead recorded and observed what corex saw since then (as in epic list); stopped is true while a stop of the Epic stands and absent otherwise; text without --fields is a summary",
-			Examples: []string{"corex epic show --fields lifecycle,obligations,hand_back", "corex epic show session:01a1eac4-f222-7d79-9291-9a8a86d39ec3"},
-			Run:      epicShow,
+			DefaultFields: []string{"session", "as_of", "lifecycle", "stopped", "narrative", "progress", "observed", "obligations", "hand_back", "grant"},
+			Result:        "{session, as_of, lifecycle, stopped, narrative, progress, observed, obligations, hand_back: {seq, by, at, body, digest, artifacts, grant_revision}, grant: {revision, grant_sha256, asked, contract, contract_sha256_ok, contract_note, contract_detail, releases, chain_ok}}, which is what verifying and closing an Epic needs; with --fields also members, activity, control_plane, coverage_gaps, goal_path, grant_path, grant_revision, opened_by; progress is what the lead recorded and observed what corex saw since then (as in epic list); stopped is true while a stop of the Epic stands and absent otherwise; text without --fields is a summary",
+			Examples:      []string{"corex epic show", "corex epic show --fields members,activity", "corex epic show session:01a1eac4-f222-7d79-9291-9a8a86d39ec3"},
+			Run:           epicShow,
 		},
 		{
 			Path: path("epic", "diff"), Summary: "what an Epic left in its worktree: dirty files, unpushed commits, and the diff since its branch started",
@@ -485,43 +524,41 @@ func commands() []*cli.Command {
 			Run:        epicDiff,
 		},
 		{
-			Path: path("epic", "refresh"), Summary: "(the Epic's lead) record its narrative and optional Slice progress in the view, without moving mail",
+			Path: path("epic", "progress"), Summary: "(the Epic's lead) say which stage each Slice is at, and how the whole stands, for the user to see",
+			Args: []cli.Arg{rest("slice", cli.KindSingleLine, false, "ID=STAGE or ID=STAGE:TITLE, such as S1=review; the stages are "+store.Stages)},
 			Flags: []cli.Flag{
-				f("summary", cli.KindBody, "the lead's reading of the session: text, @FILE, or -"),
-				f("progress", cli.KindJSON, "declarative Slice progress JSON object: inline, @FILE, or - (replaces previous progress)"),
-				b("clear-progress", "clear any recorded Slice progress back to null (mutually exclusive with --progress)"),
+				f("summary", cli.KindBody, "how the whole stands, in your words: text, @FILE, or -"),
+				several(f("branch", cli.KindSingleLine, "ID=BRANCH: the branch a Slice is on; more may follow it, S1=x/s1 S2=x/s2"), isBranch),
+				rep(f("note", cli.KindSingleLine, "ID=NOTE: a line about a Slice, such as why it is blocked")),
+				rep(f("drop", cli.KindSingleLine, "ID: a Slice that is no part of the plan any more")),
+				enum("plan", []string{"open", "complete"}, "open while Slices are still to be named, so no percent is shown (default: complete, or as it was)"),
+				f("goal-id", cli.KindSingleLine, "an id for the goal"),
+				b("replace", "the Slices named are all there are: forget the others, and what was recorded of these"),
+				b("clear", "forget every Slice recorded"),
 			},
-			Tier: cli.TierUndoable, Mutating: true, Idempotent: true, DryRun: true, Input: true, Fields: true, FieldModel: app.RefreshResult{}, Audience: cli.AudienceAgent, Roles: []string{"lead"},
-			Result: "the rebuilt view (or preview with --dry-run); narrow with --fields as_of,progress",
+			Tier: cli.TierUndoable, Mutating: true, Idempotent: true, DryRun: true, Input: true, Fields: true, FieldModel: progressResult{}, Audience: cli.AudienceAgent, Roles: []string{"lead"},
+			Result: "{session_id, as_of, narrative, progress: {plan_complete, slices: [{id, title, stage, branch, note}], total_slices, done_slices, counts, percent, revision, updated_at}, label}; label is the Slice in hand, now on your pane",
 			Guardrails: []string{
+				"only the Slices you name change; with none, the view is rebuilt and shown as it is",
+				"the same report goes with the message that changes a stage: --progress on mail send, mail reply, agent summon, and epic handback",
 				"only the session's live lead writes its view; other agents are refused",
-				"--progress and --clear-progress are mutually exclusive (exit 2); omitting both preserves previous progress",
-				"derived fields (percent, total_slices, done_slices, counts, revision, updated_at) are computed in Go and rejected in input",
 			},
 			Examples: []string{
-				"corex epic refresh",
-				"corex epic refresh --summary @summary.md --fields as_of,narrative",
-				"cat <<'EOF' | corex epic refresh --input - --fields as_of,progress\n{\"summary\":\"S1 implementing\",\"progress\":{\"plan_complete\":true,\"slices\":[{\"id\":\"S1\",\"title\":\"Core model\",\"stage\":\"implementing\"}]}}\nEOF",
-				"corex epic refresh --clear-progress --fields as_of,progress",
+				`corex epic progress "S1=implementing:Read the file" "S2=queued:Write it" --branch S1=feat/s1-read`,
+				`corex epic progress S1=done S2=implementing --summary "S1 is merged; S2 is in hand"`,
+				`corex epic progress S2=blocked --note "S2=waits for the key"`,
 			},
-			Run: epicRefresh,
-		},
-		{
-			Path: path("epic", "messages"), Summary: "(the Epic's lead) read messages of its session by id, receipt-free",
-			Flags: []cli.Flag{req(f("ids", cli.KindMessageIDs, "message ids, comma-separated")), num("max-body-bytes", "16384", 1, 262144, "cap each body")},
-			Tier:  cli.TierRead, Audience: cli.AudienceAgent, Roles: []string{"lead"},
-			Result:   "{messages, coverage_gaps}",
-			Examples: []string{"corex epic messages --ids 2026-11-17T18-41-43.284Z_pid65763_92afbd15", "corex epic messages --ids a1,b2 --max-body-bytes 4096"},
-			Run:      epicMessages,
+			Run: epicProgress,
 		},
 		{
 			Path: path("epic", "grant"), Summary: "the Epic's notarized grant at its head revision: the words and the contract, the chain and the contract's sha256 checked again",
 			Args: []cli.Arg{a("session", cli.KindSessionID, false, "the Epic session; default yours")},
-			Tier: cli.TierRead, Audience: cli.AudienceAgent, Roles: []string{"operator", "lead", "member"}, Guard: cli.GuardOperatorOrMember,
-			Result:   "{session_id, revision, grant_path, grant_sha256, asked, relayed_by, relayed_role, relayed_at, words, releases, contract, contract_sha256, contract_sha256_ok, contract_note, contract_detail, proposal, approval, chain: [{revision, path, sha256, am_id, approved_via, ok, note}], chain_ok, markdown}; authority needs chain_ok and, for a contract, contract_sha256_ok; contract_note is words_only (no contract) or drift; proposal and approval are null for revision 1",
-			Examples: []string{"corex epic grant", "corex epic grant session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --text"},
-			Doc:      true,
-			Run:      epicGrant,
+			Tier: cli.TierRead, Audience: cli.AudienceAgent, Roles: []string{"operator", "lead", "member"}, Guard: cli.GuardOperatorOrMember, Fields: true, FieldModel: app.GrantRead{},
+			DefaultFields: []string{"session_id", "revision", "grant_path", "grant_sha256", "asked", "words", "releases", "contract", "contract_sha256", "contract_sha256_ok", "contract_note", "contract_detail", "chain_ok"},
+			Result:        "{session_id, revision, grant_path, grant_sha256, asked, words, releases, contract, contract_sha256, contract_sha256_ok, contract_note, contract_detail, chain_ok}, and with --fields relayed_by, relayed_role, relayed_at, proposal, approval, chain: [{revision, path, sha256, am_id, approved_via, ok, note}], markdown; authority needs chain_ok and, for a contract, contract_sha256_ok; contract_note is words_only (no contract) or drift; proposal and approval are null for revision 1",
+			Examples:      []string{"corex epic grant", "corex epic grant session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --text"},
+			Doc:           true,
+			Run:           epicGrant,
 		},
 		{
 			Path: path("epic", "amend"), Summary: "(the Operator) propose amendment am-N to a running Epic's grant: a new contract, the user's words, releases",
@@ -632,17 +669,17 @@ func commands() []*cli.Command {
 			Args: []cli.Arg{a("report", cli.KindBody, true, "the report: text, @FILE, or -")},
 			Flags: []cli.Flag{rep(f("artifact", cli.KindArtifact, "REL=@SRC: a byte-for-byte artifact (design Epics); at most 16, 256 KiB each, 1 MiB in all")),
 				f("op-id", cli.KindOpID, "names this hand-back: a retry is changed:false, another hand-back under it is a conflict"),
-				num("grant-revision", "", 1, 1000000, "the grant revision you verified DONE WHEN against (epic grant's revision); with --grant-sha256"),
-				f("grant-sha256", cli.KindSHA256, "that revision's grant_sha256, as epic grant returned it")},
+				num("grant-revision", "", 1, 1000000, "the grant revision you verified DONE WHEN against (default 1)"),
+				progressFlag()},
 			Tier: cli.TierUndoable, Mutating: true, Idempotent: true, DryRun: true, Input: true, Audience: cli.AudienceAgent, Roles: []string{"lead"},
 			Result: "{by, at, bytes, seq, digest, changed, grant_revision, grant_sha256, artifacts: [{name, sha256, bytes}], view}",
 			Guardrails: []string{"a new hand-back replaces the last; it is kept in the Hub's inbox once, which rings the Hub's personal agent",
-				"--grant-revision/--grant-sha256 must match the grant's head (grant_mismatch); undeclared counts as r1; a hand-back below the head records nothing and exits 5 stale_grant with head_revision, head_grant_sha256, and next_action",
+				"a hand-back below the grant's head (epic grant) records nothing and exits 5 stale_grant with head_revision and next_action: verify under the head first",
 				"the same report under another declared revision is a new hand-back: a new seq under a new op id, a conflict under the old one",
 				"the same report with the same artifact bytes again is changed:false; artifacts that changed are a new seq",
 				"a symbolic link, directory, device, or FIFO as an artifact source is invalid_input"},
-			Examples: []string{"corex epic handback @hand-back.md --grant-revision 2 --grant-sha256 <grant_sha256>", "corex epic handback @report.md --artifact spec.md=@/tmp/design/spec.md --artifact 01-cache.md=@/tmp/design/01-cache.md"},
-			Run:      epicHandback,
+			Examples: []string{"corex epic handback @hand-back.md --progress S2=done", "corex epic handback @hand-back.md --grant-revision 2", "corex epic handback @report.md --artifact spec.md=@/tmp/design/spec.md --artifact 01-cache.md=@/tmp/design/01-cache.md"},
+			Run:      reporting(epicHandback),
 		},
 		{
 			Path: path("epic", "artifacts"), Summary: "the artifact manifests an Epic's hand-backs carry",
@@ -690,14 +727,14 @@ func commands() []*cli.Command {
 		{
 			Path: path("hub", "inbox"), Summary: "what a Hub's Epics told the Operator: hand-backs, waits on the user, lead departures, the Operator's own messages, messages to the Hub's projects, and the events of the user's programs (hub notify), kept whether or not a personal agent was live",
 			Flags: []cli.Flag{f("hub", cli.KindDir, "the Hub directory (default: a personal agent's own Hub, else the default Hub)"),
-				num("since", "0", 0, 1000000000, "only entries after this seq (a page's next_since, good only with its store_id)"),
-				f("wait", cli.KindDuration, "wait up to this long for an entry after --since"),
+				num("since", "", 0, 1000000000, "the first entries after this seq (a page's next_since, good only with its store_id), 0 for the oldest (default: the newest entries)"),
+				f("wait", cli.KindDuration, "wait up to this long for an entry when there is none"),
 				alias(f("session", cli.KindSessionID, "only this Epic's entries: an Epic of the Hub"), "epic"),
 				enum("kind", []string{"handback", "attention", "operator", "amendment", "notice", "message"}, "only entries of this kind"),
-				num("limit", "100", 1, 1000, "at most this many entries")},
+				num("limit", "20", 1, 1000, "at most this many entries")},
 			Tier: cli.TierRead, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardOperator,
-			Result:   "{hub, store_id, items: [{schema, seq, at, epic, hub_key, kind, msg_id, thread, subject, hand_back_seq, digest, body, in_reply_to, project, to, from_project, asked, amend_id, amend_state, grant_revision, grant_sha256, by, dedupe_key}], next_since, truncated}; store_id, on every page, is an opaque id of the store the seqs number: keep it with next_since, and when a page has another one, numbering started over, so read again from --since 0; kind is handback, attention, operator, amendment, notice (an event of no Epic: epic and by are empty, subject its ref, body its summary), or message (to the project it names, or an answer to one, to project or the agent to; epic is empty, by its sender, from_project the project that one held, asked the user's words); an amendment entry's amend_state is proposed, approved, dropped, or void, and grant_revision the revision an approval made; its dedupe_key is amendment:<session>:<am-N>:<state>; a handback entry's optional grant_revision and grant_sha256 are the revision its lead declared (absent: undeclared, counted as r1)",
-			Examples: []string{"corex hub inbox --since 12", "corex hub inbox --hub ~/me --wait 5m --kind handback"},
+			Result:   "{hub, store_id, items: [{schema, seq, at, epic, hub_key, kind, msg_id, thread, subject, hand_back_seq, digest, body, in_reply_to, project, to, from_project, asked, amend_id, amend_state, grant_revision, grant_sha256, by, dedupe_key}], next_since, truncated}, in order of seq; truncated says entries are left out: later ones after --since, older ones without it; store_id, on every page, is an opaque id of the store the seqs number: keep it with next_since, and when a page has another one, numbering started over, so read again from --since 0; kind is handback, attention, operator, amendment, notice (an event of no Epic: epic and by are empty, subject its ref, body its summary), or message (to the project it names, or an answer to one, to project or the agent to; epic is empty, by its sender, from_project the project that one held, asked the user's words); an amendment entry's amend_state is proposed, approved, dropped, or void, and grant_revision the revision an approval made; its dedupe_key is amendment:<session>:<am-N>:<state>; a handback entry's optional grant_revision and grant_sha256 are the revision its lead declared (absent: undeclared, counted as r1)",
+			Examples: []string{"corex hub inbox", "corex hub inbox --since 12", "corex hub inbox --hub ~/me --wait 5m --kind handback"},
 			Run:      hubInbox,
 		},
 		{
@@ -1034,18 +1071,19 @@ func commands() []*cli.Command {
 			Run:      acpServe,
 		},
 		{
-			Path: path("schema"), Summary: "describe every command, one command, or the error codes; offline",
-			Args: []cli.Arg{rest("command", cli.KindCommand, false, "a command's words, or errors")},
-			Tier: cli.TierRead, Audience: cli.AudienceAgent,
-			Result:   "the schema: envelope contract, groups, commands, errors",
-			Examples: []string{"corex schema errors", "corex schema agent summon"},
+			Path: path("schema"), Summary: "describe the commands for a program: what there is, one group, one command, or the error codes; offline",
+			Args:  []cli.Arg{rest("command", cli.KindCommand, false, "a group's or a command's words, or errors (default: an index)")},
+			Flags: []cli.Flag{b("all", "every command and error code at once (over 100 KB)")},
+			Tier:  cli.TierRead, Audience: cli.AudienceAgent,
+			Result:   "the index {envelope, groups: [{name, summary, verbs}], commands, more}; a group {name, summary, verbs, commands}; a command's entry; {errors}; with --all {envelope, groups, commands, errors}",
+			Examples: []string{"corex schema mail", "corex schema agent summon", "corex schema errors"},
 			Run:      schemaCmd,
 		},
 		{
 			Path: path("help"), Summary: "the help of a noun or a command: corex help <noun> [verb] is corex <noun> [verb] --help",
 			Args: []cli.Arg{rest("command", cli.KindCommand, false, "a noun's or a command's words (default: every noun)")},
 			Tier: cli.TierRead, Audience: cli.AudienceHuman,
-			Result:   "{command, help, commands, spec}, as --help; --text prints the page; words that name nothing exit 2 with suggestions",
+			Result:   "{command, help}, as --help; --text prints the page; words that name nothing exit 2 with suggestions",
 			Examples: []string{"corex help epic", "corex help agent summon"},
 			Run:      helpCmd,
 		},

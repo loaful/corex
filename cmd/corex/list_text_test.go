@@ -150,7 +150,7 @@ func TestEpicListText(t *testing.T) {
 			t.Errorf("text shows %q:\n%s", h, text)
 		}
 	}
-	if _, raw := runAs(r, out.Machine, "epic", "list"); !strings.Contains(raw, `"digest":"abab`) || !strings.Contains(raw, `"slots":[`) {
+	if _, raw := runAs(r, out.Machine, "epic", "list", "--fields", "name,hand_back"); !strings.Contains(raw, `"digest":"abab`) || !strings.Contains(raw, `"slots":[`) {
 		t.Errorf("the JSON lost a field: %s", raw)
 	}
 	empty := declared(t, func(_ *cli.Ctx, in cli.Input) (cli.Result, error) {

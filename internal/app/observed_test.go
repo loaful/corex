@@ -107,10 +107,10 @@ func TestTheListFollowsALeadThatForgetsToReport(t *testing.T) {
 	if err := e.Store.PutEpicLifecycle(lc); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.RefreshSessionViewWith(ctx, Location{Block: "block:claude-01"}, RefreshRequest{Progress: &store.ProgressInput{PlanComplete: true, Slices: []store.SliceProgress{
+	if _, err := e.RecordProgress(ctx, Location{Block: "block:claude-01"}, ProgressReport{Change: whole(store.ProgressInput{PlanComplete: true, Slices: []store.SliceProgress{
 		{ID: "S1", Title: "Core model", Stage: store.StageImplementing, Branch: "cache/s1-core"},
 		{ID: "S2", Title: "Disk", Stage: store.StageQueued, Branch: "cache/s2-disk"},
-	}}}); err != nil {
+	}})}); err != nil {
 		t.Fatal(err)
 	}
 	look := func(want string) *store.ObservedProgress {
@@ -187,8 +187,8 @@ func TestTheListFollowsALeadThatForgetsToReport(t *testing.T) {
 		t.Errorf("the records alone say what corex saw: %v", err)
 	}
 	step()
-	if _, err := e.RefreshSessionViewWith(ctx, Location{Block: "block:claude-01"}, RefreshRequest{Progress: &store.ProgressInput{PlanComplete: true, Slices: []store.SliceProgress{
-		{ID: "S1", Title: "Core model", Stage: store.StageDone}, {ID: "S2", Title: "Disk", Stage: store.StageImplementing}}}}); err != nil {
+	if _, err := e.RecordProgress(ctx, Location{Block: "block:claude-01"}, ProgressReport{Change: whole(store.ProgressInput{PlanComplete: true, Slices: []store.SliceProgress{
+		{ID: "S1", Title: "Core model", Stage: store.StageDone}, {ID: "S2", Title: "Disk", Stage: store.StageImplementing}}})}); err != nil {
 		t.Fatal(err)
 	}
 	c, err := e.cockpitEpic(core.SessionKey{Server: fakeServer, SessionID: "session:a"})

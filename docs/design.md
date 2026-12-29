@@ -142,7 +142,7 @@ drain command, on one row of at most 76 bytes when typed (a hook's notice for a
 command too long for any form keeps them all; see the doorbell section).
 The agent reads content through the adapter's `mail drain`, which marks it as
 message data. Every notice, doorbell, start brief, guide line, and role prompt
-names the adapter's mail commands (`corex mail drain --include-body`,
+names the adapter's mail commands (`corex mail drain`,
 `mail send`, `mail reply`), never bare `amq`: they find the caller's identity
 themselves, and the gateway's drain reads only mail its gate admitted while its
 send records provenance (Gateway, below). The mail sentence (`core.MailSentence`)
@@ -1075,11 +1075,15 @@ kept in the Hub's inbox once and rung once.
 
 `corex agent summon <handle|role> --subject S --body B [--kind K]
 [--grant FILE | --asked "WORDS"] [--harness H | --council] [--cwd DIR] [--split]
-[--news-within DUR] [--dry-run]` (`app.Env.Summon`,
+[--news-within DUR] [--progress S1=STAGE] [--dry-run]` (`app.Env.Summon`,
 guards in `core.GuardSummon`) lets an agent address a peer that may not be
 running. `--news-within` is `mail send`'s, on the request the summon mails, one
 for each seat of a council; a caller with no amq wake daemon to bring the
-notice (Pi) is refused it before anything is mailed or launched. The target is resolved in the caller's Rex session:
+notice (Pi) is refused it before anything is mailed or launched. Without `--kind` the
+target says it (`summonKind`): a reviewer gets a `review_request`, another role
+a `todo`, a handle a `question`. Without `--grant` and `--asked` a start by an
+Epic's lead cites the head revision of its Epic's grant, which corex wrote
+itself; anyone else must name one. The target is resolved in the caller's Rex session:
 
 1. A live agent of that handle or role gets the mail (`deliver`). Several live
    agents of a role refuse: the caller names one by handle.
@@ -1770,7 +1774,7 @@ to its newest entries (at most 1000, half of 1 MB) once it passes 1 MB.
 
 The doorbell is the adapter's single mail sentence (`core.MailSentence`), shared
 with every hook notice and the start notice's unread tail, never amq's payload:
-`AMQ: <n> unread from <senders>. Run <cmd> mail drain --include-body`, where
+`AMQ: <n> unread from <senders>. Run <cmd> mail drain`, where
 `<senders>` lists up to three provenance-classified sender tokens plus `+<k>`,
 and `<cmd>` is bare `corex` when the waker's `PATH` resolves that name
 to this binary, else the absolute binary path. The tokens name one axis, the
@@ -1790,12 +1794,12 @@ The sentence stays on one row at 80 columns: it is the first of these forms
 that is at most 76 bytes after quoting `<cmd>` (`core.DoorbellMax`; 76 cells
 is the one-row box on claude and agy, 77 on codex): form 1 with three tokens,
 then two, then one (`+<k>` counting the rest); `AMQ: <n> unread. Run <cmd>
-mail drain --include-body`; the same without `Run`; `AMQ: Run <cmd> mail drain
---include-body`. Bare `corex` fits every form with up to three short tokens;
-the Homebrew path `/opt/homebrew/opt/corex/bin/corex` fits the count without
-`Run` (74 bytes) or form 5 (68). The injector checks `<cmd>` first: a byte
+mail drain`; the same without `Run`; `AMQ: Run <cmd> mail
+drain`. Bare `corex` fits every form with up to three short tokens;
+the Homebrew path `/opt/homebrew/opt/corex/bin/corex` fits one short token (73
+bytes with `epic`) or the count (63). The injector checks `<cmd>` first: a byte
 outside printable ASCII (`0x20..0x7E`) fails with `invalid_doorbell`, and a
-command too long for even form 5 (over 41 bytes) fails with
+command too long for even form 5 (over 56 bytes) fails with
 `doorbell_too_wide`; neither types anything, and the mail stays unread for the
 hooks, the fallback, which say form 1 whole however wide (`core.Doorbell`).
 An idle agent fires no hook, so the failure is also surfaced as undelivered
@@ -2464,7 +2468,7 @@ Overridable with `COREX_HOME` (tests use a temporary directory).
 │       ├── desks/<sha256(hub dir)[:24]>/<sha256(project)[:24]>/opening.json  the last Coordinator opened there, or why none was
 │       ├── desks/<sha256(hub dir)[:24]>/requests/<seq>.json  who took over the result of the task <seq> (hub take --request)
 │       ├── desks/<sha256(hub dir)[:24]>/keeper.lock, keeper-next.lock, keeper-wake  held by the Hub's project keeper, by the one that waits for it, and written by each start of one
-│       ├── sessions/<session_id>/view.json  the session's view, written whole by its watcher, with the lead's narrative and progress (epic refresh)
+│       ├── sessions/<session_id>/view.json  the session's view, written whole by its watcher, with the lead's narrative and progress (epic progress)
 │       ├── sessions/<session_id>/crew.json  the crew the session works as (agent join CREW, epic open --crew)
 │       ├── sessions/<session_id>/policy.json the session's policy: Hub or Epic, lead_role and lead_handle, external writes (epic open; ME_LANE)
 │       ├── sessions/<session_id>/hand-back.json the lead's latest hand-back, whole, with seq and digest (epic handback)
@@ -2567,19 +2571,19 @@ reads by exact id only the mail its own gate admitted, one drain per agent at
 a time (`LockConsume` + `admit`); with `--for-turn`, it sorts that admitted
 batch `urgent` -> other `wake`-eligible (full bodies, capped by
 `--max-body-bytes`) -> `passive` (<=160-char sanitized digest +
-`corex mail read --id <id>` pointer) before applying `--limit`,
+`corex mail read <id>` pointer) before applying `--limit`,
 reports admitted `remaining` counts (`urgent`, `eligible`, `passive`), and
 preserves any decoded `--for-turn` batch (even with zero committed items so
 `remaining` counts are never lost) or non-empty committed legacy batch (with
 `meta.complete=false` and body caps) if a read fails, without invoking raw
 `amq drain --for-turn`.
 Passive-only unread mail does not block Stop/Settle hooks, start an idle Pi
-turn, or trigger doorbell injection. A managed `mail reply` that names no
-`--notify` and carries non-urgent `--labels done` keeps amq's passive default
-except when it answers a request another agent sent (`question`,
-`review_request`, `todo`): the adapter passes `--notify wake` (and its
-`--dry-run` reports `notify`), so the requester is woken instead of left idle
-(`replyNotify`; `amq.ResolveStatusNotify` still mirrors amq 0.280.0).
+turn, or trigger doorbell injection. Managed mail that names no `--notify` wakes its reader, a
+status included (`sendNotify`, `replyNotify`), except for a non-urgent status
+that answers a status, so that two agents that thank each other come to rest,
+and for a non-urgent reply with `--labels done` that answers no request
+(`question`, `review_request`, `todo`): those are passive. The adapter passes
+amq the `--notify` it chose, and `--dry-run` reports it as `notify`.
 A reply goes to the sender of the message it answers, or to the recipients of
 one the caller sent (`answerable`, which the send and its `--dry-run` share).
 The Operator's relay (`operator hub:<seq>`), known by its provenance, comes in
@@ -2589,7 +2593,7 @@ and no mail is sent. Any other mail the adapter sent in its reader's own name (a
 ring, `notify hub:<seq>`, or the notice of an approved amendment) has no other end, and a reply to it would land with its
 own author: it is refused (`permission_denied` / `mail_from_corex`) with the
 command that reaches the other side, `hub reply <seq>`. So is a reminder that `--follow-up` or
-`--news-within` armed, with `mail reply --id <the message it is about>`, which
+`--news-within` armed, with `mail reply <the message it is about>`, which
 reaches the agent whose answer is awaited (`remindsOf`): amq writes it itself, so
 it carries no token of the adapter's, as mail an agent sends itself does.
 Managed `mail send` and `mail reply` forward `--notify`,
@@ -3340,7 +3344,7 @@ with `strconv.Quote`; then an attention or amendment row's body, each line
 as `"> "` and its `core.EscapeVisible` text, at most 2 KiB encoded and cut
 after a whole escape with the truncation line inside the cap; then,
 outside the cap, `corex hub inbox --since <seq-1> --limit 1` and for a
-hand-back `corex epic show <session> --fields lifecycle,obligations,hand_back`.
+hand-back `corex epic show <session>`.
 A hand-back's report is never quoted: `epic-close` reads it through `epic
 show` anyway. The doorbell itself stays content-free. Lines of the kinds `narrator` and
 `reply`, which older versions wrote, still read as they are (their
@@ -3350,7 +3354,9 @@ show` anyway. The doorbell itself stays content-free. Lines of the kinds `narrat
 [--limit N]` reads it for the Operator (`--epic` is the older name of
 `--session`, still accepted); `--session` must be an Epic of the Hub
 (a link in scope, or a closed one's lifecycle), and `--wait` polls the files,
-holding no lock between reads, until an entry after `--since` comes. A
+holding no lock between reads, until an entry comes. Without `--since` a page
+is the newest entries (`HubInboxQuery.Newest`), and `truncated` says older ones
+are left out. A
 consumer keeps a page's `store_id` with its `next_since` and, when a page has
 another `store_id`, reads again from `--since 0`.
 
@@ -3551,7 +3557,7 @@ hands back. `sessionLead` lets it
 do what only a lead does: the session's policy records `lead_role:
 implementer` when the Epic opens and the first implementer nobody summoned
 adopted there as `lead_handle`; that one records the hand-back, records the
-view's narrative and progress (`epic refresh`), reads its own Epic's view
+view's narrative and progress (`epic progress`), reads its own Epic's view
 and grant, takes the Operator's relay, keeps the watcher, and hears
 departures, and every other implementer stays a worker.
 With `--crew design` the lead is an `architect`, briefed read-only (no
@@ -3782,7 +3788,7 @@ phases. The Epic's lead records its final report, whole, with
 lead (`sessionLead`) placed in a session only, a non-empty body of at most 256 KiB,
 refused rather than cut). It is written atomically to
 `sessions/<id>/hand-back.json` (`store.HandBack`: `by`, `at`, `body`,
-`seq`, `digest`, and with `--grant-revision K --grant-sha256 <hex>` the
+`seq`, `digest`, and with `--grant-revision K` the
 grant revision its lead verified DONE WHEN against, checked against the
 head revision under the lock (`stale_grant`, `grant_mismatch`, `chain_broken`) and folded into
 the digest; absent, it counts as r1), replacing the one before only once the Epic's lifecycle
@@ -4244,12 +4250,20 @@ their conversations are started again by hand (the rebuild case of
 ### Retiring a peer
 
 An agent closes a finished peer of its own Rex session with
-`corex agent retire <handle> [--force]` (`app.Env.Retire`). A raw
+`corex agent retire <handle>... [--timeout D] [--force]` (`app.Env.RetireAll`, which
+retires each as `Retire` does). A raw
 `rex block close` reads as a crash: collection finds the block gone, parks
 the record as `block_gone` and mails the lead that the peer "quit,
 crashed, or its pane closed". A retire departs the record quietly, so nothing reads it as a crash,
 and it checks the block before anything changes, so a refused or failed
-retire never detaches an agent that still runs (as `consult close`):
+retire never detaches an agent that still runs (as `consult close`). A peer
+that still works, most often a reviewer ending the turn in which it answered,
+is waited for (`--timeout`, 90 s; looked at every 2 s, the lock free in
+between), and holds up none of the others. A retire that is only tried, or
+forced, waits for none. Each handle has its own outcome in `items`; one of
+several that stayed exits 7 (`partial_failure`), a single one with its own
+code. The refusal of a busy peer names the same command again as its next step,
+never `--force`, which is the user's to say. For each:
 
 1. Everything happens under the lifecycle lock, so the guards read the
    records and the mailbox as they are when it acts: a resume, a move, a
@@ -4325,8 +4339,8 @@ first member when no lead is recorded):
    outbox sent), only for messages whose send-time provenance places sender
    and every recipient in the session. By default that is the lead's
    control-plane mail (sent or received by the `lead` the provenance
-   recorded); the lead reads named peer mail on demand with `epic messages
-   --ids`.
+   recorded); the lead reads named peer mail on demand with `mail read
+   <id>...`.
 
 What was not read is listed in `coverage_gaps` (`peer_mail_body_not_read`,
 `unverified_provenance` for mail sent without corex, `other_session`,
@@ -4335,13 +4349,15 @@ label, members, obligations, activity, control-plane excerpts, gaps, limits,
 the lead's narrative, optional declarative
 Slice `progress` (`store.EpicProgress`: strictly validated before I/O, Go-derived
 `total_slices`, `done_slices`, `counts`, `percent`, monotonic `revision`, and
-idempotent `updated_at`, updated atomically with `--summary` via `--input -`,
-`--progress`, or `--clear-progress`, previewable with `--dry-run`, and serialized
-across concurrent refreshes via `Store.LockView` locking `SessionDir` directly
+idempotent `updated_at`; a report names the Slices that changed and
+`store.ProgressChange.Apply` keeps the rest, under the view lock, so two
+reports at once lose nothing; it is previewable with `--dry-run`, goes with
+another command as `--progress` (`reporting`: checked before that command does
+anything, recorded after), and is serialized across concurrent reports via `Store.LockView` locking `SessionDir` directly
 with zero extra lock files), and the
 lead's recorded `hand_back`, uncut) is written whole. What only the lead can
-say, its narrative and Slice progress, it records with `epic refresh`
-(`RefreshSessionViewWith`, refused to any agent that does not lead its
+say, its narrative and Slice progress, it records with `epic progress`
+(`RecordProgress`, refused to any agent that does not lead its
 session): the same rebuild with them applied, and every rebuild keeps both.
 The lead, a pane with no agent in that session, and a personal agent linked
 to the Epic read it with `epic show`; anyone else is refused. A read uses
@@ -4397,7 +4413,12 @@ strictly from `closed_links` captured on `epic-ops` / `lifecycle.json` before
 the first unlink (pre-upgrade tombstones lacking `closed_links` fail closed
 unless a surviving link still exists), and any closed Epic that still carries a
 surviving link is excluded from the default live list and gated by
-`--include-closed` + `--closed-within`. Inside Rex,
+`--include-closed` + `--closed-within`. `epic list` gives each open Epic
+`waits` (`WaitsOf`): what waits on the Operator, by `epicWaits` as `hub take`
+and `project list` count it, each with the command that comes next. By default
+it leaves out the hand-backs, whose reports are long. `epic show` adds `grant`
+(`WithGrant`): the head of the grant, its chain and contract checked as it is
+read. Inside Rex,
 `epic show [S]` takes another path (`ReadSessionView`, below). Its scope is the Epics linked to one
 Hub (`core.LinkMatchesPersonal`), whichever of the Hub's personal agents are
 live and however many; it moves no mail, writes no receipt, and starts

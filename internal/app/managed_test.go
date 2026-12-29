@@ -323,8 +323,6 @@ func TestManagedMailNotifyFollowUpNewsWithin(t *testing.T) {
 	for _, bad := range [][]string{
 		{"send", "--to", "codex-01", "--subject", "s", "--body", "b", "--priority", "urgent", "--notify", "passive"},
 		{"send", "--to", "codex-01", "--subject", "s", "--body", "b", "--notify", "loud"},
-		{"send", "--to", "codex-01", "--subject", "s", "--body", "b", "--kind", "status"},
-		{"send", "--to", "codex-01", "--subject", "s", "--body", "b", "--kind", "status", "--labels", "done"},
 		{"send", "--to", "codex-01", "--subject", "s", "--body", "b", "--reminder-notify", "passive"},
 		{"send", "--to", "codex-01", "--subject", "s", "--body", "b", "--follow-up", "-1m"},
 		{"send", "--to", "codex-01", "--subject", "s", "--body", "b", "--news-within", "-1m"},
@@ -334,17 +332,16 @@ func TestManagedMailNotifyFollowUpNewsWithin(t *testing.T) {
 			t.Fatalf("%v: code=%d err=%v, want exit 2 ErrUsage", bad, code, err)
 		}
 	}
-	if _, err := e.PreviewPostWithOptions(Location{Block: "block:claude-02"}, PostPreviewOptions{
+	if p, err := e.PreviewPostWithOptions(Location{Block: "block:claude-02"}, PostPreviewOptions{
 		To: []core.Handle{"codex-01"}, Kind: "status",
-	}); !errors.Is(err, ErrUsage) {
-		t.Fatalf("preview status send without --notify: err=%v, want ErrUsage", err)
+	}); err != nil || p.Notify != "wake" {
+		t.Fatalf("a status with no --notify wakes: %+v %v", p, err)
 	}
 	if ids, _ := amq.Unread(e.Paths.Root(), "codex-01"); len(ids) != 0 {
 		t.Fatalf("refused sends delivered: %v", ids)
 	}
 
-	// Reply to a todo infers kind status and requires --notify unless non-urgent
-	// --labels done (which, answering a request, resolves to wake).
+	// A reply to a todo infers kind status and wakes, --labels done or not.
 	todoOut, code, err := run(t, e, ctx, "claude-02", "send", "--to", "codex-01", "--kind", "todo", "--subject", "do", "--body", "work", "--json")
 	if err != nil || code != 0 {
 		t.Fatalf("todo send: %d %v %s", code, err, todoOut)
@@ -353,21 +350,10 @@ func TestManagedMailNotifyFollowUpNewsWithin(t *testing.T) {
 	if err := json.Unmarshal([]byte(todoOut), &todo); err != nil || todo.ID == "" {
 		t.Fatalf("todo output: %q", todoOut)
 	}
-	for _, badReply := range [][]string{
-		{"--id", todo.ID, "--body", "progress"},
-		{"--id", todo.ID, "--priority", "urgent", "--labels", "done", "--body", "urgent done"},
-	} {
-		if _, code, err := run(t, e, ctx, "codex-01", "reply", badReply...); !errors.Is(err, ErrUsage) || code != 2 {
-			t.Fatalf("reply %v: code=%d err=%v, want exit 2 ErrUsage", badReply, code, err)
+	for _, opt := range []PostPreviewOptions{{ReplyTo: todo.ID}, {ReplyTo: todo.ID, Priority: "urgent", Labels: []string{"done"}}} {
+		if p, err := e.PreviewPostWithOptions(Location{Block: "block:codex-01"}, opt); err != nil || p.Notify != "wake" {
+			t.Fatalf("an answer to a todo wakes whoever asked: %+v %v", p, err)
 		}
-	}
-	if _, err := e.PreviewPostWithOptions(Location{Block: "block:codex-01"}, PostPreviewOptions{
-		ReplyTo: todo.ID,
-	}); !errors.Is(err, ErrUsage) {
-		t.Fatalf("preview inferred-status reply without --notify: err=%v, want ErrUsage", err)
-	}
-	if ids, _ := amq.Unread(e.Paths.Root(), "claude-02"); len(ids) != 0 {
-		t.Fatalf("refused inferred-status replies delivered: %v", ids)
 	}
 	doneOut, code, err := run(t, e, ctx, "codex-01", "reply", "--id", todo.ID, "--labels", "done", "--body", "finished", "--json")
 	if err != nil || code != 0 {

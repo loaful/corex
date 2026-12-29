@@ -141,7 +141,7 @@ func observeRole(t *testing.T, role string) roleOutcome {
 	// Startup guidance.
 	n := core.SessionNotice("pi-01", role, "/x/corex", "")
 	o.mailsAnyone = strings.Contains(n, "mail send --to <handle>")
-	o.peersPointer = strings.Contains(n, "skill show session")
+	o.peersPointer = strings.Contains(n, "agent summon")
 
 	// Roster and announcements, with an ordinary mate beside it.
 	add(t, e, mate)

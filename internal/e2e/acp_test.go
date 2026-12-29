@@ -47,7 +47,7 @@ func TestACPClientRunsAnEpic(t *testing.T) {
 	q := c.until("the question again", func(m map[string]any) bool { return m["method"] == "elicitation/create" })
 	c.send(map[string]any{"id": q["id"], "result": map[string]any{"action": "accept", "content": map[string]any{"answer": "2"}}})
 	w.until("the doorbell for the answer", 30*time.Second, func() bool { return strings.Contains(w.got("lead"), "AMQ: ") })
-	if out := run("mail", "drain", "--include-body"); !strings.Contains(out, "2. blue") {
+	if out := run("mail", "drain"); !strings.Contains(out, "2. blue") {
 		t.Fatalf("the lead drained:\n%s", out)
 	}
 	run("epic", "handback", "finished")

@@ -19,7 +19,7 @@ import (
 	"github.com/loaful/corex/internal/store"
 )
 
-// An Epic's progress is its lead's to record (epic refresh), and a lead at work
+// An Epic's progress is its lead's to record (epic progress), and a lead at work
 // forgets to. What corex can see by itself since the last record, it shows
 // beside it (store.Observe): the commits on the Slices' branches, and the
 // requests to a reviewer and its answers in the session's mail. It is read when

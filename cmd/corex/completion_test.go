@@ -143,7 +143,16 @@ func TestHelpAndVersionForms(t *testing.T) {
 	if r := invoke(t, "", "epic", "--text"); r.code != 0 || !strings.Contains(r.stdout, "Verbs:") {
 		t.Errorf("bare epic in text: exit %d %q", r.code, r.stdout)
 	}
-	check(t, []want{{[]string{"epic"}, 2, "usage"}, {[]string{"agnet"}, 2, "usage"}})
+	// A bare noun, or nothing at all, is the same page in JSON.
+	for _, c := range []struct {
+		args []string
+		has  string
+	}{{[]string{"epic"}, "  close <session> "}, {nil, "  mail ..."}} {
+		if code, env := machine(t, c.args...); code != 0 || !strings.Contains(string(env.Data), c.has) {
+			t.Errorf("corex %v: exit %d %+v %s", c.args, code, env.Error, env.Data)
+		}
+	}
+	check(t, []want{{[]string{"agnet"}, 2, "usage"}})
 }
 
 // Through each shell's own completion entry (bash's registered function,

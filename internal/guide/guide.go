@@ -61,7 +61,7 @@ func Names() []string {
 // and how to read one, with bin the command that prints it.
 func Index(bin string) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Run `%s skill show <topic> --text` for one topic:\n\n", bin)
+	fmt.Fprintf(&b, "Begin with your AMQ start notice: it has your handle, your peers, and the commands for mail and peers, and `%s <noun>` lists the others. A topic is for what these leave open, `%s skill show <topic> --text`:\n\n", bin, bin)
 	for _, t := range topics {
 		fmt.Fprintf(&b, "- `%s`: %s\n", t.Name, t.Summary)
 	}

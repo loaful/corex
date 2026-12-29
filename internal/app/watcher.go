@@ -570,7 +570,7 @@ func (e Env) refreshMovedView(ctx context.Context, key core.SessionKey) (Session
 			return prev, nil
 		}
 	}
-	r, err := e.refreshView(ctx, key, RefreshRequest{})
+	r, err := e.refreshView(ctx, key, ProgressReport{})
 	return r.SessionView, err
 }
 

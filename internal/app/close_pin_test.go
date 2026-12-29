@@ -12,20 +12,17 @@ import (
 	"github.com/loaful/corex/internal/store"
 )
 
-// pinOfHandBack is the pin of hand-back h as epic show prints it.
-func pinOfHandBack(h store.HandBack) HandBackPin { return HandBackPin{Seq: h.Seq, Digest: h.Digest} }
-
 // wantMismatch fails unless err is hand_back_mismatch (exit 5 conflict)
-// naming pin and the published (seq, digest) the close found.
-func wantMismatch(t *testing.T, label string, err error, pin HandBackPin, seq int, digest string) {
+// naming the hand-back asked for and the published one the close found.
+func wantMismatch(t *testing.T, label string, err error, asked, seq int) {
 	t.Helper()
 	f, ok := fault.As(err)
 	if !ok || f.Code != fault.Conflict || reasonOf(err) != "hand_back_mismatch" {
 		t.Errorf("%s: %v, want hand_back_mismatch", label, err)
 		return
 	}
-	if f.Details["expected_seq"] != pin.Seq || f.Details["expected_digest"] != pin.Digest || f.Details["hand_back_seq"] != seq || f.Details["hand_back_digest"] != digest {
-		t.Errorf("%s: details %+v, want expected %d %s, hand-back %d %q", label, f.Details, pin.Seq, pin.Digest, seq, digest)
+	if f.Details["hand_back"] != asked || f.Details["hand_back_seq"] != seq {
+		t.Errorf("%s: details %+v, want hand-back %d asked for, %d there", label, f.Details, asked, seq)
 	}
 }
 
@@ -49,46 +46,9 @@ func notClosed(t *testing.T, e Env, label, opID string) {
 
 const aDigest = "sha256:" + "ab0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcd"
 
-// A given pin is whole: the seq 1 or more, and the digest sha256:<64
-// lowercase hex>, the bare 64 digits taken as prefixed; an empty digest is
-// malformed, never "no pin".
-func TestParseHandBackPin(t *testing.T) {
-	bare := strings.TrimPrefix(aDigest, "sha256:")
-	for _, c := range []struct {
-		seq    int
-		digest string
-		want   HandBackPin
-		code   fault.Code
-	}{
-		{2, aDigest, HandBackPin{Seq: 2, Digest: aDigest}, ""},
-		{2, bare, HandBackPin{Seq: 2, Digest: aDigest}, ""},
-		{1 << 40, aDigest, HandBackPin{Seq: 1 << 40, Digest: aDigest}, ""},
-		{0, "", HandBackPin{}, fault.InvalidInput},
-		{2, "", HandBackPin{}, fault.InvalidInput},
-		{2, "sha256:", HandBackPin{}, fault.InvalidInput},
-		{0, aDigest, HandBackPin{}, fault.InvalidInput},
-		{-1, aDigest, HandBackPin{}, fault.InvalidInput},
-		{2, strings.ToUpper(bare), HandBackPin{}, fault.InvalidInput},
-		{2, "sha256:" + bare[1:], HandBackPin{}, fault.InvalidInput},
-		{2, "sha1:" + bare, HandBackPin{}, fault.InvalidInput},
-		{2, "sha256:sha256:" + bare, HandBackPin{}, fault.InvalidInput},
-	} {
-		got, err := ParseHandBackPin(c.seq, c.digest)
-		if c.code == "" {
-			if err != nil || got != c.want {
-				t.Errorf("%d %q: %+v %v, want %+v", c.seq, c.digest, got, err, c.want)
-			}
-			continue
-		}
-		if f := Classify(err); err == nil || f.Code != c.code {
-			t.Errorf("%d %q: %v, want %s", c.seq, c.digest, err, c.code)
-		}
-	}
-}
-
 // An unpinned close hashes byte for byte as it did before pins were kept,
 // so a retry of a close recorded by an older corex is the same request; a
-// pinned one is another request, whichever form its digest was given in.
+// pinned one is another request.
 func TestCloseIdentityUnpinnedHashUnchanged(t *testing.T) {
 	type before struct {
 		HubDir   string          `json:"hub_dir,omitempty"`
@@ -124,18 +84,18 @@ func TestPinnedCloseRefusesAReplacementAtR1(t *testing.T) {
 	if err != nil || second.Seq != 2 {
 		t.Fatalf("the replacement: %+v %v", second, err)
 	}
-	stale := pinOfHandBack(first)
+	stale := first.Seq
 	for label, r := range map[string]CloseRequest{
-		"forced":            {Session: "session:epic", Asked: "关掉", Force: true, OpID: "close-1", Expected: stale},
-		"not forced":        {Session: "session:epic", Asked: "关掉", OpID: "close-1", Expected: stale},
-		"previewed, forced": {Session: "session:epic", Asked: "关掉", Force: true, OpID: "close-1", Expected: stale, DryRun: true},
-		"unkeyed":           {Session: "session:epic", Asked: "关掉", Force: true, Expected: stale},
+		"forced":            {Session: "session:epic", Asked: "关掉", Force: true, OpID: "close-1", HandBack: stale},
+		"not forced":        {Session: "session:epic", Asked: "关掉", OpID: "close-1", HandBack: stale},
+		"previewed, forced": {Session: "session:epic", Asked: "关掉", Force: true, OpID: "close-1", HandBack: stale, DryRun: true},
+		"unkeyed":           {Session: "session:epic", Asked: "关掉", Force: true, HandBack: stale},
 	} {
 		_, err := closeEpic(e, closer, r)
-		wantMismatch(t, label, err, stale, second.Seq, second.Digest)
+		wantMismatch(t, label, err, stale, second.Seq)
 		notClosed(t, e, label, "close-1")
 	}
-	res, err := closeEpic(e, closer, CloseRequest{Session: "session:epic", Asked: "关掉", Force: true, OpID: "close-2", Expected: pinOfHandBack(second)})
+	res, err := closeEpic(e, closer, CloseRequest{Session: "session:epic", Asked: "关掉", Force: true, OpID: "close-2", HandBack: second.Seq})
 	if err != nil || res.LifecycleState != store.EpicClosed {
 		t.Fatalf("the close pinned to the replacement: %+v %v", res, err)
 	}
@@ -171,18 +131,18 @@ func TestCloseRefusesAnUnpublishedHandBackAtR1(t *testing.T) {
 // A pin given while no hand-back is published is a mismatch, with a grant
 // chain or without one.
 func TestPinnedCloseWithNoPublishedHandBack(t *testing.T) {
-	pin := HandBackPin{Seq: 1, Digest: aDigest}
+	const pin = 1
 	e, _, _, closer := handBackWorld(t)
-	_, err := closeEpic(e, closer, CloseRequest{Session: "session:epic", Asked: "关掉", Force: true, OpID: "close-1", Expected: pin})
-	wantMismatch(t, "with a grant", err, pin, 0, "")
+	_, err := closeEpic(e, closer, CloseRequest{Session: "session:epic", Asked: "关掉", Force: true, OpID: "close-1", HandBack: pin})
+	wantMismatch(t, "with a grant", err, pin, 0)
 	notClosed(t, e, "with a grant", "close-1")
 
 	e, _, closer = closeWorld(t)
 	if _, ok, _ := e.Store.GrantChain("session:epic"); ok {
 		t.Fatal("closeWorld keeps a grant")
 	}
-	_, err = closeEpic(e, closer, CloseRequest{Session: "session:epic", Asked: "关掉", Force: true, Expected: pin})
-	wantMismatch(t, "without a grant", err, pin, 0, "")
+	_, err = closeEpic(e, closer, CloseRequest{Session: "session:epic", Asked: "关掉", Force: true, HandBack: pin})
+	wantMismatch(t, "without a grant", err, pin, 0)
 	notClosed(t, e, "without a grant", "")
 }
 
@@ -197,17 +157,19 @@ func TestPinnedReplayRefusesANewerHandBack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pin := pinOfHandBack(first)
+	pin := first.Seq
 	lc, _, _ := e.Store.EpicLifecycle("session:epic")
-	req := CloseRequest{Session: "session:epic", Asked: "关掉", Hub: lc.Hub.Dir(), Force: true, OpID: "close-1", Expected: pin}
-	hash, err := e.closeHash(closer{op: theUser}, req)
+	req := CloseRequest{Session: "session:epic", Asked: "关掉", Hub: lc.Hub.Dir(), Force: true, OpID: "close-1", HandBack: pin}
+	recorded := req
+	recorded.pin = HandBackPin{Seq: first.Seq, Digest: first.Digest}
+	hash, err := e.closeHash(closer{op: theUser}, recorded)
 	if err != nil {
 		t.Fatal(err)
 	}
 	now := e.Now().UTC()
 	// What the first run left: its op record, and nothing after it.
 	rec := store.EpicOpRecord{Kind: store.EpicOpClose, OpID: req.OpID, RequestHash: hash, SessionID: "session:epic", Server: fakeServer,
-		ExpectedSeq: pin.Seq, ExpectedDigest: pin.Digest, State: store.EpicClosing, CreatedAt: now, UpdatedAt: now}
+		ExpectedSeq: first.Seq, ExpectedDigest: first.Digest, State: store.EpicClosing, CreatedAt: now, UpdatedAt: now}
 	if err := e.Store.PutEpicOp(rec); err != nil {
 		t.Fatal(err)
 	}
@@ -219,14 +181,14 @@ func TestPinnedReplayRefusesANewerHandBack(t *testing.T) {
 	dry.DryRun = true
 	for label, r := range map[string]CloseRequest{"the retry, previewed": dry, "the retry": req} {
 		_, err := e.CloseEpicFor(t.Context(), theUser, r)
-		wantMismatch(t, label, err, pin, newer.Seq, newer.Digest)
+		wantMismatch(t, label, err, pin, newer.Seq)
 		notClosed(t, e, label, "")
 	}
 	if got, _, _ := e.Store.EpicOp(store.EpicOpClose, "close-1"); got.State != store.EpicClosing || !got.UpdatedAt.Equal(rec.UpdatedAt) || len(got.HubDirs) != 0 {
 		t.Errorf("the refused retry rewrote its record: %+v", got)
 	}
 	fresh := req
-	fresh.OpID, fresh.Expected = "close-2", pinOfHandBack(newer)
+	fresh.OpID, fresh.HandBack = "close-2", newer.Seq
 	if res, err := e.CloseEpicFor(t.Context(), theUser, fresh); err != nil || res.LifecycleState != store.EpicClosed {
 		t.Errorf("a close pinned to the newer hand-back: %+v %v", res, err)
 	}
@@ -241,8 +203,8 @@ func TestPinnedFencedReplayFinishes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pin := pinOfHandBack(h)
-	req := CloseRequest{Session: "session:epic", Asked: "关掉", Force: true, OpID: "close-1", Expected: pin}
+	pin := h.Seq
+	req := CloseRequest{Session: "session:epic", Asked: "关掉", Force: true, OpID: "close-1", HandBack: pin}
 	term.killErr = errors.New("rex went away mid-kill")
 	if _, err := closeEpic(e, closer, req); err == nil {
 		t.Fatal("the close finished despite its kill failing")
@@ -250,9 +212,9 @@ func TestPinnedFencedReplayFinishes(t *testing.T) {
 	if _, fenced, _ := e.Store.ClosingOf("session:epic"); !fenced {
 		t.Fatal("the close left no fence")
 	}
-	stale := HandBackPin{Seq: 1, Digest: aDigest}
-	_, err = closeEpic(e, closer, CloseRequest{Session: "session:epic", Asked: "关掉", Force: true, OpID: "close-2", Expected: stale})
-	wantMismatch(t, "a new op id with a stale pin, fenced", err, stale, h.Seq, h.Digest)
+	const stale = 2
+	_, err = closeEpic(e, closer, CloseRequest{Session: "session:epic", Asked: "关掉", Force: true, OpID: "close-2", HandBack: stale})
+	wantMismatch(t, "a new op id with a stale pin, fenced", err, stale, h.Seq)
 	if _, found, _ := e.Store.EpicOp(store.EpicOpClose, "close-2"); found {
 		t.Error("the refused close was recorded")
 	}
@@ -286,14 +248,14 @@ func TestPinnedCloseOfAClosedEpic(t *testing.T) {
 	if _, err := closeEpic(e, closer, CloseRequest{Session: "session:epic", Asked: "关掉", Force: true}); err != nil {
 		t.Fatalf("the unpinned close: %v", err)
 	}
-	stale := pinOfHandBack(first)
+	stale := first.Seq
 	for label, r := range map[string]CloseRequest{
-		"keyed":     {Session: "session:epic", Asked: "关掉", OpID: "close-2", Expected: stale},
-		"unkeyed":   {Session: "session:epic", Asked: "关掉", Expected: stale},
-		"previewed": {Session: "session:epic", OpID: "close-2", Expected: stale, DryRun: true},
+		"keyed":     {Session: "session:epic", Asked: "关掉", OpID: "close-2", HandBack: stale},
+		"unkeyed":   {Session: "session:epic", Asked: "关掉", HandBack: stale},
+		"previewed": {Session: "session:epic", OpID: "close-2", HandBack: stale, DryRun: true},
 	} {
 		res, err := closeEpic(e, closer, r)
-		wantMismatch(t, label, err, stale, latest.Seq, latest.Digest)
+		wantMismatch(t, label, err, stale, latest.Seq)
 		if res.LifecycleState != "" {
 			t.Errorf("%s: answered %+v", label, res)
 		}
@@ -301,7 +263,7 @@ func TestPinnedCloseOfAClosedEpic(t *testing.T) {
 	if _, found, _ := e.Store.EpicOp(store.EpicOpClose, "close-2"); found {
 		t.Error("the refused request's op id was recorded")
 	}
-	res, err := closeEpic(e, closer, CloseRequest{Session: "session:epic", Asked: "关掉", OpID: "close-3", Expected: pinOfHandBack(latest)})
+	res, err := closeEpic(e, closer, CloseRequest{Session: "session:epic", Asked: "关掉", OpID: "close-3", HandBack: latest.Seq})
 	if err != nil || res.Changed || res.LifecycleState != store.EpicClosed {
 		t.Fatalf("pinned to the latest: %+v %v", res, err)
 	}
@@ -310,41 +272,29 @@ func TestPinnedCloseOfAClosedEpic(t *testing.T) {
 	}
 }
 
-// The pin is part of a keyed close's identity: its op id under another
-// pin, or none, is another request (op_id_reused); under the same pin with
-// the digest's bare hex it is the same request.
+// The pin is part of a keyed close's identity: its op id with another
+// hand-back, or none, is another request (op_id_reused).
 func TestCloseOpIDWithAnotherPinIsReused(t *testing.T) {
 	e, _, lead, closer := handBackWorld(t)
 	h, _, err := recordPinned(e, lead, HandBackRequest{Body: "done"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	pin := pinOfHandBack(h)
-	req := CloseRequest{Session: "session:epic", Asked: "关掉", Force: true, OpID: "close-1", Expected: pin}
+	req := CloseRequest{Session: "session:epic", Asked: "关掉", Force: true, OpID: "close-1", HandBack: h.Seq}
 	if _, err := closeEpic(e, closer, req); err != nil {
 		t.Fatalf("the pinned close: %v", err)
 	}
-	for label, p := range map[string]HandBackPin{
-		"another digest": {Seq: pin.Seq, Digest: aDigest},
-		"another seq":    {Seq: pin.Seq + 1, Digest: pin.Digest},
-		"no pin":         {},
-	} {
+	for _, seq := range []int{h.Seq + 1, 0} {
 		r := req
-		r.Expected = p
+		r.HandBack = seq
 		if _, err := closeEpic(e, closer, r); !isCode(err, fault.Conflict) || reasonOf(err) != "op_id_reused" {
-			t.Errorf("%s: %v", label, err)
+			t.Errorf("--hand-back %d: %v", seq, err)
 		}
-	}
-	bare := req
-	bare.Expected.Digest = strings.TrimPrefix(pin.Digest, "sha256:")
-	if res, err := closeEpic(e, closer, bare); err != nil || !res.Replayed || res.LifecycleState != store.EpicClosed {
-		t.Errorf("the same pin, bare hex: %+v %v", res, err)
 	}
 }
 
-// The Hub closes on what epic show printed: the hand_back.seq and
-// hand_back.digest of the view, passed as the pin, close the Epic.
-func TestCloseOnThePairEpicShowPrints(t *testing.T) {
+// The Hub closes on what epic show printed: the hand_back.seq of the view.
+func TestCloseOnTheHandBackEpicShowPrints(t *testing.T) {
 	e, _, lead, closer := handBackWorld(t)
 	if _, _, err := recordPinned(e, lead, HandBackRequest{Body: "## Review queue\n- S1 merged\n"}); err != nil {
 		t.Fatal(err)
@@ -363,13 +313,9 @@ func TestCloseOnThePairEpicShowPrints(t *testing.T) {
 	if err := json.Unmarshal(raw, &shown); err != nil || shown.HandBack.Seq != 1 || !strings.HasPrefix(shown.HandBack.Digest, "sha256:") {
 		t.Fatalf("epic show's hand_back %+v %v\n%s", shown.HandBack, err, raw)
 	}
-	pin, err := ParseHandBackPin(shown.HandBack.Seq, shown.HandBack.Digest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	res, err := closeEpic(e, closer, CloseRequest{Session: "session:epic", Asked: "关掉", Force: true, OpID: "close-1", Expected: pin})
+	res, err := closeEpic(e, closer, CloseRequest{Session: "session:epic", Asked: "关掉", Force: true, OpID: "close-1", HandBack: shown.HandBack.Seq})
 	if err != nil || res.LifecycleState != store.EpicClosed {
-		t.Errorf("the close on epic show's pair: %+v %v", res, err)
+		t.Errorf("the close on epic show's hand-back: %+v %v", res, err)
 	}
 }
 
@@ -407,17 +353,17 @@ func TestPinnedCloseOfAClosedEpicReadsThePublishedHandBack(t *testing.T) {
 		"none listed": func(lc *store.EpicLifecycle) { lc.HandBacks = nil },
 	} {
 		e, closer, h := splitClosed(t, listed)
-		published := pinOfHandBack(h)
-		req := CloseRequest{Session: "session:epic", Asked: "关掉", OpID: "close-2", Expected: published}
+		published := h.Seq
+		req := CloseRequest{Session: "session:epic", Asked: "关掉", OpID: "close-2", HandBack: published}
 		for _, try := range []string{"first", "replay"} {
 			if res, err := closeEpic(e, closer, req); err != nil || res.Changed || res.LifecycleState != store.EpicClosed {
 				t.Errorf("%s, %s request pinned to the published hand-back: %+v %v", label, try, res, err)
 			}
 		}
 		if label == "latest listed 2" {
-			listedOnly := HandBackPin{Seq: 2, Digest: aDigest}
-			_, err := closeEpic(e, closer, CloseRequest{Session: "session:epic", Asked: "关掉", OpID: "close-3", Expected: listedOnly})
-			wantMismatch(t, label+", pinned to the listed-only hand-back", err, listedOnly, h.Seq, h.Digest)
+			const listedOnly = 2
+			_, err := closeEpic(e, closer, CloseRequest{Session: "session:epic", Asked: "关掉", OpID: "close-3", HandBack: listedOnly})
+			wantMismatch(t, label+", pinned to the listed-only hand-back", err, listedOnly, h.Seq)
 			if _, found, _ := e.Store.EpicOp(store.EpicOpClose, "close-3"); found {
 				t.Errorf("%s: the refused request was recorded", label)
 			}
@@ -443,7 +389,7 @@ func TestPinnedCloseRefusesAnUnpublishedHandBackWithNoGrant(t *testing.T) {
 	if err := e.Store.PutEpicLifecycle(lc); err != nil {
 		t.Fatal(err)
 	}
-	pinned := CloseRequest{Session: "session:epic", Asked: "关掉", Force: true, OpID: "close-1", Expected: pinOfHandBack(h)}
+	pinned := CloseRequest{Session: "session:epic", Asked: "关掉", Force: true, OpID: "close-1", HandBack: h.Seq}
 	dry := pinned
 	dry.DryRun = true
 	for label, r := range map[string]CloseRequest{"previewed": dry, "closed": pinned} {

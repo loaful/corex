@@ -491,11 +491,8 @@ func TestCommandHelpSubcommandsFlagsAndBareParent(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Parent command help renders Subcommands, populates Help.Commands, aligns flags, and marks required flags.
+	// Parent command help renders Subcommands, aligns flags, and marks required flags.
 	amendHelp := r.commandHelp(r.Find("epic", "amend"))
-	if len(amendHelp.Commands) != 2 || amendHelp.Commands[0].Name != "epic amend list" || amendHelp.Commands[1].Name != "epic amend approve" {
-		t.Fatalf("amendHelp.Commands = %+v", amendHelp.Commands)
-	}
 	for _, want := range []string{
 		"\nSubcommands:\n",
 		"  list     list amendments\n",
@@ -512,9 +509,6 @@ func TestCommandHelpSubcommandsFlagsAndBareParent(t *testing.T) {
 
 	// Zero-flag leaf command still prints Flags: heading and omits commands in JSON.
 	verHelp := r.commandHelp(r.Find("version"))
-	if len(verHelp.Commands) != 0 {
-		t.Fatalf("leaf command populated Commands: %+v", verHelp.Commands)
-	}
 	raw, err := json.Marshal(verHelp)
 	if err != nil {
 		t.Fatal(err)

@@ -15,6 +15,7 @@ import (
 
 	"github.com/loaful/corex/internal/amq"
 	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/fsutil"
 	"github.com/loaful/corex/internal/store"
 )
 
@@ -110,10 +111,10 @@ func TestSessionViewTwoTierRefresh(t *testing.T) {
 	raw := unread(t, e, "claude-02")[0]
 	before := mailTree(t, e)
 
-	if _, err := e.RefreshSessionViewWith(ctx, Location{Block: "block:claude-02"}, RefreshRequest{}); !errors.Is(err, ErrRefused) {
+	if _, err := e.RecordProgress(ctx, Location{Block: "block:claude-02"}, ProgressReport{}); !errors.Is(err, ErrRefused) {
 		t.Fatalf("a worker refreshed the view: %v", err)
 	}
-	if _, err := e.RefreshSessionViewWith(ctx, Location{Block: "block:claude-01"}, RefreshRequest{Summary: "implementer done; review pending on codex-03"}); err != nil {
+	if _, err := e.RecordProgress(ctx, Location{Block: "block:claude-01"}, ProgressReport{Summary: "implementer done; review pending on codex-03"}); err != nil {
 		t.Fatal(err)
 	}
 	if after := mailTree(t, e); after != before {
@@ -176,7 +177,7 @@ func TestSessionViewTwoTierRefresh(t *testing.T) {
 	}
 
 	// A refresh without a summary keeps the lead's last one.
-	if v2, err := e.RefreshSessionViewWith(ctx, Location{Block: "block:claude-01"}, RefreshRequest{}); err != nil || v2.Narrative == nil || v2.Narrative.Text != v.Narrative.Text {
+	if v2, err := e.RecordProgress(ctx, Location{Block: "block:claude-01"}, ProgressReport{}); err != nil || v2.Narrative == nil || v2.Narrative.Text != v.Narrative.Text {
 		t.Fatalf("narrative not kept: %+v %v", v2.Narrative, err)
 	}
 }
@@ -190,7 +191,7 @@ func TestSessionViewReadAccess(t *testing.T) {
 	if _, err := e.ReadSessionView(ctx, Location{Block: "block:pi-05"}, ""); !errors.Is(err, ErrNoView) {
 		t.Fatalf("before any refresh: %v", err)
 	}
-	if _, err := e.RefreshSessionViewWith(ctx, Location{Block: "block:claude-01"}, RefreshRequest{Summary: "quiet"}); err != nil {
+	if _, err := e.RecordProgress(ctx, Location{Block: "block:claude-01"}, ProgressReport{Summary: "quiet"}); err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range []struct {
@@ -263,7 +264,7 @@ func TestHandBackInTheViewWhole(t *testing.T) {
 	noOpenObligations(e)
 	ctx := context.Background()
 	body := "## Review queue\n- https://github.com/loaful/corex/pull/18\n## Blocked on me\n- merge #18\n" + strings.Repeat("Found: 一行说明。", viewExcerpt)
-	if _, err := e.RefreshSessionViewWith(ctx, Location{Block: "block:claude-01"}, RefreshRequest{Summary: "before"}); err != nil {
+	if _, err := e.RecordProgress(ctx, Location{Block: "block:claude-01"}, ProgressReport{Summary: "before"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := e.RecordHandBackWith(ctx, Location{Block: "block:claude-01"}, HandBackRequest{Body: body}); err != nil {
@@ -273,7 +274,7 @@ func TestHandBackInTheViewWhole(t *testing.T) {
 	// Read at once, before the lead refreshes, then after.
 	for i, who := range []string{"pi-05", "claude-01", "claude-01", "pi-05"} {
 		if i == 3 {
-			if _, err := e.RefreshSessionViewWith(ctx, Location{Block: "block:claude-01"}, RefreshRequest{}); err != nil {
+			if _, err := e.RecordProgress(ctx, Location{Block: "block:claude-01"}, ProgressReport{}); err != nil {
 				t.Fatal(err)
 			}
 		} else if after, _, _ := e.Store.ReadView("session:a"); string(after) != string(written) {
@@ -295,7 +296,7 @@ func TestHandBackInTheViewWhole(t *testing.T) {
 	if _, _, err := e.RecordHandBackWith(ctx, Location{Block: "block:claude-01"}, HandBackRequest{Body: "Goal 2"}); err != nil {
 		t.Fatal(err)
 	}
-	v, err := e.RefreshSessionViewWith(ctx, Location{Block: "block:claude-01"}, RefreshRequest{})
+	v, err := e.RecordProgress(ctx, Location{Block: "block:claude-01"}, ProgressReport{})
 	if err != nil || v.HandBack == nil || v.HandBack.Body != "Goal 2" {
 		t.Fatalf("the next hand-back: %+v %v", v.HandBack, err)
 	}
@@ -341,7 +342,7 @@ func cockpitWorld(t *testing.T) (Env, string) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := e.RefreshSessionViewWith(context.Background(), Location{Block: "block:claude-01"}, RefreshRequest{Summary: "quiet"}); err != nil {
+	if _, err := e.RecordProgress(context.Background(), Location{Block: "block:claude-01"}, ProgressReport{Summary: "quiet"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := e.RecordHandBackWith(context.Background(), Location{Block: "block:claude-01"}, HandBackRequest{Body: "## Review queue\nPR #3"}); err != nil {
@@ -570,7 +571,7 @@ func TestSessionViewLeadIsTheControlPlane(t *testing.T) {
 	review := sendID(t, e, "claude-01", "--to", "codex-03", "--kind", "review_request", "--subject", "review", "--body", "CONTROL: please review")
 	report := sendID(t, e, "claude-07", "--to", "claude-01", "--kind", "status", "--notify", "wake", "--subject", "done", "--body", "CONTROL: done")
 	peer := sendID(t, e, "codex-03", "--to", "claude-07", "--subject", "aside", "--body", "PEER: between workers")
-	v, err := e.RefreshSessionViewWith(ctx, Location{Block: "block:claude-01"}, RefreshRequest{})
+	v, err := e.RecordProgress(ctx, Location{Block: "block:claude-01"}, ProgressReport{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -582,7 +583,7 @@ func TestSessionViewLeadIsTheControlPlane(t *testing.T) {
 	}
 }
 
-// epic messages caps and spills bodies itself (16 KiB, 0600 blob), so the
+// mail read caps and spills bodies itself (16 KiB, 0600 blob), so the
 // lead's read by id returns each authorized body whole: a 20 KiB one
 // is not cut to the view's excerpt first.
 func TestSessionMessagesAreWhole(t *testing.T) {
@@ -666,5 +667,68 @@ func TestCockpitSessionIncludesGrantBeforeFirstView(t *testing.T) {
 	}
 	if strings.Contains(string(raw2), `"goal_path"`) {
 		t.Errorf("asked-only grant serialized empty goal_path: %s", raw2)
+	}
+}
+
+// The list says what waits on the Operator, each with the command that comes
+// next: a hand-back, a question until it is answered, an amendment until it is
+// settled; an Epic that waits on nothing says so.
+func TestTheListSaysWhatWaitsAndWhatComesNext(t *testing.T) {
+	e, hub := cockpitWorld(t)
+	dir, err := fsutil.ResolvePath(hub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	add := func(x store.HubInboxEntry) int64 {
+		t.Helper()
+		x.Epic, x.By, x.DedupeKey = "session:a", "claude-01", fmt.Sprint("w", x.Kind, x.Subject, x.InReplyTo, x.Body)
+		got, _, err := e.Store.AppendHubInbox(ctx, dir, x, e.now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got.Seq
+	}
+	waits := func() []EpicWait {
+		t.Helper()
+		epics := []CockpitEpic{{SessionID: "session:a"}, {SessionID: "session:b"}, {SessionID: "session:a", Lifecycle: &ShownLifecycle{State: store.EpicClosed}}}
+		if err := e.WaitsOf(dir, false, epics); err != nil {
+			t.Fatal(err)
+		}
+		if epics[1].Waits == nil || len(epics[1].Waits)+len(epics[2].Waits) != 0 {
+			t.Errorf("an Epic that waits on nothing, and a closed one: %+v %+v", epics[1].Waits, epics[2].Waits)
+		}
+		return epics[0].Waits
+	}
+	before := len(waits())
+	hb := add(store.HubInboxEntry{Kind: store.InboxHandBack, HandBackSeq: 2, Body: strings.Repeat("长", handBackTextMax+1)})
+	q := add(store.HubInboxEntry{Kind: store.InboxAttention, Subject: attentionQuestion, Body: "Which one?", Choices: []string{"a", "b"}})
+	got := waits()[before:]
+	if len(got) != 2 || got[0].Kind != "hand_back" || got[0].Seq != hb || got[0].Next != "corex epic show session:a" || got[0].Text != strings.Repeat("长", handBackTextMax)+"…" {
+		t.Fatalf("the hand-back: %+v", got)
+	}
+	if w := got[1]; w.Kind != "question" || w.Seq != q || w.Text != "Which one?" || len(w.Choices) != 2 || !strings.HasPrefix(w.Next, fmt.Sprintf("corex hub reply %d ", q)) {
+		t.Errorf("the question: %+v", w)
+	}
+	// Of a report it says what is blocked on the user, however far down.
+	add(store.HubInboxEntry{Kind: store.InboxHandBack, HandBackSeq: 3, Body: strings.Repeat("Long.\n", handBackTextMax) + "## Blocked on me\n- The logo.\n\n## Found\nnone"})
+	if w := waits(); w[len(w)-1].Text != "Blocked on me:\n- The logo." {
+		t.Errorf("the report: %+v", w[len(w)-1])
+	}
+	// Of a Hub the caller named, the next command names it too.
+	named := []CockpitEpic{{SessionID: "session:a"}}
+	if err := e.WaitsOf(dir, true, named); err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range named[0].Waits {
+		if !strings.HasSuffix(w.Next, " --hub "+core.ShellWord(dir)) {
+			t.Errorf("the next command loses the Hub: %+v", w)
+		}
+	}
+	add(store.HubInboxEntry{Kind: store.InboxOperator, InReplyTo: q, Body: "a"})
+	for _, w := range waits() {
+		if w.Seq == q {
+			t.Errorf("an answered question still waits: %+v", w)
+		}
 	}
 }

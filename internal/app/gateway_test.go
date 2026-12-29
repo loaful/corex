@@ -96,7 +96,7 @@ func TestQuarantineAtInject(t *testing.T) {
 	if o := inject(e); o.Progress != core.Accepted {
 		t.Fatalf("got %+v", o)
 	}
-	if len(f.writes) != 1 || !strings.Contains(f.writes[0], "AMQ: 1 unread from unverified. Run /x/corex mail drain --include-body") {
+	if len(f.writes) != 1 || !strings.Contains(f.writes[0], "AMQ: 1 unread from unverified. Run /x/corex mail drain") {
 		t.Fatalf("doorbell %q", f.writes)
 	}
 	if got, _ := amq.Unread(e.Paths.Root(), "codex"); !slices.Equal(got, []string{"m1"}) {

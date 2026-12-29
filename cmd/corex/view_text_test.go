@@ -82,7 +82,7 @@ func TestEpicShowText(t *testing.T) {
 	if _, text := runAs(r, out.Human, "epic", "show", "--fields", "hand_back"); !strings.Contains(text, "report line 49") {
 		t.Errorf("--fields hand_back cut the report:\n%s", text)
 	}
-	if _, raw := runAs(r, out.Machine, "epic", "show"); !strings.Contains(raw, `"excerpt_chars":777`) || !strings.Contains(raw, "report line 49") || !strings.Contains(raw, `"pulse":"pulse-digest"`) {
+	if _, raw := runAs(r, out.Machine, "epic", "show", "--fields", "limits,hand_back,as_of"); !strings.Contains(raw, `"excerpt_chars":777`) || !strings.Contains(raw, "report line 49") || !strings.Contains(raw, `"pulse":"pulse-digest"`) {
 		t.Errorf("the JSON lost a field: %s", raw)
 	}
 	empty := app.SessionView{Session: app.ViewSession{SessionID: textSession}}
@@ -235,7 +235,7 @@ func TestTextViewsAreWired(t *testing.T) {
 		text []string
 		json string
 	}{
-		{[]string{"epic", "show", textSession}, []string{"wired-epic  " + textSession + "  opened\n", "Open obligations: none"}, `"limits":{`},
+		{[]string{"epic", "show", textSession}, []string{"wired-epic  " + textSession + "  opened\n", "Open obligations: none"}, `"grant":{`},
 		{[]string{"epic", "amend", "list"}, []string{"am-1  " + textSession + "  proposed\n", "    also cover logout\n"}, `"items":[{"am_id":"am-1"`},
 		{[]string{"hub", "inbox"}, []string{"#1  ", "amendment am-1 proposed", "next since: 1\n"}, `"next_since":1`},
 	} {

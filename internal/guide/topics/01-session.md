@@ -10,24 +10,17 @@ Each Claude Code, Codex, Antigravity (`agy`), or Pi session in a Rex terminal
 gets an AMQ handle (`codex-01`) and maybe a role; corex labels its pane
 `<role>(<handle>)`. Mail the handle, never the label. A resumed session gets its
 handle and role back. AMQ skills for other environments (`herdr-amq-adapter`,
-`amq coop`, `amq who`) do not apply here. Load your identity in each shell:
+`amq coop`, `amq who`) do not apply here. Every command finds your identity by
+itself, and your start notice names your peers: there is nothing to load.
 
-```bash
-eval "$(corex agent env --sh)" && corex agent list
-```
-
-`corex agent env` reports `AM_ROOT`, `AM_ME`, your role and `lane`, and
-your pane, and sets `REX_BLOCK` and `REX_SESSION` to yours; an Epic's agent
-also gets `ME_LANE=delegated`. The mail commands need none of it. No identity
+`corex agent env` prints it for a script (`--sh`: as exports). No identity
 (`no_identity`, exit 3): stop AMQ work; Codex must run with `--no-daemon`
 (resume it in the same pane), otherwise check
 `corex install status` and restart the agent. Start a headless
 harness (`codex exec`, `claude -p`) as `env -u REX_BLOCK -u REX_SESSION <cli>`.
-Start notices quote the absolute path of `corex` for shells without it on `PATH`.
 
-Loaded with no notice and no request: load your identity, drain once
-(`corex mail drain --include-body`), list your peers, report, and ask
-whom to message about what.
+Loaded with no notice and no request: drain once (`corex mail drain`), list
+your peers (`corex agent list`), report, and ask whom to message about what.
 
 ## Task label
 
@@ -36,7 +29,8 @@ corex agent title "fix login redirect"   # pane: reviewer(claude-01) | fix login
 corex agent title                        # clear it
 ```
 
-Set it once you know your task, and again when it changes. Never rename your
+A `todo` or `review_request` that a drain takes, and a lead's `epic progress`,
+set it for you. Set it yourself for a task that came another way. Never rename your
 pane with `rex block rename`. Never run `rex session rename` for your own
 task: one Rex session is one Epic, named by the human. To take a role, run
 `corex agent join --role <role>`; it relabels the pane and prints the
@@ -59,8 +53,11 @@ waits unread; do not mail one unless the user is resuming it.
 Summon an agent by role when the user asks:
 
 ```bash
-corex agent summon reviewer --subject "<task>" --body @brief.md --kind review_request --asked "<the user's words>"
+corex agent summon reviewer --subject "<task>" --body @brief.md --asked "<the user's words>"
 ```
+
+`--kind` follows the target, and an Epic's lead needs neither `--asked` nor
+`--grant`: its grant is cited by itself.
 
 Target resolution:
 
@@ -85,8 +82,7 @@ means delivered or adopted; 7 (`not_adopted`) carries startup state
 (`trust_screen`, `blocked`: the user's dialog). Prefer a tab; splits under 10
 rows cannot draw the input box.
 
-The guards decide; never retry a refusal (exit 3, or 5 for `cap_reached`) with
-other words:
+The guards decide; never retry a refusal (exit 3; 5 for `cap_reached`):
 
 - a personal agent, and any agent of a Hub session, never summons: it opens an
   Epic;
@@ -107,12 +103,12 @@ verdict, and on `untrusted_folder` tell the user to run
 
 ```bash
 corex agent await <block> --timeout 90s   # wait for a pane's agent: 0 adopted, 7 not_adopted
-corex agent retire <handle>    # close a finished peer you started (not `rex block close`)
+corex agent retire <handle>…   # close finished peers you started (not `rex block close`)
 corex agent collect --dry-run  # reconcile records with Rex, bring back dead wakers
 ```
 
-`agent retire` refuses a busy peer (exit 5) unless the user says `--force`, and
-never retires a personal agent, a consultant, the Epic's lead, or you.
+`agent retire` waits up to 90 s for a peer that still works, then refuses (exit
+5) unless the user says `--force`. It never retires a personal agent, a consultant, the Epic's lead, or you.
 
 ## Crews and consults
 

@@ -401,7 +401,7 @@ func TestWhatAnEpicWaitsOn(t *testing.T) {
 	}
 	want := func(what string, seqs ...int64) {
 		t.Helper()
-		waits, err := e.epicWaits(hubKey, key.SessionID)
+		waits, err := e.epicWaits(hubKey.Dir(), key.SessionID)
 		var got []int64
 		for _, x := range waits {
 			got = append(got, x.Seq)

@@ -132,11 +132,11 @@ const MaxMailSenders = 3
 // It is the first of these forms that fits one row (DoorbellMax bytes, after
 // POSIX quoting of cmd):
 //
-//  1. AMQ: <n> unread from <t1>, <t2>, <t3> [+K]. Run <cmd> mail drain --include-body
+//  1. AMQ: <n> unread from <t1>, <t2>, <t3> [+K]. Run <cmd> mail drain
 //  2. the same with 2 tokens, then 1, +K counting the tokens left out
-//  3. AMQ: <n> unread. Run <cmd> mail drain --include-body
-//  4. AMQ: <n> unread. <cmd> mail drain --include-body
-//  5. AMQ: Run <cmd> mail drain --include-body
+//  3. AMQ: <n> unread. Run <cmd> mail drain
+//  4. AMQ: <n> unread. <cmd> mail drain
+//  5. AMQ: Run <cmd> mail drain
 //
 // fits is false when none does, and s is then form 1 with every token it
 // shows (up to three): dropping the count and senders buys no fit, and a
@@ -154,14 +154,14 @@ func MailSentence(count int, senders []Sender, cmd string) (s string, fits bool)
 	}
 	word := shellCommandWord(cmd)
 	for _, s := range []string{
-		fmt.Sprintf("AMQ: %d unread. Run %s mail drain --include-body", count, word),
-		fmt.Sprintf("AMQ: %d unread. %s mail drain --include-body", count, word),
+		fmt.Sprintf("AMQ: %d unread. Run %s mail drain", count, word),
+		fmt.Sprintf("AMQ: %d unread. %s mail drain", count, word),
 	} {
 		if len(s) <= DoorbellMax {
 			return s, true
 		}
 	}
-	if s := fmt.Sprintf("AMQ: Run %s mail drain --include-body", word); len(s) <= DoorbellMax {
+	if s := fmt.Sprintf("AMQ: Run %s mail drain", word); len(s) <= DoorbellMax {
 		return s, true
 	}
 	return withSenders(count, tokens, min(len(tokens), MaxMailSenders), cmd), false
@@ -234,7 +234,7 @@ func withSenders(count int, tokens []string, shown int, cmd string) string {
 		}
 		lead = fmt.Sprintf("AMQ: %d unread from %s.", count, from)
 	}
-	return fmt.Sprintf("%s Run %s mail drain --include-body", lead, shellCommandWord(cmd))
+	return fmt.Sprintf("%s Run %s mail drain", lead, shellCommandWord(cmd))
 }
 
 // shellCommandWord quotes cmd for POSIX /bin/sh command position only when it

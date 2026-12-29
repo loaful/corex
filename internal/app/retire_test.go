@@ -145,7 +145,7 @@ func TestRetireRefusesWithoutItsGuards(t *testing.T) {
 		}
 	}
 	term.states = map[string]rex.Status{"block:w": {State: "working"}}
-	if _, err := retire(e, "block:o", "codex-03", false); !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "codex-03: working") || !forceOnlyInNextAction(err) {
+	if _, err := retire(e, "block:o", "codex-03", false); !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "codex-03: working") || !againWithoutForce(err) {
 		t.Errorf("a working target: %v", err)
 	}
 	term.states = nil
@@ -500,4 +500,45 @@ func TestRetireTakesPassiveMailForRest(t *testing.T) {
 		}
 		busy(t, e, "1 unread")
 	})
+}
+
+// againWithoutForce reports whether err is a busy refusal whose next step is
+// the same retire again, never a forced one: only the user authorizes forcing.
+func againWithoutForce(err error) bool {
+	f, ok := fault.As(err)
+	return ok && f.Code == fault.Busy && strings.HasPrefix(f.NextAction, "corex agent retire ") && !strings.Contains(f.NextAction+f.Message, "--force")
+}
+
+// Several are retired in one call. One that still works is waited for, and
+// holds up none of the others; past the wait it stays, and says why.
+func TestRetireWaitsForTheOneThatWorks(t *testing.T) {
+	e, term, _, _ := retireWorld(t)
+	ctx, by := context.Background(), Location{Block: "block:o"}
+	both := []core.Handle{"codex-03", "codex-04"}
+	working := func(on bool) {
+		term.mu.Lock()
+		defer term.mu.Unlock()
+		term.states = nil
+		if on {
+			term.states = map[string]rex.Status{"block:w": {State: "working"}}
+		}
+	}
+	working(true)
+	for _, r := range e.RetireAll(ctx, by, both, false, true, time.Hour) { // tried only: no wait
+		if (r.Handle == "codex-03") != (r.Err != nil) {
+			t.Errorf("tried only: %+v", r)
+		}
+	}
+	got := e.RetireAll(ctx, by, both, false, false, 0)
+	if !againWithoutForce(got[0].Err) || got[1].Err != nil || got[1].Action != RetireRetired {
+		t.Fatalf("with no wait: %+v", got)
+	}
+	e.Now = time.Now
+	go func() {
+		time.Sleep(retireLook / 2)
+		working(false)
+	}()
+	if got := e.RetireAll(ctx, by, both[:1], false, false, time.Minute); got[0].Err != nil || got[0].Action != RetireRetired {
+		t.Errorf("once it rests: %+v", got)
+	}
 }

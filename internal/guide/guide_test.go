@@ -30,7 +30,7 @@ func TestMailTopicPayloadLimitsAndLosslessPreview(t *testing.T) {
 		fmt.Sprintf("the send limit is %d KiB (%d bytes, `BodyMax`)", cli.BodyMax>>10, cli.BodyMax),
 		"prefer `--body @FILE` for large bodies",
 		"Send full bodies rather than compressing them to avoid the 16 KiB read-side preview default; recipients read `full_path` or pass `--max-body-bytes 262144`",
-		fmt.Sprintf("corex mail read --id <id> --max-body-bytes %d --json", cli.BodyMax),
+		fmt.Sprintf("corex mail read <id> --max-body-bytes %d --json", cli.BodyMax),
 		"If combining several relayed bodies exceeds 256 KiB, send each verbatim on the same `--thread` with a subject part count (1/N)",
 		// Agents that parsed data.messages drained their mail and printed
 		// nothing.
@@ -111,9 +111,8 @@ func TestClientTopicSaysWhenALeadAsks(t *testing.T) {
 	}
 }
 
-// A done-labelled reply to a request wakes the requester, and the wake
-// example no longer suggests `--labels done` defaults to waking (the
-// 53-minute passive stall).
+// The topic says which replies wake nobody (the 53-minute passive stall), and
+// asks for no --notify where the default is right.
 func TestMailTopicReplyNotifyRules(t *testing.T) {
 	tp, ok := guide.Find("mail")
 	if !ok {
@@ -124,8 +123,7 @@ func TestMailTopicReplyNotifyRules(t *testing.T) {
 		t.Error("the mail topic's wake example still says (or --labels done)")
 	}
 	for _, want := range []string{
-		"Without `--notify`, non-urgent `--labels done` wakes the sender of a `question`, `review_request`, or `todo`, else it is passive",
-		"--notify wake --body \"<update>\" # todo/status",
+		"the reply wakes its reader. A `status` that answers a `status` does not, nor does `--labels done` to mail that asked for nothing",
 	} {
 		if !strings.Contains(flat, want) {
 			t.Errorf("mail topic lacks %q", want)

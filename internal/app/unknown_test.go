@@ -74,7 +74,7 @@ func TestARebuiltViewKeepsWhatALaterCorexWrote(t *testing.T) {
 	noOpenObligations(e)
 	ctx, lead := context.Background(), Location{Block: "block:claude-01"}
 	in := store.ProgressInput{Slices: []store.SliceProgress{{ID: "S1", Title: "Core model", Stage: store.StageReview}}}
-	if _, err := e.RefreshSessionViewWith(ctx, lead, RefreshRequest{Summary: "S1 in review", Progress: &in}); err != nil {
+	if _, err := e.RecordProgress(ctx, lead, ProgressReport{Summary: "S1 in review", Change: whole(in)}); err != nil {
 		t.Fatal(err)
 	}
 	path := e.Paths.ViewPath("session:a")
@@ -87,7 +87,7 @@ func TestARebuiltViewKeepsWhatALaterCorexWrote(t *testing.T) {
 			m["later"] = "x"
 		}
 	})
-	if _, err := e.RefreshSessionViewWith(ctx, lead, RefreshRequest{}); err != nil {
+	if _, err := e.RecordProgress(ctx, lead, ProgressReport{}); err != nil {
 		t.Fatal(err)
 	}
 	editJSON(t, path, func(doc map[string]any) {
@@ -98,7 +98,7 @@ func TestARebuiltViewKeepsWhatALaterCorexWrote(t *testing.T) {
 		}
 	})
 	// What the lead records anew replaces the old whole.
-	if _, err := e.RefreshSessionViewWith(ctx, lead, RefreshRequest{Summary: "S1 done"}); err != nil {
+	if _, err := e.RecordProgress(ctx, lead, ProgressReport{Summary: "S1 done"}); err != nil {
 		t.Fatal(err)
 	}
 	editJSON(t, path, func(doc map[string]any) {
@@ -148,7 +148,7 @@ func TestNoViewShowsWhatALaterCorexWrote(t *testing.T) {
 	}
 	b, err = json.Marshal(c)
 	shows("epic list", b, err)
-	if _, err := e.refreshView(context.Background(), key, RefreshRequest{}); err != nil {
+	if _, err := e.refreshView(context.Background(), key, ProgressReport{}); err != nil {
 		t.Fatal(err)
 	}
 	b, err = e.cockpitSession(key)

@@ -297,8 +297,11 @@ func agentSummon(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		return summonCouncil(c, env, loc, req, res, timeout)
 	}
 	d := summonData(res)
-	if res.Block == "" || res.DryRun {
+	if res.DryRun {
 		return cli.Result{Data: d}, nil
+	}
+	if res.Block == "" {
+		return cli.Result{Data: withNote(d)}, nil
 	}
 	wctx, wcancel := within(c, timeout)
 	st, err := env.AwaitStartup(wctx, res.Block, res.Harness)
@@ -328,7 +331,7 @@ func agentSummon(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		// Launched, not adopted: the mail waits, the user must look at the pane.
 		return cli.Result{Data: d}, notAdopted(res.Block, st.Status, "%s was launched in %s but not adopted (%s); the user should look at its pane", target, res.Block, st.Status).With("startup", st.Status)
 	}
-	return cli.Result{Data: d}, nil
+	return cli.Result{Data: withNote(d)}, nil
 }
 
 // summonCouncil awaits the seats a council launched and returns every
@@ -382,13 +385,39 @@ func agentRetire(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if err != nil {
 		return cli.Result{}, err
 	}
-	ctx, cancel := within(c, 30*time.Second)
-	defer cancel()
-	res, err := env.Retire(ctx, loc, app.RetireRequest{Handle: core.Handle(in.Arg("handle")), Force: in.Bool("force"), DryRun: in.DryRun()})
-	if res.Action == "" {
-		return cli.Result{}, err
+	var handles []core.Handle
+	for _, h := range in.Args["handle"] {
+		if !slices.Contains(handles, core.Handle(h)) {
+			handles = append(handles, core.Handle(h))
+		}
 	}
-	return cli.Result{Data: res}, err
+	wait := in.Duration("timeout", 90*time.Second)
+	ctx, cancel := within(c, wait+30*time.Second)
+	defer cancel()
+	type item struct {
+		app.RetireResult
+		Retired bool           `json:"retired"`
+		Error   map[string]any `json:"error,omitempty"`
+	}
+	var items []item
+	var stayed []string
+	var last error
+	for _, r := range env.RetireAll(ctx, loc, handles, in.Bool("force"), in.DryRun(), wait) {
+		it := item{RetireResult: r.RetireResult, Retired: r.Err == nil}
+		if r.Err != nil {
+			e := app.Classify(r.Err)
+			it.Error = map[string]any{"code": e.Code, "message": e.Message}
+			stayed, last = append(stayed, string(r.Handle)), r.Err
+		}
+		items = append(items, it)
+	}
+	data := cli.List[item]{Items: items, Total: len(items)}
+	if len(stayed) > 0 && len(items) > 1 {
+		again := "corex agent retire " + strings.Join(stayed, " ")
+		last = fault.New(fault.PartialFailure, "%s stayed: %s", strings.Join(stayed, ", "), items[slices.IndexFunc(items, func(i item) bool { return !i.Retired })].Error["message"]).
+			With("failed", stayed).WithNext(again)
+	}
+	return cli.Result{Data: data, Incomplete: last != nil && len(items) > len(stayed)}, last
 }
 
 // agentCollect reconciles records with Rex now and brings back the dead

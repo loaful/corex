@@ -274,6 +274,8 @@ type HubInboxQuery struct {
 	Epic  string
 	Kind  string
 	Limit int
+	// Newest selects the last Limit entries, not the first.
+	Newest bool
 }
 
 // QueryHubInbox reads the entries of the inbox of the Hub directory dir
@@ -308,14 +310,17 @@ func (s Store) queryHubInbox(dir string, q HubInboxQuery) ([]HubInboxEntry, bool
 }
 
 // takeHubInboxEntry adds x to out if q selects it, reporting whether to
-// read on; truncated is set when q.Limit stops the read.
+// read on; truncated is set when q.Limit leaves some out.
 func takeHubInboxEntry(q HubInboxQuery, x HubInboxEntry, out *[]HubInboxEntry, truncated *bool) bool {
 	if q.Epic != "" && x.Epic != q.Epic || q.Kind != "" && x.Kind != q.Kind {
 		return true
 	}
 	if q.Limit > 0 && len(*out) == q.Limit {
 		*truncated = true
-		return false
+		if !q.Newest {
+			return false
+		}
+		*out = (*out)[1:]
 	}
 	*out = append(*out, x)
 	return true

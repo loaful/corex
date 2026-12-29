@@ -386,7 +386,7 @@ body
 // mail drain --for-turn runs LockConsume + admit first (never bypassing the
 // gateway), orders urgent -> other wake-eligible -> passive before --limit,
 // returns full bodies for wake-eligible mail and <=160-char digests with
-// `corex mail read --id <id>` pointers for passive mail, writes
+// `corex mail read <id>` pointers for passive mail, writes
 // drained receipts for both, and reports exact admitted remaining counts.
 func TestManagedMailDrainForTurnOrdersAndDigestsThroughGateway(t *testing.T) {
 	e, ctx := managedWorld(t)
@@ -464,7 +464,7 @@ func TestManagedMailDrainForTurnOrdersAndDigestsThroughGateway(t *testing.T) {
 	}
 	d := batch2.Passive[0]
 	preview, _ := d["preview"].(string)
-	if d["id"] != p1 || d["truncated"] != true || d["read"] != "corex mail read --id "+p1 {
+	if d["id"] != p1 || d["truncated"] != true || d["read"] != "corex mail read "+p1 {
 		t.Fatalf("passive digest fields: %+v", d)
 	}
 	if utf8.RuneCountInString(preview) > 160 || !strings.HasSuffix(preview, "…") || strings.Contains(preview, "\x1b") || strings.Contains(preview, "\n") {
@@ -490,7 +490,7 @@ func TestManagedMailDrainForTurnOrdersAndDigestsThroughGateway(t *testing.T) {
 	if err != nil || code != 0 {
 		t.Fatalf("third for-turn drain text: %d %v %q", code, err, text)
 	}
-	for _, want := range []string{"1 passive message(s)", "Preview: short passive", "Read: corex mail read --id " + p2, "[AMQ] Unread: 0 urgent, 0 other wake-eligible, 0 passive."} {
+	for _, want := range []string{"1 passive message(s)", "Preview: short passive", "Read: corex mail read " + p2, "[AMQ] Unread: 0 urgent, 0 other wake-eligible, 0 passive."} {
 		if !strings.Contains(text, want) {
 			t.Errorf("text output missing %q:\n%s", want, text)
 		}

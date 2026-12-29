@@ -36,6 +36,10 @@ type Registry struct {
 	// --input key, or a --fields name, with its name now. An invocation that
 	// uses one is refused with the command as it is written now (refuseRenamed).
 	Renamed map[string]string
+	// Moved is each command an earlier version took under other words or with
+	// flags that are gone. An invocation of one runs nothing and is refused
+	// with the whole command of today (refuseMoved).
+	Moved []Moved
 	// OperatorGate refuses a caller that is no Operator (GuardOperator) nor,
 	// as self says, the Epic's own lead (GuardOperatorOrSelf) or live agent
 	// (GuardOperatorOrMember); it returns a *fault.Error with code
@@ -67,6 +71,21 @@ var (
 // Finish adds the declared flags each command's marks imply and checks the
 // declarations; a failure is a bug in the registry itself.
 func (r *Registry) Finish() error {
+	for _, m := range r.Moved {
+		now := m.Now
+		if now == nil {
+			now = m.Path
+		}
+		cmd := r.Find(now...)
+		if cmd == nil || m.Now != nil && r.Find(m.Path...) != nil {
+			return fmt.Errorf("moved %q: it needs a command of today, and no command under its old words", strings.Join(m.Path, " "))
+		}
+		for name, f := range m.Flags {
+			if m.Now == nil && cmd.flag(name) != nil || f.To != "" && cmd.flag(f.To) == nil || f.Beside != "" && cmd.flag(f.Beside) == nil || f.JSON && m.Object == nil || f.Why == "" && m.Now == nil {
+				return fmt.Errorf("moved %q: flag --%s is taken today, or leads to none that is, or says no why", strings.Join(m.Path, " "), name)
+			}
+		}
+	}
 	groupSeen := map[string]bool{}
 	for _, g := range r.Groups {
 		if len(g.Path) == 0 {
@@ -87,7 +106,12 @@ func (r *Registry) Finish() error {
 			return fmt.Errorf("duplicate command %q", c.Name())
 		}
 		seen[c.Name()] = true
-		c.renamed = r.Renamed
+		c.renamed, c.moved = r.Renamed, nil
+		for i := range r.Moved {
+			if m := &r.Moved[i]; m.Now == nil && slices.Equal(m.Path, c.Path) {
+				c.moved = m
+			}
+		}
 		for i := 1; i < len(c.Path); i++ {
 			prefix := strings.Join(c.Path[:i], " ")
 			if !groupSeen[prefix] {
@@ -284,6 +308,9 @@ func (r *Registry) Execute(ctx *Ctx, args []string) int {
 	if err := r.refuseRenamed(args); err != nil {
 		return p.Fail(err)
 	}
+	if err := r.refuseMoved(ctx, args); err != nil {
+		return p.Fail(err)
+	}
 	to := r.route(args)
 	cmd, rest := to.cmd, to.rest
 	if cmd == nil {
@@ -298,19 +325,13 @@ func (r *Registry) Execute(ctx *Ctx, args []string) int {
 			return r.emitHelp(p, r.groupHelp(group))
 		}
 		if len(to.words) > k {
-			return p.Fail(r.unknownWord(group, to.words[k]))
+			return p.Fail(r.unknownWord(group, to.words[k], slices.DeleteFunc(slices.Concat(to.words[k+1:], rest), isGlobal)))
 		}
 		if len(rest) > 0 {
 			return p.Fail(r.unknownGroupFlag(group, rest[0]))
 		}
-		if p.Mode == out.Human {
-			// A person who types a bare noun (or nothing) wants its verbs.
-			return r.emitHelp(p, r.groupHelp(group))
-		}
-		if k == 0 {
-			return p.Fail(groupUsage(nil, "corex needs a command"))
-		}
-		return p.Fail(groupUsage(group, "corex %s needs a verb", strings.Join(group, " ")))
+		// Whoever types a bare noun (or nothing) wants its verbs.
+		return r.emitHelp(p, r.groupHelp(group))
 	}
 	p.Verb = cmd.Name()
 	ctx.Out, ctx.Cmd = p, cmd
@@ -342,6 +363,9 @@ func (r *Registry) Execute(ctx *Ctx, args []string) int {
 		b, err := readInput(raw, ctx.Stdin)
 		if err != nil {
 			return p.Fail(asFault(err))
+		}
+		if err := cmd.refuseMovedInput(ctx, rest, b); err != nil {
+			return p.Fail(err)
 		}
 		if in, err = cmd.mergeInput(in, b); err != nil {
 			return p.Fail(asFault(err))
@@ -566,7 +590,7 @@ func (c *Command) parse(words []string) (Input, error) {
 		name, val, hasVal := strings.Cut(w[2:], "=")
 		f := c.flag(name)
 		if f == nil {
-			return in, c.unknownFlag(name)
+			return in, c.unknownFlag(name, words, i)
 		}
 		canon := f.Name
 		if f.Kind == KindBool {
@@ -587,6 +611,10 @@ func (c *Command) parse(words []string) (Input, error) {
 			return in, Usage(c, "--%s given twice", canon)
 		}
 		in.Flags[canon] = append(in.Flags[canon], val)
+		for f.More != nil && i+1 < len(words) && f.More(words[i+1]) {
+			i++
+			in.Flags[canon] = append(in.Flags[canon], words[i])
+		}
 	}
 	for _, a := range c.Args {
 		if a.Rest {
@@ -1165,7 +1193,7 @@ func Visible(s string) string { return out.Visible(s) }
 
 func groupUsage(group []string, format string, a ...any) *fault.Error {
 	help := strings.Join(append(append([]string{"corex"}, group...), "--help"), " ")
-	return fault.New(fault.Usage, format, a...).WithHint("run `" + help + "`; `corex schema` describes every command").WithNext(help)
+	return fault.New(fault.Usage, format, a...).WithHint("run `" + help + "`").WithNext(help)
 }
 
 func (r *Registry) subcommandNames(path []string) []string {

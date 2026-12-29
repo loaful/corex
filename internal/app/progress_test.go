@@ -19,6 +19,18 @@ import (
 	"github.com/loaful/corex/internal/store"
 )
 
+// whole is a report that says all of in.
+func whole(in store.ProgressInput) store.ProgressChange {
+	c := store.ProgressChange{PlanComplete: &in.PlanComplete}
+	if in.GoalID != "" {
+		c.GoalID = &in.GoalID
+	}
+	for _, s := range in.Slices {
+		c.Slices = append(c.Slices, store.SliceChange{ID: s.ID, Stage: &s.Stage, Title: &s.Title, Branch: &s.Branch, Note: &s.Note})
+	}
+	return c
+}
+
 func TestRefreshSessionViewProgressLifecycle(t *testing.T) {
 	e := viewWorld(t)
 	noOpenObligations(e)
@@ -42,7 +54,7 @@ func TestRefreshSessionViewProgressLifecycle(t *testing.T) {
 	// Only the session's live lead may mutate or dry-run view progress.
 	for _, loc := range []Location{worker, reviewer, personal} {
 		for _, dry := range []bool{false, true} {
-			if _, err := e.RefreshSessionViewWith(ctx, loc, RefreshRequest{Progress: &in1, DryRun: dry}); !errors.Is(err, ErrRefused) {
+			if _, err := e.RecordProgress(ctx, loc, ProgressReport{Change: whole(in1), DryRun: dry}); !errors.Is(err, ErrRefused) {
 				t.Errorf("loc=%v dry=%v: err=%v, want ErrRefused", loc, dry, err)
 			}
 		}
@@ -51,24 +63,19 @@ func TestRefreshSessionViewProgressLifecycle(t *testing.T) {
 		t.Fatal("refused non-lead refresh wrote view.json")
 	}
 
-	// Mutually exclusive progress + clear_progress is refused before I/O.
-	if _, err := e.RefreshSessionViewWith(ctx, lead, RefreshRequest{Progress: &in1, ClearProgress: true}); !errors.Is(err, ErrUsage) {
-		t.Fatalf("both progress and clear: %v, want ErrUsage", err)
-	}
-
 	// Invalid progress is rejected as invalid_input before any write.
 	bad := store.ProgressInput{
 		PlanComplete: true,
 		Slices:       []store.SliceProgress{{ID: "S1", Title: "bad\x07title", Stage: store.StageQueued}},
 	}
-	if _, err := e.RefreshSessionViewWith(ctx, lead, RefreshRequest{Progress: &bad}); err == nil {
+	if _, err := e.RecordProgress(ctx, lead, ProgressReport{Change: whole(bad)}); err == nil {
 		t.Fatal("invalid progress was accepted")
 	} else if f, ok := fault.As(err); !ok || f.Code != fault.InvalidInput {
 		t.Fatalf("invalid progress error: %v, want invalid_input", err)
 	}
 
 	// 1. Initial write with plan_complete=false -> percent is nil, revision=1.
-	r1, err := e.RefreshSessionViewWith(ctx, lead, RefreshRequest{Summary: "S1 started", Progress: &in1})
+	r1, err := e.RecordProgress(ctx, lead, ProgressReport{Summary: "S1 started", Change: whole(in1)})
 	if err != nil {
 		t.Fatalf("initial refresh: %v", err)
 	}
@@ -88,7 +95,7 @@ func TestRefreshSessionViewProgressLifecycle(t *testing.T) {
 
 	// 2. Idempotent replay at a later time keeps revision and updated_at.
 	now = now.Add(5 * time.Minute)
-	r2, err := e.RefreshSessionViewWith(ctx, lead, RefreshRequest{Progress: &in1})
+	r2, err := e.RecordProgress(ctx, lead, ProgressReport{Change: whole(in1)})
 	if err != nil {
 		t.Fatalf("idempotent replay: %v", err)
 	}
@@ -101,7 +108,7 @@ func TestRefreshSessionViewProgressLifecycle(t *testing.T) {
 
 	// 3. Summary-only refresh preserves previous progress unchanged.
 	now = now.Add(5 * time.Minute)
-	r3, err := e.RefreshSessionViewWith(ctx, lead, RefreshRequest{Summary: "still working"})
+	r3, err := e.RecordProgress(ctx, lead, ProgressReport{Summary: "still working"})
 	if err != nil {
 		t.Fatalf("summary-only refresh: %v", err)
 	}
@@ -120,17 +127,17 @@ func TestRefreshSessionViewProgressLifecycle(t *testing.T) {
 		},
 	}
 	before := settledState(t, e)
-	dryRes, err := e.RefreshSessionViewWith(ctx, lead, RefreshRequest{Summary: "S1 done, S2 in review", Progress: &in2, DryRun: true})
+	dryRes, err := e.RecordProgress(ctx, lead, ProgressReport{Summary: "S1 done, S2 in review", Change: whole(in2), DryRun: true})
 	if err != nil {
 		t.Fatalf("dry-run refresh: %v", err)
 	}
 	if !dryRes.DryRun || dryRes.Progress == nil || dryRes.Progress.Revision != 2 || dryRes.Progress.Percent == nil || *dryRes.Progress.Percent != 88 {
 		t.Fatalf("dry-run preview wrong: %+v", dryRes.Progress)
 	}
-	sameState(t, "epic refresh --dry-run", before, stateFiles(t, e))
+	sameState(t, "epic progress --dry-run", before, stateFiles(t, e))
 
 	// 5. Real write persists derived progress (100+75)/2 = 87.5 -> 88.
-	r4, err := e.RefreshSessionViewWith(ctx, lead, RefreshRequest{Summary: "S1 done, S2 in review", Progress: &in2})
+	r4, err := e.RecordProgress(ctx, lead, ProgressReport{Summary: "S1 done, S2 in review", Change: whole(in2)})
 	if err != nil {
 		t.Fatalf("real write: %v", err)
 	}
@@ -140,7 +147,7 @@ func TestRefreshSessionViewProgressLifecycle(t *testing.T) {
 
 	// 6. Revive's internal refreshView preserves both Narrative and Progress.
 	now = now.Add(5 * time.Minute)
-	rRevive, err := e.refreshView(ctx, core.SessionKey{Server: fakeServer, SessionID: "session:a"}, RefreshRequest{})
+	rRevive, err := e.refreshView(ctx, core.SessionKey{Server: fakeServer, SessionID: "session:a"}, ProgressReport{})
 	if err != nil {
 		t.Fatalf("revive refresh: %v", err)
 	}
@@ -150,14 +157,14 @@ func TestRefreshSessionViewProgressLifecycle(t *testing.T) {
 
 	// 7. Clear-progress dry-run previews nil without mutating disk.
 	beforeClear := settledState(t, e)
-	clearDry, err := e.RefreshSessionViewWith(ctx, lead, RefreshRequest{ClearProgress: true, DryRun: true})
+	clearDry, err := e.RecordProgress(ctx, lead, ProgressReport{Clear: true, DryRun: true})
 	if err != nil || !clearDry.DryRun || clearDry.Progress != nil {
 		t.Fatalf("clear dry-run: %+v %v", clearDry, err)
 	}
-	sameState(t, "epic refresh --clear-progress --dry-run", beforeClear, stateFiles(t, e))
+	sameState(t, "epic progress --clear --dry-run", beforeClear, stateFiles(t, e))
 
 	// 8. Real clear-progress sets Progress to nil and omits "progress" from view.json (schema v1 compat).
-	rCleared, err := e.RefreshSessionViewWith(ctx, lead, RefreshRequest{ClearProgress: true})
+	rCleared, err := e.RecordProgress(ctx, lead, ProgressReport{Clear: true})
 	if err != nil || rCleared.Progress != nil {
 		t.Fatalf("clear-progress: %+v %v", rCleared.Progress, err)
 	}
@@ -174,7 +181,7 @@ func TestRefreshSessionViewProgressLifecycle(t *testing.T) {
 	}
 
 	// 9. Second clear-progress is idempotent.
-	if rCleared2, err := e.RefreshSessionViewWith(ctx, lead, RefreshRequest{ClearProgress: true}); err != nil || rCleared2.Progress != nil {
+	if rCleared2, err := e.RecordProgress(ctx, lead, ProgressReport{Clear: true}); err != nil || rCleared2.Progress != nil {
 		t.Fatalf("idempotent second clear: %+v %v", rCleared2.Progress, err)
 	}
 }
@@ -193,7 +200,7 @@ func TestRefreshSessionViewProgressConcurrentRevisionsMonotonic(t *testing.T) {
 		PlanComplete: true,
 		Slices:       []store.SliceProgress{{ID: "S1", Title: "seed", Stage: store.StageQueued}},
 	}
-	if r, err := e.RefreshSessionViewWith(ctx, lead, RefreshRequest{Progress: &seed}); err != nil || r.Progress == nil || r.Progress.Revision != 1 {
+	if r, err := e.RecordProgress(ctx, lead, ProgressReport{Change: whole(seed)}); err != nil || r.Progress == nil || r.Progress.Revision != 1 {
 		t.Fatalf("seed refresh: %+v %v", r.Progress, err)
 	}
 
@@ -211,7 +218,7 @@ func TestRefreshSessionViewProgressConcurrentRevisionsMonotonic(t *testing.T) {
 				PlanComplete: true,
 				Slices:       []store.SliceProgress{{ID: "S1", Title: fmt.Sprintf("update-%02d", idx), Stage: store.StageImplementing}},
 			}
-			r, err := e.RefreshSessionViewWith(ctx, lead, RefreshRequest{Progress: &in})
+			r, err := e.RecordProgress(ctx, lead, ProgressReport{Change: whole(in)})
 			errs[idx] = err
 			if err == nil && r.Progress != nil {
 				revs[idx] = r.Progress.Revision
@@ -276,7 +283,7 @@ func TestCockpitEpicListProgressAndIncludeClosed(t *testing.T) {
 			{ID: "S2", Title: "Refresh hook", Stage: store.StageImplementing},
 		},
 	}
-	if _, err := e.RefreshSessionViewWith(ctx, Location{Block: "block:claude-01"}, RefreshRequest{Summary: "S1 done, S2 implementing", Progress: &inA}); err != nil {
+	if _, err := e.RecordProgress(ctx, Location{Block: "block:claude-01"}, ProgressReport{Summary: "S1 done, S2 implementing", Change: whole(inA)}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -942,5 +949,44 @@ func TestCockpitEpicListClosedOrderTieBreaker(t *testing.T) {
 	}
 	if !slices.Equal(gotClosed, wantClosed) {
 		t.Fatalf("closed epic order = %v, want %v", gotClosed, wantClosed)
+	}
+}
+
+// A report puts the Slice in hand on the lead's pane; one that names no Slice,
+// or is only tried, leaves the pane as it was.
+func TestAReportPutsTheSliceInHandOnThePane(t *testing.T) {
+	e := viewWorld(t)
+	noOpenObligations(e)
+	ctx, lead := context.Background(), Location{Block: "block:claude-01"}
+	report := func(dry bool, stages ...string) ProgressResult {
+		t.Helper()
+		var c store.ProgressChange
+		for _, s := range stages {
+			if err := c.AddStage(s); err != nil {
+				t.Fatal(err)
+			}
+		}
+		r, err := e.RecordProgress(ctx, lead, ProgressReport{Change: c, DryRun: dry})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	task := func() string { return recordOf(t, e, "claude-01").Task }
+	if r := report(false, "S1=implementing:Core model", "S2=queued:Disk"); r.Label != "S1 Core model" || task() != r.Label {
+		t.Errorf("the label %q, the task %q", r.Label, task())
+	}
+	if r := report(true, "S1=done", "S2=implementing"); r.Label != "" || task() != "S1 Core model" {
+		t.Errorf("tried only: the label %q, the task %q", r.Label, task())
+	}
+	if err := e.CheckProgress(lead, store.ProgressChange{Drop: []string{"S9"}}); err == nil {
+		t.Error("a report on a Slice nobody recorded passes the check")
+	}
+	if err := e.CheckProgress(Location{Block: "block:claude-02"}, store.ProgressChange{}); !errors.Is(err, ErrRefused) {
+		t.Errorf("a member that is no lead: %v", err)
+	}
+	report(false, "S1=done", "S2=implementing")
+	if task() != "S2 Disk" {
+		t.Errorf("the task %q", task())
 	}
 }

@@ -80,7 +80,7 @@ func ringBody(x store.HubInboxEntry) string {
 	}
 	b.WriteString("Read the entry with `corex hub inbox --since " + strconv.FormatInt(x.Seq-1, 10) + " --limit 1`.\n")
 	if x.Kind == store.InboxHandBack && adapterSessionID(x.Epic) {
-		b.WriteString("Read the hand-back with `corex epic show " + x.Epic + " --fields lifecycle,obligations,hand_back`.\n")
+		b.WriteString("Read the hand-back with `corex epic show " + x.Epic + "`.\n")
 	}
 	if message && x.InReplyTo == 0 {
 		b.WriteString("Answer it with `corex hub reply " + strconv.FormatInt(x.Seq, 10) + " --body \"…\"`: until then it stays on the project's list.\n")

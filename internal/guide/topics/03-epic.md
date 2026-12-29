@@ -14,7 +14,7 @@ role, or the user outside Rex. Anyone else, an Epic's agents and a run with
 
 ```bash
 corex epic open <name> --cwd <dir> --goal <file|-> --asked "<the user's words>" --op-id <id> [--crew design]
-corex epic close <session_id> --asked "<the user's words>" --op-id <id>
+corex epic close <session_id> --hand-back <seq> --asked "<the user's words>" --op-id <id>
 ```
 
 `epic open` creates the Epic's Rex session with one agent, its lead: an
@@ -31,14 +31,14 @@ default branch, else HEAD (`worktree_base` says which and why; `worktree`:
 missing `git-slot` use `--cwd` (`no_worktree`). `epic close` parks the slot;
 `corex epic diff <session_id>` shows one not released.
 
-The user's words and the contract are kept read-only (the grant). When
-the lead's start notice says `complete: false`, run
-`corex epic grant <session_id>` and read the whole grant first.
+The user's words and the contract are kept read-only (the grant). A lead
+whose start notice says `complete: false` first reads it: `corex epic grant`.
 
 Give each `epic open` and `epic close` its own `--op-id`; a retry reruns the
 same command with it (`replayed: true`).
 
-To close, read `hand_back`, then close as the Hub's standing instruction says,
+To close, check the hand-back (`epic show`) and name its seq: a newer one is
+refused (`hand_back_mismatch`). Close as the Hub's standing instruction says,
 or, with none, only on the user's words. `epic close` kills the session, parks its
 agents, and unlinks it. Unless the user says `--force`, it refuses while an
 agent works or holds unread mail, or its worktree is dirty or unpushed.
@@ -46,14 +46,14 @@ agent works or holds unread mail, or its worktree is dirty or unpushed.
 ## Watch and read
 
 ```bash
-corex epic list --fields session_id,name,dir,lifecycle,stopped,hand_back,narrative,progress,observed
+corex epic list # where each stands, what waits on the user, and the command for it
 corex epic list --include-closed --closed-within 24h
-corex epic show <session_id> --fields lifecycle,obligations,hand_back
+corex epic show <session_id> # one whole: hand-back, open requests, the grant checked
 corex epic link <session_id> # to this session's Hub
 corex epic unlink <session_id>
 ```
 
-Outside a personal pane, pass `--hub`.
+Outside a personal pane, pass `--hub`; `--fields members,activity` gives more.
 
 ## The lead's run
 
@@ -62,9 +62,8 @@ which alone sets how many Slices run, in what order or side by side, and how
 the review goes and each finding is ruled. corex adds:
 
 - When run-goal calls for a reviewer, summon it:
-  `corex agent summon reviewer --grant <grant file> --kind todo --subject "<Slice>" --body @<brief>`,
+  `corex agent summon reviewer --subject "<Slice>" --body @<brief> --progress S1=review`,
   naming each branch and its base.
-- Record each stage change in the view (below).
 - When the user types into your pane something only the Hub may do, flag once:
   `corex epic attention --reason <blocked|stalled|in_pane_reply> [--summary "<at most 300 chars>"]`,
   say approval happens in the Hub, and wait for the verified revision; never
@@ -90,20 +89,17 @@ follow-up goes to the human with open findings. Reply format:
 ## The lead's view
 
 ```bash
-corex epic refresh --input - --fields as_of,progress
-corex epic messages --ids <id>,<id> # read session mail, receipt-free
+corex epic progress "S1=implementing:Core model" "S2=queued:Disk" --branch S1=cache/s1-core
+corex epic progress S1=done S2=implementing --summary "S1 is merged"
 ```
 
-The lead keeps `summary` and Slice `progress` current: whenever a stage
-changes (`queued`, `implementing`, `review`, `rework`, `approved`, `done`,
-`blocked`), pipe the full `slices[]` to it, `"plan_complete": false` until the
-split is whole. At most 32 Slices:
+A report changes the Slices it names and shows the one in hand on your pane.
+The stages are `queued`, `implementing`, `review`,
+`rework`, `approved`, `done`, and `blocked` (say why: `--note S2=<why>`).
+`--plan open` while Slices are missing; at most 32.
 
-```json
-{"summary":"S1 in review","progress":{"plan_complete":true,"slices":[{"id":"S1","title":"Core model","stage":"review","branch":"cache/s1-core"}]}}
-```
-
-At the hand-back mark delivered Slices `done`; never clear progress.
+A stage that a message changes goes with it: `--progress S1=review` on
+`agent summon`, `mail send`, `mail reply`, and `epic handback`.
 
 `observed`, beside the lead's `progress`, is what corex saw since: commits on
 a Slice's `branch` (`implementing`), a review request whose subject names it
@@ -111,14 +107,14 @@ a Slice's `branch` (`implementing`), a review request whose subject names it
 
 ## Hand-back
 
-At run-goal's hand-back, the lead records its whole final report:
+The lead records its whole final report:
 
 ```bash
 corex epic handback @report.md --op-id <id>
 ```
 
-A new hand-back replaces the last (`-` reads stdin) under a new `seq`; the
-same report is `changed: false`. The Epic stays open: revisions
+A new one replaces the last (`-` reads stdin) under a new `seq`; the same
+report is `changed: false`. The Epic stays open: revisions
 come back to the lead.
 
 ## Design Epics
@@ -158,7 +154,7 @@ only on its mail (not in a `stopped` Epic): write to the lead to go on.
 
 ```bash
 corex hub list # ME_HUB, else config.toml hub_dirs, else ~/me
-corex hub inbox --since <next_since> --wait 5m
+corex hub inbox # the newest entries; --since <next_since> --wait 5m for what comes after
 corex hub send <session_id> --body "<words>" --op-id <id> # new topic
 corex hub reply <seq> --body "<words>" --op-id <id>
 corex hub take [<session_id>] # Epics with no live owner; take one over

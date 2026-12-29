@@ -127,8 +127,8 @@ func (m managed) post(ctx context.Context, verb string, args []string) (int, err
 	}
 	hasReminder := o.HasFollowUp || o.HasNewsWithin
 	bodySet := mailFlagPresent(fs, "body")
-	// resolvedNotify is the intent the adapter settled for a reply that
-	// names no --notify ("" leaves it to amq).
+	// resolvedNotify is the intent the adapter settled for mail that names no
+	// --notify ("" leaves it to amq).
 	var resolvedNotify string
 	var hub relayContext // the message of the Hub that a reply answers
 	if verb == "reply" {
@@ -152,9 +152,7 @@ func (m managed) post(ctx context.Context, verb string, args []string) (int, err
 			return code, err
 		}
 		if *notify == "" {
-			if resolvedNotify, err = replyNotify(orig, *kind, *prio, "", amq.ParseLabels(*labels)); err != nil {
-				return 2, fmt.Errorf("%w: %v", ErrUsage, err)
-			}
+			resolvedNotify = replyNotify(orig, *kind, *prio, "", amq.ParseLabels(*labels))
 		}
 	} else {
 		if to == "" {
@@ -173,6 +171,9 @@ func (m managed) post(ctx context.Context, verb string, args []string) (int, err
 		}
 		if code, err := validateReminderSend(m.rec, o.To, hasReminder); err != nil {
 			return code, err
+		}
+		if *notify == "" {
+			resolvedNotify = sendNotify(*kind, "")
 		}
 	}
 	if mailFlagPresent(fs, "context") {
@@ -244,11 +245,6 @@ func validatePostNotifyFlags(verb, kind, prio, notify string, followUp, newsWith
 	if strings.TrimSpace(prio) == "urgent" && notify == "passive" {
 		return fmt.Errorf("%w: --priority urgent cannot be combined with --notify passive", ErrUsage)
 	}
-	if verb == "send" {
-		if _, err := amq.ResolveStatusNotify("send", kind, "", prio, notify, nil); err != nil {
-			return fmt.Errorf("%w: %v", ErrUsage, err)
-		}
-	}
 	if followUp < 0 {
 		return fmt.Errorf("%w: --follow-up must be >= 0", ErrUsage)
 	}
@@ -265,22 +261,38 @@ func validatePostNotifyFlags(verb, kind, prio, notify string, followUp, newsWith
 // a verdict, or work: the sender waits on the reply.
 var requestKinds = []string{"question", "review_request", "todo"}
 
-// replyNotify is the notification intent of a reply to orig: amq's
-// (amq.ResolveStatusNotify), except that a non-urgent `--labels done` reply
-// naming no --notify to a request someone else sent wakes its sender. amq
-// files every such reply passive, and the requester, idle until it is
-// answered, would never be woken. A reply to one's own sent mail and a
-// reply to status or FYI mail keep amq's passive default. "" leaves the
+// sendNotify is the notification intent of a send of kind that names notify.
+// amq takes no status without one: a status wakes its reader as other mail does.
+// "" leaves the intent to amq.
+func sendNotify(kind, notify string) string {
+	if notify == "" && strings.TrimSpace(kind) == "status" {
+		return "wake"
+	}
+	return notify
+}
+
+// replyNotify is the notification intent of a reply to orig that names notify.
+// A status that answers a status is passive, so that two agents that thank each
+// other come to rest; every other status wakes. A non-urgent reply labelled done
+// is passive, as in amq, but for one to a request someone else sent: the
+// requester, idle until it is answered, would never be woken. "" leaves the
 // intent to amq.
-func replyNotify(orig located, kind, prio, notify string, labels []string) (string, error) {
-	n, err := amq.ResolveStatusNotify("reply", kind, orig.header.Kind, prio, notify, labels)
-	if err != nil || notify != "" {
-		return n, err
+func replyNotify(orig located, kind, prio, notify string, labels []string) string {
+	asked := strings.TrimSpace(orig.header.Kind)
+	switch {
+	case notify != "":
+		return notify
+	case strings.TrimSpace(prio) != "urgent" && slices.Contains(labels, "done"):
+		if orig.box != amq.BoxSent && slices.Contains(requestKinds, asked) {
+			return "wake"
+		}
+		return "passive"
+	case amq.EffectiveReplyKind(kind, asked) != "status":
+		return ""
+	case asked == "status" && strings.TrimSpace(prio) != "urgent":
+		return "passive"
 	}
-	if n == "passive" && orig.box != amq.BoxSent && slices.Contains(requestKinds, strings.TrimSpace(orig.header.Kind)) {
-		return "wake", nil
-	}
-	return n, nil
+	return "wake"
 }
 
 // validateReminderSend enforces AMQ's single-recipient constraint, gateway
@@ -353,7 +365,7 @@ func (m managed) readable(ctx context.Context, id string) (located, error) {
 func (m managed) read(ctx context.Context, args []string) (int, error) {
 	fs := newMailFlags("read", m.stdout)
 	id := fs.String("id", "", "Message ID")
-	fs.Bool("json", false, "Emit JSON output")
+	asJSON := fs.Bool("json", false, "Emit JSON output")
 	fs.Bool("strict", false, "Error on unknown handles")
 	if help, err := parseMailFlags(fs, args); help || err != nil {
 		if help {
@@ -364,10 +376,32 @@ func (m managed) read(ctx context.Context, args []string) (int, error) {
 	if *id == "" {
 		return 2, fmt.Errorf("%w: read needs --id", ErrUsage)
 	}
-	if _, err := m.readable(ctx, *id); err != nil {
+	msg, err := m.readable(ctx, *id)
+	if err != nil {
 		return 1, err
 	}
+	// amq read would take an unread message and receipt it, which only a
+	// drain does. One a drain took meanwhile is amq's to read.
+	if msg.box == amq.BoxUnread {
+		h, body, err := amq.ReadMessageBody(m.root, m.me(), msg.box, *id)
+		if err == nil {
+			return 0, printMessage(m.stdout, h, string(body), *asJSON)
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return 1, err
+		}
+	}
 	return m.run(ctx, "read", "--me", m.me(), "--id", *id, mailFlagArgs(fs, "json", "strict"))
+}
+
+// printMessage writes one message as amq read does: {header, body}, or for a
+// person its subject and body.
+func printMessage(w io.Writer, h amq.Header, body string, asJSON bool) error {
+	if !asJSON {
+		_, err := fmt.Fprintf(w, "From: %s\nSubject: %s\n\n%s\n", h.From, h.Subject, strings.TrimRight(body, "\n"))
+		return err
+	}
+	return json.NewEncoder(w).Encode(map[string]any{"header": h, "body": body})
 }
 
 // drain takes the caller's unread mail the arrival gate admitted, and only
@@ -551,7 +585,7 @@ func passiveDigest(header map[string]any, body string) map[string]any {
 		"subject":   str("subject"),
 		"preview":   preview,
 		"truncated": truncated,
-		"read":      "corex mail read --id " + id,
+		"read":      "corex mail read " + id,
 	}
 	if k := str("kind"); k != "" {
 		digest["kind"] = k
@@ -993,12 +1027,9 @@ func (e Env) PreviewPostWithOptions(loc Location, opt PostPreviewOptions) (PostP
 		return p, err
 	}
 	if replyTo != "" {
-		p.Notify, err = replyNotify(orig, opt.Kind, opt.Priority, opt.Notify, opt.Labels)
+		p.Notify = replyNotify(orig, opt.Kind, opt.Priority, opt.Notify, opt.Labels)
 	} else {
-		p.Notify, err = amq.ResolveStatusNotify("send", opt.Kind, "", opt.Priority, opt.Notify, opt.Labels)
-	}
-	if err != nil {
-		return p, fmt.Errorf("%w: %v", ErrUsage, err)
+		p.Notify = sendNotify(opt.Kind, opt.Notify)
 	}
 	links, err := e.Store.Links()
 	if err != nil {

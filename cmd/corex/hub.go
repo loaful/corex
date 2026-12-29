@@ -132,7 +132,7 @@ func hubInbox(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	ctx, cancel := within(c, wait+30*time.Second)
 	defer cancel()
 	page, err := env.ReadHubInbox(ctx, c.Getenv, app.HubInboxRequest{Hub: in.Str("hub"), Since: int64(in.Int("since")), Wait: wait,
-		Epic: in.Str("session"), Kind: in.Str("kind"), Limit: in.Int("limit")})
+		Epic: in.Str("session"), Kind: in.Str("kind"), Limit: in.Int("limit"), Newest: !in.Has("since")})
 	if err != nil {
 		return cli.Result{}, err
 	}

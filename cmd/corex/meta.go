@@ -48,21 +48,28 @@ func skillShow(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	return cli.Result{Data: map[string]any{"topic": t.Name, "markdown": t.Markdown}, Markdown: t.Markdown}, nil
 }
 
-// schemaCmd describes every public command, one command, or the error
-// codes. It reads nothing but the registry: no home, config, or PATH.
+// schemaCmd describes the public commands: what there is, one group, one
+// command, all of them, or the error codes. It reads nothing but the registry: no home, config, or PATH.
 func schemaCmd(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	r := registry()
 	words := in.Rest("command")
 	switch {
-	case len(words) == 0:
+	case in.Bool("all") && len(words) > 0:
+		return cli.Result{}, cli.Usage(c.Cmd, "--all describes every command, and takes no name")
+	case in.Bool("all"):
 		return cli.Result{Data: r.Schema()}, nil
+	case len(words) == 0:
+		return cli.Result{Data: r.SchemaIndex()}, nil
 	case len(words) == 1 && words[0] == "errors":
 		return cli.Result{Data: map[string]any{"errors": fault.Table()}}, nil
 	}
 	if cmd := r.Find(words...); cmd != nil {
 		return cli.Result{Data: cmd.Info()}, nil
 	}
-	return cli.Result{}, cli.Usage(c.Cmd, "no command %q: `corex schema` lists every command", strings.Join(words, " "))
+	if g, ok := r.SchemaGroup(words); ok {
+		return cli.Result{Data: g}, nil
+	}
+	return cli.Result{}, cli.Usage(c.Cmd, "no command %q: `corex schema` lists every group and its verbs", strings.Join(words, " "))
 }
 
 func versionCmd(c *cli.Ctx, in cli.Input) (cli.Result, error) {

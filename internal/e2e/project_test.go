@@ -124,7 +124,7 @@ func TestAProjectsWorkWaitsForWhoeverSitsThereNext(t *testing.T) {
 			Items []struct{ From, Subject, Body string } `json:"items"`
 		} `json:"data"`
 	}
-	in("second", 0, &mail, "mail", "drain", "--include-body")
+	in("second", 0, &mail, "mail", "drain")
 	if m := mail.Data.Items; len(m) != 1 || m[0].Subject != "notify hub:1" || !strings.Contains(m[0].Body, opened.Data.Session) {
 		t.Fatalf("second's mail: %+v", m)
 	}

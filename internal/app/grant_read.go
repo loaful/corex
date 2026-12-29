@@ -48,6 +48,32 @@ type GrantRead struct {
 	Markdown         string               `json:"markdown"`
 }
 
+// HeadGrant is what closing an Epic needs of its grant: what it is and whether
+// it holds, as GrantRead has them.
+type HeadGrant struct {
+	Revision         int             `json:"revision"`
+	GrantSHA256      string          `json:"grant_sha256"`
+	Asked            string          `json:"asked"`
+	Contract         *string         `json:"contract"`
+	ContractSHA256OK bool            `json:"contract_sha256_ok"`
+	ContractNote     string          `json:"contract_note,omitempty"`
+	ContractDetail   string          `json:"contract_detail,omitempty"`
+	Releases         []store.Release `json:"releases"`
+	ChainOK          bool            `json:"chain_ok"`
+}
+
+// WithGrant sets v's Grant, checked now; a session with none keeps none.
+func (e Env) WithGrant(v *SessionView) error {
+	chain, ok, err := e.Store.GrantChain(v.Session.SessionID)
+	if err != nil || !ok {
+		return err
+	}
+	g := e.grantRead(chain)
+	v.Grant = &HeadGrant{Revision: g.Revision, GrantSHA256: g.GrantSHA256, Asked: g.Asked, Contract: g.Contract, ContractSHA256OK: g.ContractSHA256OK,
+		ContractNote: g.ContractNote, ContractDetail: g.ContractDetail, Releases: g.Releases, ChainOK: g.ChainOK}
+	return nil
+}
+
 // Notes on a grant's contract (GrantRead.ContractNote).
 const (
 	ContractWordsOnly = "words_only"

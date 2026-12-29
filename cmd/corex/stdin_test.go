@@ -67,7 +67,7 @@ func TestTwoStdinReadersAreRefused(t *testing.T) {
 			}
 		}
 	}
-	for _, want := range []string{"agent summon --body --asked", "consult open --asked --brief", "epic open --goal --asked", "epic refresh --summary --progress", "hub send --body --input"} {
+	for _, want := range []string{"agent summon --body --asked", "consult open --asked --brief", "epic open --goal --asked", "epic progress --summary --input", "hub send --body --input"} {
 		if !pairs[want] {
 			t.Errorf("%s was not tried: %v", want, pairs)
 		}

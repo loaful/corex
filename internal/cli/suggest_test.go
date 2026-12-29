@@ -63,6 +63,7 @@ type outcome struct {
 			Code    string         `json:"code"`
 			Message string         `json:"message"`
 			Hint    string         `json:"hint"`
+			Next    string         `json:"next_action"`
 			Details map[string]any `json:"details"`
 		} `json:"error"`
 	}
@@ -103,8 +104,8 @@ func TestVersionFlag(t *testing.T) {
 	}
 }
 
-// A bare noun or a bare corex prints the help in text, exit 0; a machine
-// caller keeps the usage error it always got.
+// A bare noun or a bare corex prints the help, exit 0, to a person and to a
+// program alike.
 func TestBareGroupHelp(t *testing.T) {
 	r := ergonomicRegistry(t)
 	for _, args := range [][]string{{"agent"}, {}} {
@@ -113,8 +114,28 @@ func TestBareGroupHelp(t *testing.T) {
 			t.Errorf("%q in text: exit %d %q %q", args, res.code, res.stdout, res.stderr)
 		}
 		m := execIn(r, out.Machine, args...)
-		if m.code != 2 || m.env.Error == nil || m.env.Error.Code != "usage" {
+		if m.code != 0 || m.env.Data["help"] != res.stdout {
 			t.Errorf("%q in JSON: exit %d %s", args, m.code, m.stdout)
+		}
+	}
+}
+
+// When one thing alone can have been meant, the next step is the whole command
+// with it, the caller's other words as they were; otherwise it is the help.
+func TestATypoIsAnsweredWithTheWholeCommand(t *testing.T) {
+	r := ergonomicRegistry(t)
+	for _, c := range []struct {
+		args []string
+		next string
+	}{
+		{[]string{"agent", "lsit", "--session", "it's mine"}, `corex agent list --session 'it'\''s mine'`},
+		{[]string{"--json", "agent", "list", "--sesion", "a b"}, "corex agent list --session 'a b'"},
+		{[]string{"agent", "list", "--session", "--json", "--sesion=x"}, "corex agent list --session --json --session x"},
+		{[]string{"agent", "lsit", "--session", strings.Repeat("x", 9<<10)}, "corex agent list --session " + strings.Repeat("x", 9<<10)},
+		{[]string{"agent", "zzzzzz"}, "corex agent --help"},
+	} {
+		if res := execIn(r, out.Machine, c.args...); res.code != 2 || res.env.Error == nil || res.env.Error.Next != c.next {
+			t.Errorf("%q: exit %d %s\nwant the next step %s", c.args, res.code, res.stdout, c.next)
 		}
 	}
 }

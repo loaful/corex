@@ -92,6 +92,127 @@ type CockpitEpic struct {
 	// (ObserveEpics); absent when that is nothing.
 	Observed *store.ObservedProgress `json:"observed,omitempty"`
 	HasView  bool                    `json:"has_view"`
+	// Waits is what waits on the Operator, by seq (WaitsOf).
+	Waits []EpicWait `json:"waits"`
+}
+
+// EpicWait is one thing an Epic waits on the Operator for, with the command
+// that comes next. Kind is question, hand_back, amendment, or attention.
+type EpicWait struct {
+	Kind    string    `json:"kind"`
+	Seq     int64     `json:"seq"`
+	At      time.Time `json:"at"`
+	Text    string    `json:"text"`
+	Choices []string  `json:"choices,omitempty"`
+	AmendID string    `json:"am_id,omitempty"`
+	// Words and Releases are what an amendment asks the user to approve, and
+	// Contract says that it changes the contract too (epic amend show has the
+	// difference).
+	Words    string          `json:"words,omitempty"`
+	Releases []store.Release `json:"releases,omitempty"`
+	Contract bool            `json:"new_contract,omitempty"`
+	Next     string          `json:"next"`
+}
+
+// waitTextMax bounds, in characters, what a wait says of a question or an
+// alert, handBackTextMax what it says of a report, which epic show has whole.
+const (
+	waitTextMax     = 1200
+	handBackTextMax = 300
+)
+
+// WaitsOf sets what each open Epic of the Hub at dir waits on (epicWaits). named
+// says that the caller named that Hub, so that each next command must too.
+func (e Env) WaitsOf(dir string, named bool, epics []CockpitEpic) error {
+	hub := ""
+	if named {
+		hub = " --hub " + core.ShellWord(dir)
+	}
+	for i := range epics {
+		c := &epics[i]
+		c.Waits = []EpicWait{}
+		if dir == "" || c.Lifecycle != nil && c.Lifecycle.State == store.EpicClosed {
+			continue
+		}
+		waits, err := e.epicWaits(dir, c.SessionID)
+		if err != nil {
+			return err
+		}
+		for _, x := range waits {
+			w := epicWait(x)
+			if err := e.fillWait(&w, dir, x); err != nil {
+				return err
+			}
+			w.Next += hub
+			c.Waits = append(c.Waits, w)
+		}
+	}
+	return nil
+}
+
+func epicWait(x store.HubInboxEntry) EpicWait {
+	w := EpicWait{Kind: "attention", Seq: x.Seq, At: x.At, Text: waitText(cmp.Or(x.Body, x.Subject), waitTextMax), Choices: x.Choices, Next: fmt.Sprintf("corex hub reply %d --body \"…\"", x.Seq)}
+	switch {
+	case x.Kind == store.InboxHandBack:
+		w.Kind, w.Text, w.Next = "hand_back", waitText(x.Body, handBackTextMax), "corex epic show "+x.Epic
+	case x.Kind == store.InboxAmendment:
+		w.Kind, w.AmendID, w.Next = "amendment", x.AmendID, "corex epic amend show "+x.AmendID
+	case isQuestion(x):
+		w.Kind = "question"
+	}
+	return w
+}
+
+// fillWait adds what the inbox entry x of the Hub at dir only points to: what
+// the hand-back says is blocked on the user, and what an amendment asks for.
+func (e Env) fillWait(w *EpicWait, dir string, x store.HubInboxEntry) error {
+	switch w.Kind {
+	case "hand_back":
+		body := x.Body
+		if hb, ok, err := e.Store.HandBack(x.Epic); err != nil {
+			return err
+		} else if ok && numbered(hb).Seq == x.HandBackSeq {
+			body = hb.Body
+		}
+		if s := section(body, "Blocked on me"); s != "" {
+			w.Text = waitText("Blocked on me:\n"+s, waitTextMax)
+		}
+	case "amendment":
+		a, ok, err := e.Store.Amendment(x.Epic, dir, x.AmendID)
+		if err != nil || !ok {
+			return err
+		}
+		w.Words, w.Releases, w.Contract = waitText(a.Words, waitTextMax), a.Releases, a.ContractSHA256 != nil
+	}
+	return nil
+}
+
+// section is what stands under the heading title of the Markdown text s, up to
+// the next heading; "" without one.
+func section(s, title string) string {
+	var in bool
+	var out []string
+	for line := range strings.Lines(s) {
+		if strings.HasPrefix(line, "#") {
+			if in {
+				break
+			}
+			in = strings.EqualFold(strings.TrimSpace(strings.TrimLeft(line, "#")), title)
+			continue
+		}
+		if in {
+			out = append(out, line)
+		}
+	}
+	return strings.TrimSpace(strings.Join(out, ""))
+}
+
+func waitText(s string, limit int) string {
+	r := []rune(strings.TrimSpace(s))
+	if len(r) <= limit {
+		return string(r)
+	}
+	return string(r[:limit]) + "…"
 }
 
 // ObligationHandBack is a hand-back the Hub has not closed its Epic on.

@@ -196,7 +196,7 @@ func TestClaudePromptSuggestionIsHintInk(t *testing.T) {
 		}
 	}
 	// The doorbell is written over a ghost, and refused over a draft.
-	doorbell := "AMQ: 1 unread from claude-01. Run corex mail drain --include-body"
+	doorbell := "AMQ: 1 unread from claude-01. Run corex mail drain"
 	if v := judge(t, "claude", screen(ghost, footer), doorbell); v.Box != BoxEmpty || v.MayHoldDoorbell {
 		t.Errorf("a ghost suggestion: %+v", v)
 	}

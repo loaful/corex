@@ -833,7 +833,7 @@ func TestReviveTellsNoAgentToResumeItsWork(t *testing.T) {
 	}
 	for _, block := range []string{"block:o", "block:n", "block:w"} {
 		p := w.revivedPrompt(block)
-		if strings.Contains(p, "carry on") || !strings.Contains(p, "mail drain --include-body and act on it") ||
+		if strings.Contains(p, "carry on") || !strings.Contains(p, "mail drain and act on it") ||
 			!strings.Contains(p, "Do not resume work from before the restart, whether it was finished, unfinished, or cancelled, unless that mail or the user tells you to") {
 			t.Errorf("%s is told:\n%s", block, p)
 		}

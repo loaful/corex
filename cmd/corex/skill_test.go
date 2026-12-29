@@ -112,7 +112,7 @@ func TestEpicTopicDefersTheRunToRunGoal(t *testing.T) {
 			t.Errorf("epic topic restates run-goal's run rules (%q)", restated)
 		}
 	}
-	for _, want := range []string{"which alone sets how many slices run", "`corex agent summon reviewer --grant <grant file> --kind todo"} {
+	for _, want := range []string{"which alone sets how many slices run", "`corex agent summon reviewer --subject"} {
 		if !strings.Contains(flat, want) {
 			t.Errorf("epic topic lacks %q", want)
 		}
@@ -133,15 +133,14 @@ func TestEpicTopicDocumentsGoalClear(t *testing.T) {
 }
 
 // The CLI --max-body-bytes flag specs on mail read/drain/thread and
-// epic messages must stay in sync with blob.DefaultMax, cli.BodyMax, and the
+// their like must stay in sync with blob.DefaultMax, cli.BodyMax, and the
 // embedded mail guide.
 func TestMailBodyLimitFlagSpecsMatchConstantsAndGuide(t *testing.T) {
 	wantDefault := strconv.Itoa(blob.DefaultMax)
 	wantCmds := map[string]bool{
-		"mail read":     false,
-		"mail drain":    false,
-		"mail thread":   false,
-		"epic messages": false,
+		"mail read":   false,
+		"mail drain":  false,
+		"mail thread": false,
 	}
 	for _, c := range registry().Commands {
 		if _, ok := wantCmds[c.Name()]; !ok {

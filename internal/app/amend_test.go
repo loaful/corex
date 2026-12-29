@@ -973,3 +973,20 @@ func TestAmendApproveRacesClose(t *testing.T) {
 		}
 	}
 }
+
+// What waits on the user for an amendment says what it asks, whole: its words,
+// each release with its target, and whether the contract changes.
+func TestAWaitSaysWhatAnAmendmentAsks(t *testing.T) {
+	e, hub, _ := amendWorld(t)
+	getenv := paneEnv("", "ME_HUB", hub)
+	proposeOK(t, e, getenv, AmendRequest{Asked: "merge it", Releases: []string{"Reserved: merging to main=repo x PR 3 base main head abc"}, OpID: "op-1"})
+	epics := []CockpitEpic{{SessionID: "session:e"}}
+	if err := e.WaitsOf(physical(t, hub), false, epics); err != nil {
+		t.Fatal(err)
+	}
+	w := epics[0].Waits
+	if len(w) != 1 || w[0].Kind != "amendment" || w[0].Words != "merge it" || w[0].Contract ||
+		!slices.Equal(w[0].Releases, []store.Release{{Item: "Reserved: merging to main", Target: "repo x PR 3 base main head abc"}}) {
+		t.Errorf("what waits: %+v", w)
+	}
+}

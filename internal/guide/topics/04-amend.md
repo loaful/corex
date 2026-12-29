@@ -82,14 +82,14 @@ hand-back.
 Declare the revision you verified DONE WHEN against when you hand back:
 
 ```bash
-corex epic handback @hand-back.md --grant-revision 2 --grant-sha256 <grant_sha256> --op-id <id>
+corex epic handback @hand-back.md --grant-revision 2 --op-id <id>
 ```
 
 An undeclared hand-back counts as r1. One below the head records nothing
 and rings no Hub (`stale_grant`, exit 5; `head_revision`,
 `head_grant_sha256`, `next_action`): verify DONE WHEN again under the head
 and hand back declaring it, with a new op id (the same report under a new
-revision is a new hand-back). A declaration that matches no kept revision is
+revision is a new hand-back). A revision past the head is
 `grant_mismatch`. `epic close` still refuses a hand-back an amendment left
 below the head (`stale_hand_back`), `--force` included. Closing voids the pending amendments. Once a
 close began, the hand-back it checked is final: a new one is refused

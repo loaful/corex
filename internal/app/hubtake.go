@@ -154,7 +154,7 @@ func (e Env) unowned(ctx context.Context, hub core.HubKey, session string) (u Un
 	if _, live, err := e.liveOwner(ctx, hub, session); err != nil || live {
 		return u, false, err
 	}
-	waits, err := e.epicWaits(hub, session)
+	waits, err := e.epicWaits(hub.Dir(), session)
 	if err != nil || len(waits) == 0 {
 		return u, false, err
 	}
@@ -175,15 +175,15 @@ func takeWaits(entries []store.HubInboxEntry) []TakeWait {
 	return out
 }
 
-// epicWaits is what hub's Epic session waits on, by seq: each entry the bell
+// epicWaits is what the Epic session of the Hub at dir waits on, by seq: each entry the bell
 // rings for that came after the last word said to the Epic, but an answer of
 // its lead, each question still open, and each amendment still proposed.
-func (e Env) epicWaits(hub core.HubKey, session string) ([]store.HubInboxEntry, error) {
-	entries, _, err := e.Store.QueryHubInbox(hub.Dir(), store.HubInboxQuery{Epic: session})
+func (e Env) epicWaits(dir, session string) ([]store.HubInboxEntry, error) {
+	entries, _, err := e.Store.QueryHubInbox(dir, store.HubInboxQuery{Epic: session})
 	if err != nil {
 		return nil, err
 	}
-	pending, err := e.amendmentsOf(hub.Dir(), session, false)
+	pending, err := e.amendmentsOf(dir, session, false)
 	if err != nil {
 		return nil, err
 	}

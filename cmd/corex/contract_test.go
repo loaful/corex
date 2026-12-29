@@ -625,7 +625,7 @@ func TestLegacyVerbsAreUsage(t *testing.T) {
 	if strings.Contains(r.stdout, "\n  who ") || strings.Contains(r.stdout, "\n  hook ") || strings.Contains(r.stdout, "\n  inject ") || strings.Contains(r.stdout, "__internal") {
 		t.Errorf("root help lists a legacy or internal command:\n%s", r.stdout)
 	}
-	code, env := machine(t, "schema")
+	code, env := machine(t, "schema", "--all")
 	var sch struct{ Commands []struct{ Name string } }
 	if err := json.Unmarshal(env.Data, &sch); code != 0 || err != nil {
 		t.Fatal(err)
@@ -865,16 +865,47 @@ func TestHumanTextRenderingFormatters(t *testing.T) {
 	}
 
 	// 2. schema --text and schema <command> --text.
-	r = invoke(t, "", "schema", "--text")
+	r = invoke(t, "", "schema", "--all", "--text")
 	if r.code != 0 || r.stderr != "" {
-		t.Fatalf("schema --text: exit %d stderr=%q", r.code, r.stderr)
+		t.Fatalf("schema --all --text: exit %d stderr=%q", r.code, r.stderr)
 	}
-	assertNoJSONOrHTMLEscape(t, "schema --text", r.stdout)
+	assertNoJSONOrHTMLEscape(t, "schema --all --text", r.stdout)
 	for _, want := range []string{"envelope:", "groups:", "commands:", "errors:", "<state>/logs"} {
 		if !strings.Contains(r.stdout, want) {
-			t.Errorf("schema --text missing %q:\n%s", want, r.stdout)
+			t.Errorf("schema --all --text missing %q:\n%s", want, r.stdout)
 		}
 	}
+
+	// With no name it is an index, small enough to read first: each group and
+	// its verbs. A group has its commands whole.
+	var index struct {
+		Groups []struct {
+			Name  string   `json:"name"`
+			Verbs []string `json:"verbs"`
+		} `json:"groups"`
+		Commands []string `json:"commands"`
+	}
+	code, env := machine(t, "schema")
+	if code != 0 || json.Unmarshal(env.Data, &index) != nil || len(env.Data) > 4<<10 || !slices.Contains(index.Commands, "schema") {
+		t.Errorf("schema: exit %d, %d bytes %s", code, len(env.Data), env.Data)
+	}
+	var group struct {
+		Commands []struct{ Name string } `json:"commands"`
+	}
+	if code, env := machine(t, "schema", "mail"); code != 0 || json.Unmarshal(env.Data, &group) != nil {
+		t.Errorf("schema mail: exit %d %+v", code, env.Error)
+	}
+	for _, g := range index.Groups {
+		if g.Name != "mail" {
+			continue
+		}
+		for _, v := range g.Verbs {
+			if v != "dlq" && !slices.ContainsFunc(group.Commands, func(c struct{ Name string }) bool { return c.Name == "mail "+v }) {
+				t.Errorf("schema mail lacks %s: %+v", v, group.Commands)
+			}
+		}
+	}
+	check(t, []want{{[]string{"schema", "mail", "--all"}, 2, "usage"}, {[]string{"schema", "nonesuch"}, 2, "usage"}})
 
 	r = invoke(t, "", "schema", "agent", "list", "--text")
 	if r.code != 0 || r.stderr != "" {
@@ -1027,7 +1058,7 @@ func TestHumanTextRenderingFormatters(t *testing.T) {
 	}
 
 	var drainBuf bytes.Buffer
-	if err := drainedText(mailbox{}, nil, true)(&drainBuf); err != nil {
+	if err := drainedText(nil)(&drainBuf); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(drainBuf.String(), "No unread messages.") {
@@ -1098,7 +1129,7 @@ func TestHubInboxTextPagination(t *testing.T) {
 		}
 	}
 
-	page1 := invoke(t, "", "hub", "inbox", "--hub", hub, "--limit", "1", "--text")
+	page1 := invoke(t, "", "hub", "inbox", "--hub", hub, "--since", "0", "--limit", "1", "--text")
 	if page1.code != 0 || page1.stderr != "" {
 		t.Fatalf("hub inbox page1 --text: code=%d stderr=%q", page1.code, page1.stderr)
 	}
@@ -1108,6 +1139,19 @@ func TestHubInboxTextPagination(t *testing.T) {
 	}
 	if !strings.Contains(page1.stdout, "handback") || !strings.Contains(page1.stdout, "Showing 1 items (truncated); next since: 1") {
 		t.Fatalf("hub inbox page1 --text missing entry or next_since footer:\n%s", page1.stdout)
+	}
+
+	// With no --since, the page is the newest entry, and says there are more.
+	var newest struct {
+		Items []struct {
+			Seq int64 `json:"seq"`
+		} `json:"items"`
+		NextSince int64 `json:"next_since"`
+		Truncated bool  `json:"truncated"`
+	}
+	if code, env := machine(t, "hub", "inbox", "--hub", hub, "--limit", "1"); code != 0 || json.Unmarshal(env.Data, &newest) != nil ||
+		len(newest.Items) != 1 || newest.Items[0].Seq != 2 || newest.NextSince != 2 || !newest.Truncated {
+		t.Fatalf("the newest page: exit %d %+v %s", code, env.Error, env.Data)
 	}
 
 	page2 := invoke(t, "", "hub", "inbox", "--hub", hub, "--since", "1", "--limit", "1", "--text")
@@ -1160,9 +1204,10 @@ func TestFieldsTextKeepsWrapperKeys(t *testing.T) {
 }
 
 // A truncated message's footer prints its byte count as a number and its
-// spill path made visible, in mail read and mail dlq read alike.
+// spill path made visible, in mail read, drain, and dlq read alike.
 func TestTruncatedMessageFooterText(t *testing.T) {
-	for name, text := range map[string]func(map[string]any) func(io.Writer) error{"read": messageText, "dlq": dlqMessageText} {
+	for name, text := range map[string]func(map[string]any) func(io.Writer) error{
+		"read": func(m map[string]any) func(io.Writer) error { return drainedText([]map[string]any{m}) }, "dlq": dlqMessageText} {
 		var b strings.Builder
 		msg := map[string]any{"body": "x", "truncated": true, "total_bytes": 17, "full_path": "/tmp/a\x1b[2Jb"}
 		if err := text(msg)(&b); err != nil {
@@ -1257,20 +1302,16 @@ func TestSessionFlagAliasEquivalence(t *testing.T) {
 	})
 }
 
-// mail trace accepts canonical --id and legacy positional <id>, rejecting both
-// or neither with exit 2 usage.
-func TestMailTraceFlagAndPositional(t *testing.T) {
+// mail trace takes one message id.
+func TestMailTraceTakesOneID(t *testing.T) {
 	isolate(t)
 	stubTools(t)
-	id := "2026-11-17T18-41-43.284Z_pid65763_92afbd15"
 	check(t, []want{
 		{[]string{"mail", "trace"}, 2, "usage"},
-		{[]string{"mail", "trace", "--id", id, id}, 2, "usage"},
-		{[]string{"mail", "trace", "--id", "../../etc/passwd"}, 2, "invalid_input"},
+		{[]string{"mail", "trace", mid, mid}, 2, "usage"},
 		{[]string{"mail", "trace", "../../etc/passwd"}, 2, "invalid_input"},
-		// Both valid forms pass pre-I/O validation and reach the caller lookup (exit 5 outside Rex).
-		{[]string{"mail", "trace", "--id", id}, 5, "failed_precondition"},
-		{[]string{"mail", "trace", id}, 5, "failed_precondition"},
+		// A valid one reaches the caller lookup (exit 5 outside Rex).
+		{[]string{"mail", "trace", mid}, 5, "failed_precondition"},
 	})
 }
 

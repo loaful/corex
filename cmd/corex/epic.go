@@ -6,11 +6,11 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/loaful/corex/internal/app"
-	"github.com/loaful/corex/internal/blob"
 	"github.com/loaful/corex/internal/cli"
 	"github.com/loaful/corex/internal/fault"
 	"github.com/loaful/corex/internal/store"
@@ -111,8 +111,7 @@ func readText(v string, stdin io.Reader) (string, error) {
 }
 
 // epicClose closes an Epic for the Operator running it, on the user's words (--asked, the named confirmation, checked before anything
-// else so a missing one is exit 2 anywhere), and, with --expected-seq and --expected-digest (checked as a pair before any caller
-// lookup), only on the published hand-back they name.
+// else so a missing one is exit 2 anywhere), and, with --hand-back, only on the published hand-back it names.
 func epicClose(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	session := in.Arg("session")
 	asked, err := readText(in.Str("asked"), c.Stdin)
@@ -124,23 +123,12 @@ func epicClose(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 			WithHint("relay the user's words verbatim; never write them yourself").
 			WithNext("corex epic close " + session + " --asked \"<the user's words>\"")
 	}
-	// A pin is given by its flags' presence, never by their values: an
-	// empty --expected-digest is given, and malformed.
-	if in.Has("expected-seq") != in.Has("expected-digest") {
-		return cli.Result{}, cli.Usage(c.Cmd, "--expected-seq and --expected-digest go together: the hand_back.seq and hand_back.digest epic show printed")
-	}
-	var pin app.HandBackPin
-	if in.Has("expected-seq") {
-		if pin, err = app.ParseHandBackPin(in.Int("expected-seq"), in.Str("expected-digest")); err != nil {
-			return cli.Result{}, err
-		}
-	}
 	env, op, err := operator(c)
 	if err != nil {
 		return cli.Result{}, err
 	}
 	env = onServer(env, c, op.Loc.Server)
-	res, err := env.CloseEpicFor(c, op, app.CloseRequest{Within: 30 * time.Second, Session: session, Hub: in.Str("hub"), Asked: asked, Force: in.Bool("force"), OpID: in.Str("op-id"), DryRun: in.DryRun(), Expected: pin})
+	res, err := env.CloseEpicFor(c, op, app.CloseRequest{Within: 30 * time.Second, Session: session, Hub: in.Str("hub"), Asked: asked, Force: in.Bool("force"), OpID: in.Str("op-id"), DryRun: in.DryRun(), HandBack: in.Int("hand-back")})
 	if err != nil {
 		return cli.Result{}, err
 	}
@@ -227,6 +215,11 @@ func epicList(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if wants(in, "observed") {
 		env.ObserveEpics(ctx, page.Items)
 	}
+	if wants(in, "waits") {
+		if err := env.WaitsOf(v.Hub, in.Has("hub"), page.Items); err != nil {
+			return cli.Result{}, err
+		}
+	}
 	data := epicPage{List: page, Hub: v.Hub, Personal: string(v.Personal), SessionID: v.SessionID, Slots: v.Slots}
 	return cli.Result{Data: data, Human: data.text}, nil
 }
@@ -281,6 +274,11 @@ func epicShow(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if wants(in, "observed") {
 		env.ObserveSession(ctx, &v)
 	}
+	if wants(in, "grant") {
+		if err := env.WithGrant(&v); err != nil {
+			return cli.Result{}, err
+		}
+	}
 	return cli.Result{Data: v, Human: sessionText(v, in.Str("hub"), in.Str("personal"))}, nil
 }
 
@@ -288,81 +286,6 @@ func epicShow(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 // not given.
 func wants(in cli.Input, field string) bool {
 	return !in.Has("fields") || slices.Contains(strings.Split(in.Str("fields"), ","), field)
-}
-
-// epicRefresh rebuilds the lead's session view, keeping or replacing its
-// narrative and optional Slice progress snapshot. Input validation happens
-// strictly before caller resolution or any disk I/O.
-func epicRefresh(c *cli.Ctx, in cli.Input) (cli.Result, error) {
-	clearProgress := in.Bool("clear-progress")
-	hasProgress := in.Has("progress")
-	if hasProgress && clearProgress {
-		return cli.Result{}, cli.Usage(c.Cmd, "--progress and --clear-progress are mutually exclusive")
-	}
-	summary, err := readText(in.Str("summary"), c.Stdin)
-	if err != nil {
-		return cli.Result{}, err
-	}
-	var progress *store.ProgressInput
-	if hasProgress {
-		raw, err := cli.ReadJSON(in.Str("progress"), c.Stdin)
-		if err != nil {
-			return cli.Result{}, err
-		}
-		parsed, err := store.ParseProgressInput(raw)
-		if err != nil {
-			help := "corex " + c.Cmd.Name() + " --help"
-			return cli.Result{}, fault.New(fault.InvalidInput, "--progress: %v", err).
-				With("field", "--progress").With("kind", string(cli.KindJSON)).
-				WithHint("run `" + help + "`").WithNext(help)
-		}
-		progress = &parsed
-	}
-	env, loc, err := caller(c)
-	if err != nil {
-		return cli.Result{}, err
-	}
-	ctx, cancel := within(c, 60*time.Second)
-	defer cancel()
-	res, err := env.RefreshSessionViewWith(ctx, loc, app.RefreshRequest{
-		Summary:       strings.TrimSpace(summary),
-		Progress:      progress,
-		ClearProgress: clearProgress,
-		DryRun:        in.DryRun(),
-	})
-	if err != nil {
-		return cli.Result{}, err
-	}
-	return cli.Result{Data: res}, nil
-}
-
-// epicMessages reads messages of the lead's session by id, each body
-// capped (--max-body-bytes) with the whole one spilled to a 0600 file.
-func epicMessages(c *cli.Ctx, in cli.Input) (cli.Result, error) {
-	env, loc, err := caller(c)
-	if err != nil {
-		return cli.Result{}, err
-	}
-	ctx, cancel := within(c, 60*time.Second)
-	defer cancel()
-	read, err := env.ReadSessionMessages(ctx, loc, strings.Split(in.Str("ids"), ","))
-	if err != nil {
-		return cli.Result{}, err
-	}
-	msgs := make([]map[string]any, 0, len(read.Messages))
-	for _, m := range read.Messages {
-		capped, err := blob.Cap(env.Paths.Blobs(), m.Body, in.Int("max-body-bytes"))
-		if err != nil {
-			return cli.Result{}, err
-		}
-		row := map[string]any{"ref": m.Ref, "from": m.From, "to": m.To, "thread": m.Thread, "subject": m.Subject, "created": m.Created,
-			"kind": m.Kind, "priority": m.Priority, "body": capped.Body, "truncated": capped.Truncated || m.Truncated, "total_bytes": capped.TotalBytes}
-		if capped.FullPath != "" {
-			row["full_path"] = capped.FullPath
-		}
-		msgs = append(msgs, row)
-	}
-	return cli.Result{Data: map[string]any{"messages": msgs, "coverage_gaps": read.CoverageGaps}}, nil
 }
 
 // epicGrant is an Epic's notarized grant, its contract digest checked
@@ -380,7 +303,7 @@ func epicGrant(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		if err != nil {
 			return cli.Result{}, err
 		}
-		return cli.Result{Data: g, Markdown: g.Markdown}, nil
+		return cli.Result{Data: g, Markdown: grantText(in, g)}, nil
 	}
 	if err != nil {
 		return cli.Result{}, err
@@ -392,7 +315,16 @@ func epicGrant(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if err != nil {
 		return cli.Result{}, err
 	}
-	return cli.Result{Data: g, Markdown: g.Markdown}, nil
+	return cli.Result{Data: g, Markdown: grantText(in, g)}, nil
+}
+
+// grantText is the grant as its file has it, for a reader who asked for no
+// fields.
+func grantText(in cli.Input, g app.GrantRead) string {
+	if in.Has("fields") {
+		return ""
+	}
+	return g.Markdown
 }
 
 // epicDiff shows the Operator what an Epic left in its worktree
@@ -497,7 +429,7 @@ func epicHandback(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if err != nil {
 		return cli.Result{}, err
 	}
-	req := app.HandBackRequest{Body: body, OpID: in.Str("op-id"), GrantRevision: in.Int("grant-revision"), GrantSHA256: in.Str("grant-sha256")}
+	req := app.HandBackRequest{Body: body, OpID: in.Str("op-id"), GrantRevision: in.Int("grant-revision")}
 	if _, err := env.PreviewHandBackWith(loc, req); err != nil {
 		return cli.Result{}, err
 	}
@@ -520,6 +452,30 @@ func epicHandback(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	}
 	return cli.Result{Data: map[string]any{"by": h.By, "at": h.At, "bytes": len(h.Body), "seq": h.Seq, "digest": h.Digest, "changed": changed,
 		"grant_revision": h.DeclaredRevision(), "grant_sha256": h.GrantSHA256, "artifacts": nonNil(h.Artifacts), "view": "hand_back"}}, nil
+}
+
+// oldClosePin refuses a close of v1.13.0 whose digest is not that of the
+// hand-back its seq names: the seq alone, which today's command takes, would
+// close on a report the caller did not read.
+func oldClosePin(c *cli.Ctx, was map[string]string, session string) error {
+	seq, err := strconv.Atoi(was["expected-seq"])
+	if err != nil || was["expected-digest"] == "" || session == "" {
+		return nil
+	}
+	env, err := app.NewEnv(c.Getenv("REX_SERVER"))
+	if err != nil {
+		return nil
+	}
+	if !strings.HasPrefix(session, "session:") {
+		if session, err = resolveRef(c, cli.KindSessionID, session); err != nil {
+			return nil // the command of today says so
+		}
+	}
+	digest := was["expected-digest"]
+	if !strings.Contains(digest, ":") { // v1.13.0 took the bare hex too
+		digest = "sha256:" + digest
+	}
+	return env.CheckHandBackRead(session, app.HandBackPin{Seq: seq, Digest: digest})
 }
 
 // epicArtifacts lists the artifact manifests of an Epic's hand-backs, for
