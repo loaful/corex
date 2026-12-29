@@ -69,6 +69,7 @@ func TestADrainForTheTurnShowsItsWork(t *testing.T) {
 	}{
 		{[][]string{{"--kind", "todo", "--subject", "Sweep the logs", "--notify", "passive"}}, "Sweep the logs"},
 		{[][]string{{"--kind", "review_request", "--subject", "Review the disk"}, {"--kind", "todo", "--subject", "Later", "--notify", "passive"}}, "Review the disk"},
+		{[][]string{{"--kind", "todo", "--subject", "Coordinator: Coordinator: Coordinator: Coordinator: Coordinator: fix login", "--notify", "passive"}}, "fix login"},
 	} {
 		t.Setenv("REX_BLOCK", "block:codex-01")
 		for _, s := range c.send {

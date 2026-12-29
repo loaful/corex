@@ -130,14 +130,19 @@ func SessionNotice(h Handle, role, bin, unreadMail string) string {
 
 // TaskNotice is what an agent is told about its pane label: the task it
 // shows, or a request for one once the agent knows what it is working on.
-// Either way it is told that the Rex session label is the human's Epic, which
-// its task never renames.
+// Either way it is told that the head before the task already names its
+// project or Hub, role, and handle (TaskHeadRule), and that the Rex session
+// label is the human's Epic, which its task never renames.
 func TaskNotice(h Handle, role, titleCmd, task string) string {
 	if task != "" {
-		return fmt.Sprintf("Pane label: your pane shows `%s`. A todo or review request you take shows there by itself, and so does the Slice a lead reports; for longer work that came another way, run `%s \"<new task in a few words>\"`. %s", PaneLabel(h, role, task), titleCmd, EpicRule)
+		return fmt.Sprintf("Pane label: your pane shows `%s`. A todo or review request you take shows there by itself, and so does the Slice a lead reports; for longer work that came another way, run `%s \"<new task in a few words>\"`. %s %s", PaneLabel(h, role, task), titleCmd, TaskHeadRule, EpicRule)
 	}
-	return fmt.Sprintf("Pane label: your pane shows only `%s`. A todo or review request you take shows after your handle by itself, and so does the Slice a lead reports. For work that came another way (usually from the user), show it with `%s \"<task in a few words>\"` as soon as you know it, and again when it changes, even if you never use AMQ; what you finish in one turn needs none. %s", PaneHead(h, role), titleCmd, EpicRule)
+	return fmt.Sprintf("Pane label: your pane shows only `%s`. A todo or review request you take shows after your handle by itself, and so does the Slice a lead reports. For work that came another way (usually from the user), show it with `%s \"<task in a few words>\"` as soon as you know it, and again when it changes, even if you never use AMQ; what you finish in one turn needs none. %s %s", PaneHead(h, role), titleCmd, TaskHeadRule, EpicRule)
 }
+
+// TaskHeadRule tells an agent that the head before its task already names
+// what the task must not repeat.
+const TaskHeadRule = "The head before `|` already names your project or Hub, role, and handle: the task is only the work itself, never a repeated project name, role, `Coordinator`, or `Hub` prefix."
 
 // EpicRule tells an agent that the Rex session label is not its to set.
 const EpicRule = "The Rex session label names the human's Epic (1 Rex session = 1 Epic): never run `rex session rename` for your own task."

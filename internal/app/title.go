@@ -79,7 +79,8 @@ func (e Env) conversationTitle(ctx context.Context, rec agent) (string, error) {
 		}
 		epic = s.Label
 	}
-	return core.ConversationTitle(rec.Handle, rec.Role, epic, rec.Task), nil
+	task := core.CleanTask(rec.Task, core.TaskHead{Project: rec.Project.Name, Role: rec.Role, Handle: rec.Handle})
+	return core.ConversationTitle(rec.Handle, rec.Role, epic, task), nil
 }
 
 // askTask is the request for a task given with the first prompt of a Claude

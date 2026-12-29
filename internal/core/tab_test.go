@@ -56,17 +56,47 @@ func TestFollowerTabDecisions(t *testing.T) {
 		{"a follower of several agents drops a project's holder to its task", auto("alpha · personal(claude-03) | audit"), "alpha · personal(claude-03) | audit", 2, auto("audit"), "audit"},
 		{"a manual tab is never renamed", TabState{Mode: WindowManual, Last: "x"}, "Window 4c6fe88d", 1, TabState{Mode: WindowManual, Last: "x"}, ""},
 	} {
-		next, rename := FollowTab(c.t, c.label, c.agents, want)
+		next, rename := FollowTab(c.t, c.label, c.agents, want, "")
 		if next != c.next || rename != c.rename {
 			t.Errorf("%s: got %+v rename=%q, want %+v rename=%q", c.name, next, rename, c.next, c.rename)
 		}
 	}
 	// A resumed project holder's tab opens with its pane label, without the project.
 	project := "alpha · personal(claude-03) | audit"
-	if next, rename := FollowTab(TabState{}, "personal(claude-03) | audit", 1, project); next != auto(project) || rename != project {
+	if next, rename := FollowTab(TabState{}, "personal(claude-03) | audit", 1, project, "alpha"); next != auto(project) || rename != project {
 		t.Errorf("a project's holder: got %+v rename=%q", next, rename)
 	}
-	if next, rename := FollowTab(auto("x"), "x", 1, ""); next != auto("x") || rename != "" {
+	if next, rename := FollowTab(auto("x"), "x", 1, "", ""); next != auto("x") || rename != "" {
 		t.Errorf("no pane label: got %+v rename=%q", next, rename)
+	}
+}
+
+// A structural tab head differs from the pane's role word (coord, hub,
+// standby); a resumed agent's tab still opens with its pane label and
+// follows, while another agent's pane label is not taken for it.
+func TestATabsPaneLabelFollowsAStructuralHead(t *testing.T) {
+	auto := func(last string) TabState { return TabState{Mode: WindowAuto, Last: last} }
+	for _, c := range []struct{ label, want, project string }{
+		{"personal(pi-08)", "personal · hub(pi-08)", ""},
+		{"personal(pi-08) | audit", "personal · hub(pi-08) | audit", ""},
+		{"personal(pi-08) | Hub: fix login", "personal · hub(pi-08) | fix login", ""},
+		{"coordinator(pi-08) | plan", "alpha · coord(pi-08) | plan", "alpha"},
+		{"coordinator(pi-08) | alpha: fix login", "alpha · coord(pi-08) | fix login", "alpha"},
+		{"coordinator(pi-08) | alpha · tools: fix login", "alpha · tools · coord(pi-08) | fix login", "alpha · tools"},
+		{"personal(pi-08) | plan", "alpha · standby(pi-08) | plan", "alpha"},
+		{"personal(pi-08) | alpha: plan", "alpha · standby(pi-08) | plan", "alpha"},
+	} {
+		if next, rename := FollowTab(TabState{}, c.label, 1, c.want, c.project); next != auto(c.want) || rename != c.want {
+			t.Errorf("%q for %q: got %+v rename=%q", c.label, c.want, next, rename)
+		}
+	}
+	if next, rename := FollowTab(TabState{}, "personal(claude-99) | audit", 1, "personal · hub(pi-08) | audit", ""); next != (TabState{}) || rename != "" {
+		t.Errorf("another agent's pane label was taken for the tab's: got %+v rename=%q", next, rename)
+	}
+	if next, rename := FollowTab(TabState{}, "coordinator(pi-08) | billing: fix login", 1, "alpha · coord(pi-08) | fix login", "alpha"); next != (TabState{}) || rename != "" {
+		t.Errorf("another project's task was taken for the tab's: got %+v rename=%q", next, rename)
+	}
+	if next, rename := FollowTab(TabState{}, "Archive · personal(pi-08) | audit", 1, "personal · hub(pi-08) | audit", ""); next != (TabState{}) || rename != "" {
+		t.Errorf("a user's name with a project-like prefix was taken for the tab's: got %+v rename=%q", next, rename)
 	}
 }

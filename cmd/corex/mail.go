@@ -413,7 +413,7 @@ func (m mailbox) showTask(drained []map[string]any) {
 		}
 		ctx, cancel := within(m.c, 10*time.Second)
 		defer cancel()
-		_, _ = m.env.SetTask(ctx, m.loc, cli.Snippet(subject, taskMax))
+		_, _ = m.env.SetTaskSubject(ctx, m.loc, subject, taskMax)
 		return
 	}
 }
