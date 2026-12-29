@@ -519,7 +519,7 @@ func TestTheNextKeeperTellsWhatAPauseOwes(t *testing.T) {
 	w.leave(t)
 	start := w.e.StartProjectKeeper
 	w.e.StartProjectKeeper = func(string) error { return nil }
-	x, o, _, err := w.e.keepMessage(t.Context(), w.hub, store.HubInboxEntry{Project: "alpha", Body: "task", By: core.UserHandle}, "")
+	x, o, _, err := w.e.keepMessage(t.Context(), w.hub, store.HubInboxEntry{Project: "alpha", Body: "task", By: core.UserHandle}, "", "")
 	if err != nil || !o.Opening || o.Shown {
 		t.Fatalf("kept %+v, %v", o, err)
 	}

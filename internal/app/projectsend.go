@@ -140,7 +140,7 @@ func (e Env) SendToProject(ctx context.Context, op Operator, r ProjectSendReques
 		}
 		return res, err
 	}
-	kept, o, replayed, err := e.keepMessage(ctx, scope.hubDir, x, r.OpID)
+	kept, o, replayed, err := e.keepMessage(ctx, scope.hubDir, x, r.OpID, "")
 	if err != nil {
 		return res, err
 	}
@@ -299,12 +299,9 @@ func (e Env) keepAnswer(ctx context.Context, dir string, x store.HubInboxEntry, 
 	if appointments, err := e.Store.Appointments(dir); err != nil {
 		return x, ringOutcome{}, false, err
 	} else if len(appointments) == 0 {
-		kept, o, replayed, err := e.keepMessage(ctx, dir, x, opID)
+		kept, o, replayed, err := e.keepMessage(ctx, dir, x, opID, kind)
 		if err != nil {
 			return kept, o, replayed, err
-		}
-		if replayed && kind != "" && !askedForm(kept, kind) {
-			return kept, o, replayed, refusal(fault.Conflict, "op_id_reused", "--op-id %q already sent a reply of another kind (inbox entry %d)", opID, kept.Seq)
 		}
 		return kept, o, replayed, nil
 	}
@@ -335,16 +332,14 @@ func (e Env) lockedAppendAnswer(ctx context.Context, dir string, x store.HubInbo
 	if x.OnTheWay, x.Reply, err = e.replyForm(dir, got, kind); err != nil {
 		return x, false, err
 	}
-	if kept, replayed, err := e.sentBefore(dir, x, opID); err != nil {
+	if _, replayed, err := e.sentBefore(dir, x, opID); err != nil {
 		return x, false, err
 	} else if !replayed {
 		if err := e.refuseSettled(dir, x.InReplyTo); err != nil {
 			return x, false, err
 		}
-	} else if kind != "" && !askedForm(kept, kind) {
-		return x, false, refusal(fault.Conflict, "op_id_reused", "--op-id %q already sent a reply of another kind (inbox entry %d)", opID, kept.Seq)
 	}
-	return e.appendMessage(ctx, dir, x, opID)
+	return e.appendMessage(ctx, dir, x, opID, kind)
 }
 
 // sentBefore is the message the op id already sent, found false for none or
@@ -371,12 +366,13 @@ func sameMessage(kept, x store.HubInboxEntry, opID string) error {
 
 // keepMessage keeps x, a message of the Hub directory dir, once per op id, and
 // carries its ring on: a repeat finds the entry, and rings only what is still
-// owed. An op id that sent another message is refused.
-func (e Env) keepMessage(ctx context.Context, dir string, x store.HubInboxEntry, opID string) (store.HubInboxEntry, ringOutcome, bool, error) {
+// owed. An op id that sent another message is refused, and one that sent a reply
+// of another kind (kind, when it is not "") too.
+func (e Env) keepMessage(ctx context.Context, dir string, x store.HubInboxEntry, opID, kind string) (store.HubInboxEntry, ringOutcome, bool, error) {
 	if err := e.ensureNoticeStore(ctx, noticeHub(dir)); err != nil {
 		return x, ringOutcome{}, false, err
 	}
-	kept, added, err := e.appendMessage(ctx, dir, x, opID)
+	kept, added, err := e.appendMessage(ctx, dir, x, opID, kind)
 	if err != nil {
 		return kept, ringOutcome{}, false, err
 	}
@@ -384,8 +380,9 @@ func (e Env) keepMessage(ctx context.Context, dir string, x store.HubInboxEntry,
 }
 
 // appendMessage is keepMessage's change of the inbox; added is false for a
-// repeat.
-func (e Env) appendMessage(ctx context.Context, dir string, x store.HubInboxEntry, opID string) (kept store.HubInboxEntry, added bool, err error) {
+// repeat. A repeat is checked against the entry the inbox kept, whoever won the
+// append: another message, or a reply of another kind than kind names.
+func (e Env) appendMessage(ctx context.Context, dir string, x store.HubInboxEntry, opID, kind string) (kept store.HubInboxEntry, added bool, err error) {
 	name := opID
 	if name == "" {
 		if name, err = newToken(); err != nil {
@@ -398,7 +395,9 @@ func (e Env) appendMessage(ctx context.Context, dir string, x store.HubInboxEntr
 		return x, false, fmt.Errorf("keep the message in the inbox of %s: %w", dir, err)
 	}
 	if !added {
-		err = sameMessage(kept, x, opID)
+		if err = sameMessage(kept, x, opID); err == nil && kind != "" && !askedForm(kept, kind) {
+			err = refusal(fault.Conflict, "op_id_reused", "--op-id %q already sent a reply of another kind (inbox entry %d)", opID, kept.Seq)
+		}
 	}
 	return kept, added, err
 }

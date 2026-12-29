@@ -111,20 +111,19 @@ type EpicLifecycle struct {
 	// OwnedAt is when the owner took the Epic over; zero for the one it was
 	// opened for.
 	OwnedAt time.Time `json:"owned_at,omitzero"`
-	// TakenAt is when an agent last took the Epic up with `hub take`, changed
-	// hands or already its own; zero for an Epic never taken up. TakenFrom is the
-	// project it was of when last taken up, which stays the project whose task it
-	// answers by its session id.
-	TakenAt   time.Time     `json:"taken_at,omitzero"`
-	TakenFrom string        `json:"taken_from,omitempty"`
-	Crew      string        `json:"crew,omitempty"`
-	OpenOpID  string        `json:"open_op_id,omitempty"`
-	CloseOpID string        `json:"close_op_id,omitempty"`
-	State     string        `json:"state"`
-	OpenedAt  time.Time     `json:"opened_at,omitzero"`
-	ClosedAt  *time.Time    `json:"closed_at,omitempty"`
-	UpdatedAt time.Time     `json:"updated_at"`
-	HandBacks []HandBackRef `json:"hand_backs,omitempty"`
+	// Taken is when the Epic was last taken up with `hub take` while it was of
+	// each project, by the project's name: changed hands or already the holder's.
+	// It stays the project of a task that names the Epic by its session id, so
+	// that the task's clock stays stopped. None for an Epic never taken up.
+	Taken     map[string]time.Time `json:"taken,omitempty"`
+	Crew      string               `json:"crew,omitempty"`
+	OpenOpID  string               `json:"open_op_id,omitempty"`
+	CloseOpID string               `json:"close_op_id,omitempty"`
+	State     string               `json:"state"`
+	OpenedAt  time.Time            `json:"opened_at,omitzero"`
+	ClosedAt  *time.Time           `json:"closed_at,omitempty"`
+	UpdatedAt time.Time            `json:"updated_at"`
+	HandBacks []HandBackRef        `json:"hand_backs,omitempty"`
 	// ClosedLinks records the grants that were effective and automatically
 	// unlinked when the Epic closed, so `epic list --include-closed` authorizes
 	// archived views strictly from grants effective at close rather than

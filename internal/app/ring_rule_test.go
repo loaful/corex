@@ -251,7 +251,7 @@ func TestAnOpensRetryKeepsATakeAndAnOldRecordFindsItsOpener(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("the lifecycle: %v %v", ok, err)
 	}
-	lc.Project, lc.PersonalHandle = "alpha", ""
+	lc.Project, lc.PersonalHandle, lc.PersonalSessionID, lc.OwnedAt, lc.Taken = "alpha", "", "", time.Time{}, nil
 	if err := w.e.Store.PutEpicLifecycle(lc); err != nil {
 		t.Fatal(err)
 	}

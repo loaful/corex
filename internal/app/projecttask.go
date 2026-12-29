@@ -148,10 +148,12 @@ func (e Env) projectTasks(dir string) (projectTasks, error) {
 			if lc.Project != "" {
 				k.projectEpics[lc.Project] = append(k.projectEpics[lc.Project], lc)
 			}
-			if lc.TakenFrom != "" && lc.TakenFrom != lc.Project {
-				// Taken up out of the project it was of: a task of that project that
-				// names it stays under way.
-				k.projectEpics[lc.TakenFrom] = append(k.projectEpics[lc.TakenFrom], lc)
+			for project := range lc.Taken {
+				// Taken up while it was of a project it is no longer of: a task of
+				// that project that names it stays under way.
+				if project != lc.Project {
+					k.projectEpics[project] = append(k.projectEpics[project], lc)
+				}
 			}
 		}
 	}
@@ -185,7 +187,7 @@ func (k projectTasks) begun(t projectTask) bool {
 		return true
 	}
 	for _, lc := range k.projectEpics[t.Project] {
-		if lc.TakenAt.After(t.At) && namesSession(t.Body, lc.SessionID) {
+		if lc.Taken[t.Project].After(t.At) && namesSession(t.Body, lc.SessionID) {
 			return true
 		}
 	}
