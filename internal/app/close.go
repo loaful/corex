@@ -806,7 +806,7 @@ func (e Env) refuseStaleHandBack(session string, pin HandBackPin) error {
 	if rev >= head {
 		return nil // every hand-back counts as r1 at least
 	}
-	return refusal(fault.Conflict, "stale_hand_back", "the Epic's hand-back %d was verified against grant r%d, and the grant's head is r%d: the lead verifies DONE WHEN under r%d and hands back again (epic handback --grant-revision %d --grant-sha256 <its grant_sha256>)", seq, rev, head, head, head).
+	return refusal(fault.Conflict, "stale_hand_back", "the Epic's hand-back %d was verified against grant r%d, and the grant's head is r%d: the lead verifies DONE WHEN under r%d and hands back again (epic handback @<file> --grant-revision %d)", seq, rev, head, head, head).
 		With("head_revision", head).With("hand_back_revision", rev).With("hand_back_seq", seq)
 }
 

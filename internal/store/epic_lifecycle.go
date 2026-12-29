@@ -300,7 +300,7 @@ type EpicOpRecord struct {
 	// that may later be explicitly unlinked.
 	ClosedLinks []core.Link `json:"closed_links,omitempty"`
 	// ExpectedSeq and ExpectedDigest are the published hand-back a close
-	// was asked to close on (--expected-seq, --expected-digest): a retry
+	// was asked to close on (--hand-back, with the digest it had): a retry
 	// checks the Epic's hand-back against them again before its fence. 0
 	// and "" for a close that named none.
 	ExpectedSeq    int    `json:"expected_seq,omitempty"`

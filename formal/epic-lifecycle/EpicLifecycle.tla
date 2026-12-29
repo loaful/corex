@@ -214,7 +214,7 @@ VARIABLES
     attentionAfterFence, \* BOOLEAN (ghost): a new attention row was kept while closingFence stood or lcState = "closed"
 
     \* ---------------------------------------------------------------------
-    \* The hand-back a close is pinned to (--expected-seq, --expected-digest;
+    \* The hand-back a close is pinned to (--hand-back, a seq and the digest it had;
     \* goal 03 S2; internal/app/close.go refuseHandBackMismatch)
     \* ---------------------------------------------------------------------
     closeOpPin,          \* [CloseOps -> Pins]: EpicOpRecord.ExpectedSeq/ExpectedDigest
@@ -1234,7 +1234,7 @@ HandBackStoreListed ==
 \* - If op absent and lcState[s] # "closed" and IsCloseTarget(s): runs
 \*   creatingOpenForClose + bindCreatingOpen BEFORE PutEpicOp(EpicClosing) and
 \*   KillSession, then enters finishClose.
-\* p is the request's hand-back pin (--expected-seq, --expected-digest),
+\* p is the request's hand-back pin (--hand-back, a seq and the digest it had),
 \* part of its hash: under an op id recorded with another pin the request
 \* is refused (op_id_reused). A replay checks the record's pin against the
 \* published hand-back before it writes anything (replayClose); a new close

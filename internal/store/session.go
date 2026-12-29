@@ -125,8 +125,8 @@ type HandBack struct {
 	Artifacts []ArtifactEntry `json:"artifacts,omitempty"`
 	OpHash    string          `json:"op_hash,omitempty"`
 	// GrantRevision and GrantSHA256 are the grant revision the lead
-	// declared it verified the report against (--grant-revision,
-	// --grant-sha256); 0 and "" for an undeclared hand-back, which counts
+	// declared it verified the report against (--grant-revision, of
+	// which corex knows the sha); 0 and "" for an undeclared hand-back, which counts
 	// as revision 1. The declaration is part of Digest (HandBackWithGrant).
 	GrantRevision int    `json:"grant_revision,omitempty"`
 	GrantSHA256   string `json:"grant_sha256,omitempty"`
