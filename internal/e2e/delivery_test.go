@@ -28,7 +28,7 @@ func TestADoorbellPromptedAgentDrainsThroughTheGateway(t *testing.T) {
 	w.until("the doorbell's drain", 20*time.Second, func() bool { return strings.Contains(drained(), "exit=") })
 	got := w.got("alice")
 	// The world's PATH finds the adapter as corex, so the doorbell names it bare.
-	if !strings.Contains(got, "Run corex mail drain --include-body") || strings.Contains(got, "amq drain") {
+	if !strings.Contains(got, "Run corex mail drain") || strings.Contains(got, "amq drain") {
 		t.Errorf("doorbell %q does not name the adapter's drain", got)
 	}
 	if out := drained(); !strings.Contains(out, "exit=0") || !strings.Contains(out, "hello through the gateway") {

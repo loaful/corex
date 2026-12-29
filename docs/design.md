@@ -142,7 +142,7 @@ drain command, on one row of at most 76 bytes when typed (a hook's notice for a
 command too long for any form keeps them all; see the doorbell section).
 The agent reads content through the adapter's `mail drain`, which marks it as
 message data. Every notice, doorbell, start brief, guide line, and role prompt
-names the adapter's mail commands (`corex mail drain --include-body`,
+names the adapter's mail commands (`corex mail drain`,
 `mail send`, `mail reply`), never bare `amq`: they find the caller's identity
 themselves, and the gateway's drain reads only mail its gate admitted while its
 send records provenance (Gateway, below). The mail sentence (`core.MailSentence`)
@@ -1770,7 +1770,7 @@ to its newest entries (at most 1000, half of 1 MB) once it passes 1 MB.
 
 The doorbell is the adapter's single mail sentence (`core.MailSentence`), shared
 with every hook notice and the start notice's unread tail, never amq's payload:
-`AMQ: <n> unread from <senders>. Run <cmd> mail drain --include-body`, where
+`AMQ: <n> unread from <senders>. Run <cmd> mail drain`, where
 `<senders>` lists up to three provenance-classified sender tokens plus `+<k>`,
 and `<cmd>` is bare `corex` when the waker's `PATH` resolves that name
 to this binary, else the absolute binary path. The tokens name one axis, the
@@ -1790,12 +1790,12 @@ The sentence stays on one row at 80 columns: it is the first of these forms
 that is at most 76 bytes after quoting `<cmd>` (`core.DoorbellMax`; 76 cells
 is the one-row box on claude and agy, 77 on codex): form 1 with three tokens,
 then two, then one (`+<k>` counting the rest); `AMQ: <n> unread. Run <cmd>
-mail drain --include-body`; the same without `Run`; `AMQ: Run <cmd> mail drain
---include-body`. Bare `corex` fits every form with up to three short tokens;
-the Homebrew path `/opt/homebrew/opt/corex/bin/corex` fits the count without
-`Run` (74 bytes) or form 5 (68). The injector checks `<cmd>` first: a byte
+mail drain`; the same without `Run`; `AMQ: Run <cmd> mail
+drain`. Bare `corex` fits every form with up to three short tokens;
+the Homebrew path `/opt/homebrew/opt/corex/bin/corex` fits one short token (73
+bytes with `epic`) or the count (63). The injector checks `<cmd>` first: a byte
 outside printable ASCII (`0x20..0x7E`) fails with `invalid_doorbell`, and a
-command too long for even form 5 (over 41 bytes) fails with
+command too long for even form 5 (over 56 bytes) fails with
 `doorbell_too_wide`; neither types anything, and the mail stays unread for the
 hooks, the fallback, which say form 1 whole however wide (`core.Doorbell`).
 An idle agent fires no hook, so the failure is also surfaced as undelivered
@@ -2567,19 +2567,19 @@ reads by exact id only the mail its own gate admitted, one drain per agent at
 a time (`LockConsume` + `admit`); with `--for-turn`, it sorts that admitted
 batch `urgent` -> other `wake`-eligible (full bodies, capped by
 `--max-body-bytes`) -> `passive` (<=160-char sanitized digest +
-`corex mail read --id <id>` pointer) before applying `--limit`,
+`corex mail read <id>` pointer) before applying `--limit`,
 reports admitted `remaining` counts (`urgent`, `eligible`, `passive`), and
 preserves any decoded `--for-turn` batch (even with zero committed items so
 `remaining` counts are never lost) or non-empty committed legacy batch (with
 `meta.complete=false` and body caps) if a read fails, without invoking raw
 `amq drain --for-turn`.
 Passive-only unread mail does not block Stop/Settle hooks, start an idle Pi
-turn, or trigger doorbell injection. A managed `mail reply` that names no
-`--notify` and carries non-urgent `--labels done` keeps amq's passive default
-except when it answers a request another agent sent (`question`,
-`review_request`, `todo`): the adapter passes `--notify wake` (and its
-`--dry-run` reports `notify`), so the requester is woken instead of left idle
-(`replyNotify`; `amq.ResolveStatusNotify` still mirrors amq 0.280.0).
+turn, or trigger doorbell injection. Managed mail that names no `--notify` wakes its reader, a
+status included (`sendNotify`, `replyNotify`), except for a non-urgent status
+that answers a status, so that two agents that thank each other come to rest,
+and for a non-urgent reply with `--labels done` that answers no request
+(`question`, `review_request`, `todo`): those are passive. The adapter passes
+amq the `--notify` it chose, and `--dry-run` reports it as `notify`.
 A reply goes to the sender of the message it answers, or to the recipients of
 one the caller sent (`answerable`, which the send and its `--dry-run` share).
 The Operator's relay (`operator hub:<seq>`), known by its provenance, comes in
@@ -2589,7 +2589,7 @@ and no mail is sent. Any other mail the adapter sent in its reader's own name (a
 ring, `notify hub:<seq>`, or the notice of an approved amendment) has no other end, and a reply to it would land with its
 own author: it is refused (`permission_denied` / `mail_from_corex`) with the
 command that reaches the other side, `hub reply <seq>`. So is a reminder that `--follow-up` or
-`--news-within` armed, with `mail reply --id <the message it is about>`, which
+`--news-within` armed, with `mail reply <the message it is about>`, which
 reaches the agent whose answer is awaited (`remindsOf`): amq writes it itself, so
 it carries no token of the adapter's, as mail an agent sends itself does.
 Managed `mail send` and `mail reply` forward `--notify`,
@@ -4325,8 +4325,8 @@ first member when no lead is recorded):
    outbox sent), only for messages whose send-time provenance places sender
    and every recipient in the session. By default that is the lead's
    control-plane mail (sent or received by the `lead` the provenance
-   recorded); the lead reads named peer mail on demand with `epic messages
-   --ids`.
+   recorded); the lead reads named peer mail on demand with `mail read
+   <id>...`.
 
 What was not read is listed in `coverage_gaps` (`peer_mail_body_not_read`,
 `unverified_provenance` for mail sent without corex, `other_session`,

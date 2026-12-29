@@ -353,7 +353,7 @@ func (a *hubWorld) hears(name string, texts ...string) string {
 	a.t.Helper()
 	got := ""
 	a.until(fmt.Sprintf("%s to hear %q", name, texts), 30*time.Second, func() bool {
-		out, _ := a.adapterIn(a.blocks[name], "mail", "drain", "--include-body")
+		out, _ := a.adapterIn(a.blocks[name], "mail", "drain")
 		items, _ := decoded(out)["items"].([]any)
 		for _, x := range items {
 			m := doc(x.(map[string]any))

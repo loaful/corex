@@ -978,7 +978,7 @@ func (e Env) answerable(from core.Handle, id string) (orig located, to []core.Ha
 	}
 	if parent, awaited, ok := remindsOf(orig.header); ok && core.Handle(orig.header.From) == from {
 		return orig, nil, refusal(fault.PermissionDenied, reasonMailFromCorex, "corex reminded you in your own name that %s has yet to answer %s, so a reply would come back to you: a reply to %s itself reaches %s", awaited, parent, parent, awaited).
-			WithNext(`corex mail reply --id ` + parent + ` --body "<what to ask>" --notify wake`)
+			WithNext(`corex mail reply ` + parent + ` --body "<what to ask>"`)
 	}
 	// Without its provenance, mail to itself is corex's when it is shaped as
 	// corex's own: a sender may set the label, so that alone is no sign.

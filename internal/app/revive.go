@@ -716,7 +716,7 @@ func (e Env) revivePrompt(rec agent, by agent, stop *store.EpicStop) string {
 	if stop != nil {
 		return who + " " + stopStands(*stop)
 	}
-	return who + fmt.Sprintf(" Mail may have waited for you: run %s mail drain --include-body and act on it. Do not resume work from before the restart, whether it was finished, unfinished, or cancelled, unless that mail or the user tells you to; when nothing does, end your turn and wait.", e.SelfBin)
+	return who + fmt.Sprintf(" Mail may have waited for you: run %s mail drain and act on it. Do not resume work from before the restart, whether it was finished, unfinished, or cancelled, unless that mail or the user tells you to; when nothing does, end your turn and wait.", e.SelfBin)
 }
 
 // paneFree is why rec's block cannot take its resumed conversation now, or

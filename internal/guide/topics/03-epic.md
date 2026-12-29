@@ -91,7 +91,7 @@ follow-up goes to the human with open findings. Reply format:
 
 ```bash
 corex epic refresh --input - --fields as_of,progress
-corex epic messages --ids <id>,<id> # read session mail, receipt-free
+corex mail read <id> <id>           # read session mail, receipt-free
 ```
 
 The lead keeps `summary` and Slice `progress` current: whenever a stage

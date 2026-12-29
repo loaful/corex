@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/loaful/corex/internal/app"
-	"github.com/loaful/corex/internal/blob"
 	"github.com/loaful/corex/internal/cli"
 	"github.com/loaful/corex/internal/fault"
 	"github.com/loaful/corex/internal/store"
@@ -334,35 +333,6 @@ func epicRefresh(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		return cli.Result{}, err
 	}
 	return cli.Result{Data: res}, nil
-}
-
-// epicMessages reads messages of the lead's session by id, each body
-// capped (--max-body-bytes) with the whole one spilled to a 0600 file.
-func epicMessages(c *cli.Ctx, in cli.Input) (cli.Result, error) {
-	env, loc, err := caller(c)
-	if err != nil {
-		return cli.Result{}, err
-	}
-	ctx, cancel := within(c, 60*time.Second)
-	defer cancel()
-	read, err := env.ReadSessionMessages(ctx, loc, strings.Split(in.Str("ids"), ","))
-	if err != nil {
-		return cli.Result{}, err
-	}
-	msgs := make([]map[string]any, 0, len(read.Messages))
-	for _, m := range read.Messages {
-		capped, err := blob.Cap(env.Paths.Blobs(), m.Body, in.Int("max-body-bytes"))
-		if err != nil {
-			return cli.Result{}, err
-		}
-		row := map[string]any{"ref": m.Ref, "from": m.From, "to": m.To, "thread": m.Thread, "subject": m.Subject, "created": m.Created,
-			"kind": m.Kind, "priority": m.Priority, "body": capped.Body, "truncated": capped.Truncated || m.Truncated, "total_bytes": capped.TotalBytes}
-		if capped.FullPath != "" {
-			row["full_path"] = capped.FullPath
-		}
-		msgs = append(msgs, row)
-	}
-	return cli.Result{Data: map[string]any{"messages": msgs, "coverage_gaps": read.CoverageGaps}}, nil
 }
 
 // epicGrant is an Epic's notarized grant, its contract digest checked

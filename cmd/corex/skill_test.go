@@ -133,15 +133,14 @@ func TestEpicTopicDocumentsGoalClear(t *testing.T) {
 }
 
 // OWL-16: the CLI --max-body-bytes flag specs on mail read/drain/thread and
-// epic messages must stay in sync with blob.DefaultMax, cli.BodyMax, and the
+// their like must stay in sync with blob.DefaultMax, cli.BodyMax, and the
 // embedded mail guide.
 func TestMailBodyLimitFlagSpecsMatchConstantsAndGuide(t *testing.T) {
 	wantDefault := strconv.Itoa(blob.DefaultMax)
 	wantCmds := map[string]bool{
-		"mail read":     false,
-		"mail drain":    false,
-		"mail thread":   false,
-		"epic messages": false,
+		"mail read":   false,
+		"mail drain":  false,
+		"mail thread": false,
 	}
 	for _, c := range registry().Commands {
 		if _, ok := wantCmds[c.Name()]; !ok {

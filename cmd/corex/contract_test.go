@@ -1029,7 +1029,7 @@ func TestHumanTextRenderingFormatters(t *testing.T) {
 	}
 
 	var drainBuf bytes.Buffer
-	if err := drainedText(mailbox{}, nil, true)(&drainBuf); err != nil {
+	if err := drainedText(nil)(&drainBuf); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(drainBuf.String(), "No unread messages.") {
@@ -1162,9 +1162,10 @@ func TestFieldsTextKeepsWrapperKeys(t *testing.T) {
 }
 
 // A truncated message's footer prints its byte count as a number and its
-// spill path made visible, in mail read and mail dlq read alike.
+// spill path made visible, in mail read, drain, and dlq read alike.
 func TestTruncatedMessageFooterText(t *testing.T) {
-	for name, text := range map[string]func(map[string]any) func(io.Writer) error{"read": messageText, "dlq": dlqMessageText} {
+	for name, text := range map[string]func(map[string]any) func(io.Writer) error{
+		"read": func(m map[string]any) func(io.Writer) error { return drainedText([]map[string]any{m}) }, "dlq": dlqMessageText} {
 		var b strings.Builder
 		msg := map[string]any{"body": "x", "truncated": true, "total_bytes": 17, "full_path": "/tmp/a\x1b[2Jb"}
 		if err := text(msg)(&b); err != nil {
@@ -1259,20 +1260,16 @@ func TestSessionFlagAliasEquivalence(t *testing.T) {
 	})
 }
 
-// mail trace accepts canonical --id and legacy positional <id>, rejecting both
-// or neither with exit 2 usage.
-func TestMailTraceFlagAndPositional(t *testing.T) {
+// mail trace takes one message id.
+func TestMailTraceTakesOneID(t *testing.T) {
 	isolate(t)
 	stubTools(t)
-	id := "2026-11-17T18-41-43.284Z_pid65763_92afbd15"
 	check(t, []want{
 		{[]string{"mail", "trace"}, 2, "usage"},
-		{[]string{"mail", "trace", "--id", id, id}, 2, "usage"},
-		{[]string{"mail", "trace", "--id", "../../etc/passwd"}, 2, "invalid_input"},
+		{[]string{"mail", "trace", mid, mid}, 2, "usage"},
 		{[]string{"mail", "trace", "../../etc/passwd"}, 2, "invalid_input"},
-		// Both valid forms pass pre-I/O validation and reach the caller lookup (exit 5 outside Rex).
-		{[]string{"mail", "trace", "--id", id}, 5, "failed_precondition"},
-		{[]string{"mail", "trace", id}, 5, "failed_precondition"},
+		// A valid one reaches the caller lookup (exit 5 outside Rex).
+		{[]string{"mail", "trace", mid}, 5, "failed_precondition"},
 	})
 }
 

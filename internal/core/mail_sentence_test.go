@@ -114,82 +114,81 @@ func TestClassifySenderAndMailSentenceAllRowsBothCommandForms(t *testing.T) {
 			name:    "one verified peer",
 			count:   1,
 			senders: []Sender{peer},
-			wantFmt: "AMQ: 1 unread from pi-01. Run %s mail drain --include-body",
-			bareLen: 61,
+			wantFmt: "AMQ: 1 unread from pi-01. Run %s mail drain",
+			bareLen: 46,
 			absLen:  74,
 		},
 		{
 			name:    "operator relay or amendment",
 			count:   1,
 			senders: []Sender{operator},
-			wantFmt: "AMQ: 1 unread from operator. Run %s mail drain --include-body",
-			bareLen: 64,
-			absLen:  74,
+			wantFmt: "AMQ: 1 unread from operator. Run %s mail drain",
+			bareLen: 49,
+			absLen:  63,
 		},
 		{
 			name:    "an Epic of the Hub (the Hub's ring)",
 			count:   1,
 			senders: []Sender{epic},
-			wantFmt: "AMQ: 1 unread from epic. Run %s mail drain --include-body",
-			bareLen: 60,
-			absLen:  74,
+			wantFmt: "AMQ: 1 unread from epic. Run %s mail drain",
+			bareLen: 45,
+			absLen:  73,
 		},
 		{
 			name:    "outside producer (hub notify)",
 			count:   1,
 			senders: []Sender{external},
-			wantFmt: "AMQ: 1 unread from external. Run %s mail drain --include-body",
-			bareLen: 64,
-			absLen:  74,
+			wantFmt: "AMQ: 1 unread from external. Run %s mail drain",
+			bareLen: 49,
+			absLen:  63,
 		},
 		{
 			name:    "corex report",
 			count:   1,
 			senders: []Sender{adapter},
-			wantFmt: "AMQ: 1 unread from corex. Run %s mail drain --include-body",
-			bareLen: 61,
+			wantFmt: "AMQ: 1 unread from corex. Run %s mail drain",
+			bareLen: 46,
 			absLen:  74,
 		},
 		{
 			name:    "follow-up or no-news reminder",
 			count:   1,
 			senders: []Sender{reminder},
-			wantFmt: "AMQ: 1 unread from reminder. Run %s mail drain --include-body",
-			bareLen: 64,
-			absLen:  74,
+			wantFmt: "AMQ: 1 unread from reminder. Run %s mail drain",
+			bareLen: 49,
+			absLen:  63,
 		},
 		{
 			name:    "non-canonical committed handle",
 			count:   1,
 			senders: []Sender{nonCanon},
-			wantFmt: "AMQ: 1 unread from peer. Run %s mail drain --include-body",
-			bareLen: 60,
-			absLen:  74,
+			wantFmt: "AMQ: 1 unread from peer. Run %s mail drain",
+			bareLen: 45,
+			absLen:  73,
 		},
 		{
 			name:    "unverified sender",
 			count:   1,
 			senders: []Sender{unverified},
-			wantFmt: "AMQ: 1 unread from unverified. Run %s mail drain --include-body",
-			bareLen: 66,
-			absLen:  74,
+			wantFmt: "AMQ: 1 unread from unverified. Run %s mail drain",
+			bareLen: 51,
+			absLen:  63,
 		},
 		{
 			name:    "5 messages, 5 senders",
 			count:   5,
 			senders: []Sender{unverified, peer, nonCanon, codex, operator},
-			// Form 1 (84 B) and two tokens (77 B) are over the row: one token.
-			wantFmt: "AMQ: 5 unread from operator +4. Run %s mail drain --include-body",
-			bareLen: 67,
-			absLen:  74,
+			wantFmt: "AMQ: 5 unread from operator, codex-07, pi-01 +2. Run %s mail drain",
+			bareLen: 69,
+			absLen:  63,
 		},
 		{
 			name:    "every named id vanished",
 			count:   1,
 			senders: nil,
-			wantFmt: "AMQ: 1 unread. Run %s mail drain --include-body",
-			bareLen: 50,
-			absLen:  74,
+			wantFmt: "AMQ: 1 unread. Run %s mail drain",
+			bareLen: 35,
+			absLen:  63,
 		},
 	}
 
@@ -207,10 +206,13 @@ func TestClassifySenderAndMailSentenceAllRowsBothCommandForms(t *testing.T) {
 				t.Errorf("bare sentence not printable ASCII: %q", gotBare)
 			}
 
-			// The Homebrew path is too long for any sender on one row:
-			// every row is form 4, the count and the command.
+			// The Homebrew path leaves room on the row for one short sender, else
+			// for none.
 			gotAbs := sentence(r.count, r.senders, abs)
-			wantAbs := fmt.Sprintf("AMQ: %d unread. %s mail drain --include-body", r.count, abs)
+			wantAbs := fmt.Sprintf(r.wantFmt, abs)
+			if len(wantAbs) > DoorbellMax {
+				wantAbs = fmt.Sprintf("AMQ: %d unread. Run %s mail drain", r.count, abs)
+			}
 			if gotAbs != wantAbs {
 				t.Errorf("abs:\ngot  %q\nwant %q", gotAbs, wantAbs)
 			}
@@ -230,7 +232,7 @@ func TestMailSentenceOrderingDedupAndEdgeCases(t *testing.T) {
 	}
 
 	// Zero-value Sender is ignored cleanly.
-	if got := sentence(2, []Sender{{}}, "corex"); got != "AMQ: 2 unread. Run corex mail drain --include-body" {
+	if got := sentence(2, []Sender{{}}, "corex"); got != "AMQ: 2 unread. Run corex mail drain" {
 		t.Fatalf("zero Sender: got %q", got)
 	}
 
@@ -254,7 +256,7 @@ func TestMailSentenceOrderingDedupAndEdgeCases(t *testing.T) {
 		t.Fatalf("all classes:\ngot  %q\nwant %q", got, want)
 	}
 	got := sentence(18, dup, "corex")
-	want := "AMQ: 18 unread from operator, epic +7. Run corex mail drain --include-body"
+	want := "AMQ: 18 unread from operator, epic, external +6. Run corex mail drain"
 	if got != want {
 		t.Fatalf("all classes:\ngot  %q\nwant %q", got, want)
 	}
@@ -277,20 +279,20 @@ func TestMailSentenceOrderingDedupAndEdgeCases(t *testing.T) {
 		t.Fatalf("reminder + ASCII handles:\ngot  %q\nwant %q", got, want)
 	}
 	got = sentence(6, handlesAndTail, "corex")
-	want = "AMQ: 6 unread from reminder, agy-02 +4. Run corex mail drain --include-body"
+	want = "AMQ: 6 unread from reminder, agy-02, agy-10 +3. Run corex mail drain"
 	if got != want {
 		t.Fatalf("reminder + ASCII handles:\ngot  %q\nwant %q", got, want)
 	}
 
 	// Verify peer precedes unverified.
 	got = sentence(2, []Sender{mk(SenderVerdict{}), mk(SenderVerdict{Committed: true, Op: OpSend, HasToken: true, From: "bob"})}, "corex")
-	want = "AMQ: 2 unread from peer, unverified. Run corex mail drain --include-body"
+	want = "AMQ: 2 unread from peer, unverified. Run corex mail drain"
 	if got != want {
 		t.Fatalf("peer before unverified:\ngot  %q\nwant %q", got, want)
 	}
 
 	// Verify PrintableASCII boundaries.
-	for _, ok := range []string{"", " ", "~", "AMQ: 1 unread from pi-01. Run corex mail drain --include-body"} {
+	for _, ok := range []string{"", " ", "~", "AMQ: 1 unread from pi-01. Run corex mail drain"} {
 		if !PrintableASCII(ok) {
 			t.Errorf("PrintableASCII(%q) = false, want true", ok)
 		}
@@ -320,12 +322,12 @@ func TestMailSentenceOrderingDedupAndEdgeCases(t *testing.T) {
 		cmd  string
 		want string
 	}{
-		{"corex", "AMQ: 1 unread from pi-01. Run corex mail drain --include-body"},
-		{"/opt/homebrew/opt/corex/bin/corex", "AMQ: 1 unread from pi-01. Run /opt/homebrew/opt/corex/bin/corex mail drain --include-body"},
-		{"/Users/me/Library/Application Support/corex", "AMQ: 1 unread from pi-01. Run '/Users/me/Library/Application Support/corex' mail drain --include-body"},
-		{"/tmp/it's here/corex", "AMQ: 1 unread from pi-01. Run '/tmp/it'\\''s here/corex' mail drain --include-body"},
-		{"/tmp/a=b/corex", "AMQ: 1 unread from pi-01. Run '/tmp/a=b/corex' mail drain --include-body"},
-		{"/tmp/a;echo hi/corex", "AMQ: 1 unread from pi-01. Run '/tmp/a;echo hi/corex' mail drain --include-body"},
+		{"corex", "AMQ: 1 unread from pi-01. Run corex mail drain"},
+		{"/opt/homebrew/opt/corex/bin/corex", "AMQ: 1 unread from pi-01. Run /opt/homebrew/opt/corex/bin/corex mail drain"},
+		{"/Users/me/Library/Application Support/corex", "AMQ: 1 unread from pi-01. Run '/Users/me/Library/Application Support/corex' mail drain"},
+		{"/tmp/it's here/corex", "AMQ: 1 unread from pi-01. Run '/tmp/it'\\''s here/corex' mail drain"},
+		{"/tmp/a=b/corex", "AMQ: 1 unread from pi-01. Run '/tmp/a=b/corex' mail drain"},
+		{"/tmp/a;echo hi/corex", "AMQ: 1 unread from pi-01. Run '/tmp/a;echo hi/corex' mail drain"},
 	}
 	// Form 1 whatever its width: the quoting, not the ladder, is under test.
 	for _, qc := range quoteCases {
@@ -356,7 +358,8 @@ func TestNoSenderRendersHub(t *testing.T) {
 // and types nothing when none does; every literal it returns is at most
 // DoorbellMax printable bytes.
 func TestDoorbellWidthLadder(t *testing.T) {
-	const homebrew = "/opt/homebrew/opt/corex/bin/corex"
+	const homebrew = "/opt/homebrew/Cellar/corex/1.14.0-rc.1/bin/corex"
+	const local = "/usr/local/bin/corex"
 	mk := ClassifySender
 	operator := mk(SenderVerdict{Committed: true, Op: OpOperatorRelay, System: true, From: "claude-01"})
 	epic := mk(SenderVerdict{Committed: true, Op: OpNotify, System: true, From: "claude-01", Source: SourceEpic})
@@ -370,7 +373,7 @@ func TestDoorbellWidthLadder(t *testing.T) {
 		t.Fatalf("%s is not canonical; the margin below assumes it is", longest)
 	}
 	long := mk(SenderVerdict{Committed: true, Op: OpSend, HasToken: true, From: longest})
-	if got := withSenders(1, []string{string(longest)}, 1, "corex"); len(got) <= DoorbellMax {
+	if got := withSenders(1, []string{string(longest)}, 1, local); len(got) <= DoorbellMax {
 		t.Fatalf("form 1 with %s is %d bytes; the case needs it over %d", longest, len(got), DoorbellMax)
 	}
 	for _, c := range []struct {
@@ -380,23 +383,23 @@ func TestDoorbellWidthLadder(t *testing.T) {
 		cmd     string
 		want    string
 	}{
-		{"bare epic", 1, []Sender{epic}, "corex", "AMQ: 1 unread from epic. Run corex mail drain --include-body"},
-		{"bare operator", 1, []Sender{operator}, "corex", "AMQ: 1 unread from operator. Run corex mail drain --include-body"},
-		{"bare reminder", 1, []Sender{reminder}, "corex", "AMQ: 1 unread from reminder. Run corex mail drain --include-body"},
-		{"three senders, one row", 3, []Sender{epic, corexS, peerS}, "corex", "AMQ: 3 unread from epic, corex, peer. Run corex mail drain --include-body"},
-		{"three senders drop to two", 3, []Sender{operator, epic, reminder}, "corex", "AMQ: 3 unread from operator, epic +1. Run corex mail drain --include-body"},
-		{"three senders drop to one", 3, []Sender{operator, external, reminder}, "corex", "AMQ: 3 unread from operator +2. Run corex mail drain --include-body"},
-		{"a 19-digit handle drops to the count", 1, []Sender{long}, "corex", "AMQ: 1 unread. Run corex mail drain --include-body"},
-		{"a 19-digit handle beside a short one", 2, []Sender{long, epic}, "corex", "AMQ: 2 unread from epic +1. Run corex mail drain --include-body"},
-		{"multi-digit count keeps three at 76", 1000, []Sender{epic, corexS, peerS}, "corex", "AMQ: 1000 unread from epic, corex, peer. Run corex mail drain --include-body"},
-		{"one more digit drops a token", 10000, []Sender{epic, corexS, peerS}, "corex", "AMQ: 10000 unread from epic, corex +1. Run corex mail drain --include-body"},
-		{"homebrew path, one sender: form 4", 1, []Sender{epic}, homebrew, "AMQ: 1 unread. " + homebrew + " mail drain --include-body"},
-		{"homebrew path, form 4 at 76", 100, []Sender{epic}, homebrew, "AMQ: 100 unread. " + homebrew + " mail drain --include-body"},
-		{"homebrew path, form 5", 1000, []Sender{epic}, homebrew, "AMQ: Run " + homebrew + " mail drain --include-body"},
-		{"shorter path keeps its sender", 1, []Sender{epic}, "/usr/local/bin/corex", "AMQ: 1 unread from epic. Run /usr/local/bin/corex mail drain --include-body"},
-		{"longer path, form 3", 1, []Sender{epic}, "/usr/local/opt/bin/corex", "AMQ: 1 unread. Run /usr/local/opt/bin/corex mail drain --include-body"},
-		{"no sender left", 1, nil, "corex", "AMQ: 1 unread. Run corex mail drain --include-body"},
-		{"quoted path counts its quotes", 1, nil, "/a b/corex", "AMQ: 1 unread. Run '/a b/corex' mail drain --include-body"},
+		{"local epic", 1, []Sender{epic}, local, "AMQ: 1 unread from epic. Run " + local + " mail drain"},
+		{"local operator", 1, []Sender{operator}, local, "AMQ: 1 unread from operator. Run " + local + " mail drain"},
+		{"local reminder", 1, []Sender{reminder}, local, "AMQ: 1 unread from reminder. Run " + local + " mail drain"},
+		{"three senders, one row", 3, []Sender{epic, corexS, peerS}, local, "AMQ: 3 unread from epic, corex, peer. Run " + local + " mail drain"},
+		{"three senders drop to two", 3, []Sender{operator, epic, reminder}, local, "AMQ: 3 unread from operator, epic +1. Run " + local + " mail drain"},
+		{"three senders drop to one", 3, []Sender{operator, external, reminder}, local, "AMQ: 3 unread from operator +2. Run " + local + " mail drain"},
+		{"a 19-digit handle drops to the count", 1, []Sender{long}, local, "AMQ: 1 unread. Run " + local + " mail drain"},
+		{"a 19-digit handle beside a short one", 2, []Sender{long, epic}, local, "AMQ: 2 unread from epic +1. Run " + local + " mail drain"},
+		{"multi-digit count keeps three at 76", 1000, []Sender{epic, corexS, peerS}, local, "AMQ: 1000 unread from epic, corex, peer. Run " + local + " mail drain"},
+		{"one more digit drops a token", 10000, []Sender{epic, corexS, peerS}, local, "AMQ: 10000 unread from epic, corex +1. Run " + local + " mail drain"},
+		{"homebrew path, one sender: form 4", 1, []Sender{epic}, homebrew, "AMQ: 1 unread. " + homebrew + " mail drain"},
+		{"homebrew path, form 4 at 76", 100, []Sender{epic}, homebrew, "AMQ: 100 unread. " + homebrew + " mail drain"},
+		{"homebrew path, form 5", 1000, []Sender{epic}, homebrew, "AMQ: Run " + homebrew + " mail drain"},
+		{"shorter path keeps its sender", 1, []Sender{epic}, "/Users/alice/Library/Homebrew/corex", "AMQ: 1 unread from epic. Run /Users/alice/Library/Homebrew/corex mail drain"},
+		{"longer path, form 3", 1, []Sender{epic}, "/Users/alice/Library/Homebrew/opt/corex", "AMQ: 1 unread. Run /Users/alice/Library/Homebrew/opt/corex mail drain"},
+		{"no sender left", 1, nil, local, "AMQ: 1 unread. Run " + local + " mail drain"},
+		{"quoted path counts its quotes", 1, nil, "/a b/usr/local/libs/corex", "AMQ: 1 unread. Run '/a b/usr/local/libs/corex' mail drain"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			got, err := Doorbell(c.count, c.senders, c.cmd)
@@ -408,9 +411,9 @@ func TestDoorbellWidthLadder(t *testing.T) {
 			}
 		})
 	}
-	// The spec's measures: from operator 64 B bare; forms 4 and 5 74 and 68 B
+	// The spec's measures: from operator 64 B from /usr/local/bin; forms 4 and 5 74 and 68 B
 	// with the Homebrew path.
-	if got := len(sentence(1, []Sender{operator}, "corex")); got != 64 {
+	if got := len(sentence(1, []Sender{operator}, local)); got != 64 {
 		t.Errorf("from operator is %d bytes, want 64", got)
 	}
 	if f4, _ := Doorbell(1, []Sender{epic}, homebrew); len(f4) != 74 {
@@ -419,13 +422,13 @@ func TestDoorbellWidthLadder(t *testing.T) {
 	if f5, _ := Doorbell(1000, []Sender{epic}, homebrew); len(f5) != 68 {
 		t.Errorf("Homebrew form 5 is %d bytes, want 68", len(f5))
 	}
-	// Form 5 holds a command of at most 41 bytes; one more types nothing.
-	fits := "/" + strings.Repeat("c", 40)
-	if got, err := Doorbell(1, []Sender{epic}, fits); err != nil || got != "AMQ: Run "+fits+" mail drain --include-body" || len(got) != DoorbellMax {
-		t.Errorf("a 41-byte command: %q (%d bytes), %v", got, len(got), err)
+	// Form 5 holds a command of at most 56 bytes; one more types nothing.
+	fits := "/" + strings.Repeat("c", 55)
+	if got, err := Doorbell(1, []Sender{epic}, fits); err != nil || got != "AMQ: Run "+fits+" mail drain" || len(got) != DoorbellMax {
+		t.Errorf("a 56-byte command: %q (%d bytes), %v", got, len(got), err)
 	}
 	if got, err := Doorbell(1, []Sender{epic}, fits+"c"); !errors.Is(err, ErrDoorbellTooWide) || got != "" {
-		t.Errorf("a 42-byte command: %q, %v; want ErrDoorbellTooWide", got, err)
+		t.Errorf("a 57-byte command: %q, %v; want ErrDoorbellTooWide", got, err)
 	}
 	// The hooks, the fallback for such a command, still say all they can:
 	// the count, up to three senders with +K, and the command whole.
@@ -434,16 +437,16 @@ func TestDoorbellWidthLadder(t *testing.T) {
 		senders []Sender
 		want    string
 	}{
-		{[]Sender{epic}, "AMQ: 1 unread from epic. Run " + wide + " mail drain --include-body"},
-		{[]Sender{epic, operator, external, corexS}, "AMQ: 4 unread from operator, epic, external +1. Run " + wide + " mail drain --include-body"},
-		{nil, "AMQ: 4 unread. Run " + wide + " mail drain --include-body"},
+		{[]Sender{epic}, "AMQ: 1 unread from epic. Run " + wide + " mail drain"},
+		{[]Sender{epic, operator, external, corexS}, "AMQ: 4 unread from operator, epic, external +1. Run " + wide + " mail drain"},
+		{nil, "AMQ: 4 unread. Run " + wide + " mail drain"},
 	} {
 		n := len(c.senders)
 		if n == 0 {
 			n = 4
 		}
 		if got, ok := MailSentence(n, c.senders, wide); ok || got != c.want {
-			t.Errorf("the hook's notice for a 42-byte command: %q fits %v, want %q", got, ok, c.want)
+			t.Errorf("the hook's notice for a 57-byte command: %q fits %v, want %q", got, ok, c.want)
 		}
 	}
 	// A non-printable command fails closed before its width is weighed.
@@ -453,7 +456,7 @@ func TestDoorbellWidthLadder(t *testing.T) {
 	if _, err := Doorbell(1, []Sender{epic}, "/"+strings.Repeat("c", 200)+"\x07"); !errors.Is(err, ErrDoorbellNotPrintable) {
 		t.Errorf("a long command with a control byte: %v, want ErrDoorbellNotPrintable", err)
 	}
-	if got, err := Doorbell(0, []Sender{epic}, "corex"); got != "" || err != nil {
+	if got, err := Doorbell(0, []Sender{epic}, local); got != "" || err != nil {
 		t.Errorf("count 0: %q, %v", got, err)
 	}
 }

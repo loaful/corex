@@ -1085,7 +1085,7 @@ func TestConsultantIsBriefedByItsRolePrompt(t *testing.T) {
 	res := openConsult(t, e, personal, "brief")
 	c, _ := startConsult(t, &e, term, res, "cb")
 	b := e.briefingIn(context.Background(), c, c.Role, e.sessionCrew(c.SessionID, c.Role))
-	for _, want := range []string{"You are a consultant", "Never mail on an intermediate turn", "mail send --to <opener> --kind status --notify wake", "mail reply --id", "non-urgent `--labels done`"} {
+	for _, want := range []string{"You are a consultant", "Never mail on an intermediate turn", "mail send --to <opener> --kind status --subject", "mail reply <id>"} {
 		if !strings.Contains(b.RolePrompt, want) {
 			t.Errorf("the consultant's role prompt lacks %q:\n%s", want, b.RolePrompt)
 		}
@@ -1094,8 +1094,8 @@ func TestConsultantIsBriefedByItsRolePrompt(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("consult receipt: %v %v", ok, err)
 	}
-	if first := e.consultBrief(rcpt, "brief"); !strings.Contains(first, "--kind status --notify wake") {
-		t.Errorf("consultBrief lacks --kind status --notify wake:\n%s", first)
+	if first := e.consultBrief(rcpt, "brief"); !strings.Contains(first, "--kind status --subject") {
+		t.Errorf("consultBrief lacks the mail it ends with:\n%s", first)
 	}
 	if b.Crew != "" {
 		t.Errorf("a consultant was briefed with crew %q", b.Crew)

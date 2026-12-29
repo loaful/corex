@@ -147,7 +147,7 @@ func TestConsultInRex(t *testing.T) {
 		return strings.Contains(s, "half typed")
 	})
 	rang := strings.Count(w.got("me2"), "AMQ: ")
-	w.typeInto(c1.Block, "mail reply --id "+qid+" --body because")
+	w.typeInto(c1.Block, "mail reply "+qid+" --body because")
 	w.until("the reply to be sent", 20*time.Second, func() bool { return strings.Count(w.joined("consult1"), "exit=0") >= 2 })
 	w.until("the reply to reach "+me2, 20*time.Second, func() bool {
 		ids, _ := os.ReadDir(filepath.Join(w.root(), "agents", me2, "inbox", "new"))

@@ -305,7 +305,7 @@ func TestExternalOperatorRunsAnEpicThroughTheHubInbox(t *testing.T) {
 		t.Fatalf("the Operator's entries: %+v", p)
 	}
 	// The lead takes both, once each: its drain reads them (the gateway kept them).
-	drained, code := w.adapterIn(res.Lead.Block, "mail", "drain", "--include-body", "--json")
+	drained, code := w.adapterIn(res.Lead.Block, "mail", "drain", "--json")
 	if code != 0 || strings.Count(drained, "operator hub:2: yes, merge it") != 1 || !strings.Contains(drained, "operator hub:3: also update the changelog") {
 		t.Fatalf("the lead's drain: exit %d\n%s", code, drained)
 	}

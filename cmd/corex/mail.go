@@ -143,14 +143,9 @@ func postArgs(in cli.Input) []string {
 	return append(args, "--body=-", "--json")
 }
 
-func validatePostFlags(verb string, in cli.Input) error {
+func validatePostFlags(in cli.Input) error {
 	if in.Str("priority") == "urgent" && in.Str("notify") == "passive" {
 		return fault.New(fault.Usage, "--priority urgent cannot be combined with --notify passive")
-	}
-	if strings.TrimSpace(in.Str("kind")) == "status" {
-		if _, err := amq.ResolveStatusNotify(verb, in.Str("kind"), "", in.Str("priority"), in.Str("notify"), amq.ParseLabels(in.Str("labels"))); err != nil {
-			return fault.New(fault.Usage, "%s", err.Error())
-		}
 	}
 	if in.Str("reminder-notify") != "" && in.Str("follow-up") == "" && in.Str("news-within") == "" {
 		return fault.New(fault.Usage, "--reminder-notify needs --follow-up or --news-within")
@@ -159,7 +154,7 @@ func validatePostFlags(verb string, in cli.Input) error {
 }
 
 func mailSend(c *cli.Ctx, in cli.Input) (cli.Result, error) {
-	if err := validatePostFlags("send", in); err != nil {
+	if err := validatePostFlags(in); err != nil {
 		return cli.Result{}, err
 	}
 	var to []core.Handle
@@ -206,7 +201,7 @@ func mailSend(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 }
 
 func mailReply(c *cli.Ctx, in cli.Input) (cli.Result, error) {
-	if err := validatePostFlags("reply", in); err != nil {
+	if err := validatePostFlags(in); err != nil {
 		return cli.Result{}, err
 	}
 	hasReminder := in.Str("follow-up") != "" || in.Str("news-within") != ""
@@ -220,12 +215,12 @@ func mailReply(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	}
 	if in.DryRun() {
 		p, err := m.env.PreviewPostWithOptions(m.loc, app.PostPreviewOptions{
-			ReplyTo: in.Str("id"), Kind: in.Str("kind"), Priority: in.Str("priority"), Notify: in.Str("notify"), Labels: amq.ParseLabels(in.Str("labels")), HasReminder: hasReminder, Body: body,
+			ReplyTo: in.Arg("id"), Kind: in.Str("kind"), Priority: in.Str("priority"), Notify: in.Str("notify"), Labels: amq.ParseLabels(in.Str("labels")), HasReminder: hasReminder, Body: body,
 		})
 		return cli.Result{Data: map[string]any{"dry_run": true, "would": p, "body_bytes": len(body)}}, err
 	}
 	var sent map[string]any
-	if err := m.runIn("reply", append([]string{"--id", in.Str("id")}, postArgs(in)...), body, &sent); err != nil {
+	if err := m.runIn("reply", append([]string{"--id", in.Arg("id")}, postArgs(in)...), body, &sent); err != nil {
 		return cli.Result{}, err
 	}
 	if sent["inbox_seq"] != nil {
@@ -234,41 +229,67 @@ func mailReply(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	return cli.Result{Data: sent, Human: line(fmt.Sprintf("Replied %v to %v", sent["id"], sent["to"]))}, nil
 }
 
+// mailRead reads messages where they are: the caller's own, and for the live
+// lead of an Epic those of its session (app.Env.ReadSessionMessages).
 func mailRead(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	m, err := openMailbox(c)
 	if err != nil {
 		return cli.Result{}, err
 	}
-	var msg map[string]any
-	if err := m.run("read", []string{"--id", in.Str("id"), "--json"}, &msg); err != nil {
-		return cli.Result{}, err
+	items, missing := []map[string]any{}, []map[string]any{}
+	for _, id := range in.Args["id"] {
+		it, reason, err := m.message(id)
+		if err != nil {
+			return cli.Result{}, err
+		}
+		if it == nil {
+			missing = append(missing, map[string]any{"id": id, "reason": reason})
+			continue
+		}
+		if err := m.capBody(it, "body", in.Int("max-body-bytes")); err != nil {
+			return cli.Result{}, err
+		}
+		items = append(items, it)
 	}
-	if msg == nil {
-		return cli.Result{}, fault.New(fault.NotFound, "no message %s", in.Str("id")).With("kind", "message")
+	data := map[string]any{"items": items, "total": len(items), "truncated": false}
+	var gone error
+	if len(missing) > 0 {
+		data["missing"] = missing
+		gone = fault.New(fault.NotFound, "no message %v: %v", missing[0]["id"], missing[0]["reason"]).With("kind", "message")
 	}
-	if err := m.capBody(msg, "body", in.Int("max-body-bytes")); err != nil {
-		return cli.Result{}, err
-	}
-	return cli.Result{Data: msg, Human: messageText(msg)}, nil
+	return cli.Result{Data: data, Human: drainedText(items), Incomplete: gone != nil && len(items) > 0}, gone
 }
 
-// messageText renders one message for a person: its header lines, then its
-// body, every control character made visible.
-func messageText(msg map[string]any) func(io.Writer) error {
-	return func(w io.Writer) error {
-		if h, ok := msg["header"].(map[string]any); ok {
-			for _, k := range []string{"id", "from", "to", "thread", "subject", "kind", "priority", "created"} {
-				if v, ok := h[k]; ok {
-					fmt.Fprintf(w, "%s: %s\n", k, out.Visible(fmt.Sprint(v)))
-				}
-			}
-		}
-		fmt.Fprintf(w, "\n%s\n", out.Visible(fmt.Sprint(msg["body"])))
-		if msg["truncated"] == true {
-			fmt.Fprintf(w, "[truncated: %s bytes in all; the whole body is in %s]\n", out.Visible(fmt.Sprint(msg["total_bytes"])), out.Visible(fmt.Sprint(msg["full_path"])))
-		}
-		return nil
+// message is message id as mail drain gives it, read where it is; nil and why
+// when the caller has none such to read.
+func (m mailbox) message(id string) (map[string]any, string, error) {
+	var msg struct {
+		Header map[string]any `json:"header"`
+		Body   string         `json:"body"`
 	}
+	err := m.run("read", []string{"--id", id, "--json"}, &msg)
+	if err == nil && msg.Header != nil {
+		msg.Header["body"] = msg.Body
+		return msg.Header, "", nil
+	}
+	if f, ok := fault.As(err); err != nil && (!ok || f.Code != fault.NotFound) {
+		return nil, "", err
+	}
+	const none = "it is not in your mailbox"
+	ctx, cancel := within(m.c, time.Minute)
+	defer cancel()
+	read, err := m.env.ReadSessionMessages(ctx, m.loc, []string{id})
+	if err != nil {
+		return nil, none, nil // no lead: its own mailbox is all it reads
+	}
+	if len(read.Messages) == 0 {
+		if len(read.CoverageGaps) > 0 {
+			return nil, read.CoverageGaps[0].Note, nil
+		}
+		return nil, none, nil
+	}
+	v := read.Messages[0]
+	return map[string]any{"id": v.Ref, "from": v.From, "to": v.To, "thread": v.Thread, "subject": v.Subject, "created": v.Created, "kind": v.Kind, "priority": v.Priority, "body": v.Body}, "", nil
 }
 
 func mailDrain(c *cli.Ctx, in cli.Input) (cli.Result, error) {
@@ -277,10 +298,7 @@ func mailDrain(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		return cli.Result{}, err
 	}
 	forTurn := in.Bool("for-turn")
-	args := []string{"--limit", strconv.Itoa(in.Int("limit")), "--json"}
-	if in.Bool("include-body") {
-		args = append(args, "--include-body")
-	}
+	args := []string{"--limit", strconv.Itoa(in.Int("limit")), "--json", "--include-body"}
 	if forTurn {
 		args = append(args, "--for-turn")
 	}
@@ -305,6 +323,7 @@ func mailDrain(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 			return cli.Result{}, err
 		}
 	}
+	m.showTask(res.Drained)
 	if forTurn {
 		if res.Passive == nil {
 			res.Passive = []map[string]any{}
@@ -320,7 +339,7 @@ func mailDrain(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		return cli.Result{Data: data, Human: drainedForTurnText(res.Drained, res.Passive, res.Remaining), Incomplete: callErr != nil}, callErr
 	}
 	data := cli.List[map[string]any]{Items: res.Drained, Total: len(res.Drained), Truncated: len(res.Drained) >= in.Int("limit")}
-	return cli.Result{Data: data, Human: drainedText(m, res.Drained, in.Bool("include-body")), Incomplete: callErr != nil}, callErr
+	return cli.Result{Data: data, Human: drainedText(res.Drained), Incomplete: callErr != nil}, callErr
 }
 
 func drainedForTurnText(drained, passive []map[string]any, rem app.DrainRemaining) func(io.Writer) error {
@@ -345,7 +364,7 @@ func drainedForTurnText(drained, passive []map[string]any, rem app.DrainRemainin
 				field(it, "from"), field(it, "thread"), field(it, "id"), field(it, "subject"), field(it, "priority"), field(it, "kind"), field(it, "created"))
 			fmt.Fprintf(w, "  Body:\n%s\n", strings.TrimRight(field(it, "body"), "\n"))
 			if it["truncated"] == true {
-				fmt.Fprintf(w, "  [truncated: the whole body is in %v]\n", it["full_path"])
+				fmt.Fprintf(w, "  [truncated: %s bytes in all; the whole body is in %s]\n", out.Visible(fmt.Sprint(it["total_bytes"])), out.Visible(fmt.Sprint(it["full_path"])))
 			}
 			fmt.Fprint(w, "\n---\n")
 		}
@@ -362,8 +381,27 @@ func drainedForTurnText(drained, passive []map[string]any, rem app.DrainRemainin
 	}
 }
 
+// showTask puts the work a drain just took on the caller's pane, by the subject
+// of the last todo or review_request in it. The mail is taken whatever comes of
+// the label.
+func (m mailbox) showTask(drained []map[string]any) {
+	for _, it := range slices.Backward(drained) {
+		subject, _ := it["subject"].(string)
+		if kind := it["kind"]; kind != "todo" && kind != "review_request" || strings.TrimSpace(subject) == "" {
+			continue
+		}
+		ctx, cancel := within(m.c, 10*time.Second)
+		defer cancel()
+		_, _ = m.env.SetTask(ctx, m.loc, cli.Snippet(subject, taskMax))
+		return
+	}
+}
+
+// taskMax bounds, in characters, the subject showTask puts on a pane.
+const taskMax = 60
+
 // drainedText renders drained mail as the doorbell's reader expects it.
-func drainedText(m mailbox, drained []map[string]any, withBody bool) func(io.Writer) error {
+func drainedText(drained []map[string]any) func(io.Writer) error {
 	return func(w io.Writer) error {
 		if len(drained) == 0 {
 			fmt.Fprintln(w, "No unread messages.")
@@ -379,13 +417,11 @@ func drainedText(m mailbox, drained []map[string]any, withBody bool) func(io.Wri
 		for _, it := range drained {
 			fmt.Fprintf(w, "- From: %s\n  Thread: %s\n  ID: %s\n  Subject: %s\n  Priority: %s\n  Kind: %s\n  Created: %s\n",
 				field(it, "from"), field(it, "thread"), field(it, "id"), field(it, "subject"), field(it, "priority"), field(it, "kind"), field(it, "created"))
-			if withBody {
-				fmt.Fprintf(w, "  Body:\n%s\n", strings.TrimRight(field(it, "body"), "\n"))
-				if it["truncated"] == true {
-					fmt.Fprintf(w, "  [truncated: the whole body is in %v]\n", it["full_path"])
-				}
-				fmt.Fprint(w, "\n---\n")
+			fmt.Fprintf(w, "  Body:\n%s\n", strings.TrimRight(field(it, "body"), "\n"))
+			if it["truncated"] == true {
+				fmt.Fprintf(w, "  [truncated: %s bytes in all; the whole body is in %s]\n", out.Visible(fmt.Sprint(it["total_bytes"])), out.Visible(fmt.Sprint(it["full_path"])))
 			}
+			fmt.Fprint(w, "\n---\n")
 		}
 		return nil
 	}
@@ -456,10 +492,7 @@ func mailThread(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if err != nil {
 		return cli.Result{}, err
 	}
-	args := []string{"--id", in.Str("id"), "--limit", strconv.Itoa(in.Int("limit")), "--json"}
-	if in.Bool("include-body") {
-		args = append(args, "--include-body")
-	}
+	args := []string{"--id", in.Arg("id"), "--limit", strconv.Itoa(in.Int("limit")), "--json", "--include-body"}
 	var msgs []map[string]any
 	if err := m.run("thread", args, &msgs); err != nil {
 		return cli.Result{}, err
@@ -468,10 +501,6 @@ func mailThread(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		msgs = []map[string]any{}
 	}
 	for _, it := range msgs {
-		if !in.Bool("include-body") {
-			delete(it, "body")
-			continue
-		}
 		if err := m.capBody(it, "body", in.Int("max-body-bytes")); err != nil {
 			return cli.Result{}, err
 		}
@@ -480,16 +509,7 @@ func mailThread(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 }
 
 func mailTrace(c *cli.Ctx, in cli.Input) (cli.Result, error) {
-	id := in.Str("id")
-	switch {
-	case id != "" && in.Arg("id") != "":
-		return cli.Result{}, cli.Usage(c.Cmd, "name the message once: --id or the positional id, not both")
-	case id == "":
-		id = in.Arg("id")
-	}
-	if id == "" {
-		return cli.Result{}, cli.Usage(c.Cmd, "name the message to trace (--id)")
-	}
+	id := in.Arg("id")
 	m, err := openMailbox(c)
 	if err != nil {
 		return cli.Result{}, err
@@ -536,7 +556,7 @@ func mailDLQRead(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		return cli.Result{}, err
 	}
 	var doc map[string]any
-	if err := m.run("dlq", []string{"read", "--id", in.Str("id"), "--json"}, &doc); err != nil {
+	if err := m.run("dlq", []string{"read", "--id", in.Arg("id"), "--json"}, &doc); err != nil {
 		return cli.Result{}, err
 	}
 	if doc != nil {
@@ -592,18 +612,18 @@ func dlqMessageText(doc map[string]any) func(io.Writer) error {
 }
 
 func mailDLQRetry(c *cli.Ctx, in cli.Input) (cli.Result, error) {
-	if (in.Str("id") == "") == !in.Bool("all") {
-		return cli.Result{}, cli.Usage(c.Cmd, "name one dead letter with --id, or every one with --all")
+	if (in.Arg("id") == "") == !in.Bool("all") {
+		return cli.Result{}, cli.Usage(c.Cmd, "name one dead letter, or every one with --all")
 	}
 	m, err := openMailbox(c)
 	if err != nil {
 		return cli.Result{}, err
 	}
 	if in.DryRun() {
-		return dlqRetryPreview(m, in.Str("id"), in.Bool("force"))
+		return dlqRetryPreview(m, in.Arg("id"), in.Bool("force"))
 	}
 	args := []string{"retry", "--json"}
-	if id := in.Str("id"); id != "" {
+	if id := in.Arg("id"); id != "" {
 		args = append(args, "--id", id)
 	}
 	for _, k := range []string{"all", "force"} {

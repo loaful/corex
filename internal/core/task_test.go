@@ -57,10 +57,9 @@ func TestSessionNoticeCarriesTheMailCommands(t *testing.T) {
 		t.Errorf("notice teaches bare amq mail, which skips the gateway:\n%s", n)
 	}
 	for _, want := range []string{
-		"/x/corex mail drain --include-body",
+		"/x/corex mail drain",
 		"in its JSON the messages are `data.items`",
-		"/x/corex mail reply --id <id>",
-		"non-urgent `--labels done`",
+		"/x/corex mail reply <id>",
 		"/x/corex mail send --to <handle>",
 		"end your turn",
 		"the agent that briefed you",

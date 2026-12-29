@@ -130,6 +130,7 @@ type Command struct {
 	FieldModel    any               `json:"-"`
 	allowedFields map[string]bool   // populated in Registry.Finish from FieldModel
 	renamed       map[string]string // Registry.Renamed
+	moved         *Moved            // its form in an earlier version (Registry.Moved)
 	// DefaultFields is the projection without --fields.
 	DefaultFields []string `json:"default_fields,omitempty"`
 	// HumanFields are a list's columns in text without --fields: the few

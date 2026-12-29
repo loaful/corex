@@ -85,7 +85,7 @@ func TestALeadsMailReplyToTheHubCLI(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(inbox, id+".md"), []byte("---json\n"+head+"\n---\nwhich branch?\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	args := []string{"mail", "reply", "--id", id, "--body", "on main"}
+	args := []string{"mail", "reply", id, "--body", "on main"}
 	code, env := machine(t, append(args, "--dry-run")...)
 	var dry struct {
 		Would struct {

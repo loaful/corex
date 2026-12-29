@@ -49,7 +49,7 @@ func FuzzEvaluateNoPanic(f *testing.F) {
 	countdownDlg := "╌╌╌╌\n│ rm -rf /tmp/x\n╌╌╌╌\n" +
 		"⚠ Claude Code will automatically block this request in 1:24, to avoid holding up an unattended session\n" +
 		"Do you want to proceed?\n❯ 1. Yes\n  2. No\nEsc to cancel · Tab to amend\n"
-	doorbell := "AMQ: 1 unread from claude-01. Run corex mail drain --include-body"
+	doorbell := "AMQ: 1 unread from claude-01. Run corex mail drain"
 
 	f.Add(uint8(0), "", "")
 	f.Add(uint8(0), rule+"\n❯ \n"+rule+"\n", doorbell)
@@ -160,7 +160,7 @@ func FuzzDraftNeverBoxEmpty(f *testing.F) {
 	f.Add(uint8(6), "x", uint8(0))
 
 	harnesses := []string{"claude", "agy", "codex", "pi"}
-	const doorbell = "AMQ: 1 unread from peer. Run corex mail drain --include-body"
+	const doorbell = "AMQ: 1 unread from peer. Run corex mail drain"
 
 	f.Fuzz(func(t *testing.T, kindIdx uint8, rawDraft string, styleIdx uint8) {
 		kind := harnesses[int(kindIdx)%len(harnesses)]
@@ -375,7 +375,7 @@ func FuzzShellPromptEmptyRejectsDrafts(f *testing.F) {
 // FuzzARespacedDoorbellIsNeverOurs: a space added to or dropped from the
 // doorbell anywhere inside a row makes the box a draft that is not ours.
 func FuzzARespacedDoorbellIsNeverOurs(f *testing.F) {
-	const doorbell = "AMQ: 1 unread from agy-01. Run corex mail drain --include-body"
+	const doorbell = "AMQ: 1 unread from agy-01. Run corex mail drain"
 	f.Add(uint8(5), true)
 	f.Add(uint8(13), false)
 	f.Add(uint8(40), true)
@@ -431,7 +431,7 @@ func wordWrap(text string, width int) []string {
 // box would wrap, are ours neither under that geometry nor under agy's
 // unmeasured profile.
 func FuzzOnlyTheRenderersWrapIsOurs(f *testing.F) {
-	const doorbell = "AMQ: 1 unread from agy-01. Run /opt/homebrew/opt/corex/bin/corex mail drain --include-body"
+	const doorbell = "AMQ: 1 unread from agy-01. Run /opt/homebrew/opt/corex/bin/corex mail drain"
 	f.Add(uint8(40), uint8(0), uint8(3))
 	f.Add(uint8(17), uint8(2), uint8(70))
 	f.Add(uint8(90), uint8(1), uint8(9))

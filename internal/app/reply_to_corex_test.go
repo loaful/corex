@@ -295,7 +295,7 @@ func TestAReplyToAReminderIsRefusedNamingWhoIsAwaited(t *testing.T) {
 			}
 			promoteDueFollowUps(t, e, "claude-02", len(before)+1)
 			reminder := slices.DeleteFunc(unread("claude-02"), func(id string) bool { return slices.Contains(before, id) })[0]
-			next := "corex mail reply --id " + sent.ID + " "
+			next := "corex mail reply " + sent.ID + " "
 			check := func(how string, err error) {
 				t.Helper()
 				var f *fault.Error

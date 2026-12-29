@@ -136,7 +136,7 @@ func wrapEnv(t *testing.T, box string, submit bool) (Env, *wrapTerm) {
 // path and at either width, is ours and erased.
 func TestOnlyASoftWrappedDoorbellIsErased(t *testing.T) {
 	// A path short enough for form 1 on one row (core.MailSentence).
-	left := sentence(1, []core.Sender{core.ClassifySender(core.SenderVerdict{})}, "/opt/hb/corex")
+	left := sentence(1, []core.Sender{core.ClassifySender(core.SenderVerdict{})}, "/x/corex")
 	if !strings.Contains(left, "unread from unverified") {
 		t.Fatalf("the edits need form 1: %q", left)
 	}
@@ -152,8 +152,8 @@ func TestOnlyASoftWrappedDoorbellIsErased(t *testing.T) {
 		// The genuine row ends exactly at the box's edge; the edit breaks it
 		// where a box two cells narrower would.
 		"a no-break space for a space": {240, func(s string) string { return strings.Replace(s, "unread from", "unread\u00a0from", 1) }},
-		"a newline where a narrower box wraps": {50, func(s string) string {
-			return strings.Replace(s, "mail drain --include-body", "mail drain\n--include-body", 1)
+		"a newline where a narrower box wraps": {54, func(s string) string {
+			return strings.Replace(s, "mail drain", "mail\ndrain", 1)
 		}},
 	}
 	for name, tc := range edits {
@@ -182,7 +182,7 @@ func TestOnlyASoftWrappedDoorbellIsErased(t *testing.T) {
 		}
 	}
 
-	for _, cols := range []int{40, 60} {
+	for _, cols := range []int{40, 50} {
 		e, term := wrapEnv(t, left, true)
 		term.cols = cols
 		if err := e.Store.SetPending(block, left); err != nil {
@@ -213,10 +213,10 @@ func TestAnAmbiguouslyWrappedDoorbellIsNeitherErasedNorTakenForGone(t *testing.T
 	}{
 		{30, "/opt/homebrew/opt/corex/bin/corex", true},
 		{30, "/opt/homebrew/opt/corex/bin/corex", false},
-		// A wrap swallows both spaces of a run in the path (form 4 of
+		// A wrap swallows both spaces of a run in the path (a form of
 		// core.MailSentence: the path is too long for a sender).
-		{24, "/a/b  c/" + strings.Repeat("y", 22), true},
-		{24, "/a/b  c/" + strings.Repeat("y", 22), false},
+		{28, "/a/b  c/" + strings.Repeat("y", 26), true},
+		{28, "/a/b  c/" + strings.Repeat("y", 26), false},
 	} {
 		rises := tc.rises
 		e, term := wrapEnv(t, "", false)
@@ -233,7 +233,7 @@ func TestAnAmbiguouslyWrappedDoorbellIsNeitherErasedNorTakenForGone(t *testing.T
 		vt, _ := term.CaptureVT(context.Background(), block)
 		v, err := detect.Evaluate("claude", detect.Input{Captured: true, VT: vt, Doorbell: term.box})
 		if err != nil || v.OursInBox || !v.MayHoldDoorbell {
-			t.Fatalf("the case needs an ambiguous wrap: %+v %v\n%s", v, err, vt)
+			t.Fatalf("%+v: the case needs an ambiguous wrap: %+v %v\n%s", tc, v, err, vt)
 		}
 		_, pending, err := e.Store.Pending(block)
 		if err != nil {

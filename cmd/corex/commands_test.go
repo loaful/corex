@@ -820,27 +820,21 @@ func TestMailSendReplyNotifyFollowUpNewsWithinValidation(t *testing.T) {
 		{[]string{"mail", "send", "--to", "claude-02", "--subject", "s", "--body", "b", "--notify", "bogus"}, 2, "invalid_input"},
 		{[]string{"mail", "send", "--to", "claude-02", "--subject", "s", "--body", "b", "--priority", "urgent", "--notify", "passive"}, 2, "usage"},
 		{[]string{"mail", "send", "--to", "claude-02", "--subject", "s", "--body", "b", "--priority", "urgent", "--notify", "passive", "--dry-run"}, 2, "usage"},
-		{[]string{"mail", "send", "--to", "claude-02", "--subject", "s", "--body", "b", "--kind", "status"}, 2, "usage"},
-		{[]string{"mail", "send", "--to", "claude-02", "--subject", "s", "--body", "b", "--kind", "status", "--dry-run"}, 2, "usage"},
 		{[]string{"mail", "send", "--to", "claude-02", "--subject", "s", "--body", "b", "--reminder-notify", "passive"}, 2, "usage"},
 		{[]string{"mail", "send", "--to", "claude-02", "--subject", "s", "--body", "b", "--follow-up", "0s"}, 2, "invalid_input"},
 		{[]string{"mail", "send", "--to", "claude-02", "--subject", "s", "--body", "b", "--news-within", "-5m"}, 2, "invalid_input"},
-		{[]string{"mail", "reply", "--id", "m-1", "--body", "b", "--priority", "urgent", "--notify", "passive"}, 2, "usage"},
-		{[]string{"mail", "reply", "--id", "m-1", "--body", "b", "--kind", "status"}, 2, "usage"},
-		{[]string{"mail", "reply", "--id", "m-1", "--body", "b", "--kind", "status", "--dry-run"}, 2, "usage"},
-		{[]string{"mail", "reply", "--id", "m-1", "--body", "b", "--kind", "status", "--priority", "urgent", "--labels", "done"}, 2, "usage"},
-		{[]string{"mail", "reply", "--id", "m-1", "--body", "b", "--kind", "status", "--priority", "urgent", "--labels", "done", "--dry-run"}, 2, "usage"},
-		{[]string{"mail", "reply", "--id", "m-1", "--body", "b", "--reminder-notify", "wake"}, 2, "usage"},
+		{[]string{"mail", "reply", "m-1", "--body", "b", "--priority", "urgent", "--notify", "passive"}, 2, "usage"},
+		{[]string{"mail", "reply", "m-1", "--body", "b", "--reminder-notify", "wake"}, 2, "usage"},
 		{[]string{"mail", "send", "--to", "claude-01,claude-02", "--thread", "t/m", "--subject", "s", "--body", "b", "--follow-up", "30m"}, 2, "usage"},
 		{[]string{"mail", "send", "--to", "claude-01,claude-02", "--thread", "t/m", "--subject", "s", "--body", "b", "--follow-up", "30m", "--dry-run"}, 2, "usage"},
 		{[]string{"mail", "send", "--to", "claude-01,claude-02", "--thread", "t/m", "--subject", "s", "--body", "b", "--news-within", "20m"}, 2, "usage"},
 		{[]string{"mail", "send", "--to", "claude-01,claude-02", "--thread", "t/m", "--subject", "s", "--body", "b", "--news-within", "20m", "--dry-run"}, 2, "usage"},
 		// Valid flag combinations pass pre-IO validation and reach the caller check (exit 5 outside Rex).
 		{[]string{"mail", "send", "--to", "claude-02", "--subject", "s", "--body", "b", "--kind", "status", "--notify", "wake"}, 5, "failed_precondition"},
-		{[]string{"mail", "reply", "--id", "m-1", "--body", "b", "--kind", "status", "--notify", "passive"}, 5, "failed_precondition"},
-		{[]string{"mail", "reply", "--id", "m-1", "--body", "b", "--kind", "status", "--labels", "done"}, 5, "failed_precondition"},
+		{[]string{"mail", "reply", "m-1", "--body", "b", "--kind", "status", "--notify", "passive"}, 5, "failed_precondition"},
+		{[]string{"mail", "reply", "m-1", "--body", "b", "--kind", "status", "--labels", "done"}, 5, "failed_precondition"},
 		{[]string{"mail", "send", "--to", "claude-02", "--subject", "s", "--body", "b", "--notify", "passive", "--follow-up", "30m", "--news-within", "20m", "--reminder-notify", "passive"}, 5, "failed_precondition"},
-		{[]string{"mail", "reply", "--id", "m-1", "--body", "b", "--notify", "passive", "--follow-up", "15m", "--news-within", "10m", "--reminder-notify", "wake"}, 5, "failed_precondition"},
+		{[]string{"mail", "reply", "m-1", "--body", "b", "--notify", "passive", "--follow-up", "15m", "--news-within", "10m", "--reminder-notify", "wake"}, 5, "failed_precondition"},
 	})
 }
 
@@ -955,14 +949,15 @@ esac
 		t.Fatalf("unexpected second drain batch: %+v", got)
 	}
 	readCmd, _ := got.Passive[0]["read"].(string)
-	if !strings.HasPrefix(readCmd, "corex mail read --id ") {
+	if !strings.HasPrefix(readCmd, "corex mail read ") {
 		t.Fatalf("passive read pointer: %q", readCmd)
 	}
 }
 
-// mail trace --follow passes --follow through the gateway and returns scoped
-// recipient delivery, receipt, and reply evidence in the CLI envelope.
-func TestMailTraceFollowCLI(t *testing.T) {
+// mailPair is a session of two agents with real mailboxes, codex-01 and
+// claude-02, with codex-01 the caller. It returns the mail root.
+func mailPair(t *testing.T) (root string) {
+	t.Helper()
 	bin, err := amq.ResolveBin()
 	if err != nil {
 		if os.Getenv("COREX_REAL") == "1" {
@@ -989,6 +984,7 @@ esac
 	t.Setenv("COREX_HOME", dir)
 	t.Setenv("REX_SERVER", "unix:///test.sock")
 	t.Setenv("REX_SESSION", "session:1")
+	t.Setenv("REX_BLOCK", "block:codex-01")
 
 	s := store.Store{P: store.Paths{Home: dir}}
 	for _, a := range []testAgent{
@@ -999,15 +995,20 @@ esac
 			t.Fatal(err)
 		}
 	}
-	root := store.Paths{Home: dir}.Root()
+	root = store.Paths{Home: dir}.Root()
 	for _, h := range []string{"codex-01", "claude-02"} {
 		if err := amq.EnsureMailbox(shortly(t), bin, root, h); err != nil {
 			t.Fatal(err)
 		}
 	}
 	retireAtCleanup(t, bin, root, "codex-01", "claude-02")
+	return root
+}
 
-	t.Setenv("REX_BLOCK", "block:codex-01")
+// mail trace --follow passes --follow through the gateway and returns scoped
+// recipient delivery, receipt, and reply evidence in the CLI envelope.
+func TestMailTraceFollowCLI(t *testing.T) {
+	mailPair(t)
 	code, env := machine(t, "mail", "send", "--to", "claude-02", "--kind", "question", "--subject", "q", "--body", "ready?")
 	if code != 0 {
 		t.Fatalf("send: %d %+v", code, env.Error)
@@ -1023,7 +1024,7 @@ esac
 	if code, env := machine(t, "mail", "drain", "--for-turn"); code != 0 {
 		t.Fatalf("drain: %d %+v", code, env.Error)
 	}
-	if code, env := machine(t, "mail", "reply", "--id", sent.ID, "--body", "yes"); code != 0 {
+	if code, env := machine(t, "mail", "reply", sent.ID, "--body", "yes"); code != 0 {
 		t.Fatalf("reply: %d %+v", code, env.Error)
 	}
 
@@ -1063,7 +1064,7 @@ esac
 }
 
 // When a later message fails amq read during public `mail drain --for-turn` or
-// `mail drain --include-body`, the CLI exits non-zero with meta.complete=false
+// `mail drain`, the CLI exits non-zero with meta.complete=false
 // while still emitting the committed prefix (body-capped) and remaining counts.
 func TestMailDrainForTurnCLIPreservesPartialBatchOnReadFailure(t *testing.T) {
 	bin, err := amq.ResolveBin()
@@ -1190,7 +1191,7 @@ body
 		t.Fatal(err)
 	}
 	t.Setenv("REX_BLOCK", "block:claude-02")
-	hr := invoke(t, "", "mail", "drain", "--include-body", "--max-body-bytes", "32", "--text")
+	hr := invoke(t, "", "mail", "drain", "--max-body-bytes", "32", "--text")
 	if hr.code == 0 || !strings.Contains(hr.stdout, "second-wake") || !strings.Contains(hr.stdout, "[truncated:") || hr.stderr == "" {
 		t.Fatalf("human partial drain: code=%d stdout=%q stderr=%q", hr.code, hr.stdout, hr.stderr)
 	}
@@ -1374,50 +1375,7 @@ func TestEpicAmendGroupAndHelpRendering(t *testing.T) {
 // urgent --labels done (normal and --dry-run), while non-urgent --labels done
 // resolves to passive and --notify wake wakes.
 func TestMailReplyStatusNotifyAndDoneLabelsCLI(t *testing.T) {
-	bin, err := amq.ResolveBin()
-	if err != nil {
-		if os.Getenv("COREX_REAL") == "1" {
-			t.Fatalf("COREX_REAL=1 but %v", err)
-		}
-		t.Skipf("amq not installed: %v", err)
-	}
-	dir := t.TempDir()
-	clearHarnessSessions(t)
-	rexBin := filepath.Join(dir, "rex")
-	script := `#!/bin/sh
-shift
-if [ "$1" = "-S" ]; then shift 2; fi
-case "$*" in
-  'whoami --json') echo '{"instance_id":"test","endpoint":"unix:///test.sock"}' ;;
-  *) echo '{}' ;;
-esac
-`
-	if err := os.WriteFile(rexBin, []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("COREX_REX", rexBin)
-	t.Setenv("COREX_AMQ", bin)
-	t.Setenv("COREX_HOME", dir)
-	t.Setenv("REX_SERVER", "unix:///test.sock")
-	t.Setenv("REX_SESSION", "session:1")
-	t.Setenv("REX_BLOCK", "block:codex-01")
-
-	s := store.Store{P: store.Paths{Home: dir}}
-	for _, a := range []testAgent{
-		{Handle: "codex-01", Kind: core.Codex, Role: "reviewer", Server: "unix:///test.sock", BlockID: "block:codex-01", SessionID: "session:1", WindowID: "window:1", AgentPID: os.Getpid()},
-		{Handle: "claude-02", Kind: core.Claude, Role: "implementer", Server: "unix:///test.sock", BlockID: "block:claude-02", SessionID: "session:1", WindowID: "window:1", AgentPID: os.Getpid()},
-	} {
-		if err := putAgent(s, a); err != nil {
-			t.Fatal(err)
-		}
-	}
-	root := store.Paths{Home: dir}.Root()
-	for _, h := range []string{"codex-01", "claude-02"} {
-		if err := amq.EnsureMailbox(shortly(t), bin, root, h); err != nil {
-			t.Fatal(err)
-		}
-	}
-	retireAtCleanup(t, bin, root, "codex-01", "claude-02")
+	root := mailPair(t)
 
 	var todoSent, qSent struct {
 		ID string `json:"id"`
@@ -1431,35 +1389,19 @@ esac
 
 	// Switch caller to claude-02 to reply.
 	t.Setenv("REX_BLOCK", "block:claude-02")
-	for _, bad := range [][]string{
-		{"mail", "reply", "--id", todoSent.ID, "--body", "progress"},
-		{"mail", "reply", "--id", todoSent.ID, "--body", "progress", "--dry-run"},
-		{"mail", "reply", "--id", todoSent.ID, "--priority", "urgent", "--labels", "done", "--body", "urgent done"},
-		{"mail", "reply", "--id", todoSent.ID, "--priority", "urgent", "--labels", "done", "--body", "urgent done", "--dry-run"},
-		{"mail", "reply", "--id", qSent.ID, "--kind", "status", "--body", "progress"},
-		{"mail", "reply", "--id", qSent.ID, "--kind", "status", "--body", "progress", "--dry-run"},
-		{"mail", "reply", "--id", qSent.ID, "--kind", "status", "--priority", "urgent", "--labels", "done", "--body", "urgent done"},
-		{"mail", "reply", "--id", qSent.ID, "--kind", "status", "--priority", "urgent", "--labels", "done", "--body", "urgent done", "--dry-run"},
-	} {
-		if code, env := machine(t, bad...); code != 2 || env.code() != "usage" {
-			t.Errorf("%v: exit %d %+v, want 2/usage", bad, code, env.Error)
-		}
-	}
-	if ids, _ := amq.Unread(root, "codex-01"); len(ids) != 0 {
-		t.Fatalf("refused replies delivered to codex-01: %v", ids)
-	}
-
-	// Dry-run and live non-urgent --labels done on inferred status (todo) and
-	// explicit status: answering a request wakes its sender, and the dry-run
-	// says so.
+	// Answering a request wakes its sender, with --labels done too, and the
+	// dry-run says so.
 	for _, c := range []struct {
 		args   []string
 		notify string
 	}{
-		{[]string{"mail", "reply", "--id", todoSent.ID, "--labels", "done", "--body", "finished", "--dry-run"}, "wake"},
-		{[]string{"mail", "reply", "--id", todoSent.ID, "--notify", "wake", "--body", "update", "--dry-run"}, "wake"},
-		{[]string{"mail", "reply", "--id", todoSent.ID, "--notify", "passive", "--labels", "done", "--body", "fyi", "--dry-run"}, "passive"},
-		{[]string{"mail", "reply", "--id", qSent.ID, "--kind", "status", "--labels", "done", "--body", "closed", "--dry-run"}, "wake"},
+		{[]string{"mail", "reply", todoSent.ID, "--body", "progress", "--dry-run"}, "wake"},
+		{[]string{"mail", "reply", todoSent.ID, "--priority", "urgent", "--labels", "done", "--body", "urgent done", "--dry-run"}, "wake"},
+		{[]string{"mail", "reply", qSent.ID, "--kind", "status", "--body", "progress", "--dry-run"}, "wake"},
+		{[]string{"mail", "reply", todoSent.ID, "--labels", "done", "--body", "finished", "--dry-run"}, "wake"},
+		{[]string{"mail", "reply", todoSent.ID, "--notify", "wake", "--body", "update", "--dry-run"}, "wake"},
+		{[]string{"mail", "reply", todoSent.ID, "--notify", "passive", "--labels", "done", "--body", "fyi", "--dry-run"}, "passive"},
+		{[]string{"mail", "reply", qSent.ID, "--kind", "status", "--labels", "done", "--body", "closed", "--dry-run"}, "wake"},
 	} {
 		code, env := machine(t, c.args...)
 		var p struct {
@@ -1475,22 +1417,35 @@ esac
 	var doneRep, wakeRep, qStatusDone struct {
 		ID string `json:"id"`
 	}
-	if code, env := machine(t, "mail", "reply", "--id", todoSent.ID, "--labels", "done", "--body", "finished"); code != 0 || json.Unmarshal(env.Data, &doneRep) != nil || doneRep.ID == "" {
+	if code, env := machine(t, "mail", "reply", todoSent.ID, "--labels", "done", "--body", "finished"); code != 0 || json.Unmarshal(env.Data, &doneRep) != nil || doneRep.ID == "" {
 		t.Fatalf("reply todo --labels done: exit %d %+v %s", code, env.Error, env.Data)
 	}
 	if h, err := amq.ReadHeader(root, "codex-01", amq.BoxUnread, doneRep.ID); err != nil || h.Kind != "status" || h.Notify != "wake" || h.Passive() || !slices.Contains(h.Labels, "done") {
 		t.Fatalf("todo done reply header: %+v %v", h, err)
 	}
-	if code, env := machine(t, "mail", "reply", "--id", todoSent.ID, "--notify", "wake", "--body", "update"); code != 0 || json.Unmarshal(env.Data, &wakeRep) != nil || wakeRep.ID == "" {
-		t.Fatalf("reply todo --notify wake: exit %d %+v %s", code, env.Error, env.Data)
+	if code, env := machine(t, "mail", "reply", todoSent.ID, "--body", "update"); code != 0 || json.Unmarshal(env.Data, &wakeRep) != nil || wakeRep.ID == "" {
+		t.Fatalf("reply todo: exit %d %+v %s", code, env.Error, env.Data)
 	}
 	if h, err := amq.ReadHeader(root, "codex-01", amq.BoxUnread, wakeRep.ID); err != nil || h.Kind != "status" || h.Notify != "wake" || h.Passive() {
 		t.Fatalf("todo wake reply header: %+v %v", h, err)
 	}
-	if code, env := machine(t, "mail", "reply", "--id", qSent.ID, "--kind", "status", "--labels", "done", "--body", "closed"); code != 0 || json.Unmarshal(env.Data, &qStatusDone) != nil || qStatusDone.ID == "" {
+	if code, env := machine(t, "mail", "reply", qSent.ID, "--kind", "status", "--labels", "done", "--body", "closed"); code != 0 || json.Unmarshal(env.Data, &qStatusDone) != nil || qStatusDone.ID == "" {
 		t.Fatalf("reply question --kind status --labels done: exit %d %+v %s", code, env.Error, env.Data)
 	}
 	if h, err := amq.ReadHeader(root, "codex-01", amq.BoxUnread, qStatusDone.ID); err != nil || h.Kind != "status" || h.Notify != "wake" || h.Passive() {
 		t.Fatalf("question status done reply header: %+v %v", h, err)
+	}
+
+	// A status that answers a status wakes nobody: two agents that thank each
+	// other come to rest.
+	t.Setenv("REX_BLOCK", "block:codex-01")
+	var thanks struct {
+		ID string `json:"id"`
+	}
+	if code, env := machine(t, "mail", "reply", wakeRep.ID, "--body", "thanks"); code != 0 || json.Unmarshal(env.Data, &thanks) != nil {
+		t.Fatalf("reply to a status: exit %d %+v %s", code, env.Error, env.Data)
+	}
+	if h, err := amq.ReadHeader(root, "claude-02", amq.BoxUnread, thanks.ID); err != nil || h.Kind != "status" || !h.Passive() {
+		t.Fatalf("a status that answers a status: %+v %v, want it passive", h, err)
 	}
 }

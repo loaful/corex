@@ -26,7 +26,7 @@ harness (`codex exec`, `claude -p`) as `env -u REX_BLOCK -u REX_SESSION <cli>`.
 Start notices quote the absolute path of `corex` for shells without it on `PATH`.
 
 Loaded with no notice and no request: load your identity, drain once
-(`corex mail drain --include-body`), list your peers, report, and ask
+(`corex mail drain`), list your peers, report, and ask
 whom to message about what.
 
 ## Task label

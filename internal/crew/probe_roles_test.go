@@ -106,7 +106,7 @@ func TestProbeBeforeAskingRulesPresent(t *testing.T) {
 		"a split on policy or risk stays a split",
 		"One closing round",
 		"round N freezes `spec.md` as `spec.r<N>.md`, never edited after",
-		"each replies with `--notify wake`, no `--labels done`",
+		"each replies, with no `--labels done`",
 		"`sign-off r<N>` or a dissent of at most five lines naming `r<N>`",
 		"Hand back the last snapshot as `spec.md`",
 		"The report includes every dissent verbatim",

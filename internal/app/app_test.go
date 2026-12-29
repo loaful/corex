@@ -425,7 +425,7 @@ func TestDoorbellToIdleAgentIsConfirmedByWorking(t *testing.T) {
 	if len(f.writes) != 1 || !strings.HasPrefix(f.writes[0], bracketedPasteStart) || !strings.HasSuffix(f.writes[0], bracketedPasteEnd+"\r") {
 		t.Fatalf("one bracketed write expected: %q", f.writes)
 	}
-	if !strings.Contains(f.writes[0], "AMQ: 2 unread from unverified. Run /x/corex mail drain --include-body") {
+	if !strings.Contains(f.writes[0], "AMQ: 2 unread from unverified. Run /x/corex mail drain") {
 		t.Fatalf("doorbell text: %q", f.writes[0])
 	}
 	ann, _ := e.Store.Announced("codex")
@@ -467,7 +467,7 @@ func TestUserTextIsNeverErased(t *testing.T) {
 func TestLeftoverDoorbellIsErasedBeforeTheNextOne(t *testing.T) {
 	f := &fakeTerm{state: "idle", submit: true}
 	e := fixture(t, f, "m1")
-	left := "AMQ: 99 unread from unverified. Run /x/corex mail drain --include-body"
+	left := "AMQ: 99 unread from unverified. Run /x/corex mail drain"
 	f.box = left
 	if err := e.Store.SetPending(block, left); err != nil {
 		t.Fatal(err)

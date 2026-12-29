@@ -36,6 +36,10 @@ type Registry struct {
 	// --input key, or a --fields name, with its name now. An invocation that
 	// uses one is refused with the command as it is written now (refuseRenamed).
 	Renamed map[string]string
+	// Moved is each command an earlier version took under other words or with
+	// flags that are gone. An invocation of one runs nothing and is refused
+	// with the whole command of today (refuseMoved).
+	Moved []Moved
 	// OperatorGate refuses a caller that is no Operator (GuardOperator) nor,
 	// as self says, the Epic's own lead (GuardOperatorOrSelf) or live agent
 	// (GuardOperatorOrMember); it returns a *fault.Error with code
@@ -67,6 +71,21 @@ var (
 // Finish adds the declared flags each command's marks imply and checks the
 // declarations; a failure is a bug in the registry itself.
 func (r *Registry) Finish() error {
+	for _, m := range r.Moved {
+		now := m.Now
+		if now == nil {
+			now = m.Path
+		}
+		cmd := r.Find(now...)
+		if cmd == nil || m.Now != nil && r.Find(m.Path...) != nil {
+			return fmt.Errorf("moved %q: it needs a command of today, and no command under its old words", strings.Join(m.Path, " "))
+		}
+		for name, f := range m.Flags {
+			if m.Now == nil && cmd.flag(name) != nil || f.To != "" && cmd.flag(f.To) == nil || f.Beside != "" && cmd.flag(f.Beside) == nil || f.JSON && m.Object == nil || f.Why == "" && m.Now == nil {
+				return fmt.Errorf("moved %q: flag --%s is taken today, or leads to none that is, or says no why", strings.Join(m.Path, " "), name)
+			}
+		}
+	}
 	groupSeen := map[string]bool{}
 	for _, g := range r.Groups {
 		if len(g.Path) == 0 {
@@ -87,7 +106,12 @@ func (r *Registry) Finish() error {
 			return fmt.Errorf("duplicate command %q", c.Name())
 		}
 		seen[c.Name()] = true
-		c.renamed = r.Renamed
+		c.renamed, c.moved = r.Renamed, nil
+		for i := range r.Moved {
+			if m := &r.Moved[i]; m.Now == nil && slices.Equal(m.Path, c.Path) {
+				c.moved = m
+			}
+		}
 		for i := 1; i < len(c.Path); i++ {
 			prefix := strings.Join(c.Path[:i], " ")
 			if !groupSeen[prefix] {
@@ -282,6 +306,9 @@ func (r *Registry) Execute(ctx *Ctx, args []string) int {
 		args = v
 	}
 	if err := r.refuseRenamed(args); err != nil {
+		return p.Fail(err)
+	}
+	if err := r.refuseMoved(args, ctx.Stdin); err != nil {
 		return p.Fail(err)
 	}
 	to := r.route(args)
@@ -932,6 +959,9 @@ func (c *Command) mergeInput(in Input, raw []byte) (Input, error) {
 				in.Flags[name] = []string{s}
 			}
 		default:
+			if err := c.movedKey(key); err != nil {
+				return in, err
+			}
 			if err := c.renamedKey(key); err != nil {
 				return in, err
 			}

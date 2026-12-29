@@ -77,6 +77,7 @@ func registry() *cli.Registry {
 			Groups:       groups(),
 			Commands:     commands(),
 			Renamed:      renamed,
+			Moved:        moved,
 			OperatorGate: app.OperatorGate,
 			OnGuardDenied: func(ctx context.Context, cmd *cli.Command, in cli.Input, getenv func(string) string, err *fault.Error) *fault.Error {
 				// A preview, a read-only command (its refusal changed
@@ -99,6 +100,23 @@ func registry() *cli.Registry {
 
 // renamed is what corex called a project up to v1.12.0.
 var renamed = map[string]string{"desk": "project", "no-desk": "no-project", "from_desk": "from_project", "last_desk": "last_project"}
+
+// moved is what corex took up to v1.13.0 and takes no more.
+var moved = []cli.Moved{
+	{Path: path("mail", "drain"), Flags: map[string]cli.MovedFlag{"include-body": {Bool: true, Why: "--include-body is gone: a drain always gives the bodies"}}},
+	{Path: path("mail", "read"), Flags: idIsArg},
+	{Path: path("mail", "reply"), Flags: idIsArg},
+	{Path: path("mail", "thread"), Flags: map[string]cli.MovedFlag{
+		"id":           {Arg: true, Why: "--id is gone: the thread is an argument"},
+		"include-body": {Bool: true, Why: "--include-body is gone: a thread always comes with the bodies"},
+	}},
+	{Path: path("mail", "trace"), Flags: idIsArg},
+	{Path: path("mail", "dlq", "read"), Flags: idIsArg},
+	{Path: path("mail", "dlq", "retry"), Flags: idIsArg},
+	{Path: path("epic", "messages"), Now: path("mail", "read"), Flags: map[string]cli.MovedFlag{"ids": {Arg: true}}},
+}
+
+var idIsArg = map[string]cli.MovedFlag{"id": {Arg: true, Why: "--id is gone: the message is an argument"}}
 
 func groups() []cli.Group {
 	return []cli.Group{
@@ -220,7 +238,7 @@ func commands() []*cli.Command {
 				req(f("body", cli.KindBody, "the message: text, @FILE, or -")),
 				enum("kind", mailKinds, "the amq kind"),
 				enum("priority", priorities, "the priority"),
-				enum("notify", notifyIntents, "notification intent: wake or passive (required for --kind status; default wake otherwise; cannot combine passive with --priority urgent)"),
+				enum("notify", notifyIntents, "whether it wakes the recipient (default wake); passive waits for their next drain and never goes with --priority urgent"),
 				{Name: "follow-up", Value: cli.Value{Kind: cli.KindDuration, MaxDuration: "720h"}, Help: "notify you if the recipient has not closed or replied after this duration (e.g. 30m)"},
 				{Name: "news-within", Value: cli.Value{Kind: cli.KindDuration, MaxDuration: "720h"}, Help: "one notice if the recipient sends you nothing about this message within this duration (e.g. 20m)"},
 				enum("reminder-notify", notifyIntents, "notification intent of --follow-up and --news-within notices: wake or passive (default wake)"),
@@ -230,17 +248,17 @@ func commands() []*cli.Command {
 			Tier: cli.TierOutward, Mutating: true, DryRun: true, Input: true, Audience: cli.AudienceAgent,
 			Result:     "amq's send result: {id, thread, to, subject, ...}",
 			Guardrails: []string{"Epics do not mail each other, and no Epic member mails a personal agent: the Hub's inbox carries what an Epic tells the user", "allowed in the delegated lane (ME_LANE=delegated)"},
-			Examples:   []string{`corex mail send --to claude-02 --subject "done" --body "S1 is ready"`, `corex mail send --to codex-01,agy-03 --thread design/cache --kind status --notify wake --subject "Round 1 ledger" --body @ledger.md`, "cat <<'EOF' | corex mail send --input -\n{\"to\":\"claude-02\",\"subject\":\"done\",\"body\":\"S1 is ready\"}\nEOF"},
+			Examples:   []string{`corex mail send --to claude-02 --subject "done" --body "S1 is ready"`, `corex mail send --to codex-01,agy-03 --thread design/cache --kind status --subject "Round 1 ledger" --body @ledger.md`, "cat <<'EOF' | corex mail send --input -\n{\"to\":\"claude-02\",\"subject\":\"done\",\"body\":\"S1 is ready\"}\nEOF"},
 			Run:        mailSend,
 		},
 		{
 			Path: path("mail", "reply"), Summary: "reply to a message in your mailbox",
+			Args: []cli.Arg{a("id", cli.KindMessageID, true, "the message to answer")},
 			Flags: []cli.Flag{
-				req(f("id", cli.KindMessageID, "the message to answer")),
 				req(f("body", cli.KindBody, "the reply: text, @FILE, or -")),
 				enum("kind", mailKinds, "the amq kind"),
 				enum("priority", priorities, "the priority"),
-				enum("notify", notifyIntents, "notification intent: wake or passive (required when kind is status, including replies to todo or status, unless non-urgent --labels done; cannot combine passive with --priority urgent)"),
+				enum("notify", notifyIntents, "whether it wakes the recipient (default wake, but passive for a status that answers a status); passive never goes with --priority urgent"),
 				f("labels", cli.KindSingleLine, "labels, comma-separated (e.g. done; without --notify a non-urgent done reply wakes the sender of a question, review_request, or todo, and is passive otherwise)"),
 				{Name: "follow-up", Value: cli.Value{Kind: cli.KindDuration, MaxDuration: "720h"}, Help: "notify you if the recipient has not closed or replied after this duration (e.g. 30m)"},
 				{Name: "news-within", Value: cli.Value{Kind: cli.KindDuration, MaxDuration: "720h"}, Help: "one notice if the recipient sends you nothing about this message within this duration (e.g. 20m)"},
@@ -248,32 +266,33 @@ func commands() []*cli.Command {
 			},
 			Tier: cli.TierOutward, Mutating: true, DryRun: true, Input: true, Audience: cli.AudienceAgent,
 			Result:   "amq's reply result: {id, thread, to, ...}; for a lead's reply to a message from the Hub (operator hub:<seq>), which its inbox keeps: {session_id, hub, inbox_seq, in_reply_to, added, replayed}",
-			Examples: []string{`corex mail reply --id 2026-11-17T18-41-43.284Z_pid65763_92afbd15 --body "yes"`, `corex mail reply --id 2026-11-17T18-41-43.284Z_pid65763_92afbd15 --notify wake --body "update"`, `corex mail reply --id 2026-11-17T18-41-43.284Z_pid65763_92afbd15 --labels done --body "finished"`, `corex mail reply --id 2026-11-17T18-41-43.284Z_pid65763_92afbd15 --body @answer.md --dry-run`},
+			Examples: []string{`corex mail reply 2026-11-17T18-41-43.284Z_pid65763_92afbd15 --body "yes"`, `corex mail reply 2026-11-17T18-41-43.284Z_pid65763_92afbd15 --labels done --body "finished"`, `corex mail reply 2026-11-17T18-41-43.284Z_pid65763_92afbd15 --body @answer.md --dry-run`},
 			Run:      mailReply,
 		},
 		{
-			Path: path("mail", "read"), Summary: "read one message by id (it stays where it is)",
-			Flags: []cli.Flag{req(f("id", cli.KindMessageID, "the message")), num("max-body-bytes", "16384", 1, 262144, "cap the body; the full text spills to a 0600 file named in full_path")},
+			Path: path("mail", "read"), Summary: "read messages by id, yours or, as an Epic's lead, any of your session's (they stay where they are)",
+			Args:  []cli.Arg{rest("id", cli.KindMessageID, true, "the messages")},
+			Flags: []cli.Flag{num("max-body-bytes", "16384", 1, 262144, "cap each body; the full text spills to a 0600 file named in full_path")},
 			Tier:  cli.TierRead, Audience: cli.AudienceAgent,
-			Result:   "{header, body, truncated, full_path, total_bytes}",
-			Examples: []string{"corex mail read --id 2026-11-17T18-41-43.284Z_pid65763_92afbd15", "corex mail read --id 2026-11-17T18-41-43.284Z_pid65763_92afbd15 --max-body-bytes 4096"},
+			Result:   "{items: [{id, from, to, subject, thread, kind, priority, created, body, truncated, full_path, total_bytes}], missing: [{id, reason}]}, as mail drain gives them; with one missing, exit 4 with the others in items",
+			Examples: []string{"corex mail read 2026-11-17T18-41-43.284Z_pid65763_92afbd15", "corex mail read 2026-11-17T18-41-43.284Z_pid65763_92afbd15 2026-11-17T18-52-03.114Z_pid65801_1b2c3d4e --max-body-bytes 4096"},
 			Run:      mailRead,
 		},
 		{
-			Path: path("mail", "drain"), Summary: "take your unread mail the gateway admits: each is moved to read and receipted",
+			Path: path("mail", "drain"), Summary: "take your unread mail, bodies and all: each message the gateway admits is moved to read and receipted",
 			Flags: []cli.Flag{
-				b("include-body", "include each body (capped by --max-body-bytes)"),
 				b("for-turn", "order urgent -> other wake-eligible (full body) -> passive (<=160-char digest + read pointer) before --limit, and report remaining unread counts"),
 				num("limit", "20", 1, 100, "at most this many messages"),
 				num("max-body-bytes", "16384", 1, 262144, "cap each body; the full text spills to a 0600 file"),
 			},
 			Tier: cli.TierUndoable, Mutating: true, Audience: cli.AudienceAgent,
-			Result: "the messages are data.items (there is no data.messages): [{id, from, to, subject, thread, kind, priority, notify, created, refs, context, moved_to_cur, body, truncated, total_bytes, full_path}] (body with --include-body; full_path when the body spilled), with data.total and data.truncated (more unread may wait); with --for-turn, also data.passive digests and data.remaining {urgent, eligible, passive} counts",
+			Result: "the messages are data.items (there is no data.messages): [{id, from, to, subject, thread, kind, priority, notify, created, refs, context, moved_to_cur, body, truncated, total_bytes, full_path}] (full_path when the body spilled), with data.total and data.truncated (more unread may wait); with --for-turn, also data.passive digests and data.remaining {urgent, eligible, passive} counts",
 			Guardrails: []string{
 				"takes what it returns: each message moves to read, so a parser that reads the wrong key loses it; read data.items",
-				"to look without taking, `corex mail list --new` (metadata and a 200-character snippet), then `corex mail read --id <id>`",
+				"to look without taking, `corex mail list --new` (metadata and a 200-character snippet), then `corex mail read <id>`",
+				"a todo or review_request it takes becomes your pane's label",
 			},
-			Examples: []string{"corex mail drain --include-body", "corex mail drain --include-body | jq -r '.data.items[] | \"\\(.id) \\(.from): \\(.subject)\\n\\(.body)\"'", "corex mail drain --for-turn --limit 10"},
+			Examples: []string{"corex mail drain", "corex mail drain | jq -r '.data.items[] | \"\\(.id) \\(.from): \\(.subject)\\n\\(.body)\"'", "corex mail drain --for-turn --limit 10"},
 			Run:      mailDrain,
 		},
 		{
@@ -286,21 +305,21 @@ func commands() []*cli.Command {
 			Run:         mailList,
 		},
 		{
-			Path: path("mail", "thread"), Summary: "the messages of a thread in your mailbox you may read",
-			Flags: []cli.Flag{req(f("id", cli.KindThreadID, "the thread, such as p2p/alice__bob")), b("include-body", "include each body (capped)"),
-				num("limit", "20", 1, 100, "at most this many messages"), num("max-body-bytes", "16384", 1, 262144, "cap each body")},
-			Tier: cli.TierRead, Audience: cli.AudienceAgent,
+			Path: path("mail", "thread"), Summary: "the messages of a thread in your mailbox you may read, bodies and all",
+			Args:  []cli.Arg{a("id", cli.KindThreadID, true, "the thread, such as p2p/alice__bob")},
+			Flags: []cli.Flag{num("limit", "20", 1, 100, "at most this many messages"), num("max-body-bytes", "16384", 1, 262144, "cap each body")},
+			Tier:  cli.TierRead, Audience: cli.AudienceAgent,
 			Result:   "{items}; a thread with nothing you may read exits 4 (not_found, kind thread)",
-			Examples: []string{"corex mail thread --id p2p/claude-02__codex-01", "corex mail thread --id p2p/claude-02__codex-01 --include-body"},
+			Examples: []string{"corex mail thread p2p/claude-02__codex-01", "corex mail thread p2p/claude-02__codex-01 --limit 5"},
 			Run:      mailThread,
 		},
 		{
 			Path: path("mail", "trace"), Summary: "amq's delivery evidence for a message you may read",
-			Args:  []cli.Arg{a("id", cli.KindMessageID, false, "the message (the older positional form of --id)")},
-			Flags: []cli.Flag{f("id", cli.KindMessageID, "the message"), b("follow", "also follow each authorized recipient's delivery, receipt, and replies you may read")},
+			Args:  []cli.Arg{a("id", cli.KindMessageID, true, "the message")},
+			Flags: []cli.Flag{b("follow", "also follow each authorized recipient's delivery, receipt, and replies you may read")},
 			Tier:  cli.TierRead, Audience: cli.AudienceAgent,
 			Result:   "amq's trace, scoped to what the gateway lets you see",
-			Examples: []string{"corex mail trace --id 2026-11-17T18-41-43.284Z_pid65763_92afbd15", "corex mail trace --id 2026-11-17T18-41-43.284Z_pid65763_92afbd15 --follow --json"},
+			Examples: []string{"corex mail trace 2026-11-17T18-41-43.284Z_pid65763_92afbd15", "corex mail trace 2026-11-17T18-41-43.284Z_pid65763_92afbd15 --follow --json"},
 			Run:      mailTrace,
 		},
 		{
@@ -314,18 +333,19 @@ func commands() []*cli.Command {
 		},
 		{
 			Path: path("mail", "dlq", "read"), Summary: "read a dead letter and why it failed",
-			Flags: []cli.Flag{req(f("id", cli.KindMessageID, "the dead letter"))},
-			Tier:  cli.TierRead, Audience: cli.AudienceAgent,
+			Args: []cli.Arg{a("id", cli.KindMessageID, true, "the dead letter")},
+			Tier: cli.TierRead, Audience: cli.AudienceAgent,
 			Result:   "amq's dead letter",
-			Examples: []string{"corex mail dlq read --id 2026-11-17T18-41-43.284Z_pid65763_92afbd15", "corex mail dlq read --id 2026-11-17T18-41-43.284Z_pid65763_92afbd15 --text"},
+			Examples: []string{"corex mail dlq read 2026-11-17T18-41-43.284Z_pid65763_92afbd15", "corex mail dlq read 2026-11-17T18-41-43.284Z_pid65763_92afbd15 --text"},
 			Run:      mailDLQRead,
 		},
 		{
 			Path: path("mail", "dlq", "retry"), Summary: "move dead letters back to your inbox (they meet the gateway again)",
-			Flags: []cli.Flag{f("id", cli.KindMessageID, "the dead letter"), b("all", "every dead letter"), b("force", "retry beyond amq's max retries")},
+			Args:  []cli.Arg{a("id", cli.KindMessageID, false, "the dead letter; or --all")},
+			Flags: []cli.Flag{b("all", "every dead letter"), b("force", "retry beyond amq's max retries")},
 			Tier:  cli.TierRecoverable, Mutating: true, DryRun: true, Audience: cli.AudienceAgent,
 			Result:   "amq's retry result; --dry-run: {would, target, handle, force, would_retry: [{id, original_id, failure_reason, failure_time, retry_count, retry_state, box}], held_back: [the same, reason]}",
-			Examples: []string{"corex mail dlq retry --id 2026-11-17T18-41-43.284Z_pid65763_92afbd15", "corex mail dlq retry --all --dry-run"},
+			Examples: []string{"corex mail dlq retry 2026-11-17T18-41-43.284Z_pid65763_92afbd15", "corex mail dlq retry --all --dry-run"},
 			Run:      mailDLQRetry,
 		},
 		{
@@ -505,14 +525,6 @@ func commands() []*cli.Command {
 				"corex epic refresh --clear-progress --fields as_of,progress",
 			},
 			Run: epicRefresh,
-		},
-		{
-			Path: path("epic", "messages"), Summary: "(the Epic's lead) read messages of its session by id, receipt-free",
-			Flags: []cli.Flag{req(f("ids", cli.KindMessageIDs, "message ids, comma-separated")), num("max-body-bytes", "16384", 1, 262144, "cap each body")},
-			Tier:  cli.TierRead, Audience: cli.AudienceAgent, Roles: []string{"lead"},
-			Result:   "{messages, coverage_gaps}",
-			Examples: []string{"corex epic messages --ids 2026-11-17T18-41-43.284Z_pid65763_92afbd15", "corex epic messages --ids a1,b2 --max-body-bytes 4096"},
-			Run:      epicMessages,
 		},
 		{
 			Path: path("epic", "grant"), Summary: "the Epic's notarized grant at its head revision: the words and the contract, the chain and the contract's sha256 checked again",

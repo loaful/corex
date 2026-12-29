@@ -169,7 +169,7 @@ func TestSummonResumesADepartedPeer(t *testing.T) {
 		t.Fatalf("%+v", res)
 	}
 	l := term.launches[0]
-	if l.Dir != workDir(t, e, "app") || l.Command[0] != "env" || !strings.HasPrefix(l.Command[1], SummonEnv+"=") || launchProgram(l)[0] != "codex" || !strings.Contains(strings.Join(launchProgram(l), " "), " --no-daemon resume thread-2 ") || !strings.Contains(l.Command[len(l.Command)-1], e.SelfBin+" mail drain --include-body") || l.Label != "reviewer(codex-02)" {
+	if l.Dir != workDir(t, e, "app") || l.Command[0] != "env" || !strings.HasPrefix(l.Command[1], SummonEnv+"=") || launchProgram(l)[0] != "codex" || !strings.Contains(strings.Join(launchProgram(l), " "), " --no-daemon resume thread-2 ") || !strings.Contains(l.Command[len(l.Command)-1], e.SelfBin+" mail drain") || l.Label != "reviewer(codex-02)" {
 		t.Fatalf("launch: %+v", l)
 	}
 	// Adopted, it is the same agent, lineage included.

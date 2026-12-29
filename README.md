@@ -17,7 +17,7 @@ claude pane ── corex mail send --to codex ──▶ shared AMQ root ──�
                                              corex inject … (codex is idle)
                                                                        │ rex block call write
                                                                        ▼
-                                codex: "AMQ: 1 unread from claude-01. Run corex mail drain --include-body"
+                                codex: "AMQ: 1 unread from claude-01. Run corex mail drain"
 
 codex busy in a turn? its own hooks deliver instead:
   PostToolUse → notice added to its context      Stop → turn continues with the notice
@@ -1046,14 +1046,14 @@ check that policy first, and record where sender and recipients were, so a
 refusal is immediate and names its reason:
 
 ```bash
-corex mail send --to codex-01 --subject S --body B [--notify wake|passive] [--follow-up 30m] [--news-within 20m] [--reminder-notify wake|passive]   # also mail reply (same notify/reminder flags), read, drain, list, thread, trace [--follow], dlq
-corex mail drain --include-body      # take your unread mail, bodies capped at 16 KiB (the rest spills to a 0600 file named in full_path); --for-turn orders urgent -> wake-eligible -> passive digest + remaining counts through the gateway
-corex mail trace --id <id> --follow  # follow authorized recipients' delivery, receipt, and scoped replies without leaking other Epics or roots
+corex mail send --to codex-01 --subject S --body B [--notify wake|passive] [--follow-up 30m] [--news-within 20m] [--reminder-notify wake|passive]   # mail wakes its reader unless you say passive; also mail reply <id> (same flags), read <id>..., drain, list, thread <thread>, trace <id> [--follow], dlq
+corex mail drain          # take your unread mail, each body capped at 16 KiB (the rest spills to a 0600 file named in full_path); --for-turn orders urgent -> wake-eligible -> passive digest + remaining counts through the gateway
+corex mail trace <id> --follow  # follow authorized recipients' delivery, receipt, and scoped replies without leaking other Epics or roots
 corex epic link <epic-session>       # (a personal agent) link that Epic to your Hub: its view, its hand-backs, and your word to its lead
 corex epic unlink <epic-session>     # revoke it
 corex epic show <epic-session> --fields lifecycle,hand_back   # an Epic's view (its lead, or a linked personal agent)
 corex epic list [--include-closed] [--closed-within 24h]   # read-only: Epics linked to your Hub (with goal_path, narrative, progress, and what corex observed since)
-corex epic refresh [--summary S] [--progress JSON|@FILE|- | --clear-progress] [--input -] [--dry-run] [--fields as_of,progress]   # (the Epic's lead) record its narrative and Slice progress; `epic messages --ids …` reads named mail
+corex epic refresh [--summary S] [--progress JSON|@FILE|- | --clear-progress] [--input -] [--dry-run] [--fields as_of,progress]   # (the Epic's lead) record its narrative and Slice progress (`mail read <id>...` reads its session's mail)
 corex epic handback @report.md       # (the Epic's lead, last) record its final report; epic show shows it as hand_back
 corex epic revive <epic-session>     # (you or a personal agent) after a Rex restart, resume the Epic's agents in their own blocks
 corex hub take [<epic-session>] [--force]   # (a personal agent) own an Epic whose owner is gone; with no session, list them; --request <seq>: a task's result comes to you
@@ -1120,7 +1120,7 @@ show <topic> --text`, so topic bodies always come from the binary you run;
 binary would write, as after a `brew upgrade`.
 
 An agent's start notice names its identity and its mail commands
-(`mail drain --include-body`), and a role that can start peers is told to
+(`mail drain`), and a role that can start peers is told to
 run `skill show session --text` first; a personal agent is not. One allocator fits the whole notice into 9,000 UTF-16 code units of the
 10,000 Claude Code takes from a hook, keeping the rest for join notes and
 the mail line; when the join notes queued during adoption and the mail line

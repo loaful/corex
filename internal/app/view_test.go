@@ -582,7 +582,7 @@ func TestSessionViewLeadIsTheControlPlane(t *testing.T) {
 	}
 }
 
-// epic messages caps and spills bodies itself (16 KiB, 0600 blob), so the
+// mail read caps and spills bodies itself (16 KiB, 0600 blob), so the
 // lead's read by id returns each authorized body whole: a 20 KiB one
 // is not cut to the view's excerpt first.
 func TestSessionMessagesAreWhole(t *testing.T) {

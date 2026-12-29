@@ -153,14 +153,14 @@ func TestTheListOfEpicsFollowsTheWork(t *testing.T) {
 	look("it asks a reviewer to review S1", "lead 0, corex 38 review queued")
 	var asked string
 	a.until("the request to reach the reviewer", 30*time.Second, func() bool {
-		items, _ := a.run(reviewer, 0, "mail", "drain", "--include-body")["items"].([]any)
+		items, _ := a.run(reviewer, 0, "mail", "drain")["items"].([]any)
 		for _, x := range items {
 			asked = doc(x.(map[string]any)).str("id")
 		}
 		return asked != ""
 	})
-	a.run(reviewer, 0, "mail", "reply", "--id", asked, "--kind", "status", "--notify", "passive", "--body", "Still reading.")
-	a.run(reviewer, 0, "mail", "reply", "--id", asked, "--kind", "review_response", "--body", "One finding.")
+	a.run(reviewer, 0, "mail", "reply", asked, "--kind", "status", "--notify", "passive", "--body", "Still reading.")
+	a.run(reviewer, 0, "mail", "reply", asked, "--kind", "review_response", "--body", "One finding.")
 	look("the reviewer answers", "lead 0, corex 38 review queued")
 	later()
 	git("commit", "-q", "--allow-empty", "-m", "Fix the finding")

@@ -666,7 +666,7 @@ func (e Env) buildView(ctx context.Context, key core.SessionKey) (SessionView, e
 		case controlPlane(p):
 			control = append(control, h)
 		default:
-			g.add(GapPeerBody, "peer mail that bypassed the lead; the lead reads it with `corex epic messages --ids`", m.ID)
+			g.add(GapPeerBody, "peer mail that bypassed the lead; the lead reads it with `corex mail read <id>`", m.ID)
 		}
 		v.Activity = append(v.Activity, ViewMessage{Ref: m.ID, From: m.From, To: m.To, Thread: m.Thread, Subject: m.Subject, Created: m.Created, Kind: h.Kind, Priority: h.Priority})
 	}
@@ -685,7 +685,7 @@ func (e Env) buildView(ctx context.Context, key core.SessionKey) (SessionView, e
 // copies agents hold, newest first. A thread whose read fails is read id by
 // id, so one missing message costs only itself.
 // readBodies reads hs's bodies: excerpted for a stored view, or whole
-// (epic messages, which caps and spills them itself).
+// (mail read, which caps and spills them itself).
 func (e Env) readBodies(ctx context.Context, me core.Handle, agents []string, hs []amq.Header, whole bool) (read []ViewMessage, missing []string) {
 	byThread := map[string][]string{}
 	var threads []string

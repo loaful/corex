@@ -138,7 +138,7 @@ func TestASecondAgentTakesOverAnEpicWhoseOwnerLeft(t *testing.T) {
 	in("lead", 0, nil, "epic", "handback", "## Review queue\nPR 5 is reworked.")
 	w.until("the second report to ring its owner", 20*time.Second, func() bool { return rung("second") == 2 })
 	w.until("its doorbell", 20*time.Second, func() bool { return strings.Contains(w.got("second"), "AMQ: ") })
-	in("second", 0, nil, "mail", "drain", "--include-body")
+	in("second", 0, nil, "mail", "drain")
 	t.Logf("rings: second %d, third %d; the desktop showed %d", rung("second"), rung("third"), len(waited()))
 	if rung("third") != 0 || len(waited()) != 1 {
 		t.Fatalf("third rang %d times; shown %q", rung("third"), waited())

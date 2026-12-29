@@ -31,7 +31,7 @@ reserved action, such as a merge or a release: that takes an amendment (topic
 ## Answer the Hub (the lead)
 
 A message from the Hub (`operator hub:<seq>`) is answered as any mail,
-`corex mail reply --id <id> --body "<answer>"`. The Hub's inbox keeps the answer
+`corex mail reply <id> --body "<answer>"`. The Hub's inbox keeps the answer
 (`attention`, subject `lead_answer`, `in_reply_to` the message) and rings its
 personal agent. Only `--body` counts, and a reminder is refused. An answer asks
 nothing (`epic ask` does) and ends no run (`epic handback` does).
