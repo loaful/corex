@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -199,5 +200,49 @@ func TestAnOldInputKeyInAFileIsRefused(t *testing.T) {
 	}
 	if code, env := machine(t, "mail", "reply", "--input", "@"+file); code != 5 {
 		t.Errorf("id names the argument in --input as it did: exit %d %+v", code, env.Error)
+	}
+}
+
+// Every command and flag of v1.13.0 is one of today, or is refused with the
+// command that took its place (moved).
+func TestNothingOfV1130IsLost(t *testing.T) {
+	b, err := os.ReadFile("testdata/commands-v1.13.0.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var then []struct {
+		Name        string
+		Args, Flags []string
+	}
+	if err := json.Unmarshal(b, &then); err != nil || len(then) < 80 {
+		t.Fatalf("%d commands: %v", len(then), err)
+	}
+	r := registry()
+	for _, c := range then {
+		words := strings.Fields(c.Name)
+		var m cli.Moved
+		if i := slices.IndexFunc(moved, func(m cli.Moved) bool { return slices.Equal(m.Path, words) }); i >= 0 {
+			m = moved[i]
+		}
+		now := r.Find(words...)
+		if m.Now != nil {
+			if now != nil {
+				t.Errorf("%s stands beside the command that took its place", c.Name)
+			}
+			now = r.Find(m.Now...)
+		}
+		if now == nil {
+			t.Errorf("%s is gone, and nothing says where it went", c.Name)
+			continue
+		}
+		if len(c.Args) > len(now.Args) {
+			t.Errorf("%s took %v, and takes fewer now", c.Name, c.Args)
+		}
+		for _, f := range c.Flags {
+			_, gone := m.Flags[f]
+			if has := slices.ContainsFunc(now.Flags, func(n cli.Flag) bool { return n.Name == f }); !has && !gone || has && gone && m.Now == nil {
+				t.Errorf("%s --%s: taken %v, moved %v", c.Name, f, has, gone)
+			}
+		}
 	}
 }

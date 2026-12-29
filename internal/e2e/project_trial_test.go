@@ -100,6 +100,84 @@ func TestAnUpdateInTheMiddleOfTheWork(t *testing.T) {
 	a.run("p1", 0, "project", "dismiss", "alpha", "--asked", "no coordinator any more")
 }
 
+// An Epic opened on v1.13.0 is worked on, handed back, and closed on this
+// corex. Its agents know only the words of v1.13.0: each is refused with the
+// command of today, and that one does the work.
+//
+// COREX_E2E_OLD=<checkout of v1.13.0> runs it.
+func TestAnEpicOfV1130EndsOnThisCorex(t *testing.T) {
+	a := newHubWorld(t, world{source: olderCorex(t)})
+	a.older = false
+	if _, code := a.try("p1", "project", "list"); code != 0 {
+		t.Skip("COREX_E2E_OLD is older than v1.13.0")
+	}
+	session := a.open("p1", "greet")
+	lead := "slot-011" // the first agent of its worktree
+	a.blocks[lead] = a.blocks["greet"]
+	plan := func(s1, s2 string) string {
+		return `{"plan_complete":true,"slices":[{"id":"S1","title":"A name","stage":"` + s1 + `"},{"id":"S2","title":"It's French","stage":"` + s2 + `"}]}`
+	}
+	a.run("greet", 0, "epic", "refresh", "--summary", "S1 is in hand.", "--progress", plan("implementing", "queued"))
+	a.run("p1", 0, "hub", "send", session, "--body", "Keep it plain sh.")
+	am := a.run("p1", 0, "epic", "amend", session, "--asked", "also greet in German")
+	was := a.run("greet", 0, "epic", "grant")
+
+	next := a.adapter + ".next"
+	if err := buildAdapterFrom("", next, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(next, a.adapter); err != nil {
+		t.Fatal(err)
+	}
+	t.Log("corex is this one from here on; every agent goes on as v1.13.0 started it")
+
+	// old has who run a command of v1.13.0, and then what its refusal names.
+	old := func(who string, args ...string) doc {
+		t.Helper()
+		refusal := a.run(who, 2, args...)
+		line, ok := strings.CutPrefix(refusal.str("next_action"), "corex ")
+		if !ok || refusal.str("code") != "usage" {
+			t.Fatalf("refused with %v", refusal)
+		}
+		out, code := a.execIn(a.blocks[who], `"$ADAPTER" `+line)
+		t.Logf("%s $ corex %s\nexit %d\n%.1500s", a.called(who), line, code, out)
+		if code != 0 {
+			t.Fatalf("the command it names: exit %d %s", code, out)
+		}
+		return decoded(out)
+	}
+	mail, _ := old("greet", "mail", "drain", "--include-body")["items"].([]any)
+	if len(mail) == 0 || !strings.Contains(fmt.Sprint(mail), "Keep it plain sh.") {
+		t.Fatalf("the mail sent before the update: %v", mail)
+	}
+	id := doc(mail[0].(map[string]any)).str("id")
+	if got := old("greet", "mail", "read", "--id", id); !strings.Contains(fmt.Sprint(got["items"]), "Keep it plain sh.") {
+		t.Errorf("read again: %v", got)
+	}
+	if is := a.run("greet", 0, "epic", "grant"); is["chain_ok"] != true || is.str("grant_sha256") != was.str("grant_sha256") {
+		t.Errorf("the grant v1.13.0 wrote: %v", is)
+	}
+	a.run(user, 0, "epic", "amend", "approve", am.str("am_id"), "--expected-sha256", am.str("proposal_sha256"), "--hub", a.hub)
+	a.hears(lead, "is now revision r2")
+	head := a.run("greet", 0, "epic", "grant")
+	if fmt.Sprint(head["revision"]) != "2" || head["chain_ok"] != true {
+		t.Fatalf("the amendment v1.13.0 proposed, approved: %v", head)
+	}
+	if p := old("greet", "epic", "refresh", "--progress", plan("done", "implementing")); fmt.Sprint(p.at("progress.done_slices")) != "1" {
+		t.Errorf("the progress: %v", p)
+	}
+	old("greet", "epic", "handback", "## Review queue\nS1 and S2 are on their branches.", "--grant-revision", "2", "--grant-sha256", head.str("grant_sha256"))
+	a.hears("p1", "kind: handback")
+	hb := a.run("p1", 0, "epic", "show", session, "--fields", "hand_back")
+	if !strings.Contains(hb.str("hand_back.body"), "S1 and S2") {
+		t.Errorf("the hand-back: %v", hb)
+	}
+	over := old("p1", "epic", "close", session, "--asked", "close it", "--force", "--expected-seq", fmt.Sprint(hb.at("hand_back.seq")), "--expected-digest", hb.str("hand_back.digest"))
+	if over.str("lifecycle_state") != "closed" || !strings.Contains(fmt.Sprint(over["parked"]), a.leads["greet"]) {
+		t.Errorf("the close: %v", over)
+	}
+}
+
 // What the list of Epics shows while a lead that reported once only works: it
 // commits, has its work reviewed, and commits again.
 func TestTheListOfEpicsFollowsTheWork(t *testing.T) {
