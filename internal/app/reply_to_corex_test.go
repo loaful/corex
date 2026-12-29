@@ -284,10 +284,10 @@ func TestAReplyToAReminderIsRefusedNamingWhoIsAwaited(t *testing.T) {
 		}
 		return ids
 	}
-	for _, c := range []struct{ name, flag string }{{"follow-up", "--follow-up"}, {"no-news", "--news-within"}} {
+	for _, c := range []struct{ name, flag, kind string }{{"follow-up", "--follow-up", "question"}, {"no-news", "--news-within", "question"}, {"follow-up-status", "--follow-up", "status"}, {"no-news-status", "--news-within", "status"}} {
 		t.Run(c.name, func(t *testing.T) {
 			before := unread("claude-02")
-			out, code, err := run(t, e, ctx, "claude-02", "send", "--to", "codex-01", "--kind", "question", "--thread", "t/"+c.name,
+			out, code, err := run(t, e, ctx, "claude-02", "send", "--to", "codex-01", "--kind", c.kind, "--thread", "t/"+c.name,
 				"--subject", "which branch?", "--body", "b", c.flag, "1ms", "--reminder-notify", "wake", "--json")
 			var sent amq.Sent
 			if err != nil || code != 0 || json.Unmarshal([]byte(out), &sent) != nil {
@@ -299,7 +299,7 @@ func TestAReplyToAReminderIsRefusedNamingWhoIsAwaited(t *testing.T) {
 			check := func(how string, err error) {
 				t.Helper()
 				var f *fault.Error
-				if !errors.As(err, &f) || !errors.Is(err, ErrRefused) || f.Details["reason"] != reasonMailFromCorex || !strings.HasPrefix(f.NextAction, next) || !strings.Contains(err.Error(), "codex-01") {
+				if !errors.As(err, &f) || !errors.Is(err, ErrRefused) || f.Details["reason"] != reasonMailFromCorex || !strings.HasPrefix(f.NextAction, next) || !strings.HasSuffix(f.NextAction, " --notify wake") || !strings.Contains(err.Error(), "codex-01") {
 					t.Errorf("%s: %v, next %+v", how, err, f)
 				}
 			}

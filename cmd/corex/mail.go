@@ -229,7 +229,7 @@ func mailReply(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	return cli.Result{Data: sent, Human: line(fmt.Sprintf("Replied %v to %v", sent["id"], sent["to"]))}, nil
 }
 
-// mailRead reads messages where they are: the caller's own, and for the live
+// mailRead reads messages where they are, unread ones too: the caller's own, and for the live
 // lead of an Epic those of its session (app.Env.ReadSessionMessages).
 func mailRead(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	m, err := openMailbox(c)
@@ -323,7 +323,7 @@ func mailDrain(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 			return cli.Result{}, err
 		}
 	}
-	m.showTask(res.Drained)
+	m.showTask(slices.Concat(res.Passive, res.Drained)) // work that wakes stands before work that does not
 	if forTurn {
 		if res.Passive == nil {
 			res.Passive = []map[string]any{}

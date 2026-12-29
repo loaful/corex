@@ -398,7 +398,13 @@ func (j *jobWorld) starts1() {
 		Task string `json:"task"`
 	}
 	_ = json.Unmarshal(id, &rec)
-	j.ends(len(st) == 2 && st["S1"] == "implementing" && left == 0 && rec.Task != "", fmt.Sprintf("stages %v, %d unread, pane label %q", st, left, rec.Task))
+	// Its Slice's branch, beside the ones the repository and the Epic have.
+	refs, err := exec.Command("git", "-C", j.app, "for-each-ref", "--format=%(refname:short)", "refs/heads").Output()
+	if err != nil {
+		j.t.Fatal(err)
+	}
+	cut := slices.DeleteFunc(strings.Fields(string(refs)), func(b string) bool { return b == "main" || strings.HasPrefix(b, "epic/") })
+	j.ends(len(st) == 2 && st["S1"] == "implementing" && left == 0 && rec.Task != "" && len(cut) > 0, fmt.Sprintf("stages %v, %d unread, pane label %q, branches %v", st, left, rec.Task, cut))
 }
 
 // A lead takes a Slice through its review, and reports each stage.
