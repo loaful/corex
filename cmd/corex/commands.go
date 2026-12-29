@@ -281,7 +281,7 @@ func commands() []*cli.Command {
 			Run:      reporting(mailReply),
 		},
 		{
-			Path: path("mail", "read"), Summary: "read messages by id, yours or, as an Epic's lead, any of your session's (they stay where they are)",
+			Path: path("mail", "read"), Summary: "read messages by id, yours or, as an Epic's lead, any of your session's; it takes none, and an unread one stays unread",
 			Args:  []cli.Arg{rest("id", cli.KindMessageID, true, "the messages")},
 			Flags: []cli.Flag{num("max-body-bytes", "16384", 1, 262144, "cap each body; the full text spills to a 0600 file named in full_path")},
 			Tier:  cli.TierRead, Audience: cli.AudienceAgent,

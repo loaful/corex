@@ -5,6 +5,7 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/fault"
@@ -36,12 +37,9 @@ type MovedFlag struct {
 	Why    string // one sentence for the caller
 }
 
-// movedNextMax bounds the command of today that a refusal names, movedWordMax
-// each word of one that is longer: a text over it is named as @FILE.
-const (
-	movedNextMax = 8 << 10
-	movedWordMax = 512
-)
+// movedHintMax bounds the command of today that a refusal's hint repeats. Its
+// next step is always whole, the caller's text included, however long.
+const movedHintMax = 2 << 10
 
 func (r *Registry) movedAt(words []string) *Moved {
 	var best *Moved
@@ -140,7 +138,7 @@ func (r *Registry) refuseMoved(args []string, stdin io.Reader) *fault.Error {
 		}
 		switch {
 		case old.Arg:
-			pos = append(pos, strings.FieldsFunc(val, func(r rune) bool { return r == ',' || r == ' ' })...)
+			pos = append(pos, strings.FieldsFunc(val, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })...)
 		case old.JSON:
 			raw, err := readInput(val, stdin)
 			if err == nil {
@@ -215,23 +213,14 @@ func (c *Command) movedKey(key string) *fault.Error {
 }
 
 func movedFault(why string, words []string) *fault.Error {
-	line := func() string {
-		s := []string{"corex"}
-		for _, w := range words {
-			s = append(s, core.ShellWord(w))
-		}
-		return strings.Join(s, " ")
+	line := []string{"corex"}
+	for _, w := range words {
+		line = append(line, core.ShellWord(w))
 	}
-	next := line()
+	next := strings.Join(line, " ")
 	hint := "nothing ran: run `" + next + "`"
-	if len(next) > movedNextMax {
-		for i, w := range words {
-			if len(w) > movedWordMax {
-				words[i] = "@FILE"
-			}
-		}
-		next = line()
-		hint = "nothing ran: run `" + next + "`, with your text as it was for @FILE"
+	if len(next) > movedHintMax {
+		hint = "nothing ran: run next_action, which is your command as corex takes it now"
 	}
 	return fault.New(fault.Usage, "%s", why).WithHint(hint).WithNext(next)
 }

@@ -103,7 +103,7 @@ not that it acted: wait for its reply.
 
 ```bash
 corex mail list --new                   # unread mail, not taken: metadata, a snippet
-corex mail read <id> [<id>...]          # messages; they stay where they are
+corex mail read <id> [<id>...]          # messages; takes none: unread stays unread
 corex mail thread <thread>              # a whole exchange
 corex mail trace <id>                   # amq's delivery evidence
 corex mail trace <id> --follow          # also recipients' delivery, receipts, and replies you may read

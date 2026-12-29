@@ -365,7 +365,7 @@ func (m managed) readable(ctx context.Context, id string) (located, error) {
 func (m managed) read(ctx context.Context, args []string) (int, error) {
 	fs := newMailFlags("read", m.stdout)
 	id := fs.String("id", "", "Message ID")
-	fs.Bool("json", false, "Emit JSON output")
+	asJSON := fs.Bool("json", false, "Emit JSON output")
 	fs.Bool("strict", false, "Error on unknown handles")
 	if help, err := parseMailFlags(fs, args); help || err != nil {
 		if help {
@@ -376,10 +376,32 @@ func (m managed) read(ctx context.Context, args []string) (int, error) {
 	if *id == "" {
 		return 2, fmt.Errorf("%w: read needs --id", ErrUsage)
 	}
-	if _, err := m.readable(ctx, *id); err != nil {
+	msg, err := m.readable(ctx, *id)
+	if err != nil {
 		return 1, err
 	}
+	// amq read would take an unread message and receipt it, which only a
+	// drain does. One a drain took meanwhile is amq's to read.
+	if msg.box == amq.BoxUnread {
+		h, body, err := amq.ReadMessageBody(m.root, m.me(), msg.box, *id)
+		if err == nil {
+			return 0, printMessage(m.stdout, h, string(body), *asJSON)
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return 1, err
+		}
+	}
 	return m.run(ctx, "read", "--me", m.me(), "--id", *id, mailFlagArgs(fs, "json", "strict"))
+}
+
+// printMessage writes one message as amq read does: {header, body}, or for a
+// person its subject and body.
+func printMessage(w io.Writer, h amq.Header, body string, asJSON bool) error {
+	if !asJSON {
+		_, err := fmt.Fprintf(w, "From: %s\nSubject: %s\n\n%s\n", h.From, h.Subject, strings.TrimRight(body, "\n"))
+		return err
+	}
+	return json.NewEncoder(w).Encode(map[string]any{"header": h, "body": body})
 }
 
 // drain takes the caller's unread mail the arrival gate admitted, and only

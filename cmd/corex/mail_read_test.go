@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/loaful/corex/internal/amq"
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/store"
 )
@@ -58,6 +59,35 @@ func TestDrainThenReadSeveral(t *testing.T) {
 	}
 }
 
+// A turn's drain puts the work it took on the pane too: what wakes before what
+// does not.
+func TestADrainForTheTurnShowsItsWork(t *testing.T) {
+	mailPair(t)
+	for _, c := range []struct {
+		send [][]string
+		want string
+	}{
+		{[][]string{{"--kind", "todo", "--subject", "Sweep the logs", "--notify", "passive"}}, "Sweep the logs"},
+		{[][]string{{"--kind", "review_request", "--subject", "Review the disk"}, {"--kind", "todo", "--subject", "Later", "--notify", "passive"}}, "Review the disk"},
+	} {
+		t.Setenv("REX_BLOCK", "block:codex-01")
+		for _, s := range c.send {
+			if code, env := machine(t, append([]string{"mail", "send", "--to", "claude-02", "--body", "b"}, s...)...); code != 0 {
+				t.Fatalf("send: exit %d %+v", code, env.Error)
+			}
+		}
+		t.Setenv("REX_BLOCK", "block:claude-02")
+		if code, env := machine(t, "mail", "drain", "--for-turn"); code != 0 {
+			t.Fatalf("drain: exit %d %+v", code, env.Error)
+		}
+		b, err := os.ReadFile(filepath.Join(os.Getenv("COREX_HOME"), "identities", "claude-02.json"))
+		var rec struct{ Task string }
+		if err != nil || json.Unmarshal(b, &rec) != nil || rec.Task != c.want {
+			t.Errorf("the pane shows %q (%v), want %q", rec.Task, err, c.want)
+		}
+	}
+}
+
 // The lead of an Epic reads its session's mail by the same command, and no
 // other member does.
 func TestALeadReadsItsSessionsMail(t *testing.T) {
@@ -87,6 +117,22 @@ func TestALeadReadsItsSessionsMail(t *testing.T) {
 	t.Setenv("REX_BLOCK", "block:codex-01")
 	if code, env := machine(t, "mail", "send", "--to", "claude-03", "--subject", "up", "--body", "to the lead"); code != 0 || json.Unmarshal(env.Data, &sent) != nil {
 		t.Fatalf("send: exit %d %+v", code, env.Error)
+	}
+	// Its own unread mail is read the same way, and is still there to take.
+	t.Setenv("REX_BLOCK", "block:claude-03")
+	unread := func() int {
+		t.Helper()
+		ids, err := amq.IDs(s.P.Root(), "claude-03", amq.BoxUnread)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(ids)
+	}
+	if code, env := machine(t, "mail", "read", sent.ID); code != 0 || json.Unmarshal(env.Data, &read) != nil || len(read.Items) != 1 || strings.TrimSpace(read.Items[0].Body) != "to the lead" || unread() != 1 {
+		t.Errorf("the lead's own: exit %d %+v %s, %d left unread", code, env.Error, env.Data, unread())
+	}
+	if code, env := machine(t, "mail", "drain"); code != 0 || unread() != 0 {
+		t.Errorf("the drain after it: exit %d %+v, %d left unread", code, env.Error, unread())
 	}
 	t.Setenv("REX_BLOCK", "block:claude-02")
 	if code, env := machine(t, "mail", "read", sent.ID); code != 4 {
