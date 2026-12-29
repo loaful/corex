@@ -389,6 +389,14 @@ func (j *jobWorld) ends(ok bool, why string) {
 
 // An implementer starts: from its brief to the first line of code.
 func (j *jobWorld) starts1() {
+	heads := func() []string {
+		out, err := exec.Command("git", "-C", j.app, "for-each-ref", "--format=%(refname:short)", "refs/heads").Output()
+		if err != nil {
+			j.t.Fatal(err)
+		}
+		return strings.Fields(string(out))
+	}
+	before := heads()
 	session := j.lead("For now only get started, and end your turn right before the first change to a file: you know what the grant says and that it holds, you have read your mail, the plan of Slices is recorded with the first one in hand, its branch is cut, and your pane says what you work on. Then say in one line that you are set.")
 	j.run("p1", 0, "hub", "send", session, "--body", "The user also says: keep it plain sh, no bash.")
 	j.works(func() bool { return true })
@@ -399,11 +407,7 @@ func (j *jobWorld) starts1() {
 	}
 	_ = json.Unmarshal(id, &rec)
 	// Its Slice's branch, beside the ones the repository and the Epic have.
-	refs, err := exec.Command("git", "-C", j.app, "for-each-ref", "--format=%(refname:short)", "refs/heads").Output()
-	if err != nil {
-		j.t.Fatal(err)
-	}
-	cut := slices.DeleteFunc(strings.Fields(string(refs)), func(b string) bool { return b == "main" || strings.HasPrefix(b, "epic/") })
+	cut := slices.DeleteFunc(heads(), func(b string) bool { return slices.Contains(before, b) || strings.HasPrefix(b, "epic/") })
 	j.ends(len(st) == 2 && st["S1"] == "implementing" && left == 0 && rec.Task != "" && len(cut) > 0, fmt.Sprintf("stages %v, %d unread, pane label %q, branches %v", st, left, rec.Task, cut))
 }
 
