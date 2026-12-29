@@ -131,6 +131,7 @@ func TestATypoIsAnsweredWithTheWholeCommand(t *testing.T) {
 		{[]string{"agent", "lsit", "--session", "it's mine"}, `corex agent list --session 'it'\''s mine'`},
 		{[]string{"--json", "agent", "list", "--sesion", "a b"}, "corex agent list --session 'a b'"},
 		{[]string{"agent", "list", "--session", "--json", "--sesion=x"}, "corex agent list --session --json --session x"},
+		{[]string{"agent", "lsit", "--session", strings.Repeat("x", 9<<10)}, "corex agent list --session " + strings.Repeat("x", 9<<10)},
 		{[]string{"agent", "zzzzzz"}, "corex agent --help"},
 	} {
 		if res := execIn(r, out.Machine, c.args...); res.code != 2 || res.env.Error == nil || res.env.Error.Next != c.next {
