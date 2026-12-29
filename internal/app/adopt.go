@@ -1083,7 +1083,7 @@ func (e Env) evaluateAdmission(recs []agent, server, session string, h core.Hand
 		switch {
 		case reason == core.ReasonPlainSession, reason == core.ReasonNoPersonal && f.Policy != core.HostEpic && !f.Crew:
 			// Refused for the agents that run here, not for what the session
-			// is: name them, and the move that frees the session (OWL-36).
+			// is: name them, and the move that frees the session.
 			notice = core.PersonalRefusalNotice(server, session, blockers(recs, core.SessionKey{Server: server, SessionID: session}, h, layout))
 		case reason == core.ReasonNoPersonal:
 			notice = "AMQ: this Rex session is an Epic's, and a personal agent lives only in a Hub session, so this agent got no AMQ identity, mailbox, or lease. Start the personal agent in a Rex session of its own, in the Hub directory."

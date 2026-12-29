@@ -26,7 +26,7 @@ const (
 	// launch receipt, in a Hub session; a label or a join never makes one.
 	ReasonConsultLaunchOnly = "consultant_launch_only"
 	// ReasonPlainSession: a session where a plain agent (RoleNone) runs, and
-	// no Epic's policy or crew, holds no personal agent beside it (OWL-36).
+	// no Epic's policy or crew, holds no personal agent beside it.
 	// An adoption's refusal names it (hooks.log); agent join reports it as
 	// ReasonNoPersonal, the v2 reason it had before.
 	ReasonPlainSession = "plain_session_no_personal"
@@ -141,7 +141,7 @@ func roleLocked(role string) bool {
 // Epic's by its policy or crew (an Epic opened in the Hub stays an Epic), and
 // it works in a Hub directory or the session is a Hub's already. The
 // session's live agents never change what it intends: a plain agent or a
-// worker running there makes admission refuse it, not demote it (OWL-36).
+// worker running there makes admission refuse it, not demote it.
 func IntendedRole(f SessionFacts, role string, summoned, delegated, inHub bool) string {
 	if role == RoleNone && !summoned && !delegated && f.Policy != HostEpic && !f.Crew && (inHub || f.Hub()) {
 		return PersonalRole

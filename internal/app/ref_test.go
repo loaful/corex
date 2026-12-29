@@ -32,7 +32,7 @@ func refWorld(t *testing.T) (Env, *fakeTerm) {
 	e := fixture(t, term)
 	closed := time.Now().Add(-time.Hour)
 	for _, l := range []store.EpicLifecycle{
-		{SessionID: refEpicA, Name: "corex-owl-31", State: store.EpicOpened},
+		{SessionID: refEpicA, Name: "corex-fix-31", State: store.EpicOpened},
 		{SessionID: refEpicB, Name: "login-fix", State: store.EpicClosed, ClosedAt: &closed},
 		{SessionID: refEpicC, Name: "login-fix", State: store.EpicOpened},
 		{SessionID: "session:01a1eac4-f222-7d79-9291-9a8a86d39ec3", Name: "login revamp with SSO, passkeys", State: store.EpicOpened},
@@ -62,7 +62,7 @@ func TestResolveRef(t *testing.T) {
 		name, prefix string
 		want         string
 	}{
-		{RefSession, "corex-owl-31", "corex-owl-31", "", refEpicA},
+		{RefSession, "corex-fix-31", "corex-fix-31", "", refEpicA},
 		{RefSession, "name:login revamp with SSO, passkeys", "login revamp with SSO, passkeys", "", "session:01a1eac4-f222-7d79-9291-9a8a86d39ec3"},
 		{RefSession, "01a28ae0-9008", "01a28ae0-9008", "01a28ae0-9008", refEpicA},
 		{RefSession, "session:01a28ae6", "", "01a28ae6", refEpicC},
@@ -90,7 +90,7 @@ func TestResolveRef(t *testing.T) {
 		code         fault.Code
 		candidates   []string
 	}{
-		{RefSession, "01a28ae0", "01a28ae0", "01a28ae0", fault.Conflict, []string{refEpicA + " (corex-owl-31)", refEpicB + " (login-fix, ended)"}},
+		{RefSession, "01a28ae0", "01a28ae0", "01a28ae0", fault.Conflict, []string{refEpicA + " (corex-fix-31)", refEpicB + " (login-fix, ended)"}},
 		// Two Epics took the name: the closed one counts as much as the open.
 		{RefSession, "login-fix", "login-fix", "", fault.Conflict, []string{refEpicB + " (login-fix, ended)", refEpicC + " (login-fix)"}},
 		// A bare word is a name and a prefix: one consult's name, another's id.
@@ -136,7 +136,7 @@ func TestResolveRef(t *testing.T) {
 	// down, and one nothing recorded matches is Rex's failure, not
 	// not_found.
 	term.sessionsErr = errors.New("rex is down")
-	if got, err := e.ResolveRef(ctx, RefSession, "corex-owl-31", "corex-owl-31", ""); err != nil || got != refEpicA {
+	if got, err := e.ResolveRef(ctx, RefSession, "corex-fix-31", "corex-fix-31", ""); err != nil || got != refEpicA {
 		t.Errorf("a name with Rex down: %q, %v", got, err)
 	}
 	if got, err := e.ResolveRef(ctx, RefSession, "session:01a28ae6", "", "01a28ae6"); err != nil || got != refEpicC {

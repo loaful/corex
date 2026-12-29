@@ -15,7 +15,7 @@ import (
 // unread and read mail an earlier version left under the AMQ root stays
 // byte for byte, the directory is stamped current with the digest of the
 // hook set setup installed, and a waker it cannot settle is a note, not a
-// failure (OWL-30, C-31).
+// failure.
 func TestInstallSetupUpgradesStateInPlaceKeepingUnreadMail(t *testing.T) {
 	home := isolate(t)
 	stubTools(t) // amq fails every call: the sweep cannot settle a waker

@@ -237,7 +237,7 @@ func TestDefaultPathsAndProtocolConstantsUseCorexWithoutLegacyFallback(t *testin
 	}
 }
 
-// OWL-11: summon tokens record the resumed handle and launched block, list all
+// Summon tokens record the resumed handle and launched block, list all
 // session tokens (including expired ones) for retry cleanup, and match both
 // Resume and legacy For fields.
 func TestSummonStoreBlockTrackingAndListing(t *testing.T) {

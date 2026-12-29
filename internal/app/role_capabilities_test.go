@@ -40,7 +40,7 @@ type roleOutcome struct {
 // orchestrator, implementer, reviewer, a custom role, and an unlabelled
 // agent, as on f7382c1. RoleNone classifies admission only: an unlabelled
 // agent makes its session no Epic's, and keeps every other answer a
-// worker's (OWL-37 goal 03).
+// worker's.
 func TestRoleCapabilitiesPreserveBehavior(t *testing.T) {
 	worker := roleOutcome{
 		epic: true, conflictBesidePersonal: true, workerAdmittedBeside: true,

@@ -28,7 +28,7 @@ import (
 )
 
 // specExits is §3.4's table, copied from the spec by hand, and the codes
-// added to it since (partial_failure, OWL-119): the oracle the
+// added to it since (partial_failure): the oracle the
 // published map is held to, never derived from fault's own table.
 var specExits = map[string]int{
 	"internal": 1, "rex_unavailable": 1, "amq_unavailable": 1, "timeout": 1, "resource_locked": 1,

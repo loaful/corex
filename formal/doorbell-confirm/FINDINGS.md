@@ -1,6 +1,6 @@
 # Formal & Fuzz Verification Findings (`fix/s3-doorbell-screen-watchdog`)
 
-> **Since OWL-37 goal 02 (detect boundary):** `internal/screen` is gone. Its
+> **Since the detect boundary:** `internal/screen` is gone. Its
 > box, trust and countdown logic lives in `internal/detect` (`evaluate.go`,
 > the `profiles/*.toml`), judged through `detect.Evaluate`; `Inspect`,
 > `Check`, `BoxHolds` and `TrustScreen` are one `Verdict` (`Box`,
@@ -184,7 +184,7 @@ Finding 5 stays open: a panic or a kill still leaves no trace `core.Stuck` reads
 ## Finding 6: `program_status` -> `Rex.Write` TOCTOU Window (`NeverRingIntoATurn`)
 
 - **Severity**: Low (the doorbell and its Enter reach a turn that has just begun)
-- **Status**: **Open; external Rex server RPC boundary.** Older than the background-work rule (OWL-66): at `e398ec0` a Claude Code pane whose status is `done` takes the doorbell the same way.
+- **Status**: **Open; external Rex server RPC boundary.** Older than the background-work rule: at `e398ec0` a Claude Code pane whose status is `done` takes the doorbell the same way.
 - **Location**: `internal/app/inject.go` (`inject`): the write-boundary `assessActivity(NoScreen)`, then `Rex.Write`, two Rex calls.
 
 ### Counterexample, in the code's steps

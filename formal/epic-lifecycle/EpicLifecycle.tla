@@ -26,7 +26,7 @@
 (*       grant chain of PrimarySession, ProposeAmendment, approve,         *)
 (*       voidSiblings, VoidPending, DropAmendment, the close fence         *)
 (*       closing.json); Amends # {}                                        *)
-(*   - internal/app/attention.go, internal/app/hubinbox.go (OWL-4 Goal 3:  *)
+(*   - internal/app/attention.go, internal/app/hubinbox.go (the new        *)
 (*       Hub attention keeps under LockEpicLifecycle gated by refuseClosed *)
 (*       before the close fence; also guard_attention.go                   *)
 (*       keepGuardDeniedLocked, stopgate.go keepStopThrash);               *)
@@ -207,8 +207,8 @@ VARIABLES
     commitAfterFence,  \* BOOLEAN: a revision was notarized while closing.json stood
 
     \* ---------------------------------------------------------------------
-    \* PrimarySession's new Hub attention keeps (OWL-4 Goal 3;
-    \* internal/app/attention.go, internal/app/hubinbox.go)
+    \* PrimarySession's new Hub attention keeps
+    \* (internal/app/attention.go, internal/app/hubinbox.go)
     \* ---------------------------------------------------------------------
     attentionKept,       \* 0..MaxAttention: count of new attention rows kept for PrimarySession
     attentionAfterFence, \* BOOLEAN (ghost): a new attention row was kept while closingFence stood or lcState = "closed"
@@ -1841,7 +1841,7 @@ GrantDrop(a) ==
     /\ UNCHANGED <<coreVars, slotVars, attentionVars, pinVars>>
 
 \* =========================================================================
-\* 8. HUB ATTENTION KEEPS (OWL-4 Goal 3; internal/app/attention.go, hubinbox.go)
+\* 8. HUB ATTENTION KEEPS (internal/app/attention.go, hubinbox.go)
 \* =========================================================================
 \* KeepAttention models every new Hub attention write that is fenced
 \* (corex epic attention, guard_denied, lead_stalled, watcher_stopped,

@@ -865,7 +865,7 @@ func TestOpKindsListsEveryDeclaredKind(t *testing.T) {
 }
 
 // The coverage gate passes on the full domain, and fails when the domain
-// loses a class's witnesses (the consultant role, as OWL-31 shipped it) or
+// loses a class's witnesses (the consultant role, as it first shipped) or
 // its custom-role endpoints, when an operation kind goes unexercised, and
 // when any obligation's expect call is left out (its assertion and its
 // witness go together).
