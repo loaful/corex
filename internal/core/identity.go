@@ -296,7 +296,10 @@ func taskAtoms(head TaskHead) []string {
 
 // cutTaskPrefix is s without one leading label-head prefix, ok when s starts
 // with one: one or more whole head words (the label's own, or stacked)
-// followed by a separator, and the spaces around them.
+// followed by a separator, and the spaces around them. A head word ends at a
+// word boundary ("alphacoord" is no "alpha" then "coord"), and a hyphen is
+// a separator only when it stands apart from a word ("alpha - fix", not
+// "alpha-billing" or "Hub-api").
 func cutTaskPrefix(s string, atoms []string) (string, bool) {
 	rest := strings.TrimLeftFunc(s, unicode.IsSpace)
 	for {
@@ -304,16 +307,32 @@ func cutTaskPrefix(s string, atoms []string) (string, bool) {
 		if n < 0 {
 			return "", false
 		}
-		rest = strings.TrimLeftFunc(after, unicode.IsSpace)
-		r, size := utf8.DecodeRuneInString(rest)
+		if r, _ := utf8.DecodeRuneInString(after); wordRune(r) {
+			return "", false
+		}
+		spaced := false
+		if trimmed := strings.TrimLeftFunc(after, unicode.IsSpace); trimmed != after {
+			spaced, after = true, trimmed
+		}
+		r, size := utf8.DecodeRuneInString(after)
 		if size == 0 {
 			return "", false
 		}
 		if strings.ContainsRune(taskPrefixSeparators, r) {
-			return strings.TrimLeftFunc(rest[size:], unicode.IsSpace), true
+			if r == '-' && !spaced {
+				if next, _ := utf8.DecodeRuneInString(after[size:]); wordRune(next) {
+					return "", false
+				}
+			}
+			return strings.TrimLeftFunc(after[size:], unicode.IsSpace), true
 		}
+		rest = after
 	}
 }
+
+// wordRune reports whether r can be part of a word: a letter, a digit, or an
+// underscore.
+func wordRune(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' }
 
 // longestAtom is rest without its longest leading atom, and how many runes
 // that atom is; n is negative when no atom starts rest.

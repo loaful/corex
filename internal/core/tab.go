@@ -77,14 +77,28 @@ func adapterTab(label, want string) bool {
 		return true
 	}
 	// A tab's head word is shorter or names the place where its agent's pane
-	// head keeps the role word: a tab opened for the resumed agent shows its
-	// pane label, which is still the adapter's.
-	if h, _, ok := adapterHead(head); ok {
-		if r := paneRole(role); r != role && label == PaneLabel(h, r, task) {
-			return true
+	// head keeps the role word (coord, hub, standby), and its task may carry a
+	// prefix an earlier version kept: a tab opened for the resumed agent shows
+	// that pane label, which is still the adapter's when handle, pane role, and
+	// normalized task are the same.
+	h, _, ok := adapterHead(head)
+	if !ok {
+		return false
+	}
+	lhead, lrole, ltask := splitLabel(label)
+	if lhead == "" || lrole != paneRole(role) {
+		return false
+	}
+	if lh, _, ok := adapterHead(lhead); !ok || lh != h {
+		return false
+	}
+	project := ""
+	if role != hubTab {
+		if i := strings.Index(want, projectSeparator); i >= 0 {
+			project = want[:i]
 		}
 	}
-	return false
+	return CleanTask(ltask, TaskHead{Project: project, Role: lrole, Handle: h}) == task
 }
 
 // TabState is a tab's entry in the adapter's tab ledger: its mode, and the

@@ -896,7 +896,8 @@ func (e Env) planResume(ctx context.Context, caller agent, departed agent) (p la
 	if refusal, err := e.preflight(ctx, cwd, departed.Kind); err != nil || refusal != "" {
 		return p, refusal, err
 	}
-	return launchPlan{kind: departed.Kind, role: departed.Role, label: core.PaneLabel(departed.Handle, departed.Role, departed.Task), cwd: cwd, launch: launch, cmd: cmd, departed: &departed}, "", nil
+	task := core.CleanTask(departed.Task, core.TaskHead{Project: departed.Project.Name, Role: departed.Role, Handle: departed.Handle})
+	return launchPlan{kind: departed.Kind, role: departed.Role, label: core.PaneLabel(departed.Handle, departed.Role, task), cwd: cwd, launch: launch, cmd: cmd, departed: &departed}, "", nil
 }
 
 // resumeDir is the directory a resume of departed runs in: the one its
@@ -1126,7 +1127,7 @@ func (e Env) planStart(caller agent, route crew.Route, kind core.Kind, role, sub
 	if len(cmd) == 0 {
 		return launchPlan{}, false
 	}
-	return launchPlan{kind: kind, role: role, label: core.LaunchLabel(role, core.Task(subject)), cwd: cwd, launch: route.Launch(kind), cmd: cmd}, true
+	return launchPlan{kind: kind, role: role, label: core.LaunchLabel(role, core.Task(core.CleanTask(subject, core.TaskHead{Role: role}))), cwd: cwd, launch: route.Launch(kind), cmd: cmd}, true
 }
 
 // pickHarness picks the harness a start launches in cwd. With choosing (a

@@ -92,8 +92,15 @@ func TestSessionNoticeOfAStealthRoleSendsItToItsRolePrompt(t *testing.T) {
 func TestTaskNoticeKeepsTheHeadOutOfTheTask(t *testing.T) {
 	for _, task := range []string{"", "fix login"} {
 		n := TaskNotice("pi-08", CoordinatorRole, "x title", task)
-		if !strings.Contains(n, TaskHeadRule) {
-			t.Errorf("task %q: the notice lacks the head rule:\n%s", task, n)
+		for _, want := range []string{
+			"The head before `|`",
+			"your project or Hub, role, and handle",
+			"the task is only the work itself",
+			"never a repeated project name, role, `Coordinator`, or `Hub` prefix",
+		} {
+			if !strings.Contains(n, want) {
+				t.Errorf("task %q: the notice lacks %q:\n%s", task, want, n)
+			}
 		}
 	}
 }
@@ -128,6 +135,14 @@ func TestCleanTaskDropsRepeatedLabelHeadPrefixes(t *testing.T) {
 		"alpha Coordinator:":                        "",
 		"Coordinator:":                              "",
 		"  Hub:   ":                                 "",
+		"alpha - fix login":                         "fix login",
+		"alpha Coordinator - fix login":             "fix login",
+		"alpha·fix login":                           "fix login",
+		"alpha-billing: fix login":                  "alpha-billing: fix login",
+		"alphacoord: fix login":                     "alphacoord: fix login",
+		"Hub-api: fix login":                        "Hub-api: fix login",
+		"Hub总控: fix login":                          "Hub总控: fix login",
+		"alpha-fix login":                           "alpha-fix login",
 	} {
 		if got := CleanTask(in, head); got != want {
 			t.Errorf("CleanTask(%q) = %q, want %q", in, got, want)

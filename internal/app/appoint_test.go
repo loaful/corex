@@ -331,4 +331,11 @@ func TestACoordinatorsTabKeepsItsTaskClean(t *testing.T) {
 	if got, want := w.term.tabs["window:1"], "alpha · coord("+string(one.Handle)+")"; got != want {
 		t.Errorf("its tab then %q, want %q", got, want)
 	}
+	stacked := strings.Repeat("Coordinator: ", 6) + "alpha: fix login"
+	if label, err := w.e.SetTaskSubject(t.Context(), Location{Block: "block:a"}, stacked, 60); err != nil || label != "coordinator("+string(one.Handle)+") | fix login" {
+		t.Errorf("a stacked subject gave label %q, %v", label, err)
+	}
+	if got, want := w.term.tabs["window:1"], "alpha · coord("+string(one.Handle)+") | fix login"; got != want {
+		t.Errorf("its tab after a stacked subject %q, want %q", got, want)
+	}
 }
