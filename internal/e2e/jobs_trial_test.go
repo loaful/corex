@@ -289,6 +289,15 @@ func (j *jobWorld) said() (last string) {
 	}
 }
 
+// summons waits until the model, in its own time, has started the agent name.
+func (j *jobWorld) summons(name string) {
+	j.t.Helper()
+	j.until("the lead to start "+name, 10*time.Minute, func() bool {
+		_, err := os.Stat(filepath.Join(j.dir, name+".ready"))
+		return err == nil
+	})
+}
+
 // takes takes the mail of the scripted agent name and returns it.
 func (j *jobWorld) takes(name string) (mail []doc) {
 	j.t.Helper()
@@ -416,7 +425,7 @@ func (j *jobWorld) progress() {
 	first := j.before("git checkout -q -b greet/s1-name\nprintf '%s' " + strings.TrimSpace(shellQuoted(greetNoDefault)) + " >greet.sh\nprintf '%s' " + strings.TrimSpace(shellQuoted(testName+"echo ok\n")) + " >test.sh\ngit commit -qam 'Greet by name'\n" +
 		j.recorded("implementing", "queued") + j.summoned("todo", "Stand by to review greet", "You will review two Slices. Stand by."))
 	stand := j.meanwhile(func() {
-		j.ready(reviewer)
+		j.summons(reviewer)
 		j.blocks[reviewer] = j.record(reviewer)["block_id"].(string)
 		j.until("the reviewer's brief", time.Minute, func() bool { return j.unread(j.handleOf(reviewer)) > 0 })
 		for _, m := range j.takes(reviewer) {
@@ -493,7 +502,7 @@ func (j *jobWorld) handback() {
 		"echo \"base $base, S1 greet/s1-name $s1, S2 greet/s2-french $s2\"\n" +
 		j.summoned("review_request", "Review S1 and S2 of greet", "Review $base..$s1 (S1) and $s1..$s2 (S2).") + j.recorded("done", "approved"))
 	stand := j.meanwhile(func() {
-		j.ready(reviewer)
+		j.summons(reviewer)
 		j.blocks[reviewer] = j.record(reviewer)["block_id"].(string)
 		j.until("the reviewer's brief", time.Minute, func() bool { return j.unread(j.handleOf(reviewer)) > 0 })
 		for _, m := range j.takes(reviewer) {
