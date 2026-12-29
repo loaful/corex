@@ -225,8 +225,11 @@ func (e Env) answerMessage(ctx context.Context, op Operator, dir string, got sto
 
 // isTask reports whether x is a message to a project: the task a Coordinator
 // answers, by an Epic opened for it or by hub reply.
+// isTask reports whether x is a message to a project that asks for an answer: a
+// task a Coordinator answers, by an Epic opened for it or by hub reply. A message
+// that only informs (Informs) is no task.
 func isTask(x store.HubInboxEntry) bool {
-	return x.Kind == store.InboxMessage && x.InReplyTo == 0 && x.Project != ""
+	return x.Kind == store.InboxMessage && x.InReplyTo == 0 && x.Project != "" && !x.Informs
 }
 
 // replyKind is the --kind a reply to a task takes: progress, answer, question,
@@ -334,10 +337,10 @@ func (e Env) sentBefore(dir string, x store.HubInboxEntry, opID string) (kept st
 }
 
 // sameMessage refuses an op id that sent kept and now names x, another
-// message. Whom an answer goes to is no part of it: that follows from the
-// message it answers.
+// message. Whom an answer goes to, and what a reply asks of its sender (a form the
+// state of the task gives), are no part of it: a retry finds the form it sent.
 func sameMessage(kept, x store.HubInboxEntry, opID string) error {
-	if kept.Kind != store.InboxMessage || kept.InReplyTo != x.InReplyTo || kept.Body != x.Body || kept.Asked != x.Asked || kept.Informs != x.Informs || kept.Reply != x.Reply || kept.OnTheWay != x.OnTheWay || x.InReplyTo == 0 && kept.Project != x.Project {
+	if kept.Kind != store.InboxMessage || kept.InReplyTo != x.InReplyTo || kept.Body != x.Body || kept.Asked != x.Asked || kept.Informs != x.Informs || x.InReplyTo == 0 && kept.Project != x.Project {
 		return refusal(fault.Conflict, "op_id_reused", "--op-id %q already sent another message (inbox entry %d)", opID, kept.Seq)
 	}
 	return nil

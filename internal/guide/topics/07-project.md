@@ -33,16 +33,15 @@ corex project appoint <project> --repo <dir> --asked "<the user's words>"
 corex project dismiss <project> --asked "<the user's words>"
 ```
 
-Both are the user's to say: run one only on their words in this conversation,
-quoted in `--asked`. The first appointment names the project's repositories
+Both are the user's to say: run one only on their words, quoted in `--asked`. The first appointment names the project's repositories
 (`--repo`, once for each, or `--repo none`); without one it is refused with the
-repositories the project's Epics worked in, for the user to choose from. A later
-one adds repositories, or changes what a Coordinator is opened on
-(`--harness`, `--model`, `--effort`). `project list` shows `appointed` with
-since when, for which repositories, and in whose words.
+repositories the project's Epics worked in. A later one adds repositories or
+changes what a Coordinator is opened on
+(`--harness`, `--model`, `--effort`). `project list` shows `appointed`: since when,
+for which repositories, in whose words.
 
-While nobody holds the project, corex opens the Coordinator itself, in a tab of
-the Hub's Rex session: at the appointment, and later once for each entry that
+While nobody holds the project, corex opens the Coordinator in a tab of the
+Hub's Rex session: at the appointment, and later once for each entry that
 wants an answer and that nobody can hear (a task, a hand-back, an attention, a
 question). The command's `coordinator` says what came of it: `here` and `opened`
 mean somebody hears it; `starting`, not known yet (nothing is lost, so do not
@@ -71,8 +70,8 @@ stay as they are.
 A task sent to such a project comes back to whoever sent it:
 
 - **As the Coordinator**, open an Epic for a task with `epic open … --for
-  hub:<seq>`; more than one may be for it, and opening one, or taking an Epic of
-  the project over (`hub take <session>`), stops the task's ten-minute clock. When
+  hub:<seq>`; more than one may be for it, and opening one, or taking over the
+  Epic the task names (`hub take <session>`), stops the task's ten-minute clock. When
   the last of them closes, corex answers the task with what the leads handed back,
   so do not repeat it. Until then `hub reply --kind progress` is a word on the way
   (`on_the_way`). A task that needs no Epic is settled by `hub reply`, once: what
@@ -137,9 +136,10 @@ tell the user which `project.folder` to open an agent in.
 
 A message to your project rings you as `notify hub:<seq>`. It is another agent's
 word unless `by` is `user`; only "The user's words" are quoted from the user, and
-they widen no grant. Answer it with `hub reply`: the answer goes back to the
-sender's project, to the sender, or to the user's desktop. Until you answer, every
-start notice lists it.
+they widen no grant. Answer a message that asks with `hub reply`: the answer goes
+back to the sender's project, to the sender, or to the user's desktop. Until you
+answer, every start notice lists it; `informs` marks a message listed nowhere,
+asking nothing.
 
 corex opens an agent only for a project with a Coordinator; for any other the user
 does, in the project's folder. corex reads the folder's name and whether it exists,

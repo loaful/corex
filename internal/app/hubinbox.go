@@ -305,22 +305,65 @@ func recordedOwner(hub core.HubKey, project string, handle core.Handle, since ti
 
 // ownerOf is who owns the Epic session in hub. One record says so: the Epic's
 // lifecycle, or, while that names nobody, the link that put the Epic in hub.
-// Taking the Epic over changes that record (setOwner).
+// Taking the Epic over changes that record (setOwner). An Epic of a project whose
+// lifecycle names no agent beside it, as one opened before the opener was written
+// there was opened, takes the agent the open operation that opened it names, or,
+// failing that, the link that put it in the Hub.
 func (e Env) ownerOf(hub core.HubKey, session string) (epicOwner, error) {
 	owner, err := e.lifecycleOwner(hub, session)
-	if err != nil || !owner.none() {
-		return owner, err
+	if err != nil {
+		return epicOwner{}, err
+	}
+	if !owner.none() && (owner.Project.IsZero() || owner.Handle != "") {
+		return owner, nil
 	}
 	links, err := e.linksToEpic(session)
 	if err != nil {
 		return epicOwner{}, fmt.Errorf("the owner of %s: %w", session, err)
 	}
+	if owner.none() {
+		for _, l := range links {
+			if o := ownerOnLink(l); l.Hub == hub && !o.none() {
+				return o, nil
+			}
+		}
+		return epicOwner{}, nil
+	}
+	// A project, with no agent beside it in its lifecycle.
+	if h, at, err := e.openOpBy(hub, session); err != nil {
+		return epicOwner{}, err
+	} else if h != "" {
+		owner.Handle, owner.Since = h, at
+		return owner, nil
+	}
 	for _, l := range links {
-		if o := ownerOnLink(l); l.Hub == hub && !o.none() {
-			return o, nil
+		if o := ownerOnLink(l); l.Hub == hub && o.Handle != "" && (o.Project.IsZero() || o.Project == owner.Project) {
+			owner.Handle, owner.Since = o.Handle, o.Since
+			return owner, nil
 		}
 	}
-	return epicOwner{}, nil
+	return owner, nil
+}
+
+// openOpBy is the personal agent that the open operation recorded for session
+// names, and when, or "" for none: an Epic opened under an op id keeps who opened
+// it there.
+func (e Env) openOpBy(hub core.HubKey, session string) (core.Handle, time.Time, error) {
+	ops, err := e.Store.EpicOps(store.EpicOpOpen)
+	if err != nil {
+		return "", time.Time{}, fmt.Errorf("the open operations of %s: %w", session, err)
+	}
+	var h core.Handle
+	var at time.Time
+	for _, op := range ops {
+		if op.SessionID != session || op.PersonalHandle == "" || op.Server != "" && hub.Server() != "" && op.Server != hub.Server() {
+			continue
+		}
+		if h == "" || op.CreatedAt.After(at) {
+			h, at = op.PersonalHandle, op.CreatedAt
+		}
+	}
+	return h, at, nil
 }
 
 // lifecycleOwner is the owner the Epic session's lifecycle names, nobody when

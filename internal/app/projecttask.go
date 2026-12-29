@@ -173,14 +173,14 @@ func (e Env) projectTasks(dir string) (projectTasks, error) {
 }
 
 // begun reports whether the task t has been taken up, so that its ten-minute clock
-// is stopped: an open Epic was opened for it, or an Epic of its project was taken up
-// (`hub take`) after it came.
+// is stopped: an open Epic was opened for it, or an Epic it names by its session id
+// was taken up (`hub take`) after it came.
 func (k projectTasks) begun(t projectTask) bool {
 	if len(t.running()) > 0 {
 		return true
 	}
 	for _, lc := range k.projectEpics[t.Project] {
-		if lc.State != store.EpicClosed && lc.TakenAt.After(t.At) {
+		if lc.State != store.EpicClosed && lc.TakenAt.After(t.At) && lc.SessionID != "" && strings.Contains(t.Body, lc.SessionID) {
 			return true
 		}
 	}
@@ -232,7 +232,7 @@ func (e Env) owedWords(k projectTasks) (owed []store.HubInboxEntry, next time.Ti
 	}
 	unsaid := func(t projectTask, key string) bool { return !k.said[key+strconv.FormatInt(t.Seq, 10)] }
 	for _, t := range k.tasks {
-		if t.Answer != 0 {
+		if t.Answer != 0 || t.Informs {
 			continue
 		}
 		a, ever := k.appointments[t.Project]
@@ -467,6 +467,9 @@ func (e Env) refuseTask(d core.Project, ref TaskRef) error {
 		switch t, ok := k.task(ref.Seq); {
 		case !ok || t.Project != d.Name:
 			return refusal(fault.NotFound, reasonNoTask, "hub:%d is no message to the project %s", ref.Seq, d.Name).WithNext(projectListNext(d))
+		case t.Informs:
+			return refusal(fault.FailedPrecondition, reasonNoTask, "hub:%d only informs the project %s: it asks for no answer, and no Epic is opened for it", ref.Seq, d.Name).
+				WithNext(projectListNext(d))
 		case t.Answer != 0:
 			return refusal(fault.Conflict, reasonTaskAnswered, "hub:%d has its answer already, hub:%d: an Epic opened now is for no task (--for none)", ref.Seq, t.Answer).
 				With("answer", t.Answer).WithNext(inboxNext(d.Hub, t.Answer))
@@ -628,6 +631,9 @@ func (e Env) takeTaskLocked(ctx context.Context, me agent, dir string, r TaskTak
 	switch {
 	case !ok:
 		return res, nil, refusal(fault.NotFound, reasonNoTask, "hub:%d is no message to a project of %s", r.Seq, dir).WithNext("corex project list --hub " + shellQuote(dir))
+	case t.Informs:
+		return res, nil, refusal(fault.FailedPrecondition, reasonNoTask, "hub:%d only informs the project %s: it asks for no answer, so its result is nobody's to take over", r.Seq, t.Project).
+			WithNext(inboxNext(dir, r.Seq))
 	case t.Answer != 0:
 		return res, nil, refusal(fault.Conflict, reasonTaskAnswered, "hub:%d has its answer already: hub:%d", r.Seq, t.Answer).
 			With("answer", t.Answer).WithNext(inboxNext(dir, t.Answer))
@@ -643,7 +649,7 @@ func (e Env) takeTaskLocked(ctx context.Context, me agent, dir string, r TaskTak
 	if was.is(to) {
 		return res, nil, nil
 	}
-	hears, live, err := e.hearer(t.HubKey, was)
+	hears, live, err := e.hearer(t.HubKey, was, 0)
 	if err != nil {
 		return res, nil, err
 	}

@@ -227,7 +227,7 @@ func (e Env) epicsBeside(ctx context.Context, hub core.HubKey, mine epicOwner, d
 			continue
 		}
 		x := EpicBeside{SessionID: id, Name: lc.Name, Project: owner.Project.Name, OpenedAt: lc.OpenedAt}
-		if a, live, err := e.hearer(l.Hub, owner); err != nil {
+		if a, live, err := e.hearer(l.Hub, owner, 0); err != nil {
 			return out, err
 		} else if live {
 			x.Owner = a.Handle

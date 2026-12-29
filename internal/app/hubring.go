@@ -245,7 +245,7 @@ func (e Env) carryRing(ctx context.Context, x store.HubInboxEntry, r store.HubRi
 	if err != nil {
 		return waiting, err
 	}
-	owner, live, err := e.hearer(x.HubKey, to)
+	owner, live, err := e.hearer(x.HubKey, to, x.Seq)
 	if err != nil {
 		return waiting, err
 	}
@@ -465,7 +465,7 @@ func (e Env) ownerOnRecord(hub core.HubKey, session string) (agent, bool, error)
 	if err != nil {
 		return agent{}, false, err
 	}
-	a, live, err := e.hearer(hub, owner)
+	a, live, err := e.hearer(hub, owner, 0)
 	if err != nil {
 		return agent{}, false, fmt.Errorf("the owner of %s: %w", session, err)
 	}
@@ -474,12 +474,13 @@ func (e Env) ownerOnRecord(hub core.HubKey, session string) (agent, bool, error)
 
 // hearer is the personal agent that hears what reaches owner in hub, by the
 // records: the holder of the project it is; while nobody holds the project,
-// its Coordinator if one can come (coordinatorThere), else the personal agent
-// that opened the Epic or last took it over; or the agent it names, which one
-// that took the handle afresh after the record was made is not. It is live,
-// and placed in a session whose policy is hub (inHub; never a directory it
-// works in), on hub's server.
-func (e Env) hearer(hub core.HubKey, owner epicOwner) (a agent, live bool, err error) {
+// its Coordinator if one may come for the entry seq (coordinatorThere), else the
+// personal agent that opened the Epic or last took it over; or the agent it
+// names, which one that took the handle afresh after the record was made is not.
+// seq is the inbox entry that wants it, 0 for none in view. It is live, and
+// placed in a session whose policy is hub (inHub; never a directory it works
+// in), on hub's server.
+func (e Env) hearer(hub core.HubKey, owner epicOwner, seq int64) (a agent, live bool, err error) {
 	if owner.none() {
 		return agent{}, false, nil
 	}
@@ -491,7 +492,7 @@ func (e Env) hearer(hub core.HubKey, owner epicOwner) (a agent, live bool, err e
 		if a, live = projectHolder(recs, owner.Project); !live {
 			// Nobody holds the project: its Coordinator looks after it while
 			// one can come; else the agent that opened the Epic hears it.
-			there, err := e.coordinatorThere(owner.Project)
+			there, err := e.coordinatorThere(owner.Project, seq)
 			if err != nil || there || owner.Handle == "" {
 				return agent{}, false, err
 			}

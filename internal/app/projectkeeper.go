@@ -741,11 +741,12 @@ const (
 	CoordinatorNotOpened = "not_opened"
 )
 
-// coordinatorThere reports whether d has a Coordinator to look after it: the user
-// appointed one, and either a live agent holds the project or one can still be opened
-// there. An appointed project whose opening came to nothing while nobody holds it
-// counts as having none, so a report goes to the agent that opened the Epic.
-func (e Env) coordinatorThere(d core.Project) (bool, error) {
+// coordinatorThere reports whether d has a Coordinator to look after an inbox entry:
+// the user appointed one, and either a live agent holds the project or one can be
+// opened now. seq is the entry that wants one (0 for none in view): a project paused
+// after a failed start, or one whose opening was refused for that entry, counts as
+// having none, so a report goes to the agent that opened the Epic.
+func (e Env) coordinatorThere(d core.Project, seq int64) (bool, error) {
 	if d.IsZero() {
 		return false, nil
 	}
@@ -760,10 +761,13 @@ func (e Env) coordinatorThere(d core.Project) (bool, error) {
 		return true, nil
 	}
 	o, _, err := e.Store.ProjectOpening(d)
-	if err != nil {
+	if err != nil || o.State == store.OpeningPaused {
 		return false, err
 	}
-	return !openingFailed(o), nil
+	if seq > 0 {
+		return o.Takes(seq) || o.UnderWay(seq), nil
+	}
+	return true, nil
 }
 
 // openingFailed reports whether o is an opening that came to nothing and leaves the

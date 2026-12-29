@@ -109,12 +109,13 @@ func (e Env) ringSuppression(x store.HubInboxEntry) string {
 }
 
 // quietWord is why x, a reply to a task, rings nobody (RingProgress), "" when it
-// rings: it is a word on the way (ReplyProgress), and the project the task was
-// sent to has a Coordinator to look after it. The sender is rung by the settled
-// answer, by a question, and by a word that it cannot be done; and corex's own
-// words (late, gone) ring too, which carry no Reply.
+// rings: it is a word on the way (ReplyProgress), or an answer to a message that
+// only informs (Informs), and the project the message was sent to has a Coordinator
+// to look after it. The sender is rung by the settled answer to a task, by a
+// question, and by a word that it cannot be done; and corex's own words (late,
+// gone) ring too, which carry no Reply.
 func (e Env) quietWord(x store.HubInboxEntry) string {
-	if x.Kind != store.InboxMessage || x.InReplyTo == 0 || x.Reply != store.ReplyProgress {
+	if x.Kind != store.InboxMessage || x.InReplyTo == 0 || x.Reply != store.ReplyProgress && x.Reply != "" {
 		return ""
 	}
 	got, ok, err := e.Store.HubInboxBySeq(x.HubKey.Dir(), x.InReplyTo)
@@ -122,10 +123,10 @@ func (e Env) quietWord(x store.HubInboxEntry) string {
 		fmt.Fprintf(Diagnostics, "inbox entry %d: the message it answers: %v; it rings\n", x.Seq, err)
 		return ""
 	}
-	if !ok || got.Project == "" {
+	if !ok || got.Project == "" || x.Reply == "" && !got.Informs {
 		return ""
 	}
-	there, err := e.coordinatorThere(core.Project{Hub: x.HubKey.Dir(), Name: got.Project})
+	there, err := e.coordinatorThere(core.Project{Hub: x.HubKey.Dir(), Name: got.Project}, got.Seq)
 	if err != nil {
 		fmt.Fprintf(Diagnostics, "inbox entry %d: whether a Coordinator looks after %s: %v; it rings\n", x.Seq, got.Project, err)
 		return ""

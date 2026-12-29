@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/loaful/corex/internal/fault"
 	"github.com/loaful/corex/internal/store"
 )
 
@@ -62,15 +63,15 @@ func TestAReportOfAnUnheldProjectRingsItsOpener(t *testing.T) {
 }
 
 // A report of a project whose Coordinator holds it rings that Coordinator, and
-// nobody else: the agent that opened the Epic is no fallback while somebody
+// not the agent that opened the Epic: the opener is no fallback while somebody
 // looks after the project.
 func TestAReportOfACoordinatedProjectRingsItsCoordinator(t *testing.T) {
 	w := newKeptProjects(t)
 	opener, _ := openAt(t, w.e, w.term, "block:c", "s0", w.hub)
+	epic := w.open(t, w.at(t, "block:c"), EpicRequest{Name: "login", Project: "alpha"})
 	openAt(t, w.e, w.term, "block:a", "s1", projectFolder(w.hub, "alpha"))
 	w.appoint(t, AppointRequest{Repos: []string{NoRepository}})
 	coord := w.holder(t, "alpha")
-	epic := w.open(t, w.at(t, "block:a"), EpicRequest{Name: "login", Project: "alpha"})
 	w.report(t, epic, "PR #9\n")
 	ringOf(t, w.e, coord.Handle, lastHandBack(t, w.e, w.hub, epic.SessionID))
 	if got := hubRings(t, w.e, opener.Handle); got != 0 {
@@ -220,4 +221,103 @@ func TestAReplyKindBelongsToATask(t *testing.T) {
 	if _, err := w.replyKind(t, coord, seq, "8080", "maybe"); err == nil {
 		t.Error("a word that is no kind was taken")
 	}
+}
+
+// An open retried under its own op id changes nothing it took, and an Epic of a
+// project opened before its opener was written beside the project still rings
+// that opener, whom the link that put it in the Hub names.
+func TestAnOpensRetryKeepsATakeAndAnOldRecordFindsItsOpener(t *testing.T) {
+	w := newProjectEpics(t)
+	opener, _ := openAt(t, w.e, w.term, "block:c", "s0", w.hub)
+	epic := w.open(t, w.at(t, "block:c"), EpicRequest{Name: "for alpha", Project: "alpha", OpID: "open-1"})
+	if _, err := takeAs(t, w.e, opener.Handle, TakeRequest{Session: epic.SessionID}); err != nil {
+		t.Fatalf("hub take: %v", err)
+	}
+	if o := w.owner(t, epic.SessionID); !o.is(epicOwner{Handle: opener.Handle}) || !o.Project.IsZero() {
+		t.Fatalf("after the take: %+v", o)
+	}
+	if _, err := w.try(t, w.at(t, "block:c"), EpicRequest{Name: "for alpha", Project: "alpha", OpID: "open-1"}); err != nil {
+		t.Fatalf("the retry of the open: %v", err)
+	}
+	if o := w.owner(t, epic.SessionID); !o.is(epicOwner{Handle: opener.Handle}) || !o.Project.IsZero() {
+		t.Errorf("the retry of the open gave the Epic back to %+v", o)
+	}
+
+	// A record written before the opener was written beside the project names the
+	// project alone; the link names the opener.
+	lc, ok, err := w.e.Store.EpicLifecycle(epic.SessionID)
+	if err != nil || !ok {
+		t.Fatalf("the lifecycle: %v %v", ok, err)
+	}
+	lc.Project, lc.PersonalHandle = "alpha", ""
+	if err := w.e.Store.PutEpicLifecycle(lc); err != nil {
+		t.Fatal(err)
+	}
+	w.report(t, epic, "PR #10\n")
+	ringOf(t, w.e, opener.Handle, lastHandBack(t, w.e, w.hub, epic.SessionID))
+}
+
+// A retry of a reply sent before the task's Epic closed replays it, with the
+// form it took then, and a kind belongs to a reply to a task alone.
+func TestARetriedReplyKeepsItsFormAndAKindIsForATask(t *testing.T) {
+	w, coord, asker := taskWorld(t)
+	seq := w.task(t, asker, "fix the login")
+	epic := w.open(t, coord, EpicRequest{Name: "login", For: TaskRef{Seq: seq}})
+	said, err := w.answer(coord, seq, "on it", "op-r")
+	if err != nil || !said.OnTheWay || said.Reply != store.ReplyProgress {
+		t.Fatalf("the reply: %+v %v", said, err)
+	}
+	w.report(t, epic, "PR #7")
+	w.close(t, coord, epic.SessionID)
+	again, err := w.answer(coord, seq, "on it", "op-r")
+	if err != nil || !again.Replayed || again.Seq != said.Seq || !again.OnTheWay || again.Reply != store.ReplyProgress {
+		t.Errorf("the retry after the Epic closed: %+v %v", again, err)
+	}
+
+	// An Epic's entry takes no kind: a kind names a reply to a task.
+	handBack := lastHandBack(t, w.e, w.hub, epic.SessionID)
+	if _, err := w.e.SendToLeadFor(t.Context(), coord, HubSendRequest{ReplyTo: handBack, Body: "x", Kind: store.ReplyProgress}); func() bool { c, r := faultReason(err); return c != fault.FailedPrecondition || r != reasonNoTask }() {
+		t.Errorf("a kind on a reply to a hand-back: %v", err)
+	}
+}
+
+// A project whose opening was refused for one report tries again for the next,
+// while the agent that opened the Epic is live: the report does not settle on
+// the opener while a Coordinator may still come.
+func TestARefusedOpeningIsTriedAgainForTheNextReport(t *testing.T) {
+	w := newKeptProjects(t)
+	opener, _ := openAt(t, w.e, w.term, "block:c", "s0", w.hub)
+	epic := w.open(t, w.at(t, "block:c"), EpicRequest{Name: "for alpha", Project: "alpha"})
+	openAt(t, w.e, w.term, "block:a", "s1", projectFolder(w.hub, "alpha"))
+	w.appoint(t, AppointRequest{Repos: []string{NoRepository}})
+	leaveProject(t, w.e, w.holder(t, "alpha").BlockID)
+	w.procs.Wait()
+	all, err := w.e.Store.HubInbox(w.hub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := int64(1)
+	if len(all) > 0 {
+		next = all[len(all)-1].Seq + 1
+	}
+	if _, err := w.e.Store.UpdateProjectOpening(t.Context(), w.project("alpha"), func(o *store.ProjectOpening) bool {
+		o.State, o.Reason, o.Detail, o.Refused = store.OpeningRefused, "untrusted_folder", "the folder is not trusted", next
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	w.report(t, epic, "PR #1\n")
+	w.procs.Wait()
+	ringOf(t, w.e, opener.Handle, lastHandBack(t, w.e, w.hub, epic.SessionID))
+	before := len(w.launches())
+	w.report(t, epic, "PR #2\n")
+	w.procs.Wait()
+	if got := len(w.launches()); got != before+1 {
+		t.Errorf("the next report opened %d Coordinators, want one", got-before)
+	}
+	coord := w.holder(t, "alpha")
+	if coord.Handle == "" {
+		t.Fatalf("no Coordinator holds the project after the retry")
+	}
+	ringOf(t, w.e, coord.Handle, lastHandBack(t, w.e, w.hub, epic.SessionID))
 }

@@ -265,7 +265,7 @@ func (e Env) linkHearer(l core.Link) (project string, personal core.Handle) {
 	if owner.Project.IsZero() {
 		return "", owner.Handle
 	}
-	a, _, err := e.hearer(l.Hub, owner)
+	a, _, err := e.hearer(l.Hub, owner, 0)
 	if err != nil {
 		fmt.Fprintf(Diagnostics, "who holds the project %s: %v\n", owner.Project.Name, err)
 	}
