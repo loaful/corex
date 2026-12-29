@@ -325,19 +325,13 @@ func (r *Registry) Execute(ctx *Ctx, args []string) int {
 			return r.emitHelp(p, r.groupHelp(group))
 		}
 		if len(to.words) > k {
-			return p.Fail(r.unknownWord(group, to.words[k]))
+			return p.Fail(r.unknownWord(group, to.words[k], slices.DeleteFunc(slices.Concat(to.words[k+1:], rest), isGlobal)))
 		}
 		if len(rest) > 0 {
 			return p.Fail(r.unknownGroupFlag(group, rest[0]))
 		}
-		if p.Mode == out.Human {
-			// A person who types a bare noun (or nothing) wants its verbs.
-			return r.emitHelp(p, r.groupHelp(group))
-		}
-		if k == 0 {
-			return p.Fail(groupUsage(nil, "corex needs a command"))
-		}
-		return p.Fail(groupUsage(group, "corex %s needs a verb", strings.Join(group, " ")))
+		// Whoever types a bare noun (or nothing) wants its verbs.
+		return r.emitHelp(p, r.groupHelp(group))
 	}
 	p.Verb = cmd.Name()
 	ctx.Out, ctx.Cmd = p, cmd
@@ -593,7 +587,7 @@ func (c *Command) parse(words []string) (Input, error) {
 		name, val, hasVal := strings.Cut(w[2:], "=")
 		f := c.flag(name)
 		if f == nil {
-			return in, c.unknownFlag(name)
+			return in, c.unknownFlag(name, words, i)
 		}
 		canon := f.Name
 		if f.Kind == KindBool {
@@ -1195,7 +1189,7 @@ func Visible(s string) string { return out.Visible(s) }
 
 func groupUsage(group []string, format string, a ...any) *fault.Error {
 	help := strings.Join(append(append([]string{"corex"}, group...), "--help"), " ")
-	return fault.New(fault.Usage, format, a...).WithHint("run `" + help + "`; `corex schema` describes every command").WithNext(help)
+	return fault.New(fault.Usage, format, a...).WithHint("run `" + help + "`").WithNext(help)
 }
 
 func (r *Registry) subcommandNames(path []string) []string {

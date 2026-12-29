@@ -62,7 +62,7 @@ which alone sets how many Slices run, in what order or side by side, and how
 the review goes and each finding is ruled. corex adds:
 
 - When run-goal calls for a reviewer, summon it:
-  `corex agent summon reviewer --grant <grant file> --kind todo --subject "<Slice>" --body @<brief>`,
+  `corex agent summon reviewer --subject "<Slice>" --body @<brief> --progress S1=review`,
   naming each branch and its base.
 - When the user types into your pane something only the Hub may do, flag once:
   `corex epic attention --reason <blocked|stalled|in_pane_reply> [--summary "<at most 300 chars>"]`,

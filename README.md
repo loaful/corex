@@ -1036,7 +1036,7 @@ corex stream events       # stream this session's agents and mail as NDJSON (rea
 corex stream panel        # (you, not an agent) events of this session plus its panel: label, crew, attention, view, cockpit
 corex agent await <block> # wait for an agent you started; prints its outcome
 corex agent collect       # reconcile this session with Rex: park agents whose pane closed or process died, bring back dead wakers; outside Rex, every record, roster mailbox sweep, and bounded history cleanup (720h / 100MB per mailbox); exit 7 when it could not settle everything
-corex agent retire <handle>   # close a finished peer's pane without a crash report (not rex block close)
+corex agent retire <handle>...   # close finished peers' panes, each once it is at rest, without a crash report (not rex block close)
 ```
 
 Mail through the gateway. One AMQ root holds every Rex session, and corex keeps sessions apart: members of one session (one Epic) mail each

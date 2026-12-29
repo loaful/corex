@@ -62,6 +62,45 @@ type RetireResult struct {
 	DryRun bool `json:"dry_run,omitempty"`
 }
 
+// retireLook is how often RetireAll looks again at a peer that is not at rest.
+const retireLook = 2 * time.Second
+
+// Retired is one peer's outcome of RetireAll.
+type Retired struct {
+	RetireResult
+	Err error
+}
+
+// RetireAll retires each of handles as Retire does, waiting up to wait for
+// those that are not at rest; it waits for none with force or dryRun, which
+// answer at once. The rest do not wait for the one that works.
+func (e Env) RetireAll(ctx context.Context, loc Location, handles []core.Handle, force, dryRun bool, wait time.Duration) []Retired {
+	out := make([]Retired, len(handles))
+	left := make([]int, len(handles))
+	for i := range handles {
+		left[i] = i
+	}
+	until := e.now().Add(wait)
+	for {
+		var busy []int
+		for _, i := range left {
+			res, err := e.Retire(ctx, loc, RetireRequest{Handle: handles[i], Force: force, DryRun: dryRun})
+			out[i] = Retired{RetireResult: res, Err: err}
+			if f, ok := fault.As(err); ok && f.Code == fault.Busy && !dryRun {
+				busy = append(busy, i)
+			}
+		}
+		if left = busy; len(left) == 0 || !e.now().Before(until) {
+			return out
+		}
+		select {
+		case <-ctx.Done():
+			return out
+		case <-time.After(retireLook):
+		}
+	}
+}
+
 // Retire retires r.Handle for the agent in loc: it marks the record departed
 // for retired, retires its waker, clears its window notes, and closes its
 // block on the record's server. It refuses a caller that is not an adopted
@@ -158,8 +197,8 @@ func (e Env) retireLocked(ctx context.Context, loc Location, r RetireRequest, re
 		if why != "" {
 			return target, on, left, fault.New(fault.Busy, "%s is not at rest (%s); wait for it to finish", r.Handle, why).
 				WithCause(ErrRefused).With("reason", "not_at_rest").
-				WithHint("--force retires it anyway; use it only when the user says to retire it while it works").
-				WithNext("corex agent retire " + string(r.Handle) + " --force")
+				WithHint("run it again once it is done; --force retires it anyway, only when the user says to retire it while it works").
+				WithNext("corex agent retire " + string(r.Handle))
 		}
 	}
 	// The binding before anything changes (spec §4.6, R19): a pane that

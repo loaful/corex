@@ -112,7 +112,7 @@ func TestEpicTopicDefersTheRunToRunGoal(t *testing.T) {
 			t.Errorf("epic topic restates run-goal's run rules (%q)", restated)
 		}
 	}
-	for _, want := range []string{"which alone sets how many slices run", "`corex agent summon reviewer --grant <grant file> --kind todo"} {
+	for _, want := range []string{"which alone sets how many slices run", "`corex agent summon reviewer --subject"} {
 		if !strings.Contains(flat, want) {
 			t.Errorf("epic topic lacks %q", want)
 		}

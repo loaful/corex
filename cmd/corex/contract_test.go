@@ -627,7 +627,7 @@ func TestLegacyVerbsAreUsage(t *testing.T) {
 	if strings.Contains(r.stdout, "\n  who ") || strings.Contains(r.stdout, "\n  hook ") || strings.Contains(r.stdout, "\n  inject ") || strings.Contains(r.stdout, "__internal") {
 		t.Errorf("root help lists a legacy or internal command:\n%s", r.stdout)
 	}
-	code, env := machine(t, "schema")
+	code, env := machine(t, "schema", "--all")
 	var sch struct{ Commands []struct{ Name string } }
 	if err := json.Unmarshal(env.Data, &sch); code != 0 || err != nil {
 		t.Fatal(err)
@@ -867,16 +867,47 @@ func TestHumanTextRenderingFormatters(t *testing.T) {
 	}
 
 	// 2. schema --text and schema <command> --text.
-	r = invoke(t, "", "schema", "--text")
+	r = invoke(t, "", "schema", "--all", "--text")
 	if r.code != 0 || r.stderr != "" {
-		t.Fatalf("schema --text: exit %d stderr=%q", r.code, r.stderr)
+		t.Fatalf("schema --all --text: exit %d stderr=%q", r.code, r.stderr)
 	}
-	assertNoJSONOrHTMLEscape(t, "schema --text", r.stdout)
+	assertNoJSONOrHTMLEscape(t, "schema --all --text", r.stdout)
 	for _, want := range []string{"envelope:", "groups:", "commands:", "errors:", "<state>/logs"} {
 		if !strings.Contains(r.stdout, want) {
-			t.Errorf("schema --text missing %q:\n%s", want, r.stdout)
+			t.Errorf("schema --all --text missing %q:\n%s", want, r.stdout)
 		}
 	}
+
+	// With no name it is an index, small enough to read first: each group and
+	// its verbs. A group has its commands whole.
+	var index struct {
+		Groups []struct {
+			Name  string   `json:"name"`
+			Verbs []string `json:"verbs"`
+		} `json:"groups"`
+		Commands []string `json:"commands"`
+	}
+	code, env := machine(t, "schema")
+	if code != 0 || json.Unmarshal(env.Data, &index) != nil || len(env.Data) > 4<<10 || !slices.Contains(index.Commands, "schema") {
+		t.Errorf("schema: exit %d, %d bytes %s", code, len(env.Data), env.Data)
+	}
+	var group struct {
+		Commands []struct{ Name string } `json:"commands"`
+	}
+	if code, env := machine(t, "schema", "mail"); code != 0 || json.Unmarshal(env.Data, &group) != nil {
+		t.Errorf("schema mail: exit %d %+v", code, env.Error)
+	}
+	for _, g := range index.Groups {
+		if g.Name != "mail" {
+			continue
+		}
+		for _, v := range g.Verbs {
+			if v != "dlq" && !slices.ContainsFunc(group.Commands, func(c struct{ Name string }) bool { return c.Name == "mail "+v }) {
+				t.Errorf("schema mail lacks %s: %+v", v, group.Commands)
+			}
+		}
+	}
+	check(t, []want{{[]string{"schema", "mail", "--all"}, 2, "usage"}, {[]string{"schema", "nonesuch"}, 2, "usage"}})
 
 	r = invoke(t, "", "schema", "agent", "list", "--text")
 	if r.code != 0 || r.stderr != "" {

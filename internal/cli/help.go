@@ -9,13 +9,11 @@ import (
 	"github.com/loaful/corex/internal/out"
 )
 
-// Help is a help page: the text a person reads, and in machine mode the
-// envelope data an agent reads.
+// Help is a help page, the same text for a person and an agent. What a program
+// wants of a command, field by field, is `corex schema <command>`.
 type Help struct {
-	Command  string        `json:"command"`
-	Text     string        `json:"help"`
-	Commands []CommandInfo `json:"commands,omitempty"`
-	Spec     *CommandInfo  `json:"spec,omitempty"`
+	Command string `json:"command"`
+	Text    string `json:"help"`
 }
 
 func (r *Registry) emitHelp(p out.Printer, h Help) int {
@@ -67,18 +65,16 @@ type helpRow struct {
 	summary string
 }
 
-func (r *Registry) childRows(prefix []string) ([]helpRow, []CommandInfo) {
+func (r *Registry) childRows(prefix []string) []helpRow {
 	var rows []helpRow
 	seen := map[string]bool{}
-	var infos []CommandInfo
 	for _, c := range r.Commands {
 		if len(c.Path) <= len(prefix) || !slices.Equal(c.Path[:len(prefix)], prefix) {
 			continue
 		}
 		next := c.Path[len(prefix)]
 		if len(c.Path) == len(prefix)+1 {
-			rows = append(rows, helpRow{next, c.Summary})
-			infos = append(infos, c.Info())
+			rows = append(rows, helpRow{next + c.needs(), c.Summary})
 			continue
 		}
 		if !seen[next] {
@@ -86,7 +82,24 @@ func (r *Registry) childRows(prefix []string) ([]helpRow, []CommandInfo) {
 			rows = append(rows, helpRow{next + " ...", r.groupSummary(append(slices.Clone(prefix), next))})
 		}
 	}
-	return rows, infos
+	return rows
+}
+
+// needs is what c takes at the least, as its row in a group's page shows it:
+// " <session> --asked".
+func (c *Command) needs() string {
+	var b strings.Builder
+	for _, a := range c.Args {
+		if a.Required {
+			b.WriteString(" <" + a.Name + ">")
+		}
+	}
+	for _, f := range c.Flags {
+		if f.Required {
+			b.WriteString(" --" + f.Name)
+		}
+	}
+	return b.String()
 }
 
 func writeHelpRows(b *strings.Builder, heading string, rows []helpRow) {
@@ -111,7 +124,7 @@ func (r *Registry) groupHelp(group []string) Help {
 	} else {
 		fmt.Fprintf(&b, "corex %s: %s\n\nUsage: corex %s <verb> [ARGS] [--help]\n\n", name, r.groupSummary(group), name)
 	}
-	rows, infos := r.childRows(group)
+	rows := r.childRows(group)
 	label := "Verbs"
 	if len(group) == 0 {
 		label = "Commands"
@@ -121,12 +134,11 @@ func (r *Registry) groupHelp(group []string) Help {
 		b.WriteString("\nOff a terminal (or with --json) every command prints one v:2 JSON envelope line on stdout\n" +
 			"and nothing on stderr: {ok, v, data, error, meta, warnings}. --text forces text.\n" +
 			"--json, --text, and --help may stand before, between, or after a command's words.\n" +
-			"`corex <noun> --help` (or `corex help <noun> [verb]`) lists a noun's verbs; `corex schema`\n" +
-			"describes every command offline, and `corex schema errors` lists the error codes and exit\n" +
-			"statuses. `corex --version` prints the version; `corex completion bash|zsh|fish` prints a\n" +
-			"shell completion script, the script itself in every mode (never an envelope).\n")
+			"`corex <noun>` lists a noun's verbs with what each needs, `corex <noun> <verb> --help`\n" +
+			"has one whole, and `corex schema` is the same for programs (`corex schema errors`: the\n" +
+			"error codes and exit statuses). `corex completion bash|zsh|fish` prints a shell script.\n")
 	}
-	return Help{Command: name, Text: b.String(), Commands: infos}
+	return Help{Command: name, Text: b.String()}
 }
 
 // commandHelp is a command's page: signature, flags, guardrails, examples.
@@ -152,8 +164,7 @@ func (r *Registry) commandHelp(c *Command) Help {
 		traits = append(traits, "for "+strings.Join(c.Roles, ", "))
 	}
 	fmt.Fprintf(&b, "(%s)\n", strings.Join(traits, "; "))
-	subRows, subInfos := r.childRows(c.Path)
-	if len(subRows) > 0 {
+	if subRows := r.childRows(c.Path); len(subRows) > 0 {
 		b.WriteByte('\n')
 		writeHelpRows(&b, "Subcommands", subRows)
 	}
@@ -205,8 +216,7 @@ func (r *Registry) commandHelp(c *Command) Help {
 	for _, e := range c.Examples {
 		fmt.Fprintf(&b, "  %s\n", e)
 	}
-	info := c.Info()
-	return Help{Command: c.Name(), Text: b.String(), Commands: subInfos, Spec: &info}
+	return Help{Command: c.Name(), Text: b.String()}
 }
 
 // CommandInfo is a command as `schema` describes it.
@@ -257,6 +267,51 @@ func (c *Command) Info() CommandInfo {
 	}
 }
 
+// SchemaIndex is what there is to describe: the output contract and each group
+// with its verbs. Group and Schema have the commands themselves.
+type SchemaIndex struct {
+	Envelope Contract    `json:"envelope"`
+	Groups   []GroupInfo `json:"groups"`
+	Commands []string    `json:"commands"`
+	More     string      `json:"more"`
+}
+
+// SchemaIndex lists the groups, and the commands that stand in none.
+func (r *Registry) SchemaIndex() SchemaIndex {
+	s := r.Schema()
+	x := SchemaIndex{Envelope: s.Envelope, Groups: s.Groups,
+		More: "corex schema <group> or <command> describes it, corex schema errors the error codes, corex schema --all everything"}
+	for i := range x.Groups {
+		x.Groups[i].Verbs = r.subcommandNames(strings.Fields(x.Groups[i].Name))
+	}
+	for _, c := range r.Commands {
+		if len(c.Path) == 1 {
+			x.Commands = append(x.Commands, c.Name())
+		}
+	}
+	return x
+}
+
+// SchemaGroup is one group and every command below it.
+type SchemaGroup struct {
+	GroupInfo
+	Commands []CommandInfo `json:"commands"`
+}
+
+// SchemaGroup describes the group words name; false when they name none.
+func (r *Registry) SchemaGroup(words []string) (SchemaGroup, bool) {
+	if len(words) == 0 || !r.isGroup(words) {
+		return SchemaGroup{}, false
+	}
+	g := SchemaGroup{GroupInfo: GroupInfo{Name: strings.Join(words, " "), Summary: r.groupSummary(words), Verbs: r.subcommandNames(words)}}
+	for _, c := range r.Commands {
+		if len(c.Path) >= len(words) && slices.Equal(c.Path[:len(words)], words) {
+			g.Commands = append(g.Commands, c.Info())
+		}
+	}
+	return g, true
+}
+
 // Schema is the whole command set and the output contract.
 type Schema struct {
 	Envelope Contract      `json:"envelope"`
@@ -267,8 +322,9 @@ type Schema struct {
 
 // GroupInfo is a noun as `schema` describes it.
 type GroupInfo struct {
-	Name    string `json:"name"`
-	Summary string `json:"summary"`
+	Name    string   `json:"name"`
+	Summary string   `json:"summary"`
+	Verbs   []string `json:"verbs,omitempty"`
 }
 
 // Contract states where results and errors go.

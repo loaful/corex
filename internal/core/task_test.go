@@ -63,7 +63,9 @@ func TestSessionNoticeCarriesTheMailCommands(t *testing.T) {
 		"/x/corex mail send --to <handle>",
 		"end your turn",
 		"the agent that briefed you",
-		"Before you start or summon a peer, run `/x/corex skill show session --text`; `/x/corex skill list` lists the topics.",
+		"`/x/corex agent summon <role or handle> --subject \"…\" --body @<brief>`",
+		"`/x/corex agent retire <handle>…`",
+		"This notice is what you need to begin",
 	} {
 		if !strings.Contains(n, want) {
 			t.Errorf("notice lacks %q:\n%s", want, n)

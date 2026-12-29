@@ -911,8 +911,10 @@ func leadBrief(g epicGrant, crewName, dir string) string {
 	return "Load skill run-goal. Execute the goal contract " + at + "; it is the grant. " +
 		"Done when every DONE WHEN line holds on fresh evidence, or when every Slice left is blocked " +
 		"(a thrash fuse, a Boundaries item, or a Slice it builds on) and the hand-back lists each under Blocked on me. " +
-		"run-goal sets the Slices and their review; when it calls for a reviewer, summon it with " +
-		"`corex agent summon reviewer --grant <grant file> --kind todo --subject … --body …`, naming each branch and its base, " +
+		"The grant receipt in your start notice is that grant, checked: with `complete: true` you need no `corex epic grant` before you begin. " +
+		"run-goal sets the Slices and their review; when it calls for a reviewer, summon it with its first range, " +
+		"`corex agent summon reviewer --subject … --body …`, naming each branch and its base (it cites the grant by itself), " +
+		"send later ranges with `corex mail reply <id of its answer> --body …`, close it with `corex agent retire <handle>`, " +
 		"and end with `corex epic handback @<file>`. " +
 		"The user sees each Slice's stage: name them once they are split, `corex epic progress \"S1=implementing:<title>\" \"S2=queued:<title>\" --branch S1=<branch>`, " +
 		"and say a change of stage with the message that makes it (`--progress S1=review` on agent summon, mail reply, and epic handback), " +

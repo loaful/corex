@@ -110,7 +110,20 @@ func (e Env) Summon(ctx context.Context, loc Location, r SummonRequest) (SummonR
 		return SummonResult{}, errors.New("no AMQ identity for this pane, so nothing can summon")
 	}
 	if r.Kind == "" {
-		r.Kind = "question"
+		r.Kind = summonKind(r.Target)
+	}
+	if r.Grant == "" && r.Asked == "" {
+		// The lead's brief is work on its Epic's grant, whichever file it is
+		// at now.
+		if lead, err := e.sessionLead(caller); err != nil {
+			return SummonResult{}, err
+		} else if lead {
+			head, _, err := e.grantHead(caller.SessionID)
+			if err != nil {
+				return SummonResult{}, err
+			}
+			r.Grant = head.Grant
+		}
 	}
 	// Before any mail or pane: a refused summoner leaves nothing behind.
 	if g, err := e.guardSummoner(caller); err != nil {
@@ -1073,6 +1086,18 @@ func (e Env) Adopted(res SummonResult, h core.Handle) (SummonResult, error) {
 		res.Cwd = a.Cwd
 	}
 	return res, nil
+}
+
+// summonKind is the kind of a message to target that names none: what one asks
+// of a reviewer, of another role, and of an agent known by its handle.
+func summonKind(target string) string {
+	switch {
+	case core.LooksLikeHandle(target):
+		return "question"
+	case core.Role(target) == "reviewer":
+		return "review_request"
+	}
+	return "todo"
 }
 
 // startAuthorized is why r may not start a new agent, or "": it needs the

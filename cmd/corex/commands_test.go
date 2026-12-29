@@ -486,7 +486,7 @@ func TestEpicGoalStdinFeedsTheGrant(t *testing.T) {
 	}
 }
 
-// agent retire takes one handle, then its flags; anything else is usage,
+// agent retire takes handles, then its flags; anything else is usage,
 // a hostile handle invalid input, both before any caller lookup.
 func TestRetireUsage(t *testing.T) {
 	isolate(t)
@@ -494,7 +494,8 @@ func TestRetireUsage(t *testing.T) {
 	check(t, []want{
 		{[]string{"agent", "retire"}, 2, "usage"},
 		{[]string{"agent", "retire", "--force"}, 2, "usage"},
-		{[]string{"agent", "retire", "codex-01", "extra"}, 2, "usage"},
+		{[]string{"agent", "retire", "codex-01", "extra/x"}, 2, "invalid_input"},
+		{[]string{"agent", "retire", "codex-01", "codex-02"}, 5, "failed_precondition"},
 		{[]string{"agent", "retire", "codex-01", "--nope"}, 2, "usage"},
 		{[]string{"agent", "retire", "../../etc/passwd"}, 2, "invalid_input"},
 		{[]string{"agent", "retire", "codex-01"}, 5, "failed_precondition"},
@@ -589,7 +590,7 @@ func TestTrustGrantAndRootCommands(t *testing.T) {
 		{[]string{"trust", "grant"}, 2, "usage"},
 		{[]string{"trust", "grant", "-x"}, 2, "usage"},
 		{[]string{"trust", "grant", filepath.Join(home, "missing")}, 2, "invalid_input"},
-		{[]string{"trust", "root"}, 2, "usage"},
+		{[]string{"trust", "root"}, 0, ""},
 		{[]string{"trust", "root", "list", "x"}, 2, "usage"},
 		{[]string{"trust", "root", "add"}, 2, "usage"},
 		{[]string{"trust", "root", "ls"}, 2, "usage"},
@@ -1282,9 +1283,9 @@ func TestEpicAmendGroupAndHelpRendering(t *testing.T) {
 	for _, want := range []string{
 		"\nSubcommands:\n",
 		"  list     ",
-		"  show     ",
-		"  approve  ",
-		"  drop     ",
+		"  show <am>     ",
+		"  approve <am> --expected-sha256  ",
+		"  drop <am>     ",
 		"\nFlags:\n",
 		"  --op-id          (op_id) ",
 		"  --json | --text  output mode",
@@ -1297,28 +1298,14 @@ func TestEpicAmendGroupAndHelpRendering(t *testing.T) {
 		t.Errorf("epic amend --help --text marks a flag required:\n%s", r.stdout)
 	}
 
-	// epic amend --help in JSON mode populates data.commands with all four subcommands.
+	// epic amend --help in JSON mode is the same page, and nothing beside it.
 	code, env := machine(t, "epic", "amend", "--help")
 	if code != 0 {
 		t.Fatalf("epic amend --help --json: exit %d %+v", code, env.Error)
 	}
-	var amendHelp struct {
-		Command  string `json:"command"`
-		Help     string `json:"help"`
-		Commands []struct {
-			Name string `json:"name"`
-		} `json:"commands"`
-	}
-	if err := json.Unmarshal(env.Data, &amendHelp); err != nil {
-		t.Fatalf("decode epic amend --help: %v", err)
-	}
-	var subNames []string
-	for _, c := range amendHelp.Commands {
-		subNames = append(subNames, c.Name)
-	}
-	wantSubs := []string{"epic amend list", "epic amend show", "epic amend approve", "epic amend drop"}
-	if !slices.Equal(subNames, wantSubs) {
-		t.Errorf("epic amend --help commands = %v, want %v", subNames, wantSubs)
+	var page map[string]string
+	if err := json.Unmarshal(env.Data, &page); err != nil || len(page) != 2 || page["command"] != "epic amend" || page["help"] != r.stdout {
+		t.Errorf("epic amend --help as JSON: %v %s", err, env.Data)
 	}
 
 	// Bare epic amend reports available subcommands alongside the proposal signature.

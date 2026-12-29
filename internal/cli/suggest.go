@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/fault"
 )
 
@@ -90,9 +91,29 @@ func didYouMean(e *fault.Error, suggestions []string) *fault.Error {
 	return e.WithHint(hint).With("suggestions", suggestions)
 }
 
+// meant is didYouMean for one word of a command line: when only one thing can
+// have been meant, the next step is the whole command with it, and the caller's
+// other words (after) as they were.
+func meant(e *fault.Error, before, suggestions, after []string) *fault.Error {
+	e = didYouMean(e, suggestions)
+	if len(suggestions) != 1 {
+		return e
+	}
+	line := slices.Clone(before)
+	line = append(line, suggestions[0])
+	for _, w := range after {
+		line = append(line, core.ShellWord(w))
+	}
+	next := strings.Join(line, " ")
+	if len(next) > movedHintMax {
+		return e
+	}
+	return e.WithNext(next)
+}
+
 // unknownWord is the usage error for a word that names nothing under group,
-// with the words it may have meant.
-func (r *Registry) unknownWord(group []string, word string) *fault.Error {
+// with the words it may have meant; after is what followed it.
+func (r *Registry) unknownWord(group []string, word string, after []string) *fault.Error {
 	kind := "command"
 	if len(group) > 0 {
 		kind = "verb for corex " + strings.Join(group, " ")
@@ -101,7 +122,7 @@ func (r *Registry) unknownWord(group []string, word string) *fault.Error {
 	for _, s := range suggest(word, r.subcommandNames(group)) {
 		full = append(full, strings.Join(append(append([]string{"corex"}, group...), s), " "))
 	}
-	return didYouMean(groupUsage(group, "unknown %s %s", kind, q(word)), full)
+	return meant(groupUsage(group, "unknown %s %s", kind, q(word)), nil, full, after)
 }
 
 // unknownGroupFlag is the usage error for flag, given to a group (or to
@@ -136,8 +157,8 @@ func (r *Registry) childHint(c *Command, rest []string, err *fault.Error) *fault
 }
 
 // unknownFlag is the usage error for a flag c does not declare, with the
-// flags it may have meant.
-func (c *Command) unknownFlag(name string) *fault.Error {
+// flags it may have meant; it is words[i] of c's own words.
+func (c *Command) unknownFlag(name string, words []string, i int) *fault.Error {
 	cands := []string{"json", "text", "help"}
 	for _, f := range c.Flags {
 		cands = append(append(cands, f.Name), f.Aliases...)
@@ -146,7 +167,32 @@ func (c *Command) unknownFlag(name string) *fault.Error {
 	for _, s := range suggest(name, cands) {
 		full = append(full, "--"+s)
 	}
-	return didYouMean(Usage(c, "unknown flag --%s", Visible(name)), full)
+	before := []string{"corex " + c.Name()}
+	for _, w := range c.ownWords(words[:i]) {
+		before = append(before, core.ShellWord(w))
+	}
+	after := c.ownWords(words[i+1:])
+	if _, val, ok := strings.Cut(words[i], "="); ok {
+		after = slices.Insert(after, 0, val)
+	}
+	return meant(Usage(c, "unknown flag --%s", Visible(name)), before, full, after)
+}
+
+// ownWords is words without the global flags that stand among them; one that is
+// the value of a flag of c stays.
+func (c *Command) ownWords(words []string) []string {
+	var own []string
+	for i := 0; i < len(words); i++ {
+		if isGlobal(words[i]) {
+			continue
+		}
+		own = append(own, words[i])
+		if f := c.flag(strings.TrimPrefix(words[i], "--")); f != nil && strings.HasPrefix(words[i], "--") && f.Kind != KindBool && i+1 < len(words) {
+			i++
+			own = append(own, words[i])
+		}
+	}
+	return own
 }
 
 // HelpFor is the help page words name: a command's, a group's, or with no
@@ -166,7 +212,7 @@ func (r *Registry) HelpFor(words []string) (Help, error) {
 	for k < len(words) && r.isGroup(words[:k+1]) {
 		k++
 	}
-	return Help{}, r.unknownWord(words[:k], words[k])
+	return Help{}, r.unknownWord(words[:k], words[k], nil)
 }
 
 // versionFlag reports whether args ask for the version the way most CLIs

@@ -414,3 +414,29 @@ func TestAFencedCloseKeepsItsHandBack(t *testing.T) {
 		t.Errorf("the retry: %+v %v", res, err)
 	}
 }
+
+// An Epic's lead summons on its Epic's grant without naming it, the head
+// revision's; anyone else still names the grant or the user's words.
+func TestALeadSummonsOnItsEpicsGrant(t *testing.T) {
+	e, _, _ := amendWorld(t)
+	lead := recordNamed(t, e, "agy-05")
+	at := Location{Block: lead.BlockID}
+	term := e.Rex.(*fakeTerm)
+	term.windows, term.sessions = map[string]string{lead.BlockID: "window:e"}, map[string]string{"window:e": "session:e"}
+	r := SummonRequest{Target: "reviewer", Subject: "s", Body: "b", DryRun: true}
+	res, err := e.Summon(context.Background(), at, r)
+	if err != nil || strings.Contains(res.Reason, "--grant") {
+		t.Fatalf("the lead: %+v %v", res, err)
+	}
+	if err := e.Store.PutSessionPolicy(store.SessionPolicy{Kind: store.PolicyEpic, SessionID: "session:e", Server: fakeServer, LeadRole: lead.Role, LeadHandle: "agy-99"}); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := e.Summon(context.Background(), at, r); err != nil || res.Action != "refused" || !strings.Contains(res.Reason, "--grant") {
+		t.Errorf("one that is no lead: %+v %v", res, err)
+	}
+	for target, want := range map[string]string{"reviewer": "review_request", "architect": "todo", "codex-01": "question"} {
+		if got := summonKind(target); got != want {
+			t.Errorf("a message to %s is a %s, want %s", target, got, want)
+		}
+	}
+}
