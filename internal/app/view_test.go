@@ -710,6 +710,11 @@ func TestTheListSaysWhatWaitsAndWhatComesNext(t *testing.T) {
 	if w := got[1]; w.Kind != "question" || w.Seq != q || w.Text != "Which one?" || len(w.Choices) != 2 || !strings.HasPrefix(w.Next, fmt.Sprintf("corex hub reply %d ", q)) {
 		t.Errorf("the question: %+v", w)
 	}
+	// Of a report it says what is blocked on the user, however far down.
+	add(store.HubInboxEntry{Kind: store.InboxHandBack, HandBackSeq: 3, Body: strings.Repeat("Long.\n", handBackTextMax) + "## Blocked on me\n- The logo.\n\n## Found\nnone"})
+	if w := waits(); w[len(w)-1].Text != "Blocked on me:\n- The logo." {
+		t.Errorf("the report: %+v", w[len(w)-1])
+	}
 	// Of a Hub the caller named, the next command names it too.
 	named := []CockpitEpic{{SessionID: "session:a"}}
 	if err := e.WaitsOf(dir, true, named); err != nil {

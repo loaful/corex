@@ -918,7 +918,8 @@ func leadBrief(g epicGrant, crewName, dir string) string {
 		"and end with `corex epic handback @<file>`. " +
 		"The user sees each Slice's stage: name them once they are split, `corex epic progress \"S1=implementing:<title>\" \"S2=queued:<title>\" --branch S1=<branch>`, " +
 		"and say a change of stage with the message that makes it (`--progress S1=review` on agent summon, mail reply, and epic handback), " +
-		"or else with `corex epic progress S1=done S2=implementing`. The stages are " + store.Stages + "."
+		"or else with `corex epic progress S1=done S2=implementing`. The stages are " + store.Stages + ". " +
+		"That and the hand-back are your whole report: the personal agent reads them, and takes no mail from you."
 }
 
 // clientBrief is brief for the lead of an Epic a client program opened

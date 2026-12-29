@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 
@@ -59,7 +60,7 @@ func untitledWarning(ids []string) []string {
 
 // progressChange is what the arguments and flags of epic progress say.
 func progressChange(in cli.Input) (c store.ProgressChange, err error) {
-	bad := func(field string, err error) error {
+	bad := func(field string, err error) *fault.Error {
 		return fault.New(fault.InvalidInput, "%v", err).With("field", field).WithHint("run `corex epic progress --help`")
 	}
 	for _, p := range []struct {
@@ -69,6 +70,9 @@ func progressChange(in cli.Input) (c store.ProgressChange, err error) {
 	}{{"<slice>", in.Args["slice"], c.AddStage}, {"--branch", in.All("branch"), c.AddBranch}, {"--note", in.All("note"), c.AddNote}} {
 		for _, v := range p.values {
 			if err := p.add(v); err != nil {
+				if next := strayBranch(in); next != "" && p.field == "<slice>" {
+					return c, bad("--branch", fmt.Errorf("--branch takes one ID=BRANCH: say it again for each")).WithNext(next)
+				}
 				return c, bad(p.field, err)
 			}
 		}
@@ -83,6 +87,37 @@ func progressChange(in cli.Input) (c store.ProgressChange, err error) {
 		c.PlanComplete = &complete
 	}
 	return c, nil
+}
+
+// strayBranch is the whole command for one whose --branch was followed by
+// several ID=BRANCH, of which only the first is the flag's; "" for any other.
+func strayBranch(in cli.Input) string {
+	if !in.Has("branch") {
+		return ""
+	}
+	line, flags := []string{"corex", "epic", "progress"}, []string{}
+	for _, v := range in.Args["slice"] {
+		var one store.ProgressChange
+		switch {
+		case one.AddStage(v) == nil:
+			line = append(line, core.ShellWord(v))
+		case one.AddBranch(v) == nil:
+			flags = append(flags, "--branch", core.ShellWord(v))
+		default:
+			return ""
+		}
+	}
+	for _, name := range []string{"branch", "note", "drop", "plan", "goal-id", "summary", "fields"} {
+		for _, v := range in.All(name) {
+			flags = append(flags, "--"+name, core.ShellWord(v))
+		}
+	}
+	for _, name := range []string{"replace", "clear", "dry-run"} {
+		if in.Bool(name) {
+			flags = append(flags, "--"+name)
+		}
+	}
+	return strings.Join(append(line, flags...), " ")
 }
 
 // progressFlag is the flag by which a lead reports a stage with the message or

@@ -105,7 +105,13 @@ type EpicWait struct {
 	Text    string    `json:"text"`
 	Choices []string  `json:"choices,omitempty"`
 	AmendID string    `json:"am_id,omitempty"`
-	Next    string    `json:"next"`
+	// Words and Releases are what an amendment asks the user to approve, and
+	// Contract says that it changes the contract too (epic amend show has the
+	// difference).
+	Words    string          `json:"words,omitempty"`
+	Releases []store.Release `json:"releases,omitempty"`
+	Contract bool            `json:"new_contract,omitempty"`
+	Next     string          `json:"next"`
 }
 
 // waitTextMax bounds, in characters, what a wait says of a question or an
@@ -134,6 +140,9 @@ func (e Env) WaitsOf(dir string, named bool, epics []CockpitEpic) error {
 		}
 		for _, x := range waits {
 			w := epicWait(x)
+			if err := e.fillWait(&w, dir, x); err != nil {
+				return err
+			}
 			w.Next += hub
 			c.Waits = append(c.Waits, w)
 		}
@@ -152,6 +161,50 @@ func epicWait(x store.HubInboxEntry) EpicWait {
 		w.Kind = "question"
 	}
 	return w
+}
+
+// fillWait adds what the inbox entry x of the Hub at dir only points to: what
+// the hand-back says is blocked on the user, and what an amendment asks for.
+func (e Env) fillWait(w *EpicWait, dir string, x store.HubInboxEntry) error {
+	switch w.Kind {
+	case "hand_back":
+		body := x.Body
+		if hb, ok, err := e.Store.HandBack(x.Epic); err != nil {
+			return err
+		} else if ok && numbered(hb).Seq == x.HandBackSeq {
+			body = hb.Body
+		}
+		if s := section(body, "Blocked on me"); s != "" {
+			w.Text = waitText("Blocked on me:\n"+s, waitTextMax)
+		}
+	case "amendment":
+		a, ok, err := e.Store.Amendment(x.Epic, dir, x.AmendID)
+		if err != nil || !ok {
+			return err
+		}
+		w.Words, w.Releases, w.Contract = waitText(a.Words, waitTextMax), a.Releases, a.ContractSHA256 != nil
+	}
+	return nil
+}
+
+// section is what stands under the heading title of the Markdown text s, up to
+// the next heading; "" without one.
+func section(s, title string) string {
+	var in bool
+	var out []string
+	for line := range strings.Lines(s) {
+		if strings.HasPrefix(line, "#") {
+			if in {
+				break
+			}
+			in = strings.EqualFold(strings.TrimSpace(strings.TrimLeft(line, "#")), title)
+			continue
+		}
+		if in {
+			out = append(out, line)
+		}
+	}
+	return strings.TrimSpace(strings.Join(out, ""))
 }
 
 func waitText(s string, limit int) string {

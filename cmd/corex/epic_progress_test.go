@@ -42,6 +42,11 @@ func TestEpicProgressIsValidatedFirst(t *testing.T) {
 		{[]string{"epic", "progress", "--input", `{"unknown":1}`}, 2, "usage"},
 		{[]string{"mail", "send", "--to", "codex-01", "--subject", "s", "--body", "b", "--progress", "S1=wip"}, 2, "invalid_input"},
 	})
+	// Several branches behind one --branch: the next step says it for each.
+	code, env := machine(t, "epic", "progress", "S1=done", "S2=implementing:It's on", "--branch", "S1=x/s1", "S2=x/s2", "--dry-run")
+	if want := `corex epic progress S1=done 'S2=implementing:It'\''s on' --branch 'S2=x/s2' --branch 'S1=x/s1' --dry-run`; code != 2 || nextOf(env.Error.NextAction) != want {
+		t.Errorf("exit %d, next %s\nwant %s", code, nextOf(env.Error.NextAction), want)
+	}
 	for _, f := range []string{marker, state} {
 		if _, err := os.Stat(f); err == nil {
 			t.Errorf("a refused report made %s", f)

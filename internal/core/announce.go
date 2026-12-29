@@ -134,9 +134,9 @@ func SessionNotice(h Handle, role, bin, unreadMail string) string {
 // its task never renames.
 func TaskNotice(h Handle, role, titleCmd, task string) string {
 	if task != "" {
-		return fmt.Sprintf("Pane label: your pane shows `%s`. A todo or review request you take shows there by itself, and so does the Slice a lead reports; for a task that came another way, run `%s \"<new task in a few words>\"`. %s", PaneLabel(h, role, task), titleCmd, EpicRule)
+		return fmt.Sprintf("Pane label: your pane shows `%s`. A todo or review request you take shows there by itself, and so does the Slice a lead reports; for longer work that came another way, run `%s \"<new task in a few words>\"`. %s", PaneLabel(h, role, task), titleCmd, EpicRule)
 	}
-	return fmt.Sprintf("Pane label: your pane shows only `%s`. A todo or review request you take shows after your handle by itself, and so does the Slice a lead reports. For a task that came another way (usually the user's first request), show it with `%s \"<task in a few words>\"` as soon as you know it, and again when it changes. Do this even if you never use AMQ. %s", PaneHead(h, role), titleCmd, EpicRule)
+	return fmt.Sprintf("Pane label: your pane shows only `%s`. A todo or review request you take shows after your handle by itself, and so does the Slice a lead reports. For work that came another way (usually from the user), show it with `%s \"<task in a few words>\"` as soon as you know it, and again when it changes, even if you never use AMQ; what you finish in one turn needs none. %s", PaneHead(h, role), titleCmd, EpicRule)
 }
 
 // EpicRule tells an agent that the Rex session label is not its to set.
