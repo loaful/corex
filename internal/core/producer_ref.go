@@ -8,8 +8,8 @@ import (
 	"unicode"
 )
 
-// ProducerRefMax bounds a `hub notify --ref`: a maximal feed cursor
-// (feed:<source>:<128-byte instance>:<seq>) is longer than an id's 128 bytes.
+// ProducerRefMax bounds a `hub notify --ref`: a feed whose cursor is, say, a
+// 128-byte instance and a seq needs a ref longer than an id's 128 bytes.
 const ProducerRefMax = 256
 
 var (

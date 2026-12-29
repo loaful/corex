@@ -61,7 +61,7 @@ Three runtime details confirmed by this trace:
 
 ## PTY screen captures
 
-Paths below substitute `<probe-dir>` for the user-private temporary directory and `<corex-bin>` for the built candidate binary path; all other characters are verbatim from the 40x120 VT screen dump.
+The captures below substitute `<probe-dir>` for the user-private temporary directory, `<corex-bin>` for the built candidate binary path, and `[goal-stop-gate-probe]` for the session's label; all other characters are verbatim from the 40x120 VT screen dump.
 
 ### After the Stop gate fired (`paused_screen.txt`)
 
