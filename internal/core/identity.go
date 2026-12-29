@@ -320,7 +320,8 @@ func cutTaskPrefix(s string, atoms []string) (string, bool) {
 		}
 		if strings.ContainsRune(taskPrefixSeparators, r) {
 			if r == '-' && !spaced {
-				if next, _ := utf8.DecodeRuneInString(after[size:]); wordRune(next) {
+				next, n := utf8.DecodeRuneInString(after[size:])
+				if n > 0 && !unicode.IsSpace(next) {
 					return "", false
 				}
 			}

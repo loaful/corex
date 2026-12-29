@@ -64,7 +64,7 @@ func paneRole(role string) string {
 // agent whose tab is to show want: want itself, its pane label (a resume's
 // tab opens with it, without the agent's project), or the label a start's tab
 // opens with.
-func adapterTab(label, want string) bool {
+func adapterTab(label, want, project string) bool {
 	head, role, task := splitLabel(want)
 	if head == "" {
 		return false
@@ -79,26 +79,21 @@ func adapterTab(label, want string) bool {
 	// A tab's head word is shorter or names the place where its agent's pane
 	// head keeps the role word (coord, hub, standby), and its task may carry a
 	// prefix an earlier version kept: a tab opened for the resumed agent shows
-	// that pane label, which is still the adapter's when handle, pane role, and
-	// normalized task are the same.
+	// that pane label, which is still the adapter's when its head is a pane
+	// head of the same handle and pane role and its normalized task is the
+	// same. The tab's own head must be a pane head as it stands, never a name
+	// with a project-like prefix taken off it.
 	h, _, ok := adapterHead(head)
 	if !ok {
 		return false
 	}
-	lhead, lrole, ltask := splitLabel(label)
-	if lhead == "" || lrole != paneRole(role) {
+	lhead, ltail, _ := strings.Cut(label, "|")
+	lhead = strings.TrimSpace(lhead)
+	lh, lrole, ok := adapterHead(lhead)
+	if !ok || lh != h || lrole != paneRole(role) {
 		return false
 	}
-	if lh, _, ok := adapterHead(lhead); !ok || lh != h {
-		return false
-	}
-	project := ""
-	if role != hubTab {
-		if i := strings.Index(want, projectSeparator); i >= 0 {
-			project = want[:i]
-		}
-	}
-	return CleanTask(ltask, TaskHead{Project: project, Role: lrole, Handle: h}) == task
+	return CleanTask(Task(ltail), TaskHead{Project: project, Role: lrole, Handle: h}) == task
 }
 
 // TabState is a tab's entry in the adapter's tab ledger: its mode, and the
@@ -125,10 +120,13 @@ type TabState struct {
 // contend for it, drops the agent's label it shows to that label's task;
 // one with no agent changes nothing. A manual tab and an unknown tab with any
 // other name are never renamed.
-func FollowTab(t TabState, label string, agents int, want string) (TabState, string) {
+// project is the project name of the agent whose tab is to show want (""
+// for none): a tab label may shorten it or hide it when the name holds the
+// separator, so it comes from the record and not the label.
+func FollowTab(t TabState, label string, agents int, want, project string) (TabState, string) {
 	switch t.Mode {
 	case "":
-		if !PlaceholderTab(label) && (agents != 1 || !adapterTab(label, want)) {
+		if !PlaceholderTab(label) && (agents != 1 || !adapterTab(label, want, project)) {
 			return t, ""
 		}
 		t = TabState{Mode: WindowAuto, Last: label}

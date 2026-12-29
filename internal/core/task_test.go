@@ -143,6 +143,11 @@ func TestCleanTaskDropsRepeatedLabelHeadPrefixes(t *testing.T) {
 		"Hub-api: fix login":                        "Hub-api: fix login",
 		"Hub总控: fix login":                          "Hub总控: fix login",
 		"alpha-fix login":                           "alpha-fix login",
+		"alpha- fix login":                          "fix login",
+		"alpha -fix login":                          "fix login",
+		"alpha--billing: fix login":                 "alpha--billing: fix login",
+		"alpha-- fix login":                         "alpha-- fix login",
+		"alpha-":                                    "",
 	} {
 		if got := CleanTask(in, head); got != want {
 			t.Errorf("CleanTask(%q) = %q, want %q", in, got, want)
