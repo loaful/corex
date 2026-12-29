@@ -30,9 +30,11 @@ type ProjectSendRequest struct {
 	Body    string
 	Asked   string
 	OpID    string
-	// NoOpen: the project is only told, so nobody is opened for it.
-	NoOpen bool
-	DryRun bool
+	// Informs: the message only informs the project: it asks for no answer, opens
+	// no Coordinator, starts no ten-minute clock, and is not listed as
+	// unanswered.
+	Informs bool
+	DryRun  bool
 }
 
 // ProjectSendResult is what was kept, who is there to hear it (nobody while
@@ -108,7 +110,7 @@ func (e Env) SendToProject(ctx context.Context, op Operator, r ProjectSendReques
 	if !found {
 		d = core.Project{Hub: scope.hubDir, Name: r.Project}
 	}
-	x := store.HubInboxEntry{Project: d.Name, Body: r.Body, Asked: r.Asked, NoOpen: r.NoOpen, By: op.By()}
+	x := store.HubInboxEntry{Project: d.Name, Body: r.Body, Asked: r.Asked, Informs: r.Informs, By: op.By()}
 	sent, replayed, err := e.sentBefore(scope.hubDir, x, r.OpID)
 	if err != nil {
 		return ProjectSendResult{}, err
@@ -148,7 +150,7 @@ func (e Env) SendToProject(ctx context.Context, op Operator, r ProjectSendReques
 	if a, stands, err = e.appointed(d); err != nil {
 		return res, err
 	}
-	if stands && !kept.NoOpen && !o.Opening {
+	if stands && !kept.Informs && !o.Opening {
 		// Somebody hears it, and the keeper sees whether they take it up.
 		e.startProjectKeeper(ctx, d.Hub)
 	}
@@ -335,7 +337,7 @@ func (e Env) sentBefore(dir string, x store.HubInboxEntry, opID string) (kept st
 // message. Whom an answer goes to is no part of it: that follows from the
 // message it answers.
 func sameMessage(kept, x store.HubInboxEntry, opID string) error {
-	if kept.Kind != store.InboxMessage || kept.InReplyTo != x.InReplyTo || kept.Body != x.Body || kept.Asked != x.Asked || kept.NoOpen != x.NoOpen || kept.Reply != x.Reply || kept.OnTheWay != x.OnTheWay || x.InReplyTo == 0 && kept.Project != x.Project {
+	if kept.Kind != store.InboxMessage || kept.InReplyTo != x.InReplyTo || kept.Body != x.Body || kept.Asked != x.Asked || kept.Informs != x.Informs || kept.Reply != x.Reply || kept.OnTheWay != x.OnTheWay || x.InReplyTo == 0 && kept.Project != x.Project {
 		return refusal(fault.Conflict, "op_id_reused", "--op-id %q already sent another message (inbox entry %d)", opID, kept.Seq)
 	}
 	return nil
@@ -416,7 +418,8 @@ func (m ProjectMessage) line() string {
 }
 
 // openMessages is the messages to the projects of the Hub directory dir that
-// nothing has answered, by project, the oldest first. An answer asks for none.
+// ask for an answer and that nothing has answered, by project, the oldest first.
+// An answer asks for none, and neither does a message that only informs.
 func (e Env) openMessages(dir string) (map[string][]ProjectMessage, error) {
 	k, err := e.projectTasks(dir)
 	if err != nil {
@@ -424,7 +427,7 @@ func (e Env) openMessages(dir string) (map[string][]ProjectMessage, error) {
 	}
 	out := map[string][]ProjectMessage{}
 	for _, t := range k.tasks {
-		if t.Answer != 0 {
+		if t.Answer != 0 || t.Informs {
 			continue
 		}
 		m := t.view()

@@ -88,7 +88,7 @@ type InboxEntry struct {
 	To                   core.Handle         `json:"to,omitempty"`
 	FromProject          string              `json:"from_project,omitempty"`
 	Asked                string              `json:"asked,omitempty"`
-	NoOpen               bool                `json:"no_open,omitempty"`
+	Informs              bool                `json:"informs,omitempty"`
 	OnTheWay             bool                `json:"on_the_way,omitempty"`
 	Reply                string              `json:"reply,omitempty"`
 	HubKey               core.HubKey         `json:"hub_key,omitempty"`

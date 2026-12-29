@@ -45,7 +45,7 @@ const (
 	reasonNoHubSession   = "no_hub_session"
 	reasonStartFailed    = "start_failed"
 	reasonOutcomeUnknown = "outcome_unknown"
-	reasonNoOpen         = "no_open"
+	reasonInforms        = "informs"
 	reasonKeptBefore     = "kept_before"
 )
 
@@ -95,7 +95,7 @@ func (e Env) callsFor(x store.HubInboxEntry) (d core.Project, ok bool, err error
 	switch x.Kind {
 	case store.InboxMessage:
 		d = messageOwner(x).Project
-		return d, !d.IsZero() && x.InReplyTo == 0 && !x.NoOpen, nil
+		return d, !d.IsZero() && x.InReplyTo == 0 && !x.Informs, nil
 	case store.InboxHandBack, store.InboxAttention:
 	default:
 		return d, false, nil
@@ -836,7 +836,7 @@ func (e Env) coordinatorFor(ctx context.Context, d core.Project, x store.HubInbo
 	var o store.ProjectOpening
 	seq := x.Seq
 	before := seq <= a.SinceSeq
-	if stands && !x.NoOpen && !before {
+	if stands && !x.Informs && !before {
 		wait, cancel := context.WithTimeout(ctx, openingAnswer)
 		defer cancel()
 		var err error
@@ -858,8 +858,8 @@ func (e Env) coordinatorFor(ctx context.Context, d core.Project, x store.HubInbo
 	v := viewCoordinator(stands, seat, o, seq <= o.Covers)
 	if v.Status == CoordinatorVacant {
 		switch {
-		case x.NoOpen:
-			v.Reason = reasonNoOpen
+		case x.Informs:
+			v.Reason = reasonInforms
 		case before:
 			v.Reason = reasonKeptBefore
 		case o.Takes(seq):

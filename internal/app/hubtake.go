@@ -330,6 +330,14 @@ func (e Env) takeLocked(ctx context.Context, me agent, hub core.HubKey, r TakeRe
 	live = live && (gone == nil || !sameBinding(owner, *gone))
 	switch {
 	case live && was.is(to):
+		// Already the caller's (or its project's): nothing changes, and the act of
+		// taking it up is kept, so that a task of its project it carries is under
+		// way.
+		if !r.DryRun {
+			if err := e.noteTaken(hub, r.Session); err != nil {
+				return res, nil, err
+			}
+		}
 		return res, nil, nil
 	case live && !r.Force && owner.Handle == me.Handle:
 		// The caller is the agent that hears it already: taking it over names
@@ -360,7 +368,7 @@ func (e Env) setOwner(hub core.HubKey, session string, to epicOwner, me agent) e
 		return err
 	}
 	if ok && speaksFor(lc, hub) {
-		lc.Project, lc.PersonalHandle, lc.PersonalSessionID, lc.OwnedAt = to.Project.Name, me.Handle, me.SessionID, now
+		lc.Project, lc.PersonalHandle, lc.PersonalSessionID, lc.OwnedAt, lc.TakenAt = to.Project.Name, me.Handle, me.SessionID, now, now
 		return e.Store.PutEpicLifecycle(lc)
 	}
 	links, err := e.linksToEpic(session)
@@ -374,6 +382,19 @@ func (e Env) setOwner(hub core.HubKey, session string, to epicOwner, me agent) e
 		}
 	}
 	return fmt.Errorf("%s has no link to %s", session, hub)
+}
+
+// noteTaken records that the Epic was taken up with `hub take` by the agent that
+// owns it already: a task of its project that came before it is under way, and no
+// longer told as late (projecttask.go, begun). The caller holds LockEpicLifecycle.
+func (e Env) noteTaken(hub core.HubKey, session string) error {
+	now := e.Now().UTC()
+	lc, ok, err := e.Store.EpicLifecycle(session)
+	if err != nil || !ok || !speaksFor(lc, hub) {
+		return err
+	}
+	lc.TakenAt, lc.UpdatedAt = now, now
+	return e.Store.PutEpicLifecycle(lc)
 }
 
 // takePacket fills in what the Epic's new owner reads first.

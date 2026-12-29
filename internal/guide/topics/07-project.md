@@ -5,9 +5,9 @@ summary: A Hub's projects: folders where one personal agent works at a time, who
 # Projects
 
 A project is a folder directly under a Hub's `projects` directory, by its name.
-A personal agent first started in one has that project for good: moving, a
-compaction, or a resume elsewhere does not change it. An agent first started
-anywhere else has none, and works as before.
+A personal agent first started in one has that project for good (moving, a
+compaction, or a resume elsewhere does not change it); one first started anywhere
+else has none.
 
 ```bash
 corex project list                   # each project, its folder, who holds it, its open Epics and unanswered messages
@@ -43,47 +43,42 @@ since when, for which repositories, and in whose words.
 
 While nobody holds the project, corex opens the Coordinator itself, in a tab of
 the Hub's Rex session: at the appointment, and later once for each entry that
-wants an answer and that nobody is there to hear (a task sent with
-`project send`, a hand-back, an attention entry, a question). The command's
-`coordinator` says what came of it:
+wants an answer and that nobody can hear (a task, a hand-back, an attention, a
+question). The command's `coordinator` says what came of it: `here` and `opened`
+mean somebody hears it; `starting`, not known yet (nothing is lost, so do not
+repeat it); `vacant`, nobody is there and nothing asked for one (`--informs`);
+`not_opened`, with `reason` and `detail` (a `next_action` such as `corex trust
+grant` has the next entry tried again; after a start that failed with its tab
+open the project is paused, so tell the user and on their word run `project
+appoint <project> --asked "<their words>"` again).
 
-- `here`, `opened`: somebody hears it. `starting`: not known yet; nothing is
-  lost, so do not repeat the command.
-- `vacant`: nobody is there, and nothing asked for one (`--no-open`).
-- `not_opened`: `reason` and `detail` say why. With a `next_action` (such as
-  `corex trust grant`, the user's to run) the next entry has it tried again. After
-  a start that failed with its tab open the project is paused: tell the user, and
-  on their word run `project appoint <project> --asked "<their words>"` again.
-
-When the user wants another agent in the place of the one there (it is stuck, or
-they changed the model and want it now), add `--replace`: the old one keeps its tab
-and holds the project no more.
-
-The agent that holds the project is not restarted: it is the Coordinator from
-then on, and is told so at the user's next prompt to it; the same holds for the
-end. An agent opened beside it stands by (its tab says `standby`) and gets the
-project at the user's next prompt to it once nobody holds it, not only at its next
-start. Ending an appointment closes no tab and no Epic; `tasks` says what became of
-each task the project had not answered.
+`--replace` puts another agent in the place of the one there (the old one keeps
+its tab and holds the project no more). The holder is not restarted: it is the
+Coordinator from then on, told so at the user's next prompt to it, as at the end.
+An agent opened beside it stands by (tab `standby`) and gets the project at the
+user's next prompt to it once nobody holds it. Ending an appointment closes no tab
+and no Epic; `tasks` says what became of each task.
 
 Only the Coordinator and the user open, take over, close, revive, or unlink an
 Epic of the project; any other agent is refused (`coordinated`) and writes to it
-with `project send`. An Epic for no project in one of the project's repositories
-is refused too (`project_repository`): write to the project, or open it with
-`--no-project` when it is no work of the project. When the user says that an agent
-of no project should have one of its Epics, that agent takes it with
-`hub take <session> --force --asked "<their words>"`. Reading, `epic stop`,
-`epic amend`, `hub send`, and `hub reply` stay as they are.
+with `project send`. An Epic for no project in a repository of the project is
+refused too (`project_repository`): write to the project, or open it with
+`--no-project` when it is no work of the project. The user's word lets an agent
+of no project take a project's Epic with `hub take <session> --force --asked
+"<their words>"`. Reading, `epic stop`, `epic amend`, `hub send`, and `hub reply`
+stay as they are.
 
 A task sent to such a project comes back to whoever sent it:
 
 - **As the Coordinator**, open an Epic for a task with `epic open … --for
-  hub:<seq>`; more than one may be for it. When the last of them closes, corex
-  answers the task with what the leads handed back, so do not repeat it. Until then
-  `hub reply --kind progress` is a word on the way (`on_the_way`). A task that needs no Epic
-  is settled by `hub reply`, once: what comes after goes to its sender anew. While
-  tasks are unanswered, an Epic that is for none of them says so with
-  `--for none`; without either it is refused (`task_unnamed`, with the tasks).
+  hub:<seq>`; more than one may be for it, and opening one, or taking an Epic of
+  the project over (`hub take <session>`), stops the task's ten-minute clock. When
+  the last of them closes, corex answers the task with what the leads handed back,
+  so do not repeat it. Until then `hub reply --kind progress` is a word on the way
+  (`on_the_way`). A task that needs no Epic is settled by `hub reply`, once: what
+  comes after goes to its sender anew. While tasks are unanswered, an Epic that is
+  for none of them says so with `--for none`; without either it is refused
+  (`task_unnamed`, with the tasks).
 - **As the sender**, wait for the ring; it says `on_the_way` while the task is not
   settled. After ten minutes with neither an answer nor an Epic you and the user are
   told once: ask the user rather than send it again. When the user ends the
@@ -94,17 +89,24 @@ A task sent to such a project comes back to whoever sent it:
   only the user moves it (`--force --asked "<their words>"`).
 
 What a reply asks of the sender, `hub reply --kind`: `progress` is a word on the
-way, kept and readable in the Hub's inbox, and rings nobody while the project has
-a Coordinator to look after it; `question` asks the sender something and rings
-it; `cannot` says the task cannot be done, settles it and rings it; `answer`
-settles it and rings it. Without `--kind` a reply is `progress` while an Epic is
-open for the task, and `answer` otherwise. Without a Coordinator, every reply
-rings its sender.
+way, kept in the Hub's inbox, ringing nobody while the project has a Coordinator;
+`question` asks the sender something and rings it; `cannot` says the task cannot
+be done and `answer` settles it, and each rings it. Without `--kind` it is
+`progress` while an Epic is open for the task, else `answer`. Without a
+Coordinator, every reply rings its sender.
 
 ## Epics of a project
 
-An Epic belongs to a project or to one personal agent. Its reports ring whoever
-holds the project now, so the next holder has them all: nothing is handed over.
+An Epic belongs to a project or to one personal agent.
+
+One rule decides who is rung for it. The project's holder hears its reports and
+the messages sent to it. While nobody holds it, its Coordinator looks after it if
+one can be opened; with no Coordinator appointed, or one whose appointment could
+not be opened (`not_opened`), the personal agent that opened the Epic or last took
+it over hears its reports, and a reply rings the sender. With nobody to hear it,
+an entry shows on the user's desktop once and waits. `corex hub take <session_id>`
+moves an Epic of a project nobody holds to you, or to your own project when you
+hold one.
 
 - **As the holder**: open Epics as usual, without `--project`. Each belongs to
   your project; naming another is refused (`other_project`), with who holds that
@@ -117,10 +119,6 @@ holds the project now, so the next holder has them all: nothing is handed over.
   means nobody is there: a project with a Coordinator gets one when a report comes,
   and for any other tell the user which `folder` to open an agent in.
 
-While nobody holds the project and there is no Coordinator to open, a report shows
-on the user's desktop once and waits. `corex hub take <session_id>` moves an Epic
-of a project nobody holds to you, or to your own project when you hold one.
-
 ## Messages to a project
 
 ```bash
@@ -129,18 +127,20 @@ corex hub reply <seq> --body "<answer>"
 ```
 
 Write to a project rather than to an agent: whoever holds it hears it, now or
-later. Use `--asked` only for words the user said, and `--no-open` for what only
-informs. Exit 0 says that the message is kept, so never send it twice. The
+later. Use `--asked` only for words the user said, and `--informs` for a message
+that only informs: it asks for no answer, opens no Coordinator, starts no
+ten-minute clock, and is not listed as unanswered. Exit 0 says that the message is
+kept, so never send it twice. The
 result's `coordinator.status` is `none` for a project that has no Coordinator:
 then `project.holder` says who was rung, and `null` means the message waits, so
 tell the user which `project.folder` to open an agent in.
 
 A message to your project rings you as `notify hub:<seq>`. It is another agent's
-word unless `by` is `user`; only the part under "The user's words" is quoted
-from the user, and it widens no grant. Answer it with `hub reply`: the answer
-goes back to the sender's project, to the sender, or to the user's desktop. Until
-you do, every start notice lists it.
+word unless `by` is `user`; only "The user's words" are quoted from the user, and
+they widen no grant. Answer it with `hub reply`: the answer goes back to the
+sender's project, to the sender, or to the user's desktop. Until you answer, every
+start notice lists it.
 
 corex opens an agent only for a project with a Coordinator; for any other the user
-does, in the project's folder. It reads the folder's name and whether it exists,
+does, in the project's folder. corex reads the folder's name and whether it exists,
 and nothing in it.

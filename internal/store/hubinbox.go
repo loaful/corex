@@ -87,9 +87,10 @@ type HubInboxEntry struct {
 	To          core.Handle `json:"to,omitempty"`
 	FromProject string      `json:"from_desk,omitempty"`
 	Asked       string      `json:"asked,omitempty"`
-	// NoOpen is a message that only tells the project something: it opens no
-	// Coordinator.
-	NoOpen bool `json:"no_open,omitempty"`
+	// Informs is a message that only informs the project: it asks for no answer,
+	// opens no Coordinator, starts no clock and is not listed as unanswered.
+	// An older corex wrote it as no_open.
+	Informs bool `json:"no_open,omitempty"`
 	// OnTheWay is a word on the message InReplyTo names that does not settle it:
 	// its answer is still to come.
 	OnTheWay bool `json:"on_the_way,omitempty"`

@@ -862,7 +862,7 @@ revive, take over, or unlink the project's Epics; every other agent writes to th
 project with `corex project send`. With nobody holding the project, corex opens a
 Coordinator in a tab of the Hub's Rex session: when you appoint one, and later once for
 each task, hand-back, or question that nobody is there to hear, never for an answer or a
-message sent with `--no-open`. It starts the first harness of `[role.coordinator]` in
+message sent with `--informs`. It starts the first harness of `[role.coordinator]` in
 `routing.toml`, or what you said with `--harness`, `--model`, and `--effort`. A start
 that fails after its tab opened pauses that project until somebody sits down there or
 you appoint again; a folder you never trusted is refused before any tab, and `corex
@@ -1063,7 +1063,7 @@ corex epic handback @report.md       # (the Epic's lead, last) record its final 
 corex epic revive <epic-session>     # (you or a personal agent) after a Rex restart, resume the Epic's agents in their own blocks
 corex hub take [<epic-session>] [--force]   # (a personal agent) own an Epic whose owner is gone; with no session, list them; --request <seq>: a task's result comes to you
 corex project list                   # (the Operator) the Hub's projects, their folders, who holds each, their open Epics, and unanswered messages (--project: one)
-corex project send site --body "…" [--asked "…"] [--op-id ID]   # (the Operator) write to a project: rings its holder, opens its Coordinator (--no-open: not), or waits for the next
+corex project send site --body "…" [--asked "…"] [--op-id ID]   # (the Operator) write to a project: rings its holder, opens its Coordinator (--informs: only informs, asking nothing), or waits for the next
 corex hub notify --ref inbox:42 --event-id ev-1 [--hub ~/me] [--summary "…"]   # (your program) keep an event in the Hub's inbox and show it on the desktop
 corex hub inbox --since 12 --wait 5m   # (the Operator) what the Hub's Epics told you, Rex down or not
 corex hub reply 12 --body "yes, merge it"   # (the Operator) answer entry 12 to its Epic's lead; hub send <epic-session> --body … starts a topic

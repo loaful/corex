@@ -110,7 +110,10 @@ type EpicLifecycle struct {
 	For int64 `json:"for,omitempty"`
 	// OwnedAt is when the owner took the Epic over; zero for the one it was
 	// opened for.
-	OwnedAt   time.Time     `json:"owned_at,omitzero"`
+	OwnedAt time.Time `json:"owned_at,omitzero"`
+	// TakenAt is when an agent last took the Epic up with `hub take`, changed
+	// hands or already its own; zero for an Epic never taken up.
+	TakenAt   time.Time     `json:"taken_at,omitzero"`
 	Crew      string        `json:"crew,omitempty"`
 	OpenOpID  string        `json:"open_op_id,omitempty"`
 	CloseOpID string        `json:"close_op_id,omitempty"`

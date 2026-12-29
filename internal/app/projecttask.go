@@ -104,29 +104,34 @@ func (t projectTask) view() ProjectMessage {
 }
 
 // projectTasks are the tasks of a Hub directory, the oldest first, with the
-// appointment of each project that has or had one, and the keys of every message.
+// appointment of each project that has or had one, the keys of every message, and
+// the Epics each project of it has.
 type projectTasks struct {
 	appointments map[string]store.Appointment
 	tasks        []projectTask
 	said         map[string]bool
+	// projectEpics are the Epics of the Hub's projects, open or closed, by the
+	// project's name: begun reads the ones taken up since a task came.
+	projectEpics map[string][]store.EpicLifecycle
 }
 
 // since reports whether t wants an answer of the Coordinator that a gave the
-// project: it was kept after a began, before a ended, and not only to tell. One
-// kept after the end found no Coordinator, and its sender was told so.
+// project: it was kept after a began, before a ended, and not only to inform
+// (Informs). One kept after the end found no Coordinator, and its sender was
+// told so.
 func (t projectTask) since(a store.Appointment) bool {
-	return !t.NoOpen && t.Seq > a.SinceSeq && (a.EndedSeq == nil || t.Seq <= *a.EndedSeq)
+	return !t.Informs && t.Seq > a.SinceSeq && (a.EndedSeq == nil || t.Seq <= *a.EndedSeq)
 }
 
 // projectTasks reads the tasks of the Hub directory dir. The Epics are looked at
 // only for a Hub that ever had a Coordinator: no other has one for a task.
 func (e Env) projectTasks(dir string) (projectTasks, error) {
-	k := projectTasks{appointments: map[string]store.Appointment{}, said: map[string]bool{}}
+	k := projectTasks{appointments: map[string]store.Appointment{}, said: map[string]bool{}, projectEpics: map[string][]store.EpicLifecycle{}}
 	appointments, err := e.Store.Appointments(dir)
 	if err != nil {
 		return k, err
 	}
-	epics := map[int64][]store.EpicLifecycle{}
+	byTask := map[int64][]store.EpicLifecycle{}
 	if len(appointments) > 0 {
 		all, err := e.Store.EpicLifecycles()
 		if err != nil {
@@ -134,8 +139,14 @@ func (e Env) projectTasks(dir string) (projectTasks, error) {
 		}
 		slices.SortStableFunc(all, func(a, b store.EpicLifecycle) int { return a.OpenedAt.Compare(b.OpenedAt) })
 		for _, lc := range all {
-			if lc.For != 0 && lc.Hub.Dir() == dir {
-				epics[lc.For] = append(epics[lc.For], lc)
+			if lc.Hub.Dir() != dir {
+				continue
+			}
+			if lc.For != 0 {
+				byTask[lc.For] = append(byTask[lc.For], lc)
+			}
+			if lc.Project != "" {
+				k.projectEpics[lc.Project] = append(k.projectEpics[lc.Project], lc)
 			}
 		}
 	}
@@ -155,10 +166,25 @@ func (e Env) projectTasks(dir string) (projectTasks, error) {
 	}
 	for _, x := range all {
 		if x.Project != "" && x.InReplyTo == 0 {
-			k.tasks = append(k.tasks, projectTask{HubInboxEntry: x, Answer: answers[x.Seq], Epics: epics[x.Seq]})
+			k.tasks = append(k.tasks, projectTask{HubInboxEntry: x, Answer: answers[x.Seq], Epics: byTask[x.Seq]})
 		}
 	}
 	return k, nil
+}
+
+// begun reports whether the task t has been taken up, so that its ten-minute clock
+// is stopped: an open Epic was opened for it, or an Epic of its project was taken up
+// (`hub take`) after it came.
+func (k projectTasks) begun(t projectTask) bool {
+	if len(t.running()) > 0 {
+		return true
+	}
+	for _, lc := range k.projectEpics[t.Project] {
+		if lc.State != store.EpicClosed && lc.TakenAt.After(t.At) {
+			return true
+		}
+	}
+	return false
 }
 
 // task is the task seq of k.
@@ -229,7 +255,7 @@ func (e Env) owedWords(k projectTasks) (owed []store.HubInboxEntry, next time.Ti
 				body += "To run it yourself: corex hub take " + session + "\n"
 			}
 			say(t, goneKey, body)
-		case a.Ended != nil || len(running) > 0 || !unsaid(t, lateKey):
+		case a.Ended != nil || k.begun(t) || !unsaid(t, lateKey):
 		default:
 			due := t.At.Add(e.taskWindow())
 			if !e.Now().Before(due) {
