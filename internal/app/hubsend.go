@@ -46,7 +46,12 @@ type HubSendRequest struct {
 	ReplyTo int64
 	Body    string
 	OpID    string
-	DryRun  bool
+	// Kind is what a reply to a task asks of its sender: progress (a word on
+	// the way), answer (the task is settled), question (the sender must
+	// answer), or cannot (the task is over, undone); "" takes what the task
+	// and its Epics say: a word on the way while one is open, else an answer.
+	Kind   string
+	DryRun bool
 }
 
 // HubSendResult is what was kept and sent. The answer to a message to a project
@@ -65,7 +70,10 @@ type HubSendResult struct {
 	Shown     bool         `json:"shown,omitempty"`
 	// OnTheWay: the message answered is a task an open Epic is for, and stays
 	// unanswered until that closes.
-	OnTheWay bool   `json:"on_the_way,omitempty"`
+	OnTheWay bool `json:"on_the_way,omitempty"`
+	// Reply is what it asks of its sender: progress, question, cannot, or ""
+	// for a settled answer (store.ReplyProgress).
+	Reply    string `json:"reply,omitempty"`
 	Control  string `json:"control,omitempty"`
 	Replayed bool   `json:"replayed,omitempty"`
 	DryRun   bool   `json:"dry_run,omitempty"`

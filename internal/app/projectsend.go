@@ -169,6 +169,15 @@ func (e Env) SendToProject(ctx context.Context, op Operator, r ProjectSendReques
 // it is only a word on the way: the Epic's close settles that.
 func (e Env) answerMessage(ctx context.Context, op Operator, dir string, got store.HubInboxEntry, r HubSendRequest) (HubSendResult, error) {
 	res := HubSendResult{Hub: dir, InReplyTo: got.Seq, DryRun: r.DryRun}
+	kind, err := replyKind(r.Kind)
+	if err != nil {
+		return res, err
+	}
+	task := isTask(got)
+	if kind != "" && !task {
+		return res, refusal(fault.FailedPrecondition, reasonNoTask, "entry %d is no message to a project with a Coordinator's task to answer: --kind names what a reply to one asks", got.Seq).
+			WithNext(inboxNext(dir, got.Seq))
+	}
 	to, err := e.asker(got)
 	if err != nil {
 		return res, err
@@ -184,7 +193,7 @@ func (e Env) answerMessage(ctx context.Context, op Operator, dir string, got sto
 		}
 		x.FromProject = own.Project.Name
 	}
-	if x.OnTheWay, err = e.carried(dir, got.Seq); err != nil {
+	if x.OnTheWay, x.Reply, err = e.replyForm(dir, got, kind); err != nil {
 		return res, err
 	}
 	sent, replayed, err := e.sentBefore(dir, x, r.OpID)
@@ -193,23 +202,66 @@ func (e Env) answerMessage(ctx context.Context, op Operator, dir string, got sto
 	}
 	if replayed {
 		// It went where it went, whoever has the handle now.
-		x.Project, x.To, x.OnTheWay = sent.Project, sent.To, sent.OnTheWay
+		x.Project, x.To, x.OnTheWay, x.Reply = sent.Project, sent.To, sent.OnTheWay, sent.Reply
 	} else if err := e.refuseSettled(dir, got.Seq); err != nil {
 		return res, err
 	}
 	res.Seq, res.Replayed = sent.Seq, replayed
 	if !r.DryRun {
-		kept, o, replayed, err := e.keepAnswer(ctx, dir, x, r.OpID)
+		kept, o, replayed, err := e.keepAnswer(ctx, dir, x, r.OpID, kind)
 		if err != nil {
 			return res, err
 		}
 		x, res.Seq, res.Shown, res.Replayed = kept, kept.Seq, o.Shown, replayed
 	}
-	res.To, res.OnTheWay = x.To, x.OnTheWay
+	res.To, res.OnTheWay, res.Reply = x.To, x.OnTheWay, x.Reply
 	if x.Project != "" {
 		res.Project = e.seatNamed(ctx, core.Project{Hub: dir, Name: x.Project})
 	}
 	return res, nil
+}
+
+// isTask reports whether x is a message to a project: the task a Coordinator
+// answers, by an Epic opened for it or by hub reply.
+func isTask(x store.HubInboxEntry) bool {
+	return x.Kind == store.InboxMessage && x.InReplyTo == 0 && x.Project != ""
+}
+
+// replyKind is the --kind a reply to a task takes: progress, answer, question,
+// cannot, or "" for the default. Any other word is refused before anything is
+// kept.
+func replyKind(kind string) (string, error) {
+	switch kind {
+	case "", store.ReplyProgress, store.ReplyQuestion, store.ReplyCannot, "answer":
+		return kind, nil
+	}
+	return "", fault.New(fault.InvalidInput, "--kind %q is no reply to a task: progress, answer, question, or cannot", kind).With("field", "--kind")
+}
+
+// replyForm is how a reply to got in dir stands: whether it is a word on the way
+// (OnTheWay), and what it asks of the sender (Reply). With no kind given it is a
+// word on the way while an open Epic is for the task, and else the answer that
+// settles it. A message that is no task takes no kind, and is a settled answer.
+func (e Env) replyForm(dir string, got store.HubInboxEntry, kind string) (onTheWay bool, reply string, err error) {
+	if !isTask(got) {
+		return false, "", nil
+	}
+	if kind != "" {
+		switch kind {
+		case "answer":
+			return false, "", nil
+		default:
+			return kind != store.ReplyCannot, kind, nil
+		}
+	}
+	carried, err := e.carried(dir, got.Seq)
+	if err != nil {
+		return false, "", err
+	}
+	if carried {
+		return true, store.ReplyProgress, nil
+	}
+	return false, "", nil
 }
 
 // carried reports whether an open Epic is for the task seq of the Hub directory
@@ -220,10 +272,11 @@ func (e Env) carried(dir string, seq int64) (bool, error) {
 	return len(t.running()) > 0, err
 }
 
-// keepAnswer is keepMessage for the answer x. In a Hub that has or had a
-// Coordinator it is kept under LockEpicLifecycle, where whether an Epic is for
-// the task is asked again: none opens for it, or closes, meanwhile.
-func (e Env) keepAnswer(ctx context.Context, dir string, x store.HubInboxEntry, opID string) (store.HubInboxEntry, ringOutcome, bool, error) {
+// keepAnswer is keepMessage for the answer x, whose --kind is kind. In a Hub
+// that has or had a Coordinator it is kept under LockEpicLifecycle, where
+// whether an Epic is for the task is asked again: none opens for it, or closes,
+// meanwhile.
+func (e Env) keepAnswer(ctx context.Context, dir string, x store.HubInboxEntry, opID, kind string) (store.HubInboxEntry, ringOutcome, bool, error) {
 	if appointments, err := e.Store.Appointments(dir); err != nil {
 		return x, ringOutcome{}, false, err
 	} else if len(appointments) == 0 {
@@ -232,7 +285,7 @@ func (e Env) keepAnswer(ctx context.Context, dir string, x store.HubInboxEntry, 
 	if err := e.ensureNoticeStore(ctx, noticeHub(dir)); err != nil {
 		return x, ringOutcome{}, false, err
 	}
-	kept, added, err := e.lockedAppendAnswer(ctx, dir, x, opID)
+	kept, added, err := e.lockedAppendAnswer(ctx, dir, x, opID, kind)
 	if err != nil {
 		return kept, ringOutcome{}, false, err
 	}
@@ -240,13 +293,20 @@ func (e Env) keepAnswer(ctx context.Context, dir string, x store.HubInboxEntry, 
 }
 
 // lockedAppendAnswer is keepAnswer's change of the inbox.
-func (e Env) lockedAppendAnswer(ctx context.Context, dir string, x store.HubInboxEntry, opID string) (store.HubInboxEntry, bool, error) {
+func (e Env) lockedAppendAnswer(ctx context.Context, dir string, x store.HubInboxEntry, opID, kind string) (store.HubInboxEntry, bool, error) {
 	unlock, err := e.Store.LockEpicLifecycle(ctx)
 	if err != nil {
 		return x, false, err
 	}
 	defer unlock()
-	if x.OnTheWay, err = e.carried(dir, x.InReplyTo); err != nil {
+	got, ok, err := e.Store.HubInboxBySeq(dir, x.InReplyTo)
+	if err != nil {
+		return x, false, err
+	}
+	if !ok {
+		return x, false, fmt.Errorf("the inbox of %s holds no entry %d to answer", dir, x.InReplyTo)
+	}
+	if x.OnTheWay, x.Reply, err = e.replyForm(dir, got, kind); err != nil {
 		return x, false, err
 	}
 	if _, replayed, err := e.sentBefore(dir, x, opID); err != nil {
@@ -275,7 +335,7 @@ func (e Env) sentBefore(dir string, x store.HubInboxEntry, opID string) (kept st
 // message. Whom an answer goes to is no part of it: that follows from the
 // message it answers.
 func sameMessage(kept, x store.HubInboxEntry, opID string) error {
-	if kept.Kind != store.InboxMessage || kept.InReplyTo != x.InReplyTo || kept.Body != x.Body || kept.Asked != x.Asked || kept.NoOpen != x.NoOpen || x.InReplyTo == 0 && kept.Project != x.Project {
+	if kept.Kind != store.InboxMessage || kept.InReplyTo != x.InReplyTo || kept.Body != x.Body || kept.Asked != x.Asked || kept.NoOpen != x.NoOpen || kept.Reply != x.Reply || kept.OnTheWay != x.OnTheWay || x.InReplyTo == 0 && kept.Project != x.Project {
 		return refusal(fault.Conflict, "op_id_reused", "--op-id %q already sent another message (inbox entry %d)", opID, kept.Seq)
 	}
 	return nil

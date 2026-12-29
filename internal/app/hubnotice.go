@@ -212,8 +212,10 @@ func (e Env) noticeOpened(ctx context.Context, lead Location, name string, by co
 // entryWhat names x's event in a few words.
 func entryWhat(x store.HubInboxEntry) string {
 	switch {
-	case x.Kind == store.InboxMessage && x.OnTheWay:
+	case x.Kind == store.InboxMessage && (x.OnTheWay || x.Reply == store.ReplyProgress):
 		return fmt.Sprintf("A word from %s on hub:%d", cmp.Or(x.FromProject, string(x.By)), x.InReplyTo)
+	case x.Kind == store.InboxMessage && x.Reply == store.ReplyQuestion:
+		return fmt.Sprintf("A question from %s on hub:%d", cmp.Or(x.FromProject, string(x.By)), x.InReplyTo)
 	case x.Kind == store.InboxMessage && x.InReplyTo != 0:
 		return "An answer from " + cmp.Or(x.FromProject, string(x.By))
 	case x.Kind == store.InboxMessage:

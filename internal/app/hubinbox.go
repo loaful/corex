@@ -256,7 +256,9 @@ func (e Env) keepFencedAttentionInHub(ctx context.Context, rec agent, event, key
 // epicOwner is who owns an Epic in its Hub, which is who its reports ring: a
 // project, whose holder hears them (hearer), or a personal agent, or, for an
 // Epic opened outside Rex for no project and never linked by a personal agent,
-// nobody. Owning an Epic grants nothing.
+// nobody. A project's Handle is the personal agent that opened the Epic, or
+// last took it over: while nobody holds the project and it has no Coordinator
+// to look after it, that agent hears its reports. Owning an Epic grants nothing.
 type epicOwner struct {
 	Project core.Project
 	Handle  core.Handle
@@ -268,8 +270,14 @@ type epicOwner struct {
 
 func (o epicOwner) none() bool { return o.Project.IsZero() && o.Handle == "" }
 
-// is reports whether o and p are the same owner, since whenever.
-func (o epicOwner) is(p epicOwner) bool { return o.Project == p.Project && o.Handle == p.Handle }
+// is reports whether o and p are the same owner, since whenever: one project,
+// whose opener is no part of it, or one personal agent.
+func (o epicOwner) is(p epicOwner) bool {
+	if !o.Project.IsZero() || !p.Project.IsZero() {
+		return o.Project == p.Project
+	}
+	return o.Handle == p.Handle
+}
 
 // owning is who owns an Epic a opens, links, or takes over: the project it
 // holds, or a itself when it has no project. An agent of a project another holds
@@ -285,10 +293,12 @@ func (a agent) owning() epicOwner {
 }
 
 // recordedOwner is the owner a record of hub that names project, handle, and
-// since says.
+// since says. A project keeps the handle beside it: the agent that opened the
+// Epic or last took it over, who hears the project's reports while nobody holds
+// it and no Coordinator looks after it.
 func recordedOwner(hub core.HubKey, project string, handle core.Handle, since time.Time) epicOwner {
 	if project != "" {
-		return epicOwner{Project: core.Project{Hub: hub.Dir(), Name: project}, Since: since}
+		return epicOwner{Project: core.Project{Hub: hub.Dir(), Name: project}, Handle: handle, Since: since}
 	}
 	return epicOwner{Handle: handle, Since: since}
 }

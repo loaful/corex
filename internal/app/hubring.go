@@ -473,7 +473,9 @@ func (e Env) ownerOnRecord(hub core.HubKey, session string) (agent, bool, error)
 }
 
 // hearer is the personal agent that hears what reaches owner in hub, by the
-// records: the holder of the project it is, or the agent it names, which one
+// records: the holder of the project it is; while nobody holds the project,
+// its Coordinator if one can come (coordinatorThere), else the personal agent
+// that opened the Epic or last took it over; or the agent it names, which one
 // that took the handle afresh after the record was made is not. It is live,
 // and placed in a session whose policy is hub (inHub; never a directory it
 // works in), on hub's server.
@@ -486,7 +488,20 @@ func (e Env) hearer(hub core.HubKey, owner epicOwner) (a agent, live bool, err e
 		if err != nil {
 			return agent{}, false, err
 		}
-		a, live = projectHolder(recs, owner.Project)
+		if a, live = projectHolder(recs, owner.Project); !live {
+			// Nobody holds the project: its Coordinator looks after it while
+			// one can come; else the agent that opened the Epic hears it.
+			there, err := e.coordinatorThere(owner.Project)
+			if err != nil || there || owner.Handle == "" {
+				return agent{}, false, err
+			}
+			if a, live, err = e.agentOf(owner.Handle); err != nil || !live {
+				return agent{}, false, err
+			}
+			if !owner.Since.IsZero() && a.FirstAdoptedAt.After(owner.Since) || a.offProject() {
+				return agent{}, false, nil
+			}
+		}
 	} else if a, live, err = e.agentOf(owner.Handle); err != nil {
 		return agent{}, false, err
 	} else if !owner.Since.IsZero() && a.FirstAdoptedAt.After(owner.Since) || a.offProject() {

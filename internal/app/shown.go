@@ -90,6 +90,7 @@ type InboxEntry struct {
 	Asked                string              `json:"asked,omitempty"`
 	NoOpen               bool                `json:"no_open,omitempty"`
 	OnTheWay             bool                `json:"on_the_way,omitempty"`
+	Reply                string              `json:"reply,omitempty"`
 	HubKey               core.HubKey         `json:"hub_key,omitempty"`
 	Kind                 string              `json:"kind"`
 	MsgID                string              `json:"msg_id,omitempty"`

@@ -65,6 +65,9 @@ func ringBody(x store.HubInboxEntry) string {
 		if x.OnTheWay {
 			line("on_the_way", "true (your message is not settled yet)")
 		}
+		if x.Reply != "" {
+			line("reply", x.Reply)
+		}
 	}
 	line("body_bytes", strconv.Itoa(len(x.Body)))
 	quote := message || x.Kind == store.InboxAttention || x.Kind == store.InboxAmendment

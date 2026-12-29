@@ -80,7 +80,7 @@ A task sent to such a project comes back to whoever sent it:
 - **As the Coordinator**, open an Epic for a task with `epic open … --for
   hub:<seq>`; more than one may be for it. When the last of them closes, corex
   answers the task with what the leads handed back, so do not repeat it. Until then
-  `hub reply` is only a word on the way (`on_the_way`). A task that needs no Epic
+  `hub reply --kind progress` is a word on the way (`on_the_way`). A task that needs no Epic
   is settled by `hub reply`, once: what comes after goes to its sender anew. While
   tasks are unanswered, an Epic that is for none of them says so with
   `--for none`; without either it is refused (`task_unnamed`, with the tasks).
@@ -92,6 +92,14 @@ A task sent to such a project comes back to whoever sent it:
 - **In the place of a sender that is gone**: `corex hub take --request <seq>` has
   the result come to you, or to the project you hold. From a sender that is there
   only the user moves it (`--force --asked "<their words>"`).
+
+What a reply asks of the sender, `hub reply --kind`: `progress` is a word on the
+way, kept and readable in the Hub's inbox, and rings nobody while the project has
+a Coordinator to look after it; `question` asks the sender something and rings
+it; `cannot` says the task cannot be done, settles it and rings it; `answer`
+settles it and rings it. Without `--kind` a reply is `progress` while an Epic is
+open for the task, and `answer` otherwise. Without a Coordinator, every reply
+rings its sender.
 
 ## Epics of a project
 

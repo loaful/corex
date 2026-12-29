@@ -215,7 +215,7 @@ func hubSend(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 
 func hubReply(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	seq, _ := strconv.ParseInt(in.Arg("seq"), 10, 64) // checked as an int by the registry
-	return hubMessage(c, in, app.HubSendRequest{ReplyTo: seq})
+	return hubMessage(c, in, app.HubSendRequest{ReplyTo: seq, Kind: in.Str("kind")})
 }
 
 // hubMessage sends the Operator's message to an Epic's lead

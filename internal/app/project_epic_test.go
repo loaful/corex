@@ -416,7 +416,7 @@ func TestTakingAProjectsEpic(t *testing.T) {
 		t.Errorf("an Epic whose holder lives is listed: %+v", got)
 	}
 	leaveProject(t, w.e, "block:a")
-	if got := unownedOf(t, w.e, w.hub); len(got) != 1 || got[0].Project != "alpha" || got[0].LastOwner != "" || len(got[0].Waits) != 1 {
+	if got := unownedOf(t, w.e, w.hub); len(got) != 1 || got[0].Project != "alpha" || got[0].LastOwner != first.Handle || len(got[0].Waits) != 1 {
 		t.Errorf("an Epic of a project nobody holds: %+v", got)
 	}
 	// Its notice does not send a personal agent of no project to it.

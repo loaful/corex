@@ -741,14 +741,46 @@ const (
 	CoordinatorNotOpened = "not_opened"
 )
 
+// coordinatorThere reports whether d has a Coordinator to look after it: the user
+// appointed one, and either a live agent holds the project or one can still be opened
+// there. An appointed project whose opening came to nothing while nobody holds it
+// counts as having none, so a report goes to the agent that opened the Epic.
+func (e Env) coordinatorThere(d core.Project) (bool, error) {
+	if d.IsZero() {
+		return false, nil
+	}
+	if _, stands, err := e.appointed(d); err != nil || !stands {
+		return false, err
+	}
+	recs, err := e.agents()
+	if err != nil {
+		return false, err
+	}
+	if _, held := projectHolder(recs, d); held {
+		return true, nil
+	}
+	o, _, err := e.Store.ProjectOpening(d)
+	if err != nil {
+		return false, err
+	}
+	return !openingFailed(o), nil
+}
+
+// openingFailed reports whether o is an opening that came to nothing and leaves the
+// project to the user: it paused, or it was refused.
+func openingFailed(o store.ProjectOpening) bool {
+	return o.State == store.OpeningPaused || o.State == store.OpeningRefused
+}
+
 // viewCoordinator is the Coordinator of seat's project, whose appointment stands
+// or not, as o and seat say. mine says whether o was made for the caller.
 // or not, as o and seat say. mine says whether o was made for the caller.
 func viewCoordinator(stands bool, seat ProjectSeat, o store.ProjectOpening, mine bool) CoordinatorView {
 	if !stands {
 		return CoordinatorView{Status: CoordinatorNone}
 	}
 	v := CoordinatorView{Harness: o.Harness, Model: o.Model, Effort: o.Effort}
-	failed := o.State == store.OpeningPaused || o.State == store.OpeningRefused
+	failed := openingFailed(o)
 	switch {
 	case (o.State == store.OpeningStarting || o.Want != nil) && (seat.Holder == nil || o.Replaces != "" || o.Want != nil && o.Want.Replace):
 		v.Status = CoordinatorStarting
