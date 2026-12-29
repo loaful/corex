@@ -125,6 +125,8 @@ var moved = []cli.Moved{
 		"input": {JSON: true}, "progress": {JSON: true}, "clear-progress": {Bool: true, To: "clear"}}},
 	{Path: path("epic", "handback"), Flags: map[string]cli.MovedFlag{
 		"grant-sha256": {Beside: "grant-revision", Why: "--grant-sha256 is gone: corex knows the sha of a revision"}}},
+	{Path: path("project", "send"), Flags: map[string]cli.MovedFlag{
+		"no-open": {Bool: true, To: "informs", Why: "--no-open is now --informs: a message that only informs the project, asking nothing of it"}}},
 	{Path: path("epic", "close"), Check: oldClosePin, Flags: map[string]cli.MovedFlag{
 		"expected-seq":    {To: "hand-back", Why: "--expected-seq and --expected-digest are now --hand-back: a hand-back's text never changes under its seq"},
 		"expected-digest": {Beside: "hand-back", Why: "--expected-seq and --expected-digest are now --hand-back: a hand-back's text never changes under its seq"}}},

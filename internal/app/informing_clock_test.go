@@ -37,12 +37,33 @@ func TestAnInformingMessageAsksNothing(t *testing.T) {
 	}
 }
 
+// clockWorld stops the keepers from running and freezes the clock, so that a
+// test moves it past a task's window itself.
+func clockWorld(t *testing.T, w *keptProjects) *time.Time {
+	t.Helper()
+	now := w.e.Now().UTC()
+	w.e.Now = func() time.Time { return now }
+	w.e.StartProjectKeeper = nil
+	w.e.StartHubSweep = nil
+	return &now
+}
+
+// tick asks the Hub for what it owes the askers now, past every task's window.
+func tick(t *testing.T, w *keptProjects, now *time.Time, past time.Duration) {
+	t.Helper()
+	*now = now.Add(past)
+	if _, err := w.e.returnTasks(t.Context(), w.hub); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // Taking an Epic of the project over stops the clock of a task that came before
 // it; one taken before the task came leaves the clock running.
 func TestTakingAnEpicOfTheProjectStopsTheTaskClock(t *testing.T) {
 	for _, takenBefore := range []bool{false, true} {
 		t.Run(fmt.Sprintf("taken before the task=%v", takenBefore), func(t *testing.T) {
 			w, coord, asker := taskWorld(t)
+			now := clockWorld(t, w)
 			epic := w.open(t, coord, EpicRequest{Name: "login", For: TaskRef{None: true}})
 			take := func() {
 				if _, err := takeAs(t, w.e, coord.Agent.Handle, TakeRequest{Session: epic.SessionID}); err != nil {
@@ -51,16 +72,14 @@ func TestTakingAnEpicOfTheProjectStopsTheTaskClock(t *testing.T) {
 			}
 			if takenBefore {
 				take()
+				*now = (*now).Add(time.Second)
 			}
-			w.e.timings.taskFor, w.e.timings.keeperEnds = 400*time.Millisecond, false
 			seq := w.task(t, asker, "fix the login")
 			if !takenBefore {
+				*now = (*now).Add(time.Second)
 				take()
 			}
-			w.procs.Wait()
-			for range 2 {
-				_ = w.e.HubSweep(t.Context(), w.key())
-			}
+			tick(t, w, now, 11*time.Minute)
 			_, words := w.words(t, seq)
 			if takenBefore && len(words) != 1 {
 				t.Errorf("a task no Epic was taken up for was told %d times, want once late", len(words))
@@ -76,13 +95,10 @@ func TestTakingAnEpicOfTheProjectStopsTheTaskClock(t *testing.T) {
 // while that Epic goes on.
 func TestOpeningAnEpicForATaskStopsTheTaskClock(t *testing.T) {
 	w, coord, asker := taskWorld(t)
-	w.e.timings.taskFor, w.e.timings.keeperEnds = 400*time.Millisecond, false
+	now := clockWorld(t, w)
 	seq := w.task(t, asker, "fix the login")
 	w.open(t, coord, EpicRequest{Name: "login", For: TaskRef{Seq: seq}})
-	w.procs.Wait()
-	for range 2 {
-		_ = w.e.HubSweep(t.Context(), w.key())
-	}
+	tick(t, w, now, 11*time.Minute)
 	if _, words := w.words(t, seq); len(words) != 0 {
 		t.Errorf("an Epic opened for the task left the clock running: %d words", len(words))
 	}
