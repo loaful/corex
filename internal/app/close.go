@@ -95,6 +95,17 @@ func (e Env) handBackPin(session string, seq int) (HandBackPin, error) {
 	return pin, nil
 }
 
+// CheckHandBackRead refuses read, a seq and the digest its caller read under
+// it, when session's hand-back of that seq has another digest.
+func (e Env) CheckHandBackRead(session string, read HandBackPin) error {
+	pin, err := e.handBackPin(session, read.Seq)
+	if err != nil || pin.Digest == "" || pin.Digest == read.Digest {
+		return err
+	}
+	return refusal(fault.Conflict, "hand_back_mismatch", "the hand-back %d of the Epic is not the report you read (its digest is %s): read it again (epic show), verify it, and close on it", read.Seq, pin.Digest).
+		With("hand_back", read.Seq).WithNext("corex epic show " + session)
+}
+
 // pinOf is the hand-back the close recorded as op was pinned to.
 func pinOf(op store.EpicOpRecord) HandBackPin {
 	return HandBackPin{Seq: op.ExpectedSeq, Digest: op.ExpectedDigest}

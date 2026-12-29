@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -215,7 +216,7 @@ func epicList(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		env.ObserveEpics(ctx, page.Items)
 	}
 	if wants(in, "waits") {
-		if err := env.WaitsOf(v.Hub, page.Items); err != nil {
+		if err := env.WaitsOf(v.Hub, in.Has("hub"), page.Items); err != nil {
 			return cli.Result{}, err
 		}
 	}
@@ -451,6 +452,26 @@ func epicHandback(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	}
 	return cli.Result{Data: map[string]any{"by": h.By, "at": h.At, "bytes": len(h.Body), "seq": h.Seq, "digest": h.Digest, "changed": changed,
 		"grant_revision": h.DeclaredRevision(), "grant_sha256": h.GrantSHA256, "artifacts": nonNil(h.Artifacts), "view": "hand_back"}}, nil
+}
+
+// oldClosePin refuses a close of v1.13.0 whose digest is not that of the
+// hand-back its seq names: the seq alone, which today's command takes, would
+// close on a report the caller did not read.
+func oldClosePin(c *cli.Ctx, was map[string]string, session string) error {
+	seq, err := strconv.Atoi(was["expected-seq"])
+	if err != nil || was["expected-digest"] == "" || session == "" {
+		return nil
+	}
+	env, err := app.NewEnv(c.Getenv("REX_SERVER"))
+	if err != nil {
+		return nil
+	}
+	if !strings.HasPrefix(session, "session:") {
+		if session, err = resolveRef(c, cli.KindSessionID, session); err != nil {
+			return nil // the command of today says so
+		}
+	}
+	return env.CheckHandBackRead(session, app.HandBackPin{Seq: seq, Digest: was["expected-digest"]})
 }
 
 // epicArtifacts lists the artifact manifests of an Epic's hand-backs, for

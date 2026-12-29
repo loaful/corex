@@ -364,6 +364,9 @@ type ProgressReport struct {
 	Change  store.ProgressChange
 	Clear   bool
 	DryRun  bool
+	// Since is when the act that Change goes with took place, for one that is
+	// run again: a report recorded after it stands. Zero for a report of now.
+	Since time.Time
 }
 
 // ProgressResult is the view rebuilt with a report in it, the Slices that have
@@ -373,6 +376,8 @@ type ProgressResult struct {
 	Untitled []string
 	Label    string
 	DryRun   bool
+	// Stale says that Change was left out, for a later report (Since).
+	Stale bool
 }
 
 // RecordProgress records r for the session of its live lead, in loc, in the
@@ -383,7 +388,7 @@ func (e Env) RecordProgress(ctx context.Context, loc Location, r ProgressReport)
 		return ProgressResult{}, err
 	}
 	res, err := e.refreshView(ctx, key, r)
-	if s := res.Progress.InHand(); err == nil && !r.DryRun && len(r.Change.Slices) > 0 && s != nil {
+	if s := res.Progress.InHand(); err == nil && !r.DryRun && !res.Stale && len(r.Change.Slices) > 0 && s != nil {
 		label := s.ID
 		if s.Title != s.ID {
 			label += " " + s.Title
@@ -451,6 +456,15 @@ func (e Env) refreshView(ctx context.Context, key core.SessionKey, req ProgressR
 		v.Narrative = prev.Narrative
 	}
 	var untitled []string
+	stale := false
+	if !req.Since.IsZero() && prev.Progress != nil && prev.Progress.UpdatedAt.After(req.Since) {
+		in, _, err := applyProgress(req.Change, prev.Progress)
+		if err == nil {
+			_, stale, err = store.DeriveProgress(in, prev.Progress, v.AsOf.At)
+		}
+		stale = stale || err != nil // what is recorded already is no later report
+		req.Change = store.ProgressChange{}
+	}
 	switch {
 	case req.Clear:
 		v.Progress, out.Progress = nil, nil
@@ -477,7 +491,7 @@ func (e Env) refreshView(ctx context.Context, key core.SessionKey, req ProgressR
 	if err := e.Store.PutView(key.SessionID, out); err != nil {
 		return ProgressResult{}, err
 	}
-	return ProgressResult{SessionView: v, Untitled: untitled}, nil
+	return ProgressResult{SessionView: v, Untitled: untitled, Stale: stale}, nil
 }
 
 // sessionMembers are the records of key's session that are crew members

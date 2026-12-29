@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -342,5 +343,22 @@ func TestTheSliceInHand(t *testing.T) {
 		if got != want {
 			t.Errorf("%q: %q in hand, want %q", stages, got, want)
 		}
+	}
+}
+
+// A report that replaces starts from nothing: a Slice it leaves out is gone,
+// and so is what was recorded of one it names.
+func TestAReportThatReplacesKeepsNothing(t *testing.T) {
+	prev := &EpicProgress{GoalID: "g", Slices: []SliceProgress{{ID: "S1", Title: "One", Stage: StageReview, Branch: "x/s1", Note: "n"}, {ID: "S2", Title: "Two", Stage: StageQueued}}}
+	c := ProgressChange{Replace: true}
+	if _, _, err := c.Apply(prev); err == nil {
+		t.Error("a report that replaces, and names no Slice, passes")
+	}
+	if err := c.AddStage("S1=done:One"); err != nil {
+		t.Fatal(err)
+	}
+	in, _, err := c.Apply(prev)
+	if err != nil || !in.PlanComplete || in.GoalID != "" || !reflect.DeepEqual(in.Slices, []SliceProgress{{ID: "S1", Title: "One", Stage: StageDone}}) {
+		t.Errorf("replaced: %+v %v", in, err)
 	}
 }

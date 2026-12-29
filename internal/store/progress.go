@@ -249,9 +249,12 @@ func derivedStages(norm ProgressInput) (done int, counts StageCounts, percent *i
 // ProgressChange is what a lead says of its Slices in one report: it names the
 // ones that changed, and Apply keeps the others as they were recorded.
 type ProgressChange struct {
-	Slices []SliceChange
-	Drop   []string // the Slices that are no part of the plan any more
-	GoalID *string
+	// Replace starts from nothing: the Slices named are all there are, and
+	// nothing that was recorded of them is kept.
+	Replace bool
+	Slices  []SliceChange
+	Drop    []string // the Slices that are no part of the plan any more
+	GoalID  *string
 	// PlanComplete says whether the Slices recorded are the whole plan; nil
 	// keeps what was recorded, true for a first record.
 	PlanComplete *bool
@@ -268,7 +271,7 @@ type SliceChange struct {
 
 // IsZero reports whether c says nothing.
 func (c ProgressChange) IsZero() bool {
-	return len(c.Slices) == 0 && len(c.Drop) == 0 && c.GoalID == nil && c.PlanComplete == nil
+	return !c.Replace && len(c.Slices) == 0 && len(c.Drop) == 0 && c.GoalID == nil && c.PlanComplete == nil
 }
 
 // slice is c's entry for the Slice id, added when there is none.
@@ -327,7 +330,10 @@ func (c *ProgressChange) addText(s, what string, set func(*SliceChange, string))
 // takes its id for a title until it is given one, and untitled names it.
 func (c ProgressChange) Apply(prev *EpicProgress) (in ProgressInput, untitled []string, err error) {
 	in = ProgressInput{PlanComplete: true, Slices: []SliceProgress{}}
-	if prev != nil {
+	if c.Replace && len(c.Slices) == 0 {
+		return in, nil, errors.New("a report that replaces what is recorded names every Slice")
+	}
+	if prev != nil && !c.Replace {
 		in = ProgressInput{GoalID: prev.GoalID, PlanComplete: prev.PlanComplete, Slices: slices.Clone(prev.Slices)}
 	}
 	if c.GoalID != nil {

@@ -51,7 +51,7 @@ func TestEpicCloseTakesTheHandBackEpicShowPrints(t *testing.T) {
 		}
 		return h
 	}
-	handBack(1, "## Review queue\n- S1 merged\n")
+	first := handBack(1, "## Review queue\n- S1 merged\n")
 
 	code, env := machine(t, "epic", "show", session, "--hub", hub, "--fields", "hand_back")
 	var shown struct {
@@ -79,6 +79,24 @@ func TestEpicCloseTakesTheHandBackEpicShowPrints(t *testing.T) {
 		if code != 5 || env.code() != "conflict" || env.Error.Details["reason"] != "hand_back_mismatch" ||
 			env.Error.Details["hand_back"] != float64(1) || env.Error.Details["hand_back_seq"] != float64(2) {
 			t.Errorf("%q: exit %d %+v", extra, code, env.Error)
+		}
+	}
+
+	// A close as v1.13.0 took it, with the digest of another report than its
+	// seq names, is not answered with a close on that seq.
+	digest := store.HandBackDigest("## Review queue\n- S1 merged\n- S2 merged\n")
+	for _, c := range []struct {
+		args []string
+		exit int
+		next string
+	}{
+		{[]string{session, "--expected-seq", "2", "--expected-digest", digest}, 2, "corex epic close " + session + " --hand-back 2"},
+		{[]string{session, "--expected-seq", "2", "--expected-digest", first.Digest}, 5, "corex epic show " + session},
+		{[]string{"--input", `{"session":"` + session + `","expected_seq":2,"expected_digest":"` + first.Digest + `"}`}, 5, "corex epic show " + session},
+	} {
+		code, env := machine(t, append([]string{"epic", "close"}, c.args...)...)
+		if code != c.exit || nextOf(env.Error.NextAction) != c.next {
+			t.Errorf("%q: exit %d %+v, next %s", c.args, code, env.Error, nextOf(env.Error.NextAction))
 		}
 	}
 }

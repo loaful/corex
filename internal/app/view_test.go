@@ -692,7 +692,7 @@ func TestTheListSaysWhatWaitsAndWhatComesNext(t *testing.T) {
 	waits := func() []EpicWait {
 		t.Helper()
 		epics := []CockpitEpic{{SessionID: "session:a"}, {SessionID: "session:b"}, {SessionID: "session:a", Lifecycle: &ShownLifecycle{State: store.EpicClosed}}}
-		if err := e.WaitsOf(dir, epics); err != nil {
+		if err := e.WaitsOf(dir, false, epics); err != nil {
 			t.Fatal(err)
 		}
 		if epics[1].Waits == nil || len(epics[1].Waits)+len(epics[2].Waits) != 0 {
@@ -709,6 +709,16 @@ func TestTheListSaysWhatWaitsAndWhatComesNext(t *testing.T) {
 	}
 	if w := got[1]; w.Kind != "question" || w.Seq != q || w.Text != "Which one?" || len(w.Choices) != 2 || !strings.HasPrefix(w.Next, fmt.Sprintf("corex hub reply %d ", q)) {
 		t.Errorf("the question: %+v", w)
+	}
+	// Of a Hub the caller named, the next command names it too.
+	named := []CockpitEpic{{SessionID: "session:a"}}
+	if err := e.WaitsOf(dir, true, named); err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range named[0].Waits {
+		if !strings.HasSuffix(w.Next, " --hub "+core.ShellWord(dir)) {
+			t.Errorf("the next command loses the Hub: %+v", w)
+		}
 	}
 	add(store.HubInboxEntry{Kind: store.InboxOperator, InReplyTo: q, Body: "a"})
 	for _, w := range waits() {

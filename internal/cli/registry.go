@@ -308,7 +308,7 @@ func (r *Registry) Execute(ctx *Ctx, args []string) int {
 	if err := r.refuseRenamed(args); err != nil {
 		return p.Fail(err)
 	}
-	if err := r.refuseMoved(args, ctx.Stdin); err != nil {
+	if err := r.refuseMoved(ctx, args); err != nil {
 		return p.Fail(err)
 	}
 	to := r.route(args)
@@ -369,6 +369,9 @@ func (r *Registry) Execute(ctx *Ctx, args []string) int {
 		b, err := readInput(raw, ctx.Stdin)
 		if err != nil {
 			return p.Fail(asFault(err))
+		}
+		if err := cmd.refuseMovedInput(ctx, rest, b); err != nil {
+			return p.Fail(err)
 		}
 		if in, err = cmd.mergeInput(in, b); err != nil {
 			return p.Fail(asFault(err))
@@ -959,9 +962,6 @@ func (c *Command) mergeInput(in Input, raw []byte) (Input, error) {
 				in.Flags[name] = []string{s}
 			}
 		default:
-			if err := c.movedKey(key); err != nil {
-				return in, err
-			}
 			if err := c.renamedKey(key); err != nil {
 				return in, err
 			}

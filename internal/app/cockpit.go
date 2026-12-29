@@ -115,8 +115,13 @@ const (
 	handBackTextMax = 300
 )
 
-// WaitsOf sets what each open Epic of the Hub at dir waits on (epicWaits).
-func (e Env) WaitsOf(dir string, epics []CockpitEpic) error {
+// WaitsOf sets what each open Epic of the Hub at dir waits on (epicWaits). named
+// says that the caller named that Hub, so that each next command must too.
+func (e Env) WaitsOf(dir string, named bool, epics []CockpitEpic) error {
+	hub := ""
+	if named {
+		hub = " --hub " + core.ShellWord(dir)
+	}
 	for i := range epics {
 		c := &epics[i]
 		c.Waits = []EpicWait{}
@@ -128,7 +133,9 @@ func (e Env) WaitsOf(dir string, epics []CockpitEpic) error {
 			return err
 		}
 		for _, x := range waits {
-			c.Waits = append(c.Waits, epicWait(x))
+			w := epicWait(x)
+			w.Next += hub
+			c.Waits = append(c.Waits, w)
 		}
 	}
 	return nil

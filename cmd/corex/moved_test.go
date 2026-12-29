@@ -19,6 +19,15 @@ func TestAFormThatMovedIsRefusedWithTheCommandOfToday(t *testing.T) {
 	stubTools(t)
 	mid2 := strings.Replace(mid, "92afbd15", "1b2c3d4e", 1)
 	long := strings.Repeat("x", 9<<10)
+	plan, pin := filepath.Join(t.TempDir(), "plan.json"), filepath.Join(t.TempDir(), "pin.json")
+	sid := sampleOf(cli.KindSessionID)
+	const oldPin = `{"asked":"close it","expected_seq":2,"expected_digest":"sha256:ab","dry_run":true}`
+	const newPin = `'{"asked":"close it","dry_run":true,"hand_back":2}'`
+	for f, text := range map[string]string{plan: `{"plan_complete":true,"slices":[{"id":"S1","title":"One","stage":"done"}]}`, pin: oldPin} {
+		if err := os.WriteFile(f, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, c := range []struct {
 		args  []string
 		stdin string
@@ -40,12 +49,22 @@ func TestAFormThatMovedIsRefusedWithTheCommandOfToday(t *testing.T) {
 		{args: []string{"schema", "epic", "messages"}, next: "corex schema mail read"},
 		{args: []string{"epic", "refresh"}, next: "corex epic progress"},
 		{args: []string{"epic", "refresh", "--input", "-", "--fields", "as_of"}, stdin: sampleObject,
-			next: "corex epic progress 'S1=review:A name' S2=queued:French --branch 'S1=x/s1' --summary 'S1 is in review' --fields as_of"},
+			next: "corex epic progress 'S1=review:A name' S2=queued:French --branch 'S1=x/s1' --replace --summary 'S1 is in review' --fields as_of"},
 		{args: []string{"epic", "refresh", "--progress", `{"plan_complete":false,"slices":[{"id":"S1","title":"it's","stage":"done","note":"n"}]}`, "--summary", "s"},
-			next: `corex epic progress 'S1=done:it'\''s' --note S1=n --plan open --summary s`},
+			next: `corex epic progress 'S1=done:it'\''s' --note S1=n --replace --plan open --summary s`},
+		// What the object said beside its Slices is kept: a preview stays one.
+		{args: []string{"epic", "refresh", "--input", `{"progress":"@` + plan + `","dry_run":true,"fields":"as_of"}`},
+			next: "corex epic progress S1=done:One --replace --dry-run --fields as_of"},
+		{args: []string{"epic", "refresh", "--input", `{"clear-progress":true,"dry-run":true}`}, next: "corex epic progress --clear --dry-run"},
+		{args: []string{"epic", "refresh", "--input", `{"progress":"@` + plan + `.none"}`}, next: "corex epic progress --help"},
 		{args: []string{"epic", "refresh", "--clear-progress"}, next: "corex epic progress --clear"},
 		{args: []string{"epic", "handback", "@r.md", "--grant-revision", "2", "--grant-sha256", "ab"}, next: "corex epic handback @r.md --grant-revision 2"},
 		{args: []string{"epic", "close", "session:x", "--asked", "close it", "--expected-seq", "2", "--expected-digest", "sha256:ab"}, next: "corex epic close session:x --asked 'close it' --hand-back 2"},
+		// The old keys of --input, from wherever it is read.
+		{args: []string{"epic", "close", "session:x", "--input", oldPin}, next: "corex epic close session:x --input " + newPin},
+		{args: []string{"epic", "close", "session:x", "--input=" + oldPin}, next: "corex epic close session:x '--input=" + newPin[1:]},
+		{args: []string{"epic", "close", sid, "--input", "@" + pin}, next: "corex epic close " + sid + " --input " + newPin},
+		{args: []string{"epic", "close", sid, "--input", "-"}, stdin: oldPin, next: "corex epic close " + sid + " --input " + newPin},
 	} {
 		r := invoke(t, c.stdin, c.args...)
 		code, env := r.code, decode(t, c.args, r)

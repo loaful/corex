@@ -1054,7 +1054,7 @@ corex epic link <epic-session>       # (a personal agent) link that Epic to your
 corex epic unlink <epic-session>     # revoke it
 corex epic show <epic-session>   # an Epic's view (its lead, or a linked personal agent)
 corex epic list [--include-closed] [--closed-within 24h]   # read-only: Epics linked to your Hub, where each stands, and what waits on you with the command for it
-corex epic progress [S1=STAGE[:TITLE]...] [--summary S] [--branch S1=B] [--note S1=N] [--drop S1] [--clear]   # (the Epic's lead) say where its Slices stand; --progress S1=review on mail send, mail reply, agent summon, and epic handback says it with the message (`mail read <id>...` reads its session's mail)
+corex epic progress [S1=STAGE[:TITLE]...] [--summary S] [--branch S1=B] [--note S1=N] [--drop S1] [--replace | --clear]   # (the Epic's lead) say where its Slices stand; --progress S1=review on mail send, mail reply, agent summon, and epic handback says it with the message (`mail read <id>...` reads its session's mail)
 corex epic handback @report.md       # (the Epic's lead, last) record its final report; epic show shows it as hand_back
 corex epic revive <epic-session>     # (you or a personal agent) after a Rex restart, resume the Epic's agents in their own blocks
 corex hub take [<epic-session>] [--force]   # (a personal agent) own an Epic whose owner is gone; with no session, list them; --request <seq>: a task's result comes to you
