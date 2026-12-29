@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"fmt"
 	"hash/crc32"
 	"maps"
@@ -915,5 +916,41 @@ func TestAChangeCarriesWhatItChanged(t *testing.T) {
 	if entries[1].Event != "intervention_escalated" || !slices.Equal(entries[1].Escalated, []string{"standstill:1"}) ||
 		!slices.Equal(entries[1].Updated, []string{"standstill:1"}) || entries[1].Rev != after.StateSeq {
 		t.Errorf("the escalated change: %+v", entries[1])
+	}
+}
+
+// A claim is part of the intervention a reply answers: kept with the
+// intervention, read back whole, and its members this corex does not know
+// returned to the next writer.
+func TestAnInterventionKeepsTheClaimThatAnsweredIt(t *testing.T) {
+	s, _ := stateTestStore(t)
+	at := time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)
+	if _, err := s.CommitEpicState(context.Background(), "session:a", at, func(st *EpicState) error {
+		st.Interventions = append(st.Interventions, Intervention{ID: "lead_question:x", Kind: InterventionLeadQuestion, Status: InterventionOpen, OpenedAt: at,
+			Claim: &InterventionClaim{Op: "card-1", At: at, Unknown: jsontext.Value(`{"later":true}`)}})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	read, ok, err := s.EpicStateOf("session:a")
+	if err != nil || !ok || len(read.Interventions) != 1 || read.Interventions[0].Claim == nil {
+		t.Fatalf("read back: %+v %v %v", read, ok, err)
+	}
+	c := read.Interventions[0].Claim
+	if c.Op != "card-1" || !c.At.Equal(at) || !strings.Contains(string(c.Unknown), `"later":true`) {
+		t.Fatalf("the claim: %+v %q", c, c.Unknown)
+	}
+	if _, err := s.CommitEpicState(context.Background(), "session:a", at.Add(time.Minute), func(st *EpicState) error {
+		st.Interventions[0].Claim.Op = "card-2"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(s.P.StatePath("session:a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"later":true`) {
+		t.Errorf("the claim's unknown member was lost on the next write: %s", b)
 	}
 }

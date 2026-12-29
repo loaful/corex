@@ -216,7 +216,17 @@ func hubSend(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 
 func hubReply(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	seq, _ := strconv.ParseInt(in.Arg("seq"), 10, 64) // checked as an int by the registry
-	return hubMessage(c, in, app.HubSendRequest{ReplyTo: seq, Kind: in.Str("kind")})
+	r := app.HubSendRequest{ReplyTo: seq, Kind: in.Str("kind")}
+	if in.Has("expect-store-id") || in.Has("expect-intervention") || in.Has("expect-stopped") {
+		// A fenced reply: it answers the occurrence it was asked about and no
+		// other. The stop it names is the one it may end.
+		r.Expect = &app.ReplyExpect{StoreID: in.Str("expect-store-id"), Intervention: in.Str("expect-intervention")}
+		if in.Has("expect-stopped") {
+			stopped := in.Str("expect-stopped") == "stopped"
+			r.Expect.Stopped = &stopped
+		}
+	}
+	return hubMessage(c, in, r)
 }
 
 // hubMessage sends the Operator's message to an Epic's lead

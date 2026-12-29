@@ -157,22 +157,27 @@ func (src InterventionSource) Is(hub, storeID string, seq int64) bool {
 // that lead's process, and another process of the same handle is another land
 // of the same handle.
 type Intervention struct {
-	ID             string               `json:"id"`
-	Kind           string               `json:"kind"`
-	Severity       string               `json:"severity"`
-	Status         string               `json:"status"`
-	Audience       InterventionAudience `json:"audience"`
-	By             core.Handle          `json:"by,omitempty"`
-	Incarnation    string               `json:"incarnation,omitempty"`
-	Pane           string               `json:"pane,omitempty"`
-	Sources        []InterventionSource `json:"sources,omitempty"`
-	AmendID        string               `json:"amend_id,omitempty"`
-	HandBackSeq    int                  `json:"hand_back_seq,omitempty"`
-	Summary        string               `json:"summary,omitempty"`
-	Choices        []string             `json:"choices,omitempty"`
-	OpenedAt       time.Time            `json:"opened_at"`
-	ResolvedAt     *time.Time           `json:"resolved_at,omitempty"`
-	ResolvedReason string               `json:"resolved_reason,omitempty"`
+	ID          string               `json:"id"`
+	Kind        string               `json:"kind"`
+	Severity    string               `json:"severity"`
+	Status      string               `json:"status"`
+	Audience    InterventionAudience `json:"audience"`
+	By          core.Handle          `json:"by,omitempty"`
+	Incarnation string               `json:"incarnation,omitempty"`
+	Pane        string               `json:"pane,omitempty"`
+	Sources     []InterventionSource `json:"sources,omitempty"`
+	AmendID     string               `json:"amend_id,omitempty"`
+	HandBackSeq int                  `json:"hand_back_seq,omitempty"`
+	Summary     string               `json:"summary,omitempty"`
+	Choices     []string             `json:"choices,omitempty"`
+	// Claim is the answer that claimed an occurrence a reply answers (a
+	// lead's question, a lead's flag): once one reply has claimed it, no
+	// other answers it, whoever asks. nil for an intervention no reply
+	// answers, or none has claimed yet.
+	Claim          *InterventionClaim `json:"claim,omitempty"`
+	OpenedAt       time.Time          `json:"opened_at"`
+	ResolvedAt     *time.Time         `json:"resolved_at,omitempty"`
+	ResolvedReason string             `json:"resolved_reason,omitempty"`
 	// Unknown is what a later corex wrote here (unknown.go).
 	Unknown jsontext.Value `json:",embed"`
 }
@@ -182,6 +187,20 @@ type Intervention struct {
 // Sources).
 func (x Intervention) HasSource(hub, storeID string, seq int64) bool {
 	return slices.ContainsFunc(x.Sources, func(src InterventionSource) bool { return src.Is(hub, storeID, seq) })
+}
+
+// InterventionClaim is the answer that claimed an intervention's occurrence:
+// the one reply allowed to answer it, named by its operation (Op: the name
+// the reply's Hub inbox entry is kept under), and when it claimed it. An
+// occurrence is claimed once, whatever operation or channel asks; a reply to
+// it after the claim answers nothing and says what became of the claim.
+// What became of the answer is not kept here: the claim's reply in the Hub
+// inbox and its delivery record say it (sending, confirmed, or uncertain).
+type InterventionClaim struct {
+	Op string    `json:"op"`
+	At time.Time `json:"at"`
+	// Unknown is what a later corex wrote here (unknown.go).
+	Unknown jsontext.Value `json:",embed"`
 }
 
 // Resolution names an intervention a commit resolved, and the reason it did.

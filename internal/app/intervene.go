@@ -186,6 +186,18 @@ func (e Env) openInterventionUnless(ctx context.Context, r InterventionRequest, 
 	}
 	st, err := e.Store.CommitEpicState(ctx, r.Session, at, func(st *store.EpicState) error {
 		id, added = InterventionID(r.Kind, r.Occurrence), false
+		// A source the Epic has recorded on an intervention already — an
+		// open one or a resolved one — is of that occurrence and of no other:
+		// a report kept again (a replay, or a sweep reading the row again)
+		// extends no segment that opened after it, and opens nothing.
+		if r.Source != nil {
+			for i := range st.Interventions {
+				if x := &st.Interventions[i]; x.Kind == r.Kind && x.HasSource(r.Source.Hub, r.Source.StoreID, r.Source.Seq) {
+					id = x.ID
+					return nil
+				}
+			}
+		}
 		if standsFor != nil {
 			for i := range st.Interventions {
 				x := &st.Interventions[i]
@@ -331,12 +343,20 @@ func (e Env) noteInterventionRoute(ctx context.Context, x store.HubInboxEntry, o
 	}
 }
 
-// escalateDueInterventions escalates, in one commit and one published change
-// per Epic, each open owner_then_human intervention of the Hub's Epics whose
-// ceiling (EscalateAt) has passed without an escalation. A doorbell that was
-// delivered is settled and no longer swept, so the Hub's periodic sweep is
-// what keeps a ceiling that no re-ring moves. An intervention with no ceiling
-// (lead_flag, stop_thrash) has none to pass.
+// escalateDueInterventions carries on what a Hub's sweep owes the Epic
+// states: it publishes every pending change an Epic's outbox still has for
+// this Hub, and escalates — in one commit and one published change per Epic —
+// each open owner_then_human intervention of the Hub's Epics whose ceiling
+// (EscalateAt) has passed without an escalation.
+//
+// What a sweep publishes is chosen from the outbox's own record of its
+// targets, never from the Epic's links now: a change committed for this Hub's
+// journal stays to be published after the Epic is unlinked from it, and one
+// of no target (an Epic of no Hub) is only dropped, from any Hub's sweep. The
+// deadline is the Epic's, and only a Hub that holds the Epic now escalates
+// it. A doorbell that was delivered is settled and no longer swept, so the
+// Hub's periodic sweep is what keeps a ceiling that no re-ring moves; an
+// intervention with no ceiling (lead_flag, stop_thrash) has none to pass.
 func (e Env) escalateDueInterventions(ctx context.Context, hub core.HubKey, at time.Time) error {
 	if hub == "" {
 		return nil
@@ -346,8 +366,11 @@ func (e Env) escalateDueInterventions(ctx context.Context, hub core.HubKey, at t
 		return err
 	}
 	var errs []error
-	for _, st := range states {
-		pending := len(st.PendingOutbox) > 0
+	for i := range states {
+		st := states[i]
+		pending := slices.ContainsFunc(st.PendingOutbox, func(x store.OutboxEntry) bool {
+			return len(x.Targets) == 0 || slices.Contains(x.Targets, hub.Dir())
+		})
 		due := false
 		for _, x := range st.Interventions {
 			if x.Status == store.InterventionOpen && !x.Audience.EscalatedToHuman && x.Audience.EscalateAt != nil && !at.Before(*x.Audience.EscalateAt) {
@@ -357,17 +380,18 @@ func (e Env) escalateDueInterventions(ctx context.Context, hub core.HubKey, at t
 		if !due && !pending {
 			continue
 		}
-		dirs, err := e.hubTargets(st.SessionID)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("the Hubs of %s: %w", st.SessionID, err))
-			continue
-		}
-		if !slices.Contains(dirs, hub.Dir()) {
-			continue
+		var dirs []string
+		if due {
+			if dirs, err = e.hubTargets(st.SessionID); err != nil {
+				errs = append(errs, fmt.Errorf("the Hubs of %s: %w", st.SessionID, err))
+				continue
+			}
+			due = slices.Contains(dirs, hub.Dir())
 		}
 		if !due {
-			// Nothing is due: the sweep still makes good what an earlier
-			// publish could not write (an escalation its state holds already).
+			// Nothing is due here: the sweep still makes good what an earlier
+			// publish could not write — an escalation the state holds
+			// already, or a change kept for this Hub before the Epic left it.
 			if err := e.publishPending(ctx, st); err != nil {
 				errs = append(errs, fmt.Errorf("publish the pending changes of %s: %w", st.SessionID, err))
 			}

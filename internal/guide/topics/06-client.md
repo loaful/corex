@@ -43,6 +43,24 @@ with its `choices`. Answer it with
 `corex hub reply <seq> --body "<number or words>" --op-id <id>`: a number is
 sent to the lead as that choice.
 
+An answer claims its occurrence once: the first reply to claim a question or a
+flag answers it, and another answer to the same occurrence — of another
+`--op-id`, or from another channel such as a card besides the pane — sends
+nothing and returns what became of the answer that claimed it (`claim`:
+`sending`, `confirmed`, or `uncertain`). A reply from elsewhere fences itself
+to the occurrence it was asked about:
+
+```bash
+corex hub reply <seq> --body "<answer>" --op-id <id> \
+  --expect-store-id <store_id> --expect-intervention <intervention_id> --expect-stopped stopped
+```
+
+All three are checked before anything is kept, lifted, or mailed: a seq alone
+is another entry once the inbox has begun again (`stale_source`), and a stop
+is only ended by an answer that expected it (`stopped_changed`). Its receipt
+keeps the source it answered (`source: {hub, store_id, seq}`) and the
+`intervention` id.
+
 ```bash
 corex epic stop <session_id>
 ```
@@ -66,8 +84,9 @@ a kind, a stable id, open or resolved, and who it asks. Only the answer to an
 intervention resolves it:
 
 - `corex hub reply <seq>` resolves the entry it names: the question it
-  answers, the flag it disposes of. Answering one question leaves every other
-  question and flag open.
+  answers, the flag it disposes of, once the reply is delivered and for that
+  occurrence alone. Answering one question leaves every other question and
+  flag open.
 - `corex hub send` names no entry: it resolves nothing.
 - An amendment resolves when it is approved, dropped, or void; a newer
   hand-back supersedes the one before; closing the Epic resolves what was

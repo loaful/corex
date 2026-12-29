@@ -181,7 +181,7 @@ func (e Env) recordAttentionLocked(ctx context.Context, caller verifiedRunner, r
 		return nil, AttentionResult{}, err
 	}
 
-	entries, _, _, err := e.Store.HubInboxIn(ctx, hub.Dir(), store.HubInboxQuery{Epic: cur.SessionID})
+	entries, _, err := e.Store.QueryHubInbox(hub.Dir(), store.HubInboxQuery{Epic: cur.SessionID})
 	if err != nil {
 		return nil, AttentionResult{}, err
 	}

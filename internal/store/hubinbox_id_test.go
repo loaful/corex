@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/loaful/corex/internal/fsutil"
 	"golang.org/x/sys/unix"
 )
 
@@ -456,5 +457,51 @@ func TestHubInboxStoreIDConcurrentFirstReads(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A query of an inbox whose store is not settled — a log an older corex
+// wrote, with no hub.json naming a store — neither waits for inbox.lock nor
+// writes the store record: what a plain read returns carries no store id, and
+// only a writer, or a reader that asks for the store that numbers the entries
+// (HubInboxIn, HubInboxAt, PageHubInbox), settles it.
+func TestAQueryLeavesAnUnsettledStoreAlone(t *testing.T) {
+	s, hub := Store{P: Paths{Home: t.TempDir()}}, "/hub/a"
+	writeLegacyHubInbox(t, s, hub, 3, 1)
+	meta := hubInboxMetaPath(s.P.hubInboxDir(hub))
+	// A writer holds inbox.lock: a query does not wait for it.
+	unlock, err := fsutil.Flock(context.Background(), filepath.Join(s.P.hubInboxDir(hub), "inbox.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		got, _, err := s.QueryHubInbox(hub, HubInboxQuery{})
+		if err == nil && len(got) != 3 {
+			err = fmt.Errorf("a query read %d entries, want 3", len(got))
+		}
+		for _, x := range got {
+			if err == nil && x.StoreID != "" {
+				err = fmt.Errorf("a query named the store %s of entry %d", x.StoreID, x.Seq)
+			}
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		unlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		unlock()
+		t.Fatal("a query waited for the writer's lock")
+	}
+	if _, err := os.Stat(meta); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a query wrote the store record: %v", err)
+	}
+	// Asked for the store, the same inbox settles one, and names it from then on.
+	if id, err := s.HubInboxStoreID(context.Background(), hub); err != nil || id == "" {
+		t.Fatalf("the store id: %q %v", id, err)
 	}
 }

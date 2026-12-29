@@ -259,26 +259,50 @@ func TestAQuestionIsResolvedOnlyByAConfirmedReply(t *testing.T) {
 		t.Fatalf("answering the first question resolved the second: %+v", x)
 	}
 
-	// A reply to q2 whose resolution cannot be written: the reply is sent, and
-	// q2 stays open. Once the state can be written again, the same op id's
-	// replay of the delivered reply answers it.
+	// A reply whose claim the state cannot take sends nothing: the claim is
+	// the answer's, committed before the reply is kept or mailed.
 	dir := e.Paths.SessionDir("session:e")
 	if err := os.Chmod(dir, 0o500); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
-	res2, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: q2.Seq, Body: "main", OpID: "answer-2"})
-	if err != nil || res2.MsgID == "" {
-		t.Fatalf("the reply under an unwritable state: %+v %v", res2, err)
+	before, _ := e.Store.HubInbox(hub)
+	if _, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: q2.Seq, Body: "main", OpID: "answer-2"}); err == nil {
+		t.Fatal("a reply whose claim could not be committed was sent")
 	}
-	if x := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q2); x.Status != store.InterventionOpen {
-		t.Fatalf("a reply answered q2 with no state to record it: %+v", x)
+	if after, _ := e.Store.HubInbox(hub); len(after) != len(before) {
+		t.Fatalf("a reply whose claim could not be committed was kept: %+v", after)
+	}
+	if x := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q2); x.Status != store.InterventionOpen || x.Claim != nil {
+		t.Fatalf("a reply with no claim answered q2: %+v", x)
 	}
 	if err := os.Chmod(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
+
+	// A reply delivered whose resolution the state lost (a crash between the
+	// delivery record and the resolution): the same op id's replay of the
+	// delivered reply answers q2.
+	res2, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: q2.Seq, Body: "main", OpID: "answer-2"})
+	if err != nil || res2.MsgID == "" || !res2.Claimed || res2.Claim != claimConfirmed {
+		t.Fatalf("the reply to q2: %+v %v", res2, err)
+	}
+	if x := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q2); x.Status != store.InterventionResolved || x.Claim == nil {
+		t.Fatalf("q2 after its reply: %+v", x)
+	}
+	q2ID := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q2).ID
+	if _, err := e.Store.CommitEpicState(ctx, "session:e", e.Now(), func(st *store.EpicState) error {
+		it := st.Intervention(q2ID)
+		it.Status, it.ResolvedAt, it.ResolvedReason = store.InterventionOpen, nil, ""
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if x := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q2); x.Status != store.InterventionOpen {
+		t.Fatalf("the rewound state: %+v", x)
+	}
 	again, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: q2.Seq, Body: "main", OpID: "answer-2"})
-	if err != nil || !again.Replayed || again.MsgID != res2.MsgID {
+	if err != nil || !again.Replayed || again.MsgID != res2.MsgID || again.Claim != claimConfirmed || !again.Claimed {
 		t.Fatalf("the replay of the delivered reply: %+v %v", again, err)
 	}
 	if x := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q2); x.Status != store.InterventionResolved || x.ResolvedReason != resolveAnswered {
@@ -556,6 +580,76 @@ func TestAPendingChangeIsPublishedAfterAFailedPublish(t *testing.T) {
 	}
 }
 
+// The sweep a Hub runs makes good what an Epic's outbox still owes that Hub:
+// what to publish is read from the outbox's own targets, so a change kept for
+// the Hub before the Epic was unlinked from it still reaches its journal,
+// once — the Epic's links now say nothing of it. A pending change of no
+// target (an Epic of no Hub) is dropped by any Hub's sweep.
+func TestASweepPublishesWhatTheOutboxStillOwes(t *testing.T) {
+	e, session, hub := interventionWorld(t)
+	ctx := context.Background()
+	at := e.Now().UTC()
+	key := core.NewHubKey(fakeServer, hub)
+	// The Epic's only Hub is its link's: its lifecycle names none.
+	if err := e.Store.PutEpicLifecycle(store.EpicLifecycle{SessionID: session, Server: fakeServer, State: store.EpicOpened}); err != nil {
+		t.Fatal(err)
+	}
+	link := core.Link{Hub: key, Epic: core.SessionKey{Server: fakeServer, SessionID: session}}
+	if err := e.Store.PutLink(link); err != nil {
+		t.Fatal(err)
+	}
+	real := publishEpicState
+	failed := errors.New("the journal could not be written")
+	publishEpicState = func(context.Context, store.Store, string) (int, error) { return 0, failed }
+	t.Cleanup(func() { publishEpicState = real })
+	keepAttentionRow(t, e, hub, session, attentionQuestion, "Which one?", at, "ask-1")
+	st, _, err := e.Store.EpicStateOf(session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.PendingOutbox) != 1 || !slices.Equal(st.PendingOutbox[0].Targets, []string{hub}) {
+		t.Fatalf("after the failed publish: %+v", st.PendingOutbox)
+	}
+	// The link is gone: the Epic is of no Hub now, and the change it accepted
+	// is still the Hub's to keep.
+	if _, err := e.Store.DeleteLink(link); err != nil {
+		t.Fatal(err)
+	}
+	if dirs, err := e.epicHubs(session); err != nil || len(dirs) != 0 {
+		t.Fatalf("the unlinked Epic's Hubs: %v %v", dirs, err)
+	}
+	publishEpicState = real
+	if err := e.sweepHub(ctx, key, nil); err != nil {
+		t.Fatalf("the sweep of the Hub the Epic left: %v", err)
+	}
+	st, _, err = e.Store.EpicStateOf(session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.PendingOutbox) != 0 {
+		t.Fatalf("the outbox after the sweep: %+v", st.PendingOutbox)
+	}
+	got, cursor, _, err := e.Store.JournalSince(hub, 0, 0)
+	if err != nil || cursor != 1 || len(got) != 1 || got[0].Session != session || got[0].Event != "intervention_opened" {
+		t.Fatalf("the journal after the sweep: %+v %v", got, err)
+	}
+
+	// A change of no target (an Epic of no Hub) is only dropped: any Hub's
+	// sweep drops it.
+	publishEpicState = func(context.Context, store.Store, string) (int, error) { return 0, failed }
+	e.noteHandBackIntervention(ctx, "session:nohub", store.HandBackRef{Seq: 1, Digest: "sha256:a", By: "codex-01", At: at}, at)
+	if st, _, _ := e.Store.EpicStateOf("session:nohub"); len(st.PendingOutbox) != 1 || len(st.PendingOutbox[0].Targets) != 0 {
+		t.Fatalf("the Epic of no Hub's outbox: %+v", st.PendingOutbox)
+	}
+	publishEpicState = real
+	if err := e.sweepHub(ctx, key, nil); err != nil {
+		t.Fatalf("the sweep that drops what has no target: %v", err)
+	}
+	if st, _, _ := e.Store.EpicStateOf("session:nohub"); len(st.PendingOutbox) != 0 {
+		t.Fatalf("the Epic of no Hub after the sweep: %+v", st.PendingOutbox)
+	}
+}
+
 // The lead's own commands recover what an earlier attempt committed and could
 // not publish: an ask and an attention flag the state could not record are
 // recorded by the idempotent replay of the same command, and a dry run writes
@@ -700,6 +794,18 @@ func TestADelayedRouteReachesOnlyTheSegmentThatAcceptedItsReport(t *testing.T) {
 	e.resolveFaultInterventions(ctx, session, "codex-01", e.incarnationOf("codex-01"), at.Add(time.Minute))
 	fresh := keepAttentionRow(t, e, hub, session, attentionLeadError, "turn failed at t2", at.Add(2*time.Minute), "err-2")
 	e.noteInterventionRoute(ctx, fresh, ringOutcome{Status: ringDelivered, To: "claude-09", Route: routeOwnerHeard})
+	// The earlier report's row is read and recorded again (a sweep reading
+	// the row again, a replay): its source is already the recovered
+	// segment's, so it extends no segment opened after it.
+	e.noteInterventionOfAttention(ctx, session, old)
+	seg1 := rowIntervention(t, e, session, store.InterventionLeadTurnError, old)
+	if len(seg1.Sources) != 1 || !seg1.HasSource(sourceOfRow(t, old).Hub, sourceOfRow(t, old).StoreID, old.Seq) {
+		t.Fatalf("the recovered segment after its report was recorded again: %+v", seg1)
+	}
+	if now := rowIntervention(t, e, session, store.InterventionLeadTurnError, fresh); len(now.Sources) != 1 ||
+		now.HasSource(sourceOfRow(t, old).Hub, sourceOfRow(t, old).StoreID, old.Seq) || now.Sources[0].Seq != fresh.Seq {
+		t.Fatalf("the live segment took the earlier report's source: %+v", now.Sources)
+	}
 	// The delayed outcome of the recovered segment's report arrives now.
 	e.noteInterventionRoute(ctx, old, ringOutcome{Status: ringWaiting, Route: routeNoLiveOwner})
 	if x := rowIntervention(t, e, session, store.InterventionLeadTurnError, old); x.Status != store.InterventionResolved || x.Audience.RouteReason != routeOwnerHeard ||

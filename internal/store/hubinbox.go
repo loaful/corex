@@ -306,9 +306,7 @@ type HubInboxQuery struct {
 // newline is not read. Through the index it parses only the lines q may
 // select and reads the delivery record only of an entry it returns.
 func (s Store) QueryHubInbox(dir string, q HubInboxQuery) ([]HubInboxEntry, bool, error) {
-	// Through HubInboxIn: every entry it returns carries the store that
-	// numbers it (HubInboxEntry.StoreID).
-	out, _, truncated, err := s.HubInboxIn(context.Background(), dir, q)
+	out, truncated, _, err := s.queryHubInbox(dir, q)
 	return out, truncated, err
 }
 
