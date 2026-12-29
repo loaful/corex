@@ -24,7 +24,7 @@ func TestSessionAndBlockRefsAreLexical(t *testing.T) {
 		{KindSessionID, "session:01a28ae0-9008-7fe3-b4a9-859619a0f489", true},
 		{KindSessionID, "session:01a28ae0", true},
 		{KindSessionID, "01a28ae0-90", true},
-		{KindSessionID, "corex-owl-31", true},
+		{KindSessionID, "corex-fix-31", true},
 		{KindSessionID, "Login_Fix.2", true},
 		{KindBlockID, "block:01a28ae6", true},
 		{KindBlockID, "login-design", true},
@@ -62,7 +62,7 @@ func TestSessionAndBlockRefsAreLexical(t *testing.T) {
 		{"01a28ae0", Ref{Name: "01a28ae0", Prefix: "01a28ae0"}},
 		{"01a2", Ref{Name: "01a2", Prefix: "01a2"}},
 		{"name:01a", Ref{Name: "01a"}},
-		{"corex-owl-31", Ref{Name: "corex-owl-31"}},
+		{"corex-fix-31", Ref{Name: "corex-fix-31"}},
 		{"name:01a28ae0", Ref{Name: "01a28ae0"}},
 		{"name:login design", Ref{Name: "login design"}},
 	} {
@@ -102,14 +102,14 @@ func TestRegistryResolvesRefsBeforeTheCommand(t *testing.T) {
 			}
 			resolved = append(resolved, ref)
 			switch {
-			case ref == "corex-owl-31" && kind == KindSessionID:
+			case ref == "corex-fix-31" && kind == KindSessionID:
 				return full, nil
 			case ref == "tabs" && kind == KindBlockID:
 				return "block:01a28ae6-3c50-752f-8d65-51cea5a2fb6d", nil
 			case ref == "dupe":
 				return "", fault.New(fault.Conflict, "ambiguous").With("reason", "ambiguous_ref")
 			case ref == "liar":
-				return "corex-owl-31", nil
+				return "corex-fix-31", nil
 			}
 			return "", fault.New(fault.NotFound, "no such")
 		},
@@ -130,17 +130,17 @@ func TestRegistryResolvesRefsBeforeTheCommand(t *testing.T) {
 		}
 		return code, ""
 	}
-	if code, ec := run("epic", "show", "corex-owl-31", "--block", "tabs", "--block", "block:01a28ae6-3c99-7000-8000-000000000002"); code != 0 || ec != "" {
+	if code, ec := run("epic", "show", "corex-fix-31", "--block", "tabs", "--block", "block:01a28ae6-3c99-7000-8000-000000000002"); code != 0 || ec != "" {
 		t.Fatalf("exit %d %s", code, ec)
 	}
 	if want := []string{full, "block:01a28ae6-3c50-752f-8d65-51cea5a2fb6d", "block:01a28ae6-3c99-7000-8000-000000000002"}; strings.Join(seen, ",") != strings.Join(want, ",") {
 		t.Errorf("the command saw %q, want %q", seen, want)
 	}
-	if strings.Join(resolved, ",") != "corex-owl-31,tabs" {
+	if strings.Join(resolved, ",") != "corex-fix-31,tabs" {
 		t.Errorf("resolved %q: a full id went to the resolver", resolved)
 	}
 	seen, resolved = nil, nil
-	if code, ec := run("epic", "show", "--input", `{"session":"corex-owl-31"}`); code != 0 || ec != "" || len(seen) != 1 || seen[0] != full {
+	if code, ec := run("epic", "show", "--input", `{"session":"corex-fix-31"}`); code != 0 || ec != "" || len(seen) != 1 || seen[0] != full {
 		t.Errorf("--input: exit %d %s, saw %q", code, ec, seen)
 	}
 	seen = nil
@@ -156,7 +156,7 @@ func TestRegistryResolvesRefsBeforeTheCommand(t *testing.T) {
 		t.Errorf("a failed resolution ran the command: %q", seen)
 	}
 	r.Resolve = nil
-	if code, ec := run("epic", "show", "corex-owl-31"); code != 2 || ec != "invalid_input" {
+	if code, ec := run("epic", "show", "corex-fix-31"); code != 2 || ec != "invalid_input" {
 		t.Errorf("no resolver: exit %d %s, want 2 invalid_input", code, ec)
 	}
 	if code, ec := run("epic", "show", full); code != 0 || ec != "" {

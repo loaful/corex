@@ -712,7 +712,7 @@ var signalProcess = func(pid int, sig syscall.Signal) error { return syscall.Kil
 // start time that cannot be read is no proof. A process that does not exit,
 // or whose end cannot be proven, is reported and nothing is departed.
 //
-// Best effort, by decision (est9, req-owl29-impl-1, review S2-1): Rex has
+// Best effort, by decision (est9): Rex has
 // no call that ends a block's program conditioned on both its placement and
 // its process, so these checks are the strongest available. What remains is
 // the instant between the last placement read and kill(2), with no Rex round

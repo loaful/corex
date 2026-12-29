@@ -17,8 +17,8 @@ import (
 // recorded for its harness are the ones this binary installs: a recorded
 // mismatch says so, and no record at all (no stamp, or a stamp an earlier
 // setup wrote without hook versions, review S3-1) says they are unverified.
-// Another harness's mismatch, and a later corex's stamp, say nothing here
-// (OWL-30, C-31).
+// Another harness's mismatch, and a later corex's stamp, say nothing
+// here.
 func TestSessionStartWarnsOfHooksSetupHasNotUpgraded(t *testing.T) {
 	start := func(t *testing.T, stamp func(store.Paths)) string {
 		t.Helper()

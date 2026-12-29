@@ -82,7 +82,7 @@ func TestRoleCapsRows(t *testing.T) {
 }
 
 // The capability gate fails when a class loses its expected row (the
-// consultant's, as OWL-31 left it) or its witnesses.
+// consultant's) or its witnesses.
 func TestRoleCapsCoverageGateFailsOnLostWitnesses(t *testing.T) {
 	for _, c := range RoleClasses() {
 		lost := maps.Clone(capabilityRows)

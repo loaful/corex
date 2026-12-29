@@ -14,7 +14,7 @@ import (
 	"github.com/loaful/corex/internal/store"
 )
 
-// OWL-11: retrying a departed handle resume after a prior launch timed out
+// Retrying a departed handle resume after a prior launch timed out
 // before adoption reaps the prior unadopted pane and its stale summon token
 // instead of leaving duplicate side-by-side panes, both before and after
 // PendingSummonFor expires.

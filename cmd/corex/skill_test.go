@@ -119,7 +119,7 @@ func TestEpicTopicDefersTheRunToRunGoal(t *testing.T) {
 	}
 }
 
-// OWL-4 (option 1A): corex never sets or clears a Claude /goal by itself; the
+// corex never sets or clears a Claude /goal by itself; the
 // epic guide documents clearing a hand-set goal with `/goal clear`.
 func TestEpicTopicDocumentsGoalClear(t *testing.T) {
 	tp, ok := guide.Find("epic")
@@ -132,7 +132,7 @@ func TestEpicTopicDocumentsGoalClear(t *testing.T) {
 	}
 }
 
-// OWL-16: the CLI --max-body-bytes flag specs on mail read/drain/thread and
+// The CLI --max-body-bytes flag specs on mail read/drain/thread and
 // epic messages must stay in sync with blob.DefaultMax, cli.BodyMax, and the
 // embedded mail guide.
 func TestMailBodyLimitFlagSpecsMatchConstantsAndGuide(t *testing.T) {

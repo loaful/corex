@@ -1,11 +1,11 @@
-# OWL-4 Claude Stop gate PTY probe (2026-12-14)
+# Claude Stop gate PTY probe (2026-12-14)
 
-This note records an end-to-end reproduction of the OWL-4 Claude Code Stop gate and doorbell wakeup against the installed interactive Claude Code binary in a disposable PTY on isolated `corex` state.
+This note records an end-to-end reproduction of the Claude Code Stop gate and doorbell wakeup against the installed interactive Claude Code binary in a disposable PTY on isolated `corex` state.
 
 ## Target and versions
 
 - Base commit: `f8ddfcbffcf6a9322eef6f06a129cfd32a7c63c6`
-- Tested candidate commit: `74e0600e7928ee5e6af75393632684e7e716771e` (Slice 1 branch `owl4/s1-claude-stop-gate`)
+- Tested candidate commit: `74e0600e7928ee5e6af75393632684e7e716771e` (the Slice 1 branch)
 - Interactive Claude Code binary: `/opt/homebrew/bin/claude`, version `2.1.346 (Claude Code)`
 - AMQ binary: `/opt/homebrew/bin/amq`, version `0.272.0`
 - Model setting in probe: `claude-sonnet-4-5` routed to a loopback mock Anthropic Messages API (`ANTHROPIC_BASE_URL=http://127.0.0.1:<port>`)
@@ -61,7 +61,7 @@ Three runtime details confirmed by this trace:
 
 ## PTY screen captures
 
-Paths below substitute `<probe-dir>` for the user-private temporary directory and `<corex-bin>` for the built candidate binary path; all other characters are verbatim from the 40x120 VT screen dump.
+The captures below substitute `<probe-dir>` for the user-private temporary directory, `<corex-bin>` for the built candidate binary path, and `[goal-stop-gate-probe]` for the session's label; all other characters are verbatim from the 40x120 VT screen dump.
 
 ### After the Stop gate fired (`paused_screen.txt`)
 
@@ -83,7 +83,7 @@ Paths below substitute `<probe-dir>` for the user-private temporary directory an
 ∷ Goal paused · a hook ended the turn · send a message to continue
 ✻ Worked for 1s · done 5:55 PM
            ⚠ Claude Sonnet 4.5 was retired on November 30, 2026. Consider switching to a newer model. · ◎ /goal paused
-────────────────────────────────────────────────────────────────────── implementer(claude-01) | [owl4-stop-gate-probe] ─
+────────────────────────────────────────────────────────────────────── implementer(claude-01) | [goal-stop-gate-probe] ─
 ❯
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
   ⏵⏵ bypass permissions on (shift+tab to cycle) · ← for agents
@@ -110,7 +110,7 @@ Paths below substitute `<probe-dir>` for the user-private temporary directory an
 ✔ Goal achieved (4s · 3 turns · 240 tokens)
 ✻ Sautéed for 0s · done 5:55 PM
                             ⚠ Claude Sonnet 4.5 was retired on November 30, 2026. Consider switching to a newer model.
-────────────────────────────────────────────────────────────────────── implementer(claude-01) | [owl4-stop-gate-probe] ─
+────────────────────────────────────────────────────────────────────── implementer(claude-01) | [goal-stop-gate-probe] ─
 ❯
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
   ⏵⏵ bypass permissions on (shift+tab to cycle) · ← for agents

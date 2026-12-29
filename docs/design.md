@@ -1224,7 +1224,7 @@ it runs `codex app-server` in the directory, sends `initialize` and
 `hooks/list {cwds: [dir]}`, and counts each hook whose `trustStatus` is
 `untrusted` or `modified`, enabled or not (Codex 0.178.0's review screen
 counts a disabled one too). corex keeps no port of Codex's keys or hashes:
-until OWL-29 it ported `trusted_hash` for `hooks.json` alone, and a plugin
+it once ported `trusted_hash` for `hooks.json` alone, and a plugin
 whose hooks file changed stopped sessions on "9 hooks are new or changed"
 while status said every hook was approved. A Codex that cannot be asked
 fails the preflight to decide (an error, not a refusal). The preflight asks
@@ -2698,7 +2698,7 @@ notices have a ring store of their own that every Hub of the directory sweeps
 
 `--ref` is `inbox:` or `timer:` and an id of 1
 to 128 of `[0-9A-Za-z_.:-]` starting with a letter or digit, or
-`feed:<source>:<cursor>` (me's Owl feed sends `feed:owlery:<instance>:<seq>`):
+`feed:<source>:<cursor>` (a feed may send `feed:ticker:<instance>:<seq>`):
 a source of `[0-9A-Za-z][0-9A-Za-z_.-]*` and a non-empty cursor that may hold
 `:` but is one line of text with no control, separator, or format character,
 the whole ref at most 256 bytes (`core.CheckProducerRef`); never `hub:`, the
@@ -3395,7 +3395,7 @@ test covers it.
 
 An unlabelled agent (`core.RoleNone`) is a member in every row; only
 admission tells it apart (`SessionFacts.Plain`): it makes its session no
-Epic's, and it keeps a personal agent out of it (OWL-36).
+Epic's, and it keeps a personal agent out of it.
 
 ### Hub consults (L2)
 

@@ -296,8 +296,8 @@ func TestNotifyParseRequest(t *testing.T) {
 		{Ref: "inbox:", EventID: "e"},
 		{Ref: "todo:1", EventID: "e"},
 		{Ref: "hub:1", EventID: "e"},
-		{Ref: "feed:owlery:", EventID: "e"},
-		{Ref: "feed:owlery:a\x01", EventID: "e"},
+		{Ref: "feed:ticker:", EventID: "e"},
+		{Ref: "feed:ticker:a\x01", EventID: "e"},
 		{Ref: "inbox:1\n", EventID: "e"},
 		{Ref: "inbox:1\x1b[2J", EventID: "e"},
 		{Ref: "timer:" + strings.Repeat("x", 300), EventID: "e"},
@@ -320,7 +320,7 @@ func TestNotifyParseRequest(t *testing.T) {
 	if n.ref != "timer:a:b" || !strings.HasPrefix(n.summary, "a  b ") || len(n.summary) > notifySummaryMax || strings.ContainsFunc(n.summary, func(r rune) bool { return r < ' ' }) {
 		t.Errorf("parsed %+v", n)
 	}
-	feed := "feed:owlery:" + strings.Repeat("i", 128) + ":42"
+	feed := "feed:ticker:" + strings.Repeat("i", 128) + ":42"
 	if n, err := ParseNotify(NotifyRequest{Ref: feed, EventID: "ev-feed"}); err != nil || n.ref != feed {
 		t.Errorf("ParseNotify(%q) = %+v, %v; want it taken", feed, n, err)
 	}

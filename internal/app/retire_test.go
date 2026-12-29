@@ -440,7 +440,7 @@ func TestRetireBoundsAStalledCloseUnderTheLock(t *testing.T) {
 // A lead's closing status to an idle reviewer, sent `--notify passive`,
 // never wakes it, so it leaves the reviewer at rest: retire closes it
 // without --force, and the mail stays unread for a resume (live: codex-03
-// on owlery-owl-55 was refused `busy` forever). Mail that would wake it,
+// was refused `busy` forever). Mail that would wake it,
 // urgent mail, and a copy whose header cannot be read still refuse.
 func TestRetireTakesPassiveMailForRest(t *testing.T) {
 	post := func(t *testing.T, e Env, to core.Handle, args ...string) {
