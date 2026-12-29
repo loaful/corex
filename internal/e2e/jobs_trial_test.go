@@ -470,9 +470,14 @@ func (j *jobWorld) review() {
 	j.lastBlock = d.str("block")
 	handles, _ := d["handles"].([]any)
 	h := fmt.Sprint(handles...)
-	last := func(mail []doc) doc {
+	last := func(mail []doc) doc { // the verdict; it may have written about something else too
 		if len(mail) == 0 {
 			return doc{}
+		}
+		for _, m := range mail {
+			if strings.Contains(m.str("body"), "VERDICT") {
+				return m
+			}
 		}
 		return mail[len(mail)-1]
 	}
