@@ -68,11 +68,7 @@ func progressChange(in cli.Input) (c store.ProgressChange, err error) {
 		add    func(string) error
 	}{{"<slice>", in.Args["slice"], c.AddStage}, {"--branch", in.All("branch"), c.AddBranch}, {"--note", in.All("note"), c.AddNote}} {
 		for _, v := range p.values {
-			add := p.add
-			if p.field == "<slice>" && in.Has("branch") && isBranch(v) {
-				add = c.AddBranch // --branch S1=a/b S2=c/d: the flag has the first alone
-			}
-			if err := add(v); err != nil {
+			if err := p.add(v); err != nil {
 				return c, bad(p.field, err)
 			}
 		}
@@ -96,10 +92,13 @@ func isBranch(v string) bool {
 	return ok && strings.Contains(value, "/") && !strings.Contains(value, ":")
 }
 
+// isStage says that v is a report ID=STAGE[:TITLE].
+func isStage(v string) bool { return new(store.ProgressChange).AddStage(v) == nil }
+
 // progressFlag is the flag by which a lead reports a stage with the message or
 // the hand-back that changes it.
 func progressFlag() cli.Flag {
-	return rep(f("progress", cli.KindSingleLine, "(an Epic's lead) also record a Slice's stage, S1=STAGE[:TITLE], as epic progress does; nothing is sent when it is wrong"))
+	return several(f("progress", cli.KindSingleLine, "(an Epic's lead) also record a Slice's stage, S1=STAGE[:TITLE], as epic progress does; more may follow it, S1=done S2=done; nothing is sent when it is wrong"), isStage)
 }
 
 // reporting is run with --progress beside it: the report is checked before run

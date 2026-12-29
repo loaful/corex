@@ -45,6 +45,12 @@ func dflt(fl cli.Flag, v string) cli.Flag { fl.Default = v; return fl }
 
 func rep(fl cli.Flag) cli.Flag { fl.Repeat = true; return fl }
 
+// several lets more values follow the first of a repeatable flag.
+func several(fl cli.Flag, more func(string) bool) cli.Flag {
+	fl.Repeat, fl.More = true, more
+	return fl
+}
+
 // orWord lets the path fl be word instead, which then names no path.
 func orWord(fl cli.Flag, word string) cli.Flag { fl.Enum = append(fl.Enum, word); return fl }
 
@@ -522,7 +528,7 @@ func commands() []*cli.Command {
 			Args: []cli.Arg{rest("slice", cli.KindSingleLine, false, "ID=STAGE or ID=STAGE:TITLE, such as S1=review; the stages are "+store.Stages)},
 			Flags: []cli.Flag{
 				f("summary", cli.KindBody, "how the whole stands, in your words: text, @FILE, or -"),
-				rep(f("branch", cli.KindSingleLine, "ID=BRANCH: the branch a Slice is on; more may follow it, S1=x/s1 S2=x/s2")),
+				several(f("branch", cli.KindSingleLine, "ID=BRANCH: the branch a Slice is on; more may follow it, S1=x/s1 S2=x/s2"), isBranch),
 				rep(f("note", cli.KindSingleLine, "ID=NOTE: a line about a Slice, such as why it is blocked")),
 				rep(f("drop", cli.KindSingleLine, "ID: a Slice that is no part of the plan any more")),
 				enum("plan", []string{"open", "complete"}, "open while Slices are still to be named, so no percent is shown (default: complete, or as it was)"),

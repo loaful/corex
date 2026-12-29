@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -367,17 +366,25 @@ func TestAReportBesideACommandThatRanBefore(t *testing.T) {
 	}
 }
 
-// Several branches may follow one --branch, as agents write it.
-func TestOneBranchFlagTakesSeveral(t *testing.T) {
-	c, err := progressChange(cli.Input{Args: map[string][]string{"slice": {"S1=done", "S2=implementing:Read a/b", "S2=x/s2"}}, Flags: map[string][]string{"branch": {"S1=x/s1"}}})
-	if err != nil {
-		t.Fatal(err)
+// Several values may follow one --branch or --progress, as agents write them;
+// what is no value of the flag is still an argument, and refused as one.
+func TestOneFlagTakesSeveral(t *testing.T) {
+	for _, c := range []struct {
+		args []string
+		ok   bool
+	}{
+		{[]string{"epic", "progress", "S1=done", "--branch", "S1=x/s1", "S2=x/s2", "S2=implementing:Read a/b"}, true},
+		{[]string{"epic", "handback", "text", "--progress", "S1=done", "S2=done"}, true},
+		{[]string{"epic", "handback", "--progress", "S1=done", "S2=done", "text"}, true},
+		{[]string{"epic", "handback", "text", "--progress", "S1=done", "S2=dnoe"}, false},
+		{[]string{"epic", "handback", "text", "--progress", "S1=done", "more text"}, false},
+	} {
+		if err := registry().Parses(c.args); (err == nil) != c.ok {
+			t.Errorf("%q: %v", c.args, err)
+		}
 	}
-	got := map[string]string{}
-	for _, s := range c.Slices {
-		got[s.ID] = string(*s.Stage) + " " + *s.Branch
-	}
-	if want := map[string]string{"S1": "done x/s1", "S2": "implementing x/s2"}; !maps.Equal(got, want) {
-		t.Errorf("recorded %v, want %v", got, want)
+	// A stage behind --branch stays a stage.
+	if isBranch("S2=done") || isBranch("S2=implementing:Read a/b") || isBranch("S2=implementng") || !isBranch("S2=x/s2") {
+		t.Error("isBranch takes a stage for a branch")
 	}
 }

@@ -917,8 +917,8 @@ func leadBrief(g epicGrant, crewName, dir string) string {
 		"send later ranges with `corex mail reply <id of its answer> --kind review_request --body @<file> --progress S1=review`, end your turn after each (its answer arrives as a notice), close it with `corex agent retire <handle>`, " +
 		"and end with `corex epic handback @<file>`. " +
 		"The user sees each Slice's stage: name them once they are split, `corex epic progress \"S1=implementing:<title>\" \"S2=queued:<title>\" --branch S1=<branch>`, " +
-		"and say a change of stage once: with the message that makes it (`--progress` as above, also on epic handback), " +
-		"or, when no message does, with `corex epic progress S1=done S2=implementing --branch S2=<branch>`. " +
+		"which keeps title and branch from then on. A message that changes a stage records it with its `--progress`, epic handback too: run no `epic progress` beside it. " +
+		"When no message does: `corex epic progress S1=done S2=implementing --branch S2=<branch>`. " +
 		"These commands are whole: none needs its --help read first. The stages are " + store.Stages + ". " +
 		"That and the hand-back are your whole report: the personal agent reads them, and takes no mail from you."
 }

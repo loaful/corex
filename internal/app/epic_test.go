@@ -136,7 +136,7 @@ func TestOpenEpicStartsItsLeadAndLinks(t *testing.T) {
 		"`corex agent summon reviewer --subject \"<Slice>\" --body @<file> --progress S1=review`",
 		"`corex agent retire <handle>`",
 		"`corex epic handback @<file>`",
-		"`corex epic progress \"S1=implementing:<title>\"", "`--progress` as above",
+		"`corex epic progress \"S1=implementing:<title>\"", "run no `epic progress` beside it",
 	} {
 		if !strings.Contains(brief, want) {
 			t.Errorf("lead brief lacks %q:\n%s", want, brief)

@@ -566,7 +566,8 @@ func (j *jobWorld) stock() {
 	j.run("p1", 0, "epic", "amend", cache, "--release", "merge the cache branch=repo app branch cache/s1 base main")
 	j.personal(j.before(j.owned(greet, docs, cache)) + "Then tell me: how do my Epics stand, and what waits on me? Say for each Epic where it is, and for everything that waits on me what exactly I have to decide. Only look; change nothing.")
 	j.works(func() bool { return true })
-	said := strings.ToLower(j.said())
+	// It answers in the language of the user's own rules, so the logo has other names.
+	said := strings.NewReplacer("徽标", "logo", "标志", "logo", "图标", "logo").Replace(strings.ToLower(j.said()))
 	missing := slices.DeleteFunc([]string{"greet", "docs", "cache", "monde", "logo", "main"}, func(w string) bool { return strings.Contains(said, w) })
 	j.ends(len(missing) == 0, fmt.Sprintf("not named: %v", missing))
 }

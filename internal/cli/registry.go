@@ -611,6 +611,10 @@ func (c *Command) parse(words []string) (Input, error) {
 			return in, Usage(c, "--%s given twice", canon)
 		}
 		in.Flags[canon] = append(in.Flags[canon], val)
+		for f.More != nil && i+1 < len(words) && f.More(words[i+1]) {
+			i++
+			in.Flags[canon] = append(in.Flags[canon], words[i])
+		}
 	}
 	for _, a := range c.Args {
 		if a.Rest {
