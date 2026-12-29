@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"hash/crc32"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -29,8 +30,11 @@ import (
 //
 // What a consumer reads as the change stream is a Hub's journal
 // (extensions/hub-journal/<hash>/journal.jsonl): a line per change of one of
-// the Hub's Epics, in commit order, numbered from 1 (JournalEntry.Seq is its
-// cursor). The journal is a published derivative, never a commit point: the
+// the Hub's Epics, numbered from 1 (JournalEntry.Seq is its cursor). The
+// cursor is the Hub's publication order: a publisher appends the changes of
+// its Epic in that Epic's commit order, and two Epics published at once are
+// ordered by whichever append went first. Nothing promises the order of one
+// Epic's commit against another's. The journal is a published derivative, never a commit point: the
 // publisher appends a pending change under its own (Session, OutSeq) key —
 // the same key again appends nothing — and only then advances the state's
 // Applied watermark for that Hub. A crash between the two leaves the change
@@ -105,6 +109,8 @@ type InterventionAudience struct {
 	RouteReason      string     `json:"route_reason,omitempty"`
 	EscalateAt       *time.Time `json:"escalate_at,omitempty"`
 	EscalatedToHuman bool       `json:"escalated_to_human,omitempty"`
+	// Unknown is what a later corex wrote here (unknown.go).
+	Unknown jsontext.Value `json:",embed"`
 }
 
 // Intervention is one thing an Epic waits on or suffers, first-class: its
@@ -138,6 +144,8 @@ type Intervention struct {
 type Resolution struct {
 	ID     string `json:"id"`
 	Reason string `json:"resolved_reason"`
+	// Unknown is what a later corex wrote here (unknown.go).
+	Unknown jsontext.Value `json:",embed"`
 }
 
 // Change is what one commit says happened to one Epic: upsert or remove, the
@@ -162,6 +170,8 @@ type OutboxEntry struct {
 	Opened   []string     `json:"opened,omitempty"`
 	Resolved []Resolution `json:"resolved,omitempty"`
 	Targets  []string     `json:"targets,omitempty"`
+	// Unknown is what a later corex wrote here (unknown.go).
+	Unknown jsontext.Value `json:",embed"`
 }
 
 // EpicState is sessions/<id>/state.json: the Epic's one committed record.
@@ -402,10 +412,32 @@ func (s Store) CommitEpicState(ctx context.Context, id string, at time.Time, fn 
 	st.SessionID = id
 	st.StateSeq++
 	st.UpdatedAt = at.UTC()
+	if err := st.checkOutboxable(); err != nil {
+		return st, err
+	}
 	if err := s.putEpicState(st); err != nil {
 		return st, err
 	}
 	return st, nil
+}
+
+// checkOutboxable refuses a pending change whose journal line would not fit
+// JournalMaxLine when it is published: a change that can never be published
+// must fail its own commit, never be committed to block every later change of
+// the Epic behind it. The line is sized with the widest cursor a journal can
+// reach.
+func (st *EpicState) checkOutboxable() error {
+	for _, e := range st.PendingOutbox {
+		if len(e.Targets) == 0 {
+			continue
+		}
+		j := JournalEntry{Schema: EpicStateSchema, Seq: math.MaxInt64, At: e.At, Session: st.SessionID, Rev: e.Rev, OutSeq: e.Seq,
+			Kind: e.Kind, Event: e.Event, Opened: e.Opened, Resolved: e.Resolved}
+		if _, err := journalLine(j); err != nil {
+			return fmt.Errorf("the change %d of %s cannot be published: %w", e.Seq, st.SessionID, err)
+		}
+	}
+	return nil
 }
 
 // putEpicState writes st whole, atomically (fsutil.WriteAtomic: a temp file,
@@ -509,46 +541,79 @@ func journalLine(e JournalEntry) ([]byte, error) {
 	return line, nil
 }
 
-// parseJournal reads the whole lines of a journal: the entries, and the
-// length of the whole prefix they came from. A line that does not parse, does
-// not have its length and checksum, or has no newline (one a writer died
-// writing) ends the prefix: what follows it is a torn tail, not read.
-func parseJournal(b []byte) (entries []JournalEntry, whole int) {
+// parseJournal reads the whole lines of a journal: the entries, the length of
+// the prefix they came from, and an error for a line that cannot be trusted.
+//
+// A trailing line with no newline is torn — a writer died writing it — and is
+// not an error: the entries before it stand, whole is where they end, and the
+// next append cuts the tail off. A line that ends in a newline is whole, so a
+// line that does not check out (malformed header, a length or checksum that
+// disagrees, a schema this corex does not know) is an error: a journal of
+// another version or one corrupted in the middle is reported, never truncated
+// and never read past.
+func parseJournal(b []byte) (entries []JournalEntry, whole int, err error) {
 	for len(b) > 0 {
-		i := bytes.IndexByte(b[:min(len(b), 24)], ' ')
-		if i <= 0 {
-			return entries, whole
+		nl := bytes.IndexByte(b, '\n')
+		if nl < 0 {
+			return entries, whole, nil
 		}
-		n, err := strconv.Atoi(string(b[:i]))
-		if err != nil || n <= 0 {
-			return entries, whole
-		}
-		rest := b[i+1:]
-		if len(rest) < 9+n+1 {
-			return entries, whole
-		}
-		sum, err := strconv.ParseUint(string(rest[:8]), 16, 32)
-		if err != nil || rest[8] != ' ' {
-			return entries, whole
-		}
-		payload := rest[9 : 9+n]
-		if rest[9+n] != '\n' || crc32.ChecksumIEEE(payload) != uint32(sum) {
-			return entries, whole
-		}
-		var e JournalEntry
-		if err := json.Unmarshal(payload, &e); err != nil || e.Schema != EpicStateSchema || e.Seq < 1 || e.Session == "" {
-			return entries, whole
+		e, err := parseJournalLine(b[:nl])
+		if err != nil {
+			return entries, whole, fmt.Errorf("the journal line at offset %d: %w", whole, err)
 		}
 		entries = append(entries, e)
-		whole += i + 1 + 9 + n + 1
-		b = rest[9+n+1:]
+		whole += nl + 1
+		b = b[nl+1:]
 	}
-	return entries, whole
+	return entries, whole, nil
+}
+
+// parseJournalLine reads one whole journal line, without its newline:
+// "<length> <crc32 hex> <json>". The declared length is bounded before it is
+// used for anything.
+func parseJournalLine(line []byte) (JournalEntry, error) {
+	var e JournalEntry
+	i := bytes.IndexByte(line, ' ')
+	if i <= 0 {
+		return e, errors.New("no length")
+	}
+	n, err := strconv.Atoi(string(line[:i]))
+	if err != nil || n <= 0 || n > JournalMaxLine {
+		return e, fmt.Errorf("its length is %q", line[:i])
+	}
+	rest := line[i+1:]
+	if len(rest) < 9 || rest[8] != ' ' {
+		return e, errors.New("no checksum")
+	}
+	sum, err := strconv.ParseUint(string(rest[:8]), 16, 32)
+	if err != nil {
+		return e, fmt.Errorf("its checksum is %q", rest[:8])
+	}
+	payload := rest[9:]
+	if len(payload) != n {
+		return e, fmt.Errorf("it declares %d bytes and has %d", n, len(payload))
+	}
+	if crc32.ChecksumIEEE(payload) != uint32(sum) {
+		return e, errors.New("its checksum does not match")
+	}
+	if err := json.Unmarshal(payload, &e); err != nil {
+		return e, fmt.Errorf("its payload: %w", err)
+	}
+	if e.Schema != EpicStateSchema {
+		return e, fmt.Errorf("schema %d, not %d", e.Schema, EpicStateSchema)
+	}
+	if e.Seq < 1 || e.Session == "" {
+		return e, errors.New("it has no cursor or no session")
+	}
+	return e, nil
 }
 
 // appendJournal appends e to the journal of the Hub directory hub unless the
-// journal has an entry of the same Epic at this outbox Seq or past it, which
-// it returns with 0. It returns how many lines it appended (0 or 1).
+// journal already has an entry of the same Epic at this outbox Seq or past it.
+// It returns how many lines it appended (0 or 1). Either way the journal is
+// flushed before it returns: a reader that is told the change is kept can
+// trust the disk to hold it. A journal it cannot read is its error, and
+// nothing is written or cut.
 func (s Store) appendJournal(ctx context.Context, hub, session string, e OutboxEntry) (int, error) {
 	unlock, err := s.LockHubJournal(ctx, hub)
 	if err != nil {
@@ -569,7 +634,10 @@ func (s Store) appendJournal(ctx context.Context, hub, session string, e OutboxE
 	if _, err := f.ReadAt(buf, 0); err != nil && st.Size() > 0 {
 		return 0, err
 	}
-	entries, whole := parseJournal(buf)
+	entries, whole, err := parseJournal(buf)
+	if err != nil {
+		return 0, fmt.Errorf("the journal of %s: %w", hub, err)
+	}
 	if int64(whole) < st.Size() {
 		// A torn tail: the line a dead writer did not finish. Cut it off, so
 		// what is appended follows the last whole line.
@@ -583,6 +651,11 @@ func (s Store) appendJournal(ctx context.Context, hub, session string, e OutboxE
 			seq = x.Seq
 		}
 		if x.Session == session && x.OutSeq >= e.Seq {
+			// Already kept, by a publish that died before its watermark was
+			// written. Flush before the caller acknowledges it.
+			if err := fsutil.Sync(f); err != nil {
+				return 0, err
+			}
 			return 0, nil
 		}
 	}
@@ -595,6 +668,7 @@ func (s Store) appendJournal(ctx context.Context, hub, session string, e OutboxE
 	if _, err := f.WriteAt(line, int64(whole)); err != nil {
 		return 0, err
 	}
+	stateSyncPoint(fmt.Sprintf("journal-written:%s:%d", hub, j.Seq))
 	if err := fsutil.Sync(f); err != nil {
 		return 0, err
 	}
@@ -603,12 +677,14 @@ func (s Store) appendJournal(ctx context.Context, hub, session string, e OutboxE
 }
 
 // JournalSince reads the changes of the journal of the Hub directory dir after
-// the cursor since: at most limit of them (0 for all), the length of the whole
-// journal (its last cursor), and whether since is a cursor the journal cannot
-// honour (gap). A gap is a cursor past the journal's end, or one the journal
-// no longer reaches (it starts after since+1); a reader that gets one must
-// take the snapshot and start again from its cursor, never guess the changes
-// it missed. Nothing is written.
+// the cursor since: at most limit of them (0 for all), the cursor of the last
+// entry in the whole journal, and whether since is a cursor the journal cannot
+// honour (gap). They must be the very next changes after since, with no hole
+// between: a journal that starts after since, has a hole in the range that is
+// read, or ends before since, is a gap. A reader that gets one must take the
+// snapshot and start again from its cursor, never guess the changes it
+// missed. A journal that cannot be trusted to the end is an error. Nothing is
+// written.
 func (s Store) JournalSince(dir string, since int64, limit int) (entries []JournalEntry, last int64, gap bool, err error) {
 	b, err := os.ReadFile(s.P.HubJournalPath(dir))
 	if errors.Is(err, fs.ErrNotExist) {
@@ -617,7 +693,10 @@ func (s Store) JournalSince(dir string, since int64, limit int) (entries []Journ
 	if err != nil {
 		return nil, 0, false, err
 	}
-	all, _ := parseJournal(b)
+	all, _, err := parseJournal(b)
+	if err != nil {
+		return nil, 0, false, fmt.Errorf("the journal of %s: %w", dir, err)
+	}
 	for _, x := range all {
 		if x.Seq > last {
 			last = x.Seq
@@ -626,17 +705,19 @@ func (s Store) JournalSince(dir string, since int64, limit int) (entries []Journ
 	if since < 0 || since > last {
 		return nil, last, true, nil
 	}
-	if len(all) > 0 && since > 0 && all[0].Seq > since+1 {
-		return nil, last, true, nil
-	}
+	cursor := since
 	for _, x := range all {
-		if x.Seq <= since {
+		if x.Seq <= cursor {
 			continue
 		}
 		if limit > 0 && len(entries) == limit {
 			break
 		}
+		if uint64(x.Seq)-uint64(cursor) != 1 {
+			return nil, last, true, nil
+		}
 		entries = append(entries, x)
+		cursor = x.Seq
 	}
 	return entries, last, false, nil
 }

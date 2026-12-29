@@ -2,10 +2,13 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -289,7 +292,7 @@ func TestEpicStateCrashAtEveryBoundary(t *testing.T) {
 	stateSync = func(point string) {
 		dst := filepath.Join(t.TempDir(), "state")
 		copyTree(t, home, dst)
-		shots = append(shots, crashed{home: dst, point: fmt.Sprintf("%02d %s", len(shots), point)})
+		shots = append(shots, crashed{home: dst, point: fmt.Sprintf("%02d:%s", len(shots), point)})
 	}
 	s := Store{P: Paths{Home: home}}
 	for i, c := range changes {
@@ -302,8 +305,40 @@ func TestEpicStateCrashAtEveryBoundary(t *testing.T) {
 		}
 	}
 	stateSync = nil
-	if len(shots) < 2*len(changes)+2*len(hubs) {
-		t.Fatalf("only %d durable boundaries were seen, want at least %d", len(shots), 2*len(changes)+2*len(hubs))
+	// Every durable boundary the run crossed was crashed at once, by name:
+	// each change's commit, its journal write before and after the flush, and
+	// the commit that acknowledges it. A boundary that leaves no snapshot
+	// would leave a place a crash could land untested.
+	count := map[string]int{}
+	for _, shot := range shots {
+		_, point, _ := strings.Cut(shot.point, ":")
+		count[point]++
+	}
+	for i := range changes {
+		if count[fmt.Sprintf("commit:%s", session)] < len(changes) {
+			t.Fatalf("the commit of change %d left no snapshot", i+1)
+		}
+		if count[fmt.Sprintf("applied:%s", session)] < len(changes) {
+			t.Fatalf("the acknowledgement of change %d left no snapshot", i+1)
+		}
+		for _, hub := range hubs {
+			if !slices.Contains(targets[i], hub) {
+				continue
+			}
+			// The journal's cursor counts only the changes of the Hub.
+			var cursor int
+			for j := range i + 1 {
+				if slices.Contains(targets[j], hub) {
+					cursor++
+				}
+			}
+			for _, kind := range []string{"journal-written", "journal"} {
+				p := fmt.Sprintf("%s:%s:%d", kind, hub, cursor)
+				if count[p] == 0 {
+					t.Fatalf("the boundary %q of change %d left no snapshot (seen: %v)", p, i+1, slices.Sorted(maps.Keys(count)))
+				}
+			}
+		}
 	}
 	for _, shot := range shots {
 		t.Run(shot.point, func(t *testing.T) {
@@ -343,7 +378,7 @@ func TestEpicStateCrashAtEveryBoundary(t *testing.T) {
 				}
 				for i, x := range got {
 					if x.Seq != int64(i+1) || x.Session != session || x.OutSeq != want[i].Seq || x.Kind != want[i].Kind || x.Event != want[i].Event ||
-						!slices.Equal(x.Opened, want[i].Opened) || !slices.Equal(x.Resolved, want[i].Resolved) {
+						!slices.Equal(x.Opened, want[i].Opened) || !sameResolutions(x.Resolved, want[i].Resolved) {
 						t.Errorf("%s: change %d is %+v, want %+v", hub, i, x, want[i])
 					}
 				}
@@ -360,5 +395,215 @@ func TestEpicStateCrashAtEveryBoundary(t *testing.T) {
 				t.Errorf("publish after a clean recovery appended %d (%v)", n, err)
 			}
 		})
+	}
+}
+
+// sameResolutions reports whether a and b name the same interventions with
+// the same reasons.
+func sameResolutions(a, b []Resolution) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].ID != b[i].ID || a[i].Reason != b[i].Reason {
+			return false
+		}
+	}
+	return true
+}
+
+// writeJournal puts raw bytes where the journal of hub is.
+func writeJournal(t *testing.T, s Store, hub string, b []byte) string {
+	t.Helper()
+	path := s.P.HubJournalPath(hub)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// frame is a journal line as a writer of schema would write it.
+func frame(t *testing.T, schema int, seq int64, session string) []byte {
+	t.Helper()
+	line, err := journalLine(JournalEntry{Schema: schema, Seq: seq, At: time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC), Session: session, Rev: 1, OutSeq: seq, Kind: JournalUpsert, Event: "e"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return line
+}
+
+// A journal that a writer of another schema or with a damaged line left is
+// read no further and is an error: neither a reader nor a publisher treats a
+// complete line it cannot trust as a torn tail, and nothing is truncated or
+// written over it.
+func TestJournalRefusesAWholeLineItCannotTrust(t *testing.T) {
+	ctx := context.Background()
+	at := time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)
+	s, _ := stateTestStore(t)
+	const hub = "/hubs/alpha"
+	good := frame(t, EpicStateSchema, 1, "session:a")
+	cases := map[string][]byte{
+		"a later schema":   append(append([]byte{}, good...), append(frame(t, 2, 2, "session:b"), frame(t, EpicStateSchema, 3, "session:c")...)...),
+		"a bad checksum":   append(append([]byte{}, good...), []byte("57 deadbeef {\"schema\":1}\n")...),
+		"a wrong length":   append(append([]byte{}, good...), []byte("999 00000000 {\"schema\":1}\n")...),
+		"a missing header": append(append([]byte{}, good...), []byte("not a journal line\n")...),
+		"a huge length":    []byte("9223372036854775807 deadbeef {\"schema\":1}\n"),
+	}
+	for name, b := range cases {
+		t.Run(name, func(t *testing.T) {
+			path := writeJournal(t, s, hub, b)
+			if _, err := s.Journal(hub); err == nil {
+				t.Fatal("the journal was read past a line it cannot trust")
+			}
+			// A publisher fails on it too: it appends nothing, and it leaves
+			// the journal's bytes as they were.
+			session := "session:new-" + strings.ReplaceAll(name, " ", "-")
+			mustCommit(t, s, session, at, func(st *EpicState) {
+				st.Note(at, []string{hub}, Change{Kind: JournalUpsert, Event: "new"})
+			})
+			if n, err := s.PublishEpicState(ctx, session); err == nil || n != 0 {
+				t.Fatalf("publish over an untrusted journal: %d %v", n, err)
+			}
+			after, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(after) != string(b) {
+				t.Fatalf("the journal was rewritten:\n%q\nwant\n%q", after, b)
+			}
+			if st, _, _ := s.EpicStateOf(session); len(st.PendingOutbox) != 1 || st.Applied[hub] != 0 {
+				t.Fatalf("an unpublishable change was acknowledged: %+v", st)
+			}
+		})
+	}
+}
+
+// A change whose journal line would not fit JournalMaxLine is refused when it
+// is committed, so it can never sit in the outbox blocking every later change
+// of the Epic: the state it would have changed stays as it was, and the next
+// small change publishes.
+func TestEpicStateRefusesAChangeThatCannotBePublished(t *testing.T) {
+	s, _ := stateTestStore(t)
+	ctx := context.Background()
+	at := time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)
+	const session, hubA, hubB = "session:big", "/hubs/alpha", "/hubs/billing"
+	mustCommit(t, s, session, at, func(st *EpicState) {
+		st.Note(at, []string{hubA}, Change{Kind: JournalUpsert, Event: "small"})
+	})
+	if _, err := s.CommitEpicState(ctx, session, at, func(st *EpicState) error {
+		st.Note(at, []string{hubB}, Change{Kind: JournalUpsert, Event: strings.Repeat("x", JournalMaxLine)})
+		return nil
+	}); err == nil {
+		t.Fatal("an over-long change was committed")
+	}
+	st, ok, err := s.EpicStateOf(session)
+	if err != nil || !ok || st.StateSeq != 1 || st.OutboxSeq != 1 || len(st.PendingOutbox) != 1 {
+		t.Fatalf("the refused commit changed the state: %+v %v %v", st, ok, err)
+	}
+	if _, err := s.CommitEpicState(ctx, session, at.Add(time.Minute), func(st *EpicState) error {
+		st.Note(at.Add(time.Minute), []string{hubB}, Change{Kind: JournalUpsert, Event: "small"})
+		return nil
+	}); err != nil {
+		t.Fatalf("a small change after the refused one: %v", err)
+	}
+	if n, err := s.PublishEpicState(ctx, session); err != nil || n != 2 {
+		t.Fatalf("publish after a refused change: %d %v", n, err)
+	}
+	for _, hub := range []string{hubA, hubB} {
+		if got, err := s.Journal(hub); err != nil || len(got) != 1 {
+			t.Fatalf("journal of %s: %+v %v", hub, got, err)
+		}
+	}
+}
+
+// A journal with a hole between its lines, or one that starts after the
+// cursor asked for, is a gap: the changes a reader asks for must be the very
+// next ones, never a later entry with the ones before it quietly missing.
+func TestJournalSinceNamesAHoleAsAGap(t *testing.T) {
+	s, _ := stateTestStore(t)
+	const hub = "/hubs/alpha"
+	writeJournal(t, s, hub, append(frame(t, EpicStateSchema, 1, "session:a"), frame(t, EpicStateSchema, 3, "session:b")...))
+	if got, last, gap, err := s.JournalSince(hub, 0, 0); err != nil || !gap || len(got) != 0 || last != 3 {
+		t.Fatalf("from 0 over a hole: %+v last %d gap %v %v", got, last, gap, err)
+	}
+	if got, _, gap, err := s.JournalSince(hub, 1, 0); err != nil || !gap || len(got) != 0 {
+		t.Fatalf("from 1 to the hole: %+v gap %v %v", got, gap, err)
+	}
+	// The page before the hole is servable: the hole is named when it is met.
+	if got, _, gap, err := s.JournalSince(hub, 0, 1); err != nil || gap || len(got) != 1 || got[0].Seq != 1 {
+		t.Fatalf("the page before the hole: %+v gap %v %v", got, gap, err)
+	}
+	writeJournal(t, s, hub, frame(t, EpicStateSchema, 5, "session:a"))
+	if _, _, gap, _ := s.JournalSince(hub, 0, 0); !gap {
+		t.Fatal("a journal that starts at 5 served a reader at 0")
+	}
+	if _, _, gap, _ := s.JournalSince(hub, 4, 0); gap {
+		t.Fatal("a cursor just before a journal that starts at 5 is a gap")
+	}
+	// A cursor at the largest number there is is served, not overflowed.
+	big, err := journalLine(JournalEntry{Schema: EpicStateSchema, Seq: 1<<63 - 1, At: time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC), Session: "session:a", Rev: 1, OutSeq: 1, Kind: JournalUpsert})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeJournal(t, s, hub, big)
+	_, last, _, err := s.JournalSince(hub, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, at, gap, err := s.JournalSince(hub, last, 0); err != nil || gap || len(got) != 0 || at != last {
+		t.Fatalf("at the last cursor: %+v last %d want %d gap %v %v", got, at, last, gap, err)
+	}
+}
+
+// What a later corex adds inside an intervention's audience, a pending change,
+// or a resolution is kept when this corex rewrites the state record: a commit
+// that changes something else, and the publish that drops the change once its
+// Hub has it.
+func TestEpicStateKeepsWhatALaterCorexWrote(t *testing.T) {
+	s, _ := stateTestStore(t)
+	ctx := context.Background()
+	at := time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)
+	const session, hub = "session:a", "/hubs/alpha"
+	mustCommit(t, s, session, at, func(st *EpicState) {
+		st.Interventions = []Intervention{{ID: "i1", Kind: InterventionLeadQuestion, Severity: SeverityActionRequired, Status: InterventionOpen,
+			Audience: InterventionAudience{Tier: TierHumanOnly}, OpenedAt: at}}
+		st.Note(at, []string{hub}, Change{Kind: JournalUpsert, Event: "opened",
+			Opened: []string{"i1"}, Resolved: []Resolution{{ID: "i0", Reason: "answered"}}})
+	})
+	// A later corex writes a member into each of the three nested records.
+	path := s.P.StatePath(session)
+	doc := docAt(t, path)
+	doc["interventions"].([]any)[0].(map[string]any)["audience"].(map[string]any)["later"] = "audience"
+	entry := doc["pending_outbox"].([]any)[0].(map[string]any)
+	entry["later"] = "change"
+	entry["resolved"].([]any)[0].(map[string]any)["later"] = "resolved"
+	b, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustCommit(t, s, session, at.Add(time.Minute), func(st *EpicState) {
+		st.Progress = &EpicProgress{TotalSlices: 1, Revision: 1}
+	})
+	doc = docAt(t, path)
+	if doc["interventions"].([]any)[0].(map[string]any)["audience"].(map[string]any)["later"] != "audience" ||
+		doc["pending_outbox"].([]any)[0].(map[string]any)["later"] != "change" ||
+		doc["pending_outbox"].([]any)[0].(map[string]any)["resolved"].([]any)[0].(map[string]any)["later"] != "resolved" {
+		t.Fatalf("a commit lost what a later corex wrote: %v", doc)
+	}
+	if _, err := s.PublishEpicState(ctx, session); err != nil {
+		t.Fatal(err)
+	}
+	doc = docAt(t, path)
+	if doc["interventions"].([]any)[0].(map[string]any)["audience"].(map[string]any)["later"] != "audience" {
+		t.Fatalf("a publish lost what a later corex wrote: %v", doc)
+	}
+	if got, err := s.Journal(hub); err != nil || len(got) != 1 || len(got[0].Resolved) != 1 {
+		t.Fatalf("journal: %+v %v", got, err)
 	}
 }
