@@ -53,14 +53,31 @@ const coordinatorTab = "coord"
 // takes the project once nobody holds it.
 const StandbyTab = "standby"
 
+// personalTab and hubTab are what the tab of a Hub's personal agent of no
+// project says, where a project's tab names the project and the role of the
+// agent that holds it: the personal place of its Hub. A tab label is never
+// read back as a role; a pane head keeps the whole role word (PaneHead).
+const (
+	personalTab = "personal"
+	hubTab      = "hub"
+)
+
 // ProjectTabLabel is the label of the tab of an agent h in the project d, of role or
 // StandbyTab: the project before the handle, so a row of tabs reads by what each
-// is for.
+// is for. A task after the head never repeats the project or the role.
 func ProjectTabLabel(d Project, h Handle, role, task string) string {
 	if role == CoordinatorRole {
 		role = coordinatorTab
 	}
+	task = CleanTask(task, TaskHead{Project: d.Name, Role: role, Handle: h})
 	return Task(d.Name) + projectSeparator + PaneLabel(h, role, task)
+}
+
+// HubTabLabel is the label of the tab of a personal agent h of a Hub session
+// with no project: "personal · hub(<handle>)", with " | <task>" when it has a
+// task. Its head names the Hub, which the task never repeats.
+func HubTabLabel(h Handle, task string) string {
+	return personalTab + projectSeparator + PaneLabel(h, hubTab, task)
 }
 
 // ProjectItem is one thing that waits in a project, as its holder's start notice

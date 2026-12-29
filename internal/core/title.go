@@ -39,7 +39,7 @@ func ConversationTitle(h Handle, role, epic, task string) string {
 		return PaneLabel(h, role, task)
 	}
 	title := PaneHead(h, role) + PaneSeparator + "[" + e + "]"
-	if t := Task(task); t != "" {
+	if t := Task(CleanTask(task, TaskHead{Role: role, Handle: h})); t != "" {
 		title += " " + t
 	}
 	return title

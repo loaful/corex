@@ -80,12 +80,13 @@ func (e Env) followTabIn(ctx context.Context, s Session, window string, recs []a
 			blocks = append(blocks, b)
 		}
 	}
-	want, agents := "", 0
+	want, project, agents := "", "", 0
 	for _, r := range recs {
 		if !r.Live() || r.Server != s.server || !slices.Contains(blocks, r.BlockID) {
 			continue
 		}
 		agents++
+		project = r.Project.Name
 		want = core.PaneLabel(r.Handle, r.Role, r.Task)
 		if r.holds(r.Project) {
 			want = core.ProjectTabLabel(r.Project, r.Handle, r.Role, r.Task)
@@ -95,13 +96,15 @@ func (e Env) followTabIn(ctx context.Context, s Session, window string, recs []a
 			} else if ok {
 				want = core.ProjectTabLabel(r.Project, r.Handle, core.StandbyTab, r.Task)
 			}
+		} else if core.IsPersonal(r.Role) {
+			want = core.HubTabLabel(r.Handle, r.Task)
 		}
 	}
 	t, _, err := e.Store.Tab(window)
 	if err != nil {
 		return err
 	}
-	next, rename := core.FollowTab(t.State(), label, agents, want)
+	next, rename := core.FollowTab(t.State(), label, agents, want, project)
 	record := func(state core.TabState) error {
 		if state == t.State() {
 			return nil

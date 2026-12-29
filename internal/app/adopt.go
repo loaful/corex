@@ -594,6 +594,7 @@ func (e Env) commitAdoption(ctx context.Context, p adoptionProbe, kind core.Kind
 		lease.HoldsProject = holds
 	}
 	id.Role = e.standingRole(id.Role, id.Project, lease.HoldsProject)
+	id.Task = core.CleanTask(id.Task, core.TaskHead{Project: id.Project.Name, Role: id.Role, Handle: id.Handle})
 	// Register the local agent process in the per-UID fence before committing
 	// the identity/lease so a fence write failure leaves no half-committed
 	// lease behind and can be retried cleanly. If the subsequent store commit
@@ -1311,7 +1312,24 @@ func (e Env) takenHandles(recs []agent, except string) (map[core.Handle]bool, er
 // The record is the source: adoption draws the label from it again, so a
 // resumed agent shows its task in whichever pane it lands.
 func (e Env) SetTask(ctx context.Context, loc Location, task string) (string, error) {
-	rec, err := e.recordTask(ctx, loc, task)
+	return e.setTask(ctx, loc, func(core.TaskHead) string { return task })
+}
+
+// SetTaskSubject is SetTask for a task taken from a message subject: subject
+// is made one clean line, its repeated label-head prefixes are stripped, and
+// only then is it cut to at most max runes, so a stack of prefixes never
+// leaves only its own beginning as the task.
+func (e Env) SetTaskSubject(ctx context.Context, loc Location, subject string, max int) (string, error) {
+	return e.setTask(ctx, loc, func(head core.TaskHead) string {
+		line := core.SnippetLine(subject, len([]rune(subject)))
+		return core.SnippetLine(core.CleanTask(line, head), max)
+	})
+}
+
+// setTask records the task shape makes for the live agent in loc and shows it
+// after its handle in the pane label. It returns the label.
+func (e Env) setTask(ctx context.Context, loc Location, shape func(core.TaskHead) string) (string, error) {
+	rec, err := e.recordTask(ctx, loc, shape)
 	if err != nil {
 		return "", err
 	}
@@ -1343,9 +1361,9 @@ func (e Env) labelCurrent(ctx context.Context, block string, h core.Handle) (str
 	return label, e.Rex.RenameBlock(ctx, block, label)
 }
 
-// recordTask records task for the live agent in loc, under the lifecycle
-// lock, and returns its record.
-func (e Env) recordTask(ctx context.Context, loc Location, task string) (agent, error) {
+// recordTask records the task shape makes for the live agent in loc, under
+// the lifecycle lock, and returns its record.
+func (e Env) recordTask(ctx context.Context, loc Location, shape func(core.TaskHead) string) (agent, error) {
 	unlock, err := e.Store.LockLifecycle(ctx)
 	if err != nil {
 		return agent{}, err
@@ -1358,7 +1376,8 @@ func (e Env) recordTask(ctx context.Context, loc Location, task string) (agent, 
 	if !ok || !rec.Live() {
 		return agent{}, fmt.Errorf("no AMQ identity for this Rex block (%s), so there is no pane label to set", loc.Block)
 	}
-	rec.Task = core.Task(task)
+	head := core.TaskHead{Project: rec.Project.Name, Role: rec.Role, Handle: rec.Handle}
+	rec.Task = core.Task(core.CleanTask(shape(head), head))
 	return rec, e.Store.PutIdentity(rec.Identity)
 }
 

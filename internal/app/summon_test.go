@@ -301,6 +301,22 @@ func TestSummonOpensATabOfItsOwn(t *testing.T) {
 	}
 }
 
+// A summon's subject that repeats the target role is cleaned before the tab
+// label is cut, so a stack of prefixes still leaves the task.
+func TestASummonsLaunchLabelDropsARepeatedRolePrefix(t *testing.T) {
+	e, term, loc := summonWorld(t)
+	res := summon(t, e, loc, "reviewer", func(r *SummonRequest) {
+		r.Asked = "go"
+		r.Subject = strings.Repeat("reviewer: ", 4) + "look at #42"
+	})
+	if res.Action != "start" {
+		t.Fatalf("%+v", res)
+	}
+	if got, want := term.tabs[term.newTabs[0]], "reviewer | look at #42"; got != want {
+		t.Errorf("the launch tab %q, want %q", got, want)
+	}
+}
+
 // An agent whose first hook runs while summon is still launching it gets the
 // tab to follow it. Its hook runs in its own process, as Rex starts it, so it
 // waits for the lifecycle lock summon holds through the launch and the tab's

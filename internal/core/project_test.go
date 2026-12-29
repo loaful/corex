@@ -60,3 +60,30 @@ func TestAHeldProjectTakesTheRoomThereIs(t *testing.T) {
 		}
 	}
 }
+
+// Tab labels keep the fixed structural head before " | " and the task after
+// it, with no project, role, or Hub word repeated in the task; a task that is
+// only those prefixes leaves the clean head alone.
+func TestTabLabelsKeepTheHeadOutOfTheTask(t *testing.T) {
+	d := Project{Hub: "/h", Name: "alpha"}
+	for _, c := range []struct {
+		got, want string
+	}{
+		{ProjectTabLabel(d, "pi-08", CoordinatorRole, ""), "alpha · coord(pi-08)"},
+		{ProjectTabLabel(d, "pi-08", CoordinatorRole, "alpha Coordinator: fix login"), "alpha · coord(pi-08) | fix login"},
+		{ProjectTabLabel(d, "pi-08", CoordinatorRole, "Coordinator:"), "alpha · coord(pi-08)"},
+		{ProjectTabLabel(d, "pi-08", StandbyTab, "alpha: plan"), "alpha · standby(pi-08) | plan"},
+		{HubTabLabel("pi-08", ""), "personal · hub(pi-08)"},
+		{HubTabLabel("pi-08", "Hub: fix login"), "personal · hub(pi-08) | fix login"},
+		{HubTabLabel("pi-08", "personal:"), "personal · hub(pi-08)"},
+		{PaneLabel("pi-08", PersonalRole, ""), "personal(pi-08)"},
+		{PaneLabel("pi-08", CoordinatorRole, "coord: plan"), "coordinator(pi-08) | plan"},
+	} {
+		if c.got != c.want {
+			t.Errorf("label %q, want %q", c.got, c.want)
+		}
+	}
+	if Role("personal(pi-08)") != PersonalRole || Role("coordinator(pi-08)") != CoordinatorRole || !TitleNamesHandle("coordinator(pi-08) | plan", "pi-08") {
+		t.Error("a pane head no longer reads back as its role and handle")
+	}
+}

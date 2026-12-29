@@ -156,7 +156,7 @@ func (e Env) OpenConsult(ctx context.Context, op Operator, r ConsultRequest) (Co
 		rcpt.Opener = host.opener.Handle
 	}
 	argv := e.consultCommand(rcpt, kind, r.Brief, launch)
-	label := core.ConsultantRole + " | " + core.Task(r.Name)
+	label := core.LaunchLabel(core.ConsultantRole, core.Task(core.CleanTask(r.Name, core.TaskHead{Role: core.ConsultantRole})))
 	window, block, err := e.launchConsult(ctx, rcpt, label, argv)
 	res.receipt = id
 	if err != nil {
