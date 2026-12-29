@@ -20,9 +20,9 @@ func TestARecordIsPrintedWholeUnderTodaysNames(t *testing.T) {
 	key := core.SessionKey{Server: "s", SessionID: "session:p"}
 	link := core.Link{Hub: hub, Personal: key, Project: "site", PreferredPersonal: "claude-01", Epic: key, CreatedBy: "claude-01", CreatedAt: at, OwnedAt: at, Unknown: unknown}
 	lc := store.EpicLifecycle{SessionID: "session:a", Server: "s", Hub: hub, Name: "login", Dir: "/src", Project: "site", PersonalHandle: "claude-01", PersonalSessionID: "session:p",
-		For: 4, OwnedAt: at, Crew: "design", OpenOpID: "o", CloseOpID: "c", State: store.EpicClosed, OpenedAt: at, ClosedAt: &at, UpdatedAt: at,
+		For: 4, OwnedAt: at, TakenAt: at, Crew: "design", OpenOpID: "o", CloseOpID: "c", State: store.EpicClosed, OpenedAt: at, ClosedAt: &at, UpdatedAt: at,
 		HandBacks: []store.HandBackRef{{Seq: 1, At: at, Unknown: unknown}}, ClosedLinks: []core.Link{link}, Unknown: unknown}
-	entry := store.HubInboxEntry{Schema: 1, Seq: 4, At: at, Epic: "session:a", Project: "site", To: "claude-01", FromProject: "docs", Asked: "a", Informs: true, OnTheWay: true, HubKey: hub, Kind: "message",
+	entry := store.HubInboxEntry{Schema: 1, Seq: 4, At: at, Epic: "session:a", Project: "site", To: "claude-01", FromProject: "docs", Asked: "a", Informs: true, OnTheWay: true, Reply: "progress", HubKey: hub, Kind: "message",
 		MsgID: "m", Thread: "t", Subject: "s", HandBackSeq: 1, Digest: "d", Body: "b", Choices: []string{"x"}, InReplyTo: 3, AmendID: "am-1", AmendState: "proposed", GrantRevision: 2, GrantSHA256: "g",
 		By: "claude-01", DedupeKey: "k", Delivery: "tok", DeliveryState: store.DeliveryPending, DeliveryRoutedTo: "claude-01", DeliveryReroutedFrom: "claude-02"}
 	for _, c := range []struct{ record, shown any }{{link, ShownLink(link)}, {lc, showLifecycle(lc)}, {entry, InboxEntry(entry)}} {
@@ -40,7 +40,7 @@ func TestARecordIsPrintedWholeUnderTodaysNames(t *testing.T) {
 			t.Fatal(err)
 		}
 		var want, got any
-		renamed := strings.NewReplacer(`"desk":`, `"project":`, `"from_desk":`, `"from_project":`, `,"later":true`, "", `"later":true,`, "").Replace(string(was))
+		renamed := strings.NewReplacer(`"desk":`, `"project":`, `"from_desk":`, `"from_project":`, `"no_open":`, `"informs":`, `,"later":true`, "", `"later":true,`, "").Replace(string(was))
 		if json.Unmarshal([]byte(renamed), &want) != nil || json.Unmarshal(now, &got) != nil {
 			t.Fatal("not JSON")
 		}

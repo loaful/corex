@@ -51,6 +51,7 @@ type ShownLifecycle struct {
 	PersonalSessionID string              `json:"personal_session_id,omitempty"`
 	For               int64               `json:"for,omitempty"`
 	OwnedAt           time.Time           `json:"owned_at,omitzero"`
+	TakenAt           time.Time           `json:"taken_at,omitzero"`
 	Crew              string              `json:"crew,omitempty"`
 	OpenOpID          string              `json:"open_op_id,omitempty"`
 	CloseOpID         string              `json:"close_op_id,omitempty"`
@@ -71,7 +72,7 @@ func showLifecycle(lc store.EpicLifecycle) *ShownLifecycle {
 	return &ShownLifecycle{
 		SessionID: lc.SessionID, Server: lc.Server, Hub: lc.Hub, Name: lc.Name, Dir: lc.Dir,
 		Project: lc.Project, PersonalHandle: lc.PersonalHandle, PersonalSessionID: lc.PersonalSessionID,
-		For: lc.For, OwnedAt: lc.OwnedAt, Crew: lc.Crew, OpenOpID: lc.OpenOpID, CloseOpID: lc.CloseOpID,
+		For: lc.For, OwnedAt: lc.OwnedAt, TakenAt: lc.TakenAt, Crew: lc.Crew, OpenOpID: lc.OpenOpID, CloseOpID: lc.CloseOpID,
 		State: lc.State, OpenedAt: lc.OpenedAt, ClosedAt: lc.ClosedAt, UpdatedAt: lc.UpdatedAt,
 		HandBacks: refs, ClosedLinks: showLinks(lc.ClosedLinks),
 	}
