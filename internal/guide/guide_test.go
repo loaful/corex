@@ -10,7 +10,7 @@ import (
 	"github.com/loaful/corex/internal/guide"
 )
 
-// OWL-16: the mail topic must keep the 16 KiB lossless read-side preview
+// The mail topic must keep the 16 KiB lossless read-side preview
 // threshold distinct from the 256 KiB send limit, forbid compressing bodies
 // to dodge the 16 KiB default, and document per-message same-thread fallback
 // when combined verbatim relays exceed 256 KiB.
@@ -43,7 +43,7 @@ func TestMailTopicPayloadLimitsAndLosslessPreview(t *testing.T) {
 	}
 }
 
-// OWL-11: the session topic must separate live delivery, departed handle
+// The session topic must separate live delivery, departed handle
 // resume, and --cwd/--council always-new semantics, and the epic topic must
 // tell design leads to keep council seats alive after hand-back and resume
 // departed ones by handle in revision rounds.

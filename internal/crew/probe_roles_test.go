@@ -253,7 +253,7 @@ func TestReviewProtocolInBuiltinRoles(t *testing.T) {
 	}
 }
 
-// OWL-16: design seats must not cap or compress proposals/rebuttals to dodge
+// Design seats must not cap or compress proposals/rebuttals to dodge
 // the 16 KiB read-side inline preview, and combined council broadcasts over
 // 256 KiB fall back to one verbatim message per seat on the same --thread.
 func TestDesignConventionsPayloadRules(t *testing.T) {
@@ -297,7 +297,7 @@ func TestDesignConventionsConciseReport(t *testing.T) {
 	}
 }
 
-// OWL-11: design leads must keep council seats alive after handback (no
+// Design leads must keep council seats alive after handback (no
 // corex agent retire) and in revision rounds mail live seats or resume
 // departed ones by handle rather than re-running --council/--cwd.
 func TestDesignConventionsSeatRetentionAndResumeRules(t *testing.T) {

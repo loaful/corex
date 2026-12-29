@@ -15,7 +15,7 @@ import (
 )
 
 // codex0178PluginModified is what Codex 0.178.0's app-server answered to
-// hooks/list on the host of OWL-29 once the nowledge-mem plugin's hooks file
+// hooks/list on a host once the nowledge-mem plugin's hooks file
 // changed: its 8 user hooks.json hooks and bark-notify's 3 still trusted,
 // and all 9 of nowledge-mem's hooks modified, the "9 hooks are new or
 // changed" its review screen showed while `install status` read only
@@ -39,7 +39,7 @@ func fakeCodex(t *testing.T, answer string) FakeCodex {
 	return f
 }
 
-// OWL-29: the hooks that stop a session are the ones Codex lists as
+// The hooks that stop a session are the ones Codex lists as
 // untrusted or modified, from every source it loads, plugins included. The
 // probe asks Codex about the session's own directory.
 func TestCodexHookProbeReportsWhatCodexWouldAskAbout(t *testing.T) {

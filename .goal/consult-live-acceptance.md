@@ -1,4 +1,4 @@
-# Consult live acceptance (OWL-29, Goal 02)
+# Consult live acceptance (Goal 02)
 
 Status: **not run: blocked on an installation the contract reserves for est9.**
 

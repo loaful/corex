@@ -396,7 +396,7 @@ NoAdoptionBeforeLaunch ==
 SummonCapRespected ==
     Cardinality(liveSeats) + Cardinality(pendingTokens) <= SummonCap
 
-\* OWL-11: at most one pending resume token and at most one open unadopted pane
+\* At most one pending resume token and at most one open unadopted pane
 \* exist for the departed handle at any time, and every unadopted pane is backed
 \* by a launched resume token (no leaked zombie panes).
 AtMostOnePendingResumeForDeparted ==
@@ -407,7 +407,7 @@ AtMostOneUnadoptedPaneForDeparted ==
     /\ \A p \in unadoptedPanes :
            \E t \in pendingTokens : t.owner = p /\ t.resume = "hDep" /\ t.launched
 
-\* OWL-11: retry cleanup never closes a pane occupied by a live adopted agent.
+\* Retry cleanup never closes a pane occupied by a live adopted agent.
 LiveAdoptedPaneNeverClosed == ~killedLivePane
 
 =============================================================================

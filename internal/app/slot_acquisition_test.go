@@ -18,7 +18,7 @@ import (
 	"github.com/loaful/corex/internal/install"
 )
 
-// The black-box cases of an Epic's slot acquisition (OWL-38): every slot an
+// The black-box cases of an Epic's slot acquisition: every slot an
 // open asks git-slot for is owned from the assign until its release, so a
 // failed open releases exactly that occupancy with a park fenced on its
 // lease, or lists it with its reason on `epic list`; none is left unowned

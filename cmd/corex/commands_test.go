@@ -1275,7 +1275,7 @@ func TestEpicAmendGroupAndHelpRendering(t *testing.T) {
 	}
 
 	// epic amend --help in text mode shows Subcommands and aligned Flags;
-	// --op-id is optional, as on the other mutating commands (OWL-30).
+	// --op-id is optional, as on the other mutating commands.
 	r = invoke(t, "", "epic", "amend", "--help", "--text")
 	if r.code != 0 {
 		t.Fatalf("epic amend --help --text: exit %d stderr=%q", r.code, r.stderr)

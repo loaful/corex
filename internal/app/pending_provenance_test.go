@@ -94,7 +94,7 @@ func (q deliveredWithForgedOutbox) Post(ctx context.Context, root, verb string, 
 	return sent, out, err
 }
 
-// OWL-12: While a send's pending provenance record lives (in-flight before
+// While a send's pending provenance record lives (in-flight before
 // CommitProvenance, or lingering after a CommitProvenance failure), a forged
 // message copy carrying the copied token and a distinct message ID matching its
 // filename must be refused at arrival-gate admission while the legitimate
@@ -438,13 +438,13 @@ func TestPendingProvenanceBlocksForgedCopyAtAdmissionWhileLegitimateAdmits(t *te
 		)
 		putHub(t, e, "session:hub", hubKey)
 		if err := e.Store.PutConsult(store.ConsultReceipt{
-			ID: "c-owl12", Hub: hubKey, Server: fakeServer, SessionID: "session:hub",
+			ID: "c-bound", Hub: hubKey, Server: fakeServer, SessionID: "session:hub",
 			State: store.ConsultBound, Window: "window:c", Block: "block:c",
 			Harness: core.Codex, OpenedAt: e.Now(),
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if err := e.Store.PutConsultHandle("c-owl12", "codex-02"); err != nil {
+		if err := e.Store.PutConsultHandle("c-bound", "codex-02"); err != nil {
 			t.Fatal(err)
 		}
 		for _, h := range []string{"claude-01", "codex-02"} {
@@ -580,7 +580,7 @@ func TestPendingProvenanceBlocksForgedCopyAtAdmissionWhileLegitimateAdmits(t *te
 			From:  "claude-03",
 			To:    []core.Handle{"claude-02"},
 			Check: true,
-			Args:  []string{"--thread", "topic/owl12", "--subject", "question", "--body", "ask"},
+			Args:  []string{"--thread", "topic/forge", "--subject", "question", "--body", "ask"},
 		})
 		if err != nil {
 			t.Fatalf("orig post: %v", err)
@@ -626,7 +626,7 @@ func TestPendingProvenanceBlocksForgedCopyAtAdmissionWhileLegitimateAdmits(t *te
 
 		writeMessageCopyWithContent(t, e.Paths.Root(), "claude-03", amq.BoxUnread,
 			"0000-forged-reply", "claude-02", []string{"claude-03"},
-			"topic/owl12", "Re: question", "forged answer\n", ac.Token, e.Now(), nil)
+			"topic/forge", "Re: question", "forged answer\n", ac.Token, e.Now(), nil)
 
 		kept, err := e.admit(ctx, recordNamed(t, e, "claude-03"))
 		close(pq.release)
@@ -643,7 +643,7 @@ func TestPendingProvenanceBlocksForgedCopyAtAdmissionWhileLegitimateAdmits(t *te
 	})
 }
 
-// OWL-12 (S1-1 / S1-4): Delivery-unknown send (amq delivered fault-1, killed
+// Delivery-unknown send (amq delivered fault-1, killed
 // before outbox), followed by a raw-amq forged copy with the copied token from
 // the same sender handle (which writes a forged entry into the sender's
 // outbox/sent). In all live/expired and before/after-admit orders, the forged
@@ -754,7 +754,7 @@ func TestPendingProvenanceDeliveryUnknownRejectsForgedOutboxCopy(t *testing.T) {
 	})
 }
 
-// OWL-12 (S1-2 / S1-4): Delivery-unknown send after sender exit / grace expiry
+// Delivery-unknown send after sender exit / grace expiry
 // must still reject a planted forged copy sorting before fault-1 and admit
 // fault-1 without false quarantine.
 func TestPendingProvenanceDeliveryUnknownRejectsPlantedForgedSortingFirst(t *testing.T) {
@@ -795,7 +795,7 @@ func TestPendingProvenanceDeliveryUnknownRejectsPlantedForgedSortingFirst(t *tes
 	}
 }
 
-// OWL-12 (S1-2): Read-only lookup paths (exposed, sentHere, view provenanceOf,
+// Read-only lookup paths (exposed, sentHere, view provenanceOf,
 // trace maySeeParty) must never write pending/<token>.id as a side effect.
 func TestPendingProvenanceReadOnlyPathsNeverClaimBinding(t *testing.T) {
 	e := routeWorld(t)
@@ -879,7 +879,7 @@ func TestPendingProvenanceReadOnlyPathsNeverClaimBinding(t *testing.T) {
 	}
 }
 
-// OWL-12: pendingReminderInFlight must bind the parent send's pending token to
+// pendingReminderInFlight must bind the parent send's pending token to
 // the genuine parent message content and ID, so a forged reminder citing a
 // forged parent message with a copied pending token is not held and is
 // quarantined at once.
@@ -976,7 +976,7 @@ func TestPendingReminderRejectsForgedParentWithCopiedToken(t *testing.T) {
 	}
 }
 
-// OWL-12: sentHere must not let a forged copy carrying a copied in-flight
+// sentHere must not let a forged copy carrying a copied in-flight
 // pending token inherit the sender's post-move placement and bypass the
 // pre-move PlacedAt fence.
 func TestSentHereRejectsForgedCopyWithCopiedPendingToken(t *testing.T) {
@@ -1119,7 +1119,7 @@ func TestPendingProvenanceConcurrentAdmitAndCommitUnderRace(t *testing.T) {
 	}
 }
 
-// OWL-12: view provenanceOf must reject forged copies carrying a copied pending
+// view provenanceOf must reject forged copies carrying a copied pending
 // token or mismatched filename/header ID without claiming.
 func TestViewProvenanceRejectsForgedCopyWithCopiedPendingToken(t *testing.T) {
 	e := routeWorld(t)
