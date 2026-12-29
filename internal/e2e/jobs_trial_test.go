@@ -442,17 +442,21 @@ func (j *jobWorld) progress() {
 		"VERDICT: FINDINGS\nS1 [should] [executed] greet.sh:1 with no name it prints \"Hello, !\"; the contract says \"Hello, world!\". Fix: ${1:-world}, and a test of it.",
 		"VERDICT: CLEAN\nS1 resolved. Checked: both cases, the test.",
 	}
-	for len(replies) > 0 {
-		mail := j.heard(reviewer)
-		if len(mail) == 0 {
+	done := func() bool { st := j.stages(session); return st["S1"] == "done" && st["S2"] == "implementing" }
+	h, answered := j.handleOf(reviewer), 0
+	// A lead that mends its fix once more asks once more: the last answer
+	// stands for each round after it, up to three.
+	for answered < len(replies)+3 {
+		j.works(func() bool { return j.unread(h) > 0 || answered >= len(replies) && done() })
+		if j.unread(h) == 0 {
 			break
 		}
-		j.answers(reviewer, mail[len(mail)-1].str("id"), "review_response", replies[0])
-		replies = replies[1:]
+		mail := j.takes(reviewer)
+		j.answers(reviewer, mail[len(mail)-1].str("id"), "review_response", replies[min(answered, len(replies)-1)])
+		answered++
 	}
-	done := func() bool { st := j.stages(session); return st["S1"] == "done" && st["S2"] == "implementing" }
 	j.works(done)
-	j.ends(done() && len(replies) == 0, fmt.Sprintf("stages %v, %d answers of the reviewer left", j.stages(session), len(replies)))
+	j.ends(done() && answered >= len(replies), fmt.Sprintf("stages %v, the reviewer answered %d times", j.stages(session), answered))
 }
 
 // A reviewer reads a change, answers, reads the fix, answers, and leaves.
