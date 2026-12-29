@@ -40,7 +40,8 @@ fail() {
 # WHO is what runs above it: "user" for nothing; the name of a harness no hook
 # adopted, a stand-in binary of that name; or the handle of a recorded agent,
 # whose lease names the shell that then runs corex, in that agent's pane.
-# What $asks prints, when it is set, is the command's stdin.
+# What $asks prints, when it is set, is the command's stdin; it can read what
+# the command answered so far in $dir/out.
 corex_as() {
 	local who=$1 vars=() run=()
 	shift
@@ -59,17 +60,31 @@ corex_as() {
 	*) run=("$dir/bin/$who") ;;
 	esac
 	code=0
-	out=$(${asks:-:} | ${run[@]+"${run[@]}"} env -i HOME="$dir/home" PATH=/usr/bin:/bin XDG_CONFIG_HOME="$dir/home/.config" COREX_HOME="$dir/state" \
-		COREX_NO_DESKTOP=1 COREX_REX="$dir/rex" COREX_AMQ="$dir/amq" ME_HUB="$dir/hub" ${vars[@]+"${vars[@]}"} "$corex" "$@" 2>&1) || code=$?
+	: >"$dir/out"
+	${asks:-:} | ${run[@]+"${run[@]}"} env -i HOME="$dir/home" PATH=/usr/bin:/bin XDG_CONFIG_HOME="$dir/home/.config" COREX_HOME="$dir/state" \
+		COREX_NO_DESKTOP=1 COREX_REX="$dir/rex" COREX_AMQ="$dir/amq" ME_HUB="$dir/hub" ${vars[@]+"${vars[@]}"} "$corex" "$@" >"$dir/out" 2>&1 || code=$?
+	out=$(<"$dir/out")
+}
+
+# answered ID: waits until the command that runs answered request ID, for 20
+# seconds at most: on a busy machine corex takes long to start.
+# shellcheck disable=SC2329 # lists runs it
+answered() {
+	local n
+	for ((n = 0; n < 200; n++)); do
+		grep -q "\"id\":$1," "$dir/out" && return
+		sleep 0.1
+	done
+	return 0
 }
 
 # shellcheck disable=SC2329 # corex_as runs it, as $asks
 # An ACP client that lists its sessions once initialize was answered.
 lists() {
 	echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":2,"capabilities":{},"info":{"name":"check","version":"0"}}}'
-	sleep 0.7
+	answered 1
 	echo '{"jsonrpc":"2.0","id":2,"method":"session/list","params":{}}'
-	sleep 0.3
+	answered 2
 }
 
 # serves WANT LABEL WHO [NAME=VALUE...] -- [FLAG]: corex acp started by WHO
