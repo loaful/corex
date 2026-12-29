@@ -1075,11 +1075,15 @@ kept in the Hub's inbox once and rung once.
 
 `corex agent summon <handle|role> --subject S --body B [--kind K]
 [--grant FILE | --asked "WORDS"] [--harness H | --council] [--cwd DIR] [--split]
-[--news-within DUR] [--dry-run]` (`app.Env.Summon`,
+[--news-within DUR] [--progress S1=STAGE] [--dry-run]` (`app.Env.Summon`,
 guards in `core.GuardSummon`) lets an agent address a peer that may not be
 running. `--news-within` is `mail send`'s, on the request the summon mails, one
 for each seat of a council; a caller with no amq wake daemon to bring the
-notice (Pi) is refused it before anything is mailed or launched. The target is resolved in the caller's Rex session:
+notice (Pi) is refused it before anything is mailed or launched. Without `--kind` the
+target says it (`summonKind`): a reviewer gets a `review_request`, another role
+a `todo`, a handle a `question`. Without `--grant` and `--asked` a start by an
+Epic's lead cites the head revision of its Epic's grant, which corex wrote
+itself; anyone else must name one. The target is resolved in the caller's Rex session:
 
 1. A live agent of that handle or role gets the mail (`deliver`). Several live
    agents of a role refuse: the caller names one by handle.
@@ -4246,12 +4250,20 @@ their conversations are started again by hand (the rebuild case of
 ### Retiring a peer
 
 An agent closes a finished peer of its own Rex session with
-`corex agent retire <handle> [--force]` (`app.Env.Retire`). A raw
+`corex agent retire <handle>... [--timeout D] [--force]` (`app.Env.RetireAll`, which
+retires each as `Retire` does). A raw
 `rex block close` reads as a crash: collection finds the block gone, parks
 the record as `block_gone` and mails the lead that the peer "quit,
 crashed, or its pane closed". A retire departs the record quietly, so nothing reads it as a crash,
 and it checks the block before anything changes, so a refused or failed
-retire never detaches an agent that still runs (as `consult close`):
+retire never detaches an agent that still runs (as `consult close`). A peer
+that still works, most often a reviewer ending the turn in which it answered,
+is waited for (`--timeout`, 90 s; looked at every 2 s, the lock free in
+between), and holds up none of the others. A retire that is only tried, or
+forced, waits for none. Each handle has its own outcome in `items`; one of
+several that stayed exits 7 (`partial_failure`), a single one with its own
+code. The refusal of a busy peer names the same command again as its next step,
+never `--force`, which is the user's to say. For each:
 
 1. Everything happens under the lifecycle lock, so the guards read the
    records and the mailbox as they are when it acts: a resume, a move, a

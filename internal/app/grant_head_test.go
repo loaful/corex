@@ -423,9 +423,12 @@ func TestALeadSummonsOnItsEpicsGrant(t *testing.T) {
 	at := Location{Block: lead.BlockID}
 	term := e.Rex.(*fakeTerm)
 	term.windows, term.sessions = map[string]string{lead.BlockID: "window:e"}, map[string]string{"window:e": "session:e"}
-	r := SummonRequest{Target: "reviewer", Subject: "s", Body: "b", DryRun: true}
+	e.TranscriptHome = physical(t, t.TempDir())
+	trustTemp(t, e)
+	e.LookPath = installedOnly(core.Claude)
+	r := SummonRequest{Target: "reviewer", Subject: "s", Body: "b", Cwd: workDir(t, e, "app"), DryRun: true}
 	res, err := e.Summon(context.Background(), at, r)
-	if err != nil || strings.Contains(res.Reason, "--grant") {
+	if err != nil || res.Action == "refused" || res.Action == "" {
 		t.Fatalf("the lead: %+v %v", res, err)
 	}
 	if err := e.Store.PutSessionPolicy(store.SessionPolicy{Kind: store.PolicyEpic, SessionID: "session:e", Server: fakeServer, LeadRole: lead.Role, LeadHandle: "agy-99"}); err != nil {
