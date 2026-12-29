@@ -247,7 +247,7 @@ func (e Env) clearTurnError(ctx context.Context, kind core.Kind, loc Location, i
 		cleared = e.Store.ClearTurnLimit(rec.Handle) == nil || cleared
 	}
 	if cleared {
-		e.resolveFaultInterventions(ctx, rec.SessionID, rec.Handle, e.Now())
+		e.resolveFaultInterventions(ctx, rec.SessionID, rec.Handle, e.incarnationOf(rec.Handle), e.Now())
 	}
 }
 

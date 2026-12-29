@@ -213,8 +213,13 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 		return res, refusal(fault.Conflict, "op_id_reused", "--op-id %q already sent another message (inbox entry %d)", r.OpID, x.Seq)
 	}
 	res.Seq, res.Replayed, res.Control = x.Seq, !added, "hub:"+strconv.FormatInt(x.Seq, 10)
-	if added && res.InReplyTo > 0 {
-		e.resolveInterventionOfReply(ctx, res.Epic, res.InReplyTo, e.Now())
+	// A reply answers the intervention its parent entry raised only once the
+	// lead has it: a send that failed answers nothing, and a retry of one
+	// that did confirms it here.
+	confirmReply := func() {
+		if parent != nil {
+			e.resolveInterventionOfReply(ctx, res.Epic, *parent, e.Now())
+		}
 	}
 	if !added {
 		if x.Thread != "" {
@@ -226,6 +231,7 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 				res.Thread = d.Thread
 			}
 			res.MsgID = d.MsgID
+			confirmReply()
 			return res, nil
 		}
 		var live []core.Handle
@@ -246,6 +252,7 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 					State: store.DeliveryDelivered, MsgID: id, Thread: res.Thread, To: []string{string(holder)}, RoutedTo: holder,
 				})
 			}
+			confirmReply()
 			return res, nil
 		} else if uncertain || sidecarErr != nil || hasSidecar {
 			return res, fault.New(fault.FailedPrecondition, "inbox entry %d relay to %s has an unresolved previous attempt; refusing automatic resend", x.Seq, cmp.Or(lead.Handle, "its lead")).
@@ -317,6 +324,7 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 		}
 	}
 	res.MsgID = sent.ID
+	confirmReply()
 	if err := e.ensureWaker(ctx, lead); err != nil {
 		fmt.Fprintf(Diagnostics, "relay %d to %s: the waker: %v\n", x.Seq, lead.Handle, err)
 	}

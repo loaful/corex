@@ -113,13 +113,30 @@ type InterventionAudience struct {
 	Unknown jsontext.Value `json:",embed"`
 }
 
+// InterventionSource is the Hub inbox entry an intervention is about: the Hub
+// directory, the id of the inbox store that numbers its entries, and the
+// entry's seq. Every part counts: an entry of another Hub, or the seq of
+// another store (one whose log started over), is another object, and nothing
+// said about it resolves this intervention.
+type InterventionSource struct {
+	Hub     string `json:"hub"`
+	StoreID string `json:"store_id"`
+	Seq     int64  `json:"seq"`
+	// Unknown is what a later corex wrote here (unknown.go).
+	Unknown jsontext.Value `json:",embed"`
+}
+
 // Intervention is one thing an Epic waits on or suffers, first-class: its
 // stable occurrence id (ID), what it is (Kind, Severity), whether it is open
 // (Status), whom it asks (Audience), where its evidence is (By, Pane,
-// InboxSeq, AmendID, HandBackSeq), and how corex resolved it (ResolvedAt,
+// Source, AmendID, HandBackSeq), and how corex resolved it (ResolvedAt,
 // ResolvedReason). Only corex writes a resolution, and only for the object the
 // intervention is about: a plain message or another object's approval never
 // resolves it.
+//
+// Incarnation is the process of the agent By that the intervention belongs to,
+// where one does: a fault of a lead's turns is of that lead's process, and
+// another process of the same handle is another lead.
 type Intervention struct {
 	ID             string               `json:"id"`
 	Kind           string               `json:"kind"`
@@ -127,8 +144,9 @@ type Intervention struct {
 	Status         string               `json:"status"`
 	Audience       InterventionAudience `json:"audience"`
 	By             core.Handle          `json:"by,omitempty"`
+	Incarnation    string               `json:"incarnation,omitempty"`
 	Pane           string               `json:"pane,omitempty"`
-	InboxSeq       int64                `json:"inbox_seq,omitempty"`
+	Source         *InterventionSource  `json:"source,omitempty"`
 	AmendID        string               `json:"amend_id,omitempty"`
 	HandBackSeq    int                  `json:"hand_back_seq,omitempty"`
 	Summary        string               `json:"summary,omitempty"`
@@ -140,6 +158,12 @@ type Intervention struct {
 	Unknown jsontext.Value `json:",embed"`
 }
 
+// SourceIs reports whether the intervention is about the Hub inbox entry of
+// the Hub directory hub, in the inbox store storeID, at seq.
+func (x Intervention) SourceIs(hub, storeID string, seq int64) bool {
+	return x.Source != nil && x.Source.Hub == hub && x.Source.StoreID == storeID && x.Source.Seq == seq
+}
+
 // Resolution names an intervention a commit resolved, and the reason it did.
 type Resolution struct {
 	ID     string `json:"id"`
@@ -149,14 +173,16 @@ type Resolution struct {
 }
 
 // Change is what one commit says happened to one Epic: upsert or remove, the
-// event's stable code, the interventions it opened, resolved, and escalated
-// to the human queue.
+// event's stable code, and the interventions it opened, resolved, escalated
+// to the human queue, or otherwise changed what is visible of one (Updated:
+// its audience, the owner it went to and why).
 type Change struct {
 	Kind      string       `json:"kind"`
 	Event     string       `json:"event"`
 	Opened    []string     `json:"opened,omitempty"`
 	Resolved  []Resolution `json:"resolved,omitempty"`
 	Escalated []string     `json:"escalated,omitempty"`
+	Updated   []string     `json:"updated,omitempty"`
 }
 
 // OutboxEntry is one immutable change of an Epic state, with the Hubs whose
@@ -172,6 +198,7 @@ type OutboxEntry struct {
 	Opened    []string     `json:"opened,omitempty"`
 	Resolved  []Resolution `json:"resolved,omitempty"`
 	Escalated []string     `json:"escalated,omitempty"`
+	Updated   []string     `json:"updated,omitempty"`
 	Targets   []string     `json:"targets,omitempty"`
 	// Unknown is what a later corex wrote here (unknown.go).
 	Unknown jsontext.Value `json:",embed"`
@@ -252,7 +279,7 @@ func (st *EpicState) Note(at time.Time, targets []string, c Change) int64 {
 	st.OutboxSeq++
 	e := OutboxEntry{Seq: st.OutboxSeq, Rev: st.StateSeq + 1, At: at.UTC(), Kind: c.Kind, Event: c.Event,
 		Opened: slices.Clip(slices.Clone(c.Opened)), Resolved: slices.Clip(slices.Clone(c.Resolved)),
-		Escalated: slices.Clip(slices.Clone(c.Escalated))}
+		Escalated: slices.Clip(slices.Clone(c.Escalated)), Updated: slices.Clip(slices.Clone(c.Updated))}
 	for _, t := range targets {
 		if t != "" && !slices.Contains(e.Targets, t) {
 			e.Targets = append(e.Targets, t)
@@ -528,6 +555,7 @@ type JournalEntry struct {
 	Opened    []string     `json:"opened,omitempty"`
 	Resolved  []Resolution `json:"resolved,omitempty"`
 	Escalated []string     `json:"escalated,omitempty"`
+	Updated   []string     `json:"updated,omitempty"`
 	// Extras are the members of the pending change this corex has no field
 	// for, kept under a name of their own (journalFor): a member a later corex
 	// added to a change never stands where the journal's own fields are.
@@ -541,7 +569,8 @@ type JournalEntry struct {
 // and the append use, so what is sized at commit is what is written.
 func journalFor(session string, e OutboxEntry, seq int64) JournalEntry {
 	return JournalEntry{Schema: EpicStateSchema, Seq: seq, At: e.At.UTC(), Session: session, Rev: e.Rev, OutSeq: e.Seq,
-		Kind: e.Kind, Event: e.Event, Opened: e.Opened, Resolved: e.Resolved, Escalated: e.Escalated, Extras: slices.Clip(e.Unknown)}
+		Kind: e.Kind, Event: e.Event, Opened: e.Opened, Resolved: e.Resolved, Escalated: e.Escalated, Updated: e.Updated,
+		Extras: slices.Clip(e.Unknown)}
 }
 
 // journalLine is e as a journal keeps it: "<length> <crc32> <json>\n".

@@ -114,7 +114,7 @@ func (e Env) keepLeadWord(ctx context.Context, caller verifiedRunner, cmd leadCo
 		return keptWord{}, fmt.Errorf("keep the %s of %s in the Hub's inbox: %w", strings.TrimPrefix(w.subject, "lead_"), lead.Handle, err)
 	}
 	k.row, k.added = &x, added
-	if added && w.subject == attentionQuestion {
+	if w.subject == attentionQuestion {
 		e.noteInterventionOfAttention(ctx, lead.SessionID, x)
 	}
 	return k, nil

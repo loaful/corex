@@ -265,9 +265,7 @@ func (e Env) recordAttentionLocked(ctx context.Context, caller verifiedRunner, r
 	if err != nil {
 		return nil, AttentionResult{}, fmt.Errorf("keep %s of %s in the Hub's inbox: %w", subject, cur.Handle, err)
 	}
-	if added {
-		e.noteInterventionOfAttention(ctx, cur.SessionID, kept)
-	}
+	e.noteInterventionOfAttention(ctx, cur.SessionID, kept)
 	return &kept, AttentionResult{
 		SessionID: cur.SessionID,
 		Hub:       hub.Dir(),

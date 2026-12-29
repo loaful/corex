@@ -108,6 +108,16 @@ func (s Store) PageHubInbox(ctx context.Context, dir string, q HubInboxQuery) (H
 	}
 }
 
+// HubInboxStoreID is the store id of the inbox of the Hub directory dir: the
+// run of numbering the seqs of the entries it holds belong to (hubInboxStore).
+func (s Store) HubInboxStoreID(ctx context.Context, dir string) (string, error) {
+	m, err := s.hubInboxStore(ctx, dir)
+	if err != nil {
+		return "", err
+	}
+	return m.StoreID, nil
+}
+
 // hubInboxStore is the settled hub.json of the inbox of the Hub directory
 // dir: its store id and the log that is tied to.
 func (s Store) hubInboxStore(ctx context.Context, dir string) (hubInboxMeta, error) {

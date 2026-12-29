@@ -1013,6 +1013,9 @@ func (e Env) settleRevived(ctx context.Context, key core.SessionKey, res *Revive
 		}
 	}
 	if leadBack {
+		// A lead is back: the departure it left is over, and so is any fault
+		// the lead before it left open — a new lead's faults are its own.
+		e.resolveFaultInterventions(ctx, key.SessionID, "", "", e.Now())
 		e.resolveDepartedOnRevive(ctx, key.SessionID, e.Now())
 	}
 }

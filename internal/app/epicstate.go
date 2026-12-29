@@ -55,10 +55,17 @@ type EpicStateRequest struct {
 
 // EpicStatesResult is the snapshot: the Epics in session order, the Hub it
 // was read within, and the journal cursor of that Hub when the snapshot was
-// taken. A consumer reads the snapshot as of Cursor, then takes
-// `hub watch --since <cursor>`: a change committed after the snapshot's cursor
-// read is at or before what the snapshot shows, so applying it again never
-// moves a projection backward.
+// taken.
+//
+// The consumer contract, with WatchHub, is two rules. A consumer holds each
+// Epic's revision (StateSeq) from the snapshot, and takes a change only when
+// the change's Rev is newer than the revision it holds: a change committed
+// before the snapshot was taken, whose publish came after it, has a Rev the
+// snapshot already shows, so it adds nothing. A change whose Rev is newer
+// names what happened (opened, resolved, escalated, updated: the ids) and the
+// Epic's state now holds it: the consumer re-reads that Epic (`epic state
+// <session>`) for what it shows. Every visible transition of an intervention
+// notes a change, so a consumer of the journal never has to guess one.
 type EpicStatesResult struct {
 	Hub    string          `json:"hub,omitempty"`
 	Cursor int64           `json:"cursor"`
@@ -125,9 +132,23 @@ func (e Env) epicStateView(st store.EpicState) (EpicStateView, error) {
 	return v, nil
 }
 
+// epicOfHub reports whether the Epic session is one the Hub directory dir
+// holds: the Hubs its lifecycle and its links name (epicHubDirs), which are
+// the Hubs its changes go to (hubTargets). The snapshot and the change stream
+// speak of the same Epics: an Epic of the Hub's snapshot has the Hub as a
+// target of its changes.
+func (e Env) epicOfHub(session, dir string) (bool, error) {
+	dirs, err := e.epicHubDirs(session)
+	if err != nil {
+		return false, err
+	}
+	return slices.Contains(dirs, dir), nil
+}
+
 // EpicStates reads the Epics the caller's Hub holds (EpicStatesRequest.All),
-// or the one it names. For a caller outside a personal agent's pane the Hub
-// and the personal agent named are the Operator's, as `hub inbox` takes them.
+// or the one it names (epicOfHub). For a caller outside a personal agent's
+// pane the Hub and the personal agent named are the Operator's, as `hub
+// inbox` takes them.
 func (e Env) EpicStates(ctx context.Context, getenv func(string) string, r EpicStateRequest) (EpicStatesResult, error) {
 	op, err := e.ResolveOperator(getenv)
 	if err != nil {
@@ -153,7 +174,7 @@ func (e Env) EpicStates(ctx context.Context, getenv func(string) string, r EpicS
 			return res, fmt.Errorf("%w: name the Epic session, or --all", ErrUsage)
 		}
 		if scope.hubDir != "" {
-			if ok, err := e.epicInScope(scope, r.Session); err != nil {
+			if ok, err := e.epicOfHub(r.Session, scope.hubDir); err != nil {
 				return res, err
 			} else if !ok {
 				return res, refused(fmt.Sprintf("the projection of %s reading %s", cockpitWhose(scope), r.Session), core.Decision{Reason: core.ReasonNotLinked})
@@ -172,7 +193,7 @@ func (e Env) EpicStates(ctx context.Context, getenv func(string) string, r EpicS
 	}
 	for _, st := range states {
 		if scope.hubDir != "" {
-			if ok, err := e.epicInScope(scope, st.SessionID); err != nil {
+			if ok, err := e.epicOfHub(st.SessionID, scope.hubDir); err != nil {
 				return res, err
 			} else if !ok {
 				continue
@@ -201,6 +222,8 @@ type HubWatchRequest struct {
 // hold (Gap: the consumer takes `corex epic state --all` and starts again from
 // its cursor). A cursor the journal honours never has Gap, and a gap never
 // carries changes the consumer would take for the whole of what it missed.
+// A change's Rev is the Epic's revision after its commit (EpicStatesResult's
+// contract for consumers).
 type HubWatchResult struct {
 	Hub        string               `json:"hub"`
 	Since      int64                `json:"since"`

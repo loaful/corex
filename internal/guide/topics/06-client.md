@@ -100,7 +100,10 @@ declared `progress`, its `interventions`, and the `origin_contract` of revision
 1 — and `--all` reads every Epic of the Hub. `cursor` is the journal cursor read
 before the states, so the snapshot is never behind it: take the changes after
 it with `hub watch`. A cursor the journal no longer holds is `gap`, with no
-changes: take `epic state --all` again and start from its cursor. Each
-intervention has a stable `id` (`kind:occurrence`), `opened_at`, `status`, and
-when resolved `resolved_at` with `resolved_reason`; only corex resolves one,
-for the object it is about. Both commands write nothing.
+changes: take `epic state --all` again and start from its cursor. Each change
+names the Epic's `rev`: skip one that is not newer than the `state_seq` you
+hold of that Epic, and for a newer one re-read the Epic (`epic state
+<session>`). Each intervention has a stable `id` (`kind:occurrence`),
+`opened_at`, `status`, and when resolved `resolved_at` with
+`resolved_reason`; only corex resolves one, for the object it is about. Both
+commands write nothing.

@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -104,8 +105,9 @@ type InterventionRequest struct {
 	Kind        string
 	Occurrence  string
 	By          core.Handle
+	Incarnation string
 	Pane        string
-	InboxSeq    int64
+	Source      *store.InterventionSource
 	AmendID     string
 	HandBackSeq int
 	Summary     string
@@ -116,14 +118,20 @@ type InterventionRequest struct {
 // InterventionID is the stable id of the intervention of kind and occurrence.
 func InterventionID(kind, occurrence string) string { return kind + ":" + occurrence }
 
-// hubTargets is the Hub directory an Epic's changes go to: its Hub's, none
-// for an Epic of no Hub (its state is its only record).
+// hubTargets are the Hub directories an Epic's changes go to: every Hub it
+// is of now (epicHubDirs: its lifecycle's and its links'), none for an Epic
+// of no Hub (its state is its only record). A Hub whose snapshot holds the
+// Epic (epicOfHub) is always one of them, so its stream carries the Epic's
+// changes too.
 func (e Env) hubTargets(session string) ([]string, error) {
-	hub, err := e.epicHub(session)
-	if err != nil || hub == "" {
-		return nil, err
-	}
-	return []string{hub.Dir()}, nil
+	return e.epicHubDirs(session)
+}
+
+// publishEpicState publishes an Epic's pending outbox to its Hubs' journals.
+// It is a variable so a test can fail one publish and prove the recovery
+// path (TestAPendingChangeIsPublishedAfterAFailedPublish).
+var publishEpicState = func(ctx context.Context, s store.Store, id string) (int, error) {
+	return s.PublishEpicState(ctx, id)
 }
 
 // openIntervention records a new open intervention of an Epic, committing the
@@ -154,7 +162,7 @@ func (e Env) openInterventionUnless(ctx context.Context, r InterventionRequest, 
 		return id, false, err
 	}
 	severity, aud := interventionPolicy(r.Kind, at)
-	if _, err := e.Store.CommitEpicState(ctx, r.Session, at, func(st *store.EpicState) error {
+	st, err := e.Store.CommitEpicState(ctx, r.Session, at, func(st *store.EpicState) error {
 		id, added = InterventionID(r.Kind, r.Occurrence), false
 		if standsFor != nil {
 			for _, x := range st.Interventions {
@@ -169,22 +177,34 @@ func (e Env) openInterventionUnless(ctx context.Context, r InterventionRequest, 
 		}
 		st.Interventions = append(st.Interventions, store.Intervention{
 			ID: id, Kind: r.Kind, Severity: severity, Status: store.InterventionOpen, Audience: aud,
-			By: r.By, Pane: r.Pane, InboxSeq: r.InboxSeq, AmendID: r.AmendID, HandBackSeq: r.HandBackSeq,
+			By: r.By, Incarnation: r.Incarnation, Pane: r.Pane, Source: r.Source, AmendID: r.AmendID, HandBackSeq: r.HandBackSeq,
 			Summary: r.Summary, Choices: slices.Clip(r.Choices), OpenedAt: at,
 		})
 		st.Note(at, targets, store.Change{Kind: store.JournalUpsert, Event: "intervention_opened", Opened: []string{id}})
 		added = true
 		return nil
-	}); err != nil {
+	})
+	if err != nil {
 		return id, false, err
 	}
-	if !added {
-		return id, false, nil
+	// A change this Epic has pending goes out too when this call added
+	// nothing: a publish that failed after the commit is made good by the
+	// next attempt, whatever brought it.
+	if err := e.publishPending(ctx, st); err != nil {
+		return id, added, err
 	}
-	if _, err := e.Store.PublishEpicState(ctx, r.Session); err != nil {
-		return id, true, err
+	return id, added, nil
+}
+
+// publishPending publishes what the Epic's state has pending for its Hubs:
+// after a commit, the change just made and any earlier one whose publish
+// failed. Nothing pending is nothing to do.
+func (e Env) publishPending(ctx context.Context, st store.EpicState) error {
+	if len(st.PendingOutbox) == 0 {
+		return nil
 	}
-	return id, true, nil
+	_, err := publishEpicState(ctx, e.Store, st.SessionID)
+	return err
 }
 
 // isFaultKind reports whether kind is a continuous fault of the lead's turns:
@@ -198,68 +218,166 @@ func isFaultKind(kind string) bool {
 // of kind: the first raw report of the segment names its occurrence, and each
 // further report of the segment, while the intervention is open, opens nothing.
 func (e Env) openFaultIntervention(ctx context.Context, r InterventionRequest) (string, bool, error) {
-	return e.openInterventionUnless(ctx, r, func(x store.Intervention) bool { return x.Kind == r.Kind })
+	return e.openInterventionUnless(ctx, r, func(x store.Intervention) bool {
+		return x.Kind == r.Kind && x.By == r.By && x.Incarnation == r.Incarnation
+	})
 }
 
 // noteInterventionRoute records what became of routing the Hub inbox entry x to
-// the owner of its Epic, on the open owner_then_human intervention x raised
-// (its InboxSeq): the owner that heard it, or why nobody did. An intervention
-// both in the owner's queue and kept for a ceiling (EscalateAt) escalates to
-// the human queue here — once — when the route proves no usable owner
-// (routeProvesNoOwner) or the ceiling has passed; a re-ring never moves it. An
-// intervention with no ceiling (lead_flag, stop_thrash) never escalates.
+// the owner of its Epic, on the open owner_then_human intervention it is
+// about: the one whose source is x (SourceIs), or, for a fault of the lead's
+// turns, the open fault segment of the lead x names (the row of another
+// report of the same segment is not another intervention). It records the
+// owner that heard it and the reason of the route; an intervention no owner
+// can be told of (routeProvesNoOwner) escalates to the human queue here. The
+// ceiling is not checked here: a doorbell that was delivered is settled, so
+// the Hub's sweep checks the stored deadline (escalateDueInterventions). A
+// change of the route, and an escalation, each note a change of the Epic, so
+// a consumer of the journal sees what `epic state` shows.
 func (e Env) noteInterventionRoute(ctx context.Context, x store.HubInboxEntry, o ringOutcome) {
 	if x.Kind != store.InboxAttention || x.Epic == "" || x.Seq == 0 || o.Route == "" {
 		return
 	}
-	at := e.Now().UTC()
-	targets, err := e.hubTargets(x.Epic)
-	if err != nil {
-		fmt.Fprintf(Diagnostics, "the Hub of %s for the route of inbox entry %d: %v\n", x.Epic, x.Seq, err)
+	kind, ok := interventionOfAttention(x.Subject)
+	if !ok {
 		return
 	}
-	var escalated []string
-	if _, err := e.Store.CommitEpicState(ctx, x.Epic, at, func(st *store.EpicState) error {
-		escalated = escalated[:0]
+	at := e.Now().UTC()
+	dir := x.HubKey.Dir()
+	storeID, err := e.Store.HubInboxStoreID(ctx, dir)
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "the inbox store of %s for the route of inbox entry %d: %v\n", dir, x.Seq, err)
+		return
+	}
+	targets, err := e.hubTargets(x.Epic)
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "the Hubs of %s for the route of inbox entry %d: %v\n", x.Epic, x.Seq, err)
+		return
+	}
+	inc := ""
+	if isFaultKind(kind) {
+		inc = e.incarnationOf(x.By)
+	}
+	var updated, escalated []string
+	st, err := e.Store.CommitEpicState(ctx, x.Epic, at, func(st *store.EpicState) error {
+		updated, escalated = updated[:0], escalated[:0]
 		for i := range st.Interventions {
 			it := &st.Interventions[i]
-			if it.InboxSeq != x.Seq || it.Status != store.InterventionOpen || it.Audience.Tier != store.TierOwnerThenHuman {
+			if it.Status != store.InterventionOpen || it.Audience.Tier != store.TierOwnerThenHuman || it.Kind != kind {
 				continue
 			}
-			if o.To != "" {
-				it.Audience.OwnerTarget = string(o.To)
+			if isFaultKind(kind) {
+				if it.By != x.By || inc != "" && it.Incarnation != inc {
+					continue
+				}
+			} else if !it.SourceIs(dir, storeID, x.Seq) {
+				continue
 			}
-			it.Audience.RouteReason = o.Route
-			if it.Audience.EscalateAt != nil && !it.Audience.EscalatedToHuman &&
-				(routeProvesNoOwner(o.Route) || !at.Before(*it.Audience.EscalateAt)) {
+			owner, reason := it.Audience.OwnerTarget, it.Audience.RouteReason
+			if o.To != "" {
+				owner = string(o.To)
+			}
+			reason = o.Route
+			if reason != it.Audience.RouteReason || owner != it.Audience.OwnerTarget {
+				it.Audience.OwnerTarget, it.Audience.RouteReason = owner, reason
+				updated = append(updated, it.ID)
+			}
+			if it.Audience.EscalateAt != nil && !it.Audience.EscalatedToHuman && routeProvesNoOwner(o.Route) {
 				it.Audience.EscalatedToHuman = true
 				escalated = append(escalated, it.ID)
 			}
 		}
-		if len(escalated) > 0 {
-			st.Note(at, targets, store.Change{Kind: store.JournalUpsert, Event: "intervention_escalated", Escalated: escalated})
+		switch {
+		case len(escalated) > 0:
+			st.Note(at, targets, store.Change{Kind: store.JournalUpsert, Event: "intervention_escalated", Escalated: escalated, Updated: updated})
+		case len(updated) > 0:
+			st.Note(at, targets, store.Change{Kind: store.JournalUpsert, Event: "intervention_routed", Updated: updated})
 		}
 		return nil
-	}); err != nil {
+	})
+	if err != nil {
 		fmt.Fprintf(Diagnostics, "note the route of inbox entry %d for %s: %v\n", x.Seq, x.Epic, err)
 		return
 	}
-	if len(escalated) > 0 {
-		if _, err := e.Store.PublishEpicState(ctx, x.Epic); err != nil {
-			fmt.Fprintf(Diagnostics, "publish the escalation of %s: %v\n", x.Epic, err)
-		}
+	if err := e.publishPending(ctx, st); err != nil {
+		fmt.Fprintf(Diagnostics, "publish the route of inbox entry %d for %s: %v\n", x.Seq, x.Epic, err)
 	}
 }
 
-// resolveFaultInterventions resolves the Epic's open continuous-fault
-// interventions for the agent that recovered (handle): the segment ends when
-// its agent takes a new effective turn or another agent takes over.
-func (e Env) resolveFaultInterventions(ctx context.Context, session string, handle core.Handle, at time.Time) {
-	if _, err := e.resolveInterventions(ctx, session, at, func(x store.Intervention) string {
-		if isFaultKind(x.Kind) && (handle == "" || x.By == handle) {
-			return resolveRecovered
+// escalateDueInterventions escalates, in one commit and one published change
+// per Epic, each open owner_then_human intervention of the Hub's Epics whose
+// ceiling (EscalateAt) has passed without an escalation. A doorbell that was
+// delivered is settled and no longer swept, so the Hub's periodic sweep is
+// what keeps a ceiling that no re-ring moves. An intervention with no ceiling
+// (lead_flag, stop_thrash) has none to pass.
+func (e Env) escalateDueInterventions(ctx context.Context, hub core.HubKey, at time.Time) error {
+	if hub == "" {
+		return nil
+	}
+	states, err := e.Store.EpicStates()
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, st := range states {
+		due := false
+		for _, x := range st.Interventions {
+			if x.Status == store.InterventionOpen && !x.Audience.EscalatedToHuman && x.Audience.EscalateAt != nil && !at.Before(*x.Audience.EscalateAt) {
+				due = true
+			}
 		}
-		return ""
+		if !due {
+			continue
+		}
+		dirs, err := e.hubTargets(st.SessionID)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("the Hubs of %s: %w", st.SessionID, err))
+			continue
+		}
+		if !slices.Contains(dirs, hub.Dir()) {
+			continue
+		}
+		var escalated []string
+		after, err := e.Store.CommitEpicState(ctx, st.SessionID, at, func(st *store.EpicState) error {
+			escalated = escalated[:0]
+			for i := range st.Interventions {
+				it := &st.Interventions[i]
+				if it.Status != store.InterventionOpen || it.Audience.EscalatedToHuman || it.Audience.EscalateAt == nil || at.Before(*it.Audience.EscalateAt) {
+					continue
+				}
+				it.Audience.EscalatedToHuman = true
+				escalated = append(escalated, it.ID)
+			}
+			if len(escalated) > 0 {
+				st.Note(at, dirs, store.Change{Kind: store.JournalUpsert, Event: "intervention_escalated", Escalated: escalated})
+			}
+			return nil
+		})
+		if err != nil {
+			errs = append(errs, fmt.Errorf("the ceiling of %s: %w", st.SessionID, err))
+			continue
+		}
+		if err := e.publishPending(ctx, after); err != nil {
+			errs = append(errs, fmt.Errorf("publish the ceiling of %s: %w", st.SessionID, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// resolveFaultInterventions resolves the Epic's open continuous-fault
+// interventions for the lead that recovered (handle and its incarnation):
+// the segment ends when its lead takes a new effective turn or another lead
+// takes over. A handle of "" is every lead of the Epic: a takeover ends what
+// the lead before it left open.
+func (e Env) resolveFaultInterventions(ctx context.Context, session string, handle core.Handle, incarnation string, at time.Time) {
+	if _, err := e.resolveInterventions(ctx, session, at, func(x store.Intervention) string {
+		if !isFaultKind(x.Kind) {
+			return ""
+		}
+		if handle != "" && (x.By != handle || incarnation != "" && x.Incarnation != incarnation) {
+			return ""
+		}
+		return resolveRecovered
 	}); err != nil {
 		fmt.Fprintf(Diagnostics, "resolve the fault interventions of %s: %v\n", session, err)
 	}
@@ -291,7 +409,7 @@ func (e Env) resolveInterventions(ctx context.Context, session string, at time.T
 		return nil, err
 	}
 	var ids []string
-	if _, err := e.Store.CommitEpicState(ctx, session, at, func(st *store.EpicState) error {
+	st, err := e.Store.CommitEpicState(ctx, session, at, func(st *store.EpicState) error {
 		ids = ids[:0]
 		var res []store.Resolution
 		for i := range st.Interventions {
@@ -313,13 +431,11 @@ func (e Env) resolveInterventions(ctx context.Context, session string, at time.T
 		}
 		st.Note(at, targets, store.Change{Kind: store.JournalUpsert, Event: "intervention_resolved", Resolved: res})
 		return nil
-	}); err != nil {
+	})
+	if err != nil {
 		return nil, err
 	}
-	if len(ids) == 0 {
-		return nil, nil
-	}
-	if _, err := e.Store.PublishEpicState(ctx, session); err != nil {
+	if err := e.publishPending(ctx, st); err != nil {
 		return ids, err
 	}
 	return ids, nil
@@ -345,15 +461,23 @@ func (e Env) noteInterventionOfAttention(ctx context.Context, session string, x 
 	if !ok {
 		return
 	}
-	req := InterventionRequest{Session: session, Kind: kind, Occurrence: strconv.FormatInt(x.Seq, 10), By: x.By, InboxSeq: x.Seq,
-		At: x.At, Summary: oneLine(x.Body, 300)}
+	dir := x.HubKey.Dir()
+	storeID, err := e.Store.HubInboxStoreID(ctx, dir)
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "the inbox store of %s for the %s intervention of %s: %v\n", dir, kind, session, err)
+		return
+	}
+	req := InterventionRequest{Session: session, Kind: kind, Occurrence: strconv.FormatInt(x.Seq, 10), By: x.By,
+		Source: &store.InterventionSource{Hub: dir, StoreID: storeID, Seq: x.Seq}, At: x.At, Summary: oneLine(x.Body, 300)}
 	switch kind {
 	case store.InterventionLeadQuestion:
 		req.Summary = x.Body
 		req.Choices = x.Choices
 	case store.InterventionLeadTurnError, store.InterventionLeadTurnLimit:
 		// A continuous fault: one intervention stands for the segment the
-		// row reports, however many rows the segment makes.
+		// row reports, however many rows the segment makes, and of the lead
+		// whose process it is.
+		req.Incarnation = e.incarnationOf(x.By)
 		if _, _, err := e.openFaultIntervention(ctx, req); err != nil {
 			fmt.Fprintf(Diagnostics, "keep the %s intervention %s in the Epic's state: %v\n", kind, session, err)
 		}
@@ -364,16 +488,34 @@ func (e Env) noteInterventionOfAttention(ctx context.Context, session string, x 
 	}
 }
 
-// resolveInterventionOfReply resolves the intervention an Operator's reply to
-// the inbox entry seq answers, when that entry raised one: a lead_question is
-// answered, a lead_flag is disposed of in place. Any other entry, and an
-// untargeted message (seq 0), resolves nothing.
-func (e Env) resolveInterventionOfReply(ctx context.Context, session string, seq int64, at time.Time) {
-	if seq == 0 {
+// incarnationOf is the process the live agent h runs as, as its lease names
+// it (pid:start), "" when h does not run.
+func (e Env) incarnationOf(h core.Handle) string {
+	a, ok, err := e.agentOf(h)
+	if err != nil || !ok || a.lease == nil {
+		return ""
+	}
+	return fmt.Sprintf("%d:%d", a.lease.Incarnation.PID, a.lease.Incarnation.StartTime)
+}
+
+// resolveInterventionOfReply resolves the intervention a confirmed reply to
+// the Hub inbox entry parent answers, when that entry raised one: a
+// lead_question is answered, a lead_flag is disposed of in place. The object
+// is the (Hub, inbox store, seq) the entry is of (SourceIs): a reply to
+// another Hub's entry, or to a seq of another store, is another object and
+// resolves nothing. An untargeted message has no parent and resolves nothing.
+func (e Env) resolveInterventionOfReply(ctx context.Context, session string, parent store.HubInboxEntry, at time.Time) {
+	if parent.Seq == 0 {
 		return
 	}
-	_, err := e.resolveInterventions(ctx, session, at, func(x store.Intervention) string {
-		if x.InboxSeq != seq {
+	dir := parent.HubKey.Dir()
+	storeID, err := e.Store.HubInboxStoreID(ctx, dir)
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "the inbox store of %s for the reply to hub:%d of %s: %v\n", dir, parent.Seq, session, err)
+		return
+	}
+	_, err = e.resolveInterventions(ctx, session, at, func(x store.Intervention) string {
+		if !x.SourceIs(dir, storeID, parent.Seq) {
 			return ""
 		}
 		switch x.Kind {
@@ -385,7 +527,7 @@ func (e Env) resolveInterventionOfReply(ctx context.Context, session string, seq
 		return ""
 	})
 	if err != nil {
-		fmt.Fprintf(Diagnostics, "resolve the intervention of hub:%d of %s: %v\n", seq, session, err)
+		fmt.Fprintf(Diagnostics, "resolve the intervention of hub:%d of %s: %v\n", parent.Seq, session, err)
 	}
 }
 

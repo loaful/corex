@@ -824,3 +824,83 @@ func TestPublishRefusesACursorPastTheLast(t *testing.T) {
 		t.Fatalf("a change past the last cursor was acknowledged: %+v", st)
 	}
 }
+
+// An intervention is of one source: the Hub, the inbox store that numbers its
+// entries, and the seq. Every part counts, and an intervention with no source
+// (an amendment's, a hand-back's) is of none.
+func TestAnInterventionIsOfOneInboxEntry(t *testing.T) {
+	s, _ := stateTestStore(t)
+	at := time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)
+	const hubA, hubB = "/hubs/alpha", "/hubs/billing"
+	if _, err := s.CommitEpicState(context.Background(), "session:a", at, func(st *EpicState) error {
+		st.Interventions = append(st.Interventions,
+			Intervention{ID: "lead_question:1", Kind: InterventionLeadQuestion, Status: InterventionOpen, OpenedAt: at,
+				Source: &InterventionSource{Hub: hubA, StoreID: "store-one", Seq: 1}},
+			Intervention{ID: "hand_back:1", Kind: InterventionHandBack, Status: InterventionOpen, OpenedAt: at, HandBackSeq: 1})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	read, ok, err := s.EpicStateOf("session:a")
+	if err != nil || !ok || len(read.Interventions) != 2 {
+		t.Fatalf("read back: %+v %v %v", read, ok, err)
+	}
+	q, hb := read.Interventions[0], read.Interventions[1]
+	if !q.SourceIs(hubA, "store-one", 1) {
+		t.Errorf("its own source did not match: %+v", q.Source)
+	}
+	for _, tc := range []struct {
+		what, hub, store string
+		seq              int64
+	}{
+		{"another Hub", hubB, "store-one", 1},
+		{"another store", hubA, "store-two", 1},
+		{"another seq", hubA, "store-one", 2},
+	} {
+		if q.SourceIs(tc.hub, tc.store, tc.seq) {
+			t.Errorf("matched %s: %s %s %d", tc.what, tc.hub, tc.store, tc.seq)
+		}
+	}
+	if hb.SourceIs(hubA, "store-one", 0) || hb.SourceIs("", "", 1) {
+		t.Errorf("an intervention with no source matched one: %+v", hb.Source)
+	}
+}
+
+// A change's updated and escalated ids reach the journal with it: what an
+// Epic's journal says of an intervention is what its state shows.
+func TestAChangeCarriesWhatItChanged(t *testing.T) {
+	s, _ := stateTestStore(t)
+	ctx := context.Background()
+	at := time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)
+	const hub = "/hubs/alpha"
+	if _, err := s.CommitEpicState(ctx, "session:a", at, func(st *EpicState) error {
+		st.Interventions = append(st.Interventions, Intervention{ID: "standstill:1", Kind: InterventionStandstill, Status: InterventionOpen, OpenedAt: at})
+		st.Note(at, []string{hub}, Change{Kind: JournalUpsert, Event: "intervention_routed", Updated: []string{"standstill:1"}})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	after, err := s.CommitEpicState(ctx, "session:a", at.Add(time.Minute), func(st *EpicState) error {
+		st.Interventions[0].Audience.EscalatedToHuman = true
+		st.Note(at.Add(time.Minute), []string{hub}, Change{Kind: JournalUpsert, Event: "intervention_escalated",
+			Escalated: []string{"standstill:1"}, Updated: []string{"standstill:1"}})
+		return nil
+	})
+	if err != nil || after.OutboxSeq != 2 {
+		t.Fatalf("the commits: %+v %v", after, err)
+	}
+	if _, err := s.PublishEpicState(ctx, "session:a"); err != nil {
+		t.Fatal(err)
+	}
+	entries, last, gap, err := s.JournalSince(hub, 0, 0)
+	if err != nil || gap || last != 2 || len(entries) != 2 {
+		t.Fatalf("the journal: %+v %d %v %v", entries, last, gap, err)
+	}
+	if entries[0].Event != "intervention_routed" || !slices.Equal(entries[0].Updated, []string{"standstill:1"}) || entries[0].Escalated != nil {
+		t.Errorf("the routed change: %+v", entries[0])
+	}
+	if entries[1].Event != "intervention_escalated" || !slices.Equal(entries[1].Escalated, []string{"standstill:1"}) ||
+		!slices.Equal(entries[1].Updated, []string{"standstill:1"}) || entries[1].Rev != after.StateSeq {
+		t.Errorf("the escalated change: %+v", entries[1])
+	}
+}

@@ -77,6 +77,7 @@ const (
 const (
 	routeOwnerHeard   = "owner_heard"
 	routeNoLiveOwner  = "no_live_owner"
+	routeLookupFailed = "lookup_failed"
 	routeOpeningOwner = "opening_owner"
 	routeEpicClosing  = "epic_closing"
 	routeEpicClosed   = "epic_closed"
@@ -89,7 +90,8 @@ const (
 
 // routeProvesNoOwner reports whether reason proves nobody could be rung for
 // the entry: there is no live owner, and none may appear. Only an
-// owner_then_human intervention escalates to the human queue for it.
+// owner_then_human intervention escalates to the human queue for it. A lookup
+// that could not be read (routeLookupFailed) proves nothing.
 func routeProvesNoOwner(reason string) bool { return reason == routeNoLiveOwner }
 
 // ringOutcome is what one ring of an entry did. Shown says the entry was
@@ -141,11 +143,12 @@ func (e Env) ringEntry(ctx context.Context, x store.HubInboxEntry, fresh bool) (
 	if o.Opening {
 		e.startProjectKeeper(ctx, x.HubKey.Dir())
 	}
-	if err == nil && !o.Opening {
+	if o.Route != "" && !o.Opening {
 		// What became of the route to the entry's owner, on the intervention
 		// the entry raised (noteInterventionRoute): an owner_then_human one
-		// escalates to the human queue when no owner can hear it, or when
-		// its time is up. Outside LockNotify, which ringOnce held.
+		// escalates to the human queue when no owner can hear it. Outside
+		// LockNotify, which ringOnce held. A route that could not be read is
+		// recorded too, and proves nothing.
 		e.noteInterventionRoute(ctx, x, o)
 	}
 	return o, err
@@ -284,7 +287,15 @@ func (e Env) carryRing(ctx context.Context, x store.HubInboxEntry, r store.HubRi
 	if err != nil {
 		return waiting, err
 	}
-	live = live && e.reachable(ctx, owner)
+	if live {
+		// Whether the owner can be reached now: a Rex read that fails says
+		// nothing about the owner, so nobody-heard is not recorded for it.
+		ok, rerr := e.reachable(ctx, owner)
+		if rerr != nil {
+			return ringOutcome{Status: ringWaiting, Route: routeLookupFailed}, rerr
+		}
+		live = ok
+	}
 	for i, s := range r.Sends {
 		atOwner := live && s.Target.At(owner.Endpoint())
 		if why := unresolved[i]; why != nil {
@@ -319,9 +330,12 @@ func (e Env) carryRing(ctx context.Context, x store.HubInboxEntry, r store.HubRi
 	}
 	// An agent is opened first: the desktop hears of an entry only once nobody
 	// comes for it.
-	if opening, err := e.opensCoordinator(x); err != nil {
-		fmt.Fprintf(Diagnostics, "whether inbox entry %d opens a Coordinator: %v\n", x.Seq, err)
-	} else if opening {
+	opening, oerr := e.opensCoordinator(x)
+	if oerr != nil {
+		fmt.Fprintf(Diagnostics, "whether inbox entry %d opens a Coordinator: %v\n", x.Seq, oerr)
+		return ringOutcome{Status: ringWaiting, Route: routeLookupFailed}, oerr
+	}
+	if opening {
 		return ringOutcome{Status: ringWaiting, Opening: true, Shown: !r.ShownAt.IsZero(), Route: routeOpeningOwner}, nil
 	}
 	shown, err := e.showEntry(ctx, x, &r, noticeNoOwner, agent{})
@@ -488,10 +502,15 @@ func (e Env) entryOwner(x store.HubInboxEntry) (epicOwner, error) {
 }
 
 // liveOwner is who hears for the owner of the Epic session (hearer) while it
-// can be rung: in a block Rex still shows.
+// can be rung: in a block Rex still shows. An error is Rex unreadable, which
+// says nothing about the owner.
 func (e Env) liveOwner(ctx context.Context, hub core.HubKey, session string) (agent, bool, error) {
 	a, live, err := e.ownerOnRecord(hub, session)
-	return a, live && e.reachable(ctx, a), err
+	if err != nil || !live {
+		return a, false, err
+	}
+	ok, err := e.reachable(ctx, a)
+	return a, ok, err
 }
 
 // ownerOnRecord is liveOwner by the records alone, whatever Rex shows.
@@ -552,16 +571,16 @@ func (e Env) hearer(hub core.HubKey, owner epicOwner, seq int64) (a agent, live 
 
 // reachable reports whether Rex still shows r's block; one it cannot show
 // (gone, or its server unreachable) is reported and is no target.
-func (e Env) reachable(ctx context.Context, r agent) bool {
+func (e Env) reachable(ctx context.Context, r agent) (bool, error) {
 	on, err := e.rexOf(r.Server)
-	if err == nil {
-		_, err = on.InspectBlock(ctx, r.BlockID)
-	}
 	if err != nil {
-		fmt.Fprintf(Diagnostics, "notify: %s is not reachable: %v\n", r.Handle, err)
-		return false
+		return false, err
 	}
-	return true
+	if _, err := on.InspectBlock(ctx, r.BlockID); err != nil {
+		fmt.Fprintf(Diagnostics, "notify: %s is not reachable: %v\n", r.Handle, err)
+		return false, err
+	}
+	return true, nil
 }
 
 // ringCopy finds the message of h's mailbox (its sent copy, unread or read)
@@ -708,7 +727,8 @@ func (e Env) sweepHub(ctx context.Context, hub core.HubKey, tracker *attentionRi
 		err = errors.Join(err, nerr)
 	}
 	tracker.prune(active)
-	return err
+	// The ceiling of an open intervention no re-ring moves (escalateDueInterventions).
+	return errors.Join(err, e.escalateDueInterventions(ctx, hub, e.Now()))
 }
 
 // sweepRings is sweepHub for the ring store of hub: the entries after its
