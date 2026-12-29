@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"hash/crc32"
 	"maps"
 	"os"
 	"path/filepath"
@@ -11,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/loaful/corex/internal/fsutil"
 )
 
 // stateTestStore is a store on a fresh state directory.
@@ -314,13 +317,13 @@ func TestEpicStateCrashAtEveryBoundary(t *testing.T) {
 		_, point, _ := strings.Cut(shot.point, ":")
 		count[point]++
 	}
+	if got := count["commit:"+session]; got != len(changes) {
+		t.Fatalf("%d commit snapshots, want one per change (%d)", got, len(changes))
+	}
+	if got := count["applied:"+session]; got != len(changes) {
+		t.Fatalf("%d acknowledgement snapshots, want one per publish (%d)", got, len(changes))
+	}
 	for i := range changes {
-		if count[fmt.Sprintf("commit:%s", session)] < len(changes) {
-			t.Fatalf("the commit of change %d left no snapshot", i+1)
-		}
-		if count[fmt.Sprintf("applied:%s", session)] < len(changes) {
-			t.Fatalf("the acknowledgement of change %d left no snapshot", i+1)
-		}
 		for _, hub := range hubs {
 			if !slices.Contains(targets[i], hub) {
 				continue
@@ -605,5 +608,168 @@ func TestEpicStateKeepsWhatALaterCorexWrote(t *testing.T) {
 	}
 	if got, err := s.Journal(hub); err != nil || len(got) != 1 || len(got[0].Resolved) != 1 {
 		t.Fatalf("journal: %+v %v", got, err)
+	}
+}
+
+// rawFrame is a journal line as a writer builds it, without the writer's size
+// limit: the length, the checksum, the JSON, and the newline.
+func rawFrame(t *testing.T, e JournalEntry) []byte {
+	t.Helper()
+	payload, err := json.Marshal(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := fmt.Appendf(nil, "%d %08x ", len(payload), crc32.ChecksumIEEE(payload))
+	line = append(line, payload...)
+	return append(line, '\n')
+}
+
+// A journal bounds a line by the whole frame, newline included, as its writer
+// does; and a cursor that does not strictly increase is a line no reader can
+// trust, never a change skipped or a second change under the same cursor.
+func TestJournalBoundsAndCursorOrder(t *testing.T) {
+	s, _ := stateTestStore(t)
+	const hub = "/hubs/alpha"
+	at := time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)
+	// A duplicate cursor inside the range read, and a cursor that goes back.
+	writeJournal(t, s, hub, append(append(frame(t, EpicStateSchema, 1, "session:a"), frame(t, EpicStateSchema, 1, "session:b")...), frame(t, EpicStateSchema, 2, "session:c")...))
+	if got, err := s.Journal(hub); err == nil || len(got) != 0 {
+		t.Fatalf("a journal with a duplicate cursor was read: %+v %v", got, err)
+	}
+	writeJournal(t, s, hub, append(frame(t, EpicStateSchema, 2, "session:a"), frame(t, EpicStateSchema, 1, "session:b")...))
+	if _, err := s.Journal(hub); err == nil {
+		t.Fatal("a journal whose cursor went back was read")
+	}
+	// A journal read whole still shows a hole to a reader that resumes from a
+	// cursor: it is an error only when a line cannot be trusted, not when
+	// cursors skip a number.
+	writeJournal(t, s, hub, append(frame(t, EpicStateSchema, 1, "session:a"), frame(t, EpicStateSchema, 3, "session:b")...))
+	if got, err := s.Journal(hub); err != nil || len(got) != 2 || got[0].Seq != 1 || got[1].Seq != 3 {
+		t.Fatalf("Journal over a hole: %+v %v", got, err)
+	}
+	if _, _, gap, err := s.JournalSince(hub, 0, 0); err != nil || !gap {
+		t.Fatalf("a cursor before a hole: gap %v %v", gap, err)
+	}
+	// A frame of exactly JournalMaxLine bytes is read; one byte more is a line
+	// this corex does not read.
+	line := func(total int) []byte {
+		e := JournalEntry{Schema: EpicStateSchema, Seq: 1, At: at, Session: "session:a", Rev: 1, OutSeq: 1, Kind: JournalUpsert}
+		n := total - len(rawFrame(t, e))
+		for range 8 {
+			e.Event = strings.Repeat("x", n)
+			f := rawFrame(t, e)
+			if len(f) == total {
+				return f
+			}
+			n += total - len(f)
+		}
+		t.Fatalf("no frame of exactly %d bytes", total)
+		return nil
+	}
+	writeJournal(t, s, hub, line(JournalMaxLine))
+	if got, err := s.Journal(hub); err != nil || len(got) != 1 || len(got[0].Event) == 0 {
+		t.Fatalf("a frame of exactly the limit: %d entries %v", len(got), err)
+	}
+	writeJournal(t, s, hub, line(JournalMaxLine+1))
+	if _, err := s.Journal(hub); err == nil {
+		t.Fatal("a frame past the limit was read")
+	}
+	// Journal reads what a journal holds however its cursors begin.
+	writeJournal(t, s, hub, frame(t, EpicStateSchema, 5, "session:a"))
+	if got, err := s.Journal(hub); err != nil || len(got) != 1 || got[0].Seq != 5 {
+		t.Fatalf("Journal over a journal that starts at 5: %+v %v", got, err)
+	}
+}
+
+// A publish whose journal flush fails leaves its change pending and does not
+// acknowledge it: the outbox still holds the change and the applied watermark
+// stands. Once the flush works again the retry flushes the frame it finds
+// already written and acknowledges it once.
+func TestAPublishWhoseFlushFailsKeepsItsChangePending(t *testing.T) {
+	s, _ := stateTestStore(t)
+	ctx := context.Background()
+	at := time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)
+	const session, hub = "session:a", "/hubs/alpha"
+	mustCommit(t, s, session, at, func(st *EpicState) {
+		st.Note(at, []string{hub}, Change{Kind: JournalUpsert, Event: "opened"})
+	})
+	flushJournal = func(*os.File) error { return fmt.Errorf("the disk says no") }
+	defer func() { flushJournal = fsutil.Sync }()
+	if n, err := s.PublishEpicState(ctx, session); err == nil || n != 0 {
+		t.Fatalf("a publish whose flush failed: %d %v", n, err)
+	}
+	if st, _, _ := s.EpicStateOf(session); len(st.PendingOutbox) != 1 || st.Applied[hub] != 0 {
+		t.Fatalf("a failed flush acknowledged the change: %+v", st)
+	}
+	// The frame is on disk but unacknowledged; the retry finds it, flushes it,
+	// and acknowledges only then, appending nothing.
+	if got, err := s.Journal(hub); err != nil || len(got) != 1 {
+		t.Fatalf("the journal of a failed flush: %+v %v", got, err)
+	}
+	flushJournal = func(f *os.File) error {
+		if _, err := f.Stat(); err != nil {
+			return err
+		}
+		return fsutil.Sync(f)
+	}
+	if n, err := s.PublishEpicState(ctx, session); err != nil || n != 0 {
+		t.Fatalf("the retry over an unflushed frame: %d %v", n, err)
+	}
+	if st, _, _ := s.EpicStateOf(session); len(st.PendingOutbox) != 0 || st.Applied[hub] != 1 {
+		t.Fatalf("the retry did not acknowledge: %+v", st)
+	}
+	if got, err := s.Journal(hub); err != nil || len(got) != 1 {
+		t.Fatalf("the journal after the retry: %+v %v", got, err)
+	}
+}
+
+// A change a later corex wrote a member into keeps that member in the journal
+// entry it publishes, not only in the state; and a journal that has reached
+// the last cursor a cursor can hold refuses a change and keeps it pending
+// instead of writing a frame no reader can trust.
+func TestPublishKeepsChangeExtensionsAndRefusesACursorPastTheLast(t *testing.T) {
+	s, _ := stateTestStore(t)
+	ctx := context.Background()
+	at := time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)
+	const session, hub = "session:a", "/hubs/alpha"
+	mustCommit(t, s, session, at, func(st *EpicState) {
+		st.Note(at, []string{hub}, Change{Kind: JournalUpsert, Event: "opened"})
+	})
+	path := s.P.StatePath(session)
+	doc := docAt(t, path)
+	entry := doc["pending_outbox"].([]any)[0].(map[string]any)
+	entry["later"] = map[string]any{"why": "a member a later corex wrote"}
+	b, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.PublishEpicState(ctx, session); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(s.P.HubJournalPath(hub))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "a member a later corex wrote") {
+		t.Fatalf("the journal dropped what a later corex wrote in the change:\n%s", raw)
+	}
+	// The journal's last cursor is taken: a change for another Epic of the same
+	// Hub fails to publish and stays pending.
+	big, err := journalLine(JournalEntry{Schema: EpicStateSchema, Seq: 1<<63 - 1, At: at, Session: "session:other", Rev: 1, OutSeq: 1, Kind: JournalUpsert})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeJournal(t, s, hub, big)
+	mustCommit(t, s, "session:b", at, func(st *EpicState) {
+		st.Note(at, []string{hub}, Change{Kind: JournalUpsert, Event: "closed"})
+	})
+	if n, err := s.PublishEpicState(ctx, "session:b"); err == nil || n != 0 {
+		t.Fatalf("a publish past the last cursor: %d %v", n, err)
+	}
+	if st, _, _ := s.EpicStateOf("session:b"); len(st.PendingOutbox) != 1 || st.Applied[hub] != 0 {
+		t.Fatalf("a change past the last cursor was acknowledged: %+v", st)
 	}
 }

@@ -376,6 +376,11 @@ func stateSyncPoint(point string) {
 	}
 }
 
+// flushJournal is fsutil.Sync, the journal's flush. A test fails it to prove
+// that a publish whose flush fails keeps its change pending, and that a retry
+// flushes a frame it finds already written before it acknowledges it.
+var flushJournal = fsutil.Sync
+
 // CommitEpicState changes session id's state record under its lock: it reads
 // the record (a fresh one for an Epic that has none), lets fn change it,
 // bumps StateSeq and UpdatedAt when the record changed, and writes it whole.
@@ -415,7 +420,7 @@ func (s Store) CommitEpicState(ctx context.Context, id string, at time.Time, fn 
 	if err := st.checkOutboxable(); err != nil {
 		return st, err
 	}
-	if err := s.putEpicState(st); err != nil {
+	if err := s.putEpicState(st, "commit"); err != nil {
 		return st, err
 	}
 	return st, nil
@@ -442,7 +447,7 @@ func (st *EpicState) checkOutboxable() error {
 
 // putEpicState writes st whole, atomically (fsutil.WriteAtomic: a temp file,
 // fsutil.Sync, and a rename). The caller holds LockEpicState.
-func (s Store) putEpicState(st EpicState) error {
+func (s Store) putEpicState(st EpicState, why string) error {
 	if st.Schema != EpicStateSchema || st.SessionID == "" || st.StateSeq < 1 {
 		return fmt.Errorf("an Epic state needs its schema, its session, and a revision, not %d %q %d", st.Schema, st.SessionID, st.StateSeq)
 	}
@@ -453,7 +458,7 @@ func (s Store) putEpicState(st EpicState) error {
 	if err := fsutil.WriteAtomic(s.P.StatePath(st.SessionID), append(b, '\n')); err != nil {
 		return err
 	}
-	stateSyncPoint("commit:" + st.SessionID)
+	stateSyncPoint(why + ":" + st.SessionID)
 	return nil
 }
 
@@ -499,10 +504,9 @@ func (s Store) PublishEpicState(ctx context.Context, id string) (int, error) {
 		}
 	}
 	st.PendingOutbox = pending
-	if err := s.putEpicState(st); err != nil {
+	if err := s.putEpicState(st, "applied"); err != nil {
 		return added, err
 	}
-	stateSyncPoint("applied:" + id)
 	return added, nil
 }
 
@@ -552,6 +556,7 @@ func journalLine(e JournalEntry) ([]byte, error) {
 // another version or one corrupted in the middle is reported, never truncated
 // and never read past.
 func parseJournal(b []byte) (entries []JournalEntry, whole int, err error) {
+	var prev int64
 	for len(b) > 0 {
 		nl := bytes.IndexByte(b, '\n')
 		if nl < 0 {
@@ -561,6 +566,10 @@ func parseJournal(b []byte) (entries []JournalEntry, whole int, err error) {
 		if err != nil {
 			return entries, whole, fmt.Errorf("the journal line at offset %d: %w", whole, err)
 		}
+		if e.Seq <= prev {
+			return entries, whole, fmt.Errorf("the journal line at offset %d has cursor %d after %d", whole, e.Seq, prev)
+		}
+		prev = e.Seq
 		entries = append(entries, e)
 		whole += nl + 1
 		b = b[nl+1:]
@@ -573,6 +582,9 @@ func parseJournal(b []byte) (entries []JournalEntry, whole int, err error) {
 // used for anything.
 func parseJournalLine(line []byte) (JournalEntry, error) {
 	var e JournalEntry
+	if len(line)+1 > JournalMaxLine {
+		return e, fmt.Errorf("it is %d bytes, past the %d a journal line may be", len(line)+1, JournalMaxLine)
+	}
 	i := bytes.IndexByte(line, ' ')
 	if i <= 0 {
 		return e, errors.New("no length")
@@ -653,14 +665,17 @@ func (s Store) appendJournal(ctx context.Context, hub, session string, e OutboxE
 		if x.Session == session && x.OutSeq >= e.Seq {
 			// Already kept, by a publish that died before its watermark was
 			// written. Flush before the caller acknowledges it.
-			if err := fsutil.Sync(f); err != nil {
+			if err := flushJournal(f); err != nil {
 				return 0, err
 			}
 			return 0, nil
 		}
 	}
+	if seq == math.MaxInt64 {
+		return 0, fmt.Errorf("the journal of %s has reached its last cursor", hub)
+	}
 	j := JournalEntry{Schema: EpicStateSchema, Seq: seq + 1, At: e.At.UTC(), Session: session, Rev: e.Rev, OutSeq: e.Seq,
-		Kind: e.Kind, Event: e.Event, Opened: e.Opened, Resolved: e.Resolved}
+		Kind: e.Kind, Event: e.Event, Opened: e.Opened, Resolved: e.Resolved, Unknown: slices.Clip(e.Unknown)}
 	line, err := journalLine(j)
 	if err != nil {
 		return 0, err
@@ -669,7 +684,7 @@ func (s Store) appendJournal(ctx context.Context, hub, session string, e OutboxE
 		return 0, err
 	}
 	stateSyncPoint(fmt.Sprintf("journal-written:%s:%d", hub, j.Seq))
-	if err := fsutil.Sync(f); err != nil {
+	if err := flushJournal(f); err != nil {
 		return 0, err
 	}
 	stateSyncPoint(fmt.Sprintf("journal:%s:%d", hub, j.Seq))
@@ -722,8 +737,21 @@ func (s Store) JournalSince(dir string, since int64, limit int) (entries []Journ
 	return entries, last, false, nil
 }
 
-// Journal reads every entry of the journal of the Hub directory dir.
+// Journal reads every entry the journal of the Hub directory dir holds, from
+// its first cursor whatever that is. (A reader that resumes from a cursor is
+// JournalSince, which names a gap when the journal does not hold the very
+// next changes after it.)
 func (s Store) Journal(dir string) ([]JournalEntry, error) {
-	e, _, _, err := s.JournalSince(dir, 0, 0)
-	return e, err
+	b, err := os.ReadFile(s.P.HubJournalPath(dir))
+	if errors.Is(err, fs.ErrNotExist) {
+		b, err = nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	e, _, err := parseJournal(b)
+	if err != nil {
+		return nil, fmt.Errorf("the journal of %s: %w", dir, err)
+	}
+	return e, nil
 }
