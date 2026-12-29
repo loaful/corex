@@ -140,6 +140,22 @@ dir = `+strconv.Quote(j.dir)+`
 a = sys.argv[1:]
 if a[:1] == ["app-server"]:
     os.execv(dir + "/fakecodex/codex", ["codex", *a])
+# The trial's plugin features stay off, whatever arguments ask for them.
+off = ("features.plugins", "features.remote_plugin", "features.plugin_sharing")
+on = ("plugins", "remote_plugin", "plugin_sharing")
+def strip_off(args):
+    out, i = [], 0
+    while i < len(args):
+        x = args[i]
+        if x in ("-c", "--config") and i + 1 < len(args) and args[i + 1].split("=")[0].strip() in off:
+            i += 2
+        elif x == "--enable" and i + 1 < len(args) and args[i + 1].strip() in on:
+            i += 2
+        elif (x.startswith("--config=") and x.split("=", 1)[1].split("=")[0].strip() in off) or (x.startswith("-c") and len(x) > 2 and x[2:].split("=")[0].strip() in off) or (x.startswith("--enable=") and x.split("=", 1)[1].strip() in on):
+            i += 1
+        else:
+            out.append(x); i += 1
+    return out
 # One model for every trial, whatever corex's routing names.
 i = 0
 while i < len(a) - 1 and a[i] != "--":
@@ -147,6 +163,7 @@ while i < len(a) - 1 and a[i] != "--":
         del a[i:i + 2]
     else:
         i += 1
+a = strip_off(a)
 model = `+strconv.Quote(os.Getenv("COREX_E2E_JOBS_MODEL"))+`
 if model:
     a = ["-m", model, *a]
@@ -157,12 +174,15 @@ a[-1] = a[-1].replace(`+strconv.Quote(j.adapter)+`, "corex")
 open(`+strconv.Quote(filepath.Join(j.out, "prompt"))+`, "w").write(a[-1])
 os.environ.update(HOME=dir, CODEX_HOME=dir + "/.codex", COREX_HOME=`+strconv.Quote(j.home)+`, COREX_AMQ=`+strconv.Quote(j.amqBin)+`, COREX_REX=`+strconv.Quote(j.rexBin)+`,
     COREX_NO_DESKTOP="1", REX_SERVER=`+strconv.Quote(j.server)+`, PATH=dir + "/shim:" + dir + "/bin:" + os.environ["PATH"])
-os.execv(`+strconv.Quote(codex)+`, ["codex", "-p", "user", "--dangerously-bypass-hook-trust", "-c", "notify=[]", "-c", "tui.notifications=false", "-c", "check_for_update_on_startup=false", "-c", "features.plugins=false", "-c", "features.remote_plugin=false", *`+strconv.Quote(os.Getenv("COREX_E2E_JOBS_ARGS"))+`.split(), *a])
+os.execv(`+strconv.Quote(codex)+`, ["codex", "-p", "user", "--dangerously-bypass-hook-trust", "-c", "notify=[]", "-c", "tui.notifications=false", "-c", "check_for_update_on_startup=false", *strip_off(`+strconv.Quote(os.Getenv("COREX_E2E_JOBS_ARGS"))+`.split()), "-c", "features.plugins=false", "-c", "features.remote_plugin=false", *a])
 `)
 	ch := filepath.Join(j.dir, ".codex")
 	if err := os.MkdirAll(ch, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	// The host may hand down a CODEX_HOME; corex's trust grant writes into
+	// this world's own, never the host's.
+	j.env = append(j.env, "CODEX_HOME="+ch)
 	// The host's config.toml names its remote marketplaces and plugins; the
 	// trial gets only what reaches and runs its model, never a copy of those.
 	cfg, err := trialCodexConfig(filepath.Join(home, ".codex", "config.toml"))
@@ -173,12 +193,10 @@ os.execv(`+strconv.Quote(codex)+`, ["codex", "-p", "user", "--dangerously-bypass
 	if err := os.Symlink(filepath.Join(home, ".codex", "AGENTS.md"), filepath.Join(ch, "AGENTS.md")); err != nil {
 		t.Fatal(err)
 	}
-	// A login that is not a bearer token reads auth.json; the link leaves
-	// the user's file where it is.
-	if _, err := os.Stat(filepath.Join(home, ".codex", "auth.json")); err == nil {
-		if err := os.Symlink(filepath.Join(home, ".codex", "auth.json"), filepath.Join(ch, "auth.json")); err != nil {
-			t.Fatal(err)
-		}
+	// A login that is not a bearer token reads auth.json; the trial gets a
+	// copy of its own, so a refresh cannot replace the user's file.
+	if err := trialCodexAuth(filepath.Join(home, ".codex", "auth.json"), filepath.Join(ch, "auth.json")); err != nil {
+		t.Fatal(err)
 	}
 	hooks := map[string]any{}
 	for ev, h := range map[string]string{"SessionStart": "session-start", "UserPromptSubmit": "user-prompt-submit", "PostToolUse": "post-tool-use", "Stop": "stop", "SessionEnd": "session-end"} {

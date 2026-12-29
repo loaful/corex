@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	toml "github.com/pelletier/go-toml/v2"
@@ -17,6 +18,7 @@ import (
 var (
 	trialCodexConfigKeys = []string{
 		"model", "model_provider", "model_catalog_json", "openai_base_url",
+		"chatgpt_base_url",
 		"experimental_realtime_ws_base_url", "model_reasoning_effort",
 		"plan_mode_reasoning_effort", "service_tier", "approval_policy",
 		"approvals_reviewer", "sandbox_mode",
@@ -68,6 +70,21 @@ func trialCodexConfig(host string) (string, error) {
 	return string(text), nil
 }
 
+// trialCodexAuth copies the host's auth.json into a trial's CODEX_HOME as a
+// file of its own, or writes nothing when the host has none. Codex saves a
+// refreshed login by replacing that file: a link would have a refresh
+// replace the user's own, so it is a copy, never a link.
+func trialCodexAuth(host, dest string) error {
+	b, err := os.ReadFile(host)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(dest, b, 0o600)
+}
+
 // parseTrialCodexConfig is trialCodexConfig's text as codex would read it.
 func parseTrialCodexConfig(t *testing.T, text string) map[string]any {
 	t.Helper()
@@ -84,6 +101,7 @@ func TestTrialCodexConfigKeepsModelSettingsAndDropsRemoteContent(t *testing.T) {
 model_provider = "proxy"
 model_catalog_json = "/catalog.json"
 openai_base_url = "https://example.invalid/v1"
+chatgpt_base_url = "https://chatgpt.example.invalid/backend-api"
 experimental_realtime_ws_base_url = "wss://example.invalid/ws"
 model_reasoning_effort = "high"
 plan_mode_reasoning_effort = "medium"
@@ -139,6 +157,7 @@ use_memories = true
 		"model_provider":                    "proxy",
 		"model_catalog_json":                "/catalog.json",
 		"openai_base_url":                   "https://example.invalid/v1",
+		"chatgpt_base_url":                  "https://chatgpt.example.invalid/backend-api",
 		"experimental_realtime_ws_base_url": "wss://example.invalid/ws",
 		"model_reasoning_effort":            "high",
 		"plan_mode_reasoning_effort":        "medium",
@@ -167,13 +186,9 @@ use_memories = true
 	if !ok {
 		t.Fatalf("features = %v, want a table", doc["features"])
 	}
-	if len(features) != len(trialCodexOffFeatures) {
-		t.Errorf("features = %v, want only %v", features, trialCodexOffFeatures)
-	}
-	for _, k := range []string{"plugins", "remote_plugin", "plugin_sharing"} {
-		if v, ok := features[k]; !ok || v != false {
-			t.Errorf("features.%s = %v, want false", k, v)
-		}
+	wantFeatures := map[string]any{"plugins": false, "remote_plugin": false, "plugin_sharing": false}
+	if !reflect.DeepEqual(features, wantFeatures) {
+		t.Errorf("features = %v, want %v", features, wantFeatures)
 	}
 }
 
@@ -206,5 +221,57 @@ func TestTrialCodexConfigRejectsWhatCodexCannotRead(t *testing.T) {
 	}
 	if _, err := trialCodexConfig(host); err == nil {
 		t.Fatal("an unparseable host config was accepted")
+	}
+}
+
+func TestTrialCodexAuthIsTheTrialsOwnFile(t *testing.T) {
+	dir := t.TempDir()
+	host := filepath.Join(dir, "host", "auth.json")
+	dest := filepath.Join(dir, "trial", "auth.json")
+	if err := os.MkdirAll(filepath.Dir(host), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const login = "{\"tokens\":{\"refresh_token\":\"host-login\"}}\n"
+	if err := os.WriteFile(host, []byte(login), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := trialCodexAuth(host, dest); err != nil {
+		t.Fatal(err)
+	}
+	st, err := os.Lstat(dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st.Mode().IsRegular() || st.Mode().Perm() != 0o600 {
+		t.Fatalf("trial auth.json is %v, want a regular file only the trial can read", st.Mode())
+	}
+	b, err := os.ReadFile(dest)
+	if err != nil || string(b) != login {
+		t.Fatalf("trial auth.json = %q, %v, want the host's login", b, err)
+	}
+	// A refresh replaces the trial's copy and leaves the host's file alone.
+	const renewed = "{\"tokens\":{\"refresh_token\":\"trial-renewed\"}}\n"
+	if err := os.WriteFile(dest, []byte(renewed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b, err = os.ReadFile(host)
+	if err != nil || string(b) != login {
+		t.Fatalf("host auth.json = %q, %v after the trial's copy changed, want it untouched", b, err)
+	}
+}
+
+func TestTrialCodexAuthWithoutHostLoginWritesNothing(t *testing.T) {
+	dest := filepath.Join(t.TempDir(), "trial", "auth.json")
+	if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := trialCodexAuth(filepath.Join(t.TempDir(), "missing", "auth.json"), dest); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(dest); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("trial auth.json: %v, want no file", err)
 	}
 }

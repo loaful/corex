@@ -202,15 +202,6 @@ func TestRealCodexListsTheHooksSetupInstalls(t *testing.T) {
 	if _, err := Setup(agents, Options{SelfBin: "/new/corex"}); err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := readCodexConfig(filepath.Join(dir, ".codex", "config.toml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, k := range []string{"plugins", "remote_plugin"} {
-		if v, ok := codexValue(cfg.doc, "features", k); !ok || v != false {
-			t.Fatalf("features.%s = %v, want false:\n%s", k, v, cfg.text)
-		}
-	}
 	real, err := filepath.EvalSymlinks(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -228,6 +219,15 @@ func TestRealCodexListsTheHooksSetupInstalls(t *testing.T) {
 	}
 	if _, err := TrustCodexProject(filepath.Join(dir, ".codex", "config.toml"), project); err != nil {
 		t.Fatal(err)
+	}
+	cfg, err := readCodexConfig(filepath.Join(dir, ".codex", "config.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"plugins", "remote_plugin"} {
+		if v, ok := codexValue(cfg.doc, "features", k); !ok || v != false {
+			t.Fatalf("features.%s = %v, want false:\n%s", k, v, cfg.text)
+		}
 	}
 	got, err := probe.NeedingReview(context.Background(), project)
 	if err != nil {
