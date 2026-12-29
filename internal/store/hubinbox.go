@@ -134,6 +134,11 @@ type HubInboxEntry struct {
 	// before its amq delivery; "" for none. Separate from DeliveryState and
 	// never cleared on read.
 	Delivery string `json:"delivery,omitempty"`
+	// StoreID is the inbox store whose numbering this entry's Seq belongs
+	// to, as the read (or the append) that produced the entry saw it
+	// (hubInboxMeta.StoreID). It is never written to inbox.jsonl: a reader
+	// of another generation of the log never sees this entry at all.
+	StoreID string `json:"-"`
 	// DeliveryState, DeliveryRoutedTo, and DeliveryReroutedFrom hold the
 	// resolved delivery outcome in memory (never written to inbox.jsonl).
 	DeliveryState        DeliveryState `json:"-"`
@@ -175,6 +180,12 @@ func (s Store) AppendHubInbox(ctx context.Context, dir string, e HubInboxEntry, 
 	}
 	defer unlock()
 	path := filepath.Join(base, "inbox.jsonl")
+	// The store whose numbering the entry's seq will be: settled here, under
+	// the lock that numbers the log, so the id this entry carries is its own.
+	meta, err := settleHubInboxID(base, dir)
+	if err != nil {
+		return e, false, fmt.Errorf("name the store of %s: %w", path, err)
+	}
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		return e, false, err
@@ -183,13 +194,6 @@ func (s Store) AppendHubInbox(ctx context.Context, dir string, e HubInboxEntry, 
 	whole, err := cutTornHubInboxLine(f)
 	if err != nil {
 		return e, false, fmt.Errorf("cut the torn last line of %s: %w", path, err)
-	}
-	if whole == 0 {
-		// Numbering starts here: an id left by a log that was here before is
-		// replaced while this one is still seen to be empty.
-		if _, err := settleHubInboxID(base, dir); err != nil {
-			return e, false, fmt.Errorf("name the store of %s: %w", path, err)
-		}
 	}
 	ix, old, found, err := openHubInboxIndexer(base, f, whole, e.DedupeKey)
 	if errors.Is(err, errHubInboxIndexStale) {
@@ -215,6 +219,7 @@ func (s Store) AppendHubInbox(ctx context.Context, dir string, e HubInboxEntry, 
 	}
 	defer ix.close()
 	if found {
+		old.StoreID = meta.StoreID
 		return old, false, nil
 	}
 	last := ix.last
@@ -239,8 +244,11 @@ func (s Store) AppendHubInbox(ctx context.Context, dir string, e HubInboxEntry, 
 	if whole == 0 {
 		// Ties the id to the line just written. Best effort: the line is the
 		// record, and the next read ties the same id to it.
-		_, _ = settleHubInboxID(base, dir)
+		if m, err := settleHubInboxID(base, dir); err == nil {
+			meta = m
+		}
 	}
+	e.StoreID = meta.StoreID
 	if e.Delivery != "" {
 		if e.MsgID != "" {
 			e.DeliveryState = DeliveryDelivered
@@ -298,7 +306,9 @@ type HubInboxQuery struct {
 // newline is not read. Through the index it parses only the lines q may
 // select and reads the delivery record only of an entry it returns.
 func (s Store) QueryHubInbox(dir string, q HubInboxQuery) ([]HubInboxEntry, bool, error) {
-	out, truncated, _, err := s.queryHubInbox(dir, q)
+	// Through HubInboxIn: every entry it returns carries the store that
+	// numbers it (HubInboxEntry.StoreID).
+	out, _, truncated, err := s.HubInboxIn(context.Background(), dir, q)
 	return out, truncated, err
 }
 

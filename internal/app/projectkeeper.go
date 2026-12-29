@@ -290,7 +290,7 @@ func (e Env) owedOpenings(ctx context.Context, hub string) ([]openingWork, error
 			}
 			continue
 		}
-		if w.entries, err = e.unheardEntries(a, o); err != nil {
+		if w.entries, err = e.unheardEntries(ctx, a, o); err != nil {
 			return nil, err
 		}
 		if w.want != nil || len(w.entries) > 0 {
@@ -303,8 +303,8 @@ func (e Env) owedOpenings(ctx context.Context, hub string) ([]openingWork, error
 
 // unheardEntries are the entries that may still open the Coordinator of a and
 // that nobody has heard.
-func (e Env) unheardEntries(a store.Appointment, o store.ProjectOpening) ([]store.HubInboxEntry, error) {
-	all, _, err := e.Store.QueryHubInbox(a.Project.Hub, store.HubInboxQuery{Since: a.SinceSeq})
+func (e Env) unheardEntries(ctx context.Context, a store.Appointment, o store.ProjectOpening) ([]store.HubInboxEntry, error) {
+	all, _, _, err := e.Store.HubInboxIn(ctx, a.Project.Hub, store.HubInboxQuery{Since: a.SinceSeq})
 	if err != nil {
 		return nil, err
 	}
@@ -524,7 +524,7 @@ func (e Env) beginOpening(ctx context.Context, w openingWork, p openingPlan, han
 		return false, err
 	}
 	w = openingWork{appointment: a, want: was.Want}
-	if w.entries, err = e.unheardEntries(a, was); err != nil || w.want == nil && len(w.entries) == 0 {
+	if w.entries, err = e.unheardEntries(ctx, a, was); err != nil || w.want == nil && len(w.entries) == 0 {
 		return false, err
 	}
 	seat, err := e.seatOf(ctx, d)
@@ -655,7 +655,7 @@ func (e Env) ringAgain(ctx context.Context, d core.Project) {
 		return
 	}
 	o, _, err := e.Store.ProjectOpening(d)
-	entries, uerr := e.unheardEntries(a, store.ProjectOpening{})
+	entries, uerr := e.unheardEntries(ctx, a, store.ProjectOpening{})
 	if err = errors.Join(err, uerr); err != nil {
 		fmt.Fprintf(Diagnostics, "what waits for the project %s: %v\n", d.Name, err)
 	}

@@ -109,6 +109,7 @@ type InboxEntry struct {
 	By                   core.Handle         `json:"by"`
 	DedupeKey            string              `json:"dedupe_key"`
 	Delivery             string              `json:"delivery,omitempty"`
+	StoreID              string              `json:"-"`
 	DeliveryState        store.DeliveryState `json:"-"`
 	DeliveryRoutedTo     core.Handle         `json:"-"`
 	DeliveryReroutedFrom core.Handle         `json:"-"`

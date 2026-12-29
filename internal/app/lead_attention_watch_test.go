@@ -253,7 +253,11 @@ func TestLeadTurnErrorAndTurnLimitForwardingAndMemberIgnored(t *testing.T) {
 	}
 	// The fault segment is one intervention of the Epic, open while the
 	// lead's mark stands.
-	errID := InterventionID(store.InterventionLeadTurnError, strconv.FormatInt(rows[0].Seq, 10))
+	row, _, herr := e.Store.HubInboxAt(ctx, hub, rows[0].Seq)
+	if herr != nil {
+		t.Fatal(herr)
+	}
+	errID := rowInterventionID(store.InterventionLeadTurnError, sourceOfRow(t, row))
 	if x := faultIntervention(t, e, s.id, errID); x == nil || x.Status != store.InterventionOpen {
 		t.Fatalf("the turn_error intervention: %+v", x)
 	}

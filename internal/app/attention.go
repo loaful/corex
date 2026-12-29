@@ -181,7 +181,7 @@ func (e Env) recordAttentionLocked(ctx context.Context, caller verifiedRunner, r
 		return nil, AttentionResult{}, err
 	}
 
-	entries, _, err := e.Store.QueryHubInbox(hub.Dir(), store.HubInboxQuery{Epic: cur.SessionID})
+	entries, _, _, err := e.Store.HubInboxIn(ctx, hub.Dir(), store.HubInboxQuery{Epic: cur.SessionID})
 	if err != nil {
 		return nil, AttentionResult{}, err
 	}
@@ -200,6 +200,16 @@ func (e Env) recordAttentionLocked(ctx context.Context, caller verifiedRunner, r
 	if existing, ok, err := e.Store.HubInboxByKey(hub.Dir(), dedupeKey); err != nil {
 		return nil, AttentionResult{}, err
 	} else if ok {
+		// The row is this flag's, already kept: the flag is recorded again —
+		// an occurrence recorded once opens nothing new, and what an earlier
+		// attempt committed and could not publish goes out here. A dry run
+		// writes nothing.
+		if !req.DryRun {
+			if row, _, rerr := e.Store.HubInboxAt(ctx, hub.Dir(), existing.Seq); rerr == nil && row.Seq == existing.Seq {
+				existing = row
+			}
+			e.noteInterventionOfAttention(ctx, cur.SessionID, existing)
+		}
 		return &existing, AttentionResult{
 			SessionID: cur.SessionID,
 			Hub:       hub.Dir(),

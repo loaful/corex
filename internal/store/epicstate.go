@@ -117,7 +117,9 @@ type InterventionAudience struct {
 // directory, the id of the inbox store that numbers its entries, and the
 // entry's seq. Every part counts: an entry of another Hub, or the seq of
 // another store (one whose log started over), is another object, and nothing
-// said about it resolves this intervention.
+// said about it resolves this intervention. Key names the source in an
+// occurrence id: it is the same for the same entry for good, and another one
+// for any other.
 type InterventionSource struct {
 	Hub     string `json:"hub"`
 	StoreID string `json:"store_id"`
@@ -126,17 +128,34 @@ type InterventionSource struct {
 	Unknown jsontext.Value `json:",embed"`
 }
 
+// Key is the source as an occurrence id names it: the Hub directory hashed,
+// the store id, and the seq.
+func (src InterventionSource) Key() string {
+	return hubDirHash(src.Hub) + ":" + src.StoreID + ":" + strconv.FormatInt(src.Seq, 10)
+}
+
+// Is reports whether src is the entry of the Hub directory hub, in the inbox
+// store storeID, at seq.
+func (src InterventionSource) Is(hub, storeID string, seq int64) bool {
+	return src.Hub == hub && src.StoreID == storeID && src.Seq == seq
+}
+
 // Intervention is one thing an Epic waits on or suffers, first-class: its
 // stable occurrence id (ID), what it is (Kind, Severity), whether it is open
 // (Status), whom it asks (Audience), where its evidence is (By, Pane,
-// Source, AmendID, HandBackSeq), and how corex resolved it (ResolvedAt,
+// Sources, AmendID, HandBackSeq), and how corex resolved it (ResolvedAt,
 // ResolvedReason). Only corex writes a resolution, and only for the object the
 // intervention is about: a plain message or another object's approval never
 // resolves it.
 //
-// Incarnation is the process of the agent By that the intervention belongs to,
-// where one does: a fault of a lead's turns is of that lead's process, and
-// another process of the same handle is another lead.
+// Sources are the Hub inbox entries the intervention is about, in the order
+// they came: the first is the entry that opened it (its Key is in ID), and a
+// fault of the lead's turns adds each later report of the same segment as it
+// arrives, so that what a later report says is bound to the occurrence that
+// accepted it. Incarnation is the process of the agent By that the
+// intervention belongs to, where one does: a fault of a lead's turns is of
+// that lead's process, and another process of the same handle is another land
+// of the same handle.
 type Intervention struct {
 	ID             string               `json:"id"`
 	Kind           string               `json:"kind"`
@@ -146,7 +165,7 @@ type Intervention struct {
 	By             core.Handle          `json:"by,omitempty"`
 	Incarnation    string               `json:"incarnation,omitempty"`
 	Pane           string               `json:"pane,omitempty"`
-	Source         *InterventionSource  `json:"source,omitempty"`
+	Sources        []InterventionSource `json:"sources,omitempty"`
 	AmendID        string               `json:"amend_id,omitempty"`
 	HandBackSeq    int                  `json:"hand_back_seq,omitempty"`
 	Summary        string               `json:"summary,omitempty"`
@@ -158,10 +177,11 @@ type Intervention struct {
 	Unknown jsontext.Value `json:",embed"`
 }
 
-// SourceIs reports whether the intervention is about the Hub inbox entry of
-// the Hub directory hub, in the inbox store storeID, at seq.
-func (x Intervention) SourceIs(hub, storeID string, seq int64) bool {
-	return x.Source != nil && x.Source.Hub == hub && x.Source.StoreID == storeID && x.Source.Seq == seq
+// HasSource reports whether the intervention is about the Hub inbox entry of
+// the Hub directory hub, in the inbox store storeID, at seq (one of its
+// Sources).
+func (x Intervention) HasSource(hub, storeID string, seq int64) bool {
+	return slices.ContainsFunc(x.Sources, func(src InterventionSource) bool { return src.Is(hub, storeID, seq) })
 }
 
 // Resolution names an intervention a commit resolved, and the reason it did.

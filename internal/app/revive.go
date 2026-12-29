@@ -1000,7 +1000,7 @@ func (e Env) settleRevived(ctx context.Context, key core.SessionKey, res *Revive
 		fmt.Fprintf(Diagnostics, "read the revived Epic's agents: %v\n", err)
 		return
 	}
-	leadBack := false
+	var liveLeads []faultLead
 	for _, r := range recs {
 		if !r.Live() || r.Server != key.Server || r.SessionID != key.SessionID {
 			continue
@@ -1009,13 +1009,15 @@ func (e Env) settleRevived(ctx context.Context, key core.SessionKey, res *Revive
 			fmt.Fprintf(Diagnostics, "the watcher of %s: %v\n", key.SessionID, err)
 		}
 		if lead, err := e.sessionLead(r); err == nil && lead {
-			leadBack = true
+			liveLeads = append(liveLeads, faultLead{By: r.Handle, Incarnation: e.incarnationOf(r.Handle)})
 		}
 	}
-	if leadBack {
-		// A lead is back: the departure it left is over, and so is any fault
-		// the lead before it left open — a new lead's faults are its own.
-		e.resolveFaultInterventions(ctx, key.SessionID, "", "", e.Now())
+	if len(liveLeads) > 0 {
+		// A lead is back: the departure it left is over, and so is a fault
+		// the lead before it left open — another process's segment ends at the
+		// takeover. A live lead's own open fault stands: a revive that finds
+		// the lead running is no new turn of it.
+		e.resolveTakenOverFaults(ctx, key.SessionID, liveLeads, e.Now())
 		e.resolveDepartedOnRevive(ctx, key.SessionID, e.Now())
 	}
 }

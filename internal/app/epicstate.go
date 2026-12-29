@@ -57,15 +57,26 @@ type EpicStateRequest struct {
 // was read within, and the journal cursor of that Hub when the snapshot was
 // taken.
 //
-// The consumer contract, with WatchHub, is two rules. A consumer holds each
-// Epic's revision (StateSeq) from the snapshot, and takes a change only when
-// the change's Rev is newer than the revision it holds: a change committed
-// before the snapshot was taken, whose publish came after it, has a Rev the
-// snapshot already shows, so it adds nothing. A change whose Rev is newer
-// names what happened (opened, resolved, escalated, updated: the ids) and the
-// Epic's state now holds it: the consumer re-reads that Epic (`epic state
-// <session>`) for what it shows. Every visible transition of an intervention
-// notes a change, so a consumer of the journal never has to guess one.
+// The consumer's contract, with WatchHub, is this:
+//
+//   - Every change of the journal is one edge, seen once, in cursor order:
+//     the cursor is the dedupe. What a change says happened — the ids it
+//     opened, resolved, escalated, or updated — is the record of an edge
+//     (a question opened, a route changed, a ceiling passed, a fault
+//     recovered), and is taken whatever the Epic's revision.
+//   - A change's Rev only says whether the consumer's copy of that Epic is
+//     already at least as new: when Rev is not newer than the StateSeq it
+//     holds (a snapshot taken after the commit and before the publish), it
+//     needs no re-read; when Rev is newer, or it holds none, it re-reads that
+//     Epic (epic state <session>).
+//   - A change may name an Epic the Hub no longer holds (it was unlinked
+//     after the change was committed): the Hub's read of that Epic refuses it
+//     (not linked), and the consumer drops it from its projection. A change
+//     may name an Epic its snapshot did not hold (linked after it): the read
+//     gives it.
+//
+// Every visible transition of an intervention notes a change, so a consumer
+// of the journal never has to guess one.
 type EpicStatesResult struct {
 	Hub    string          `json:"hub,omitempty"`
 	Cursor int64           `json:"cursor"`
@@ -132,13 +143,47 @@ func (e Env) epicStateView(st store.EpicState) (EpicStateView, error) {
 	return v, nil
 }
 
+// epicHubs are the Hub directories the Epic session is of for the projection
+// and the journal: its lifecycle's Hub, and each of its links' — a
+// session-keyed link (one that names no Hub, from an older corex) counted as
+// the Hub of the personal session it links, as epicInScope reads it. They are
+// every Hub its changes go to (hubTargets) and the Hubs whose snapshot holds
+// it (epicOfHub), so the snapshot and the change stream speak of the same
+// Epics.
+func (e Env) epicHubs(session string) ([]string, error) {
+	lc, hasLC, err := e.Store.EpicLifecycle(session)
+	if err != nil {
+		return nil, err
+	}
+	links, err := e.linksToEpic(session)
+	if err != nil {
+		return nil, err
+	}
+	var dirs []string
+	add := func(d string) {
+		if d != "" && !slices.Contains(dirs, d) {
+			dirs = append(dirs, d)
+		}
+	}
+	if hasLC && lc.Hub != "" {
+		add(lc.Hub.Dir())
+	}
+	for _, l := range links {
+		if l.Hub != "" {
+			add(l.Hub.Dir())
+			continue
+		}
+		if key, err := e.hubOfSession(l.Personal.SessionID); err == nil && key != "" {
+			add(key.Dir())
+		}
+	}
+	return dirs, nil
+}
+
 // epicOfHub reports whether the Epic session is one the Hub directory dir
-// holds: the Hubs its lifecycle and its links name (epicHubDirs), which are
-// the Hubs its changes go to (hubTargets). The snapshot and the change stream
-// speak of the same Epics: an Epic of the Hub's snapshot has the Hub as a
-// target of its changes.
+// holds: epicHubs names it.
 func (e Env) epicOfHub(session, dir string) (bool, error) {
-	dirs, err := e.epicHubDirs(session)
+	dirs, err := e.epicHubs(session)
 	if err != nil {
 		return false, err
 	}
@@ -222,8 +267,8 @@ type HubWatchRequest struct {
 // hold (Gap: the consumer takes `corex epic state --all` and starts again from
 // its cursor). A cursor the journal honours never has Gap, and a gap never
 // carries changes the consumer would take for the whole of what it missed.
-// A change's Rev is the Epic's revision after its commit (EpicStatesResult's
-// contract for consumers).
+// A change's Rev is the Epic's revision after its commit; the change stream
+// and the snapshot are one protocol (EpicStatesResult).
 type HubWatchResult struct {
 	Hub        string               `json:"hub"`
 	Since      int64                `json:"since"`

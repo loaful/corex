@@ -825,17 +825,18 @@ func TestPublishRefusesACursorPastTheLast(t *testing.T) {
 	}
 }
 
-// An intervention is of one source: the Hub, the inbox store that numbers its
-// entries, and the seq. Every part counts, and an intervention with no source
-// (an amendment's, a hand-back's) is of none.
+// An intervention is of one or more sources: Hub, inbox store, and seq.
+// Every part counts; a source's Key names it in an occurrence id, the same for
+// the same entry and another one for any other; and an intervention with no
+// source (an amendment's, a hand-back's) has none to match.
 func TestAnInterventionIsOfOneInboxEntry(t *testing.T) {
 	s, _ := stateTestStore(t)
 	at := time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)
 	const hubA, hubB = "/hubs/alpha", "/hubs/billing"
+	src := InterventionSource{Hub: hubA, StoreID: "store-one", Seq: 1}
 	if _, err := s.CommitEpicState(context.Background(), "session:a", at, func(st *EpicState) error {
 		st.Interventions = append(st.Interventions,
-			Intervention{ID: "lead_question:1", Kind: InterventionLeadQuestion, Status: InterventionOpen, OpenedAt: at,
-				Source: &InterventionSource{Hub: hubA, StoreID: "store-one", Seq: 1}},
+			Intervention{ID: "lead_question:" + src.Key(), Kind: InterventionLeadQuestion, Status: InterventionOpen, OpenedAt: at, Sources: []InterventionSource{src}},
 			Intervention{ID: "hand_back:1", Kind: InterventionHandBack, Status: InterventionOpen, OpenedAt: at, HandBackSeq: 1})
 		return nil
 	}); err != nil {
@@ -846,8 +847,8 @@ func TestAnInterventionIsOfOneInboxEntry(t *testing.T) {
 		t.Fatalf("read back: %+v %v %v", read, ok, err)
 	}
 	q, hb := read.Interventions[0], read.Interventions[1]
-	if !q.SourceIs(hubA, "store-one", 1) {
-		t.Errorf("its own source did not match: %+v", q.Source)
+	if !q.HasSource(hubA, "store-one", 1) || len(q.Sources) != 1 || !q.Sources[0].Is(hubA, "store-one", 1) {
+		t.Errorf("its own source did not match: %+v", q.Sources)
 	}
 	for _, tc := range []struct {
 		what, hub, store string
@@ -857,12 +858,24 @@ func TestAnInterventionIsOfOneInboxEntry(t *testing.T) {
 		{"another store", hubA, "store-two", 1},
 		{"another seq", hubA, "store-one", 2},
 	} {
-		if q.SourceIs(tc.hub, tc.store, tc.seq) {
+		if q.HasSource(tc.hub, tc.store, tc.seq) {
 			t.Errorf("matched %s: %s %s %d", tc.what, tc.hub, tc.store, tc.seq)
 		}
 	}
-	if hb.SourceIs(hubA, "store-one", 0) || hb.SourceIs("", "", 1) {
-		t.Errorf("an intervention with no source matched one: %+v", hb.Source)
+	if hb.HasSource(hubA, "store-one", 0) || hb.HasSource("", "", 1) {
+		t.Errorf("an intervention with no source matched one: %+v", hb.Sources)
+	}
+	// A source's key names it: the same parts, the same key; any part
+	// changed, another.
+	if src.Key() != (InterventionSource{Hub: hubA, StoreID: "store-one", Seq: 1}).Key() {
+		t.Errorf("one source, two keys")
+	}
+	for _, other := range []InterventionSource{
+		{Hub: hubB, StoreID: "store-one", Seq: 1}, {Hub: hubA, StoreID: "store-two", Seq: 1}, {Hub: hubA, StoreID: "store-one", Seq: 2},
+	} {
+		if other.Key() == src.Key() {
+			t.Errorf("%+v shares a key with %+v", other, src)
+		}
 	}
 }
 

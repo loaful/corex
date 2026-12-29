@@ -16,6 +16,7 @@ import (
 	"github.com/loaful/corex/internal/amq"
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/logs"
+	"github.com/loaful/corex/internal/rex"
 	"github.com/loaful/corex/internal/store"
 )
 
@@ -577,6 +578,11 @@ func (e Env) reachable(ctx context.Context, r agent) (bool, error) {
 		return false, err
 	}
 	if _, err := on.InspectBlock(ctx, r.BlockID); err != nil {
+		if errors.Is(err, rex.ErrNotFound) {
+			// Rex answers, and the answer is that the block is gone: no
+			// owner, affirmatively — not a lookup that could not be read.
+			return false, nil
+		}
 		fmt.Fprintf(Diagnostics, "notify: %s is not reachable: %v\n", r.Handle, err)
 		return false, err
 	}
@@ -753,7 +759,7 @@ func (e Env) sweepRings(ctx context.Context, hub core.HubKey, tracker *attention
 	if len(waits) > 0 {
 		since = min(since, waits[0]-1)
 	}
-	entries, _, err := e.Store.QueryHubInbox(hub.Dir(), store.HubInboxQuery{Since: since})
+	entries, _, _, err := e.Store.HubInboxIn(ctx, hub.Dir(), store.HubInboxQuery{Since: since})
 	if err != nil {
 		return err
 	}
@@ -864,7 +870,7 @@ func (e Env) strandedIn(ctx context.Context, hub core.HubKey) {
 		if left, err := e.leftUnread(last, hub); err == nil && !left {
 			continue
 		}
-		x, ok, err := e.Store.HubInboxBySeq(hub.Dir(), r.Seq)
+		x, ok, err := e.Store.HubInboxAt(ctx, hub.Dir(), r.Seq)
 		if err != nil || !ok || x.DedupeKey != r.DedupeKey {
 			continue
 		}

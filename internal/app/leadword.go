@@ -61,7 +61,7 @@ func (e Env) keepLeadWord(ctx context.Context, caller verifiedRunner, cmd leadCo
 		return keptWord{}, err
 	}
 	k := keptWord{lead: lead, hub: hub}
-	entries, _, err := e.Store.QueryHubInbox(hub.Dir(), store.HubInboxQuery{Epic: lead.SessionID})
+	entries, _, _, err := e.Store.HubInboxIn(ctx, hub.Dir(), store.HubInboxQuery{Epic: lead.SessionID})
 	if err != nil {
 		return keptWord{}, err
 	}
@@ -85,6 +85,13 @@ func (e Env) keepLeadWord(ctx context.Context, caller verifiedRunner, cmd leadCo
 	for _, x := range entries {
 		if x.DedupeKey == key {
 			k.row = &x
+			// The row is this word's, already kept: the word is recorded
+			// again — an occurrence recorded once opens nothing new, and
+			// what an earlier attempt committed and could not publish goes
+			// out here. A dry run writes nothing.
+			if !dryRun && w.subject == attentionQuestion {
+				e.noteInterventionOfAttention(ctx, lead.SessionID, x)
+			}
 			return k, nil
 		}
 		if x.Seq > since && x.Kind == store.InboxAttention && x.Subject == w.subject {

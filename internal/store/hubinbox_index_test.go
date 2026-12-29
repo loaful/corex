@@ -137,8 +137,14 @@ func oracleByKey(all []HubInboxEntry, key string) (HubInboxEntry, bool) {
 	return all[i], true
 }
 
+// equalEntries compares the entries as the log holds them: the store a read
+// saw beside them (HubInboxEntry.StoreID) is provenance of that read, not
+// of the entry.
 func equalEntries(a, b []HubInboxEntry) bool {
-	return slices.EqualFunc(a, b, func(x, y HubInboxEntry) bool { return reflect.DeepEqual(x, y) })
+	return slices.EqualFunc(a, b, func(x, y HubInboxEntry) bool {
+		x.StoreID, y.StoreID = "", ""
+		return reflect.DeepEqual(x, y)
+	})
 }
 
 // appendLegacyHubInbox appends entries the way an older corex does, to the

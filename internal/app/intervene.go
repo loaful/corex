@@ -118,13 +118,31 @@ type InterventionRequest struct {
 // InterventionID is the stable id of the intervention of kind and occurrence.
 func InterventionID(kind, occurrence string) string { return kind + ":" + occurrence }
 
+// rowSource is the source of x, a row of a Hub's inbox: its Hub directory,
+// the id of the store whose read produced x (x.StoreID), and its seq. ok is
+// false for a row no read of an inbox store stood behind.
+func rowSource(x store.HubInboxEntry) (store.InterventionSource, bool) {
+	dir := x.HubKey.Dir()
+	if dir == "" || x.StoreID == "" || x.Seq == 0 {
+		return store.InterventionSource{}, false
+	}
+	return store.InterventionSource{Hub: dir, StoreID: x.StoreID, Seq: x.Seq}, true
+}
+
+// rowInterventionID is the intervention id of kind for the inbox entry src:
+// its occurrence is the source itself, keyed, so that two entries (of
+// different Hubs, or of two generations of one store) never share an id.
+func rowInterventionID(kind string, src store.InterventionSource) string {
+	return InterventionID(kind, src.Key())
+}
+
 // hubTargets are the Hub directories an Epic's changes go to: every Hub it
 // is of now (epicHubDirs: its lifecycle's and its links'), none for an Epic
 // of no Hub (its state is its only record). A Hub whose snapshot holds the
 // Epic (epicOfHub) is always one of them, so its stream carries the Epic's
 // changes too.
 func (e Env) hubTargets(session string) ([]string, error) {
-	return e.epicHubDirs(session)
+	return e.epicHubs(session)
 }
 
 // publishEpicState publishes an Epic's pending outbox to its Hubs' journals.
@@ -162,14 +180,28 @@ func (e Env) openInterventionUnless(ctx context.Context, r InterventionRequest, 
 		return id, false, err
 	}
 	severity, aud := interventionPolicy(r.Kind, at)
+	var sources []store.InterventionSource
+	if r.Source != nil {
+		sources = []store.InterventionSource{*r.Source}
+	}
 	st, err := e.Store.CommitEpicState(ctx, r.Session, at, func(st *store.EpicState) error {
 		id, added = InterventionID(r.Kind, r.Occurrence), false
 		if standsFor != nil {
-			for _, x := range st.Interventions {
-				if x.Status == store.InterventionOpen && standsFor(x) {
-					id = x.ID
-					return nil
+			for i := range st.Interventions {
+				x := &st.Interventions[i]
+				if x.Status != store.InterventionOpen || !standsFor(*x) {
+					continue
 				}
+				// The occurrence that accepted an earlier report of this
+				// segment: this report is of it too, recorded now, so what
+				// this report's row later says is bound to it (and to no
+				// segment opened after it).
+				id = x.ID
+				if r.Source != nil && !x.HasSource(r.Source.Hub, r.Source.StoreID, r.Source.Seq) {
+					x.Sources = append(x.Sources, *r.Source)
+					st.Note(at, targets, store.Change{Kind: store.JournalUpsert, Event: "intervention_reported", Updated: []string{id}})
+				}
+				return nil
 			}
 		}
 		if st.Intervention(id) != nil {
@@ -177,7 +209,7 @@ func (e Env) openInterventionUnless(ctx context.Context, r InterventionRequest, 
 		}
 		st.Interventions = append(st.Interventions, store.Intervention{
 			ID: id, Kind: r.Kind, Severity: severity, Status: store.InterventionOpen, Audience: aud,
-			By: r.By, Incarnation: r.Incarnation, Pane: r.Pane, Source: r.Source, AmendID: r.AmendID, HandBackSeq: r.HandBackSeq,
+			By: r.By, Incarnation: r.Incarnation, Pane: r.Pane, Sources: sources, AmendID: r.AmendID, HandBackSeq: r.HandBackSeq,
 			Summary: r.Summary, Choices: slices.Clip(r.Choices), OpenedAt: at,
 		})
 		st.Note(at, targets, store.Change{Kind: store.JournalUpsert, Event: "intervention_opened", Opened: []string{id}})
@@ -235,28 +267,24 @@ func (e Env) openFaultIntervention(ctx context.Context, r InterventionRequest) (
 // change of the route, and an escalation, each note a change of the Epic, so
 // a consumer of the journal sees what `epic state` shows.
 func (e Env) noteInterventionRoute(ctx context.Context, x store.HubInboxEntry, o ringOutcome) {
-	if x.Kind != store.InboxAttention || x.Epic == "" || x.Seq == 0 || o.Route == "" {
+	if x.Kind != store.InboxAttention || x.Epic == "" || o.Route == "" {
 		return
 	}
 	kind, ok := interventionOfAttention(x.Subject)
 	if !ok {
 		return
 	}
-	at := e.Now().UTC()
-	dir := x.HubKey.Dir()
-	storeID, err := e.Store.HubInboxStoreID(ctx, dir)
-	if err != nil {
-		fmt.Fprintf(Diagnostics, "the inbox store of %s for the route of inbox entry %d: %v\n", dir, x.Seq, err)
+	src, ok := rowSource(x)
+	if !ok {
+		// A row from a read that did not carry its store: nothing can be
+		// said of which occurrence it is of.
 		return
 	}
+	at := e.Now().UTC()
 	targets, err := e.hubTargets(x.Epic)
 	if err != nil {
 		fmt.Fprintf(Diagnostics, "the Hubs of %s for the route of inbox entry %d: %v\n", x.Epic, x.Seq, err)
 		return
-	}
-	inc := ""
-	if isFaultKind(kind) {
-		inc = e.incarnationOf(x.By)
 	}
 	var updated, escalated []string
 	st, err := e.Store.CommitEpicState(ctx, x.Epic, at, func(st *store.EpicState) error {
@@ -266,11 +294,10 @@ func (e Env) noteInterventionRoute(ctx context.Context, x store.HubInboxEntry, o
 			if it.Status != store.InterventionOpen || it.Audience.Tier != store.TierOwnerThenHuman || it.Kind != kind {
 				continue
 			}
-			if isFaultKind(kind) {
-				if it.By != x.By || inc != "" && it.Incarnation != inc {
-					continue
-				}
-			} else if !it.SourceIs(dir, storeID, x.Seq) {
+			// The occurrence that accepted this report (Sources records it
+			// when the report arrives): a row that is no source of the
+			// intervention says nothing of it.
+			if !it.HasSource(src.Hub, src.StoreID, src.Seq) {
 				continue
 			}
 			owner, reason := it.Audience.OwnerTarget, it.Audience.RouteReason
@@ -320,13 +347,14 @@ func (e Env) escalateDueInterventions(ctx context.Context, hub core.HubKey, at t
 	}
 	var errs []error
 	for _, st := range states {
+		pending := len(st.PendingOutbox) > 0
 		due := false
 		for _, x := range st.Interventions {
 			if x.Status == store.InterventionOpen && !x.Audience.EscalatedToHuman && x.Audience.EscalateAt != nil && !at.Before(*x.Audience.EscalateAt) {
 				due = true
 			}
 		}
-		if !due {
+		if !due && !pending {
 			continue
 		}
 		dirs, err := e.hubTargets(st.SessionID)
@@ -335,6 +363,14 @@ func (e Env) escalateDueInterventions(ctx context.Context, hub core.HubKey, at t
 			continue
 		}
 		if !slices.Contains(dirs, hub.Dir()) {
+			continue
+		}
+		if !due {
+			// Nothing is due: the sweep still makes good what an earlier
+			// publish could not write (an escalation its state holds already).
+			if err := e.publishPending(ctx, st); err != nil {
+				errs = append(errs, fmt.Errorf("publish the pending changes of %s: %w", st.SessionID, err))
+			}
 			continue
 		}
 		var escalated []string
@@ -380,6 +416,34 @@ func (e Env) resolveFaultInterventions(ctx context.Context, session string, hand
 		return resolveRecovered
 	}); err != nil {
 		fmt.Fprintf(Diagnostics, "resolve the fault interventions of %s: %v\n", session, err)
+	}
+}
+
+// faultLead is a live lead of an Epic, as the fault segments of its process
+// are told apart.
+type faultLead struct {
+	By          core.Handle
+	Incarnation string
+}
+
+// resolveTakenOverFaults resolves the Epic's open continuous-fault
+// interventions that are not a live lead's own (by handle and incarnation): a
+// lead that took over ends what the lead before it left open, while a live
+// lead's own segment (an Epic revived while its lead still runs) stands.
+func (e Env) resolveTakenOverFaults(ctx context.Context, session string, live []faultLead, at time.Time) {
+	_, err := e.resolveInterventions(ctx, session, at, func(x store.Intervention) string {
+		if !isFaultKind(x.Kind) {
+			return ""
+		}
+		for _, l := range live {
+			if x.By == l.By && (l.Incarnation == "" || x.Incarnation == l.Incarnation) {
+				return ""
+			}
+		}
+		return resolveTakenOver
+	})
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "resolve the taken-over faults of %s: %v\n", session, err)
 	}
 }
 
@@ -461,14 +525,13 @@ func (e Env) noteInterventionOfAttention(ctx context.Context, session string, x 
 	if !ok {
 		return
 	}
-	dir := x.HubKey.Dir()
-	storeID, err := e.Store.HubInboxStoreID(ctx, dir)
-	if err != nil {
-		fmt.Fprintf(Diagnostics, "the inbox store of %s for the %s intervention of %s: %v\n", dir, kind, session, err)
+	src, ok := rowSource(x)
+	if !ok {
+		fmt.Fprintf(Diagnostics, "the %s intervention of %s: inbox entry %d was read without the store that numbers it\n", kind, session, x.Seq)
 		return
 	}
-	req := InterventionRequest{Session: session, Kind: kind, Occurrence: strconv.FormatInt(x.Seq, 10), By: x.By,
-		Source: &store.InterventionSource{Hub: dir, StoreID: storeID, Seq: x.Seq}, At: x.At, Summary: oneLine(x.Body, 300)}
+	req := InterventionRequest{Session: session, Kind: kind, Occurrence: src.Key(), By: x.By,
+		Source: &src, At: x.At, Summary: oneLine(x.Body, 300)}
 	switch kind {
 	case store.InterventionLeadQuestion:
 		req.Summary = x.Body
@@ -501,21 +564,17 @@ func (e Env) incarnationOf(h core.Handle) string {
 // resolveInterventionOfReply resolves the intervention a confirmed reply to
 // the Hub inbox entry parent answers, when that entry raised one: a
 // lead_question is answered, a lead_flag is disposed of in place. The object
-// is the (Hub, inbox store, seq) the entry is of (SourceIs): a reply to
-// another Hub's entry, or to a seq of another store, is another object and
-// resolves nothing. An untargeted message has no parent and resolves nothing.
+// is the entry itself — its Hub, the store that numbered it (as the read that
+// produced parent saw it), and its seq: a reply to another Hub's entry, or to
+// a seq of another store, is another object and resolves nothing. An
+// untargeted message has no parent and resolves nothing.
 func (e Env) resolveInterventionOfReply(ctx context.Context, session string, parent store.HubInboxEntry, at time.Time) {
-	if parent.Seq == 0 {
+	src, ok := rowSource(parent)
+	if !ok {
 		return
 	}
-	dir := parent.HubKey.Dir()
-	storeID, err := e.Store.HubInboxStoreID(ctx, dir)
-	if err != nil {
-		fmt.Fprintf(Diagnostics, "the inbox store of %s for the reply to hub:%d of %s: %v\n", dir, parent.Seq, session, err)
-		return
-	}
-	_, err = e.resolveInterventions(ctx, session, at, func(x store.Intervention) string {
-		if !x.SourceIs(dir, storeID, parent.Seq) {
+	_, err := e.resolveInterventions(ctx, session, at, func(x store.Intervention) string {
+		if !x.HasSource(src.Hub, src.StoreID, src.Seq) {
 			return ""
 		}
 		switch x.Kind {

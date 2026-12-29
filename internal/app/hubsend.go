@@ -115,7 +115,7 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 		return res, refusal(fault.FailedPrecondition, reasonNoTask, "--kind names what a reply to a task asks, and this is no reply")
 	}
 	if r.ReplyTo > 0 {
-		got, ok, err := e.Store.HubInboxBySeq(scope.hubDir, r.ReplyTo)
+		got, ok, err := e.Store.HubInboxAt(ctx, scope.hubDir, r.ReplyTo)
 		if err != nil {
 			return res, err
 		}
@@ -134,6 +134,15 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 		}
 		parent, res.Epic, res.InReplyTo = &got, got.Epic, r.ReplyTo
 		r.Body = PickedChoice(got.Choices, r.Body)
+	}
+	// confirmReply answers the intervention the entry this replies to raised,
+	// once the lead has the reply: a send that failed answers nothing, and a
+	// replay of one that did (its receipt says so) makes good a resolution a
+	// crash or a failed write left undone.
+	confirmReply := func() {
+		if parent != nil {
+			e.resolveInterventionOfReply(ctx, res.Epic, *parent, e.Now())
+		}
 	}
 	link, err := e.relayLink(scope, res.Epic)
 	if err != nil {
@@ -162,6 +171,9 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 			}
 			res.Seq, res.Replayed, res.Control, res.MsgID, res.Thread = x.Seq, true, "hub:"+strconv.FormatInt(x.Seq, 10), d.MsgID, cmp.Or(d.Thread, x.Thread, res.Thread)
 			res.Lead = d.RoutedTo
+			// The receipt is the delivery of this very parent (x.InReplyTo
+			// checked above): what it answers is answered.
+			confirmReply()
 			return res, nil
 		}
 	}
@@ -213,14 +225,6 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 		return res, refusal(fault.Conflict, "op_id_reused", "--op-id %q already sent another message (inbox entry %d)", r.OpID, x.Seq)
 	}
 	res.Seq, res.Replayed, res.Control = x.Seq, !added, "hub:"+strconv.FormatInt(x.Seq, 10)
-	// A reply answers the intervention its parent entry raised only once the
-	// lead has it: a send that failed answers nothing, and a retry of one
-	// that did confirms it here.
-	confirmReply := func() {
-		if parent != nil {
-			e.resolveInterventionOfReply(ctx, res.Epic, *parent, e.Now())
-		}
-	}
 	if !added {
 		if x.Thread != "" {
 			res.Thread = x.Thread

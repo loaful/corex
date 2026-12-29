@@ -3,6 +3,9 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
@@ -10,6 +13,7 @@ import (
 	"time"
 
 	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/fault"
 	"github.com/loaful/corex/internal/store"
 )
 
@@ -39,6 +43,28 @@ func keepAttentionRow(t *testing.T, e Env, hub, session, subject, body string, a
 	return x
 }
 
+// sourceOfRow is the source of x, a row of its Hub's inbox (rowSource).
+func sourceOfRow(t *testing.T, x store.HubInboxEntry) store.InterventionSource {
+	t.Helper()
+	src, ok := rowSource(x)
+	if !ok {
+		t.Fatalf("inbox entry %d of %q carries no store id", x.Seq, x.HubKey)
+	}
+	return src
+}
+
+// rowOccurrence is the occurrence id of the intervention the row x raises.
+func rowOccurrence(t *testing.T, x store.HubInboxEntry) string {
+	t.Helper()
+	return sourceOfRow(t, x).Key()
+}
+
+// rowIntervention is the intervention of kind the row x raises.
+func rowIntervention(t *testing.T, e Env, session, kind string, x store.HubInboxEntry) store.Intervention {
+	t.Helper()
+	return interventionOf(t, e, session, kind, rowOccurrence(t, x))
+}
+
 func interventionOf(t *testing.T, e Env, session, kind, occurrence string) store.Intervention {
 	t.Helper()
 	st, ok, err := e.Store.EpicStateOf(session)
@@ -66,64 +92,123 @@ func TestAQuestionsInterventionResolvesOnlyForItsOwnAnswer(t *testing.T) {
 	q2 := keepAttentionRow(t, e, hub, session, attentionQuestion, "And when?", at.Add(time.Second), "ask-2")
 	flag := keepAttentionRow(t, e, hub, session, attentionLeadFlagPfx+AttentionReasonBlocked, "blocked", at.Add(2*time.Second), "flag-1")
 
-	a := interventionOf(t, e, session, store.InterventionLeadQuestion, itoa(q1.Seq))
+	a := rowIntervention(t, e, session, store.InterventionLeadQuestion, q1)
 	if a.Status != store.InterventionOpen || a.Audience.Tier != store.TierHumanOnly || a.Severity != store.SeverityActionRequired {
 		t.Fatalf("the question's intervention: %+v", a)
 	}
-	storeID, err := e.Store.HubInboxStoreID(ctx, hub)
-	if err != nil || storeID == "" {
-		t.Fatalf("the inbox store of %s: %q %v", hub, storeID, err)
+	src := sourceOfRow(t, q1)
+	if len(a.Sources) != 1 || !a.HasSource(src.Hub, src.StoreID, src.Seq) || a.ID != InterventionID(store.InterventionLeadQuestion, src.Key()) {
+		t.Fatalf("the question's source: %+v in %q", a.Sources, a.ID)
 	}
-	if !a.SourceIs(hub, storeID, q1.Seq) || a.Source.Hub != hub || a.Source.Seq != q1.Seq {
-		t.Fatalf("the question's source: %+v, want %s %s %d", a.Source, hub, storeID, q1.Seq)
-	}
-	if f := interventionOf(t, e, session, store.InterventionLeadFlag, itoa(flag.Seq)); f.Audience.EscalateAt != nil || f.Audience.Tier != store.TierOwnerThenHuman {
+	if f := rowIntervention(t, e, session, store.InterventionLeadFlag, flag); f.Audience.EscalateAt != nil || f.Audience.Tier != store.TierOwnerThenHuman {
 		t.Fatalf("the flag's intervention: %+v (a flag is non-escalating)", f)
 	}
 
 	// An entry of another Hub that happens to have the same seq is another
 	// object: its reply resolves nothing here.
-	e.resolveInterventionOfReply(ctx, session, store.HubInboxEntry{Seq: q2.Seq, HubKey: core.NewHubKey(fakeServer, other)}, at.Add(3*time.Second))
+	foreign := store.HubInboxEntry{Seq: q2.Seq, HubKey: core.NewHubKey(fakeServer, other), StoreID: src.StoreID}
+	e.resolveInterventionOfReply(ctx, session, foreign, at.Add(3*time.Second))
 	// So is another seq of this Hub, and the seq of another store.
-	e.resolveInterventionOfReply(ctx, session, store.HubInboxEntry{Seq: q2.Seq + 100, HubKey: core.NewHubKey(fakeServer, hub)}, at.Add(3*time.Second))
-	for _, id := range []string{InterventionID(store.InterventionLeadQuestion, itoa(q1.Seq)), InterventionID(store.InterventionLeadQuestion, itoa(q2.Seq)),
-		InterventionID(store.InterventionLeadFlag, itoa(flag.Seq))} {
-		st, _, _ := e.Store.EpicStateOf(session)
-		if x := st.Intervention(id); x == nil || x.Status != store.InterventionOpen {
-			t.Fatalf("a reply to another object resolved %s: %+v", id, x)
+	e.resolveInterventionOfReply(ctx, session, withSeq(q2, q2.Seq+100), at.Add(3*time.Second))
+	e.resolveInterventionOfReply(ctx, session, withStore(q2, "another-store"), at.Add(3*time.Second))
+	for _, x := range []store.HubInboxEntry{q1, q2, flag} {
+		if got := rowIntervention(t, e, session, kindOfRow(x), x); got.Status != store.InterventionOpen {
+			t.Fatalf("a reply to another object resolved %s: %+v", got.ID, got)
 		}
 	}
 
 	// A reply to the first question, by its source, resolves that one and no
 	// other.
 	e.resolveInterventionOfReply(ctx, session, q1, at.Add(4*time.Second))
-	r1 := interventionOf(t, e, session, store.InterventionLeadQuestion, itoa(q1.Seq))
+	r1 := rowIntervention(t, e, session, store.InterventionLeadQuestion, q1)
 	if r1.Status != store.InterventionResolved || r1.ResolvedReason != resolveAnswered || r1.ResolvedAt == nil || !r1.ResolvedAt.Equal(at.Add(4*time.Second)) {
 		t.Fatalf("the answered question: %+v", r1)
 	}
-	if r2 := interventionOf(t, e, session, store.InterventionLeadQuestion, itoa(q2.Seq)); r2.Status != store.InterventionOpen {
+	if r2 := rowIntervention(t, e, session, store.InterventionLeadQuestion, q2); r2.Status != store.InterventionOpen {
 		t.Fatalf("answering the first question resolved the second: %+v", r2)
 	}
-	if f := interventionOf(t, e, session, store.InterventionLeadFlag, itoa(flag.Seq)); f.Status != store.InterventionOpen {
+	if f := rowIntervention(t, e, session, store.InterventionLeadFlag, flag); f.Status != store.InterventionOpen {
 		t.Fatalf("answering a question disposed of the flag: %+v", f)
 	}
 	// A reply to the flag is its disposition.
 	e.resolveInterventionOfReply(ctx, session, flag, at.Add(5*time.Second))
-	if f := interventionOf(t, e, session, store.InterventionLeadFlag, itoa(flag.Seq)); f.Status != store.InterventionResolved || f.ResolvedReason != resolveDisposed {
+	if f := rowIntervention(t, e, session, store.InterventionLeadFlag, flag); f.Status != store.InterventionResolved || f.ResolvedReason != resolveDisposed {
 		t.Fatalf("the flag after its reply: %+v", f)
 	}
 	// An occurrence recorded once is not opened again, even after it resolved.
-	_, added, err := e.openIntervention(ctx, InterventionRequest{Session: session, Kind: store.InterventionLeadQuestion, Occurrence: itoa(q1.Seq),
-		Source: &store.InterventionSource{Hub: hub, StoreID: storeID, Seq: q1.Seq}, At: at})
+	q1src := sourceOfRow(t, q1)
+	_, added, err := e.openIntervention(ctx, InterventionRequest{Session: session, Kind: store.InterventionLeadQuestion, Occurrence: rowOccurrence(t, q1),
+		Source: &q1src, At: at})
 	if err != nil || added {
 		t.Fatalf("reopening an occurrence: added %v %v", added, err)
+	}
+}
+
+func kindOfRow(x store.HubInboxEntry) string {
+	if k, ok := interventionOfAttention(x.Subject); ok {
+		return k
+	}
+	return ""
+}
+
+func withSeq(x store.HubInboxEntry, seq int64) store.HubInboxEntry { x.Seq = seq; return x }
+func withStore(x store.HubInboxEntry, id string) store.HubInboxEntry {
+	x.StoreID = id
+	return x
+}
+
+// Two Hubs can each keep an entry at seq 1 for one Epic: the occurrence of an
+// intervention is its source (Hub, store, seq), so both questions are
+// interventions of their own and each is answered by its own entry. A store
+// that started over numbers its first entry 1 again: that is another source,
+// and another intervention.
+func TestTwoSourcesNeverShareAnOccurrence(t *testing.T) {
+	e, session, hubA := interventionWorld(t)
+	ctx := context.Background()
+	at := e.Now().UTC()
+	hubB := physical(t, t.TempDir())
+	if err := e.Store.PutLink(core.Link{Hub: core.NewHubKey(fakeServer, hubB), Epic: core.SessionKey{Server: fakeServer, SessionID: session}}); err != nil {
+		t.Fatal(err)
+	}
+	qA := keepAttentionRow(t, e, hubA, session, attentionQuestion, "From A?", at, "ask-a")
+	qB := keepAttentionRow(t, e, hubB, session, attentionQuestion, "From B?", at, "ask-b")
+	if qA.Seq != 1 || qB.Seq != 1 {
+		t.Fatalf("the two rows: %d and %d", qA.Seq, qB.Seq)
+	}
+	if rowOccurrence(t, qA) == rowOccurrence(t, qB) {
+		t.Fatalf("two Hubs' seq 1 share an occurrence: %q", rowOccurrence(t, qA))
+	}
+	a, b := rowIntervention(t, e, session, store.InterventionLeadQuestion, qA), rowIntervention(t, e, session, store.InterventionLeadQuestion, qB)
+	if a.ID == b.ID || a.Summary != "From A?" || b.Summary != "From B?" {
+		t.Fatalf("the two questions: %+v %+v", a, b)
+	}
+	// B's reply answers B's question alone.
+	e.resolveInterventionOfReply(ctx, session, qB, at.Add(time.Minute))
+	if x := rowIntervention(t, e, session, store.InterventionLeadQuestion, qB); x.Status != store.InterventionResolved || x.ResolvedReason != resolveAnswered {
+		t.Fatalf("B's question after B's reply: %+v", x)
+	}
+	if x := rowIntervention(t, e, session, store.InterventionLeadQuestion, qA); x.Status != store.InterventionOpen {
+		t.Fatalf("B's reply answered A's question: %+v", x)
+	}
+	// A store that began again (its log and record gone) numbers 1 again: the
+	// row it gives is another source, and a question of its own.
+	if err := os.RemoveAll(filepath.Dir(e.Paths.HubInboxPath(hubA))); err != nil {
+		t.Fatal(err)
+	}
+	again := keepAttentionRow(t, e, hubA, session, attentionQuestion, "From A again?", at.Add(2*time.Minute), "ask-a2")
+	if again.Seq != 1 || rowOccurrence(t, again) == rowOccurrence(t, qA) {
+		t.Fatalf("the new store's seq %d: occurrence %q, was %q", again.Seq, rowOccurrence(t, again), rowOccurrence(t, qA))
+	}
+	if x := rowIntervention(t, e, session, store.InterventionLeadQuestion, again); x.Status != store.InterventionOpen || x.Summary != "From A again?" {
+		t.Fatalf("the new store's question: %+v", x)
 	}
 }
 
 // Through the real send: a word to the Epic that names no entry leaves every
 // question open; a reply names the entry it answers and resolves what that
 // entry raised; a reply whose mailing fails resolves nothing, and the retry
-// that mails it resolves it once, one change per thing that happened.
+// that mails it resolves it once. A reply whose resolution could not be
+// written is made good by the retry too, though its receipt says it was sent.
 func TestAQuestionIsResolvedOnlyByAConfirmedReply(t *testing.T) {
 	e, hub := relayWorld(t)
 	ctx := context.Background()
@@ -142,7 +227,7 @@ func TestAQuestionIsResolvedOnlyByAConfirmedReply(t *testing.T) {
 	open := func(what string) {
 		t.Helper()
 		for _, q := range []store.HubInboxEntry{q1, q2} {
-			if x := interventionOf(t, e, "session:e", store.InterventionLeadQuestion, itoa(q.Seq)); x.Status != store.InterventionOpen {
+			if x := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q); x.Status != store.InterventionOpen {
 				t.Fatalf("%s: %+v", what, x)
 			}
 		}
@@ -167,11 +252,37 @@ func TestAQuestionIsResolvedOnlyByAConfirmedReply(t *testing.T) {
 	if err != nil || res.MsgID == "" || res.InReplyTo != q1.Seq {
 		t.Fatalf("the reply: %+v %v", res, err)
 	}
-	if x := interventionOf(t, e, "session:e", store.InterventionLeadQuestion, itoa(q1.Seq)); x.Status != store.InterventionResolved || x.ResolvedReason != resolveAnswered {
+	if x := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q1); x.Status != store.InterventionResolved || x.ResolvedReason != resolveAnswered {
 		t.Fatalf("the answered question: %+v", x)
 	}
-	if x := interventionOf(t, e, "session:e", store.InterventionLeadQuestion, itoa(q2.Seq)); x.Status != store.InterventionOpen {
+	if x := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q2); x.Status != store.InterventionOpen {
 		t.Fatalf("answering the first question resolved the second: %+v", x)
+	}
+
+	// A reply to q2 whose resolution cannot be written: the reply is sent, and
+	// q2 stays open. Once the state can be written again, the same op id's
+	// replay of the delivered reply answers it.
+	dir := e.Paths.SessionDir("session:e")
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	res2, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: q2.Seq, Body: "main", OpID: "answer-2"})
+	if err != nil || res2.MsgID == "" {
+		t.Fatalf("the reply under an unwritable state: %+v %v", res2, err)
+	}
+	if x := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q2); x.Status != store.InterventionOpen {
+		t.Fatalf("a reply answered q2 with no state to record it: %+v", x)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	again, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: q2.Seq, Body: "main", OpID: "answer-2"})
+	if err != nil || !again.Replayed || again.MsgID != res2.MsgID {
+		t.Fatalf("the replay of the delivered reply: %+v %v", again, err)
+	}
+	if x := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q2); x.Status != store.InterventionResolved || x.ResolvedReason != resolveAnswered {
+		t.Fatalf("q2 after the replay of its reply: %+v", x)
 	}
 }
 
@@ -238,7 +349,7 @@ func TestARouteWithNoOwnerEscalatesAnOwnerThenHumanInterventionOnce(t *testing.T
 	at := e.Now().UTC()
 	row := keepAttentionRow(t, e, hub, session, attentionLeadError, "the lead's turn failed", at, "err-1")
 	flag := keepAttentionRow(t, e, hub, session, attentionLeadFlagPfx+AttentionReasonBlocked, "blocked", at, "flag-1")
-	errID, flagID := InterventionID(store.InterventionLeadTurnError, itoa(row.Seq)), InterventionID(store.InterventionLeadFlag, itoa(flag.Seq))
+	errID := rowInterventionID(store.InterventionLeadTurnError, sourceOfRow(t, row))
 	_, before, _, err := e.Store.JournalSince(hub, 0, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -255,7 +366,7 @@ func TestARouteWithNoOwnerEscalatesAnOwnerThenHumanInterventionOnce(t *testing.T
 	// The owner heard it: nothing escalates, the owner is recorded, and the
 	// change is on the journal.
 	e.noteInterventionRoute(ctx, row, ringOutcome{Status: ringDelivered, To: "claude-09", Route: routeOwnerHeard})
-	it := interventionOf(t, e, session, store.InterventionLeadTurnError, itoa(row.Seq))
+	it := rowIntervention(t, e, session, store.InterventionLeadTurnError, row)
 	if it.Audience.OwnerTarget != "claude-09" || it.Audience.RouteReason != routeOwnerHeard || it.Audience.EscalatedToHuman {
 		t.Fatalf("after the owner heard it: %+v", it.Audience)
 	}
@@ -265,17 +376,17 @@ func TestARouteWithNoOwnerEscalatesAnOwnerThenHumanInterventionOnce(t *testing.T
 	// Waiting for an Epic that is closing is not a missing owner; it is
 	// recorded, and escalates nothing.
 	e.noteInterventionRoute(ctx, row, ringOutcome{Status: ringWaiting, Route: routeEpicClosing})
-	if it := interventionOf(t, e, session, store.InterventionLeadTurnError, itoa(row.Seq)); it.Audience.EscalatedToHuman || it.Audience.RouteReason != routeEpicClosing {
+	if it := rowIntervention(t, e, session, store.InterventionLeadTurnError, row); it.Audience.EscalatedToHuman || it.Audience.RouteReason != routeEpicClosing {
 		t.Fatalf("an Epic closing escalated: %+v", it.Audience)
 	}
 	// A lookup that could not be read proves nothing either.
 	e.noteInterventionRoute(ctx, row, ringOutcome{Status: ringWaiting, Route: routeLookupFailed})
-	if it := interventionOf(t, e, session, store.InterventionLeadTurnError, itoa(row.Seq)); it.Audience.EscalatedToHuman || it.Audience.RouteReason != routeLookupFailed {
+	if it := rowIntervention(t, e, session, store.InterventionLeadTurnError, row); it.Audience.EscalatedToHuman || it.Audience.RouteReason != routeLookupFailed {
 		t.Fatalf("a lookup that failed escalated: %+v", it.Audience)
 	}
 	// No owner can hear it: it escalates to the human queue.
 	e.noteInterventionRoute(ctx, row, ringOutcome{Status: ringWaiting, Route: routeNoLiveOwner})
-	it = interventionOf(t, e, session, store.InterventionLeadTurnError, itoa(row.Seq))
+	it = rowIntervention(t, e, session, store.InterventionLeadTurnError, row)
 	if !it.Audience.EscalatedToHuman || it.Audience.RouteReason != routeNoLiveOwner || it.Audience.EscalateAt == nil {
 		t.Fatalf("no owner, and it did not escalate: %+v", it.Audience)
 	}
@@ -284,42 +395,32 @@ func TestARouteWithNoOwnerEscalatesAnOwnerThenHumanInterventionOnce(t *testing.T
 	if last.Event != "intervention_escalated" || !slices.Equal(last.Escalated, []string{errID}) {
 		t.Fatalf("the journal after the escalation: %+v", all)
 	}
-	// A later route of the same occurrence never escalates it again, nor
-	// notes a change the projection does not show.
-	_, cursor, _, err := e.Store.JournalSince(hub, 0, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
+	// A later route of the same occurrence never escalates it again.
 	e.noteInterventionRoute(ctx, row, ringOutcome{Status: ringWaiting, Route: routeNoLiveOwner})
 	e.noteInterventionRoute(ctx, row, ringOutcome{Status: ringDelivered, To: "claude-09", Route: routeOwnerHeard})
 	if after := changes(); len(after) != len(all)+1 || after[len(after)-1].Event != "intervention_routed" {
 		t.Fatalf("the journal after the later rings: %+v", after)
 	}
-	if _, at, _, err := e.Store.JournalSince(hub, 0, 0); err != nil || at < cursor {
-		t.Fatalf("journal cursor %d, want at least %d: %v", at, cursor, err)
-	}
 	// A flagged Epic that nobody can hear is not escalated: no ceiling.
 	e.noteInterventionRoute(ctx, flag, ringOutcome{Status: ringWaiting, Route: routeNoLiveOwner})
-	f := interventionOf(t, e, session, store.InterventionLeadFlag, itoa(flag.Seq))
+	f := rowIntervention(t, e, session, store.InterventionLeadFlag, flag)
 	if f.Audience.EscalatedToHuman || f.Audience.EscalateAt != nil || f.Audience.RouteReason != routeNoLiveOwner {
 		t.Fatalf("the flag: %+v", f.Audience)
-	}
-	if f.ID != flagID {
-		t.Fatalf("flag id %q", f.ID)
 	}
 }
 
 // An owner_then_human intervention still open when its ceiling has passed
 // escalates then — on the Hub's sweep, even though its owner heard it and the
-// delivered ring is settled — once, and the ceiling is never moved. An
-// intervention with no ceiling (a flag) has none to pass.
+// delivered ring is settled — once, and the ceiling is never moved. A publish
+// that failed after the state already said escalated is made good by the next
+// sweep, which is the only one that will look at it.
 func TestAnOwnerThenHumanInterventionEscalatesWhenItsTimeIsUp(t *testing.T) {
 	e, session, hub := interventionWorld(t)
 	ctx := context.Background()
 	at := e.Now().UTC()
 	row := keepAttentionRow(t, e, hub, session, attentionStandsStill, "stands still", at, "still-1")
 	flag := keepAttentionRow(t, e, hub, session, attentionLeadFlagPfx+AttentionReasonBlocked, "blocked", at, "flag-1")
-	it := interventionOf(t, e, session, store.InterventionStandstill, itoa(row.Seq))
+	it := rowIntervention(t, e, session, store.InterventionStandstill, row)
 	if it.Audience.EscalateAt == nil || !it.Audience.EscalateAt.Equal(at.Add(interventionEscalateAfter)) {
 		t.Fatalf("the ceiling of a standstill: %+v", it.Audience)
 	}
@@ -329,41 +430,54 @@ func TestAnOwnerThenHumanInterventionEscalatesWhenItsTimeIsUp(t *testing.T) {
 	if err := e.escalateDueInterventions(ctx, key, at.Add(interventionEscalateAfter-time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	if it := interventionOf(t, e, session, store.InterventionStandstill, itoa(row.Seq)); it.Audience.EscalatedToHuman {
+	if it := rowIntervention(t, e, session, store.InterventionStandstill, row); it.Audience.EscalatedToHuman {
 		t.Fatalf("escalated before its time: %+v", it.Audience)
 	}
-	// At the ceiling, the sweep escalates it, and notes the change.
+	// At the ceiling the sweep escalates it, but its publish fails: the state
+	// says escalated and the change is still pending.
 	_, before, _, err := e.Store.JournalSince(hub, 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	e.Now = func() time.Time { return at.Add(interventionEscalateAfter) }
-	if err := e.escalateDueInterventions(ctx, key, e.Now()); err != nil {
-		t.Fatal(err)
+	real := publishEpicState
+	publishEpicState = func(context.Context, store.Store, string) (int, error) { return 0, errors.New("the journal is down") }
+	if err := e.escalateDueInterventions(ctx, key, e.Now()); err == nil {
+		t.Fatal("the sweep reported no failure though its publish failed")
 	}
-	it = interventionOf(t, e, session, store.InterventionStandstill, itoa(row.Seq))
+	publishEpicState = real
+	it = rowIntervention(t, e, session, store.InterventionStandstill, row)
 	if !it.Audience.EscalatedToHuman || !it.Audience.EscalateAt.Equal(at.Add(interventionEscalateAfter)) || it.Audience.OwnerTarget != "claude-09" {
 		t.Fatalf("at its time: %+v", it.Audience)
+	}
+	// Nothing is due any more; the next sweep publishes what is pending.
+	if err := e.escalateDueInterventions(ctx, key, e.Now()); err != nil {
+		t.Fatal(err)
 	}
 	got, _, _, err := e.Store.JournalSince(hub, before, 0)
 	if err != nil || len(got) != 1 || got[0].Event != "intervention_escalated" || !slices.Equal(got[0].Escalated, []string{it.ID}) {
 		t.Fatalf("the journal of the ceiling: %+v %v", got, err)
 	}
-	// A second sweep escalates nothing more and notes nothing more.
+	if st, _, _ := e.Store.EpicStateOf(session); len(st.PendingOutbox) != 0 {
+		t.Fatalf("the outbox after the sweep published it: %+v", st.PendingOutbox)
+	}
+	// A further sweep escalates nothing more and notes nothing more.
 	if err := e.escalateDueInterventions(ctx, key, e.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if got2, _, _, _ := e.Store.JournalSince(hub, before, 0); len(got2) != 1 {
-		t.Fatalf("a second sweep noted %d changes: %+v", len(got2), got2)
+		t.Fatalf("a further sweep noted %d changes: %+v", len(got2), got2)
 	}
-	if f := interventionOf(t, e, session, store.InterventionLeadFlag, itoa(flag.Seq)); f.Audience.EscalatedToHuman {
+	if f := rowIntervention(t, e, session, store.InterventionLeadFlag, flag); f.Audience.EscalatedToHuman {
 		t.Fatalf("a flag escalated at the sweep: %+v", f)
 	}
 }
 
 // An owner that Rex could not be asked about is not an absent owner: the ring
 // persists the failed lookup as the route, escalates nothing, and a ring whose
-// owner can be read again records what that ring found.
+// owner can be read again records what that ring found. A block Rex says is
+// gone is an owner that is really not there: the ring records no_live_owner
+// and the intervention escalates.
 func TestALookupThatFailedIsNotAMissingOwner(t *testing.T) {
 	e, session, hub := interventionWorld(t)
 	ctx := context.Background()
@@ -378,18 +492,22 @@ func TestALookupThatFailedIsNotAMissingOwner(t *testing.T) {
 	if out.Route != routeLookupFailed {
 		t.Fatalf("the route of a failed lookup: %+v", out)
 	}
-	it := interventionOf(t, e, session, store.InterventionLeadTurnError, itoa(row.Seq))
+	it := rowIntervention(t, e, session, store.InterventionLeadTurnError, row)
 	if it.Audience.EscalatedToHuman || it.Audience.RouteReason != routeLookupFailed {
 		t.Fatalf("a failed lookup escalated: %+v", it.Audience)
 	}
-	// Rex reads again, and the owner hears it: the route says so.
+	// Rex reads again, and the owner is not there: the block is gone, which is
+	// an owner absent for good.
 	term.inspectErr = nil
-	if out, err := e.ringEntry(ctx, row, false); err != nil {
-		t.Fatalf("the ring after Rex recovered: %+v %v", out, err)
+	term.mu.Lock()
+	term.gone = true
+	term.mu.Unlock()
+	if _, err := e.ringEntry(ctx, row, false); err != nil {
+		t.Fatalf("the ring with the owner's block gone: %v", err)
 	}
-	it = interventionOf(t, e, session, store.InterventionLeadTurnError, itoa(row.Seq))
-	if it.Audience.RouteReason != routeOwnerHeard || it.Audience.OwnerTarget != "claude-09" {
-		t.Fatalf("the route after Rex recovered: %+v", it.Audience)
+	it = rowIntervention(t, e, session, store.InterventionLeadTurnError, row)
+	if it.Audience.RouteReason != routeNoLiveOwner || !it.Audience.EscalatedToHuman {
+		t.Fatalf("the route with the owner's block gone: %+v", it.Audience)
 	}
 }
 
@@ -438,11 +556,82 @@ func TestAPendingChangeIsPublishedAfterAFailedPublish(t *testing.T) {
 	}
 }
 
+// The lead's own commands recover what an earlier attempt committed and could
+// not publish: an ask and an attention flag the state could not record are
+// recorded by the idempotent replay of the same command, and a dry run writes
+// nothing.
+func TestTheLeadsRetryRecordsWhatTheStateCouldNotHold(t *testing.T) {
+	e, _, key, hub := askWorld(t)
+	ctx := context.Background()
+	dir := e.Paths.SessionDir(key.SessionID)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	req := AskRequest{Question: "Which database?"}
+	first, err := e.AskUser(ctx, leadShell, req)
+	if err != nil || !first.Added {
+		t.Fatalf("the ask while the state cannot be written: %+v %v", first, err)
+	}
+	if st, ok, _ := e.Store.EpicStateOf(key.SessionID); ok && len(st.Interventions) != 0 {
+		t.Fatalf("the state recorded an intervention it could not write: %+v", st)
+	}
+	// A dry run of the same ask writes nothing, the replay after it included.
+	dry, err := e.AskUser(ctx, leadShell, AskRequest{Question: "Which database?", DryRun: true})
+	if err != nil || dry.Added {
+		t.Fatalf("the dry run: %+v %v", dry, err)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	row, _, err := e.Store.HubInboxAt(ctx, hub, first.Seq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := e.Store.EpicStateOf(key.SessionID); ok {
+		t.Fatalf("the dry run wrote the state")
+	}
+	again, err := e.AskUser(ctx, leadShell, AskRequest{Question: "Which database?"})
+	if err != nil || !again.Replayed || again.Seq != first.Seq {
+		t.Fatalf("the replay of the ask: %+v %v", again, err)
+	}
+	if x := rowIntervention(t, e, key.SessionID, store.InterventionLeadQuestion, row); x.Status != store.InterventionOpen || x.Summary != "Which database?" {
+		t.Fatalf("the question after the replay: %+v", x)
+	}
+
+	// The same for a flag of the lead's attention.
+	flagReq := AttentionRequest{Reason: AttentionReasonBlocked}
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	kept, err := e.RecordAttention(ctx, leadShell, flagReq)
+	if err != nil || !kept.Added {
+		t.Fatalf("the flag while the state cannot be written: %+v %v", kept, err)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	flagRow, _, err := e.Store.HubInboxAt(ctx, hub, kept.Seq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayed, err := e.RecordAttention(ctx, leadShell, flagReq)
+	if err != nil || !replayed.Replayed || replayed.Seq != kept.Seq {
+		t.Fatalf("the replay of the flag: %+v %v", replayed, err)
+	}
+	if x := rowIntervention(t, e, key.SessionID, store.InterventionLeadFlag, flagRow); x.Status != store.InterventionOpen {
+		t.Fatalf("the flag after the replay: %+v", x)
+	}
+}
+
 // A continuous fault of the lead's turn is one intervention for the whole
 // unrecovered segment, however many raw reports the segment makes — each its
-// own row and its own seq, all of them routed to the one occurrence; the
-// segment ends when the lead's marks are cleared by a new turn, and a fault
-// after that, or of another lead, is a segment of its own.
+// own row and its own seq, all of them sources of the one occurrence, and each
+// routed to it; the segment ends when the lead's marks are cleared by a new
+// turn, and a fault after that, or of another lead, is a segment of its own.
 func TestAFaultSegmentIsOneInterventionUntilItRecovers(t *testing.T) {
 	e, session, hub := interventionWorld(t)
 	ctx := context.Background()
@@ -460,80 +649,129 @@ func TestAFaultSegmentIsOneInterventionUntilItRecovers(t *testing.T) {
 			limits = append(limits, x)
 		}
 	}
-	if len(errors) != 1 || errors[0].ID != InterventionID(store.InterventionLeadTurnError, itoa(first.Seq)) ||
-		errors[0].Source == nil || errors[0].Source.Seq != first.Seq ||
+	if len(errors) != 1 || errors[0].ID != rowInterventionID(store.InterventionLeadTurnError, sourceOfRow(t, first)) ||
+		len(errors[0].Sources) != 2 ||
+		!errors[0].HasSource(sourceOfRow(t, first).Hub, sourceOfRow(t, first).StoreID, first.Seq) ||
+		!errors[0].HasSource(sourceOfRow(t, second).Hub, sourceOfRow(t, second).StoreID, second.Seq) ||
 		errors[0].Severity != store.SeverityActionRequired || errors[0].Audience.Tier != store.TierOwnerThenHuman {
 		t.Fatalf("the segment's error intervention: %+v (second report was %d)", errors, second.Seq)
 	}
-	if len(limits) != 1 || limits[0].ID != InterventionID(store.InterventionLeadTurnLimit, itoa(limit.Seq)) {
+	if len(limits) != 1 || limits[0].ID != rowInterventionID(store.InterventionLeadTurnLimit, sourceOfRow(t, limit)) {
 		t.Fatalf("the limit's intervention: %+v", limits)
 	}
 	// A later report of the same segment routes its own row to that one
 	// occurrence: the route of the segment is the route of its last report.
 	e.noteInterventionRoute(ctx, second, ringOutcome{Status: ringWaiting, Route: routeNoLiveOwner})
-	seg := interventionOf(t, e, session, store.InterventionLeadTurnError, itoa(first.Seq))
+	seg := rowIntervention(t, e, session, store.InterventionLeadTurnError, first)
 	if seg.Audience.RouteReason != routeNoLiveOwner || !seg.Audience.EscalatedToHuman || seg.ID != errors[0].ID {
 		t.Fatalf("the segment after its second report: %+v", seg)
 	}
 	// The lead turns again: the error segment of that lead recovers, the
 	// limit's stays until its own mark clears.
 	e.resolveFaultInterventions(ctx, session, "codex-01", e.incarnationOf("codex-01"), at.Add(2*time.Minute))
-	if x := interventionOf(t, e, session, store.InterventionLeadTurnError, itoa(first.Seq)); x.Status != store.InterventionResolved ||
+	if x := rowIntervention(t, e, session, store.InterventionLeadTurnError, first); x.Status != store.InterventionResolved ||
 		x.ResolvedReason != resolveRecovered || x.ResolvedAt == nil {
 		t.Fatalf("after the lead turned: %+v", x)
 	}
-	if x := interventionOf(t, e, session, store.InterventionLeadTurnLimit, itoa(limit.Seq)); x.Status != store.InterventionResolved {
+	if x := rowIntervention(t, e, session, store.InterventionLeadTurnLimit, limit); x.Status != store.InterventionResolved {
 		t.Fatalf("the limit after a recovery: %+v", x)
 	}
 	// A new fault after the recovery is a segment of its own.
 	third := keepAttentionRow(t, e, hub, session, attentionLeadError, "turn failed at t3", at.Add(3*time.Minute), "err-3")
-	if x := interventionOf(t, e, session, store.InterventionLeadTurnError, itoa(third.Seq)); x.Status != store.InterventionOpen {
+	if x := rowIntervention(t, e, session, store.InterventionLeadTurnError, third); x.Status != store.InterventionOpen {
 		t.Fatalf("the new segment: %+v", x)
 	}
 	// A recovery of another lead's process leaves this segment open.
 	e.resolveFaultInterventions(ctx, session, "codex-01", "1:2", at.Add(4*time.Minute))
-	if x := interventionOf(t, e, session, store.InterventionLeadTurnError, itoa(third.Seq)); x.Status != store.InterventionOpen {
+	if x := rowIntervention(t, e, session, store.InterventionLeadTurnError, third); x.Status != store.InterventionOpen {
 		t.Fatalf("another process's recovery closed the segment: %+v", x)
 	}
 }
 
-// Reviving an Epic whose lead is back resolves what the lead before it left:
-// the departure, and any fault of its turns — a new lead's fault is its own
-// segment, not the stale one.
-func TestReviveResolvesTheDepartedInterventionAndTheOldLeadsFault(t *testing.T) {
+// A route that comes late for a report of a segment already recovered reaches
+// the segment that accepted it, and no later one of the same lead process: the
+// first report's row says nothing of the segment opened after it.
+func TestADelayedRouteReachesOnlyTheSegmentThatAcceptedItsReport(t *testing.T) {
 	e, session, hub := interventionWorld(t)
 	ctx := context.Background()
 	at := e.Now().UTC()
-	left := keepAttentionRow(t, e, hub, session, attentionLeadLeft, "the lead left", at, "left-1")
-	fault := keepAttentionRow(t, e, hub, session, attentionLeadError, "the lead's turn failed", at, "err-1")
-	if x := interventionOf(t, e, session, store.InterventionLeadDeparted, itoa(left.Seq)); x.Status != store.InterventionOpen {
-		t.Fatalf("the departure: %+v", x)
+	old := keepAttentionRow(t, e, hub, session, attentionLeadError, "turn failed at t1", at, "err-1")
+	e.noteInterventionRoute(ctx, old, ringOutcome{Status: ringDelivered, To: "claude-09", Route: routeOwnerHeard})
+	e.resolveFaultInterventions(ctx, session, "codex-01", e.incarnationOf("codex-01"), at.Add(time.Minute))
+	fresh := keepAttentionRow(t, e, hub, session, attentionLeadError, "turn failed at t2", at.Add(2*time.Minute), "err-2")
+	e.noteInterventionRoute(ctx, fresh, ringOutcome{Status: ringDelivered, To: "claude-09", Route: routeOwnerHeard})
+	// The delayed outcome of the recovered segment's report arrives now.
+	e.noteInterventionRoute(ctx, old, ringOutcome{Status: ringWaiting, Route: routeNoLiveOwner})
+	if x := rowIntervention(t, e, session, store.InterventionLeadTurnError, old); x.Status != store.InterventionResolved || x.Audience.RouteReason != routeOwnerHeard ||
+		x.Audience.EscalatedToHuman {
+		t.Fatalf("the recovered segment took the delayed route: %+v", x)
 	}
-	if x := interventionOf(t, e, session, store.InterventionLeadTurnError, itoa(fault.Seq)); x.Status != store.InterventionOpen {
-		t.Fatalf("the fault: %+v", x)
-	}
-	e.resolveFaultInterventions(ctx, session, "", "", at.Add(time.Minute))
-	e.resolveDepartedOnRevive(ctx, session, at.Add(time.Minute))
-	if x := interventionOf(t, e, session, store.InterventionLeadDeparted, itoa(left.Seq)); x.Status != store.InterventionResolved || x.ResolvedReason != resolveTakenOver {
-		t.Fatalf("the departure after the revive: %+v", x)
-	}
-	if x := interventionOf(t, e, session, store.InterventionLeadTurnError, itoa(fault.Seq)); x.Status != store.InterventionResolved || x.ResolvedReason != resolveRecovered {
-		t.Fatalf("the old lead's fault after the revive: %+v", x)
-	}
-	// The lead's next fault is a segment of its own.
-	next := keepAttentionRow(t, e, hub, session, attentionLeadError, "turn failed again", at.Add(2*time.Minute), "err-2")
-	if x := interventionOf(t, e, session, store.InterventionLeadTurnError, itoa(next.Seq)); x.Status != store.InterventionOpen || x.ID != InterventionID(store.InterventionLeadTurnError, itoa(next.Seq)) {
-		t.Fatalf("the fault after the revive: %+v", x)
+	now := rowIntervention(t, e, session, store.InterventionLeadTurnError, fresh)
+	if now.Audience.RouteReason != routeOwnerHeard || now.Audience.EscalatedToHuman {
+		t.Fatalf("the live segment took the delayed route of the one before it: %+v", now.Audience)
 	}
 }
 
-// consumer is a consumer of the projection, holding what it has read: the
-// Epics by session id and the Hub journal cursor it read them through. Its
-// one rule is the contract of `hub watch`: a change whose rev is not newer
-// than the revision the consumer holds of that Epic is one it already has
-// (the snapshot it took committed before its publish), so it adds nothing; a
-// change that is newer is made good by re-reading that Epic (`corex epic
-// state <session>`), whose revision is the state it shows.
+// Reviving an Epic whose lead is back settles what the lead before it left: the
+// departure, and a fault of the lead before it — another process's segment
+// ends at the takeover. A live lead's own open fault stands: a revive that
+// finds the lead running is no new turn of it.
+func TestReviveSettlesTheOldLeadsFaultAndKeepsTheLiveLeads(t *testing.T) {
+	e, session, hub := interventionWorld(t)
+	ctx := context.Background()
+	at := e.Now().UTC()
+	key := core.SessionKey{Server: fakeServer, SessionID: session}
+	// The lead runs as one process, with a fault segment open.
+	old := keepAttentionRow(t, e, hub, session, attentionLeadError, "turn failed at t1", at, "err-old")
+	// A new process of the same lead took over: another incarnation, and a
+	// segment of its own that is open now.
+	seedL := seedOf(recordOf(t, e, "codex-01"))
+	seedL.AgentPID = os.Getpid() + 1
+	plant(t, e, seedL)
+	mine := keepAttentionRow(t, e, hub, session, attentionLeadError, "turn failed at t2", at.Add(time.Minute), "err-mine")
+	if x, y := rowIntervention(t, e, session, store.InterventionLeadTurnError, old), rowIntervention(t, e, session, store.InterventionLeadTurnError, mine); x.ID == y.ID {
+		t.Fatalf("two incarnations share a segment: %+v %+v", x, y)
+	}
+	// The revive settles what the lead before left, and leaves the live
+	// lead's own segment as it stands.
+	e.settleRevived(ctx, key, &ReviveResult{})
+	if x := rowIntervention(t, e, session, store.InterventionLeadTurnError, old); x.Status != store.InterventionResolved || x.ResolvedReason != resolveTakenOver {
+		t.Fatalf("the predecessor's segment after the revive: %+v", x)
+	}
+	if x := rowIntervention(t, e, session, store.InterventionLeadTurnError, mine); x.Status != store.InterventionOpen {
+		t.Fatalf("the live lead's segment after the revive: %+v", x)
+	}
+	// A revive of an Epic whose lead runs on (no takeover) leaves its segment
+	// open too.
+	e.settleRevived(ctx, key, &ReviveResult{})
+	if x := rowIntervention(t, e, session, store.InterventionLeadTurnError, mine); x.Status != store.InterventionOpen {
+		t.Fatalf("the live lead's segment after a second revive: %+v", x)
+	}
+}
+
+// Reviving an Epic whose lead is back resolves the departure it recorded: the
+// intervention of a lead_departed entry ends when a lead of the Epic is live.
+func TestReviveResolvesTheDepartedIntervention(t *testing.T) {
+	e, session, hub := interventionWorld(t)
+	ctx := context.Background()
+	at := e.Now().UTC()
+	row := keepAttentionRow(t, e, hub, session, attentionLeadLeft, "the lead left", at, "left-1")
+	if x := rowIntervention(t, e, session, store.InterventionLeadDeparted, row); x.Status != store.InterventionOpen {
+		t.Fatalf("the departure: %+v", x)
+	}
+	e.resolveDepartedOnRevive(ctx, session, at.Add(time.Minute))
+	if x := rowIntervention(t, e, session, store.InterventionLeadDeparted, row); x.Status != store.InterventionResolved || x.ResolvedReason != resolveTakenOver {
+		t.Fatalf("the departure after the revive: %+v", x)
+	}
+}
+
+// consumer holds what it has read of a Hub's projection: each Epic as the
+// Hub's own read of it gave it (EpicStates, scoped to the Hub), and the
+// journal cursor it read through. It follows the contract of `hub watch`:
+// every change is an edge, taken in cursor order whatever the revision; a
+// change's rev only says whether a copy needs re-reading (not newer than the
+// state_seq held: no; newer, or none held: re-read that Epic through the
+// Hub's read, which drops an Epic the Hub no longer holds).
 type consumer struct {
 	e      Env
 	hub    string
@@ -541,30 +779,61 @@ type consumer struct {
 	cursor int64
 }
 
-// apply reads the changes after the cursor (at most limit of them, 0 for
-// all), takes what the contract says to take, and returns the changes it
-// passed over as already held.
-func (c *consumer) apply(t *testing.T, limit int) (refetched, held []store.JournalEntry) {
+// consumerAt is a consumer holding snap and the cursor it was taken at.
+func consumerAt(t *testing.T, e Env, hub string, snap EpicStatesResult) *consumer {
+	t.Helper()
+	c := &consumer{e: e, hub: hub, views: map[string]EpicStateView{}, cursor: snap.Cursor}
+	for _, v := range snap.Items {
+		c.views[v.SessionID] = v
+	}
+	return c
+}
+
+// processedChange is a change the consumer took, and whether it re-read its
+// Epic.
+type processedChange struct {
+	store.JournalEntry
+	Refetched bool
+}
+
+// process reads the changes after the cursor (at most limit of them, 0 for
+// all), takes each edge, and re-reads the Epic of a change whose rev is newer
+// than the copy it holds (or of a change of an Epic it holds none of).
+func (c *consumer) process(t *testing.T, limit int) []processedChange {
 	t.Helper()
 	w, err := c.e.WatchHub(context.Background(), userEnv, HubWatchRequest{Hub: c.hub, Since: c.cursor, Limit: limit})
 	if err != nil || w.Gap {
 		t.Fatalf("the changes after %d: %+v %v", c.cursor, w, err)
 	}
+	var out []processedChange
 	for _, ch := range w.Changes {
-		if v, ok := c.views[ch.Session]; ok && ch.Rev <= v.StateSeq {
-			held = append(held, ch)
-			continue
+		pc := processedChange{JournalEntry: ch}
+		if v, ok := c.views[ch.Session]; !ok || ch.Rev > v.StateSeq {
+			pc.Refetched = true
+			c.refetch(t, ch.Session)
 		}
-		refetched = append(refetched, ch)
-		v, err := c.e.EpicStateOf(ch.Session)
-		if err != nil {
-			delete(c.views, ch.Session)
-			continue
-		}
-		c.views[ch.Session] = v
+		out = append(out, pc)
 	}
 	c.cursor = w.NextCursor
-	return refetched, held
+	return out
+}
+
+// refetch reads one Epic through the Hub's scoped read: an Epic the Hub no
+// longer holds is refused as not linked, and the consumer drops it.
+func (c *consumer) refetch(t *testing.T, session string) {
+	t.Helper()
+	res, err := c.e.EpicStates(context.Background(), userEnv, EpicStateRequest{Session: session, Hub: c.hub})
+	if err != nil {
+		if code, reason := faultReason(err); code == fault.PermissionDenied && reason == core.ReasonNotLinked {
+			delete(c.views, session)
+			return
+		}
+		t.Fatalf("the read of %s at %s: %v", session, c.hub, err)
+	}
+	if res.Total != 1 || res.Items[0].SessionID != session {
+		t.Fatalf("the read of %s at %s: %+v", session, c.hub, res)
+	}
+	c.views[session] = res.Items[0]
 }
 
 // sameViews reports whether two projections show the same Epics, with the
@@ -586,21 +855,29 @@ func sameViews(a, b map[string]EpicStateView) bool {
 	return true
 }
 
+// viewsOf is the projection of a snapshot's items.
+func viewsOf(s EpicStatesResult) map[string]EpicStateView {
+	out := map[string]EpicStateView{}
+	for _, v := range s.Items {
+		out[v.SessionID] = v
+	}
+	return out
+}
+
 // The snapshot names the cursor it was taken at, the changes after that
 // cursor are the very next ones in journal order, a cursor the journal cannot
-// honour is a gap with no changes, and a consumer following the contract
-// (consumer.apply) holds the projection a fresh snapshot shows — through a
-// change published after its snapshot, a change whose rev the snapshot
-// already has, an Epic the snapshot did not hold, a route change and an
-// escalation — with the pages it is given.
+// honour is a gap with no changes, and a consumer following the contract holds
+// the projection a fresh snapshot shows — through every edge, a snapshot
+// taken before a change was published, an Epic the snapshot did not hold, an
+// Epic the Hub no longer holds, and a change of an Epic linked to two Hubs.
 func TestEpicStateSnapshotAndHubWatch(t *testing.T) {
 	e, session, hub := interventionWorld(t)
 	ctx := context.Background()
 	at := e.Now().UTC()
 	key := core.NewHubKey(fakeServer, hub)
-	snap := func() EpicStatesResult {
+	snap := func(h string) EpicStatesResult {
 		t.Helper()
-		res, err := e.EpicStates(ctx, userEnv, EpicStateRequest{All: true, Hub: hub})
+		res, err := e.EpicStates(ctx, userEnv, EpicStateRequest{All: true, Hub: h})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -615,15 +892,15 @@ func TestEpicStateSnapshotAndHubWatch(t *testing.T) {
 		return res
 	}
 
-	s0 := snap()
+	s0 := snap(hub)
 	if s0.Total != 0 || s0.Cursor != 0 {
 		t.Fatalf("an empty Hub: %+v", s0)
 	}
 	// One question opens: the state commits the intervention and the journal
 	// carries the change, with the revision of the state that made it.
 	q := keepAttentionRow(t, e, hub, session, attentionQuestion, "Which one?", at, "ask-1")
-	s1 := snap()
-	if s1.Total != 1 || s1.Cursor != 1 || len(s1.Items[0].Interventions) != 1 || s1.Items[0].Interventions[0].ID != InterventionID(store.InterventionLeadQuestion, itoa(q.Seq)) {
+	s1 := snap(hub)
+	if s1.Total != 1 || s1.Cursor != 1 || len(s1.Items[0].Interventions) != 1 || s1.Items[0].Interventions[0].ID != rowInterventionID(store.InterventionLeadQuestion, sourceOfRow(t, q)) {
 		t.Fatalf("after one question: %+v", s1)
 	}
 	w1 := watch(s0.Cursor)
@@ -641,11 +918,10 @@ func TestEpicStateSnapshotAndHubWatch(t *testing.T) {
 		t.Fatalf("a cursor past the end: %+v", w)
 	}
 
-	// The answer resolves it: a second change, and the snapshot taken at the
-	// first cursor brought up to date by the changes since it is the later
-	// snapshot's projection.
+	// The answer resolves it: a second change, and a consumer that read the
+	// first snapshot and follows the contract holds the later projection.
 	e.resolveInterventionOfReply(ctx, session, q, at.Add(time.Minute))
-	s2 := snap()
+	s2 := snap(hub)
 	if s2.Cursor != 2 || s2.Items[0].Interventions[0].Status != store.InterventionResolved || s2.Items[0].Interventions[0].ResolvedReason != resolveAnswered {
 		t.Fatalf("after the answer: %+v", s2)
 	}
@@ -654,77 +930,80 @@ func TestEpicStateSnapshotAndHubWatch(t *testing.T) {
 		w2.Changes[0].Resolved[0].ID != s2.Items[0].Interventions[0].ID || w2.Changes[0].Resolved[0].Reason != resolveAnswered {
 		t.Fatalf("the change of the answer: %+v", w2)
 	}
-
-	// A consumer that read the first snapshot and follows the contract holds
-	// the later projection, one page of one change at a time.
 	c := consumerAt(t, e, hub, s1)
-	if refetched, held := c.apply(t, 1); len(refetched) != 1 || len(held) != 0 {
-		t.Fatalf("the answer's change: refetched %+v held %+v", refetched, held)
+	got := c.process(t, 1)
+	if len(got) != 1 || !got[0].Refetched || got[0].Event != "intervention_resolved" {
+		t.Fatalf("the answer's edge: %+v", got)
 	}
-	if !sameViews(c.views, map[string]EpicStateView{session: s2.Items[0]}) || c.cursor != s2.Cursor {
+	if !sameViews(c.views, viewsOf(s2)) || c.cursor != s2.Cursor {
 		t.Fatalf("the consumer after the answer: %+v at %d", c.views, c.cursor)
 	}
 
+	// Route, escalation, and recovery all happen before the consumer polls:
+	// it takes all three edges (paged one at a time), and re-reads the Epic
+	// only when its copy is older than the change.
+	fault := keepAttentionRow(t, e, hub, session, attentionLeadError, "the lead's turn failed", at.Add(time.Minute), "err-1")
+	e.noteInterventionRoute(ctx, fault, ringOutcome{Status: ringDelivered, To: "claude-09", Route: routeOwnerHeard})
+	e.noteInterventionRoute(ctx, fault, ringOutcome{Status: ringWaiting, Route: routeNoLiveOwner})
+	e.resolveFaultInterventions(ctx, session, "codex-01", e.incarnationOf("codex-01"), at.Add(2*time.Minute))
+	s3 := snap(hub)
+	if s3.Cursor != 6 || s3.Items[0].StateSeq != 6 {
+		t.Fatalf("the snapshot after the four changes: cursor %d rev %d", s3.Cursor, s3.Items[0].StateSeq)
+	}
+	var edges []processedChange
+	for range 4 {
+		edges = append(edges, c.process(t, 1)...)
+	}
+	if len(edges) != 4 || edges[0].Event != "intervention_opened" || edges[1].Event != "intervention_routed" ||
+		edges[2].Event != "intervention_escalated" || edges[3].Event != "intervention_resolved" {
+		t.Fatalf("the edges: %+v", edges)
+	}
+	if !edges[0].Refetched || edges[1].Refetched || edges[2].Refetched || edges[3].Refetched {
+		t.Fatalf("the re-reads: %v %v %v %v (the first re-read already holds the last revision)", edges[0].Refetched, edges[1].Refetched, edges[2].Refetched, edges[3].Refetched)
+	}
+	segID := rowInterventionID(store.InterventionLeadTurnError, sourceOfRow(t, fault))
+	if !slices.Equal(edges[0].Opened, []string{segID}) || !slices.Equal(edges[1].Updated, []string{segID}) ||
+		!slices.Equal(edges[2].Escalated, []string{segID}) || len(edges[3].Resolved) != 1 || edges[3].Resolved[0].ID != segID || edges[3].Resolved[0].Reason != resolveRecovered {
+		t.Fatalf("the edges' ids: %+v", edges)
+	}
+	if !sameViews(c.views, viewsOf(s3)) || c.cursor != s3.Cursor {
+		t.Fatalf("the consumer after the four edges: %+v at %d", c.views, c.cursor)
+	}
+
 	// A change committed but not yet published is already in the snapshot
-	// taken after it: the consumer's snapshot holds the newer revision, and
-	// when the publish comes the change is one it already has.
+	// taken after it: a consumer that reads that snapshot needs no re-read on
+	// the change when it is published, and one that read before it does.
 	real := publishEpicState
 	publishEpicState = func(context.Context, store.Store, string) (int, error) { return 0, errors.New("the journal is down") }
 	t.Cleanup(func() { publishEpicState = real })
-	still := keepAttentionRow(t, e, hub, session, attentionStandsStill, "stands still", at.Add(2*time.Minute), "still-1")
+	keepAttentionRow(t, e, hub, session, attentionStandsStill, "stands still", at.Add(3*time.Minute), "still-1")
 	publishEpicState = real
-	s3 := snap()
-	if s3.Cursor != 2 || s3.Items[0].StateSeq != s2.Items[0].StateSeq+1 || len(s3.Items[0].Interventions) != 2 {
-		t.Fatalf("the snapshot with a change pending: %+v", s3)
+	s4 := snap(hub)
+	if s4.Cursor != s3.Cursor || s4.Items[0].StateSeq != s3.Items[0].StateSeq+1 {
+		t.Fatalf("the snapshot with a change pending: cursor %d rev %d", s4.Cursor, s4.Items[0].StateSeq)
 	}
-	// The consumer holding s2 has read the changes through cursor 2; the
-	// pending change is not in the journal yet.
-	if refetched, held := c.apply(t, 0); len(refetched) != 0 || len(held) != 0 || c.cursor != 2 {
-		t.Fatalf("changes before the publish: refetched %+v held %+v cursor %d", refetched, held, c.cursor)
+	if got := c.process(t, 0); len(got) != 0 {
+		t.Fatalf("changes before the publish: %+v", got)
 	}
-	// The publish makes it good: the standstill's own open, at the
-	// revision of the state that holds it.
-	if err := e.publishPendingNow(ctx, still.Epic); err != nil {
+	if err := e.publishPendingNow(ctx, session); err != nil {
 		t.Fatal(err)
 	}
-	w3 := watch(s2.Cursor)
-	if w3.Gap || len(w3.Changes) != 1 || w3.Changes[0].Rev != s3.Items[0].StateSeq || w3.Changes[0].Session != session {
-		t.Fatalf("the changes of the pending publish: %+v", w3)
+	w4 := watch(s3.Cursor)
+	if w4.Gap || len(w4.Changes) != 1 || w4.Changes[0].Rev != s4.Items[0].StateSeq {
+		t.Fatalf("the publish of the pending change: %+v", w4)
 	}
-	// A consumer whose snapshot already has that revision (it was taken
-	// after the commit, before the publish) passes the change over as one it
-	// already has, and its projection is the snapshot's.
-	c = consumerAt(t, e, hub, s3)
-	if refetched, held := c.apply(t, 0); len(refetched) != 0 || len(held) != 1 || c.cursor != w3.NextCursor {
-		t.Fatalf("the delayed change: refetched %+v held %+v cursor %d", refetched, held, c.cursor)
+	ahead := consumerAt(t, e, hub, s4)
+	if got := ahead.process(t, 0); len(got) != 1 || got[0].Refetched || got[0].Event != "intervention_opened" {
+		t.Fatalf("the change against a snapshot that already holds it: %+v", got)
 	}
-	if !sameViews(c.views, map[string]EpicStateView{session: s3.Items[0]}) {
-		t.Fatalf("the consumer after the delayed change: %+v", c.views)
+	if !sameViews(ahead.views, viewsOf(s4)) {
+		t.Fatalf("the consumer whose snapshot already held it: %+v", ahead.views)
 	}
-	// A consumer that had read up to s2 (rev 2) refetches on the change and
-	// holds the snapshot's projection.
-	old := consumerAt(t, e, hub, s2)
-	if refetched, _ := old.apply(t, 0); len(refetched) != 1 {
-		t.Fatalf("an older consumer refetched %+v", refetched)
+	if got := c.process(t, 0); len(got) != 1 || !got[0].Refetched || got[0].Event != "intervention_opened" {
+		t.Fatalf("the change against a copy that does not: %+v", got)
 	}
-	if !sameViews(old.views, map[string]EpicStateView{session: s3.Items[0]}) {
-		t.Fatalf("the older consumer after the change: %+v", old.views)
-	}
-
-	// A route change and an escalation are changes of the journal too: the
-	// consumer refetches on each and holds what the projection shows.
-	e.noteInterventionRoute(ctx, still, ringOutcome{Status: ringDelivered, To: "claude-09", Route: routeOwnerHeard})
-	refetched, _ := c.apply(t, 0)
-	if len(refetched) != 1 || refetched[0].Event != "intervention_routed" || !slices.Equal(refetched[0].Updated, []string{InterventionID(store.InterventionStandstill, itoa(still.Seq))}) {
-		t.Fatalf("the route's change: %+v", refetched)
-	}
-	e.noteInterventionRoute(ctx, still, ringOutcome{Status: ringWaiting, Route: routeNoLiveOwner})
-	refetched, _ = c.apply(t, 0)
-	if len(refetched) != 1 || refetched[0].Event != "intervention_escalated" || refetched[0].Rev <= s3.Items[0].StateSeq {
-		t.Fatalf("the escalation's change: %+v", refetched)
-	}
-	if s4 := snap(); !sameViews(c.views, map[string]EpicStateView{session: s4.Items[0]}) {
-		t.Fatalf("after the escalation: consumer %+v, snapshot %+v", c.views, s4.Items[0])
+	if !sameViews(c.views, viewsOf(s4)) || c.cursor != w4.NextCursor {
+		t.Fatalf("the consumer after the pending publish: %+v", c.views)
 	}
 
 	// An Epic the consumer's snapshot did not hold is added by its first
@@ -736,38 +1015,54 @@ func TestEpicStateSnapshotAndHubWatch(t *testing.T) {
 	if err := e.Store.PutLink(core.Link{Hub: key, Epic: core.SessionKey{Server: fakeServer, SessionID: other}}); err != nil {
 		t.Fatal(err)
 	}
-	row := keepAttentionRow(t, e, hub, other, attentionLeadError, "the lead's turn failed", at.Add(3*time.Minute), "err-1")
-	refetched, _ = c.apply(t, 0)
-	if len(refetched) != 1 || refetched[0].Session != other || !slices.Equal(refetched[0].Opened, []string{InterventionID(store.InterventionLeadTurnError, itoa(row.Seq))}) {
-		t.Fatalf("the absent Epic's first change: %+v", refetched)
+	row := keepAttentionRow(t, e, hub, other, attentionLeadError, "the lead's turn failed", at.Add(4*time.Minute), "err-1")
+	got = c.process(t, 0)
+	if len(got) != 1 || !got[0].Refetched || got[0].Session != other || !slices.Equal(got[0].Opened, []string{rowInterventionID(store.InterventionLeadTurnError, sourceOfRow(t, row))}) {
+		t.Fatalf("the absent Epic's first change: %+v", got)
 	}
-	s5 := snap()
-	want := map[string]EpicStateView{}
-	for _, v := range s5.Items {
-		want[v.SessionID] = v
+	if s5 := snap(hub); !sameViews(c.views, viewsOf(s5)) {
+		t.Fatalf("after the absent Epic: consumer %+v, snapshot %+v", c.views, s5.Items)
 	}
-	if !sameViews(c.views, want) {
-		t.Fatalf("after the absent Epic: consumer %+v", c.views)
+
+	// A change may name an Epic the Hub no longer holds: committed while the
+	// Epic was linked to a second Hub, published after the link was gone. The
+	// Hub's own read refuses the Epic, and the consumer drops it.
+	hubB := physical(t, t.TempDir())
+	keyB := core.NewHubKey(fakeServer, hubB)
+	linkB := core.Link{Hub: keyB, Epic: core.SessionKey{Server: fakeServer, SessionID: session}}
+	if err := e.Store.PutLink(linkB); err != nil {
+		t.Fatal(err)
+	}
+	publishEpicState = func(context.Context, store.Store, string) (int, error) { return 0, errors.New("the journal is down") }
+	lost := keepAttentionRow(t, e, hub, session, attentionQuestion, "For the second Hub?", at.Add(5*time.Minute), "ask-b")
+	publishEpicState = real
+	if _, err := e.Store.DeleteLink(linkB); err != nil {
+		t.Fatal(err)
+	}
+	b0 := snap(hubB)
+	if b0.Total != 0 || b0.Cursor != 0 {
+		t.Fatalf("the second Hub after the unlink: %+v", b0)
+	}
+	if err := e.publishPendingNow(ctx, session); err != nil {
+		t.Fatal(err)
+	}
+	if w := watch(s3.Cursor); w.Gap {
+		t.Fatalf("the first Hub's journal: %+v", w)
+	}
+	cb := consumerAt(t, e, hubB, b0)
+	wB, err := e.WatchHub(ctx, userEnv, HubWatchRequest{Hub: hubB, Since: 0})
+	if err != nil || wB.Gap || len(wB.Changes) != 1 || wB.Changes[0].Session != session ||
+		!slices.Equal(wB.Changes[0].Opened, []string{rowInterventionID(store.InterventionLeadQuestion, sourceOfRow(t, lost))}) {
+		t.Fatalf("the second Hub's change: %+v %v", wB, err)
+	}
+	gotB := cb.process(t, 0)
+	if len(gotB) != 1 || !gotB[0].Refetched || len(cb.views) != 0 {
+		t.Fatalf("the consumer of the second Hub: %+v %+v", gotB, cb.views)
+	}
+	if b1 := snap(hubB); b1.Total != 0 || b1.Cursor != 1 {
+		t.Fatalf("the second Hub's snapshot after the publish: %+v", b1)
 	}
 }
-
-// consumerAt is a consumer holding snap and the cursor it was taken at.
-func consumerAt(t *testing.T, e Env, hub string, snap EpicStatesResult) *consumer {
-	t.Helper()
-	c := &consumer{e: e, hub: hub, views: map[string]EpicStateView{}, cursor: snap.Cursor}
-	for _, v := range snap.Items {
-		c.views[v.SessionID] = v
-	}
-	return c
-}
-
-// publishPendingNow publishes the Epic's pending outbox as its writer would.
-func (e Env) publishPendingNow(ctx context.Context, session string) error {
-	_, err := publishEpicState(ctx, e.Store, session)
-	return err
-}
-
-func itoa(n int64) string { return strconv.FormatInt(n, 10) }
 
 // An Epic linked to two Hubs publishes its changes to both: the snapshot of
 // the second Hub holds the Epic (epicOfHub), and its journal carries the
@@ -790,7 +1085,7 @@ func TestAnEpicOfTwoHubsChangesBothJournals(t *testing.T) {
 		t.Fatalf("the second Hub after the change: %+v %v", after, err)
 	}
 	w, err := e.WatchHub(ctx, userEnv, HubWatchRequest{Hub: hubB, Since: 0})
-	if err != nil || w.Gap || len(w.Changes) != 1 || !slices.Equal(w.Changes[0].Opened, []string{InterventionID(store.InterventionLeadQuestion, itoa(q.Seq))}) {
+	if err != nil || w.Gap || len(w.Changes) != 1 || !slices.Equal(w.Changes[0].Opened, []string{rowInterventionID(store.InterventionLeadQuestion, sourceOfRow(t, q))}) {
 		t.Fatalf("the second Hub's changes: %+v %v", w, err)
 	}
 	// The first Hub's journal carries the same change at its own cursor.
@@ -799,3 +1094,40 @@ func TestAnEpicOfTwoHubsChangesBothJournals(t *testing.T) {
 		t.Fatalf("the first Hub's changes: %+v %v", wA, err)
 	}
 }
+
+// An Epic granted to a personal agent of a Hub by an older session-keyed link
+// (one that names no Hub) is of that Hub as much as of its own: its snapshot
+// holds the Epic and its journal carries its changes.
+func TestASessionKeyedLinkCountsItsHubsSession(t *testing.T) {
+	e, session, hubA := interventionWorld(t)
+	ctx := context.Background()
+	hubB := physical(t, t.TempDir())
+	putHub(t, e, "session:p2", core.NewHubKey(fakeServer, hubB))
+	add(t, e, seed{Handle: "claude-10", Kind: core.Claude, Role: core.PersonalRole, Server: fakeServer, BlockID: "block:p2",
+		SessionID: "session:p2", Cwd: hubB, AgentPID: os.Getpid(), AdoptedAt: e.Now()})
+	if err := e.Store.PutLink(core.Link{Personal: core.SessionKey{Server: fakeServer, SessionID: "session:p2"},
+		Epic: core.SessionKey{Server: fakeServer, SessionID: session}}); err != nil {
+		t.Fatal(err)
+	}
+	q := keepAttentionRow(t, e, hubA, session, attentionQuestion, "Which one?", e.Now().UTC(), "ask-1")
+	got, err := e.EpicStates(ctx, userEnv, EpicStateRequest{All: true, Hub: hubB})
+	if err != nil || got.Total != 1 || got.Items[0].SessionID != session || got.Cursor != 1 ||
+		len(got.Items[0].Interventions) != 1 || got.Items[0].Interventions[0].ID != rowInterventionID(store.InterventionLeadQuestion, sourceOfRow(t, q)) {
+		t.Fatalf("the Hub of the linked personal session: %+v %v", got, err)
+	}
+	w, err := e.WatchHub(ctx, userEnv, HubWatchRequest{Hub: hubB, Since: 0})
+	if err != nil || w.Gap || len(w.Changes) != 1 || w.Changes[0].Event != "intervention_opened" {
+		t.Fatalf("the journal of the linked personal session's Hub: %+v %v", w, err)
+	}
+}
+
+// publishPendingNow publishes the Epic's pending outbox as its writer would.
+func (e Env) publishPendingNow(ctx context.Context, session string) error {
+	_, err := publishEpicState(ctx, e.Store, session)
+	return err
+}
+
+func itoa(n int64) string { return strconv.FormatInt(n, 10) }
+
+// explain is the string of a value for a failure message.
+func explain(v any) string { return fmt.Sprintf("%+v", v) }
