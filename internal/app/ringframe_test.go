@@ -79,7 +79,7 @@ func TestAHandBackRingCarriesNoReport(t *testing.T) {
 	for _, want := range []string{
 		"hand_back_seq: 2", `digest: "sha256:abc"`, "grant_revision: 1", "body_bytes: 312",
 		"`corex hub inbox --since 0 --limit 1`",
-		"`corex epic show " + key.SessionID + " --fields lifecycle,obligations,hand_back`",
+		"`corex epic show " + key.SessionID + "`",
 	} {
 		if !strings.Contains(m, want) {
 			t.Errorf("the hand-back's ring lacks %q:\n%s", want, m)
