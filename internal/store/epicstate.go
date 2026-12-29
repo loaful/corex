@@ -436,9 +436,7 @@ func (st *EpicState) checkOutboxable() error {
 		if len(e.Targets) == 0 {
 			continue
 		}
-		j := JournalEntry{Schema: EpicStateSchema, Seq: math.MaxInt64, At: e.At, Session: st.SessionID, Rev: e.Rev, OutSeq: e.Seq,
-			Kind: e.Kind, Event: e.Event, Opened: e.Opened, Resolved: e.Resolved}
-		if _, err := journalLine(j); err != nil {
+		if _, err := journalLine(journalFor(st.SessionID, e, math.MaxInt64)); err != nil {
 			return fmt.Errorf("the change %d of %s cannot be published: %w", e.Seq, st.SessionID, err)
 		}
 	}
@@ -526,8 +524,20 @@ type JournalEntry struct {
 	Event    string       `json:"event,omitempty"`
 	Opened   []string     `json:"opened,omitempty"`
 	Resolved []Resolution `json:"resolved,omitempty"`
+	// Extras are the members of the pending change this corex has no field
+	// for, kept under a name of their own (journalFor): a member a later corex
+	// added to a change never stands where the journal's own fields are.
+	Extras jsontext.Value `json:"extras,omitempty"`
 	// Unknown is what a later corex wrote here (unknown.go).
 	Unknown jsontext.Value `json:",embed"`
+}
+
+// journalFor is the journal entry the pending change e of session publishes at
+// cursor seq: the one conversion both the commit preflight (checkOutboxable)
+// and the append use, so what is sized at commit is what is written.
+func journalFor(session string, e OutboxEntry, seq int64) JournalEntry {
+	return JournalEntry{Schema: EpicStateSchema, Seq: seq, At: e.At.UTC(), Session: session, Rev: e.Rev, OutSeq: e.Seq,
+		Kind: e.Kind, Event: e.Event, Opened: e.Opened, Resolved: e.Resolved, Extras: slices.Clip(e.Unknown)}
 }
 
 // journalLine is e as a journal keeps it: "<length> <crc32> <json>\n".
@@ -674,8 +684,7 @@ func (s Store) appendJournal(ctx context.Context, hub, session string, e OutboxE
 	if seq == math.MaxInt64 {
 		return 0, fmt.Errorf("the journal of %s has reached its last cursor", hub)
 	}
-	j := JournalEntry{Schema: EpicStateSchema, Seq: seq + 1, At: e.At.UTC(), Session: session, Rev: e.Rev, OutSeq: e.Seq,
-		Kind: e.Kind, Event: e.Event, Opened: e.Opened, Resolved: e.Resolved, Unknown: slices.Clip(e.Unknown)}
+	j := journalFor(session, e, seq+1)
 	line, err := journalLine(j)
 	if err != nil {
 		return 0, err

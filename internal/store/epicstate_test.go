@@ -706,6 +706,14 @@ func TestAPublishWhoseFlushFailsKeepsItsChangePending(t *testing.T) {
 	if got, err := s.Journal(hub); err != nil || len(got) != 1 {
 		t.Fatalf("the journal of a failed flush: %+v %v", got, err)
 	}
+	// A retry while the flush still fails leaves the change pending too: it
+	// finds the frame written and flushes it before it may acknowledge it.
+	if n, err := s.PublishEpicState(ctx, session); err == nil || n != 0 {
+		t.Fatalf("a retry whose flush still failed: %d %v", n, err)
+	}
+	if st, _, _ := s.EpicStateOf(session); len(st.PendingOutbox) != 1 || st.Applied[hub] != 0 {
+		t.Fatalf("a retry whose flush failed acknowledged the change: %+v", st)
+	}
 	flushJournal = func(f *os.File) error {
 		if _, err := f.Stat(); err != nil {
 			return err
@@ -723,11 +731,11 @@ func TestAPublishWhoseFlushFailsKeepsItsChangePending(t *testing.T) {
 	}
 }
 
-// A change a later corex wrote a member into keeps that member in the journal
-// entry it publishes, not only in the state; and a journal that has reached
-// the last cursor a cursor can hold refuses a change and keeps it pending
-// instead of writing a frame no reader can trust.
-func TestPublishKeepsChangeExtensionsAndRefusesACursorPastTheLast(t *testing.T) {
+// A change a later corex wrote members into publishes them in the journal's
+// own namespace for them (Extras), so a member named like a journal field
+// cannot stand where the journal's identity is, and a change too large once
+// its extensions are carried is refused at commit as any other is.
+func TestPublishKeepsChangeExtensionsInTheirOwnNamespace(t *testing.T) {
 	s, _ := stateTestStore(t)
 	ctx := context.Background()
 	at := time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)
@@ -739,6 +747,7 @@ func TestPublishKeepsChangeExtensionsAndRefusesACursorPastTheLast(t *testing.T) 
 	doc := docAt(t, path)
 	entry := doc["pending_outbox"].([]any)[0].(map[string]any)
 	entry["later"] = map[string]any{"why": "a member a later corex wrote"}
+	entry["session"] = "future-session-metadata"
 	b, err := json.Marshal(doc)
 	if err != nil {
 		t.Fatal(err)
@@ -749,15 +758,57 @@ func TestPublishKeepsChangeExtensionsAndRefusesACursorPastTheLast(t *testing.T) 
 	if _, err := s.PublishEpicState(ctx, session); err != nil {
 		t.Fatal(err)
 	}
-	raw, err := os.ReadFile(s.P.HubJournalPath(hub))
+	got, err := s.Journal(hub)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("journal: %+v %v", got, err)
+	}
+	if got[0].Session != session || got[0].OutSeq != 1 || got[0].Event != "opened" {
+		t.Fatalf("a member named like a journal field took the journal's identity: %+v", got[0])
+	}
+	for _, want := range []string{"a member a later corex wrote", "future-session-metadata"} {
+		if !strings.Contains(string(got[0].Extras), want) {
+			t.Errorf("the journal's extras lost %q: %s", want, got[0].Extras)
+		}
+	}
+	// A change whose extensions push its journal line past the limit is
+	// refused at commit, as one whose fields do.
+	const big = "session:big"
+	if _, err := s.CommitEpicState(ctx, big, at, func(st *EpicState) error {
+		st.Note(at, []string{hub}, Change{Kind: JournalUpsert, Event: "small"})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	bigPath := s.P.StatePath(big)
+	doc = docAt(t, bigPath)
+	doc["pending_outbox"].([]any)[0].(map[string]any)["later"] = strings.Repeat("x", JournalMaxLine)
+	b, err = json.Marshal(doc)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(raw), "a member a later corex wrote") {
-		t.Fatalf("the journal dropped what a later corex wrote in the change:\n%s", raw)
+	if err := os.WriteFile(bigPath, b, 0o600); err != nil {
+		t.Fatal(err)
 	}
-	// The journal's last cursor is taken: a change for another Epic of the same
-	// Hub fails to publish and stays pending.
+	// Read back with the extensions, then any commit that changes something
+	// else is refused while they stay in the outbox.
+	if _, err := s.CommitEpicState(ctx, big, at.Add(time.Minute), func(st *EpicState) error {
+		st.Progress = &EpicProgress{TotalSlices: 1, Revision: 1}
+		return nil
+	}); err == nil {
+		t.Fatal("a change whose extensions make its journal line too long was committed")
+	}
+	if st, _, _ := s.EpicStateOf(big); st.StateSeq != 1 || st.Progress != nil {
+		t.Fatalf("the refused commit changed the state: %+v", st)
+	}
+}
+
+// A journal whose last cursor is taken refuses a change and keeps it pending
+// instead of writing a frame no reader can trust.
+func TestPublishRefusesACursorPastTheLast(t *testing.T) {
+	s, _ := stateTestStore(t)
+	ctx := context.Background()
+	at := time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)
+	const hub = "/hubs/alpha"
 	big, err := journalLine(JournalEntry{Schema: EpicStateSchema, Seq: 1<<63 - 1, At: at, Session: "session:other", Rev: 1, OutSeq: 1, Kind: JournalUpsert})
 	if err != nil {
 		t.Fatal(err)
