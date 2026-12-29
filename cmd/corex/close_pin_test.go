@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -91,6 +92,7 @@ func TestEpicCloseTakesTheHandBackEpicShowPrints(t *testing.T) {
 		next string
 	}{
 		{[]string{session, "--expected-seq", "2", "--expected-digest", digest}, 2, "corex epic close " + session + " --hand-back 2"},
+		{[]string{session, "--expected-seq", "2", "--expected-digest", strings.TrimPrefix(digest, "sha256:")}, 2, "corex epic close " + session + " --hand-back 2"},
 		{[]string{session, "--expected-seq", "2", "--expected-digest", first.Digest}, 5, "corex epic show " + session},
 		{[]string{"--input", `{"session":"` + session + `","expected_seq":2,"expected_digest":"` + first.Digest + `"}`}, 5, "corex epic show " + session},
 	} {

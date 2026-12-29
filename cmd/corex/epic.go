@@ -471,7 +471,11 @@ func oldClosePin(c *cli.Ctx, was map[string]string, session string) error {
 			return nil // the command of today says so
 		}
 	}
-	return env.CheckHandBackRead(session, app.HandBackPin{Seq: seq, Digest: was["expected-digest"]})
+	digest := was["expected-digest"]
+	if !strings.Contains(digest, ":") { // v1.13.0 took the bare hex too
+		digest = "sha256:" + digest
+	}
+	return env.CheckHandBackRead(session, app.HandBackPin{Seq: seq, Digest: digest})
 }
 
 // epicArtifacts lists the artifact manifests of an Epic's hand-backs, for

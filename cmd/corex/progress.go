@@ -193,6 +193,9 @@ func oldRefresh(raw []byte) (args []string) {
 		}
 	}
 	args = []string{}
+	if _, whole := keys["slices"]; len(p.Slices) == 0 && (whole || len(in.Progress) > 0) {
+		in.Clear, p.GoalID = true, "" // a plan of no Slice took the place of what was recorded
+	}
 	var flags []string
 	for _, s := range p.Slices {
 		args = append(args, s.ID+"="+string(s.Stage)+":"+s.Title)
