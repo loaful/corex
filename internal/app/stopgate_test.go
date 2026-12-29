@@ -108,7 +108,7 @@ func stopGateWorld(t *testing.T) *stopGateFixture {
 	}
 	fx.goalPath = goal
 	if _, err := fx.env.Store.PutGrant(store.Grant{
-		Asked: "run OWL-4 goal", RelayedBy: "claude-09", RelayedRole: core.GrantRolePersonal,
+		Asked: "run the goal", RelayedBy: "claude-09", RelayedRole: core.GrantRolePersonal,
 		RelayedAt: now, SessionID: "session:e", Contract: goal, ContractSHA256: store.ContractDigest([]byte(amendContract)),
 	}); err != nil {
 		t.Fatal(err)

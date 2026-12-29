@@ -569,13 +569,13 @@ NoQuarantineWithoutReason == (msgState = "quarantined") => reasonFile
 NoOrphanReasonAfterAbortOrKeep ==
     (gatePC \in {"aborted_moved", "kept"}) => ~reasonFile
 
-\* OWL-12: Neither a distinct-content forged copy (even with raw-amq outboxF
+\* Neither a distinct-content forged copy (even with raw-amq outboxF
 \* and dead sender) nor a post-bind byte-identical replay (even across split
 \* CommitProvenance deletion steps) ever authenticates via pending provenance.
 NoForgedPendingAuth ==
     forgedDistinctPC # "authenticated" /\ forgedReplayPC # "authenticated"
 
-\* OWL-12 (S1-1 / S1-3): Pending provenance for delivered M is never hijacked
+\* Pending provenance for delivered M is never hijacked
 \* by a forged copy F (no provBound = "F", no committed provenance for F, and M
 \* stays provably authenticatable while provPending holds).
 LegitPendingNotHijacked ==

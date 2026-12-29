@@ -90,8 +90,7 @@ func TestResolveOperatorAllowlist(t *testing.T) {
 		{"a program the user runs (the WeChat bridge)", nil, []proc{{PID: fakePID + 9001, Name: "corex"}, {PID: fakePID + 9002, Name: "node", Args: []string{"node", "/srv/her/bridge.js"}}}, "user"},
 
 		{"the user's shell with the retired AGY_UNATTENDED", map[string]string{"AGY_UNATTENDED": "yes"}, nil, "user"},
-		{"the user's shell with the retired OWL_DISPATCH_RUN_ID", map[string]string{"OWL_DISPATCH_RUN_ID": "r1"}, nil, "user"},
-		{"a Desktop agent with the retired OWL_DISPATCH_RUN", map[string]string{"CODEX_THREAD_ID": "desktop", "OWL_DISPATCH_RUN": "x"}, nil, "codex"},
+		{"a Desktop agent with the retired AGY_UNATTENDED", map[string]string{"CODEX_THREAD_ID": "desktop", "AGY_UNATTENDED": "yes"}, nil, "codex"},
 
 		{"ME_LANE=delegated", map[string]string{"ME_LANE": "delegated"}, nil, GuardDelegated},
 		{"a misspelled ME_LANE=1", map[string]string{"ME_LANE": "1"}, nil, GuardDelegated},

@@ -144,7 +144,7 @@ func TestInstallCLILegacyStatusAndSetupCleanup(t *testing.T) {
 	}
 }
 
-// OWL-29: `install status` reports what the installed Codex would ask
+// `install status` reports what the installed Codex would ask
 // about, not what corex can read itself. The host's hooks.json held only
 // hooks Codex had approved (the rtk hook under the hash Codex 0.169.0
 // recorded for it), while a plugin's hooks file had changed and Codex

@@ -6,7 +6,7 @@ a command Claude left running.
 
 | File | Claude Code was |
 |---|---|
-| `idle-one-shell.json` | at its prompt, one background shell running (the pane of ticket OWL-66, 2026-12-20) |
+| `idle-one-shell.json` | at its prompt, one background shell running (2026-12-20) |
 | `idle-two-shells.json` | at its prompt, two background shells running (2.1.354, 2026-12-21) |
 | `new-turn-before-hook.json` | in a new turn whose `UserPromptSubmit` hook had not returned, shells of an earlier turn still running (2.1.354) |
 | `idle-after-new-turn.json` | at its prompt again after that turn, which those shells outlived (2.1.354) |

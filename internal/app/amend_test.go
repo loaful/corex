@@ -486,12 +486,10 @@ func TestAmendApproveRefusesAnUnrecordedHarness(t *testing.T) {
 	if err != nil || res.ApprovedVia != store.ApprovedOwnerChallenge || res.ApprovedBy != nil || res.ApprovedWords != nil {
 		t.Fatalf("the bridge's approval: %+v %v", res, err)
 	}
-	// The retired markers are read by no rule.
-	for n, kv := range [][2]string{{"AGY_UNATTENDED", "1"}, {"OWL_DISPATCH_RUN", "r"}, {"OWL_DISPATCH_RUN_ID", "r-1"}} {
-		p = proposeOK(t, e, userEnv, AmendRequest{Asked: "merge it", OpID: fmt.Sprintf("op-retired-%d", n)})
-		if res, err := approveAs(paneEnv("", kv[0], kv[1]), "", ""); err != nil || res.ApprovedVia != store.ApprovedHumanGate {
-			t.Errorf("%s: %+v %v", kv[0], res, err)
-		}
+	// The retired marker is read by no rule.
+	p = proposeOK(t, e, userEnv, AmendRequest{Asked: "merge it", OpID: "op-retired"})
+	if res, err := approveAs(paneEnv("", "AGY_UNATTENDED", "1"), "", ""); err != nil || res.ApprovedVia != store.ApprovedHumanGate {
+		t.Errorf("AGY_UNATTENDED: %+v %v", res, err)
 	}
 }
 
@@ -585,7 +583,7 @@ func TestAmendApproveRefusals(t *testing.T) {
 	try("a personal agent without --asked", paneEnv("block:claude-03"), ApproveRequest{}, func(err error) bool {
 		return isCode(err, fault.ConfirmationRequired) && errors.Is(err, ErrRefused)
 	})
-	for _, kv := range [][2]string{{"ME_LANE", "delegated"}, {"ME_LANE", "1"}, {"OWL_DISPATCH_RUN_ID", "r-1"}} {
+	for _, kv := range [][2]string{{"ME_LANE", "delegated"}, {"ME_LANE", "1"}, {"AGY_UNATTENDED", "1"}} {
 		getenv := paneEnv("block:claude-03", kv[0], kv[1])
 		res, err := asCommand(e, getenv).ApproveAmendment(context.Background(), getenv, ApproveRequest{AmID: p.AmID, ExpectedSHA256: p.ProposalSHA256, Asked: "yes", DryRun: true})
 		if err != nil || res.ApprovedVia != store.ApprovedAttendedPersonal || res.ApprovedBy == nil || *res.ApprovedBy != "claude-03" {

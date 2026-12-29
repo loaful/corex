@@ -76,7 +76,7 @@ func (s worldState) equal(o worldState) bool {
 	return slices.Equal(s.recs, o.recs) && s.leases == o.leases && slices.Equal(s.mailboxes, o.mailboxes) && s.policy == o.policy
 }
 
-// OWL-36, forward order: a plain agent (unlabelled, outside the Hub) runs in
+// Forward order: a plain agent (unlabelled, outside the Hub) runs in
 // a session, then an unlabelled agent starts in the Hub directory there. The
 // newcomer means to be the user's personal agent, which the session cannot
 // hold beside a plain agent: it is refused before anything changes (no
@@ -144,7 +144,7 @@ func TestHubNewcomerSharedWindowGetsNoMoveAdvice(t *testing.T) {
 	}
 }
 
-// OWL-36, reverse order: the unlabelled agent in the Hub directory comes
+// Reverse order: the unlabelled agent in the Hub directory comes
 // first and becomes the personal agent; an unlabelled agent outside the Hub
 // that starts in that session afterwards is adopted as personal too, as
 // before.

@@ -16,7 +16,7 @@ import (
 // live agent's waker that an earlier install started with another injector
 // is replaced, a current one kept, and one no live lease owns retired; a
 // mailbox with neither is left alone, and the mail in the inbox stays byte
-// for byte (OWL-30, C-31).
+// for byte.
 func TestSweepWakersFollowsEachLease(t *testing.T) {
 	e := realAmqEnv(t, &fakeTerm{state: "idle"})
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)

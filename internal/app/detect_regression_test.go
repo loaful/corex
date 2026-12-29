@@ -14,7 +14,7 @@ import (
 	"github.com/loaful/corex/internal/rex"
 )
 
-// Black-box regressions of the detection boundary (OWL-37 goal 02). They use
+// Black-box regressions of the detection boundary. They use
 // only entry points whose shape predates internal/detect, so the same file
 // replays against the base and fails there at its assertion.
 

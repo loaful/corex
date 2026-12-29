@@ -8,14 +8,14 @@ import (
 	"unicode"
 )
 
-// ProducerRefMax bounds a `hub notify --ref`: a maximal Owl feed cursor
-// (feed:owlery:<128-byte instance>:<seq>) is longer than an id's 128 bytes.
+// ProducerRefMax bounds a `hub notify --ref`: a feed whose cursor is, say, a
+// 128-byte instance and a seq needs a ref longer than an id's 128 bytes.
 const ProducerRefMax = 256
 
 var (
 	// producerIDRe is an inbox or timer entry's id.
 	producerIDRe = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z_.:-]{0,127}$`)
-	// feedSourceRe names the feed a cursor belongs to (owlery).
+	// feedSourceRe names the feed a cursor belongs to.
 	feedSourceRe = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z_.-]*$`)
 )
 
