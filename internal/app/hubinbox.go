@@ -361,16 +361,27 @@ func (e Env) projectOpener(hub core.HubKey, session string) (core.Handle, time.T
 		if lc.PersonalSessionID == "" {
 			return "", time.Time{}, nil
 		}
+		// A Rex session can hold several personal agents: only one of the project
+		// the record says took the Epic, adopted before the take, names the taker;
+		// two that could are none.
 		recs, err := e.agents()
 		if err != nil {
 			return "", time.Time{}, err
 		}
+		var found core.Handle
 		for _, r := range recs {
-			if r.SessionID == lc.PersonalSessionID && (r.Server == "" || hub.Server() == "" || r.Server == hub.Server()) && r.Handle != "" {
-				return r.Handle, lc.OwnedAt, nil
+			if r.SessionID != lc.PersonalSessionID || r.Project.Name != lc.Project || r.Handle == "" {
+				continue
 			}
+			if r.Server != "" && hub.Server() != "" && r.Server != hub.Server() || !r.FirstAdoptedAt.IsZero() && r.FirstAdoptedAt.After(lc.OwnedAt) {
+				continue
+			}
+			if found != "" && found != r.Handle {
+				return "", time.Time{}, nil
+			}
+			found = r.Handle
 		}
-		return "", time.Time{}, nil
+		return found, lc.OwnedAt, nil
 	}
 	ops, err := e.Store.EpicOps(store.EpicOpOpen)
 	if err != nil {

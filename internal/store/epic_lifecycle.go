@@ -112,8 +112,11 @@ type EpicLifecycle struct {
 	// opened for.
 	OwnedAt time.Time `json:"owned_at,omitzero"`
 	// TakenAt is when an agent last took the Epic up with `hub take`, changed
-	// hands or already its own; zero for an Epic never taken up.
+	// hands or already its own; zero for an Epic never taken up. TakenFrom is the
+	// project it was of when last taken up, which stays the project whose task it
+	// answers by its session id.
 	TakenAt   time.Time     `json:"taken_at,omitzero"`
+	TakenFrom string        `json:"taken_from,omitempty"`
 	Crew      string        `json:"crew,omitempty"`
 	OpenOpID  string        `json:"open_op_id,omitempty"`
 	CloseOpID string        `json:"close_op_id,omitempty"`

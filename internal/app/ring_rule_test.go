@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/fault"
 	"github.com/loaful/corex/internal/store"
 )
@@ -429,5 +430,102 @@ func TestAClosedEpicTheTaskNamedKeepsTheClockStopped(t *testing.T) {
 	tick(t, w, now, time.Minute)
 	if _, words := w.words(t, seq); len(words) != 0 {
 		t.Errorf("closing the Epic the task named revived the clock: %d words", len(words))
+	}
+}
+
+// A Rex session holds several personal agents: an old record of a take names the
+// taker of the Epic's project, not the first agent of that session.
+func TestAnOldTakeNamesTheTakerOfTheProjectsAgents(t *testing.T) {
+	w := newProjectEpics(t)
+	beta, _ := openAt(t, w.e, w.term, "block:b", "s2", projectFolder(w.hub, "beta"))
+	alpha, _ := openAt(t, w.e, w.term, "block:a", "s1", projectFolder(w.hub, "alpha"))
+	opener, _ := openAt(t, w.e, w.term, "block:c", "s0", w.hub)
+	if beta.Handle > alpha.Handle {
+		t.Fatalf("%s sorts before %s, so the wrong agent would be found first", beta.Handle, alpha.Handle)
+	}
+	for h, project := range map[core.Handle]core.Project{beta.Handle: w.project("beta"), alpha.Handle: w.project("alpha")} {
+		s := seedOf(recordOf(t, w.e, h))
+		s.SessionID = "session:shared"
+		if err := putSeed(w.e.Store, s); err != nil {
+			t.Fatal(err)
+		}
+		// putSeed writes what a seed holds, and a seed carries no project back.
+		id, ok, err := w.e.Store.IdentityOf(h)
+		if err != nil || !ok {
+			t.Fatalf("the identity of %s: %v %v", h, ok, err)
+		}
+		id.Project = project
+		if err := w.e.Store.PutIdentity(id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	epic := w.open(t, w.at(t, "block:c"), EpicRequest{Name: "taken", Project: "alpha", OpID: "open-3"})
+	lc, _, err := w.e.Store.EpicLifecycle(epic.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lc.PersonalHandle, lc.PersonalSessionID, lc.OwnedAt = "", "session:shared", w.e.Now().UTC()
+	if err := w.e.Store.PutEpicLifecycle(lc); err != nil {
+		t.Fatal(err)
+	}
+	if o := w.owner(t, epic.SessionID); o.Handle != alpha.Handle {
+		t.Errorf("the old take names %q, want %q (of the project), not %q (of the session)", o.Handle, alpha.Handle, beta.Handle)
+	}
+	_ = opener
+}
+
+// An explicit reply kind under an op id is refused when the kept reply of that op
+// id is of another kind, under the lifecycle lock that appends it too.
+func TestAReplyKindIsCheckedUnderTheAppendLock(t *testing.T) {
+	w, coord, asker := taskWorld(t)
+	seq := w.task(t, asker, "fix the login")
+	w.open(t, coord, EpicRequest{Name: "login", For: TaskRef{Seq: seq}})
+	if _, err := w.e.SendToLeadFor(t.Context(), coord, HubSendRequest{ReplyTo: seq, Body: "on it", Kind: store.ReplyProgress, OpID: "op-lock"}); err != nil {
+		t.Fatal(err)
+	}
+	all, err := w.e.Store.HubInbox(w.hub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kept store.HubInboxEntry
+	for _, x := range all {
+		if x.InReplyTo == seq && x.Reply == store.ReplyProgress {
+			kept = x
+		}
+	}
+	if kept.Seq == 0 {
+		t.Fatal("the reply was not kept")
+	}
+	x := kept
+	x.Reply, x.OnTheWay = store.ReplyCannot, false
+	if _, _, err := w.e.lockedAppendAnswer(t.Context(), w.hub, x, "op-lock", store.ReplyCannot); func() bool {
+		c, r := faultReason(err)
+		return c != fault.Conflict || r != "op_id_reused"
+	}() {
+		t.Errorf("another kind under the append lock: %v", err)
+	}
+}
+
+// A task keeps its clock stopped when the Epic it names is taken out of the
+// project by the user's word ("--force --asked"); another task's clock runs.
+func TestATaskKeepsItsClockWhenItsNamedEpicIsTakenOutOfTheProject(t *testing.T) {
+	w, coord, asker := taskWorld(t)
+	now := clockWorld(t, w)
+	epic := w.open(t, coord, EpicRequest{Name: "login", For: TaskRef{None: true}})
+	named := w.task(t, asker, "take over "+epic.SessionID+" please")
+	other := w.task(t, asker, "something else entirely")
+	*now = (*now).Add(time.Second)
+	if _, err := takeAs(t, w.e, asker.Agent.Handle, TakeRequest{Session: epic.SessionID, Force: true, Asked: "you take it"}); err != nil {
+		t.Fatalf("hub take --force: %v", err)
+	}
+	if o := w.owner(t, epic.SessionID); !o.Project.IsZero() {
+		t.Fatalf("the Epic is still the project's: %+v", o)
+	}
+	tick(t, w, now, 11*time.Minute)
+	if _, words := w.words(t, named); len(words) != 0 {
+		t.Errorf("the task naming the Epic was told late: %d", len(words))
+	}
+	if _, words := w.words(t, other); len(words) != 1 {
+		t.Errorf("the task not naming it was told %d times, want once late", len(words))
 	}
 }

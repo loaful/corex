@@ -299,7 +299,14 @@ func (e Env) keepAnswer(ctx context.Context, dir string, x store.HubInboxEntry, 
 	if appointments, err := e.Store.Appointments(dir); err != nil {
 		return x, ringOutcome{}, false, err
 	} else if len(appointments) == 0 {
-		return e.keepMessage(ctx, dir, x, opID)
+		kept, o, replayed, err := e.keepMessage(ctx, dir, x, opID)
+		if err != nil {
+			return kept, o, replayed, err
+		}
+		if replayed && kind != "" && !askedForm(kept, kind) {
+			return kept, o, replayed, refusal(fault.Conflict, "op_id_reused", "--op-id %q already sent a reply of another kind (inbox entry %d)", opID, kept.Seq)
+		}
+		return kept, o, replayed, nil
 	}
 	if err := e.ensureNoticeStore(ctx, noticeHub(dir)); err != nil {
 		return x, ringOutcome{}, false, err
@@ -328,12 +335,14 @@ func (e Env) lockedAppendAnswer(ctx context.Context, dir string, x store.HubInbo
 	if x.OnTheWay, x.Reply, err = e.replyForm(dir, got, kind); err != nil {
 		return x, false, err
 	}
-	if _, replayed, err := e.sentBefore(dir, x, opID); err != nil {
+	if kept, replayed, err := e.sentBefore(dir, x, opID); err != nil {
 		return x, false, err
 	} else if !replayed {
 		if err := e.refuseSettled(dir, x.InReplyTo); err != nil {
 			return x, false, err
 		}
+	} else if kind != "" && !askedForm(kept, kind) {
+		return x, false, refusal(fault.Conflict, "op_id_reused", "--op-id %q already sent a reply of another kind (inbox entry %d)", opID, kept.Seq)
 	}
 	return e.appendMessage(ctx, dir, x, opID)
 }

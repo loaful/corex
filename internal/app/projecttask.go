@@ -148,6 +148,11 @@ func (e Env) projectTasks(dir string) (projectTasks, error) {
 			if lc.Project != "" {
 				k.projectEpics[lc.Project] = append(k.projectEpics[lc.Project], lc)
 			}
+			if lc.TakenFrom != "" && lc.TakenFrom != lc.Project {
+				// Taken up out of the project it was of: a task of that project that
+				// names it stays under way.
+				k.projectEpics[lc.TakenFrom] = append(k.projectEpics[lc.TakenFrom], lc)
+			}
 		}
 	}
 	for _, a := range appointments {

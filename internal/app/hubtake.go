@@ -369,6 +369,9 @@ func (e Env) setOwner(hub core.HubKey, session string, to epicOwner, me agent) e
 		return err
 	}
 	if ok && speaksFor(lc, hub) {
+		if lc.Project != "" {
+			lc.TakenFrom = lc.Project
+		}
 		lc.Project, lc.PersonalHandle, lc.PersonalSessionID, lc.OwnedAt, lc.TakenAt = to.Project.Name, me.Handle, me.SessionID, now, now
 		return e.Store.PutEpicLifecycle(lc)
 	}
@@ -393,6 +396,9 @@ func (e Env) noteTaken(hub core.HubKey, session string, me agent) error {
 	lc, ok, err := e.Store.EpicLifecycle(session)
 	if err != nil || !ok || !speaksFor(lc, hub) {
 		return err
+	}
+	if lc.Project != "" {
+		lc.TakenFrom = lc.Project
 	}
 	lc.TakenAt, lc.PersonalHandle, lc.PersonalSessionID, lc.UpdatedAt = now, me.Handle, me.SessionID, now
 	return e.Store.PutEpicLifecycle(lc)
