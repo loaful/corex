@@ -213,6 +213,9 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 		return res, refusal(fault.Conflict, "op_id_reused", "--op-id %q already sent another message (inbox entry %d)", r.OpID, x.Seq)
 	}
 	res.Seq, res.Replayed, res.Control = x.Seq, !added, "hub:"+strconv.FormatInt(x.Seq, 10)
+	if added && res.InReplyTo > 0 {
+		e.resolveInterventionOfReply(ctx, res.Epic, res.InReplyTo, e.Now())
+	}
 	if !added {
 		if x.Thread != "" {
 			res.Thread = x.Thread

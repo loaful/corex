@@ -1206,6 +1206,7 @@ func (e Env) noteAmendment(ctx context.Context, a store.Amendment, state string,
 	if err != nil {
 		return nil, fmt.Errorf("keep %s %s in the Hub's inbox: %w", a.AmID, state, err)
 	}
+	e.noteAmendmentIntervention(ctx, a, state, e.Now())
 	return &x, nil
 }
 

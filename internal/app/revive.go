@@ -1000,6 +1000,7 @@ func (e Env) settleRevived(ctx context.Context, key core.SessionKey, res *Revive
 		fmt.Fprintf(Diagnostics, "read the revived Epic's agents: %v\n", err)
 		return
 	}
+	leadBack := false
 	for _, r := range recs {
 		if !r.Live() || r.Server != key.Server || r.SessionID != key.SessionID {
 			continue
@@ -1007,6 +1008,12 @@ func (e Env) settleRevived(ctx context.Context, key core.SessionKey, res *Revive
 		if err := e.ensureSessionWatcher(r); err != nil {
 			fmt.Fprintf(Diagnostics, "the watcher of %s: %v\n", key.SessionID, err)
 		}
+		if lead, err := e.sessionLead(r); err == nil && lead {
+			leadBack = true
+		}
+	}
+	if leadBack {
+		e.resolveDepartedOnRevive(ctx, key.SessionID, e.Now())
 	}
 }
 

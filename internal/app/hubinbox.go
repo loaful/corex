@@ -92,13 +92,16 @@ func (e Env) noteHandBackRefInHub(ctx context.Context, session string, hub core.
 	if hub == "" {
 		return nil, nil
 	}
-	x, _, err := e.Store.AppendHubInbox(ctx, hub.Dir(), store.HubInboxEntry{
+	x, added, err := e.Store.AppendHubInbox(ctx, hub.Dir(), store.HubInboxEntry{
 		Epic: session, HubKey: hub, Kind: store.InboxHandBack, HandBackSeq: ref.Seq, Digest: ref.Digest, Body: body, By: ref.By, At: ref.At,
 		GrantRevision: ref.GrantRevision, GrantSHA256: ref.GrantSHA256,
 		DedupeKey: "handback:" + session + "#" + strconv.Itoa(ref.Seq),
 	}, e.Now())
 	if err != nil {
 		return nil, fmt.Errorf("keep hand-back %d in the Hub's inbox: %w", ref.Seq, err)
+	}
+	if added {
+		e.noteHandBackIntervention(ctx, session, ref, e.Now())
 	}
 	return &x, nil
 }
@@ -209,12 +212,15 @@ func (e Env) keepAttentionInHubFor(ctx context.Context, session string, hub core
 	if err != nil {
 		return nil, err
 	}
-	x, _, err := e.Store.AppendHubInbox(ctx, hub.Dir(), store.HubInboxEntry{
+	x, added, err := e.Store.AppendHubInbox(ctx, hub.Dir(), store.HubInboxEntry{
 		Epic: session, HubKey: hub, Kind: store.InboxAttention, Subject: event, Body: body, By: by, HandBackSeq: seq,
 		DedupeKey: attentionDedupeKey(session, by, event, key),
 	}, e.now())
 	if err != nil {
 		return nil, fmt.Errorf("keep %s of %s in the Hub's inbox: %w", event, by, err)
+	}
+	if added {
+		e.noteInterventionOfAttention(ctx, session, x)
 	}
 	return &x, nil
 }
@@ -249,6 +255,9 @@ func (e Env) keepFencedAttentionInHub(ctx context.Context, rec agent, event, key
 	}, e.Now())
 	if err != nil {
 		return nil, false, fmt.Errorf("keep %s of %s in the Hub's inbox: %w", event, rec.Handle, err)
+	}
+	if added {
+		e.noteInterventionOfAttention(ctx, rec.SessionID, x)
 	}
 	return &x, added, nil
 }

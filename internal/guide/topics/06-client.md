@@ -58,6 +58,28 @@ While a stop stands, a client's cancel included, `epic list`, `epic show`, and
 stays what it was (`opened`, `hand_back`), so read both. A stop outlives a Rex
 restart: `epic revive` brings the agents back at rest, their mail untold.
 
+## What answers what
+
+`corex epic ask` and `epic attention` keep a row in the Hub's inbox, and the
+Epic's state records each as an intervention of its own (`corex epic state`):
+a kind, a stable id, open or resolved, and who it asks. Only the answer to an
+intervention resolves it:
+
+- `corex hub reply <seq>` resolves the entry it names: the question it
+  answers, the flag it disposes of. Answering one question leaves every other
+  question and flag open.
+- `corex hub send` names no entry: it resolves nothing.
+- An amendment resolves when it is approved, dropped, or void; a newer
+  hand-back supersedes the one before; closing the Epic resolves what was
+  still open.
+
+An intervention the owner hears first (`owner_then_human`: a stall, a
+standstill, a departed lead, a fault of the lead's turns) stays open until it
+ends; when no owner can be rung, or it stays open 30 minutes, the user hears
+it too, once. A `lead_flag` never escalates, and a lead's turn error or turn
+limit is one intervention for the whole unrecovered run, ended when the lead
+turns again.
+
 ## Epics a client program opened
 
 An Epic with `opened_by` (`epic list`, `epic show`) belongs to the program that
@@ -65,3 +87,20 @@ opened it, such as `acp` (an editor running `corex acp`). Its user talks to it t
 hand-backs are kept in the Hub inbox and ring nobody. Its lead works in the
 directory the program named, not in a worktree of its own. Leave answering,
 stopping, and closing it to that program unless the user asks you to.
+
+## Read the projection (a program)
+
+```bash
+corex epic state --all --json            # the Epics of the Hub, with its cursor
+corex hub watch --since <cursor> --json  # the changes after that cursor
+```
+
+`epic state` is one Epic's committed record — its lifecycle, stop, the lead's
+declared `progress`, its `interventions`, and the `origin_contract` of revision
+1 — and `--all` reads every Epic of the Hub. `cursor` is the journal cursor read
+before the states, so the snapshot is never behind it: take the changes after
+it with `hub watch`. A cursor the journal no longer holds is `gap`, with no
+changes: take `epic state --all` again and start from its cursor. Each
+intervention has a stable `id` (`kind:occurrence`), `opened_at`, `status`, and
+when resolved `resolved_at` with `resolved_reason`; only corex resolves one,
+for the object it is about. Both commands write nothing.

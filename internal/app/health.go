@@ -232,17 +232,22 @@ func (e Env) codexTurnError(ctx context.Context, loc Location, in HookInput) (de
 // clearTurnError ends the pane agent's error and limit marks when a new turn
 // of it starts or ends normally, touching disk only when one is set. A hook
 // from another agent (a `claude -p` the pane's agent runs, a Codex thread of a
-// shared daemon) leaves them alone.
-func (e Env) clearTurnError(kind core.Kind, loc Location, in HookInput) {
+// shared daemon) leaves them alone. Clearing a mark ends the fault segment
+// that mark recorded: the lead's interventions of it are resolved as recovered.
+func (e Env) clearTurnError(ctx context.Context, kind core.Kind, loc Location, in HookInput) {
 	rec, ok, err := e.agentIn(loc)
 	if err != nil || !ok || e.recordFit(kind, rec, in) == foreign {
 		return
 	}
+	cleared := false
 	if _, ok, err := e.Store.TurnError(rec.Handle); err == nil && ok {
-		_ = e.Store.ClearTurnError(rec.Handle)
+		cleared = e.Store.ClearTurnError(rec.Handle) == nil
 	}
 	if _, ok, err := e.Store.TurnLimit(rec.Handle); err == nil && ok {
-		_ = e.Store.ClearTurnLimit(rec.Handle)
+		cleared = e.Store.ClearTurnLimit(rec.Handle) == nil || cleared
+	}
+	if cleared {
+		e.resolveFaultInterventions(ctx, rec.SessionID, rec.Handle, e.Now())
 	}
 }
 

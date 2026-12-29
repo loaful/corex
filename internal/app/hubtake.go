@@ -202,8 +202,9 @@ func (e Env) epicWaits(dir, session string) ([]store.HubInboxEntry, error) {
 }
 
 // openQuestions is the questions of session's lead among entries nobody has
-// answered: a later word to the Epic answers those before it, but a reply to
-// one question leaves the others open.
+// answered: a reply answers the question it names (InReplyTo), and nothing
+// else. A word to the Epic that names no question leaves every question
+// open, since only the answer to a question resolves it.
 func openQuestions(entries []store.HubInboxEntry, session string) []store.HubInboxEntry {
 	var open []store.HubInboxEntry
 	for _, x := range entries {
@@ -211,11 +212,9 @@ func openQuestions(entries []store.HubInboxEntry, session string) []store.HubInb
 		case x.Epic != session:
 		case isQuestion(x):
 			open = append(open, x)
-		case isExternalInputEntry(x, session):
-			if i := slices.IndexFunc(open, func(q store.HubInboxEntry) bool { return x.InReplyTo != 0 && q.Seq == x.InReplyTo }); i >= 0 {
+		case isExternalInputEntry(x, session) && x.InReplyTo != 0:
+			if i := slices.IndexFunc(open, func(q store.HubInboxEntry) bool { return q.Seq == x.InReplyTo }); i >= 0 {
 				open = slices.Delete(open, i, i+1)
-			} else {
-				open = nil
 			}
 		}
 	}

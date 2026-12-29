@@ -149,12 +149,14 @@ type Resolution struct {
 }
 
 // Change is what one commit says happened to one Epic: upsert or remove, the
-// event's stable code, and the interventions it opened and resolved.
+// event's stable code, the interventions it opened, resolved, and escalated
+// to the human queue.
 type Change struct {
-	Kind     string       `json:"kind"`
-	Event    string       `json:"event"`
-	Opened   []string     `json:"opened,omitempty"`
-	Resolved []Resolution `json:"resolved,omitempty"`
+	Kind      string       `json:"kind"`
+	Event     string       `json:"event"`
+	Opened    []string     `json:"opened,omitempty"`
+	Resolved  []Resolution `json:"resolved,omitempty"`
+	Escalated []string     `json:"escalated,omitempty"`
 }
 
 // OutboxEntry is one immutable change of an Epic state, with the Hubs whose
@@ -162,14 +164,15 @@ type Change struct {
 // no Hub, which lives in its state alone). Seq numbers the Epic's outbox
 // entries from 1 and is the key a Hub's journal dedupes on.
 type OutboxEntry struct {
-	Seq      int64        `json:"seq"`
-	Rev      int64        `json:"rev"`
-	At       time.Time    `json:"at"`
-	Kind     string       `json:"kind"`
-	Event    string       `json:"event"`
-	Opened   []string     `json:"opened,omitempty"`
-	Resolved []Resolution `json:"resolved,omitempty"`
-	Targets  []string     `json:"targets,omitempty"`
+	Seq       int64        `json:"seq"`
+	Rev       int64        `json:"rev"`
+	At        time.Time    `json:"at"`
+	Kind      string       `json:"kind"`
+	Event     string       `json:"event"`
+	Opened    []string     `json:"opened,omitempty"`
+	Resolved  []Resolution `json:"resolved,omitempty"`
+	Escalated []string     `json:"escalated,omitempty"`
+	Targets   []string     `json:"targets,omitempty"`
 	// Unknown is what a later corex wrote here (unknown.go).
 	Unknown jsontext.Value `json:",embed"`
 }
@@ -177,7 +180,7 @@ type OutboxEntry struct {
 // EpicState is sessions/<id>/state.json: the Epic's one committed record.
 // StateSeq is its revision, bumped by every commit that changes it; Starting
 // is the launch reservation made before the Epic's Rex session exists;
-// Lifecycle, Stopped, Progress, and Interventions are what the Epic is now;
+// Lifecycle, Progress, and Interventions are what the Epic is now;
 // PendingOutbox are the changes of recent commits not yet in every target
 // Hub's journal, and Applied is the highest outbox Seq each Hub's journal has
 // kept (its watermark).
@@ -193,7 +196,6 @@ type EpicState struct {
 	Starting *EpicStarting `json:"starting,omitempty"`
 
 	Lifecycle *EpicLifecycle `json:"lifecycle,omitempty"`
-	Stopped   bool           `json:"stopped,omitempty"`
 
 	// OriginContract and OriginContractSHA256 are the contract path and its
 	// digest as revision 1 of the grant recorded them: the Epic's identity
@@ -249,7 +251,8 @@ type EpicStarting struct {
 func (st *EpicState) Note(at time.Time, targets []string, c Change) int64 {
 	st.OutboxSeq++
 	e := OutboxEntry{Seq: st.OutboxSeq, Rev: st.StateSeq + 1, At: at.UTC(), Kind: c.Kind, Event: c.Event,
-		Opened: slices.Clip(slices.Clone(c.Opened)), Resolved: slices.Clip(slices.Clone(c.Resolved))}
+		Opened: slices.Clip(slices.Clone(c.Opened)), Resolved: slices.Clip(slices.Clone(c.Resolved)),
+		Escalated: slices.Clip(slices.Clone(c.Escalated))}
 	for _, t := range targets {
 		if t != "" && !slices.Contains(e.Targets, t) {
 			e.Targets = append(e.Targets, t)
@@ -514,16 +517,17 @@ func (s Store) PublishEpicState(ctx context.Context, id string) (int, error) {
 // outbox Seq it is (OutSeq, what a repeat of the same change is told apart
 // by), and the change itself.
 type JournalEntry struct {
-	Schema   int          `json:"schema"`
-	Seq      int64        `json:"seq"`
-	At       time.Time    `json:"at"`
-	Session  string       `json:"session"`
-	Rev      int64        `json:"rev"`
-	OutSeq   int64        `json:"out_seq"`
-	Kind     string       `json:"kind"`
-	Event    string       `json:"event,omitempty"`
-	Opened   []string     `json:"opened,omitempty"`
-	Resolved []Resolution `json:"resolved,omitempty"`
+	Schema    int          `json:"schema"`
+	Seq       int64        `json:"seq"`
+	At        time.Time    `json:"at"`
+	Session   string       `json:"session"`
+	Rev       int64        `json:"rev"`
+	OutSeq    int64        `json:"out_seq"`
+	Kind      string       `json:"kind"`
+	Event     string       `json:"event,omitempty"`
+	Opened    []string     `json:"opened,omitempty"`
+	Resolved  []Resolution `json:"resolved,omitempty"`
+	Escalated []string     `json:"escalated,omitempty"`
 	// Extras are the members of the pending change this corex has no field
 	// for, kept under a name of their own (journalFor): a member a later corex
 	// added to a change never stands where the journal's own fields are.
@@ -537,7 +541,7 @@ type JournalEntry struct {
 // and the append use, so what is sized at commit is what is written.
 func journalFor(session string, e OutboxEntry, seq int64) JournalEntry {
 	return JournalEntry{Schema: EpicStateSchema, Seq: seq, At: e.At.UTC(), Session: session, Rev: e.Rev, OutSeq: e.Seq,
-		Kind: e.Kind, Event: e.Event, Opened: e.Opened, Resolved: e.Resolved, Extras: slices.Clip(e.Unknown)}
+		Kind: e.Kind, Event: e.Event, Opened: e.Opened, Resolved: e.Resolved, Escalated: e.Escalated, Extras: slices.Clip(e.Unknown)}
 }
 
 // journalLine is e as a journal keeps it: "<length> <crc32> <json>\n".

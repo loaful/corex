@@ -551,3 +551,58 @@ func linkEpic(c *cli.Ctx, in cli.Input, link bool) (cli.Result, error) {
 	}
 	return cli.Result{Data: d}, nil
 }
+
+// epicState prints an Epic's committed state (app.EpicStates): the projection
+// a consumer reads, or every Epic of the Hub with --all.
+func epicState(c *cli.Ctx, in cli.Input) (cli.Result, error) {
+	if in.Bool("all") && in.Arg("session") != "" {
+		return cli.Result{}, cli.Usage(c.Cmd, "--all reads every Epic of the Hub: it takes no session")
+	}
+	env, err := app.NewEnv(c.Getenv("REX_SERVER"))
+	if err != nil {
+		return cli.Result{}, err
+	}
+	ctx, cancel := within(c, 30*time.Second)
+	defer cancel()
+	res, err := env.EpicStates(ctx, c.Getenv, app.EpicStateRequest{Session: in.Arg("session"), Hub: in.Str("hub"), All: in.Bool("all")})
+	if err != nil {
+		return cli.Result{}, err
+	}
+	return cli.Result{Data: res, Human: epicStatesText(res)}, nil
+}
+
+// epicStatesText is an Epic state snapshot as plain text.
+func epicStatesText(res app.EpicStatesResult) func(io.Writer) error {
+	return func(w io.Writer) error {
+		return writeEpicStates(w, res)
+	}
+}
+
+func writeEpicStates(w io.Writer, res app.EpicStatesResult) error {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%d Epic(s) of Hub %s, cursor %d\n", res.Total, cell(res.Hub, 80), res.Cursor)
+	for _, v := range res.Items {
+		state := ""
+		if v.Lifecycle != nil {
+			state = v.Lifecycle.State
+		}
+		fmt.Fprintf(&b, "%s  %s  state seq %d  %d open of %d intervention(s)", cell(v.SessionID, 80), state, v.StateSeq, openCount(v.Interventions), len(v.Interventions))
+		if v.Stopped {
+			b.WriteString("  stopped")
+		}
+		b.WriteString("\n")
+	}
+	b.WriteString("take the changes since the cursor with `corex hub watch --since " + strconv.FormatInt(res.Cursor, 10) + "`\n")
+	_, err := io.WriteString(w, b.String())
+	return err
+}
+
+func openCount(xs []store.Intervention) int {
+	n := 0
+	for _, x := range xs {
+		if x.Status == store.InterventionOpen {
+			n++
+		}
+	}
+	return n
+}

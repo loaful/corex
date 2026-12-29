@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/loaful/corex/internal/app"
@@ -238,4 +239,38 @@ func hubMessage(c *cli.Ctx, in cli.Input, r app.HubSendRequest) (cli.Result, err
 		return cli.Result{}, err
 	}
 	return cli.Result{Data: res}, nil
+}
+
+// hubWatch prints the changes of a Hub's journal after a cursor
+// (app.WatchHub): the change stream a consumer keeps its projection with.
+func hubWatch(c *cli.Ctx, in cli.Input) (cli.Result, error) {
+	env, err := app.NewEnv(c.Getenv("REX_SERVER"))
+	if err != nil {
+		return cli.Result{}, err
+	}
+	ctx, cancel := within(c, 30*time.Second)
+	defer cancel()
+	res, err := env.WatchHub(ctx, c.Getenv, app.HubWatchRequest{Hub: in.Str("hub"), Since: int64(in.Int("since")), Limit: in.Int("limit")})
+	if err != nil {
+		return cli.Result{}, err
+	}
+	return cli.Result{Data: res, Human: watchText(res)}, nil
+}
+
+// watchText is a page of a Hub's journal as plain text.
+func watchText(res app.HubWatchResult) func(io.Writer) error {
+	return func(w io.Writer) error {
+		if res.Gap {
+			_, err := fmt.Fprintf(w, "the journal of %s has no changes from cursor %d (its last is %d): take `corex epic state --all` and start again from its cursor\n",
+				cell(res.Hub, 80), res.Since, res.NextCursor)
+			return err
+		}
+		var b strings.Builder
+		fmt.Fprintf(&b, "%d change(s) after cursor %d of %s, next cursor %d\n", len(res.Changes), res.Since, cell(res.Hub, 80), res.NextCursor)
+		for _, x := range res.Changes {
+			fmt.Fprintf(&b, "%d  %s  %s  %s\n", x.Seq, cell(x.Session, 80), x.Kind, x.Event)
+		}
+		_, err := io.WriteString(w, b.String())
+		return err
+	}
 }

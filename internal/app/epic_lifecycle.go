@@ -843,6 +843,7 @@ func (e Env) finishClose(ctx context.Context, on Terminal, epic core.SessionKey,
 	if err != nil {
 		return res, fmt.Errorf("the Epic is closed; recording it in its lifecycle failed: %w", err)
 	}
+	e.resolveInterventionsOnClose(ctx, epic.SessionID, e.Now())
 	res.LifecycleState = lc.State
 	return res, nil
 }

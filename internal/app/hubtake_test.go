@@ -383,9 +383,10 @@ func TestTakeRefusesAndPreviewsWithoutWriting(t *testing.T) {
 	}
 }
 
-// A word to the Epic answers the questions before it; a reply to one question
-// leaves the others open. An Epic with nothing said since its last ringing
-// entry waits; one that was answered does not.
+// A word to the Epic that names no question leaves the questions before it
+// open; a reply to one question resolves that one and leaves the others
+// open. An Epic with nothing said since its last ringing entry waits; one
+// that was answered does not.
 func TestWhatAnEpicWaitsOn(t *testing.T) {
 	e, key, hub, _ := takeWorld(t)
 	hubKey, n := core.NewHubKey(fakeServer, hub), 0
@@ -419,9 +420,9 @@ func TestWhatAnEpicWaitsOn(t *testing.T) {
 	keep(store.InboxOperator, "", q1)
 	want("the first answered", q2)
 	keep(store.InboxOperator, "", 0)
-	want("a word to the Epic")
+	want("an untargeted word leaves the question open", q2)
 	keep(store.InboxAttention, attentionAnswer, 6)
-	want("the lead's answer to it")
+	want("the lead's answer to it", q2)
 	back := keep(store.InboxHandBack, "", 0)
-	want("a hand-back after the answer", back)
+	want("a hand-back after the answer", q2, back)
 }
