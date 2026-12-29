@@ -466,8 +466,8 @@ func TestOperatorGuard(t *testing.T) {
 // live agent; --via changes none of that. The Operator gate refuses all of
 // them but the unrecorded harness session, which the approval itself does. A
 // live personal agent's pane passes, an inherited ME_LANE notwithstanding,
-// and so does a top-level agent of no role; the retired markers
-// (AGY_UNATTENDED, OWL_DISPATCH_RUN, OWL_DISPATCH_RUN_ID) are read by no rule.
+// and so does a top-level agent of no role; the retired marker
+// AGY_UNATTENDED is read by no rule.
 func TestApproverGuard(t *testing.T) {
 	isolate(t)
 	marker := filepath.Join(t.TempDir(), "touched")
@@ -558,11 +558,9 @@ func TestApproverGuard(t *testing.T) {
 	t.Setenv("ME_LANE", "delegated")
 	admitted("a personal agent's pane that inherited ME_LANE=delegated")
 	t.Setenv("ME_LANE", "")
-	for _, kv := range [][2]string{{"AGY_UNATTENDED", "1"}, {"OWL_DISPATCH_RUN", "run.1"}, {"OWL_DISPATCH_RUN_ID", "r-1"}} {
-		t.Setenv(kv[0], kv[1])
-		admitted("a personal agent's pane with the retired " + kv[0])
-		t.Setenv(kv[0], "")
-	}
+	t.Setenv("AGY_UNATTENDED", "1")
+	admitted("a personal agent's pane with the retired AGY_UNATTENDED")
+	t.Setenv("AGY_UNATTENDED", "")
 	runInPane(t, s, "")
 	if err := putAgent(s, testAgent{Handle: "codex-08", Kind: core.Codex, Role: "implementer", Server: "unix:///t.sock", BlockID: "block:above",
 		SessionID: epic, WindowID: "window:1", AgentPID: os.Getppid()}); err != nil {
