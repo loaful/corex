@@ -301,6 +301,72 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 	if r.DryRun {
 		return res, nil
 	}
+	key := "operator:" + name
+	// The operation's reply row, when it has one, is reconciled before the
+	// stop is read again: what a prior send of this very request did is the
+	// answer to the retry, not a reason to refuse it. A delivered receipt
+	// replays; a relay a send that died before recording it left in its
+	// lead's mailbox is recorded delivered and replays — a recovery lifts no
+	// stop, the stop a send ended stays ended; an attempt whose outcome is
+	// not known is refused and never posted again; and a reply whose send
+	// proved a clean negative goes on to be sent.
+	var prior *store.HubInboxEntry
+	reconciled := false
+	if locked {
+		x, has, err := e.Store.HubInboxByKey(scope.hubDir, key)
+		if err != nil {
+			return res, err
+		}
+		if has {
+			if !sameReply(x, q) {
+				return res, conflictOpReused(r.OpID, x.Seq)
+			}
+			msgID, thread, holder, recovered, unresolved := e.reconcileReply(scope.hubDir, x, liveHandles(lead, leadErr))
+			if recovered {
+				res.Seq, res.Replayed, res.Control, res.MsgID = x.Seq, true, "hub:"+strconv.FormatInt(x.Seq, 10), msgID
+				res.Lead, res.Thread = holder, cmp.Or(thread, x.Thread, res.Thread)
+				confirmReply()
+				return res, nil
+			}
+			if unresolved {
+				return res, relayDeliveryPending(x.Seq, lead, leadErr)
+			}
+			prior, reconciled = &x, true
+			if x.Thread != "" {
+				res.Thread = x.Thread
+			}
+		}
+	}
+	if leadErr != nil && prior == nil {
+		// Never sent: it needs a live lead to take it.
+		return res, leadErr
+	}
+	if name == "" {
+		if name, err = newToken(); err != nil {
+			return res, err
+		}
+		key = "operator:" + name
+	}
+	if res.Thread == "" {
+		// A new topic's own thread, the same for its retries.
+		sum := sha256.Sum256([]byte(key))
+		res.Thread = "hub/" + strings.TrimPrefix(res.Epic, "session:") + "/" + hex.EncodeToString(sum[:6])
+	}
+	token, err := newToken()
+	if err != nil {
+		return res, err
+	}
+	draft := store.HubInboxEntry{Epic: res.Epic, HubKey: link.Hub, Kind: store.InboxOperator,
+		Thread: res.Thread, Body: r.Body, InReplyTo: res.InReplyTo, By: op.By(), DedupeKey: key, Delivery: token, Answer: q.answer()}
+	if prior == nil {
+		// What the append would refuse for the reply itself (its fields, or
+		// a line longer than a line may be) is refused before anything is
+		// claimed for it, so a reply the inbox can never keep leaves no
+		// claim behind it.
+		if err := store.CheckHubInboxEntry(draft); err != nil {
+			return res, fmt.Errorf("the reply cannot be kept in the Hub's inbox: %w", err)
+		}
+	}
 	unlockStop, err := e.Store.LockEpicStop(ctx, res.Epic)
 	if err != nil {
 		return res, err
@@ -313,29 +379,6 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 		if err := e.checkReplyStop(res.Epic, *r.Expect); err != nil {
 			return res, err
 		}
-	}
-	if name == "" {
-		if name, err = newToken(); err != nil {
-			return res, err
-		}
-	}
-	key := "operator:" + name
-	// The operation's reply row, when it has one: this request's (a retry of
-	// a reply whose delivery was not confirmed), or another's — the
-	// operation is taken, and nothing is claimed for a request it did not
-	// send.
-	var prior *store.HubInboxEntry
-	if x, has, err := e.Store.HubInboxByKey(scope.hubDir, key); err != nil {
-		return res, err
-	} else if has {
-		if !sameReply(x, q) {
-			return res, conflictOpReused(r.OpID, x.Seq)
-		}
-		prior = &x
-	}
-	if leadErr != nil && prior == nil {
-		// Never sent: it needs a live lead to take it.
-		return res, leadErr
 	}
 	// The answer claims the occurrence it answers: one answer per
 	// occurrence, whichever operation or channel asks. Another operation's
@@ -355,22 +398,12 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 		}
 		res.Claim, res.Claimed = claimSending, true
 	}
-	if res.Thread == "" {
-		// A new topic's own thread, the same for its retries.
-		sum := sha256.Sum256([]byte(key))
-		res.Thread = "hub/" + strings.TrimPrefix(res.Epic, "session:") + "/" + hex.EncodeToString(sum[:6])
-	}
-	token, err := newToken()
-	if err != nil {
-		return res, err
-	}
 	var x store.HubInboxEntry
 	added := false
 	if prior != nil {
 		x = *prior
 	} else {
-		if x, added, err = e.Store.AppendHubInbox(ctx, scope.hubDir, store.HubInboxEntry{Epic: res.Epic, HubKey: link.Hub, Kind: store.InboxOperator,
-			Thread: res.Thread, Body: r.Body, InReplyTo: res.InReplyTo, By: op.By(), DedupeKey: key, Delivery: token, Answer: q.answer()}, e.Now()); err != nil {
+		if x, added, err = e.Store.AppendHubInbox(ctx, scope.hubDir, draft, e.Now()); err != nil {
 			return res, err
 		}
 		if !added && !sameReply(x, q) {
@@ -378,42 +411,20 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 		}
 	}
 	res.Seq, res.Replayed, res.Control = x.Seq, !added, "hub:"+strconv.FormatInt(x.Seq, 10)
-	if !added {
+	if !added && !reconciled {
+		// A row another process kept under this operation meanwhile: reconcile
+		// it as the one looked up before would have been.
 		if x.Thread != "" {
 			res.Thread = x.Thread
 		}
-		d, hasSidecar, sidecarErr := e.Store.HubInboxDelivery(scope.hubDir, x.Delivery)
-		if sidecarErr == nil && hasSidecar && d.State == store.DeliveryDelivered && d.MsgID != "" {
-			if d.Thread != "" {
-				res.Thread = d.Thread
-			}
-			res.MsgID = d.MsgID
+		msgID, thread, holder, recovered, unresolved := e.reconcileReply(scope.hubDir, x, liveHandles(lead, leadErr))
+		if recovered {
+			res.MsgID, res.Lead, res.Thread = msgID, holder, cmp.Or(thread, res.Thread)
 			confirmReply()
 			return res, nil
 		}
-		var live []core.Handle
-		if leadErr == nil {
-			live = []core.Handle{lead.Handle}
-		}
-		scanHandles := live
-		if sidecarErr == nil {
-			scanHandles = uniqueHandles(d.AttemptedTo, live)
-		}
-		if holder, id, thread, ok, uncertain := e.relayedAlready(scanHandles, scope.hubDir, x.Seq, x.Delivery); ok {
-			res.MsgID, res.Lead = id, holder
-			if thread != "" {
-				res.Thread = thread
-			}
-			if x.Delivery != "" {
-				_ = e.Store.PutHubInboxDelivery(scope.hubDir, x.Delivery, store.HubInboxDelivery{
-					State: store.DeliveryDelivered, MsgID: id, Thread: res.Thread, To: []string{string(holder)}, RoutedTo: holder,
-				})
-			}
-			confirmReply()
-			return res, nil
-		} else if uncertain || sidecarErr != nil || hasSidecar {
-			return res, fault.New(fault.FailedPrecondition, "inbox entry %d relay to %s has an unresolved previous attempt; refusing automatic resend", x.Seq, cmp.Or(lead.Handle, "its lead")).
-				With("reason", "relay_delivery_pending")
+		if unresolved {
+			return res, relayDeliveryPending(x.Seq, lead, leadErr)
 		}
 	}
 	if leadErr != nil {
@@ -433,8 +444,16 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 		if aerr := e.Store.PutHubInboxDelivery(scope.hubDir, x.Delivery, store.HubInboxDelivery{
 			State: store.DeliveryAttempted, AttemptedTo: []core.Handle{lead.Handle}, RoutedTo: lead.Handle,
 		}); aerr != nil {
-			if r.OpID != "" {
-				return res, fmt.Errorf("the message is inbox entry %d; recording relay attempt before mailing %s failed (rerun with the same --op-id): %w", x.Seq, lead.Handle, aerr)
+			// An operation's reply — a given --op-id, or an answer named by its
+			// occurrence — enters AMQ only over a committed attempt record:
+			// without it a retry cannot tell an unknown outcome from none, and
+			// could post the same reply twice.
+			if locked {
+				again := "rerun with the same --op-id"
+				if r.OpID == "" {
+					again = "run the same command again"
+				}
+				return res, fmt.Errorf("the message is inbox entry %d; recording relay attempt before mailing %s failed (%s): %w", x.Seq, lead.Handle, again, aerr)
 			}
 			fmt.Fprintf(Diagnostics, "record relay attempt for Hub inbox entry %d: %v\n", x.Seq, aerr)
 		}
@@ -500,6 +519,53 @@ func conflictOpReused(given string, seq int64) error {
 		return refusal(fault.Conflict, "op_id_reused", "--op-id %q already sent another message (inbox entry %d)", given, seq)
 	}
 	return refusal(fault.Conflict, "op_id_reused", "the answer to this entry was already sent with another request (inbox entry %d)", seq)
+}
+
+// liveHandles is the handles a reply that is being retried may scan a
+// mailbox of: the live lead's, when there is one.
+func liveHandles(lead agent, leadErr error) []core.Handle {
+	if leadErr != nil {
+		return nil
+	}
+	return []core.Handle{lead.Handle}
+}
+
+// relayDeliveryPending is the refusal of a reply whose earlier attempt may
+// still have landed: its outcome is not known, so it is never posted again.
+func relayDeliveryPending(seq int64, lead agent, leadErr error) error {
+	return fault.New(fault.FailedPrecondition, "inbox entry %d relay to %s has an unresolved previous attempt; refusing automatic resend", seq, cmp.Or(lead.Handle, "its lead")).
+		With("reason", "relay_delivery_pending")
+}
+
+// reconcileReply settles what a reply row x of the request says of its
+// delivery, posting nothing and lifting no stop: recovered is true when the
+// reply reached its lead — the delivery record says so, or the relay a send
+// that died before recording it made is found in a mailbox the attempt named
+// (the record is then written) — with the message id, thread, and the lead
+// that holds it; unresolved is true when an attempt's outcome is not known,
+// so the reply is never posted again. Neither is a reply whose send proved
+// not to have landed (a clean negative) or one never attempted.
+func (e Env) reconcileReply(dir string, x store.HubInboxEntry, live []core.Handle) (msgID, thread string, holder core.Handle, recovered, unresolved bool) {
+	thread = x.Thread
+	d, hasSidecar, sidecarErr := e.Store.HubInboxDelivery(dir, x.Delivery)
+	if sidecarErr == nil && hasSidecar && d.State == store.DeliveryDelivered && d.MsgID != "" {
+		return d.MsgID, cmp.Or(d.Thread, thread), d.RoutedTo, true, false
+	}
+	scan := live
+	if sidecarErr == nil {
+		scan = uniqueHandles(d.AttemptedTo, live)
+	}
+	if h, id, th, ok, uncertain := e.relayedAlready(scan, dir, x.Seq, x.Delivery); ok {
+		if x.Delivery != "" {
+			_ = e.Store.PutHubInboxDelivery(dir, x.Delivery, store.HubInboxDelivery{
+				State: store.DeliveryDelivered, MsgID: id, Thread: cmp.Or(th, thread), To: []string{string(h)}, RoutedTo: h,
+			})
+		}
+		return id, cmp.Or(th, thread), h, true, false
+	} else if uncertain || sidecarErr != nil || hasSidecar {
+		return "", thread, "", false, true
+	}
+	return "", thread, "", false, false
 }
 
 // checkReplyExpect checks the fence of a fenced reply (ReplyExpect) to

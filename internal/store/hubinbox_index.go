@@ -622,6 +622,19 @@ func readHubInbox(base string, since int64, keep func(hubInboxRef) bool, pass fu
 	return fsutil.FileInstance{}, errHubInboxIndexStale
 }
 
+// readHubInboxReadOnly reads the inbox in base from its log alone, as
+// readHubInbox does, and writes nothing: no index is opened, built, repaired,
+// or brought up to the log. It is the read of a preview, which promises to
+// change nothing on disk.
+func readHubInboxReadOnly(base string, since int64, keep func(hubInboxRef) bool, pass func() func(HubInboxEntry) bool) (fsutil.FileInstance, error) {
+	log, _, err := readHubInboxOnce(base, since, keep, pass(), false)
+	var logErr hubInboxLogError
+	if errors.As(err, &logErr) {
+		return log, logErr.err
+	}
+	return log, err
+}
+
 // readHubInboxOnce is one pass of readHubInbox, returning the log it opened
 // and how many entries it parsed past the index.
 func readHubInboxOnce(base string, since int64, keep func(hubInboxRef) bool, fn func(HubInboxEntry) bool, useIndex bool) (log fsutil.FileInstance, parsed int, err error) {

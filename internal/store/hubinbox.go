@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -248,12 +249,9 @@ func (s Store) AppendHubInbox(ctx context.Context, dir string, e HubInboxEntry, 
 	if e.At.IsZero() {
 		e.At = now.UTC()
 	}
-	line, err := json.Marshal(e)
+	line, err := hubInboxEntryLine(e)
 	if err != nil {
 		return e, false, err
-	}
-	if len(line)+1 > HubInboxMaxLine {
-		return e, false, fmt.Errorf("a Hub inbox entry is at most %d bytes, and this one is %d", HubInboxMaxLine, len(line)+1)
 	}
 	if _, err := f.WriteAt(append(line, '\n'), whole); err != nil {
 		return e, false, err
@@ -278,6 +276,37 @@ func (s Store) AppendHubInbox(ctx context.Context, dir string, e HubInboxEntry, 
 		}
 	}
 	return e, true, nil
+}
+
+// hubInboxEntryLine is the line AppendHubInbox would write for e (without its
+// newline), refused for what e itself says: the fields an entry needs, and a
+// line no longer than HubInboxMaxLine.
+func hubInboxEntryLine(e HubInboxEntry) ([]byte, error) {
+	if e.DedupeKey == "" || (e.Epic == "") != (e.Kind == InboxNotice || e.Kind == InboxMessage) || e.Kind == "" {
+		return nil, errors.New("a Hub inbox entry needs its Hub, kind, dedupe key, and, but for a notice or a message, its Epic")
+	}
+	line, err := json.Marshal(e)
+	if err != nil {
+		return nil, err
+	}
+	if len(line)+1 > HubInboxMaxLine {
+		return nil, fmt.Errorf("a Hub inbox entry is at most %d bytes, and this one is %d", HubInboxMaxLine, len(line)+1)
+	}
+	return line, nil
+}
+
+// CheckHubInboxEntry reports whether AppendHubInbox would refuse e for what e
+// itself says — its fields, or the line it makes being longer than a line may
+// be — before anything is claimed or kept for it. The seq and the time are
+// counted at their widest, so an entry it passes is one the append takes
+// whatever numbers it.
+func CheckHubInboxEntry(e HubInboxEntry) error {
+	e.Schema, e.Seq = HubInboxSchema, math.MaxInt64
+	if e.At.IsZero() {
+		e.At = time.Date(9999, 12, 31, 23, 59, 59, 999999999, time.UTC)
+	}
+	_, err := hubInboxEntryLine(e)
+	return err
 }
 
 // cutTornHubInboxLine cuts off a last line of the log f with no newline, one
@@ -408,9 +437,20 @@ func (s Store) HubInboxByKey(dir, key string) (HubInboxEntry, bool, error) {
 // HubInboxBySeq reads the entry of the inbox of the Hub directory dir
 // numbered seq, taking no lock; ok is false for none.
 func (s Store) HubInboxBySeq(dir string, seq int64) (HubInboxEntry, bool, error) {
+	return s.hubInboxBySeq(dir, seq, readHubInbox)
+}
+
+// hubInboxBySeqRead is HubInboxBySeq over a read that writes nothing: the log
+// alone is read, and the derived index is neither consulted, built, nor
+// repaired. A preview reads with it.
+func (s Store) hubInboxBySeqRead(dir string, seq int64) (HubInboxEntry, bool, error) {
+	return s.hubInboxBySeq(dir, seq, readHubInboxReadOnly)
+}
+
+func (s Store) hubInboxBySeq(dir string, seq int64, read func(string, int64, func(hubInboxRef) bool, func() func(HubInboxEntry) bool) (fsutil.FileInstance, error)) (HubInboxEntry, bool, error) {
 	var x HubInboxEntry
 	found := false
-	_, err := readHubInbox(s.P.hubInboxDir(dir), seq-1, func(r hubInboxRef) bool { return r.Seq == seq }, func() func(HubInboxEntry) bool {
+	_, err := read(s.P.hubInboxDir(dir), seq-1, func(r hubInboxRef) bool { return r.Seq == seq }, func() func(HubInboxEntry) bool {
 		found = false
 		return func(y HubInboxEntry) bool {
 			x, found = y, y.Seq == seq

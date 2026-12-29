@@ -180,6 +180,15 @@ func (e Env) claimAnswer(ctx context.Context, session, id, op string, q replyReq
 	if err != nil {
 		return false, claim, err
 	}
+	// The operation is one request wherever it is recorded: an operation
+	// whose earlier request committed its claim and no reply row yet (a send
+	// interrupted before its row) still holds it, and claiming this other
+	// occurrence for it would bind one operation to two answers. The claim
+	// records themselves are the record read here (EpicStates), so nothing
+	// beside the Epic states is a commit point.
+	if err := e.refuseClaimElsewhere(session, id, op); err != nil {
+		return false, store.InterventionClaim{}, err
+	}
 	request := q.digest()
 	st, err := e.Store.CommitEpicState(ctx, session, at, func(st *store.EpicState) error {
 		mine = false
@@ -222,6 +231,26 @@ func (e Env) claimAnswer(ctx context.Context, session, id, op string, q replyReq
 		fmt.Fprintf(Diagnostics, "publish the claim of %s for %s: %v\n", id, session, err)
 	}
 	return mine, claim, nil
+}
+
+// refuseClaimElsewhere refuses the operation op claiming occurrence id when
+// any Epic's state already holds a claim of op on another intervention.
+func (e Env) refuseClaimElsewhere(session, id, op string) error {
+	states, err := e.Store.EpicStates()
+	if err != nil {
+		return err
+	}
+	for _, st := range states {
+		for _, it := range st.Interventions {
+			if it.Claim == nil || it.Claim.Op != op || st.SessionID == session && it.ID == id {
+				continue
+			}
+			return refusal(fault.Conflict, "op_id_reused",
+				"the operation %q already claimed the answer to %s", op, it.ID).
+				With("intervention", it.ID)
+		}
+	}
+	return nil
 }
 
 // claimState is what became of the answer the claim c names, read from the

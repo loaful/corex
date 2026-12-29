@@ -187,16 +187,17 @@ func (s Store) HubInboxAt(ctx context.Context, dir string, seq int64) (HubInboxE
 }
 
 // HubInboxAtPreview is HubInboxAt for a preview: it reads the entry and the
-// store that numbers it without settling anything. The entry's StoreID is the
-// id hub.json already names for the log's generation; "" when none is settled
-// yet (a preview writes nothing), and the store is left exactly as it was.
+// store that numbers it from the log alone, writing nothing on disk. The
+// entry's StoreID is the id hub.json already names for the log's generation;
+// "" when none is settled yet, and neither the store record nor the derived
+// index of the inbox is created, settled, or repaired by the read.
 func (s Store) HubInboxAtPreview(ctx context.Context, dir string, seq int64) (HubInboxEntry, bool, error) {
 	before, err := s.hubInboxStoreRead(dir)
 	if err != nil {
 		return HubInboxEntry{}, false, err
 	}
 	for {
-		x, ok, err := s.HubInboxBySeq(dir, seq)
+		x, ok, err := s.hubInboxBySeqRead(dir, seq)
 		if err != nil {
 			return HubInboxEntry{}, false, err
 		}

@@ -3,11 +3,15 @@ package app
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 
+	"github.com/loaful/corex/internal/amq"
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/fault"
 	"github.com/loaful/corex/internal/store"
@@ -379,6 +383,10 @@ func TestAnOrdinaryAnswerWithoutAnOpIDSendsAgainAfterACleanFailure(t *testing.T)
 		t.Fatal(err)
 	}
 	src3, _ := rowSource(parent)
+	q3req := replyRequest{Epic: "session:e", Body: "redis", InReplyTo: q3.Seq, Intervention: id3, StoreID: src3.StoreID, Seq: src3.Seq}
+	if mine, _, err := e.claimAnswer(ctx, "session:e", id3, op3, q3req, e.Now()); err != nil || !mine {
+		t.Fatalf("claim the answer to the third question: %v %v", mine, err)
+	}
 	if _, _, err := e.Store.AppendHubInbox(ctx, hub, store.HubInboxEntry{Epic: "session:e", HubKey: core.NewHubKey(fakeServer, hub), Kind: store.InboxOperator,
 		Body: "redis", InReplyTo: q3.Seq, By: core.UserHandle, DedupeKey: "operator:" + op3, Delivery: "tok-q3",
 		Answer: &store.HubInboxAnswer{Intervention: id3, StoreID: src3.StoreID, Seq: src3.Seq}}, e.Now()); err != nil {
@@ -428,6 +436,195 @@ func TestAReplyPreviewSettlesNoStore(t *testing.T) {
 		t.Fatalf("the reply to an unsettled inbox: %v", err)
 	}
 	if _, err := os.Stat(meta); err != nil {
+		t.Fatalf("the reply settled no store: %v", err)
+	}
+}
+
+// A stopped fenced answer that reached AMQ and died before its delivery
+// record is recovered on the identical retry: the relay is found in the
+// mailbox the attempt named, recorded delivered, and replayed — before the
+// stop the fence expects is read again, and lifting no stop: a stop that is
+// there now stays.
+func TestAStoppedFencedAnswerInterruptedBeforeItsRecordRecovers(t *testing.T) {
+	e, hub := relayWorld(t)
+	ctx := context.Background()
+	q, src, id := askRow(t, e, hub, "session:e", "Which branch?", "ask-1")
+	if err := e.Store.PutEpicStop(store.EpicStop{SessionID: "session:e", By: "claude-02", At: e.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	req := HubSendRequest{Hub: hub, ReplyTo: q.Seq, Body: "main", OpID: "card-1", Expect: fence(src, id, true)}
+	first, err := e.SendToLead(ctx, userEnv, req)
+	if err != nil || first.MsgID == "" || first.Claim != claimConfirmed {
+		t.Fatalf("the answer that ended the stop: %+v %v", first, err)
+	}
+	// The state a process dying between AMQ accepting the reply and the
+	// delivery record held: the stop lifted, the attempt recorded, the reply
+	// in the mailbox, the question still open, the claim kept.
+	row, ok, err := e.Store.HubInboxByKey(hub, "operator:card-1")
+	if err != nil || !ok || row.Delivery == "" {
+		t.Fatalf("the reply's row: %+v %v %v", row, ok, err)
+	}
+	if err := e.Store.PutHubInboxDelivery(hub, row.Delivery, store.HubInboxDelivery{State: store.DeliveryAttempted, AttemptedTo: []core.Handle{"agy-05"}, RoutedTo: "agy-05"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Store.CommitEpicState(ctx, "session:e", e.Now(), func(st *store.EpicState) error {
+		it := st.Intervention(id)
+		it.Status, it.ResolvedAt, it.ResolvedReason = store.InterventionOpen, nil, ""
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// The stop the fence expected is gone — the first send ended it — and the
+	// retry reconciles what that send already did instead of reading the stop
+	// again: replaying the receipt it never got to record.
+	again, err := e.SendToLead(ctx, userEnv, req)
+	if err != nil || !again.Replayed || again.MsgID != first.MsgID || again.Claim != claimConfirmed || !again.Claimed {
+		t.Fatalf("the retry of the interrupted answer: %+v %v", again, err)
+	}
+	if _, stopped, err := e.Store.EpicStop("session:e"); err != nil || stopped {
+		t.Fatalf("the recovery put a stop back: %v %v", stopped, err)
+	}
+	if x := interventionOf(t, e, "session:e", store.InterventionLeadQuestion, src.Key()); x.Status != store.InterventionResolved || x.ResolvedReason != resolveAnswered {
+		t.Fatalf("the question after the recovery: %+v", x)
+	}
+	if ids, _ := amq.IDs(e.Paths.Root(), "agy-05", amq.BoxUnread); len(ids) != 1 {
+		t.Errorf("the recovery mailed the reply again: %v", ids)
+	}
+}
+
+// An operation whose only durable record is its claim — the send was
+// interrupted before its reply row — is still bound to that request: it
+// cannot claim another occurrence, and retrying the original request answers
+// its own question.
+func TestAnOperationWhoseClaimIsAllItKeptStaysBoundToIt(t *testing.T) {
+	e, hub := relayWorld(t)
+	ctx := context.Background()
+	q1, src1, id1 := askRow(t, e, hub, "session:e", "Which branch?", "ask-1")
+	q2, src2, id2 := askRow(t, e, hub, "session:e", "And when?", "ask-2")
+	q1req := replyRequest{Epic: "session:e", Body: "main", InReplyTo: q1.Seq, Intervention: id1, StoreID: src1.StoreID, Seq: src1.Seq, Fenced: true, Stopped: boolPtr(false)}
+	if mine, _, err := e.claimAnswer(ctx, "session:e", id1, "op-x", q1req, e.Now()); err != nil || !mine {
+		t.Fatalf("claim the first answer: %v %v", mine, err)
+	}
+	// The same operation on the second question: refused, claiming nothing.
+	if _, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: q2.Seq, Body: "friday", OpID: "op-x", Expect: fence(src2, id2, false)}); codeOf(err) != fault.Conflict || reasonOf(err) != "op_id_reused" {
+		t.Fatalf("the bound operation on another question: %v", err)
+	}
+	if it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q2); it.Claim != nil || it.Status != store.InterventionOpen {
+		t.Fatalf("the second question after the bound operation: %+v", it)
+	}
+	// The original request still answers its own question.
+	res, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: q1.Seq, Body: "main", OpID: "op-x", Expect: fence(src1, id1, false)})
+	if err != nil || res.MsgID == "" || !res.Claimed || res.Claim != claimConfirmed {
+		t.Fatalf("the original request: %+v %v", res, err)
+	}
+	if it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q1); it.Status != store.InterventionResolved || it.ResolvedReason != resolveAnswered {
+		t.Fatalf("the first question: %+v", it)
+	}
+	// A fresh operation answers the second one.
+	if res, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: q2.Seq, Body: "friday", OpID: "op-y", Expect: fence(src2, id2, false)}); err != nil || res.MsgID == "" || !res.Claimed {
+		t.Fatalf("the second question's own answer: %+v %v", res, err)
+	}
+
+	// A reply the inbox can never keep (a line past the longest one) is
+	// refused before its claim is taken, so correcting the body answers the
+	// question.
+	q3, src3, id3 := askRow(t, e, hub, "session:e", "Which cache?", "ask-3")
+	if _, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: q3.Seq, Body: strings.Repeat("x", store.HubInboxMaxLine), OpID: "op-long", Expect: fence(src3, id3, false)}); err == nil {
+		t.Fatal("a reply longer than a Hub inbox line was sent")
+	}
+	if it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q3); it.Claim != nil || it.Status != store.InterventionOpen {
+		t.Fatalf("a reply the inbox cannot keep left a claim: %+v", it)
+	}
+	if res, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: q3.Seq, Body: "redis", OpID: "op-y2", Expect: fence(src3, id3, false)}); err != nil || res.MsgID == "" || !res.Claimed {
+		t.Fatalf("the corrected reply: %+v %v", res, err)
+	}
+}
+
+// An ordinary answer (no --op-id) enters AMQ only over a committed attempt
+// record: when the record cannot be written, nothing is posted, the claim is
+// kept for the same command, and a retry after the record can be written
+// sends the answer once.
+func TestAnOrdinaryAnswerEntersAMQOnlyOverAnAttemptRecord(t *testing.T) {
+	e, hub := relayWorld(t)
+	ctx := context.Background()
+	q, _, id := askRow(t, e, hub, "session:e", "Which branch?", "ask-1")
+	dir := filepath.Join(filepath.Dir(e.Paths.HubInboxPath(hub)), "delivered")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	req := HubSendRequest{Hub: hub, ReplyTo: q.Seq, Body: "main"}
+	if _, err := e.SendToLead(ctx, userEnv, req); err == nil {
+		t.Fatal("an answer was posted with no attempt record")
+	}
+	if ids, _ := amq.IDs(e.Paths.Root(), "agy-05", amq.BoxUnread); len(ids) != 0 {
+		t.Fatalf("an answer with no attempt record entered AMQ: %v", ids)
+	}
+	if it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q); it.Status != store.InterventionOpen || it.Claim == nil || it.Claim.Op != answerOperation(id) {
+		t.Fatalf("the question after the refused attempt record: %+v", it)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	res, err := e.SendToLead(ctx, userEnv, req)
+	if err != nil || res.MsgID == "" || !res.Claimed || res.Claim != claimConfirmed {
+		t.Fatalf("the same command once the record can be written: %+v %v", res, err)
+	}
+	if ids, _ := amq.IDs(e.Paths.Root(), "agy-05", amq.BoxUnread); len(ids) != 1 {
+		t.Errorf("the answer was mailed %d times: %v", len(ids), ids)
+	}
+	if it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q); it.Status != store.InterventionResolved || it.ResolvedReason != resolveAnswered {
+		t.Fatalf("the question after the answer: %+v", it)
+	}
+}
+
+// A reply preview writes nothing at all: an inbox an older corex left (a long
+// log with neither a store record nor a derived index) keeps no record and no
+// index after the preview, and the preview names no store and no occurrence.
+// A fence on such an inbox is refused: the generation it names cannot be
+// verified, and a preview writes nothing to settle one.
+func TestAReplyPreviewSettlesNothing(t *testing.T) {
+	e, hub := relayWorld(t)
+	ctx := context.Background()
+	q, src, id := askRow(t, e, hub, "session:e", "Which branch?", "ask-1")
+	// A long log: past the point where some reads would build the index.
+	for i := range 40 {
+		if _, _, err := e.Store.AppendHubInbox(ctx, hub, store.HubInboxEntry{Epic: "session:e", HubKey: core.NewHubKey(fakeServer, hub),
+			Kind: store.InboxAttention, Subject: attentionGuardDenied, Body: "noise", By: "agy-05", DedupeKey: "noise-" + strconv.Itoa(i)}, e.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	base := filepath.Dir(e.Paths.HubInboxPath(hub))
+	// The store record and the derived index gone: an inbox as an older corex
+	// left it.
+	for _, name := range []string{"hub.json", "inbox.idx", "inbox.keys"} {
+		if err := os.Remove(filepath.Join(base, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+	}
+	before := tree(t, base)
+	res, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: q.Seq, Body: "main", DryRun: true})
+	if err != nil || !res.DryRun || res.MsgID != "" || res.Seq != 0 || res.Intervention != "" || res.Source != nil {
+		t.Fatalf("the preview of a reply to an unsettled inbox: %+v %v", res, err)
+	}
+	if after := tree(t, base); len(after) != len(before) || !maps.Equal(before, after) {
+		t.Fatalf("a reply preview wrote %v", after)
+	}
+	if _, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: q.Seq, Body: "main", OpID: "card-1", DryRun: true,
+		Expect: fence(src, id, false)}); codeOf(err) != fault.FailedPrecondition || reasonOf(err) != reasonStoreUnsettled {
+		t.Fatalf("a fenced preview of an unsettled inbox: %v", err)
+	}
+	if after := tree(t, base); len(after) != len(before) || !maps.Equal(before, after) {
+		t.Fatalf("a fenced preview wrote %v", after)
+	}
+	// Settled by the reply itself.
+	if _, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: q.Seq, Body: "main", OpID: "card-2"}); err != nil {
+		t.Fatalf("the reply to an unsettled inbox: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(base, "hub.json")); err != nil {
 		t.Fatalf("the reply settled no store: %v", err)
 	}
 }
