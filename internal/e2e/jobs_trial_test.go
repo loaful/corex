@@ -132,8 +132,8 @@ sys.stdout.buffer.write(o); sys.stdout.flush(); sys.stderr.buffer.write(e)
 sys.exit(r.returncode)
 `)
 	// The codex that corex starts is the real one, with this world's hooks alone.
-	// The user's settings are linked, never copied: they say how it reaches its
-	// model. The words in <dir>/more follow the brief corex gives it.
+	// Of the user's settings only what reaches the model is written into this
+	// world's CODEX_HOME. The words in <dir>/more follow the brief corex gives it.
 	j.write(filepath.Join(bin, "codex"), `#!/usr/bin/python3
 import os, sys
 dir = `+strconv.Quote(j.dir)+`
@@ -157,14 +157,26 @@ a[-1] = a[-1].replace(`+strconv.Quote(j.adapter)+`, "corex")
 open(`+strconv.Quote(filepath.Join(j.out, "prompt"))+`, "w").write(a[-1])
 os.environ.update(HOME=dir, CODEX_HOME=dir + "/.codex", COREX_HOME=`+strconv.Quote(j.home)+`, COREX_AMQ=`+strconv.Quote(j.amqBin)+`, COREX_REX=`+strconv.Quote(j.rexBin)+`,
     COREX_NO_DESKTOP="1", REX_SERVER=`+strconv.Quote(j.server)+`, PATH=dir + "/shim:" + dir + "/bin:" + os.environ["PATH"])
-os.execv(`+strconv.Quote(codex)+`, ["codex", "-p", "user", "--dangerously-bypass-hook-trust", "-c", "notify=[]", "-c", "tui.notifications=false", "-c", "check_for_update_on_startup=false", *`+strconv.Quote(os.Getenv("COREX_E2E_JOBS_ARGS"))+`.split(), *a])
+os.execv(`+strconv.Quote(codex)+`, ["codex", "-p", "user", "--dangerously-bypass-hook-trust", "-c", "notify=[]", "-c", "tui.notifications=false", "-c", "check_for_update_on_startup=false", "-c", "features.plugins=false", "-c", "features.remote_plugin=false", *`+strconv.Quote(os.Getenv("COREX_E2E_JOBS_ARGS"))+`.split(), *a])
 `)
 	ch := filepath.Join(j.dir, ".codex")
 	if err := os.MkdirAll(ch, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for from, to := range map[string]string{"config.toml": "user.config.toml", "AGENTS.md": "AGENTS.md"} {
-		if err := os.Symlink(filepath.Join(home, ".codex", from), filepath.Join(ch, to)); err != nil {
+	// The host's config.toml names its remote marketplaces and plugins; the
+	// trial gets only what reaches and runs its model, never a copy of those.
+	cfg, err := trialCodexConfig(filepath.Join(home, ".codex", "config.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.write(filepath.Join(ch, "user.config.toml"), cfg)
+	if err := os.Symlink(filepath.Join(home, ".codex", "AGENTS.md"), filepath.Join(ch, "AGENTS.md")); err != nil {
+		t.Fatal(err)
+	}
+	// A login that is not a bearer token reads auth.json; the link leaves
+	// the user's file where it is.
+	if _, err := os.Stat(filepath.Join(home, ".codex", "auth.json")); err == nil {
+		if err := os.Symlink(filepath.Join(home, ".codex", "auth.json"), filepath.Join(ch, "auth.json")); err != nil {
 			t.Fatal(err)
 		}
 	}

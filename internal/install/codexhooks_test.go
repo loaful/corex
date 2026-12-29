@@ -173,7 +173,7 @@ func TestCodexHookProbeFailsWhenCodexCannotTell(t *testing.T) {
 // in a temp HOME and CODEX_HOME: every corex hook is new to it, so each is
 // listed untrusted under the user's hooks.json, and a hook in a trusted
 // project's .codex is listed too. (Codex starts its app-server there, which
-// keeps its own state and may fetch its plugin catalog.)
+// keeps its own state; plugins and remote plugins are off, so it fetches no catalog.)
 func TestRealCodexListsTheHooksSetupInstalls(t *testing.T) {
 	if os.Getenv("COREX_REAL") != "1" {
 		t.Skip("set COREX_REAL=1 to ask the installed codex")
@@ -190,12 +190,26 @@ func TestRealCodexListsTheHooksSetupInstalls(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(dir, ".codex"), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	// The app-server reads this temp CODEX_HOME's config: plugins and the
+	// remote plugin catalog stay off, so it never fetches a marketplace.
+	if err := os.WriteFile(filepath.Join(dir, ".codex", "config.toml"), []byte("[features]\nplugins = false\nremote_plugin = false\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	agents, err := Agents([]core.Kind{core.Codex})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Setup(agents, Options{SelfBin: "/new/corex"}); err != nil {
 		t.Fatal(err)
+	}
+	cfg, err := readCodexConfig(filepath.Join(dir, ".codex", "config.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"plugins", "remote_plugin"} {
+		if v, ok := codexValue(cfg.doc, "features", k); !ok || v != false {
+			t.Fatalf("features.%s = %v, want false:\n%s", k, v, cfg.text)
+		}
 	}
 	real, err := filepath.EvalSymlinks(dir)
 	if err != nil {
