@@ -768,3 +768,34 @@ func (e Env) publishPendingNow(ctx context.Context, session string) error {
 }
 
 func itoa(n int64) string { return strconv.FormatInt(n, 10) }
+
+// An Epic linked to two Hubs publishes its changes to both: the snapshot of
+// the second Hub holds the Epic (epicOfHub), and its journal carries the
+// changes, its cursor moving with them.
+func TestAnEpicOfTwoHubsChangesBothJournals(t *testing.T) {
+	e, session, hubA := interventionWorld(t)
+	ctx := context.Background()
+	hubB := physical(t, t.TempDir())
+	keyB := core.NewHubKey(fakeServer, hubB)
+	if err := e.Store.PutLink(core.Link{Hub: keyB, Epic: core.SessionKey{Server: fakeServer, SessionID: session}}); err != nil {
+		t.Fatal(err)
+	}
+	before, err := e.EpicStates(ctx, userEnv, EpicStateRequest{All: true, Hub: hubB})
+	if err != nil || before.Total != 0 || before.Cursor != 0 {
+		t.Fatalf("the second Hub before the change: %+v %v", before, err)
+	}
+	q := keepAttentionRow(t, e, hubA, session, attentionQuestion, "Which one?", e.Now().UTC(), "ask-1")
+	after, err := e.EpicStates(ctx, userEnv, EpicStateRequest{All: true, Hub: hubB})
+	if err != nil || after.Total != 1 || after.Cursor != 1 || after.Items[0].SessionID != session {
+		t.Fatalf("the second Hub after the change: %+v %v", after, err)
+	}
+	w, err := e.WatchHub(ctx, userEnv, HubWatchRequest{Hub: hubB, Since: 0})
+	if err != nil || w.Gap || len(w.Changes) != 1 || !slices.Equal(w.Changes[0].Opened, []string{InterventionID(store.InterventionLeadQuestion, itoa(q.Seq))}) {
+		t.Fatalf("the second Hub's changes: %+v %v", w, err)
+	}
+	// The first Hub's journal carries the same change at its own cursor.
+	wA, err := e.WatchHub(ctx, userEnv, HubWatchRequest{Hub: hubA, Since: 0})
+	if err != nil || wA.Gap || len(wA.Changes) != 1 || wA.Changes[0].OutSeq != w.Changes[0].OutSeq || wA.Changes[0].Event != "intervention_opened" {
+		t.Fatalf("the first Hub's changes: %+v %v", wA, err)
+	}
+}
