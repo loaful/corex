@@ -330,25 +330,48 @@ func (e Env) ownerOf(hub core.HubKey, session string) (epicOwner, error) {
 		return epicOwner{}, nil
 	}
 	// A project, with no agent beside it in its lifecycle.
-	if h, at, err := e.openOpBy(hub, session); err != nil {
+	h, at, err := e.projectOpener(hub, session)
+	if err != nil {
 		return epicOwner{}, err
-	} else if h != "" {
-		owner.Handle, owner.Since = h, at
-		return owner, nil
 	}
-	for _, l := range links {
-		if o := ownerOnLink(l); l.Hub == hub && o.Handle != "" && (o.Project.IsZero() || o.Project == owner.Project) {
-			owner.Handle, owner.Since = o.Handle, o.Since
-			return owner, nil
+	if h == "" {
+		for _, l := range links {
+			if o := ownerOnLink(l); l.Hub == hub && o.Handle != "" && (o.Project.IsZero() || o.Project == owner.Project) {
+				h, at = o.Handle, o.Since
+				break
+			}
 		}
 	}
+	owner.Handle, owner.Since = h, at
 	return owner, nil
 }
 
-// openOpBy is the personal agent that the open operation recorded for session
-// names, and when, or "" for none: an Epic opened under an op id keeps who opened
-// it there.
-func (e Env) openOpBy(hub core.HubKey, session string) (core.Handle, time.Time, error) {
+// projectOpener is the personal agent that hears a project's Epic whose lifecycle
+// names no agent beside the project, and since when, "" for none. Taken up since
+// it was opened (OwnedAt), it is the agent of the session the record names, and
+// none when that session names no agent. Never taken up, it is the one that
+// opened it: the open operation under its --op-id, else the creator of the Epic's
+// session policy.
+func (e Env) projectOpener(hub core.HubKey, session string) (core.Handle, time.Time, error) {
+	lc, ok, err := e.Store.EpicLifecycle(session)
+	if err != nil || !ok {
+		return "", time.Time{}, err
+	}
+	if !lc.OwnedAt.IsZero() {
+		if lc.PersonalSessionID == "" {
+			return "", time.Time{}, nil
+		}
+		recs, err := e.agents()
+		if err != nil {
+			return "", time.Time{}, err
+		}
+		for _, r := range recs {
+			if r.SessionID == lc.PersonalSessionID && (r.Server == "" || hub.Server() == "" || r.Server == hub.Server()) && r.Handle != "" {
+				return r.Handle, lc.OwnedAt, nil
+			}
+		}
+		return "", time.Time{}, nil
+	}
 	ops, err := e.Store.EpicOps(store.EpicOpOpen)
 	if err != nil {
 		return "", time.Time{}, fmt.Errorf("the open operations of %s: %w", session, err)
@@ -363,7 +386,17 @@ func (e Env) openOpBy(hub core.HubKey, session string) (core.Handle, time.Time, 
 			h, at = op.PersonalHandle, op.CreatedAt
 		}
 	}
-	return h, at, nil
+	if h != "" {
+		return h, at, nil
+	}
+	p, has, err := e.Store.SessionPolicy(session)
+	if err != nil || !has || p.CreatedBy == "" || p.CreatedBy == core.UserHandle {
+		return "", time.Time{}, err
+	}
+	if p.Server != "" && hub.Server() != "" && p.Server != hub.Server() {
+		return "", time.Time{}, nil
+	}
+	return p.CreatedBy, p.CreatedAt, nil
 }
 
 // lifecycleOwner is the owner the Epic session's lifecycle names, nobody when

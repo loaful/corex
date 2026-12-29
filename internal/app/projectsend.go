@@ -203,7 +203,11 @@ func (e Env) answerMessage(ctx context.Context, op Operator, dir string, got sto
 		return res, err
 	}
 	if replayed {
-		// It went where it went, whoever has the handle now.
+		if kind != "" && !askedForm(sent, kind) {
+			return res, refusal(fault.Conflict, "op_id_reused", "--op-id %q already sent a reply of another kind (inbox entry %d)", r.OpID, sent.Seq)
+		}
+		// It went where it went, whoever has the handle now, in the form it was kept
+		// in.
 		x.Project, x.To, x.OnTheWay, x.Reply = sent.Project, sent.To, sent.OnTheWay, sent.Reply
 	} else if err := e.refuseSettled(dir, got.Seq); err != nil {
 		return res, err
@@ -230,6 +234,16 @@ func (e Env) answerMessage(ctx context.Context, op Operator, dir string, got sto
 // that only informs (Informs) is no task.
 func isTask(x store.HubInboxEntry) bool {
 	return x.Kind == store.InboxMessage && x.InReplyTo == 0 && x.Project != "" && !x.Informs
+}
+
+// askedForm reports whether kept, a reply already sent, is the form the caller asks
+// for again with --kind kind: a retry of a reply of another kind is another request.
+func askedForm(kept store.HubInboxEntry, kind string) bool {
+	onTheWay, reply := kind != "answer" && kind != store.ReplyCannot, kind
+	if kind == "answer" {
+		reply = ""
+	}
+	return kept.OnTheWay == onTheWay && kept.Reply == reply
 }
 
 // replyKind is the --kind a reply to a task takes: progress, answer, question,

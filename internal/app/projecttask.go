@@ -174,17 +174,41 @@ func (e Env) projectTasks(dir string) (projectTasks, error) {
 
 // begun reports whether the task t has been taken up, so that its ten-minute clock
 // is stopped: an open Epic was opened for it, or an Epic it names by its session id
-// was taken up (`hub take`) after it came.
+// was taken up (`hub take`) after it came, and stays so once that Epic closes.
 func (k projectTasks) begun(t projectTask) bool {
 	if len(t.running()) > 0 {
 		return true
 	}
 	for _, lc := range k.projectEpics[t.Project] {
-		if lc.State != store.EpicClosed && lc.TakenAt.After(t.At) && lc.SessionID != "" && strings.Contains(t.Body, lc.SessionID) {
+		if lc.TakenAt.After(t.At) && namesSession(t.Body, lc.SessionID) {
 			return true
 		}
 	}
 	return false
+}
+
+// namesSession reports whether body names the session id as a whole: no character a
+// session id is made of touches it.
+func namesSession(body, id string) bool {
+	if id == "" {
+		return false
+	}
+	for i := 0; ; {
+		j := strings.Index(body[i:], id)
+		if j < 0 {
+			return false
+		}
+		j += i
+		if (j == 0 || !sessionChar(body[j-1])) && (j+len(id) == len(body) || !sessionChar(body[j+len(id)])) {
+			return true
+		}
+		i = j + 1
+	}
+}
+
+// sessionChar reports whether c may be part of a session id.
+func sessionChar(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == ':' || c == '-' || c == '_' || c == '.'
 }
 
 // task is the task seq of k.

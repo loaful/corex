@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/loaful/corex/internal/fault"
 	"github.com/loaful/corex/internal/store"
@@ -320,4 +321,113 @@ func TestARefusedOpeningIsTriedAgainForTheNextReport(t *testing.T) {
 		t.Fatalf("no Coordinator holds the project after the retry")
 	}
 	ringOf(t, w.e, coord.Handle, lastHandBack(t, w.e, w.hub, epic.SessionID))
+}
+
+// An Epic of a project opened before its opener was written beside the project
+// rings the opener the session policy names when it was opened with no op id,
+// and an older record of a take for the project names the taker, not the opener.
+func TestAnOldProjectsEpicFindsTheAgentItsRecordNames(t *testing.T) {
+	w := newProjectEpics(t)
+	opener, _ := openAt(t, w.e, w.term, "block:c", "s0", w.hub)
+	epic := w.open(t, w.at(t, "block:c"), EpicRequest{Name: "loose", Project: "alpha"})
+	lc, ok, err := w.e.Store.EpicLifecycle(epic.SessionID)
+	if err != nil || !ok {
+		t.Fatalf("the lifecycle: %v %v", ok, err)
+	}
+	lc.Project, lc.PersonalHandle = "alpha", ""
+	if err := w.e.Store.PutEpicLifecycle(lc); err != nil {
+		t.Fatal(err)
+	}
+	w.report(t, epic, "PR #1\n")
+	ringOf(t, w.e, opener.Handle, lastHandBack(t, w.e, w.hub, epic.SessionID))
+
+	// A take for the project, as an older corex wrote it: no handle beside the
+	// project, the session it was taken in, and when.
+	epic2 := w.open(t, w.at(t, "block:c"), EpicRequest{Name: "taken", Project: "alpha", OpID: "open-2"})
+	holder, _ := openAt(t, w.e, w.term, "block:a", "s1", projectFolder(w.hub, "alpha"))
+	if _, err := takeAs(t, w.e, holder.Handle, TakeRequest{Session: epic2.SessionID}); err != nil {
+		t.Fatalf("hub take: %v", err)
+	}
+	lc, _, err = w.e.Store.EpicLifecycle(epic2.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lc.PersonalHandle, lc.PersonalSessionID, lc.OwnedAt = "", holder.SessionID, w.e.Now().UTC()
+	if err := w.e.Store.PutEpicLifecycle(lc); err != nil {
+		t.Fatal(err)
+	}
+	if o := w.owner(t, epic2.SessionID); o.Handle != holder.Handle {
+		t.Errorf("the old record of a take names %q, want the taker %q, not the opener %q", o.Handle, holder.Handle, opener.Handle)
+	}
+}
+
+// A reply sent under an op id replays for the same words and the same kind, and
+// a kind it was not sent with is another request.
+func TestAnAskedReplyKindIsPartOfTheRequest(t *testing.T) {
+	w, coord, asker := taskWorld(t)
+	seq := w.task(t, asker, "fix the login")
+	w.open(t, coord, EpicRequest{Name: "login", For: TaskRef{Seq: seq}})
+	said := func(kind string) (HubSendResult, error) {
+		return w.e.SendToLeadFor(t.Context(), coord, HubSendRequest{ReplyTo: seq, Body: "on it", Kind: kind, OpID: "op-k"})
+	}
+	if _, err := said(store.ReplyProgress); err != nil {
+		t.Fatal(err)
+	}
+	again, err := said(store.ReplyProgress)
+	if err != nil || !again.Replayed {
+		t.Errorf("the same kind again: %+v %v", again, err)
+	}
+	other, err := said(store.ReplyCannot)
+	if code, reason := faultReason(err); code != fault.Conflict || reason != "op_id_reused" {
+		t.Errorf("another kind under the same op id: %+v %v", other, err)
+	}
+}
+
+// A report kept before the appointment is the opener's to hear once the holder
+// that heard it leaves it unread: no Coordinator is opened for it, and it is not
+// lost.
+func TestAReportKeptBeforeTheAppointmentIsTheOpenersWhenTheHolderLeaves(t *testing.T) {
+	w := newKeptProjects(t)
+	opener, _ := openAt(t, w.e, w.term, "block:c", "s0", w.hub)
+	epic := w.open(t, w.at(t, "block:c"), EpicRequest{Name: "for alpha", Project: "alpha"})
+	openAt(t, w.e, w.term, "block:a", "s1", projectFolder(w.hub, "alpha"))
+	w.report(t, epic, "PR #1\n")
+	seq := lastHandBack(t, w.e, w.hub, epic.SessionID)
+	ringOf(t, w.e, w.holder(t, "alpha").Handle, seq)
+	w.appoint(t, AppointRequest{Repos: []string{NoRepository}})
+	leaveProject(t, w.e, w.holder(t, "alpha").BlockID)
+	w.procs.Wait()
+	if err := w.e.HubSweep(t.Context(), w.key()); err != nil {
+		t.Fatal(err)
+	}
+	w.procs.Wait()
+	if got := len(w.launches()); got != 0 {
+		t.Errorf("a report kept before the appointment opened %d Coordinators", got)
+	}
+	ringOf(t, w.e, opener.Handle, seq)
+}
+
+// Closing an Epic that a task names keeps the clock stopped: the take it counted
+// is not undone when the Epic closes.
+func TestAClosedEpicTheTaskNamedKeepsTheClockStopped(t *testing.T) {
+	w, coord, asker := taskWorld(t)
+	now := clockWorld(t, w)
+	epic := w.open(t, coord, EpicRequest{Name: "login", For: TaskRef{None: true}})
+	seq := w.task(t, asker, "take over "+epic.SessionID+" please")
+	*now = (*now).Add(time.Second)
+	if _, err := takeAs(t, w.e, coord.Agent.Handle, TakeRequest{Session: epic.SessionID}); err != nil {
+		t.Fatalf("hub take: %v", err)
+	}
+	tick(t, w, now, 11*time.Minute)
+	if _, words := w.words(t, seq); len(words) != 0 {
+		t.Fatalf("the task was told late while the Epic it names was open: %d", len(words))
+	}
+	w.report(t, epic, "PR #1\n")
+	if _, err := w.e.CloseEpicFor(t.Context(), coord, CloseRequest{Session: epic.SessionID, Asked: "close it", Force: true}); err != nil {
+		t.Fatal(err)
+	}
+	tick(t, w, now, time.Minute)
+	if _, words := w.words(t, seq); len(words) != 0 {
+		t.Errorf("closing the Epic the task named revived the clock: %d words", len(words))
+	}
 }

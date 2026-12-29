@@ -765,6 +765,13 @@ func (e Env) coordinatorThere(d core.Project, seq int64) (bool, error) {
 		return false, err
 	}
 	if seq > 0 {
+		// An entry kept before the appointment opens nobody (opensCoordinator), so
+		// it is the opener's to hear.
+		if a, _, aerr := e.appointed(d); aerr != nil {
+			return false, aerr
+		} else if seq <= a.SinceSeq {
+			return false, nil
+		}
 		return o.Takes(seq) || o.UnderWay(seq), nil
 	}
 	return true, nil
