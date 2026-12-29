@@ -344,18 +344,22 @@ func (e Env) noteInterventionRoute(ctx context.Context, x store.HubInboxEntry, o
 }
 
 // escalateDueInterventions carries on what a Hub's sweep owes the Epic
-// states: it publishes every pending change an Epic's outbox still has for
-// this Hub, and escalates — in one commit and one published change per Epic —
-// each open owner_then_human intervention of the Hub's Epics whose ceiling
-// (EscalateAt) has passed without an escalation.
+// states, in two steps that do not depend on each other:
 //
-// What a sweep publishes is chosen from the outbox's own record of its
-// targets, never from the Epic's links now: a change committed for this Hub's
-// journal stays to be published after the Epic is unlinked from it, and one
-// of no target (an Epic of no Hub) is only dropped, from any Hub's sweep. The
-// deadline is the Epic's, and only a Hub that holds the Epic now escalates
-// it. A doorbell that was delivered is settled and no longer swept, so the
-// Hub's periodic sweep is what keeps a ceiling that no re-ring moves; an
+//  1. Publish what an Epic's outbox still owes this Hub's journal (or owes no
+//     one: an entry of no target, an Epic of no Hub, which any sweep drops).
+//     What to publish is read from the outbox entries' own Targets, never
+//     from the Epic's links now: a change committed for this Hub stays to be
+//     published after the Epic is unlinked from it, and a membership read
+//     that fails holds none of it back.
+//  2. Escalate — in one commit and one published change per Epic — each open
+//     owner_then_human intervention of the Epics this Hub holds now whose
+//     ceiling (EscalateAt) has passed without an escalation. The deadline is
+//     the Epic's; which Hub escalates it is the one that holds the Epic now,
+//     so a membership read that fails is reported and escalates nothing.
+//
+// A doorbell that was delivered is settled and no longer swept, so the Hub's
+// periodic sweep is what keeps a ceiling that no re-ring moves; an
 // intervention with no ceiling (lead_flag, stop_thrash) has none to pass.
 func (e Env) escalateDueInterventions(ctx context.Context, hub core.HubKey, at time.Time) error {
 	if hub == "" {
@@ -368,33 +372,28 @@ func (e Env) escalateDueInterventions(ctx context.Context, hub core.HubKey, at t
 	var errs []error
 	for i := range states {
 		st := states[i]
-		pending := slices.ContainsFunc(st.PendingOutbox, func(x store.OutboxEntry) bool {
+		if slices.ContainsFunc(st.PendingOutbox, func(x store.OutboxEntry) bool {
 			return len(x.Targets) == 0 || slices.Contains(x.Targets, hub.Dir())
-		})
+		}) {
+			if err := e.publishPending(ctx, st); err != nil {
+				errs = append(errs, fmt.Errorf("publish the pending changes of %s: %w", st.SessionID, err))
+			}
+		}
 		due := false
 		for _, x := range st.Interventions {
 			if x.Status == store.InterventionOpen && !x.Audience.EscalatedToHuman && x.Audience.EscalateAt != nil && !at.Before(*x.Audience.EscalateAt) {
 				due = true
 			}
 		}
-		if !due && !pending {
+		if !due {
 			continue
 		}
-		var dirs []string
-		if due {
-			if dirs, err = e.hubTargets(st.SessionID); err != nil {
-				errs = append(errs, fmt.Errorf("the Hubs of %s: %w", st.SessionID, err))
-				continue
-			}
-			due = slices.Contains(dirs, hub.Dir())
+		dirs, err := e.hubTargets(st.SessionID)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("the Hubs of %s: %w", st.SessionID, err))
+			continue
 		}
-		if !due {
-			// Nothing is due here: the sweep still makes good what an earlier
-			// publish could not write — an escalation the state holds
-			// already, or a change kept for this Hub before the Epic left it.
-			if err := e.publishPending(ctx, st); err != nil {
-				errs = append(errs, fmt.Errorf("publish the pending changes of %s: %w", st.SessionID, err))
-			}
+		if !slices.Contains(dirs, hub.Dir()) {
 			continue
 		}
 		var escalated []string

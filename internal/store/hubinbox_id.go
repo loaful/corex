@@ -186,6 +186,49 @@ func (s Store) HubInboxAt(ctx context.Context, dir string, seq int64) (HubInboxE
 	}
 }
 
+// HubInboxAtPreview is HubInboxAt for a preview: it reads the entry and the
+// store that numbers it without settling anything. The entry's StoreID is the
+// id hub.json already names for the log's generation; "" when none is settled
+// yet (a preview writes nothing), and the store is left exactly as it was.
+func (s Store) HubInboxAtPreview(ctx context.Context, dir string, seq int64) (HubInboxEntry, bool, error) {
+	before, err := s.hubInboxStoreRead(dir)
+	if err != nil {
+		return HubInboxEntry{}, false, err
+	}
+	for {
+		x, ok, err := s.HubInboxBySeq(dir, seq)
+		if err != nil {
+			return HubInboxEntry{}, false, err
+		}
+		after, err := s.hubInboxStoreRead(dir)
+		if err != nil {
+			return HubInboxEntry{}, false, err
+		}
+		if after.StoreID == before.StoreID {
+			x.StoreID = before.StoreID
+			return x, ok, nil
+		}
+		if err := ctx.Err(); err != nil {
+			return HubInboxEntry{}, false, fmt.Errorf("the Hub inbox of %s was replaced while it was read: %w", dir, err)
+		}
+		before = after
+	}
+}
+
+// hubInboxStoreRead is the store id the inbox of the Hub directory dir has
+// already settled, without settling one: the zero record when hub.json does
+// not name the log's current generation (or there is none).
+func (s Store) hubInboxStoreRead(dir string) (hubInboxMeta, error) {
+	meta, tie, err := readHubInboxIdentity(s.P.hubInboxDir(dir))
+	if err != nil {
+		return hubInboxMeta{}, err
+	}
+	if !meta.names(tie) {
+		return hubInboxMeta{}, nil
+	}
+	return meta, nil
+}
+
 // hubInboxStore is the settled hub.json of the inbox of the Hub directory
 // dir: its store id and the log that is tied to.
 func (s Store) hubInboxStore(ctx context.Context, dir string) (hubInboxMeta, error) {

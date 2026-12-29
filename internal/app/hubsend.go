@@ -73,7 +73,10 @@ type HubSendRequest struct {
 // and no other: a seq alone is another entry once the inbox began again. Its
 // claim is one per occurrence (see answer.go): the answer that claims it is
 // sent, and another answer to it sends nothing and says what became of that
-// one (HubSendResult.Claim).
+// one (HubSendResult.Claim). A fenced reply is named by its --op-id, and the
+// fence is part of what its operation is bound to: a retry of the same request
+// replays its receipt before the stop it expected is read again, so the stop
+// its first send ended is no reason to refuse the retry.
 type ReplyExpect struct {
 	StoreID      string `json:"store_id"`
 	Intervention string `json:"intervention"`
@@ -160,16 +163,42 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 	}
 	res := HubSendResult{Hub: scope.hubDir, Epic: r.Session, DryRun: r.DryRun}
 	var parent *store.HubInboxEntry
+	var answer string
 	if r.ReplyTo == 0 && r.Kind != "" {
 		return res, refusal(fault.FailedPrecondition, reasonNoTask, "--kind names what a reply to a task asks, and this is no reply")
 	}
 	if r.ReplyTo > 0 {
-		got, ok, err := e.Store.HubInboxAt(ctx, scope.hubDir, r.ReplyTo)
+		var got store.HubInboxEntry
+		var ok bool
+		var err error
+		if r.DryRun {
+			// A preview settles nothing: the store the inbox has already
+			// settled names the entry, and one it has not is left as it is.
+			got, ok, err = e.Store.HubInboxAtPreview(ctx, scope.hubDir, r.ReplyTo)
+		} else {
+			got, ok, err = e.Store.HubInboxAt(ctx, scope.hubDir, r.ReplyTo)
+		}
 		if err != nil {
 			return res, err
 		}
 		if !ok {
 			return res, fault.New(fault.NotFound, "the inbox of the Hub %s has no entry %d", scope.hubDir, r.ReplyTo).With("kind", "inbox_entry")
+		}
+		// answer is the intervention the entry raised and a reply resolves,
+		// when it raised one (a lead's question, a lead's flag): its
+		// occurrence id, with the source it is of in the receipt.
+		if answer = answerIntervention(got); answer != "" {
+			src, _ := rowSource(got)
+			res.Intervention, res.Source = answer, &src
+		}
+		// The fence is checked before anything kind-specific: it names an
+		// entry that raised an intervention a reply resolves, and an entry
+		// that is not that one — a message to a project included — is
+		// refused before anything is kept or mailed.
+		if r.Expect != nil {
+			if err := e.checkReplyExpect(scope.hubDir, got, answer, r); err != nil {
+				return res, err
+			}
 		}
 		if got.Kind == store.InboxMessage {
 			return e.answerMessage(ctx, op, scope.hubDir, got, r)
@@ -183,22 +212,12 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 		}
 		parent, res.Epic, res.InReplyTo = &got, got.Epic, r.ReplyTo
 		r.Body = PickedChoice(got.Choices, r.Body)
-	}
-	// answer is the intervention the entry this replies to raised and a reply
-	// resolves, when it raised one (a lead's question, a lead's flag): its
-	// occurrence id, with the source it is of in the receipt. A reply to any
-	// other entry is a message to the lead and answers no occurrence.
-	var answer string
-	if parent != nil {
-		if answer = answerIntervention(*parent); answer != "" {
-			src, _ := rowSource(*parent)
-			res.Intervention, res.Source = answer, &src
-		}
-	}
-	if r.Expect != nil {
-		// The fence is checked before anything is kept, lifted, or mailed.
-		if err := e.checkReplyExpect(*parent, answer, r); err != nil {
-			return res, err
+		if r.Expect != nil && r.DryRun {
+			// A preview writes nothing and lights no lock: the stop as it
+			// stands now is the one a reply would meet.
+			if err := e.checkReplyStop(res.Epic, *r.Expect); err != nil {
+				return res, err
+			}
 		}
 	}
 	// confirmReply answers the intervention the entry this replies to raised,
@@ -222,28 +241,52 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 	if parent != nil && parent.Thread != "" {
 		res.Thread = parent.Thread
 	}
-	if r.OpID != "" && !r.DryRun {
+	// The operation: --op-id names it. An answer given none is named by the
+	// occurrence it answers: the answer to one occurrence is one operation,
+	// so a retry of the same answer finds its claim and its receipt, and one
+	// whose send proved undelivered is sent again by running the same command
+	// again.
+	name := r.OpID
+	if name == "" && answer != "" {
+		name = answerOperation(answer)
+	}
+	// q is the request as the operation is bound to it: a replay is compared
+	// whole, and another request under a used operation is refused.
+	q := replyRequest{Epic: res.Epic, Body: r.Body, InReplyTo: r.ReplyTo}
+	if answer != "" && parent != nil {
+		q.Intervention = answer
+		if src, ok := rowSource(*parent); ok {
+			q.StoreID, q.Seq = src.StoreID, src.Seq
+		}
+		if r.Expect != nil {
+			q.Fenced, q.Stopped = true, r.Expect.Stopped
+		}
+	}
+	locked := name != "" && !r.DryRun
+	if locked {
 		// Serialise lookup, append, delivery check, and AMQ relay per
-		// (Hub, opID) while keeping inbox.lock strictly a leaf lock off AMQ.
-		unlockOp, err := e.Store.LockHubInboxOp(ctx, scope.hubDir, "operator", r.OpID)
+		// (Hub, operation) while keeping inbox.lock strictly a leaf lock off AMQ.
+		unlockOp, err := e.Store.LockHubInboxOp(ctx, scope.hubDir, "operator", name)
 		if err != nil {
 			return res, err
 		}
 		defer unlockOp()
-		// A relay this op id already delivered replays with no live lead
-		// needed: one that has left since got the message.
-		x, d, ok, err := e.settledRelay(scope.hubDir, "operator:"+r.OpID)
+		// A relay this operation already delivered replays with no live lead
+		// and no fence needed: the receipt names the request whole, and what
+		// the first send changed of the world (the stop it ended, the lead it
+		// reached) is not a precondition of the request that did it.
+		x, d, ok, err := e.settledRelay(scope.hubDir, "operator:"+name)
 		if err != nil {
 			return res, err
 		}
 		if ok {
-			if x.Epic != res.Epic || x.Body != r.Body || x.InReplyTo != res.InReplyTo {
-				return res, refusal(fault.Conflict, "op_id_reused", "--op-id %q already sent another message (inbox entry %d)", r.OpID, x.Seq)
+			if !sameReply(x, q) {
+				return res, conflictOpReused(r.OpID, x.Seq)
 			}
 			res.Seq, res.Replayed, res.Control, res.MsgID, res.Thread = x.Seq, true, "hub:"+strconv.FormatInt(x.Seq, 10), d.MsgID, cmp.Or(d.Thread, x.Thread, res.Thread)
 			res.Lead = d.RoutedTo
-			// The receipt is the delivery of this very parent (x.InReplyTo
-			// checked above): what it answers is answered.
+			// The receipt is the delivery of this very request (sameReply
+			// checked it whole): what it answers is answered.
 			confirmReply()
 			return res, nil
 		}
@@ -251,7 +294,7 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 	// A new message needs a live lead to take it; a retry of one already
 	// sent may find it in the mailbox of a lead that has left since.
 	lead, leadErr := e.liveLead(link.Epic)
-	if leadErr != nil && (r.OpID == "" || r.DryRun) {
+	if leadErr != nil && (!locked || r.DryRun) {
 		return res, leadErr
 	}
 	res.Lead = lead.Handle
@@ -266,24 +309,43 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 	if r.Expect != nil {
 		// The stop as it stands, under the lock that lifts it: a stop that
 		// began or ended since the fence was read is the one this reply
-		// meets, and it is refused then before anything is claimed.
+		// meets, and it is refused then before anything is claimed or kept.
 		if err := e.checkReplyStop(res.Epic, *r.Expect); err != nil {
 			return res, err
 		}
 	}
-	name := r.OpID
 	if name == "" {
 		if name, err = newToken(); err != nil {
 			return res, err
 		}
 	}
+	key := "operator:" + name
+	// The operation's reply row, when it has one: this request's (a retry of
+	// a reply whose delivery was not confirmed), or another's — the
+	// operation is taken, and nothing is claimed for a request it did not
+	// send.
+	var prior *store.HubInboxEntry
+	if x, has, err := e.Store.HubInboxByKey(scope.hubDir, key); err != nil {
+		return res, err
+	} else if has {
+		if !sameReply(x, q) {
+			return res, conflictOpReused(r.OpID, x.Seq)
+		}
+		prior = &x
+	}
+	if leadErr != nil && prior == nil {
+		// Never sent: it needs a live lead to take it.
+		return res, leadErr
+	}
 	// The answer claims the occurrence it answers: one answer per
-	// occurrence, whichever operation or channel asks. Another answer to
-	// the occurrence claims nothing and sends nothing; it says what became
-	// of the one that claimed it (claimState).
+	// occurrence, whichever operation or channel asks. Another operation's
+	// answer to a claimed occurrence claims nothing and sends nothing; it
+	// says what became of the answer that claimed it (claimState). Nothing
+	// is claimed until the reply can be kept and mailed, so an operation is
+	// never left holding a claim for a reply that was refused or never sent.
 	if answer != "" {
 		e.noteInterventionOfAttention(ctx, res.Epic, *parent)
-		mine, claim, err := e.claimAnswer(ctx, res.Epic, answer, name, e.Now())
+		mine, claim, err := e.claimAnswer(ctx, res.Epic, answer, name, q, e.Now())
 		if err != nil {
 			return res, err
 		}
@@ -293,7 +355,6 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 		}
 		res.Claim, res.Claimed = claimSending, true
 	}
-	key := "operator:" + name
 	if res.Thread == "" {
 		// A new topic's own thread, the same for its retries.
 		sum := sha256.Sum256([]byte(key))
@@ -305,19 +366,16 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 	}
 	var x store.HubInboxEntry
 	added := false
-	if leadErr != nil {
-		var ok bool
-		if x, ok, err = e.Store.HubInboxByKey(scope.hubDir, key); err != nil {
+	if prior != nil {
+		x = *prior
+	} else {
+		if x, added, err = e.Store.AppendHubInbox(ctx, scope.hubDir, store.HubInboxEntry{Epic: res.Epic, HubKey: link.Hub, Kind: store.InboxOperator,
+			Thread: res.Thread, Body: r.Body, InReplyTo: res.InReplyTo, By: op.By(), DedupeKey: key, Delivery: token, Answer: q.answer()}, e.Now()); err != nil {
 			return res, err
-		} else if !ok {
-			return res, leadErr
 		}
-	} else if x, added, err = e.Store.AppendHubInbox(ctx, scope.hubDir, store.HubInboxEntry{Epic: res.Epic, HubKey: link.Hub, Kind: store.InboxOperator,
-		Thread: res.Thread, Body: r.Body, InReplyTo: res.InReplyTo, By: op.By(), DedupeKey: key, Delivery: token}, e.Now()); err != nil {
-		return res, err
-	}
-	if !added && (x.Epic != res.Epic || x.Body != r.Body || x.InReplyTo != res.InReplyTo) {
-		return res, refusal(fault.Conflict, "op_id_reused", "--op-id %q already sent another message (inbox entry %d)", r.OpID, x.Seq)
+		if !added && !sameReply(x, q) {
+			return res, conflictOpReused(r.OpID, x.Seq)
+		}
 	}
 	res.Seq, res.Replayed, res.Control = x.Seq, !added, "hub:"+strconv.FormatInt(x.Seq, 10)
 	if !added {
@@ -409,7 +467,11 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 			if err == nil {
 				err = fmt.Errorf("amq returned no message id")
 			}
-			return res, fmt.Errorf("the message is inbox entry %d; mailing it to %s failed (run the same command with the same --op-id to send it): %w", x.Seq, lead.Handle, err)
+			again := "run the same command with the same --op-id to send it"
+			if r.OpID == "" && answer != "" {
+				again = "run the same command again to send it"
+			}
+			return res, fmt.Errorf("the message is inbox entry %d; mailing it to %s failed (%s): %w", x.Seq, lead.Handle, again, err)
 		}
 	}
 	if err != nil {
@@ -430,16 +492,34 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 	return res, nil
 }
 
+// conflictOpReused is the refusal of an operation that already sent (or
+// claimed the answer with) another request: given is the caller's --op-id
+// ("" for an answer named by its occurrence).
+func conflictOpReused(given string, seq int64) error {
+	if given != "" {
+		return refusal(fault.Conflict, "op_id_reused", "--op-id %q already sent another message (inbox entry %d)", given, seq)
+	}
+	return refusal(fault.Conflict, "op_id_reused", "the answer to this entry was already sent with another request (inbox entry %d)", seq)
+}
+
 // checkReplyExpect checks the fence of a fenced reply (ReplyExpect) to
 // parent, the Hub inbox entry reply names, which raised the intervention
 // answer ("" for none). Nothing is written: the fence's store generation, the
 // intervention, the session, and the Epic's stop are read as they stand, and
 // a fence that does not match is refused before anything is kept, lifted, or
 // mailed.
-func (e Env) checkReplyExpect(parent store.HubInboxEntry, answer string, r HubSendRequest) error {
+func (e Env) checkReplyExpect(hubDir string, parent store.HubInboxEntry, answer string, r HubSendRequest) error {
 	x := r.Expect
 	if x.Stopped == nil || x.StoreID == "" || x.Intervention == "" {
 		return fmt.Errorf("%w: a fenced reply names the store that numbered entry %d, the intervention it raised, and whether the Epic is stopped", ErrUsage, parent.Seq)
+	}
+	if parent.StoreID == "" {
+		// A preview of an inbox whose store has never been settled: the
+		// generation the fence names cannot be verified, and nothing here
+		// settles one.
+		return refusal(fault.FailedPrecondition, reasonStoreUnsettled,
+			"the inbox of %s has not settled the store that numbers its entries yet (a reply settles one; this preview writes nothing)", hubDir).
+			With("expected_store_id", x.StoreID)
 	}
 	if parent.StoreID != x.StoreID {
 		return refusal(fault.Conflict, reasonStaleSource,
@@ -458,7 +538,7 @@ func (e Env) checkReplyExpect(parent store.HubInboxEntry, answer string, r HubSe
 			"inbox entry %d is of %s, not of %s", parent.Seq, parent.Epic, r.Session).
 			With("session", parent.Epic)
 	}
-	return e.checkReplyStop(parent.Epic, *x)
+	return nil
 }
 
 // checkReplyStop refuses a fenced reply whose Epic's stop is not the one the

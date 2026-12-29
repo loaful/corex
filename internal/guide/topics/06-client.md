@@ -47,8 +47,14 @@ An answer claims its occurrence once: the first reply to claim a question or a
 flag answers it, and another answer to the same occurrence — of another
 `--op-id`, or from another channel such as a card besides the pane — sends
 nothing and returns what became of the answer that claimed it (`claim`:
-`sending`, `confirmed`, or `uncertain`). A reply from elsewhere fences itself
-to the occurrence it was asked about:
+`sending`, `confirmed`, or `uncertain`). An answer given no `--op-id` is
+named by the occurrence it answers: running the same command again after a
+send that proved undelivered sends it again, and a delivery whose outcome is
+not known keeps its claim and is never posted to twice. A retry of the same
+request (same `--op-id`, entry, body, fence) replays its receipt whatever the
+stop is now; the same `--op-id` with another request is refused
+`op_id_reused`. A reply from elsewhere fences itself to the occurrence it was
+asked about:
 
 ```bash
 corex hub reply <seq> --body "<answer>" --op-id <id> \
@@ -59,7 +65,9 @@ All three are checked before anything is kept, lifted, or mailed: a seq alone
 is another entry once the inbox has begun again (`stale_source`), and a stop
 is only ended by an answer that expected it (`stopped_changed`). Its receipt
 keeps the source it answered (`source: {hub, store_id, seq}`) and the
-`intervention` id.
+`intervention` id. `--dry-run` verifies the same fence and writes nothing: an
+inbox whose store has never been settled is `store_unsettled` there, never
+settled by a preview.
 
 ```bash
 corex epic stop <session_id>

@@ -24,7 +24,8 @@ func TestARecordIsPrintedWholeUnderTodaysNames(t *testing.T) {
 		HandBacks: []store.HandBackRef{{Seq: 1, At: at, Unknown: unknown}}, ClosedLinks: []core.Link{link}, Unknown: unknown}
 	entry := store.HubInboxEntry{Schema: 1, Seq: 4, At: at, Epic: "session:a", Project: "site", To: "claude-01", FromProject: "docs", Asked: "a", Informs: true, OnTheWay: true, Reply: "progress", HubKey: hub, Kind: "message",
 		MsgID: "m", Thread: "t", Subject: "s", HandBackSeq: 1, Digest: "d", Body: "b", Choices: []string{"x"}, InReplyTo: 3, AmendID: "am-1", AmendState: "proposed", GrantRevision: 2, GrantSHA256: "g",
-		By: "claude-01", DedupeKey: "k", Delivery: "tok", StoreID: "store-1", DeliveryState: store.DeliveryPending, DeliveryRoutedTo: "claude-01", DeliveryReroutedFrom: "claude-02"}
+		By: "claude-01", DedupeKey: "k", Delivery: "tok", StoreID: "store-1", Answer: &store.HubInboxAnswer{Intervention: "lead_question:x", StoreID: "store-1", Seq: 1, Fenced: true, Stopped: new(bool)},
+		DeliveryState: store.DeliveryPending, DeliveryRoutedTo: "claude-01", DeliveryReroutedFrom: "claude-02"}
 	for _, c := range []struct{ record, shown any }{{link, ShownLink(link)}, {lc, showLifecycle(lc)}, {entry, InboxEntry(entry)}} {
 		for v, i := reflect.ValueOf(c.record), 0; i < v.NumField(); i++ {
 			if v.Field(i).IsZero() {

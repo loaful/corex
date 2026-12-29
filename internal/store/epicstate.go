@@ -191,14 +191,19 @@ func (x Intervention) HasSource(hub, storeID string, seq int64) bool {
 
 // InterventionClaim is the answer that claimed an intervention's occurrence:
 // the one reply allowed to answer it, named by its operation (Op: the name
-// the reply's Hub inbox entry is kept under), and when it claimed it. An
-// occurrence is claimed once, whatever operation or channel asks; a reply to
-// it after the claim answers nothing and says what became of the claim.
-// What became of the answer is not kept here: the claim's reply in the Hub
-// inbox and its delivery record say it (sending, confirmed, or uncertain).
+// the reply's Hub inbox entry is kept under), the digest of the request the
+// operation claimed it for (Request: the Epic, the entry's source, the
+// occurrence, the body, and the fence when there is one), and when it
+// claimed it. An occurrence is claimed once, whatever operation or channel
+// asks; a reply to it after the claim answers nothing and says what became of
+// the claim, and the operation that holds the claim is bound to that one
+// request — another request under its name is refused, never served from the
+// claim. What became of the answer is not kept here: the claim's reply in the
+// Hub inbox and its delivery record say it (sending, confirmed, or uncertain).
 type InterventionClaim struct {
-	Op string    `json:"op"`
-	At time.Time `json:"at"`
+	Op      string    `json:"op"`
+	Request string    `json:"request,omitempty"`
+	At      time.Time `json:"at"`
 	// Unknown is what a later corex wrote here (unknown.go).
 	Unknown jsontext.Value `json:",embed"`
 }

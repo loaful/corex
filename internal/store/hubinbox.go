@@ -139,11 +139,32 @@ type HubInboxEntry struct {
 	// (hubInboxMeta.StoreID). It is never written to inbox.jsonl: a reader
 	// of another generation of the log never sees this entry at all.
 	StoreID string `json:"-"`
+	// Answer, on an operator reply that answered a lead's question or flag
+	// (an intervention of an occurrence), is what it answered: the
+	// occurrence, the entry's source as selected, and the fence it came with.
+	// It is the receipt's half of the request identity the reply's operation
+	// is bound to (InterventionClaim.Request), so a replay is compared whole
+	// and an operation is never served to another request. nil for every
+	// other entry.
+	Answer *HubInboxAnswer `json:"answer,omitempty"`
 	// DeliveryState, DeliveryRoutedTo, and DeliveryReroutedFrom hold the
 	// resolved delivery outcome in memory (never written to inbox.jsonl).
 	DeliveryState        DeliveryState `json:"-"`
 	DeliveryRoutedTo     core.Handle   `json:"-"`
 	DeliveryReroutedFrom core.Handle   `json:"-"`
+}
+
+// HubInboxAnswer is what an operator reply to a lead's question or flag
+// answered: the occurrence (its intervention id), the Hub inbox entry it
+// answered as selected (the store that numbered it, and its seq), and the
+// fence it came with (Fenced, with the Epic's stop it expected, nil when it
+// named none).
+type HubInboxAnswer struct {
+	Intervention string `json:"intervention"`
+	StoreID      string `json:"store_id"`
+	Seq          int64  `json:"seq"`
+	Fenced       bool   `json:"fenced,omitempty"`
+	Stopped      *bool  `json:"expected_stopped,omitempty"`
 }
 
 // hubInboxDir is where the inbox of the Hub directory dir is kept.

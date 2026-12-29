@@ -2,6 +2,9 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -44,6 +47,10 @@ const (
 	// reasonInterventionGone: the occurrence the reply answers holds no
 	// intervention that waits for an answer.
 	reasonInterventionGone = "intervention_resolved"
+	// reasonStoreUnsettled: a preview of a fenced reply to an inbox whose
+	// store has never been settled: the generation the fence names cannot be
+	// verified, and a preview settles none.
+	reasonStoreUnsettled = "store_unsettled"
 )
 
 // answerableIntervention is the kind of intervention a reply to an entry of
@@ -76,13 +83,95 @@ func answerIntervention(x store.HubInboxEntry) string {
 	return rowInterventionID(kind, src)
 }
 
-// claimAnswer claims the occurrence id of the Epic's state for the answer of
-// the operation op: the first reply to ask claims it, and the claim stays
-// with that operation (a retry of the same operation is its claim again).
-// mine is whether the claim is this operation's; claim is the claim as it
-// stands after the call. An occurrence resolved without a claim waits for no
-// answer, and is refused.
-func (e Env) claimAnswer(ctx context.Context, session, id, op string, at time.Time) (mine bool, claim store.InterventionClaim, err error) {
+// replyRequest is a reply as the request its operation is bound to: the
+// Epic, the entry it names, the body as sent, and — for an answer to a lead's
+// question or flag — the occurrence, the entry's source as selected, and the
+// fence it came with. Two replies of one operation are the same request
+// exactly when these are the same: a replay is compared whole, and another
+// request under a used operation is refused (op_id_reused), never served from
+// its receipt or its claim.
+type replyRequest struct {
+	Epic         string
+	Body         string
+	InReplyTo    int64
+	Intervention string
+	StoreID      string
+	Seq          int64
+	Fenced       bool
+	Stopped      *bool
+}
+
+// answer is the request as its reply's row records it (HubInboxAnswer), nil
+// when the reply answers no occurrence.
+func (q replyRequest) answer() *store.HubInboxAnswer {
+	if q.Intervention == "" {
+		return nil
+	}
+	return &store.HubInboxAnswer{Intervention: q.Intervention, StoreID: q.StoreID, Seq: q.Seq, Fenced: q.Fenced, Stopped: q.Stopped}
+}
+
+// digest is the request's identity, as the claim keeps it (InterventionClaim
+// Request) and an operation is bound to.
+func (q replyRequest) digest() string {
+	b, _ := json.Marshal(struct {
+		Epic         string `json:"epic"`
+		Body         string `json:"body"`
+		InReplyTo    int64  `json:"in_reply_to"`
+		Intervention string `json:"intervention,omitempty"`
+		StoreID      string `json:"store_id,omitempty"`
+		Seq          int64  `json:"seq,omitempty"`
+		Fenced       bool   `json:"fenced,omitempty"`
+		Stopped      *bool  `json:"expected_stopped,omitempty"`
+	}{q.Epic, q.Body, q.InReplyTo, q.Intervention, q.StoreID, q.Seq, q.Fenced, q.Stopped})
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// sameReply reports whether x, a reply kept under the operation of the
+// request q, is the receipt of q: the same Epic, body, entry, and — when q
+// answers an occurrence — the same occurrence, source, and fence. A reply
+// kept before answers were recorded on the row (Answer nil) can be compared
+// on the entry it names alone.
+func sameReply(x store.HubInboxEntry, q replyRequest) bool {
+	if x.Epic != q.Epic || x.Body != q.Body || x.InReplyTo != q.InReplyTo {
+		return false
+	}
+	want := q.answer()
+	if want == nil {
+		return x.Answer == nil
+	}
+	if x.Answer == nil {
+		return x.InReplyTo == want.Seq
+	}
+	return x.Answer.Intervention == want.Intervention && x.Answer.StoreID == want.StoreID &&
+		x.Answer.Seq == want.Seq && x.Answer.Fenced == want.Fenced && sameStopped(x.Answer.Stopped, want.Stopped)
+}
+
+func sameStopped(a, b *bool) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
+}
+
+// answerOperation is the operation an answer to the occurrence id is named
+// by when the caller gave no --op-id: the answer to one occurrence is one
+// operation, so a retry of the same answer is the same operation and finds
+// its claim and its reply row, and a send that proved undelivered can be sent
+// again by running the same command again.
+func answerOperation(id string) string {
+	sum := sha256.Sum256([]byte("corex answer " + id))
+	return "answer-" + hex.EncodeToString(sum[:12])
+}
+
+// claimAnswer claims the occurrence id of the Epic's state for the operation
+// op, presenting the request q: the first reply to ask claims it, and the
+// claim stays with that operation and that request — a retry of the same
+// request is its claim again (mine), another operation's reply to it claims
+// nothing (claim is the claim that stands, the caller says what became of
+// it), and the same operation with another request is refused. An occurrence
+// resolved without a claim waits for no answer, and is refused.
+func (e Env) claimAnswer(ctx context.Context, session, id, op string, q replyRequest, at time.Time) (mine bool, claim store.InterventionClaim, err error) {
 	at = at.UTC()
 	if at.IsZero() {
 		at = e.Now().UTC()
@@ -91,6 +180,7 @@ func (e Env) claimAnswer(ctx context.Context, session, id, op string, at time.Ti
 	if err != nil {
 		return false, claim, err
 	}
+	request := q.digest()
 	st, err := e.Store.CommitEpicState(ctx, session, at, func(st *store.EpicState) error {
 		mine = false
 		it := st.Intervention(id)
@@ -99,14 +189,23 @@ func (e Env) claimAnswer(ctx context.Context, session, id, op string, at time.Ti
 				"Epic %s holds no intervention %s to answer", session, id)
 		}
 		if c := it.Claim; c != nil {
-			claim, mine = *c, c.Op == op
+			if c.Op != op {
+				claim, mine = *c, false
+				return nil
+			}
+			if c.Request != "" && c.Request != request {
+				return refusal(fault.Conflict, "op_id_reused",
+					"the operation %q already claimed the answer to %s for another request", op, id).
+					With("intervention", id)
+			}
+			claim, mine = *c, true
 			return nil
 		}
 		if it.Status != store.InterventionOpen {
 			return refusal(fault.Conflict, reasonInterventionGone,
 				"the intervention %s of %s was resolved (%s): it waits for no answer", id, session, it.ResolvedReason)
 		}
-		claim = store.InterventionClaim{Op: op, At: at}
+		claim = store.InterventionClaim{Op: op, Request: request, At: at}
 		c := claim
 		it.Claim = &c
 		mine = true

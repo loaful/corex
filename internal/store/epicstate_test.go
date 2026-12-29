@@ -927,7 +927,7 @@ func TestAnInterventionKeepsTheClaimThatAnsweredIt(t *testing.T) {
 	at := time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)
 	if _, err := s.CommitEpicState(context.Background(), "session:a", at, func(st *EpicState) error {
 		st.Interventions = append(st.Interventions, Intervention{ID: "lead_question:x", Kind: InterventionLeadQuestion, Status: InterventionOpen, OpenedAt: at,
-			Claim: &InterventionClaim{Op: "card-1", At: at, Unknown: jsontext.Value(`{"later":true}`)}})
+			Claim: &InterventionClaim{Op: "card-1", Request: "digest-1", At: at, Unknown: jsontext.Value(`{"later":true}`)}})
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -937,7 +937,7 @@ func TestAnInterventionKeepsTheClaimThatAnsweredIt(t *testing.T) {
 		t.Fatalf("read back: %+v %v %v", read, ok, err)
 	}
 	c := read.Interventions[0].Claim
-	if c.Op != "card-1" || !c.At.Equal(at) || !strings.Contains(string(c.Unknown), `"later":true`) {
+	if c.Op != "card-1" || c.Request != "digest-1" || !c.At.Equal(at) || !strings.Contains(string(c.Unknown), `"later":true`) {
 		t.Fatalf("the claim: %+v %q", c, c.Unknown)
 	}
 	if _, err := s.CommitEpicState(context.Background(), "session:a", at.Add(time.Minute), func(st *EpicState) error {

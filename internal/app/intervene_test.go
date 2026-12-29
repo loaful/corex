@@ -1237,3 +1237,44 @@ func itoa(n int64) string { return strconv.FormatInt(n, 10) }
 
 // explain is the string of a value for a failure message.
 func explain(v any) string { return fmt.Sprintf("%+v", v) }
+
+// A sweep makes good what an outbox owes a Hub even when the Epic's Hubs
+// cannot be read now: the destinations are the outbox's own record, and a
+// membership read that fails only says nothing can be escalated by it.
+func TestASweepPublishesWhatItOwesEvenWhenTheEpicsHubsCannotBeRead(t *testing.T) {
+	e, session, hub := interventionWorld(t)
+	ctx := context.Background()
+	at := e.Now().UTC()
+	key := core.NewHubKey(fakeServer, hub)
+	real := publishEpicState
+	publishEpicState = func(context.Context, store.Store, string) (int, error) {
+		return 0, errors.New("the journal could not be written")
+	}
+	t.Cleanup(func() { publishEpicState = real })
+	row := keepAttentionRow(t, e, hub, session, attentionStandsStill, "stands still", at, "still-1")
+	if st, _, _ := e.Store.EpicStateOf(session); len(st.PendingOutbox) != 1 || !slices.Equal(st.PendingOutbox[0].Targets, []string{hub}) {
+		t.Fatalf("the pending outbox after the failed publish: %+v", st.PendingOutbox)
+	}
+	// Which Hubs hold the Epic cannot be read now.
+	path := filepath.Join(e.Paths.SessionDir(session), "lifecycle.json")
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
+	publishEpicState = real
+	// After the ceiling: the deadline is due, the membership read fails, and
+	// what the outbox owes the Hub is published all the same.
+	if err := e.escalateDueInterventions(ctx, key, at.Add(interventionEscalateAfter)); err == nil {
+		t.Fatal("the sweep reported no failure though the Epic's Hubs could not be read")
+	}
+	if st, _, _ := e.Store.EpicStateOf(session); len(st.PendingOutbox) != 0 {
+		t.Fatalf("the outbox after the sweep: %+v", st.PendingOutbox)
+	}
+	got, cursor, _, err := e.Store.JournalSince(hub, 0, 0)
+	if err != nil || cursor != 1 || len(got) != 1 || got[0].Event != "intervention_opened" {
+		t.Fatalf("the journal after the sweep: %+v %v", got, err)
+	}
+	if x := rowIntervention(t, e, session, store.InterventionStandstill, row); x.Audience.EscalatedToHuman {
+		t.Fatalf("an Epic whose Hubs could not be read escalated: %+v", x.Audience)
+	}
+}
