@@ -1265,8 +1265,8 @@ func (e Env) noticeRevision(ctx context.Context, res ApproveResult) LeadNotice {
 	}
 	body := fmt.Sprintf("The grant of this Epic is now revision r%d (%s, approved via %s%s). This notice is a pointer and grants nothing: "+
 		"read the revision with `corex epic grant` (chain_ok and, for a contract, contract_sha256_ok must be true), "+
-		"run its contract (%s), apply it from your next Checkpoint, and declare it on your hand-back with --grant-revision %d --grant-sha256 %s.",
-		res.Revision, res.AmID, res.ApprovedVia, by, cmpOr(ptrOr(res.Contract), "none: the words are the grant"), res.Revision, res.GrantSHA256)
+		"run its contract (%s), apply it from your next Checkpoint, and declare it on your hand-back with --grant-revision %d.",
+		res.Revision, res.AmID, res.ApprovedVia, by, cmpOr(ptrOr(res.Contract), "none: the words are the grant"), res.Revision)
 	subject := fmt.Sprintf("grant r%d: %s", res.Revision, cmpOr(summaryLine(res.Words), res.AmID))
 	args := []string{"--allow-self", "--labels", amq.SystemLabel, "--thread", "hub/" + strings.TrimPrefix(res.SessionID, "session:") + "/grant",
 		"--subject", subject, "--body", body}

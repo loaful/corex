@@ -1100,7 +1100,7 @@ func TestHubInboxTextPagination(t *testing.T) {
 		}
 	}
 
-	page1 := invoke(t, "", "hub", "inbox", "--hub", hub, "--limit", "1", "--text")
+	page1 := invoke(t, "", "hub", "inbox", "--hub", hub, "--since", "0", "--limit", "1", "--text")
 	if page1.code != 0 || page1.stderr != "" {
 		t.Fatalf("hub inbox page1 --text: code=%d stderr=%q", page1.code, page1.stderr)
 	}
@@ -1110,6 +1110,19 @@ func TestHubInboxTextPagination(t *testing.T) {
 	}
 	if !strings.Contains(page1.stdout, "handback") || !strings.Contains(page1.stdout, "Showing 1 items (truncated); next since: 1") {
 		t.Fatalf("hub inbox page1 --text missing entry or next_since footer:\n%s", page1.stdout)
+	}
+
+	// With no --since, the page is the newest entry, and says there are more.
+	var newest struct {
+		Items []struct {
+			Seq int64 `json:"seq"`
+		} `json:"items"`
+		NextSince int64 `json:"next_since"`
+		Truncated bool  `json:"truncated"`
+	}
+	if code, env := machine(t, "hub", "inbox", "--hub", hub, "--limit", "1"); code != 0 || json.Unmarshal(env.Data, &newest) != nil ||
+		len(newest.Items) != 1 || newest.Items[0].Seq != 2 || newest.NextSince != 2 || !newest.Truncated {
+		t.Fatalf("the newest page: exit %d %+v %s", code, env.Error, env.Data)
 	}
 
 	page2 := invoke(t, "", "hub", "inbox", "--hub", hub, "--since", "1", "--limit", "1", "--text")

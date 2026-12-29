@@ -37,24 +37,21 @@ func amendedEpicWorld(t *testing.T) (s store.Store, session, r2 string) {
 }
 
 // At the CLI seam, once the grant's head is r2, epic handback takes a
-// report that declares r2 with its digest, previewed and recorded, and
+// report that declares r2, previewed and recorded, and
 // refuses an undeclared one and one declared under r1 (stale_grant, exit 5)
 // with the head's revision and digest in details and the command to run in
 // error.next_action, recording nothing.
 func TestEpicHandbackDeclaresTheGrantsHead(t *testing.T) {
 	s, session, r2 := amendedEpicWorld(t)
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "cli-lead")
-	chain, _, _ := s.GrantChain(session)
-	r1 := chain.Links[0].SHA256
-
 	for _, args := range [][]string{
 		{"epic", "handback", "## Review queue\n- S1 merged\n"},
-		{"epic", "handback", "## Review queue\n- S1 merged\n", "--grant-revision", "1", "--grant-sha256", r1},
+		{"epic", "handback", "## Review queue\n- S1 merged\n", "--grant-revision", "1"},
 		{"epic", "handback", "## Review queue\n- S1 merged\n", "--dry-run"},
 	} {
 		code, env := machine(t, args...)
 		if code != 5 || env.code() != "conflict" || env.Error.Details["reason"] != "stale_grant" || env.Error.Details["head_revision"] != float64(2) ||
-			env.Error.Details["head_grant_sha256"] != r2 || env.Error.NextAction == nil || !strings.Contains(*env.Error.NextAction, "--grant-revision 2 --grant-sha256 "+r2) {
+			env.Error.Details["head_grant_sha256"] != r2 || env.Error.NextAction == nil || !strings.Contains(*env.Error.NextAction, "--grant-revision 2 ") {
 			t.Errorf("%q: exit %d %+v", args[2:], code, env.Error)
 		}
 	}
@@ -62,7 +59,7 @@ func TestEpicHandbackDeclaresTheGrantsHead(t *testing.T) {
 		t.Fatalf("a refused hand-back was stored: %v %v", has, err)
 	}
 
-	declared := []string{"epic", "handback", "## Review queue\n- S1 merged\n", "--grant-revision", "2", "--grant-sha256", r2, "--op-id", "hb-r2"}
+	declared := []string{"epic", "handback", "## Review queue\n- S1 merged\n", "--grant-revision", "2", "--op-id", "hb-r2"}
 	if code, env := machine(t, append(declared, "--dry-run")...); code != 0 {
 		t.Fatalf("the r2 hand-back, previewed: exit %d %+v", code, env.Error)
 	}

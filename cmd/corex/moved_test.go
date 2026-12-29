@@ -36,6 +36,14 @@ func TestAFormThatMovedIsRefusedWithTheCommandOfToday(t *testing.T) {
 		{args: []string{"epic", "messages", "--ids", mid + "," + mid2}, next: "corex mail read " + mid + " " + mid2},
 		{args: []string{"epic", "messages", "--help"}, next: "corex mail read --help"},
 		{args: []string{"schema", "epic", "messages"}, next: "corex schema mail read"},
+		{args: []string{"epic", "refresh"}, next: "corex epic progress"},
+		{args: []string{"epic", "refresh", "--input", "-", "--fields", "as_of"}, stdin: sampleObject,
+			next: "corex epic progress 'S1=review:A name' S2=queued:French --branch 'S1=x/s1' --summary 'S1 is in review' --fields as_of"},
+		{args: []string{"epic", "refresh", "--progress", `{"plan_complete":false,"slices":[{"id":"S1","title":"it's","stage":"done","note":"n"}]}`, "--summary", "s"},
+			next: `corex epic progress 'S1=done:it'\''s' --note S1=n --plan open --summary s`},
+		{args: []string{"epic", "refresh", "--clear-progress"}, next: "corex epic progress --clear"},
+		{args: []string{"epic", "handback", "@r.md", "--grant-revision", "2", "--grant-sha256", "ab"}, next: "corex epic handback @r.md --grant-revision 2"},
+		{args: []string{"epic", "close", "session:x", "--asked", "close it", "--expected-seq", "2", "--expected-digest", "sha256:ab"}, next: "corex epic close session:x --asked 'close it' --hand-back 2"},
 	} {
 		r := invoke(t, c.stdin, c.args...)
 		code, env := r.code, decode(t, c.args, r)
@@ -49,53 +57,66 @@ func TestAFormThatMovedIsRefusedWithTheCommandOfToday(t *testing.T) {
 	}
 }
 
-// Every next step above parses: a refusal that sends the caller to another
-// refusal would be worse than none. Each form of the table is tried with every
-// flag it names.
+// The next step parses, whichever old flag was used: a refusal that sends the
+// caller to another refusal would be worse than none.
 func TestEveryMovedFormLeadsToACommandThatParses(t *testing.T) {
 	isolate(t)
 	stubTools(t)
 	for _, m := range moved {
-		args := slices.Clone(m.Path)
 		now := registry().Find(m.Path...)
+		base := slices.Clone(m.Path)
 		if m.Now != nil {
 			now = registry().Find(m.Now...)
-		}
-		if cmd := registry().Find(m.Path...); cmd != nil {
-			for _, a := range cmd.Args {
-				if _, isFlag := m.Flags[a.Name]; a.Required && !isFlag {
-					args = append(args, sampleOf(a.Kind))
+		} else {
+			for _, a := range now.Args {
+				if a.Required {
+					base = append(base, sampleOf(a.Kind))
 				}
 			}
-			for _, f := range cmd.Flags {
-				if f.Required {
-					args = append(args, "--"+f.Name, sampleOf(f.Kind))
-				}
+		}
+		for _, f := range now.Flags {
+			if f.Required {
+				base = append(base, "--"+f.Name, sampleOf(f.Kind))
 			}
 		}
 		for name, f := range m.Flags {
-			args = append(args, "--"+name)
+			args := slices.Clone(base)
 			switch {
 			case f.Bool:
+				args = append(args, "--"+name)
 			case f.JSON:
-				args = append(args, sampleObject)
+				args = append(args, "--"+name, sampleObject)
 			case f.Arg:
-				args = append(args, sampleOf(now.Args[0].Kind))
+				args = append(m.Path[:len(m.Path):len(m.Path)], "--"+name, sampleOf(now.Args[0].Kind))
+				args = append(args, base[min(len(base), len(m.Path)+len(now.Args)):]...)
+			case f.Beside != "":
+				args = append(args, "--"+name, "x")
+				args = append(args, companion(m, f.Beside), "1")
 			default:
-				args = append(args, "1")
+				args = append(args, "--"+name, "1")
+			}
+			_, env := machine(t, args...)
+			next := nextOf(env.Error.NextAction)
+			if !strings.HasPrefix(next, "corex ") {
+				t.Errorf("%v: next step %q", args, next)
+				continue
+			}
+			if err := registry().Parses(shellWords(t, strings.TrimPrefix(next, "corex "))); err != nil {
+				t.Errorf("%v: its next step %q does not parse: %v", args, next, err)
 			}
 		}
-		_, env := machine(t, args...)
-		next := nextOf(env.Error.NextAction)
-		if !strings.HasPrefix(next, "corex ") {
-			t.Errorf("%v: next step %q", args, next)
-			continue
-		}
-		words := shellWords(t, strings.TrimPrefix(next, "corex "))
-		if err := registry().Parses(words); err != nil {
-			t.Errorf("%v: its next step %q does not parse: %v", args, next, err)
+	}
+}
+
+// companion is the flag of the old form that carries what the flag beside does
+// now: another old one, or beside itself.
+func companion(m cli.Moved, beside string) string {
+	for name, f := range m.Flags {
+		if f.To == beside {
+			return "--" + name
 		}
 	}
+	return "--" + beside
 }
 
 const sampleObject = `{"summary":"S1 is in review","progress":{"plan_complete":true,"slices":[{"id":"S1","title":"A name","stage":"review","branch":"x/s1"},{"id":"S2","title":"French","stage":"queued"}]}}`

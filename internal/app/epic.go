@@ -914,8 +914,9 @@ func leadBrief(g epicGrant, crewName, dir string) string {
 		"run-goal sets the Slices and their review; when it calls for a reviewer, summon it with " +
 		"`corex agent summon reviewer --grant <grant file> --kind todo --subject … --body …`, naming each branch and its base, " +
 		"and end with `corex epic handback @<file>`. " +
-		"Keep the Epic's view current: when a Slice changes stage, record it with `corex epic refresh` " +
-		"(`corex skill show epic --text`, \"The lead's view\")."
+		"The user sees each Slice's stage: name them once they are split, `corex epic progress \"S1=implementing:<title>\" \"S2=queued:<title>\" --branch S1=<branch>`, " +
+		"and say a change of stage with the message that makes it (`--progress S1=review` on agent summon, mail reply, and epic handback), " +
+		"or else with `corex epic progress S1=done S2=implementing`. The stages are " + store.Stages + "."
 }
 
 // clientBrief is brief for the lead of an Epic a client program opened

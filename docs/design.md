@@ -2464,7 +2464,7 @@ Overridable with `COREX_HOME` (tests use a temporary directory).
 │       ├── desks/<sha256(hub dir)[:24]>/<sha256(project)[:24]>/opening.json  the last Coordinator opened there, or why none was
 │       ├── desks/<sha256(hub dir)[:24]>/requests/<seq>.json  who took over the result of the task <seq> (hub take --request)
 │       ├── desks/<sha256(hub dir)[:24]>/keeper.lock, keeper-next.lock, keeper-wake  held by the Hub's project keeper, by the one that waits for it, and written by each start of one
-│       ├── sessions/<session_id>/view.json  the session's view, written whole by its watcher, with the lead's narrative and progress (epic refresh)
+│       ├── sessions/<session_id>/view.json  the session's view, written whole by its watcher, with the lead's narrative and progress (epic progress)
 │       ├── sessions/<session_id>/crew.json  the crew the session works as (agent join CREW, epic open --crew)
 │       ├── sessions/<session_id>/policy.json the session's policy: Hub or Epic, lead_role and lead_handle, external writes (epic open; ME_LANE)
 │       ├── sessions/<session_id>/hand-back.json the lead's latest hand-back, whole, with seq and digest (epic handback)
@@ -3340,7 +3340,7 @@ with `strconv.Quote`; then an attention or amendment row's body, each line
 as `"> "` and its `core.EscapeVisible` text, at most 2 KiB encoded and cut
 after a whole escape with the truncation line inside the cap; then,
 outside the cap, `corex hub inbox --since <seq-1> --limit 1` and for a
-hand-back `corex epic show <session> --fields lifecycle,obligations,hand_back`.
+hand-back `corex epic show <session>`.
 A hand-back's report is never quoted: `epic-close` reads it through `epic
 show` anyway. The doorbell itself stays content-free. Lines of the kinds `narrator` and
 `reply`, which older versions wrote, still read as they are (their
@@ -3350,7 +3350,9 @@ show` anyway. The doorbell itself stays content-free. Lines of the kinds `narrat
 [--limit N]` reads it for the Operator (`--epic` is the older name of
 `--session`, still accepted); `--session` must be an Epic of the Hub
 (a link in scope, or a closed one's lifecycle), and `--wait` polls the files,
-holding no lock between reads, until an entry after `--since` comes. A
+holding no lock between reads, until an entry comes. Without `--since` a page
+is the newest entries (`HubInboxQuery.Newest`), and `truncated` says older ones
+are left out. A
 consumer keeps a page's `store_id` with its `next_since` and, when a page has
 another `store_id`, reads again from `--since 0`.
 
@@ -3551,7 +3553,7 @@ hands back. `sessionLead` lets it
 do what only a lead does: the session's policy records `lead_role:
 implementer` when the Epic opens and the first implementer nobody summoned
 adopted there as `lead_handle`; that one records the hand-back, records the
-view's narrative and progress (`epic refresh`), reads its own Epic's view
+view's narrative and progress (`epic progress`), reads its own Epic's view
 and grant, takes the Operator's relay, keeps the watcher, and hears
 departures, and every other implementer stays a worker.
 With `--crew design` the lead is an `architect`, briefed read-only (no
@@ -3782,7 +3784,7 @@ phases. The Epic's lead records its final report, whole, with
 lead (`sessionLead`) placed in a session only, a non-empty body of at most 256 KiB,
 refused rather than cut). It is written atomically to
 `sessions/<id>/hand-back.json` (`store.HandBack`: `by`, `at`, `body`,
-`seq`, `digest`, and with `--grant-revision K --grant-sha256 <hex>` the
+`seq`, `digest`, and with `--grant-revision K` the
 grant revision its lead verified DONE WHEN against, checked against the
 head revision under the lock (`stale_grant`, `grant_mismatch`, `chain_broken`) and folded into
 the digest; absent, it counts as r1), replacing the one before only once the Epic's lifecycle
@@ -4335,13 +4337,15 @@ label, members, obligations, activity, control-plane excerpts, gaps, limits,
 the lead's narrative, optional declarative
 Slice `progress` (`store.EpicProgress`: strictly validated before I/O, Go-derived
 `total_slices`, `done_slices`, `counts`, `percent`, monotonic `revision`, and
-idempotent `updated_at`, updated atomically with `--summary` via `--input -`,
-`--progress`, or `--clear-progress`, previewable with `--dry-run`, and serialized
-across concurrent refreshes via `Store.LockView` locking `SessionDir` directly
+idempotent `updated_at`; a report names the Slices that changed and
+`store.ProgressChange.Apply` keeps the rest, under the view lock, so two
+reports at once lose nothing; it is previewable with `--dry-run`, goes with
+another command as `--progress` (`reporting`: checked before that command does
+anything, recorded after), and is serialized across concurrent reports via `Store.LockView` locking `SessionDir` directly
 with zero extra lock files), and the
 lead's recorded `hand_back`, uncut) is written whole. What only the lead can
-say, its narrative and Slice progress, it records with `epic refresh`
-(`RefreshSessionViewWith`, refused to any agent that does not lead its
+say, its narrative and Slice progress, it records with `epic progress`
+(`RecordProgress`, refused to any agent that does not lead its
 session): the same rebuild with them applied, and every rebuild keeps both.
 The lead, a pane with no agent in that session, and a personal agent linked
 to the Epic read it with `epic show`; anyone else is refused. A read uses
@@ -4397,7 +4401,12 @@ strictly from `closed_links` captured on `epic-ops` / `lifecycle.json` before
 the first unlink (pre-upgrade tombstones lacking `closed_links` fail closed
 unless a surviving link still exists), and any closed Epic that still carries a
 surviving link is excluded from the default live list and gated by
-`--include-closed` + `--closed-within`. Inside Rex,
+`--include-closed` + `--closed-within`. `epic list` gives each open Epic
+`waits` (`WaitsOf`): what waits on the Operator, by `epicWaits` as `hub take`
+and `project list` count it, each with the command that comes next. By default
+it leaves out the hand-backs, whose reports are long. `epic show` adds `grant`
+(`WithGrant`): the head of the grant, its chain and contract checked as it is
+read. Inside Rex,
 `epic show [S]` takes another path (`ReadSessionView`, below). Its scope is the Epics linked to one
 Hub (`core.LinkMatchesPersonal`), whichever of the Hub's personal agents are
 live and however many; it moves no mail, writes no receipt, and starts

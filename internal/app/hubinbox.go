@@ -484,6 +484,8 @@ type HubInboxRequest struct {
 	Epic  string
 	Kind  string
 	Limit int
+	// Newest reads the last entries, not the first after Since.
+	Newest bool
 }
 
 // HubInboxPage is a read of a Hub's inbox. NextSince is the --since that
@@ -530,7 +532,7 @@ func (e Env) ReadHubInbox(ctx context.Context, getenv func(string) string, r Hub
 	start := time.Now()
 	deadline, waiting := start.Add(r.Wait), false
 	for {
-		read, err := e.Store.PageHubInbox(ctx, scope.hubDir, store.HubInboxQuery{Since: r.Since, Epic: r.Epic, Kind: r.Kind, Limit: r.Limit})
+		read, err := e.Store.PageHubInbox(ctx, scope.hubDir, store.HubInboxQuery{Since: r.Since, Epic: r.Epic, Kind: r.Kind, Limit: r.Limit, Newest: r.Newest})
 		if err != nil {
 			if waiting {
 				e.progress("the wait for the Hub inbox failed after %s", time.Since(start).Round(time.Second))

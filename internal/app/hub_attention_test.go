@@ -202,7 +202,7 @@ func TestTheWatcherRebuildsTheViewWhenThePulseMoves(t *testing.T) {
 		}
 		return v
 	}
-	if _, err := e.RefreshSessionViewWith(ctx, Location{Block: "block:o"}, RefreshRequest{Summary: "S1 in review"}); err != nil {
+	if _, err := e.RecordProgress(ctx, Location{Block: "block:o"}, ProgressReport{Summary: "S1 in review"}); err != nil {
 		t.Fatal(err)
 	}
 	first := view()
@@ -297,7 +297,7 @@ func TestTheViewShowsALeadThatLeftUnseenAsGone(t *testing.T) {
 	e, _, key := watcherWorld(t)
 	noOpenObligations(e)
 	ctx := context.Background()
-	if _, err := e.RefreshSessionViewWith(ctx, Location{Block: "block:o"}, RefreshRequest{Summary: "S1 in review"}); err != nil {
+	if _, err := e.RecordProgress(ctx, Location{Block: "block:o"}, ProgressReport{Summary: "S1 in review"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.park(ctx, recordOf(t, e, "codex-01"), store.DepartSessionEnd); err != nil {

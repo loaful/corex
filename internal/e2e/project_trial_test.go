@@ -140,8 +140,7 @@ func TestTheListOfEpicsFollowsTheWork(t *testing.T) {
 		}
 	}
 
-	a.run("cache", 0, "epic", "refresh", "--summary", "Two Slices.", "--progress",
-		`{"plan_complete":true,"slices":[{"id":"S1","title":"Core model","stage":"queued","branch":"cache/s1-core"},{"id":"S2","title":"Disk","stage":"queued","branch":"cache/s2-disk"}]}`)
+	a.run("cache", 0, "epic", "progress", "S1=queued:Core model", "S2=queued:Disk", "--branch", "S1=cache/s1-core", "--branch", "S2=cache/s2-disk", "--summary", "Two Slices.")
 	look("the lead reports, once", "lead 0")
 	later()
 	git("checkout", "-q", "-b", "cache/s1-core")
@@ -169,7 +168,6 @@ func TestTheListOfEpicsFollowsTheWork(t *testing.T) {
 	git("commit", "-q", "--allow-empty", "-m", "Write to the disk")
 	look("it commits on S2, stacked on S1", "lead 0, corex 58 rework implementing")
 	later()
-	a.run("cache", 0, "epic", "refresh", "--summary", "S1 is done.", "--progress",
-		`{"plan_complete":true,"slices":[{"id":"S1","title":"Core model","stage":"done","branch":"cache/s1-core"},{"id":"S2","title":"Disk","stage":"implementing","branch":"cache/s2-disk"}]}`)
+	a.run("cache", 0, "epic", "progress", "S1=done", "S2=implementing", "--summary", "S1 is done.")
 	look("the lead reports again", "lead 65")
 }

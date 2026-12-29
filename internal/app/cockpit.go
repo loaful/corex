@@ -92,6 +92,67 @@ type CockpitEpic struct {
 	// (ObserveEpics); absent when that is nothing.
 	Observed *store.ObservedProgress `json:"observed,omitempty"`
 	HasView  bool                    `json:"has_view"`
+	// Waits is what waits on the Operator, by seq (WaitsOf).
+	Waits []EpicWait `json:"waits"`
+}
+
+// EpicWait is one thing an Epic waits on the Operator for, with the command
+// that comes next. Kind is question, hand_back, amendment, or attention.
+type EpicWait struct {
+	Kind    string    `json:"kind"`
+	Seq     int64     `json:"seq"`
+	At      time.Time `json:"at"`
+	Text    string    `json:"text"`
+	Choices []string  `json:"choices,omitempty"`
+	AmendID string    `json:"am_id,omitempty"`
+	Next    string    `json:"next"`
+}
+
+// waitTextMax bounds, in characters, what a wait says of a question or an
+// alert, handBackTextMax what it says of a report, which epic show has whole.
+const (
+	waitTextMax     = 1200
+	handBackTextMax = 300
+)
+
+// WaitsOf sets what each open Epic of the Hub at dir waits on (epicWaits).
+func (e Env) WaitsOf(dir string, epics []CockpitEpic) error {
+	for i := range epics {
+		c := &epics[i]
+		c.Waits = []EpicWait{}
+		if dir == "" || c.Lifecycle != nil && c.Lifecycle.State == store.EpicClosed {
+			continue
+		}
+		waits, err := e.epicWaits(dir, c.SessionID)
+		if err != nil {
+			return err
+		}
+		for _, x := range waits {
+			c.Waits = append(c.Waits, epicWait(x))
+		}
+	}
+	return nil
+}
+
+func epicWait(x store.HubInboxEntry) EpicWait {
+	w := EpicWait{Kind: "attention", Seq: x.Seq, At: x.At, Text: waitText(cmp.Or(x.Body, x.Subject), waitTextMax), Choices: x.Choices, Next: fmt.Sprintf("corex hub reply %d --body \"…\"", x.Seq)}
+	switch {
+	case x.Kind == store.InboxHandBack:
+		w.Kind, w.Text, w.Next = "hand_back", waitText(x.Body, handBackTextMax), "corex epic show "+x.Epic
+	case x.Kind == store.InboxAmendment:
+		w.Kind, w.AmendID, w.Next = "amendment", x.AmendID, "corex epic amend show "+x.AmendID
+	case isQuestion(x):
+		w.Kind = "question"
+	}
+	return w
+}
+
+func waitText(s string, limit int) string {
+	r := []rune(strings.TrimSpace(s))
+	if len(r) <= limit {
+		return string(r)
+	}
+	return string(r[:limit]) + "…"
 }
 
 // ObligationHandBack is a hand-back the Hub has not closed its Epic on.

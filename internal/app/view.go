@@ -34,7 +34,7 @@ import (
 //     gap, never guessed.
 //
 // What only the lead can say, its narrative and Slice progress, it records
-// with `epic refresh`; a rebuild keeps both. Reading the view reads records
+// with `epic progress`; a rebuild keeps both. Reading the view reads records
 // only: it asks neither Rex nor amq.
 
 // ViewSchema is the version of view.json.
@@ -73,16 +73,19 @@ type SessionView struct {
 	// notarized grant, both of the grant's head revision GrantRevision
 	// (grant.md and the opening contract until an amendment is approved);
 	// a personal agent closing the Epic re-checks GoalPath's DONE WHEN.
-	GoalPath      string           `json:"goal_path,omitempty"`
-	GrantPath     string           `json:"grant_path,omitempty"`
-	GrantRevision int              `json:"grant_revision,omitempty"`
-	Members       []ViewMember     `json:"members"`
-	Obligations   []ViewObligation `json:"obligations"`
-	Activity      []ViewMessage    `json:"activity"`
-	ControlPlane  []ViewMessage    `json:"control_plane"`
-	CoverageGaps  []CoverageGap    `json:"coverage_gaps"`
-	Limits        ViewLimits       `json:"limits"`
-	Sources       []string         `json:"sources"`
+	GoalPath      string `json:"goal_path,omitempty"`
+	GrantPath     string `json:"grant_path,omitempty"`
+	GrantRevision int    `json:"grant_revision,omitempty"`
+	// Grant is the grant's head, checked as the view is read (WithGrant): set
+	// for a reader, never stored.
+	Grant        *HeadGrant       `json:"grant,omitempty"`
+	Members      []ViewMember     `json:"members"`
+	Obligations  []ViewObligation `json:"obligations"`
+	Activity     []ViewMessage    `json:"activity"`
+	ControlPlane []ViewMessage    `json:"control_plane"`
+	CoverageGaps []CoverageGap    `json:"coverage_gaps"`
+	Limits       ViewLimits       `json:"limits"`
+	Sources      []string         `json:"sources"`
 }
 
 // ViewCursor is how current a view is: when it was built, the newest message
@@ -100,7 +103,7 @@ type ViewSession struct {
 	Epic      string `json:"epic,omitempty"`
 }
 
-// ViewNarrative is the lead's own reading of the session (epic refresh).
+// ViewNarrative is the lead's own reading of the session (epic progress).
 type ViewNarrative struct {
 	Text string    `json:"text"`
 	At   time.Time `json:"at"`
@@ -353,59 +356,82 @@ type storedView struct {
 	Unknown   jsontext.Value  `json:",embed"`
 }
 
-// RefreshRequest is what `epic refresh` asks to update in the lead's view.
-// Summary, when non-empty, replaces Narrative; otherwise the previous one is
-// kept. Progress, when non-nil, declaratively replaces Progress (derived in
-// Go); ClearProgress clears Progress back to nil; neither preserves the
-// previous Progress. DryRun previews without writing view.json.
-type RefreshRequest struct {
-	Summary       string
-	Progress      *store.ProgressInput
-	ClearProgress bool
-	DryRun        bool
+// ProgressReport is what the lead says of its Epic (epic progress): Summary,
+// when given, replaces its narrative, Change what it names of the recorded
+// Slices, and Clear forgets them all. DryRun writes nothing.
+type ProgressReport struct {
+	Summary string
+	Change  store.ProgressChange
+	Clear   bool
+	DryRun  bool
 }
 
-// RefreshResult is the result of RefreshSessionViewWith: the rebuilt view,
-// plus DryRun when previewed without writing view.json.
-type RefreshResult struct {
+// ProgressResult is the view rebuilt with a report in it, the Slices that have
+// no title yet, and the label the report put on the lead's pane.
+type ProgressResult struct {
 	SessionView
-	DryRun bool `json:"dry_run,omitempty"`
+	Untitled []string
+	Label    string
+	DryRun   bool
 }
 
-// RefreshSessionViewWith validates req, verifies the caller is the session's
-// live lead, rebuilds the view, applies narrative and progress updates,
-// and writes view.json unless req.DryRun is set.
-func (e Env) RefreshSessionViewWith(ctx context.Context, loc Location, req RefreshRequest) (RefreshResult, error) {
-	if req.Progress != nil && req.ClearProgress {
-		return RefreshResult{}, fmt.Errorf("%w: --progress and --clear-progress are mutually exclusive", ErrUsage)
-	}
-	if req.Progress != nil {
-		norm, err := store.NormalizeProgressInput(*req.Progress)
-		if err != nil {
-			return RefreshResult{}, fault.New(fault.InvalidInput, "invalid progress: %v", err)
-		}
-		req.Progress = &norm
-	}
+// RecordProgress records r for the session of its live lead, in loc, in the
+// rebuilt view, and puts the Slice in hand on the lead's pane.
+func (e Env) RecordProgress(ctx context.Context, loc Location, r ProgressReport) (ProgressResult, error) {
 	_, key, err := e.leadIn(loc)
 	if err != nil {
-		return RefreshResult{}, err
+		return ProgressResult{}, err
 	}
-	return e.refreshView(ctx, key, req)
+	res, err := e.refreshView(ctx, key, r)
+	if s := res.Progress.InHand(); err == nil && !r.DryRun && len(r.Change.Slices) > 0 && s != nil {
+		label := s.ID
+		if s.Title != s.ID {
+			label += " " + s.Title
+		}
+		if _, err := e.SetTask(ctx, loc, label); err == nil {
+			res.Label = label
+		}
+	}
+	return res, err
+}
+
+// CheckProgress refuses a report that RecordProgress would refuse: of an agent
+// that leads no Epic, or one the recorded Slices do not take. It asks neither
+// Rex nor amq.
+func (e Env) CheckProgress(loc Location, c store.ProgressChange) error {
+	_, key, err := e.leadIn(loc)
+	if err != nil {
+		return err
+	}
+	var prev SessionView
+	if b, ok, err := e.Store.ReadView(key.SessionID); err == nil && ok {
+		_ = json.Unmarshal(b, &prev)
+	}
+	_, _, err = applyProgress(c, prev.Progress)
+	return err
+}
+
+func applyProgress(c store.ProgressChange, prev *store.EpicProgress) (store.ProgressInput, []string, error) {
+	in, untitled, err := c.Apply(prev)
+	if err != nil {
+		return in, nil, fault.New(fault.InvalidInput, "the progress: %v", err).WithHint("run `corex epic progress --help`")
+	}
+	return in, untitled, nil
 }
 
 // refreshView rebuilds the view of key, applying req's
 // narrative and progress updates, and writes view.json unless req.DryRun.
 // Rex and AMQ reads stay outside Store.LockView; only the previous-view read,
 // merge/derivation, and atomic commit run under the per-session view lock.
-func (e Env) refreshView(ctx context.Context, key core.SessionKey, req RefreshRequest) (RefreshResult, error) {
+func (e Env) refreshView(ctx context.Context, key core.SessionKey, req ProgressReport) (ProgressResult, error) {
 	v, err := e.buildView(ctx, key)
 	if err != nil {
-		return RefreshResult{}, err
+		return ProgressResult{}, err
 	}
 	if !req.DryRun {
 		unlock, err := e.Store.LockView(ctx, key.SessionID)
 		if err != nil {
-			return RefreshResult{}, err
+			return ProgressResult{}, err
 		}
 		defer unlock()
 	}
@@ -419,34 +445,39 @@ func (e Env) refreshView(ctx context.Context, key core.SessionKey, req RefreshRe
 	if req.Summary != "" {
 		v.Narrative = &ViewNarrative{Text: req.Summary, At: v.AsOf.At}
 		if out.Narrative, err = json.Marshal(v.Narrative); err != nil {
-			return RefreshResult{}, err
+			return ProgressResult{}, err
 		}
 	} else {
 		v.Narrative = prev.Narrative
 	}
+	var untitled []string
 	switch {
-	case req.ClearProgress:
+	case req.Clear:
 		v.Progress, out.Progress = nil, nil
-	case req.Progress != nil:
-		p, _, err := store.DeriveProgress(*req.Progress, prev.Progress, v.AsOf.At)
+	case !req.Change.IsZero():
+		var in store.ProgressInput
+		if in, untitled, err = applyProgress(req.Change, prev.Progress); err != nil {
+			return ProgressResult{}, err
+		}
+		p, _, err := store.DeriveProgress(in, prev.Progress, v.AsOf.At)
 		if err != nil {
-			return RefreshResult{}, fault.New(fault.InvalidInput, "invalid progress: %v", err)
+			return ProgressResult{}, fault.New(fault.InvalidInput, "invalid progress: %v", err)
 		}
 		v.Progress = &p
 		if out.Progress, err = json.Marshal(p); err != nil {
-			return RefreshResult{}, err
+			return ProgressResult{}, err
 		}
 	default:
 		v.Progress = prev.Progress
 	}
 	if req.DryRun {
-		return RefreshResult{SessionView: v, DryRun: true}, nil
+		return ProgressResult{SessionView: v, Untitled: untitled, DryRun: true}, nil
 	}
 	out.SessionView = v
 	if err := e.Store.PutView(key.SessionID, out); err != nil {
-		return RefreshResult{}, err
+		return ProgressResult{}, err
 	}
-	return RefreshResult{SessionView: v}, nil
+	return ProgressResult{SessionView: v, Untitled: untitled}, nil
 }
 
 // sessionMembers are the records of key's session that are crew members

@@ -4,12 +4,22 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 )
 
-func TestParseProgressInputValidAndNormalized(t *testing.T) {
+// parsed is the progress raw writes, as a lead's report is checked.
+func parsed(raw []byte) (ProgressInput, error) {
+	var in ProgressInput
+	if err := json.Unmarshal(raw, &in); err != nil {
+		return in, err
+	}
+	return NormalizeProgressInput(in)
+}
+
+func TestProgressIsNormalized(t *testing.T) {
 	raw := []byte(`{
 		"goal_id": "goal-01.v1_a",
 		"plan_complete": true,
@@ -18,7 +28,7 @@ func TestParseProgressInputValidAndNormalized(t *testing.T) {
 			{"id": "S2", "title": "中文标题测试", "stage": "implementing", "note": "进行中"}
 		]
 	}`)
-	got, err := ParseProgressInput(raw)
+	got, err := parsed(raw)
 	if err != nil {
 		t.Fatalf("valid payload rejected: %v", err)
 	}
@@ -33,7 +43,7 @@ func TestParseProgressInputValidAndNormalized(t *testing.T) {
 	}
 
 	// Empty slices array is allowed (0..=32).
-	empty, err := ParseProgressInput([]byte(`{"plan_complete":false,"slices":[]}`))
+	empty, err := parsed([]byte(`{"plan_complete":false,"slices":[]}`))
 	if err != nil {
 		t.Fatalf("empty slices rejected: %v", err)
 	}
@@ -53,12 +63,12 @@ func TestParseProgressInputValidAndNormalized(t *testing.T) {
 		}
 	}
 	b, _ := json.Marshal(ProgressInput{GoalID: strings.Repeat("g", 32), PlanComplete: true, Slices: slices32})
-	if _, err := ParseProgressInput(b); err != nil {
+	if _, err := parsed(b); err != nil {
 		t.Fatalf("32 boundary slices rejected: %v", err)
 	}
 }
 
-func TestParseProgressInputRejectsInvalid(t *testing.T) {
+func TestInvalidProgressIsRefused(t *testing.T) {
 	tooMany := make([]SliceProgress, MaxProgressSlices+1)
 	for i := range tooMany {
 		tooMany[i] = SliceProgress{ID: "S" + strings.Repeat("a", i%10) + string(rune('0'+i/10)) + string(rune('0'+i%10)), Title: "ok", Stage: StageQueued}
@@ -69,19 +79,8 @@ func TestParseProgressInputRejectsInvalid(t *testing.T) {
 		name string
 		raw  string
 	}{
-		{"empty", ""},
-		{"whitespace", "   "},
-		{"array", "[]"},
-		{"null", "null"},
-		{"trailing_object", `{"plan_complete":false,"slices":[]} {"plan_complete":true,"slices":[]}`},
 		{"missing_slices", `{"plan_complete":true}`},
 		{"null_slices", `{"plan_complete":true,"slices":null}`},
-		{"missing_plan_complete", `{"slices":[]}`},
-		{"null_plan_complete", `{"plan_complete":null,"slices":[{"id":"S1","title":"ok","stage":"done"}]}`},
-		{"unknown_top_field_percent", `{"plan_complete":true,"percent":50,"slices":[]}`},
-		{"unknown_top_field_done_slices", `{"plan_complete":true,"done_slices":1,"slices":[]}`},
-		{"unknown_top_field_revision", `{"plan_complete":true,"revision":2,"slices":[]}`},
-		{"unknown_slice_field", `{"plan_complete":true,"slices":[{"id":"S1","title":"a","stage":"queued","extra":1}]}`},
 		{"bad_goal_id_leading_dot", `{"goal_id":".bad","plan_complete":false,"slices":[]}`},
 		{"bad_goal_id_slash", `{"goal_id":"a/b","plan_complete":false,"slices":[]}`},
 		{"bad_goal_id_too_long", `{"goal_id":"` + strings.Repeat("a", 33) + `","plan_complete":false,"slices":[]}`},
@@ -110,17 +109,10 @@ func TestParseProgressInputRejectsInvalid(t *testing.T) {
 		{"note_bom", `{"plan_complete":true,"slices":[{"id":"S1","title":"ok","note":"a\ufeffb","stage":"queued"}]}`},
 	}
 	for _, tc := range cases {
-		if got, err := ParseProgressInput([]byte(tc.raw)); err == nil {
+		if got, err := parsed([]byte(tc.raw)); err == nil {
 			t.Errorf("%s: accepted as %+v, want error", tc.name, got)
 		}
 	}
-	// Raw invalid UTF-8 bytes are rejected before JSON decoding can replace them with U+FFFD.
-	rawInvalidUTF8 := append([]byte(`{"plan_complete":true,"slices":[{"id":"S1","title":"bad`), 0xff)
-	rawInvalidUTF8 = append(rawInvalidUTF8, []byte(`title","stage":"queued"}]}`)...)
-	if _, err := ParseProgressInput(rawInvalidUTF8); err == nil {
-		t.Error("raw invalid UTF-8 JSON was accepted")
-	}
-	// Invalid UTF-8 rejected directly via NormalizeProgressInput.
 	if _, err := NormalizeProgressInput(ProgressInput{
 		PlanComplete: true,
 		Slices:       []SliceProgress{{ID: "S1", Title: "bad\xffutf8", Stage: StageQueued}},
@@ -282,5 +274,73 @@ func TestEpicLifecyclesScan(t *testing.T) {
 	}
 	if _, err := s.EpicLifecycles(); err == nil {
 		t.Error("corrupt lifecycle.json was silently skipped")
+	}
+}
+
+// A report changes the Slices it names and keeps the others; a Slice that is
+// new takes its id for a title until it has one.
+func TestAReportChangesWhatItNames(t *testing.T) {
+	prev := &EpicProgress{GoalID: "g", PlanComplete: true, Slices: []SliceProgress{
+		{ID: "S1", Title: "Core", Stage: StageReview, Branch: "x/s1", Note: "asked twice"},
+		{ID: "S2", Title: "Disk", Stage: StageQueued},
+	}}
+	report := func(stages, branches, notes, drop []string) (ProgressInput, []string, error) {
+		c := ProgressChange{Drop: drop}
+		for add, vs := range map[*func(string) error][]string{ptr(c.AddStage): stages, ptr(c.AddBranch): branches, ptr(c.AddNote): notes} {
+			for _, v := range vs {
+				if err := (*add)(v); err != nil {
+					return ProgressInput{}, nil, err
+				}
+			}
+		}
+		return c.Apply(prev)
+	}
+	in, untitled, err := report([]string{"S1=done", "S3=implementing", "S2=implementing: Disk: whole "}, []string{"S2=x/s2"}, []string{"S1="}, nil)
+	want := []SliceProgress{{ID: "S1", Title: "Core", Stage: StageDone, Branch: "x/s1"}, {ID: "S2", Title: "Disk: whole", Stage: StageImplementing, Branch: "x/s2"}, {ID: "S3", Title: "S3", Stage: StageImplementing}}
+	if err != nil || !slices.Equal(in.Slices, want) || in.GoalID != "g" || !in.PlanComplete || !slices.Equal(untitled, []string{"S3"}) {
+		t.Errorf("%+v %v %v\nwant %+v", in, untitled, err, want)
+	}
+	if prev.Slices[0].Stage != StageReview {
+		t.Error("the report changed the record it was made from")
+	}
+	if in, _, err := report(nil, nil, nil, []string{"S1"}); err != nil || len(in.Slices) != 1 || in.Slices[0].ID != "S2" {
+		t.Errorf("S1 dropped: %+v %v", in, err)
+	}
+	for _, c := range []struct {
+		stages, branches, drop []string
+		says                   string
+	}{
+		{stages: []string{"S1"}, says: "S1=review"},
+		{stages: []string{"S1=wip"}, says: Stages},
+		{stages: []string{"S1=done", "S1=review"}, says: "twice"},
+		{branches: []string{"S9=x/s9"}, says: "S1, S2"},
+		{drop: []string{"S9"}, says: "S1, S2"},
+		{stages: []string{"a b=done"}, says: "slices[2].id"},
+	} {
+		if in, _, err := report(c.stages, c.branches, nil, c.drop); err == nil || !strings.Contains(err.Error(), c.says) {
+			t.Errorf("%+v: %+v %v, want an error that says %q", c, in, err, c.says)
+		}
+	}
+	first, _, err := ProgressChange{Slices: []SliceChange{{ID: "S1", Stage: ptr(StageQueued)}}}.Apply(nil)
+	if err != nil || !first.PlanComplete || len(first.Slices) != 1 {
+		t.Errorf("a first report: %+v %v", first, err)
+	}
+}
+
+func ptr[T any](v T) *T { return &v }
+
+func TestTheSliceInHand(t *testing.T) {
+	for stages, want := range map[string]string{"review implementing": "S2", "review queued": "S1", "done rework": "S2", "queued done": "", "": ""} {
+		p := &EpicProgress{}
+		for i, s := range strings.Fields(stages) {
+			p.Slices = append(p.Slices, SliceProgress{ID: "S" + string(rune('1'+i)), Stage: SliceStage(s)})
+		}
+		got := ""
+		if s := p.InHand(); s != nil {
+			got = s.ID
+		}
+		if got != want {
+			t.Errorf("%q: %q in hand, want %q", stages, got, want)
+		}
 	}
 }

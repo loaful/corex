@@ -1,11 +1,9 @@
 package store
 
 import (
-	"bytes"
-	"encoding/json"
+	"cmp"
 	"errors"
 	"fmt"
-	"io"
 	"regexp"
 	"slices"
 	"strings"
@@ -51,11 +49,11 @@ var stageWeight = map[SliceStage]int{
 	StageBlocked:      0,
 }
 
-const validStagesText = "queued, implementing, review, rework, approved, done, blocked"
+// Stages names every stage, for a reader.
+const Stages = "queued, implementing, review, rework, approved, done, blocked"
 
-// ProgressInput is the declarative Slice progress payload a lead passes to
-// `epic refresh`. Derived fields (percent, total_slices, done_slices, counts,
-// revision, updated_at) are computed solely in Go and rejected if supplied.
+// ProgressInput is all a lead says of its Slices, whole; what follows from it
+// (percent, the counts, the revision) DeriveProgress computes.
 type ProgressInput struct {
 	GoalID       string          `json:"goal_id,omitempty"`
 	PlanComplete bool            `json:"plan_complete"`
@@ -94,43 +92,6 @@ type EpicProgress struct {
 	Percent      *int            `json:"percent"`
 	Revision     int             `json:"revision"`
 	UpdatedAt    time.Time       `json:"updated_at"`
-}
-
-// ParseProgressInput strictly decodes raw JSON into a validated, normalized
-// ProgressInput with DisallowUnknownFields() before any disk I/O.
-func ParseProgressInput(raw []byte) (ProgressInput, error) {
-	if !utf8.Valid(raw) {
-		return ProgressInput{}, errors.New("progress JSON is not valid UTF-8")
-	}
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 {
-		return ProgressInput{}, errors.New("progress JSON is empty")
-	}
-	if trimmed[0] != '{' {
-		return ProgressInput{}, errors.New("progress must be a JSON object")
-	}
-	var wire struct {
-		GoalID       string          `json:"goal_id,omitempty"`
-		PlanComplete *bool           `json:"plan_complete"`
-		Slices       []SliceProgress `json:"slices"`
-	}
-	dec := json.NewDecoder(bytes.NewReader(trimmed))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&wire); err != nil {
-		return ProgressInput{}, fmt.Errorf("decode progress: %w", err)
-	}
-	var extra any
-	if err := dec.Decode(&extra); err != io.EOF {
-		return ProgressInput{}, errors.New("progress must be exactly one JSON object")
-	}
-	if wire.PlanComplete == nil {
-		return ProgressInput{}, errors.New("plan_complete is required and must be a boolean")
-	}
-	return NormalizeProgressInput(ProgressInput{
-		GoalID:       wire.GoalID,
-		PlanComplete: *wire.PlanComplete,
-		Slices:       wire.Slices,
-	})
 }
 
 // NormalizeProgressInput validates every field of in and returns a normalized
@@ -192,7 +153,7 @@ func NormalizeProgressInput(in ProgressInput) (ProgressInput, error) {
 		}
 
 		if _, ok := stageWeight[s.Stage]; !ok {
-			return ProgressInput{}, fmt.Errorf("slices[%d].stage %q is not one of %s", i, s.Stage, validStagesText)
+			return ProgressInput{}, fmt.Errorf("slices[%d].stage %q is not one of %s", i, s.Stage, Stages)
 		}
 		norm[i] = SliceProgress{
 			ID:     s.ID,
@@ -283,4 +244,156 @@ func derivedStages(norm ProgressInput) (done int, counts StageCounts, percent *i
 		percent = &p
 	}
 	return counts.Done, counts, percent
+}
+
+// ProgressChange is what a lead says of its Slices in one report: it names the
+// ones that changed, and Apply keeps the others as they were recorded.
+type ProgressChange struct {
+	Slices []SliceChange
+	Drop   []string // the Slices that are no part of the plan any more
+	GoalID *string
+	// PlanComplete says whether the Slices recorded are the whole plan; nil
+	// keeps what was recorded, true for a first record.
+	PlanComplete *bool
+}
+
+// SliceChange is a report on one Slice; a nil field keeps what was recorded.
+type SliceChange struct {
+	ID     string
+	Stage  *SliceStage
+	Title  *string
+	Branch *string
+	Note   *string
+}
+
+// IsZero reports whether c says nothing.
+func (c ProgressChange) IsZero() bool {
+	return len(c.Slices) == 0 && len(c.Drop) == 0 && c.GoalID == nil && c.PlanComplete == nil
+}
+
+// slice is c's entry for the Slice id, added when there is none.
+func (c *ProgressChange) slice(id string) *SliceChange {
+	for i := range c.Slices {
+		if c.Slices[i].ID == id {
+			return &c.Slices[i]
+		}
+	}
+	c.Slices = append(c.Slices, SliceChange{ID: id})
+	return &c.Slices[len(c.Slices)-1]
+}
+
+// AddStage adds a report ID=STAGE[:TITLE].
+func (c *ProgressChange) AddStage(s string) error {
+	id, rest, ok := strings.Cut(s, "=")
+	if !ok || id == "" || rest == "" {
+		return fmt.Errorf("%q is not ID=STAGE[:TITLE], such as S1=review or \"S2=queued:Read the file\"", s)
+	}
+	stage, title, hasTitle := strings.Cut(rest, ":")
+	if _, ok := stageWeight[SliceStage(stage)]; !ok {
+		return fmt.Errorf("%q: the stage %q is not one of %s", s, stage, Stages)
+	}
+	d := c.slice(id)
+	if d.Stage != nil {
+		return fmt.Errorf("the Slice %s is named twice", id)
+	}
+	st := SliceStage(stage)
+	d.Stage = &st
+	if title = strings.TrimSpace(title); hasTitle && title != "" {
+		d.Title = &title
+	}
+	return nil
+}
+
+// AddBranch adds a report ID=BRANCH, and AddNote one ID=NOTE; an empty value
+// clears what was recorded.
+func (c *ProgressChange) AddBranch(s string) error {
+	return c.addText(s, "BRANCH", func(d *SliceChange, v string) { d.Branch = &v })
+}
+
+func (c *ProgressChange) AddNote(s string) error {
+	return c.addText(s, "NOTE", func(d *SliceChange, v string) { d.Note = &v })
+}
+
+func (c *ProgressChange) addText(s, what string, set func(*SliceChange, string)) error {
+	id, v, ok := strings.Cut(s, "=")
+	if !ok || id == "" {
+		return fmt.Errorf("%q is not ID=%s", s, what)
+	}
+	set(c.slice(id), strings.TrimSpace(v))
+	return nil
+}
+
+// Apply is the progress prev becomes under c, validated. A Slice that is new
+// takes its id for a title until it is given one, and untitled names it.
+func (c ProgressChange) Apply(prev *EpicProgress) (in ProgressInput, untitled []string, err error) {
+	in = ProgressInput{PlanComplete: true, Slices: []SliceProgress{}}
+	if prev != nil {
+		in = ProgressInput{GoalID: prev.GoalID, PlanComplete: prev.PlanComplete, Slices: slices.Clone(prev.Slices)}
+	}
+	if c.GoalID != nil {
+		in.GoalID = *c.GoalID
+	}
+	if c.PlanComplete != nil {
+		in.PlanComplete = *c.PlanComplete
+	}
+	known := func() string {
+		var ids []string
+		for _, s := range in.Slices {
+			ids = append(ids, s.ID)
+		}
+		return cmp.Or(strings.Join(ids, ", "), "none")
+	}
+	at := func(id string) int {
+		return slices.IndexFunc(in.Slices, func(s SliceProgress) bool { return s.ID == id })
+	}
+	for _, id := range c.Drop {
+		i := at(id)
+		if i < 0 {
+			return in, nil, fmt.Errorf("no Slice %q is recorded; there are: %s", id, known())
+		}
+		in.Slices = slices.Delete(in.Slices, i, i+1)
+	}
+	for _, d := range c.Slices {
+		i := at(d.ID)
+		if i < 0 {
+			if d.Stage == nil {
+				return in, nil, fmt.Errorf("the Slice %q is new: give its stage too, %s=STAGE:TITLE; there are: %s", d.ID, d.ID, known())
+			}
+			i = len(in.Slices)
+			in.Slices = append(in.Slices, SliceProgress{ID: d.ID, Title: d.ID})
+			if d.Title == nil {
+				untitled = append(untitled, d.ID)
+			}
+		}
+		s := &in.Slices[i]
+		if d.Stage != nil {
+			s.Stage = *d.Stage
+		}
+		for _, f := range []struct {
+			to *string
+			v  *string
+		}{{&s.Title, d.Title}, {&s.Branch, d.Branch}, {&s.Note, d.Note}} {
+			if f.v != nil {
+				*f.to = *f.v
+			}
+		}
+	}
+	in, err = NormalizeProgressInput(in)
+	return in, untitled, err
+}
+
+// InHand is the Slice being worked on: the first being implemented or reworked,
+// else the first in review; nil when there is none.
+func (p *EpicProgress) InHand() *SliceProgress {
+	if p == nil {
+		return nil
+	}
+	for _, stages := range [][]SliceStage{{StageImplementing, StageRework}, {StageReview, StageApproved}} {
+		for i := range p.Slices {
+			if slices.Contains(stages, p.Slices[i].Stage) {
+				return &p.Slices[i]
+			}
+		}
+	}
+	return nil
 }

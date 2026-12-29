@@ -19,7 +19,7 @@ import (
 // extension area, which amq cleanup leaves alone:
 //
 //   - sessions/<session_id>/view.json: the narrative and Slice progress the
-//     session's lead records (epic refresh) within its last view (written
+//     session's lead records (epic progress) within its last view (written
 //     whole, atomically), progress derived (EpicProgress, progress.go).
 //   - sessions/<session_id>/crew.json: the crew the session works as
 //     (SessionCrew), claimed by join CREW or epic --crew.

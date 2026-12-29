@@ -401,7 +401,7 @@ func (e Env) projectEpics(d core.Project) ([]ProjectEpic, error) {
 		if err != nil {
 			return nil, err
 		}
-		waits, err := e.epicWaits(l.Hub, session)
+		waits, err := e.epicWaits(l.Hub.Dir(), session)
 		if err != nil {
 			return nil, err
 		}

@@ -583,7 +583,6 @@ func TestStopGatePreventedByLaterOperatorOrAmendmentOrStaleGrant(t *testing.T) {
 		fx.handBack(t, HandBackRequest{
 			Body:          "Blocked on me: verified under r2",
 			GrantRevision: ap.Revision,
-			GrantSHA256:   ap.GrantSHA256,
 		})
 		_, outHead := fx.hook(t, EventStop, HookInput{PromptID: "p2", StopHookActive: true})
 		assertContinueFalse(t, outHead, "corex: hand-back 2 recorded at grant r2; the run waits on the Hub")
