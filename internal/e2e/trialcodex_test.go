@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -70,19 +71,57 @@ func trialCodexConfig(host string) (string, error) {
 	return string(text), nil
 }
 
-// trialCodexAuth copies the host's auth.json into a trial's CODEX_HOME as a
-// file of its own, or writes nothing when the host has none. Codex saves a
-// refreshed login by replacing that file: a link would have a refresh
-// replace the user's own, so it is a copy, never a link.
-func trialCodexAuth(host, dest string) error {
+// trialCodexAuth writes the trial's own auth.json from the host's at host. A
+// static API key login is copied into that file of the trial's only: it does
+// not rotate. A managed OAuth login is not copied (managed is true): its
+// refresh token rotates on every refresh, and a trial refreshing a copy
+// would consume the host's shared grant and strand the host's own login.
+func trialCodexAuth(host, dest string) (managed bool, err error) {
 	b, err := os.ReadFile(host)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
-	return os.WriteFile(dest, b, 0o600)
+	var auth map[string]any
+	if json.Unmarshal(b, &auth) != nil {
+		return false, nil
+	}
+	if _, ok := auth["tokens"]; ok {
+		return true, nil
+	}
+	if _, ok := auth["last_refresh"]; ok {
+		return true, nil
+	}
+	if key, _ := auth["OPENAI_API_KEY"].(string); key == "" {
+		return false, nil
+	}
+	return false, os.WriteFile(dest, b, 0o600)
+}
+
+// trialCodexDirectAuth reports whether the trial's sanitized config reaches
+// its model without a login file: the model provider it selects carries its
+// own bearer token, names an env_key that is set, or asks for no OpenAI auth.
+func trialCodexDirectAuth(cfg string) bool {
+	doc := map[string]any{}
+	if toml.Unmarshal([]byte(cfg), &doc) != nil {
+		return false
+	}
+	id, _ := doc["model_provider"].(string)
+	providers, _ := doc["model_providers"].(map[string]any)
+	p, _ := providers[id].(map[string]any)
+	if p == nil {
+		return false
+	}
+	if s, _ := p["experimental_bearer_token"].(string); s != "" {
+		return true
+	}
+	if k, _ := p["env_key"].(string); k != "" {
+		return os.Getenv(k) != ""
+	}
+	need, _ := p["requires_openai_auth"].(bool)
+	return !need
 }
 
 // parseTrialCodexConfig is trialCodexConfig's text as codex would read it.
@@ -224,22 +263,22 @@ func TestTrialCodexConfigRejectsWhatCodexCannotRead(t *testing.T) {
 	}
 }
 
-func TestTrialCodexAuthIsTheTrialsOwnFile(t *testing.T) {
+func TestTrialCodexAuthCopiesAStaticAPIKey(t *testing.T) {
 	dir := t.TempDir()
 	host := filepath.Join(dir, "host", "auth.json")
 	dest := filepath.Join(dir, "trial", "auth.json")
-	if err := os.MkdirAll(filepath.Dir(host), 0o700); err != nil {
-		t.Fatal(err)
+	for _, d := range []string{filepath.Dir(host), filepath.Dir(dest)} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	const login = "{\"tokens\":{\"refresh_token\":\"host-login\"}}\n"
+	const login = "{\"OPENAI_API_KEY\":\"sk-test\"}\n"
 	if err := os.WriteFile(host, []byte(login), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := trialCodexAuth(host, dest); err != nil {
-		t.Fatal(err)
+	managed, err := trialCodexAuth(host, dest)
+	if err != nil || managed {
+		t.Fatalf("managed %v, %v, want a copied static key", managed, err)
 	}
 	st, err := os.Lstat(dest)
 	if err != nil {
@@ -248,18 +287,40 @@ func TestTrialCodexAuthIsTheTrialsOwnFile(t *testing.T) {
 	if !st.Mode().IsRegular() || st.Mode().Perm() != 0o600 {
 		t.Fatalf("trial auth.json is %v, want a regular file only the trial can read", st.Mode())
 	}
-	b, err := os.ReadFile(dest)
-	if err != nil || string(b) != login {
+	if b, err := os.ReadFile(dest); err != nil || string(b) != login {
 		t.Fatalf("trial auth.json = %q, %v, want the host's login", b, err)
 	}
-	// A refresh replaces the trial's copy and leaves the host's file alone.
-	const renewed = "{\"tokens\":{\"refresh_token\":\"trial-renewed\"}}\n"
-	if err := os.WriteFile(dest, []byte(renewed), 0o600); err != nil {
+	if err := os.WriteFile(dest, []byte("{\"OPENAI_API_KEY\":\"sk-renewed\"}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	b, err = os.ReadFile(host)
-	if err != nil || string(b) != login {
+	if b, err := os.ReadFile(host); err != nil || string(b) != login {
 		t.Fatalf("host auth.json = %q, %v after the trial's copy changed, want it untouched", b, err)
+	}
+}
+
+func TestTrialCodexAuthLeavesAManagedLoginBehind(t *testing.T) {
+	dir := t.TempDir()
+	host := filepath.Join(dir, "host", "auth.json")
+	dest := filepath.Join(dir, "trial", "auth.json")
+	for _, d := range []string{filepath.Dir(host), filepath.Dir(dest)} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, login := range []string{
+		"{\"tokens\":{\"access_token\":\"a\",\"refresh_token\":\"r\"},\"last_refresh\":\"2026-01-01T00:00:00Z\"}\n",
+		"{\"last_refresh\":\"2026-01-01T00:00:00Z\"}\n",
+	} {
+		if err := os.WriteFile(host, []byte(login), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		managed, err := trialCodexAuth(host, dest)
+		if err != nil || !managed {
+			t.Fatalf("managed %v, %v for %s, want a managed login left behind", managed, err, login)
+		}
+		if _, err := os.Lstat(dest); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("trial auth.json: %v, want no file", err)
+		}
 	}
 }
 
@@ -268,10 +329,54 @@ func TestTrialCodexAuthWithoutHostLoginWritesNothing(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := trialCodexAuth(filepath.Join(t.TempDir(), "missing", "auth.json"), dest); err != nil {
-		t.Fatal(err)
+	managed, err := trialCodexAuth(filepath.Join(t.TempDir(), "missing", "auth.json"), dest)
+	if err != nil || managed {
+		t.Fatalf("managed %v, %v, want nothing on a host without a login", managed, err)
 	}
 	if _, err := os.Lstat(dest); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("trial auth.json: %v, want no file", err)
+	}
+}
+
+func TestTrialCodexDirectAuth(t *testing.T) {
+	t.Setenv("TRIAL_ENV_KEY", "set")
+	t.Setenv("TRIAL_ENV_KEY_UNSET", "")
+	for name, c := range map[string]struct {
+		cfg  string
+		want bool
+	}{
+		"bearer token": {`model_provider = "proxy"
+[model_providers.proxy]
+base_url = "https://example.invalid/v1"
+experimental_bearer_token = "token"
+`, true},
+		"env key set": {`model_provider = "proxy"
+[model_providers.proxy]
+base_url = "https://example.invalid/v1"
+env_key = "TRIAL_ENV_KEY"
+`, true},
+		"env key unset": {`model_provider = "proxy"
+[model_providers.proxy]
+base_url = "https://example.invalid/v1"
+env_key = "TRIAL_ENV_KEY_UNSET"
+`, false},
+		"no openai auth": {`model_provider = "local"
+[model_providers.local]
+base_url = "https://example.invalid/v1"
+requires_openai_auth = false
+`, true},
+		"openai auth": {`model_provider = "proxy"
+[model_providers.proxy]
+base_url = "https://example.invalid/v1"
+requires_openai_auth = true
+`, false},
+		"default provider": {`model = "gpt-test"
+`, false},
+		"missing provider": {`model_provider = "gone"
+`, false},
+	} {
+		if got := trialCodexDirectAuth(c.cfg); got != c.want {
+			t.Errorf("%s: direct auth = %v, want %v", name, got, c.want)
+		}
 	}
 }
