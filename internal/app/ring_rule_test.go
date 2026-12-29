@@ -529,3 +529,27 @@ func TestATaskKeepsItsClockWhenItsNamedEpicIsTakenOutOfTheProject(t *testing.T) 
 		t.Errorf("the task not naming it was told %d times, want once late", len(words))
 	}
 }
+
+// A task of the project a personal Epic is taken into stops its clock too: the
+// take names the project it came to with its time.
+func TestATaskOfTheProjectAPersonalEpicIsTakenIntoStopsItsClock(t *testing.T) {
+	w, coord, asker := taskWorld(t)
+	now := clockWorld(t, w)
+	epic := w.open(t, asker, EpicRequest{Name: "mine"})
+	named := w.task(t, asker, "take over "+epic.SessionID+" please")
+	other := w.task(t, asker, "something else entirely")
+	*now = (*now).Add(time.Second)
+	if _, err := takeAs(t, w.e, coord.Agent.Handle, TakeRequest{Session: epic.SessionID, Force: true, Asked: "make it alpha's"}); err != nil {
+		t.Fatalf("hub take --force: %v", err)
+	}
+	if o := w.owner(t, epic.SessionID); o.Project.Name != "alpha" {
+		t.Fatalf("the Epic is not alpha's: %+v", o)
+	}
+	tick(t, w, now, 11*time.Minute)
+	if _, words := w.words(t, named); len(words) != 0 {
+		t.Errorf("the task naming the Epic taken into the project was told late: %d", len(words))
+	}
+	if _, words := w.words(t, other); len(words) != 1 {
+		t.Errorf("the task not naming it was told %d times, want once late", len(words))
+	}
+}

@@ -134,6 +134,22 @@ type EpicLifecycle struct {
 	Unknown jsontext.Value `json:",embed"`
 }
 
+// NoteTaken records that the Epic was taken up with `hub take` at now while it was
+// of the project it was of and, when it moved there, the project it went to: a
+// task of either project that names the Epic stays under way. A take between no
+// projects records nothing.
+func (l *EpicLifecycle) NoteTaken(now time.Time, projects ...string) {
+	for _, p := range projects {
+		if p == "" {
+			continue
+		}
+		if l.Taken == nil {
+			l.Taken = map[string]time.Time{}
+		}
+		l.Taken[p] = now
+	}
+}
+
 // Advance moves the lifecycle to state at, unless it is already as far or
 // further: a reconciliation that sees both agents adopted after a hand-back,
 // or a hand-back after the close, changes nothing. It reports whether the
