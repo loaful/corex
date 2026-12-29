@@ -150,6 +150,7 @@ export default function (pi) {
 	});
 	pi.on("turn_start", heartbeat);
 	pi.on("tool_execution_start", heartbeat);
+	pi.on("tool_execution_update", heartbeat);
 	pi.on("tool_execution_end", heartbeat);
 	pi.on("agent_settled", async () => {
 		busy = false;

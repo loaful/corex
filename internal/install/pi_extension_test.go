@@ -265,9 +265,10 @@ process.exit(0);
 }
 
 // Mid-turn progress events (turn_start, tool_execution_start,
-// tool_execution_end) call post-tool-use while busy, throttled to once per
-// 30s, never from idle or RESCAN_MS mail polls, and serialized so in-flight
-// heartbeats finish before settle, agent_settled, or session-end.
+// tool_execution_update, tool_execution_end) call post-tool-use while busy,
+// throttled to once per 30s, never from idle or RESCAN_MS mail polls, and
+// serialized so in-flight heartbeats finish before settle, agent_settled, or
+// session-end.
 func TestPiExtensionHeartbeatsThrottledAndSerialized(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -320,6 +321,7 @@ const logFile = process.env.LOG;
 await handlers.session_start({}, { sessionManager: { getSessionId: () => "s1" } });
 handlers.turn_start({ turnIndex: 0 });
 handlers.tool_execution_start({ toolName: "bash" });
+handlers.tool_execution_update({ toolName: "bash", partialResult: { content: [{ type: "text", text: "out" }] } });
 handlers.tool_execution_end({ toolName: "bash" });
 await wait(100);
 
@@ -363,12 +365,33 @@ fakeNow += 1; // t=1095000 (== 30s since 1065000)
 handlers.tool_execution_start({ toolName: "edit" }); // #3 at t=1095000
 await waitForEnds(logFile, 3);
 
+// 4b. A single long-running tool emitting streaming tool_execution_update
+// refreshes once per 30s before tool_execution_end ever fires; bursty updates
+// inside 30s are throttled, and a quiet period with only RESCAN_MS mail polls
+// produces no heartbeat.
+fakeNow += 10000; // t=1105000 (< 30s since 1095000)
+handlers.tool_execution_update({ toolName: "bash", partialResult: { content: [{ type: "text", text: "step 1" }] } });
+await wait(80);
+if ((await readPostToolLines(logFile)).length !== 6) {
+	throw new Error("tool_execution_update was not throttled before 30s");
+}
+fakeNow += 20000; // t=1125000 (== 30s since 1095000)
+handlers.tool_execution_update({ toolName: "bash", partialResult: { content: [{ type: "text", text: "step 2" }] } }); // #4 at t=1125000
+await waitForEnds(logFile, 4);
+// Quiet control: advance 20m with only RESCAN_MS mail polls and no tool updates -> 0 new heartbeats.
+fakeNow += 20 * 60 * 1000; // t=2325000
+if (rescanCb) await rescanCb();
+await wait(80);
+if ((await readPostToolLines(logFile)).length !== 8) {
+	throw new Error("quiet period with mail rescan must not fire post-tool-use");
+}
+
 // 5. In-flight post-tool-use must finish strictly before settle runs, and
 // stray progress events while settling must not start another heartbeat.
-fakeNow += 30000; // t=1125000
-handlers.tool_execution_end({ toolName: "edit" }); // #4
+fakeNow += 30000; // t=2355000
+handlers.tool_execution_end({ toolName: "edit" }); // #5
 const settlePromise = handlers.agent_before_settle({ outcome: "completed", context: {} });
-fakeNow += 60000; // t=1185000
+fakeNow += 60000; // t=2415000
 handlers.tool_execution_end({ toolName: "stray" });
 const settleRes = await settlePromise;
 if (!settleRes || !settleRes.continue) throw new Error("expected continuation from settle");
@@ -376,10 +399,10 @@ if (!settleRes || !settleRes.continue) throw new Error("expected continuation fr
 // 6. Continuation (agent_start) re-enables heartbeats; abort skips
 // agent_before_settle and agent_settled must await the in-flight heartbeat.
 handlers.agent_start();
-fakeNow += 30000; // t=1215000
-handlers.tool_execution_end({ toolName: "bash" }); // #5
+fakeNow += 30000; // t=2445000
+handlers.tool_execution_end({ toolName: "bash" }); // #6
 await handlers.agent_settled({ aborted: true });
-if ((await readPostToolLines(logFile)).filter((l) => l === "END post-tool-use").length !== 5) {
+if ((await readPostToolLines(logFile)).filter((l) => l === "END post-tool-use").length !== 6) {
 	throw new Error("agent_settled resolved before in-flight post-tool-use finished");
 }
 console.log("AFTER_ABORT_SETTLED");
@@ -392,7 +415,7 @@ await wait(100);
 await handlers.before_agent_start({});
 handlers.agent_start();
 fakeNow += 30000;
-handlers.tool_execution_end({ toolName: "bash" }); // #6
+handlers.tool_execution_end({ toolName: "bash" }); // #7
 await handlers.session_shutdown({ reason: "quit" });
 
 process.exit(0);
@@ -469,14 +492,17 @@ esac
 		// 3rd heartbeat (tool_execution_start at +30s)
 		"BEGIN post-tool-use",
 		"END post-tool-use",
-		// 4th heartbeat serialized strictly before settle (stray during settle ignored)
+		// 4th heartbeat (tool_execution_update during a long-running tool at +30s)
+		"BEGIN post-tool-use",
+		"END post-tool-use",
+		// 5th heartbeat serialized strictly before settle (stray during settle ignored)
 		"BEGIN post-tool-use",
 		"END post-tool-use",
 		"BEGIN settle",
-		// 5th heartbeat after continuation, drained before agent_settled resolves
+		// 6th heartbeat after continuation, drained before agent_settled resolves
 		"BEGIN post-tool-use",
 		"END post-tool-use",
-		// 6th heartbeat on new turn, drained strictly before session-end
+		// 7th heartbeat on new turn, drained strictly before session-end
 		"EVENT user-prompt-submit",
 		"BEGIN post-tool-use",
 		"END post-tool-use",
@@ -542,7 +568,7 @@ func TestPiExtensionSetupUpdatesOlderVersion(t *testing.T) {
 	if string(updated) != piExtension(bin) {
 		t.Fatalf("installed extension does not match current template")
 	}
-	for _, want := range []string{`pi.on("turn_start"`, `pi.on("tool_execution_start"`, `pi.on("tool_execution_end"`, `"post-tool-use"`} {
+	for _, want := range []string{`pi.on("turn_start"`, `pi.on("tool_execution_start"`, `pi.on("tool_execution_update"`, `pi.on("tool_execution_end"`, `"post-tool-use"`} {
 		if !strings.Contains(string(updated), want) {
 			t.Errorf("updated Pi extension missing %q", want)
 		}
