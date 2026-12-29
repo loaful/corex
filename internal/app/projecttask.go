@@ -104,29 +104,34 @@ func (t projectTask) view() ProjectMessage {
 }
 
 // projectTasks are the tasks of a Hub directory, the oldest first, with the
-// appointment of each project that has or had one, and the keys of every message.
+// appointment of each project that has or had one, the keys of every message, and
+// the Epics each project of it has.
 type projectTasks struct {
 	appointments map[string]store.Appointment
 	tasks        []projectTask
 	said         map[string]bool
+	// projectEpics are the Epics of the Hub's projects, open or closed, by the
+	// project's name: begun reads the ones taken up since a task came.
+	projectEpics map[string][]store.EpicLifecycle
 }
 
 // since reports whether t wants an answer of the Coordinator that a gave the
-// project: it was kept after a began, before a ended, and not only to tell. One
-// kept after the end found no Coordinator, and its sender was told so.
+// project: it was kept after a began, before a ended, and not only to inform
+// (Informs). One kept after the end found no Coordinator, and its sender was
+// told so.
 func (t projectTask) since(a store.Appointment) bool {
-	return !t.NoOpen && t.Seq > a.SinceSeq && (a.EndedSeq == nil || t.Seq <= *a.EndedSeq)
+	return !t.Informs && t.Seq > a.SinceSeq && (a.EndedSeq == nil || t.Seq <= *a.EndedSeq)
 }
 
 // projectTasks reads the tasks of the Hub directory dir. The Epics are looked at
 // only for a Hub that ever had a Coordinator: no other has one for a task.
 func (e Env) projectTasks(dir string) (projectTasks, error) {
-	k := projectTasks{appointments: map[string]store.Appointment{}, said: map[string]bool{}}
+	k := projectTasks{appointments: map[string]store.Appointment{}, said: map[string]bool{}, projectEpics: map[string][]store.EpicLifecycle{}}
 	appointments, err := e.Store.Appointments(dir)
 	if err != nil {
 		return k, err
 	}
-	epics := map[int64][]store.EpicLifecycle{}
+	byTask := map[int64][]store.EpicLifecycle{}
 	if len(appointments) > 0 {
 		all, err := e.Store.EpicLifecycles()
 		if err != nil {
@@ -134,8 +139,21 @@ func (e Env) projectTasks(dir string) (projectTasks, error) {
 		}
 		slices.SortStableFunc(all, func(a, b store.EpicLifecycle) int { return a.OpenedAt.Compare(b.OpenedAt) })
 		for _, lc := range all {
-			if lc.For != 0 && lc.Hub.Dir() == dir {
-				epics[lc.For] = append(epics[lc.For], lc)
+			if lc.Hub.Dir() != dir {
+				continue
+			}
+			if lc.For != 0 {
+				byTask[lc.For] = append(byTask[lc.For], lc)
+			}
+			if lc.Project != "" {
+				k.projectEpics[lc.Project] = append(k.projectEpics[lc.Project], lc)
+			}
+			for project := range lc.Taken {
+				// Taken up while it was of a project it is no longer of: a task of
+				// that project that names it stays under way.
+				if project != lc.Project {
+					k.projectEpics[project] = append(k.projectEpics[project], lc)
+				}
 			}
 		}
 	}
@@ -155,10 +173,49 @@ func (e Env) projectTasks(dir string) (projectTasks, error) {
 	}
 	for _, x := range all {
 		if x.Project != "" && x.InReplyTo == 0 {
-			k.tasks = append(k.tasks, projectTask{HubInboxEntry: x, Answer: answers[x.Seq], Epics: epics[x.Seq]})
+			k.tasks = append(k.tasks, projectTask{HubInboxEntry: x, Answer: answers[x.Seq], Epics: byTask[x.Seq]})
 		}
 	}
 	return k, nil
+}
+
+// begun reports whether the task t has been taken up, so that its ten-minute clock
+// is stopped: an open Epic was opened for it, or an Epic it names by its session id
+// was taken up (`hub take`) after it came, and stays so once that Epic closes.
+func (k projectTasks) begun(t projectTask) bool {
+	if len(t.running()) > 0 {
+		return true
+	}
+	for _, lc := range k.projectEpics[t.Project] {
+		if lc.Taken[t.Project].After(t.At) && namesSession(t.Body, lc.SessionID) {
+			return true
+		}
+	}
+	return false
+}
+
+// namesSession reports whether body names the session id as a whole: no character a
+// session id is made of touches it.
+func namesSession(body, id string) bool {
+	if id == "" {
+		return false
+	}
+	for i := 0; ; {
+		j := strings.Index(body[i:], id)
+		if j < 0 {
+			return false
+		}
+		j += i
+		if (j == 0 || !sessionChar(body[j-1])) && (j+len(id) == len(body) || !sessionChar(body[j+len(id)])) {
+			return true
+		}
+		i = j + 1
+	}
+}
+
+// sessionChar reports whether c may be part of a session id.
+func sessionChar(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == ':' || c == '-' || c == '_' || c == '.'
 }
 
 // task is the task seq of k.
@@ -206,7 +263,7 @@ func (e Env) owedWords(k projectTasks) (owed []store.HubInboxEntry, next time.Ti
 	}
 	unsaid := func(t projectTask, key string) bool { return !k.said[key+strconv.FormatInt(t.Seq, 10)] }
 	for _, t := range k.tasks {
-		if t.Answer != 0 {
+		if t.Answer != 0 || t.Informs {
 			continue
 		}
 		a, ever := k.appointments[t.Project]
@@ -229,7 +286,7 @@ func (e Env) owedWords(k projectTasks) (owed []store.HubInboxEntry, next time.Ti
 				body += "To run it yourself: corex hub take " + session + "\n"
 			}
 			say(t, goneKey, body)
-		case a.Ended != nil || len(running) > 0 || !unsaid(t, lateKey):
+		case a.Ended != nil || k.begun(t) || !unsaid(t, lateKey):
 		default:
 			due := t.At.Add(e.taskWindow())
 			if !e.Now().Before(due) {
@@ -441,6 +498,9 @@ func (e Env) refuseTask(d core.Project, ref TaskRef) error {
 		switch t, ok := k.task(ref.Seq); {
 		case !ok || t.Project != d.Name:
 			return refusal(fault.NotFound, reasonNoTask, "hub:%d is no message to the project %s", ref.Seq, d.Name).WithNext(projectListNext(d))
+		case t.Informs:
+			return refusal(fault.FailedPrecondition, reasonNoTask, "hub:%d only informs the project %s: it asks for no answer, and no Epic is opened for it", ref.Seq, d.Name).
+				WithNext(projectListNext(d))
 		case t.Answer != 0:
 			return refusal(fault.Conflict, reasonTaskAnswered, "hub:%d has its answer already, hub:%d: an Epic opened now is for no task (--for none)", ref.Seq, t.Answer).
 				With("answer", t.Answer).WithNext(inboxNext(d.Hub, t.Answer))
@@ -602,6 +662,9 @@ func (e Env) takeTaskLocked(ctx context.Context, me agent, dir string, r TaskTak
 	switch {
 	case !ok:
 		return res, nil, refusal(fault.NotFound, reasonNoTask, "hub:%d is no message to a project of %s", r.Seq, dir).WithNext("corex project list --hub " + shellQuote(dir))
+	case t.Informs:
+		return res, nil, refusal(fault.FailedPrecondition, reasonNoTask, "hub:%d only informs the project %s: it asks for no answer, so its result is nobody's to take over", r.Seq, t.Project).
+			WithNext(inboxNext(dir, r.Seq))
 	case t.Answer != 0:
 		return res, nil, refusal(fault.Conflict, reasonTaskAnswered, "hub:%d has its answer already: hub:%d", r.Seq, t.Answer).
 			With("answer", t.Answer).WithNext(inboxNext(dir, t.Answer))
@@ -617,7 +680,7 @@ func (e Env) takeTaskLocked(ctx context.Context, me agent, dir string, r TaskTak
 	if was.is(to) {
 		return res, nil, nil
 	}
-	hears, live, err := e.hearer(t.HubKey, was)
+	hears, live, err := e.hearer(t.HubKey, was, 0)
 	if err != nil {
 		return res, nil, err
 	}

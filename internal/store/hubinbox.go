@@ -46,6 +46,15 @@ const (
 	InboxMessage   = "message"   // a message to a project (project send), or the answer to one, of no Epic
 )
 
+// Forms of a reply to a task (HubInboxEntry.Reply), which decide who is rung
+// for it (hubbell.go): a word on the way asks nothing of the sender, a question
+// asks for an answer, and a task that cannot be done is over.
+const (
+	ReplyProgress = "progress"
+	ReplyQuestion = "question"
+	ReplyCannot   = "cannot"
+)
+
 // DeliveryState is what became of an inbox entry kept before its amq
 // delivery (Delivery != ""). Derived from its delivery record (or recovered
 // from the sender's sent mail by the app); never stored in inbox.jsonl.
@@ -78,12 +87,17 @@ type HubInboxEntry struct {
 	To          core.Handle `json:"to,omitempty"`
 	FromProject string      `json:"from_desk,omitempty"`
 	Asked       string      `json:"asked,omitempty"`
-	// NoOpen is a message that only tells the project something: it opens no
-	// Coordinator.
-	NoOpen bool `json:"no_open,omitempty"`
+	// Informs is a message that only informs the project: it asks for no answer,
+	// opens no Coordinator, starts no clock and is not listed as unanswered.
+	// An older corex wrote it as no_open.
+	Informs bool `json:"no_open,omitempty"`
 	// OnTheWay is a word on the message InReplyTo names that does not settle it:
 	// its answer is still to come.
 	OnTheWay bool `json:"on_the_way,omitempty"`
+	// Reply is what an answer to a task asks of its sender (ReplyProgress,
+	// ReplyQuestion, or ReplyCannot); "" for the settled answer itself, and
+	// for every entry that is no reply.
+	Reply string `json:"reply,omitempty"`
 	// HubKey names the Hub, its Rex server included; one of no Epic names no
 	// server, since whoever made it may run where none is known.
 	HubKey core.HubKey `json:"hub_key,omitempty"`

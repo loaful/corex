@@ -167,7 +167,7 @@ func projectSend(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	env = onServer(env, c, op.Loc.Server)
 	ctx, cancel := within(c, projectWait)
 	defer cancel()
-	res, err := env.SendToProject(ctx, op, app.ProjectSendRequest{Hub: in.Str("hub"), Project: in.Arg("project"), Body: body, Asked: in.Str("asked"), OpID: in.Str("op-id"), NoOpen: in.Bool("no-open"), DryRun: in.DryRun()})
+	res, err := env.SendToProject(ctx, op, app.ProjectSendRequest{Hub: in.Str("hub"), Project: in.Arg("project"), Body: body, Asked: in.Str("asked"), OpID: in.Str("op-id"), Informs: in.Bool("informs"), DryRun: in.DryRun()})
 	if err != nil {
 		return cli.Result{}, err
 	}

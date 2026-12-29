@@ -256,7 +256,9 @@ func (e Env) keepFencedAttentionInHub(ctx context.Context, rec agent, event, key
 // epicOwner is who owns an Epic in its Hub, which is who its reports ring: a
 // project, whose holder hears them (hearer), or a personal agent, or, for an
 // Epic opened outside Rex for no project and never linked by a personal agent,
-// nobody. Owning an Epic grants nothing.
+// nobody. A project's Handle is the personal agent that opened the Epic, or
+// last took it over: while nobody holds the project and it has no Coordinator
+// to look after it, that agent hears its reports. Owning an Epic grants nothing.
 type epicOwner struct {
 	Project core.Project
 	Handle  core.Handle
@@ -268,8 +270,14 @@ type epicOwner struct {
 
 func (o epicOwner) none() bool { return o.Project.IsZero() && o.Handle == "" }
 
-// is reports whether o and p are the same owner, since whenever.
-func (o epicOwner) is(p epicOwner) bool { return o.Project == p.Project && o.Handle == p.Handle }
+// is reports whether o and p are the same owner, since whenever: one project,
+// whose opener is no part of it, or one personal agent.
+func (o epicOwner) is(p epicOwner) bool {
+	if !o.Project.IsZero() || !p.Project.IsZero() {
+		return o.Project == p.Project
+	}
+	return o.Handle == p.Handle
+}
 
 // owning is who owns an Epic a opens, links, or takes over: the project it
 // holds, or a itself when it has no project. An agent of a project another holds
@@ -285,32 +293,121 @@ func (a agent) owning() epicOwner {
 }
 
 // recordedOwner is the owner a record of hub that names project, handle, and
-// since says.
+// since says. A project keeps the handle beside it: the agent that opened the
+// Epic or last took it over, who hears the project's reports while nobody holds
+// it and no Coordinator looks after it.
 func recordedOwner(hub core.HubKey, project string, handle core.Handle, since time.Time) epicOwner {
 	if project != "" {
-		return epicOwner{Project: core.Project{Hub: hub.Dir(), Name: project}, Since: since}
+		return epicOwner{Project: core.Project{Hub: hub.Dir(), Name: project}, Handle: handle, Since: since}
 	}
 	return epicOwner{Handle: handle, Since: since}
 }
 
 // ownerOf is who owns the Epic session in hub. One record says so: the Epic's
 // lifecycle, or, while that names nobody, the link that put the Epic in hub.
-// Taking the Epic over changes that record (setOwner).
+// Taking the Epic over changes that record (setOwner). An Epic of a project whose
+// lifecycle names no agent beside it, as one opened before the opener was written
+// there was opened, takes the agent the open operation that opened it names, or,
+// failing that, the link that put it in the Hub.
 func (e Env) ownerOf(hub core.HubKey, session string) (epicOwner, error) {
 	owner, err := e.lifecycleOwner(hub, session)
-	if err != nil || !owner.none() {
-		return owner, err
+	if err != nil {
+		return epicOwner{}, err
+	}
+	if !owner.none() && (owner.Project.IsZero() || owner.Handle != "") {
+		return owner, nil
 	}
 	links, err := e.linksToEpic(session)
 	if err != nil {
 		return epicOwner{}, fmt.Errorf("the owner of %s: %w", session, err)
 	}
-	for _, l := range links {
-		if o := ownerOnLink(l); l.Hub == hub && !o.none() {
-			return o, nil
+	if owner.none() {
+		for _, l := range links {
+			if o := ownerOnLink(l); l.Hub == hub && !o.none() {
+				return o, nil
+			}
+		}
+		return epicOwner{}, nil
+	}
+	// A project, with no agent beside it in its lifecycle.
+	h, at, err := e.projectOpener(hub, session)
+	if err != nil {
+		return epicOwner{}, err
+	}
+	if h == "" {
+		for _, l := range links {
+			if o := ownerOnLink(l); l.Hub == hub && o.Handle != "" && (o.Project.IsZero() || o.Project == owner.Project) {
+				h, at = o.Handle, o.Since
+				break
+			}
 		}
 	}
-	return epicOwner{}, nil
+	owner.Handle, owner.Since = h, at
+	return owner, nil
+}
+
+// projectOpener is the personal agent that hears a project's Epic whose lifecycle
+// names no agent beside the project, and since when, "" for none. Taken up since
+// it was opened (OwnedAt), it is the agent of the session the record names, and
+// none when that session names no agent. Never taken up, it is the one that
+// opened it: the open operation under its --op-id, else the creator of the Epic's
+// session policy.
+func (e Env) projectOpener(hub core.HubKey, session string) (core.Handle, time.Time, error) {
+	lc, ok, err := e.Store.EpicLifecycle(session)
+	if err != nil || !ok {
+		return "", time.Time{}, err
+	}
+	if !lc.OwnedAt.IsZero() {
+		if lc.PersonalSessionID == "" {
+			return "", time.Time{}, nil
+		}
+		// A Rex session can hold several personal agents: only one of the project
+		// the record says took the Epic, adopted before the take, names the taker;
+		// two that could are none.
+		recs, err := e.agents()
+		if err != nil {
+			return "", time.Time{}, err
+		}
+		var found core.Handle
+		for _, r := range recs {
+			if r.SessionID != lc.PersonalSessionID || r.Project.Name != lc.Project || r.Handle == "" {
+				continue
+			}
+			if r.Server != "" && hub.Server() != "" && r.Server != hub.Server() || !r.FirstAdoptedAt.IsZero() && r.FirstAdoptedAt.After(lc.OwnedAt) {
+				continue
+			}
+			if found != "" && found != r.Handle {
+				return "", time.Time{}, nil
+			}
+			found = r.Handle
+		}
+		return found, lc.OwnedAt, nil
+	}
+	ops, err := e.Store.EpicOps(store.EpicOpOpen)
+	if err != nil {
+		return "", time.Time{}, fmt.Errorf("the open operations of %s: %w", session, err)
+	}
+	var h core.Handle
+	var at time.Time
+	for _, op := range ops {
+		if op.SessionID != session || op.PersonalHandle == "" || op.Server != "" && hub.Server() != "" && op.Server != hub.Server() {
+			continue
+		}
+		if h == "" || op.CreatedAt.After(at) {
+			h, at = op.PersonalHandle, op.CreatedAt
+		}
+	}
+	if h != "" {
+		return h, at, nil
+	}
+	p, has, err := e.Store.SessionPolicy(session)
+	if err != nil || !has || p.CreatedBy == "" || p.CreatedBy == core.UserHandle {
+		return "", time.Time{}, err
+	}
+	if p.Server != "" && hub.Server() != "" && p.Server != hub.Server() {
+		return "", time.Time{}, nil
+	}
+	return p.CreatedBy, p.CreatedAt, nil
 }
 
 // lifecycleOwner is the owner the Epic session's lifecycle names, nobody when

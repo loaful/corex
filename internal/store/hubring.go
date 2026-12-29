@@ -95,6 +95,9 @@ const (
 	RingOwnProposal  = "own_proposal"
 	RingEpicClosed   = "epic_closed"
 	RingClientDriven = "client_driven"
+	// RingProgress: a word on the way, which rings nobody while the project the
+	// task was sent to has a Coordinator to look after it.
+	RingProgress = "progress"
 )
 
 // HubRing is the ring of one Hub inbox entry: suppressed with a reason, or

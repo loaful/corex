@@ -45,7 +45,7 @@ const (
 	reasonNoHubSession   = "no_hub_session"
 	reasonStartFailed    = "start_failed"
 	reasonOutcomeUnknown = "outcome_unknown"
-	reasonNoOpen         = "no_open"
+	reasonInforms        = "informs"
 	reasonKeptBefore     = "kept_before"
 )
 
@@ -95,7 +95,7 @@ func (e Env) callsFor(x store.HubInboxEntry) (d core.Project, ok bool, err error
 	switch x.Kind {
 	case store.InboxMessage:
 		d = messageOwner(x).Project
-		return d, !d.IsZero() && x.InReplyTo == 0 && !x.NoOpen, nil
+		return d, !d.IsZero() && x.InReplyTo == 0 && !x.Informs, nil
 	case store.InboxHandBack, store.InboxAttention:
 	default:
 		return d, false, nil
@@ -741,14 +741,57 @@ const (
 	CoordinatorNotOpened = "not_opened"
 )
 
+// coordinatorThere reports whether d has a Coordinator to look after an inbox entry:
+// the user appointed one, and either a live agent holds the project or one can be
+// opened now. seq is the entry that wants one (0 for none in view): a project paused
+// after a failed start, or one whose opening was refused for that entry, counts as
+// having none, so a report goes to the agent that opened the Epic.
+func (e Env) coordinatorThere(d core.Project, seq int64) (bool, error) {
+	if d.IsZero() {
+		return false, nil
+	}
+	if _, stands, err := e.appointed(d); err != nil || !stands {
+		return false, err
+	}
+	recs, err := e.agents()
+	if err != nil {
+		return false, err
+	}
+	if _, held := projectHolder(recs, d); held {
+		return true, nil
+	}
+	o, _, err := e.Store.ProjectOpening(d)
+	if err != nil || o.State == store.OpeningPaused {
+		return false, err
+	}
+	if seq > 0 {
+		// An entry kept before the appointment opens nobody (opensCoordinator), so
+		// it is the opener's to hear.
+		if a, _, aerr := e.appointed(d); aerr != nil {
+			return false, aerr
+		} else if seq <= a.SinceSeq {
+			return false, nil
+		}
+		return o.Takes(seq) || o.UnderWay(seq), nil
+	}
+	return true, nil
+}
+
+// openingFailed reports whether o is an opening that came to nothing and leaves the
+// project to the user: it paused, or it was refused.
+func openingFailed(o store.ProjectOpening) bool {
+	return o.State == store.OpeningPaused || o.State == store.OpeningRefused
+}
+
 // viewCoordinator is the Coordinator of seat's project, whose appointment stands
+// or not, as o and seat say. mine says whether o was made for the caller.
 // or not, as o and seat say. mine says whether o was made for the caller.
 func viewCoordinator(stands bool, seat ProjectSeat, o store.ProjectOpening, mine bool) CoordinatorView {
 	if !stands {
 		return CoordinatorView{Status: CoordinatorNone}
 	}
 	v := CoordinatorView{Harness: o.Harness, Model: o.Model, Effort: o.Effort}
-	failed := o.State == store.OpeningPaused || o.State == store.OpeningRefused
+	failed := openingFailed(o)
 	switch {
 	case (o.State == store.OpeningStarting || o.Want != nil) && (seat.Holder == nil || o.Replaces != "" || o.Want != nil && o.Want.Replace):
 		v.Status = CoordinatorStarting
@@ -804,7 +847,7 @@ func (e Env) coordinatorFor(ctx context.Context, d core.Project, x store.HubInbo
 	var o store.ProjectOpening
 	seq := x.Seq
 	before := seq <= a.SinceSeq
-	if stands && !x.NoOpen && !before {
+	if stands && !x.Informs && !before {
 		wait, cancel := context.WithTimeout(ctx, openingAnswer)
 		defer cancel()
 		var err error
@@ -826,8 +869,8 @@ func (e Env) coordinatorFor(ctx context.Context, d core.Project, x store.HubInbo
 	v := viewCoordinator(stands, seat, o, seq <= o.Covers)
 	if v.Status == CoordinatorVacant {
 		switch {
-		case x.NoOpen:
-			v.Reason = reasonNoOpen
+		case x.Informs:
+			v.Reason = reasonInforms
 		case before:
 			v.Reason = reasonKeptBefore
 		case o.Takes(seq):

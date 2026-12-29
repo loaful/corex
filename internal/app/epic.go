@@ -292,12 +292,12 @@ func (o *opener) openFor(prev store.EpicOpRecord) {
 }
 
 // lifecycle is the record the Epic's lifecycle starts from: whose it is, a
+// project's and the personal agent that opened it, or an agent's, and what it
+// was opened with. The handle beside a project is who hears its reports while
+// nobody holds the project and it has no Coordinator to look after it.
 // project's or an agent's and never both, and what it was opened with.
 func (o opener) lifecycle(session, name, dir, crew, opID string) store.EpicLifecycle {
-	lc := store.EpicLifecycle{SessionID: session, Name: name, Dir: dir, Hub: o.hub, Project: o.project.Name, PersonalSessionID: o.session, Server: o.server, Crew: crew, OpenOpID: opID, For: o.task}
-	if o.project.IsZero() {
-		lc.PersonalHandle = o.handle
-	}
+	lc := store.EpicLifecycle{SessionID: session, Name: name, Dir: dir, Hub: o.hub, Project: o.project.Name, PersonalHandle: o.handle, PersonalSessionID: o.session, Server: o.server, Crew: crew, OpenOpID: opID, For: o.task}
 	return lc
 }
 

@@ -132,9 +132,12 @@ func (e Env) advanceEpic(seed store.EpicLifecycle, state string, op *store.EpicO
 	fill(&lc.Name, seed.Name)
 	fill(&lc.Dir, seed.Dir)
 	if lc.Project == "" && lc.PersonalHandle == "" {
-		// One owner: what the seed knows never adds a second to a record
-		// that names one.
 		lc.Project, lc.PersonalHandle = seed.Project, seed.PersonalHandle
+	} else if lc.Project != "" {
+		// A project keeps beside it the agent that opened the Epic, or last took it
+		// over; one that names a personal agent alone is nobody's project, whoever
+		// opens it again by the same op id.
+		fill(&lc.PersonalHandle, seed.PersonalHandle)
 	}
 	fill(&lc.PersonalSessionID, seed.PersonalSessionID)
 	fill(&lc.Crew, seed.Crew)

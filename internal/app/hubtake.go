@@ -44,6 +44,9 @@ type TakeWait struct {
 }
 
 // UnownedEpic is an Epic that waits and has no live owner. LastOwner is the
+// agent its record still names, "" for an Epic none ever owned: a project's
+// Epic names the agent that opened it or last took it over, which hears its
+// reports while nobody holds the project and it has no Coordinator.
 // agent its record still names, "" for an Epic none ever owned or one of a
 // project, Project, that nobody holds.
 type UnownedEpic struct {
@@ -320,14 +323,27 @@ func (e Env) takeLocked(ctx context.Context, me agent, hub core.HubKey, r TakeRe
 	if err := e.refuseTake(me, was.Project, r); err != nil {
 		return res, nil, err
 	}
-	owner, live, err := e.hearer(hub, was)
+	owner, live, err := e.hearer(hub, was, 0)
 	if err != nil {
 		return res, nil, err
 	}
 	live = live && (gone == nil || !sameBinding(owner, *gone))
 	switch {
 	case live && was.is(to):
+		// Already the caller's (or its project's): nothing changes hands, and the act
+		// of taking it up is kept, with the caller beside its project: a task that
+		// names the Epic is under way, and the caller hears the project's reports
+		// while nobody holds it.
+		if !r.DryRun {
+			if err := e.noteTaken(hub, r.Session, me); err != nil {
+				return res, nil, err
+			}
+		}
 		return res, nil, nil
+	case live && !r.Force && owner.Handle == me.Handle:
+		// The caller is the agent that hears it already: taking it over names
+		// it the Epic's owner rather than the project's.
+		live = false
 	case live && !r.Force:
 		return res, nil, refusal(fault.Conflict, reasonOwnerLive, "%s owns the Epic %s and is live: ask it, or, when the user says so, take it with --force", owner.Handle, r.Session).
 			With("owner", string(owner.Handle))
@@ -338,20 +354,23 @@ func (e Env) takeLocked(ctx context.Context, me agent, hub core.HubKey, r TakeRe
 	if r.DryRun {
 		return res, from, nil
 	}
-	return res, from, e.setOwner(hub, r.Session, to, me.SessionID)
+	return res, from, e.setOwner(hub, r.Session, to, me)
 }
 
-// setOwner makes to the owner ownerOf names, as an agent in the session by
-// took the Epic: in the Epic's lifecycle, or in its link to hub when no
-// lifecycle speaks for the Epic there. The caller holds LockEpicLifecycle.
-func (e Env) setOwner(hub core.HubKey, session string, to epicOwner, by string) error {
+// setOwner makes to the owner ownerOf names, as the personal agent me took the
+// Epic: in the Epic's lifecycle, or in its link to hub when no lifecycle speaks
+// for the Epic there. The handle beside the project is me's: the agent that last
+// took the Epic over hears its reports while nobody holds the project and it has
+// no Coordinator to look after it. The caller holds LockEpicLifecycle.
+func (e Env) setOwner(hub core.HubKey, session string, to epicOwner, me agent) error {
 	now := e.Now().UTC()
 	lc, ok, err := e.Store.EpicLifecycle(session)
 	if err != nil {
 		return err
 	}
 	if ok && speaksFor(lc, hub) {
-		lc.Project, lc.PersonalHandle, lc.PersonalSessionID, lc.OwnedAt = to.Project.Name, to.Handle, by, now
+		lc.NoteTaken(now, lc.Project, to.Project.Name)
+		lc.Project, lc.PersonalHandle, lc.PersonalSessionID, lc.OwnedAt = to.Project.Name, me.Handle, me.SessionID, now
 		return e.Store.PutEpicLifecycle(lc)
 	}
 	links, err := e.linksToEpic(session)
@@ -360,11 +379,25 @@ func (e Env) setOwner(hub core.HubKey, session string, to epicOwner, by string) 
 	}
 	for _, l := range links {
 		if l.Hub == hub {
-			l.Project, l.PreferredPersonal, l.OwnedAt = to.Project.Name, to.Handle, now
+			l.Project, l.PreferredPersonal, l.OwnedAt = to.Project.Name, me.Handle, now
 			return e.Store.UpdateLink(l)
 		}
 	}
 	return fmt.Errorf("%s has no link to %s", session, hub)
+}
+
+// noteTaken records that the Epic was taken up with `hub take` by the agent that
+// owns it already: a task of its project that came before it is under way, and no
+// longer told as late (projecttask.go, begun). The caller holds LockEpicLifecycle.
+func (e Env) noteTaken(hub core.HubKey, session string, me agent) error {
+	now := e.Now().UTC()
+	lc, ok, err := e.Store.EpicLifecycle(session)
+	if err != nil || !ok || !speaksFor(lc, hub) {
+		return err
+	}
+	lc.NoteTaken(now, lc.Project)
+	lc.PersonalHandle, lc.PersonalSessionID, lc.UpdatedAt = me.Handle, me.SessionID, now
+	return e.Store.PutEpicLifecycle(lc)
 }
 
 // takePacket fills in what the Epic's new owner reads first.

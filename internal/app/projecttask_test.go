@@ -213,7 +213,7 @@ func TestALateTaskIsToldOnce(t *testing.T) {
 	if _, err := w.answer(coord, answered, "yes", ""); err != nil {
 		t.Fatal(err)
 	}
-	told := w.send(t, asker, ProjectSendRequest{Project: "alpha", Body: "only to know", NoOpen: true}).Seq
+	told := w.send(t, asker, ProjectSendRequest{Project: "alpha", Body: "only to know", Informs: true}).Seq
 	w.procs.Wait()
 	shown := len(w.shownNow())
 	w.e.timings.taskFor, w.e.timings.keeperEnds = 400*time.Millisecond, false
@@ -340,7 +340,7 @@ func TestAnEndSendsTheTasksBack(t *testing.T) {
 			w.appoint(t, AppointRequest{Repos: []string{NoRepository}})
 			coord := w.at(t, "block:a")
 			mine, carried, moved, users := w.task(t, asker, "mine"), w.task(t, asker, "carried"), w.task(t, asker, "moved"), w.task(t, w.user(), "the user's")
-			told := w.send(t, asker, ProjectSendRequest{Project: "alpha", Body: "only to know", NoOpen: true}).Seq
+			told := w.send(t, asker, ProjectSendRequest{Project: "alpha", Body: "only to know", Informs: true}).Seq
 			epic := w.open(t, coord, EpicRequest{Name: "login", For: TaskRef{Seq: carried}})
 			if _, err := w.take(t, "block:c", TaskTakeRequest{Seq: moved, Force: true, Asked: "you take it"}); err != nil {
 				t.Fatal(err)
@@ -388,8 +388,8 @@ func TestAnEndSendsTheTasksBack(t *testing.T) {
 				t.Errorf("sent after the end: %+v", sent.Coordinator)
 			}
 			later := sent.Seq
-			if got := w.unanswered(t, "alpha"); !slices.Equal(got, []int64{before, carried, told, later}) {
-				t.Errorf("the project still lists %v, want %v", got, []int64{before, carried, told, later})
+			if got := w.unanswered(t, "alpha"); !slices.Equal(got, []int64{before, carried, later}) {
+				t.Errorf("the project still lists %v, want %v (an informing message is not listed)", got, []int64{before, carried, later})
 			}
 
 			w.close(t, asker, epic.SessionID)

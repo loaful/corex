@@ -2848,7 +2848,7 @@ it, which covers what was written as that one ended; a third returns at once. A 
 next one reads the same records.
 
 What opens one is an entry that wants an answer: a message that is no answer and
-was not sent with `--no-open`, a hand-back, or an attention entry or question of
+was not sent with `--informs`, a hand-back, or an attention entry or question of
 an Epic that is still open, but no answer of its lead (`callsFor`). It must have been kept after the
 appointment and be unheard (`heard`). An appointment asks for one itself (`want`),
 and so does `--replace` though somebody is there. The last opening is one record
@@ -2919,7 +2919,7 @@ sweep of the Hub (`HubSweep`) say what one that died left. The keeper alone tell
 of a late task: with no Epic open no other process of corex runs, so it rests until
 the task's time and then looks. An end records the last entry it found
 (`ended_seq`): what is kept later is a message to a project with no Coordinator, and
-so is one kept before the appointment, or sent with `--no-open`.
+so is one kept before the appointment, or sent with `--informs`.
 
 The word goes to whoever asked (`asker`): the project the sender held, the sender, or
 the user's desktop, as an answer always did, or whoever took the result over with

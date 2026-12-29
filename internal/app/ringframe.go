@@ -65,6 +65,9 @@ func ringBody(x store.HubInboxEntry) string {
 		if x.OnTheWay {
 			line("on_the_way", "true (your message is not settled yet)")
 		}
+		if x.Reply != "" {
+			line("reply", x.Reply)
+		}
 	}
 	line("body_bytes", strconv.Itoa(len(x.Body)))
 	quote := message || x.Kind == store.InboxAttention || x.Kind == store.InboxAmendment
@@ -82,7 +85,9 @@ func ringBody(x store.HubInboxEntry) string {
 	if x.Kind == store.InboxHandBack && adapterSessionID(x.Epic) {
 		b.WriteString("Read the hand-back with `corex epic show " + x.Epic + "`.\n")
 	}
-	if message && x.InReplyTo == 0 {
+	if x.Informs {
+		line("informs", "true (it asks for no answer and is not on the project's list)")
+	} else if message && x.InReplyTo == 0 {
 		b.WriteString("Answer it with `corex hub reply " + strconv.FormatInt(x.Seq, 10) + " --body \"…\"`: until then it stays on the project's list.\n")
 	}
 	return b.String()

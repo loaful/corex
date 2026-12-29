@@ -321,7 +321,11 @@ func (e Env) projectNotice(rec agent) (said string, held *core.HeldProject) {
 		for _, m := range open[rec.Project.Name] {
 			messages = append(messages, core.ProjectItem{Full: m.line(), Short: fmt.Sprintf("hub:%d", m.Seq)})
 		}
-		return "", &core.HeldProject{Project: rec.Project, Messages: messages, Epics: lines}
+		_, appointed, err := e.appointed(rec.Project)
+		if err != nil {
+			fmt.Fprintf(Diagnostics, "the appointment of the project %s: %v\n", rec.Project.Name, err)
+		}
+		return "", &core.HeldProject{Project: rec.Project, Appointed: appointed, Messages: messages, Epics: lines}
 	}
 	recs, err := e.agents()
 	if err != nil {

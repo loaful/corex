@@ -83,12 +83,16 @@ func (e Env) rings(x store.HubInboxEntry) bool {
 }
 
 // ringSuppression is why x, whose kind rings, rings nobody (HubRing.Suppressed),
-// "" when it does ring: it is a personal agent's own proposal, or a hand-back
+// "" when it does ring: it is a personal agent's own proposal, a word on the way
+// that the project's Coordinator looks after (quietWord), or a hand-back
 // or attention row of an Epic a client program opened, whose user hears it
 // there. An amendment of such an Epic still rings, since no client approves one.
 func (e Env) ringSuppression(x store.HubInboxEntry) string {
 	if e.ownProposal(x) {
 		return store.RingOwnProposal
+	}
+	if why := e.quietWord(x); why != "" {
+		return why
 	}
 	if x.Kind != store.InboxHandBack && x.Kind != store.InboxAttention {
 		return ""
@@ -102,6 +106,35 @@ func (e Env) ringSuppression(x store.HubInboxEntry) string {
 		return store.RingClientDriven
 	}
 	return ""
+}
+
+// quietWord is why x, a reply to a task, rings nobody (RingProgress), "" when it
+// rings: it is a word on the way (ReplyProgress), or an answer to a message that
+// only informs (Informs), and the project the message was sent to has a Coordinator
+// to look after it. The sender is rung by the settled answer to a task, by a
+// question, and by a word that it cannot be done; and corex's own words (late,
+// gone) ring too, which carry no Reply.
+func (e Env) quietWord(x store.HubInboxEntry) string {
+	if x.Kind != store.InboxMessage || x.InReplyTo == 0 || x.Reply != store.ReplyProgress && x.Reply != "" {
+		return ""
+	}
+	got, ok, err := e.Store.HubInboxBySeq(x.HubKey.Dir(), x.InReplyTo)
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "inbox entry %d: the message it answers: %v; it rings\n", x.Seq, err)
+		return ""
+	}
+	if !ok || got.Project == "" || x.Reply == "" && !got.Informs {
+		return ""
+	}
+	there, err := e.coordinatorThere(core.Project{Hub: x.HubKey.Dir(), Name: got.Project}, got.Seq)
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "inbox entry %d: whether a Coordinator looks after %s: %v; it rings\n", x.Seq, got.Project, err)
+		return ""
+	}
+	if !there {
+		return ""
+	}
+	return store.RingProgress
 }
 
 // ownProposal reports whether x, an amendment's proposed entry, records a

@@ -110,15 +110,20 @@ type EpicLifecycle struct {
 	For int64 `json:"for,omitempty"`
 	// OwnedAt is when the owner took the Epic over; zero for the one it was
 	// opened for.
-	OwnedAt   time.Time     `json:"owned_at,omitzero"`
-	Crew      string        `json:"crew,omitempty"`
-	OpenOpID  string        `json:"open_op_id,omitempty"`
-	CloseOpID string        `json:"close_op_id,omitempty"`
-	State     string        `json:"state"`
-	OpenedAt  time.Time     `json:"opened_at,omitzero"`
-	ClosedAt  *time.Time    `json:"closed_at,omitempty"`
-	UpdatedAt time.Time     `json:"updated_at"`
-	HandBacks []HandBackRef `json:"hand_backs,omitempty"`
+	OwnedAt time.Time `json:"owned_at,omitzero"`
+	// Taken is when the Epic was last taken up with `hub take` while it was of
+	// each project, by the project's name: changed hands or already the holder's.
+	// It stays the project of a task that names the Epic by its session id, so
+	// that the task's clock stays stopped. None for an Epic never taken up.
+	Taken     map[string]time.Time `json:"taken,omitempty"`
+	Crew      string               `json:"crew,omitempty"`
+	OpenOpID  string               `json:"open_op_id,omitempty"`
+	CloseOpID string               `json:"close_op_id,omitempty"`
+	State     string               `json:"state"`
+	OpenedAt  time.Time            `json:"opened_at,omitzero"`
+	ClosedAt  *time.Time           `json:"closed_at,omitempty"`
+	UpdatedAt time.Time            `json:"updated_at"`
+	HandBacks []HandBackRef        `json:"hand_backs,omitempty"`
 	// ClosedLinks records the grants that were effective and automatically
 	// unlinked when the Epic closed, so `epic list --include-closed` authorizes
 	// archived views strictly from grants effective at close rather than
@@ -127,6 +132,22 @@ type EpicLifecycle struct {
 	ClosedLinks []core.Link `json:"closed_links,omitempty"`
 	// Unknown is what a later corex wrote here (unknown.go).
 	Unknown jsontext.Value `json:",embed"`
+}
+
+// NoteTaken records that the Epic was taken up with `hub take` at now while it was
+// of the project it was of and, when it moved there, the project it went to: a
+// task of either project that names the Epic stays under way. A take between no
+// projects records nothing.
+func (l *EpicLifecycle) NoteTaken(now time.Time, projects ...string) {
+	for _, p := range projects {
+		if p == "" {
+			continue
+		}
+		if l.Taken == nil {
+			l.Taken = map[string]time.Time{}
+		}
+		l.Taken[p] = now
+	}
 }
 
 // Advance moves the lifecycle to state at, unless it is already as far or

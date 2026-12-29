@@ -369,7 +369,7 @@ func TestAnAnswerNeverRingsAnotherAgentOfTheSameHandle(t *testing.T) {
 	// and before it was kept; and an answer to no message rings nobody.
 	for _, to := range []int64{asked.Seq, 999} {
 		x := store.HubInboxEntry{To: first.Handle, Body: "yes", InReplyTo: to, By: "pi-01", FromProject: "alpha"}
-		if _, o, _, err := w.e.keepMessage(ctx, w.hub, x, ""); err != nil || o.Shown != (to == asked.Seq) {
+		if _, o, _, err := w.e.keepMessage(ctx, w.hub, x, "", ""); err != nil || o.Shown != (to == asked.Seq) {
 			t.Errorf("an answer to %d, addressed before: %+v %v", to, o, err)
 		}
 		sweep(t, w.e, w.key(), 2)

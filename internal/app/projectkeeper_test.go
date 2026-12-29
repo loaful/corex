@@ -182,13 +182,13 @@ func TestWorkThatWaitsOpensOneCoordinator(t *testing.T) {
 		t.Errorf("its retry: %+v", r.Coordinator)
 	}
 
-	if r := w.send(t, p1, ProjectSendRequest{Project: "alpha", Body: "only to know", NoOpen: true, OpID: "fyi"}); r.Coordinator.Status != CoordinatorVacant || r.Coordinator.Reason != reasonNoOpen {
-		t.Errorf("--no-open: %+v", r.Coordinator)
+	if r := w.send(t, p1, ProjectSendRequest{Project: "alpha", Body: "only to know", Informs: true, OpID: "fyi"}); r.Coordinator.Status != CoordinatorVacant || r.Coordinator.Reason != reasonInforms {
+		t.Errorf("--informs: %+v", r.Coordinator)
 	}
 	if _, err := w.e.SendToProject(t.Context(), p1, ProjectSendRequest{Project: "alpha", Body: "only to know", OpID: "fyi"}); reasonOf(err) != "op_id_reused" {
 		t.Errorf("the same op id that opens: %v", err)
 	}
-	w.settled(t, "--no-open", 0, 2)
+	w.settled(t, "--informs", 0, 2)
 
 	var both [2]ProjectSendResult
 	var wg sync.WaitGroup
@@ -519,7 +519,7 @@ func TestTheNextKeeperTellsWhatAPauseOwes(t *testing.T) {
 	w.leave(t)
 	start := w.e.StartProjectKeeper
 	w.e.StartProjectKeeper = func(string) error { return nil }
-	x, o, _, err := w.e.keepMessage(t.Context(), w.hub, store.HubInboxEntry{Project: "alpha", Body: "task", By: core.UserHandle}, "")
+	x, o, _, err := w.e.keepMessage(t.Context(), w.hub, store.HubInboxEntry{Project: "alpha", Body: "task", By: core.UserHandle}, "", "")
 	if err != nil || !o.Opening || o.Shown {
 		t.Fatalf("kept %+v, %v", o, err)
 	}

@@ -46,7 +46,12 @@ type HubSendRequest struct {
 	ReplyTo int64
 	Body    string
 	OpID    string
-	DryRun  bool
+	// Kind is what a reply to a task asks of its sender: progress (a word on
+	// the way), answer (the task is settled), question (the sender must
+	// answer), or cannot (the task is over, undone); "" takes what the task
+	// and its Epics say: a word on the way while one is open, else an answer.
+	Kind   string
+	DryRun bool
 }
 
 // HubSendResult is what was kept and sent. The answer to a message to a project
@@ -65,7 +70,10 @@ type HubSendResult struct {
 	Shown     bool         `json:"shown,omitempty"`
 	// OnTheWay: the message answered is a task an open Epic is for, and stays
 	// unanswered until that closes.
-	OnTheWay bool   `json:"on_the_way,omitempty"`
+	OnTheWay bool `json:"on_the_way,omitempty"`
+	// Reply is what it asks of its sender: progress, question, cannot, or ""
+	// for a settled answer (store.ReplyProgress).
+	Reply    string `json:"reply,omitempty"`
 	Control  string `json:"control,omitempty"`
 	Replayed bool   `json:"replayed,omitempty"`
 	DryRun   bool   `json:"dry_run,omitempty"`
@@ -103,6 +111,9 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 	}
 	res := HubSendResult{Hub: scope.hubDir, Epic: r.Session, DryRun: r.DryRun}
 	var parent *store.HubInboxEntry
+	if r.ReplyTo == 0 && r.Kind != "" {
+		return res, refusal(fault.FailedPrecondition, reasonNoTask, "--kind names what a reply to a task asks, and this is no reply")
+	}
 	if r.ReplyTo > 0 {
 		got, ok, err := e.Store.HubInboxBySeq(scope.hubDir, r.ReplyTo)
 		if err != nil {
@@ -113,6 +124,10 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 		}
 		if got.Kind == store.InboxMessage {
 			return e.answerMessage(ctx, op, scope.hubDir, got, r)
+		}
+		if r.Kind != "" {
+			return res, refusal(fault.FailedPrecondition, reasonNoTask, "entry %d is no message to a project: --kind names what a reply to a task asks", r.ReplyTo).
+				WithNext(inboxNext(scope.hubDir, r.ReplyTo))
 		}
 		if got.Epic == "" {
 			return res, refusal(fault.FailedPrecondition, "no_epic", "entry %d is %s, an event of a program of the user's, not of an Epic: no lead can be answered", r.ReplyTo, got.Subject)
