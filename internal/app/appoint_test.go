@@ -309,3 +309,26 @@ func TestAnUnreadableAppointmentIsNotNone(t *testing.T) {
 		t.Error("an appointment with no word of the user was recorded")
 	}
 }
+
+// A Coordinator's tab keeps the project, the short role word, and its task,
+// and a task that repeats the project or role leaves the head clean alone.
+func TestACoordinatorsTabKeepsItsTaskClean(t *testing.T) {
+	w := newProjectEpics(t)
+	w.appoint(t, AppointRequest{Repos: []string{NoRepository}})
+	one, _ := openAt(t, w.e, w.term, "block:a", "s1", projectFolder(w.hub, "alpha"))
+	if one.Role != core.CoordinatorRole {
+		t.Fatalf("the agent at the empty appointed project is %q", one.Role)
+	}
+	if label := setTask(t, w.e, "block:a", "alpha Coordinator: fix login"); label != "coordinator("+string(one.Handle)+") | fix login" {
+		t.Errorf("its pane label %q", label)
+	}
+	if got, want := w.term.tabs["window:1"], "alpha · coord("+string(one.Handle)+") | fix login"; got != want {
+		t.Errorf("its tab %q, want %q", got, want)
+	}
+	if label := setTask(t, w.e, "block:a", "alpha:"); label != "coordinator("+string(one.Handle)+")" {
+		t.Errorf("after clearing by prefixes the pane label %q", label)
+	}
+	if got, want := w.term.tabs["window:1"], "alpha · coord("+string(one.Handle)+")"; got != want {
+		t.Errorf("its tab then %q, want %q", got, want)
+	}
+}

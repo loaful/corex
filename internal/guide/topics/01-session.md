@@ -24,17 +24,14 @@ your peers (`corex agent list`), report, and ask whom to message about what.
 
 ## Task label
 
-```bash
-corex agent title "fix login redirect"   # pane: reviewer(claude-01) | fix login redirect
-corex agent title                        # clear it
-```
-
-A `todo` or `review_request` that a drain takes, and a lead's `epic progress`,
-set it for you. Set it yourself for a task that came another way. Never rename your
-pane with `rex block rename`. Never run `rex session rename` for your own
+`corex agent title "<task>"` shows TASK after your handle; no TASK clears it. A
+`todo` or `review_request` a drain takes, and a lead's `epic progress`, set it;
+set it yourself for a task from another way. The head before `|` already names
+your project/Hub, role, and handle: give only the work, never a repeated
+project name, role, `Coordinator`, or `Hub` prefix (`corex` strips one). Never
+`rex block rename` your pane. Never run `rex session rename` for your own
 task: one Rex session is one Epic, named by the human. To take a role, run
-`corex agent join --role <role>`; it relabels the pane and prints the
-briefing.
+`corex agent join --role <role>`.
 
 ## Peers
 

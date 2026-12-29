@@ -594,6 +594,7 @@ func (e Env) commitAdoption(ctx context.Context, p adoptionProbe, kind core.Kind
 		lease.HoldsProject = holds
 	}
 	id.Role = e.standingRole(id.Role, id.Project, lease.HoldsProject)
+	id.Task = core.CleanTask(id.Task, core.TaskHead{Project: id.Project.Name, Role: id.Role, Handle: id.Handle})
 	// Register the local agent process in the per-UID fence before committing
 	// the identity/lease so a fence write failure leaves no half-committed
 	// lease behind and can be retried cleanly. If the subsequent store commit
@@ -1358,7 +1359,7 @@ func (e Env) recordTask(ctx context.Context, loc Location, task string) (agent, 
 	if !ok || !rec.Live() {
 		return agent{}, fmt.Errorf("no AMQ identity for this Rex block (%s), so there is no pane label to set", loc.Block)
 	}
-	rec.Task = core.Task(task)
+	rec.Task = core.Task(core.CleanTask(task, core.TaskHead{Project: rec.Project.Name, Role: rec.Role, Handle: rec.Handle}))
 	return rec, e.Store.PutIdentity(rec.Identity)
 }
 

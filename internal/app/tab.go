@@ -95,6 +95,8 @@ func (e Env) followTabIn(ctx context.Context, s Session, window string, recs []a
 			} else if ok {
 				want = core.ProjectTabLabel(r.Project, r.Handle, core.StandbyTab, r.Task)
 			}
+		} else if core.IsPersonal(r.Role) {
+			want = core.HubTabLabel(r.Handle, r.Task)
 		}
 	}
 	t, _, err := e.Store.Tab(window)

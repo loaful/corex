@@ -261,7 +261,15 @@ columns (`golang.org/x/text/width`: CJK and most emoji count two; a joined
 emoji sequence is counted per character). The task is kept in the record and the label is drawn from it at
 every adoption, so a repeated SessionStart or a compaction keeps it, a resume
 in another pane shows it there, and a newly named agent starts without one.
-Reading a role from a label ignores everything from `|` on, so the next agent
+The notice also says that the head before `|` already names the agent's
+project or Hub, role, and handle, so the task is only the work itself:
+`core.CleanTask` drops a leading repetition of them (`<project>:`, `<project>
+Coordinator:`, `coord:`, `personal:`, `Hub:`, `Hub 总控:`, `<handle>:`, with
+ASCII or fullwidth separators `:`, `：`, `-`, `—`, `·`, stacked and in any
+case) on `agent title`, on every adoption, and in every label it formats; a
+word merely starting with one (`coordinate`) stays, and a task that is only
+those prefixes becomes empty. Reading a role from a label ignores everything
+from `|` on, so the next agent
 in a described pane takes the role, not the task. A harness title still
 drawn from an earlier label names the agent while its head is
 `<handle>` or `<any role>(<handle>)` (`core.TitleNamesHandle`), so a role
@@ -334,7 +342,7 @@ roles**).
 
 | Mode | Label | Who writes it |
 |---|---|---|
-| `auto` (follower) | the pane label of the one agent in it, behind the project it holds, if any (`alpha · personal(claude-03) | audit`, or `alpha · coord(claude-03)` for a Coordinator, `core.ProjectTabLabel`) | the adapter, at adoption, `agent title`, `agent join --role`, a departure (`park`), and every reconciliation of the session (`agent collect`, the session's watcher) |
+| `auto` (follower) | the pane label of the one agent in it, behind the project it holds, if any (`alpha · personal(claude-03) | audit`, or `alpha · coord(claude-03)` for a Coordinator, `core.ProjectTabLabel`), and `personal · hub(claude-03) | audit` for a Hub personal agent of no project (`core.HubTabLabel`), with ` | <task>` only when it has a task | the adapter, at adoption, `agent title`, `agent join --role`, a departure (`park`), and every reconciliation of the session (`agent collect`, the session's watcher) |
 | `manual` | whatever the user typed | the user; the adapter never writes it again |
 
 Each agent gets a tab of its own by default: `agent summon` opens one in the
@@ -2762,7 +2770,8 @@ adoption after the holder is gone, never by a repeated hook while the holder
 lives. Where the holder left between that adoption and the notice, the notice
 says the project is free. A holder's start notice, at every start, names the project and the folder's
 page (`CLAUDE.md`), which corex does not read. The tab of a holder shows the
-project before the pane label (Tab labels).
+project before the pane label (Tab labels), and a Hub personal agent of no
+project shows `personal · hub(<handle>)` there.
 
 **A Coordinator.** The user can say that a project has one
 (`project appoint`), and say that it has none any more (`project dismiss`); from

@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/text/width"
 )
@@ -153,7 +154,7 @@ func InitialTask(label string) string {
 	if !ok || !LauncherLabel(head) {
 		return ""
 	}
-	return Task(tail)
+	return Task(CleanTask(tail, TaskHead{Role: Role(head)}))
 }
 
 // LauncherLabel reports whether a pane label was written by whoever started
@@ -207,6 +208,7 @@ const MaxTaskWidth = 32
 // is for; the handle follows in brackets, which is what peers mail.
 func PaneLabel(h Handle, role, task string) string {
 	head := PaneHead(h, role)
+	task = CleanTask(task, TaskHead{Role: role, Handle: h})
 	if task == "" {
 		return head
 	}
@@ -216,7 +218,9 @@ func PaneLabel(h Handle, role, task string) string {
 // LaunchLabel is what the pane and the tab of an agent just started for role
 // are labelled until its adoption gives it a handle: InitialTask reads the
 // task back.
-func LaunchLabel(role, task string) string { return role + PaneSeparator + task }
+func LaunchLabel(role, task string) string {
+	return role + PaneSeparator + CleanTask(task, TaskHead{Role: role})
+}
 
 // PaneHead is a pane label without its task.
 func PaneHead(h Handle, role string) string {
@@ -242,6 +246,96 @@ func Task(s string) string {
 		used += runeWidth(r)
 	}
 	return s
+}
+
+// TaskHead is what the fixed head of an agent's label already names: its
+// project, its role, and its handle. A task shows after that head and never
+// repeats it.
+type TaskHead struct {
+	Project string
+	Role    string
+	Handle  Handle
+}
+
+// taskPrefixSeparators divide a repeated label head from the task after it:
+// the ASCII or fullwidth colon, hyphen, em dash, and middle dot.
+const taskPrefixSeparators = ":：-—·"
+
+// taskHeadWords are the words a repeated label head may start with: the Hub's
+// word, the structural tab words, and the built-in roles. The agent's own
+// project name, role, and handle are added (taskAtoms).
+var taskHeadWords = []string{"coordinator", "implementer", "consultant", "architect", "reviewer", "personal", "standby", "coord", "hub", "总控"}
+
+// CleanTask drops the repeated label-head prefixes from a task: its project
+// name, role, Hub word, and handle before the work, with one of the prefix
+// separators, across stacked prefixes and without regard to case. A word
+// merely starting with one of them ("coordinate") or a name inside a
+// sentence stays; a task that is only prefixes becomes empty.
+func CleanTask(s string, head TaskHead) string {
+	atoms := taskAtoms(head)
+	for {
+		rest, ok := cutTaskPrefix(s, atoms)
+		if !ok {
+			break
+		}
+		s = rest
+	}
+	return strings.TrimSpace(s)
+}
+
+// taskAtoms are head's own prefix words with the fixed role and Hub words.
+func taskAtoms(head TaskHead) []string {
+	atoms := slices.Clone(taskHeadWords)
+	for _, a := range []string{head.Role, head.Project, string(head.Handle)} {
+		if a != "" {
+			atoms = append(atoms, a)
+		}
+	}
+	return atoms
+}
+
+// cutTaskPrefix is s without one leading label-head prefix, ok when s starts
+// with one: one or more whole head words (the label's own, or stacked)
+// followed by a separator, and the spaces around them.
+func cutTaskPrefix(s string, atoms []string) (string, bool) {
+	rest := strings.TrimLeftFunc(s, unicode.IsSpace)
+	for {
+		after, n := longestAtom(rest, atoms)
+		if n < 0 {
+			return "", false
+		}
+		rest = strings.TrimLeftFunc(after, unicode.IsSpace)
+		r, size := utf8.DecodeRuneInString(rest)
+		if size == 0 {
+			return "", false
+		}
+		if strings.ContainsRune(taskPrefixSeparators, r) {
+			return strings.TrimLeftFunc(rest[size:], unicode.IsSpace), true
+		}
+	}
+}
+
+// longestAtom is rest without its longest leading atom, and how many runes
+// that atom is; n is negative when no atom starts rest.
+func longestAtom(rest string, atoms []string) (string, int) {
+	best, after := -1, ""
+	for _, a := range atoms {
+		r, n := foldPrefix(rest, a)
+		if n > best {
+			best, after = n, r
+		}
+	}
+	return after, best
+}
+
+// foldPrefix is s without atom when s starts with atom, ignoring case, and
+// the number of runes atom matched; -1 when it does not start with atom.
+func foldPrefix(s, atom string) (string, int) {
+	ar, sr := []rune(atom), []rune(s)
+	if len(ar) == 0 || len(sr) < len(ar) || !strings.EqualFold(string(sr[:len(ar)]), atom) {
+		return "", -1
+	}
+	return string(sr[len(ar):]), len(ar)
 }
 
 func columns(s string) int {

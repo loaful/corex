@@ -109,3 +109,32 @@ func TestAPeerStartsWithTheTaskItsLauncherGave(t *testing.T) {
 		t.Errorf("peer %s, task %q, label %q", rec.Handle, rec.Task, term.label)
 	}
 }
+
+// A Hub personal agent's tab reads "personal · hub(<handle>)", with " | <task>"
+// only when it has a task; its pane head stays personal(<handle>), and a task
+// that repeats the role or Hub word leaves the clean head alone.
+func TestAHubPersonalAgentsTabNamesTheHub(t *testing.T) {
+	e, term, hub := projectWorld(t)
+	a, _ := openAt(t, e, term, "block:a", "s1", hub)
+	if a.Role != core.PersonalRole || !a.Project.IsZero() {
+		t.Fatalf("the agent at the Hub root is %q with project %+v", a.Role, a.Project)
+	}
+	if got, want := term.tabs["window:1"], "personal · hub("+string(a.Handle)+")"; got != want {
+		t.Errorf("its tab %q, want %q", got, want)
+	}
+	if label := setTask(t, e, "block:a", "Hub 总控: fix login"); label != "personal("+string(a.Handle)+") | fix login" {
+		t.Errorf("its pane label %q", label)
+	}
+	if rec := recordOf(t, e, a.Handle); rec.Task != "fix login" {
+		t.Errorf("its recorded task %q, want the clean task", rec.Task)
+	}
+	if got, want := term.tabs["window:1"], "personal · hub("+string(a.Handle)+") | fix login"; got != want {
+		t.Errorf("its tab with a task %q, want %q", got, want)
+	}
+	if label := setTask(t, e, "block:a", ""); label != "personal("+string(a.Handle)+")" {
+		t.Errorf("after clearing its task the pane label %q", label)
+	}
+	if got, want := term.tabs["window:1"], "personal · hub("+string(a.Handle)+")"; got != want {
+		t.Errorf("after clearing its task the tab %q, want %q", got, want)
+	}
+}

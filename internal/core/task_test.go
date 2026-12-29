@@ -86,3 +86,57 @@ func TestSessionNoticeOfAStealthRoleSendsItToItsRolePrompt(t *testing.T) {
 		}
 	}
 }
+
+// The pane-label notice says the head before the task already names the
+// project or Hub, role, and handle, so the task repeats none of them.
+func TestTaskNoticeKeepsTheHeadOutOfTheTask(t *testing.T) {
+	for _, task := range []string{"", "fix login"} {
+		n := TaskNotice("pi-08", CoordinatorRole, "x title", task)
+		if !strings.Contains(n, TaskHeadRule) {
+			t.Errorf("task %q: the notice lacks the head rule:\n%s", task, n)
+		}
+	}
+}
+
+// A task never repeats the fixed head its label already shows: the project
+// name, role, Hub, and handle are dropped when they lead with a separator,
+// in any case and stacked; a word that only starts with one, or a name inside
+// a sentence, stays.
+func TestCleanTaskDropsRepeatedLabelHeadPrefixes(t *testing.T) {
+	head := TaskHead{Project: "alpha", Role: CoordinatorRole, Handle: "pi-08"}
+	for in, want := range map[string]string{
+		"fix login":                                 "fix login",
+		"Coordinator: fix login":                    "fix login",
+		"coord：fix login":                           "fix login",
+		"COORDINATOR - fix login":                   "fix login",
+		"alpha: fix login":                          "fix login",
+		"alpha：fix login":                           "fix login",
+		"alpha — fix login":                         "fix login",
+		"alpha · fix login":                         "fix login",
+		"alpha Coordinator: fix login":              "fix login",
+		"alpha coord: fix login":                    "fix login",
+		"personal: fix login":                       "fix login",
+		"pi-08: fix login":                          "fix login",
+		"Hub: fix login":                            "fix login",
+		"Hub 总控: 修复登录":                              "修复登录",
+		"alpha Coordinator: Coordinator: fix login": "fix login",
+		"alpha: Hub: Coordinator: fix login":        "fix login",
+		"coordinate the release":                    "coordinate the release",
+		"alpha migration plan":                      "alpha migration plan",
+		"review the alpha: plan":                    "review the alpha: plan",
+		"personalized setup":                        "personalized setup",
+		"alpha Coordinator:":                        "",
+		"Coordinator:":                              "",
+		"  Hub:   ":                                 "",
+	} {
+		if got := CleanTask(in, head); got != want {
+			t.Errorf("CleanTask(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if got := CleanTask("billing: fix", head); got != "billing: fix" {
+		t.Errorf("another project's name was stripped: %q", got)
+	}
+	if got := CleanTask("alpha: fix", TaskHead{Role: PersonalRole, Handle: "pi-08"}); got != "alpha: fix" {
+		t.Errorf("a project name was stripped with no project: %q", got)
+	}
+}

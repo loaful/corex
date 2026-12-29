@@ -46,6 +46,20 @@ func splitLabel(label string) (head, role, task string) {
 	return strings.TrimSpace(head), role, Task(tail)
 }
 
+// paneRole is the role a pane head keeps for role, the word a tab uses: a
+// tab's "coord" is the pane's CoordinatorRole, and its "hub" and StandbyTab
+// are the pane's PersonalRole, since a pane head is read back as a role
+// (PaneHead) and a tab never is.
+func paneRole(role string) string {
+	switch role {
+	case coordinatorTab:
+		return CoordinatorRole
+	case hubTab, StandbyTab:
+		return PersonalRole
+	}
+	return role
+}
+
 // adapterTab reports whether label is a name the adapter gives the tab of the
 // agent whose tab is to show want: want itself, its pane label (a resume's
 // tab opens with it, without the agent's project), or the label a start's tab
@@ -59,7 +73,18 @@ func adapterTab(label, want string) bool {
 	if task != "" {
 		pane += PaneSeparator + task
 	}
-	return label == want || label == pane || role != "" && label == LaunchLabel(role, task)
+	if label == want || label == pane || role != "" && label == LaunchLabel(role, task) {
+		return true
+	}
+	// A tab's head word is shorter or names the place where its agent's pane
+	// head keeps the role word: a tab opened for the resumed agent shows its
+	// pane label, which is still the adapter's.
+	if h, _, ok := adapterHead(head); ok {
+		if r := paneRole(role); r != role && label == PaneLabel(h, r, task) {
+			return true
+		}
+	}
+	return false
 }
 
 // TabState is a tab's entry in the adapter's tab ledger: its mode, and the

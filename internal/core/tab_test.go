@@ -70,3 +70,23 @@ func TestFollowerTabDecisions(t *testing.T) {
 		t.Errorf("no pane label: got %+v rename=%q", next, rename)
 	}
 }
+
+// A structural tab head differs from the pane's role word (coord, hub,
+// standby); a resumed agent's tab still opens with its pane label and
+// follows, while another agent's pane label is not taken for it.
+func TestATabsPaneLabelFollowsAStructuralHead(t *testing.T) {
+	auto := func(last string) TabState { return TabState{Mode: WindowAuto, Last: last} }
+	for _, c := range []struct{ label, want string }{
+		{"personal(pi-08)", "personal · hub(pi-08)"},
+		{"personal(pi-08) | audit", "personal · hub(pi-08) | audit"},
+		{"coordinator(pi-08) | plan", "alpha · coord(pi-08) | plan"},
+		{"personal(pi-08) | plan", "alpha · standby(pi-08) | plan"},
+	} {
+		if next, rename := FollowTab(TabState{}, c.label, 1, c.want); next != auto(c.want) || rename != c.want {
+			t.Errorf("%q for %q: got %+v rename=%q", c.label, c.want, next, rename)
+		}
+	}
+	if next, rename := FollowTab(TabState{}, "personal(claude-99) | audit", 1, "personal · hub(pi-08) | audit"); next != (TabState{}) || rename != "" {
+		t.Errorf("another agent's pane label was taken for the tab's: got %+v rename=%q", next, rename)
+	}
+}
