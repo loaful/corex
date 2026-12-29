@@ -84,7 +84,7 @@ func TestRuntimeChecks(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(paths.Home, "state-version.json"), []byte(`{"version":99}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// A later version's state is left as it is: never "remove it" (OWL-30).
+	// A later version's state is left as it is: never "remove it".
 	if c := stamp("state"); c.Status != "fail" || !strings.Contains(c.Summary, "version 99") || !strings.Contains(c.Fix, "a later one") || strings.Contains(c.Fix, "remove") {
 		t.Errorf("a later version's state: %+v", c)
 	}

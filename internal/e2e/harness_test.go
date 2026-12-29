@@ -687,12 +687,12 @@ func filterHostEnv(environ []string, binDir string) []string {
 		// CLAUDE* and the other harnesses' session ids: the agent running the
 		// tests may be a harness session, whose pid and session id must not
 		// stand for the scripted agents'.
-		// ME_LANE and the retired delegated markers: the agent running
+		// ME_LANE and the retired delegated marker: the agent running
 		// the tests may be an Epic's, and the marker an agent shell reads
 		// must come from its own launch.
 		switch name {
 		case "HOME", "SHELL", "XDG_CONFIG_HOME", "CODEX_THREAD_ID", "PI_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID", "ME_LANE",
-			"AGY_UNATTENDED", "OWL_DISPATCH_RUN", "OWL_DISPATCH_RUN_ID":
+			"AGY_UNATTENDED":
 			continue
 		}
 		if name == "PATH" {

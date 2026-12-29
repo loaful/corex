@@ -164,7 +164,7 @@ fuzz assertion still accurately describes the code at the new commit (or after u
 ### TLA+ Properties for Background Work
 
 12. **A settled turn whose commands still run leaves the agent at its prompt (`BackgroundWorkIsAtPrompt`)**
-   - *Property*: With the ledger at `TurnIdle` and Claude Code's status `working` only for commands the turn left running (`Verdict.BackgroundWork`), `AssessActivity` is `AtPrompt`, so an empty box gets the doorbell. In every config. Reading any newer `working` as a turn (the rule before OWL-66) fails it in an initial state.
+   - *Property*: With the ledger at `TurnIdle` and Claude Code's status `working` only for commands the turn left running (`Verdict.BackgroundWork`), `AssessActivity` is `AtPrompt`, so an empty box gets the doorbell. In every config. Reading any newer `working` as a turn (the earlier rule) fails it in an initial state.
    - *Harm if broken*: Mail for an idle agent waits until its last background command ends.
 
 13. **No doorbell is cleared to be typed while a turn is under way (`NeverClearedToRingIntoATurn`)**

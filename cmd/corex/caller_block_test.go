@@ -11,7 +11,7 @@ import (
 )
 
 // A command no harness session names is located by REX_BLOCK only when its
-// process tree backs that block (OWL-18, PR #3): under an Epic's worker with
+// process tree backs that block (PR #3): under an Epic's worker with
 // its session variable unset, naming a live personal agent's pane is refused
 // (permission_denied, agent_mismatch) before Rex or amq is asked anything, so
 // the worker never acts as the personal agent; naming the personal agent's

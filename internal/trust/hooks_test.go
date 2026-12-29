@@ -20,7 +20,7 @@ func fakeCodex(t *testing.T, answers ...string) install.FakeCodex {
 	return f
 }
 
-// F8, OWL-29: a hook the user has not approved, from any source Codex loads
+// A hook the user has not approved, from any source Codex loads
 // (here a plugin's, which Codex re-asks about whenever the plugin's hooks
 // file changes), stops every new Codex session on "Hooks need review". The
 // preflight asks Codex about the session's directory and refuses Codex with

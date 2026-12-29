@@ -107,14 +107,14 @@ func TestHubNotifyKeepsItsEventAndRingsNoAgent(t *testing.T) {
 	if _, code, out := w.notify("--hub", hub, "--ref", "inbox:43", "--event-id", "ev-1"); code != 5 || !strings.Contains(out, `"code":"conflict"`) {
 		t.Fatalf("event id reused for another ref: exit %d %s", code, out)
 	}
-	// me's Owl feed names a transition by its cursor, which may be a
+	// A feed names a transition by its cursor, which may be a
 	// 128-byte instance and a seq; the adapter's own hub: ref and a control
 	// byte are refused before anything is kept.
-	feed := "feed:owlery:" + strings.Repeat("i", 128) + ":17"
+	feed := "feed:ticker:" + strings.Repeat("i", 128) + ":17"
 	if res, code, out := w.notify("--hub", hub, "--ref", feed, "--event-id", "ev-feed"); code != 0 || res.Status != "kept" || res.Seq != 2 {
 		t.Fatalf("notify %s: exit %d %s", feed, code, out)
 	}
-	for _, ref := range []string{"hub:1", "feed:owlery:a\x01", "feed:owlery:a\u2028b"} {
+	for _, ref := range []string{"hub:1", "feed:ticker:a\x01", "feed:ticker:a\u2028b"} {
 		if _, code, out := w.notify("--hub", hub, "--ref", ref, "--event-id", "ev-refused"); code != 2 {
 			t.Fatalf("notify --ref %q: exit %d %s, want 2", ref, code, out)
 		}

@@ -751,7 +751,7 @@ func TestGhostProbeDoesNotEvictFreshLeaseAfterRexRestart(t *testing.T) {
 
 // Review finding S3: when a live crew peer decides admission the same way in
 // both the original and ghost-filtered views (it refuses the newcomer the
-// personal role it intends, OWL-36), Adopt must not reap the unrelated dead
+// personal role it intends), Adopt must not reap the unrelated dead
 // ghost lease (leaving it for Collect).
 func TestGhostNotReapedWhenLivePeerMakesAdmissionOutcomeIdentical(t *testing.T) {
 	e, term, hubDir := hubWorld(t)

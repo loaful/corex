@@ -13,8 +13,8 @@ import (
 	"github.com/loaful/corex/internal/store"
 )
 
-// Regressions found in review of the slot acquisition itself (OWL-37 04
-// S2): each guards a defect the change introduced and then fixed, so none
+// Regressions found in review of the slot acquisition itself:
+// each guards a defect the change introduced and then fixed, so none
 // is replayed at cc36459, which had no acquisition record.
 
 // An assign that switched a slot's checkout and then failed to write its
