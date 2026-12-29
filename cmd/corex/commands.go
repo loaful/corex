@@ -119,7 +119,7 @@ var moved = []cli.Moved{
 		"input": {JSON: true}, "progress": {JSON: true}, "clear-progress": {Bool: true, To: "clear"}}},
 	{Path: path("epic", "handback"), Flags: map[string]cli.MovedFlag{
 		"grant-sha256": {Beside: "grant-revision", Why: "--grant-sha256 is gone: corex knows the sha of a revision"}}},
-	{Path: path("epic", "close"), Flags: map[string]cli.MovedFlag{
+	{Path: path("epic", "close"), Check: oldClosePin, Flags: map[string]cli.MovedFlag{
 		"expected-seq":    {To: "hand-back", Why: "--expected-seq and --expected-digest are now --hand-back: a hand-back's text never changes under its seq"},
 		"expected-digest": {Beside: "hand-back", Why: "--expected-seq and --expected-digest are now --hand-back: a hand-back's text never changes under its seq"}}},
 }
@@ -527,6 +527,7 @@ func commands() []*cli.Command {
 				rep(f("drop", cli.KindSingleLine, "ID: a Slice that is no part of the plan any more")),
 				enum("plan", []string{"open", "complete"}, "open while Slices are still to be named, so no percent is shown (default: complete, or as it was)"),
 				f("goal-id", cli.KindSingleLine, "an id for the goal"),
+				b("replace", "the Slices named are all there are: forget the others, and what was recorded of these"),
 				b("clear", "forget every Slice recorded"),
 			},
 			Tier: cli.TierUndoable, Mutating: true, Idempotent: true, DryRun: true, Input: true, Fields: true, FieldModel: progressResult{}, Audience: cli.AudienceAgent, Roles: []string{"lead"},

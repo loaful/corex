@@ -73,7 +73,7 @@ func progressChange(in cli.Input) (c store.ProgressChange, err error) {
 			}
 		}
 	}
-	c.Drop = in.All("drop")
+	c.Drop, c.Replace = in.All("drop"), in.Bool("replace")
 	if in.Has("goal-id") {
 		id := in.Str("goal-id")
 		c.GoalID = &id
@@ -113,32 +113,65 @@ func reporting(run func(*cli.Ctx, cli.Input) (cli.Result, error)) func(*cli.Ctx,
 			return cli.Result{}, err
 		}
 		res, err := run(c, in)
-		if err != nil || in.DryRun() {
+		if in.DryRun() {
+			return res, err
+		}
+		next := "corex epic progress"
+		for _, v := range said {
+			next += " " + core.ShellWord(v)
+		}
+		if err != nil {
+			if res.Data != nil { // part of it took effect, so it is not run again whole
+				res.Warnings = append(res.Warnings, "the progress is not recorded: run `"+next+"` once this is settled")
+			}
 			return res, err
 		}
 		ctx, cancel := within(c, 60*time.Second)
 		defer cancel()
-		rec, err := env.RecordProgress(ctx, loc, app.ProgressReport{Change: change})
+		rec, err := env.RecordProgress(ctx, loc, app.ProgressReport{Change: change, Since: replayedAt(res.Data)})
 		if err != nil {
-			next := "corex epic progress"
-			for _, v := range said {
-				next += " " + core.ShellWord(v)
-			}
 			res.Warnings = append(res.Warnings, "all but the progress is done ("+app.Classify(err).Message+"): run `"+next+"`")
 			return res, nil
+		}
+		if rec.Stale {
+			res.Warnings = append(res.Warnings, "the hand-back stands from before, and the progress has moved on since: it is left as it is; `"+next+"` changes it")
 		}
 		res.Warnings = append(res.Warnings, untitledWarning(rec.Untitled)...)
 		return res, nil
 	}
 }
 
+// replayedAt is when what data reports happened, for a command run again whose
+// work stood already (epic handback's changed: false); zero for any other.
+func replayedAt(data any) time.Time {
+	d, ok := data.(map[string]any)
+	if !ok || d["changed"] != false {
+		return time.Time{}
+	}
+	at, _ := d["at"].(time.Time)
+	return at
+}
+
 // oldRefresh writes the object epic refresh took, or its progress alone, as
-// arguments of epic progress.
+// arguments of epic progress; nil when raw is no such object.
 func oldRefresh(raw []byte) (args []string) {
+	var keys map[string]json.RawMessage
+	if json.Unmarshal(raw, &keys) != nil || keys == nil {
+		return nil
+	}
+	for k, v := range keys { // a flag's name was a key with either mark
+		if to := strings.ReplaceAll(k, "-", "_"); to != k {
+			delete(keys, k)
+			keys[to] = v
+		}
+	}
+	raw, _ = json.Marshal(keys)
 	var in struct {
 		Summary  string          `json:"summary"`
 		Progress json.RawMessage `json:"progress"`
 		Clear    bool            `json:"clear_progress"`
+		DryRun   bool            `json:"dry_run"`
+		Fields   string          `json:"fields"`
 		store.ProgressInput
 	}
 	if json.Unmarshal(raw, &in) != nil {
@@ -148,11 +181,18 @@ func oldRefresh(raw []byte) (args []string) {
 	if len(in.Progress) > 0 {
 		text := in.Progress
 		var s string
-		if json.Unmarshal(text, &s) == nil {
-			text = json.RawMessage(s)
+		if json.Unmarshal(text, &s) == nil { // --progress itself: inline or @FILE
+			b, err := cli.ReadJSON(s, strings.NewReader(""))
+			if err != nil {
+				return nil
+			}
+			text = b
 		}
-		_ = json.Unmarshal(text, &p)
+		if json.Unmarshal(text, &p) != nil {
+			return nil
+		}
 	}
+	args = []string{}
 	var flags []string
 	for _, s := range p.Slices {
 		args = append(args, s.ID+"="+string(s.Stage)+":"+s.Title)
@@ -166,14 +206,24 @@ func oldRefresh(raw []byte) (args []string) {
 	if p.GoalID != "" {
 		flags = append(flags, "--goal-id", p.GoalID)
 	}
-	if len(p.Slices) > 0 && !p.PlanComplete {
-		flags = append(flags, "--plan", "open")
+	if len(p.Slices) > 0 {
+		// It was the whole of what the lead had to say, each time.
+		flags = append(flags, "--replace")
+		if !p.PlanComplete {
+			flags = append(flags, "--plan", "open")
+		}
 	}
 	if in.Clear {
 		flags = append(flags, "--clear")
 	}
 	if in.Summary != "" {
 		flags = append(flags, "--summary", in.Summary)
+	}
+	if in.DryRun {
+		flags = append(flags, "--dry-run")
+	}
+	if in.Fields != "" {
+		flags = append(flags, "--fields", in.Fields)
 	}
 	return append(args, flags...)
 }

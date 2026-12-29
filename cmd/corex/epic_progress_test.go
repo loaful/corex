@@ -1,14 +1,19 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/loaful/corex/internal/app"
+	"github.com/loaful/corex/internal/cli"
 	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/fault"
 	"github.com/loaful/corex/internal/store"
 )
 
@@ -307,5 +312,52 @@ func TestEpicListCLIProgressProjectionAndClosedFiltering(t *testing.T) {
 
 	if _, err := os.Stat(marker); err == nil {
 		t.Error("epic list invoked rex or amq")
+	}
+}
+
+// A hand-back run again under its op id leaves a later report as it is, and
+// one whose report never got recorded still records it. A command of which only
+// a part took effect says which report waits.
+func TestAReportBesideACommandThatRanBefore(t *testing.T) {
+	s, session, _ := epicAttentionWorld(t, "claude-01")
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "cli-lead")
+	amq := filepath.Join(t.TempDir(), "amq") // nothing is owed in any thread
+	if err := os.WriteFile(amq, []byte("#!/bin/sh\necho '{}'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("COREX_AMQ", amq)
+	stage := func() store.SliceStage {
+		t.Helper()
+		b, ok, err := s.ReadView(session)
+		var v app.SessionView
+		if err != nil || !ok || json.Unmarshal(b, &v) != nil || v.Progress == nil {
+			t.Fatalf("the view: %v %v %s", ok, err, b)
+		}
+		return v.Progress.Slices[0].Stage
+	}
+	handBack := func(op, stage string) []string {
+		t.Helper()
+		code, env := machine(t, "epic", "handback", "## Review queue\n- "+op+"\n", "--op-id", op, "--progress", "S1="+stage+":One")
+		if code != 0 {
+			t.Fatalf("%s: exit %d %+v", op, code, env.Error)
+		}
+		return slices.DeleteFunc(env.Warnings, func(w string) bool { return strings.Contains(w, "stub called") }) // Rex's
+	}
+	handBack("op-1", "approved")
+	if w := handBack("op-1", "approved"); len(w) != 0 || stage() != store.StageApproved {
+		t.Errorf("run again at once: %q, stage %s", w, stage())
+	}
+	handBack("op-2", "done")
+	if w := handBack("op-1", "approved"); len(w) != 1 || !strings.Contains(w[0], "moved on") || stage() != store.StageDone {
+		t.Errorf("run again after a later one: %q, stage %s", w, stage())
+	}
+
+	part := func(*cli.Ctx, cli.Input) (cli.Result, error) {
+		return cli.Result{Data: map[string]any{"seats": 2}}, fault.New(fault.SeatFailed, "one of three")
+	}
+	c := &cli.Ctx{Context: context.Background(), Getenv: os.Getenv}
+	res, err := reporting(part)(c, cli.Input{Flags: map[string][]string{"progress": {"S1=review"}}})
+	if err == nil || len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "`corex epic progress S1=review`") || stage() != store.StageDone {
+		t.Errorf("part of it took effect: %+v %v, stage %s", res, err, stage())
 	}
 }
