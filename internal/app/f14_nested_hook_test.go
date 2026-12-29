@@ -160,7 +160,12 @@ func TestF14OwnersOwnHooksStillAnnounce(t *testing.T) {
 			e.Ancestors = func() ([]proc, error) {
 				return []proc{{PID: f14Hook, Name: "corex"}, {PID: f14HookShell, Name: "sh"}, {PID: pid, Name: o.name}, {PID: 1, Name: "launchd"}}, nil
 			}
-			r, err := e.Hook(context.Background(), EventPostTool, o.kind, Location{Block: block}, o.ownInput(pid))
+			// Pi delivers mail via EventMail; EventPostTool is a silent turn heartbeat.
+			event := EventPostTool
+			if o.kind == core.Pi {
+				event = EventMail
+			}
+			r, err := e.Hook(context.Background(), event, o.kind, Location{Block: block}, o.ownInput(pid))
 			if err != nil || !strings.Contains(r.Notice, "1 unread") {
 				t.Fatalf("the owner's own hook: %+v %v", r, err)
 			}
