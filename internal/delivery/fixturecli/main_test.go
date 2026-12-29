@@ -284,9 +284,9 @@ func TestCmdCorexDoesNotRegisterFixtureOrPublishCommand(t *testing.T) {
 	if bOut, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("go build cmd/corex: %v\n%s", err, string(bOut))
 	}
-	schemaOut, err := exec.Command(bin, "schema", "--json").CombinedOutput()
+	schemaOut, err := exec.Command(bin, "schema", "--all", "--json").CombinedOutput()
 	if err != nil {
-		t.Fatalf("corex schema --json: %v\n%s", err, string(schemaOut))
+		t.Fatalf("corex schema --all --json: %v\n%s", err, string(schemaOut))
 	}
 	var env struct {
 		OK   bool `json:"ok"`
