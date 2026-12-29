@@ -16,6 +16,8 @@ const DEBOUNCE_MS = 300;
 const LOOK_MS = 500;
 // Asks the adapter again without new mail: it reminds of mail left undrained.
 const RESCAN_MS = 30000;
+// Minimum interval between mid-turn turn-working heartbeats on real progress.
+const HEARTBEAT_MS = 30000;
 
 // hook runs one adapter hook and returns its JSON reply ({} on any failure:
 // the adapter logs its own errors, and Pi must keep working without it).
@@ -41,8 +43,11 @@ export default function (pi) {
 	let rescan;
 	let debounce;
 	let busy = false; // a run is active: deliver into it
+	let settling = false; // settle or shutdown started: start no new heartbeat
 	let continued = false; // this run was already continued for mail
 	let prompting = 0; // dialogs waiting on the user: deliver nothing meanwhile
+	let lastHeartbeatAt = 0; // Date.now() of the last turn-working hook
+	let heartbeatInFlight = null; // Promise of the in-flight post-tool-use hook
 
 	let transcriptPath = ""; // the session file, wherever Pi's settings put it
 	const input = (extra) => ({
@@ -94,8 +99,33 @@ export default function (pi) {
 		schedule(); // mail that arrived before the watch began
 	};
 
+	// drainHeartbeat waits for any in-flight post-tool-use heartbeat to exit
+	// before settling, going idle, or shutting down, so a slow child cannot
+	// land after settle or OSC idle.
+	const drainHeartbeat = async () => {
+		const pending = heartbeatInFlight;
+		if (pending) await pending;
+	};
+	// heartbeat refreshes TurnWorking on real mid-turn progress (never from
+	// RESCAN_MS) at most once per HEARTBEAT_MS, serialized so at most one
+	// post-tool-use child runs at a time.
+	const heartbeat = () => {
+		if (!busy || settling || heartbeatInFlight) return;
+		const now = Date.now();
+		if (lastHeartbeatAt > 0 && now >= lastHeartbeatAt && now - lastHeartbeatAt < HEARTBEAT_MS) return;
+		lastHeartbeatAt = now;
+		const p = hook("post-tool-use", input({})).finally(() => {
+			if (heartbeatInFlight === p) heartbeatInFlight = null;
+		});
+		heartbeatInFlight = p;
+	};
+
 	pi.on("session_start", async (_event, ctx) => {
+		busy = false;
+		settling = false;
+		lastHeartbeatAt = 0;
 		disarm(); // a reload or session switch starts over
+		await drainHeartbeat();
 		sessionId = ctx.sessionManager.getSessionId();
 		transcriptPath = typeof ctx.sessionManager.getSessionFile === "function" ? ctx.sessionManager.getSessionFile() || "" : "";
 		const r = await ask("session-start", {});
@@ -105,17 +135,26 @@ export default function (pi) {
 	// A run is starting from a prompt: news meant for the next prompt (an agent
 	// started beside this one) rides along instead of starting a turn itself.
 	pi.on("before_agent_start", async () => {
+		settling = false;
+		await drainHeartbeat();
 		const r = await ask("user-prompt-submit", {});
+		lastHeartbeatAt = Date.now();
 		if (!r.notice) return;
 		return { message: { customType: "amq", content: r.notice, display: true } };
 	});
 
 	pi.on("agent_start", () => {
 		busy = true;
+		settling = false;
 		continued = false;
 	});
-	pi.on("agent_settled", () => {
+	pi.on("turn_start", heartbeat);
+	pi.on("tool_execution_start", heartbeat);
+	pi.on("tool_execution_end", heartbeat);
+	pi.on("agent_settled", async () => {
 		busy = false;
+		settling = false;
+		await drainHeartbeat();
 	});
 	pi.on("ui_prompt_start", () => {
 		prompting++;
@@ -128,6 +167,8 @@ export default function (pi) {
 	// The run is about to end: report an errored run, or continue once when
 	// mail is unread.
 	pi.on("agent_before_settle", async (event) => {
+		settling = true;
+		await drainHeartbeat();
 		const outcome = event?.outcome || "";
 		let errorMessage = "";
 		const msgs = event?.context?.contextMessages || event?.context?.llmMessages;
@@ -152,7 +193,10 @@ export default function (pi) {
 	});
 
 	pi.on("session_shutdown", async (event) => {
+		busy = false;
+		settling = true;
 		disarm();
+		await drainHeartbeat();
 		// Reload, new, resume, and fork keep the process and its pane.
 		if (event.reason === "quit") await hook("session-end", input({}));
 	});

@@ -115,6 +115,9 @@ func (e Env) Hook(ctx context.Context, event string, kind core.Kind, loc Locatio
 		// invocationNum stays ToolFinished. Window notes still ride on every call.
 		return e.announce(ctx, kind, loc, in, event, preInvocationEvent(in), onModelCall)
 	case EventPostTool:
+		if kind == core.Pi {
+			return Reply{}, e.refreshTurnWorking(ctx, kind, loc, in)
+		}
 		return e.announce(ctx, kind, loc, in, event, core.ToolFinished, onToolCall)
 	case EventStopFailure:
 		detail := joinNotices(in.Error, in.ErrorDetails, in.LastAssistantMessage)
@@ -466,6 +469,47 @@ func (e Env) recordTurnIdleAt(ctx context.Context, kind core.Kind, loc Location,
 		return
 	}
 	e.recordTurn(ctx, rec, core.TurnIdle, in, false)
+}
+
+// refreshTurnWorking advances At on rec's live-incarnation TurnWorking record
+// without incrementing Seq or reopening a settled turn. Pi's extension calls
+// EventPostTool as a throttled mid-turn progress heartbeat; keeping it off the
+// announce path avoids leaking notices or consuming mail and undelivered
+// warnings that Pi delivers through its own watcher and settle hooks.
+func (e Env) refreshTurnWorking(ctx context.Context, kind core.Kind, loc Location, in HookInput) error {
+	rec, ok, err := e.agentIn(loc)
+	if err != nil {
+		return err
+	}
+	if !ok || !rec.Live() || e.recordFit(kind, rec, in) != own || rec.lease == nil {
+		return nil
+	}
+	inc := rec.lease.Incarnation
+	sid := hookSessionID(rec, in)
+	now := e.now().UTC()
+	next := func(prev store.TurnRecord, ok bool) (store.TurnRecord, bool) {
+		if !ok || !prev.Incarnation.Same(inc) || prev.Phase != core.TurnWorking {
+			return store.TurnRecord{}, false
+		}
+		if prev.SessionID != "" && sid != "" && prev.SessionID != sid {
+			return store.TurnRecord{}, false
+		}
+		if prev.At.After(now) {
+			return store.TurnRecord{}, false
+		}
+		if !now.After(prev.At) && (sid == "" || prev.SessionID == sid) {
+			return store.TurnRecord{}, false
+		}
+		prev.At = now
+		if sid != "" {
+			prev.SessionID = sid
+		}
+		return prev, true
+	}
+	if err := e.writeOccupied(ctx, rec, func() error { return e.Store.UpdateTurn(ctx, rec.Handle, next) }); err != nil {
+		fmt.Fprintf(Diagnostics, "write turn ledger of %s: %v\n", rec.Handle, err)
+	}
+	return nil
 }
 
 // recordTurn updates rec's hook turn ledger under a writer-only flock so

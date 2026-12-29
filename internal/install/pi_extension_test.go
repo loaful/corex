@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/loaful/corex/internal/core"
 )
 
 // piDriver loads the extension into a stand-in for Pi's extension API and
@@ -258,6 +260,291 @@ process.exit(0);
 			if c.want != "" && !strings.Contains(l, c.want) || c.want == "" && strings.Contains(l, "transcript_path") {
 				t.Errorf("%s: payload %s", c.mode, l)
 			}
+		}
+	}
+}
+
+// Mid-turn progress events (turn_start, tool_execution_start,
+// tool_execution_end) call post-tool-use while busy, throttled to once per
+// 30s, never from idle or RESCAN_MS mail polls, and serialized so in-flight
+// heartbeats finish before settle, agent_settled, or session-end.
+func TestPiExtensionHeartbeatsThrottledAndSerialized(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	const driver = `
+process.env.REX_BLOCK = "block:x";
+let fakeNow = 1000000;
+const realDateNow = Date.now;
+Date.now = () => fakeNow;
+let rescanCb = null;
+const origSetInterval = globalThis.setInterval;
+globalThis.setInterval = (fn, ms, ...args) => {
+	if (ms === 30000) {
+		rescanCb = fn;
+		return { unref() {} };
+	}
+	return origSetInterval(fn, ms, ...args);
+};
+globalThis.clearInterval = () => {};
+
+const { default: extension } = await import(process.argv[2]);
+const handlers = {};
+extension({
+	on: (name, fn) => { handlers[name] = fn; },
+	sendMessage: () => {},
+	setSessionName: () => {},
+});
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const readPostToolLines = async (file) => {
+	const fs = await import("node:fs");
+	const raw = fs.existsSync(file) ? fs.readFileSync(file, "utf8").trim() : "";
+	return raw ? raw.split("\n").filter((l) => l.includes("post-tool-use")) : [];
+};
+const waitForEnds = async (file, wantEnds) => {
+	const end = realDateNow() + 10000;
+	while (realDateNow() < end) {
+		const lines = await readPostToolLines(file);
+		if (lines.filter((l) => l === "END post-tool-use").length >= wantEnds) {
+			await wait(50); // allow execFile exit callback and finally() to clear heartbeatInFlight
+			return;
+		}
+		await wait(15);
+	}
+	throw new Error("timed out waiting for " + wantEnds + " END post-tool-use lines");
+};
+const logFile = process.env.LOG;
+
+// 1. Session start + idle progress events must not fire post-tool-use.
+await handlers.session_start({}, { sessionManager: { getSessionId: () => "s1" } });
+handlers.turn_start({ turnIndex: 0 });
+handlers.tool_execution_start({ toolName: "bash" });
+handlers.tool_execution_end({ toolName: "bash" });
+await wait(100);
+
+// 2. Turn starts; events within 30s of before_agent_start are throttled.
+await handlers.before_agent_start({});
+handlers.agent_start();
+handlers.turn_start({ turnIndex: 0 });
+fakeNow += 15000;
+handlers.tool_execution_start({ toolName: "read" });
+fakeNow += 14999; // +29999ms since before_agent_start
+handlers.tool_execution_end({ toolName: "read" });
+// Crossing 30s, a RESCAN_MS mail rescan while busy must never fire post-tool-use.
+fakeNow += 1; // +30000ms since before_agent_start
+if (rescanCb) await rescanCb();
+await wait(100);
+if ((await readPostToolLines(logFile)).length !== 0) {
+	throw new Error("unexpected post-tool-use before real progress past 30s");
+}
+
+// 3. Real progress past 30s triggers one post-tool-use; overlapping progress
+// while in flight does not spawn a second child even past 30s.
+handlers.tool_execution_end({ toolName: "bash" }); // #1 at t=1030000
+fakeNow += 35000; // t=1065000 (past 30s), but #1 is still in flight
+handlers.turn_start({ turnIndex: 1 });
+await waitForEnds(logFile, 1);
+if ((await readPostToolLines(logFile)).length !== 2) {
+	throw new Error("overlapping post-tool-use was not suppressed");
+}
+
+// 4. After #1 finishes, turn_start at t=1065000 (>= 30s since 1030000) fires #2;
+// tool_execution_start is throttled at +29999ms and fires #3 at +30000ms.
+handlers.turn_start({ turnIndex: 2 }); // #2 at t=1065000
+await waitForEnds(logFile, 2);
+fakeNow += 29999; // t=1094999 (< 30s since 1065000)
+handlers.tool_execution_start({ toolName: "edit" });
+await wait(80);
+if ((await readPostToolLines(logFile)).length !== 4) {
+	throw new Error("tool_execution_start was not throttled before 30s");
+}
+fakeNow += 1; // t=1095000 (== 30s since 1065000)
+handlers.tool_execution_start({ toolName: "edit" }); // #3 at t=1095000
+await waitForEnds(logFile, 3);
+
+// 5. In-flight post-tool-use must finish strictly before settle runs, and
+// stray progress events while settling must not start another heartbeat.
+fakeNow += 30000; // t=1125000
+handlers.tool_execution_end({ toolName: "edit" }); // #4
+const settlePromise = handlers.agent_before_settle({ outcome: "completed", context: {} });
+fakeNow += 60000; // t=1185000
+handlers.tool_execution_end({ toolName: "stray" });
+const settleRes = await settlePromise;
+if (!settleRes || !settleRes.continue) throw new Error("expected continuation from settle");
+
+// 6. Continuation (agent_start) re-enables heartbeats; abort skips
+// agent_before_settle and agent_settled must await the in-flight heartbeat.
+handlers.agent_start();
+fakeNow += 30000; // t=1215000
+handlers.tool_execution_end({ toolName: "bash" }); // #5
+await handlers.agent_settled({ aborted: true });
+if ((await readPostToolLines(logFile)).filter((l) => l === "END post-tool-use").length !== 5) {
+	throw new Error("agent_settled resolved before in-flight post-tool-use finished");
+}
+console.log("AFTER_ABORT_SETTLED");
+// Progress while idle after agent_settled must not fire.
+fakeNow += 60000;
+handlers.tool_execution_end({ toolName: "idle" });
+await wait(100);
+
+// 7. In-flight post-tool-use must finish strictly before session-end on quit.
+await handlers.before_agent_start({});
+handlers.agent_start();
+fakeNow += 30000;
+handlers.tool_execution_end({ toolName: "bash" }); // #6
+await handlers.session_shutdown({ reason: "quit" });
+
+process.exit(0);
+`
+	const stub = `#!/bin/sh
+cat >/dev/null
+ev="$2"
+case "$ev" in
+post-tool-use)
+	echo "BEGIN $ev" >>"$LOG"
+	sleep 0.15
+	echo "END $ev" >>"$LOG"
+	echo '{}'
+	;;
+session-start)
+	echo "EVENT $ev" >>"$LOG"
+	printf '{"inbox":"%s"}\n' "$INBOX"
+	;;
+settle)
+	echo "BEGIN $ev" >>"$LOG"
+	echo '{"notice":"continue for mail"}'
+	;;
+*)
+	echo "EVENT $ev" >>"$LOG"
+	echo '{}'
+	;;
+esac
+`
+	dir := t.TempDir()
+	inbox := filepath.Join(dir, "inbox")
+	if err := os.MkdirAll(inbox, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	stubPath := filepath.Join(dir, "adapter")
+	if err := os.WriteFile(stubPath, []byte(stub), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	extPath := filepath.Join(dir, "extension.mjs")
+	if err := os.WriteFile(extPath, []byte(piExtension(stubPath)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	drvPath := filepath.Join(dir, "driver.mjs")
+	if err := os.WriteFile(drvPath, []byte(driver), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(dir, "events.log")
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, node, drvPath, extPath)
+	cmd.Env = append(os.Environ(), "LOG="+logPath, "INBOX="+inbox)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("node: %v\n%s", err, out)
+	}
+	raw, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		if line != "" && line != "EVENT mail" {
+			got = append(got, line)
+		}
+	}
+	want := []string{
+		"EVENT session-start",
+		"EVENT user-prompt-submit",
+		// 1st heartbeat (tool_execution_end at +30s; overlapping turn_start skipped)
+		"BEGIN post-tool-use",
+		"END post-tool-use",
+		// 2nd heartbeat (turn_start at +30s)
+		"BEGIN post-tool-use",
+		"END post-tool-use",
+		// 3rd heartbeat (tool_execution_start at +30s)
+		"BEGIN post-tool-use",
+		"END post-tool-use",
+		// 4th heartbeat serialized strictly before settle (stray during settle ignored)
+		"BEGIN post-tool-use",
+		"END post-tool-use",
+		"BEGIN settle",
+		// 5th heartbeat after continuation, drained before agent_settled resolves
+		"BEGIN post-tool-use",
+		"END post-tool-use",
+		// 6th heartbeat on new turn, drained strictly before session-end
+		"EVENT user-prompt-submit",
+		"BEGIN post-tool-use",
+		"END post-tool-use",
+		"EVENT session-end",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("event sequence mismatch:\ngot:\n%s\n\nwant:\n%s\n\nraw log:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"), raw)
+	}
+	if !strings.Contains(string(out), "AFTER_ABORT_SETTLED") {
+		t.Fatalf("driver did not reach AFTER_ABORT_SETTLED: %s", out)
+	}
+}
+
+// Setup upgrades an older installed corex.js (same binary path, marked with
+// corex-extension, without mid-turn progress hooks) in place.
+func TestPiExtensionSetupUpdatesOlderVersion(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	piDir := filepath.Join(dir, "piagent")
+	t.Setenv("PI_CODING_AGENT_DIR", piDir)
+	const bin = "/opt/test/corex"
+	agents, err := Agents([]core.Kind{core.Pi})
+	if err != nil || len(agents) != 1 {
+		t.Fatalf("Agents(Pi): %+v %v", agents, err)
+	}
+	older := "// corex-extension: 1\nconst BIN = \"" + bin + "\";\nexport default function (pi) { pi.on(\"before_agent_start\", async () => {}); }\n"
+	if err := os.MkdirAll(filepath.Dir(agents[0].HookFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(agents[0].HookFile, []byte(older), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, err := Status(agents, bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hookItem Item
+	for _, it := range st {
+		if it.Kind == "hook" {
+			hookItem = it
+		}
+	}
+	if hookItem.State != "outdated" {
+		t.Fatalf("older pi extension status: %+v, want State=outdated", hookItem)
+	}
+	items, err := Setup(agents, Options{SelfBin: bin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var setupHook Item
+	for _, it := range items {
+		if it.Kind == "hook" {
+			setupHook = it
+		}
+	}
+	if setupHook.State != "outdated" || setupHook.Change != "updated" {
+		t.Fatalf("setup upgrade: %+v, want outdated->updated", setupHook)
+	}
+	updated, err := os.ReadFile(agents[0].HookFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(updated) != piExtension(bin) {
+		t.Fatalf("installed extension does not match current template")
+	}
+	for _, want := range []string{`pi.on("turn_start"`, `pi.on("tool_execution_start"`, `pi.on("tool_execution_end"`, `"post-tool-use"`} {
+		if !strings.Contains(string(updated), want) {
+			t.Errorf("updated Pi extension missing %q", want)
 		}
 	}
 }
