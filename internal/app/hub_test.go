@@ -589,8 +589,8 @@ func hubCockpitWorld(t *testing.T) (Env, string) {
 	}
 	key, other := core.NewHubKey(fakeServer, hubDir), core.NewHubKey(fakeServer, "/other")
 	put(t, e,
-		seed{Handle: "claude-01", Role: core.PersonalRole, SessionID: "session:p1", Cwd: hubDir, AgentPID: 701},
-		seed{Handle: "claude-02", Role: core.PersonalRole, SessionID: "session:p2", Cwd: hubDir, AgentPID: 702},
+		seed{Handle: "claude-01", Role: core.PersonalRole, SessionID: "session:p1", Cwd: hubDir, AgentPID: fakePID + 701},
+		seed{Handle: "claude-02", Role: core.PersonalRole, SessionID: "session:p2", Cwd: hubDir, AgentPID: fakePID + 702},
 		seed{Handle: "claude-09", Role: core.PersonalRole, SessionID: "session:p9", Cwd: "/other"})
 	putHub(t, e, "session:p1", key)
 	putHub(t, e, "session:p2", key)
