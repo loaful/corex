@@ -1,0 +1,648 @@
+package store
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"encoding/json/jsontext"
+	"errors"
+	"fmt"
+	"hash/crc32"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/fsutil"
+)
+
+// An Epic's state is the one record corex commits the Epic's facts into and
+// publishes its changes from: sessions/<id>/state.json (EpicState), written
+// whole once per commit under the Epic's own lock (LockEpicState) — a temp
+// file, fsutil.Sync, and a rename — carrying what the Epic is now, the
+// revision that says so (StateSeq), and the changes of that commit that still
+// have to reach their Hubs (PendingOutbox).
+//
+// What a consumer reads as the change stream is a Hub's journal
+// (extensions/hub-journal/<hash>/journal.jsonl): a line per change of one of
+// the Hub's Epics, in commit order, numbered from 1 (JournalEntry.Seq is its
+// cursor). The journal is a published derivative, never a commit point: the
+// publisher appends a pending change under its own (Session, OutSeq) key —
+// the same key again appends nothing — and only then advances the state's
+// Applied watermark for that Hub. A crash between the two leaves the change
+// pending; the next publish finds it in the journal and appends nothing.
+//
+// A journal line is "<length> <crc32> <json>\n". A reader stops before a line
+// whose length, checksum, or newline is not whole (one a writer died
+// writing), and the next append cuts such a tail off, as a Hub's inbox does.
+
+// EpicStateSchema is the version of the state record and of a journal line.
+const EpicStateSchema = 1
+
+// Journal line kinds: an Epic of the Hub now stands as this commit says
+// (JournalUpsert), or it is gone from the Hub (JournalRemove: closed and
+// unlinked, its links tombstoned).
+const (
+	JournalUpsert = "upsert"
+	JournalRemove = "remove"
+)
+
+// JournalMaxLine bounds a journal line, newline included: a longer one is
+// refused before it is written, so every line written is one a reader can read.
+const JournalMaxLine = 1 << 20
+
+// Intervention kinds: the closed set of what an Epic waits on or suffers.
+// A kind a later corex adds is shown and takes no action from an older one.
+const (
+	InterventionDialogWait         = "dialog_wait"
+	InterventionLeadQuestion       = "lead_question"
+	InterventionAmendment          = "amendment"
+	InterventionHandBack           = "hand_back"
+	InterventionStandstill         = "standstill"
+	InterventionLeadStalled        = "lead_stalled"
+	InterventionLeadDeparted       = "lead_departed"
+	InterventionLeadTurnError      = "lead_turn_error"
+	InterventionLeadTurnLimit      = "lead_turn_limit"
+	InterventionStopThrash         = "stop_thrash"
+	InterventionLeadFlag           = "lead_flag"
+	InterventionReconcilerDegraded = "reconciler_degraded"
+)
+
+// Intervention severities: one that asks someone to act, and one that only
+// warns (stop_thrash).
+const (
+	SeverityActionRequired = "action_required"
+	SeverityWarning        = "warning"
+)
+
+// An intervention's status: open until corex resolves it, then resolved with
+// the reason it (ResolvedReason) — never open again.
+const (
+	InterventionOpen     = "open"
+	InterventionResolved = "resolved"
+)
+
+// Audience tiers: for the user alone at once (human_only), or for the Epic's
+// owner first and the user only when the route proves no owner or the TTL
+// ran out (owner_then_human).
+const (
+	TierHumanOnly      = "human_only"
+	TierOwnerThenHuman = "owner_then_human"
+)
+
+// InterventionAudience is who an open intervention asks: the tier, the owner
+// it is routed to first (OwnerTarget), the recorded reason of that route
+// (RouteReason, what an escalation is decided from — never a fresh guess),
+// when it escalates if it is still open (EscalateAt), and whether it has
+// escalated to the human queue (EscalatedToHuman).
+type InterventionAudience struct {
+	Tier             string     `json:"tier"`
+	OwnerTarget      string     `json:"owner_target,omitempty"`
+	RouteReason      string     `json:"route_reason,omitempty"`
+	EscalateAt       *time.Time `json:"escalate_at,omitempty"`
+	EscalatedToHuman bool       `json:"escalated_to_human,omitempty"`
+}
+
+// Intervention is one thing an Epic waits on or suffers, first-class: its
+// stable occurrence id (ID), what it is (Kind, Severity), whether it is open
+// (Status), whom it asks (Audience), where its evidence is (By, Pane,
+// InboxSeq, AmendID, HandBackSeq), and how corex resolved it (ResolvedAt,
+// ResolvedReason). Only corex writes a resolution, and only for the object the
+// intervention is about: a plain message or another object's approval never
+// resolves it.
+type Intervention struct {
+	ID             string               `json:"id"`
+	Kind           string               `json:"kind"`
+	Severity       string               `json:"severity"`
+	Status         string               `json:"status"`
+	Audience       InterventionAudience `json:"audience"`
+	By             core.Handle          `json:"by,omitempty"`
+	Pane           string               `json:"pane,omitempty"`
+	InboxSeq       int64                `json:"inbox_seq,omitempty"`
+	AmendID        string               `json:"amend_id,omitempty"`
+	HandBackSeq    int                  `json:"hand_back_seq,omitempty"`
+	Summary        string               `json:"summary,omitempty"`
+	Choices        []string             `json:"choices,omitempty"`
+	OpenedAt       time.Time            `json:"opened_at"`
+	ResolvedAt     *time.Time           `json:"resolved_at,omitempty"`
+	ResolvedReason string               `json:"resolved_reason,omitempty"`
+	// Unknown is what a later corex wrote here (unknown.go).
+	Unknown jsontext.Value `json:",embed"`
+}
+
+// Resolution names an intervention a commit resolved, and the reason it did.
+type Resolution struct {
+	ID     string `json:"id"`
+	Reason string `json:"resolved_reason"`
+}
+
+// Change is what one commit says happened to one Epic: upsert or remove, the
+// event's stable code, and the interventions it opened and resolved.
+type Change struct {
+	Kind     string       `json:"kind"`
+	Event    string       `json:"event"`
+	Opened   []string     `json:"opened,omitempty"`
+	Resolved []Resolution `json:"resolved,omitempty"`
+}
+
+// OutboxEntry is one immutable change of an Epic state, with the Hubs whose
+// journals it has to reach (Targets, the Hub directories; none for an Epic of
+// no Hub, which lives in its state alone). Seq numbers the Epic's outbox
+// entries from 1 and is the key a Hub's journal dedupes on.
+type OutboxEntry struct {
+	Seq      int64        `json:"seq"`
+	Rev      int64        `json:"rev"`
+	At       time.Time    `json:"at"`
+	Kind     string       `json:"kind"`
+	Event    string       `json:"event"`
+	Opened   []string     `json:"opened,omitempty"`
+	Resolved []Resolution `json:"resolved,omitempty"`
+	Targets  []string     `json:"targets,omitempty"`
+}
+
+// EpicState is sessions/<id>/state.json: the Epic's one committed record.
+// StateSeq is its revision, bumped by every commit that changes it; Starting
+// is the launch reservation made before the Epic's Rex session exists;
+// Lifecycle, Stopped, Progress, and Interventions are what the Epic is now;
+// PendingOutbox are the changes of recent commits not yet in every target
+// Hub's journal, and Applied is the highest outbox Seq each Hub's journal has
+// kept (its watermark).
+type EpicState struct {
+	Schema    int       `json:"schema"`
+	SessionID string    `json:"session_id"`
+	StateSeq  int64     `json:"state_seq"`
+	UpdatedAt time.Time `json:"updated_at"`
+
+	// Starting is the version-fenced reservation an `epic open --plan-id`
+	// made for this Epic before its Rex session existed (PlanID, OpID, the
+	// contract's expected digest, and whether its outcome is known).
+	Starting *EpicStarting `json:"starting,omitempty"`
+
+	Lifecycle *EpicLifecycle `json:"lifecycle,omitempty"`
+	Stopped   bool           `json:"stopped,omitempty"`
+
+	// OriginContract and OriginContractSHA256 are the contract path and its
+	// digest as revision 1 of the grant recorded them: the Epic's identity
+	// across revisions.
+	OriginContract       string `json:"origin_contract,omitempty"`
+	OriginContractSHA256 string `json:"origin_contract_sha256,omitempty"`
+	// GrantRevision is the head revision of the Epic's grant.
+	GrantRevision int `json:"grant_revision,omitempty"`
+
+	// Interventions is every intervention of the Epic, open ones and
+	// resolved ones, in the order they opened.
+	Interventions []Intervention `json:"interventions"`
+	// Progress is what the lead declared (`epic progress`); nil until it
+	// declares any.
+	Progress *EpicProgress `json:"progress,omitempty"`
+
+	OutboxSeq     int64         `json:"outbox_seq,omitempty"`
+	PendingOutbox []OutboxEntry `json:"pending_outbox,omitempty"`
+	// Applied is each target Hub's published watermark: the highest outbox
+	// Seq its journal has kept.
+	Applied map[string]int64 `json:"applied_seq,omitempty"`
+
+	// Unknown is what a later corex wrote here (unknown.go).
+	Unknown jsontext.Value `json:",embed"`
+}
+
+// EpicStarting states of a launch reservation: reserved (the claim was made
+// and the Rex session not yet created) and unknown (the outcome of the
+// creation is not known: reconcile the original operation before releasing).
+const (
+	StartingReserved = "reserved"
+	StartingUnknown  = "unknown"
+)
+
+// EpicStarting is the launch reservation `epic open --plan-id` commits before
+// it asks Rex for a session: the plan the Epic starts from (PlanID), the
+// operator's operation (OpID), the goal digest the plan expected
+// (ExpectedGoalSHA256, "" when it named none), and the reservation's state.
+type EpicStarting struct {
+	PlanID             string         `json:"plan_id"`
+	OpID               string         `json:"op_id"`
+	ExpectedGoalSHA256 string         `json:"expected_goal_sha256,omitempty"`
+	State              string         `json:"state"`
+	At                 time.Time      `json:"at"`
+	SessionID          string         `json:"session_id,omitempty"`
+	Unknown            jsontext.Value `json:",embed"`
+}
+
+// Note records c as a change of this commit, for the Hubs given (deduplicated
+// and sorted; none for an Epic of no Hub), appends it to the pending outbox,
+// and returns its outbox Seq. The caller commits the state that carries it
+// (CommitEpicState): the change is committed with the facts it describes.
+func (st *EpicState) Note(at time.Time, targets []string, c Change) int64 {
+	st.OutboxSeq++
+	e := OutboxEntry{Seq: st.OutboxSeq, Rev: st.StateSeq + 1, At: at.UTC(), Kind: c.Kind, Event: c.Event,
+		Opened: slices.Clip(slices.Clone(c.Opened)), Resolved: slices.Clip(slices.Clone(c.Resolved))}
+	for _, t := range targets {
+		if t != "" && !slices.Contains(e.Targets, t) {
+			e.Targets = append(e.Targets, t)
+		}
+	}
+	slices.Sort(e.Targets)
+	st.PendingOutbox = append(st.PendingOutbox, e)
+	return e.Seq
+}
+
+// Intervention returns the intervention of id, nil for none.
+func (st *EpicState) Intervention(id string) *Intervention {
+	if i := slices.IndexFunc(st.Interventions, func(x Intervention) bool { return x.ID == id }); i >= 0 {
+		return &st.Interventions[i]
+	}
+	return nil
+}
+
+// OpenInterventions is the interventions still open, in the order they opened.
+func (st EpicState) OpenInterventions() []Intervention {
+	var out []Intervention
+	for _, x := range st.Interventions {
+		if x.Status == InterventionOpen {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+// Paths of the state record and of a Hub's journal.
+
+func (p Paths) StatePath(id string) string {
+	return filepath.Join(p.SessionDir(id), "state.json")
+}
+
+func (p Paths) stateLockPath(id string) string {
+	return filepath.Join(p.SessionDir(id), "state.lock")
+}
+
+func (p Paths) hubJournalDir(dir string) string {
+	return filepath.Join(p.Extensions(), "hub-journal", hubDirHash(dir))
+}
+
+// HubJournalPath is the change journal of the Hub directory dir.
+func (p Paths) HubJournalPath(dir string) string {
+	return filepath.Join(p.hubJournalDir(dir), "journal.jsonl")
+}
+
+// LockEpicState serialises the writers of session id's state record and the
+// publisher of its outbox. It is held across one read, change, and write of
+// state.json, and while a journal line is appended; a journal lock is taken
+// inside it and never the other way around.
+func (s Store) LockEpicState(ctx context.Context, id string) (func(), error) {
+	return fsutil.Flock(ctx, s.P.stateLockPath(id))
+}
+
+// LockHubJournal serialises the appends to the journal of the Hub directory
+// dir. It is a leaf: its holder does file I/O to the journal alone.
+func (s Store) LockHubJournal(ctx context.Context, dir string) (func(), error) {
+	base := s.P.hubJournalDir(dir)
+	if err := os.MkdirAll(base, 0o700); err != nil {
+		return nil, err
+	}
+	return fsutil.Flock(ctx, filepath.Join(base, "journal.lock"))
+}
+
+// EpicStateOf reads session id's state record; ok is false when none was
+// committed. It takes no lock.
+func (s Store) EpicStateOf(id string) (EpicState, bool, error) {
+	var st EpicState
+	ok, err := readJSON(s.P.StatePath(id), &st)
+	if err != nil {
+		return st, false, fmt.Errorf("the state of %s: %w", id, err)
+	}
+	if ok && (st.Schema != EpicStateSchema || st.SessionID != id) {
+		return st, false, fmt.Errorf("the state of %s: schema %d of %q", id, st.Schema, st.SessionID)
+	}
+	return st, ok, nil
+}
+
+// EpicStates reads every committed state record under the sessions
+// directory, sorted by session id. A record that cannot be read is an error,
+// never skipped: a reader of the projection must see every Epic.
+func (s Store) EpicStates() ([]EpicState, error) {
+	entries, err := os.ReadDir(s.P.SessionsDir())
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("list Epic states: %w", err)
+	}
+	var out []EpicState
+	for _, ent := range entries {
+		if !ent.IsDir() || strings.HasPrefix(ent.Name(), ".") {
+			continue
+		}
+		var st EpicState
+		ok, err := readJSON(filepath.Join(s.P.SessionsDir(), ent.Name(), "state.json"), &st)
+		if err != nil {
+			return nil, fmt.Errorf("the state in %s: %w", ent.Name(), err)
+		}
+		if !ok {
+			continue
+		}
+		if st.Schema != EpicStateSchema || st.SessionID == "" {
+			return nil, fmt.Errorf("the state in %s: schema %d of %q", ent.Name(), st.Schema, st.SessionID)
+		}
+		out = append(out, st)
+	}
+	slices.SortFunc(out, func(a, b EpicState) int { return strings.Compare(a.SessionID, b.SessionID) })
+	return out, nil
+}
+
+// stateSync, when set, is called after each durable write the state record and
+// the journals make: the commit of a state, the append of a journal line, and
+// the commit that advances the applied watermark. A test crashes the store at
+// every one of them (TestEpicStateCrashAtEveryBoundary); production leaves it
+// nil.
+var stateSync func(point string)
+
+func stateSyncPoint(point string) {
+	if stateSync != nil {
+		stateSync(point)
+	}
+}
+
+// CommitEpicState changes session id's state record under its lock: it reads
+// the record (a fresh one for an Epic that has none), lets fn change it,
+// bumps StateSeq and UpdatedAt when the record changed, and writes it whole.
+// fn returning an error writes nothing and returns that error. An unchanged
+// record is not written and keeps its revision.
+func (s Store) CommitEpicState(ctx context.Context, id string, at time.Time, fn func(*EpicState) error) (EpicState, error) {
+	unlock, err := s.LockEpicState(ctx, id)
+	if err != nil {
+		return EpicState{}, err
+	}
+	defer unlock()
+	st, ok, err := s.EpicStateOf(id)
+	if err != nil {
+		return st, err
+	}
+	if !ok {
+		st = EpicState{Schema: EpicStateSchema, SessionID: id}
+	}
+	before, err := json.Marshal(st)
+	if err != nil {
+		return st, err
+	}
+	if err := fn(&st); err != nil {
+		return st, err
+	}
+	after, err := json.Marshal(st)
+	if err != nil {
+		return st, err
+	}
+	if ok && string(before) == string(after) {
+		return st, nil
+	}
+	st.Schema = EpicStateSchema
+	st.SessionID = id
+	st.StateSeq++
+	st.UpdatedAt = at.UTC()
+	if err := s.putEpicState(st); err != nil {
+		return st, err
+	}
+	return st, nil
+}
+
+// putEpicState writes st whole, atomically (fsutil.WriteAtomic: a temp file,
+// fsutil.Sync, and a rename). The caller holds LockEpicState.
+func (s Store) putEpicState(st EpicState) error {
+	if st.Schema != EpicStateSchema || st.SessionID == "" || st.StateSeq < 1 {
+		return fmt.Errorf("an Epic state needs its schema, its session, and a revision, not %d %q %d", st.Schema, st.SessionID, st.StateSeq)
+	}
+	b, err := json.Marshal(st)
+	if err != nil {
+		return err
+	}
+	if err := fsutil.WriteAtomic(s.P.StatePath(st.SessionID), append(b, '\n')); err != nil {
+		return err
+	}
+	stateSyncPoint("commit:" + st.SessionID)
+	return nil
+}
+
+// PublishEpicState publishes session id's pending outbox entries to the
+// journals of their target Hubs, then advances each Hub's applied watermark
+// and drops the entries every target has kept. It is idempotent: a change
+// already in a journal (its Session and Seq are) is not appended again, and a
+// crash before the watermark is written is made good by the next publish. An
+// entry with no target (an Epic of no Hub) is only dropped. It returns the
+// number of journal lines appended.
+func (s Store) PublishEpicState(ctx context.Context, id string) (int, error) {
+	unlock, err := s.LockEpicState(ctx, id)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
+	st, ok, err := s.EpicStateOf(id)
+	if err != nil || !ok || len(st.PendingOutbox) == 0 {
+		return 0, err
+	}
+	added := 0
+	for i := range st.PendingOutbox {
+		e := &st.PendingOutbox[i]
+		for _, hub := range e.Targets {
+			if st.Applied[hub] >= e.Seq {
+				continue
+			}
+			n, err := s.appendJournal(ctx, hub, id, *e)
+			if err != nil {
+				return added, err
+			}
+			added += n
+			if st.Applied == nil {
+				st.Applied = map[string]int64{}
+			}
+			st.Applied[hub] = e.Seq
+		}
+	}
+	pending := st.PendingOutbox[:0:0]
+	for _, e := range st.PendingOutbox {
+		if slices.ContainsFunc(e.Targets, func(hub string) bool { return st.Applied[hub] < e.Seq }) {
+			pending = append(pending, e)
+		}
+	}
+	st.PendingOutbox = pending
+	if err := s.putEpicState(st); err != nil {
+		return added, err
+	}
+	stateSyncPoint("applied:" + id)
+	return added, nil
+}
+
+// JournalEntry is one change of one of a Hub's Epics, as the Hub's journal
+// keeps it: its cursor (Seq, numbered from 1 in the journal), when it was
+// published, the Epic (Session), the state revision it came from (Rev), the
+// outbox Seq it is (OutSeq, what a repeat of the same change is told apart
+// by), and the change itself.
+type JournalEntry struct {
+	Schema   int          `json:"schema"`
+	Seq      int64        `json:"seq"`
+	At       time.Time    `json:"at"`
+	Session  string       `json:"session"`
+	Rev      int64        `json:"rev"`
+	OutSeq   int64        `json:"out_seq"`
+	Kind     string       `json:"kind"`
+	Event    string       `json:"event,omitempty"`
+	Opened   []string     `json:"opened,omitempty"`
+	Resolved []Resolution `json:"resolved,omitempty"`
+	// Unknown is what a later corex wrote here (unknown.go).
+	Unknown jsontext.Value `json:",embed"`
+}
+
+// journalLine is e as a journal keeps it: "<length> <crc32> <json>\n".
+func journalLine(e JournalEntry) ([]byte, error) {
+	b, err := json.Marshal(e)
+	if err != nil {
+		return nil, err
+	}
+	line := fmt.Appendf(nil, "%d %08x ", len(b), crc32.ChecksumIEEE(b))
+	line = append(line, b...)
+	line = append(line, '\n')
+	if len(line) > JournalMaxLine {
+		return nil, fmt.Errorf("a journal line is at most %d bytes, and this one is %d", JournalMaxLine, len(line))
+	}
+	return line, nil
+}
+
+// parseJournal reads the whole lines of a journal: the entries, and the
+// length of the whole prefix they came from. A line that does not parse, does
+// not have its length and checksum, or has no newline (one a writer died
+// writing) ends the prefix: what follows it is a torn tail, not read.
+func parseJournal(b []byte) (entries []JournalEntry, whole int) {
+	for len(b) > 0 {
+		i := bytes.IndexByte(b[:min(len(b), 24)], ' ')
+		if i <= 0 {
+			return entries, whole
+		}
+		n, err := strconv.Atoi(string(b[:i]))
+		if err != nil || n <= 0 {
+			return entries, whole
+		}
+		rest := b[i+1:]
+		if len(rest) < 9+n+1 {
+			return entries, whole
+		}
+		sum, err := strconv.ParseUint(string(rest[:8]), 16, 32)
+		if err != nil || rest[8] != ' ' {
+			return entries, whole
+		}
+		payload := rest[9 : 9+n]
+		if rest[9+n] != '\n' || crc32.ChecksumIEEE(payload) != uint32(sum) {
+			return entries, whole
+		}
+		var e JournalEntry
+		if err := json.Unmarshal(payload, &e); err != nil || e.Schema != EpicStateSchema || e.Seq < 1 || e.Session == "" {
+			return entries, whole
+		}
+		entries = append(entries, e)
+		whole += i + 1 + 9 + n + 1
+		b = rest[9+n+1:]
+	}
+	return entries, whole
+}
+
+// appendJournal appends e to the journal of the Hub directory hub unless the
+// journal has an entry of the same Epic at this outbox Seq or past it, which
+// it returns with 0. It returns how many lines it appended (0 or 1).
+func (s Store) appendJournal(ctx context.Context, hub, session string, e OutboxEntry) (int, error) {
+	unlock, err := s.LockHubJournal(ctx, hub)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
+	path := s.P.HubJournalPath(hub)
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return 0, err
+	}
+	buf := make([]byte, st.Size())
+	if _, err := f.ReadAt(buf, 0); err != nil && st.Size() > 0 {
+		return 0, err
+	}
+	entries, whole := parseJournal(buf)
+	if int64(whole) < st.Size() {
+		// A torn tail: the line a dead writer did not finish. Cut it off, so
+		// what is appended follows the last whole line.
+		if err := f.Truncate(int64(whole)); err != nil {
+			return 0, err
+		}
+	}
+	var seq int64
+	for _, x := range entries {
+		if x.Seq > seq {
+			seq = x.Seq
+		}
+		if x.Session == session && x.OutSeq >= e.Seq {
+			return 0, nil
+		}
+	}
+	j := JournalEntry{Schema: EpicStateSchema, Seq: seq + 1, At: e.At.UTC(), Session: session, Rev: e.Rev, OutSeq: e.Seq,
+		Kind: e.Kind, Event: e.Event, Opened: e.Opened, Resolved: e.Resolved}
+	line, err := journalLine(j)
+	if err != nil {
+		return 0, err
+	}
+	if _, err := f.WriteAt(line, int64(whole)); err != nil {
+		return 0, err
+	}
+	if err := fsutil.Sync(f); err != nil {
+		return 0, err
+	}
+	stateSyncPoint(fmt.Sprintf("journal:%s:%d", hub, j.Seq))
+	return 1, nil
+}
+
+// JournalSince reads the changes of the journal of the Hub directory dir after
+// the cursor since: at most limit of them (0 for all), the length of the whole
+// journal (its last cursor), and whether since is a cursor the journal cannot
+// honour (gap). A gap is a cursor past the journal's end, or one the journal
+// no longer reaches (it starts after since+1); a reader that gets one must
+// take the snapshot and start again from its cursor, never guess the changes
+// it missed. Nothing is written.
+func (s Store) JournalSince(dir string, since int64, limit int) (entries []JournalEntry, last int64, gap bool, err error) {
+	b, err := os.ReadFile(s.P.HubJournalPath(dir))
+	if errors.Is(err, fs.ErrNotExist) {
+		b, err = nil, nil
+	}
+	if err != nil {
+		return nil, 0, false, err
+	}
+	all, _ := parseJournal(b)
+	for _, x := range all {
+		if x.Seq > last {
+			last = x.Seq
+		}
+	}
+	if since < 0 || since > last {
+		return nil, last, true, nil
+	}
+	if len(all) > 0 && since > 0 && all[0].Seq > since+1 {
+		return nil, last, true, nil
+	}
+	for _, x := range all {
+		if x.Seq <= since {
+			continue
+		}
+		if limit > 0 && len(entries) == limit {
+			break
+		}
+		entries = append(entries, x)
+	}
+	return entries, last, false, nil
+}
+
+// Journal reads every entry of the journal of the Hub directory dir.
+func (s Store) Journal(dir string) ([]JournalEntry, error) {
+	e, _, _, err := s.JournalSince(dir, 0, 0)
+	return e, err
+}

@@ -1,0 +1,364 @@
+package store
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+)
+
+// stateTestStore is a store on a fresh state directory.
+func stateTestStore(t *testing.T) (Store, string) {
+	t.Helper()
+	home := t.TempDir()
+	return Store{P: Paths{Home: home}}, home
+}
+
+func mustCommit(t *testing.T, s Store, id string, at time.Time, fn func(*EpicState)) EpicState {
+	t.Helper()
+	st, err := s.CommitEpicState(context.Background(), id, at, func(st *EpicState) error {
+		fn(st)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("commit %s: %v", id, err)
+	}
+	return st
+}
+
+// A state record is what its last commit left: a revision per commit that
+// changed it, none for one that changed nothing, and what the commit wrote.
+func TestEpicStateCommitsOncePerChange(t *testing.T) {
+	s, _ := stateTestStore(t)
+	ctx := context.Background()
+	at := time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)
+	if st, ok, err := s.EpicStateOf("session:a"); err != nil || ok || st.StateSeq != 0 {
+		t.Fatalf("a fresh Epic has a state: %+v %v %v", st, ok, err)
+	}
+	st := mustCommit(t, s, "session:a", at, func(st *EpicState) {
+		st.Progress = &EpicProgress{Slices: []SliceProgress{{ID: "S1", Stage: StageReview}}, TotalSlices: 1, Revision: 1}
+	})
+	if st.StateSeq != 1 || st.Schema != EpicStateSchema || st.SessionID != "session:a" || !st.UpdatedAt.Equal(at) {
+		t.Fatalf("first commit: %+v", st)
+	}
+	// The same state again is no commit: the revision stands.
+	again := mustCommit(t, s, "session:a", at.Add(time.Minute), func(st *EpicState) {
+		st.Progress.TotalSlices = 1
+	})
+	if again.StateSeq != 1 || !again.UpdatedAt.Equal(at) {
+		t.Fatalf("an unchanged commit moved the revision: %+v", again)
+	}
+	// A change is a new revision, read back as written.
+	st = mustCommit(t, s, "session:a", at.Add(2*time.Minute), func(st *EpicState) {
+		st.Progress.Slices[0].Stage = StageDone
+	})
+	if st.StateSeq != 2 || st.Progress.Slices[0].Stage != StageDone {
+		t.Fatalf("second commit: %+v", st)
+	}
+	read, ok, err := s.EpicStateOf("session:a")
+	if err != nil || !ok || read.StateSeq != 2 || read.Progress.Slices[0].Stage != StageDone {
+		t.Fatalf("read back: %+v %v %v", read, ok, err)
+	}
+	// A fn that fails writes nothing and keeps the revision before it.
+	if _, err := s.CommitEpicState(ctx, "session:a", at, func(st *EpicState) error {
+		st.Progress = nil
+		return fmt.Errorf("no")
+	}); err == nil {
+		t.Fatal("a failing commit returned no error")
+	}
+	if read, _, _ := s.EpicStateOf("session:a"); read.StateSeq != 2 || read.Progress == nil {
+		t.Fatalf("a failing commit wrote: %+v", read)
+	}
+	if all, err := s.EpicStates(); err != nil || len(all) != 1 || all[0].SessionID != "session:a" {
+		t.Fatalf("every state: %+v %v", all, err)
+	}
+}
+
+// A change committed with its facts reaches the journal of each Hub it names,
+// once: a publish of what is already there appends nothing, the state's applied
+// watermark says where each Hub is, and a change of an Epic of no Hub is only
+// dropped from the outbox.
+func TestEpicStatePublishesEachChangeToEveryHubOnce(t *testing.T) {
+	s, _ := stateTestStore(t)
+	ctx := context.Background()
+	at := time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)
+	const hubA, hubB = "/hubs/alpha", "/hubs/billing"
+	st := mustCommit(t, s, "session:a", at, func(st *EpicState) {
+		st.Note(at, []string{hubB, hubA, hubB}, Change{Kind: JournalUpsert, Event: "opened"})
+	})
+	if len(st.PendingOutbox) != 1 || !slices.Equal(st.PendingOutbox[0].Targets, []string{hubA, hubB}) || st.OutboxSeq != 1 {
+		t.Fatalf("outbox: %+v", st)
+	}
+	if n, err := s.PublishEpicState(ctx, "session:a"); err != nil || n != 2 {
+		t.Fatalf("publish: %d %v", n, err)
+	}
+	for _, hub := range []string{hubA, hubB} {
+		got, err := s.Journal(hub)
+		if err != nil || len(got) != 1 || got[0].Seq != 1 || got[0].Session != "session:a" || got[0].OutSeq != 1 || got[0].Kind != JournalUpsert {
+			t.Fatalf("journal of %s: %+v %v", hub, got, err)
+		}
+	}
+	if n, err := s.PublishEpicState(ctx, "session:a"); err != nil || n != 0 {
+		t.Fatalf("second publish appended: %d %v", n, err)
+	}
+	if read, _, _ := s.EpicStateOf("session:a"); len(read.PendingOutbox) != 0 || read.Applied[hubA] != 1 || read.Applied[hubB] != 1 {
+		t.Fatalf("after publish: %+v", read)
+	}
+	// A second change, of an Epic of no Hub, never reaches a journal.
+	st = mustCommit(t, s, "session:a", at.Add(time.Minute), func(st *EpicState) {
+		st.Note(at.Add(time.Minute), nil, Change{Kind: JournalUpsert, Event: "proposed"})
+	})
+	if n, err := s.PublishEpicState(ctx, "session:a"); err != nil || n != 0 {
+		t.Fatalf("publish of a change of no Hub: %d %v", n, err)
+	}
+	if read, _, _ := s.EpicStateOf("session:a"); len(read.PendingOutbox) != 0 || read.OutboxSeq != 2 || st.StateSeq != 2 {
+		t.Fatalf("no-Hub change: %+v", read)
+	}
+	if got, _ := s.Journal(hubA); len(got) != 1 {
+		t.Fatalf("a change of no Hub reached a journal: %+v", got)
+	}
+}
+
+// A journal reads by cursor: the entries after it, the last cursor, at most
+// the limit asked, and a gap for a cursor the journal cannot honour.
+func TestJournalSincePagesByCursorAndNamesGaps(t *testing.T) {
+	s, _ := stateTestStore(t)
+	ctx := context.Background()
+	at := time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)
+	const hub = "/hubs/alpha"
+	for i := range 3 {
+		mustCommit(t, s, "session:a", at.Add(time.Duration(i)*time.Minute), func(st *EpicState) {
+			st.Note(at, []string{hub}, Change{Kind: JournalUpsert, Event: fmt.Sprintf("event-%d", i)})
+		})
+		if _, err := s.PublishEpicState(ctx, "session:a"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, last, gap, err := s.JournalSince(hub, 0, 2)
+	if err != nil || gap || len(got) != 2 || last != 3 || got[0].Seq != 1 || got[1].Seq != 2 {
+		t.Fatalf("first page: %+v last %d gap %v %v", got, last, gap, err)
+	}
+	got, last, gap, err = s.JournalSince(hub, 2, 0)
+	if err != nil || gap || len(got) != 1 || last != 3 || got[0].Seq != 3 || got[0].Event != "event-2" {
+		t.Fatalf("second page: %+v last %d gap %v %v", got, last, gap, err)
+	}
+	if got, _, gap, _ := s.JournalSince(hub, 3, 0); len(got) != 0 || gap {
+		t.Fatalf("a cursor at the end: %+v gap %v", got, gap)
+	}
+	if got, last, gap, _ := s.JournalSince(hub, 9, 0); !gap || len(got) != 0 || last != 3 {
+		t.Fatalf("a cursor past the end: %+v last %d gap %v", got, last, gap)
+	}
+	if _, _, gap, _ := s.JournalSince("/hubs/never", 0, 0); gap {
+		t.Fatal("an empty journal is a gap at cursor 0")
+	}
+	if _, _, gap, _ := s.JournalSince("/hubs/never", 1, 0); !gap {
+		t.Fatal("a cursor in an empty journal is no gap")
+	}
+	// A journal that starts after the cursor cannot honour it.
+	path := s.P.HubJournalPath("/hubs/billing")
+	line, err := journalLine(JournalEntry{Schema: EpicStateSchema, Seq: 5, At: at, Session: "session:a", Rev: 1, OutSeq: 1, Kind: JournalUpsert})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, line, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, last, gap, _ := s.JournalSince("/hubs/billing", 2, 0); !gap || len(got) != 0 || last != 5 {
+		t.Fatalf("a journal that starts after the cursor: %+v last %d gap %v", got, last, gap)
+	}
+}
+
+// A journal line a dead writer left half written is not read, and the next
+// append cuts it off: what is appended follows the last whole line, numbered
+// after it.
+func TestJournalCutsATornTail(t *testing.T) {
+	s, _ := stateTestStore(t)
+	ctx := context.Background()
+	at := time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)
+	const hub = "/hubs/alpha"
+	mustCommit(t, s, "session:a", at, func(st *EpicState) { st.Note(at, []string{hub}, Change{Kind: JournalUpsert, Event: "one"}) })
+	if _, err := s.PublishEpicState(ctx, "session:a"); err != nil {
+		t.Fatal(err)
+	}
+	path := s.P.HubJournalPath(hub)
+	whole, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A second line, cut part way: its length, checksum, and but half its JSON.
+	statePath := s.P.StatePath("session:b")
+	mustCommit(t, s, "session:b", at, func(st *EpicState) { st.Note(at, []string{hub}, Change{Kind: JournalUpsert, Event: "two"}) })
+	before, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.PublishEpicState(ctx, "session:b"); err != nil {
+		t.Fatal(err)
+	}
+	both, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	torn := both[:len(whole)+(len(both)-len(whole))/2]
+	if err := os.WriteFile(path, torn, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// The crash landed after the journal line and before the watermark: the
+	// state still has the change pending.
+	if err := os.WriteFile(statePath, before, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.Journal(hub); err != nil || len(got) != 1 || got[0].Session != "session:a" {
+		t.Fatalf("a torn line was read: %+v %v", got, err)
+	}
+	// The next publish cuts the torn tail off and appends the change once,
+	// after the whole line.
+	if n, err := s.PublishEpicState(ctx, "session:b"); err != nil || n != 1 {
+		t.Fatalf("publish after a torn tail: %d %v", n, err)
+	}
+	got, err := s.Journal(hub)
+	if err != nil || len(got) != 2 || got[1].Seq != 2 || got[1].Session != "session:b" {
+		t.Fatalf("journal after the cut: %+v %v", got, err)
+	}
+}
+
+// copyTree copies every file under src into dst, keeping the paths.
+func copyTree(t *testing.T, src, dst string) {
+	t.Helper()
+	err := filepath.Walk(src, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
+		}
+		out := filepath.Join(dst, rel)
+		if info.IsDir() {
+			return os.MkdirAll(out, 0o700)
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if err := os.MkdirAll(filepath.Dir(out), 0o700); err != nil {
+			return err
+		}
+		return os.WriteFile(out, b, 0o600)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Changes committed to an Epic's state outbox reach each of its Hubs' journals
+// once and only once, through a crash at every durable write there is: a
+// commit of the state, the append of a journal line, and the commit that
+// advances the applied watermark. Recovered from any of them, each journal
+// holds every change committed up to the crash, in order, nothing twice and
+// nothing missing; the state's outbox is empty; and its applied watermark and
+// its outbox sequence say the same as the journal read from zero.
+func TestEpicStateCrashAtEveryBoundary(t *testing.T) {
+	ctx := context.Background()
+	at := time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)
+	const session = "session:crash"
+	hubs := []string{"/hubs/alpha", "/hubs/billing"}
+	// What the run commits: one change per step, each naming both Hubs, and
+	// one that names none (it reaches no journal).
+	changes := []Change{
+		{Kind: JournalUpsert, Event: "opened", Opened: []string{"i1"}},
+		{Kind: JournalUpsert, Event: "resolved", Resolved: []Resolution{{ID: "i1", Reason: "answered"}}, Opened: []string{"i2"}},
+		{Kind: JournalUpsert, Event: "no_hub"},
+		{Kind: JournalRemove, Event: "closed"},
+	}
+	targets := [][]string{hubs, hubs, nil, hubs}
+	// The whole run, with a snapshot of the state directory taken after every
+	// durable write it makes: each one is a place a crash could land.
+	type crashed struct {
+		home  string
+		point string
+	}
+	var shots []crashed
+	home := t.TempDir()
+	stateSync = func(point string) {
+		dst := filepath.Join(t.TempDir(), "state")
+		copyTree(t, home, dst)
+		shots = append(shots, crashed{home: dst, point: fmt.Sprintf("%02d %s", len(shots), point)})
+	}
+	s := Store{P: Paths{Home: home}}
+	for i, c := range changes {
+		mustCommit(t, s, session, at.Add(time.Duration(i)*time.Minute), func(st *EpicState) {
+			st.Note(at, targets[i], c)
+		})
+		if _, err := s.PublishEpicState(ctx, session); err != nil {
+			stateSync = nil
+			t.Fatal(err)
+		}
+	}
+	stateSync = nil
+	if len(shots) < 2*len(changes)+2*len(hubs) {
+		t.Fatalf("only %d durable boundaries were seen, want at least %d", len(shots), 2*len(changes)+2*len(hubs))
+	}
+	for _, shot := range shots {
+		t.Run(shot.point, func(t *testing.T) {
+			s := Store{P: Paths{Home: shot.home}}
+			// Recovery: publish what the crash left pending, and nothing else.
+			if _, err := s.PublishEpicState(ctx, session); err != nil {
+				t.Fatalf("recover: %v", err)
+			}
+			if n, err := s.PublishEpicState(ctx, session); err != nil || n != 0 {
+				t.Errorf("a second recovery appended %d (%v)", n, err)
+			}
+			st, ok, err := s.EpicStateOf(session)
+			if err != nil || !ok {
+				t.Fatalf("the state after recovery: %v", err)
+			}
+			if len(st.PendingOutbox) != 0 {
+				t.Errorf("the outbox is not empty after recovery: %+v", st.PendingOutbox)
+			}
+			for _, hub := range hubs {
+				// The changes committed up to the crash that name this Hub.
+				var want []OutboxEntry
+				for i, c := range changes {
+					if !slices.Contains(targets[i], hub) || int64(i+1) > st.OutboxSeq {
+						continue
+					}
+					want = append(want, OutboxEntry{Seq: int64(i + 1), Kind: c.Kind, Event: c.Event, Opened: c.Opened, Resolved: c.Resolved})
+				}
+				got, last, gap, err := s.JournalSince(hub, 0, 0)
+				if err != nil || gap {
+					t.Fatalf("journal of %s: %v gap %v", hub, err, gap)
+				}
+				if int64(len(got)) != last {
+					t.Errorf("%s: %d entries, last cursor %d", hub, len(got), last)
+				}
+				if len(got) != len(want) {
+					t.Fatalf("%s: changes %d (%+v), want %d (%+v)", hub, len(got), got, len(want), want)
+				}
+				for i, x := range got {
+					if x.Seq != int64(i+1) || x.Session != session || x.OutSeq != want[i].Seq || x.Kind != want[i].Kind || x.Event != want[i].Event ||
+						!slices.Equal(x.Opened, want[i].Opened) || !slices.Equal(x.Resolved, want[i].Resolved) {
+						t.Errorf("%s: change %d is %+v, want %+v", hub, i, x, want[i])
+					}
+				}
+				var wantApplied int64
+				if len(want) > 0 {
+					wantApplied = want[len(want)-1].Seq
+				}
+				if st.Applied[hub] != wantApplied {
+					t.Errorf("%s: applied watermark %d, want %d", hub, st.Applied[hub], wantApplied)
+				}
+			}
+			// Publishing again is a no-op: every change reached every target once.
+			if n, err := s.PublishEpicState(ctx, session); err != nil || n != 0 {
+				t.Errorf("publish after a clean recovery appended %d (%v)", n, err)
+			}
+		})
+	}
+}
