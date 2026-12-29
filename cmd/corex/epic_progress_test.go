@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -39,14 +40,13 @@ func TestEpicProgressIsValidatedFirst(t *testing.T) {
 		{[]string{"epic", "progress", "--branch", "x/s1"}, 2, "invalid_input"},
 		{[]string{"epic", "progress", "--plan", "most"}, 2, "invalid_input"},
 		{[]string{"epic", "progress", "S1=done", "--clear"}, 2, "usage"},
+		// A branch among the Slices is one only behind --branch, and a stage that is misspelled is never one.
+		{[]string{"epic", "progress", "S1=done", "S2=x/s2"}, 2, "invalid_input"},
+		{[]string{"epic", "progress", "S2=implementng", "--branch", "S1=x/s1"}, 2, "invalid_input"},
+		{[]string{"epic", "progress", "S2=implementng:Read a/b", "--branch", "S1=x/s1"}, 2, "invalid_input"},
 		{[]string{"epic", "progress", "--input", `{"unknown":1}`}, 2, "usage"},
 		{[]string{"mail", "send", "--to", "codex-01", "--subject", "s", "--body", "b", "--progress", "S1=wip"}, 2, "invalid_input"},
 	})
-	// Several branches behind one --branch: the next step says it for each.
-	code, env := machine(t, "epic", "progress", "S1=done", "S2=implementing:It's on", "--branch", "S1=x/s1", "S2=x/s2", "--dry-run")
-	if want := `corex epic progress S1=done 'S2=implementing:It'\''s on' --branch 'S2=x/s2' --branch 'S1=x/s1' --dry-run`; code != 2 || nextOf(env.Error.NextAction) != want {
-		t.Errorf("exit %d, next %s\nwant %s", code, nextOf(env.Error.NextAction), want)
-	}
 	for _, f := range []string{marker, state} {
 		if _, err := os.Stat(f); err == nil {
 			t.Errorf("a refused report made %s", f)
@@ -364,5 +364,20 @@ func TestAReportBesideACommandThatRanBefore(t *testing.T) {
 	res, err := reporting(part)(c, cli.Input{Flags: map[string][]string{"progress": {"S1=review"}}})
 	if err == nil || len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "`corex epic progress S1=review`") || stage() != store.StageDone {
 		t.Errorf("part of it took effect: %+v %v, stage %s", res, err, stage())
+	}
+}
+
+// Several branches may follow one --branch, as agents write it.
+func TestOneBranchFlagTakesSeveral(t *testing.T) {
+	c, err := progressChange(cli.Input{Args: map[string][]string{"slice": {"S1=done", "S2=implementing:Read a/b", "S2=x/s2"}}, Flags: map[string][]string{"branch": {"S1=x/s1"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, s := range c.Slices {
+		got[s.ID] = string(*s.Stage) + " " + *s.Branch
+	}
+	if want := map[string]string{"S1": "done x/s1", "S2": "implementing x/s2"}; !maps.Equal(got, want) {
+		t.Errorf("recorded %v, want %v", got, want)
 	}
 }

@@ -153,6 +153,24 @@ func validatePostFlags(in cli.Input) error {
 	return nil
 }
 
+// answerComes stands beside what an agent sent that asks for an answer, and
+// beside a mailbox with nothing new: the two places it would poll from.
+const answerComes = "an answer arrives as a notice after you end your turn: do not wait or look for it in this one"
+
+// awaited adds the note to what was sent when a message of kind asks for an
+// answer.
+func awaited(sent map[string]any, kind string) map[string]any {
+	if core.RequestKinds[kind] {
+		return withNote(sent)
+	}
+	return sent
+}
+
+func withNote(data map[string]any) map[string]any {
+	data["note"] = answerComes
+	return data
+}
+
 func mailSend(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if err := validatePostFlags(in); err != nil {
 		return cli.Result{}, err
@@ -197,7 +215,7 @@ func mailSend(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if sent["id"] == nil && sent["inbox_seq"] != nil {
 		return cli.Result{Data: sent, Human: line(fmt.Sprintf("Kept in the Hub's inbox as #%v (routed to %v)", sent["inbox_seq"], sent["routed_to"]))}, nil
 	}
-	return cli.Result{Data: sent, Human: line(fmt.Sprintf("Sent %v to %v", sent["id"], sent["to"]))}, nil
+	return cli.Result{Data: awaited(sent, in.Str("kind")), Human: line(fmt.Sprintf("Sent %v to %v", sent["id"], sent["to"]))}, nil
 }
 
 func mailReply(c *cli.Ctx, in cli.Input) (cli.Result, error) {
@@ -226,7 +244,7 @@ func mailReply(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if sent["inbox_seq"] != nil {
 		return cli.Result{Data: sent, Human: line(fmt.Sprintf("Kept in the Hub's inbox as #%v, the answer to #%v", sent["inbox_seq"], sent["in_reply_to"]))}, nil
 	}
-	return cli.Result{Data: sent, Human: line(fmt.Sprintf("Replied %v to %v", sent["id"], sent["to"]))}, nil
+	return cli.Result{Data: awaited(sent, in.Str("kind")), Human: line(fmt.Sprintf("Replied %v to %v", sent["id"], sent["to"]))}, nil
 }
 
 // mailRead reads messages where they are, unread ones too: the caller's own, and for the live
@@ -338,7 +356,10 @@ func mailDrain(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		}
 		return cli.Result{Data: data, Human: drainedForTurnText(res.Drained, res.Passive, res.Remaining), Incomplete: callErr != nil}, callErr
 	}
-	data := cli.List[map[string]any]{Items: res.Drained, Total: len(res.Drained), Truncated: len(res.Drained) >= in.Int("limit")}
+	data := map[string]any{"items": res.Drained, "total": len(res.Drained), "truncated": len(res.Drained) >= in.Int("limit")}
+	if len(res.Drained) == 0 && callErr == nil {
+		withNote(data)
+	}
 	return cli.Result{Data: data, Human: drainedText(res.Drained), Incomplete: callErr != nil}, callErr
 }
 

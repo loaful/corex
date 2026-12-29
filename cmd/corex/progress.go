@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"fmt"
 	"strings"
 	"time"
 
@@ -69,10 +68,11 @@ func progressChange(in cli.Input) (c store.ProgressChange, err error) {
 		add    func(string) error
 	}{{"<slice>", in.Args["slice"], c.AddStage}, {"--branch", in.All("branch"), c.AddBranch}, {"--note", in.All("note"), c.AddNote}} {
 		for _, v := range p.values {
-			if err := p.add(v); err != nil {
-				if next := strayBranch(in); next != "" && p.field == "<slice>" {
-					return c, bad("--branch", fmt.Errorf("--branch takes one ID=BRANCH: say it again for each")).WithNext(next)
-				}
+			add := p.add
+			if p.field == "<slice>" && in.Has("branch") && isBranch(v) {
+				add = c.AddBranch // --branch S1=a/b S2=c/d: the flag has the first alone
+			}
+			if err := add(v); err != nil {
 				return c, bad(p.field, err)
 			}
 		}
@@ -89,35 +89,11 @@ func progressChange(in cli.Input) (c store.ProgressChange, err error) {
 	return c, nil
 }
 
-// strayBranch is the whole command for one whose --branch was followed by
-// several ID=BRANCH, of which only the first is the flag's; "" for any other.
-func strayBranch(in cli.Input) string {
-	if !in.Has("branch") {
-		return ""
-	}
-	line, flags := []string{"corex", "epic", "progress"}, []string{}
-	for _, v := range in.Args["slice"] {
-		var one store.ProgressChange
-		switch {
-		case one.AddStage(v) == nil:
-			line = append(line, core.ShellWord(v))
-		case one.AddBranch(v) == nil:
-			flags = append(flags, "--branch", core.ShellWord(v))
-		default:
-			return ""
-		}
-	}
-	for _, name := range []string{"branch", "note", "drop", "plan", "goal-id", "summary", "fields"} {
-		for _, v := range in.All(name) {
-			flags = append(flags, "--"+name, core.ShellWord(v))
-		}
-	}
-	for _, name := range []string{"replace", "clear", "dry-run"} {
-		if in.Bool(name) {
-			flags = append(flags, "--"+name)
-		}
-	}
-	return strings.Join(append(line, flags...), " ")
+// isBranch says that v, ID=VALUE, names a branch and can name no stage: its
+// value has a "/", which no stage has, and no ":", which no branch has.
+func isBranch(v string) bool {
+	_, value, ok := strings.Cut(v, "=")
+	return ok && strings.Contains(value, "/") && !strings.Contains(value, ":")
 }
 
 // progressFlag is the flag by which a lead reports a stage with the message or

@@ -297,8 +297,11 @@ func agentSummon(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		return summonCouncil(c, env, loc, req, res, timeout)
 	}
 	d := summonData(res)
-	if res.Block == "" || res.DryRun {
+	if res.DryRun {
 		return cli.Result{Data: d}, nil
+	}
+	if res.Block == "" {
+		return cli.Result{Data: withNote(d)}, nil
 	}
 	wctx, wcancel := within(c, timeout)
 	st, err := env.AwaitStartup(wctx, res.Block, res.Harness)
@@ -328,7 +331,7 @@ func agentSummon(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		// Launched, not adopted: the mail waits, the user must look at the pane.
 		return cli.Result{Data: d}, notAdopted(res.Block, st.Status, "%s was launched in %s but not adopted (%s); the user should look at its pane", target, res.Block, st.Status).With("startup", st.Status)
 	}
-	return cli.Result{Data: d}, nil
+	return cli.Result{Data: withNote(d)}, nil
 }
 
 // summonCouncil awaits the seats a council launched and returns every

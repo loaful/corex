@@ -134,6 +134,10 @@ func TestALeadReadsItsSessionsMail(t *testing.T) {
 	if code, env := machine(t, "mail", "drain"); code != 0 || unread() != 0 {
 		t.Errorf("the drain after it: exit %d %+v, %d left unread", code, env.Error, unread())
 	}
+	// With nothing new, the drain says how an answer comes, since here an agent would poll.
+	if code, env := machine(t, "mail", "drain"); code != 0 || !strings.Contains(string(env.Data), `"items":[],"note":"`+answerComes) {
+		t.Errorf("an empty drain: exit %d %s", code, env.Data)
+	}
 	t.Setenv("REX_BLOCK", "block:claude-02")
 	if code, env := machine(t, "mail", "read", sent.ID); code != 4 {
 		t.Errorf("a member that is no lead reads a peer's mail: exit %d %s", code, env.Data)

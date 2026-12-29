@@ -522,7 +522,7 @@ func commands() []*cli.Command {
 			Args: []cli.Arg{rest("slice", cli.KindSingleLine, false, "ID=STAGE or ID=STAGE:TITLE, such as S1=review; the stages are "+store.Stages)},
 			Flags: []cli.Flag{
 				f("summary", cli.KindBody, "how the whole stands, in your words: text, @FILE, or -"),
-				rep(f("branch", cli.KindSingleLine, "ID=BRANCH: the branch a Slice is on")),
+				rep(f("branch", cli.KindSingleLine, "ID=BRANCH: the branch a Slice is on; more may follow it, S1=x/s1 S2=x/s2")),
 				rep(f("note", cli.KindSingleLine, "ID=NOTE: a line about a Slice, such as why it is blocked")),
 				rep(f("drop", cli.KindSingleLine, "ID: a Slice that is no part of the plan any more")),
 				enum("plan", []string{"open", "complete"}, "open while Slices are still to be named, so no percent is shown (default: complete, or as it was)"),

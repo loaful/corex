@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -396,6 +397,9 @@ func (j *jobWorld) ends(ok bool, why string) {
 	}
 }
 
+// epicBranch is the branch corex made for the Epic, which is no Slice's.
+var epicBranch = regexp.MustCompile(`^epic/greet-[0-9a-f]{16}$`)
+
 // An implementer starts: from its brief to the first line of code.
 func (j *jobWorld) starts1() {
 	heads := func() []string {
@@ -416,7 +420,7 @@ func (j *jobWorld) starts1() {
 	}
 	_ = json.Unmarshal(id, &rec)
 	// Its Slice's branch, beside the ones the repository and the Epic have.
-	cut := slices.DeleteFunc(heads(), func(b string) bool { return slices.Contains(before, b) || strings.HasPrefix(b, "epic/") })
+	cut := slices.DeleteFunc(heads(), func(b string) bool { return slices.Contains(before, b) || epicBranch.MatchString(b) })
 	j.ends(len(st) == 2 && st["S1"] == "implementing" && left == 0 && rec.Task != "" && len(cut) > 0, fmt.Sprintf("stages %v, %d unread, pane label %q, branches %v", st, left, rec.Task, cut))
 }
 
