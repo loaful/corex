@@ -47,7 +47,7 @@ func hubBell(kind, subject, amendState string) (b bell, known bool) {
 		return bellRing, true
 	case store.InboxAttention:
 		switch subject {
-		case attentionWaiting, attentionLeadLeft, attentionStopThrash, attentionLeadStalled, attentionLeadError, attentionLeadLimit, attentionWatcherStopped, attentionStandsStill, attentionQuestion, attentionAnswer:
+		case attentionWaiting, attentionLeadLeft, attentionStopThrash, attentionLeadStalled, attentionLeadError, attentionLeadLimit, attentionStandsStill, attentionQuestion, attentionAnswer:
 			return bellRing, true
 		case attentionGuardDenied, attentionStopped:
 			return bellSilent, true

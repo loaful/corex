@@ -569,3 +569,72 @@ func TestChildrenOfAreReadFromTheOS(t *testing.T) {
 		t.Errorf("children %+v have no sleep", children)
 	}
 }
+
+func TestStandstillAndLeadStalledAutoResolveOnRecovery(t *testing.T) {
+	ctx := context.Background()
+	t.Run("standstill resolves when debts clear or activity resumes, not on nil Obligations", func(t *testing.T) {
+		w := newStillWorld(t)
+		w.clock = w.clock.Add(standsStillAfter + time.Minute)
+		if got := w.heard(); len(got) != 1 {
+			t.Fatalf("expected 1 standstill notice, got %d", len(got))
+		}
+		st, ok, err := w.Store.EpicStateOf(w.key.SessionID)
+		if err != nil || !ok || len(st.OpenInterventions()) != 1 || st.OpenInterventions()[0].Kind != store.InterventionStandstill {
+			t.Fatalf("open interventions = %+v ok=%v err=%v, want 1 open standstill", st.OpenInterventions(), ok, err)
+		}
+		// Unreadable/nil Obligations + nil term must preserve open standstill.
+		w.resolveStandstillIfMoved(ctx, w.key, SessionView{Obligations: nil}, nil)
+		st, _, _ = w.Store.EpicStateOf(w.key.SessionID)
+		if len(st.OpenInterventions()) != 1 {
+			t.Fatalf("nil Obligations resolved standstill prematurely: %+v", st.Interventions)
+		}
+		// Explicit empty Obligations clears standstill.
+		w.clock = w.clock.Add(time.Minute)
+		w.resolveStandstillIfMoved(ctx, w.key, SessionView{Obligations: []ViewObligation{}}, nil)
+		st, _, _ = w.Store.EpicStateOf(w.key.SessionID)
+		if len(st.OpenInterventions()) != 0 {
+			t.Fatalf("empty Obligations did not resolve standstill: %+v", st.Interventions)
+		}
+		if st.Interventions[0].ResolvedReason != resolveRecovered {
+			t.Fatalf("resolved_reason = %q, want %q", st.Interventions[0].ResolvedReason, resolveRecovered)
+		}
+	})
+
+	t.Run("lead_stalled resolves only for the stalled lead's own recovery or takeover", func(t *testing.T) {
+		e, key, _ := leadAttentionWorld(t)
+		lead := recordOf(t, e, "claude-01")
+		inc := e.incarnationOf(lead.Handle)
+		if _, _, err := e.openIntervention(ctx, InterventionRequest{
+			Session: key.SessionID, Kind: store.InterventionLeadStalled, Occurrence: "stall-1",
+			By: lead.Handle, Incarnation: inc, Summary: "lead stalled", At: e.Now(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		// A healthy turn of another handle leaves lead_stalled open.
+		other := seed{Handle: "claude-02", Kind: core.Claude, Role: implementerRole, Server: key.Server, SessionID: key.SessionID, BlockID: "block:other", AgentPID: os.Getpid(), AdoptedAt: e.Now()}
+		add(t, e, other)
+		e.clearTurnError(ctx, core.Claude, Location{Server: key.Server, Block: "block:other"}, HookInput{})
+		st, _, _ := e.Store.EpicStateOf(key.SessionID)
+		if len(st.OpenInterventions()) != 1 {
+			t.Fatalf("another agent resolved lead_stalled: %+v", st.Interventions)
+		}
+		// A healthy turn of the lead itself resolves lead_stalled as recovered.
+		e.clearTurnError(ctx, core.Claude, Location{Server: key.Server, Block: lead.BlockID}, HookInput{})
+		st, _, _ = e.Store.EpicStateOf(key.SessionID)
+		if len(st.OpenInterventions()) != 0 || st.Interventions[0].ResolvedReason != resolveRecovered {
+			t.Fatalf("lead's own turn did not resolve lead_stalled: %+v", st.Interventions)
+		}
+		// Re-open a second stall and verify takeover resolves it as taken_over.
+		if _, _, err := e.openIntervention(ctx, InterventionRequest{
+			Session: key.SessionID, Kind: store.InterventionLeadStalled, Occurrence: "stall-2",
+			By: lead.Handle, Incarnation: inc, Summary: "lead stalled again", At: e.Now().Add(time.Minute),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		e.resolveTakenOverFaults(ctx, key.SessionID, []faultLead{{By: "claude-99", Incarnation: "new"}}, e.Now().Add(2*time.Minute))
+		st, _, _ = e.Store.EpicStateOf(key.SessionID)
+		if len(st.OpenInterventions()) != 0 || st.Interventions[1].ResolvedReason != resolveTakenOver {
+			t.Fatalf("takeover did not resolve lead_stalled: %+v", st.Interventions)
+		}
+	})
+}

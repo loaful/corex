@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"slices"
@@ -33,12 +34,20 @@ func TestSlicesNamedInASubject(t *testing.T) {
 		"Review S1/S2":                         {"S1", "S2"},
 		"the S-curve in S3's diagram, 第 S2 部分": {"S2", "S3"},
 	} {
-		if got := slicesNamed(subject, plan); !slices.Equal(got, want) {
+		if got := slicesNamed(subject, plan, true); !slices.Equal(got, want) {
 			t.Errorf("%q names %q, want %q", subject, got, want)
 		}
 	}
-	if got := slicesNamed("have a look", plan[:1]); !slices.Equal(got, []string{"S1"}) {
-		t.Errorf("a plan of one Slice: %q", got)
+	if got := slicesNamed("have a look", plan[:1], true); !slices.Equal(got, []string{"S1"}) {
+		t.Errorf("a declared plan of one Slice: %q", got)
+	}
+	// Pre-declaration discovery never attributes unnamed subjects even with a
+	// single discovered branch.
+	if got := slicesNamed("have a look", plan[:1], false); len(got) != 0 {
+		t.Errorf("undeclared single Slice matched unnamed subject: %q", got)
+	}
+	if got := slicesNamed("Review S1", plan[:1], false); !slices.Equal(got, []string{"S1"}) {
+		t.Errorf("undeclared explicit mention: %q", got)
 	}
 }
 
@@ -65,6 +74,28 @@ func TestWorkBranchesAreTheEpicsOwn(t *testing.T) {
 		"another Epic's branch is not":        {"billing", "", plan("", ""), nil},
 		"the worktree's own, of no Slice":     {"billing", "epic/login-1a2b", plan("", ""), []workBranch{{"epic/login-1a2b", ""}}},
 		"the worktree's own, of the one":      {"billing", "epic/login-1a2b", plan(""), []workBranch{{"epic/login-1a2b", "S1"}}},
+		// Pre-declaration (plan == nil) branch discovery:
+		"pre-declaration discovers <epic>/s* sorted numerically": {
+			"cache", "", nil,
+			[]workBranch{
+				{"cache/s1-core", "S1"},
+				{"cache/s2-disk", ""},
+				{"cache/s2-disk-again", ""},
+				{"cache/s20-late", "S20"},
+			},
+		},
+		"pre-declaration discovers single <epic>/s1": {
+			"login", "", nil,
+			[]workBranch{{"login/s1", "S1"}},
+		},
+		"pre-declaration discovers exclusive worktree branch": {
+			"billing", "cache/s1-core", nil,
+			[]workBranch{{"cache/s1-core", "S1"}},
+		},
+		"pre-declaration excludes epic/ scope from Slice attribution": {
+			"epic", "epic/s1-billing-2222", nil,
+			[]workBranch{{"epic/s1-billing-2222", ""}},
+		},
 	} {
 		if got := workBranches(c.epic, c.head, local, c.plan); !slices.Equal(got, c.want) {
 			t.Errorf("%s: %v, want %v", name, got, c.want)
@@ -86,9 +117,9 @@ func commitAt(t *testing.T, dir, subject string, at time.Time) string {
 	return diffGit(t, dir, "rev-parse", "HEAD")
 }
 
-// A lead that reports once and then only works: the list of Epics follows the
-// work, by the commits on the Slices' branches and by the mail with the
-// reviewer, beside the lead's record, which stays as it was.
+// A lead that reports once and then only works: HubSupervisor refreshes cached
+// Observed progress onto EpicState, and cold readers (cockpitEpic,
+// ReadCockpitView, EpicStateOf) read that cache without touching git.
 func TestTheListFollowsALeadThatForgetsToReport(t *testing.T) {
 	e, hub := cockpitWorld(t)
 	ctx := context.Background()
@@ -107,25 +138,29 @@ func TestTheListFollowsALeadThatForgetsToReport(t *testing.T) {
 	if err := e.Store.PutEpicLifecycle(lc); err != nil {
 		t.Fatal(err)
 	}
+	if err := e.projectLifecycle(ctx, "session:a", at); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := e.RecordProgress(ctx, Location{Block: "block:claude-01"}, ProgressReport{Change: whole(store.ProgressInput{PlanComplete: true, Slices: []store.SliceProgress{
 		{ID: "S1", Title: "Core model", Stage: store.StageImplementing, Branch: "cache/s1-core"},
 		{ID: "S2", Title: "Disk", Stage: store.StageQueued, Branch: "cache/s2-disk"},
 	}})}); err != nil {
 		t.Fatal(err)
 	}
+	key := core.SessionKey{Server: fakeServer, SessionID: "session:a"}
 	look := func(want string) *store.ObservedProgress {
 		t.Helper()
-		epics := []CockpitEpic{{Server: fakeServer, SessionID: "session:a"}}
-		c, err := e.cockpitEpic(core.SessionKey{Server: fakeServer, SessionID: "session:a"})
+		if err := e.refreshObserved(ctx, key, e.Now()); err != nil {
+			t.Fatal(err)
+		}
+		c, err := e.cockpitEpic(key)
 		if err != nil {
 			t.Fatal(err)
 		}
-		epics[0] = c
-		e.ObserveEpics(ctx, epics)
-		if p := epics[0].Progress; p == nil || *p.Percent != 15 || p.Slices[1].Stage != store.StageQueued {
+		if p := c.Progress; p == nil || *p.Percent != 15 || p.Slices[1].Stage != store.StageQueued {
 			t.Errorf("the lead's record is %+v", p)
 		}
-		o := epics[0].Observed
+		o := c.Observed
 		got := "nothing"
 		if o != nil {
 			got = strings.Join([]string{string(o.Slices[0].Stage), string(o.Slices[1].Stage), strconv.Itoa(*o.Percent)}, " ")
@@ -180,27 +215,111 @@ func TestTheListFollowsALeadThatForgetsToReport(t *testing.T) {
 	commitAt(t, repo, "the disk", step())
 	look("rework implementing 58")
 
-	// The list a program reads has both, and leaves one out that it did not ask
-	// for; the lead's next record stands alone again.
-	raw, err := asPane(e, "block:pi-05").ReadCockpitView(ctx, cockpitEnv(map[string]string{"REX_BLOCK": "block:pi-05", "REX_SERVER": fakeServer}), CockpitViewRequest{Hub: hub})
-	if err != nil || strings.Contains(string(raw), `"observed"`) {
-		t.Errorf("the records alone say what corex saw: %v", err)
+	// Cold readers (ReadCockpitView, EpicStateOf) read the cached Observed
+	// without calling git — even after the git directory is removed.
+	if err := os.RemoveAll(repo); err != nil {
+		t.Fatal(err)
 	}
+	raw, err := asPane(e, "block:pi-05").ReadCockpitView(ctx, cockpitEnv(map[string]string{"REX_BLOCK": "block:pi-05", "REX_SERVER": fakeServer}), CockpitViewRequest{Hub: hub})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cv CockpitView
+	if err := json.Unmarshal(raw, &cv); err != nil {
+		t.Fatal(err)
+	}
+	if len(cv.Epics) == 0 || cv.Epics[0].Observed == nil || *cv.Epics[0].Observed.Percent != 58 {
+		t.Fatalf("ReadCockpitView did not serve cached Observed after repo removal: %+v", cv.Epics)
+	}
+	sv, err := e.EpicStateOf("session:a")
+	if err != nil || sv.Observed == nil || *sv.Observed.Percent != 58 {
+		t.Fatalf("EpicStateOf did not serve cached Observed: %+v err=%v", sv.Observed, err)
+	}
+
+	// Recording newer progress clears the stale cached Observed immediately.
 	step()
 	if _, err := e.RecordProgress(ctx, Location{Block: "block:claude-01"}, ProgressReport{Change: whole(store.ProgressInput{PlanComplete: true, Slices: []store.SliceProgress{
 		{ID: "S1", Title: "Core model", Stage: store.StageDone}, {ID: "S2", Title: "Disk", Stage: store.StageImplementing}}})}); err != nil {
 		t.Fatal(err)
 	}
-	c, err := e.cockpitEpic(core.SessionKey{Server: fakeServer, SessionID: "session:a"})
+	c, err := e.cockpitEpic(key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	epics := []CockpitEpic{c}
-	if e.ObserveEpics(ctx, epics); epics[0].Observed != nil {
-		t.Errorf("after the lead's next record: %+v", epics[0].Observed)
+	if c.Observed != nil {
+		t.Errorf("after the lead's next record, stale Observed remained: %+v", c.Observed)
 	}
 	if b, _, _ := e.Store.ReadView("session:a"); strings.Contains(string(b), "observed") {
-		t.Error("what corex saw is stored in the view")
+		t.Error("what corex saw is stored in view.json")
+	}
+}
+
+// When a lead never declares progress, HubSupervisor discovers `<epic>/s*`
+// branches and explicit review mail into cached EpicState.Observed with
+// PlanComplete=false and Percent=nil; ambiguous branches and unnamed review
+// mail count only as activity.
+func TestPreDeclarationObservedProgressViaSupervisor(t *testing.T) {
+	e, _ := cockpitWorld(t)
+	ctx := context.Background()
+	repo := gitRepo(t, t.TempDir(), "app")
+	at := time.Now().Add(-time.Hour).Truncate(time.Second)
+	step := func() time.Time { at = at.Add(time.Minute); return at }
+	e.Now = func() time.Time { return at }
+	diffGit(t, repo, "checkout", "-q", "-b", "main")
+	commitAt(t, repo, "start", at.Add(-time.Hour))
+	diffGit(t, repo, "update-ref", "refs/remotes/origin/main", "main")
+
+	lc, _, err := e.Store.EpicLifecycle("session:a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lc.Name, lc.Dir, lc.State, lc.OpenedAt = "login", repo, store.EpicOpened, at.Add(-time.Minute)
+	if err := e.Store.PutEpicLifecycle(lc); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.projectLifecycle(ctx, "session:a", at); err != nil {
+		t.Fatal(err)
+	}
+
+	diffGit(t, repo, "checkout", "-q", "-b", "login/s1-auth")
+	commitAt(t, repo, "s1 work", step())
+	diffGit(t, repo, "checkout", "-q", "-b", "login/s2-tokens", "main")
+	commitAt(t, repo, "s2 work", step())
+	// Ambiguous S3 branches: commits count as activity only, no S3 slice.
+	diffGit(t, repo, "checkout", "-q", "-b", "login/s3-a", "main")
+	commitAt(t, repo, "s3a work", step())
+	diffGit(t, repo, "checkout", "-q", "-b", "login/s3-b", "main")
+	commitAt(t, repo, "s3b work", step())
+
+	step()
+	sendID(t, e, "claude-01", "--to", "codex-03", "--kind", "review_request", "--subject", "Review S1", "--body", "b")
+	step()
+	sendID(t, e, "claude-01", "--to", "codex-03", "--kind", "review_request", "--subject", "general review", "--body", "b")
+
+	key := core.SessionKey{Server: fakeServer, SessionID: "session:a"}
+	if err := e.refreshObserved(ctx, key, e.Now()); err != nil {
+		t.Fatal(err)
+	}
+	sv, err := e.EpicStateOf("session:a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sv.Progress != nil {
+		t.Fatalf("declared Progress = %+v, want nil", sv.Progress)
+	}
+	o := sv.Observed
+	if o == nil {
+		t.Fatal("Observed is nil, want pre-declaration discovered progress")
+	}
+	if o.PlanComplete || o.Percent != nil {
+		t.Fatalf("pre-declaration Observed must not fabricate completeness or percent: %+v", o)
+	}
+	if len(o.Slices) != 2 || o.Slices[0].ID != "S1" || o.Slices[0].Stage != store.StageReview ||
+		o.Slices[1].ID != "S2" || o.Slices[1].Stage != store.StageImplementing {
+		t.Fatalf("discovered slices = %+v, want S1=review and S2=implementing (no S3)", o.Slices)
+	}
+	if o.Activity.Commits != 4 || o.Activity.ReviewRequests != 2 {
+		t.Fatalf("activity = %+v, want 4 commits + 2 review requests", o.Activity)
 	}
 }
 
@@ -218,7 +337,7 @@ func TestTheWorktreeOfAnEpicTellsItsBranches(t *testing.T) {
 	since := time.Now().Add(-time.Hour)
 	seen := func(want ...string) {
 		t.Helper()
-		got, err := e.sliceCommits(ctx, lc, since, plan)
+		got, _, err := e.sliceCommits(ctx, lc, since, plan)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -247,9 +366,8 @@ func TestTheWorktreeOfAnEpicTellsItsBranches(t *testing.T) {
 	seen()
 }
 
-// The panel shows what corex saw of the Epics too. It looks again after
-// panelObserves, not at every tick, and leaves what it saw before the lead's
-// newest record out.
+// The panel shows cached EpicState.Observed without touching git, and drops it
+// once the lead's declared record advances past Observed.Since.
 func TestThePanelShowsWhatCorexSawOfAnEpic(t *testing.T) {
 	e, _ := panelWorld(t)
 	now := time.Now().Truncate(time.Second)
@@ -257,56 +375,37 @@ func TestThePanelShowsWhatCorexSawOfAnEpic(t *testing.T) {
 	repo := observedRepo(t, e, now.Add(-time.Hour))
 	diffGit(t, repo, "checkout", "-q", "-b", "cache/s1-core")
 	commitAt(t, repo, "the model", now.Add(-time.Minute))
-	s := &streamer{e: e, panel: &panelState{}}
-	looks := 0
-	s.panel.look = func(epics []CockpitEpic) {
-		looks++
-		s.panel.observed = e.lookAt(context.Background(), epics)
+	recorded := now.Add(-30 * time.Minute)
+	d, _, err := store.DeriveProgress(store.ProgressInput{Slices: []store.SliceProgress{{ID: "S1", Title: "Core", Stage: store.StageQueued, Branch: "cache/s1-core"}}}, nil, recorded)
+	must(t, err)
+	v := panelStoredView(panelT0, "quiet", 3605)
+	v.Progress = &d
+	must(t, e.Store.PutView("session:s", v))
+	must(t, e.projectProgress(context.Background(), "session:s", recorded))
+
+	key := core.SessionKey{Server: fakeServer, SessionID: "session:s"}
+	must(t, e.refreshObserved(context.Background(), key, now))
+	// Remove repo to prove panelProjection performs zero git reads.
+	must(t, os.RemoveAll(repo))
+
+	all, err := e.agents()
+	must(t, err)
+	held := slices.DeleteFunc(slices.Clone(all), func(r agent) bool { return r.SessionID != "session:s" })
+	proj, err := e.panelProjection(Scope{Server: fakeServer, SessionID: "session:s"}, "auth-refresh", held, all, nil)
+	must(t, err)
+	if proj.View == nil || proj.View.Observed == nil || !proj.View.Observed.Raised() || proj.View.Observed.Activity.Commits != 1 {
+		t.Fatalf("panel View.Observed = %+v, want cached raised Observed", proj.View)
 	}
-	shown := func(recorded time.Time) *store.ObservedProgress {
-		t.Helper()
-		var p *store.EpicProgress // none: the lead cleared it
-		d, _, err := store.DeriveProgress(store.ProgressInput{Slices: []store.SliceProgress{{ID: "S1", Title: "Core", Stage: store.StageQueued, Branch: "cache/s1-core"}}}, nil, recorded)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !recorded.IsZero() {
-			p = &d
-		}
-		key := ViewSession{Server: fakeServer, SessionID: "session:s"}
-		panel := PanelProjection{View: &SessionView{Session: key, Progress: p}, Cockpit: []PanelEpic{{CockpitEpic: CockpitEpic{Server: key.Server, SessionID: key.SessionID, Progress: p}}}}
-		s.observePanel(&panel)
-		if panel.View.Observed != panel.Cockpit[0].Observed {
-			t.Error("the session's own view and the cockpit differ")
-		}
-		return panel.View.Observed
-	}
-	first := now.Add(-30 * time.Minute)
-	if o := shown(first); o != nil || looks != 1 {
-		t.Errorf("before the first look is back: %+v, %d looks", o, looks)
-	}
-	if shown(first); looks != 1 {
-		t.Errorf("%d looks at once", looks)
-	}
-	s.panel.looking = false
-	if o := shown(first); !o.Raised() || o.Activity.Commits != 1 {
-		t.Fatalf("the first look: %+v", o)
-	}
-	commitAt(t, repo, "more", now)
-	now = now.Add(panelObserves - time.Second)
-	if o := shown(first); o == nil || o.Activity.Commits != 1 {
-		t.Errorf("at the next tick: %+v", o)
-	}
-	if o := shown(first.Add(time.Minute)); o != nil {
-		t.Errorf("once the lead recorded again: %+v", o)
-	}
-	if o := shown(time.Time{}); o != nil {
-		t.Errorf("once the lead cleared its record: %+v", o)
-	}
-	now = now.Add(time.Second)
-	shown(first) // begins the next look
-	if o := shown(first); o == nil || o.Activity.Commits != 2 || looks != 2 {
-		t.Errorf("at the next look: %+v", o)
+	// Advancing declared progress clears stale Observed.
+	d2, _, err := store.DeriveProgress(store.ProgressInput{Slices: []store.SliceProgress{{ID: "S1", Title: "Core", Stage: store.StageImplementing, Branch: "cache/s1-core"}}}, nil, recorded.Add(time.Minute))
+	must(t, err)
+	v.Progress = &d2
+	must(t, e.Store.PutView("session:s", v))
+	must(t, e.projectProgress(context.Background(), "session:s", recorded.Add(time.Minute)))
+	proj2, err := e.panelProjection(Scope{Server: fakeServer, SessionID: "session:s"}, "auth-refresh", held, all, nil)
+	must(t, err)
+	if proj2.View == nil || proj2.View.Observed != nil {
+		t.Fatalf("after newer progress record, panel View.Observed = %+v, want nil", proj2.View.Observed)
 	}
 }
 
@@ -317,7 +416,7 @@ func observedRepo(t *testing.T, e Env, start time.Time) string {
 	diffGit(t, repo, "checkout", "-q", "-b", "main")
 	commitAt(t, repo, "start", start)
 	diffGit(t, repo, "update-ref", "refs/remotes/origin/main", "main")
-	must(t, e.Store.PutEpicLifecycle(store.EpicLifecycle{SessionID: "session:s", Server: fakeServer, Name: "auth-refresh", Dir: repo, State: store.EpicOpened, PersonalHandle: "pi-05"}))
+	must(t, e.Store.PutEpicLifecycle(store.EpicLifecycle{SessionID: "session:s", Server: fakeServer, Name: "auth-refresh", Dir: repo, State: store.EpicOpened, OpenedAt: start, PersonalHandle: "pi-05"}))
 	return repo
 }
 
@@ -331,7 +430,7 @@ func TestACommitIsOfTheBranchTheOthersAreStackedOn(t *testing.T) {
 	must(t, err)
 	seen := func(state string, want ...string) {
 		t.Helper()
-		got, err := e.sliceCommits(context.Background(), lc, at, []store.SliceProgress{{ID: "S2", Branch: "feat/disk"}, {ID: "S1", Branch: "feat/core"}})
+		got, _, err := e.sliceCommits(context.Background(), lc, at, []store.SliceProgress{{ID: "S2", Branch: "feat/disk"}, {ID: "S1", Branch: "feat/core"}})
 		must(t, err)
 		of := map[string]string{}
 		for _, c := range got {
@@ -366,8 +465,8 @@ func TestACommitIsOfTheBranchTheOthersAreStackedOn(t *testing.T) {
 	seen("the trunk is where the main checkout is", "disk:S2")
 }
 
-// A panel does not wait for the look at the work: its snapshot comes without,
-// and what was seen as a change.
+// A panel snapshot reads cached EpicState.Observed immediately, and emits a
+// panel upsert when HubSupervisor refreshes EpicState.Observed.
 func TestAPanelTellsWhatCorexSawAsAChange(t *testing.T) {
 	e, _ := panelWorld(t)
 	now := time.Now().Truncate(time.Second)
@@ -380,11 +479,13 @@ func TestAPanelTellsWhatCorexSawAsAChange(t *testing.T) {
 	v := panelStoredView(panelT0, "quiet", 3605)
 	v.Progress = &d
 	must(t, e.Store.PutView("session:s", v))
+	must(t, e.projectProgress(context.Background(), "session:s", now.Add(-30*time.Minute)))
 	out, stop := startPanel(t, e, human, "")
 	first := await(t, out, "the snapshot", func(f map[string]any) bool { return f["type"] == "snapshot" })
 	if o := field(panelOf(t, first), "view", "observed"); o != nil {
-		t.Errorf("the snapshot waited for the look: %v", o)
+		t.Errorf("before supervisor refresh, observed was set: %v", o)
 	}
+	must(t, e.refreshObserved(context.Background(), core.SessionKey{Server: fakeServer, SessionID: "session:s"}, now))
 	up := await(t, out, "what corex saw", func(f map[string]any) bool {
 		return f["entity"] == "panel" && field(f, "value", "view", "observed") != nil
 	})

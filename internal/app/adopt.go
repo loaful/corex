@@ -698,7 +698,7 @@ func (e Env) reconcileAdoption(ctx context.Context, p adoptionProbe, c adoptionC
 	// Before the mailbox and the waker, which can run out of the hook's
 	// time: a lead's watcher then finishes its waker
 	// (superviseWatched) though the idle agent runs no further hook.
-	if err := e.ensureSessionWatcher(rec); err != nil {
+	if err := e.ensureSupervisorFor(rec); err != nil {
 		fmt.Fprintf(Diagnostics, "%v\n", err)
 	}
 	// A personal agent's arrival owes its Hub's rings a sweep, in a process

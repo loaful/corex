@@ -126,6 +126,7 @@ func (d debt) mover() agent {
 // term the look's glance. A failure is logged, never counted against the
 // watcher; the next look tries again.
 func (e Env) watchStandstill(ctx context.Context, key core.SessionKey, v SessionView, term Terminal, tracker *attentionRingTracker) {
+	e.resolveStandstillIfMoved(ctx, key, v, term)
 	rec, since, body, err := e.standstill(ctx, key, v, term)
 	if err != nil {
 		fmt.Fprintf(Diagnostics, "whether %s stands still: %v\n", key.SessionID, err)
@@ -141,6 +142,54 @@ func (e Env) watchStandstill(ctx context.Context, key core.SessionKey, v Session
 	}
 	if kept != nil && added {
 		e.ringTracked(ctx, *kept, tracker)
+	}
+}
+
+// resolveStandstillIfMoved resolves an open standstill intervention once
+// communication debts clear or verified activity resumes after the standstill
+// opened. Unreadable evidence preserves the open intervention.
+func (e Env) resolveStandstillIfMoved(ctx context.Context, key core.SessionKey, v SessionView, term Terminal) {
+	st, hasState, err := e.Store.EpicStateOf(key.SessionID)
+	if err != nil || !hasState {
+		return
+	}
+	var openAt time.Time
+	hasOpen := false
+	for _, it := range st.Interventions {
+		if it.Status == store.InterventionOpen && it.Kind == store.InterventionStandstill {
+			hasOpen = true
+			openAt = later(openAt, it.OpenedAt)
+		}
+	}
+	if !hasOpen {
+		return
+	}
+	members, err := e.sessionMembers(key)
+	if err != nil {
+		return
+	}
+	resolved := false
+	if v.Obligations != nil {
+		debts := debtsAmong(members, v.Obligations)
+		if len(debts) == 0 || e.lastRecordedMove(members, debts).After(openAt) {
+			resolved = true
+		}
+	}
+	if !resolved && term != nil {
+		for _, r := range members {
+			if !r.Live() {
+				continue
+			}
+			if _, idle, err := e.atRest(ctx, r, term); err == nil && !idle {
+				resolved = true
+				break
+			}
+		}
+	}
+	if resolved {
+		if err := e.resolveStandstill(ctx, key.SessionID, e.Now()); err != nil {
+			fmt.Fprintf(Diagnostics, "resolve standstill of %s: %v\n", key.SessionID, err)
+		}
 	}
 }
 

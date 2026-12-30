@@ -334,9 +334,15 @@ type EpicState struct {
 	// Interventions is every intervention of the Epic, open ones and
 	// resolved ones, in the order they opened.
 	Interventions []Intervention `json:"interventions"`
+	// Health is the latest supervision health published by HubSupervisor
+	// (checked_at + ttl_seconds so consumers detect staleness explicitly).
+	Health *SupervisorHealth `json:"health,omitempty"`
 	// Progress is what the lead declared (`epic progress`); nil until it
 	// declares any.
 	Progress *EpicProgress `json:"progress,omitempty"`
+	// Observed is what HubSupervisor observed from git branches and review
+	// mail since Progress.UpdatedAt (or OpenedAt when Progress is nil).
+	Observed *ObservedProgress `json:"observed,omitempty"`
 
 	OutboxSeq     int64         `json:"outbox_seq,omitempty"`
 	PendingOutbox []OutboxEntry `json:"pending_outbox,omitempty"`
@@ -346,6 +352,19 @@ type EpicState struct {
 
 	// Unknown is what a later corex wrote here (unknown.go).
 	Unknown jsontext.Value `json:",embed"`
+}
+
+// SupervisorHealth is the supervision freshness and reachability published by
+// HubSupervisor onto EpicState. A consumer treats health as stale once
+// now > CheckedAt + TTLSeconds*time.Second rather than fabricating healthy or
+// closed state.
+type SupervisorHealth struct {
+	CheckedAt        time.Time      `json:"checked_at"`
+	TTLSeconds       int            `json:"ttl_seconds"`
+	LastReconciledAt *time.Time     `json:"last_reconciled_at,omitempty"`
+	RexReachable     bool           `json:"rex_reachable"`
+	DegradedReason   string         `json:"degraded_reason,omitempty"`
+	Unknown          jsontext.Value `json:",embed"`
 }
 
 // EpicStarting states of a launch reservation: reserved (the claim was made

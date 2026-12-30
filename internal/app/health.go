@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/loaful/corex/internal/amq"
@@ -45,6 +46,15 @@ func (e Env) healthWithTracker(ctx context.Context, orch agent, s Session, term 
 		}
 	}
 	h := core.Assess(tail, working, e.Now())
+	if !h.Stalled && rec.Handle == orch.Handle {
+		if st, ok, serr := e.Store.EpicStateOf(rec.SessionID); serr == nil && ok && slices.ContainsFunc(st.Interventions, func(it store.Intervention) bool {
+			return it.Status == store.InterventionOpen && it.Kind == store.InterventionLeadStalled && it.By == rec.Handle
+		}) {
+			if rerr := e.resolveLeadStalled(ctx, rec.SessionID, rec.Handle, e.incarnationOf(rec.Handle), e.Now()); rerr != nil {
+				fmt.Fprintf(Diagnostics, "resolve lead_stalled of %s: %v\n", rec.SessionID, rerr)
+			}
+		}
+	}
 	if h.Hung == nil && !h.Stalled {
 		return nil
 	}
@@ -246,6 +256,20 @@ func (e Env) clearTurnError(ctx context.Context, kind core.Kind, loc Location, i
 	}
 	_, hasError, _ := e.Store.TurnError(rec.Handle)
 	_, hasLimit, _ := e.Store.TurnLimit(rec.Handle)
+	hasStalled := false
+	if st, ok, err := e.Store.EpicStateOf(rec.SessionID); err == nil && ok {
+		hasStalled = slices.ContainsFunc(st.Interventions, func(it store.Intervention) bool {
+			return it.Status == store.InterventionOpen && it.Kind == store.InterventionLeadStalled && it.By == rec.Handle
+		})
+	}
+	if !hasError && !hasLimit && !hasStalled {
+		return
+	}
+	if hasStalled {
+		if err := e.resolveLeadStalled(ctx, rec.SessionID, rec.Handle, e.incarnationOf(rec.Handle), e.Now()); err != nil {
+			fmt.Fprintf(Diagnostics, "resolve lead_stalled of %s: %v\n", rec.SessionID, err)
+		}
+	}
 	if !hasError && !hasLimit {
 		return
 	}

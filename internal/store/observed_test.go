@@ -83,3 +83,35 @@ func TestObserveCountsWhatItCannotPlace(t *testing.T) {
 		}
 	}
 }
+
+func TestObservePreDeclarationDiscoversSlicesWithoutPercent(t *testing.T) {
+	since := time.Date(2026, 12, 28, 15, 0, 0, 0, time.UTC)
+	seen := []SliceEvidence{
+		{Evidence{Kind: EvidenceCommit, Ref: "c10", At: since.Add(3 * time.Minute)}, []string{"S10"}},
+		{Evidence{Kind: EvidenceCommit, Ref: "c1", At: since.Add(time.Minute)}, []string{"S1"}},
+		{Evidence{Kind: EvidenceReviewRequest, Ref: "m1", At: since.Add(2 * time.Minute)}, []string{"S1"}},
+		{Evidence{Kind: EvidenceCommit, Ref: "c2", At: since.Add(4 * time.Minute)}, []string{"S2"}},
+		{Evidence{Kind: EvidenceReviewRequest, Ref: "m-unnamed", At: since.Add(5 * time.Minute)}, nil},
+	}
+	o := Observe(nil, since, seen)
+	if o == nil {
+		t.Fatal("Observe returned nil")
+	}
+	if o.PlanComplete || o.Percent != nil || o.Raised() {
+		t.Fatalf("pre-declaration progress must leave PlanComplete=false, Percent=nil, Raised=false: %+v", o)
+	}
+	if o.TotalSlices != 3 || len(o.Slices) != 3 {
+		t.Fatalf("slices = %+v, want 3 discovered slices", o.Slices)
+	}
+	wantIDs := []string{"S1", "S2", "S10"}
+	wantStages := []SliceStage{StageReview, StageImplementing, StageImplementing}
+	for i := range wantIDs {
+		s := o.Slices[i]
+		if s.ID != wantIDs[i] || s.Stage != wantStages[i] || s.Reported != "" || s.Evidence == nil {
+			t.Errorf("slice[%d] = %+v, want ID=%s Stage=%s with Evidence and empty Reported", i, s, wantIDs[i], wantStages[i])
+		}
+	}
+	if o.Activity != (ObservedActivity{Commits: 3, ReviewRequests: 2}) {
+		t.Errorf("activity = %+v, want 3 commits + 2 review requests", o.Activity)
+	}
+}

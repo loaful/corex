@@ -31,7 +31,7 @@ const (
 // logical lock domain. Any new production flock call site fails the test
 // until it is classified here and verified acyclic.
 var knownFlockSites = map[string]string{
-	"(" + repoModulePath + "/internal/store.Store).LockWatch":         "watch",
+	"(" + repoModulePath + "/internal/store.Store).LockSupervisor":    "supervisor",
 	"(" + repoModulePath + "/internal/store.Store).LockLifecycle":     "lifecycle",
 	"(" + repoModulePath + "/internal/store.Store).LockHandle":        "handle",
 	"(" + repoModulePath + "/internal/store.Store).LockPane":          "pane",
@@ -155,8 +155,8 @@ func TestFlockLockOrderAcyclic(t *testing.T) {
 			{"hub_inbox_op", "hub_inbox"},
 			{"hub_inbox_op", "handle"},
 			{"roster_sweep", "handle"},
-			{"watch", "inject"},
-			{"watch", "health"},
+			{"supervisor", "inject"},
+			{"supervisor", "health"},
 			{"inject", "lifecycle"},
 			{"inject", "ledger"},
 			{"consume", "lifecycle"},

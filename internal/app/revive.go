@@ -1005,8 +1005,8 @@ func (e Env) settleRevived(ctx context.Context, key core.SessionKey, res *Revive
 		if !r.Live() || r.Server != key.Server || r.SessionID != key.SessionID {
 			continue
 		}
-		if err := e.ensureSessionWatcher(r); err != nil {
-			fmt.Fprintf(Diagnostics, "the watcher of %s: %v\n", key.SessionID, err)
+		if err := e.ensureSupervisorFor(r); err != nil {
+			fmt.Fprintf(Diagnostics, "the supervisor of %s: %v\n", key.SessionID, err)
 		}
 		if lead, err := e.sessionLead(r); err == nil && lead {
 			liveLeads = append(liveLeads, faultLead{By: r.Handle, Incarnation: e.incarnationOf(r.Handle)})

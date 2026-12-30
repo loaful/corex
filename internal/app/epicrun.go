@@ -32,6 +32,8 @@ const (
 	epicEventResumed  = "epic_resumed"
 	epicEventReplaced = "epic_replaced"
 	epicEventProgress = "epic_progress"
+	epicEventObserved = "epic_observed"
+	epicEventHealth   = "epic_health"
 	epicEventGrant    = "epic_grant"
 )
 
@@ -257,9 +259,113 @@ func (e Env) projectProgress(ctx context.Context, session string, at time.Time) 
 			return nil
 		}
 		x.Progress = cloneProgress(v.Progress)
+		if x.Observed != nil && (x.Progress == nil || !x.Observed.Since.Equal(x.Progress.UpdatedAt)) {
+			x.Observed = nil
+		}
 		x.Note(at, targets, store.Change{Kind: store.JournalUpsert, Event: epicEventProgress})
 		return nil
 	})
+}
+
+// projectHealth commits HubSupervisor's freshness/reachability health record
+// onto session's EpicState and opens or resolves reconciler_degraded on
+// degradation/recovery transitions. Routine healthy heartbeat refreshes update
+// state.json without emitting redundant journal entries.
+func (e Env) projectHealth(ctx context.Context, session string, h store.SupervisorHealth, outageKey string, at time.Time) error {
+	at = at.UTC()
+	if at.IsZero() {
+		at = e.Now().UTC()
+	}
+	return e.commitProjection(ctx, session, at, func(x *store.EpicState, targets []string) error {
+		if x.Lifecycle != nil && x.Lifecycle.State == store.EpicClosed {
+			return nil
+		}
+		if lc, ok, err := e.Store.EpicLifecycle(session); err != nil {
+			return err
+		} else if ok && lc.State == store.EpicClosed {
+			return nil
+		}
+		if _, closing, err := e.Store.ClosingOf(session); err != nil {
+			return err
+		} else if closing {
+			return nil
+		}
+		wasDegraded := x.Health != nil && (!x.Health.RexReachable || x.Health.DegradedReason != "")
+		prevReason := ""
+		if x.Health != nil {
+			prevReason = x.Health.DegradedReason
+		}
+		cp := h
+		degraded := !cp.RexReachable || cp.DegradedReason != ""
+		if degraded && cp.LastReconciledAt == nil && x.Health != nil && x.Health.LastReconciledAt != nil {
+			t := *x.Health.LastReconciledAt
+			cp.LastReconciledAt = &t
+		}
+		x.Health = &cp
+		if degraded {
+			for i := range x.Interventions {
+				it := &x.Interventions[i]
+				if it.Status == store.InterventionOpen && it.Kind == store.InterventionReconcilerDegraded {
+					if it.Summary != cp.DegradedReason {
+						it.Summary = cp.DegradedReason
+						x.Note(at, targets, store.Change{Kind: store.JournalUpsert, Event: epicEventHealth, Updated: []string{it.ID}})
+					}
+					return nil
+				}
+			}
+			occ := outageKey
+			if cp.LastReconciledAt != nil {
+				occ = cp.LastReconciledAt.UTC().Format(time.RFC3339Nano)
+			}
+			if occ == "" {
+				occ = "supervisor"
+			}
+			id := InterventionID(store.InterventionReconcilerDegraded, occ)
+			if x.Intervention(id) != nil {
+				id = InterventionID(store.InterventionReconcilerDegraded, at.Format(time.RFC3339Nano))
+			}
+			sev, aud := interventionPolicy(store.InterventionReconcilerDegraded, at)
+			x.Interventions = append(x.Interventions, store.Intervention{
+				ID: id, Kind: store.InterventionReconcilerDegraded, Severity: sev, Status: store.InterventionOpen,
+				Audience: aud, Summary: cp.DegradedReason, OpenedAt: at,
+			})
+			x.Note(at, targets, store.Change{Kind: store.JournalUpsert, Event: "intervention_opened", Opened: []string{id}})
+			return nil
+		}
+		var resolved []store.Resolution
+		for i := range x.Interventions {
+			it := &x.Interventions[i]
+			if it.Status == store.InterventionOpen && it.Kind == store.InterventionReconcilerDegraded {
+				t := at
+				it.Status, it.ResolvedAt, it.ResolvedReason = store.InterventionResolved, &t, resolveRecovered
+				resolved = append(resolved, store.Resolution{ID: it.ID, Reason: resolveRecovered})
+			}
+		}
+		if len(resolved) > 0 {
+			x.Note(at, targets, store.Change{Kind: store.JournalUpsert, Event: "intervention_resolved", Resolved: resolved})
+		} else if wasDegraded || prevReason != "" {
+			x.Note(at, targets, store.Change{Kind: store.JournalUpsert, Event: epicEventHealth})
+		}
+		return nil
+	})
+}
+
+func sameObserved(a, b *store.ObservedProgress) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	x, err := json.Marshal(a)
+	if err != nil {
+		return false
+	}
+	y, err := json.Marshal(b)
+	if err != nil {
+		return false
+	}
+	return bytes.Equal(x, y)
 }
 
 func sameProgress(a, b *store.EpicProgress) bool {

@@ -73,23 +73,25 @@ type CockpitView struct {
 // of its work stands (epicMarks); how far it got is still its Lifecycle's to
 // say, a close since the stop included.
 type CockpitEpic struct {
-	SessionID         string              `json:"session_id"`
-	Server            string              `json:"server,omitempty"`
-	Name              string              `json:"name,omitempty"`
-	Dir               string              `json:"dir,omitempty"`
-	OpenedBy          string              `json:"opened_by,omitempty"`
-	Stopped           bool                `json:"stopped,omitempty"`
-	Project           string              `json:"project,omitempty"`
-	PreferredPersonal core.Handle         `json:"preferred_personal,omitempty"`
-	Obligation        string              `json:"obligation,omitempty"`
-	Lifecycle         *ShownLifecycle     `json:"lifecycle,omitempty"`
-	HandBack          *store.HandBack     `json:"hand_back,omitempty"`
-	GoalPath          string              `json:"goal_path,omitempty"`
-	GrantRevision     int                 `json:"grant_revision,omitempty"`
-	Narrative         *ViewNarrative      `json:"narrative,omitempty"`
-	Progress          *store.EpicProgress `json:"progress"`
-	// Observed is what corex saw since the lead recorded Progress
-	// (ObserveEpics); absent when that is nothing.
+	SessionID         string                  `json:"session_id"`
+	Server            string                  `json:"server,omitempty"`
+	Name              string                  `json:"name,omitempty"`
+	Dir               string                  `json:"dir,omitempty"`
+	OpenedBy          string                  `json:"opened_by,omitempty"`
+	Stopped           bool                    `json:"stopped,omitempty"`
+	Project           string                  `json:"project,omitempty"`
+	PreferredPersonal core.Handle             `json:"preferred_personal,omitempty"`
+	Obligation        string                  `json:"obligation,omitempty"`
+	Lifecycle         *ShownLifecycle         `json:"lifecycle,omitempty"`
+	HandBack          *store.HandBack         `json:"hand_back,omitempty"`
+	GoalPath          string                  `json:"goal_path,omitempty"`
+	GrantRevision     int                     `json:"grant_revision,omitempty"`
+	Narrative         *ViewNarrative          `json:"narrative,omitempty"`
+	Health            *store.SupervisorHealth `json:"health,omitempty"`
+	Progress          *store.EpicProgress     `json:"progress"`
+	// Observed is what HubSupervisor cached on EpicState since the lead
+	// recorded Progress (or since OpenedAt before declaration); absent when
+	// nothing was observed.
 	Observed *store.ObservedProgress `json:"observed,omitempty"`
 	HasView  bool                    `json:"has_view"`
 	// Waits is what waits on the Operator, by seq (WaitsOf).
@@ -740,7 +742,7 @@ func (e Env) cockpitSession(epic core.SessionKey) (json.RawMessage, error) {
 		if err != nil {
 			return nil, err
 		}
-		v.OpenedBy, v.Stopped, v.Progress, v.GrantRevision = o.OpenedBy, st.Stopped != nil, st.Progress, st.GrantRevision
+		v.OpenedBy, v.Stopped, v.Progress, v.Observed, v.GrantRevision = o.OpenedBy, st.Stopped != nil, st.Progress, cachedObserved(st), st.GrantRevision
 	} else if v.OpenedBy, v.Stopped, err = e.epicMarks(epic.SessionID); err != nil {
 		return nil, err
 	}
@@ -826,7 +828,7 @@ func (e Env) cockpitEpicView(epic core.SessionKey) (CockpitEpic, *SessionView, e
 			return c, nil, err
 		}
 		c.OpenedBy, c.Stopped = o.OpenedBy, st.Stopped != nil
-		c.GrantRevision, c.Progress = st.GrantRevision, st.Progress
+		c.GrantRevision, c.Health, c.Progress, c.Observed = st.GrantRevision, st.Health, st.Progress, cachedObserved(st)
 	} else if c.OpenedBy, c.Stopped, err = e.epicMarks(epic.SessionID); err != nil {
 		return c, nil, err
 	}

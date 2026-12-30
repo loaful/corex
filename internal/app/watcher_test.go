@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/store"
 )
 
 // startPiAs starts a Pi session in b whose pane label (and so its role) is
@@ -65,41 +66,44 @@ func leave(t *testing.T, e Env, h core.Handle) {
 	}
 }
 
-// The watcher is the session's and watches while its lead is live: a
-// second one finds the session's lock held, it ends once the lead left, and
-// the lead's hooks start it. No other member keeps it running.
-func TestSessionWatcherLivesWithTheLead(t *testing.T) {
-	e, _, key := watcherWorld(t)
+// The Hub supervisor holds one lock per Hub ("" for Hub-less Epics and
+// standalone led sessions). For a standalone led session (no EpicLifecycle),
+// it runs while the lead is live and exits once the lead departs. For an open
+// Epic, it outlives the lead until the Epic closes.
+func TestHubSupervisorLifecycleAndSingleLock(t *testing.T) {
+	e, _, _ := watcherWorld(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
 	defer cancel()
 	first := make(chan error, 1)
-	go func() { first <- e.WatchSession(ctx, key) }()
+	go func() { first <- e.RunSupervisor(ctx, "") }()
 	time.Sleep(200 * time.Millisecond)
-	// The second waits a second for the lock, finds it held, and returns.
+	// A second supervisor for the same Hub waits a second for the lock, finds
+	// it held, and returns nil.
 	second, cancel2 := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel2()
-	if err := e.WatchSession(second, key); err != nil {
-		t.Fatalf("a second watcher: %v", err)
+	if err := e.RunSupervisor(second, ""); err != nil {
+		t.Fatalf("a second supervisor: %v", err)
 	}
 	select {
 	case err := <-first:
-		t.Fatalf("the watcher ended with the lead live: %v", err)
+		t.Fatalf("the supervisor ended with the lead live: %v", err)
 	case <-time.After(100 * time.Millisecond):
 	}
 	if err := <-first; !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("the watcher ended on its own: %v", err)
+		t.Fatalf("the supervisor ended on its own: %v", err)
 	}
 
+	// Standalone session (no EpicLifecycle): ends when its lead leaves.
 	leave(t, e, "codex-01")
 	done := make(chan error, 1)
-	go func() { done <- e.WatchSession(context.Background(), key) }()
+	go func() { done <- e.RunSupervisor(context.Background(), "") }()
 	select {
 	case err := <-done:
 		if err != nil {
 			t.Fatal(err)
 		}
 	case <-time.After(3 * time.Second):
-		t.Fatal("the watcher outlived the lead, kept by a worker")
+		t.Fatal("the supervisor outlived a standalone session's lead, kept by a worker")
 	}
 
 	started := filepath.Join(t.TempDir(), "started")
@@ -108,25 +112,70 @@ func TestSessionWatcherLivesWithTheLead(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.SelfBin = self
-	if err := e.ensureSessionWatcher(recordOf(t, e, "codex-03")); err != nil {
+	if err := e.ensureSupervisorFor(recordOf(t, e, "codex-03")); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(200 * time.Millisecond)
 	if b, _ := os.ReadFile(started); len(b) != 0 {
-		t.Fatalf("a worker started its session's watcher: %s", b)
+		t.Fatalf("a worker started a standalone session's supervisor: %s", b)
 	}
 	lead := seedOf(recordOf(t, e, "codex-01"))
 	lead.DepartedAt = nil
-	if err := e.ensureSessionWatcher(lead.asAgent()); err != nil {
+	if err := e.ensureSupervisorFor(lead.asAgent()); err != nil {
 		t.Fatal(err)
 	}
 	for end := time.Now().Add(3 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-		if b, _ := os.ReadFile(started); strings.Contains(string(b), "__internal watch "+fakeServer+" session:s") {
+		if b, _ := os.ReadFile(started); strings.Contains(string(b), "__internal supervise -") {
 			break
 		}
 		if time.Now().After(end) {
-			t.Fatal("the lead did not start its session's watcher")
+			t.Fatal("the lead did not start its standalone supervisor")
 		}
+	}
+
+	// Open Epic: supervisor keeps running even after the lead departs, and a
+	// worker or personal agent starts the Hub's supervisor.
+	e2, key2, hub := leadAttentionWorld(t)
+	e2.SelfBin = self
+	startedHub := filepath.Join(t.TempDir(), "started-hub")
+	if err := os.WriteFile(self, []byte("#!/bin/sh\necho \"$*\" >>'"+startedHub+"'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	leave(t, e2, "claude-01")
+	epicCtx, stopEpic := context.WithTimeout(context.Background(), 400*time.Millisecond)
+	defer stopEpic()
+	if err := e2.RunSupervisor(epicCtx, hub); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("open Epic supervisor exited after lead departed: %v", err)
+	}
+	if err := e2.ensureSupervisorFor(recordOf(t, e2, "claude-09")); err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(3 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if b, _ := os.ReadFile(startedHub); strings.Contains(string(b), "__internal supervise "+hub) {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("personal agent did not start its Hub supervisor for an open Epic")
+		}
+	}
+	// Closing the Epic lets the Hub supervisor exit cleanly.
+	lc, _, err := e2.Store.EpicLifecycle(key2.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lc.State = store.EpicClosed
+	if err := e2.Store.PutEpicLifecycle(lc); err != nil {
+		t.Fatal(err)
+	}
+	closedDone := make(chan error, 1)
+	go func() { closedDone <- e2.RunSupervisor(context.Background(), hub) }()
+	select {
+	case err := <-closedDone:
+		if err != nil {
+			t.Fatalf("closed Epic supervisor: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Hub supervisor did not exit after all Epics closed")
 	}
 }
 

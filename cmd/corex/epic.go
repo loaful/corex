@@ -212,8 +212,10 @@ func epicList(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if err != nil {
 		return cli.Result{}, err
 	}
-	if wants(in, "observed") {
-		env.ObserveEpics(ctx, page.Items)
+	if !wants(in, "observed") {
+		for i := range page.Items {
+			page.Items[i].Observed = nil
+		}
 	}
 	if wants(in, "waits") {
 		if err := env.WaitsOf(v.Hub, in.Has("hub"), page.Items); err != nil {
@@ -271,8 +273,8 @@ func epicShow(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if err := json.Unmarshal(raw, &v); err != nil {
 		return cli.Result{}, err
 	}
-	if wants(in, "observed") {
-		env.ObserveSession(ctx, &v)
+	if !wants(in, "observed") {
+		v.Observed = nil
 	}
 	if wants(in, "grant") {
 		if err := env.WithGrant(&v); err != nil {
