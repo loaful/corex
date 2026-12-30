@@ -643,12 +643,31 @@ func TestHubSupervisorIsolationBackoffHealthAndRecovery(t *testing.T) {
 			t.Fatalf("AMQ failure closed reconciler_degraded: %+v", st.Interventions)
 		}
 
+		// Pass 3b: fresh supervisor state (simulating process restart or owner
+		// handoff mid-outage) must derive recovery from persisted degraded
+		// Health/intervention and still refuse to clear the outage while AMQ
+		// ThreadOpen fails.
+		now = now.Add(time.Minute)
+		restartedStates := map[core.SessionKey]*sessionSupervisorState{}
+		must(t, e.superviseOnce(context.Background(), hub, []core.SessionKey{key}, restartedStates, newAttentionRingTracker()))
+		st, _, err = e.Store.EpicStateOf(key.SessionID)
+		must(t, err)
+		if st.Health == nil || !st.Health.RexReachable || !strings.Contains(st.Health.DegradedReason, "thread open failed") {
+			t.Fatalf("post-restart AMQ-degraded health = %+v, want RexReachable=true + thread open reason", st.Health)
+		}
+		if st.Health.LastReconciledAt == nil || !st.Health.LastReconciledAt.Equal(t0) {
+			t.Fatalf("post-restart AMQ failure advanced LastReconciledAt = %v, want preserved %v", st.Health.LastReconciledAt, t0)
+		}
+		if len(openDegradedInterventions(st)) != 1 {
+			t.Fatalf("post-restart AMQ failure closed reconciler_degraded: %+v", st.Interventions)
+		}
+
 		// Pass 4: AMQ recovers -> reconciler_degraded resolves and LastReconciledAt advances.
 		now = now.Add(time.Minute)
 		tRec := now
 		fakeAMQ.Fail = nil
-		states[key].nextTry = time.Time{}
-		must(t, e.superviseOnce(context.Background(), hub, []core.SessionKey{key}, states, newAttentionRingTracker()))
+		restartedStates[key].nextTry = time.Time{}
+		must(t, e.superviseOnce(context.Background(), hub, []core.SessionKey{key}, restartedStates, newAttentionRingTracker()))
 		st, _, err = e.Store.EpicStateOf(key.SessionID)
 		must(t, err)
 		if st.Health == nil || !st.Health.RexReachable || st.Health.DegradedReason != "" || st.Health.LastReconciledAt == nil || !st.Health.LastReconciledAt.Equal(tRec) {

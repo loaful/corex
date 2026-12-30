@@ -1075,13 +1075,14 @@ func (e Env) PreviewLink(ctx context.Context, loc Location, epic string, link bo
 // every link that grants the caller the Epic: its Hub's and its session's.
 func (e Env) link(ctx context.Context, loc Location, epic string, link, dryRun bool) (l core.Link, changed bool, err error) {
 	l, changed, err = e.linkLocked(ctx, loc, epic, link, dryRun)
-	if err != nil || !changed || dryRun {
+	if err != nil || dryRun || (!changed && !link) {
 		return l, changed, err
 	}
 	// Link/Unlink can change the canonical supervisor owner of a Hub-less
 	// Epic (or attach a secondary Hub needing local ring/journal recovery).
 	// Start the responsible supervisor(s) AFTER releasing LockEpicLifecycle so
-	// epic_lifecycle -> supervisor never enters the flock lock order.
+	// epic_lifecycle -> supervisor never enters the flock lock order. Even on
+	// an idempotent link replay (changed == false), ensure coverage is live.
 	if serr := e.ensureSupervisorForEpic(epic, ""); serr != nil {
 		fmt.Fprintf(Diagnostics, "start supervisor for %s after link change: %v\n", epic, serr)
 	}
