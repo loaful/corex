@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/loaful/corex/internal/amq"
 	"github.com/loaful/corex/internal/fault"
 	"github.com/loaful/corex/internal/store"
 )
@@ -180,6 +181,54 @@ func TestReworkFenceInvalidatesCloseAndAdvancesIdenticalHandBack(t *testing.T) {
 	res, err := closeEpic(e, closer, CloseRequest{Session: "session:epic", Asked: "close it", Force: true, HandBack: 2})
 	if err != nil || res.LifecycleState != store.EpicClosed {
 		t.Fatalf("close pinned to fresh seq 2 = %+v err=%v, want closed", res, err)
+	}
+}
+
+// S3-2: ReworkSeq is committed only after liftStop and DeliveryAttempted
+// succeed (never on an earlier stop/attempt failure), and once committed
+// before AMQ delivery, a transient AMQ send failure keeps the stale hand-back
+// fenced so a racing close cannot supersede the queued rework while the
+// operator retries with the same --op-id.
+func TestReworkFenceCommitPointAndFailedRelayRetry(t *testing.T) {
+	e, personal, lead, closer := handBackWorld(t)
+	ctx := context.Background()
+	const report = "All checks pass."
+	if _, _, err := recordPinned(e, lead, HandBackRequest{Body: report, OpID: "hb-1"}); err != nil {
+		t.Fatal(err)
+	}
+	fakeAMQ, ok := e.AMQ.(*amq.Fake)
+	if !ok {
+		t.Skip("requires amq.Fake")
+	}
+	// Simulate transient AMQ send failure after inbox/attempt commit.
+	fakeAMQ.Fail = func(op string, _ []string) error {
+		if op == "send" {
+			return errors.New("amq: transient send error")
+		}
+		return nil
+	}
+	req := HubSendRequest{Session: "session:epic", Body: "fix edge case", OpID: "rework-retry-1"}
+	if _, err := asPane(e, "block:me").SendToLead(ctx, personal, req); err == nil {
+		t.Fatal("expected transient AMQ send failure")
+	}
+	// Stale hand-back 1 remains fenced while the queued rework awaits retry.
+	if _, err := closeEpic(e, closer, CloseRequest{Session: "session:epic", Asked: "close it", Force: true, HandBack: 1}); !isCode(err, fault.Conflict) || reasonOf(err) != "hand_back_reworked" {
+		t.Fatalf("close after queued/failed rework = %v, want Conflict(hand_back_reworked)", err)
+	}
+	// Retrying with the same --op-id once AMQ recovers delivers the queued row.
+	fakeAMQ.Fail = nil
+	res, err := asPane(e, "block:me").SendToLead(ctx, personal, req)
+	if err != nil || res.MsgID == "" || !res.Replayed {
+		t.Fatalf("retry SendToLead after transient failure = %+v err=%v, want delivered replay", res, err)
+	}
+	// Fresh hand-back with identical bytes advances Seq to 2 and allows closing.
+	h2, changed, err := recordPinned(e, lead, HandBackRequest{Body: report, OpID: "hb-2"})
+	if err != nil || !changed || h2.Seq != 2 {
+		t.Fatalf("fresh hand-back after retried rework = %+v changed=%v err=%v, want Seq=2", h2, changed, err)
+	}
+	closed, err := closeEpic(e, closer, CloseRequest{Session: "session:epic", Asked: "close it", Force: true, HandBack: 2})
+	if err != nil || closed.LifecycleState != store.EpicClosed {
+		t.Fatalf("close on Seq 2 = %+v err=%v, want closed", closed, err)
 	}
 }
 

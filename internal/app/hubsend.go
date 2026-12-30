@@ -452,41 +452,21 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 		fence = dec.answer.Fence
 		res.Claim, res.Claimed = claimSending, true
 	}
+	if err := e.refuseClosed(res.Epic); err != nil {
+		return res, err
+	}
 	var x store.HubInboxEntry
 	added := false
-	unlockLC, err := e.Store.LockEpicLifecycle(ctx)
-	if err != nil {
-		return res, err
-	}
-	if err := e.refuseClosed(res.Epic); err != nil {
-		unlockLC()
-		return res, err
-	}
 	if prior != nil {
 		x = *prior
 	} else {
 		if x, added, err = e.Store.AppendHubInbox(ctx, scope.hubDir, draft, e.Now()); err != nil {
-			unlockLC()
 			return res, err
 		}
 		if !added && !sameReply(x, q) {
-			unlockLC()
 			return res, conflictOpReused(r.OpID, x.Seq)
 		}
 	}
-	// Atomically record accepted post-hand-back rework under LockEpicLifecycle
-	// when no stop-fence can still refuse this send (answer == "" and a live
-	// lead is present), so any concurrent or subsequent close pinned to the
-	// prior hand-back fails with Conflict.
-	reworkMarked := false
-	if answer == "" && leadErr == nil {
-		if err := e.markReworkLocked(ctx, res.Epic); err != nil {
-			unlockLC()
-			return res, err
-		}
-		reworkMarked = true
-	}
-	unlockLC()
 	res.Seq, res.Replayed, res.Control = x.Seq, !added, "hub:"+strconv.FormatInt(x.Seq, 10)
 	if !added && !reconciled {
 		// A row another process kept under this operation meanwhile: reconcile
@@ -529,21 +509,6 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 			restoreStop()
 		}
 	}()
-	if !reworkMarked {
-		unlockLC, err := e.Store.LockEpicLifecycle(ctx)
-		if err != nil {
-			return res, err
-		}
-		if err := e.refuseClosed(res.Epic); err != nil {
-			unlockLC()
-			return res, err
-		}
-		if err := e.markReworkLocked(ctx, res.Epic); err != nil {
-			unlockLC()
-			return res, err
-		}
-		unlockLC()
-	}
 	if x.Delivery != "" {
 		if aerr := e.Store.PutHubInboxDelivery(scope.hubDir, x.Delivery, store.HubInboxDelivery{
 			State: store.DeliveryAttempted, AttemptedTo: []core.Handle{lead.Handle}, RoutedTo: lead.Handle,
@@ -562,6 +527,36 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 			fmt.Fprintf(Diagnostics, "record relay attempt for Hub inbox entry %d: %v\n", x.Seq, aerr)
 		}
 	}
+	// Single atomic rework fence under LockEpicLifecycle right before AMQ
+	// delivery (after liftStop and DeliveryAttempted both succeeded): either
+	// close already fenced/closed the Epic (clearing the uncommitted attempt
+	// and restoring any stop without calling AMQ), or ReworkSeq is durably
+	// committed before AMQ sees the relay so no concurrent close can overtake
+	// an accepted/in-flight rework. Once committed, a transient AMQ failure
+	// keeps the stale hand-back fenced until the operator retries --op-id and
+	// the lead hands back again.
+	unlockLC, err := e.Store.LockEpicLifecycle(ctx)
+	if err != nil {
+		if x.Delivery != "" {
+			_ = e.Store.ClearHubInboxAttempt(scope.hubDir, x.Delivery)
+		}
+		return res, err
+	}
+	if err := e.refuseClosed(res.Epic); err != nil {
+		unlockLC()
+		if x.Delivery != "" {
+			_ = e.Store.ClearHubInboxAttempt(scope.hubDir, x.Delivery)
+		}
+		return res, err
+	}
+	if err := e.markReworkLocked(ctx, res.Epic); err != nil {
+		unlockLC()
+		if x.Delivery != "" {
+			_ = e.Store.ClearHubInboxAttempt(scope.hubDir, x.Delivery)
+		}
+		return res, err
+	}
+	unlockLC()
 	// The relay names the generation of the inbox entry: an entry kept before
 	// delivery tokens is matched on it.
 	gen := x.StoreID
