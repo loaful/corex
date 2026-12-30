@@ -2305,6 +2305,13 @@ func TestPutRevisionCrashRecoverySettlesApprovedAndSiblingsTogether(t *testing.T
 	if waitsB, err := e.openWaits(hubB, "session:e"); err != nil || len(waitsB) != 0 {
 		t.Fatalf("stale_base sibling remained in Hub B waits: %+v %v", waitsB, err)
 	}
+	// ListAmendments and DropAmendment must agree with EpicState that pB is void.
+	if pending, err := e.ListAmendments(userEnv, AmendListRequest{Hub: hubB}); err != nil || len(pending) != 0 {
+		t.Fatalf("stale_base sibling still listed pending: %+v %v", pending, err)
+	}
+	if _, err := e.DropAmendment(ctx, userEnv, hubB, pB.AmID, false); reasonOf(err) != "amend_void" {
+		t.Fatalf("DropAmendment on recovered stale_base sibling: %v, want amend_void", err)
+	}
 }
 
 // S1-5 (Round 2): Hub inbox recovery settles a historical waiting_on_the_human

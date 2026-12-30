@@ -1022,23 +1022,25 @@ func amendmentInterventionID(hubDir, amID string) string {
 
 // reconcileAmendments acquires LockEpicLifecycle and projects every sealed
 // amendment proposal, its outcome, invalidated stale_base siblings, and the
-// notarized grant chain of session onto EpicState in one atomic commit.
+// notarized grant chain of session onto EpicState in one atomic commit,
+// persisting any missing approval/stale_base outcomes left by a crash after
+// PutRevision.
 func (e Env) reconcileAmendments(ctx context.Context, session string, at time.Time) error {
 	unlock, err := e.Store.LockEpicLifecycle(ctx)
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	return e.reconcileAmendmentsLocked(ctx, session, at)
+	return e.reconcileAmendmentsLocked(ctx, session, at, true)
 }
 
 // reconcileAmendmentsLocked is reconcileAmendments when the caller already
-// holds LockEpicLifecycle. It is the single authoritative owner of grant-head
-// advancement and amendment intervention settlement across writes, retries,
-// and Hub sweep recovery: one serialized read of the notarized grant chain,
-// sealed proposals, and outcomes advances GrantRevision and settles both the
-// approved occurrence and any older-base siblings in one state commit.
-func (e Env) reconcileAmendmentsLocked(ctx context.Context, session string, at time.Time) error {
+// holds LockEpicLifecycle. When persistOutcomes is true (recovery/sweep), any
+// proposal proven approved or stale_base by the notarized grant chain also has
+// its durable AmendOutcome persisted so ListAmendments, DropAmendment, and
+// EpicState agree; normal command writes pass false so finishApproval's
+// voidSiblings still reports the siblings it voided in ApproveResult.Voided.
+func (e Env) reconcileAmendmentsLocked(ctx context.Context, session string, at time.Time, persistOutcomes bool) error {
 	all, err := e.Store.Amendments(session)
 	if err != nil {
 		return err
@@ -1074,6 +1076,17 @@ func (e Env) reconcileAmendmentsLocked(ctx context.Context, session string, at t
 				if rec := chain.RevisionOf(k); rec != nil {
 					it.resolvedAt = rec.Approval.ApprovedAt
 				}
+				if persistOutcomes {
+					if _, ok, err := e.Store.AmendOutcome(a.SessionID, a.HubDir, a.AmID); err != nil {
+						return err
+					} else if !ok {
+						if _, err := e.Store.PutAmendOutcome(a.SessionID, a.HubDir, a.AmID, store.AmendOutcome{
+							State: store.AmendApproved, At: cmp.Or(it.resolvedAt, at), Revision: k,
+						}); err != nil {
+							return err
+						}
+					}
+				}
 			}
 		}
 		if it.state == store.AmendProposed {
@@ -1086,8 +1099,17 @@ func (e Env) reconcileAmendmentsLocked(ctx context.Context, session string, at t
 			} else if headRev > 0 && a.BaseRevision < headRev {
 				// The notarized head already moved past this proposal's base
 				// (for example after a crash between PutRevision and voidSiblings):
-				// it is structurally void (stale_base).
+				// resolve as void (stale_base) and persist the durable outcome
+				// during recovery so ListAmendments, DropAmendment, and
+				// EpicState agree.
 				it.state, it.resolvedAt = store.AmendVoid, headAt
+				if persistOutcomes {
+					if _, err := e.Store.PutAmendOutcome(a.SessionID, a.HubDir, a.AmID, store.AmendOutcome{
+						State: store.AmendVoid, At: cmp.Or(headAt, at), Reason: "stale_base",
+					}); err != nil {
+						return err
+					}
+				}
 			}
 		}
 		if a.HubDir != "" {
