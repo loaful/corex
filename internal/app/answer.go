@@ -192,17 +192,31 @@ func (e Env) claimAnswer(ctx context.Context, session, id, op string, q replyReq
 				"Epic %s holds no intervention %s to answer", session, id)
 		}
 		if c := it.Claim; c != nil {
-			if c.Op != op {
+			if c.Op == op {
+				if c.Request != "" && c.Request != request {
+					return refusal(fault.Conflict, "op_id_reused",
+						"the operation %q already claimed the answer to %s for another request", op, id).
+						With("intervention", id)
+				}
+				claim, mine = *c, true
+				return nil
+			}
+			// Another operation's claim: one whose accepted stop no longer
+			// backs it, and of which no delivery was attempted, is durably
+			// invalidated. It is retired here — keeping its refusal with it —
+			// and this operation's claim takes the occurrence. An attempted
+			// or uncertain claim, or one whose stop still stands, stays the
+			// other operation's.
+			stale, serr := e.staleClaim(session, *c)
+			if serr != nil {
+				return serr
+			}
+			if !stale {
 				claim, mine = *c, false
 				return nil
 			}
-			if c.Request != "" && c.Request != request {
-				return refusal(fault.Conflict, "op_id_reused",
-					"the operation %q already claimed the answer to %s for another request", op, id).
-					With("intervention", id)
-			}
-			claim, mine = *c, true
-			return nil
+			retireOperation(it, *c, at)
+			st.Note(at, targets, store.Change{Kind: store.JournalUpsert, Event: "intervention_released", Updated: []string{id}})
 		}
 		if it.Status != store.InterventionOpen {
 			return refusal(fault.Conflict, reasonInterventionGone,
@@ -277,13 +291,7 @@ func (e Env) releaseClaim(ctx context.Context, hubDir, session, id, op, request 
 		// The operation is retired from the occurrence for good: the refusal
 		// it met is kept with it, so it stays refused even if a stop stands
 		// again, and another operation may claim the occurrence.
-		hub := it.Claim.Hub
-		it.Claim = nil
-		if !slices.ContainsFunc(it.Retired, func(r store.InterventionRetired) bool {
-			return r.Op == op && r.Hub == hub && r.Request == request
-		}) {
-			it.Retired = append(it.Retired, store.InterventionRetired{Op: op, Hub: hub, Request: request, At: at})
-		}
+		retireOperation(it, *it.Claim, at)
 		st.Note(at, targets, store.Change{Kind: store.JournalUpsert, Event: "intervention_released", Updated: []string{id}})
 		return nil
 	})
@@ -294,6 +302,58 @@ func (e Env) releaseClaim(ctx context.Context, hubDir, session, id, op, request 
 		fmt.Fprintf(Diagnostics, "publish the release of %s for %s: %v\n", id, session, err)
 	}
 	return nil
+}
+
+// retireOperation moves the claim c of it to Retired: the occurrence is free
+// for another operation's answer, and the retired operation's refusal is kept
+// with it for good.
+func retireOperation(it *store.Intervention, c store.InterventionClaim, at time.Time) {
+	it.Claim = nil
+	if !slices.ContainsFunc(it.Retired, func(r store.InterventionRetired) bool {
+		return r.Op == c.Op && r.Hub == c.Hub && r.Request == c.Request
+	}) {
+		it.Retired = append(it.Retired, store.InterventionRetired{Op: c.Op, Hub: c.Hub, Request: c.Request, At: at})
+	}
+}
+
+// staleClaim reports whether c, the claim of an occurrence by some
+// operation, is durably invalidated: the stop its fence accepted does not
+// stand (and what cleared it was not this operation itself), so the reply it
+// was taken for can only be refused as stale; and the operation's reply has
+// no delivery attempt recorded (no row, or one still pending). An attempted,
+// uncertain, or delivered reply keeps its claim, and so does one whose stop
+// still stands (a send in flight, or one that failed and put the stop back).
+func (e Env) staleClaim(session string, c store.InterventionClaim) (bool, error) {
+	if c.EndedStop == nil {
+		return false, nil
+	}
+	st, stands, err := e.Store.EpicStop(session)
+	if err != nil {
+		return false, err
+	}
+	if stands {
+		if st.Same(*c.EndedStop) {
+			return false, nil
+		}
+	} else {
+		end, has, err := e.Store.EpicStopEnd(session)
+		if err != nil {
+			return false, err
+		}
+		if has && end.Stop.Same(*c.EndedStop) && end.Cleared.Op == c.Op && end.Cleared.Hub == c.Hub && end.Cleared.Agent == "" {
+			return false, nil
+		}
+	}
+	// Read-only: the claim is decided under the Epic's state lock, and this
+	// read takes no lock and writes nothing.
+	x, has, err := e.Store.ReadOnly().HubInboxByKey(c.Hub, "operator:"+c.Op)
+	if err != nil {
+		return false, err
+	}
+	if has && x.DeliveryState != store.DeliveryNone && x.DeliveryState != store.DeliveryPending {
+		return false, nil
+	}
+	return true, nil
 }
 
 // checkRetiredReply refuses a reply of an operation that was retired for the
@@ -332,12 +392,15 @@ func (e Env) checkRetiredReply(session, id, op, hubDir, request string) error {
 	return nil
 }
 
-// checkClaimBinding refuses the operation of the Hub hubDir when its claim
-// binds it to another request than q. An operation is one request in one
-// Hub's operator namespace — the same scope as the inbox key operator:<op>
-// that every operator send of it writes under — so an operation whose claim
-// is recorded is bound to that request there, whichever kind of send asks:
-// another answer, on this occurrence or another, or a plain message.
+// checkClaimBinding refuses the operation of the Hub hubDir when its claim,
+// or its retirement from an occurrence, binds it in that Hub. An operation is
+// one request in one Hub's operator namespace — the same scope as the inbox
+// key operator:<op> that every operator send of it writes under — so an
+// operation whose claim is recorded is bound to that request there, whichever
+// kind of send asks: another answer, on this occurrence or another, or a
+// plain message. An operation retired from an occurrence stays bound too: the
+// very request it was retired with keeps its stale refusal for good, whatever
+// stop stands now, and another request under its name is refused as taken.
 func (e Env) checkClaimBinding(hubDir, op string, q replyRequest) error {
 	if op == "" {
 		return nil
@@ -349,16 +412,31 @@ func (e Env) checkClaimBinding(hubDir, op string, q replyRequest) error {
 	request := q.digest()
 	for _, st := range states {
 		for _, it := range st.Interventions {
-			c := it.Claim
-			if c == nil || c.Op != op || c.Hub != hubDir {
-				continue
+			if c := it.Claim; c != nil && c.Op == op && c.Hub == hubDir {
+				if c.Request == "" || c.Request == request {
+					return nil
+				}
+				return refusal(fault.Conflict, "op_id_reused",
+					"the operation %q of this Hub's inbox already holds the answer to %s, another request than this one", op, it.ID).
+					With("intervention", it.ID)
 			}
-			if c.Request == "" || c.Request == request {
-				return nil
+			for _, r := range it.Retired {
+				if r.Op != op || r.Hub != hubDir {
+					continue
+				}
+				if r.Request != "" && r.Request != request {
+					return refusal(fault.Conflict, "op_id_reused",
+						"the operation %q of this Hub's inbox is retired from answering %s for another request than this one", op, it.ID).
+						With("intervention", it.ID)
+				}
+				_, stands, serr := e.Store.EpicStop(st.SessionID)
+				if serr != nil {
+					return serr
+				}
+				return refusal(fault.Conflict, reasonStoppedChanged,
+					"the reply of operation %q to %s was refused as stale before anything was delivered, and it stays refused", op, it.ID).
+					With("stopped", stands)
 			}
-			return refusal(fault.Conflict, "op_id_reused",
-				"the operation %q of this Hub's inbox already holds the answer to %s, another request than this one", op, it.ID).
-				With("intervention", it.ID)
 		}
 	}
 	return nil

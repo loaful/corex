@@ -1217,3 +1217,156 @@ func TestAClaimedReplyWithAnAttemptedDeliveryStaysExclusive(t *testing.T) {
 		t.Fatalf("the question after the other operation: %+v", it)
 	}
 }
+
+// The fresh channel is the first caller after an interruption and a prompt's
+// resume: a durably invalidated claim nobody attempted is retired for the
+// fresh answer itself, which then claims the question and delivers once.
+func TestAFreshAnswerRetiresAnInterruptedUnsentClaim(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name string
+		row  bool
+	}{
+		{"claim only", false},
+		{"claim and pending row", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, hub := relayWorld(t)
+			q, src, id := askRow(t, e, hub, "session:e", "Which branch?", "ask-1")
+			stop := store.EpicStop{SessionID: "session:e", By: "claude-02", At: time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)}
+			if err := e.Store.PutEpicStop(stop); err != nil {
+				t.Fatal(err)
+			}
+			qreq := replyRequest{Hub: hub, Epic: "session:e", Body: "main", InReplyTo: q.Seq, Intervention: id, StoreID: src.StoreID, Seq: src.Seq, Fenced: true, Stopped: boolPtr(true)}
+			if mine, _, err := e.claimAnswer(ctx, "session:e", id, "card-1", qreq, e.Now()); err != nil || !mine {
+				t.Fatalf("claim the answer: %v %v", mine, err)
+			}
+			if tc.row {
+				if _, _, err := e.Store.AppendHubInbox(ctx, hub, store.HubInboxEntry{Epic: "session:e", HubKey: core.NewHubKey(fakeServer, hub),
+					Kind: store.InboxOperator, Body: "main", InReplyTo: q.Seq, By: core.UserHandle, DedupeKey: "operator:card-1", Delivery: "tok-card-1",
+					Answer: qreq.answer()}, e.Now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := e.Store.EndEpicStop(ctx, "session:e", store.StopClearer{Agent: "agy-05"}, e.Now()); err != nil {
+				t.Fatal(err)
+			}
+			// The fresh answer, without the vanished process's request ever
+			// replayed: it retires the invalidated claim and claims the
+			// question itself.
+			fresh, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: q.Seq, Body: "dev", OpID: "card-2", Expect: fence(src, id, false)})
+			if err != nil || fresh.MsgID == "" || !fresh.Claimed || fresh.Claim != claimConfirmed {
+				t.Fatalf("the fresh answer: %+v %v", fresh, err)
+			}
+			if ids, _ := amq.IDs(e.Paths.Root(), "agy-05", amq.BoxUnread); len(ids) != 1 || ids[0] != fresh.MsgID {
+				t.Fatalf("the mailbox after the fresh answer: %v", ids)
+			}
+			it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q)
+			if it.Status != store.InterventionResolved || it.ResolvedReason != resolveAnswered || it.Claim == nil || it.Claim.Op != "card-2" ||
+				len(it.Retired) != 1 || it.Retired[0].Op != "card-1" || it.Retired[0].Hub != hub {
+				t.Fatalf("the question after the fresh answer: %+v", it)
+			}
+			// The retired operation's own request stays refused.
+			if _, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: q.Seq, Body: "main", OpID: "card-1", Expect: fence(src, id, true)}); codeOf(err) != fault.Conflict || reasonOf(err) != reasonStoppedChanged {
+				t.Fatalf("the retired operation retried: %v", err)
+			}
+		})
+	}
+}
+
+// An operation retired from an occurrence stays bound in its Hub even with no
+// inbox row: a plain message or an answer to another question under its ID is
+// refused op_id_reused, its own retired request keeps stopped_changed, and
+// another Hub's namespace is untouched.
+func TestARetiredClaimOnlyOperationStaysBoundInItsHub(t *testing.T) {
+	e, hub := relayWorld(t)
+	ctx := context.Background()
+	q1, src1, id1 := askRow(t, e, hub, "session:e", "Which branch?", "ask-1")
+	stop := store.EpicStop{SessionID: "session:e", By: "claude-02", At: time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)}
+	if err := e.Store.PutEpicStop(stop); err != nil {
+		t.Fatal(err)
+	}
+	qreq := replyRequest{Hub: hub, Epic: "session:e", Body: "main", InReplyTo: q1.Seq, Intervention: id1, StoreID: src1.StoreID, Seq: src1.Seq, Fenced: true, Stopped: boolPtr(true)}
+	if mine, _, err := e.claimAnswer(ctx, "session:e", id1, "card-1", qreq, e.Now()); err != nil || !mine {
+		t.Fatalf("claim the answer: %v %v", mine, err)
+	}
+	if err := e.Store.EndEpicStop(ctx, "session:e", store.StopClearer{Agent: "agy-05"}, e.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if fresh, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: q1.Seq, Body: "dev", OpID: "card-2", Expect: fence(src1, id1, false)}); err != nil || fresh.MsgID == "" {
+		t.Fatalf("the fresh answer that retired card-1: %+v %v", fresh, err)
+	}
+	if it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q1); it.Claim == nil || it.Claim.Op != "card-2" || len(it.Retired) != 1 || it.Retired[0].Op != "card-1" {
+		t.Fatalf("the retired occurrence: %+v", it)
+	}
+	// A plain message under the retired ID, no row of its own: refused, kept
+	// and mailed nowhere.
+	if _, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, Session: "session:e", Body: "a note", OpID: "card-1"}); codeOf(err) != fault.Conflict || reasonOf(err) != "op_id_reused" {
+		t.Fatalf("a plain message under the retired ID: %v", err)
+	}
+	// An answer to another question of the same Hub under the retired ID.
+	q2, src2, id2 := askRow(t, e, hub, "session:e", "And when?", "ask-2")
+	if _, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: q2.Seq, Body: "friday", OpID: "card-1", Expect: fence(src2, id2, false)}); codeOf(err) != fault.Conflict || reasonOf(err) != "op_id_reused" {
+		t.Fatalf("an answer to another question under the retired ID: %v", err)
+	}
+	if rows, _, err := e.Store.QueryHubInbox(hub, store.HubInboxQuery{Kind: store.InboxOperator}); err != nil || len(rows) != 1 || rows[0].DedupeKey != "operator:card-2" {
+		t.Fatalf("the operator rows after the refusals: %+v %v", rows, err)
+	}
+	if ids, _ := amq.IDs(e.Paths.Root(), "agy-05", amq.BoxUnread); len(ids) != 1 {
+		t.Fatalf("the mailbox after the refusals: %v", ids)
+	}
+	// The retired request itself keeps its own refusal.
+	if _, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: q1.Seq, Body: "main", OpID: "card-1", Expect: fence(src1, id1, true)}); codeOf(err) != fault.Conflict || reasonOf(err) != reasonStoppedChanged {
+		t.Fatalf("the retired request retried: %v", err)
+	}
+	// Another Hub's namespace: the name is no operation of this retirement.
+	if err := e.checkClaimBinding(t.TempDir(), "card-1", replyRequest{Hub: hub, Epic: "session:e", Body: "a note"}); err != nil {
+		t.Fatalf("the retired name in another Hub's namespace: %v", err)
+	}
+}
+
+// A preview of a retired reply is refused as a send is, and writes nothing.
+func TestARetiredReplyPreviewIsRefusedToo(t *testing.T) {
+	e, hub := relayWorld(t)
+	ctx := context.Background()
+	q, src, id := askRow(t, e, hub, "session:e", "Which branch?", "ask-1")
+	first := store.EpicStop{SessionID: "session:e", By: "claude-02", At: time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)}
+	if err := e.Store.PutEpicStop(first); err != nil {
+		t.Fatal(err)
+	}
+	qreq := replyRequest{Hub: hub, Epic: "session:e", Body: "main", InReplyTo: q.Seq, Intervention: id, StoreID: src.StoreID, Seq: src.Seq, Fenced: true, Stopped: boolPtr(true)}
+	if mine, _, err := e.claimAnswer(ctx, "session:e", id, "card-1", qreq, e.Now()); err != nil || !mine {
+		t.Fatalf("claim the answer: %v %v", mine, err)
+	}
+	if err := e.Store.EndEpicStop(ctx, "session:e", store.StopClearer{Agent: "agy-05"}, e.Now()); err != nil {
+		t.Fatal(err)
+	}
+	// The interrupted request retried: refused as stale, its claim released
+	// and the operation retired.
+	if res, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: q.Seq, Body: "main", OpID: "card-1", Expect: fence(src, id, true)}); codeOf(err) != fault.Conflict || reasonOf(err) != reasonStoppedChanged || res.MsgID != "" {
+		t.Fatalf("the stale retry that retired card-1: %+v %v", res, err)
+	}
+	// A later stop stands: the exact retired request is refused live, and its
+	// preview is refused the same way without writing anything.
+	later := store.EpicStop{SessionID: "session:e", By: "claude-02", At: time.Date(2026, 12, 29, 11, 0, 0, 0, time.UTC)}
+	if err := e.Store.PutEpicStop(later); err != nil {
+		t.Fatal(err)
+	}
+	req := HubSendRequest{Hub: hub, ReplyTo: q.Seq, Body: "main", OpID: "card-1", Expect: fence(src, id, true)}
+	if _, err := e.SendToLead(ctx, userEnv, req); codeOf(err) != fault.Conflict || reasonOf(err) != reasonStoppedChanged {
+		t.Fatalf("the retired request live: %v", err)
+	}
+	base := filepath.Dir(e.Paths.HubInboxPath(hub))
+	before := tree(t, base)
+	req.DryRun = true
+	res, err := e.SendToLead(ctx, userEnv, req)
+	if codeOf(err) != fault.Conflict || reasonOf(err) != reasonStoppedChanged || res.MsgID != "" || !res.DryRun {
+		t.Fatalf("the retired request previewed: %+v %v", res, err)
+	}
+	if after := tree(t, base); !maps.Equal(before, after) {
+		t.Fatalf("the refused preview wrote %v", after)
+	}
+	if st, ok, err := e.Store.EpicStop("session:e"); err != nil || !ok || !st.Same(later) {
+		t.Fatalf("the later stop after the refused preview: %+v %v %v", st, ok, err)
+	}
+}

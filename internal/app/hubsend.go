@@ -227,7 +227,15 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 		if r.Expect != nil && r.DryRun {
 			// A preview writes nothing and lights no lock: the stop as it
 			// stands now is the one a reply would meet, the stop its own
-			// earlier send ended read from its claim.
+			// earlier send ended read from its claim, and an operation
+			// retired from the occurrence stays refused as a send would be.
+			qd := replyRequest{Hub: scope.hubDir, Epic: res.Epic, Body: r.Body, InReplyTo: r.ReplyTo, Intervention: answer, Fenced: true, Stopped: r.Expect.Stopped}
+			if src, ok := rowSource(got); ok {
+				qd.StoreID, qd.Seq = src.StoreID, src.Seq
+			}
+			if err := e.checkRetiredReply(res.Epic, answer, r.OpID, scope.hubDir, qd.digest()); err != nil {
+				return res, err
+			}
 			ended, err := e.replyEndedStop(res.Epic, answer, r.OpID, scope.hubDir)
 			if err != nil {
 				return res, err
