@@ -58,7 +58,7 @@ func TestAnAnswerClaimsItsOccurrenceOnce(t *testing.T) {
 		t.Fatalf("the answer that claimed the question: %+v %v", first, err)
 	}
 	it := interventionOf(t, e, "session:e", store.InterventionLeadQuestion, src.Key())
-	if it.Status != store.InterventionResolved || it.ResolvedReason != resolveAnswered || it.Claim == nil || it.Claim.Op != "card-1" {
+	if it.Status != store.InterventionResolved || it.ResolvedReason != resolveAnswered || it.Answer == nil || it.Answer.Op != "card-1" {
 		t.Fatalf("the answered question: %+v", it)
 	}
 	changes, _, _, err := e.Store.JournalSince(hub, before, 0)
@@ -85,7 +85,7 @@ func TestAnAnswerClaimsItsOccurrenceOnce(t *testing.T) {
 	if after, _ := e.Store.HubInbox(hub); len(after) != len(kept) {
 		t.Fatalf("an answer that claimed nothing was kept: %+v", after)
 	}
-	if x := interventionOf(t, e, "session:e", store.InterventionLeadQuestion, src.Key()); x.Claim.Op != "card-1" || x.ResolvedReason != resolveAnswered {
+	if x := interventionOf(t, e, "session:e", store.InterventionLeadQuestion, src.Key()); x.Answer.Op != "card-1" || x.ResolvedReason != resolveAnswered {
 		t.Fatalf("the question after the answers that claimed nothing: %+v", x)
 	}
 }
@@ -303,7 +303,7 @@ func TestAnOperationUsedForAnotherRequestClaimsNothing(t *testing.T) {
 		t.Fatal("the reply to the first question was sent under a failing amq")
 	}
 	e.AMQ = real
-	if it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q1); it.Claim == nil || it.Claim.Op != "op-x" {
+	if it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q1); it.Answer == nil || it.Answer.Op != "op-x" {
 		t.Fatalf("the first question's claim: %+v", it)
 	}
 	// The same op id on the second question: refused, and no claim of op-x is
@@ -311,7 +311,7 @@ func TestAnOperationUsedForAnotherRequestClaimsNothing(t *testing.T) {
 	if _, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: q2.Seq, Body: "later", OpID: "op-x", Expect: fence(src2, id2, false)}); codeOf(err) != fault.Conflict || reasonOf(err) != "op_id_reused" {
 		t.Fatalf("the second question under the first's op id: %v", err)
 	}
-	if it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q2); it.Claim != nil || it.Status != store.InterventionOpen {
+	if it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q2); it.Answer != nil || it.Status != store.InterventionOpen {
 		t.Fatalf("the second question after the reused op id: %+v", it)
 	}
 	// A fresh operation answers it.
@@ -325,7 +325,7 @@ func TestAnOperationUsedForAnotherRequestClaimsNothing(t *testing.T) {
 	// The first question's own operation still has its claim, and never
 	// claimed the second for another request; another operation cannot claim
 	// it.
-	if it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q1); it.Claim == nil || it.Claim.Op != "op-x" || it.Status != store.InterventionOpen {
+	if it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q1); it.Answer == nil || it.Answer.Op != "op-x" || it.Status != store.InterventionOpen {
 		t.Fatalf("the first question: %+v", it)
 	}
 	// A request whose lead lookup fails claims nothing: no claim is left for
@@ -335,7 +335,7 @@ func TestAnOperationUsedForAnotherRequestClaimsNothing(t *testing.T) {
 	if _, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: q3.Seq, Body: "postgres", OpID: "op-z", Expect: fence(src3, id3, false)}); err == nil {
 		t.Fatal("a reply with no live lead was sent")
 	}
-	if it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q3); it.Claim != nil || it.Status != store.InterventionOpen {
+	if it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q3); it.Answer != nil || it.Status != store.InterventionOpen {
 		t.Fatalf("a reply that was never sent left a claim: %+v", it)
 	}
 }
@@ -356,7 +356,7 @@ func TestAnOrdinaryAnswerWithoutAnOpIDSendsAgainAfterACleanFailure(t *testing.T)
 	}
 	e.AMQ = real
 	it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q)
-	if it.Claim == nil || it.Claim.Op != answerOperation(id) || it.Status != store.InterventionOpen {
+	if it.Answer == nil || it.Answer.Op != answerOperation(id) || it.Status != store.InterventionOpen {
 		t.Fatalf("after the clean failure: %+v", it)
 	}
 	first, err := e.SendToLead(ctx, userEnv, req)
@@ -385,8 +385,8 @@ func TestAnOrdinaryAnswerWithoutAnOpIDSendsAgainAfterACleanFailure(t *testing.T)
 	}
 	src3, _ := rowSource(parent)
 	q3req := replyRequest{Hub: hub, Epic: "session:e", Body: "redis", InReplyTo: q3.Seq, Intervention: id3, StoreID: src3.StoreID, Seq: src3.Seq}
-	if mine, _, err := e.claimAnswer(ctx, "session:e", id3, op3, q3req, e.Now()); err != nil || !mine {
-		t.Fatalf("claim the answer to the third question: %v %v", mine, err)
+	if dec, err := e.claimAnswer(ctx, "session:e", id3, op3, q3req, e.Now()); err != nil || dec.outcome != answerTake {
+		t.Fatalf("claim the answer to the third question: %+v %v", dec, err)
 	}
 	if _, _, err := e.Store.AppendHubInbox(ctx, hub, store.HubInboxEntry{Epic: "session:e", HubKey: core.NewHubKey(fakeServer, hub), Kind: store.InboxOperator,
 		Body: "redis", InReplyTo: q3.Seq, By: core.UserHandle, DedupeKey: "operator:" + op3, Delivery: "tok-q3",
@@ -399,7 +399,7 @@ func TestAnOrdinaryAnswerWithoutAnOpIDSendsAgainAfterACleanFailure(t *testing.T)
 	if _, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: q3.Seq, Body: "redis"}); codeOf(err) != fault.FailedPrecondition || reasonOf(err) != "relay_delivery_pending" {
 		t.Fatalf("the retry of an answer whose delivery is not known: %v", err)
 	}
-	if it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q3); it.Status != store.InterventionOpen || it.Claim == nil || it.Claim.Op != op3 {
+	if it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q3); it.Status != store.InterventionOpen || it.Answer == nil || it.Answer.Op != op3 {
 		t.Fatalf("the question whose answer is in flight: %+v", it)
 	}
 }
@@ -503,14 +503,14 @@ func TestAnOperationWhoseClaimIsAllItKeptStaysBoundToIt(t *testing.T) {
 	q1, src1, id1 := askRow(t, e, hub, "session:e", "Which branch?", "ask-1")
 	q2, src2, id2 := askRow(t, e, hub, "session:e", "And when?", "ask-2")
 	q1req := replyRequest{Hub: hub, Epic: "session:e", Body: "main", InReplyTo: q1.Seq, Intervention: id1, StoreID: src1.StoreID, Seq: src1.Seq, Fenced: true, Stopped: boolPtr(false)}
-	if mine, _, err := e.claimAnswer(ctx, "session:e", id1, "op-x", q1req, e.Now()); err != nil || !mine {
-		t.Fatalf("claim the first answer: %v %v", mine, err)
+	if dec, err := e.claimAnswer(ctx, "session:e", id1, "op-x", q1req, e.Now()); err != nil || dec.outcome != answerTake {
+		t.Fatalf("claim the first answer: %+v %v", dec, err)
 	}
 	// The same operation on the second question: refused, claiming nothing.
 	if _, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: q2.Seq, Body: "friday", OpID: "op-x", Expect: fence(src2, id2, false)}); codeOf(err) != fault.Conflict || reasonOf(err) != "op_id_reused" {
 		t.Fatalf("the bound operation on another question: %v", err)
 	}
-	if it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q2); it.Claim != nil || it.Status != store.InterventionOpen {
+	if it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q2); it.Answer != nil || it.Status != store.InterventionOpen {
 		t.Fatalf("the second question after the bound operation: %+v", it)
 	}
 	// The original request still answers its own question.
@@ -533,7 +533,7 @@ func TestAnOperationWhoseClaimIsAllItKeptStaysBoundToIt(t *testing.T) {
 	if _, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: q3.Seq, Body: strings.Repeat("x", store.HubInboxMaxLine), OpID: "op-long", Expect: fence(src3, id3, false)}); err == nil {
 		t.Fatal("a reply longer than a Hub inbox line was sent")
 	}
-	if it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q3); it.Claim != nil || it.Status != store.InterventionOpen {
+	if it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q3); it.Answer != nil || it.Status != store.InterventionOpen {
 		t.Fatalf("a reply the inbox cannot keep left a claim: %+v", it)
 	}
 	if res, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: q3.Seq, Body: "redis", OpID: "op-y2", Expect: fence(src3, id3, false)}); err != nil || res.MsgID == "" || !res.Claimed {
@@ -564,7 +564,7 @@ func TestAnOrdinaryAnswerEntersAMQOnlyOverAnAttemptRecord(t *testing.T) {
 	if ids, _ := amq.IDs(e.Paths.Root(), "agy-05", amq.BoxUnread); len(ids) != 0 {
 		t.Fatalf("an answer with no attempt record entered AMQ: %v", ids)
 	}
-	if it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q); it.Status != store.InterventionOpen || it.Claim == nil || it.Claim.Op != answerOperation(id) {
+	if it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q); it.Status != store.InterventionOpen || it.Answer == nil || it.Answer.Op != answerOperation(id) {
 		t.Fatalf("the question after the refused attempt record: %+v", it)
 	}
 	if err := os.Chmod(dir, 0o700); err != nil {
@@ -641,8 +641,8 @@ func TestAPlainSendCannotTakeAnOperationAnAnswerClaimed(t *testing.T) {
 	ctx := context.Background()
 	q, src, id := askRow(t, e, hub, "session:e", "Which branch?", "ask-1")
 	qreq := replyRequest{Hub: hub, Epic: "session:e", Body: "main", InReplyTo: q.Seq, Intervention: id, StoreID: src.StoreID, Seq: src.Seq, Fenced: true, Stopped: boolPtr(false)}
-	if mine, _, err := e.claimAnswer(ctx, "session:e", id, "op-shared", qreq, e.Now()); err != nil || !mine {
-		t.Fatalf("claim the answer: %v %v", mine, err)
+	if dec, err := e.claimAnswer(ctx, "session:e", id, "op-shared", qreq, e.Now()); err != nil || dec.outcome != answerTake {
+		t.Fatalf("claim the answer: %+v %v", dec, err)
 	}
 	if _, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, Session: "session:e", Body: "a note", OpID: "op-shared"}); codeOf(err) != fault.Conflict || reasonOf(err) != "op_id_reused" {
 		t.Fatalf("a plain message under the claimed operation: %v", err)
@@ -654,7 +654,7 @@ func TestAPlainSendCannotTakeAnOperationAnAnswerClaimed(t *testing.T) {
 		t.Fatalf("a plain message refused for the bound operation was mailed: %v", ids)
 	}
 	// Another Hub's namespace: the name is no operation of this claim's.
-	if err := e.checkClaimBinding(t.TempDir(), "op-shared", replyRequest{Hub: hub, Epic: "session:e", Body: "a note"}); err != nil {
+	if err := e.checkOperation(t.TempDir(), "op-shared", replyRequest{Hub: hub, Epic: "session:e", Body: "a note"}); err != nil {
 		t.Fatalf("the operation in another Hub's namespace: %v", err)
 	}
 	// The original answer still claims and sends under its operation.
@@ -682,8 +682,8 @@ func TestAnAnswerThatEndedTheStopGoesOnAfterItsSendDied(t *testing.T) {
 			t.Fatal(err)
 		}
 		qreq := replyRequest{Hub: hub, Epic: "session:e", Body: "main", InReplyTo: q.Seq, Intervention: id, StoreID: src.StoreID, Seq: src.Seq, Fenced: true, Stopped: boolPtr(true)}
-		if mine, _, err := e.claimAnswer(context.Background(), "session:e", id, "card-1", qreq, e.Now()); err != nil || !mine {
-			t.Fatalf("claim the answer: %v %v", mine, err)
+		if dec, err := e.claimAnswer(context.Background(), "session:e", id, "card-1", qreq, e.Now()); err != nil || dec.outcome != answerTake {
+			t.Fatalf("claim the answer: %+v %v", dec, err)
 		}
 		if _, _, err := e.Store.AppendHubInbox(context.Background(), hub, store.HubInboxEntry{Epic: "session:e", HubKey: core.NewHubKey(fakeServer, hub),
 			Kind: store.InboxOperator, Body: "main", InReplyTo: q.Seq, By: core.UserHandle, DedupeKey: "operator:card-1", Delivery: "tok-card-1",
@@ -776,8 +776,8 @@ func TestARelayOfAnEarlierGenerationIsNoProofOfThisDelivery(t *testing.T) {
 		t.Fatalf("the inbox begun again: entry %d of store %s (was %s)", q2.Seq, src2.StoreID, src1.StoreID)
 	}
 	qreq := replyRequest{Hub: hub, Epic: "session:e", Body: "friday", InReplyTo: q2.Seq, Intervention: id2, StoreID: src2.StoreID, Seq: src2.Seq, Fenced: true, Stopped: boolPtr(false)}
-	if mine, _, err := e.claimAnswer(ctx, "session:e", id2, "card-2", qreq, e.Now()); err != nil || !mine {
-		t.Fatalf("claim the answer: %v %v", mine, err)
+	if dec, err := e.claimAnswer(ctx, "session:e", id2, "card-2", qreq, e.Now()); err != nil || dec.outcome != answerTake {
+		t.Fatalf("claim the answer: %+v %v", dec, err)
 	}
 	row, _, err := e.Store.AppendHubInbox(ctx, hub, store.HubInboxEntry{Epic: "session:e", HubKey: core.NewHubKey(fakeServer, hub), Kind: store.InboxOperator,
 		Body: "friday", InReplyTo: q2.Seq, By: core.UserHandle, DedupeKey: "operator:card-2", Delivery: "tok-gen-2", Answer: qreq.answer()}, e.Now())
@@ -812,8 +812,8 @@ func TestAResumedStopIsNotTheAnswersToHaveEnded(t *testing.T) {
 		t.Fatal(err)
 	}
 	qreq := replyRequest{Hub: hub, Epic: "session:e", Body: "main", InReplyTo: q.Seq, Intervention: id, StoreID: src.StoreID, Seq: src.Seq, Fenced: true, Stopped: boolPtr(true)}
-	if mine, claim, err := e.claimAnswer(ctx, "session:e", id, "card-1", qreq, e.Now()); err != nil || !mine || claim.EndedStop == nil || !sameStop(*claim.EndedStop, stop) {
-		t.Fatalf("claim the answer while stopped: %v %+v %v", mine, claim, err)
+	if dec, err := e.claimAnswer(ctx, "session:e", id, "card-1", qreq, e.Now()); err != nil || dec.outcome != answerTake || dec.answer.Fence == nil || dec.answer.Fence.Against == nil || !sameStop(*dec.answer.Fence.Against, stop) {
+		t.Fatalf("claim the answer while stopped: %v %+v %v", dec, dec.answer, err)
 	}
 	// The Epic resumed by a prompt (resumeStopped): the clear records the
 	// agent that made it, not any operation.
@@ -944,7 +944,7 @@ func TestAPromptThatResumesTheStopBeforeTheRowIsKept(t *testing.T) {
 	// row is appended: the send takes the clock for the append then.
 	e.Now = func() time.Time {
 		if !prompted {
-			if it := interventionOf(t, e, "session:e", store.InterventionLeadQuestion, src.Key()); it.Claim != nil {
+			if it := interventionOf(t, e, "session:e", store.InterventionLeadQuestion, src.Key()); it.Answer != nil {
 				if _, has, err := e.Store.HubInboxByKey(hub, "operator:card-1"); err == nil && !has {
 					prompted = true
 					if err := e.Store.EndEpicStop(context.Background(), "session:e", store.StopClearer{Agent: "agy-05"}, now()); err != nil {
@@ -1005,7 +1005,7 @@ func TestARefreshedAnswerDeliversAfterAStaleFenceRefusal(t *testing.T) {
 				if !prompted {
 					_, stands, _ := e.Store.EpicStop("session:e")
 					_, hasRow, _ := e.Store.HubInboxByKey(hub, "operator:card-1")
-					claimed := interventionOf(t, e, "session:e", store.InterventionLeadQuestion, src.Key()).Claim != nil
+					claimed := interventionOf(t, e, "session:e", store.InterventionLeadQuestion, src.Key()).Answer != nil
 					if stands && (tc.when == "before-claim" && !claimed || tc.when == "before-row" && claimed && !hasRow) {
 						prompted = true
 						if err := e.Store.EndEpicStop(context.Background(), "session:e", store.StopClearer{Agent: "agy-05"}, now()); err != nil {
@@ -1025,7 +1025,7 @@ func TestARefreshedAnswerDeliversAfterAStaleFenceRefusal(t *testing.T) {
 			if ids, _ := amq.IDs(e.Paths.Root(), "agy-05", amq.BoxUnread); len(ids) != 0 {
 				t.Fatalf("the stale send mailed: %v", ids)
 			}
-			if it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q); it.Claim != nil || it.Status != store.InterventionOpen {
+			if it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q); it.Answer != nil || it.Status != store.InterventionOpen {
 				t.Fatalf("the question after the stale refusal: %+v", it)
 			}
 			// A freshly fenced answer — the Epic is not stopped now — claims
@@ -1038,7 +1038,7 @@ func TestARefreshedAnswerDeliversAfterAStaleFenceRefusal(t *testing.T) {
 			if ids, _ := amq.IDs(e.Paths.Root(), "agy-05", amq.BoxUnread); len(ids) != 1 || ids[0] != fresh.MsgID {
 				t.Fatalf("the mailbox after the refreshed answer: %v", ids)
 			}
-			if it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q); it.Status != store.InterventionResolved || it.ResolvedReason != resolveAnswered || it.Claim == nil || it.Claim.Op != "card-2" {
+			if it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q); it.Status != store.InterventionResolved || it.ResolvedReason != resolveAnswered || it.Answer == nil || it.Answer.Op != "card-2" {
 				t.Fatalf("the question after the refreshed answer: %+v", it)
 			}
 		})
@@ -1068,8 +1068,8 @@ func TestAnInterruptedUnsentClaimReopensAfterAPromptResumesTheStop(t *testing.T)
 				t.Fatal(err)
 			}
 			qreq := replyRequest{Hub: hub, Epic: "session:e", Body: "main", InReplyTo: q.Seq, Intervention: id, StoreID: src.StoreID, Seq: src.Seq, Fenced: true, Stopped: boolPtr(true)}
-			if mine, _, err := e.claimAnswer(ctx, "session:e", id, "card-1", qreq, e.Now()); err != nil || !mine {
-				t.Fatalf("claim the answer: %v %v", mine, err)
+			if dec, err := e.claimAnswer(ctx, "session:e", id, "card-1", qreq, e.Now()); err != nil || dec.outcome != answerTake {
+				t.Fatalf("claim the answer: %+v %v", dec, err)
 			}
 			if tc.row {
 				if _, _, err := e.Store.AppendHubInbox(ctx, hub, store.HubInboxEntry{Epic: "session:e", HubKey: core.NewHubKey(fakeServer, hub),
@@ -1091,7 +1091,7 @@ func TestAnInterruptedUnsentClaimReopensAfterAPromptResumesTheStop(t *testing.T)
 				t.Fatalf("the stale retry mailed: %v", ids)
 			}
 			it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q)
-			if it.Claim != nil || it.Status != store.InterventionOpen || len(it.Retired) != 1 || it.Retired[0].Op != "card-1" {
+			if it.Answer != nil || it.Status != store.InterventionOpen || len(it.Refused) != 1 || it.Refused[0].Op != "card-1" {
 				t.Fatalf("the question after the stale retry: %+v", it)
 			}
 			// A freshly fenced answer of another operation claims and delivers.
@@ -1102,7 +1102,7 @@ func TestAnInterruptedUnsentClaimReopensAfterAPromptResumesTheStop(t *testing.T)
 			if ids, _ := amq.IDs(e.Paths.Root(), "agy-05", amq.BoxUnread); len(ids) != 1 || ids[0] != fresh.MsgID {
 				t.Fatalf("the mailbox after the refreshed answer: %v", ids)
 			}
-			if it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q); it.Status != store.InterventionResolved || it.ResolvedReason != resolveAnswered || it.Claim == nil || it.Claim.Op != "card-2" {
+			if it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q); it.Status != store.InterventionResolved || it.ResolvedReason != resolveAnswered || it.Answer == nil || it.Answer.Op != "card-2" {
 				t.Fatalf("the question after the refreshed answer: %+v", it)
 			}
 		})
@@ -1126,7 +1126,7 @@ func TestARetiredOperationCannotTakeALaterStop(t *testing.T) {
 	e.Now = func() time.Time {
 		if !prompted {
 			_, hasRow, _ := e.Store.HubInboxByKey(hub, "operator:card-1")
-			if interventionOf(t, e, "session:e", store.InterventionLeadQuestion, src.Key()).Claim != nil && !hasRow {
+			if interventionOf(t, e, "session:e", store.InterventionLeadQuestion, src.Key()).Answer != nil && !hasRow {
 				prompted = true
 				if err := e.Store.EndEpicStop(context.Background(), "session:e", store.StopClearer{Agent: "agy-05"}, now()); err != nil {
 					t.Errorf("the prompt's clear: %v", err)
@@ -1168,7 +1168,7 @@ func TestARetiredOperationCannotTakeALaterStop(t *testing.T) {
 	if ids, _ := amq.IDs(e.Paths.Root(), "agy-05", amq.BoxUnread); len(ids) != 1 || ids[0] != fresh.MsgID {
 		t.Fatalf("the mailbox after the fresh answer: %v", ids)
 	}
-	if it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q); it.Status != store.InterventionResolved || it.Claim == nil || it.Claim.Op != "card-2" {
+	if it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q); it.Status != store.InterventionResolved || it.Answer == nil || it.Answer.Op != "card-2" {
 		t.Fatalf("the question after the fresh answer: %+v", it)
 	}
 }
@@ -1185,8 +1185,8 @@ func TestAClaimedReplyWithAnAttemptedDeliveryStaysExclusive(t *testing.T) {
 		t.Fatal(err)
 	}
 	qreq := replyRequest{Hub: hub, Epic: "session:e", Body: "main", InReplyTo: q.Seq, Intervention: id, StoreID: src.StoreID, Seq: src.Seq, Fenced: true, Stopped: boolPtr(true)}
-	if mine, _, err := e.claimAnswer(ctx, "session:e", id, "card-1", qreq, e.Now()); err != nil || !mine {
-		t.Fatalf("claim the answer: %v %v", mine, err)
+	if dec, err := e.claimAnswer(ctx, "session:e", id, "card-1", qreq, e.Now()); err != nil || dec.outcome != answerTake {
+		t.Fatalf("claim the answer: %+v %v", dec, err)
 	}
 	if _, _, err := e.Store.AppendHubInbox(ctx, hub, store.HubInboxEntry{Epic: "session:e", HubKey: core.NewHubKey(fakeServer, hub),
 		Kind: store.InboxOperator, Body: "main", InReplyTo: q.Seq, By: core.UserHandle, DedupeKey: "operator:card-1", Delivery: "tok-card-1",
@@ -1213,7 +1213,7 @@ func TestAClaimedReplyWithAnAttemptedDeliveryStaysExclusive(t *testing.T) {
 	if ids, _ := amq.IDs(e.Paths.Root(), "agy-05", amq.BoxUnread); len(ids) != 0 {
 		t.Fatalf("the attempted claim was mailed again: %v", ids)
 	}
-	if it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q); it.Claim == nil || it.Claim.Op != "card-1" || it.Status != store.InterventionOpen || len(it.Retired) != 0 {
+	if it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q); it.Answer == nil || it.Answer.Op != "card-1" || it.Status != store.InterventionOpen || len(it.Refused) != 0 {
 		t.Fatalf("the question after the other operation: %+v", it)
 	}
 }
@@ -1238,8 +1238,8 @@ func TestAFreshAnswerRetiresAnInterruptedUnsentClaim(t *testing.T) {
 				t.Fatal(err)
 			}
 			qreq := replyRequest{Hub: hub, Epic: "session:e", Body: "main", InReplyTo: q.Seq, Intervention: id, StoreID: src.StoreID, Seq: src.Seq, Fenced: true, Stopped: boolPtr(true)}
-			if mine, _, err := e.claimAnswer(ctx, "session:e", id, "card-1", qreq, e.Now()); err != nil || !mine {
-				t.Fatalf("claim the answer: %v %v", mine, err)
+			if dec, err := e.claimAnswer(ctx, "session:e", id, "card-1", qreq, e.Now()); err != nil || dec.outcome != answerTake {
+				t.Fatalf("claim the answer: %+v %v", dec, err)
 			}
 			if tc.row {
 				if _, _, err := e.Store.AppendHubInbox(ctx, hub, store.HubInboxEntry{Epic: "session:e", HubKey: core.NewHubKey(fakeServer, hub),
@@ -1262,8 +1262,8 @@ func TestAFreshAnswerRetiresAnInterruptedUnsentClaim(t *testing.T) {
 				t.Fatalf("the mailbox after the fresh answer: %v", ids)
 			}
 			it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q)
-			if it.Status != store.InterventionResolved || it.ResolvedReason != resolveAnswered || it.Claim == nil || it.Claim.Op != "card-2" ||
-				len(it.Retired) != 1 || it.Retired[0].Op != "card-1" || it.Retired[0].Hub != hub {
+			if it.Status != store.InterventionResolved || it.ResolvedReason != resolveAnswered || it.Answer == nil || it.Answer.Op != "card-2" ||
+				len(it.Refused) != 1 || it.Refused[0].Op != "card-1" || it.Refused[0].Hub != hub {
 				t.Fatalf("the question after the fresh answer: %+v", it)
 			}
 			// The retired operation's own request stays refused.
@@ -1287,8 +1287,8 @@ func TestARetiredClaimOnlyOperationStaysBoundInItsHub(t *testing.T) {
 		t.Fatal(err)
 	}
 	qreq := replyRequest{Hub: hub, Epic: "session:e", Body: "main", InReplyTo: q1.Seq, Intervention: id1, StoreID: src1.StoreID, Seq: src1.Seq, Fenced: true, Stopped: boolPtr(true)}
-	if mine, _, err := e.claimAnswer(ctx, "session:e", id1, "card-1", qreq, e.Now()); err != nil || !mine {
-		t.Fatalf("claim the answer: %v %v", mine, err)
+	if dec, err := e.claimAnswer(ctx, "session:e", id1, "card-1", qreq, e.Now()); err != nil || dec.outcome != answerTake {
+		t.Fatalf("claim the answer: %+v %v", dec, err)
 	}
 	if err := e.Store.EndEpicStop(ctx, "session:e", store.StopClearer{Agent: "agy-05"}, e.Now()); err != nil {
 		t.Fatal(err)
@@ -1296,7 +1296,7 @@ func TestARetiredClaimOnlyOperationStaysBoundInItsHub(t *testing.T) {
 	if fresh, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: q1.Seq, Body: "dev", OpID: "card-2", Expect: fence(src1, id1, false)}); err != nil || fresh.MsgID == "" {
 		t.Fatalf("the fresh answer that retired card-1: %+v %v", fresh, err)
 	}
-	if it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q1); it.Claim == nil || it.Claim.Op != "card-2" || len(it.Retired) != 1 || it.Retired[0].Op != "card-1" {
+	if it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q1); it.Answer == nil || it.Answer.Op != "card-2" || len(it.Refused) != 1 || it.Refused[0].Op != "card-1" {
 		t.Fatalf("the retired occurrence: %+v", it)
 	}
 	// A plain message under the retired ID, no row of its own: refused, kept
@@ -1320,7 +1320,7 @@ func TestARetiredClaimOnlyOperationStaysBoundInItsHub(t *testing.T) {
 		t.Fatalf("the retired request retried: %v", err)
 	}
 	// Another Hub's namespace: the name is no operation of this retirement.
-	if err := e.checkClaimBinding(t.TempDir(), "card-1", replyRequest{Hub: hub, Epic: "session:e", Body: "a note"}); err != nil {
+	if err := e.checkOperation(t.TempDir(), "card-1", replyRequest{Hub: hub, Epic: "session:e", Body: "a note"}); err != nil {
 		t.Fatalf("the retired name in another Hub's namespace: %v", err)
 	}
 }
@@ -1335,8 +1335,8 @@ func TestARetiredReplyPreviewIsRefusedToo(t *testing.T) {
 		t.Fatal(err)
 	}
 	qreq := replyRequest{Hub: hub, Epic: "session:e", Body: "main", InReplyTo: q.Seq, Intervention: id, StoreID: src.StoreID, Seq: src.Seq, Fenced: true, Stopped: boolPtr(true)}
-	if mine, _, err := e.claimAnswer(ctx, "session:e", id, "card-1", qreq, e.Now()); err != nil || !mine {
-		t.Fatalf("claim the answer: %v %v", mine, err)
+	if dec, err := e.claimAnswer(ctx, "session:e", id, "card-1", qreq, e.Now()); err != nil || dec.outcome != answerTake {
+		t.Fatalf("claim the answer: %+v %v", dec, err)
 	}
 	if err := e.Store.EndEpicStop(ctx, "session:e", store.StopClearer{Agent: "agy-05"}, e.Now()); err != nil {
 		t.Fatal(err)
@@ -1368,5 +1368,283 @@ func TestARetiredReplyPreviewIsRefusedToo(t *testing.T) {
 	}
 	if st, ok, err := e.Store.EpicStop("session:e"); err != nil || !ok || !st.Same(later) {
 		t.Fatalf("the later stop after the refused preview: %+v %v %v", st, ok, err)
+	}
+}
+
+// The other stop-fence polarity: a claim interrupted under a fence expecting
+// no stop is retired by a fresh answer once a stop stands (nothing
+// attempted), whatever the vanished request would have met.
+func TestAFreshAnswerRetiresAnInterruptedUnstoppedFenceClaim(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name string
+		row  bool
+	}{
+		{"claim only", false},
+		{"claim and pending row", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, hub := relayWorld(t)
+			q, src, id := askRow(t, e, hub, "session:e", "Which branch?", "ask-1")
+			qreq := replyRequest{Hub: hub, Epic: "session:e", Body: "main", InReplyTo: q.Seq, Intervention: id, StoreID: src.StoreID, Seq: src.Seq, Fenced: true, Stopped: boolPtr(false)}
+			if dec, err := e.claimAnswer(ctx, "session:e", id, "card-1", qreq, e.Now()); err != nil || dec.outcome != answerTake {
+				t.Fatalf("claim the answer: %+v %v", dec, err)
+			}
+			if tc.row {
+				if _, _, err := e.Store.AppendHubInbox(ctx, hub, store.HubInboxEntry{Epic: "session:e", HubKey: core.NewHubKey(fakeServer, hub),
+					Kind: store.InboxOperator, Body: "main", InReplyTo: q.Seq, By: core.UserHandle, DedupeKey: "operator:card-1", Delivery: "tok-card-1",
+					Answer: qreq.answer()}, e.Now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// A stop is set while the claim waits: the fence card-1 was taken
+			// under no longer holds.
+			stop := store.EpicStop{SessionID: "session:e", By: "claude-02", At: time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)}
+			if err := e.Store.PutEpicStop(stop); err != nil {
+				t.Fatal(err)
+			}
+			// A fresh answer under the current fence is the first caller: it
+			// retires the claim, claims the question and ends that stop.
+			fresh, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: q.Seq, Body: "dev", OpID: "card-2", Expect: fence(src, id, true)})
+			if err != nil || fresh.MsgID == "" || !fresh.Claimed || fresh.Claim != claimConfirmed {
+				t.Fatalf("the fresh answer: %+v %v", fresh, err)
+			}
+			if _, ok, err := e.Store.EpicStop("session:e"); err != nil || ok {
+				t.Fatalf("the stop after the fresh answer: %v %v", ok, err)
+			}
+			if ids, _ := amq.IDs(e.Paths.Root(), "agy-05", amq.BoxUnread); len(ids) != 1 || ids[0] != fresh.MsgID {
+				t.Fatalf("the mailbox after the fresh answer: %v", ids)
+			}
+			it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q)
+			if it.Status != store.InterventionResolved || it.ResolvedReason != resolveAnswered || it.Answer == nil || it.Answer.Op != "card-2" ||
+				len(it.Refused) != 1 || it.Refused[0].Op != "card-1" {
+				t.Fatalf("the question after the fresh answer: %+v", it)
+			}
+		})
+	}
+}
+
+// An ordinary answer with no fence is never retired by a stop's change: the
+// stop that stood when it claimed is not one its fence requires. A prompt
+// resuming the Epic leaves its claim exclusive — a fresh fenced answer gets
+// the claim's state and sends nothing — and the original ordinary retry
+// delivers once.
+func TestAnOrdinaryAnswerKeepsItsClaimAcrossAStopTransition(t *testing.T) {
+	e, hub := relayWorld(t)
+	ctx := context.Background()
+	q, src, id := askRow(t, e, hub, "session:e", "Which branch?", "ask-1")
+	stop := store.EpicStop{SessionID: "session:e", By: "claude-02", At: time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)}
+	if err := e.Store.PutEpicStop(stop); err != nil {
+		t.Fatal(err)
+	}
+	name := answerOperation(id)
+	qord := replyRequest{Hub: hub, Epic: "session:e", Body: "main", InReplyTo: q.Seq, Intervention: id, StoreID: src.StoreID, Seq: src.Seq}
+	if dec, err := e.claimAnswer(ctx, "session:e", id, name, qord, e.Now()); err != nil || dec.outcome != answerTake {
+		t.Fatalf("claim the answer: %+v %v", dec, err)
+	}
+	// The prompt resumes the Epic (the actual resumeStopped transition).
+	if err := e.Store.EndEpicStop(ctx, "session:e", store.StopClearer{Agent: "agy-05"}, e.Now()); err != nil {
+		t.Fatal(err)
+	}
+	// Another channel's valid fenced answer: the ordinary claim is no stop's
+	// to retire, so it gets the claim's state and sends nothing.
+	res, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: q.Seq, Body: "dev", OpID: "card-2", Expect: fence(src, id, false)})
+	if err != nil || res.Claimed || res.MsgID != "" || res.Claim != claimSending {
+		t.Fatalf("the different channel: %+v %v", res, err)
+	}
+	if ids, _ := amq.IDs(e.Paths.Root(), "agy-05", amq.BoxUnread); len(ids) != 0 {
+		t.Fatalf("the different channel mailed: %v", ids)
+	}
+	if it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q); it.Answer == nil || it.Answer.Op != name || len(it.Refused) != 0 || it.Status != store.InterventionOpen {
+		t.Fatalf("the question after the different channel: %+v", it)
+	}
+	// The original ordinary request retried (no fence, no op id): delivers once.
+	again, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: q.Seq, Body: "main"})
+	if err != nil || again.MsgID == "" || !again.Claimed || again.Claim != claimConfirmed {
+		t.Fatalf("the ordinary retry: %+v %v", again, err)
+	}
+	if ids, _ := amq.IDs(e.Paths.Root(), "agy-05", amq.BoxUnread); len(ids) != 1 || ids[0] != again.MsgID {
+		t.Fatalf("the mailbox after the ordinary retry: %v", ids)
+	}
+	if it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q); it.Status != store.InterventionResolved || it.Answer == nil || it.Answer.Op != name {
+		t.Fatalf("the question after the ordinary retry: %+v", it)
+	}
+}
+
+// A preview applies the Hub-wide binding of an operation too: an ID retired
+// for one occurrence is refused in a fenced preview of another question of
+// the same Hub as a send is, and a preview of a plain send under it is refused
+// as well, without writing anything.
+func TestAPreviewRefusesAnOperationBoundElsewhereInItsHub(t *testing.T) {
+	e, hub := relayWorld(t)
+	ctx := context.Background()
+	q1, src1, id1 := askRow(t, e, hub, "session:e", "Which branch?", "ask-1")
+	stop := store.EpicStop{SessionID: "session:e", By: "claude-02", At: time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)}
+	if err := e.Store.PutEpicStop(stop); err != nil {
+		t.Fatal(err)
+	}
+	qreq := replyRequest{Hub: hub, Epic: "session:e", Body: "main", InReplyTo: q1.Seq, Intervention: id1, StoreID: src1.StoreID, Seq: src1.Seq, Fenced: true, Stopped: boolPtr(true)}
+	if dec, err := e.claimAnswer(ctx, "session:e", id1, "card-1", qreq, e.Now()); err != nil || dec.outcome != answerTake {
+		t.Fatalf("claim the answer: %+v %v", dec, err)
+	}
+	if err := e.Store.EndEpicStop(ctx, "session:e", store.StopClearer{Agent: "agy-05"}, e.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: q1.Seq, Body: "main", OpID: "card-1", Expect: fence(src1, id1, true)}); codeOf(err) != fault.Conflict || reasonOf(err) != reasonStoppedChanged {
+		t.Fatalf("the stale retry that retired card-1: %v", err)
+	}
+	q2, src2, id2 := askRow(t, e, hub, "session:e", "And when?", "ask-2")
+	base := filepath.Dir(e.Paths.HubInboxPath(hub))
+	before := tree(t, base)
+	// A fenced reply to another question under the retired ID: refused live,
+	// and refused the same way on the preview.
+	req := HubSendRequest{Hub: hub, ReplyTo: q2.Seq, Body: "friday", OpID: "card-1", Expect: fence(src2, id2, false)}
+	if _, err := e.SendToLead(ctx, userEnv, req); codeOf(err) != fault.Conflict || reasonOf(err) != "op_id_reused" {
+		t.Fatalf("the retired ID on another question, live: %v", err)
+	}
+	req.DryRun = true
+	if res, err := e.SendToLead(ctx, userEnv, req); codeOf(err) != fault.Conflict || reasonOf(err) != "op_id_reused" || !res.DryRun || res.MsgID != "" {
+		t.Fatalf("the retired ID on another question, previewed: %+v %v", res, err)
+	}
+	// A plain send under it, previewed: refused as well.
+	if _, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, Session: "session:e", Body: "a note", OpID: "card-1", DryRun: true}); codeOf(err) != fault.Conflict || reasonOf(err) != "op_id_reused" {
+		t.Fatalf("the retired ID on a plain send, previewed: %v", err)
+	}
+	if after := tree(t, base); !maps.Equal(before, after) {
+		t.Fatalf("the refused previews wrote %v", after)
+	}
+}
+
+// A fenced reply refused as stale before it took any answer is refused for
+// good: the refusal is kept with the occurrence, so the identical request
+// cannot answer under a stop set later, nor take that stop; a preview of it
+// is refused the same way; and a fresh operation under the stop it now meets
+// answers once and ends it.
+func TestAStaleFenceRefusalIsKeptForGood(t *testing.T) {
+	e, hub := relayWorld(t)
+	ctx := context.Background()
+	q, src, id := askRow(t, e, hub, "session:e", "Which branch?", "ask-1")
+	_, before, _, err := e.Store.JournalSince(hub, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := HubSendRequest{Hub: hub, ReplyTo: q.Seq, Body: "main", OpID: "card-1", Expect: fence(src, id, true)}
+	// No stop stands, and the fence expects one: refused before any answer.
+	if res, err := e.SendToLead(ctx, userEnv, req); codeOf(err) != fault.Conflict || reasonOf(err) != reasonStoppedChanged || res.MsgID != "" {
+		t.Fatalf("a fence expecting a stop of a running Epic: %+v %v", res, err)
+	}
+	it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q)
+	if it.Answer != nil || it.Status != store.InterventionOpen || len(it.Refused) != 1 || it.Refused[0].Op != "card-1" || it.Refused[0].Hub != hub {
+		t.Fatalf("the occurrence after the stale refusal: %+v", it)
+	}
+	if got, _, _, err := e.Store.JournalSince(hub, before, 0); err != nil || len(got) != 1 || got[0].Event != "intervention_refused" || !slices.Equal(got[0].Updated, []string{id}) {
+		t.Fatalf("the journal of the stale refusal: %+v %v", got, err)
+	}
+	if ids, _ := amq.IDs(e.Paths.Root(), "agy-05", amq.BoxUnread); len(ids) != 0 {
+		t.Fatalf("the refused reply mailed: %v", ids)
+	}
+	// A stop stands now: the refusal is kept, so the same request neither
+	// answers nor ends that stop.
+	stop := store.EpicStop{SessionID: "session:e", By: "claude-02", At: time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)}
+	if err := e.Store.PutEpicStop(stop); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := e.SendToLead(ctx, userEnv, req); codeOf(err) != fault.Conflict || reasonOf(err) != reasonStoppedChanged || res.MsgID != "" {
+		t.Fatalf("the refused request retried under a later stop: %+v %v", res, err)
+	}
+	state, err := os.ReadFile(e.Paths.StatePath("session:e"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.DryRun = true
+	if res, err := e.SendToLead(ctx, userEnv, req); codeOf(err) != fault.Conflict || reasonOf(err) != reasonStoppedChanged || !res.DryRun || res.MsgID != "" {
+		t.Fatalf("the refused request previewed: %+v %v", res, err)
+	}
+	if after, err := os.ReadFile(e.Paths.StatePath("session:e")); err != nil || string(state) != string(after) {
+		t.Fatalf("a preview changed the state record: %v", err)
+	}
+	if st, ok, err := e.Store.EpicStop("session:e"); err != nil || !ok || !st.Same(stop) {
+		t.Fatalf("the later stop after the refused retry: %+v %v %v", st, ok, err)
+	}
+	// Another request under the refused operation's name: refused as taken.
+	if _, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: q.Seq, Body: "dev", OpID: "card-1", Expect: fence(src, id, true)}); codeOf(err) != fault.Conflict || reasonOf(err) != "op_id_reused" {
+		t.Fatalf("another request under the refused operation: %v", err)
+	}
+	// A fresh operation under the stop it now meets answers once, ending it.
+	fresh, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: q.Seq, Body: "dev", OpID: "card-2", Expect: fence(src, id, true)})
+	if err != nil || fresh.MsgID == "" || !fresh.Claimed || fresh.Claim != claimConfirmed {
+		t.Fatalf("the fresh answer: %+v %v", fresh, err)
+	}
+	if _, ok, err := e.Store.EpicStop("session:e"); err != nil || ok {
+		t.Fatalf("the stop after the fresh answer: %v %v", ok, err)
+	}
+	if ids, _ := amq.IDs(e.Paths.Root(), "agy-05", amq.BoxUnread); len(ids) != 1 || ids[0] != fresh.MsgID {
+		t.Fatalf("the mailbox after the fresh answer: %v", ids)
+	}
+	if it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q); it.Status != store.InterventionResolved || it.Answer == nil || it.Answer.Op != "card-2" || len(it.Refused) != 1 || it.Refused[0].Op != "card-1" {
+		t.Fatalf("the occurrence after the fresh answer: %+v", it)
+	}
+}
+
+// A fenced reply whose fence no longer stands is refused before another
+// operation's answer is looked at: the answer that already holds the
+// occurrence stands, nothing is mailed, and the stale reply's preview refuses
+// the same way without writing. An unfenced answer to a held occurrence is
+// still told what became of the answer that holds it.
+func TestAFenceIsRefusedBeforeAnotherAnswerHoldsTheOccurrence(t *testing.T) {
+	e, hub := relayWorld(t)
+	ctx := context.Background()
+	q, src, id := askRow(t, e, hub, "session:e", "Which branch?", "ask-1")
+	first, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: q.Seq, Body: "main", OpID: "card-1", Expect: fence(src, id, false)})
+	if err != nil || first.MsgID == "" || first.Claim != claimConfirmed {
+		t.Fatalf("the answer that holds the question: %+v %v", first, err)
+	}
+	stop := store.EpicStop{SessionID: "session:e", By: "claude-02", At: time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)}
+	if err := e.Store.PutEpicStop(stop); err != nil {
+		t.Fatal(err)
+	}
+	state, err := os.ReadFile(e.Paths.StatePath("session:e"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale := HubSendRequest{Hub: hub, ReplyTo: q.Seq, Body: "dev", OpID: "card-2", Expect: fence(src, id, false)}
+	stale.DryRun = true
+	if res, err := e.SendToLead(ctx, userEnv, stale); codeOf(err) != fault.Conflict || reasonOf(err) != reasonStoppedChanged || !res.DryRun {
+		t.Fatalf("the stale fence previewed while another answer holds the question: %+v %v", res, err)
+	}
+	if after, err := os.ReadFile(e.Paths.StatePath("session:e")); err != nil || string(state) != string(after) {
+		t.Fatalf("the preview wrote the state record: %v", err)
+	}
+	if it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q); it.Answer == nil || it.Answer.Op != "card-1" || len(it.Refused) != 0 {
+		t.Fatalf("the occurrence after the stale preview: %+v", it)
+	}
+	stale.DryRun = false
+	if res, err := e.SendToLead(ctx, userEnv, stale); codeOf(err) != fault.Conflict || reasonOf(err) != reasonStoppedChanged || res.MsgID != "" {
+		t.Fatalf("the stale fence while another answer holds the question: %+v %v", res, err)
+	}
+	if ids, _ := amq.IDs(e.Paths.Root(), "agy-05", amq.BoxUnread); len(ids) != 1 || ids[0] != first.MsgID {
+		t.Fatalf("the mailbox after the stale reply: %v", ids)
+	}
+	if st, ok, err := e.Store.EpicStop("session:e"); err != nil || !ok || !st.Same(stop) {
+		t.Fatalf("the stop after the stale reply: %+v %v %v", st, ok, err)
+	}
+	if it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q); it.Answer == nil || it.Answer.Op != "card-1" || len(it.Refused) != 1 || it.Refused[0].Op != "card-2" {
+		t.Fatalf("the occurrence after the stale reply: %+v", it)
+	}
+	// An unfenced answer to the held occurrence is told what became of the
+	// answer that holds it.
+	held, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: q.Seq, Body: "dev", OpID: "card-3"})
+	if err != nil || held.Claimed || held.Claim != claimConfirmed || held.MsgID != "" {
+		t.Fatalf("an unfenced answer to the held question: %+v %v", held, err)
+	}
+	// Once the stop is cleared, the stale reply stays refused for good.
+	if err := e.Store.EndEpicStop(ctx, "session:e", store.StopClearer{Agent: "agy-05"}, e.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := e.SendToLead(ctx, userEnv, stale); codeOf(err) != fault.Conflict || reasonOf(err) != reasonStoppedChanged || res.MsgID != "" {
+		t.Fatalf("the stale reply retried after the stop ended: %+v %v", res, err)
+	}
+	if it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q); it.Answer == nil || it.Answer.Op != "card-1" || len(it.Refused) != 1 {
+		t.Fatalf("the occurrence at the end: %+v", it)
 	}
 }

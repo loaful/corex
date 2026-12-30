@@ -15,19 +15,28 @@ import (
 
 // A reply to an entry of a Hub's inbox that raised an answerable intervention
 // (a lead's question, a lead's flag) answers that intervention's occurrence.
-// The answer claims the occurrence once: the first reply to ask claims it for
-// its operation (store.InterventionClaim), and every later answer to the same
-// occurrence — of another operation, or of another channel such as a card
-// besides the pane — claims nothing and sends nothing, learning what became
-// of the answer that claimed it (claimState).
+// The answer is one record of the occurrence's intervention
+// (store.InterventionAnswer): the first reply admitted takes it for its
+// operation, together with the fence the reply came with — what it expects of
+// the Epic's stop (store.AnswerFence) — and every later answer to the same
+// occurrence, of another operation or of another channel such as a card
+// besides the pane, takes nothing and sends nothing, learning what became of
+// the answer that holds it (claimState).
 //
-// The claim is part of the Epic's state record (CommitEpicState): the single
-// commit point, so two answers cannot both claim the occurrence, and a reply
-// whose claim cannot be committed sends nothing.
+// Everything a reply's answer is decided by is decided in one place, from
+// the occurrence's record and the Epic's stop: whether the operation is
+// bound, whether another operation's answer holds it, whether the fence
+// still stands, and — a fence that no longer stands and nothing attempted —
+// the refusal recorded for good (store.InterventionRefusal) and the stale
+// answer retired so the occurrence waits for another operation's answer. The
+// decision is taken in one commit of the Epic's state (CommitEpicState) under
+// the Epic's stop lock, so two answers cannot both take the occurrence, and a
+// reply whose answer cannot be committed sends nothing. A preview reads the
+// same decision and writes nothing.
 
-// What became of the answer that claimed an occurrence (HubSendResult.Claim).
+// What became of the answer that holds an occurrence (HubSendResult.Claim).
 const (
-	// claimSending: the occurrence is claimed and its reply is kept, and its
+	// claimSending: the occurrence is held and its reply is kept, and its
 	// delivery to the lead is not confirmed.
 	claimSending = "sending"
 	// claimConfirmed: the lead has the reply.
@@ -37,21 +46,30 @@ const (
 	claimUncertain = "uncertain"
 )
 
-// Refusals of an answer whose claim it cannot make, and of a fenced reply
-// whose fence no longer stands.
+// Refusals of an answer whose fence no longer stands, of an answer to an
+// occurrence no longer open, and of a fenced reply whose entry is not the one
+// the fence names.
 const (
 	// reasonStaleSource: the entry is not the one the fence names: another
 	// store numbers it now, or it raised no such intervention.
 	reasonStaleSource = "stale_source"
-	// reasonStoppedChanged: the Epic's stop is not the one the fence expected.
+	// reasonStoppedChanged: the Epic's stop is not what the fence expected.
 	reasonStoppedChanged = "stopped_changed"
-	// reasonInterventionGone: the occurrence the reply answers holds no
-	// intervention that waits for an answer.
+	// reasonInterventionGone: the occurrence the reply answers is resolved
+	// and waits for no answer.
 	reasonInterventionGone = "intervention_resolved"
 	// reasonStoreUnsettled: a preview of a fenced reply to an inbox whose
-	// store has never been settled: the generation the fence names cannot be
-	// verified, and a preview settles none.
+	// store has never been settled: the generation the fence names cannot
+	// be verified, and a preview settles none.
 	reasonStoreUnsettled = "store_unsettled"
+)
+
+// The journal events a reply's decision records: its answer taken, a stale
+// answer retired, a stale refusal kept.
+const (
+	eventAnswerClaimed  = "intervention_claimed"
+	eventAnswerReleased = "intervention_released"
+	eventAnswerRefused  = "intervention_refused"
 )
 
 // answerableIntervention is the kind of intervention a reply to an entry of
@@ -90,7 +108,7 @@ func answerIntervention(x store.HubInboxEntry) string {
 // fence it came with. Two replies of one operation are the same request
 // exactly when these are the same: a replay is compared whole, and another
 // request under a used operation is refused (op_id_reused), never served from
-// its receipt or its claim.
+// its receipt or its answer.
 type replyRequest struct {
 	Hub          string
 	Epic         string
@@ -112,8 +130,8 @@ func (q replyRequest) answer() *store.HubInboxAnswer {
 	return &store.HubInboxAnswer{Intervention: q.Intervention, StoreID: q.StoreID, Seq: q.Seq, Fenced: q.Fenced, Stopped: q.Stopped}
 }
 
-// digest is the request's identity, as the claim keeps it (InterventionClaim
-// Request) and an operation is bound to.
+// digest is the request's identity, as the answer record keeps it
+// (InterventionAnswer.Request) and an operation is bound to.
 func (q replyRequest) digest() string {
 	b, _ := json.Marshal(struct {
 		Hub          string `json:"hub,omitempty"`
@@ -160,248 +178,379 @@ func sameStopped(a, b *bool) bool {
 // answerOperation is the operation an answer to the occurrence id is named
 // by when the caller gave no --op-id: the answer to one occurrence is one
 // operation, so a retry of the same answer is the same operation and finds
-// its claim and its reply row, and a send that proved undelivered can be sent
-// again by running the same command again.
+// its answer record and its reply row, and a send that proved undelivered can
+// be sent again by running the same command again.
 func answerOperation(id string) string {
 	sum := sha256.Sum256([]byte("corex answer " + id))
 	return "answer-" + hex.EncodeToString(sum[:12])
 }
 
-// claimAnswer claims the occurrence id of the Epic's state for the operation
-// op, presenting the request q: the first reply to ask claims it, and the
-// claim stays with that operation and that request — a retry of the same
-// request is its claim again (mine), another operation's reply to it claims
-// nothing (claim is the claim that stands, the caller says what became of
-// it), and the same operation with another request is refused. An occurrence
-// resolved without a claim waits for no answer, and is refused.
-func (e Env) claimAnswer(ctx context.Context, session, id, op string, q replyRequest, at time.Time) (mine bool, claim store.InterventionClaim, err error) {
+// stopSnapshot is an Epic's stop as the decision about an answer to it sees
+// it: the stop that stands, or, when none stands, the record of the last
+// stop that was cleared (which stop, and what cleared it).
+type stopSnapshot struct {
+	Stop *store.EpicStop
+	End  *store.EpicStopEnd
+}
+
+func (e Env) stopSnapshot(session string) (stopSnapshot, error) {
+	st, stands, err := e.Store.EpicStop(session)
+	if err != nil {
+		return stopSnapshot{}, err
+	}
+	if stands {
+		return stopSnapshot{Stop: &st}, nil
+	}
+	end, has, err := e.Store.EpicStopEnd(session)
+	if err != nil || !has {
+		return stopSnapshot{}, err
+	}
+	return stopSnapshot{End: &end}, nil
+}
+
+// clearedBy reports whether the stop stop of the snapshot was cleared by the
+// operation op of the Hub hub itself — an answer's own send — rather than by
+// a prompt that resumed the Epic, or anything else.
+func (s stopSnapshot) clearedBy(op, hub string, stop store.EpicStop) bool {
+	return op != "" && hub != "" && s.End != nil && s.End.Stop.Same(stop) &&
+		s.End.Cleared.Op == op && s.End.Cleared.Hub == hub && s.End.Cleared.Agent == ""
+}
+
+// fenceFor is the fence a new answer to the request q takes from the stop as
+// it stands (s): none for an unfenced reply; expecting the Epic stopped, the
+// stop that stands, as the stop it accepts; expecting it running, no stop. ok
+// is false when the stop as it stands is not what the fence expects, and then
+// no answer is taken under it.
+func fenceFor(q replyRequest, s stopSnapshot) (f *store.AnswerFence, ok bool) {
+	if !q.Fenced || q.Stopped == nil {
+		return nil, true
+	}
+	if *q.Stopped {
+		if s.Stop == nil {
+			return nil, false
+		}
+		st := *s.Stop
+		return &store.AnswerFence{Stopped: true, Against: &st}, true
+	}
+	if s.Stop != nil {
+		return nil, false
+	}
+	return &store.AnswerFence{Stopped: false}, true
+}
+
+// fenceStands reports whether the fence of the answer a — the stop the
+// request accepted when it was taken — still accepts the stop as it stands
+// (s): an unfenced answer stands whatever the stop is; a fence expecting the
+// Epic stopped stands while that very stop stands, or when the stop is gone
+// because this operation itself cleared it (a send that ended the stop and
+// died before its reply was kept or mailed); a fence expecting it running
+// stands while no stop stands.
+func fenceStands(a store.InterventionAnswer, s stopSnapshot) bool {
+	f := a.Fence
+	switch {
+	case f == nil:
+		return true
+	case f.Stopped:
+		if f.Against == nil {
+			return false
+		}
+		if s.Stop != nil {
+			return s.Stop.Same(*f.Against)
+		}
+		return s.clearedBy(a.Op, a.Hub, *f.Against)
+	default:
+		return s.Stop == nil
+	}
+}
+
+// answerOutcome is what a reply asking to answer an occurrence got.
+type answerOutcome int
+
+const (
+	// answerTake: the reply may answer — it holds the occurrence's answer,
+	// its own or one it just took — and its send goes on.
+	answerTake answerOutcome = iota
+	// answerHeld: another operation's answer holds the occurrence; this
+	// reply takes nothing and sends nothing, and learns what became of that
+	// answer (claimState).
+	answerHeld
+	// answerRefused: the reply is refused; refusal says why, and the record
+	// is left as the decision says.
+	answerRefused
+)
+
+// answerDecision is what the decision about a reply to an occurrence is: its
+// outcome, the record of the answer that holds the occurrence (the reply's
+// own when the outcome is answerTake), the refusal when it is refused, and
+// the journal events the decision's change of the record takes, in order.
+type answerDecision struct {
+	outcome answerOutcome
+	answer  *store.InterventionAnswer
+	refusal error
+	events  []string
+}
+
+// decideAnswer is the one decision about a reply of operation op (of the Hub
+// hub, of the request digest request) asking to answer the occurrence it:
+// from the occurrence's record as it stands, the Epic's stop snapshot s, and
+// attempted (whether the reply of an answer's operation has a delivery
+// attempt recorded), it says whether the reply may answer, whether another
+// operation's answer holds the occurrence, or why it is refused. It changes
+// it to the state the decision leaves — a new answer taken, a stale answer
+// retired and its operation refused, a stale refusal kept — and touches
+// nothing else.
+//
+// A refusal is kept for good: an operation refused as stale (its fence no
+// longer stood, or it held an answer under a fence that no longer stands,
+// with nothing attempted) stays refused whatever stop stands later, and under
+// another request its name is refused as taken. An answer whose reply may
+// have been delivered — an attempt recorded — is never retired: its outcome
+// is not known, so the occurrence waits on it (answerHeld) and is never
+// answered again. An unfenced answer has no fence to lose and is never
+// retired by a stop's change.
+func decideAnswer(it *store.Intervention, session, op string, q replyRequest, request string, s stopSnapshot, attempted func(store.InterventionAnswer) (bool, error), at time.Time) (answerDecision, error) {
+	hub := q.Hub
+	for _, r := range it.Refused {
+		if r.Op != op || r.Hub != hub {
+			continue
+		}
+		if r.Request != "" && r.Request != request {
+			return answerDecision{outcome: answerRefused, refusal: refusal(fault.Conflict, "op_id_reused",
+				"the operation %q of this Hub's inbox was refused as stale answering %s, and is no operation of another request", op, it.ID).
+				With("intervention", it.ID)}, nil
+		}
+		return answerDecision{outcome: answerRefused, refusal: refusal(fault.Conflict, reasonStoppedChanged,
+			"the reply of operation %q to %s was refused as stale before anything was delivered, and it stays refused", op, it.ID).
+			With("stopped", s.Stop != nil)}, nil
+	}
+	// The answer this request's own operation holds: a retry of that very
+	// request, under the fence it was taken under.
+	if a := it.Answer; a != nil && a.Op == op && a.Hub == hub {
+		if a.Request != "" && a.Request != request {
+			return answerDecision{outcome: answerRefused, refusal: refusal(fault.Conflict, "op_id_reused",
+				"the operation %q already holds the answer to %s for another request", op, it.ID).
+				With("intervention", it.ID)}, nil
+		}
+		if fenceStands(*a, s) {
+			return answerDecision{outcome: answerTake, answer: a}, nil
+		}
+		// The fence it was taken under no longer stands. A reply whose
+		// delivery may have happened stays (its outcome is not known, and the
+		// caller reconciles the attempt); one with nothing attempted is
+		// retired, and its operation refused for good.
+		sent, err := attempted(*a)
+		if err != nil {
+			return answerDecision{}, err
+		}
+		if sent {
+			return answerDecision{outcome: answerTake, answer: a}, nil
+		}
+		retireAnswer(it, *a, at)
+		return answerDecision{outcome: answerRefused, events: []string{eventAnswerReleased},
+			refusal: refusal(fault.Conflict, reasonStoppedChanged,
+				"Epic %s is not stopped as this reply expected: what it answered has changed since", session).
+				With("stopped", s.Stop != nil)}, nil
+	}
+	// A fence is checked before the occurrence is answered by anyone: a reply
+	// whose stop is no longer what it expected answers nothing — not even
+	// another operation's answer — and its refusal is kept for good.
+	f, ok := fenceFor(q, s)
+	if !ok {
+		recordRefusal(it, op, hub, request, at)
+		return answerDecision{outcome: answerRefused, events: []string{eventAnswerRefused}, refusal: fenceRefusal(session, s)}, nil
+	}
+	var events []string
+	if a := it.Answer; a != nil {
+		// Another operation's answer holds the occurrence, unless its own
+		// fence no longer stands and nothing of its reply was attempted: then
+		// it is retired, its operation refused for good, and the occurrence
+		// waits for another operation's answer.
+		held := fenceStands(*a, s)
+		if !held {
+			sent, err := attempted(*a)
+			if err != nil {
+				return answerDecision{}, err
+			}
+			held = sent
+		}
+		if held {
+			return answerDecision{outcome: answerHeld, answer: a}, nil
+		}
+		retireAnswer(it, *a, at)
+		events = append(events, eventAnswerReleased)
+	}
+	if it.Status != store.InterventionOpen {
+		return answerDecision{outcome: answerRefused, events: events, refusal: refusal(fault.Conflict, reasonInterventionGone,
+			"the intervention %s of %s was resolved (%s): it waits for no answer", it.ID, session, it.ResolvedReason)}, nil
+	}
+	a := &store.InterventionAnswer{Op: op, Hub: hub, Request: request, At: at, Fence: f}
+	it.Answer = a
+	return answerDecision{outcome: answerTake, answer: a, events: append(events, eventAnswerClaimed)}, nil
+}
+
+// fenceRefusal is the refusal of a reply whose fence the Epic's stop as it
+// stands (s) does not meet.
+func fenceRefusal(session string, s stopSnapshot) error {
+	if s.Stop != nil {
+		return refusal(fault.Conflict, reasonStoppedChanged,
+			"Epic %s is stopped now, and this reply expected it not stopped: an answer ends a stop only when the stop is one it was asked for", session).
+			With("stopped", true)
+	}
+	return refusal(fault.Conflict, reasonStoppedChanged,
+		"Epic %s is no longer stopped, and this reply expected it stopped: what it answered has changed since", session).
+		With("stopped", false)
+}
+
+// retireAnswer retires the answer a of it: the occurrence waits for another
+// operation's answer, and the operation's refusal is kept for good.
+func retireAnswer(it *store.Intervention, a store.InterventionAnswer, at time.Time) {
+	it.Answer = nil
+	recordRefusal(it, a.Op, a.Hub, a.Request, at)
+}
+
+// recordRefusal keeps the refusal of the operation op of the Hub hub for the
+// request request with the occurrence it: it stays refused for good and
+// cannot answer or take the occurrence again, whatever stop stands later.
+func recordRefusal(it *store.Intervention, op, hub, request string, at time.Time) {
+	if slices.ContainsFunc(it.Refused, func(r store.InterventionRefusal) bool {
+		return r.Op == op && r.Hub == hub && r.Request == request
+	}) {
+		return
+	}
+	it.Refused = append(it.Refused, store.InterventionRefusal{Op: op, Hub: hub, Request: request, At: at})
+}
+
+// attemptedAnswer reports whether the reply of the answer a has a delivery
+// attempt recorded: its row exists in the Hub's inbox and is not merely kept
+// (pending). The row is read from the log alone: the decision is taken under
+// the Epic's stop lock, and this read takes no lock and writes nothing.
+func (e Env) attemptedAnswer(a store.InterventionAnswer) (bool, error) {
+	x, has, err := e.Store.ReadOnly().HubInboxByKey(a.Hub, "operator:"+a.Op)
+	if err != nil {
+		return false, err
+	}
+	return has && x.DeliveryState != store.DeliveryNone && x.DeliveryState != store.DeliveryPending, nil
+}
+
+// claimAnswer is the decision (decideAnswer) about a reply of operation op
+// that asks to answer occurrence id of the Epic session, committed: the
+// occurrence's record is read and changed — an answer taken, a stale answer
+// retired, a refusal kept — in one commit of the Epic's state, under the
+// Epic's stop lock, and each change is noted for the Hub's journal. A change
+// that cannot be committed returns its error and changes nothing.
+func (e Env) claimAnswer(ctx context.Context, session, id, op string, q replyRequest, at time.Time) (answerDecision, error) {
+	at = at.UTC()
+	if at.IsZero() {
+		at = e.Now().UTC()
+	}
+	snap, err := e.stopSnapshot(session)
+	if err != nil {
+		return answerDecision{}, err
+	}
+	targets, err := e.hubTargets(session)
+	if err != nil {
+		return answerDecision{}, err
+	}
+	request := q.digest()
+	var dec answerDecision
+	var derr error
+	st, err := e.Store.CommitEpicState(ctx, session, at, func(st *store.EpicState) error {
+		dec, derr = answerDecision{}, nil
+		it := st.Intervention(id)
+		if it == nil {
+			return refusal(fault.FailedPrecondition, reasonInterventionGone,
+				"Epic %s holds no intervention %s to answer", session, id)
+		}
+		if dec, derr = decideAnswer(it, session, op, q, request, snap, e.attemptedAnswer, at); derr != nil {
+			return derr
+		}
+		for _, ev := range dec.events {
+			st.Note(at, targets, store.Change{Kind: store.JournalUpsert, Event: ev, Updated: []string{id}})
+		}
+		return nil
+	})
+	if err != nil {
+		return answerDecision{}, err
+	}
+	// The answer's change is a change of the Epic: whatever else its outbox
+	// holds goes out with it. A publish that fails leaves the change pending
+	// for the next commit or sweep.
+	if err := e.publishPending(ctx, st); err != nil {
+		fmt.Fprintf(Diagnostics, "publish the answer to %s for %s: %v\n", id, session, err)
+	}
+	return dec, nil
+}
+
+// previewAnswer is the decision (decideAnswer) about a reply of operation op
+// that asks to answer occurrence id of the Epic session, read as the answer
+// would be met and written nowhere: the occurrence's record it is decided
+// from is a copy, the stop is read as it stands, and an occurrence a send
+// would open first is decided on as open.
+func (e Env) previewAnswer(session, id, op string, q replyRequest, at time.Time) (answerDecision, error) {
+	var it store.Intervention
+	st, ok, err := e.Store.EpicStateOf(session)
+	if err != nil {
+		return answerDecision{}, err
+	}
+	if ok {
+		if x := st.Intervention(id); x != nil {
+			it = *x
+			it.Refused = slices.Clone(x.Refused)
+		} else {
+			it = store.Intervention{ID: id, Status: store.InterventionOpen}
+		}
+	} else {
+		it = store.Intervention{ID: id, Status: store.InterventionOpen}
+	}
+	snap, err := e.stopSnapshot(session)
+	if err != nil {
+		return answerDecision{}, err
+	}
+	return decideAnswer(&it, session, op, q, q.digest(), snap, e.attemptedAnswer, at)
+}
+
+// refuseAnswer retires the answer record that the operation op of the Hub hub
+// took for occurrence id, when its send is refused as stale before anything
+// was delivered (the stop it accepted changed meanwhile), and keeps the
+// refusal with the occurrence: the operation stays refused for good, and the
+// occurrence waits for another operation's answer. The record is left as it
+// is when it is not this request's (another operation's, or already retired).
+func (e Env) refuseAnswer(ctx context.Context, session, id, op, hub, request string, at time.Time) error {
 	at = at.UTC()
 	if at.IsZero() {
 		at = e.Now().UTC()
 	}
 	targets, err := e.hubTargets(session)
 	if err != nil {
-		return false, claim, err
-	}
-	request := q.digest()
-	st, err := e.Store.CommitEpicState(ctx, session, at, func(st *store.EpicState) error {
-		mine = false
-		it := st.Intervention(id)
-		if it == nil {
-			return refusal(fault.FailedPrecondition, reasonInterventionGone,
-				"Epic %s holds no intervention %s to answer", session, id)
-		}
-		if c := it.Claim; c != nil {
-			if c.Op == op {
-				if c.Request != "" && c.Request != request {
-					return refusal(fault.Conflict, "op_id_reused",
-						"the operation %q already claimed the answer to %s for another request", op, id).
-						With("intervention", id)
-				}
-				claim, mine = *c, true
-				return nil
-			}
-			// Another operation's claim: one whose accepted stop no longer
-			// backs it, and of which no delivery was attempted, is durably
-			// invalidated. It is retired here — keeping its refusal with it —
-			// and this operation's claim takes the occurrence. An attempted
-			// or uncertain claim, or one whose stop still stands, stays the
-			// other operation's.
-			stale, serr := e.staleClaim(session, *c)
-			if serr != nil {
-				return serr
-			}
-			if !stale {
-				claim, mine = *c, false
-				return nil
-			}
-			retireOperation(it, *c, at)
-			st.Note(at, targets, store.Change{Kind: store.JournalUpsert, Event: "intervention_released", Updated: []string{id}})
-		}
-		if it.Status != store.InterventionOpen {
-			return refusal(fault.Conflict, reasonInterventionGone,
-				"the intervention %s of %s was resolved (%s): it waits for no answer", id, session, it.ResolvedReason)
-		}
-		// The stop this answer's send is about to end is named on the claim
-		// before it is ended: a send that dies after ending it leaves the
-		// claim naming the stop it ended, so its retry can tell that stop
-		// from one set later. A fenced reply that expects its Epic stopped
-		// takes its claim only while that stop still stands: a stop cleared
-		// since the fence was accepted leaves nothing claimed here, and the
-		// question waits for an answer again.
-		stop, stands, serr := e.Store.EpicStop(session)
-		if serr != nil {
-			return serr
-		}
-		if q.Fenced && q.Stopped != nil && *q.Stopped && !stands {
-			return refusal(fault.Conflict, reasonStoppedChanged,
-				"Epic %s is no longer stopped, and this reply expected it stopped: what it answered has changed since", session).
-				With("stopped", false)
-		}
-		claim = store.InterventionClaim{Op: op, Hub: q.Hub, Request: request, At: at}
-		if stands {
-			ended := stop
-			claim.EndedStop = &ended
-		}
-		c := claim
-		it.Claim = &c
-		mine = true
-		st.Note(at, targets, store.Change{Kind: store.JournalUpsert, Event: "intervention_claimed", Updated: []string{id}})
-		return nil
-	})
-	if err != nil {
-		return false, store.InterventionClaim{}, err
-	}
-	// The claim is a change of the Epic (intervention_claimed): whatever
-	// else its outbox holds goes out with it. A publish that fails leaves
-	// the change pending for the next commit or sweep.
-	if err := e.publishPending(ctx, st); err != nil {
-		fmt.Fprintf(Diagnostics, "publish the claim of %s for %s: %v\n", id, session, err)
-	}
-	return mine, claim, nil
-}
-
-// releaseClaim releases the claim of occurrence id that the operation op
-// made for the request request, when the reply it was made for is refused as
-// stale before any delivery was attempted: the occurrence waits for an
-// answer again, so a reply of another operation, freshly fenced, may claim
-// it. A claim whose reply row was attempted or delivered is never released,
-// and the refused operation keeps its binding to the request (its row, when
-// one was kept, and the fence it was asked under, which still refuses it).
-func (e Env) releaseClaim(ctx context.Context, hubDir, session, id, op, request string) error {
-	x, has, err := e.Store.HubInboxByKey(hubDir, "operator:"+op)
-	if err != nil {
-		return err
-	}
-	if has && x.DeliveryState != store.DeliveryNone && x.DeliveryState != store.DeliveryPending {
-		// An attempt was made and its outcome is recorded: the claim stays
-		// the operation's.
-		return nil
-	}
-	at := e.Now().UTC()
-	targets, err := e.hubTargets(session)
-	if err != nil {
 		return err
 	}
 	st, err := e.Store.CommitEpicState(ctx, session, at, func(st *store.EpicState) error {
 		it := st.Intervention(id)
-		if it == nil || it.Claim == nil || it.Claim.Op != op || it.Claim.Request != request {
+		if it == nil || it.Answer == nil || it.Answer.Op != op || it.Answer.Hub != hub || it.Answer.Request != request {
 			return nil
 		}
-		// The operation is retired from the occurrence for good: the refusal
-		// it met is kept with it, so it stays refused even if a stop stands
-		// again, and another operation may claim the occurrence.
-		retireOperation(it, *it.Claim, at)
-		st.Note(at, targets, store.Change{Kind: store.JournalUpsert, Event: "intervention_released", Updated: []string{id}})
+		retireAnswer(it, *it.Answer, at)
+		st.Note(at, targets, store.Change{Kind: store.JournalUpsert, Event: eventAnswerReleased, Updated: []string{id}})
 		return nil
 	})
 	if err != nil {
 		return err
 	}
 	if err := e.publishPending(ctx, st); err != nil {
-		fmt.Fprintf(Diagnostics, "publish the release of %s for %s: %v\n", id, session, err)
+		fmt.Fprintf(Diagnostics, "publish the refusal of %s for %s: %v\n", id, session, err)
 	}
 	return nil
 }
 
-// retireOperation moves the claim c of it to Retired: the occurrence is free
-// for another operation's answer, and the retired operation's refusal is kept
-// with it for good.
-func retireOperation(it *store.Intervention, c store.InterventionClaim, at time.Time) {
-	it.Claim = nil
-	if !slices.ContainsFunc(it.Retired, func(r store.InterventionRetired) bool {
-		return r.Op == c.Op && r.Hub == c.Hub && r.Request == c.Request
-	}) {
-		it.Retired = append(it.Retired, store.InterventionRetired{Op: c.Op, Hub: c.Hub, Request: c.Request, At: at})
-	}
-}
-
-// staleClaim reports whether c, the claim of an occurrence by some
-// operation, is durably invalidated: the stop its fence accepted does not
-// stand (and what cleared it was not this operation itself), so the reply it
-// was taken for can only be refused as stale; and the operation's reply has
-// no delivery attempt recorded (no row, or one still pending). An attempted,
-// uncertain, or delivered reply keeps its claim, and so does one whose stop
-// still stands (a send in flight, or one that failed and put the stop back).
-func (e Env) staleClaim(session string, c store.InterventionClaim) (bool, error) {
-	if c.EndedStop == nil {
-		return false, nil
-	}
-	st, stands, err := e.Store.EpicStop(session)
-	if err != nil {
-		return false, err
-	}
-	if stands {
-		if st.Same(*c.EndedStop) {
-			return false, nil
-		}
-	} else {
-		end, has, err := e.Store.EpicStopEnd(session)
-		if err != nil {
-			return false, err
-		}
-		if has && end.Stop.Same(*c.EndedStop) && end.Cleared.Op == c.Op && end.Cleared.Hub == c.Hub && end.Cleared.Agent == "" {
-			return false, nil
-		}
-	}
-	// Read-only: the claim is decided under the Epic's state lock, and this
-	// read takes no lock and writes nothing.
-	x, has, err := e.Store.ReadOnly().HubInboxByKey(c.Hub, "operator:"+c.Op)
-	if err != nil {
-		return false, err
-	}
-	if has && x.DeliveryState != store.DeliveryNone && x.DeliveryState != store.DeliveryPending {
-		return false, nil
-	}
-	return true, nil
-}
-
-// checkRetiredReply refuses a reply of an operation that was retired for the
-// occurrence it answers: the very request that was refused as stale before
-// anything was delivered is refused the same way for good, whatever stop
-// stands now, and the operation under another request is refused as taken.
-func (e Env) checkRetiredReply(session, id, op, hubDir, request string) error {
-	if id == "" || op == "" {
-		return nil
-	}
-	st, ok, err := e.Store.EpicStateOf(session)
-	if err != nil || !ok {
-		return err
-	}
-	it := st.Intervention(id)
-	if it == nil {
-		return nil
-	}
-	for _, r := range it.Retired {
-		if r.Op != op || r.Hub != hubDir {
-			continue
-		}
-		if r.Request == "" || r.Request == request {
-			_, stands, err := e.Store.EpicStop(session)
-			if err != nil {
-				return err
-			}
-			return refusal(fault.Conflict, reasonStoppedChanged,
-				"the reply of operation %q to %s was refused as stale before anything was delivered, and it stays refused", op, id).
-				With("stopped", stands)
-		}
-		return refusal(fault.Conflict, "op_id_reused",
-			"the operation %q of this Hub's inbox is retired from answering %s for another request", op, id).
-			With("intervention", id)
-	}
-	return nil
-}
-
-// checkClaimBinding refuses the operation of the Hub hubDir when its claim,
-// or its retirement from an occurrence, binds it in that Hub. An operation is
-// one request in one Hub's operator namespace — the same scope as the inbox
-// key operator:<op> that every operator send of it writes under — so an
-// operation whose claim is recorded is bound to that request there, whichever
-// kind of send asks: another answer, on this occurrence or another, or a
-// plain message. An operation retired from an occurrence stays bound too: the
-// very request it was retired with keeps its stale refusal for good, whatever
-// stop stands now, and another request under its name is refused as taken.
-func (e Env) checkClaimBinding(hubDir, op string, q replyRequest) error {
+// checkOperation refuses the operation of the Hub hubDir when it is bound
+// there to another request. An operation is one request in one Hub's
+// operator namespace — the same scope as the inbox key operator:<op> that
+// every operator send of it writes under — so an operation that holds the
+// answer to an occurrence, or was refused as stale for one, is bound to that
+// request there, whichever kind of send asks: another answer, on this
+// occurrence or another, or a plain message. The request it is bound to
+// passes; a refusal kept for it is that refusal.
+func (e Env) checkOperation(hubDir, op string, q replyRequest) error {
 	if op == "" {
 		return nil
 	}
@@ -412,21 +561,21 @@ func (e Env) checkClaimBinding(hubDir, op string, q replyRequest) error {
 	request := q.digest()
 	for _, st := range states {
 		for _, it := range st.Interventions {
-			if c := it.Claim; c != nil && c.Op == op && c.Hub == hubDir {
-				if c.Request == "" || c.Request == request {
+			if a := it.Answer; a != nil && a.Op == op && a.Hub == hubDir {
+				if a.Request == "" || a.Request == request {
 					return nil
 				}
 				return refusal(fault.Conflict, "op_id_reused",
 					"the operation %q of this Hub's inbox already holds the answer to %s, another request than this one", op, it.ID).
 					With("intervention", it.ID)
 			}
-			for _, r := range it.Retired {
+			for _, r := range it.Refused {
 				if r.Op != op || r.Hub != hubDir {
 					continue
 				}
 				if r.Request != "" && r.Request != request {
 					return refusal(fault.Conflict, "op_id_reused",
-						"the operation %q of this Hub's inbox is retired from answering %s for another request than this one", op, it.ID).
+						"the operation %q of this Hub's inbox was refused as stale answering %s, and is no operation of another request", op, it.ID).
 						With("intervention", it.ID)
 				}
 				_, stands, serr := e.Store.EpicStop(st.SessionID)
@@ -442,34 +591,16 @@ func (e Env) checkClaimBinding(hubDir, op string, q replyRequest) error {
 	return nil
 }
 
-// replyEndedStop is the stop this reply's own earlier send ended, as its
-// claim records it: nil when the occurrence has no claim, or its claim is not
-// this operation's in this Hub's namespace.
-func (e Env) replyEndedStop(session, id, op, hubDir string) (*store.EpicStop, error) {
-	if id == "" || op == "" {
-		return nil, nil
-	}
-	st, ok, err := e.Store.EpicStateOf(session)
-	if err != nil || !ok {
-		return nil, err
-	}
-	it := st.Intervention(id)
-	if it == nil || it.Claim == nil || it.Claim.Op != op || it.Claim.Hub != hubDir {
-		return nil, nil
-	}
-	return it.Claim.EndedStop, nil
-}
-
-// claimState is what became of the answer the claim c names, read from the
-// Hub inbox entry that reply was kept as and its delivery record: sending
-// while it is not delivered for good, confirmed once the lead has it, and
-// uncertain when a delivery was attempted and not reconciled. A claim whose
-// reply was never kept is sending.
-func (e Env) claimState(dir string, c store.InterventionClaim) string {
-	if c.Op == "" {
+// claimState is what became of the answer that holds an occurrence (a), read
+// from the Hub inbox entry the answer's operation kept and its delivery
+// record: sending while it is not delivered for good, confirmed once the lead
+// has it, and uncertain when a delivery was attempted and not reconciled. An
+// answer whose reply was never kept is sending.
+func (e Env) claimState(dir string, a *store.InterventionAnswer) string {
+	if a == nil || a.Op == "" {
 		return claimSending
 	}
-	x, ok, err := e.Store.HubInboxByKey(dir, "operator:"+c.Op)
+	x, ok, err := e.Store.HubInboxByKey(dir, "operator:"+a.Op)
 	if err != nil {
 		return claimUncertain
 	}

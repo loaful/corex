@@ -11,7 +11,6 @@ import (
 	"io/fs"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/loaful/corex/internal/amq"
 	"github.com/loaful/corex/internal/core"
@@ -224,26 +223,6 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 		}
 		parent, res.Epic, res.InReplyTo = &got, got.Epic, r.ReplyTo
 		r.Body = PickedChoice(got.Choices, r.Body)
-		if r.Expect != nil && r.DryRun {
-			// A preview writes nothing and lights no lock: the stop as it
-			// stands now is the one a reply would meet, the stop its own
-			// earlier send ended read from its claim, and an operation
-			// retired from the occurrence stays refused as a send would be.
-			qd := replyRequest{Hub: scope.hubDir, Epic: res.Epic, Body: r.Body, InReplyTo: r.ReplyTo, Intervention: answer, Fenced: true, Stopped: r.Expect.Stopped}
-			if src, ok := rowSource(got); ok {
-				qd.StoreID, qd.Seq = src.StoreID, src.Seq
-			}
-			if err := e.checkRetiredReply(res.Epic, answer, r.OpID, scope.hubDir, qd.digest()); err != nil {
-				return res, err
-			}
-			ended, err := e.replyEndedStop(res.Epic, answer, r.OpID, scope.hubDir)
-			if err != nil {
-				return res, err
-			}
-			if err := e.checkReplyStop(res.Epic, *r.Expect, ended, store.StopClearer{Op: r.OpID, Hub: scope.hubDir}); err != nil {
-				return res, err
-			}
-		}
 	}
 	// confirmReply answers the intervention the entry this replies to raised,
 	// once the lead has the reply: a send that failed answers nothing, and a
@@ -315,11 +294,12 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 			confirmReply()
 			return res, nil
 		}
-		// An operation that already claimed an occurrence is bound to that
-		// request in this Hub's inbox namespace (operator:<op>), whether or
-		// not the reply row it claimed it for was kept: no other send of
-		// that operation — a plain message included — may use the ID.
-		if err := e.checkClaimBinding(scope.hubDir, name, q); err != nil {
+		// An operation that holds the answer to an occurrence, or was refused
+		// as stale for one, is bound to that request in this Hub's inbox
+		// namespace (operator:<op>), whether or not the reply row it was
+		// taken for was kept: no other send of that operation — a plain
+		// message included — may use the ID.
+		if err := e.checkOperation(scope.hubDir, name, q); err != nil {
 			return res, err
 		}
 	}
@@ -331,6 +311,23 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 	}
 	res.Lead = lead.Handle
 	if r.DryRun {
+		// A preview writes nothing and lights no lock: what the operation is
+		// bound to in its Hub, and the decision about its answer — the
+		// occurrence's record and the Epic's stop as they stand — are read
+		// the same way a send reads them, so a preview refuses what a send
+		// would and settles nothing.
+		if err := e.checkOperation(scope.hubDir, name, q); err != nil {
+			return res, err
+		}
+		if answer != "" {
+			dec, err := e.previewAnswer(res.Epic, answer, name, q, e.Now().UTC())
+			if err != nil {
+				return res, err
+			}
+			if dec.outcome == answerRefused {
+				return res, dec.refusal
+			}
+		}
 		return res, nil
 	}
 	key := "operator:" + name
@@ -404,64 +401,27 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 		return res, err
 	}
 	defer unlockStop()
-	if answer != "" {
-		// An operation retired for the occurrence it answers stays refused:
-		// its stale refusal is kept with the record, whatever stop stands now.
-		if err := e.checkRetiredReply(res.Epic, answer, name, scope.hubDir, q.digest()); err != nil {
-			return res, err
-		}
-	}
-	if r.Expect != nil {
-		// The stop as it stands, under the lock that lifts it: a stop that
-		// began or ended since the fence was read is the one this reply
-		// meets, and it is refused then before anything is claimed or kept.
-		// The stop this reply's own earlier send ended (its claim names it)
-		// is not another stop: a send interrupted there goes on.
-		ended, err := e.replyEndedStop(res.Epic, answer, name, scope.hubDir)
-		if err != nil {
-			return res, err
-		}
-		if err := e.checkReplyStop(res.Epic, *r.Expect, ended, store.StopClearer{Op: name, Hub: scope.hubDir}); err != nil {
-			if answer != "" {
-				// Refused as stale before any attempt: a claim this
-				// operation took for it is released (and the operation
-				// retired), so the occurrence waits for another answer.
-				return res, e.releaseStaleClaim(ctx, scope.hubDir, res.Epic, answer, name, q.digest(), err)
-			}
-			return res, err
-		}
-	}
-	// The answer claims the occurrence it answers: one answer per
-	// occurrence, whichever operation or channel asks. Another operation's
-	// answer to a claimed occurrence claims nothing and sends nothing; it
-	// says what became of the answer that claimed it (claimState). Nothing
-	// is claimed until the reply can be kept and mailed, so an operation is
-	// never left holding a claim for a reply that was refused or never sent.
-	// accepted is the stop a fence expecting one accepted: the claim names
-	// it, and the message goes on only past that very stop's clear.
-	var accepted *store.EpicStop
+	// The answer to the occurrence the reply names is decided in one commit
+	// of the Epic's state, under the stop lock: whether another operation's
+	// answer holds it, whether the reply's fence still stands, and the answer
+	// record the decision leaves. A refused reply's refusal is the answer;
+	// one held by another operation's answer takes nothing and sends nothing,
+	// and says what became of that answer (claimState).
+	var fence *store.AnswerFence
 	if answer != "" {
 		e.noteInterventionOfAttention(ctx, res.Epic, *parent)
-		mine, claim, err := e.claimAnswer(ctx, res.Epic, answer, name, q, e.Now())
+		dec, err := e.claimAnswer(ctx, res.Epic, answer, name, q, e.Now())
 		if err != nil {
 			return res, err
 		}
-		if !mine {
-			res.Claim, res.Claimed = e.claimState(scope.hubDir, claim), false
+		switch dec.outcome {
+		case answerRefused:
+			return res, dec.refusal
+		case answerHeld:
+			res.Claim, res.Claimed = e.claimState(scope.hubDir, dec.answer), false
 			return res, nil
 		}
-		if r.Expect != nil && *r.Expect.Stopped {
-			if claim.EndedStop == nil {
-				// The claim names no stop to go on from: refused as stale,
-				// and its claim, nothing attempted by it, released so the
-				// question waits for an answer again.
-				return res, e.releaseStaleClaim(ctx, scope.hubDir, res.Epic, answer, name, q.digest(),
-					refusal(fault.Conflict, reasonStoppedChanged,
-						"Epic %s is stopped, and the claim of %s names no stop", res.Epic, answer).
-						With("stopped", true))
-			}
-			accepted = claim.EndedStop
-		}
+		fence = dec.answer.Fence
 		res.Claim, res.Claimed = claimSending, true
 	}
 	var x store.HubInboxEntry
@@ -497,14 +457,17 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 		// Never sent: it needs a live lead to take it.
 		return res, leadErr
 	}
-	note, restoreStop, err := e.liftStop(ctx, res.Epic, store.StopClearer{Op: name, Hub: scope.hubDir}, accepted)
+	note, restoreStop, err := e.liftStop(ctx, res.Epic, store.StopClearer{Op: name, Hub: scope.hubDir}, fence)
 	if err != nil {
 		if _, refused := fault.As(err); refused {
-			// A stale-fence refusal before any attempt: the claim this
-			// operation took is released, so a freshly fenced answer of
-			// another operation can claim the question.
+			// A stale-fence refusal before any attempt: the answer record
+			// this request holds is retired and its refusal kept, so the
+			// occurrence waits for an operation freshly fenced for the stop
+			// it now meets.
 			if answer != "" {
-				return res, e.releaseStaleClaim(ctx, scope.hubDir, res.Epic, answer, name, q.digest(), err)
+				if rerr := e.refuseAnswer(ctx, res.Epic, answer, name, scope.hubDir, q.digest(), e.Now()); rerr != nil {
+					return res, fmt.Errorf("%w (keeping the stale refusal of %s: %v)", err, answer, rerr)
+				}
 			}
 			return res, err
 		}
@@ -604,16 +567,6 @@ func conflictOpReused(given string, seq int64) error {
 	return refusal(fault.Conflict, "op_id_reused", "the answer to this entry was already sent with another request (inbox entry %d)", seq)
 }
 
-// releaseStaleClaim releases the claim a reply of this operation took for
-// the occurrence when the reply is refused as stale before any delivery was
-// attempted, and returns the refusal (with a note of a release that failed).
-func (e Env) releaseStaleClaim(ctx context.Context, hubDir, session, id, op, request string, refusal error) error {
-	if err := e.releaseClaim(ctx, hubDir, session, id, op, request); err != nil {
-		return fmt.Errorf("%w (releasing the claim of %s: %v)", refusal, id, err)
-	}
-	return refusal
-}
-
 // liveHandles is the handles a reply that is being retried may scan a
 // mailbox of: the live lead's, when there is one.
 func liveHandles(lead agent, leadErr error) []core.Handle {
@@ -696,58 +649,6 @@ func (e Env) checkReplyExpect(hubDir string, parent store.HubInboxEntry, answer 
 		return refusal(fault.Conflict, reasonStaleSource,
 			"inbox entry %d is of %s, not of %s", parent.Seq, parent.Epic, r.Session).
 			With("session", parent.Epic)
-	}
-	return nil
-}
-
-// checkReplyStop refuses a fenced reply whose Epic's stop is not the one the
-// fence expected: a stop that is there now was not seen when the reply was
-// asked for, and one that is gone has ended since. Either way the answer is
-// not the answer to what waits now, and nothing is mailed or lifted.
-//
-// ended, when non-nil, is the stop this reply's claim records it expected to
-// find: the same stop still there (a send that died before ending it, or one
-// that failed and put it back) stands, and another stop standing now is a
-// later one, and the reply neither ends it nor goes on. A stop that is no
-// longer there lets the reply go on only when clearing it was recorded as
-// this operation's own act, on that very stop (clearer): a stop a prompt
-// past it resumed, or that ended any other way, is not this reply's to have
-// ended, and what it answered has changed since.
-func (e Env) checkReplyStop(session string, x ReplyExpect, ended *store.EpicStop, clearer store.StopClearer) error {
-	st, stopped, err := e.Store.EpicStop(session)
-	if err != nil {
-		return err
-	}
-	if *x.Stopped {
-		switch {
-		case stopped && ended != nil && !sameStop(*ended, st):
-			return refusal(fault.Conflict, reasonStoppedChanged,
-				"Epic %s is stopped again at %s, and this reply ended the stop of %s: a reply ends only the stop it was asked for", session,
-				st.At.Format(time.RFC3339), ended.At.Format(time.RFC3339)).
-				With("stopped", true)
-		case stopped:
-			return nil
-		case ended != nil && clearer.Op != "":
-			end, ok, err := e.Store.EpicStopEnd(session)
-			if err != nil {
-				return err
-			}
-			if ok && sameStop(end.Stop, *ended) && end.Cleared.Op == clearer.Op && end.Cleared.Hub == clearer.Hub && end.Cleared.Agent == "" {
-				return nil
-			}
-			return refusal(fault.Conflict, reasonStoppedChanged,
-				"Epic %s is no longer stopped, and this reply expected it stopped: what it answered has changed since", session).
-				With("stopped", false)
-		default:
-			return refusal(fault.Conflict, reasonStoppedChanged,
-				"Epic %s is no longer stopped, and this reply expected it stopped: what it answered has changed since", session).
-				With("stopped", false)
-		}
-	}
-	if stopped {
-		return refusal(fault.Conflict, reasonStoppedChanged,
-			"Epic %s is stopped now, and this reply expected it not stopped: an answer ends a stop only when the stop is one it was asked for", session).
-			With("stopped", true)
 	}
 	return nil
 }

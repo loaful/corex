@@ -170,16 +170,17 @@ type Intervention struct {
 	HandBackSeq int                  `json:"hand_back_seq,omitempty"`
 	Summary     string               `json:"summary,omitempty"`
 	Choices     []string             `json:"choices,omitempty"`
-	// Claim is the answer that claimed an occurrence a reply answers (a
-	// lead's question, a lead's flag): once one reply has claimed it, no
-	// other answers it, whoever asks. nil for an intervention no reply
-	// answers, or none has claimed yet.
-	Claim *InterventionClaim `json:"claim,omitempty"`
-	// Retired names the operations whose answer was refused as stale before
-	// anything was delivered (the stop the reply was fenced under no longer
-	// what stands): its claim is freed and the occurrence waits for another
-	// operation's answer, and a retired operation keeps its refusal for good.
-	Retired        []InterventionRetired `json:"retired,omitempty"`
+	// Answer is the answer admitted for an occurrence a reply answers (a
+	// lead's question, a lead's flag): the one reply allowed to answer it.
+	// Once one reply holds it, no other answers it, whoever asks. nil for an
+	// intervention no reply answers, or none has taken it yet.
+	Answer *InterventionAnswer `json:"answer,omitempty"`
+	// Refused names the operations refused as stale for this occurrence —
+	// a fence that no longer stood — before anything was delivered: an
+	// answer taken under that fence is retired, and the refusal is kept for
+	// good, whatever stop stands later. The occurrence waits for another
+	// operation's answer.
+	Refused        []InterventionRefusal `json:"refused,omitempty"`
 	OpenedAt       time.Time             `json:"opened_at"`
 	ResolvedAt     *time.Time            `json:"resolved_at,omitempty"`
 	ResolvedReason string                `json:"resolved_reason,omitempty"`
@@ -194,18 +195,22 @@ func (x Intervention) HasSource(hub, storeID string, seq int64) bool {
 	return slices.ContainsFunc(x.Sources, func(src InterventionSource) bool { return src.Is(hub, storeID, seq) })
 }
 
-// InterventionClaim is the answer that claimed an intervention's occurrence:
+// InterventionAnswer is the answer admitted for an intervention's occurrence:
 // the one reply allowed to answer it, named by its operation (Op: the name
-// the reply's Hub inbox entry is kept under), the digest of the request the
-// operation claimed it for (Request: the Epic, the entry's source, the
-// occurrence, the body, and the fence when there is one), and when it
-// claimed it. An occurrence is claimed once, whatever operation or channel
-// asks; a reply to it after the claim answers nothing and says what became of
-// the claim, and the operation that holds the claim is bound to that one
-// request — another request under its name is refused, never served from the
-// claim. What became of the answer is not kept here: the claim's reply in the
-// Hub inbox and its delivery record say it (sending, confirmed, or uncertain).
-type InterventionClaim struct {
+// the reply's Hub inbox entry is kept under), the Hub whose operator
+// namespace that name is one of (Hub: the same scope as the inbox key
+// operator:<op> every operator send of it writes under), the digest of the
+// request it was admitted for (Request: the Epic, the entry's source, the
+// occurrence, the body, and the fence when there is one), when it was
+// admitted (At), and the stop fence the request came with (Fence, nil for an
+// ordinary unfenced answer). An occurrence is answered once, whatever
+// operation or channel asks; a reply to it after another operation's answer
+// holds it answers nothing and says what became of that answer. The operation
+// that holds the answer is bound to that one request — another request under
+// its name is refused, never served from the answer. What became of the
+// answer is not kept here: the answer's reply in the Hub inbox and its
+// delivery record say it (sending, confirmed, or uncertain).
+type InterventionAnswer struct {
 	Op string `json:"op"`
 	// Hub is the Hub whose operator namespace the operation names: an
 	// operation is one request there, the same scope as the inbox key it
@@ -213,18 +218,36 @@ type InterventionClaim struct {
 	Hub     string    `json:"hub,omitempty"`
 	Request string    `json:"request,omitempty"`
 	At      time.Time `json:"at"`
-	// EndedStop is the stop of the Epic this answer's send ends — named
-	// before the stop is ended — so a retry of an interrupted send can tell
-	// the stop it ended from a later one.
-	EndedStop *EpicStop `json:"ended_stop,omitempty"`
+	// Fence is the stop the answer was taken under. An unfenced answer has
+	// none, and no stop's change retires it.
+	Fence *AnswerFence `json:"fence,omitempty"`
 	// Unknown is what a later corex wrote here (unknown.go).
 	Unknown jsontext.Value `json:",embed"`
 }
 
-// InterventionRetired is an operation retired from answering an intervention:
-// the operation (Op, in its Hub's inbox namespace: Hub), the request it was
-// refused for (Request: its digest), and when it was refused.
-type InterventionRetired struct {
+// AnswerFence is the stop expectation a fenced reply came with, as the answer
+// taken under it keeps it: Stopped says the reply expected the Epic stopped,
+// and Against is the stop that stood when the answer was taken — the stop
+// its send may end — or none, when the reply expected the Epic not stopped.
+// The fence stands while the Epic's stop is what it accepted: that very stop
+// still standing, or its clear this answer's own operation's (a send that
+// ended it and died); or no stop standing, for a fence expecting none.
+type AnswerFence struct {
+	Stopped bool `json:"stopped"`
+	// Against is the stop accepted when Stopped is true; nil for a fence
+	// expecting the Epic not stopped.
+	Against *EpicStop `json:"against,omitempty"`
+	// Unknown is what a later corex wrote here (unknown.go).
+	Unknown jsontext.Value `json:",embed"`
+}
+
+// InterventionRefusal is an operation refused as stale from answering an
+// intervention: Op names the operation, Hub the Hub whose operator namespace
+// it is one of, and Request the digest of the request it was refused for.
+// The refusal is for good: the operation stays refused whatever stop stands
+// later — it neither answers the occurrence nor ends a stop for it — and
+// under any other request its name is refused as taken.
+type InterventionRefusal struct {
 	Op      string    `json:"op"`
 	Hub     string    `json:"hub,omitempty"`
 	Request string    `json:"request,omitempty"`

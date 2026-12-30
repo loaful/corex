@@ -919,29 +919,35 @@ func TestAChangeCarriesWhatItChanged(t *testing.T) {
 	}
 }
 
-// A claim is part of the intervention a reply answers: kept with the
-// intervention, read back whole, and its members this corex does not know
-// returned to the next writer.
-func TestAnInterventionKeepsTheClaimThatAnsweredIt(t *testing.T) {
+// The answer a reply took for an intervention, with the fence it was taken
+// under, is kept with the intervention and read back whole, and the members
+// of it and of its fence this corex does not know return to the next writer.
+func TestAnInterventionKeepsTheAnswerThatAnsweredIt(t *testing.T) {
 	s, _ := stateTestStore(t)
 	at := time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)
+	stop := EpicStop{SessionID: "session:a", By: "claude-02", At: at.Add(-time.Minute)}
 	if _, err := s.CommitEpicState(context.Background(), "session:a", at, func(st *EpicState) error {
 		st.Interventions = append(st.Interventions, Intervention{ID: "lead_question:x", Kind: InterventionLeadQuestion, Status: InterventionOpen, OpenedAt: at,
-			Claim: &InterventionClaim{Op: "card-1", Request: "digest-1", At: at, Unknown: jsontext.Value(`{"later":true}`)}})
+			Answer: &InterventionAnswer{Op: "card-1", Hub: "/hub", Request: "digest-1", At: at,
+				Fence:   &AnswerFence{Stopped: true, Against: &stop, Unknown: jsontext.Value(`{"fence_later":1}`)},
+				Unknown: jsontext.Value(`{"later":true}`)}})
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
 	read, ok, err := s.EpicStateOf("session:a")
-	if err != nil || !ok || len(read.Interventions) != 1 || read.Interventions[0].Claim == nil {
+	if err != nil || !ok || len(read.Interventions) != 1 || read.Interventions[0].Answer == nil {
 		t.Fatalf("read back: %+v %v %v", read, ok, err)
 	}
-	c := read.Interventions[0].Claim
-	if c.Op != "card-1" || c.Request != "digest-1" || !c.At.Equal(at) || !strings.Contains(string(c.Unknown), `"later":true`) {
-		t.Fatalf("the claim: %+v %q", c, c.Unknown)
+	a := read.Interventions[0].Answer
+	if a.Op != "card-1" || a.Hub != "/hub" || a.Request != "digest-1" || !a.At.Equal(at) || !strings.Contains(string(a.Unknown), `"later":true`) {
+		t.Fatalf("the answer: %+v %q", a, a.Unknown)
+	}
+	if a.Fence == nil || !a.Fence.Stopped || a.Fence.Against == nil || !a.Fence.Against.Same(stop) || !strings.Contains(string(a.Fence.Unknown), `"fence_later":1`) {
+		t.Fatalf("the fence: %+v", a.Fence)
 	}
 	if _, err := s.CommitEpicState(context.Background(), "session:a", at.Add(time.Minute), func(st *EpicState) error {
-		st.Interventions[0].Claim.Op = "card-2"
+		st.Interventions[0].Answer.Op = "card-2"
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -950,7 +956,42 @@ func TestAnInterventionKeepsTheClaimThatAnsweredIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(b), `"later":true`) {
-		t.Errorf("the claim's unknown member was lost on the next write: %s", b)
+	if !strings.Contains(string(b), `"later":true`) || !strings.Contains(string(b), `"fence_later":1`) {
+		t.Errorf("an unknown member was lost on the next write: %s", b)
+	}
+}
+
+// A refusal kept for an operation refused as stale is part of the
+// intervention, read back whole, with the members this corex does not know.
+func TestAnInterventionKeepsTheRefusalOfAStaleOperation(t *testing.T) {
+	s, _ := stateTestStore(t)
+	at := time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)
+	if _, err := s.CommitEpicState(context.Background(), "session:a", at, func(st *EpicState) error {
+		st.Interventions = append(st.Interventions, Intervention{ID: "lead_question:x", Kind: InterventionLeadQuestion, Status: InterventionOpen, OpenedAt: at,
+			Refused: []InterventionRefusal{{Op: "card-1", Hub: "/hub", Request: "digest-1", At: at, Unknown: jsontext.Value(`{"refused_later":true}`)}}})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	read, ok, err := s.EpicStateOf("session:a")
+	if err != nil || !ok || len(read.Interventions) != 1 || len(read.Interventions[0].Refused) != 1 {
+		t.Fatalf("read back: %+v %v %v", read, ok, err)
+	}
+	r := read.Interventions[0].Refused[0]
+	if r.Op != "card-1" || r.Hub != "/hub" || r.Request != "digest-1" || !r.At.Equal(at) || !strings.Contains(string(r.Unknown), `"refused_later":true`) {
+		t.Fatalf("the refusal: %+v %q", r, r.Unknown)
+	}
+	if _, err := s.CommitEpicState(context.Background(), "session:a", at.Add(time.Minute), func(st *EpicState) error {
+		st.Interventions[0].Refused[0].Op = "card-2"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(s.P.StatePath("session:a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"refused_later":true`) {
+		t.Errorf("the refusal's unknown member was lost on the next write: %s", b)
 	}
 }

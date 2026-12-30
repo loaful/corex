@@ -144,7 +144,7 @@ type HubInboxEntry struct {
 	// (an intervention of an occurrence), is what it answered: the
 	// occurrence, the entry's source as selected, and the fence it came with.
 	// It is the receipt's half of the request identity the reply's operation
-	// is bound to (InterventionClaim.Request), so a replay is compared whole
+	// is bound to (InterventionAnswer.Request), so a replay is compared whole
 	// and an operation is never served to another request. nil for every
 	// other entry.
 	Answer *HubInboxAnswer `json:"answer,omitempty"`

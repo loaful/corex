@@ -63,7 +63,10 @@ corex hub reply <seq> --body "<answer>" --op-id <id> \
 
 All three are checked before anything is kept, lifted, or mailed: a seq alone
 is another entry once the inbox has begun again (`stale_source`), and a stop
-is only ended by an answer that expected it (`stopped_changed`). Its receipt
+is only ended by an answer that expected it (`stopped_changed`). A reply
+refused `stopped_changed` keeps that refusal: the same `--op-id` and request
+are refused the same way whatever the stop is later — another answer needs a
+fresh `--op-id`. Its receipt
 keeps the source it answered (`source: {hub, store_id, seq}`) and the
 `intervention` id. `--dry-run` verifies the same fence and writes nothing: an
 inbox whose store has never been settled is `store_unsettled` there, never

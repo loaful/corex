@@ -273,7 +273,7 @@ func TestAQuestionIsResolvedOnlyByAConfirmedReply(t *testing.T) {
 	if after, _ := e.Store.HubInbox(hub); len(after) != len(before) {
 		t.Fatalf("a reply whose claim could not be committed was kept: %+v", after)
 	}
-	if x := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q2); x.Status != store.InterventionOpen || x.Claim != nil {
+	if x := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q2); x.Status != store.InterventionOpen || x.Answer != nil {
 		t.Fatalf("a reply with no claim answered q2: %+v", x)
 	}
 	if err := os.Chmod(dir, 0o700); err != nil {
@@ -287,7 +287,7 @@ func TestAQuestionIsResolvedOnlyByAConfirmedReply(t *testing.T) {
 	if err != nil || res2.MsgID == "" || !res2.Claimed || res2.Claim != claimConfirmed {
 		t.Fatalf("the reply to q2: %+v %v", res2, err)
 	}
-	if x := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q2); x.Status != store.InterventionResolved || x.Claim == nil {
+	if x := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q2); x.Status != store.InterventionResolved || x.Answer == nil {
 		t.Fatalf("q2 after its reply: %+v", x)
 	}
 	q2ID := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q2).ID

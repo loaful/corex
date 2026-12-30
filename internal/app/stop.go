@@ -326,19 +326,34 @@ func stopStands(stop store.EpicStop) string {
 // must find none, and the clear is recorded as by's own, in the one
 // transition that clears the stop it read.
 //
-// expect, when non-nil, is the stop a fenced reply's fence accepted and the
-// message must go on from: the stop that stands is cleared only when it is
-// that one, and a stop already gone lets the message go on only when the
-// record of its clear names this operation, in this Hub, on that very stop —
-// a prompt past the stop (or anything else) having cleared it is refused
-// (stopped_changed) before anything is mailed. Without expect the message
-// simply ends whatever stop stands. note is what the message tells the lead
-// of the stop, "" when none stood; restore puts the stop back when the
-// message was not mailed.
-func (e Env) liftStop(ctx context.Context, session string, by store.StopClearer, expect *store.EpicStop) (note string, restore func(), err error) {
+// fence is the stop fence the answer the message carries was taken under
+// (store.AnswerFence), nil for an ordinary unfenced message. A fence
+// expecting the Epic stopped names the stop it accepted (Against): the stop
+// that stands is cleared only when it is that one, and a stop already gone
+// lets the message go on only when the record of its clear names this
+// operation, in this Hub, on that very stop — a prompt past the stop (or
+// anything else) having cleared it is refused (stopped_changed) before
+// anything is mailed. A fence expecting the Epic not stopped ends no stop: a
+// stop that stands now was not one the answer was asked about, and it is
+// refused (stopped_changed). Without a fence the message simply ends whatever
+// stop stands. note is what the message tells the lead of the stop, "" when
+// none stood; restore puts the stop back when the message was not mailed.
+func (e Env) liftStop(ctx context.Context, session string, by store.StopClearer, fence *store.AnswerFence) (note string, restore func(), err error) {
 	st, ok, err := e.Store.EpicStop(session)
 	if err != nil {
 		return "", func() {}, err
+	}
+	if fence != nil && !fence.Stopped {
+		if ok {
+			return "", func() {}, refusal(fault.Conflict, reasonStoppedChanged,
+				"Epic %s is stopped now, and this reply expected it not stopped: an answer ends a stop only when the stop is one it was asked for", session).
+				With("stopped", true)
+		}
+		return "", func() {}, nil
+	}
+	var expect *store.EpicStop
+	if fence != nil {
+		expect = fence.Against
 	}
 	if !ok {
 		end, has, err := e.Store.EpicStopEnd(session)
