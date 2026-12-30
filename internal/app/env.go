@@ -275,6 +275,9 @@ type HookInput struct {
 	SessionID     string `json:"session_id"`
 	HookEventName string `json:"hook_event_name"`
 	Source        string `json:"source"`
+	// AgentID is set by Claude Code and Codex on subagent hooks (distinct from
+	// agent_type, which a main `claude --agent` session may also carry).
+	AgentID string `json:"agent_id"`
 	// Codex internal memory sessions are ephemeral and explicitly send null.
 	// Keep raw JSON to distinguish that from older hooks omitting the field.
 	TranscriptPath json.RawMessage `json:"transcript_path"`
@@ -286,11 +289,25 @@ type HookInput struct {
 	Prompt string `json:"prompt"`
 
 	ConversationID string `json:"conversationId"`
+	// ParentConversationID is Antigravity's forward-compatible parent link on
+	// subagent hooks.
+	ParentConversationID string `json:"parentConversationId"`
 	// InvocationNum is Antigravity's per-turn model call counter (restarts at 0
 	// at each turn's first PreInvocation). Pointer distinguishes omitted from 0.
 	InvocationNum *int `json:"invocationNum"`
 	// LastUserInput is Antigravity's Prompt (normalize).
 	LastUserInput string `json:"lastUserInput"`
+	// HasUI is reported by Pi's extension (Boolean(ctx.hasUI)): headless
+	// in-process Pi subagents run with has_ui=false and never own the pane.
+	HasUI *bool `json:"has_ui"`
+	// ParentSession is the session header's parentSession reported by Pi's
+	// extension; a same-PID Pi session whose parent_session matches the live
+	// incumbent's transcript is an in-process subagent rather than a pane switch.
+	ParentSession string `json:"parent_session"`
+	// PreviousSessionFile is event.previousSessionFile reported by Pi's
+	// extension on session_start (set on explicit interactive switches like
+	// /new, /resume, and /fork).
+	PreviousSessionFile string `json:"previous_session_file"`
 	// Job is set when the hook's session is a Claude Code background job
 	// (jobLocation): its process is not its pane's foreground.
 	Job                  bool   `json:"-"`

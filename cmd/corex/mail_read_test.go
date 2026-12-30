@@ -144,3 +144,128 @@ func TestALeadReadsItsSessionsMail(t *testing.T) {
 		t.Errorf("a member that is no lead reads a peer's mail: exit %d %s", code, env.Data)
 	}
 }
+
+// corex mail list without --new or --cur lists both unread ("new") and read
+// ("cur") boxes in chronological order with box and snippets preserved, and
+// applies --from, --kind, and pagination across both boxes.
+func TestMailListDefaultShowsBothBoxes(t *testing.T) {
+	mailPair(t)
+	home := os.Getenv("COREX_HOME")
+	s := store.Store{P: store.Paths{Home: home}}
+	if err := putAgent(s, testAgent{Handle: "claude-03", Kind: core.Claude, Server: "unix:///test.sock", BlockID: "block:claude-03", SessionID: "session:1", WindowID: "window:1", AgentPID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	sendFrom := func(block, kind, subject, body string) string {
+		t.Helper()
+		t.Setenv("REX_BLOCK", block)
+		code, env := machine(t, "mail", "send", "--to", "claude-02", "--kind", kind, "--subject", subject, "--body", body)
+		var sent struct {
+			ID string `json:"id"`
+		}
+		if code != 0 || json.Unmarshal(env.Data, &sent) != nil {
+			t.Fatalf("send %s: exit %d %+v", subject, code, env.Error)
+		}
+		return sent.ID
+	}
+
+	readOne := sendFrom("block:codex-01", "review_request", "Old review", "body of old review")
+	readOther := sendFrom("block:claude-03", "status", "Other status", "body of other status")
+
+	// Drain both into inbox/cur.
+	t.Setenv("REX_BLOCK", "block:claude-02")
+	if code, env := machine(t, "mail", "drain"); code != 0 {
+		t.Fatalf("drain: exit %d %+v", code, env.Error)
+	}
+
+	// Send one fresh unread message into inbox/new.
+	unreadOne := sendFrom("block:codex-01", "review_request", "New review", "body of new review")
+
+	t.Setenv("REX_BLOCK", "block:claude-02")
+	type listItem struct {
+		ID      string `json:"id"`
+		From    string `json:"from"`
+		Subject string `json:"subject"`
+		Box     string `json:"box"`
+		Kind    string `json:"kind"`
+		Snippet string `json:"snippet"`
+	}
+	type listPage struct {
+		Items      []listItem `json:"items"`
+		Total      int        `json:"total"`
+		Truncated  bool       `json:"truncated"`
+		NextCursor string     `json:"next_cursor"`
+	}
+	runList := func(args ...string) listPage {
+		t.Helper()
+		code, env := machine(t, append([]string{"mail", "list"}, args...)...)
+		var p listPage
+		if code != 0 || json.Unmarshal(env.Data, &p) != nil {
+			t.Fatalf("mail list %v: exit %d %+v %s", args, code, env.Error, env.Data)
+		}
+		return p
+	}
+
+	// Default (neither --new nor --cur): returns both cur and new in order.
+	both := runList()
+	if both.Total != 3 || len(both.Items) != 3 {
+		t.Fatalf("default mail list = %+v, want 3 items across cur and new", both)
+	}
+	if both.Items[0].ID != readOne || both.Items[0].Box != "cur" || !strings.Contains(both.Items[0].Snippet, "body of old review") {
+		t.Errorf("both[0] = %+v, want cur %s with snippet", both.Items[0], readOne)
+	}
+	if both.Items[1].ID != readOther || both.Items[1].Box != "cur" || !strings.Contains(both.Items[1].Snippet, "body of other status") {
+		t.Errorf("both[1] = %+v, want cur %s with snippet", both.Items[1], readOther)
+	}
+	if both.Items[2].ID != unreadOne || both.Items[2].Box != "new" || !strings.Contains(both.Items[2].Snippet, "body of new review") {
+		t.Errorf("both[2] = %+v, want new %s with snippet", both.Items[2], unreadOne)
+	}
+
+	// --from, --kind, and --limit apply across both boxes.
+	filtered := runList("--from", "codex-01", "--kind", "review_request", "--limit", "1")
+	if filtered.Total != 2 || !filtered.Truncated || len(filtered.Items) != 1 || filtered.Items[0].ID != readOne || filtered.Items[0].Box != "cur" {
+		t.Fatalf("filtered page 1 = %+v, want total=2 cur %s", filtered, readOne)
+	}
+	page2 := runList("--from", "codex-01", "--kind", "review_request", "--limit", "1", "--cursor", filtered.NextCursor)
+	if len(page2.Items) != 1 || page2.Items[0].ID != unreadOne || page2.Items[0].Box != "new" {
+		t.Fatalf("filtered page 2 = %+v, want new %s", page2, unreadOne)
+	}
+
+	// --new returns unread only.
+	onlyNew := runList("--new")
+	if len(onlyNew.Items) != 1 || onlyNew.Items[0].ID != unreadOne || onlyNew.Items[0].Box != "new" {
+		t.Fatalf("mail list --new = %+v, want only %s", onlyNew, unreadOne)
+	}
+
+	// --cur returns read only.
+	onlyCur := runList("--cur")
+	if len(onlyCur.Items) != 2 || onlyCur.Items[0].ID != readOne || onlyCur.Items[1].ID != readOther {
+		t.Fatalf("mail list --cur = %+v, want [%s %s]", onlyCur, readOne, readOther)
+	}
+
+	// --new and --cur together remain invalid usage.
+	if code, _ := machine(t, "mail", "list", "--new", "--cur"); code != 2 {
+		t.Fatalf("mail list --new --cur exit = %d, want 2", code)
+	}
+}
+
+func TestMergeMailListEntriesDeduplicatesMovingMessage(t *testing.T) {
+	unread := []map[string]any{
+		{"id": "m2", "created": "2026-12-30T10:02:00Z", "box": "new"},
+		{"id": "m1", "created": "2026-12-30T10:01:00Z", "box": "new"},
+	}
+	read := []map[string]any{
+		{"id": "m1", "created": "2026-12-30T10:01:00Z", "box": "cur"},
+		{"id": "m0", "created": "2026-12-30T10:00:00Z"},
+	}
+	got := mergeMailListEntries(unread, read)
+	if len(got) != 3 {
+		t.Fatalf("merged len = %d, want 3: %+v", len(got), got)
+	}
+	wantIDs := []string{"m0", "m1", "m2"}
+	wantBoxes := []string{"cur", "cur", "new"}
+	for i := range wantIDs {
+		if got[i]["id"] != wantIDs[i] || got[i]["box"] != wantBoxes[i] {
+			t.Errorf("got[%d] = (%v, %v), want (%s, %s)", i, got[i]["id"], got[i]["box"], wantIDs[i], wantBoxes[i])
+		}
+	}
+}

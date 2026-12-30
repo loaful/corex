@@ -574,3 +574,152 @@ func TestPiExtensionSetupUpdatesOlderVersion(t *testing.T) {
 		}
 	}
 }
+
+// Pi's extension forwards has_ui, source, parent_session, and
+// previous_session_file on session hooks, and only sends session-end on quit
+// when the session instance was actually adopted (received an inbox).
+func TestPiExtensionForwardsSessionMetadataAndGatesSessionEnd(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	const driver = `
+process.env.REX_BLOCK = "block:x";
+const { default: extension } = await import(process.argv[2]);
+const handlers = {};
+extension({
+	on: (name, fn) => { handlers[name] = fn; },
+	sendMessage: () => {},
+	setSessionName: () => {},
+});
+const mode = process.argv[3];
+if (mode === "unadopted") {
+	// Headless / unadopted subagent: adapter returns {} (no inbox).
+	// session_shutdown(quit) must NOT emit session-end.
+	await handlers.session_start(
+		{ reason: "startup", previousSessionFile: "" },
+		{
+			hasUI: false,
+			sessionManager: {
+				getSessionId: () => "sub-1",
+				getSessionFile: () => "/sessions/sub-1.jsonl",
+				getHeader: () => ({ parentSession: "/sessions/main.jsonl" }),
+			},
+		},
+	);
+	await handlers.before_agent_start({});
+	await handlers.session_shutdown({ reason: "quit" });
+} else if (mode === "adopted") {
+	// Interactive session: adapter returns inbox on session-start.
+	// Reload must not emit session-end; quit after adoption must emit session-end.
+	await handlers.session_start(
+		{ reason: "fork", previousSessionFile: "/sessions/prev.jsonl" },
+		{
+			hasUI: true,
+			sessionManager: {
+				getSessionId: () => "main-2",
+				getSessionFile: () => "/sessions/main-2.jsonl",
+				getHeader: () => ({ parentSession: "/sessions/prev.jsonl" }),
+			},
+		},
+	);
+	await handlers.session_shutdown({ reason: "reload" });
+	await handlers.session_start(
+		{ reason: "reload", previousSessionFile: "" },
+		{
+			hasUI: true,
+			sessionManager: {
+				getSessionId: () => "main-2",
+				getSessionFile: () => "/sessions/main-2.jsonl",
+				getHeader: () => ({ parentSession: "/sessions/prev.jsonl" }),
+			},
+		},
+	);
+	await handlers.session_shutdown({ reason: "quit" });
+}
+process.exit(0);
+`
+	const stub = `#!/bin/sh
+body=$(cat)
+printf '%s %s\n' "$2" "$body" >>"$LOG"
+if [ "$ADOPT" = "1" ] && [ "$2" = "session-start" ]; then
+	printf '{"inbox":"%s"}\n' "$INBOX"
+else
+	echo '{}'
+fi
+`
+	dir := t.TempDir()
+	inbox := filepath.Join(dir, "inbox")
+	if err := os.MkdirAll(inbox, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	stubPath := filepath.Join(dir, "adapter")
+	if err := os.WriteFile(stubPath, []byte(stub), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	extPath := filepath.Join(dir, "extension.mjs")
+	if err := os.WriteFile(extPath, []byte(piExtension(stubPath)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	drvPath := filepath.Join(dir, "driver.mjs")
+	if err := os.WriteFile(drvPath, []byte(driver), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	run := func(mode, adopt string) []string {
+		t.Helper()
+		logPath := filepath.Join(dir, mode+".log")
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, node, drvPath, extPath, mode)
+		cmd.Env = append(os.Environ(), "LOG="+logPath, "INBOX="+inbox, "ADOPT="+adopt)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s: node: %v\n%s", mode, err, out)
+		}
+		raw, err := os.ReadFile(logPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var lines []string
+		for _, l := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+			if l != "" && !strings.HasPrefix(l, "mail ") {
+				lines = append(lines, l)
+			}
+		}
+		return lines
+	}
+
+	unadopted := run("unadopted", "0")
+	if len(unadopted) != 2 {
+		t.Fatalf("unadopted events = %q, want exactly session-start and user-prompt-submit (no session-end)", unadopted)
+	}
+	for _, want := range []string{
+		`"has_ui":false`,
+		`"source":"startup"`,
+		`"parent_session":"/sessions/main.jsonl"`,
+		`"previous_session_file":""`,
+	} {
+		if !strings.Contains(unadopted[0], want) {
+			t.Errorf("unadopted session-start missing %s: %s", want, unadopted[0])
+		}
+	}
+	if !strings.Contains(unadopted[1], `"has_ui":false`) || !strings.Contains(unadopted[1], `"parent_session":"/sessions/main.jsonl"`) {
+		t.Errorf("unadopted user-prompt-submit did not carry has_ui/parent_session: %s", unadopted[1])
+	}
+
+	adopted := run("adopted", "1")
+	if len(adopted) != 3 || !strings.HasPrefix(adopted[0], "session-start ") || !strings.HasPrefix(adopted[1], "session-start ") || !strings.HasPrefix(adopted[2], "session-end ") {
+		t.Fatalf("adopted events = %q, want [session-start, session-start, session-end]", adopted)
+	}
+	for _, want := range []string{
+		`"has_ui":true`,
+		`"source":"fork"`,
+		`"parent_session":"/sessions/prev.jsonl"`,
+		`"previous_session_file":"/sessions/prev.jsonl"`,
+	} {
+		if !strings.Contains(adopted[0], want) {
+			t.Errorf("adopted session-start missing %s: %s", want, adopted[0])
+		}
+	}
+}

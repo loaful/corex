@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -56,21 +57,52 @@ type Reply struct {
 
 // Ignored reports whether a hook comes from a session the adapter never
 // seats, decided from the payload alone, before any state is read or any
-// prerequisite is looked for. A session with no transcript cannot establish
-// ownership of this pane: in particular, Codex memory workers inherit Rex's
-// environment and PID but are ephemeral. Deciding from the payload keeps the
-// call independent of which thread starts first or whether startup was
-// missed. Workaround for https://github.com/openai/codex/issues/52442.
-// Remove only after supported Codex versions suppress internal-worker hooks
-// or expose a stable worker discriminator; validate interactive switches too.
+// prerequisite is looked for:
+//   - Claude Code and Codex subagents carry a non-empty agent_id (never gate
+//     on agent_type, which main `claude --agent` sessions may also carry).
+//   - Codex internal memory workers send transcript_path: null
+//     (https://github.com/openai/codex/issues/52442).
+//   - Antigravity subagents carry a non-empty parentConversationId
+//     (forward-compatible alongside the brain-directory fallback in Env.Hook).
+//   - Pi headless in-process subagents (createAgentSession) send has_ui: false.
 func Ignored(event string, kind core.Kind, in HookInput) bool {
-	if kind != core.Codex || !bytes.Equal(bytes.TrimSpace(in.TranscriptPath), []byte("null")) {
-		return false
+	switch kind {
+	case core.Claude:
+		if in.AgentID != "" {
+			if event == EventSessionStart || event == EventSessionEnd {
+				fmt.Fprintf(Diagnostics, "ignored Claude subagent %s (session %s, %s)\n", in.AgentID, in.SessionID, event)
+			}
+			return true
+		}
+	case core.Codex:
+		if in.AgentID != "" {
+			if event == EventSessionStart || event == EventSessionEnd {
+				fmt.Fprintf(Diagnostics, "ignored Codex subagent %s (session %s, %s)\n", in.AgentID, in.SessionID, event)
+			}
+			return true
+		}
+		if bytes.Equal(bytes.TrimSpace(in.TranscriptPath), []byte("null")) {
+			if event == EventSessionStart || event == EventSessionEnd {
+				fmt.Fprintf(Diagnostics, "ignored Codex session without transcript %s (%s)\n", in.SessionID, event)
+			}
+			return true
+		}
+	case core.Agy:
+		if in.ParentConversationID != "" {
+			if event == EventSessionStart || event == EventSessionEnd {
+				fmt.Fprintf(Diagnostics, "ignored Agy subagent %s of %s (%s)\n", cmp.Or(in.SessionID, in.ConversationID), in.ParentConversationID, event)
+			}
+			return true
+		}
+	case core.Pi:
+		if in.HasUI != nil && !*in.HasUI {
+			if event == EventSessionStart || event == EventSessionEnd {
+				fmt.Fprintf(Diagnostics, "ignored headless Pi session %s (%s)\n", in.SessionID, event)
+			}
+			return true
+		}
 	}
-	if event == EventSessionStart || event == EventSessionEnd {
-		fmt.Fprintf(Diagnostics, "ignored Codex session without transcript %s (%s)\n", in.SessionID, event)
-	}
-	return true
+	return false
 }
 
 // Hook runs one agent hook.
@@ -88,6 +120,12 @@ func (e Env) Hook(ctx context.Context, event string, kind core.Kind, loc Locatio
 	// An Antigravity subagent is a conversation of its own inside its
 	// parent's process, with hooks of its own: it is not the pane's agent.
 	if kind == core.Agy && e.agySubagent(in.SessionID) {
+		return Reply{}, nil
+	}
+	// A Pi in-process subagent (createAgentSession) shares the parent's
+	// process and REX_BLOCK; if its hook arrives without has_ui=false, ignore
+	// it before adoption, turn updates, or mail announcement.
+	if kind == core.Pi && e.piInProcessSubagent(event, loc, in) {
 		return Reply{}, nil
 	}
 	// A harness that a command started under the pane's live agent (its tool
