@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -34,16 +35,18 @@ const interventionEscalateAfter = 30 * time.Minute
 
 // resolution reasons, what a resolved_reson says closed the intervention.
 const (
-	resolveAnswered   = "answered"    // the Operator answered this question
-	resolveDisposed   = "disposed"    // the Operator answered this flag in place
-	resolveApproved   = "approved"    // the amendment was approved
-	resolveDropped    = "dropped"     // the amendment was dropped
-	resolveVoid       = "void"        // the amendment became void
-	resolveSuperseded = "superseded"  // a newer hand-back replaced it
-	resolveClosed     = "epic_closed" // the Epic closed
-	resolveWithdrawn  = "withdrawn"   // the leader withdrew it
-	resolveRecovered  = "recovered"   // the fault ended: the lead took a new turn
-	resolveTakenOver  = "taken_over"  // revive brought a lead back
+	resolveAnswered   = "answered"        // the Operator answered this question
+	resolveDisposed   = "disposed"        // the Operator answered this flag in place
+	resolveApproved   = "approved"        // the amendment was approved
+	resolveDropped    = "dropped"         // the amendment was dropped
+	resolveVoid       = "void"            // the amendment became void
+	resolveSuperseded = "superseded"      // a newer hand-back replaced it
+	resolveClosed     = "epic_closed"     // the Epic closed
+	resolveWithdrawn  = "withdrawn"       // the leader withdrew it
+	resolveRecovered  = "recovered"       // the fault ended: the lead took a new turn
+	resolveTakenOver  = "taken_over"      // revive brought a lead back
+	resolveCleared    = "cleared"         // the dialog cleared or the member moved on
+	resolveDeparted   = "member_departed" // the member waiting at the dialog departed
 )
 
 // interventionPolicy is the severity and audience of a new intervention of
@@ -107,9 +110,11 @@ type InterventionRequest struct {
 	By          core.Handle
 	Incarnation string
 	Pane        string
+	Hub         string
 	Source      *store.InterventionSource
 	AmendID     string
 	HandBackSeq int
+	Subject     string
 	Summary     string
 	Choices     []string
 	At          time.Time
@@ -227,13 +232,33 @@ func (e Env) openInterventionUnless(ctx context.Context, r InterventionRequest, 
 				return nil
 			}
 		}
-		if st.Intervention(id) != nil {
+		if existing := st.Intervention(id); existing != nil {
+			changed := false
+			if existing.Hub == "" && r.Hub != "" {
+				existing.Hub = r.Hub
+				changed = true
+			}
+			if r.Source != nil && !existing.HasSource(r.Source.Hub, r.Source.StoreID, r.Source.Seq) {
+				existing.Sources = append(existing.Sources, *r.Source)
+				changed = true
+			}
+			if existing.Subject == "" && r.Subject != "" {
+				existing.Subject = r.Subject
+				changed = true
+			}
+			if existing.Summary == "" && r.Summary != "" {
+				existing.Summary = r.Summary
+				changed = true
+			}
+			if changed && existing.Status == store.InterventionOpen {
+				st.Note(at, targets, store.Change{Kind: store.JournalUpsert, Event: "intervention_reported", Updated: []string{id}})
+			}
 			return nil
 		}
 		it := store.Intervention{
 			ID: id, Kind: r.Kind, Severity: severity, Status: store.InterventionOpen, Audience: aud,
-			By: r.By, Incarnation: r.Incarnation, Pane: r.Pane, Sources: sources, AmendID: r.AmendID, HandBackSeq: r.HandBackSeq,
-			Summary: r.Summary, Choices: slices.Clip(r.Choices), OpenedAt: at,
+			By: r.By, Incarnation: r.Incarnation, Pane: r.Pane, Hub: r.Hub, Sources: sources, AmendID: r.AmendID, HandBackSeq: r.HandBackSeq,
+			Subject: r.Subject, Summary: r.Summary, Choices: slices.Clip(r.Choices), OpenedAt: at,
 		}
 		if r.ResolvedReason == "" {
 			it.Answer = r.Answer
@@ -586,13 +611,15 @@ func (e Env) noteInterventionOfAttention(ctx context.Context, session string, x 
 }
 
 // settleAttentionRow decides the state the occurrence of an inbox row opens
-// in, before anything is published or claimed, from the inbox itself: a
-// delivered operator reply already answered it, a later hand-back superseded
-// it, or a reply whose delivery is not known still holds it (recoveredResolution).
+// in, before anything is published or claimed, from authoritative current
+// state: for dialog_wait, whether that exact dialog is still active on its
+// live member; for questions and flags, whether a delivered operator reply
+// already answered it, a later hand-back superseded it, or a reply whose
+// delivery is not known still holds it (recoveredResolution).
 // Every path that first materializes an existing row asks this — the lead's
 // command and its retry, a hub reply, the Hub's sweep — so none of them can
-// reopen what the inbox shows ended, or answer past a reply that may have
-// landed. entries, when given, are the Epic's rows of x's Hub.
+// reopen what already ended, or answer past a reply that may have landed.
+// entries, when given, are the Epic's rows of x's Hub.
 func (e Env) settleAttentionRow(ctx context.Context, req *InterventionRequest, x store.HubInboxEntry, entries []store.HubInboxEntry) {
 	if isFaultKind(req.Kind) {
 		// A continuous fault is settled by its lead's recovery, not by the
@@ -600,6 +627,12 @@ func (e Env) settleAttentionRow(ctx context.Context, req *InterventionRequest, x
 		return
 	}
 	if st, found, err := e.Store.EpicStateOf(req.Session); err == nil && found && st.Intervention(InterventionID(req.Kind, req.Occurrence)) != nil {
+		return
+	}
+	if req.Kind == store.InterventionDialogWait {
+		if reason, at := e.dialogSettled(req.Session, x); reason != "" {
+			req.ResolvedReason, req.ResolvedAt = reason, at
+		}
 		return
 	}
 	dir := x.HubKey.Dir()
@@ -622,6 +655,64 @@ func (e Env) settleAttentionRow(ctx context.Context, req *InterventionRequest, x
 	req.Answer = claim
 }
 
+// dialogOccurrenceKey uniquely names an agent's waiting dialog episode from
+// its exact HealthMark timestamp, dialog key, pane block, and process
+// incarnation so distinct dialogs within the same second never collide.
+func (e Env) dialogOccurrenceKey(r agent, mark store.HealthMark) string {
+	parts := []string{mark.BlockedSince.UTC().Format(time.RFC3339Nano)}
+	if mark.BlockedOn != "" {
+		parts = append(parts, mark.BlockedOn)
+	}
+	if r.BlockID != "" {
+		parts = append(parts, r.BlockID)
+	}
+	if inc := e.incarnationOf(r.Handle); inc != "" {
+		parts = append(parts, inc)
+	}
+	return strings.Join(parts, "|")
+}
+
+// activeDialogOf reports whether live member r currently has an active
+// waiting-on-human dialog in its HealthMark, returning the mark and exact
+// occurrence key. A read error returns err so callers preserve open records.
+func (e Env) activeDialogOf(r agent) (mark store.HealthMark, occKey string, active bool, err error) {
+	mark, err = e.Store.HealthMark(r.BlockID)
+	if err != nil {
+		return mark, "", false, err
+	}
+	if mark.BlockedSince.IsZero() || mark.BlockedBy != turnKey(r) || e.Now().Sub(mark.BlockedSince) < core.StuckFor {
+		return mark, "", false, nil
+	}
+	return mark, e.dialogOccurrenceKey(r, mark), true, nil
+}
+
+// dialogSettled reports whether the waiting_on_the_human row x of session is
+// already over according to current member and HealthMark evidence. Returns
+// "" when the dialog is still active or evidence could not be read.
+func (e Env) dialogSettled(session string, x store.HubInboxEntry) (string, time.Time) {
+	now := e.Now().UTC()
+	r, ok, err := e.agentOf(x.By)
+	if err != nil {
+		return "", time.Time{}
+	}
+	if !ok || !r.Live() || r.SessionID != session {
+		return resolveDeparted, now
+	}
+	mark, occKey, active, err := e.activeDialogOf(r)
+	if err != nil {
+		return "", time.Time{}
+	}
+	if !active {
+		return resolveCleared, now
+	}
+	wantKey := attentionDedupeKey(session, r.Handle, attentionWaiting, occKey)
+	legacyKey := attentionDedupeKey(session, r.Handle, attentionWaiting, mark.BlockedSince.UTC().Format(time.RFC3339))
+	if x.DedupeKey != wantKey && x.DedupeKey != legacyKey {
+		return resolveCleared, now
+	}
+	return "", time.Time{}
+}
+
 // attentionIntervention is the request that records the intervention of the
 // attention row x of session, and whether x names one at all.
 func (e Env) attentionIntervention(session string, x store.HubInboxEntry) (InterventionRequest, bool, error) {
@@ -634,10 +725,12 @@ func (e Env) attentionIntervention(session string, x store.HubInboxEntry) (Inter
 		return InterventionRequest{}, true, fmt.Errorf("the %s intervention of %s: inbox entry %d was read without the store that numbers it", kind, session, x.Seq)
 	}
 	req := InterventionRequest{Session: session, Kind: kind, Occurrence: src.Key(), By: x.By,
-		Source: &src, At: x.At, Summary: oneLine(x.Body, 300)}
+		Source: &src, At: x.At, Subject: x.Subject, Summary: oneLine(x.Body, 300)}
 	switch kind {
 	case store.InterventionLeadQuestion:
 		req.Summary, req.Choices = x.Body, x.Choices
+	case store.InterventionDialogWait:
+		req.Incarnation, req.Pane = e.incarnationOf(x.By), e.paneOf(x.By)
 	case store.InterventionLeadTurnError, store.InterventionLeadTurnLimit:
 		// A continuous fault: one intervention stands for the segment the
 		// row reports, however many rows the segment makes, and of the lead
@@ -860,6 +953,15 @@ func (e Env) incarnationOf(h core.Handle) string {
 	return fmt.Sprintf("%d:%d", a.lease.Incarnation.PID, a.lease.Incarnation.StartTime)
 }
 
+// paneOf is the Rex block of the live agent h, "" when h does not run.
+func (e Env) paneOf(h core.Handle) string {
+	a, ok, err := e.agentOf(h)
+	if err != nil || !ok || !a.Live() {
+		return ""
+	}
+	return a.BlockID
+}
+
 // resolveInterventionOfReply resolves the intervention a confirmed reply to
 // the Hub inbox entry parent answers, when that entry raised one: a
 // lead_question is answered, a lead_flag is disposed of in place. The object
@@ -903,21 +1005,236 @@ func amendmentResolution(state string) string {
 	return ""
 }
 
-// noteAmendmentIntervention opens the amendment's intervention when it is
-// proposed, and resolves it when it is approved, dropped, or void.
-func (e Env) noteAmendmentIntervention(ctx context.Context, a store.Amendment, state string, at time.Time) {
-	if state == store.AmendProposed {
-		if _, _, err := e.openIntervention(ctx, InterventionRequest{Session: a.SessionID, Kind: store.InterventionAmendment,
-			Occurrence: a.AmID, AmendID: a.AmID, By: a.ProposedBy, Summary: amendSummary(a), At: at}); err != nil {
-			fmt.Fprintf(Diagnostics, "keep the amendment %s of %s in its state: %v\n", a.AmID, a.SessionID, err)
-		}
-		return
+// amendmentOccurrence scopes an amendment's occurrence id to its Hub because
+// amendment numbers (am-1, am-2, ...) are Hub-local.
+func amendmentOccurrence(hubDir, amID string) string {
+	if hubDir == "" {
+		return amID
 	}
-	if reason := amendmentResolution(state); reason != "" {
-		if err := e.resolveInterventionByID(ctx, a.SessionID, InterventionID(store.InterventionAmendment, a.AmID), reason, at); err != nil {
-			fmt.Fprintf(Diagnostics, "resolve the amendment %s of %s: %v\n", a.AmID, a.SessionID, err)
+	return store.HubDirHash(hubDir) + ":" + amID
+}
+
+// amendmentInterventionID is the stable intervention id for amendment amID in
+// the Hub directory hubDir.
+func amendmentInterventionID(hubDir, amID string) string {
+	return InterventionID(store.InterventionAmendment, amendmentOccurrence(hubDir, amID))
+}
+
+// reconcileAmendments acquires LockEpicLifecycle and projects every sealed
+// amendment proposal, its outcome, invalidated stale_base siblings, and the
+// notarized grant chain of session onto EpicState in one atomic commit,
+// persisting any missing approval/stale_base outcomes left by a crash after
+// PutRevision.
+func (e Env) reconcileAmendments(ctx context.Context, session string, at time.Time) error {
+	unlock, err := e.Store.LockEpicLifecycle(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return e.reconcileAmendmentsLocked(ctx, session, at, true)
+}
+
+// reconcileAmendmentsLocked is reconcileAmendments when the caller already
+// holds LockEpicLifecycle. When persistOutcomes is true (recovery/sweep), any
+// proposal proven approved or stale_base by the notarized grant chain also has
+// its durable AmendOutcome persisted so ListAmendments, DropAmendment, and
+// EpicState agree; normal command writes pass false so finishApproval's
+// voidSiblings still reports the siblings it voided in ApproveResult.Voided.
+func (e Env) reconcileAmendmentsLocked(ctx context.Context, session string, at time.Time, persistOutcomes bool) error {
+	all, err := e.Store.Amendments(session)
+	if err != nil {
+		return err
+	}
+	chain, hasChain, err := e.Store.GrantChain(session)
+	if err != nil {
+		return err
+	}
+	originGrant, hasOrigin, err := e.Store.Grant(session)
+	if err != nil {
+		return err
+	}
+	headRev := 0
+	var headAt time.Time
+	if hasChain && len(chain.Links) > 0 {
+		headRev = chain.Head().Revision
+		if rec := chain.RevisionOf(headRev); rec != nil {
+			headAt = rec.Approval.ApprovedAt
 		}
 	}
+	type item struct {
+		a          store.Amendment
+		state      string
+		resolvedAt time.Time
+		source     *store.InterventionSource
+	}
+	items := make([]item, 0, len(all))
+	for _, a := range all {
+		it := item{a: a, state: store.AmendProposed}
+		if hasChain {
+			if k := chain.Approved(a.HubDir, a.AmID); k > 0 {
+				it.state = store.AmendApproved
+				if rec := chain.RevisionOf(k); rec != nil {
+					it.resolvedAt = rec.Approval.ApprovedAt
+				}
+				if persistOutcomes {
+					if _, ok, err := e.Store.AmendOutcome(a.SessionID, a.HubDir, a.AmID); err != nil {
+						return err
+					} else if !ok {
+						if _, err := e.Store.PutAmendOutcome(a.SessionID, a.HubDir, a.AmID, store.AmendOutcome{
+							State: store.AmendApproved, At: cmp.Or(it.resolvedAt, at), Revision: k,
+						}); err != nil {
+							return err
+						}
+					}
+				}
+			}
+		}
+		if it.state == store.AmendProposed {
+			o, ok, err := e.Store.AmendOutcome(a.SessionID, a.HubDir, a.AmID)
+			if err != nil {
+				return err
+			}
+			if ok {
+				it.state, it.resolvedAt = o.State, o.At
+			} else if headRev > 0 && a.BaseRevision < headRev {
+				// The notarized head already moved past this proposal's base
+				// (for example after a crash between PutRevision and voidSiblings):
+				// resolve as void (stale_base) and persist the durable outcome
+				// during recovery so ListAmendments, DropAmendment, and
+				// EpicState agree.
+				it.state, it.resolvedAt = store.AmendVoid, headAt
+				if persistOutcomes {
+					if _, err := e.Store.PutAmendOutcome(a.SessionID, a.HubDir, a.AmID, store.AmendOutcome{
+						State: store.AmendVoid, At: cmp.Or(headAt, at), Reason: "stale_base",
+					}); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		if a.HubDir != "" {
+			key := "amendment:" + a.SessionID + ":" + a.AmID + ":" + store.AmendProposed
+			if row, ok, err := e.Store.HubInboxByKey(a.HubDir, key); err == nil && ok && row.Seq > 0 {
+				if sid, serr := e.Store.HubInboxStoreIDRead(a.HubDir); serr == nil && sid != "" {
+					src := store.InterventionSource{Hub: a.HubDir, StoreID: sid, Seq: row.Seq}
+					it.source = &src
+				}
+			}
+		}
+		items = append(items, it)
+	}
+	at = at.UTC()
+	if at.IsZero() {
+		at = e.Now().UTC()
+	}
+	return e.commitProjection(ctx, session, at, func(st *store.EpicState, targets []string) error {
+		if st.Lifecycle != nil && st.Lifecycle.State == store.EpicClosed {
+			return nil
+		}
+		if lc, ok, err := e.Store.EpicLifecycle(session); err != nil {
+			return err
+		} else if ok && lc.State == store.EpicClosed {
+			return nil
+		}
+		metaChanged := false
+		if st.OriginContract == "" && hasOrigin && (originGrant.Contract != "" || originGrant.ContractSHA256 != "") {
+			st.OriginContract, st.OriginContractSHA256 = originGrant.Contract, originGrant.ContractSHA256
+			metaChanged = true
+		}
+		if headRev > st.GrantRevision {
+			st.GrantRevision = headRev
+			metaChanged = true
+		}
+		var opened, updated []string
+		var resolved []store.Resolution
+		for _, it := range items {
+			a := it.a
+			if a.HubDir != "" {
+				// Migrate any legacy Phase A unscoped amendment:<amID> occurrence.
+				if legacy := st.Intervention(InterventionID(store.InterventionAmendment, a.AmID)); legacy != nil && legacy.Status == store.InterventionOpen {
+					t := at
+					legacy.Status, legacy.ResolvedAt, legacy.ResolvedReason = store.InterventionResolved, &t, resolveSuperseded
+					resolved = append(resolved, store.Resolution{ID: legacy.ID, Reason: resolveSuperseded})
+				}
+			}
+			id := amendmentInterventionID(a.HubDir, a.AmID)
+			openedAt := a.ProposedAt.UTC()
+			if openedAt.IsZero() {
+				openedAt = at
+			}
+			if it.state == store.AmendProposed {
+				if existing := st.Intervention(id); existing != nil {
+					changed := false
+					if existing.Hub == "" && a.HubDir != "" {
+						existing.Hub = a.HubDir
+						changed = true
+					}
+					if it.source != nil && !existing.HasSource(it.source.Hub, it.source.StoreID, it.source.Seq) {
+						existing.Sources = append(existing.Sources, *it.source)
+						changed = true
+					}
+					if changed && existing.Status == store.InterventionOpen {
+						updated = append(updated, id)
+					}
+					continue
+				}
+				sev, aud := interventionPolicy(store.InterventionAmendment, openedAt)
+				var sources []store.InterventionSource
+				if it.source != nil {
+					sources = []store.InterventionSource{*it.source}
+				}
+				st.Interventions = append(st.Interventions, store.Intervention{
+					ID: id, Kind: store.InterventionAmendment, Severity: sev, Status: store.InterventionOpen, Audience: aud,
+					By: a.ProposedBy, Hub: a.HubDir, Sources: sources, AmendID: a.AmID,
+					Subject: a.AmID + " " + store.AmendProposed, Summary: amendSummary(a), OpenedAt: openedAt,
+				})
+				opened = append(opened, id)
+				continue
+			}
+			reason := amendmentResolution(it.state)
+			if reason == "" {
+				continue
+			}
+			resAt := it.resolvedAt.UTC()
+			if resAt.IsZero() {
+				resAt = at
+			}
+			if existing := st.Intervention(id); existing != nil {
+				if existing.Status == store.InterventionOpen {
+					t := resAt
+					existing.Status, existing.ResolvedAt, existing.ResolvedReason = store.InterventionResolved, &t, reason
+					resolved = append(resolved, store.Resolution{ID: id, Reason: reason})
+				}
+				continue
+			}
+			sev, aud := interventionPolicy(store.InterventionAmendment, openedAt)
+			var sources []store.InterventionSource
+			if it.source != nil {
+				sources = []store.InterventionSource{*it.source}
+			}
+			t := resAt
+			st.Interventions = append(st.Interventions, store.Intervention{
+				ID: id, Kind: store.InterventionAmendment, Severity: sev, Status: store.InterventionResolved, Audience: aud,
+				By: a.ProposedBy, Hub: a.HubDir, Sources: sources, AmendID: a.AmID,
+				Subject: a.AmID + " " + store.AmendProposed, Summary: amendSummary(a),
+				OpenedAt: openedAt, ResolvedAt: &t, ResolvedReason: reason,
+			})
+			resolved = append(resolved, store.Resolution{ID: id, Reason: reason})
+		}
+		if len(opened) > 0 {
+			st.Note(at, targets, store.Change{Kind: store.JournalUpsert, Event: "intervention_opened", Opened: opened})
+		}
+		if len(updated) > 0 {
+			st.Note(at, targets, store.Change{Kind: store.JournalUpsert, Event: "intervention_reported", Updated: updated})
+		}
+		if len(resolved) > 0 {
+			st.Note(at, targets, store.Change{Kind: store.JournalUpsert, Event: "intervention_resolved", Resolved: resolved})
+		}
+		if metaChanged && len(opened) == 0 && len(updated) == 0 && len(resolved) == 0 {
+			st.Note(at, targets, store.Change{Kind: store.JournalUpsert, Event: epicEventGrant})
+		}
+		return nil
+	})
 }
 
 // noteHandBackIntervention records a newly kept hand-back as an open
@@ -936,10 +1253,197 @@ func (e Env) noteHandBackIntervention(ctx context.Context, session string, ref s
 		}
 		return ""
 	})
-	if _, _, err := e.openIntervention(ctx, InterventionRequest{Session: session, Kind: store.InterventionHandBack,
-		Occurrence: strconv.Itoa(ref.Seq), HandBackSeq: ref.Seq, By: ref.By, At: ref.At}); err != nil {
+	req := InterventionRequest{Session: session, Kind: store.InterventionHandBack,
+		Occurrence: strconv.Itoa(ref.Seq), HandBackSeq: ref.Seq, By: ref.By, At: ref.At}
+	if row != nil {
+		if src, ok := rowSource(*row); ok {
+			req.Source = &src
+		}
+		req.Summary = handBackSummary(row.Body)
+	}
+	if _, _, err := e.openIntervention(ctx, req); err != nil {
 		fmt.Fprintf(Diagnostics, "keep the hand-back %d of %s in its state: %v\n", ref.Seq, session, err)
 	}
+}
+
+// handBackSummary is what an open hand-back intervention carries as its
+// summary: what is blocked on the user when the report has that section,
+// else the report's start.
+func handBackSummary(body string) string {
+	if s := section(body, "Blocked on me"); s != "" {
+		return waitText("Blocked on me:\n"+s, waitTextMax)
+	}
+	return waitText(body, handBackTextMax)
+}
+
+// openWait is an open intervention of an Epic paired with its Hub inbox source
+// in the Hub directory read for. Addressable is true only when Source names a
+// seq in the Hub inbox's current settled store generation; stale or missing
+// sources carry Seq 0 and must not emit a numeric hub reply command.
+type openWait struct {
+	Intervention store.Intervention
+	Source       *store.InterventionSource
+	Seq          int64
+	Addressable  bool
+}
+
+// openWaits is what the Epic session waits on in the Hub directory dir, read
+// solely from its committed EpicState, ordered by inbox seq (then opened_at).
+// A closed Epic, or one with no state committed yet, waits on nothing.
+func (e Env) openWaits(dir, session string) ([]openWait, error) {
+	waits, _, err := e.openWaitsWithStop(dir, session)
+	return waits, err
+}
+
+// openWaitsWithStop is openWaits together with the Epic's committed stopped
+// state from the same EpicState snapshot.
+func (e Env) openWaitsWithStop(dir, session string) ([]openWait, bool, error) {
+	st, ok, err := e.Store.EpicStateOf(session)
+	if err != nil || !ok {
+		return nil, false, err
+	}
+	if st.Lifecycle != nil && st.Lifecycle.State == store.EpicClosed {
+		return nil, false, nil
+	}
+	curStoreID := ""
+	if dir != "" {
+		if curStoreID, err = e.Store.HubInboxStoreIDRead(dir); err != nil {
+			return nil, false, err
+		}
+	}
+	var out []openWait
+	for _, it := range st.Interventions {
+		if it.Status != store.InterventionOpen {
+			continue
+		}
+		src, addressable, inHub := waitSourceInHub(it, dir, curStoreID)
+		if !inHub {
+			continue
+		}
+		seq := int64(0)
+		if addressable && src != nil {
+			seq = src.Seq
+		}
+		out = append(out, openWait{Intervention: it, Source: src, Seq: seq, Addressable: addressable})
+	}
+	slices.SortFunc(out, func(a, b openWait) int {
+		if a.Seq != 0 && b.Seq != 0 {
+			if c := cmp.Compare(a.Seq, b.Seq); c != 0 {
+				return c
+			}
+		}
+		return cmp.Or(a.Intervention.OpenedAt.Compare(b.Intervention.OpenedAt), cmp.Compare(a.Intervention.ID, b.Intervention.ID))
+	})
+	return out, st.Stopped != nil, nil
+}
+
+// waitSourceInHub resolves it's Hub inbox source in dir against the Hub's
+// current settled store id curStoreID. An intervention scoped to another Hub
+// (by it.Hub or by all of it.Sources) returns inHub=false. A source in dir
+// whose StoreID differs from curStoreID (for example after inbox recreation)
+// stays visible inHub=true with addressable=false so no stale numeric seq is
+// bound to a different inbox generation.
+func waitSourceInHub(it store.Intervention, dir, curStoreID string) (src *store.InterventionSource, addressable, inHub bool) {
+	if it.Hub != "" && dir != "" && it.Hub != dir {
+		return nil, false, false
+	}
+	if len(it.Sources) == 0 {
+		return nil, false, true
+	}
+	var stale *store.InterventionSource
+	for i := range it.Sources {
+		s := it.Sources[i]
+		if dir != "" && s.Hub != dir {
+			continue
+		}
+		if s.Seq > 0 && s.StoreID != "" && (dir == "" || s.StoreID == curStoreID) {
+			cp := s
+			return &cp, true, true
+		}
+		if stale == nil {
+			cp := s
+			stale = &cp
+		}
+	}
+	if stale != nil {
+		return stale, false, true
+	}
+	return nil, false, false
+}
+
+// waitSeqInHub returns the opening Hub inbox seq of it in the Hub directory
+// dir for its current store generation, 0 when none matches.
+func (e Env) waitSeqInHub(it store.Intervention, dir string) (int64, bool) {
+	curStoreID := ""
+	if dir != "" {
+		curStoreID, _ = e.Store.HubInboxStoreIDRead(dir)
+	}
+	src, addressable, inHub := waitSourceInHub(it, dir, curStoreID)
+	if !inHub || !addressable || src == nil {
+		return 0, inHub
+	}
+	return src.Seq, true
+}
+
+// interventionInboxKind maps an intervention kind to the inbox kind label used
+// by TakeWait listings.
+func interventionInboxKind(kind string) string {
+	switch kind {
+	case store.InterventionHandBack:
+		return store.InboxHandBack
+	case store.InterventionAmendment:
+		return store.InboxAmendment
+	}
+	return store.InboxAttention
+}
+
+// interventionSubject is the inbox subject recorded on it, or the canonical
+// subject of its kind for records written before Subject was stored.
+func interventionSubject(it store.Intervention) string {
+	if it.Subject != "" {
+		return it.Subject
+	}
+	switch it.Kind {
+	case store.InterventionHandBack:
+		return ""
+	case store.InterventionAmendment:
+		if it.AmendID != "" {
+			return it.AmendID + " " + store.AmendProposed
+		}
+		return store.AmendProposed
+	case store.InterventionDialogWait:
+		return attentionWaiting
+	case store.InterventionLeadQuestion:
+		return attentionQuestion
+	case store.InterventionStandstill:
+		return attentionStandsStill
+	case store.InterventionLeadStalled:
+		return attentionLeadStalled
+	case store.InterventionLeadDeparted:
+		return attentionLeadLeft
+	case store.InterventionLeadTurnError:
+		return attentionLeadError
+	case store.InterventionLeadTurnLimit:
+		return attentionLeadLimit
+	case store.InterventionStopThrash:
+		return attentionStopThrash
+	case store.InterventionLeadFlag:
+		return attentionLeadFlagPfx + "flag"
+	}
+	return it.Kind
+}
+
+// interventionWhat names an open intervention in a few words for project lists.
+func interventionWhat(it store.Intervention) string {
+	switch it.Kind {
+	case store.InterventionHandBack:
+		return fmt.Sprintf("Hand-back %d", it.HandBackSeq)
+	case store.InterventionAmendment:
+		return "A proposed amendment"
+	case store.InterventionLeadQuestion:
+		return "A question for you"
+	}
+	return "An alert (" + strings.ReplaceAll(strings.TrimPrefix(interventionSubject(it), attentionLeadFlagPfx), "_", " ") + ")"
 }
 
 // handBackSupersedes reports whether the open intervention x of a lead's

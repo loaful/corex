@@ -698,9 +698,16 @@ const (
 	epicClosed
 )
 
-// epicStateOf reads session's state without a lock: its lifecycle and its
-// closing fence.
+// epicStateOf reads session's state without a lock: closed once either its
+// committed EpicState or its lifecycle tombstone says closed (terminal even
+// across a crash before projection), closing while its close fence stands,
+// else open.
 func (e Env) epicStateOf(session string) (epicState, error) {
+	if st, ok, err := e.Store.EpicStateOf(session); err != nil {
+		return epicOpen, err
+	} else if ok && st.Lifecycle != nil && st.Lifecycle.State == store.EpicClosed {
+		return epicClosed, nil
+	}
 	lc, ok, err := e.Store.EpicLifecycle(session)
 	if err != nil {
 		return epicOpen, err
