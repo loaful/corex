@@ -503,11 +503,11 @@ func TestAPiLeadsWatcherComesBackWhenItSettles(t *testing.T) {
 	}
 	for end := time.Now().Add(3 * time.Second); ; time.Sleep(20 * time.Millisecond) {
 		b, _ := os.ReadFile(started)
-		if strings.Contains(string(b), "watch") {
+		if strings.Contains(string(b), "supervise") {
 			return
 		}
 		if time.Now().After(end) {
-			t.Fatal("settling did not start the lead's watcher")
+			t.Fatal("settling did not start the lead's supervisor")
 		}
 	}
 }
