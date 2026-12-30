@@ -1074,6 +1074,26 @@ func (e Env) PreviewLink(ctx context.Context, loc Location, epic string, link bo
 // Linking an Epic its Hub already has changes nothing. Unlinking removes
 // every link that grants the caller the Epic: its Hub's and its session's.
 func (e Env) link(ctx context.Context, loc Location, epic string, link, dryRun bool) (l core.Link, changed bool, err error) {
+	l, changed, err = e.linkLocked(ctx, loc, epic, link, dryRun)
+	if err != nil || !changed || dryRun {
+		return l, changed, err
+	}
+	// Link/Unlink can change the canonical supervisor owner of a Hub-less
+	// Epic (or attach a secondary Hub needing local ring/journal recovery).
+	// Start the responsible supervisor(s) AFTER releasing LockEpicLifecycle so
+	// epic_lifecycle -> supervisor never enters the flock lock order.
+	if serr := e.ensureSupervisorForEpic(epic, ""); serr != nil {
+		fmt.Fprintf(Diagnostics, "start supervisor for %s after link change: %v\n", epic, serr)
+	}
+	if link && l.Hub != "" {
+		if serr := e.ensureSupervisor(l.Hub.Dir()); serr != nil {
+			fmt.Fprintf(Diagnostics, "start supervisor for Hub %s after link: %v\n", l.Hub.Dir(), serr)
+		}
+	}
+	return l, changed, nil
+}
+
+func (e Env) linkLocked(ctx context.Context, loc Location, epic string, link, dryRun bool) (l core.Link, changed bool, err error) {
 	rec, ok, err := e.agentIn(loc)
 	if err != nil {
 		return l, false, err

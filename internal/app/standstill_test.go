@@ -609,15 +609,47 @@ func TestStandstillAndLeadStalledAutoResolveOnRecovery(t *testing.T) {
 		if len(st.OpenInterventions()) != 1 {
 			t.Fatalf("blocked dialog resolved standstill prematurely: %+v", st.Interventions)
 		}
-		// Explicit complete empty Obligations clears standstill.
+		// S2-5 (R2): A delayed unbacked OSC working report predating OpenedAt
+		// must NOT clear standstill.
+		openedAt := st.OpenInterventions()[0].OpenedAt
+		w.term.mu.Lock()
+		w.term.states = map[string]rex.Status{"block:w": {State: "working", UpdatedAt: openedAt.Add(-time.Minute)}}
+		w.term.mu.Unlock()
+		w.resolveStandstillIfMoved(ctx, w.key, SessionView{Obligations: openDebts}, w.term)
+		st, _, _ = w.Store.EpicStateOf(w.key.SessionID)
+		if len(st.OpenInterventions()) != 1 {
+			t.Fatalf("stale working status predating OpenedAt resolved standstill prematurely: %+v", st.Interventions)
+		}
+		// Positive working activity strictly after OpenedAt resolves standstill.
+		w.clock = openedAt.Add(time.Minute)
+		w.term.mu.Lock()
+		w.term.states = map[string]rex.Status{"block:w": {State: "working", UpdatedAt: openedAt.Add(30 * time.Second)}}
+		w.term.mu.Unlock()
+		w.resolveStandstillIfMoved(ctx, w.key, SessionView{Obligations: openDebts}, w.term)
+		st, _, _ = w.Store.EpicStateOf(w.key.SessionID)
+		if len(st.OpenInterventions()) != 0 {
+			t.Fatalf("post-standstill working activity did not resolve standstill: %+v", st.Interventions)
+		}
+		if st.Interventions[0].ResolvedReason != resolveRecovered {
+			t.Fatalf("resolved_reason = %q, want %q", st.Interventions[0].ResolvedReason, resolveRecovered)
+		}
+		// Re-open standstill after fresh quiet window, then verify complete
+		// empty Obligations clears it.
+		w.clock = w.clock.Add(standsStillAfter + time.Minute)
+		w.term.mu.Lock()
+		w.term.states = nil
+		w.term.mu.Unlock()
+		if _, _, err := w.openIntervention(ctx, InterventionRequest{
+			Session: w.key.SessionID, Kind: store.InterventionStandstill, Occurrence: "still-2",
+			Summary: "stands still again", At: w.clock,
+		}); err != nil {
+			t.Fatal(err)
+		}
 		w.clock = w.clock.Add(time.Minute)
 		w.resolveStandstillIfMoved(ctx, w.key, SessionView{Obligations: []ViewObligation{}}, nil)
 		st, _, _ = w.Store.EpicStateOf(w.key.SessionID)
 		if len(st.OpenInterventions()) != 0 {
 			t.Fatalf("empty Obligations did not resolve standstill: %+v", st.Interventions)
-		}
-		if st.Interventions[0].ResolvedReason != resolveRecovered {
-			t.Fatalf("resolved_reason = %q, want %q", st.Interventions[0].ResolvedReason, resolveRecovered)
 		}
 	})
 

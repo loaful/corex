@@ -35,10 +35,11 @@ const (
 
 // observed is what corex saw of the Epic key since its lead recorded p (nil:
 // never, using automatic `<epic>/s*` branch discovery); nil, nil for nothing
-// or a closed Epic. Any Git or AMQ source error is returned so callers
-// preserve the last valid cached observation instead of overwriting it with
-// partial or empty progress.
-func (e Env) observed(ctx context.Context, key core.SessionKey, p *store.EpicProgress) (*store.ObservedProgress, error) {
+// or a closed Epic. When hadGit is true (previous commits/branches or a
+// recorded Git branch/slot), missing Git metadata in lc.Dir is treated as a
+// source-unavailable error rather than an empty scan so callers preserve the
+// last valid cached observation.
+func (e Env) observed(ctx context.Context, key core.SessionKey, p *store.EpicProgress, hadGit bool) (*store.ObservedProgress, error) {
 	lc, ok, err := e.epicLifecycleOf(key.SessionID)
 	if err != nil {
 		return nil, err
@@ -57,7 +58,7 @@ func (e Env) observed(ctx context.Context, key core.SessionKey, p *store.EpicPro
 	}
 	ctx, cancel := context.WithTimeout(ctx, observeFor)
 	defer cancel()
-	commits, discovered, err := e.sliceCommits(ctx, lc, since, plan)
+	commits, discovered, err := e.sliceCommitsWithGit(ctx, lc, since, plan, hadGit)
 	if err != nil {
 		fmt.Fprintf(Diagnostics, "the commits of %s: %v\n", key.SessionID, err)
 		return nil, err
@@ -76,12 +77,33 @@ func (e Env) observed(ctx context.Context, key core.SessionKey, p *store.EpicPro
 	return store.Observe(p, since, append(commits, mail...)), nil
 }
 
+// hadGitSource reports whether the Epic already has cached Git progress or an
+// explicitly declared Git branch, distinguishing an Epic whose Git metadata
+// temporarily vanished from one opened in a non-Git directory.
+func hadGitSource(st store.EpicState, hasState bool, declared *store.EpicProgress) bool {
+	if hasState && st.Observed != nil && st.Observed.Activity.Commits > 0 {
+		return true
+	}
+	if declared != nil {
+		for _, s := range declared.Slices {
+			if s.Branch != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // refreshObserved scans commits and review mail for key outside any lock and
 // caches the result on EpicState.Observed. On any Git/AMQ source error it
 // preserves the last valid cached Observed and returns the error. It skips the
 // write if the Epic closed, the lead's declared Progress moved while scanning,
 // or nothing changed.
 func (e Env) refreshObserved(ctx context.Context, key core.SessionKey, at time.Time) error {
+	return e.refreshObservedOwned(ctx, key, "", false, at)
+}
+
+func (e Env) refreshObservedOwned(ctx context.Context, key core.SessionKey, ownerHub string, checkOwner bool, at time.Time) error {
 	st, hasState, err := e.Store.EpicStateOf(key.SessionID)
 	if err != nil {
 		return err
@@ -98,7 +120,7 @@ func (e Env) refreshObserved(ctx context.Context, key core.SessionKey, at time.T
 			}
 		}
 	}
-	obs, err := e.observed(ctx, key, declared)
+	obs, err := e.observed(ctx, key, declared, hadGitSource(st, hasState, declared))
 	if err != nil {
 		return err
 	}
@@ -114,8 +136,15 @@ func (e Env) refreshObserved(ctx context.Context, key core.SessionKey, at time.T
 		}
 		if lc, ok, err := e.Store.EpicLifecycle(key.SessionID); err != nil {
 			return err
-		} else if ok && lc.State == store.EpicClosed {
-			return nil
+		} else if ok {
+			if lc.State == store.EpicClosed {
+				return nil
+			}
+			if checkOwner {
+				if owner, oerr := e.canonicalSupervisorHub(lc); oerr != nil || owner != ownerHub {
+					return nil
+				}
+			}
 		}
 		if !sameProgress(x.Progress, declared) {
 			// Lead declared or cleared progress while scanning: leave Observed
@@ -279,7 +308,11 @@ var trunkNames = []string{"main", "master", "trunk", "dev", "develop"}
 // the trunk has. Where nothing tells the trunk, nothing is: a branch cut anew
 // from it would pass others' commits for the Epic's.
 func (e Env) sliceCommits(ctx context.Context, lc store.EpicLifecycle, since time.Time, plan []store.SliceProgress) ([]store.SliceEvidence, []store.SliceProgress, error) {
-	dir, base, own, err := e.epicRepository(ctx, lc)
+	return e.sliceCommitsWithGit(ctx, lc, since, plan, false)
+}
+
+func (e Env) sliceCommitsWithGit(ctx context.Context, lc store.EpicLifecycle, since time.Time, plan []store.SliceProgress, hadGit bool) ([]store.SliceEvidence, []store.SliceProgress, error) {
+	dir, base, own, err := e.epicRepository(ctx, lc, hadGit)
 	if err != nil || dir == "" {
 		return nil, nil, err
 	}
@@ -413,13 +446,19 @@ func (e Env) sliceCommits(ctx context.Context, lc store.EpicLifecycle, since tim
 // still holds it for the Epic (own), with the commit it started at; its
 // repository once git-slot does not; or the directory it was opened in, which
 // others may work in too. dir is "" for none.
-func (e Env) epicRepository(ctx context.Context, lc store.EpicLifecycle) (dir, base string, own bool, err error) {
+func (e Env) epicRepository(ctx context.Context, lc store.EpicLifecycle, hadGit bool) (dir, base string, own bool, err error) {
 	all, err := e.Store.SlotAcquisitions()
 	if err != nil {
 		return "", "", false, err
 	}
 	for _, a := range all {
-		if a.SessionID == lc.SessionID && a.Open() && a.Path != "" {
+		if a.SessionID != lc.SessionID {
+			continue
+		}
+		if a.Path != "" || a.Repo != "" {
+			hadGit = true
+		}
+		if a.Open() && a.Path != "" {
 			if e.slotNotHeld(ctx, a) != "" {
 				if a.Repo == "" {
 					return "", a.Base, false, nil
@@ -450,6 +489,9 @@ func (e Env) epicRepository(ctx context.Context, lc store.EpicLifecycle) (dir, b
 		return "", "", false, err
 	}
 	if !ok {
+		if hadGit {
+			return "", "", false, fmt.Errorf("epic repository %s has no git metadata", lc.Dir)
+		}
 		return "", "", false, nil
 	}
 	return lc.Dir, "", false, nil
@@ -457,13 +499,23 @@ func (e Env) epicRepository(ctx context.Context, lc store.EpicLifecycle) (dir, b
 
 // sharedEpicNameInRepo reports whether another open Epic shares both the Git
 // repository common dir common and display name name, making `<name>/s*`
-// branch prefixes ambiguous across Epics.
+// branch prefixes ambiguous across Epics. If enumeration fails or another open
+// same-name Epic's repository cannot be inspected, it fails closed (returns
+// true) so shared `<name>/s*` prefixes remain activity-only until exclusivity
+// is confirmed; an independently held worktree HEAD can still attribute its own
+// branch.
 func (e Env) sharedEpicNameInRepo(ctx context.Context, session, name, common string) bool {
 	if name == "" || common == "" {
 		return false
 	}
-	lcs, _ := e.Store.EpicLifecyclesLenient()
-	slots, _ := e.Store.SlotAcquisitions()
+	lcs, warnings, err := e.Store.EpicLifecyclesLenient()
+	if err != nil || len(warnings) > 0 {
+		return true
+	}
+	slots, err := e.Store.SlotAcquisitions()
+	if err != nil {
+		return true
+	}
 	slotDir := map[string]string{}
 	for _, a := range slots {
 		if a.Open() && a.SessionID != "" {
@@ -483,9 +535,10 @@ func (e Env) sharedEpicNameInRepo(ctx context.Context, session, name, common str
 			otherDir = other.Dir
 		}
 		if otherDir == "" {
-			continue
+			return true
 		}
-		if otherCommon, err := safegit.CommonDir(ctx, otherDir); err == nil && otherCommon == common {
+		otherCommon, err := safegit.CommonDir(ctx, otherDir)
+		if err != nil || otherCommon == common {
 			return true
 		}
 	}

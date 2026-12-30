@@ -459,7 +459,7 @@ func (e Env) RunSupervisor(ctx context.Context, hubDir string) error {
 				wctx, wcancel := context.WithCancel(ctx)
 				w := &sessionWorker{cancel: wcancel}
 				k := key
-				w.wg.Go(func() { e.superviseSessionWorker(wctx, k) })
+				w.wg.Go(func() { e.superviseSessionWorker(wctx, hubDir, k) })
 				workers[key] = w
 			}
 		}
@@ -478,8 +478,8 @@ func (e Env) RunSupervisor(ctx context.Context, hubDir string) error {
 }
 
 // superviseSessionWorker runs the isolated per-session reconciliation and
-// dialog-follower loop for key until ctx cancels.
-func (e Env) superviseSessionWorker(ctx context.Context, key core.SessionKey) {
+// dialog-follower loop for key under owner hubDir until ctx cancels.
+func (e Env) superviseSessionWorker(ctx context.Context, hubDir string, key core.SessionKey) {
 	var dialogCancel context.CancelFunc
 	var dialogWG sync.WaitGroup
 	if se, err := e.envOn(key.Server); err == nil {
@@ -498,7 +498,7 @@ func (e Env) superviseSessionWorker(ctx context.Context, key core.SessionKey) {
 		if ctx.Err() != nil {
 			return
 		}
-		e.superviseSessionOnce(ctx, key, st, st.tracker)
+		e.superviseSessionOnce(ctx, hubDir, key, st, st.tracker)
 		if ctx.Err() != nil {
 			return
 		}
@@ -526,7 +526,10 @@ func (e Env) hubHasWork(hubDir string) ([]core.SessionKey, bool, error) {
 	if len(active) > 0 || hubDir == "" {
 		return active, false, nil
 	}
-	lcs, errs := e.Store.EpicLifecyclesLenient()
+	lcs, errs, err := e.Store.EpicLifecyclesLenient()
+	if err != nil {
+		return nil, false, err
+	}
 	for _, lerr := range errs {
 		fmt.Fprintf(Diagnostics, "supervisor %s: %v\n", store.SupervisorKey(hubDir), lerr)
 	}
@@ -545,7 +548,9 @@ func (e Env) hubHasWork(hubDir string) ([]core.SessionKey, bool, error) {
 // supervisor, in stable order: every open Epic whose canonicalSupervisorHub is
 // hubDir (regardless of whether its lead is currently live), plus (when
 // hubDir == "") any non-Epic session that has a live lead. One damaged
-// lifecycle file is logged and skipped so healthy Epics are never blocked.
+// lifecycle file is logged and skipped so healthy Epics are never blocked,
+// while a root directory read failure is returned so callers keep existing
+// workers alive and retry.
 func (e Env) supervisedSessions(hubDir string) ([]core.SessionKey, error) {
 	seen := map[core.SessionKey]bool{}
 	var out []core.SessionKey
@@ -555,7 +560,10 @@ func (e Env) supervisedSessions(hubDir string) ([]core.SessionKey, error) {
 			out = append(out, k)
 		}
 	}
-	lcs, lerrs := e.Store.EpicLifecyclesLenient()
+	lcs, lerrs, err := e.Store.EpicLifecyclesLenient()
+	if err != nil {
+		return nil, err
+	}
 	for _, err := range lerrs {
 		fmt.Fprintf(Diagnostics, "supervisor %s: %v\n", store.SupervisorKey(hubDir), err)
 	}
@@ -625,7 +633,7 @@ func (e Env) hubKeysForDir(hubDir string) []core.HubKey {
 			out = append(out, k)
 		}
 	}
-	lcs, _ := e.Store.EpicLifecyclesLenient()
+	lcs, _, _ := e.Store.EpicLifecyclesLenient()
 	for _, lc := range lcs {
 		add(lc.Hub)
 		for _, l := range lc.ClosedLinks {
@@ -655,7 +663,11 @@ func (e Env) reconcileHubLocal(ctx context.Context, hubDir string, tracker *atte
 	lctx, cancel := context.WithTimeout(ctx, watchBudget)
 	defer cancel()
 	if hubDir == "" {
-		lcs, errs := e.Store.EpicLifecyclesLenient()
+		lcs, errs, err := e.Store.EpicLifecyclesLenient()
+		if err != nil {
+			fmt.Fprintf(Diagnostics, "reconcile no-hub projection: %v\n", err)
+			return
+		}
 		for _, err := range errs {
 			fmt.Fprintf(Diagnostics, "reconcile no-hub projection: %v\n", err)
 		}
@@ -716,7 +728,7 @@ func (e Env) superviseOnce(ctx context.Context, hubDir string, active []core.Ses
 			continue
 		}
 		k, s := key, st
-		wg.Go(func() { e.superviseSessionOnce(ctx, k, s, s.tracker) })
+		wg.Go(func() { e.superviseSessionOnce(ctx, hubDir, k, s, s.tracker) })
 	}
 	wg.Wait()
 	return ctx.Err()
@@ -725,9 +737,21 @@ func (e Env) superviseOnce(ctx context.Context, hubDir string, active []core.Ses
 // superviseSessionOnce executes one isolated reconciliation attempt for key,
 // reading its completion timestamp after I/O finishes so CheckedAt and backoff
 // are never skewed by slow sibling sessions or this attempt's own timeout.
-func (e Env) superviseSessionOnce(ctx context.Context, key core.SessionKey, st *sessionSupervisorState, tracker *attentionRingTracker) {
+// Canonical ownership is checked before starting and again under LockEpicState
+// on Health/Observed commits so an outgoing supervisor during a Link/Unlink
+// handoff never overwrites the new owner.
+func (e Env) superviseSessionOnce(ctx context.Context, hubDir string, key core.SessionKey, st *sessionSupervisorState, tracker *attentionRingTracker) {
 	if ctx.Err() != nil {
 		return
+	}
+	lc, hasLC, lcErr := e.Store.EpicLifecycle(key.SessionID)
+	if lcErr == nil && hasLC {
+		if lc.State == store.EpicClosed {
+			return
+		}
+		if owner, oerr := e.canonicalSupervisorHub(lc); oerr == nil && owner != hubDir {
+			return
+		}
 	}
 	recs, err := e.agents()
 	if err != nil {
@@ -749,16 +773,17 @@ func (e Env) superviseSessionOnce(ctx context.Context, key core.SessionKey, st *
 	if se, envErr := e.envOn(key.Server); envErr != nil {
 		out = superviseOutcome{rexReachable: false, reconciled: false, degradedErr: envErr, fatalErr: envErr}
 	} else {
-		out = se.watchOnceStatus(ctx, key, keepers, tracker)
+		out = se.watchOnceStatus(ctx, key, keepers, tracker, st.degraded)
 	}
 	if ctx.Err() != nil {
 		return
 	}
 	doneAt := e.Now().UTC()
 	ttlSec := max(int(SupervisorHealthTTL/time.Second), 1)
-	_, hasLC, _ := e.Store.EpicLifecycle(key.SessionID)
-	if !out.reconciled {
-		reasonErr := out.degradedErr
+	if lcErr != nil {
+		_, hasLC, _ = e.Store.EpicLifecycle(key.SessionID)
+	}
+	recordDegraded := func(rexReachable bool, reasonErr error) {
 		if reasonErr == nil {
 			reasonErr = errors.New("incomplete reconciliation pass")
 		}
@@ -780,15 +805,25 @@ func (e Env) superviseSessionOnce(ctx context.Context, key core.SessionKey, st *
 				CheckedAt:        doneAt,
 				TTLSeconds:       ttlSec,
 				LastReconciledAt: lastOK,
-				RexReachable:     out.rexReachable,
+				RexReachable:     rexReachable,
 				DegradedReason:   oneLine(reasonErr.Error(), 300),
 			}
-			if err := e.projectHealth(ctx, key.SessionID, h, outageKey, doneAt); err != nil {
+			if err := e.projectHealthOwned(ctx, key.SessionID, hubDir, true, h, outageKey, doneAt); err != nil {
 				fmt.Fprintf(Diagnostics, "supervisor %s: project degraded health: %v\n", key.SessionID, err)
 			}
 			st.lastHealthAt = doneAt
 		}
+	}
+	if !out.reconciled {
+		recordDegraded(out.rexReachable, out.degradedErr)
 		return
+	}
+	if hasLC && (st.lastObserved.IsZero() || st.degraded || doneAt.Sub(st.lastObserved) >= observeEvery) {
+		if err := e.refreshObservedOwned(ctx, key, hubDir, true, doneAt); err != nil {
+			recordDegraded(true, fmt.Errorf("refresh observed: %w", err))
+			return
+		}
+		st.lastObserved = doneAt
 	}
 	wasDegraded := st.degraded
 	st.failures, st.nextTry, st.lastSuccess, st.degraded = 0, time.Time{}, doneAt, false
@@ -801,17 +836,10 @@ func (e Env) superviseSessionOnce(ctx context.Context, key core.SessionKey, st *
 				LastReconciledAt: &t,
 				RexReachable:     true,
 			}
-			if err := e.projectHealth(ctx, key.SessionID, h, "", doneAt); err != nil {
+			if err := e.projectHealthOwned(ctx, key.SessionID, hubDir, true, h, "", doneAt); err != nil {
 				fmt.Fprintf(Diagnostics, "supervisor %s: project health: %v\n", key.SessionID, err)
 			} else {
 				st.lastHealthAt = doneAt
-			}
-		}
-		if st.lastObserved.IsZero() || doneAt.Sub(st.lastObserved) >= observeEvery {
-			if err := e.refreshObserved(ctx, key, doneAt); err != nil {
-				fmt.Fprintf(Diagnostics, "supervisor %s: refresh observed: %v\n", key.SessionID, err)
-			} else {
-				st.lastObserved = doneAt
 			}
 		}
 	}
@@ -910,11 +938,11 @@ func (e Env) watchOnce(ctx context.Context, key core.SessionKey, keepers []agent
 }
 
 func (e Env) watchOnceWithTracker(ctx context.Context, key core.SessionKey, keepers []agent, tracker *attentionRingTracker) error {
-	out := e.watchOnceStatus(ctx, key, keepers, tracker)
+	out := e.watchOnceStatus(ctx, key, keepers, tracker, false)
 	return out.fatalErr
 }
 
-func (e Env) watchOnceStatus(ctx context.Context, key core.SessionKey, keepers []agent, tracker *attentionRingTracker) (out superviseOutcome) {
+func (e Env) watchOnceStatus(ctx context.Context, key core.SessionKey, keepers []agent, tracker *attentionRingTracker, forceView bool) (out superviseOutcome) {
 	ctx, cancel := context.WithTimeout(ctx, watchBudget)
 	defer cancel()
 	// cut is why the look left out what it still had to do for the session's
@@ -974,17 +1002,17 @@ func (e Env) watchOnceStatus(ctx context.Context, key core.SessionKey, keepers [
 	}
 	phases.end("watchdog")
 	var view SessionView
+	var viewErr error
 	if ctx.Err() == nil {
-		var err error
-		if view, err = e.refreshMovedView(ctx, key); err != nil {
-			fmt.Fprintf(Diagnostics, "rebuild the view of %s: %v\n", key.SessionID, err)
+		if view, viewErr = e.refreshMovedViewWithForce(ctx, key, forceView); viewErr != nil {
+			fmt.Fprintf(Diagnostics, "rebuild the view of %s: %v\n", key.SessionID, viewErr)
 		}
 	}
 	phases.end("view")
 	attErr := e.watchAttention(ctx, key)
 	// Failures in the lead-turn path are logged and isolated from fatalErr.
 	e.watchLeadTurnAttention(ctx, key, tracker)
-	if cut == nil && ctx.Err() == nil {
+	if cut == nil && viewErr == nil && ctx.Err() == nil {
 		e.watchStandstill(ctx, key, view, screens, tracker)
 	}
 	phases.end("attention")
@@ -1005,6 +1033,10 @@ func (e Env) watchOnceStatus(ctx context.Context, key core.SessionKey, keepers [
 		out.degradedErr = cut
 		return out
 	}
+	if viewErr != nil {
+		out.degradedErr = viewErr
+		return out
+	}
 	out.reconciled = true
 	return out
 }
@@ -1020,17 +1052,23 @@ func (e Env) collectUnsettled(ctx context.Context, s Session, programs glanceTer
 // the lead's narrative and progress) when the session's pulse moved since
 // the view was written, and returns it; a quiet session costs no amq read.
 func (e Env) refreshMovedView(ctx context.Context, key core.SessionKey) (SessionView, error) {
+	return e.refreshMovedViewWithForce(ctx, key, false)
+}
+
+func (e Env) refreshMovedViewWithForce(ctx context.Context, key core.SessionKey, force bool) (SessionView, error) {
 	pulse, err := e.sessionPulse(key)
 	if err != nil {
 		return SessionView{}, err
 	}
-	if b, ok, err := e.Store.ReadView(key.SessionID); err != nil {
-		return SessionView{}, err
-	} else if ok {
-		var prev SessionView
-		if json.Unmarshal(b, &prev) == nil && prev.AsOf.Pulse == pulse.Digest() {
-			prev.ageTo(e.Now())
-			return prev, nil
+	if !force {
+		if b, ok, err := e.Store.ReadView(key.SessionID); err != nil {
+			return SessionView{}, err
+		} else if ok {
+			var prev SessionView
+			if json.Unmarshal(b, &prev) == nil && prev.AsOf.Pulse == pulse.Digest() {
+				prev.ageTo(e.Now())
+				return prev, nil
+			}
 		}
 	}
 	r, err := e.refreshView(ctx, key, ProgressReport{})

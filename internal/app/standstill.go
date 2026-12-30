@@ -199,11 +199,16 @@ func (e Env) resolveStandstillIfMoved(ctx context.Context, key core.SessionKey, 
 			if err != nil {
 				continue
 			}
-			// Only an active turn proves forward progress; a blocked dialog
-			// (AwaitingUser) or Unknown status never clears standstill.
-			if _, inTurn := snap.Activity.(core.InTurn); inTurn {
-				resolved = true
-				break
+			// Only an active turn with positive evidence after the standstill
+			// opened (a working timestamp after openAt, or transcript growth
+			// after openAt) proves forward progress; a delayed/stale unbacked
+			// OSC working report predating openAt, a blocked dialog
+			// (AwaitingUser), or Unknown status never clears standstill.
+			if inTurn, ok := snap.Activity.(core.InTurn); ok {
+				if (!inTurn.Since.IsZero() && inTurn.Since.After(openAt)) || e.tailGrewAfter(ctx, r, openAt) {
+					resolved = true
+					break
+				}
 			}
 		}
 	}
@@ -212,6 +217,11 @@ func (e Env) resolveStandstillIfMoved(ctx context.Context, key core.SessionKey, 
 			fmt.Fprintf(Diagnostics, "resolve standstill of %s: %v\n", key.SessionID, err)
 		}
 	}
+}
+
+func (e Env) tailGrewAfter(ctx context.Context, r agent, at time.Time) bool {
+	tail, ok, err := e.agentTail(ctx, r)
+	return err == nil && ok && !tail.LastAt.IsZero() && tail.LastAt.After(at)
 }
 
 // standstill is what to tell the owner of session key, "" when the Epic does

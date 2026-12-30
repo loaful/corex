@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/loaful/corex/internal/amq"
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/fsutil"
 	"github.com/loaful/corex/internal/rex"
@@ -562,6 +563,176 @@ func TestHubSupervisorIsolationBackoffHealthAndRecovery(t *testing.T) {
 		must(t, json.Unmarshal(raw, &sv))
 		if sv.Health == nil || !sv.Health.RexReachable || !sv.Health.CheckedAt.Equal(now) {
 			t.Fatalf("cockpitSession Health = %+v, want reachable at %v", sv.Health, now)
+		}
+	})
+
+	// S2-1 (R2): An unreadable sessions directory is a root enumeration error,
+	// not an empty Hub: RunSupervisor keeps existing workers alive and retries
+	// instead of returning nil.
+	t.Run("unreadable sessions root keeps RunSupervisor alive and retries", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root bypasses directory mode 0000")
+		}
+		was := watchEvery
+		watchEvery = 20 * time.Millisecond
+		t.Cleanup(func() { watchEvery = was })
+
+		e, _, hub := leadAttentionWorld(t)
+		sessionsDir := e.Paths.SessionsDir()
+		must(t, os.Chmod(sessionsDir, 0o000))
+		t.Cleanup(func() { _ = os.Chmod(sessionsDir, 0o700) })
+
+		ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+		defer cancel()
+		err := e.RunSupervisor(ctx, hub)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("RunSupervisor with unreadable sessions dir returned %v, want context.DeadlineExceeded", err)
+		}
+	})
+
+	// S2-2 (R2): Restoring Rex while AMQ ThreadOpen fails must publish
+	// RexReachable=true with DegradedReason, preserve LastReconciledAt, and
+	// keep reconciler_degraded open until positive reconciliation succeeds.
+	t.Run("AMQ ThreadOpen failure keeps reconciler_degraded open while Rex is reachable", func(t *testing.T) {
+		e, key, hub := leadAttentionWorld(t)
+		term := e.Rex.(*fakeTerm)
+		placeLead(term, key.SessionID)
+		now := time.Date(2026, 12, 30, 18, 0, 0, 0, time.UTC)
+		e.Now = func() time.Time { return now }
+		states := map[core.SessionKey]*sessionSupervisorState{}
+
+		// Pass 1: healthy baseline establishes LastReconciledAt = t0.
+		t0 := now
+		must(t, e.superviseOnce(context.Background(), hub, []core.SessionKey{key}, states, newAttentionRingTracker()))
+		st, _, err := e.Store.EpicStateOf(key.SessionID)
+		must(t, err)
+		if st.Health == nil || !st.Health.RexReachable || st.Health.LastReconciledAt == nil || !st.Health.LastReconciledAt.Equal(t0) {
+			t.Fatalf("baseline health = %+v, want reachable at %v", st.Health, t0)
+		}
+
+		// Pass 2: Rex outage opens reconciler_degraded.
+		now = now.Add(time.Minute)
+		term.listErr = errors.New("rex: down")
+		must(t, e.superviseOnce(context.Background(), hub, []core.SessionKey{key}, states, newAttentionRingTracker()))
+
+		// Pass 3: Rex returns, AMQ ThreadOpen fails -> RexReachable=true, but
+		// DegradedReason stays set, LastReconciledAt stays t0, outage stays open.
+		now = now.Add(time.Minute)
+		term.listErr = nil
+		states[key].nextTry = time.Time{}
+		fakeAMQ, ok := e.AMQ.(*amq.Fake)
+		if !ok {
+			t.Skip("requires amq.Fake")
+		}
+		fakeAMQ.Fail = func(op string, _ []string) error {
+			if op == "thread open" {
+				return errors.New("amq: thread open failed")
+			}
+			return nil
+		}
+		must(t, e.superviseOnce(context.Background(), hub, []core.SessionKey{key}, states, newAttentionRingTracker()))
+		st, _, err = e.Store.EpicStateOf(key.SessionID)
+		must(t, err)
+		if st.Health == nil || !st.Health.RexReachable || !strings.Contains(st.Health.DegradedReason, "thread open failed") {
+			t.Fatalf("AMQ-degraded health = %+v, want RexReachable=true + thread open reason", st.Health)
+		}
+		if st.Health.LastReconciledAt == nil || !st.Health.LastReconciledAt.Equal(t0) {
+			t.Fatalf("AMQ failure advanced LastReconciledAt = %v, want preserved %v", st.Health.LastReconciledAt, t0)
+		}
+		if len(openDegradedInterventions(st)) != 1 {
+			t.Fatalf("AMQ failure closed reconciler_degraded: %+v", st.Interventions)
+		}
+
+		// Pass 4: AMQ recovers -> reconciler_degraded resolves and LastReconciledAt advances.
+		now = now.Add(time.Minute)
+		tRec := now
+		fakeAMQ.Fail = nil
+		states[key].nextTry = time.Time{}
+		must(t, e.superviseOnce(context.Background(), hub, []core.SessionKey{key}, states, newAttentionRingTracker()))
+		st, _, err = e.Store.EpicStateOf(key.SessionID)
+		must(t, err)
+		if st.Health == nil || !st.Health.RexReachable || st.Health.DegradedReason != "" || st.Health.LastReconciledAt == nil || !st.Health.LastReconciledAt.Equal(tRec) {
+			t.Fatalf("post-AMQ recovery health = %+v, want healthy at %v", st.Health, tRec)
+		}
+		if len(openDegradedInterventions(st)) != 0 {
+			t.Fatalf("post-AMQ recovery left reconciler_degraded open: %+v", st.Interventions)
+		}
+	})
+
+	// S2-6 (R2): Link and Unlink on a Hub-less Epic launch the newly responsible
+	// canonical supervisor owner, and an outgoing supervisor's stale write is
+	// fenced out under LockEpicState.
+	t.Run("Link and Unlink launch new canonical supervisor owner and fence stale writes", func(t *testing.T) {
+		e, key, hub := leadAttentionWorld(t)
+		term := e.Rex.(*fakeTerm)
+		placeLead(term, key.SessionID)
+		term.windows["block:personal"] = "window:hub"
+		term.sessions["window:hub"] = "session:hub"
+		// Make the Epic Hub-less with no existing links.
+		lc, _, err := e.Store.EpicLifecycle(key.SessionID)
+		must(t, err)
+		lc.Hub = ""
+		must(t, e.Store.PutEpicLifecycle(lc))
+		links, err := e.Store.Links()
+		must(t, err)
+		for _, l := range links {
+			if l.Epic.SessionID == key.SessionID {
+				_, _ = e.Store.DeleteLink(l)
+			}
+		}
+
+		started := filepath.Join(t.TempDir(), "started-link")
+		self := filepath.Join(t.TempDir(), "self-link.sh")
+		must(t, os.WriteFile(self, []byte("#!/bin/sh\necho \"$*\" >>'"+started+"'\n"), 0o700))
+		e.SelfBin = self
+
+		// Link moves canonical ownership from "" to hub and launches hub's supervisor.
+		_, changed, err := e.Link(context.Background(), Location{Server: fakeServer, Block: "block:personal"}, key.SessionID, true)
+		must(t, err)
+		if !changed {
+			t.Fatal("expected Link to change link state")
+		}
+		for end := time.Now().Add(3 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+			if b, _ := os.ReadFile(started); strings.Contains(string(b), "__internal supervise "+hub) {
+				break
+			}
+			if time.Now().After(end) {
+				b, _ := os.ReadFile(started)
+				t.Fatalf("Link did not launch Hub supervisor %s; started=%q", hub, string(b))
+			}
+		}
+		// Hub publishes healthy state at tNew; outgoing no-hub supervisor cannot
+		// overwrite it even if it races with an in-flight failure.
+		tNew := time.Date(2026, 12, 30, 19, 0, 0, 0, time.UTC)
+		e.Now = func() time.Time { return tNew }
+		must(t, e.superviseOnce(context.Background(), hub, []core.SessionKey{key}, map[core.SessionKey]*sessionSupervisorState{}, newAttentionRingTracker()))
+		staleHealth := store.SupervisorHealth{
+			CheckedAt:      tNew.Add(time.Second),
+			TTLSeconds:     30,
+			RexReachable:   false,
+			DegradedReason: "stale outgoing owner",
+		}
+		must(t, e.projectHealthOwned(context.Background(), key.SessionID, "", true, staleHealth, "stale", tNew.Add(time.Second)))
+		st, _, err := e.Store.EpicStateOf(key.SessionID)
+		must(t, err)
+		if st.Health == nil || !st.Health.RexReachable || st.Health.DegradedReason != "" {
+			t.Fatalf("outgoing supervisor overwrote new owner health: %+v", st.Health)
+		}
+
+		// Unlink returns canonical ownership to "" and launches no-hub supervisor.
+		_, changed, err = e.Link(context.Background(), Location{Server: fakeServer, Block: "block:personal"}, key.SessionID, false)
+		must(t, err)
+		if !changed {
+			t.Fatal("expected Unlink to change link state")
+		}
+		for end := time.Now().Add(3 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+			if b, _ := os.ReadFile(started); strings.Contains(string(b), "__internal supervise -") {
+				break
+			}
+			if time.Now().After(end) {
+				b, _ := os.ReadFile(started)
+				t.Fatalf("Unlink did not launch no-hub supervisor; started=%q", string(b))
+			}
 		}
 	})
 }

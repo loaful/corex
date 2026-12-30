@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -215,6 +216,25 @@ func TestTheListFollowsALeadThatForgetsToReport(t *testing.T) {
 	commitAt(t, repo, "the disk", step())
 	look("rework implementing 58")
 
+	// S2-4 (R2): Losing only .git metadata inside a still-present Epic
+	// directory must fail refreshObserved and preserve the cached Observed
+	// instead of writing an empty successful scan.
+	gitMeta := filepath.Join(repo, ".git")
+	gitGone := filepath.Join(repo, ".git.gone")
+	if err := os.Rename(gitMeta, gitGone); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.refreshObserved(ctx, key, e.Now()); err == nil {
+		t.Fatal("refreshObserved succeeded after .git metadata vanished")
+	}
+	svMeta, err := e.EpicStateOf("session:a")
+	if err != nil || svMeta.Observed == nil || *svMeta.Observed.Percent != 58 {
+		t.Fatalf("EpicStateOf lost cached Observed when .git vanished: %+v err=%v", svMeta.Observed, err)
+	}
+	if err := os.Rename(gitGone, gitMeta); err != nil {
+		t.Fatal(err)
+	}
+
 	// Cold readers (ReadCockpitView, EpicStateOf) read the cached Observed
 	// without calling git — even after the git directory is removed — and a
 	// subsequent refreshObserved while the git directory is unavailable returns
@@ -341,14 +361,18 @@ func TestSharedNameEpicsInSameRepoDoNotStealDiscoveredSlices(t *testing.T) {
 	commitAt(t, repo, "start", at.Add(-time.Hour))
 	diffGit(t, repo, "update-ref", "refs/remotes/origin/main", "main")
 
-	for _, id := range []string{"session:a", "session:b"} {
+	// Use two distinct worktrees sharing the same common Git dir so making the
+	// second worktree temporarily unavailable tests S2-8 fail-closed behavior.
+	wtB := filepath.Join(t.TempDir(), "wt-b")
+	diffGit(t, repo, "worktree", "add", "-q", wtB, "HEAD")
+	for _, pair := range []struct{ id, dir string }{{"session:a", repo}, {"session:b", wtB}} {
 		lc := store.EpicLifecycle{
-			SessionID: id, Server: fakeServer, Name: "login", Dir: repo,
+			SessionID: pair.id, Server: fakeServer, Name: "login", Dir: pair.dir,
 			Hub: core.NewHubKey(fakeServer, hub), PersonalHandle: "pi-05",
 			State: store.EpicOpened, OpenedAt: at.Add(-time.Minute),
 		}
 		must(t, e.Store.PutEpicLifecycle(lc))
-		must(t, e.projectLifecycle(ctx, id, at))
+		must(t, e.projectLifecycle(ctx, pair.id, at))
 	}
 	diffGit(t, repo, "checkout", "-q", "-b", "login/s1-auth")
 	commitAt(t, repo, "shared commit", at.Add(time.Minute))
@@ -366,6 +390,19 @@ func TestSharedNameEpicsInSameRepoDoNotStealDiscoveredSlices(t *testing.T) {
 		if sv.Observed.Activity.Commits != 1 {
 			t.Fatalf("%s: Activity.Commits=%d, want 1", id, sv.Observed.Activity.Commits)
 		}
+	}
+
+	// S2-8 (R2): When the sibling Epic's worktree becomes temporarily
+	// unavailable, session:a must fail closed (stay activity-only) instead of
+	// stealing S1 attribution.
+	wtBGone := wtB + ".gone"
+	must(t, os.Rename(wtB, wtBGone))
+	t.Cleanup(func() { _ = os.Rename(wtBGone, wtB) })
+	must(t, e.refreshObserved(ctx, core.SessionKey{Server: fakeServer, SessionID: "session:a"}, at.Add(3*time.Minute)))
+	svA, err := e.EpicStateOf("session:a")
+	must(t, err)
+	if svA.Observed == nil || len(svA.Observed.Slices) != 0 || svA.Observed.Activity.Commits != 1 {
+		t.Fatalf("unavailable sibling let session:a steal S1: %+v", svA.Observed)
 	}
 }
 

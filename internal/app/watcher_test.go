@@ -43,6 +43,7 @@ func watcherWorld(t *testing.T) (Env, *fakeTerm, core.SessionKey) {
 	t.Helper()
 	term := &fakeTerm{state: "idle", fgPID: os.Getpid(), windows: map[string]string{}}
 	e := realAmqEnv(t, term)
+	noOpenObligations(e)
 	p := epicPolicy("session:s", fakeServer, "", "claude-90", e.Now())
 	p.LeadHandle = "codex-01"
 	if err := e.Store.PutSessionPolicy(p); err != nil {

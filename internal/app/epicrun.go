@@ -273,6 +273,10 @@ func (e Env) projectProgress(ctx context.Context, session string, at time.Time) 
 // upsert whenever Health updates so watch-only consumers receive both the
 // initial healthy record and periodic TTL refreshes.
 func (e Env) projectHealth(ctx context.Context, session string, h store.SupervisorHealth, outageKey string, at time.Time) error {
+	return e.projectHealthOwned(ctx, session, "", false, h, outageKey, at)
+}
+
+func (e Env) projectHealthOwned(ctx context.Context, session, ownerHub string, checkOwner bool, h store.SupervisorHealth, outageKey string, at time.Time) error {
 	at = at.UTC()
 	if at.IsZero() {
 		at = e.Now().UTC()
@@ -283,8 +287,15 @@ func (e Env) projectHealth(ctx context.Context, session string, h store.Supervis
 		}
 		if lc, ok, err := e.Store.EpicLifecycle(session); err != nil {
 			return err
-		} else if ok && lc.State == store.EpicClosed {
-			return nil
+		} else if ok {
+			if lc.State == store.EpicClosed {
+				return nil
+			}
+			if checkOwner {
+				if owner, oerr := e.canonicalSupervisorHub(lc); oerr != nil || owner != ownerHub {
+					return nil
+				}
+			}
 		}
 		if _, closing, err := e.Store.ClosingOf(session); err != nil {
 			return err
@@ -292,6 +303,9 @@ func (e Env) projectHealth(ctx context.Context, session string, h store.Supervis
 			return nil
 		}
 		cp := h
+		if x.Health != nil && !cp.CheckedAt.IsZero() && cp.CheckedAt.Before(x.Health.CheckedAt) {
+			return nil
+		}
 		degraded := !cp.RexReachable || cp.DegradedReason != ""
 		if degraded && cp.LastReconciledAt == nil && x.Health != nil && x.Health.LastReconciledAt != nil {
 			t := *x.Health.LastReconciledAt
@@ -425,7 +439,11 @@ func (e Env) reconcileProjection(ctx context.Context, hub core.HubKey) {
 	if hub == "" {
 		return
 	}
-	lcs, errs := e.Store.EpicLifecyclesLenient()
+	lcs, errs, err := e.Store.EpicLifecyclesLenient()
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "reconcile the projection of %s: %v\n", hub, err)
+		return
+	}
 	for _, err := range errs {
 		fmt.Fprintf(Diagnostics, "reconcile the projection of %s: %v\n", hub, err)
 	}
