@@ -241,6 +241,7 @@ func (e Env) recordHandBack(ctx context.Context, rec agent, r HandBackRequest, b
 	if lc.ReworkPending > 0 && h.Seq > lc.ReworkPending {
 		lc.ReworkSeq = max(lc.ReworkSeq, lc.ReworkPending)
 		lc.ReworkPending = 0
+		lc.ReworkPendingToken = ""
 	}
 	lc.NoteHandBack(h)
 	lc.NoteHandBackOp(h.Seq, opHash)
