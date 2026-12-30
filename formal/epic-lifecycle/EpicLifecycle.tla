@@ -239,7 +239,8 @@ VARIABLES
     claimEpoch,        \* 0..MaxEpoch: the work epoch the claim was taken in
     attempt,           \* {"none","intent","dispatched","landed","not_landed"}: the publication attempt
     attemptKey,        \* the claim key the attempt was taken under (NOKEY: none)
-    remoteAccepted,    \* BOOLEAN: the remote accepted the dispatched attempt (authoritative)
+    remoteOutcome,     \* {"none","pending","accepted","rejected"}: the remote's authoritative outcome
+                       \* of the dispatched attempt (pending: unknown, the RPC may still apply)
     pubInFlight,       \* BOOLEAN: publication_in_flight mutex against a second claim
     pubOutcome,        \* {"none","landed"}: the remote observation of the attempt
     landedKey,         \* the verified delivery identity (revision, seq, digest) that landed (NOLANDED: none)
@@ -286,7 +287,7 @@ slotVars == <<gsLease, gsMinted, gsPending, acqState, acqLease, acqSess, acqPC, 
 grantVars == <<grantHead, amDone, amBase, lcHBRev, closingFence>>
 
 deliveryVars == <<workEpoch, claimState, claimRev, claimSeq, claimDigest, claimEpoch,
-                  attempt, attemptKey, remoteAccepted, pubInFlight, pubOutcome, landedKey, storedHBRev,
+                  attempt, attemptKey, remoteOutcome, pubInFlight, pubOutcome, landedKey, storedHBRev,
                   hostActivated, closeOpEpoch, closeCurEpoch>>
 
 attentionVars == <<attentionKept, attentionAfterFence>>
@@ -532,7 +533,7 @@ Init ==
     /\ claimEpoch = 0
     /\ attempt = "none"
     /\ attemptKey = NOKEY
-    /\ remoteAccepted = FALSE
+    /\ remoteOutcome = "none"
     /\ pubInFlight = FALSE
     /\ pubOutcome = "none"
     /\ landedKey = NOLANDED
@@ -1079,7 +1080,7 @@ HandBackBackfill ==
         createdByOp, everClosed, hbLostStored,
         revivedClosed, closeReviveOverlap, unlinkEffective,
         slotVars, grantHead, amDone, amBase, closingFence, workEpoch, claimRev, claimSeq, claimDigest,
-        claimEpoch, attempt, attemptKey, remoteAccepted, pubInFlight, pubOutcome, landedKey, storedHBRev, hostActivated,
+        claimEpoch, attempt, attemptKey, remoteOutcome, pubInFlight, pubOutcome, landedKey, storedHBRev, hostActivated,
         closeOpEpoch, closeCurEpoch, attentionVars, pinVars
        >>
 
@@ -1119,7 +1120,7 @@ HandBackFirstStore(d, hop, rev) ==
         createdByOp, maxLCRankSeen, everClosed, everSeqDigest, everHBOpSeq,
         hbPanicked, hbLostStored, revivedClosed, closeReviveOverlap, unlinkEffective,
         slotVars, grantHead, amDone, amBase, lcHBRev, closingFence, workEpoch, claimRev, claimSeq, claimDigest, claimEpoch,
-        attempt, attemptKey, remoteAccepted, pubInFlight, pubOutcome, landedKey, hostActivated, closeOpEpoch, closeCurEpoch,
+        attempt, attemptKey, remoteOutcome, pubInFlight, pubOutcome, landedKey, hostActivated, closeOpEpoch, closeCurEpoch,
         attentionVars, pinVars
        >>
 
@@ -1285,7 +1286,7 @@ HandBackListInLifecycle(d, hop, rev) ==
         createdByOp, everClosed, hbLostStored,
         revivedClosed, closeReviveOverlap, unlinkEffective,
         slotVars, grantHead, amDone, amBase, closingFence, workEpoch, claimRev, claimSeq, claimDigest,
-        claimEpoch, attempt, attemptKey, remoteAccepted, pubInFlight, pubOutcome, landedKey, storedHBRev, hostActivated,
+        claimEpoch, attempt, attemptKey, remoteOutcome, pubInFlight, pubOutcome, landedKey, storedHBRev, hostActivated,
         closeOpEpoch, closeCurEpoch, attentionVars, closeOpPin, closeCurPin
        >>
 
@@ -1317,7 +1318,7 @@ HandBackStoreListed ==
         createdByOp, maxLCRankSeen, everClosed, everSeqDigest, everHBOpSeq,
         hbPanicked, revivedClosed, closeReviveOverlap, unlinkEffective,
         slotVars, grantVars, workEpoch, claimRev, claimSeq, claimDigest, claimEpoch,
-        attempt, attemptKey, remoteAccepted, pubInFlight, pubOutcome, landedKey, hostActivated, closeOpEpoch, closeCurEpoch,
+        attempt, attemptKey, remoteOutcome, pubInFlight, pubOutcome, landedKey, hostActivated, closeOpEpoch, closeCurEpoch,
         attentionVars, pinVars
        >>
 
@@ -1420,7 +1421,7 @@ CloseStartWithOp(cid, s, p, we) ==
         createdByOp, maxLCRankSeen, everClosed, everSeqDigest, everHBOpSeq,
         hbPanicked, hbLostStored, revivedClosed, closeReviveOverlap, unlinkEffective,
         slotVars, grantVars, workEpoch, claimState, claimRev, claimSeq, claimDigest, claimEpoch,
-        attempt, attemptKey, remoteAccepted, pubInFlight, pubOutcome, landedKey, storedHBRev, hostActivated, closeCurEpoch,
+        attempt, attemptKey, remoteOutcome, pubInFlight, pubOutcome, landedKey, storedHBRev, hostActivated, closeCurEpoch,
         attentionVars, closeCurPin, reworkSeq, reworkPending
        >>
 
@@ -1463,7 +1464,7 @@ CloseStartNoOp(s, p, we) ==
         createdByOp, maxLCRankSeen, everClosed, everSeqDigest, everHBOpSeq,
         hbPanicked, hbLostStored, revivedClosed, closeReviveOverlap, unlinkEffective,
         slotVars, grantVars, workEpoch, claimState, claimRev, claimSeq, claimDigest, claimEpoch,
-        attempt, attemptKey, remoteAccepted, pubInFlight, pubOutcome, landedKey, storedHBRev, hostActivated, closeOpEpoch,
+        attempt, attemptKey, remoteOutcome, pubInFlight, pubOutcome, landedKey, storedHBRev, hostActivated, closeOpEpoch,
         attentionVars, closeOpPin, reworkSeq, reworkPending
        >>
 
@@ -1491,7 +1492,7 @@ CloseFence ==
        ELSE UNCHANGED closingFence
     /\ claimState' = IF closeCurSess = PrimarySession THEN VoidClaim(claimState) ELSE claimState
     /\ UNCHANGED <<grantHead, amDone, amBase, lcHBRev, workEpoch, claimRev, claimSeq, claimDigest, claimEpoch,
-                   attempt, attemptKey, remoteAccepted, pubInFlight, pubOutcome, landedKey, storedHBRev, hostActivated,
+                   attempt, attemptKey, remoteOutcome, pubInFlight, pubOutcome, landedKey, storedHBRev, hostActivated,
                    closeOpEpoch, closeCurEpoch>>
     /\ UNCHANGED <<attentionVars, pinVars>>
     /\ UNCHANGED <<rexSessions, closeReviveOverlap,
@@ -1914,16 +1915,20 @@ OperatorPark ==
 \*     -> "dispatched"  DispatchFence: the durable dispatch fence written
 \*                      before the RPC (one dispatch right per attempt);
 \*                      from here an external effect is possible
-\*     remoteAccepted   RemoteAccept: the remote accepted (a fact about the
-\*                      remote, independent of the local writes)
-\*     -> "landed"      ObserveLanded: the authoritative outcome landed,
-\*                      recorded whatever the claim's state, durable
-\*     -> "not_landed"  ObserveNotLanded: the authoritative clean negative
+\*     remoteOutcome    pending: the RPC is out and the remote's answer is
+\*                      unknown (it may still apply); RemoteAccept sets
+\*                      "accepted", RemoteReject sets "rejected" (the
+\*                      remote's own authoritative facts, independent of
+\*                      the local writes)
+\*     -> "landed"      ObserveLanded: requires remoteOutcome = "accepted";
+\*                      durable, recorded whatever the claim's state
+\*     -> "not_landed"  ObserveNotLanded: requires remoteOutcome = "rejected"
 \*
 \* A dispatched attempt leaves "dispatched" only through an authoritative
 \* remote outcome: it is never discarded or retried on the local phase
-\* alone. Only the durable intent (before the fence, no external effect
-\* possible) is dropped by reconciliation.
+\* alone, and while the outcome is pending the reservation is held. Only the
+\* durable intent (before the fence, no external effect possible) is dropped
+\* by reconciliation.
 
 \* GrantAmend(a, base): one-phase control-plane amendment. The Control Plane
 \* (the User, a linked Hub personal Seat, the project's Coordinator, or a
@@ -1947,7 +1952,7 @@ GrantAmend(a, base) ==
     /\ amBase' = [amBase EXCEPT ![a] = base]
     /\ claimState' = VoidClaim(claimState)
     /\ UNCHANGED <<lcHBRev, closingFence, workEpoch, claimRev, claimSeq, claimDigest, claimEpoch,
-                   attempt, attemptKey, remoteAccepted, pubInFlight, pubOutcome, landedKey, storedHBRev,
+                   attempt, attemptKey, remoteOutcome, pubInFlight, pubOutcome, landedKey, storedHBRev,
                    hostActivated, closeOpEpoch, closeCurEpoch>>
     /\ UNCHANGED <<coreVars, slotVars, attentionVars, pinVars>>
 
@@ -1965,7 +1970,7 @@ Escalate ==
     /\ workEpoch' = workEpoch + 1
     /\ claimState' = VoidClaim(claimState)
     /\ UNCHANGED <<grantHead, amDone, amBase, lcHBRev, closingFence, claimRev, claimSeq, claimDigest,
-                   claimEpoch, attempt, attemptKey, remoteAccepted, pubInFlight, pubOutcome, landedKey,
+                   claimEpoch, attempt, attemptKey, remoteOutcome, pubInFlight, pubOutcome, landedKey,
                    storedHBRev, hostActivated, closeOpEpoch, closeCurEpoch>>
     /\ UNCHANGED <<coreVars, slotVars, attentionVars, pinVars>>
 
@@ -2001,7 +2006,7 @@ DeliveryClaim(seq, d, we) ==
     /\ claimEpoch' = we
     /\ attemptKey' = Key(grantHead, seq, d, we)
     /\ pubInFlight' = TRUE
-    /\ UNCHANGED <<grantHead, amDone, amBase, lcHBRev, closingFence, workEpoch, attempt, remoteAccepted,
+    /\ UNCHANGED <<grantHead, amDone, amBase, lcHBRev, closingFence, workEpoch, attempt, remoteOutcome,
                    pubOutcome, landedKey, storedHBRev, hostActivated, closeOpEpoch, closeCurEpoch>>
     /\ UNCHANGED <<coreVars, slotVars, attentionVars, pinVars>>
 
@@ -2016,7 +2021,7 @@ BeginPublication ==
     /\ pubInFlight
     /\ attempt' = "intent"
     /\ UNCHANGED <<grantHead, amDone, amBase, lcHBRev, closingFence, workEpoch, claimState, claimRev,
-                   claimSeq, claimDigest, claimEpoch, attemptKey, remoteAccepted, pubInFlight, pubOutcome,
+                   claimSeq, claimDigest, claimEpoch, attemptKey, remoteOutcome, pubInFlight, pubOutcome,
                    landedKey, storedHBRev, hostActivated, closeOpEpoch, closeCurEpoch>>
     /\ UNCHANGED <<coreVars, slotVars, attentionVars, pinVars>>
 
@@ -2042,20 +2047,32 @@ DispatchFence ==
     /\ ~closingFence
     /\ lcState[PrimarySession] # "closed"
     /\ attempt' = "dispatched"
+    /\ remoteOutcome' = "pending"
     /\ UNCHANGED <<grantHead, amDone, amBase, lcHBRev, closingFence, workEpoch, claimState, claimRev,
-                   claimSeq, claimDigest, claimEpoch, attemptKey, remoteAccepted, pubInFlight, pubOutcome,
+                   claimSeq, claimDigest, claimEpoch, attemptKey, pubInFlight, pubOutcome,
                    landedKey, storedHBRev, hostActivated, closeOpEpoch, closeCurEpoch>>
     /\ UNCHANGED <<coreVars, slotVars, attentionVars, pinVars>>
 
-\* RemoteAccept: the remote accepted the dispatched attempt (the external
-\* effect happened). It holds no lock, may happen at any time after the
-\* fence, and is disabled once the attempt was observed: the observation is
-\* the authoritative outcome.
+\* RemoteAccept / RemoteReject: the remote's own authoritative outcome of the
+\* dispatched attempt: accepted (the external effect happened) or rejected
+\* (the remote answered that it did not and cannot apply). They hold no
+\* lock and may happen while the outcome is pending; observing the attempt
+\* resets the outcome.
 RemoteAccept ==
     /\ ModelDelivery
     /\ attempt = "dispatched"
-    /\ ~remoteAccepted
-    /\ remoteAccepted' = TRUE
+    /\ remoteOutcome = "pending"
+    /\ remoteOutcome' = "accepted"
+    /\ UNCHANGED <<grantHead, amDone, amBase, lcHBRev, closingFence, workEpoch, claimState, claimRev,
+                   claimSeq, claimDigest, claimEpoch, attempt, attemptKey, pubInFlight, pubOutcome,
+                   landedKey, storedHBRev, hostActivated, closeOpEpoch, closeCurEpoch>>
+    /\ UNCHANGED <<coreVars, slotVars, attentionVars, pinVars>>
+
+RemoteReject ==
+    /\ ModelDelivery
+    /\ attempt = "dispatched"
+    /\ remoteOutcome = "pending"
+    /\ remoteOutcome' = "rejected"
     /\ UNCHANGED <<grantHead, amDone, amBase, lcHBRev, closingFence, workEpoch, claimState, claimRev,
                    claimSeq, claimDigest, claimEpoch, attempt, attemptKey, pubInFlight, pubOutcome,
                    landedKey, storedHBRev, hostActivated, closeOpEpoch, closeCurEpoch>>
@@ -2070,9 +2087,9 @@ RemoteAccept ==
 ObserveLanded ==
     /\ ModelDelivery
     /\ attempt = "dispatched"
-    /\ remoteAccepted
+    /\ remoteOutcome = "accepted"
     /\ attempt' = "landed"
-    /\ remoteAccepted' = FALSE
+    /\ remoteOutcome' = "none"
     /\ pubOutcome' = "landed"
     /\ landedKey' = LandedKey(claimRev, claimSeq, claimDigest)
     /\ IF claimState = "held" THEN claimState' = "done" ELSE UNCHANGED claimState
@@ -2084,10 +2101,11 @@ ObserveLanded ==
 ObserveNotLanded ==
     /\ ModelDelivery
     /\ attempt = "dispatched"
-    /\ ~remoteAccepted
+    /\ remoteOutcome = "rejected"
     /\ attempt' = "not_landed"
+    /\ remoteOutcome' = "none"
     /\ UNCHANGED <<grantHead, amDone, amBase, lcHBRev, closingFence, workEpoch, claimState, claimRev,
-                   claimSeq, claimDigest, claimEpoch, attemptKey, remoteAccepted, pubInFlight, pubOutcome,
+                   claimSeq, claimDigest, claimEpoch, attemptKey, pubInFlight, pubOutcome,
                    landedKey, storedHBRev, hostActivated, closeOpEpoch, closeCurEpoch>>
     /\ UNCHANGED <<coreVars, slotVars, attentionVars, pinVars>>
 
@@ -2101,7 +2119,7 @@ ReconcileLanding ==
     /\ attemptKey' = NOKEY
     /\ pubInFlight' = FALSE
     /\ UNCHANGED <<grantHead, amDone, amBase, lcHBRev, closingFence, workEpoch, claimState, claimRev,
-                   claimSeq, claimDigest, claimEpoch, remoteAccepted, pubOutcome, landedKey, storedHBRev,
+                   claimSeq, claimDigest, claimEpoch, remoteOutcome, pubOutcome, landedKey, storedHBRev,
                    hostActivated, closeOpEpoch, closeCurEpoch>>
     /\ UNCHANGED <<coreVars, slotVars, attentionVars, pinVars>>
 
@@ -2117,7 +2135,7 @@ ReconcileIntent ==
     /\ attempt' = "none"
     /\ attemptKey' = NOKEY
     /\ UNCHANGED <<grantHead, amDone, amBase, lcHBRev, closingFence, workEpoch, claimState, claimRev,
-                   claimSeq, claimDigest, claimEpoch, remoteAccepted, pubInFlight, pubOutcome, landedKey,
+                   claimSeq, claimDigest, claimEpoch, remoteOutcome, pubInFlight, pubOutcome, landedKey,
                    storedHBRev, hostActivated, closeOpEpoch, closeCurEpoch>>
     /\ UNCHANGED <<coreVars, slotVars, attentionVars, pinVars>>
 
@@ -2131,7 +2149,7 @@ ReconcilePublication ==
     /\ attempt \in {"none", "not_landed"}
     /\ pubInFlight' = FALSE
     /\ UNCHANGED <<grantHead, amDone, amBase, lcHBRev, closingFence, workEpoch, claimState, claimRev,
-                   claimSeq, claimDigest, claimEpoch, attempt, attemptKey, remoteAccepted, pubOutcome,
+                   claimSeq, claimDigest, claimEpoch, attempt, attemptKey, remoteOutcome, pubOutcome,
                    landedKey, storedHBRev, hostActivated, closeOpEpoch, closeCurEpoch>>
     /\ UNCHANGED <<coreVars, slotVars, attentionVars, pinVars>>
 
@@ -2171,7 +2189,7 @@ BeginRework ==
     /\ reworkPending' = LatestHBSeq
     /\ claimState' = VoidClaim(claimState)
     /\ UNCHANGED <<coreVars, slotVars, grantVars, workEpoch, claimRev, claimSeq, claimDigest, claimEpoch,
-                   attempt, attemptKey, remoteAccepted, pubInFlight, pubOutcome, landedKey, storedHBRev, hostActivated,
+                   attempt, attemptKey, remoteOutcome, pubInFlight, pubOutcome, landedKey, storedHBRev, hostActivated,
                    closeOpEpoch, closeCurEpoch, attentionVars, closeOpPin, closeCurPin>>
 
 CommitRework ==
@@ -2261,6 +2279,7 @@ Next ==
     \/ BeginPublication
     \/ DispatchFence
     \/ RemoteAccept
+    \/ RemoteReject
     \/ ObserveLanded
     \/ ObserveNotLanded
     \/ ReconcileLanding
@@ -2450,9 +2469,16 @@ NoRedeemLandedIdentity ==
     (claimState = "held" /\ landedKey # NOLANDED) =>
         ~(claimRev = landedKey[1] /\ claimSeq = landedKey[2] /\ claimDigest = landedKey[3])
 
-\* The remote's acceptance exists only while the attempt is dispatched.
-RemoteAcceptedOnlyDispatched ==
-    remoteAccepted => attempt = "dispatched"
+\* The remote's outcome exists only while the attempt is dispatched, and a
+\* dispatched attempt always carries one (pending until the remote answers).
+RemoteOutcomeOwnedByDispatched ==
+    ((remoteOutcome # "none") => attempt = "dispatched")
+    /\ ((attempt = "dispatched") => (remoteOutcome \in {"pending", "accepted", "rejected"}))
+
+\* While the remote's outcome is unknown, the reservation is held: nothing
+\* releases it or retries on a local guess.
+PendingHoldsReservation ==
+    ((attempt = "dispatched" /\ remoteOutcome = "pending") => pubInFlight)
 
 \* A landed publication is durable: the delivery identity that landed is
 \* recorded, and only a landed observation records one.
@@ -2505,6 +2531,31 @@ DispatchOnlyFromIntent ==
 \* remote outcome: no discard, no retry, no reset on the local phase alone.
 NoDiscardAfterDispatch ==
     [][attempt = "dispatched" /\ attempt' # "dispatched" => attempt' \in {"landed", "not_landed"}]_vars
+
+\* While the remote's outcome is pending, the attempt stays dispatched and
+\* the reservation stays up: neither is released or retried on a local phase.
+NoReleaseWhileOutcomeUnknown ==
+    [][attempt = "dispatched" /\ remoteOutcome = "pending" =>
+          (attempt' = "dispatched" /\ pubInFlight' = TRUE)]_vars
+
+\* GrantHead moves only through GrantAmend itself: an action that bumps the
+\* head looks exactly like GrantAmend (one new amendment at the pre-state
+\* head, the claim voided, and every other delivery, close, slot and
+\* attention variable unchanged).
+GrantHeadMovedOnlyByAmend ==
+    [][grantHead' # grantHead =>
+          (UNCHANGED <<workEpoch, claimRev, claimSeq, claimDigest, claimEpoch, attempt, attemptKey,
+                        remoteOutcome, pubInFlight, pubOutcome, landedKey, storedHBRev, hostActivated,
+                        closeOpEpoch, closeCurEpoch, coreVars, slotVars, attentionVars, pinVars,
+                        lcHBRev, closingFence>>
+           /\ claimState' = VoidClaim(claimState)
+           /\ (\E a \in Amends : amDone'[a] /\ ~amDone[a] /\ amBase'[a] = grantHead)
+           /\ Cardinality({a \in Amends : amDone'[a] /\ ~amDone[a]}) = 1)]_vars
+
+\* The first report's declared revision is the pre-state head at the store,
+\* before the recovery exception for a previously stored hand-back applies.
+FirstReportAtHead ==
+    [][(storedHBSeq' # storedHBSeq /\ storedHBSeq = 0) => storedHBRev' = grantHead]_vars
 
 \* A report's declared revision must be the head when it is accepted: a newly
 \* listed sequence carries the pre-state head, unless the entry is recovery of
