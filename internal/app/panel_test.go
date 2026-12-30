@@ -577,3 +577,38 @@ func TestPanelCrewIsTheBuiltInOne(t *testing.T) {
 		}
 	}
 }
+
+// When an Epic has committed EpicState, panelEpic reads its lifecycle, stop,
+// declared progress, waits, and open intervention count from EpicState rather
+// than folding inbox rows or per-agent marks.
+func TestPanelCockpitReadsEpicState(t *testing.T) {
+	e, _ := panelWorld(t)
+	ctx := context.Background()
+	hubDir := t.TempDir()
+	hubKey := core.NewHubKey(fakeServer, hubDir)
+	must(t, e.Store.PutLink(core.Link{
+		Hub:      hubKey,
+		Personal: core.SessionKey{Server: fakeServer, SessionID: "session:p"},
+		Epic:     core.SessionKey{Server: fakeServer, SessionID: "session:s"},
+	}))
+	must(t, e.projectLifecycle(ctx, "session:s", panelT0))
+	must(t, e.Store.PutEpicStop(store.EpicStop{SessionID: "session:s", By: "pi-05", At: panelT0.Add(time.Minute)}))
+	must(t, e.projectStop(ctx, "session:s", panelT0.Add(time.Minute)))
+	q, _, err := e.Store.AppendHubInbox(ctx, hubDir, store.HubInboxEntry{
+		Epic: "session:s", HubKey: hubKey, Kind: store.InboxAttention, Subject: attentionQuestion,
+		Body: "Ship today?", By: "claude-01", DedupeKey: "panel-q-1",
+	}, panelT0.Add(2*time.Minute))
+	must(t, err)
+	must(t, e.noteInterventionOfAttention(ctx, "session:s", q))
+	prog := &store.EpicProgress{UpdatedAt: panelT0.Add(3 * time.Minute), Slices: []store.SliceProgress{{ID: "S1", Title: "Cutover", Stage: store.StageImplementing}}}
+	must(t, e.projectProgress(ctx, "session:s", prog, panelT0.Add(3*time.Minute)))
+
+	recs, err := e.agents()
+	must(t, err)
+	pe, err := e.panelEpic(core.SessionKey{Server: fakeServer, SessionID: "session:s"}, hubDir, recs)
+	must(t, err)
+	if !pe.Stopped || pe.OpenAttention != 1 || len(pe.Waits) != 1 || pe.Waits[0].Kind != "question" || pe.Waits[0].Seq != q.Seq ||
+		pe.Progress == nil || len(pe.Progress.Slices) != 1 || pe.Progress.Slices[0].ID != "S1" {
+		t.Fatalf("panelEpic from EpicState: %+v", pe)
+	}
+}

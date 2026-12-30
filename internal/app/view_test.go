@@ -680,14 +680,23 @@ func TestTheListSaysWhatWaitsAndWhatComesNext(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	add := func(x store.HubInboxEntry) int64 {
+	hubKey := core.NewHubKey(fakeServer, dir)
+	add := func(x store.HubInboxEntry) store.HubInboxEntry {
 		t.Helper()
-		x.Epic, x.By, x.DedupeKey = "session:a", "claude-01", fmt.Sprint("w", x.Kind, x.Subject, x.InReplyTo, x.Body)
+		x.Epic, x.HubKey, x.By, x.DedupeKey = "session:a", hubKey, "claude-01", fmt.Sprint("w", x.Kind, x.Subject, x.InReplyTo, x.Body)
 		got, _, err := e.Store.AppendHubInbox(ctx, dir, x, e.now())
 		if err != nil {
 			t.Fatal(err)
 		}
-		return got.Seq
+		switch got.Kind {
+		case store.InboxHandBack:
+			e.noteHandBackIntervention(ctx, "session:a", store.HandBackRef{Seq: got.HandBackSeq, Digest: fmt.Sprintf("sha256:hb%d", got.HandBackSeq), By: got.By, At: got.At}, &got, got.At)
+		case store.InboxAttention:
+			if err := e.noteInterventionOfAttention(ctx, "session:a", got); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return got
 	}
 	waits := func() []EpicWait {
 		t.Helper()
@@ -704,16 +713,25 @@ func TestTheListSaysWhatWaitsAndWhatComesNext(t *testing.T) {
 	hb := add(store.HubInboxEntry{Kind: store.InboxHandBack, HandBackSeq: 2, Body: strings.Repeat("长", handBackTextMax+1)})
 	q := add(store.HubInboxEntry{Kind: store.InboxAttention, Subject: attentionQuestion, Body: "Which one?", Choices: []string{"a", "b"}})
 	got := waits()[before:]
-	if len(got) != 2 || got[0].Kind != "hand_back" || got[0].Seq != hb || got[0].Next != "corex epic show session:a" || got[0].Text != strings.Repeat("长", handBackTextMax)+"…" {
+	if len(got) != 2 || got[0].Kind != "hand_back" || got[0].Seq != hb.Seq || got[0].Next != "corex epic show session:a" || got[0].Text != strings.Repeat("长", handBackTextMax)+"…" {
 		t.Fatalf("the hand-back: %+v", got)
 	}
-	if w := got[1]; w.Kind != "question" || w.Seq != q || w.Text != "Which one?" || len(w.Choices) != 2 || !strings.HasPrefix(w.Next, fmt.Sprintf("corex hub reply %d ", q)) {
+	if w := got[1]; w.Kind != "question" || w.Seq != q.Seq || w.Text != "Which one?" || len(w.Choices) != 2 || !strings.HasPrefix(w.Next, fmt.Sprintf("corex hub reply %d ", q.Seq)) {
 		t.Errorf("the question: %+v", w)
 	}
-	// Of a report it says what is blocked on the user, however far down.
+	// A question answered by targeted reply resolves while the hand-back stays open.
+	add(store.HubInboxEntry{Kind: store.InboxOperator, InReplyTo: q.Seq, Body: "a"})
+	e.resolveInterventionOfReply(ctx, "session:a", q, e.now())
+	for _, w := range waits() {
+		if w.Seq == q.Seq {
+			t.Errorf("an answered question still waits: %+v", w)
+		}
+	}
+	// Of a report it says what is blocked on the user, however far down, and
+	// supersedes the prior hand-back.
 	add(store.HubInboxEntry{Kind: store.InboxHandBack, HandBackSeq: 3, Body: strings.Repeat("Long.\n", handBackTextMax) + "## Blocked on me\n- The logo.\n\n## Found\nnone"})
-	if w := waits(); w[len(w)-1].Text != "Blocked on me:\n- The logo." {
-		t.Errorf("the report: %+v", w[len(w)-1])
+	if w := waits(); len(w) != 1 || w[0].Text != "Blocked on me:\n- The logo." {
+		t.Errorf("the report: %+v", w)
 	}
 	// Of a Hub the caller named, the next command names it too.
 	named := []CockpitEpic{{SessionID: "session:a"}}
@@ -723,12 +741,6 @@ func TestTheListSaysWhatWaitsAndWhatComesNext(t *testing.T) {
 	for _, w := range named[0].Waits {
 		if !strings.HasSuffix(w.Next, " --hub "+core.ShellWord(dir)) {
 			t.Errorf("the next command loses the Hub: %+v", w)
-		}
-	}
-	add(store.HubInboxEntry{Kind: store.InboxOperator, InReplyTo: q, Body: "a"})
-	for _, w := range waits() {
-		if w.Seq == q {
-			t.Errorf("an answered question still waits: %+v", w)
 		}
 	}
 }

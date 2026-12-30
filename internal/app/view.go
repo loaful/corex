@@ -295,17 +295,24 @@ func (e Env) ReadSessionView(ctx context.Context, loc Location, session string) 
 }
 
 // withStored is view b with session id's stored hand-back, so a hand-back
-// is read whole the moment it is recorded, with the Epic's lifecycle, marks
-// (epicMarks), and grant as recorded, with each member that departed since shown so,
-// and with each obligation's age now.
+// is read whole the moment it is recorded, with the Epic's state projection
+// (lifecycle, stop, progress, grant revision) and grant as recorded, with each
+// member that departed since shown so, and with each obligation's age now.
 // Nothing is written.
 func (e Env) withStored(id string, b json.RawMessage) (json.RawMessage, error) {
 	hb, hasHB, err := e.Store.HandBack(id)
 	if err != nil {
 		return nil, err
 	}
-	lc, hasLC, err := e.Store.EpicLifecycle(id)
+	st, hasState, err := e.Store.EpicStateOf(id)
 	if err != nil {
+		return nil, err
+	}
+	var lc store.EpicLifecycle
+	hasLC := false
+	if hasState && st.Lifecycle != nil {
+		lc, hasLC = *st.Lifecycle, true
+	} else if lc, hasLC, err = e.Store.EpicLifecycle(id); err != nil {
 		return nil, err
 	}
 	g, hasGrant, err := e.grantHead(id)
@@ -329,7 +336,19 @@ func (e Env) withStored(id string, b json.RawMessage) (json.RawMessage, error) {
 		}
 	}
 	v.ageTo(e.now())
-	if v.OpenedBy, v.Stopped, err = e.epicMarks(id); err != nil {
+	if hasState {
+		o, _, err := e.Store.EpicOrigin(id)
+		if err != nil {
+			return nil, err
+		}
+		v.OpenedBy, v.Stopped = o.OpenedBy, st.Stopped != nil
+		if st.Progress != nil {
+			v.Progress = st.Progress
+		}
+		if st.GrantRevision > 0 {
+			v.GrantRevision = st.GrantRevision
+		}
+	} else if v.OpenedBy, v.Stopped, err = e.epicMarks(id); err != nil {
 		return nil, err
 	}
 	if hasHB {
@@ -428,29 +447,46 @@ func applyProgress(c store.ProgressChange, prev *store.EpicProgress) (store.Prog
 // narrative and progress updates, and writes view.json unless req.DryRun.
 // Rex and AMQ reads stay outside Store.LockView; only the previous-view read,
 // merge/derivation, and atomic commit run under the per-session view lock.
+// After LockView is released, a progress change is projected onto EpicState.
 func (e Env) refreshView(ctx context.Context, key core.SessionKey, req ProgressReport) (ProgressResult, error) {
 	v, err := e.buildView(ctx, key)
 	if err != nil {
 		return ProgressResult{}, err
 	}
+	res, progressChanged, err := e.writeViewLocked(ctx, key.SessionID, v, req)
+	if err != nil {
+		return ProgressResult{}, err
+	}
+	if progressChanged {
+		if err := e.projectProgress(ctx, key.SessionID, res.Progress, res.AsOf.At); err != nil {
+			fmt.Fprintf(Diagnostics, "project progress of %s: %v\n", key.SessionID, err)
+		}
+	}
+	return res, nil
+}
+
+// writeViewLocked merges req into the stored view under LockView (unless
+// req.DryRun) and returns whether progress changed on disk.
+func (e Env) writeViewLocked(ctx context.Context, session string, v SessionView, req ProgressReport) (ProgressResult, bool, error) {
 	if !req.DryRun {
-		unlock, err := e.Store.LockView(ctx, key.SessionID)
+		unlock, err := e.Store.LockView(ctx, session)
 		if err != nil {
-			return ProgressResult{}, err
+			return ProgressResult{}, false, err
 		}
 		defer unlock()
 	}
 	var prev SessionView
 	var out storedView
-	if b, ok, err := e.Store.ReadView(key.SessionID); err == nil && ok {
+	if b, ok, err := e.Store.ReadView(session); err == nil && ok {
 		if json.Unmarshal(b, &prev) == nil {
 			_ = json.Unmarshal(b, &out)
 		}
 	}
+	var err error
 	if req.Summary != "" {
 		v.Narrative = &ViewNarrative{Text: req.Summary, At: v.AsOf.At}
 		if out.Narrative, err = json.Marshal(v.Narrative); err != nil {
-			return ProgressResult{}, err
+			return ProgressResult{}, false, err
 		}
 	} else {
 		v.Narrative = prev.Narrative
@@ -465,33 +501,36 @@ func (e Env) refreshView(ctx context.Context, key core.SessionKey, req ProgressR
 		stale = stale || err != nil // what is recorded already is no later report
 		req.Change = store.ProgressChange{}
 	}
+	progressChanged := false
 	switch {
 	case req.Clear:
 		v.Progress, out.Progress = nil, nil
+		progressChanged = true
 	case !req.Change.IsZero():
 		var in store.ProgressInput
 		if in, untitled, err = applyProgress(req.Change, prev.Progress); err != nil {
-			return ProgressResult{}, err
+			return ProgressResult{}, false, err
 		}
 		p, _, err := store.DeriveProgress(in, prev.Progress, v.AsOf.At)
 		if err != nil {
-			return ProgressResult{}, fault.New(fault.InvalidInput, "invalid progress: %v", err)
+			return ProgressResult{}, false, fault.New(fault.InvalidInput, "invalid progress: %v", err)
 		}
 		v.Progress = &p
 		if out.Progress, err = json.Marshal(p); err != nil {
-			return ProgressResult{}, err
+			return ProgressResult{}, false, err
 		}
+		progressChanged = true
 	default:
 		v.Progress = prev.Progress
 	}
 	if req.DryRun {
-		return ProgressResult{SessionView: v, Untitled: untitled, DryRun: true}, nil
+		return ProgressResult{SessionView: v, Untitled: untitled, DryRun: true}, false, nil
 	}
 	out.SessionView = v
-	if err := e.Store.PutView(key.SessionID, out); err != nil {
-		return ProgressResult{}, err
+	if err := e.Store.PutView(session, out); err != nil {
+		return ProgressResult{}, false, err
 	}
-	return ProgressResult{SessionView: v, Untitled: untitled, Stale: stale}, nil
+	return ProgressResult{SessionView: v, Untitled: untitled, Stale: stale}, progressChanged, nil
 }
 
 // sessionMembers are the records of key's session that are crew members

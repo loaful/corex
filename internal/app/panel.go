@@ -323,7 +323,7 @@ func (e Env) panelCockpit(personal agent, all []agent, last map[core.SessionKey]
 	}
 	out := []PanelEpic{}
 	for _, l := range links {
-		pe, err := e.panelEpic(l.Epic, all)
+		pe, err := e.panelEpic(l.Epic, l.Hub.Dir(), all)
 		told, wasTold := last[l.Epic]
 		if err == nil && !pe.HasView && wasTold && told.HasView {
 			// A view once told that is gone now says nothing of its
@@ -343,14 +343,29 @@ func (e Env) panelCockpit(personal agent, all []agent, last map[core.SessionKey]
 	return out, nil
 }
 
-// panelEpic is epic's cockpit summary with its live crew, the attention
-// marks on its agents, and the obligations in its view.
-func (e Env) panelEpic(epic core.SessionKey, all []agent) (PanelEpic, error) {
+// panelEpic is epic's cockpit summary with its live crew, the open
+// interventions of its EpicState (or agent attention marks for sessions that
+// predate state.json), and the obligations in its view.
+func (e Env) panelEpic(epic core.SessionKey, hubDir string, all []agent) (PanelEpic, error) {
 	c, v, err := e.cockpitEpicView(epic)
 	if err != nil {
 		return PanelEpic{}, err
 	}
+	st, hasState, err := e.Store.EpicStateOf(epic.SessionID)
+	if err != nil {
+		return PanelEpic{}, err
+	}
 	pe := PanelEpic{CockpitEpic: c, link: epic}
+	if hasState {
+		pe.OpenAttention = len(st.OpenInterventions())
+		if hubDir != "" && (pe.Lifecycle == nil || pe.Lifecycle.State != store.EpicClosed) {
+			epics := []CockpitEpic{pe.CockpitEpic}
+			if err := e.WaitsOf(hubDir, false, epics); err != nil {
+				return PanelEpic{}, err
+			}
+			pe.CockpitEpic = epics[0]
+		}
+	}
 	if v != nil {
 		if v.Obligations == nil {
 			// The view writer always writes the array, [] for none: without
@@ -366,11 +381,13 @@ func (e Env) panelEpic(epic core.SessionKey, all []agent) (PanelEpic, error) {
 		if core.RoleCaps(r.Role).Crew() {
 			pe.ActiveMembers++
 		}
-		a, err := e.attention(r)
-		if err != nil {
-			return PanelEpic{}, fmt.Errorf("the attention of %s in %s: %w", r.Handle, epic.SessionID, err)
+		if !hasState {
+			a, err := e.attention(r)
+			if err != nil {
+				return PanelEpic{}, fmt.Errorf("the attention of %s in %s: %w", r.Handle, epic.SessionID, err)
+			}
+			pe.OpenAttention += len(a)
 		}
-		pe.OpenAttention += len(a)
 	}
 	return pe, nil
 }

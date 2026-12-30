@@ -144,14 +144,17 @@ func TestAnEpicWhoseOwnerLeftIsTakenOver(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := e.noteInterventionOfAttention(ctx, key.SessionID, ask); err != nil {
+		t.Fatal(err)
+	}
 	am, err := e.ProposeAmendment(ctx, userEnv, AmendRequest{Hub: hub, Session: key.SessionID, Asked: "also cover logout", OpID: "op-1"})
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	list := unownedOf(t, e, hub)
-	if len(list) != 1 || list[0].SessionID != key.SessionID || list[0].LastOwner != "claude-09" || len(list[0].Waits) != 4 {
-		t.Fatalf("listed %+v, want the Epic with its two reports, question, and amendment", list)
+	if len(list) != 1 || list[0].SessionID != key.SessionID || list[0].LastOwner != "claude-09" || len(list[0].Waits) != 3 {
+		t.Fatalf("listed %+v, want the Epic with its latest report, question, and amendment", list)
 	}
 	if got := e.obligationNotice(ctx, recordOf(t, e, "claude-05")); got != core.UnownedNotice(1) {
 		t.Errorf("claude-05's start notice %q", got)
@@ -383,29 +386,39 @@ func TestTakeRefusesAndPreviewsWithoutWriting(t *testing.T) {
 	}
 }
 
-// A word to the Epic that names no question leaves the questions before it
-// open; a reply to one question resolves that one and leaves the others
-// open. An Epic with nothing said since its last ringing entry waits; one
-// that was answered does not.
+// Targeted resolution (P1/I3): each wait is an intervention in EpicState
+// resolved only by its own object. Answering q1 resolves only q1, leaving both
+// stalled and q2 open; an untargeted operator message resolves neither; the
+// lead's answer opens nothing; a hand-back supersedes the prior question while
+// leaving stalled open and opening the hand-back.
 func TestWhatAnEpicWaitsOn(t *testing.T) {
 	e, key, hub, _ := takeWorld(t)
+	ctx := context.Background()
 	hubKey, n := core.NewHubKey(fakeServer, hub), 0
-	keep := func(kind, subject string, replyTo int64) int64 {
+	keep := func(kind, subject string, replyTo int64) store.HubInboxEntry {
 		t.Helper()
 		n++
-		x, _, err := e.Store.AppendHubInbox(context.Background(), hub, store.HubInboxEntry{Epic: key.SessionID, HubKey: hubKey, Kind: kind, Subject: subject,
+		x, _, err := e.Store.AppendHubInbox(ctx, hub, store.HubInboxEntry{Epic: key.SessionID, HubKey: hubKey, Kind: kind, Subject: subject,
 			Body: "b", InReplyTo: replyTo, By: "codex-01", DedupeKey: "row-" + string(rune('a'+n))}, e.Now())
 		if err != nil {
 			t.Fatal(err)
 		}
-		return x.Seq
+		switch kind {
+		case store.InboxAttention:
+			if err := e.noteInterventionOfAttention(ctx, key.SessionID, x); err != nil {
+				t.Fatal(err)
+			}
+		case store.InboxHandBack:
+			e.noteHandBackIntervention(ctx, key.SessionID, store.HandBackRef{Seq: 1, Digest: "sha256:hb1", By: "codex-01", At: x.At}, &x, x.At)
+		}
+		return x
 	}
 	want := func(what string, seqs ...int64) {
 		t.Helper()
-		waits, err := e.epicWaits(hubKey.Dir(), key.SessionID)
+		waits, err := e.openWaits(hubKey.Dir(), key.SessionID)
 		var got []int64
-		for _, x := range waits {
-			got = append(got, x.Seq)
+		for _, w := range waits {
+			got = append(got, w.Seq)
 		}
 		if err != nil || !slices.Equal(got, seqs) {
 			t.Errorf("%s: waits on %v %v, want %v", what, got, err, seqs)
@@ -416,13 +429,14 @@ func TestWhatAnEpicWaitsOn(t *testing.T) {
 	want("a silent row")
 	stalled := keep(store.InboxAttention, attentionLeadStalled, 0)
 	q1, q2 := keep(store.InboxAttention, attentionQuestion, 0), keep(store.InboxAttention, attentionQuestion, 0)
-	want("a stall and two questions", stalled, q1, q2)
-	keep(store.InboxOperator, "", q1)
-	want("the first answered", q2)
+	want("a stall and two questions", stalled.Seq, q1.Seq, q2.Seq)
+	keep(store.InboxOperator, "", q1.Seq)
+	e.resolveInterventionOfReply(ctx, key.SessionID, q1, e.Now())
+	want("only the answered question resolves", stalled.Seq, q2.Seq)
 	keep(store.InboxOperator, "", 0)
-	want("an untargeted word leaves the question open", q2)
+	want("an untargeted word leaves every open wait standing", stalled.Seq, q2.Seq)
 	keep(store.InboxAttention, attentionAnswer, 6)
-	want("the lead's answer to it", q2)
+	want("the lead's answer opens nothing", stalled.Seq, q2.Seq)
 	back := keep(store.InboxHandBack, "", 0)
-	want("a hand-back after the answer", q2, back)
+	want("a hand-back supersedes the earlier question and opens itself", stalled.Seq, back.Seq)
 }

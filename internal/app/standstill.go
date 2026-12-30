@@ -162,16 +162,56 @@ func (e Env) standstill(ctx context.Context, key core.SessionKey, v SessionView,
 	if e.Now().Sub(moved) < standsStillAfter {
 		return none(nil)
 	}
-	if _, stopped, err := e.Store.EpicStop(key.SessionID); err != nil || stopped {
+	st, hasState, err := e.Store.EpicStateOf(key.SessionID)
+	if err != nil {
 		return none(err)
+	}
+	if hasState && st.Stopped != nil {
+		return none(nil)
+	}
+	if !hasState {
+		if _, stopped, err := e.Store.EpicStop(key.SessionID); err != nil || stopped {
+			return none(err)
+		}
 	}
 	hub, err := e.epicHub(key.SessionID)
 	if err != nil || hub == "" {
 		return none(err)
 	}
-	said, told, waits, err := e.heardInHub(hub, key.SessionID, debts)
-	if err != nil || waits {
+	asked := debts[len(debts)-1].OpenedAt
+	var told time.Time
+	var openHB *store.Intervention
+	if hasState {
+		for i := range st.Interventions {
+			it := &st.Interventions[i]
+			if it.Kind == store.InterventionStandstill {
+				told = later(told, it.OpenedAt)
+			}
+			if it.Status != store.InterventionOpen {
+				continue
+			}
+			switch it.Kind {
+			case store.InterventionDialogWait, store.InterventionLeadQuestion, store.InterventionAmendment:
+				return none(nil)
+			case store.InterventionLeadFlag:
+				if it.OpenedAt.After(asked) {
+					return none(nil)
+				}
+			case store.InterventionHandBack:
+				openHB = it
+			}
+		}
+	}
+	said, lastSeq, answered, err := e.lastExternalInput(hub.Dir(), key.SessionID)
+	if err != nil {
 		return none(err)
+	}
+	if openHB != nil {
+		hbSeq, _ := waitSeqInHub(*openHB, hub.Dir())
+		pastHB := lastSeq > 0 && (hbSeq > 0 && lastSeq > hbSeq || hbSeq == 0 && said.After(openHB.OpenedAt))
+		if !pastHB || answered && openHB.OpenedAt.After(asked) {
+			return none(nil)
+		}
 	}
 	if moved = later(moved, said); told.After(moved) {
 		return none(nil)
@@ -272,41 +312,26 @@ func later(a, b time.Time) time.Time {
 	return a
 }
 
-// heardInHub is what hub's inbox says of session: when the Epic was last
-// written to from there, when its owner last heard that it stands still, and
-// whether it waits for its owner. A flare of the lead is such a wait until a
-// request made after it shows that the work went on.
-func (e Env) heardInHub(hub core.HubKey, session string, debts []debt) (said, told time.Time, waits bool, err error) {
-	entries, _, err := e.Store.QueryHubInbox(hub.Dir(), store.HubInboxQuery{Epic: session})
+// lastExternalInput returns the latest external input to session in the Hub at
+// dir (its timestamp and seq) and whether the lead answered that entry back.
+func (e Env) lastExternalInput(dir, session string) (said time.Time, seq int64, answered bool, err error) {
+	entries, _, err := e.Store.QueryHubInbox(dir, store.HubInboxQuery{Epic: session})
 	if err != nil {
-		return said, told, false, err
+		return time.Time{}, 0, false, err
 	}
-	pending, err := e.amendmentsOf(hub.Dir(), session, false)
-	if err != nil {
-		return said, told, false, err
+	seq = latestExternalInputSeq(entries, session)
+	if seq == 0 {
+		return time.Time{}, 0, false, nil
 	}
-	asked := debts[len(debts)-1].OpenedAt
-	waits = len(pending) > 0 || len(openQuestions(entries, session)) > 0
-	last := latestExternalInputSeq(entries, session)
-	// The lead's answer gives the word back to the owner, so a hand-back that
-	// was there before the owner wrote waits for it again.
-	answered := slices.ContainsFunc(entries, func(x store.HubInboxEntry) bool {
-		return isAnswer(x) && x.InReplyTo == last
-	})
 	for _, x := range entries {
 		switch {
-		case x.Seq == last:
+		case x.Seq == seq:
 			said = x.At
-		case x.Kind == store.InboxHandBack:
-			waits = waits || x.Seq > last || answered && x.At.After(asked)
-		case x.Kind != store.InboxAttention:
-		case x.Subject == attentionStandsStill:
-			told = later(told, x.At)
-		case strings.HasPrefix(x.Subject, attentionLeadFlagPfx):
-			waits = waits || x.Seq > last && x.At.After(asked)
+		case isAnswer(x) && x.InReplyTo == seq:
+			answered = true
 		}
 	}
-	return said, told, waits, nil
+	return said, seq, answered, nil
 }
 
 // rest is an agent at rest: the tail of its transcript, when that last grew,

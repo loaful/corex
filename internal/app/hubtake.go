@@ -157,68 +157,39 @@ func (e Env) unowned(ctx context.Context, hub core.HubKey, session string) (u Un
 	if _, live, err := e.liveOwner(ctx, hub, session); err != nil || live {
 		return u, false, err
 	}
-	waits, err := e.epicWaits(hub.Dir(), session)
+	waits, err := e.openWaits(hub.Dir(), session)
 	if err != nil || len(waits) == 0 {
 		return u, false, err
 	}
-	lc, _, err := e.Store.EpicLifecycle(session)
+	lc, _, err := e.epicLifecycleOf(session)
 	if err != nil {
 		return u, false, err
 	}
 	owner, err := e.ownerOf(hub, session)
-	return UnownedEpic{SessionID: session, Name: lc.Name, Project: owner.Project.Name, LastOwner: owner.Handle, Waits: takeWaits(waits)}, err == nil, err
+	return UnownedEpic{SessionID: session, Name: lc.Name, Project: owner.Project.Name, LastOwner: owner.Handle, Waits: takeWaitsOf(waits)}, err == nil, err
 }
 
-// takeWaits is entries as a listing names them.
-func takeWaits(entries []store.HubInboxEntry) []TakeWait {
+// takeWaitsOf is open waits as a listing names them.
+func takeWaitsOf(waits []openWait) []TakeWait {
 	out := []TakeWait{}
-	for _, x := range entries {
-		out = append(out, TakeWait{Seq: x.Seq, At: x.At, Kind: x.Kind, Subject: x.Subject, AmendID: x.AmendID})
+	for _, w := range waits {
+		it := w.Intervention
+		out = append(out, TakeWait{Seq: w.Seq, At: it.OpenedAt, Kind: interventionInboxKind(it.Kind), Subject: interventionSubject(it), AmendID: it.AmendID})
 	}
 	return out
 }
 
-// epicWaits is what the Epic session of the Hub at dir waits on, by seq: each entry the bell
-// rings for that came after the last word said to the Epic, but an answer of
-// its lead, each question still open, and each amendment still proposed.
-func (e Env) epicWaits(dir, session string) ([]store.HubInboxEntry, error) {
-	entries, _, err := e.Store.QueryHubInbox(dir, store.HubInboxQuery{Epic: session})
+// epicLifecycleOf reads session's lifecycle from its committed EpicState when
+// present, falling back to lifecycle.json for sessions that predate state.json.
+func (e Env) epicLifecycleOf(session string) (store.EpicLifecycle, bool, error) {
+	st, ok, err := e.Store.EpicStateOf(session)
 	if err != nil {
-		return nil, err
+		return store.EpicLifecycle{}, false, err
 	}
-	pending, err := e.amendmentsOf(dir, session, false)
-	if err != nil {
-		return nil, err
+	if ok && st.Lifecycle != nil {
+		return *st.Lifecycle, true, nil
 	}
-	said, open := latestExternalInputSeq(entries, session), openQuestions(entries, session)
-	return slices.DeleteFunc(slices.Clone(entries), func(x store.HubInboxEntry) bool {
-		if x.Kind == store.InboxAmendment {
-			return x.AmendState != store.AmendProposed ||
-				!slices.ContainsFunc(pending, func(a AmendView) bool { return a.AmID == x.AmendID })
-		}
-		b, _ := hubBell(x.Kind, x.Subject, x.AmendState)
-		return b != bellRing || isAnswer(x) || x.Seq < said && !slices.ContainsFunc(open, func(q store.HubInboxEntry) bool { return q.Seq == x.Seq })
-	}), nil
-}
-
-// openQuestions is the questions of session's lead among entries nobody has
-// answered: a reply answers the question it names (InReplyTo), and nothing
-// else. A word to the Epic that names no question leaves every question
-// open, since only the answer to a question resolves it.
-func openQuestions(entries []store.HubInboxEntry, session string) []store.HubInboxEntry {
-	var open []store.HubInboxEntry
-	for _, x := range entries {
-		switch {
-		case x.Epic != session:
-		case isQuestion(x):
-			open = append(open, x)
-		case isExternalInputEntry(x, session) && x.InReplyTo != 0:
-			if i := slices.IndexFunc(open, func(q store.HubInboxEntry) bool { return q.Seq == x.InReplyTo }); i >= 0 {
-				open = slices.Delete(open, i, i+1)
-			}
-		}
-	}
-	return open
+	return e.Store.EpicLifecycle(session)
 }
 
 // TakeEpic makes the calling personal agent the owner of an Epic of its Hub
@@ -334,7 +305,7 @@ func (e Env) takeLocked(ctx context.Context, me agent, hub core.HubKey, r TakeRe
 		// names the Epic is under way, and the caller hears the project's reports
 		// while nobody holds it.
 		if !r.DryRun {
-			if err := e.noteTaken(hub, r.Session, me); err != nil {
+			if err := e.noteTaken(ctx, hub, r.Session, me); err != nil {
 				return res, nil, err
 			}
 		}
@@ -353,7 +324,7 @@ func (e Env) takeLocked(ctx context.Context, me agent, hub core.HubKey, r TakeRe
 	if r.DryRun {
 		return res, from, nil
 	}
-	return res, from, e.setOwner(hub, r.Session, to, me)
+	return res, from, e.setOwner(ctx, hub, r.Session, to, me)
 }
 
 // setOwner makes to the owner ownerOf names, as the personal agent me took the
@@ -361,7 +332,7 @@ func (e Env) takeLocked(ctx context.Context, me agent, hub core.HubKey, r TakeRe
 // for the Epic there. The handle beside the project is me's: the agent that last
 // took the Epic over hears its reports while nobody holds the project and it has
 // no Coordinator to look after it. The caller holds LockEpicLifecycle.
-func (e Env) setOwner(hub core.HubKey, session string, to epicOwner, me agent) error {
+func (e Env) setOwner(ctx context.Context, hub core.HubKey, session string, to epicOwner, me agent) error {
 	now := e.Now().UTC()
 	lc, ok, err := e.Store.EpicLifecycle(session)
 	if err != nil {
@@ -370,7 +341,10 @@ func (e Env) setOwner(hub core.HubKey, session string, to epicOwner, me agent) e
 	if ok && speaksFor(lc, hub) {
 		lc.NoteTaken(now, lc.Project, to.Project.Name)
 		lc.Project, lc.PersonalHandle, lc.PersonalSessionID, lc.OwnedAt = to.Project.Name, me.Handle, me.SessionID, now
-		return e.Store.PutEpicLifecycle(lc)
+		if err := e.Store.PutEpicLifecycle(lc); err != nil {
+			return err
+		}
+		return e.projectLifecycle(ctx, session, now)
 	}
 	links, err := e.linksToEpic(session)
 	if err != nil {
@@ -388,7 +362,7 @@ func (e Env) setOwner(hub core.HubKey, session string, to epicOwner, me agent) e
 // noteTaken records that the Epic was taken up with `hub take` by the agent that
 // owns it already: a task of its project that came before it is under way, and no
 // longer told as late (projecttask.go, begun). The caller holds LockEpicLifecycle.
-func (e Env) noteTaken(hub core.HubKey, session string, me agent) error {
+func (e Env) noteTaken(ctx context.Context, hub core.HubKey, session string, me agent) error {
 	now := e.Now().UTC()
 	lc, ok, err := e.Store.EpicLifecycle(session)
 	if err != nil || !ok || !speaksFor(lc, hub) {
@@ -396,7 +370,10 @@ func (e Env) noteTaken(hub core.HubKey, session string, me agent) error {
 	}
 	lc.NoteTaken(now, lc.Project)
 	lc.PersonalHandle, lc.PersonalSessionID, lc.UpdatedAt = me.Handle, me.SessionID, now
-	return e.Store.PutEpicLifecycle(lc)
+	if err := e.Store.PutEpicLifecycle(lc); err != nil {
+		return err
+	}
+	return e.projectLifecycle(ctx, session, now)
 }
 
 // takePacket fills in what the Epic's new owner reads first.
@@ -424,13 +401,17 @@ func (e Env) takePacket(res *TakeResult, hub core.HubKey) error {
 		}
 		res.Contract = &c
 	}
-	entries, _, err := e.Store.QueryHubInbox(hub.Dir(), store.HubInboxQuery{Epic: res.SessionID})
+	waits, err := e.openWaits(hub.Dir(), res.SessionID)
 	if err != nil {
 		return err
 	}
 	res.Questions = []TakeQuestion{}
-	for _, x := range openQuestions(entries, res.SessionID) {
-		res.Questions = append(res.Questions, TakeQuestion{Seq: x.Seq, At: x.At, By: x.By, Question: x.Body, Choices: slices.Concat([]string{}, x.Choices)})
+	for _, w := range waits {
+		if w.Intervention.Kind != store.InterventionLeadQuestion {
+			continue
+		}
+		it := w.Intervention
+		res.Questions = append(res.Questions, TakeQuestion{Seq: w.Seq, At: it.OpenedAt, By: it.By, Question: it.Summary, Choices: slices.Concat([]string{}, it.Choices)})
 	}
 	res.Amendments, err = e.amendmentsOf(hub.Dir(), res.SessionID, false)
 	return err

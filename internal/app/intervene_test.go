@@ -337,13 +337,16 @@ func TestHandBackAndAmendmentInterventionsResolveByTheirOwnObject(t *testing.T) 
 	}
 
 	a := store.Amendment{AmID: "am-1", SessionID: session, HubDir: hub, BaseRevision: 1, Words: "also cover logout"}
-	e.noteAmendmentIntervention(ctx, a, store.AmendProposed, at.Add(2*time.Minute))
+	e.noteAmendmentIntervention(ctx, a, store.AmendProposed, 0, nil, at.Add(2*time.Minute))
 	if x := interventionOf(t, e, session, store.InterventionAmendment, "am-1"); x.Status != store.InterventionOpen || x.AmendID != "am-1" {
 		t.Fatalf("the proposed amendment: %+v", x)
 	}
-	e.noteAmendmentIntervention(ctx, a, store.AmendApproved, at.Add(3*time.Minute))
+	e.noteAmendmentIntervention(ctx, a, store.AmendApproved, 2, nil, at.Add(3*time.Minute))
 	if x := interventionOf(t, e, session, store.InterventionAmendment, "am-1"); x.Status != store.InterventionResolved || x.ResolvedReason != resolveApproved {
 		t.Fatalf("the approved amendment: %+v", x)
+	}
+	if st, _, err := e.Store.EpicStateOf(session); err != nil || st.GrantRevision != 2 {
+		t.Fatalf("grant revision after approval: %+v %v", st, err)
 	}
 }
 
@@ -1817,5 +1820,78 @@ func TestARecoveredQuestionWhoseLegacyRelayWentToTheSuccessorLeadIsAnswered(t *t
 	res, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: q.Seq, Body: "sqlite", OpID: "card-40", Expect: fence(src, x.ID, false)})
 	if err == nil || !strings.Contains(err.Error(), "was resolved (answered)") || res.MsgID != "" {
 		t.Fatalf("a fresh fenced answer to the answered question: %+v %v", res, err)
+	}
+}
+
+// Cold readers (WaitsOf, unowned, takePacket, panelEpic, and EpicState) agree
+// on the exact set of open interventions and declared progress committed to
+// EpicState, and targeted replies resolve only the named intervention.
+func TestColdReadersAgreeWithEpicState(t *testing.T) {
+	e, key, hub, _ := takeWorld(t)
+	if f, ok := unwrapQueue(e.AMQ).(*amq.Fake); ok {
+		f.OpenObligations = &amq.OpenObligations{}
+	}
+	ctx := context.Background()
+	onDesktop(&e)
+	leave(t, e, "claude-09")
+
+	// Record progress and verify it projects onto EpicState and cockpitEpic.
+	if _, err := e.RecordProgress(ctx, Location{Block: "block:o"}, ProgressReport{Change: whole(store.ProgressInput{
+		PlanComplete: true,
+		Slices:       []store.SliceProgress{{ID: "S1", Title: "Cutover", Stage: store.StageImplementing}},
+	})}); err != nil {
+		t.Fatal(err)
+	}
+	stView, err := e.EpicStateOf(key.SessionID)
+	if err != nil || stView.Progress == nil || len(stView.Progress.Slices) != 1 || stView.Progress.Slices[0].ID != "S1" {
+		t.Fatalf("EpicState progress: %+v %v", stView, err)
+	}
+	c, err := e.cockpitEpic(key)
+	if err != nil || c.Progress == nil || len(c.Progress.Slices) != 1 || c.Progress.Slices[0].ID != "S1" {
+		t.Fatalf("cockpitEpic progress: %+v %v", c, err)
+	}
+
+	// Open two questions and one hand-back, then answer only the first question.
+	handBackNow(t, e, "## Blocked on me\n- Confirm rollout.\n")
+	q1 := keepAttentionRow(t, e, hub, key.SessionID, attentionQuestion, "Pick one?", e.Now(), "q-1")
+	q2 := keepAttentionRow(t, e, hub, key.SessionID, attentionQuestion, "Pick two?", e.Now().Add(time.Second), "q-2")
+	e.resolveInterventionOfReply(ctx, key.SessionID, q1, e.Now().Add(2*time.Second))
+
+	epics := []CockpitEpic{{SessionID: key.SessionID}}
+	if err := e.WaitsOf(hub, false, epics); err != nil {
+		t.Fatal(err)
+	}
+	unowned := unownedOf(t, e, hub)
+	if len(unowned) != 1 {
+		t.Fatalf("unowned=%+v, want 1", unowned)
+	}
+	recs, err := e.agents()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pe, err := e.panelEpic(key, hub, recs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, ok, err := e.Store.EpicStateOf(key.SessionID)
+	if err != nil || !ok {
+		t.Fatalf("EpicStateOf: %v %v", ok, err)
+	}
+	openCount := len(st.OpenInterventions())
+	if openCount != 2 || len(epics[0].Waits) != 2 || len(unowned[0].Waits) != 2 || pe.OpenAttention != 2 || len(pe.Waits) != 2 {
+		t.Fatalf("cold readers disagree: state=%d waits=%+v unowned=%+v panel=%d/%+v",
+			openCount, epics[0].Waits, unowned[0].Waits, pe.OpenAttention, pe.Waits)
+	}
+	if epics[0].Waits[0].Kind != "hand_back" || epics[0].Waits[1].Kind != "question" || epics[0].Waits[1].Seq != q2.Seq {
+		t.Fatalf("unexpected waits order/content: %+v", epics[0].Waits)
+	}
+	// TakeEpic commits the new owner into EpicState via projectLifecycle.
+	res, err := takeAs(t, e, "claude-05", TakeRequest{Session: key.SessionID})
+	if err != nil || !res.Changed || len(res.Questions) != 1 || res.Questions[0].Seq != q2.Seq {
+		t.Fatalf("take result: %+v %v", res, err)
+	}
+	after, _, err := e.Store.EpicStateOf(key.SessionID)
+	if err != nil || after.Lifecycle == nil || after.Lifecycle.PersonalHandle != "claude-05" {
+		t.Fatalf("EpicState after take: %+v %v", after, err)
 	}
 }

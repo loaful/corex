@@ -31,6 +31,7 @@ const (
 	epicEventStopped  = "epic_stopped"
 	epicEventResumed  = "epic_resumed"
 	epicEventReplaced = "epic_replaced"
+	epicEventProgress = "epic_progress"
 )
 
 // epicEventOf is the event a lifecycle state is noted with.
@@ -85,13 +86,30 @@ func (e Env) projectLifecycle(ctx context.Context, session string, at time.Time)
 			return nil
 		}
 		closed := lc.State == store.EpicClosed
-		if x.Lifecycle != nil {
-			if sameLifecycle(*x.Lifecycle, lc) {
-				return nil
+		grantChanged := false
+		if x.OriginContract == "" {
+			if g, ok, err := e.Store.Grant(session); err == nil && ok {
+				if g.Contract != "" || g.ContractSHA256 != "" {
+					x.OriginContract, x.OriginContractSHA256 = g.Contract, g.ContractSHA256
+					grantChanged = true
+				}
 			}
-			if x.Lifecycle.State == store.EpicClosed && !closed {
-				return nil
+		}
+		if chain, err := e.grantChain(session); err == nil && len(chain.Links) > 0 {
+			if rev := chain.Head().Revision; rev > x.GrantRevision {
+				x.GrantRevision = rev
+				grantChanged = true
 			}
+		}
+		lifecycleSame := x.Lifecycle != nil && sameLifecycle(*x.Lifecycle, lc)
+		if lifecycleSame && !grantChanged {
+			return nil
+		}
+		if x.Lifecycle != nil && x.Lifecycle.State == store.EpicClosed && !closed {
+			return nil
+		}
+		if lifecycleSame {
+			return nil
 		}
 		if closed {
 			// The links are gone by the time a close is projected: every Hub
@@ -202,6 +220,55 @@ func sameLifecycle(a, b store.EpicLifecycle) bool {
 	return bytes.Equal(x, y)
 }
 
+// projectProgress commits the lead's declared Slice progress to the Epic's
+// state record and notes it when it changed. A closed Epic takes no progress
+// update. Callers hold no view lock: LockView stays a leaf lock.
+func (e Env) projectProgress(ctx context.Context, session string, p *store.EpicProgress, at time.Time) error {
+	return e.commitProjection(ctx, session, at, func(x *store.EpicState, targets []string) error {
+		if x.Lifecycle != nil && x.Lifecycle.State == store.EpicClosed {
+			return nil
+		}
+		if lc, ok, err := e.Store.EpicLifecycle(session); err != nil {
+			return err
+		} else if ok && lc.State == store.EpicClosed {
+			return nil
+		}
+		if sameProgress(x.Progress, p) {
+			return nil
+		}
+		x.Progress = cloneProgress(p)
+		x.Note(at, targets, store.Change{Kind: store.JournalUpsert, Event: epicEventProgress})
+		return nil
+	})
+}
+
+func sameProgress(a, b *store.EpicProgress) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	x, err := json.Marshal(a)
+	if err != nil {
+		return false
+	}
+	y, err := json.Marshal(b)
+	if err != nil {
+		return false
+	}
+	return bytes.Equal(x, y)
+}
+
+func cloneProgress(p *store.EpicProgress) *store.EpicProgress {
+	if p == nil {
+		return nil
+	}
+	cp := *p
+	cp.Slices = slices.Clone(p.Slices)
+	return &cp
+}
+
 // reconcileProjection commits to the Epic's state record the lifecycle and
 // stop a Hub's Epics have but their records do not: a projection commit that
 // failed after the write it projects (the lifecycle file, the stop latch)
@@ -243,6 +310,16 @@ func (e Env) reconcileProjection(ctx context.Context, hub core.HubKey) {
 		if !closed || has {
 			if err := e.projectStop(ctx, lc.SessionID, now); err != nil {
 				fmt.Fprintf(Diagnostics, "reconcile the stop of %s: %v\n", lc.SessionID, err)
+			}
+		}
+		if !closed {
+			if b, ok, err := e.Store.ReadView(lc.SessionID); err == nil && ok {
+				var v SessionView
+				if json.Unmarshal(b, &v) == nil && !sameProgress(record.Progress, v.Progress) {
+					if err := e.projectProgress(ctx, lc.SessionID, v.Progress, now); err != nil {
+						fmt.Fprintf(Diagnostics, "reconcile the progress of %s: %v\n", lc.SessionID, err)
+					}
+				}
 			}
 		}
 	}

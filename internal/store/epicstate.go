@@ -168,6 +168,7 @@ type Intervention struct {
 	Sources     []InterventionSource `json:"sources,omitempty"`
 	AmendID     string               `json:"amend_id,omitempty"`
 	HandBackSeq int                  `json:"hand_back_seq,omitempty"`
+	Subject     string               `json:"subject,omitempty"`
 	Summary     string               `json:"summary,omitempty"`
 	Choices     []string             `json:"choices,omitempty"`
 	// Answer is the answer admitted for an occurrence a reply answers (a

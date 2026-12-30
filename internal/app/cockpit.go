@@ -121,8 +121,9 @@ const (
 	handBackTextMax = 300
 )
 
-// WaitsOf sets what each open Epic of the Hub at dir waits on (epicWaits). named
-// says that the caller named that Hub, so that each next command must too.
+// WaitsOf sets what each open Epic of the Hub at dir waits on, read from its
+// committed EpicState (openWaits). named says that the caller named that Hub,
+// so that each next command must too.
 func (e Env) WaitsOf(dir string, named bool, epics []CockpitEpic) error {
 	hub := ""
 	if named {
@@ -134,13 +135,13 @@ func (e Env) WaitsOf(dir string, named bool, epics []CockpitEpic) error {
 		if dir == "" || c.Lifecycle != nil && c.Lifecycle.State == store.EpicClosed {
 			continue
 		}
-		waits, err := e.epicWaits(dir, c.SessionID)
+		waits, err := e.openWaits(dir, c.SessionID)
 		if err != nil {
 			return err
 		}
-		for _, x := range waits {
-			w := epicWait(x)
-			if err := e.fillWait(&w, dir, x); err != nil {
+		for _, ow := range waits {
+			w := epicWaitOf(c.SessionID, ow)
+			if err := e.fillWaitOf(&w, dir, c.SessionID, ow.Intervention); err != nil {
 				return err
 			}
 			w.Next += hub
@@ -150,35 +151,37 @@ func (e Env) WaitsOf(dir string, named bool, epics []CockpitEpic) error {
 	return nil
 }
 
-func epicWait(x store.HubInboxEntry) EpicWait {
-	w := EpicWait{Kind: "attention", Seq: x.Seq, At: x.At, Text: waitText(cmp.Or(x.Body, x.Subject), waitTextMax), Choices: x.Choices, Next: fmt.Sprintf("corex hub reply %d --body \"…\"", x.Seq)}
-	switch {
-	case x.Kind == store.InboxHandBack:
-		w.Kind, w.Text, w.Next = "hand_back", waitText(x.Body, handBackTextMax), "corex epic show "+x.Epic
-	case x.Kind == store.InboxAmendment:
-		w.Kind, w.AmendID, w.Next = "amendment", x.AmendID, "corex epic amend show "+x.AmendID
-	case isQuestion(x):
+func epicWaitOf(session string, ow openWait) EpicWait {
+	it := ow.Intervention
+	next := "corex epic show " + session
+	if ow.Seq > 0 {
+		next = fmt.Sprintf("corex hub reply %d --body \"…\"", ow.Seq)
+	}
+	w := EpicWait{Kind: "attention", Seq: ow.Seq, At: it.OpenedAt,
+		Text: waitText(cmp.Or(it.Summary, interventionSubject(it)), waitTextMax), Choices: slices.Clone(it.Choices), Next: next}
+	switch it.Kind {
+	case store.InterventionHandBack:
+		w.Kind, w.Text, w.Next = "hand_back", it.Summary, "corex epic show "+session
+	case store.InterventionAmendment:
+		w.Kind, w.AmendID, w.Next = "amendment", it.AmendID, "corex epic amend show "+it.AmendID
+	case store.InterventionLeadQuestion:
 		w.Kind = "question"
 	}
 	return w
 }
 
-// fillWait adds what the inbox entry x of the Hub at dir only points to: what
-// the hand-back says is blocked on the user, and what an amendment asks for.
-func (e Env) fillWait(w *EpicWait, dir string, x store.HubInboxEntry) error {
+// fillWaitOf adds what an open intervention only points to: what the stored
+// hand-back says is blocked on the user, and what an amendment asks for.
+func (e Env) fillWaitOf(w *EpicWait, dir, session string, it store.Intervention) error {
 	switch w.Kind {
 	case "hand_back":
-		body := x.Body
-		if hb, ok, err := e.Store.HandBack(x.Epic); err != nil {
+		if hb, ok, err := e.Store.HandBack(session); err != nil {
 			return err
-		} else if ok && numbered(hb).Seq == x.HandBackSeq {
-			body = hb.Body
-		}
-		if s := section(body, "Blocked on me"); s != "" {
-			w.Text = waitText("Blocked on me:\n"+s, waitTextMax)
+		} else if ok && numbered(hb).Seq == it.HandBackSeq {
+			w.Text = handBackSummary(hb.Body)
 		}
 	case "amendment":
-		a, ok, err := e.Store.Amendment(x.Epic, dir, x.AmendID)
+		a, ok, err := e.Store.Amendment(session, dir, it.AmendID)
 		if err != nil || !ok {
 			return err
 		}
@@ -694,8 +697,15 @@ func (e Env) cockpitSession(epic core.SessionKey) (json.RawMessage, error) {
 	if ok {
 		return e.withStored(epic.SessionID, b)
 	}
-	lc, hasLC, err := e.Store.EpicLifecycle(epic.SessionID)
+	st, hasState, err := e.Store.EpicStateOf(epic.SessionID)
 	if err != nil {
+		return nil, err
+	}
+	var lc store.EpicLifecycle
+	hasLC := false
+	if hasState && st.Lifecycle != nil {
+		lc, hasLC = *st.Lifecycle, true
+	} else if lc, hasLC, err = e.Store.EpicLifecycle(epic.SessionID); err != nil {
 		return nil, err
 	}
 	if !hasLC {
@@ -705,7 +715,13 @@ func (e Env) cockpitSession(epic core.SessionKey) (json.RawMessage, error) {
 		Members: []ViewMember{}, Obligations: []ViewObligation{}, Activity: []ViewMessage{}, ControlPlane: []ViewMessage{},
 		CoverageGaps: []CoverageGap{{Kind: GapNoView, Note: "the session's watcher has not written the view yet"}},
 		Sources:      []string{"lifecycle.json"}}
-	if v.OpenedBy, v.Stopped, err = e.epicMarks(epic.SessionID); err != nil {
+	if hasState {
+		o, _, err := e.Store.EpicOrigin(epic.SessionID)
+		if err != nil {
+			return nil, err
+		}
+		v.OpenedBy, v.Stopped, v.Progress, v.GrantRevision = o.OpenedBy, st.Stopped != nil, st.Progress, st.GrantRevision
+	} else if v.OpenedBy, v.Stopped, err = e.epicMarks(epic.SessionID); err != nil {
 		return nil, err
 	}
 	if hb, ok, err := e.Store.HandBack(epic.SessionID); err != nil {
@@ -764,9 +780,18 @@ func (v viewUndecodable) Unwrap() error { return v.err }
 // viewUndecodable error, with the summary built from the rest.
 func (e Env) cockpitEpicView(epic core.SessionKey) (CockpitEpic, *SessionView, error) {
 	c := CockpitEpic{SessionID: epic.SessionID, Server: epic.Server}
-	if lc, ok, err := e.Store.EpicLifecycle(epic.SessionID); err != nil {
+	st, hasState, err := e.Store.EpicStateOf(epic.SessionID)
+	if err != nil {
 		return c, nil, err
-	} else if ok {
+	}
+	var lc store.EpicLifecycle
+	hasLC := false
+	if hasState && st.Lifecycle != nil {
+		lc, hasLC = *st.Lifecycle, true
+	} else if lc, hasLC, err = e.Store.EpicLifecycle(epic.SessionID); err != nil {
+		return c, nil, err
+	}
+	if hasLC {
 		c.Lifecycle, c.Name, c.Dir = showLifecycle(lc), lc.Name, lc.Dir
 		if c.Server == "" {
 			c.Server = lc.Server
@@ -775,8 +800,14 @@ func (e Env) cockpitEpicView(epic core.SessionKey) (CockpitEpic, *SessionView, e
 			c.Obligation = ObligationHandBack
 		}
 	}
-	var err error
-	if c.OpenedBy, c.Stopped, err = e.epicMarks(epic.SessionID); err != nil {
+	if hasState {
+		o, _, err := e.Store.EpicOrigin(epic.SessionID)
+		if err != nil {
+			return c, nil, err
+		}
+		c.OpenedBy, c.Stopped = o.OpenedBy, st.Stopped != nil
+		c.GrantRevision, c.Progress = st.GrantRevision, st.Progress
+	} else if c.OpenedBy, c.Stopped, err = e.epicMarks(epic.SessionID); err != nil {
 		return c, nil, err
 	}
 	if hb, ok, err := e.Store.HandBack(epic.SessionID); err != nil {
@@ -814,6 +845,8 @@ func (e Env) cockpitEpicView(epic core.SessionKey) (CockpitEpic, *SessionView, e
 		c.GoalPath = v.GoalPath
 	}
 	c.Narrative = v.Narrative
-	c.Progress = v.Progress
+	if c.Progress == nil {
+		c.Progress = v.Progress
+	}
 	return c, &v, nil
 }

@@ -913,7 +913,7 @@ func (e Env) obligationNotice(ctx context.Context, rec agent) string {
 				continue
 			}
 		}
-		lc, ok, err := e.Store.EpicLifecycle(l.Epic.SessionID)
+		lc, ok, err := e.epicLifecycleOf(l.Epic.SessionID)
 		if err != nil || !ok || lc.State != store.EpicHandBack {
 			continue
 		}

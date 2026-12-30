@@ -378,8 +378,9 @@ func (x ProjectEpic) item() core.ProjectItem {
 // say everything.
 const projectNameShort = 24
 
-// projectEpics is every open Epic that belongs to d, with the entries nothing has
-// answered (epicWaits), those that wait first and then by name.
+// projectEpics is every open Epic that belongs to d, with what it waits on
+// from its committed EpicState (openWaits), those that wait first and then by
+// name.
 func (e Env) projectEpics(d core.Project) ([]ProjectEpic, error) {
 	links, err := e.Store.Links()
 	if err != nil {
@@ -401,17 +402,17 @@ func (e Env) projectEpics(d core.Project) ([]ProjectEpic, error) {
 		} else if st != epicOpen {
 			continue
 		}
-		lc, _, err := e.Store.EpicLifecycle(session)
+		lc, _, err := e.epicLifecycleOf(session)
 		if err != nil {
 			return nil, err
 		}
-		waits, err := e.epicWaits(l.Hub.Dir(), session)
+		waits, err := e.openWaits(l.Hub.Dir(), session)
 		if err != nil {
 			return nil, err
 		}
-		x := ProjectEpic{SessionID: session, Name: lc.Name, LifecycleState: lc.State, Waits: takeWaits(waits)}
+		x := ProjectEpic{SessionID: session, Name: lc.Name, LifecycleState: lc.State, Waits: takeWaitsOf(waits)}
 		for _, w := range waits {
-			x.what = append(x.what, entryWhat(w))
+			x.what = append(x.what, interventionWhat(w.Intervention))
 		}
 		out = append(out, x)
 	}

@@ -67,6 +67,9 @@ func newStillWorld(t *testing.T) *stillWorld {
 	for _, h := range []core.Handle{"codex-01", "codex-02", "codex-03"} {
 		w.turn(h, core.TurnIdle)
 	}
+	if err := w.projectLifecycle(context.Background(), w.key.SessionID, w.clock); err != nil {
+		t.Fatal(err)
+	}
 	return w
 }
 
@@ -360,10 +363,20 @@ func TestWhatIsNoStandstill(t *testing.T) {
 	keep := func(kind, subject string) func(w *stillWorld) {
 		return func(w *stillWorld) {
 			w.t.Helper()
+			ctx := context.Background()
 			w.clock = w.clock.Add(time.Second)
-			if _, _, err := w.Store.AppendHubInbox(context.Background(), w.hub, store.HubInboxEntry{Epic: w.key.SessionID, HubKey: core.NewHubKey(fakeServer, w.hub),
-				Kind: kind, Subject: subject, By: "codex-01", Body: "which one?", HandBackSeq: 1, DedupeKey: kind + subject}, w.clock); err != nil {
+			x, _, err := w.Store.AppendHubInbox(ctx, w.hub, store.HubInboxEntry{Epic: w.key.SessionID, HubKey: core.NewHubKey(fakeServer, w.hub),
+				Kind: kind, Subject: subject, By: "codex-01", Body: "which one?", HandBackSeq: 1, DedupeKey: kind + subject}, w.clock)
+			if err != nil {
 				w.t.Fatal(err)
+			}
+			switch kind {
+			case store.InboxHandBack:
+				w.noteHandBackIntervention(ctx, w.key.SessionID, store.HandBackRef{Seq: 1, Digest: "sha256:hb1", By: "codex-01", At: x.At}, &x, x.At)
+			case store.InboxAttention:
+				if err := w.noteInterventionOfAttention(ctx, w.key.SessionID, x); err != nil {
+					w.t.Fatal(err)
+				}
 			}
 		}
 	}
@@ -413,7 +426,15 @@ func TestWhatIsNoStandstill(t *testing.T) {
 		"a dialog for the user": {set: status("block:n", rex.Status{State: "blocked", App: "codex"})},
 		"a hand-back":           {set: keep(store.InboxHandBack, "")},
 		"a question":            {set: keep(store.InboxAttention, attentionQuestion)},
-		"a flare":               {set: keep(store.InboxAttention, "lead_flag_blocked")},
+		"an amendment": {set: func(w *stillWorld) {
+			w.clock = w.clock.Add(time.Second)
+			w.noteAmendmentIntervention(context.Background(), store.Amendment{AmID: "am-1", SessionID: w.key.SessionID, HubDir: w.hub, BaseRevision: 1, Words: "expand scope"}, store.AmendProposed, 0, nil, w.clock)
+		}},
+		"a flare": {set: keep(store.InboxAttention, "lead_flag_blocked")},
+		"a flare with an untargeted word after it": {set: func(w *stillWorld) {
+			keep(store.InboxAttention, "lead_flag_blocked")(w)
+			keep(store.InboxOperator, "go on")(w)
+		}},
 		"a turn error of the lead, which waits for nobody": {told: true, set: keep(store.InboxAttention, attentionLeadError)},
 		"a hand-back that was answered": {told: true, set: func(w *stillWorld) {
 			keep(store.InboxHandBack, "")(w)
@@ -436,6 +457,9 @@ func TestWhatIsNoStandstill(t *testing.T) {
 		}},
 		"a stop of the Epic": {set: func(w *stillWorld) {
 			if err := w.Store.PutEpicStop(store.EpicStop{SessionID: w.key.SessionID, By: "claude-09", At: w.clock}); err != nil {
+				w.t.Fatal(err)
+			}
+			if err := w.projectStop(context.Background(), w.key.SessionID, w.clock); err != nil {
 				w.t.Fatal(err)
 			}
 		}},
