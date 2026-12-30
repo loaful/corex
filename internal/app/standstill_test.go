@@ -428,7 +428,13 @@ func TestWhatIsNoStandstill(t *testing.T) {
 		"a question":            {set: keep(store.InboxAttention, attentionQuestion)},
 		"an amendment": {set: func(w *stillWorld) {
 			w.clock = w.clock.Add(time.Second)
-			w.noteAmendmentIntervention(context.Background(), store.Amendment{AmID: "am-1", SessionID: w.key.SessionID, HubDir: w.hub, BaseRevision: 1, Words: "expand scope"}, store.AmendProposed, 0, nil, w.clock)
+			a := store.Amendment{AmID: "am-1", SessionID: w.key.SessionID, HubDir: w.hub, BaseRevision: 1, Words: "expand scope", ProposedAt: w.clock}.Sealed()
+			if err := w.Store.PutAmendment(a, nil); err != nil {
+				w.t.Fatal(err)
+			}
+			if err := w.reconcileAmendments(context.Background(), w.key.SessionID, w.clock); err != nil {
+				w.t.Fatal(err)
+			}
 		}},
 		"a flare": {set: keep(store.InboxAttention, "lead_flag_blocked")},
 		"a flare with an untargeted word after it": {set: func(w *stillWorld) {

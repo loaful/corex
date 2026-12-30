@@ -597,12 +597,13 @@ func (e Env) refreshMovedView(ctx context.Context, key core.SessionKey) (Session
 	return r.SessionView, err
 }
 
-// watchAttention keeps in the Epic's Hub inbox, once per wait, each live
-// member of session key whose attention marks a wait on the user (attention),
-// rings the Hub's personal agent for it, and resolves any open dialog_wait
-// intervention whose dialog cleared, whose member moved to a newer dialog,
-// turn, or incarnation, or whose member departed. When evidence for a member
-// cannot be read, its open dialog_wait interventions are preserved.
+// watchAttention keeps in the Epic's Hub inbox, once per exact dialog
+// occurrence, each live member of session key whose HealthMark shows a wait
+// on the user (activeDialogOf), rings the Hub's personal agent for it, and
+// resolves any open dialog_wait intervention whose dialog cleared, whose
+// member moved to a newer dialog, turn, or incarnation, or whose member
+// departed. When evidence for a member cannot be read, its open dialog_wait
+// interventions are preserved.
 func (e Env) watchAttention(ctx context.Context, key core.SessionKey) error {
 	members, err := e.sessionMembers(key)
 	if err != nil {
@@ -618,33 +619,31 @@ func (e Env) watchAttention(ctx context.Context, key core.SessionKey) error {
 			continue
 		}
 		live[r.Handle] = r
-		marks, err := e.attention(r)
+		mark, occKey, active, err := e.activeDialogOf(r)
 		if err != nil {
 			errs = append(errs, err)
 			unreadable[r.Handle] = true
 			continue
 		}
-		for _, m := range marks {
-			since, ok := strings.CutPrefix(m, attentionWaiting+"@")
-			if !ok {
-				continue
-			}
-			hasActiveMark[r.Handle] = true
-			body := fmt.Sprintf("%s (%s) in Epic %s has waited on the user since %s: a prompt or dialog in its pane needs an answer only the user gives. `corex epic show %s --fields members` shows it.", r.Handle, r.Role, r.SessionID, since, r.SessionID)
-			kept, err := e.keepAttentionInHub(ctx, r, attentionWaiting, since, body)
-			if err != nil {
-				errs = append(errs, err)
-				unreadable[r.Handle] = true
-				continue
-			}
-			if kept != nil {
-				e.ringHub(ctx, *kept)
-				if src, ok := rowSource(*kept); ok {
-					if activeIDs[r.Handle] == nil {
-						activeIDs[r.Handle] = map[string]bool{}
-					}
-					activeIDs[r.Handle][rowInterventionID(store.InterventionDialogWait, src)] = true
+		if !active {
+			continue
+		}
+		hasActiveMark[r.Handle] = true
+		since := mark.BlockedSince.UTC().Format(time.RFC3339)
+		body := fmt.Sprintf("%s (%s) in Epic %s has waited on the user since %s: a prompt or dialog in its pane needs an answer only the user gives. `corex epic show %s --fields members` shows it.", r.Handle, r.Role, r.SessionID, since, r.SessionID)
+		kept, err := e.keepAttentionInHub(ctx, r, attentionWaiting, occKey, body)
+		if err != nil {
+			errs = append(errs, err)
+			unreadable[r.Handle] = true
+			continue
+		}
+		if kept != nil {
+			e.ringHub(ctx, *kept)
+			if src, ok := rowSource(*kept); ok {
+				if activeIDs[r.Handle] == nil {
+					activeIDs[r.Handle] = map[string]bool{}
 				}
+				activeIDs[r.Handle][rowInterventionID(store.InterventionDialogWait, src)] = true
 			}
 		}
 	}

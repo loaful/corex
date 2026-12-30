@@ -94,19 +94,21 @@ func (e Env) projectLifecycle(ctx context.Context, session string, at time.Time)
 		if lifecycleSame && closed {
 			return nil
 		}
+		// projectLifecycle seeds r1 origin grant metadata on opening; grant
+		// revision advancement past r1 belongs solely to reconcileAmendments so
+		// GrantRevision never publishes ahead of settling its approved
+		// amendment and invalidated siblings.
 		grantChanged := false
-		if x.OriginContract == "" {
+		if x.OriginContract == "" || x.GrantRevision == 0 {
 			if g, ok, err := e.Store.Grant(session); err == nil && ok {
-				if g.Contract != "" || g.ContractSHA256 != "" {
+				if x.OriginContract == "" && (g.Contract != "" || g.ContractSHA256 != "") {
 					x.OriginContract, x.OriginContractSHA256 = g.Contract, g.ContractSHA256
 					grantChanged = true
 				}
-			}
-		}
-		if chain, err := e.grantChain(session); err == nil && len(chain.Links) > 0 {
-			if rev := chain.Head().Revision; rev > x.GrantRevision {
-				x.GrantRevision = rev
-				grantChanged = true
+				if x.GrantRevision == 0 {
+					x.GrantRevision = 1
+					grantChanged = true
+				}
 			}
 		}
 		if lifecycleSame && !grantChanged {

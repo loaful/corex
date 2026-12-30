@@ -336,15 +336,34 @@ func TestHandBackAndAmendmentInterventionsResolveByTheirOwnObject(t *testing.T) 
 		t.Fatalf("the second hand-back: %+v", h2)
 	}
 
-	a := store.Amendment{AmID: "am-1", SessionID: session, HubDir: hub, BaseRevision: 1, Words: "also cover logout"}
+	a := store.Amendment{AmID: "am-1", SessionID: session, HubDir: hub, BaseRevision: 1, Words: "also cover logout", ProposedAt: at.Add(2 * time.Minute)}.Sealed()
+	if err := e.Store.PutAmendment(a, nil); err != nil {
+		t.Fatal(err)
+	}
 	occ := amendmentOccurrence(hub, "am-1")
-	if err := e.noteAmendmentIntervention(ctx, a, store.AmendProposed, 0, nil, at.Add(2*time.Minute)); err != nil {
+	if err := e.reconcileAmendments(ctx, session, at.Add(2*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	if x := interventionOf(t, e, session, store.InterventionAmendment, occ); x.Status != store.InterventionOpen || x.AmendID != "am-1" {
 		t.Fatalf("the proposed amendment: %+v", x)
 	}
-	if err := e.noteAmendmentIntervention(ctx, a, store.AmendApproved, 2, nil, at.Add(3*time.Minute)); err != nil {
+	if _, err := e.Store.PutGrant(store.Grant{Asked: "go", RelayedBy: "claude-09", RelayedRole: core.GrantRolePersonal, RelayedAt: at, SessionID: session}); err != nil {
+		t.Fatal(err)
+	}
+	chain, _, err := e.Store.GrantChain(session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head := chain.Head()
+	if err := e.Store.PutRevision(store.Revision{
+		Revision: 2, SessionID: session,
+		Supersedes: store.Supersedes{Revision: head.Revision, Path: head.Path, SHA256: head.SHA256},
+		Proposal:   a,
+		Approval:   store.Approval{ApprovedVia: store.ApprovedHumanGate, ApprovedAt: at.Add(3 * time.Minute)},
+	}, nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.reconcileAmendments(ctx, session, at.Add(3*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	if x := interventionOf(t, e, session, store.InterventionAmendment, occ); x.Status != store.InterventionResolved || x.ResolvedReason != resolveApproved {
@@ -2175,7 +2194,9 @@ func TestLegacyGrantMetadataBackfillsWithJournalEvent(t *testing.T) {
 		t.Fatalf("sweep did not backfill grant metadata: %+v %v", st, err)
 	}
 	changes, _, _, err := e.Store.JournalSince(hub, 0, 100)
-	if err != nil || !slices.ContainsFunc(changes, func(c store.JournalEntry) bool { return c.Session == key.SessionID && c.Event == epicEventGrant && c.Rev == st.StateSeq }) {
+	if err != nil || !slices.ContainsFunc(changes, func(c store.JournalEntry) bool {
+		return c.Session == key.SessionID && c.Event == epicEventGrant && c.Rev == st.StateSeq
+	}) {
 		t.Fatalf("expected epic_grant journal entry at rev %d, got %+v (%v)", st.StateSeq, changes, err)
 	}
 	// Direct projectLifecycle with matching lifecycle and already-populated grant is a no-op.
@@ -2187,14 +2208,170 @@ func TestLegacyGrantMetadataBackfillsWithJournalEvent(t *testing.T) {
 	if stAfter.StateSeq != seqBefore {
 		t.Fatalf("no-op projectLifecycle bumped StateSeq from %d to %d", seqBefore, stAfter.StateSeq)
 	}
-	// Approval with no open amendment intervention still publishes epic_grant.
-	a := store.Amendment{AmID: "am-9", SessionID: key.SessionID, HubDir: hub, BaseRevision: 1, Words: "r2"}
-	if err := e.noteAmendmentIntervention(ctx, a, store.AmendApproved, 2, nil, e.Now().Add(2*time.Minute)); err != nil {
+	// Notarizing a revision when no open amendment intervention was present
+	// still advances GrantRevision and publishes epic_grant through the real
+	// reconcileAmendments / sweepHub path.
+	chain, _, err := e.Store.GrantChain(key.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head := chain.Head()
+	a := store.Amendment{AmID: "am-9", SessionID: key.SessionID, HubDir: hub, BaseRevision: 1, BaseGrantSHA256: head.SHA256, Words: "r2", ProposedAt: e.Now().Add(time.Minute)}.Sealed()
+	if err := e.Store.PutRevision(store.Revision{
+		Revision: 2, SessionID: key.SessionID,
+		Supersedes: store.Supersedes{Revision: head.Revision, Path: head.Path, SHA256: head.SHA256},
+		Proposal:   a,
+		Approval:   store.Approval{ApprovedVia: store.ApprovedHumanGate, ApprovedAt: e.Now().Add(2 * time.Minute)},
+	}, nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.reconcileAmendments(ctx, key.SessionID, e.Now().Add(2*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	st2, _, _ := e.Store.EpicStateOf(key.SessionID)
 	changes2, _, _, _ := e.Store.JournalSince(hub, changes[len(changes)-1].Seq, 100)
 	if st2.GrantRevision != 2 || !slices.ContainsFunc(changes2, func(c store.JournalEntry) bool { return c.Event == epicEventGrant && c.Rev == st2.StateSeq }) {
 		t.Fatalf("approval without open intervention did not publish epic_grant: st=%+v changes=%+v", st2, changes2)
+	}
+}
+
+// S1-3 (Round 2): Crashing right after PutRevision(r2) — before recordApproved
+// and voidSiblings — leaves both the approved amendment and its r1 sibling
+// unprojected. Even if lifecycle.json also requires reconciliation first,
+// projectLifecycle never publishes GrantRevision=2 ahead of settling
+// amendments, and sweepHub's reconcileAmendments advances GrantRevision to 2
+// while settling both the approved proposal and its stale_base sibling in one
+// atomic state commit.
+func TestPutRevisionCrashRecoverySettlesApprovedAndSiblingsTogether(t *testing.T) {
+	e, hubA, _ := amendWorld(t)
+	ctx := context.Background()
+	hubB := physical(t, t.TempDir())
+	if err := e.Store.PutLink(core.Link{Hub: core.NewHubKey(fakeServer, hubB), Epic: core.SessionKey{Server: fakeServer, SessionID: "session:e"}}); err != nil {
+		t.Fatal(err)
+	}
+	pA := proposeOK(t, e, userEnv, AmendRequest{Hub: hubA, Asked: "approve A", OpID: "op-a"})
+	pB := proposeOK(t, e, userEnv, AmendRequest{Hub: hubB, Asked: "sibling B", OpID: "op-b"})
+
+	// Simulate crash right after PutRevision(r2) for pA before recordApproved/voidSiblings,
+	// and also dirty lifecycle.json so projectLifecycle runs before reconcileAmendments.
+	chain, _, err := e.Store.GrantChain("session:e")
+	if err != nil {
+		t.Fatal(err)
+	}
+	head := chain.Head()
+	aA, ok, err := e.Store.Amendment("session:e", hubA, pA.AmID)
+	if err != nil || !ok {
+		t.Fatalf("load amendment A: %v %v", ok, err)
+	}
+	if err := e.Store.PutRevision(store.Revision{
+		Revision: 2, SessionID: "session:e",
+		Supersedes: store.Supersedes{Revision: head.Revision, Path: head.Path, SHA256: head.SHA256},
+		Proposal:   aA,
+		Approval:   store.Approval{ApprovedVia: store.ApprovedHumanGate, ApprovedAt: e.Now().Add(time.Minute)},
+	}, nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	lc, _, _ := e.Store.EpicLifecycle("session:e")
+	lc.UpdatedAt = e.Now().Add(2 * time.Minute)
+	if err := e.Store.PutEpicLifecycle(lc); err != nil {
+		t.Fatal(err)
+	}
+
+	// projectLifecycle alone must NOT advance GrantRevision past r1 while amendments are unsettled.
+	if err := e.projectLifecycle(ctx, "session:e", e.Now().Add(2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	stMid, _, _ := e.Store.EpicStateOf("session:e")
+	if stMid.GrantRevision >= 2 {
+		t.Fatalf("projectLifecycle published r%d ahead of settling amendments: %+v", stMid.GrantRevision, stMid)
+	}
+
+	// Hub sweep settles r2, the approved amendment, and the stale_base sibling in one commit.
+	if err := e.sweepHub(ctx, core.NewHubKey(fakeServer, hubA), nil); err != nil {
+		t.Fatal(err)
+	}
+	stAfter, _, _ := e.Store.EpicStateOf("session:e")
+	if stAfter.GrantRevision != 2 {
+		t.Fatalf("expected GrantRevision=2 after sweep, got %+v", stAfter)
+	}
+	itA := stAfter.Intervention(amendmentInterventionID(hubA, pA.AmID))
+	itB := stAfter.Intervention(amendmentInterventionID(hubB, pB.AmID))
+	if itA == nil || itA.Status != store.InterventionResolved || itA.ResolvedReason != resolveApproved {
+		t.Fatalf("approved amendment after crash recovery: %+v", itA)
+	}
+	if itB == nil || itB.Status != store.InterventionResolved || itB.ResolvedReason != resolveVoid {
+		t.Fatalf("stale_base sibling after crash recovery: %+v", itB)
+	}
+	if waitsB, err := e.openWaits(hubB, "session:e"); err != nil || len(waitsB) != 0 {
+		t.Fatalf("stale_base sibling remained in Hub B waits: %+v %v", waitsB, err)
+	}
+}
+
+// S1-5 (Round 2): Hub inbox recovery settles a historical waiting_on_the_human
+// row as resolved when the dialog has already cleared (never advertising it as
+// open), and two distinct BlockedOn dialogs starting within the same second
+// receive distinct occurrence keys and do not collide.
+func TestDialogRecoveryDoesNotReopenClearedDialogAndSeparatesSameSecondDialogs(t *testing.T) {
+	w := newStillWorld(t)
+	ctx := context.Background()
+	reviewer := recordOf(t, w.Env, "codex-02")
+	hubKey := core.NewHubKey(fakeServer, w.hub)
+
+	// Part A: append-before-projection crash boundary — row in inbox, no state
+	// intervention yet, dialog already cleared in HealthMark -> sweepHub must
+	// recover it already resolved, never open.
+	if _, _, err := w.Store.AppendHubInbox(ctx, w.hub, store.HubInboxEntry{
+		Epic: w.key.SessionID, HubKey: hubKey, Kind: store.InboxAttention, Subject: attentionWaiting,
+		By: reviewer.Handle, Body: "historical wait", DedupeKey: attentionDedupeKey(w.key.SessionID, reviewer.Handle, attentionWaiting, "old-cleared"),
+	}, w.clock); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.sweepHub(ctx, hubKey, nil); err != nil {
+		t.Fatal(err)
+	}
+	if waits, err := w.openWaits(w.hub, w.key.SessionID); err != nil || len(waits) != 0 {
+		t.Fatalf("recovered cleared dialog_wait was opened: %+v %v", waits, err)
+	}
+
+	// Part B: two distinct BlockedOn dialogs whose start times fall in the same
+	// second produce distinct occurrences; clearing the first and starting the
+	// second opens a new dialog_wait instead of reusing the resolved one.
+	base := w.asked.Truncate(time.Second).Add(2 * time.Minute)
+	w.clock = base.Add(core.StuckFor + 2*time.Second)
+	if err := w.Store.PutHealthMark(reviewer.BlockID, store.HealthMark{
+		BlockedSince: base.Add(100 * time.Millisecond),
+		BlockedBy:    turnKey(reviewer),
+		BlockedOn:    "status:dialog-a",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.watchAttention(ctx, w.key); err != nil {
+		t.Fatal(err)
+	}
+	waits1, err := w.openWaits(w.hub, w.key.SessionID)
+	if err != nil || len(waits1) != 1 {
+		t.Fatalf("first dialog_wait: %+v %v", waits1, err)
+	}
+	// Clear first dialog.
+	if err := w.Store.PutHealthMark(reviewer.BlockID, store.HealthMark{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.watchAttention(ctx, w.key); err != nil {
+		t.Fatal(err)
+	}
+	// Start second distinct dialog within the exact same second as the first.
+	if err := w.Store.PutHealthMark(reviewer.BlockID, store.HealthMark{
+		BlockedSince: base.Add(500 * time.Millisecond),
+		BlockedBy:    turnKey(reviewer),
+		BlockedOn:    "status:dialog-b",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.watchAttention(ctx, w.key); err != nil {
+		t.Fatal(err)
+	}
+	waits2, err := w.openWaits(w.hub, w.key.SessionID)
+	if err != nil || len(waits2) != 1 || waits2[0].Intervention.ID == waits1[0].Intervention.ID {
+		t.Fatalf("second same-second dialog_wait collided with first: first=%+v second=%+v err=%v", waits1, waits2, err)
 	}
 }

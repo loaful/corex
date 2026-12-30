@@ -35,14 +35,14 @@ const interventionEscalateAfter = 30 * time.Minute
 
 // resolution reasons, what a resolved_reson says closed the intervention.
 const (
-	resolveAnswered   = "answered"    // the Operator answered this question
-	resolveDisposed   = "disposed"    // the Operator answered this flag in place
-	resolveApproved   = "approved"    // the amendment was approved
-	resolveDropped    = "dropped"     // the amendment was dropped
-	resolveVoid       = "void"        // the amendment became void
-	resolveSuperseded = "superseded"  // a newer hand-back replaced it
-	resolveClosed     = "epic_closed" // the Epic closed
-	resolveWithdrawn  = "withdrawn"   // the leader withdrew it
+	resolveAnswered   = "answered"        // the Operator answered this question
+	resolveDisposed   = "disposed"        // the Operator answered this flag in place
+	resolveApproved   = "approved"        // the amendment was approved
+	resolveDropped    = "dropped"         // the amendment was dropped
+	resolveVoid       = "void"            // the amendment became void
+	resolveSuperseded = "superseded"      // a newer hand-back replaced it
+	resolveClosed     = "epic_closed"     // the Epic closed
+	resolveWithdrawn  = "withdrawn"       // the leader withdrew it
 	resolveRecovered  = "recovered"       // the fault ended: the lead took a new turn
 	resolveTakenOver  = "taken_over"      // revive brought a lead back
 	resolveCleared    = "cleared"         // the dialog cleared or the member moved on
@@ -611,13 +611,15 @@ func (e Env) noteInterventionOfAttention(ctx context.Context, session string, x 
 }
 
 // settleAttentionRow decides the state the occurrence of an inbox row opens
-// in, before anything is published or claimed, from the inbox itself: a
-// delivered operator reply already answered it, a later hand-back superseded
-// it, or a reply whose delivery is not known still holds it (recoveredResolution).
+// in, before anything is published or claimed, from authoritative current
+// state: for dialog_wait, whether that exact dialog is still active on its
+// live member; for questions and flags, whether a delivered operator reply
+// already answered it, a later hand-back superseded it, or a reply whose
+// delivery is not known still holds it (recoveredResolution).
 // Every path that first materializes an existing row asks this — the lead's
 // command and its retry, a hub reply, the Hub's sweep — so none of them can
-// reopen what the inbox shows ended, or answer past a reply that may have
-// landed. entries, when given, are the Epic's rows of x's Hub.
+// reopen what already ended, or answer past a reply that may have landed.
+// entries, when given, are the Epic's rows of x's Hub.
 func (e Env) settleAttentionRow(ctx context.Context, req *InterventionRequest, x store.HubInboxEntry, entries []store.HubInboxEntry) {
 	if isFaultKind(req.Kind) {
 		// A continuous fault is settled by its lead's recovery, not by the
@@ -625,6 +627,12 @@ func (e Env) settleAttentionRow(ctx context.Context, req *InterventionRequest, x
 		return
 	}
 	if st, found, err := e.Store.EpicStateOf(req.Session); err == nil && found && st.Intervention(InterventionID(req.Kind, req.Occurrence)) != nil {
+		return
+	}
+	if req.Kind == store.InterventionDialogWait {
+		if reason, at := e.dialogSettled(req.Session, x); reason != "" {
+			req.ResolvedReason, req.ResolvedAt = reason, at
+		}
 		return
 	}
 	dir := x.HubKey.Dir()
@@ -645,6 +653,64 @@ func (e Env) settleAttentionRow(ctx context.Context, req *InterventionRequest, x
 		return
 	}
 	req.Answer = claim
+}
+
+// dialogOccurrenceKey uniquely names an agent's waiting dialog episode from
+// its exact HealthMark timestamp, dialog key, pane block, and process
+// incarnation so distinct dialogs within the same second never collide.
+func (e Env) dialogOccurrenceKey(r agent, mark store.HealthMark) string {
+	parts := []string{mark.BlockedSince.UTC().Format(time.RFC3339Nano)}
+	if mark.BlockedOn != "" {
+		parts = append(parts, mark.BlockedOn)
+	}
+	if r.BlockID != "" {
+		parts = append(parts, r.BlockID)
+	}
+	if inc := e.incarnationOf(r.Handle); inc != "" {
+		parts = append(parts, inc)
+	}
+	return strings.Join(parts, "|")
+}
+
+// activeDialogOf reports whether live member r currently has an active
+// waiting-on-human dialog in its HealthMark, returning the mark and exact
+// occurrence key. A read error returns err so callers preserve open records.
+func (e Env) activeDialogOf(r agent) (mark store.HealthMark, occKey string, active bool, err error) {
+	mark, err = e.Store.HealthMark(r.BlockID)
+	if err != nil {
+		return mark, "", false, err
+	}
+	if mark.BlockedSince.IsZero() || mark.BlockedBy != turnKey(r) || e.Now().Sub(mark.BlockedSince) < core.StuckFor {
+		return mark, "", false, nil
+	}
+	return mark, e.dialogOccurrenceKey(r, mark), true, nil
+}
+
+// dialogSettled reports whether the waiting_on_the_human row x of session is
+// already over according to current member and HealthMark evidence. Returns
+// "" when the dialog is still active or evidence could not be read.
+func (e Env) dialogSettled(session string, x store.HubInboxEntry) (string, time.Time) {
+	now := e.Now().UTC()
+	r, ok, err := e.agentOf(x.By)
+	if err != nil {
+		return "", time.Time{}
+	}
+	if !ok || !r.Live() || r.SessionID != session {
+		return resolveDeparted, now
+	}
+	mark, occKey, active, err := e.activeDialogOf(r)
+	if err != nil {
+		return "", time.Time{}
+	}
+	if !active {
+		return resolveCleared, now
+	}
+	wantKey := attentionDedupeKey(session, r.Handle, attentionWaiting, occKey)
+	legacyKey := attentionDedupeKey(session, r.Handle, attentionWaiting, mark.BlockedSince.UTC().Format(time.RFC3339))
+	if x.DedupeKey != wantKey && x.DedupeKey != legacyKey {
+		return resolveCleared, now
+	}
+	return "", time.Time{}
 }
 
 // attentionIntervention is the request that records the intervention of the
@@ -954,58 +1020,25 @@ func amendmentInterventionID(hubDir, amID string) string {
 	return InterventionID(store.InterventionAmendment, amendmentOccurrence(hubDir, amID))
 }
 
-// noteAmendmentIntervention opens the amendment's intervention when it is
-// proposed, and resolves it when it is approved, dropped, or void (advancing
-// GrantRevision in the same commit on approval).
-func (e Env) noteAmendmentIntervention(ctx context.Context, a store.Amendment, state string, revision int, row *store.HubInboxEntry, at time.Time) error {
-	occ := amendmentOccurrence(a.HubDir, a.AmID)
-	if state == store.AmendProposed {
-		req := InterventionRequest{Session: a.SessionID, Kind: store.InterventionAmendment,
-			Occurrence: occ, Hub: a.HubDir, AmendID: a.AmID, By: a.ProposedBy, Subject: a.AmID + " " + state, Summary: amendSummary(a), At: at}
-		if row != nil {
-			if src, ok := rowSource(*row); ok {
-				req.Source = &src
-			}
-		}
-		_, _, err := e.openIntervention(ctx, req)
+// reconcileAmendments acquires LockEpicLifecycle and projects every sealed
+// amendment proposal, its outcome, invalidated stale_base siblings, and the
+// notarized grant chain of session onto EpicState in one atomic commit.
+func (e Env) reconcileAmendments(ctx context.Context, session string, at time.Time) error {
+	unlock, err := e.Store.LockEpicLifecycle(ctx)
+	if err != nil {
 		return err
 	}
-	if reason := amendmentResolution(state); reason != "" {
-		id := InterventionID(store.InterventionAmendment, occ)
-		at = at.UTC()
-		if at.IsZero() {
-			at = e.Now().UTC()
-		}
-		return e.commitProjection(ctx, a.SessionID, at, func(st *store.EpicState, targets []string) error {
-			var res []store.Resolution
-			if x := st.Intervention(id); x != nil && x.Status == store.InterventionOpen {
-				t := at
-				x.Status, x.ResolvedAt, x.ResolvedReason = store.InterventionResolved, &t, reason
-				res = append(res, store.Resolution{ID: x.ID, Reason: reason})
-			}
-			grantChanged := false
-			if state == store.AmendApproved && revision > st.GrantRevision {
-				st.GrantRevision = revision
-				grantChanged = true
-			}
-			if len(res) > 0 {
-				st.Note(at, targets, store.Change{Kind: store.JournalUpsert, Event: "intervention_resolved", Resolved: res})
-			} else if grantChanged {
-				st.Note(at, targets, store.Change{Kind: store.JournalUpsert, Event: epicEventGrant})
-			}
-			return nil
-		})
-	}
-	return nil
+	defer unlock()
+	return e.reconcileAmendmentsLocked(ctx, session, at)
 }
 
-// reconcileAmendments projects every sealed amendment proposal, its outcome,
-// and the notarized grant chain of session onto EpicState in one atomic
-// commit. Used by writes, retries, and Hub sweep recovery so a crash between
-// PutAmendment/PutAmendOutcome/PutRevision and state projection never leaves
-// EpicState stale, and legacy unscoped Phase A amendment occurrences are
-// migrated cleanly to Hub-scoped IDs.
-func (e Env) reconcileAmendments(ctx context.Context, session string, at time.Time) error {
+// reconcileAmendmentsLocked is reconcileAmendments when the caller already
+// holds LockEpicLifecycle. It is the single authoritative owner of grant-head
+// advancement and amendment intervention settlement across writes, retries,
+// and Hub sweep recovery: one serialized read of the notarized grant chain,
+// sealed proposals, and outcomes advances GrantRevision and settles both the
+// approved occurrence and any older-base siblings in one state commit.
+func (e Env) reconcileAmendmentsLocked(ctx context.Context, session string, at time.Time) error {
 	all, err := e.Store.Amendments(session)
 	if err != nil {
 		return err
@@ -1017,6 +1050,14 @@ func (e Env) reconcileAmendments(ctx context.Context, session string, at time.Ti
 	originGrant, hasOrigin, err := e.Store.Grant(session)
 	if err != nil {
 		return err
+	}
+	headRev := 0
+	var headAt time.Time
+	if hasChain && len(chain.Links) > 0 {
+		headRev = chain.Head().Revision
+		if rec := chain.RevisionOf(headRev); rec != nil {
+			headAt = rec.Approval.ApprovedAt
+		}
 	}
 	type item struct {
 		a          store.Amendment
@@ -1042,6 +1083,11 @@ func (e Env) reconcileAmendments(ctx context.Context, session string, at time.Ti
 			}
 			if ok {
 				it.state, it.resolvedAt = o.State, o.At
+			} else if headRev > 0 && a.BaseRevision < headRev {
+				// The notarized head already moved past this proposal's base
+				// (for example after a crash between PutRevision and voidSiblings):
+				// it is structurally void (stale_base).
+				it.state, it.resolvedAt = store.AmendVoid, headAt
 			}
 		}
 		if a.HubDir != "" {
@@ -1073,11 +1119,9 @@ func (e Env) reconcileAmendments(ctx context.Context, session string, at time.Ti
 			st.OriginContract, st.OriginContractSHA256 = originGrant.Contract, originGrant.ContractSHA256
 			metaChanged = true
 		}
-		if hasChain && len(chain.Links) > 0 {
-			if rev := chain.Head().Revision; rev > st.GrantRevision {
-				st.GrantRevision = rev
-				metaChanged = true
-			}
+		if headRev > st.GrantRevision {
+			st.GrantRevision = headRev
+			metaChanged = true
 		}
 		var opened, updated []string
 		var resolved []store.Resolution
