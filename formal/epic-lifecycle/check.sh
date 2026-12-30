@@ -11,6 +11,7 @@ default_cfgs=(
 	"$script_dir/EpicLifecycleChart.cfg"
 	"$script_dir/EpicLifecycleSlots.cfg"
 	"$script_dir/EpicLifecycleGrant.cfg"
+	"$script_dir/EpicLifecycleDelivery.cfg"
 )
 
 if [ "$#" -gt 0 ]; then
