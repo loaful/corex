@@ -6,9 +6,9 @@ summary: The Operator opens, watches, and closes Epics; the lead runs the goal, 
 
 An Epic is a Rex session with one lead, which runs the user's goal. The
 Operator opens, watches, and closes it: a personal agent
-(`agent join --role personal`), a top-level agent the user started with no
-role, or the user outside Rex. Anyone else, an Epic's agents and a run with
-`ME_LANE` set included, gets exit 6 `guard_denied`.
+(`agent join --role personal`), a top-level agent with no role, or the user
+outside Rex. Anyone else, an Epic's agents and a run with `ME_LANE` set
+included, gets exit 6 `guard_denied`.
 
 ## Open and close (the Operator)
 
@@ -20,9 +20,10 @@ corex epic close <session_id> --hand-back <seq> --asked "<the user's words>" --o
 `epic open` creates the Epic's Rex session with one agent, its lead: an
 `implementer` that runs the contract with skill `run-goal`, or with
 `--crew design` an `architect` (below). It links the Epic to your
-Hub (`--hub <dir>`, else yours or the default Hub; with none, `no_hub`) and
-exits 0 once the lead is adopted, naming `session_id`, `lead`, and
-`goal_path`. `--project <name>` opens it for a project (topic `project`). A failure part way exits 7 with what started in `data`.
+Hub (`--hub <dir>`, else yours or the default; none is `no_hub`) and exits 0
+once the lead is adopted, naming `session_id`, `lead`, `goal_path`.
+`--project <name>` opens it for a project (topic `project`); a failure part
+way exits 7 with what started in `data`.
 
 A delivery Epic in git starts its lead in a git-slot worktree on
 `epic/<name>-<hex>` from origin's (or the only remote's) fetched
@@ -34,13 +35,12 @@ missing `git-slot` use `--cwd` (`no_worktree`). `epic close` parks the slot;
 The user's words and the contract are kept read-only (the grant). A lead
 whose start notice says `complete: false` first reads it: `corex epic grant`.
 
-Give each `epic open` and `epic close` its own `--op-id`; a retry reruns the
-same command with it (`replayed: true`).
+Give each `epic open` and `epic close` its own `--op-id`; a retry reruns it (`replayed: true`).
 
 To close, check the hand-back (`epic show`) and name its seq: a newer one is
 refused (`hand_back_mismatch`). Close as the Hub's standing instruction says,
 or, with none, only on the user's words. `epic close` kills the session, parks its
-agents, and unlinks it. Unless the user says `--force`, it refuses while an
+agents, and unlinks it; unless the user says `--force`, it refuses while an
 agent works or holds unread mail, or its worktree is dirty or unpushed.
 
 ## Watch and read
@@ -59,7 +59,7 @@ Outside a personal pane, pass `--hub`; `--fields members,activity` gives more.
 
 The lead of a delivery Epic runs its goal contract with skill `run-goal`,
 which alone sets how many Slices run, in what order or side by side, and how
-the review goes and each finding is ruled. corex adds:
+the review goes. corex adds:
 
 - When run-goal calls for a reviewer, summon it:
   `corex agent summon reviewer --subject "<Slice>" --body @<brief> --progress S1=review`,
@@ -71,7 +71,7 @@ the review goes and each finding is ruled. corex adds:
 - `corex epic ask` what the contract says to ask (topic `client`).
 - End with `corex epic handback @<file>`.
 
-A goal set by hand in a Claude Code lead's pane is cleared with `/goal clear`.
+A hand-set Claude Code goal is cleared with `/goal clear`.
 
 On "council" (a score after it, "council 9", is the bar), fix known issues and
 run the checks first, then:
@@ -82,9 +82,8 @@ corex agent summon reviewer --council --cwd <worktree> --grant <file> --kind rev
 
 One seat per reviewer harness, each answering `SCORE: <n>/10`; report a
 missing seat, never substitute. Edit nothing while seats read. Put scores
-(seat by round) in the PR description; an unmet bar after run-goal's
-follow-up goes to the human with open findings. Reply format:
-`corex crew show --role reviewer --text`.
+(seat by round) in the PR description; an unmet bar goes to the human with
+open findings. Reply format: `corex crew show --role reviewer --text`.
 
 ## The lead's view
 
@@ -102,8 +101,8 @@ A stage that a message changes goes with it: `--progress S1=review` on
 `agent summon`, `mail send`, `mail reply`, and `epic handback`.
 
 `observed`, beside the lead's `progress`, is what corex saw since: commits on
-a Slice's `branch` (`implementing`), a review request whose subject names it
-(`review`), commits after the answer (`rework`); never `approved` or `done`.
+a Slice's `branch` (`implementing`), a review request naming it (`review`),
+commits after the answer (`rework`); never `approved` or `done`.
 
 ## Hand-back
 
@@ -121,7 +120,7 @@ come back to the lead.
 
 With `--crew design` an `architect` leads, read-only, with no `run-goal`. It
 follows the design crew's conventions (`corex crew show design --text`): it
-holds its harness's seat, convenes the rest with
+convenes the rest with
 `agent summon architect --council --cwd <dir>` (or one seat at a time with
 `--harness <other>`), drafts `spec.md` and goal files outside the repo, and
 hands them back byte for byte:
@@ -169,7 +168,9 @@ owner once, quoting the row; with none live, the row shows once on the user's
 desktop and waits. The owner opened the Epic or took it over: `hub take`
 returns its report, contract, and questions; a live owner's needs `--force`,
 only on the user's word. `hub send` and `hub reply` keep your
-words and mail the linked Epic's live lead as a control directive.
+words and mail the linked Epic's live lead as a control directive; a reply
+resolves only the entry it names, and an untargeted `hub send` resolves none
+(topic `client`).
 
 Keep a page's `store_id` with its `next_since`: on another `store_id`, read
 from `--since 0`.

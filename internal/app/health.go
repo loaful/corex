@@ -232,16 +232,31 @@ func (e Env) codexTurnError(ctx context.Context, loc Location, in HookInput) (de
 // clearTurnError ends the pane agent's error and limit marks when a new turn
 // of it starts or ends normally, touching disk only when one is set. A hook
 // from another agent (a `claude -p` the pane's agent runs, a Codex thread of a
-// shared daemon) leaves them alone.
-func (e Env) clearTurnError(kind core.Kind, loc Location, in HookInput) {
+// shared daemon) leaves them alone. Clearing a mark ends the fault segment
+// that mark recorded: the lead's interventions of it are resolved as recovered.
+//
+// The recovery is committed to the Epic's state before the mark that witnesses
+// the segment is discarded: a commit that fails leaves the mark set, so the
+// next healthy hook of the agent records the same recovery instead of the
+// segment being left open to be escalated as still broken.
+func (e Env) clearTurnError(ctx context.Context, kind core.Kind, loc Location, in HookInput) {
 	rec, ok, err := e.agentIn(loc)
 	if err != nil || !ok || e.recordFit(kind, rec, in) == foreign {
 		return
 	}
-	if _, ok, err := e.Store.TurnError(rec.Handle); err == nil && ok {
+	_, hasError, _ := e.Store.TurnError(rec.Handle)
+	_, hasLimit, _ := e.Store.TurnLimit(rec.Handle)
+	if !hasError && !hasLimit {
+		return
+	}
+	if err := e.resolveFaultInterventions(ctx, rec.SessionID, rec.Handle, e.incarnationOf(rec.Handle), e.Now()); err != nil {
+		fmt.Fprintf(Diagnostics, "resolve the fault interventions of %s: %v\n", rec.SessionID, err)
+		return
+	}
+	if hasError {
 		_ = e.Store.ClearTurnError(rec.Handle)
 	}
-	if _, ok, err := e.Store.TurnLimit(rec.Handle); err == nil && ok {
+	if hasLimit {
 		_ = e.Store.ClearTurnLimit(rec.Handle)
 	}
 }

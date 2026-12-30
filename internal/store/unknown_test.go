@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -193,10 +194,17 @@ func TestSessionRecordsKeepWhatALaterCorexWrote(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := errors.Join(s.EndEpicStop("session:1"), s.PutEpicStop(st)); err != nil {
+	if err := errors.Join(s.EndEpicStop(context.Background(), "session:1", StopClearer{Op: "op-1", Hub: "/hub"}, at), s.PutEpicStop(st)); err != nil {
 		t.Fatal(err)
 	}
 	keeps(t, "a stop put back", s.P.stopPath("session:1"))
+	// The record of a stop cleared is written again by the next clear, and
+	// takes nothing from what a later corex wrote of it.
+	later(t, s.P.stopEndPath("session:1"))
+	if err := s.EndEpicStop(context.Background(), "session:1", StopClearer{Agent: "claude-01"}, at.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	keeps(t, "a stop cleared again", s.P.stopEndPath("session:1"))
 	if err := s.PutHandBack("session:1", first); err != nil {
 		t.Fatal(err)
 	}

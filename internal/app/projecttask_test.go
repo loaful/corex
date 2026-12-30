@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -514,5 +515,42 @@ func TestParseTaskRef(t *testing.T) {
 		if _, err := ParseTaskRef(in); err == nil {
 			t.Errorf("%q passes", in)
 		}
+	}
+}
+
+// A reply preview to a project's task writes nothing either: the task and
+// existing-operation lookups it makes read the inbox's log alone, so an inbox
+// an older corex left — a long log with neither a store record nor a derived
+// index — keeps neither after the preview.
+func TestATaskReplyPreviewSettlesNothing(t *testing.T) {
+	w, coord, asker := taskWorld(t)
+	ctx := context.Background()
+	seq := w.task(t, asker, "which port?")
+	for i := range 40 {
+		if _, _, err := w.e.Store.AppendHubInbox(ctx, w.hub, store.HubInboxEntry{Epic: "session:noise", HubKey: w.key(),
+			Kind: store.InboxAttention, Subject: attentionGuardDenied, Body: "noise", By: "agy-05", DedupeKey: "noise-" + strconv.Itoa(i)}, w.e.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	base := filepath.Dir(w.e.Paths.HubInboxPath(w.hub))
+	for _, name := range []string{"hub.json", "inbox.idx", "inbox.keys"} {
+		if err := os.Remove(filepath.Join(base, name)); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+	}
+	before := tree(t, base)
+	res, err := w.e.SendToLeadFor(ctx, coord, HubSendRequest{ReplyTo: seq, Body: "8080", OpID: "op-task-reply-preview", DryRun: true})
+	if err != nil || !res.DryRun || res.Seq != 0 || res.Shown {
+		t.Fatalf("the preview of a reply to the task: %+v %v", res, err)
+	}
+	if after := tree(t, base); !maps.Equal(before, after) {
+		t.Fatalf("a task reply preview wrote %v", after)
+	}
+	// The reply itself settles the inbox it answered.
+	if _, err := w.e.SendToLeadFor(ctx, coord, HubSendRequest{ReplyTo: seq, Body: "8080", OpID: "op-task-reply"}); err != nil {
+		t.Fatalf("the reply to the task: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(base, "hub.json")); err != nil {
+		t.Fatalf("the reply settled no store: %v", err)
 	}
 }

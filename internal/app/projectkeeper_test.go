@@ -41,20 +41,25 @@ func newKeptProjects(t *testing.T) *keptProjects {
 		w.notices = append(w.notices, title+"\n"+text)
 		return nil
 	}
+	// The goroutines read the Env as it is when they are started: a test that
+	// freezes the clock (clockWorld) writes w.e.Now, and a keeper or sweep
+	// still running would read it as the write happens.
 	w.e.StartProjectKeeper = func(hub string) error {
 		w.mu.Lock()
 		w.keepers++
 		w.mu.Unlock()
+		e := w.e
 		w.procs.Go(func() {
-			if err := w.e.KeepProjects(t.Context(), hub); err != nil && t.Context().Err() == nil {
+			if err := e.KeepProjects(t.Context(), hub); err != nil && t.Context().Err() == nil {
 				t.Errorf("the keeper: %v", err)
 			}
 		})
 		return nil
 	}
 	w.e.StartHubSweep = func(hub core.HubKey) error {
+		e := w.e
 		w.procs.Go(func() {
-			if err := w.e.HubSweep(t.Context(), hub); err != nil && t.Context().Err() == nil {
+			if err := e.HubSweep(t.Context(), hub); err != nil && t.Context().Err() == nil {
 				t.Errorf("the sweep: %v", err)
 			}
 		})

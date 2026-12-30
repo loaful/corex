@@ -63,7 +63,19 @@ func PathsForRoot(root string) (Paths, error) {
 }
 
 // Store reads and writes state under Paths.
-type Store struct{ P Paths }
+type Store struct {
+	P Paths
+	// ro is set by ReadOnly: its reads write nothing on disk.
+	ro bool
+}
+
+// ReadOnly is s with reads that write nothing: a Hub inbox is read from its
+// log alone — no store id is settled, and no derived index is built,
+// repaired, or brought up to its log. A preview reads with it.
+func (s Store) ReadOnly() Store {
+	s.ro = true
+	return s
+}
 
 // fileKey is the file name an id is stored under: ":", "/", and a
 // backslash become "_", so no id names another directory. An id that would still name no

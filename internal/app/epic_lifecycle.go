@@ -117,8 +117,11 @@ func errOpConflict(kind, opID string) error {
 
 // advanceEpic moves session seed.SessionID's lifecycle to state, starting it
 // from seed when none was recorded and filling in what it lacks from seed,
-// and op with it when there is one. The caller holds LockEpicLifecycle.
-func (e Env) advanceEpic(seed store.EpicLifecycle, state string, op *store.EpicOpRecord) (store.EpicLifecycle, error) {
+// and op with it when there is one, committing the transition to the Epic's
+// state record too (projectLifecycle): the projection shows the lifecycle the
+// record holds, and its revision and Hub change are the transition's. The
+// caller holds LockEpicLifecycle.
+func (e Env) advanceEpic(ctx context.Context, seed store.EpicLifecycle, state string, op *store.EpicOpRecord) (store.EpicLifecycle, error) {
 	now := e.Now().UTC()
 	lc, ok, err := e.Store.EpicLifecycle(seed.SessionID)
 	if err != nil {
@@ -156,6 +159,13 @@ func (e Env) advanceEpic(seed store.EpicLifecycle, state string, op *store.EpicO
 		if err := e.Store.PutEpicLifecycle(lc); err != nil {
 			return lc, err
 		}
+		// The removal is committed to the Epic's state record before the
+		// close op can replay as complete: a retry that finds the tombstone
+		// projects it too (replayClose, reconcileProjection), and one that
+		// cannot commit leaves the op open for the next attempt.
+		if err := e.projectLifecycle(ctx, lc.SessionID, now); err != nil {
+			return lc, err
+		}
 		if op != nil && op.Advance(state, now) {
 			if err := e.Store.PutEpicOp(*op); err != nil {
 				return lc, err
@@ -168,7 +178,10 @@ func (e Env) advanceEpic(seed store.EpicLifecycle, state string, op *store.EpicO
 			return lc, err
 		}
 	}
-	return lc, e.Store.PutEpicLifecycle(lc)
+	if err := e.Store.PutEpicLifecycle(lc); err != nil {
+		return lc, err
+	}
+	return lc, e.projectLifecycle(ctx, lc.SessionID, now)
 }
 
 // lockedAdvanceEpic is advanceEpic under LockEpicLifecycle.
@@ -178,7 +191,7 @@ func (e Env) lockedAdvanceEpic(ctx context.Context, seed store.EpicLifecycle, st
 		return store.EpicLifecycle{}, err
 	}
 	defer unlock()
-	return e.advanceEpic(seed, state, op)
+	return e.advanceEpic(ctx, seed, state, op)
 }
 
 // startEpic records the lifecycle of the Epic seed names, which by opened as o
@@ -194,7 +207,7 @@ func (e Env) startEpic(ctx context.Context, o opener, seed store.EpicLifecycle, 
 	if o.openedBy == "" {
 		e.noticeOpened(ctx, Location{Server: seed.Server, Block: lead}, seed.Name, by, o.project)
 	}
-	return e.advanceEpic(seed, store.EpicPartialStart, op)
+	return e.advanceEpic(ctx, seed, store.EpicPartialStart, op)
 }
 
 // lockedStartEpic is startEpic under LockEpicLifecycle.
@@ -839,7 +852,7 @@ func (e Env) finishClose(ctx context.Context, on Terminal, epic core.SessionKey,
 	if op != nil {
 		seed.CloseOpID = op.OpID
 	}
-	lc, err := e.advanceEpic(seed, store.EpicClosed, op)
+	lc, err := e.advanceEpic(ctx, seed, store.EpicClosed, op)
 	if err != nil {
 		return res, fmt.Errorf("the Epic is closed; recording it in its lifecycle failed: %w", err)
 	}

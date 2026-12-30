@@ -80,9 +80,19 @@ func TestAskKeepsAQuestionWithChoicesAndTakesAnAnswer(t *testing.T) {
 		t.Fatalf("the question kept: %+v", rows[0])
 	}
 
+	// One answer per question: the answer to a question claims its occurrence,
+	// and another answer to it sends nothing. Each answer here is to a
+	// question of its own — said to the Epic, the same words are a new one.
+	q := first
 	for i, c := range []struct{ answer, sent string }{{" 2 ", "2. SQLite"}, {"neither, use files", "neither, use files"}, {"3", "3"}} {
-		res, err := fromUser(e).SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: first.Seq, Body: c.answer, OpID: "t:answer-" + string(rune('a'+i))})
-		if err != nil || res.Epic != key.SessionID || res.InReplyTo != first.Seq {
+		if i > 0 {
+			var err error
+			if q, err = e.AskUser(ctx, leadShell, req); err != nil || !q.Added || q.Seq == first.Seq {
+				t.Fatalf("ask %d: %+v %v", i, q, err)
+			}
+		}
+		res, err := fromUser(e).SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: q.Seq, Body: c.answer, OpID: "t:answer-" + string(rune('a'+i))})
+		if err != nil || res.Epic != key.SessionID || res.InReplyTo != q.Seq || !res.Claimed || res.Claim != claimConfirmed {
 			t.Fatalf("answer %q: %+v %v", c.answer, res, err)
 		}
 		x, _, err := e.Store.HubInboxBySeq(hub, res.Seq)

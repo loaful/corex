@@ -1,0 +1,278 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/store"
+)
+
+// The projection of an Epic's run state has one commit point: the Epic's state
+// record (store.EpicState, sessions/<id>/state.json), whose revision and
+// pending outbox every change of it is committed with. What the Epic's run
+// state is — its lifecycle, its stop latch, its interventions — is therefore
+// written there by the commands that change it, and the snapshot and the
+// change stream read it from there alone. A fact recorded only in the
+// lifecycle file or the stop latch would be one no consumer of the projection
+// sees, and one a subscriber would never hear of.
+
+// The events a lifecycle or stop change is noted with, for the Hubs the Epic
+// is of.
+const (
+	epicEventStarted  = "epic_started"
+	epicEventOpened   = "epic_opened"
+	epicEventHanded   = "epic_handed_back"
+	epicEventClosed   = "epic_closed"
+	epicEventStopped  = "epic_stopped"
+	epicEventResumed  = "epic_resumed"
+	epicEventReplaced = "epic_replaced"
+)
+
+// epicEventOf is the event a lifecycle state is noted with.
+func epicEventOf(state string) string {
+	switch state {
+	case store.EpicPartialStart:
+		return epicEventStarted
+	case store.EpicHandBack:
+		return epicEventHanded
+	case store.EpicClosed:
+		return epicEventClosed
+	}
+	return epicEventOpened
+}
+
+// commitProjection commits what apply changes of the Epic's state record and
+// publishes the change apply noted with it. apply gets the targets to note a
+// change for, which it may replace (a close reaches the Hubs the Epic left).
+// A record apply changes nothing of is not written and keeps its revision.
+func (e Env) commitProjection(ctx context.Context, session string, at time.Time, apply func(*store.EpicState, []string) error) error {
+	st, err := e.Store.CommitEpicState(ctx, session, at, func(x *store.EpicState) error {
+		targets, err := e.hubTargets(session)
+		if err != nil {
+			return err
+		}
+		return apply(x, targets)
+	})
+	if err != nil {
+		return err
+	}
+	return e.publishPending(ctx, st)
+}
+
+// projectLifecycle commits the Epic's lifecycle, as the store holds it, to its
+// state record and notes it, when the record does not hold it already: the
+// projection shows the lifecycle the record holds, so a lifecycle no commit
+// recorded is one no consumer sees. The lifecycle is read again inside the
+// commit, never a caller's copy: a sweep that read it before a close or a
+// hand-back committed must not write the older lifecycle over the newer
+// record, and a record that has said closed never goes back to open. A close
+// — one the close wrote, one a replay finds, one the sweep reconciles — is
+// one transition: every open intervention of the Epic is resolved closed, and
+// the removal from every Hub the Epic was of is noted, in the same commit and
+// so at the same revision.
+func (e Env) projectLifecycle(ctx context.Context, session string, at time.Time) error {
+	return e.commitProjection(ctx, session, at, func(x *store.EpicState, targets []string) error {
+		lc, ok, err := e.Store.EpicLifecycle(session)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return nil
+		}
+		closed := lc.State == store.EpicClosed
+		if x.Lifecycle != nil {
+			if sameLifecycle(*x.Lifecycle, lc) {
+				return nil
+			}
+			if x.Lifecycle.State == store.EpicClosed && !closed {
+				return nil
+			}
+		}
+		if closed {
+			// The links are gone by the time a close is projected: every Hub
+			// the Epic was of — its lifecycle's own and the grants the close
+			// archived (ClosedLinks) — hears of the removal.
+			add := func(d string) {
+				if d != "" && !slices.Contains(targets, d) {
+					targets = append(targets, d)
+				}
+			}
+			if lc.Hub != "" {
+				add(lc.Hub.Dir())
+			}
+			for _, l := range lc.ClosedLinks {
+				if l.Hub != "" {
+					add(l.Hub.Dir())
+					continue
+				}
+				if key, err := e.hubOfSession(l.Personal.SessionID); err == nil && key != "" {
+					add(key.Dir())
+				}
+			}
+		}
+		shown := lc
+		x.Lifecycle = &shown
+		if closed {
+			var resolved []store.Resolution
+			for i := range x.Interventions {
+				it := &x.Interventions[i]
+				if it.Status != store.InterventionOpen {
+					continue
+				}
+				t := at
+				it.Status, it.ResolvedAt, it.ResolvedReason = store.InterventionResolved, &t, resolveClosed
+				resolved = append(resolved, store.Resolution{ID: it.ID, Reason: resolveClosed})
+			}
+			if len(resolved) > 0 {
+				x.Note(at, targets, store.Change{Kind: store.JournalUpsert, Event: "intervention_resolved", Resolved: resolved})
+			}
+			x.Note(at, targets, store.Change{Kind: store.JournalRemove, Event: epicEventClosed})
+			return nil
+		}
+		x.Note(at, targets, store.Change{Kind: store.JournalUpsert, Event: epicEventOf(lc.State)})
+		return nil
+	})
+}
+
+// projectStop commits the Epic's stop latch as it stands now, when the record
+// does not say so already: a stop that began is `epic_stopped`, one that ended
+// is `epic_resumed`. The latch and the lifecycle are read inside the commit,
+// and a record whose Epic is closed takes no stop change: a close is terminal,
+// so a stop latch a failed projection left behind never becomes an upsert
+// after the Epic's removal. The latch itself stays where the writers read it
+// (store.EpicStop); what this adds is the commit that makes it a change of the
+// projection.
+func (e Env) projectStop(ctx context.Context, session string, at time.Time) error {
+	return e.commitProjection(ctx, session, at, func(x *store.EpicState, targets []string) error {
+		lc, ok, err := e.Store.EpicLifecycle(session)
+		if err != nil {
+			return err
+		}
+		if ok && lc.State == store.EpicClosed {
+			return nil
+		}
+		stop, stands, err := e.Store.EpicStop(session)
+		if err != nil {
+			return err
+		}
+		change, applies := stopChange(stands, stop, x.Stopped)
+		if !applies {
+			return nil
+		}
+		if !stands {
+			x.Stopped = nil
+		} else {
+			standing := stop
+			x.Stopped = &standing
+		}
+		x.Note(at, targets, change)
+		return nil
+	})
+}
+
+// stopChange is the change that takes the record from having held was to
+// holding the standing stop (stop, stands), and whether it changes anything.
+func stopChange(stands bool, stop store.EpicStop, was *store.EpicStop) (store.Change, bool) {
+	switch {
+	case stands && was == nil:
+		return store.Change{Kind: store.JournalUpsert, Event: epicEventStopped}, true
+	case !stands && was != nil:
+		return store.Change{Kind: store.JournalUpsert, Event: epicEventResumed}, true
+	case stands && (was.By != stop.By || !was.At.Equal(stop.At)):
+		return store.Change{Kind: store.JournalUpsert, Event: epicEventReplaced}, true
+	}
+	return store.Change{}, false
+}
+
+// sameLifecycle reports whether a and b say the same of the Epic's lifecycle.
+func sameLifecycle(a, b store.EpicLifecycle) bool {
+	x, err := json.Marshal(a)
+	if err != nil {
+		return false
+	}
+	y, err := json.Marshal(b)
+	if err != nil {
+		return false
+	}
+	return bytes.Equal(x, y)
+}
+
+// reconcileProjection commits to the Epic's state record the lifecycle and
+// stop a Hub's Epics have but their records do not: a projection commit that
+// failed after the write it projects (the lifecycle file, the stop latch)
+// leaves the record behind, and the Hub's sweep makes it good, so a consumer
+// reading the snapshot never stays behind what the lifecycle and the latch
+// say. A closed Epic's record that does not exist is left alone: no record
+// was ever committed of it, and its close is history.
+func (e Env) reconcileProjection(ctx context.Context, hub core.HubKey) {
+	if hub == "" {
+		return
+	}
+	lcs, err := e.Store.EpicLifecycles()
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "reconcile the projection of %s: %v\n", hub, err)
+		return
+	}
+	now := e.Now().UTC()
+	for _, lc := range lcs {
+		of, err := e.lifecycleOfHub(lc, hub.Dir())
+		if err != nil {
+			fmt.Fprintf(Diagnostics, "reconcile the projection of %s: %v\n", lc.SessionID, err)
+			continue
+		}
+		if !of {
+			continue
+		}
+		record, has, err := e.Store.EpicStateOf(lc.SessionID)
+		if err != nil {
+			fmt.Fprintf(Diagnostics, "reconcile the projection of %s: %v\n", lc.SessionID, err)
+			continue
+		}
+		closed := lc.State == store.EpicClosed
+		if (has || !closed) && (record.Lifecycle == nil || !sameLifecycle(*record.Lifecycle, lc)) {
+			if err := e.projectLifecycle(ctx, lc.SessionID, now); err != nil {
+				fmt.Fprintf(Diagnostics, "reconcile the lifecycle of %s: %v\n", lc.SessionID, err)
+				continue
+			}
+		}
+		if !closed || has {
+			if err := e.projectStop(ctx, lc.SessionID, now); err != nil {
+				fmt.Fprintf(Diagnostics, "reconcile the stop of %s: %v\n", lc.SessionID, err)
+			}
+		}
+	}
+}
+
+// lifecycleOfHub reports whether the Epic the lifecycle lc is of belongs to
+// the Hub directory dir: its lifecycle's Hub, a link that stands, or a grant
+// a close archived.
+func (e Env) lifecycleOfHub(lc store.EpicLifecycle, dir string) (bool, error) {
+	if lc.Hub != "" && lc.Hub.Dir() == dir {
+		return true, nil
+	}
+	for _, l := range lc.ClosedLinks {
+		if l.Hub != "" && l.Hub.Dir() == dir {
+			return true, nil
+		}
+	}
+	links, err := e.linksToEpic(lc.SessionID)
+	if err != nil {
+		return false, err
+	}
+	for _, l := range links {
+		if l.Hub != "" && l.Hub.Dir() == dir {
+			return true, nil
+		}
+		if l.Hub == "" {
+			if key, err := e.hubOfSession(l.Personal.SessionID); err == nil && key != "" && key.Dir() == dir {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}

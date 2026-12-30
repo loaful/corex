@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -134,11 +135,37 @@ type HubInboxEntry struct {
 	// before its amq delivery; "" for none. Separate from DeliveryState and
 	// never cleared on read.
 	Delivery string `json:"delivery,omitempty"`
+	// StoreID is the inbox store whose numbering this entry's Seq belongs
+	// to, as the read (or the append) that produced the entry saw it
+	// (hubInboxMeta.StoreID). It is never written to inbox.jsonl: a reader
+	// of another generation of the log never sees this entry at all.
+	StoreID string `json:"-"`
+	// Answer, on an operator reply that answered a lead's question or flag
+	// (an intervention of an occurrence), is what it answered: the
+	// occurrence, the entry's source as selected, and the fence it came with.
+	// It is the receipt's half of the request identity the reply's operation
+	// is bound to (InterventionAnswer.Request), so a replay is compared whole
+	// and an operation is never served to another request. nil for every
+	// other entry.
+	Answer *HubInboxAnswer `json:"answer,omitempty"`
 	// DeliveryState, DeliveryRoutedTo, and DeliveryReroutedFrom hold the
 	// resolved delivery outcome in memory (never written to inbox.jsonl).
 	DeliveryState        DeliveryState `json:"-"`
 	DeliveryRoutedTo     core.Handle   `json:"-"`
 	DeliveryReroutedFrom core.Handle   `json:"-"`
+}
+
+// HubInboxAnswer is what an operator reply to a lead's question or flag
+// answered: the occurrence (its intervention id), the Hub inbox entry it
+// answered as selected (the store that numbered it, and its seq), and the
+// fence it came with (Fenced, with the Epic's stop it expected, nil when it
+// named none).
+type HubInboxAnswer struct {
+	Intervention string `json:"intervention"`
+	StoreID      string `json:"store_id"`
+	Seq          int64  `json:"seq"`
+	Fenced       bool   `json:"fenced,omitempty"`
+	Stopped      *bool  `json:"expected_stopped,omitempty"`
 }
 
 // hubInboxDir is where the inbox of the Hub directory dir is kept.
@@ -175,6 +202,12 @@ func (s Store) AppendHubInbox(ctx context.Context, dir string, e HubInboxEntry, 
 	}
 	defer unlock()
 	path := filepath.Join(base, "inbox.jsonl")
+	// The store whose numbering the entry's seq will be: settled here, under
+	// the lock that numbers the log, so the id this entry carries is its own.
+	meta, err := settleHubInboxID(base, dir)
+	if err != nil {
+		return e, false, fmt.Errorf("name the store of %s: %w", path, err)
+	}
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		return e, false, err
@@ -183,13 +216,6 @@ func (s Store) AppendHubInbox(ctx context.Context, dir string, e HubInboxEntry, 
 	whole, err := cutTornHubInboxLine(f)
 	if err != nil {
 		return e, false, fmt.Errorf("cut the torn last line of %s: %w", path, err)
-	}
-	if whole == 0 {
-		// Numbering starts here: an id left by a log that was here before is
-		// replaced while this one is still seen to be empty.
-		if _, err := settleHubInboxID(base, dir); err != nil {
-			return e, false, fmt.Errorf("name the store of %s: %w", path, err)
-		}
 	}
 	ix, old, found, err := openHubInboxIndexer(base, f, whole, e.DedupeKey)
 	if errors.Is(err, errHubInboxIndexStale) {
@@ -215,6 +241,7 @@ func (s Store) AppendHubInbox(ctx context.Context, dir string, e HubInboxEntry, 
 	}
 	defer ix.close()
 	if found {
+		old.StoreID = meta.StoreID
 		return old, false, nil
 	}
 	last := ix.last
@@ -222,12 +249,9 @@ func (s Store) AppendHubInbox(ctx context.Context, dir string, e HubInboxEntry, 
 	if e.At.IsZero() {
 		e.At = now.UTC()
 	}
-	line, err := json.Marshal(e)
+	line, err := hubInboxEntryLine(e)
 	if err != nil {
 		return e, false, err
-	}
-	if len(line)+1 > HubInboxMaxLine {
-		return e, false, fmt.Errorf("a Hub inbox entry is at most %d bytes, and this one is %d", HubInboxMaxLine, len(line)+1)
 	}
 	if _, err := f.WriteAt(append(line, '\n'), whole); err != nil {
 		return e, false, err
@@ -239,8 +263,11 @@ func (s Store) AppendHubInbox(ctx context.Context, dir string, e HubInboxEntry, 
 	if whole == 0 {
 		// Ties the id to the line just written. Best effort: the line is the
 		// record, and the next read ties the same id to it.
-		_, _ = settleHubInboxID(base, dir)
+		if m, err := settleHubInboxID(base, dir); err == nil {
+			meta = m
+		}
 	}
+	e.StoreID = meta.StoreID
 	if e.Delivery != "" {
 		if e.MsgID != "" {
 			e.DeliveryState = DeliveryDelivered
@@ -249,6 +276,37 @@ func (s Store) AppendHubInbox(ctx context.Context, dir string, e HubInboxEntry, 
 		}
 	}
 	return e, true, nil
+}
+
+// hubInboxEntryLine is the line AppendHubInbox would write for e (without its
+// newline), refused for what e itself says: the fields an entry needs, and a
+// line no longer than HubInboxMaxLine.
+func hubInboxEntryLine(e HubInboxEntry) ([]byte, error) {
+	if e.DedupeKey == "" || (e.Epic == "") != (e.Kind == InboxNotice || e.Kind == InboxMessage) || e.Kind == "" {
+		return nil, errors.New("a Hub inbox entry needs its Hub, kind, dedupe key, and, but for a notice or a message, its Epic")
+	}
+	line, err := json.Marshal(e)
+	if err != nil {
+		return nil, err
+	}
+	if len(line)+1 > HubInboxMaxLine {
+		return nil, fmt.Errorf("a Hub inbox entry is at most %d bytes, and this one is %d", HubInboxMaxLine, len(line)+1)
+	}
+	return line, nil
+}
+
+// CheckHubInboxEntry reports whether AppendHubInbox would refuse e for what e
+// itself says — its fields, or the line it makes being longer than a line may
+// be — before anything is claimed or kept for it. The seq and the time are
+// counted at their widest, so an entry it passes is one the append takes
+// whatever numbers it.
+func CheckHubInboxEntry(e HubInboxEntry) error {
+	e.Schema, e.Seq = HubInboxSchema, math.MaxInt64
+	if e.At.IsZero() {
+		e.At = time.Date(9999, 12, 31, 23, 59, 59, 999999999, time.UTC)
+	}
+	_, err := hubInboxEntryLine(e)
+	return err
 }
 
 // cutTornHubInboxLine cuts off a last line of the log f with no newline, one
@@ -310,7 +368,11 @@ func (s Store) queryHubInbox(dir string, q HubInboxQuery) ([]HubInboxEntry, bool
 	}
 	var out []HubInboxEntry
 	truncated := false
-	log, err := readHubInbox(s.P.hubInboxDir(dir), q.Since, keep, func() func(HubInboxEntry) bool {
+	read := readHubInbox
+	if s.ro {
+		read = readHubInboxReadOnly
+	}
+	log, err := read(s.P.hubInboxDir(dir), q.Since, keep, func() func(HubInboxEntry) bool {
 		out, truncated = nil, false
 		return func(x HubInboxEntry) bool { return takeHubInboxEntry(q, x, &out, &truncated) }
 	})
@@ -350,7 +412,12 @@ func (s Store) HubInbox(dir string) ([]HubInboxEntry, error) {
 // HubInboxByKey reads the entry of the inbox of the Hub directory dir kept
 // under dedupe key key, taking no lock; ok is false for none.
 func (s Store) HubInboxByKey(dir, key string) (HubInboxEntry, bool, error) {
-	if x, found, usable, err := readHubInboxKey(s.P.hubInboxDir(dir), key); err != nil {
+	read := readHubInbox
+	if s.ro {
+		// The log alone: neither the index nor its repair is the read's to
+		// write.
+		read = readHubInboxReadOnly
+	} else if x, found, usable, err := readHubInboxKey(s.P.hubInboxDir(dir), key); err != nil {
 		return HubInboxEntry{}, false, err
 	} else if usable {
 		if !found {
@@ -362,7 +429,7 @@ func (s Store) HubInboxByKey(dir, key string) (HubInboxEntry, bool, error) {
 	h := hubInboxHash(key)
 	var x HubInboxEntry
 	found := false
-	_, err := readHubInbox(s.P.hubInboxDir(dir), 0, func(r hubInboxRef) bool { return r.Dedupe == h }, func() func(HubInboxEntry) bool {
+	_, err := read(s.P.hubInboxDir(dir), 0, func(r hubInboxRef) bool { return r.Dedupe == h }, func() func(HubInboxEntry) bool {
 		found = false
 		return func(y HubInboxEntry) bool {
 			x, found = y, y.DedupeKey == key
@@ -379,9 +446,24 @@ func (s Store) HubInboxByKey(dir, key string) (HubInboxEntry, bool, error) {
 // HubInboxBySeq reads the entry of the inbox of the Hub directory dir
 // numbered seq, taking no lock; ok is false for none.
 func (s Store) HubInboxBySeq(dir string, seq int64) (HubInboxEntry, bool, error) {
+	read := readHubInbox
+	if s.ro {
+		read = readHubInboxReadOnly
+	}
+	return s.hubInboxBySeq(dir, seq, read)
+}
+
+// hubInboxBySeqRead is HubInboxBySeq over a read that writes nothing: the log
+// alone is read, and the derived index is neither consulted, built, nor
+// repaired. A preview reads with it.
+func (s Store) hubInboxBySeqRead(dir string, seq int64) (HubInboxEntry, bool, error) {
+	return s.hubInboxBySeq(dir, seq, readHubInboxReadOnly)
+}
+
+func (s Store) hubInboxBySeq(dir string, seq int64, read func(string, int64, func(hubInboxRef) bool, func() func(HubInboxEntry) bool) (fsutil.FileInstance, error)) (HubInboxEntry, bool, error) {
 	var x HubInboxEntry
 	found := false
-	_, err := readHubInbox(s.P.hubInboxDir(dir), seq-1, func(r hubInboxRef) bool { return r.Seq == seq }, func() func(HubInboxEntry) bool {
+	_, err := read(s.P.hubInboxDir(dir), seq-1, func(r hubInboxRef) bool { return r.Seq == seq }, func() func(HubInboxEntry) bool {
 		found = false
 		return func(y HubInboxEntry) bool {
 			x, found = y, y.Seq == seq

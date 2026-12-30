@@ -99,6 +99,9 @@ func (s Store) PageHubInbox(ctx context.Context, dir string, q HubInboxQuery) (H
 		// is the same after them, which one emptied meanwhile and started
 		// again has lost for good. Else the store was replaced: read again.
 		if log == store.Log && after.StoreID == store.StoreID {
+			for i := range items {
+				items[i].StoreID = store.StoreID
+			}
 			return HubInboxPage{StoreID: store.StoreID, Items: items, Truncated: truncated}, nil
 		}
 		if err := ctx.Err(); err != nil {
@@ -106,6 +109,128 @@ func (s Store) PageHubInbox(ctx context.Context, dir string, q HubInboxQuery) (H
 		}
 		store = after
 	}
+}
+
+// HubInboxStoreID is the store id of the inbox of the Hub directory dir: the
+// run of numbering the seqs of the entries it holds belong to (hubInboxStore).
+func (s Store) HubInboxStoreID(ctx context.Context, dir string) (string, error) {
+	m, err := s.hubInboxStore(ctx, dir)
+	if err != nil {
+		return "", err
+	}
+	return m.StoreID, nil
+}
+
+// HubInboxIn is QueryHubInbox with the id of the store that numbers the
+// entries: both from one generation of the log (a read whose log or store
+// changed under it is read again), and the store set on every entry it
+// returns.
+func (s Store) HubInboxIn(ctx context.Context, dir string, q HubInboxQuery) ([]HubInboxEntry, string, bool, error) {
+	if _, err := os.Stat(filepath.Join(s.P.hubInboxDir(dir), "inbox.jsonl")); errors.Is(err, fs.ErrNotExist) {
+		// No log yet: no entries, and no store to name.
+		return nil, "", false, nil
+	} else if err != nil {
+		return nil, "", false, err
+	}
+	before, err := s.hubInboxStore(ctx, dir)
+	if err != nil {
+		return nil, "", false, err
+	}
+	for {
+		items, truncated, log, err := s.queryHubInbox(dir, q)
+		if err != nil {
+			return nil, "", false, err
+		}
+		after, err := s.hubInboxStore(ctx, dir)
+		if err != nil {
+			return nil, "", false, err
+		}
+		if log == before.Log && after.StoreID == before.StoreID {
+			for i := range items {
+				items[i].StoreID = before.StoreID
+			}
+			return items, before.StoreID, truncated, nil
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, "", false, fmt.Errorf("the Hub inbox of %s was replaced while it was read: %w", dir, err)
+		}
+		before = after
+	}
+}
+
+// HubInboxAt is the entry of the inbox of the Hub directory dir at seq, with
+// the id of the store that numbers it: both from one generation of the log,
+// read again when it changed under the read.
+func (s Store) HubInboxAt(ctx context.Context, dir string, seq int64) (HubInboxEntry, bool, error) {
+	if s.ro {
+		return s.HubInboxAtPreview(ctx, dir, seq)
+	}
+	before, err := s.hubInboxStore(ctx, dir)
+	if err != nil {
+		return HubInboxEntry{}, false, err
+	}
+	for {
+		x, ok, err := s.HubInboxBySeq(dir, seq)
+		if err != nil {
+			return HubInboxEntry{}, false, err
+		}
+		after, err := s.hubInboxStore(ctx, dir)
+		if err != nil {
+			return HubInboxEntry{}, false, err
+		}
+		if after.StoreID == before.StoreID {
+			x.StoreID = before.StoreID
+			return x, ok, nil
+		}
+		if err := ctx.Err(); err != nil {
+			return HubInboxEntry{}, false, fmt.Errorf("the Hub inbox of %s was replaced while it was read: %w", dir, err)
+		}
+		before = after
+	}
+}
+
+// HubInboxAtPreview is HubInboxAt for a preview: it reads the entry and the
+// store that numbers it from the log alone, writing nothing on disk. The
+// entry's StoreID is the id hub.json already names for the log's generation;
+// "" when none is settled yet, and neither the store record nor the derived
+// index of the inbox is created, settled, or repaired by the read.
+func (s Store) HubInboxAtPreview(ctx context.Context, dir string, seq int64) (HubInboxEntry, bool, error) {
+	before, err := s.hubInboxStoreRead(dir)
+	if err != nil {
+		return HubInboxEntry{}, false, err
+	}
+	for {
+		x, ok, err := s.hubInboxBySeqRead(dir, seq)
+		if err != nil {
+			return HubInboxEntry{}, false, err
+		}
+		after, err := s.hubInboxStoreRead(dir)
+		if err != nil {
+			return HubInboxEntry{}, false, err
+		}
+		if after.StoreID == before.StoreID {
+			x.StoreID = before.StoreID
+			return x, ok, nil
+		}
+		if err := ctx.Err(); err != nil {
+			return HubInboxEntry{}, false, fmt.Errorf("the Hub inbox of %s was replaced while it was read: %w", dir, err)
+		}
+		before = after
+	}
+}
+
+// hubInboxStoreRead is the store id the inbox of the Hub directory dir has
+// already settled, without settling one: the zero record when hub.json does
+// not name the log's current generation (or there is none).
+func (s Store) hubInboxStoreRead(dir string) (hubInboxMeta, error) {
+	meta, tie, err := readHubInboxIdentity(s.P.hubInboxDir(dir))
+	if err != nil {
+		return hubInboxMeta{}, err
+	}
+	if !meta.names(tie) {
+		return hubInboxMeta{}, nil
+	}
+	return meta, nil
 }
 
 // hubInboxStore is the settled hub.json of the inbox of the Hub directory

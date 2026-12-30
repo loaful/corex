@@ -84,6 +84,20 @@ func (e Env) keepLeadWord(ctx context.Context, caller verifiedRunner, cmd leadCo
 	kept := 0
 	for _, x := range entries {
 		if x.DedupeKey == key {
+			// The row is this word's, already kept: the word is recorded
+			// again — an occurrence recorded once opens nothing new, and
+			// what an earlier attempt committed and could not publish goes
+			// out here. A dry run writes nothing.
+			if !dryRun && w.subject == attentionQuestion {
+				// The row with the store that numbered it, as the note of its
+				// occurrence needs; a read for a dry run leaves the store be.
+				if row, _, rerr := e.Store.HubInboxAt(ctx, hub.Dir(), x.Seq); rerr == nil && row.Seq == x.Seq {
+					x = row
+				}
+				if err := e.noteInterventionOfAttention(ctx, lead.SessionID, x); err != nil {
+					return keptWord{}, err
+				}
+			}
 			k.row = &x
 			return k, nil
 		}
@@ -114,6 +128,11 @@ func (e Env) keepLeadWord(ctx context.Context, caller verifiedRunner, cmd leadCo
 		return keptWord{}, fmt.Errorf("keep the %s of %s in the Hub's inbox: %w", strings.TrimPrefix(w.subject, "lead_"), lead.Handle, err)
 	}
 	k.row, k.added = &x, added
+	if w.subject == attentionQuestion {
+		if err := e.noteInterventionOfAttention(ctx, lead.SessionID, x); err != nil {
+			return keptWord{}, err
+		}
+	}
 	return k, nil
 }
 

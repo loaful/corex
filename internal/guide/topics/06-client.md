@@ -43,6 +43,35 @@ with its `choices`. Answer it with
 `corex hub reply <seq> --body "<number or words>" --op-id <id>`: a number is
 sent to the lead as that choice.
 
+An answer claims its occurrence once: the first reply to claim a question or a
+flag answers it, and another answer to the same occurrence — of another
+`--op-id`, or from another channel such as a card besides the pane — sends
+nothing and returns what became of the answer that claimed it (`claim`:
+`sending`, `confirmed`, or `uncertain`). An answer given no `--op-id` is
+named by the occurrence it answers: running the same command again after a
+send that proved undelivered sends it again, and a delivery whose outcome is
+not known keeps its claim and is never posted to twice. A retry of the same
+request (same `--op-id`, entry, body, fence) replays its receipt whatever the
+stop is now; the same `--op-id` with another request is refused
+`op_id_reused`. A reply from elsewhere fences itself to the occurrence it was
+asked about:
+
+```bash
+corex hub reply <seq> --body "<answer>" --op-id <id> \
+  --expect-store-id <store_id> --expect-intervention <intervention_id> --expect-stopped stopped
+```
+
+All three are checked before anything is kept, lifted, or mailed: a seq alone
+is another entry once the inbox has begun again (`stale_source`), and a stop
+is only ended by an answer that expected it (`stopped_changed`). A reply
+refused `stopped_changed` keeps that refusal: the same `--op-id` and request
+are refused the same way whatever the stop is later — another answer needs a
+fresh `--op-id`. Its receipt
+keeps the source it answered (`source: {hub, store_id, seq}`) and the
+`intervention` id. `--dry-run` verifies the same fence and writes nothing: an
+inbox whose store has never been settled is `store_unsettled` there, never
+settled by a preview.
+
 ```bash
 corex epic stop <session_id>
 ```
@@ -58,6 +87,29 @@ While a stop stands, a client's cancel included, `epic list`, `epic show`, and
 stays what it was (`opened`, `hand_back`), so read both. A stop outlives a Rex
 restart: `epic revive` brings the agents back at rest, their mail untold.
 
+## What answers what
+
+`corex epic ask` and `epic attention` keep a row in the Hub's inbox, and the
+Epic's state records each as an intervention of its own (`corex epic state`):
+a kind, a stable id, open or resolved, and who it asks. Only the answer to an
+intervention resolves it:
+
+- `corex hub reply <seq>` resolves the entry it names: the question it
+  answers, the flag it disposes of, once the reply is delivered and for that
+  occurrence alone. Answering one question leaves every other question and
+  flag open.
+- `corex hub send` names no entry: it resolves nothing.
+- An amendment resolves when it is approved, dropped, or void; a newer
+  hand-back supersedes the one before; closing the Epic resolves what was
+  still open.
+
+An intervention the owner hears first (`owner_then_human`: a stall, a
+standstill, a departed lead, a fault of the lead's turns) stays open until it
+ends; when no owner can be rung, or it stays open 30 minutes, the user hears
+it too, once. A `lead_flag` never escalates, and a lead's turn error or turn
+limit is one intervention for the whole unrecovered run, ended when the lead
+turns again.
+
 ## Epics a client program opened
 
 An Epic with `opened_by` (`epic list`, `epic show`) belongs to the program that
@@ -65,3 +117,25 @@ opened it, such as `acp` (an editor running `corex acp`). Its user talks to it t
 hand-backs are kept in the Hub inbox and ring nobody. Its lead works in the
 directory the program named, not in a worktree of its own. Leave answering,
 stopping, and closing it to that program unless the user asks you to.
+
+## Read the projection (a program)
+
+```bash
+corex epic state --all --json            # the Epics of the Hub, with its cursor
+corex hub watch --since <cursor> --json  # the changes after that cursor
+```
+
+`epic state` is one Epic's committed record — its lifecycle, stop, the lead's
+declared `progress`, its `interventions`, and the `origin_contract` of revision
+1 — and `--all` reads every Epic of the Hub. `cursor` is the journal cursor read
+before the states, so the snapshot is never behind it: take the changes after
+it with `hub watch`. A cursor the journal no longer holds is `gap`, with no
+changes: take `epic state --all` again and start from its cursor. Every
+change is an edge, seen once, in cursor order; take what it opened, resolved,
+escalated or updated whatever the revision. Its `rev` only says whether your
+copy of that Epic is already as new: not newer than your `state_seq`, no
+re-read; newer, or none held, re-read `epic state <session>`. A change may
+name an Epic the Hub no longer holds: the scoped read refuses it, drop it.
+Each intervention has a stable `id` (`kind:occurrence`), `opened_at`,
+`status`, and when resolved `resolved_at` with `resolved_reason`; only corex
+resolves one, for the object it is about. Both commands write nothing.

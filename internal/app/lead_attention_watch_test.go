@@ -251,13 +251,27 @@ func TestLeadTurnErrorAndTurnLimitForwardingAndMemberIgnored(t *testing.T) {
 	if len(rows) != 1 || rows[0].Subject != attentionLeadError || rows[0].By != orch.Handle || rings != 1 {
 		t.Fatalf("lead turn_error: rows=%+v rings=%d", rows, rings)
 	}
+	// The fault segment is one intervention of the Epic, open while the
+	// lead's mark stands.
+	row, _, herr := e.Store.HubInboxAt(ctx, hub, rows[0].Seq)
+	if herr != nil {
+		t.Fatal(herr)
+	}
+	errID := rowInterventionID(store.InterventionLeadTurnError, sourceOfRow(t, row))
+	if x := faultIntervention(t, e, s.id, errID); x == nil || x.Status != store.InterventionOpen {
+		t.Fatalf("the turn_error intervention: %+v", x)
+	}
 
-	// 3. Normal stop clears BOTH TurnError and TurnLimit.
+	// 3. Normal stop clears BOTH TurnError and TurnLimit, and ends the fault
+	// segment: its intervention is resolved as recovered.
 	if _, err := e.Hook(ctx, EventStop, core.Agy, leadLoc, HookInput{ConversationID: "conv-lead", TerminationReason: "NO_TOOL_CALL"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok, err := e.Store.TurnError(orch.Handle); err != nil || ok {
 		t.Fatalf("normal stop left TurnError set: ok=%v err=%v", ok, err)
+	}
+	if x := faultIntervention(t, e, s.id, errID); x == nil || x.Status != store.InterventionResolved || x.ResolvedReason != resolveRecovered {
+		t.Fatalf("the turn_error intervention after the lead turned: %+v", x)
 	}
 
 	// 4. Lead turn_limit -> TurnError stays UNSET (F5!), TurnLimit IS set,
@@ -719,4 +733,15 @@ func TestWatcherCatchUpRingsAnotherHubsFirstRow(t *testing.T) {
 	if got := ringStateOf(t, e, first); got != store.RingDelivered {
 		t.Fatalf("the new Hub's first row: ring %q", got)
 	}
+}
+
+// faultIntervention is the intervention of id in the state of session, nil
+// when the Epic has none.
+func faultIntervention(t *testing.T, e Env, session, id string) *store.Intervention {
+	t.Helper()
+	st, ok, err := e.Store.EpicStateOf(session)
+	if err != nil || !ok {
+		t.Fatalf("the state of %s: %v %v", session, ok, err)
+	}
+	return st.Intervention(id)
 }

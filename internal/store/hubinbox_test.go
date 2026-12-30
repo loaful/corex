@@ -34,7 +34,14 @@ func TestHubInboxAppendsOnceByDedupeKey(t *testing.T) {
 	if other, _, err := s.AppendHubInbox(ctx, "/hub/b", HubInboxEntry{Epic: "session:f", Kind: InboxAttention, By: "agy-02", DedupeKey: "attention:1"}, now); err != nil || other.Seq != 1 {
 		t.Errorf("another Hub's inbox: %+v %v", other, err)
 	}
+	// The store an append names on what it returns (StoreID) is the one it
+	// wrote in, and a plain query settles no store: the entries themselves
+	// compare without it.
 	got, err := s.HubInbox(hub)
+	for i := range got {
+		got[i].StoreID = ""
+	}
+	first.StoreID, second.StoreID = "", ""
 	if err != nil || len(got) != 2 || !reflect.DeepEqual(got[0], first) || !reflect.DeepEqual(got[1], second) {
 		t.Fatalf("read: %+v %v", got, err)
 	}

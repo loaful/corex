@@ -41,13 +41,21 @@ var knownFlockSites = map[string]string{
 	"(" + repoModulePath + "/internal/store.Store).LockInject":        "inject",
 	"(" + repoModulePath + "/internal/store.Store).LockHealth":        "health",
 	"(" + repoModulePath + "/internal/store.Store).LockEpicLifecycle": "epic_lifecycle",
-	"(" + repoModulePath + "/internal/store.Store).LockEpicStop":      "epic_stop",
-	"(" + repoModulePath + "/internal/store.Store).LockConsume":       "consume",
-	"(" + repoModulePath + "/internal/store.Store).UpdateTurn":        "turn",
-	"(" + repoModulePath + "/internal/store.Store).LockNotify":        "notify",
-	"(" + repoModulePath + "/internal/store.Store).LockView":          "view",
-	"(" + repoModulePath + "/internal/store.Store).AppendHubInbox":    "hub_inbox",
-	"(" + repoModulePath + "/internal/store.Store).LockHubInboxOp":    "hub_inbox_op",
+	// The Epic's one state record is locked per Epic; a publish takes the
+	// journal lock of a Hub inside it and does file I/O to that journal alone,
+	// so nothing takes a state lock while holding a journal lock.
+	"(" + repoModulePath + "/internal/store.Store).LockEpicState":  "epic_state",
+	"(" + repoModulePath + "/internal/store.Store).LockHubJournal": "hub_journal",
+	"(" + repoModulePath + "/internal/store.Store).LockEpicStop":   "epic_stop",
+	// The stop's own short transition (set, clear, and the record of the
+	// clear) is a leaf: held for file I/O alone, never LockEpicStop itself.
+	"(" + repoModulePath + "/internal/store.Store).lockStopChange": "epic_stop_change",
+	"(" + repoModulePath + "/internal/store.Store).LockConsume":    "consume",
+	"(" + repoModulePath + "/internal/store.Store).UpdateTurn":     "turn",
+	"(" + repoModulePath + "/internal/store.Store).LockNotify":     "notify",
+	"(" + repoModulePath + "/internal/store.Store).LockView":       "view",
+	"(" + repoModulePath + "/internal/store.Store).AppendHubInbox": "hub_inbox",
+	"(" + repoModulePath + "/internal/store.Store).LockHubInboxOp": "hub_inbox_op",
 	// A lock-free Hub inbox read try-locks inbox.lock (never waiting) to
 	// index a log that ran ahead of its index; like an append it holds the
 	// leaf for file I/O alone.

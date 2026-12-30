@@ -72,3 +72,28 @@ func TestEpicOpsListsEveryRecordOrFails(t *testing.T) {
 		t.Fatal("an unreadable record was skipped")
 	}
 }
+
+// PutEpicStopIfNone puts back the stop a message ended only while no stop
+// stands: a stop set since stands as it is, and the stop put back is kept as
+// written.
+func TestPutEpicStopIfNoneKeepsAStandingStop(t *testing.T) {
+	s := Store{P: Paths{Home: t.TempDir()}}
+	at := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
+	own := EpicStop{SessionID: "session:1", By: "claude-01", At: at}
+	if err := s.PutEpicStopIfNone(own); err != nil {
+		t.Fatal(err)
+	}
+	if st, ok, err := s.EpicStop("session:1"); err != nil || !ok || !st.Same(own) {
+		t.Fatalf("the stop put back on none: %+v %v %v", st, ok, err)
+	}
+	later := EpicStop{SessionID: "session:1", By: "claude-01", At: at.Add(time.Hour)}
+	if err := s.PutEpicStop(later); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutEpicStopIfNone(own); err != nil {
+		t.Fatal(err)
+	}
+	if st, ok, err := s.EpicStop("session:1"); err != nil || !ok || !st.Same(later) {
+		t.Fatalf("the stop set since: %+v %v %v", st, ok, err)
+	}
+}
