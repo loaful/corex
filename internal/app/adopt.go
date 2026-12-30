@@ -136,7 +136,8 @@ func (e Env) piInProcessSubagent(event string, loc Location, in HookInput) bool 
 // subagents whose hooks arrive without has_ui=false:
 //   - source == "startup" with a different session_id in the same Pi process; or
 //   - parent_session matching the incumbent's transcript_path, unless the event
-//     is an explicit interactive /fork carrying matching previous_session_file.
+//     is an explicit interactive /fork or /resume carrying matching
+//     previous_session_file.
 func isPiInProcessSubagent(occ agent, inc store.Incarnation, in HookInput) bool {
 	if !occ.Live() || occ.Kind != core.Pi || occ.lease == nil || !occ.lease.Incarnation.Same(inc) {
 		return false
@@ -148,7 +149,7 @@ func isPiInProcessSubagent(occ agent, inc store.Incarnation, in HookInput) bool 
 		return true
 	}
 	if in.ParentSession != "" && sameTranscriptPath(in.ParentSession, occ.lease.TranscriptPath) {
-		if in.Source == "fork" && in.PreviousSessionFile != "" && sameTranscriptPath(in.PreviousSessionFile, occ.lease.TranscriptPath) {
+		if (in.Source == "fork" || in.Source == "resume") && in.PreviousSessionFile != "" && sameTranscriptPath(in.PreviousSessionFile, occ.lease.TranscriptPath) {
 			return false
 		}
 		return true

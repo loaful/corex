@@ -315,10 +315,29 @@ func TestPiSamePIDLiveIncumbentGuardAndInteractiveSwitches(t *testing.T) {
 			TranscriptPath:      rawPath(mainFile),
 		})
 		if err != nil || r.Inbox == "" {
-			t.Fatalf("Pi /resume = (%+v, %v), want adopted inbox", r, err)
+			t.Fatalf("Pi /resume parent = (%+v, %v), want adopted inbox", r, err)
 		}
 		if rec, _, _ := e.agentAt(block); rec.Session() != "pi-main" {
-			t.Fatalf("session after /resume = %q, want pi-main", rec.Session())
+			t.Fatalf("session after /resume parent = %q, want pi-main", rec.Session())
+		}
+
+		// Interactive /resume back to an existing forked child (whose header
+		// still names parent_session=mainFile) succeeds because source="resume"
+		// and previous_session_file names the incumbent transcript.
+		r, err = e.Hook(ctx, EventSessionStart, core.Pi, loc, HookInput{
+			SessionID:           "pi-fork",
+			AgentPID:            pid,
+			HasUI:               boolPtr(true),
+			Source:              "resume",
+			ParentSession:       mainFile,
+			PreviousSessionFile: mainFile,
+			TranscriptPath:      rawPath(forkFile),
+		})
+		if err != nil || r.Inbox == "" {
+			t.Fatalf("Pi /resume existing fork = (%+v, %v), want adopted inbox", r, err)
+		}
+		if rec, _, _ := e.agentAt(block); rec.Session() != "pi-fork" {
+			t.Fatalf("session after /resume existing fork = %q, want pi-fork", rec.Session())
 		}
 	})
 }

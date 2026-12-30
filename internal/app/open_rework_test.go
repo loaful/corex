@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/loaful/corex/internal/amq"
+	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/fault"
 	"github.com/loaful/corex/internal/store"
 )
@@ -299,7 +300,7 @@ func TestReworkFenceCommitPointAndFailedRelayRetry(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !lc.BeginRework(e.Now().UTC()) {
+		if !lc.BeginRework(e.Now().UTC(), "tok-mid-flight") {
 			t.Fatal("BeginRework returned false")
 		}
 		if err := e.Store.PutEpicLifecycle(lc); err != nil {
@@ -308,13 +309,13 @@ func TestReworkFenceCommitPointAndFailedRelayRetry(t *testing.T) {
 		if _, err := closeEpic(e, closer, CloseRequest{Session: "session:epic", Asked: "close it", Force: true, HandBack: 1}); !isCode(err, fault.Conflict) || reasonOf(err) != "hand_back_reworked" {
 			t.Fatalf("close while ReworkPending=1 = %v, want Conflict(hand_back_reworked)", err)
 		}
-		// Committing settles ReworkPending -> ReworkSeq cleanly.
-		if err := e.settleRework(ctx, "session:epic", true); err != nil {
+		// Committing settles ReworkPending -> ReworkSeq cleanly when token matches.
+		if err := e.settleRework(ctx, "session:epic", "tok-mid-flight", true); err != nil {
 			t.Fatal(err)
 		}
 		lc, _, err = e.Store.EpicLifecycle("session:epic")
-		if err != nil || lc.ReworkSeq != 1 || lc.ReworkPending != 0 {
-			t.Fatalf("lifecycle after settleRework(true) = (rework=%d pending=%d) err=%v, want (1, 0)", lc.ReworkSeq, lc.ReworkPending, err)
+		if err != nil || lc.ReworkSeq != 1 || lc.ReworkPending != 0 || lc.ReworkPendingToken != "" {
+			t.Fatalf("lifecycle after settleRework(true) = (rework=%d pending=%d tok=%q) err=%v, want (1, 0, \"\")", lc.ReworkSeq, lc.ReworkPending, lc.ReworkPendingToken, err)
 		}
 	})
 
@@ -344,7 +345,7 @@ func TestReworkFenceCommitPointAndFailedRelayRetry(t *testing.T) {
 			t.Fatalf("hand-back during send: %v", hbErr)
 		}
 		// Calling CommitRework directly when ReworkPending == 0 is also a no-op.
-		if err := e.settleRework(ctx, "session:epic", true); err != nil {
+		if err := e.settleRework(ctx, "session:epic", "unrelated-tok", true); err != nil {
 			t.Fatal(err)
 		}
 		lc, _, err := e.Store.EpicLifecycle("session:epic")
@@ -354,6 +355,82 @@ func TestReworkFenceCommitPointAndFailedRelayRetry(t *testing.T) {
 		closed, err := closeEpic(e, closer, CloseRequest{Session: "session:epic", Asked: "close it", Force: true, HandBack: 1})
 		if err != nil || closed.LifecycleState != store.EpicClosed {
 			t.Fatalf("close on Seq 1 after pre-hand-back send = %+v err=%v, want closed", closed, err)
+		}
+	})
+
+	t.Run("recovering an older relay never settles a newer pending rework owned by another token", func(t *testing.T) {
+		e, personal, lead, _ := handBackWorld(t)
+		oldReq := HubSendRequest{Session: "session:epic", Body: "early note", OpID: "old-op-1"}
+		oldRes, err := asPane(e, "block:me").SendToLead(ctx, personal, oldReq)
+		if err != nil || oldRes.MsgID == "" {
+			t.Fatalf("initial SendToLead = %+v err=%v", oldRes, err)
+		}
+		lc, _, err := e.Store.EpicLifecycle("session:epic")
+		if err != nil {
+			t.Fatal(err)
+		}
+		hubDir := lc.Hub.Dir()
+		// Simulate crash before DeliveryDelivered was persisted for old-op-1
+		// so retrying old-op-1 takes reconcileReply's relayedAlready recovery path.
+		entries, err := e.Store.HubInbox(hubDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var oldDelivery string
+		for _, x := range entries {
+			if x.Seq == oldRes.Seq {
+				oldDelivery = x.Delivery
+			}
+		}
+		if oldDelivery == "" {
+			t.Fatal("missing delivery token on old inbox row")
+		}
+		if err := e.Store.PutHubInboxDelivery(hubDir, oldDelivery, store.HubInboxDelivery{
+			State: store.DeliveryAttempted, AttemptedTo: []core.Handle{oldRes.Lead}, RoutedTo: oldRes.Lead,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Record hand-back Seq 1 and start a DIFFERENT in-flight rework fence.
+		if _, _, err := recordPinned(e, lead, HandBackRequest{Body: report, OpID: "hb-1"}); err != nil {
+			t.Fatal(err)
+		}
+		lc, _, err = e.Store.EpicLifecycle("session:epic")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !lc.BeginRework(e.Now().UTC(), "newer-rework-token") {
+			t.Fatal("BeginRework for newer rework returned false")
+		}
+		if err := e.Store.PutEpicLifecycle(lc); err != nil {
+			t.Fatal(err)
+		}
+
+		// Retrying old-op-1 recovers its delivery via relayedAlready, but must
+		// NOT promote or clear the newer rework's ReworkPending.
+		recovered, err := asPane(e, "block:me").SendToLead(ctx, personal, oldReq)
+		if err != nil || !recovered.Replayed || recovered.MsgID != oldRes.MsgID {
+			t.Fatalf("recover old-op-1 = %+v err=%v, want replay %s", recovered, err, oldRes.MsgID)
+		}
+		lcAfter, _, err := e.Store.EpicLifecycle("session:epic")
+		if err != nil || lcAfter.ReworkPending != 1 || lcAfter.ReworkSeq != 0 || lcAfter.ReworkPendingToken != "newer-rework-token" {
+			t.Fatalf("lifecycle after unrelated recovery = (rework=%d pending=%d tok=%q) err=%v, want (0, 1, newer-rework-token)",
+				lcAfter.ReworkSeq, lcAfter.ReworkPending, lcAfter.ReworkPendingToken, err)
+		}
+		// Unrelated abort also leaves newer-rework-token untouched; matching abort clears it.
+		if err := e.settleRework(ctx, "session:epic", oldDelivery, false); err != nil {
+			t.Fatal(err)
+		}
+		lcAfter, _, _ = e.Store.EpicLifecycle("session:epic")
+		if lcAfter.ReworkPending != 1 || lcAfter.ReworkPendingToken != "newer-rework-token" {
+			t.Fatalf("unrelated abort altered newer pending fence: %+v", lcAfter)
+		}
+		if err := e.settleRework(ctx, "session:epic", "newer-rework-token", false); err != nil {
+			t.Fatal(err)
+		}
+		lcAfter, _, _ = e.Store.EpicLifecycle("session:epic")
+		if lcAfter.ReworkPending != 0 || lcAfter.ReworkSeq != 0 || lcAfter.ReworkPendingToken != "" {
+			t.Fatalf("matching abort failed to clear pending fence: %+v", lcAfter)
 		}
 	})
 }

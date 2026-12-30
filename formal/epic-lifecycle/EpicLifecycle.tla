@@ -1896,8 +1896,9 @@ BeginRework ==
     /\ ~closingFence
     /\ lcState[PrimarySession] # "closed"
     /\ LatestHBSeq > ActiveReworkSeq
+    /\ reworkSeq' = ActiveReworkSeq
     /\ reworkPending' = LatestHBSeq
-    /\ UNCHANGED <<coreVars, slotVars, grantVars, attentionVars, closeOpPin, closeCurPin, reworkSeq>>
+    /\ UNCHANGED <<coreVars, slotVars, grantVars, attentionVars, closeOpPin, closeCurPin>>
 
 CommitRework ==
     /\ ModelRework

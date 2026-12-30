@@ -379,7 +379,7 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 				res.Seq, res.Replayed, res.Control, res.MsgID = x.Seq, true, "hub:"+strconv.FormatInt(x.Seq, 10), msgID
 				res.Lead, res.Thread = holder, cmp.Or(thread, x.Thread, res.Thread)
 				if justRecovered {
-					if cerr := e.settleRework(ctx, res.Epic, true); cerr != nil {
+					if cerr := e.settleRework(ctx, res.Epic, x.Delivery, true); cerr != nil {
 						fmt.Fprintf(Diagnostics, "settle rework for %s: %v\n", res.Epic, cerr)
 					}
 				}
@@ -483,7 +483,7 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 		if recovered {
 			res.MsgID, res.Lead, res.Thread = msgID, holder, cmp.Or(thread, res.Thread)
 			if justRecovered {
-				if cerr := e.settleRework(ctx, res.Epic, true); cerr != nil {
+				if cerr := e.settleRework(ctx, res.Epic, x.Delivery, true); cerr != nil {
 					fmt.Fprintf(Diagnostics, "settle rework for %s: %v\n", res.Epic, cerr)
 				}
 			}
@@ -555,7 +555,7 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 		}
 		return res, err
 	}
-	beganRework, err := e.beginReworkLocked(ctx, res.Epic)
+	beganRework, err := e.beginReworkLocked(ctx, res.Epic, x.Delivery)
 	if err != nil {
 		unlockLC()
 		if x.Delivery != "" {
@@ -600,13 +600,13 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 				// this send began stay committed.
 				restoreStop = func() {}
 				if beganRework {
-					if cerr := e.settleRework(ctx, res.Epic, true); cerr != nil {
+					if cerr := e.settleRework(ctx, res.Epic, x.Delivery, true); cerr != nil {
 						fmt.Fprintf(Diagnostics, "commit uncertain rework for %s: %v\n", res.Epic, cerr)
 					}
 				}
 			} else {
 				if beganRework {
-					if aerr := e.settleRework(ctx, res.Epic, false); aerr != nil {
+					if aerr := e.settleRework(ctx, res.Epic, x.Delivery, false); aerr != nil {
 						fmt.Fprintf(Diagnostics, "abort failed rework for %s: %v\n", res.Epic, aerr)
 					}
 				}
@@ -625,7 +625,7 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 		}
 	}
 	if beganRework {
-		if cerr := e.settleRework(ctx, res.Epic, true); cerr != nil {
+		if cerr := e.settleRework(ctx, res.Epic, x.Delivery, true); cerr != nil {
 			fmt.Fprintf(Diagnostics, "commit delivered rework for %s: %v\n", res.Epic, cerr)
 		}
 	}
@@ -647,16 +647,16 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 	return res, nil
 }
 
-// beginReworkLocked sets ReworkPending to session's latest hand-back while an
-// operator relay is in flight, and projects the updated lifecycle onto
-// EpicState. The caller holds LockEpicLifecycle.
-func (e Env) beginReworkLocked(ctx context.Context, session string) (bool, error) {
+// beginReworkLocked sets ReworkPending to session's latest hand-back bound to
+// token while an operator relay is in flight, and projects the updated
+// lifecycle onto EpicState. The caller holds LockEpicLifecycle.
+func (e Env) beginReworkLocked(ctx context.Context, session, token string) (bool, error) {
 	lc, hasLC, err := e.Store.EpicLifecycle(session)
 	if err != nil || !hasLC {
 		return false, err
 	}
 	now := e.Now().UTC()
-	if !lc.BeginRework(now) {
+	if !lc.BeginRework(now, token) {
 		return false, nil
 	}
 	if err := e.Store.PutEpicLifecycle(lc); err != nil {
@@ -665,11 +665,11 @@ func (e Env) beginReworkLocked(ctx context.Context, session string) (bool, error
 	return true, e.projectLifecycle(ctx, session, now)
 }
 
-// settleRework finalizes an in-flight rework fence under LockEpicLifecycle:
-// commit=true (delivered or uncertain) promotes ReworkPending -> ReworkSeq;
-// commit=false (definite clean-negative AMQ failure) clears ReworkPending
-// without altering ReworkSeq.
-func (e Env) settleRework(ctx context.Context, session string, commit bool) error {
+// settleRework finalizes an in-flight rework fence owned by token under
+// LockEpicLifecycle: commit=true (delivered or uncertain) promotes
+// ReworkPending -> ReworkSeq; commit=false (definite clean-negative AMQ
+// failure) clears ReworkPending without altering ReworkSeq.
+func (e Env) settleRework(ctx context.Context, session, token string, commit bool) error {
 	unlockLC, err := e.Store.LockEpicLifecycle(ctx)
 	if err != nil {
 		return err
@@ -682,9 +682,9 @@ func (e Env) settleRework(ctx context.Context, session string, commit bool) erro
 	now := e.Now().UTC()
 	var changed bool
 	if commit {
-		changed = lc.CommitRework(now)
+		changed = lc.CommitRework(now, token)
 	} else {
-		changed = lc.AbortRework(now)
+		changed = lc.AbortRework(now, token)
 	}
 	if !changed {
 		return nil
