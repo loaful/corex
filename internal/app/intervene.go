@@ -781,7 +781,7 @@ func (e Env) recoveredResolution(ctx context.Context, dir string, x store.HubInb
 		if r.Kind != store.InboxOperator || r.Epic != x.Epic || r.InReplyTo != x.Seq {
 			continue
 		}
-		delivered, held := e.replySettled(ctx, dir, r, x.By)
+		delivered, held := e.replySettled(ctx, dir, x, r)
 		if delivered {
 			return settles, r.At, nil
 		}
@@ -800,13 +800,16 @@ func (e Env) recoveredResolution(ctx context.Context, dir string, x store.HubInb
 	return "", time.Time{}, nil
 }
 
-// replySettled reports whether the operator reply r to an attention row of
+// replySettled reports whether the operator reply r to an attention row x of
 // the Epic reached its lead: its delivery record or its message id says so,
-// or an attempt whose sidecar says it may have been mailed is found in the
-// lead's mailbox by its delivery token (reconcileReply records the proof).
-// When the outcome stays unknown, claim is the reply's operation, holding the
-// occurrence against another operation's answer.
-func (e Env) replySettled(ctx context.Context, dir string, r store.HubInboxEntry, lead core.Handle) (bool, *store.InterventionAnswer) {
+// or an attempt whose sidecar says it may have been mailed is found in a
+// lead's mailbox — the Epic's live lead, the lead that asked, or the handles
+// the delivery record names — by its delivery token (reconcileReply records
+// the proof). A legacy reply (no token, no receipt) is matched on the Hub,
+// seq and inbox generation of the relay the lead made. When the outcome stays
+// unknown, or no mailbox could be asked, claim is the reply's operation,
+// holding the occurrence against another operation's answer.
+func (e Env) replySettled(ctx context.Context, dir string, x store.HubInboxEntry, r store.HubInboxEntry) (bool, *store.InterventionAnswer) {
 	if r.DeliveryState == store.DeliveryDelivered || r.MsgID != "" {
 		return true, nil
 	}
@@ -814,18 +817,30 @@ func (e Env) replySettled(ctx context.Context, dir string, r store.HubInboxEntry
 		// Kept before delivery and never attempted: nothing was mailed.
 		return false, nil
 	}
-	// A token-bearing attempt that may have landed, and a legacy reply kept
-	// before delivery tokens (no token, no receipt) whose relay the lead's
-	// mailbox may hold: reconcileReply finds the relay by token, or for a
-	// legacy reply by the Hub, seq and generation of the inbox that numbered
-	// it, and reports an ambiguous old relay as unresolved.
-	var live []core.Handle
-	if lead != "" {
-		live = []core.Handle{lead}
+	// The reply may have reached the lead of the moment: a lead can have been
+	// taken over since the row was kept, so the Epic's live lead now is a
+	// candidate beside the one that asked and the ones the delivery names.
+	var leads []core.Handle
+	if live, err := e.liveLead(core.SessionKey{Server: x.HubKey.Server(), SessionID: x.Epic}); err == nil {
+		leads = append(leads, live.Handle)
 	}
-	if _, _, _, recovered, unresolved := e.reconcileReply(ctx, dir, r, live); recovered {
-		return true, nil
-	} else if !unresolved {
+	leads = append(leads, x.By)
+	if d, has, err := e.Store.HubInboxDelivery(dir, r.Delivery); err == nil && has {
+		leads = append(leads, d.AttemptedTo...)
+		if d.RoutedTo != "" {
+			leads = append(leads, d.RoutedTo)
+		}
+	}
+	live := uniqueHandles(leads)
+	unresolved := len(live) == 0
+	if !unresolved {
+		var recovered bool
+		_, _, _, recovered, unresolved = e.reconcileReply(ctx, dir, r, live)
+		if recovered {
+			return true, nil
+		}
+	}
+	if !unresolved {
 		return false, nil
 	}
 	op := strings.TrimPrefix(r.DedupeKey, "operator:")

@@ -1769,3 +1769,53 @@ func TestAHandBackSupersedesAQuestionWithAnUncertainAttempt(t *testing.T) {
 		t.Fatalf("the question the sweep recovered after a hand-back: %+v", x)
 	}
 }
+
+// A question asked by a lead since replaced is answered by the relay its old
+// reply made to the Epic's live lead: the sweep asks the live lead's mailbox
+// beside the asker's, records the question answered, and a fresh fenced reply
+// sends nothing.
+func TestARecoveredQuestionWhoseLegacyRelayWentToTheSuccessorLeadIsAnswered(t *testing.T) {
+	e, _, key, hub := askWorld(t)
+	ctx := context.Background()
+	q, _, err := e.Store.AppendHubInbox(ctx, hub, store.HubInboxEntry{Epic: key.SessionID, HubKey: core.NewHubKey(fakeServer, hub),
+		Kind: store.InboxAttention, Subject: attentionQuestion, Body: "Which database?", By: "agy-04", DedupeKey: "question:old-lead"}, e.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, _, err := e.Store.AppendHubInbox(ctx, hub, store.HubInboxEntry{Epic: key.SessionID, HubKey: core.NewHubKey(fakeServer, hub),
+		Kind: store.InboxOperator, Body: "postgres", InReplyTo: q.Seq, By: core.UserHandle, DedupeKey: "operator:old-reply"}, e.Now())
+	if err != nil || r.Delivery != "" {
+		t.Fatalf("the legacy reply row: %+v %v", r, err)
+	}
+	gen, err := e.Store.HubInboxStoreID(ctx, hub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(map[string]any{relayContextKey: map[string]any{"hub": hub, "seq": r.Seq, "store": gen}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.post(ctx, Outgoing{From: "claude-01", To: []core.Handle{"claude-01"}, Check: true, Context: raw,
+		Op:   core.Operation{Kind: core.OpOperatorRelay, System: true, Hub: core.NewHubKey(fakeServer, hub)},
+		Args: []string{"--allow-self", "--labels", amq.SystemLabel, "--thread", "hub/e/legacy", "--subject", "operator hub:1: postgres", "--body", "postgres"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.sweepHub(ctx, core.NewHubKey(fakeServer, hub), nil); err != nil {
+		t.Fatalf("the sweep: %v", err)
+	}
+	row, _, err := e.Store.HubInboxAt(ctx, hub, q.Seq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	x := rowIntervention(t, e, key.SessionID, store.InterventionLeadQuestion, row)
+	if x.Status != store.InterventionResolved || x.ResolvedReason != resolveAnswered {
+		t.Fatalf("the question the sweep recovered from the successor's mailbox: %+v", x)
+	}
+	e.Ancestors = func() ([]proc, error) { return []proc{{PID: 1 << 29, Name: "corex"}}, nil }
+	src := sourceOfRow(t, row)
+	res, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: q.Seq, Body: "sqlite", OpID: "card-40", Expect: fence(src, x.ID, false)})
+	if err == nil || !strings.Contains(err.Error(), "was resolved (answered)") || res.MsgID != "" {
+		t.Fatalf("a fresh fenced answer to the answered question: %+v %v", res, err)
+	}
+}
