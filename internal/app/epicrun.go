@@ -32,6 +32,7 @@ const (
 	epicEventResumed  = "epic_resumed"
 	epicEventReplaced = "epic_replaced"
 	epicEventProgress = "epic_progress"
+	epicEventGrant    = "epic_grant"
 )
 
 // epicEventOf is the event a lifecycle state is noted with.
@@ -86,6 +87,13 @@ func (e Env) projectLifecycle(ctx context.Context, session string, at time.Time)
 			return nil
 		}
 		closed := lc.State == store.EpicClosed
+		if x.Lifecycle != nil && x.Lifecycle.State == store.EpicClosed && !closed {
+			return nil
+		}
+		lifecycleSame := x.Lifecycle != nil && sameLifecycle(*x.Lifecycle, lc)
+		if lifecycleSame && closed {
+			return nil
+		}
 		grantChanged := false
 		if x.OriginContract == "" {
 			if g, ok, err := e.Store.Grant(session); err == nil && ok {
@@ -101,14 +109,11 @@ func (e Env) projectLifecycle(ctx context.Context, session string, at time.Time)
 				grantChanged = true
 			}
 		}
-		lifecycleSame := x.Lifecycle != nil && sameLifecycle(*x.Lifecycle, lc)
 		if lifecycleSame && !grantChanged {
 			return nil
 		}
-		if x.Lifecycle != nil && x.Lifecycle.State == store.EpicClosed && !closed {
-			return nil
-		}
 		if lifecycleSame {
+			x.Note(at, targets, store.Change{Kind: store.JournalUpsert, Event: epicEventGrant})
 			return nil
 		}
 		if closed {
@@ -220,10 +225,12 @@ func sameLifecycle(a, b store.EpicLifecycle) bool {
 	return bytes.Equal(x, y)
 }
 
-// projectProgress commits the lead's declared Slice progress to the Epic's
-// state record and notes it when it changed. A closed Epic takes no progress
-// update. Callers hold no view lock: LockView stays a leaf lock.
-func (e Env) projectProgress(ctx context.Context, session string, p *store.EpicProgress, at time.Time) error {
+// projectProgress commits the lead's declared Slice progress, re-read from the
+// persisted view.json inside the state commit, to the Epic's state record and
+// notes it when it changed. Re-reading inside LockEpicState guarantees an older
+// writer or sweep can never overwrite a newer report or clear while keeping
+// LockView a leaf lock. A closed Epic takes no progress update.
+func (e Env) projectProgress(ctx context.Context, session string, at time.Time) error {
 	return e.commitProjection(ctx, session, at, func(x *store.EpicState, targets []string) error {
 		if x.Lifecycle != nil && x.Lifecycle.State == store.EpicClosed {
 			return nil
@@ -233,10 +240,21 @@ func (e Env) projectProgress(ctx context.Context, session string, p *store.EpicP
 		} else if ok && lc.State == store.EpicClosed {
 			return nil
 		}
-		if sameProgress(x.Progress, p) {
+		b, ok, err := e.Store.ReadView(session)
+		if err != nil {
+			return err
+		}
+		if !ok {
 			return nil
 		}
-		x.Progress = cloneProgress(p)
+		var v SessionView
+		if err := json.Unmarshal(b, &v); err != nil || v.Schema != ViewSchema {
+			return nil
+		}
+		if sameProgress(x.Progress, v.Progress) {
+			return nil
+		}
+		x.Progress = cloneProgress(v.Progress)
 		x.Note(at, targets, store.Change{Kind: store.JournalUpsert, Event: epicEventProgress})
 		return nil
 	})
@@ -313,10 +331,13 @@ func (e Env) reconcileProjection(ctx context.Context, hub core.HubKey) {
 			}
 		}
 		if !closed {
+			if err := e.reconcileAmendments(ctx, lc.SessionID, now); err != nil {
+				fmt.Fprintf(Diagnostics, "reconcile the amendments of %s: %v\n", lc.SessionID, err)
+			}
 			if b, ok, err := e.Store.ReadView(lc.SessionID); err == nil && ok {
 				var v SessionView
 				if json.Unmarshal(b, &v) == nil && !sameProgress(record.Progress, v.Progress) {
-					if err := e.projectProgress(ctx, lc.SessionID, v.Progress, now); err != nil {
+					if err := e.projectProgress(ctx, lc.SessionID, now); err != nil {
 						fmt.Fprintf(Diagnostics, "reconcile the progress of %s: %v\n", lc.SessionID, err)
 					}
 				}

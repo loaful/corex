@@ -121,6 +121,17 @@ func (s Store) HubInboxStoreID(ctx context.Context, dir string) (string, error) 
 	return m.StoreID, nil
 }
 
+// HubInboxStoreIDRead returns the already-settled store id of the inbox of the
+// Hub directory dir without locking or writing anything on disk; "" when the
+// inbox has no settled id for its current log generation.
+func (s Store) HubInboxStoreIDRead(dir string) (string, error) {
+	m, err := s.hubInboxStoreRead(dir)
+	if err != nil {
+		return "", err
+	}
+	return m.StoreID, nil
+}
+
 // HubInboxIn is QueryHubInbox with the id of the store that numbers the
 // entries: both from one generation of the log (a read whose log or store
 // changed under it is read again), and the store set on every entry it

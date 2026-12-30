@@ -207,7 +207,7 @@ func (e Env) standstill(ctx context.Context, key core.SessionKey, v SessionView,
 		return none(err)
 	}
 	if openHB != nil {
-		hbSeq, _ := waitSeqInHub(*openHB, hub.Dir())
+		hbSeq, _ := e.waitSeqInHub(*openHB, hub.Dir())
 		pastHB := lastSeq > 0 && (hbSeq > 0 && lastSeq > hbSeq || hbSeq == 0 && said.After(openHB.OpenedAt))
 		if !pastHB || answered && openHB.OpenedAt.After(asked) {
 			return none(nil)

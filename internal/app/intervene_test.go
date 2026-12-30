@@ -337,12 +337,17 @@ func TestHandBackAndAmendmentInterventionsResolveByTheirOwnObject(t *testing.T) 
 	}
 
 	a := store.Amendment{AmID: "am-1", SessionID: session, HubDir: hub, BaseRevision: 1, Words: "also cover logout"}
-	e.noteAmendmentIntervention(ctx, a, store.AmendProposed, 0, nil, at.Add(2*time.Minute))
-	if x := interventionOf(t, e, session, store.InterventionAmendment, "am-1"); x.Status != store.InterventionOpen || x.AmendID != "am-1" {
+	occ := amendmentOccurrence(hub, "am-1")
+	if err := e.noteAmendmentIntervention(ctx, a, store.AmendProposed, 0, nil, at.Add(2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if x := interventionOf(t, e, session, store.InterventionAmendment, occ); x.Status != store.InterventionOpen || x.AmendID != "am-1" {
 		t.Fatalf("the proposed amendment: %+v", x)
 	}
-	e.noteAmendmentIntervention(ctx, a, store.AmendApproved, 2, nil, at.Add(3*time.Minute))
-	if x := interventionOf(t, e, session, store.InterventionAmendment, "am-1"); x.Status != store.InterventionResolved || x.ResolvedReason != resolveApproved {
+	if err := e.noteAmendmentIntervention(ctx, a, store.AmendApproved, 2, nil, at.Add(3*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if x := interventionOf(t, e, session, store.InterventionAmendment, occ); x.Status != store.InterventionResolved || x.ResolvedReason != resolveApproved {
 		t.Fatalf("the approved amendment: %+v", x)
 	}
 	if st, _, err := e.Store.EpicStateOf(session); err != nil || st.GrantRevision != 2 {
@@ -1893,5 +1898,303 @@ func TestColdReadersAgreeWithEpicState(t *testing.T) {
 	after, _, err := e.Store.EpicStateOf(key.SessionID)
 	if err != nil || after.Lifecycle == nil || after.Lifecycle.PersonalHandle != "claude-05" {
 		t.Fatalf("EpicState after take: %+v %v", after, err)
+	}
+}
+
+// S1-1: WaitsOf carries StoreID through the wait adapter, emits fenced reply
+// commands for active questions and flags, and withholds numeric reply actions
+// when an inbox was recreated under a new StoreID so an old wait can never
+// target a different entry in the new generation.
+func TestWaitsOfFencesReplyAndWithholdsStaleStoreGeneration(t *testing.T) {
+	e, _, key, hub := askWorld(t)
+	ctx := context.Background()
+
+	asked, err := e.AskUser(ctx, leadShell, AskRequest{Question: "Old question?"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldStoreID, err := e.Store.HubInboxStoreID(ctx, hub)
+	if err != nil || oldStoreID == "" {
+		t.Fatalf("old store id: %q %v", oldStoreID, err)
+	}
+	epics := []CockpitEpic{{SessionID: key.SessionID}}
+	if err := e.WaitsOf(hub, false, epics); err != nil {
+		t.Fatal(err)
+	}
+	if len(epics[0].Waits) != 1 {
+		t.Fatalf("waits before reset: %+v", epics[0].Waits)
+	}
+	oldWait := epics[0].Waits[0]
+	wantFence := fmt.Sprintf("corex hub reply %d --expect-store-id %s --expect-intervention %s --expect-stopped running --op-id <op-id> --body",
+		asked.Seq, core.ShellWord(oldStoreID), core.ShellWord(InterventionID(store.InterventionLeadQuestion, store.InterventionSource{Hub: hub, StoreID: oldStoreID, Seq: asked.Seq}.Key())))
+	if oldWait.Seq != asked.Seq || !strings.HasPrefix(oldWait.Next, wantFence) {
+		t.Fatalf("active wait next=%q, want prefix %q", oldWait.Next, wantFence)
+	}
+
+	// Recreate the Hub inbox under a fresh StoreID and ask a different question at seq 1.
+	if err := os.RemoveAll(filepath.Dir(e.Paths.HubInboxPath(hub))); err != nil {
+		t.Fatal(err)
+	}
+	asked2, err := e.AskUser(ctx, leadShell, AskRequest{Question: "New question?"})
+	if err != nil || asked2.Seq != 1 {
+		t.Fatalf("second question after inbox recreation: %+v %v", asked2, err)
+	}
+	newStoreID, err := e.Store.HubInboxStoreID(ctx, hub)
+	if err != nil || newStoreID == oldStoreID {
+		t.Fatalf("new store id=%q old=%q err=%v", newStoreID, oldStoreID, err)
+	}
+
+	// WaitsOf withholds any numeric reply command for the stale generation and
+	// emits a fenced command only for the current generation's question.
+	epics = []CockpitEpic{{SessionID: key.SessionID}}
+	if err := e.WaitsOf(hub, false, epics); err != nil {
+		t.Fatal(err)
+	}
+	if len(epics[0].Waits) != 2 {
+		t.Fatalf("waits after reset: %+v", epics[0].Waits)
+	}
+	var staleW, freshW *EpicWait
+	for i := range epics[0].Waits {
+		w := &epics[0].Waits[i]
+		if w.Text == "Old question?" {
+			staleW = w
+		} else if w.Text == "New question?" {
+			freshW = w
+		}
+	}
+	if staleW == nil || staleW.Seq != 0 || staleW.Next != "corex epic show "+key.SessionID {
+		t.Fatalf("stale wait must withhold numeric reply: %+v", staleW)
+	}
+	if freshW == nil || freshW.Seq != asked2.Seq || !strings.Contains(freshW.Next, "--expect-store-id "+core.ShellWord(newStoreID)) {
+		t.Fatalf("fresh wait must carry current store fence: %+v", freshW)
+	}
+	// Running the old fenced reply against the recreated inbox fails stale_source
+	// and never resolves the new question.
+	oldID := InterventionID(store.InterventionLeadQuestion, store.InterventionSource{Hub: hub, StoreID: oldStoreID, Seq: asked.Seq}.Key())
+	user := fromUser(e)
+	if _, err := user.SendToLead(ctx, userEnv, HubSendRequest{
+		Hub: hub, ReplyTo: asked.Seq, Body: "yes", OpID: "stale-op-1",
+		Expect: fence(store.InterventionSource{Hub: hub, StoreID: oldStoreID, Seq: asked.Seq}, oldID, false),
+	}); err == nil || !strings.Contains(err.Error(), "began again") {
+		t.Fatalf("stale fenced reply should fail stale_source, got %v", err)
+	}
+	newID := InterventionID(store.InterventionLeadQuestion, store.InterventionSource{Hub: hub, StoreID: newStoreID, Seq: asked2.Seq}.Key())
+	st, _, _ := e.Store.EpicStateOf(key.SessionID)
+	if it := st.Intervention(newID); it == nil || it.Status != store.InterventionOpen {
+		t.Fatalf("new question must remain open after stale reply: %+v", it)
+	}
+}
+
+// S1-2: Two Hubs linked to one Epic each keep their own am-1 intervention;
+// dropping Hub A's am-1 leaves Hub B's am-1 open, and legacy unscoped Phase A
+// occurrences reconcile cleanly.
+func TestTwoHubAmendmentsKeepIndependentWaits(t *testing.T) {
+	e, hubA, _ := amendWorld(t)
+	ctx := context.Background()
+	hubB := physical(t, t.TempDir())
+	if err := e.Store.PutLink(core.Link{Hub: core.NewHubKey(fakeServer, hubB), Epic: core.SessionKey{Server: fakeServer, SessionID: "session:e"}}); err != nil {
+		t.Fatal(err)
+	}
+	// Seed a legacy unscoped Phase A occurrence to verify migration during reconciliation.
+	if _, _, err := e.openIntervention(ctx, InterventionRequest{
+		Session: "session:e", Kind: store.InterventionAmendment, Occurrence: "am-1", AmendID: "am-1", By: core.UserHandle, At: e.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	a := proposeOK(t, e, userEnv, AmendRequest{Hub: hubA, Asked: "from hub A", OpID: "op-a"})
+	b := proposeOK(t, e, userEnv, AmendRequest{Hub: hubB, Asked: "from hub B", OpID: "op-b"})
+	if a.AmID != "am-1" || b.AmID != "am-1" {
+		t.Fatalf("expected Hub-local am-1 in both Hubs: %+v %+v", a, b)
+	}
+	if _, err := e.DropAmendment(ctx, userEnv, hubA, a.AmID, false); err != nil {
+		t.Fatal(err)
+	}
+	waitsA, err := e.openWaits(hubA, "session:e")
+	if err != nil || len(waitsA) != 0 {
+		t.Fatalf("hub A waits after drop: %+v %v", waitsA, err)
+	}
+	waitsB, err := e.openWaits(hubB, "session:e")
+	if err != nil || len(waitsB) != 1 || waitsB[0].Intervention.AmendID != "am-1" || waitsB[0].Intervention.Hub != hubB {
+		t.Fatalf("hub B waits after hub A dropped its am-1: %+v %v", waitsB, err)
+	}
+	st, _, _ := e.Store.EpicStateOf("session:e")
+	if legacy := st.Intervention(InterventionID(store.InterventionAmendment, "am-1")); legacy == nil || legacy.Status != store.InterventionResolved || legacy.ResolvedReason != resolveSuperseded {
+		t.Fatalf("legacy unscoped occurrence should be superseded: %+v", legacy)
+	}
+}
+
+// S1-3: A durable amendment outcome written before noteAmendment / state
+// projection (simulated crash boundary after PutAmendOutcome) is recovered by
+// sweepHub so openWaits clears and standstill is no longer suppressed.
+func TestAmendmentOutcomeReconcilesAfterProjectionCrash(t *testing.T) {
+	e, hub, _ := amendWorld(t)
+	ctx := context.Background()
+	hubKey := core.NewHubKey(fakeServer, hub)
+	a := proposeOK(t, e, userEnv, AmendRequest{Hub: hub, Asked: "add scope", OpID: "op-crash"})
+	if waits, err := e.openWaits(hub, "session:e"); err != nil || len(waits) != 1 {
+		t.Fatalf("before crash: waits=%+v err=%v", waits, err)
+	}
+	// Simulate crash right after PutAmendOutcome before noteAmendment runs.
+	if _, err := e.Store.PutAmendOutcome("session:e", hub, a.AmID, store.AmendOutcome{State: store.AmendDropped, At: e.Now().Add(time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.sweepHub(ctx, hubKey, nil); err != nil {
+		t.Fatal(err)
+	}
+	if waits, err := e.openWaits(hub, "session:e"); err != nil || len(waits) != 0 {
+		t.Fatalf("after sweepHub recovery: waits=%+v err=%v", waits, err)
+	}
+	st, _, _ := e.Store.EpicStateOf("session:e")
+	if it := st.Intervention(amendmentInterventionID(hub, a.AmID)); it == nil || it.Status != store.InterventionResolved || it.ResolvedReason != resolveDropped {
+		t.Fatalf("recovered amendment intervention: %+v", it)
+	}
+}
+
+// S1-4: Because projectProgress re-reads view.json inside LockEpicState, an
+// older writer resuming after a newer Clear committed never resurrects old
+// progress in EpicState or the Hub journal.
+func TestOlderProgressProjectionDoesNotUndoClear(t *testing.T) {
+	e, key, hub, _ := takeWorld(t)
+	if f, ok := unwrapQueue(e.AMQ).(*amq.Fake); ok {
+		f.OpenObligations = &amq.OpenObligations{}
+	}
+	ctx := context.Background()
+	v, err := e.buildView(ctx, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Writer A writes S1 to view.json (before calling projectProgress).
+	if _, changed, err := e.writeViewLocked(ctx, key.SessionID, v, ProgressReport{Change: whole(store.ProgressInput{
+		PlanComplete: true,
+		Slices:       []store.SliceProgress{{ID: "S1", Title: "Cutover", Stage: store.StageImplementing}},
+	})}); err != nil || !changed {
+		t.Fatalf("writer A writeViewLocked: changed=%v err=%v", changed, err)
+	}
+	// Writer B writes Clear to view.json and projects it to EpicState.
+	if _, changed, err := e.writeViewLocked(ctx, key.SessionID, v, ProgressReport{Clear: true}); err != nil || !changed {
+		t.Fatalf("writer B clear writeViewLocked: changed=%v err=%v", changed, err)
+	}
+	if err := e.projectProgress(ctx, key.SessionID, e.Now()); err != nil {
+		t.Fatal(err)
+	}
+	before, _, _, err := e.Store.JournalSince(hub, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Writer A now resumes projectProgress: it must see the cleared view.json
+	// inside LockEpicState and emit nothing.
+	if err := e.projectProgress(ctx, key.SessionID, e.Now()); err != nil {
+		t.Fatal(err)
+	}
+	st, _, err := e.Store.EpicStateOf(key.SessionID)
+	if err != nil || st.Progress != nil {
+		t.Fatalf("stale writer resurrected progress: %+v %v", st.Progress, err)
+	}
+	after, _, _, err := e.Store.JournalSince(hub, 0, 100)
+	if err != nil || len(after) != len(before) {
+		t.Fatalf("stale writer appended journal change: before=%d after=%d err=%v", len(before), len(after), err)
+	}
+}
+
+// S1-5: watchAttention resolves an open dialog_wait when its HealthMark clears
+// or the member departs (so standstill and wait listings clear), and preserves
+// it when evidence is unreadable.
+func TestClearedDialogWaitResolvesBeforeStandstill(t *testing.T) {
+	w := newStillWorld(t)
+	ctx := context.Background()
+	reviewer := recordOf(t, w.Env, "codex-02")
+	w.clock = w.asked.Add(time.Minute)
+	if err := w.Store.PutHealthMark(reviewer.BlockID, store.HealthMark{
+		BlockedSince: w.clock.Add(-core.StuckFor - time.Second),
+		BlockedBy:    turnKey(reviewer),
+		BlockedOn:    "status:1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.watchAttention(ctx, w.key); err != nil {
+		t.Fatal(err)
+	}
+	waits, err := w.openWaits(w.hub, w.key.SessionID)
+	if err != nil || len(waits) != 1 || waits[0].Intervention.Kind != store.InterventionDialogWait {
+		t.Fatalf("expected open dialog_wait: %+v %v", waits, err)
+	}
+	// While open, standstill is suppressed.
+	w.clock = w.clock.Add(standsStillAfter + time.Minute)
+	if _, _, body, err := w.standstill(ctx, w.key, SessionView{Obligations: []ViewObligation{{
+		Ref: w.ref, Kind: "todo", Subject: "Review S1", OwedBy: "codex-02", OwedTo: "codex-01", OpenedAt: w.asked,
+	}}}, w.term); err != nil || body != "" {
+		t.Fatalf("standstill fired while dialog_wait open: %q %v", body, err)
+	}
+	// Clearing HealthMark and running watchAttention resolves the dialog_wait.
+	if err := w.Store.PutHealthMark(reviewer.BlockID, store.HealthMark{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.watchAttention(ctx, w.key); err != nil {
+		t.Fatal(err)
+	}
+	if waits, err := w.openWaits(w.hub, w.key.SessionID); err != nil || len(waits) != 0 {
+		t.Fatalf("cleared dialog_wait stayed open: %+v %v", waits, err)
+	}
+	st, _, _ := w.Store.EpicStateOf(w.key.SessionID)
+	if len(st.Interventions) != 1 || st.Interventions[0].Status != store.InterventionResolved || st.Interventions[0].ResolvedReason != resolveCleared {
+		t.Fatalf("dialog_wait resolution: %+v", st.Interventions)
+	}
+	if _, _, body, err := w.standstill(ctx, w.key, SessionView{Obligations: []ViewObligation{{
+		Ref: w.ref, Kind: "todo", Subject: "Review S1", OwedBy: "codex-02", OwedTo: "codex-01", OpenedAt: w.asked,
+	}}}, w.term); err != nil || body == "" {
+		t.Fatalf("standstill should fire once dialog_wait cleared: %q %v", body, err)
+	}
+}
+
+// S1-6: Existing Phase A state records whose lifecycle already matches but lack
+// OriginContract/GrantRevision are backfilled by sweepHub and publish an
+// epic_grant journal entry; projectLifecycle never bumps StateSeq silently, and
+// approval without an open amendment intervention still publishes epic_grant.
+func TestLegacyGrantMetadataBackfillsWithJournalEvent(t *testing.T) {
+	e, key, hub, _ := takeWorld(t)
+	ctx := context.Background()
+	hubKey := core.NewHubKey(fakeServer, hub)
+	lc, ok, err := e.Store.EpicLifecycle(key.SessionID)
+	if err != nil || !ok {
+		t.Fatalf("lifecycle: %v %v", ok, err)
+	}
+	// Seed a Phase A state.json with matching lifecycle and missing grant metadata.
+	if _, err := e.Store.CommitEpicState(ctx, key.SessionID, e.Now(), func(st *store.EpicState) error {
+		cp := lc
+		st.Lifecycle = &cp
+		st.OriginContract, st.OriginContractSHA256, st.GrantRevision = "", "", 0
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.sweepHub(ctx, hubKey, nil); err != nil {
+		t.Fatal(err)
+	}
+	st, _, err := e.Store.EpicStateOf(key.SessionID)
+	if err != nil || st.OriginContract == "" || st.GrantRevision != 1 {
+		t.Fatalf("sweep did not backfill grant metadata: %+v %v", st, err)
+	}
+	changes, _, _, err := e.Store.JournalSince(hub, 0, 100)
+	if err != nil || !slices.ContainsFunc(changes, func(c store.JournalEntry) bool { return c.Session == key.SessionID && c.Event == epicEventGrant && c.Rev == st.StateSeq }) {
+		t.Fatalf("expected epic_grant journal entry at rev %d, got %+v (%v)", st.StateSeq, changes, err)
+	}
+	// Direct projectLifecycle with matching lifecycle and already-populated grant is a no-op.
+	seqBefore := st.StateSeq
+	if err := e.projectLifecycle(ctx, key.SessionID, e.Now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	stAfter, _, _ := e.Store.EpicStateOf(key.SessionID)
+	if stAfter.StateSeq != seqBefore {
+		t.Fatalf("no-op projectLifecycle bumped StateSeq from %d to %d", seqBefore, stAfter.StateSeq)
+	}
+	// Approval with no open amendment intervention still publishes epic_grant.
+	a := store.Amendment{AmID: "am-9", SessionID: key.SessionID, HubDir: hub, BaseRevision: 1, Words: "r2"}
+	if err := e.noteAmendmentIntervention(ctx, a, store.AmendApproved, 2, nil, e.Now().Add(2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	st2, _, _ := e.Store.EpicStateOf(key.SessionID)
+	changes2, _, _, _ := e.Store.JournalSince(hub, changes[len(changes)-1].Seq, 100)
+	if st2.GrantRevision != 2 || !slices.ContainsFunc(changes2, func(c store.JournalEntry) bool { return c.Event == epicEventGrant && c.Rev == st2.StateSeq }) {
+		t.Fatalf("approval without open intervention did not publish epic_grant: st=%+v changes=%+v", st2, changes2)
 	}
 }

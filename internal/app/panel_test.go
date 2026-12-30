@@ -600,8 +600,10 @@ func TestPanelCockpitReadsEpicState(t *testing.T) {
 	}, panelT0.Add(2*time.Minute))
 	must(t, err)
 	must(t, e.noteInterventionOfAttention(ctx, "session:s", q))
-	prog := &store.EpicProgress{UpdatedAt: panelT0.Add(3 * time.Minute), Slices: []store.SliceProgress{{ID: "S1", Title: "Cutover", Stage: store.StageImplementing}}}
-	must(t, e.projectProgress(ctx, "session:s", prog, panelT0.Add(3*time.Minute)))
+	v := panelStoredView(panelT0.Add(3*time.Minute), "quiet", 5)
+	v.Progress = &store.EpicProgress{UpdatedAt: panelT0.Add(3 * time.Minute), Slices: []store.SliceProgress{{ID: "S1", Title: "Cutover", Stage: store.StageImplementing}}}
+	must(t, e.Store.PutView("session:s", v))
+	must(t, e.projectProgress(ctx, "session:s", panelT0.Add(3*time.Minute)))
 
 	recs, err := e.agents()
 	must(t, err)

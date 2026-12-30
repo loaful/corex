@@ -598,21 +598,30 @@ func (e Env) refreshMovedView(ctx context.Context, key core.SessionKey) (Session
 }
 
 // watchAttention keeps in the Epic's Hub inbox, once per wait, each live
-// member of session key whose attention marks a wait on the user
-// (attention), and rings the Hub's personal agent for it.
+// member of session key whose attention marks a wait on the user (attention),
+// rings the Hub's personal agent for it, and resolves any open dialog_wait
+// intervention whose dialog cleared, whose member moved to a newer dialog,
+// turn, or incarnation, or whose member departed. When evidence for a member
+// cannot be read, its open dialog_wait interventions are preserved.
 func (e Env) watchAttention(ctx context.Context, key core.SessionKey) error {
 	members, err := e.sessionMembers(key)
 	if err != nil {
 		return err
 	}
+	live := map[core.Handle]agent{}
+	hasActiveMark := map[core.Handle]bool{}
+	activeIDs := map[core.Handle]map[string]bool{}
+	unreadable := map[core.Handle]bool{}
 	var errs []error
 	for _, r := range members {
 		if !r.Live() {
 			continue
 		}
+		live[r.Handle] = r
 		marks, err := e.attention(r)
 		if err != nil {
 			errs = append(errs, err)
+			unreadable[r.Handle] = true
 			continue
 		}
 		for _, m := range marks {
@@ -620,8 +629,58 @@ func (e Env) watchAttention(ctx context.Context, key core.SessionKey) error {
 			if !ok {
 				continue
 			}
+			hasActiveMark[r.Handle] = true
 			body := fmt.Sprintf("%s (%s) in Epic %s has waited on the user since %s: a prompt or dialog in its pane needs an answer only the user gives. `corex epic show %s --fields members` shows it.", r.Handle, r.Role, r.SessionID, since, r.SessionID)
-			errs = append(errs, e.noteAttentionInHub(ctx, r, attentionWaiting, since, body))
+			kept, err := e.keepAttentionInHub(ctx, r, attentionWaiting, since, body)
+			if err != nil {
+				errs = append(errs, err)
+				unreadable[r.Handle] = true
+				continue
+			}
+			if kept != nil {
+				e.ringHub(ctx, *kept)
+				if src, ok := rowSource(*kept); ok {
+					if activeIDs[r.Handle] == nil {
+						activeIDs[r.Handle] = map[string]bool{}
+					}
+					activeIDs[r.Handle][rowInterventionID(store.InterventionDialogWait, src)] = true
+				}
+			}
+		}
+	}
+	st, hasState, err := e.Store.EpicStateOf(key.SessionID)
+	if err != nil {
+		errs = append(errs, err)
+		return errors.Join(errs...)
+	}
+	if hasState && slices.ContainsFunc(st.Interventions, func(it store.Intervention) bool {
+		return it.Status == store.InterventionOpen && it.Kind == store.InterventionDialogWait
+	}) {
+		if _, err := e.resolveInterventions(ctx, key.SessionID, e.Now(), func(it store.Intervention) string {
+			if it.Kind != store.InterventionDialogWait || unreadable[it.By] {
+				return ""
+			}
+			r, isLive := live[it.By]
+			if !isLive {
+				return resolveDeparted
+			}
+			if inc := e.incarnationOf(r.Handle); it.Incarnation != "" && inc != "" && it.Incarnation != inc {
+				return resolveCleared
+			}
+			if !hasActiveMark[it.By] {
+				return resolveCleared
+			}
+			if ids := activeIDs[it.By]; len(ids) > 0 && !ids[it.ID] {
+				return resolveCleared
+			}
+			if turn := e.readTurn(r); turn != nil && turn.At.After(it.OpenedAt) {
+				if mark, merr := e.Store.HealthMark(r.BlockID); merr == nil && (mark.BlockedSince.IsZero() || turn.At.After(mark.BlockedSince)) {
+					return resolveCleared
+				}
+			}
+			return ""
+		}); err != nil {
+			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)

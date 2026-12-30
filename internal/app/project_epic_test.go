@@ -669,8 +669,12 @@ func TestAHoldersStartNamesEverythingThatWaits(t *testing.T) {
 		}
 	}
 	for i := range entries {
-		if _, _, err := w.e.Store.AppendHubInbox(context.Background(), w.hub, store.HubInboxEntry{Epic: sessions[0], HubKey: w.key(), Kind: store.InboxAttention,
-			Subject: attentionQuestion, By: "codex-11", Body: "which one?", DedupeKey: fmt.Sprint("q-", i)}, w.e.Now()); err != nil {
+		x, _, err := w.e.Store.AppendHubInbox(context.Background(), w.hub, store.HubInboxEntry{Epic: sessions[0], HubKey: w.key(), Kind: store.InboxAttention,
+			Subject: attentionQuestion, By: "codex-11", Body: "which one?", DedupeKey: fmt.Sprint("q-", i)}, w.e.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := w.e.noteInterventionOfAttention(context.Background(), sessions[0], x); err != nil {
 			t.Fatal(err)
 		}
 	}

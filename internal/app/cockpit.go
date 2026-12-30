@@ -135,12 +135,12 @@ func (e Env) WaitsOf(dir string, named bool, epics []CockpitEpic) error {
 		if dir == "" || c.Lifecycle != nil && c.Lifecycle.State == store.EpicClosed {
 			continue
 		}
-		waits, err := e.openWaits(dir, c.SessionID)
+		waits, stopped, err := e.openWaitsWithStop(dir, c.SessionID)
 		if err != nil {
 			return err
 		}
 		for _, ow := range waits {
-			w := epicWaitOf(c.SessionID, ow)
+			w := epicWaitOf(c.SessionID, stopped, ow)
 			if err := e.fillWaitOf(&w, dir, c.SessionID, ow.Intervention); err != nil {
 				return err
 			}
@@ -151,10 +151,10 @@ func (e Env) WaitsOf(dir string, named bool, epics []CockpitEpic) error {
 	return nil
 }
 
-func epicWaitOf(session string, ow openWait) EpicWait {
+func epicWaitOf(session string, stopped bool, ow openWait) EpicWait {
 	it := ow.Intervention
 	next := "corex epic show " + session
-	if ow.Seq > 0 {
+	if ow.Addressable && ow.Seq > 0 {
 		next = fmt.Sprintf("corex hub reply %d --body \"…\"", ow.Seq)
 	}
 	w := EpicWait{Kind: "attention", Seq: ow.Seq, At: it.OpenedAt,
@@ -166,8 +166,28 @@ func epicWaitOf(session string, ow openWait) EpicWait {
 		w.Kind, w.AmendID, w.Next = "amendment", it.AmendID, "corex epic amend show "+it.AmendID
 	case store.InterventionLeadQuestion:
 		w.Kind = "question"
+		if ow.Addressable && ow.Source != nil {
+			w.Next = fencedReplyNext(ow.Seq, ow.Source.StoreID, it.ID, stopped)
+		} else {
+			w.Next = "corex epic show " + session
+		}
+	case store.InterventionLeadFlag:
+		if ow.Addressable && ow.Source != nil {
+			w.Next = fencedReplyNext(ow.Seq, ow.Source.StoreID, it.ID, stopped)
+		} else {
+			w.Next = "corex epic show " + session
+		}
 	}
 	return w
+}
+
+func fencedReplyNext(seq int64, storeID, interventionID string, stopped bool) string {
+	stopState := "running"
+	if stopped {
+		stopState = "stopped"
+	}
+	return fmt.Sprintf("corex hub reply %d --expect-store-id %s --expect-intervention %s --expect-stopped %s --op-id <op-id> --body \"…\"",
+		seq, core.ShellWord(storeID), core.ShellWord(interventionID), stopState)
 }
 
 // fillWaitOf adds what an open intervention only points to: what the stored

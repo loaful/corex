@@ -458,7 +458,7 @@ func (e Env) refreshView(ctx context.Context, key core.SessionKey, req ProgressR
 		return ProgressResult{}, err
 	}
 	if progressChanged {
-		if err := e.projectProgress(ctx, key.SessionID, res.Progress, res.AsOf.At); err != nil {
+		if err := e.projectProgress(ctx, key.SessionID, res.AsOf.At); err != nil {
 			fmt.Fprintf(Diagnostics, "project progress of %s: %v\n", key.SessionID, err)
 		}
 	}

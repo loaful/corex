@@ -85,9 +85,15 @@ func TestRefreshSessionViewProgressLifecycle(t *testing.T) {
 	if r1.Progress == nil || r1.Progress.Revision != 1 || r1.Progress.Percent != nil || r1.Progress.TotalSlices != 1 || !r1.Progress.UpdatedAt.Equal(now) {
 		t.Fatalf("r1 progress: %+v", r1.Progress)
 	}
-	// Locking view writes must leave zero new files or lock directories on disk.
-	if ents, err := os.ReadDir(e.Paths.SessionDir("session:a")); err != nil || len(ents) != 2 || ents[0].Name() != "policy.json" || ents[1].Name() != "view.json" {
-		t.Fatalf("unexpected files in session dir after refresh: %v %v", ents, err)
+	// Locking view writes must leave only the session policy, view, and EpicState
+	// record/lock on disk, with no separate views lock directory.
+	ents, err := os.ReadDir(e.Paths.SessionDir("session:a"))
+	var names []string
+	for _, ent := range ents {
+		names = append(names, ent.Name())
+	}
+	if err != nil || !slices.Equal(names, []string{"policy.json", "state.json", "state.lock", "view.json"}) {
+		t.Fatalf("unexpected files in session dir after refresh: %v %v", names, err)
 	}
 	if _, err := os.Stat(filepath.Join(e.Paths.Home, "views")); err == nil {
 		t.Fatal("refresh created an extra views lock directory on disk")

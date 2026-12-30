@@ -179,6 +179,9 @@ func hubDirHash(dir string) string {
 	return hex.EncodeToString(sum[:12])
 }
 
+// HubDirHash returns the stable directory hash used to scope Hub-local keys.
+func HubDirHash(dir string) string { return hubDirHash(dir) }
+
 // HubInboxPath is the inbox file of the Hub directory dir (canonical).
 func (p Paths) HubInboxPath(dir string) string {
 	return filepath.Join(p.hubInboxDir(dir), "inbox.jsonl")
