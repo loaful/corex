@@ -41,29 +41,30 @@ func showLinks(links []core.Link) []ShownLink {
 // project's name for what the record calls a desk, and without what this corex
 // does not know, which the record alone keeps.
 type ShownLifecycle struct {
-	SessionID         string               `json:"session_id"`
-	Server            string               `json:"server,omitempty"`
-	Hub               core.HubKey          `json:"hub,omitempty"`
-	Name              string               `json:"name,omitempty"`
-	Dir               string               `json:"dir,omitempty"`
-	Project           string               `json:"project,omitempty"`
-	PersonalHandle    core.Handle          `json:"personal_handle,omitempty"`
-	PersonalSessionID string               `json:"personal_session_id,omitempty"`
-	For               int64                `json:"for,omitempty"`
-	OwnedAt           time.Time            `json:"owned_at,omitzero"`
-	Taken             map[string]time.Time `json:"taken,omitempty"`
-	Crew              string               `json:"crew,omitempty"`
-	Ref               string               `json:"ref,omitempty"`
-	OpenOpID          string               `json:"open_op_id,omitempty"`
-	CloseOpID         string               `json:"close_op_id,omitempty"`
-	State             string               `json:"state"`
-	OpenedAt          time.Time            `json:"opened_at,omitzero"`
-	ClosedAt          *time.Time           `json:"closed_at,omitempty"`
-	UpdatedAt         time.Time            `json:"updated_at"`
-	HandBacks         []store.HandBackRef  `json:"hand_backs,omitempty"`
-	ReworkSeq         int                  `json:"rework_seq,omitempty"`
-	ReworkPending     int                  `json:"rework_pending,omitempty"`
-	ClosedLinks       []ShownLink          `json:"closed_links,omitempty"`
+	SessionID          string               `json:"session_id"`
+	Server             string               `json:"server,omitempty"`
+	Hub                core.HubKey          `json:"hub,omitempty"`
+	Name               string               `json:"name,omitempty"`
+	Dir                string               `json:"dir,omitempty"`
+	Project            string               `json:"project,omitempty"`
+	PersonalHandle     core.Handle          `json:"personal_handle,omitempty"`
+	PersonalSessionID  string               `json:"personal_session_id,omitempty"`
+	For                int64                `json:"for,omitempty"`
+	OwnedAt            time.Time            `json:"owned_at,omitzero"`
+	Taken              map[string]time.Time `json:"taken,omitempty"`
+	Crew               string               `json:"crew,omitempty"`
+	Ref                string               `json:"ref,omitempty"`
+	OpenOpID           string               `json:"open_op_id,omitempty"`
+	CloseOpID          string               `json:"close_op_id,omitempty"`
+	State              string               `json:"state"`
+	OpenedAt           time.Time            `json:"opened_at,omitzero"`
+	ClosedAt           *time.Time           `json:"closed_at,omitempty"`
+	UpdatedAt          time.Time            `json:"updated_at"`
+	HandBacks          []store.HandBackRef  `json:"hand_backs,omitempty"`
+	ReworkSeq          int                  `json:"rework_seq,omitempty"`
+	ReworkPending      int                  `json:"rework_pending,omitempty"`
+	ReworkPendingToken string               `json:"rework_pending_token,omitempty"`
+	ClosedLinks        []ShownLink          `json:"closed_links,omitempty"`
 }
 
 func showLifecycle(lc store.EpicLifecycle) *ShownLifecycle {
@@ -77,7 +78,7 @@ func showLifecycle(lc store.EpicLifecycle) *ShownLifecycle {
 		Project: lc.Project, PersonalHandle: lc.PersonalHandle, PersonalSessionID: lc.PersonalSessionID,
 		For: lc.For, OwnedAt: lc.OwnedAt, Taken: lc.Taken, Crew: lc.Crew, Ref: lc.Ref, OpenOpID: lc.OpenOpID, CloseOpID: lc.CloseOpID,
 		State: lc.State, OpenedAt: lc.OpenedAt, ClosedAt: lc.ClosedAt, UpdatedAt: lc.UpdatedAt,
-		HandBacks: refs, ReworkSeq: lc.ReworkSeq, ReworkPending: lc.ReworkPending, ClosedLinks: showLinks(lc.ClosedLinks),
+		HandBacks: refs, ReworkSeq: lc.ReworkSeq, ReworkPending: lc.ReworkPending, ReworkPendingToken: lc.ReworkPendingToken, ClosedLinks: showLinks(lc.ClosedLinks),
 	}
 }
 

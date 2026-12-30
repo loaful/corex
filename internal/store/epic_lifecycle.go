@@ -134,8 +134,9 @@ type EpicLifecycle struct {
 	// failure. While latest.Seq <= ActiveReworkSeq(), closing on that
 	// hand-back fails with Conflict and a subsequent hand-back (even with
 	// identical report bytes) advances Seq so fresh confirmation is required.
-	ReworkSeq     int `json:"rework_seq,omitempty"`
-	ReworkPending int `json:"rework_pending,omitempty"`
+	ReworkSeq          int    `json:"rework_seq,omitempty"`
+	ReworkPending      int    `json:"rework_pending,omitempty"`
+	ReworkPendingToken string `json:"rework_pending_token,omitempty"`
 	// ClosedLinks records the grants that were effective and automatically
 	// unlinked when the Epic closed, so `epic list --include-closed` authorizes
 	// archived views strictly from grants effective at close rather than
@@ -233,44 +234,61 @@ func (l EpicLifecycle) ActiveReworkSeq() int {
 	return max(l.ReworkSeq, l.ReworkPending)
 }
 
-// BeginRework fences the lifecycle's latest recorded hand-back while an
-// operator rework relay is in flight. It reports whether ReworkPending moved.
-func (l *EpicLifecycle) BeginRework(at time.Time) bool {
+// BeginRework fences the lifecycle's latest recorded hand-back while the
+// operator rework relay identified by token is in flight. Any earlier
+// unsettled ReworkPending (for a lower Seq) is preserved in ReworkSeq so a
+// later abort cannot drop an older uncertain fence. It reports whether
+// ReworkPending moved.
+func (l *EpicLifecycle) BeginRework(at time.Time, token string) bool {
 	latest, ok := l.LatestHandBack()
 	if !ok || latest.Seq <= l.ActiveReworkSeq() {
 		return false
 	}
+	if l.ReworkPending > l.ReworkSeq {
+		l.ReworkSeq = l.ReworkPending
+	}
 	l.ReworkPending = latest.Seq
+	l.ReworkPendingToken = token
 	if at.After(l.UpdatedAt) {
 		l.UpdatedAt = at
 	}
 	return true
 }
 
-// CommitRework promotes any in-flight rework fence (and optionally the latest
-// hand-back when recovering a previously delivered relay) to settled ReworkSeq.
-func (l *EpicLifecycle) CommitRework(at time.Time) bool {
-	target := l.ActiveReworkSeq()
-	if latest, ok := l.LatestHandBack(); ok && latest.Seq > target {
-		target = latest.Seq
-	}
-	if l.ReworkPending == 0 && target == l.ReworkSeq {
-		return false
-	}
-	l.ReworkSeq, l.ReworkPending = target, 0
-	if at.After(l.UpdatedAt) {
-		l.UpdatedAt = at
-	}
-	return true
-}
-
-// AbortRework clears an in-flight rework fence after a definite clean-negative
-// relay failure (nothing reached the lead), leaving settled ReworkSeq intact.
-func (l *EpicLifecycle) AbortRework(at time.Time) bool {
+// CommitRework promotes an in-flight rework fence (ReworkPending) owned by
+// token to settled ReworkSeq. It is a no-op when ReworkPending is 0 or owned
+// by a different relay token so a plain relay or older recovery cannot
+// retroactively invalidate or settle another relay's fence.
+func (l *EpicLifecycle) CommitRework(at time.Time, token string) bool {
 	if l.ReworkPending == 0 {
 		return false
 	}
+	if l.ReworkPendingToken != "" && token != l.ReworkPendingToken {
+		return false
+	}
+	if l.ReworkPending > l.ReworkSeq {
+		l.ReworkSeq = l.ReworkPending
+	}
 	l.ReworkPending = 0
+	l.ReworkPendingToken = ""
+	if at.After(l.UpdatedAt) {
+		l.UpdatedAt = at
+	}
+	return true
+}
+
+// AbortRework clears an in-flight rework fence owned by token after a definite
+// clean-negative relay failure (nothing reached the lead), leaving settled
+// ReworkSeq intact.
+func (l *EpicLifecycle) AbortRework(at time.Time, token string) bool {
+	if l.ReworkPending == 0 {
+		return false
+	}
+	if l.ReworkPendingToken != "" && token != l.ReworkPendingToken {
+		return false
+	}
+	l.ReworkPending = 0
+	l.ReworkPendingToken = ""
 	if at.After(l.UpdatedAt) {
 		l.UpdatedAt = at
 	}

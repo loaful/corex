@@ -374,12 +374,14 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 			if !sameReply(x, q) {
 				return res, conflictOpReused(r.OpID, x.Seq)
 			}
-			msgID, thread, holder, recovered, unresolved := e.reconcileReply(ctx, scope.hubDir, x, liveHandles(lead, leadErr))
+			msgID, thread, holder, recovered, justRecovered, unresolved := e.reconcileReply(ctx, scope.hubDir, x, liveHandles(lead, leadErr))
 			if recovered {
 				res.Seq, res.Replayed, res.Control, res.MsgID = x.Seq, true, "hub:"+strconv.FormatInt(x.Seq, 10), msgID
 				res.Lead, res.Thread = holder, cmp.Or(thread, x.Thread, res.Thread)
-				if cerr := e.settleRework(ctx, res.Epic, true); cerr != nil {
-					fmt.Fprintf(Diagnostics, "settle rework for %s: %v\n", res.Epic, cerr)
+				if justRecovered {
+					if cerr := e.settleRework(ctx, res.Epic, x.Delivery, true); cerr != nil {
+						fmt.Fprintf(Diagnostics, "settle rework for %s: %v\n", res.Epic, cerr)
+					}
 				}
 				confirmReply()
 				return res, nil
@@ -477,11 +479,13 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 		if x.Thread != "" {
 			res.Thread = x.Thread
 		}
-		msgID, thread, holder, recovered, unresolved := e.reconcileReply(ctx, scope.hubDir, x, liveHandles(lead, leadErr))
+		msgID, thread, holder, recovered, justRecovered, unresolved := e.reconcileReply(ctx, scope.hubDir, x, liveHandles(lead, leadErr))
 		if recovered {
 			res.MsgID, res.Lead, res.Thread = msgID, holder, cmp.Or(thread, res.Thread)
-			if cerr := e.settleRework(ctx, res.Epic, true); cerr != nil {
-				fmt.Fprintf(Diagnostics, "settle rework for %s: %v\n", res.Epic, cerr)
+			if justRecovered {
+				if cerr := e.settleRework(ctx, res.Epic, x.Delivery, true); cerr != nil {
+					fmt.Fprintf(Diagnostics, "settle rework for %s: %v\n", res.Epic, cerr)
+				}
 			}
 			confirmReply()
 			return res, nil
@@ -551,7 +555,7 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 		}
 		return res, err
 	}
-	beganRework, err := e.beginReworkLocked(ctx, res.Epic)
+	beganRework, err := e.beginReworkLocked(ctx, res.Epic, x.Delivery)
 	if err != nil {
 		unlockLC()
 		if x.Delivery != "" {
@@ -592,15 +596,17 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 		} else {
 			if uncertain {
 				// Whether the message was mailed is not known: it is no
-				// clean negative, so both the lifted stop and the rework fence
-				// stay committed.
+				// clean negative, so both the lifted stop and any rework fence
+				// this send began stay committed.
 				restoreStop = func() {}
-				if cerr := e.settleRework(ctx, res.Epic, true); cerr != nil {
-					fmt.Fprintf(Diagnostics, "commit uncertain rework for %s: %v\n", res.Epic, cerr)
+				if beganRework {
+					if cerr := e.settleRework(ctx, res.Epic, x.Delivery, true); cerr != nil {
+						fmt.Fprintf(Diagnostics, "commit uncertain rework for %s: %v\n", res.Epic, cerr)
+					}
 				}
 			} else {
 				if beganRework {
-					if aerr := e.settleRework(ctx, res.Epic, false); aerr != nil {
+					if aerr := e.settleRework(ctx, res.Epic, x.Delivery, false); aerr != nil {
 						fmt.Fprintf(Diagnostics, "abort failed rework for %s: %v\n", res.Epic, aerr)
 					}
 				}
@@ -618,8 +624,10 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 			return res, fmt.Errorf("the message is inbox entry %d; mailing it to %s failed (%s): %w", x.Seq, lead.Handle, again, err)
 		}
 	}
-	if cerr := e.settleRework(ctx, res.Epic, true); cerr != nil {
-		fmt.Fprintf(Diagnostics, "commit delivered rework for %s: %v\n", res.Epic, cerr)
+	if beganRework {
+		if cerr := e.settleRework(ctx, res.Epic, x.Delivery, true); cerr != nil {
+			fmt.Fprintf(Diagnostics, "commit delivered rework for %s: %v\n", res.Epic, cerr)
+		}
 	}
 	if err != nil {
 		fmt.Fprintf(Diagnostics, "relay %d to %s: delivered %s, then: %v\n", x.Seq, lead.Handle, sent.ID, err)
@@ -639,16 +647,16 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 	return res, nil
 }
 
-// beginReworkLocked sets ReworkPending to session's latest hand-back while an
-// operator relay is in flight, and projects the updated lifecycle onto
-// EpicState. The caller holds LockEpicLifecycle.
-func (e Env) beginReworkLocked(ctx context.Context, session string) (bool, error) {
+// beginReworkLocked sets ReworkPending to session's latest hand-back bound to
+// token while an operator relay is in flight, and projects the updated
+// lifecycle onto EpicState. The caller holds LockEpicLifecycle.
+func (e Env) beginReworkLocked(ctx context.Context, session, token string) (bool, error) {
 	lc, hasLC, err := e.Store.EpicLifecycle(session)
 	if err != nil || !hasLC {
 		return false, err
 	}
 	now := e.Now().UTC()
-	if !lc.BeginRework(now) {
+	if !lc.BeginRework(now, token) {
 		return false, nil
 	}
 	if err := e.Store.PutEpicLifecycle(lc); err != nil {
@@ -657,11 +665,11 @@ func (e Env) beginReworkLocked(ctx context.Context, session string) (bool, error
 	return true, e.projectLifecycle(ctx, session, now)
 }
 
-// settleRework finalizes an in-flight rework fence under LockEpicLifecycle:
-// commit=true (delivered or uncertain) promotes ReworkPending -> ReworkSeq;
-// commit=false (definite clean-negative AMQ failure) clears ReworkPending
-// without altering ReworkSeq.
-func (e Env) settleRework(ctx context.Context, session string, commit bool) error {
+// settleRework finalizes an in-flight rework fence owned by token under
+// LockEpicLifecycle: commit=true (delivered or uncertain) promotes
+// ReworkPending -> ReworkSeq; commit=false (definite clean-negative AMQ
+// failure) clears ReworkPending without altering ReworkSeq.
+func (e Env) settleRework(ctx context.Context, session, token string, commit bool) error {
 	unlockLC, err := e.Store.LockEpicLifecycle(ctx)
 	if err != nil {
 		return err
@@ -674,9 +682,9 @@ func (e Env) settleRework(ctx context.Context, session string, commit bool) erro
 	now := e.Now().UTC()
 	var changed bool
 	if commit {
-		changed = lc.CommitRework(now)
+		changed = lc.CommitRework(now, token)
 	} else {
-		changed = lc.AbortRework(now)
+		changed = lc.AbortRework(now, token)
 	}
 	if !changed {
 		return nil
@@ -721,11 +729,11 @@ func relayDeliveryPending(seq int64, lead agent, leadErr error) error {
 // that holds it; unresolved is true when an attempt's outcome is not known,
 // so the reply is never posted again. Neither is a reply whose send proved
 // not to have landed (a clean negative) or one never attempted.
-func (e Env) reconcileReply(ctx context.Context, dir string, x store.HubInboxEntry, live []core.Handle) (msgID, thread string, holder core.Handle, recovered, unresolved bool) {
+func (e Env) reconcileReply(ctx context.Context, dir string, x store.HubInboxEntry, live []core.Handle) (msgID, thread string, holder core.Handle, recovered, justRecovered, unresolved bool) {
 	thread = x.Thread
 	d, hasSidecar, sidecarErr := e.Store.HubInboxDelivery(dir, x.Delivery)
 	if sidecarErr == nil && hasSidecar && d.State == store.DeliveryDelivered && d.MsgID != "" {
-		return d.MsgID, cmp.Or(d.Thread, thread), d.RoutedTo, true, false
+		return d.MsgID, cmp.Or(d.Thread, thread), d.RoutedTo, true, false, false
 	}
 	scan := live
 	if sidecarErr == nil {
@@ -737,11 +745,11 @@ func (e Env) reconcileReply(ctx context.Context, dir string, x store.HubInboxEnt
 				State: store.DeliveryDelivered, MsgID: id, Thread: cmp.Or(th, thread), To: []string{string(h)}, RoutedTo: h,
 			})
 		}
-		return id, cmp.Or(th, thread), h, true, false
+		return id, cmp.Or(th, thread), h, true, true, false
 	} else if uncertain || sidecarErr != nil || hasSidecar {
-		return "", thread, "", false, true
+		return "", thread, "", false, false, true
 	}
-	return "", thread, "", false, false
+	return "", thread, "", false, false, false
 }
 
 // checkReplyExpect checks the fence of a fenced reply (ReplyExpect) to

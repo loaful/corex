@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/loaful/corex/internal/amq"
 	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/fsutil"
 	"github.com/loaful/corex/internal/rex"
 	"github.com/loaful/corex/internal/store"
 )
@@ -108,6 +110,63 @@ func liveIn(recs []agent, server, block string) (agent, bool) {
 		}
 	}
 	return agent{}, false
+}
+
+// piInProcessSubagent reports whether an incoming Pi hook is from an
+// in-process subagent (e.g. createAgentSession) sharing the live pane
+// incumbent's process rather than the pane's own session or interactive switch.
+func (e Env) piInProcessSubagent(event string, loc Location, in HookInput) bool {
+	rec, ok, err := e.agentIn(loc)
+	if err != nil || !ok || !rec.Live() || rec.Kind != core.Pi || rec.lease == nil {
+		return false
+	}
+	if !e.sameProcess(rec, in) {
+		return false
+	}
+	if !isPiInProcessSubagent(rec, rec.lease.Incarnation, in) {
+		return false
+	}
+	if event == EventSessionStart || event == EventSessionEnd {
+		fmt.Fprintf(Diagnostics, "ignored in-process Pi subagent %s under live %s session %s (%s)\n", in.SessionID, rec.Handle, rec.Session(), event)
+	}
+	return true
+}
+
+// isPiInProcessSubagent guards a live same-PID Pi incumbent against in-process
+// subagents whose hooks arrive without has_ui=false:
+//   - source == "startup" with a different session_id in the same Pi process; or
+//   - parent_session matching the incumbent's transcript_path, unless the event
+//     is an explicit interactive /fork or /resume carrying matching
+//     previous_session_file.
+func isPiInProcessSubagent(occ agent, inc store.Incarnation, in HookInput) bool {
+	if !occ.Live() || occ.Kind != core.Pi || occ.lease == nil || !occ.lease.Incarnation.Same(inc) {
+		return false
+	}
+	if in.SessionID == "" || occ.Session() == "" || in.SessionID == occ.Session() {
+		return false
+	}
+	if in.Source == "startup" {
+		return true
+	}
+	if in.ParentSession != "" && sameTranscriptPath(in.ParentSession, occ.lease.TranscriptPath) {
+		if (in.Source == "fork" || in.Source == "resume") && in.PreviousSessionFile != "" && sameTranscriptPath(in.PreviousSessionFile, occ.lease.TranscriptPath) {
+			return false
+		}
+		return true
+	}
+	return false
+}
+
+func sameTranscriptPath(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	if filepath.Clean(a) == filepath.Clean(b) {
+		return true
+	}
+	ra, errA := fsutil.ResolvePath(a)
+	rb, errB := fsutil.ResolvePath(b)
+	return errA == nil && errB == nil && ra == rb
 }
 
 // adoptionProbe is what Rex and the process table said about the agent in
@@ -255,6 +314,9 @@ func (e Env) probeAdoption(ctx context.Context, loc Location, kind core.Kind, in
 	}
 	p.agentPID = agentPID
 	p.inc = incarnation(p.server, agentPID)
+	if kind == core.Pi && p.occupant != nil && isPiInProcessSubagent(*p.occupant, p.inc, in) {
+		return p, fmt.Errorf("%w (Pi session %s shares pid %d with live %s session %s)", ErrStartedInPane, in.SessionID, p.inc.PID, p.occupant.Handle, p.occupant.Session())
+	}
 	own, hasOwn := resolveIdentity(recs, p.server, loc.Block, p.inc, kind, e.lineage(recs, kind, in))
 	if hasOwn && heldElsewhere(own, p.server, loc.Block, p.inc) {
 		reason, gone := e.holderGone(ctx, own)
@@ -391,8 +453,12 @@ func (e Env) commitAdoption(ctx context.Context, p adoptionProbe, kind core.Kind
 	}
 	// The block's agent changed since the probe began: what the probe saw
 	// of the block's foreground may be that agent's, not this hook's.
-	if occupant, ok := liveIn(recs, server, loc.Block); ok != (p.occupant != nil) || ok && !samePlacement(occupant, *p.occupant) {
+	occupant, hasOccupant := liveIn(recs, server, loc.Block)
+	if hasOccupant != (p.occupant != nil) || hasOccupant && !samePlacement(occupant, *p.occupant) {
 		return c, errStaleProbe
+	}
+	if kind == core.Pi && hasOccupant && isPiInProcessSubagent(occupant, inc, in) {
+		return c, fmt.Errorf("%w (Pi session %s shares pid %d with live %s session %s)", ErrStartedInPane, in.SessionID, inc.PID, occupant.Handle, occupant.Session())
 	}
 	own, hasOwn := resolveIdentity(recs, server, loc.Block, inc, kind, e.lineage(recs, kind, in))
 	// Who speaks for the conversation is settled before anything changes: a

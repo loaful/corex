@@ -456,20 +456,33 @@ func mailList(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if err != nil {
 		return cli.Result{}, err
 	}
-	var args []string
-	for _, k := range []string{"new", "cur"} {
-		if in.Bool(k) {
-			args = append(args, "--"+k)
-		}
-	}
+	var filterArgs []string
 	for _, k := range []string{"from", "kind"} {
 		if v := in.Str(k); v != "" {
-			args = append(args, "--"+k, v)
+			filterArgs = append(filterArgs, "--"+k, v)
 		}
 	}
 	var entries []map[string]any
-	if err := m.run("list", args, &entries); err != nil {
-		return cli.Result{}, err
+	switch {
+	case in.Bool("new"):
+		if err := m.run("list", append([]string{"--new"}, filterArgs...), &entries); err != nil {
+			return cli.Result{}, err
+		}
+		ensureMailBox(entries, "new")
+	case in.Bool("cur"):
+		if err := m.run("list", append([]string{"--cur"}, filterArgs...), &entries); err != nil {
+			return cli.Result{}, err
+		}
+		ensureMailBox(entries, "cur")
+	default:
+		var unread, read []map[string]any
+		if err := m.run("list", append([]string{"--new"}, filterArgs...), &unread); err != nil {
+			return cli.Result{}, err
+		}
+		if err := m.run("list", append([]string{"--cur"}, filterArgs...), &read); err != nil {
+			return cli.Result{}, err
+		}
+		entries = mergeMailListEntries(unread, read)
 	}
 	me := m.me()
 	root := m.env.Paths.Root()
@@ -488,6 +501,10 @@ func mailList(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		}
 		if prefix, err := amq.BodyPrefix(root, me, box, id, 4096); err == nil {
 			item["snippet"] = cli.Snippet(prefix, 200)
+		} else if box == amq.BoxUnread {
+			if prefix, err := amq.BodyPrefix(root, me, amq.BoxDrained, id, 4096); err == nil {
+				item["snippet"] = cli.Snippet(prefix, 200)
+			}
 		}
 		items = append(items, item)
 	}
@@ -497,6 +514,62 @@ func mailList(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		return cli.Result{}, err
 	}
 	return cli.Result{Data: page}, nil
+}
+
+func ensureMailBox(entries []map[string]any, box string) {
+	for _, en := range entries {
+		if s, _ := en["box"].(string); s == "" {
+			en["box"] = box
+		}
+	}
+}
+
+// mergeMailListEntries combines unread ("new") and read ("cur") box listings
+// without duplicate IDs in amq's chronological order (created, then id
+// ascending). If a message moved from new to cur between the two listings, the
+// cur entry wins because amq moves messages strictly one-way.
+func mergeMailListEntries(unread, read []map[string]any) []map[string]any {
+	ensureMailBox(unread, "new")
+	ensureMailBox(read, "cur")
+	merged := make([]map[string]any, 0, len(unread)+len(read))
+	index := make(map[string]int, len(unread)+len(read))
+	add := func(en map[string]any) {
+		id, _ := en["id"].(string)
+		if id != "" {
+			if i, exists := index[id]; exists {
+				merged[i] = en
+				return
+			}
+			index[id] = len(merged)
+		}
+		merged = append(merged, en)
+	}
+	for _, en := range unread {
+		add(en)
+	}
+	for _, en := range read {
+		add(en)
+	}
+	slices.SortStableFunc(merged, compareMailListEntry)
+	return merged
+}
+
+func compareMailListEntry(a, b map[string]any) int {
+	ca, _ := a["created"].(string)
+	cb, _ := b["created"].(string)
+	ta, errA := time.Parse(time.RFC3339Nano, ca)
+	tb, errB := time.Parse(time.RFC3339Nano, cb)
+	switch {
+	case errA == nil && errB == nil:
+		if cmp := ta.Compare(tb); cmp != 0 {
+			return cmp
+		}
+	case ca != cb:
+		return strings.Compare(ca, cb)
+	}
+	ia, _ := a["id"].(string)
+	ib, _ := b["id"].(string)
+	return strings.Compare(ia, ib)
 }
 
 // me is the caller's handle, from its mailbox root's view.

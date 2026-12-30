@@ -316,12 +316,12 @@ func commands() []*cli.Command {
 			Run:      mailDrain,
 		},
 		{
-			Path: path("mail", "list"), Summary: "list your mailbox: metadata and a cleaned snippet of at most 200 characters",
-			Flags: []cli.Flag{b("new", "unread mail only"), b("cur", "read mail only"), f("from", cli.KindHandle, "only mail from this sender"), enum("kind", mailKinds, "only this kind")},
+			Path: path("mail", "list"), Summary: "list your mailbox (both unread and read boxes by default): metadata and a cleaned snippet of at most 200 characters",
+			Flags: []cli.Flag{b("new", "unread mail only (box=new)"), b("cur", "read mail only (box=cur)"), f("from", cli.KindHandle, "only mail from this sender"), enum("kind", mailKinds, "only this kind")},
 			Tier:  cli.TierRead, Audience: cli.AudienceAgent, List: true,
 			HumanFields: []string{"box", "created", "from", "kind", "subject", "id"},
-			Result:      "a list of messages {id, from, subject, thread, created, box, snippet}",
-			Examples:    []string{"corex mail list --new", "corex mail list --from claude-02 --limit 5"},
+			Result:      "a list of messages {id, from, subject, thread, created, box, snippet} from both new and cur boxes unless --new or --cur is given",
+			Examples:    []string{"corex mail list", "corex mail list --new", "corex mail list --cur", "corex mail list --from claude-02 --limit 5"},
 			Run:         mailList,
 		},
 		{

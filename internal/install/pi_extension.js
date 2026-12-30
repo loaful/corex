@@ -39,6 +39,9 @@ export default function (pi) {
 	if (!process.env.REX_BLOCK) return; // outside Rex the adapter does nothing
 
 	let sessionId = "";
+	let adopted = false; // this session instance was adopted (received an inbox)
+	let hasUI; // Boolean(ctx.hasUI) from session_start
+	let parentSession = ""; // session header's parentSession from session_start
 	let watched; // the inbox directory
 	let rescan;
 	let debounce;
@@ -54,6 +57,8 @@ export default function (pi) {
 		session_id: sessionId,
 		agent_pid: process.pid,
 		...(transcriptPath ? { transcript_path: transcriptPath } : {}),
+		...(hasUI !== undefined ? { has_ui: hasUI } : {}),
+		...(parentSession ? { parent_session: parentSession } : {}),
 		...extra,
 	});
 	// ask runs a hook and shows the title it carries (the agent's pane label)
@@ -63,7 +68,10 @@ export default function (pi) {
 	const ask = async (event, extra) => {
 		const r = await hook(event, input(extra));
 		if (r.title && typeof pi.setSessionName === "function") pi.setSessionName(r.title);
-		if (r.inbox) arm(r.inbox);
+		if (r.inbox) {
+			adopted = true;
+			arm(r.inbox);
+		}
 		return r;
 	};
 
@@ -120,15 +128,23 @@ export default function (pi) {
 		heartbeatInFlight = p;
 	};
 
-	pi.on("session_start", async (_event, ctx) => {
+	pi.on("session_start", async (event, ctx) => {
 		busy = false;
 		settling = false;
+		adopted = false;
 		lastHeartbeatAt = 0;
 		disarm(); // a reload or session switch starts over
 		await drainHeartbeat();
 		sessionId = ctx.sessionManager.getSessionId();
 		transcriptPath = typeof ctx.sessionManager.getSessionFile === "function" ? ctx.sessionManager.getSessionFile() || "" : "";
-		const r = await ask("session-start", {});
+		hasUI = Boolean(ctx?.hasUI);
+		parentSession = ctx?.sessionManager?.getHeader?.()?.parentSession || "";
+		const r = await ask("session-start", {
+			has_ui: hasUI,
+			source: event?.reason || "",
+			parent_session: parentSession,
+			previous_session_file: event?.previousSessionFile || "",
+		});
 		if (r.notice) pi.sendMessage({ customType: "amq", content: r.notice, display: false });
 	});
 
@@ -196,9 +212,19 @@ export default function (pi) {
 	pi.on("session_shutdown", async (event) => {
 		busy = false;
 		settling = true;
+		const wasAdopted = adopted;
+		adopted = false;
 		disarm();
 		await drainHeartbeat();
-		// Reload, new, resume, and fork keep the process and its pane.
-		if (event.reason === "quit") await hook("session-end", input({}));
+		// Reload, new, resume, and fork keep the process and its pane. Only a
+		// session instance actually adopted by the adapter sends session-end,
+		// so ignored/unadopted subagent sessions never fire false departures.
+		if (event?.reason === "quit" && wasAdopted) {
+			await hook("session-end", input({
+				source: event?.reason || "",
+				parent_session: parentSession,
+				previous_session_file: event?.previousSessionFile || "",
+			}));
+		}
 	});
 }
