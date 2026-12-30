@@ -324,15 +324,18 @@ func stopStands(stop store.EpicStop) string {
 // liftStop ends the standing stop of the Epic session for a message about to
 // be mailed to its lead, by (the operation sending it): the first doorbell
 // must find none, and the clear is recorded as by's own, in the one
-// transition that clears the stop it read. A stop that stopped being the one
-// read before it could be cleared — a prompt past it resumed the Epic
-// meanwhile — is refused (stopped_changed) before anything is mailed: that
-// clear is not this message's. A stop already gone is left to its own
-// clearer: the message tells the lead of it only when that clearer was by,
-// on the stop the record names. note is what the message tells the lead of
-// the stop, "" when none stood; restore puts the stop back when the message
-// was not mailed.
-func (e Env) liftStop(ctx context.Context, session string, by store.StopClearer) (note string, restore func(), err error) {
+// transition that clears the stop it read.
+//
+// expect, when non-nil, is the stop a fenced reply's fence accepted and the
+// message must go on from: the stop that stands is cleared only when it is
+// that one, and a stop already gone lets the message go on only when the
+// record of its clear names this operation, in this Hub, on that very stop —
+// a prompt past the stop (or anything else) having cleared it is refused
+// (stopped_changed) before anything is mailed. Without expect the message
+// simply ends whatever stop stands. note is what the message tells the lead
+// of the stop, "" when none stood; restore puts the stop back when the
+// message was not mailed.
+func (e Env) liftStop(ctx context.Context, session string, by store.StopClearer, expect *store.EpicStop) (note string, restore func(), err error) {
 	st, ok, err := e.Store.EpicStop(session)
 	if err != nil {
 		return "", func() {}, err
@@ -342,10 +345,25 @@ func (e Env) liftStop(ctx context.Context, session string, by store.StopClearer)
 		if err != nil {
 			return "", func() {}, err
 		}
-		if has && by.Op != "" && end.Cleared.Op == by.Op && end.Cleared.Hub == by.Hub && end.Cleared.Agent == "" {
+		ours := has && by.Op != "" && end.Cleared.Op == by.Op && end.Cleared.Hub == by.Hub && end.Cleared.Agent == ""
+		switch {
+		case expect != nil:
+			if ours && end.Stop.Same(*expect) {
+				return stopNote(end.Stop), func() {}, nil
+			}
+			return "", func() {}, refusal(fault.Conflict, reasonStoppedChanged,
+				"Epic %s is no longer stopped: the stop the fence expected was cleared by %s, not by this message", session, clearerName(end.Cleared)).
+				With("stopped", false)
+		case ours:
 			return stopNote(end.Stop), func() {}, nil
+		default:
+			return "", func() {}, nil
 		}
-		return "", func() {}, nil
+	}
+	if expect != nil && !st.Same(*expect) {
+		return "", func() {}, refusal(fault.Conflict, reasonStoppedChanged,
+			"Epic %s is stopped at %s now, and the fence expected the stop of %s", session, st.At.Format(time.RFC3339), expect.At.Format(time.RFC3339)).
+			With("stopped", true)
 	}
 	cleared, other, err := e.Store.EndEpicStopIf(ctx, session, st, by, e.Now())
 	if err != nil {

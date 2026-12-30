@@ -416,6 +416,9 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 	// says what became of the answer that claimed it (claimState). Nothing
 	// is claimed until the reply can be kept and mailed, so an operation is
 	// never left holding a claim for a reply that was refused or never sent.
+	// accepted is the stop a fence expecting one accepted: the claim names
+	// it, and the message goes on only past that very stop's clear.
+	var accepted *store.EpicStop
 	if answer != "" {
 		e.noteInterventionOfAttention(ctx, res.Epic, *parent)
 		mine, claim, err := e.claimAnswer(ctx, res.Epic, answer, name, q, e.Now())
@@ -425,6 +428,14 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 		if !mine {
 			res.Claim, res.Claimed = e.claimState(scope.hubDir, claim), false
 			return res, nil
+		}
+		if r.Expect != nil && *r.Expect.Stopped {
+			if claim.EndedStop == nil {
+				return res, refusal(fault.Conflict, reasonStoppedChanged,
+					"Epic %s is stopped, and the claim of %s names no stop", res.Epic, answer).
+					With("stopped", true)
+			}
+			accepted = claim.EndedStop
 		}
 		res.Claim, res.Claimed = claimSending, true
 	}
@@ -461,7 +472,7 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 		// Never sent: it needs a live lead to take it.
 		return res, leadErr
 	}
-	note, restoreStop, err := e.liftStop(ctx, res.Epic, store.StopClearer{Op: name, Hub: scope.hubDir})
+	note, restoreStop, err := e.liftStop(ctx, res.Epic, store.StopClearer{Op: name, Hub: scope.hubDir}, accepted)
 	if err != nil {
 		if _, refused := fault.As(err); refused {
 			return res, err
