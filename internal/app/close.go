@@ -792,7 +792,8 @@ func (e Env) refuseStaleHandBack(session string, pin HandBackPin) error {
 	}
 	latest, hasLatest := lc.LatestHandBack()
 	hasLatest = hasLC && hasLatest
-	if hasLatest && (hasChain || pin.set() || lc.ReworkSeq > 0) && (!hasStored || latest.Seq != published.Seq || latest.Digest != published.Digest) {
+	reworkSeq := lc.ActiveReworkSeq()
+	if hasLatest && (hasChain || pin.set() || reworkSeq > 0) && (!hasStored || latest.Seq != published.Seq || latest.Digest != published.Digest) {
 		f := refusal(fault.Conflict, "hand_back_unpublished", "the Epic's lifecycle lists hand-back %d, which was never published: the lead records it again (epic handback, the same report and op id) before the Epic closes", latest.Seq).
 			With("hand_back_seq", latest.Seq)
 		if hasChain {
@@ -800,9 +801,9 @@ func (e Env) refuseStaleHandBack(session string, pin HandBackPin) error {
 		}
 		return f
 	}
-	if hasLC && hasStored && lc.ReworkSeq >= published.Seq {
+	if hasLC && hasStored && reworkSeq >= published.Seq {
 		return refusal(fault.Conflict, "hand_back_reworked", "the Epic's hand-back %d was superseded by accepted rework: the lead must hand back again (epic handback @<file>) before the Epic closes", published.Seq).
-			With("hand_back_seq", published.Seq).With("rework_seq", lc.ReworkSeq).
+			With("hand_back_seq", published.Seq).With("rework_seq", reworkSeq).
 			WithNext("corex epic show " + session)
 	}
 	if !hasChain || !hasStored {

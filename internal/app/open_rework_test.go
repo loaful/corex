@@ -184,52 +184,139 @@ func TestReworkFenceInvalidatesCloseAndAdvancesIdenticalHandBack(t *testing.T) {
 	}
 }
 
-// S3-2: ReworkSeq is committed only after liftStop and DeliveryAttempted
-// succeed (never on an earlier stop/attempt failure), and once committed
-// before AMQ delivery, a transient AMQ send failure keeps the stale hand-back
-// fenced so a racing close cannot supersede the queued rework while the
-// operator retries with the same --op-id.
+// S3-2: Explicit 3-phase rework fence state machine (BeginRework ->
+// CommitRework on delivered/uncertain, AbortRework on definite clean-negative
+// failure) plus mandatory DeliveryAttempted for unkeyed sends.
 func TestReworkFenceCommitPointAndFailedRelayRetry(t *testing.T) {
-	e, personal, lead, closer := handBackWorld(t)
 	ctx := context.Background()
 	const report = "All checks pass."
-	if _, _, err := recordPinned(e, lead, HandBackRequest{Body: report, OpID: "hb-1"}); err != nil {
-		t.Fatal(err)
-	}
-	fakeAMQ, ok := e.AMQ.(*amq.Fake)
-	if !ok {
-		t.Skip("requires amq.Fake")
-	}
-	// Simulate transient AMQ send failure after inbox/attempt commit.
-	fakeAMQ.Fail = func(op string, _ []string) error {
-		if op == "send" {
-			return errors.New("amq: transient send error")
+
+	t.Run("unkeyed attempt-write failure never calls AMQ or fences close", func(t *testing.T) {
+		e, personal, lead, closer := handBackWorld(t)
+		if _, _, err := recordPinned(e, lead, HandBackRequest{Body: report, OpID: "hb-1"}); err != nil {
+			t.Fatal(err)
 		}
-		return nil
-	}
-	req := HubSendRequest{Session: "session:epic", Body: "fix edge case", OpID: "rework-retry-1"}
-	if _, err := asPane(e, "block:me").SendToLead(ctx, personal, req); err == nil {
-		t.Fatal("expected transient AMQ send failure")
-	}
-	// Stale hand-back 1 remains fenced while the queued rework awaits retry.
-	if _, err := closeEpic(e, closer, CloseRequest{Session: "session:epic", Asked: "close it", Force: true, HandBack: 1}); !isCode(err, fault.Conflict) || reasonOf(err) != "hand_back_reworked" {
-		t.Fatalf("close after queued/failed rework = %v, want Conflict(hand_back_reworked)", err)
-	}
-	// Retrying with the same --op-id once AMQ recovers delivers the queued row.
-	fakeAMQ.Fail = nil
-	res, err := asPane(e, "block:me").SendToLead(ctx, personal, req)
-	if err != nil || res.MsgID == "" || !res.Replayed {
-		t.Fatalf("retry SendToLead after transient failure = %+v err=%v, want delivered replay", res, err)
-	}
-	// Fresh hand-back with identical bytes advances Seq to 2 and allows closing.
-	h2, changed, err := recordPinned(e, lead, HandBackRequest{Body: report, OpID: "hb-2"})
-	if err != nil || !changed || h2.Seq != 2 {
-		t.Fatalf("fresh hand-back after retried rework = %+v changed=%v err=%v, want Seq=2", h2, changed, err)
-	}
-	closed, err := closeEpic(e, closer, CloseRequest{Session: "session:epic", Asked: "close it", Force: true, HandBack: 2})
-	if err != nil || closed.LifecycleState != store.EpicClosed {
-		t.Fatalf("close on Seq 2 = %+v err=%v, want closed", closed, err)
-	}
+		lc, _, err := e.Store.EpicLifecycle("session:epic")
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Make the delivered sidecar dir a regular file so PutHubInboxDelivery fails.
+		delivPath := filepath.Join(filepath.Dir(e.Paths.HubInboxPath(lc.Hub.Dir())), "delivered")
+		if err := os.RemoveAll(delivPath); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(delivPath, []byte("block"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		amqCalls := 0
+		if fakeAMQ, ok := e.AMQ.(*amq.Fake); ok {
+			fakeAMQ.Fail = func(op string, _ []string) error {
+				if op == "send" {
+					amqCalls++
+					return errors.New("should not call AMQ")
+				}
+				return nil
+			}
+		}
+		if _, err := asPane(e, "block:me").SendToLead(ctx, personal, HubSendRequest{Session: "session:epic", Body: "unkeyed rework"}); err == nil {
+			t.Fatal("expected unkeyed attempt-write failure")
+		}
+		if amqCalls != 0 {
+			t.Fatalf("AMQ send called %d times despite attempt-write failure, want 0", amqCalls)
+		}
+		lcAfter, _, err := e.Store.EpicLifecycle("session:epic")
+		if err != nil || lcAfter.ReworkSeq != 0 || lcAfter.ReworkPending != 0 {
+			t.Fatalf("lifecycle after attempt-write failure = (rework=%d pending=%d) err=%v, want (0, 0)", lcAfter.ReworkSeq, lcAfter.ReworkPending, err)
+		}
+		if _, err := closeEpic(e, closer, CloseRequest{Session: "session:epic", Asked: "close it", Force: true, HandBack: 1, DryRun: true}); err != nil {
+			t.Fatalf("close preview blocked after attempt-write failure: %v", err)
+		}
+	})
+
+	t.Run("definite AMQ failure aborts pending fence, does not mint Seq 2, and op-id retry delivers and fences", func(t *testing.T) {
+		e, personal, lead, closer := handBackWorld(t)
+		if _, _, err := recordPinned(e, lead, HandBackRequest{Body: report, OpID: "hb-1"}); err != nil {
+			t.Fatal(err)
+		}
+		fakeAMQ, ok := e.AMQ.(*amq.Fake)
+		if !ok {
+			t.Skip("requires amq.Fake")
+		}
+		// Definite clean-negative AMQ send failure rolls back ReworkPending.
+		fakeAMQ.Fail = func(op string, _ []string) error {
+			if op == "send" {
+				return errors.New("amq: transient send error")
+			}
+			return nil
+		}
+		req := HubSendRequest{Session: "session:epic", Body: "fix edge case", OpID: "rework-retry-1"}
+		if _, err := asPane(e, "block:me").SendToLead(ctx, personal, req); err == nil {
+			t.Fatal("expected transient AMQ send failure")
+		}
+		lc, _, err := e.Store.EpicLifecycle("session:epic")
+		if err != nil || lc.ReworkSeq != 0 || lc.ReworkPending != 0 {
+			t.Fatalf("lifecycle after clean-negative AMQ failure = (rework=%d pending=%d) err=%v, want (0, 0)", lc.ReworkSeq, lc.ReworkPending, err)
+		}
+		// Re-handing back identical bytes while no rework landed is an
+		// idempotent no-op (Seq stays 1; never falsely mints Seq 2).
+		same, changed, err := recordPinned(e, lead, HandBackRequest{Body: report})
+		if err != nil || changed || same.Seq != 1 {
+			t.Fatalf("identical re-hand-back after clean-negative failure = %+v changed=%v err=%v, want Seq=1 changed=false", same, changed, err)
+		}
+		// Retrying with the same --op-id once AMQ recovers delivers the queued
+		// row and promotes ReworkSeq=1.
+		fakeAMQ.Fail = nil
+		res, err := asPane(e, "block:me").SendToLead(ctx, personal, req)
+		if err != nil || res.MsgID == "" || !res.Replayed {
+			t.Fatalf("retry SendToLead after transient failure = %+v err=%v, want delivered replay", res, err)
+		}
+		lc, _, err = e.Store.EpicLifecycle("session:epic")
+		if err != nil || lc.ReworkSeq != 1 || lc.ReworkPending != 0 {
+			t.Fatalf("lifecycle after delivered retry = (rework=%d pending=%d) err=%v, want (1, 0)", lc.ReworkSeq, lc.ReworkPending, err)
+		}
+		// Stale hand-back 1 is now fenced until a fresh hand-back is recorded.
+		if _, err := closeEpic(e, closer, CloseRequest{Session: "session:epic", Asked: "close it", Force: true, HandBack: 1}); !isCode(err, fault.Conflict) || reasonOf(err) != "hand_back_reworked" {
+			t.Fatalf("close after delivered rework = %v, want Conflict(hand_back_reworked)", err)
+		}
+		// Fresh hand-back with identical bytes advances Seq to 2 and allows closing.
+		h2, changed, err := recordPinned(e, lead, HandBackRequest{Body: report, OpID: "hb-2"})
+		if err != nil || !changed || h2.Seq != 2 {
+			t.Fatalf("fresh hand-back after delivered rework = %+v changed=%v err=%v, want Seq=2", h2, changed, err)
+		}
+		closed, err := closeEpic(e, closer, CloseRequest{Session: "session:epic", Asked: "close it", Force: true, HandBack: 2})
+		if err != nil || closed.LifecycleState != store.EpicClosed {
+			t.Fatalf("close on Seq 2 = %+v err=%v, want closed", closed, err)
+		}
+	})
+
+	t.Run("mid-flight ReworkPending fences close until settled", func(t *testing.T) {
+		e, _, lead, closer := handBackWorld(t)
+		if _, _, err := recordPinned(e, lead, HandBackRequest{Body: report, OpID: "hb-1"}); err != nil {
+			t.Fatal(err)
+		}
+		// Simulate crash right after BeginRework while e.post was in flight.
+		lc, _, err := e.Store.EpicLifecycle("session:epic")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !lc.BeginRework(e.Now().UTC()) {
+			t.Fatal("BeginRework returned false")
+		}
+		if err := e.Store.PutEpicLifecycle(lc); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := closeEpic(e, closer, CloseRequest{Session: "session:epic", Asked: "close it", Force: true, HandBack: 1}); !isCode(err, fault.Conflict) || reasonOf(err) != "hand_back_reworked" {
+			t.Fatalf("close while ReworkPending=1 = %v, want Conflict(hand_back_reworked)", err)
+		}
+		// Committing settles ReworkPending -> ReworkSeq cleanly.
+		if err := e.settleRework(ctx, "session:epic", true); err != nil {
+			t.Fatal(err)
+		}
+		lc, _, err = e.Store.EpicLifecycle("session:epic")
+		if err != nil || lc.ReworkSeq != 1 || lc.ReworkPending != 0 {
+			t.Fatalf("lifecycle after settleRework(true) = (rework=%d pending=%d) err=%v, want (1, 0)", lc.ReworkSeq, lc.ReworkPending, err)
+		}
+	})
 }
 
 // Concurrent rework (SendToLead) and close (CloseEpicFor), and concurrent

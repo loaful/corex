@@ -127,11 +127,15 @@ type EpicLifecycle struct {
 	ClosedAt  *time.Time    `json:"closed_at,omitempty"`
 	UpdatedAt time.Time     `json:"updated_at"`
 	HandBacks []HandBackRef `json:"hand_backs,omitempty"`
-	// ReworkSeq is the highest HandBackRef.Seq superseded by accepted
-	// post-hand-back operator rework. While latest.Seq <= ReworkSeq, closing on
-	// that hand-back fails with Conflict and a subsequent hand-back (even with
+	// ReworkSeq is the highest HandBackRef.Seq superseded by settled
+	// (delivered or uncertain-delivery) post-hand-back operator rework.
+	// ReworkPending is non-zero only while an operator relay is in flight (or
+	// crashed mid-send with unknown outcome) and rolls back on definite send
+	// failure. While latest.Seq <= ActiveReworkSeq(), closing on that
+	// hand-back fails with Conflict and a subsequent hand-back (even with
 	// identical report bytes) advances Seq so fresh confirmation is required.
-	ReworkSeq int `json:"rework_seq,omitempty"`
+	ReworkSeq     int `json:"rework_seq,omitempty"`
+	ReworkPending int `json:"rework_pending,omitempty"`
 	// ClosedLinks records the grants that were effective and automatically
 	// unlinked when the Epic closed, so `epic list --include-closed` authorizes
 	// archived views strictly from grants effective at close rather than
@@ -223,14 +227,50 @@ func (l EpicLifecycle) LatestHandBack() (latest HandBackRef, ok bool) {
 	return latest, ok
 }
 
-// NoteRework marks the lifecycle's latest recorded hand-back as superseded by
-// accepted post-hand-back operator rework. It reports whether ReworkSeq moved.
-func (l *EpicLifecycle) NoteRework(at time.Time) bool {
+// ActiveReworkSeq is the highest HandBackRef.Seq currently fenced by settled
+// or in-flight/unknown-outcome operator rework.
+func (l EpicLifecycle) ActiveReworkSeq() int {
+	return max(l.ReworkSeq, l.ReworkPending)
+}
+
+// BeginRework fences the lifecycle's latest recorded hand-back while an
+// operator rework relay is in flight. It reports whether ReworkPending moved.
+func (l *EpicLifecycle) BeginRework(at time.Time) bool {
 	latest, ok := l.LatestHandBack()
-	if !ok || latest.Seq <= l.ReworkSeq {
+	if !ok || latest.Seq <= l.ActiveReworkSeq() {
 		return false
 	}
-	l.ReworkSeq = latest.Seq
+	l.ReworkPending = latest.Seq
+	if at.After(l.UpdatedAt) {
+		l.UpdatedAt = at
+	}
+	return true
+}
+
+// CommitRework promotes any in-flight rework fence (and optionally the latest
+// hand-back when recovering a previously delivered relay) to settled ReworkSeq.
+func (l *EpicLifecycle) CommitRework(at time.Time) bool {
+	target := l.ActiveReworkSeq()
+	if latest, ok := l.LatestHandBack(); ok && latest.Seq > target {
+		target = latest.Seq
+	}
+	if l.ReworkPending == 0 && target == l.ReworkSeq {
+		return false
+	}
+	l.ReworkSeq, l.ReworkPending = target, 0
+	if at.After(l.UpdatedAt) {
+		l.UpdatedAt = at
+	}
+	return true
+}
+
+// AbortRework clears an in-flight rework fence after a definite clean-negative
+// relay failure (nothing reached the lead), leaving settled ReworkSeq intact.
+func (l *EpicLifecycle) AbortRework(at time.Time) bool {
+	if l.ReworkPending == 0 {
+		return false
+	}
+	l.ReworkPending = 0
 	if at.After(l.UpdatedAt) {
 		l.UpdatedAt = at
 	}
