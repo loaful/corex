@@ -207,14 +207,24 @@ func (e Env) claimAnswer(ctx context.Context, session, id, op string, q replyReq
 			return refusal(fault.Conflict, reasonInterventionGone,
 				"the intervention %s of %s was resolved (%s): it waits for no answer", id, session, it.ResolvedReason)
 		}
-		claim = store.InterventionClaim{Op: op, Hub: q.Hub, Request: request, At: at}
 		// The stop this answer's send is about to end is named on the claim
 		// before it is ended: a send that dies after ending it leaves the
 		// claim naming the stop it ended, so its retry can tell that stop
-		// from one set later.
-		if stop, stands, serr := e.Store.EpicStop(session); serr != nil {
+		// from one set later. A fenced reply that expects its Epic stopped
+		// takes its claim only while that stop still stands: a stop cleared
+		// since the fence was accepted leaves nothing claimed here, and the
+		// question waits for an answer again.
+		stop, stands, serr := e.Store.EpicStop(session)
+		if serr != nil {
 			return serr
-		} else if stands {
+		}
+		if q.Fenced && q.Stopped != nil && *q.Stopped && !stands {
+			return refusal(fault.Conflict, reasonStoppedChanged,
+				"Epic %s is no longer stopped, and this reply expected it stopped: what it answered has changed since", session).
+				With("stopped", false)
+		}
+		claim = store.InterventionClaim{Op: op, Hub: q.Hub, Request: request, At: at}
+		if stands {
 			ended := stop
 			claim.EndedStop = &ended
 		}
@@ -234,6 +244,46 @@ func (e Env) claimAnswer(ctx context.Context, session, id, op string, q replyReq
 		fmt.Fprintf(Diagnostics, "publish the claim of %s for %s: %v\n", id, session, err)
 	}
 	return mine, claim, nil
+}
+
+// releaseClaim releases the claim of occurrence id that the operation op
+// made for the request request, when the reply it was made for is refused as
+// stale before any delivery was attempted: the occurrence waits for an
+// answer again, so a reply of another operation, freshly fenced, may claim
+// it. A claim whose reply row was attempted or delivered is never released,
+// and the refused operation keeps its binding to the request (its row, when
+// one was kept, and the fence it was asked under, which still refuses it).
+func (e Env) releaseClaim(ctx context.Context, hubDir, session, id, op, request string) error {
+	x, has, err := e.Store.HubInboxByKey(hubDir, "operator:"+op)
+	if err != nil {
+		return err
+	}
+	if has && x.DeliveryState != store.DeliveryNone && x.DeliveryState != store.DeliveryPending {
+		// An attempt was made and its outcome is recorded: the claim stays
+		// the operation's.
+		return nil
+	}
+	at := e.Now().UTC()
+	targets, err := e.hubTargets(session)
+	if err != nil {
+		return err
+	}
+	st, err := e.Store.CommitEpicState(ctx, session, at, func(st *store.EpicState) error {
+		it := st.Intervention(id)
+		if it == nil || it.Claim == nil || it.Claim.Op != op || it.Claim.Request != request {
+			return nil
+		}
+		it.Claim = nil
+		st.Note(at, targets, store.Change{Kind: store.JournalUpsert, Event: "intervention_released", Updated: []string{id}})
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if err := e.publishPending(ctx, st); err != nil {
+		fmt.Fprintf(Diagnostics, "publish the release of %s for %s: %v\n", id, session, err)
+	}
+	return nil
 }
 
 // checkClaimBinding refuses the operation of the Hub hubDir when its claim

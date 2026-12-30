@@ -979,3 +979,68 @@ func TestAPromptThatResumesTheStopBeforeTheRowIsKept(t *testing.T) {
 		t.Fatalf("the question after the refusal: %+v", it)
 	}
 }
+
+// A fenced answer refused as stale before anything was attempted leaves its
+// claim no bar to a freshly fenced answer: when the stop it expected was
+// cleared by a prompt between the fence check and the claim, and when it was
+// cleared after the claim and before the row, the claim is not kept (or is
+// released), the question waits, and a reply of another operation with the
+// current fence claims it and delivers once.
+func TestARefreshedAnswerDeliversAfterAStaleFenceRefusal(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct{ name, when string }{
+		{"before the claim", "before-claim"},
+		{"after the claim, before the row", "before-row"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, hub := relayWorld(t)
+			q, src, id := askRow(t, e, hub, "session:e", "Which branch?", "ask-1")
+			stop := store.EpicStop{SessionID: "session:e", By: "claude-02", At: time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)}
+			if err := e.Store.PutEpicStop(stop); err != nil {
+				t.Fatal(err)
+			}
+			now := e.Now
+			prompted := false
+			e.Now = func() time.Time {
+				if !prompted {
+					_, stands, _ := e.Store.EpicStop("session:e")
+					_, hasRow, _ := e.Store.HubInboxByKey(hub, "operator:card-1")
+					claimed := interventionOf(t, e, "session:e", store.InterventionLeadQuestion, src.Key()).Claim != nil
+					if stands && (tc.when == "before-claim" && !claimed || tc.when == "before-row" && claimed && !hasRow) {
+						prompted = true
+						if err := e.Store.EndEpicStop(context.Background(), "session:e", store.StopClearer{Agent: "agy-05"}, now()); err != nil {
+							t.Errorf("the prompt's clear: %v", err)
+						}
+					}
+				}
+				return now()
+			}
+			req := HubSendRequest{Hub: hub, ReplyTo: q.Seq, Body: "main", OpID: "card-1", Expect: fence(src, id, true)}
+			if res, err := e.SendToLead(ctx, userEnv, req); codeOf(err) != fault.Conflict || reasonOf(err) != reasonStoppedChanged || res.MsgID != "" {
+				t.Fatalf("the stale fenced send: %+v %v", res, err)
+			}
+			if !prompted {
+				t.Fatal("the prompt never ran mid-send")
+			}
+			if ids, _ := amq.IDs(e.Paths.Root(), "agy-05", amq.BoxUnread); len(ids) != 0 {
+				t.Fatalf("the stale send mailed: %v", ids)
+			}
+			if it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q); it.Claim != nil || it.Status != store.InterventionOpen {
+				t.Fatalf("the question after the stale refusal: %+v", it)
+			}
+			// A freshly fenced answer — the Epic is not stopped now — claims
+			// the question and delivers once.
+			e.Now = now
+			fresh, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: q.Seq, Body: "dev", OpID: "card-2", Expect: fence(src, id, false)})
+			if err != nil || fresh.MsgID == "" || !fresh.Claimed || fresh.Claim != claimConfirmed {
+				t.Fatalf("the refreshed answer: %+v %v", fresh, err)
+			}
+			if ids, _ := amq.IDs(e.Paths.Root(), "agy-05", amq.BoxUnread); len(ids) != 1 || ids[0] != fresh.MsgID {
+				t.Fatalf("the mailbox after the refreshed answer: %v", ids)
+			}
+			if it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q); it.Status != store.InterventionResolved || it.ResolvedReason != resolveAnswered || it.Claim == nil || it.Claim.Op != "card-2" {
+				t.Fatalf("the question after the refreshed answer: %+v", it)
+			}
+		})
+	}
+}

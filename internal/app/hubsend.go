@@ -431,9 +431,13 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 		}
 		if r.Expect != nil && *r.Expect.Stopped {
 			if claim.EndedStop == nil {
-				return res, refusal(fault.Conflict, reasonStoppedChanged,
-					"Epic %s is stopped, and the claim of %s names no stop", res.Epic, answer).
-					With("stopped", true)
+				// The claim names no stop to go on from: refused as stale,
+				// and its claim, nothing attempted by it, released so the
+				// question waits for an answer again.
+				return res, e.releaseStaleClaim(ctx, scope.hubDir, res.Epic, answer, name, q.digest(),
+					refusal(fault.Conflict, reasonStoppedChanged,
+						"Epic %s is stopped, and the claim of %s names no stop", res.Epic, answer).
+						With("stopped", true))
 			}
 			accepted = claim.EndedStop
 		}
@@ -475,6 +479,12 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 	note, restoreStop, err := e.liftStop(ctx, res.Epic, store.StopClearer{Op: name, Hub: scope.hubDir}, accepted)
 	if err != nil {
 		if _, refused := fault.As(err); refused {
+			// A stale-fence refusal before any attempt: the claim this
+			// operation took is released, so a freshly fenced answer of
+			// another operation can claim the question.
+			if answer != "" {
+				return res, e.releaseStaleClaim(ctx, scope.hubDir, res.Epic, answer, name, q.digest(), err)
+			}
 			return res, err
 		}
 		return res, fmt.Errorf("the message is inbox entry %d; ending the Epic's stop before mailing %s failed: %w", x.Seq, lead.Handle, err)
@@ -571,6 +581,16 @@ func conflictOpReused(given string, seq int64) error {
 		return refusal(fault.Conflict, "op_id_reused", "--op-id %q already sent another message (inbox entry %d)", given, seq)
 	}
 	return refusal(fault.Conflict, "op_id_reused", "the answer to this entry was already sent with another request (inbox entry %d)", seq)
+}
+
+// releaseStaleClaim releases the claim a reply of this operation took for
+// the occurrence when the reply is refused as stale before any delivery was
+// attempted, and returns the refusal (with a note of a release that failed).
+func (e Env) releaseStaleClaim(ctx context.Context, hubDir, session, id, op, request string, refusal error) error {
+	if err := e.releaseClaim(ctx, hubDir, session, id, op, request); err != nil {
+		return fmt.Errorf("%w (releasing the claim of %s: %v)", refusal, id, err)
+	}
+	return refusal
 }
 
 // liveHandles is the handles a reply that is being retried may scan a
