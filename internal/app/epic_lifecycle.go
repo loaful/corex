@@ -44,6 +44,32 @@ func ValidOpID(id string) error {
 	return nil
 }
 
+// ValidEpicRef checks an opaque --ref: "" is none; otherwise at most 256 bytes
+// of single-line UTF-8 with no control characters and not only blanks. corex
+// never parses or interprets its value.
+func ValidEpicRef(ref string) error {
+	if ref == "" {
+		return nil
+	}
+	if len(ref) > maxOpID || !utf8.ValidString(ref) || strings.TrimSpace(ref) == "" || strings.ContainsFunc(ref, unicode.IsControl) {
+		return fmt.Errorf("%w: --ref is at most %d bytes of text with no control characters", ErrUsage, maxOpID)
+	}
+	return nil
+}
+
+func validSHA256Hex(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
 // requestHash is "sha256:<hex>" of v's JSON: the identity of a request, so
 // an op id reused for another request is told from a retry.
 func requestHash(v any) string {
@@ -72,8 +98,10 @@ type openIdentity struct {
 	Harness  string          `json:"harness"`
 	// GoalSHA256 is the digest of a contract piped in (--goal -), which has
 	// no path; omitted otherwise.
-	GoalSHA256 string `json:"goal_sha256,omitempty"`
-	OpenedBy   string `json:"opened_by,omitempty"`
+	GoalSHA256         string `json:"goal_sha256,omitempty"`
+	ExpectedGoalSHA256 string `json:"expected_goal_sha256,omitempty"`
+	Ref                string `json:"ref,omitempty"`
+	OpenedBy           string `json:"opened_by,omitempty"`
 }
 
 // closeIdentity is what makes two `epic close --op-id` requests the same
@@ -144,6 +172,7 @@ func (e Env) advanceEpic(ctx context.Context, seed store.EpicLifecycle, state st
 	}
 	fill(&lc.PersonalSessionID, seed.PersonalSessionID)
 	fill(&lc.Crew, seed.Crew)
+	fill(&lc.Ref, seed.Ref)
 	fill(&lc.For, seed.For)
 	fill(&lc.OpenOpID, seed.OpenOpID)
 	fill(&lc.CloseOpID, seed.CloseOpID)
@@ -241,7 +270,7 @@ func (e Env) openedBy(op store.EpicOpRecord) core.Handle {
 // records the session's delegated policy and crew if the first run could
 // not, waits as the first run did for its lead, and moves the lifecycle on.
 func (e Env) reconcileOpen(ctx context.Context, o opener, op store.EpicOpRecord, seed store.EpicLifecycle, grant epicGrant) (EpicResult, error) {
-	res := EpicResult{SessionID: op.SessionID, For: op.For, OpID: op.OpID, Replayed: true, Hub: o.hub.Dir(), NoHub: o.noHub(),
+	res := EpicResult{SessionID: op.SessionID, Ref: op.Ref, For: op.For, OpID: op.OpID, Replayed: true, Hub: o.hub.Dir(), NoHub: o.noHub(),
 		Lead: EpicLead{Role: epicLead(seed.Crew), EpicAgent: EpicAgent{Block: op.LeadBlock, harness: core.KindOf(op.LeadHandle)}}}
 	if op.WorktreeDir != "" {
 		res.Worktree = &EpicWorktree{Dir: op.WorktreeDir, Branch: op.WorktreeBranch}
@@ -259,6 +288,9 @@ func (e Env) reconcileOpen(ctx context.Context, o opener, op store.EpicOpRecord,
 		}
 	}
 	res.LifecycleState = lc.State
+	if res.Ref == "" {
+		res.Ref = lc.Ref
+	}
 	if lc.State == store.EpicClosed {
 		return res, refusal(fault.Conflict, "op_id_reused", "--op-id %q opened the Epic %s, which was closed; a new Epic needs a new op id", op.OpID, op.SessionID)
 	}

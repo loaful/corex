@@ -753,18 +753,20 @@ func (e Env) closeEpic(ctx context.Context, p closePlan, settle *closeSettle) (C
 }
 
 // refuseStaleHandBack refuses to close an Epic on a hand-back other than
-// the one pin names, when it names one, and on a hand-back verified against
-// a grant revision below the head: an amendment approved since changed what
-// DONE WHEN means. An undeclared hand-back counts as r1, so it stands while
-// the head is r1. An Epic with no grant has no revision to check. --force
-// passes none of it: the Hub verifies again, or the lead does.
+// the one pin names, when it names one, on a hand-back superseded by accepted
+// post-hand-back operator rework (ReworkSeq >= published.Seq), and on a
+// hand-back verified against a grant revision below the head: an amendment
+// approved since changed what DONE WHEN means. An undeclared hand-back counts
+// as r1, so it stands while the head is r1. An Epic with no grant still
+// enforces pin and rework fences. --force passes none of it: the Hub verifies
+// again, or the lead does.
 //
 // The hand-back judged is the one published (hand-back.json, what the Hub
 // and the Operator read), and it must be the lifecycle's latest: one the
 // lifecycle lists but that was never published (a run that died between
 // the two) is refused until the lead records it again; for a pinned close
-// whatever the grant, for an unpinned one when the Epic has a grant. The
-// pin is checked first, whatever else holds: a pin with no hand-back
+// whatever the grant, for an unpinned one when the Epic has a grant or rework.
+// The pin is checked first, whatever else holds: a pin with no hand-back
 // published is a mismatch. Once a close has fenced the grant (closing.json)
 // the head no longer moves and no hand-back replaces the one that close
 // checked, so a retry under the same pin finishes it.
@@ -776,7 +778,7 @@ func (e Env) refuseStaleHandBack(session string, pin HandBackPin) error {
 		return err
 	}
 	chain, hasChain, err := e.Store.GrantChain(session)
-	if err != nil || !hasChain && !pin.set() {
+	if err != nil {
 		return err
 	}
 	stored, hasStored, err := e.Store.HandBack(session)
@@ -790,13 +792,19 @@ func (e Env) refuseStaleHandBack(session string, pin HandBackPin) error {
 	}
 	latest, hasLatest := lc.LatestHandBack()
 	hasLatest = hasLC && hasLatest
-	if hasLatest && (!hasStored || latest.Seq != published.Seq || latest.Digest != published.Digest) {
+	reworkSeq := lc.ActiveReworkSeq()
+	if hasLatest && (hasChain || pin.set() || reworkSeq > 0) && (!hasStored || latest.Seq != published.Seq || latest.Digest != published.Digest) {
 		f := refusal(fault.Conflict, "hand_back_unpublished", "the Epic's lifecycle lists hand-back %d, which was never published: the lead records it again (epic handback, the same report and op id) before the Epic closes", latest.Seq).
 			With("hand_back_seq", latest.Seq)
 		if hasChain {
 			f = f.With("head_revision", chain.Head().Revision)
 		}
 		return f
+	}
+	if hasLC && hasStored && reworkSeq >= published.Seq {
+		return refusal(fault.Conflict, "hand_back_reworked", "the Epic's hand-back %d was superseded by accepted rework: the lead must hand back again (epic handback @<file>) before the Epic closes", published.Seq).
+			With("hand_back_seq", published.Seq).With("rework_seq", reworkSeq).
+			WithNext("corex epic show " + session)
 	}
 	if !hasChain || !hasStored {
 		return nil

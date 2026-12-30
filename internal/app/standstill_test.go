@@ -651,6 +651,9 @@ func TestStandstillAndLeadStalledAutoResolveOnRecovery(t *testing.T) {
 		if len(st.OpenInterventions()) != 0 {
 			t.Fatalf("empty Obligations did not resolve standstill: %+v", st.Interventions)
 		}
+		if st.Interventions[len(st.Interventions)-1].ResolvedReason != resolveRecovered {
+			t.Fatalf("reopened debt-clear resolved_reason = %q, want %q", st.Interventions[len(st.Interventions)-1].ResolvedReason, resolveRecovered)
+		}
 	})
 
 	// S2-5: Unreadable lead ProgramStatus must NOT resolve an open lead_stalled.

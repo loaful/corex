@@ -161,13 +161,20 @@ func (e Env) recordHandBack(ctx context.Context, rec agent, r HandBackRequest, b
 		}
 		*backfilled = x
 	}
-	// A retry of an op id: the hand-back it recorded, or a conflict.
+	// A retry of an op id: the hand-back it recorded, or a conflict. An op id
+	// that recorded a hand-back already superseded by settled or in-flight
+	// rework is refused so a stale retry never passes as fresh confirmation.
+	reworkSeq := lc.ActiveReworkSeq()
 	retry := false
 	if opHash != "" {
 		if i := slices.IndexFunc(lc.HandBacks, func(r store.HandBackRef) bool { return r.Accepts(opHash) }); i >= 0 {
 			ref := lc.HandBacks[i]
 			if ref.Digest != digest {
 				return h, false, errHandBackOpConflict(r.OpID)
+			}
+			if reworkSeq >= ref.Seq {
+				return h, false, refusal(fault.Conflict, "op_id_reused", "--op-id %q already recorded hand-back %d before accepted rework; a new hand-back needs a new op id", r.OpID, ref.Seq).
+					With("hand_back_seq", ref.Seq).With("rework_seq", reworkSeq)
 			}
 			retry = true
 			if latest, _ := lc.LatestHandBack(); latest.Seq != ref.Seq || !hasPrev || prev.Seq != ref.Seq {
@@ -184,14 +191,17 @@ func (e Env) recordHandBack(ctx context.Context, rec agent, r HandBackRequest, b
 	}
 	more := false
 	if hasLatest && latest.Digest == digest && !retry {
-		if more, err = e.clientSaidSince(rec.SessionID, lc.Hub, latest.Seq); err != nil {
+		if reworkSeq >= latest.Seq {
+			more = true
+		} else if more, err = e.clientSaidSince(rec.SessionID, lc.Hub, latest.Seq); err != nil {
 			return h, false, fmt.Errorf("%s: %w", stays, err)
 		}
 	}
 	switch {
 	case more:
-		// A client program's user waits for the end of the work they asked
-		// for since: the same words end it too.
+		// Accepted rework (or a client program's follow-up) superseded the
+		// prior hand-back: re-handing back identical bytes still advances Seq
+		// so the Hub gets a fresh inbox entry and confirmation is required.
 		h = fresh(latest.Seq + 1)
 	case !hasLatest:
 		// The first: stored at once, as the report matters more than its
@@ -228,6 +238,10 @@ func (e Env) recordHandBack(ctx context.Context, rec agent, r HandBackRequest, b
 	}
 	// Listed before it is stored, so the one it replaces is never lost from
 	// the history; the request's op id is bound to it either way.
+	if lc.ReworkPending > 0 && h.Seq > lc.ReworkPending {
+		lc.ReworkSeq = max(lc.ReworkSeq, lc.ReworkPending)
+		lc.ReworkPending = 0
+	}
 	lc.NoteHandBack(h)
 	lc.NoteHandBackOp(h.Seq, opHash)
 	if err := e.putHandBackLifecycle(ctx, lc); err != nil {

@@ -332,6 +332,9 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 		if err := e.checkOperation(scope.hubDir, name, q); err != nil {
 			return res, err
 		}
+		if err := e.refuseClosed(res.Epic); err != nil {
+			return res, err
+		}
 		if leadErr != nil {
 			return res, leadErr
 		}
@@ -375,6 +378,9 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 			if recovered {
 				res.Seq, res.Replayed, res.Control, res.MsgID = x.Seq, true, "hub:"+strconv.FormatInt(x.Seq, 10), msgID
 				res.Lead, res.Thread = holder, cmp.Or(thread, x.Thread, res.Thread)
+				if cerr := e.settleRework(ctx, res.Epic, true); cerr != nil {
+					fmt.Fprintf(Diagnostics, "settle rework for %s: %v\n", res.Epic, cerr)
+				}
 				confirmReply()
 				return res, nil
 			}
@@ -449,6 +455,9 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 		fence = dec.answer.Fence
 		res.Claim, res.Claimed = claimSending, true
 	}
+	if err := e.refuseClosed(res.Epic); err != nil {
+		return res, err
+	}
 	var x store.HubInboxEntry
 	added := false
 	if prior != nil {
@@ -471,6 +480,9 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 		msgID, thread, holder, recovered, unresolved := e.reconcileReply(ctx, scope.hubDir, x, liveHandles(lead, leadErr))
 		if recovered {
 			res.MsgID, res.Lead, res.Thread = msgID, holder, cmp.Or(thread, res.Thread)
+			if cerr := e.settleRework(ctx, res.Epic, true); cerr != nil {
+				fmt.Fprintf(Diagnostics, "settle rework for %s: %v\n", res.Epic, cerr)
+			}
 			confirmReply()
 			return res, nil
 		}
@@ -507,20 +519,47 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 		if aerr := e.Store.PutHubInboxDelivery(scope.hubDir, x.Delivery, store.HubInboxDelivery{
 			State: store.DeliveryAttempted, AttemptedTo: []core.Handle{lead.Handle}, RoutedTo: lead.Handle,
 		}); aerr != nil {
-			// An operation's reply — a given --op-id, or an answer named by its
-			// occurrence — enters AMQ only over a committed attempt record:
-			// without it a retry cannot tell an unknown outcome from none, and
-			// could post the same reply twice.
-			if locked {
-				again := "rerun with the same --op-id"
-				if r.OpID == "" {
-					again = "run the same command again"
-				}
-				return res, fmt.Errorf("the message is inbox entry %d; recording relay attempt before mailing %s failed (%s): %w", x.Seq, lead.Handle, again, aerr)
+			// Every relay (keyed or unkeyed) enters AMQ only over a committed
+			// attempt record so crashes and retries stay recoverable and a
+			// failed attempt write never fences a hand-back or sends to AMQ.
+			again := "run the same command again"
+			if r.OpID != "" {
+				again = "rerun with the same --op-id"
 			}
-			fmt.Fprintf(Diagnostics, "record relay attempt for Hub inbox entry %d: %v\n", x.Seq, aerr)
+			return res, fmt.Errorf("the message is inbox entry %d; recording relay attempt before mailing %s failed (%s): %w", x.Seq, lead.Handle, again, aerr)
 		}
 	}
+	// Begin the atomic rework fence under LockEpicLifecycle right before AMQ
+	// delivery (after liftStop and DeliveryAttempted succeeded): either close
+	// already fenced/closed the Epic (clearing the uncommitted attempt and
+	// restoring any stop without calling AMQ), or ReworkPending fences any
+	// concurrent close while e.post runs. After e.post settles, delivered or
+	// uncertain outcomes promote ReworkPending -> ReworkSeq, while a definite
+	// clean-negative AMQ failure rolls back ReworkPending so undelivered
+	// rework neither wedges close nor lets identical re-handback mint Seq+1.
+	unlockLC, err := e.Store.LockEpicLifecycle(ctx)
+	if err != nil {
+		if x.Delivery != "" {
+			_ = e.Store.ClearHubInboxAttempt(scope.hubDir, x.Delivery)
+		}
+		return res, err
+	}
+	if err := e.refuseClosed(res.Epic); err != nil {
+		unlockLC()
+		if x.Delivery != "" {
+			_ = e.Store.ClearHubInboxAttempt(scope.hubDir, x.Delivery)
+		}
+		return res, err
+	}
+	beganRework, err := e.beginReworkLocked(ctx, res.Epic)
+	if err != nil {
+		unlockLC()
+		if x.Delivery != "" {
+			_ = e.Store.ClearHubInboxAttempt(scope.hubDir, x.Delivery)
+		}
+		return res, err
+	}
+	unlockLC()
 	// The relay names the generation of the inbox entry: an entry kept before
 	// delivery tokens is matched on it.
 	gen := x.StoreID
@@ -553,10 +592,21 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 		} else {
 			if uncertain {
 				// Whether the message was mailed is not known: it is no
-				// clean negative, and the stop it ended stays ended.
+				// clean negative, so both the lifted stop and the rework fence
+				// stay committed.
 				restoreStop = func() {}
-			} else if x.Delivery != "" {
-				_ = e.Store.ClearHubInboxAttempt(scope.hubDir, x.Delivery)
+				if cerr := e.settleRework(ctx, res.Epic, true); cerr != nil {
+					fmt.Fprintf(Diagnostics, "commit uncertain rework for %s: %v\n", res.Epic, cerr)
+				}
+			} else {
+				if beganRework {
+					if aerr := e.settleRework(ctx, res.Epic, false); aerr != nil {
+						fmt.Fprintf(Diagnostics, "abort failed rework for %s: %v\n", res.Epic, aerr)
+					}
+				}
+				if x.Delivery != "" {
+					_ = e.Store.ClearHubInboxAttempt(scope.hubDir, x.Delivery)
+				}
 			}
 			if err == nil {
 				err = fmt.Errorf("amq returned no message id")
@@ -567,6 +617,9 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 			}
 			return res, fmt.Errorf("the message is inbox entry %d; mailing it to %s failed (%s): %w", x.Seq, lead.Handle, again, err)
 		}
+	}
+	if cerr := e.settleRework(ctx, res.Epic, true); cerr != nil {
+		fmt.Fprintf(Diagnostics, "commit delivered rework for %s: %v\n", res.Epic, cerr)
 	}
 	if err != nil {
 		fmt.Fprintf(Diagnostics, "relay %d to %s: delivered %s, then: %v\n", x.Seq, lead.Handle, sent.ID, err)
@@ -584,6 +637,54 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 		fmt.Fprintf(Diagnostics, "relay %d to %s: the waker: %v\n", x.Seq, lead.Handle, err)
 	}
 	return res, nil
+}
+
+// beginReworkLocked sets ReworkPending to session's latest hand-back while an
+// operator relay is in flight, and projects the updated lifecycle onto
+// EpicState. The caller holds LockEpicLifecycle.
+func (e Env) beginReworkLocked(ctx context.Context, session string) (bool, error) {
+	lc, hasLC, err := e.Store.EpicLifecycle(session)
+	if err != nil || !hasLC {
+		return false, err
+	}
+	now := e.Now().UTC()
+	if !lc.BeginRework(now) {
+		return false, nil
+	}
+	if err := e.Store.PutEpicLifecycle(lc); err != nil {
+		return false, err
+	}
+	return true, e.projectLifecycle(ctx, session, now)
+}
+
+// settleRework finalizes an in-flight rework fence under LockEpicLifecycle:
+// commit=true (delivered or uncertain) promotes ReworkPending -> ReworkSeq;
+// commit=false (definite clean-negative AMQ failure) clears ReworkPending
+// without altering ReworkSeq.
+func (e Env) settleRework(ctx context.Context, session string, commit bool) error {
+	unlockLC, err := e.Store.LockEpicLifecycle(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlockLC()
+	lc, hasLC, err := e.Store.EpicLifecycle(session)
+	if err != nil || !hasLC || lc.State == store.EpicClosed {
+		return err
+	}
+	now := e.Now().UTC()
+	var changed bool
+	if commit {
+		changed = lc.CommitRework(now)
+	} else {
+		changed = lc.AbortRework(now)
+	}
+	if !changed {
+		return nil
+	}
+	if err := e.Store.PutEpicLifecycle(lc); err != nil {
+		return err
+	}
+	return e.projectLifecycle(ctx, session, now)
 }
 
 // conflictOpReused is the refusal of an operation that already sent (or

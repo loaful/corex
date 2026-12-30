@@ -449,6 +449,12 @@ func (e Env) RunSupervisor(ctx context.Context, hubDir string) error {
 			stopAllWorkers()
 			if ctx.Err() == nil {
 				e.reconcileHubLocal(ctx, hubDir, hubTracker)
+				// Re-check once after the final local sweep before releasing
+				// LockSupervisor so an Epic linked/unlinked into this Hub
+				// while the final sweep held the lock is not dropped.
+				if againActive, againLinked, aerr := e.hubHasWork(hubDir); aerr != nil || len(againActive) > 0 || againLinked {
+					continue
+				}
 			}
 			return nil
 		}
@@ -769,11 +775,22 @@ func (e Env) superviseSessionOnce(ctx context.Context, hubDir string, key core.S
 			keepers = append(keepers, r)
 		}
 	}
+	forceView := st.degraded
+	if !forceView {
+		if es, ok, serr := e.Store.EpicStateOf(key.SessionID); serr == nil && ok {
+			if (es.Health != nil && (!es.Health.RexReachable || es.Health.DegradedReason != "")) ||
+				slices.ContainsFunc(es.Interventions, func(it store.Intervention) bool {
+					return it.Status == store.InterventionOpen && it.Kind == store.InterventionReconcilerDegraded
+				}) {
+				forceView = true
+			}
+		}
+	}
 	var out superviseOutcome
 	if se, envErr := e.envOn(key.Server); envErr != nil {
 		out = superviseOutcome{rexReachable: false, reconciled: false, degradedErr: envErr, fatalErr: envErr}
 	} else {
-		out = se.watchOnceStatus(ctx, key, keepers, tracker, st.degraded)
+		out = se.watchOnceStatus(ctx, key, keepers, tracker, forceView)
 	}
 	if ctx.Err() != nil {
 		return
@@ -818,7 +835,7 @@ func (e Env) superviseSessionOnce(ctx context.Context, hubDir string, key core.S
 		recordDegraded(out.rexReachable, out.degradedErr)
 		return
 	}
-	if hasLC && (st.lastObserved.IsZero() || st.degraded || doneAt.Sub(st.lastObserved) >= observeEvery) {
+	if hasLC && (st.lastObserved.IsZero() || forceView || doneAt.Sub(st.lastObserved) >= observeEvery) {
 		if err := e.refreshObservedOwned(ctx, key, hubDir, true, doneAt); err != nil {
 			recordDegraded(true, fmt.Errorf("refresh observed: %w", err))
 			return

@@ -299,22 +299,16 @@ type OutboxEntry struct {
 }
 
 // EpicState is sessions/<id>/state.json: the Epic's one committed record.
-// StateSeq is its revision, bumped by every commit that changes it; Starting
-// is the launch reservation made before the Epic's Rex session exists;
-// Lifecycle, Progress, and Interventions are what the Epic is now;
-// PendingOutbox are the changes of recent commits not yet in every target
-// Hub's journal, and Applied is the highest outbox Seq each Hub's journal has
-// kept (its watermark).
+// StateSeq is its revision, bumped by every commit that changes it;
+// Lifecycle, Progress, Observed, Health, and Interventions are what the Epic
+// is now; PendingOutbox are the changes of recent commits not yet in every
+// target Hub's journal, and Applied is the highest outbox Seq each Hub's
+// journal has kept (its watermark).
 type EpicState struct {
 	Schema    int       `json:"schema"`
 	SessionID string    `json:"session_id"`
 	StateSeq  int64     `json:"state_seq"`
 	UpdatedAt time.Time `json:"updated_at"`
-
-	// Starting is the version-fenced reservation an `epic open --plan-id`
-	// made for this Epic before its Rex session existed (PlanID, OpID, the
-	// contract's expected digest, and whether its outcome is known).
-	Starting *EpicStarting `json:"starting,omitempty"`
 
 	Lifecycle *EpicLifecycle `json:"lifecycle,omitempty"`
 	// Stopped is the Epic's stop latch as this record holds it: the stop that
@@ -365,28 +359,6 @@ type SupervisorHealth struct {
 	RexReachable     bool           `json:"rex_reachable"`
 	DegradedReason   string         `json:"degraded_reason,omitempty"`
 	Unknown          jsontext.Value `json:",embed"`
-}
-
-// EpicStarting states of a launch reservation: reserved (the claim was made
-// and the Rex session not yet created) and unknown (the outcome of the
-// creation is not known: reconcile the original operation before releasing).
-const (
-	StartingReserved = "reserved"
-	StartingUnknown  = "unknown"
-)
-
-// EpicStarting is the launch reservation `epic open --plan-id` commits before
-// it asks Rex for a session: the plan the Epic starts from (PlanID), the
-// operator's operation (OpID), the goal digest the plan expected
-// (ExpectedGoalSHA256, "" when it named none), and the reservation's state.
-type EpicStarting struct {
-	PlanID             string         `json:"plan_id"`
-	OpID               string         `json:"op_id"`
-	ExpectedGoalSHA256 string         `json:"expected_goal_sha256,omitempty"`
-	State              string         `json:"state"`
-	At                 time.Time      `json:"at"`
-	SessionID          string         `json:"session_id,omitempty"`
-	Unknown            jsontext.Value `json:",embed"`
 }
 
 // Note records c as a change of this commit, for the Hubs given (deduplicated

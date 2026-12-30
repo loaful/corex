@@ -53,6 +53,7 @@ type ShownLifecycle struct {
 	OwnedAt           time.Time            `json:"owned_at,omitzero"`
 	Taken             map[string]time.Time `json:"taken,omitempty"`
 	Crew              string               `json:"crew,omitempty"`
+	Ref               string               `json:"ref,omitempty"`
 	OpenOpID          string               `json:"open_op_id,omitempty"`
 	CloseOpID         string               `json:"close_op_id,omitempty"`
 	State             string               `json:"state"`
@@ -60,6 +61,8 @@ type ShownLifecycle struct {
 	ClosedAt          *time.Time           `json:"closed_at,omitempty"`
 	UpdatedAt         time.Time            `json:"updated_at"`
 	HandBacks         []store.HandBackRef  `json:"hand_backs,omitempty"`
+	ReworkSeq         int                  `json:"rework_seq,omitempty"`
+	ReworkPending     int                  `json:"rework_pending,omitempty"`
 	ClosedLinks       []ShownLink          `json:"closed_links,omitempty"`
 }
 
@@ -72,9 +75,9 @@ func showLifecycle(lc store.EpicLifecycle) *ShownLifecycle {
 	return &ShownLifecycle{
 		SessionID: lc.SessionID, Server: lc.Server, Hub: lc.Hub, Name: lc.Name, Dir: lc.Dir,
 		Project: lc.Project, PersonalHandle: lc.PersonalHandle, PersonalSessionID: lc.PersonalSessionID,
-		For: lc.For, OwnedAt: lc.OwnedAt, Taken: lc.Taken, Crew: lc.Crew, OpenOpID: lc.OpenOpID, CloseOpID: lc.CloseOpID,
+		For: lc.For, OwnedAt: lc.OwnedAt, Taken: lc.Taken, Crew: lc.Crew, Ref: lc.Ref, OpenOpID: lc.OpenOpID, CloseOpID: lc.CloseOpID,
 		State: lc.State, OpenedAt: lc.OpenedAt, ClosedAt: lc.ClosedAt, UpdatedAt: lc.UpdatedAt,
-		HandBacks: refs, ClosedLinks: showLinks(lc.ClosedLinks),
+		HandBacks: refs, ReworkSeq: lc.ReworkSeq, ReworkPending: lc.ReworkPending, ClosedLinks: showLinks(lc.ClosedLinks),
 	}
 }
 
