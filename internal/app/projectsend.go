@@ -93,6 +93,12 @@ func (e Env) SendToProject(ctx context.Context, op Operator, r ProjectSendReques
 	if err := ValidOpID(r.OpID); err != nil {
 		return ProjectSendResult{}, err
 	}
+	if r.DryRun {
+		// A preview writes nothing at all: its reads of a Hub's inbox are the
+		// log's own, with no store id settled and no derived index built or
+		// repaired.
+		e.Store = e.Store.ReadOnly()
+	}
 	if strings.TrimSpace(r.Body) == "" {
 		return ProjectSendResult{}, fmt.Errorf("%w: a message to a project needs a body", ErrUsage)
 	}

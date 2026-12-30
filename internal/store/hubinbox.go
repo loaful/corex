@@ -368,7 +368,11 @@ func (s Store) queryHubInbox(dir string, q HubInboxQuery) ([]HubInboxEntry, bool
 	}
 	var out []HubInboxEntry
 	truncated := false
-	log, err := readHubInbox(s.P.hubInboxDir(dir), q.Since, keep, func() func(HubInboxEntry) bool {
+	read := readHubInbox
+	if s.ro {
+		read = readHubInboxReadOnly
+	}
+	log, err := read(s.P.hubInboxDir(dir), q.Since, keep, func() func(HubInboxEntry) bool {
 		out, truncated = nil, false
 		return func(x HubInboxEntry) bool { return takeHubInboxEntry(q, x, &out, &truncated) }
 	})
@@ -408,7 +412,12 @@ func (s Store) HubInbox(dir string) ([]HubInboxEntry, error) {
 // HubInboxByKey reads the entry of the inbox of the Hub directory dir kept
 // under dedupe key key, taking no lock; ok is false for none.
 func (s Store) HubInboxByKey(dir, key string) (HubInboxEntry, bool, error) {
-	if x, found, usable, err := readHubInboxKey(s.P.hubInboxDir(dir), key); err != nil {
+	read := readHubInbox
+	if s.ro {
+		// The log alone: neither the index nor its repair is the read's to
+		// write.
+		read = readHubInboxReadOnly
+	} else if x, found, usable, err := readHubInboxKey(s.P.hubInboxDir(dir), key); err != nil {
 		return HubInboxEntry{}, false, err
 	} else if usable {
 		if !found {
@@ -420,7 +429,7 @@ func (s Store) HubInboxByKey(dir, key string) (HubInboxEntry, bool, error) {
 	h := hubInboxHash(key)
 	var x HubInboxEntry
 	found := false
-	_, err := readHubInbox(s.P.hubInboxDir(dir), 0, func(r hubInboxRef) bool { return r.Dedupe == h }, func() func(HubInboxEntry) bool {
+	_, err := read(s.P.hubInboxDir(dir), 0, func(r hubInboxRef) bool { return r.Dedupe == h }, func() func(HubInboxEntry) bool {
 		found = false
 		return func(y HubInboxEntry) bool {
 			x, found = y, y.DedupeKey == key
@@ -437,7 +446,11 @@ func (s Store) HubInboxByKey(dir, key string) (HubInboxEntry, bool, error) {
 // HubInboxBySeq reads the entry of the inbox of the Hub directory dir
 // numbered seq, taking no lock; ok is false for none.
 func (s Store) HubInboxBySeq(dir string, seq int64) (HubInboxEntry, bool, error) {
-	return s.hubInboxBySeq(dir, seq, readHubInbox)
+	read := readHubInbox
+	if s.ro {
+		read = readHubInboxReadOnly
+	}
+	return s.hubInboxBySeq(dir, seq, read)
 }
 
 // hubInboxBySeqRead is HubInboxBySeq over a read that writes nothing: the log

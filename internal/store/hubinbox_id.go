@@ -162,6 +162,9 @@ func (s Store) HubInboxIn(ctx context.Context, dir string, q HubInboxQuery) ([]H
 // the id of the store that numbers it: both from one generation of the log,
 // read again when it changed under the read.
 func (s Store) HubInboxAt(ctx context.Context, dir string, seq int64) (HubInboxEntry, bool, error) {
+	if s.ro {
+		return s.HubInboxAtPreview(ctx, dir, seq)
+	}
 	before, err := s.hubInboxStore(ctx, dir)
 	if err != nil {
 		return HubInboxEntry{}, false, err

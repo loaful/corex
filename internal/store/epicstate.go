@@ -201,9 +201,17 @@ func (x Intervention) HasSource(hub, storeID string, seq int64) bool {
 // claim. What became of the answer is not kept here: the claim's reply in the
 // Hub inbox and its delivery record say it (sending, confirmed, or uncertain).
 type InterventionClaim struct {
-	Op      string    `json:"op"`
+	Op string `json:"op"`
+	// Hub is the Hub whose operator namespace the operation names: an
+	// operation is one request there, the same scope as the inbox key it
+	// sends under (operator:<op>).
+	Hub     string    `json:"hub,omitempty"`
 	Request string    `json:"request,omitempty"`
 	At      time.Time `json:"at"`
+	// EndedStop is the stop of the Epic this answer's send ends — named
+	// before the stop is ended — so a retry of an interrupted send can tell
+	// the stop it ended from a later one.
+	EndedStop *EpicStop `json:"ended_stop,omitempty"`
 	// Unknown is what a later corex wrote here (unknown.go).
 	Unknown jsontext.Value `json:",embed"`
 }

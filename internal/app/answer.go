@@ -91,6 +91,7 @@ func answerIntervention(x store.HubInboxEntry) string {
 // request under a used operation is refused (op_id_reused), never served from
 // its receipt or its claim.
 type replyRequest struct {
+	Hub          string
 	Epic         string
 	Body         string
 	InReplyTo    int64
@@ -114,6 +115,7 @@ func (q replyRequest) answer() *store.HubInboxAnswer {
 // Request) and an operation is bound to.
 func (q replyRequest) digest() string {
 	b, _ := json.Marshal(struct {
+		Hub          string `json:"hub,omitempty"`
 		Epic         string `json:"epic"`
 		Body         string `json:"body"`
 		InReplyTo    int64  `json:"in_reply_to"`
@@ -122,7 +124,7 @@ func (q replyRequest) digest() string {
 		Seq          int64  `json:"seq,omitempty"`
 		Fenced       bool   `json:"fenced,omitempty"`
 		Stopped      *bool  `json:"expected_stopped,omitempty"`
-	}{q.Epic, q.Body, q.InReplyTo, q.Intervention, q.StoreID, q.Seq, q.Fenced, q.Stopped})
+	}{q.Hub, q.Epic, q.Body, q.InReplyTo, q.Intervention, q.StoreID, q.Seq, q.Fenced, q.Stopped})
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }
@@ -180,15 +182,6 @@ func (e Env) claimAnswer(ctx context.Context, session, id, op string, q replyReq
 	if err != nil {
 		return false, claim, err
 	}
-	// The operation is one request wherever it is recorded: an operation
-	// whose earlier request committed its claim and no reply row yet (a send
-	// interrupted before its row) still holds it, and claiming this other
-	// occurrence for it would bind one operation to two answers. The claim
-	// records themselves are the record read here (EpicStates), so nothing
-	// beside the Epic states is a commit point.
-	if err := e.refuseClaimElsewhere(session, id, op); err != nil {
-		return false, store.InterventionClaim{}, err
-	}
 	request := q.digest()
 	st, err := e.Store.CommitEpicState(ctx, session, at, func(st *store.EpicState) error {
 		mine = false
@@ -214,7 +207,17 @@ func (e Env) claimAnswer(ctx context.Context, session, id, op string, q replyReq
 			return refusal(fault.Conflict, reasonInterventionGone,
 				"the intervention %s of %s was resolved (%s): it waits for no answer", id, session, it.ResolvedReason)
 		}
-		claim = store.InterventionClaim{Op: op, Request: request, At: at}
+		claim = store.InterventionClaim{Op: op, Hub: q.Hub, Request: request, At: at}
+		// The stop this answer's send is about to end is named on the claim
+		// before it is ended: a send that dies after ending it leaves the
+		// claim naming the stop it ended, so its retry can tell that stop
+		// from one set later.
+		if stop, stands, serr := e.Store.EpicStop(session); serr != nil {
+			return serr
+		} else if stands {
+			ended := stop
+			claim.EndedStop = &ended
+		}
 		c := claim
 		it.Claim = &c
 		mine = true
@@ -233,24 +236,54 @@ func (e Env) claimAnswer(ctx context.Context, session, id, op string, q replyReq
 	return mine, claim, nil
 }
 
-// refuseClaimElsewhere refuses the operation op claiming occurrence id when
-// any Epic's state already holds a claim of op on another intervention.
-func (e Env) refuseClaimElsewhere(session, id, op string) error {
+// checkClaimBinding refuses the operation of the Hub hubDir when its claim
+// binds it to another request than q. An operation is one request in one
+// Hub's operator namespace — the same scope as the inbox key operator:<op>
+// that every operator send of it writes under — so an operation whose claim
+// is recorded is bound to that request there, whichever kind of send asks:
+// another answer, on this occurrence or another, or a plain message.
+func (e Env) checkClaimBinding(hubDir, op string, q replyRequest) error {
+	if op == "" {
+		return nil
+	}
 	states, err := e.Store.EpicStates()
 	if err != nil {
 		return err
 	}
+	request := q.digest()
 	for _, st := range states {
 		for _, it := range st.Interventions {
-			if it.Claim == nil || it.Claim.Op != op || st.SessionID == session && it.ID == id {
+			c := it.Claim
+			if c == nil || c.Op != op || c.Hub != hubDir {
 				continue
 			}
+			if c.Request == "" || c.Request == request {
+				return nil
+			}
 			return refusal(fault.Conflict, "op_id_reused",
-				"the operation %q already claimed the answer to %s", op, it.ID).
+				"the operation %q of this Hub's inbox already holds the answer to %s, another request than this one", op, it.ID).
 				With("intervention", it.ID)
 		}
 	}
 	return nil
+}
+
+// replyEndedStop is the stop this reply's own earlier send ended, as its
+// claim records it: nil when the occurrence has no claim, or its claim is not
+// this operation's in this Hub's namespace.
+func (e Env) replyEndedStop(session, id, op, hubDir string) (*store.EpicStop, error) {
+	if id == "" || op == "" {
+		return nil, nil
+	}
+	st, ok, err := e.Store.EpicStateOf(session)
+	if err != nil || !ok {
+		return nil, err
+	}
+	it := st.Intervention(id)
+	if it == nil || it.Claim == nil || it.Claim.Op != op || it.Claim.Hub != hubDir {
+		return nil, nil
+	}
+	return it.Claim.EndedStop, nil
 }
 
 // claimState is what became of the answer the claim c names, read from the

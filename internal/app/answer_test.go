@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/loaful/corex/internal/amq"
 	"github.com/loaful/corex/internal/core"
@@ -383,7 +384,7 @@ func TestAnOrdinaryAnswerWithoutAnOpIDSendsAgainAfterACleanFailure(t *testing.T)
 		t.Fatal(err)
 	}
 	src3, _ := rowSource(parent)
-	q3req := replyRequest{Epic: "session:e", Body: "redis", InReplyTo: q3.Seq, Intervention: id3, StoreID: src3.StoreID, Seq: src3.Seq}
+	q3req := replyRequest{Hub: hub, Epic: "session:e", Body: "redis", InReplyTo: q3.Seq, Intervention: id3, StoreID: src3.StoreID, Seq: src3.Seq}
 	if mine, _, err := e.claimAnswer(ctx, "session:e", id3, op3, q3req, e.Now()); err != nil || !mine {
 		t.Fatalf("claim the answer to the third question: %v %v", mine, err)
 	}
@@ -501,7 +502,7 @@ func TestAnOperationWhoseClaimIsAllItKeptStaysBoundToIt(t *testing.T) {
 	ctx := context.Background()
 	q1, src1, id1 := askRow(t, e, hub, "session:e", "Which branch?", "ask-1")
 	q2, src2, id2 := askRow(t, e, hub, "session:e", "And when?", "ask-2")
-	q1req := replyRequest{Epic: "session:e", Body: "main", InReplyTo: q1.Seq, Intervention: id1, StoreID: src1.StoreID, Seq: src1.Seq, Fenced: true, Stopped: boolPtr(false)}
+	q1req := replyRequest{Hub: hub, Epic: "session:e", Body: "main", InReplyTo: q1.Seq, Intervention: id1, StoreID: src1.StoreID, Seq: src1.Seq, Fenced: true, Stopped: boolPtr(false)}
 	if mine, _, err := e.claimAnswer(ctx, "session:e", id1, "op-x", q1req, e.Now()); err != nil || !mine {
 		t.Fatalf("claim the first answer: %v %v", mine, err)
 	}
@@ -626,5 +627,172 @@ func TestAReplyPreviewSettlesNothing(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(base, "hub.json")); err != nil {
 		t.Fatalf("the reply settled no store: %v", err)
+	}
+}
+
+// An operation that claimed an occurrence is bound to that request in its
+// Hub's operator namespace — the scope of the inbox key it sends under —
+// whether or not its reply row was kept: a plain message with that --op-id
+// in the same Hub is refused before anything is kept or mailed, and the
+// original answer still sends. The same name in another Hub's namespace is
+// another operation, and is not refused.
+func TestAPlainSendCannotTakeAnOperationAnAnswerClaimed(t *testing.T) {
+	e, hub := relayWorld(t)
+	ctx := context.Background()
+	q, src, id := askRow(t, e, hub, "session:e", "Which branch?", "ask-1")
+	qreq := replyRequest{Hub: hub, Epic: "session:e", Body: "main", InReplyTo: q.Seq, Intervention: id, StoreID: src.StoreID, Seq: src.Seq, Fenced: true, Stopped: boolPtr(false)}
+	if mine, _, err := e.claimAnswer(ctx, "session:e", id, "op-shared", qreq, e.Now()); err != nil || !mine {
+		t.Fatalf("claim the answer: %v %v", mine, err)
+	}
+	if _, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, Session: "session:e", Body: "a note", OpID: "op-shared"}); codeOf(err) != fault.Conflict || reasonOf(err) != "op_id_reused" {
+		t.Fatalf("a plain message under the claimed operation: %v", err)
+	}
+	if rows, _, err := e.Store.QueryHubInbox(hub, store.HubInboxQuery{Kind: store.InboxOperator}); err != nil || len(rows) != 0 {
+		t.Fatalf("a plain message refused for the bound operation was kept: %+v %v", rows, err)
+	}
+	if ids, _ := amq.IDs(e.Paths.Root(), "agy-05", amq.BoxUnread); len(ids) != 0 {
+		t.Fatalf("a plain message refused for the bound operation was mailed: %v", ids)
+	}
+	// Another Hub's namespace: the name is no operation of this claim's.
+	if err := e.checkClaimBinding(t.TempDir(), "op-shared", replyRequest{Hub: hub, Epic: "session:e", Body: "a note"}); err != nil {
+		t.Fatalf("the operation in another Hub's namespace: %v", err)
+	}
+	// The original answer still claims and sends under its operation.
+	res, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: q.Seq, Body: "main", OpID: "op-shared", Expect: fence(src, id, false)})
+	if err != nil || res.MsgID == "" || !res.Claimed || res.Claim != claimConfirmed {
+		t.Fatalf("the original answer under its bound operation: %+v %v", res, err)
+	}
+	if it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q); it.Status != store.InterventionResolved || it.ResolvedReason != resolveAnswered {
+		t.Fatalf("the question after the original answer: %+v", it)
+	}
+}
+
+// A fenced answer whose send ended the Epic's stop and died before recording
+// its relay attempt goes on: its claim names the stop it ended, so the
+// identical retry is not refused as stopped_changed — the stop is gone
+// because this answer ended it — and the answer mails once, telling the lead
+// of the stop. A different stop set later stands, is refused, and is not
+// lifted.
+func TestAnAnswerThatEndedTheStopGoesOnAfterItsSendDied(t *testing.T) {
+	crashAt := func(t *testing.T, stop store.EpicStop) (Env, store.HubInboxEntry, HubSendRequest) {
+		t.Helper()
+		e, hub := relayWorld(t)
+		q, src, id := askRow(t, e, hub, "session:e", "Which branch?", "ask-1")
+		if err := e.Store.PutEpicStop(stop); err != nil {
+			t.Fatal(err)
+		}
+		qreq := replyRequest{Hub: hub, Epic: "session:e", Body: "main", InReplyTo: q.Seq, Intervention: id, StoreID: src.StoreID, Seq: src.Seq, Fenced: true, Stopped: boolPtr(true)}
+		if mine, _, err := e.claimAnswer(context.Background(), "session:e", id, "card-1", qreq, e.Now()); err != nil || !mine {
+			t.Fatalf("claim the answer: %v %v", mine, err)
+		}
+		if _, _, err := e.Store.AppendHubInbox(context.Background(), hub, store.HubInboxEntry{Epic: "session:e", HubKey: core.NewHubKey(fakeServer, hub),
+			Kind: store.InboxOperator, Body: "main", InReplyTo: q.Seq, By: core.UserHandle, DedupeKey: "operator:card-1", Delivery: "tok-card-1",
+			Answer: qreq.answer()}, e.Now()); err != nil {
+			t.Fatal(err)
+		}
+		// The process died after ending the stop, before recording any attempt.
+		if err := e.Store.EndEpicStop("session:e"); err != nil {
+			t.Fatal(err)
+		}
+		req := HubSendRequest{Hub: hub, ReplyTo: q.Seq, Body: "main", OpID: "card-1", Expect: fence(src, id, true)}
+		return e, q, req
+	}
+	// The stop this reply ended being gone: the send goes on and mails once.
+	e, q, req := crashAt(t, store.EpicStop{SessionID: "session:e", By: "claude-02", At: time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)})
+	res, err := e.SendToLead(context.Background(), userEnv, req)
+	if err != nil || res.MsgID == "" || !res.Claimed || res.Claim != claimConfirmed {
+		t.Fatalf("the retry after the send died: %+v %v", res, err)
+	}
+	if ids, _ := amq.IDs(e.Paths.Root(), "agy-05", amq.BoxUnread); len(ids) != 1 {
+		t.Fatalf("the retry mailed %d messages: %v", len(ids), ids)
+	}
+	body, err := readMessage(e, "agy-05", res.MsgID)
+	if err != nil || !strings.Contains(body, "the user stopped the work at 2026-12-29T10:00:00Z") {
+		t.Fatalf("the message the retry mailed: %q %v", body, err)
+	}
+	if it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q); it.Status != store.InterventionResolved || it.ResolvedReason != resolveAnswered {
+		t.Fatalf("the question after the retry: %+v", it)
+	}
+	// A stop set after the reply's own: refused, still standing, nothing mailed.
+	own := store.EpicStop{SessionID: "session:e", By: "claude-02", At: time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)}
+	later := store.EpicStop{SessionID: "session:e", By: "claude-02", At: time.Date(2026, 12, 29, 11, 0, 0, 0, time.UTC)}
+	e, q, req = crashAt(t, own)
+	if err := e.Store.PutEpicStop(later); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.SendToLead(context.Background(), userEnv, req); codeOf(err) != fault.Conflict || reasonOf(err) != reasonStoppedChanged {
+		t.Fatalf("the retry with a later stop standing: %v", err)
+	}
+	if st, ok, err := e.Store.EpicStop("session:e"); err != nil || !ok || !sameStop(st, later) {
+		t.Fatalf("the later stop after the refusal: %+v %v %v", st, ok, err)
+	}
+	if ids, _ := amq.IDs(e.Paths.Root(), "agy-05", amq.BoxUnread); len(ids) != 0 {
+		t.Fatalf("the refused retry mailed: %v", ids)
+	}
+	if it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q); it.Status != store.InterventionOpen {
+		t.Fatalf("the question after the refusal: %+v", it)
+	}
+	// The very stop it ended still standing (a send that died before ending
+	// it, or one that failed and put it back): the retry ends it and mails.
+	e, q, req = crashAt(t, own)
+	if err := e.Store.PutEpicStop(own); err != nil {
+		t.Fatal(err)
+	}
+	res, err = e.SendToLead(context.Background(), userEnv, req)
+	if err != nil || res.MsgID == "" {
+		t.Fatalf("the retry of the stop it ended still standing: %+v %v", res, err)
+	}
+	if _, ok, err := e.Store.EpicStop("session:e"); err != nil || ok {
+		t.Fatalf("the stop after the retry ended it: %v %v", ok, err)
+	}
+	if it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q); it.Status != store.InterventionResolved {
+		t.Fatalf("the question after the retry that lifted its stop: %+v", it)
+	}
+}
+
+// A relay of the inbox generation before is no proof of a delivery now: a
+// delivery token names the entry it delivers, so a reply row at the same seq
+// as a message of a previous generation — its own token never mailed — is
+// not recovered from that old message: its attempt is unresolved, and it is
+// neither reported delivered nor sent again automatically.
+func TestARelayOfAnEarlierGenerationIsNoProofOfThisDelivery(t *testing.T) {
+	e, hub := relayWorld(t)
+	ctx := context.Background()
+	q1, src1, id1 := askRow(t, e, hub, "session:e", "Which branch?", "ask-1")
+	first, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: q1.Seq, Body: "main", OpID: "card-1", Expect: fence(src1, id1, false)})
+	if err != nil || first.MsgID == "" || first.Seq != 2 {
+		t.Fatalf("the first generation's answer: %+v %v", first, err)
+	}
+	// The inbox begun again: another store, its numbering from 1.
+	base := filepath.Dir(e.Paths.HubInboxPath(hub))
+	for _, name := range []string{"inbox.jsonl", "hub.json", "inbox.idx", "inbox.keys"} {
+		if err := os.Remove(filepath.Join(base, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+	}
+	q2, src2, id2 := askRow(t, e, hub, "session:e", "And when?", "ask-2")
+	if q2.Seq != 1 || src2.StoreID == src1.StoreID {
+		t.Fatalf("the inbox begun again: entry %d of store %s (was %s)", q2.Seq, src2.StoreID, src1.StoreID)
+	}
+	qreq := replyRequest{Hub: hub, Epic: "session:e", Body: "friday", InReplyTo: q2.Seq, Intervention: id2, StoreID: src2.StoreID, Seq: src2.Seq, Fenced: true, Stopped: boolPtr(false)}
+	if mine, _, err := e.claimAnswer(ctx, "session:e", id2, "card-2", qreq, e.Now()); err != nil || !mine {
+		t.Fatalf("claim the answer: %v %v", mine, err)
+	}
+	row, _, err := e.Store.AppendHubInbox(ctx, hub, store.HubInboxEntry{Epic: "session:e", HubKey: core.NewHubKey(fakeServer, hub), Kind: store.InboxOperator,
+		Body: "friday", InReplyTo: q2.Seq, By: core.UserHandle, DedupeKey: "operator:card-2", Delivery: "tok-gen-2", Answer: qreq.answer()}, e.Now())
+	if err != nil || row.Seq != first.Seq {
+		t.Fatalf("the reply row of the new generation: %+v %v", row, err)
+	}
+	// Its relay attempt was recorded, and the message it would have mailed is
+	// not there; the older generation's message at that seq is.
+	if err := e.Store.PutHubInboxDelivery(hub, row.Delivery, store.HubInboxDelivery{State: store.DeliveryAttempted, AttemptedTo: []core.Handle{"agy-05"}, RoutedTo: "agy-05"}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: q2.Seq, Body: "friday", OpID: "card-2", Expect: fence(src2, id2, false)})
+	if codeOf(err) != fault.FailedPrecondition || reasonOf(err) != "relay_delivery_pending" || res.MsgID != "" {
+		t.Fatalf("the retry with only an earlier generation's message there: %+v %v", res, err)
+	}
+	if ids, _ := amq.IDs(e.Paths.Root(), "agy-05", amq.BoxUnread); len(ids) != 1 || ids[0] != first.MsgID {
+		t.Fatalf("the mailbox after the retry: %v", ids)
 	}
 }

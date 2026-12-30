@@ -126,7 +126,7 @@ func (e Env) UnreadAt(c ClientEpic, seq int64, at time.Time) (bool, error) {
 		if err != nil {
 			return true, nil
 		}
-		holder, id, _, found, _ := e.relayedAlready(uniqueHandles([]core.Handle{x.DeliveryRoutedTo}, []core.Handle{lead.Handle}), c.Hub, seq, x.Delivery)
+		holder, id, _, found, _ := e.relayedAlready(context.Background(), uniqueHandles([]core.Handle{x.DeliveryRoutedTo}, []core.Handle{lead.Handle}), c.Hub, seq, x.Delivery)
 		if !found {
 			return true, nil
 		}

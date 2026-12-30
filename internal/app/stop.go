@@ -333,12 +333,18 @@ func (e Env) liftStop(session string) (note string, restore func(), err error) {
 	if err := e.Store.EndEpicStop(session); err != nil {
 		return "", func() {}, err
 	}
-	note = fmt.Sprintf("[corex: the user stopped the work at %s. What they asked before that and you had not finished is cancelled, messages you have not read yet included, unless this message takes it up again.]\n\n", st.At.Format(time.RFC3339))
+	note = stopNote(st)
 	return note, func() {
 		if err := e.Store.PutEpicStop(st); err != nil {
 			fmt.Fprintf(Diagnostics, "record the stop of %s again: %v\n", session, err)
 		}
 	}, nil
+}
+
+// stopNote is what a message mailed to the lead after the stop st was ended
+// tells it of the stop.
+func stopNote(st store.EpicStop) string {
+	return fmt.Sprintf("[corex: the user stopped the work at %s. What they asked before that and you had not finished is cancelled, messages you have not read yet included, unless this message takes it up again.]\n\n", st.At.Format(time.RFC3339))
 }
 
 // resumeStopped ends the stop of the Epic rec leads: a prompt started a turn
