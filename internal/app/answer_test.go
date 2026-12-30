@@ -690,8 +690,9 @@ func TestAnAnswerThatEndedTheStopGoesOnAfterItsSendDied(t *testing.T) {
 			Answer: qreq.answer()}, e.Now()); err != nil {
 			t.Fatal(err)
 		}
-		// The process died after ending the stop, before recording any attempt.
-		if err := e.Store.EndEpicStop("session:e"); err != nil {
+		// The process died after ending the stop, before recording any attempt:
+		// the clear is the reply's own operation's.
+		if err := e.Store.EndEpicStop("session:e", store.StopClearer{Op: "card-1", Hub: hub}, e.Now()); err != nil {
 			t.Fatal(err)
 		}
 		req := HubSendRequest{Hub: hub, ReplyTo: q.Seq, Body: "main", OpID: "card-1", Expect: fence(src, id, true)}
@@ -794,5 +795,78 @@ func TestARelayOfAnEarlierGenerationIsNoProofOfThisDelivery(t *testing.T) {
 	}
 	if ids, _ := amq.IDs(e.Paths.Root(), "agy-05", amq.BoxUnread); len(ids) != 1 || ids[0] != first.MsgID {
 		t.Fatalf("the mailbox after the retry: %v", ids)
+	}
+}
+
+// A stop that something else ended — a prompt that resumed the Epic —
+// between an answer's claim and its send is not a stop the answer ended: its
+// claim names that stop, but the record of the clear names an agent and no
+// operation, so the identical fenced retry is refused stopped_changed, mails
+// nothing, attaches no stop note, and the question waits.
+func TestAResumedStopIsNotTheAnswersToHaveEnded(t *testing.T) {
+	e, hub := relayWorld(t)
+	ctx := context.Background()
+	q, src, id := askRow(t, e, hub, "session:e", "Which branch?", "ask-1")
+	stop := store.EpicStop{SessionID: "session:e", By: "claude-02", At: time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)}
+	if err := e.Store.PutEpicStop(stop); err != nil {
+		t.Fatal(err)
+	}
+	qreq := replyRequest{Hub: hub, Epic: "session:e", Body: "main", InReplyTo: q.Seq, Intervention: id, StoreID: src.StoreID, Seq: src.Seq, Fenced: true, Stopped: boolPtr(true)}
+	if mine, claim, err := e.claimAnswer(ctx, "session:e", id, "card-1", qreq, e.Now()); err != nil || !mine || claim.EndedStop == nil || !sameStop(*claim.EndedStop, stop) {
+		t.Fatalf("claim the answer while stopped: %v %+v %v", mine, claim, err)
+	}
+	// The Epic resumed by a prompt (resumeStopped): the clear records the
+	// agent that made it, not any operation.
+	if err := e.Store.EndEpicStop("session:e", store.StopClearer{Agent: "agy-05"}, e.Now()); err != nil {
+		t.Fatal(err)
+	}
+	res, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: q.Seq, Body: "main", OpID: "card-1", Expect: fence(src, id, true)})
+	if codeOf(err) != fault.Conflict || reasonOf(err) != reasonStoppedChanged || res.MsgID != "" {
+		t.Fatalf("the retry after a prompt resumed the Epic: %+v %v", res, err)
+	}
+	if ids, _ := amq.IDs(e.Paths.Root(), "agy-05", amq.BoxUnread); len(ids) != 0 {
+		t.Fatalf("the refused retry mailed: %v", ids)
+	}
+	if rows, _, err := e.Store.QueryHubInbox(hub, store.HubInboxQuery{Kind: store.InboxOperator}); err != nil || len(rows) != 0 {
+		t.Fatalf("the refused retry kept a reply: %+v %v", rows, err)
+	}
+	if it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q); it.Status != store.InterventionOpen {
+		t.Fatalf("the question after the refusal: %+v", it)
+	}
+	// A dry-run preview sees the same fence: its probe of the stop is the
+	// same, and writes nothing.
+	if _, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: q.Seq, Body: "main", OpID: "card-1", DryRun: true, Expect: fence(src, id, true)}); codeOf(err) != fault.Conflict || reasonOf(err) != reasonStoppedChanged {
+		t.Fatalf("the preview after a prompt resumed the Epic: %v", err)
+	}
+}
+
+// An operator row kept before delivery tokens, whose relay names only the
+// Hub and the entry's seq and no inbox generation, is ambiguous: such a
+// relay can neither confirm the row nor prove none was made, so the retry
+// fails closed instead of mailing the message again.
+func TestALegacyRelayWithoutItsGenerationFailsClosed(t *testing.T) {
+	e, hub := relayWorld(t)
+	ctx := context.Background()
+	row, _, err := e.Store.AppendHubInbox(ctx, hub, store.HubInboxEntry{Epic: "session:e", HubKey: core.NewHubKey(fakeServer, hub),
+		Kind: store.InboxOperator, Thread: "hub/e/legacy", Body: "go", By: core.UserHandle, DedupeKey: "operator:legacy-1"}, e.Now())
+	if err != nil || row.Seq != 1 || row.Delivery != "" {
+		t.Fatalf("the legacy row: %+v %v", row, err)
+	}
+	rc := []byte(`{"corex_hub":{"hub":"` + hub + `","seq":1}}`)
+	if _, _, err := e.post(ctx, Outgoing{From: "agy-05", To: []core.Handle{"agy-05"}, Check: true, Context: rc,
+		Op:   core.Operation{Kind: core.OpOperatorRelay, System: true, Hub: core.NewHubKey(fakeServer, hub)},
+		Args: []string{"--allow-self", "--labels", amq.SystemLabel, "--thread", "hub/e/legacy", "--subject", "operator hub:1: go", "--body", "go"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if ids, _ := amq.IDs(e.Paths.Root(), "agy-05", amq.BoxUnread); len(ids) != 1 {
+		t.Fatalf("the legacy relay in the mailbox: %v", ids)
+	}
+	res, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, Session: "session:e", Body: "go", OpID: "legacy-1"})
+	if codeOf(err) != fault.FailedPrecondition || reasonOf(err) != "relay_delivery_pending" || res.MsgID != "" {
+		t.Fatalf("the retry of a legacy row with an ambiguous relay there: %+v %v", res, err)
+	}
+	if ids, _ := amq.IDs(e.Paths.Root(), "agy-05", amq.BoxUnread); len(ids) != 1 {
+		t.Fatalf("the retry mailed again: %v", ids)
 	}
 }

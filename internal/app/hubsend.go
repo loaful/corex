@@ -232,7 +232,7 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 			if err != nil {
 				return res, err
 			}
-			if err := e.checkReplyStop(res.Epic, *r.Expect, ended); err != nil {
+			if err := e.checkReplyStop(res.Epic, *r.Expect, ended, store.StopClearer{Op: r.OpID, Hub: scope.hubDir}); err != nil {
 				return res, err
 			}
 		}
@@ -406,7 +406,7 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 		if err != nil {
 			return res, err
 		}
-		if err := e.checkReplyStop(res.Epic, *r.Expect, ended); err != nil {
+		if err := e.checkReplyStop(res.Epic, *r.Expect, ended, store.StopClearer{Op: name, Hub: scope.hubDir}); err != nil {
 			return res, err
 		}
 	}
@@ -463,7 +463,7 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 		// Never sent: it needs a live lead to take it.
 		return res, leadErr
 	}
-	note, restoreStop, err := e.liftStop(res.Epic)
+	note, restoreStop, err := e.liftStop(res.Epic, store.StopClearer{Op: name, Hub: scope.hubDir})
 	if err != nil {
 		return res, fmt.Errorf("the message is inbox entry %d; ending the Epic's stop before mailing %s failed: %w", x.Seq, lead.Handle, err)
 	}
@@ -657,12 +657,15 @@ func (e Env) checkReplyExpect(hubDir string, parent store.HubInboxEntry, answer 
 // asked for, and one that is gone has ended since. Either way the answer is
 // not the answer to what waits now, and nothing is mailed or lifted.
 //
-// ended, when non-nil, is the stop this reply's own earlier send ended, as
-// its claim names it: the fence expected that stop to stand, so the same
-// stop still there (a send that failed put it back) and that stop being
-// gone because the reply ended it both stand; another stop standing now is a
-// later one, and the reply neither ends it nor goes on.
-func (e Env) checkReplyStop(session string, x ReplyExpect, ended *store.EpicStop) error {
+// ended, when non-nil, is the stop this reply's claim records it expected to
+// find: the same stop still there (a send that died before ending it, or one
+// that failed and put it back) stands, and another stop standing now is a
+// later one, and the reply neither ends it nor goes on. A stop that is no
+// longer there lets the reply go on only when clearing it was recorded as
+// this operation's own act, on that very stop (clearer): a stop a prompt
+// past it resumed, or that ended any other way, is not this reply's to have
+// ended, and what it answered has changed since.
+func (e Env) checkReplyStop(session string, x ReplyExpect, ended *store.EpicStop, clearer store.StopClearer) error {
 	st, stopped, err := e.Store.EpicStop(session)
 	if err != nil {
 		return err
@@ -674,8 +677,19 @@ func (e Env) checkReplyStop(session string, x ReplyExpect, ended *store.EpicStop
 				"Epic %s is stopped again at %s, and this reply ended the stop of %s: a reply ends only the stop it was asked for", session,
 				st.At.Format(time.RFC3339), ended.At.Format(time.RFC3339)).
 				With("stopped", true)
-		case stopped, ended != nil:
+		case stopped:
 			return nil
+		case ended != nil && clearer.Op != "":
+			end, ok, err := e.Store.EpicStopEnd(session)
+			if err != nil {
+				return err
+			}
+			if ok && sameStop(end.Stop, *ended) && end.Cleared.Op == clearer.Op && end.Cleared.Hub == clearer.Hub && end.Cleared.Agent == "" {
+				return nil
+			}
+			return refusal(fault.Conflict, reasonStoppedChanged,
+				"Epic %s is no longer stopped, and this reply expected it stopped: what it answered has changed since", session).
+				With("stopped", false)
 		default:
 			return refusal(fault.Conflict, reasonStoppedChanged,
 				"Epic %s is no longer stopped, and this reply expected it stopped: what it answered has changed since", session).
@@ -752,16 +766,27 @@ func (e Env) relayedAlready(ctx context.Context, leads []core.Handle, dir string
 			gen, uncertain = "", true
 		}
 	}
-	matches := func(n core.Handle, h amq.Header) bool {
+	// matches reports whether h is this entry's relay (hit), or one that
+	// cannot tell: a relay of the same Hub and seq that names no inbox
+	// generation at all — the context an entry kept before delivery tokens
+	// was relayed under — is no proof of this delivery and no proof that
+	// none was made, so it leaves the attempt uncertain.
+	matches := func(n core.Handle, h amq.Header) (hit, ambiguous bool) {
 		if h.From != string(n) {
-			return false
+			return false, false
 		}
 		if token != "" {
 			var dc deliveryContext
-			return h.ContextOf(deliveryContextKey, &dc) && dc.Token == token
+			return h.ContextOf(deliveryContextKey, &dc) && dc.Token == token, false
 		}
 		var rc relayContext
-		return h.ContextOf(relayContextKey, &rc) && rc.Hub == dir && rc.Seq == seq && gen != "" && rc.Store == gen
+		if !h.ContextOf(relayContextKey, &rc) || rc.Hub != dir || rc.Seq != seq {
+			return false, false
+		}
+		if gen == "" || rc.Store == "" {
+			return false, true
+		}
+		return rc.Store == gen, false
 	}
 	for _, n := range leads {
 		for _, box := range []amq.Box{amq.BoxUnread, amq.BoxDrained, amq.BoxSent, amq.BoxDLQNew, amq.BoxDLQCur} {
@@ -783,8 +808,10 @@ func (e Env) relayedAlready(ctx context.Context, leads []core.Handle, dir string
 					}
 					continue
 				}
-				if matches(n, h) {
+				if hit, ambiguous := matches(n, h); hit {
 					return n, id, h.Thread, true, false
+				} else if ambiguous {
+					uncertain = true
 				}
 			}
 		}
@@ -801,8 +828,10 @@ func (e Env) relayedAlready(ctx context.Context, leads []core.Handle, dir string
 				}
 				continue
 			}
-			if matches(n, h) {
+			if hit, ambiguous := matches(n, h); hit {
 				return n, h.ID, h.Thread, true, false
+			} else if ambiguous {
+				uncertain = true
 			}
 		}
 	}

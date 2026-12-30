@@ -82,8 +82,61 @@ func (s Store) LockEpicStop(ctx context.Context, id string) (func(), error) {
 	return fsutil.Flock(ctx, s.P.stopPath(id)+".lock")
 }
 
-// EndEpicStop ends the standing stop of the Epic session id, if there is one.
-func (s Store) EndEpicStop(id string) error {
+// StopClearer names what cleared a stop of an Epic: the operation of an
+// Operator's message (Op, in its Hub's inbox namespace: Hub), or the agent
+// whose prompt started a turn past the stop (Agent).
+type StopClearer struct {
+	Op    string      `json:"op,omitempty"`
+	Hub   string      `json:"hub,omitempty"`
+	Agent core.Handle `json:"agent,omitempty"`
+	// Unknown is what a later corex wrote here (unknown.go).
+	Unknown jsontext.Value `json:",embed"`
+}
+
+// EpicStopEnd is the record of a stop of an Epic that was cleared: the stop
+// it was and what cleared it. It is kept once the stop is ended, so that a
+// retry of the message a stop was ended for can tell the stop its own send
+// ended from one something else ended (a prompt past the stop resumed it).
+type EpicStopEnd struct {
+	SessionID string      `json:"session_id"`
+	Stop      EpicStop    `json:"stop"`
+	Cleared   StopClearer `json:"cleared"`
+	At        time.Time   `json:"at"`
+	// Unknown is what a later corex wrote here (unknown.go).
+	Unknown jsontext.Value `json:",embed"`
+}
+
+func (p Paths) stopEndPath(id string) string {
+	return filepath.Join(p.SessionDir(id), "stop-ended.json")
+}
+
+// EpicStopEnd reads the record of the last stop of the Epic session id that
+// was cleared; ok is false when none was.
+func (s Store) EpicStopEnd(id string) (EpicStopEnd, bool, error) {
+	var end EpicStopEnd
+	ok, err := readJSON(s.P.stopEndPath(id), &end)
+	return end, ok, err
+}
+
+// EndEpicStop ends the standing stop of the Epic session id, if there is one,
+// recording what cleared it (c) and when (at): the record is kept whole in
+// one file before the stop is gone, so a stop that no longer stands was
+// cleared by the name the record carries, and its clear is atomic with it.
+func (s Store) EndEpicStop(id string, c StopClearer, at time.Time) error {
+	st, ok, err := s.EpicStop(id)
+	if err != nil || !ok {
+		return err
+	}
+	if c.Op == "" && c.Agent == "" {
+		return errors.New("a cleared stop needs what cleared it: an Operator's operation or an agent")
+	}
+	if c.Op != "" && c.Hub == "" {
+		return errors.New("an Operator's operation clearing a stop names its Hub")
+	}
+	end := EpicStopEnd{SessionID: id, Stop: st, Cleared: c, At: at.UTC()}
+	if err := writeJSON(s.P.stopEndPath(id), end); err != nil {
+		return err
+	}
 	if err := os.Remove(s.P.stopPath(id)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}

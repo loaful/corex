@@ -323,14 +323,15 @@ func stopStands(stop store.EpicStop) string {
 
 // liftStop ends the standing stop of the Epic session, under LockEpicStop,
 // for a message about to be mailed to its lead: the first doorbell must find
-// none. note is what the message tells the lead of the stop, "" when none
-// stood; restore puts the stop back when the message was not mailed.
-func (e Env) liftStop(session string) (note string, restore func(), err error) {
+// none. The operation clearing it is recorded with the stop it cleared (by).
+// note is what the message tells the lead of the stop, "" when none stood;
+// restore puts the stop back when the message was not mailed.
+func (e Env) liftStop(session string, by store.StopClearer) (note string, restore func(), err error) {
 	st, ok, err := e.Store.EpicStop(session)
 	if err != nil || !ok {
 		return "", func() {}, err
 	}
-	if err := e.Store.EndEpicStop(session); err != nil {
+	if err := e.Store.EndEpicStop(session, by, e.Now()); err != nil {
 		return "", func() {}, err
 	}
 	note = stopNote(st)
@@ -356,7 +357,7 @@ func (e Env) resumeStopped(rec agent) {
 	if lead, err := e.sessionLead(rec); err != nil || !lead {
 		return
 	}
-	if err := e.Store.EndEpicStop(rec.SessionID); err != nil {
+	if err := e.Store.EndEpicStop(rec.SessionID, store.StopClearer{Agent: rec.Handle}, e.Now()); err != nil {
 		fmt.Fprintf(Diagnostics, "end the stop of %s: %v\n", rec.SessionID, err)
 	}
 }

@@ -193,7 +193,7 @@ func TestSessionRecordsKeepWhatALaterCorexWrote(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := errors.Join(s.EndEpicStop("session:1"), s.PutEpicStop(st)); err != nil {
+	if err := errors.Join(s.EndEpicStop("session:1", StopClearer{Op: "op-1", Hub: "/hub"}, at), s.PutEpicStop(st)); err != nil {
 		t.Fatal(err)
 	}
 	keeps(t, "a stop put back", s.P.stopPath("session:1"))
