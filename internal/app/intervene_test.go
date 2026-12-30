@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -354,7 +355,17 @@ func TestClosingAnEpicResolvesItsInterventions(t *testing.T) {
 	at := e.Now().UTC()
 	q := keepAttentionRow(t, e, hub, session, attentionQuestion, "Which one?", at, "ask-1")
 	e.noteHandBackIntervention(ctx, session, store.HandBackRef{Seq: 1, Digest: "sha256:a", By: "codex-01", At: at}, nil, at)
-	e.resolveInterventionsOnClose(ctx, session, at.Add(time.Minute))
+	lc, _, err := e.Store.EpicLifecycle(session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lc.SessionID, lc.State = session, store.EpicClosed
+	if err := e.Store.PutEpicLifecycle(lc); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.projectLifecycle(ctx, session, at.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
 	st, _, _ := e.Store.EpicStateOf(session)
 	if len(st.Interventions) != 2 {
 		t.Fatalf("the interventions: %+v", st.Interventions)
@@ -1515,5 +1526,141 @@ func TestARecoveredQuestionAfterAHandBackIsSuperseded(t *testing.T) {
 	x := rowIntervention(t, e, key.SessionID, store.InterventionLeadQuestion, q)
 	if x.Status != store.InterventionResolved || x.ResolvedReason != resolveSuperseded {
 		t.Fatalf("the question the sweep recovered after a hand-back: %+v", x)
+	}
+}
+
+// stageUnrecordedQuestion keeps a question row for the Epic with no
+// occurrence in its state (an ask that could not commit), and returns the row.
+func stageUnrecordedQuestion(t *testing.T, e Env, session, hub string) store.HubInboxEntry {
+	t.Helper()
+	ctx := context.Background()
+	dir := e.Paths.SessionDir(session)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	if _, err := e.AskUser(ctx, leadShell, AskRequest{Question: "Which database?"}); err == nil {
+		t.Fatal("the ask reported success while the state could not hold its occurrence")
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	entries, _, _, err := e.Store.HubInboxIn(ctx, hub, store.HubInboxQuery{Epic: session})
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(entries, func(x store.HubInboxEntry) bool { return x.Subject == attentionQuestion })
+	if i < 0 {
+		t.Fatalf("the row the ask kept is gone: %+v", entries)
+	}
+	return entries[i]
+}
+
+// A sweep that recovers a question whose targeted reply's sidecar still says
+// attempted finds the reply's relay in the lead's mailbox by its delivery
+// token: the question is recorded answered, and no second answer is offered.
+func TestARecoveredQuestionWhoseReplyWasMailedIsAnswered(t *testing.T) {
+	e, _, key, hub := askWorld(t)
+	ctx := context.Background()
+	q := stageUnrecordedQuestion(t, e, key.SessionID, hub)
+	if _, _, err := e.Store.AppendHubInbox(ctx, hub, store.HubInboxEntry{Epic: key.SessionID, HubKey: core.NewHubKey(fakeServer, hub),
+		Kind: store.InboxOperator, Body: "postgres", InReplyTo: q.Seq, By: core.UserHandle, DedupeKey: "operator:card-9", Delivery: "tok-r15-1"}, e.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Store.PutHubInboxDelivery(hub, "tok-r15-1", store.HubInboxDelivery{State: store.DeliveryAttempted, AttemptedTo: []core.Handle{"claude-01"}}); err != nil {
+		t.Fatal(err)
+	}
+	// The relay the send made before it died is in the lead's mailbox.
+	box := filepath.Join(e.Paths.Root(), "agents", "claude-01", "outbox", "sent")
+	if err := os.MkdirAll(box, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	msg := "---json\n{\"schema\":1,\"id\":\"relay-r15-1\",\"from\":\"claude-01\",\"to\":[\"codex-02\"],\"thread\":\"t\",\"subject\":\"s\",\"created\":\"2026-12-30T00:00:00Z\",\"context\":{\"corex_delivery\":{\"token\":\"tok-r15-1\"}}}\n---\npostgres\n"
+	if err := os.WriteFile(filepath.Join(box, "relay-r15-1.md"), []byte(msg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.sweepHub(ctx, core.NewHubKey(fakeServer, hub), nil); err != nil {
+		t.Fatalf("the sweep: %v", err)
+	}
+	x := rowIntervention(t, e, key.SessionID, store.InterventionLeadQuestion, q)
+	if x.Status != store.InterventionResolved || x.ResolvedReason != resolveAnswered {
+		t.Fatalf("the question the sweep recovered from a mailed reply: %+v", x)
+	}
+}
+
+// A sweep that recovers a question whose targeted reply may have been mailed
+// but whose outcome is not known leaves the reply's operation holding the
+// occurrence: a fresh fenced answer of another operation sends nothing.
+func TestARecoveredQuestionKeepsAReplyOfUnknownOutcome(t *testing.T) {
+	e, _, key, hub := askWorld(t)
+	ctx := context.Background()
+	q := stageUnrecordedQuestion(t, e, key.SessionID, hub)
+	if _, _, err := e.Store.AppendHubInbox(ctx, hub, store.HubInboxEntry{Epic: key.SessionID, HubKey: core.NewHubKey(fakeServer, hub),
+		Kind: store.InboxOperator, Body: "postgres", InReplyTo: q.Seq, By: core.UserHandle, DedupeKey: "operator:card-9", Delivery: "tok-r15-2"}, e.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Store.PutHubInboxDelivery(hub, "tok-r15-2", store.HubInboxDelivery{State: store.DeliveryAttempted, AttemptedTo: []core.Handle{"claude-01"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.sweepHub(ctx, core.NewHubKey(fakeServer, hub), nil); err != nil {
+		t.Fatalf("the sweep: %v", err)
+	}
+	x := rowIntervention(t, e, key.SessionID, store.InterventionLeadQuestion, q)
+	if x.Status != store.InterventionOpen || x.Answer == nil || x.Answer.Op != "card-9" {
+		t.Fatalf("the question the sweep recovered beside an unresolved reply: %+v", x)
+	}
+	src := sourceOfRow(t, q)
+	e.Ancestors = func() ([]proc, error) { return []proc{{PID: 1 << 29, Name: "corex"}}, nil }
+	res, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: q.Seq, Body: "sqlite", OpID: "card-10",
+		Expect: fence(src, x.ID, false)})
+	if err != nil || res.Claimed || res.MsgID != "" {
+		t.Fatalf("another operation's answer beside an unresolved reply: %+v %v", res, err)
+	}
+	rows, _, _, err := e.Store.HubInboxIn(ctx, hub, store.HubInboxQuery{Epic: key.SessionID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(slices.DeleteFunc(slices.Clone(rows), func(r store.HubInboxEntry) bool { return r.Kind != store.InboxOperator })); n != 1 {
+		t.Fatalf("another answer was kept beside the unresolved reply: %+v", rows)
+	}
+}
+
+// The lead's own retry of an ask whose occurrence never committed opens the
+// occurrence with the terminal state the inbox proves: a hand-back recorded
+// after the row supersedes the question, so the retry cannot reopen it for a
+// fresh fenced answer.
+func TestAnAskRetryCannotUndoAHandBack(t *testing.T) {
+	e, _, key, hub := askWorld(t)
+	ctx := context.Background()
+	stageUnrecordedQuestion(t, e, key.SessionID, hub)
+	if _, _, err := e.RecordHandBackWith(ctx, Location{Block: "block:lead"}, HandBackRequest{Body: "Done."}); err != nil {
+		t.Fatal(err)
+	}
+	again, err := e.AskUser(ctx, leadShell, AskRequest{Question: "Which database?"})
+	if err != nil || !again.Replayed {
+		t.Fatalf("the retry of the ask: %+v %v", again, err)
+	}
+	entries, _, _, err := e.Store.HubInboxIn(ctx, hub, store.HubInboxQuery{Epic: key.SessionID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(entries, func(x store.HubInboxEntry) bool { return x.Subject == attentionQuestion })
+	if i < 0 {
+		t.Fatalf("the question row is gone: %+v", entries)
+	}
+	q := entries[i]
+	x := rowIntervention(t, e, key.SessionID, store.InterventionLeadQuestion, q)
+	if x.Status != store.InterventionResolved || x.ResolvedReason != resolveSuperseded {
+		t.Fatalf("the question after the retry of the ask: %+v", x)
+	}
+	src := sourceOfRow(t, q)
+	e.Ancestors = func() ([]proc, error) { return []proc{{PID: 1 << 29, Name: "corex"}}, nil }
+	res, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: q.Seq, Body: "sqlite", OpID: "card-11",
+		Expect: fence(src, x.ID, false)})
+	if err == nil || !strings.Contains(err.Error(), "was resolved (superseded)") || res.Claimed || res.MsgID != "" {
+		t.Fatalf("a fresh fenced answer to the superseded question: %+v %v", res, err)
 	}
 }

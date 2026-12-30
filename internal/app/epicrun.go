@@ -47,18 +47,16 @@ func epicEventOf(state string) string {
 }
 
 // commitProjection commits what apply changes of the Epic's state record and
-// publishes the change apply noted with it, for the Hubs the Epic is of. A
-// record apply changes nothing of is not written and keeps its revision.
-func (e Env) commitProjection(ctx context.Context, session string, at time.Time, targets []string, apply func(*store.EpicState, []string)) error {
-	if targets == nil {
-		var err error
-		if targets, err = e.hubTargets(session); err != nil {
+// publishes the change apply noted with it. apply gets the targets to note a
+// change for, which it may replace (a close reaches the Hubs the Epic left).
+// A record apply changes nothing of is not written and keeps its revision.
+func (e Env) commitProjection(ctx context.Context, session string, at time.Time, apply func(*store.EpicState, []string) error) error {
+	st, err := e.Store.CommitEpicState(ctx, session, at, func(x *store.EpicState) error {
+		targets, err := e.hubTargets(session)
+		if err != nil {
 			return err
 		}
-	}
-	st, err := e.Store.CommitEpicState(ctx, session, at, func(x *store.EpicState) error {
-		apply(x, targets)
-		return nil
+		return apply(x, targets)
 	})
 	if err != nil {
 		return err
@@ -66,49 +64,78 @@ func (e Env) commitProjection(ctx context.Context, session string, at time.Time,
 	return e.publishPending(ctx, st)
 }
 
-// projectLifecycle commits lc as the Epic's lifecycle in its state record and
-// notes it, when the record does not hold it already: the projection shows the
-// lifecycle the record holds, so a lifecycle no commit recorded is one no
-// consumer sees. removed says the Epic left the Hubs the change goes to (its
-// close), which is a removal there.
-func (e Env) projectLifecycle(ctx context.Context, lc store.EpicLifecycle, at time.Time, event string, removed bool) error {
-	targets, err := e.hubTargets(lc.SessionID)
-	if err != nil {
-		return err
-	}
-	if removed {
-		// The links are gone by the time a close is projected: every Hub the
-		// Epic was of — its lifecycle's own and the grants the close archived
-		// (ClosedLinks) — hears of the removal.
-		add := func(d string) {
-			if d != "" && !slices.Contains(targets, d) {
-				targets = append(targets, d)
+// projectLifecycle commits the Epic's lifecycle, as the store holds it, to its
+// state record and notes it, when the record does not hold it already: the
+// projection shows the lifecycle the record holds, so a lifecycle no commit
+// recorded is one no consumer sees. The lifecycle is read again inside the
+// commit, never a caller's copy: a sweep that read it before a close or a
+// hand-back committed must not write the older lifecycle over the newer
+// record, and a record that has said closed never goes back to open. A close
+// — one the close wrote, one a replay finds, one the sweep reconciles — is
+// one transition: every open intervention of the Epic is resolved closed, and
+// the removal from every Hub the Epic was of is noted, in the same commit and
+// so at the same revision.
+func (e Env) projectLifecycle(ctx context.Context, session string, at time.Time) error {
+	return e.commitProjection(ctx, session, at, func(x *store.EpicState, targets []string) error {
+		lc, ok, err := e.Store.EpicLifecycle(session)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return nil
+		}
+		closed := lc.State == store.EpicClosed
+		if x.Lifecycle != nil {
+			if sameLifecycle(*x.Lifecycle, lc) {
+				return nil
+			}
+			if x.Lifecycle.State == store.EpicClosed && !closed {
+				return nil
 			}
 		}
-		if lc.Hub != "" {
-			add(lc.Hub.Dir())
-		}
-		for _, l := range lc.ClosedLinks {
-			if l.Hub != "" {
-				add(l.Hub.Dir())
-				continue
+		if closed {
+			// The links are gone by the time a close is projected: every Hub
+			// the Epic was of — its lifecycle's own and the grants the close
+			// archived (ClosedLinks) — hears of the removal.
+			add := func(d string) {
+				if d != "" && !slices.Contains(targets, d) {
+					targets = append(targets, d)
+				}
 			}
-			if key, err := e.hubOfSession(l.Personal.SessionID); err == nil && key != "" {
-				add(key.Dir())
+			if lc.Hub != "" {
+				add(lc.Hub.Dir())
 			}
-		}
-	}
-	return e.commitProjection(ctx, lc.SessionID, at, targets, func(x *store.EpicState, targets []string) {
-		if x.Lifecycle != nil && sameLifecycle(*x.Lifecycle, lc) {
-			return
+			for _, l := range lc.ClosedLinks {
+				if l.Hub != "" {
+					add(l.Hub.Dir())
+					continue
+				}
+				if key, err := e.hubOfSession(l.Personal.SessionID); err == nil && key != "" {
+					add(key.Dir())
+				}
+			}
 		}
 		shown := lc
 		x.Lifecycle = &shown
-		kind := store.JournalUpsert
-		if removed {
-			kind = store.JournalRemove
+		if closed {
+			var resolved []store.Resolution
+			for i := range x.Interventions {
+				it := &x.Interventions[i]
+				if it.Status != store.InterventionOpen {
+					continue
+				}
+				t := at
+				it.Status, it.ResolvedAt, it.ResolvedReason = store.InterventionResolved, &t, resolveClosed
+				resolved = append(resolved, store.Resolution{ID: it.ID, Reason: resolveClosed})
+			}
+			if len(resolved) > 0 {
+				x.Note(at, targets, store.Change{Kind: store.JournalUpsert, Event: "intervention_resolved", Resolved: resolved})
+			}
+			x.Note(at, targets, store.Change{Kind: store.JournalRemove, Event: epicEventClosed})
+			return nil
 		}
-		x.Note(at, targets, store.Change{Kind: kind, Event: event})
+		x.Note(at, targets, store.Change{Kind: store.JournalUpsert, Event: epicEventOf(lc.State)})
+		return nil
 	})
 }
 
@@ -130,7 +157,7 @@ func (e Env) projectStop(ctx context.Context, session string, at time.Time) erro
 	if !applies {
 		return nil
 	}
-	return e.commitProjection(ctx, session, at, nil, func(x *store.EpicState, targets []string) {
+	return e.commitProjection(ctx, session, at, func(x *store.EpicState, targets []string) error {
 		if !stands {
 			x.Stopped = nil
 		} else {
@@ -138,6 +165,7 @@ func (e Env) projectStop(ctx context.Context, session string, at time.Time) erro
 			x.Stopped = &standing
 		}
 		x.Note(at, targets, change)
+		return nil
 	})
 }
 
@@ -201,7 +229,7 @@ func (e Env) reconcileProjection(ctx context.Context, hub core.HubKey) {
 		}
 		closed := lc.State == store.EpicClosed
 		if (has || !closed) && (record.Lifecycle == nil || !sameLifecycle(*record.Lifecycle, lc)) {
-			if err := e.projectLifecycle(ctx, lc, now, epicEventOf(lc.State), closed); err != nil {
+			if err := e.projectLifecycle(ctx, lc.SessionID, now); err != nil {
 				fmt.Fprintf(Diagnostics, "reconcile the lifecycle of %s: %v\n", lc.SessionID, err)
 				continue
 			}

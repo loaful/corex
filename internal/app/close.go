@@ -1051,7 +1051,13 @@ func (e Env) replayClose(ctx context.Context, c closer, r CloseRequest, hash str
 			return CloseResult{OpID: opID}, true, err
 		}
 		// Seen through already: the tombstone answers, and nothing is
-		// killed, parked, or unlinked again.
+		// killed, parked, or unlinked again. Its projection is committed
+		// from the tombstone when the record does not hold it (a close that
+		// died after its op was marked complete leaves it to here or to the
+		// Hub's sweep).
+		if err := e.projectLifecycle(ctx, op.SessionID, e.Now().UTC()); err != nil {
+			return CloseResult{OpID: opID}, true, fmt.Errorf("record the close of %s in its state: %w", op.SessionID, err)
+		}
 		return CloseResult{SessionID: op.SessionID, OpID: opID, Parked: []core.Handle{}, Unlinked: true, LifecycleState: store.EpicClosed, Replayed: true}, true, nil
 	}
 	unlock, err := e.Store.LockLifecycle(ctx)
@@ -1082,7 +1088,7 @@ func (e Env) replayClose(ctx context.Context, c closer, r CloseRequest, hash str
 		// committed from it: a close whose projection failed after the
 		// lifecycle was written is made good here, before the op replays as
 		// complete.
-		if err := e.projectLifecycle(ctx, lc, e.Now().UTC(), epicEventClosed, true); err != nil {
+		if err := e.projectLifecycle(ctx, op.SessionID, e.Now().UTC()); err != nil {
 			return res, true, fmt.Errorf("record the close of %s in its state: %w", op.SessionID, err)
 		}
 		if op.Advance(store.EpicClosed, e.Now().UTC()) {

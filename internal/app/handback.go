@@ -248,7 +248,7 @@ func (e Env) putHandBackLifecycle(ctx context.Context, lc store.EpicLifecycle) e
 	if err := e.Store.PutEpicLifecycle(lc); err != nil {
 		return err
 	}
-	return e.projectLifecycle(ctx, lc, e.Now().UTC(), epicEventHanded, false)
+	return e.projectLifecycle(ctx, lc.SessionID, e.Now().UTC())
 }
 
 // clientSaidSince reports whether the user of a client program (EpicOrigin)

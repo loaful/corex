@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -267,5 +268,113 @@ func TestAStopEndedWithoutItsProjectionIsReconciledByTheSweep(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("the journal after the sweep: %+v", w)
+	}
+}
+
+// A sweep that read the lifecycle before a close committed never writes the
+// older lifecycle over the newer record: the projection is committed from the
+// lifecycle the store holds at the commit, so the close stands and no change
+// of the Epic is noted after its removal.
+func TestTheSweepCannotRegressACompletedClose(t *testing.T) {
+	e, _, key, hub := askWorld(t)
+	ctx := context.Background()
+	user := fromUser(e)
+	op := mustResolveOperator(t, user, userEnv)
+	if _, err := e.AskUser(ctx, leadShell, AskRequest{Question: "Which database?"}); err != nil {
+		t.Fatal(err)
+	}
+	clock := e.Now
+	fired := false
+	e.Now = func() time.Time {
+		if !fired {
+			fired = true
+			e.Now = clock
+			// The close commits between the sweep's read of the lifecycles
+			// and its projection of the Epic.
+			if _, err := e.CloseEpicFor(ctx, op, CloseRequest{Session: key.SessionID, Hub: hub, Force: true, Asked: "close the test Epic"}); err != nil {
+				t.Errorf("the close: %v", err)
+			}
+		}
+		return clock()
+	}
+	e.reconcileProjection(ctx, core.NewHubKey(fakeServer, hub))
+	if !fired {
+		t.Fatal("the close did not run at the sweep's clock")
+	}
+	st, _, err := e.Store.EpicStateOf(key.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Lifecycle == nil || st.Lifecycle.State != store.EpicClosed {
+		t.Fatalf("the projection after the sweep: %+v", st.Lifecycle)
+	}
+	entries, _, _, err := e.Store.JournalSince(hub, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := -1
+	for i, c := range entries {
+		if c.Session == key.SessionID && c.Event == epicEventClosed && c.Kind == "remove" {
+			closed = i
+		}
+	}
+	if closed < 0 {
+		t.Fatalf("the journal holds no removal: %+v", entries)
+	}
+	for _, c := range entries[closed+1:] {
+		if c.Session == key.SessionID {
+			t.Fatalf("the journal notes the Epic after its removal: %+v", entries)
+		}
+	}
+}
+
+// A close that wrote its tombstone and died before its projection commits the
+// interventions it ends and its removal together when the same close is
+// retried: the question it ended is resolved, at the removal's revision.
+func TestACloseRetryResolvesItsInterventions(t *testing.T) {
+	e, _, key, hub := askWorld(t)
+	ctx := context.Background()
+	user := fromUser(e)
+	op := mustResolveOperator(t, user, userEnv)
+	if _, err := e.AskUser(ctx, leadShell, AskRequest{Question: "Which database?"}); err != nil {
+		t.Fatal(err)
+	}
+	path := e.Paths.StatePath(key.SessionID)
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
+	req := CloseRequest{Session: key.SessionID, Hub: hub, Force: true, Asked: "close the test Epic", OpID: "close-1"}
+	if _, err := e.CloseEpicFor(ctx, op, req); err == nil {
+		t.Fatal("the close reported success while its projection could not commit")
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if lc, ok, err := e.Store.EpicLifecycle(key.SessionID); err != nil || !ok || lc.State != store.EpicClosed {
+		t.Fatalf("the lifecycle the failed close left: %+v %v %v", lc, ok, err)
+	}
+	if _, err := e.CloseEpicFor(ctx, op, req); err != nil {
+		t.Fatalf("the retry of the close: %v", err)
+	}
+	st, _, err := e.Store.EpicStateOf(key.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, _, _, err := e.Store.HubInboxIn(ctx, hub, store.HubInboxQuery{Epic: key.SessionID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(entries, func(x store.HubInboxEntry) bool { return x.Subject == attentionQuestion })
+	if i < 0 {
+		t.Fatalf("the question row is gone: %+v", entries)
+	}
+	src := sourceOfRow(t, entries[i])
+	it := st.Intervention(InterventionID(store.InterventionLeadQuestion, src.Key()))
+	if it == nil || it.Status != store.InterventionResolved || it.ResolvedReason != resolveClosed {
+		t.Fatalf("the question after the retried close: %+v", it)
+	}
+	if st.Lifecycle == nil || st.Lifecycle.State != store.EpicClosed {
+		t.Fatalf("the lifecycle after the retried close: %+v", st.Lifecycle)
 	}
 }

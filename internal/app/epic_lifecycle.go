@@ -163,7 +163,7 @@ func (e Env) advanceEpic(ctx context.Context, seed store.EpicLifecycle, state st
 		// close op can replay as complete: a retry that finds the tombstone
 		// projects it too (replayClose, reconcileProjection), and one that
 		// cannot commit leaves the op open for the next attempt.
-		if err := e.projectLifecycle(ctx, lc, now, epicEventOf(state), true); err != nil {
+		if err := e.projectLifecycle(ctx, lc.SessionID, now); err != nil {
 			return lc, err
 		}
 		if op != nil && op.Advance(state, now) {
@@ -181,7 +181,7 @@ func (e Env) advanceEpic(ctx context.Context, seed store.EpicLifecycle, state st
 	if err := e.Store.PutEpicLifecycle(lc); err != nil {
 		return lc, err
 	}
-	return lc, e.projectLifecycle(ctx, lc, now, epicEventOf(state), false)
+	return lc, e.projectLifecycle(ctx, lc.SessionID, now)
 }
 
 // lockedAdvanceEpic is advanceEpic under LockEpicLifecycle.
@@ -856,7 +856,6 @@ func (e Env) finishClose(ctx context.Context, on Terminal, epic core.SessionKey,
 	if err != nil {
 		return res, fmt.Errorf("the Epic is closed; recording it in its lifecycle failed: %w", err)
 	}
-	e.resolveInterventionsOnClose(ctx, epic.SessionID, e.Now())
 	res.LifecycleState = lc.State
 	return res, nil
 }

@@ -120,6 +120,10 @@ type InterventionRequest struct {
 	// recorded as it ended, never opened as actionable.
 	ResolvedReason string
 	ResolvedAt     time.Time
+	// Answer, on an occurrence that opens still claimed by an operator
+	// reply whose delivery is not known, is that reply's operation: it keeps
+	// the occurrence, so no second operation sends another answer.
+	Answer *store.InterventionAnswer
 }
 
 // InterventionID is the stable id of the intervention of kind and occurrence.
@@ -230,6 +234,9 @@ func (e Env) openInterventionUnless(ctx context.Context, r InterventionRequest, 
 			ID: id, Kind: r.Kind, Severity: severity, Status: store.InterventionOpen, Audience: aud,
 			By: r.By, Incarnation: r.Incarnation, Pane: r.Pane, Sources: sources, AmendID: r.AmendID, HandBackSeq: r.HandBackSeq,
 			Summary: r.Summary, Choices: slices.Clip(r.Choices), OpenedAt: at,
+		}
+		if r.ResolvedReason == "" {
+			it.Answer = r.Answer
 		}
 		if r.ResolvedReason != "" {
 			// An occurrence recorded as it ended: the terminal state is
@@ -574,7 +581,45 @@ func (e Env) noteInterventionOfAttention(ctx context.Context, session string, x 
 	if err != nil || !names {
 		return err
 	}
+	e.settleAttentionRow(ctx, &req, x, nil)
 	return e.openAttentionIntervention(ctx, req)
+}
+
+// settleAttentionRow decides the state the occurrence of an inbox row opens
+// in, before anything is published or claimed, from the inbox itself: a
+// delivered operator reply already answered it, a later hand-back superseded
+// it, or a reply whose delivery is not known still holds it (recoveredResolution).
+// Every path that first materializes an existing row asks this — the lead's
+// command and its retry, a hub reply, the Hub's sweep — so none of them can
+// reopen what the inbox shows ended, or answer past a reply that may have
+// landed. entries, when given, are the Epic's rows of x's Hub.
+func (e Env) settleAttentionRow(ctx context.Context, req *InterventionRequest, x store.HubInboxEntry, entries []store.HubInboxEntry) {
+	if isFaultKind(req.Kind) {
+		// A continuous fault is settled by its lead's recovery, not by the
+		// inbox rows around it.
+		return
+	}
+	if st, found, err := e.Store.EpicStateOf(req.Session); err == nil && found && st.Intervention(InterventionID(req.Kind, req.Occurrence)) != nil {
+		return
+	}
+	dir := x.HubKey.Dir()
+	if dir == "" {
+		return
+	}
+	if entries == nil {
+		got, _, _, err := e.Store.HubInboxIn(ctx, dir, store.HubInboxQuery{Epic: req.Session})
+		if err != nil {
+			fmt.Fprintf(Diagnostics, "settle the %s intervention of %s: %v\n", req.Kind, req.Session, err)
+			return
+		}
+		entries = got
+	}
+	reason, at, claim := e.recoveredResolution(ctx, dir, x, entries)
+	if reason != "" {
+		req.ResolvedReason, req.ResolvedAt = reason, at
+		return
+	}
+	req.Answer = claim
 }
 
 // attentionIntervention is the request that records the intervention of the
@@ -691,9 +736,7 @@ func (e Env) recoverInterventions(ctx context.Context, hub core.HubKey) {
 		if !names {
 			continue
 		}
-		if reason, at := recoveredResolution(x, entries); reason != "" {
-			req.ResolvedReason, req.ResolvedAt = reason, at
-		}
+		e.settleAttentionRow(ctx, &req, x, entries)
 		if err := e.openAttentionIntervention(ctx, req); err != nil {
 			fmt.Fprintf(Diagnostics, "%v\n", err)
 			continue
@@ -704,37 +747,81 @@ func (e Env) recoverInterventions(ctx context.Context, hub core.HubKey) {
 	}
 }
 
-// recoveredResolution is the terminal state the inbox itself proves for the
-// attention row x whose occurrence was never recorded: "" when nothing since
-// the row settles it (it opens as it stood), else the reason it resolved with
-// and when. A delivered operator reply answering x settles it — answered, or
-// disposed of for a flag, as resolveInterventionOfReply settles a recorded
-// one; a hand-back row numbered after x by the same inbox store supersedes it,
-// as handBackSupersedes does for a recorded question or flag. Without this, a
-// sweep recovering an older row would reopen a question a delivered reply
-// already answered, or undo the hand-back that superseded it.
-func recoveredResolution(x store.HubInboxEntry, entries []store.HubInboxEntry) (string, time.Time) {
+// recoveredResolution is the state the inbox itself proves for the attention
+// row x whose occurrence was never recorded: the reason it resolved with and
+// when ("" when nothing settles it), or the claim an operator reply whose
+// delivery is not known still holds on it. A delivered operator reply
+// answering x settles it — answered, or disposed of for a flag, as
+// resolveInterventionOfReply settles a recorded one; a reply whose attempt may
+// have landed but whose outcome is not known is reconciled against the lead's
+// mailbox first (reconcileReply), and settles it when the relay is found; when
+// it stays unknown, its operation keeps the occurrence, so no second operation
+// sends another answer. A hand-back row numbered after x by the same inbox
+// store supersedes it, as handBackSupersedes does for a recorded question or
+// flag. Without this, a recovered row would reopen a question a reply already
+// answered, undo the hand-back that superseded it, or take a second answer to
+// a question the first answer may have delivered.
+func (e Env) recoveredResolution(ctx context.Context, dir string, x store.HubInboxEntry, entries []store.HubInboxEntry) (string, time.Time, *store.InterventionAnswer) {
 	kind, _ := interventionOfAttention(x.Subject)
-	for _, r := range entries {
-		if r.Kind != store.InboxOperator || r.Epic != x.Epic || r.InReplyTo != x.Seq || r.DeliveryState != store.DeliveryDelivered {
-			continue
-		}
-		switch kind {
-		case store.InterventionLeadQuestion:
-			return resolveAnswered, r.At
-		case store.InterventionLeadFlag:
-			return resolveDisposed, r.At
+	settles := ""
+	switch kind {
+	case store.InterventionLeadQuestion:
+		settles = resolveAnswered
+	case store.InterventionLeadFlag:
+		settles = resolveDisposed
+	}
+	if settles != "" {
+		for _, r := range entries {
+			if r.Kind != store.InboxOperator || r.Epic != x.Epic || r.InReplyTo != x.Seq {
+				continue
+			}
+			delivered, claim := e.replySettled(ctx, dir, r, x.By)
+			if delivered {
+				return settles, r.At, nil
+			}
+			if claim != nil {
+				return "", time.Time{}, claim
+			}
 		}
 	}
 	if kind != store.InterventionLeadQuestion && kind != store.InterventionLeadFlag {
-		return "", time.Time{}
+		return "", time.Time{}, nil
 	}
 	for _, r := range entries {
 		if r.Kind == store.InboxHandBack && r.Epic == x.Epic && r.StoreID == x.StoreID && r.Seq > x.Seq {
-			return resolveSuperseded, r.At
+			return resolveSuperseded, r.At, nil
 		}
 	}
-	return "", time.Time{}
+	return "", time.Time{}, nil
+}
+
+// replySettled reports whether the operator reply r to an attention row of
+// the Epic reached its lead: its delivery record or its message id says so,
+// or an attempt whose sidecar says it may have been mailed is found in the
+// lead's mailbox by its delivery token (reconcileReply records the proof).
+// When the outcome stays unknown, claim is the reply's operation, holding the
+// occurrence against another operation's answer.
+func (e Env) replySettled(ctx context.Context, dir string, r store.HubInboxEntry, lead core.Handle) (bool, *store.InterventionAnswer) {
+	if r.DeliveryState == store.DeliveryDelivered || r.MsgID != "" {
+		return true, nil
+	}
+	if r.Delivery == "" || (r.DeliveryState != store.DeliveryAttempted && r.DeliveryState != store.DeliveryUncertain) {
+		return false, nil
+	}
+	var live []core.Handle
+	if lead != "" {
+		live = []core.Handle{lead}
+	}
+	if _, _, _, recovered, unresolved := e.reconcileReply(ctx, dir, r, live); recovered {
+		return true, nil
+	} else if !unresolved {
+		return false, nil
+	}
+	op := strings.TrimPrefix(r.DedupeKey, "operator:")
+	if op == r.DedupeKey || op == "" {
+		return false, nil
+	}
+	return false, &store.InterventionAnswer{Op: op, Hub: dir, At: r.At}
 }
 
 // incarnationOf is the process the live agent h runs as, as its lease names
@@ -849,12 +936,4 @@ func handBackSupersedes(x store.Intervention, ref store.HandBackRef, row *store.
 		}
 	}
 	return !x.OpenedAt.After(ref.At)
-}
-
-// resolveInterventionsOnClose resolves every open intervention of a closed
-// Epic: closing ends what waited, keeping what was recorded.
-func (e Env) resolveInterventionsOnClose(ctx context.Context, session string, at time.Time) {
-	if _, err := e.resolveInterventions(ctx, session, at, func(store.Intervention) string { return resolveClosed }); err != nil {
-		fmt.Fprintf(Diagnostics, "resolve the interventions of the closed Epic %s: %v\n", session, err)
-	}
 }
