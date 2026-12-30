@@ -315,6 +315,11 @@ type EpicState struct {
 	Starting *EpicStarting `json:"starting,omitempty"`
 
 	Lifecycle *EpicLifecycle `json:"lifecycle,omitempty"`
+	// Stopped is the Epic's stop latch as this record holds it: the stop that
+	// stands until something is said to the lead again, nil for none. It is
+	// the projection's `stopped`, and the record is where it is read from
+	// (store.EpicStop keeps the latch the writers read).
+	Stopped *EpicStop `json:"stopped,omitempty"`
 
 	// OriginContract and OriginContractSHA256 are the contract path and its
 	// digest as revision 1 of the grant recorded them: the Epic's identity

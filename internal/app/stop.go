@@ -144,6 +144,11 @@ func (e Env) StopEpicFor(ctx context.Context, op Operator, r StopRequest) (StopR
 	if r.DryRun {
 		return res, errors.Join(errs...)
 	}
+	// The stop is committed to the Epic's state record with its revision and
+	// Hub change (projectStop), so the projection and its subscribers see it.
+	if err := e.projectStop(ctx, epic.SessionID, e.Now()); err != nil {
+		errs = append(errs, fmt.Errorf("record the stop in the Epic's state: %w", err))
+	}
 	if res.Seq, err = e.keepStop(ctx, epic, stop, res); err != nil {
 		errs = append(errs, err)
 	}
@@ -376,6 +381,9 @@ func (e Env) liftStop(ctx context.Context, session string, by store.StopClearer,
 			return "", none, err
 		}
 		if clearedByOperation(end, has, by) && end.Stop.Same(*expect) {
+			if err := e.projectStop(ctx, session, e.Now()); err != nil {
+				return "", none, err
+			}
 			return stopNote(end.Stop), e.restoreStop(end.Stop), nil
 		}
 		return "", none, refusal(fault.Conflict, reasonStoppedChanged,
@@ -395,6 +403,10 @@ func (e Env) liftStop(ctx context.Context, session string, by store.StopClearer,
 		return "", none, refusal(fault.Conflict, reasonStoppedChanged,
 			"Epic %s is no longer stopped: the stop was cleared by %s meanwhile, not by this message", session, clearerName(other)).
 			With("stopped", false)
+	}
+	if err := e.projectStop(ctx, session, e.Now()); err != nil {
+		e.restoreStop(st)()
+		return "", none, fmt.Errorf("record the end of the stop in the Epic's state: %w", err)
 	}
 	return stopNote(st), e.restoreStop(st), nil
 }
@@ -418,6 +430,9 @@ func (e Env) liftStopForMessage(ctx context.Context, session string, by store.St
 				return "", none, err
 			}
 			if clearedByOperation(end, has, by) {
+				if err := e.projectStop(ctx, session, e.Now()); err != nil {
+					return "", none, err
+				}
 				return stopNote(end.Stop), e.restoreStop(end.Stop), nil
 			}
 			return "", none, nil
@@ -427,6 +442,10 @@ func (e Env) liftStopForMessage(ctx context.Context, session string, by store.St
 			return "", none, err
 		}
 		if cleared {
+			if err := e.projectStop(ctx, session, e.Now()); err != nil {
+				e.restoreStop(st)()
+				return "", none, fmt.Errorf("record the end of the stop in the Epic's state: %w", err)
+			}
 			return stopNote(st), e.restoreStop(st), nil
 		}
 	}
@@ -449,6 +468,10 @@ func (e Env) restoreStop(st store.EpicStop) func() {
 	return func() {
 		if err := e.Store.PutEpicStopIfNone(st); err != nil {
 			fmt.Fprintf(Diagnostics, "record the stop of %s again: %v\n", st.SessionID, err)
+			return
+		}
+		if err := e.projectStop(context.Background(), st.SessionID, e.Now()); err != nil {
+			fmt.Fprintf(Diagnostics, "record the stop of %s in its state: %v\n", st.SessionID, err)
 		}
 	}
 }
@@ -482,5 +505,9 @@ func (e Env) resumeStopped(rec agent) {
 	}
 	if err := e.Store.EndEpicStop(context.Background(), rec.SessionID, store.StopClearer{Agent: rec.Handle}, e.Now()); err != nil {
 		fmt.Fprintf(Diagnostics, "end the stop of %s: %v\n", rec.SessionID, err)
+		return
+	}
+	if err := e.projectStop(context.Background(), rec.SessionID, e.Now()); err != nil {
+		fmt.Fprintf(Diagnostics, "record the end of the stop of %s in its state: %v\n", rec.SessionID, err)
 	}
 }

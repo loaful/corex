@@ -102,7 +102,7 @@ func (e Env) noteHandBackRefInHub(ctx context.Context, session string, hub core.
 	}
 	// Recorded again on a replay: an occurrence recorded once opens nothing
 	// new, and what an earlier attempt left unpublished goes out.
-	e.noteHandBackIntervention(ctx, session, ref, e.Now())
+	e.noteHandBackIntervention(ctx, session, ref, &x, e.Now())
 	return &x, nil
 }
 
@@ -219,7 +219,11 @@ func (e Env) keepAttentionInHubFor(ctx context.Context, session string, hub core
 	if err != nil {
 		return nil, fmt.Errorf("keep %s of %s in the Hub's inbox: %w", event, by, err)
 	}
-	e.noteInterventionOfAttention(ctx, session, x)
+	if err := e.noteInterventionOfAttention(ctx, session, x); err != nil {
+		// The row is the record the Hub reads, and the Hub's sweep opens the
+		// occurrence a row whose note failed names (recoverInterventions).
+		fmt.Fprintf(Diagnostics, "%v\n", err)
+	}
 	return &x, nil
 }
 
@@ -254,7 +258,11 @@ func (e Env) keepFencedAttentionInHub(ctx context.Context, rec agent, event, key
 	if err != nil {
 		return nil, false, fmt.Errorf("keep %s of %s in the Hub's inbox: %w", event, rec.Handle, err)
 	}
-	e.noteInterventionOfAttention(ctx, rec.SessionID, x)
+	if err := e.noteInterventionOfAttention(ctx, rec.SessionID, x); err != nil {
+		// The hook reports the row again; the Hub's sweep opens what a row
+		// whose note failed names (recoverInterventions).
+		fmt.Fprintf(Diagnostics, "%v\n", err)
+	}
 	return &x, added, nil
 }
 

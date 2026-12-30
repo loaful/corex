@@ -28,7 +28,9 @@ func askRow(t *testing.T, e Env, hub, session, question, dedupe string) (store.H
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.noteInterventionOfAttention(context.Background(), session, x)
+	if err := e.noteInterventionOfAttention(context.Background(), session, x); err != nil {
+		t.Fatal(err)
+	}
 	src := sourceOfRow(t, x)
 	return x, src, InterventionID(store.InterventionLeadQuestion, src.Key())
 }
@@ -1728,6 +1730,37 @@ func TestAPreviewRefusesAnOperationThatSentAPlainMessage(t *testing.T) {
 	}
 	if it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q); it.Status != store.InterventionOpen || it.Answer != nil {
 		t.Fatalf("the question after the refusals: %+v", it)
+	}
+}
+
+// The preview decides the operation's binding in its Hub before it looks for
+// a live lead, as a send does: after the lead has left, an operation already
+// bound to another request is refused as op_id_reused on the preview too, and
+// only an unbound operation is refused for the missing lead (S2-14).
+func TestAPreviewDecidesTheOperationBindingBeforeTheLead(t *testing.T) {
+	e, hub := relayWorld(t)
+	ctx := context.Background()
+	q, src, id := askRow(t, e, hub, "session:e", "Which branch?", "ask-1")
+	if res, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, Session: "session:e", Body: "a note", OpID: "note-1"}); err != nil || res.MsgID == "" {
+		t.Fatalf("the plain message under the ID: %+v %v", res, err)
+	}
+	leave(t, e, "agy-05")
+	req := HubSendRequest{Hub: hub, ReplyTo: q.Seq, Body: "main", OpID: "note-1", Expect: fence(src, id, false)}
+	if _, err := e.SendToLead(ctx, userEnv, req); codeOf(err) != fault.Conflict || reasonOf(err) != "op_id_reused" {
+		t.Fatalf("the ID of a plain message on a fenced reply, live, its lead gone: %v", err)
+	}
+	req.DryRun = true
+	if res, err := e.SendToLead(ctx, userEnv, req); codeOf(err) != fault.Conflict || reasonOf(err) != "op_id_reused" || !res.DryRun || res.MsgID != "" {
+		t.Fatalf("the ID of a plain message on a fenced reply, previewed, its lead gone: %+v %v", res, err)
+	}
+	// An operation no request has used yet still needs the lead the preview
+	// would send to.
+	fresh := HubSendRequest{Hub: hub, ReplyTo: q.Seq, Body: "main", OpID: "card-2", Expect: fence(src, id, false), DryRun: true}
+	if res, err := e.SendToLead(ctx, userEnv, fresh); codeOf(err) != fault.FailedPrecondition || reasonOf(err) != "no_live_lead" || res.MsgID != "" {
+		t.Fatalf("an unbound operation, previewed, its lead gone: %+v %v", res, err)
+	}
+	if it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q); it.Status != store.InterventionOpen || it.Answer != nil {
+		t.Fatalf("the question after the previews: %+v", it)
 	}
 }
 

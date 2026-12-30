@@ -39,7 +39,11 @@ func keepAttentionRow(t *testing.T, e Env, hub, session, subject, body string, a
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.noteInterventionOfAttention(context.Background(), session, x)
+	// A row whose publish fails is the row's to keep and the sweep's to make
+	// good (a hook reports it again), so the failure is logged, not fatal.
+	if err := e.noteInterventionOfAttention(context.Background(), session, x); err != nil {
+		t.Logf("%v", err)
+	}
 	return x
 }
 
@@ -220,7 +224,9 @@ func TestAQuestionIsResolvedOnlyByAConfirmedReply(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		e.noteInterventionOfAttention(ctx, "session:e", x)
+		if err := e.noteInterventionOfAttention(ctx, "session:e", x); err != nil {
+			t.Fatal(err)
+		}
 		return x
 	}
 	q1, q2 := keep("ask-1"), keep("ask-2")
@@ -316,8 +322,8 @@ func TestHandBackAndAmendmentInterventionsResolveByTheirOwnObject(t *testing.T) 
 	e, session, hub := interventionWorld(t)
 	ctx := context.Background()
 	at := e.Now().UTC()
-	e.noteHandBackIntervention(ctx, session, store.HandBackRef{Seq: 1, Digest: "sha256:a", By: "codex-01", At: at}, at)
-	e.noteHandBackIntervention(ctx, session, store.HandBackRef{Seq: 2, Digest: "sha256:b", By: "codex-01", At: at.Add(time.Minute)}, at.Add(time.Minute))
+	e.noteHandBackIntervention(ctx, session, store.HandBackRef{Seq: 1, Digest: "sha256:a", By: "codex-01", At: at}, nil, at)
+	e.noteHandBackIntervention(ctx, session, store.HandBackRef{Seq: 2, Digest: "sha256:b", By: "codex-01", At: at.Add(time.Minute)}, nil, at.Add(time.Minute))
 	h1 := interventionOf(t, e, session, store.InterventionHandBack, "1")
 	if h1.Status != store.InterventionResolved || h1.ResolvedReason != resolveSuperseded {
 		t.Fatalf("the first hand-back: %+v", h1)
@@ -339,20 +345,26 @@ func TestHandBackAndAmendmentInterventionsResolveByTheirOwnObject(t *testing.T) 
 }
 
 // Closing an Epic resolves every open intervention of it, keeping what was
-// recorded: closing ends what waited.
+// recorded: closing ends what waited. A question a kept hand-back already
+// superseded stays superseded, and the hand-back itself is what the close
+// ends.
 func TestClosingAnEpicResolvesItsInterventions(t *testing.T) {
 	e, session, hub := interventionWorld(t)
 	ctx := context.Background()
 	at := e.Now().UTC()
 	q := keepAttentionRow(t, e, hub, session, attentionQuestion, "Which one?", at, "ask-1")
-	e.noteHandBackIntervention(ctx, session, store.HandBackRef{Seq: 1, Digest: "sha256:a", By: "codex-01", At: at}, at)
+	e.noteHandBackIntervention(ctx, session, store.HandBackRef{Seq: 1, Digest: "sha256:a", By: "codex-01", At: at}, nil, at)
 	e.resolveInterventionsOnClose(ctx, session, at.Add(time.Minute))
 	st, _, _ := e.Store.EpicStateOf(session)
 	if len(st.Interventions) != 2 {
 		t.Fatalf("the interventions: %+v", st.Interventions)
 	}
+	want := map[string]string{
+		InterventionID(store.InterventionLeadQuestion, sourceOfRow(t, q).Key()): resolveSuperseded,
+		InterventionID(store.InterventionHandBack, "1"):                         resolveClosed,
+	}
 	for _, x := range st.Interventions {
-		if x.Status != store.InterventionResolved || x.ResolvedReason != resolveClosed {
+		if x.Status != store.InterventionResolved || x.ResolvedReason != want[x.ID] {
 			t.Errorf("%s after the close: %+v", x.ID, x)
 		}
 	}
@@ -535,10 +547,11 @@ func TestALookupThatFailedIsNotAMissingOwner(t *testing.T) {
 	}
 }
 
-// A publish that failed leaves the change pending, and the next attempt —
-// an operator replaying the same call, not a new change — makes it good: the
-// journal gets it once, the outbox empties, and no intervention is opened
-// twice.
+// A publish that failed leaves the change pending and fails the call that
+// made it, since the command that accepted the occurrence reports only what
+// the Hub can read. The next attempt — the same row recorded again, not a new
+// change — makes it good: the journal gets it once, the outbox empties, and
+// no intervention is opened twice.
 func TestAPendingChangeIsPublishedAfterAFailedPublish(t *testing.T) {
 	e, session, hub := interventionWorld(t)
 	ctx := context.Background()
@@ -553,7 +566,9 @@ func TestAPendingChangeIsPublishedAfterAFailedPublish(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.noteInterventionOfAttention(ctx, session, x)
+	if err := e.noteInterventionOfAttention(ctx, session, x); !errors.Is(err, failed) {
+		t.Fatalf("the record whose publish failed reported %v", err)
+	}
 	st, _, err := e.Store.EpicStateOf(session)
 	if err != nil {
 		t.Fatal(err)
@@ -566,7 +581,9 @@ func TestAPendingChangeIsPublishedAfterAFailedPublish(t *testing.T) {
 	}
 	// The operator's retry: the same row, already there, recorded again.
 	publishEpicState = real
-	e.noteInterventionOfAttention(ctx, session, x)
+	if err := e.noteInterventionOfAttention(ctx, session, x); err != nil {
+		t.Fatal(err)
+	}
 	st, _, err = e.Store.EpicStateOf(session)
 	if err != nil {
 		t.Fatal(err)
@@ -637,7 +654,7 @@ func TestASweepPublishesWhatTheOutboxStillOwes(t *testing.T) {
 	// A change of no target (an Epic of no Hub) is only dropped: any Hub's
 	// sweep drops it.
 	publishEpicState = func(context.Context, store.Store, string) (int, error) { return 0, failed }
-	e.noteHandBackIntervention(ctx, "session:nohub", store.HandBackRef{Seq: 1, Digest: "sha256:a", By: "codex-01", At: at}, at)
+	e.noteHandBackIntervention(ctx, "session:nohub", store.HandBackRef{Seq: 1, Digest: "sha256:a", By: "codex-01", At: at}, nil, at)
 	if st, _, _ := e.Store.EpicStateOf("session:nohub"); len(st.PendingOutbox) != 1 || len(st.PendingOutbox[0].Targets) != 0 {
 		t.Fatalf("the Epic of no Hub's outbox: %+v", st.PendingOutbox)
 	}
@@ -650,11 +667,11 @@ func TestASweepPublishesWhatTheOutboxStillOwes(t *testing.T) {
 	}
 }
 
-// The lead's own commands recover what an earlier attempt committed and could
-// not publish: an ask and an attention flag the state could not record are
-// recorded by the idempotent replay of the same command, and a dry run writes
-// nothing.
-func TestTheLeadsRetryRecordsWhatTheStateCouldNotHold(t *testing.T) {
+// An ask whose occurrence the Epic's state could not hold fails, and its row
+// stays the record the Hub reads: the Hub's sweep opens the occurrence from
+// the row's committed source, once, and the lead's replay of the same ask
+// finds it there. The same holds for a flag of the lead's attention.
+func TestTheSweepRecordsWhatAnAskCouldNotHold(t *testing.T) {
 	e, _, key, hub := askWorld(t)
 	ctx := context.Background()
 	dir := e.Paths.SessionDir(key.SessionID)
@@ -666,34 +683,57 @@ func TestTheLeadsRetryRecordsWhatTheStateCouldNotHold(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 	req := AskRequest{Question: "Which database?"}
-	first, err := e.AskUser(ctx, leadShell, req)
-	if err != nil || !first.Added {
-		t.Fatalf("the ask while the state cannot be written: %+v %v", first, err)
-	}
-	if st, ok, _ := e.Store.EpicStateOf(key.SessionID); ok && len(st.Interventions) != 0 {
-		t.Fatalf("the state recorded an intervention it could not write: %+v", st)
-	}
-	// A dry run of the same ask writes nothing, the replay after it included.
-	dry, err := e.AskUser(ctx, leadShell, AskRequest{Question: "Which database?", DryRun: true})
-	if err != nil || dry.Added {
-		t.Fatalf("the dry run: %+v %v", dry, err)
+	if _, err := e.AskUser(ctx, leadShell, req); err == nil {
+		t.Fatalf("the ask reported success while the state could not hold its occurrence")
 	}
 	if err := os.Chmod(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	row, _, err := e.Store.HubInboxAt(ctx, hub, first.Seq)
+	if st, ok, _ := e.Store.EpicStateOf(key.SessionID); ok && len(st.Interventions) != 0 {
+		t.Fatalf("the state recorded an intervention it could not write: %+v", st)
+	}
+	entries, _, _, err := e.Store.HubInboxIn(ctx, hub, store.HubInboxQuery{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok, _ := e.Store.EpicStateOf(key.SessionID); ok {
-		t.Fatalf("the dry run wrote the state")
+	var row store.HubInboxEntry
+	if i := slices.IndexFunc(entries, func(x store.HubInboxEntry) bool { return x.Subject == attentionQuestion }); i < 0 {
+		t.Fatalf("the row the ask kept is gone: %+v", entries)
+	} else {
+		row = entries[i]
 	}
-	again, err := e.AskUser(ctx, leadShell, AskRequest{Question: "Which database?"})
-	if err != nil || !again.Replayed || again.Seq != first.Seq {
+
+	// The Hub's sweep opens the occurrence the ask could not, from the row's
+	// own source, and a second pass over the recorded row opens nothing.
+	if err := e.sweepHub(ctx, core.NewHubKey(fakeServer, hub), nil); err != nil {
+		t.Fatalf("the sweep: %v", err)
+	}
+	x := rowIntervention(t, e, key.SessionID, store.InterventionLeadQuestion, row)
+	if x.Status != store.InterventionOpen || x.Summary != "Which database?" {
+		t.Fatalf("the question the sweep recovered: %+v", x)
+	}
+	if err := e.sweepHub(ctx, core.NewHubKey(fakeServer, hub), nil); err != nil {
+		t.Fatalf("the second sweep: %v", err)
+	}
+	st, _, err := e.Store.EpicStateOf(key.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Interventions) != 1 {
+		t.Fatalf("the state after two sweeps: %+v", st.Interventions)
+	}
+	got, cursor, _, err := e.Store.JournalSince(hub, 0, 0)
+	if err != nil || cursor != 1 || len(got) != 1 || !slices.Equal(got[0].Opened, []string{x.ID}) {
+		t.Fatalf("the journal after two sweeps: %+v %v", got, err)
+	}
+
+	// The lead's replay of the same ask finds the occurrence there.
+	again, err := e.AskUser(ctx, leadShell, req)
+	if err != nil || !again.Replayed || again.Seq != row.Seq {
 		t.Fatalf("the replay of the ask: %+v %v", again, err)
 	}
-	if x := rowIntervention(t, e, key.SessionID, store.InterventionLeadQuestion, row); x.Status != store.InterventionOpen || x.Summary != "Which database?" {
-		t.Fatalf("the question after the replay: %+v", x)
+	if x2 := rowIntervention(t, e, key.SessionID, store.InterventionLeadQuestion, row); x2.ID != x.ID || x2.Status != store.InterventionOpen {
+		t.Fatalf("the question after the replay: %+v", x2)
 	}
 
 	// The same for a flag of the lead's attention.
@@ -701,23 +741,25 @@ func TestTheLeadsRetryRecordsWhatTheStateCouldNotHold(t *testing.T) {
 	if err := os.Chmod(dir, 0o500); err != nil {
 		t.Fatal(err)
 	}
-	kept, err := e.RecordAttention(ctx, leadShell, flagReq)
-	if err != nil || !kept.Added {
-		t.Fatalf("the flag while the state cannot be written: %+v %v", kept, err)
+	if _, err := e.RecordAttention(ctx, leadShell, flagReq); err == nil {
+		t.Fatalf("the flag reported success while the state could not hold its occurrence")
 	}
 	if err := os.Chmod(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	flagRow, _, err := e.Store.HubInboxAt(ctx, hub, kept.Seq)
+	if err := e.sweepHub(ctx, core.NewHubKey(fakeServer, hub), nil); err != nil {
+		t.Fatalf("the sweep of the flag: %v", err)
+	}
+	flagRows, _, _, err := e.Store.HubInboxIn(ctx, hub, store.HubInboxQuery{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	replayed, err := e.RecordAttention(ctx, leadShell, flagReq)
-	if err != nil || !replayed.Replayed || replayed.Seq != kept.Seq {
-		t.Fatalf("the replay of the flag: %+v %v", replayed, err)
+	i := slices.IndexFunc(flagRows, func(x store.HubInboxEntry) bool { return x.Subject == attentionLeadFlagPfx+AttentionReasonBlocked })
+	if i < 0 {
+		t.Fatalf("the flag's row is gone: %+v", flagRows)
 	}
-	if x := rowIntervention(t, e, key.SessionID, store.InterventionLeadFlag, flagRow); x.Status != store.InterventionOpen {
-		t.Fatalf("the flag after the replay: %+v", x)
+	if x := rowIntervention(t, e, key.SessionID, store.InterventionLeadFlag, flagRows[i]); x.Status != store.InterventionOpen {
+		t.Fatalf("the flag the sweep recovered: %+v", x)
 	}
 }
 
@@ -797,7 +839,9 @@ func TestADelayedRouteReachesOnlyTheSegmentThatAcceptedItsReport(t *testing.T) {
 	// The earlier report's row is read and recorded again (a sweep reading
 	// the row again, a replay): its source is already the recovered
 	// segment's, so it extends no segment opened after it.
-	e.noteInterventionOfAttention(ctx, session, old)
+	if err := e.noteInterventionOfAttention(ctx, session, old); err != nil {
+		t.Fatal(err)
+	}
 	seg1 := rowIntervention(t, e, session, store.InterventionLeadTurnError, old)
 	if len(seg1.Sources) != 1 || !seg1.HasSource(sourceOfRow(t, old).Hub, sourceOfRow(t, old).StoreID, old.Seq) {
 		t.Fatalf("the recovered segment after its report was recorded again: %+v", seg1)
@@ -1276,5 +1320,101 @@ func TestASweepPublishesWhatItOwesEvenWhenTheEpicsHubsCannotBeRead(t *testing.T)
 	}
 	if x := rowIntervention(t, e, session, store.InterventionStandstill, row); x.Audience.EscalatedToHuman {
 		t.Fatalf("an Epic whose Hubs could not be read escalated: %+v", x.Audience)
+	}
+}
+
+// A hand-back kept for a lead's Epic ends the questions and flags the lead had
+// already raised (their rows are older than the hand-back's): they resolve as
+// superseded, and the journal holds the resolutions. Replaying the same
+// hand-back leaves a question raised after it open.
+func TestANewHandBackSupersedesTheQuestionsBeforeIt(t *testing.T) {
+	e, session, hub := interventionWorld(t)
+	ctx := context.Background()
+	at := e.Now().UTC()
+	q1 := keepAttentionRow(t, e, hub, session, attentionQuestion, "Which one?", at, "ask-1")
+	key := core.NewHubKey(fakeServer, hub)
+	ref := store.HandBackRef{Seq: 1, Digest: "sha256:a", By: "codex-01", At: at.Add(time.Second)}
+	if _, err := e.noteHandBackRefInHub(ctx, session, key, ref, "done"); err != nil {
+		t.Fatal(err)
+	}
+	q1ID := rowIntervention(t, e, session, store.InterventionLeadQuestion, q1).ID
+	if x := rowIntervention(t, e, session, store.InterventionLeadQuestion, q1); x.Status != store.InterventionResolved || x.ResolvedReason != resolveSuperseded {
+		t.Fatalf("the question before the hand-back: %+v", x)
+	}
+	entries, _, _, err := e.Store.JournalSince(hub, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	published := false
+	for _, c := range entries {
+		for _, r := range c.Resolved {
+			if r.ID == q1ID && r.Reason == resolveSuperseded {
+				published = true
+			}
+		}
+	}
+	if !published {
+		t.Fatalf("the journal holds no resolution of %s: %+v", q1ID, entries)
+	}
+
+	q2 := keepAttentionRow(t, e, hub, session, attentionQuestion, "And which one after?", at.Add(2*time.Second), "ask-2")
+	if _, err := e.noteHandBackRefInHub(ctx, session, key, ref, "done"); err != nil {
+		t.Fatal(err)
+	}
+	if x := rowIntervention(t, e, session, store.InterventionLeadQuestion, q2); x.Status != store.InterventionOpen {
+		t.Fatalf("the question raised after the hand-back: %+v", x)
+	}
+	if x := interventionOf(t, e, session, store.InterventionHandBack, "1"); x.Status != store.InterventionOpen {
+		t.Fatalf("the replayed hand-back: %+v", x)
+	}
+}
+
+// A lead's recovery is recorded in the Epic's state before the health mark
+// that witnessed its fault segment is cleared: when that commit fails, the
+// mark stays, and the next healthy hook records the same recovery. The
+// segment is never left open to be escalated as still broken.
+func TestARecoveredLeadKeepsItsMarkUntilItsRecoveryIsRecorded(t *testing.T) {
+	e, session, hub := interventionWorld(t)
+	ctx := context.Background()
+	at := e.Now().UTC()
+	row := keepAttentionRow(t, e, hub, session, attentionLeadError, "turn failed", at, "err-1")
+	seg := rowIntervention(t, e, session, store.InterventionLeadTurnError, row)
+	if seg.Status != store.InterventionOpen {
+		t.Fatalf("the fault segment: %+v", seg)
+	}
+	lead := recordOf(t, e, "codex-01")
+	if err := e.Store.PutTurnError("codex-01", store.TurnError{At: at, By: turnKey(lead), Detail: "turn failed"}); err != nil {
+		t.Fatal(err)
+	}
+	loc := Location{Block: "block:o"}
+	in := HookInput{SessionID: "s-lead"}
+	e.Ancestors = func() ([]proc, error) {
+		return []proc{{PID: fakePID + 9001, Name: "corex"}, {PID: fakePID + 9000, Name: "zsh"}, {PID: os.Getpid(), Name: "codex"}}, nil
+	}
+	dir := e.Paths.SessionDir(session)
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	if _, err := e.Hook(ctx, EventPrompt, core.Codex, loc, in); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := e.Store.TurnError("codex-01"); err != nil || !ok {
+		t.Fatalf("the mark after a recovery that could not be recorded: ok=%v err=%v", ok, err)
+	}
+	if x := rowIntervention(t, e, session, store.InterventionLeadTurnError, row); x.Status != store.InterventionOpen {
+		t.Fatalf("the segment after a recovery that could not be recorded: %+v", x)
+	}
+	if _, err := e.Hook(ctx, EventPrompt, core.Codex, loc, in); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := e.Store.TurnError("codex-01"); err != nil || ok {
+		t.Fatalf("the mark after the healthy hook: ok=%v err=%v", ok, err)
+	}
+	if x := rowIntervention(t, e, session, store.InterventionLeadTurnError, row); x.Status != store.InterventionResolved || x.ResolvedReason != resolveRecovered {
+		t.Fatalf("the segment after the healthy hook: %+v", x)
 	}
 }

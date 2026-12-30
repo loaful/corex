@@ -49,6 +49,12 @@ const (
 	// has heard: never given up, since a ring or a notice stays owed.
 	attentionRingBaseBackoff = 10 * time.Second
 	attentionRingMaxBackoff  = 5 * time.Minute
+
+	// attentionRecoverEvery spaces a watcher's pass that confirms every row
+	// of its Hub's inbox has its occurrence in its Epic's state
+	// (recoverInterventions): the pass reads the whole inbox, and a row
+	// whose occurrence never committed is rare.
+	attentionRecoverEvery = 10 * time.Minute
 )
 
 type attentionRingState struct {
@@ -64,10 +70,27 @@ type attentionRingTracker struct {
 	// restAt is when a look last covered the waker of an agent at rest
 	// (superviseAtRest).
 	restAt map[core.Handle]time.Time
+	// recoverAt is when a look last ran the pass over its Hub's inbox rows
+	// (recoverInterventions).
+	recoverAt map[string]time.Time
 }
 
 func newAttentionRingTracker() *attentionRingTracker {
-	return &attentionRingTracker{rows: map[string]attentionRingState{}, handBacks: map[string]time.Time{}, restAt: map[core.Handle]time.Time{}}
+	return &attentionRingTracker{rows: map[string]attentionRingState{}, handBacks: map[string]time.Time{}, restAt: map[core.Handle]time.Time{}, recoverAt: map[string]time.Time{}}
+}
+
+// dueRecovery reports whether the pass over hub's inbox rows may run now,
+// and records the look: a full sweep (nil tracker) always runs it, and a
+// watcher's look at most every every.
+func (t *attentionRingTracker) dueRecovery(hub string, now time.Time, every time.Duration) bool {
+	if t == nil {
+		return true
+	}
+	if at, ok := t.recoverAt[hub]; ok && now.Sub(at) < every {
+		return false
+	}
+	t.recoverAt[hub] = now
+	return true
 }
 
 // keptHandBack reports whether session's hand-back, last written at, was

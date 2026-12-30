@@ -306,16 +306,17 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 	// A new message needs a live lead to take it; a retry of one already
 	// sent may find it in the mailbox of a lead that has left since.
 	lead, leadErr := e.liveLead(link.Epic)
-	if leadErr != nil && (!locked || r.DryRun) {
-		return res, leadErr
-	}
-	res.Lead = lead.Handle
 	if r.DryRun {
 		// A preview writes nothing and lights no lock: what the operation is
 		// bound to in its Hub, and the decision about its answer — the
 		// occurrence's record and the Epic's stop as they stand — are read
 		// the same way a send reads them, so a preview refuses what a send
 		// would and settles nothing.
+		//
+		// The operation's binding is decided before the lead is looked for,
+		// as a send decides it (settledRelay, checkOperation) before it needs
+		// a live lead: an operation already bound to another request is
+		// refused as such even when the lead has left since.
 		// An operation that already has a reply row in this Hub is bound to
 		// the request that row kept, as a send finds it: another request
 		// under the name is refused (op_id_reused) on the preview too.
@@ -331,6 +332,10 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 		if err := e.checkOperation(scope.hubDir, name, q); err != nil {
 			return res, err
 		}
+		if leadErr != nil {
+			return res, leadErr
+		}
+		res.Lead = lead.Handle
 		if answer != "" {
 			dec, err := e.previewAnswer(res.Epic, answer, name, q, e.Now().UTC())
 			if err != nil {
@@ -342,6 +347,10 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 		}
 		return res, nil
 	}
+	if leadErr != nil && !locked {
+		return res, leadErr
+	}
+	res.Lead = lead.Handle
 	key := "operator:" + name
 	// The operation's reply row, when it has one, is reconciled before the
 	// stop is read again: what a prior send of this very request did is the
@@ -421,7 +430,11 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 	// and says what became of that answer (claimState).
 	var fence *store.AnswerFence
 	if answer != "" {
-		e.noteInterventionOfAttention(ctx, res.Epic, *parent)
+		// The occurrence the reply answers is committed before the answer is
+		// decided: an answer claims a question the Epic's state holds.
+		if err := e.noteInterventionOfAttention(ctx, res.Epic, *parent); err != nil {
+			return res, err
+		}
 		dec, err := e.claimAnswer(ctx, res.Epic, answer, name, q, e.Now())
 		if err != nil {
 			return res, err

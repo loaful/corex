@@ -428,8 +428,8 @@ func (e Env) escalateDueInterventions(ctx context.Context, hub core.HubKey, at t
 // the segment ends when its lead takes a new effective turn or another lead
 // takes over. A handle of "" is every lead of the Epic: a takeover ends what
 // the lead before it left open.
-func (e Env) resolveFaultInterventions(ctx context.Context, session string, handle core.Handle, incarnation string, at time.Time) {
-	if _, err := e.resolveInterventions(ctx, session, at, func(x store.Intervention) string {
+func (e Env) resolveFaultInterventions(ctx context.Context, session string, handle core.Handle, incarnation string, at time.Time) error {
+	_, err := e.resolveInterventions(ctx, session, at, func(x store.Intervention) string {
 		if !isFaultKind(x.Kind) {
 			return ""
 		}
@@ -437,9 +437,8 @@ func (e Env) resolveFaultInterventions(ctx context.Context, session string, hand
 			return ""
 		}
 		return resolveRecovered
-	}); err != nil {
-		fmt.Fprintf(Diagnostics, "resolve the fault interventions of %s: %v\n", session, err)
-	}
+	})
+	return err
 }
 
 // faultLead is a live lead of an Epic, as the fault segments of its process
@@ -540,37 +539,114 @@ func (e Env) resolveInterventionByID(ctx context.Context, session, id, reason st
 }
 
 // noteInterventionOfAttention opens the intervention of an attention row that
-// was just kept for an Epic, when its subject names one. It reports nothing to
-// the caller: the row is already the record the Hub reads, and a failure is
-// logged, not turned into a refusal of the attention event.
-func (e Env) noteInterventionOfAttention(ctx context.Context, session string, x store.HubInboxEntry) {
+// was kept for an Epic, when its subject names one. The occurrence is the
+// row's committed source (its Hub, the store that numbered it, its seq):
+// noting the same row again opens nothing new and publishes what an earlier
+// attempt left pending. A caller whose command is the only producer of the
+// row — the lead's question or flag — returns its error, so the occurrence is
+// durable before the command reports success; a hook that reports the row
+// again logs it, and the Hub's sweep recovers a row whose occurrence never
+// committed (recoverInterventions).
+func (e Env) noteInterventionOfAttention(ctx context.Context, session string, x store.HubInboxEntry) error {
 	kind, ok := interventionOfAttention(x.Subject)
 	if !ok {
-		return
+		return nil
 	}
 	src, ok := rowSource(x)
 	if !ok {
-		fmt.Fprintf(Diagnostics, "the %s intervention of %s: inbox entry %d was read without the store that numbers it\n", kind, session, x.Seq)
-		return
+		return fmt.Errorf("the %s intervention of %s: inbox entry %d was read without the store that numbers it", kind, session, x.Seq)
 	}
 	req := InterventionRequest{Session: session, Kind: kind, Occurrence: src.Key(), By: x.By,
 		Source: &src, At: x.At, Summary: oneLine(x.Body, 300)}
+	var err error
 	switch kind {
 	case store.InterventionLeadQuestion:
 		req.Summary = x.Body
 		req.Choices = x.Choices
+		_, _, err = e.openIntervention(ctx, req)
 	case store.InterventionLeadTurnError, store.InterventionLeadTurnLimit:
 		// A continuous fault: one intervention stands for the segment the
 		// row reports, however many rows the segment makes, and of the lead
 		// whose process it is.
 		req.Incarnation = e.incarnationOf(x.By)
-		if _, _, err := e.openFaultIntervention(ctx, req); err != nil {
-			fmt.Fprintf(Diagnostics, "keep the %s intervention %s in the Epic's state: %v\n", kind, session, err)
-		}
+		_, _, err = e.openFaultIntervention(ctx, req)
+	default:
+		_, _, err = e.openIntervention(ctx, req)
+	}
+	if err != nil {
+		return fmt.Errorf("keep the %s intervention of %s in its state: %w", kind, session, err)
+	}
+	return nil
+}
+
+// recoverInterventions opens the intervention of each row of hub's inbox that
+// names one and has none in its Epic's state: the command that kept the row
+// (the lead's question or flag) failed between the inbox and the state, and
+// the row is all that is left. Each row comes with the id of the store that
+// numbers it (HubInboxIn), so the occurrence it opens is the one the command
+// would have: a row already recorded, open or resolved, opens nothing, and a
+// pass over recorded rows changes nothing. A fault row is left to its hook,
+// which reports the segment again, and a closed or closing Epic's rows wait
+// on nothing. The Epic's state is only read here; opening is the idempotent
+// commit (openIntervention).
+func (e Env) recoverInterventions(ctx context.Context, hub core.HubKey) {
+	if hub == "" {
 		return
 	}
-	if _, _, err := e.openIntervention(ctx, req); err != nil {
-		fmt.Fprintf(Diagnostics, "keep the %s intervention %s in the Epic's state: %v\n", kind, session, err)
+	entries, _, _, err := e.Store.HubInboxIn(ctx, hub.Dir(), store.HubInboxQuery{})
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "recover the interventions of %s: %v\n", hub, err)
+		return
+	}
+	// One read of the state and of the lifecycle per Epic, not per row.
+	states := map[string]*store.EpicState{}
+	open := map[string]bool{}
+	for _, x := range entries {
+		if x.Kind != store.InboxAttention || x.Epic == "" {
+			continue
+		}
+		kind, ok := interventionOfAttention(x.Subject)
+		if !ok || isFaultKind(kind) {
+			continue
+		}
+		src, ok := rowSource(x)
+		if !ok {
+			continue
+		}
+		st, seen := states[x.Epic]
+		if !seen {
+			got, found, err := e.Store.EpicStateOf(x.Epic)
+			if err != nil {
+				fmt.Fprintf(Diagnostics, "recover the %s intervention of %s: %v\n", kind, x.Epic, err)
+				continue
+			}
+			if found {
+				st = &got
+			}
+			states[x.Epic] = st
+		}
+		if st != nil && st.Intervention(InterventionID(kind, src.Key())) != nil {
+			continue
+		}
+		isOpen, seen := open[x.Epic]
+		if !seen {
+			if h, err := e.epicHub(x.Epic); err == nil && h.Dir() == hub.Dir() {
+				if state, err := e.epicStateOf(x.Epic); err == nil && state == epicOpen {
+					isOpen = true
+				}
+			}
+			open[x.Epic] = isOpen
+		}
+		if !isOpen {
+			continue
+		}
+		if err := e.noteInterventionOfAttention(ctx, x.Epic, x); err != nil {
+			fmt.Fprintf(Diagnostics, "%v\n", err)
+			continue
+		}
+		if got, found, err := e.Store.EpicStateOf(x.Epic); err == nil && found {
+			states[x.Epic] = &got
+		}
 	}
 }
 
@@ -646,10 +722,16 @@ func (e Env) noteAmendmentIntervention(ctx context.Context, a store.Amendment, s
 
 // noteHandBackIntervention records a newly kept hand-back as an open
 // intervention and resolves any earlier hand-back's as superseded: only the
-// latest hand-back waits to be accepted.
-func (e Env) noteHandBackIntervention(ctx context.Context, session string, ref store.HandBackRef, at time.Time) {
+// latest hand-back waits to be accepted. A question or flag the lead raised
+// before the hand-back is superseded too — the lead ended its run and waits
+// on no answer — while one raised after it (a revived lead) stands: row is
+// the hand-back's inbox entry, whose seq orders the rows of its store.
+func (e Env) noteHandBackIntervention(ctx context.Context, session string, ref store.HandBackRef, row *store.HubInboxEntry, at time.Time) {
 	_, _ = e.resolveInterventions(ctx, session, at, func(x store.Intervention) string {
 		if x.Kind == store.InterventionHandBack && x.HandBackSeq != ref.Seq {
+			return resolveSuperseded
+		}
+		if handBackSupersedes(x, ref, row) {
 			return resolveSuperseded
 		}
 		return ""
@@ -658,6 +740,28 @@ func (e Env) noteHandBackIntervention(ctx context.Context, session string, ref s
 		Occurrence: strconv.Itoa(ref.Seq), HandBackSeq: ref.Seq, By: ref.By, At: ref.At}); err != nil {
 		fmt.Fprintf(Diagnostics, "keep the hand-back %d of %s in its state: %v\n", ref.Seq, session, err)
 	}
+}
+
+// handBackSupersedes reports whether the open intervention x of a lead's
+// question or flag is moot once the hand-back ref is kept as the row row: its
+// source row was numbered before the hand-back's by the same inbox store (the
+// seq orders them), or, for a source no such store numbers, it opened no
+// later than the hand-back did. A question or flag raised after the hand-back
+// (a revived lead) is not superseded.
+func handBackSupersedes(x store.Intervention, ref store.HandBackRef, row *store.HubInboxEntry) bool {
+	if x.Kind != store.InterventionLeadQuestion && x.Kind != store.InterventionLeadFlag {
+		return false
+	}
+	if row != nil {
+		if src, ok := rowSource(*row); ok {
+			for _, s := range x.Sources {
+				if s.Hub == src.Hub && s.StoreID == src.StoreID {
+					return s.Seq < src.Seq
+				}
+			}
+		}
+	}
+	return !x.OpenedAt.After(ref.At)
 }
 
 // resolveInterventionsOnClose resolves every open intervention of a closed

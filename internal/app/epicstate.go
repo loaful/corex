@@ -104,13 +104,10 @@ func (e Env) epicStateView(st store.EpicState) (EpicStateView, error) {
 	v := EpicStateView{Schema: st.Schema, SessionID: st.SessionID, StateSeq: st.StateSeq, UpdatedAt: st.UpdatedAt,
 		GrantRevision: st.GrantRevision, Progress: st.Progress, Interventions: st.Interventions,
 		OriginContract: st.OriginContract, OriginContractSHA256: st.OriginContractSHA256, AsOf: e.Now().UTC()}
-	// The stop is a latch of its own (store.EpicStop), orthogonal to the
-	// lifecycle; the projection shows it as it stands.
-	if _, stopped, err := e.Store.EpicStop(st.SessionID); err != nil {
-		return v, err
-	} else {
-		v.Stopped = stopped
-	}
+	// The stop is orthogonal to the lifecycle and is the record's own field:
+	// the writers commit it with the revision and the change (projectStop),
+	// so what the projection shows is what the revision says.
+	v.Stopped = st.Stopped != nil
 	if v.Interventions == nil {
 		v.Interventions = []store.Intervention{}
 	}
@@ -119,6 +116,7 @@ func (e Env) epicStateView(st store.EpicState) (EpicStateView, error) {
 	} else if lc, ok, err := e.Store.EpicLifecycle(st.SessionID); err != nil {
 		return v, err
 	} else if ok {
+		// A record committed before the lifecycle was committed with it.
 		v.Lifecycle = showLifecycle(lc)
 	}
 	if hub, err := e.epicHub(st.SessionID); err != nil {
@@ -181,13 +179,23 @@ func (e Env) epicHubs(session string) ([]string, error) {
 }
 
 // epicOfHub reports whether the Epic session is one the Hub directory dir
-// holds: epicHubs names it.
+// holds: epicHubs names it and the Epic is not closed. A closed Epic is no
+// longer the Hub's — its links are gone and its close is the removal a
+// consumer drops it on — though its record still says which Hub it was of.
 func (e Env) epicOfHub(session, dir string) (bool, error) {
 	dirs, err := e.epicHubs(session)
 	if err != nil {
 		return false, err
 	}
-	return slices.Contains(dirs, dir), nil
+	if !slices.Contains(dirs, dir) {
+		return false, nil
+	}
+	if lc, ok, err := e.Store.EpicLifecycle(session); err != nil {
+		return false, err
+	} else if ok && lc.State == store.EpicClosed {
+		return false, nil
+	}
+	return true, nil
 }
 
 // EpicStates reads the Epics the caller's Hub holds (EpicStatesRequest.All),

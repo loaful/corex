@@ -64,6 +64,7 @@ CallerPcs == {
 
 VARIABLES
     tornTail,               \* BOOLEAN: inbox.jsonl ends with an unterminated line
+    binding,                \* "none" | "r1" | "r2": durable operation binding for this opID, committed before any inbox append (the answer claim: Intervention.Answer{Op, Hub, Request}, internal/app/answer.go claimAnswer, checked by checkOperation at internal/app/hubsend.go)
     inboxEntry,             \* "none" | "r1" | "r2": durable synced entry for this opID
     accepted,               \* BOOLEAN: AppendHubInbox returned nil error (f.Sync done)
     acceptedHashes,         \* SUBSET Requests: request hashes ever admitted for this opID
@@ -86,7 +87,7 @@ VARIABLES
     leadLive                \* BOOLEAN: the Epic has a live lead (liveLead, hubsend.go:132)
 
 vars == <<
-    tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
+    tornTail, binding, inboxEntry, accepted, acceptedHashes, sidecar,
     sidecarAttemptedTarget, sidecarCorrupt, currentTarget, callerPc,
     callerTarget, reconcileOutcome, retryObsSidecar, retryTrueSidecar,
     retrySidecarCorrupt, attemptIsRetry, retryLeadLive, amqInFlight,
@@ -106,6 +107,7 @@ KeepRetryCtx ==
 
 Init ==
     /\ tornTail = FALSE
+    /\ binding = "none"
     /\ inboxEntry = "none"
     /\ accepted = FALSE
     /\ acceptedHashes = {}
@@ -158,6 +160,7 @@ AppendTornCrash ==
     /\ tornTail' = TRUE
     /\ KeepRetryCtx
     /\ UNCHANGED <<
+        binding,
         leadLive, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget, callerPc,
         callerTarget, amqInFlight, amqSpawned, amqInbox, everSettledDelivered
@@ -170,8 +173,10 @@ AppendTornCrash ==
 AppendFirstLive ==
     /\ callerPc = "idle"
     /\ inboxEntry = "none"
+    /\ binding \in {"none", "r1"}
     /\ leadLive
     /\ tornTail' = FALSE
+    /\ binding' = "r1"
     /\ inboxEntry' = "r1"
     /\ accepted' = TRUE
     /\ acceptedHashes' = acceptedHashes \cup {"r1"}
@@ -183,6 +188,43 @@ AppendFirstLive ==
         amqInFlight, amqSpawned, amqInbox, everSettledDelivered
        >>
 
+(* 2b. The operation's durable binding is committed before its inbox append:
+ * an answer claims its occurrence in the Epic's state
+ * (internal/app/answer.go claimAnswer, Intervention.Answer{Op, Hub, Request}),
+ * so the operation is bound to this request whether or not the row is ever
+ * appended. The binding names the first request only: an operation binds one
+ * request for good (sameReply, checkOperation). *)
+CommitOperationBinding ==
+    /\ callerPc = "idle"
+    /\ inboxEntry = "none"
+    /\ binding = "none"
+    /\ leadLive
+    /\ binding' = "r1"
+    /\ KeepRetryCtx
+    /\ UNCHANGED <<
+        leadLive, tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
+        sidecarAttemptedTarget, sidecarCorrupt, currentTarget, callerPc,
+        callerTarget, amqInFlight, amqSpawned, amqInbox, everSettledDelivered
+       >>
+
+(* 2c. A conflicting request under the same opID arrives after the durable
+ * binding and before any inbox append (the first send died between the claim
+ * and the append, or its append never landed): the binding already names
+ * another request, so this retry is refused op_id_reused with nothing
+ * appended and no attempt marked (checkOperation, internal/app/hubsend.go;
+ * the preview decides it the same way, before it looks for a live lead). *)
+RetryConflictBeforeAppend ==
+    /\ callerPc = "idle"
+    /\ inboxEntry = "none"
+    /\ binding = "r1"
+    /\ tornTail' = FALSE
+    /\ KeepRetryCtx
+    /\ UNCHANGED <<
+        leadLive, binding, inboxEntry, accepted, acceptedHashes, sidecar,
+        sidecarAttemptedTarget, sidecarCorrupt, currentTarget, callerPc,
+        callerTarget, amqInFlight, amqSpawned, amqInbox, everSettledDelivered
+       >>
+
 (* 3. Conflicting retry (a different Epic, Body, or InReplyTo) refused
  * with fault.Conflict "op_id_reused"
  * (internal/app/hubsend.go:121-124, 169-171). *)
@@ -192,6 +234,7 @@ RetryConflictRefused ==
     /\ tornTail' = FALSE
     /\ KeepRetryCtx
     /\ UNCHANGED <<
+        binding,
         leadLive, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget, callerPc,
         callerTarget, amqInFlight, amqSpawned, amqInbox, everSettledDelivered
@@ -207,6 +250,7 @@ NoteAttemptMark ==
     /\ callerPc' = "attempt_marked"
     /\ KeepRetryCtx
     /\ UNCHANGED <<
+        binding,
         leadLive, tornTail, inboxEntry, accepted, acceptedHashes, currentTarget,
         callerTarget, amqInFlight, amqSpawned, amqInbox, everSettledDelivered
        >>
@@ -219,6 +263,7 @@ NoteAttemptFail ==
     /\ callerTarget' = "none"
     /\ ResetRetryCtx
     /\ UNCHANGED <<
+        binding,
         leadLive, tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget,
         amqInFlight, amqSpawned, amqInbox, everSettledDelivered
@@ -231,6 +276,7 @@ ParentCrashBeforeAMQ ==
     /\ callerTarget' = "none"
     /\ ResetRetryCtx
     /\ UNCHANGED <<
+        binding,
         leadLive, tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget,
         amqInFlight, amqSpawned, amqInbox, everSettledDelivered
@@ -247,6 +293,7 @@ SpawnAMQPost ==
     /\ callerPc' = "amq_running"
     /\ KeepRetryCtx
     /\ UNCHANGED <<
+        binding,
         leadLive, tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget, callerTarget,
         amqInbox, everSettledDelivered
@@ -260,6 +307,7 @@ ParentCrashDuringAMQ ==
     /\ callerTarget' = "none"
     /\ ResetRetryCtx
     /\ UNCHANGED <<
+        binding,
         leadLive, tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget,
         amqInFlight, amqSpawned, amqInbox, everSettledDelivered
@@ -273,6 +321,7 @@ AMQChildFailClean ==
     /\ callerPc' = "post_failed_reconcile"
     /\ ResetRetryCtx
     /\ UNCHANGED <<
+        binding,
         leadLive, tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget, callerTarget,
         amqSpawned, amqInbox, everSettledDelivered
@@ -289,6 +338,7 @@ AMQChildDeliverInboxThenFail ==
     /\ callerPc' = "post_failed_reconcile"
     /\ ResetRetryCtx
     /\ UNCHANGED <<
+        binding,
         leadLive, tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget, callerTarget,
         amqSpawned, everSettledDelivered
@@ -305,6 +355,7 @@ AMQChildDeliverAndSucceed ==
     /\ callerPc' = "post_delivered"
     /\ ResetRetryCtx
     /\ UNCHANGED <<
+        binding,
         leadLive, tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget, callerTarget,
         amqSpawned, everSettledDelivered
@@ -319,6 +370,7 @@ OrphanAMQDeliver(t) ==
     /\ amqInbox' = [amqInbox EXCEPT ![t] = @ + 1]
     /\ KeepRetryCtx
     /\ UNCHANGED <<
+        binding,
         leadLive, tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget, callerPc,
         callerTarget, amqSpawned, everSettledDelivered
@@ -331,6 +383,7 @@ OrphanAMQFail(t) ==
     /\ amqInFlight' = [amqInFlight EXCEPT ![t] = @ - 1]
     /\ KeepRetryCtx
     /\ UNCHANGED <<
+        binding,
         leadLive, tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget, callerPc,
         callerTarget, amqSpawned, amqInbox, everSettledDelivered
@@ -344,6 +397,7 @@ PostFailRecover ==
     /\ callerPc' = "post_delivered"
     /\ KeepRetryCtx
     /\ UNCHANGED <<
+        binding,
         leadLive, tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget, callerTarget,
         amqInFlight, amqSpawned, amqInbox, everSettledDelivered
@@ -358,6 +412,7 @@ PostFailUncertain ==
     /\ callerTarget' = "none"
     /\ ResetRetryCtx
     /\ UNCHANGED <<
+        binding,
         leadLive, tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget,
         amqInFlight, amqSpawned, amqInbox, everSettledDelivered
@@ -378,6 +433,7 @@ PostFailCleanNegativeClear ==
     /\ callerTarget' = "none"
     /\ ResetRetryCtx
     /\ UNCHANGED <<
+        binding,
         leadLive, tornTail, inboxEntry, accepted, acceptedHashes, sidecarCorrupt,
         currentTarget, amqInFlight, amqSpawned, amqInbox, everSettledDelivered
        >>
@@ -393,6 +449,7 @@ NoteDeliveryDelivered ==
     /\ callerTarget' = "none"
     /\ ResetRetryCtx
     /\ UNCHANGED <<
+        binding,
         leadLive, tornTail, inboxEntry, accepted, acceptedHashes,
         sidecarAttemptedTarget, currentTarget, amqInFlight, amqSpawned,
         amqInbox
@@ -406,6 +463,7 @@ NoteDeliverySidecarFail ==
     /\ callerTarget' = "none"
     /\ ResetRetryCtx
     /\ UNCHANGED <<
+        binding,
         leadLive, tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget,
         amqInFlight, amqSpawned, amqInbox, everSettledDelivered
@@ -420,6 +478,7 @@ RotateTarget ==
     /\ leadLive' = TRUE
     /\ KeepRetryCtx
     /\ UNCHANGED <<
+        binding,
         tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, callerPc, callerTarget,
         amqInFlight, amqSpawned, amqInbox, everSettledDelivered
@@ -432,6 +491,7 @@ LeadDeparts ==
     /\ leadLive
     /\ leadLive' = FALSE
     /\ UNCHANGED <<
+        binding,
         tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget, callerPc,
         callerTarget, reconcileOutcome, retryObsSidecar, retryTrueSidecar,
@@ -445,6 +505,7 @@ LeadRevives ==
     /\ ~leadLive
     /\ leadLive' = TRUE
     /\ UNCHANGED <<
+        binding,
         tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget, callerPc,
         callerTarget, reconcileOutcome, retryObsSidecar, retryTrueSidecar,
@@ -463,6 +524,7 @@ CorruptSidecar ==
     /\ sidecarCorrupt' = TRUE
     /\ KeepRetryCtx
     /\ UNCHANGED <<
+        binding,
         leadLive, tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, currentTarget, callerPc, callerTarget,
         amqInFlight, amqSpawned, amqInbox, everSettledDelivered
@@ -478,6 +540,7 @@ RetryReplaySettled ==
     /\ tornTail' = FALSE
     /\ KeepRetryCtx
     /\ UNCHANGED <<
+        binding,
         leadLive, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget, callerPc,
         callerTarget, amqInFlight, amqSpawned, amqInbox, everSettledDelivered
@@ -500,6 +563,7 @@ RetryReconcileFound ==
     /\ retryLeadLive' = leadLive
     /\ tornTail' = FALSE
     /\ UNCHANGED <<
+        binding,
         leadLive, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget, callerTarget,
         amqInFlight, amqSpawned, amqInbox, everSettledDelivered
@@ -518,6 +582,7 @@ RetryReconcileUncertain ==
     /\ retryLeadLive' = leadLive
     /\ tornTail' = FALSE
     /\ UNCHANGED <<
+        binding,
         leadLive, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget, callerTarget,
         amqInFlight, amqSpawned, amqInbox, everSettledDelivered
@@ -537,6 +602,7 @@ RetryReconcileCleanNegative ==
     /\ retryLeadLive' = leadLive
     /\ tornTail' = FALSE
     /\ UNCHANGED <<
+        binding,
         leadLive, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget, callerTarget,
         amqInFlight, amqSpawned, amqInbox, everSettledDelivered
@@ -554,6 +620,7 @@ RetryRecoverFromMailbox ==
     /\ callerTarget' = "none"
     /\ ResetRetryCtx
     /\ UNCHANGED <<
+        binding,
         leadLive, tornTail, inboxEntry, accepted, acceptedHashes,
         sidecarAttemptedTarget, currentTarget, amqInFlight, amqSpawned,
         amqInbox
@@ -568,6 +635,7 @@ RetryRefuseUncertain ==
     /\ callerTarget' = "none"
     /\ ResetRetryCtx
     /\ UNCHANGED <<
+        binding,
         leadLive, tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget,
         amqInFlight, amqSpawned, amqInbox, everSettledDelivered
@@ -583,6 +651,7 @@ RetryRefuseAttempted ==
     /\ callerTarget' = "none"
     /\ ResetRetryCtx
     /\ UNCHANGED <<
+        binding,
         leadLive, tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget,
         amqInFlight, amqSpawned, amqInbox, everSettledDelivered
@@ -599,6 +668,7 @@ RetryRefuseSidecarError ==
     /\ callerTarget' = "none"
     /\ ResetRetryCtx
     /\ UNCHANGED <<
+        binding,
         leadLive, tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget,
         amqInFlight, amqSpawned, amqInbox, everSettledDelivered
@@ -617,6 +687,7 @@ RetryAllowPendingLive ==
     /\ callerTarget' = currentTarget
     /\ KeepRetryCtx
     /\ UNCHANGED <<
+        binding,
         leadLive, tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget,
         amqInFlight, amqSpawned, amqInbox, everSettledDelivered
@@ -637,6 +708,7 @@ RetryRefuseNoLiveLead ==
     /\ callerTarget' = "none"
     /\ ResetRetryCtx
     /\ UNCHANGED <<
+        binding,
         leadLive, tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget,
         amqInFlight, amqSpawned, amqInbox, everSettledDelivered
@@ -651,7 +723,9 @@ Done ==
 
 Next ==
     \/ AppendTornCrash
+    \/ CommitOperationBinding
     \/ AppendFirstLive
+    \/ RetryConflictBeforeAppend
     \/ RetryConflictRefused
     \/ NoteAttemptMark
     \/ NoteAttemptFail
@@ -690,6 +764,7 @@ Spec == Init /\ [][Next]_vars
 
 TypeOK ==
     /\ tornTail \in BOOLEAN
+    /\ binding \in {"none"} \cup Requests
     /\ inboxEntry \in {"none"} \cup Requests
     /\ accepted \in BOOLEAN
     /\ acceptedHashes \subseteq Requests
@@ -723,6 +798,14 @@ NoSilentDropOnAcceptedWrite ==
 UniqueRequestHashPerOpScope ==
     /\ Cardinality(acceptedHashes) <= 1
     /\ (inboxEntry /= "none" => acceptedHashes = {inboxEntry})
+
+(* Invariant 2b: The durable operation binding names one request for good,
+ * and the inbox entry, when one is appended, is that request: a conflicting
+ * retry before the append appends nothing, and a conflicting retry after it
+ * (RetryConflictRefused) is refused. *)
+OperationBindingIsOneRequest ==
+    /\ (inboxEntry /= "none" => binding = inboxEntry)
+    /\ (binding /= "none" => acceptedHashes = {} \/ acceptedHashes = {binding})
 
 (* Invariant 3a: Direct guard against unauthorized auto-resend (independent of
  * copy counts). An automatic retry may enter the AMQ send path only after a

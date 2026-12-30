@@ -94,7 +94,9 @@ func (e Env) keepLeadWord(ctx context.Context, caller verifiedRunner, cmd leadCo
 				if row, _, rerr := e.Store.HubInboxAt(ctx, hub.Dir(), x.Seq); rerr == nil && row.Seq == x.Seq {
 					x = row
 				}
-				e.noteInterventionOfAttention(ctx, lead.SessionID, x)
+				if err := e.noteInterventionOfAttention(ctx, lead.SessionID, x); err != nil {
+					return keptWord{}, err
+				}
 			}
 			k.row = &x
 			return k, nil
@@ -127,7 +129,9 @@ func (e Env) keepLeadWord(ctx context.Context, caller verifiedRunner, cmd leadCo
 	}
 	k.row, k.added = &x, added
 	if w.subject == attentionQuestion {
-		e.noteInterventionOfAttention(ctx, lead.SessionID, x)
+		if err := e.noteInterventionOfAttention(ctx, lead.SessionID, x); err != nil {
+			return keptWord{}, err
+		}
 	}
 	return k, nil
 }

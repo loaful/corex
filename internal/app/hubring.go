@@ -716,13 +716,17 @@ func (e Env) epicStateOf(session string) (epicState, error) {
 
 // sweepHub carries on every entry of hub's inbox that nobody has heard yet,
 // the notices of its directory included (noticeHub). A hand-back stored
-// without its row gets the row first. tracker (nil for one pass) spaces its
-// retries.
+// without its row gets the row first, and a row whose occurrence never
+// committed to its Epic's state gets the occurrence (recoverInterventions).
+// tracker (nil for one pass) spaces its retries.
 func (e Env) sweepHub(ctx context.Context, hub core.HubKey, tracker *attentionRingTracker) error {
 	if hub == "" {
 		return nil
 	}
 	e.backfillHandBacks(ctx, hub, tracker)
+	if tracker.dueRecovery(hub.Dir(), e.Now(), attentionRecoverEvery) {
+		e.recoverInterventions(ctx, hub)
+	}
 	active := map[string]struct{}{}
 	err := e.sweepRings(ctx, hub, tracker, active)
 	notices := noticeHub(hub.Dir())

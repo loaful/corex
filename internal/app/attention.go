@@ -208,7 +208,9 @@ func (e Env) recordAttentionLocked(ctx context.Context, caller verifiedRunner, r
 			if row, _, rerr := e.Store.HubInboxAt(ctx, hub.Dir(), existing.Seq); rerr == nil && row.Seq == existing.Seq {
 				existing = row
 			}
-			e.noteInterventionOfAttention(ctx, cur.SessionID, existing)
+			if err := e.noteInterventionOfAttention(ctx, cur.SessionID, existing); err != nil {
+				return nil, AttentionResult{}, err
+			}
 		}
 		return &existing, AttentionResult{
 			SessionID: cur.SessionID,
@@ -275,7 +277,9 @@ func (e Env) recordAttentionLocked(ctx context.Context, caller verifiedRunner, r
 	if err != nil {
 		return nil, AttentionResult{}, fmt.Errorf("keep %s of %s in the Hub's inbox: %w", subject, cur.Handle, err)
 	}
-	e.noteInterventionOfAttention(ctx, cur.SessionID, kept)
+	if err := e.noteInterventionOfAttention(ctx, cur.SessionID, kept); err != nil {
+		return nil, AttentionResult{}, err
+	}
 	return &kept, AttentionResult{
 		SessionID: cur.SessionID,
 		Hub:       hub.Dir(),
