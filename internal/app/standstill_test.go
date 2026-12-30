@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -588,7 +589,27 @@ func TestStandstillAndLeadStalledAutoResolveOnRecovery(t *testing.T) {
 		if len(st.OpenInterventions()) != 1 {
 			t.Fatalf("nil Obligations resolved standstill prematurely: %+v", st.Interventions)
 		}
-		// Explicit empty Obligations clears standstill.
+		// S2-5: Truncated empty Obligations must NOT clear standstill.
+		w.resolveStandstillIfMoved(ctx, w.key, SessionView{
+			Obligations:  []ViewObligation{},
+			Limits:       ViewLimits{ObligationsOmitted: 1},
+			CoverageGaps: []CoverageGap{{Kind: GapObligations}},
+		}, nil)
+		st, _, _ = w.Store.EpicStateOf(w.key.SessionID)
+		if len(st.OpenInterventions()) != 1 {
+			t.Fatalf("truncated Obligations resolved standstill prematurely: %+v", st.Interventions)
+		}
+		// S2-5: A blocked permission dialog must NOT count as progress clearing standstill.
+		w.term.mu.Lock()
+		w.term.states = map[string]rex.Status{"block:w": {State: "blocked", Kind: "permission", Msg: "approve Bash", UpdatedAt: w.clock}}
+		w.term.mu.Unlock()
+		openDebts := []ViewObligation{{Ref: w.ref, Kind: "todo", Subject: "Review S1", OwedBy: "codex-02", OwedTo: "codex-01", OpenedAt: w.asked}}
+		w.resolveStandstillIfMoved(ctx, w.key, SessionView{Obligations: openDebts}, w.term)
+		st, _, _ = w.Store.EpicStateOf(w.key.SessionID)
+		if len(st.OpenInterventions()) != 1 {
+			t.Fatalf("blocked dialog resolved standstill prematurely: %+v", st.Interventions)
+		}
+		// Explicit complete empty Obligations clears standstill.
 		w.clock = w.clock.Add(time.Minute)
 		w.resolveStandstillIfMoved(ctx, w.key, SessionView{Obligations: []ViewObligation{}}, nil)
 		st, _, _ = w.Store.EpicStateOf(w.key.SessionID)
@@ -597,6 +618,33 @@ func TestStandstillAndLeadStalledAutoResolveOnRecovery(t *testing.T) {
 		}
 		if st.Interventions[0].ResolvedReason != resolveRecovered {
 			t.Fatalf("resolved_reason = %q, want %q", st.Interventions[0].ResolvedReason, resolveRecovered)
+		}
+	})
+
+	// S2-5: Unreadable lead ProgramStatus must NOT resolve an open lead_stalled.
+	t.Run("unreadable ProgramStatus does not resolve lead_stalled", func(t *testing.T) {
+		e, term, orch, s, now, _ := healthWorld(t)
+		stalled := seed{
+			Handle: orch.Handle, Kind: core.Codex, Role: implementerRole, Server: orch.Server,
+			BlockID: orch.BlockID, SessionID: orch.SessionID, AgentPID: os.Getpid(), AdoptedAt: *now,
+			AgentSessionID: "codex-stalled",
+		}
+		writeRollout(t, e.TranscriptHome, codexCall)
+		rec := plant(t, e, stalled)
+		*now = time.Date(2026, 11, 10, 1, 0, 0, 0, time.UTC).Add(core.StalledFor + time.Minute)
+		if _, _, err := e.openIntervention(ctx, InterventionRequest{
+			Session: rec.SessionID, Kind: store.InterventionLeadStalled, Occurrence: "stall-unreadable",
+			By: rec.Handle, Incarnation: e.incarnationOf(rec.Handle), Summary: "lead stalled", At: *now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		bad := &errProgramStatusTerm{Terminal: term, err: errors.New("rex: status unreadable")}
+		if err := e.healthWithTracker(ctx, rec, s, bad, rec, newAttentionRingTracker()); err != nil {
+			t.Fatal(err)
+		}
+		st, _, _ := e.Store.EpicStateOf(rec.SessionID)
+		if len(st.OpenInterventions()) != 1 {
+			t.Fatalf("unreadable ProgramStatus resolved lead_stalled: %+v", st.Interventions)
 		}
 	})
 
@@ -637,4 +685,13 @@ func TestStandstillAndLeadStalledAutoResolveOnRecovery(t *testing.T) {
 			t.Fatalf("takeover did not resolve lead_stalled: %+v", st.Interventions)
 		}
 	})
+}
+
+type errProgramStatusTerm struct {
+	Terminal
+	err error
+}
+
+func (t *errProgramStatusTerm) ProgramStatus(context.Context, string) (rex.Status, bool, error) {
+	return rex.Status{}, false, t.err
 }

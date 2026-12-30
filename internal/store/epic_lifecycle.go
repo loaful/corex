@@ -279,6 +279,39 @@ func (s Store) EpicLifecycles() ([]EpicLifecycle, error) {
 	return out, nil
 }
 
+// EpicLifecyclesLenient scans every recorded lifecycle.json under SessionsDir,
+// returning all valid lifecycles sorted by SessionID together with any per-file
+// read/decode errors so one damaged lifecycle does not block supervision of
+// healthy Epics.
+func (s Store) EpicLifecyclesLenient() ([]EpicLifecycle, []error) {
+	entries, err := os.ReadDir(s.P.SessionsDir())
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, []error{fmt.Errorf("list Epic lifecycles: %w", err)}
+	}
+	var out []EpicLifecycle
+	var errs []error
+	for _, ent := range entries {
+		if !ent.IsDir() || strings.HasPrefix(ent.Name(), ".") {
+			continue
+		}
+		var lc EpicLifecycle
+		ok, err := readJSON(filepath.Join(s.P.SessionsDir(), ent.Name(), "lifecycle.json"), &lc)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("the lifecycle in %s: %w", ent.Name(), err))
+			continue
+		}
+		if !ok {
+			continue
+		}
+		out = append(out, lc)
+	}
+	slices.SortFunc(out, func(a, b EpicLifecycle) int { return strings.Compare(a.SessionID, b.SessionID) })
+	return out, errs
+}
+
 // Epic operation kinds.
 const (
 	EpicOpOpen   = "open"

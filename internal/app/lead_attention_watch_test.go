@@ -406,8 +406,8 @@ func TestWatcherCatchUpSweepsTheHub(t *testing.T) {
 		Diagnostics = &diag
 		defer func() { Diagnostics = prevDiag }()
 		tracker := newAttentionRingTracker()
-		e.catchUpHubRings(ctx, key, tracker)
-		e.catchUpHubRings(ctx, key, tracker)
+		e.reconcileHubLocal(ctx, hub, tracker)
+		e.reconcileHubLocal(ctx, hub, tracker)
 		if diag.Len() != 0 {
 			t.Fatalf("unexpected diagnostics: %q", diag.String())
 		}
@@ -450,7 +450,7 @@ func TestWatcherCatchUpSweepsTheHub(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		e.catchUpHubRings(ctx, key, newAttentionRingTracker())
+		e.reconcileHubLocal(ctx, hub, newAttentionRingTracker())
 		if _, rings := attentionRows(t, e, hub); rings != 0 {
 			t.Fatalf("history rang %d times", rings)
 		}
@@ -480,13 +480,13 @@ func TestWatcherCatchUpSweepsTheHub(t *testing.T) {
 
 		tracker := newAttentionRingTracker()
 		// Attempt 1 at t=0 -> nextTry = t+10s.
-		e.catchUpHubRings(ctx, key, tracker)
+		e.reconcileHubLocal(ctx, hub, tracker)
 		if st := tracker.rows[x.DedupeKey]; st.attempts != 1 || !st.nextTry.Equal(now.Add(10*time.Second)) {
 			t.Fatalf("after attempt 1: %+v", st)
 		}
 		// At t+5s (still in backoff): attempts must stay 1.
 		now = now.Add(5 * time.Second)
-		e.catchUpHubRings(ctx, key, tracker)
+		e.reconcileHubLocal(ctx, hub, tracker)
 		if st := tracker.rows[x.DedupeKey]; st.attempts != 1 {
 			t.Fatalf("during backoff at t+5s: attempts=%d, want 1", st.attempts)
 		}
@@ -494,7 +494,7 @@ func TestWatcherCatchUpSweepsTheHub(t *testing.T) {
 		// run out: the entry stays owed.
 		for want := 2; want <= 12; want++ {
 			now = tracker.rows[x.DedupeKey].nextTry
-			e.catchUpHubRings(ctx, key, tracker)
+			e.reconcileHubLocal(ctx, hub, tracker)
 			st := tracker.rows[x.DedupeKey]
 			if delay := min(attentionRingBaseBackoff<<(want-1), attentionRingMaxBackoff); st.attempts != want || !st.nextTry.Equal(now.Add(delay)) {
 				t.Fatalf("attempt %d: got %+v at %v, want the next after %v", want, st, now, delay)
@@ -506,7 +506,7 @@ func TestWatcherCatchUpSweepsTheHub(t *testing.T) {
 			BlockID: "block:p", SessionID: "session:p", Cwd: hub, AgentPID: os.Getppid(), AdoptedAt: now,
 		})
 		now = now.Add(attentionRingMaxBackoff)
-		e.catchUpHubRings(ctx, key, tracker)
+		e.reconcileHubLocal(ctx, hub, tracker)
 		if _, rings := attentionRows(t, e, hub); rings != 1 {
 			t.Fatalf("the owner's return rang %d times, want 1", rings)
 		}
@@ -644,7 +644,7 @@ func TestWatcherCatchUpReadsOnlyRowsAfterSettledRings(t *testing.T) {
 	prevDiag := Diagnostics
 	Diagnostics = &diag
 	defer func() { Diagnostics = prevDiag }()
-	e.catchUpHubRings(ctx, key, newAttentionRingTracker())
+	e.reconcileHubLocal(ctx, hub, newAttentionRingTracker())
 	if m, _, err := e.Store.HubRingMeta(hubKey); err != nil || m.SettledThrough != last.Seq {
 		t.Fatalf("settled through %d (%v), want %d", m.SettledThrough, err, last.Seq)
 	}
@@ -654,12 +654,12 @@ func TestWatcherCatchUpReadsOnlyRowsAfterSettledRings(t *testing.T) {
 	// Were the settled rows read again, their damaged records would say so,
 	// even by a new watcher.
 	damageRings(t, e, hubKey)
-	e.catchUpHubRings(ctx, key, newAttentionRingTracker())
+	e.reconcileHubLocal(ctx, hub, newAttentionRingTracker())
 	if diag.Len() != 0 {
 		t.Fatalf("a settled row was read again: %q", diag.String())
 	}
 	next := seedRow(attentionLeadError, "c")
-	e.catchUpHubRings(ctx, key, newAttentionRingTracker())
+	e.reconcileHubLocal(ctx, hub, newAttentionRingTracker())
 	if got := ringStateOf(t, e, next); got != store.RingDelivered {
 		t.Fatalf("the new row's ring: %q", got)
 	}
@@ -684,8 +684,8 @@ func TestSweepSettlesPastAnUnknownRowOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	tracker := newAttentionRingTracker()
-	e.catchUpHubRings(ctx, key, tracker)
-	e.catchUpHubRings(ctx, key, tracker)
+	e.reconcileHubLocal(ctx, hub, tracker)
+	e.reconcileHubLocal(ctx, hub, tracker)
 	if m, _, _ := e.Store.HubRingMeta(hubKey); m.SettledThrough != x.Seq {
 		t.Fatalf("settled through %d, want %d", m.SettledThrough, x.Seq)
 	}
@@ -709,7 +709,7 @@ func TestWatcherCatchUpRingsAnotherHubsFirstRow(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	e.catchUpHubRings(ctx, key, newAttentionRingTracker())
+	e.reconcileHubLocal(ctx, hubA, newAttentionRingTracker())
 	hubB := physical(t, t.TempDir())
 	hubKeyB := core.NewHubKey(fakeServer, hubB)
 	if err := e.Store.PutEpicLifecycle(store.EpicLifecycle{SessionID: key.SessionID, Server: key.Server, Hub: hubKeyB, PersonalHandle: "claude-10", State: store.EpicOpened}); err != nil {

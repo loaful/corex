@@ -216,9 +216,14 @@ func TestTheListFollowsALeadThatForgetsToReport(t *testing.T) {
 	look("rework implementing 58")
 
 	// Cold readers (ReadCockpitView, EpicStateOf) read the cached Observed
-	// without calling git — even after the git directory is removed.
+	// without calling git — even after the git directory is removed — and a
+	// subsequent refreshObserved while the git directory is unavailable returns
+	// an error while preserving the last valid cached Observed (S2-4).
 	if err := os.RemoveAll(repo); err != nil {
 		t.Fatal(err)
+	}
+	if err := e.refreshObserved(ctx, key, e.Now()); err == nil {
+		t.Fatal("refreshObserved succeeded after git directory became unavailable")
 	}
 	raw, err := asPane(e, "block:pi-05").ReadCockpitView(ctx, cockpitEnv(map[string]string{"REX_BLOCK": "block:pi-05", "REX_SERVER": fakeServer}), CockpitViewRequest{Hub: hub})
 	if err != nil {
@@ -229,11 +234,11 @@ func TestTheListFollowsALeadThatForgetsToReport(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(cv.Epics) == 0 || cv.Epics[0].Observed == nil || *cv.Epics[0].Observed.Percent != 58 {
-		t.Fatalf("ReadCockpitView did not serve cached Observed after repo removal: %+v", cv.Epics)
+		t.Fatalf("ReadCockpitView did not preserve cached Observed after failed refresh: %+v", cv.Epics)
 	}
 	sv, err := e.EpicStateOf("session:a")
 	if err != nil || sv.Observed == nil || *sv.Observed.Percent != 58 {
-		t.Fatalf("EpicStateOf did not serve cached Observed: %+v err=%v", sv.Observed, err)
+		t.Fatalf("EpicStateOf did not preserve cached Observed after failed refresh: %+v err=%v", sv.Observed, err)
 	}
 
 	// Recording newer progress clears the stale cached Observed immediately.
@@ -320,6 +325,47 @@ func TestPreDeclarationObservedProgressViaSupervisor(t *testing.T) {
 	}
 	if o.Activity.Commits != 4 || o.Activity.ReviewRequests != 2 {
 		t.Fatalf("activity = %+v, want 4 commits + 2 review requests", o.Activity)
+	}
+}
+
+// S2-8: Two open Epics sharing both the same Git repository and the same
+// display name do not steal `<epic>/s*` Slice attribution from each other;
+// commits remain counted as activity only when ownership is ambiguous.
+func TestSharedNameEpicsInSameRepoDoNotStealDiscoveredSlices(t *testing.T) {
+	e, hub := cockpitWorld(t)
+	ctx := context.Background()
+	repo := gitRepo(t, t.TempDir(), "app")
+	at := time.Now().Add(-time.Hour).Truncate(time.Second)
+	e.Now = func() time.Time { return at }
+	diffGit(t, repo, "checkout", "-q", "-b", "main")
+	commitAt(t, repo, "start", at.Add(-time.Hour))
+	diffGit(t, repo, "update-ref", "refs/remotes/origin/main", "main")
+
+	for _, id := range []string{"session:a", "session:b"} {
+		lc := store.EpicLifecycle{
+			SessionID: id, Server: fakeServer, Name: "login", Dir: repo,
+			Hub: core.NewHubKey(fakeServer, hub), PersonalHandle: "pi-05",
+			State: store.EpicOpened, OpenedAt: at.Add(-time.Minute),
+		}
+		must(t, e.Store.PutEpicLifecycle(lc))
+		must(t, e.projectLifecycle(ctx, id, at))
+	}
+	diffGit(t, repo, "checkout", "-q", "-b", "login/s1-auth")
+	commitAt(t, repo, "shared commit", at.Add(time.Minute))
+
+	for _, id := range []string{"session:a", "session:b"} {
+		must(t, e.refreshObserved(ctx, core.SessionKey{Server: fakeServer, SessionID: id}, at.Add(2*time.Minute)))
+		sv, err := e.EpicStateOf(id)
+		must(t, err)
+		if sv.Observed == nil {
+			t.Fatalf("%s: Observed is nil, want activity-only record", id)
+		}
+		if len(sv.Observed.Slices) != 0 {
+			t.Fatalf("%s: competing same-name Epic claimed Slices=%+v, want activity-only", id, sv.Observed.Slices)
+		}
+		if sv.Observed.Activity.Commits != 1 {
+			t.Fatalf("%s: Activity.Commits=%d, want 1", id, sv.Observed.Activity.Commits)
+		}
 	}
 }
 

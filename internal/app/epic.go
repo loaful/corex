@@ -760,7 +760,7 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 	if res.Linked, err = e.linkEpic(ctx, o, session); err != nil {
 		errs = append(errs, fmt.Errorf("link: %w", err))
 	}
-	if err := e.ensureSupervisor(o.hub.Dir()); err != nil {
+	if err := e.ensureSupervisorForEpic(session, o.hub.Dir()); err != nil {
 		fmt.Fprintf(Diagnostics, "start supervisor for %s: %v\n", session, err)
 	}
 	res.AlsoOpen = e.alsoOpen(ctx, o, physical, session)

@@ -742,7 +742,7 @@ func (e Env) cockpitSession(epic core.SessionKey) (json.RawMessage, error) {
 		if err != nil {
 			return nil, err
 		}
-		v.OpenedBy, v.Stopped, v.Progress, v.Observed, v.GrantRevision = o.OpenedBy, st.Stopped != nil, st.Progress, cachedObserved(st), st.GrantRevision
+		v.OpenedBy, v.Stopped, v.Health, v.Progress, v.Observed, v.GrantRevision = o.OpenedBy, st.Stopped != nil, st.Health, st.Progress, cachedObserved(st), st.GrantRevision
 	} else if v.OpenedBy, v.Stopped, err = e.epicMarks(epic.SessionID); err != nil {
 		return nil, err
 	}

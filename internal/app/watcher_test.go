@@ -216,3 +216,40 @@ func TestHandBackOnlyTheLeadRecords(t *testing.T) {
 		t.Fatalf("a refused hand-back replaced the stored one: %+v", got)
 	}
 }
+
+// S2-7: Replaying an open op whose first run died before starting its
+// supervisor launches the Hub supervisor even when the lead is not adopted yet.
+func TestOpenReplayStartsSupervisor(t *testing.T) {
+	e, _, hub := leadAttentionWorld(t)
+	started := filepath.Join(t.TempDir(), "started-replay")
+	self := filepath.Join(t.TempDir(), "self.sh")
+	if err := os.WriteFile(self, []byte("#!/bin/sh\necho \"$*\" >>'"+started+"'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	e.SelfBin = self
+	work := t.TempDir()
+	e.Rex.(*fakeTerm).sessions = map[string]string{"window:r": "session:replay"}
+	e.Rex.(*fakeTerm).windows["block:r"] = "window:r"
+	now := e.Now().UTC()
+	op := store.EpicOpRecord{
+		Kind: store.EpicOpOpen, OpID: "replay-sup-1", RequestHash: "h1", SessionID: "session:replay",
+		Name: "replay-epic", Server: fakeServer, LeadBlock: "block:r", State: store.EpicPartialStart,
+		CreatedAt: now, UpdatedAt: now,
+	}
+	if err := e.Store.PutEpicOp(op); err != nil {
+		t.Fatal(err)
+	}
+	o := opener{op: Operator{}, server: fakeServer, hub: core.NewHubKey(fakeServer, hub)}
+	seedLC := o.lifecycle("session:replay", "replay-epic", work, "", op.OpID)
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	_, _ = e.reconcileOpen(ctx, o, op, seedLC, epicGrant{asked: "run it"})
+	for end := time.Now().Add(3 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if b, _ := os.ReadFile(started); strings.Contains(string(b), "__internal supervise "+hub) {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("reconcileOpen did not start the Hub supervisor on replay")
+		}
+	}
+}

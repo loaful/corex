@@ -145,9 +145,24 @@ func (e Env) watchStandstill(ctx context.Context, key core.SessionKey, v Session
 	}
 }
 
+// obligationsComplete reports whether v carries an un-truncated, complete
+// snapshot of open obligations so an empty debt list proves debts cleared.
+func obligationsComplete(v SessionView) bool {
+	if v.Obligations == nil || v.Limits.ObligationsOmitted > 0 {
+		return false
+	}
+	for _, g := range v.CoverageGaps {
+		if g.Kind == GapObligations || g.Kind == GapNoView {
+			return false
+		}
+	}
+	return true
+}
+
 // resolveStandstillIfMoved resolves an open standstill intervention once
-// communication debts clear or verified activity resumes after the standstill
-// opened. Unreadable evidence preserves the open intervention.
+// communication debts affirmatively clear (on an un-truncated obligations view)
+// or verified forward activity resumes after the standstill opened. Unreadable
+// or truncated evidence and blocked dialogs preserve the open intervention.
 func (e Env) resolveStandstillIfMoved(ctx context.Context, key core.SessionKey, v SessionView, term Terminal) {
 	st, hasState, err := e.Store.EpicStateOf(key.SessionID)
 	if err != nil || !hasState {
@@ -169,18 +184,24 @@ func (e Env) resolveStandstillIfMoved(ctx context.Context, key core.SessionKey, 
 		return
 	}
 	resolved := false
-	if v.Obligations != nil {
-		debts := debtsAmong(members, v.Obligations)
-		if len(debts) == 0 || e.lastRecordedMove(members, debts).After(openAt) {
-			resolved = true
-		}
+	debts := debtsAmong(members, v.Obligations)
+	if obligationsComplete(v) && len(debts) == 0 {
+		resolved = true
+	} else if e.lastRecordedMove(members, debts).After(openAt) {
+		resolved = true
 	}
 	if !resolved && term != nil {
 		for _, r := range members {
 			if !r.Live() {
 				continue
 			}
-			if _, idle, err := e.atRest(ctx, r, term); err == nil && !idle {
+			snap, err := e.assessActivity(ctx, activityRequest{Terminal: term, Agent: &r, Block: r.BlockID, Policy: LazyScreen})
+			if err != nil {
+				continue
+			}
+			// Only an active turn proves forward progress; a blocked dialog
+			// (AwaitingUser) or Unknown status never clears standstill.
+			if _, inTurn := snap.Activity.(core.InTurn); inTurn {
 				resolved = true
 				break
 			}

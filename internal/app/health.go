@@ -32,7 +32,11 @@ func (e Env) healthWithTracker(ctx context.Context, orch agent, s Session, term 
 		return err
 	}
 	working := false
-	if snap, err := e.assessActivity(ctx, activityRequest{Terminal: term, Agent: &rec, Block: rec.BlockID, Policy: NoScreen}); err == nil {
+	assessed := false
+	var snap activitySnapshot
+	if s, err := e.assessActivity(ctx, activityRequest{Terminal: term, Agent: &rec, Block: rec.BlockID, Policy: NoScreen}); err == nil {
+		assessed = true
+		snap = s
 		switch a := snap.Activity.(type) {
 		case core.InTurn:
 			working = true
@@ -46,12 +50,33 @@ func (e Env) healthWithTracker(ctx context.Context, orch agent, s Session, term 
 		}
 	}
 	h := core.Assess(tail, working, e.Now())
-	if !h.Stalled && rec.Handle == orch.Handle {
-		if st, ok, serr := e.Store.EpicStateOf(rec.SessionID); serr == nil && ok && slices.ContainsFunc(st.Interventions, func(it store.Intervention) bool {
-			return it.Status == store.InterventionOpen && it.Kind == store.InterventionLeadStalled && it.By == rec.Handle
-		}) {
-			if rerr := e.resolveLeadStalled(ctx, rec.SessionID, rec.Handle, e.incarnationOf(rec.Handle), e.Now()); rerr != nil {
-				fmt.Fprintf(Diagnostics, "resolve lead_stalled of %s: %v\n", rec.SessionID, rerr)
+	if assessed && !h.Stalled && rec.Handle == orch.Handle {
+		// Resolve lead_stalled only on affirmative recovery (active non-stalled
+		// turn or settled prompt with positive at-rest or post-stall turn
+		// evidence); unreadable status, Unknown, or AwaitingUser never clears
+		// an open stall.
+		if st, ok, serr := e.Store.EpicStateOf(rec.SessionID); serr == nil && ok {
+			var openAt time.Time
+			hasOpen := false
+			for _, it := range st.Interventions {
+				if it.Status == store.InterventionOpen && it.Kind == store.InterventionLeadStalled && it.By == rec.Handle {
+					hasOpen = true
+					openAt = later(openAt, it.OpenedAt)
+				}
+			}
+			if hasOpen {
+				recovered := false
+				switch snap.Activity.(type) {
+				case core.InTurn:
+					recovered = true
+				case core.AtPrompt:
+					recovered = snap.External.State.AtRest() || (snap.Turn != nil && snap.Turn.At.After(openAt))
+				}
+				if recovered {
+					if rerr := e.resolveLeadStalled(ctx, rec.SessionID, rec.Handle, e.incarnationOf(rec.Handle), e.Now()); rerr != nil {
+						fmt.Fprintf(Diagnostics, "resolve lead_stalled of %s: %v\n", rec.SessionID, rerr)
+					}
+				}
 			}
 		}
 	}

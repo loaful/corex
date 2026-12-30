@@ -34,13 +34,17 @@ const (
 )
 
 // observed is what corex saw of the Epic key since its lead recorded p (nil:
-// never, using automatic `<epic>/s*` branch discovery); nil for nothing, or a
-// closed Epic. What cannot be read is reported and left out, so it only ever
-// says less than there is.
-func (e Env) observed(ctx context.Context, key core.SessionKey, p *store.EpicProgress) *store.ObservedProgress {
+// never, using automatic `<epic>/s*` branch discovery); nil, nil for nothing
+// or a closed Epic. Any Git or AMQ source error is returned so callers
+// preserve the last valid cached observation instead of overwriting it with
+// partial or empty progress.
+func (e Env) observed(ctx context.Context, key core.SessionKey, p *store.EpicProgress) (*store.ObservedProgress, error) {
 	lc, ok, err := e.epicLifecycleOf(key.SessionID)
-	if err != nil || !ok || lc.State == store.EpicClosed {
-		return nil // whoever shows lc reports what is wrong with it
+	if err != nil {
+		return nil, err
+	}
+	if !ok || lc.State == store.EpicClosed {
+		return nil, nil
 	}
 	since := lc.OpenedAt
 	var plan []store.SliceProgress
@@ -49,13 +53,14 @@ func (e Env) observed(ctx context.Context, key core.SessionKey, p *store.EpicPro
 		since, plan = p.UpdatedAt, p.Slices
 	}
 	if since.IsZero() {
-		return nil
+		return nil, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, observeFor)
 	defer cancel()
 	commits, discovered, err := e.sliceCommits(ctx, lc, since, plan)
 	if err != nil {
 		fmt.Fprintf(Diagnostics, "the commits of %s: %v\n", key.SessionID, err)
+		return nil, err
 	}
 	mailPlan := plan
 	if !declared {
@@ -64,15 +69,18 @@ func (e Env) observed(ctx context.Context, key core.SessionKey, p *store.EpicPro
 	mail, err := e.reviewMail(ctx, key, since, mailPlan, declared)
 	if err != nil {
 		fmt.Fprintf(Diagnostics, "the reviews of %s: %v\n", key.SessionID, err)
+		return nil, err
 	}
 	// A commit's time is a whole second: one of the same instant as an answer is
 	// not known to come after it, so the commits go first.
-	return store.Observe(p, since, append(commits, mail...))
+	return store.Observe(p, since, append(commits, mail...)), nil
 }
 
 // refreshObserved scans commits and review mail for key outside any lock and
-// caches the result on EpicState.Observed, skipping the write if the Epic
-// closed, the lead's declared Progress moved while scanning, or nothing changed.
+// caches the result on EpicState.Observed. On any Git/AMQ source error it
+// preserves the last valid cached Observed and returns the error. It skips the
+// write if the Epic closed, the lead's declared Progress moved while scanning,
+// or nothing changed.
 func (e Env) refreshObserved(ctx context.Context, key core.SessionKey, at time.Time) error {
 	st, hasState, err := e.Store.EpicStateOf(key.SessionID)
 	if err != nil {
@@ -90,7 +98,10 @@ func (e Env) refreshObserved(ctx context.Context, key core.SessionKey, at time.T
 			}
 		}
 	}
-	obs := e.observed(ctx, key, declared)
+	obs, err := e.observed(ctx, key, declared)
+	if err != nil {
+		return err
+	}
 	if hasState && sameObserved(st.Observed, obs) {
 		return nil
 	}
@@ -294,7 +305,15 @@ func (e Env) sliceCommits(ctx context.Context, lc store.EpicLifecycle, since tim
 			local = append(local, b)
 		}
 	}
-	branches := workBranches(lc.Name, head, local, plan)
+	common, err := safegit.CommonDir(ctx, dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	exclusiveName := true
+	if len(plan) == 0 && lc.Name != "" {
+		exclusiveName = !e.sharedEpicNameInRepo(ctx, lc.SessionID, lc.Name, common)
+	}
+	branches := workBranchesScoped(lc.Name, head, local, plan, exclusiveName)
 	if len(branches) == 0 {
 		return nil, nil, nil
 	}
@@ -305,10 +324,6 @@ func (e Env) sliceCommits(ctx context.Context, lc store.EpicLifecycle, since tim
 				discovered = append(discovered, store.SliceProgress{ID: b.slice, Title: b.slice, Stage: store.StageQueued, Branch: b.name})
 			}
 		}
-	}
-	common, err := safegit.CommonDir(ctx, dir)
-	if err != nil {
-		return nil, discovered, err
 	}
 	atMain, err := os.ReadFile(filepath.Join(common, "HEAD")) // the main checkout's
 	if err != nil {
@@ -406,18 +421,75 @@ func (e Env) epicRepository(ctx context.Context, lc store.EpicLifecycle) (dir, b
 	for _, a := range all {
 		if a.SessionID == lc.SessionID && a.Open() && a.Path != "" {
 			if e.slotNotHeld(ctx, a) != "" {
+				if a.Repo == "" {
+					return "", a.Base, false, nil
+				}
+				if fi, err := os.Stat(a.Repo); err != nil || !fi.IsDir() {
+					return "", a.Base, false, fmt.Errorf("epic repository %s unavailable: %w", a.Repo, err)
+				}
 				return a.Repo, a.Base, false, nil
+			}
+			if fi, err := os.Stat(a.Path); err != nil || !fi.IsDir() {
+				return "", a.Base, false, fmt.Errorf("epic worktree %s unavailable: %w", a.Path, err)
 			}
 			return a.Path, a.Base, true, nil
 		}
 	}
-	if fi, err := os.Stat(lc.Dir); err != nil || !fi.IsDir() {
+	if lc.Dir == "" {
 		return "", "", false, nil
 	}
-	if _, ok, err := gitTopLevel(ctx, lc.Dir); err != nil || !ok {
+	fi, err := os.Stat(lc.Dir)
+	if err != nil {
+		return "", "", false, fmt.Errorf("epic directory %s unavailable: %w", lc.Dir, err)
+	}
+	if !fi.IsDir() {
+		return "", "", false, fmt.Errorf("epic directory %s is not a directory", lc.Dir)
+	}
+	_, ok, err := gitTopLevel(ctx, lc.Dir)
+	if err != nil {
 		return "", "", false, err
 	}
+	if !ok {
+		return "", "", false, nil
+	}
 	return lc.Dir, "", false, nil
+}
+
+// sharedEpicNameInRepo reports whether another open Epic shares both the Git
+// repository common dir common and display name name, making `<name>/s*`
+// branch prefixes ambiguous across Epics.
+func (e Env) sharedEpicNameInRepo(ctx context.Context, session, name, common string) bool {
+	if name == "" || common == "" {
+		return false
+	}
+	lcs, _ := e.Store.EpicLifecyclesLenient()
+	slots, _ := e.Store.SlotAcquisitions()
+	slotDir := map[string]string{}
+	for _, a := range slots {
+		if a.Open() && a.SessionID != "" {
+			if a.Repo != "" {
+				slotDir[a.SessionID] = a.Repo
+			} else if a.Path != "" {
+				slotDir[a.SessionID] = a.Path
+			}
+		}
+	}
+	for _, other := range lcs {
+		if other.SessionID == session || other.State == store.EpicClosed || other.Name != name {
+			continue
+		}
+		otherDir := slotDir[other.SessionID]
+		if otherDir == "" {
+			otherDir = other.Dir
+		}
+		if otherDir == "" {
+			continue
+		}
+		if otherCommon, err := safegit.CommonDir(ctx, otherDir); err == nil && otherCommon == common {
+			return true
+		}
+	}
+	return false
 }
 
 // localRefs is where git keeps the local branches.
@@ -445,6 +517,10 @@ func discoveredSliceID(tail string) (string, bool) {
 // alone: a `feat/`, or the epicScope that corex itself uses for all, has
 // others' branches.
 func workBranches(epic, head string, local []string, plan []store.SliceProgress) []workBranch {
+	return workBranchesScoped(epic, head, local, plan, true)
+}
+
+func workBranchesScoped(epic, head string, local []string, plan []store.SliceProgress, exclusiveName bool) []workBranch {
 	var out []workBranch
 	add := func(b, slice string) {
 		if slices.Contains(local, b) && !slices.ContainsFunc(out, func(w workBranch) bool { return w.name == b }) {
@@ -463,14 +539,28 @@ func workBranches(epic, head string, local []string, plan []store.SliceProgress)
 			if !ok || scope == epicScope {
 				continue
 			}
-			if (epic == "" || scope != epic) && (head == "" || b != head) {
+			matchesHead := head != "" && b == head
+			matchesEpic := epic != "" && scope == epic
+			if !matchesHead && !matchesEpic {
 				continue
 			}
-			if id, ok := discoveredSliceID(name); ok {
-				num, _ := strconv.Atoi(strings.TrimPrefix(id, "S"))
-				cands = append(cands, cand{b, id, num})
-				counts[id]++
+			id, ok := discoveredSliceID(name)
+			if !ok {
+				continue
 			}
+			if !exclusiveName && !matchesHead {
+				// Another open Epic shares both this repository and display
+				// name. With an exclusive worktree only head belongs here;
+				// without one, shared `<epic>/s*` commits count as activity
+				// only rather than claiming Slice ownership.
+				if head == "" {
+					add(b, "")
+				}
+				continue
+			}
+			num, _ := strconv.Atoi(strings.TrimPrefix(id, "S"))
+			cands = append(cands, cand{b, id, num})
+			counts[id]++
 		}
 		slices.SortFunc(cands, func(a, b cand) int {
 			return cmp.Or(cmp.Compare(a.num, b.num), cmp.Compare(a.slice, b.slice), cmp.Compare(a.branch, b.branch))

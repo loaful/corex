@@ -2,18 +2,33 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/fsutil"
+	"github.com/loaful/corex/internal/rex"
 	"github.com/loaful/corex/internal/store"
 )
+
+type splitGlanceTerm struct {
+	*fakeTerm
+	screensErr error
+}
+
+func (s *splitGlanceTerm) Glance(ctx context.Context, session string, blocks []string, reads rex.GlanceReads) (rex.Glance, error) {
+	if reads == rex.GlanceScreens && s.screensErr != nil {
+		return rex.Glance{}, s.screensErr
+	}
+	return s.fakeTerm.Glance(ctx, session, blocks, reads)
+}
 
 // placeLead lists the lead's pane in its session, so a look that succeeds
 // finds the lead where it runs.
@@ -321,6 +336,232 @@ func TestHubSupervisorIsolationBackoffHealthAndRecovery(t *testing.T) {
 		st, ok, err := e.Store.EpicStateOf(key.SessionID)
 		if err != nil || !ok || st.Health == nil || !st.Health.RexReachable {
 			t.Fatalf("Hub-less Epic Health = %+v ok=%v err=%v", st.Health, ok, err)
+		}
+	})
+
+	// S2-1: Slow failing Rex sibling does not age healthy sibling's CheckedAt
+	// or consume its own retry backoff, and a corrupt lifecycle does not abort
+	// supervisedSessions for healthy Epics.
+	t.Run("slow Rex sibling does not age healthy CheckedAt and corrupt lifecycle is skipped", func(t *testing.T) {
+		e, keySlow, hub := leadAttentionWorld(t)
+		var clockMu sync.Mutex
+		now := time.Date(2026, 12, 30, 14, 0, 0, 0, time.UTC)
+		e.Now = func() time.Time {
+			clockMu.Lock()
+			defer clockMu.Unlock()
+			return now
+		}
+		advance := func(d time.Duration) time.Time {
+			clockMu.Lock()
+			defer clockMu.Unlock()
+			now = now.Add(d)
+			return now
+		}
+		// Add corrupt lifecycle in another session dir.
+		corruptDir := e.Paths.SessionDir("session:corrupt")
+		must(t, os.MkdirAll(corruptDir, 0o700))
+		must(t, os.WriteFile(filepath.Join(corruptDir, "lifecycle.json"), []byte("{corrupt"), 0o600))
+
+		// Slow failing Epic A and fast healthy Epic B.
+		lcSlow, _, err := e.Store.EpicLifecycle(keySlow.SessionID)
+		must(t, err)
+		lcSlow.Server = "server-slow"
+		must(t, e.Store.PutEpicLifecycle(lcSlow))
+		lcFast := store.EpicLifecycle{
+			SessionID: "session:epic-fast", Server: "server-fast", Name: "epic-fast",
+			Hub: core.NewHubKey("server-fast", hub), PersonalHandle: "claude-09", State: store.EpicOpened, OpenedAt: now.Add(-time.Minute),
+		}
+		must(t, e.Store.PutEpicLifecycle(lcFast))
+		pFast := epicPolicy("session:epic-fast", "server-fast", "epic-fast", "claude-09", now)
+		pFast.LeadHandle = "claude-02"
+		must(t, e.Store.PutSessionPolicy(pFast))
+		add(t, e, seed{
+			Handle: "claude-02", Kind: core.Claude, Role: implementerRole,
+			Server: "server-fast", SessionID: "session:epic-fast", BlockID: "block:lead-fast",
+			AgentPID: os.Getpid(), AdoptedAt: now,
+		})
+
+		fastDone := make(chan struct{})
+		var slowFinishedAt time.Time
+		termSlow := &fakeTerm{listErr: errors.New("rex: slow timeout"), windows: map[string]string{}}
+		termSlow.listing = func(string) {
+			<-fastDone // waits until fast session has finished, simulating slow Rex
+			slowFinishedAt = advance(10 * time.Second)
+		}
+		termFast := &fakeTerm{
+			state: "idle", fgPID: os.Getpid(),
+			windows:  map[string]string{"block:lead-fast": "window:f"},
+			sessions: map[string]string{"window:f": "session:epic-fast"},
+		}
+		var fastOnce sync.Once
+		termFast.listing = func(string) {
+			fastOnce.Do(func() { close(fastDone) })
+		}
+		e.RexOn = func(server string) Terminal {
+			switch server {
+			case "server-slow":
+				return termSlow
+			case "server-fast":
+				return termFast
+			default:
+				return e.Rex
+			}
+		}
+
+		supervisorBaseBackoff = 5 * time.Second
+		supervisorMaxBackoff = 60 * time.Second
+		active, err := e.supervisedSessions(hub)
+		if err != nil || len(active) != 2 {
+			t.Fatalf("supervisedSessions with corrupt sibling = %+v err=%v, want 2 healthy sessions", active, err)
+		}
+		states := map[core.SessionKey]*sessionSupervisorState{}
+		must(t, e.superviseOnce(context.Background(), hub, active, states, newAttentionRingTracker()))
+
+		stFast, ok, err := e.Store.EpicStateOf("session:epic-fast")
+		if err != nil || !ok || stFast.Health == nil || !stFast.Health.RexReachable {
+			t.Fatalf("fast session health = %+v ok=%v err=%v", stFast.Health, ok, err)
+		}
+		// Slow session's nextTry must be measured from its completion time (+5s),
+		// not already expired by its own 10s duration.
+		slowKey := core.SessionKey{Server: "server-slow", SessionID: keySlow.SessionID}
+		if stSlow := states[slowKey]; stSlow == nil || !stSlow.nextTry.Equal(slowFinishedAt.Add(5*time.Second)) {
+			t.Fatalf("slow nextTry = %v, want completion(%v)+5s", stSlow.nextTry, slowFinishedAt)
+		}
+	})
+
+	// S2-2: An incomplete Rex screens glance must not clear an open
+	// reconciler_degraded or advance LastReconciledAt.
+	t.Run("incomplete screens glance never clears reconciler_degraded", func(t *testing.T) {
+		e, key, hub := leadAttentionWorld(t)
+		base := e.Rex.(*fakeTerm)
+		placeLead(base, key.SessionID)
+		split := &splitGlanceTerm{fakeTerm: base}
+		e.Rex, e.RexOn = split, func(string) Terminal { return split }
+		now := time.Date(2026, 12, 30, 15, 0, 0, 0, time.UTC)
+		e.Now = func() time.Time { return now }
+		states := map[core.SessionKey]*sessionSupervisorState{}
+
+		// Initial outage opens reconciler_degraded.
+		base.listErr = errors.New("rex: down")
+		must(t, e.superviseOnce(context.Background(), hub, []core.SessionKey{key}, states, newAttentionRingTracker()))
+		st, _, err := e.Store.EpicStateOf(key.SessionID)
+		must(t, err)
+		if len(openDegradedInterventions(st)) != 1 {
+			t.Fatalf("expected 1 open degraded, got %+v", st.Interventions)
+		}
+
+		// Layout glance succeeds, screens glance disconnects: must stay degraded.
+		now = now.Add(time.Minute)
+		base.listErr = nil
+		split.screensErr = errors.New("rex: screens disconnected")
+		states[key].nextTry = time.Time{}
+		must(t, e.superviseOnce(context.Background(), hub, []core.SessionKey{key}, states, newAttentionRingTracker()))
+		st, _, err = e.Store.EpicStateOf(key.SessionID)
+		must(t, err)
+		if st.Health == nil || st.Health.RexReachable || st.Health.LastReconciledAt != nil {
+			t.Fatalf("screens failure cleared outage: health=%+v", st.Health)
+		}
+		if len(openDegradedInterventions(st)) != 1 {
+			t.Fatalf("screens failure resolved reconciler_degraded: %+v", st.Interventions)
+		}
+	})
+
+	// S2-3: Local durable crash recovery (amendment outcomes, projections) runs
+	// during a total Rex outage.
+	t.Run("local durable amendment recovery runs during total Rex outage", func(t *testing.T) {
+		e, key, hub := leadAttentionWorld(t)
+		now := time.Date(2026, 12, 30, 16, 0, 0, 0, time.UTC)
+		e.Now = func() time.Time { return now }
+		must(t, e.projectLifecycle(context.Background(), key.SessionID, now))
+		// Persist a proposed amendment and open its intervention, then write a
+		// durable dropped outcome without projecting (simulating pre-projection crash).
+		am := store.Amendment{AmID: "am-1", SessionID: key.SessionID, HubDir: hub, Words: "expand", ProposedAt: now, BaseRevision: 1}
+		am.ProposalSHA256 = am.Digest()
+		must(t, e.Store.PutAmendment(am, nil))
+		must(t, e.reconcileAmendments(context.Background(), key.SessionID, now))
+		st, _, err := e.Store.EpicStateOf(key.SessionID)
+		must(t, err)
+		if len(st.OpenInterventions()) != 1 || st.OpenInterventions()[0].Kind != store.InterventionAmendment {
+			t.Fatalf("setup: open interventions = %+v, want 1 amendment", st.OpenInterventions())
+		}
+		_, err = e.Store.PutAmendOutcome(key.SessionID, hub, "am-1", store.AmendOutcome{
+			State: store.AmendDropped, At: now.Add(time.Second),
+		})
+		must(t, err)
+		// Rex is totally unreachable; supervisor local recovery must still settle am-1.
+		e.Rex.(*fakeTerm).listErr = errors.New("rex: total outage")
+		must(t, e.superviseOnce(context.Background(), hub, []core.SessionKey{key}, map[core.SessionKey]*sessionSupervisorState{}, newAttentionRingTracker()))
+		st, _, err = e.Store.EpicStateOf(key.SessionID)
+		must(t, err)
+		for _, it := range st.Interventions {
+			if it.Kind == store.InterventionAmendment && it.Status == store.InterventionOpen {
+				t.Fatalf("amendment stayed open despite durable dropped outcome during Rex outage: %+v", it)
+			}
+		}
+	})
+
+	// S2-6: An Epic linked to multiple Hubs has one canonical supervisor owner.
+	t.Run("multi-Hub Epic has one canonical supervisor owner", func(t *testing.T) {
+		e, key, hubA := leadAttentionWorld(t)
+		hubB := filepath.Join(t.TempDir(), "hub-b")
+		must(t, os.MkdirAll(hubB, 0o700))
+		must(t, e.Store.PutLink(core.Link{
+			Hub:  core.NewHubKey(fakeServer, hubB),
+			Epic: key,
+		}))
+		activeA, err := e.supervisedSessions(hubA)
+		must(t, err)
+		activeB, err := e.supervisedSessions(hubB)
+		must(t, err)
+		if len(activeA) != 1 || activeA[0] != key {
+			t.Fatalf("primary Hub active = %+v, want [%+v]", activeA, key)
+		}
+		if len(activeB) != 0 {
+			t.Fatalf("secondary Hub also claimed session reconciliation: %+v", activeB)
+		}
+		// Secondary Hub still knows it has a linked open Epic for its own local sweep.
+		_, hasLinkedB, err := e.hubHasWork(hubB)
+		must(t, err)
+		if !hasLinkedB {
+			t.Fatal("secondary Hub did not report linked open Epic for local recovery")
+		}
+	})
+
+	// S2-9: Healthy health updates reach watch-only journal consumers and cold
+	// views (cockpitSession / panel).
+	t.Run("healthy health updates reach hub watch journal and cold SessionView", func(t *testing.T) {
+		e, key, hub := leadAttentionWorld(t)
+		term := e.Rex.(*fakeTerm)
+		placeLead(term, key.SessionID)
+		now := time.Date(2026, 12, 30, 17, 0, 0, 0, time.UTC)
+		e.Now = func() time.Time { return now }
+		must(t, e.projectLifecycle(context.Background(), key.SessionID, now))
+
+		// Snapshot cursor before first healthy supervisor pass.
+		_, cursor0, _, err := e.Store.JournalSince(hub, 0, 0)
+		must(t, err)
+		states := map[core.SessionKey]*sessionSupervisorState{}
+		must(t, e.superviseOnce(context.Background(), hub, []core.SessionKey{key}, states, newAttentionRingTracker()))
+		entries1, cursor1, gap, err := e.Store.JournalSince(hub, cursor0, 0)
+		must(t, err)
+		if gap || len(entries1) == 0 || entries1[len(entries1)-1].Event != epicEventHealth {
+			t.Fatalf("first healthy pass journal = %+v gap=%v, want epic_health", entries1, gap)
+		}
+		// Next refresh at +TTL/2 also publishes to journal.
+		now = now.Add(SupervisorHealthTTL / 2)
+		must(t, e.superviseOnce(context.Background(), hub, []core.SessionKey{key}, states, newAttentionRingTracker()))
+		entries2, _, gap, err := e.Store.JournalSince(hub, cursor1, 0)
+		must(t, err)
+		if gap || len(entries2) == 0 || entries2[len(entries2)-1].Event != epicEventHealth {
+			t.Fatalf("TTL refresh journal = %+v gap=%v, want epic_health", entries2, gap)
+		}
+		// cockpitSession (epic show / panel) exposes Health too.
+		raw, err := e.cockpitSession(key)
+		must(t, err)
+		var sv SessionView
+		must(t, json.Unmarshal(raw, &sv))
+		if sv.Health == nil || !sv.Health.RexReachable || !sv.Health.CheckedAt.Equal(now) {
+			t.Fatalf("cockpitSession Health = %+v, want reachable at %v", sv.Health, now)
 		}
 	})
 }
