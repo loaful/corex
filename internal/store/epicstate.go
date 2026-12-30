@@ -174,10 +174,15 @@ type Intervention struct {
 	// lead's question, a lead's flag): once one reply has claimed it, no
 	// other answers it, whoever asks. nil for an intervention no reply
 	// answers, or none has claimed yet.
-	Claim          *InterventionClaim `json:"claim,omitempty"`
-	OpenedAt       time.Time          `json:"opened_at"`
-	ResolvedAt     *time.Time         `json:"resolved_at,omitempty"`
-	ResolvedReason string             `json:"resolved_reason,omitempty"`
+	Claim *InterventionClaim `json:"claim,omitempty"`
+	// Retired names the operations whose answer was refused as stale before
+	// anything was delivered (the stop the reply was fenced under no longer
+	// what stands): its claim is freed and the occurrence waits for another
+	// operation's answer, and a retired operation keeps its refusal for good.
+	Retired        []InterventionRetired `json:"retired,omitempty"`
+	OpenedAt       time.Time             `json:"opened_at"`
+	ResolvedAt     *time.Time            `json:"resolved_at,omitempty"`
+	ResolvedReason string                `json:"resolved_reason,omitempty"`
 	// Unknown is what a later corex wrote here (unknown.go).
 	Unknown jsontext.Value `json:",embed"`
 }
@@ -212,6 +217,18 @@ type InterventionClaim struct {
 	// before the stop is ended — so a retry of an interrupted send can tell
 	// the stop it ended from a later one.
 	EndedStop *EpicStop `json:"ended_stop,omitempty"`
+	// Unknown is what a later corex wrote here (unknown.go).
+	Unknown jsontext.Value `json:",embed"`
+}
+
+// InterventionRetired is an operation retired from answering an intervention:
+// the operation (Op, in its Hub's inbox namespace: Hub), the request it was
+// refused for (Request: its digest), and when it was refused.
+type InterventionRetired struct {
+	Op      string    `json:"op"`
+	Hub     string    `json:"hub,omitempty"`
+	Request string    `json:"request,omitempty"`
+	At      time.Time `json:"at"`
 	// Unknown is what a later corex wrote here (unknown.go).
 	Unknown jsontext.Value `json:",embed"`
 }

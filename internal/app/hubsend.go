@@ -396,6 +396,13 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 		return res, err
 	}
 	defer unlockStop()
+	if answer != "" {
+		// An operation retired for the occurrence it answers stays refused:
+		// its stale refusal is kept with the record, whatever stop stands now.
+		if err := e.checkRetiredReply(res.Epic, answer, name, scope.hubDir, q.digest()); err != nil {
+			return res, err
+		}
+	}
 	if r.Expect != nil {
 		// The stop as it stands, under the lock that lifts it: a stop that
 		// began or ended since the fence was read is the one this reply
@@ -407,6 +414,12 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 			return res, err
 		}
 		if err := e.checkReplyStop(res.Epic, *r.Expect, ended, store.StopClearer{Op: name, Hub: scope.hubDir}); err != nil {
+			if answer != "" {
+				// Refused as stale before any attempt: a claim this
+				// operation took for it is released (and the operation
+				// retired), so the occurrence waits for another answer.
+				return res, e.releaseStaleClaim(ctx, scope.hubDir, res.Epic, answer, name, q.digest(), err)
+			}
 			return res, err
 		}
 	}

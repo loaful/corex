@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/loaful/corex/internal/fault"
@@ -273,7 +274,16 @@ func (e Env) releaseClaim(ctx context.Context, hubDir, session, id, op, request 
 		if it == nil || it.Claim == nil || it.Claim.Op != op || it.Claim.Request != request {
 			return nil
 		}
+		// The operation is retired from the occurrence for good: the refusal
+		// it met is kept with it, so it stays refused even if a stop stands
+		// again, and another operation may claim the occurrence.
+		hub := it.Claim.Hub
 		it.Claim = nil
+		if !slices.ContainsFunc(it.Retired, func(r store.InterventionRetired) bool {
+			return r.Op == op && r.Hub == hub && r.Request == request
+		}) {
+			it.Retired = append(it.Retired, store.InterventionRetired{Op: op, Hub: hub, Request: request, At: at})
+		}
 		st.Note(at, targets, store.Change{Kind: store.JournalUpsert, Event: "intervention_released", Updated: []string{id}})
 		return nil
 	})
@@ -282,6 +292,42 @@ func (e Env) releaseClaim(ctx context.Context, hubDir, session, id, op, request 
 	}
 	if err := e.publishPending(ctx, st); err != nil {
 		fmt.Fprintf(Diagnostics, "publish the release of %s for %s: %v\n", id, session, err)
+	}
+	return nil
+}
+
+// checkRetiredReply refuses a reply of an operation that was retired for the
+// occurrence it answers: the very request that was refused as stale before
+// anything was delivered is refused the same way for good, whatever stop
+// stands now, and the operation under another request is refused as taken.
+func (e Env) checkRetiredReply(session, id, op, hubDir, request string) error {
+	if id == "" || op == "" {
+		return nil
+	}
+	st, ok, err := e.Store.EpicStateOf(session)
+	if err != nil || !ok {
+		return err
+	}
+	it := st.Intervention(id)
+	if it == nil {
+		return nil
+	}
+	for _, r := range it.Retired {
+		if r.Op != op || r.Hub != hubDir {
+			continue
+		}
+		if r.Request == "" || r.Request == request {
+			_, stands, err := e.Store.EpicStop(session)
+			if err != nil {
+				return err
+			}
+			return refusal(fault.Conflict, reasonStoppedChanged,
+				"the reply of operation %q to %s was refused as stale before anything was delivered, and it stays refused", op, id).
+				With("stopped", stands)
+		}
+		return refusal(fault.Conflict, "op_id_reused",
+			"the operation %q of this Hub's inbox is retired from answering %s for another request", op, id).
+			With("intervention", id)
 	}
 	return nil
 }

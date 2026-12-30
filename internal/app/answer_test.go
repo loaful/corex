@@ -1044,3 +1044,176 @@ func TestARefreshedAnswerDeliversAfterAStaleFenceRefusal(t *testing.T) {
 		})
 	}
 }
+
+// A claim left by an interrupted send (its claim only, or its claim and a
+// pending row) with nothing attempted is retired when the prompt has cleared
+// the stop it was fenced under: retrying the original request is refused
+// stopped_changed, its claim is released and the operation retired, and a
+// freshly fenced answer of another operation claims the question and
+// delivers once.
+func TestAnInterruptedUnsentClaimReopensAfterAPromptResumesTheStop(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name string
+		row  bool
+	}{
+		{"claim only", false},
+		{"claim and pending row", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, hub := relayWorld(t)
+			q, src, id := askRow(t, e, hub, "session:e", "Which branch?", "ask-1")
+			stop := store.EpicStop{SessionID: "session:e", By: "claude-02", At: time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)}
+			if err := e.Store.PutEpicStop(stop); err != nil {
+				t.Fatal(err)
+			}
+			qreq := replyRequest{Hub: hub, Epic: "session:e", Body: "main", InReplyTo: q.Seq, Intervention: id, StoreID: src.StoreID, Seq: src.Seq, Fenced: true, Stopped: boolPtr(true)}
+			if mine, _, err := e.claimAnswer(ctx, "session:e", id, "card-1", qreq, e.Now()); err != nil || !mine {
+				t.Fatalf("claim the answer: %v %v", mine, err)
+			}
+			if tc.row {
+				if _, _, err := e.Store.AppendHubInbox(ctx, hub, store.HubInboxEntry{Epic: "session:e", HubKey: core.NewHubKey(fakeServer, hub),
+					Kind: store.InboxOperator, Body: "main", InReplyTo: q.Seq, By: core.UserHandle, DedupeKey: "operator:card-1", Delivery: "tok-card-1",
+					Answer: qreq.answer()}, e.Now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := e.Store.EndEpicStop(ctx, "session:e", store.StopClearer{Agent: "agy-05"}, e.Now()); err != nil {
+				t.Fatal(err)
+			}
+			// The original request retried: refused as stale (the stop it was
+			// fenced under was a prompt's to clear), nothing mailed.
+			req := HubSendRequest{Hub: hub, ReplyTo: q.Seq, Body: "main", OpID: "card-1", Expect: fence(src, id, true)}
+			if res, err := e.SendToLead(ctx, userEnv, req); codeOf(err) != fault.Conflict || reasonOf(err) != reasonStoppedChanged || res.MsgID != "" {
+				t.Fatalf("the retry of the interrupted reply: %+v %v", res, err)
+			}
+			if ids, _ := amq.IDs(e.Paths.Root(), "agy-05", amq.BoxUnread); len(ids) != 0 {
+				t.Fatalf("the stale retry mailed: %v", ids)
+			}
+			it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q)
+			if it.Claim != nil || it.Status != store.InterventionOpen || len(it.Retired) != 1 || it.Retired[0].Op != "card-1" {
+				t.Fatalf("the question after the stale retry: %+v", it)
+			}
+			// A freshly fenced answer of another operation claims and delivers.
+			fresh, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: q.Seq, Body: "dev", OpID: "card-2", Expect: fence(src, id, false)})
+			if err != nil || fresh.MsgID == "" || !fresh.Claimed || fresh.Claim != claimConfirmed {
+				t.Fatalf("the refreshed answer: %+v %v", fresh, err)
+			}
+			if ids, _ := amq.IDs(e.Paths.Root(), "agy-05", amq.BoxUnread); len(ids) != 1 || ids[0] != fresh.MsgID {
+				t.Fatalf("the mailbox after the refreshed answer: %v", ids)
+			}
+			if it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q); it.Status != store.InterventionResolved || it.ResolvedReason != resolveAnswered || it.Claim == nil || it.Claim.Op != "card-2" {
+				t.Fatalf("the question after the refreshed answer: %+v", it)
+			}
+		})
+	}
+}
+
+// An operation retired for an occurrence stays refused even when a stop
+// stands again: the later stop is not its to end, no mail is sent for it,
+// and the stop still stands. A fresh operation under the current fence
+// answers the question and ends that stop.
+func TestARetiredOperationCannotTakeALaterStop(t *testing.T) {
+	e, hub := relayWorld(t)
+	ctx := context.Background()
+	q, src, id := askRow(t, e, hub, "session:e", "Which branch?", "ask-1")
+	first := store.EpicStop{SessionID: "session:e", By: "claude-02", At: time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)}
+	if err := e.Store.PutEpicStop(first); err != nil {
+		t.Fatal(err)
+	}
+	now := e.Now
+	prompted := false
+	e.Now = func() time.Time {
+		if !prompted {
+			_, hasRow, _ := e.Store.HubInboxByKey(hub, "operator:card-1")
+			if interventionOf(t, e, "session:e", store.InterventionLeadQuestion, src.Key()).Claim != nil && !hasRow {
+				prompted = true
+				if err := e.Store.EndEpicStop(context.Background(), "session:e", store.StopClearer{Agent: "agy-05"}, now()); err != nil {
+					t.Errorf("the prompt's clear: %v", err)
+				}
+			}
+		}
+		return now()
+	}
+	req := HubSendRequest{Hub: hub, ReplyTo: q.Seq, Body: "main", OpID: "card-1", Expect: fence(src, id, true)}
+	if res, err := e.SendToLead(ctx, userEnv, req); codeOf(err) != fault.Conflict || reasonOf(err) != reasonStoppedChanged || res.MsgID != "" {
+		t.Fatalf("the send whose stop a prompt took: %+v %v", res, err)
+	}
+	if !prompted {
+		t.Fatal("the prompt never ran mid-send")
+	}
+	e.Now = now
+	// A later stop stands: the retired operation must not end it.
+	later := store.EpicStop{SessionID: "session:e", By: "claude-02", At: time.Date(2026, 12, 29, 11, 0, 0, 0, time.UTC)}
+	if err := e.Store.PutEpicStop(later); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := e.SendToLead(ctx, userEnv, req); codeOf(err) != fault.Conflict || reasonOf(err) != reasonStoppedChanged || res.MsgID != "" {
+		t.Fatalf("the retired operation retried under a later stop: %+v %v", res, err)
+	}
+	if st, ok, err := e.Store.EpicStop("session:e"); err != nil || !ok || !st.Same(later) {
+		t.Fatalf("the later stop after the retired retry: %+v %v %v", st, ok, err)
+	}
+	if ids, _ := amq.IDs(e.Paths.Root(), "agy-05", amq.BoxUnread); len(ids) != 0 {
+		t.Fatalf("the retired operation mailed: %v", ids)
+	}
+	// A fresh operation under the current fence answers and ends that stop.
+	fresh, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: q.Seq, Body: "dev", OpID: "card-2", Expect: fence(src, id, true)})
+	if err != nil || fresh.MsgID == "" || !fresh.Claimed || fresh.Claim != claimConfirmed {
+		t.Fatalf("the fresh answer under the later stop: %+v %v", fresh, err)
+	}
+	if _, ok, err := e.Store.EpicStop("session:e"); err != nil || ok {
+		t.Fatalf("the later stop after the fresh answer: %v %v", ok, err)
+	}
+	if ids, _ := amq.IDs(e.Paths.Root(), "agy-05", amq.BoxUnread); len(ids) != 1 || ids[0] != fresh.MsgID {
+		t.Fatalf("the mailbox after the fresh answer: %v", ids)
+	}
+	if it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q); it.Status != store.InterventionResolved || it.Claim == nil || it.Claim.Op != "card-2" {
+		t.Fatalf("the question after the fresh answer: %+v", it)
+	}
+}
+
+// A claimed reply whose delivery was attempted, and whose outcome is not
+// known, stays the claim's: a prompt that cleared its stop does not free it,
+// and another operation gets the claim's state and sends nothing.
+func TestAClaimedReplyWithAnAttemptedDeliveryStaysExclusive(t *testing.T) {
+	e, hub := relayWorld(t)
+	ctx := context.Background()
+	q, src, id := askRow(t, e, hub, "session:e", "Which branch?", "ask-1")
+	stop := store.EpicStop{SessionID: "session:e", By: "claude-02", At: time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)}
+	if err := e.Store.PutEpicStop(stop); err != nil {
+		t.Fatal(err)
+	}
+	qreq := replyRequest{Hub: hub, Epic: "session:e", Body: "main", InReplyTo: q.Seq, Intervention: id, StoreID: src.StoreID, Seq: src.Seq, Fenced: true, Stopped: boolPtr(true)}
+	if mine, _, err := e.claimAnswer(ctx, "session:e", id, "card-1", qreq, e.Now()); err != nil || !mine {
+		t.Fatalf("claim the answer: %v %v", mine, err)
+	}
+	if _, _, err := e.Store.AppendHubInbox(ctx, hub, store.HubInboxEntry{Epic: "session:e", HubKey: core.NewHubKey(fakeServer, hub),
+		Kind: store.InboxOperator, Body: "main", InReplyTo: q.Seq, By: core.UserHandle, DedupeKey: "operator:card-1", Delivery: "tok-card-1",
+		Answer: qreq.answer()}, e.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Store.PutHubInboxDelivery(hub, "tok-card-1", store.HubInboxDelivery{State: store.DeliveryAttempted, AttemptedTo: []core.Handle{"agy-05"}, RoutedTo: "agy-05"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Store.EndEpicStop(ctx, "session:e", store.StopClearer{Agent: "agy-05"}, e.Now()); err != nil {
+		t.Fatal(err)
+	}
+	// The original retry finds its attempt unresolved, not stale: nothing
+	// released, nothing mailed.
+	req := HubSendRequest{Hub: hub, ReplyTo: q.Seq, Body: "main", OpID: "card-1", Expect: fence(src, id, true)}
+	if _, err := e.SendToLead(ctx, userEnv, req); codeOf(err) != fault.FailedPrecondition || reasonOf(err) != "relay_delivery_pending" {
+		t.Fatalf("the retry of the attempted reply: %v", err)
+	}
+	// Another operation gets what became of the claim, and claims nothing.
+	res, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: q.Seq, Body: "dev", OpID: "card-2", Expect: fence(src, id, false)})
+	if err != nil || res.MsgID != "" || res.Claimed || res.Claim != claimUncertain {
+		t.Fatalf("the other operation: %+v %v", res, err)
+	}
+	if ids, _ := amq.IDs(e.Paths.Root(), "agy-05", amq.BoxUnread); len(ids) != 0 {
+		t.Fatalf("the attempted claim was mailed again: %v", ids)
+	}
+	if it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q); it.Claim == nil || it.Claim.Op != "card-1" || it.Status != store.InterventionOpen || len(it.Retired) != 0 {
+		t.Fatalf("the question after the other operation: %+v", it)
+	}
+}
