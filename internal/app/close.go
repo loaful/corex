@@ -1078,6 +1078,13 @@ func (e Env) replayClose(ctx context.Context, c closer, r CloseRequest, hash str
 				}
 			}
 		}
+		// The tombstone answers the retry, and the projection's removal is
+		// committed from it: a close whose projection failed after the
+		// lifecycle was written is made good here, before the op replays as
+		// complete.
+		if err := e.projectLifecycle(ctx, lc, e.Now().UTC(), epicEventClosed, true); err != nil {
+			return res, true, fmt.Errorf("record the close of %s in its state: %w", op.SessionID, err)
+		}
 		if op.Advance(store.EpicClosed, e.Now().UTC()) {
 			if err := e.Store.PutEpicOp(op); err != nil {
 				return res, true, fmt.Errorf("record the close under --op-id %q: %w", opID, err)

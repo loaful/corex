@@ -201,7 +201,7 @@ func (e Env) recordHandBack(ctx context.Context, rec agent, r HandBackRequest, b
 			return h, false, err
 		}
 		lc.NoteHandBack(h)
-		if err := e.Store.PutEpicLifecycle(lc); err != nil {
+		if err := e.putHandBackLifecycle(ctx, lc); err != nil {
 			return h, true, fmt.Errorf("the hand-back is stored; recording it in the Epic's lifecycle failed (run hand-back again): %w", err)
 		}
 		return h, true, nil
@@ -211,7 +211,7 @@ func (e Env) recordHandBack(ctx context.Context, rec agent, r HandBackRequest, b
 		// same, so that op id with another report is a conflict.
 		h = prev
 		lc.NoteHandBackOp(h.Seq, opHash)
-		if err := e.Store.PutEpicLifecycle(lc); err != nil {
+		if err := e.putHandBackLifecycle(ctx, lc); err != nil {
 			return h, false, fmt.Errorf("the hand-back is stored; recording it in the Epic's lifecycle failed (run hand-back again): %w", err)
 		}
 		if !sameHandBack(h, stored) {
@@ -230,13 +230,25 @@ func (e Env) recordHandBack(ctx context.Context, rec agent, r HandBackRequest, b
 	// the history; the request's op id is bound to it either way.
 	lc.NoteHandBack(h)
 	lc.NoteHandBackOp(h.Seq, opHash)
-	if err := e.Store.PutEpicLifecycle(lc); err != nil {
+	if err := e.putHandBackLifecycle(ctx, lc); err != nil {
 		return h, false, fmt.Errorf("%s: recording it in the Epic's lifecycle failed: %w", stays, err)
 	}
 	if err := e.storeHandBack(rec.SessionID, h, r.Artifacts); err != nil {
 		return h, false, fmt.Errorf("the Epic's lifecycle lists hand-back %d, but storing it failed (run hand-back again with the same report): %w", h.Seq, err)
 	}
 	return h, true, nil
+}
+
+// putHandBackLifecycle writes the Epic's lifecycle with the hand-back in it
+// and commits it to the Epic's state record as a change of the projection
+// (projectLifecycle): the snapshot shows the lifecycle the record holds, so a
+// hand-back recorded only in lifecycle.json would leave the projection at the
+// lifecycle the Epic opened with.
+func (e Env) putHandBackLifecycle(ctx context.Context, lc store.EpicLifecycle) error {
+	if err := e.Store.PutEpicLifecycle(lc); err != nil {
+		return err
+	}
+	return e.projectLifecycle(ctx, lc, e.Now().UTC(), epicEventHanded, false)
 }
 
 // clientSaidSince reports whether the user of a client program (EpicOrigin)

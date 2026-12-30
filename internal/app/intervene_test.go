@@ -723,8 +723,20 @@ func TestTheSweepRecordsWhatAnAskCouldNotHold(t *testing.T) {
 		t.Fatalf("the state after two sweeps: %+v", st.Interventions)
 	}
 	got, cursor, _, err := e.Store.JournalSince(hub, 0, 0)
-	if err != nil || cursor != 1 || len(got) != 1 || !slices.Equal(got[0].Opened, []string{x.ID}) {
-		t.Fatalf("the journal after two sweeps: %+v %v", got, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened := 0
+	for _, c := range got {
+		if c.Event == "intervention_opened" {
+			opened++
+			if !slices.Equal(c.Opened, []string{x.ID}) {
+				t.Fatalf("the journal after two sweeps: %+v", got)
+			}
+		}
+	}
+	if opened != 1 || cursor < 1 {
+		t.Fatalf("the journal after two sweeps: %+v %d", got, cursor)
 	}
 
 	// The lead's replay of the same ask finds the occurrence there.
@@ -1416,5 +1428,92 @@ func TestARecoveredLeadKeepsItsMarkUntilItsRecoveryIsRecorded(t *testing.T) {
 	}
 	if x := rowIntervention(t, e, session, store.InterventionLeadTurnError, row); x.Status != store.InterventionResolved || x.ResolvedReason != resolveRecovered {
 		t.Fatalf("the segment after the healthy hook: %+v", x)
+	}
+}
+
+// A sweep that recovers an older question row never reopens what the inbox
+// itself shows was answered: a delivered operator reply to the row settles
+// the occurrence as answered, recorded as it ended, so a consumer cutting
+// over to the human queue is not offered a question that is done.
+func TestASweepDoesNotReopenALegacyAnsweredQuestion(t *testing.T) {
+	e, _, key, hub := askWorld(t)
+	ctx := context.Background()
+	dir := e.Paths.SessionDir(key.SessionID)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	if _, err := e.AskUser(ctx, leadShell, AskRequest{Question: "Which database?"}); err == nil {
+		t.Fatal("the ask reported success while the state could not hold its occurrence")
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	entries, _, _, err := e.Store.HubInboxIn(ctx, hub, store.HubInboxQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(entries, func(x store.HubInboxEntry) bool { return x.Subject == attentionQuestion })
+	if i < 0 {
+		t.Fatalf("the row the ask kept is gone: %+v", entries)
+	}
+	q := entries[i]
+	if _, _, err := e.Store.AppendHubInbox(ctx, hub, store.HubInboxEntry{Epic: key.SessionID, HubKey: core.NewHubKey(fakeServer, hub),
+		Kind: store.InboxOperator, Body: "postgres", InReplyTo: q.Seq, By: core.UserHandle, DedupeKey: "operator:card-1", Delivery: "tok-legacy-1"}, e.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Store.PutHubInboxDelivery(hub, "tok-legacy-1", store.HubInboxDelivery{State: store.DeliveryDelivered, MsgID: "msg-legacy-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.sweepHub(ctx, core.NewHubKey(fakeServer, hub), nil); err != nil {
+		t.Fatalf("the sweep: %v", err)
+	}
+	x := rowIntervention(t, e, key.SessionID, store.InterventionLeadQuestion, q)
+	if x.Status != store.InterventionResolved || x.ResolvedReason != resolveAnswered {
+		t.Fatalf("the question the sweep recovered from an answered row: %+v", x)
+	}
+}
+
+// A sweep that recovers an older question row never undoes a hand-back
+// recorded after it: the occurrence is recorded superseded, so the hand-back
+// stays the last word on the Epic.
+func TestARecoveredQuestionAfterAHandBackIsSuperseded(t *testing.T) {
+	e, _, key, hub := askWorld(t)
+	ctx := context.Background()
+	dir := e.Paths.SessionDir(key.SessionID)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	if _, err := e.AskUser(ctx, leadShell, AskRequest{Question: "Which database?"}); err == nil {
+		t.Fatal("the ask reported success while the state could not hold its occurrence")
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.RecordHandBackWith(ctx, Location{Block: "block:lead"}, HandBackRequest{Body: "Done."}); err != nil {
+		t.Fatal(err)
+	}
+	entries, _, _, err := e.Store.HubInboxIn(ctx, hub, store.HubInboxQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(entries, func(x store.HubInboxEntry) bool { return x.Subject == attentionQuestion })
+	if i < 0 {
+		t.Fatalf("the row the ask kept is gone: %+v", entries)
+	}
+	q := entries[i]
+	if err := e.sweepHub(ctx, core.NewHubKey(fakeServer, hub), nil); err != nil {
+		t.Fatalf("the sweep: %v", err)
+	}
+	x := rowIntervention(t, e, key.SessionID, store.InterventionLeadQuestion, q)
+	if x.Status != store.InterventionResolved || x.ResolvedReason != resolveSuperseded {
+		t.Fatalf("the question the sweep recovered after a hand-back: %+v", x)
 	}
 }

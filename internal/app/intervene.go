@@ -113,6 +113,13 @@ type InterventionRequest struct {
 	Summary     string
 	Choices     []string
 	At          time.Time
+	// ResolvedReason, with ResolvedAt, records the occurrence already
+	// resolved when it is first written: an occurrence recovered from an
+	// older inbox row whose terminal state the inbox itself proves (a
+	// delivered reply answered it, a later hand-back superseded it) is
+	// recorded as it ended, never opened as actionable.
+	ResolvedReason string
+	ResolvedAt     time.Time
 }
 
 // InterventionID is the stable id of the intervention of kind and occurrence.
@@ -219,11 +226,26 @@ func (e Env) openInterventionUnless(ctx context.Context, r InterventionRequest, 
 		if st.Intervention(id) != nil {
 			return nil
 		}
-		st.Interventions = append(st.Interventions, store.Intervention{
+		it := store.Intervention{
 			ID: id, Kind: r.Kind, Severity: severity, Status: store.InterventionOpen, Audience: aud,
 			By: r.By, Incarnation: r.Incarnation, Pane: r.Pane, Sources: sources, AmendID: r.AmendID, HandBackSeq: r.HandBackSeq,
 			Summary: r.Summary, Choices: slices.Clip(r.Choices), OpenedAt: at,
-		})
+		}
+		if r.ResolvedReason != "" {
+			// An occurrence recorded as it ended: the terminal state is
+			// derived before publication, so no consumer ever sees it open.
+			resolvedAt := r.ResolvedAt.UTC()
+			if resolvedAt.IsZero() {
+				resolvedAt = at
+			}
+			it.Status, it.ResolvedAt, it.ResolvedReason = store.InterventionResolved, &resolvedAt, r.ResolvedReason
+			st.Interventions = append(st.Interventions, it)
+			st.Note(at, targets, store.Change{Kind: store.JournalUpsert, Event: "intervention_resolved",
+				Resolved: []store.Resolution{{ID: id, Reason: r.ResolvedReason}}})
+			added = true
+			return nil
+		}
+		st.Interventions = append(st.Interventions, it)
 		st.Note(at, targets, store.Change{Kind: store.JournalUpsert, Event: "intervention_opened", Opened: []string{id}})
 		added = true
 		return nil
@@ -548,33 +570,50 @@ func (e Env) resolveInterventionByID(ctx context.Context, session, id, reason st
 // again logs it, and the Hub's sweep recovers a row whose occurrence never
 // committed (recoverInterventions).
 func (e Env) noteInterventionOfAttention(ctx context.Context, session string, x store.HubInboxEntry) error {
+	req, names, err := e.attentionIntervention(session, x)
+	if err != nil || !names {
+		return err
+	}
+	return e.openAttentionIntervention(ctx, req)
+}
+
+// attentionIntervention is the request that records the intervention of the
+// attention row x of session, and whether x names one at all.
+func (e Env) attentionIntervention(session string, x store.HubInboxEntry) (InterventionRequest, bool, error) {
 	kind, ok := interventionOfAttention(x.Subject)
 	if !ok {
-		return nil
+		return InterventionRequest{}, false, nil
 	}
 	src, ok := rowSource(x)
 	if !ok {
-		return fmt.Errorf("the %s intervention of %s: inbox entry %d was read without the store that numbers it", kind, session, x.Seq)
+		return InterventionRequest{}, true, fmt.Errorf("the %s intervention of %s: inbox entry %d was read without the store that numbers it", kind, session, x.Seq)
 	}
 	req := InterventionRequest{Session: session, Kind: kind, Occurrence: src.Key(), By: x.By,
 		Source: &src, At: x.At, Summary: oneLine(x.Body, 300)}
-	var err error
 	switch kind {
 	case store.InterventionLeadQuestion:
-		req.Summary = x.Body
-		req.Choices = x.Choices
-		_, _, err = e.openIntervention(ctx, req)
+		req.Summary, req.Choices = x.Body, x.Choices
 	case store.InterventionLeadTurnError, store.InterventionLeadTurnLimit:
 		// A continuous fault: one intervention stands for the segment the
 		// row reports, however many rows the segment makes, and of the lead
 		// whose process it is.
 		req.Incarnation = e.incarnationOf(x.By)
+	}
+	return req, true, nil
+}
+
+// openAttentionIntervention records the intervention req names: a continuous
+// fault through its segment's one occurrence, any other as the occurrence
+// itself.
+func (e Env) openAttentionIntervention(ctx context.Context, req InterventionRequest) error {
+	var err error
+	if isFaultKind(req.Kind) {
 		_, _, err = e.openFaultIntervention(ctx, req)
-	default:
+	} else {
 		_, _, err = e.openIntervention(ctx, req)
 	}
 	if err != nil {
-		return fmt.Errorf("keep the %s intervention of %s in its state: %w", kind, session, err)
+		return fmt.Errorf("keep the %s intervention of %s in its state: %w", req.Kind, req.Session, err)
 	}
 	return nil
 }
@@ -640,7 +679,22 @@ func (e Env) recoverInterventions(ctx context.Context, hub core.HubKey) {
 		if !isOpen {
 			continue
 		}
-		if err := e.noteInterventionOfAttention(ctx, x.Epic, x); err != nil {
+		// The terminal state the inbox itself proves is derived before the
+		// occurrence is published: an older row a delivered reply already
+		// answered, or one a later hand-back superseded, is recorded as it
+		// ended and never opened as actionable.
+		req, names, err := e.attentionIntervention(x.Epic, x)
+		if err != nil {
+			fmt.Fprintf(Diagnostics, "%v\n", err)
+			continue
+		}
+		if !names {
+			continue
+		}
+		if reason, at := recoveredResolution(x, entries); reason != "" {
+			req.ResolvedReason, req.ResolvedAt = reason, at
+		}
+		if err := e.openAttentionIntervention(ctx, req); err != nil {
 			fmt.Fprintf(Diagnostics, "%v\n", err)
 			continue
 		}
@@ -648,6 +702,39 @@ func (e Env) recoverInterventions(ctx context.Context, hub core.HubKey) {
 			states[x.Epic] = &got
 		}
 	}
+}
+
+// recoveredResolution is the terminal state the inbox itself proves for the
+// attention row x whose occurrence was never recorded: "" when nothing since
+// the row settles it (it opens as it stood), else the reason it resolved with
+// and when. A delivered operator reply answering x settles it — answered, or
+// disposed of for a flag, as resolveInterventionOfReply settles a recorded
+// one; a hand-back row numbered after x by the same inbox store supersedes it,
+// as handBackSupersedes does for a recorded question or flag. Without this, a
+// sweep recovering an older row would reopen a question a delivered reply
+// already answered, or undo the hand-back that superseded it.
+func recoveredResolution(x store.HubInboxEntry, entries []store.HubInboxEntry) (string, time.Time) {
+	kind, _ := interventionOfAttention(x.Subject)
+	for _, r := range entries {
+		if r.Kind != store.InboxOperator || r.Epic != x.Epic || r.InReplyTo != x.Seq || r.DeliveryState != store.DeliveryDelivered {
+			continue
+		}
+		switch kind {
+		case store.InterventionLeadQuestion:
+			return resolveAnswered, r.At
+		case store.InterventionLeadFlag:
+			return resolveDisposed, r.At
+		}
+	}
+	if kind != store.InterventionLeadQuestion && kind != store.InterventionLeadFlag {
+		return "", time.Time{}
+	}
+	for _, r := range entries {
+		if r.Kind == store.InboxHandBack && r.Epic == x.Epic && r.StoreID == x.StoreID && r.Seq > x.Seq {
+			return resolveSuperseded, r.At
+		}
+	}
+	return "", time.Time{}
 }
 
 // incarnationOf is the process the live agent h runs as, as its lease names

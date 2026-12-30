@@ -2,11 +2,13 @@ package app
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/store"
 )
 
 // A fresh open is in the projection from its first commit: the snapshot of its
@@ -132,5 +134,138 @@ func TestACloseIsAChangeOfTheProjection(t *testing.T) {
 	}
 	if list.Total != 0 {
 		t.Fatalf("the snapshot after the close holds the closed Epic: %+v", list)
+	}
+}
+
+// A hand-back recorded in the lifecycle is a change of the projection: the
+// snapshot shows the lifecycle with the hand-back, at a new revision, and the
+// journal holds the change.
+func TestAHandBackIsAChangeOfTheProjection(t *testing.T) {
+	e, _, key, hub := askWorld(t)
+	ctx := context.Background()
+	user := fromUser(e)
+	if _, _, err := e.RecordHandBackWith(ctx, Location{Block: "block:lead"}, HandBackRequest{Body: "Done."}); err != nil {
+		t.Fatal(err)
+	}
+	st, _, err := e.Store.EpicStateOf(key.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Lifecycle == nil || len(st.Lifecycle.HandBacks) != 1 || st.StateSeq == 0 {
+		t.Fatalf("the projection after the hand-back: %+v", st)
+	}
+	list, err := user.EpicStates(ctx, userEnv, EpicStateRequest{All: true, Hub: hub})
+	if err != nil || list.Total != 1 || list.Items[0].Lifecycle == nil || len(list.Items[0].Lifecycle.HandBacks) != 1 {
+		t.Fatalf("the snapshot after the hand-back: %+v %v", list, err)
+	}
+	w, err := user.WatchHub(ctx, userEnv, HubWatchRequest{Hub: hub, Since: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, c := range w.Changes {
+		if c.Session == key.SessionID && c.Event == epicEventHanded && c.Rev > 0 {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("the journal after the hand-back: %+v", w)
+	}
+}
+
+// A close whose projection failed after the lifecycle tombstone was written
+// is made good when the same close is retried: the retry commits the removal
+// and the journal holds it, so a subscriber is never left with the Epic.
+func TestACloseWhoseProjectionFailedIsMadeGoodOnItsRetry(t *testing.T) {
+	e, _, key, hub := askWorld(t)
+	ctx := context.Background()
+	user := fromUser(e)
+	op := mustResolveOperator(t, user, userEnv)
+	if _, err := e.AskUser(ctx, leadShell, AskRequest{Question: "Which database?"}); err != nil {
+		t.Fatal(err)
+	}
+	before, err := user.EpicStates(ctx, userEnv, EpicStateRequest{Hub: hub, Session: key.SessionID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := e.Paths.SessionDir(key.SessionID)
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	req := CloseRequest{Session: key.SessionID, Hub: hub, Force: true, Asked: "close the test Epic", OpID: "close-1"}
+	if _, err := e.CloseEpicFor(ctx, op, req); err == nil {
+		t.Fatal("the close reported success while the projection could not commit")
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.CloseEpicFor(ctx, op, req); err != nil {
+		t.Fatalf("the retry of the close: %v", err)
+	}
+	w, err := user.WatchHub(ctx, userEnv, HubWatchRequest{Hub: hub, Since: before.Cursor})
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, c := range w.Changes {
+		if c.Session == key.SessionID && c.Event == epicEventClosed && c.Kind == "remove" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("the journal after the retried close: %+v", w)
+	}
+	list, err := user.EpicStates(ctx, userEnv, EpicStateRequest{All: true, Hub: hub})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if list.Total != 0 {
+		t.Fatalf("the snapshot after the retried close holds the closed Epic: %+v", list)
+	}
+}
+
+// A stop whose end the latch recorded but the projection did not (a state
+// commit that failed after the latch was cleared) is reconciled by the Hub's
+// sweep: the projection ends the stop and the journal holds the resume, so a
+// subscriber reading the stop never sees a stop that is gone.
+func TestAStopEndedWithoutItsProjectionIsReconciledByTheSweep(t *testing.T) {
+	e, _, key, hub := askWorld(t)
+	ctx := context.Background()
+	user := fromUser(e)
+	op := mustResolveOperator(t, user, userEnv)
+	if _, err := e.AskUser(ctx, leadShell, AskRequest{Question: "Which database?"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.StopEpicFor(ctx, op, StopRequest{Session: key.SessionID, Hub: hub}); err != nil {
+		t.Fatal(err)
+	}
+	stopped, err := e.EpicStateOf(key.SessionID)
+	if err != nil || !stopped.Stopped {
+		t.Fatalf("the projection after the stop: %+v %v", stopped, err)
+	}
+	// The latch is cleared; the projection still says stopped.
+	if err := e.Store.EndEpicStop(ctx, key.SessionID, store.StopClearer{Agent: "claude-01"}, e.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.sweepHub(ctx, core.NewHubKey(fakeServer, hub), nil); err != nil {
+		t.Fatalf("the sweep: %v", err)
+	}
+	after, err := e.EpicStateOf(key.SessionID)
+	if err != nil || after.Stopped || after.StateSeq <= stopped.StateSeq {
+		t.Fatalf("the projection after the sweep: %+v %v", after, err)
+	}
+	w, err := user.WatchHub(ctx, userEnv, HubWatchRequest{Hub: hub, Since: stopped.StateSeq})
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, c := range w.Changes {
+		if c.Session == key.SessionID && c.Event == epicEventResumed && c.Rev == after.StateSeq {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("the journal after the sweep: %+v", w)
 	}
 }

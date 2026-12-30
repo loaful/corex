@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"slices"
 	"time"
 
+	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/store"
 )
 
@@ -46,10 +49,12 @@ func epicEventOf(state string) string {
 // commitProjection commits what apply changes of the Epic's state record and
 // publishes the change apply noted with it, for the Hubs the Epic is of. A
 // record apply changes nothing of is not written and keeps its revision.
-func (e Env) commitProjection(ctx context.Context, session string, at time.Time, apply func(*store.EpicState, []string)) error {
-	targets, err := e.hubTargets(session)
-	if err != nil {
-		return err
+func (e Env) commitProjection(ctx context.Context, session string, at time.Time, targets []string, apply func(*store.EpicState, []string)) error {
+	if targets == nil {
+		var err error
+		if targets, err = e.hubTargets(session); err != nil {
+			return err
+		}
 	}
 	st, err := e.Store.CommitEpicState(ctx, session, at, func(x *store.EpicState) error {
 		apply(x, targets)
@@ -67,7 +72,33 @@ func (e Env) commitProjection(ctx context.Context, session string, at time.Time,
 // consumer sees. removed says the Epic left the Hubs the change goes to (its
 // close), which is a removal there.
 func (e Env) projectLifecycle(ctx context.Context, lc store.EpicLifecycle, at time.Time, event string, removed bool) error {
-	return e.commitProjection(ctx, lc.SessionID, at, func(x *store.EpicState, targets []string) {
+	targets, err := e.hubTargets(lc.SessionID)
+	if err != nil {
+		return err
+	}
+	if removed {
+		// The links are gone by the time a close is projected: every Hub the
+		// Epic was of — its lifecycle's own and the grants the close archived
+		// (ClosedLinks) — hears of the removal.
+		add := func(d string) {
+			if d != "" && !slices.Contains(targets, d) {
+				targets = append(targets, d)
+			}
+		}
+		if lc.Hub != "" {
+			add(lc.Hub.Dir())
+		}
+		for _, l := range lc.ClosedLinks {
+			if l.Hub != "" {
+				add(l.Hub.Dir())
+				continue
+			}
+			if key, err := e.hubOfSession(l.Personal.SessionID); err == nil && key != "" {
+				add(key.Dir())
+			}
+		}
+	}
+	return e.commitProjection(ctx, lc.SessionID, at, targets, func(x *store.EpicState, targets []string) {
 		if x.Lifecycle != nil && sameLifecycle(*x.Lifecycle, lc) {
 			return
 		}
@@ -99,7 +130,7 @@ func (e Env) projectStop(ctx context.Context, session string, at time.Time) erro
 	if !applies {
 		return nil
 	}
-	return e.commitProjection(ctx, session, at, func(x *store.EpicState, targets []string) {
+	return e.commitProjection(ctx, session, at, nil, func(x *store.EpicState, targets []string) {
 		if !stands {
 			x.Stopped = nil
 		} else {
@@ -135,4 +166,79 @@ func sameLifecycle(a, b store.EpicLifecycle) bool {
 		return false
 	}
 	return bytes.Equal(x, y)
+}
+
+// reconcileProjection commits to the Epic's state record the lifecycle and
+// stop a Hub's Epics have but their records do not: a projection commit that
+// failed after the write it projects (the lifecycle file, the stop latch)
+// leaves the record behind, and the Hub's sweep makes it good, so a consumer
+// reading the snapshot never stays behind what the lifecycle and the latch
+// say. A closed Epic's record that does not exist is left alone: no record
+// was ever committed of it, and its close is history.
+func (e Env) reconcileProjection(ctx context.Context, hub core.HubKey) {
+	if hub == "" {
+		return
+	}
+	lcs, err := e.Store.EpicLifecycles()
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "reconcile the projection of %s: %v\n", hub, err)
+		return
+	}
+	now := e.Now().UTC()
+	for _, lc := range lcs {
+		of, err := e.lifecycleOfHub(lc, hub.Dir())
+		if err != nil {
+			fmt.Fprintf(Diagnostics, "reconcile the projection of %s: %v\n", lc.SessionID, err)
+			continue
+		}
+		if !of {
+			continue
+		}
+		record, has, err := e.Store.EpicStateOf(lc.SessionID)
+		if err != nil {
+			fmt.Fprintf(Diagnostics, "reconcile the projection of %s: %v\n", lc.SessionID, err)
+			continue
+		}
+		closed := lc.State == store.EpicClosed
+		if (has || !closed) && (record.Lifecycle == nil || !sameLifecycle(*record.Lifecycle, lc)) {
+			if err := e.projectLifecycle(ctx, lc, now, epicEventOf(lc.State), closed); err != nil {
+				fmt.Fprintf(Diagnostics, "reconcile the lifecycle of %s: %v\n", lc.SessionID, err)
+				continue
+			}
+		}
+		if !closed || has {
+			if err := e.projectStop(ctx, lc.SessionID, now); err != nil {
+				fmt.Fprintf(Diagnostics, "reconcile the stop of %s: %v\n", lc.SessionID, err)
+			}
+		}
+	}
+}
+
+// lifecycleOfHub reports whether the Epic the lifecycle lc is of belongs to
+// the Hub directory dir: its lifecycle's Hub, a link that stands, or a grant
+// a close archived.
+func (e Env) lifecycleOfHub(lc store.EpicLifecycle, dir string) (bool, error) {
+	if lc.Hub != "" && lc.Hub.Dir() == dir {
+		return true, nil
+	}
+	for _, l := range lc.ClosedLinks {
+		if l.Hub != "" && l.Hub.Dir() == dir {
+			return true, nil
+		}
+	}
+	links, err := e.linksToEpic(lc.SessionID)
+	if err != nil {
+		return false, err
+	}
+	for _, l := range links {
+		if l.Hub != "" && l.Hub.Dir() == dir {
+			return true, nil
+		}
+		if l.Hub == "" {
+			if key, err := e.hubOfSession(l.Personal.SessionID); err == nil && key != "" && key.Dir() == dir {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }

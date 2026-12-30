@@ -159,12 +159,19 @@ func (e Env) advanceEpic(ctx context.Context, seed store.EpicLifecycle, state st
 		if err := e.Store.PutEpicLifecycle(lc); err != nil {
 			return lc, err
 		}
+		// The removal is committed to the Epic's state record before the
+		// close op can replay as complete: a retry that finds the tombstone
+		// projects it too (replayClose, reconcileProjection), and one that
+		// cannot commit leaves the op open for the next attempt.
+		if err := e.projectLifecycle(ctx, lc, now, epicEventOf(state), true); err != nil {
+			return lc, err
+		}
 		if op != nil && op.Advance(state, now) {
 			if err := e.Store.PutEpicOp(*op); err != nil {
 				return lc, err
 			}
 		}
-		return lc, e.projectLifecycle(ctx, lc, now, epicEventOf(state), true)
+		return lc, nil
 	}
 	if op != nil && op.Advance(state, now) {
 		if err := e.Store.PutEpicOp(*op); err != nil {

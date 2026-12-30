@@ -726,6 +726,7 @@ func (e Env) sweepHub(ctx context.Context, hub core.HubKey, tracker *attentionRi
 	e.backfillHandBacks(ctx, hub, tracker)
 	if tracker.dueRecovery(hub.Dir(), e.Now(), attentionRecoverEvery) {
 		e.recoverInterventions(ctx, hub)
+		e.reconcileProjection(ctx, hub)
 	}
 	active := map[string]struct{}{}
 	err := e.sweepRings(ctx, hub, tracker, active)
