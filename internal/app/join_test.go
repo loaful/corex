@@ -136,7 +136,7 @@ func TestStealthAgentsTakeNoCrew(t *testing.T) {
 }
 
 // Joining as the role an Epic's policy names its lead makes the agent the
-// lead, whose join starts the session's watcher.
+// lead, whose join starts the Hub supervisor.
 func TestJoiningAsTheLeadStartsItsWatcher(t *testing.T) {
 	e, _ := joinWorld(t, "Window 1a2b")
 	if err := e.Store.PutSessionPolicy(epicPolicy("session:s", fakeServer, "", "claude-90", e.Now())); err != nil {
@@ -152,11 +152,11 @@ func TestJoiningAsTheLeadStartsItsWatcher(t *testing.T) {
 		t.Fatal(err)
 	}
 	for end := time.Now().Add(3 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-		if b, _ := os.ReadFile(started); strings.Contains(string(b), "watch") {
+		if b, _ := os.ReadFile(started); strings.Contains(string(b), "supervise") {
 			return
 		}
 		if time.Now().After(end) {
-			t.Fatal("joining as the lead did not start its watcher")
+			t.Fatal("joining as the lead did not start its supervisor")
 		}
 	}
 }
