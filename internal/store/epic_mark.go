@@ -68,12 +68,32 @@ func (s Store) EpicStop(id string) (EpicStop, bool, error) {
 	return st, ok, err
 }
 
-// PutEpicStop records st as its session's standing stop.
+// Same reports whether two stops are the same stop of an Epic: a stop's
+// identity is when it was set and by whom.
+func (st EpicStop) Same(o EpicStop) bool {
+	return st.At.Equal(o.At) && st.By == o.By
+}
+
+// PutEpicStop records st as its session's standing stop, under the stop's
+// change lock: a stop is set, cleared, and recorded as cleared one at a time.
 func (s Store) PutEpicStop(st EpicStop) error {
 	if st.SessionID == "" {
 		return errors.New("a stop needs its Epic's session")
 	}
+	unlock, err := s.lockStopChange(context.Background(), st.SessionID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	return writeJSON(s.P.stopPath(st.SessionID), st)
+}
+
+// lockStopChange serialises the transitions of an Epic's stop (setting it,
+// clearing it, and recording what cleared it) for the file I/O alone. It is
+// not LockEpicStop: a message to the lead holds that one across its whole
+// send, and a prompt that resumes an Epic mid-send must not wait for it.
+func (s Store) lockStopChange(ctx context.Context, id string) (func(), error) {
+	return fsutil.Flock(ctx, s.P.stopPath(id)+".change")
 }
 
 // LockEpicStop makes a stop of the Epic session id and a message to its lead
@@ -119,21 +139,75 @@ func (s Store) EpicStopEnd(id string) (EpicStopEnd, bool, error) {
 }
 
 // EndEpicStop ends the standing stop of the Epic session id, if there is one,
-// recording what cleared it (c) and when (at): the record is kept whole in
+// recording what cleared it (by) and when (at): the record is kept whole in
 // one file before the stop is gone, so a stop that no longer stands was
 // cleared by the name the record carries, and its clear is atomic with it.
-func (s Store) EndEpicStop(id string, c StopClearer, at time.Time) error {
+// A stop already gone is left as it is, record and all.
+func (s Store) EndEpicStop(ctx context.Context, id string, by StopClearer, at time.Time) error {
+	unlock, err := s.lockStopChange(ctx, id)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	st, ok, err := s.EpicStop(id)
 	if err != nil || !ok {
 		return err
 	}
-	if c.Op == "" && c.Agent == "" {
+	return s.endEpicStop(id, st, by, at)
+}
+
+// EndEpicStopIf ends the standing stop of the Epic session id only when it is
+// still expect: under the stop's change lock the stop is read, compared, and
+// cleared with the record of what cleared it, in one transition. cleared
+// reports whether this call cleared it; clearedBy names what cleared it when
+// this call did not — the recorded clearer when another cleared that very
+// stop first, and the zero clearer when the stop then standing is another
+// one or none stands.
+func (s Store) EndEpicStopIf(ctx context.Context, id string, expect EpicStop, by StopClearer, at time.Time) (cleared bool, clearedBy StopClearer, err error) {
+	unlock, err := s.lockStopChange(ctx, id)
+	if err != nil {
+		return false, clearedBy, err
+	}
+	defer unlock()
+	st, ok, err := s.EpicStop(id)
+	if err != nil {
+		return false, clearedBy, err
+	}
+	if !ok {
+		end, has, err := s.EpicStopEnd(id)
+		if err != nil {
+			return false, clearedBy, err
+		}
+		if has && end.Stop.Same(expect) {
+			return false, end.Cleared, nil
+		}
+		return false, clearedBy, nil
+	}
+	if !st.Same(expect) {
+		return false, clearedBy, nil
+	}
+	if err := s.endEpicStop(id, st, by, at); err != nil {
+		return false, clearedBy, err
+	}
+	return true, by, nil
+}
+
+// endEpicStop writes the record of the stop st of the Epic session id being
+// cleared by by at at, and takes the stop away. The caller holds the stop's
+// change lock.
+func (s Store) endEpicStop(id string, st EpicStop, by StopClearer, at time.Time) error {
+	if by.Op == "" && by.Agent == "" {
 		return errors.New("a cleared stop needs what cleared it: an Operator's operation or an agent")
 	}
-	if c.Op != "" && c.Hub == "" {
+	if by.Op != "" && by.Hub == "" {
 		return errors.New("an Operator's operation clearing a stop names its Hub")
 	}
-	end := EpicStopEnd{SessionID: id, Stop: st, Cleared: c, At: at.UTC()}
+	end := EpicStopEnd{SessionID: id, Stop: st, Cleared: by, At: at.UTC()}
+	if old, has, err := s.EpicStopEnd(id); err == nil && has {
+		// A later corex's members of the record stay when a stop is cleared
+		// again.
+		end.Unknown = old.Unknown
+	}
 	if err := writeJSON(s.P.stopEndPath(id), end); err != nil {
 		return err
 	}

@@ -416,7 +416,6 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 	// says what became of the answer that claimed it (claimState). Nothing
 	// is claimed until the reply can be kept and mailed, so an operation is
 	// never left holding a claim for a reply that was refused or never sent.
-	var myClaim *store.InterventionClaim
 	if answer != "" {
 		e.noteInterventionOfAttention(ctx, res.Epic, *parent)
 		mine, claim, err := e.claimAnswer(ctx, res.Epic, answer, name, q, e.Now())
@@ -427,7 +426,6 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 			res.Claim, res.Claimed = e.claimState(scope.hubDir, claim), false
 			return res, nil
 		}
-		myClaim = &claim
 		res.Claim, res.Claimed = claimSending, true
 	}
 	var x store.HubInboxEntry
@@ -463,14 +461,12 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 		// Never sent: it needs a live lead to take it.
 		return res, leadErr
 	}
-	note, restoreStop, err := e.liftStop(res.Epic, store.StopClearer{Op: name, Hub: scope.hubDir})
+	note, restoreStop, err := e.liftStop(ctx, res.Epic, store.StopClearer{Op: name, Hub: scope.hubDir})
 	if err != nil {
+		if _, refused := fault.As(err); refused {
+			return res, err
+		}
 		return res, fmt.Errorf("the message is inbox entry %d; ending the Epic's stop before mailing %s failed: %w", x.Seq, lead.Handle, err)
-	}
-	if note == "" && myClaim != nil && myClaim.EndedStop != nil {
-		// The stop this answer ended is already gone (a send interrupted
-		// after ending it): the lead is told of it as the first would have.
-		note = stopNote(*myClaim.EndedStop)
 	}
 	defer func() {
 		if res.MsgID == "" {

@@ -692,7 +692,7 @@ func TestAnAnswerThatEndedTheStopGoesOnAfterItsSendDied(t *testing.T) {
 		}
 		// The process died after ending the stop, before recording any attempt:
 		// the clear is the reply's own operation's.
-		if err := e.Store.EndEpicStop("session:e", store.StopClearer{Op: "card-1", Hub: hub}, e.Now()); err != nil {
+		if err := e.Store.EndEpicStop(context.Background(), "session:e", store.StopClearer{Op: "card-1", Hub: hub}, e.Now()); err != nil {
 			t.Fatal(err)
 		}
 		req := HubSendRequest{Hub: hub, ReplyTo: q.Seq, Body: "main", OpID: "card-1", Expect: fence(src, id, true)}
@@ -817,7 +817,7 @@ func TestAResumedStopIsNotTheAnswersToHaveEnded(t *testing.T) {
 	}
 	// The Epic resumed by a prompt (resumeStopped): the clear records the
 	// agent that made it, not any operation.
-	if err := e.Store.EndEpicStop("session:e", store.StopClearer{Agent: "agy-05"}, e.Now()); err != nil {
+	if err := e.Store.EndEpicStop(ctx, "session:e", store.StopClearer{Agent: "agy-05"}, e.Now()); err != nil {
 		t.Fatal(err)
 	}
 	res, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: q.Seq, Body: "main", OpID: "card-1", Expect: fence(src, id, true)})
@@ -868,5 +868,59 @@ func TestALegacyRelayWithoutItsGenerationFailsClosed(t *testing.T) {
 	}
 	if ids, _ := amq.IDs(e.Paths.Root(), "agy-05", amq.BoxUnread); len(ids) != 1 {
 		t.Fatalf("the retry mailed again: %v", ids)
+	}
+}
+
+// The clear of a stop is conditional on the stop the message read: a prompt
+// that resumes the Epic between that read and the clear takes the clear, the
+// record names the prompt's agent and no operation, and the message is
+// refused stopped_changed before anything is mailed or noted. The retry is
+// refused the same way: the stop it expected was never its to have ended.
+func TestAPromptThatResumesTheStopMidSendTakesTheClear(t *testing.T) {
+	e, hub := relayWorld(t)
+	ctx := context.Background()
+	q, src, id := askRow(t, e, hub, "session:e", "Which branch?", "ask-1")
+	stop := store.EpicStop{SessionID: "session:e", By: "claude-02", At: time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)}
+	if err := e.Store.PutEpicStop(stop); err != nil {
+		t.Fatal(err)
+	}
+	now := e.Now
+	prompted := false
+	// The prompt resumes the Epic when the send takes the time of its clear:
+	// after it read the stop, before it clears it.
+	e.Now = func() time.Time {
+		if !prompted {
+			if _, has, err := e.Store.HubInboxByKey(hub, "operator:card-1"); err == nil && has {
+				prompted = true
+				if err := e.Store.EndEpicStop(context.Background(), "session:e", store.StopClearer{Agent: "agy-05"}, now()); err != nil {
+					t.Errorf("the prompt's clear: %v", err)
+				}
+			}
+		}
+		return now()
+	}
+	req := HubSendRequest{Hub: hub, ReplyTo: q.Seq, Body: "main", OpID: "card-1", Expect: fence(src, id, true)}
+	res, err := e.SendToLead(ctx, userEnv, req)
+	if !prompted {
+		t.Fatalf("the prompt never ran mid-send: %+v %v", res, err)
+	}
+	if codeOf(err) != fault.Conflict || reasonOf(err) != reasonStoppedChanged || res.MsgID != "" {
+		t.Fatalf("the send whose stop a prompt took meanwhile: %+v %v", res, err)
+	}
+	if ids, _ := amq.IDs(e.Paths.Root(), "agy-05", amq.BoxUnread); len(ids) != 0 {
+		t.Fatalf("the refused send mailed: %v", ids)
+	}
+	end, ok, err := e.Store.EpicStopEnd("session:e")
+	if err != nil || !ok || end.Cleared.Agent != "agy-05" || end.Cleared.Op != "" || !end.Stop.Same(stop) {
+		t.Fatalf("the record of the clear: %+v %v %v", end, ok, err)
+	}
+	if _, err := e.SendToLead(ctx, userEnv, req); codeOf(err) != fault.Conflict || reasonOf(err) != reasonStoppedChanged {
+		t.Fatalf("the retry after the prompt's clear: %v", err)
+	}
+	if ids, _ := amq.IDs(e.Paths.Root(), "agy-05", amq.BoxUnread); len(ids) != 0 {
+		t.Fatalf("the retry mailed: %v", ids)
+	}
+	if it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q); it.Status != store.InterventionOpen {
+		t.Fatalf("the question after the refusal: %+v", it)
 	}
 }
