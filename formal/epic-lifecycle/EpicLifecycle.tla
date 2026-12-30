@@ -1906,7 +1906,7 @@ CommitRework ==
     /\ ~closingFence
     /\ lcState[PrimarySession] # "closed"
     /\ reworkPending > 0
-    /\ reworkSeq' = IF LatestHBSeq > ActiveReworkSeq THEN LatestHBSeq ELSE ActiveReworkSeq
+    /\ reworkSeq' = ActiveReworkSeq
     /\ reworkPending' = 0
     /\ UNCHANGED <<coreVars, slotVars, grantVars, attentionVars, closeOpPin, closeCurPin>>
 

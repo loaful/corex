@@ -955,7 +955,7 @@ func (e Env) replySettled(ctx context.Context, dir string, x store.HubInboxEntry
 	unresolved := len(live) == 0
 	if !unresolved {
 		var recovered bool
-		_, _, _, recovered, unresolved = e.reconcileReply(ctx, dir, r, live)
+		_, _, _, recovered, _, unresolved = e.reconcileReply(ctx, dir, r, live)
 		if recovered {
 			return true, nil
 		}

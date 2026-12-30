@@ -317,6 +317,45 @@ func TestReworkFenceCommitPointAndFailedRelayRetry(t *testing.T) {
 			t.Fatalf("lifecycle after settleRework(true) = (rework=%d pending=%d) err=%v, want (1, 0)", lc.ReworkSeq, lc.ReworkPending, err)
 		}
 	})
+
+	t.Run("pre-hand-back send finishing after Seq 1 does not invalidate Seq 1", func(t *testing.T) {
+		e, personal, lead, closer := handBackWorld(t)
+		fakeAMQ, ok := e.AMQ.(*amq.Fake)
+		if !ok {
+			t.Skip("requires amq.Fake")
+		}
+		// Interleave: a plain operator send begins BEFORE any hand-back exists
+		// (beganRework=false), and while AMQ delivery is in flight the lead
+		// records hand-back Seq 1. Completing the send must NOT promote
+		// ReworkSeq to 1 or block close on Seq 1.
+		var hbErr error
+		once := false
+		fakeAMQ.Fail = func(op string, _ []string) error {
+			if op == "send" && !once {
+				once = true
+				_, _, hbErr = recordPinned(e, lead, HandBackRequest{Body: report, OpID: "hb-during-send"})
+			}
+			return nil
+		}
+		if res, err := asPane(e, "block:me").SendToLead(ctx, personal, HubSendRequest{Session: "session:epic", Body: "pre-hand-back note", OpID: "note-before-hb"}); err != nil || res.MsgID == "" {
+			t.Fatalf("pre-hand-back SendToLead = %+v err=%v", res, err)
+		}
+		if hbErr != nil {
+			t.Fatalf("hand-back during send: %v", hbErr)
+		}
+		// Calling CommitRework directly when ReworkPending == 0 is also a no-op.
+		if err := e.settleRework(ctx, "session:epic", true); err != nil {
+			t.Fatal(err)
+		}
+		lc, _, err := e.Store.EpicLifecycle("session:epic")
+		if err != nil || lc.ReworkSeq != 0 || lc.ReworkPending != 0 {
+			t.Fatalf("lifecycle after pre-hand-back send = (rework=%d pending=%d) err=%v, want (0, 0)", lc.ReworkSeq, lc.ReworkPending, err)
+		}
+		closed, err := closeEpic(e, closer, CloseRequest{Session: "session:epic", Asked: "close it", Force: true, HandBack: 1})
+		if err != nil || closed.LifecycleState != store.EpicClosed {
+			t.Fatalf("close on Seq 1 after pre-hand-back send = %+v err=%v, want closed", closed, err)
+		}
+	})
 }
 
 // Concurrent rework (SendToLead) and close (CloseEpicFor), and concurrent

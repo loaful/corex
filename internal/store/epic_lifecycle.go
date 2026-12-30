@@ -247,17 +247,18 @@ func (l *EpicLifecycle) BeginRework(at time.Time) bool {
 	return true
 }
 
-// CommitRework promotes any in-flight rework fence (and optionally the latest
-// hand-back when recovering a previously delivered relay) to settled ReworkSeq.
+// CommitRework promotes an in-flight rework fence (ReworkPending) to settled
+// ReworkSeq. It is a no-op when ReworkPending is 0 so a plain relay started
+// before any hand-back cannot retroactively invalidate a hand-back recorded
+// while AMQ delivery was in flight.
 func (l *EpicLifecycle) CommitRework(at time.Time) bool {
-	target := l.ActiveReworkSeq()
-	if latest, ok := l.LatestHandBack(); ok && latest.Seq > target {
-		target = latest.Seq
-	}
-	if l.ReworkPending == 0 && target == l.ReworkSeq {
+	if l.ReworkPending == 0 {
 		return false
 	}
-	l.ReworkSeq, l.ReworkPending = target, 0
+	if l.ReworkPending > l.ReworkSeq {
+		l.ReworkSeq = l.ReworkPending
+	}
+	l.ReworkPending = 0
 	if at.After(l.UpdatedAt) {
 		l.UpdatedAt = at
 	}
