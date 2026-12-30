@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/loaful/corex/internal/amq"
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/fault"
 	"github.com/loaful/corex/internal/store"
@@ -1662,5 +1664,108 @@ func TestAnAskRetryCannotUndoAHandBack(t *testing.T) {
 		Expect: fence(src, x.ID, false)})
 	if err == nil || !strings.Contains(err.Error(), "was resolved (superseded)") || res.Claimed || res.MsgID != "" {
 		t.Fatalf("a fresh fenced answer to the superseded question: %+v %v", res, err)
+	}
+}
+
+// legacyRelay stages an operator row kept before delivery tokens (no token,
+// no receipt) answering q, and in the lead's mailbox the relay it made.
+func legacyRelay(t *testing.T, e Env, key core.SessionKey, hub string, q store.HubInboxEntry, withStore bool) store.HubInboxEntry {
+	t.Helper()
+	ctx := context.Background()
+	r, _, err := e.Store.AppendHubInbox(ctx, hub, store.HubInboxEntry{Epic: key.SessionID, HubKey: core.NewHubKey(fakeServer, hub),
+		Kind: store.InboxOperator, Body: "postgres", InReplyTo: q.Seq, By: core.UserHandle, DedupeKey: "operator:old-reply"}, e.Now())
+	if err != nil || r.Delivery != "" {
+		t.Fatalf("the legacy reply row: %+v %v", r, err)
+	}
+	rc := map[string]any{relayContextKey: map[string]any{"hub": hub, "seq": r.Seq}}
+	if withStore {
+		gen, err := e.Store.HubInboxStoreID(ctx, hub)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rc[relayContextKey].(map[string]any)["store"] = gen
+	}
+	raw, err := json.Marshal(rc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.post(ctx, Outgoing{From: q.By, To: []core.Handle{q.By}, Check: true, Context: raw,
+		Op:   core.Operation{Kind: core.OpOperatorRelay, System: true, Hub: core.NewHubKey(fakeServer, hub)},
+		Args: []string{"--allow-self", "--labels", amq.SystemLabel, "--thread", "hub/e/legacy", "--subject", "operator hub:1: postgres", "--body", "postgres"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// A sweep that recovers a question whose legacy reply has no token finds the
+// relay it made in the lead's mailbox by the Hub, seq and generation the
+// relay names: the question is recorded answered and takes no second answer.
+func TestARecoveredQuestionWhoseLegacyReplyWasMailedIsAnswered(t *testing.T) {
+	e, _, key, hub := askWorld(t)
+	ctx := context.Background()
+	q := stageUnrecordedQuestion(t, e, key.SessionID, hub)
+	legacyRelay(t, e, key, hub, q, true)
+	if err := e.sweepHub(ctx, core.NewHubKey(fakeServer, hub), nil); err != nil {
+		t.Fatalf("the sweep: %v", err)
+	}
+	x := rowIntervention(t, e, key.SessionID, store.InterventionLeadQuestion, q)
+	if x.Status != store.InterventionResolved || x.ResolvedReason != resolveAnswered {
+		t.Fatalf("the question the sweep recovered from a legacy mailed reply: %+v", x)
+	}
+	e.Ancestors = func() ([]proc, error) { return []proc{{PID: 1 << 29, Name: "corex"}}, nil }
+	src := sourceOfRow(t, q)
+	res, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: q.Seq, Body: "sqlite", OpID: "card-20", Expect: fence(src, x.ID, false)})
+	if err == nil || !strings.Contains(err.Error(), "was resolved (answered)") || res.MsgID != "" {
+		t.Fatalf("a fresh fenced answer to the answered question: %+v %v", res, err)
+	}
+}
+
+// A legacy relay that names no inbox generation is ambiguous: the sweep keeps
+// the reply's operation holding the occurrence, and a fresh fenced answer
+// sends nothing.
+func TestARecoveredQuestionWhoseLegacyRelayIsAmbiguousKeepsTheClaim(t *testing.T) {
+	e, _, key, hub := askWorld(t)
+	ctx := context.Background()
+	q := stageUnrecordedQuestion(t, e, key.SessionID, hub)
+	legacyRelay(t, e, key, hub, q, false)
+	if err := e.sweepHub(ctx, core.NewHubKey(fakeServer, hub), nil); err != nil {
+		t.Fatalf("the sweep: %v", err)
+	}
+	x := rowIntervention(t, e, key.SessionID, store.InterventionLeadQuestion, q)
+	if x.Status != store.InterventionOpen || x.Answer == nil || x.Answer.Op != "old-reply" {
+		t.Fatalf("the question the sweep recovered beside an ambiguous legacy relay: %+v", x)
+	}
+	e.Ancestors = func() ([]proc, error) { return []proc{{PID: 1 << 29, Name: "corex"}}, nil }
+	src := sourceOfRow(t, q)
+	res, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: q.Seq, Body: "sqlite", OpID: "card-21", Expect: fence(src, x.ID, false)})
+	if err != nil || res.Claimed || res.MsgID != "" {
+		t.Fatalf("another operation's answer beside an ambiguous legacy relay: %+v %v", res, err)
+	}
+}
+
+// A targeted reply of unknown outcome is provisional: a hand-back numbered
+// after the question it answers still supersedes it, so the sweep records the
+// question resolved and the human is not asked it again.
+func TestAHandBackSupersedesAQuestionWithAnUncertainAttempt(t *testing.T) {
+	e, _, key, hub := askWorld(t)
+	ctx := context.Background()
+	q := stageUnrecordedQuestion(t, e, key.SessionID, hub)
+	if _, _, err := e.Store.AppendHubInbox(ctx, hub, store.HubInboxEntry{Epic: key.SessionID, HubKey: core.NewHubKey(fakeServer, hub),
+		Kind: store.InboxOperator, Body: "postgres", InReplyTo: q.Seq, By: core.UserHandle, DedupeKey: "operator:card-30", Delivery: "tok-r16-1"}, e.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Store.PutHubInboxDelivery(hub, "tok-r16-1", store.HubInboxDelivery{State: store.DeliveryAttempted, AttemptedTo: []core.Handle{q.By}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.RecordHandBackWith(ctx, Location{Block: "block:lead"}, HandBackRequest{Body: "Done."}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.sweepHub(ctx, core.NewHubKey(fakeServer, hub), nil); err != nil {
+		t.Fatalf("the sweep: %v", err)
+	}
+	x := rowIntervention(t, e, key.SessionID, store.InterventionLeadQuestion, q)
+	if x.Status != store.InterventionResolved || x.ResolvedReason != resolveSuperseded {
+		t.Fatalf("the question the sweep recovered after a hand-back: %+v", x)
 	}
 }

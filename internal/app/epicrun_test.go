@@ -378,3 +378,53 @@ func TestACloseRetryResolvesItsInterventions(t *testing.T) {
 		t.Fatalf("the lifecycle after the retried close: %+v", st.Lifecycle)
 	}
 }
+
+// A stop whose projection failed while the Epic lived is no change after the
+// Epic's removal: the sweep that reconciles a closed Epic leaves its record
+// and its Hub journal as the close left them, and the stop latch stays where
+// the stop wrote it.
+func TestNoStopUpsertAfterTheEpicIsRemoved(t *testing.T) {
+	e, _, key, hub := askWorld(t)
+	ctx := context.Background()
+	user := fromUser(e)
+	op := mustResolveOperator(t, user, userEnv)
+	if _, err := e.AskUser(ctx, leadShell, AskRequest{Question: "Which database?"}); err != nil {
+		t.Fatal(err)
+	}
+	path := e.Paths.StatePath(key.SessionID)
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
+	if _, err := e.StopEpicFor(ctx, op, StopRequest{Session: key.SessionID, Hub: hub}); err == nil {
+		t.Fatal("the stop reported success while its projection could not commit")
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, stands, err := e.Store.EpicStop(key.SessionID); err != nil || !stands {
+		t.Fatalf("the stop latch the failed projection left: %v %v", stands, err)
+	}
+	if _, err := e.CloseEpicFor(ctx, op, CloseRequest{Session: key.SessionID, Hub: hub, Force: true, Asked: "close the test Epic"}); err != nil {
+		t.Fatalf("the close: %v", err)
+	}
+	entries, cursor, _, err := e.Store.JournalSince(hub, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.sweepHub(ctx, core.NewHubKey(fakeServer, hub), nil)
+	after, _, _, err := e.Store.JournalSince(hub, cursor, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after) != 0 {
+		t.Fatalf("the sweep noted the removed Epic: %+v (before: %+v)", after, entries)
+	}
+	st, _, err := e.Store.EpicStateOf(key.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Stopped != nil || st.Lifecycle == nil || st.Lifecycle.State != store.EpicClosed {
+		t.Fatalf("the record after the sweep: %+v", st)
+	}
+}

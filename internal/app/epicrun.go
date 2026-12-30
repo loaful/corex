@@ -141,23 +141,29 @@ func (e Env) projectLifecycle(ctx context.Context, session string, at time.Time)
 
 // projectStop commits the Epic's stop latch as it stands now, when the record
 // does not say so already: a stop that began is `epic_stopped`, one that ended
-// is `epic_resumed`. The latch itself stays where the writers read it
+// is `epic_resumed`. The latch and the lifecycle are read inside the commit,
+// and a record whose Epic is closed takes no stop change: a close is terminal,
+// so a stop latch a failed projection left behind never becomes an upsert
+// after the Epic's removal. The latch itself stays where the writers read it
 // (store.EpicStop); what this adds is the commit that makes it a change of the
 // projection.
 func (e Env) projectStop(ctx context.Context, session string, at time.Time) error {
-	stop, stands, err := e.Store.EpicStop(session)
-	if err != nil {
-		return err
-	}
-	state, _, err := e.Store.EpicStateOf(session)
-	if err != nil {
-		return err
-	}
-	change, applies := stopChange(stands, stop, state.Stopped)
-	if !applies {
-		return nil
-	}
 	return e.commitProjection(ctx, session, at, func(x *store.EpicState, targets []string) error {
+		lc, ok, err := e.Store.EpicLifecycle(session)
+		if err != nil {
+			return err
+		}
+		if ok && lc.State == store.EpicClosed {
+			return nil
+		}
+		stop, stands, err := e.Store.EpicStop(session)
+		if err != nil {
+			return err
+		}
+		change, applies := stopChange(stands, stop, x.Stopped)
+		if !applies {
+			return nil
+		}
 		if !stands {
 			x.Stopped = nil
 		} else {

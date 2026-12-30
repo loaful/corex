@@ -769,28 +769,33 @@ func (e Env) recoveredResolution(ctx context.Context, dir string, x store.HubInb
 		settles = resolveAnswered
 	case store.InterventionLeadFlag:
 		settles = resolveDisposed
-	}
-	if settles != "" {
-		for _, r := range entries {
-			if r.Kind != store.InboxOperator || r.Epic != x.Epic || r.InReplyTo != x.Seq {
-				continue
-			}
-			delivered, claim := e.replySettled(ctx, dir, r, x.By)
-			if delivered {
-				return settles, r.At, nil
-			}
-			if claim != nil {
-				return "", time.Time{}, claim
-			}
-		}
-	}
-	if kind != store.InterventionLeadQuestion && kind != store.InterventionLeadFlag {
+	default:
 		return "", time.Time{}, nil
+	}
+	// A reply that reached its lead answers the row, whatever came after: it
+	// is definitive. One whose outcome is not known only holds the occurrence
+	// while nothing since settles it — a hand-back numbered after the row is
+	// the later word, and supersedes the question it was asked about.
+	var claim *store.InterventionAnswer
+	for _, r := range entries {
+		if r.Kind != store.InboxOperator || r.Epic != x.Epic || r.InReplyTo != x.Seq {
+			continue
+		}
+		delivered, held := e.replySettled(ctx, dir, r, x.By)
+		if delivered {
+			return settles, r.At, nil
+		}
+		if held != nil && claim == nil {
+			claim = held
+		}
 	}
 	for _, r := range entries {
 		if r.Kind == store.InboxHandBack && r.Epic == x.Epic && r.StoreID == x.StoreID && r.Seq > x.Seq {
 			return resolveSuperseded, r.At, nil
 		}
+	}
+	if claim != nil {
+		return "", time.Time{}, claim
 	}
 	return "", time.Time{}, nil
 }
@@ -805,9 +810,15 @@ func (e Env) replySettled(ctx context.Context, dir string, r store.HubInboxEntry
 	if r.DeliveryState == store.DeliveryDelivered || r.MsgID != "" {
 		return true, nil
 	}
-	if r.Delivery == "" || (r.DeliveryState != store.DeliveryAttempted && r.DeliveryState != store.DeliveryUncertain) {
+	if r.Delivery != "" && r.DeliveryState != store.DeliveryAttempted && r.DeliveryState != store.DeliveryUncertain {
+		// Kept before delivery and never attempted: nothing was mailed.
 		return false, nil
 	}
+	// A token-bearing attempt that may have landed, and a legacy reply kept
+	// before delivery tokens (no token, no receipt) whose relay the lead's
+	// mailbox may hold: reconcileReply finds the relay by token, or for a
+	// legacy reply by the Hub, seq and generation of the inbox that numbered
+	// it, and reports an ambiguous old relay as unresolved.
 	var live []core.Handle
 	if lead != "" {
 		live = []core.Handle{lead}
