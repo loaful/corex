@@ -115,15 +115,23 @@ type EpicLifecycle struct {
 	// each project, by the project's name: changed hands or already the holder's.
 	// It stays the project of a task that names the Epic by its session id, so
 	// that the task's clock stays stopped. None for an Epic never taken up.
-	Taken     map[string]time.Time `json:"taken,omitempty"`
-	Crew      string               `json:"crew,omitempty"`
-	OpenOpID  string               `json:"open_op_id,omitempty"`
-	CloseOpID string               `json:"close_op_id,omitempty"`
-	State     string               `json:"state"`
-	OpenedAt  time.Time            `json:"opened_at,omitzero"`
-	ClosedAt  *time.Time           `json:"closed_at,omitempty"`
-	UpdatedAt time.Time            `json:"updated_at"`
-	HandBacks []HandBackRef        `json:"hand_backs,omitempty"`
+	Taken map[string]time.Time `json:"taken,omitempty"`
+	Crew  string               `json:"crew,omitempty"`
+	// Ref is an optional opaque external reference supplied on `epic open --ref`.
+	// corex stores and echoes it without ever parsing or interpreting its value.
+	Ref       string        `json:"ref,omitempty"`
+	OpenOpID  string        `json:"open_op_id,omitempty"`
+	CloseOpID string        `json:"close_op_id,omitempty"`
+	State     string        `json:"state"`
+	OpenedAt  time.Time     `json:"opened_at,omitzero"`
+	ClosedAt  *time.Time    `json:"closed_at,omitempty"`
+	UpdatedAt time.Time     `json:"updated_at"`
+	HandBacks []HandBackRef `json:"hand_backs,omitempty"`
+	// ReworkSeq is the highest HandBackRef.Seq superseded by accepted
+	// post-hand-back operator rework. While latest.Seq <= ReworkSeq, closing on
+	// that hand-back fails with Conflict and a subsequent hand-back (even with
+	// identical report bytes) advances Seq so fresh confirmation is required.
+	ReworkSeq int `json:"rework_seq,omitempty"`
 	// ClosedLinks records the grants that were effective and automatically
 	// unlinked when the Epic closed, so `epic list --include-closed` authorizes
 	// archived views strictly from grants effective at close rather than
@@ -213,6 +221,20 @@ func (l EpicLifecycle) LatestHandBack() (latest HandBackRef, ok bool) {
 		}
 	}
 	return latest, ok
+}
+
+// NoteRework marks the lifecycle's latest recorded hand-back as superseded by
+// accepted post-hand-back operator rework. It reports whether ReworkSeq moved.
+func (l *EpicLifecycle) NoteRework(at time.Time) bool {
+	latest, ok := l.LatestHandBack()
+	if !ok || latest.Seq <= l.ReworkSeq {
+		return false
+	}
+	l.ReworkSeq = latest.Seq
+	if at.After(l.UpdatedAt) {
+		l.UpdatedAt = at
+	}
+	return true
 }
 
 func (p Paths) lifecyclePath(id string) string {
@@ -343,6 +365,7 @@ type EpicOpRecord struct {
 	SessionID   string `json:"session_id"`
 	// Name is the Epic an open asked for, its session's label.
 	Name   string `json:"name,omitempty"`
+	Ref    string `json:"ref,omitempty"`
 	Server string `json:"server,omitempty"`
 	// HubDirs are the Hubs a close's Epic was of when it was recorded, by
 	// its lifecycle and its links: what a retry's --hub is held to after

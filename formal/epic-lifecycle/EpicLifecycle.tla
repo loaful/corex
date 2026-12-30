@@ -57,7 +57,8 @@ CONSTANTS
     MaxLeases,        \* Upper bound on git-slot occupancies minted (e.g. 3)
     Amends,           \* Amendments proposed for PrimarySession's grant ({} leaves them out; goal 03)
     MaxRev,           \* Upper bound on PrimarySession's grant revisions (r1 is the opening)
-    MaxAttention      \* Upper bound on bounded Hub attention keeps modelled for PrimarySession
+    MaxAttention,     \* Upper bound on bounded Hub attention keeps modelled for PrimarySession
+    ModelRework       \* TRUE to model accepted post-hand-back rework fence (reworkSeq)
 
 NONE == "none"
 
@@ -218,7 +219,8 @@ VARIABLES
     \* goal 03 S2; internal/app/close.go refuseHandBackMismatch)
     \* ---------------------------------------------------------------------
     closeOpPin,          \* [CloseOps -> Pins]: EpicOpRecord.ExpectedSeq/ExpectedDigest
-    closeCurPin          \* Pins: the in-flight unkeyed close's pin (NOPIN for a keyed one, whose pin is its record's)
+    closeCurPin,         \* Pins: the in-flight unkeyed close's pin (NOPIN for a keyed one, whose pin is its record's)
+    reworkSeq            \* 0..MaxSeq: EpicLifecycle.ReworkSeq on PrimarySession (accepted post-hand-back rework)
 
 coreVars == <<
     epicLock, openPC, openCurOp, openCurSess,
@@ -243,7 +245,7 @@ grantVars == <<grantHead, revOf, amState, amBase, closingFence, commitAfterFence
 
 attentionVars == <<attentionKept, attentionAfterFence>>
 
-pinVars == <<closeOpPin, closeCurPin>>
+pinVars == <<closeOpPin, closeCurPin, reworkSeq>>
 
 vars == <<coreVars, slotVars, grantVars, attentionVars, pinVars>>
 
@@ -275,6 +277,13 @@ PinMatches(s, p) ==
 HandBackPublished(s) ==
     IF s # PrimarySession \/ LatestHBSeq = 0 THEN TRUE
     ELSE storedHBSeq = LatestHBSeq /\ storedHBDigest = lcHBDigest[LatestHBSeq]
+
+\* HandBackNotReworked(s): the published hand-back of s has not been
+\* superseded by accepted post-hand-back rework (refuseStaleHandBack's
+\* hand_back_reworked).
+HandBackNotReworked(s) ==
+    IF s # PrimarySession \/ storedHBSeq = 0 THEN TRUE
+    ELSE storedHBSeq > reworkSeq
 
 \* CurClosePin: the pin of the close holding the lock: a keyed close's is
 \* its persisted record's (finishClose reads it from the op), an unkeyed
@@ -464,6 +473,7 @@ Init ==
     /\ attentionAfterFence = FALSE
     /\ closeOpPin = [c \in CloseOps |-> NOPIN]
     /\ closeCurPin = NOPIN
+    /\ reworkSeq = 0
 
 \* SettledOnClose: what close's VoidPending leaves of amendment a: one the
 \* chain approved is recorded approved (never void), any other pending one
@@ -1114,7 +1124,8 @@ HandBackSameReportBindOp(d, hop) ==
     /\ LatestHBSeq > 0
     /\ (storedHBSeq = 0 \/ HasHB(storedHBSeq, storedHBDigest))
     /\ LET latest == LatestHBSeq
-       IN /\ lcHBDigest[latest] = d
+       IN /\ latest > reworkSeq
+          /\ lcHBDigest[latest] = d
           /\ storedHBSeq = latest
           /\ storedHBDigest = d
           /\ hop # NONE
@@ -1150,11 +1161,11 @@ HandBackListInLifecycle(d, hop) ==
     /\ LatestHBSeq > 0
     /\ (storedHBSeq = 0 \/ HasHB(storedHBSeq, storedHBDigest))
     \* Op-id check (handback.go:176-189): if hop already accepted for any Seq,
-    \* mismatch is refused and replaced earlier Seq returns without modifying state.
-    /\ (hop = NONE \/ ~\E q \in SeqRange : hop \in lcHBOps[q] /\ (lcHBDigest[q] # d \/ q # LatestHBSeq))
+    \* mismatch or pre-rework op reuse is refused and replaced earlier Seq returns without modifying state.
+    /\ (hop = NONE \/ ~\E q \in SeqRange : hop \in lcHBOps[q] /\ (lcHBDigest[q] # d \/ q # LatestHBSeq \/ q <= reworkSeq))
     /\ LET latest == LatestHBSeq
            isUnstoredRetry == (lcHBDigest[latest] = d /\ (storedHBSeq # latest \/ storedHBDigest # d))
-           isNewReport     == (lcHBDigest[latest] # d)
+           isNewReport     == (lcHBDigest[latest] # d \/ (latest <= reworkSeq /\ (hop = NONE \/ ~\E q \in SeqRange : hop \in lcHBOps[q])))
        IN /\ (isUnstoredRetry \/ isNewReport)
           /\ LET targetSeq == IF isUnstoredRetry THEN latest ELSE latest + 1
              IN /\ targetSeq \in SeqRange
@@ -1248,7 +1259,7 @@ CloseStartWithOp(cid, s, p) ==
     /\ \/ /\ closeOpState[cid] = "closing"
           /\ closeOpSess[cid] = s
           /\ p = closeOpPin[cid]
-          /\ PinMatches(s, closeOpPin[cid])
+                  /\ PinMatches(s, closeOpPin[cid])
           /\ IF lcState[s] = "closed"
              THEN /\ IF ~(closeOpLinks[cid] \subseteq lcClosedLinks[s])
                      THEN /\ lcClosedLinks' = [lcClosedLinks EXCEPT ![s] = @ \cup closeOpLinks[cid]]
@@ -1257,7 +1268,8 @@ CloseStartWithOp(cid, s, p) ==
                           /\ UNCHANGED lcClosedLinks
                   /\ UNCHANGED <<epicLock, closePC, closeCurOp, closeCurSess, closeSnapLinks,
                                  openOpState, openOpSess, openOpPrior>>
-             ELSE /\ ~CloseAmbiguousCreatingOpen(s)
+             ELSE /\ ((s = PrimarySession /\ closingFence) \/ HandBackNotReworked(s))
+                  /\ ~CloseAmbiguousCreatingOpen(s)
                   /\ LET cands == CreatingOpenCandidatesForClose(s)
                      IN IF Cardinality(cands) = 1
                         THEN LET o == CHOOSE x \in cands : TRUE
@@ -1285,6 +1297,7 @@ CloseStartWithOp(cid, s, p) ==
                                  lcClosedLinks, openOpState, openOpSess, openOpPrior>>
              ELSE /\ IsCloseTarget(s)
                   /\ PinMatches(s, p)
+                  /\ ((s = PrimarySession /\ closingFence) \/ HandBackNotReworked(s))
                   /\ ~CloseAmbiguousCreatingOpen(s)
                   /\ LET cands == CreatingOpenCandidatesForClose(s)
                      IN IF Cardinality(cands) = 1
@@ -1310,7 +1323,7 @@ CloseStartWithOp(cid, s, p) ==
         lcHBDigest, lcHBOps, storedHBSeq, storedHBDigest, storedHBOp,
         createdByOp, maxLCRankSeen, everClosed, everSeqDigest, everHBOpSeq,
         hbPanicked, hbLostStored, revivedClosed, closeReviveOverlap, unlinkEffective,
-        slotVars, grantVars, attentionVars, closeCurPin
+        slotVars, grantVars, attentionVars, closeCurPin, reworkSeq
        >>
 
 \* CloseStartNoOp: unkeyed operator `epic close <session>` (OpID = "").
@@ -1325,6 +1338,7 @@ CloseStartNoOp(s, p) ==
     /\ lcState[s] # "closed"
     /\ IsCloseTarget(s)
     /\ PinMatches(s, p)
+    /\ ((s = PrimarySession /\ closingFence) \/ HandBackNotReworked(s))
     /\ closeCurPin' = p
     /\ ~CloseAmbiguousCreatingOpen(s)
     /\ LET cands == CreatingOpenCandidatesForClose(s)
@@ -1348,7 +1362,7 @@ CloseStartNoOp(s, p) ==
         closeOpState, closeOpSess, closeOpLinks,
         createdByOp, maxLCRankSeen, everClosed, everSeqDigest, everHBOpSeq,
         hbPanicked, hbLostStored, revivedClosed, closeReviveOverlap, unlinkEffective,
-        slotVars, grantVars, attentionVars, closeOpPin
+        slotVars, grantVars, attentionVars, closeOpPin, reworkSeq
        >>
 
 \* CloseFence: finishClose, under LockEpicLifecycle, writes closing.json
@@ -1356,17 +1370,18 @@ CloseStartNoOp(s, p) ==
 \* the published hand-back is the one the close's pin names (a keyed
 \* close's from its persisted record), checked fenced or not, and, unless
 \* a fence already stands, the lifecycle's latest hand-back is the
-\* published one (hand_back_unpublished, at every revision). From here no
-\* amendment is proposed or approved and no hand-back is recorded, even if
-\* the run dies before the kill and leaves the session live. The grant
-\* revision a hand-back declares against the head is checked in Go and not
-\* modelled; HandBackFrozenAfterFence is what makes the pre-fence checks
-\* enough. Maps to epic_lifecycle.go finishClose.
+\* published one (hand_back_unpublished, at every revision) and has not been
+\* superseded by accepted post-hand-back rework (hand_back_reworked). From
+\* here no amendment is proposed or approved, no rework is accepted, and no
+\* hand-back is recorded, even if the run dies before the kill and leaves the
+\* session live. The grant revision a hand-back declares against the head is
+\* checked in Go and not modelled; HandBackFrozenAfterFence is what makes the
+\* pre-fence checks enough. Maps to epic_lifecycle.go finishClose.
 CloseFence ==
     /\ epicLock = "close"
     /\ closePC = "op_recorded"
     /\ PinMatches(closeCurSess, CurClosePin)
-    /\ IF closeCurSess = PrimarySession /\ closingFence THEN TRUE ELSE HandBackPublished(closeCurSess)
+    /\ IF closeCurSess = PrimarySession /\ closingFence THEN TRUE ELSE (HandBackPublished(closeCurSess) /\ HandBackNotReworked(closeCurSess))
     /\ closePC' = "fenced"
     /\ IF closeCurSess = PrimarySession
        THEN closingFence' = TRUE
@@ -1525,7 +1540,7 @@ CloseWriteTombstone ==
         openOpState, openOpSess, openOpPrior, closeOpState, closeOpSess, closeOpLinks,
         createdByOp, everSeqDigest, everHBOpSeq,
         hbPanicked, hbLostStored, revivedClosed, closeReviveOverlap, unlinkEffective,
-        slotVars, grantVars, attentionVars, closeOpPin
+        slotVars, grantVars, attentionVars, closeOpPin, reworkSeq
        >>
 
 \* CloseFinishOp: marks the close op record "closed" AFTER lifecycle.json is
@@ -1572,7 +1587,7 @@ CloseCrashMidOp ==
         openOpState, openOpSess, openOpPrior, closeOpState, closeOpSess, closeOpLinks,
         createdByOp, maxLCRankSeen, everClosed, everSeqDigest, everHBOpSeq,
         hbPanicked, hbLostStored, revivedClosed, closeReviveOverlap, unlinkEffective,
-        slotVars, grantVars, attentionVars, closeOpPin
+        slotVars, grantVars, attentionVars, closeOpPin, reworkSeq
        >>
 
 \* =========================================================================
@@ -1860,6 +1875,20 @@ KeepAttention ==
     /\ attentionAfterFence' = (attentionAfterFence \/ closingFence \/ lcState[PrimarySession] = "closed")
     /\ UNCHANGED <<coreVars, slotVars, grantVars, pinVars>>
 
+\* AcceptRework: SendToLeadFor acquires LockEpicLifecycle, checks refuseClosed
+\* (~closingFence /\ lcState # "closed"), advances ReworkSeq to LatestHBSeq
+\* when a hand-back exists, and releases LockEpicLifecycle in one step.
+\* Maps to hubsend.go SendToLeadFor / markReworkLocked.
+AcceptRework ==
+    /\ ModelRework
+    /\ epicLock = "free"
+    /\ lcExists[PrimarySession]
+    /\ ~closingFence
+    /\ lcState[PrimarySession] # "closed"
+    /\ LatestHBSeq > reworkSeq
+    /\ reworkSeq' = LatestHBSeq
+    /\ UNCHANGED <<coreVars, slotVars, grantVars, attentionVars, closeOpPin, closeCurPin>>
+
 \* Done: valid quiescent step when LockEpicLifecycle is free (no lock-held
 \* process is stuck), so TLC still catches any lock-held deadlock while
 \* permitting valid terminal states (all sessions closed, or ambiguous opens
@@ -1924,6 +1953,7 @@ Next ==
     \/ \E a \in Amends, crash \in BOOLEAN : GrantApprove(a, crash)
     \/ \E a \in Amends : GrantDrop(a)
     \/ KeepAttention
+    \/ AcceptRework
     \/ Done
 
 Spec == Init /\ [][Next]_vars
@@ -2071,5 +2101,15 @@ NoAttentionAfterCloseFence == ~attentionAfterFence
 \* or PrimarySession is closed, attentionKept never changes.
 AttentionFrozenAfterFence ==
     [][(closingFence \/ lcState[PrimarySession] = "closed") => UNCHANGED attentionKept]_vars
+
+\* No close fences or closes PrimarySession on a hand-back superseded by
+\* accepted post-hand-back rework (reworkSeq >= storedHBSeq).
+NoCloseOnReworkedHandBack ==
+    /\ (closePC \in {"fenced", "settled", "killed", "links_persisted", "tombstone_written"} /\ closeCurSess = PrimarySession /\ storedHBSeq > 0) => storedHBSeq > reworkSeq
+    /\ (lcState[PrimarySession] = "closed" /\ storedHBSeq > 0) => storedHBSeq > reworkSeq
+
+\* Once a close fences or closes PrimarySession, reworkSeq never advances.
+ReworkFrozenAfterFence ==
+    [][(closingFence \/ lcState[PrimarySession] = "closed") => UNCHANGED reworkSeq]_vars
 
 =============================================================================

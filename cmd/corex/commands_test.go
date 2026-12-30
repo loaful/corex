@@ -420,9 +420,14 @@ func TestEpicRejectsBadUsage(t *testing.T) {
 		{[]string{"epic", "open", "x", "-c", dir, "--asked", "go"}, 2, "usage"},
 		{[]string{"epic", "open", "x", "--cwd", dir, "--asked", "go", "--op-id", strings.Repeat("x", 257)}, 2, "invalid_input"},
 		{[]string{"epic", "open", "x", "--cwd", dir, "--asked", "go", "--op-id", "a‮b"}, 2, "invalid_input"},
-		// A valid op id passes; the dry run then checks what the open would,
-		// here refusing the folder no harness trusts.
-		{[]string{"epic", "open", "x", "--cwd", dir, "--asked", "go", "--op-id", "me:board:epic-7#open", "--dry-run"}, 3, "permission_denied"},
+		{[]string{"epic", "open", "x", "--cwd", dir, "--asked", "go", "--expected-goal-sha256", "not-hex"}, 2, "invalid_input"},
+		{[]string{"epic", "open", "x", "--cwd", dir, "--asked", "go", "--expected-goal-sha256", strings.Repeat("a", 64)}, 2, "usage"},
+		{[]string{"epic", "open", "x", "--cwd", dir, "--asked", "go", "--plan-id", "p1"}, 2, "usage"},
+		{[]string{"epic", "open", "x", "--cwd", dir, "--asked", "go", "--expected-rev", "1"}, 2, "usage"},
+		{[]string{"epic", "open", "x", "--cwd", dir, "--asked", "go", "--tickets", "t1"}, 2, "usage"},
+		// A valid op id and opaque --ref pass; the dry run then checks what the
+		// open would, here refusing the folder no harness trusts.
+		{[]string{"epic", "open", "x", "--cwd", dir, "--asked", "go", "--ref", "ext/ref:42", "--op-id", "me:board:epic-7#open", "--dry-run"}, 3, "permission_denied"},
 		{[]string{"epic", "open", "x", "--cwd", dir, "--asked", "go", "--hub", filepath.Join(dir, "missing"), "--dry-run"}, 2, "invalid_input"},
 		{[]string{"epic", "close"}, 2, "usage"},
 		{[]string{"epic", "close", "--asked", "x"}, 2, "usage"},

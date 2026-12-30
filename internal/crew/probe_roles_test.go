@@ -201,11 +201,11 @@ func TestCrewSelectionAndLeadRules(t *testing.T) {
 	}
 }
 
-// The reviewer advises inside the brief's Assume: lines and tags each finding's
-// proof; the implementer rules on each finding with the shared vocabulary. A true
-// finding changes the code only when someone will hit it in real use, or when it
-// loses data, opens a security hole, or breaks the main path; the reviewer keeps
-// those three open when a `cost` calls them rare.
+// The reviewer advises inside the brief's Assume: lines, groups shared
+// structural root causes in the same round, and tags each finding's proof;
+// the implementer rules on each finding with the shared vocabulary under a
+// 3-round circuit breaker (implicit state-machine zoom-out after round 2,
+// hard stop after round 3).
 func TestReviewProtocolInBuiltinRoles(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	lib := crew.Load("")
@@ -219,15 +219,16 @@ func TestReviewProtocolInBuiltinRoles(t *testing.T) {
 		"Grade inside the brief's `Assume:` lines",
 		"VERDICT: CLEAN | FINDINGS",
 		"[executed|reproduced|located|speculative]",
-		"`<last reviewed tip>..<new tip>` and the open ids only",
-		"Accept a rejection backed by counter-evidence, an `Assume:` line, or a `cost` that names who would hit it",
-		"unless executed evidence, old or new, shows data loss, a security hole, or a broken main path: that stays `still open` however rare",
+		"Group two or more findings sharing one implicit state machine or wrong boundary as one structural root cause in the same round",
+		"`<last reviewed tip>..<new tip>` and open ids only",
+		"Accept a rejection backed by counter-evidence, an `Assume:` line, or a `cost` naming who would hit it",
+		"unless executed evidence, old or new, proves data loss, a security hole, or a broken main path on a reachable path within `Assume:`: that stays `still open`",
 	} {
 		if !strings.Contains(rev.Text, want) {
 			t.Errorf("reviewer prompt lacks %q", want)
 		}
 	}
-	for _, gone := range []string{"APPROVE", "CHANGES", "wontfix"} {
+	for _, gone := range []string{"APPROVE", "CHANGES", "wontfix", "however rare"} {
 		if strings.Contains(rev.Text, gone) {
 			t.Errorf("reviewer prompt still has %q", gone)
 		}
@@ -242,7 +243,8 @@ func TestReviewProtocolInBuiltinRoles(t *testing.T) {
 		"`rejected[disproved|baseline|scope|cost]`",
 		"Fix what someone will hit in real use, and always data loss, a security hole, or a broken main path",
 		"a `cost` naming who would hit it",
-		"Two rounds are usually enough",
+		"extract the implicit state machine, reshape cleanly (no shim or dual path), and send round 3 (final)",
+		"Never open round 4",
 	} {
 		if !strings.Contains(impl.Text, want) {
 			t.Errorf("implementer prompt lacks %q", want)

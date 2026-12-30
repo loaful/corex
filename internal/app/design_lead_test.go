@@ -256,6 +256,7 @@ func TestDesignBrief(t *testing.T) {
 				"Close and report exactly as the conventions' Close and Report steps say",
 				"corex epic handback @",
 				"--artifact spec.md=@<draft dir>/spec.r<N>.md", "`spec.md` is the last round's snapshot",
+				"corex epic progress",
 				goal,
 			} {
 				if !strings.Contains(brief, want) {

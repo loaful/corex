@@ -154,6 +154,8 @@ func TestFlockLockOrderAcyclic(t *testing.T) {
 			{"lifecycle", "ledger"},
 			{"hub_inbox_op", "hub_inbox"},
 			{"hub_inbox_op", "handle"},
+			{"hub_inbox_op", "epic_lifecycle"},
+			{"epic_stop", "epic_lifecycle"},
 			{"roster_sweep", "handle"},
 			{"supervisor", "inject"},
 			{"supervisor", "health"},

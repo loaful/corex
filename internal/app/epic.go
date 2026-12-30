@@ -37,7 +37,13 @@ type EpicRequest struct {
 	// notarized beside one when there is (store.Grant). Starting agents needs
 	// a contract or the words, as summon does, and takes both.
 	Goal, GoalText, Asked string
-	Harness               string // the lead's CLI; "" is the role's default
+	// ExpectedGoalSHA256, when set, requires the --goal contract bytes'
+	// lowercase SHA-256 digest to match before anything is allocated or opened.
+	ExpectedGoalSHA256 string
+	// Ref is an optional opaque external reference persisted to lifecycle.json
+	// and state.json; corex never parses or interprets its value.
+	Ref     string
+	Harness string // the lead's CLI; "" is the role's default
 	// Crew is the crew the Epic's session works as (Env.Join); "" for none.
 	Crew string
 	// Hub is the Hub directory to link the Epic to: a personal agent's own
@@ -71,6 +77,7 @@ type EpicPlan struct {
 	Name        string       `json:"name"`
 	Dir         string       `json:"dir"`
 	Crew        string       `json:"crew,omitempty"`
+	Ref         string       `json:"ref,omitempty"`
 	Hub         string       `json:"hub,omitempty"`
 	Project     *ProjectSeat `json:"project,omitempty"`
 	For         int64        `json:"for,omitempty"`
@@ -129,6 +136,8 @@ type EpicResult struct {
 	// For is the task the Epic is for, answered once its last Epic closes; 0 for
 	// none.
 	For int64 `json:"for,omitempty"`
+	// Ref is the optional opaque external reference passed to `epic open --ref`.
+	Ref string `json:"ref,omitempty"`
 	// AlsoOpen are the open Epics others of the Hub have in the same repository.
 	AlsoOpen       []EpicBeside `json:"also_open,omitempty"`
 	OpID           string       `json:"op_id,omitempty"`
@@ -198,6 +207,7 @@ type opener struct {
 	// openedBy and skipPermissions are the request's (EpicRequest.OpenedBy).
 	openedBy        string
 	skipPermissions bool
+	ref             string
 }
 
 // alsoOpen is epicsBeside for the Epic o opens in dir; what cannot be read is
@@ -288,7 +298,7 @@ func (o *opener) openFor(prev store.EpicOpRecord) {
 	if prev.Project != "" {
 		o.project = core.Project{Hub: o.hub.Dir(), Name: prev.Project}
 	}
-	o.handle, o.session, o.task = prev.PersonalHandle, prev.PersonalSessionID, prev.For
+	o.handle, o.session, o.task, o.ref = prev.PersonalHandle, prev.PersonalSessionID, prev.For, prev.Ref
 }
 
 // lifecycle is the record the Epic's lifecycle starts from: whose it is, a
@@ -297,7 +307,7 @@ func (o *opener) openFor(prev store.EpicOpRecord) {
 // nobody holds the project and it has no Coordinator to look after it.
 // project's or an agent's and never both, and what it was opened with.
 func (o opener) lifecycle(session, name, dir, crew, opID string) store.EpicLifecycle {
-	lc := store.EpicLifecycle{SessionID: session, Name: name, Dir: dir, Hub: o.hub, Project: o.project.Name, PersonalHandle: o.handle, PersonalSessionID: o.session, Server: o.server, Crew: crew, OpenOpID: opID, For: o.task}
+	lc := store.EpicLifecycle{SessionID: session, Name: name, Dir: dir, Hub: o.hub, Project: o.project.Name, PersonalHandle: o.handle, PersonalSessionID: o.session, Server: o.server, Crew: crew, Ref: o.ref, OpenOpID: opID, For: o.task}
 	return lc
 }
 
@@ -396,6 +406,9 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 		return EpicResult{}, fmt.Errorf("%w: an Epic's name is at most %d characters", ErrUsage, maxSessionLabel)
 	}
 	if err := ValidOpID(r.OpID); err != nil {
+		return EpicResult{}, err
+	}
+	if err := ValidEpicRef(r.Ref); err != nil {
 		return EpicResult{}, err
 	}
 	task := core.Task(name)
@@ -501,10 +514,10 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 	if err != nil {
 		return EpicResult{}, err
 	}
-	o.project, o.task, o.openedBy, o.skipPermissions = project.Project, r.For.Seq, r.OpenedBy, r.SkipPermissions
+	o.project, o.task, o.openedBy, o.skipPermissions, o.ref = project.Project, r.For.Seq, r.OpenedBy, r.SkipPermissions, r.Ref
 	var hash string
 	if r.OpID != "" {
-		id := openIdentity{Name: name, Dir: physical, Asked: r.Asked, Crew: crewName, Goal: grant.goal, OpenedBy: r.OpenedBy}
+		id := openIdentity{Name: name, Dir: physical, Asked: r.Asked, Crew: crewName, Goal: grant.goal, ExpectedGoalSHA256: r.ExpectedGoalSHA256, Ref: r.Ref, OpenedBy: r.OpenedBy}
 		if grant.piped {
 			id.GoalSHA256 = store.ContractDigest([]byte(grant.text))
 		}
@@ -520,8 +533,8 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 	if r.DryRun {
 		// The open's checks in its order, writing nothing: the op id's
 		// record first, then what an allocation needs.
-		preview := EpicResult{OpID: r.OpID, Lead: EpicLead{Role: lead}, DryRun: true,
-			Plan: &EpicPlan{Name: name, Dir: physical, Crew: crewName, Hub: hubDir, LeadHarness: kind, LeadModel: leadLaunch.Model, LeadEffort: leadLaunch.Effort}}
+		preview := EpicResult{OpID: r.OpID, Ref: r.Ref, Lead: EpicLead{Role: lead}, DryRun: true,
+			Plan: &EpicPlan{Name: name, Dir: physical, Crew: crewName, Ref: r.Ref, Hub: hubDir, LeadHarness: kind, LeadModel: leadLaunch.Model, LeadEffort: leadLaunch.Effort}}
 		if r.OpID != "" {
 			prev, found, err := e.Store.EpicOp(store.EpicOpOpen, r.OpID)
 			if err != nil {
@@ -541,7 +554,7 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 				}
 				if session != "" {
 					// The retry reconciles the Epic its first run opened.
-					preview.Replayed, preview.Plan.For = true, prev.For
+					preview.Replayed, preview.Plan.For, preview.Plan.Ref, preview.Ref = true, prev.For, prev.Ref, prev.Ref
 					owner, err := e.ownerOf(o.hub, session)
 					preview.Plan.Project = e.seatNamed(ctx, owner.Project)
 					return preview, err
@@ -600,7 +613,7 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 			return e.reconcileOpen(ctx, o, prev, o.lifecycle(prev.SessionID, name, physical, crewName, r.OpID), grant)
 		}
 		release = unlock
-		rec = &store.EpicOpRecord{Kind: store.EpicOpOpen, OpID: r.OpID, RequestHash: hash, Name: name, Server: o.server, Project: o.project.Name, For: o.task, PersonalHandle: o.handle, PersonalSessionID: o.session, CreatedAt: e.Now().UTC()}
+		rec = &store.EpicOpRecord{Kind: store.EpicOpOpen, OpID: r.OpID, RequestHash: hash, Name: name, Ref: o.ref, Server: o.server, Project: o.project.Name, For: o.task, PersonalHandle: o.handle, PersonalSessionID: o.session, CreatedAt: e.Now().UTC()}
 	}
 	plan, err := precheck()
 	if err != nil {
@@ -719,7 +732,7 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 		}
 		return EpicResult{OpID: r.OpID}, err
 	}
-	res := EpicResult{SessionID: session, Lead: EpicLead{Role: lead, EpicAgent: EpicAgent{Block: blocks[0], harness: kind}}, OpID: r.OpID, Hub: o.hub.Dir(), NoHub: o.noHub(),
+	res := EpicResult{SessionID: session, Lead: EpicLead{Role: lead, EpicAgent: EpicAgent{Block: blocks[0], harness: kind}}, OpID: r.OpID, Ref: o.ref, Hub: o.hub.Dir(), NoHub: o.noHub(),
 		Project: e.seatNamed(ctx, o.project), For: o.task, Worktree: wt, NoWorktree: plan.none, WorktreeBase: wtBase}
 	if res.NoHub {
 		fmt.Fprintf(Diagnostics, "no Hub directory is configured: the Epic %s opened unlinked (--hub DIR, `corex hub add DIR`, or ~/me links one)\n", session)
@@ -884,6 +897,18 @@ func readEpicGrant(r EpicRequest) (epicGrant, error) {
 	case r.Asked == "":
 		return g, refusal(fault.PermissionDenied, "refused", "starting an Epic needs its goal contract (--goal <file>, or --goal - to pipe it in) or the user's own words asking for it (--asked \"<their words>\"), or both")
 	}
+	if r.ExpectedGoalSHA256 != "" {
+		if !validSHA256Hex(r.ExpectedGoalSHA256) {
+			return g, fmt.Errorf("%w: --expected-goal-sha256 must be 64 lowercase hex digits", ErrUsage)
+		}
+		if g.goal == "" && !g.piped {
+			return g, fmt.Errorf("%w: --expected-goal-sha256 requires --goal", ErrUsage)
+		}
+		if actual := store.ContractDigest([]byte(g.text)); actual != r.ExpectedGoalSHA256 {
+			return g, refusal(fault.Conflict, "goal_sha256_mismatch", "the goal contract digest is %s, not the expected %s", actual, r.ExpectedGoalSHA256).
+				With("expected_goal_sha256", r.ExpectedGoalSHA256).With("actual_goal_sha256", actual)
+		}
+	}
 	return g, nil
 }
 
@@ -972,7 +997,8 @@ func designBrief(g epicGrant, dir string) string {
 		"3. Edit nothing in " + dir + ", and let no member edit it: read it, and probe only outside it. Draft `spec.md` and one goal file per Goal (`NN-<slug>.md`) in a run directory or a temporary directory of your own, never in the repository.\n" +
 		"4. Check each goal file with make-goal's linter (`python3 <make-goal skill dir>/scripts/lint_goal.py <file>`) and fix every FAIL.\n" +
 		"5. Close and report exactly as the conventions' " + designCloseSteps + " steps say; this brief does not restate them.\n" +
-		"6. Hand back the report and the drafts byte for byte: `corex epic handback @<report file> --artifact spec.md=@<draft dir>/spec.r<N>.md --artifact 01-<slug>.md=@<draft dir>/01-<slug>.md` (one --artifact per file; `spec.md` is the last round's snapshot). The user's personal agent materializes them; a revision the user asks for comes back to you, and you hand back again."
+		"6. Hand back the report and the drafts byte for byte: `corex epic handback @<report file> --artifact spec.md=@<draft dir>/spec.r<N>.md --artifact 01-<slug>.md=@<draft dir>/01-<slug>.md` (one --artifact per file; `spec.md` is the last round's snapshot). The user's personal agent materializes them; a revision the user asks for comes back to you, and you hand back again.\n" +
+		"7. Report each deliberation round and stage as it moves so the user can follow progress: `corex epic progress \"R1=implementing:Proposals\" \"R2=queued:Debate\" \"R3=queued:Draft spec\"` (the stages are " + store.Stages + "), or pass `--progress` on `agent summon`, `mail send`/`mail reply`, and `epic handback`."
 }
 
 // notarize keeps g for session as the personal agent by relayed it: a piped

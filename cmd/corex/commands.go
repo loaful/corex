@@ -427,6 +427,8 @@ func commands() []*cli.Command {
 			Flags: []cli.Flag{
 				req(f("cwd", cli.KindDir, "the repository the Epic's agents work in")),
 				f("goal", cli.KindFileOrDash, "the goal contract the lead runs: a file, or - for stdin"),
+				f("expected-goal-sha256", cli.KindSHA256, "require --goal contract bytes to match this lowercase SHA-256 digest before opening"),
+				f("ref", cli.KindSingleLine, "opaque external reference persisted on lifecycle and state; never parsed by corex"),
 				f("asked", cli.KindBody, "the user's own words asking for the Epic"),
 				f("crew", cli.KindCrew, "the crew the Epic works as"),
 				enum("harness", harnesses, "the lead's CLI"),

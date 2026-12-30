@@ -332,6 +332,9 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 		if err := e.checkOperation(scope.hubDir, name, q); err != nil {
 			return res, err
 		}
+		if err := e.refuseClosed(res.Epic); err != nil {
+			return res, err
+		}
 		if leadErr != nil {
 			return res, leadErr
 		}
@@ -451,16 +454,39 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 	}
 	var x store.HubInboxEntry
 	added := false
+	unlockLC, err := e.Store.LockEpicLifecycle(ctx)
+	if err != nil {
+		return res, err
+	}
+	if err := e.refuseClosed(res.Epic); err != nil {
+		unlockLC()
+		return res, err
+	}
 	if prior != nil {
 		x = *prior
 	} else {
 		if x, added, err = e.Store.AppendHubInbox(ctx, scope.hubDir, draft, e.Now()); err != nil {
+			unlockLC()
 			return res, err
 		}
 		if !added && !sameReply(x, q) {
+			unlockLC()
 			return res, conflictOpReused(r.OpID, x.Seq)
 		}
 	}
+	// Atomically record accepted post-hand-back rework under LockEpicLifecycle
+	// when no stop-fence can still refuse this send (answer == "" and a live
+	// lead is present), so any concurrent or subsequent close pinned to the
+	// prior hand-back fails with Conflict.
+	reworkMarked := false
+	if answer == "" && leadErr == nil {
+		if err := e.markReworkLocked(ctx, res.Epic); err != nil {
+			unlockLC()
+			return res, err
+		}
+		reworkMarked = true
+	}
+	unlockLC()
 	res.Seq, res.Replayed, res.Control = x.Seq, !added, "hub:"+strconv.FormatInt(x.Seq, 10)
 	if !added && !reconciled {
 		// A row another process kept under this operation meanwhile: reconcile
@@ -503,6 +529,21 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 			restoreStop()
 		}
 	}()
+	if !reworkMarked {
+		unlockLC, err := e.Store.LockEpicLifecycle(ctx)
+		if err != nil {
+			return res, err
+		}
+		if err := e.refuseClosed(res.Epic); err != nil {
+			unlockLC()
+			return res, err
+		}
+		if err := e.markReworkLocked(ctx, res.Epic); err != nil {
+			unlockLC()
+			return res, err
+		}
+		unlockLC()
+	}
 	if x.Delivery != "" {
 		if aerr := e.Store.PutHubInboxDelivery(scope.hubDir, x.Delivery, store.HubInboxDelivery{
 			State: store.DeliveryAttempted, AttemptedTo: []core.Handle{lead.Handle}, RoutedTo: lead.Handle,
@@ -584,6 +625,24 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 		fmt.Fprintf(Diagnostics, "relay %d to %s: the waker: %v\n", x.Seq, lead.Handle, err)
 	}
 	return res, nil
+}
+
+// markReworkLocked advances session's ReworkSeq to its latest hand-back when
+// accepted post-hand-back operator rework arrives, and projects the updated
+// lifecycle onto EpicState. The caller holds LockEpicLifecycle.
+func (e Env) markReworkLocked(ctx context.Context, session string) error {
+	lc, hasLC, err := e.Store.EpicLifecycle(session)
+	if err != nil || !hasLC {
+		return err
+	}
+	now := e.Now().UTC()
+	if !lc.NoteRework(now) {
+		return nil
+	}
+	if err := e.Store.PutEpicLifecycle(lc); err != nil {
+		return err
+	}
+	return e.projectLifecycle(ctx, session, now)
 }
 
 // conflictOpReused is the refusal of an operation that already sent (or
