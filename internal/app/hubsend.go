@@ -316,6 +316,18 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 		// occurrence's record and the Epic's stop as they stand — are read
 		// the same way a send reads them, so a preview refuses what a send
 		// would and settles nothing.
+		// An operation that already has a reply row in this Hub is bound to
+		// the request that row kept, as a send finds it: another request
+		// under the name is refused (op_id_reused) on the preview too.
+		if name != "" {
+			x, has, err := e.Store.HubInboxByKey(scope.hubDir, "operator:"+name)
+			if err != nil {
+				return res, err
+			}
+			if has && !sameReply(x, q) {
+				return res, conflictOpReused(r.OpID, x.Seq)
+			}
+		}
 		if err := e.checkOperation(scope.hubDir, name, q); err != nil {
 			return res, err
 		}
@@ -460,11 +472,11 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 	note, restoreStop, err := e.liftStop(ctx, res.Epic, store.StopClearer{Op: name, Hub: scope.hubDir}, fence)
 	if err != nil {
 		if _, refused := fault.As(err); refused {
-			// A stale-fence refusal before any attempt: the answer record
-			// this request holds is retired and its refusal kept, so the
-			// occurrence waits for an operation freshly fenced for the stop
-			// it now meets.
-			if answer != "" {
+			// A stale-fence refusal before any attempt retires an answer
+			// only when the request actually carried the fence that was
+			// lost: an unfenced answer has no fence to lose, keeps its
+			// claim, and is sent again by running the same command again.
+			if answer != "" && fence != nil {
 				if rerr := e.refuseAnswer(ctx, res.Epic, answer, name, scope.hubDir, q.digest(), e.Now()); rerr != nil {
 					return res, fmt.Errorf("%w (keeping the stale refusal of %s: %v)", err, answer, rerr)
 				}
@@ -526,7 +538,11 @@ func (e Env) SendToLeadFor(ctx context.Context, op Operator, r HubSendRequest) (
 				res.Thread = thread
 			}
 		} else {
-			if !uncertain && x.Delivery != "" {
+			if uncertain {
+				// Whether the message was mailed is not known: it is no
+				// clean negative, and the stop it ended stays ended.
+				restoreStop = func() {}
+			} else if x.Delivery != "" {
 				_ = e.Store.ClearHubInboxAttempt(scope.hubDir, x.Delivery)
 			}
 			if err == nil {

@@ -1648,3 +1648,220 @@ func TestAFenceIsRefusedBeforeAnotherAnswerHoldsTheOccurrence(t *testing.T) {
 		t.Fatalf("the occurrence at the end: %+v", it)
 	}
 }
+
+// An ordinary answer carries no stop fence, so a stop a prompt clears after
+// the send read it and before it cleared it is no fence lost: the prompt's
+// clear is the one the answer wanted, and the answer goes on without a stop
+// note, resolves the question, and mails once. Nothing is refused and no
+// claim is retired (S2-15).
+func TestAnOrdinaryAnswerGoesOnWhenAPromptClearsTheStopMidSend(t *testing.T) {
+	e, hub := relayWorld(t)
+	ctx := context.Background()
+	q, _, id := askRow(t, e, hub, "session:e", "Which branch?", "ask-1")
+	stop := store.EpicStop{SessionID: "session:e", By: "claude-02", At: time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)}
+	if err := e.Store.PutEpicStop(stop); err != nil {
+		t.Fatal(err)
+	}
+	name := answerOperation(id)
+	now := e.Now
+	prompted := false
+	// The prompt resumes the Epic once the answer's row is kept and before the
+	// send clears the stop: the send takes the clock of its clear then.
+	e.Now = func() time.Time {
+		if !prompted {
+			if _, has, err := e.Store.HubInboxByKey(hub, "operator:"+name); err == nil && has {
+				prompted = true
+				if err := e.Store.EndEpicStop(context.Background(), "session:e", store.StopClearer{Agent: "agy-05"}, now()); err != nil {
+					t.Errorf("the prompt's clear: %v", err)
+				}
+			}
+		}
+		return now()
+	}
+	res, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: q.Seq, Body: "main"})
+	if !prompted {
+		t.Fatalf("the prompt never ran mid-send: %+v %v", res, err)
+	}
+	if err != nil || res.MsgID == "" || !res.Claimed || res.Claim != claimConfirmed {
+		t.Fatalf("the ordinary answer whose stop a prompt cleared meanwhile: %+v %v", res, err)
+	}
+	ids, _ := amq.IDs(e.Paths.Root(), "agy-05", amq.BoxUnread)
+	if len(ids) != 1 || ids[0] != res.MsgID {
+		t.Fatalf("the mailbox after the ordinary answer: %v", ids)
+	}
+	body, err := readMessage(e, "agy-05", res.MsgID)
+	if err != nil || strings.Contains(body, "stopped the work") {
+		t.Fatalf("the message carried a stop note the answer never ended: %q %v", body, err)
+	}
+	it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q)
+	if it.Status != store.InterventionResolved || it.ResolvedReason != resolveAnswered || it.Answer == nil || it.Answer.Op != name || len(it.Refused) != 0 {
+		t.Fatalf("the question after the ordinary answer: %+v", it)
+	}
+	if end, ok, err := e.Store.EpicStopEnd("session:e"); err != nil || !ok || end.Cleared.Agent != "agy-05" || end.Cleared.Op != "" {
+		t.Fatalf("the record of the clear: %+v %v %v", end, ok, err)
+	}
+}
+
+// A plain message a Hub's inbox kept under an --op-id binds that operation in
+// the Hub as a send finds it: a fenced reply to a question of the same Hub
+// under the same ID is refused op_id_reused live, and refused the same way on
+// the read-only preview, which writes nothing (S2-14).
+func TestAPreviewRefusesAnOperationThatSentAPlainMessage(t *testing.T) {
+	e, hub := relayWorld(t)
+	ctx := context.Background()
+	q, src, id := askRow(t, e, hub, "session:e", "Which branch?", "ask-1")
+	if res, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, Session: "session:e", Body: "a note", OpID: "note-1"}); err != nil || res.MsgID == "" {
+		t.Fatalf("the plain message under the ID: %+v %v", res, err)
+	}
+	base := filepath.Dir(e.Paths.HubInboxPath(hub))
+	before := tree(t, base)
+	req := HubSendRequest{Hub: hub, ReplyTo: q.Seq, Body: "main", OpID: "note-1", Expect: fence(src, id, false)}
+	if _, err := e.SendToLead(ctx, userEnv, req); codeOf(err) != fault.Conflict || reasonOf(err) != "op_id_reused" {
+		t.Fatalf("the ID of a plain message on a fenced reply, live: %v", err)
+	}
+	req.DryRun = true
+	if res, err := e.SendToLead(ctx, userEnv, req); codeOf(err) != fault.Conflict || reasonOf(err) != "op_id_reused" || !res.DryRun || res.MsgID != "" {
+		t.Fatalf("the ID of a plain message on a fenced reply, previewed: %+v %v", res, err)
+	}
+	if after := tree(t, base); !maps.Equal(before, after) {
+		t.Fatalf("the refused preview wrote %v", after)
+	}
+	if it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q); it.Status != store.InterventionOpen || it.Answer != nil {
+		t.Fatalf("the question after the refusals: %+v", it)
+	}
+}
+
+// A recovery of this operation's own stop clear carries the stop note and a
+// conditional restore of the very stop it names: a send that fails cleanly
+// before anything is mailed puts that stop back, and a stop set since is
+// kept as it stands (S2-16).
+func TestARecoveredStopClearPutsItsStopBackAfterACleanFailure(t *testing.T) {
+	crashAt := func(t *testing.T, stop store.EpicStop) (Env, string, store.HubInboxEntry, HubSendRequest) {
+		t.Helper()
+		e, hub := relayWorld(t)
+		q, src, id := askRow(t, e, hub, "session:e", "Which branch?", "ask-1")
+		if err := e.Store.PutEpicStop(stop); err != nil {
+			t.Fatal(err)
+		}
+		qreq := replyRequest{Hub: hub, Epic: "session:e", Body: "main", InReplyTo: q.Seq, Intervention: id, StoreID: src.StoreID, Seq: src.Seq, Fenced: true, Stopped: boolPtr(true)}
+		if dec, err := e.claimAnswer(context.Background(), "session:e", id, "card-1", qreq, e.Now()); err != nil || dec.outcome != answerTake {
+			t.Fatalf("claim the answer: %+v %v", dec, err)
+		}
+		if _, _, err := e.Store.AppendHubInbox(context.Background(), hub, store.HubInboxEntry{Epic: "session:e", HubKey: core.NewHubKey(fakeServer, hub),
+			Kind: store.InboxOperator, Body: "main", InReplyTo: q.Seq, By: core.UserHandle, DedupeKey: "operator:card-1", Delivery: "tok-card-1",
+			Answer: qreq.answer()}, e.Now()); err != nil {
+			t.Fatal(err)
+		}
+		// The process died after ending the stop, before recording any attempt:
+		// the clear is the reply's own operation's.
+		if err := e.Store.EndEpicStop(context.Background(), "session:e", store.StopClearer{Op: "card-1", Hub: hub}, e.Now()); err != nil {
+			t.Fatal(err)
+		}
+		return e, hub, q, HubSendRequest{Hub: hub, ReplyTo: q.Seq, Body: "main", OpID: "card-1", Expect: fence(src, id, true)}
+	}
+	own := store.EpicStop{SessionID: "session:e", By: "claude-02", At: time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)}
+	e, hub, q, req := crashAt(t, own)
+	// The retry cannot write its attempt record: it fails before anything is
+	// mailed, and the stop it ended stands again.
+	dir := filepath.Join(filepath.Dir(e.Paths.HubInboxPath(hub)), "delivered")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	if res, err := e.SendToLead(context.Background(), userEnv, req); err == nil || res.MsgID != "" {
+		t.Fatalf("the retry over an unwritable delivery receipt: %+v %v", res, err)
+	}
+	if ids, _ := amq.IDs(e.Paths.Root(), "agy-05", amq.BoxUnread); len(ids) != 0 {
+		t.Fatalf("the failed retry mailed: %v", ids)
+	}
+	if st, ok, err := e.Store.EpicStop("session:e"); err != nil || !ok || !sameStop(st, own) {
+		t.Fatalf("the stop after the clean failure: %+v %v %v", st, ok, err)
+	}
+	if it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q); it.Status != store.InterventionOpen || it.Answer == nil || it.Answer.Op != "card-1" {
+		t.Fatalf("the question after the clean failure: %+v", it)
+	}
+	// Once the record can be written the identical retry ends the stop it
+	// restored and mails once, with the stop note.
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	res, err := e.SendToLead(context.Background(), userEnv, req)
+	if err != nil || res.MsgID == "" || !res.Claimed || res.Claim != claimConfirmed {
+		t.Fatalf("the retry once the record can be written: %+v %v", res, err)
+	}
+	if _, ok, err := e.Store.EpicStop("session:e"); err != nil || ok {
+		t.Fatalf("the stop after the retry ended it: %v %v", ok, err)
+	}
+	body, err := readMessage(e, "agy-05", res.MsgID)
+	if err != nil || !strings.Contains(body, "the user stopped the work at 2026-12-29T10:00:00Z") {
+		t.Fatalf("the message the retry mailed: %q %v", body, err)
+	}
+
+	// A stop set since the recovery's clear is the one that stands: a clean
+	// failure puts back nothing over it.
+	e, _, _, req = crashAt(t, own)
+	later := store.EpicStop{SessionID: "session:e", By: "claude-02", At: time.Date(2026, 12, 29, 11, 0, 0, 0, time.UTC)}
+	if err := e.Store.PutEpicStop(later); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.SendToLead(context.Background(), userEnv, req); codeOf(err) != fault.Conflict || reasonOf(err) != reasonStoppedChanged {
+		t.Fatalf("the retry with a later stop standing: %v", err)
+	}
+	if st, ok, err := e.Store.EpicStop("session:e"); err != nil || !ok || !sameStop(st, later) {
+		t.Fatalf("the later stop after the refusal: %+v %v %v", st, ok, err)
+	}
+	// restoreStop of the recovery is conditional: the later stop stands over
+	// the one it would put back.
+	restore := e.restoreStop(own)
+	restore()
+	if st, ok, err := e.Store.EpicStop("session:e"); err != nil || !ok || !sameStop(st, later) {
+		t.Fatalf("the later stop after a restore: %+v %v %v", st, ok, err)
+	}
+}
+
+// An uncertain delivery is no clean negative: when whether the reply was
+// mailed cannot be told, the stop the send had ended is not put back — a
+// retry that finds the message there must not meet a stop that says it was
+// never sent (S2-16).
+func TestAnUncertainDeliveryKeepsTheStopItsSendEnded(t *testing.T) {
+	e, hub := relayWorld(t)
+	ctx := context.Background()
+	q, src, id := askRow(t, e, hub, "session:e", "Which branch?", "ask-1")
+	own := store.EpicStop{SessionID: "session:e", By: "claude-02", At: time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)}
+	if err := e.Store.PutEpicStop(own); err != nil {
+		t.Fatal(err)
+	}
+	// The mailbox cannot be listed to tell whether the relay went out.
+	box := filepath.Join(e.Paths.Root(), "agents", "agy-05")
+	if err := os.Chmod(box, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(box, 0o700) })
+	real := e.AMQ
+	e.AMQ = failingPost{Queue: real}
+	req := HubSendRequest{Hub: hub, ReplyTo: q.Seq, Body: "main", OpID: "card-1", Expect: fence(src, id, true)}
+	res, err := e.SendToLead(ctx, userEnv, req)
+	if err == nil || res.MsgID != "" {
+		t.Fatalf("the send whose delivery outcome cannot be told: %+v %v", res, err)
+	}
+	if err := os.Chmod(box, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	e.AMQ = real
+	row, has, err := e.Store.HubInboxByKey(hub, "operator:card-1")
+	if err != nil || !has || row.Delivery == "" {
+		t.Fatalf("the reply row of the uncertain send: %+v %v %v", row, has, err)
+	}
+	if d, has, err := e.Store.HubInboxDelivery(hub, row.Delivery); err != nil || !has || d.State != store.DeliveryAttempted {
+		t.Fatalf("the delivery record of the uncertain send: %+v %v %v", d, has, err)
+	}
+	if _, ok, err := e.Store.EpicStop("session:e"); err != nil || ok {
+		t.Fatalf("the stop an uncertain delivery put back: %v %v", ok, err)
+	}
+	if it := rowIntervention(t, e, "session:e", store.InterventionLeadQuestion, q); it.Status != store.InterventionOpen || it.Answer == nil || it.Answer.Op != "card-1" {
+		t.Fatalf("the question after the uncertain delivery: %+v", it)
+	}
+}

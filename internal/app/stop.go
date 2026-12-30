@@ -32,6 +32,10 @@ const (
 	// interruptFor is how long an interrupted turn may take to end before
 	// the next key.
 	interruptFor = 3 * time.Second
+	// stopLiftTries is how often an unfenced message reads the stop again
+	// when another transition took the one it read (a prompt that resumed the
+	// Epic, or a new stop).
+	stopLiftTries = 3
 )
 
 // StopRequest names the Epic an Operator stops; Hub narrows it to an Epic of
@@ -336,65 +340,117 @@ func stopStands(stop store.EpicStop) string {
 // anything is mailed. A fence expecting the Epic not stopped ends no stop: a
 // stop that stands now was not one the answer was asked about, and it is
 // refused (stopped_changed). Without a fence the message simply ends whatever
-// stop stands. note is what the message tells the lead of the stop, "" when
-// none stood; restore puts the stop back when the message was not mailed.
+// stop stands, and a stop a prompt cleared meanwhile is already what it
+// wants: it goes on without a note (liftStopForMessage). note is what the
+// message tells the lead of the stop, "" when none stood; restore puts back
+// the stop this message ended when the message was not mailed, unless
+// another stop stands by then.
 func (e Env) liftStop(ctx context.Context, session string, by store.StopClearer, fence *store.AnswerFence) (note string, restore func(), err error) {
-	st, ok, err := e.Store.EpicStop(session)
-	if err != nil {
-		return "", func() {}, err
+	none := func() {}
+	if fence == nil {
+		return e.liftStopForMessage(ctx, session, by)
 	}
-	if fence != nil && !fence.Stopped {
-		if ok {
-			return "", func() {}, refusal(fault.Conflict, reasonStoppedChanged,
+	if !fence.Stopped {
+		if _, ok, err := e.Store.EpicStop(session); err != nil {
+			return "", none, err
+		} else if ok {
+			return "", none, refusal(fault.Conflict, reasonStoppedChanged,
 				"Epic %s is stopped now, and this reply expected it not stopped: an answer ends a stop only when the stop is one it was asked for", session).
 				With("stopped", true)
 		}
-		return "", func() {}, nil
+		return "", none, nil
 	}
-	var expect *store.EpicStop
-	if fence != nil {
-		expect = fence.Against
+	expect := fence.Against
+	if expect == nil {
+		return "", none, refusal(fault.Conflict, reasonStoppedChanged,
+			"Epic %s: the fence of this reply names no stop it accepted", session).
+			With("stopped", true)
+	}
+	st, ok, err := e.Store.EpicStop(session)
+	if err != nil {
+		return "", none, err
 	}
 	if !ok {
 		end, has, err := e.Store.EpicStopEnd(session)
 		if err != nil {
-			return "", func() {}, err
+			return "", none, err
 		}
-		ours := has && by.Op != "" && end.Cleared.Op == by.Op && end.Cleared.Hub == by.Hub && end.Cleared.Agent == ""
-		switch {
-		case expect != nil:
-			if ours && end.Stop.Same(*expect) {
-				return stopNote(end.Stop), func() {}, nil
-			}
-			return "", func() {}, refusal(fault.Conflict, reasonStoppedChanged,
-				"Epic %s is no longer stopped: the stop the fence expected was cleared by %s, not by this message", session, clearerName(end.Cleared)).
-				With("stopped", false)
-		case ours:
-			return stopNote(end.Stop), func() {}, nil
-		default:
-			return "", func() {}, nil
+		if clearedByOperation(end, has, by) && end.Stop.Same(*expect) {
+			return stopNote(end.Stop), e.restoreStop(end.Stop), nil
 		}
+		return "", none, refusal(fault.Conflict, reasonStoppedChanged,
+			"Epic %s is no longer stopped: the stop the fence expected was cleared by %s, not by this message", session, clearerName(end.Cleared)).
+			With("stopped", false)
 	}
-	if expect != nil && !st.Same(*expect) {
-		return "", func() {}, refusal(fault.Conflict, reasonStoppedChanged,
+	if !st.Same(*expect) {
+		return "", none, refusal(fault.Conflict, reasonStoppedChanged,
 			"Epic %s is stopped at %s now, and the fence expected the stop of %s", session, st.At.Format(time.RFC3339), expect.At.Format(time.RFC3339)).
 			With("stopped", true)
 	}
 	cleared, other, err := e.Store.EndEpicStopIf(ctx, session, st, by, e.Now())
 	if err != nil {
-		return "", func() {}, err
+		return "", none, err
 	}
 	if !cleared {
-		return "", func() {}, refusal(fault.Conflict, reasonStoppedChanged,
+		return "", none, refusal(fault.Conflict, reasonStoppedChanged,
 			"Epic %s is no longer stopped: the stop was cleared by %s meanwhile, not by this message", session, clearerName(other)).
 			With("stopped", false)
 	}
-	note = stopNote(st)
-	return note, func() {
-		if err := e.Store.PutEpicStop(st); err != nil {
-			fmt.Fprintf(Diagnostics, "record the stop of %s again: %v\n", session, err)
+	return stopNote(st), e.restoreStop(st), nil
+}
+
+// liftStopForMessage is liftStop for a message with no fence: the message
+// ends whatever stop stands. A stop cleared meanwhile — by a prompt that
+// resumed the Epic — is already what the message wants, and it goes on with
+// no note; a stop set meanwhile stands in its place and is the one it ends.
+// A recovery of this operation's own clear goes on telling the lead of the
+// stop it ended.
+func (e Env) liftStopForMessage(ctx context.Context, session string, by store.StopClearer) (note string, restore func(), err error) {
+	none := func() {}
+	for range stopLiftTries {
+		st, ok, err := e.Store.EpicStop(session)
+		if err != nil {
+			return "", none, err
 		}
-	}, nil
+		if !ok {
+			end, has, err := e.Store.EpicStopEnd(session)
+			if err != nil {
+				return "", none, err
+			}
+			if clearedByOperation(end, has, by) {
+				return stopNote(end.Stop), e.restoreStop(end.Stop), nil
+			}
+			return "", none, nil
+		}
+		cleared, _, err := e.Store.EndEpicStopIf(ctx, session, st, by, e.Now())
+		if err != nil {
+			return "", none, err
+		}
+		if cleared {
+			return stopNote(st), e.restoreStop(st), nil
+		}
+	}
+	return "", none, refusal(fault.Conflict, reasonStoppedChanged,
+		"Epic %s is stopped, and its stop kept changing as this message ended it", session).
+		With("stopped", true)
+}
+
+// clearedByOperation reports whether the clear record end (has) is of this
+// operation by: the stop of the Epic was cleared by an operation of its Hub,
+// not by a prompt that resumed the Epic.
+func clearedByOperation(end store.EpicStopEnd, has bool, by store.StopClearer) bool {
+	return has && by.Op != "" && end.Cleared.Op == by.Op && end.Cleared.Hub == by.Hub && end.Cleared.Agent == ""
+}
+
+// restoreStop is what a message that was not mailed does with the stop it
+// ended: the stop stands again, unless a stop set since stands — that one is
+// kept.
+func (e Env) restoreStop(st store.EpicStop) func() {
+	return func() {
+		if err := e.Store.PutEpicStopIfNone(st); err != nil {
+			fmt.Fprintf(Diagnostics, "record the stop of %s again: %v\n", st.SessionID, err)
+		}
+	}
 }
 
 // clearerName is a stop's clearer in words, for a message about a stop

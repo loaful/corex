@@ -88,6 +88,25 @@ func (s Store) PutEpicStop(st EpicStop) error {
 	return writeJSON(s.P.stopPath(st.SessionID), st)
 }
 
+// PutEpicStopIfNone records st as its session's standing stop only when no
+// stop stands: a message that was not mailed puts back the stop it ended, and
+// a stop set since it ended that one stays. The read and the write are one
+// transition under the stop's change lock.
+func (s Store) PutEpicStopIfNone(st EpicStop) error {
+	if st.SessionID == "" {
+		return errors.New("a stop needs its Epic's session")
+	}
+	unlock, err := s.lockStopChange(context.Background(), st.SessionID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if _, ok, err := s.EpicStop(st.SessionID); err != nil || ok {
+		return err
+	}
+	return writeJSON(s.P.stopPath(st.SessionID), st)
+}
+
 // lockStopChange serialises the transitions of an Epic's stop (setting it,
 // clearing it, and recording what cleared it) for the file I/O alone. It is
 // not LockEpicStop: a message to the lead holds that one across its whole
