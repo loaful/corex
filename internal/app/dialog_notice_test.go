@@ -444,7 +444,7 @@ func TestADialogReadBeforeItWentIsNotTold(t *testing.T) {
 // The session's watcher follows the reports beside its looks, and stops with
 // them.
 func TestTheWatcherFollowsTheReports(t *testing.T) {
-	e, term, key := watcherWorld(t)
+	e, term, _ := watcherWorld(t)
 	was := watchEvery
 	watchEvery = time.Minute // one look, at the start
 	t.Cleanup(func() { watchEvery = was })
@@ -458,7 +458,7 @@ func TestTheWatcherFollowsTheReports(t *testing.T) {
 	term.mu.Unlock()
 	ctx, stop := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- e.WatchSession(ctx, key) }()
+	go func() { done <- e.RunSupervisor(ctx, "") }()
 	defer func() {
 		stop()
 		select {

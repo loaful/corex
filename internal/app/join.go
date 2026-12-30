@@ -58,7 +58,7 @@ func (e Env) Join(ctx context.Context, loc Location, crewName, role string) (Joi
 	if lead.Lead && was != rec.Role {
 		e.tellMates(ctx, lead, mates, recs, "")
 	}
-	if err := e.ensureSessionWatcher(rec); err != nil {
+	if err := e.ensureSupervisorFor(rec); err != nil {
 		fmt.Fprintf(Diagnostics, "%v\n", err)
 	}
 	out := Joined{Agent: rec, Label: core.PaneLabel(rec.Handle, rec.Role, rec.Task), Crew: c}

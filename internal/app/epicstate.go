@@ -21,19 +21,40 @@ import (
 
 // EpicStateView is one Epic as the projection shows it.
 type EpicStateView struct {
-	Schema               int                  `json:"schema"`
-	SessionID            string               `json:"session_id"`
-	StateSeq             int64                `json:"state_seq"`
-	UpdatedAt            time.Time            `json:"updated_at"`
-	Hub                  string               `json:"hub,omitempty"`
-	Lifecycle            *ShownLifecycle      `json:"lifecycle,omitempty"`
-	Stopped              bool                 `json:"stopped,omitempty"`
-	OriginContract       string               `json:"origin_contract,omitempty"`
-	OriginContractSHA256 string               `json:"origin_contract_sha256,omitempty"`
-	GrantRevision        int                  `json:"grant_revision,omitempty"`
-	Progress             *store.EpicProgress  `json:"progress,omitempty"`
-	Interventions        []store.Intervention `json:"interventions"`
-	AsOf                 time.Time            `json:"as_of"`
+	Schema               int                     `json:"schema"`
+	SessionID            string                  `json:"session_id"`
+	StateSeq             int64                   `json:"state_seq"`
+	UpdatedAt            time.Time               `json:"updated_at"`
+	Hub                  string                  `json:"hub,omitempty"`
+	Lifecycle            *ShownLifecycle         `json:"lifecycle,omitempty"`
+	Stopped              bool                    `json:"stopped,omitempty"`
+	OriginContract       string                  `json:"origin_contract,omitempty"`
+	OriginContractSHA256 string                  `json:"origin_contract_sha256,omitempty"`
+	GrantRevision        int                     `json:"grant_revision,omitempty"`
+	Health               *store.SupervisorHealth `json:"health,omitempty"`
+	Progress             *store.EpicProgress     `json:"progress,omitempty"`
+	Observed             *store.ObservedProgress `json:"observed,omitempty"`
+	Interventions        []store.Intervention    `json:"interventions"`
+	AsOf                 time.Time               `json:"as_of"`
+}
+
+// cachedObserved returns st.Observed only while it still corresponds to
+// st.Progress (or to Lifecycle.OpenedAt when the lead has never declared
+// Progress).
+func cachedObserved(st store.EpicState) *store.ObservedProgress {
+	if st.Observed == nil {
+		return nil
+	}
+	if st.Progress != nil {
+		if !st.Observed.Since.Equal(st.Progress.UpdatedAt) {
+			return nil
+		}
+		return st.Observed
+	}
+	if st.Lifecycle != nil && !st.Lifecycle.OpenedAt.IsZero() && !st.Observed.Since.Equal(st.Lifecycle.OpenedAt) {
+		return nil
+	}
+	return st.Observed
 }
 
 // InterventionOf returns the intervention of id of the view, nil for none.
@@ -102,7 +123,7 @@ func (e Env) EpicStateOf(session string) (EpicStateView, error) {
 // epicStateView is st as the projection shows it.
 func (e Env) epicStateView(st store.EpicState) (EpicStateView, error) {
 	v := EpicStateView{Schema: st.Schema, SessionID: st.SessionID, StateSeq: st.StateSeq, UpdatedAt: st.UpdatedAt,
-		GrantRevision: st.GrantRevision, Progress: st.Progress, Interventions: st.Interventions,
+		GrantRevision: st.GrantRevision, Health: st.Health, Progress: st.Progress, Observed: cachedObserved(st), Interventions: st.Interventions,
 		OriginContract: st.OriginContract, OriginContractSHA256: st.OriginContractSHA256, AsOf: e.Now().UTC()}
 	// The stop is orthogonal to the lifecycle and is the record's own field:
 	// the writers commit it with the revision and the change (projectStop),

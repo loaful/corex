@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -568,4 +569,161 @@ func TestChildrenOfAreReadFromTheOS(t *testing.T) {
 	if !slices.ContainsFunc(children, func(c child) bool { return c.Name == "sleep" && c.After >= 0 && c.After < time.Hour }) {
 		t.Errorf("children %+v have no sleep", children)
 	}
+}
+
+func TestStandstillAndLeadStalledAutoResolveOnRecovery(t *testing.T) {
+	ctx := context.Background()
+	t.Run("standstill resolves when debts clear or activity resumes, not on nil Obligations", func(t *testing.T) {
+		w := newStillWorld(t)
+		w.clock = w.clock.Add(standsStillAfter + time.Minute)
+		if got := w.heard(); len(got) != 1 {
+			t.Fatalf("expected 1 standstill notice, got %d", len(got))
+		}
+		st, ok, err := w.Store.EpicStateOf(w.key.SessionID)
+		if err != nil || !ok || len(st.OpenInterventions()) != 1 || st.OpenInterventions()[0].Kind != store.InterventionStandstill {
+			t.Fatalf("open interventions = %+v ok=%v err=%v, want 1 open standstill", st.OpenInterventions(), ok, err)
+		}
+		// Unreadable/nil Obligations + nil term must preserve open standstill.
+		w.resolveStandstillIfMoved(ctx, w.key, SessionView{Obligations: nil}, nil)
+		st, _, _ = w.Store.EpicStateOf(w.key.SessionID)
+		if len(st.OpenInterventions()) != 1 {
+			t.Fatalf("nil Obligations resolved standstill prematurely: %+v", st.Interventions)
+		}
+		// S2-5: Truncated empty Obligations must NOT clear standstill.
+		w.resolveStandstillIfMoved(ctx, w.key, SessionView{
+			Obligations:  []ViewObligation{},
+			Limits:       ViewLimits{ObligationsOmitted: 1},
+			CoverageGaps: []CoverageGap{{Kind: GapObligations}},
+		}, nil)
+		st, _, _ = w.Store.EpicStateOf(w.key.SessionID)
+		if len(st.OpenInterventions()) != 1 {
+			t.Fatalf("truncated Obligations resolved standstill prematurely: %+v", st.Interventions)
+		}
+		// S2-5: A blocked permission dialog must NOT count as progress clearing standstill.
+		w.term.mu.Lock()
+		w.term.states = map[string]rex.Status{"block:w": {State: "blocked", Kind: "permission", Msg: "approve Bash", UpdatedAt: w.clock}}
+		w.term.mu.Unlock()
+		openDebts := []ViewObligation{{Ref: w.ref, Kind: "todo", Subject: "Review S1", OwedBy: "codex-02", OwedTo: "codex-01", OpenedAt: w.asked}}
+		w.resolveStandstillIfMoved(ctx, w.key, SessionView{Obligations: openDebts}, w.term)
+		st, _, _ = w.Store.EpicStateOf(w.key.SessionID)
+		if len(st.OpenInterventions()) != 1 {
+			t.Fatalf("blocked dialog resolved standstill prematurely: %+v", st.Interventions)
+		}
+		// S2-5 (R2): A delayed unbacked OSC working report predating OpenedAt
+		// must NOT clear standstill.
+		openedAt := st.OpenInterventions()[0].OpenedAt
+		w.term.mu.Lock()
+		w.term.states = map[string]rex.Status{"block:w": {State: "working", UpdatedAt: openedAt.Add(-time.Minute)}}
+		w.term.mu.Unlock()
+		w.resolveStandstillIfMoved(ctx, w.key, SessionView{Obligations: openDebts}, w.term)
+		st, _, _ = w.Store.EpicStateOf(w.key.SessionID)
+		if len(st.OpenInterventions()) != 1 {
+			t.Fatalf("stale working status predating OpenedAt resolved standstill prematurely: %+v", st.Interventions)
+		}
+		// Positive working activity strictly after OpenedAt resolves standstill.
+		w.clock = openedAt.Add(time.Minute)
+		w.term.mu.Lock()
+		w.term.states = map[string]rex.Status{"block:w": {State: "working", UpdatedAt: openedAt.Add(30 * time.Second)}}
+		w.term.mu.Unlock()
+		w.resolveStandstillIfMoved(ctx, w.key, SessionView{Obligations: openDebts}, w.term)
+		st, _, _ = w.Store.EpicStateOf(w.key.SessionID)
+		if len(st.OpenInterventions()) != 0 {
+			t.Fatalf("post-standstill working activity did not resolve standstill: %+v", st.Interventions)
+		}
+		if st.Interventions[0].ResolvedReason != resolveRecovered {
+			t.Fatalf("resolved_reason = %q, want %q", st.Interventions[0].ResolvedReason, resolveRecovered)
+		}
+		// Re-open standstill after fresh quiet window, then verify complete
+		// empty Obligations clears it.
+		w.clock = w.clock.Add(standsStillAfter + time.Minute)
+		w.term.mu.Lock()
+		w.term.states = nil
+		w.term.mu.Unlock()
+		if _, _, err := w.openIntervention(ctx, InterventionRequest{
+			Session: w.key.SessionID, Kind: store.InterventionStandstill, Occurrence: "still-2",
+			Summary: "stands still again", At: w.clock,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		w.clock = w.clock.Add(time.Minute)
+		w.resolveStandstillIfMoved(ctx, w.key, SessionView{Obligations: []ViewObligation{}}, nil)
+		st, _, _ = w.Store.EpicStateOf(w.key.SessionID)
+		if len(st.OpenInterventions()) != 0 {
+			t.Fatalf("empty Obligations did not resolve standstill: %+v", st.Interventions)
+		}
+	})
+
+	// S2-5: Unreadable lead ProgramStatus must NOT resolve an open lead_stalled.
+	t.Run("unreadable ProgramStatus does not resolve lead_stalled", func(t *testing.T) {
+		e, term, orch, s, now, _ := healthWorld(t)
+		stalled := seed{
+			Handle: orch.Handle, Kind: core.Codex, Role: implementerRole, Server: orch.Server,
+			BlockID: orch.BlockID, SessionID: orch.SessionID, AgentPID: os.Getpid(), AdoptedAt: *now,
+			AgentSessionID: "codex-stalled",
+		}
+		writeRollout(t, e.TranscriptHome, codexCall)
+		rec := plant(t, e, stalled)
+		*now = time.Date(2026, 11, 10, 1, 0, 0, 0, time.UTC).Add(core.StalledFor + time.Minute)
+		if _, _, err := e.openIntervention(ctx, InterventionRequest{
+			Session: rec.SessionID, Kind: store.InterventionLeadStalled, Occurrence: "stall-unreadable",
+			By: rec.Handle, Incarnation: e.incarnationOf(rec.Handle), Summary: "lead stalled", At: *now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		bad := &errProgramStatusTerm{Terminal: term, err: errors.New("rex: status unreadable")}
+		if err := e.healthWithTracker(ctx, rec, s, bad, rec, newAttentionRingTracker()); err != nil {
+			t.Fatal(err)
+		}
+		st, _, _ := e.Store.EpicStateOf(rec.SessionID)
+		if len(st.OpenInterventions()) != 1 {
+			t.Fatalf("unreadable ProgramStatus resolved lead_stalled: %+v", st.Interventions)
+		}
+	})
+
+	t.Run("lead_stalled resolves only for the stalled lead's own recovery or takeover", func(t *testing.T) {
+		e, key, _ := leadAttentionWorld(t)
+		lead := recordOf(t, e, "claude-01")
+		inc := e.incarnationOf(lead.Handle)
+		if _, _, err := e.openIntervention(ctx, InterventionRequest{
+			Session: key.SessionID, Kind: store.InterventionLeadStalled, Occurrence: "stall-1",
+			By: lead.Handle, Incarnation: inc, Summary: "lead stalled", At: e.Now(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		// A healthy turn of another handle leaves lead_stalled open.
+		other := seed{Handle: "claude-02", Kind: core.Claude, Role: implementerRole, Server: key.Server, SessionID: key.SessionID, BlockID: "block:other", AgentPID: os.Getpid(), AdoptedAt: e.Now()}
+		add(t, e, other)
+		e.clearTurnError(ctx, core.Claude, Location{Server: key.Server, Block: "block:other"}, HookInput{})
+		st, _, _ := e.Store.EpicStateOf(key.SessionID)
+		if len(st.OpenInterventions()) != 1 {
+			t.Fatalf("another agent resolved lead_stalled: %+v", st.Interventions)
+		}
+		// A healthy turn of the lead itself resolves lead_stalled as recovered.
+		e.clearTurnError(ctx, core.Claude, Location{Server: key.Server, Block: lead.BlockID}, HookInput{})
+		st, _, _ = e.Store.EpicStateOf(key.SessionID)
+		if len(st.OpenInterventions()) != 0 || st.Interventions[0].ResolvedReason != resolveRecovered {
+			t.Fatalf("lead's own turn did not resolve lead_stalled: %+v", st.Interventions)
+		}
+		// Re-open a second stall and verify takeover resolves it as taken_over.
+		if _, _, err := e.openIntervention(ctx, InterventionRequest{
+			Session: key.SessionID, Kind: store.InterventionLeadStalled, Occurrence: "stall-2",
+			By: lead.Handle, Incarnation: inc, Summary: "lead stalled again", At: e.Now().Add(time.Minute),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		e.resolveTakenOverFaults(ctx, key.SessionID, []faultLead{{By: "claude-99", Incarnation: "new"}}, e.Now().Add(2*time.Minute))
+		st, _, _ = e.Store.EpicStateOf(key.SessionID)
+		if len(st.OpenInterventions()) != 0 || st.Interventions[1].ResolvedReason != resolveTakenOver {
+			t.Fatalf("takeover did not resolve lead_stalled: %+v", st.Interventions)
+		}
+	})
+}
+
+type errProgramStatusTerm struct {
+	Terminal
+	err error
+}
+
+func (t *errProgramStatusTerm) ProgramStatus(context.Context, string) (rex.Status, bool, error) {
+	return rex.Status{}, false, t.err
 }

@@ -33,7 +33,6 @@ var bellTable = []bellRow{
 	{store.InboxAttention, "lead_stalled", "", true, true},
 	{store.InboxAttention, "lead_turn_error", "", true, true},
 	{store.InboxAttention, "lead_turn_limit", "", true, true},
-	{store.InboxAttention, "watcher_stopped", "", true, true},
 	{store.InboxAttention, "epic_stands_still", "", true, true},
 	{store.InboxAttention, "stop_thrash", "", true, true},
 	{store.InboxAttention, "lead_question", "", true, true},
@@ -53,6 +52,7 @@ var bellTable = []bellRow{
 	{"", "", "", false, false},
 	{store.InboxAttention, "lead_flag_bogus", "", false, false},
 	{store.InboxAttention, "lead_flag_", "", false, false},
+	{store.InboxAttention, "watcher_stopped", "", false, false},
 	{store.InboxAttention, "something_new", "", false, false},
 	{store.InboxAmendment, "am-1 withdrawn", "withdrawn", false, false},
 }

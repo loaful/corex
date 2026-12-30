@@ -195,8 +195,8 @@ func runInject(args []string, s out.Streams, getenv func(string) string) int {
 // `pane-title --agent <kind>`, a harness asking for its window title.
 func runInternal(args []string, s out.Streams, getenv func(string) string, stdin io.Reader) int {
 	switch {
-	case len(args) == 3 && args[0] == "watch":
-		return runWatch(args[1], args[2], s)
+	case len(args) == 2 && args[0] == "supervise":
+		return runSupervise(args[1], s)
 	case len(args) == 3 && args[0] == "hub-sweep":
 		return runHubSweep(args[1], args[2], s)
 	case len(args) == 2 && args[0] == app.KeepVerb:
@@ -207,7 +207,7 @@ func runInternal(args []string, s out.Streams, getenv func(string) string, stdin
 	case len(args) >= 4 && args[0] == "consult-exec" && args[2] == "--":
 		return runConsultExec(args[1], args[3:], s)
 	}
-	fmt.Fprintf(s.Stderr, "corex: __internal: want `watch <server> <session>`, `hub-sweep <server> <dir>`, `%s <dir>`, or `pane-title --agent K`\n", app.KeepVerb)
+	fmt.Fprintf(s.Stderr, "corex: __internal: want `supervise <hub|->`, `hub-sweep <server> <dir>`, `%s <dir>`, or `pane-title --agent K`\n", app.KeepVerb)
 	return 1
 }
 
@@ -224,18 +224,22 @@ func runConsultExec(receipt string, argv []string, s out.Streams) int {
 	return 1
 }
 
-// runWatch is a session's watcher. It ends when the session's lead is gone.
-func runWatch(server, session string, s out.Streams) int {
-	if server == "" || session == "" {
-		out.WatchFailed(s, errors.New("__internal watch: want <server> <session>"))
+// runSupervise is the Hub-level supervisor. It ends when no open Epics or live
+// led sessions remain for its Hub (or "-" for Hub-less sessions).
+func runSupervise(hub string, s out.Streams) int {
+	if hub == "" {
+		out.WatchFailed(s, errors.New("__internal supervise: want <hub|->"))
 		return 1
 	}
-	env, err := app.NewEnv(server)
+	if hub == "-" {
+		hub = ""
+	}
+	env, err := app.NewEnv("")
 	if err != nil {
 		out.WatchFailed(s, err)
 		return 1
 	}
-	if err := env.WatchSession(context.Background(), core.SessionKey{Server: server, SessionID: session}); err != nil {
+	if err := env.RunSupervisor(context.Background(), hub); err != nil {
 		out.WatchFailed(s, err)
 		return 1
 	}

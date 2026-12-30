@@ -502,13 +502,14 @@ type faultLead struct {
 	Incarnation string
 }
 
-// resolveTakenOverFaults resolves the Epic's open continuous-fault
-// interventions that are not a live lead's own (by handle and incarnation): a
-// lead that took over ends what the lead before it left open, while a live
-// lead's own segment (an Epic revived while its lead still runs) stands.
+// resolveTakenOverFaults resolves the Epic's open continuous-fault and
+// lead_stalled interventions that are not a live lead's own (by handle and
+// incarnation): a lead that took over ends what the lead before it left open,
+// while a live lead's own segment (an Epic revived while its lead still runs)
+// stands.
 func (e Env) resolveTakenOverFaults(ctx context.Context, session string, live []faultLead, at time.Time) {
 	_, err := e.resolveInterventions(ctx, session, at, func(x store.Intervention) string {
-		if !isFaultKind(x.Kind) {
+		if !isFaultKind(x.Kind) && x.Kind != store.InterventionLeadStalled {
 			return ""
 		}
 		for _, l := range live {
@@ -521,6 +522,33 @@ func (e Env) resolveTakenOverFaults(ctx context.Context, session string, live []
 	if err != nil {
 		fmt.Fprintf(Diagnostics, "resolve the taken-over faults of %s: %v\n", session, err)
 	}
+}
+
+// resolveLeadStalled resolves open lead_stalled interventions for handle (and
+// incarnation when recorded) once the lead recovers.
+func (e Env) resolveLeadStalled(ctx context.Context, session string, handle core.Handle, incarnation string, at time.Time) error {
+	_, err := e.resolveInterventions(ctx, session, at, func(x store.Intervention) string {
+		if x.Kind != store.InterventionLeadStalled {
+			return ""
+		}
+		if handle != "" && (x.By != handle || (incarnation != "" && x.Incarnation != "" && x.Incarnation != incarnation)) {
+			return ""
+		}
+		return resolveRecovered
+	})
+	return err
+}
+
+// resolveStandstill resolves open standstill interventions of session once
+// debts clear or real activity resumes.
+func (e Env) resolveStandstill(ctx context.Context, session string, at time.Time) error {
+	_, err := e.resolveInterventions(ctx, session, at, func(x store.Intervention) string {
+		if x.Kind == store.InterventionStandstill {
+			return resolveRecovered
+		}
+		return ""
+	})
+	return err
 }
 
 // resolveDepartedOnRevive resolves the open lead_departed intervention of an
@@ -731,10 +759,9 @@ func (e Env) attentionIntervention(session string, x store.HubInboxEntry) (Inter
 		req.Summary, req.Choices = x.Body, x.Choices
 	case store.InterventionDialogWait:
 		req.Incarnation, req.Pane = e.incarnationOf(x.By), e.paneOf(x.By)
-	case store.InterventionLeadTurnError, store.InterventionLeadTurnLimit:
-		// A continuous fault: one intervention stands for the segment the
-		// row reports, however many rows the segment makes, and of the lead
-		// whose process it is.
+	case store.InterventionLeadTurnError, store.InterventionLeadTurnLimit, store.InterventionLeadStalled:
+		// Bound to the lead's process incarnation so recovery or takeover
+		// resolves the exact lead's stall/fault segment.
 		req.Incarnation = e.incarnationOf(x.By)
 	}
 	return req, true, nil

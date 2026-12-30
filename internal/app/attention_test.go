@@ -67,6 +67,7 @@ func leadAttentionWorldOn(t *testing.T, e Env) (Env, core.SessionKey, string) {
 		add(t, e, s)
 	}
 	putHub(t, e, "session:hub", hubKey)
+	noOpenObligations(e)
 	if err := e.AMQ.EnsureMailbox(context.Background(), e.Paths.Root(), "claude-09"); err != nil {
 		t.Fatal(err)
 	}

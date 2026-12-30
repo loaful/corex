@@ -122,9 +122,7 @@ const (
 	attentionLeadError   = "lead_turn_error"
 	attentionLeadLimit   = "lead_turn_limit"
 	attentionLeadFlagPfx = "lead_flag_"
-	// attentionWatcherStopped: the session watcher gave up (watchGiveUp).
-	attentionWatcherStopped = "watcher_stopped"
-	attentionStandsStill    = "epic_stands_still"
+	attentionStandsStill = "epic_stands_still"
 )
 
 // attentionDedupeKey builds the canonical Hub inbox dedupe key for an

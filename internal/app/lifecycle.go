@@ -86,7 +86,7 @@ func (e Env) SuperviseWaker(ctx context.Context, kind core.Kind, loc Location, i
 	if err != nil || !ok || !rec.Live() || e.recordFit(kind, rec, in) == foreign {
 		return err
 	}
-	if err := e.ensureSessionWatcher(rec); err != nil {
+	if err := e.ensureSupervisorFor(rec); err != nil {
 		fmt.Fprintf(Diagnostics, "%v\n", err)
 	}
 	return e.ensureWaker(ctx, rec)

@@ -49,13 +49,15 @@ const (
 
 // SessionView is view.json.
 type SessionView struct {
-	Schema    int                 `json:"schema"`
-	AsOf      ViewCursor          `json:"as_of"`
-	Session   ViewSession         `json:"session"`
-	Narrative *ViewNarrative      `json:"narrative,omitempty"`
-	Progress  *store.EpicProgress `json:"progress,omitempty"`
-	// Observed is what corex saw since the lead recorded Progress
-	// (ObserveSession): set for a reader, never stored.
+	Schema    int                     `json:"schema"`
+	AsOf      ViewCursor              `json:"as_of"`
+	Session   ViewSession             `json:"session"`
+	Narrative *ViewNarrative          `json:"narrative,omitempty"`
+	Health    *store.SupervisorHealth `json:"health,omitempty"`
+	Progress  *store.EpicProgress     `json:"progress,omitempty"`
+	// Observed is what HubSupervisor cached on EpicState since the lead
+	// recorded Progress (or since OpenedAt before declaration); never stored
+	// in view.json.
 	Observed *store.ObservedProgress `json:"observed,omitempty"`
 	// HandBack is the lead's latest recorded hand-back, whole: no excerpt
 	// limit applies to it.
@@ -342,9 +344,11 @@ func (e Env) withStored(id string, b json.RawMessage) (json.RawMessage, error) {
 			return nil, err
 		}
 		v.OpenedBy, v.Stopped = o.OpenedBy, st.Stopped != nil
+		v.Health = st.Health
 		if st.Progress != nil {
 			v.Progress = st.Progress
 		}
+		v.Observed = cachedObserved(st)
 		if st.GrantRevision > 0 {
 			v.GrantRevision = st.GrantRevision
 		}

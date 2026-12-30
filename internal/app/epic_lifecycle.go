@@ -288,6 +288,9 @@ func (e Env) reconcileOpen(ctx context.Context, o opener, op store.EpicOpRecord,
 	if res.Linked, err = e.linkEpic(ctx, o, op.SessionID); err != nil {
 		errs = append(errs, fmt.Errorf("link: %w", err))
 	}
+	if err := e.ensureSupervisorForEpic(op.SessionID, o.hub.Dir()); err != nil {
+		fmt.Fprintf(Diagnostics, "start supervisor for %s: %v\n", op.SessionID, err)
+	}
 	if owner, err := e.ownerOf(o.hub, op.SessionID); err != nil {
 		errs = append(errs, err)
 	} else {

@@ -31,7 +31,7 @@ const (
 // logical lock domain. Any new production flock call site fails the test
 // until it is classified here and verified acyclic.
 var knownFlockSites = map[string]string{
-	"(" + repoModulePath + "/internal/store.Store).LockWatch":         "watch",
+	"(" + repoModulePath + "/internal/store.Store).LockSupervisor":    "supervisor",
 	"(" + repoModulePath + "/internal/store.Store).LockLifecycle":     "lifecycle",
 	"(" + repoModulePath + "/internal/store.Store).LockHandle":        "handle",
 	"(" + repoModulePath + "/internal/store.Store).LockPane":          "pane",
@@ -155,8 +155,8 @@ func TestFlockLockOrderAcyclic(t *testing.T) {
 			{"hub_inbox_op", "hub_inbox"},
 			{"hub_inbox_op", "handle"},
 			{"roster_sweep", "handle"},
-			{"watch", "inject"},
-			{"watch", "health"},
+			{"supervisor", "inject"},
+			{"supervisor", "health"},
 			{"inject", "lifecycle"},
 			{"inject", "ledger"},
 			{"consume", "lifecycle"},
@@ -3239,6 +3239,25 @@ func isSyncOnceDo(fn *types.Func) bool {
 	}
 	named, ok := recvType.(*types.Named)
 	return ok && named.Obj() != nil && named.Obj().Name() == "Once"
+}
+
+func isSyncWaitGroupGo(fn *types.Func) bool {
+	if fn == nil || fn.Pkg() == nil {
+		return false
+	}
+	if fn.Pkg().Path() != "sync" || fn.Name() != "Go" {
+		return false
+	}
+	sig, ok := fn.Type().(*types.Signature)
+	if !ok || sig.Recv() == nil {
+		return false
+	}
+	recvType := sig.Recv().Type()
+	if ptr, ok := recvType.(*types.Pointer); ok {
+		recvType = ptr.Elem()
+	}
+	named, ok := recvType.(*types.Named)
+	return ok && named.Obj() != nil && named.Obj().Name() == "WaitGroup"
 }
 
 func (fe *funcEntry) isLocalVar(v *types.Var) bool {
@@ -6631,6 +6650,18 @@ func (a *lockAnalyzer) evalCallMulti(fe *funcEntry, call *ast.CallExpr, st *exec
 				out = append(out, a.applyResolvedTargets(fe, st.clone(), argTargets[0], nil, a.mergeTargetLockReturns(argTargets[0]), nil, nil, nil, nil, nil, nil, true, pos)...)
 			}
 			return nil, mergeStates(out)
+		}
+		if isSyncWaitGroupGo(callee) && len(call.Args) > 0 {
+			// A WaitGroup.Go worker typically joins before its enclosing scope
+			// unlocks, so any lock it acquires nests under currently active
+			// locks. Record those edges without mutating the caller's own state.
+			if len(argParamIdx) > 0 && argParamIdx[0] >= 0 {
+				a.addParamCallbackHeld(fe.id, argParamIdx[0], st.activeDomains())
+			}
+			if len(argTargets[0]) > 0 {
+				_ = a.applyResolvedTargets(fe, st.clone(), argTargets[0], nil, a.mergeTargetLockReturns(argTargets[0]), nil, nil, nil, nil, nil, nil, true, pos)
+			}
+			return nil, []*execState{st}
 		}
 		var targets []funcID
 		if id, ok := a.byTypeFunc[callee]; ok {

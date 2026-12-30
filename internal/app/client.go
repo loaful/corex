@@ -204,7 +204,7 @@ func SaysOf(x store.HubInboxEntry) Says {
 			return SaysStopped
 		case attentionLeadLeft, attentionLeadError, attentionLeadLimit:
 			return SaysTrouble
-		case attentionGuardDenied, attentionStopThrash, attentionWatcherStopped:
+		case attentionGuardDenied, attentionStopThrash:
 			return SaysNothing
 		}
 		return SaysNews

@@ -126,6 +126,7 @@ func (d debt) mover() agent {
 // term the look's glance. A failure is logged, never counted against the
 // watcher; the next look tries again.
 func (e Env) watchStandstill(ctx context.Context, key core.SessionKey, v SessionView, term Terminal, tracker *attentionRingTracker) {
+	e.resolveStandstillIfMoved(ctx, key, v, term)
 	rec, since, body, err := e.standstill(ctx, key, v, term)
 	if err != nil {
 		fmt.Fprintf(Diagnostics, "whether %s stands still: %v\n", key.SessionID, err)
@@ -142,6 +143,85 @@ func (e Env) watchStandstill(ctx context.Context, key core.SessionKey, v Session
 	if kept != nil && added {
 		e.ringTracked(ctx, *kept, tracker)
 	}
+}
+
+// obligationsComplete reports whether v carries an un-truncated, complete
+// snapshot of open obligations so an empty debt list proves debts cleared.
+func obligationsComplete(v SessionView) bool {
+	if v.Obligations == nil || v.Limits.ObligationsOmitted > 0 {
+		return false
+	}
+	for _, g := range v.CoverageGaps {
+		if g.Kind == GapObligations || g.Kind == GapNoView {
+			return false
+		}
+	}
+	return true
+}
+
+// resolveStandstillIfMoved resolves an open standstill intervention once
+// communication debts affirmatively clear (on an un-truncated obligations view)
+// or verified forward activity resumes after the standstill opened. Unreadable
+// or truncated evidence and blocked dialogs preserve the open intervention.
+func (e Env) resolveStandstillIfMoved(ctx context.Context, key core.SessionKey, v SessionView, term Terminal) {
+	st, hasState, err := e.Store.EpicStateOf(key.SessionID)
+	if err != nil || !hasState {
+		return
+	}
+	var openAt time.Time
+	hasOpen := false
+	for _, it := range st.Interventions {
+		if it.Status == store.InterventionOpen && it.Kind == store.InterventionStandstill {
+			hasOpen = true
+			openAt = later(openAt, it.OpenedAt)
+		}
+	}
+	if !hasOpen {
+		return
+	}
+	members, err := e.sessionMembers(key)
+	if err != nil {
+		return
+	}
+	resolved := false
+	debts := debtsAmong(members, v.Obligations)
+	if obligationsComplete(v) && len(debts) == 0 {
+		resolved = true
+	} else if e.lastRecordedMove(members, debts).After(openAt) {
+		resolved = true
+	}
+	if !resolved && term != nil {
+		for _, r := range members {
+			if !r.Live() {
+				continue
+			}
+			snap, err := e.assessActivity(ctx, activityRequest{Terminal: term, Agent: &r, Block: r.BlockID, Policy: LazyScreen})
+			if err != nil {
+				continue
+			}
+			// Only an active turn with positive evidence after the standstill
+			// opened (a working timestamp after openAt, or transcript growth
+			// after openAt) proves forward progress; a delayed/stale unbacked
+			// OSC working report predating openAt, a blocked dialog
+			// (AwaitingUser), or Unknown status never clears standstill.
+			if inTurn, ok := snap.Activity.(core.InTurn); ok {
+				if (!inTurn.Since.IsZero() && inTurn.Since.After(openAt)) || e.tailGrewAfter(ctx, r, openAt) {
+					resolved = true
+					break
+				}
+			}
+		}
+	}
+	if resolved {
+		if err := e.resolveStandstill(ctx, key.SessionID, e.Now()); err != nil {
+			fmt.Fprintf(Diagnostics, "resolve standstill of %s: %v\n", key.SessionID, err)
+		}
+	}
+}
+
+func (e Env) tailGrewAfter(ctx context.Context, r agent, at time.Time) bool {
+	tail, ok, err := e.agentTail(ctx, r)
+	return err == nil && ok && !tail.LastAt.IsZero() && tail.LastAt.After(at)
 }
 
 // standstill is what to tell the owner of session key, "" when the Epic does

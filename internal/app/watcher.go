@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -40,21 +39,31 @@ const (
 	// watchRestEvery spaces the looks at the waker of one agent whose own
 	// hooks keep it: each costs an amq run, and such a waker seldom dies.
 	watchRestEvery = time.Minute
-	// watchGiveUp is how many looks in a row may fail before the watcher
-	// exits: without a Rex server it would otherwise run forever. The
-	// next turn of the session's lead starts a new one.
-	watchGiveUp = 12
+	// SupervisorHealthTTL is the freshness validity window HubSupervisor
+	// publishes onto EpicState.Health (checked_at + ttl_seconds): once
+	// now > checked_at + TTL, consumers treat supervision state as stale.
+	SupervisorHealthTTL = 30 * time.Second
 
-	// Exponential backoff of a watcher's retries of an inbox entry nobody
+	// Exponential backoff of a supervisor's retries of an inbox entry nobody
 	// has heard: never given up, since a ring or a notice stays owed.
 	attentionRingBaseBackoff = 10 * time.Second
 	attentionRingMaxBackoff  = 5 * time.Minute
 
-	// attentionRecoverEvery spaces a watcher's pass that confirms every row
+	// attentionRecoverEvery spaces a supervisor's pass that confirms every row
 	// of its Hub's inbox has its occurrence in its Epic's state
 	// (recoverInterventions): the pass reads the whole inbox, and a row
 	// whose occurrence never committed is rare.
 	attentionRecoverEvery = 10 * time.Minute
+)
+
+var (
+	// Per-session backoff when a session's Rex server or look fails.
+	// HubSupervisor never gives up permanently on transient Rex outages.
+	supervisorBaseBackoff = 5 * time.Second
+	supervisorMaxBackoff  = 2 * time.Minute
+
+	// observeEvery spaces cached Observed progress refreshes per session.
+	observeEvery = 30 * time.Second
 )
 
 type attentionRingState struct {
@@ -259,167 +268,593 @@ func watches(r agent, lead leadRule) bool {
 	return r.Live() && placed(r) && lead.holds(r)
 }
 
-// ensureSessionWatcher starts the watcher of rec's session unless one runs.
-// An agent that departs without a hook leaves nothing to react to, and a
-// lead is often idle, so its session needs a process of its own. Hooks call
-// this; the watcher is the session's, not rec's, and ends once the lead is
-// gone.
-func (e Env) ensureSessionWatcher(rec agent) error {
-	if !rec.Live() || !placed(rec) {
+// ensureSupervisor starts the Hub-level supervisor for hubDir ("" for Hub-less
+// Epics and standalone led sessions) unless one already holds its lock.
+func (e Env) ensureSupervisor(hubDir string) error {
+	if e.SelfBin == "" {
 		return nil
 	}
-	lead, err := e.leadRuleOf(rec.Endpoint().Session())
-	if err != nil {
-		return err
-	}
-	if !watches(rec, lead) {
-		return nil
-	}
-	key := core.SessionKey{Server: rec.Server, SessionID: rec.SessionID}
 	done, cancel := context.WithCancel(context.Background())
 	cancel() // a cancelled context tries the lock once
-	unlock, err := e.Store.LockWatch(done, key)
+	unlock, err := e.Store.LockSupervisor(done, hubDir)
 	if err != nil {
-		return nil // held: a watcher runs
+		return nil // held: a supervisor runs for this Hub
 	}
 	unlock()
-	logf, err := logs.Open(filepath.Join(e.Paths.Logs(), "watch-"+fileName(rec.SessionID)+".log"))
+	logf, err := logs.Open(filepath.Join(e.Paths.Logs(), "supervisor-"+store.SupervisorKey(hubDir)+".log"))
 	if err != nil {
 		return err
 	}
 	defer logf.Close()
-	cmd := exec.Command(e.SelfBin, "__internal", "watch", rec.Server, rec.SessionID)
+	arg := hubDir
+	if arg == "" {
+		arg = "-"
+	}
+	cmd := exec.Command(e.SelfBin, "__internal", "supervise", arg)
 	cmd.Stdout, cmd.Stderr = logf, logf
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("start the session watcher: %w", err)
+		return fmt.Errorf("start the Hub supervisor: %w", err)
 	}
 	return cmd.Process.Release()
 }
 
-// fileName makes a session id safe as part of a file name.
-func fileName(id string) string { return strings.NewReplacer(":", "_", "/", "_").Replace(id) }
+// canonicalSupervisorHub returns the single canonical Hub directory that owns
+// session reconciliation for the open Epic lc: lc.Hub.Dir() when set, else the
+// lexicographically smallest linked Hub directory, else "" (Hub-less).
+// Secondary Hubs linked to lc run their own local ring/journal recovery without
+// duplicating per-session Rex supervision, dialog following, or Health/Observed
+// writes.
+func (e Env) canonicalSupervisorHub(lc store.EpicLifecycle) (string, error) {
+	if lc.Hub != "" {
+		return lc.Hub.Dir(), nil
+	}
+	hubs, err := e.epicHubs(lc.SessionID)
+	if err != nil {
+		return "", err
+	}
+	if len(hubs) > 0 {
+		return slices.Min(hubs), nil
+	}
+	return "", nil
+}
 
-// WatchSession reconciles session key until its lead is no longer live in
-// it, so departures are noticed without a hook, the lead's watchdog runs,
-// and the session's view follows what changed. A second watcher finds
-// the lock held and returns. The roster sweeps it starts end with it.
-func (e Env) WatchSession(ctx context.Context, key core.SessionKey) error {
+// ensureSupervisorForEpic ensures the canonical Hub supervisor owning session
+// is running (falling back to fallbackHubDir if lifecycle is unreadable).
+func (e Env) ensureSupervisorForEpic(session, fallbackHubDir string) error {
+	if lc, hasLC, err := e.Store.EpicLifecycle(session); err == nil && hasLC {
+		if lc.State == store.EpicClosed {
+			return nil
+		}
+		if owner, oerr := e.canonicalSupervisorHub(lc); oerr == nil {
+			return e.ensureSupervisor(owner)
+		}
+	}
+	return e.ensureSupervisor(fallbackHubDir)
+}
+
+// ensureSupervisorFor ensures the Hub supervisor covering rec's session is
+// running: for any open Epic (its canonical owner Hub, even when rec is not
+// its lead), for a personal agent whose Hub owns or is linked to open Epics,
+// or for a standalone led session's lead.
+func (e Env) ensureSupervisorFor(rec agent) error {
+	if !rec.Live() || !placed(rec) {
+		return nil
+	}
+	if core.IsPersonal(rec.Role) {
+		hub, err := e.hubOfSession(rec.SessionID)
+		if err != nil || hub == "" {
+			return err
+		}
+		active, hasLinked, err := e.hubHasWork(hub.Dir())
+		if err != nil || (len(active) == 0 && !hasLinked) {
+			return err
+		}
+		return e.ensureSupervisor(hub.Dir())
+	}
+	lc, hasLC, err := e.Store.EpicLifecycle(rec.SessionID)
+	if err != nil {
+		return err
+	}
+	if hasLC {
+		if lc.State == store.EpicClosed {
+			return nil
+		}
+		owner, err := e.canonicalSupervisorHub(lc)
+		if err != nil {
+			return err
+		}
+		return e.ensureSupervisor(owner)
+	}
+	lead, err := e.leadRuleOf(rec.Endpoint().Session())
+	if err != nil || !watches(rec, lead) {
+		return err
+	}
+	return e.ensureSupervisor("")
+}
+
+// sessionSupervisorState holds the per-session error, backoff, freshness,
+// observation, and tracker state for one session inside HubSupervisor.
+// Failures or slow Rex calls in one session never delay or degrade another.
+type sessionSupervisorState struct {
+	failures     int
+	nextTry      time.Time
+	lastSuccess  time.Time
+	lastObserved time.Time
+	lastHealthAt time.Time
+	degraded     bool
+	tracker      *attentionRingTracker
+}
+
+// sessionWorker tracks the dedicated per-session goroutine (reconcile loop +
+// dialog follower) managed by RunSupervisor.
+type sessionWorker struct {
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+}
+
+func (w *sessionWorker) stop() {
+	if w.cancel != nil {
+		w.cancel()
+		w.wg.Wait()
+		w.cancel = nil
+	}
+}
+
+// RunSupervisor runs the Hub-level, per-session isolated supervisor for hubDir
+// ("" covers Hub-less Epics and standalone led sessions). It holds
+// LockSupervisor for hubDir, assigns each open Epic to its single canonical
+// owner Hub, runs an independent goroutine per owned session (so a slow or
+// failing Rex server never delays healthy sessions or ages their CheckedAt),
+// runs a bounded Hub-level local disk/ring recovery pass independent of Rex
+// reachability, publishes Health (checked_at + TTL) and reconciler_degraded
+// onto EpicState, and caches Observed progress onto EpicState. A second
+// supervisor for the same hubDir finds the lock held and returns nil. It ends
+// cleanly when ctx cancels or when no open Epics or live led sessions remain
+// for hubDir.
+func (e Env) RunSupervisor(ctx context.Context, hubDir string) error {
+	lockCtx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	unlock, err := e.Store.LockSupervisor(lockCtx, hubDir)
+	if err != nil {
+		return nil
+	}
+	defer unlock()
 	sweepCtx, stopSweeps := context.WithCancel(ctx)
 	var sweeps sync.WaitGroup
 	defer sweeps.Wait()
 	defer stopSweeps()
-	stop, err := e.watchSession(ctx, key, func() {
+	workers := map[core.SessionKey]*sessionWorker{}
+	stopAllWorkers := func() {
+		for k, w := range workers {
+			w.stop()
+			delete(workers, k)
+		}
+	}
+	defer stopAllWorkers()
+	hubTracker := newAttentionRingTracker()
+	for {
+		active, hasLinkedOpen, err := e.hubHasWork(hubDir)
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			fmt.Fprintf(Diagnostics, "supervisor %s: list sessions: %v\n", store.SupervisorKey(hubDir), err)
+			if !sleep(ctx, watchEvery) {
+				return ctx.Err()
+			}
+			continue
+		}
+		if len(active) == 0 && !hasLinkedOpen {
+			stopAllWorkers()
+			if ctx.Err() == nil {
+				e.reconcileHubLocal(ctx, hubDir, hubTracker)
+			}
+			return nil
+		}
+		activeSet := make(map[core.SessionKey]bool, len(active))
+		for _, key := range active {
+			activeSet[key] = true
+			if _, ok := workers[key]; !ok {
+				wctx, wcancel := context.WithCancel(ctx)
+				w := &sessionWorker{cancel: wcancel}
+				k := key
+				w.wg.Go(func() { e.superviseSessionWorker(wctx, hubDir, k) })
+				workers[key] = w
+			}
+		}
+		for key, w := range workers {
+			if !activeSet[key] {
+				w.stop()
+				delete(workers, key)
+			}
+		}
 		sweeps.Go(func() { e.sweepIfDue(sweepCtx) })
-	})
-	if stop != nil {
-		// After the session's lock is released, so a lead's turn meanwhile
-		// starts the next watcher rather than find this one still there.
-		e.noteWatcherStopped(ctx, key, *stop, err)
+		e.reconcileHubLocal(ctx, hubDir, hubTracker)
+		if !sleep(ctx, watchEvery) {
+			return ctx.Err()
+		}
 	}
-	return err
 }
 
-// watcherStop is what a watcher that gave up knows of its outage, read
-// under the session's lock: the next watcher may write a newer answer
-// before this one's row is kept.
-type watcherStop struct {
-	keepers  []agent
-	answered time.Time // store.WatchAnswered as the watcher gave up
+// superviseSessionWorker runs the isolated per-session reconciliation and
+// dialog-follower loop for key under owner hubDir until ctx cancels.
+func (e Env) superviseSessionWorker(ctx context.Context, hubDir string, key core.SessionKey) {
+	var dialogCancel context.CancelFunc
+	var dialogWG sync.WaitGroup
+	if se, err := e.envOn(key.Server); err == nil {
+		dctx, dcancel := context.WithCancel(ctx)
+		dialogCancel = dcancel
+		dialogWG.Go(func() { se.followDialogs(dctx, key) })
+	}
+	defer func() {
+		if dialogCancel != nil {
+			dialogCancel()
+			dialogWG.Wait()
+		}
+	}()
+	st := &sessionSupervisorState{tracker: newAttentionRingTracker()}
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		e.superviseSessionOnce(ctx, hubDir, key, st, st.tracker)
+		if ctx.Err() != nil {
+			return
+		}
+		wait := watchEvery
+		if st.degraded && !st.nextTry.IsZero() {
+			if rem := st.nextTry.Sub(e.Now().UTC()); rem > 0 {
+				wait = rem
+			}
+		}
+		if !sleep(ctx, wait) {
+			return
+		}
+	}
 }
 
-// watchSession is WatchSession's loop under the session's lock; sweep starts
-// a roster sweep beside it, and stop is set when it ended on watchGiveUp
-// failed looks.
-func (e Env) watchSession(ctx context.Context, key core.SessionKey, sweep func()) (stop *watcherStop, err error) {
-	lockCtx, cancel := context.WithTimeout(ctx, time.Second)
-	defer cancel()
-	unlock, err := e.Store.LockWatch(lockCtx, key)
+// hubHasWork reports the sessions canonically owned by hubDir's supervisor and
+// whether hubDir still has any linked open Epic (including secondary links
+// whose session reconciliation belongs to another canonical Hub, so hubDir's
+// local ring/journal recovery stays active).
+func (e Env) hubHasWork(hubDir string) ([]core.SessionKey, bool, error) {
+	active, err := e.supervisedSessions(hubDir)
 	if err != nil {
-		return nil, nil
+		return nil, false, err
 	}
-	defer unlock()
-	followCtx, stopFollowing := context.WithCancel(ctx)
-	var following sync.WaitGroup
-	defer following.Wait()
-	defer stopFollowing()
-	following.Go(func() { e.followDialogs(followCtx, key) })
-	tracker := newAttentionRingTracker()
-	answered := false // a look has succeeded since this watcher's start or its last failure
-	var keepers []agent
-	for failures := 0; ; {
+	if len(active) > 0 || hubDir == "" {
+		return active, false, nil
+	}
+	lcs, errs, err := e.Store.EpicLifecyclesLenient()
+	if err != nil {
+		return nil, false, err
+	}
+	for _, lerr := range errs {
+		fmt.Fprintf(Diagnostics, "supervisor %s: %v\n", store.SupervisorKey(hubDir), lerr)
+	}
+	for _, lc := range lcs {
+		if lc.State == store.EpicClosed {
+			continue
+		}
+		if of, err := e.lifecycleOfHub(lc, hubDir); err == nil && of {
+			return active, true, nil
+		}
+	}
+	return active, false, nil
+}
+
+// supervisedSessions returns every session canonically owned by hubDir's
+// supervisor, in stable order: every open Epic whose canonicalSupervisorHub is
+// hubDir (regardless of whether its lead is currently live), plus (when
+// hubDir == "") any non-Epic session that has a live lead. One damaged
+// lifecycle file is logged and skipped so healthy Epics are never blocked,
+// while a root directory read failure is returned so callers keep existing
+// workers alive and retry.
+func (e Env) supervisedSessions(hubDir string) ([]core.SessionKey, error) {
+	seen := map[core.SessionKey]bool{}
+	var out []core.SessionKey
+	add := func(k core.SessionKey) {
+		if k.SessionID != "" && !seen[k] {
+			seen[k] = true
+			out = append(out, k)
+		}
+	}
+	lcs, lerrs, err := e.Store.EpicLifecyclesLenient()
+	if err != nil {
+		return nil, err
+	}
+	for _, err := range lerrs {
+		fmt.Fprintf(Diagnostics, "supervisor %s: %v\n", store.SupervisorKey(hubDir), err)
+	}
+	epicSessions := map[string]bool{}
+	for _, lc := range lcs {
+		epicSessions[lc.SessionID] = true
+		if lc.State == store.EpicClosed {
+			continue
+		}
+		owner, err := e.canonicalSupervisorHub(lc)
+		if err != nil {
+			fmt.Fprintf(Diagnostics, "supervisor %s: owner of %s: %v\n", store.SupervisorKey(hubDir), lc.SessionID, err)
+			continue
+		}
+		if owner != hubDir {
+			continue
+		}
+		add(core.SessionKey{Server: lc.Server, SessionID: lc.SessionID})
+	}
+	// Standalone led sessions (no EpicLifecycle) are supervised by the
+	// no-hub supervisor while their lead is live.
+	if hubDir == "" {
 		recs, err := e.agents()
 		if err != nil {
 			return nil, err
 		}
-		lead, err := e.leadRuleOf(key)
-		if err != nil {
-			return nil, err
-		}
-		keepers = keepers[:0]
+		rules := map[core.SessionKey]leadRule{}
+		failed := map[core.SessionKey]bool{}
 		for _, r := range recs {
-			if watches(r, lead) && r.Server == key.Server && r.SessionID == key.SessionID {
-				keepers = append(keepers, r)
+			if !r.Live() || !placed(r) || epicSessions[r.SessionID] {
+				continue
 			}
-		}
-		if len(keepers) == 0 {
-			return nil, nil // nobody left to report to
-		}
-		// The roster sweep is host-wide and may take a while the first time:
-		// it runs beside the looks, one process at a time (sweepIfDue).
-		sweep()
-		if err := e.watchOnceWithTracker(ctx, key, keepers, tracker); err != nil {
-			if ctx.Err() != nil {
-				return nil, ctx.Err() // stopped, not failed
+			key := core.SessionKey{Server: r.Server, SessionID: r.SessionID}
+			if seen[key] || failed[key] {
+				continue
 			}
-			fmt.Fprintf(Diagnostics, "watch %s: %v\n", key.SessionID, err)
-			answered = false
-			if failures++; failures >= watchGiveUp {
-				at, aerr := e.Store.WatchAnswered(key)
-				if aerr != nil {
-					fmt.Fprintf(Diagnostics, "watch %s: %v\n", key.SessionID, aerr)
+			lead, ok := rules[key]
+			if !ok {
+				var err error
+				lead, err = e.leadRuleOf(key)
+				if err != nil {
+					failed[key] = true
+					continue
 				}
-				return &watcherStop{keepers: keepers, answered: at}, err
+				rules[key] = lead
 			}
-		} else {
-			failures = 0
-			if !answered {
-				answered = true
-				if err := e.Store.SetWatchAnswered(key, e.Now()); err != nil {
-					fmt.Fprintf(Diagnostics, "watch %s: %v\n", key.SessionID, err)
-				}
+			if watches(r, lead) {
+				add(key)
 			}
 		}
-		if !sleep(ctx, watchEvery) {
-			return nil, ctx.Err()
+	}
+	slices.SortFunc(out, func(a, b core.SessionKey) int {
+		return cmp.Or(cmp.Compare(a.Server, b.Server), cmp.Compare(a.SessionID, b.SessionID))
+	})
+	return out, nil
+}
+
+// hubKeysForDir returns every distinct HubKey referencing hubDir across stored
+// lifecycles, links, and Hub session policies.
+func (e Env) hubKeysForDir(hubDir string) []core.HubKey {
+	if hubDir == "" {
+		return nil
+	}
+	var out []core.HubKey
+	add := func(k core.HubKey) {
+		if k != "" && k.Dir() == hubDir && !slices.Contains(out, k) {
+			out = append(out, k)
+		}
+	}
+	lcs, _, _ := e.Store.EpicLifecyclesLenient()
+	for _, lc := range lcs {
+		add(lc.Hub)
+		for _, l := range lc.ClosedLinks {
+			add(l.Hub)
+		}
+	}
+	if links, err := e.Store.Links(); err == nil {
+		for _, l := range links {
+			add(l.Hub)
+		}
+	}
+	if policies, err := e.Store.SessionPolicies(); err == nil {
+		for _, p := range policies {
+			add(p.HubKey)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// reconcileHubLocal runs bounded Hub-level disk reconciliation (projection
+// recovery for lifecycle/stop/amendments/progress/outbox, intervention
+// recovery, hand-back backfill, ring sweep, and escalation) independently of
+// per-session Rex reachability. For hubDir == "", it reconciles Hub-less Epic
+// state records directly.
+func (e Env) reconcileHubLocal(ctx context.Context, hubDir string, tracker *attentionRingTracker) {
+	lctx, cancel := context.WithTimeout(ctx, watchBudget)
+	defer cancel()
+	if hubDir == "" {
+		lcs, errs, err := e.Store.EpicLifecyclesLenient()
+		if err != nil {
+			fmt.Fprintf(Diagnostics, "reconcile no-hub projection: %v\n", err)
+			return
+		}
+		for _, err := range errs {
+			fmt.Fprintf(Diagnostics, "reconcile no-hub projection: %v\n", err)
+		}
+		now := e.Now().UTC()
+		for _, lc := range lcs {
+			if lctx.Err() != nil {
+				return
+			}
+			hubs, err := e.epicHubs(lc.SessionID)
+			if err != nil || len(hubs) > 0 {
+				continue
+			}
+			e.reconcileSessionProjection(lctx, lc, now)
+		}
+		return
+	}
+	keys := e.hubKeysForDir(hubDir)
+	if len(keys) == 0 {
+		hk := core.NewHubKey("", hubDir)
+		e.reconcileProjection(lctx, hk)
+		if tracker.dueRecovery(hubDir, e.Now(), attentionRecoverEvery) {
+			e.recoverInterventions(lctx, hk)
+		}
+		return
+	}
+	for _, hk := range keys {
+		if lctx.Err() != nil {
+			return
+		}
+		e.reconcileProjection(lctx, hk)
+		if err := e.sweepHub(lctx, hk, tracker); err != nil {
+			fmt.Fprintf(Diagnostics, "supervisor sweep of %s: %v\n", hk, err)
 		}
 	}
 }
 
-// noteWatcherStopped keeps watcher_stopped in the Epic's Hub inbox as the
-// watcher gives up: departures, the lead's watchdog, and its attention rows
-// stop until the lead's next turn starts a watcher again. It is kept once
-// per outage: per lead lease and the watcher's last successful look, so the
-// watchers that fail one after another without a look between tell it
-// once, and a later outage after a look is told anew. It goes under the
-// close fence (keepFencedAttentionInHub), so a closing or closed Epic keeps
-// nothing; the row is rung as any other, and caught up when that fails.
-func (e Env) noteWatcherStopped(ctx context.Context, key core.SessionKey, stop watcherStop, cause error) {
-	if len(stop.keepers) == 0 {
+// superviseOnce runs one isolated reconciliation pass: Hub-level local disk
+// recovery independent of Rex, followed by concurrent per-session passes for
+// all due sessions in active. Each session reads its completion timestamp and
+// advances its own backoff independently.
+func (e Env) superviseOnce(ctx context.Context, hubDir string, active []core.SessionKey, states map[core.SessionKey]*sessionSupervisorState, tracker *attentionRingTracker) error {
+	e.reconcileHubLocal(ctx, hubDir, tracker)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	var wg sync.WaitGroup
+	for _, key := range active {
+		st := states[key]
+		if st == nil {
+			st = &sessionSupervisorState{tracker: newAttentionRingTracker()}
+			states[key] = st
+		}
+		if st.tracker == nil {
+			st.tracker = newAttentionRingTracker()
+		}
+		now := e.Now().UTC()
+		if !st.nextTry.IsZero() && now.Before(st.nextTry) {
+			continue
+		}
+		k, s := key, st
+		wg.Go(func() { e.superviseSessionOnce(ctx, hubDir, k, s, s.tracker) })
+	}
+	wg.Wait()
+	return ctx.Err()
+}
+
+// superviseSessionOnce executes one isolated reconciliation attempt for key,
+// reading its completion timestamp after I/O finishes so CheckedAt and backoff
+// are never skewed by slow sibling sessions or this attempt's own timeout.
+// Canonical ownership is checked before starting and again under LockEpicState
+// on Health/Observed commits so an outgoing supervisor during a Link/Unlink
+// handoff never overwrites the new owner.
+func (e Env) superviseSessionOnce(ctx context.Context, hubDir string, key core.SessionKey, st *sessionSupervisorState, tracker *attentionRingTracker) {
+	if ctx.Err() != nil {
 		return
 	}
-	lead, answered := stop.keepers[0], stop.answered
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), watchBudget)
-	defer cancel()
-	body := fmt.Sprintf("The session watcher of Epic %s stopped after %d failed looks in a row (last: %s): departures, the lead's watchdog, and its attention are not reconciled until %s (%s) starts a turn. Check `rex whoami` and `corex epic show %s --fields lifecycle,members`.",
-		lead.SessionID, watchGiveUp, oneLine(cause.Error(), 300), lead.Handle, lead.Role, lead.SessionID)
-	occurrence := lead.adoptedAt().UTC().Format(time.RFC3339Nano) + "/" + answered.UTC().Format(time.RFC3339Nano)
-	kept, added, err := e.keepFencedAttentionInHub(ctx, lead, attentionWatcherStopped, occurrence, body)
-	if err != nil {
-		fmt.Fprintf(Diagnostics, "keep %s of %s in the Hub's inbox: %v\n", attentionWatcherStopped, lead.Handle, err)
-	} else if kept != nil && added {
-		e.ringHub(ctx, *kept)
+	lc, hasLC, lcErr := e.Store.EpicLifecycle(key.SessionID)
+	if lcErr == nil && hasLC {
+		if lc.State == store.EpicClosed {
+			return
+		}
+		if owner, oerr := e.canonicalSupervisorHub(lc); oerr == nil && owner != hubDir {
+			return
+		}
 	}
+	recs, err := e.agents()
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "supervisor %s: agents: %v\n", key.SessionID, err)
+		return
+	}
+	lead, err := e.leadRuleOf(key)
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "supervisor %s: lead rule: %v\n", key.SessionID, err)
+		return
+	}
+	var keepers []agent
+	for _, r := range recs {
+		if watches(r, lead) && r.Server == key.Server && r.SessionID == key.SessionID {
+			keepers = append(keepers, r)
+		}
+	}
+	var out superviseOutcome
+	if se, envErr := e.envOn(key.Server); envErr != nil {
+		out = superviseOutcome{rexReachable: false, reconciled: false, degradedErr: envErr, fatalErr: envErr}
+	} else {
+		out = se.watchOnceStatus(ctx, key, keepers, tracker, st.degraded)
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	doneAt := e.Now().UTC()
+	ttlSec := max(int(SupervisorHealthTTL/time.Second), 1)
+	if lcErr != nil {
+		_, hasLC, _ = e.Store.EpicLifecycle(key.SessionID)
+	}
+	recordDegraded := func(rexReachable bool, reasonErr error) {
+		if reasonErr == nil {
+			reasonErr = errors.New("incomplete reconciliation pass")
+		}
+		fmt.Fprintf(Diagnostics, "supervisor %s: %v\n", key.SessionID, reasonErr)
+		st.failures++
+		st.nextTry = doneAt.Add(supervisorBackoff(st.failures))
+		st.degraded = true
+		if hasLC {
+			var lastOK *time.Time
+			if !st.lastSuccess.IsZero() {
+				t := st.lastSuccess
+				lastOK = &t
+			}
+			outageKey := "start"
+			if !st.lastSuccess.IsZero() {
+				outageKey = st.lastSuccess.UTC().Format(time.RFC3339Nano)
+			}
+			h := store.SupervisorHealth{
+				CheckedAt:        doneAt,
+				TTLSeconds:       ttlSec,
+				LastReconciledAt: lastOK,
+				RexReachable:     rexReachable,
+				DegradedReason:   oneLine(reasonErr.Error(), 300),
+			}
+			if err := e.projectHealthOwned(ctx, key.SessionID, hubDir, true, h, outageKey, doneAt); err != nil {
+				fmt.Fprintf(Diagnostics, "supervisor %s: project degraded health: %v\n", key.SessionID, err)
+			}
+			st.lastHealthAt = doneAt
+		}
+	}
+	if !out.reconciled {
+		recordDegraded(out.rexReachable, out.degradedErr)
+		return
+	}
+	if hasLC && (st.lastObserved.IsZero() || st.degraded || doneAt.Sub(st.lastObserved) >= observeEvery) {
+		if err := e.refreshObservedOwned(ctx, key, hubDir, true, doneAt); err != nil {
+			recordDegraded(true, fmt.Errorf("refresh observed: %w", err))
+			return
+		}
+		st.lastObserved = doneAt
+	}
+	wasDegraded := st.degraded
+	st.failures, st.nextTry, st.lastSuccess, st.degraded = 0, time.Time{}, doneAt, false
+	if hasLC {
+		if wasDegraded || st.lastHealthAt.IsZero() || doneAt.Sub(st.lastHealthAt) >= SupervisorHealthTTL/2 {
+			t := doneAt
+			h := store.SupervisorHealth{
+				CheckedAt:        doneAt,
+				TTLSeconds:       ttlSec,
+				LastReconciledAt: &t,
+				RexReachable:     true,
+			}
+			if err := e.projectHealthOwned(ctx, key.SessionID, hubDir, true, h, "", doneAt); err != nil {
+				fmt.Fprintf(Diagnostics, "supervisor %s: project health: %v\n", key.SessionID, err)
+			} else {
+				st.lastHealthAt = doneAt
+			}
+		}
+	}
+}
+
+func supervisorBackoff(failures int) time.Duration {
+	if failures <= 1 {
+		return supervisorBaseBackoff
+	}
+	shift := min(failures-1, 6)
+	d := supervisorBaseBackoff << shift
+	if d > supervisorMaxBackoff {
+		return supervisorMaxBackoff
+	}
+	return d
 }
 
 // superviseWatched brings back the wakers no hook would: an idle lead's
@@ -488,22 +923,39 @@ func (e Env) superviseAtRest(ctx context.Context, key core.SessionKey, keepers [
 // Epic's Hub inbox (watchAttention), forwards the lead's turn errors and turn
 // limits, tells the Epic's owner once that it stands still (watchStandstill),
 // and rings this Epic's un-rung new attention rows.
+// superviseOutcome distinguishes Rex reachability, complete reconciliation,
+// and partial/degraded errors from one session look so incomplete passes never
+// falsely advance LastReconciledAt or clear an open reconciler_degraded.
+type superviseOutcome struct {
+	rexReachable bool
+	reconciled   bool
+	degradedErr  error
+	fatalErr     error
+}
+
 func (e Env) watchOnce(ctx context.Context, key core.SessionKey, keepers []agent) error {
 	return e.watchOnceWithTracker(ctx, key, keepers, newAttentionRingTracker())
 }
 
-func (e Env) watchOnceWithTracker(ctx context.Context, key core.SessionKey, keepers []agent, tracker *attentionRingTracker) (err error) {
+func (e Env) watchOnceWithTracker(ctx context.Context, key core.SessionKey, keepers []agent, tracker *attentionRingTracker) error {
+	out := e.watchOnceStatus(ctx, key, keepers, tracker, false)
+	return out.fatalErr
+}
+
+func (e Env) watchOnceStatus(ctx context.Context, key core.SessionKey, keepers []agent, tracker *attentionRingTracker, forceView bool) (out superviseOutcome) {
 	ctx, cancel := context.WithTimeout(ctx, watchBudget)
 	defer cancel()
 	// cut is why the look left out what it still had to do for the session's
-	// agents: its time ran out. It is logged once, with the time each phase
-	// took, and never counted against the watcher.
+	// agents: its time ran out or screens failed. It is logged once, with the
+	// time each phase took, and kept out of fatalErr (so watchOnce preserves
+	// its contract) while still preventing superviseSessionOnce from treating
+	// an incomplete look as fully reconciled.
 	var cut error
 	phases := startPhases()
-	defer func() { e.logLook(keepers, phases, cmp.Or(err, cut)) }()
+	defer func() { e.logLook(keepers, phases, cmp.Or(out.fatalErr, cut)) }()
 	lead, err := e.leadRuleOf(key)
 	if err != nil {
-		return err
+		return superviseOutcome{rexReachable: false, reconciled: false, degradedErr: err, fatalErr: err}
 	}
 	s, programs, err := e.glancePrograms(ctx, key)
 	phases.end("programs")
@@ -511,62 +963,82 @@ func (e Env) watchOnceWithTracker(ctx context.Context, key core.SessionKey, keep
 		// The session itself is gone: its agents' blocks went with it.
 		_, err := e.collect(ctx, func(r agent) bool { return r.Server == key.Server && r.SessionID == key.SessionID })
 		phases.end("collect")
-		return err
+		return superviseOutcome{rexReachable: true, reconciled: err == nil, degradedErr: err, fatalErr: err}
 	}
 	if err != nil {
-		return err
+		return superviseOutcome{rexReachable: false, reconciled: false, degradedErr: err, fatalErr: err}
 	}
+	out.rexReachable = true
 	err = errors.Join(e.followMoves(ctx, s), e.collectUnsettled(ctx, s, programs))
 	phases.end("collect")
 	if err != nil {
-		return err
+		out.degradedErr, out.fatalErr = err, err
+		return out
 	}
 	cut = e.superviseWatched(ctx, key, keepers)
 	phases.end("wakers")
 	var screens glanceTerm
 	var tabErr error
+	screensFailed := false
 	if cut == nil {
 		// Read after what may have taken a while, so the tabs follow the
 		// labels as they are and the watchdog sees the panes as they are.
 		if s, screens, cut = e.glanceScreens(ctx, s, programs); cut == nil {
 			tabErr = e.followTabs(ctx, s)
+			if tabErr != nil {
+				out.rexReachable = false
+			}
+		} else {
+			screensFailed = true
+			out.rexReachable = false
 		}
 	}
 	phases.end("screens")
 	for _, r := range keepers {
-		// The watchdog's own failures are logged, never counted against the
-		// watcher: a layout call that times out must not end the session's watch.
+		// The watchdog's own failures are logged and kept out of fatalErr.
 		if cut == nil && lead.holds(r) {
 			cut = e.watchdogWithTracker(ctx, r, s, screens, tracker)
 		}
 	}
 	phases.end("watchdog")
-	// Like the watchdog's, a failed rebuild is logged, never counted against
-	// the watcher. A look out of time leaves it to the next one: the pulse
-	// still differs then.
 	var view SessionView
+	var viewErr error
 	if ctx.Err() == nil {
-		var err error
-		if view, err = e.refreshMovedView(ctx, key); err != nil {
-			fmt.Fprintf(Diagnostics, "rebuild the view of %s: %v\n", key.SessionID, err)
+		if view, viewErr = e.refreshMovedViewWithForce(ctx, key, forceView); viewErr != nil {
+			fmt.Fprintf(Diagnostics, "rebuild the view of %s: %v\n", key.SessionID, viewErr)
 		}
 	}
 	phases.end("view")
 	attErr := e.watchAttention(ctx, key)
-	// Failures in the new lead-turn and catch-up paths are isolated from
-	// watchGiveUp and from the existing member-wait path above.
+	// Failures in the lead-turn path are logged and isolated from fatalErr.
 	e.watchLeadTurnAttention(ctx, key, tracker)
-	if cut == nil && ctx.Err() == nil {
+	if cut == nil && viewErr == nil && ctx.Err() == nil {
 		e.watchStandstill(ctx, key, view, screens, tracker)
 	}
-	e.catchUpHubRings(ctx, key, tracker)
 	phases.end("attention")
 	// Last, so that a waker that is slow to start costs none of the above.
 	if cut == nil && ctx.Err() == nil {
 		e.superviseAtRest(ctx, key, keepers, tracker)
 		phases.end("rest")
 	}
-	return errors.Join(tabErr, attErr)
+	out.fatalErr = errors.Join(tabErr, attErr)
+	if out.fatalErr != nil {
+		out.degradedErr = out.fatalErr
+		return out
+	}
+	if cut != nil {
+		if screensFailed {
+			out.rexReachable = false
+		}
+		out.degradedErr = cut
+		return out
+	}
+	if viewErr != nil {
+		out.degradedErr = viewErr
+		return out
+	}
+	out.reconciled = true
+	return out
 }
 
 // collectUnsettled is collect for s's records, but for the live agents the
@@ -580,17 +1052,23 @@ func (e Env) collectUnsettled(ctx context.Context, s Session, programs glanceTer
 // the lead's narrative and progress) when the session's pulse moved since
 // the view was written, and returns it; a quiet session costs no amq read.
 func (e Env) refreshMovedView(ctx context.Context, key core.SessionKey) (SessionView, error) {
+	return e.refreshMovedViewWithForce(ctx, key, false)
+}
+
+func (e Env) refreshMovedViewWithForce(ctx context.Context, key core.SessionKey, force bool) (SessionView, error) {
 	pulse, err := e.sessionPulse(key)
 	if err != nil {
 		return SessionView{}, err
 	}
-	if b, ok, err := e.Store.ReadView(key.SessionID); err != nil {
-		return SessionView{}, err
-	} else if ok {
-		var prev SessionView
-		if json.Unmarshal(b, &prev) == nil && prev.AsOf.Pulse == pulse.Digest() {
-			prev.ageTo(e.Now())
-			return prev, nil
+	if !force {
+		if b, ok, err := e.Store.ReadView(key.SessionID); err != nil {
+			return SessionView{}, err
+		} else if ok {
+			var prev SessionView
+			if json.Unmarshal(b, &prev) == nil && prev.AsOf.Pulse == pulse.Digest() {
+				prev.ageTo(e.Now())
+				return prev, nil
+			}
 		}
 	}
 	r, err := e.refreshView(ctx, key, ProgressReport{})
@@ -688,7 +1166,7 @@ func (e Env) watchAttention(ctx context.Context, key core.SessionKey) error {
 // watchLeadTurnAttention forwards the live session lead's TurnError and
 // TurnLimit marks to the Epic's Hub inbox under the close fence (once per
 // occurrence timestamp) and rings the Hub's personal agent. Members stay
-// untouched, and errors are logged rather than returned to watchGiveUp.
+// untouched, and errors are logged rather than degrading the supervisor.
 func (e Env) watchLeadTurnAttention(ctx context.Context, key core.SessionKey, tracker *attentionRingTracker) {
 	lead, err := e.leadRuleOf(key)
 	if err != nil {
@@ -738,22 +1216,6 @@ func (e Env) watchLeadTurnAttention(ctx context.Context, key core.SessionKey, tr
 	}
 }
 
-// catchUpHubRings sweeps this active Epic's Hub (sweepHub): every entry
-// still owed a ring there, of any open Epic of the Hub, with bounded retries
-// and exponential backoff.
-func (e Env) catchUpHubRings(ctx context.Context, key core.SessionKey, tracker *attentionRingTracker) {
-	if err := e.refuseClosed(key.SessionID); err != nil {
-		if !isEpicClosedRefusal(err) {
-			fmt.Fprintf(Diagnostics, "catch-up ring close check for %s: %v\n", key.SessionID, err)
-		}
-		return
-	}
-	hub, err := e.epicHub(key.SessionID)
-	if err != nil {
-		fmt.Fprintf(Diagnostics, "catch-up ring hub lookup for %s: %v\n", key.SessionID, err)
-		return
-	}
-	if err := e.sweepHub(ctx, hub, tracker); err != nil {
-		fmt.Fprintf(Diagnostics, "catch-up ring sweep of %s: %v\n", hub, err)
-	}
-}
+// (Hub-level ring catch-up and local projection recovery live in
+// reconcileHubLocal so they run independently of per-session Rex reachability
+// and always sweep the supervisor's own Hub scope.)

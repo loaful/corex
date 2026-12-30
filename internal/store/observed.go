@@ -1,7 +1,10 @@
 package store
 
 import (
+	"cmp"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -91,6 +94,28 @@ func Observe(p *EpicProgress, since time.Time, seen []SliceEvidence) *ObservedPr
 		}
 	}
 	if p == nil {
+		var ids []string
+		for _, e := range seen {
+			for _, id := range e.Slices {
+				if id != "" && !slices.Contains(ids, id) {
+					ids = append(ids, id)
+				}
+			}
+		}
+		if len(ids) == 0 {
+			return out
+		}
+		slices.SortFunc(ids, compareSliceID)
+		in := ProgressInput{PlanComplete: false, Slices: make([]SliceProgress, 0, len(ids))}
+		for _, id := range ids {
+			s := SliceProgress{ID: id, Title: id, Stage: StageQueued}
+			stage, by := observedStage(s, seen)
+			s.Stage = stage
+			in.Slices = append(in.Slices, s)
+			out.Slices = append(out.Slices, ObservedSlice{ID: id, Title: id, Stage: stage, Evidence: by})
+		}
+		out.PlanComplete, out.TotalSlices = false, len(in.Slices)
+		out.DoneSlices, out.Counts, out.Percent = derivedStages(in)
 		return out
 	}
 	in := ProgressInput{PlanComplete: p.PlanComplete, Slices: slices.Clone(p.Slices)}
@@ -140,4 +165,26 @@ func observedStage(s SliceProgress, seen []SliceEvidence) (stage SliceStage, by 
 		}
 	}
 	return stage, by
+}
+
+// compareSliceID orders Slice IDs naturally by numeric suffix (S1, S2, ..., S10)
+// and then lexicographically.
+func compareSliceID(a, b string) int {
+	an, aok := sliceIDNumber(a)
+	bn, bok := sliceIDNumber(b)
+	if aok && bok {
+		if c := cmp.Compare(an, bn); c != 0 {
+			return c
+		}
+	}
+	return cmp.Compare(a, b)
+}
+
+func sliceIDNumber(id string) (int, bool) {
+	s := strings.TrimPrefix(strings.TrimPrefix(id, "S"), "s")
+	if s == "" {
+		return 0, false
+	}
+	n, err := strconv.Atoi(s)
+	return n, err == nil
 }

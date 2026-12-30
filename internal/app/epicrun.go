@@ -32,6 +32,8 @@ const (
 	epicEventResumed  = "epic_resumed"
 	epicEventReplaced = "epic_replaced"
 	epicEventProgress = "epic_progress"
+	epicEventObserved = "epic_observed"
+	epicEventHealth   = "epic_health"
 	epicEventGrant    = "epic_grant"
 )
 
@@ -257,9 +259,146 @@ func (e Env) projectProgress(ctx context.Context, session string, at time.Time) 
 			return nil
 		}
 		x.Progress = cloneProgress(v.Progress)
+		if x.Observed != nil && (x.Progress == nil || !x.Observed.Since.Equal(x.Progress.UpdatedAt)) {
+			x.Observed = nil
+		}
 		x.Note(at, targets, store.Change{Kind: store.JournalUpsert, Event: epicEventProgress})
 		return nil
 	})
+}
+
+// projectHealth commits HubSupervisor's freshness/reachability health record
+// onto session's EpicState, opens or resolves reconciler_degraded on
+// degradation/recovery transitions, and emits a bounded epic_health journal
+// upsert whenever Health updates so watch-only consumers receive both the
+// initial healthy record and periodic TTL refreshes.
+func (e Env) projectHealth(ctx context.Context, session string, h store.SupervisorHealth, outageKey string, at time.Time) error {
+	return e.projectHealthOwned(ctx, session, "", false, h, outageKey, at)
+}
+
+func (e Env) projectHealthOwned(ctx context.Context, session, ownerHub string, checkOwner bool, h store.SupervisorHealth, outageKey string, at time.Time) error {
+	at = at.UTC()
+	if at.IsZero() {
+		at = e.Now().UTC()
+	}
+	return e.commitProjection(ctx, session, at, func(x *store.EpicState, targets []string) error {
+		if x.Lifecycle != nil && x.Lifecycle.State == store.EpicClosed {
+			return nil
+		}
+		if lc, ok, err := e.Store.EpicLifecycle(session); err != nil {
+			return err
+		} else if ok {
+			if lc.State == store.EpicClosed {
+				return nil
+			}
+			if checkOwner {
+				if owner, oerr := e.canonicalSupervisorHub(lc); oerr != nil || owner != ownerHub {
+					return nil
+				}
+			}
+		}
+		if _, closing, err := e.Store.ClosingOf(session); err != nil {
+			return err
+		} else if closing {
+			return nil
+		}
+		cp := h
+		if x.Health != nil && !cp.CheckedAt.IsZero() && cp.CheckedAt.Before(x.Health.CheckedAt) {
+			return nil
+		}
+		degraded := !cp.RexReachable || cp.DegradedReason != ""
+		if degraded && cp.LastReconciledAt == nil && x.Health != nil && x.Health.LastReconciledAt != nil {
+			t := *x.Health.LastReconciledAt
+			cp.LastReconciledAt = &t
+		}
+		if sameHealth(x.Health, &cp) {
+			return nil
+		}
+		x.Health = &cp
+		if degraded {
+			for i := range x.Interventions {
+				it := &x.Interventions[i]
+				if it.Status == store.InterventionOpen && it.Kind == store.InterventionReconcilerDegraded {
+					if it.Summary != cp.DegradedReason {
+						it.Summary = cp.DegradedReason
+						x.Note(at, targets, store.Change{Kind: store.JournalUpsert, Event: epicEventHealth, Updated: []string{it.ID}})
+					} else {
+						x.Note(at, targets, store.Change{Kind: store.JournalUpsert, Event: epicEventHealth})
+					}
+					return nil
+				}
+			}
+			occ := outageKey
+			if cp.LastReconciledAt != nil {
+				occ = cp.LastReconciledAt.UTC().Format(time.RFC3339Nano)
+			}
+			if occ == "" {
+				occ = "supervisor"
+			}
+			id := InterventionID(store.InterventionReconcilerDegraded, occ)
+			if x.Intervention(id) != nil {
+				id = InterventionID(store.InterventionReconcilerDegraded, at.Format(time.RFC3339Nano))
+			}
+			sev, aud := interventionPolicy(store.InterventionReconcilerDegraded, at)
+			x.Interventions = append(x.Interventions, store.Intervention{
+				ID: id, Kind: store.InterventionReconcilerDegraded, Severity: sev, Status: store.InterventionOpen,
+				Audience: aud, Summary: cp.DegradedReason, OpenedAt: at,
+			})
+			x.Note(at, targets, store.Change{Kind: store.JournalUpsert, Event: "intervention_opened", Opened: []string{id}})
+			return nil
+		}
+		var resolved []store.Resolution
+		for i := range x.Interventions {
+			it := &x.Interventions[i]
+			if it.Status == store.InterventionOpen && it.Kind == store.InterventionReconcilerDegraded {
+				t := at
+				it.Status, it.ResolvedAt, it.ResolvedReason = store.InterventionResolved, &t, resolveRecovered
+				resolved = append(resolved, store.Resolution{ID: it.ID, Reason: resolveRecovered})
+			}
+		}
+		if len(resolved) > 0 {
+			x.Note(at, targets, store.Change{Kind: store.JournalUpsert, Event: "intervention_resolved", Resolved: resolved})
+		} else {
+			x.Note(at, targets, store.Change{Kind: store.JournalUpsert, Event: epicEventHealth})
+		}
+		return nil
+	})
+}
+
+func sameHealth(a, b *store.SupervisorHealth) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	x, err := json.Marshal(a)
+	if err != nil {
+		return false
+	}
+	y, err := json.Marshal(b)
+	if err != nil {
+		return false
+	}
+	return bytes.Equal(x, y)
+}
+
+func sameObserved(a, b *store.ObservedProgress) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	x, err := json.Marshal(a)
+	if err != nil {
+		return false
+	}
+	y, err := json.Marshal(b)
+	if err != nil {
+		return false
+	}
+	return bytes.Equal(x, y)
 }
 
 func sameProgress(a, b *store.EpicProgress) bool {
@@ -300,10 +439,13 @@ func (e Env) reconcileProjection(ctx context.Context, hub core.HubKey) {
 	if hub == "" {
 		return
 	}
-	lcs, err := e.Store.EpicLifecycles()
+	lcs, errs, err := e.Store.EpicLifecyclesLenient()
 	if err != nil {
 		fmt.Fprintf(Diagnostics, "reconcile the projection of %s: %v\n", hub, err)
 		return
+	}
+	for _, err := range errs {
+		fmt.Fprintf(Diagnostics, "reconcile the projection of %s: %v\n", hub, err)
 	}
 	now := e.Now().UTC()
 	for _, lc := range lcs {
@@ -315,35 +457,44 @@ func (e Env) reconcileProjection(ctx context.Context, hub core.HubKey) {
 		if !of {
 			continue
 		}
-		record, has, err := e.Store.EpicStateOf(lc.SessionID)
-		if err != nil {
-			fmt.Fprintf(Diagnostics, "reconcile the projection of %s: %v\n", lc.SessionID, err)
-			continue
+		e.reconcileSessionProjection(ctx, lc, now)
+	}
+}
+
+func (e Env) reconcileSessionProjection(ctx context.Context, lc store.EpicLifecycle, now time.Time) {
+	record, has, err := e.Store.EpicStateOf(lc.SessionID)
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "reconcile the projection of %s: %v\n", lc.SessionID, err)
+		return
+	}
+	closed := lc.State == store.EpicClosed
+	if (has || !closed) && (record.Lifecycle == nil || !sameLifecycle(*record.Lifecycle, lc)) {
+		if err := e.projectLifecycle(ctx, lc.SessionID, now); err != nil {
+			fmt.Fprintf(Diagnostics, "reconcile the lifecycle of %s: %v\n", lc.SessionID, err)
+			return
 		}
-		closed := lc.State == store.EpicClosed
-		if (has || !closed) && (record.Lifecycle == nil || !sameLifecycle(*record.Lifecycle, lc)) {
-			if err := e.projectLifecycle(ctx, lc.SessionID, now); err != nil {
-				fmt.Fprintf(Diagnostics, "reconcile the lifecycle of %s: %v\n", lc.SessionID, err)
-				continue
-			}
+	}
+	if !closed || has {
+		if err := e.projectStop(ctx, lc.SessionID, now); err != nil {
+			fmt.Fprintf(Diagnostics, "reconcile the stop of %s: %v\n", lc.SessionID, err)
 		}
-		if !closed || has {
-			if err := e.projectStop(ctx, lc.SessionID, now); err != nil {
-				fmt.Fprintf(Diagnostics, "reconcile the stop of %s: %v\n", lc.SessionID, err)
-			}
+	}
+	if !closed {
+		if err := e.reconcileAmendments(ctx, lc.SessionID, now); err != nil {
+			fmt.Fprintf(Diagnostics, "reconcile the amendments of %s: %v\n", lc.SessionID, err)
 		}
-		if !closed {
-			if err := e.reconcileAmendments(ctx, lc.SessionID, now); err != nil {
-				fmt.Fprintf(Diagnostics, "reconcile the amendments of %s: %v\n", lc.SessionID, err)
-			}
-			if b, ok, err := e.Store.ReadView(lc.SessionID); err == nil && ok {
-				var v SessionView
-				if json.Unmarshal(b, &v) == nil && !sameProgress(record.Progress, v.Progress) {
-					if err := e.projectProgress(ctx, lc.SessionID, now); err != nil {
-						fmt.Fprintf(Diagnostics, "reconcile the progress of %s: %v\n", lc.SessionID, err)
-					}
+		if b, ok, err := e.Store.ReadView(lc.SessionID); err == nil && ok {
+			var v SessionView
+			if json.Unmarshal(b, &v) == nil && !sameProgress(record.Progress, v.Progress) {
+				if err := e.projectProgress(ctx, lc.SessionID, now); err != nil {
+					fmt.Fprintf(Diagnostics, "reconcile the progress of %s: %v\n", lc.SessionID, err)
 				}
 			}
+		}
+	}
+	if has && len(record.PendingOutbox) > 0 {
+		if err := e.publishPending(ctx, record); err != nil {
+			fmt.Fprintf(Diagnostics, "reconcile the outbox of %s: %v\n", lc.SessionID, err)
 		}
 	}
 }
