@@ -132,14 +132,42 @@ sys.stdout.buffer.write(o); sys.stdout.flush(); sys.stderr.buffer.write(e)
 sys.exit(r.returncode)
 `)
 	// The codex that corex starts is the real one, with this world's hooks alone.
-	// The user's settings are linked, never copied: they say how it reaches its
-	// model. The words in <dir>/more follow the brief corex gives it.
+	// Of the user's settings only what reaches the model is written into this
+	// world's CODEX_HOME. The words in <dir>/more follow the brief corex gives it.
 	j.write(filepath.Join(bin, "codex"), `#!/usr/bin/python3
 import os, sys
 dir = `+strconv.Quote(j.dir)+`
 a = sys.argv[1:]
 if a[:1] == ["app-server"]:
     os.execv(dir + "/fakecodex/codex", ["codex", *a])
+# The trial's plugin features stay off, whatever arguments ask for them.
+off = ("features.plugins", "features.remote_plugin", "features.plugin_sharing")
+on = ("plugins", "remote_plugin", "plugin_sharing")
+def hits(v):
+    k = v.split("=", 1)[0].strip()
+    return k in off or k == "features"
+def strip_off(args):
+    out, i = [], 0
+    while i < len(args):
+        x = args[i]
+        if x in ("-c", "--config"):
+            if i + 1 < len(args) and hits(args[i + 1]):
+                i += 2
+                continue
+        elif x.startswith("--config=") and hits(x.split("=", 1)[1]):
+            i += 1
+            continue
+        elif x.startswith("-c") and len(x) > 2 and hits(x[2:].lstrip("=")):
+            i += 1
+            continue
+        elif x == "--enable" and i + 1 < len(args) and args[i + 1].strip() in on:
+            i += 2
+            continue
+        elif x.startswith("--enable=") and x.split("=", 1)[1].strip() in on:
+            i += 1
+            continue
+        out.append(x); i += 1
+    return out
 # One model for every trial, whatever corex's routing names.
 i = 0
 while i < len(a) - 1 and a[i] != "--":
@@ -147,6 +175,7 @@ while i < len(a) - 1 and a[i] != "--":
         del a[i:i + 2]
     else:
         i += 1
+a = strip_off(a)
 model = `+strconv.Quote(os.Getenv("COREX_E2E_JOBS_MODEL"))+`
 if model:
     a = ["-m", model, *a]
@@ -157,16 +186,36 @@ a[-1] = a[-1].replace(`+strconv.Quote(j.adapter)+`, "corex")
 open(`+strconv.Quote(filepath.Join(j.out, "prompt"))+`, "w").write(a[-1])
 os.environ.update(HOME=dir, CODEX_HOME=dir + "/.codex", COREX_HOME=`+strconv.Quote(j.home)+`, COREX_AMQ=`+strconv.Quote(j.amqBin)+`, COREX_REX=`+strconv.Quote(j.rexBin)+`,
     COREX_NO_DESKTOP="1", REX_SERVER=`+strconv.Quote(j.server)+`, PATH=dir + "/shim:" + dir + "/bin:" + os.environ["PATH"])
-os.execv(`+strconv.Quote(codex)+`, ["codex", "-p", "user", "--dangerously-bypass-hook-trust", "-c", "notify=[]", "-c", "tui.notifications=false", "-c", "check_for_update_on_startup=false", *`+strconv.Quote(os.Getenv("COREX_E2E_JOBS_ARGS"))+`.split(), *a])
+os.execv(`+strconv.Quote(codex)+`, ["codex", "-p", "user", "--dangerously-bypass-hook-trust", "-c", "notify=[]", "-c", "tui.notifications=false", "-c", "check_for_update_on_startup=false", *strip_off(`+strconv.Quote(os.Getenv("COREX_E2E_JOBS_ARGS"))+`.split()), "-c", "features.plugins=false", "-c", "features.remote_plugin=false", "-c", "features.plugin_sharing=false", *a])
 `)
 	ch := filepath.Join(j.dir, ".codex")
 	if err := os.MkdirAll(ch, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for from, to := range map[string]string{"config.toml": "user.config.toml", "AGENTS.md": "AGENTS.md"} {
-		if err := os.Symlink(filepath.Join(home, ".codex", from), filepath.Join(ch, to)); err != nil {
-			t.Fatal(err)
-		}
+	// The host may hand down a CODEX_HOME; corex's trust grant writes into
+	// this world's own, never the host's.
+	j.env = append(j.env, "CODEX_HOME="+ch)
+	// The host's config.toml names its remote marketplaces and plugins; the
+	// trial gets only what reaches and runs its model, never a copy of those.
+	cfg, err := trialCodexConfig(filepath.Join(home, ".codex", "config.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.write(filepath.Join(ch, "user.config.toml"), cfg)
+	if err := os.Symlink(filepath.Join(home, ".codex", "AGENTS.md"), filepath.Join(ch, "AGENTS.md")); err != nil {
+		t.Fatal(err)
+	}
+	// A login that is not a bearer token reads auth.json. A static API key
+	// is the trial's to copy; a managed OAuth login is left alone, since a
+	// trial refreshing its copy would consume the host's shared rotating
+	// grant. On such a host the trial needs the model provider's own
+	// credential and skips with this reason when it has none.
+	managed, err := trialCodexAuth(filepath.Join(home, ".codex", "auth.json"), filepath.Join(ch, "auth.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if managed && !trialCodexDirectAuth(cfg) {
+		t.Skip("the host's codex login in ~/.codex/auth.json is a managed OAuth login, which a trial cannot refresh without consuming the host's grant; give the model provider a bearer token or env_key for trials")
 	}
 	hooks := map[string]any{}
 	for ev, h := range map[string]string{"SessionStart": "session-start", "UserPromptSubmit": "user-prompt-submit", "PostToolUse": "post-tool-use", "Stop": "stop", "SessionEnd": "session-end"} {
