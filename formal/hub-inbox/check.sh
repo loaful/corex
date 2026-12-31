@@ -1,105 +1,40 @@
 #!/usr/bin/env bash
+# Model-checks formal/hub-inbox: both configurations in one bounded parallel
+# pool with one summary row each.
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+script_dir="$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+# shellcheck source=../lib/tlc.sh
+. "$script_dir/../lib/tlc.sh"
+trap tlc_cleanup EXIT
+trap 'tlc_abort 130' INT
+trap 'tlc_abort 143' TERM
 
-resolve_java() {
-  if [[ -n "${JAVA_BIN:-}" ]]; then
-    if "$JAVA_BIN" -version >/dev/null 2>&1; then
-      printf '%s\n' "$JAVA_BIN"
-      return 0
-    fi
-    echo "error: JAVA_BIN='$JAVA_BIN' is not executable or failed java -version" >&2
-    return 1
-  fi
-  if command -v java >/dev/null 2>&1 && java -version >/dev/null 2>&1; then
-    command -v java
-    return 0
-  fi
-  local candidate
-  for candidate in \
-    "$HOME/.sdkman/candidates/java/current/bin/java" \
-    "/opt/homebrew/opt/openjdk/bin/java"; do
-    if [[ -x "$candidate" ]] && "$candidate" -version >/dev/null 2>&1; then
-      printf '%s\n' "$candidate"
-      return 0
-    fi
-  done
-  echo "error: no working Java runtime found (set JAVA_BIN or install OpenJDK)" >&2
-  return 1
-}
+tlc_init "$script_dir"
+spec="$script_dir/HubInboxRelay.tla"
 
-is_jar() {
-  [[ -f "$1" ]] && [[ "$(head -c 2 "$1" 2>/dev/null || true)" == "PK" ]]
-}
+labels=("hub-inbox-operator-intact" "hub-inbox-operator-sidecar-fault")
+cfgs=(
+	"$script_dir/HubInboxRelay.cfg"
+	"$script_dir/HubInboxRelaySidecarFault.cfg"
+)
 
-resolve_tla2tools() {
-  if [[ -n "${TLA2TOOLS_JAR:-}" ]]; then
-    if is_jar "$TLA2TOOLS_JAR"; then
-      printf '%s\n' "$TLA2TOOLS_JAR"
-      return 0
-    fi
-    echo "error: TLA2TOOLS_JAR='$TLA2TOOLS_JAR' does not exist or is not a JAR archive" >&2
-    return 1
-  fi
-  local candidate
-  for candidate in \
-    "$HOME/.local/share/mise/installs/http-tla2tools/latest/tla2tools.jar" \
-    "$HOME/.local/share/mise/shims/tla2tools.jar" \
-    "/opt/homebrew/opt/tlaplus/libexec/tla2tools.jar"; do
-    if is_jar "$candidate"; then
-      printf '%s\n' "$candidate"
-      return 0
-    fi
-  done
-  echo "error: tla2tools.jar not found (set TLA2TOOLS_JAR or install tla2tools)" >&2
-  return 1
-}
+n=${#cfgs[@]}
+max="$n"
+workers=1
 
-JAVA_CMD="$(resolve_java)"
-TLC_JAR="$(resolve_tla2tools)"
+jobs=()
+for i in "${!cfgs[@]}"; do
+	tlc_job "${labels[$i]}" "$spec" "${cfgs[$i]}" "$workers" 300
+	jobs+=("$TLC_JOB_ID")
+done
 
-tmpdir="$(mktemp -d)"
-trap 'rm -rf "$tmpdir"' EXIT
-
-run_tlc() {
-  local label="$1"
-  local spec="$2"
-  local cfg="$3"
-  local run_meta="$tmpdir/${label}"
-  local out_file="$tmpdir/${label}.out"
-  mkdir -p "$run_meta"
-
-  echo "==> Checking ${label} (${spec} / ${cfg})"
-  set +e
-  "$JAVA_CMD" -XX:+UseParallelGC -cp "$TLC_JAR" tlc2.TLC \
-    -workers auto \
-    -metadir "$run_meta" \
-    -cleanup \
-    -config "$SCRIPT_DIR/$cfg" \
-    "$SCRIPT_DIR/$spec" >"$out_file" 2>&1
-  local rc=$?
-  set -e
-
-  if [[ $rc -ne 0 ]] || grep -Eq '(^Error:|Invariant .* is violated|Temporal properties were violated|Deadlock reached|TLC threw an unexpected exception)' "$out_file"; then
-    echo "FAIL: ${label} (exit=${rc})" >&2
-    cat "$out_file" >&2
-    return 1
-  fi
-
-  grep -E '(Model checking completed|states generated|Finished in)' "$out_file" || true
-  echo "PASS: ${label}"
-  return 0
-}
-
-failures=0
-
-run_tlc "hub-inbox-operator-intact" "HubInboxRelay.tla" "HubInboxRelay.cfg" || failures=$((failures + 1))
-run_tlc "hub-inbox-operator-sidecar-fault" "HubInboxRelay.tla" "HubInboxRelaySidecarFault.cfg" || failures=$((failures + 1))
-
-if [[ $failures -ne 0 ]]; then
-  echo "hub-inbox formal check FAILED: ${failures} configuration(s) violated properties (see formal/hub-inbox/FINDINGS.md)." >&2
-  exit 1
+t0="$(tlc_now)"
+status=0
+tlc_pool "$max" "${jobs[@]}" || status=$?
+wall="$(tlc_elapsed "$t0" "$(tlc_now)")"
+if [ "$status" -ne 0 ]; then
+	printf 'hub-inbox formal check FAILED (see formal/hub-inbox/FINDINGS.md, wall %ss).\n' "$wall" >&2
+	exit "$status"
 fi
-
-echo "hub-inbox formal check PASSED: all 2 configurations verified cleanly."
+printf 'hub-inbox formal check PASSED: all %d configurations verified cleanly (wall %ss).\n' "$n" "$wall"
