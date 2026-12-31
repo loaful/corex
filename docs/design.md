@@ -3772,8 +3772,12 @@ head as the lead reads it ("r<K> or later; read the current head"), never an
 instruction to use the revision that triggered it. A revision's notice is
 delivered once: its record (`grant-notices/r<K>.json`) carries the delivery
 token the message carries, a sender that does not know whether amq took the
-message finds it under that token, and a lock on the record keeps two senders
-from mailing it twice. A revision the grant has moved past sends no notice.
+message finds it under that token in the lead's own mailbox (every box of it:
+the lead addresses the notice to itself, and amq may deliver into the inbox
+before it writes the outbox copy), and a lock on the record keeps two senders
+from mailing it twice. A mailbox that cannot be read is no proof of absence,
+so the notice is not sent again on that answer. A revision the grant has
+moved past sends no notice.
 No request `am-N` is made. A replacement contract must have GOAL and DONE WHEN
 and name the contract it replaces in `supersedes:`, and its bytes are
 snapshotted at once. Its sections are GOAL, CONTEXT, OUTPUT, BOUNDARIES, and

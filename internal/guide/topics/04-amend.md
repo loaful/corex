@@ -26,7 +26,8 @@ verbatim. A revision with no `--goal` keeps the contract before it, checked
 against its digest: a contract file edited since is refused
 (`contract_drift`). The Hub inbox keeps it as kind `amendment`, `amend_state`
 `approved`, and the live lead is mailed `grant r<K> or later: …`, a pointer
-to the head it reads then, once per revision.
+to the head it reads then, once per revision (a replay finds the message it
+already sent, so it is not mailed twice).
 
 Any other admitted Operator only asks: the request `am-N` (numbered per Hub)
 is kept in the Hub and grants nothing. It is immutable, named by its

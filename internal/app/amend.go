@@ -1,12 +1,14 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -1547,27 +1549,48 @@ func (e Env) noticeRevision(ctx context.Context, res AmendResult) LeadNotice {
 	return n
 }
 
-// sentHeaderWithDeliveryToken finds the message in h's sent box that carries
-// the delivery token: the one delivery token names, whatever id amq gave it.
-func (e Env) sentHeaderWithDeliveryToken(h core.Handle, token string) (amq.Header, bool) {
+// noticeDelivered looks for the message that carries the delivery token in
+// every box of the lead h's own: the notice is addressed to the lead by the
+// lead, so the recipient's inbox and the sender's outbox are the same
+// mailbox, and amq may deliver into the inbox before it writes the outbox
+// copy or reports an id. It answers the id amq gave the message, found; and
+// whether the mailbox could not be read: an absence that cannot be
+// established is no proof that nothing was delivered, so a caller does not
+// send again on it.
+func (e Env) noticeDelivered(h core.Handle, token string) (id string, found, uncertain bool) {
 	if h == "" || token == "" {
-		return amq.Header{}, false
+		return "", false, false
 	}
-	ids, err := amq.IDs(e.Paths.Root(), string(h), amq.BoxSent)
-	if err != nil {
-		return amq.Header{}, false
-	}
-	for _, id := range ids {
-		hdr, err := amq.ReadHeader(e.Paths.Root(), string(h), amq.BoxSent, id)
-		if err != nil || hdr.ID != id || core.Handle(hdr.From) != h {
+	root := e.Paths.Root()
+	for _, box := range []amq.Box{amq.BoxUnread, amq.BoxDrained, amq.BoxSent, amq.BoxDLQNew, amq.BoxDLQCur} {
+		ids, err := amq.IDs(root, string(h), box)
+		if err != nil {
+			uncertain = true
 			continue
 		}
-		var dc deliveryContext
-		if hdr.ContextOf(deliveryContextKey, &dc) && dc.Token == token {
-			return hdr, true
+		for _, mid := range ids {
+			var hdr amq.Header
+			if box == amq.BoxDLQNew || box == amq.BoxDLQCur {
+				hdr, err = amq.ReadDLQHeader(root, string(h), box, mid)
+			} else {
+				hdr, err = amq.ReadHeader(root, string(h), box, mid)
+			}
+			if err != nil {
+				if !errors.Is(err, fs.ErrNotExist) {
+					uncertain = true
+				}
+				continue
+			}
+			if core.Handle(hdr.From) != h {
+				continue
+			}
+			var dc deliveryContext
+			if hdr.ContextOf(deliveryContextKey, &dc) && dc.Token == token {
+				return cmp.Or(hdr.ID, mid), true, false
+			}
 		}
 	}
-	return amq.Header{}, false
+	return "", false, uncertain
 }
 
 // deliverGrantNotice is noticeRevision's delivery under LockGrantNotice,
@@ -1587,15 +1610,6 @@ func (e Env) deliverGrantNotice(ctx context.Context, res AmendResult, lead agent
 		n.Reason = err.Error()
 		return n
 	}
-	// delivered finds a message already sent under token: the delivery the
-	// record names, whether the sender died before it recorded the id or amq
-	// failed after taking the message.
-	delivered := func(h core.Handle, token string) (string, bool) {
-		if hdr, ok := e.sentHeaderWithDeliveryToken(h, token); ok {
-			return hdr.ID, true
-		}
-		return "", false
-	}
 	if kept && rec.MsgID != "" {
 		return LeadNotice{Sent: true, Lead: rec.Lead, MsgID: rec.MsgID}
 	}
@@ -1610,12 +1624,18 @@ func (e Env) deliverGrantNotice(ctx context.Context, res AmendResult, lead agent
 			n.Reason = perr.Error()
 			return n
 		}
-	} else if id, ok := delivered(rec.Lead, rec.Token); ok {
+	} else if id, found, uncertain := e.noticeDelivered(rec.Lead, rec.Token); found {
 		rec.MsgID = id
 		if perr := e.Store.PutGrantNotice(res.SessionID, rec); perr != nil {
 			fmt.Fprintf(Diagnostics, "notice r%d to %s: its record: %v\n", res.Revision, rec.Lead, perr)
 		}
 		return LeadNotice{Sent: true, Lead: rec.Lead, MsgID: id}
+	} else if uncertain {
+		// The mailbox cannot say whether the message went: it is not sent
+		// again on that answer, and the record keeps its token for the next
+		// look.
+		n.Reason = "the delivery of r" + strconv.Itoa(res.Revision) + " cannot be established: its message is not found, and the mailbox cannot be read"
+		return n
 	}
 	key := "amendment:" + res.SessionID + ":r" + strconv.Itoa(res.Revision) + ":approved"
 	if res.AmID != "" {
@@ -1653,11 +1673,18 @@ func (e Env) deliverGrantNotice(ctx context.Context, res AmendResult, lead agent
 	sent, _, err := e.post(ctx, Outgoing{From: lead.Handle, To: []core.Handle{lead.Handle}, Check: true, Context: rc,
 		Op: core.Operation{Kind: core.OpOperatorRelay, ControlRequestID: control, System: true, Hub: link.Hub}, Args: args})
 	if sent.ID == "" {
-		if id, ok := delivered(rec.Lead, rec.Token); ok {
+		// amq may have delivered before it failed, or before it wrote its
+		// outbox copy: the message the token names in the lead's mailbox is
+		// this delivery, wherever it is now.
+		id, found, uncertain := e.noticeDelivered(rec.Lead, rec.Token)
+		if found {
 			sent.ID = id
 		} else {
 			if err == nil {
 				err = errors.New("amq returned no message id")
+			}
+			if uncertain {
+				err = fmt.Errorf("%w; the message is not found, and the mailbox cannot be read, so whether it was delivered is not known", err)
 			}
 			n.Reason = err.Error()
 			return n

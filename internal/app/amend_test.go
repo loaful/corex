@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1313,4 +1314,85 @@ func interventionReason(st store.EpicState, hub, am string) string {
 		return i.ResolvedReason
 	}
 	return ""
+}
+
+// noticeKilledAfterDelivery is a Queue whose send delivers into the
+// recipient's inbox and then fails before writing the sender's outbox copy
+// or reporting an id, as amq may.
+type noticeKilledAfterDelivery struct {
+	Queue
+	id string
+}
+
+func (q noticeKilledAfterDelivery) Post(_ context.Context, root, verb string, args ...string) (amq.Sent, []byte, error) {
+	flag := map[string]string{}
+	for i := 0; i < len(args); i++ {
+		if !strings.HasPrefix(args[i], "--") {
+			continue
+		}
+		if k, v, ok := strings.Cut(args[i], "="); ok {
+			flag[k] = v
+		} else if i+1 < len(args) {
+			flag[args[i]] = args[i+1]
+			i++
+		}
+	}
+	to, me, ctxJSON := flag["--to"], flag["--me"], flag["--context"]
+	if ctxJSON == "" {
+		ctxJSON = "{}"
+	}
+	subject := cmp.Or(strings.TrimSpace(flag["--subject"]), "s")
+	thread := cmp.Or(strings.TrimSpace(flag["--thread"]), amq.P2PThread(me, []string{to}))
+	body := flag["--body"]
+	if body != "" && !strings.HasSuffix(body, "\n") {
+		body += "\n"
+	}
+	hdrJSON, err := json.Marshal(map[string]any{
+		"schema": 1, "id": q.id, "from": me, "to": []string{to}, "thread": thread,
+		"subject": subject, "created": "2026-12-31T00:00:00Z", "context": json.RawMessage(ctxJSON),
+	})
+	if err != nil {
+		return amq.Sent{}, nil, err
+	}
+	dir := filepath.Join(root, "agents", to, "inbox", "new")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return amq.Sent{}, nil, err
+	}
+	if err := os.WriteFile(filepath.Join(dir, q.id+".md"), []byte("---json\n"+string(hdrJSON)+"\n---\n"+body), 0o600); err != nil {
+		return amq.Sent{}, nil, err
+	}
+	return amq.Sent{}, []byte("killed after delivery"), fmt.Errorf("amq %s: killed after delivery", verb)
+}
+
+// A notice amq delivered into the lead's inbox and never wrote to the
+// outbox is the delivery: the replay finds it there under its token and
+// mails nothing again.
+func TestANoticeDeliveredWithoutAnOutboxCopyIsTheDelivery(t *testing.T) {
+	e, _, _ := amendWorld(t)
+	ctx := context.Background()
+	real := e.AMQ
+	e.AMQ = noticeKilledAfterDelivery{Queue: real, id: "notice-1"}
+	first, err := asCommand(e, userEnv).Amend(ctx, userEnv, AmendRequest{Session: "session:e", Asked: "also cover logout", BaseRevision: 1, OpID: "op-1"})
+	e.AMQ = real
+	if err != nil {
+		t.Fatalf("the amendment: %v", err)
+	}
+	if first.Revision != 2 {
+		t.Fatalf("the revision: %+v", first)
+	}
+	if first.Notice == nil || !first.Notice.Sent || first.Notice.MsgID != "notice-1" {
+		t.Fatalf("the notice amq delivered and did not confirm: %+v", first.Notice)
+	}
+	if _, err := amq.ReadHeader(e.Paths.Root(), "agy-05", amq.BoxUnread, "notice-1"); err != nil {
+		t.Fatalf("the delivered notice: %v", err)
+	}
+	unread, _ := amq.Unread(e.Paths.Root(), "agy-05")
+	again, err := asCommand(e, userEnv).Amend(ctx, userEnv, AmendRequest{Session: "session:e", Asked: "also cover logout", BaseRevision: 1, OpID: "op-1"})
+	if err != nil || !again.Replayed || again.Notice == nil || !again.Notice.Sent || again.Notice.MsgID != "notice-1" {
+		t.Fatalf("the replay: %+v %v", again.Notice, err)
+	}
+	now, _ := amq.Unread(e.Paths.Root(), "agy-05")
+	if len(now) != len(unread) {
+		t.Errorf("the replay mailed the lead again: %v, then %v", unread, now)
+	}
 }
