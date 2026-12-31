@@ -3946,8 +3946,15 @@ another intent), `--state dispatched --attempt-id <id>` writes the fence, and
 Only the claim's own claimant at the binding the claim names writes the
 intent and the fence (`claim_not_yours` for another seat, `claimant_gone`
 when that binding closed — the claim is voided in that commit); the outcome
-asks only the seat's authority over the Epic, so an adapter that lost its
-record can still record what the remote answered. `app.DeliveryReconcile` and
+asks nothing of the claimant's binding — the seat's authority over the Epic,
+its Hub's scope over the Epic's lifecycle, and the attempt's token — so an
+adapter that lost its record can still record what the remote answered after
+a close or a voided claim. Every publication act carries that Hub scope: a
+seat of a Hub acts on its own Hub's Epics alone (`refused`), while the
+user's shell, which is no seat of a Hub, is not held to one. Each act
+answers from the record its own commit left, never from a read after the
+lock is released: a retry that begins the next attempt the moment a receipt
+commits does not change what the receipt answers. `app.DeliveryReconcile` and
 the Hub's sweep apply the record's reconciliation transitions.
 
 A claim is taken at the claimant's binding: a channel seat's endpoint

@@ -265,25 +265,38 @@ func deliveryNeedsReconcile(d *store.DeliveryPublication) bool {
 	return d.PubInFlight && d.ClaimState != store.DeliveryHeld && (d.Attempt == store.AttemptNone || d.Attempt == store.AttemptNotLanded)
 }
 
+// deliveryLifecycle is the Epic's lifecycle and the caller's Hub scope over
+// it: every publication act — the claim, the intent, the fence, the remote's
+// outcome, and reconciliation — is a seat's act on an Epic of its own Hub
+// alone. A seat of a Hub speaks for its own Hub's Epics: the Epic's lifecycle
+// names the Hub the seat speaks for. (A channel seat's target is checked by
+// authorizeEpic the same way; a pane personal agent's link checks are this
+// command's own.) The Epic being closed or closing is not judged here: the
+// remote's outcome and reconciliation must still be recordable after a close
+// won, by a seat of the Epic's Hub.
+func (e Env) deliveryLifecycle(op Operator, session string) (store.EpicLifecycle, error) {
+	lc, hasLC, err := e.Store.EpicLifecycle(session)
+	if err != nil {
+		return lc, err
+	}
+	if !hasLC {
+		return lc, refusal(fault.NotFound, "no_epic", "%s is no Epic corex knows: it has no lifecycle", session).With("kind", "session")
+	}
+	if dir, ok := op.seatHub(); ok && (lc.Hub == "" || !sameHubDir(lc.Hub.Dir(), dir)) {
+		return lc, refusal(fault.PermissionDenied, "refused", "%s speaks for the Hub %s, and %s is no Epic of it", op.Seat(), dir, session)
+	}
+	return lc, nil
+}
+
 // deliveryTarget is what every publication transition checks of the Epic
 // under LockEpicLifecycle: the Epic is open and not closing (before anything
 // of the hand-back is judged), the seat speaks for the Hub of its own, the
 // grant chain holds, and the hand-back is the published one verified against
 // the grant's head.
 func (e Env) deliveryTarget(ctx context.Context, op Operator, session, hub string) (lc store.EpicLifecycle, hb store.HandBack, head store.RevisionLink, err error) {
-	lc, hasLC, err := e.Store.EpicLifecycle(session)
+	lc, err = e.deliveryLifecycle(op, session)
 	if err != nil {
 		return lc, hb, head, err
-	}
-	if !hasLC {
-		return lc, hb, head, refusal(fault.NotFound, "no_epic", "%s is no Epic corex knows: it has no lifecycle", session).With("kind", "session")
-	}
-	// A seat of a Hub claims the delivery of its own Hub's Epics alone: the
-	// Epic's lifecycle names the Hub the seat speaks for. (A channel seat's
-	// target is checked by authorizeEpic the same way; a pane personal
-	// agent's link checks are this command's own.)
-	if dir, ok := op.seatHub(); ok && (lc.Hub == "" || !sameHubDir(lc.Hub.Dir(), dir)) {
-		return lc, hb, head, refusal(fault.PermissionDenied, "refused", "%s speaks for the Hub %s, and %s is no Epic of it", op.Seat(), dir, session)
 	}
 	if lc.State == store.EpicClosed {
 		return lc, hb, head, refusal(fault.Conflict, "epic_closed", "%s is closed: there is nothing to deliver", session)
@@ -647,6 +660,14 @@ func (e Env) DeliveryBegin(ctx context.Context, getenv func(string) string, r De
 	owner := epicOwnerSeat(lc)
 	now := e.Now().UTC()
 	var refused error
+	// answered fills the result from the record the commit leaves (the
+	// snapshot apply holds), never from a read after the lock is released,
+	// which another act may have moved on.
+	answered := func(st *store.EpicState) {
+		after := publicationResult(r.Session, *st, r.OpID, r.DryRun)
+		after.Replayed, after.Changed = res.Replayed, res.Changed
+		res = after
+	}
 	apply := func(st *store.EpicState) error {
 		d, refuse := e.deliveryClaimantGate(st, key, hb, owner, lc.OwnerRev, r.Session, op, pin)
 		if refuse != nil {
@@ -666,7 +687,8 @@ func (e Env) DeliveryBegin(ctx context.Context, getenv func(string) string, r De
 		case store.AttemptNone, store.AttemptNotLanded:
 		case store.AttemptIntent:
 			if d.AttemptOpID != "" && d.AttemptOpID == r.OpID {
-				res.Replayed, res.AttemptID = true, d.AttemptID
+				res.Replayed = true
+				answered(st)
 				return nil
 			}
 			refused = refusal(fault.Conflict, "attempt_in_flight", "the publication intent of %s is already written (attempt %q, op %q): it is dispatched, or dropped when the claim is voided", r.Session, d.AttemptID, d.AttemptOpID).
@@ -689,7 +711,8 @@ func (e Env) DeliveryBegin(ctx context.Context, getenv func(string) string, r De
 			return err
 		}
 		d.Attempt, d.AttemptID, d.AttemptOpID, d.AttemptKey = store.AttemptIntent, id, r.OpID, key
-		res.AttemptID, res.Changed = id, true
+		res.Changed = true
+		answered(st)
 		return nil
 	}
 	if err := e.deliveryTransition(ctx, r.Session, now, st0, r.DryRun, apply); err != nil {
@@ -698,7 +721,7 @@ func (e Env) DeliveryBegin(ctx context.Context, getenv func(string) string, r De
 	if refused != nil {
 		return res, refused
 	}
-	return e.publicationAfter(ctx, r.Session, res, r.DryRun)
+	return res, nil
 }
 
 // DeliveryDispatch writes the durable dispatch fence of the held claim's
@@ -744,6 +767,11 @@ func (e Env) DeliveryDispatch(ctx context.Context, getenv func(string) string, r
 	}
 	now := e.Now().UTC()
 	var refused error
+	answered := func(st *store.EpicState) {
+		after := publicationResult(r.Session, *st, r.OpID, r.DryRun)
+		after.Replayed, after.Changed = res.Replayed, res.Changed
+		res = after
+	}
 	apply := func(st *store.EpicState) error {
 		d, refuse := e.deliveryClaimantGate(st, key, hb, owner, lc.OwnerRev, r.Session, op, pin)
 		if refuse != nil {
@@ -779,6 +807,7 @@ func (e Env) DeliveryDispatch(ctx context.Context, getenv func(string) string, r
 		}
 		d.Attempt, d.RemoteOutcome = store.AttemptDispatched, store.RemotePending
 		res.Changed = true
+		answered(st)
 		return nil
 	}
 	if err := e.deliveryTransition(ctx, r.Session, now, st0, r.DryRun, apply); err != nil {
@@ -787,7 +816,7 @@ func (e Env) DeliveryDispatch(ctx context.Context, getenv func(string) string, r
 	if refused != nil {
 		return res, refused
 	}
-	return e.publicationAfter(ctx, r.Session, res, r.DryRun)
+	return res, nil
 }
 
 // DeliveryObserve records the remote's authoritative outcome of the
@@ -802,12 +831,16 @@ func (e Env) DeliveryDispatch(ctx context.Context, getenv func(string) string, r
 // dispatched again in any epoch, and a repeated observation of the same
 // attempt answers with what is recorded.
 func (e Env) DeliveryObserve(ctx context.Context, getenv func(string) string, r DeliveryObserveRequest) (DeliveryPublicationResult, error) {
-	if _, err := e.deliveryOp(getenv, r.Session, r.Hub, CapDeliveryClaim); err != nil {
+	op, err := e.deliveryOp(getenv, r.Session, r.Hub, CapDeliveryClaim)
+	if err != nil {
 		return DeliveryPublicationResult{}, err
 	}
 	res := DeliveryPublicationResult{SessionID: r.Session, OpID: r.OpID, DryRun: r.DryRun}
 	if r.Outcome != store.RemoteAccepted && r.Outcome != store.RemoteRejected {
 		return res, refusal(fault.InvalidInput, "bad_outcome", "the remote's outcome is accepted or rejected, not %q", r.Outcome)
+	}
+	if _, err := e.deliveryLifecycle(op, r.Session); err != nil {
+		return res, err
 	}
 	st0, _, err := e.Store.EpicStateOf(r.Session)
 	if err != nil {
@@ -815,6 +848,11 @@ func (e Env) DeliveryObserve(ctx context.Context, getenv func(string) string, r 
 	}
 	now := e.Now().UTC()
 	var refused error
+	answered := func(st *store.EpicState) {
+		after := publicationResult(r.Session, *st, r.OpID, r.DryRun)
+		after.Replayed, after.Changed = res.Replayed, res.Changed
+		res = after
+	}
 	apply := func(st *store.EpicState) error {
 		d := st.Delivery
 		if d == nil {
@@ -834,6 +872,7 @@ func (e Env) DeliveryObserve(ctx context.Context, getenv func(string) string, r 
 		case landed:
 			if r.Outcome == store.RemoteAccepted {
 				res.Replayed = true
+				answered(st)
 				return nil
 			}
 			refused = refusal(fault.Conflict, "remote_outcome_conflict", "the delivery of %s is recorded landed; the remote rejected it", r.Session)
@@ -841,6 +880,7 @@ func (e Env) DeliveryObserve(ctx context.Context, getenv func(string) string, r 
 		case d.Attempt == store.AttemptNotLanded:
 			if r.Outcome == store.RemoteRejected {
 				res.Replayed = true
+				answered(st)
 				return nil
 			}
 			refused = refusal(fault.Conflict, "remote_outcome_conflict", "the delivery of %s is recorded not landed; the remote accepted it", r.Session)
@@ -853,6 +893,7 @@ func (e Env) DeliveryObserve(ctx context.Context, getenv func(string) string, r 
 		if d.RemoteOutcome != store.RemotePending {
 			if d.RemoteOutcome == r.Outcome {
 				res.Replayed = true
+				answered(st)
 				return nil
 			}
 			refused = refusal(fault.Conflict, "remote_outcome_conflict", "the remote's outcome of %s is recorded %q, not %q", r.Session, d.RemoteOutcome, r.Outcome).
@@ -875,6 +916,7 @@ func (e Env) DeliveryObserve(ctx context.Context, getenv func(string) string, r 
 			d.Attempt, d.RemoteOutcome = store.AttemptNotLanded, ""
 		}
 		res.Changed = true
+		answered(st)
 		return nil
 	}
 	if err := e.deliveryTransition(ctx, r.Session, now, st0, r.DryRun, apply); err != nil {
@@ -883,7 +925,7 @@ func (e Env) DeliveryObserve(ctx context.Context, getenv func(string) string, r 
 	if refused != nil {
 		return res, refused
 	}
-	return e.publicationAfter(ctx, r.Session, res, r.DryRun)
+	return res, nil
 }
 
 // DeliveryReconcile applies the delivery record's reconciliation transitions
@@ -893,10 +935,14 @@ func (e Env) DeliveryObserve(ctx context.Context, getenv func(string) string, r 
 // voided or done and no attempt is in flight. A dispatched attempt is left
 // for its remote outcome.
 func (e Env) DeliveryReconcile(ctx context.Context, getenv func(string) string, r DeliveryReconcileRequest) (DeliveryPublicationResult, error) {
-	if _, err := e.deliveryOp(getenv, r.Session, r.Hub, CapDeliveryClaim); err != nil {
+	op, err := e.deliveryOp(getenv, r.Session, r.Hub, CapDeliveryClaim)
+	if err != nil {
 		return DeliveryPublicationResult{}, err
 	}
 	res := DeliveryPublicationResult{SessionID: r.Session, OpID: r.OpID, DryRun: r.DryRun}
+	if _, err := e.deliveryLifecycle(op, r.Session); err != nil {
+		return res, err
+	}
 	st0, _, err := e.Store.EpicStateOf(r.Session)
 	if err != nil {
 		return res, err
@@ -906,19 +952,30 @@ func (e Env) DeliveryReconcile(ctx context.Context, getenv func(string) string, 
 		if reconcilePublication(st) {
 			res.Changed = true
 		}
+		after := publicationResult(r.Session, *st, r.OpID, r.DryRun)
+		after.Replayed, after.Changed = res.Replayed, res.Changed
+		res = after
 		return nil
 	}
 	if err := e.deliveryTransition(ctx, r.Session, now, st0, r.DryRun, apply); err != nil {
 		return res, err
 	}
-	return e.publicationAfter(ctx, r.Session, res, r.DryRun)
+	return res, nil
 }
+
+// deliveryCommitHook runs right after a delivery transition commits and
+// before its result is built (a seam for a test that interleaves another act
+// with it).
+var deliveryCommitHook func()
 
 // deliveryTransition runs apply in the Epic's state commit (or, for a dry
 // run, on a copy of the record read before).
 func (e Env) deliveryTransition(ctx context.Context, session string, at time.Time, st0 store.EpicState, dryRun bool, apply func(*store.EpicState) error) error {
 	if !dryRun {
 		_, err := e.Store.CommitEpicState(ctx, session, at, apply)
+		if err == nil && deliveryCommitHook != nil {
+			deliveryCommitHook()
+		}
 		return err
 	}
 	st, err := cloneEpicState(st0)
@@ -926,22 +983,4 @@ func (e Env) deliveryTransition(ctx context.Context, session string, at time.Tim
 		return err
 	}
 	return apply(&st)
-}
-
-// publicationAfter fills res from the record as it stands after the
-// transition.
-func (e Env) publicationAfter(ctx context.Context, session string, res DeliveryPublicationResult, dryRun bool) (DeliveryPublicationResult, error) {
-	if dryRun {
-		return res, nil
-	}
-	st, ok, err := e.Store.EpicStateOf(session)
-	if err != nil {
-		return res, err
-	}
-	if !ok {
-		return res, nil
-	}
-	after := publicationResult(session, st, res.OpID, res.DryRun)
-	after.Replayed, after.Changed = res.Replayed, res.Changed
-	return after, nil
 }

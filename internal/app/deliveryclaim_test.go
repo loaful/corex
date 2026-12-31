@@ -855,3 +855,86 @@ func TestAClaimFromBeforeTokensIsClaimedAgain(t *testing.T) {
 		t.Fatalf("the claim again: %+v (first %q)", again, first.ClaimID)
 	}
 }
+
+// A receipt's result is the commit that recorded it, not a later read: a
+// retry that begins the next attempt the moment the receipt's commit is done
+// leaves the receipt's answer naming the attempt it settled.
+func TestAReceiptsAnswerNamesItsOwnAttemptNotTheNextRetry(t *testing.T) {
+	e, personal, hb := deliveryClaimWorld(t)
+	if _, err := claimDelivery(e, personal, DeliveryClaimRequest{ExpectedSeq: hb.Seq, ExpectedDigest: hb.Digest, WorkEpoch: epochPtr(0), OpID: "op-1"}); err != nil {
+		t.Fatal(err)
+	}
+	a := deliveryBegin(t, e, personal, "op-1")
+	if _, err := deliveryDispatch(t, e, personal, a.AttemptID); err != nil {
+		t.Fatal(err)
+	}
+	// The moment the receipt of A commits, another act begins the next
+	// attempt of the same claim: B, with its own token.
+	var b DeliveryPublicationResult
+	deliveryCommitHook = func() {
+		deliveryCommitHook = nil
+		var err error
+		b, err = asPane(e, "block:me").DeliveryBegin(context.Background(), personal, DeliveryBeginRequest{Session: "session:epic", ClaimID: deliveryOf(t, e).ClaimID, OpID: "op-2"})
+		if err != nil {
+			t.Errorf("the next intent: %v", err)
+		}
+	}
+	defer func() { deliveryCommitHook = nil }()
+	obs, err := deliveryObserve(t, e, personal, a.AttemptID, store.RemoteRejected)
+	if err != nil {
+		t.Fatalf("the receipt of A: %v", err)
+	}
+	if b.AttemptID == "" || b.AttemptID == a.AttemptID {
+		t.Fatalf("the next intent: %+v", b)
+	}
+	if obs.AttemptID != a.AttemptID || obs.Attempt != store.AttemptNotLanded || !obs.Changed || obs.Replayed {
+		t.Fatalf("the receipt of A answered for %q (attempt %q, changed %v), and B is %q", obs.AttemptID, obs.Attempt, obs.Changed, b.AttemptID)
+	}
+}
+
+// Every publication act is a seat's act on an Epic of its own Hub alone: the
+// outcome and reconciliation carry the Hub scope the claim does, and a seat
+// that is no seat of a Hub (the user's shell) still records the outcome after
+// the Epic closed.
+func TestAPublicationActIsOfTheSeatsOwnHub(t *testing.T) {
+	e, personal, hb := deliveryClaimWorld(t)
+	if _, err := claimDelivery(e, personal, DeliveryClaimRequest{ExpectedSeq: hb.Seq, ExpectedDigest: hb.Digest, WorkEpoch: epochPtr(0), OpID: "op-1"}); err != nil {
+		t.Fatal(err)
+	}
+	a := deliveryBegin(t, e, personal, "op-1")
+	if _, err := deliveryDispatch(t, e, personal, a.AttemptID); err != nil {
+		t.Fatal(err)
+	}
+	lc, _, err := e.Store.EpicLifecycle("session:epic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	own := lc.Hub
+	lc.Hub = core.NewHubKey(fakeServer, physical(t, t.TempDir()))
+	if err := e.Store.PutEpicLifecycle(lc); err != nil {
+		t.Fatal(err)
+	}
+	// The pane speaks for the Hub of before, and this is no Epic of it.
+	if _, err := deliveryObserve(t, e, personal, a.AttemptID, store.RemoteAccepted); codeOf(err) != fault.PermissionDenied || reasonOf(err) != "refused" {
+		t.Fatalf("an outcome from a seat of another Hub: %v", err)
+	}
+	if _, err := asPane(e, "block:me").DeliveryObserve(context.Background(), personal, DeliveryObserveRequest{Session: "session:epic", AttemptID: a.AttemptID, Outcome: store.RemoteAccepted, OpID: "op-1", DryRun: true}); codeOf(err) != fault.PermissionDenied || reasonOf(err) != "refused" {
+		t.Fatalf("a dry-run outcome from a seat of another Hub: %v", err)
+	}
+	if _, err := deliveryReconcile(t, e, personal); codeOf(err) != fault.PermissionDenied || reasonOf(err) != "refused" {
+		t.Fatalf("a reconcile from a seat of another Hub: %v", err)
+	}
+	if d := deliveryOf(t, e); d == nil || d.Attempt != store.AttemptDispatched || d.RemoteOutcome != store.RemotePending {
+		t.Fatalf("the record after the refused acts: %+v", d)
+	}
+	// The user's shell is no seat of a Hub and answers for none: the outcome
+	// is recorded on the closed Epic, and lands.
+	lc.Hub, lc.State = own, store.EpicClosed
+	if err := e.Store.PutEpicLifecycle(lc); err != nil {
+		t.Fatal(err)
+	}
+	obs, err := fromUser(e).DeliveryObserve(context.Background(), userEnv, DeliveryObserveRequest{Session: "session:epic", AttemptID: a.AttemptID, Outcome: store.RemoteAccepted, OpID: "op-1"})
+	if err != nil || obs.Attempt != store.AttemptLanded || obs.PubOutcome != store.PubOutcomeLanded {
+		t.Fatalf("the outcome after the close: %+v %v", obs, err)
+	}
+}
