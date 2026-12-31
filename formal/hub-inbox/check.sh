@@ -6,7 +6,9 @@ set -euo pipefail
 script_dir="$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 # shellcheck source=../lib/tlc.sh
 . "$script_dir/../lib/tlc.sh"
-trap tlc_cleanup EXIT INT TERM
+trap tlc_cleanup EXIT
+trap 'tlc_abort 130' INT
+trap 'tlc_abort 143' TERM
 
 tlc_init "$script_dir"
 spec="$script_dir/HubInboxRelay.tla"
@@ -23,15 +25,16 @@ workers=1
 
 jobs=()
 for i in "${!cfgs[@]}"; do
-	jobs+=("${labels[$i]}|$spec|${cfgs[$i]}|$workers|300")
+	tlc_job "${labels[$i]}" "$spec" "${cfgs[$i]}" "$workers" 300
+	jobs+=("$TLC_JOB_ID")
 done
 
 t0="$(tlc_now)"
 status=0
-tlc_pool "$max" "${jobs[@]}" || status=1
+tlc_pool "$max" "${jobs[@]}" || status=$?
 wall="$(tlc_elapsed "$t0" "$(tlc_now)")"
 if [ "$status" -ne 0 ]; then
 	printf 'hub-inbox formal check FAILED (see formal/hub-inbox/FINDINGS.md, wall %ss).\n' "$wall" >&2
-	exit 1
+	exit "$status"
 fi
 printf 'hub-inbox formal check PASSED: all %d configurations verified cleanly (wall %ss).\n' "$n" "$wall"

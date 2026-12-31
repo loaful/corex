@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Model-checks formal/doorbell-confirm: the as-built configurations in one
-# bounded parallel pool with one summary row each.
+# bounded parallel pool with one summary row each. A configuration that does
+# not pass exits with TLC's own status, so a replay (--unfenced-erase,
+# --unfenced-write) answers the code a serial TLC invocation would have.
 #
 # Usage: check.sh [--scoped | --unfenced-erase | --unfenced-write | <cfg>]
 set -euo pipefail
@@ -8,7 +10,9 @@ set -euo pipefail
 script_dir="$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 # shellcheck source=../lib/tlc.sh
 . "$script_dir/../lib/tlc.sh"
-trap tlc_cleanup EXIT INT TERM
+trap tlc_cleanup EXIT
+trap 'tlc_abort 130' INT
+trap 'tlc_abort 143' TERM
 
 tlc_init "$script_dir"
 spec="$script_dir/DoorbellConfirm.tla"
@@ -23,13 +27,14 @@ case "${1:-}" in
 	cfgs=("$script_dir/DoorbellConfirmUnfencedWrite.cfg")
 	;;
 "" | --scoped)
-	labels=("in-adapter" "codex" "stealth" "chart" "too-wide")
+	# Largest first: in-adapter, codex, too-wide, stealth, chart.
+	labels=("in-adapter" "codex" "too-wide" "stealth" "chart")
 	cfgs=(
 		"$script_dir/DoorbellConfirm.cfg"
 		"$script_dir/DoorbellConfirmCodex.cfg"
+		"$script_dir/DoorbellConfirmTooWide.cfg"
 		"$script_dir/DoorbellConfirmStealth.cfg"
 		"$script_dir/DoorbellConfirmChart.cfg"
-		"$script_dir/DoorbellConfirmTooWide.cfg"
 	)
 	;;
 *)
@@ -37,6 +42,13 @@ case "${1:-}" in
 	cfgs=("$1")
 	;;
 esac
+
+for cfg in "${cfgs[@]}"; do
+	if [ ! -f "$cfg" ]; then
+		printf 'error: TLC config not found: %s\n' "$cfg" >&2
+		exit 2
+	fi
+done
 
 n=${#cfgs[@]}
 # The in-adapter configuration is the suite's cost (1.2M distinct states with
@@ -48,25 +60,21 @@ workers_big=$((TLC_CPUS - n))
 
 jobs=()
 for i in "${!cfgs[@]}"; do
-	cfg="${cfgs[$i]}"
-	if [ ! -f "$cfg" ]; then
-		printf 'error: TLC config not found: %s\n' "$cfg" >&2
-		exit 2
+	w=1
+	if [ "${labels[$i]}" = "in-adapter" ]; then
+		w="$workers_big"
 	fi
-	case "${labels[$i]}" in
-	in-adapter) w="$workers_big" ;;
-	*) w=1 ;;
-	esac
-	jobs+=("${labels[$i]}|$spec|$cfg|$w|600")
+	tlc_job "${labels[$i]}" "$spec" "${cfgs[$i]}" "$w" 600
+	jobs+=("$TLC_JOB_ID")
 done
 
 t0="$(tlc_now)"
 status=0
-tlc_pool "$max" "${jobs[@]}" || status=1
+tlc_pool "$max" "${jobs[@]}" || status=$?
 wall="$(tlc_elapsed "$t0" "$(tlc_now)")"
 printf 'doorbell-confirm: %d configurations, wall %ss\n' "$n" "$wall"
 if [ "$status" -ne 0 ]; then
 	printf 'FAIL: doorbell-confirm check did not pass\n' >&2
-	exit 1
+	exit "$status"
 fi
 printf 'PASS: doorbell-confirm (%d configurations)\n' "$n"

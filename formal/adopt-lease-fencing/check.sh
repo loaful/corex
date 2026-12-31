@@ -13,7 +13,9 @@ set -euo pipefail
 script_dir="$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 # shellcheck source=../lib/tlc.sh
 . "$script_dir/../lib/tlc.sh"
-trap tlc_cleanup EXIT INT TERM
+trap tlc_cleanup EXIT
+trap 'tlc_abort 130' INT
+trap 'tlc_abort 143' TERM
 
 tlc_init "$script_dir"
 
@@ -24,8 +26,7 @@ if [ "${#args[@]}" -eq 0 ]; then
 	args=("AdoptLease" "QuarantineFencing" "LeadSingleSeat")
 fi
 
-# Each job is "label|spec|cfg|workers|timeout"; AdoptLease is listed first so
-# the pool starts it before the small specs.
+# AdoptLease is registered first so the pool starts it before the small specs.
 jobs=()
 for arg in "${args[@]}"; do
 	if [[ "$arg" == *.cfg ]]; then
@@ -59,7 +60,8 @@ for arg in "${args[@]}"; do
 		workers=$((TLC_CPUS - 2))
 		[ "$workers" -lt 1 ] && workers=1
 	fi
-	jobs+=("$label|$tla|$cfg|$workers|3600")
+	tlc_job "$label" "$tla" "$cfg" "$workers" 3600
+	jobs+=("$TLC_JOB_ID")
 done
 
 n=${#jobs[@]}
@@ -69,11 +71,11 @@ max="$TLC_CPUS"
 
 t0="$(tlc_now)"
 status=0
-tlc_pool "$max" "${jobs[@]}" || status=1
+tlc_pool "$max" "${jobs[@]}" || status=$?
 wall="$(tlc_elapsed "$t0" "$(tlc_now)")"
 printf 'adopt-lease-fencing: %d configurations, wall %ss\n' "$n" "$wall"
 if [ "$status" -ne 0 ]; then
 	printf 'FAIL: adopt-lease-fencing check did not pass\n' >&2
-	exit 1
+	exit "$status"
 fi
 printf 'PASS: adopt-lease-fencing (%d configurations)\n' "$n"

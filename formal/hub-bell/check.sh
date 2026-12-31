@@ -7,24 +7,27 @@ set -euo pipefail
 script_dir="$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 # shellcheck source=../lib/tlc.sh
 . "$script_dir/../lib/tlc.sh"
-trap tlc_cleanup EXIT INT TERM
+trap tlc_cleanup EXIT
+trap 'tlc_abort 130' INT
+trap 'tlc_abort 143' TERM
 
 tlc_init "$script_dir"
 spec="$script_dir/HubBell.tla"
 
-# "label|cfg|pass" or "label|cfg|violation|Property".
+# "label|cfg|pass" or "label|cfg|violation|Property", largest first so the
+# pool starts the three long searches before the small controls.
 plan=(
 	"hub-bell|HubBell.cfg|pass"
-	"hub-bell-quiet|HubBellQuiet.cfg|pass"
-	"hub-bell-two-entries|HubBellTwoEntries.cfg|pass"
 	"hub-bell-project|HubBellProject.cfg|pass"
-	"no-attempt-control|HubBellNoAttempt.cfg|violation|NoSecondTargetWhileFirstLive"
+	"hub-bell-two-entries|HubBellTwoEntries.cfg|pass"
 	"no-notice-control|HubBellNoNotice.cfg|violation|HeardOrShown"
-	"last-spoken-control|HubBellLastSpoken.cfg|violation|OnlyTheOwnerIsRung"
 	"closed-silent-control|HubBellClosedSilent.cfg|violation|HeardOrShown"
+	"no-attempt-control|HubBellNoAttempt.cfg|violation|NoSecondTargetWhileFirstLive"
+	"last-spoken-control|HubBellLastSpoken.cfg|violation|OnlyTheOwnerIsRung"
 	"mark-failed-control|HubBellMarkFailed.cfg|violation|RecordedMeansShown"
 	"two-takers-control|HubBellTwoTakers.cfg|violation|OneTakerGetsIt"
 	"wrong-holder-control|HubBellWrongHolder.cfg|violation|OnlyTheHolderIsRung"
+	"hub-bell-quiet|HubBellQuiet.cfg|pass"
 )
 
 n=${#plan[@]}
@@ -36,31 +39,34 @@ workers_big=$((TLC_CPUS / 3))
 max=3
 
 jobs=()
-for entry in "${plan[@]}"; do
-	IFS='|' read -r label cfg _ <<<"$entry"
+ids=()
+for i in "${!plan[@]}"; do
+	IFS='|' read -r label cfg _ <<<"${plan[$i]}"
 	case "$label" in
 	hub-bell | hub-bell-project | hub-bell-two-entries) w="$workers_big" ;;
 	*) w=1 ;;
 	esac
-	jobs+=("$label|$spec|$script_dir/$cfg|$w|600")
+	tlc_job "$label" "$spec" "$script_dir/$cfg" "$w" 600
+	ids+=("$TLC_JOB_ID")
 done
 
 t0="$(tlc_now)"
-tlc_run_jobs "$max" "${jobs[@]}"
+tlc_run_jobs "$max" "${ids[@]}"
 wall="$(tlc_elapsed "$t0" "$(tlc_now)")"
 
 failures=0
 passes=0
 controls=0
-for entry in "${plan[@]}"; do
-	IFS='|' read -r label cfg kind prop <<<"$entry"
-	tlc_result "$label"
-	out="$TLC_TMP/out-$label"
+for i in "${!plan[@]}"; do
+	IFS='|' read -r label cfg kind prop <<<"${plan[$i]}"
+	id="${ids[$i]}"
+	tlc_result "$id"
+	out="$TLC_TMP/out-$id"
 	if [ "$kind" = "pass" ]; then
 		passes=$((passes + 1))
 		if [ "$tlc_verdict" != "pass" ]; then
 			printf 'FAIL: %s (%s)\n' "$label" "$tlc_verdict" >&2
-			tlc_fail_detail "$label"
+			tlc_fail_detail "$id"
 			failures=$((failures + 1))
 		else
 			printf 'PASS: %s\n' "$label"
@@ -69,14 +75,25 @@ for entry in "${plan[@]}"; do
 	fi
 	controls=$((controls + 1))
 	# TLC does not name a violated temporal property, so a control that
-	# expects one must list no other property.
-	listed="$(sed -n '/^PROPERTIES/,$p' "$script_dir/$cfg" | sed '1d' | tr -d ' \n')"
-	if grep -q "Invariant ${prop} is violated" "$out" ||
-		{ [ "$listed" = "$prop" ] && grep -q 'Temporal properties were violated' "$out"; }; then
+	# expects one must list no other property. A control only counts when the
+	# run ended in a violation: a timeout or an error is not a witness.
+	matched=0
+	if [ "$tlc_verdict" = "violation" ]; then
+		if [ "$tlc_violated" = "$prop" ]; then
+			matched=1
+		elif [ -z "$tlc_violated" ]; then
+			listed="$(sed -n '/^PROPERTIES/,$p' "$script_dir/$cfg" | sed '1d' | tr -d ' \n')"
+			if [ "$listed" = "$prop" ] && grep -q 'Temporal properties were violated' "$out"; then
+				matched=1
+			fi
+		fi
+	fi
+	if [ "$matched" = "1" ]; then
 		printf 'PASS: %s violates %s as designed\n' "$label" "$prop"
 	else
-		printf 'FAIL: %s was meant to violate %s (verdict=%s)\n' "$label" "$prop" "$tlc_verdict" >&2
-		tlc_fail_detail "$label"
+		printf 'FAIL: %s was meant to violate %s (verdict=%s, violated=%s)\n' \
+			"$label" "$prop" "$tlc_verdict" "${tlc_violated:-none}" >&2
+		tlc_fail_detail "$id"
 		failures=$((failures + 1))
 	fi
 done

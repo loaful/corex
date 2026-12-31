@@ -3,40 +3,49 @@
 #
 # Sourced by each suite's check.sh after it sets script_dir. It resolves a Java
 # runtime and tla2tools.jar, picks the fingerprint set that runtime can run,
-# runs one TLC invocation under a wall-clock budget, and runs a set of
-# invocations in a bounded parallel pool with one summary row each.
+# runs one TLC invocation under a wall-clock budget, and runs a set of jobs in
+# a bounded parallel pool with one summary row each.
 #
 # Resolution order for Java: JAVA_BIN when set, else the highest major version
 # among the known installs and the java on PATH. TLC 2.19's MSBDiskFPSet (the
 # default) is used on Java 25 and newer; older runtimes get OffHeapDiskFPSet
-# with 2 GiB of direct memory, because MSBDiskFPSet's post-check collision
+# with direct memory divided across the pool (TLC_DIRECT_MB, or 2 GiB / pool
+# width, at least 256 MiB), because MSBDiskFPSet's post-check collision
 # estimate throws ArithmeticException on some Java 21 builds.
+#
+# Jobs: tlc_job <label> <spec.tla> <cfg> <workers> <timeout-sec> registers one
+# invocation and prints nothing; it sets TLC_JOB_ID to an internal id unique to
+# this run. Callers pass the ids to tlc_pool or tlc_run_jobs. The display label
+# is only for the summary row: two configs whose files share a basename are
+# still distinct jobs with distinct output and result files. Jobs are plain
+# positional arguments, so a path may contain spaces, pipes, or anything else.
+#
+# Portability: the scripts run under the stock macOS /bin/bash (3.2) as well as
+# bash 5. Bash 3.2 has no associative arrays, and under `set -u` expanding an
+# empty array ("${a[@]}") is an error, so the pool keeps explicit counts and
+# never expands an array that may be empty.
 #
 # Functions:
 #   tlc_init <suite-dir>   resolve the runtime; set TLC_JAVA, TLC_JAR,
-#                          TLC_JAVA_MAJOR, TLC_FPSET, TLC_TMP, TLC_CPUS
-#   tlc_cleanup            remove TLC_TMP (call from an EXIT trap)
-#   tlc_cpus               print the CPU count
-#   tlc_now                print the current time in seconds (fractional when
-#                          the shell has EPOCHREALTIME)
-#   tlc_elapsed <t0> <t1>  print t1-t0 with one decimal
-#   tlc_run <label> <spec.tla> <cfg> <out> <workers> <timeout-sec>
-#                          run one config; set tlc_rc, tlc_verdict
-#                          (pass|violation|error|timeout), tlc_seconds,
-#                          tlc_distinct, tlc_generated, and write them to
-#                          $TLC_TMP/result-<label>
-#   tlc_result <label>     read that result back into the same variables
-#   tlc_row <label>        print the summary row for the current result
-#   tlc_run_jobs <max-parallel> <job>...
-#                          job = label|spec|cfg|workers|timeout-sec; runs the
-#                          jobs in the given order (the caller lists the
-#                          largest first), never more than <max-parallel> at
-#                          once, and prints one summary row per job in job
-#                          order. Leaves each result in $TLC_TMP/result-<label>
-#                          and each output in $TLC_TMP/out-<label>.
-#   tlc_pool <max-parallel> <job>...
-#                          tlc_run_jobs, then returns 1 (and prints the
-#                          failure lines) when any job did not pass cleanly.
+#                          TLC_JAVA_MAJOR, TLC_FPSET, TLC_TMP, TLC_CPUS, and
+#                          reset the job table
+#   tlc_cleanup            stop anything still running and remove TLC_TMP
+#                          (call from an EXIT trap)
+#   tlc_abort <code>       tlc_cleanup and exit <code> (INT/TERM trap)
+#   tlc_job <label> <spec> <cfg> <workers> <timeout-sec>
+#                          register a job; set TLC_JOB_ID
+#   tlc_run_jobs <max> <id>...
+#                          run the jobs, at most <max> at once, and print one
+#                          summary row per job in id order
+#   tlc_pool <max> <id>...
+#                          tlc_run_jobs, then print the failure detail of every
+#                          job that did not pass and return the exit status of
+#                          the first such job (0 when all passed)
+#   tlc_result <id>        read that job's result into tlc_verdict (pass |
+#                          violation | error | timeout), tlc_rc, tlc_seconds,
+#                          tlc_distinct, tlc_generated, tlc_violated
+#   tlc_row <id>           print the summary row for that job's result
+#   tlc_fail_detail <id>   print the failure lines of that job's output
 
 tlc_java_major() {
 	local v
@@ -112,6 +121,7 @@ tlc_cpus() {
 	getconf _NPROCESSORS_ONLN 2>/dev/null || printf '4\n'
 }
 
+# tlc_now: seconds, fractional when the shell provides EPOCHREALTIME.
 tlc_now() {
 	if [ -n "${EPOCHREALTIME:-}" ]; then
 		printf '%s\n' "$EPOCHREALTIME"
@@ -122,6 +132,11 @@ tlc_now() {
 
 tlc_elapsed() {
 	awk -v a="$1" -v b="$2" 'BEGIN { printf "%.1f\n", b - a }'
+}
+
+# tlc_after <a> <b>: true when a >= b (fractional seconds).
+tlc_after() {
+	awk -v a="$1" -v b="$2" 'BEGIN { exit !(a >= b) }'
 }
 
 # tlc_init <suite-dir>
@@ -142,41 +157,119 @@ tlc_init() {
 		TLC_FPSET="offheap"
 	fi
 	TLC_CPUS="$(tlc_cpus)"
+	case "$TLC_CPUS" in '' | *[!0-9]*) TLC_CPUS=4 ;; esac
+	[ "$TLC_CPUS" -lt 1 ] && TLC_CPUS=1
 	# TLC opens its -config path through a normalizing file lookup that fails
 	# on a doubled separator, and TMPDIR carries a trailing slash on macOS.
 	local tmp_base="${TMPDIR:-/tmp}"
 	tmp_base="${tmp_base%/}"
 	[ -n "$tmp_base" ] || tmp_base="/"
 	TLC_TMP="$(mktemp -d "$tmp_base/tlc-suite.XXXXXX")"
+	TLC_JOB_N=0
+	TLC_DIRECT_MB=""
+}
+
+# tlc_kill_tree <pid> <signal>: send <signal> to <pid> and every descendant.
+# pgrep -P walks the tree (macOS and Linux), so a shell wrapper used as
+# JAVA_BIN and anything it spawns die with it.
+tlc_kill_tree() {
+	local pid="$1" sig="$2" child
+	[ -n "$pid" ] || return 0
+	if command -v pgrep >/dev/null 2>&1; then
+		for child in $(pgrep -P "$pid" 2>/dev/null || true); do
+			tlc_kill_tree "$child" "$sig"
+		done
+	fi
+	kill "-$sig" "$pid" 2>/dev/null || true
+}
+
+# tlc_terminate <pid>: TERM the tree, wait up to 3s, then KILL what is left.
+tlc_terminate() {
+	local pid="$1" n=0
+	[ -n "$pid" ] || return 0
+	tlc_kill_tree "$pid" TERM
+	while kill -0 "$pid" 2>/dev/null && [ "$n" -lt 30 ]; do
+		sleep 0.1
+		n=$((n + 1))
+	done
+	tlc_kill_tree "$pid" KILL
+}
+
+# tlc_stop_running: stop every run still alive (pid files left in TLC_TMP).
+tlc_stop_running() {
+	local f pid any=0
+	for f in "$TLC_TMP"/pid-*; do
+		[ -f "$f" ] || continue
+		any=1
+		pid="$(cat "$f" 2>/dev/null || true)"
+		[ -n "$pid" ] && tlc_terminate "$pid"
+	done
+	if [ "$any" = "1" ]; then
+		sleep 0.2
+	fi
 }
 
 tlc_cleanup() {
 	if [ -n "${TLC_TMP:-}" ] && [ -d "$TLC_TMP" ]; then
+		tlc_stop_running
 		rm -rf "$TLC_TMP"
 	fi
 }
 
-# tlc_run <label> <spec.tla> <cfg> <out> <workers> <timeout-sec>
-#
-# Runs TLC on <spec.tla> with <cfg> in a private directory (its own
-# java.io.tmpdir so concurrent invocations never collide over the extracted
-# standard modules, and its own metadir), under a wall-clock budget, and
-# writes the combined output to <out>. Sets tlc_rc, tlc_verdict
-# (pass|violation|error|timeout), tlc_seconds, tlc_distinct, tlc_generated.
+# tlc_abort <code>: stop the jobs, clean up, and exit with <code>. A signal
+# trap that only cleaned up would let the suite keep running without its
+# workspace.
+tlc_abort() {
+	local code="${1:-1}"
+	trap - EXIT INT TERM
+	tlc_cleanup
+	exit "$code"
+}
+
+# tlc_job <label> <spec.tla> <cfg> <workers> <timeout-sec>
+# Registers a job and sets TLC_JOB_ID. Returns 2 when a file is missing.
+tlc_job() {
+	local label="$1" spec="$2" cfg="$3" workers="$4" timeout_sec="$5" id
+	if [ ! -f "$spec" ]; then
+		printf 'error: TLC spec not found: %s\n' "$spec" >&2
+		return 2
+	fi
+	if [ ! -f "$cfg" ]; then
+		printf 'error: TLC config not found: %s\n' "$cfg" >&2
+		return 2
+	fi
+	id="$TLC_JOB_N"
+	TLC_JOB_N=$((id + 1))
+	TLC_JOB_LABEL[$id]="$label"
+	TLC_JOB_SPEC[$id]="$spec"
+	TLC_JOB_CFG[$id]="$cfg"
+	TLC_JOB_WORKERS[$id]="$workers"
+	TLC_JOB_TIMEOUT[$id]="$timeout_sec"
+	TLC_JOB_ID="$id"
+	return 0
+}
+
+# tlc_run <id>: run one job. Called in the background by tlc_run_jobs; writes
+# the result to $TLC_TMP/result-<id>, the TLC output to $TLC_TMP/out-<id>, and
+# the TLC process id to $TLC_TMP/pid-<id> while it is alive.
 tlc_run() {
-	local label="$1" spec="$2" cfg="$3" out="$4" workers="$5" timeout_sec="$6"
-	local run_dir="$TLC_TMP/run-$label" java_tmp="$TLC_TMP/run-$label/tmp"
-	local spec_base cfg_base jpid t0 t1 args rc=0 timedout=0 waited=0 budget
+	local id="$1"
+	local label="${TLC_JOB_LABEL[$id]}" spec="${TLC_JOB_SPEC[$id]}" cfg="${TLC_JOB_CFG[$id]}"
+	local workers="${TLC_JOB_WORKERS[$id]}" timeout_sec="${TLC_JOB_TIMEOUT[$id]}"
+	local run_dir="$TLC_TMP/run-$id" java_tmp="$TLC_TMP/run-$id/tmp"
+	local out="$TLC_TMP/out-$id" spec_base cfg_base jpid t0 t1 deadline rc=0 timedout=0
+	local direct_mb="${TLC_DIRECT_MB:-2048}"
 	mkdir -p "$run_dir" "$java_tmp"
 	spec_base="$(basename "$spec")"
 	cfg_base="$(basename "$cfg")"
 	cp "$spec" "$run_dir/$spec_base"
 	cp "$cfg" "$run_dir/$cfg_base"
 	t0="$(tlc_now)"
+	deadline="$(awk -v t="$t0" -v b="$timeout_sec" 'BEGIN { printf "%.3f", t + b }')"
 
 	set -- "-XX:+UseParallelGC"
 	if [ "$TLC_FPSET" != "msb" ]; then
-		set -- "$@" "-XX:MaxDirectMemorySize=2g" "-Dtlc2.tool.fp.FPSet.impl=tlc2.tool.fp.OffHeapDiskFPSet"
+		set -- "$@" "-XX:MaxDirectMemorySize=${direct_mb}m" "-Dtlc2.tool.fp.FPSet.impl=tlc2.tool.fp.OffHeapDiskFPSet"
 	fi
 	set -- "$@" "-Xmx${TLC_HEAP:-2g}" "-Djava.io.tmpdir=$java_tmp" "-cp" "$TLC_JAR" tlc2.TLC \
 		"-workers" "$workers" "-metadir" "$run_dir/meta" "-cleanup" \
@@ -184,129 +277,166 @@ tlc_run() {
 
 	"$TLC_JAVA" "$@" >"$out" 2>&1 &
 	jpid=$!
-	# Poll rather than arm a watchdog subshell: a watchdog's sleep outlives a
-	# killed subshell and would leave a process running after check.sh exits.
-	budget=$((timeout_sec * 5))
+	printf '%s\n' "$jpid" >"$TLC_TMP/pid-$id"
+
 	while kill -0 "$jpid" 2>/dev/null; do
-		if [ "$waited" -ge "$budget" ]; then
+		if tlc_after "$(tlc_now)" "$deadline"; then
 			timedout=1
 			break
 		fi
 		sleep 0.2
-		waited=$((waited + 1))
 	done
 	if [ "$timedout" = "1" ]; then
-		kill -TERM "$jpid" 2>/dev/null || true
-		sleep 3
-		kill -KILL "$jpid" 2>/dev/null || true
+		tlc_terminate "$jpid"
 	fi
 	wait "$jpid" 2>/dev/null || rc=$?
 	t1="$(tlc_now)"
-	tlc_rc="$rc"
-	tlc_seconds="$(tlc_elapsed "$t0" "$t1")"
-	tlc_distinct="$(sed -n 's/.*, \([0-9][0-9]*\) distinct states found.*/\1/p' "$out" | tail -n 1)"
-	tlc_generated="$(sed -n 's/^\([0-9][0-9]*\) states generated.*/\1/p' "$out" | tail -n 1)"
+	rm -f "$TLC_TMP/pid-$id"
+
+	TLC_RESULT_SECONDS="$(tlc_elapsed "$t0" "$t1")"
+	TLC_RESULT_DISTINCT="$(sed -n 's/.*, \([0-9][0-9]*\) distinct states found.*/\1/p' "$out" | tail -n 1)"
+	TLC_RESULT_GENERATED="$(sed -n 's/^\([0-9][0-9]*\) states generated.*/\1/p' "$out" | tail -n 1)"
+	TLC_RESULT_VIOLATED="$(sed -n -e 's/^\(Error: \)\{0,1\}Invariant \([A-Za-z0-9_]*\) is violated.*/\2/p' -e 's/^\(Error: \)\{0,1\}Action property \([A-Za-z0-9_]*\) is violated.*/\2/p' "$out" | head -n 1)"
 	if [ "$timedout" = "1" ]; then
-		tlc_verdict="timeout"
+		TLC_RESULT_VERDICT="timeout"
 		printf 'error: TLC exceeded the %ss budget for %s (state-space explosion); bound the config\n' \
 			"$timeout_sec" "$label" >>"$out"
-	elif grep -Eq '^(Error: )?(Invariant .* is violated|Temporal properties were violated|Deadlock reached)' "$out"; then
-		tlc_verdict="violation"
+	elif grep -Eq '^(Error: )?(Invariant .* is violated|Action property .* is violated|Temporal properties were violated|Deadlock reached)' "$out"; then
+		TLC_RESULT_VERDICT="violation"
 	elif [ "$rc" -ne 0 ] || grep -Eq '^(Error:|TLC threw an unexpected exception|Fatal errors while parsing)' "$out"; then
-		tlc_verdict="error"
+		TLC_RESULT_VERDICT="error"
 	elif grep -Fq 'Model checking completed. No error has been found.' "$out"; then
-		tlc_verdict="pass"
+		TLC_RESULT_VERDICT="pass"
 	else
-		tlc_verdict="error"
+		TLC_RESULT_VERDICT="error"
 	fi
 	rm -rf "$run_dir"
-	printf '%s %s %s %s %s\n' "$tlc_verdict" "$tlc_rc" "$tlc_seconds" \
-		"${tlc_distinct:-?}" "${tlc_generated:-?}" >"$TLC_TMP/result-$label"
+	printf '%s %s %s %s %s\n' "$TLC_RESULT_VERDICT" "$rc" "$TLC_RESULT_SECONDS" \
+		"${TLC_RESULT_DISTINCT:-?}" "${TLC_RESULT_GENERATED:-?}" >"$TLC_TMP/result-$id"
+	printf '%s\n' "${TLC_RESULT_VIOLATED:-}" >"$TLC_TMP/violated-$id"
 }
 
-# tlc_result <label>: read $TLC_TMP/result-<label> into the tlc_* variables.
+# tlc_result <id>: read the job's result into the tlc_* variables.
 tlc_result() {
-	local label="$1"
-	if [ ! -f "$TLC_TMP/result-$label" ]; then
+	local id="$1"
+	if [ ! -f "$TLC_TMP/result-$id" ]; then
 		tlc_verdict="error"
 		tlc_rc="?"
 		tlc_seconds="?"
 		tlc_distinct="?"
 		tlc_generated="?"
+		tlc_violated=""
 		return 0
 	fi
-	read -r tlc_verdict tlc_rc tlc_seconds tlc_distinct tlc_generated <"$TLC_TMP/result-$label"
+	read -r tlc_verdict tlc_rc tlc_seconds tlc_distinct tlc_generated <"$TLC_TMP/result-$id" || true
+	tlc_violated=""
+	if [ -f "$TLC_TMP/violated-$id" ]; then
+		read -r tlc_violated <"$TLC_TMP/violated-$id" || true
+	fi
+	return 0
 }
 
-# tlc_row <label>: one summary row for the current tlc_* result.
+# tlc_row <id>: one summary row for that job.
 tlc_row() {
+	local id="$1"
+	tlc_result "$id"
 	printf '%-9s %-42s %7ss  %12s distinct  %12s generated\n' \
-		"$tlc_verdict" "$1" "$tlc_seconds" "$tlc_distinct" "$tlc_generated"
+		"$tlc_verdict" "${TLC_JOB_LABEL[$id]}" "$tlc_seconds" "$tlc_distinct" "$tlc_generated"
 }
 
-# tlc_fail_detail <label>: the failure lines of a job's output, to stderr.
+# tlc_fail_detail <id>: the failure lines of a job's output, to stderr.
 tlc_fail_detail() {
-	local label="$1"
-	printf -- '--- %s: %s ---\n' "$label" "$tlc_verdict" >&2
-	if [ -f "$TLC_TMP/out-$label" ]; then
-		grep -E '^(Error:|Error: Invariant .* is violated|Invariant .* is violated|Temporal properties were violated|Deadlock reached|error:|TLC threw an unexpected exception)' \
-			"$TLC_TMP/out-$label" >&2 || tail -n 15 "$TLC_TMP/out-$label" >&2
+	local id="$1"
+	tlc_result "$id"
+	printf -- '--- %s: %s ---\n' "${TLC_JOB_LABEL[$id]}" "$tlc_verdict" >&2
+	if [ -f "$TLC_TMP/out-$id" ]; then
+		grep -E '^(Error:|Error: Invariant .* is violated|Invariant .* is violated|Error: Action property .* is violated|Action property .* is violated|Temporal properties were violated|Deadlock reached|error:|TLC threw an unexpected exception)' \
+			"$TLC_TMP/out-$id" >&2 || tail -n 15 "$TLC_TMP/out-$id" >&2
 	fi
 }
 
-# tlc_run_jobs <max-parallel> <job>...
+# tlc_run_jobs <max-parallel> <id>...
+#
+# Runs the jobs, at most <max-parallel> at once, in the order given (the
+# callers list the largest first so the pool does not tail off on the largest
+# job), and prints one summary row per job in id order. A pool width below 1
+# is raised to 1. It also splits the off-heap budget across the pool for the
+# runtimes that take OffHeapDiskFPSet.
 tlc_run_jobs() {
+	[ "$#" -gt 0 ] || return 0
 	local max="$1"
 	shift
-	local -a jobs=("$@") pids=() alive=()
-	local n=${#jobs[@]} i=0 running=0 job label spec cfg workers timeout pid
-	while [ "$i" -lt "$n" ] || [ "$running" -gt 0 ]; do
-		while [ "$i" -lt "$n" ] && [ "$running" -lt "$max" ]; do
-			job="${jobs[$i]}"
-			i=$((i + 1))
-			IFS='|' read -r label spec cfg workers timeout <<<"$job"
-			tlc_run "$label" "$spec" "$cfg" "$TLC_TMP/out-$label" "$workers" "$timeout" &
-			pids+=("$!")
-			running=$((running + 1))
+	[ "$#" -gt 0 ] || return 0
+	local n="$#"
+	[ "$max" -lt 1 ] && max=1
+	# Off-heap: 2 GiB in total across the pool, at least 256 MiB each.
+	if [ -z "${TLC_DIRECT_MB:-}" ]; then
+		TLC_DIRECT_MB=$((2048 / max))
+		[ "$TLC_DIRECT_MB" -lt 256 ] && TLC_DIRECT_MB=256
+	fi
+
+	local -a queue
+	local k=0 id
+	for id in "$@"; do
+		queue[$k]="$id"
+		k=$((k + 1))
+	done
+
+	local launched=0 done=0 i pid
+	local -a run_pid
+	while [ "$done" -lt "$n" ]; do
+		while [ "$launched" -lt "$n" ] && [ $((launched - done)) -lt "$max" ]; do
+			id="${queue[$launched]}"
+			tlc_run "$id" &
+			run_pid[$launched]=$!
+			launched=$((launched + 1))
 		done
-		alive=()
-		for pid in "${pids[@]}"; do
-			if kill -0 "$pid" 2>/dev/null; then
-				alive+=("$pid")
-			else
+		for ((i = 0; i < launched; i++)); do
+			pid="${run_pid[$i]:-}"
+			[ -n "$pid" ] || continue
+			if ! kill -0 "$pid" 2>/dev/null; then
 				wait "$pid" 2>/dev/null || true
-				running=$((running - 1))
+				run_pid[$i]=""
+				done=$((done + 1))
 			fi
 		done
-		pids=("${alive[@]}")
-		if [ "$running" -gt 0 ]; then
+		if [ "$done" -lt "$n" ]; then
 			sleep 0.1
 		fi
 	done
-	for job in "${jobs[@]}"; do
-		label="${job%%|*}"
-		tlc_result "$label"
-		tlc_row "$label"
+
+	for id in "$@"; do
+		tlc_row "$id"
 	done
 	return 0
 }
 
-# tlc_pool <max-parallel> <job>...
+# tlc_pool <max-parallel> <id>...
+#
+# tlc_run_jobs, then print the failure detail of every job that did not pass
+# and return the exit status of the first such job: TLC's own exit status when
+# it ran to a nonzero one, 1 for a timeout or a run without a status. The
+# callers exit with that status, so a failing replay keeps the code a serial
+# TLC invocation would have exited with.
 tlc_pool() {
+	[ "$#" -gt 0 ] || return 0
 	local max="$1"
 	shift
+	[ "$#" -gt 0 ] || return 0
 	tlc_run_jobs "$max" "$@"
-	local job label failed=0
-	for job in "$@"; do
-		label="${job%%|*}"
-		tlc_result "$label"
+	local id failed=0 status=0
+	for id in "$@"; do
+		tlc_result "$id"
 		if [ "$tlc_verdict" != "pass" ]; then
+			if [ "$failed" -eq 0 ]; then
+				case "$tlc_verdict:$tlc_rc" in
+				timeout:* | *:'' | *[!0-9]:* | *:0) status=1 ;;
+				*) status="$tlc_rc" ;;
+				esac
+			fi
 			failed=$((failed + 1))
-			tlc_fail_detail "$label"
+			tlc_fail_detail "$id"
 		fi
 	done
-	if [ "$failed" -gt 0 ]; then
-		return 1
-	fi
-	return 0
+	return "$status"
 }
