@@ -20,7 +20,6 @@ var commandCaps = map[string]app.Cap{
 	"endpoint revoke":     app.CapTierUser,
 	"endpoint run":        app.CapEndpointBind,
 	"epic amend":          app.CapEpicAmend,
-	"epic amend approve":  app.CapEpicAmend,
 	"epic amend drop":     app.CapEpicAmend,
 	"epic amend list":     app.CapEpicRead,
 	"epic amend show":     app.CapEpicRead,

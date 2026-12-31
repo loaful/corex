@@ -1285,9 +1285,8 @@ func TestEpicAmendGroupAndHelpRendering(t *testing.T) {
 	for _, want := range []string{
 		"\nSubcommands:\n",
 		"  list     ",
-		"  show <am>     ",
-		"  approve <am> --expected-sha256  ",
-		"  drop <am>     ",
+		"  show <am>  ",
+		"  drop <am>  ",
 		"\nFlags:\n",
 		"  --op-id          (op_id) ",
 		"  --json | --text  output mode",
@@ -1315,7 +1314,7 @@ func TestEpicAmendGroupAndHelpRendering(t *testing.T) {
 	if code != 2 || env.code() != "usage" || env.Error == nil {
 		t.Fatalf("bare epic amend: exit %d %+v", code, env.Error)
 	}
-	for _, want := range []string{"list, show, approve, drop", "corex epic amend <session>"} {
+	for _, want := range []string{"list, show, drop", "corex epic amend <session>"} {
 		if !strings.Contains(env.Error.Message, want) {
 			t.Errorf("bare epic amend message %q missing %q", env.Error.Message, want)
 		}

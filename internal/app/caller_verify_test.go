@@ -75,7 +75,7 @@ func TestCallerVerifyLauncherHostedAndNestedConsistency(t *testing.T) {
 			env  func(string) string
 			cmd  string
 		}{
-			{"session-var", envOf("CODEX_THREAD_ID", "s-codex-lead"), "epic amend approve"},
+			{"session-var", envOf("CODEX_THREAD_ID", "s-codex-lead"), "epic amend"},
 			{"env -i ancestry", envOf(), "trust grant"},
 		} {
 			got := e.recordGuardDenied(ctx, tc.cmd, false, tc.env, baseErr)
@@ -152,7 +152,7 @@ func TestCallerVerifyLauncherHostedAndNestedConsistency(t *testing.T) {
 				t.Fatalf("RecordAttention = code %q reason %q (%v); want permission_denied nested_caller", code, reason, err)
 			}
 			for _, env := range []func(string) string{envOf("CODEX_THREAD_ID", "s-codex-lead"), envOf()} {
-				got := e.recordGuardDenied(ctx, "epic amend approve", false, env, baseErr)
+				got := e.recordGuardDenied(ctx, "epic amend", false, env, baseErr)
 				if got.Hint != baseErr.Hint {
 					t.Fatalf("recordGuardDenied changed hint under nested harness: %q", got.Hint)
 				}
@@ -242,7 +242,7 @@ func TestCallerVerifyAmbiguousSessionFailsClosedEverywhere(t *testing.T) {
 	}
 	baseErr := fault.New(fault.GuardDenied, "%s: denied", ErrRefused).
 		WithCause(ErrRefused).With("reason", GuardOperatorOnly).WithHint("base hint")
-	if got := e.recordGuardDenied(ctx, "epic amend approve", false, leadEnv, baseErr); got.Hint != baseErr.Hint {
+	if got := e.recordGuardDenied(ctx, "epic amend", false, leadEnv, baseErr); got.Hint != baseErr.Hint {
 		t.Fatalf("recordGuardDenied(ambiguous) changed hint: %q", got.Hint)
 	}
 	if rows, rings := attentionRows(t, e, hub); len(rows) != 0 || rings != 0 {
@@ -284,7 +284,7 @@ func TestCallerVerifyClaudeBackgroundJobFailClosed(t *testing.T) {
 		{"session-var", envOf("CLAUDE_CODE_SESSION_ID", "s-lead")},
 		{"env -i ancestry", envOf()},
 	} {
-		got := e.recordGuardDenied(ctx, "epic amend approve", false, tc.env, baseErr)
+		got := e.recordGuardDenied(ctx, "epic amend", false, tc.env, baseErr)
 		if got.Hint != baseErr.Hint {
 			t.Fatalf("recordGuardDenied(%s, claude background job) changed hint: %q", tc.name, got.Hint)
 		}

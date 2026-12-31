@@ -460,6 +460,14 @@ func epicHandback(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 // oldClosePin refuses a close of v1.13.0 whose digest is not that of the
 // hand-back its seq names: the seq alone, which today's command takes, would
 // close on a report the caller did not read.
+// oldAmendApprove refuses `epic amend approve` whole: approving a proposal
+// am-N is gone, and the next step is the command of today's own help, since
+// the caller's words (an am-N, an expected sha) name nothing it takes.
+func oldAmendApprove(c *cli.Ctx, was map[string]string, first string) error {
+	return fault.New(fault.Usage, "corex epic amend approve is gone: the control plane amends the grant in one phase with `epic amend <session> --base-revision <n>`, and a request am-N grants nothing").
+		WithHint("nothing ran: run `corex epic amend --help`").WithNext("corex epic amend --help")
+}
+
 func oldClosePin(c *cli.Ctx, was map[string]string, session string) error {
 	seq, err := strconv.Atoi(was["expected-seq"])
 	if err != nil || was["expected-digest"] == "" || session == "" {

@@ -515,6 +515,7 @@ func (rec Revision) Markdown() string {
 		// (checkRevision): reworded, it breaks each chain the user approved.
 		b.WriteString("- amendment: direct (the control plane amended the grant; no am-N)\n")
 		fmt.Fprintf(&b, "- relayed_by: %s (%s) at %s\n", p.ProposedBy, core.GrantRelayer(p.ProposedRole), p.ProposedAt.UTC().Format(time.RFC3339))
+		rec.markdownContract(&b)
 		b.WriteString("- recorded_by: corex (read-only; written once when the control plane amended the grant)\n\n")
 		b.WriteString("## The words with the amendment, relayed verbatim\n\n")
 		quote(&b, p.Words, "(none relayed with the amendment)")
@@ -533,6 +534,7 @@ func (rec Revision) Markdown() string {
 		b.WriteString("- approved_by: (none: a caller past the human gate)\n")
 	}
 	fmt.Fprintf(&b, "- approved_at: %s\n", a.ApprovedAt.UTC().Format(time.RFC3339))
+	rec.markdownContract(&b)
 	b.WriteString("- recorded_by: corex (read-only; written once when the amendment was approved)\n\n")
 	b.WriteString("## The words with the proposal, relayed verbatim\n\n")
 	quote(&b, p.Words, "(none relayed with the proposal)")
@@ -544,6 +546,16 @@ func (rec Revision) Markdown() string {
 	}
 	rec.markdownRest(&b, p)
 	return b.String()
+}
+
+// markdownContract is rec's contract and its digest as the two metadata
+// lines of its Markdown, "(none)" for a missing one.
+func (rec Revision) markdownContract(b *strings.Builder) {
+	if rec.Contract != nil || rec.ContractSHA256 != nil {
+		fmt.Fprintf(b, "- contract: %s\n- contract_sha256: %s\n", orNone(deref(rec.Contract)), orNone(deref(rec.ContractSHA256)))
+		return
+	}
+	b.WriteString("- contract: (none)\n- contract_sha256: (none)\n")
 }
 
 // markdownRest is the rest of a revision's Markdown after its words: its

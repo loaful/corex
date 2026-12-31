@@ -25,8 +25,8 @@ func TestCompletionScripts(t *testing.T) {
 	}
 	probes := []probe{
 		{"", "", []string{"agent", "mail", "epic", "consult", "hub", "help", "completion", "version"}, []string{"hook", "inject", "__internal"}},
-		{"", "epic", []string{"open", "close", "amend", "diff"}, []string{"list show approve"}},
-		{"", "epic amend", []string{"list", "show", "approve", "drop"}, []string{"@none"}},
+		{"", "epic", []string{"open", "close", "amend", "diff"}, []string{"list show drop"}},
+		{"", "epic amend", []string{"list", "show", "drop"}, []string{"approve", "@none"}},
 		{"--s", "agent list", []string{"--session", "--fields", "--limit", "--json"}, nil},
 		{"", "agent summon --kind", []string{"review_request", "todo", "brainstorm"}, []string{"open"}},
 		{"", "mail send --priority", []string{"urgent", "normal", "low"}, nil},
@@ -40,14 +40,14 @@ func TestCompletionScripts(t *testing.T) {
 		// A global flag before or between the words leaves the command named.
 		{"", "--json", []string{"agent", "epic", "version"}, nil},
 		{"", "--json epic", []string{"open", "close", "amend"}, []string{"agent"}},
-		{"", "epic --text amend", []string{"list", "show", "approve"}, []string{"open"}},
+		{"", "epic --text amend", []string{"list", "show", "drop"}, []string{"open", "approve"}},
 		{"--s", "-h agent --json list", []string{"--session", "--limit"}, nil},
 		{"", "--json agent summon --kind", []string{"review_request", "todo"}, []string{"open"}},
 		{"", "epic --text open --cwd", []string{"@dir"}, nil},
 		// A flag of the command's own ends its words, as routing has it: a
 		// verb offered after it would run as an argument.
-		{"", "epic amend --dry-run", []string{"@none"}, []string{"list", "approve"}},
-		{"", "epic --json amend --dry-run --text", []string{"@none"}, []string{"list", "approve"}},
+		{"", "epic amend --dry-run", []string{"@none"}, []string{"list", "drop"}},
+		{"", "epic --json amend --dry-run --text", []string{"@none"}, []string{"list", "drop"}},
 		{"", "epic bogus", nil, []string{"open", "list"}},
 		{"", "epic amend --dry-run --goal", []string{"@file"}, []string{"list"}},
 	}

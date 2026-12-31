@@ -887,10 +887,7 @@ func TestAllTwelveProducersRenderExpectedSenderToken(t *testing.T) {
 
 	t.Run("amend relay -> operator", func(t *testing.T) {
 		e, _, _ := amendWorld(t)
-		p := proposeOK(t, e, userEnv, AmendRequest{Asked: "also cover logout", OpID: "op-amend-1"})
-		if _, err := approve(e, userEnv, p, ""); err != nil {
-			t.Fatal(err)
-		}
+		amendOK(t, e, userEnv, AmendRequest{Asked: "also cover logout", OpID: "op-amend-1"})
 		assertToken(t, e, "agy-05", "operator")
 	})
 

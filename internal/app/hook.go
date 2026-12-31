@@ -977,8 +977,12 @@ const leadAttentionGuidance = "If the user types into your pane something only t
 
 // grantLines is the Goal and Grant lines naming g, the grant's head.
 func grantLines(g GrantRead) string {
-	if g.Revision > 1 && g.Proposal != nil && g.Approval != nil {
-		return core.GrantRevisionNotice(ptrOr(g.Contract), g.GrantPath, g.Revision, g.Proposal.AmID, g.Approval.ApprovedVia)
+	if g.Revision > 1 && g.Proposal != nil {
+		am, via := "", ""
+		if g.Approval != nil {
+			am, via = g.Proposal.AmID, g.Approval.ApprovedVia
+		}
+		return core.GrantRevisionNotice(ptrOr(g.Contract), g.GrantPath, g.Revision, am, via)
 	}
 	return core.GrantNotice(ptrOr(g.Contract), g.GrantPath, g.RelayedBy, g.RelayedRole)
 }
@@ -1017,11 +1021,16 @@ func grantReceipt(g GrantRead) core.GrantReceipt {
 	for _, rel := range g.Releases {
 		r.Releases = append(r.Releases, core.GrantRelease{Item: rel.Item, Target: rel.Target})
 	}
-	if g.Proposal != nil && g.Approval != nil {
+	switch {
+	case g.Proposal != nil && g.Approval != nil:
 		r.AmID, r.ProposedBy, r.ApprovedVia = g.Proposal.AmID, g.Proposal.ProposedBy, g.Approval.ApprovedVia
 		if g.Approval.ApprovedBy != nil {
 			r.ApprovedBy = *g.Approval.ApprovedBy
 		}
+	case g.Proposal != nil && g.Revision > 1:
+		// A control-plane revision in one phase: who relayed the user's words
+		// stands in for who proposed it, and no approval is named.
+		r.RelayedBy, r.RelayedRole, r.RelayedAt = g.Proposal.ProposedBy, g.Proposal.ProposedRole, g.Proposal.ProposedAt
 	}
 	return r
 }

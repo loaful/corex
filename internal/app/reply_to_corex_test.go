@@ -197,10 +197,9 @@ func TestALeadsReplyToTheHubIsRefused(t *testing.T) {
 // reply to it is refused as before, and leaves no row.
 func TestALeadsReplyToAGrantNoticeIsRefused(t *testing.T) {
 	e, hub, _ := amendWorld(t)
-	p := proposeOK(t, e, userEnv, AmendRequest{Asked: "merge it", Releases: []string{"merging to main=PR 3"}, OpID: "op-1"})
-	res, err := approve(e, userEnv, p, "yes")
-	if err != nil || res.Notice == nil || !res.Notice.Sent {
-		t.Fatalf("approve: %+v %v", res, err)
+	res := amendOK(t, e, userEnv, AmendRequest{Asked: "merge it", Releases: []string{"merging to main=PR 3"}, OpID: "op-1"})
+	if res.Notice == nil || !res.Notice.Sent {
+		t.Fatalf("amend: %+v", res)
 	}
 	before, err := e.Store.HubInbox(hub)
 	if err != nil {

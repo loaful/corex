@@ -1253,8 +1253,8 @@ func (e Env) reconcileAmendments(ctx context.Context, session string, at time.Ti
 // holds LockEpicLifecycle. When persistOutcomes is true (recovery/sweep), any
 // proposal proven approved or stale_base by the notarized grant chain also has
 // its durable AmendOutcome persisted so ListAmendments, DropAmendment, and
-// EpicState agree; normal command writes pass false so finishApproval's
-// voidSiblings still reports the siblings it voided in ApproveResult.Voided.
+// EpicState agree; normal command writes pass false so finishDirect's
+// resolveRequests still reports the requests it decided in AmendResult.Voided.
 func (e Env) reconcileAmendmentsLocked(ctx context.Context, session string, at time.Time, persistOutcomes bool) error {
 	all, err := e.Store.Amendments(session)
 	if err != nil {
@@ -1273,7 +1273,7 @@ func (e Env) reconcileAmendmentsLocked(ctx context.Context, session string, at t
 	if hasChain && len(chain.Links) > 0 {
 		headRev = chain.Head().Revision
 		if rec := chain.RevisionOf(headRev); rec != nil {
-			headAt = rec.Approval.ApprovedAt
+			headAt = rec.At()
 		}
 	}
 	type item struct {
@@ -1289,7 +1289,7 @@ func (e Env) reconcileAmendmentsLocked(ctx context.Context, session string, at t
 			if k := chain.Approved(a.HubDir, a.AmID); k > 0 {
 				it.state = store.AmendApproved
 				if rec := chain.RevisionOf(k); rec != nil {
-					it.resolvedAt = rec.Approval.ApprovedAt
+					it.resolvedAt = rec.At()
 				}
 				if persistOutcomes {
 					if _, ok, err := e.Store.AmendOutcome(a.SessionID, a.HubDir, a.AmID); err != nil {
@@ -1313,7 +1313,7 @@ func (e Env) reconcileAmendmentsLocked(ctx context.Context, session string, at t
 				it.state, it.resolvedAt = o.State, o.At
 			} else if headRev > 0 && a.BaseRevision < headRev {
 				// The notarized head already moved past this proposal's base
-				// (for example after a crash between PutRevision and voidSiblings):
+				// (for example after a crash between PutRevision and resolveRequests):
 				// resolve as void (stale_base) and persist the durable outcome
 				// during recovery so ListAmendments, DropAmendment, and
 				// EpicState agree.

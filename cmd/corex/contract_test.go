@@ -316,7 +316,7 @@ func TestOperatorGuard(t *testing.T) {
 		names = append(names, c.Name())
 	}
 	slices.Sort(names)
-	if want := []string{"consult close", "consult list", "consult open", "endpoint close", "endpoint list", "endpoint open", "endpoint register", "endpoint report", "endpoint revoke", "endpoint run", "epic amend", "epic amend approve", "epic amend drop", "epic amend list", "epic amend show", "epic artifacts", "epic close", "epic delivery", "epic delivery-claim", "epic diff", "epic grant", "epic list", "epic materialize", "epic open", "epic revive", "epic show", "epic state", "epic stop", "hub add", "hub claim", "hub delivery", "hub escalate", "hub inbox", "hub notify", "hub remove", "hub reply", "hub send", "hub take", "hub watch", "install remove", "install setup", "logs export", "logs show", "project appoint", "project dismiss", "project list", "project send", "stream panel", "trust grant", "trust revoke", "trust root add", "trust root remove"}; !slices.Equal(names, want) {
+	if want := []string{"consult close", "consult list", "consult open", "endpoint close", "endpoint list", "endpoint open", "endpoint register", "endpoint report", "endpoint revoke", "endpoint run", "epic amend", "epic amend drop", "epic amend list", "epic amend show", "epic artifacts", "epic close", "epic delivery", "epic delivery-claim", "epic diff", "epic grant", "epic list", "epic materialize", "epic open", "epic revive", "epic show", "epic state", "epic stop", "hub add", "hub claim", "hub delivery", "hub escalate", "hub inbox", "hub notify", "hub remove", "hub reply", "hub send", "hub take", "hub watch", "install remove", "install setup", "logs export", "logs show", "project appoint", "project dismiss", "project list", "project send", "stream panel", "trust grant", "trust revoke", "trust root add", "trust root remove"}; !slices.Equal(names, want) {
 		t.Fatalf("Operator commands %v, want %v", names, want)
 	}
 	run := func(cmd *cli.Command, dry bool) (int, envelope) {
@@ -384,16 +384,13 @@ func TestOperatorGuard(t *testing.T) {
 		{[]string{"mail", "send", "--to", "claude-02", "--subject", "s", "--body", "b"}, 5, "failed_precondition"},
 		{[]string{"agent", "summon", "reviewer", "--subject", "s", "--body", "b", "--asked", "review it"}, 5, "failed_precondition"},
 	})
-	// Past the gate, an approval still refuses a harness corex has no record
-	// of, which the shell running this test may be under: TestApproverGuard.
-	notApprove := func(c *cli.Command) bool { return c.Name() != "epic amend approve" }
 	// A Desktop app's agent outside Rex: a harness session no hook adopted.
 	for _, v := range []string{"CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "PI_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID"} {
 		t.Setenv(v, "a-desktop-session")
-		admitted(v+" outside Rex", notApprove)
+		admitted(v+" outside Rex", nil)
 		t.Setenv(v, "")
 	}
-	admittedAs("the user's shell", true, notApprove)
+	admittedAs("the user's shell", true, nil)
 
 	home := os.Getenv("COREX_HOME")
 	s := store.Store{P: store.Paths{Home: home}}
@@ -459,105 +456,59 @@ func TestOperatorGuard(t *testing.T) {
 	refused("under a live agent", "operator_only", nil)
 }
 
-// An approval (epic amend approve) refuses, before it asks Rex or amq
-// anything and dry run or not, a harness session corex has no record of, an
-// Epic's agents, a personal agent whose record an earlier version marked
-// delegated, an unadopted harness session in a personal agent's pane, and a
-// process under a live agent. The Operator gate refuses all of them but the
-// unrecorded harness session, which the approval itself does. A live personal
-// agent's pane passes, and so does a top-level agent of no role; the retired
-// marker AGY_UNATTENDED is read by no rule.
-func TestApproverGuard(t *testing.T) {
-	isolate(t)
-	marker := filepath.Join(t.TempDir(), "touched")
-	stub := filepath.Join(t.TempDir(), "stub")
-	if err := os.WriteFile(stub, []byte("#!/bin/sh\ntouch "+marker+"\nexit 1\n"), 0o700); err != nil {
+// A harness session corex has no record of (a Desktop app's agent) is an
+// Operator that may ask and never the control plane: `epic amend` records a
+// request am-1 that grants nothing and the grant's head stands. The same
+// words from the user's own shell amend in one phase, on the head it read,
+// and decide that request.
+func TestAnUnrecordedHarnessSessionOnlyAsks(t *testing.T) {
+	s, session, hub := epicAttentionWorld(t, "")
+	now := time.Now().UTC()
+	if err := s.PutSessionPolicy(store.SessionPolicy{Kind: store.PolicyHub, SessionID: "session:hub", Server: "unix:///t.sock",
+		HubKey: core.NewHubKey("unix:///t.sock", hub), CreatedAt: now}); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("COREX_REX", stub)
-	t.Setenv("COREX_AMQ", stub)
-	sha := strings.Repeat("0a", 32)
-	runs := [][]string{
-		{"epic", "amend", "approve", "am-1", "--expected-sha256", sha, "--asked", "yes"},
-		{"epic", "amend", "approve", "am-1", "--expected-sha256", sha, "--asked", "yes", "--dry-run"},
-	}
-	refused := func(label, wantReason string) {
-		t.Helper()
-		for _, args := range runs {
-			code, env := machine(t, args...)
-			var reason any
-			if env.Error != nil {
-				reason = env.Error.Details["reason"]
-			}
-			if code != 6 || env.code() != "guard_denied" || reason != wantReason {
-				t.Errorf("%s: %v: exit %d %q reason %v, want 6 guard_denied %s", label, args, code, env.code(), reason, wantReason)
-			}
-		}
-		if _, err := os.Stat(marker); err == nil {
-			t.Fatalf("%s: a refused approval asked Rex or amq", label)
-		}
-	}
-	admitted := func(label string) {
-		t.Helper()
-		for _, args := range runs[:2] {
-			if code, env := machine(t, args...); code == 6 || env.code() == "guard_denied" {
-				t.Errorf("%s: %v refused by the guard: %+v", label, args, env.Error)
-			}
-		}
-		os.Remove(marker)
-	}
-	for _, v := range []string{"CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "PI_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID"} {
-		t.Setenv(v, "a-desktop-session")
-		refused(v+" outside Rex", "operator_only")
-		t.Setenv(v, "")
-	}
-	home := os.Getenv("COREX_HOME")
-	s := store.Store{P: store.Paths{Home: home}}
-	epic := "session:epic"
-	if err := s.PutSessionPolicy(store.SessionPolicy{Kind: store.PolicyEpic, SessionID: epic, Server: "unix:///t.sock", LeadRole: "implementer", LeadHandle: "claude-02"}); err != nil {
+	if _, err := s.PutGrant(store.Grant{SessionID: session, Asked: "run it", RelayedBy: "claude-09", RelayedAt: now}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.PutEpicLifecycle(store.EpicLifecycle{SessionID: epic, Server: "unix:///t.sock", State: store.EpicOpened}); err != nil {
-		t.Fatal(err)
+	amend := func(opID string) (int, envelope) {
+		return machine(t, "epic", "amend", session, "--hub", hub, "--asked", "also cover logout", "--base-revision", "1", "--op-id", opID)
 	}
-	for _, a := range []testAgent{
-		{Handle: "claude-02", Kind: core.Claude, Role: "implementer", BlockID: "block:lead"},
-		{Handle: "codex-04", Kind: core.Codex, Role: "reviewer", BlockID: "block:member"},
-		{Handle: "codex-05", Kind: core.Codex, BlockID: "block:solo", SessionID: "session:solo"},
-		{Handle: "claude-06", Kind: core.Claude, Role: core.PersonalRole, BlockID: "block:personal", SessionID: "session:hub"},
-		{Handle: "claude-07", Kind: core.Claude, Role: core.PersonalRole, BlockID: "block:personal-delegated", SessionID: "session:hub"},
-	} {
-		a.Server, a.WindowID, a.AgentPID = "unix:///t.sock", "window:1", exitedPID
-		if a.SessionID == "" {
-			a.SessionID = epic
-		}
-		if err := putAgent(s, a); err != nil {
-			t.Fatal(err)
-		}
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "a-desktop-session")
+	code, env := amend("op-ask")
+	if code != 0 || !env.OK {
+		t.Fatalf("the harness session's request: exit %d %+v", code, env.Error)
 	}
-	runInPane(t, s, "block:lead")
-	refused("the Epic's lead", "operator_only")
-	runInPane(t, s, "block:member")
-	refused("an Epic member", "operator_only")
-	runInPane(t, s, "block:solo")
-	admitted("a top-level agent of no role")
-	retireDelegated(t, os.Getenv("COREX_HOME"), "claude-07")
-	runInPane(t, s, "block:personal-delegated")
-	refused("a personal agent whose record says delegated", "delegated")
-	runInPane(t, s, "block:personal")
-	t.Setenv("CLAUDE_CODE_SESSION_ID", "nested-unadopted")
-	refused("an unadopted harness session in a personal agent's pane", "operator_only")
+	var asked struct {
+		Mode     string `json:"mode"`
+		AmID     string `json:"am_id"`
+		Revision int    `json:"revision"`
+	}
+	if err := json.Unmarshal(env.Data, &asked); err != nil || asked.Mode != "request" || asked.AmID == "" || asked.Revision != 0 {
+		t.Fatalf("the harness session's request: %s (%v)", env.Data, err)
+	}
+	if c, _, err := s.GrantChain(session); err != nil || c.Head().Revision != 1 {
+		t.Fatalf("the grant after a request: %+v %v", c, err)
+	}
+	// The user's own shell is the control plane: it amends, on the head it
+	// read, and the request that asked for exactly this change is decided by
+	// the revision.
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
-	admitted("a personal agent's pane")
-	t.Setenv("AGY_UNATTENDED", "1")
-	admitted("a personal agent's pane with the retired AGY_UNATTENDED")
-	t.Setenv("AGY_UNATTENDED", "")
-	runInPane(t, s, "")
-	if err := putAgent(s, testAgent{Handle: "codex-08", Kind: core.Codex, Role: "implementer", Server: "unix:///t.sock", BlockID: "block:above",
-		SessionID: epic, WindowID: "window:1", AgentPID: os.Getppid()}); err != nil {
-		t.Fatal(err)
+	code, env = amend("op-amend")
+	if code != 0 || !env.OK {
+		t.Fatalf("the user's amendment: exit %d %+v", code, env.Error)
 	}
-	refused("under a live agent", "operator_only")
+	var committed struct {
+		Mode     string   `json:"mode"`
+		Revision int      `json:"revision"`
+		Voided   []string `json:"voided"`
+	}
+	if err := json.Unmarshal(env.Data, &committed); err != nil || committed.Mode != "committed" || committed.Revision != 2 || !slices.Equal(committed.Voided, []string{asked.AmID}) {
+		t.Fatalf("the user's amendment: %s (%v)", env.Data, err)
+	}
+	if c, _, err := s.GrantChain(session); err != nil || c.Head().Revision != 2 {
+		t.Fatalf("the grant after the amendment: %+v %v", c, err)
+	}
 }
 
 // inject is amq wake's injector: exactly three positional arguments after
@@ -1306,15 +1257,14 @@ func TestMailTraceTakesOneID(t *testing.T) {
 	})
 }
 
-// The seven mutating commands that take --input accept a JSON object on
-// stdin with the validation and guards their flags have. The test runs epic
-// amend approve as an attended personal agent: who may run each is
-// TestOperatorGuard's and TestApproverGuard's.
+// The mutating commands that take --input accept a JSON object on stdin with
+// the validation and guards their flags have. The test runs epic amend as
+// the Hub's personal agent in its Rex pane: who may run each is
+// TestOperatorGuard's.
 func TestMutatingCommandsAcceptInputJSON(t *testing.T) {
 	isolate(t)
 	stubTools(t)
 	sid := "session:01a1eac4-f222-7d79-9291-9a8a86d39ec3"
-	sha := strings.Repeat("0a", 32)
 
 	hubDir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -1356,9 +1306,9 @@ func TestMutatingCommandsAcceptInputJSON(t *testing.T) {
 		t.Errorf("unknown key in --input: exit %d %q, want 2 usage", r.code, env.code())
 	}
 
-	// epic amend approve, from its approver: an attended personal agent in
-	// its own Rex pane (the explicit approver fixture), with no such
-	// amendment.
+	// epic amend, from the Hub's own personal agent in its Rex pane (the
+	// explicit seat fixture), on an Epic the Hub is not linked to: the
+	// domain refusal (exit 3), not a usage error.
 	const server = "unix:///t.sock"
 	pid := strconv.Itoa(os.Getpid())
 	fakeRex(t, `*whoami*) echo '{"instance_id":"t","endpoint":"`+server+`"}' ;;
@@ -1374,10 +1324,10 @@ func TestMutatingCommandsAcceptInputJSON(t *testing.T) {
 	if err := st.PutSessionPolicy(store.SessionPolicy{Kind: store.PolicyHub, SessionID: "session:hub", Server: server, HubKey: core.NewHubKey(server, hubDir), CreatedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	approve := []string{"epic", "amend", "approve", "--input", "-"}
-	r = invoke(t, `{"am":"am-1","expected-sha256":"`+sha+`","asked":"yes","dry-run":true}`, approve...)
-	if env := decode(t, approve, r); r.code != 4 || env.code() != "not_found" {
-		t.Errorf("epic amend approve --input -: exit %d %q (%+v), want 4 not_found", r.code, env.code(), env.Error)
+	amend := []string{"epic", "amend", "--input", "-"}
+	r = invoke(t, `{"session":"`+sid+`","hub":"`+hubDir+`","asked":"update","base-revision":1,"dry-run":true}`, amend...)
+	if env := decode(t, amend, r); r.code != 3 || env.code() != "permission_denied" {
+		t.Errorf("epic amend --input -: exit %d %q (%+v), want 3 permission_denied", r.code, env.code(), env.Error)
 	}
 	for _, v := range []string{"REX_SERVER", "REX_BLOCK", "REX_SESSION"} {
 		t.Setenv(v, "")

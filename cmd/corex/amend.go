@@ -11,8 +11,9 @@ import (
 	"github.com/loaful/corex/internal/fault"
 )
 
-// epicAmend proposes an amendment to a running Epic's grant for the
-// Operator (app.ProposeAmendment).
+// epicAmend amends a running Epic's grant for the Operator: the control
+// plane's one-phase revision, or a request that grants nothing
+// (app.Amend).
 func epicAmend(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	goal, asked := in.Str("goal"), in.Str("asked")
 	text, path, err := amendGoal(goal, c.Stdin)
@@ -29,10 +30,13 @@ func epicAmend(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	env = onServer(env, c, op.Loc.Server)
 	ctx, cancel := within(c, 30*time.Second)
 	defer cancel()
-	res, err := env.ProposeAmendment(ctx, c.Getenv, app.AmendRequest{Hub: in.Str("hub"), Session: in.Arg("session"), Goal: text, GoalPath: path,
-		Asked: asked, Releases: in.All("release"), OpID: in.Str("op-id"), DryRun: in.DryRun()})
+	res, err := env.Amend(ctx, c.Getenv, app.AmendRequest{Hub: in.Str("hub"), Session: in.Arg("session"), Goal: text, GoalPath: path,
+		Asked: asked, Releases: in.All("release"), BaseRevision: in.Int("base-revision"), OpID: in.Str("op-id"), DryRun: in.DryRun()})
 	if err != nil {
 		return cli.Result{}, err
+	}
+	if res.Notice != nil && !res.Notice.Sent {
+		c.Warn.Add(fmt.Sprintf("r%d stands; its lead was not told (%s) and reads it with epic grant on revive", res.Revision, res.Notice.Reason))
 	}
 	return cli.Result{Data: res}, nil
 }
@@ -84,30 +88,6 @@ func epicAmendShow(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		return cli.Result{}, err
 	}
 	return cli.Result{Data: s, Markdown: s.Markdown}, nil
-}
-
-// epicAmendApprove approves an amendment for the approver
-// (app.ApproveAmendment).
-func epicAmendApprove(c *cli.Ctx, in cli.Input) (cli.Result, error) {
-	asked, err := readText(in.Str("asked"), c.Stdin)
-	if err != nil {
-		return cli.Result{}, err
-	}
-	env, err := app.NewEnv(c.Getenv("REX_SERVER"))
-	if err != nil {
-		return cli.Result{}, err
-	}
-	ctx, cancel := within(c, 30*time.Second)
-	defer cancel()
-	res, err := env.ApproveAmendment(ctx, c.Getenv, app.ApproveRequest{Hub: in.Str("hub"), AmID: in.Arg("am"), ExpectedSHA256: in.Str("expected-sha256"),
-		Asked: asked, OpID: in.Str("op-id"), DryRun: in.DryRun()})
-	if err != nil {
-		return cli.Result{}, err
-	}
-	if res.Notice != nil && !res.Notice.Sent {
-		c.Warn.Add(fmt.Sprintf("r%d stands; its lead was not told (%s) and reads it with epic grant on revive", res.Revision, res.Notice.Reason))
-	}
-	return cli.Result{Data: res}, nil
 }
 
 // epicAmendDrop drops a pending amendment for the Operator.

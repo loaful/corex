@@ -77,10 +77,11 @@ func waitOnTheHuman(t *testing.T, e Env, key core.SessionKey) {
 }
 
 // The Epic's own personal agent (the one that opened it) hears each of its
-// Hub doorbells (a hand-back, an attention, and a remote Operator's
-// amendment) even when the user spoke to another personal agent of the Hub
-// since. A personal agent's own proposal rings neither of the Hub's two live
-// personal agents: it finishes the proposal in its own pane.
+// Hub doorbells (a hand-back, an attention, and another Operator's request
+// to amend the grant) even when the user spoke to another personal agent of
+// the Hub since. A personal agent's own amendment rings neither of the Hub's
+// two live personal agents: as a seat of the Hub it commits the revision
+// itself, in its own pane.
 func TestHubDoorbellsRingTheEpicsOwnPersonalAgent(t *testing.T) {
 	e, key, hub, diag := ownerWorld(t, "claude-09")
 	ctx := context.Background()
@@ -105,23 +106,24 @@ func TestHubDoorbellsRingTheEpicsOwnPersonalAgent(t *testing.T) {
 	pane.AgentPID = agentProcess(t)
 	put(t, e, pane)
 	e.Ancestors = func() ([]proc, error) { return []proc{{PID: fakePID + 9001}}, nil }
-	own, err := asPane(e, "block:p").ProposeAmendment(ctx, paneEnv("block:p"), AmendRequest{Session: key.SessionID, Asked: "merge it", OpID: "op-1"})
-	if err != nil {
-		t.Fatal(err)
+	own, err := asPane(e, "block:p").Amend(ctx, paneEnv("block:p"), AmendRequest{Session: key.SessionID, Asked: "merge it", BaseRevision: 1, OpID: "op-1"})
+	if err != nil || own.Mode != AmendCommitted || own.Revision != 2 {
+		t.Fatalf("the pane's amendment %+v %v", own, err)
 	}
-	if a, ok, err := e.Store.Amendment(key.SessionID, hub, own.AmID); err != nil || !ok || a.ProposedRole != core.GrantRolePersonal {
-		t.Fatalf("the pane's proposal %+v %v %v: want a personal agent's", a, ok, err)
-	}
-	wantRings(t, e, diag, 2, 0)
-	// Its replay, from anywhere, rings nobody either: the sealed proposal
-	// decides, never the caller.
-	if _, err := e.ProposeAmendment(ctx, userEnv, AmendRequest{Hub: hub, Session: key.SessionID, Asked: "merge it", OpID: "op-1"}); err != nil {
-		t.Fatal(err)
+	if c, _, err := e.Store.GrantChain(key.SessionID); err != nil || c.Head().Revision != 2 || c.RevisionOf(2).Proposal.ProposedRole != core.GrantRolePersonal {
+		t.Fatalf("the pane's revision %+v %v: want a personal agent's", c, err)
 	}
 	wantRings(t, e, diag, 2, 0)
-	// An Operator outside Rex (the user's terminal, Her) proposes: its
-	// proposal rings the Epic's own personal agent, from operator.
-	if _, err := e.ProposeAmendment(ctx, userEnv, AmendRequest{Hub: hub, Session: key.SessionID, Asked: "also cover logout", OpID: "op-2"}); err != nil {
+	// Its replay, from anywhere, rings nobody either: the revision decides,
+	// never the caller.
+	if _, err := e.Amend(ctx, userEnv, AmendRequest{Hub: hub, Session: key.SessionID, Asked: "merge it", BaseRevision: 1, OpID: "op-1"}); err != nil {
+		t.Fatal(err)
+	}
+	wantRings(t, e, diag, 2, 0)
+	// Another Operator (here the Epic's member codex-03) can only ask: its
+	// request rings the Epic's own personal agent, from operator.
+	req := requester(t, e)
+	if _, err := asPane(e, "block:codex-12").Amend(ctx, req, AmendRequest{Hub: hub, Session: key.SessionID, Asked: "also cover logout", OpID: "op-2"}); err != nil {
 		t.Fatal(err)
 	}
 	wantRings(t, e, diag, 3, 0)

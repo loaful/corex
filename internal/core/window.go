@@ -88,6 +88,9 @@ func LeadNotice(mates []Peer) string {
 // its readable form grant, and the contract it runs ("" for none).
 func GrantRevisionNotice(contract, grant string, k int, am, via string) string {
 	line := fmt.Sprintf("Grant: %s (revision r%d of the user's grant, notarized by corex when amendment %s was approved via %s; `corex epic grant` reads it whole)", grant, k, am, via)
+	if am == "" {
+		line = fmt.Sprintf("Grant: %s (revision r%d of the user's grant, amended by the control plane on the user's words; `corex epic grant` reads it whole)", grant, k)
+	}
 	if contract == "" {
 		return line
 	}
