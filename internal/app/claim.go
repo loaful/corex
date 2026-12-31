@@ -453,10 +453,6 @@ func (e Env) ClaimIntervention(ctx context.Context, getenv func(string) string, 
 	if err != nil {
 		return res, err
 	}
-	hubKey, err := e.hubKeyFor(dir, session)
-	if err != nil {
-		return res, err
-	}
 	// A channel seat's binding is read again under the lock of its Hub's
 	// seats, held across the commit: the endpoint's own transitions (a
 	// close, a revoke, a binding opened again) cannot fall between the read
@@ -468,7 +464,8 @@ func (e Env) ClaimIntervention(ctx context.Context, getenv func(string) string, 
 		}
 		defer unlockSeats()
 	}
-	var changed, due bool
+	var changed bool
+	var dueBy string
 	st, err := e.Store.CommitEpicState(ctx, session, e.Now().UTC(), func(st *store.EpicState) error {
 		now := e.Now().UTC()
 		x := st.Intervention(it.ID)
@@ -481,7 +478,7 @@ func (e Env) ClaimIntervention(ctx context.Context, getenv func(string) string, 
 		// The ceiling: a claim taken up past it is no claim — the escalation
 		// transition commits in its place, and the claim is refused.
 		if x.Audience.EscalateAt != nil && !now.Before(*x.Audience.EscalateAt) {
-			due = true
+			dueBy = reasonCeiling
 			h := factualHandoff(*x, reasonCeiling)
 			if escalateLocked(x, now, h, func(cur store.Intervention) *store.InterventionDelivery { return slotFor(cur, eps, now) }) {
 				st.Note(now, targets, store.Change{Kind: store.JournalUpsert, Event: "intervention_escalated", Escalated: []string{x.ID}})
@@ -510,6 +507,21 @@ func (e Env) ClaimIntervention(ctx context.Context, getenv func(string) string, 
 					return refusal(fault.Conflict, "stale_generation", "%s is claimed by %s at generation %d, and this binding is generation %d", x.ID, cur.Seat, cur.Generation, pin.Gen).
 						With("generation", cur.Generation)
 				}
+				// A retry against a claim whose bound turn has ended is no
+				// renewal: the end of that turn is what escalates the
+				// occurrence, and the association it was taken up under
+				// stands until the escalation commits — another turn does
+				// not replace it.
+				if ended, err := e.ownerTurnEnded(*x); err != nil {
+					return err
+				} else if ended {
+					dueBy = reasonTurnEnded
+					h := factualHandoff(*x, reasonTurnEnded)
+					if escalateLocked(x, now, h, func(cur store.Intervention) *store.InterventionDelivery { return slotFor(cur, eps, now) }) {
+						st.Note(now, targets, store.Change{Kind: store.JournalUpsert, Event: "intervention_escalated", Escalated: []string{x.ID}})
+					}
+					return nil
+				}
 				// The same lease taking its claim up again: the lease is
 				// renewed when it ran out, and the turn it is taken up in is
 				// the one that ends it.
@@ -523,7 +535,7 @@ func (e Env) ClaimIntervention(ctx context.Context, getenv func(string) string, 
 				}
 				return nil
 			}
-			live, err := e.seatLive(hubKey, core.Seat(cur.Seat))
+			live, err := e.bindingStands(claimPinOf(*cur))
 			if err != nil {
 				return err
 			}
@@ -569,8 +581,9 @@ func (e Env) ClaimIntervention(ctx context.Context, getenv func(string) string, 
 			res.ExpiresAt = x.Claim.ExpiresAt
 		}
 	}
-	if due {
-		return res, refusal(fault.Conflict, "intervention_escalated", "%s passed its ceiling before the claim was taken: it is in the human queue", it.ID)
+	if dueBy != "" {
+		return res, refusal(fault.Conflict, "intervention_escalated", "%s is in the human queue before the claim was taken (%s): no claim stands on it", it.ID, dueBy).
+			With("escalated_by", dueBy)
 	}
 	res.Changed = changed
 	return res, nil
@@ -634,11 +647,11 @@ func (e Env) claimantStands(pin claimPin) error {
 		if pin.Hub == "" {
 			return refusal(fault.Conflict, "claim_not_yours", "%s names no Hub of its endpoint: an endpoint id is of one Hub", pin.Seat)
 		}
-		ep, ok, err := e.Store.EndpointOf(pin.Hub, pin.Seat.ChannelID())
+		stands, err := e.bindingStands(pin)
 		if err != nil {
 			return err
 		}
-		if !ok || ep.State != store.EndpointOpen || ep.Generation != pin.Gen || !endpointLive(ep) {
+		if !stands {
 			return refusal(fault.Conflict, "stale_generation", "the binding of %s is no longer the one this claim is taken up at: the endpoint is closed, revoked, or bound again", pin.Seat).
 				With("generation", pin.Gen)
 		}
@@ -646,11 +659,11 @@ func (e Env) claimantStands(pin claimPin) error {
 		if pin.Inc == "" {
 			return nil
 		}
-		a, ok, err := e.agentOf(pin.Seat.PaneHandle())
+		stands, err := e.bindingStands(pin)
 		if err != nil {
 			return err
 		}
-		if !ok || a.lease == nil || incarnationKey(a.lease.Incarnation) != pin.Inc {
+		if !stands {
 			return refusal(fault.Conflict, "stale_incarnation", "the agent of %s is no longer the one this claim is taken up at: the pane's agent departed or is another process", pin.Seat.PaneHandle())
 		}
 	}
@@ -674,24 +687,60 @@ func (e Env) seatLive(hub core.HubKey, s core.Seat) (bool, error) {
 	return false, nil
 }
 
-// seatDeparted reports whether the seat s of the Hub hub is known to have
-// gone: its agent record is there and its lease ended, or its endpoint is
-// there and its binding is closed or its process gone. A seat no record
-// names proves nothing.
-func (e Env) seatDeparted(hub core.HubKey, s core.Seat) (bool, error) {
-	switch s.Kind() {
+// claimPinOf is the binding a claim record names, as the seat's identity is
+// checked: the claim's own Hub and generation for a channel seat, its
+// incarnation for a pane seat.
+func claimPinOf(c store.InterventionClaim) claimPin {
+	return claimPin{Seat: core.Seat(c.Seat), Gen: c.Generation, Hub: c.Hub, Inc: c.Incarnation}
+}
+
+// ownerPinOf is the binding an occurrence's owner stands at: the claim's own
+// while the occurrence names one (an offer is a claim record too), else the
+// owner it was opened with or routed to, in the Hub that owner is of.
+func ownerPinOf(it store.Intervention) (claimPin, bool) {
+	if it.Claim != nil && it.Claim.Seat != "" {
+		return claimPinOf(*it.Claim), true
+	}
+	if s := core.Seat(it.Audience.OwnerTarget); s.Valid() {
+		return claimPin{Seat: s, Hub: it.Audience.OwnerHub}, true
+	}
+	return claimPin{}, false
+}
+
+// bindingStands reports whether the seat of pin still stands at the very
+// binding pin names: a channel seat's endpoint of pin.Hub is open, at
+// pin.Generation, bound to a live process; a pane seat's handle is run by the
+// agent of pin.Inc. It is the one identity check the claim of an offer, the
+// conflict with a claim another seat holds, and the sweep's departure all
+// read: a binding that ended, or was bound again, is the same ended binding
+// to each, and a seat's liveness is its binding's, never a bare seat id's in
+// whichever Hub happens to be swept.
+func (e Env) bindingStands(pin claimPin) (bool, error) {
+	switch pin.Seat.Kind() {
 	case "channel":
-		ep, ok, err := e.endpointOfHub(hub, s.ChannelID())
-		if err != nil || !ok {
+		if pin.Hub == "" {
+			return false, nil
+		}
+		ep, ok, err := e.Store.EndpointOf(pin.Hub, pin.Seat.ChannelID())
+		if err != nil {
 			return false, err
 		}
-		return !endpointLive(ep), nil
+		if !ok || ep.State != store.EndpointOpen || ep.Generation != pin.Gen || !endpointLive(ep) {
+			return false, nil
+		}
+		return true, nil
 	case "pane":
-		a, ok, err := e.agentOf(s.PaneHandle())
-		if err != nil || !ok {
+		a, ok, err := e.agentOf(pin.Seat.PaneHandle())
+		if err != nil {
 			return false, err
 		}
-		return !a.Live(), nil
+		if !ok || a.lease == nil {
+			return false, nil
+		}
+		if pin.Inc != "" {
+			return incarnationKey(a.lease.Incarnation) == pin.Inc, nil
+		}
+		return a.Live(), nil
 	}
 	return false, nil
 }
