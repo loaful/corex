@@ -336,7 +336,16 @@ func TestHandBackAndAmendmentInterventionsResolveByTheirOwnObject(t *testing.T) 
 		t.Fatalf("the second hand-back: %+v", h2)
 	}
 
-	a := store.Amendment{AmID: "am-1", SessionID: session, HubDir: hub, BaseRevision: 1, Words: "also cover logout", ProposedAt: at.Add(2 * time.Minute)}.Sealed()
+	if _, err := e.Store.PutGrant(store.Grant{Asked: "go", RelayedBy: "claude-09", RelayedRole: core.GrantRolePersonal, RelayedAt: at, SessionID: session}); err != nil {
+		t.Fatal(err)
+	}
+	chain, _, err := e.Store.GrantChain(session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head := chain.Head()
+	a := store.Amendment{AmID: "am-1", SessionID: session, HubDir: hub, BaseRevision: head.Revision, BaseGrantSHA256: head.SHA256,
+		Words: "also cover logout", ProposedAt: at.Add(2 * time.Minute)}.Sealed()
 	if err := e.Store.PutAmendment(a, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -347,14 +356,6 @@ func TestHandBackAndAmendmentInterventionsResolveByTheirOwnObject(t *testing.T) 
 	if x := interventionOf(t, e, session, store.InterventionAmendment, occ); x.Status != store.InterventionOpen || x.AmendID != "am-1" {
 		t.Fatalf("the proposed amendment: %+v", x)
 	}
-	if _, err := e.Store.PutGrant(store.Grant{Asked: "go", RelayedBy: "claude-09", RelayedRole: core.GrantRolePersonal, RelayedAt: at, SessionID: session}); err != nil {
-		t.Fatal(err)
-	}
-	chain, _, err := e.Store.GrantChain(session)
-	if err != nil {
-		t.Fatal(err)
-	}
-	head := chain.Head()
 	if err := e.Store.PutRevision(store.Revision{
 		Revision: 2, SessionID: session,
 		Supersedes: store.Supersedes{Revision: head.Revision, Path: head.Path, SHA256: head.SHA256},

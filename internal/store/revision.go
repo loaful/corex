@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/fsutil"
 )
 
 // A running Epic's grant changes only through an amendment: an Operator
@@ -195,10 +197,11 @@ func (rec Revision) By() *core.Handle {
 // AmendOutcome is what became of an amendment: approved (as Revision),
 // dropped, or void (Reason says why). The first one written stands.
 type AmendOutcome struct {
-	State    string    `json:"state"`
-	At       time.Time `json:"at"`
-	Revision int       `json:"revision,omitempty"`
-	Reason   string    `json:"reason,omitempty"`
+	State    string      `json:"state"`
+	At       time.Time   `json:"at"`
+	Revision int         `json:"revision,omitempty"`
+	Reason   string      `json:"reason,omitempty"`
+	By       core.Handle `json:"by,omitempty"`
 }
 
 var amIDRe = regexp.MustCompile(`^am-([1-9][0-9]{0,8})$`)
@@ -310,35 +313,38 @@ func (c GrantChain) RevisionOf(k int) *Revision {
 	return c.Links[k-1].Rec
 }
 
-// Approved is the revision that approved the amendment am of the Hub
-// directory hubDir, 0 for none.
-func (c GrantChain) Approved(hubDir, am string) int {
-	if am == "" {
-		return 0
+// Verified reports whether the chain holds up to revision k: every link
+// from the opening to k verified, and k kept.
+func (c GrantChain) Verified(k int) bool {
+	if k < 1 || k > len(c.Links) {
+		return false
 	}
-	for _, l := range c.Links {
-		if l.Rec != nil && l.Rec.Proposal.AmID == am && l.Rec.Proposal.HubDir == hubDir {
-			return l.Revision
+	for i := 0; i < k; i++ {
+		if !c.Links[i].OK {
+			return false
 		}
 	}
-	return 0
+	return c.Links[k-1].Rec != nil || k == 1
 }
 
-// RequestDecision is what the grant chain says became of request a, derived
-// from the revision immediately after the base a was pinned on: a later
-// revision never substitutes its own delta for that one's. That revision
-// approves the request it answers (for an approval-form revision, the one
-// whose am id it carries; for a direct revision, the one whose delta it
-// carries on the same base), and every other request of that base is void
-// (stale_base). ok is false while no revision follows a's base.
+// RequestDecision is what the verified grant chain says became of request a,
+// derived from the revision immediately after the base a was pinned on: a
+// later revision never substitutes its own delta for that one's. That
+// revision approves the request it answers (for an approval-form revision,
+// the one whose am id it carries; for a direct revision, the one whose delta
+// it carries on the same base), and every other request of that base is void
+// (stale_base). ok is false while no revision follows a's base, and while
+// the chain does not verify through that revision: a revision that does not
+// hold decides nothing.
 func (c GrantChain) RequestDecision(a Amendment) (state string, k int, at time.Time, ok bool) {
 	if a.BaseRevision <= 0 || a.BaseGrantSHA256 == "" {
 		return "", 0, time.Time{}, false
 	}
-	rec := c.RevisionOf(a.BaseRevision + 1)
-	if rec == nil {
+	k = a.BaseRevision + 1
+	if !c.Verified(k) {
 		return "", 0, time.Time{}, false
 	}
+	rec := c.Links[k-1].Rec
 	k, at = rec.Revision, rec.At()
 	p := rec.Proposal
 	if rec.Supersedes.SHA256 != a.BaseGrantSHA256 {
@@ -356,27 +362,39 @@ func (c GrantChain) RequestDecision(a Amendment) (state string, k int, at time.T
 	return AmendVoid, k, at, true
 }
 
-// GrantNotice is the pointer to revision k a lead was sent, kept so a replay
-// of the revision mails the lead once.
+// GrantNotice is the delivery of the pointer to revision k a lead is sent,
+// kept so the revision is mailed once: Token is the delivery's own identity,
+// carried in the message's context, and MsgID is the message once amq has
+// given it an id. A record without MsgID is a delivery attempted and not
+// confirmed: a message carrying its Token is that delivery.
 type GrantNotice struct {
 	Revision int         `json:"revision"`
 	Lead     core.Handle `json:"lead"`
-	MsgID    string      `json:"msg_id"`
+	Token    string      `json:"token"`
+	MsgID    string      `json:"msg_id,omitempty"`
 	At       time.Time   `json:"at"`
 }
 
-// PutGrantNotice keeps n as the notice of revision n.Revision of session id,
-// once.
+// LockGrantNotice holds the notice of revision k of session id, so one
+// process delivers it at a time.
+func (s Store) LockGrantNotice(ctx context.Context, id string, k int) (func(), error) {
+	if k < 2 {
+		return nil, errors.New("a notice names a revision from 2 up")
+	}
+	if err := os.MkdirAll(s.P.grantNoticesDir(id), 0o700); err != nil {
+		return nil, err
+	}
+	return fsutil.Flock(ctx, s.P.GrantNoticePath(id, k)+".lock")
+}
+
+// PutGrantNotice keeps n as the notice of revision n.Revision of session id;
+// the caller holds LockGrantNotice for it.
 func (s Store) PutGrantNotice(id string, n GrantNotice) error {
-	if n.Revision < 2 || n.MsgID == "" {
-		return errors.New("a notice names a revision from 2 up and the message it was sent as")
+	if n.Revision < 2 || n.Token == "" {
+		return errors.New("a notice names a revision from 2 up and its delivery token")
 	}
 	n.At = n.At.UTC()
-	b, err := json.Marshal(n)
-	if err != nil {
-		return err
-	}
-	return writeOnce(s.P.GrantNoticePath(id, n.Revision), append(b, '\n'))
+	return writeJSON(s.P.GrantNoticePath(id, n.Revision), n)
 }
 
 // GrantNotice reads the notice of revision k of session id; ok is false when

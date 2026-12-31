@@ -3767,8 +3767,14 @@ notarized, chained to the one before by digest, with no `Approval`: the
 chain's link says `approved_via: control_plane`. The revision records who
 relayed the user's words (`relayed_by`, the seat) and the words verbatim; the
 Hub's inbox keeps it as an external input of the Epic
-(`amendment:<session>:r<K>:approved`), and the lead is mailed a pointer. No
-request `am-N` is made. A replacement contract must have GOAL and DONE WHEN
+(`amendment:<session>:r<K>:approved`), and the lead is mailed a pointer to the
+head as the lead reads it ("r<K> or later; read the current head"), never an
+instruction to use the revision that triggered it. A revision's notice is
+delivered once: its record (`grant-notices/r<K>.json`) carries the delivery
+token the message carries, a sender that does not know whether amq took the
+message finds it under that token, and a lock on the record keeps two senders
+from mailing it twice. A revision the grant has moved past sends no notice.
+No request `am-N` is made. A replacement contract must have GOAL and DONE WHEN
 and name the contract it replaces in `supersedes:`, and its bytes are
 snapshotted at once. Its sections are GOAL, CONTEXT, OUTPUT, BOUNDARIES, and
 DONE WHEN; the deliverable is declared as `OUTPUT: <artifact|commit|branch|
@@ -3783,11 +3789,15 @@ the same change (the contract's normalised digest, its releases, and its
 words) coalesce into one, and the request rings the Hub once; the coalesced
 caller's op id is bound to the request it joined, so replaying it answers that
 request and other input under it is `op_id_reused`. What became of a request
-is derived from the revision immediately after the base it was pinned on (the
-one approval revision names its `am-N`, a direct revision answers the one
-request with its delta, the rest of that base are void `stale_base`), and the
-sweep, a close, and a replay record that derivation; a later revision never
-answers an earlier base. A request or a
+is one decision, `requestDecision`: a recorded outcome stands (it is written
+once and never changes), and until one is recorded the verified revision
+immediately after the base the request was pinned on decides it (an approval
+revision names its `am-N`, a direct revision answers the one request whose
+delta it carries, the rest of that base are void `stale_base`); a revision
+that does not verify, or a later revision, decides nothing. The commit, the
+sweep, a close, a drop and a replay all record that decision the same way
+(`recordRequest`: the outcome, then the Hub inbox row, each once), and the
+projection of Epic state reads it too. A request or a
 revision after a close began (`closing.json`, written before the kill) is
 refused `epic_closed`; a close voids every pending request. `epic amend
 list|show|drop` read and drop requests.

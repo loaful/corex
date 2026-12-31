@@ -25,16 +25,18 @@ before it, with no approval: it records `relayed_by` and the user's words
 verbatim. A revision with no `--goal` keeps the contract before it, checked
 against its digest: a contract file edited since is refused
 (`contract_drift`). The Hub inbox keeps it as kind `amendment`, `amend_state`
-`approved`, and the live lead is mailed `grant r<K>: …`.
+`approved`, and the live lead is mailed `grant r<K> or later: …`, a pointer
+to the head it reads then, once per revision.
 
 Any other admitted Operator only asks: the request `am-N` (numbered per Hub)
 is kept in the Hub and grants nothing. It is immutable, named by its
 `proposal_sha256`, and requests on one base asking for the same change
 coalesce into one, and the coalesced caller's `--op-id` is bound to the
 request it joined (replaying it answers that request; other input under it is
-`op_id_reused`). A revision decides the requests pinned to the base before it:
-the one asking for that change is approved by it, the rest are void
-(`stale_base`). An amendment needs a complete contract, with GOAL and DONE
+`op_id_reused`). A request's outcome is one decision: one already recorded
+stands; otherwise the verified revision right after the request's base decides
+it — the one asking for that change is approved, the rest are void
+(`stale_base`); a revision that does not verify decides nothing. An amendment needs a complete contract, with GOAL and DONE
 WHEN, whose front matter names the old one in `supersedes:` (`--goal`; any
 change to OUTPUT, BOUNDARIES, or DONE WHEN needs one; refused otherwise), the
 user's words (`--asked`), releases of reserved actions (`--release "<the

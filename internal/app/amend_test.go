@@ -162,7 +162,7 @@ func TestAmendCommitsTheNextRevision(t *testing.T) {
 		t.Fatalf("the lead's notice: %+v", res.Notice)
 	}
 	hdr, err := amq.ReadHeader(e.Paths.Root(), "agy-05", amq.BoxUnread, res.Notice.MsgID)
-	if err != nil || hdr.From != "agy-05" || !strings.HasPrefix(hdr.Subject, "grant r2: also cover logout") {
+	if err != nil || hdr.From != "agy-05" || !strings.HasPrefix(hdr.Subject, "grant r2 or later: also cover logout") {
 		t.Fatalf("the lead's notice %+v %v", hdr, err)
 	}
 	g := grantOf(t, e, "session:e")
@@ -1116,4 +1116,201 @@ func TestAGeneratedOpIDInAPostCommitFailureReplaysIt(t *testing.T) {
 	if got := amendInbox(t, e, hub); !slices.Equal(got, []string{"r2 approved"}) {
 		t.Errorf("the inbox after the replay: %v", got)
 	}
+}
+
+// A request that was dropped before a revision happened to carry the same
+// change stays dropped: a recorded outcome stands, and the projection says
+// the same thing ListAmendments says.
+func TestADroppedRequestStaysDroppedAfterAMatchingRevision(t *testing.T) {
+	e, hub, _ := amendWorld(t)
+	ctx := context.Background()
+	lead := requester(t, e)
+	a := askOK(t, e, lead, AmendRequest{Asked: "also cover logout", OpID: "op-a"})
+	if res, err := e.DropAmendment(ctx, userEnv, "", a.AmID, false); err != nil || !res.Changed {
+		t.Fatalf("drop: %+v %v", res, err)
+	}
+	amendOK(t, e, userEnv, AmendRequest{Asked: "also cover logout", BaseRevision: 1, OpID: "op-r2"})
+	if err := e.reconcileAmendments(ctx, "session:e", e.Now()); err != nil {
+		t.Fatal(err)
+	}
+	all, err := e.ListAmendments(userEnv, AmendListRequest{All: true})
+	if err != nil || len(all) != 1 || all[0].State != store.AmendDropped {
+		t.Fatalf("after a matching revision: %+v %v", all, err)
+	}
+	st, _, err := e.Store.EpicStateOf("session:e")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := interventionStatus(st, hub, a.AmID); got != store.InterventionResolved || interventionReason(st, hub, a.AmID) != resolveDropped {
+		t.Errorf("the intervention of a dropped request: %s (%s)", got, interventionReason(st, hub, a.AmID))
+	}
+	if got := amendInbox(t, e, hub); !slices.Equal(got, []string{"am-1 proposed", "am-1 dropped", "r2 approved"}) {
+		t.Errorf("the inbox: %v", got)
+	}
+}
+
+// The sweep is recovery: for a revision whose settlement died it records
+// the outcome, the Hub inbox row, and the projection, so all three agree
+// before the command is replayed.
+func TestTheSweepRecordsWhatTheCrashLeft(t *testing.T) {
+	e, hub, _ := amendWorld(t)
+	ctx := context.Background()
+	lead := requester(t, e)
+	a := askOK(t, e, lead, AmendRequest{Asked: "also cover logout", OpID: "op-a"})
+	scope, err := e.amendScope(Operator{}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	op, err := e.ResolveOperator(userEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := AmendRequest{Session: "session:e", Asked: "also cover logout", BaseRevision: 1, OpID: "op-1"}
+	unlock, err := e.Store.LockEpicLifecycle(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.commitAmend(ctx, e.wantAmendment(scope, op, r, []store.Release{}), r); err != nil {
+		unlock()
+		t.Fatal(err)
+	}
+	unlock()
+	if err := e.reconcileAmendments(ctx, "session:e", e.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if o, ok, err := e.Store.AmendOutcome("session:e", hub, a.AmID); err != nil || !ok || o.State != store.AmendApproved || o.Revision != 2 {
+		t.Fatalf("am-1's outcome: %+v %v %v", o, ok, err)
+	}
+	if got := amendInbox(t, e, hub); !slices.Contains(got, "am-1 approved") {
+		t.Errorf("the inbox after the sweep: %v", got)
+	}
+	st, _, err := e.Store.EpicStateOf("session:e")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := interventionStatus(st, hub, a.AmID); got != store.InterventionResolved || interventionReason(st, hub, a.AmID) != resolveApproved {
+		t.Errorf("the intervention after the sweep: %s (%s)", got, interventionReason(st, hub, a.AmID))
+	}
+}
+
+// A revision that does not verify decides nothing: while the chain is
+// broken at the revision after a request's base, the request is still
+// pending, and no outcome is recorded for it.
+func TestAnUnverifiedRevisionDecidesNoRequest(t *testing.T) {
+	e, hub, _ := amendWorld(t)
+	ctx := context.Background()
+	lead := requester(t, e)
+	a := askOK(t, e, lead, AmendRequest{Asked: "also cover logout", OpID: "op-a"})
+	scope, err := e.amendScope(Operator{}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	op, err := e.ResolveOperator(userEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := AmendRequest{Session: "session:e", Asked: "also cover logout", BaseRevision: 1, OpID: "op-1"}
+	unlock, err := e.Store.LockEpicLifecycle(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.commitAmend(ctx, e.wantAmendment(scope, op, r, []store.Release{}), r); err != nil {
+		unlock()
+		t.Fatal(err)
+	}
+	unlock()
+	md := e.Paths.RevisionMarkdownPath("session:e", 2)
+	if err := os.Chmod(md, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(md, []byte("edited\n"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if c, _, err := e.Store.GrantChain("session:e"); err != nil || c.OK {
+		t.Fatalf("the chain still verifies: %+v %v", c.OK, err)
+	}
+	if err := e.reconcileAmendments(ctx, "session:e", e.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if o, ok, err := e.Store.AmendOutcome("session:e", hub, a.AmID); err != nil || ok {
+		t.Errorf("an outcome over an unverified revision: %+v %v %v", o, ok, err)
+	}
+	if all, err := e.ListAmendments(userEnv, AmendListRequest{}); err != nil || len(all) != 1 || all[0].State != store.AmendProposed {
+		t.Errorf("after the sweep: %+v %v", all, err)
+	}
+	if got := amendInbox(t, e, hub); !slices.Equal(got, []string{"am-1 proposed"}) {
+		t.Errorf("the inbox: %v", got)
+	}
+}
+
+// A notice names the head the lead reads, not the revision that triggered
+// it: its body says r2 or later and sends the lead to read the current head,
+// never to pin r2.
+func TestANoticePointsAtTheHeadTheLeadReads(t *testing.T) {
+	e, _, _ := amendWorld(t)
+	res := amendOK(t, e, userEnv, AmendRequest{Asked: "also cover logout", BaseRevision: 1, OpID: "op-1"})
+	if res.Notice == nil || !res.Notice.Sent {
+		t.Fatalf("the notice: %+v", res.Notice)
+	}
+	hdr, err := amq.ReadHeader(e.Paths.Root(), "agy-05", amq.BoxUnread, res.Notice.MsgID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, raw, err := amq.ReadMessageBody(e.Paths.Root(), "agy-05", amq.BoxUnread, res.Notice.MsgID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := string(raw)
+	if !strings.Contains(body, "r2 or later") || !strings.Contains(body, "read the current head") || strings.Contains(body, "--grant-revision 2") {
+		t.Errorf("the notice's body:\n%s", body)
+	}
+	if !strings.HasPrefix(hdr.Subject, "grant r2 or later: ") {
+		t.Errorf("the notice's subject: %q", hdr.Subject)
+	}
+}
+
+// A run that died after amq took the notice and before its id was recorded
+// leaves the record with its token: the next replay finds the message under
+// that token and mails nothing again.
+func TestANoticeIsDeliveredOnceUnderItsToken(t *testing.T) {
+	e, _, _ := amendWorld(t)
+	ctx := context.Background()
+	first := amendOK(t, e, userEnv, AmendRequest{Asked: "also cover logout", BaseRevision: 1, OpID: "op-1"})
+	if first.Notice == nil || !first.Notice.Sent {
+		t.Fatalf("the notice: %+v", first.Notice)
+	}
+	rec, ok, err := e.Store.GrantNotice("session:e", 2)
+	if err != nil || !ok || rec.MsgID != first.Notice.MsgID || rec.Token == "" {
+		t.Fatalf("the notice's record: %+v %v %v", rec, ok, err)
+	}
+	before, _ := amq.IDs(e.Paths.Root(), "agy-05", amq.BoxSent)
+	// The id was never recorded: the record keeps its token alone.
+	rec.MsgID = ""
+	if err := e.Store.PutGrantNotice("session:e", rec); err != nil {
+		t.Fatal(err)
+	}
+	again, err := asCommand(e, userEnv).Amend(ctx, userEnv, AmendRequest{Session: "session:e", Asked: "also cover logout", BaseRevision: 1, OpID: "op-1"})
+	if err != nil || !again.Replayed || again.Notice == nil || !again.Notice.Sent || again.Notice.MsgID != first.Notice.MsgID {
+		t.Fatalf("the replay: %+v %v", again.Notice, err)
+	}
+	after, _ := amq.IDs(e.Paths.Root(), "agy-05", amq.BoxSent)
+	if len(after) != len(before) {
+		t.Errorf("the replay mailed the lead again: %v, then %v", before, after)
+	}
+}
+
+// interventionStatus and interventionReason are the projection of one
+// request's intervention in session e's EpicState, "" when there is none.
+func interventionStatus(st store.EpicState, hub, am string) string {
+	if i := st.Intervention(amendmentInterventionID(hub, am)); i != nil {
+		return i.Status
+	}
+	return ""
+}
+
+func interventionReason(st store.EpicState, hub, am string) string {
+	if i := st.Intervention(amendmentInterventionID(hub, am)); i != nil {
+		return i.ResolvedReason
+	}
+	return ""
 }
