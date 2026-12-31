@@ -27,10 +27,11 @@ case "${1:-}" in
 	cfgs=("$script_dir/DoorbellConfirmUnfencedWrite.cfg")
 	;;
 "" | --scoped)
-	# Largest first: in-adapter, codex, too-wide, stealth, chart.
-	labels=("in-adapter" "codex" "too-wide" "stealth" "chart")
+	# Largest first: in-adapter, frozen-osc, codex, too-wide, stealth, chart.
+	labels=("in-adapter" "frozen-osc" "codex" "too-wide" "stealth" "chart")
 	cfgs=(
 		"$script_dir/DoorbellConfirm.cfg"
+		"$script_dir/DoorbellConfirmFrozenOSC.cfg"
 		"$script_dir/DoorbellConfirmCodex.cfg"
 		"$script_dir/DoorbellConfirmTooWide.cfg"
 		"$script_dir/DoorbellConfirmStealth.cfg"
