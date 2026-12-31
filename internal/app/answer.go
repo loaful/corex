@@ -191,6 +191,9 @@ func answerOperation(id string) string {
 type stopSnapshot struct {
 	Stop *store.EpicStop
 	End  *store.EpicStopEnd
+	// Epoch is the stop transition the Epic is at: the standing stop's, or
+	// the clear's when none stands.
+	Epoch int64
 }
 
 func (e Env) stopSnapshot(session string) (stopSnapshot, error) {
@@ -199,13 +202,13 @@ func (e Env) stopSnapshot(session string) (stopSnapshot, error) {
 		return stopSnapshot{}, err
 	}
 	if stands {
-		return stopSnapshot{Stop: &st}, nil
+		return stopSnapshot{Stop: &st, Epoch: st.Epoch}, nil
 	}
 	end, has, err := e.Store.EpicStopEnd(session)
 	if err != nil || !has {
 		return stopSnapshot{}, err
 	}
-	return stopSnapshot{End: &end}, nil
+	return stopSnapshot{End: &end, Epoch: end.Epoch}, nil
 }
 
 // clearedBy reports whether the stop stop of the snapshot was cleared by the
@@ -235,7 +238,7 @@ func fenceFor(q replyRequest, s stopSnapshot) (f *store.AnswerFence, ok bool) {
 	if s.Stop != nil {
 		return nil, false
 	}
-	return &store.AnswerFence{Stopped: false}, true
+	return &store.AnswerFence{Stopped: false, Epoch: s.Epoch}, true
 }
 
 // fenceStands reports whether the fence of the answer a — the stop the
@@ -259,7 +262,10 @@ func fenceStands(a store.InterventionAnswer, s stopSnapshot) bool {
 		}
 		return s.clearedBy(a.Op, a.Hub, *f.Against)
 	default:
-		return s.Stop == nil
+		// Expecting the Epic not stopped: no stop stands, and the clear it
+		// stands at is the one the fence was taken at — a stop set and
+		// cleared again since is another transition, and the fence is stale.
+		return s.Stop == nil && (f.Epoch == 0 || f.Epoch == s.Epoch)
 	}
 }
 

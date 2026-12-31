@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"syscall"
+	"time"
 
 	"github.com/loaful/corex/internal/core"
 	"github.com/loaful/corex/internal/fault"
@@ -44,11 +45,26 @@ type EndpointRequest struct {
 	Hub string
 	// PID is the process open binds; 0 for this process.
 	PID int
-	// Label, HumanSurface, and Notify are the endpoint's configuration.
+	// Label, HumanSurface, Notify, and Priority are the endpoint's
+	// configuration.
 	Label        string
 	HumanSurface bool
 	Notify       string
+	Priority     int
 	DryRun       bool
+}
+
+// EndpointReport is what an endpoint says of itself: whether it can be
+// reached now and why not, and when the human last spoke at it. An empty
+// member is one the report does not change; Reachable is true, false, or
+// unknown (the endpoint cannot say, which blocks nothing).
+type EndpointReport struct {
+	ID          string
+	Hub         string
+	Reachable   string
+	HoldReason  *string
+	LastHumanAt *time.Time
+	DryRun      bool
 }
 
 // EndpointResult is what register, revoke, open, and close answer.
@@ -126,7 +142,7 @@ func (e Env) RegisterEndpoint(ctx context.Context, r EndpointRequest) (EndpointR
 	if ep.Hub == "" {
 		ep.Hub = string(core.NewHubKey("", dir))
 	}
-	ep.HubDir, ep.Label, ep.HumanSurface, ep.Notify = dir, r.Label, r.HumanSurface, notify
+	ep.HubDir, ep.Label, ep.HumanSurface, ep.Notify, ep.Priority = dir, r.Label, r.HumanSurface, notify, r.Priority
 	res.Endpoint = ep
 	res.Changed = !ok || !sameEndpointConfig(was, ep)
 	if r.DryRun || !res.Changed {
@@ -141,7 +157,8 @@ func (e Env) RegisterEndpoint(ctx context.Context, r EndpointRequest) (EndpointR
 // sameEndpointConfig reports whether a and b hold the same configuration and
 // state, what the user's register sets.
 func sameEndpointConfig(a, b store.Endpoint) bool {
-	return a.State == b.State && a.Label == b.Label && a.HumanSurface == b.HumanSurface && a.Notify == b.Notify && a.RegisteredAt.Equal(b.RegisteredAt)
+	return a.State == b.State && a.Label == b.Label && a.HumanSurface == b.HumanSurface && a.Notify == b.Notify &&
+		a.Priority == b.Priority && a.RegisteredAt.Equal(b.RegisteredAt)
 }
 
 // RevokeEndpoint takes endpoint id of the Hub directory r.Hub back: the seat
@@ -292,6 +309,77 @@ func (e Env) CloseEndpoint(ctx context.Context, r EndpointRequest) (EndpointResu
 		return EndpointResult{}, err
 	}
 	return res, nil
+}
+
+// ReportEndpoint records what an endpoint says of itself: whether it can be
+// reached now and why not, and when the human last spoke at it. Only the
+// endpoint's own seat (or the user) reports it; what it says is of its own
+// endpoint alone.
+func (e Env) ReportEndpoint(ctx context.Context, op Operator, r EndpointReport) (EndpointResult, error) {
+	id, dir, err := endpointArgs(r.ID, r.Hub)
+	if err != nil {
+		return EndpointResult{}, err
+	}
+	if err := e.Authorize(op, CapEndpointBind, Target{HubDir: dir}); err != nil {
+		return EndpointResult{}, err
+	}
+	if op.Endpoint != nil && (op.Endpoint.ID != id || !sameHubDir(EndpointHubDir(*op.Endpoint), dir)) {
+		return EndpointResult{}, refusal(fault.PermissionDenied, "refused", "endpoint %s reports its own reachability, not endpoint %s's", op.Endpoint.ID, id)
+	}
+	if op.Endpoint == nil && !op.User() {
+		return EndpointResult{}, refusal(fault.PermissionDenied, "refused", "only the endpoint's own seat reports its reachability")
+	}
+	switch r.Reachable {
+	case "", "true", "false", "unknown":
+	default:
+		return EndpointResult{}, fmt.Errorf("%w: --reachable %s: want true, false, or unknown", ErrUsage, r.Reachable)
+	}
+	unlock, err := e.Store.LockSeats(ctx, dir)
+	if err != nil {
+		return EndpointResult{}, err
+	}
+	defer unlock()
+	ep, ok, err := e.Store.EndpointOf(dir, id)
+	if err != nil {
+		return EndpointResult{}, err
+	}
+	if !ok {
+		return EndpointResult{}, refusal(fault.NotFound, "no_endpoint", "the Hub %s has no endpoint %s", dir, id)
+	}
+	was := ep
+	switch r.Reachable {
+	case "true":
+		v := true
+		ep.Reachable = &v
+	case "false":
+		v := false
+		ep.Reachable = &v
+	case "unknown":
+		ep.Reachable = nil
+	}
+	if r.HoldReason != nil {
+		ep.HoldReason = *r.HoldReason
+	}
+	if r.LastHumanAt != nil {
+		at := r.LastHumanAt.UTC()
+		ep.LastHumanAt = &at
+	}
+	res := EndpointResult{Endpoint: ep, DryRun: r.DryRun}
+	res.Changed = !sameEndpointReport(was, ep)
+	if r.DryRun || !res.Changed {
+		return res, nil
+	}
+	if err := e.Store.PutEndpoint(dir, ep); err != nil {
+		return EndpointResult{}, err
+	}
+	return res, nil
+}
+
+// sameEndpointReport reports whether a and b hold the same reported facts.
+func sameEndpointReport(a, b store.Endpoint) bool {
+	sameBool := func(x, y *bool) bool { return (x == nil) == (y == nil) && (x == nil || *x == *y) }
+	sameTime := func(x, y *time.Time) bool { return (x == nil) == (y == nil) && (x == nil || x.Equal(*y)) }
+	return sameBool(a.Reachable, b.Reachable) && a.HoldReason == b.HoldReason && sameTime(a.LastHumanAt, b.LastHumanAt)
 }
 
 // ListEndpoints is `corex endpoint list`: the endpoints of the Hub the

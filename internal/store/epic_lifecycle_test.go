@@ -121,8 +121,11 @@ func TestAStopSetAgainIsAnotherStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	second, ok, err := s.EpicStop("session:1")
-	if err != nil || !ok || second.Epoch != first.Epoch+1 {
-		t.Fatalf("the stop set again: %+v %v %v", second, ok, err)
+	if err != nil || !ok || second.Epoch != first.Epoch+2 {
+		t.Fatalf("the stop set again: %+v %v %v (the clear took the epoch between)", second, ok, err)
+	}
+	if end, ok, err := s.EpicStopEnd("session:1"); err != nil || !ok || end.Epoch != first.Epoch+1 {
+		t.Fatalf("the clear's epoch: %+v %v %v", end, ok, err)
 	}
 	if second.Same(first) {
 		t.Fatalf("the stop set again is the stop it replaced: %+v", second)

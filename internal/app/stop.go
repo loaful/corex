@@ -356,12 +356,19 @@ func (e Env) liftStop(ctx context.Context, session string, by store.StopClearer,
 		return e.liftStopForMessage(ctx, session, by)
 	}
 	if !fence.Stopped {
-		if _, ok, err := e.Store.EpicStop(session); err != nil {
+		s, err := e.stopSnapshot(session)
+		if err != nil {
 			return "", none, err
-		} else if ok {
+		}
+		if s.Stop != nil {
 			return "", none, refusal(fault.Conflict, reasonStoppedChanged,
 				"Epic %s is stopped now, and this reply expected it not stopped: an answer ends a stop only when the stop is one it was asked for", session).
 				With("stopped", true)
+		}
+		if fence.Epoch != 0 && fence.Epoch != s.Epoch {
+			return "", none, refusal(fault.Conflict, reasonStoppedChanged,
+				"Epic %s was stopped and resumed since this reply was taken (stop transition %d, now %d): it is not the Epic the answer was asked about", session, fence.Epoch, s.Epoch).
+				With("stopped", false)
 		}
 		return "", none, nil
 	}

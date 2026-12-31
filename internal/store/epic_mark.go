@@ -88,8 +88,8 @@ func (st EpicStop) Same(o EpicStop) bool {
 }
 
 // nextStopEpoch is the epoch of the Epic's next stop transition: one past
-// every stop the record holds or last cleared. The caller holds the stop's
-// change lock.
+// every stop transition the record holds — the stop that stands, the stop
+// last cleared, and the clear of it. The caller holds the stop's change lock.
 func (s Store) nextStopEpoch(id string) (int64, error) {
 	var last int64
 	if st, ok, err := s.EpicStop(id); err != nil {
@@ -99,8 +99,13 @@ func (s Store) nextStopEpoch(id string) (int64, error) {
 	}
 	if end, ok, err := s.EpicStopEnd(id); err != nil {
 		return 0, err
-	} else if ok && end.Stop.Epoch > last {
-		last = end.Stop.Epoch
+	} else if ok {
+		if end.Stop.Epoch > last {
+			last = end.Stop.Epoch
+		}
+		if end.Epoch > last {
+			last = end.Epoch
+		}
 	}
 	return last + 1, nil
 }
@@ -188,6 +193,11 @@ type EpicStopEnd struct {
 	Stop      EpicStop    `json:"stop"`
 	Cleared   StopClearer `json:"cleared"`
 	At        time.Time   `json:"at"`
+	// Epoch is the epoch of the clear transition: the stop transition the
+	// Epic's state record was at when the stop was gone (EpicState.StopEpoch).
+	// A stop set and cleared again since is another epoch, so a fence
+	// expecting the Epic not stopped tells the two apart.
+	Epoch int64 `json:"epoch,omitempty"`
 	// Unknown is what a later corex wrote here (unknown.go).
 	Unknown jsontext.Value `json:",embed"`
 }
@@ -268,7 +278,11 @@ func (s Store) endEpicStop(id string, st EpicStop, by StopClearer, at time.Time)
 	if by.Op != "" && by.Hub == "" {
 		return errors.New("an Operator's operation clearing a stop names its Hub")
 	}
-	end := EpicStopEnd{SessionID: id, Stop: st, Cleared: by, At: at.UTC()}
+	epoch, err := s.nextStopEpoch(id)
+	if err != nil {
+		return err
+	}
+	end := EpicStopEnd{SessionID: id, Stop: st, Cleared: by, At: at.UTC(), Epoch: epoch}
 	if old, has, err := s.EpicStopEnd(id); err == nil && has {
 		// A later corex's members of the record stay when a stop is cleared
 		// again.

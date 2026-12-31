@@ -15,6 +15,7 @@ agent does.
 corex endpoint list --hub ~/me
 corex endpoint register notes --hub ~/me --notify all --human-surface
 corex endpoint open notes --hub ~/me --pid <pid>      # or: corex endpoint run notes --hub ~/me -- <cmd>
+corex endpoint report notes --hub ~/me --reachable true
 corex endpoint close notes --hub ~/me
 corex endpoint revoke notes --hub ~/me
 ```
@@ -33,6 +34,11 @@ the user's or a seat of that Hub's; another Hub's seat is refused.
   place.
 - **close** ends the binding; the endpoint stays registered. **revoke** ends
   the seat until the user registers it again.
+- **report** says what the endpoint itself knows of the user answering
+  there: `--reachable true|false|unknown`, `--hold-reason <text>` (for
+  example a locked screen), `--last-human-at <time>`. Its own seat reports
+  it, and the user may; the Hub's delivery slot picks an endpoint that is
+  reachable and not held, and passes over one that reported otherwise.
 
 What is recorded is this machine's fact and nothing else: the Hub, the
 endpoint's id, the bound process's pid and start time, and the generation.

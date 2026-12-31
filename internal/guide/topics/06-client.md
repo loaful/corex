@@ -94,10 +94,9 @@ Epic's state records each as an intervention of its own (`corex epic state`):
 a kind, a stable id, open or resolved, and who it asks. Only the answer to an
 intervention resolves it:
 
-- `corex hub reply <seq>` resolves the entry it names: the question it
-  answers, the flag it disposes of, once the reply is delivered and for that
-  occurrence alone. Answering one question leaves every other question and
-  flag open.
+- `corex hub reply <seq>` resolves the entry it names — the question it
+  answers, the flag it disposes of — once delivered, for that occurrence
+  alone; every other question and flag stays open.
 - `corex hub send` names no entry: it resolves nothing.
 - An amendment resolves when it is approved, dropped, or void; a newer
   hand-back supersedes the one before; closing the Epic resolves what was
@@ -106,16 +105,17 @@ intervention resolves it:
 An intervention the owner hears first (`owner_then_human`: a stall, a
 standstill, a departed lead, a fault of the lead's turns) stays open until it
 ends; when no owner can be rung, or it stays open 30 minutes, the user hears
-it too, once. A `lead_flag` never escalates, and a lead's turn error or turn
+it too, once. A `lead_flag` never escalates; a lead's turn error or turn
 limit is one intervention for the whole unrecovered run, ended when the lead
 turns again.
 
 ## The one claim on an occurrence
 
-An `owner_then_human` occurrence opens with a claim offered to its owner; a
-seat of the Hub takes it up with `corex hub claim <occurrence>` (another live
-claim is `intervention_claimed`). A `human_only` occurrence enters the human
-queue at once.
+An `owner_then_human` occurrence opens with a claim offered to its owner,
+pinned to the owner's seat; that seat takes it up with `corex hub claim
+<occurrence>` (another seat: `claim_not_yours`; a live claim of another:
+`intervention_claimed`). A `human_only` occurrence enters the human queue at
+once.
 
 ```bash
 corex hub claim <occurrence> --json
@@ -123,14 +123,14 @@ corex hub escalate <occurrence> --summary "needs the user's call" --checks-ok
 corex hub delivery <occurrence> --state begun --json
 ```
 
-`hub escalate`, a route proving no owner, and the ceiling (`hard_deadline`:
-30 minutes from open, never extended) each escalate in one commit: the
-occurrence enters the human queue, `work_epoch` advances (a worker holding the
-epoch before is refused `stale_work_epoch`), the claim is cleared, the
-`handoff` is attached, and one delivery slot is chosen from the Hub's
-endpoints. The slot is chosen, not sent: `corex hub delivery <occurrence>
---state begun` is the endpoint's begin CAS before anything leaves, then
-`--state accepted --ref <id>` or `--state uncertain`.
+`hub escalate`, a route proving no owner, the owner's seat departing or its
+turn ending, and the ceiling (`hard_deadline`: 30 minutes from open, never
+extended) each escalate in one commit: the occurrence enters the human queue,
+`work_epoch` advances, the claim is cleared, a factual `handoff` is attached,
+and one delivery slot is chosen from the Hub's endpoints that can be told.
+The slot is chosen, not sent: `corex hub delivery <occurrence> --state begun`
+is the endpoint's begin CAS before anything leaves, then `--state accepted
+--ref <id>` or `--state uncertain`.
 
 ## Epics a client program opened
 

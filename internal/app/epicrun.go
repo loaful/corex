@@ -193,15 +193,16 @@ func (e Env) projectStop(ctx context.Context, session string, at time.Time) erro
 		}
 		if !stands {
 			x.Stopped = nil
-			// The epoch of the stop that was cleared: the record says which
-			// transition of the stop it has seen, so a stop set again after
-			// this one is another epoch.
+			// The epoch of the clear: the record says which transition of
+			// the stop it has seen, so a stop set and cleared again after
+			// this one is another epoch, and a fence expecting the Epic not
+			// stopped tells the two apart.
 			end, has, err := e.Store.EpicStopEnd(session)
 			if err != nil {
 				return err
 			}
 			if has {
-				x.StopEpoch = end.Stop.Epoch
+				x.StopEpoch = end.Epoch
 			}
 		} else {
 			standing := stop

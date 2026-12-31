@@ -147,7 +147,13 @@ type InterventionClaim struct {
 // occurrence escalates: its summary, the choices it offers, what blocks it,
 // the checks it ran, and the hand-back it rests on.
 type InterventionHandoff struct {
-	By             string   `json:"by,omitempty"`
+	By string `json:"by,omitempty"`
+	// Reason is why the occurrence entered the human queue: what the owner
+	// decided (owner_escalated), the ceiling (ceiling), no live owner
+	// (no_live_owner), a ring that failed (ring_failed), the owner's seat
+	// departing (owner_departed), or the owner's turn ending with the
+	// occurrence still open (turn_ended).
+	Reason         string   `json:"reason,omitempty"`
 	Summary        string   `json:"summary,omitempty"`
 	Choices        []string `json:"choices,omitempty"`
 	Blocked        []string `json:"blocked_items,omitempty"`
@@ -160,6 +166,18 @@ type InterventionHandoff struct {
 	Unknown jsontext.Value `json:",embed"`
 }
 
+// InterventionTurn is the turn of the owner an occurrence was rung to: the
+// handle whose turn ledger it is, the seq of the turn that ran then (a turn
+// that began after it is the occurrence's), and the incarnation the owner
+// ran as.
+type InterventionTurn struct {
+	Handle      core.Handle `json:"handle,omitempty"`
+	After       uint64      `json:"after,omitempty"`
+	Incarnation string      `json:"incarnation,omitempty"`
+	// Unknown is what a later corex wrote here (unknown.go).
+	Unknown jsontext.Value `json:",embed"`
+}
+
 // InterventionDelivery is the single slot an occurrence in the human queue is
 // pushed from: the endpoint chosen, the generation it was chosen under, the
 // attempt, and what came of it. Choosing the slot is not sending it: the
@@ -167,6 +185,9 @@ type InterventionHandoff struct {
 // outcome is unknown is reconciled as the same attempt, never re-sent to a
 // second endpoint.
 type InterventionDelivery struct {
+	// Hub is the Hub directory the chosen endpoint belongs to: an endpoint
+	// id is of one Hub, and two Hubs may each have an endpoint of one id.
+	Hub string `json:"hub,omitempty"`
 	// Endpoint is the endpoint id of the slot, of the occurrence's Hub.
 	Endpoint   string     `json:"endpoint,omitempty"`
 	Generation int        `json:"generation,omitempty"`
@@ -278,10 +299,15 @@ type Intervention struct {
 	Handoff *InterventionHandoff `json:"handoff,omitempty"`
 	// Delivery is the single active delivery slot of the human queue for
 	// this occurrence.
-	Delivery       *InterventionDelivery `json:"delivery,omitempty"`
-	OpenedAt       time.Time             `json:"opened_at"`
-	ResolvedAt     *time.Time            `json:"resolved_at,omitempty"`
-	ResolvedReason string                `json:"resolved_reason,omitempty"`
+	Delivery *InterventionDelivery `json:"delivery,omitempty"`
+	// OwnerTurn is the turn of the owner the occurrence was rung to: the
+	// owner's turn ledger when the ring reached the owner. A turn that was
+	// already running then is not the occurrence's: one that began after it
+	// is, and its end with the occurrence still open escalates it.
+	OwnerTurn      *InterventionTurn `json:"owner_turn,omitempty"`
+	OpenedAt       time.Time         `json:"opened_at"`
+	ResolvedAt     *time.Time        `json:"resolved_at,omitempty"`
+	ResolvedReason string            `json:"resolved_reason,omitempty"`
 	// Unknown is what a later corex wrote here (unknown.go).
 	Unknown jsontext.Value `json:",embed"`
 }
@@ -335,6 +361,11 @@ type AnswerFence struct {
 	// Against is the stop accepted when Stopped is true; nil for a fence
 	// expecting the Epic not stopped.
 	Against *EpicStop `json:"against,omitempty"`
+	// Epoch is the stop transition the fence expecting the Epic not stopped
+	// was taken at: the clear of the last stop (EpicState.StopEpoch). A stop
+	// set and cleared again since is another transition, and the fence
+	// stands for neither. 0 for a fence recorded before the epoch was kept.
+	Epoch int64 `json:"epoch,omitempty"`
 	// Unknown is what a later corex wrote here (unknown.go).
 	Unknown jsontext.Value `json:",embed"`
 }
