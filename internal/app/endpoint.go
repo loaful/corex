@@ -389,38 +389,31 @@ func (e Env) restoreOwnBinding(ctx context.Context, id, hub string, gen int, bef
 	return e.Store.PutEndpoint(dir, before)
 }
 
-// boundEndpoint is the registered endpoint whose bound process is among
-// ancestors, nearest first: the same pid and start time its open recorded,
-// and the endpoint still open. A binding whose process is gone, or whose pid
-// another process holds now, is no seat.
-func (e Env) boundEndpoint(ancestors []proc) (store.Endpoint, bool, error) {
-	ep, _, ok, err := e.seatEndpoint(ancestors, true)
-	return ep, ok, err
+// endpointSeat is the seat a command descends from: one endpoint and the
+// binding of a process among its ancestors. open is the binding in force; one
+// that ended (closed, revoked, or ended with its process) is no seat, and the
+// incarnation that held it is not the user's own shell either: it stays
+// refused until it exits.
+type endpointSeat struct {
+	ep      store.Endpoint
+	binding store.EndpointBinding
+	open    bool
 }
 
-// retiredEndpoint is the endpoint a process among ancestors was bound to and
-// no longer is: its binding was closed, revoked, ended with an exited
-// process, or failed, and the incarnation still runs. Such a process lost
-// its say, and is not the user's own shell either: it stays refused until it
-// exits.
-func (e Env) retiredEndpoint(ancestors []proc) (store.Endpoint, store.EndpointBinding, bool, error) {
-	return e.seatEndpoint(ancestors, false)
-}
-
-// seatEndpoint is the binding of an endpoint to a process among ancestors,
-// by the same pid and start time as the binding recorded: the binding in
-// force when open is true, else any binding that ended (or the one in force
-// of a closed or revoked endpoint). Bindings are read as one list from the
-// records, so a process that was bound once is found whether or not another
-// process holds the endpoint now.
-func (e Env) seatEndpoint(ancestors []proc, open bool) (store.Endpoint, store.EndpointBinding, bool, error) {
+// endpointSeatOf is the endpoint seat among ancestors, nearest first, resolved
+// from one observation of every endpoint's binding history: the binding in
+// force wins over a binding that ended, and either is matched by the same pid
+// and start time as the binding recorded. A binding whose process is gone, or
+// whose pid another process holds now, is no seat.
+func (e Env) endpointSeatOf(ancestors []proc) (endpointSeat, bool, error) {
 	eps, err := e.Store.SeatEndpoints()
 	if err != nil {
-		return store.Endpoint{}, store.EndpointBinding{}, false, err
+		return endpointSeat{}, false, err
 	}
 	type bound struct {
-		ep store.Endpoint
-		b  store.EndpointBinding
+		ep   store.Endpoint
+		b    store.EndpointBinding
+		open bool
 	}
 	byPID := map[int][]bound{}
 	for _, ep := range eps {
@@ -430,28 +423,29 @@ func (e Env) seatEndpoint(ancestors []proc, open bool) (store.Endpoint, store.En
 				continue
 			}
 			inForce := hasCur && b.Generation == cur.Generation && ep.State == store.EndpointOpen
-			if inForce != open {
-				continue
-			}
-			byPID[b.Process.PID] = append(byPID[b.Process.PID], bound{ep, b})
+			byPID[b.Process.PID] = append(byPID[b.Process.PID], bound{ep, b, inForce})
 		}
 	}
 	if len(byPID) == 0 {
-		return store.Endpoint{}, store.EndpointBinding{}, false, nil
+		return endpointSeat{}, false, nil
 	}
-	for _, p := range ancestors {
-		if p.PID <= 1 {
-			continue
-		}
-		for _, x := range byPID[p.PID] {
-			st, err := startTimeOf(p.PID)
-			if err != nil || st != x.b.Process.StartTime {
+	for _, open := range []bool{true, false} {
+		for _, p := range ancestors {
+			if p.PID <= 1 {
 				continue
 			}
-			return x.ep, x.b, true, nil
+			for _, x := range byPID[p.PID] {
+				if x.open != open {
+					continue
+				}
+				if st, err := startTimeOf(p.PID); err != nil || st != x.b.Process.StartTime {
+					continue
+				}
+				return endpointSeat{ep: x.ep, binding: x.b, open: x.open}, true, nil
+			}
 		}
 	}
-	return store.Endpoint{}, store.EndpointBinding{}, false, nil
+	return endpointSeat{}, false, nil
 }
 
 // EndpointHubDir is the Hub directory an endpoint's record names, resolved;

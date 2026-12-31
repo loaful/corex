@@ -463,8 +463,8 @@ func TestEndpointBoundEndpointMatchesProcess(t *testing.T) {
 		t.Fatal(err)
 	}
 	ancestors := []proc{{PID: pid}}
-	if ep, ok, err := e.boundEndpoint(ancestors); err != nil || !ok || ep.ID != "notes" {
-		t.Fatalf("boundEndpoint of the bound process: %+v %v %v", ep, ok, err)
+	if seat, ok, err := e.endpointSeatOf(ancestors); err != nil || !ok || !seat.open || seat.ep.ID != "notes" {
+		t.Fatalf("the seat of the bound process: %+v %v %v", seat, ok, err)
 	}
 	// Rewrite the record's start time: the pid now names another incarnation.
 	ep, _, err := e.Store.EndpointOf(hub, "notes")
@@ -475,8 +475,8 @@ func TestEndpointBoundEndpointMatchesProcess(t *testing.T) {
 	if err := e.Store.PutEndpoint(hub, ep); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok, err := e.boundEndpoint(ancestors); err != nil || ok {
-		t.Errorf("boundEndpoint of another incarnation on the pid: %v %v, want no seat", ok, err)
+	if _, ok, err := e.endpointSeatOf(ancestors); err != nil || ok {
+		t.Errorf("the seat of another incarnation on the pid: %v %v, want no seat", ok, err)
 	}
 	if op, err := e.ResolveOperator(func(string) string { return "" }); err != nil || !op.User() {
 		t.Errorf("the caller of another incarnation: %+v %v, want the user", op, err)

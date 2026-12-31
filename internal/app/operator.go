@@ -169,8 +169,8 @@ type runner struct {
 	// descends from, when no pane's agent runs it: Rule 2 of the seat order.
 	endpoint *store.Endpoint
 	// retired is the binding a process above this command had to an
-	// endpoint, ended (closed, revoked, exited, or failed): the incarnation
-	// lost its say and is not the user's shell either.
+	// endpoint, ended (closed, revoked, or exited): the incarnation lost its
+	// say and is not the user's shell either.
 	retired *store.EndpointBinding
 	// retiredOf is the endpoint the retired binding was made for.
 	retiredOf *store.Endpoint
@@ -261,18 +261,16 @@ func (e Env) whoRuns(getenv func(string) string) (runner, error) {
 		// Rule 2 of the seat order: an endpoint's bound process, and every
 		// process under it, is the endpoint's seat. It comes before a harness
 		// no hook adopted (rule 3), which such a process may itself run.
-		ep, ok, err := e.boundEndpoint(ancestors)
+		seat, ok, err := e.endpointSeatOf(ancestors)
 		if err != nil {
 			return runner{}, operatorRefused(GuardOperatorOnly, "%v", err)
 		}
-		if ok {
-			r.endpoint, r.harness = &ep, ""
-		} else if ep, b, was, err := e.retiredEndpoint(ancestors); err != nil {
-			return runner{}, operatorRefused(GuardOperatorOnly, "%v", err)
-		} else if was {
+		if ok && seat.open {
+			r.endpoint, r.harness = &seat.ep, ""
+		} else if ok {
 			// A process bound once and no longer is neither a seat nor the
 			// user's own shell.
-			r.retired, r.retiredOf, r.harness = &b, &ep, ""
+			r.retired, r.retiredOf, r.harness = &seat.binding, &seat.ep, ""
 		} else if r.harness == "" {
 			// No session variable names a harness, and one may still run the
 			// command: its tool shell can drop the variable (env -i).
