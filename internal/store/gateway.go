@@ -111,6 +111,11 @@ func (s Store) Links() ([]core.Link, error) {
 			continue
 		}
 		b, err := os.ReadFile(filepath.Join(s.P.links(), e.Name()))
+		if errors.Is(err, fs.ErrNotExist) {
+			// The link was removed between the listing and the read: it is
+			// no link now.
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
