@@ -22,10 +22,12 @@
 (*       git-slot acquisition: acquireWorktree, resumeAcquisition,         *)
 (*       releaseSlot, GitSlot.park), internal/app/close.go (closeSlot);    *)
 (*       ModelSlots = TRUE                                                 *)
-(*   - internal/app/amend.go, internal/store/revision.go (goal 03: the     *)
-(*       grant chain of PrimarySession, ProposeAmendment, approve,         *)
-(*       voidSiblings, VoidPending, DropAmendment, the close fence         *)
+(*   - internal/app/amend.go, internal/store/revision.go (the grant chain   *)
+(*       of PrimarySession, one-phase amendments, the close fence          *)
 (*       closing.json); Amends # {}                                        *)
+(*   - delivery-claim, the work epoch, and the L2 external release      *)
+(*       (internal/app/delivery.go, added with the Go changes);           *)
+(*       ModelDelivery = TRUE                                              *)
 (*   - internal/app/attention.go, internal/app/hubinbox.go (the new        *)
 (*       Hub attention keeps under LockEpicLifecycle gated by refuseClosed *)
 (*       before the close fence; also guard_attention.go                   *)
@@ -53,10 +55,12 @@ CONSTANTS
     MaxSeq,           \* Upper bound on hand-back Seq numbers (e.g. 2 or 3)
     AllowStranger,    \* TRUE to allow unrelated Rex sessions of the same label
     AllowCloseNoOp,   \* TRUE to allow unkeyed operator `epic close` (OpID = "")
-    ModelSlots,       \* TRUE to model the Epic's git-slot acquisition and release (goal 04)
+    ModelSlots,       \* TRUE to model the Epic's git-slot acquisition and release
     MaxLeases,        \* Upper bound on git-slot occupancies minted (e.g. 3)
-    Amends,           \* Amendments proposed for PrimarySession's grant ({} leaves them out; goal 03)
+    Amends,           \* Amendments committed on PrimarySession's grant ({} leaves them out)
     MaxRev,           \* Upper bound on PrimarySession's grant revisions (r1 is the opening)
+    MaxEpoch,         \* Upper bound on EpicState.work_epoch escalations
+    ModelDelivery,    \* TRUE to model the delivery claim, work epochs, and the L2 release
     MaxAttention,     \* Upper bound on bounded Hub attention keeps modelled for PrimarySession
     ModelRework       \* TRUE to model accepted post-hand-back rework fence (reworkSeq)
 
@@ -101,6 +105,24 @@ SeqRange == 1..MaxSeq
 \* hand-back the caller verified (epic show's hand_back.seq and .digest).
 NOPIN == <<0, NONE>>
 Pins == {NOPIN} \cup (SeqRange \X Digests)
+
+\* A delivery claim's live-attempt key: the grant revision, the hand-back seq
+\* and digest it froze, and the work epoch it was taken in (the delivery-claim
+\* record's (revision, digest, step) plus the epoch). The work epoch fences
+\* the live attempt only.
+NOKEY == <<0, 0, NONE, 0>>
+Key(r, q, d, e) == <<r, q, d, e>>
+
+\* The durable completion key: the verified delivery identity alone (grant
+\* revision, hand-back seq, digest). An epoch bump does not make the same
+\* receipt deliverable again.
+NOLANDED == <<0, 0, NONE>>
+LandedKey(r, q, d) == <<r, q, d>>
+
+\* The work epochs a close request may present: an automated close carries the
+\* epoch it captured (0..MaxEpoch); an operator close may carry none (OpEpoch).
+OpEpoch == 0 - 1
+CloseEpochs == IF ModelDelivery THEN OpEpoch..MaxEpoch ELSE 0..MaxEpoch
 
 VARIABLES
     \* ---------------------------------------------------------------------
@@ -178,7 +200,7 @@ VARIABLES
     unlinkEffective,   \* [Sessions -> SUBSET Links] links effective when finishClose entered unlink
 
     \* ---------------------------------------------------------------------
-    \* git-slot and the open op's slot acquisition (ModelSlots; goal 04)
+    \* git-slot and the open op's slot acquisition (ModelSlots)
     \* ---------------------------------------------------------------------
     \* git-slot: one slot, its mark's lease (0 = free); leases minted so far.
     gsLease,           \* 0..MaxLeases
@@ -196,16 +218,36 @@ VARIABLES
     slotViol,          \* SUBSET {"fence","double","live","early"}: violated slot rules
 
     \* ---------------------------------------------------------------------
-    \* PrimarySession's grant chain and its amendments (goal 03;
+    \* PrimarySession's grant chain (one-phase amendments;
     \* internal/app/amend.go, internal/store/revision.go)
     \* ---------------------------------------------------------------------
     grantHead,         \* 1..MaxRev: the head revision grants/r<K>.json reaches
-    revOf,             \* [Amends -> 0..MaxRev]: the revision whose record approved it (0: none)
-    amState,           \* [Amends -> {"none","proposed","approved","void","dropped"}]: its outcome
-    amBase,            \* [Amends -> 0..MaxRev]: the head it was proposed on
+    amDone,            \* [Amends -> BOOLEAN]: the amendment was committed as a revision
+    amBase,            \* [Amends -> 0..MaxRev]: the head the amendment captured as its base
+    lcHBRev,           \* [SeqRange -> 0..MaxRev]: declared grant revision of each listed hand-back
     closingFence,      \* BOOLEAN: sessions/<id>/closing.json, written before a close kills the session
-    \* Ghost
-    commitAfterFence,  \* BOOLEAN: a revision was notarized while closing.json stood
+
+    \* ---------------------------------------------------------------------
+    \* Delivery claim, work epochs, and the L2 publication
+    \* (internal/app/delivery.go, internal/store/epicstate.go)
+    \* ---------------------------------------------------------------------
+    workEpoch,         \* 0..MaxEpoch: EpicState.work_epoch, bumped on every escalation
+    claimState,        \* {"none","held","voided","done"}: the delivery claim on the hand-back
+    claimRev,          \* 0..MaxRev: the grant head the claim froze
+    claimSeq,          \* 0..MaxSeq: the hand-back seq the claim froze
+    claimDigest,       \* Digests \cup {NONE}: the hand-back digest the claim froze
+    claimEpoch,        \* 0..MaxEpoch: the work epoch the claim was taken in
+    attempt,           \* {"none","intent","dispatched","landed","not_landed"}: the publication attempt
+    attemptKey,        \* the claim key the attempt was taken under (NOKEY: none)
+    remoteOutcome,     \* {"none","pending","accepted","rejected"}: the remote's authoritative outcome
+                       \* of the dispatched attempt (pending: unknown, the RPC may still apply)
+    pubInFlight,       \* BOOLEAN: publication_in_flight mutex against a second claim
+    pubOutcome,        \* {"none","landed"}: the remote observation of the attempt
+    landedKey,         \* the verified delivery identity (revision, seq, digest) that landed (NOLANDED: none)
+    storedHBRev,       \* 1..MaxRev: the declared revision the published hand-back was recorded at
+    hostActivated,     \* BOOLEAN: the host was activated (never: promotion is L2-only)
+    closeOpEpoch,      \* [CloseOps -> OpEpoch..MaxEpoch]: the work epoch a keyed close presented
+    closeCurEpoch,     \* OpEpoch..MaxEpoch: the work epoch the unkeyed close presented
 
     \* ---------------------------------------------------------------------
     \* PrimarySession's new Hub attention keeps
@@ -216,7 +258,7 @@ VARIABLES
 
     \* ---------------------------------------------------------------------
     \* The hand-back a close is pinned to (--hand-back, a seq and the digest it had;
-    \* goal 03 S2; internal/app/close.go refuseHandBackMismatch)
+    \* internal/app/close.go refuseHandBackMismatch)
     \* ---------------------------------------------------------------------
     closeOpPin,          \* [CloseOps -> Pins]: EpicOpRecord.ExpectedSeq/ExpectedDigest
     closeCurPin,         \* Pins: the in-flight unkeyed close's pin (NOPIN for a keyed one, whose pin is its record's)
@@ -242,13 +284,17 @@ coreVars == <<
 
 slotVars == <<gsLease, gsMinted, gsPending, acqState, acqLease, acqSess, acqPC, acqAnswer, ourLeases, slotViol>>
 
-grantVars == <<grantHead, revOf, amState, amBase, closingFence, commitAfterFence>>
+grantVars == <<grantHead, amDone, amBase, lcHBRev, closingFence>>
+
+deliveryVars == <<workEpoch, claimState, claimRev, claimSeq, claimDigest, claimEpoch,
+                  attempt, attemptKey, remoteOutcome, pubInFlight, pubOutcome, landedKey, storedHBRev,
+                  hostActivated, closeOpEpoch, closeCurEpoch>>
 
 attentionVars == <<attentionKept, attentionAfterFence>>
 
 pinVars == <<closeOpPin, closeCurPin, reworkSeq, reworkPending>>
 
-vars == <<coreVars, slotVars, grantVars, attentionVars, pinVars>>
+vars == <<coreVars, slotVars, grantVars, deliveryVars, attentionVars, pinVars>>
 
 \* -------------------------------------------------------------------------
 \* Helper operators matching Go store/app helpers
@@ -288,6 +334,13 @@ ActiveReworkSeq ==
 HandBackNotReworked(s) ==
     IF s # PrimarySession \/ storedHBSeq = 0 THEN TRUE
     ELSE storedHBSeq > ActiveReworkSeq
+
+\* HandBackRevCurrent(s): the published hand-back of s declares the current
+\* grant revision (Plan B: any amendment invalidates prior hand-backs and no
+\* old hand-back revives). Maps to refuseStaleHandBack's grant_revision check.
+HandBackRevCurrent(s) ==
+    IF s # PrimarySession \/ storedHBSeq = 0 THEN TRUE
+    ELSE storedHBRev = grantHead
 
 \* CurClosePin: the pin of the close holding the lock: a keyed close's is
 \* its persisted record's (finishClose reads it from the op), an unkeyed
@@ -365,7 +418,7 @@ IsCloseTarget(s) ==
 \* -------------------------------------------------------------------------
 
 \* -------------------------------------------------------------------------
-\* The Epic's git-slot acquisition (goal 04; internal/app/worktree.go)
+\* The Epic's git-slot acquisition (internal/app/worktree.go)
 \* -------------------------------------------------------------------------
 
 \* A keyed open may assign anew only once the op's last occupancy is over,
@@ -407,7 +460,7 @@ OtherCoreVars == <<
     lcHBDigest, lcHBOps, storedHBSeq, storedHBDigest, storedHBOp,
     openOpState, openOpSess, openOpPrior, closeOpState, closeOpSess, closeOpLinks,
     createdByOp, maxLCRankSeen, everClosed, everSeqDigest, everHBOpSeq,
-    hbPanicked, hbLostStored, revivedClosed, closeReviveOverlap, unlinkEffective, grantVars, attentionVars, pinVars
+    hbPanicked, hbLostStored, revivedClosed, closeReviveOverlap, unlinkEffective, grantVars, deliveryVars, attentionVars, pinVars
 >>
 
 Init ==
@@ -468,11 +521,26 @@ Init ==
     /\ ourLeases = {}
     /\ slotViol = {}
     /\ grantHead = 1
-    /\ revOf = [a \in Amends |-> 0]
-    /\ amState = [a \in Amends |-> "none"]
+    /\ amDone = [a \in Amends |-> FALSE]
     /\ amBase = [a \in Amends |-> 0]
+    /\ lcHBRev = [q \in SeqRange |-> 0]
     /\ closingFence = FALSE
-    /\ commitAfterFence = FALSE
+    /\ workEpoch = 0
+    /\ claimState = "none"
+    /\ claimRev = 0
+    /\ claimSeq = 0
+    /\ claimDigest = NONE
+    /\ claimEpoch = 0
+    /\ attempt = "none"
+    /\ attemptKey = NOKEY
+    /\ remoteOutcome = "none"
+    /\ pubInFlight = FALSE
+    /\ pubOutcome = "none"
+    /\ landedKey = NOLANDED
+    /\ storedHBRev = 0
+    /\ hostActivated = FALSE
+    /\ closeOpEpoch = [c \in CloseOps |-> OpEpoch]
+    /\ closeCurEpoch = OpEpoch
     /\ attentionKept = 0
     /\ attentionAfterFence = FALSE
     /\ closeOpPin = [c \in CloseOps |-> NOPIN]
@@ -480,21 +548,9 @@ Init ==
     /\ reworkSeq = 0
     /\ reworkPending = 0
 
-\* SettledOnClose: what close's VoidPending leaves of amendment a: one the
-\* chain approved is recorded approved (never void), any other pending one
-\* void (epic_closed). Maps to amend.go VoidPending / voidAmendment.
-SettledOnClose(a) ==
-    IF amState[a] = "proposed"
-    THEN IF revOf[a] # 0 THEN "approved" ELSE "void"
-    ELSE amState[a]
-
-\* SettledBelow(k): what an approval that made revision k leaves of the
-\* other proposals: each pending one on a base below k is void
-\* (stale_base), unless the chain approved it. Maps to voidSiblings.
-SettledBelow(k) ==
-    [b \in Amends |-> IF amState[b] = "proposed" /\ amBase[b] < k
-                      THEN IF revOf[b] # 0 THEN "approved" ELSE "void"
-                      ELSE amState[b]]
+\* VoidClaim(c): what an amendment, a new hand-back, an escalation, or a close
+\* leaves of a delivery claim: void, so no stale worker may publish.
+VoidClaim(c) == IF c = "held" THEN "voided" ELSE c
 
 \* =========================================================================
 \* 1. OPEN EPIC + --op-id (OpenEpicFor epic.go:316-657, epic_lifecycle.go:118-260, 501-572)
@@ -533,7 +589,7 @@ OpenStartNew(op) ==
         lcHBDigest, lcHBOps, storedHBSeq, storedHBDigest, storedHBOp,
         closeOpState, closeOpSess, closeOpLinks,
         createdByOp, maxLCRankSeen, everClosed, everSeqDigest, everHBOpSeq,
-        hbPanicked, hbLostStored, revivedClosed, closeReviveOverlap, unlinkEffective, grantVars, attentionVars, pinVars
+        hbPanicked, hbLostStored, revivedClosed, closeReviveOverlap, unlinkEffective, grantVars, deliveryVars, attentionVars, pinVars
        >>
 
 \* OpenFailBeforeRex: newEpicSession fails before Rex creates any session;
@@ -568,7 +624,7 @@ OpenFailBeforeRex ==
         hbPanicked, hbLostStored, revivedClosed, closeReviveOverlap, unlinkEffective,
         gsMinted, gsPending, acqLease, acqSess, acqAnswer, ourLeases
        >>
-    /\ UNCHANGED <<grantVars, attentionVars, pinVars>>
+    /\ UNCHANGED <<grantVars, deliveryVars, attentionVars, pinVars>>
 
 \* OpenRexCreate: Rex.NewSession creates the new Epic session s while
 \* OpenEpicFor still holds LockEpicLifecycle. Maps to newEpicSession, epic.go:675.
@@ -598,7 +654,7 @@ OpenRexCreate ==
         hbPanicked, hbLostStored, revivedClosed, closeReviveOverlap, unlinkEffective,
         gsLease, gsMinted, gsPending, acqState, acqLease, acqAnswer, ourLeases, slotViol
        >>
-    /\ UNCHANGED <<grantVars, attentionVars, pinVars>>
+    /\ UNCHANGED <<grantVars, deliveryVars, attentionVars, pinVars>>
 
 \* OpenWritePolicy: newEpicSession writes sessions/<id>/policy.json (PolicyEpic
 \* stamped with OpenOpID) under LockEpicOpening -> LockLifecycle.
@@ -618,7 +674,7 @@ OpenWritePolicy ==
         openOpState, openOpSess, openOpPrior, closeOpState, closeOpSess, closeOpLinks,
         createdByOp, maxLCRankSeen, everClosed, everSeqDigest, everHBOpSeq,
         hbPanicked, hbLostStored, revivedClosed, closeReviveOverlap, unlinkEffective,
-        slotVars, grantVars, attentionVars, pinVars
+        slotVars, grantVars, deliveryVars, attentionVars, pinVars
        >>
 
 \* OpenCrashBeforeOpRecord: Ambiguous NewSession timeout (created_unpolicied)
@@ -641,7 +697,7 @@ OpenCrashBeforeOpRecord ==
         openOpState, openOpSess, openOpPrior, closeOpState, closeOpSess, closeOpLinks,
         createdByOp, maxLCRankSeen, everClosed, everSeqDigest, everHBOpSeq,
         hbPanicked, hbLostStored, revivedClosed, closeReviveOverlap, unlinkEffective,
-        slotVars, grantVars, attentionVars, pinVars
+        slotVars, grantVars, deliveryVars, attentionVars, pinVars
        >>
 
 \* OpenRecordOpPartial: advanceEpic writes PutEpicOp(EpicPartialStart, SessionID)
@@ -664,7 +720,7 @@ OpenRecordOpPartial ==
         closeOpState, closeOpSess, closeOpLinks,
         createdByOp, maxLCRankSeen, everClosed, everSeqDigest, everHBOpSeq,
         hbPanicked, hbLostStored, revivedClosed, closeReviveOverlap, unlinkEffective,
-        slotVars, grantVars, attentionVars, pinVars
+        slotVars, grantVars, deliveryVars, attentionVars, pinVars
        >>
 
 \* OpenCrashAfterOpWrite: crash between PutEpicOp(partial_start|opened) and
@@ -685,7 +741,7 @@ OpenCrashAfterOpWrite ==
         openOpState, openOpSess, openOpPrior, closeOpState, closeOpSess, closeOpLinks,
         createdByOp, maxLCRankSeen, everClosed, everSeqDigest, everHBOpSeq,
         hbPanicked, hbLostStored, revivedClosed, closeReviveOverlap, unlinkEffective,
-        slotVars, grantVars, attentionVars, pinVars
+        slotVars, grantVars, deliveryVars, attentionVars, pinVars
        >>
 
 \* OpenRecordLCPartialAndUnlock: advanceEpic writes PutEpicLifecycle(partial_start),
@@ -714,7 +770,7 @@ OpenRecordLCPartialAndUnlock ==
         openOpState, openOpSess, openOpPrior, closeOpState, closeOpSess, closeOpLinks,
         createdByOp, everClosed, everSeqDigest, everHBOpSeq,
         hbPanicked, hbLostStored, revivedClosed, closeReviveOverlap, unlinkEffective,
-        slotVars, grantVars, attentionVars, pinVars
+        slotVars, grantVars, deliveryVars, attentionVars, pinVars
        >>
 
 \* OpenAdoptWriteOp: retry of an EpicCreating open op acquires LockEpicLifecycle,
@@ -758,7 +814,7 @@ OpenAdoptWriteOp(op) ==
         closeOpState, closeOpSess, closeOpLinks,
         createdByOp, maxLCRankSeen, everClosed, everSeqDigest, everHBOpSeq,
         hbPanicked, hbLostStored, revivedClosed, closeReviveOverlap, unlinkEffective,
-        slotVars, grantVars, attentionVars, pinVars
+        slotVars, grantVars, deliveryVars, attentionVars, pinVars
        >>
 
 \* OpenAdoptRecorded: retry of an EpicCreating open op whose persisted
@@ -787,7 +843,7 @@ OpenAdoptRecorded(op) ==
         closeOpState, closeOpSess, closeOpLinks,
         createdByOp, maxLCRankSeen, everClosed, everSeqDigest, everHBOpSeq,
         hbPanicked, hbLostStored, revivedClosed, closeReviveOverlap, unlinkEffective,
-        slotVars, grantVars, attentionVars, pinVars
+        slotVars, grantVars, deliveryVars, attentionVars, pinVars
        >>
 
 \* OpenLinkSession: linkEpic (epic.go:278-303) / Env.link (gateway.go:994-1053)
@@ -812,7 +868,7 @@ OpenLinkSession(op, l) ==
         openOpState, openOpSess, openOpPrior, closeOpState, closeOpSess, closeOpLinks,
         createdByOp, maxLCRankSeen, everClosed, everSeqDigest, everHBOpSeq,
         hbPanicked, hbLostStored, revivedClosed, closeReviveOverlap, unlinkEffective,
-        slotVars, grantVars, attentionVars, pinVars
+        slotVars, grantVars, deliveryVars, attentionVars, pinVars
        >>
 
 \* ManualLinkSession: direct Env.Link(ctx, loc, s, true) on any live non-closed
@@ -834,7 +890,7 @@ ManualLinkSession(s, l) ==
         openOpState, openOpSess, openOpPrior, closeOpState, closeOpSess, closeOpLinks,
         createdByOp, maxLCRankSeen, everClosed, everSeqDigest, everHBOpSeq,
         hbPanicked, hbLostStored, revivedClosed, closeReviveOverlap, unlinkEffective,
-        slotVars, grantVars, attentionVars, pinVars
+        slotVars, grantVars, deliveryVars, attentionVars, pinVars
        >>
 
 \* OpenAdvanceOpOpened: post-lock lockedAdvanceEpic(EpicOpened) acquires
@@ -859,7 +915,7 @@ OpenAdvanceOpOpened(op) ==
         openOpSess, openOpPrior, closeOpState, closeOpSess, closeOpLinks,
         createdByOp, maxLCRankSeen, everClosed, everSeqDigest, everHBOpSeq,
         hbPanicked, hbLostStored, revivedClosed, closeReviveOverlap, unlinkEffective,
-        slotVars, grantVars, attentionVars, pinVars
+        slotVars, grantVars, deliveryVars, attentionVars, pinVars
        >>
 
 \* OpenRecordLCOpenedAndUnlock: second durable write of lockedAdvanceEpic(EpicOpened):
@@ -888,7 +944,7 @@ OpenRecordLCOpenedAndUnlock ==
         openOpState, openOpSess, openOpPrior, closeOpState, closeOpSess, closeOpLinks,
         createdByOp, everClosed, everSeqDigest, everHBOpSeq,
         hbPanicked, hbLostStored, revivedClosed, closeReviveOverlap, unlinkEffective,
-        slotVars, grantVars, attentionVars, pinVars
+        slotVars, grantVars, deliveryVars, attentionVars, pinVars
        >>
 
 \* OpenRecordLCRetry: reconcileOpen replay passes closed/session checks
@@ -925,7 +981,7 @@ OpenRecordLCRetry(op, ready) ==
         openOpState, openOpSess, openOpPrior, closeOpState, closeOpSess, closeOpLinks,
         createdByOp, everClosed, everSeqDigest, everHBOpSeq,
         hbPanicked, hbLostStored, revivedClosed, closeReviveOverlap, unlinkEffective,
-        slotVars, grantVars, attentionVars, pinVars
+        slotVars, grantVars, deliveryVars, attentionVars, pinVars
        >>
 
 \* StrangerCreate: an unrelated session appears in Rex (e.g. non-epic shell or
@@ -948,7 +1004,7 @@ StrangerCreate(isEpic) ==
         openOpState, openOpSess, openOpPrior, closeOpState, closeOpSess, closeOpLinks,
         createdByOp, maxLCRankSeen, everClosed, everSeqDigest, everHBOpSeq,
         hbPanicked, hbLostStored, revivedClosed, closeReviveOverlap, unlinkEffective,
-        slotVars, grantVars, attentionVars, pinVars
+        slotVars, grantVars, deliveryVars, attentionVars, pinVars
        >>
 
 \* StrangerClose: operator manually closes an unrelated stranger session in Rex
@@ -970,7 +1026,7 @@ StrangerClose(s) ==
         openOpState, openOpSess, openOpPrior, closeOpState, closeOpSess, closeOpLinks,
         createdByOp, maxLCRankSeen, everClosed, everSeqDigest, everHBOpSeq,
         hbPanicked, hbLostStored, revivedClosed, closeReviveOverlap, unlinkEffective,
-        slotVars, grantVars, attentionVars, pinVars
+        slotVars, grantVars, deliveryVars, attentionVars, pinVars
        >>
 
 \* =========================================================================
@@ -990,6 +1046,7 @@ HandBackBackfill ==
     /\ hbPC = "idle"
     /\ ~closingFence
     /\ storedHBSeq > 0
+    /\ storedHBRev # 0
     /\ ~HasHB(storedHBSeq, storedHBDigest)
     /\ LET latest == LatestHBSeq
            conflictAtSeq == lcHBDigest[storedHBSeq] # NONE
@@ -1001,6 +1058,7 @@ HandBackBackfill ==
                 /\ lcExists' = [lcExists EXCEPT ![PrimarySession] = TRUE]
                 /\ lcState' = [lcState EXCEPT ![PrimarySession] = newSt]
                 /\ lcHBDigest' = [lcHBDigest EXCEPT ![targetSeq] = storedHBDigest]
+                /\ lcHBRev' = [lcHBRev EXCEPT ![targetSeq] = storedHBRev]
                 /\ lcHBOps' = [lcHBOps EXCEPT ![targetSeq] =
                       IF storedHBOp # NONE THEN @ \cup {storedHBOp} ELSE @]
                 /\ everSeqDigest' = [everSeqDigest EXCEPT ![targetSeq] =
@@ -1010,6 +1068,7 @@ HandBackBackfill ==
                                   ELSE everHBOpSeq
                 /\ maxLCRankSeen' = [maxLCRankSeen EXCEPT ![PrimarySession] =
                       IF LCRank(newSt) > @ THEN LCRank(newSt) ELSE @]
+                /\ claimState' = VoidClaim(claimState)
     /\ UNCHANGED <<
         epicLock, openPC, openCurOp, openCurSess,
         closePC, closeCurOp, closeCurSess, closeSnapLinks,
@@ -1020,14 +1079,16 @@ HandBackBackfill ==
         openOpState, openOpSess, openOpPrior, closeOpState, closeOpSess, closeOpLinks,
         createdByOp, everClosed, hbLostStored,
         revivedClosed, closeReviveOverlap, unlinkEffective,
-        slotVars, grantVars, attentionVars, pinVars
+        slotVars, grantHead, amDone, amBase, closingFence, workEpoch, claimRev, claimSeq, claimDigest,
+        claimEpoch, attempt, attemptKey, remoteOutcome, pubInFlight, pubOutcome, landedKey, storedHBRev, hostActivated,
+        closeOpEpoch, closeCurEpoch, attentionVars, pinVars
        >>
 
 \* HandBackFirstStore: !hasLatest (lifecycle lists no hand-backs yet) and no
 \* unbackfilled storedHB: writes hand-back.json at Seq 1 FIRST (handback.go:196-202).
 \* Admits eligible live-lead / legacy Epics even when lifecycle.json is absent
 \* (handback.go:146-148 seeds lifecycle from absence after storing Seq 1) (S4-4).
-HandBackFirstStore(d, hop) ==
+HandBackFirstStore(d, hop, rev) ==
     /\ epicLock = "free"
     /\ hbPC = "idle"
     /\ ~closingFence
@@ -1035,6 +1096,9 @@ HandBackFirstStore(d, hop) ==
     /\ sessionIsEpic[PrimarySession]
     /\ LatestHBSeq = 0
     /\ storedHBSeq = 0
+    \* The report's declared revision is checked against the head before
+    \* the first hand-back is stored.
+    /\ rev = grantHead
     /\ epicLock' = "handback"
     /\ hbPC' = "first_stored"
     /\ hbCurDigest' = d
@@ -1043,6 +1107,8 @@ HandBackFirstStore(d, hop) ==
     /\ storedHBSeq' = 1
     /\ storedHBDigest' = d
     /\ storedHBOp' = hop
+    /\ storedHBRev' = rev
+    /\ claimState' = VoidClaim(claimState)
     /\ UNCHANGED <<
         openPC, openCurOp, openCurSess,
         closePC, closeCurOp, closeCurSess, closeSnapLinks,
@@ -1053,7 +1119,9 @@ HandBackFirstStore(d, hop) ==
         openOpState, openOpSess, openOpPrior, closeOpState, closeOpSess, closeOpLinks,
         createdByOp, maxLCRankSeen, everClosed, everSeqDigest, everHBOpSeq,
         hbPanicked, hbLostStored, revivedClosed, closeReviveOverlap, unlinkEffective,
-        slotVars, grantVars, attentionVars, pinVars
+        slotVars, grantHead, amDone, amBase, lcHBRev, closingFence, workEpoch, claimRev, claimSeq, claimDigest, claimEpoch,
+        attempt, attemptKey, remoteOutcome, pubInFlight, pubOutcome, landedKey, hostActivated, closeOpEpoch, closeCurEpoch,
+        attentionVars, pinVars
        >>
 
 \* HandBackFirstRecordLC: completes first hand-back by calling NoteHandBack(1)
@@ -1070,6 +1138,7 @@ HandBackFirstRecordLC ==
           /\ lcExists' = [lcExists EXCEPT ![PrimarySession] = TRUE]
           /\ lcState' = [lcState EXCEPT ![PrimarySession] = newSt]
           /\ lcHBDigest' = [lcHBDigest EXCEPT ![q] = d]
+          /\ lcHBRev' = [lcHBRev EXCEPT ![q] = storedHBRev]
           /\ lcHBOps' = [lcHBOps EXCEPT ![q] = IF hop # NONE THEN @ \cup {hop} ELSE @]
           /\ everSeqDigest' = [everSeqDigest EXCEPT ![q] = IF @ = NONE THEN d ELSE @]
           /\ everHBOpSeq' = IF hop # NONE /\ everHBOpSeq[hop] = 0
@@ -1092,7 +1161,7 @@ HandBackFirstRecordLC ==
         openOpState, openOpSess, openOpPrior, closeOpState, closeOpSess, closeOpLinks,
         createdByOp, everClosed, hbLostStored,
         revivedClosed, closeReviveOverlap, unlinkEffective,
-        slotVars, grantVars, attentionVars, pinVars
+        slotVars, grantHead, amDone, amBase, closingFence, deliveryVars, attentionVars, pinVars
        >>
 
 \* HandBackCrashMidOp: failure/crash between storeHandBack and PutEpicLifecycle
@@ -1116,21 +1185,25 @@ HandBackCrashMidOp ==
         openOpState, openOpSess, openOpPrior, closeOpState, closeOpSess, closeOpLinks,
         createdByOp, maxLCRankSeen, everClosed, everSeqDigest, everHBOpSeq,
         hbPanicked, hbLostStored, revivedClosed, closeReviveOverlap, unlinkEffective,
-        slotVars, grantVars, attentionVars, pinVars
+        slotVars, grantVars, deliveryVars, attentionVars, pinVars
        >>
 
-\* HandBackSameReportBindOp: same digest as latest and already stored at latest.Seq;
-\* binds hop to latest.Seq (NoteHandBackOp) without changing Seq or storedHB.
+\* HandBackSameReportBindOp: same digest as latest and already stored at latest.Seq,
+\* and the report declares the same revision the seq was listed at; binds hop to
+\* latest.Seq (NoteHandBackOp) without changing Seq or storedHB. A report whose
+\* declared revision differs from the listed one is not a retry of it.
 \* Maps to handback.go:176-189, 208-220.
-HandBackSameReportBindOp(d, hop) ==
+HandBackSameReportBindOp(d, hop, rev) ==
     /\ epicLock = "free"
     /\ hbPC = "idle"
     /\ ~closingFence
     /\ LatestHBSeq > 0
     /\ (storedHBSeq = 0 \/ HasHB(storedHBSeq, storedHBDigest))
+    /\ rev = grantHead
     /\ LET latest == LatestHBSeq
        IN /\ latest > ActiveReworkSeq
           /\ lcHBDigest[latest] = d
+          /\ lcHBRev[latest] = rev
           /\ storedHBSeq = latest
           /\ storedHBDigest = d
           /\ hop # NONE
@@ -1152,25 +1225,28 @@ HandBackSameReportBindOp(d, hop) ==
         openOpState, openOpSess, openOpPrior, closeOpState, closeOpSess, closeOpLinks,
         createdByOp, maxLCRankSeen, everClosed, everSeqDigest,
         hbPanicked, hbLostStored, revivedClosed, closeReviveOverlap, unlinkEffective,
-        slotVars, grantVars, attentionVars, pinVars
+        slotVars, grantVars, deliveryVars, attentionVars, pinVars
        >>
 
 \* HandBackListInLifecycle: subsequent hand-back (either retrying an unstored
 \* latest.Digest at latest.Seq, or numbering a new digest at latest.Seq + 1):
 \* lists it in lifecycle.json FIRST (NoteHandBack + NoteHandBackOp + PutEpicLifecycle)
 \* before overwriting hand-back.json. Maps to handback.go:176-189, 221-235.
-HandBackListInLifecycle(d, hop) ==
+HandBackListInLifecycle(d, hop, rev) ==
     /\ epicLock = "free"
     /\ hbPC = "idle"
     /\ ~closingFence
     /\ LatestHBSeq > 0
     /\ (storedHBSeq = 0 \/ HasHB(storedHBSeq, storedHBDigest))
+    \* The report's declared revision is checked against the head before
+    \* recording or replaying (handback.go declared revision).
+    /\ rev = grantHead
     \* Op-id check (handback.go:176-189): if hop already accepted for any Seq,
     \* mismatch or pre-rework op reuse is refused and replaced earlier Seq returns without modifying state.
-    /\ (hop = NONE \/ ~\E q \in SeqRange : hop \in lcHBOps[q] /\ (lcHBDigest[q] # d \/ q # LatestHBSeq \/ q <= ActiveReworkSeq))
+    /\ (hop = NONE \/ ~\E q \in SeqRange : hop \in lcHBOps[q] /\ (lcHBDigest[q] # d \/ lcHBRev[q] # rev \/ q # LatestHBSeq \/ q <= ActiveReworkSeq))
     /\ LET latest == LatestHBSeq
-           isUnstoredRetry == (lcHBDigest[latest] = d /\ (storedHBSeq # latest \/ storedHBDigest # d))
-           isNewReport     == (lcHBDigest[latest] # d \/ (latest <= ActiveReworkSeq /\ (hop = NONE \/ ~\E q \in SeqRange : hop \in lcHBOps[q])))
+           isUnstoredRetry == (lcHBDigest[latest] = d /\ lcHBRev[latest] = rev /\ (storedHBSeq # latest \/ storedHBDigest # d))
+           isNewReport     == (lcHBDigest[latest] # d \/ lcHBRev[latest] # rev \/ (latest <= ActiveReworkSeq /\ (hop = NONE \/ ~\E q \in SeqRange : hop \in lcHBOps[q])))
        IN /\ (isUnstoredRetry \/ isNewReport)
           /\ LET targetSeq == IF isUnstoredRetry THEN latest ELSE latest + 1
              IN /\ targetSeq \in SeqRange
@@ -1179,6 +1255,7 @@ HandBackListInLifecycle(d, hop) ==
                    IN /\ hbPanicked' = (hbPanicked \/ wouldPanic)
                       /\ lcState' = [lcState EXCEPT ![PrimarySession] = newSt]
                       /\ lcHBDigest' = [lcHBDigest EXCEPT ![targetSeq] = d]
+                      /\ lcHBRev' = [lcHBRev EXCEPT ![targetSeq] = rev]
                       /\ lcHBOps' = [lcHBOps EXCEPT ![targetSeq] =
                             IF hop # NONE THEN @ \cup {hop} ELSE @]
                       /\ everSeqDigest' = [everSeqDigest EXCEPT ![targetSeq] =
@@ -1192,6 +1269,7 @@ HandBackListInLifecycle(d, hop) ==
                          THEN /\ reworkSeq' = ActiveReworkSeq
                               /\ reworkPending' = 0
                          ELSE UNCHANGED <<reworkSeq, reworkPending>>
+                      /\ claimState' = VoidClaim(claimState)
                       /\ epicLock' = "handback"
                       /\ hbPC' = "next_listed"
                       /\ hbCurDigest' = d
@@ -1207,7 +1285,9 @@ HandBackListInLifecycle(d, hop) ==
         openOpState, openOpSess, openOpPrior, closeOpState, closeOpSess, closeOpLinks,
         createdByOp, everClosed, hbLostStored,
         revivedClosed, closeReviveOverlap, unlinkEffective,
-        slotVars, grantVars, attentionVars, closeOpPin, closeCurPin
+        slotVars, grantHead, amDone, amBase, closingFence, workEpoch, claimRev, claimSeq, claimDigest,
+        claimEpoch, attempt, attemptKey, remoteOutcome, pubInFlight, pubOutcome, landedKey, storedHBRev, hostActivated,
+        closeOpEpoch, closeCurEpoch, attentionVars, closeOpPin, closeCurPin
        >>
 
 \* HandBackStoreListed: stores the already-listed hand-back into hand-back.json
@@ -1220,6 +1300,8 @@ HandBackStoreListed ==
           /\ storedHBSeq' = hbCurSeq
           /\ storedHBDigest' = hbCurDigest
           /\ storedHBOp' = hbCurOp
+          /\ storedHBRev' = lcHBRev[hbCurSeq]
+          /\ claimState' = VoidClaim(claimState)
           /\ epicLock' = "free"
           /\ hbPC' = "idle"
           /\ hbCurDigest' = NONE
@@ -1235,7 +1317,9 @@ HandBackStoreListed ==
         openOpState, openOpSess, openOpPrior, closeOpState, closeOpSess, closeOpLinks,
         createdByOp, maxLCRankSeen, everClosed, everSeqDigest, everHBOpSeq,
         hbPanicked, revivedClosed, closeReviveOverlap, unlinkEffective,
-        slotVars, grantVars, attentionVars, pinVars
+        slotVars, grantVars, workEpoch, claimRev, claimSeq, claimDigest, claimEpoch,
+        attempt, attemptKey, remoteOutcome, pubInFlight, pubOutcome, landedKey, hostActivated, closeOpEpoch, closeCurEpoch,
+        attentionVars, pinVars
        >>
 
 \* =========================================================================
@@ -1262,12 +1346,14 @@ HandBackStoreListed ==
 \* against the published hand-back too, before it records the op closed, so
 \* the op's replay answers the same.
 \* Maps to closeEpic close.go:362-487, closedAlready 662-707, replayClose 713-815, epic_lifecycle.go:335-468, 670-678.
-CloseStartWithOp(cid, s, p) ==
+CloseStartWithOp(cid, s, p, we) ==
     /\ epicLock = "free"
     /\ closePC = "idle"
+    /\ (we = workEpoch \/ we = OpEpoch)
     /\ \/ /\ closeOpState[cid] = "closing"
           /\ closeOpSess[cid] = s
           /\ p = closeOpPin[cid]
+          /\ closeOpEpoch[cid] = we
                   /\ PinMatches(s, closeOpPin[cid])
           /\ IF lcState[s] = "closed"
              THEN /\ IF ~(closeOpLinks[cid] \subseteq lcClosedLinks[s])
@@ -1277,7 +1363,7 @@ CloseStartWithOp(cid, s, p) ==
                           /\ UNCHANGED lcClosedLinks
                   /\ UNCHANGED <<epicLock, closePC, closeCurOp, closeCurSess, closeSnapLinks,
                                  openOpState, openOpSess, openOpPrior>>
-             ELSE /\ ((s = PrimarySession /\ closingFence) \/ HandBackNotReworked(s))
+             ELSE /\ ((s = PrimarySession /\ closingFence) \/ (HandBackNotReworked(s) /\ HandBackRevCurrent(s)))
                   /\ ~CloseAmbiguousCreatingOpen(s)
                   /\ LET cands == CreatingOpenCandidatesForClose(s)
                      IN IF Cardinality(cands) = 1
@@ -1294,8 +1380,10 @@ CloseStartWithOp(cid, s, p) ==
                   /\ UNCHANGED <<closeOpState, lcClosedLinks>>
           /\ UNCHANGED <<closeOpSess, closeOpLinks>>
           /\ UNCHANGED closeOpPin
+          /\ UNCHANGED closeOpEpoch
        \/ /\ closeOpState[cid] = NONE
           /\ closeOpPin' = [closeOpPin EXCEPT ![cid] = p]
+          /\ closeOpEpoch' = [closeOpEpoch EXCEPT ![cid] = we]
           /\ IF lcState[s] = "closed"
              THEN \* closedAlready (close.go:662-707)
                   /\ PinMatches(s, p)
@@ -1306,7 +1394,7 @@ CloseStartWithOp(cid, s, p) ==
                                  lcClosedLinks, openOpState, openOpSess, openOpPrior>>
              ELSE /\ IsCloseTarget(s)
                   /\ PinMatches(s, p)
-                  /\ ((s = PrimarySession /\ closingFence) \/ HandBackNotReworked(s))
+                  /\ ((s = PrimarySession /\ closingFence) \/ (HandBackNotReworked(s) /\ HandBackRevCurrent(s)))
                   /\ ~CloseAmbiguousCreatingOpen(s)
                   /\ LET cands == CreatingOpenCandidatesForClose(s)
                      IN IF Cardinality(cands) = 1
@@ -1332,7 +1420,9 @@ CloseStartWithOp(cid, s, p) ==
         lcHBDigest, lcHBOps, storedHBSeq, storedHBDigest, storedHBOp,
         createdByOp, maxLCRankSeen, everClosed, everSeqDigest, everHBOpSeq,
         hbPanicked, hbLostStored, revivedClosed, closeReviveOverlap, unlinkEffective,
-        slotVars, grantVars, attentionVars, closeCurPin, reworkSeq, reworkPending
+        slotVars, grantVars, workEpoch, claimState, claimRev, claimSeq, claimDigest, claimEpoch,
+        attempt, attemptKey, remoteOutcome, pubInFlight, pubOutcome, landedKey, storedHBRev, hostActivated, closeCurEpoch,
+        attentionVars, closeCurPin, reworkSeq, reworkPending
        >>
 
 \* CloseStartNoOp: unkeyed operator `epic close <session>` (OpID = "").
@@ -1340,14 +1430,16 @@ CloseStartWithOp(cid, s, p) ==
 \* before KillSession. Its pin p is checked before anything is written
 \* (closeEpic), and kept for the fence (finishClose).
 \* Maps to closeEpic close.go:362-487, epic_lifecycle.go:335-468.
-CloseStartNoOp(s, p) ==
+CloseStartNoOp(s, p, we) ==
     /\ AllowCloseNoOp
     /\ epicLock = "free"
     /\ closePC = "idle"
+    /\ (we = workEpoch \/ we = OpEpoch)
+    /\ closeCurEpoch' = we
     /\ lcState[s] # "closed"
     /\ IsCloseTarget(s)
     /\ PinMatches(s, p)
-    /\ ((s = PrimarySession /\ closingFence) \/ HandBackNotReworked(s))
+    /\ ((s = PrimarySession /\ closingFence) \/ (HandBackNotReworked(s) /\ HandBackRevCurrent(s)))
     /\ closeCurPin' = p
     /\ ~CloseAmbiguousCreatingOpen(s)
     /\ LET cands == CreatingOpenCandidatesForClose(s)
@@ -1371,7 +1463,9 @@ CloseStartNoOp(s, p) ==
         closeOpState, closeOpSess, closeOpLinks,
         createdByOp, maxLCRankSeen, everClosed, everSeqDigest, everHBOpSeq,
         hbPanicked, hbLostStored, revivedClosed, closeReviveOverlap, unlinkEffective,
-        slotVars, grantVars, attentionVars, closeOpPin, reworkSeq, reworkPending
+        slotVars, grantVars, workEpoch, claimState, claimRev, claimSeq, claimDigest, claimEpoch,
+        attempt, attemptKey, remoteOutcome, pubInFlight, pubOutcome, landedKey, storedHBRev, hostActivated, closeOpEpoch,
+        attentionVars, closeOpPin, reworkSeq, reworkPending
        >>
 
 \* CloseFence: finishClose, under LockEpicLifecycle, writes closing.json
@@ -1383,19 +1477,23 @@ CloseStartNoOp(s, p) ==
 \* superseded by accepted post-hand-back rework (hand_back_reworked). From
 \* here no amendment is proposed or approved, no rework is accepted, and no
 \* hand-back is recorded, even if the run dies before the kill and leaves the
-\* session live. The grant revision a hand-back declares against the head is
-\* checked in Go and not modelled; HandBackFrozenAfterFence is what makes the
-\* pre-fence checks enough. Maps to epic_lifecycle.go finishClose.
+\* session live. The grant revision the published hand-back declares is the
+\* head's (Plan B: HandBackRevCurrent, any amendment makes prior hand-backs
+\* stale); HandBackFrozenAfterFence is what makes the pre-fence checks
+\* enough. Maps to epic_lifecycle.go finishClose.
 CloseFence ==
     /\ epicLock = "close"
     /\ closePC = "op_recorded"
     /\ PinMatches(closeCurSess, CurClosePin)
-    /\ IF closeCurSess = PrimarySession /\ closingFence THEN TRUE ELSE (HandBackPublished(closeCurSess) /\ HandBackNotReworked(closeCurSess))
+    /\ IF closeCurSess = PrimarySession /\ closingFence THEN TRUE ELSE (HandBackPublished(closeCurSess) /\ HandBackNotReworked(closeCurSess) /\ HandBackRevCurrent(closeCurSess))
     /\ closePC' = "fenced"
     /\ IF closeCurSess = PrimarySession
        THEN closingFence' = TRUE
        ELSE UNCHANGED closingFence
-    /\ UNCHANGED <<grantHead, revOf, amState, amBase, commitAfterFence>>
+    /\ claimState' = IF closeCurSess = PrimarySession THEN VoidClaim(claimState) ELSE claimState
+    /\ UNCHANGED <<grantHead, amDone, amBase, lcHBRev, workEpoch, claimRev, claimSeq, claimDigest, claimEpoch,
+                   attempt, attemptKey, remoteOutcome, pubInFlight, pubOutcome, landedKey, storedHBRev, hostActivated,
+                   closeOpEpoch, closeCurEpoch>>
     /\ UNCHANGED <<attentionVars, pinVars>>
     /\ UNCHANGED <<rexSessions, closeReviveOverlap,
         epicLock, openPC, openCurOp, openCurSess,
@@ -1410,18 +1508,14 @@ CloseFence ==
         slotVars
        >>
 
-\* CloseSettle: VoidPending, still under the lock: every pending proposal
-\* of the Epic is void (epic_closed), one the chain approved recorded
-\* approved. Maps to amend.go VoidPending.
+\* CloseSettle: still under the lock after the fence, before the kill. With
+\* one-phase amendments there is no pending proposal to void: the fence and
+\* the closed tombstone alone refuse every later amendment.
 CloseSettle ==
     /\ epicLock = "close"
     /\ closePC = "fenced"
     /\ closePC' = "settled"
-    /\ IF closeCurSess = PrimarySession
-       THEN amState' = [a \in Amends |-> SettledOnClose(a)]
-       ELSE UNCHANGED amState
-    /\ UNCHANGED <<grantHead, revOf, amBase, closingFence, commitAfterFence>>
-    /\ UNCHANGED <<attentionVars, pinVars>>
+    /\ UNCHANGED <<grantVars, deliveryVars, attentionVars, pinVars>>
     /\ UNCHANGED <<rexSessions, closeReviveOverlap,
         epicLock, openPC, openCurOp, openCurSess,
         closeCurOp, closeCurSess, closeSnapLinks,
@@ -1444,7 +1538,7 @@ CloseKillAndPark ==
     /\ closeReviveOverlap' = (closeReviveOverlap \/ revivePC # "idle")
     /\ rexSessions' = rexSessions \ {closeCurSess}
     /\ closePC' = "killed"
-    /\ UNCHANGED <<grantVars, attentionVars, pinVars>>
+    /\ UNCHANGED <<grantVars, deliveryVars, attentionVars, pinVars>>
     /\ UNCHANGED <<
         epicLock, openPC, openCurOp, openCurSess,
         closeCurOp, closeCurSess, closeSnapLinks,
@@ -1494,7 +1588,7 @@ ClosePersistClosedLinks ==
         openOpState, openOpSess, openOpPrior, closeOpState, closeOpSess,
         createdByOp, everClosed, everSeqDigest, everHBOpSeq,
         hbPanicked, hbLostStored, revivedClosed, closeReviveOverlap,
-        slotVars, grantVars, attentionVars, pinVars
+        slotVars, grantVars, deliveryVars, attentionVars, pinVars
        >>
 
 \* CloseDeleteOneLink: finishClose deletes one active link at a time so
@@ -1514,7 +1608,7 @@ CloseDeleteOneLink(l) ==
         openOpState, openOpSess, openOpPrior, closeOpState, closeOpSess, closeOpLinks,
         createdByOp, maxLCRankSeen, everClosed, everSeqDigest, everHBOpSeq,
         hbPanicked, hbLostStored, revivedClosed, closeReviveOverlap, unlinkEffective,
-        slotVars, grantVars, attentionVars, pinVars
+        slotVars, grantVars, deliveryVars, attentionVars, pinVars
        >>
 
 \* CloseWriteTombstone: after all links are unlinked, advanceEpic(EpicClosed)
@@ -1549,7 +1643,7 @@ CloseWriteTombstone ==
         openOpState, openOpSess, openOpPrior, closeOpState, closeOpSess, closeOpLinks,
         createdByOp, everSeqDigest, everHBOpSeq,
         hbPanicked, hbLostStored, revivedClosed, closeReviveOverlap, unlinkEffective,
-        slotVars, grantVars, attentionVars, closeOpPin, reworkSeq, reworkPending
+        slotVars, grantVars, deliveryVars, attentionVars, closeOpPin, reworkSeq, reworkPending
        >>
 
 \* CloseFinishOp: marks the close op record "closed" AFTER lifecycle.json is
@@ -1573,7 +1667,7 @@ CloseFinishOp ==
         openOpState, openOpSess, openOpPrior, closeOpSess, closeOpLinks,
         createdByOp, maxLCRankSeen, everClosed, everSeqDigest, everHBOpSeq,
         hbPanicked, hbLostStored, revivedClosed, closeReviveOverlap, unlinkEffective,
-        slotVars, grantVars, attentionVars, pinVars
+        slotVars, grantVars, deliveryVars, attentionVars, pinVars
        >>
 
 \* CloseCrashMidOp: crash/failure at any step inside finishClose releases
@@ -1596,7 +1690,7 @@ CloseCrashMidOp ==
         openOpState, openOpSess, openOpPrior, closeOpState, closeOpSess, closeOpLinks,
         createdByOp, maxLCRankSeen, everClosed, everSeqDigest, everHBOpSeq,
         hbPanicked, hbLostStored, revivedClosed, closeReviveOverlap, unlinkEffective,
-        slotVars, grantVars, attentionVars, closeOpPin, reworkSeq, reworkPending
+        slotVars, grantVars, deliveryVars, attentionVars, closeOpPin, reworkSeq, reworkPending
        >>
 
 \* =========================================================================
@@ -1625,7 +1719,7 @@ ReviveAcquireAndCheck(s) ==
         openOpState, openOpSess, openOpPrior, closeOpState, closeOpSess, closeOpLinks,
         createdByOp, maxLCRankSeen, everClosed, everSeqDigest, everHBOpSeq,
         hbPanicked, hbLostStored, revivedClosed, closeReviveOverlap, unlinkEffective,
-        slotVars, grantVars, attentionVars, pinVars
+        slotVars, grantVars, deliveryVars, attentionVars, pinVars
        >>
 
 \* ReviveLaunchAndUnlock: launchRevived writes PendingRevives & resumes panes
@@ -1649,11 +1743,11 @@ ReviveLaunchAndUnlock ==
         openOpState, openOpSess, openOpPrior, closeOpState, closeOpSess, closeOpLinks,
         createdByOp, maxLCRankSeen, everClosed, everSeqDigest, everHBOpSeq,
         hbPanicked, hbLostStored, unlinkEffective,
-        slotVars, grantVars, attentionVars, pinVars
+        slotVars, grantVars, deliveryVars, attentionVars, pinVars
        >>
 
 \* =========================================================================
-\* 6. THE EPIC'S SLOT (goal 04; internal/app/worktree.go, epic.go)
+\* 6. THE EPIC'S SLOT (internal/app/worktree.go, epic.go)
 \* =========================================================================
 
 \* The code takes the slot after the op-id lookup and before it writes the
@@ -1677,7 +1771,7 @@ SlotDispatch ==
     /\ acqPC' = "assigning"
     /\ gsPending' = TRUE
     /\ UNCHANGED <<gsLease, gsMinted, ourLeases>>
-    /\ UNCHANGED <<coreVars, grantVars, attentionVars, pinVars>>
+    /\ UNCHANGED <<coreVars, grantVars, deliveryVars, attentionVars, pinVars>>
 
 \* GitSlotAttach: git-slot attaches the free slot for the assign under a new
 \* lease, whether or not the run that asked is still there to read it.
@@ -1693,7 +1787,7 @@ GitSlotAttach ==
     /\ acqAnswer' = IF acqPC = "assigning" THEN gsMinted + 1 ELSE acqAnswer
     /\ acqPC' = IF acqPC = "assigning" THEN "answered" ELSE acqPC
     /\ UNCHANGED <<acqState, acqLease, acqSess, slotViol>>
-    /\ UNCHANGED <<coreVars, grantVars, attentionVars, pinVars>>
+    /\ UNCHANGED <<coreVars, grantVars, deliveryVars, attentionVars, pinVars>>
 
 \* GitSlotRefuse: git-slot refuses the assign, saying it changed nothing
 \* (branch_exists, pool_full, a hook): the record is removed and the open
@@ -1713,7 +1807,7 @@ GitSlotRefuse ==
           ELSE UNCHANGED <<acqState, acqPC, epicLock, openPC, openCurOp>>
     /\ UNCHANGED <<gsLease, gsMinted, acqLease, acqSess, acqAnswer, ourLeases, slotViol>>
     /\ UNCHANGED OtherCoreVars
-    /\ UNCHANGED <<grantVars, attentionVars, pinVars>>
+    /\ UNCHANGED <<grantVars, deliveryVars, attentionVars, pinVars>>
 
 \* SlotNoAnswer: git-slot's answer never comes back (killed, timed out):
 \* the acquisition is uncertain and the open fails. git-slot may still act.
@@ -1727,7 +1821,7 @@ SlotNoAnswer ==
     /\ OpenRunEnds
     /\ UNCHANGED <<gsLease, gsMinted, gsPending, acqLease, acqSess, acqAnswer, ourLeases, slotViol>>
     /\ UNCHANGED OtherCoreVars
-    /\ UNCHANGED <<grantVars, attentionVars, pinVars>>
+    /\ UNCHANGED <<grantVars, deliveryVars, attentionVars, pinVars>>
 
 \* SlotReceipt: the answer names the lease, recorded held.
 SlotReceipt ==
@@ -1738,7 +1832,7 @@ SlotReceipt ==
     /\ acqLease' = acqAnswer
     /\ acqPC' = "held"
     /\ UNCHANGED <<gsLease, gsMinted, gsPending, acqSess, acqAnswer, ourLeases, slotViol>>
-    /\ UNCHANGED <<coreVars, grantVars, attentionVars, pinVars>>
+    /\ UNCHANGED <<coreVars, grantVars, deliveryVars, attentionVars, pinVars>>
 
 \* OpenCrashInSlot: the open is killed anywhere in its acquisition, before
 \* Rex is asked: nothing more is written; the lock goes with the process.
@@ -1751,7 +1845,7 @@ OpenCrashInSlot ==
     /\ OpenRunEnds
     /\ UNCHANGED <<gsLease, gsMinted, gsPending, acqState, acqLease, acqSess, acqAnswer, ourLeases, slotViol>>
     /\ UNCHANGED OtherCoreVars
-    /\ UNCHANGED <<grantVars, attentionVars, pinVars>>
+    /\ UNCHANGED <<grantVars, deliveryVars, attentionVars, pinVars>>
 
 \* SlotRetryUncertain: a keyed retry finds the acquisition dispatched with
 \* no answer: it is uncertain from then on, and no assign is sent.
@@ -1762,7 +1856,7 @@ SlotRetryUncertain ==
     /\ acqState = "dispatched"
     /\ acqState' = "uncertain"
     /\ UNCHANGED <<gsLease, gsMinted, gsPending, acqLease, acqSess, acqPC, acqAnswer, ourLeases, slotViol>>
-    /\ UNCHANGED <<coreVars, grantVars, attentionVars, pinVars>>
+    /\ UNCHANGED <<coreVars, grantVars, deliveryVars, attentionVars, pinVars>>
 
 \* CloseReleaseSlot: once the Epic's closed tombstone is durable, the close
 \* (CloseEpicFor, after closeEpic released its locks; again on any later
@@ -1785,7 +1879,7 @@ CloseReleaseSlot ==
     /\ FencedPark
     /\ slotViol' = slotViol \cup FenceViolation \cup (IF acqSess \in rexSessions THEN {"early"} ELSE {})
     /\ UNCHANGED <<gsMinted, gsPending, acqLease, acqSess, acqPC, acqAnswer, ourLeases>>
-    /\ UNCHANGED <<coreVars, grantVars, attentionVars, pinVars>>
+    /\ UNCHANGED <<coreVars, grantVars, deliveryVars, attentionVars, pinVars>>
 
 \* SuccessorAssign: someone else (another Epic, the user) assigns the free
 \* slot: a new occupancy, never this op's.
@@ -1797,7 +1891,7 @@ SuccessorAssign ==
     /\ gsMinted' = gsMinted + 1
     /\ gsLease' = gsMinted + 1
     /\ UNCHANGED <<gsPending, acqState, acqLease, acqSess, acqPC, acqAnswer, ourLeases, slotViol>>
-    /\ UNCHANGED <<coreVars, grantVars, attentionVars, pinVars>>
+    /\ UNCHANGED <<coreVars, grantVars, deliveryVars, attentionVars, pinVars>>
 
 \* OperatorPark: the user parks the slot themselves (no lease).
 OperatorPark ==
@@ -1805,63 +1899,258 @@ OperatorPark ==
     /\ gsLease # 0
     /\ gsLease' = 0
     /\ UNCHANGED <<gsMinted, gsPending, acqState, acqLease, acqSess, acqPC, acqAnswer, ourLeases, slotViol>>
-    /\ UNCHANGED <<coreVars, grantVars, attentionVars, pinVars>>
+    /\ UNCHANGED <<coreVars, grantVars, deliveryVars, attentionVars, pinVars>>
 
 \* =========================================================================
-\* 7. GRANT AMENDMENTS (goal 03; internal/app/amend.go)
+\* 7. ONE-PHASE GRANT AMENDMENTS, DELIVERY CLAIM, AND L2 RELEASE
+\*    (internal/app/amend.go; the delivery claim and L2 release)
 \* =========================================================================
-\* Each takes LockEpicLifecycle and releases it in the same step: none
-\* interleaves with an open, a close, a hand-back, or a revive that holds it.
+\* Every action here takes LockEpicLifecycle and releases it in the same
+\* step, except the remote's acceptance of a dispatched attempt, which holds
+\* no lock. The publication separates the durable local intent from the
+\* remote's acceptance so the crash window is in the model:
+\*
+\*   attempt = "none" | "not_landed"
+\*     -> "intent"      BeginPublication: the durable pre-dispatch intent
+\*     -> "dispatched"  DispatchFence: the durable dispatch fence written
+\*                      before the RPC (one dispatch right per attempt);
+\*                      from here an external effect is possible
+\*     remoteOutcome    pending: the RPC is out and the remote's answer is
+\*                      unknown (it may still apply); RemoteAccept sets
+\*                      "accepted", RemoteReject sets "rejected" (the
+\*                      remote's own authoritative facts, independent of
+\*                      the local writes)
+\*     -> "landed"      ObserveLanded: requires remoteOutcome = "accepted";
+\*                      durable, recorded whatever the claim's state
+\*     -> "not_landed"  ObserveNotLanded: requires remoteOutcome = "rejected"
+\*
+\* A dispatched attempt leaves "dispatched" only through an authoritative
+\* remote outcome: it is never discarded or retried on the local phase
+\* alone, and while the outcome is pending the reservation is held. Only the
+\* durable intent (before the fence, no external effect possible) is dropped
+\* by reconciliation.
 
-\* GrantPropose: ProposeAmendment keeps a on the head, refused once a close
-\* began (the fence) or finished (refuseClosed).
-GrantPropose(a) ==
+\* GrantAmend(a, base): one-phase control-plane amendment. The Control Plane
+\* (the User, a linked Hub personal Seat, the project's Coordinator, or a
+\* registered channel endpoint) commits the next revision directly under
+\* LockEpicLifecycle: no proposal, no second approval, no card. The caller's
+\* --base-revision is the CAS against the head: a request captured at a base
+\* the head has moved past is refused. Refused once a close fenced or
+\* finished the Epic. Plan B: the amendment makes every earlier hand-back
+\* stale (storedHBRev < grantHead) and voids a held claim; an attempt already
+\* dispatched is reconciled, never dispatched again.
+GrantAmend(a, base) ==
     /\ epicLock = "free"
-    /\ amState[a] = "none"
+    /\ ~amDone[a]
     /\ lcExists[PrimarySession]
     /\ ~closingFence
     /\ lcState[PrimarySession] # "closed"
-    /\ amState' = [amState EXCEPT ![a] = "proposed"]
-    /\ amBase' = [amBase EXCEPT ![a] = grantHead]
-    /\ UNCHANGED <<grantHead, revOf, closingFence, commitAfterFence>>
+    /\ grantHead < MaxRev
+    /\ base = grantHead
+    /\ grantHead' = grantHead + 1
+    /\ amDone' = [amDone EXCEPT ![a] = TRUE]
+    /\ amBase' = [amBase EXCEPT ![a] = base]
+    /\ claimState' = VoidClaim(claimState)
+    /\ UNCHANGED <<lcHBRev, closingFence, workEpoch, claimRev, claimSeq, claimDigest, claimEpoch,
+                   attempt, attemptKey, remoteOutcome, pubInFlight, pubOutcome, landedKey, storedHBRev,
+                   hostActivated, closeOpEpoch, closeCurEpoch>>
     /\ UNCHANGED <<coreVars, slotVars, attentionVars, pinVars>>
 
-\* GrantApprove(a, crash): ApproveAmendment. One the chain approved
-\* already replays: its outcome and the sibling voids are finished. Else a
-\* closed or closing Epic voids it (epic_closed), a moved head voids it
-\* (stale_base), and otherwise the next revision is notarized; crash dies
-\* right after that commit, before the outcome and the sibling voids.
-GrantApprove(a, crash) ==
+\* Escalate: the occurrence escalates to the human (hub escalate, the
+\* associated turn ends, the owner departs, a delivery fails, or the hard
+\* deadline passes): work_epoch moves on, so a claim captured in the earlier
+\* epoch is stale (stale_work_epoch) and voids. An attempt already dispatched
+\* stays flagged and is only reconciled against the remote.
+Escalate ==
+    /\ ModelDelivery
     /\ epicLock = "free"
-    /\ amState[a] = "proposed"
-    /\ IF revOf[a] # 0
-       THEN /\ ~crash
-            /\ amState' = [SettledBelow(revOf[a]) EXCEPT ![a] = "approved"]
-            /\ UNCHANGED <<grantHead, revOf, commitAfterFence>>
-       ELSE IF closingFence \/ lcState[PrimarySession] = "closed"
-       THEN /\ ~crash
-            /\ amState' = [amState EXCEPT ![a] = "void"]
-            /\ UNCHANGED <<grantHead, revOf, commitAfterFence>>
-       ELSE IF amBase[a] # grantHead
-       THEN /\ ~crash
-            /\ amState' = [amState EXCEPT ![a] = "void"]
-            /\ UNCHANGED <<grantHead, revOf, commitAfterFence>>
-       ELSE /\ grantHead < MaxRev
-            /\ grantHead' = grantHead + 1
-            /\ revOf' = [revOf EXCEPT ![a] = grantHead + 1]
-            /\ commitAfterFence' = (commitAfterFence \/ closingFence)
-            /\ IF crash
-               THEN UNCHANGED amState
-               ELSE amState' = [SettledBelow(grantHead + 1) EXCEPT ![a] = "approved"]
-    /\ UNCHANGED <<amBase, closingFence>>
+    /\ ~closingFence
+    /\ lcState[PrimarySession] # "closed"
+    /\ workEpoch < MaxEpoch
+    /\ workEpoch' = workEpoch + 1
+    /\ claimState' = VoidClaim(claimState)
+    /\ UNCHANGED <<grantHead, amDone, amBase, lcHBRev, closingFence, claimRev, claimSeq, claimDigest,
+                   claimEpoch, attempt, attemptKey, remoteOutcome, pubInFlight, pubOutcome, landedKey,
+                   storedHBRev, hostActivated, closeOpEpoch, closeCurEpoch>>
     /\ UNCHANGED <<coreVars, slotVars, attentionVars, pinVars>>
 
-\* GrantDrop: DropAmendment; one the chain approved is approved, not dropped.
-GrantDrop(a) ==
+\* DeliveryClaim(seq, d, we): the delivery-claim. The caller's Seat is checked
+\* in Go; here, under LockEpicLifecycle it refuses a closed or closing Epic
+\* before the hand-back pin, requires the published hand-back to be the pinned
+\* one recorded at the current grant revision and still fresh (published, not
+\* reworked), requires the captured work epoch (stale after an escalation is
+\* refused), refuses a delivery identity that already landed (replay has no
+\* effect, whichever epoch it is presented in), refuses while any attempt is
+\* unresolved (no second claim before reconciliation), and takes the
+\* publication_in_flight reservation.
+DeliveryClaim(seq, d, we) ==
+    /\ ModelDelivery
     /\ epicLock = "free"
-    /\ amState[a] = "proposed"
-    /\ amState' = [amState EXCEPT ![a] = IF revOf[a] # 0 THEN "approved" ELSE "dropped"]
-    /\ UNCHANGED <<grantHead, revOf, amBase, closingFence, commitAfterFence>>
+    /\ ~closingFence
+    /\ lcState[PrimarySession] # "closed"
+    /\ claimState \in {"none", "voided", "done"}
+    /\ attempt \in {"none", "not_landed"}
+    /\ ~pubInFlight
+    /\ storedHBSeq > 0
+    /\ storedHBSeq = seq
+    /\ storedHBDigest = d
+    /\ storedHBRev = grantHead
+    /\ HandBackPublished(PrimarySession)
+    /\ HandBackNotReworked(PrimarySession)
+    /\ we = workEpoch
+    /\ LandedKey(grantHead, seq, d) # landedKey
+    /\ claimState' = "held"
+    /\ claimRev' = grantHead
+    /\ claimSeq' = seq
+    /\ claimDigest' = d
+    /\ claimEpoch' = we
+    /\ attemptKey' = Key(grantHead, seq, d, we)
+    /\ pubInFlight' = TRUE
+    /\ UNCHANGED <<grantHead, amDone, amBase, lcHBRev, closingFence, workEpoch, attempt, remoteOutcome,
+                   pubOutcome, landedKey, storedHBRev, hostActivated, closeOpEpoch, closeCurEpoch>>
+    /\ UNCHANGED <<coreVars, slotVars, attentionVars, pinVars>>
+
+\* BeginPublication: the durable pre-dispatch intent is persisted under
+\* LockEpicLifecycle while the claim is still held. No external effect is
+\* possible from this phase.
+BeginPublication ==
+    /\ ModelDelivery
+    /\ epicLock = "free"
+    /\ claimState = "held"
+    /\ attempt \in {"none", "not_landed"}
+    /\ pubInFlight
+    /\ attempt' = "intent"
+    /\ UNCHANGED <<grantHead, amDone, amBase, lcHBRev, closingFence, workEpoch, claimState, claimRev,
+                   claimSeq, claimDigest, claimEpoch, attemptKey, remoteOutcome, pubInFlight, pubOutcome,
+                   landedKey, storedHBRev, hostActivated, closeOpEpoch, closeCurEpoch>>
+    /\ UNCHANGED <<coreVars, slotVars, attentionVars, pinVars>>
+
+\* DispatchFence: the durable dispatch fence is written under LockEpicLifecycle
+\* before the external RPC runs (the release adapter's fixed argv). It never
+\* bumps the grant head and never activates the host, and it is written only
+\* while the claim is still live at the current head, the current work epoch,
+\* and the fresh published hand-back, with no close fence. One dispatch right
+\* per attempt: "dispatched" is reached from "intent" alone and is never
+\* re-entered. Anything else is refused and left to reconciliation.
+DispatchFence ==
+    /\ ModelDelivery
+    /\ epicLock = "free"
+    /\ attempt = "intent"
+    /\ claimState = "held"
+    /\ claimRev = grantHead
+    /\ claimEpoch = workEpoch
+    /\ storedHBRev = grantHead
+    /\ claimSeq = storedHBSeq
+    /\ claimDigest = storedHBDigest
+    /\ HandBackPublished(PrimarySession)
+    /\ HandBackNotReworked(PrimarySession)
+    /\ ~closingFence
+    /\ lcState[PrimarySession] # "closed"
+    /\ attempt' = "dispatched"
+    /\ remoteOutcome' = "pending"
+    /\ UNCHANGED <<grantHead, amDone, amBase, lcHBRev, closingFence, workEpoch, claimState, claimRev,
+                   claimSeq, claimDigest, claimEpoch, attemptKey, pubInFlight, pubOutcome,
+                   landedKey, storedHBRev, hostActivated, closeOpEpoch, closeCurEpoch>>
+    /\ UNCHANGED <<coreVars, slotVars, attentionVars, pinVars>>
+
+\* RemoteAccept / RemoteReject: the remote's own authoritative outcome of the
+\* dispatched attempt: accepted (the external effect happened) or rejected
+\* (the remote answered that it did not and cannot apply). They hold no
+\* lock and may happen while the outcome is pending; observing the attempt
+\* resets the outcome.
+RemoteAccept ==
+    /\ ModelDelivery
+    /\ attempt = "dispatched"
+    /\ remoteOutcome = "pending"
+    /\ remoteOutcome' = "accepted"
+    /\ UNCHANGED <<grantHead, amDone, amBase, lcHBRev, closingFence, workEpoch, claimState, claimRev,
+                   claimSeq, claimDigest, claimEpoch, attempt, attemptKey, pubInFlight, pubOutcome,
+                   landedKey, storedHBRev, hostActivated, closeOpEpoch, closeCurEpoch>>
+    /\ UNCHANGED <<coreVars, slotVars, attentionVars, pinVars>>
+
+RemoteReject ==
+    /\ ModelDelivery
+    /\ attempt = "dispatched"
+    /\ remoteOutcome = "pending"
+    /\ remoteOutcome' = "rejected"
+    /\ UNCHANGED <<grantHead, amDone, amBase, lcHBRev, closingFence, workEpoch, claimState, claimRev,
+                   claimSeq, claimDigest, claimEpoch, attempt, attemptKey, pubInFlight, pubOutcome,
+                   landedKey, storedHBRev, hostActivated, closeOpEpoch, closeCurEpoch>>
+    /\ UNCHANGED <<coreVars, slotVars, attentionVars, pinVars>>
+
+\* ObserveLanded / ObserveNotLanded: the authoritative remote outcome of a
+\* dispatched attempt, which may arrive after an escalation or a close won,
+\* and after the local record of the dispatch was lost. Both are recorded
+\* whatever the claim's state: the external effect happened (or did not) and
+\* the local record must say so. The delivery identity that landed is durable
+\* (landedKey): it is never claimed or dispatched again, in any epoch.
+ObserveLanded ==
+    /\ ModelDelivery
+    /\ attempt = "dispatched"
+    /\ remoteOutcome = "accepted"
+    /\ attempt' = "landed"
+    /\ remoteOutcome' = "none"
+    /\ pubOutcome' = "landed"
+    /\ landedKey' = LandedKey(claimRev, claimSeq, claimDigest)
+    /\ IF claimState = "held" THEN claimState' = "done" ELSE UNCHANGED claimState
+    /\ UNCHANGED <<grantHead, amDone, amBase, lcHBRev, closingFence, workEpoch, claimRev, claimSeq,
+                   claimDigest, claimEpoch, attemptKey, pubInFlight, storedHBRev, hostActivated,
+                   closeOpEpoch, closeCurEpoch>>
+    /\ UNCHANGED <<coreVars, slotVars, attentionVars, pinVars>>
+
+ObserveNotLanded ==
+    /\ ModelDelivery
+    /\ attempt = "dispatched"
+    /\ remoteOutcome = "rejected"
+    /\ attempt' = "not_landed"
+    /\ remoteOutcome' = "none"
+    /\ UNCHANGED <<grantHead, amDone, amBase, lcHBRev, closingFence, workEpoch, claimState, claimRev,
+                   claimSeq, claimDigest, claimEpoch, attemptKey, pubInFlight, pubOutcome,
+                   landedKey, storedHBRev, hostActivated, closeOpEpoch, closeCurEpoch>>
+    /\ UNCHANGED <<coreVars, slotVars, attentionVars, pinVars>>
+
+\* ReconcileLanding: a landed attempt is durably recorded (landedKey keeps
+\* the delivery identity); the attempt slot clears and the reservation drops
+\* so distinct work can be claimed. The same identity is still refused.
+ReconcileLanding ==
+    /\ ModelDelivery
+    /\ attempt = "landed"
+    /\ attempt' = "none"
+    /\ attemptKey' = NOKEY
+    /\ pubInFlight' = FALSE
+    /\ UNCHANGED <<grantHead, amDone, amBase, lcHBRev, closingFence, workEpoch, claimState, claimRev,
+                   claimSeq, claimDigest, claimEpoch, remoteOutcome, pubOutcome, landedKey, storedHBRev,
+                   hostActivated, closeOpEpoch, closeCurEpoch>>
+    /\ UNCHANGED <<coreVars, slotVars, attentionVars, pinVars>>
+
+\* ReconcileIntent: the claim was voided (or the Epic closed) while the
+\* attempt was still a durable intent, before the dispatch fence: no external
+\* effect is possible, so the intent is dropped. The reservation stays up
+\* until ReconcilePublication clears it. A dispatched attempt never passes
+\* through here.
+ReconcileIntent ==
+    /\ ModelDelivery
+    /\ attempt = "intent"
+    /\ claimState # "held"
+    /\ attempt' = "none"
+    /\ attemptKey' = NOKEY
+    /\ UNCHANGED <<grantHead, amDone, amBase, lcHBRev, closingFence, workEpoch, claimState, claimRev,
+                   claimSeq, claimDigest, claimEpoch, remoteOutcome, pubInFlight, pubOutcome, landedKey,
+                   storedHBRev, hostActivated, closeOpEpoch, closeCurEpoch>>
+    /\ UNCHANGED <<coreVars, slotVars, attentionVars, pinVars>>
+
+\* ReconcilePublication: the claim is voided or done and no attempt is in
+\* flight: the publication_in_flight reservation clears without landing or
+\* dispatching anything.
+ReconcilePublication ==
+    /\ ModelDelivery
+    /\ pubInFlight
+    /\ claimState \in {"voided", "done"}
+    /\ attempt \in {"none", "not_landed"}
+    /\ pubInFlight' = FALSE
+    /\ UNCHANGED <<grantHead, amDone, amBase, lcHBRev, closingFence, workEpoch, claimState, claimRev,
+                   claimSeq, claimDigest, claimEpoch, attempt, attemptKey, remoteOutcome, pubOutcome,
+                   landedKey, storedHBRev, hostActivated, closeOpEpoch, closeCurEpoch>>
     /\ UNCHANGED <<coreVars, slotVars, attentionVars, pinVars>>
 
 \* =========================================================================
@@ -1882,7 +2171,7 @@ KeepAttention ==
     /\ attentionKept < MaxAttention
     /\ attentionKept' = attentionKept + 1
     /\ attentionAfterFence' = (attentionAfterFence \/ closingFence \/ lcState[PrimarySession] = "closed")
-    /\ UNCHANGED <<coreVars, slotVars, grantVars, pinVars>>
+    /\ UNCHANGED <<coreVars, slotVars, grantVars, deliveryVars, pinVars>>
 
 \* BeginRework / CommitRework / AbortRework: SendToLeadFor's 3-phase rework
 \* fence under LockEpicLifecycle (hubsend.go beginReworkLocked / settleRework).
@@ -1898,7 +2187,10 @@ BeginRework ==
     /\ LatestHBSeq > ActiveReworkSeq
     /\ reworkSeq' = ActiveReworkSeq
     /\ reworkPending' = LatestHBSeq
-    /\ UNCHANGED <<coreVars, slotVars, grantVars, attentionVars, closeOpPin, closeCurPin>>
+    /\ claimState' = VoidClaim(claimState)
+    /\ UNCHANGED <<coreVars, slotVars, grantVars, workEpoch, claimRev, claimSeq, claimDigest, claimEpoch,
+                   attempt, attemptKey, remoteOutcome, pubInFlight, pubOutcome, landedKey, storedHBRev, hostActivated,
+                   closeOpEpoch, closeCurEpoch, attentionVars, closeOpPin, closeCurPin>>
 
 CommitRework ==
     /\ ModelRework
@@ -1909,7 +2201,7 @@ CommitRework ==
     /\ reworkPending > 0
     /\ reworkSeq' = ActiveReworkSeq
     /\ reworkPending' = 0
-    /\ UNCHANGED <<coreVars, slotVars, grantVars, attentionVars, closeOpPin, closeCurPin>>
+    /\ UNCHANGED <<coreVars, slotVars, grantVars, deliveryVars, attentionVars, closeOpPin, closeCurPin>>
 
 AbortRework ==
     /\ ModelRework
@@ -1919,7 +2211,7 @@ AbortRework ==
     /\ lcState[PrimarySession] # "closed"
     /\ reworkPending > 0
     /\ reworkPending' = 0
-    /\ UNCHANGED <<coreVars, slotVars, grantVars, attentionVars, closeOpPin, closeCurPin, reworkSeq>>
+    /\ UNCHANGED <<coreVars, slotVars, grantVars, deliveryVars, attentionVars, closeOpPin, closeCurPin, reworkSeq>>
 
 \* Done: valid quiescent step when LockEpicLifecycle is free (no lock-held
 \* process is stuck), so TLC still catches any lock-held deadlock while
@@ -1953,14 +2245,14 @@ Next ==
     \/ \E isEpic \in {TRUE, FALSE} : StrangerCreate(isEpic)
     \/ \E s \in Sessions : StrangerClose(s)
     \/ HandBackBackfill
-    \/ \E d \in Digests, hop \in HandBackOps \cup {NONE} : HandBackFirstStore(d, hop)
+    \/ \E d \in Digests, hop \in HandBackOps \cup {NONE}, rev \in 1..MaxRev : HandBackFirstStore(d, hop, rev)
     \/ HandBackFirstRecordLC
     \/ HandBackCrashMidOp
-    \/ \E d \in Digests, hop \in HandBackOps : HandBackSameReportBindOp(d, hop)
-    \/ \E d \in Digests, hop \in HandBackOps \cup {NONE} : HandBackListInLifecycle(d, hop)
+    \/ \E d \in Digests, hop \in HandBackOps, rev \in 1..MaxRev : HandBackSameReportBindOp(d, hop, rev)
+    \/ \E d \in Digests, hop \in HandBackOps \cup {NONE}, rev \in 1..MaxRev : HandBackListInLifecycle(d, hop, rev)
     \/ HandBackStoreListed
-    \/ \E cid \in CloseOps, s \in Sessions, p \in Pins : CloseStartWithOp(cid, s, p)
-    \/ \E s \in Sessions, p \in Pins : CloseStartNoOp(s, p)
+    \/ \E cid \in CloseOps, s \in Sessions, p \in Pins, we \in CloseEpochs : CloseStartWithOp(cid, s, p, we)
+    \/ \E s \in Sessions, p \in Pins, we \in CloseEpochs : CloseStartNoOp(s, p, we)
     \/ CloseFence
     \/ CloseSettle
     \/ CloseKillAndPark
@@ -1981,9 +2273,18 @@ Next ==
     \/ CloseReleaseSlot
     \/ SuccessorAssign
     \/ OperatorPark
-    \/ \E a \in Amends : GrantPropose(a)
-    \/ \E a \in Amends, crash \in BOOLEAN : GrantApprove(a, crash)
-    \/ \E a \in Amends : GrantDrop(a)
+    \/ \E a \in Amends, base \in 0..MaxRev : GrantAmend(a, base)
+    \/ Escalate
+    \/ \E seq \in SeqRange, d \in Digests, we \in 0..MaxEpoch : DeliveryClaim(seq, d, we)
+    \/ BeginPublication
+    \/ DispatchFence
+    \/ RemoteAccept
+    \/ RemoteReject
+    \/ ObserveLanded
+    \/ ObserveNotLanded
+    \/ ReconcileLanding
+    \/ ReconcileIntent
+    \/ ReconcilePublication
     \/ KeepAttention
     \/ BeginRework
     \/ CommitRework
@@ -2084,30 +2385,202 @@ SlotOccupancyListed ==
 SlotRulesHold == slotViol = {}
 
 
-\* Grant chain (goal 03): the head is r1 plus one revision per approved
-\* amendment, each its own number; two proposals on one base never both
-\* commit; a proposal the chain approved is never void or dropped; no
-\* revision is notarized once a close killed the Epic's session (the
-\* fence before the kill refuses it, crash or not); and once the Epic is
-\* closed nothing is left pending.
+\* Grant chain (one-phase): the head is r1 plus one revision per committed
+\* amendment; each amendment records the base it captured, below the head,
+\* and no two committed amendments share a base (the base-revision CAS lets
+\* only one request captured at a given head commit).
 GrantChainConsistent ==
-    /\ grantHead = 1 + Cardinality({a \in Amends : revOf[a] # 0})
-    /\ \A a, b \in Amends : (a # b /\ revOf[a] # 0) => revOf[a] # revOf[b]
-    /\ \A a \in Amends : revOf[a] # 0 => revOf[a] = amBase[a] + 1
+    /\ grantHead = 1 + Cardinality({a \in Amends : amDone[a]})
+    /\ \A a \in Amends : amDone[a] => (amBase[a] > 0 /\ amBase[a] < grantHead)
 
-OneCommitPerBase ==
-    \A a, b \in Amends : (a # b /\ revOf[a] # 0 /\ revOf[b] # 0) => amBase[a] # amBase[b]
+OneAmendPerBase ==
+    \A a, b \in Amends : (a # b /\ amDone[a] /\ amDone[b]) => amBase[a] # amBase[b]
 
-CommittedNeverVoid ==
-    \A a \in Amends : revOf[a] # 0 => amState[a] \in {"proposed", "approved"}
+AmendVoidsClaim ==
+    claimState = "held" => claimRev = grantHead
 
-NoCommitAfterCloseBegan == ~commitAfterFence
+\* Every listed hand-back carries the grant revision it declared, and the
+\* published hand-back is stamped with the listed sequence's declaration:
+\* a retry or recovery never restamps a listed sequence with a newer head.
+HandBackRevDeclared ==
+    /\ \A q \in SeqRange : lcHBDigest[q] # NONE => lcHBRev[q] # 0
+    /\ storedHBSeq > 0 =>
+           (storedHBRev # 0 /\
+            (lcHBDigest[storedHBSeq] # storedHBDigest \/ storedHBRev = lcHBRev[storedHBSeq]))
 
-ClosedLeavesNothingPending ==
-    PrimarySession \in everClosed => \A a \in Amends : amState[a] # "proposed"
+\* A declared revision never runs ahead of the head: a report cannot list a
+\* hand-back at a revision the Epic has not reached yet.
+HandBackRevAtMostHead ==
+    /\ \A q \in SeqRange : lcHBRev[q] <= grantHead
+    /\ storedHBRev <= grantHead
+
+\* The revision a listed sequence was declared at is immutable once listed:
+\* a retry replays the declared revision, and recovery never restamps a listed
+\* sequence with a newer head.
+HandBackRevImmutable ==
+    [][\A q \in SeqRange : (lcHBDigest[q] # NONE /\ lcHBDigest'[q] = lcHBDigest[q]) => lcHBRev'[q] = lcHBRev[q]]_vars
+
+\* Plan B: no old hand-back revives. Once a close fenced the Epic, the
+\* hand-back it closed on is at the head that stays frozen; a held claim is
+\* pinned to the current head and the published hand-back.
+HandBackRevCurrentInv ==
+    /\ (closingFence \/ lcState[PrimarySession] = "closed") => storedHBSeq = 0 \/ storedHBRev = grantHead
+    /\ claimState = "held" => storedHBSeq > 0 /\ storedHBRev = grantHead
+
+\* Delivery claim: a held claim is bound to the current head, the current
+\* work epoch, the fresh published hand-back, an open Epic with no close
+\* fence, no unresolved attempt, the in-flight reservation, and a key that
+\* has not landed.
+ClaimHeldBound ==
+    IF claimState = "held"
+    THEN
+        /\ claimRev = grantHead
+        /\ claimEpoch = workEpoch
+        /\ claimSeq = storedHBSeq
+        /\ claimDigest = storedHBDigest
+        /\ storedHBSeq > 0
+        /\ storedHBRev = grantHead
+        /\ HandBackPublished(PrimarySession)
+        /\ HandBackNotReworked(PrimarySession)
+        /\ PinMatches(PrimarySession, <<claimSeq, claimDigest>>)
+        /\ attempt \in {"none", "not_landed", "intent", "dispatched"}
+        /\ pubInFlight
+        /\ ~closingFence
+        /\ lcState[PrimarySession] # "closed"
+        /\ LandedKey(claimRev, claimSeq, claimDigest) # landedKey
+    ELSE TRUE
+
+\* An attempt that left the claim's hands is flagged until observed or
+\* reconciled: nothing may take a new claim under it, and the attempt in
+\* flight is the current claim's key's attempt (a replacement claim key
+\* cannot stand over an unresolved attempt).
+UnresolvedAttemptFlagged ==
+    attempt \in {"intent", "dispatched"} => pubInFlight
+
+UnresolvedAttemptOwned ==
+    attempt \in {"intent", "dispatched"} =>
+        (attemptKey = Key(claimRev, claimSeq, claimDigest, claimEpoch)
+         /\ claimState \in {"held", "voided"})
+
+\* A delivery identity that landed is never held again, in any epoch: the
+\* completion key is the verified identity (revision, seq, digest), not the
+\* live attempt key, so an epoch bump does not make the receipt eligible.
+NoRedeemLandedIdentity ==
+    (claimState = "held" /\ landedKey # NOLANDED) =>
+        ~(claimRev = landedKey[1] /\ claimSeq = landedKey[2] /\ claimDigest = landedKey[3])
+
+\* The remote's outcome exists only while the attempt is dispatched, and a
+\* dispatched attempt always carries one (pending until the remote answers).
+RemoteOutcomeOwnedByDispatched ==
+    ((remoteOutcome # "none") => attempt = "dispatched")
+    /\ ((attempt = "dispatched") => (remoteOutcome \in {"pending", "accepted", "rejected"}))
+
+\* While the remote's outcome is unknown, the reservation is held: nothing
+\* releases it or retries on a local guess.
+PendingHoldsReservation ==
+    ((attempt = "dispatched" /\ remoteOutcome = "pending") => pubInFlight)
+
+\* A landed publication is durable: the delivery identity that landed is
+\* recorded, and only a landed observation records one.
+LandedRecorded ==
+    ((pubOutcome = "landed") => (landedKey # NOLANDED))
+    /\ ((landedKey # NOLANDED) => (pubOutcome = "landed"))
+
+\* Promotion is L2-only: no action activates the host.
+HostNeverActivated == hostActivated = FALSE
+
+\* An automated close carries the work epoch it captured: a close that
+\* fenced or finished presented the current epoch (or is the operator's, OpEpoch).
+CloseEpochCurrent ==
+    /\ \A c \in CloseOps : closeOpState[c] = "closed" => (closeOpEpoch[c] = OpEpoch \/ closeOpEpoch[c] = workEpoch)
+    /\ (closePC \in {"fenced", "settled", "killed", "links_persisted", "tombstone_written"} /\ closeCurOp = NONE) =>
+           (closeCurEpoch = OpEpoch \/ closeCurEpoch = workEpoch)
+    /\ (closePC \in {"fenced", "settled", "killed", "links_persisted", "tombstone_written"} /\ closeCurOp # NONE) =>
+           (closeOpEpoch[closeCurOp] = OpEpoch \/ closeOpEpoch[closeCurOp] = workEpoch)
 
 \* The head never moves back (an action property: PROPERTY in the cfg).
 GrantHeadMonotonic == [][grantHead' >= grantHead]_grantHead
+
+\* No amendment once a close began fencing or closed the Epic.
+NoAmendAfterCloseBegan ==
+    [][(closingFence \/ lcState[PrimarySession] = "closed") => UNCHANGED grantHead]_vars
+
+\* The release phases never bump the grant head and never activate the host:
+\* the dispatch fence and every attempt/reconciliation transition leave the
+\* grant head and hostActivated alone, and a head bump happens only together
+\* with a newly committed amendment.
+DispatchNeverBumpsGrant == [][attempt = "intent" /\ attempt' = "dispatched" => UNCHANGED grantHead]_vars
+
+ReleasePhaseOrthogonalToGrant == [][attempt' # attempt => UNCHANGED grantHead]_vars
+
+ReleasePhaseKeepsHostUnactivated == [][attempt' # attempt => UNCHANGED hostActivated]_vars
+
+GrantHeadBumpedOnlyByAmend ==
+    [][grantHead' # grantHead => (\E a \in Amends : amDone'[a] /\ ~amDone[a])]_vars
+
+\* No dispatch after the claim is voided: the dispatch fence is written only
+\* while the claim is still held (at the current head, epoch and hand-back).
+NoDispatchAfterVoid ==
+    [][attempt = "intent" /\ attempt' = "dispatched" => claimState = "held"]_vars
+
+\* One dispatch right per attempt: "dispatched" is reached from "intent" alone.
+DispatchOnlyFromIntent ==
+    [][attempt' = "dispatched" /\ attempt # "dispatched" => attempt = "intent"]_vars
+
+\* A dispatched attempt leaves "dispatched" only through an authoritative
+\* remote outcome: no discard, no retry, no reset on the local phase alone.
+NoDiscardAfterDispatch ==
+    [][attempt = "dispatched" /\ attempt' # "dispatched" => attempt' \in {"landed", "not_landed"}]_vars
+
+\* While the remote's outcome is pending, the attempt stays dispatched and
+\* the reservation stays up: neither is released or retried on a local phase.
+NoReleaseWhileOutcomeUnknown ==
+    [][attempt = "dispatched" /\ remoteOutcome = "pending" =>
+          (attempt' = "dispatched" /\ pubInFlight' = TRUE)]_vars
+
+\* GrantHead moves only through GrantAmend itself: an action that bumps the
+\* head looks exactly like GrantAmend (one new amendment at the pre-state
+\* head, the claim voided, and every other delivery, close, slot and
+\* attention variable unchanged).
+GrantHeadMovedOnlyByAmend ==
+    [][grantHead' # grantHead =>
+          (UNCHANGED <<workEpoch, claimRev, claimSeq, claimDigest, claimEpoch, attempt, attemptKey,
+                        remoteOutcome, pubInFlight, pubOutcome, landedKey, storedHBRev, hostActivated,
+                        closeOpEpoch, closeCurEpoch, coreVars, slotVars, attentionVars, pinVars,
+                        lcHBRev, closingFence>>
+           /\ claimState' = VoidClaim(claimState)
+           /\ (\E a \in Amends : amDone'[a] /\ ~amDone[a] /\ amBase'[a] = grantHead)
+           /\ Cardinality({a \in Amends : amDone'[a] /\ ~amDone[a]}) = 1)]_vars
+
+\* The first report's declared revision is the pre-state head at the store,
+\* before the recovery exception for a previously stored hand-back applies.
+FirstReportAtHead ==
+    [][(storedHBSeq' # storedHBSeq /\ storedHBSeq = 0) => storedHBRev' = grantHead]_vars
+
+\* A report's declared revision must be the head when it is accepted: a newly
+\* listed sequence carries the pre-state head, unless the entry is recovery of
+\* an already stored hand-back, which retains its stored declaration.
+FreshReportAtHead ==
+    [][\A q \in SeqRange :
+         lcHBRev[q] # lcHBRev'[q] =>
+             (lcHBRev'[q] = grantHead
+              \/ (storedHBSeq > 0 /\ storedHBSeq # 0 /\ lcHBDigest'[q] = storedHBDigest
+                  /\ lcHBRev'[q] = storedHBRev))]_vars
+
+\* No replacement claim while the publication reservation is up: once the
+\* flag is up and the claim is not held (voided by an escalation or a close,
+\* or done), nothing may hold a new claim until the attempt was observed and
+\* reconciled and the reservation was cleared.
+NoReplacementWhileUnresolved ==
+    [][pubInFlight /\ claimState # "held" => claimState' # "held"]_vars
+
+\* A stale epoch is refused: no automated close request with an epoch other
+\* than the current one starts, and no close fails over into holding the lock.
+NoStaleEpochClose ==
+    [][closePC = "idle" /\ closePC' # "idle" =>
+          IF closeCurOp' # NONE
+          THEN (closeOpEpoch'[closeCurOp'] = OpEpoch \/ closeOpEpoch'[closeCurOp'] = workEpoch)
+          ELSE (closeCurEpoch' = OpEpoch \/ closeCurEpoch' = workEpoch)]_vars
 
 \* Once a close fenced the grant, the hand-back it checked stays the one
 \* stored and listed: no hand-back step runs (RecordHandBackWith refuses

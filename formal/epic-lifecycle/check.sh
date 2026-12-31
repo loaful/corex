@@ -11,6 +11,9 @@ default_cfgs=(
 	"$script_dir/EpicLifecycleChart.cfg"
 	"$script_dir/EpicLifecycleSlots.cfg"
 	"$script_dir/EpicLifecycleGrant.cfg"
+	"$script_dir/EpicLifecycleDelivery.cfg"
+	"$script_dir/EpicLifecycleDeliveryPlanB.cfg"
+	"$script_dir/EpicLifecycleDeliveryRework.cfg"
 )
 
 if [ "$#" -gt 0 ]; then
@@ -120,10 +123,13 @@ run_one() {
 	# 64MB reported 12,683,882 and 12,733,460 distinct MultiOpen states;
 	# runs with 2g, one with 1 worker, and one on Temurin 25 all report
 	# 12,612,093.
+	# A per-config wall-clock budget: a state-space explosion must fail fast
+	# instead of running unbounded. COREX_TLC_TIMEOUT_SEC overrides it.
+	local timeout_sec="${COREX_TLC_TIMEOUT_SEC:-180}"
 	set +e
 	(
 		cd "$run_dir"
-		"$java_bin" \
+		exec "$java_bin" \
 			-XX:+UseParallelGC \
 			-XX:MaxDirectMemorySize=2g \
 			-Djava.io.tmpdir="$java_tmp" \
@@ -135,11 +141,29 @@ run_one() {
 			-cleanup \
 			-config "$run_dir/run.cfg" \
 			"$run_dir/EpicLifecycle.tla"
-	) >"$out_file" 2>&1
+	) >"$out_file" 2>&1 &
+	local jpid=$!
+	local waited=0
+	while kill -0 "$jpid" 2>/dev/null && [ "$waited" -lt "$timeout_sec" ]; do
+		sleep 1
+		waited=$((waited + 1))
+	done
+	if kill -0 "$jpid" 2>/dev/null; then
+		: >"$run_dir/timedout"
+		kill -TERM "$jpid" 2>/dev/null
+		sleep 3
+		kill -KILL "$jpid" 2>/dev/null
+	fi
+	wait "$jpid"
 	local rc=$?
 	set -e
 
 	cat "$out_file"
+
+	if [ -f "$run_dir/timedout" ]; then
+		printf 'error: TLC exceeded the %ss budget for %s (state-space explosion); bound the config\n' "$timeout_sec" "$cfg_base" >&2
+		exit 1
+	fi
 
 	if [ "$rc" -ne 0 ]; then
 		exit "$rc"
