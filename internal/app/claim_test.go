@@ -1065,3 +1065,77 @@ func TestARetryOfAClaimWhoseTurnEndedEscalatesIt(t *testing.T) {
 		t.Fatalf("the handoff of the ended turn: %+v", x.Handoff)
 	}
 }
+
+// The owner's binding departing is the escalation whichever observer meets it
+// first: a contending claim that finds the pinned binding closed and bound
+// again commits the human-queue transition in place of the replacement claim
+// it asked for, and the work epoch advances.
+func TestAContendingClaimEscalatesAnOwnersDepartedBinding(t *testing.T) {
+	e, key, hub, _ := channelSeatWorld(t)
+	ctx := context.Background()
+	if _, err := e.RegisterEndpoint(ctx, EndpointRequest{ID: "notes", Hub: hub, HumanSurface: true, Notify: NotifyAll}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.TakeEpic(ctx, noEnv, TakeRequest{Hub: hub, Session: key.SessionID, Force: true, Asked: "let notes own it"}); err != nil {
+		t.Fatal(err)
+	}
+	at := e.Now().UTC()
+	row := keepAttentionRow(t, e, hub, key.SessionID, attentionStandsStill, "stands still", at, "still-1")
+	id := rowIntervention(t, e, key.SessionID, store.InterventionStandstill, row).ID
+	if _, err := e.ClaimIntervention(ctx, noEnv, InterventionClaimRequest{Hub: hub, Occurrence: id}); err != nil {
+		t.Fatalf("the owner claims %s: %v", id, err)
+	}
+	// The owner's endpoint closes and opens again at the next generation,
+	// and another seat of the Hub contends for the occurrence before the
+	// sweep and before the lease ran out.
+	if _, err := e.CloseEndpoint(ctx, EndpointRequest{ID: "notes", Hub: hub}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.OpenEndpoint(ctx, EndpointRequest{ID: "notes", Hub: hub, PID: channelPID}); err != nil {
+		t.Fatal(err)
+	}
+	block := recordOf(t, e, "claude-07").BlockID
+	_, err := asPane(e, block).ClaimIntervention(ctx, paneEnv(block), InterventionClaimRequest{Hub: hub, Occurrence: id})
+	if codeOf(err) != fault.Conflict || reasonOf(err) != "intervention_escalated" {
+		t.Fatalf("a contending claim on an occurrence whose owner's binding departed: %v", err)
+	}
+	x := rowIntervention(t, e, key.SessionID, store.InterventionStandstill, row)
+	if !x.Audience.EscalatedToHuman || x.WorkEpoch != 1 || x.Claim != nil || x.Handoff == nil || x.Handoff.Reason != reasonOwnerGone {
+		t.Fatalf("the occurrence after the contending claim: %+v (handoff %+v)", x, x.Handoff)
+	}
+}
+
+// The end of the bound turn is the escalation whichever seat asks after the
+// lease ran out: another seat's claim commits the human-queue transition in
+// place of taking the occurrence over, and the association with the turn it
+// was taken up under stands.
+func TestACompetingClaimEscalatesAClaimWhoseTurnEnded(t *testing.T) {
+	e, session, hub := humanQueueWorld(t)
+	ctx := context.Background()
+	at := e.Now().UTC()
+	owner := recordOf(t, e, "claude-09")
+	if err := e.Store.PutTurn(owner.Handle, store.TurnRecord{Seq: 4, Phase: core.TurnWorking, At: at, Incarnation: owner.lease.Incarnation}); err != nil {
+		t.Fatal(err)
+	}
+	row := keepAttentionRow(t, e, hub, session, attentionStandsStill, "stands still", at, "still-1")
+	id := rowIntervention(t, e, session, store.InterventionStandstill, row).ID
+	if _, err := ownerClaim(t, e, hub, id); err != nil {
+		t.Fatalf("the owner claims %s: %v", id, err)
+	}
+	// Turn 4 ends in the ledger without its callback, the lease runs out,
+	// and the registered channel seat of the Hub claims the occurrence.
+	if err := e.Store.PutTurn(owner.Handle, store.TurnRecord{Seq: 4, Phase: core.TurnIdle, At: at.Add(time.Second), Incarnation: owner.lease.Incarnation}); err != nil {
+		t.Fatal(err)
+	}
+	e.Now = func() time.Time { return at.Add(claimLeaseTTL + time.Second) }
+	if _, err := e.ClaimIntervention(ctx, noEnv, InterventionClaimRequest{Hub: hub, Occurrence: id}); codeOf(err) != fault.Conflict || reasonOf(err) != "intervention_escalated" {
+		t.Fatalf("a competing claim after the bound turn ended: %v", err)
+	}
+	x := rowIntervention(t, e, session, store.InterventionStandstill, row)
+	if !x.Audience.EscalatedToHuman || x.WorkEpoch != 1 || x.Claim != nil || x.OwnerTurn == nil || x.OwnerTurn.Seq != 4 {
+		t.Fatalf("the occurrence after the competing claim: %+v (turn %+v)", x, x.OwnerTurn)
+	}
+	if x.Handoff == nil || x.Handoff.Reason != reasonTurnEnded {
+		t.Fatalf("the handoff of the ended turn: %+v", x.Handoff)
+	}
+}

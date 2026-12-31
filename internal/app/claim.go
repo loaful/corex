@@ -475,15 +475,22 @@ func (e Env) ClaimIntervention(ctx context.Context, getenv func(string) string, 
 		if x.Audience.EscalatedToHuman || x.Audience.Tier == store.TierHumanOnly {
 			return refusal(fault.Conflict, "intervention_escalated", "%s entered the human queue before the claim was taken", it.ID)
 		}
-		// The ceiling: a claim taken up past it is no claim — the escalation
-		// transition commits in its place, and the claim is refused.
-		if x.Audience.EscalateAt != nil && !now.Before(*x.Audience.EscalateAt) {
-			dueBy = reasonCeiling
-			h := factualHandoff(*x, reasonCeiling)
+		// The escalation an ask commits in place of the claim it asked for:
+		// the ceiling, the end of the turn that took the occurrence up, and
+		// the departure of the owner's binding each commit the human-queue
+		// transition instead, and the ask is refused intervention_escalated.
+		escalate := func(reason string) error {
+			dueBy = reason
+			h := factualHandoff(*x, reason)
 			if escalateLocked(x, now, h, func(cur store.Intervention) *store.InterventionDelivery { return slotFor(cur, eps, now) }) {
 				st.Note(now, targets, store.Change{Kind: store.JournalUpsert, Event: "intervention_escalated", Escalated: []string{x.ID}})
 			}
 			return nil
+		}
+		// The ceiling: a claim taken up past it is no claim — the escalation
+		// transition commits in its place, and the claim is refused.
+		if x.Audience.EscalateAt != nil && !now.Before(*x.Audience.EscalateAt) {
+			return escalate(reasonCeiling)
 		}
 		if err := claimOfferRefuses(*x, pin); err != nil {
 			return err
@@ -501,26 +508,32 @@ func (e Env) ClaimIntervention(ctx context.Context, getenv func(string) string, 
 		}
 		cur := x.Claim
 		if cur != nil && cur.State == store.ClaimActive && cur.Seat != "" {
+			// The end of the turn that took the occurrence up escalates it in
+			// the claim's place, whichever seat asks: a retry of the holder
+			// is no renewal and a contending claim is no replacement, and the
+			// association stands until the escalation commits — another turn
+			// does not replace it.
+			if ended, err := e.ownerTurnEnded(*x); err != nil {
+				return err
+			} else if ended {
+				return escalate(reasonTurnEnded)
+			}
+			// The owner's binding as the claim recorded it: a binding that
+			// ended or was bound again is the owner's seat departed, and the
+			// departure escalates before any replacement claim — whether the
+			// sweep or a contending claim observes it first.
+			live, err := e.bindingStands(claimPinOf(*cur))
+			if err != nil {
+				return err
+			}
+			if !live {
+				return escalate(reasonOwnerGone)
+			}
 			if cur.Seat == string(seat) && cur.WorkEpoch == x.WorkEpoch {
 				if cur.Generation != pin.Gen || seat.Kind() == "channel" && cur.Hub != "" && !sameHubDir(cur.Hub, pin.Hub) ||
 					seat.Kind() == "pane" && cur.Incarnation != "" && cur.Incarnation != pin.Inc {
 					return refusal(fault.Conflict, "stale_generation", "%s is claimed by %s at generation %d, and this binding is generation %d", x.ID, cur.Seat, cur.Generation, pin.Gen).
 						With("generation", cur.Generation)
-				}
-				// A retry against a claim whose bound turn has ended is no
-				// renewal: the end of that turn is what escalates the
-				// occurrence, and the association it was taken up under
-				// stands until the escalation commits — another turn does
-				// not replace it.
-				if ended, err := e.ownerTurnEnded(*x); err != nil {
-					return err
-				} else if ended {
-					dueBy = reasonTurnEnded
-					h := factualHandoff(*x, reasonTurnEnded)
-					if escalateLocked(x, now, h, func(cur store.Intervention) *store.InterventionDelivery { return slotFor(cur, eps, now) }) {
-						st.Note(now, targets, store.Change{Kind: store.JournalUpsert, Event: "intervention_escalated", Escalated: []string{x.ID}})
-					}
-					return nil
 				}
 				// The same lease taking its claim up again: the lease is
 				// renewed when it ran out, and the turn it is taken up in is
@@ -535,16 +548,13 @@ func (e Env) ClaimIntervention(ctx context.Context, getenv func(string) string, 
 				}
 				return nil
 			}
-			live, err := e.bindingStands(claimPinOf(*cur))
-			if err != nil {
-				return err
-			}
-			if !claimLapsed(*cur, now) && live {
+			if !claimLapsed(*cur, now) {
 				return refusal(fault.Conflict, "intervention_claimed", "%s is claimed by %s", x.ID, cur.Seat).With("owner", cur.Seat)
 			}
-			// The holder's lease ran out or its seat is gone: another lease
-			// takes the occurrence over under the next work epoch, so the
-			// holder before cannot use the epoch it held.
+			// The holder's lease ran out and its binding stands, with no
+			// escalation trigger fired: another lease takes the occurrence
+			// over under the next work epoch, so the holder before cannot
+			// use the epoch it held.
 			x.WorkEpoch++
 		}
 		hub, inc := "", ""
