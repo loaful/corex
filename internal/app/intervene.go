@@ -200,6 +200,13 @@ func (e Env) openInterventionUnless(ctx context.Context, r InterventionRequest, 
 	if r.Source != nil {
 		sources = []store.InterventionSource{*r.Source}
 	}
+	// The endpoints that could be told of the occurrence, read before the
+	// commit: a human_only occurrence enters the human queue with its slot
+	// chosen in the same commit that opens it.
+	eps, err := e.humanEndpoints(targets)
+	if err != nil {
+		return id, false, err
+	}
 	st, err := e.Store.CommitEpicState(ctx, r.Session, at, func(st *store.EpicState) error {
 		id, added = InterventionID(r.Kind, r.Occurrence), false
 		// A source the Epic has recorded on an intervention already — an
@@ -262,6 +269,16 @@ func (e Env) openInterventionUnless(ctx context.Context, r InterventionRequest, 
 		}
 		if r.ResolvedReason == "" {
 			it.Answer = r.Answer
+			switch aud.Tier {
+			case store.TierOwnerThenHuman:
+				// Offered to the occurrence's owner in the commit that opens
+				// it: the owner need not call `hub claim` to have the one
+				// claim; it takes it up.
+				it.Claim = openClaim(at, aud)
+			case store.TierHumanOnly:
+				it.Audience.EscalatedToHuman = true
+				it.Delivery = slotFor(it, eps, at)
+			}
 		}
 		if r.ResolvedReason != "" {
 			// An occurrence recorded as it ended: the terminal state is
@@ -352,6 +369,11 @@ func (e Env) noteInterventionRoute(ctx context.Context, x store.HubInboxEntry, o
 		fmt.Fprintf(Diagnostics, "the Hubs of %s for the route of inbox entry %d: %v\n", x.Epic, x.Seq, err)
 		return
 	}
+	eps, err := e.humanEndpoints(targets)
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "the endpoints of %s for the route of inbox entry %d: %v\n", x.Epic, x.Seq, err)
+		return
+	}
 	var updated, escalated []string
 	st, err := e.Store.CommitEpicState(ctx, x.Epic, at, func(st *store.EpicState) error {
 		updated, escalated = updated[:0], escalated[:0]
@@ -378,9 +400,17 @@ func (e Env) noteInterventionRoute(ctx context.Context, x store.HubInboxEntry, o
 				it.Audience.OwnerTarget, it.Audience.RouteReason = owner, reason
 				updated = append(updated, it.ID)
 			}
+			if it.Claim != nil && it.Claim.Seat == "" && owner != "" {
+				// The owner the route pinned is who the claim is offered to.
+				it.Claim.Seat = owner
+				if !slices.Contains(updated, it.ID) {
+					updated = append(updated, it.ID)
+				}
+			}
 			if it.Audience.EscalateAt != nil && !it.Audience.EscalatedToHuman && routeProvesNoOwner(o.Route) {
-				it.Audience.EscalatedToHuman = true
-				escalated = append(escalated, it.ID)
+				if escalateLocked(it, at, nil, func(cur store.Intervention) *store.InterventionDelivery { return slotFor(cur, eps, at) }) {
+					escalated = append(escalated, it.ID)
+				}
 			}
 		}
 		switch {
@@ -453,6 +483,11 @@ func (e Env) escalateDueInterventions(ctx context.Context, hub core.HubKey, at t
 		if !slices.Contains(dirs, hub.Dir()) {
 			continue
 		}
+		eps, err := e.humanEndpoints(dirs)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("the endpoints of %s: %w", st.SessionID, err))
+			continue
+		}
 		var escalated []string
 		after, err := e.Store.CommitEpicState(ctx, st.SessionID, at, func(st *store.EpicState) error {
 			escalated = escalated[:0]
@@ -461,8 +496,9 @@ func (e Env) escalateDueInterventions(ctx context.Context, hub core.HubKey, at t
 				if it.Status != store.InterventionOpen || it.Audience.EscalatedToHuman || it.Audience.EscalateAt == nil || at.Before(*it.Audience.EscalateAt) {
 					continue
 				}
-				it.Audience.EscalatedToHuman = true
-				escalated = append(escalated, it.ID)
+				if escalateLocked(it, at, nil, func(cur store.Intervention) *store.InterventionDelivery { return slotFor(cur, eps, at) }) {
+					escalated = append(escalated, it.ID)
+				}
 			}
 			if len(escalated) > 0 {
 				st.Note(at, dirs, store.Change{Kind: store.JournalUpsert, Event: "intervention_escalated", Escalated: escalated})

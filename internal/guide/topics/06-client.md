@@ -110,6 +110,28 @@ it too, once. A `lead_flag` never escalates, and a lead's turn error or turn
 limit is one intervention for the whole unrecovered run, ended when the lead
 turns again.
 
+## The one claim on an occurrence
+
+An `owner_then_human` occurrence opens with a claim offered to its owner; a
+seat of the Hub takes it up with `corex hub claim <occurrence>` (another live
+claim is `intervention_claimed`). A `human_only` occurrence enters the human
+queue at once.
+
+```bash
+corex hub claim <occurrence> --json
+corex hub escalate <occurrence> --summary "needs the user's call" --checks-ok
+corex hub delivery <occurrence> --state begun --json
+```
+
+`hub escalate`, a route proving no owner, and the ceiling (`hard_deadline`:
+30 minutes from open, never extended) each escalate in one commit: the
+occurrence enters the human queue, `work_epoch` advances (a worker holding the
+epoch before is refused `stale_work_epoch`), the claim is cleared, the
+`handoff` is attached, and one delivery slot is chosen from the Hub's
+endpoints. The slot is chosen, not sent: `corex hub delivery <occurrence>
+--state begun` is the endpoint's begin CAS before anything leaves, then
+`--state accepted --ref <id>` or `--state uncertain`.
+
 ## Epics a client program opened
 
 An Epic with `opened_by` (`epic list`, `epic show`) belongs to the program that
