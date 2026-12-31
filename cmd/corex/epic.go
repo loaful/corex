@@ -609,3 +609,27 @@ func openCount(xs []store.Intervention) int {
 	}
 	return n
 }
+
+// epicDeliveryClaim claims the delivery of the Epic's verified hand-back
+// (app.DeliveryClaim): one Control-Plane seat's claim while the publication
+// is in flight.
+func epicDeliveryClaim(c *cli.Ctx, in cli.Input) (cli.Result, error) {
+	env, op, err := operator(c)
+	if err != nil {
+		return cli.Result{}, err
+	}
+	env = onServer(env, c, op.Loc.Server)
+	ctx, cancel := within(c, 60*time.Second)
+	defer cancel()
+	r := app.DeliveryClaimRequest{Session: in.Arg("session"), Hub: in.Str("hub"), ExpectedSeq: in.Int("expected-seq"),
+		ExpectedDigest: in.Str("expected-digest"), OpID: in.Str("op-id"), DryRun: in.DryRun()}
+	if in.Has("work-epoch") {
+		epoch := int64(in.Int("work-epoch"))
+		r.WorkEpoch = &epoch
+	}
+	res, err := env.DeliveryClaim(ctx, c.Getenv, r)
+	if err != nil {
+		return cli.Result{}, err
+	}
+	return cli.Result{Data: res}, nil
+}

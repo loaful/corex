@@ -49,10 +49,9 @@ const (
 )
 
 // Caps is the closed set Authorize decides, and the only capabilities a
-// command may name. CapDeliveryClaim is in the set and no command names it
-// yet: `epic delivery-claim` is the command that will.
+// command may name.
 func Caps() []Cap {
-	return []Cap{CapEpicOpen, CapEpicClose, CapEpicRead, CapEpicAmend, CapEpicTake, CapHub, CapIntervention, CapProject, CapObserve, CapEndpointBind, CapTierUser}
+	return []Cap{CapEpicOpen, CapEpicClose, CapEpicRead, CapEpicAmend, CapEpicTake, CapDeliveryClaim, CapHub, CapIntervention, CapProject, CapObserve, CapEndpointBind, CapTierUser}
 }
 
 // Target is what a capability is exercised on: the Hub whose records the
